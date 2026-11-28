@@ -375,6 +375,12 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /admin/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/v1/devices/{id}/revoke", s.handleRevokeDevice)
 	mux.HandleFunc("PATCH /api/v1/admin/accounts/{id}", s.handleSetAccountDisabled)
+	// 기기 로그인(`fd login`). 코드 내기 · 교환은 자격증명 이전이라 게이트 앞이다(JudgePreSessionPath). 경로는 글자 그대로 적는다
+	// (라우트 표 시험이 리터럴만 읽는다) - DeviceCodePath · DeviceTokenPath 와 같은 글자인지는 TestDeviceRoutesUseTheirConstants 가 잰다.
+	mux.HandleFunc("POST /api/v1/device/code", s.handleDeviceCode)
+	mux.HandleFunc("POST /api/v1/device/token", s.handleDeviceToken)
+	mux.HandleFunc("GET /api/v1/whoami", s.handleWhoAmI)
+	mux.HandleFunc("GET /api/v1/devices", s.handleListDevices)
 
 	mux.HandleFunc("GET /login", s.handleLogin)
 	mux.HandleFunc("POST /login", s.handleLogin)

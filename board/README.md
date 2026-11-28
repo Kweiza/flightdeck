@@ -109,8 +109,8 @@ The board is **a host process, not inside the container**, the images and logs w
 | `BOARD_HOSTS` | (none) | `name:port` names allowed beyond loopback (comma-separated). `install.sh` fills it from the tailscale name and `BOARD_TS_PORT` (37430) |
 | `BOARD_FILE_ROOTS` | `~/Developments:/private/tmp/claude-<uid>` | `/file` roots (colon-separated) |
 | `BOARD_LINKS` | `~/.config/flightdeck-board/links.json` | top link row, a per-machine file outside the repository; shape in `links.example.json` (`project` limits an entry to that project). Missing means no links. A link whose name contains 미리보기 (the project's own first) is the base for relative preview lines |
-| `FD_CONFIG` | `~/.flightdeck/config.json` | where the fd URL and token are read (the fd client config, re-read per request) |
-| `FD_URL` · `FD_TOKEN` | (config file) | take precedence over the file |
+| `FD_CONFIG` | `~/.flightdeck/config.json` | where the fd URL and token are read (the fd client config, re-read per request). Format 2 reads the first server's URL and the token in `tokens/<server name>` next to it, and sends that token only to the address it was issued for |
+| `FD_URL` · `FD_TOKEN` | (config file) | take precedence over the file. Setting only `FD_URL` to another address drops the stored token (give `FD_TOKEN` too) |
 | `BOARD_TAILNET` | (install.sh: suffix of the tailscale name) | tailnet suffix `/api/embed` may call (e.g. `<tailnet>.ts.net`) |
 | `BOARD_PREVIEW_PORTS` | (none) | localhost ports `/api/embed` may call (comma-separated) |
 | `BOARD_AUTH` | `~/.config/flightdeck-board/auth.json` | access secret · owner logins (see Access) |

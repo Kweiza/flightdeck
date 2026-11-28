@@ -362,7 +362,7 @@ func roleLabel(r Role) string {
 // holdOutboxFlag 는 지금 자격증명의 줄이 남아 있어도 자격증명을 바꾸는 명시 플래그다. 거절 문장이 이 이름을 그대로 짚는다.
 const holdOutboxFlag = "hold-outbox"
 
-// setupCredentialSwitch 는 자격증명(서버 주소 · 토큰)을 바꾸기 직전의 관문이다. 바꿔도 되면 true 다.
+// credentialSwitch 는 자격증명(서버 주소 · 토큰)을 바꾸기 직전의 관문이다. 바꿔도 되면 true 다.
 //
 // 먼저 지금(옛) 자격증명으로 큐를 재생해 비운다(Client.Flush - 묶음이 빈 옛 줄도 그때 지금 자격증명을 찍는다). 그래도 **지금 묶음의
 // 줄이 남아 있으면 바꾸지 않는다** - 남은 줄 수와 비우는 법을 낸다.
@@ -374,7 +374,7 @@ const holdOutboxFlag = "hold-outbox"
 //
 // ★ 묶음이 아직 안 찍힌 줄이 남았으면 플래그로도 안 넘어간다. 그 줄은 다음에 읽는 자격증명(바꾼 뒤의 것)이 찍어 새 주체로 보낸다 -
 // 막으려는 바로 그 사고다. 찍기가 실패했다는 뜻이라(큐 자리에 못 쓴다) 그것부터 고쳐야 한다.
-func (a *App) setupCredentialSwitch(ctx context.Context, out io.Writer, hold bool) bool {
+func (a *App) credentialSwitch(ctx context.Context, out io.Writer, hold bool) bool {
 	res := a.cli.Flush(ctx)
 	owned, unboundLeft, err := a.cli.PendingOwned()
 	server, _ := OutboxBinding(a.cli.URL, a.cli.Token)
@@ -443,31 +443,28 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 	// ── 저장 갈래 ───────────────────────────────────────────────────────────
 	if strings.TrimSpace(*setURL) != "" || strings.TrimSpace(*setToken) != "" || *clearToken {
 		cfg, _, _ := LoadConfig(path)
-		oldURL, oldToken := cfg.URL, cfg.Token
-		if v := strings.TrimSpace(*setURL); v != "" {
-			cfg.URL = strings.TrimRight(v, "/")
-		}
-		if *clearToken {
-			cfg.Token = ""
-		} else if v := strings.TrimSpace(*setToken); v != "" {
-			cfg.Token = v
+		plan, perr := PlanSetupSave(cfg, path, *setURL, *setToken, *clearToken)
+		if perr != nil {
+			fmt.Fprintf(out, "설정을 저장하지 않았다: %v\n", perr)
+			return 1
 		}
 		// ★ 자격증명을 바꾸기 전에 아웃박스를 **지금 자격증명으로** 비우고, 지금 묶음의 줄이 남았으면 바꾸지 않는다
-		//   (setupCredentialSwitch). 멱등 표의 키는 주체 범위가 붙어서(`ScopeIdempotencyKey`), 옛 토큰으로 서버에 닿았는데 답을
-		//   못 받은 줄을 새 토큰이 다시 보내면 서버는 다른 키로 읽고 판단을 한 번 더 남긴다. 서버 주소도 묶음의 칸이라
-		//   (OutboxBinding) 주소를 바꿔도 같다. a.cli 는 기동 때 읽은 자격증명을 들고 있어 저장 전후와 무관하게 옛 것이다.
-		if cfg.Token != oldToken || cfg.URL != oldURL {
-			if !a.setupCredentialSwitch(ctx, out, *holdOutbox) {
+		//   (credentialSwitch - fd login · fd logout 과 같은 관문 하나다). 멱등 표의 키는 주체 범위가 붙어서(`ScopeIdempotencyKey`),
+		//   옛 토큰으로 서버에 닿았는데 답을 못 받은 줄을 새 토큰이 다시 보내면 서버는 다른 키로 읽고 판단을 한 번 더 남긴다. 서버
+		//   주소도 묶음의 칸이라(OutboxBinding) 주소를 바꿔도 같다. a.cli 는 기동 때 읽은 자격증명을 들고 있어 저장 전후와 무관하게 옛 것이다.
+		if plan.Changed {
+			if !a.credentialSwitch(ctx, out, *holdOutbox) {
 				return 1
 			}
 		}
-		if err := SaveConfig(path, cfg); err != nil {
+		if err := plan.Apply(path); err != nil {
 			fmt.Fprintf(out, "설정을 저장하지 못했다: %v\n", err)
 			return 1
 		}
+		srv := plan.Config.Servers[plan.Server]
 		fmt.Fprintf(out, "설정 저장 · %s (%s)\n", path, pathSrc)
-		fmt.Fprintf(out, "  서버 %s · 역할 %s\n", orDash(cfg.URL), roleLabel(DetectRole(cfg.URL)))
-		fmt.Fprintf(out, "  토큰 %s\n", map[bool]string{true: "설정됨", false: "없음"}[cfg.Token != ""])
+		fmt.Fprintf(out, "  서버 %s · %s · 역할 %s\n", srv.Name, orDash(srv.URL), roleLabel(DetectRole(srv.URL)))
+		fmt.Fprintf(out, "  토큰 %s\n", plan.TokenLabel)
 		// ★ 이 줄을 반드시 낸다. MCP 서버는 **기동 시 환경을 한 번 읽고 끝**이고
 		//   훅도 부모(claude)의 환경을 물려받는다. 안 말하면 사용자는
 		//   "설정했는데 안 된다"를 겪고 원인을 못 찾는다.

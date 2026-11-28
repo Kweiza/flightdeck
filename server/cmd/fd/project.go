@@ -19,7 +19,9 @@ import (
 // 자동 등록이고 그것은 여기 없다 — 여기 있는 것은 등록된 것을 보고, 접고, 치우는 길뿐이다.
 func (a *App) runProject(ctx context.Context, args []string, out io.Writer) int {
 	const help = "fd project ls  — 등록된 프로젝트와 그 실적을 낸다\n" +
-		"  fd project rm --project <id> --reason \"...\" [--yes]  — 잔해를 지운다"
+		"  fd project rm --project <id> --reason \"...\" [--yes]  — 잔해를 지운다\n" +
+		"  fd project register [--server <서버>] [--as <이름>]  — 이 저장소를 설정의 서버 항목에 묶는다\n" +
+		"  fd project unregister  — 이 저장소의 묶기를 지운다"
 	// 선두가 플래그면 하위 명령을 빼먹은 것이다(runClaim 과 같은 갈래) — 그대로 두면
 	// `fd project --foo` 가 "모르는 project 하위 명령: --foo" 라는 엉뚱한 말을 한다.
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
@@ -32,6 +34,10 @@ func (a *App) runProject(ctx context.Context, args []string, out io.Writer) int 
 		return a.runProjectLs(ctx, args[1:], out)
 	case "rm":
 		return a.runProjectRm(ctx, args[1:], out)
+	case "register":
+		return a.runProjectRegister(args[1:], out)
+	case "unregister":
+		return a.runProjectUnregister(args[1:], out)
 	default:
 		fmt.Fprintf(out, "모르는 project 하위 명령: %s\n  %s\n", clip(args[0], 40), help)
 		return 2

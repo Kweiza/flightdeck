@@ -1,0 +1,185 @@
+package api
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 기기 로그인 표면 - 기기 코드 흐름(`fd login`)과 `fd whoami` · 기기 목록(설계 「REST `/api/v1/` — 정본」 · 계정 단계).
+//
+// ★ 코드 내기 · 토큰 교환은 **자격증명 이전**이다(JudgePreSessionPath): 아직 토큰이 없는 기기가 부른다. 그래서 게이트 · 멱등 표를
+// 안 탄다. 교환 응답은 기기 토큰 원값을 싣는 비밀이라 멱등 표에 들어가면 원장에 평문으로 산다 - 그 경로가 멱등 밖인 이유가 둘이다.
+// 승인은 사람이 화면에서 한다(관리자 · 가입 화면 단계). 이 파일은 그 승인이 부르는 원장 술어(store.ApproveDeviceCode)를 안 판다.
+//
+// ★ 응답 · 오류 · 로그에 폴링 코드 · 기기 토큰 원값을 안 싣는다. 액세스 로그는 경로만 적고 본문을 안 본다.
+
+// DeviceCodePath · DeviceTokenPath 는 기기 코드 흐름의 두 경로다 - 게이트 앞(JudgePreSessionPath)과 라우트가 같은 상수를 본다.
+const (
+	DeviceCodePath  = "/api/v1/device/code"
+	DeviceTokenPath = "/api/v1/device/token"
+	// DeviceVerifyPath 는 사람이 user_code 를 치는 화면이다(관리자 · 가입 화면 단계가 그린다). 응답이 이 경로를 알린다.
+	DeviceVerifyPath = "/device"
+)
+
+// DeviceCodeResponse 는 코드 내기 응답이다. DeviceCode 는 CLI 만 쥐는 폴링 비밀이고 여기 한 번 보인다.
+type DeviceCodeResponse struct {
+	DeviceCode      string    `json:"device_code"`
+	UserCode        string    `json:"user_code"`
+	VerificationURI string    `json:"verification_uri"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	IntervalSeconds int       `json:"interval_seconds"`
+}
+
+// handleDeviceCode 는 기기 코드 하나를 낸다(POST /api/v1/device/code, 자격증명 없음).
+func (s *server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
+	if s.st == nil {
+		s.writeError(w, r, noLedger)
+		return
+	}
+	var req struct {
+		Name        string `json:"name" nul:"text"`
+		MachineHint string `json:"machine_hint"`
+	}
+	if !s.decode(w, r, &req) {
+		return
+	}
+	g, err := s.st.CreateDeviceCode(r.Context(), store.DeviceCodeRequest{
+		Name: req.Name, MachineHint: req.MachineHint, IP: hostOf(r.RemoteAddr),
+	}, s.now())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	s.writeJSON(w, r, http.StatusCreated, DeviceCodeResponse{
+		DeviceCode: g.DeviceCode, UserCode: g.UserCode, VerificationURI: DeviceVerifyPath,
+		ExpiresAt: g.ExpiresAt, IntervalSeconds: int(g.Interval / time.Second),
+	})
+}
+
+// DeviceTokenResponse 는 교환 응답이다. Token 은 기기 토큰 원값이고 여기 한 번 보인다.
+type DeviceTokenResponse struct {
+	Token     string `json:"token"`
+	MachineID string `json:"machine_id"`
+	AccountID string `json:"account_id"`
+	Login     string `json:"login"`
+	Name      string `json:"name"`
+	// HintUsed 는 기기 id 가 그 머신의 machine-id 와 같은가다. 참이면 로그인 전에 그 머신이 연 세션이 그대로 이어진다.
+	HintUsed bool `json:"hint_used"`
+}
+
+// handleDeviceToken 은 승인된 기기 코드를 기기 토큰으로 한 번 바꾼다(POST /api/v1/device/token, 자격증명 없음). 승인 전이면 409
+// authorization_pending 이다 - CLI 가 간격을 두고 다시 묻는다.
+func (s *server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
+	if s.st == nil {
+		s.writeError(w, r, noLedger)
+		return
+	}
+	var req struct {
+		DeviceCode string `json:"device_code"`
+		Origin     string `json:"origin"`
+	}
+	if !s.decode(w, r, &req) {
+		return
+	}
+	g, err := s.st.ExchangeDeviceCode(r.Context(), req.DeviceCode, req.Origin, s.now())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	s.writeJSON(w, r, http.StatusOK, DeviceTokenResponse{
+		Token: g.Token, MachineID: g.MachineID, AccountID: g.AccountID, Login: g.Login, Name: g.Name, HintUsed: g.HintUsed,
+	})
+}
+
+// WhoAmI 는 `GET /api/v1/whoami` 응답이다. 계정이 없는 주체(전환 단계의 공용 토큰 · 무인증)는 Kind 만 채운다.
+type WhoAmI struct {
+	Kind        string `json:"kind"`
+	AccountID   string `json:"account_id,omitempty"`
+	Login       string `json:"login,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	Role        string `json:"role,omitempty"`
+	MachineID   string `json:"machine_id,omitempty"`
+	MachineName string `json:"machine_name,omitempty"`
+}
+
+// handleWhoAmI 는 이 요청의 주체가 누구인가다(GET /api/v1/whoami).
+func (s *server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
+	p := principal(r)
+	out := WhoAmI{Kind: string(p.Kind), Role: p.Role}
+	if p.AccountID != "" {
+		if s.st == nil {
+			s.writeError(w, r, noLedger)
+			return
+		}
+		id, err := s.st.WhoAmI(r.Context(), p.AccountID, p.MachineID)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		out = WhoAmI{Kind: string(p.Kind), AccountID: id.AccountID, Login: id.Login, DisplayName: id.DisplayName, Role: id.Role,
+			MachineID: id.MachineID, MachineName: id.MachineName}
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+}
+
+// DeviceView 는 기기 목록의 한 행이다. 토큰은 앞 8글자(token_prefix)뿐이다.
+type DeviceView struct {
+	ID          string     `json:"id"`
+	AccountID   string     `json:"account_id,omitempty"`
+	Name        string     `json:"name"`
+	TokenPrefix string     `json:"token_prefix,omitempty"`
+	TokenOrigin string     `json:"token_origin,omitempty"`
+	HasToken    bool       `json:"has_token"`
+	IssuedAt    *time.Time `json:"issued_at,omitempty"`
+	LastSeen    *time.Time `json:"last_seen,omitempty"`
+	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
+}
+
+// JudgeDeviceListScope 는 이 주체가 볼 기기 목록의 계정이다. 순수 함수다. 관리자는 전부(빈 글), 계정은 자기 기기만. 계정이 없는
+// 주체(관리자가 아닌 것)는 볼 것이 없다(ok 거짓).
+func JudgeDeviceListScope(p auth.Principal) (account string, ok bool) {
+	switch {
+	case p.Admin():
+		return "", true
+	case p.AccountID != "":
+		return p.AccountID, true
+	}
+	return "", false
+}
+
+// handleListDevices 는 기기 목록이다(GET /api/v1/devices).
+func (s *server) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	account, ok := JudgeDeviceListScope(principal(r))
+	if !ok {
+		s.writeError(w, r, forbidden("devices_forbidden", "계정이 없는 주체는 기기 목록을 볼 수 없다", "fd login 으로 기기 토큰을 받아라."))
+		return
+	}
+	if s.st == nil {
+		s.writeError(w, r, noLedger)
+		return
+	}
+	ds, err := s.st.ListDevices(r.Context(), account)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := make([]DeviceView, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, DeviceView{ID: d.ID, AccountID: d.AccountID, Name: d.Name, TokenPrefix: d.TokenPrefix,
+			TokenOrigin: d.TokenOrigin, HasToken: d.HasToken,
+			IssuedAt: timePtr(d.IssuedAt), LastSeen: timePtr(d.LastSeen), RevokedAt: timePtr(d.RevokedAt)})
+	}
+	s.writeJSON(w, r, http.StatusOK, map[string]any{"devices": out})
+}
+
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}

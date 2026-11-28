@@ -538,7 +538,10 @@ type ProjectCoord struct {
 	ID       string // 프로젝트 id. 서버의 좌표계
 	Path     string // **주 저장소** 경로. 서버가 worktree list 를 이 경로로 돌린다
 	Worktree string // 이 세션의 작업 트리 절대경로
-	Detail   string // 어떻게 알아냈나 · 무엇을 못 알아냈나. 항상 채운다
+	// CommonDir 는 git 공통 디렉토리 절대경로다(git 이 못 답하면 빈 글). 설정의 저장소 묶기(repos[])가 이 값으로 짝짓는다 - 워크트리가
+	// 여럿이어도 한 저장소는 한 묶기다.
+	CommonDir string
+	Detail    string // 어떻게 알아냈나 · 무엇을 못 알아냈나. 항상 채운다
 }
 
 // RevParseCoords 는 `git rev-parse --git-common-dir --show-toplevel` 출력을 가른다. 순수 함수다.
@@ -657,7 +660,7 @@ func resolveProject(get func(string) (string, bool), cwd string) ProjectCoord {
 	if out, err := gitOut(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"); err == nil {
 		common, top := RevParseCoords(out)
 		if root := MainRepoRoot(common); root != "" {
-			c.Path = root
+			c.Path, c.CommonDir = root, filepath.Clean(common)
 			c.Detail = "git rev-parse --git-common-dir 로 주 저장소를 찾았다"
 			repoResolved = true
 		}

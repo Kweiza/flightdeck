@@ -105,8 +105,8 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 | `BOARD_HOSTS` | (없음) | 루프백 밖에서 부를 이름 `이름:포트`(쉼표 구분). `install.sh` 는 비면 tailscale 이름과 `BOARD_TS_PORT`(37430)로 채운다 |
 | `BOARD_FILE_ROOTS` | `~/Developments:/private/tmp/claude-<uid>` | `/file` 허용 뿌리(콜론 구분) |
 | `BOARD_LINKS` | `~/.config/flightdeck-board/links.json` | 위 링크 줄(기계별 파일, 저장소 밖). 꼴은 `links.example.json`: `[{"name", "url", "project"?}]`, `project` 가 있으면 그 프로젝트에서만. 없으면 링크 줄이 빈다. 이름에 「미리보기」가 든 링크(그 프로젝트 것이 먼저)가 상대 미리보기 줄의 기본 주소다. 요청마다 다시 읽음 |
-| `FD_CONFIG` | `~/.flightdeck/config.json` | fd 주소 · 토큰을 읽는 파일(fd 클라이언트 설정과 같은 것, 요청마다 다시 읽음) |
-| `FD_URL` · `FD_TOKEN` | (설정 파일) | 있으면 설정 파일보다 먼저 |
+| `FD_CONFIG` | `~/.flightdeck/config.json` | fd 주소 · 토큰을 읽는 파일(fd 클라이언트 설정과 같은 것, 요청마다 다시 읽음). 판 2 는 첫 서버의 주소와 그 옆 `tokens/<서버 이름>` 의 토큰을 읽고, 토큰은 그 토큰을 받은 주소로만 싣는다 |
+| `FD_URL` · `FD_TOKEN` | (설정 파일) | 있으면 설정 파일보다 먼저. `FD_URL` 만 다른 주소로 주면 저장된 토큰은 안 실린다(`FD_TOKEN` 을 함께 준다) |
 | `BOARD_TAILNET` | (install.sh: tailscale 이름의 접미사) | `/api/embed` 가 부를 tailnet 접미사(예: `<tailnet>.ts.net`) |
 | `BOARD_PREVIEW_PORTS` | (없음) | `/api/embed` 가 부를 이 맥(localhost)의 포트(쉼표 구분) |
 | `BOARD_AUTH` | `~/.config/flightdeck-board/auth.json` | 접근 비밀 · 소유자 로그인(아래 「접근」) |

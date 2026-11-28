@@ -67,8 +67,14 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd claim release --item <id> --reason … 죽은 세션의 선점을 사람이 회수한다(항목은 open 으로 돌아간다)
   fd project ls                           등록된 프로젝트와 그 실적을 표로 낸다(지울 수 있는지도 말한다)
   fd project rm --project <id> --reason … 잔해 프로젝트를 원장에서 지운다(--yes 없이는 세기만 한다)
+  fd project register [--server <서버>] [--as <이름>]
+                                          이 저장소를 설정의 서버 항목에 묶는다(요청이 그 서버로 간다)
+  fd project unregister                   이 저장소의 묶기를 지운다
   fd alloc <counter>                      원자 발번
   fd doctor                               이 머신과 서버의 축을 실제로 잰다
+  fd login [<url>] [--name <서버>]        기기 코드로 기기 토큰을 받는다(브라우저에서 코드를 넣는다). 토큰은 그 주소에만 실린다
+  fd logout [--server <서버>]             서버에서 이 기기를 철회하고 토큰 파일을 지운다(못 닿으면 안 지운다)
+  fd whoami                               지금 요청이 가는 서버와 서버가 읽은 계정 · 기기를 낸다
   fd admin bootstrap --login <이름>        관리자 0명인 서버에 FD_TOKEN 으로 첫 관리자를 만든다(로그인 코드를 한 번 보인다)
   fd admin recover <login> [--db <원장>]  서버 컨테이너 안에서 원장을 직접 열어 그 관리자의 새 로그인 코드를 낸다
 
@@ -189,6 +195,12 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		return app.runAlloc(ctx, args[1:], stdout)
 	case "setup":
 		return app.runSetup(ctx, args[1:], stdout)
+	case "login":
+		return app.runLogin(ctx, args[1:], stdout)
+	case "logout":
+		return app.runLogout(ctx, args[1:], stdout)
+	case "whoami":
+		return app.runWhoAmI(ctx, args[1:], stdout)
 	case "doctor":
 		return app.runDoctor(ctx, args[1:], stdout)
 	case "admin":

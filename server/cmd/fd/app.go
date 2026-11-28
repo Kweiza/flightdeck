@@ -78,13 +78,14 @@ func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin
 		host = "unknown"
 		warn = strings.TrimSpace(warn + " · hostname 을 못 읽었다: " + herr.Error())
 	}
-	cli := newClient(sd, env, home, log)
+	// ★ 프로젝트 좌표를 클라이언트보다 먼저 푼다 - 요청이 갈 서버를 이 저장소의 묶기(설정 repos[])가 고른다.
+	proj := resolveProject(env, cwd)
+	cli := newClientFor(sd, env, home, proj.CommonDir, log)
 	// 설정 파일의 경고(깨졌다·권한이 넓다)를 같은 자리로 합류시킨다 —
 	// notice 는 "도구가 스스로 못 한 것"의 자리이고, 조용히 사라지면 안 된다.
 	if w := strings.TrimSpace(cli.Endpoint.Warn); w != "" {
 		warn = strings.TrimSpace(warn + " · " + w)
 	}
-	proj := resolveProject(env, cwd)
 	// ★ **프로젝트 좌표를 못 푼 사실도 같은 자리로 합류시킨다.** 그것이 없으면 이 고침이
 	// 「조용한 오등록」을 「조용한 무등록」으로 바꾸는 데 그친다 — 셋 중 둘이 침묵하기 때문이다:
 	// 훅은 서버 거절을 log.Warn 으로 삼키고(훅이 세션을 막으면 안 된다), MCP 는 도구를

@@ -130,9 +130,7 @@ func setupSwitchHarness(t *testing.T) (h *harness, env map[string]string, cfgPat
 	}
 	delete(env, "FD_TOKEN")
 	cfgPath, _ = ConfigPath(envOf(env), h.home)
-	if err := SaveConfig(cfgPath, Config{Token: oldTok}); err != nil {
-		t.Fatal(err)
-	}
+	saveServer(t, cfgPath, h.srv.URL, oldTok)
 	if code, out := h.runEnv(env, "", "open"); code != 0 {
 		t.Fatalf("옛 토큰으로 세션 열기 실패(%d): %s", code, out)
 	}
@@ -169,7 +167,7 @@ func TestSetupDrainsTheOutboxWithTheOldTokenBeforeSwitching(t *testing.T) {
 	if !strings.Contains(out, "옛 자격증명으로 비웠다") {
 		t.Errorf("바꾸기 전에 비운 사실을 안 말한다:\n%s", out)
 	}
-	if cfg, _, _ := LoadConfig(cfgPath); cfg.Token != switchedToken {
+	if storedTokenOf(cfgPath) != switchedToken {
 		t.Fatal("비운 뒤 새 토큰이 저장되지 않았다")
 	}
 }
@@ -187,7 +185,7 @@ func TestSetupRefusesToSwitchWhileTheOutboxHoldsTheCurrentCredential(t *testing.
 		!strings.Contains(out, "fd status") || !strings.Contains(out, "--"+holdOutboxFlag) {
 		t.Errorf("거절이 남은 줄 수 · 비우는 법 · 넘어가는 플래그를 안 말한다:\n%s", out)
 	}
-	if cfg, _, _ := LoadConfig(cfgPath); cfg.Token == switchedToken {
+	if storedTokenOf(cfgPath) == switchedToken {
 		t.Fatal("거절했다면서 새 토큰을 저장했다")
 	}
 
@@ -203,7 +201,7 @@ func TestSetupRefusesToSwitchWhileTheOutboxHoldsTheCurrentCredential(t *testing.
 	} else if srv, who := OutboxBinding(h.srv.URL, "old-shared-token-before-the-switch"); pend[0].Server != srv || pend[0].Principal != who {
 		t.Errorf("남은 줄이 옛 자격증명에 안 묶였다(%s · %s) - 새 토큰이 그 줄을 재생한다", pend[0].Server, pend[0].Principal)
 	}
-	if cfg, _, _ := LoadConfig(cfgPath); cfg.Token != switchedToken {
+	if storedTokenOf(cfgPath) != switchedToken {
 		t.Fatal("새 토큰이 저장되지 않았다")
 	}
 
@@ -235,10 +233,16 @@ func TestSetupSwitchIgnoresEntriesHeldByAnotherCredential(t *testing.T) {
 	if code, out := h.runEnv(env, "", "setup", "--token", switchedToken); code != 0 {
 		t.Fatalf("다른 자격증명의 보류 줄 때문에 바꾸기를 거절했다(%d):\n%s", code, out)
 	}
-	if cfg, _, _ := LoadConfig(cfgPath); cfg.Token != switchedToken {
+	if storedTokenOf(cfgPath) != switchedToken {
 		t.Fatal("새 토큰이 저장되지 않았다")
 	}
 	if pend, err := ob.List(); err != nil || len(pend) != 1 {
 		t.Fatalf("보류 줄이 사라졌다(%d건, err=%v)", len(pend), err)
 	}
+}
+
+// storedTokenOf 는 첫 서버(default)의 토큰 파일 값이다(없으면 빈 글).
+func storedTokenOf(cfgPath string) string {
+	st, _, _ := LoadToken(cfgPath, DefaultServerName)
+	return st.Token
 }

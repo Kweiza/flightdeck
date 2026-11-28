@@ -85,14 +85,15 @@ func bindingOf(e OutboxEntry) string { return e.Server + "\x00" + e.Principal }
 // 대소문자는 안 접는다 - 경로는 대소문자를 가린다.
 func OutboxBinding(serverURL, token string) (server, principal string) {
 	server = strings.TrimRight(strings.TrimSpace(serverURL), "/")
-	if u, err := url.Parse(server); err == nil && u.Scheme != "" && u.Host != "" {
+	if origin, ok := OriginOf(server); ok {
+		u, _ := url.Parse(server) // OriginOf 가 이미 해석했다
 		base := ""
 		if p := strings.TrimSpace(u.Path); p != "" {
 			if base = path.Clean("/" + p); base == "/" {
 				base = ""
 			}
 		}
-		server = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + originPort(u) + base
+		server = origin + base
 	}
 	principal = "none"
 	if t := strings.TrimSpace(token); t != "" {
@@ -118,7 +119,7 @@ func (e *ReplayBindingMismatch) Error() string { return e.Reason }
 // ★ 묶음이 빈 줄(이 칸이 생기기 전에 쌓인 것)은 **보내지 않는다.** 재생은 그 줄을 먼저 지금 설정의 묶음으로 찍고(adoptUnbound -
 // 판을 올린 순간의 자격증명이 그 줄을 쓴 자격증명이라는 전제다) 그 뒤로는 묶인 줄과 같이 다룬다. 여기까지 빈 채로 왔으면 찍기가
 // 실패한 것이고, 찍지 않은 채 보내면 다음에 토큰이 바뀐 뒤 새 자격증명이 그 줄을 다시 찍어 보낸다 - 묶음이 없던 때의 구멍 그대로다.
-// 토큰을 바꾸는 CLI 자리(fd setup)는 지금 묶음의 줄이 남아 있으면 바꾸지 않는다(setupCredentialSwitch).
+// 토큰을 바꾸는 CLI 자리(fd setup)는 지금 묶음의 줄이 남아 있으면 바꾸지 않는다(credentialSwitch).
 func JudgeReplayBinding(e OutboxEntry, server, principal string) (bool, string) {
 	if unbound(e) {
 		return false, fmt.Sprintf("자격증명 묶음이 안 찍힌 줄이다(재생이 지금 자격증명을 찍지 못했다) - 찍지 않은 채 보내지 않는다. "+

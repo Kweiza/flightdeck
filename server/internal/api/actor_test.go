@@ -266,7 +266,8 @@ func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 		}
 	}
 	t.Logf("감사한 쓰기 %d개: REST %d · 원장에 쓰는 GET %d · 화면 %d · 세션 이전 면제 %d", len(targets), rest, sideGETs, screen, exempt)
-	if rest < 26 || sideGETs != 1 || screen != 4 || exempt != 2 {
+	// 면제 넷: 화면 로그인 · 로그아웃과 기기 코드 흐름의 둘(코드 내기 · 교환 - 아직 토큰이 없는 기기가 부른다, JudgePreSessionPath).
+	if rest < 26 || sideGETs != 1 || screen != 4 || exempt != 4 {
 		t.Fatalf("REST %d · GET %d · 화면 %d · 면제 %d - 등록 훑기가 무너졌거나 면제가 늘었다", rest, sideGETs, screen, exempt)
 	}
 

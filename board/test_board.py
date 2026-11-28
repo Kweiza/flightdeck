@@ -263,6 +263,35 @@ AUTH = {"secret": SECRET, "owner_logins": [OWNER]}
 TS = "board.example.ts.net:37430"
 
 
+class FdEndpoint(unittest.TestCase):
+    """보드가 fd 에 싣는 주소 · 토큰(fd 클라이언트 설정 판 1 · 판 2). 저장된 토큰은 받은 origin 으로만 간다."""
+
+    TOK = {"default": {"origin": "https://fd.example.internal:7420", "token": "t-device"}}
+    V2 = {"schema": 2, "servers": [{"name": "default", "url": "https://FD.example.internal:7420/"}], "repos": []}
+
+    def test_v2_reads_the_token_file_of_the_first_server(self):
+        self.assertEqual(B.endpoint_of(self.V2, self.TOK.get), ("https://FD.example.internal:7420", "t-device"))
+
+    def test_v2_never_sends_a_token_to_another_origin(self):
+        self.assertEqual(B.endpoint_of(self.V2, self.TOK.get, "https://other.example:7420"), ("https://other.example:7420", ""))
+        moved = {"default": {"origin": "https://old.example:7420", "token": "t-old"}}
+        self.assertEqual(B.endpoint_of(self.V2, moved.get)[1], "")
+
+    def test_env_token_wins_when_given(self):
+        self.assertEqual(B.endpoint_of(self.V2, self.TOK.get, "https://other.example:7420", "t-env"), ("https://other.example:7420", "t-env"))
+
+    def test_v1_keeps_working(self):
+        v1 = {"url": "http://127.0.0.1:7420", "token": "t-shared"}
+        self.assertEqual(B.endpoint_of(v1, {}.get), ("http://127.0.0.1:7420", "t-shared"))
+        self.assertEqual(B.endpoint_of({"token": "t-shared"}, {}.get), ("http://127.0.0.1:7420", "t-shared"))
+        self.assertEqual(B.endpoint_of(v1, {}.get, "http://elsewhere.example:7420")[1], "")
+
+    def test_origin_matches_the_go_client(self):
+        self.assertEqual(B.origin_of("HTTPS://Fd.Example:443/x"), "https://fd.example:443")
+        self.assertEqual(B.origin_of("http://[::1]:7420"), "http://::1:7420")
+        self.assertEqual(B.origin_of("no-scheme"), "")
+
+
 class Embed(unittest.TestCase):
     def test_allowlist(self):
         ok = lambda u: B.embed_allowed(u, "tail0.ts.net", {8000})[0]

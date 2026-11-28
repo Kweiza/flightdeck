@@ -168,7 +168,12 @@ type Client struct {
 // CLI·훅·MCP 가 각자 다른 규칙을 갖게 되고, 이 레포는 "같은 판정을 두 자리에 두면
 // 한쪽만 고칠 때 조용히 어긋난다"를 세 번 겪었다.
 func newClient(sd StateDir, get func(string) (string, bool), home string, log *slog.Logger) *Client {
-	ep := ResolveEndpoint(get, home)
+	return newClientFor(sd, get, home, "", log)
+}
+
+// newClientFor 는 저장소(git 공통 디렉토리 commonDir - 비면 묶기 없음) 하나의 요청을 실을 클라이언트다. 서버 고르기는 ResolveEndpointFor 다.
+func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir string, log *slog.Logger) *Client {
+	ep := ResolveEndpointFor(get, home, commonDir)
 	url, token := ep.URL, ep.Token
 	timeout := 5 * time.Second
 	if v, ok := get("FD_TIMEOUT"); ok {

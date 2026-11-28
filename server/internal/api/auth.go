@@ -104,9 +104,16 @@ const SessionCookieName = "fd_session"
 //
 // ★ **메서드를 안 본다.** GET /login 도 세션 이전이다.
 //
+// ★ 기기 코드 흐름의 두 경로(코드 내기 · 토큰 교환)도 같은 이유로 여기 있다: 그것을 부르는 기기는 아직 토큰이 없다(fd login 이 그
+// 토큰을 받는 길이다). 교환 응답은 기기 토큰 원값이라 멱등 표에 들어가면 원장에 평문으로 산다 - 멱등 밖인 이유가 하나 더 있다.
+//
 // ★ /healthz 는 여기 **없다.** 그것은 읽기 하나이고 멱등과 무관하다 - 인증 게이트만 그 경로를 따로 앞에서 보낸다.
 func JudgePreSessionPath(path string) bool {
-	return path == "/login" || path == "/logout"
+	switch path {
+	case "/login", "/logout", DeviceCodePath, DeviceTokenPath:
+		return true
+	}
+	return false
 }
 
 // JudgeLoginAction 은 이 경로에서 뜬 폼의 action 이 가리켜야 할 **상대경로**다. 순수 함수다.

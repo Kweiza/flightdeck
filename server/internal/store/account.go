@@ -35,14 +35,20 @@ const OwnerAccountID = "owner"
 // 결말 표시가 커밋인 행만 받는다(PayloadCommitted) - 롤백된 시도와 결말 표시가 없는 행은 소유자를 확정한 근거가 아니다(표시 이전의
 // 예약 이벤트는 롤백 뒤에도 흘렀다). 계정 행이 없는 기록도 건너뛴다. 지금 판의 기록은 계정과 같은 트랜잭션에서 쓴다(BootstrapAdmin).
 func (s *Store) OwnerAccount(ctx context.Context) (string, error) {
+	return ownerAccount(ctx, s.db)
+}
+
+// ownerAccount 는 q 가 보는 원장의 소유자 계정이다(OwnerAccount 의 본체). 쓰기 트랜잭션 안의 판정(기기 로그인의 옛 기기 이어 붙이기 -
+// ExchangeDeviceCode)이 같은 규칙을 그 트랜잭션의 스냅숏으로 읽는다.
+func ownerAccount(ctx context.Context, q Reader) (string, error) {
 	var owner int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM account WHERE id = ?`, OwnerAccountID).Scan(&owner); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM account WHERE id = ?`, OwnerAccountID).Scan(&owner); err != nil {
 		return "", fmt.Errorf("소유자 계정 조회 실패: %w", err)
 	}
 	if owner > 0 {
 		return OwnerAccountID, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM event WHERE kind = ? ORDER BY id`, EventAccountBootstrap)
+	rows, err := q.QueryContext(ctx, `SELECT payload FROM event WHERE kind = ? ORDER BY id`, EventAccountBootstrap)
 	if err != nil {
 		return "", fmt.Errorf("부트스트랩 기록 조회 실패: %w", err)
 	}
@@ -67,7 +73,7 @@ func (s *Store) OwnerAccount(ctx context.Context) (string, error) {
 	}
 	for _, id := range cands {
 		var n int
-		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM account WHERE id = ?`, id).Scan(&n); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM account WHERE id = ?`, id).Scan(&n); err != nil {
 			return "", fmt.Errorf("소유자 계정 조회 실패: %w", err)
 		}
 		if n > 0 {

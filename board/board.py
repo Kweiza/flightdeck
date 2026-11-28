@@ -602,8 +602,57 @@ def tail_bytes(path, lines):
 
 # ---- fd ------------------------------------------------------------------
 
+FD_DEFAULT_URL = "http://127.0.0.1:7420"
+SERVER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+def origin_of(url):
+    """주소의 체계 · 호스트 · 포트(fd 클라이언트의 OriginOf 와 같은 꼴). 못 읽으면 빈 글."""
+    try:
+        u = urllib.parse.urlsplit((url or "").strip().rstrip("/"))
+        port = u.port
+    except ValueError:
+        return ""
+    if not u.scheme or not u.hostname:
+        return ""
+    scheme = u.scheme.lower()
+    return "%s://%s:%s" % (scheme, u.hostname.lower(), port or (443 if scheme == "https" else 80))
+
+
+def read_token_file(name):
+    """fd 설정 판 2 의 토큰 파일(설정 옆 tokens/<서버 이름>, {"origin", "token"}). 없거나 깨졌으면 None."""
+    if not SERVER_NAME_RE.match(name or ""):
+        return None
+    try:
+        with open(os.path.join(os.path.dirname(CONFIG), "tokens", name)) as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def endpoint_of(cfg, token_of, env_url="", env_token=""):
+    """(fd 주소, 토큰). 순수 함수(token_of 는 토큰 파일 읽기). fd 클라이언트의 ResolveEndpoint 와 같은 규칙:
+    주소는 FD_URL > 설정(판 2 는 servers[0], 판 1 은 url) > 기본. 토큰은 FD_TOKEN > 요청 주소와 같은 origin 에서 받은 저장된 토큰 > 없음
+    - 셸에 남은 FD_URL 이 저장된 토큰을 다른 호스트로 싣지 않는다."""
+    if cfg.get("schema") == 2:
+        servers = cfg.get("servers") or [{}]
+        srv = servers[0] if isinstance(servers[0], dict) else {}
+        url = (srv.get("url") or FD_DEFAULT_URL).rstrip("/")
+        tok = token_of(srv.get("name") or "") or {}
+        stored, bound = tok.get("token") or "", tok.get("origin") or ""
+    else:
+        url = (cfg.get("url") or FD_DEFAULT_URL).rstrip("/")
+        stored, bound = cfg.get("token") or "", origin_of(url)
+    if env_url:
+        url = env_url.rstrip("/")
+    if env_token:
+        return url, env_token
+    return url, stored if stored and bound == origin_of(url) else ""
+
+
 def fd_config():
-    """(fd 주소, 토큰). 환경 FD_URL · FD_TOKEN 이 있으면 그것, 없으면 fd 클라이언트 설정 파일(요청마다 다시 읽음)."""
+    """(fd 주소, 토큰). 환경 FD_URL · FD_TOKEN 이 있으면 그것, 없으면 fd 클라이언트 설정 파일(요청마다 다시 읽음, 판 1 · 판 2)."""
     cfg = {}
     try:
         with open(CONFIG) as f:
@@ -611,8 +660,7 @@ def fd_config():
     except (OSError, ValueError):
         if not (env("FD_URL") and env("FD_TOKEN")):
             raise
-    url = env("FD_URL", cfg.get("url") or "http://127.0.0.1:7420")
-    return url.rstrip("/"), env("FD_TOKEN", cfg.get("token") or "")
+    return endpoint_of(cfg if isinstance(cfg, dict) else {}, read_token_file, env("FD_URL"), env("FD_TOKEN"))
 
 
 def fd_call(method, path, body=None, **query):

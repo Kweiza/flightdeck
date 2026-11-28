@@ -128,9 +128,7 @@ func TestProductionShapedClientsStillReachTheirServer(t *testing.T) {
 	}
 	tok := strings.Repeat("k", 32)
 	path, _ := ConfigPath(envOf(env), h.home)
-	if err := SaveConfig(path, Config{URL: srv.URL, Token: tok}); err != nil {
-		t.Fatal(err)
-	}
+	saveServer(t, path, srv.URL, tok)
 	cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), h.home, quietLogger())
 	if !strings.HasPrefix(cli.URL, "http://127.0.0.1:") {
 		t.Fatalf("전제가 깨졌다 - 주소가 루프백 http 가 아니다: %s", cli.URL)

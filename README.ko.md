@@ -191,6 +191,21 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 
 각 변수의 함정과 이유는 [서버 운영](docs/server.ko.md)에 있다.
 
+**세션 설정 파일(판 2).** `~/.flightdeck/config.json` 은 서버 목록(`servers[]`)과 저장소 묶기(`repos[]`)를 적고 **토큰은 담지 않는다** —
+서버마다 `~/.flightdeck/tokens/<서버 이름>`(0600)에 그 토큰을 받은 주소와 함께 둔다. 요청은 주소의 체계 · 호스트 · 포트가 그 주소와
+같을 때만 저장된 토큰을 싣는다. 그래서 `FD_URL` 로 다른 주소를 주면 저장된 토큰은 안 따라가고, 그 주소에 토큰을 보내려면 `FD_TOKEN` 을
+함께 준다. 옛 판(`{url, token}`)은 처음 읽을 때 서버 `default` 하나로 옮기고, 원본은 `config.json.v1.bak` 으로 남긴다.
+
+```bash
+fd login https://fd.example.internal:7420   # 브라우저에서 보이는 코드를 넣어 기기 토큰을 받는다(--name 으로 서버 이름)
+fd whoami                                    # 지금 요청이 가는 서버와 서버가 읽은 계정 · 기기
+fd project register                          # 이 저장소를 첫 서버(또는 --server)에 묶는다
+fd logout                                    # 서버에서 이 기기를 철회하고 토큰 파일을 지운다
+```
+
+기기 id 는 이 머신의 machine-id 다 — 로그인 전에 이 머신이 연 세션이 로그인 뒤에도 이어진다. `fd login` · `fd logout` 은
+`fd setup --token` 과 같은 관문을 지난다: 지금 자격증명으로 쌓인 아웃박스 줄이 남아 있으면 바꾸지 않는다(`--hold-outbox`).
+
 `FD_LANG=en` 은 **출력 경계에서** 옮긴다 — 보드, 대시보드, add·next·pick·note·finish·show, land,
 꼬리, Stop 처방이 1차 범위다. 번역표(`server/internal/lang/catalog.go`)에 없는 줄은 **줄째 한국어로**
 남는다(반쪽 번역을 안 낸다). `fd doctor`·로그인 화면·드문 진단 문구는 아직 한국어다.
@@ -259,7 +274,7 @@ EOF
    거기에 더해 도는 서버의 compose 프로젝트(p) · 자리(w)를 이 셸에 읽는다. 둘 다 끝 줄이 새 셸에서 다시 줄 값이다.'
 fdc() {
   if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
-  FD_TOKEN="${FD_TOKEN:-$(cat ~/.flightdeck/token 2>/dev/null || sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' ~/.flightdeck/config.json 2>/dev/null)}" \
+  FD_TOKEN="${FD_TOKEN:-$(cat ~/.flightdeck/token 2>/dev/null || cat ~/.flightdeck/config.json.v1.bak ~/.flightdeck/config.json 2>/dev/null | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' | head -n 1)}" \
   FD_UID="${FD_UID:-$(id -u)}" FD_GID="${FD_GID:-$(id -g)}" \
   COMPOSE_ENV_FILES="${FDC_ENV:-$([ ! -e /etc/flightdeck/compose.env ] || echo /etc/flightdeck/compose.env)}" docker compose "$@"
 }

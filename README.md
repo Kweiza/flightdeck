@@ -200,6 +200,23 @@ The server reads environment variables through compose; sessions read `~/.flight
 
 The traps behind each one are in [Running the server](docs/server.md).
 
+**Session config file (format 2).** `~/.flightdeck/config.json` lists the servers (`servers[]`) and the repo bindings (`repos[]`) and
+**holds no token**: each server's token lives in `~/.flightdeck/tokens/<server name>` (0600) together with the address it was issued
+for. A request carries a stored token only when its scheme, host and port match that address. So pointing `FD_URL` at another address
+leaves the stored token behind; to send a token there, give `FD_TOKEN` too. The old format (`{url, token}`) becomes a single server
+`default` on first read, and the original is kept as `config.json.v1.bak`.
+
+```bash
+fd login https://fd.example.internal:7420   # enter the code shown in the browser to get a device token (--name names the server)
+fd whoami                                    # which server requests go to, and the account and device it sees
+fd project register                          # bind this repo to the first server (or --server)
+fd logout                                    # revoke this device on the server and delete the token file
+```
+
+The device id is this machine's machine-id, so sessions this machine opened before logging in carry on afterwards. `fd login` and
+`fd logout` pass the same gate as `fd setup --token`: they do not switch while outbox entries queued under the current credential
+remain (`--hold-outbox`).
+
 `FD_LANG=en` translates **at the output boundary**: the board, the dashboard, add · next · pick · note ·
 finish · show, land, the tail and Stop prescriptions are covered first. A line the table
 (`server/internal/lang/catalog.go`) does not cover stays in Korean as a whole — no half-translated
@@ -277,7 +294,7 @@ EOF
    shell. The last line of each is what to give again in a new shell.'
 fdc() {
   if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
-  FD_TOKEN="${FD_TOKEN:-$(cat ~/.flightdeck/token 2>/dev/null || sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' ~/.flightdeck/config.json 2>/dev/null)}" \
+  FD_TOKEN="${FD_TOKEN:-$(cat ~/.flightdeck/token 2>/dev/null || cat ~/.flightdeck/config.json.v1.bak ~/.flightdeck/config.json 2>/dev/null | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' | head -n 1)}" \
   FD_UID="${FD_UID:-$(id -u)}" FD_GID="${FD_GID:-$(id -g)}" \
   COMPOSE_ENV_FILES="${FDC_ENV:-$([ ! -e /etc/flightdeck/compose.env ] || echo /etc/flightdeck/compose.env)}" docker compose "$@"
 }

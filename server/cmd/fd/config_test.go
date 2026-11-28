@@ -57,9 +57,7 @@ func TestConfigPathHonoursExplicitStateDir(t *testing.T) {
 func TestResolveEndpointPrefersEnvOverFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	if err := SaveConfig(path, Config{URL: "http://file:7420", Token: "file-token"}); err != nil {
-		t.Fatalf("저장 실패: %v", err)
-	}
+	saveServer(t, path, "http://file:7420", "file-token")
 
 	cases := []struct {
 		name      string
@@ -91,11 +89,28 @@ func TestResolveEndpointPrefersEnvOverFile(t *testing.T) {
 			urlSrc:    "기본값",
 		},
 		{
-			// 축이 따로 논다 — URL 만 환경으로 덮고 토큰은 파일에서 오는 조합이 실제로 있다.
-			name:      "축마다 따로 이긴다",
+			// ★ 주소만 FD_URL 로 덮으면 저장된 토큰은 따라가지 않는다 - 그 토큰은 http://file:7420 에서 받은 것이다. 앞선 판은 여기서
+			//   file-token 을 env 호스트로 실어 보냈다(셸에 남은 FD_URL 하나가 기기 토큰을 다른 호스트로 보낸다).
+			name:      "FD_URL 이 다른 origin 이면 저장된 토큰을 안 싣는다",
 			env:       map[string]string{"FD_STATE_DIR": dir, "FD_URL": "http://env:7420"},
 			wantURL:   "http://env:7420",
+			wantToken: "",
+			urlSrc:    "FD_URL",
+		},
+		{
+			// 같은 origin 을 다른 글자로 적은 FD_URL(대문자 · 끝 슬래시)은 그 서버다 - 저장된 토큰이 실린다.
+			name:      "FD_URL 이 같은 origin 이면 저장된 토큰을 싣는다",
+			env:       map[string]string{"FD_STATE_DIR": dir, "FD_URL": "http://FILE:7420/"},
+			wantURL:   "http://FILE:7420",
 			wantToken: "file-token",
+			urlSrc:    "FD_URL",
+		},
+		{
+			// FD_TOKEN 은 명시했을 때만, 그리고 명시했으면 어느 주소로든 그것이 실린다(이 실행 한 번의 덮어쓰기).
+			name:      "FD_URL 과 FD_TOKEN 을 함께 주면 둘 다 환경",
+			env:       map[string]string{"FD_STATE_DIR": dir, "FD_URL": "http://env:7420", "FD_TOKEN": "env-token"},
+			wantURL:   "http://env:7420",
+			wantToken: "env-token",
 			urlSrc:    "FD_URL",
 		},
 	}
@@ -146,36 +161,63 @@ func TestMissingConfigIsNotAnError(t *testing.T) {
 
 // ── 저장 ────────────────────────────────────────────────────────────────────
 
-// 토큰은 비밀이라 소유자 전용으로 쓴다.
+// 토큰은 비밀이라 소유자 전용으로 쓴다. 설정 파일에는 토큰이 없다 - 토큰 파일에 origin 과 함께 있다.
 func TestSaveConfigWritesOwnerOnly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "config.json")
-	if err := SaveConfig(path, Config{URL: "http://x:7420", Token: "s3cret"}); err != nil {
-		t.Fatalf("저장 실패: %v", err)
+	saveServer(t, path, "http://x:7420", "s3cret")
+	for _, p := range []string{path, TokenPath(path, DefaultServerName)} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat 실패: %v", err)
+		}
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Errorf("%s 권한이 %04o 다 — 0600 이어야 한다", filepath.Base(p), perm)
+		}
 	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat 실패: %v", err)
+	if fi, err := os.Stat(filepath.Dir(TokenPath(path, DefaultServerName))); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("토큰 디렉토리 권한이 0700 이 아니다: %v %v", fi, err)
 	}
-	if perm := fi.Mode().Perm(); perm != 0o600 {
-		t.Errorf("권한이 %04o 다 — 0600 이어야 한다(토큰이 들어 있다)", perm)
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "s3cret") {
+		t.Errorf("설정 파일에 토큰 원값이 있다: %s", raw)
 	}
 	got, _, warn := LoadConfig(path)
-	if got.URL != "http://x:7420" || got.Token != "s3cret" {
+	if len(got.Servers) != 1 || got.Servers[0].URL != "http://x:7420" {
 		t.Errorf("왕복이 안 맞는다: %+v (warn=%q)", got, warn)
+	}
+	st, found, _ := LoadToken(path, DefaultServerName)
+	if !found || st.Token != "s3cret" || st.Origin != "http://x:7420" {
+		t.Errorf("토큰 파일 왕복이 안 맞는다: %+v found=%v", st, found)
+	}
+}
+
+// saveServer 는 서버 항목 하나(default)와 그 토큰 파일을 쓴다. token 이 비면 토큰 파일을 안 쓴다.
+func saveServer(t *testing.T, path, url, token string) {
+	t.Helper()
+	if err := SaveConfig(path, Config{Servers: []ServerEntry{{Name: DefaultServerName, URL: url}}}); err != nil {
+		t.Fatalf("설정 저장 실패: %v", err)
+	}
+	if token == "" {
+		return
+	}
+	origin, ok := OriginOf(url)
+	if !ok {
+		t.Fatalf("origin 을 못 읽었다: %q", url)
+	}
+	if err := SaveToken(path, DefaultServerName, StoredToken{Origin: origin, Token: token}); err != nil {
+		t.Fatalf("토큰 저장 실패: %v", err)
 	}
 }
 
 // 권한이 넓으면 **경고하되 거절하지 않는다** — 못 읽으면 도구가 멈추고, 멈추는 쪽이 더 나쁘다.
 func TestWideOpenConfigWarnsButStillLoads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	if err := SaveConfig(path, Config{URL: "http://x:7420", Token: "s3cret"}); err != nil {
-		t.Fatalf("저장 실패: %v", err)
-	}
+	saveServer(t, path, "http://x:7420", "s3cret")
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatalf("chmod 실패: %v", err)
 	}
 	got, _, warn := LoadConfig(path)
-	if got.URL != "http://x:7420" {
+	if len(got.Servers) != 1 || got.Servers[0].URL != "http://x:7420" {
 		t.Errorf("권한이 넓다고 값을 안 냈다: %+v", got)
 	}
 	if !strings.Contains(warn, "권한") {
@@ -188,7 +230,7 @@ func TestSaveConfigDoesNotLeaveTempFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 	for i := 0; i < 3; i++ {
-		if err := SaveConfig(path, Config{URL: "http://x:7420"}); err != nil {
+		if err := SaveConfig(path, Config{Servers: []ServerEntry{{Name: DefaultServerName, URL: "http://x:7420"}}}); err != nil {
 			t.Fatalf("저장 실패: %v", err)
 		}
 	}
