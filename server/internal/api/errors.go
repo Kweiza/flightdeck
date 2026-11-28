@@ -147,6 +147,17 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 선점을 든 카드를 닫으려 했다(service.SetState). 아무것도 쓰기 전의 거절이다.
+	var holds *store.SessionHoldsClaimsError
+	if errors.As(err, &holds) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     "session_holds_claims",
+			Message:  holds.Error(),
+			Guidance: "선점을 먼저 풀어라 - 그 세션이면 fd finish <항목> 이나 fd pick --leave \"사유\", 남의 세션이면 사유를 달아 회수(fd claim release --item <항목> --reason \"…\")한 뒤 닫아라.",
+		}
+	}
+
 	var claimRefused *store.ClaimRefusedError
 	if errors.As(err, &claimRefused) {
 		return Classified{

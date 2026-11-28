@@ -81,6 +81,9 @@ func TestJudgeReplayFailureSeparatesPermanentFromTransient(t *testing.T) {
 		// ★ 복구 가능한 인증 거절(계정 일시 중지 · 토큰 철회)은 서버가 그 줄이 아니라 자격증명을 거절한 것이다 - 다시 켜면 통한다.
 		{"401 은 남긴다", &APIError{Status: 401, Code: "unauthorized", Message: "계정이 꺼졌다"}, 0, false},
 		{"401 은 오래돼도 안 접는다", fmt.Errorf("재생: %w", &APIError{Status: 401, Code: "unauthorized"}), maxReplayTries - 1, false},
+		// ★ 영구 철회(서버 코드 credential_revoked · credential_unknown)는 격리하지 않되 복구 대기다 - 같은 토큰으로는 다시 안 통한다.
+		{"401 철회는 접지 않는다", &APIError{Status: 401, Code: "credential_revoked"}, maxReplayTries - 1, false},
+		{"401 모르는 토큰도 접지 않는다", &APIError{Status: 401, Code: "credential_unknown"}, 0, false},
 		// 남의 세션은 판정의 축(세션의 기기)이 안 바뀐다 - 몇 번을 보내도 같다.
 		{"403 session_not_yours 는 영구다", &APIError{Status: 403, Code: "session_not_yours", Message: "남의 기기 세션"}, 0, true},
 	}
@@ -99,6 +102,22 @@ func TestJudgeReplayFailureSeparatesPermanentFromTransient(t *testing.T) {
 		if strings.TrimSpace(v.Reason) == "" {
 			t.Errorf("%s: 사유가 비었다 — 사유 없는 판정은 다음 사람이 못 뒤집는다", c.name)
 		}
+	}
+	// 복구 대기는 **서버 코드로만** 가른다 - 상태코드 · 사유 문장으로는 일시 중지와 철회를 못 가른다.
+	for _, c := range []struct {
+		code string
+		want bool
+	}{{"credential_revoked", true}, {"credential_unknown", true}, {"account_disabled", false}, {"unauthorized", false}, {"", false}} {
+		v := JudgeReplayFailure(&APIError{Status: 401, Code: c.code, Message: "토큰이 철회됐다"}, 0)
+		if v.Recovery != c.want || v.Counts || v.Permanent {
+			t.Errorf("401 %q: Recovery=%v(%v 여야 한다) Counts=%v Permanent=%v", c.code, v.Recovery, c.want, v.Counts, v.Permanent)
+		}
+		if c.want && !strings.HasPrefix(v.Reason, "복구 대기") {
+			t.Errorf("401 %q: 사유가 복구 대기로 시작하지 않는다: %s", c.code, v.Reason)
+		}
+	}
+	if v := JudgeReplayFailure(&APIError{Status: 403, Code: "credential_revoked"}, 0); v.Recovery {
+		t.Errorf("401 이 아닌 응답을 복구 대기로 봤다: %+v", v)
 	}
 	if v := JudgeReplayFailure(nil, 0); v.Permanent || v.Reason != "" {
 		t.Errorf("오류가 없는데 판정을 냈다: %+v", v)
@@ -290,5 +309,58 @@ func TestUnauthorizedReplayHoldsWithoutCountingOrQuarantine(t *testing.T) {
 	}
 	if rej, _ := ob.Rejected(); len(rej) != 0 {
 		t.Errorf("401 인데 %d건을 격리했다: %+v", len(rej), rej)
+	}
+}
+
+// TestRevokedCredentialMarksTheBindingAsRecoveryWait 는 고침 2 의 항목 6 이다: 서버가 자격증명을 영구로 거절하면(credential_revoked)
+// 줄은 격리 · 횟수 없이 남되 그 묶음이 복구 대기로 표시되고(Recoveries · RecoveryNotes - doctor · status 가 찍는 줄), 일시 중지(코드
+// 없음 · account_disabled)는 표시를 안 남기며, 같은 묶음의 줄이 다시 통하면 표시가 지워진다.
+func TestRevokedCredentialMarksTheBindingAsRecoveryWait(t *testing.T) {
+	ob := mkOutbox(t)
+	for _, k := range []string{"a", "b"} {
+		if err := ob.Append(entry(k)); err != nil {
+			t.Fatalf("적재 실패: %v", err)
+		}
+	}
+	paused := func(_ context.Context, e OutboxEntry) error {
+		return &APIError{Status: http.StatusUnauthorized, Code: "account_disabled", Message: "계정이 꺼졌다"}
+	}
+	if _, err := ob.Replay(context.Background(), paused); err != nil {
+		t.Fatal(err)
+	}
+	if ws, err := ob.Recoveries(); err != nil || len(ws) != 0 {
+		t.Fatalf("일시 중지인데 복구 대기 표시가 %d개다(%v)", len(ws), err)
+	}
+	revoked := func(_ context.Context, e OutboxEntry) error {
+		return &APIError{Status: http.StatusUnauthorized, Code: "credential_revoked", Message: "기기 토큰이 철회됐다"}
+	}
+	res, err := ob.Replay(context.Background(), revoked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sent != 0 || res.Rejected != 0 || res.Remaining != 2 {
+		t.Fatalf("철회: 보냄=%d 격리=%d 남음=%d - 0/0/2 여야 한다", res.Sent, res.Rejected, res.Remaining)
+	}
+	pend, _ := ob.List()
+	if len(pend) != 2 || pend[0].Tries != 0 || pend[1].Tries != 0 {
+		t.Errorf("철회를 횟수에 셌다: %+v", pend)
+	}
+	if rej, _ := ob.Rejected(); len(rej) != 0 {
+		t.Errorf("철회인데 %d건을 격리했다", len(rej))
+	}
+	ws, err := ob.Recoveries()
+	if err != nil || len(ws) != 1 || ws[0].Server != pend[0].Server || ws[0].Principal != pend[0].Principal {
+		t.Fatalf("복구 대기 표시가 그 묶음 하나여야 한다: %+v (%v)", ws, err)
+	}
+	notes := ob.RecoveryNotes(pend)
+	if len(notes) != 1 || !strings.Contains(notes[0], "복구 대기 2건") || !strings.Contains(notes[0], "credential_revoked") {
+		t.Fatalf("복구 대기 줄이 줄 수와 코드를 안 낸다: %q", notes)
+	}
+	ok := func(_ context.Context, e OutboxEntry) error { return nil }
+	if _, err := ob.Replay(context.Background(), ok); err != nil {
+		t.Fatal(err)
+	}
+	if ws, _ := ob.Recoveries(); len(ws) != 0 {
+		t.Fatalf("다시 통했는데 복구 대기 표시가 남았다: %+v", ws)
 	}
 }

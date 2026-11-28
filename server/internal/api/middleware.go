@@ -207,8 +207,12 @@ func (s *server) refuseAuth(w http.ResponseWriter, r *http.Request, d auth.Decis
 		return
 	}
 	w.Header().Set("WWW-Authenticate", `Bearer realm="flightdeck"`)
+	code := "unauthorized"
+	if d.Code != "" {
+		code = d.Code // 거절의 기계 갈래(auth.Decision.Code) - 클라이언트가 일시 중지와 영구 철회를 이것으로 가른다
+	}
 	s.writeError(w, r, Classified{
-		Status: http.StatusUnauthorized, Code: "unauthorized",
+		Status: http.StatusUnauthorized, Code: code,
 		Message:  d.Reason,
 		Guidance: UnauthorizedGuidance(s.opt.AuthMode),
 	})
@@ -366,6 +370,18 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 			// ★ 저장된 응답은 그 판의 인가로 받은 것이다 - 내주기 전에 **지금** 인가를 다시 잰다(service.AuthorizeSessionWrite, 처음 처리와
 			//   같은 판정). 판정이 좁아진 판으로 올린 뒤의 같은 키가 지금이면 403 인 쓰기의 옛 성공을 받으면 안 된다. 거절은 재생도 쓰기도
 			//   아니다(원장 변화 0).
+			//
+			// ★ 자격증명도 **지금** 다시 잰다. 게이트(withAuth)의 판정은 이 요청이 들어올 때의 것이고, 같은 키의 앞선 요청을 기다리는
+			//   동안(begin) 그 기기가 철회 · 그 계정이 꺼질 수 있다 - 그때 옛 성공을 내주면 철회가 재생 한 번만큼 늦다. 판정은 게이트와
+			//   같은 한 판정기다(s.gate). 아래 세션 쓰기의 재인가도 이 새 주체로 잰다.
+			//   남은 틈(스키마 필요): 처음 판정의 대상(세션 id · 동작 종류)을 멱등 기록에 싣지 않아, 회수 · 화면 폼은 재생 때 대상을 다시
+			//   못 잰다 - ReplaySessionWrite 가 요청에서 고를 수 있는 것만 다시 잰다.
+			d := s.gate.Authenticate(r.Context(), authRequest(r))
+			if !d.OK {
+				s.refuseAuth(w, r, d)
+				return
+			}
+			r = r.WithContext(auth.WithPrincipal(r.Context(), d.Principal))
 			if sw, ok := ReplaySessionWrite(r.Method, r.URL.Path, body); ok {
 				if err := s.svc.AuthorizeSessionWrite(r.Context(), sw); err != nil {
 					s.fail(w, r, err)

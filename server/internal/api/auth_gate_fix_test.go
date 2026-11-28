@@ -522,3 +522,26 @@ func TestHealthExemptionIsGETAndHEADOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestIdempotentReplayRechecksTheCredential 는 고침 2 의 항목 5 다: 같은 키의 재시도가 게이트를 지난 뒤 · 저장된 응답을 받기 전에
+// 그 기기가 철회되면, 재생은 옛 성공을 내주지 않고 지금 자격증명으로 다시 잰다(401 credential_revoked). 판정이 끝난 뒤의 철회는
+// 원장에 아무것도 바꾸지 않으므로 재생 거절도 원장 변화 0 이다.
+func TestIdempotentReplayRechecksTheCredential(t *testing.T) {
+	// 판정 1 = 관리자의 세션 열기(프로젝트 등록), 2 = kim 의 처음 쓰기, 3 = kim 의 같은 키 재시도 - 그 판정 바로 뒤에 철회한다.
+	e, _, adminTok, kimTok, revoked := revokeKimStream(t, 3)
+	e.openSessionWith("cc-admin", map[string]any{"machine_id": "m-admin"}, bearer(adminTok))
+	path := "/api/v1/counters/replay/next"
+	body := map[string]any{"project": testProject}
+	first := e.do(http.MethodPost, path, body, bearer(kimTok), withKey("replay:1"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("처음 쓰기 %d %s", first.Code, first.Body.String())
+	}
+	again := e.do(http.MethodPost, path, body, bearer(kimTok), withKey("replay:1"))
+	<-revoked
+	if again.Code != http.StatusUnauthorized || errorOf(t, again)["code"] != auth.CodeCredentialRevoked {
+		t.Fatalf("철회 뒤 같은 키의 재생이 %d 다(401 credential_revoked 여야 한다): %s", again.Code, again.Body.String())
+	}
+	if again.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("철회된 자격증명에 저장된 응답을 내줬다")
+	}
+}

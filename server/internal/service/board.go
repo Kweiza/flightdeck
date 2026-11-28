@@ -59,6 +59,10 @@ type SessionCard struct {
 	// Observing 는 이 카드의 git 축 중 하나 이상이 아직 첫 읽기 중이라는 뜻이다(화면의 기다림
 	// 상한을 넘어 뒤에서 이어진다). 그동안 경로가 비어 있어도 「안 막는다」가 아니라 「모른다」다.
 	Observing bool `json:"observing,omitempty"`
+	// WorktreeGoneOnServer 는 이 카드의 워크트리가 **서버에서** 사라졌다는 근거 문장이다(git 목록에도 없고 디스크에도 없다 -
+	// gone_worktree.go). 서버는 이것으로 카드를 닫지 않는다 - 서버의 관측이지 그 기기의 관측이 아니다. 끝났으면 그 세션이 fd close
+	// 로 닫는다. 이 표시가 있으면 미커밋 두 축을 안 읽는다(반드시 실패하고 원인이 이 문장이다).
+	WorktreeGoneOnServer string `json:"worktree_gone_on_server,omitempty"`
 }
 
 // splitCardsOf 는 카드에서 갈림 탐지 입력을 뽑는다.
@@ -223,14 +227,6 @@ type BoardView struct {
 	// 파생하면 보드 한 번이 저장소를 수십 번 친다 — 겹침의 본체는 «누가 무엇을 만지나»이고
 	// 규모는 정렬용 부가 정보다(SortOverlapsBySize 가 못 읽은 것을 맨 위로 올린다).
 	SiblingLive []judge.LiveSession `json:"sibling_live,omitempty"`
-	// ClosedGoneWorktree 는 **이 조회가** 닫은 카드다 — 워크트리가 git 목록에서 사라지고
-	// 서버에서도 없는 카드(service/gone_worktree.go, 설계 §4 셋째 닫힘 경로).
-	//
-	// ★ 침묵하지 않으려고 둔다. 그 카드는 Sessions 에서 빠지므로 이 필드가 없으면 카드가
-	// 조용히 사라지고, 사람은 창 밖으로 밀려난 것과 서버가 닫은 것을 못 가린다.
-	// **이 조회에서 닫은 것만** 싣는다 — 앞선 조회가 닫은 카드는 원장
-	// (event kind `session.close.worktree_gone`)이 나른다.
-	ClosedGoneWorktree []GoneWorktreeClosure `json:"closed_gone_worktree,omitempty"`
 	Derived
 }
 
@@ -284,12 +280,12 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	// cut 은 한 번 짓는다. 카드 · 창 밖 건수 · 멤버 요약 · 형제 레포가 같은 경계를 봐야 하고,
 	// 자리마다 다시 지으면 하나만 바뀌어도 조용히 갈린다.
 	cut := s.cut(now, window)
-	cards, roots, closed, err := s.sessionCardsAndRoots(ctx, proj, cut, opt.Self, readScreen, d)
+	cards, roots, err := s.sessionCardsAndRoots(ctx, proj, cut, opt.Self, readScreen, d)
 	if err != nil {
 		return BoardView{}, err
 	}
 
-	view := BoardView{Project: proj, At: now, Window: window, Sessions: cards, ClosedGoneWorktree: closed}
+	view := BoardView{Project: proj, At: now, Window: window, Sessions: cards}
 	// ★ 침묵하지 않는다. 루트를 못 읽었거나 어느 트리에도 못 붙인 카드가 있으면
 	//   그 사실을 파생 기록에 남긴다 — 안 남기면 "갈림 없음"과 "판정을 못 했다"가
 	//   화면에서 같아진다.
@@ -510,9 +506,9 @@ func (s *Service) RecentNotes(ctx context.Context, project string, limit int) ([
 // 붙이는 것은 셋이다 — 브랜치·HEAD(워크트리 목록) · ahead(기본 브랜치 대비) ·
 // 경로(footprint ∪ change_set ∪ 미커밋). 셋 다 실패해도 세션 행은 남는다.
 //
-// 셋째 반환값은 **이 호출이 닫은 카드**다 — 워크트리가 git 목록에서 사라진 카드는 파생 앞에서
-// 닫고 카드 목록에서 뺀다(gone_worktree.go 머리말이 자리와 근거를 적는다).
-func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, cut time.Time, self string, mode readMode, d *derive) ([]SessionCard, []string, []GoneWorktreeClosure, error) {
+// 워크트리가 서버에서 사라진 카드는 닫지 않고 표시한다(SessionCard.WorktreeGoneOnServer - gone_worktree.go 머리말이 근거를
+// 적는다). **이 함수는 카드 상태를 바꾸지 않는다** - 보드 GET 이 이 길을 지난다.
+func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, cut time.Time, self string, mode readMode, d *derive) ([]SessionCard, []string, error) {
 	// ★ 이 함수가 이 서버에서 가장 비싼 일이다, `git worktree list` 한 번 + 서로 다른 브랜치마다
 	//   MergeBase·ChangedPaths·AheadBehind, 서로 다른 워크트리마다 UncommittedPaths·UncommittedDelta
 	//   (보관본에 있으면 0, derive_cache.go). 그 비용을 세는 자리를 여기 둔다.
@@ -526,7 +522,7 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 
 	live, err := s.st.ListLive(ctx, proj.ID, cut)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	s.deriveCards.Add(uint64(len(live)))
 
@@ -562,21 +558,14 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 
 	s.dc.evict(s.now())
 
-	// ── 1. 카드 뼈대, 사라진 워크트리의 카드를 닫고, 브랜치를 붙인다(git 호출 0) ──
+	// ── 1. 카드 뼈대, 서버에서 사라진 워크트리를 표시하고, 브랜치를 붙인다(git 호출 0) ──
 	cards := make([]SessionCard, 0, len(live))
-	var closed []GoneWorktreeClosure
 	for _, v := range live {
-		// ★ 워크트리가 사라진 카드는 **파생 앞에서** 닫는다. 뒤에서 닫으면 그 카드가 아래
-		//   미커밋 두 축(uncommitted·uncommitted-delta)을 이미 실패로 남긴 뒤라, 방금 닫힌
-		//   카드가 같은 응답에 파생 실패로 뜬다. 닫는 조건과 근거는 gone_worktree.go 다.
-		if g != nil && s.closeIfWorktreeGone(ctx, proj, v, self, wl) {
-			closed = append(closed, GoneWorktreeClosure{
-				SessionID: v.Session.ID, Label: v.Session.Label, Worktree: v.Session.Worktree,
-			})
-			continue
-		}
 		card := SessionCard{View: v, IsSelf: v.Session.ID == self}
 		if g != nil {
+			if why, gone := worktreeGoneOnServer(v, wl); gone {
+				card.WorktreeGoneOnServer = why
+			}
 			wt := filepath.Clean(v.Session.Worktree)
 			if br, ok := wts[wt]; ok {
 				card.View.Branch, card.BranchKnown = br, true
@@ -600,7 +589,7 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 				facts[bk] = branchFacts{}
 				bks = append(bks, bk)
 			}
-			if wt := filepath.Clean(c.View.Session.Worktree); !hasKey(states, wt) {
+			if wt := filepath.Clean(c.View.Session.Worktree); c.WorktreeGoneOnServer == "" && !hasKey(states, wt) {
 				states[wt] = wtSnap{}
 				wtsToRead = append(wtsToRead, wt)
 			}
@@ -655,33 +644,39 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 					card.View.AheadMain, card.AheadKnown = f.ahead, true
 				}
 			}
-			sn := states[filepath.Clean(card.View.Session.Worktree)]
-			d.observed(sn.at)
-			// 미커밋 — 커밋 전 의도를 나르는 유일한 축이라 조용히 짧아지면 안 된다.
-			if sn.pathsErr != nil {
-				failed("uncommitted:"+clip(card.View.Session.ID, 64), sn.pathsErr, "미커밋 경로를 못 읽었다")
+			if card.WorktreeGoneOnServer != "" {
+				// 서버에서 사라진 워크트리의 미커밋 축은 안 읽었다(위 목록에서 뺐다). 파생 실패로 세지 않는다 - 보드를 낡음으로 만들
+				// 근거가 아니고, 원인은 카드의 표시(WorktreeGoneOnServer)와 이 카드 사유가 나른다.
+				fails = append(fails, "워크트리가 서버에서 안 보인다(서버는 닫지 않는다 - 끝났으면 fd close)")
 			} else {
-				d.ok()
-				card.View.Paths = UnionPaths(card.View.Paths, sn.paths)
-			}
-			// 미커밋 규모 — **위 경로 축과 갈라 둔다.** 이것이 실패해도 위가 살아야 하고
-			// (커밋 전 의도를 나르는 유일한 축이다), 그것이 두 git 호출을 안 합친 이유다.
-			//
-			// ★ **두 축 이름의 접미가 같은 세션 id 인 것에 화면이 기댄다.** 워크트리가 지워지면
-			// 둘이 **함께** 실패하고(같은 `Session.Worktree` 를 본다) 원인도 하나인데, 화면이
-			// 같은 말을 두 번 하면 꼬리 예산이 배로 든다. `mcpsrv.foldTwinFailures` 가
-			// `uncommitted:<세션>` 과 `uncommitted-delta:<세션>` 을 그 이름 꼴로 짝지어 한 줄로
-			// 접는다 — **접기는 화면에서만 하고 여기서 내는 축은 그대로다**(둘을 그대로 받는
-			// 소비자는 웹 패널과 MCP 렌더러다. 원장과 `/metrics` 는 이 축을 애초에 안 본다 —
-			// 2026-08-12 실측: event.kind 전수(33종)에 파생 축이 없고 /metrics 는 runs·cards·seconds
-			// 뿐이다. 원장 밖에 남는 것은 아래 "보드 조회" 로그 줄의 skipped 수가 전부다).
-			// 이름 꼴을 바꾸면 접기가 조용히 안 걸린다(줄이 둘로 돌아갈 뿐이라
-			// 시험 없이는 안 보인다) — `TestDeadWorktreeFoldsIntoOneLineButKeepsTheAxisCount` 가 문다.
-			if sn.deltaErr != nil {
-				failed("uncommitted-delta:"+clip(card.View.Session.ID, 64), sn.deltaErr, "미커밋 규모를 못 읽었다")
-			} else {
-				d.ok()
-				card.View.PathDelta = MergeDelta(card.View.PathDelta, sn.delta)
+				sn := states[filepath.Clean(card.View.Session.Worktree)]
+				d.observed(sn.at)
+				// 미커밋 — 커밋 전 의도를 나르는 유일한 축이라 조용히 짧아지면 안 된다.
+				if sn.pathsErr != nil {
+					failed("uncommitted:"+clip(card.View.Session.ID, 64), sn.pathsErr, "미커밋 경로를 못 읽었다")
+				} else {
+					d.ok()
+					card.View.Paths = UnionPaths(card.View.Paths, sn.paths)
+				}
+				// 미커밋 규모 — **위 경로 축과 갈라 둔다.** 이것이 실패해도 위가 살아야 하고
+				// (커밋 전 의도를 나르는 유일한 축이다), 그것이 두 git 호출을 안 합친 이유다.
+				//
+				// ★ **두 축 이름의 접미가 같은 세션 id 인 것에 화면이 기댄다.** 워크트리가 지워지면
+				// 둘이 **함께** 실패하고(같은 `Session.Worktree` 를 본다) 원인도 하나인데, 화면이
+				// 같은 말을 두 번 하면 꼬리 예산이 배로 든다. `mcpsrv.foldTwinFailures` 가
+				// `uncommitted:<세션>` 과 `uncommitted-delta:<세션>` 을 그 이름 꼴로 짝지어 한 줄로
+				// 접는다 — **접기는 화면에서만 하고 여기서 내는 축은 그대로다**(둘을 그대로 받는
+				// 소비자는 웹 패널과 MCP 렌더러다. 원장과 `/metrics` 는 이 축을 애초에 안 본다 —
+				// 2026-08-12 실측: event.kind 전수(33종)에 파생 축이 없고 /metrics 는 runs·cards·seconds
+				// 뿐이다. 원장 밖에 남는 것은 아래 "보드 조회" 로그 줄의 skipped 수가 전부다).
+				// 이름 꼴을 바꾸면 접기가 조용히 안 걸린다(줄이 둘로 돌아갈 뿐이라
+				// 시험 없이는 안 보인다) — `TestDeadWorktreeFoldsIntoOneLineButKeepsTheAxisCount` 가 문다.
+				if sn.deltaErr != nil {
+					failed("uncommitted-delta:"+clip(card.View.Session.ID, 64), sn.deltaErr, "미커밋 규모를 못 읽었다")
+				} else {
+					d.ok()
+					card.View.PathDelta = MergeDelta(card.View.PathDelta, sn.delta)
+				}
 			}
 		} else {
 			fails = append(fails, "git 파생을 시도하지 않았다(프로젝트 경로 없음)")
@@ -692,7 +687,7 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		card.View.HasFootprint = len(card.View.Paths) > 0
 
 		if note, err := s.lastNote(ctx, card.View.Session.ID); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		} else if note != nil {
 			card.View.LastNote = note
 		}
@@ -702,7 +697,7 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		}
 		card.DeriveError = strings.Join(fails, " · ")
 	}
-	return cards, roots, closed, nil
+	return cards, roots, nil
 }
 
 // sessionCards 는 루트가 필요 없는 호출부를 위한 껍데기다(finish.go · pick.go).
@@ -711,10 +706,7 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 //
 //	(다른 세션이 미랜딩으로 잡고 있다). 로직은 sessionCardsAndRoots 하나뿐이다.
 func (s *Service) sessionCards(ctx context.Context, proj model.Project, cut time.Time, self string, d *derive) ([]SessionCard, error) {
-	// ★ 닫은 카드 목록은 여기서 버린다 — 이 껍데기의 호출부(pick·note 수신자·amend)는 카드를
-	//   화면에 안 내므로 "사라진 카드"를 말할 자리가 없다. 닫기 자체는 원장 이벤트와 INFO 로그가
-	//   나른다(gone_worktree.go). 닫기를 보드에서만 돌리지 않는 이유도 거기 적었다.
-	cards, _, _, err := s.sessionCardsAndRoots(ctx, proj, cut, self, readNow, d)
+	cards, _, err := s.sessionCardsAndRoots(ctx, proj, cut, self, readNow, d)
 	return cards, err
 }
 

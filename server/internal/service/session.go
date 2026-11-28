@@ -693,6 +693,18 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 		if err != nil {
 			return err
 		}
+		// ★ 선점을 든 카드는 어느 길로도 안 닫는다(설계 §4 「세션은 어떻게 닫히나」). CLI(fd close)와 훅이 미리 보지만 서버는 그것에
+		//   기대지 않는다 - 남의 카드 닫기(CanCloseCard)가 열린 뒤로는 다른 기기 · 화면이 선점 중인 카드를 닫을 수 있다. done 을 쓰는
+		//   이 트랜잭션(쓰기 잠금) 안에서 잰다 - 읽은 뒤 쓰기 전에 선점이 생길 틈이 없다. 거절은 아무것도 안 쓴다.
+		if st == model.SessionDone {
+			held, err := t.ClaimedItems(sessionID)
+			if err != nil {
+				return err
+			}
+			if len(held) > 0 {
+				return &store.SessionHoldsClaimsError{SessionID: sessionID, Items: held}
+			}
+		}
 		t.LogEvent("session.state", sess.Project, sessionID, map[string]any{
 			"state": string(st), "reason": clip(why, 200),
 		})

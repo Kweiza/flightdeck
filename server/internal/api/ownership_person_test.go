@@ -56,9 +56,18 @@ func TestNamedButMissingSessionIsNotFoundBeforeAnyWrite(t *testing.T) {
 			owner := e.bootstrapOn("admin").AccountID
 			dev := bearer(e.device("m-a", owner))
 			sess := e.openSessionWith("cc-a", nil, dev)
-			for _, id := range []string{ownItem, "dep-1"} {
-				e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
-					"project": testProject, "session_id": sess, "id": id, "title": "t", "body": "b"}, dev), "항목")
+			// ★ 선행 관계를 **먼저 건다**(ownItem 은 dep-1 뒤). 관계가 없으면 인가가 빠져도 선행 끊기는 「그런 선행이 없다」 404 로 원장을
+			//   안 바꿔 이 시험이 아무것도 안 잰다.
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+				"project": testProject, "session_id": sess, "id": "dep-1", "title": "t", "body": "b"}, dev), "선행 항목")
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+				"project": testProject, "session_id": sess, "id": ownItem, "title": "t", "body": "b",
+				"after": []map[string]any{{"item": "dep-1"}}}, dev), "항목")
+			afters := func() string {
+				return e.rawCell("SELECT count(*) FROM item_after WHERE project = " + sqlLit(testProject) + " AND item_id = " + sqlLit(ownItem))
+			}
+			if n := afters(); n != "1" {
+				t.Fatalf("전제가 깨졌다 - %s 의 선행이 %s건이다(1건이어야 끊기를 잰다)", ownItem, n)
 			}
 			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/"+ownItem+"/label", map[string]any{
 				"project": testProject, "session_id": sess, "add": []string{"keep"}}, dev), "꼬리표")
@@ -75,6 +84,15 @@ func TestNamedButMissingSessionIsNotFoundBeforeAnyWrite(t *testing.T) {
 					w := e.write(http.MethodPost, c.path, c.body, dev)
 					return resultOf(w)
 				})
+			}
+			if n := afters(); n != "1" {
+				t.Fatalf("없는 세션을 댄 선행 끊기 뒤 %s 의 선행이 %s건이다 - 관계가 그대로 남아야 한다", ownItem, n)
+			}
+			// 대조: 같은 기기의 있는 세션이면 같은 요청이 끊는다(위 404 가 「선행이 없어서」가 아니라 세션 때문이다).
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/"+ownItem+"/after/cut", map[string]any{
+				"project": testProject, "session_id": sess, "dep": map[string]any{"item": "dep-1"}}, dev), "선행 끊기")
+			if n := afters(); n != "0" {
+				t.Fatalf("세션을 연 기기의 선행 끊기 뒤에도 선행이 %s건이다", n)
 			}
 		})
 	}
@@ -122,6 +140,51 @@ func TestClosingAnotherDevicesCardIsAPersonAction(t *testing.T) {
 			}
 			if r := patch(sess2, done("관리자가 정리한다"), admin2); r.status != http.StatusOK || stateOf(sess2) != "done" {
 				t.Fatalf("관리자의 사유 있는 닫기가 %d %s · 상태 %s 다", r.status, r.body, stateOf(sess2))
+			}
+		})
+	}
+}
+
+// TestClosingACardThatHoldsAClaimIsRefusedOnTheServer 는 고침 2 의 막음 2 다: 선점을 든 카드는 서버가 닫지 않는다(409
+// session_holds_claims, 원장 변화 0). 선점 검사가 CLI 에만 있던 판에서는 같은 계정의 다른 기기 · 관리자의 사유 있는 닫기가 선점 중인
+// 카드를 done 으로 내려 보드에서 점유자가 사라졌다. 그 카드를 연 기기의 닫기도 같다(어느 길로도 안 닫힌다). 선점을 푼 뒤에는 닫힌다.
+func TestClosingACardThatHoldsAClaimIsRefusedOnTheServer(t *testing.T) {
+	for _, eng := range nulEngines {
+		t.Run(string(eng), func(t *testing.T) {
+			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
+			owner := e.bootstrapOn("admin").AccountID
+			old := bearer(e.device("m-retired", owner))
+			sameAccount := bearer(e.device("m-new", owner))
+			sess := e.openSessionWith("cc-holding", nil, old)
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+				"project": testProject, "session_id": sess, "id": "held-1", "title": "t", "body": "b"}, old), "항목")
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/held-1/claim",
+				map[string]any{"project": testProject, "session_id": sess}, old), "선점")
+			done := map[string]any{"state": "done", "why": "은퇴한 기기의 카드"}
+			// 거절은 세션 · 선점을 안 바꾼다(실패 이벤트 session.state.fail 은 남는다 - 인가 거절이 아니라 상태 충돌이다).
+			for what, tok := range map[string]reqOpt{"같은 계정 다른 기기": sameAccount, "그 카드의 기기": old} {
+				before := e.rawCell("SELECT count(*) FROM event WHERE kind = 'session.state'")
+				r := resultOf(e.write(http.MethodPatch, "/api/v1/sessions/"+sess, done, tok))
+				if r.status != http.StatusConflict || r.code != "session_holds_claims" || !strings.Contains(r.body, "held-1") {
+					t.Errorf("%s의 선점 든 카드 닫기: %d %s - 409 session_holds_claims 로 든 선점을 짚어야 한다(%s)", what, r.status, r.code, clip(r.body, 300))
+				}
+				if st := e.rawCell("SELECT state FROM session WHERE id = " + sqlLit(sess)); st != "active" {
+					t.Errorf("%s: 거절했는데 카드 상태가 %s 다", what, st)
+				}
+				if n := e.rawCell("SELECT count(*) FROM claim WHERE released_at IS NULL AND session_id = " + sqlLit(sess)); n != "1" {
+					t.Errorf("%s: 거절했는데 살아 있는 선점이 %s건이다", what, n)
+				}
+				if after := e.rawCell("SELECT count(*) FROM event WHERE kind = 'session.state'"); after != before {
+					t.Errorf("%s: 거절했는데 닫기 이벤트(session.state)가 %s → %s 다", what, before, after)
+				}
+			}
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/held-1/claim/release",
+				map[string]any{"project": testProject, "reason": "은퇴한 기기의 선점을 푼다"}, sameAccount), "회수")
+			if w := e.write(http.MethodPatch, "/api/v1/sessions/"+sess, done, sameAccount); w.Code != http.StatusOK {
+				t.Fatalf("선점을 푼 뒤의 닫기가 %d %s 다", w.Code, clip(w.Body.String(), 300))
+			}
+			if st := e.rawCell("SELECT state FROM session WHERE id = " + sqlLit(sess)); st != "done" {
+				t.Fatalf("선점을 푼 뒤 닫았는데 상태가 %s 다", st)
 			}
 		})
 	}

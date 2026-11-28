@@ -139,6 +139,30 @@ func JudgeDropTarget(state model.ItemState) ActionVerdict {
 	}
 }
 
+// JudgeDropObservation 은 폐기를 판정한 관측(항목 상태 sawState · 점유자 sawHolder)이 쓰기 잠금 안의 지금(nowState · nowHolder)과
+// 같은가다. 순수 함수다. 점유자는 살아 있는 선점의 세션이고 없으면 빈 글이다.
+//
+// ★ 둘 다 본다. 점유자만 보면 관측한 점유자가 그 사이 finish 해 선점이 사라진 갈래가 「선점 없음」으로 지나고, 그 폐기가 방금 끝난
+// 항목의 done · 종료 사유를 dropped 로 덮는다. 상태만 보면 같은 claimed 인데 점유자가 바뀐 갈래(판정하지 않은 세션의 선점을 푼다)가
+// 지난다.
+func JudgeDropObservation(sawState model.ItemState, sawHolder string, nowState model.ItemState, nowHolder string) ActionVerdict {
+	switch {
+	case nowState != sawState:
+		return ActionVerdict{false, fmt.Sprintf("항목 상태가 폐기 직전에 바뀌었다(판정 때 %s, 지금 %s)", sawState, nowState)}
+	case nowHolder != sawHolder:
+		return ActionVerdict{false, fmt.Sprintf("선점이 폐기 직전에 바뀌었다(판정한 점유자 %q, 지금 %q)",
+			Clip(sawHolder, 64), Clip(nowHolder, 64))}
+	}
+	return ActionVerdict{true, "판정한 관측 그대로다"}
+}
+
+// staleObservationError 는 판정한 관측이 쓰기 잠금 안에서 달라진 거절이다(409). 아무것도 쓰기 전에 난다.
+type staleObservationError struct{ reason string }
+
+func (e *staleObservationError) Error() string {
+	return "판정한 관측이 바뀌었다: " + e.reason
+}
+
 // NoticeText 는 리다이렉트 뒤에 띄울 알림 문장을 만든다. 순수 함수다.
 //
 // **코드 목록이 고정이다.** 질의 문자열의 문장을 그대로 찍으면 링크 하나로 아무 말이나
@@ -253,7 +277,28 @@ func (h *handler) drop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.beforeWriteTx != nil {
+		h.beforeWriteTx()
+	}
 	err = st.Tx(ctx, func(t *store.Tx) error {
+		// ★ 판정(JudgeDropTarget · AuthorizeReclaim)은 트랜잭션 밖의 관측(항목 상태 · 점유자)으로 했다 - 쓰기 잠금 안에서 그 관측이
+		//   그대로인지 다시 잰다(JudgeDropObservation). 관측한 점유자가 그 사이 finish 하면 「선점 없음」으로 지나 방금 기록된 done 과
+		//   종료 사유를 dropped 로 덮는다. 바뀌었으면 아무것도 안 쓰고 거절한다(화면을 다시 보고 판정하라).
+		now, gerr := t.GetItem(in.Project, in.Item)
+		if gerr != nil {
+			return gerr
+		}
+		liveHolder := ""
+		switch live, lerr := t.LiveClaim(in.Project, in.Item); {
+		case lerr == nil:
+			liveHolder = live.SessionID
+		case !errors.Is(lerr, store.ErrNotFound):
+			return lerr
+		}
+		if v := JudgeDropObservation(it.State, holder, now.State, liveHolder); !v.OK {
+			return &staleObservationError{reason: v.Reason}
+		}
+
 		// ★ 시도를 **먼저** 예약한다 — 예약 이벤트는 롤백 뒤에도 흘러서(store/store.go:346-352)
 		//   아래가 통째로 죽어도 "누가 무엇을 폐기하려 했나"가 원장에 남는다.
 		//   그래서 이 payload 에는 아래에서야 알게 되는 것(선점을 실제로 닫았는지)을 안 싣는다.
@@ -277,14 +322,6 @@ func (h *handler) drop(w http.ResponseWriter, r *http.Request) {
 		//   때문만이 아니다(store/item.go:838) — 회수 경로가 이미 사람이 친 문장을 가공 없이
 		//   넘긴다(service/reclaim.go:129). 같은 컬럼에 두 경로가 다른 모양을 쓰면 나중에
 		//   force_reason 을 읽는 쪽이 접두를 벗겨 가며 읽어야 한다.
-		live, lerr := t.LiveClaim(in.Project, in.Item)
-		switch {
-		case lerr != nil && !errors.Is(lerr, store.ErrNotFound):
-			return lerr
-		case lerr == nil && live.SessionID != holder:
-			return fmt.Errorf("선점이 폐기 직전에 바뀌었다(판정한 점유자 %q, 지금 %q) - 화면을 다시 보고 폐기하라",
-				Clip(holder, 64), Clip(live.SessionID, 64))
-		}
 		claimLine := "선점: 폐기 시점에 살아 있는 선점이 없었다."
 		switch err := t.ForceReleaseClaim(in.Project, in.Item, in.Reason); {
 		case err == nil:
@@ -387,6 +424,15 @@ func (h *handler) refuse(w http.ResponseWriter, in ActionInput, v ActionVerdict)
 // 응답 본문에 내부 이름(SQL·드라이버 원문)을 넣지 않는다 — 원인 전문은 로그로,
 // 고칠 거리는 응답으로.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, kind string, in ActionInput, err error) {
+	// ★ 판정한 관측이 쓰기 직전에 바뀌었다(JudgeDropObservation) - 아무것도 안 쓴 거절이고 서버 결함이 아니다(409).
+	var stale *staleObservationError
+	if errors.As(err, &stale) {
+		h.log.WarnContext(r.Context(), "대시보드 쓰기를 거절했다(판정한 관측이 바뀌었다)",
+			"route", "POST /actions/"+string(in.Kind), "project", in.Project, "item", Clip(in.Item, 64), "reason", stale.reason)
+		http.Error(w, fmt.Sprintf("%s 거절: %s\n대상: %s/%s\n화면을 다시 보고 판정해라.",
+			in.Kind, stale.reason, Clip(in.Project, 64), Clip(in.Item, 200)), http.StatusConflict)
+		return
+	}
 	// ★ 회수 판정의 거절(service.CanReclaim)은 아무것도 쓰기 전의 403 이다 - 실패 이벤트도 남기지 않는다(원장 변화 0).
 	var forbidden *service.ReclaimForbiddenError
 	if errors.As(err, &forbidden) {

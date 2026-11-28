@@ -216,15 +216,31 @@ func TestRevokeAndDisableTakeEffectOnTheNextRequest(t *testing.T) {
 	if w.Code != http.StatusOK || decodeBody(t, w)["changed"] != true {
 		t.Fatalf("자기 기기 철회 %d %s", w.Code, w.Body.String())
 	}
-	if w := e.do(http.MethodGet, dash, nil, bearer(kimTok)); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "철회된") {
+	// ★ 401 의 기계 갈래는 코드다(auth.Decision.Code) - 클라이언트 아웃박스가 영구 철회(복구 대기)와 일시 중지(다시 켜면 보낸다)를
+	//   이것으로 가른다(cmd/fd JudgeReplayFailure). 사유 문장으로 가르면 문구를 고치는 날 조용히 갈린다.
+	if w := e.do(http.MethodGet, dash, nil, bearer(kimTok)); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "철회된") ||
+		errorOf(t, w)["code"] != auth.CodeCredentialRevoked {
 		t.Fatalf("철회한 기기 토큰이 %d 다: %s", w.Code, w.Body.String())
+	}
+	// 모양은 맞고 서버가 모르는 기기 토큰 - 진짜 토큰의 본문 글자 하나를 같은 알파벳의 다른 글자로 바꾼다.
+	unknownTok := []byte(kimTok)
+	for i := len(unknownTok) - 1; i > len("fdd_"); i-- {
+		if unknownTok[i] != unknownTok[i-1] {
+			unknownTok[i] = unknownTok[i-1]
+			break
+		}
+	}
+	if w := e.do(http.MethodGet, dash, nil, bearer(string(unknownTok))); w.Code != http.StatusUnauthorized ||
+		errorOf(t, w)["code"] != auth.CodeCredentialUnknown {
+		t.Fatalf("모르는 기기 토큰이 %d 다: %s", w.Code, w.Body.String())
 	}
 	// 관리자가 계정을 끄면 그 계정의 다른 기기도 다음 요청부터 401.
 	w = e.write(http.MethodPatch, "/api/v1/admin/accounts/kim", map[string]any{"disabled": true}, bearer(adminTok))
 	if w.Code != http.StatusOK {
 		t.Fatalf("계정 끄기 %d %s", w.Code, w.Body.String())
 	}
-	if w := e.do(http.MethodGet, dash, nil, bearer(kimTok2)); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "꺼져 있다") {
+	if w := e.do(http.MethodGet, dash, nil, bearer(kimTok2)); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "꺼져 있다") ||
+		errorOf(t, w)["code"] != auth.CodeAccountDisabled {
 		t.Fatalf("꺼진 계정의 기기가 %d 다: %s", w.Code, w.Body.String())
 	}
 	if w := e.write(http.MethodPatch, "/api/v1/admin/accounts/"+g.AccountID, map[string]any{"disabled": true}, bearer(adminTok)); w.Code != http.StatusConflict || errorOf(t, w)["code"] != store.RefuseLastAdmin {

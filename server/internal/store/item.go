@@ -92,6 +92,18 @@ func (e *ClaimHeldError) Error() string {
 		e.Project, e.ItemID, e.Reason, e.At.Format(time.RFC3339))
 }
 
+// SessionHoldsClaimsError 는 살아 있는 선점을 든 카드를 닫으려 한 것이다(409). 닫힌 카드는 ListLive 에서 빠져 그 선점이 보드에서
+// 사라진다 - 항목은 아무도 못 집는데 누가 잡았는지도 안 보인다. 선점을 먼저 반납(finish · pick leave)하거나 회수한 뒤 닫는다.
+type SessionHoldsClaimsError struct {
+	SessionID string
+	Items     []string
+}
+
+func (e *SessionHoldsClaimsError) Error() string {
+	return fmt.Sprintf("세션 %s 는 살아 있는 선점 %d건을 들고 있다(%s) - 닫으면 그 선점이 보드에서 사라진다",
+		clip(e.SessionID, 64), len(e.Items), clip(fmt.Sprint(e.Items), 300))
+}
+
 // ClaimRefusedError 는 점유자 때문이 아닌 사유로 선점이 거절된 것이다
 // (없는 항목·끝난 항목·폐기된 항목). Holder 축과 섞지 않는다 — 처방이 다르다.
 type ClaimRefusedError struct {
@@ -1520,7 +1532,17 @@ func (s *Store) siblingClaimIDs(ctx context.Context, cond, project, machineID, c
 }
 
 func (s *Store) ClaimedItems(ctx context.Context, sessionID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return claimedItems(ctx, s.db, sessionID)
+}
+
+// ClaimedItems 는 트랜잭션 안에서 읽는 같은 목록이다 - 세션 닫기가 done 을 쓰는 트랜잭션에서 살아 있는 선점을 다시 잰다
+// (service 의 SetState). 쓰기 잠금 안이라 읽은 뒤 쓰기 전에 남이 선점을 더할 틈이 없다.
+func (t *Tx) ClaimedItems(sessionID string) ([]string, error) {
+	return claimedItems(t.ctx, t.tx, sessionID)
+}
+
+func claimedItems(ctx context.Context, q Reader, sessionID string) ([]string, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT item_id FROM claim WHERE session_id = ? AND released_at IS NULL ORDER BY item_id`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("선점 목록 조회 실패(session_id=%q): %w", clip(sessionID, 64), err)

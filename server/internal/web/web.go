@@ -60,6 +60,9 @@ type handler struct {
 	ssePath string
 	mux     *http.ServeMux
 	lang    lang.Lang
+	// beforeWriteTx 는 시험 전용 이음새다 - 쓰기 표면이 트랜잭션 밖에서 판정할 관측을 읽은 뒤, 쓰기 트랜잭션을 열기 직전에 부른다.
+	// 그 사이에 남의 쓰기가 끼는 경합(관측한 점유자의 finish)을 시험이 재현한다. 운영 조립에서는 늘 nil 이다.
+	beforeWriteTx func()
 }
 
 // Option 은 선택 설정이다.

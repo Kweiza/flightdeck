@@ -312,3 +312,70 @@ func TestGetOnActionPathIs404(t *testing.T) {
 	}
 	mustContain(t, rec.Body.String(), "대시보드는 / 한 장이다", "왜 없는지를 안 말했다")
 }
+
+// TestDropRefusesWhenTheObservedHolderFinishedMeanwhile 는 고침 2 의 막음 3 이다: 폐기를 판정한 뒤(관측: 항목 claimed · 점유자 그 세션)
+// 쓰기 트랜잭션 전에 그 점유자가 finish 하면, 폐기는 「선점 없음」으로 지나 방금 기록된 done 과 종료 사유를 dropped 로 덮었다.
+// 트랜잭션 안에서 관측(항목 상태 · 점유자)을 다시 재 바뀌었으면 409 로 거절하고 아무것도 안 쓴다 - 결과는 done 그대로다.
+func TestDropRefusesWhenTheObservedHolderFinishedMeanwhile(t *testing.T) {
+	f := newFixture(t).withRepo("feat")
+	sess := f.openSession("cc-1", "트랙2")
+	f.claimOne(sess.ID, "t5-race")
+	ctx := context.Background()
+	h := f.h.(*handler)
+	h.beforeWriteTx = func() {
+		if _, err := f.svc.Finish(ctx, service.FinishInput{
+			Project: testProject, SessionID: sess.ID, ItemID: "t5-race",
+			Outcome: model.ItemDone, Title: "끝", Body: "관측과 쓰기 사이에 점유자가 끝냈다",
+		}); err != nil {
+			t.Fatalf("끼어든 종료 실패: %v", err)
+		}
+	}
+	countDrops := func() int {
+		var n int
+		if err := f.st.DB().QueryRow(`SELECT count(*) FROM event WHERE kind LIKE 'web.item.drop%'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	rec := f.post("/actions/drop", url.Values{
+		"project": {testProject}, "item": {"t5-race"}, "reason": {"관측한 점유자를 보고 폐기한다"},
+	})
+	h.beforeWriteTx = nil
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, 기대 409 - 판정한 관측이 바뀌었다\n%s", rec.Code, rec.Body.String())
+	}
+	mustContain(t, rec.Body.String(), "바뀌었다", "거절이 무엇이 바뀌었는지 안 말한다")
+	it, err := f.st.GetItem(ctx, testProject, "t5-race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.State != model.ItemDone {
+		t.Fatalf("점유자가 끝낸 항목이 %s 다 - 폐기가 done 을 덮었다", it.State)
+	}
+	if n := countDrops(); n != 0 {
+		t.Fatalf("거절한 폐기가 원장에 이벤트 %d건을 남겼다", n)
+	}
+}
+
+// TestJudgeDropObservation 은 그 판정의 갈래다: 상태가 같아도 점유자가 바뀌면, 점유자가 같아도(둘 다 없음) 상태가 바뀌면 거절한다.
+func TestJudgeDropObservation(t *testing.T) {
+	cases := []struct {
+		sawState  model.ItemState
+		sawHolder string
+		nowState  model.ItemState
+		nowHolder string
+		ok        bool
+	}{
+		{model.ItemClaimed, "s1", model.ItemClaimed, "s1", true},
+		{model.ItemOpen, "", model.ItemOpen, "", true},
+		{model.ItemClaimed, "s1", model.ItemDone, "", false},
+		{model.ItemClaimed, "s1", model.ItemClaimed, "s2", false},
+		{model.ItemOpen, "", model.ItemClaimed, "s2", false},
+		{model.ItemOpen, "", model.ItemDropped, "", false},
+	}
+	for _, c := range cases {
+		if v := JudgeDropObservation(c.sawState, c.sawHolder, c.nowState, c.nowHolder); v.OK != c.ok || v.Reason == "" {
+			t.Errorf("%s/%q → %s/%q: %+v - %v 여야 한다", c.sawState, c.sawHolder, c.nowState, c.nowHolder, v, c.ok)
+		}
+	}
+}

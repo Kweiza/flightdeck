@@ -412,8 +412,8 @@ func TestForbiddenResponsesAreNotReplayed(t *testing.T) {
 var ledgerWritingGets = map[string]string{
 	"GET /api/v1/items/next": "추천이 pick 평가를 남기고 카드 파생을 탄다 - 세션을 부르므로 소유권 표(sessionWriteCases)에 있고 " +
 		"인가가 맨 앞이다(service 의 Pick)",
-	"GET /api/v1/dashboard.json": "보드 파생이 관측(ref_state · 변경집합)을 기억하고 사라진 워크트리의 카드를 닫는다 - 닫기는 카드마다 " +
-		"그 카드의 기기가 보낸 요청일 때만이다(CanActOnSession, service 감사가 그 길을 잠근다)",
+	"GET /api/v1/dashboard.json": "보드 파생이 관측(ref_state · 변경집합)을 기억한다(rememberRef · rememberChangeSet) - 세션 상태는 " +
+		"안 바꾼다(워크트리가 서버에서 사라진 카드는 표시만 한다, service/gone_worktree.go)",
 	"GET /login": "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",
 }
 
@@ -435,31 +435,10 @@ func TestLedgerWritingGetsAreFoundFromSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	routes := g.Funcs["s.routes"]
-	if routes == nil {
-		t.Fatal("routes() 를 못 찾았다")
+	gets, found, err := g.GetsReachingWrite("s.routes")
+	if err != nil {
+		t.Fatal(err)
 	}
-	gets, found := 0, map[string]string{}
-	ast.Inspect(routes.Decl.Body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) != 2 {
-			return true
-		}
-		lit, ok := call.Args[0].(*ast.BasicLit)
-		h, ok2 := call.Args[1].(*ast.SelectorExpr)
-		if !ok || !ok2 || lit.Kind != token.STRING {
-			return true
-		}
-		pat, _ := strconv.Unquote(lit.Value)
-		if !strings.HasPrefix(pat, http.MethodGet+" ") {
-			return true
-		}
-		gets++
-		if p := g.ReachesWrite("s." + h.Sel.Name); p != nil {
-			found[pat] = strings.Join(p, " → ")
-		}
-		return true
-	})
 	t.Logf("GET 경로 %d개 중 원장에 쓰는 것 %d개", gets, len(found))
 	if gets < 10 {
 		t.Fatalf("GET 경로가 %d개뿐이다 - 훑기가 무너졌다", gets)

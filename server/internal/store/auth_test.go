@@ -359,3 +359,52 @@ func TestOwnerAccountWithoutBootstrapRecordIsUnknown(t *testing.T) {
 		}
 	})
 }
+
+// TestBootstrapRecordIsAtomicWithTheAccount 은 고침 2 의 중요 7 이다: 소유자 확정 기록(account.bootstrap)은 첫 관리자 계정과 같은
+// 트랜잭션에서 쓴다. 기록이 실패하면 계정도 없다 - 예약 이벤트로 커밋 뒤에 흘리던 판에서는 그 사이에 끝나면(여기서는 기록 INSERT 가
+// 거절되면) 관리자는 있는데 소유자를 확정한 기록이 없는 원장이 됐다(OwnerAccount 가 빈 글이다).
+// 그리고 결말 표시가 없는 기록은 소유자를 확정하지 않는다(표시 이전의 예약 이벤트는 롤백 뒤에도 흘렀다).
+func TestBootstrapRecordIsAtomicWithTheAccount(t *testing.T) {
+	bothEngines(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		if s.Postgres() {
+			pgExec(t, s, `CREATE FUNCTION t_refuse_boot() RETURNS trigger LANGUAGE plpgsql AS
+				$$ BEGIN IF NEW.kind = 'account.bootstrap' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$`)
+			pgExec(t, s, `CREATE TRIGGER t_refuse_boot BEFORE INSERT ON event FOR EACH ROW EXECUTE FUNCTION t_refuse_boot()`)
+		} else if _, err := s.db.Exec(`CREATE TRIGGER t_refuse_boot BEFORE INSERT ON event
+			WHEN NEW.kind = 'account.bootstrap' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.BootstrapAdmin(ctx, "first", "", "", authT0); err == nil {
+			t.Fatal("소유자 확정 기록이 거절됐는데 부트스트랩이 섰다")
+		}
+		var n int
+		if err := s.db.QueryRow(`SELECT count(*) FROM account`).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("기록 없이 계정 %d개가 남았다(%v) - 관리자만 있고 소유자는 없는 원장이다", n, err)
+		}
+		if s.Postgres() {
+			pgExec(t, s, `DROP TRIGGER t_refuse_boot ON event`)
+		} else if _, err := s.db.Exec(`DROP TRIGGER t_refuse_boot`); err != nil {
+			t.Fatal(err)
+		}
+
+		// 결말 표시가 없는 기록(손으로 넣은 · 표시 이전 행)은 소유자를 확정하지 않는다 - 그 뒤의 커밋된 부트스트랩이 확정한다.
+		if _, err := s.db.Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)`,
+			"unmarked", "unmarked", "unmarked", auth.RoleMember, fmtTime(authT0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.TryLogEvent(ctx, EventAccountBootstrap, "", "", map[string]any{"account_id": "unmarked"}); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := s.OwnerAccount(ctx); err != nil || id != "" {
+			t.Fatalf("결말 표시 없는 기록이 소유자 %q 를 확정했다(%v)", id, err)
+		}
+		g, err := s.BootstrapAdmin(ctx, "first", "", "", authT0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, err := s.OwnerAccount(ctx); err != nil || id != g.AccountID {
+			t.Fatalf("소유자 = %q(%v) - 커밋된 첫 부트스트랩 %q 여야 한다", id, err, g.AccountID)
+		}
+	})
+}

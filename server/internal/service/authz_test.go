@@ -216,14 +216,13 @@ var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeR
 // sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근
 // 것이다(TestSessionWritesAuthorizeFirst). 늘거나 줄면 빨개진다: 새 메서드면 인가가 앞서는지와 api 의 ownership_test.go 표를 함께 본다.
 var sessionWriteRoots = []string{
-	"AddItem", "AddWorkspace", "AmendItem", "Beat", "Board", "CutAfter", "DropInbox", "Finish", "Land", "LandLeave", "LandReport",
+	"AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "Finish", "Land", "LandLeave", "LandReport",
 	"LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "Prescriptions", "PutInbox", "ReclaimClaim", "Rekey", "ReleaseLaneRow",
 	"SetLabels", "SetState",
 }
 
 // guardNotFirst 는 인가가 첫 문장이 아닌 공개 메서드다: 이름 → 왜. 그래도 인가보다 앞선 원장 쓰기는 0 이어야 한다(UnguardedWrite).
 var guardNotFirst = map[string]string{
-	"Board":          "읽기다 - 원장에 쓰는 자리(사라진 워크트리 닫기)는 카드마다 그 안에서 CanActOnSession 을 지난다(gone_worktree.go)",
 	"ReclaimClaim":   "사람 동작이다 - 판정의 대상(관측한 점유자)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
 	"ReleaseLaneRow": "사람 동작이다 - 판정의 대상(관측한 줄 행의 세션)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
 }

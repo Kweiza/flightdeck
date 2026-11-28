@@ -310,7 +310,21 @@ type Decision struct {
 	Reason    string
 	// Unavailable 은 원장을 못 읽어 판정하지 못했다는 것이다(503). 401 로 접으면 DB 장애가 "토큰이 틀렸다"로 읽힌다.
 	Unavailable bool
+	// Code 는 거절의 기계 갈래다(401 본문의 오류 코드). 비면 갈래 없는 401(unauthorized)이다. 클라이언트가 처방을 사유 문장이 아니라
+	// 이 값으로 가른다 - 아웃박스 재생은 일시 중지(CodeAccountDisabled, 다시 켜면 통한다)와 영구 거절(CodeCredentialRevoked ·
+	// CodeCredentialUnknown, 그 자격증명으로는 다시 안 통한다)을 다르게 다룬다(cmd/fd 의 JudgeReplayFailure).
+	Code string
 }
+
+// 401 의 기계 갈래(Decision.Code).
+const (
+	// CodeAccountDisabled 는 자격증명은 맞지만 그 계정이 꺼져 있다는 것이다 - 관리자가 다시 켜면 같은 자격증명이 통한다(일시).
+	CodeAccountDisabled = "account_disabled"
+	// CodeCredentialRevoked 는 철회된 기기 토큰이다 - 그 토큰은 다시 안 통한다(영구, fd login 으로 새로 받는다).
+	CodeCredentialRevoked = "credential_revoked"
+	// CodeCredentialUnknown 은 서버가 모르는 기기 토큰이다(다른 서버의 것 · 지워진 기기) - 이 서버에서는 다시 안 통한다(영구).
+	CodeCredentialUnknown = "credential_unknown"
+)
 
 // Authenticator 는 요청 → 주체다(확장 자리 - 나중 OIDC · SSO 는 이것을 바꿔 끼운다). fd serve 조립이 주입한다.
 type Authenticator interface {
@@ -479,15 +493,15 @@ func (g *Gate) device(ctx context.Context, v string) Decision {
 func judgeDevice(want string, f DeviceFact, err error) Decision {
 	switch {
 	case errors.Is(err, ErrUnknown):
-		return Decision{Reason: "이 기기 토큰을 서버가 모른다 - 다른 서버의 토큰이거나 지워진 기기다. fd login 으로 다시 받아라"}
+		return Decision{Code: CodeCredentialUnknown, Reason: "이 기기 토큰을 서버가 모른다 - 다른 서버의 토큰이거나 지워진 기기다. fd login 으로 다시 받아라"}
 	case err != nil:
 		return Decision{Unavailable: true, Reason: "기기 토큰을 못 대조했다 - 원장에 붙지 못했다"}
 	case !sameSecret(f.TokenHash, want):
-		return Decision{Reason: "이 기기 토큰을 서버가 모른다 - 다른 서버의 토큰이거나 지워진 기기다. fd login 으로 다시 받아라"}
+		return Decision{Code: CodeCredentialUnknown, Reason: "이 기기 토큰을 서버가 모른다 - 다른 서버의 토큰이거나 지워진 기기다. fd login 으로 다시 받아라"}
 	case f.Revoked:
-		return Decision{Reason: "철회된 기기 토큰이다 - fd login 으로 새로 받아라"}
+		return Decision{Code: CodeCredentialRevoked, Reason: "철회된 기기 토큰이다 - fd login 으로 새로 받아라"}
 	case f.Disabled:
-		return Decision{Reason: "이 기기의 계정이 꺼져 있다 - 관리자에게 물어라"}
+		return Decision{Code: CodeAccountDisabled, Reason: "이 기기의 계정이 꺼져 있다 - 관리자에게 물어라"}
 	}
 	return Decision{OK: true, Reason: "기기 토큰이 일치한다",
 		Principal: Principal{Kind: KindDevice, AccountID: f.AccountID, Role: f.Role, MachineID: f.MachineID}}
@@ -515,7 +529,7 @@ func judgeSession(want string, f SessionFact, err error, now time.Time) Decision
 	case !now.Before(f.ExpiresAt):
 		return Decision{Reason: "로그인이 만료됐다 - 다시 로그인해라"}
 	case f.Disabled:
-		return Decision{Reason: "이 계정이 꺼져 있다 - 관리자에게 물어라"}
+		return Decision{Code: CodeAccountDisabled, Reason: "이 계정이 꺼져 있다 - 관리자에게 물어라"}
 	}
 	return Decision{OK: true, Reason: "로그인 쿠키가 일치한다",
 		Principal: Principal{Kind: KindWeb, AccountID: f.AccountID, Role: f.Role, WebSession: f.IDHash, ExpiresAt: f.ExpiresAt}}

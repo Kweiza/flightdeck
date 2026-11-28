@@ -487,3 +487,23 @@ func TestReplayDoesNotSendAnEntryItCouldNotStamp(t *testing.T) {
 		t.Fatalf("찍지 못한 옛 줄을 보냈거나 까닭을 안 말한다: %+v · 요청 %d", res, net.count())
 	}
 }
+
+// TestDoctorAndStatusShowTheRecoveryWait 는 복구 대기가 사람에게 보이는 두 자리(fd doctor · fd status)를 잰다.
+func TestDoctorAndStatusShowTheRecoveryWait(t *testing.T) {
+	h := newHarness(t)
+	ob := newOutbox(envOf(h.env), h.home)
+	server, principal := OutboxBinding(h.srv.URL, strings.Repeat("z", 32))
+	e := OutboxEntry{Key: "s:revoked", At: time.Now().UTC(), Path: "/api/v1/judgments", Body: json.RawMessage(`{"title":"t"}`),
+		Server: server, Principal: principal}
+	if err := ob.Append(e); err != nil {
+		t.Fatal(err)
+	}
+	if err := ob.markRecovery(e, "복구 대기: 시험 사유"); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"doctor", "status"} {
+		if _, out := h.run("", verb); !strings.Contains(out, "아웃박스 복구 대기 1건") || !strings.Contains(out, "시험 사유") {
+			t.Errorf("fd %s 가 복구 대기를 안 낸다:\n%s", verb, out)
+		}
+	}
+}

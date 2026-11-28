@@ -133,6 +133,13 @@ func (a *App) runStatus(ctx context.Context, args []string, out io.Writer) int {
 	if banner != "" {
 		fmt.Fprintln(out, banner)
 	}
+	// 복구 대기(서버가 자격증명을 영구로 거절한 아웃박스 묶음)는 보드를 여는 자리에도 낸다 - doctor 를 안 부르는 사람은 판단이
+	// 서버에 안 갔다는 것을 볼 길이 없다. 줄은 doctor 와 같은 한 함수다(Outbox.RecoveryNotes).
+	if pend, err := a.cli.Outbox.List(); err == nil {
+		for _, line := range a.cli.Outbox.RecoveryNotes(pend) {
+			fmt.Fprintln(out, line)
+		}
+	}
 	// ★ 세션을 먼저 연다. 그것이 **프로젝트를 등록하는 유일한 경로**라서다 —
 	//   안 열면 처음 쓰는 저장소에서 보드가 404 로 끊기고, 그 404 는
 	//   "프로젝트가 없다"라고만 말해 무엇을 해야 하는지 알려주지 않는다.
@@ -1485,6 +1492,9 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 		}
 		if fresh > 0 {
 			fmt.Fprintf(out, "  그중 %d건은 자격증명 묶음이 생기기 전에 쌓였다 - 다음 재생이 지금 자격증명을 찍고 보낸다\n", fresh)
+		}
+		for _, line := range a.cli.Outbox.RecoveryNotes(pend) {
+			fmt.Fprintln(out, "  "+line)
 		}
 	}
 	// 격리된 판단은 **버려진 것이 아니라 옮겨진 것**이다. 안 찍으면 조용히 사라진 것과 같다.

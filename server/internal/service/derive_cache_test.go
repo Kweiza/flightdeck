@@ -677,9 +677,9 @@ func TestFailedRefreshKeepsGoodSnapshotAndAges(t *testing.T) {
 	}
 }
 
-// 화면이 보관본 워크트리 목록을 써도 카드 닫기는 안전하다. 보관본보다 뒤에 생긴 워크트리의 카드는
-// (디렉토리가 있으니) 안 닫히고, 지워진 워크트리의 카드는 뒤의 새로 읽기 다음 보드에서 닫힌다.
-func TestStaleWorktreeListNeverClosesALiveCard(t *testing.T) {
+// 화면이 보관본 워크트리 목록을 써도 「서버에서 안 보임」 표시는 안전하다. 보관본보다 뒤에 생긴 워크트리의 카드는(디렉토리가
+// 있으니) 표시되지 않는다.
+func TestStaleWorktreeListNeverMarksALiveCard(t *testing.T) {
 	var mu sync.Mutex
 	t0 := time.Now().UTC()
 	now := t0
@@ -705,12 +705,14 @@ func TestStaleWorktreeListNeverClosesALiveCard(t *testing.T) {
 	late := openSession(t, s, "p", repo, wt2, "cc-2", "late").Session.ID
 	set(time.Second) // refreshAfter 안: 보관본 목록에는 wt-late 가 없다
 	v := board()
-	if len(v.ClosedGoneWorktree) != 0 {
-		t.Fatalf("보관본 목록에 없다고 산 카드를 닫았다: %+v", v.ClosedGoneWorktree)
-	}
 	found := false
 	for _, c := range v.Sessions {
-		found = found || c.View.Session.ID == late
+		if c.View.Session.ID == late {
+			found = true
+			if c.WorktreeGoneOnServer != "" {
+				t.Fatalf("보관본 목록에 없다고 산 카드를 사라졌다고 표시했다: %q", c.WorktreeGoneOnServer)
+			}
+		}
 	}
 	if !found {
 		t.Fatalf("뒤에 생긴 워크트리의 카드가 빠졌다")

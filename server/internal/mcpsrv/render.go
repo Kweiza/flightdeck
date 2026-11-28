@@ -495,23 +495,12 @@ func RenderBoard(v service.BoardView, opt BoardRenderOptions) string {
 			"창 밖 %d건 %s— 창은 표시 구간이지 생존 판정이 아니다(지금 창 %s)",
 			v.OutOfWindow, age, FormatAge(v.Window)))
 	}
-	// ★ 이 조회가 닫은 카드를 침묵하지 않는다. 그 카드는 v.Sessions 에서 이미 빠졌으므로
-	// 이 줄이 없으면 창 밖으로 밀려난 것과 서버가 닫은 것이 화면에서 같다.
-	// 근거를 문장에 싣는다 — "git 목록에서 사라졌다"는 나이·무응답이 아니라 좌표의 부재다
-	// (설계 §4 셋째 닫힘 경로).
-	//
-	// ★ "다시 열린다"는 **전제가 있는 문장**이라 그 전제를 함께 적는다. 서버는 mcp 신호가 있는
-	// 카드를 안 닫는다(judge.MayCloseGoneCard) — MCP 는 프로세스당 한 번만 카드를 열어 닫히면
-	// 되살릴 길이 없기 때문이다. 그래서 여기 나오는 카드는 훅·fd 명령이 여는 카드뿐이고, 그
-	// 카드들은 같은 좌표로 프롬프트·편집 훅이나 fd 명령이 오면 다시 열린다(Tx.OpenSession).
-	if n := len(v.ClosedGoneWorktree); n > 0 {
-		ids := make([]string, 0, n)
-		for _, c := range v.ClosedGoneWorktree {
-			ids = append(ids, ShortID(c.SessionID))
-		}
+	// ★ 서버에서 워크트리가 안 보이는 카드를 침묵하지 않는다. 서버는 그 카드를 닫지 않는다 - 서버 디스크의 관측이지 그 기기의
+	// 관측이 아니다(service/gone_worktree.go). 끝난 카드면 그 세션이 닫아야 하므로 그 사실과 할 일을 한 줄로 낸다.
+	if ids := goneOnServerCards(v.Sessions); len(ids) > 0 {
 		foot = append(foot, fmt.Sprintf(
-			"워크트리가 git 목록과 디스크에서 사라진 카드 %d장을 이 조회가 닫았다(%s) — mcp 신호가 없는 카드만 닫으므로 같은 좌표로 훅·fd 명령이 오면 다시 열린다",
-			n, strings.Join(ids, ", ")))
+			"워크트리가 서버에서 안 보이는 카드 %d장(%s) - 서버는 닫지 않는다, 끝났으면 그 세션이 fd close 로 닫는다",
+			len(ids), strings.Join(ids, ", ")))
 	}
 	if opt.Detail {
 		foot = append(foot, boardDetailFoot(v)...)
@@ -2641,4 +2630,15 @@ func RenderLand(r service.LandResult, now time.Time) string {
 		fmt.Fprintf(&b, "land · 이 서버가 모르는 상태 %q 다 — 서버 결함이다 (줄 행 %d)\n", r.State, r.RowID)
 	}
 	return b.String()
+}
+
+// goneOnServerCards 는 워크트리가 서버에서 안 보인다고 표시된 카드의 짧은 id 다. 순수 함수다.
+func goneOnServerCards(cards []service.SessionCard) []string {
+	var ids []string
+	for _, c := range cards {
+		if c.WorktreeGoneOnServer != "" {
+			ids = append(ids, ShortID(c.View.Session.ID))
+		}
+	}
+	return ids
 }

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -466,16 +467,23 @@ func compositeSessionEmpty(fset *token.FileSet, cl *ast.CompositeLit) bool {
 	return true
 }
 
+// firstIsGuard 는 첫 문장이 `if err := <recv>.<인가>(…); err != nil { return …err… }` 인가다 - 인가를 **부르는 것**만이 아니라 그
+// 거절이 **실제로 함수를 끝내는가**를 본다(고침 2 의 항목 8). 판정 결과를 `_` 로 버리거나, 조건이 거절이 아니거나(`err == nil`),
+// 거절 분기가 return 하지 않거나(로그만 남기고 지나간다), return 이 그 거절을 안 나르면(`return nil`) 거짓이다.
 func firstIsGuard(fset *token.FileSet, fn *ast.FuncDecl, recv string, guard map[string]bool) bool {
 	if len(fn.Body.List) == 0 {
 		return false
 	}
 	is, ok := fn.Body.List[0].(*ast.IfStmt)
-	if !ok || is.Init == nil || len(is.Body.List) != 1 {
+	if !ok || is.Init == nil || is.Else != nil || len(is.Body.List) != 1 {
 		return false
 	}
 	as, ok := is.Init.(*ast.AssignStmt)
-	if !ok || len(as.Rhs) != 1 {
+	if !ok || len(as.Rhs) != 1 || len(as.Lhs) != 1 {
+		return false
+	}
+	errID, ok := as.Lhs[0].(*ast.Ident)
+	if !ok || errID.Name == "_" {
 		return false
 	}
 	call, ok := as.Rhs[0].(*ast.CallExpr)
@@ -483,7 +491,39 @@ func firstIsGuard(fset *token.FileSet, fn *ast.FuncDecl, recv string, guard map[
 		return false
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	return ok && render(fset, sel.X) == recv && guard[sel.Sel.Name]
+	if !ok || render(fset, sel.X) != recv || !guard[sel.Sel.Name] {
+		return false
+	}
+	return refusesOn(is.Cond, errID.Name) && returnsIdent(is.Body.List[0], errID.Name)
+}
+
+// refusesOn 은 조건이 `<name> != nil` 인가다(거절일 때 참인 조건).
+func refusesOn(cond ast.Expr, name string) bool {
+	be, ok := cond.(*ast.BinaryExpr)
+	if !ok || be.Op != token.NEQ {
+		return false
+	}
+	isName := func(e ast.Expr) bool { id, ok := e.(*ast.Ident); return ok && id.Name == name }
+	isNil := func(e ast.Expr) bool { id, ok := e.(*ast.Ident); return ok && id.Name == "nil" }
+	return (isName(be.X) && isNil(be.Y)) || (isNil(be.X) && isName(be.Y))
+}
+
+// returnsIdent 는 문장이 return 이고 그 결과 어딘가가 name 을 나르는가다(`return err` · `return nil, err` · `return x, fmt.Errorf(…, err)`).
+func returnsIdent(st ast.Stmt, name string) bool {
+	rs, ok := st.(*ast.ReturnStmt)
+	if !ok {
+		return false
+	}
+	found := false
+	for _, r := range rs.Results {
+		ast.Inspect(r, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Name == name {
+				found = true
+			}
+			return !found
+		})
+	}
+	return found
 }
 
 // UnguardedPath 는 key 에서 세션을 받는 store 쓰기까지 인가 호출을 안 지나고 닿는 길이다(없으면 nil). 함수 안에서는 자리로 잰다 -
@@ -567,4 +607,36 @@ func (g *Graph) Roots() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// GetsReachingWrite 는 라우터 함수(routesKey - "s.routes" · "New") 안의 `….HandleFunc("GET …", <수신자>.<처리기>)` 를 훑어, GET 처리기
+// 마다 원장 쓰기에 닿는 길을 낸다(경로 패턴 → 길). gets 는 훑은 GET 수다 - 훑기가 무너져 0 이 되면 「쓰는 GET 없음」 으로 초록이 나지
+// 않게 호출부가 잰다. api 의 routes() 와 web 의 New() 가 이 한 함수로 감사한다.
+func (g *Graph) GetsReachingWrite(routesKey string) (gets int, found map[string]string, err error) {
+	routes := g.Funcs[routesKey]
+	if routes == nil {
+		return 0, nil, fmt.Errorf("%s 를 못 찾았다", routesKey)
+	}
+	found = map[string]string{}
+	ast.Inspect(routes.Decl.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			return true
+		}
+		lit, ok := call.Args[0].(*ast.BasicLit)
+		h, ok2 := call.Args[1].(*ast.SelectorExpr)
+		if !ok || !ok2 || lit.Kind != token.STRING {
+			return true
+		}
+		pat, uerr := strconv.Unquote(lit.Value)
+		if uerr != nil || !strings.HasPrefix(pat, "GET ") {
+			return true
+		}
+		gets++
+		if p := g.ReachesWrite("s." + h.Sel.Name); p != nil {
+			found[pat] = strings.Join(p, " → ")
+		}
+		return true
+	})
+	return gets, found, nil
 }

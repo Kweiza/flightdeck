@@ -32,7 +32,8 @@ const OwnerAccountID = "owner"
 // 조용히 바뀐다. 관리자가 다시 0명이 되어 두 번째 부트스트랩이 서도 소유자는 첫 기록 그대로다. 역할로도 고르지 않는다 - 관리자는
 // 여럿일 수 있고 역할은 바뀐다. 소유자는 서버 마운트(FD_REPOS)의 주인이다(service 의 JudgeOpenBeforeRegistration).
 //
-// 롤백된 예약 이벤트(payload 의 결말 표시)와 계정 행이 없는 기록은 건너뛴다 - 서지 않은 부트스트랩은 소유자를 확정하지 않았다.
+// 결말 표시가 커밋인 행만 받는다(PayloadCommitted) - 롤백된 시도와 결말 표시가 없는 행은 소유자를 확정한 근거가 아니다(표시 이전의
+// 예약 이벤트는 롤백 뒤에도 흘렀다). 계정 행이 없는 기록도 건너뛴다. 지금 판의 기록은 계정과 같은 트랜잭션에서 쓴다(BootstrapAdmin).
 func (s *Store) OwnerAccount(ctx context.Context) (string, error) {
 	var owner int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM account WHERE id = ?`, OwnerAccountID).Scan(&owner); err != nil {
@@ -52,7 +53,7 @@ func (s *Store) OwnerAccount(ctx context.Context) (string, error) {
 			rows.Close()
 			return "", fmt.Errorf("부트스트랩 기록 해석 실패: %w", err)
 		}
-		if PayloadRolledBack(payload) {
+		if !PayloadCommitted(payload) {
 			continue
 		}
 		if id, ok, err := payloadTopString(payload, "account_id"); err == nil && ok && id != "" {

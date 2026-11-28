@@ -18,6 +18,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
 )
 
 // 아웃박스 — 오프라인에서 쌓이는 **판단·노트만**. 재연결 시 멱등 재생한다.
@@ -163,6 +165,10 @@ const maxReplayTries = 5
 // ReplayVerdict 는 실패 하나를 어떻게 다룰지다. 사유는 항상 채운다.
 type ReplayVerdict struct {
 	Permanent bool
+	// Recovery 는 서버가 그 줄의 자격증명을 **영구로** 거절했다는 것이다(401 credential_revoked · credential_unknown). 줄은 격리하지
+	// 않고 남기되(서버는 그 줄을 안 받았다 - 판단을 잃지 않는다) 그 묶음을 「복구 대기」로 표시한다(Outbox.markRecovery - fd doctor ·
+	// status 가 낸다). 같은 자격증명으로는 다시 안 통하므로 사람이 새 자격증명으로 옮길지 정한다.
+	Recovery bool
 	// Counts 는 이 실패가 그 줄의 시도 횟수(OutboxEntry.Tries)를 올리는가다 - 서버에 닿아 그 줄에 대해 답한 실패만 센다.
 	// Replay 는 이 값으로만 센다(세는 판정을 이 함수 밖에 두 번 두지 않는다).
 	Counts bool
@@ -207,9 +213,18 @@ func JudgeReplayFailure(err error, tries int) ReplayVerdict {
 	//   기기를 다시 켜면 같은 줄이 그대로 통한다. 격리하면 자동 재생이 끊겨, 켠 뒤에도 사람이 손으로 꺼내야 한다.
 	//   줄은 쌓은 자격증명에 묶인 채 남는다(JudgeReplayBinding) - 다른 주체로 재생하는 길이 아니다.
 	//   403 session_not_yours 는 다르다: 그 세션은 이 기기의 것이 아니고 판정의 축(세션의 기기)은 안 바뀐다 - 아래 4xx 가지가 격리한다.
+	//   ★ 일시 중지와 영구 철회는 **서버의 오류 코드로** 가른다(auth.Decision.Code). 같은 401 이라 상태코드로는 못 가르고, 사유 문장으로
+	//   가르면 문구를 고치는 날 조용히 갈린다. 영구(철회 · 모르는 토큰)는 같은 자격증명으로 다시 안 통한다 - 무기한 「다시 켜지면」을
+	//   기다리지 않고 복구 대기로 표시한다(Recovery). 코드가 없는 401(옛 서버 · 다른 갈래)은 일시로 본다 - 모르는 것을 영구로 접지 않는다.
 	var denied *APIError
 	if errors.As(err, &denied) && denied.Status == http.StatusUnauthorized {
-		return ReplayVerdict{Reason: "서버가 401 로 자격증명을 거절했다(계정이 꺼졌거나 토큰이 철회 · 교체됐다) - 횟수에 안 세고 남긴다. " +
+		switch denied.Code {
+		case auth.CodeCredentialRevoked, auth.CodeCredentialUnknown:
+			return ReplayVerdict{Recovery: true, Reason: "복구 대기: 서버가 이 줄을 쌓은 자격증명을 영구로 거절했다(" + denied.Code + " - " +
+				clip(denied.Message, 200) + "). 그 토큰으로는 다시 안 통한다 - 횟수에 안 세고 남긴다. fd login 으로 새 토큰을 받아 " +
+				"fd setup --" + holdOutboxFlag + " 로 옮기고, 남은 줄을 새 자격증명으로 보낼지는 사람이 정한다(fd doctor 가 줄 수와 자리를 낸다)"}
+		}
+		return ReplayVerdict{Reason: "서버가 401 로 자격증명을 거절했다(계정이 잠시 꺼졌다 · " + clip(denied.Code, 40) + ") - 횟수에 안 세고 남긴다. " +
 			"같은 계정 · 기기가 다시 켜지면 다음 재생이 보낸다(줄은 fd doctor 가 센다): " + clip(denied.Message, 200)}
 	}
 	// 여기부터는 **서버에 닿았는데 실패한** 것이다. 그때만 횟수가 뜻을 갖는다.
@@ -383,6 +398,9 @@ const (
 	// 결정이 이미 두 번 내려졌으므로 직렬화는 순서만 정하고 개수를 안 바꾼다. 개수를 닫는
 	// 유일한 길은 **중복 판정을 커널의 원자 연산으로** 만드는 것이고, 그것이 이 자리다.
 	rejectedDirName = "rejected"
+	// recoveryDirName 은 **복구 대기 묶음**의 자리다 - 서버가 그 묶음(서버 · 주체)의 자격증명을 영구로 거절했다(철회 · 모르는 토큰).
+	// 묶음마다 파일 하나다(recoveryFileName). 줄이 아니라 묶음의 상태라 줄 파일에 안 싣는다 - 그 묶음의 줄 전부가 같은 처지다.
+	recoveryDirName = "recovery"
 	// failOpenName 은 **잠금 없이 지나간 사건**의 기록이다.
 	//
 	// ★ 왜 파일인가. 이 사건은 오래 `o.warn` 으로만 흘렀고 그 로거는 stderr 로 간다.
@@ -478,6 +496,7 @@ func (o *Outbox) pendingPath() string  { return filepath.Join(o.dir, pendingName
 func (o *Outbox) pendingDir() string   { return filepath.Join(o.dir, pendingDirName) }
 func (o *Outbox) rejectedPath() string { return filepath.Join(o.dir, rejectedName) }
 func (o *Outbox) rejectedDir() string  { return filepath.Join(o.dir, rejectedDirName) }
+func (o *Outbox) recoveryDir() string  { return filepath.Join(o.dir, recoveryDirName) }
 
 // entryFileName 은 줄 하나가 갖는 파일 이름이다. 순수 함수다.
 //
@@ -1197,6 +1216,8 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 	done, bumped := map[string]bool{}, map[string]bool{}
 	// stopped 는 이번 재생에서 멈춘 묶음이다. 그 묶음의 뒤엣것은 보내지 않는다.
 	stopped := map[string]bool{}
+	// recovered 는 이번 재생에서 줄이 통한 묶음이다 - 그 묶음의 복구 대기 표시를 지운다(자격증명이 다시 통한다는 관측이다).
+	recovered := map[string]OutboxEntry{}
 	for i, e := range entries {
 		if stopped[bindingOf(e)] {
 			left++
@@ -1206,6 +1227,7 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 		if err == nil {
 			sent++
 			done[entryRef(e)] = true
+			recovered[bindingOf(e)] = e
 			continue
 		}
 		// ★ 자격증명이 다른 줄은 보내지 않았다 - 그 묶음만 세우고 다른 묶음은 계속 본다(위 주석).
@@ -1220,6 +1242,19 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 			continue
 		}
 		v := JudgeReplayFailure(err, e.Tries)
+		if v.Recovery {
+			// ★ 격리하지 않는다(서버는 그 줄을 안 받았다). 그 묶음을 세우고 복구 대기로 표시한다 - 표시가 없으면 「대기 N건」 이 영영 안
+			//   주는 까닭이 fd doctor 에 「다시 켜지면 보낸다」 로만 보인다. 표시 실패는 재생을 막지 않는다(사유가 결과로 간다).
+			stopped[bindingOf(e)] = true
+			left++
+			if merr := o.markRecovery(e, v.Reason); merr != nil {
+				o.warn("복구 대기 표시를 못 남겼다", "dir", o.dir, "error", merr.Error())
+			}
+			if stopReason == "" {
+				stopReason = fmt.Sprintf("%d번째(%s)에서 멈췄다: %s", i+1, clip(e.Key, 40), v.Reason)
+			}
+			continue
+		}
 		if v.Permanent {
 			// ★ 격리하고 **계속 간다.** 여기서 멈추면 영원히 실패할 줄 하나가 뒤엣것을
 			// 통째로 인질로 잡는다 — 실측된 그 상태가 정확히 이것이었다.
@@ -1262,6 +1297,11 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 			stopReason += " · " + hold
 		}
 	}
+	for _, e := range recovered {
+		if cerr := o.clearRecovery(e); cerr != nil {
+			o.warn("복구 대기 표시를 못 지웠다", "dir", o.dir, "error", cerr.Error())
+		}
+	}
 	remaining, err := o.settle(done, bumped, left)
 	if err != nil {
 		return ReplayResult{Sent: sent, Remaining: left, Rejected: rejected}, err
@@ -1287,6 +1327,105 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 			sent, res.Rejected, res.Remaining, why)
 	}
 	return res, nil
+}
+
+// RecoveryWait 는 복구 대기 묶음 하나다 - 서버가 그 묶음(Server · Principal)의 자격증명을 영구로 거절했다(JudgeReplayFailure 의
+// Recovery). 그 묶음의 줄은 큐에 그대로 있다.
+type RecoveryWait struct {
+	Server    string    `json:"server"`
+	Principal string    `json:"principal"`
+	Reason    string    `json:"reason"`
+	At        time.Time `json:"at"`
+}
+
+// recoveryFileName 은 묶음 하나의 복구 대기 파일 이름이다. 순수 함수다. 묶음(bindingOf)의 지문이라 같은 묶음은 한 파일이다.
+func recoveryFileName(e OutboxEntry) string {
+	sum := sha256.Sum256([]byte(bindingOf(e)))
+	return hex.EncodeToString(sum[:16]) + ".json"
+}
+
+// markRecovery 는 줄 e 의 묶음을 복구 대기로 표시한다(덮어쓴다 - 마지막 거절 사유 · 시각이 남는다). tmp + rename 이라 남이 반쪽을
+// 읽지 않는다.
+func (o *Outbox) markRecovery(e OutboxEntry, reason string) error {
+	if err := os.MkdirAll(o.recoveryDir(), 0o700); err != nil {
+		return err
+	}
+	buf, err := json.Marshal(RecoveryWait{Server: e.Server, Principal: e.Principal, Reason: reason, At: o.stamp()})
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(o.recoveryDir(), recoveryFileName(e))
+	tmp := fmt.Sprintf("%s.%s.tmp", dst, tmpNonce())
+	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// clearRecovery 는 줄 e 의 묶음의 복구 대기 표시를 지운다. 없으면 아무것도 안 한다.
+func (o *Outbox) clearRecovery(e OutboxEntry) error {
+	if err := os.Remove(filepath.Join(o.recoveryDir(), recoveryFileName(e))); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// Recoveries 는 복구 대기 묶음 전부다. **읽기만 한다.** 자리가 없으면 빈 목록이다.
+func (o *Outbox) Recoveries() ([]RecoveryWait, error) {
+	des, err := os.ReadDir(o.recoveryDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []RecoveryWait
+	var firstErr error
+	for _, de := range des {
+		if de.IsDir() || !strings.HasSuffix(de.Name(), ".json") {
+			continue
+		}
+		buf, err := os.ReadFile(filepath.Join(o.recoveryDir(), de.Name()))
+		var w RecoveryWait
+		if err == nil {
+			err = json.Unmarshal(buf, &w)
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("복구 대기 표시 %s 를 못 읽었다: %w", de.Name(), err)
+			}
+			continue
+		}
+		out = append(out, w)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out, firstErr
+}
+
+// RecoveryNotes 는 복구 대기 묶음을 사람이 읽을 줄로 낸다 - fd doctor · fd status 가 같은 줄을 찍는다. pend 는 같은 스냅숏의 대기
+// 줄이다(묶음마다 몇 건이 걸렸는지 센다). 표시를 못 읽었으면 그 사실도 한 줄이다.
+func (o *Outbox) RecoveryNotes(pend []OutboxEntry) []string {
+	ws, err := o.Recoveries()
+	var out []string
+	for _, w := range ws {
+		n := 0
+		for _, e := range pend {
+			if e.Server == w.Server && e.Principal == w.Principal {
+				n++
+			}
+		}
+		out = append(out, fmt.Sprintf("! 아웃박스 복구 대기 %d건(서버 %s · 주체 %s, %s부터) - %s", n, clip(w.Server, 120),
+			clip(w.Principal, 40), w.At.UTC().Format("2006-01-02 15:04Z"), clip(w.Reason, 600)))
+	}
+	if err != nil {
+		out = append(out, "! "+err.Error())
+	}
+	return out
 }
 
 // rejectedFileName 은 격리 **사건** 하나가 갖는 파일 이름이다. 순수 함수다.

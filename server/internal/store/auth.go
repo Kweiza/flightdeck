@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -149,6 +150,7 @@ func (t *Tx) insertWebSession(idHash, accountID, agent string, now, expires time
 }
 
 // EventAccountBootstrap 은 부트스트랩이 첫 관리자를 세운 기록이다. 가장 앞선 커밋된 행이 빈 원장의 소유자를 확정한다(OwnerAccount).
+// 계정과 같은 트랜잭션에서 쓴다(BootstrapAdmin) - 행이 있으면 그 계정도 커밋됐다.
 const EventAccountBootstrap = "account.bootstrap"
 
 // BootstrapAdmin 은 관리자가 0명인 원장에 첫 관리자를 만들고 그 계정의 로그인 코드를 낸다. 관리자가 하나라도 있으면
@@ -191,7 +193,16 @@ func (s *Store) BootstrapAdmin(ctx context.Context, login, displayName, email st
 			return err
 		}
 		g = LoginCodeGrant{AccountID: id, Login: login, Code: code, ExpiresAt: exp}
-		t.LogEvent(EventAccountBootstrap, "", "", map[string]any{"account_id": id, "login": login})
+		// ★ 소유자 확정 기록은 계정과 **같은 트랜잭션**에 직접 넣는다(예약 LogEvent 가 아니다). 예약 이벤트는 커밋 뒤 따로 흐르므로 그
+		//   사이에 프로세스가 끝나면 관리자는 있는데 소유자를 확정한 기록이 없는 원장이 된다 - 이 행은 OwnerAccount 가 읽는 가드라 계정과
+		//   원자적이어야 한다(CloseSessionWhoseWorktreeIsGone 과 같은 근거). 행은 커밋될 때만 있으므로 결말은 늘 committed 다.
+		body, err := json.Marshal(map[string]any{"account_id": id, "login": login, TxOutcomeKey: TxCommitted})
+		if err != nil {
+			return fmt.Errorf("부트스트랩 기록 직렬화 실패: %w", err)
+		}
+		if err := t.insertEvent(time.Now(), "", "", EventAccountBootstrap, string(body)); err != nil {
+			return fmt.Errorf("부트스트랩 기록 실패(계정도 남기지 않는다): %w", err)
+		}
 		return nil
 	})
 	return g, err
