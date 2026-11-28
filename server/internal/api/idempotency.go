@@ -231,6 +231,23 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 	}
 }
 
+// KeepIdemResponse 는 이 상태의 응답을 멱등 표(메모리 · 원장)에 남기는가다. 순수 함수다.
+//
+//   - 5xx: 안 남긴다 — 일시 장애를 영구 응답으로 굳히면 하류가 복구된 뒤에도 같은 실패만 돌려주게 된다.
+//   - 401 · 403: 안 남긴다 — 인가 거절은 아무것도 쓰지 않은 응답이고(service.CanActOnSession · 관리자 판정), 그 판정의 축(토큰 철회 ·
+//     역할 · 계정 끄기)은 바뀐다. 남기면 역할을 받은 뒤의 같은 키 재시도에 옛 거절이 나가고, 거절된 쓰기 하나가 원장의 멱등 표에
+//     행을 남긴다(「403 에 원장 변화 0」이 깨진다).
+//   - 그 밖(2xx · 다른 4xx): 남긴다.
+func KeepIdemResponse(status int) bool {
+	switch {
+	case status >= http.StatusInternalServerError:
+		return false
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return false
+	}
+	return true
+}
+
 // idemEntry 는 키 하나의 처리 상태다.
 //
 // done 채널이 있는 이유: 같은 키의 요청이 **동시에** 오면 뒤엣것이 앞엣것의
@@ -244,7 +261,7 @@ type idemEntry struct {
 	status int
 	body   []byte
 	ctype  string
-	cached bool // 5xx 는 저장하지 않는다 — 일시 장애를 영구 응답으로 굳히면 안 된다
+	cached bool // KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403)은 저장하지 않는다
 }
 
 // idemStore 는 키 → 결과 표다. **두 층이다.**
@@ -366,7 +383,7 @@ func (s *idemStore) begin(ctx context.Context, key, fingerprint string, persist 
 			return nil, false, &IdemMatch{Reason: "앞선 같은 키의 요청을 기다리다 취소됐다"}
 		}
 		if !cached {
-			// 앞 요청이 5xx 로 끝나 저장되지 않았다. 이 키를 비우고 다시 처리한다.
+			// 앞 요청이 저장하지 않는 응답(KeepIdemResponse)으로 끝났다. 이 키를 비우고 다시 처리한다.
 			s.mu.Lock()
 			if cur, ok := s.entries[key]; ok && cur == e && !cur.cached {
 				delete(s.entries, key)
@@ -380,16 +397,15 @@ func (s *idemStore) begin(ctx context.Context, key, fingerprint string, persist 
 
 // finish 는 처리 결과를 저장하고 대기자를 깨운다.
 //
-// 5xx 는 어느 층에도 저장하지 않는다 — 일시 장애를 영구 응답으로 굳히면
-// 하류가 복구된 뒤에도 같은 실패만 돌려주게 된다. 이 정책은 앞 판 그대로다.
+// KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403)은 어느 층에도 저장하지 않는다 — 사유는 그 함수에 있다.
 func (s *idemStore) finish(ctx context.Context, key string, e *idemEntry,
 	status int, ctype string, body []byte, persist bool) {
 
 	s.mu.Lock()
 	e.status, e.ctype, e.body = status, ctype, body
-	e.cached = status < 500
+	e.cached = KeepIdemResponse(status)
 	if !e.cached {
-		delete(s.entries, key) // 일시 장애는 재시도가 가능해야 한다
+		delete(s.entries, key) // 일시 장애 · 인가 거절은 다시 판정해야 한다
 	}
 	s.mu.Unlock()
 	e.closeOnce.Do(func() { close(e.done) })

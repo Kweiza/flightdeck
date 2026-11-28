@@ -87,6 +87,28 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 세션 몫의 쓰기를 남의 기기 토큰이 부른 것이다(service.CanActOnSession). 아무것도 쓰기 전의 거절이다.
+	var forbidden *service.SessionForbiddenError
+	if errors.As(err, &forbidden) {
+		return Classified{
+			Status:   http.StatusForbidden,
+			Code:     "session_not_yours",
+			Message:  forbidden.Error(),
+			Guidance: "세션 id 는 이 기기에서 연 세션의 것이어야 한다(fd open). 남의 선점 · 줄을 푸는 것은 사람의 회수다: `fd claim release` · `fd lane release`.",
+		}
+	}
+
+	// 등록 단계 전에 소유자 계정 밖 기기가 세션을 열려 했다(service.JudgeOpenBeforeRegistration).
+	var ownerOnly *service.OwnerDevicesOnlyError
+	if errors.As(err, &ownerOnly) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     "owner_devices_only",
+			Message:  ownerOnly.Error(),
+			Guidance: "프로젝트 등록 단계가 오기 전에는 서버 소유자 계정의 기기만 세션을 연다.",
+		}
+	}
+
 	var refused *service.RefusedError
 	if errors.As(err, &refused) {
 		return Classified{

@@ -253,7 +253,7 @@ func (s *server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws := model.Workspace{SessionID: id, Project: req.Project, Path: req.Path, IsPrimary: req.IsPrimary}
-	if err := s.st.AddWorkspace(r.Context(), ws); err != nil {
+	if err := s.svc.AddWorkspace(r.Context(), ws); err != nil {
 		s.fail(w, r, err)
 		return
 	}

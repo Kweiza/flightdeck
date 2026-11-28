@@ -130,6 +130,9 @@ type prescribeFoldedPayload struct {
 
 // Prescriptions 는 이 세션이 지금 받아야 할 처방을 내고, 낸 것을 event 에 기록한다.
 func (s *Service) Prescriptions(ctx context.Context, sessionID string) (PrescribeResult, error) {
+	if err := s.actOnSession(ctx, sessionID, "prescriptions"); err != nil {
+		return PrescribeResult{}, err
+	}
 	sess, err := s.st.GetSession(ctx, sessionID)
 	if err != nil {
 		return PrescribeResult{}, err

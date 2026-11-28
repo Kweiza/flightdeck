@@ -176,6 +176,9 @@ type LaneReleaseResult struct {
 // 부분 취득은 그 자체가 데드락의 재료다: 서로 다른 자원 하나씩을 쥔 두 세션이 서로의
 // 나머지를 기다리면 어느 쪽도 안 풀린다).
 func (s *Service) Land(ctx context.Context, in LandInput) (LandResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "land"); err != nil {
+		return LandResult{}, err
+	}
 	if strings.TrimSpace(in.Project) == "" || strings.TrimSpace(in.SessionID) == "" {
 		return LandResult{}, &RefusedError{What: "land", Reason: "프로젝트나 세션 좌표가 비었다"}
 	}
@@ -378,6 +381,9 @@ func (s *Service) Land(ctx context.Context, in LandInput) (LandResult, error) {
 // 직접 UPDATE 뿐이 된다 — 최초 계획은 이 갈래를 빠뜨렸고 구현 중 실측(전건 시험에서
 // 드러난 회귀 둘)이 그 결함을 잡아 계획을 정정했다.
 func (s *Service) LandReport(ctx context.Context, in LandReportInput) (LandResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "land report"); err != nil {
+		return LandResult{}, err
+	}
 	if strings.TrimSpace(in.Project) == "" || strings.TrimSpace(in.SessionID) == "" {
 		return LandResult{}, &RefusedError{What: "land report", Reason: "프로젝트나 세션 좌표가 비었다"}
 	}
@@ -504,6 +510,9 @@ func (s *Service) LandReport(ctx context.Context, in LandReportInput) (LandResul
 // 자리다(리뷰 실측 재현). `ListHeld` 로 걷어 반납하는 것은 아래 `ErrNotFound` 갈래에서
 // 한다.
 func (s *Service) LandLeave(ctx context.Context, in LandLeaveInput) (LandResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "land leave"); err != nil {
+		return LandResult{}, err
+	}
 	if strings.TrimSpace(in.Project) == "" || strings.TrimSpace(in.SessionID) == "" {
 		return LandResult{}, &RefusedError{What: "land leave", Reason: "프로젝트나 세션 좌표가 비었다"}
 	}

@@ -303,3 +303,32 @@ func assertNoRawSecret(t *testing.T, s *Store, secrets ...string) {
 		rows.Close()
 	}
 }
+
+// TestOwnerAccountIsTheMigratedOwnerOrTheFirstAccount 은 소유자 계정 고르기다: 계정이 없으면 빈 글, 빈 원장에서 시작한 서버는 첫
+// 계정(부트스트랩의 첫 관리자), 이관된 원장은 OwnerAccountID 가 더 늦게 만든 계정보다도 먼저다. 역할로 고르지 않는다.
+func TestOwnerAccountIsTheMigratedOwnerOrTheFirstAccount(t *testing.T) {
+	bothEngines(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		if id, err := s.OwnerAccount(ctx); err != nil || id != "" {
+			t.Fatalf("빈 원장의 소유자 = %q, %v", id, err)
+		}
+		g, err := s.BootstrapAdmin(ctx, "first", "", "", authT0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)`,
+			"later-admin", "later-admin", "later-admin", auth.RoleAdmin, fmtTime(authT0.Add(time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+		if id, _ := s.OwnerAccount(ctx); id != g.AccountID {
+			t.Fatalf("소유자 = %q - 첫 계정 %q 여야 한다", id, g.AccountID)
+		}
+		if _, err := s.db.Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)`,
+			OwnerAccountID, OwnerAccountID, OwnerAccountID, auth.RoleAdmin, fmtTime(authT0.Add(2*time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+		if id, _ := s.OwnerAccount(ctx); id != OwnerAccountID {
+			t.Fatalf("소유자 = %q - 이관된 %q 가 먼저여야 한다", id, OwnerAccountID)
+		}
+	})
+}

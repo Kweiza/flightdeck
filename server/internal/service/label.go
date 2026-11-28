@@ -51,6 +51,9 @@ type LabelResult struct {
 // 쓰기까지가 한 트랜잭션 안**이어야 한다 — 읽기와 쓰기 사이가 벌어지면 두 세션이
 // 서로의 꼬리표를 지운다. 그래서 store 의 Tx 를 직접 연다.
 func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "label"); err != nil {
+		return LabelResult{}, err
+	}
 	var res LabelResult
 	in.Project = strings.TrimSpace(in.Project)
 	in.ItemID = strings.TrimSpace(in.ItemID)

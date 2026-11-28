@@ -334,6 +334,9 @@ func shellQuote(s string) string {
 //  3. 경로 겹침은 **거르지 않고 결과에 실어 낸다**(설계 §5).
 //  4. 이미 자기 선점이면 거절이 아니라 **맥락 재출력**이다(재개 경로).
 func (s *Service) Pick(ctx context.Context, in PickInput) (PickResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "pick"); err != nil {
+		return PickResult{}, err
+	}
 	now := s.now()
 	d := &derive{}
 
@@ -1455,6 +1458,9 @@ func judgeItemPathsCoordinate(paths []string) error {
 
 // AddItem 은 큐 항목을 만든다.
 func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "add"); err != nil {
+		return model.Item{}, err
+	}
 	if err := ValidateItemID(in.ID); err != nil {
 		return model.Item{}, &RefusedError{What: "add", Reason: err.Error(),
 			Guidance: "항목 id 는 브랜치 이름과 워크트리 디렉토리 이름으로 그대로 쓰인다."}

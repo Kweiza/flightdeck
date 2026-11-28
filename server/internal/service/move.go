@@ -49,6 +49,9 @@ type MoveResult struct {
 // `wq-amend-command`)는 이 레포에 **0건**이다. 그 항목이 안 넘어왔으므로 이쪽에서 따라갈
 // 수 없다 — 끊긴 포인터를 남겨 두면 다음 사람이 그것을 찾느라 시간을 쓴다.
 func (s *Service) MoveItem(ctx context.Context, in MoveInput) (MoveResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "move"); err != nil {
+		return MoveResult{}, err
+	}
 	var res MoveResult
 	in.Project = strings.TrimSpace(in.Project)
 	in.ItemID = strings.TrimSpace(in.ItemID)

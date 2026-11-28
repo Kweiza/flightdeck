@@ -1,0 +1,399 @@
+package api
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+)
+
+// 소유권 - 기기 X 의 토큰으로 기기 Y 의 세션을 부르는 쓰기는 전부 403 에 원장 변화 0 이다(스펙 성공 기준). 판정은
+// service.CanActOnSession 하나이고, 이 파일은 HTTP 표면의 전수를 잰다: 세션을 부르는 쓰기 경로를 소스에서 훑은 목록과 아래 표가
+// 같아야 하고(새 경로가 표 없이 생기면 빨갛다), 표의 요청마다 남의 기기 토큰은 403 · 원장 그대로, 세션을 연 기기는 403 이 아니다.
+
+// sessionWriteCase 는 세션을 부르는 요청 하나다. route 는 routes() 의 패턴 그대로다(감사가 그것으로 맞댄다).
+type sessionWriteCase struct {
+	route  string
+	method string
+	path   func(sess string) string
+	body   func(sess string) map[string]any
+}
+
+const ownItem = "own-1"
+
+func sessionWriteCases() []sessionWriteCase {
+	onSess := func(suffix string) func(string) string {
+		return func(s string) string { return "/api/v1/sessions/" + s + suffix }
+	}
+	fixed := func(p string) func(string) string { return func(string) string { return p } }
+	withSess := func(m map[string]any) func(string) map[string]any {
+		return func(s string) map[string]any {
+			out := map[string]any{"project": testProject, "session_id": s}
+			for k, v := range m {
+				out[k] = v
+			}
+			return out
+		}
+	}
+	plain := func(m map[string]any) func(string) map[string]any { return func(string) map[string]any { return m } }
+	item := "/api/v1/items/" + ownItem
+	return []sessionWriteCase{
+		{"PATCH /api/v1/sessions/{id}", http.MethodPatch, onSess(""), plain(map[string]any{"state": "blocked", "why": "남이 막았다"})},
+		{"POST /api/v1/sessions/{id}/signals", http.MethodPost, onSess("/signals"), plain(map[string]any{"kind": "prompt"})},
+		{"POST /api/v1/sessions/{id}/workspaces", http.MethodPost, onSess("/workspaces"), plain(map[string]any{"project": testProject, "path": "/srv/other", "is_primary": false})},
+		{"POST /api/v1/sessions/{id}/rekey", http.MethodPost, onSess("/rekey"), plain(map[string]any{"cc_session_id": "cc-stolen"})},
+		{"POST /api/v1/sessions/{id}/prescriptions", http.MethodPost, onSess("/prescriptions"), plain(map[string]any{})},
+		{"PUT /api/v1/sessions/{id}/inbox", http.MethodPut, onSess("/inbox"), plain(map[string]any{"socket": "/tmp/fd-test/stolen.sock", "mode": "default"})},
+		{"DELETE /api/v1/sessions/{id}/inbox", http.MethodDelete, onSess("/inbox"), plain(map[string]any{"socket": "/tmp/fd-test/victim.sock"})},
+		{"POST /api/v1/items", http.MethodPost, fixed("/api/v1/items"), withSess(map[string]any{"id": "x-1", "title": "t", "body": "b"})},
+		{"POST /api/v1/items/{id}/claim", http.MethodPost, fixed(item + "/claim"), withSess(nil)},
+		{"POST /api/v1/claims/leave", http.MethodPost, fixed("/api/v1/claims/leave"), withSess(map[string]any{"item_id": ownItem, "reason": "남이 놓았다"})},
+		{"POST /api/v1/items/{id}/move", http.MethodPost, fixed(item + "/move"), withSess(map[string]any{"to": "elsewhere"})},
+		{"POST /api/v1/items/{id}/after/cut", http.MethodPost, fixed(item + "/after/cut"), withSess(map[string]any{"dep": map[string]any{"item": "dep-1"}})},
+		{"POST /api/v1/items/{id}/label", http.MethodPost, fixed(item + "/label"), withSess(map[string]any{"add": []string{"stolen"}})},
+		{"POST /api/v1/items/{id}/amend", http.MethodPost, fixed(item + "/amend"), withSess(map[string]any{"title": "남이 고친 제목", "reason": "남"})},
+		{"POST /api/v1/judgments", http.MethodPost, fixed("/api/v1/judgments"), withSess(map[string]any{"kind": "decision", "title": "남의 판단", "body": "b"})},
+		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "acquire"})},
+		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "report", "kind": "ok"})},
+		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "leave", "detail": "남이 뺐다"})},
+		{"POST /api/v1/items/{id}/finish", http.MethodPost, fixed(item + "/finish"), withSess(map[string]any{
+			"outcome": "dropped", "title": "남의 마무리", "body": "b", "close_reason": "남이 닫았다"})},
+		// 원장에 쓰는 GET 이다(추천은 pick 평가를 남긴다) - 같은 판정을 지난다.
+		{"GET /api/v1/items/next", http.MethodGet, func(s string) string { return "/api/v1/items/next?project=" + testProject + "&session_id=" + s }, nil},
+	}
+}
+
+// ledgerPrint 는 원장 전부(모든 표의 모든 행)의 지문이다: 표 → 행들을 정렬해 이은 sha256. 엔진마다 표 목록을 그 카탈로그에서 읽는다.
+func (e *env) ledgerPrint() map[string]string {
+	e.t.Helper()
+	q := `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`
+	if e.st.Postgres() {
+		q = `SELECT tablename FROM pg_tables WHERE schemaname = current_schema()`
+	}
+	db := e.st.DB()
+	rows, err := db.Query(q)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var tables []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			e.t.Fatal(err)
+		}
+		tables = append(tables, n)
+	}
+	rows.Close()
+	if len(tables) < 20 {
+		e.t.Fatalf("원장 표가 %d개뿐이다 - 카탈로그 읽기가 무너졌다", len(tables))
+	}
+	out := map[string]string{}
+	for _, tb := range tables {
+		out[tb] = tableDigest(e.t, db, tb)
+	}
+	return out
+}
+
+func tableDigest(t *testing.T, db *sql.DB, table string) string {
+	t.Helper()
+	rows, err := db.Query(`SELECT * FROM "` + table + `"`)
+	if err != nil {
+		t.Fatalf("%s 읽기: %v", table, err)
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	var lines []string
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		for _, v := range vals {
+			if bs, ok := v.([]byte); ok {
+				v = string(bs)
+			}
+			fmt.Fprintf(&b, "%q|", fmt.Sprint(v))
+		}
+		lines = append(lines, b.String())
+	}
+	sort.Strings(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return strconv.Itoa(len(lines)) + ":" + hex.EncodeToString(sum[:8])
+}
+
+func changedTables(before, after map[string]string) []string {
+	var out []string
+	for k, v := range after {
+		if before[k] != v {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestSessionWritesRefuseAnotherDevicesToken 은 성공 기준 그대로다: 세션을 부르는 쓰기 전부를 남의 기기 토큰(같은 계정의 다른
+// 기기 · 다른 계정의 기기)으로 부르면 403 session_not_yours 이고 원장의 어느 표도 안 바뀐다. 그 뒤 세션을 연 기기의 토큰으로 같은
+// 요청을 보내면 403 이 아니다(판정이 막는 것이 요청의 꼴이 아니라 주체다).
+func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
+	for _, eng := range nulEngines {
+		t.Run(string(eng), func(t *testing.T) {
+			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
+			owner := e.bootstrapOn("admin").AccountID
+			victim := bearer(e.device("m-victim", owner))
+			e.member("kim")
+			attackers := map[string]reqOpt{
+				"같은 계정 다른 기기": bearer(e.device("m-other", owner)),
+				"다른 계정의 기기":   bearer(e.device("m-kim", "kim")),
+			}
+			sess := e.openSessionWith("cc-victim", nil, victim)
+			e.openSessionWith("cc-elsewhere", map[string]any{"project": "elsewhere"}, victim) // move 의 대상 프로젝트
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+				"project": testProject, "session_id": sess, "id": ownItem, "title": "t", "body": "b",
+			}, victim), "항목")
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/"+ownItem+"/claim",
+				map[string]any{"project": testProject, "session_id": sess}, victim), "선점")
+			e.okBody(t, e.write(http.MethodPut, "/api/v1/sessions/"+sess+"/inbox",
+				map[string]any{"socket": "/tmp/fd-test/victim.sock", "mode": "default"}, victim), "받는 곳")
+
+			send := func(c sessionWriteCase, tok reqOpt) (int, string) {
+				var body any
+				if c.body != nil {
+					body = c.body(sess)
+				}
+				w := e.write(c.method, c.path(sess), body, tok)
+				code := ""
+				if w.Code >= 400 {
+					code, _ = errorOf(t, w)["code"].(string)
+				}
+				return w.Code, code
+			}
+			cases := sessionWriteCases()
+			for name, tok := range attackers {
+				for _, c := range cases {
+					before := e.ledgerPrint()
+					status, code := send(c, tok)
+					if status != http.StatusForbidden || code != "session_not_yours" {
+						t.Errorf("%s · %s(%s): %d %s - 403 session_not_yours 여야 한다", name, c.route, c.path(sess), status, code)
+					}
+					if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
+						t.Errorf("%s · %s: 거절된 쓰기가 원장 표 %v 를 바꿨다", name, c.route, ch)
+					}
+				}
+			}
+			// 세션을 연 기기는 같은 요청들이 판정을 지난다(그 뒤의 업무 거절 4xx 는 이 시험의 축이 아니다).
+			for _, c := range cases {
+				if status, code := send(c, victim); status == http.StatusForbidden || status >= 500 {
+					t.Errorf("세션을 연 기기의 %s 가 %d %s 다 - 판정을 지나야 한다", c.route, status, code)
+				}
+			}
+		})
+	}
+}
+
+// TestSessionWriteRoutesAreAllInTheOwnershipTable 은 감사다: routes() 의 쓰기 경로 중 세션을 부르는 것(경로가
+// /api/v1/sessions/{id} 아래이거나, 읽는 본문에 session_id 칸이 있다)이 위 표의 경로와 정확히 같다. 개수를 따로 찍는다.
+func TestSessionWriteRoutesAreAllInTheOwnershipTable(t *testing.T) {
+	dir := apiSourceDir(t)
+	fset := token.NewFileSet()
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	structs := map[string]*ast.StructType{}
+	funcs := map[string]*ast.FuncDecl{}
+	var routesFn *ast.FuncDecl
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		af, err := parser.ParseFile(fset, f, src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(af, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.TypeSpec:
+				if st, ok := x.Type.(*ast.StructType); ok {
+					structs[x.Name.Name] = st
+				}
+			case *ast.FuncDecl:
+				funcs[x.Name.Name] = x
+				if x.Name.Name == "routes" {
+					routesFn = x
+				}
+			}
+			return true
+		})
+	}
+	if routesFn == nil {
+		t.Fatal("routes() 를 못 찾았다")
+	}
+	readsSessionID := func(handler string) bool {
+		fn := funcs[handler]
+		if fn == nil || fn.Body == nil {
+			return false
+		}
+		found := false
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "decode" || len(call.Args) != 3 {
+				return true
+			}
+			if un, ok := call.Args[2].(*ast.UnaryExpr); ok {
+				if id, ok := un.X.(*ast.Ident); ok {
+					if _, st := resolveDecodeTarget(fn, id.Name, structs); st != nil {
+						for _, tag := range jsonTagsOf(st, structs, map[string]bool{}) {
+							found = found || tag == "session_id"
+						}
+					}
+				}
+			}
+			return true
+		})
+		return found
+	}
+	writes, got := 0, map[string]bool{}
+	ast.Inspect(routesFn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			return true
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "HandleFunc" {
+			return true
+		}
+		lit, ok := call.Args[0].(*ast.BasicLit)
+		h, ok2 := call.Args[1].(*ast.SelectorExpr)
+		if !ok || !ok2 {
+			return true
+		}
+		pat, _ := strconv.Unquote(lit.Value)
+		method, path, ok := strings.Cut(pat, " ")
+		if !ok || !isWrite(method) {
+			return true
+		}
+		writes++
+		if strings.HasPrefix(path, "/api/v1/sessions/{id}") || readsSessionID(h.Sel.Name) {
+			got[pat] = true
+		}
+		return true
+	})
+	want := map[string]bool{}
+	for _, c := range sessionWriteCases() {
+		if isWrite(c.method) {
+			want[c.route] = true
+		}
+	}
+	var gotList, wantList []string
+	for k := range got {
+		gotList = append(gotList, k)
+	}
+	for k := range want {
+		wantList = append(wantList, k)
+	}
+	sort.Strings(gotList)
+	sort.Strings(wantList)
+	t.Logf("쓰기 경로 %d개 중 세션을 부르는 것 %d개(표의 요청 %d개):\n  %s", writes, len(gotList), len(sessionWriteCases()),
+		strings.Join(gotList, "\n  "))
+	if writes < 25 {
+		t.Fatalf("쓰기 경로가 %d개뿐이다 - 훑기가 무너졌다", writes)
+	}
+	if strings.Join(gotList, ",") != strings.Join(wantList, ",") {
+		t.Fatalf("세션을 부르는 쓰기 경로와 소유권 표가 다르다:\n  훑은 것 %v\n  표 %v\n새 경로면 sessionWriteCases 에 올려라", gotList, wantList)
+	}
+}
+
+// TestOpenSessionIsOwnerDevicesOnlyBeforeRegistration 은 등록 단계 전 막기다: 소유자 계정 밖 기기의 세션 열기는 409 이고 원장이 안
+// 바뀐다(자동 등록 · 기기 행 · 세션 행 0). 소유자 계정의 기기 · 공용 토큰(전환 단계)은 지금처럼 연다.
+func TestOpenSessionIsOwnerDevicesOnlyBeforeRegistration(t *testing.T) {
+	for _, eng := range nulEngines {
+		t.Run(string(eng), func(t *testing.T) {
+			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
+			owner := e.bootstrapOn("admin").AccountID
+			e.member("kim")
+			kim := bearer(e.device("m-kim", "kim"))
+			before := e.ledgerPrint()
+			w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
+				"project": "kims-repo", "project_path": e.repo, "worktree": e.repo, "cc_session_id": "cc-kim",
+			}, kim)
+			if w.Code != http.StatusConflict || errorOf(t, w)["code"] != "owner_devices_only" {
+				t.Fatalf("다른 계정 기기의 세션 열기가 %d %s 다 - 409 owner_devices_only 여야 한다", w.Code, w.Body.String())
+			}
+			if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
+				t.Fatalf("거절된 세션 열기가 원장 표 %v 를 바꿨다", ch)
+			}
+			e.openSessionWith("cc-owner", nil, bearer(e.device("m-owner", owner)))
+			e.openSessionWith("cc-shared", nil, bearer(sharedToken))
+		})
+	}
+}
+
+// TestTransitionPrincipalsStillActOnAnySession 은 기존 배포 비파괴다: 전환 단계의 공용 토큰과 무인증(FD_TOKEN 이 빈 서버)은 기기를
+// 몰라 세션 몫을 가르지 않는다 - 지금처럼 어느 세션에나 신호 · 판단을 쓴다.
+func TestTransitionPrincipalsStillActOnAnySession(t *testing.T) {
+	shared := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := shared.bootstrapOn("admin").AccountID
+	sess := shared.openSessionWith("cc-dev", nil, bearer(shared.device("m-dev", owner)))
+	shared.okBody(t, shared.write(http.MethodPost, "/api/v1/sessions/"+sess+"/signals", map[string]any{"kind": "prompt"},
+		bearer(sharedToken)), "공용 토큰의 신호(기기 토큰이 연 세션)")
+	shared.okBody(t, shared.write(http.MethodPost, "/api/v1/judgments", map[string]any{
+		"project": testProject, "session_id": sess, "kind": "decision", "title": "공용", "body": "b",
+	}, bearer(sharedToken)), "공용 토큰의 판단")
+
+	anon := newEnv(t, nil)
+	s2 := anon.openSession("cc-anon")
+	anon.okBody(t, anon.write(http.MethodPost, "/api/v1/sessions/"+s2+"/signals", map[string]any{"kind": "prompt"}), "무인증 신호")
+	if p := (auth.Principal{Kind: auth.KindAnonymous}); p.Label() != "anonymous" {
+		t.Fatalf("무인증 주체 이름 %q", p.Label())
+	}
+}
+
+// TestForbiddenResponsesAreNotReplayed 는 인가 거절이 멱등 표에 안 남는 것이다(KeepIdemResponse): 같은 키로 다시 보내도 재생이 아니라
+// 다시 판정되고, 원장의 멱등 표에 그 거절의 행이 없다.
+func TestForbiddenResponsesAreNotReplayed(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := e.bootstrapOn("admin").AccountID
+	sess := e.openSessionWith("cc-v", nil, bearer(e.device("m-v", owner)))
+	other := bearer(e.device("m-o", owner))
+	note := map[string]any{"project": testProject, "session_id": sess, "kind": "decision", "title": "t", "body": "b"}
+	before := e.rawCount("idempotency")
+	for i := 0; i < 2; i++ {
+		w := e.do(http.MethodPost, "/api/v1/judgments", note, other, withKey("forb:1"))
+		if w.Code != http.StatusForbidden || w.Header().Get("Idempotency-Replayed") != "" {
+			t.Fatalf("%d번째: %d replayed=%q", i+1, w.Code, w.Header().Get("Idempotency-Replayed"))
+		}
+	}
+	if after := e.rawCount("idempotency"); after != before {
+		t.Fatalf("403 이 원장 멱등 표에 %d행을 남겼다", after-before)
+	}
+	for status, keep := range map[int]bool{200: true, 201: true, 400: true, 404: true, 409: true, 401: false, 403: false, 500: false, 503: false} {
+		if KeepIdemResponse(status) != keep {
+			t.Errorf("KeepIdemResponse(%d) = %v", status, !keep)
+		}
+	}
+}

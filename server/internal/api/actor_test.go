@@ -41,9 +41,8 @@ func TestWritesTakeTheActorFromTheDeviceToken(t *testing.T) {
 	for _, eng := range nulEngines {
 		t.Run(string(eng), func(t *testing.T) {
 			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
-			e.bootstrapOn("admin")
-			e.member("kim")
-			kim := bearer(e.device("m-kim", "kim"))
+			owner := e.bootstrapOn("admin").AccountID // 등록 단계 전에는 소유자 계정의 기기만 세션을 연다
+			kim := bearer(e.device("m-kim", owner))
 
 			// ① 세션 열기: 본문의 machine_id · hostname 은 자칭이다. 기기는 토큰의 것, 이름은 기기 행의 것이다.
 			w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
@@ -57,8 +56,8 @@ func TestWritesTakeTheActorFromTheDeviceToken(t *testing.T) {
 			if got := e.cellOrNull("SELECT machine_id FROM session WHERE id = '" + sess + "'"); got != "m-kim" {
 				t.Errorf("세션의 기기가 %q 다 - 본문의 m-forged 가 아니라 토큰의 m-kim 이어야 한다", got)
 			}
-			if got := e.cellOrNull("SELECT account_id FROM session WHERE id = '" + sess + "'"); got != "kim" {
-				t.Errorf("session.account_id 가 %q 다 - 토큰의 계정 kim 이어야 한다", got)
+			if got := e.cellOrNull("SELECT account_id FROM session WHERE id = '" + sess + "'"); got != owner {
+				t.Errorf("session.account_id 가 %q 다 - 토큰의 계정이어야 한다", got)
 			}
 			if n := e.rawCell("SELECT count(*) FROM machine WHERE id = 'm-forged'"); n != "0" {
 				t.Errorf("본문이 적은 기기 m-forged 의 행이 생겼다(%s행)", n)
@@ -84,7 +83,7 @@ func TestWritesTakeTheActorFromTheDeviceToken(t *testing.T) {
 			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
 				"project": testProject, "session_id": sess, "id": "act-1", "title": "t", "body": "b",
 			}, kim), "항목")
-			if got := e.cellOrNull("SELECT created_by FROM item WHERE id = 'act-1'"); got != "kim" {
+			if got := e.cellOrNull("SELECT created_by FROM item WHERE id = 'act-1'"); got != owner {
 				t.Errorf("item.created_by 가 %q 다", got)
 			}
 			if got := e.cellOrNull("SELECT created_session FROM item WHERE id = 'act-1'"); got != sess {
@@ -96,13 +95,13 @@ func TestWritesTakeTheActorFromTheDeviceToken(t *testing.T) {
 			}, kim); w.Code != http.StatusCreated && w.Code != http.StatusOK {
 				t.Fatalf("판단 %d %s", w.Code, w.Body.String())
 			}
-			if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = 'act'"); got != "kim session" {
-				t.Errorf("judgment.author · via 가 %q 다 - kim session 이어야 한다", got)
+			if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = 'act'"); got != owner+" session" {
+				t.Errorf("judgment.author · via 가 %q 다 - 소유자 session 이어야 한다", got)
 			}
 			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/act-1/amend", map[string]any{
 				"project": testProject, "session_id": sess, "title": "고친 제목", "reason": "오타",
 			}, kim), "개정")
-			if got := e.cellOrNull("SELECT author FROM item_revision WHERE item_id = 'act-1'"); got != "kim" {
+			if got := e.cellOrNull("SELECT author FROM item_revision WHERE item_id = 'act-1'"); got != owner {
 				t.Errorf("item_revision.author 가 %q 다", got)
 			}
 
@@ -113,20 +112,20 @@ func TestWritesTakeTheActorFromTheDeviceToken(t *testing.T) {
 				"project": testProject, "actor": "account:admin", "reason": "시험 회수",
 			}, kim), "회수")
 			body := e.rawCell("SELECT body FROM judgment WHERE title = '선점 회수: act-1'")
-			for _, want := range []string{"행위자: account:kim machine:m-kim.", "자기 신고: account:admin"} {
+			for _, want := range []string{"행위자: account:" + owner + " machine:m-kim.", "자기 신고: account:admin"} {
 				if !strings.Contains(body, want) {
 					t.Errorf("회수 판단 본문에 %q 가 없다:\n%s", want, body)
 				}
 			}
-			if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = '선점 회수: act-1'"); got != "kim cli" {
-				t.Errorf("회수 판단의 author · via 가 %q 다 - kim cli 여야 한다", got)
+			if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = '선점 회수: act-1'"); got != owner+" cli" {
+				t.Errorf("회수 판단의 author · via 가 %q 다 - 소유자 cli 여야 한다", got)
 			}
 			var ev map[string]any
 			if err := json.Unmarshal([]byte(e.rawCell(
 				"SELECT payload FROM event WHERE kind = 'claim.reclaim' ORDER BY id DESC LIMIT 1")), &ev); err != nil {
 				t.Fatal(err)
 			}
-			if ev["actor"] != "account:kim machine:m-kim" || ev["claimed_actor"] != "account:admin" {
+			if ev["actor"] != "account:"+owner+" machine:m-kim" || ev["claimed_actor"] != "account:admin" {
 				t.Errorf("claim.reclaim payload %v - actor 는 주체, 본문은 claimed_actor 여야 한다", ev)
 			}
 		})

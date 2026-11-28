@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -18,6 +20,27 @@ import (
 // - 암호 없는 계정은 로그인할 수 없고, 암호는 관리자가 내는 재설정 링크로만 단다(020 머리말). 업무 행이 하나도 없던 원장에는 이
 // 계정이 없다(이관 · 역이관의 빈 대상이 원본의 계정 행을 그대로 받게).
 const OwnerAccountID = "owner"
+
+// OwnerAccount 는 이 서버의 소유자 계정 id 다. 계정이 하나도 없으면 빈 글이다.
+//
+// 이관된 원장은 증분 020 이 만든 OwnerAccountID 이고, 빈 원장에서 시작한 서버는 첫 계정(관리자가 0명일 때만 서는 부트스트랩의 첫
+// 관리자 - 초대는 관리자가 있어야 낸다)이다. 그래서 「OwnerAccountID 가 있으면 그것, 없으면 가장 먼저 만든 계정」 한 질의다. 역할로
+// 고르지 않는다 - 관리자는 여럿일 수 있고 역할은 바뀐다. 소유자는 서버 마운트(FD_REPOS)의 주인이다(service 의
+// JudgeOpenBeforeRegistration).
+func (s *Store) OwnerAccount(ctx context.Context) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id FROM account
+		ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, created_at, id
+		LIMIT 1`, OwnerAccountID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("소유자 계정 조회 실패: %w", err)
+	}
+	return id, nil
+}
 
 // ActorColumn 은 행위자 칸 하나의 귀속 상태다: 표의 행 수와 그 칸이 빈 행 수.
 type ActorColumn struct {

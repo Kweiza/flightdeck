@@ -50,6 +50,9 @@ type AmendResult struct {
 // 읽기부터 쓰기까지가 한 트랜잭션이어야 한다 — 벌어지면 두 세션이 서로의 수정을
 // 덮어쓴다(SetLabels 와 같은 이유로 store 의 Tx 를 직접 연다).
 func (s *Service) AmendItem(ctx context.Context, in AmendInput) (AmendResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "amend"); err != nil {
+		return AmendResult{}, err
+	}
 	var res AmendResult
 	in.Project = strings.TrimSpace(in.Project)
 	in.ItemID = strings.TrimSpace(in.ItemID)

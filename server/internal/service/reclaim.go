@@ -201,6 +201,9 @@ type ClaimLeaveResult struct {
 // itemID 가 비면 이 세션이 쥔 **전부**를 놓는다 — 묶음은 함께 집히므로 함께 놓이는 것이 대칭이다.
 // 채우면 그 하나만 놓는다.
 func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "claim leave"); err != nil {
+		return ClaimLeaveResult{}, err
+	}
 	project, sessionID, itemID, reason := in.Project, in.SessionID, in.ItemID, in.Reason
 	if strings.TrimSpace(project) == "" {
 		return ClaimLeaveResult{}, &RefusedError{What: "claim leave", Reason: "project 가 비었다"}

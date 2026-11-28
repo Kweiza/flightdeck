@@ -141,6 +141,10 @@ func PickDefaultBranch(declared string, refs []model.RefState, headBranch string
 // 같은 3중키면 **같은 세션**이다. 그 판정은 store 가 하고 여기서는 흉내 내지 않는다.
 func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (SessionResult, error) {
 	var res SessionResult
+	// ★ 등록 단계 전 막기가 맨 앞이다 - 아래 자동 등록 · git 파생이 모두 그 뒤에 있다(authz.go).
+	if err := s.openBeforeRegistration(ctx); err != nil {
+		return res, err
+	}
 
 	// ★ 기기는 토큰에서 온다(machineOf) - 3중키 되찾기 · 판정 · 등록이 모두 이 값을 쓰므로 맨 앞이다. 기기 토큰이면 요청의
 	//   machine_id 는 자기 신고로만 남고(session.open 의 claimed_machine), 이름(hostname)도 기기 행의 것을 둔다.
@@ -521,6 +525,9 @@ func (s *Service) worktreeFacts(ctx context.Context, g GitReader, worktree strin
 // paths 는 PostToolUse 훅이 준 편집 대상이다. 절대경로로 오므로 **세션 워크트리 기준으로
 // 상대화한다** — git 이 주는 변경 경로와 좌표계가 다르면 겹침 축이 조용히 죽는다.
 func (s *Service) Beat(ctx context.Context, sessionID string, kind model.SignalKind, paths []string) error {
+	if err := s.actOnSession(ctx, sessionID, "beat"); err != nil {
+		return err
+	}
 	if strings.TrimSpace(sessionID) == "" {
 		return &RefusedError{What: "beat", Reason: "session_id 가 비었다"}
 	}
@@ -672,6 +679,9 @@ func (s *Service) Beat(ctx context.Context, sessionID string, kind model.SignalK
 // active 는 파생이고 paused·blocked 만 사람이 쓴다(관측으로 구분 불가하므로).
 // blocked 에는 사유가 필수다 — 그 판정은 store.ValidateSessionState 가 하고 여기서 흉내 내지 않는다.
 func (s *Service) SetState(ctx context.Context, sessionID string, st model.SessionState, why string) error {
+	if err := s.actOnSession(ctx, sessionID, "session state"); err != nil {
+		return err
+	}
 	if strings.TrimSpace(sessionID) == "" {
 		return &RefusedError{What: "session state", Reason: "session_id 가 비었다"}
 	}
@@ -710,6 +720,9 @@ func (s *Service) SetState(ctx context.Context, sessionID string, st model.Sessi
 // 넓히는 대신(그러면 그 갈래가 다른 오류까지 삼킬 수 있다) SetState 의 session_id 빈값 검사와
 // 같은 자리에서 RefusedError 로 미리 접는다.
 func (s *Service) Rekey(ctx context.Context, sessionID, ccSessionID string) (model.Session, error) {
+	if err := s.actOnSession(ctx, sessionID, "session rekey"); err != nil {
+		return model.Session{}, err
+	}
 	if strings.TrimSpace(ccSessionID) == "" {
 		return model.Session{}, &RefusedError{What: "session rekey",
 			Reason: "cc_session_id 가 비었다 — 정체 없는 카드를 만들 수 없다"}
@@ -720,6 +733,15 @@ func (s *Service) Rekey(ctx context.Context, sessionID, ccSessionID string) (mod
 		return model.Session{}, err
 	}
 	return out, nil
+}
+
+// AddWorkspace 는 세션에 작업 트리 하나를 붙인다(POST /sessions/{id}/workspaces). 세션을 부르는 쓰기라 actOnSession 을 지난다 -
+// 표면이 저장 계층을 직접 물면 그 판정을 건너뛴다.
+func (s *Service) AddWorkspace(ctx context.Context, w model.Workspace) error {
+	if err := s.actOnSession(ctx, w.SessionID, "session workspace"); err != nil {
+		return err
+	}
+	return s.st.AddWorkspace(ctx, w)
 }
 
 // FindSession 은 세션을 **찾기만** 한다. 없으면 만들지 않는다.

@@ -44,6 +44,9 @@ type CutAfterResult struct {
 // 못 고친다"가 아니라 "본문을 무는 자리가 한 곳이다"이고, 여기서 본문 수정으로 번지면
 // 깨지는 것이 그 문장이다. 고쳐야 할 것은 본문이 아니라 걸린 조건이다.
 func (s *Service) CutAfter(ctx context.Context, in CutAfterInput) (CutAfterResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "cut after"); err != nil {
+		return CutAfterResult{}, err
+	}
 	var res CutAfterResult
 	in.Project = strings.TrimSpace(in.Project)
 	in.ItemID = strings.TrimSpace(in.ItemID)

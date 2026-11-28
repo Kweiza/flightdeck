@@ -181,6 +181,9 @@ func JudgeFinish(outcome model.ItemState, itemID, body, closeReason string) Fini
 // 항목은 닫혔는데 후속이 안 들어간 상태는 만들어지지 않는다 —
 // 그 반쪽 상태가 기존 도구에서 "핸드오프는 했는데 후속이 유입되지 않은" 결함이었다.
 func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "finish"); err != nil {
+		return FinishResult{}, err
+	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
 	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
@@ -833,6 +836,9 @@ func (s *Service) resolveItemProject(ctx context.Context, project, itemID, expli
 }
 
 func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
+	if err := s.actOnSession(ctx, in.SessionID, "note"); err != nil {
+		return NoteResult{}, err
+	}
 	if err := ValidateNoteKind(in.Kind); err != nil {
 		return NoteResult{}, &RefusedError{What: "note", Reason: err.Error()}
 	}

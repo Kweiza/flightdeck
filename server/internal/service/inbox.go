@@ -52,6 +52,9 @@ func checkInbox(socket, mode string) error {
 
 // PutInbox 는 세션의 받는 곳을 적는다. 같은 기계 · 같은 소켓의 다른 세션 행은 지워진다(store.PutInbox).
 func (s *Service) PutInbox(ctx context.Context, sessionID, socket, mode string) (model.SessionInbox, error) {
+	if err := s.actOnSession(ctx, sessionID, "session inbox"); err != nil {
+		return model.SessionInbox{}, err
+	}
 	if err := checkInbox(socket, mode); err != nil {
 		return model.SessionInbox{}, err
 	}
@@ -65,6 +68,9 @@ func (s *Service) PutInbox(ctx context.Context, sessionID, socket, mode string) 
 
 // DropInbox 는 소켓이 같을 때만 받는 곳을 지운다(보드가 죽은 소켓을 봤을 때). 지운 행 수를 낸다.
 func (s *Service) DropInbox(ctx context.Context, sessionID, socket string) (int64, error) {
+	if err := s.actOnSession(ctx, sessionID, "session inbox"); err != nil {
+		return 0, err
+	}
 	if socket == "" {
 		return 0, inboxRefused("socket 이 비었다: 지울 받는 곳을 소켓으로 지목한다")
 	}

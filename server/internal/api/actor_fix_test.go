@@ -80,9 +80,8 @@ func TestRemoveProjectWhoseItemMovedAwayOnBothEngines(t *testing.T) {
 // (TestTransitionSharedTokenWritesKeepTheirShape).
 func TestAccountWritesDoNotPickTheSurfaceFromTheTitle(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
-	e.bootstrapOn("admin")
-	e.member("kim")
-	kim := bearer(e.device("m-kim", "kim"))
+	owner := e.bootstrapOn("admin").AccountID // 등록 단계 전에는 소유자 계정의 기기만 세션을 연다
+	kim := bearer(e.device("m-kim", owner))
 	sess := e.openSessionWith("cc-kim", nil, kim)
 	e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
 		"project": testProject, "session_id": sess, "id": "via-1", "title": "t", "body": "b",
@@ -92,8 +91,8 @@ func TestAccountWritesDoNotPickTheSurfaceFromTheTitle(t *testing.T) {
 	}, kim); w.Code != http.StatusCreated && w.Code != http.StatusOK {
 		t.Fatalf("판단 %d %s", w.Code, w.Body.String())
 	}
-	if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = '[fdboard] 소유자 선택: A'"); got != "kim cli" {
-		t.Errorf("기기 토큰의 [fdboard] 판단 author · via 가 %q 다 - kim cli 여야 한다(제목은 출처가 아니다)", got)
+	if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = '[fdboard] 소유자 선택: A'"); got != owner+" cli" {
+		t.Errorf("기기 토큰의 [fdboard] 판단 author · via 가 %q 다 - 소유자 cli 여야 한다(제목은 출처가 아니다)", got)
 	}
 }
 
@@ -206,10 +205,9 @@ func TestScreenWritesRecordThePrincipalOnBothEngines(t *testing.T) {
 // 없이 자기 기기의 받는 곳만 읽고, 남의 기기를 적어도 자기 것이다. 기기를 모르는 공용 토큰만 쿼리가 필요하다(없으면 400).
 func TestInboxTakesTheMachineFromTheDeviceToken(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
-	e.bootstrapOn("admin")
-	e.member("kim")
-	e.member("lee")
-	devs := map[string]reqOpt{"m-kim": bearer(e.device("m-kim", "kim")), "m-lee": bearer(e.device("m-lee", "lee"))}
+	// 두 기기 모두 소유자 계정의 것이다 - 등록 단계 전에는 소유자 기기만 세션을 연다. 수신함의 축은 계정이 아니라 기기다.
+	owner := e.bootstrapOn("admin").AccountID
+	devs := map[string]reqOpt{"m-kim": bearer(e.device("m-kim", owner)), "m-lee": bearer(e.device("m-lee", owner))}
 	for m, tok := range devs {
 		sess := e.openSessionWith("cc-"+m, nil, tok)
 		e.okBody(t, e.write(http.MethodPut, "/api/v1/sessions/"+sess+"/inbox", map[string]any{
