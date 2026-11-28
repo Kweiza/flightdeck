@@ -27,6 +27,10 @@ func TestAddItemWithAnUnknownSessionLinksNoSessionOnBothEngines(t *testing.T) {
 			if got := e.cellOrNull("SELECT created_session FROM item WHERE id = 'ghost-1'"); got != "<null>" {
 				t.Errorf("원장에 없는 세션의 항목 created_session 이 %q 다 - NULL 이어야 한다", got)
 			}
+			// 행이 정확히 하나이고 그 칸이 NULL 이다 - 항목을 아예 안 저장하고 성공을 돌려주는 구현을 가른다.
+			if n := e.rawCell("SELECT count(*) FROM item WHERE id = 'ghost-1' AND created_session IS NULL"); n != "1" {
+				t.Errorf("원장에 없는 세션의 항목이 created_session NULL 인 행 %s개다 - 정확히 1개여야 한다", n)
+			}
 			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
 				"project": testProject, "session_id": sess, "id": "known-1", "title": "t", "body": "b",
 			}), "원장에 있는 세션의 항목")

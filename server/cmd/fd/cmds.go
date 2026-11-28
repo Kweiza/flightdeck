@@ -1464,10 +1464,15 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "  아웃박스 대기 %d건 (%s · %s)\n",
 			len(pend), a.cli.Outbox.Dir(), a.cli.Outbox.Source())
 		// ★ 다른 자격증명에 묶인 줄은 자동 재생이 안 보낸다(Client.Flush). 세지 않으면 「대기 N건」 이 영영 안 줄어드는 까닭이
-		//   어디에도 안 보인다. 판정은 재생과 같은 한 함수다(JudgeReplayBinding).
+		//   어디에도 안 보인다. 판정은 재생과 같은 한 함수다(JudgeReplayBinding). 묶음이 아직 안 찍힌 옛 줄은 따로 센다 - 그것은
+		//   다른 자격증명의 줄이 아니라 다음 재생이 지금 자격증명을 찍을 줄이다(doctor 는 읽기만 하므로 여기서 찍지 않는다).
 		server, principal := OutboxBinding(a.cli.URL, a.cli.Token)
-		held, why := 0, ""
+		held, fresh, why := 0, 0, ""
 		for _, e := range pend {
+			if unbound(e) {
+				fresh++
+				continue
+			}
 			if ok, reason := JudgeReplayBinding(e, server, principal); !ok {
 				if held == 0 {
 					why = reason
@@ -1477,6 +1482,9 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 		}
 		if held > 0 {
 			fmt.Fprintf(out, "  ! 그중 %d건은 다른 자격증명(서버 · 토큰)으로 쌓여 자동 재생하지 않는다 - %s\n", held, clip(why, 600))
+		}
+		if fresh > 0 {
+			fmt.Fprintf(out, "  그중 %d건은 자격증명 묶음이 생기기 전에 쌓였다 - 다음 재생이 지금 자격증명을 찍고 보낸다\n", fresh)
 		}
 	}
 	// 격리된 판단은 **버려진 것이 아니라 옮겨진 것**이다. 안 찍으면 조용히 사라진 것과 같다.

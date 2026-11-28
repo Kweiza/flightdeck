@@ -359,22 +359,49 @@ func roleLabel(r Role) string {
 	}
 }
 
-// reportCredentialSwitchFlush 는 토큰을 바꾸기 직전 재생의 결과를 낸다. 빈 큐면 아무 말도 안 한다.
+// holdOutboxFlag 는 지금 자격증명의 줄이 남아 있어도 자격증명을 바꾸는 명시 플래그다. 거절 문장이 이 이름을 그대로 짚는다.
+const holdOutboxFlag = "hold-outbox"
+
+// setupCredentialSwitch 는 자격증명(서버 주소 · 토큰)을 바꾸기 직전의 관문이다. 바꿔도 되면 true 다.
 //
-// ★ 남은 줄이 있어도 저장은 막지 않는다. 막으면 옛 토큰이 철회된 사람이 새 토큰으로 가는 길만 끊긴다. 남은 줄은 옛 자격증명에
-// 묶여 있어(OutboxEntry.Server · Principal) 새 토큰으로는 자동 재생되지 않는다 - 닿았는데 답을 못 받은 줄이 새 주체의 판단으로
-// 한 번 더 남지 않게. 그 줄을 어떻게 할지는 사람이 정한다(JudgeReplayBinding 의 사유가 길을 적는다). 묶음 칸이 생기기 전에 쌓인
-// 줄만은 새 토큰으로 나간다(호환) - 문장이 그 둘을 갈라 말한다.
-func reportCredentialSwitchFlush(out io.Writer, res ReplayResult) {
+// 먼저 지금(옛) 자격증명으로 큐를 재생해 비운다(Client.Flush - 묶음이 빈 옛 줄도 그때 지금 자격증명을 찍는다). 그래도 **지금 묶음의
+// 줄이 남아 있으면 바꾸지 않는다** - 남은 줄 수와 비우는 법을 낸다.
+//
+// ★ 왜 막는가. 남은 줄은 옛 자격증명에 묶여 있어 바꾼 뒤로는 자동 재생되지 않는다(JudgeReplayBinding). 그대로 바꾸면 그 판단은
+// 사람이 옛 자격증명으로 되돌리기 전까지 서버에 안 간다 - 그 사실을 저장 뒤의 경고 한 줄로 흘리면 아무도 안 읽는다. 그래서 기본은
+// 거절이고, 옛 토큰이 철회됐거나 서버에 닿을 수 없어 영영 못 비우는 사람은 --hold-outbox 로만 넘어간다. 넘어가도 **지우지 않는다** -
+// 그 줄은 옛 자격증명에 묶인 채 보류로 남고 fd doctor 가 센다.
+//
+// ★ 묶음이 아직 안 찍힌 줄이 남았으면 플래그로도 안 넘어간다. 그 줄은 다음에 읽는 자격증명(바꾼 뒤의 것)이 찍어 새 주체로 보낸다 -
+// 막으려는 바로 그 사고다. 찍기가 실패했다는 뜻이라(큐 자리에 못 쓴다) 그것부터 고쳐야 한다.
+func (a *App) setupCredentialSwitch(ctx context.Context, out io.Writer, hold bool) bool {
+	res := a.cli.Flush(ctx)
+	owned, unboundLeft, err := a.cli.PendingOwned()
+	server, _ := OutboxBinding(a.cli.URL, a.cli.Token)
 	switch {
-	case res.Remaining > 0:
-		fmt.Fprintf(out, "★ 아웃박스에 %d건이 남은 채 토큰을 바꾼다. 쌓은 자격증명이 적힌 줄은 옛 토큰에 묶여 새 토큰으로는 자동 재생되지 "+
-			"않는다(닿았는데 답을 못 받은 줄을 새 토큰으로 보내면 그 판단이 한 번 더 남는다 - 멱등 키는 주체마다 따로다). 그 칸이 "+
-			"생기기 전에 쌓인 줄은 새 토큰으로 나가므로 그 줄은 한 번 더 남을 수 있다. 옛 토큰으로 서버에 닿을 수 있으면 먼저 비우고 "+
-			"바꿔라. 남은 줄과 묶인 줄은 fd doctor 가 센다: %s\n", res.Remaining, clip(res.Detail, 300))
+	case err != nil:
+		fmt.Fprintf(out, "자격증명을 바꾸지 않았다: 아웃박스를 세지 못했다 - 지금 자격증명으로 쌓인 줄이 남았는지 모르는 채 바꾸지 않는다: %v\n", err)
+		return false
+	case unboundLeft > 0:
+		fmt.Fprintf(out, "자격증명을 바꾸지 않았다: 아웃박스에 자격증명 묶음을 못 찍은 줄이 %d건 있다. 바꾸면 그 줄은 새 자격증명이 찍어 "+
+			"새 주체로 보낸다(옛 자격증명으로 서버에 닿았던 줄이면 판단이 한 번 더 남는다). 큐 자리(%s)에 쓸 수 있게 고친 뒤 다시 하라. "+
+			"--%s 로도 넘어가지 않는다: %s\n", unboundLeft, a.cli.Outbox.Dir(), holdOutboxFlag, clip(res.Detail, 300))
+		return false
+	case owned > 0 && !hold:
+		fmt.Fprintf(out, "자격증명을 바꾸지 않았다: 아웃박스에 지금 자격증명(서버 %s)으로 쌓인 줄이 %d건 남았다. 바꾸면 그 줄은 새 자격증명으로 "+
+			"자동 재생되지 않는다(옛 자격증명으로 서버에 닿았는데 답을 못 받은 줄을 새 주체로 보내면 그 판단이 한 번 더 남는다 - 멱등 키는 "+
+			"주체마다 따로다). 비우는 법: 지금 자격증명으로 서버에 닿게 한 뒤 fd 명령 하나(예: fd status)를 돌리면 재생된다 - 남은 줄은 "+
+			"fd doctor 가 센다. 옛 토큰이 철회됐거나 서버에 영영 못 닿으면 --%s 를 붙여 바꾼다(그 줄은 지우지 않고 옛 자격증명에 묶인 채 "+
+			"보류로 남는다): %s\n", clip(server, 120), owned, holdOutboxFlag, clip(res.Detail, 300))
+		return false
+	case owned > 0:
+		fmt.Fprintf(out, "★ --%s: 아웃박스에 옛 자격증명(서버 %s)으로 쌓인 %d건을 보류로 남기고 바꾼다. 지우지 않는다 - 새 자격증명으로는 자동 "+
+			"재생되지 않고 fd doctor 가 센다. 옛 자격증명으로 되돌려 명령 하나를 돌리면 나간다: %s\n",
+			holdOutboxFlag, clip(server, 120), owned, clip(res.Detail, 300))
 	case res.Sent > 0 || res.Rejected > 0:
-		fmt.Fprintf(out, "토큰을 바꾸기 전에 아웃박스를 옛 자격증명으로 비웠다: %s\n", clip(res.Detail, 300))
+		fmt.Fprintf(out, "자격증명을 바꾸기 전에 아웃박스를 옛 자격증명으로 비웠다: %s\n", clip(res.Detail, 300))
 	}
+	return true
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -392,6 +419,8 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 		". 원격은 https 다 - 토큰은 평문 http 로 루프백 밖에 안 나간다("+InsecureHTTPEnv+"=1 이 탈출구)")
 	setToken := fs.String("token", "", "서버 토큰. --url 과 함께 쓴다")
 	clearToken := fs.Bool("clear-token", false, "저장된 토큰을 지운다")
+	holdOutbox := fs.Bool(holdOutboxFlag, false, "지금 자격증명으로 쌓인 아웃박스 줄이 남아 있어도 서버 주소 · 토큰을 바꾼다. "+
+		"그 줄은 지우지 않고 옛 자격증명에 묶인 채 보류로 남는다(옛 토큰이 철회됐거나 서버에 영영 못 닿을 때만)")
 	installCodex := fs.Bool("install-codex", false,
 		"codex 훅 자산을 깐다(고정 경로 래퍼 + ~/.codex/hooks.json). 신뢰는 사람이 TUI 에서 누른다")
 	if err := fs.Parse(args); err != nil {
@@ -414,7 +443,7 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 	// ── 저장 갈래 ───────────────────────────────────────────────────────────
 	if strings.TrimSpace(*setURL) != "" || strings.TrimSpace(*setToken) != "" || *clearToken {
 		cfg, _, _ := LoadConfig(path)
-		oldToken := cfg.Token
+		oldURL, oldToken := cfg.URL, cfg.Token
 		if v := strings.TrimSpace(*setURL); v != "" {
 			cfg.URL = strings.TrimRight(v, "/")
 		}
@@ -423,12 +452,14 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 		} else if v := strings.TrimSpace(*setToken); v != "" {
 			cfg.Token = v
 		}
-		// ★ 토큰을 바꾸기 전에 아웃박스를 **지금 자격증명으로** 비운다. 멱등 표의 키는 주체 범위가 붙어서
-		//   (`ScopeIdempotencyKey`), 옛 토큰으로 서버에 닿았는데 답을 못 받은 줄을 새 토큰이 다시 보내면 서버는
-		//   다른 키로 읽고 판단을 한 번 더 남긴다. 서버가 원문 키로 되돌아가 찾으면 주체 경계가 무너지므로 그 틈은
-		//   자격증명을 바꾸는 이 자리에서 닫는다. a.cli 는 기동 때 읽은 자격증명을 들고 있어 저장 전후와 무관하게 옛 것이다.
-		if cfg.Token != oldToken {
-			reportCredentialSwitchFlush(out, a.cli.Flush(ctx))
+		// ★ 자격증명을 바꾸기 전에 아웃박스를 **지금 자격증명으로** 비우고, 지금 묶음의 줄이 남았으면 바꾸지 않는다
+		//   (setupCredentialSwitch). 멱등 표의 키는 주체 범위가 붙어서(`ScopeIdempotencyKey`), 옛 토큰으로 서버에 닿았는데 답을
+		//   못 받은 줄을 새 토큰이 다시 보내면 서버는 다른 키로 읽고 판단을 한 번 더 남긴다. 서버 주소도 묶음의 칸이라
+		//   (OutboxBinding) 주소를 바꿔도 같다. a.cli 는 기동 때 읽은 자격증명을 들고 있어 저장 전후와 무관하게 옛 것이다.
+		if cfg.Token != oldToken || cfg.URL != oldURL {
+			if !a.setupCredentialSwitch(ctx, out, *holdOutbox) {
+				return 1
+			}
 		}
 		if err := SaveConfig(path, cfg); err != nil {
 			fmt.Fprintf(out, "설정을 저장하지 못했다: %v\n", err)

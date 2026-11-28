@@ -41,7 +41,7 @@ func TestAppendWritesOneFilePerEntryAndNeverTheLegacyJSONL(t *testing.T) {
 	// ★ 이름이 키만으로 정해진다는 것을 **구현과 독립으로** 단정한다. 이름에 시각이 섞이면
 	//   같은 키가 두 파일을 얻고 아래 "같은 키는 한 번만"이 원리적으로 못 성립한다.
 	for _, k := range []string{"a", "b", "c"} {
-		if _, err := os.Stat(o.entryPath(k)); err != nil {
+		if _, err := os.Stat(o.entryPath(entry(k))); err != nil {
 			t.Errorf("키 %q 의 자리가 이름으로 안 잡힌다: %v", k, err)
 		}
 	}

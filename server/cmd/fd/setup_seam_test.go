@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -172,22 +174,71 @@ func TestSetupDrainsTheOutboxWithTheOldTokenBeforeSwitching(t *testing.T) {
 	}
 }
 
-func TestSetupWarnsWhenTheOutboxCannotDrainBeforeSwitching(t *testing.T) {
+// TestSetupRefusesToSwitchWhileTheOutboxHoldsTheCurrentCredential 는 고침 2 의 항목 1(나)다: 옛 토큰으로 재생해도 못 비운 줄(지금
+// 묶음)이 남아 있으면 토큰을 바꾸지 않고 거절한다 - 남은 줄 수와 비우는 법을 말한다. 고치기 전에는 미도달이어도 경고 한 줄과 함께
+// 바꿨다. 명시 플래그(--hold-outbox)로만 넘어가고, 넘어간 줄은 지우지 않고 옛 자격증명에 묶인 채 보류로 남는다.
+func TestSetupRefusesToSwitchWhileTheOutboxHoldsTheCurrentCredential(t *testing.T) {
 	h, env, cfgPath, ob := setupSwitchHarness(t) // 서버는 내려간 채다
 	code, out := h.runEnv(env, "", "setup", "--token", switchedToken)
-	if code != 0 {
-		t.Fatalf("못 비웠다고 새 토큰 저장까지 막았다(%d) - 옛 토큰이 철회된 큐면 영영 못 바꾼다:\n%s", code, out)
+	if code == 0 {
+		t.Fatalf("못 비운 줄이 남았는데 토큰을 바꿨다:\n%s", out)
 	}
-	if !strings.Contains(out, "1건이 남은 채 토큰을 바꾼다") || !strings.Contains(out, "새 토큰으로는 자동 재생되지 않는다") ||
-		!strings.Contains(out, "한 번 더 남을 수 있다") {
-		t.Errorf("남은 줄이 두 번 남을 수 있다는 것을 안 말한다:\n%s", out)
+	if !strings.Contains(out, "자격증명을 바꾸지 않았다") || !strings.Contains(out, "1건 남았다") ||
+		!strings.Contains(out, "fd status") || !strings.Contains(out, "--"+holdOutboxFlag) {
+		t.Errorf("거절이 남은 줄 수 · 비우는 법 · 넘어가는 플래그를 안 말한다:\n%s", out)
+	}
+	if cfg, _, _ := LoadConfig(cfgPath); cfg.Token == switchedToken {
+		t.Fatal("거절했다면서 새 토큰을 저장했다")
+	}
+
+	code, out = h.runEnv(env, "", "setup", "--token", switchedToken, "--"+holdOutboxFlag)
+	if code != 0 {
+		t.Fatalf("--%s 로도 못 넘어갔다(%d):\n%s", holdOutboxFlag, code, out)
+	}
+	if !strings.Contains(out, "보류로 남기고 바꾼다") {
+		t.Errorf("넘어간 줄이 보류로 남는다는 것을 안 말한다:\n%s", out)
 	}
 	if pend, err := ob.List(); err != nil || len(pend) != 1 {
-		t.Fatalf("못 비운 줄이 사라졌다(%d건, err=%v)", len(pend), err)
+		t.Fatalf("넘어간 줄이 사라졌다(%d건, err=%v)", len(pend), err)
 	} else if srv, who := OutboxBinding(h.srv.URL, "old-shared-token-before-the-switch"); pend[0].Server != srv || pend[0].Principal != who {
 		t.Errorf("남은 줄이 옛 자격증명에 안 묶였다(%s · %s) - 새 토큰이 그 줄을 재생한다", pend[0].Server, pend[0].Principal)
 	}
 	if cfg, _, _ := LoadConfig(cfgPath); cfg.Token != switchedToken {
 		t.Fatal("새 토큰이 저장되지 않았다")
+	}
+
+	// 바꾼 뒤 서버가 살아나도 새 토큰은 그 줄을 안 보낸다 - 보류다.
+	h.up()
+	if code, out := h.runEnv(env, "", "doctor"); !strings.Contains(out, "그중 1건은 다른 자격증명") {
+		t.Errorf("바꾼 뒤 보류된 줄을 doctor 가 안 센다(%d):\n%s", code, out)
+	}
+	if got := len(h.judgments(model.JudgmentDecision)); got != 0 {
+		t.Fatalf("보류된 줄이 새 토큰으로 나갔다(판단 %d건)", got)
+	}
+}
+
+// TestSetupSwitchIgnoresEntriesHeldByAnotherCredential 은 거절의 축이 「지금 묶음」 이라는 것이다: 이미 다른 자격증명에 묶여
+// 보류된 줄은 이번 바꾸기와 무관하다(바꿔도 그대로 보류다) - 그 줄로 막으면 영영 못 바꾼다.
+func TestSetupSwitchIgnoresEntriesHeldByAnotherCredential(t *testing.T) {
+	h, env, cfgPath, ob := setupSwitchHarness(t)
+	pend, _ := ob.List()
+	srv, _ := OutboxBinding(h.srv.URL, "")
+	moved := pend[0]
+	moved.Principal = "sha256:" + strings.Repeat("0", 32) // 다른 주체에 묶인 줄로 바꿔 둔다
+	if err := os.Remove(filepath.Join(ob.pendingDir(), moved.file)); err != nil {
+		t.Fatal(err)
+	}
+	moved.Server = srv
+	if err := ob.Append(moved); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := h.runEnv(env, "", "setup", "--token", switchedToken); code != 0 {
+		t.Fatalf("다른 자격증명의 보류 줄 때문에 바꾸기를 거절했다(%d):\n%s", code, out)
+	}
+	if cfg, _, _ := LoadConfig(cfgPath); cfg.Token != switchedToken {
+		t.Fatal("새 토큰이 저장되지 않았다")
+	}
+	if pend, err := ob.List(); err != nil || len(pend) != 1 {
+		t.Fatalf("보류 줄이 사라졌다(%d건, err=%v)", len(pend), err)
 	}
 }

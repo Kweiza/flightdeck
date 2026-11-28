@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -45,18 +46,51 @@ type OutboxEntry struct {
 
 	// Server · Principal 은 이 줄을 쌓은 자격증명이다(OutboxBinding) - 어느 서버에, 어느 주체로 보내려던 쓰기인가. 재생은 지금
 	// 자격증명이 이 둘과 같을 때만 자동으로 보낸다(JudgeReplayBinding). Principal 은 토큰의 지문이지 토큰이 아니다 - 원값을
-	// 파일에 남기지 않는다. 둘 다 비면 이 칸이 생기기 전에 쌓인 줄이다(옛 파일과 호환된다).
+	// 파일에 남기지 않는다. 둘 다 비면 이 칸이 생기기 전에 쌓인 줄이다 - 새 클라이언트의 재생이 처음 읽을 때 지금 자격증명을
+	// 찍는다(Outbox.adoptUnbound).
 	Server    string `json:"server,omitempty"`
 	Principal string `json:"principal,omitempty"`
+
+	// file 은 이 줄을 읽어 온 항목 파일의 이름이다(readEntryDir 가 채운다, 옛 JSONL 줄이면 빈다). 완료 처리는 이름을 다시 짓지
+	// 않고 읽은 파일을 지운다 - 사람이 묶음 칸을 고친 파일처럼 이름과 내용이 어긋나도 보낸 줄이 큐에 남아 영원히 다시 나가지 않게.
+	file string
 }
 
+// entryIdentity 는 줄 하나의 정체성이다: (서버, 주체, 멱등 키). 순수 함수다.
+//
+// ★ 키만으로는 모자란다. 키는 세션 · 경로 · 본문에서 나와서(Client.KeyFor) 오프라인에서 A 와 B 가 같은 세션 · 같은 본문을 쓰면
+// 같은 키를 얻는다. 키로 이름 · 중복 · 완료를 가르면 B 의 줄이 「이미 쌓였다」 로 사라지고 B 는 적재 성공을 받는다. 서버의 멱등
+// 범위도 주체마다 따로라(api.ScopeIdempotencyKey) 그 둘은 서로 다른 쓰기다.
+func entryIdentity(e OutboxEntry) string {
+	return e.Server + "\x00" + e.Principal + "\x00" + e.Key
+}
+
+// sameEntry 는 두 줄이 같은 쓰기인가다 - 정체성(entryIdentity)이 같다.
+func sameEntry(a, b OutboxEntry) bool { return entryIdentity(a) == entryIdentity(b) }
+
+// unbound 는 자격증명 묶음이 안 찍힌 줄인가다(묶음 칸이 생기기 전에 쌓였다).
+func unbound(e OutboxEntry) bool { return e.Server == "" && e.Principal == "" }
+
+// bindingOf 는 줄의 묶음 하나를 비교용 문자열로 낸다. 재생이 묶음별로 순서를 지키는 축이다.
+func bindingOf(e OutboxEntry) string { return e.Server + "\x00" + e.Principal }
+
 // OutboxBinding 은 자격증명 하나(서버 주소 · 토큰)가 아웃박스 줄에 남기는 묶음이다. 순수 함수다. server 는 출처(체계 · 호스트 ·
-// 포트, 소문자 · 기본 포트 채움 - SameOrigin 과 같은 뜻)이고, principal 은 토큰 sha256 앞 16바이트의 16진(토큰이 없으면 none)이다.
-// 토큰 원값은 어디에도 안 남는다 - 큐 파일은 백업 · 동기화로 옮겨 다닐 수 있다.
+// 포트, 소문자 · 기본 포트 채움 - SameOrigin 과 같은 뜻)에 기본 경로를 붙인 것이고, principal 은 토큰 sha256 앞 16바이트의
+// 16진(토큰이 없으면 none)이다. 토큰 원값은 어디에도 안 남는다 - 큐 파일은 백업 · 동기화로 옮겨 다닐 수 있다.
+//
+// ★ 기본 경로까지 넣는다. 요청은 주소 뒤에 경로를 그대로 붙여서 나가므로(Client.do 의 c.URL+path) 같은 호스트의 /a 와 /b 는 서로
+// 다른 원장일 수 있다 - 출처만 묶으면 /a 로 쌓은 판단이 /b 로 재생된다. 경로는 정리(path.Clean)하고 끝 / 를 뗀다(루트는 빈다).
+// 대소문자는 안 접는다 - 경로는 대소문자를 가린다.
 func OutboxBinding(serverURL, token string) (server, principal string) {
 	server = strings.TrimRight(strings.TrimSpace(serverURL), "/")
 	if u, err := url.Parse(server); err == nil && u.Scheme != "" && u.Host != "" {
-		server = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + originPort(u)
+		base := ""
+		if p := strings.TrimSpace(u.Path); p != "" {
+			if base = path.Clean("/" + p); base == "/" {
+				base = ""
+			}
+		}
+		server = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + originPort(u) + base
 	}
 	principal = "none"
 	if t := strings.TrimSpace(token); t != "" {
@@ -79,11 +113,14 @@ func (e *ReplayBindingMismatch) Error() string { return e.Reason }
 // 추가 전용이라 되돌릴 길이 없다. 다른 서버로 보내는 것도 같다(그 서버에는 처음 온 요청이다). 그래서 자격증명이 바뀌면 멈추고
 // 사람에게 넘긴다: 그 줄이 서버에 닿았는지는 클라이언트가 모르고, 모르는 것을 대신 정하지 않는다.
 //
-// ★ 묶음이 빈 줄(이 칸이 생기기 전에 쌓인 것)은 지금 자격증명으로 보낸다 - 그 줄의 자격증명은 이제 알 길이 없고, 막으면 판을
-// 올린 모든 머신의 대기 판단이 영구히 선다. 토큰을 바꾸는 CLI 자리(fd setup --token)는 바꾸기 전에 옛 자격증명으로 큐를 비운다.
+// ★ 묶음이 빈 줄(이 칸이 생기기 전에 쌓인 것)은 **보내지 않는다.** 재생은 그 줄을 먼저 지금 설정의 묶음으로 찍고(adoptUnbound -
+// 판을 올린 순간의 자격증명이 그 줄을 쓴 자격증명이라는 전제다) 그 뒤로는 묶인 줄과 같이 다룬다. 여기까지 빈 채로 왔으면 찍기가
+// 실패한 것이고, 찍지 않은 채 보내면 다음에 토큰이 바뀐 뒤 새 자격증명이 그 줄을 다시 찍어 보낸다 - 묶음이 없던 때의 구멍 그대로다.
+// 토큰을 바꾸는 CLI 자리(fd setup)는 지금 묶음의 줄이 남아 있으면 바꾸지 않는다(setupCredentialSwitch).
 func JudgeReplayBinding(e OutboxEntry, server, principal string) (bool, string) {
-	if e.Server == "" && e.Principal == "" {
-		return true, "자격증명 묶음이 생기기 전에 쌓인 줄이다 - 지금 자격증명으로 보낸다"
+	if unbound(e) {
+		return false, fmt.Sprintf("자격증명 묶음이 안 찍힌 줄이다(재생이 지금 자격증명을 찍지 못했다) - 찍지 않은 채 보내지 않는다. "+
+			"큐 자리(%s)에 쓸 수 있는지 보라", entryFile(e))
 	}
 	if e.Server == server && e.Principal == principal {
 		return true, "쌓은 자격증명과 같다"
@@ -98,8 +135,8 @@ func JudgeReplayBinding(e OutboxEntry, server, principal string) (bool, string) 
 	return false, fmt.Sprintf("이 줄을 쌓은 %s 가 지금과 다르다(쌓은 서버 %s · 지금 %s) - 자동 재생하지 않는다. 옛 자격증명으로 서버에 "+
 		"닿았는데 답을 못 받은 줄이면 지금 자격증명으로 보낼 때 그 판단이 한 번 더 남는다(멱등 키는 주체 · 서버마다 따로다). "+
 		"옛 자격증명(FD_URL · FD_TOKEN 또는 fd setup)으로 되돌려 명령 하나를 돌리면 비워진다. 그 줄이 서버에 안 닿았다고 "+
-		"확인했으면 그 파일(%s)의 server · principal 칸을 지워 지금 자격증명으로 보내게 하라",
-		what, clip(e.Server, 120), clip(server, 120), entryFileName(e.Key))
+		"확인했으면 그 파일(%s)의 server · principal 칸을 지워 지금 자격증명으로 보내게 하라(다음 재생이 지금 자격증명을 찍는다)",
+		what, clip(e.Server, 120), clip(server, 120), entryFile(e))
 }
 
 // RejectedEntry 는 **영구 거절로 판정돼 격리된** 줄이다.
@@ -349,7 +386,7 @@ const (
 // FailOpenEvent 는 잠금 없이 지나간 사건 하나다.
 type FailOpenEvent struct {
 	At     time.Time `json:"at"`
-	Op     string    `json:"op"`     // 어느 갈래인가 — "bump" | "settle"(옛 형식 병합)
+	Op     string    `json:"op"`     // 어느 갈래인가 — "bump" | "settle"(옛 형식 병합) | "adopt"(옛 줄에 자격증명 찍기)
 	Reason string    `json:"reason"` // 왜 못 잡았나. **항상 채운다**
 }
 
@@ -432,37 +469,60 @@ func (o *Outbox) pendingDir() string   { return filepath.Join(o.dir, pendingDirN
 func (o *Outbox) rejectedPath() string { return filepath.Join(o.dir, rejectedName) }
 func (o *Outbox) rejectedDir() string  { return filepath.Join(o.dir, rejectedDirName) }
 
-// entryFileName 은 키 하나가 갖는 파일 이름이다. 순수 함수다.
+// entryFileName 은 줄 하나가 갖는 파일 이름이다. 순수 함수다.
 //
-// ★ **이름은 키만으로 결정된다.** 항목 본문은 `<정렬가능한시각>-<key>.json` 을 제안하면서
-// 동시에 O_EXCL 이 중복 키 검사를 커널의 원자 연산으로 만든다고 적었는데, **둘은 같이
-// 성립하지 않는다**: 같은 키를 두 번 쌓는 유일한 경로가 훅 재시도이고 그때 `At` 은
-// `c.Now()` 라 다르다. 이름에 시각이 들어가면 같은 키가 다른 파일을 얻어 O_EXCL 이
-// 아무것도 안 막는다. **순서는 이름이 아니라 값(`At`)이 정한다** — List 참조.
+// ★ **이름은 정체성(entryIdentity: 서버 · 주체 · 키)만으로 결정된다.** 항목 본문은 `<정렬가능한시각>-<key>.json` 을
+// 제안하면서 동시에 O_EXCL 이 중복 키 검사를 커널의 원자 연산으로 만든다고 적었는데, **둘은 같이 성립하지 않는다**: 같은 키를
+// 두 번 쌓는 유일한 경로가 훅 재시도이고 그때 `At` 은 `c.Now()` 라 다르다. 이름에 시각이 들어가면 같은 줄이 다른 파일을 얻어
+// O_EXCL 이 아무것도 안 막는다. **순서는 이름이 아니라 값(`At`)이 정한다** — List 참조.
 //
-// ★ 키를 그대로 안 쓰는 이유는 별개다. 키 형식이 `<session>:<hash>` 인데
-// **windows 는 파일명에 `:` 를 못 쓴다.** 치환은 서로 다른 키가 같은 이름을 얻는 길을
-// 열므로(그러면 남의 판단이 사라진다) 해시로 접는다. 충돌은 sha256 앞 16바이트다.
+// ★ 키만으로 지으면 안 된다. 같은 세션 · 같은 본문을 두 주체가 오프라인에서 쓰면 키가 같아, 뒤에 쌓은 쪽이 EEXIST 로 「이미
+// 쌓였다」 가 되고 그 판단이 사라진다(entryIdentity). 묶음이 빈 옛 줄만 키만으로 짓는다 - 판을 올리기 전에 쌓인 파일이 그
+// 이름이고, 찍기(adoptUnbound)가 그 파일을 묶인 이름으로 옮긴다.
 //
-// ★ 빈 키는 **빈 이름을 낸다** — 호출자가 그것을 보고 거절한다. 빈 키끼리는 서로
-// 별칭이라(settle 이 같은 이유로 그 줄을 절대 안 지운다) 한 이름에 접으면 서로 다른
-// 판단이 서로를 덮어쓴다.
-func entryFileName(key string) string {
-	if strings.TrimSpace(key) == "" {
+// ★ 정체성을 그대로 안 쓰는 이유는 별개다. 키 형식이 `<session>:<hash>` 인데 **windows 는 파일명에 `:` 를 못 쓴다.** 치환은
+// 서로 다른 줄이 같은 이름을 얻는 길을 열므로(그러면 남의 판단이 사라진다) 해시로 접는다. 충돌은 sha256 앞 16바이트다.
+//
+// ★ 빈 키는 **빈 이름을 낸다** — 호출자가 그것을 보고 거절한다. 빈 키끼리는 서로 별칭이라(settle 이 같은 이유로 그 줄을 절대
+// 안 지운다) 한 이름에 접으면 서로 다른 판단이 서로를 덮어쓴다.
+func entryFileName(e OutboxEntry) string {
+	if strings.TrimSpace(e.Key) == "" {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(key))
+	id := e.Key
+	if !unbound(e) {
+		id = entryIdentity(e)
+	}
+	sum := sha256.Sum256([]byte(id))
 	return hex.EncodeToString(sum[:16]) + ".json"
 }
 
-// entryPath 는 키 하나가 사는 파일의 전체 경로다. 빈 키면 빈 문자열이다.
-func (o *Outbox) entryPath(key string) string {
-	name := entryFileName(key)
+// entryFile 은 사람에게 짚어 줄 그 줄의 파일 이름이다 - 읽어 온 파일이 있으면 그 이름, 없으면 지을 이름이다.
+func entryFile(e OutboxEntry) string {
+	if e.file != "" {
+		return e.file
+	}
+	return entryFileName(e)
+}
+
+// entryPath 는 줄 하나가 사는(살) 파일의 전체 경로다. 빈 키면 빈 문자열이다.
+func (o *Outbox) entryPath(e OutboxEntry) string {
+	name := entryFileName(e)
 	if name == "" {
 		return ""
 	}
 	return filepath.Join(o.pendingDir(), name)
 }
+
+// entryRef 는 재생 한 번 안에서 줄 하나를 가리키는 표다(done · bumped 의 키). 항목 파일이면 읽어 온 파일 이름, 옛 JSONL 줄이면
+// 정체성이다 - 완료 처리가 그 둘을 각자의 자리에서 지운다(settle · settleLegacy).
+func entryRef(e OutboxEntry) string {
+	if e.file != "" {
+		return "f:" + e.file
+	}
+	return "l:" + entryIdentity(e)
+}
+
 func (o *Outbox) failOpenPath() string { return filepath.Join(o.dir, failOpenName) }
 
 // recordFailOpen 은 잠금 없이 지나간 사건 하나를 남긴다.
@@ -562,8 +622,7 @@ func (o *Outbox) stamp() time.Time {
 // ★ **Link 가 안 되는 파일 시스템에 폴백을 안 짓는다.** 안 재본 플랫폼을 위해 두 경로를
 // 두면 그 경로가 시험 없이 산다. 실패하면 오류로 말한다 — 조용히 다른 길로 가지 않는다.
 func (o *Outbox) Append(e OutboxEntry) error {
-	path := o.entryPath(e.Key)
-	if path == "" {
+	if o.entryPath(e) == "" {
 		// ★ 옛 판은 빈 키도 쌓았고, `List` 의 `x.Key == e.Key` 가 빈 키끼리 매칭돼서
 		// **둘째 빈 키가 조용히 안 쌓였다.** 빈 키는 서로 별칭이라(settle 이 같은 이유로
 		// 그 줄을 절대 안 지운다) 그 동작은 서로 다른 판단 하나를 소리 없이 버리는 것이었다.
@@ -580,9 +639,19 @@ func (o *Outbox) Append(e OutboxEntry) error {
 		return err
 	}
 	for _, x := range legacy {
-		if x.Key == e.Key {
+		if sameEntry(x, e) {
 			return nil // 이미 쌓여 있다. 조용히 넘어가도 되는 유일한 경우다
 		}
+	}
+	return o.linkEntry(e)
+}
+
+// linkEntry 는 줄 하나를 제 이름(entryFileName)의 항목 파일로 놓는다. 그 이름이 이미 있으면 아무것도 안 한다(같은 줄이 이미
+// 쌓였다). Append 와 찍기(adoptUnbound)가 함께 쓴다 - 파일을 놓는 원자 연산은 한 자리에 둔다.
+func (o *Outbox) linkEntry(e OutboxEntry) error {
+	path := o.entryPath(e)
+	if path == "" {
+		return errors.New("멱등 키가 빈 줄은 파일 자리가 없다")
 	}
 	buf, err := json.Marshal(e)
 	if err != nil {
@@ -685,6 +754,7 @@ func readEntryDir(dir string) ([]OutboxEntry, error) {
 		if err := json.Unmarshal(b, &e); err != nil {
 			return out, fmt.Errorf("아웃박스 항목 %s 를 해석하지 못했다: %w", de.Name(), err)
 		}
+		e.file = de.Name()
 		out = append(out, e)
 	}
 	return out, nil
@@ -778,7 +848,10 @@ func readEntries(path string) ([]OutboxEntry, error) {
 //
 // ★ 남은 건수는 **처리 뒤에 다시 센다.** 옛 판은 병합 안에서 셌는데, 이제 자리가 둘이라
 // 한쪽만 보고 세면 틀린다. 세다 실패하면 스냅숏값을 낸다(0 을 내면 "다 나갔다"로 읽힌다).
-func (o *Outbox) settle(done map[string]bool, bumpedKey string, snapshotLeft int) (int, error) {
+//
+// ★ done · bumped 의 키는 entryRef 다(항목 파일 이름 또는 옛 줄의 정체성). 멱등 키로 가르면 같은 키를 가진 다른 주체의 줄까지
+// 함께 지워진다(entryIdentity).
+func (o *Outbox) settle(done, bumped map[string]bool, snapshotLeft int) (int, error) {
 	var firstErr error
 	keep := func(err error) {
 		if err != nil && firstErr == nil {
@@ -787,22 +860,25 @@ func (o *Outbox) settle(done map[string]bool, bumpedKey string, snapshotLeft int
 	}
 
 	// ── 항목당 파일 ──────────────────────────────────────────────────────────
-	for key := range done {
-		if key == "" {
-			continue // 빈 키는 파일이 없다. 아래 JSONL 쪽에서 다룬다
+	for ref := range done {
+		name, ok := strings.CutPrefix(ref, "f:")
+		if !ok {
+			continue // 옛 JSONL 줄이다. 아래 JSONL 쪽에서 다룬다
 		}
 		// ★ ENOENT 는 오류가 아니다 — 겹친 재생이 이미 지웠다는 뜻이고, 그 판단은
 		// 잃은 것이 아니라 이미 갔다. 옛 판에서 이 상황은 "되살아나는 줄"이었다.
-		if err := os.Remove(o.entryPath(key)); err != nil && !os.IsNotExist(err) {
-			keep(fmt.Errorf("보낸 판단의 자리를 못 치웠다(%s): %w", clip(key, 40), err))
+		if err := os.Remove(filepath.Join(o.pendingDir(), name)); err != nil && !os.IsNotExist(err) {
+			keep(fmt.Errorf("보낸 판단의 자리를 못 치웠다(%s): %w", name, err))
 		}
 	}
-	if bumpedKey != "" && !done[bumpedKey] {
-		keep(o.bumpTries(bumpedKey))
+	for ref := range bumped {
+		if name, ok := strings.CutPrefix(ref, "f:"); ok && !done[ref] {
+			keep(o.bumpTries(name))
+		}
 	}
 
 	// ── 옛 JSONL ─────────────────────────────────────────────────────────────
-	if err := o.settleLegacy(done, bumpedKey); err != nil {
+	if err := o.settleLegacy(done, bumped); err != nil {
 		keep(err)
 	}
 
@@ -831,48 +907,49 @@ func (o *Outbox) settle(done map[string]bool, bumpedKey string, snapshotLeft int
 // 항목 본문이 말한 "잠금 구간을 O(1) 로 만든다"의 정확한 실현이 이 자리다.
 //
 // ★ 파일이 없으면 아무것도 안 한다 — 남이 이미 보냈거나 격리했다는 뜻이다.
-func (o *Outbox) bumpTries(key string) error {
-	locked, err := withQueueLock(o.dir, queueLockBudget, func() error { return o.bumpTriesLocked(key) })
+func (o *Outbox) bumpTries(name string) error {
+	locked, err := withQueueLock(o.dir, queueLockBudget, func() error { return o.bumpTriesLocked(name) })
 	if locked {
 		return err
 	}
 	o.warn("큐 잠금 없이 시도 횟수를 올린다 — 겹친 재생이 있으면 시도 하나가 사라진다",
 		"dir", o.dir, "supported", queueLockSupported, "error", errText(err))
 	o.recordFailOpen("bump", queueLockSupported, err)
-	return o.bumpTriesLocked(key)
+	return o.bumpTriesLocked(name)
 }
 
-func (o *Outbox) bumpTriesLocked(key string) error {
-	path := o.entryPath(key)
-	if path == "" {
+// bumpTriesLocked 는 항목 파일 name 하나를 고친다(이름은 읽어 온 파일의 것이다 - entryRef).
+func (o *Outbox) bumpTriesLocked(name string) error {
+	if name == "" {
 		return nil
 	}
+	path := filepath.Join(o.pendingDir(), name)
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return fmt.Errorf("시도 횟수를 못 읽었다(%s): %w", clip(key, 40), err)
+		return fmt.Errorf("시도 횟수를 못 읽었다(%s): %w", name, err)
 	}
 	var e OutboxEntry
 	if err := json.Unmarshal(b, &e); err != nil {
-		return fmt.Errorf("시도 횟수를 올릴 항목을 해석하지 못했다(%s): %w", clip(key, 40), err)
+		return fmt.Errorf("시도 횟수를 올릴 항목을 해석하지 못했다(%s): %w", name, err)
 	}
 	e.Tries++
 	buf, err := json.Marshal(e)
 	if err != nil {
-		return fmt.Errorf("시도 횟수 직렬화 실패(%s): %w", clip(key, 40), err)
+		return fmt.Errorf("시도 횟수 직렬화 실패(%s): %w", name, err)
 	}
 	// ★ 제자리 O_TRUNC 로 쓰지 마라 — 쓰는 도중 남의 List 가 반쪽을 읽는다.
 	//   Append 와 같은 이유이고, 여기서는 **덮어쓰기가 맞으므로** Link 가 아니라 Rename 이다.
 	tmp := path + "." + tmpNonce() + ".tmp"
 	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
 		os.Remove(tmp)
-		return fmt.Errorf("시도 횟수 기록 실패(%s): %w", clip(key, 40), err)
+		return fmt.Errorf("시도 횟수 기록 실패(%s): %w", name, err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
-		return fmt.Errorf("시도 횟수 교체 실패(%s): %w", clip(key, 40), err)
+		return fmt.Errorf("시도 횟수 교체 실패(%s): %w", name, err)
 	}
 	return nil
 }
@@ -880,7 +957,7 @@ func (o *Outbox) bumpTriesLocked(key string) error {
 // settleLegacy 는 옛 `pending.jsonl` 하나에 재생 결과를 반영한다.
 //
 // ★ **파일이 없으면 잠금도 안 잡는다.** 전환이 끝난 자리에서 이 함수는 곧장 돌아간다.
-func (o *Outbox) settleLegacy(done map[string]bool, bumpedKey string) error {
+func (o *Outbox) settleLegacy(done, bumped map[string]bool) error {
 	if _, err := os.Stat(o.pendingPath()); err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -909,10 +986,10 @@ func (o *Outbox) settleLegacy(done map[string]bool, bumpedKey string) error {
 			// 배달될 때 나머지가 함께 사라지기 때문이었다. **fillMissingKeys 가 그 별칭을
 			// 없애서 특별 취급할 이유가 사라졌다** — 이제 빈 키 줄은 자기 키를 갖고 아래
 			// 일반 경로로 간다. 그 줄이 겪던 무한 반복 전송도 함께 끝난다.
-			if done[e.Key] {
+			if done[entryRef(e)] {
 				continue // 보냈거나 격리했다
 			}
-			if bumpedKey != "" && e.Key == bumpedKey {
+			if bumped[entryRef(e)] {
 				e.Tries++
 			}
 			out = append(out, e)
@@ -929,6 +1006,86 @@ func (o *Outbox) settleLegacy(done map[string]bool, bumpedKey string) error {
 		"dir", o.dir, "supported", queueLockSupported, "error", errText(err))
 	o.recordFailOpen("settle", queueLockSupported, err)
 	return merge()
+}
+
+// adoptUnbound 는 묶음이 빈 옛 줄에 지금 자격증명의 묶음(server · principal - OutboxBinding)을 찍어 파일에 남긴다. 찍은 줄 수를 낸다.
+//
+// ★ **전제: 판을 올린 순간의 자격증명이 그 줄을 쓴 자격증명이다.** 묶음 칸이 생기기 전의 줄은 누구로 쌓였는지 파일에 없다. 새
+// 클라이언트가 그 줄을 처음 읽는 때는 판을 올린 직후의 첫 명령이고, 그 사이에 자격증명을 바꾸는 길(fd setup)은 바꾸기 전에 이
+// 함수를 지금(옛) 자격증명으로 부른다(Client.Flush). 그래서 찍는 값이 그 줄을 쓴 값이다. 판을 올리면서 토큰도 손으로 바꾼 머신은
+// 이 전제가 틀리고, 그 줄은 새 주체로 한 번 더 남을 수 있다 - 그 경우만은 이 함수가 가릴 수 없다(파일에 정보가 없다).
+//
+// ★ **찍은 뒤로는 묶인 줄과 같다.** 찍지 않고 그때그때 지금 자격증명으로 보내면(앞 판) 토큰을 바꾼 다음 재생이 그 줄을 새 주체로
+// 보낸다. 찍으면 그 줄은 처음 읽은 자격증명에 묶여, 바뀐 자격증명으로는 보류된다(JudgeReplayBinding).
+//
+// ★ 항목 파일은 묶인 이름으로 새로 놓고(linkEntry - 같은 이름이 이미 있으면 겹친 찍기가 먼저 했다) 옛 이름을 지운다. 옛 JSONL
+// 은 잠금 아래 병합으로 되쓴다(settleLegacy 와 같은 규율 - 잠금을 못 잡아도 병합으로 한다).
+func (o *Outbox) adoptUnbound(server, principal string) (int, error) {
+	stampOf := func(e OutboxEntry) OutboxEntry {
+		e.Server, e.Principal, e.file = server, principal, ""
+		return e
+	}
+	n := 0
+	var firstErr error
+	note := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	files, err := readEntryDir(o.pendingDir())
+	note(err)
+	for _, e := range files {
+		if !unbound(e) || strings.TrimSpace(e.Key) == "" {
+			continue
+		}
+		if err := o.linkEntry(stampOf(e)); err != nil {
+			note(err)
+			continue // 옛 이름을 지우지 않는다 - 찍은 사본이 없으면 그 판단은 옛 파일뿐이다
+		}
+		if err := os.Remove(filepath.Join(o.pendingDir(), e.file)); err != nil && !os.IsNotExist(err) {
+			note(fmt.Errorf("찍기 전 항목 파일(%s)을 못 치웠다: %w", e.file, err))
+			continue
+		}
+		n++
+	}
+
+	if _, err := os.Stat(o.pendingPath()); err != nil {
+		if !os.IsNotExist(err) {
+			note(fmt.Errorf("옛 큐 파일을 못 봤다: %w", err))
+		}
+		return n, firstErr
+	}
+	merge := func() error {
+		cur, err := readEntries(o.pendingPath())
+		if err != nil {
+			return err
+		}
+		fillMissingKeys(cur) // List · settleLegacy 와 같은 규칙이어야 같은 줄을 본다
+		changed := 0
+		for i := range cur {
+			if unbound(cur[i]) {
+				cur[i] = stampOf(cur[i])
+				changed++
+			}
+		}
+		if changed == 0 {
+			return nil
+		}
+		if err := o.keep(cur); err != nil {
+			return err
+		}
+		n += changed
+		return nil
+	}
+	locked, err := withQueueLock(o.dir, queueLockBudget, merge)
+	if !locked {
+		o.warn("큐 잠금 없이 옛 줄에 자격증명을 찍는다 — 겹친 재생이 있으면 판단이 사라질 수 있다",
+			"dir", o.dir, "supported", queueLockSupported, "error", errText(err))
+		o.recordFailOpen("adopt", queueLockSupported, err)
+		err = merge()
+	}
+	note(err)
+	return n, firstErr
 }
 
 // errText 는 nil 오류를 빈 문자열로 낸다. 로그 인자에서 <nil> 을 안 보이게 한다.
@@ -1006,9 +1163,15 @@ type ReplayResult struct {
 
 // Replay 는 쌓인 것을 순서대로 보낸다.
 //
-// 성공한 것만 지운다. **미도달이면 그 자리에서 멈춘다** — 뒤엣것을 계속 시도하면
+// 성공한 것만 지운다. **미도달이면 그 묶음에서 멈춘다** — 뒤엣것을 계속 시도하면
 // 순서가 뒤집히고(판단은 시간축이 의미다), 매번 전량 재시도로 서버가 살아난 순간
 // 실패 폭풍이 난다.
+//
+// ★ **순서는 묶음(bindingOf: 서버 · 주체)마다 지킨다.** 줄 하나가 멈추면 같은 묶음의 뒤엣것만 남기고 다른 묶음의 줄은 계속 본다.
+// 큐 전체를 한 줄로 세우면 다른 자격증명에 묶여 보류된 줄(ReplayBindingMismatch) 하나가 맨 앞에 있을 때 지금 자격증명의 정상
+// 줄까지 매번 멈춘다 - 보류는 사람이 풀 때까지 안 풀리므로 그 멈춤은 영원이다. 서로 다른 묶음은 서로 다른 원장 · 주체의 쓰기라
+// 그 사이에는 지킬 순서가 없다. 한 Replay 안에서 실제로 망에 나가는 묶음은 지금 자격증명 하나뿐이라(나머지는 보류로 판정만
+// 받는다) 미도달 하나가 전송 폭풍을 만들지 않는다.
 func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEntry) error) (ReplayResult, error) {
 	entries, err := o.List()
 	if err != nil {
@@ -1017,18 +1180,33 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 	if len(entries) == 0 {
 		return ReplayResult{Detail: "대기 중인 판단이 없다"}, nil
 	}
-	sent, rejected := 0, 0
-	stopReason, rejectReason := "", ""
-	left := []OutboxEntry(nil)
-	// done 은 **내가 실제로 처리한** 키다(보냈거나 격리했다). 아래 병합이 이것만 뺀다.
-	// bumpedKey 는 시도 횟수를 올려야 하는 키다 — 멈추는 자리는 하나뿐이라 한 개다.
-	done := map[string]bool{}
-	bumpedKey := ""
+	sent, rejected, held, left := 0, 0, 0, 0
+	stopReason, rejectReason, holdReason := "", "", ""
+	// done 은 **내가 실제로 처리한** 줄이다(보냈거나 격리했다). 아래 병합이 이것만 뺀다.
+	// bumped 는 시도 횟수를 올려야 하는 줄이다 — 묶음마다 멈추는 자리가 하나씩이다. 둘 다 키는 entryRef 다.
+	done, bumped := map[string]bool{}, map[string]bool{}
+	// stopped 는 이번 재생에서 멈춘 묶음이다. 그 묶음의 뒤엣것은 보내지 않는다.
+	stopped := map[string]bool{}
 	for i, e := range entries {
+		if stopped[bindingOf(e)] {
+			left++
+			continue
+		}
 		err := send(ctx, e)
 		if err == nil {
 			sent++
-			done[e.Key] = true
+			done[entryRef(e)] = true
+			continue
+		}
+		// ★ 자격증명이 다른 줄은 보내지 않았다 - 그 묶음만 세우고 다른 묶음은 계속 본다(위 주석).
+		var mismatch *ReplayBindingMismatch
+		if errors.As(err, &mismatch) {
+			stopped[bindingOf(e)] = true
+			held++
+			left++
+			if holdReason == "" {
+				holdReason = mismatch.Reason
+			}
 			continue
 		}
 		v := JudgeReplayFailure(err, e.Tries)
@@ -1039,36 +1217,44 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 			// 격리된 줄은 애초에 안 보낸다.
 			e.Tries++
 			if qerr := o.quarantine(RejectedEntry{Entry: e, Reason: v.Reason, At: o.stamp()}); qerr != nil {
-				// 격리에 실패하면 **버리지 않는다.** 큐에 남겨 두는 쪽이 잃는 것보다 낫다.
+				// 격리에 실패하면 **버리지 않는다.** 큐에 남겨 두는 쪽이 잃는 것보다 낫다. 자리 문제라 묶음을 안 가린다 - 전부 멈춘다.
 				stopReason = fmt.Sprintf("%d번째(%s)를 격리하지 못했다: %v", i+1, clip(e.Key, 40), qerr)
-				left = append(left, entries[i:]...)
+				left += len(entries) - i
 				break
 			}
 			rejected++
-			done[e.Key] = true
+			done[entryRef(e)] = true
 			if rejectReason == "" {
 				rejectReason = v.Reason
 			}
 			continue
 		}
-		// 일시 실패는 **그 자리에서 멈춘다** — 뒤엣것을 계속 시도하면 순서가 뒤집히고
+		// 일시 실패는 **그 묶음에서 멈춘다** — 뒤엣것을 계속 시도하면 순서가 뒤집히고
 		// (판단은 시간축이 의미다) 매번 전량 재시도로 실패 폭풍이 난다.
 		//
 		// ★ 미도달 · 전송 거절은 **세지 않는다**(v.Counts). 못 보낸 것은 그 줄에 대한 정보가 아니다
 		// (JudgeReplayFailure 의 같은 주석). 세면 오프라인이 길다는 이유만으로 격리된다.
 		if v.Counts {
 			e.Tries++
-			bumpedKey = e.Key
+			bumped[entryRef(e)] = true
 		}
-		left = append(left, e)
-		left = append(left, entries[i+1:]...)
-		stopReason = fmt.Sprintf("%d번째(%s)에서 멈췄다(%d회째): %v",
-			i+1, clip(e.Key, 40), e.Tries, err)
-		break
+		stopped[bindingOf(e)] = true
+		left++
+		if stopReason == "" {
+			stopReason = fmt.Sprintf("%d번째(%s)에서 멈췄다(%d회째): %v", i+1, clip(e.Key, 40), e.Tries, err)
+		}
 	}
-	remaining, err := o.settle(done, bumpedKey, len(left))
+	if held > 0 {
+		hold := fmt.Sprintf("%d건은 다른 자격증명에 묶여 보류했다: %s", held, holdReason)
+		if stopReason == "" {
+			stopReason = hold
+		} else {
+			stopReason += " · " + hold
+		}
+	}
+	remaining, err := o.settle(done, bumped, left)
 	if err != nil {
-		return ReplayResult{Sent: sent, Remaining: len(left), Rejected: rejected}, err
+		return ReplayResult{Sent: sent, Remaining: left, Rejected: rejected}, err
 	}
 	res := ReplayResult{Sent: sent, Remaining: remaining, Rejected: rejected}
 	switch {
@@ -1224,7 +1410,7 @@ func readRejectedDir(dir string) ([]RejectedEntry, error) {
 type RejectedTally struct {
 	// Lines 는 파일에 있는 그대로다. **이것이 진실이고 아래 둘은 요약이다.**
 	Lines int
-	// Judgments 는 고유 키 수다. 키는 판단의 정체성이고(IdempotencyKey 는 세션+본문 해시라
+	// Judgments 는 고유 줄 정체성(entryIdentity: 서버 · 주체 · 키) 수다. 그 정체성이 판단의 것이고(IdempotencyKey 는 세션+본문 해시라
 	// 시각이 안 들어간다) **거절 사건의 정체성이 아니다** — 같은 판단이 400 으로 격리된 뒤
 	// 다시 쌓여 404 로 또 거절될 수 있고(appendLocked 는 pending 만 보고 격리는 안 본다),
 	// 그 둘은 서로 다른 사건이다. 그래서 이 수는 줄을 **대체하지 않고 나란히 선다.**
@@ -1254,8 +1440,8 @@ func TallyRejected(rs []RejectedEntry) RejectedTally {
 			t.Keyless++
 			continue
 		}
-		if !seen[r.Entry.Key] {
-			seen[r.Entry.Key] = true
+		if id := entryIdentity(r.Entry); !seen[id] {
+			seen[id] = true
 			t.Judgments++
 		}
 	}

@@ -24,9 +24,14 @@ func (e *env) withScreen() {
 	e.h = e.srv.chain(e.srv.routes())
 }
 
-// cellOrNull 은 칸 하나를 읽는다. NULL 은 "<null>" 이다.
+// cellOrNull 은 칸 하나를 읽는다. NULL 은 "<null>" 이다. q 가 **정확히 한 행**을 내지 않으면 시험을 멈춘다 - 스칼라 부분 질의는 행이
+// 없을 때도 NULL 이라, 행 수를 안 재면 「행이 안 생겼다」 가 「칸이 NULL 이다」 와 같은 "<null>" 로 보여 저장을 건너뛴 구현이 NULL
+// 단정을 통과한다.
 func (e *env) cellOrNull(q string) string {
 	e.t.Helper()
+	if n := e.rawCell("SELECT count(*) FROM (" + q + ") AS one_row"); n != "1" {
+		e.t.Fatalf("%s: 행이 %s개다 - 정확히 1개여야 칸을 읽는다", q, n)
+	}
 	return e.rawCell("SELECT coalesce((" + q + "), '<null>')")
 }
 

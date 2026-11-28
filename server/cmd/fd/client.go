@@ -401,10 +401,19 @@ func (c *Client) KeyFor(cmd, path string, body []byte) string {
 // ★ 고정 큐를 돌고 **옛 채널 자리 큐도 함께 돈다.** 큐마다 독립이라 한쪽이 막혀도
 // 다른 쪽은 나간다 — 한 큐의 정체가 다른 큐를 인질로 잡지 않는다.
 //
-// ★ 줄을 쌓은 자격증명(서버 · 주체)이 지금과 다르면 **보내지 않고 멈춘다**(JudgeReplayBinding). 그 줄은 큐에 남고 사유가
-// 결과의 Detail · 경고 로그 · fd doctor 로 사람에게 간다.
+// ★ 줄을 쌓은 자격증명(서버 · 주체)이 지금과 다르면 **보내지 않고 그 묶음만 세운다**(JudgeReplayBinding · Replay). 그 줄은 큐에
+// 남고 사유가 결과의 Detail · 경고 로그 · fd doctor 로 사람에게 간다. 묶음이 빈 옛 줄은 보내기 전에 지금 자격증명을 찍는다
+// (Outbox.adoptUnbound - 그 전제가 거기 적혀 있다).
 func (c *Client) Flush(ctx context.Context) ReplayResult {
 	server, principal := OutboxBinding(c.URL, c.Token)
+	for _, ob := range c.queues() {
+		if n, err := ob.adoptUnbound(server, principal); err != nil {
+			// 못 찍은 줄은 보내지 않는다(JudgeReplayBinding) - 남고 사유가 재생 결과로 간다.
+			c.Log.Warn("옛 아웃박스 줄에 자격증명을 다 찍지 못했다", "dir", ob.Dir(), "stamped", n, "error", err.Error())
+		} else if n > 0 {
+			c.Log.Info("옛 아웃박스 줄에 지금 자격증명을 찍었다", "dir", ob.Dir(), "count", n)
+		}
+	}
 	return c.flushAll(ctx, func(_ *Outbox, e OutboxEntry) error {
 		if ok, why := JudgeReplayBinding(e, server, principal); !ok {
 			return &ReplayBindingMismatch{Reason: why}
@@ -424,7 +433,7 @@ func (c *Client) Flush(ctx context.Context) ReplayResult {
 func (c *Client) flushAll(ctx context.Context, send func(*Outbox, OutboxEntry) error) ReplayResult {
 	var total ReplayResult
 	var details []string
-	for _, ob := range append([]*Outbox{c.Outbox}, c.Legacy...) {
+	for _, ob := range c.queues() {
 		res, err := ob.Replay(ctx, func(ctx context.Context, e OutboxEntry) error {
 			return send(ob, e)
 		})
@@ -455,6 +464,31 @@ func (c *Client) flushAll(ctx context.Context, send func(*Outbox, OutboxEntry) e
 		total.Detail = "대기 중인 판단이 없다"
 	}
 	return total
+}
+
+// queues 는 이 클라이언트가 재생하는 큐 전부다 - 고정 자리가 먼저, 그다음 옛 채널 자리들.
+func (c *Client) queues() []*Outbox { return append([]*Outbox{c.Outbox}, c.Legacy...) }
+
+// PendingOwned 는 지금 자격증명이 보낼 줄이 몇 건 남았나다. **읽기만 한다.** owned 는 지금 묶음(OutboxBinding)에 묶인 줄,
+// unboundLeft 는 묶음이 아직 안 찍힌 줄이다(다음에 읽는 자격증명이 찍으므로 자격증명을 바꾸면 새 주체의 것이 된다).
+// 자격증명을 바꾸는 자리(fd setup)가 바꿔도 되는지를 이것으로 정한다.
+func (c *Client) PendingOwned() (owned, unboundLeft int, err error) {
+	server, principal := OutboxBinding(c.URL, c.Token)
+	for _, ob := range c.queues() {
+		es, lerr := ob.List()
+		if lerr != nil && err == nil {
+			err = fmt.Errorf("%s: %w", ob.Dir(), lerr)
+		}
+		for _, e := range es {
+			switch {
+			case unbound(e):
+				unboundLeft++
+			case e.Server == server && e.Principal == principal:
+				owned++
+			}
+		}
+	}
+	return owned, unboundLeft, err
 }
 
 // LegacyLeftovers 는 옛 자리 큐에 아직 남아 있는 것이다. **읽기만 한다.**
