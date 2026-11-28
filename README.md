@@ -203,8 +203,14 @@ The traps behind each one are in [Running the server](docs/server.md).
 **Session config file (format 2).** `~/.flightdeck/config.json` lists the servers (`servers[]`) and the repo bindings (`repos[]`) and
 **holds no token**: each server's token lives in `~/.flightdeck/tokens/<server name>` (0600) together with the address it was issued
 for. A request carries a stored token only when its scheme, host and port match that address. So pointing `FD_URL` at another address
-leaves the stored token behind; to send a token there, give `FD_TOKEN` too. The old format (`{url, token}`) becomes a single server
-`default` on first read, and the original is kept as `config.json.v1.bak`.
+leaves the stored token behind; to send a token there, give `FD_TOKEN` too. The old format (`{url, token}`) is **read in place, never
+converted** — the new version reads it as a single server `default` with that token. Once something writes format 2 (`fd login`,
+`fd project register`, `fd setup`), the top-level `url` and `token` fields **stay as a compatibility mirror**: an old fd or board reads
+only those two and drops the fields it does not know (`servers[]`, `repos[]`), so while versions are mixed they keep the same address
+and shared token. An old `fd setup` rewriting format 1 is still read as is. The mirrored shared token changes only through
+`fd setup --token` or `--clear-token` (and `--url` to another origin); `fd logout` deletes only the device token file. Every config write
+re-reads and rewrites under the same file lock. A repo bound to a server missing from the config (a broken binding) is refused
+instead of falling back to the first server (`FD_URL` sends it to that address).
 
 ```bash
 fd login https://fd.example.internal:7420   # enter the code shown in the browser to get a device token (--name names the server)
@@ -294,7 +300,7 @@ EOF
    shell. The last line of each is what to give again in a new shell.'
 fdc() {
   if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
-  FD_TOKEN="${FD_TOKEN:-$(cat ~/.flightdeck/token 2>/dev/null || cat ~/.flightdeck/config.json.v1.bak ~/.flightdeck/config.json 2>/dev/null | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' | head -n 1)}" \
+  FD_TOKEN="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null)}" \
   FD_UID="${FD_UID:-$(id -u)}" FD_GID="${FD_GID:-$(id -g)}" \
   COMPOSE_ENV_FILES="${FDC_ENV:-$([ ! -e /etc/flightdeck/compose.env ] || echo /etc/flightdeck/compose.env)}" docker compose "$@"
 }
@@ -305,9 +311,10 @@ fdrepos() {
     echo "repository mounts (give again in a new shell): export FD_REPOS='$FD_REPOS' FD_REPOS2='$FD_REPOS2' FD_REPOS3='$FD_REPOS3' FD_REPOS4='$FD_REPOS4'"
 }
 fdwhere() {
-  unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4
+  unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4 FD_TOKEN FD_AUTH
   fdp=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project"}}') && fdw=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}') && [ -n "$fdp" ] && [ -d "$fdw" ] &&
-    fdrepos && p=$fdp w=$fdw && echo "running server (give again in a new shell): p='$p' w='$w'"
+    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$fdtok" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
+    fdrepos && export FD_TOKEN="$fdtok" FD_AUTH="$fdauth" && p=$fdp w=$fdw && echo "running server (give again in a new shell): p='$p' w='$w' · FD_TOKEN and FD_AUTH are read into this shell (not printed)"
 }
 ```
 
@@ -315,7 +322,9 @@ fdwhere() {
   (`COMPOSE_ENV_FILES`, the same as `--env-file`). That is the same test the start step of `fd setup` and the `fd-update`
   skill make. With `FDC_ENV` set it hands that file instead (the upgrade runs on the switched-off file before switching it
   on). `COMPOSE_FILE` layers the override; the paths are relative to the directory compose runs in, so run it from the root
-  of the repository (or of the installed plugin). The token and user ids are filled in the way `fd-update` does; the
+  of the repository (or of the installed plugin). The server token (`FD_TOKEN`) is the shell value (on upgrade and rollback, the one
+  `fdwhere` read from the running server), else the server token file `~/.flightdeck/token` — the client config (`config.json`) is
+  not read (it is this machine's session credential and may be empty or stale). The user ids are filled in the way `fd-update` does; the
   repository mounts (`FD_REPOS` …) come from the shell as before (`fdrepos`). Shell values win over the selection file, and
   with it the directory's `.env` is not read.
 - The first line of `fdc` is the same gate as the start step of `fd setup` and `fd-update` (the same text, in Korean). In
@@ -327,9 +336,13 @@ fdwhere() {
   not stop the `set -e` block that called a function whose body ends in `if … fi && …` when that function fails (bash does).
 - `fdrepos` and `fdwhere` read only while the server runs. They first clear this shell's values (`FD_REPOS` …, `p`, `w`), and
   when they cannot read (the server is down) they fail and leave them empty: the next block never inherits values read
-  earlier from another server or at another time. `fdwhere` sets the three values only after **every** lookup (project,
-  directory, mounts) has succeeded, all at once - when any one fails, all three stay empty. Once the server is down, give
+  earlier from another server or at another time. `fdwhere` sets its values only after **every** lookup (project,
+  directory, mounts, server env) has succeeded, all at once - when any one fails, all stay empty. Once the server is down, give
   again what their last line printed.
+- `fdwhere` also reads the running server's `FD_TOKEN` and `FD_AUTH` into this shell (`export`, never printed), so the up after
+  the down (`fdc up`) starts with the same token and auth mode. An empty `FD_TOKEN` (when the auth mode is not `accounts`) stops it -
+  bringing that up would start the server unauthenticated. To carry on in a new shell, run `fdwhere` again while the server runs,
+  or give `FD_TOKEN` yourself.
 - The mounts read **one line of docker's output as one path** and fill the slots in order - a path with a space
   (`/repos/team one`) is one path too. `set -- $(…)`, which splits on blanks, would cut that path in two and mount two paths
   that do not exist. More than four lines (there are four slots) would drop the fifth on silently, so the read stops

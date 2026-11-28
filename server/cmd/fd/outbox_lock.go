@@ -87,7 +87,20 @@ func withQueueLock(dir string, budget time.Duration, fn func() error) (bool, err
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, queueLockName), os.O_CREATE|os.O_RDWR, 0o600)
+	return withLockFile(filepath.Join(dir, queueLockName), budget, fn)
+}
+
+// withLockFile 은 잠금 파일 하나(lockPath, 없으면 0600 으로 만든다)의 배타 잠금을 잡고 fn 을 돌린다. budget 안에 못 잡으면 fn 을 안
+// 돌리고 거짓이다. 큐 잠금(withQueueLock)과 설정 잠금(UpdateConfig)이 같은 기구를 쓴다. 기구가 없는 플랫폼에서는 fn 을 안 돌리고
+// 거짓이다 - 부르는 쪽이 queueLockSupported 로 먼저 가른다.
+func withLockFile(lockPath string, budget time.Duration, fn func() error) (bool, error) {
+	if !queueLockSupported {
+		return false, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		return false, err
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return false, err
 	}

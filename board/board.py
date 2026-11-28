@@ -634,13 +634,17 @@ def read_token_file(name):
 def endpoint_of(cfg, token_of, env_url="", env_token=""):
     """(fd 주소, 토큰). 순수 함수(token_of 는 토큰 파일 읽기). fd 클라이언트의 ResolveEndpoint 와 같은 규칙:
     주소는 FD_URL > 설정(판 2 는 servers[0], 판 1 은 url) > 기본. 토큰은 FD_TOKEN > 요청 주소와 같은 origin 에서 받은 저장된 토큰 > 없음
-    - 셸에 남은 FD_URL 이 저장된 토큰을 다른 호스트로 싣지 않는다."""
+    - 셸에 남은 FD_URL 이 저장된 토큰을 다른 호스트로 싣지 않는다.
+    판 2 의 저장된 토큰은 servers[0] 의 토큰 파일, 없으면 맨 위 url · token 칸(호환 거울 - 옛 판 fd 가 읽는 공용 토큰)이다. 거울
+    토큰은 맨 위 url 의 origin 에 묶인다."""
     if cfg.get("schema") == 2:
         servers = cfg.get("servers") or [{}]
         srv = servers[0] if isinstance(servers[0], dict) else {}
         url = (srv.get("url") or FD_DEFAULT_URL).rstrip("/")
         tok = token_of(srv.get("name") or "") or {}
         stored, bound = tok.get("token") or "", tok.get("origin") or ""
+        if not stored and cfg.get("token"):
+            stored, bound = cfg.get("token"), origin_of((cfg.get("url") or FD_DEFAULT_URL).rstrip("/"))
     else:
         url = (cfg.get("url") or FD_DEFAULT_URL).rstrip("/")
         stored, bound = cfg.get("token") or "", origin_of(url)
@@ -663,6 +667,9 @@ def fd_config():
     return endpoint_of(cfg if isinstance(cfg, dict) else {}, read_token_file, env("FD_URL"), env("FD_TOKEN"))
 
 
+FD_OPENER = urllib.request.build_opener(NoRedirect)  # fd 호출도 리다이렉트를 안 따른다 - Authorization 이 다른 곳으로 따라가지 않게
+
+
 def fd_call(method, path, body=None, **query):
     try:
         base, token = fd_config()
@@ -678,9 +685,12 @@ def fd_call(method, path, body=None, **query):
         headers["Idempotency-Key"] = "fdboard:" + uuid.uuid4().hex
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with FD_OPENER.open(req, timeout=TIMEOUT) as r:
             return r.status, json.load(r)
     except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            return 502, {"error": {"code": "fd_redirect",
+                                   "message": "flightdeck 서버가 리다이렉트(HTTP %d)로 답함 - 토큰을 실은 요청은 따라가지 않음, 설정 주소를 고쳐라" % e.code}}
         try:
             out = json.load(e)
         except Exception:

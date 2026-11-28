@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -13,24 +15,36 @@ import (
 // 기기 코드 흐름(store/device.go)의 시험. 두 엔진에서 같은 단정을 돈다.
 
 func TestJudgeHintAdoption(t *testing.T) {
+	// 기본 사실: 행이 있고, kim 의 것이고, 토큰이 달렸고, 그 토큰을 내밀었다.
+	base := HintFacts{Hint: "m-1", RowExists: true, RowAccount: "kim", RowHasToken: true, ProofMatches: true, Approver: "kim", Owner: "owner"}
+	with := func(f func(*HintFacts)) HintFacts { c := base; f(&c); return c }
 	for _, c := range []struct {
-		name                   string
-		hint                   string
-		exists                 bool
-		rowAcc, account, owner string
-		use, existsOut         bool
+		name                  string
+		f                     HintFacts
+		use, exists, replaces bool
 	}{
-		{"힌트 없음", "", false, "", "kim", "owner", false, false},
-		{"행 없음", "m-1", false, "", "kim", "owner", true, false},
-		{"같은 계정", "m-1", true, "kim", "kim", "owner", true, true},
-		{"주인 없는 행 · 소유자", "m-1", true, "", "owner", "owner", true, true},
-		{"주인 없는 행 · 남", "m-1", true, "", "kim", "owner", false, false},
-		{"주인 없는 행 · 소유자 모름", "m-1", true, "", "", "", false, false},
-		{"남의 행", "m-1", true, "lee", "kim", "owner", false, false},
-		{"소유자 행을 남이", "m-1", true, "owner", "kim", "owner", false, false},
+		{"힌트 없음", with(func(f *HintFacts) { f.Hint = "" }), false, false, false},
+		{"행 없음 · 구성원", with(func(f *HintFacts) { f.RowExists, f.RowAccount, f.RowHasToken, f.ProofMatches = false, "", false, false }), false, false, false},
+		{"행 없음 · 소유자 · 관리자", with(func(f *HintFacts) {
+			f.RowExists, f.RowAccount, f.RowHasToken, f.ProofMatches, f.ApproverPrivileged = false, "", false, false, true
+		}), true, false, false},
+		{"같은 계정 · 토큰 증명", base, true, true, true},
+		{"같은 계정 · 토큰 없는 행", with(func(f *HintFacts) { f.RowHasToken, f.ProofMatches = false, false }), true, true, false},
+		{"같은 계정 · 증명 없음", with(func(f *HintFacts) { f.ProofMatches = false }), false, false, false},
+		{"철회된 행 · 증명 있음", with(func(f *HintFacts) { f.RowRevoked = true }), false, false, false},
+		{"철회된 행 · 관리자", with(func(f *HintFacts) { f.RowRevoked, f.ApproverPrivileged = true, true }), false, false, false},
+		{"주인 없는 행 · 소유자", with(func(f *HintFacts) {
+			f.RowAccount, f.RowHasToken, f.ProofMatches, f.Approver = "", false, false, "owner"
+		}), true, true, false},
+		{"주인 없는 행 · 남", with(func(f *HintFacts) { f.RowAccount, f.RowHasToken, f.ProofMatches = "", false, false }), false, false, false},
+		{"주인 없는 행 · 소유자 모름", with(func(f *HintFacts) {
+			f.RowAccount, f.RowHasToken, f.ProofMatches, f.Approver, f.Owner = "", false, false, "", ""
+		}), false, false, false},
+		{"남의 행 · 증명 있음", with(func(f *HintFacts) { f.RowAccount = "lee" }), false, false, false},
+		{"소유자 행을 남이", with(func(f *HintFacts) { f.RowAccount, f.RowHasToken, f.ProofMatches = "owner", false, false }), false, false, false},
 	} {
-		v := JudgeHintAdoption(c.hint, c.exists, c.rowAcc, c.account, c.owner)
-		if v.Use != c.use || v.Exists != c.existsOut || v.Reason == "" {
+		v := JudgeHintAdoption(c.f)
+		if v.Use != c.use || v.Exists != c.exists || v.Replaces != c.replaces || v.Reason == "" {
 			t.Errorf("%s: %+v", c.name, v)
 		}
 	}
@@ -65,17 +79,18 @@ func TestDeviceCodeFlowIssuesOnceOnTheHintRow(t *testing.T) {
 			t.Fatalf("코드 %+v", g)
 		}
 		// 승인 전 교환은 대기다.
-		if _, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "https://fd.example.invalid:443", authT0); refusalCode(err) != RefuseDeviceCodePending {
+		if _, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "https://fd.example.invalid:443", "", authT0); refusalCode(err) != RefuseDeviceCodePending {
 			t.Fatalf("승인 전 교환: %v", err)
 		}
 		req, err := s.ApproveDeviceCode(ctx, strings.ToLower(g.UserCode), "kim", authT0.Add(time.Minute))
-		if err != nil || req.Name != "laptop" || req.IP != "192.0.2.1" || !req.RequestedAt.Equal(authT0) {
+		if err != nil || req.Name != "laptop" || req.IP != "192.0.2.1" || !req.RequestedAt.Equal(authT0) ||
+			req.Target.MachineID != "m-local" || req.Target.Replaces {
 			t.Fatalf("승인 %+v, %v", req, err)
 		}
 		if _, err := s.ApproveDeviceCode(ctx, g.UserCode, "kim", authT0.Add(time.Minute)); refusalCode(err) != RefuseDeviceCodeApproved {
 			t.Fatalf("두 번째 승인: %v", err)
 		}
-		dl, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "https://fd.example.invalid:443", authT0.Add(2*time.Minute))
+		dl, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "https://fd.example.invalid:443", "", authT0.Add(2*time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +101,7 @@ func TestDeviceCodeFlowIssuesOnceOnTheHintRow(t *testing.T) {
 		if err != nil || f.MachineID != "m-local" || f.AccountID != "kim" {
 			t.Fatalf("새 토큰의 기기 %+v, %v", f, err)
 		}
-		if _, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", authT0.Add(2*time.Minute)); refusalCode(err) != RefuseDeviceCodeIssued {
+		if _, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", "", authT0.Add(2*time.Minute)); refusalCode(err) != RefuseDeviceCodeIssued {
 			t.Fatalf("두 번째 교환: %v", err)
 		}
 		var origin, prefix string
@@ -97,17 +112,116 @@ func TestDeviceCodeFlowIssuesOnceOnTheHintRow(t *testing.T) {
 		assertNoRawSecret(t, s, dl.Token)
 		assertNoRawSecret(t, s, g.DeviceCode)
 
-		// 다시 로그인하면 같은 행의 토큰이 갈린다 - 옛 토큰은 모른다.
-		g2, _ := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "laptop", MachineHint: "m-local"}, authT0.Add(3*time.Minute))
+		// 다시 로그인하면(그 머신이 지금 토큰을 내민다) 같은 행의 토큰이 갈린다 - 옛 토큰은 모른다. 승인 화면은 「기존 기기 대체」를 안다.
+		g2, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "laptop", MachineHint: "m-local", Proof: dl.Token}, authT0.Add(3*time.Minute))
+		if err != nil || g2.HintDropped != "" {
+			t.Fatalf("다시 로그인 코드 %+v, %v", g2, err)
+		}
+		if pv, err := s.PreviewDeviceCode(ctx, g2.UserCode, "kim", authT0.Add(3*time.Minute)); err != nil || pv.Target.MachineID != "m-local" || !pv.Target.Replaces || pv.Approved {
+			t.Fatalf("승인 전 보기 %+v, %v", pv, err)
+		}
 		if _, err := s.ApproveDeviceCode(ctx, g2.UserCode, "kim", authT0.Add(3*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
-		dl2, err := s.ExchangeDeviceCode(ctx, g2.DeviceCode, "", authT0.Add(3*time.Minute))
+		dl2, err := s.ExchangeDeviceCode(ctx, g2.DeviceCode, "", dl.Token, authT0.Add(3*time.Minute))
 		if err != nil || dl2.MachineID != "m-local" {
 			t.Fatalf("다시 로그인 %+v, %v", dl2, err)
 		}
 		if _, err := s.DeviceCredential(ctx, auth.Hash(dl.Token)); err == nil {
 			t.Fatal("다시 로그인한 뒤에도 옛 토큰이 통한다")
+		}
+	})
+}
+
+// loginWith 는 코드 내기 · 승인 · 교환 한 바퀴다(코드 · 교환 모두 같은 proof).
+func loginWith(t *testing.T, s *Store, hint, proof, account string) (DeviceCodeGrant, DeviceRequest, DeviceLogin) {
+	t.Helper()
+	ctx := context.Background()
+	g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "x", MachineHint: hint, Proof: proof}, authT0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := s.ApproveDeviceCode(ctx, g.UserCode, account, authT0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dl, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", proof, authT0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g, req, dl
+}
+
+// TestDeviceCodeHintNeedsTheRowsTokenToTakeItOver 는 남의 기기 id 를 hint 로 적어 그 기기 행을 빼앗는 길이다(중요: hint 는 요청이 스스로
+// 적는 값이라 그 행의 주인이 승인하면 - 남이 보낸 코드를 속아 승인하면 - 그 기기의 살아 있는 토큰이 남의 머신 것으로 갈렸다).
+// 토큰이 달린 행은 그 토큰을 내민 머신에게만 이어 주고, 철회된 행은 다시 로그인이 철회를 풀지 않는다.
+func TestDeviceCodeHintNeedsTheRowsTokenToTakeItOver(t *testing.T) {
+	bothEngines(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		addAccount(t, s, OwnerAccountID, auth.RoleAdmin)
+		addAccount(t, s, "lee", auth.RoleMember)
+		leeTok := addDevice(t, s, "m-lee", "lee", true)
+
+		// 남의 머신이 m-lee 를 적고 증명 없이(또는 틀린 증명으로) 코드를 낸다 - lee 가 그 코드를 승인해도 새 id 다.
+		for _, proof := range []string{"", "fdd_" + strings.Repeat("Z", 43)} {
+			g, req, dl := loginWith(t, s, "m-lee", proof, "lee")
+			if g.HintDropped == "" || req.Target.MachineID != "" || req.Target.Replaces {
+				t.Fatalf("증명 없는 hint 를 승인 화면이 기존 기기로 보인다: %+v %+v", g, req.Target)
+			}
+			if dl.HintUsed || dl.MachineID == "m-lee" {
+				t.Fatalf("증명 없이 남의 기기 행을 이어 썼다: %+v", dl)
+			}
+			if f, err := s.DeviceCredential(ctx, auth.Hash(leeTok)); err != nil || f.MachineID != "m-lee" {
+				t.Fatalf("lee 기기의 토큰이 갈렸다: %+v, %v", f, err)
+			}
+		}
+
+		// 코드를 낼 때는 토큰 없는 행이었는데 교환 전에 토큰이 달렸다 - 교환이 그 Tx 의 행으로 다시 재서 새 id 를 낸다.
+		addDevice(t, s, "m-late", "lee", false)
+		g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "x", MachineHint: "m-late"}, authT0)
+		if err != nil || g.HintDropped != "" {
+			t.Fatalf("코드 %+v, %v", g, err)
+		}
+		if _, err := s.ApproveDeviceCode(ctx, g.UserCode, "lee", authT0); err != nil {
+			t.Fatal(err)
+		}
+		lateTok, _ := auth.NewToken(auth.DeviceToken)
+		if _, err := s.db.Exec(`UPDATE machine SET token_hash = ? WHERE id = 'm-late'`, auth.Hash(lateTok)); err != nil {
+			t.Fatal(err)
+		}
+		if dl, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", "", authT0); err != nil || dl.HintUsed || dl.MachineID == "m-late" {
+			t.Fatalf("교환이 바뀐 행을 다시 재지 않았다: %+v, %v", dl, err)
+		}
+
+		// 철회된 행: 그 기기의 (철회된) 토큰을 내밀어도 새 id 이고, 철회 표지는 그대로다.
+		if _, err := s.RevokeMachine(ctx, "m-lee", func(string) error { return nil }, OwnerAccountID, authT0); err != nil {
+			t.Fatal(err)
+		}
+		g, req, dl := loginWith(t, s, "m-lee", leeTok, "lee")
+		if g.HintDropped == "" || req.Target.MachineID != "" || dl.HintUsed || dl.MachineID == "m-lee" {
+			t.Fatalf("철회된 행을 다시 로그인이 이어 썼다: %+v %+v %+v", g, req.Target, dl)
+		}
+		var revoked sql.NullString
+		if err := s.db.QueryRow(`SELECT revoked_at FROM machine WHERE id = 'm-lee'`).Scan(&revoked); err != nil || !revoked.Valid {
+			t.Fatalf("다시 로그인이 철회를 풀었다: %v, %v", revoked, err)
+		}
+		// 코드를 낸 뒤 · 승인한 뒤에 철회됐다 - 교환이 철회를 안 푼다.
+		addDevice(t, s, "m-lee2", "lee", false)
+		g2, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "x", MachineHint: "m-lee2"}, authT0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ApproveDeviceCode(ctx, g2.UserCode, "lee", authT0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`UPDATE machine SET revoked_at = ?, revoked_by = ? WHERE id = 'm-lee2'`, fmtTime(authT0), OwnerAccountID); err != nil {
+			t.Fatal(err)
+		}
+		if dl, err := s.ExchangeDeviceCode(ctx, g2.DeviceCode, "", "", authT0); err != nil || dl.HintUsed || dl.MachineID == "m-lee2" {
+			t.Fatalf("승인 뒤 철회된 행을 교환이 이어 썼다: %+v, %v", dl, err)
+		}
+		if err := s.db.QueryRow(`SELECT revoked_at FROM machine WHERE id = 'm-lee2'`).Scan(&revoked); err != nil || !revoked.Valid {
+			t.Fatalf("교환이 철회를 풀었다: %v, %v", revoked, err)
 		}
 	})
 }
@@ -126,17 +240,7 @@ func TestDeviceCodeHintRespectsAccountsAndOwner(t *testing.T) {
 		}
 		login := func(hint, account string) DeviceLogin {
 			t.Helper()
-			g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "x", MachineHint: hint}, authT0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.ApproveDeviceCode(ctx, g.UserCode, account, authT0); err != nil {
-				t.Fatal(err)
-			}
-			dl, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", authT0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			_, _, dl := loginWith(t, s, hint, "", account)
 			return dl
 		}
 		if dl := login("m-lee", "kim"); dl.HintUsed || dl.MachineID == "m-lee" || !strings.HasPrefix(dl.MachineID, "m-") {
@@ -156,8 +260,16 @@ func TestDeviceCodeHintRespectsAccountsAndOwner(t *testing.T) {
 		if owner, _ := s.OwnerAccount(ctx); owner != acc {
 			t.Fatalf("이어받은 행의 계정(%q)이 소유자 판정(%q)과 다르다", acc, owner)
 		}
-		if dl := login("m-brand-new", "kim"); !dl.HintUsed || dl.MachineID != "m-brand-new" {
-			t.Fatalf("없는 행은 힌트 id 로 만들어야 한다: %+v", dl)
+		// 없는 행: 구성원 승인이면 서버가 id 를 짓는다(남의 머신이 쓸 id 를 미리 차지 못 하게), 소유자 · 관리자 승인이면 그 id 다.
+		if dl := login("m-brand-new", "kim"); dl.HintUsed || dl.MachineID == "m-brand-new" {
+			t.Fatalf("구성원 승인이 없는 행을 힌트 id 로 만들었다: %+v", dl)
+		}
+		addAccount(t, s, "admin2", auth.RoleAdmin)
+		for _, approver := range []string{OwnerAccountID, "admin2"} {
+			hint := "m-new-by-" + approver
+			if dl := login(hint, approver); !dl.HintUsed || dl.MachineID != hint {
+				t.Fatalf("%s 승인이 없는 행을 힌트 id 로 안 만들었다: %+v", approver, dl)
+			}
 		}
 	})
 }
@@ -181,13 +293,13 @@ func TestDeviceCodeRefusals(t *testing.T) {
 		if _, err := s.ApproveDeviceCode(ctx, "ZZZZ-ZZZZ", "kim", authT0); refusalCode(err) != RefuseDeviceCodeUnknown {
 			t.Fatalf("없는 코드: %v", err)
 		}
-		if _, err := s.ExchangeDeviceCode(ctx, "fdd_not-a-device-code", "", authT0); refusalCode(err) != RefuseDeviceCodeUnknown {
+		if _, err := s.ExchangeDeviceCode(ctx, "fdd_not-a-device-code", "", "", authT0); refusalCode(err) != RefuseDeviceCodeUnknown {
 			t.Fatalf("기기 토큰을 교환에 내밀었다: %v", err)
 		}
 		if _, err := s.ApproveDeviceCode(ctx, g.UserCode, "kim", authT0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", late); refusalCode(err) != RefuseDeviceCodeExpired {
+		if _, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", "", late); refusalCode(err) != RefuseDeviceCodeExpired {
 			t.Fatalf("만료된 교환: %v", err)
 		}
 		// 승인 뒤 계정이 꺼지면 교환은 거절이다.
@@ -198,7 +310,7 @@ func TestDeviceCodeRefusals(t *testing.T) {
 		if _, err := s.SetAccountDisabled(ctx, "kim", true, "admin2", authT0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.ExchangeDeviceCode(ctx, g2.DeviceCode, "", authT0); refusalCode(err) != RefuseAccountDisabled {
+		if _, err := s.ExchangeDeviceCode(ctx, g2.DeviceCode, "", "", authT0); refusalCode(err) != RefuseAccountDisabled {
 			t.Fatalf("꺼진 계정의 교환: %v", err)
 		}
 		if _, err := s.ApproveDeviceCode(ctx, "ABCD-EFGH", "kim", authT0); refusalCode(err) != RefuseAccountDisabled {
@@ -254,13 +366,123 @@ func TestDeviceCodeApproveAndExchangeRaceStandOne(t *testing.T) {
 		}, RefuseDeviceCodeApproved)
 		tokens := make([]string, n)
 		race(func(i int) error {
-			dl, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", authT0)
+			dl, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", "", authT0)
 			tokens[i] = dl.Token
 			return err
 		}, RefuseDeviceCodeIssued)
 		var issued int
 		if err := s.db.QueryRow(`SELECT count(*) FROM machine WHERE token_hash IS NOT NULL`).Scan(&issued); err != nil || issued != 1 {
 			t.Fatalf("토큰 단 기기 행 %d, %v", issued, err)
+		}
+	})
+}
+
+// TestDeviceCodeCapEvictsTheOldestInsteadOfRefusing 는 전역 대기 상한이 무인증 전역 잠금이 아니라는 것이다(중요: 상한에 닿으면 코드 내기를
+// 거절해서, 누구든 상한만큼 쌓아 두면 그동안 아무도 로그인을 못 했다). 상한에서는 가장 오래된 대기 코드를 밀어낸다. 생성 이벤트에는
+// user_code 원문이 없다(대기 중인 그 값을 친 계정이 그 기기를 승인한다).
+func TestDeviceCodeCapEvictsTheOldestInsteadOfRefusing(t *testing.T) {
+	bothEngines(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		addAccount(t, s, "kim", auth.RoleMember)
+		var first DeviceCodeGrant
+		for i := 0; i < devicePendingMax; i++ {
+			g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: fmt.Sprint("flood-", i)}, authT0.Add(time.Duration(i)*time.Millisecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				first = g
+			}
+		}
+		at := authT0.Add(time.Second)
+		g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "honest"}, at)
+		if err != nil {
+			t.Fatalf("상한에 닿았다고 정직한 코드 내기를 거절했다: %v", err)
+		}
+		if _, err := s.ApproveDeviceCode(ctx, g.UserCode, "kim", at); err != nil {
+			t.Fatalf("새 코드를 승인 못 한다: %v", err)
+		}
+		var pending int
+		if err := s.db.QueryRow(`SELECT count(*) FROM device_code WHERE approved_by IS NULL`).Scan(&pending); err != nil || pending != devicePendingMax-1 {
+			t.Fatalf("대기 코드 %d 건(%d 건이어야 한다), %v", pending, devicePendingMax-1, err)
+		}
+		if _, err := s.ExchangeDeviceCode(ctx, first.DeviceCode, "", "", at); refusalCode(err) != RefuseDeviceCodeUnknown {
+			t.Fatalf("가장 오래된 코드가 안 밀려났다: %v", err)
+		}
+		rows, err := s.db.Query(`SELECT payload FROM event WHERE kind = 'device_code.create'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p string
+			if err := rows.Scan(&p); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(p, g.UserCode) || strings.Contains(p, first.UserCode) || strings.Contains(p, "user_code") {
+				t.Fatalf("생성 이벤트에 user_code 가 실렸다: %s", p)
+			}
+		}
+	})
+}
+
+// TestDeviceCodePredicatesStandAlone 은 승인 · 교환의 한 번 술어를 **앞 검사 없이** 따로 잰다(사소: 두 겹 - 앞의 조회와 조건부 UPDATE
+// - 중 앞 겹만 시험에 걸려, 술어를 지워도 초록이었다). 겹마다 따로 빨강이 나야 한다.
+func TestDeviceCodePredicatesStandAlone(t *testing.T) {
+	bothEngines(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		addAccount(t, s, "kim", auth.RoleMember)
+		addAccount(t, s, "lee", auth.RoleMember)
+		g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "x"}, authT0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ApproveDeviceCode(ctx, g.UserCode, "kim", authT0); err != nil {
+			t.Fatal(err)
+		}
+		// 이미 승인된 행에 승인 술어만 다시: 바꾼 행이 0 이라 거절이고, 승인한 계정은 그대로다.
+		err = s.Tx(ctx, func(tx *Tx) error { return approveDeviceCodeRow(tx, g.UserCode, "lee", authT0) })
+		if refusalCode(err) != RefuseDeviceCodeApproved {
+			t.Fatalf("승인 술어가 이미 승인된 행을 다시 승인했다: %v", err)
+		}
+		var by string
+		if err := s.db.QueryRow(`SELECT approved_by FROM device_code WHERE user_code = ?`, g.UserCode).Scan(&by); err != nil || by != "kim" {
+			t.Fatalf("승인한 계정이 바뀌었다: %q, %v", by, err)
+		}
+		if _, err := s.ExchangeDeviceCode(ctx, g.DeviceCode, "", "", authT0); err != nil {
+			t.Fatal(err)
+		}
+		// 이미 바꾼 행에 교환 술어만 다시: 거절이고, 행의 기기는 그대로다.
+		err = s.Tx(ctx, func(tx *Tx) error { return issueDeviceCodeRow(tx, auth.Hash(g.DeviceCode), "m-other") })
+		if refusalCode(err) != RefuseDeviceCodeIssued {
+			t.Fatalf("교환 술어가 이미 바꾼 행을 다시 바꿨다: %v", err)
+		}
+		var issued string
+		if err := s.db.QueryRow(`SELECT issued_machine FROM device_code WHERE user_code = ?`, g.UserCode).Scan(&issued); err != nil || issued == "m-other" {
+			t.Fatalf("교환한 기기가 바뀌었다: %q, %v", issued, err)
+		}
+		// 철회된 기기 행에 토큰 달기 술어만: 거절이고, 행의 토큰 · 철회 표지는 그대로다(`revoked_at IS NULL`).
+		addDevice(t, s, "m-gone", "kim", true)
+		if _, err := s.db.Exec(`UPDATE machine SET revoked_at = ?, revoked_by = 'kim' WHERE id = 'm-gone'`, fmtTime(authT0)); err != nil {
+			t.Fatal(err)
+		}
+		var before string
+		_ = s.db.QueryRow(`SELECT token_hash FROM machine WHERE id = 'm-gone'`).Scan(&before)
+		tok, _ := auth.NewToken(auth.DeviceToken)
+		err = s.Tx(ctx, func(tx *Tx) error { return attachDeviceToken(tx, "m-gone", "kim", "x", tok, "", fmtTime(authT0)) })
+		if refusalCode(err) != RefuseDeviceRevoked {
+			t.Fatalf("토큰 달기 술어가 철회된 행에 토큰을 달았다: %v", err)
+		}
+		var after string
+		var revoked sql.NullString
+		if err := s.db.QueryRow(`SELECT token_hash, revoked_at FROM machine WHERE id = 'm-gone'`).Scan(&after, &revoked); err != nil || after != before || !revoked.Valid {
+			t.Fatalf("철회된 행이 바뀌었다: %q→%q revoked=%v, %v", before, after, revoked, err)
+		}
+		// 승인 전 행에 교환 술어만: 승인 전이라 거절이다(`approved_by IS NOT NULL`).
+		g2, _ := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "x"}, authT0)
+		err = s.Tx(ctx, func(tx *Tx) error { return issueDeviceCodeRow(tx, auth.Hash(g2.DeviceCode), "m-other") })
+		if refusalCode(err) != RefuseDeviceCodeIssued {
+			t.Fatalf("교환 술어가 승인 전 행을 바꿨다: %v", err)
 		}
 	})
 }

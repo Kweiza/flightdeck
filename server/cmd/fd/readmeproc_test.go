@@ -107,10 +107,12 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // (없으면 `.State.Status` 가 created - 만들기만 하고 못 돌았다). FDT_STATE/hash 는 그 컨테이너들을 만든 설정의 config-hash 다(up 이
 // 그때의 FDT_HASH 로 적는다, 기본 h1). `config --hash` 는 지금의 FDT_HASH 를 낸다. FDT_UP_CREATE_ONLY 가 있으면 up 은 컨테이너를
 // 만들기만 하고 실패한다(db · migrate 에서 섰다). FDT_MOUNTS 가 있으면 서버의 저장소 마운트는 그 줄들이다(기본 /repos/one ·
-// /repos/two). FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다. FDT_STATE/pgrows 가 있으면 Postgres 원장에 행이 있다 - 이관의
+// /repos/two). 서버 env 는 FD_DB(FDT_FD_DB) · FD_TOKEN(FDT_FD_TOKEN, 기본 token-of-the-running-server) · FD_AUTH(FDT_FD_AUTH 가 있을
+// 때만)다. 부를 때의 FD_TOKEN · FD_AUTH 는 FDT_LOG.auth 에 따로 적는다. FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다. FDT_STATE/pgrows 가 있으면 Postgres 원장에 행이 있다 - 이관의
 // 예행이 「대상이 비어 있지 않다」로 선다(본 이관이 커밋하며 만든다).
 const fakeDocker = `#!/bin/sh
 printf 'PWD=%s ENV=%s REPOS=%s,%s,%s,%s ARGS=%s\n' "$PWD" "${COMPOSE_ENV_FILES-}" "${FD_REPOS-}" "${FD_REPOS2-}" "${FD_REPOS3-}" "${FD_REPOS4-}" "$*" >> "$FDT_LOG"
+printf 'ARGS=%s TOKEN=%s AUTH=%s\n' "$*" "${FD_TOKEN-<unset>}" "${FD_AUTH-<unset>}" >> "$FDT_LOG.auth"
 if [ -n "${FDT_FAIL-}" ] && printf '%s' "$*" | grep -Eq -- "$FDT_FAIL"; then echo "대역 docker: 실패를 낸다($*)" >&2; exit 1; fi
 st=$FDT_STATE
 case "$1" in
@@ -142,7 +144,7 @@ inspect)
   *config-hash*) cat "$st/hash" ;;
   *State.Status*) if [ -e "$st/up" ]; then echo running; elif [ -e "$st/started" ]; then echo exited; else echo created; fi ;;
   *Mounts*) if [ -n "${FDT_MOUNTS+x}" ]; then printf '%s\n' "$FDT_MOUNTS"; else printf '%s\n' /repos/one /repos/two; fi ;;
-  *Config.Env*) echo "FD_DB=${FDT_FD_DB:-/data/fd.db}" ;;
+  *Config.Env*) echo "FD_DB=${FDT_FD_DB:-/data/fd.db}"; echo "FD_TOKEN=${FDT_FD_TOKEN-token-of-the-running-server}"; [ -z "${FDT_FD_AUTH+x}" ] || echo "FD_AUTH=$FDT_FD_AUTH" ;;
   esac
   exit 0 ;;
 ps)
@@ -232,6 +234,18 @@ func (r *procRig) exists(path string) bool {
 	return err == nil
 }
 
+// authOf 는 마지막 exec 에서 args 를 담은 docker 호출이 받은 FD_TOKEN · FD_AUTH 다(`TOKEN=<값> AUTH=<값>`, 없으면 빈 글).
+func (r *procRig) authOf(args string) string {
+	raw, _ := os.ReadFile(r.log + ".auth")
+	got := ""
+	for _, l := range strings.Split(string(raw), "\n") {
+		if i := strings.Index(l, " TOKEN="); i >= 0 && strings.Contains(l[:i], args) {
+			got = l[i+1:]
+		}
+	}
+	return got
+}
+
 func (r *procRig) read(path string) string {
 	r.t.Helper()
 	raw, err := os.ReadFile(path)
@@ -256,6 +270,7 @@ func (r *procRig) sub(s string) string { return strings.ReplaceAll(s, "/etc/flig
 func (r *procRig) exec(cwd, script string) (rc string, calls []string, out string) {
 	r.t.Helper()
 	_ = os.Remove(r.log)
+	_ = os.Remove(r.log + ".auth")
 	var cmd *exec.Cmd
 	if r.shell.stdin {
 		cmd = exec.Command(r.shell.path, r.shell.args...)
@@ -475,6 +490,25 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		}
 		if n := len(composeCalls(calls)); !strings.HasSuffix(composeCalls(calls)[n-1], " ARGS=compose ps -a") {
 			t.Errorf("마지막 compose 호출이 ps -a 가 아니다: %q", composeCalls(calls)[n-1])
+		}
+	})
+	t.Run("올리기는 도는 서버의 토큰 · 인증 단계로 뜬다", func(t *testing.T) {
+		// 중요: 서버를 내린 뒤 클라이언트 쪽 사본(~/.flightdeck/token · config.json)에서 FD_TOKEN 을 찾아 빈 값 · 옛 값으로 띄웠다.
+		// 1 의 fdwhere 가 내리기 전에 도는 서버의 값을 이 셸에 읽어 둔다.
+		r := upgradeRig(t, shell, procs)
+		r.write(r.data("token"), "client-copy")
+		rc, _, out := r.run(r.work, "fdwhere", procs.upgrade)
+		if a := r.authOf("up -d --build"); rc != "0" || a != "TOKEN=token-of-the-running-server AUTH=" {
+			t.Fatalf("8 의 up 이 도는 서버의 토큰으로 안 떴다(rc=%s): %q\n%s", rc, a, out)
+		}
+		if strings.Contains(out, "token-of-the-running-server") {
+			t.Fatalf("fdwhere 가 토큰을 출력했다:\n%s", out)
+		}
+		r = upgradeRig(t, shell, procs)
+		r.env["FDT_FD_TOKEN"] = ""
+		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+		if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "FD_TOKEN") {
+			t.Fatalf("도는 서버의 토큰이 비었는데 덩이가 서지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
 		}
 	})
 	t.Run("옛 서버를 못 내리면 아무것도 안 옮긴다", func(t *testing.T) {
@@ -1246,6 +1280,12 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 			t.Run(f+"/"+shell.name, func(t *testing.T) {
 				t.Parallel()
 				r := newProcRig(t, shell, readmeProcs{})
+				// 클라이언트 쪽 사본 - 사슬이 읽으면 안 되는 값이다.
+				for name, body := range map[string]string{"token": "client-copy", "config.json": `{"url": "http://127.0.0.1:7420", "token": "client-copy"}`} {
+					if err := os.WriteFile(r.data(name), []byte(body), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
 				dst := filepath.Join(r.home, ".claude", "plugins", "cache", "M", "flightdeck", "V")
 				if err := os.MkdirAll(dst, 0o700); err != nil {
 					t.Fatal(err)
@@ -1265,6 +1305,24 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 				if called(calls, "logs --no-log-prefix migrate") != "" {
 					t.Errorf("올리기가 됐는데 사슬이 migrate 의 기록을 냈다:\n%s", strings.Join(calls, "\n"))
 				}
+				// ★ 올리기는 도는 서버의 FD_TOKEN · FD_AUTH 로 뜬다 - 내리기 전에 읽은 값이다. 클라이언트 쪽 사본(~/.flightdeck/token ·
+				//   config.json 의 token)은 읽지 않는다(중요: 내린 뒤 그 사본에서 찾아 빈 값 · 옛 값으로 띄웠다).
+				if a := r.authOf("up -d --build"); a != "TOKEN=token-of-the-running-server AUTH=" {
+					t.Errorf("올리기가 도는 서버의 토큰 · 인증 단계로 안 떴다: %q", a)
+				}
+				r.env["FDT_FD_TOKEN"], r.env["FDT_FD_AUTH"] = "", "accounts"
+				r.serverUp("oldp", r.old)
+				rc, _, out = r.exec(r.work, script)
+				if a := r.authOf("up -d --build"); rc != "0" || a != "TOKEN= AUTH=accounts" {
+					t.Errorf("accounts 단계의 빈 토큰 서버를 그대로 못 올렸다(rc=%s): %q\n%s", rc, a, out)
+				}
+				delete(r.env, "FDT_FD_AUTH")
+				r.serverUp("oldp", r.old)
+				rc, calls, out = r.exec(r.work, script)
+				if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "FD_TOKEN") {
+					t.Errorf("도는 서버의 FD_TOKEN 이 비었는데 사슬이 내리기 전에 서지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+				}
+				delete(r.env, "FDT_FD_TOKEN")
 				// ★ 올리기가 서면(migrate 가 되돌리기 창 · 증분 실패로 섰다) 사슬이 새 자리의 migrate 기록으로 그 사유를 보이고 실패로
 				//   끝난다 - `up -d` 는 「migrate 가 성공하지 않았다」만 말한다.
 				r.serverUp("oldp", r.old)

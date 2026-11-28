@@ -31,6 +31,8 @@ type DeviceCodeResponse struct {
 	VerificationURI string    `json:"verification_uri"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	IntervalSeconds int       `json:"interval_seconds"`
+	// HintDropped 는 machine_hint 를 걷은 사유다(비면 걷지 않았다) - 승인하면 새 기기 id 가 된다.
+	HintDropped string `json:"hint_dropped,omitempty"`
 }
 
 // handleDeviceCode 는 기기 코드 하나를 낸다(POST /api/v1/device/code, 자격증명 없음).
@@ -39,15 +41,24 @@ func (s *server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, noLedger)
 		return
 	}
+	// ★ 원장 Tx 를 열기 전에 요청자별 발급 한도를 잰다(device_limit.go).
+	ip := hostOf(r.RemoteAddr)
+	if !s.deviceIssue.allow(ip) {
+		s.met.incRateLimited()
+		s.writeError(w, r, Classified{Status: http.StatusTooManyRequests, Code: "device_code_rate_limited",
+			Message: "이 주소에서 기기 코드를 너무 자주 냈다", Guidance: "1분쯤 뒤에 fd login 을 다시 해라."})
+		return
+	}
 	var req struct {
 		Name        string `json:"name" nul:"text"`
 		MachineHint string `json:"machine_hint"`
+		Proof       string `json:"proof"`
 	}
 	if !s.decode(w, r, &req) {
 		return
 	}
 	g, err := s.st.CreateDeviceCode(r.Context(), store.DeviceCodeRequest{
-		Name: req.Name, MachineHint: req.MachineHint, IP: hostOf(r.RemoteAddr),
+		Name: req.Name, MachineHint: req.MachineHint, Proof: req.Proof, IP: ip,
 	}, s.now())
 	if err != nil {
 		s.fail(w, r, err)
@@ -56,7 +67,7 @@ func (s *server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	s.writeJSON(w, r, http.StatusCreated, DeviceCodeResponse{
 		DeviceCode: g.DeviceCode, UserCode: g.UserCode, VerificationURI: DeviceVerifyPath,
-		ExpiresAt: g.ExpiresAt, IntervalSeconds: int(g.Interval / time.Second),
+		ExpiresAt: g.ExpiresAt, IntervalSeconds: int(g.Interval / time.Second), HintDropped: g.HintDropped,
 	})
 }
 
@@ -69,6 +80,8 @@ type DeviceTokenResponse struct {
 	Name      string `json:"name"`
 	// HintUsed 는 기기 id 가 그 머신의 machine-id 와 같은가다. 참이면 로그인 전에 그 머신이 연 세션이 그대로 이어진다.
 	HintUsed bool `json:"hint_used"`
+	// HintReason 은 그 판정의 까닭이다(CLI 가 machine-id 와 다르면 그대로 보인다).
+	HintReason string `json:"hint_reason"`
 }
 
 // handleDeviceToken 은 승인된 기기 코드를 기기 토큰으로 한 번 바꾼다(POST /api/v1/device/token, 자격증명 없음). 승인 전이면 409
@@ -81,11 +94,18 @@ func (s *server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DeviceCode string `json:"device_code"`
 		Origin     string `json:"origin"`
+		Proof      string `json:"proof"`
 	}
 	if !s.decode(w, r, &req) {
 		return
 	}
-	g, err := s.st.ExchangeDeviceCode(r.Context(), req.DeviceCode, req.Origin, s.now())
+	// ★ 원장 Tx 를 열기 전에 코드마다 폴링 간격을 잰다(device_limit.go). 키는 코드의 해시다 - 원값을 메모리 표에도 안 둔다.
+	if !s.devicePoll.allow(auth.Hash(req.DeviceCode), s.now()) {
+		s.writeError(w, r, Classified{Status: http.StatusTooManyRequests, Code: "slow_down",
+			Message: "교환을 알린 간격보다 자주 물었다", Guidance: "간격을 늘려 다시 물어라(RFC 8628 slow_down)."})
+		return
+	}
+	g, err := s.st.ExchangeDeviceCode(r.Context(), req.DeviceCode, req.Origin, req.Proof, s.now())
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -93,6 +113,7 @@ func (s *server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	s.writeJSON(w, r, http.StatusOK, DeviceTokenResponse{
 		Token: g.Token, MachineID: g.MachineID, AccountID: g.AccountID, Login: g.Login, Name: g.Name, HintUsed: g.HintUsed,
+		HintReason: g.HintReason,
 	})
 }
 

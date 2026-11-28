@@ -286,6 +286,57 @@ class FdEndpoint(unittest.TestCase):
         self.assertEqual(B.endpoint_of({"token": "t-shared"}, {}.get), ("http://127.0.0.1:7420", "t-shared"))
         self.assertEqual(B.endpoint_of(v1, {}.get, "http://elsewhere.example:7420")[1], "")
 
+    def test_v2_falls_back_to_the_mirror_token_on_its_origin(self):
+        mirror = dict(self.V2, url="https://fd.example.internal:7420", token="t-shared")
+        self.assertEqual(B.endpoint_of(mirror, {}.get), ("https://FD.example.internal:7420", "t-shared"))
+        self.assertEqual(B.endpoint_of(mirror, self.TOK.get)[1], "t-device")  # 토큰 파일이 먼저다
+        moved = dict(mirror, url="https://old.example:7420")
+        self.assertEqual(B.endpoint_of(moved, {}.get)[1], "")  # 거울 토큰은 맨 위 url 의 origin 에만
+
+    def test_fd_call_does_not_follow_redirects(self):
+        """fd 가 리다이렉트로 답하면 따라가지 않는다 - Authorization 이 다른 출처로 따라가면 토큰이 샌다."""
+        import http.server
+        import threading
+        seen = []
+
+        class Sink(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *a):
+                pass
+
+        sink = http.server.HTTPServer(("127.0.0.1", 0), Sink)
+
+        class Redirect(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(307)
+                self.send_header("Location", "http://localhost:%d/stolen" % sink.server_port)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        red = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+        for srv in (sink, red):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        keep = B.fd_config
+        B.fd_config = lambda: ("http://127.0.0.1:%d" % red.server_port, "t-secret")
+        try:
+            status, out = B.fd_call("GET", "/api/v1/board")
+        finally:
+            B.fd_config = keep
+            for srv in (sink, red):
+                srv.shutdown()
+                srv.server_close()
+        self.assertEqual(seen, [])  # 다른 출처로 안 갔다
+        self.assertEqual(status, 502)
+        self.assertEqual(out["error"]["code"], "fd_redirect")
+
     def test_origin_matches_the_go_client(self):
         self.assertEqual(B.origin_of("HTTPS://Fd.Example:443/x"), "https://fd.example:443")
         self.assertEqual(B.origin_of("http://[::1]:7420"), "http://::1:7420")

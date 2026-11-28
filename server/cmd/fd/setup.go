@@ -362,10 +362,14 @@ func roleLabel(r Role) string {
 // holdOutboxFlag 는 지금 자격증명의 줄이 남아 있어도 자격증명을 바꾸는 명시 플래그다. 거절 문장이 이 이름을 그대로 짚는다.
 const holdOutboxFlag = "hold-outbox"
 
-// credentialSwitch 는 자격증명(서버 주소 · 토큰)을 바꾸기 직전의 관문이다. 바꿔도 되면 true 다.
+// credentialSwitch 는 자격증명(서버 주소 · 토큰)을 바꾸기 직전의 관문이다. 바꿔도 되면 true 다. target 은 **바꾸는 대상의 지금
+// 자격증명**이다(credentialClient - 그 서버 항목의 주소와 지금 실리는 저장된 토큰).
 //
-// 먼저 지금(옛) 자격증명으로 큐를 재생해 비운다(Client.Flush - 묶음이 빈 옛 줄도 그때 지금 자격증명을 찍는다). 그래도 **지금 묶음의
-// 줄이 남아 있으면 바꾸지 않는다** - 남은 줄 수와 비우는 법을 낸다.
+// 먼저 이 실행의 요청 자격증명으로 큐를 재생한다(Client.Flush - 묶음이 빈 옛 줄도 그때 그 자격증명을 찍는다). 대상이 그와 다르면 대상의
+// 자격증명에 묶인 줄도 대상으로 재생한다(flushBound). 그래도 **대상 묶음의 줄이 남아 있으면 바꾸지 않는다** - 남은 줄 수와 비우는 법을 낸다.
+//
+// ★ 왜 대상의 자격증명인가. 바꾸면 갈 곳을 잃는 것은 대상 자격증명으로 쌓인 줄이다. 이 실행의 요청 자격증명(a.cli)으로 재면 A 저장소에서
+// B 서버를 로그아웃할 때 B 의 남은 줄을 안 보고 B 의 토큰을 철회한다(앞선 판의 결함).
 //
 // ★ 왜 막는가. 남은 줄은 옛 자격증명에 묶여 있어 바꾼 뒤로는 자동 재생되지 않는다(JudgeReplayBinding). 그대로 바꾸면 그 판단은
 // 사람이 옛 자격증명으로 되돌리기 전까지 서버에 안 간다 - 그 사실을 저장 뒤의 경고 한 줄로 흘리면 아무도 안 읽는다. 그래서 기본은
@@ -374,10 +378,15 @@ const holdOutboxFlag = "hold-outbox"
 //
 // ★ 묶음이 아직 안 찍힌 줄이 남았으면 플래그로도 안 넘어간다. 그 줄은 다음에 읽는 자격증명(바꾼 뒤의 것)이 찍어 새 주체로 보낸다 -
 // 막으려는 바로 그 사고다. 찍기가 실패했다는 뜻이라(큐 자리에 못 쓴다) 그것부터 고쳐야 한다.
-func (a *App) credentialSwitch(ctx context.Context, out io.Writer, hold bool) bool {
+func (a *App) credentialSwitch(ctx context.Context, out io.Writer, hold bool, target *Client) bool {
 	res := a.cli.Flush(ctx)
-	owned, unboundLeft, err := a.cli.PendingOwned()
-	server, _ := OutboxBinding(a.cli.URL, a.cli.Token)
+	server, principal := OutboxBinding(target.URL, target.Token)
+	if cs, cp := OutboxBinding(a.cli.URL, a.cli.Token); cs != server || cp != principal {
+		r2 := target.flushBound(ctx)
+		res.Sent, res.Rejected, res.Remaining = res.Sent+r2.Sent, res.Rejected+r2.Rejected, res.Remaining+r2.Remaining
+		res.Detail = joinWarn(res.Detail, r2.Detail)
+	}
+	owned, unboundLeft, err := target.PendingOwned()
 	switch {
 	case err != nil:
 		fmt.Fprintf(out, "자격증명을 바꾸지 않았다: 아웃박스를 세지 못했다 - 지금 자격증명으로 쌓인 줄이 남았는지 모르는 채 바꾸지 않는다: %v\n", err)
@@ -451,9 +460,9 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 		// ★ 자격증명을 바꾸기 전에 아웃박스를 **지금 자격증명으로** 비우고, 지금 묶음의 줄이 남았으면 바꾸지 않는다
 		//   (credentialSwitch - fd login · fd logout 과 같은 관문 하나다). 멱등 표의 키는 주체 범위가 붙어서(`ScopeIdempotencyKey`),
 		//   옛 토큰으로 서버에 닿았는데 답을 못 받은 줄을 새 토큰이 다시 보내면 서버는 다른 키로 읽고 판단을 한 번 더 남긴다. 서버
-		//   주소도 묶음의 칸이라(OutboxBinding) 주소를 바꿔도 같다. a.cli 는 기동 때 읽은 자격증명을 들고 있어 저장 전후와 무관하게 옛 것이다.
+		//   주소도 묶음의 칸이라(OutboxBinding) 주소를 바꿔도 같다. 관문은 바꾸는 대상(첫 서버 항목)의 지금 자격증명으로 잰다(credentialClient).
 		if plan.Changed {
-			if !a.credentialSwitch(ctx, out, *holdOutbox) {
+			if !a.credentialSwitch(ctx, out, *holdOutbox, a.credentialClient(cfg, path, plan.Config.Servers[plan.Server].Name, plan.OldURL)) {
 				return 1
 			}
 		}

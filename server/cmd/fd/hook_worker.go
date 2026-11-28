@@ -460,7 +460,7 @@ func (a *App) hookWorkerCard(ctx context.Context, raw []byte, out io.Writer) {
 	if len(cards) == 0 {
 		return
 	}
-	a.proj = resolveProject(a.env, root)
+	a.bindProject(resolveProject(a.env, root))
 	sess := []string{}
 	if s := strings.TrimSpace(p.SessionID); s != "" {
 		sess = []string{"--cc-session", s}
@@ -657,7 +657,7 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 	release = rel
 	ctx, cancel := context.WithTimeout(ctx, workerCloseBudget)
 	defer cancel()
-	a.proj = resolveProject(a.env, root)
+	a.bindProject(resolveProject(a.env, root))
 	sess := []string{}
 	if s := strings.TrimSpace(p.SessionID); s != "" {
 		sess = []string{"--cc-session", s}

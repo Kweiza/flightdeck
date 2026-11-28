@@ -193,6 +193,12 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 	if pinWarn != "" {
 		ep.Warn = strings.TrimSpace(ep.Warn + " " + pinWarn)
 	}
+	if ep.Refuse != "" {
+		// 저장소 묶기가 깨졌다(ResolveEndpointFor) - 아무 서버에도 안 보낸다. 미도달이 아니라 전송 거절이라 쓰기는 거절로 끝나고
+		// 아웃박스 재생은 횟수를 안 먹고 남긴다(JudgeReplayFailure). 묶기를 고치면 다음 실행이 보낸다.
+		hc.Transport = refusingTransport{reason: ep.Refuse}
+		ep.Warn = joinWarn(ep.Warn, ep.Refuse)
+	}
 	insecure, _ := get(InsecureHTTPEnv)
 	return &Client{
 		Endpoint:          ep, // 출처를 들고 있는다 — fd doctor·fd setup 이 '왜 저 주소인가'를 찍는다
@@ -419,6 +425,14 @@ func (c *Client) Flush(ctx context.Context) ReplayResult {
 			c.Log.Info("옛 아웃박스 줄에 지금 자격증명을 찍었다", "dir", ob.Dir(), "count", n)
 		}
 	}
+	return c.flushBound(ctx)
+}
+
+// flushBound 는 이 클라이언트의 자격증명에 묶인 줄만 재생한다 - 묶음이 빈 옛 줄에 자격증명을 찍지 않는다(그 찍기는 이 실행의 요청
+// 자격증명인 Flush 만 한다 - Outbox.adoptUnbound 의 전제). 자격증명 관문(credentialSwitch)이 바꾸는 대상의 지금 자격증명으로 그 줄을
+// 비울 때 쓴다.
+func (c *Client) flushBound(ctx context.Context) ReplayResult {
+	server, principal := OutboxBinding(c.URL, c.Token)
 	return c.flushAll(ctx, func(_ *Outbox, e OutboxEntry) error {
 		if ok, why := JudgeReplayBinding(e, server, principal); !ok {
 			return &ReplayBindingMismatch{Reason: why}

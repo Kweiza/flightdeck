@@ -160,6 +160,10 @@ type server struct {
 	lim  *limiter
 	now  func() time.Time
 
+	// deviceIssue · devicePoll 은 기기 코드 흐름의 자격증명 이전 한도다(device_limit.go). 일반 한도(lim)와 달리 늘 켜져 있다.
+	deviceIssue *limiter
+	devicePoll  *devicePollGate
+
 	// mux 는 라우팅 표다. 게이트가 **mux 에 닿기 전에** 되돌아 나갈 때
 	// 라우트 라벨을 스스로 풀기 위해 보관한다 — 아래 resolveRoute 참조.
 	mux *http.ServeMux
@@ -274,6 +278,9 @@ func newServer(svc *service.Service, opt Options) *server {
 		idem: newIdemStore(opt.IdempotencyTTL, opt.IdempotencyMax, opt.Clock),
 		lim:  newLimiter(opt.RatePerMinute, opt.Burst, opt.Clock),
 		now:  opt.Clock,
+
+		deviceIssue: newLimiter(deviceIssuePerMinute, deviceIssueBurst, opt.Clock),
+		devicePoll:  newDevicePollGate(),
 	}
 	s.idem.log = opt.Log
 	if svc != nil {

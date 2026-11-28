@@ -18,7 +18,7 @@ import (
 
 // 설정 판 2 · 토큰 파일 · 기기 로그인.
 
-// ── 판 1 → 판 2 ─────────────────────────────────────────────────────────────
+// ── 판 1 을 그대로 읽기 ─────────────────────────────────────────────────────────────
 
 func writeV1(t *testing.T, path, body string) {
 	t.Helper()
@@ -27,52 +27,6 @@ func writeV1(t *testing.T, path, body string) {
 	}
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// TestConfigV1MigratesOnceAndKeepsACopy 는 판 1 을 처음 읽을 때 판 2 로 옮기고, 원본을 지우기 전에 사본을 남기며, 다시 읽어도 같은
-// 결과라는 것이다(사본이 늘거나 바뀌지 않는다).
-func TestConfigV1MigratesOnceAndKeepsACopy(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	const v1 = `{"url": "https://fd.example.internal:7420/", "token": "shared-before-accounts"}`
-	writeV1(t, path, v1)
-
-	cfg, found, warn := LoadConfig(path)
-	if !found || warn != "" {
-		t.Fatalf("판 1 을 못 옮겼다(found=%v warn=%q)", found, warn)
-	}
-	if len(cfg.Servers) != 1 || cfg.Servers[0].Name != DefaultServerName || cfg.Servers[0].URL != "https://fd.example.internal:7420" || len(cfg.Repos) != 0 {
-		t.Fatalf("옮긴 값이 틀렸다: %+v", cfg)
-	}
-	if bak, err := os.ReadFile(ConfigV1Backup(path)); err != nil || string(bak) != v1 {
-		t.Fatalf("원본 사본이 원본과 다르다(%v): %q", err, bak)
-	}
-	raw, _ := os.ReadFile(path)
-	if !strings.Contains(string(raw), `"schema": 2`) || strings.Contains(string(raw), "shared-before-accounts") {
-		t.Fatalf("제자리가 판 2 가 아니거나 토큰 원값이 남았다:\n%s", raw)
-	}
-	st, ok, _ := LoadToken(path, DefaultServerName)
-	if !ok || st.Token != "shared-before-accounts" || st.Origin != "https://fd.example.internal:7420" {
-		t.Fatalf("토큰 파일이 틀렸다: %+v ok=%v", st, ok)
-	}
-
-	before := listDir(t, dir)
-	again, _, warn := LoadConfig(path)
-	if warn != "" || len(again.Servers) != 1 || again.Servers[0].URL != cfg.Servers[0].URL {
-		t.Fatalf("다시 읽은 값이 다르다: %+v warn=%q", again, warn)
-	}
-	if after := listDir(t, dir); after != before {
-		t.Fatalf("다시 읽었는데 파일이 바뀌었다:\n전 %s\n후 %s", before, after)
-	}
-
-	// 같은 원본을 다시 옮겨도(옮긴 뒤 누가 판 1 을 되돌려 놓았다) 같은 사본 하나 · 같은 토큰 파일이다.
-	writeV1(t, path, v1)
-	if _, _, warn := LoadConfig(path); warn != "" {
-		t.Fatalf("같은 원본을 다시 옮기다 경고: %q", warn)
-	}
-	if after := listDir(t, dir); after != before {
-		t.Fatalf("같은 원본을 다시 옮겼는데 파일 목록이 바뀌었다:\n전 %s\n후 %s", before, after)
 	}
 }
 
@@ -85,49 +39,6 @@ func TestConfigV1WithoutURLBindsTheTokenToTheDefaultServer(t *testing.T) {
 	ep := ResolveEndpoint(envOf(map[string]string{"FD_STATE_DIR": dir}), "/h")
 	if ep.URL != DefaultURL || ep.Token != "loopback-shared" {
 		t.Fatalf("주소 없는 판 1 이 기본 주소로 토큰을 안 싣는다: %s %q (%s)", ep.URL, ep.Token, ep.TokenSource)
-	}
-}
-
-// TestConfigV1MigrationRefusesToOverwriteANewerTokenFile 는 토큰 파일이 이미 다른 값이면 옮기기를 멈추고 덮지 않는다는 것이다 - 그
-// 파일은 다른 채널이 그새 받은 새 토큰일 수 있다. 디스크는 판 1 그대로이고, 이번 실행은 판 1 의 뜻으로 간다.
-func TestConfigV1MigrationRefusesToOverwriteANewerTokenFile(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	const v1 = `{"url": "http://127.0.0.1:7420", "token": "old-shared"}`
-	writeV1(t, path, v1)
-	if err := SaveToken(path, DefaultServerName, StoredToken{Origin: "http://127.0.0.1:7420", Token: "newer-device"}); err != nil {
-		t.Fatal(err)
-	}
-	ep := ResolveEndpoint(envOf(map[string]string{"FD_STATE_DIR": dir}), "/h")
-	if !strings.Contains(ep.Warn, "판 2 로 못 옮겼다") {
-		t.Fatalf("멈춘 옮기기를 안 알린다: %q", ep.Warn)
-	}
-	if raw, _ := os.ReadFile(path); string(raw) != v1 {
-		t.Fatalf("멈췄다면서 원본을 바꿨다:\n%s", raw)
-	}
-	if st, _, _ := LoadToken(path, DefaultServerName); st.Token != "newer-device" {
-		t.Fatalf("새 토큰 파일을 덮었다: %q", st.Token)
-	}
-	if ep.Token != "old-shared" {
-		t.Fatalf("이번 실행이 판 1 의 뜻(그 토큰)으로 안 간다: %q", ep.Token)
-	}
-}
-
-// TestConfigV1BackupNeverOverwritesAnEarlierCopy 는 다른 내용의 사본이 이미 있으면 지문을 붙인 새 이름으로 남긴다는 것이다.
-func TestConfigV1BackupNeverOverwritesAnEarlierCopy(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	writeV1(t, ConfigV1Backup(path), `{"token": "earliest"}`)
-	writeV1(t, path, `{"url": "http://127.0.0.1:7420"}`)
-	if _, _, warn := LoadConfig(path); warn != "" {
-		t.Fatalf("경고: %q", warn)
-	}
-	if b, _ := os.ReadFile(ConfigV1Backup(path)); string(b) != `{"token": "earliest"}` {
-		t.Fatalf("앞선 사본을 덮었다: %s", b)
-	}
-	m, _ := filepath.Glob(filepath.Join(dir, "config.json.v1.*.bak"))
-	if len(m) != 1 {
-		t.Fatalf("새 사본이 지문 이름으로 안 남았다: %v", m)
 	}
 }
 
@@ -206,10 +117,10 @@ func TestStoredTokenIsSentOnlyToItsOrigin(t *testing.T) {
 func TestRepoBindingSelectsTheServer(t *testing.T) {
 	cfg := Config{Servers: []ServerEntry{{Name: "a", URL: "https://a.example"}, {Name: "b", URL: "https://b.example"}}}
 	cfg = BindRepo(cfg, RepoBinding{CommonDir: "/r/one/.git", Server: "b", Project: "one"})
-	if i, _ := cfg.SelectServer("/r/one/.git/"); i != 1 {
+	if i, _, _ := cfg.SelectServer("/r/one/.git/"); i != 1 {
 		t.Fatalf("묶인 저장소가 서버 b 로 안 간다: %d", i)
 	}
-	if i, _ := cfg.SelectServer("/r/two/.git"); i != 0 {
+	if i, _, _ := cfg.SelectServer("/r/two/.git"); i != 0 {
 		t.Fatalf("묶기 없는 저장소가 첫 서버로 안 간다: %d", i)
 	}
 	cfg.Repos[0].Attach = true
@@ -344,8 +255,8 @@ func TestLoginKeepsThisMachinesSessionAndTheSharedTokenStillWorks(t *testing.T) 
 	runOK(env, "open")
 	runOK(env, "add", "--id", "dl-1", "--title", "제목", "--body", "본문")
 	runOK(env, "pick", "dl-1")
-	if _, err := os.Stat(ConfigV1Backup(cfgPath)); err != nil {
-		t.Fatalf("판 1 사본이 없다: %v", err)
+	if raw, _ := os.ReadFile(cfgPath); !strings.Contains(string(raw), shared) || strings.Contains(string(raw), "schema") {
+		t.Fatalf("읽기만 했는데 판 1 설정이 바뀌었다:\n%s", raw)
 	}
 
 	owner, err := h.st.BootstrapAdmin(context.Background(), "kim", "Kim", "", time.Now().UTC())
@@ -400,6 +311,19 @@ func TestLoginKeepsThisMachinesSessionAndTheSharedTokenStillWorks(t *testing.T) 
 			t.Fatalf("비밀(%s…)이 화면 · 로그에 나왔다", secret[:4])
 		}
 	}
+
+	// 다시 로그인: 이 머신이 지금 기기 토큰을 소유 증명으로 내밀어 같은 기기 행을 잇는다(토큰은 갈린다).
+	code, out, errOut = runLoginApproving(t, h, env, owner.AccountID)
+	seen.WriteString(out + errOut)
+	if code != 0 {
+		t.Fatalf("다시 login 실패(%d):\n%s\n%s", code, out, errOut)
+	}
+	st2, _, _ := LoadToken(cfgPath, DefaultServerName)
+	if cfg, _, _ := LoadConfig(cfgPath); cfg.Servers[0].DeviceID != mid || st2.Token == st.Token {
+		t.Fatalf("다시 로그인이 같은 기기 행을 안 이었다(기기 %s, 토큰 갈림 %v):\n%s", cfg.Servers[0].DeviceID, st2.Token != st.Token, out)
+	}
+	runOK(env, "note", "--kind", "decision", "--body", "다시 로그인 뒤 같은 세션에서 쓴 판단")
+	st = st2
 
 	runOK(env, "logout")
 	if _, ok, _ := LoadToken(cfgPath, DefaultServerName); ok {

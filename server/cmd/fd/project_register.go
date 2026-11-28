@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -58,15 +59,7 @@ func (a *App) runProjectRegister(args []string, out io.Writer) int {
 		return 1
 	}
 	path, _ := ConfigPath(a.env, homeDir(a.env))
-	cfg, _, _ := LoadConfig(path)
 	name := strings.TrimSpace(*server)
-	if name == "" && len(cfg.Servers) > 0 {
-		name = cfg.Servers[0].Name
-	}
-	if cfg.Server(name) < 0 {
-		fmt.Fprintf(out, "묶지 않았다: 서버 항목 %s 가 설정에 없다 - fd login <url> 이나 fd setup --url 로 먼저 만든다\n", orDash(name))
-		return 1
-	}
 	project := strings.TrimSpace(*as)
 	if project == "" {
 		project = ProjectIDFromPath(a.proj.Path)
@@ -80,9 +73,19 @@ func (a *App) runProjectRegister(args []string, out io.Writer) int {
 	if fp == nil {
 		fp = []string{}
 	}
-	cfg = BindRepo(cfg, RepoBinding{CommonDir: a.proj.CommonDir, Server: name, Project: project, Fingerprint: fp})
-	if err := SaveConfig(path, cfg); err != nil {
-		fmt.Fprintf(out, "묶기를 저장하지 못했다: %v\n", err)
+	// 잠금 안에서 다시 읽은 설정에 묶기를 얹는다(UpdateConfig) - 서버 항목이 있는지도 그 설정으로 본다.
+	_, err := UpdateConfig(path, func(cfg *Config) error {
+		if name == "" && len(cfg.Servers) > 0 {
+			name = cfg.Servers[0].Name
+		}
+		if cfg.Server(name) < 0 {
+			return fmt.Errorf("서버 항목 %s 가 설정에 없다 - fd login <url> 이나 fd setup --url 로 먼저 만든다", orDash(name))
+		}
+		*cfg = BindRepo(*cfg, RepoBinding{CommonDir: a.proj.CommonDir, Server: name, Project: project, Fingerprint: fp})
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(out, "묶지 않았다: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "묶었다 · %s → 서버 %s · 프로젝트 %s · 지문 %d개\n", a.proj.CommonDir, name, project, len(fp))
@@ -99,13 +102,20 @@ func (a *App) runProjectUnregister(args []string, out io.Writer) int {
 		return 1
 	}
 	path, _ := ConfigPath(a.env, homeDir(a.env))
-	cfg, _, _ := LoadConfig(path)
-	cfg, ok := UnbindRepo(cfg, a.proj.CommonDir)
-	if !ok {
+	errNotBound := errors.New("묶여 있지 않다")
+	_, err := UpdateConfig(path, func(cfg *Config) error {
+		next, ok := UnbindRepo(*cfg, a.proj.CommonDir)
+		if !ok {
+			return errNotBound
+		}
+		*cfg = next
+		return nil
+	})
+	switch {
+	case errors.Is(err, errNotBound):
 		fmt.Fprintf(out, "이 저장소(%s)는 묶여 있지 않다\n", a.proj.CommonDir)
 		return 0
-	}
-	if err := SaveConfig(path, cfg); err != nil {
+	case err != nil:
 		fmt.Fprintf(out, "묶기를 저장하지 못했다: %v\n", err)
 		return 1
 	}

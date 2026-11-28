@@ -194,7 +194,13 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 **세션 설정 파일(판 2).** `~/.flightdeck/config.json` 은 서버 목록(`servers[]`)과 저장소 묶기(`repos[]`)를 적고 **토큰은 담지 않는다** —
 서버마다 `~/.flightdeck/tokens/<서버 이름>`(0600)에 그 토큰을 받은 주소와 함께 둔다. 요청은 주소의 체계 · 호스트 · 포트가 그 주소와
 같을 때만 저장된 토큰을 싣는다. 그래서 `FD_URL` 로 다른 주소를 주면 저장된 토큰은 안 따라가고, 그 주소에 토큰을 보내려면 `FD_TOKEN` 을
-함께 준다. 옛 판(`{url, token}`)은 처음 읽을 때 서버 `default` 하나로 옮기고, 원본은 `config.json.v1.bak` 으로 남긴다.
+함께 준다. 옛 판(`{url, token}`)은 **읽기만 하고 옮기지 않는다** — 새 판은 그것을 서버 `default` 하나와 그 토큰으로 읽는다. 판 2 로
+쓰는 일(`fd login` · `fd project register` · `fd setup`)이 생겨도 맨 위 `url` · `token` 칸은 **호환 거울로 남는다**: 옛 판 fd · 보드는
+그 두 칸만 읽고 모르는 칸(`servers[]` · `repos[]`)은 버리므로, 섞여 도는 동안에도 같은 주소 · 같은 공용 토큰으로 붙는다. 옛 판
+`fd setup` 이 판 1 로 다시 써도 새 판은 그대로 읽는다. 거울의 공용 토큰은 `fd setup --token` · `--clear-token`(그리고 주소를 다른
+곳으로 바꾸는 `--url`) 으로만 바뀐다 — `fd logout` 은 기기 토큰 파일만 지운다. 설정 쓰기는 모두 같은 파일 잠금 아래서 다시 읽고 고쳐
+쓴다. 저장소에 묶인 서버가 설정에 없으면(묶기가 깨졌다) 그 저장소의 요청은 첫 서버로 접지 않고 거절된다(`FD_URL` 을 주면 그
+주소로 간다).
 
 ```bash
 fd login https://fd.example.internal:7420   # 브라우저에서 보이는 코드를 넣어 기기 토큰을 받는다(--name 으로 서버 이름)
@@ -274,7 +280,7 @@ EOF
    거기에 더해 도는 서버의 compose 프로젝트(p) · 자리(w)를 이 셸에 읽는다. 둘 다 끝 줄이 새 셸에서 다시 줄 값이다.'
 fdc() {
   if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
-  FD_TOKEN="${FD_TOKEN:-$(cat ~/.flightdeck/token 2>/dev/null || cat ~/.flightdeck/config.json.v1.bak ~/.flightdeck/config.json 2>/dev/null | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' | head -n 1)}" \
+  FD_TOKEN="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null)}" \
   FD_UID="${FD_UID:-$(id -u)}" FD_GID="${FD_GID:-$(id -g)}" \
   COMPOSE_ENV_FILES="${FDC_ENV:-$([ ! -e /etc/flightdeck/compose.env ] || echo /etc/flightdeck/compose.env)}" docker compose "$@"
 }
@@ -285,16 +291,19 @@ fdrepos() {
     echo "저장소 마운트(새 셸에서 다시 줄 값): export FD_REPOS='$FD_REPOS' FD_REPOS2='$FD_REPOS2' FD_REPOS3='$FD_REPOS3' FD_REPOS4='$FD_REPOS4'"
 }
 fdwhere() {
-  unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4
+  unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4 FD_TOKEN FD_AUTH
   fdp=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project"}}') && fdw=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}') && [ -n "$fdp" ] && [ -d "$fdw" ] &&
-    fdrepos && p=$fdp w=$fdw && echo "도는 서버(새 셸에서 다시 줄 값): p='$p' w='$w'"
+    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$fdtok" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
+    fdrepos && export FD_TOKEN="$fdtok" FD_AUTH="$fdauth" && p=$fdp w=$fdw && echo "도는 서버(새 셸에서 다시 줄 값): p='$p' w='$w' · FD_TOKEN · FD_AUTH 는 이 셸에 읽어 두었다(출력하지 않는다)"
 }
 ```
 
 - `fdc` 는 선택 파일이 켜져 있으면(`/etc/flightdeck/compose.env`) 그것을 compose 의 env 파일로 준다(`COMPOSE_ENV_FILES`,
   `--env-file` 과 같다). `fd setup` 의 기동 · `fd-update` 스킬과 같은 판정이다. `FDC_ENV` 를 주면 그 파일을 대신 준다(업그레이드가
   켜기 전에 꺼 둔 파일로 돌린다). `COMPOSE_FILE` 이 덮개 파일을 얹는다 - 경로는 compose 를 돌리는 디렉토리 기준이라
-  저장소(또는 플러그인 설치본)의 루트에서 돌린다. 토큰 · 사용자 id 는 `fd-update` 와 같게 채우고, 저장소 마운트
+  저장소(또는 플러그인 설치본)의 루트에서 돌린다. 서버 토큰(`FD_TOKEN`)은 셸 값(업그레이드 · 되돌리기는 `fdwhere` 가 도는 서버에서
+  읽어 둔 값), 없으면 서버 토큰 파일 `~/.flightdeck/token` 이다 - 클라이언트 설정(`config.json`)은 읽지 않는다(이 머신의 세션 자격증명이라
+  비었거나 옛 값일 수 있다). 사용자 id 는 `fd-update` 와 같게 채우고, 저장소 마운트
   (`FD_REPOS` …)는 지금처럼 셸에서 준다(`fdrepos`). 셸 값이 선택 파일보다 먼저고, 선택 파일을 주면 그 디렉토리의 `.env` 는
   안 읽는다.
 - `fdc` 의 첫 줄은 `fd setup` 의 기동 · `fd-update` 와 같은 관문이다(글자까지 같다). 둘 가운데 하나면 처방을 내고 compose 를
@@ -305,8 +314,11 @@ fdwhere() {
   덩이를 세우지 않는다(bash 는 세운다).
 - `fdrepos` · `fdwhere` 는 서버가 돌 때만 읽는다. 시작에서 이 셸의 값(`FD_REPOS` … · `p` · `w`)부터 지우고, 못 읽으면(서버가
   내려갔다) 빈 채로 실패한다 - 앞서 다른 서버 · 다른 때에 읽은 값을 다음 덩이가 이어받지 않는다. `fdwhere` 는 조회(프로젝트 ·
-  자리 · 마운트)가 **모두** 성공한 뒤에야 세 값을 한꺼번에 둔다 - 하나라도 못 읽으면 셋 다 빈 채다. 서버를 내린 뒤에는 끝 줄이 낸
+  자리 · 마운트 · 서버 env)가 **모두** 성공한 뒤에야 값을 한꺼번에 둔다 - 하나라도 못 읽으면 다 빈 채다. 서버를 내린 뒤에는 끝 줄이 낸
   값을 다시 준다.
+- `fdwhere` 는 도는 서버의 `FD_TOKEN` · `FD_AUTH` 도 이 셸에 읽어 둔다(`export`, 출력하지 않는다) - 내린 뒤 올리기(`fdc up`)가 그 서버와
+  같은 토큰 · 인증 단계로 뜨게. `FD_TOKEN` 이 비었으면(인증 단계가 `accounts` 가 아닐 때) 선다 - 그대로 올리면 무인증으로 뜬다. 새
+  셸에서 이어 갈 때는 서버가 도는 동안 `fdwhere` 를 다시 돌리거나 `FD_TOKEN` 을 직접 준다.
 - 마운트는 docker 가 낸 출력 **한 줄을 경로 하나로** 읽어 차례대로 슬롯에 넣는다 - 공백이 든 경로(`/repos/team one`)도 한
   경로다. 공백으로 가르는 `set -- $(…)` 는 그 경로를 둘로 갈라 없는 경로 둘을 붙인다. 줄이 넷을 넘으면(슬롯은 넷이다) 다섯째부터
   조용히 빠지므로 읽기가 선다. `fd-update` 의 갱신 사슬이 이 두 함수의 조회 줄을 글자 그대로 쓴다(시험이 맞댄다).

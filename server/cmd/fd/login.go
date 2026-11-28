@@ -31,6 +31,8 @@ type deviceCodeReply struct {
 	VerificationURI string    `json:"verification_uri"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	IntervalSeconds int       `json:"interval_seconds"`
+	// HintDropped 는 서버가 이 머신의 machine-id 를 걷은 사유다(비면 걷지 않았다) - 승인하면 새 기기 id 를 받는다.
+	HintDropped string `json:"hint_dropped"`
 }
 
 type deviceTokenReply struct {
@@ -40,6 +42,8 @@ type deviceTokenReply struct {
 	Login     string `json:"login"`
 	Name      string `json:"name"`
 	HintUsed  bool   `json:"hint_used"`
+	// HintReason 은 서버가 machine-id 를 기기 id 로 쓰거나 안 쓴 사유다(store.HintVerdict.Reason).
+	HintReason string `json:"hint_reason"`
 }
 
 // whoAmIReply 는 `GET /api/v1/whoami` 응답이다.
@@ -81,11 +85,18 @@ func JudgeLoginServerName(cfg Config, rawURL, flagName string) (string, error) {
 			if o, _ := OriginOf(serverURL(cfg.Servers[i])); o != origin {
 				return "", fmt.Errorf("서버 항목 %s 는 다른 주소(%s)다 - 다른 이름을 주거나 fd setup --url 로 그 항목의 주소부터 바꿔라", n, o)
 			}
+			return n, nil
+		}
+		// 같은 주소의 항목이 이미 있으면 두 번째 이름을 안 만든다(JudgeServerEntries) - 한 origin 에 항목이 둘이면 어느 토큰을 실을지가
+		// 그 origin 으로는 안 갈린다.
+		if m := cfg.ServersForOrigin(origin); len(m) > 0 {
+			return "", fmt.Errorf("이 주소(%s)는 이미 서버 항목 %s 다 - 한 주소에는 항목 하나만 둔다(--name %s 로 다시 로그인하면 그 항목의 토큰을 바꾼다)",
+				origin, cfg.Servers[m[0]].Name, cfg.Servers[m[0]].Name)
 		}
 		return n, nil
 	}
-	if i := cfg.ServerForOrigin(origin); i >= 0 {
-		return cfg.Servers[i].Name, nil
+	if m := cfg.ServersForOrigin(origin); len(m) > 0 {
+		return cfg.Servers[m[0]].Name, nil
 	}
 	if len(cfg.Servers) == 0 {
 		return DefaultServerName, nil
@@ -128,18 +139,44 @@ func UpsertServer(cfg Config, e ServerEntry) Config {
 	return cfg
 }
 
-// clientFor 는 지금 클라이언트의 전송 · 큐 설정을 그대로 두고 주소 · 토큰만 바꾼 사본이다.
+// clientFor 는 지금 클라이언트의 큐 설정을 그대로 두고 주소 · 토큰을 바꾼 사본이다. 전송은 새로 짓는다 - 지금 클라이언트가 묶기가 깨져
+// 모든 요청을 거절하는 전송(Endpoint.Refuse)이어도 사람이 명시한 주소로는 간다. 고정 인증서는 같은 주소일 때만 물려받는다.
 func (a *App) clientFor(rawURL, token string) *Client {
 	c := *a.cli
 	c.URL, c.Token = strings.TrimRight(strings.TrimSpace(rawURL), "/"), token
+	pin := ""
+	if c.URL == a.cli.URL && a.cli.Endpoint.Refuse == "" {
+		pin = a.cli.Endpoint.PinCert
+	}
+	c.HTTP, _ = newHTTPClient(a.cli.HTTP.Timeout, pin)
+	c.Endpoint.Refuse = ""
 	return &c
 }
 
-// touchesCurrentCredential 은 그 서버 항목(name · origin)의 토큰을 바꾸면 이 실행의 요청 자격증명이 바뀌는가다. 참이면 자격증명
-// 관문(credentialSwitch)을 먼저 지난다.
-func (a *App) touchesCurrentCredential(name, origin string) bool {
-	cur, _ := OriginOf(a.cli.URL)
-	return cur == origin || (name != "" && (a.cli.Endpoint.Server == name || a.cli.Endpoint.TokenServer == name))
+// credentialClient 는 서버 항목 name 의 지금 자격증명 - 주소 rawURL 과 그 origin 에 묶인 저장된 토큰(없으면 무토큰) - 을 싣는 클라이언트다.
+// 그 항목의 토큰을 바꾸는 자리(fd login · logout · setup)가 관문(credentialSwitch)을 **바꾸는 대상의 이 자격증명**으로 잰다 - 이 실행의
+// 요청 자격증명(a.cli)으로 재면 A 저장소에서 B 서버를 로그아웃할 때 B 의 남은 줄을 안 보고 토큰을 철회한다.
+func (a *App) credentialClient(cfg Config, path, name, rawURL string) *Client {
+	tok := ""
+	if o, ok := OriginOf(rawURL); ok {
+		if tf, found, _, _ := cfg.TokenFor(path, name, o); found {
+			tok = tf.Token
+		}
+	}
+	return a.clientFor(rawURL, tok)
+}
+
+// deviceProof 는 그 서버 항목이 그 origin 에서 받아 지금 쥔 기기 토큰이다(없으면 빈 글). fd login 이 기기 코드 요청 · 교환에 싣는다 -
+// 서버는 토큰이 달린 기기 행을 그 토큰을 내민 머신에게만 이어 준다(store.JudgeHintAdoption 의 소유 증명).
+func deviceProof(cfg Config, path, name, origin string) string {
+	tf, found, _, _ := cfg.TokenFor(path, name, origin)
+	if !found {
+		return ""
+	}
+	if kind, ok := auth.KindOf(tf.Token); ok && kind == auth.DeviceToken {
+		return tf.Token
+	}
+	return ""
 }
 
 // runLogin 은 `fd login [<url>] [--name <서버 이름>] [--hold-outbox]` 다.
@@ -171,13 +208,18 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	origin, _ := OriginOf(target)
-	if a.touchesCurrentCredential(server, origin) && !a.credentialSwitch(ctx, out, *hold) {
+	entryURL := target
+	if i := cfg.Server(server); i >= 0 {
+		entryURL = serverURL(cfg.Servers[i])
+	}
+	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL)) {
 		return 1
 	}
+	proof := deviceProof(cfg, path, server, origin)
 
-	bare := a.clientFor(target, "") // 자격증명 이전 경로다 - 아무 토큰도 안 싣는다
+	bare := a.clientFor(target, "") // 자격증명 이전 경로다 - Authorization 은 안 싣는다(소유 증명은 본문의 proof 하나)
 	raw, _, err := bare.do(ctx, http.MethodPost, "/api/v1/device/code",
-		map[string]string{"name": a.host, "machine_hint": a.machine}, "")
+		map[string]string{"name": a.host, "machine_hint": a.machine, "proof": proof}, "")
 	if err != nil {
 		fmt.Fprintf(out, "로그인하지 않았다: 기기 코드를 못 받았다: %v\n", err)
 		return 1
@@ -190,26 +232,34 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	verify := target + code.VerificationURI
 	fmt.Fprintf(out, "브라우저에서 %s 를 열고 이 코드를 넣어라:\n\n    %s\n\n%s 까지 기다린다(Ctrl-C 로 그만둔다).\n",
 		verify, code.UserCode, code.ExpiresAt.Local().Format("15:04:05"))
+	if code.HintDropped != "" {
+		fmt.Fprintf(out, "★ 서버가 이 머신의 machine-id(%s)를 기기 id 로 쓰지 않는다: %s\n", a.machine, code.HintDropped)
+	}
 
-	got, err := a.pollDeviceToken(ctx, bare, code, origin)
+	got, err := a.pollDeviceToken(ctx, bare, code, origin, proof)
 	if err != nil {
 		fmt.Fprintf(out, "로그인하지 않았다: %v\n", err)
 		return 1
 	}
-	if err := SaveToken(path, server, StoredToken{Origin: origin, Token: got.Token}); err != nil {
-		fmt.Fprintf(out, "토큰을 받았지만 저장하지 못했다(그 토큰은 버린다 - 다시 로그인해라): %v\n", err)
-		return 1
-	}
-	cfg, _, _ = LoadConfig(path) // 기다리는 동안 다른 채널이 고쳤을 수 있다
-	cfg = UpsertServer(cfg, ServerEntry{Name: server, URL: target, DeviceID: got.MachineID, Account: got.Login, DeviceName: got.Name})
-	if err := SaveConfig(path, cfg); err != nil {
-		fmt.Fprintf(out, "토큰은 저장했지만 설정을 저장하지 못했다: %v\n", err)
+	// 기다리는 동안 다른 채널이 설정을 고쳤을 수 있다 - 잠금 안에서 다시 읽고 그 위에 얹는다(UpdateConfig). 토큰 파일도 그 잠금 안에서 쓴다.
+	_, err = UpdateConfig(path, func(cfg *Config) error {
+		if name, jerr := JudgeLoginServerName(*cfg, target, server); jerr != nil || name != server {
+			return fmt.Errorf("기다리는 동안 설정의 서버 항목이 바뀌었다(%v) - 그 토큰은 버린다, 다시 로그인해라", jerr)
+		}
+		if err := SaveToken(path, server, StoredToken{Origin: origin, Token: got.Token}); err != nil {
+			return fmt.Errorf("토큰을 저장하지 못했다(그 토큰은 버린다 - 다시 로그인해라): %w", err)
+		}
+		*cfg = UpsertServer(*cfg, ServerEntry{Name: server, URL: target, DeviceID: got.MachineID, Account: got.Login, DeviceName: got.Name})
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(out, "로그인을 마치지 못했다: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "로그인했다 · 서버 %s (%s) · 계정 %s · 기기 %s (%s)\n", server, target, orDash(got.Login), got.MachineID, orDash(got.Name))
 	if got.MachineID != a.machine {
-		fmt.Fprintf(out, "★ 이 기기의 id(%s)가 이 머신의 machine-id(%s)와 다르다 - 그 id 의 행이 다른 계정에 있어 새 id 를 받았다. "+
-			"로그인 전에 연 세션은 이 토큰으로 이어지지 않는다(새 세션부터 쓴다).\n", got.MachineID, a.machine)
+		fmt.Fprintf(out, "★ 이 기기의 id(%s)가 이 머신의 machine-id(%s)와 다르다 - 서버가 그 id 의 행을 이어 주지 않아 새 id 를 받았다(%s). "+
+			"로그인 전에 연 세션은 이 토큰으로 이어지지 않는다(새 세션부터 쓴다).\n", got.MachineID, a.machine, orDash(got.HintReason))
 	}
 	fmt.Fprintln(out, "★ 지금 도는 세션에는 안 붙는다 — Claude Code 를 다시 시작해야 훅·MCP 가 이 토큰을 본다.")
 	return 0
@@ -217,12 +267,14 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 
 // pollDeviceToken 은 승인될 때까지 간격을 두고 교환을 묻는다. 승인 대기(authorization_pending)와 미도달은 다시 묻고, 그 밖의 거절 ·
 // 만료는 멈춘다.
-func (a *App) pollDeviceToken(ctx context.Context, bare *Client, code deviceCodeReply, origin string) (deviceTokenReply, error) {
+//
+// ★ 서버가 slow_down(폴링이 간격보다 잦다)을 내면 간격을 5초 늘린다(RFC 8628 의 그 규칙) - 같은 간격으로 계속 치면 계속 거절된다.
+func (a *App) pollDeviceToken(ctx context.Context, bare *Client, code deviceCodeReply, origin, proof string) (deviceTokenReply, error) {
 	interval := time.Duration(code.IntervalSeconds) * time.Second
 	if interval <= 0 {
 		interval = 3 * time.Second
 	}
-	body := map[string]string{"device_code": code.DeviceCode, "origin": origin}
+	body := map[string]string{"device_code": code.DeviceCode, "origin": origin, "proof": proof}
 	for {
 		if !code.ExpiresAt.IsZero() && a.cli.Now().After(code.ExpiresAt) {
 			return deviceTokenReply{}, errors.New("코드가 승인되지 않은 채 만료됐다 - fd login 을 다시 해라")
@@ -241,6 +293,9 @@ func (a *App) pollDeviceToken(ctx context.Context, bare *Client, code deviceCode
 			return got, nil
 		case errors.As(err, &ae) && ae.Code == "authorization_pending":
 			continue
+		case errors.As(err, &ae) && ae.Code == "slow_down":
+			interval += 5 * time.Second
+			continue
 		case Unreachable(err, 0):
 			a.log.Warn("기기 토큰 교환이 서버에 닿지 않았다 - 다시 묻는다", "error", clip(err.Error(), 200))
 			continue
@@ -250,12 +305,16 @@ func (a *App) pollDeviceToken(ctx context.Context, bare *Client, code deviceCode
 	}
 }
 
-// runLogout 은 `fd logout [--server <이름>] [--hold-outbox]` 다. 기기 토큰이면 서버에서 그 기기를 철회한 뒤 토큰 파일을 지운다.
-// 서버에 못 닿으면 **지우지 않는다** - 지우면 철회되지 않은 토큰이 서버에 살아 남는데 그것을 돌려줄 손잡이가 사라진다.
+// runLogout 은 `fd logout [--server <이름>] [--hold-outbox]` 다. 그 서버 항목의 토큰 파일을 지운다 - 기기 토큰이면 서버에서 그 기기를
+// 철회한 뒤에만. 서버에 못 닿으면 **지우지 않는다** - 지우면 철회되지 않은 토큰이 서버에 살아 남는데 그것을 돌려줄 손잡이가 사라진다.
+//
+// ★ 관문(credentialSwitch)은 **그 항목의 지금 자격증명**으로 잰다(credentialClient) - 지우는 것이 그 자격증명이고, 그것으로 쌓인 줄이
+// 갈 곳을 잃는다. 이 실행의 요청 자격증명(다른 저장소 · 다른 서버일 수 있다)으로 재면 그 줄을 안 보고 철회한다.
+// ★ 거울 칸의 공용 토큰(config.json 의 token - 옛 판 fd 가 읽는다)은 여기서 안 지운다. 그것은 fd setup --clear-token 하나로만 지운다.
 func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("logout")
 	name := fs.String("server", "", "로그아웃할 서버 항목(비면 지금 요청이 가는 서버)")
-	hold := fs.Bool(holdOutboxFlag, false, "지금 자격증명으로 쌓인 아웃박스 줄이 남아 있어도 토큰을 지운다(fd setup 과 같은 관문)")
+	hold := fs.Bool(holdOutboxFlag, false, "그 서버의 지금 자격증명으로 쌓인 아웃박스 줄이 남아 있어도 토큰을 지운다(fd setup 과 같은 관문)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -274,13 +333,19 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "로그아웃할 서버 항목이 없다(%s) - fd whoami 로 지금 서버를 본다\n", orDash(server))
 		return 1
 	}
-	st, found, _ := cfg.storedToken(path, server)
+	st, found, _ := LoadToken(path, server)
 	if !found {
+		if _, mirror := cfg.mirrorToken(); mirror && i == 0 {
+			fmt.Fprintf(out, "서버 %s 에는 기기 토큰 파일이 없다 - 지금 쓰는 것은 config.json 의 공용 토큰 칸이다(옛 판 fd 도 읽는다). "+
+				"그것은 fd setup --clear-token 으로 지운다\n", server)
+			return 0
+		}
 		fmt.Fprintf(out, "서버 %s 에 저장된 토큰이 없다 - 로그인돼 있지 않다\n", server)
 		return 0
 	}
-	origin, _ := OriginOf(serverURL(cfg.Servers[i]))
-	if a.touchesCurrentCredential(server, origin) && !a.credentialSwitch(ctx, out, *hold) {
+	entryURL := serverURL(cfg.Servers[i])
+	origin, _ := OriginOf(entryURL)
+	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL)) {
 		return 1
 	}
 	if kind, ok := auth.KindOf(st.Token); ok && kind == auth.DeviceToken {
@@ -288,7 +353,7 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 			fmt.Fprintf(out, "로그아웃하지 않았다: 서버 %s 의 토큰은 다른 주소(%s)에서 받은 것이라 %s 에 철회를 묻지 않는다\n", server, clip(st.Origin, 120), origin)
 			return 1
 		}
-		if err := a.revokeOwnDevice(ctx, a.clientFor(serverURL(cfg.Servers[i]), st.Token)); err != nil {
+		if err := a.revokeOwnDevice(ctx, a.clientFor(entryURL, st.Token)); err != nil {
 			fmt.Fprintf(out, "로그아웃하지 않았다(토큰 파일은 그대로 둔다): %v\n", err)
 			return 1
 		}
@@ -296,38 +361,48 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 	} else {
 		fmt.Fprintf(out, "서버 %s 의 토큰은 기기 토큰이 아니다(공용 토큰) - 서버에서는 철회하지 않고 이 머신에서만 지운다\n", server)
 	}
-	if err := RemoveToken(path, server); err != nil {
-		fmt.Fprintf(out, "토큰 파일을 지우지 못했다: %v\n", err)
+	_, err := UpdateConfig(path, func(cfg *Config) error {
+		if err := RemoveToken(path, server); err != nil {
+			return err
+		}
+		if i := cfg.Server(server); i >= 0 {
+			cfg.Servers = append([]ServerEntry(nil), cfg.Servers...)
+			cfg.Servers[i].DeviceID, cfg.Servers[i].Account, cfg.Servers[i].DeviceName = "", "", ""
+		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(out, "토큰 파일 · 설정을 고치지 못했다: %v\n", err)
 		return 1
 	}
-	cfg, _, _ = LoadConfig(path)
-	if i := cfg.Server(server); i >= 0 {
-		cfg.Servers = append([]ServerEntry(nil), cfg.Servers...)
-		cfg.Servers[i].DeviceID, cfg.Servers[i].Account, cfg.Servers[i].DeviceName = "", "", ""
-		if err := SaveConfig(path, cfg); err != nil {
-			fmt.Fprintf(out, "토큰은 지웠지만 설정을 저장하지 못했다: %v\n", err)
-			return 1
-		}
-	}
 	fmt.Fprintf(out, "로그아웃했다 · 서버 %s 의 토큰 파일을 지웠다\n", server)
+	if _, mirror := cfg.mirrorToken(); mirror && i == 0 {
+		fmt.Fprintln(out, "  이 서버로 가는 요청은 이제 config.json 의 공용 토큰 칸을 싣는다(전환 단계 서버면 통한다 - 지우려면 fd setup --clear-token)")
+	}
 	return 0
 }
 
-// revokeOwnDevice 는 그 기기 토큰의 기기를 그 토큰으로 철회한다. 이미 철회 · 알 수 없는 토큰(401)이면 철회된 것으로 본다.
+// revokeOwnDevice 는 그 기기 토큰의 기기를 그 토큰으로 철회한다. 서버가 그 토큰을 **영구로** 거절하면(401 credential_revoked ·
+// credential_unknown - 이미 철회됐거나 서버가 모르는 토큰) 철회된 것으로 본다. 그 밖의 401(account_disabled 같은 일시 거절 · 코드
+// 없는 401)은 철회가 아니다 - 계정을 다시 켜면 그 토큰이 다시 통하므로, 파일을 지우면 살아 있는 토큰을 돌려줄 손잡이가 사라진다.
 func (a *App) revokeOwnDevice(ctx context.Context, c *Client) error {
+	gone := func(err error) bool {
+		var ae *APIError
+		return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized &&
+			(ae.Code == auth.CodeCredentialRevoked || ae.Code == auth.CodeCredentialUnknown)
+	}
 	me, err := fetchWhoAmI(ctx, c)
-	var ae *APIError
-	if errors.As(err, &ae) && ae.Status == http.StatusUnauthorized {
+	if gone(err) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("서버에 기기를 묻지 못했다: %w", err)
+		return fmt.Errorf("서버에 기기를 묻지 못했다(계정이 꺼졌으면 다시 켠 뒤 로그아웃한다): %w", err)
 	}
 	if me.MachineID == "" {
 		return errors.New("서버가 이 토큰의 기기를 답하지 않았다")
 	}
 	_, _, err = c.do(ctx, http.MethodPost, "/api/v1/devices/"+url.PathEscape(me.MachineID)+"/revoke", map[string]string{}, FreshKey(""))
-	if errors.As(err, &ae) && ae.Status == http.StatusUnauthorized {
+	if gone(err) {
 		return nil
 	}
 	if err != nil {

@@ -1142,11 +1142,16 @@ GET|POST /login                     POST   /logout       (화면 로그인: 로�
 POST   /admin/bootstrap             (접두 밖: 관리자 0명일 때 FD_TOKEN 으로 첫 관리자와 그 로그인 코드를 낸다. 응답이 비밀이라 멱등 표 밖)
 POST   /devices/{id}/revoke         (기기 토큰 철회: 관리자는 누구의 기기든, 계정은 자기 기기만. 그 기기의 열린 스트림을 끊는다)
 PATCH  /admin/accounts/{id}         (관리자 전용 계정 끄기 · 켜기 {"disabled": bool}. 끄면 그 계정의 열린 스트림을 끊는다)
-POST   /device/code                 (`fd login` 의 기기 코드 내기. 자격증명 이전이라 게이트 · 멱등 표 밖. machine_hint 는 그 머신의 machine-id)
-POST   /device/token                (승인된 기기 코드를 기기 토큰으로 한 번 바꾼다. 승인 전은 409 authorization_pending. 응답이 비밀이라 멱등 표 밖)
+POST   /device/code                 (`fd login` 의 기기 코드 내기. 자격증명 이전이라 게이트 · 멱등 표 밖. machine_hint 는 그 머신의 machine-id, proof 는 그 행에서 받아 쥔 지금 기기 토큰 - 아래 ★. 원장 Tx 전에 요청자 주소마다 발급 한도(429 device_code_rate_limited), 전역 대기 상한은 거절 대신 가장 오래된 대기 코드를 밀어낸다)
+POST   /device/token                (승인된 기기 코드를 기기 토큰으로 한 번 바꾼다. 승인 전은 409 authorization_pending. 원장 Tx 전에 코드마다 폴링 간격 - 잦으면 429 slow_down. 응답이 비밀이라 멱등 표 밖)
 GET    /whoami                      (이 자격증명의 주체 · 계정 · 기기 - `fd whoami`)
 GET    /devices                     (기기 목록: 관리자는 전부, 계정은 자기 기기만. 토큰은 앞 8글자와 받은 origin 뿐)
 ```
+
+★ **machine_hint 는 요청이 스스로 적는 값이다**(store.JudgeHintAdoption). 그 id 의 행을 이어 쓰는 길마다 주인임을 따로 잰다: 행이
+없으면 소유자 · 관리자 승인일 때만 그 id(아니면 서버가 짓는다 - 남의 머신이 쓸 id 를 미리 차지 못 하게), 철회된 행은 새 id(다시
+로그인이 철회를 풀지 않는다), 토큰이 달린 행은 그 머신이 그 행의 지금 토큰을 `proof` 로 내밀 때만(교환 Tx 가 그 행으로 다시 잰다),
+그 다음 같은 계정 · 주인 없는 행은 소유자만. 승인(과 승인 전 보기)은 토큰이 달릴 기기 id 와 「기존 기기 대체」 여부를 낸다.
 
 **이 표는 `/api/v1` 밖의 표면도 적는다.** 헤더의 접두는 *대부분이 그것*이라는 뜻이지
 경계가 아니다 — `/healthz`·`/metrics`·`/events`(짧은 별칭, 화면이 이걸 문다)·`/login`·

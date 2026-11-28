@@ -302,7 +302,7 @@ func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io
 // hookSessionStart 는 보드 요약 + 내 선점 + 미확인 + **서버 상태 배너**를 낸다.
 func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer) {
 	if strings.TrimSpace(p.CWD) != "" {
-		a.proj = resolveProject(a.env, p.CWD)
+		a.bindProject(resolveProject(a.env, p.CWD))
 	}
 	a.cli.Flush(ctx)
 
@@ -649,7 +649,7 @@ func (a *App) hookPreCompact(ctx context.Context, p HookPayload) {
 	// **엉뚱한 카드**로 간다. 압축 직전 초안은 그 대화가 컨텍스트를 잃기 직전에 남기는
 	// 마지막 기록이라 가장 나쁜 자리에서 어긋난다 — 복귀한 세션이 자기 카드에서 못 찾는다.
 	if strings.TrimSpace(p.CWD) != "" {
-		a.proj = resolveProject(a.env, p.CWD)
+		a.bindProject(resolveProject(a.env, p.CWD))
 	}
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
@@ -754,7 +754,7 @@ func (a *App) hookStop(ctx context.Context, p HookPayload, perr error, out io.Wr
 		return
 	}
 	if strings.TrimSpace(p.CWD) != "" {
-		a.proj = resolveProject(a.env, p.CWD)
+		a.bindProject(resolveProject(a.env, p.CWD))
 	}
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
@@ -826,7 +826,7 @@ func liveWorkName(p HookPayload) string {
 // beatFromHook 은 신호 하나를 남기고 세션 id 를 돌려준다. 실패하면 빈 문자열이다.
 func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.SignalKind, paths []string) string {
 	if strings.TrimSpace(p.CWD) != "" {
-		a.proj = resolveProject(a.env, p.CWD)
+		a.bindProject(resolveProject(a.env, p.CWD))
 	}
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
@@ -870,7 +870,7 @@ func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 		return
 	}
 	if strings.TrimSpace(p.CWD) != "" {
-		a.proj = resolveProject(a.env, p.CWD)
+		a.bindProject(resolveProject(a.env, p.CWD))
 	}
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {

@@ -31,6 +31,10 @@ const DeviceCodeInterval = 3 * time.Second
 
 // devicePendingMax 는 한 원장에 동시에 살아 있는(만료 전 · 승인 전) 기기 코드의 상한이다. 코드 내기는 자격증명 없이 부르는 길이라
 // 상한이 없으면 아무나 행을 무한히 쌓는다.
+//
+// ★ 상한에 닿으면 **가장 오래된 대기 코드를 밀어낸다** - 거절하지 않는다. 거절하면 이 상한이 무인증 전역 잠금이 된다(누구든 200 건을
+// 쌓아 두면 그동안 아무도 로그인을 못 한다). 밀려난 코드의 CLI 는 교환에서 device_code_unknown 을 받고 fd login 을 다시 한다. 요청자
+// 하나가 쌓는 속도는 API 의 요청자별 발급 한도(api 의 deviceIssueLimiter)가 먼저 막는다.
 const devicePendingMax = 200
 
 // userCodeAlphabet 은 사람이 옮겨 치는 코드의 글자다 - 모음(낱말이 되는 것)과 헷갈리는 글자(0 O 1 I L)를 뺀 대문자 자음 20자.
@@ -46,7 +50,7 @@ const (
 	RefuseDeviceCodeApproved = "device_code_already_approved"
 	RefuseDeviceCodeIssued   = "device_code_already_used"
 	RefuseDeviceCodePending  = "authorization_pending"
-	RefuseDeviceCodeFlood    = "device_code_flood"
+	RefuseDeviceRevoked      = "device_revoked"
 	RefuseDeviceBadInput     = "device_bad_input"
 	RefuseAccountDisabled    = "account_disabled"
 )
@@ -57,6 +61,9 @@ type DeviceCodeRequest struct {
 	Name string
 	// MachineHint 는 이 머신의 지금 machine-id 다. 같은 계정(또는 소유자 계정이 이어받을 주인 없는 행)이면 그 행에 토큰을 단다.
 	MachineHint string
+	// Proof 는 이 머신이 그 hint 행에서 받아 쥔 지금 기기 토큰이다(없으면 빈 글). 토큰이 달린 행은 그 토큰을 내민 머신에게만 이어
+	// 준다(JudgeHintAdoption). 원장에 남기지 않는다 - 해시를 그 행의 token_hash 와 맞대 보기만 한다.
+	Proof string
 	// IP 는 요청한 곳이다(승인 화면에 보인다).
 	IP string
 }
@@ -67,6 +74,8 @@ type DeviceCodeGrant struct {
 	UserCode   string
 	ExpiresAt  time.Time
 	Interval   time.Duration
+	// HintDropped 는 machine_hint 를 걷은 사유다(비면 걷지 않았다). 걷었으면 교환이 새 기기 id 를 낸다.
+	HintDropped string
 }
 
 // deviceHintMax 는 machine_hint 의 최대 길이다. machine-id 는 `m-` + 32 hex 다.
@@ -128,8 +137,24 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now
 		if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM device_code WHERE approved_by IS NULL`).Scan(&pending); err != nil {
 			return fmt.Errorf("살아 있는 기기 코드 재기 실패: %w", err)
 		}
-		if pending >= devicePendingMax {
-			return refused(RefuseDeviceCodeFlood, "승인을 기다리는 기기 코드가 너무 많다 - 몇 분 뒤에 다시 해라")
+		if over := pending - devicePendingMax + 1; over > 0 {
+			if _, err := t.tx.ExecContext(t.ctx, `
+				DELETE FROM device_code WHERE code_hash IN (
+				  SELECT code_hash FROM device_code WHERE approved_by IS NULL ORDER BY requested_at, code_hash LIMIT ?)`, over); err != nil {
+				return fmt.Errorf("오래된 대기 기기 코드 밀어내기 실패: %w", err)
+			}
+		}
+		// ★ 이 hint 행을 이 요청이 이어 쓸 수 없으면(철회된 행 · 토큰이 달렸는데 그 토큰을 못 내밀었다) 힌트를 여기서 걷는다 - 승인
+		// 화면이 「기존 기기 X 를 대체」라고 잘못 알리지 않게. 교환이 그 사실을 다시 잰다(그사이 행이 바뀔 수 있다).
+		if hint != "" {
+			f, _, err := readHintRow(t.ctx, t.tx, hint, req.Proof)
+			if err != nil {
+				return err
+			}
+			if why := hintOwnershipRefusal(f); why != "" {
+				out.HintDropped = why
+				hint = ""
+			}
 		}
 		for try := 0; ; try++ {
 			uc, err := newUserCode()
@@ -156,7 +181,9 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now
 		if err != nil {
 			return fmt.Errorf("기기 코드 기록 실패: %w", err)
 		}
-		t.LogEvent("device_code.create", "", "", map[string]any{"user_code": out.UserCode, "machine_hint": hint})
+		// ★ user_code 원문은 싣지 않는다 - 대기 중인 코드는 그 값을 친 계정이 승인하는 열쇠다(이벤트를 읽는 누구든 남의 기기를 자기
+		// 계정으로 승인하게 된다). 승인 뒤의 이벤트(device_code.approve)는 이미 쓴 값이라 싣는다.
+		t.LogEvent("device_code.create", "", "", map[string]any{"machine_hint": hint, "hint_dropped": out.HintDropped != ""})
 		return nil
 	})
 	if err != nil {
@@ -206,31 +233,48 @@ type DeviceRequest struct {
 	RequestedAt time.Time
 	ExpiresAt   time.Time
 	Approved    bool
+	// Target 은 이 계정이 승인하면 토큰이 달릴 기기다 - 승인하는 사람이 「어느 기기를 내 기기로 들이는가」를 보고 고른다.
+	Target DeviceTarget
+}
+
+// DeviceTarget 은 승인이 토큰을 달 기기 행의 판정이다(JudgeHintAdoption 의 결과를 화면 말로).
+type DeviceTarget struct {
+	// MachineID 는 그 기기 행의 id 다. 비면 서버가 새 id 를 짓는다(교환 때 정한다).
+	MachineID string
+	// Replaces 는 그 행에 이미 살아 있는 기기 토큰이 있어서 승인하면 그 토큰이 갈린다는 뜻이다(「기존 기기 X 대체」).
+	Replaces bool
+	// Reason 은 그렇게 판정한 까닭이다.
+	Reason string
 }
 
 // ApproveDeviceCode 는 사람이 친 user_code 의 기기 코드를 그 계정으로 승인한다. 한 번만 선다(`approved_by IS NULL`). accountID 는
-// 승인하는 사람의 계정(화면 세션의 주체)이다. 승인한 행의 요청 사실을 돌려준다.
+// 승인하는 사람의 계정(화면 세션의 주체)이다. 승인한 행의 요청 사실과 토큰이 달릴 기기(Target)를 돌려준다.
 func (s *Store) ApproveDeviceCode(ctx context.Context, userCode, accountID string, now time.Time) (DeviceRequest, error) {
+	return s.lookupDeviceCode(ctx, userCode, accountID, now, true)
+}
+
+// PreviewDeviceCode 는 승인 화면이 승인 **전에** 보이는 같은 사실이다 - 아무것도 안 쓴다. 판정은 ApproveDeviceCode 와 같은 함수다.
+func (s *Store) PreviewDeviceCode(ctx context.Context, userCode, accountID string, now time.Time) (DeviceRequest, error) {
+	return s.lookupDeviceCode(ctx, userCode, accountID, now, false)
+}
+
+func (s *Store) lookupDeviceCode(ctx context.Context, userCode, accountID string, now time.Time, approve bool) (DeviceRequest, error) {
 	uc := NormalizeUserCode(userCode)
 	now = atStamp(now)
 	var out DeviceRequest
 	err := s.Tx(ctx, func(t *Tx) error {
-		var disabled sql.NullString
-		err := t.tx.QueryRowContext(t.ctx, `SELECT disabled_at FROM account WHERE id = ?`, accountID).Scan(&disabled)
-		if errors.Is(err, sql.ErrNoRows) {
-			return notFound(NFAccount, "", accountID)
-		}
+		approver, err := readApprover(t.ctx, t.tx, accountID)
 		if err != nil {
-			return fmt.Errorf("계정 조회 실패: %w", err)
+			return err
 		}
-		if disabled.Valid {
+		if approver.disabled {
 			return refused(RefuseAccountDisabled, "꺼진 계정은 기기를 승인할 수 없다")
 		}
 		var reqAt, exp string
-		var approvedBy sql.NullString
+		var approvedBy, hint sql.NullString
 		err = t.tx.QueryRowContext(t.ctx, `
-			SELECT requested_name, requested_ip, requested_at, expires_at, approved_by
-			FROM device_code WHERE user_code = ?`, uc).Scan(&out.Name, &out.IP, &reqAt, &exp, &approvedBy)
+			SELECT requested_name, requested_ip, requested_at, expires_at, approved_by, machine_hint
+			FROM device_code WHERE user_code = ?`, uc).Scan(&out.Name, &out.IP, &reqAt, &exp, &approvedBy, &hint)
 		if errors.Is(err, sql.ErrNoRows) {
 			return refused(RefuseDeviceCodeUnknown, "그 코드의 기기 요청이 없다 - 터미널에 뜬 코드를 그대로 쳐라")
 		}
@@ -249,23 +293,130 @@ func (s *Store) ApproveDeviceCode(ctx context.Context, userCode, accountID strin
 		if approvedBy.Valid {
 			return refused(RefuseDeviceCodeApproved, "그 기기 요청은 이미 승인됐다")
 		}
-		res, err := t.tx.ExecContext(t.ctx, `
-			UPDATE device_code SET approved_by = ?, approved_at = ?
-			WHERE user_code = ? AND approved_by IS NULL`, accountID, fmtTime(now), uc)
+		// 남은 hint 는 코드를 낼 때 소유 증명을 통과한(또는 토큰 없는 행이던) 것이다 - 그 사실을 참으로 두고 지금 행으로 판정한다.
+		// 교환이 그 기기의 토큰으로 다시 잰다.
+		f, _, err := readHintRow(t.ctx, t.tx, hint.String, "")
 		if err != nil {
-			return fmt.Errorf("기기 승인 기록 실패: %w", err)
+			return err
 		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return refused(RefuseDeviceCodeApproved, "그 기기 요청은 이미 승인됐다")
+		f.ProofMatches = true
+		f.Approver, f.ApproverPrivileged, f.Owner = accountID, approver.privileged, approver.owner
+		v := JudgeHintAdoption(f)
+		out.Target = DeviceTarget{Replaces: v.Replaces, Reason: v.Reason}
+		if v.Use {
+			out.Target.MachineID = hint.String
 		}
-		out.UserCode, out.Approved = uc, true
-		t.LogEvent("device_code.approve", "", "", map[string]any{"user_code": uc, "account_id": accountID})
+		out.UserCode = uc
+		if !approve {
+			return nil
+		}
+		if err := approveDeviceCodeRow(t, uc, accountID, now); err != nil {
+			return err
+		}
+		out.Approved = true
+		t.LogEvent("device_code.approve", "", "", map[string]any{
+			"user_code": uc, "account_id": accountID, "target_machine": out.Target.MachineID, "replaces": out.Target.Replaces,
+		})
 		return nil
 	})
 	if err != nil {
 		return DeviceRequest{}, err
 	}
 	return out, nil
+}
+
+// approveDeviceCodeRow 는 승인의 한 번 술어다(`approved_by IS NULL`). 앞의 조회가 이미 승인을 걸렀어도 이 술어가 따로 선다 - 바꾼 행 수가
+// 1 이 아니면 거절한다(TestDeviceCodePredicatesStandAlone 이 앞 검사 없이 이것만 잰다).
+func approveDeviceCodeRow(t *Tx, uc, accountID string, now time.Time) error {
+	res, err := t.tx.ExecContext(t.ctx, `
+		UPDATE device_code SET approved_by = ?, approved_at = ?
+		WHERE user_code = ? AND approved_by IS NULL`, accountID, fmtTime(now), uc)
+	if err != nil {
+		return fmt.Errorf("기기 승인 기록 실패: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return refused(RefuseDeviceCodeApproved, "그 기기 요청은 이미 승인됐다")
+	}
+	return nil
+}
+
+// issueDeviceCodeRow 는 교환의 한 번 술어다(`issued_machine IS NULL`). approveDeviceCodeRow 와 같은 까닭으로 따로 선다.
+func issueDeviceCodeRow(t *Tx, codeHash, machineID string) error {
+	res, err := t.tx.ExecContext(t.ctx, `
+		UPDATE device_code SET issued_machine = ? WHERE code_hash = ? AND approved_by IS NOT NULL AND issued_machine IS NULL`,
+		machineID, codeHash)
+	if err != nil {
+		return fmt.Errorf("기기 코드 교환 기록 실패: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return refused(RefuseDeviceCodeIssued, "그 기기 코드는 이미 토큰으로 바뀌었다(한 번만 쓴다) - fd login 을 다시 해라")
+	}
+	return nil
+}
+
+// attachDeviceToken 은 있는 기기 행에 새 토큰을 단다. 철회된 행은 바꾸지 않는다(`revoked_at IS NULL`) - 판정이 그 행을 이 길로 안
+// 보내도 이 술어가 따로 선다(TestDeviceCodePredicatesStandAlone 이 앞 판정 없이 이것만 잰다). 철회 표지는 건드리지 않는다.
+func attachDeviceToken(t *Tx, machineID, account, name, token, origin, stamp string) error {
+	res, err := t.tx.ExecContext(t.ctx, `
+		UPDATE machine SET account_id = ?, name = ?, token_hash = ?, token_prefix = ?, token_origin = ?, issued_at = ?, last_seen = ?
+		WHERE id = ? AND revoked_at IS NULL`, account, name, auth.Hash(token), auth.Prefix(token), nullStr(origin), stamp, stamp, machineID)
+	if err != nil {
+		return fmt.Errorf("기기 토큰 기록 실패: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return refused(RefuseDeviceRevoked, "그 기기 행이 그사이 철회됐다 - fd login 을 다시 해라")
+	}
+	return nil
+}
+
+// approverFact 는 승인한(하려는) 계정의 사실이다.
+type approverFact struct {
+	disabled   bool
+	privileged bool   // 소유자이거나 관리자다
+	owner      string // 이 원장의 소유자 계정(store.OwnerAccount)
+	login      string
+}
+
+func readApprover(ctx context.Context, q Reader, accountID string) (approverFact, error) {
+	var f approverFact
+	var role string
+	var disabled sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT login, role, disabled_at FROM account WHERE id = ?`, accountID).Scan(&f.login, &role, &disabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return f, notFound(NFAccount, "", accountID)
+	}
+	if err != nil {
+		return f, fmt.Errorf("계정 조회 실패: %w", err)
+	}
+	if f.owner, err = ownerAccount(ctx, q); err != nil {
+		return f, err
+	}
+	f.disabled = disabled.Valid
+	f.privileged = role == auth.RoleAdmin || f.owner != "" && accountID == f.owner
+	return f, nil
+}
+
+// readHintRow 는 hint 행의 사실을 읽는다(행이 없으면 RowExists 거짓). proof 는 그 머신이 내민 지금 기기 토큰이다 - 해시만 맞대 본다.
+// 돌려주는 HintFacts 의 승인자 칸은 비어 있다(부르는 쪽이 채운다). rowName 은 그 행의 이름이다.
+func readHintRow(ctx context.Context, q Reader, hint, proof string) (f HintFacts, rowName string, err error) {
+	f.Hint = hint
+	if hint == "" {
+		return f, "", nil
+	}
+	var acc, nm, tokenHash, revoked sql.NullString
+	err = q.QueryRowContext(ctx, `SELECT account_id, name, token_hash, revoked_at FROM machine WHERE id = ?`, hint).
+		Scan(&acc, &nm, &tokenHash, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return f, "", nil
+	}
+	if err != nil {
+		return f, "", fmt.Errorf("옛 기기 행 조회 실패: %w", err)
+	}
+	f.RowExists, f.RowAccount = true, acc.String
+	f.RowHasToken = tokenHash.Valid && tokenHash.String != ""
+	f.RowRevoked = revoked.Valid && revoked.String != ""
+	f.ProofMatches = f.RowHasToken && proof != "" && auth.Hash(proof) == tokenHash.String
+	return f, nm.String, nil
 }
 
 // DeviceLogin 은 교환으로 낸 기기 토큰이다. Token 은 원값이고 여기 한 번뿐이다.
@@ -277,45 +428,86 @@ type DeviceLogin struct {
 	Name      string
 	// HintUsed 는 기기 행이 그 머신의 machine-id(힌트)와 같은가다. 거짓이면 새 id 를 냈다(힌트가 없었거나 남의 행이었다).
 	HintUsed bool
+	// HintReason 은 그 판정의 까닭이다(CLI 가 그대로 보인다).
+	HintReason string
+}
+
+// HintFacts 는 machine_hint 판정의 입력이다 - 그 행의 사실, 그 머신이 내민 소유 증명, 승인한 계정.
+type HintFacts struct {
+	Hint         string
+	RowExists    bool
+	RowAccount   string // 그 행의 계정(주인 없는 행이면 빈 글)
+	RowHasToken  bool   // 그 행에 기기 토큰이 달려 있다
+	RowRevoked   bool   // 그 행의 토큰이 철회됐다
+	ProofMatches bool   // 그 머신이 내민 토큰이 그 행의 지금 토큰이다
+
+	Approver           string // 승인한 계정
+	ApproverPrivileged bool   // 승인한 계정이 소유자 · 관리자다
+	Owner              string // 이 원장의 소유자 계정
 }
 
 // HintVerdict 는 machine_hint 를 그 기기 행으로 쓸지의 판정이다.
 type HintVerdict struct {
-	Use    bool // 힌트를 기기 행 id 로 쓴다
-	Exists bool // 그 id 의 행이 이미 있다(토큰을 그 행에 단다)
-	Reason string
+	Use      bool // 힌트를 기기 행 id 로 쓴다
+	Exists   bool // 그 id 의 행이 이미 있다(토큰을 그 행에 단다)
+	Replaces bool // 그 행의 살아 있는 토큰을 간다
+	Reason   string
 }
 
-// JudgeHintAdoption 은 승인한 계정 account 의 기기 토큰을 그 머신의 machine-id(hint) 행에 달아도 되는가다. 순수 함수다.
-// rowExists · rowAccount 는 hint 행의 사실(없으면 거짓 · 빈 글), owner 는 이 원장의 소유자 계정(store.OwnerAccount)이다.
+// JudgeHintAdoption 은 승인한 계정의 기기 토큰을 그 머신의 machine-id(hint) 행에 달아도 되는가다. 순수 함수다.
 //
-//   - 행이 없다: 그 id 로 새 행을 만든다. 로그인 전에 그 머신이 연 세션이 없다는 뜻이라 이어 붙일 것도 없지만, 이후 그 머신의 로컬
-//     id 와 토큰의 기기가 같아진다.
-//   - 행이 그 계정의 것: 그 행에 토큰을 단다(다시 로그인 · 철회 뒤 다시 로그인).
-//   - 행에 계정이 없다(전환 단계의 공용 토큰 · 무인증이 연 세션의 기기): **소유자 계정만** 이어받는다. 그 세션들은 FD_TOKEN 하나로 붙던
-//     지금 배포 - 소유자의 배포 - 가 연 것이다. 다른 계정이 이어받으면 소유자의 옛 카드가 그 계정의 기기 몫이 된다.
-//   - 행이 다른 계정의 것: 무시하고 새 id 를 낸다(설계 「로그인 · 가입」의 옛 기기 문단).
-func JudgeHintAdoption(hint string, rowExists bool, rowAccount, account, owner string) HintVerdict {
+// hint 는 요청이 **스스로 적은** 값이다 - 아무 기기 id 나 적을 수 있다. 그래서 행을 이어 쓰는 길마다 그 행의 주인임을 따로 잰다.
+//
+//   - 행이 없다: 소유자 · 관리자가 승인했을 때만 그 id 로 만든다. 아니면 서버가 id 를 짓는다 - 남의 머신이 나중에 쓸 machine-id 를
+//     미리 차지해 두는 길(선점)을 막는다.
+//   - 철회된 행: 새 id 를 낸다. 철회를 푸는 일은 사람이 명시로만 한다 - 다시 로그인이 그 행의 철회를 지우지 않는다.
+//   - 토큰이 달린 행: 그 머신이 **그 행의 지금 토큰을 내밀었을 때만**(ProofMatches) 이어 쓴다. 아니면 새 id - 남의 기기 id 를 적어
+//     그 기기의 토큰을 갈아 빼앗는 길을 막는다.
+//   - 그 계정의 행: 그 행에 토큰을 단다(다시 로그인).
+//   - 주인 없는 행(전환 단계의 공용 토큰 · 무인증이 연 세션의 기기, 토큰 없음): **소유자 계정만** 이어받는다. 그 세션들은 FD_TOKEN
+//     하나로 붙던 지금 배포 - 소유자의 배포 - 가 연 것이다.
+//   - 다른 계정의 행: 새 id 를 낸다(설계 「로그인 · 가입」의 옛 기기 문단).
+func JudgeHintAdoption(f HintFacts) HintVerdict {
 	switch {
-	case hint == "":
-		return HintVerdict{Reason: "machine-id 힌트가 없다 - 새 기기 id 를 낸다"}
-	case !rowExists:
-		return HintVerdict{Use: true, Reason: "그 machine-id 의 기기 행이 없다 - 그 id 로 새 기기를 만든다"}
-	case account != "" && rowAccount == account:
-		return HintVerdict{Use: true, Exists: true, Reason: "그 machine-id 는 이 계정의 기기다 - 그 행에 토큰을 단다"}
-	case rowAccount == "" && owner != "" && account == owner:
-		return HintVerdict{Use: true, Exists: true, Reason: "주인 없는 옛 기기 행을 소유자 계정이 이어받는다"}
-	case rowAccount == "":
+	case f.Hint == "":
+		return HintVerdict{Reason: "machine-id 힌트가 없다(또는 코드를 낼 때 걷었다) - 새 기기 id 를 낸다"}
+	case !f.RowExists && f.ApproverPrivileged:
+		return HintVerdict{Use: true, Reason: "그 machine-id 의 기기 행이 없다 - 소유자 · 관리자 승인이라 그 id 로 새 기기를 만든다"}
+	case !f.RowExists:
+		return HintVerdict{Reason: "그 machine-id 의 기기 행이 없다 - 소유자 · 관리자 승인이 아니면 그 id 를 쓰지 않고 새 기기 id 를 낸다"}
+	case hintOwnershipRefusal(f) != "":
+		return HintVerdict{Reason: hintOwnershipRefusal(f)}
+	case f.Approver != "" && f.RowAccount == f.Approver:
+		return HintVerdict{Use: true, Exists: true, Replaces: f.RowHasToken, Reason: "그 machine-id 는 이 계정의 기기다 - 그 행에 토큰을 단다"}
+	case f.RowAccount == "" && f.Owner != "" && f.Approver == f.Owner:
+		return HintVerdict{Use: true, Exists: true, Replaces: f.RowHasToken, Reason: "주인 없는 옛 기기 행을 소유자 계정이 이어받는다"}
+	case f.RowAccount == "":
 		return HintVerdict{Reason: "주인 없는 옛 기기 행은 소유자 계정만 이어받는다 - 새 기기 id 를 낸다"}
 	}
 	return HintVerdict{Reason: "그 machine-id 는 다른 계정의 기기다 - 새 기기 id 를 낸다"}
+}
+
+// hintOwnershipRefusal 은 hint 행을 **누가 승인하든** 이어 쓸 수 없는 사유다(비면 없다). 순수 함수다. 코드 내기(힌트를 걷는다)와
+// JudgeHintAdoption(교환 · 승인 화면)이 같은 이 함수를 본다.
+func hintOwnershipRefusal(f HintFacts) string {
+	switch {
+	case !f.RowExists:
+		return ""
+	case f.RowRevoked:
+		return "그 machine-id 의 기기는 철회됐다 - 철회를 다시 로그인으로 풀지 않는다, 새 기기 id 를 낸다"
+	case f.RowHasToken && !f.ProofMatches:
+		return "그 machine-id 의 기기에 토큰이 달려 있는데 그 토큰을 내밀지 않았다 - 새 기기 id 를 낸다"
+	}
+	return ""
 }
 
 // ExchangeDeviceCode 는 승인된 기기 코드를 한 번 기기 토큰으로 바꾼다(`issued_machine IS NULL`). 승인 전이면
 // RefuseDeviceCodePending 이다 - CLI 가 간격을 두고 다시 묻는다.
 //
 // origin 은 CLI 가 이 서버를 부른 주소의 체계 · 호스트 · 포트다. 기기 행의 token_origin(표시용)에 남는다 - 판정의 입력이 아니다.
-func (s *Store) ExchangeDeviceCode(ctx context.Context, deviceCode, origin string, now time.Time) (DeviceLogin, error) {
+// proof 는 그 머신이 hint 행에서 받아 쥔 지금 기기 토큰이다(JudgeHintAdoption 의 소유 증명). 판정은 **이 Tx 의 행**으로 다시 한다 -
+// 코드를 낸 뒤 · 승인한 뒤 행이 바뀌었을 수 있다.
+func (s *Store) ExchangeDeviceCode(ctx context.Context, deviceCode, origin, proof string, now time.Time) (DeviceLogin, error) {
 	if !strings.HasPrefix(deviceCode, "fdc_") || len(deviceCode) > 128 {
 		return DeviceLogin{}, refused(RefuseDeviceCodeUnknown, "기기 코드가 아니다 - fd login 을 다시 해라")
 	}
@@ -330,7 +522,7 @@ func (s *Store) ExchangeDeviceCode(ctx context.Context, deviceCode, origin strin
 			SELECT machine_hint, requested_name, expires_at, approved_by, issued_machine FROM device_code WHERE code_hash = ?`, h).
 			Scan(&hint, &name, &exp, &approvedBy, &issued)
 		if errors.Is(err, sql.ErrNoRows) {
-			return refused(RefuseDeviceCodeUnknown, "그 기기 코드를 서버가 모른다(만료돼 치워졌거나 다른 서버의 것) - fd login 을 다시 해라")
+			return refused(RefuseDeviceCodeUnknown, "그 기기 코드를 서버가 모른다(만료돼 치워졌거나 밀려났거나 다른 서버의 것) - fd login 을 다시 해라")
 		}
 		if err != nil {
 			return fmt.Errorf("기기 코드 조회 실패: %w", err)
@@ -349,31 +541,19 @@ func (s *Store) ExchangeDeviceCode(ctx context.Context, deviceCode, origin strin
 			return refused(RefuseDeviceCodePending, "아직 승인되지 않았다")
 		}
 		account := approvedBy.String
-		var login string
-		var disabled sql.NullString
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT login, disabled_at FROM account WHERE id = ?`, account).Scan(&login, &disabled); err != nil {
+		approver, err := readApprover(t.ctx, t.tx, account)
+		if err != nil {
 			return fmt.Errorf("승인한 계정 조회 실패: %w", err)
 		}
-		if disabled.Valid {
+		if approver.disabled {
 			return refused(RefuseAccountDisabled, "승인한 계정이 꺼져 있다 - 관리자에게 물어라")
 		}
-		owner, err := ownerAccount(t.ctx, t.tx)
+		f, rowName, err := readHintRow(t.ctx, t.tx, hint.String, proof)
 		if err != nil {
 			return err
 		}
-		rowExists, rowAccount, rowName := false, "", ""
-		if hint.Valid {
-			var acc, nm sql.NullString
-			err := t.tx.QueryRowContext(t.ctx, `SELECT account_id, name FROM machine WHERE id = ?`, hint.String).Scan(&acc, &nm)
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-			case err != nil:
-				return fmt.Errorf("옛 기기 행 조회 실패: %w", err)
-			default:
-				rowExists, rowAccount, rowName = true, acc.String, nm.String
-			}
-		}
-		v := JudgeHintAdoption(hint.String, rowExists, rowAccount, account, owner)
+		f.Approver, f.ApproverPrivileged, f.Owner = account, approver.privileged, approver.owner
+		v := JudgeHintAdoption(f)
 		token, err := auth.NewToken(auth.DeviceToken)
 		if err != nil {
 			return err
@@ -386,41 +566,33 @@ func (s *Store) ExchangeDeviceCode(ctx context.Context, deviceCode, origin strin
 		}
 		stamp := fmtTime(now)
 		if v.Exists {
-			// ★ 토큰 칸 전부를 새 토큰으로 갈고 철회 표지를 지운다 - 철회는 그 토큰의 것이고, 사람이 그 기기를 다시 승인했다.
+			// ★ 토큰 칸을 새 토큰으로 간다. 철회 표지는 **건드리지 않는다** - 판정이 철회된 행을 이 길로 보내지 않고, 술어
+			// `revoked_at IS NULL` 이 그 사실에 기대지 않고 따로 선다(그사이 철회됐으면 바꾼 행이 0 이라 되감는다).
 			// 이름(hostname · name)은 그대로다 - 화면이 고친 이름을 다시 로그인이 덮지 않는다(이름이 없던 옛 행만 채운다).
 			if rowName == "" {
 				rowName = shownDeviceName(name)
 			}
-			_, err = t.tx.ExecContext(t.ctx, `
-				UPDATE machine SET account_id = ?, name = ?, token_hash = ?, token_prefix = ?, token_origin = ?,
-				  issued_at = ?, revoked_at = NULL, revoked_by = NULL, last_seen = ?
-				WHERE id = ?`, account, rowName, auth.Hash(token), auth.Prefix(token), nullStr(origin), stamp, stamp, machineID)
-		} else {
-			_, err = t.tx.ExecContext(t.ctx, `
+			if err := attachDeviceToken(t, machineID, account, rowName, token, origin, stamp); err != nil {
+				return err
+			}
+		} else if _, err := t.tx.ExecContext(t.ctx, `
 				INSERT INTO machine(id, hostname, first_seen, last_seen, account_id, name, token_hash, token_prefix, token_origin, issued_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				machineID, shownDeviceName(name), stamp, stamp, account, shownDeviceName(name), auth.Hash(token), auth.Prefix(token),
-				nullStr(origin), stamp)
-		}
-		if err != nil {
+			machineID, shownDeviceName(name), stamp, stamp, account, shownDeviceName(name), auth.Hash(token), auth.Prefix(token),
+			nullStr(origin), stamp); err != nil {
 			return fmt.Errorf("기기 토큰 기록 실패: %w", err)
 		}
-		res, err := t.tx.ExecContext(t.ctx, `
-			UPDATE device_code SET issued_machine = ? WHERE code_hash = ? AND approved_by IS NOT NULL AND issued_machine IS NULL`,
-			machineID, h)
-		if err != nil {
-			return fmt.Errorf("기기 코드 교환 기록 실패: %w", err)
-		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return refused(RefuseDeviceCodeIssued, "그 기기 코드는 이미 토큰으로 바뀌었다(한 번만 쓴다) - fd login 을 다시 해라")
+		if err := issueDeviceCodeRow(t, h, machineID); err != nil {
+			return err
 		}
 		var machineName string
 		if err := t.tx.QueryRowContext(t.ctx, `SELECT coalesce(name, hostname) FROM machine WHERE id = ?`, machineID).Scan(&machineName); err != nil {
 			return fmt.Errorf("기기 이름 조회 실패: %w", err)
 		}
-		out = DeviceLogin{Token: token, MachineID: machineID, AccountID: account, Login: login, Name: machineName, HintUsed: v.Use}
+		out = DeviceLogin{Token: token, MachineID: machineID, AccountID: account, Login: approver.login, Name: machineName,
+			HintUsed: v.Use, HintReason: v.Reason}
 		t.LogEvent("machine.login", "", "", map[string]any{
-			"machine_id": machineID, "account_id": account, "hint_used": v.Use, "hint_reason": v.Reason,
+			"machine_id": machineID, "account_id": account, "hint_used": v.Use, "hint_reason": v.Reason, "replaced": v.Replaces,
 		})
 		return nil
 	})

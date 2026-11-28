@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,10 +21,13 @@ import (
 
 // App 은 클라이언트 한 실행분의 좌표다. 서브명령·훅·MCP 가 전부 이것을 공유한다.
 type App struct {
-	env     func(string) (string, bool)
-	log     *slog.Logger
-	sd      StateDir
-	cli     *Client
+	env func(string) (string, bool)
+	log *slog.Logger
+	sd  StateDir
+	cli *Client
+	// cliRepo 는 cli 를 고른 저장소(git 공통 디렉토리)다. proj 와 짝이다 - 둘을 따로 바꾸면 B 저장소의 세션 경로가 A 저장소의 서버로
+	// 간다. proj 는 bindProject 로만 바꾼다.
+	cliRepo string
 	proj    ProjectCoord
 	machine string
 	// harness 는 **선언된** 하네스다(DESIGN 「14. 하네스 축」). 빈 값은 「미상」이고
@@ -78,7 +82,8 @@ func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin
 		host = "unknown"
 		warn = strings.TrimSpace(warn + " · hostname 을 못 읽었다: " + herr.Error())
 	}
-	// ★ 프로젝트 좌표를 클라이언트보다 먼저 푼다 - 요청이 갈 서버를 이 저장소의 묶기(설정 repos[])가 고른다.
+	// ★ 프로젝트 좌표를 클라이언트보다 먼저 푼다 - 요청이 갈 서버를 이 저장소의 묶기(설정 repos[])가 고른다. 훅이 입력의 cwd 로
+	// 저장소를 다시 정하면 클라이언트도 그 저장소로 다시 고른다(bindProject).
 	proj := resolveProject(env, cwd)
 	cli := newClientFor(sd, env, home, proj.CommonDir, log)
 	// 설정 파일의 경고(깨졌다·권한이 넓다)를 같은 자리로 합류시킨다 —
@@ -103,6 +108,7 @@ func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin
 	a := &App{
 		env: env, log: log, sd: sd,
 		cli:        cli,
+		cliRepo:    proj.CommonDir,
 		proj:       proj,
 		machine:    mid,
 		machineSrc: midSrc,
@@ -117,6 +123,24 @@ func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin
 		now:        func() time.Time { return time.Now().UTC() },
 	}
 	return a
+}
+
+// bindProject 는 이 실행의 프로젝트 좌표를 p 로 바꾸고, 요청이 갈 서버(클라이언트)를 그 저장소의 묶기로 다시 고른다. 훅이 입력의
+// cwd 로 저장소를 정하는 자리가 모두 이것을 부른다 - 훅을 띄운 디렉토리(A)와 입력의 cwd(B)가 다르면 프로젝트만 B 로 바꾸고
+// 클라이언트를 A 의 서버에 두던 것이 앞선 판의 결함이었다(B 의 세션 경로가 A 서버로 갔다).
+//
+// ★ 저장소가 같으면 클라이언트를 그대로 둔다(세션 · 큐 상태를 잃지 않는다). 바꿀 때는 멱등 키의 앞 절반(Session)을 옮겨 싣는다.
+func (a *App) bindProject(p ProjectCoord) {
+	a.proj = p
+	if filepath.Clean(strings.TrimSpace(p.CommonDir)) == filepath.Clean(strings.TrimSpace(a.cliRepo)) {
+		return
+	}
+	cli := newClientFor(a.sd, a.env, homeDir(a.env), p.CommonDir, a.log)
+	cli.Session = a.cli.Session
+	a.cli, a.cliRepo = cli, p.CommonDir
+	if w := strings.TrimSpace(cli.Endpoint.Warn); w != "" && !strings.Contains(a.notice, w) {
+		a.notice = strings.TrimSpace(a.notice + " · " + w)
+	}
 }
 
 // homeDir 는 홈 디렉토리다. **주입된 환경이 먼저다.**
