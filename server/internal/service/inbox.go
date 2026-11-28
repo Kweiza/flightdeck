@@ -73,6 +73,7 @@ func (s *Service) DropInbox(ctx context.Context, sessionID, socket string) (int6
 
 // Inbox 는 한 프로젝트 · 한 기계의 받는 곳과, 물은 옛 등록 중 그 프로젝트 · 기계의 것이다.
 func (s *Service) Inbox(ctx context.Context, project, machineID string, legacy []store.LegacyAsk) (InboxListing, error) {
+	machineID, _ = machineOf(principalOf(ctx), machineID) // 기기는 토큰에서(machineOf)
 	if project == "" || machineID == "" {
 		return InboxListing{}, inboxRefused("project 와 machine 이 둘 다 필요하다: 보드는 자기 기계의 세션에만 보낸다")
 	}

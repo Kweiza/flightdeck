@@ -648,6 +648,24 @@ func (t *Tx) UpsertMachine(m model.Machine) error {
 	return nil
 }
 
+// TouchMachine 은 있는 기기 행의 마지막 본 시각만 고친다. 이름(hostname)은 안 건드린다 - 기기 토큰으로 온 요청의 기기는
+// 행이 이미 있고, 그 이름은 요청이 아니라 기기 행이 정본이다. 행이 없으면 거절한다(토큰이 풀린 기기가 그새 사라진 것이다).
+func (t *Tx) TouchMachine(id string, at time.Time) error {
+	if at.IsZero() {
+		at = nowStamp()
+	}
+	res, err := t.tx.ExecContext(t.ctx, `UPDATE machine SET last_seen = ? WHERE id = ?`, fmtTime(at), id)
+	if err != nil {
+		return fmt.Errorf("머신 last_seen 갱신 실패(id=%q): %w", clip(id, 64), err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("머신 last_seen 갱신 행 수 못 읽음(id=%q): %w", clip(id, 64), err)
+	} else if n != 1 {
+		return fmt.Errorf("머신 %q 행이 없다 - 토큰이 가리키던 기기가 원장에서 사라졌다", clip(id, 64))
+	}
+	return nil
+}
+
 // UpsertMachine 은 단발 트랜잭션으로 감싼 것이다.
 func (s *Store) UpsertMachine(ctx context.Context, m model.Machine) error {
 	return s.Tx(ctx, func(t *Tx) error { return t.UpsertMachine(m) })

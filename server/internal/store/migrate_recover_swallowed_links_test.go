@@ -47,7 +47,7 @@ func TestMigration012RecoversSwallowedLinksAndTouchesNothingElse(t *testing.T) {
 		"e2e-sa-owner-last-effective-guard", // 〃
 		"e2e-sa-owners-roundtrip",           // 이미 정상 링크를 가진 대조군의 대상
 	} {
-		mustItem(t, s, "platform", id)
+		mustItemAtOldSchema(t, s, "platform", id)
 	}
 
 	// ── 사고를 재현한다: 링크가 **없는** 판단 둘 ──
@@ -61,24 +61,20 @@ func TestMigration012RecoversSwallowedLinksAndTouchesNothingElse(t *testing.T) {
 	const jItemID = "01KZQ8MAWKBFZR63WHW49Q14RF"    // item_id 가 삼켜졌다
 	const jFollowups = "01KZQ8HEWK5ZQBB0JRTG7BZVW1" // followups 가 삼켜졌다
 	for _, id := range []string{jItemID, jFollowups} {
-		if _, err := s.AddJudgment(ctx, model.Judgment{
+		mustJudgmentAtOldSchema(t, s, model.Judgment{
 			ID: id, Project: "platform", SessionID: sessID,
 			Kind: model.JudgmentHandoff,
 			Body: "삼킨 인자가 값 안으로 들어온 판단이다. 링크가 하나도 안 걸렸다.",
 			// Links 가 비어 있는 것이 이 사고의 실물이다.
-		}); err != nil {
-			t.Fatalf("삼킴 판단 심기 실패(%s): %v", id, err)
-		}
+		})
 	}
 
 	// ── 안 건드려야 할 것 ①: 이미 정상 링크를 가진 판단 ──
-	if _, err := s.AddJudgment(ctx, model.Judgment{
+	mustJudgmentAtOldSchema(t, s, model.Judgment{
 		Project: "platform", SessionID: sessID, Kind: model.JudgmentDecision,
 		Body:  "정상 링크를 가진 대조군이다.",
 		Links: []model.JudgmentLink{{TargetKind: "item", TargetID: "e2e-sa-owners-roundtrip"}},
-	}); err != nil {
-		t.Fatalf("대조군 판단 심기 실패: %v", err)
-	}
+	})
 
 	// ── 안 건드려야 할 것 ②: 삼킨 꼬리가 든 close_reason ──
 	//

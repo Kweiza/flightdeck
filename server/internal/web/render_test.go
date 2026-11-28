@@ -163,10 +163,11 @@ func (f *fixture) get(query string) (int, string) {
 // post 는 관리자로 폼을 낸다. 실제 배치에서는 화면 앞의 인증 게이트(api.withAuth)가 주체를 싣는다 - 이 픽스처는 게이트 없이 화면만
 // 세우므로 주체를 손으로 싣는다. 관리자인 이유: 이 시험들은 옛 판의 한 사람(전권)이 누르는 화면을 잰다.
 func (f *fixture) post(path string, form url.Values) *httptest.ResponseRecorder {
-	return f.postAs(auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, path, form)
+	return f.postAs(auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin, Screen: true}, path, form)
 }
 
-// postAs 는 그 주체로 폼을 낸다. 영값 주체는 게이트를 안 지난 요청이다.
+// postAs 는 그 주체로 폼을 낸다. 영값 주체는 게이트를 안 지난 요청이다. 화면 경로라 게이트는 Screen 을 켠다 - 시험 주체도
+// 그렇게 적는다(post).
 func (f *fixture) postAs(p auth.Principal, path string, form url.Values) *httptest.ResponseRecorder {
 	f.t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))

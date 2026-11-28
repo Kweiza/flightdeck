@@ -266,7 +266,7 @@ func (s *server) handleClaimItem(w http.ResponseWriter, r *http.Request) {
 // 그 세션이 아니다. 세션을 요구하는 순간 탈출구가 다시 막힌다.
 type claimReleaseRequest struct {
 	Project string `json:"project"`
-	Actor   string `json:"actor" nul:"text"`  // 누가 회수했나. 판단 본문에 그대로 남는다
+	Actor   string `json:"actor" nul:"text"`  // 자기 신고(누가 회수했다고 적었나). 행위자는 주체다 - 이 값은 판단 본문의 「자기 신고」로만 남는다
 	Reason  string `json:"reason" nul:"text"` // 왜. **비면 service 가 거절한다**
 }
 
@@ -289,9 +289,9 @@ func (s *server) handleReclaimClaim(w http.ResponseWriter, r *http.Request) {
 	// 회수당한 세션을 액세스 로그의 좌표로 삼는다 — 요청 본문에는 그 세션이 없고,
 	// "누구의 선점이 끊겼나"가 이 한 줄에서 답해져야 한다.
 	infoFrom(r.Context()).setSession(res.Holder)
-	s.publish(r, "claim.reclaim", req.Project, res.Holder, map[string]any{
-		"item": clip(res.Item, 100), "actor": clip(req.Actor, 64),
-	})
+	s.publish(r, "claim.reclaim", req.Project, res.Holder, service.ActorPayload(principal(r), req.Actor, map[string]any{
+		"item": clip(res.Item, 100),
+	}))
 	s.writeJSON(w, r, http.StatusOK, res)
 }
 

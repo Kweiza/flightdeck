@@ -70,19 +70,25 @@ func (e *env) device(machineID, accountID string) string {
 		e.t.Fatal(err)
 	}
 	at := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
-	if _, err := e.st.DB().Exec(`INSERT INTO machine(id, hostname, first_seen, last_seen, account_id, name, token_hash, token_prefix)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, machineID, machineID, at, at, accountID, machineID, auth.Hash(tok), auth.Prefix(tok)); err != nil {
-		e.t.Fatal(err)
-	}
+	// 자리표 꼴이 엔진마다 달라 글자 그대로 싣는다(rawExec) - 값은 모두 시험이 지은 것이거나 base62 토큰의 지문 · 접두다.
+	e.rawExec("INSERT INTO machine(id, hostname, first_seen, last_seen, account_id, name, token_hash, token_prefix) VALUES (" +
+		sqlLit(machineID, machineID, at, at, accountID, machineID, auth.Hash(tok), auth.Prefix(tok)) + ")")
 	return tok
 }
 
 func (e *env) member(id string) {
 	e.t.Helper()
-	if _, err := e.st.DB().Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES (?, ?, ?, 'member', ?)`,
-		id, id, id, time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")); err != nil {
-		e.t.Fatal(err)
+	e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
+		sqlLit(id, id, id, "member", time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")) + ")")
+}
+
+// sqlLit 은 시험이 지은 값들을 SQL 문자열 글자로 잇는다(작은따옴표를 겹친다).
+func sqlLit(vs ...string) string {
+	out := make([]string, len(vs))
+	for i, v := range vs {
+		out[i] = "'" + strings.ReplaceAll(v, "'", "''") + "'"
 	}
+	return strings.Join(out, ", ")
 }
 
 // dash 는 인증만 재는 읽기 하나다(프로젝트 없이도 200).

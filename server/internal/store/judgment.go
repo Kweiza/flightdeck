@@ -71,10 +71,11 @@ func (t *Tx) AddJudgment(j model.Judgment) (model.Judgment, error) {
 		j.At = nowStamp()
 	}
 	if _, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO judgment(id, project, session_id, at, kind, title, body, supersedes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO judgment(id, project, session_id, at, kind, title, body, supersedes, author, via)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.ID, nullStr(j.Project), nullStr(j.SessionID), fmtTime(j.At),
-		string(j.Kind), nullStr(j.Title), j.Body, nullStr(j.Supersedes)); err != nil {
+		string(j.Kind), nullStr(j.Title), j.Body, nullStr(j.Supersedes),
+		t.author(), t.via(j.SessionID, j.Title)); err != nil {
 		// ★ 등록 안 된 프로젝트로 판단을 쓰면 여기서 FK 위반이 난다. 항목 id 중복과 **같은 형태**다 —
 		//   호출자가 고칠 거리인데 500 으로 나가면 "서버가 고장났다"로 읽힌다.
 		return j, writeErr(err, writeTarget{

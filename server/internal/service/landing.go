@@ -721,12 +721,13 @@ func holdWithoutRow(holds []model.ResourceHold, rows []model.LandingRow) bool {
 // 점유 중이든 대기 중이든 같은 문법으로 빠져야 죽은 대기자도 큐에서 나온다.
 //
 // 한 트랜잭션에서 셋을 한다: (점유가 그 세션의 것이면) 강제 반납 → 줄 행을 force 로 닫기 →
-// 판단(decision) 남기기. actor 는 누가 회수했나다 — CLI 는 세션 id 나 사용자, 웹은 빈 문자열이다.
+// 판단(decision) 남기기. 행위자는 ctx 의 주체다(principalOf). claimed 는 요청 본문이 적은 이름(CLI 의 --actor)이고 자기
+// 신고로만 남는다.
 //
 // ★ 판단은 left_detail 의 **사본이 아니다.** left_detail 은 사람이 친 한 줄이고, 판단은
 // 거기에 서버가 관측한 것(점유 경과·마지막 신호 나이·그때 줄에 있던 사람)을 더한 넓은
 // 기록이다. 담는 것이 다르므로 "어느 쪽이 정본인가"가 생기지 않는다.
-func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int64, actor, reason string) (LaneReleaseResult, error) {
+func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int64, claimed, reason string) (LaneReleaseResult, error) {
 	if strings.TrimSpace(project) == "" {
 		return LaneReleaseResult{}, &RefusedError{What: "lane release", Reason: "project 가 비었다"}
 	}
@@ -741,6 +742,7 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 			Guidance: "사유가 원장에 안 남는 회수는 나중에 \"왜 남의 실행이 깨졌나\"에 답할 수 없다."}
 	}
 	now := s.now()
+	who := principalOf(ctx)
 
 	// ★ 마지막 신호는 트랜잭션 **밖에서** 먼저 읽는다. 신호 표를 트랜잭션 안에서 읽으려면
 	//   다른 커넥션이 필요한데, 쓰기 잠금을 쥔 채 커넥션 풀(상한 8)을 기다리면 그 대기가
@@ -777,9 +779,9 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 		// acquire|report|leave 를 뜻하는 자리라, 거기에 사람 이름을 넣으면 같은 키가
 		// 이벤트마다 다른 것을 뜻하게 되고 소비자가 조용히 엉뚱한 값을 읽는다.
 		// event 는 추가 전용이라 잘못 쌓인 행은 영구히 남는다 — 미루는 것 자체가 비용이다.
-		t.LogEvent("lane.release", project, "", map[string]any{
-			"row": rowID, "actor": clip(actor, 64), "bytes": len(reason),
-		})
+		t.LogEvent("lane.release", project, "", ActorPayload(who, claimed, map[string]any{
+			"row": rowID, "bytes": len(reason),
+		}))
 
 		// 줄 전체를 **닫기 전에** 읽는다. 판단에 "그때 줄에 있던 사람"을 적어야 하고,
 		// 대상 행의 세션도 여기서 나온다.
@@ -835,7 +837,7 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 		j, err := t.AddJudgment(model.Judgment{
 			Project: project, At: now, Kind: model.JudgmentDecision,
 			Title: fmt.Sprintf("랜딩 줄 행 회수: %s", clip(target.SessionID, 64)),
-			Body:  laneReleaseBody(now, target, queue, holdLine, signalLine, actor, reason),
+			Body:  laneReleaseBody(now, target, queue, holdLine, signalLine, actorLine(who, claimed), reason),
 			// 세션에 건다 — 항목이 아니라 세션이 이 회수의 좌표다.
 			Links: []model.JudgmentLink{{TargetKind: "session", TargetID: target.SessionID}},
 		})
@@ -853,7 +855,7 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 	}
 	s.log.InfoContext(ctx, "랜딩 줄 행 회수",
 		"project", project, "session_id", out.SessionID, "count", out.RowID,
-		"mode", clip(actor, 64), "state", out.HeldRelease)
+		"actor", clip(who.Label(), 120), "state", out.HeldRelease)
 	return out, nil
 }
 
@@ -1057,7 +1059,7 @@ func laneLeftReason(row model.LandingRow) string {
 	return fmt.Sprintf("줄 행이 %s 로 이미 닫혀 있다", row.LeftKind)
 }
 
-// laneReleaseBody 는 회수 판단의 본문을 만든다. 순수 함수다.
+// laneReleaseBody 는 회수 판단의 본문을 만든다. 순수 함수다. actor 는 행위자 문장(actorLine)이다 - 선점 회수와 같은 한 함수다.
 //
 // 서버가 관측한 것을 전부 적는다 — 이 판단이 left_detail 한 줄보다 넓어야 하는 이유가
 // 여기 있다. 나중에 "왜 남의 레인이 끊겼나"에 답할 유일한 기록이다.
@@ -1090,12 +1092,7 @@ func laneReleaseBody(now time.Time, target model.LandingRow, queue []model.Landi
 	}
 	b.WriteString("\n")
 
-	if strings.TrimSpace(actor) == "" {
-		b.WriteString("행위자: 대시보드(사람). 세션이 아니라 사람이 누른 것이므로 session_id 는 비어 있다.\n")
-	} else {
-		fmt.Fprintf(&b, "행위자: %s. 세션 id 인지 사람 이름인지 서버는 구분하지 않으므로 "+
-			"judgment.session_id 는 비운다(FK 대상이라 없는 id 면 회수 자체가 실패한다).\n", actor)
-	}
+	b.WriteString(actor + "\n")
 	b.WriteString("★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.")
 	return b.String()
 }

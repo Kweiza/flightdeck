@@ -216,10 +216,30 @@ type Principal struct {
 	// ExpiresAt 은 이 자격증명이 스스로 끝나는 시각이다(화면 세션의 expires_at). 영값이면 끝이 없다(기기 토큰 · FD_TOKEN).
 	// 열린 스트림은 다음 요청이 없어 게이트가 만료를 다시 못 보므로, 스트림이 이 시각에 스스로 닫는다.
 	ExpiresAt time.Time
+	// Screen 은 이 요청이 화면 표면(쿠키를 인정하는 경로 - Request.ScreenPath)으로 왔는가다. 누구인지가 아니라 어느 표면인지다:
+	// 판단의 via(web) 와 회수 판단의 「대시보드(사람)」 문장이 이것을 본다. 게이트가 판정마다 채운다 - 요청 본문이 정하지 않는다.
+	Screen bool
 }
 
 // Admin 은 관리자 일을 해도 되는가다.
 func (p Principal) Admin() bool { return p.Role == RoleAdmin }
+
+// Label 은 쓰기 기록(이벤트 payload · 판단 본문)에 남길 행위자 이름이다. 순수 함수다. **주체에서만 고른다** - 계정이 정해진
+// 주체(기기 토큰 · 화면 세션)는 그 계정(과 기기)이고, 계정이 없는 주체는 그 종류(shared · anonymous · bootstrap)다. 요청 본문의
+// 자기 신고는 이 이름에 안 온다: 공유 토큰 · 무인증의 본문 actor 를 행위자로 쓰면 누구든 아무 이름이나 적어 계정 행위처럼 보이는
+// 감사 기록을 남긴다. 자기 신고는 버리지 않고 따로 싣는다(claimed_actor). 영값(게이트를 안 지난 ctx - 서버 안 명령 · 시험의
+// 직접 호출)은 빈 이름으로 접지 않는다(unknown).
+func (p Principal) Label() string {
+	switch {
+	case p.AccountID != "" && p.MachineID != "":
+		return "account:" + p.AccountID + " machine:" + p.MachineID
+	case p.AccountID != "":
+		return "account:" + p.AccountID
+	case p.Kind != "":
+		return string(p.Kind)
+	}
+	return "unknown"
+}
 
 type ctxKey struct{}
 
@@ -229,6 +249,10 @@ func WithPrincipal(ctx context.Context, p Principal) context.Context {
 }
 
 // FromContext 는 게이트가 실은 주체다. 게이트를 안 지난 ctx 면 거짓이다.
+//
+// ★ 쓰기의 행위자를 읽는 자리는 이것 하나다 - 서비스(행위자 이름 · 기기)와 저장(행위자 칸)이 모두 여기서 꺼낸다. 요청 본문 ·
+// 쿼리의 자칭 이름을 인자로 받아 주체를 덮는 길을 두지 않는다(DESIGN 「원칙 ①」). 서비스 층은 HTTP 를 모른다 - 게이트가 실은
+// ctx 만 안다.
 func FromContext(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(ctxKey{}).(Principal)
 	return p, ok
@@ -377,6 +401,14 @@ func pick(req Request, sharedToken string) (credential, *Decision) {
 
 // Authenticate 는 요청 하나를 판정한다.
 func (g *Gate) Authenticate(ctx context.Context, req Request) Decision {
+	d := g.authenticate(ctx, req)
+	if d.OK {
+		d.Principal.Screen = req.ScreenPath
+	}
+	return d
+}
+
+func (g *Gate) authenticate(ctx context.Context, req Request) Decision {
 	c, refused := pick(req, g.token)
 	if refused != nil {
 		return *refused

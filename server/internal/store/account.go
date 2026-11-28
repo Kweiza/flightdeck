@@ -3,10 +3,16 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
+
+	"github.com/kweiza/flightdeck/internal/auth"
 )
 
-// 계정 · 행위자 칸의 저장 계층. 표와 옛 행 귀속은 증분 020(migrations/020_accounts.sql · pg/020_accounts.sql)이 만든다. 쓰기가
-// 행위자를 토큰에서 읽어 이 칸을 채우는 것은 다음 단계다 - 그때까지 새 행의 행위자 칸은 빈다(귀속 축이 그 수를 센다).
+// 계정 · 행위자 칸의 저장 계층. 표와 옛 행 귀속은 증분 020(migrations/020_accounts.sql · pg/020_accounts.sql)이 만든다. 새 행의
+// 행위자 칸(session.account_id · item.created_by · judgment.author · judgment.via · item_revision.author)은 쓰기 트랜잭션의 ctx
+// 에 인증 관문이 실은 주체에서 채운다(Tx.author · Tx.via) - 쓰기 메서드가 작성자를 인자로 받지 않으므로 어느 호출자도 그것을
+// 빠뜨리거나 덮을 수 없다. 계정이 없는 주체(전환 단계의 공용 토큰 · 무인증)와 게이트를 안 지난 ctx(서버 안 명령)의 쓰기는
+// 계정 칸이 빈다(귀속 축이 그 수를 센다). NOT NULL 로 닫는 것은 계정 단계(FD_AUTH=accounts) 전환 뒤다.
 
 // OwnerAccountID 는 증분 020 이 옛 행을 귀속한 소유자 계정의 id 다(로그인 이름 · 표시 이름도 같다). 역할은 admin 이고 암호가 없다
 // - 암호 없는 계정은 로그인할 수 없고, 암호는 관리자가 내는 재설정 링크로만 단다(020 머리말). 업무 행이 하나도 없던 원장에는 이
@@ -21,9 +27,9 @@ type ActorColumn struct {
 
 // Attribution 은 원장 한 벌의 소유자 귀속 축이다(이관 · 역이관 · 대조 보고의 한 축). 원본 훑기와 같은 읽기 트랜잭션에서 잰다.
 //
-// ★ 지금은 재기만 하고 판정에 넣지 않는다. 이 판의 쓰기는 아직 행위자를 모르므로(위 머리말) 증분 020 뒤에 쓴 행은 칸이 비어
-// 있는 것이 맞다 - 빈 칸을 거절하면 이 판으로 쓴 원장을 옮기지 못한다. 쓰기가 행위자를 싣는 단계가 그 칸을 NOT NULL 로 닫고, 이
-// 축은 그 증분 전의 원장이 몇 행을 못 채웠는지 말하는 자리로 남는다.
+// ★ 지금은 재기만 하고 판정에 넣지 않는다. 전환 단계의 쓰기(계정이 없는 주체 - 위 머리말)는 칸을 비우는 것이 맞다 - 빈 칸을
+// 거절하면 그 원장을 옮기지 못한다. 계정 단계 전환 뒤의 증분이 그 칸을 NOT NULL 로 닫고, 이 축은 그 증분 전의 원장이 몇 행을
+// 못 채웠는지 말하는 자리로 남는다.
 type Attribution struct {
 	// Owner 는 소유자 계정(OwnerAccountID)이 있는가다.
 	Owner bool
@@ -91,4 +97,31 @@ func readAttribution(ctx context.Context, q Reader) (Attribution, error) {
 		return a, fmt.Errorf("judgment.via 순회 실패: %w", err)
 	}
 	return a, nil
+}
+
+// author 는 이 트랜잭션이 쓰는 행의 작성자 계정이다(칸 값 - 없으면 NULL). 인증 관문이 ctx 에 실은 주체에서만 읽는다.
+func (t *Tx) author() any {
+	p, _ := auth.FromContext(t.ctx)
+	return nullStr(p.AccountID)
+}
+
+// via 는 이 트랜잭션이 쓰는 판단의 judgment.via 다.
+func (t *Tx) via(sessionID, title string) string {
+	p, _ := auth.FromContext(t.ctx)
+	return JudgmentVia(p, sessionID, title)
+}
+
+// JudgmentVia 는 판단이 어느 표면에서 왔는가(judgment.via)다. 순수 함수다. 화면 표면(auth.Principal.Screen)이면 web, 세션이
+// 있으면 session, 세션 없이 제목 머리가 [fdboard] 면 web(보드의 소유자 노트 - REST 로 온다), 그 밖은 cli 다. 뒤 셋은 증분 020
+// 의 옛 행 귀속과 같은 규칙이다 - 같은 원장에서 새 행과 옛 행이 다른 뜻으로 갈리지 않게.
+func JudgmentVia(p auth.Principal, sessionID, title string) string {
+	switch {
+	case p.Screen:
+		return "web"
+	case sessionID != "":
+		return "session"
+	case strings.HasPrefix(title, "[fdboard]"):
+		return "web"
+	}
+	return "cli"
 }

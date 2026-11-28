@@ -77,6 +77,37 @@ func mustSessionAtOldSchema(t *testing.T, s *Store, project, cc string) string {
 	return id
 }
 
+// mustItemAtOldSchema 는 옛 판(증분 020 전) 스키마에 항목 하나를 손으로 심는다. 지금 AddItem 은 행위자 칸(020)을 쓰므로 그
+// 판에서는 못 쓴다 - mustSessionAtOldSchema 와 같은 사정이다. 칸 값은 mustItem 과 같다.
+func mustItemAtOldSchema(t *testing.T, s *Store, project, id string) {
+	t.Helper()
+	if _, err := s.db.Exec(
+		`INSERT INTO item(project, id, title, body, paths, labels, state, created_at)
+		 VALUES (?, ?, ?, '본문', '["services/"]', '[]', 'open', ?)`,
+		project, id, id, fmtTime(time.Now().UTC())); err != nil {
+		t.Fatalf("옛 판 스키마에 항목 등록 실패(%s): %v", id, err)
+	}
+}
+
+// mustJudgmentAtOldSchema 는 옛 판(증분 020 전) 스키마에 판단 하나와 그 링크를 손으로 심는다(mustItemAtOldSchema 와 같은 사정).
+func mustJudgmentAtOldSchema(t *testing.T, s *Store, j model.Judgment) {
+	t.Helper()
+	if j.ID == "" {
+		j.ID = NewID()
+	}
+	if _, err := s.db.Exec(
+		`INSERT INTO judgment(id, project, session_id, at, kind, title, body, supersedes) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)`,
+		j.ID, j.Project, nullStr(j.SessionID), fmtTime(time.Now().UTC()), string(j.Kind), j.Body); err != nil {
+		t.Fatalf("옛 판 스키마에 판단 심기 실패(%s): %v", j.ID, err)
+	}
+	for _, l := range j.Links {
+		if _, err := s.db.Exec(`INSERT INTO judgment_link(judgment_id, target_kind, target_id, target_project) VALUES (?, ?, ?, NULL)`,
+			j.ID, l.TargetKind, l.TargetID); err != nil {
+			t.Fatalf("옛 판 스키마에 판단 링크 심기 실패(%s): %v", j.ID, err)
+		}
+	}
+}
+
 func mustItem(t *testing.T, s *Store, project, id string) {
 	t.Helper()
 	err := s.AddItem(context.Background(), model.Item{

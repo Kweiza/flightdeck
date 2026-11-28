@@ -224,25 +224,6 @@ func TestProjectRemoveRecordsAccountlessPrincipalsByKind(t *testing.T) {
 	}
 }
 
-// TestActorOfComesOnlyFromThePrincipal 은 ActorOf 의 순수 계약이다: 행위자는 주체에서만 나오고 빈 글이 아니다.
-func TestActorOfComesOnlyFromThePrincipal(t *testing.T) {
-	for _, c := range []struct {
-		p    auth.Principal
-		want string
-	}{
-		{auth.Principal{Kind: auth.KindDevice, AccountID: "a1", MachineID: "m1", Role: auth.RoleAdmin}, "account:a1 machine:m1"},
-		{auth.Principal{Kind: auth.KindWeb, AccountID: "a1", WebSession: "h", Role: auth.RoleMember}, "account:a1"},
-		{auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "shared"},
-		{auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, "anonymous"},
-		{auth.Principal{Kind: auth.KindBootstrap}, "bootstrap"},
-		{auth.Principal{}, "unknown"},
-	} {
-		if got := ActorOf(c.p); got != c.want {
-			t.Errorf("ActorOf(%+v) = %q, %q 여야 한다", c.p, got, c.want)
-		}
-	}
-}
-
 // TestIdempotencyReplayIsScopedByPrincipal 은 막음 3 이다: 관리자와 회원이 같은 키 · 경로 · 본문을 보내도 서로의 응답을 재생받지
 // 않는다. 두 순서를 다 잰다 - 관리자가 먼저면 회원이 인가를 안 거친 200 을, 회원이 먼저면 관리자가 403 을 재생받는다.
 func TestIdempotencyReplayIsScopedByPrincipal(t *testing.T) {

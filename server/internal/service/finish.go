@@ -376,7 +376,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			creates = append(creates, model.Item{
 				Project: c.Project, ID: c.Item.ID, Title: c.Item.Title, Body: c.Item.Body,
 				Paths: c.Item.Paths, Labels: c.Item.Labels, State: model.ItemOpen,
-				After: c.Item.After, CreatedAt: now,
+				After: c.Item.After, CreatedAt: now, CreatedSession: in.SessionID,
 			})
 		}
 		linked := make([]string, 0, len(plan.Link))

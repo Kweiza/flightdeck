@@ -34,10 +34,10 @@ func TestMigration010EmptiesItemDependentsAndKeepsItemAfter(t *testing.T) {
 		t.Fatalf("열기 실패: %v", err)
 	}
 	seed(t, s, "P")
-	mustItem(t, s, "P", "dep")
-	mustItem(t, s, "P", "waiter-open")
-	mustItem(t, s, "P", "waiter-done")
-	mustItem(t, s, "P", "drained") // 간선이 하나도 없는 항목 — n=0 행의 주인이다
+	mustItemAtOldSchema(t, s, "P", "dep")
+	mustItemAtOldSchema(t, s, "P", "waiter-open")
+	mustItemAtOldSchema(t, s, "P", "waiter-done")
+	mustItemAtOldSchema(t, s, "P", "drained") // 간선이 하나도 없는 항목 — n=0 행의 주인이다
 
 	// 간선 둘을 건다. 하나는 열린 항목, 하나는 닫힌 항목에서 온다 —
 	// 그 비대칭이 "표가 답하던 질문"과 "읽는 쪽이 묻던 질문"을 갈라놓는 그 지점이다.

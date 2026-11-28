@@ -1509,6 +1509,7 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 	it := model.Item{
 		Project: in.Project, ID: in.ID, Title: in.Title, Body: in.Body,
 		Paths: in.Paths, Labels: in.Labels, State: model.ItemOpen, After: in.After,
+		CreatedSession: in.SessionID,
 	}
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		t.LogEvent("item.add", in.Project, in.SessionID, map[string]any{

@@ -237,8 +237,10 @@ human does it, with a stated reason, after seeing six axes of evidence side by s
 
 When they conflict, the higher one wins.
 
-1. **No write-API parameter for anything derivable.** Enforced by **absence**, not validation. Neither
-   `--force` nor `SKIP=1` can exist on that axis, because there is no field to bypass.
+1. **No parameter that a session or model fills in for anything derivable.** Enforced by **absence**, not
+   validation. Neither `--force` nor `SKIP=1` can exist on that axis, because there is no field to bypass.
+   Observations (branch, head, worktree) are filled in by the fd binary from git, and who wrote something is
+   decided by the server from the request's token.
 2. **No feature that increases the number of concepts a session must memorize.** The success metrics
    are writes per session and how much prose discipline gets replaced. Add tools and the tail of the
    discipline (handoff, followup registration, release) is what drops first.

@@ -45,6 +45,7 @@ import (
 type routeSite struct {
 	file string
 	line int
+	path string // 등록된 그대로의 경로(/api/v1 접두 포함) - 키는 접두를 벗긴 것이라 실제로 요청을 보낼 자리는 이것이다
 }
 
 func (s routeSite) String() string { return fmt.Sprintf("%s:%d", filepath.Base(s.file), s.line) }
@@ -124,6 +125,7 @@ func registeredRoutes(t *testing.T) map[string]routeSite {
 			if len(fields) != 2 {
 				return true // 메서드 없는 폴백(`"/"`) — 위 ★ 참고
 			}
+			site.path = fields[1]
 			out[fields[0]+" "+stripAPIPrefix(fields[1])] = site
 			return true
 		})

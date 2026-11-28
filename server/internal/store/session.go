@@ -121,10 +121,10 @@ func (t *Tx) OpenSessionAs(project, machineID, worktree, ccSessionID, label, har
 	// UNIQUE 위반은 그대로 올린다. 여기 오는 유일한 경로는 위 조회 이후 남이 같은
 	// 3중키를 넣은 것인데, 이 트랜잭션은 BEGIN IMMEDIATE 라 그 창이 없다.
 	if _, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO session(id, project, machine_id, worktree, cc_session_id, label, state, blocked_why, opened_at, harness)
-		VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+		INSERT INTO session(id, project, machine_id, worktree, cc_session_id, label, state, blocked_why, opened_at, harness, account_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
 		s.ID, s.Project, s.MachineID, s.Worktree, s.CCSessionID, nullStr(s.Label),
-		string(s.State), fmtTime(s.OpenedAt), nullStr(s.Harness)); err != nil {
+		string(s.State), fmtTime(s.OpenedAt), nullStr(s.Harness), t.author()); err != nil {
 		return model.Session{}, false, writeErr(err, writeTarget{
 			Target: TargetSession, Project: project, ID: s.ID,
 			RefHint: fmt.Sprintf("프로젝트 %s · 머신 %s", clip(project, 64), clip(machineID, 64)),

@@ -255,6 +255,9 @@ type Item struct {
 	CreatedAt   time.Time
 	ClosedAt    *time.Time
 	After       []After
+	// CreatedSession 은 이 항목을 만든 세션이다(item.created_session, 쓰기만 - 읽기는 안 채운다). 비면 세션 없이 만든 것이다.
+	// 만든 계정(item.created_by)은 칸이 없다 - 저장 계층이 쓰기 ctx 의 주체에서 채운다.
+	CreatedSession string
 }
 
 // ItemRevision 은 항목 본문의 개정 이력 한 행이다(증분 016, 추가 전용).

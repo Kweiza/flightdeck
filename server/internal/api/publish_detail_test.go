@@ -416,7 +416,13 @@ func TestClaimReclaimEventCarriesItemAndActor(t *testing.T) {
 	ev2 := nextEvent(t, sub)
 
 	pairAxis(t, "item", ev1, ev2, "rc-one", "rc-two")
-	pairAxis(t, "actor", ev1, ev2, "사람-가", "사람-나")
+	// 본문의 actor 는 자기 신고(claimed_actor)로만 실리고, actor 는 주체(무인증 조립이라 anonymous)다 - 본문이 덮지 못한다.
+	pairAxis(t, "claimed_actor", ev1, ev2, "사람-가", "사람-나")
+	for i, ev := range []Event{ev1, ev2} {
+		if ev.Detail["actor"] != "anonymous" {
+			t.Errorf("%d번째 이벤트의 actor 가 %#v 다 - 주체(anonymous)여야 한다", i+1, ev.Detail["actor"])
+		}
+	}
 }
 
 // TestItemFinishEventCarriesItemModeFollowupsAndReleased 는 item.finish 의 네 값을 못박는다.
@@ -632,7 +638,13 @@ func TestLaneReleaseEventCarriesRowHeldAndActor(t *testing.T) {
 
 	pairAxis(t, "row", ev1, ev2, intOf(t, held, "row_id"), intOf(t, wait, "row_id"))
 	pairAxis(t, "held_release", ev1, ev2, true, false) // 점유 회수 / 대기 행 회수
-	pairAxis(t, "actor", ev1, ev2, "사람-가", "사람-나")
+	// 본문의 actor 는 자기 신고(claimed_actor)로만 실리고, actor 는 주체(무인증 조립이라 anonymous)다 - 본문이 덮지 못한다.
+	pairAxis(t, "claimed_actor", ev1, ev2, "사람-가", "사람-나")
+	for i, ev := range []Event{ev1, ev2} {
+		if ev.Detail["actor"] != "anonymous" {
+			t.Errorf("%d번째 이벤트의 actor 가 %#v 다 - 주체(anonymous)여야 한다", i+1, ev.Detail["actor"])
+		}
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

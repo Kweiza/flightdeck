@@ -303,7 +303,7 @@ func TestDeviceAndSessionCredentials(t *testing.T) {
 			t.Errorf("%s: 기기 토큰 %+v", mode, d)
 		}
 		d = g.Authenticate(ctx, Request{SessionCookie: ses, ScreenPath: true})
-		if !d.OK || d.Principal != (Principal{Kind: KindWeb, AccountID: "a1", Role: RoleAdmin, WebSession: Hash(ses), ExpiresAt: t0.Add(time.Hour)}) {
+		if !d.OK || d.Principal != (Principal{Kind: KindWeb, AccountID: "a1", Role: RoleAdmin, WebSession: Hash(ses), ExpiresAt: t0.Add(time.Hour), Screen: true}) {
 			t.Errorf("%s: 세션 쿠키 %+v", mode, d)
 		}
 	}
@@ -401,6 +401,25 @@ func TestJudgeLogin(t *testing.T) {
 	for _, bad := range []string{"", "Admin", "-x", ".x", "a b", "a/b", "가나", strings.Repeat("a", loginMax+1), "a\x00"} {
 		if err := JudgeLogin(bad); err == nil {
 			t.Errorf("JudgeLogin(%q) 가 받았다", bad)
+		}
+	}
+}
+
+// TestLabelComesOnlyFromThePrincipal 은 Label 의 순수 계약이다: 행위자 이름은 주체에서만 나오고 빈 글이 아니다.
+func TestLabelComesOnlyFromThePrincipal(t *testing.T) {
+	for _, c := range []struct {
+		p    Principal
+		want string
+	}{
+		{Principal{Kind: KindDevice, AccountID: "a1", MachineID: "m1", Role: RoleAdmin}, "account:a1 machine:m1"},
+		{Principal{Kind: KindWeb, AccountID: "a1", WebSession: "h", Role: RoleMember}, "account:a1"},
+		{Principal{Kind: KindShared, Role: RoleAdmin}, "shared"},
+		{Principal{Kind: KindAnonymous, Role: RoleAdmin}, "anonymous"},
+		{Principal{Kind: KindBootstrap}, "bootstrap"},
+		{Principal{}, "unknown"},
+	} {
+		if got := c.p.Label(); got != c.want {
+			t.Errorf("Label(%+v) = %q, %q 여야 한다", c.p, got, c.want)
 		}
 	}
 }

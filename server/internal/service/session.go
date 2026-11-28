@@ -142,6 +142,12 @@ func PickDefaultBranch(declared string, refs []model.RefState, headBranch string
 func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (SessionResult, error) {
 	var res SessionResult
 
+	// ★ 기기는 토큰에서 온다(machineOf) - 3중키 되찾기 · 판정 · 등록이 모두 이 값을 쓰므로 맨 앞이다. 기기 토큰이면 요청의
+	//   machine_id 는 자기 신고로만 남고(session.open 의 claimed_machine), 이름(hostname)도 기기 행의 것을 둔다.
+	claimedMachine := in.MachineID
+	machine, fromToken := machineOf(principalOf(ctx), in.MachineID)
+	in.MachineID = machine
+
 	// ★ 프로젝트 좌표가 **비어 오면 3중키로 되찾는다** — 판정보다 앞이다.
 	//
 	// 되찾기는 지어내기가 아니다. 세션 정체는 (machine, worktree, cc_session) 3중키이고
@@ -210,10 +216,14 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	var divergences []Divergence
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		// 시도를 먼저 예약한다 — 롤백돼도 남는다.
-		t.LogEvent("session.open", in.Project, "", map[string]any{
+		opened := map[string]any{
 			"worktree": clip(in.Worktree, 200), "machine": clip(in.MachineID, 64),
 			"cc_session": clip(in.CCSessionID, 64),
-		})
+		}
+		if fromToken && claimedMachine != "" && claimedMachine != in.MachineID {
+			opened["claimed_machine"] = clip(claimedMachine, 64)
+		}
+		t.LogEvent("session.open", in.Project, "", opened)
 		p, err := t.GetProject(in.Project)
 		switch {
 		case err == nil:
@@ -318,7 +328,13 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 			return err
 		}
 
-		if err := t.UpsertMachine(model.Machine{
+		// 기기 토큰의 기기는 행이 이미 있다(토큰이 그 행에서 풀렸다) - 이름은 기기 행의 것이라 마지막 본 시각만 고친다.
+		// 기기가 토큰에서 오지 않은 주체(전환 단계)는 지금처럼 요청이 적은 기기 · 이름으로 행을 만들거나 고친다.
+		if fromToken {
+			if err := t.TouchMachine(in.MachineID, now); err != nil {
+				return err
+			}
+		} else if err := t.UpsertMachine(model.Machine{
 			ID: in.MachineID, Hostname: in.Hostname, LastSeen: now,
 		}); err != nil {
 			return err
@@ -711,7 +727,10 @@ func (s *Service) Rekey(ctx context.Context, sessionID, ccSessionID string) (mod
 // OpenSession 과 달리 파생(branch·head·ahead)을 안 붙인다 — 이 조회를 부르는 자리는
 // 복구 갈래이고 거기서 필요한 것은 "그 카드가 있느냐"와 그 id 뿐이다. 파생을 붙이면
 // 가장 잦은 훅 경로에 git 호출이 는다.
+//
+// 기기는 토큰에서 온다(machineOf) - 기기 토큰이면 요청의 machine 은 버린다(남의 기기 3중키로 카드를 찾는 길을 막는다).
 func (s *Service) FindSession(ctx context.Context, machineID, worktree, ccSessionID string) (model.Session, error) {
+	machineID, _ = machineOf(principalOf(ctx), machineID)
 	return s.st.FindSession(ctx, machineID, worktree, ccSessionID)
 }
 

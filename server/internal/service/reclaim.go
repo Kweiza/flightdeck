@@ -71,7 +71,9 @@ func signalObservation(at *time.Time, observed bool, now time.Time) string {
 // 세션을 요구하지 않는다(레인 회수와 같은 판정) — 회수하는 사람은 대개 그 세션이
 // 아니고, 그 세션은 이미 죽었다. MCP 의 pick 이 steal_reason 을 거절하는 것과 한 쌍이다:
 // 회수는 세션의 도구가 아니라 사람의 표면이다.
-func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, actor, reason string) (ClaimReclaimResult, error) {
+//
+// 행위자는 ctx 의 주체다(principalOf). claimed 는 요청 본문이 적은 이름(CLI 의 --actor)이고 자기 신고로만 남는다.
+func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, claimed, reason string) (ClaimReclaimResult, error) {
 	if strings.TrimSpace(project) == "" {
 		return ClaimReclaimResult{}, &RefusedError{What: "claim release", Reason: "project 가 비었다"}
 	}
@@ -86,6 +88,7 @@ func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, actor, reas
 			Guidance: "사유가 원장에 안 남는 회수는 나중에 되짚을 수 없다 — 신호 나이·발자국 등 무엇을 보고 회수하는지를 적어라."}
 	}
 	now := s.now()
+	who := principalOf(ctx)
 
 	// 관측(트랜잭션 밖): 점유자와 그 신호. **정체의 권위가 아니다** — 권위는 아래
 	// 트랜잭션 안의 LiveClaim 이다. 이 관측은 (a) 판단 본문에 적을 신호 나이와
@@ -117,9 +120,9 @@ func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, actor, reas
 		// 아무도 모른다"가 다음 조사에서 안 보인다). holder 는 트랜잭션 안 정체다:
 		// 살아 있는 선점이 없으면 **빈 값** — 반납된 옛 점유자를 실으면 실패 시도가
 		// 옛 세션의 것으로 읽힌다.
-		t.LogEvent("claim.reclaim", project, "", map[string]any{
-			"item": itemID, "holder": clip(holder, 64), "actor": clip(actor, 64), "bytes": len(reason),
-		})
+		t.LogEvent("claim.reclaim", project, "", ActorPayload(who, claimed, map[string]any{
+			"item": itemID, "holder": clip(holder, 64), "bytes": len(reason),
+		}))
 		if lerr != nil {
 			return lerr
 		}
@@ -130,20 +133,12 @@ func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, actor, reas
 			return err
 		}
 
-		// 행위자 문장은 레인 회수(landing.go 의 releaseBody)와 같은 두 갈래다 —
-		// 빈 actor 는 대시보드 폼이고, 채워진 actor 는 CLI 가 셸 좌표로 채운 것이다.
-		// 갈래를 안 가르면 셸에서 부른 회수가 "대시보드가 눌렀다"로 영구히 남는다.
-		actorLine := "행위자: 대시보드(사람). 세션이 아니라 사람이 누른 것이므로 session_id 는 비어 있다."
-		if strings.TrimSpace(actor) != "" {
-			actorLine = fmt.Sprintf("행위자: %s. 세션 id 인지 사람 이름인지 서버는 구분하지 않으므로 "+
-				"judgment.session_id 는 비운다.", actor)
-		}
 		// 정체(점유자·선점 시각)는 트랜잭션 안 값으로 적는다 — 위 대조를 지나
 		// obsSignal 의 신호 관측도 같은 세션의 것임이 확정된 상태다.
 		body := fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s (나이 %s)\n%s\n사유: %s\n%s\n"+
 			"★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.",
 			itemID, holder, live.At.Format(time.RFC3339), now.Sub(live.At).Round(time.Second),
-			obsSignal, reason, actorLine)
+			obsSignal, reason, actorLine(who, claimed))
 
 		j, err := t.AddJudgment(model.Judgment{
 			Project: project, Kind: model.JudgmentDecision, At: now,
@@ -166,7 +161,7 @@ func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, actor, reas
 	}
 	s.log.InfoContext(ctx, "선점 회수",
 		"project", clip(project, 64), "item", clip(itemID, 64),
-		"holder", clip(out.Holder, 64), "actor", clip(actor, 64))
+		"holder", clip(out.Holder, 64), "actor", clip(who.Label(), 120))
 	return out, nil
 }
 

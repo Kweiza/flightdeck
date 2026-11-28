@@ -371,9 +371,9 @@ func TestLaneReleaseIsTheOnlyWayOutOfAStuckLane(t *testing.T) {
 		t.Fatalf("회수 판단에 사유가 없다:\n%s", body)
 	}
 	// ★ **actor 가 이 이음매에서 가장 조용한 축이다.** 이름이 어긋나 빈 값으로 도착하면
-	//   서버는 오류 없이 "행위자: 대시보드(사람)" 라고 적는다 — 거짓 사실이 불변 기록에
-	//   영구히 박히고, 아무 시험도 안 걸린다.
-	if !strings.Contains(body, "행위자: 당번-아론") {
+	//   서버는 오류 없이 자기 신고를 빼고 적는다 — 계정이 없는 주체(전환 단계)의 회수는 누구였는지가
+	//   불변 기록에서 영구히 빠지고, 아무 시험도 안 걸린다. 행위자는 주체이고 이 값은 「자기 신고」다.
+	if !strings.Contains(body, "자기 신고: 당번-아론") {
 		t.Fatalf("회수한 사람이 판단에 안 남았다 — wire 의 actor 필드 이름을 의심해라:\n%s", body)
 	}
 
@@ -416,7 +416,7 @@ func TestLaneReleaseWithoutActorFlagStillRecordsWhoDidIt(t *testing.T) {
 		t.Fatalf("판단이 %d건 늘었다 — 1건이어야 한다", len(js)-before)
 	}
 	body := js[len(js)-1].Body
-	if !strings.Contains(body, "행위자: 당번유저@") {
+	if !strings.Contains(body, "자기 신고: 당번유저@") {
 		t.Fatalf("셸 좌표가 판단에 안 남았다 — laneActor 폴백이 서버까지 안 간다:\n%s", body)
 	}
 	// ★ 진짜 단정: 거짓 문장이 **안** 들어갔다.

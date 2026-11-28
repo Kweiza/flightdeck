@@ -108,10 +108,10 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 	// "" 라는 없는 키를 찾다 실패하고, 그 실패는 "값을 안 준 것"과 구분되지 않는다
 	// (nullStr 이 도처에서 같은 일을 한다).
 	if _, err := t.tx.ExecContext(t.ctx,
-		`INSERT INTO item_revision(project, item_id, rev, at, session_id, title, body, paths, reason)
-		 VALUES (?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO item_revision(project, item_id, rev, at, session_id, title, body, paths, reason, author)
+		 VALUES (?,?,?,?,?,?,?,?,?,?)`,
 		project, itemID, rev, fmtTime(nowStamp()), nullStr(sessionID),
-		before.Title, before.Body, beforePathsJSON, p.Reason); err != nil {
+		before.Title, before.Body, beforePathsJSON, p.Reason, t.author()); err != nil {
 		// ★ 맨 오류로 올리면 안 된다. 여기로 오는 갈래 둘이 전부 호출자가 고칠 거리다 —
 		//   등록 안 된 세션 id → FK 787(ClaimItem 이 이미 같은 형태로 접는다) ·
 		//   두 세션의 동시 amend 로 rev 가 겹침 → PK 1555(nextItemRev 주석이 적은 그 갈래).

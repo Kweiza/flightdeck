@@ -156,11 +156,13 @@ func (t *Tx) AddItem(it model.Item) error {
 	}
 
 	if _, err := t.tx.ExecContext(t.ctx, `
-		INSERT INTO item(project, id, title, body, paths, labels, state, close_reason, landed_ref, created_at, closed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO item(project, id, title, body, paths, labels, state, close_reason, landed_ref, created_at, closed_at,
+		                 created_by, created_session)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.Project, it.ID, it.Title, it.Body, pathsJSON, labelsJSON,
 		string(it.State), nullStr(it.CloseReason), nullStr(it.LandedRef),
-		fmtTime(it.CreatedAt), nullTimePtr(it.ClosedAt)); err != nil {
+		fmtTime(it.CreatedAt), nullTimePtr(it.ClosedAt),
+		t.author(), nullStr(it.CreatedSession)); err != nil {
 		// 중복 id 는 오타·재등록에서 흔한 **정상적인 거절**이다 — 타입 있는 오류로 올려야
 		// 표면이 409 로 접고 처방을 낼 수 있다. 그대로 올리면 500 이 되고,
 		// 500 은 멱등 표에 안 남아 재시도가 계속 하류로 들어간다.

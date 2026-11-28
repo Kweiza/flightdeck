@@ -116,7 +116,7 @@ func TestReclaimClaimReleasesAndLeavesDecisionJudgment(t *testing.T) {
 	if res.JudgmentID != dec.ID {
 		t.Errorf("결과의 판단 id 가 실물과 다르다: %s vs %s", res.JudgmentID, dec.ID)
 	}
-	for _, want := range []string{"x", sess.ID, "무신호 20시간", "행위자: 운영자-갑", "마지막 신호"} {
+	for _, want := range []string{"x", sess.ID, "무신호 20시간", "자기 신고: 운영자-갑", "마지막 신호"} {
 		if !strings.Contains(dec.Body+dec.Title, want) {
 			t.Errorf("판단 본문에 %q 가 없다:\n%s", want, dec.Body)
 		}

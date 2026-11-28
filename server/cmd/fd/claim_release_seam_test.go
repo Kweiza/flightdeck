@@ -84,9 +84,9 @@ func TestClaimReleaseFreesADeadSessionsClaim(t *testing.T) {
 		"무신호 20시간 — 보드 근거로 회수", // 사유
 		sess.ID,  // 점유자
 		"마지막 신호") // 신호 관측 — 이 회수가 무엇을 보고 한 판정인지
-	// ★ actor 폴백이 이 이음매에서 가장 조용한 축이다 — 빈 값으로 도착하면 서버는
-	//   "행위자: 대시보드(사람)"라고 적고, 셸에서 부른 회수가 원장에 거짓으로 남는다.
-	if !strings.Contains(body, "행위자: 당번유저@") {
+	// ★ actor 폴백이 이 이음매에서 가장 조용한 축이다 — 빈 값으로 도착하면 자기 신고가 빠져, 계정이 없는 주체
+	//   (전환 단계)로 셸에서 부른 회수가 누구였는지 원장에 안 남는다. 행위자는 주체이고 이 값은 「자기 신고」다.
+	if !strings.Contains(body, "자기 신고: 당번유저@") {
 		t.Fatalf("셸 좌표가 판단에 안 남았다 — wire 의 actor 필드 이름을 의심해라:\n%s", body)
 	}
 	if strings.Contains(body, "대시보드(사람)") {

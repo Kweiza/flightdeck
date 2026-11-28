@@ -139,7 +139,7 @@ func (s *server) handleLandingQueue(w http.ResponseWriter, r *http.Request) {
 // 물린 레인을 그 세션 이름으로 풀게 만들면 탈출구가 없다.
 type laneReleaseRequest struct {
 	Project string `json:"project"`
-	Actor   string `json:"actor" nul:"text"`  // 누가 회수했나. 판단 본문에 그대로 남는다
+	Actor   string `json:"actor" nul:"text"`  // 자기 신고(누가 회수했다고 적었나). 행위자는 주체다 - 이 값은 판단 본문의 「자기 신고」로만 남는다
 	Reason  string `json:"reason" nul:"text"` // 왜. **비면 service 가 거절한다**
 }
 
@@ -175,8 +175,8 @@ func (s *server) handleReleaseLaneRow(w http.ResponseWriter, r *http.Request) {
 	//	같은 키가 두 가지 타입을 뜻하고, str("state") 로 읽는 이 레포의 관용적 소비자는
 	//	조용히 빈 문자열을 받는다. → "held_release"
 	//	"mode" 는 형제에서 acquire|report|leave 다. 사람 이름의 자리가 아니다. → "actor"
-	s.publish(r, "lane.release", req.Project, res.SessionID, map[string]any{
-		"row": res.RowID, "held_release": res.HeldRelease, "actor": clip(req.Actor, 64),
-	})
+	s.publish(r, "lane.release", req.Project, res.SessionID, service.ActorPayload(principal(r), req.Actor, map[string]any{
+		"row": res.RowID, "held_release": res.HeldRelease,
+	}))
 	s.writeJSON(w, r, http.StatusOK, res)
 }
