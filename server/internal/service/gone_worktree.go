@@ -13,7 +13,8 @@ import (
 // 워크트리가 서버에서 사라진 카드를 **표시만** 한다 - 설계 §4 「세션은 어떻게 닫히나」의 셋째 경로(고침 2 의 막음 1 로 닫기를 뺐다).
 //
 // ★ 판정은 judge/gone_worktree.go 에 있다. 이 파일은 관측(git 목록 · lstat)을 모아 넘기고 그 결과를 카드의 표시
-// (SessionCard.WorktreeGoneOnServer)로 옮긴다. **원장에 쓰지 않는다.**
+// (SessionCard.WorktreeGoneOnServer)로 옮긴다. **세션 · 항목 · 이벤트를 쓰지 않는다**(보드 파생은 파생 캐시 ref_state · change_set 만
+// 채운다 - git 에서 다시 읽을 수 있는 값이고 소유권 · 세션 상태를 안 바꾼다).
 //
 // ★★ 왜 조회가 닫지 않나. 서버 디스크에서 사라졌다는 것은 **서버의** 관측이다 - 그 기기에서 사라졌다는 증거가 아니다(컨테이너
 // 서버의 마운트 · 다른 기기의 체크아웃 · 이동). 그리고 보드 GET 은 공용 표면이라(무인증 화면 · 다른 계정 · 같은 계정의 다른 기기)
@@ -24,8 +25,9 @@ import (
 //	열린 채 이 표시를 달고 나가고, 사람(또는 그 기기)이 fd close 로 닫는다. 그 길이 생기면 store.Tx.CloseSessionWhoseWorktreeIsGone ·
 //	judge.MayCloseGoneCard · judge.PriorAutoCloseAllows 가 그 판정 · 쓰기의 재료다(조회에서는 안 부른다).
 //
-//	표시한 카드는 git 파생의 미커밋 두 축을 **안 탄다**(sessionCardsAndRoots). 사라진 워크트리의 status 는 반드시 실패하고, 그
-//	실패는 원인이 이미 표시로 나간 것이라 보드를 낡음으로 만들 근거가 아니다.
+//	표시한 카드는 git 파생의 미커밋 두 축을 **안 탄다**(sessionCardsAndRoots - 사라진 워크트리의 status 는 반드시 실패한다). 대신
+//	그 카드의 미커밋 경로 축(uncommitted:<세션>)을 **못 읽은 파생 축으로 센다** - 서버에서 안 보이는 것이 그 기기에 없다는 뜻이
+//	아니라서, 그 기기에서 진행 중인 미커밋 편집이 겹침 판정에 안 들어간다. 안 세면 pick · 보드가 「겹침: 없음」을 신선한 사실로 낸다.
 
 // worktreeList 는 `git worktree list` 한 번의 결과다.
 //

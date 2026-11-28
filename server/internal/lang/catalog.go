@@ -55,6 +55,8 @@ var catalog = [][2]string{
 	{"── 꼬리 ──", "── tail ──"},
 	{"알림: 다른 세션이 남긴 ask·blocked 가 없다.", "Notices: no ask or blocked left by other sessions."},
 	{"겹침: 이 도구는 경로 축을 읽지 않았다 — board 나 pick 이 그 축을 읽는다", "Overlap: this tool does not read the path axis — board and pick do"},
+	{"겹침: 0건이지만 없음이 아니다 — 경로를 못 읽은 카드가 있다(파생 낡음 - 위 「못 읽은 파생」의 uncommitted · changed-paths · merge-base · worktrees 축) — 그 카드의 편집은 판정에 안 들어갔다, 0 이라는 뜻이 아니다", "Overlap: 0, but not none — a card's paths could not be read (derivation stale — see the uncommitted · changed-paths · merge-base · worktrees axes under unread derivations above) — that card's edits were not judged, so this is not zero"},
+	{"겹침: 경로를 못 읽은 카드가 있다(파생 낡음 - 위 「못 읽은 파생」의 uncommitted · changed-paths · merge-base · worktrees 축) — 그 카드의 편집은 판정에 안 들어갔다, 0 이라는 뜻이 아니다", "Overlap: a card's paths could not be read (derivation stale — see the uncommitted · changed-paths · merge-base · worktrees axes under unread derivations above) — that card's edits were not judged, so this is not zero"},
 	{"겹침: 없음 — 살아 있는 세션 어느 것과도 경로가 안 겹친다.", "Overlap: none — no live session's paths intersect."},
 	{"add · {w} 를 **프로젝트 {w}** 의 큐에 넣었다 [{w}]", "add · queued {1} in **project {2}** [{3}]"},
 	{"이 id 가 그대로 브랜치 이름이 된다: {$}", "This id becomes the branch name as is: {1}"},

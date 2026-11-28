@@ -507,7 +507,8 @@ func (s *Service) RecentNotes(ctx context.Context, project string, limit int) ([
 // 경로(footprint ∪ change_set ∪ 미커밋). 셋 다 실패해도 세션 행은 남는다.
 //
 // 워크트리가 서버에서 사라진 카드는 닫지 않고 표시한다(SessionCard.WorktreeGoneOnServer - gone_worktree.go 머리말이 근거를
-// 적는다). **이 함수는 카드 상태를 바꾸지 않는다** - 보드 GET 이 이 길을 지난다.
+// 적는다). **이 함수는 세션 · 항목 · 이벤트를 쓰지 않는다**(파생 캐시 ref_state · change_set 만 채운다) - 보드 GET 이 이 길을 지난다.
+// 표시한 카드의 미커밋 축은 못 읽은 파생 축으로 센다(아래 조립의 그 갈래).
 func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, cut time.Time, self string, mode readMode, d *derive) ([]SessionCard, []string, error) {
 	// ★ 이 함수가 이 서버에서 가장 비싼 일이다, `git worktree list` 한 번 + 서로 다른 브랜치마다
 	//   MergeBase·ChangedPaths·AheadBehind, 서로 다른 워크트리마다 UncommittedPaths·UncommittedDelta
@@ -645,9 +646,13 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 				}
 			}
 			if card.WorktreeGoneOnServer != "" {
-				// 서버에서 사라진 워크트리의 미커밋 축은 안 읽었다(위 목록에서 뺐다). 파생 실패로 세지 않는다 - 보드를 낡음으로 만들
-				// 근거가 아니고, 원인은 카드의 표시(WorktreeGoneOnServer)와 이 카드 사유가 나른다.
-				fails = append(fails, "워크트리가 서버에서 안 보인다(서버는 닫지 않는다 - 끝났으면 fd close)")
+				// 서버에서 사라진 워크트리의 미커밋 축은 안 읽었다(위 목록에서 뺐다 - status 는 반드시 실패한다). 그래도 **못 읽은 파생
+				// 축으로 센다.** 서버에서 안 보인다는 것은 그 기기에 없다는 뜻이 아니다(다른 기기의 체크아웃 · 컨테이너 마운트 밖) - 그
+				// 기기에서 미커밋 편집이 진행 중이면 그 경로는 겹침 판정에 안 들어간다. 안 세면 pick · 보드가 「겹침: 없음」을 신선한
+				// 사실로 낸다. 축 이름은 미커밋 경로 축 그대로다(uncommitted:<세션>) - 같은 결손을 다른 이름으로 부르지 않는다.
+				d.note("uncommitted:"+clip(card.View.Session.ID, 64),
+					"워크트리가 서버에서 안 보여 미커밋 경로를 못 읽었다 - 그 기기의 미커밋 편집은 겹침 판정에 안 들어간다: "+card.WorktreeGoneOnServer)
+				fails = append(fails, "워크트리가 서버에서 안 보여 미커밋 경로를 못 읽었다(서버는 닫지 않는다 - 끝났으면 fd close)")
 			} else {
 				sn := states[filepath.Clean(card.View.Session.Worktree)]
 				d.observed(sn.at)

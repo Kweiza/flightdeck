@@ -18,7 +18,8 @@ import (
 // 워크트리가 서버에서 사라진 카드를 서버가 **표시만** 한다 - **실물 저장소**로 잰다(설계 §4 셋째 경로, 고침 2 의 막음 1).
 //
 // ★ 조건 하나씩의 잠금은 judge/gone_worktree_test.go 에 있다. 여기서는 **배선과 결말**을 잰다 - 어느 주체의 조회도 카드를 안
-// 닫고 원장에 아무것도 안 쓰나 · 사라진 카드만 표시되나 · 같은 응답이 모순되지 않나.
+// 닫고 세션 · 항목 · 선점 · 이벤트를 안 쓰나(파생 캐시 ref_state · change_set 만 채운다) · 사라진 카드만 표시되나 · 그 카드의 미커밋
+// 축이 못 읽은 축으로 세지나.
 
 // newRepoWithConventionWorktree 는 저장소 하나와 **관례 자리**의 워크트리 하나를 만든다.
 //
@@ -72,17 +73,26 @@ func gone(t *testing.T) (s *Service, st *store.Store, repo, wt, mainID, ghostID 
 	return
 }
 
-// ledgerRows 는 원장의 쓰기 표면(event · session) 행 수와 세션 상태를 한 값으로 접는다 - 조회 전후가 같아야 한다.
+// ledgerRows 는 보드 조회가 쓰면 안 되는 표(세션 · 항목 · 선점 · 이벤트)의 행 수와 상태를 한 값으로 접는다 - 조회 전후가 같아야
+// 한다. 파생 캐시(ref_state · change_set)는 뺀다 - git 에서 다시 읽을 수 있는 값이고, 보드 파생이 처음 읽은 커밋 쌍을 채운다.
 func ledgerRows(t *testing.T, st *store.Store) string {
 	t.Helper()
-	var ev, done int
-	if err := st.DB().QueryRow(`SELECT count(*) FROM event`).Scan(&ev); err != nil {
-		t.Fatal(err)
+	q := func(sql string) string {
+		var n int
+		if err := st.DB().QueryRow(sql).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		return fmt.Sprint(n)
 	}
-	if err := st.DB().QueryRow(`SELECT count(*) FROM session WHERE state <> 'active'`).Scan(&done); err != nil {
-		t.Fatal(err)
-	}
-	return fmt.Sprintf("event=%d 닫힘=%d", ev, done)
+	return strings.Join([]string{
+		"event=" + q(`SELECT count(*) FROM event`),
+		"session=" + q(`SELECT count(*) FROM session`),
+		"닫힘=" + q(`SELECT count(*) FROM session WHERE state <> 'active'`),
+		"item=" + q(`SELECT count(*) FROM item`),
+		"item-open=" + q(`SELECT count(*) FROM item WHERE state = 'open'`),
+		"claim=" + q(`SELECT count(*) FROM claim`),
+		"claim-live=" + q(`SELECT count(*) FROM claim WHERE released_at IS NULL`),
+	}, " ")
 }
 
 func goneMark(view BoardView, id string) (string, bool) {
@@ -96,8 +106,8 @@ func goneMark(view BoardView, id string) (string, bool) {
 
 // TestBoardNeverClosesAGoneWorktreeCardFromAnyReader 는 막음 1 의 재현이다: 보드 GET 이 서버 디스크를 보고 카드를 닫았다(그 카드의
 // 기기가 보낸 조회여도 근거는 서버 디스크다). 이제 **어느 주체의 조회도**(그 카드의 기기 · 같은 계정 다른 기기 · 다른 계정 · 화면 ·
-// 주체 없는 서버 안 호출) 카드를 닫지 않고 원장에 아무것도 안 쓰며, 카드는 「서버에서 안 보임」 표시를 달고 나간다. pick 의 카드
-// 파생(겹침 꼬리)도 같은 길이라 함께 잰다.
+// 주체 없는 서버 안 호출) 카드를 닫지 않고 세션 · 항목 · 선점 · 이벤트를 안 쓰며(ledgerRows), 카드는 「서버에서 안 보임」 표시를
+// 달고 나간다. pick 의 카드 파생(겹침 꼬리)도 같은 길이라 함께 잰다.
 func TestBoardNeverClosesAGoneWorktreeCardFromAnyReader(t *testing.T) {
 	s, st, _, wt, mainID, ghostID := gone(t)
 	addItem(t, s, "p", "it-next", nil, nil)
@@ -115,7 +125,7 @@ func TestBoardNeverClosesAGoneWorktreeCardFromAnyReader(t *testing.T) {
 			t.Fatalf("%s: 보드 실패: %v", name, err)
 		}
 		if after := ledgerRows(t, st); after != before {
-			t.Fatalf("%s 의 보드 조회가 원장에 썼다: %s → %s", name, before, after)
+			t.Fatalf("%s 의 보드 조회가 세션 · 항목 · 선점 · 이벤트를 바꿨다: %s → %s", name, before, after)
 		}
 		if got := sessionState(t, st, ghostID); got.State != model.SessionActive {
 			t.Fatalf("%s 의 보드 조회가 카드를 %q 로 바꿨다 - 조회는 닫지 않는다", name, got.State)
@@ -140,27 +150,52 @@ func TestBoardNeverClosesAGoneWorktreeCardFromAnyReader(t *testing.T) {
 	}
 }
 
-// ★ 표시한 카드는 미커밋 두 축을 안 읽는다 - 사라진 워크트리의 status 는 반드시 실패하고, 그 원인은 이미 표시로 나갔다. 그 실패를
-// 파생 실패로 세면 사라진 카드 하나가 보드 전체를 낡음으로 만든다.
-func TestBoardMarksTheGoneCardWithoutADeriveFailureForIt(t *testing.T) {
+// TestGoneCardCountsAsAnUnreadAxisSoPickDoesNotSayNoOverlap 는 고침 3 의 막음 2 다: 표시한 카드는 미커밋 두 축을 안 읽는다(사라진
+// 워크트리의 status 는 반드시 실패한다). 앞 판은 그 결손을 파생 실패로 안 세 - 서버에서 안 보이는 카드의 기기가 같은 파일을 미커밋으로
+// 고치고 있어도 - pick 이 낡음 없이 겹침 0건을 냈다(꼬리 「겹침: 없음」). 이제 그 카드의 미커밋 경로 축(uncommitted:<세션>)이
+// 못 읽은 파생 축으로 세져 보드 · pick 이 낡음을 낸다. 규모 축(uncommitted-delta)은 세지 않는다 - 결손은 하나다.
+func TestGoneCardCountsAsAnUnreadAxisSoPickDoesNotSayNoOverlap(t *testing.T) {
 	s, _, _, _, mainID, ghostID := gone(t)
+	addItem(t, s, "p", "it-next", []string{"shared/x.go"}, nil)
+	axis := "uncommitted:" + ghostID
+	countAxis := func(fs []DerivedFailure) (n, delta int) {
+		for _, f := range fs {
+			switch f.Axis {
+			case axis:
+				n++
+				if !strings.Contains(f.Detail, "서버에서 안 보여") || !strings.Contains(f.Detail, "git worktree list 에 없고") {
+					t.Errorf("못 읽은 축의 사유가 원인 · 근거를 안 말한다: %q", f.Detail)
+				}
+			case "uncommitted-delta:" + ghostID:
+				delta++
+			}
+		}
+		return
+	}
 
 	view, err := s.Board(ctx(), "p", BoardOptions{Self: mainID})
 	if err != nil {
 		t.Fatalf("보드 실패: %v", err)
 	}
-	for _, f := range view.Failures {
-		if strings.Contains(f.Axis, ghostID) {
-			t.Fatalf("표시한 카드가 파생 실패로 또 떴다: %s - %s", f.Axis, f.Detail)
-		}
+	if n, delta := countAxis(view.Failures); n != 1 || delta != 0 {
+		t.Fatalf("보드: 표시한 카드의 미커밋 축 %d건 · 규모 축 %d건이다 - 1 · 0 이어야 한다: %+v", n, delta, view.Failures)
 	}
-	if view.Freshness.Stale {
-		t.Fatalf("표시한 카드 말고는 읽을 수 있는 저장소인데 낡음으로 나왔다: %+v", view.Failures)
+	if !view.Freshness.Stale {
+		t.Fatalf("보드: 서버에서 안 보이는 카드가 있는데 낡음이 아니다: %+v", view.Freshness)
 	}
 	for _, c := range view.Sessions {
 		if c.View.Session.ID == ghostID && !strings.Contains(c.DeriveError, "fd close") {
 			t.Fatalf("표시한 카드의 사유가 할 일을 안 말한다: %q", c.DeriveError)
 		}
+	}
+
+	res, err := s.Pick(ctx(), PickInput{Project: "p", SessionID: mainID, ItemID: "it-next"})
+	if err != nil {
+		t.Fatalf("선점 실패: %v", err)
+	}
+	if n, _ := countAxis(res.Derived.Failures); n != 1 || !res.Derived.Freshness.Stale {
+		t.Fatalf("pick: 표시한 카드의 미커밋 축 %d건 · 낡음 %v 다 - 겹침 0건(%d)을 신선한 사실로 낸다: %+v",
+			n, res.Derived.Freshness.Stale, len(res.Overlaps), res.Derived.Failures)
 	}
 }
 

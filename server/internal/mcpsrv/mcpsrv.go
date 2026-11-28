@@ -755,10 +755,11 @@ func (s *Server) toolBoard(ctx context.Context, sessionID string, raw json.RawMe
 		// self 는 위에서 이미 구한 openedIdentity 다 — 이 프로세스가 **실제로 연 카드**의
 		// 좌표라, 표류 배너가 쓰는 것과 같은 기준점이다. 둘이 갈리면 배너는 "갈렸다"고
 		// 하는데 겹침은 형제를 못 빼는 상태가 된다.
-		overlaps: judge.OverlapsWithLive(mine, liveOf(view), sessionID, self.CCSessionID),
-		observed: true,
-		notes:    notes,
-		haveNote: true,
+		overlaps:       judge.OverlapsWithLive(mine, liveOf(view), sessionID, self.CCSessionID),
+		observed:       true,
+		overlapsUnread: cardPathsUnread(view.Failures),
+		notes:          notes,
+		haveNote:       true,
 	})
 	if sessionID == "" {
 		tail = s.tail(ctx, tailOpts{
@@ -910,7 +911,7 @@ func (s *Server) toolPick(ctx context.Context, sessionID string, raw json.RawMes
 	// 조회가 실패하면 이 프로젝트 것만 세고 형제는 놓친다(**덜 쟀다**). res.Overlaps 는
 	// 그 좁은 범위의 진짜 값이라 observed:true 로 그대로 내고, overlapsPartial 로
 	// 범위가 좁았다는 사실만 얹는다 — toolAmend 의 같은 갈래와 같은 이유다.
-	pickTail := tailOpts{overlaps: res.Overlaps, observed: true}
+	pickTail := tailOpts{overlaps: res.Overlaps, observed: true, overlapsUnread: cardPathsUnread(res.Derived.Failures)}
 	if hasFailureAxis(res.Derived, "workspace") {
 		pickTail.overlapsPartial = true
 	}
@@ -1179,11 +1180,12 @@ func (s *Server) toolAmend(ctx context.Context, sessionID string, raw json.RawMe
 			overlapsNote: "이 수정으로 겹치게 된 세션을 못 셌다(overlaps 축 파생 실패) — 0 이라는 뜻이 아니다"}
 	case hasFailureAxis(res.Derived, "workspace"):
 		// ⑤ 이 프로젝트 것은 셌는데 형제 프로젝트를 못 봤다 — 덜 쟀다.
-		tail = tailOpts{overlaps: res.Overlaps, observed: true, overlapsPartial: true}
+		tail = tailOpts{overlaps: res.Overlaps, observed: true, overlapsPartial: true,
+			overlapsUnread: cardPathsUnread(res.Derived.Failures)}
 	default:
 		// ② 새 경로가 비어 계산을 안 돌린 경우(res.Overlaps == nil)와
 		// ④ 계산이 성공한 경우 둘 다 여기로 온다 — 둘 다 "읽었다"가 참이기 때문이다.
-		tail = tailOpts{overlaps: res.Overlaps, observed: true}
+		tail = tailOpts{overlaps: res.Overlaps, observed: true, overlapsUnread: cardPathsUnread(res.Derived.Failures)}
 	}
 	return textResult(s.withTail(ctx, RenderAmend(res), tail), false)
 }
@@ -1298,6 +1300,10 @@ type tailOpts struct {
 	// AmendItem·Pick 이 공유하는 TailInput.OverlapsPartial 로 그대로 넘어간다.
 	overlapsPartial bool
 
+	// overlapsUnread 는 판정에 넣은 카드 중 경로 축을 못 읽은 카드가 있다는 것이다(cardPathsUnread). TailInput.OverlapsUnread 로
+	// 그대로 넘어간다 - 겹침을 실제로 잰 셋(board · pick · amend)이 같은 판정 함수로 채운다.
+	overlapsUnread bool
+
 	// notes·haveNote — 이 도구가 알림 축을 **이미 읽어 왔다면** 그 값이다.
 	// board 가 그렇다: 같은 보드 응답에 실려 오므로 다시 부르면 조정 서버가
 	// 같은 파생을 두 번 한다. haveNote 를 불리언으로 따로 두는 이유는
@@ -1338,6 +1344,7 @@ func (s *Server) tail(ctx context.Context, o tailOpts) string {
 		OverlapsObserved: o.observed,
 		OverlapsNote:     o.overlapsNote,
 		OverlapsPartial:  o.overlapsPartial,
+		OverlapsUnread:   o.overlapsUnread,
 	}
 	if o.haveNote {
 		// 이 도구가 이미 읽어 온 것이다. 같은 값을 다시 부르지 않는다.

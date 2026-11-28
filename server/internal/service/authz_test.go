@@ -230,7 +230,7 @@ var guardNotFirst = map[string]string{
 // TestSessionWritesAuthorizeFirst 는 원칙의 잠금이다. 축은 인자 이름이 아니라 **원장 쓰기**다(authzaudit):
 //   - store 에서 세션을 받는 쓰기 메서드를 찾고(Exec 에 닿는가 · 세션 인자), service 의 모든 함수(공개 · 비공개)의 호출 그래프를 만든다.
 //   - 공개 메서드 어디서든 그 쓰기까지 인가 호출(authzGuards)을 앞서 지나지 않고 닿는 길이 있으면 빨갛다 - 비공개 함수 · 원장에
-//     쓰는 읽기(보드의 사라진 워크트리 닫기)도 여기 걸린다.
+//     쓰는 읽기(세션 쓰기에 닿는 GET 이 생기면)도 여기 걸린다.
 //   - 인가를 지나는 메서드는 인가보다 앞선 원장 쓰기(세션과 무관한 실패 이벤트 포함)가 0 이다 - 거절은 원장 변화 0 이다.
 //   - 세션 쓰기에 닿는 메서드는 첫 문장이 인가다(guardNotFirst 의 사유가 있는 것만 빼고).
 func TestSessionWritesAuthorizeFirst(t *testing.T) {

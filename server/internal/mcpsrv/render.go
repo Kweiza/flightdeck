@@ -2351,6 +2351,33 @@ type TailInput struct {
 	// 아니다, 이 범위 안에서는 사실이다), 그 아래에 범위가 좁았다는 사실만 덧붙인다 —
 	// 기존 두 문구("없음"·"N건")를 바꾸면 그 문구를 실문구로 잠근 시험들이 깨진다.
 	OverlapsPartial bool
+
+	// OverlapsUnread 는 겹침 판정에 넣은 카드 중 **경로 축을 못 읽은 카드가 있다**는 것이다(cardPathsUnread - 파생 실패의
+	// 미커밋 · 변경 경로 · 갈래 지점 · 워크트리 목록 축). 그 카드의 경로는 비었거나 짧아, 0건이 「없음」이 아니다. 0건이면
+	// 「없음」 줄 대신 낡음 경고를 내고, 1건 이상이면 목록 아래 같은 경고를 덧붙인다(목록 자체는 거짓이 아니다).
+	OverlapsUnread bool
+}
+
+// overlapsUnreadNote 는 OverlapsUnread 의 공통 경고문이다. 0건 줄과 N건 덧붙임이 같은 문구를 쓴다.
+const overlapsUnreadNote = "경로를 못 읽은 카드가 있다(파생 낡음 - 위 「못 읽은 파생」의 uncommitted · changed-paths · " +
+	"merge-base · worktrees 축) — 그 카드의 편집은 판정에 안 들어갔다, 0 이라는 뜻이 아니다"
+
+// cardPathsUnread 는 파생 실패 가운데 **카드 경로 집합을 짧게 만드는 축**이 있는가다. 순수 함수다.
+//
+// 카드 경로 = 발자국 ∪ 변경 경로 ∪ 미커밋(service.sessionCardsAndRoots). 셋째 축은 uncommitted:<세션>, 둘째는 merge-base ·
+// changed-paths:<브랜치>, 그리고 워크트리 목록(worktrees)을 못 읽으면 브랜치를 몰라 둘째 축을 아예 안 돈다. git 경로가 없으면
+// (project-path) 둘째 · 셋째가 다 없다. 규모 축(uncommitted-delta · ahead-behind)은 경로 집합을 안 바꿔 넣지 않는다.
+func cardPathsUnread(failures []service.DerivedFailure) bool {
+	for _, f := range failures {
+		switch {
+		case f.Axis == "worktrees", f.Axis == "project-path",
+			strings.HasPrefix(f.Axis, "uncommitted:"),
+			strings.HasPrefix(f.Axis, "changed-paths:"),
+			strings.HasPrefix(f.Axis, "merge-base:"):
+			return true
+		}
+	}
+	return false
 }
 
 // overlapsPartialNote 는 "덜 쟀다"(OverlapsPartial) 상태의 공통 사유문이다.
@@ -2420,6 +2447,8 @@ func RenderTail(in TailInput) string {
 			note = "이 도구는 경로 축을 읽지 않았다 — board 나 pick 이 그 축을 읽는다"
 		}
 		lines = append(lines, "겹침: "+note)
+	case len(in.Overlaps) == 0 && in.OverlapsUnread:
+		lines = append(lines, "겹침: 0건이지만 없음이 아니다 — "+overlapsUnreadNote)
 	case len(in.Overlaps) == 0:
 		lines = append(lines, "겹침: 없음 — 살아 있는 세션 어느 것과도 경로가 안 겹친다.")
 	default:
@@ -2471,6 +2500,9 @@ func RenderTail(in TailInput) string {
 	// (!in.OverlapsObserved) 일 때는 애초에 범위를 잴 값 자체가 없어 여기 안 온다.
 	if in.OverlapsObserved && in.OverlapsPartial {
 		lines = append(lines, "겹침: "+overlapsPartialNote)
+	}
+	if in.OverlapsObserved && in.OverlapsUnread && len(in.Overlaps) > 0 {
+		lines = append(lines, "겹침: "+overlapsUnreadNote)
 	}
 
 	if strings.TrimSpace(in.Banner) != "" {

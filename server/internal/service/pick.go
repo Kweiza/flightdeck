@@ -515,6 +515,14 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		if err != nil {
 			return err
 		}
+		// ★ 닫힌 카드는 선점을 쥐지 않는다. 이 트랜잭션(쓰기 잠금) 안에서 다시 읽은 상태로 잰다 - 위의 파생(카드 · 겹침)은 잠금 밖이라
+		//   그 사이 닫기(SetState done)가 먼저 커밋될 수 있다. 닫힌 카드는 ListLive 에서 빠지므로 그 위에 선점이 생기면 항목은 아무도 못
+		//   집는데 누가 잡았는지도 안 보인다 - SetState 가 선점 든 카드 닫기를 같은 잠금 안에서 거절하는 것(SessionHoldsClaimsError)의
+		//   반대 방향이다. 거절은 아무것도 안 쓴다(시도 이벤트보다 앞이다). 처방은 카드를 다시 여는 것이다(훅 · fd 명령이 열면 살아난다).
+		if sess.State == model.SessionDone {
+			return &store.ClaimRefusedError{Project: proj.ID, ItemID: item.ID,
+				Reason: fmt.Sprintf("세션 %s 는 닫힌 카드다 - 닫힌 카드는 선점을 쥐지 않는다(카드를 다시 연 뒤 집어라)", clip(in.SessionID, 64))}
+		}
 		inside := make([]string, 0, len(item.Paths))
 		outside = outside[:0]
 		for _, p := range item.Paths {
