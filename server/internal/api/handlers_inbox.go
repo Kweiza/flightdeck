@@ -56,10 +56,10 @@ func (s *server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	machine, ok := s.requireQuery(w, r, "machine", "보드는 자기 기계의 세션에만 보낸다: 이 기계의 fd machine-id 를 적어라.")
-	if !ok {
-		return
-	}
+	// ★ machine 은 여기서 요구하지 않는다. 기기 토큰이면 기기는 토큰의 것이라 쿼리가 없어도 정해지고(service 의 machineOf), 쿼리가
+	//   있어도 자기 신고로 버린다. 기기를 모르는 주체(공용 토큰 · 무인증)만 쿼리가 필요하고, 그 판정은 서비스 한 자리가 한다 -
+	//   여기서 먼저 400 을 내면 기기 토큰이 쿼리 없이는 자기 수신함을 못 읽는다.
+	machine := strings.TrimSpace(r.URL.Query().Get("machine"))
 	var legacy []store.LegacyAsk
 	for _, v := range r.URL.Query()["legacy"] {
 		// cc 에는 ':' 가 없다(보드가 꼴을 검사한 cc). 폴더가 없는 값(0.46.0 보드의 cc 만 이은 꼴)은 버린다:

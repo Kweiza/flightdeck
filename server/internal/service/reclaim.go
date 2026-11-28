@@ -138,7 +138,7 @@ func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, claimed, re
 		body := fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s (나이 %s)\n%s\n사유: %s\n%s\n"+
 			"★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.",
 			itemID, holder, live.At.Format(time.RFC3339), now.Sub(live.At).Round(time.Second),
-			obsSignal, reason, actorLine(who, claimed))
+			obsSignal, reason, ActorLine(who, claimed))
 
 		j, err := t.AddJudgment(model.Judgment{
 			Project: project, Kind: model.JudgmentDecision, At: now,

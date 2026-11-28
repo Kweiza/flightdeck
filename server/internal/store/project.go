@@ -527,6 +527,18 @@ func (s *Store) RemoveProject(ctx context.Context, id string) error {
 			return &RemovalRefusedError{Project: id, Counts: counts, Reason: why}
 		}
 
+		// ★ 지울 세션을 가리키는 item.created_session 을 먼저 비운다(ON DELETE SET NULL 과 같은 뜻). 그 칸은 「어느 세션이 만들었나」의
+		//   출처일 뿐이고(같은 사실이 event 의 item.add · item.followup_created 에 남는다), 이 프로젝트에 항목이 없어도(판정이 0건을
+		//   봤다) 그 세션이 만든 항목이 다른 프로젝트로 옮겨 가 있으면 그 칸이 session 삭제를 외래 키로 막는다 - 미리 세어 거절하면
+		//   옮겨 간 항목 하나가 빈 프로젝트를 영구히 못 지우게 하는데, 판단(judgment_foreign)과 달리 그것은 원장이 정한 제약이 아니다.
+		//   스키마의 ON DELETE SET NULL 로 안 하는 까닭: 증분 020 은 이미 나간 판이고, SQLite 는 외래 키의 동작을 바꾸려면 item 표를
+		//   통째로 다시 지어야 한다(그 표에 매달린 외래 키 · 트리거까지) - 세션을 지우는 자리는 이 함수 하나라 여기서 한다.
+		if _, err := t.tx.ExecContext(t.ctx, `
+			UPDATE item SET created_session = NULL
+			WHERE created_session IN (SELECT id FROM session WHERE project = ?)`, id); err != nil {
+			return fmt.Errorf("지울 세션을 가리키는 항목 출처 비우기 실패(project=%q): %w", clip(id, 64), err)
+		}
+
 		for _, tbl := range projectRefTables {
 			if tbl == "judgment" {
 				// 판단은 트리거가 막는다. 여기 오면 판정이 먼저 거절했어야 한다 —

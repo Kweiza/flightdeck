@@ -220,8 +220,8 @@ func claimReleasePath(itemID string) string {
 }
 
 // claimReleaseReq 는 선점 회수 본문이다. 필드 이름이 internal/api 의
-// claimReleaseRequest 와 어긋나면 서버가 조용히 0값을 받는다 — actor 가 빈 채 닿으면
-// 판단에 "행위자: 대시보드(사람)"가 영구히 박힌다(그 축은 이음매 시험이 잠근다).
+// claimReleaseRequest 와 어긋나면 서버가 조용히 0값을 받는다 — actor 는 행위자가 아니라 자기 신고(claimed_actor)라,
+// 빈 채 닿으면 판단 본문의 「자기 신고」 가 조용히 사라진다(행위자는 토큰의 주체다 - service.ActorLine, 이음매 시험이 잠근다).
 type claimReleaseReq struct {
 	Project string `json:"project"`
 	Actor   string `json:"actor,omitempty"`

@@ -111,16 +111,21 @@ func (t *Tx) via(sessionID, title string) string {
 	return JudgmentVia(p, sessionID, title)
 }
 
-// JudgmentVia 는 판단이 어느 표면에서 왔는가(judgment.via)다. 순수 함수다. 화면 표면(auth.Principal.Screen)이면 web, 세션이
-// 있으면 session, 세션 없이 제목 머리가 [fdboard] 면 web(보드의 소유자 노트 - REST 로 온다), 그 밖은 cli 다. 뒤 셋은 증분 020
-// 의 옛 행 귀속과 같은 규칙이다 - 같은 원장에서 새 행과 옛 행이 다른 뜻으로 갈리지 않게.
+// JudgmentVia 는 판단이 어느 표면에서 왔는가(judgment.via)다. 순수 함수다. 출처는 서버가 주체에서 판정한다: 화면 표면
+// (auth.Principal.Screen)이면 web, 세션이 있으면 session, 그 밖은 cli 다.
+//
+// ★ 제목 머리 `[fdboard]` 로 web 을 고르는 것은 **계정이 없는 주체**(전환 단계의 공용 토큰 · 무인증, 게이트를 안 지난 ctx)에만
+// 남긴다 - 증분 020 이 옛 행에 쓴 규칙과 같고, 그 주체의 쓰기는 옛 행과 같은 모양이어야 같은 원장에서 새 행과 옛 행이 다른 뜻으로
+// 안 갈린다(board.py 는 그 배포에서 FD_TOKEN 으로 세션 없이 소유자 노트를 쓴다). 계정이 정해진 주체(기기 토큰 · 화면 세션)의
+// 쓰기는 제목을 안 본다: 제목은 요청 본문이라 아무 쓰기나 `[fdboard]` 로 시작해 출처를 web 으로 영구히 적을 수 있다. 그래서 기기
+// 토큰으로 쓴 보드의 소유자 노트는 cli 다 - 서버는 그것이 보드인지 셸인지 모르고, 모르는 것을 본문에서 읽지 않는다.
 func JudgmentVia(p auth.Principal, sessionID, title string) string {
 	switch {
 	case p.Screen:
 		return "web"
 	case sessionID != "":
 		return "session"
-	case strings.HasPrefix(title, "[fdboard]"):
+	case p.AccountID == "" && strings.HasPrefix(title, "[fdboard]"):
 		return "web"
 	}
 	return "cli"

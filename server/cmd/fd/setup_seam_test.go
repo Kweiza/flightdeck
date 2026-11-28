@@ -178,11 +178,14 @@ func TestSetupWarnsWhenTheOutboxCannotDrainBeforeSwitching(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("못 비웠다고 새 토큰 저장까지 막았다(%d) - 옛 토큰이 철회된 큐면 영영 못 바꾼다:\n%s", code, out)
 	}
-	if !strings.Contains(out, "1건이 남은 채 토큰을 바꾼다") || !strings.Contains(out, "한 번 더 남긴다") {
+	if !strings.Contains(out, "1건이 남은 채 토큰을 바꾼다") || !strings.Contains(out, "새 토큰으로는 자동 재생되지 않는다") ||
+		!strings.Contains(out, "한 번 더 남을 수 있다") {
 		t.Errorf("남은 줄이 두 번 남을 수 있다는 것을 안 말한다:\n%s", out)
 	}
 	if pend, err := ob.List(); err != nil || len(pend) != 1 {
 		t.Fatalf("못 비운 줄이 사라졌다(%d건, err=%v)", len(pend), err)
+	} else if srv, who := OutboxBinding(h.srv.URL, "old-shared-token-before-the-switch"); pend[0].Server != srv || pend[0].Principal != who {
+		t.Errorf("남은 줄이 옛 자격증명에 안 묶였다(%s · %s) - 새 토큰이 그 줄을 재생한다", pend[0].Server, pend[0].Principal)
 	}
 	if cfg, _, _ := LoadConfig(cfgPath); cfg.Token != switchedToken {
 		t.Fatal("새 토큰이 저장되지 않았다")

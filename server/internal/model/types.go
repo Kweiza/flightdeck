@@ -255,7 +255,8 @@ type Item struct {
 	CreatedAt   time.Time
 	ClosedAt    *time.Time
 	After       []After
-	// CreatedSession 은 이 항목을 만든 세션이다(item.created_session, 쓰기만 - 읽기는 안 채운다). 비면 세션 없이 만든 것이다.
+	// CreatedSession 은 이 항목을 만든 세션이다(item.created_session, 쓰기만 - 읽기는 안 채운다). 비면 세션 없이 만든 것이다. 원장에
+	// 없는 세션 id 면 저장 계층이 칸을 비운다(store 의 AddItem) - 출처 칸 하나가 등록을 깨지 않게.
 	// 만든 계정(item.created_by)은 칸이 없다 - 저장 계층이 쓰기 ctx 의 주체에서 채운다.
 	CreatedSession string
 }

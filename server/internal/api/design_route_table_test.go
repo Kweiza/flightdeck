@@ -80,7 +80,19 @@ func stripAPIPrefix(p string) string { return strings.TrimPrefix(p, "/api/v1") }
 // 것이 이 시험이 막으려는 바로 그 부류다(write_cmd_table_coverage_test.go 와 같은 규율).
 func registeredRoutes(t *testing.T) map[string]routeSite {
 	t.Helper()
-	dir := apiSourceDir(t)
+	return routesIn(t, apiSourceDir(t))
+}
+
+// webSourceDir 는 화면 표면(internal/web)의 소스 자리다. 정본(§6 표)에는 안 들지만 게이트 감사는 화면 쓰기도 본다.
+func webSourceDir(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(apiSourceDir(t), "..", "web")
+}
+
+// routesIn 은 디렉토리 하나의 비시험 .go 에서 mux 등록을 모은다 - registeredRoutes(internal/api)와 게이트 감사의 화면 표면이
+// 같은 훑기를 쓴다(두 벌이면 한쪽만 고친 날 두 시험이 다른 라우트를 센다).
+func routesIn(t *testing.T, dir string) map[string]routeSite {
+	t.Helper()
 	entries, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
 		t.Fatalf("internal/api 소스 목록 조회 실패: %v", err)

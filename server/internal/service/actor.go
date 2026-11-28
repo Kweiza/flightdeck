@@ -35,11 +35,12 @@ func ActorPayload(p auth.Principal, claimed string, payload map[string]any) map[
 	return payload
 }
 
-// actorLine 은 사람이 한 회수(선점 · 줄 행)의 판단 본문에 적는 행위자 문장이다. 순수 함수다. 두 회수가 이 한 함수를 쓴다.
+// ActorLine 은 세션이 아니라 사람이 한 쓰기(선점 회수 · 줄 행 회수 · 화면의 항목 폐기)의 판단 본문에 적는 행위자 문장이다. 순수
+// 함수다. 그 셋이 이 한 함수를 쓴다(화면의 폐기는 web 이 저장 계층을 직접 무는 자리라 이름을 내보낸다).
 //
-// 화면에서 온 회수는 「대시보드(사람)」을 앞에 둔다 - 보드에서 누른 것과 셸에서 부른 것이 원장에서 갈려야 한다. 행위자는
+// 화면에서 온 쓰기는 「대시보드(사람)」을 앞에 둔다 - 보드에서 누른 것과 셸에서 부른 것이 원장에서 갈려야 한다. 행위자는
 // 언제나 주체이고, 자기 신고는 따로 「자기 신고」로 적는다(행위자가 아니다). 판단은 추가 전용이라 이 글꼴이 영구히 남는다.
-func actorLine(p auth.Principal, claimed string) string {
+func ActorLine(p auth.Principal, claimed string) string {
 	var b strings.Builder
 	if p.Screen {
 		fmt.Fprintf(&b, "행위자: 대시보드(사람) · %s.", p.Label())
@@ -49,7 +50,7 @@ func actorLine(p auth.Principal, claimed string) string {
 	if c := strings.TrimSpace(claimed); c != "" {
 		fmt.Fprintf(&b, " 자기 신고: %s(요청 본문이 적은 이름이라 행위자가 아니다).", claimed)
 	}
-	b.WriteString(" 세션이 아니라 사람이 한 회수라 judgment.session_id 는 비어 있다.")
+	b.WriteString(" 세션이 아니라 사람이 한 일이라 judgment.session_id 는 비어 있다.")
 	return b.String()
 }
 

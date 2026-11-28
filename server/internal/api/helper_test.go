@@ -215,7 +215,7 @@ func (e *env) openSession(ccSessionID string) string {
 }
 
 // openSessionWith 는 openSession 의 본문에 칸 over 를 덮어 연다.
-func (e *env) openSessionWith(ccSessionID string, over map[string]any) string {
+func (e *env) openSessionWith(ccSessionID string, over map[string]any, opts ...reqOpt) string {
 	e.t.Helper()
 	body := map[string]any{
 		"project":       testProject,
@@ -227,7 +227,7 @@ func (e *env) openSessionWith(ccSessionID string, over map[string]any) string {
 		"label":         "시험 세션",
 	}
 	maps.Copy(body, over)
-	w := e.write(http.MethodPost, "/api/v1/sessions", body)
+	w := e.write(http.MethodPost, "/api/v1/sessions", body, opts...)
 	if w.Code != http.StatusCreated && w.Code != http.StatusOK {
 		e.t.Fatalf("세션 열기 실패: %d %s", w.Code, w.Body.String())
 	}

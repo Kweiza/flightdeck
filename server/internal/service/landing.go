@@ -837,7 +837,7 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 		j, err := t.AddJudgment(model.Judgment{
 			Project: project, At: now, Kind: model.JudgmentDecision,
 			Title: fmt.Sprintf("랜딩 줄 행 회수: %s", clip(target.SessionID, 64)),
-			Body:  laneReleaseBody(now, target, queue, holdLine, signalLine, actorLine(who, claimed), reason),
+			Body:  laneReleaseBody(now, target, queue, holdLine, signalLine, ActorLine(who, claimed), reason),
 			// 세션에 건다 — 항목이 아니라 세션이 이 회수의 좌표다.
 			Links: []model.JudgmentLink{{TargetKind: "session", TargetID: target.SessionID}},
 		})
@@ -1059,12 +1059,13 @@ func laneLeftReason(row model.LandingRow) string {
 	return fmt.Sprintf("줄 행이 %s 로 이미 닫혀 있다", row.LeftKind)
 }
 
-// laneReleaseBody 는 회수 판단의 본문을 만든다. 순수 함수다. actor 는 행위자 문장(actorLine)이다 - 선점 회수와 같은 한 함수다.
+// laneReleaseBody 는 회수 판단의 본문을 만든다. 순수 함수다. actorSentence 는 행위자 문장(ActorLine 이 지은 한 줄)이다 - 선점
+// 회수와 같은 한 함수다. 이름이 아니라 문장이라 본문에 그대로 한 줄로 들어간다.
 //
 // 서버가 관측한 것을 전부 적는다 — 이 판단이 left_detail 한 줄보다 넓어야 하는 이유가
 // 여기 있다. 나중에 "왜 남의 레인이 끊겼나"에 답할 유일한 기록이다.
 func laneReleaseBody(now time.Time, target model.LandingRow, queue []model.LandingRow,
-	holdLine, signalLine, actor, reason string) string {
+	holdLine, signalLine, actorSentence, reason string) string {
 	var b strings.Builder
 	b.WriteString("랜딩 줄 행을 회수했다.\n")
 	fmt.Fprintf(&b, "프로젝트: %s\n", target.Project)
@@ -1092,7 +1093,7 @@ func laneReleaseBody(now time.Time, target model.LandingRow, queue []model.Landi
 	}
 	b.WriteString("\n")
 
-	b.WriteString(actor + "\n")
+	b.WriteString(actorSentence + "\n")
 	b.WriteString("★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.")
 	return b.String()
 }

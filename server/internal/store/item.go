@@ -129,6 +129,21 @@ func (e *ItemClosedError) Error() string {
 // item
 // ─────────────────────────────────────────────────────────────────────────────
 
+// sessionIfKnown 은 id 가 원장의 세션이면 그 id, 아니면(빈 id 포함) NULL 인 칸 값이다.
+func (t *Tx) sessionIfKnown(id string) (any, error) {
+	if id == "" {
+		return nil, nil
+	}
+	var n int
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM session WHERE id = ?`, id).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	return id, nil
+}
+
 // AddItem 은 항목을 만들고 선행 조건을 함께 넣는다.
 //
 // ★ **역인덱스는 이제 없다.** "나에게 기대는 항목이 몇이나 되나"는 Store.Dependents 가
@@ -155,6 +170,14 @@ func (t *Tx) AddItem(it model.Item) error {
 		return fmt.Errorf("항목 labels 직렬화 실패(id=%q): %w", clip(it.ID, 64), err)
 	}
 
+	// ★ created_session 은 원장에 있는 세션일 때만 잇는다(없으면 NULL). 전환 단계의 옛 클라이언트는 아직 원장에 없는 세션 id 로도
+	//   항목을 등록하고(워크스페이스 관문 GateTargetProject 가 그 갈래를 일부러 통과시킨다), 그 id 를 그대로 실으면 출처 칸 하나가
+	//   created_session → session(id) 외래 키로 등록 전체를 깬다. 출처는 칸이 비어도 event(item.add) 에 남는다. 읽기와 쓰기 사이는
+	//   이 트랜잭션의 전역 쓰기 잠금이 닫는다(Tx 주석). 값을 식(부분 질의)으로 안 싣는 것은 원장 칸 관문이 칸마다 자리표시 하나를 요구해서다.
+	createdSession, err := t.sessionIfKnown(it.CreatedSession)
+	if err != nil {
+		return fmt.Errorf("항목 출처 세션 확인 실패(id=%q): %w", clip(it.ID, 64), err)
+	}
 	if _, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO item(project, id, title, body, paths, labels, state, close_reason, landed_ref, created_at, closed_at,
 		                 created_by, created_session)
@@ -162,7 +185,7 @@ func (t *Tx) AddItem(it model.Item) error {
 		it.Project, it.ID, it.Title, it.Body, pathsJSON, labelsJSON,
 		string(it.State), nullStr(it.CloseReason), nullStr(it.LandedRef),
 		fmtTime(it.CreatedAt), nullTimePtr(it.ClosedAt),
-		t.author(), nullStr(it.CreatedSession)); err != nil {
+		t.author(), createdSession); err != nil {
 		// 중복 id 는 오타·재등록에서 흔한 **정상적인 거절**이다 — 타입 있는 오류로 올려야
 		// 표면이 409 로 접고 처방을 낼 수 있다. 그대로 올리면 500 이 되고,
 		// 500 은 멱등 표에 안 남아 재시도가 계속 하류로 들어간다.

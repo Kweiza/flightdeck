@@ -2,15 +2,27 @@ package api
 
 import (
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/web"
 )
 
 // 행위자는 토큰에서 - 쓰기의 「누가」는 인증 관문이 ctx 에 실은 주체 하나에서 오고, 요청 본문 · 쿼리의 자칭 이름(actor ·
 // machine_id · hostname · machine)은 자기 신고로만 남아 주체를 덮지 못한다. 전환 단계(FD_TOKEN)의 지금 배포는 그대로 쓰인다.
+
+// withScreen 은 이 서버에 화면(web.New)을 폴백으로 끼운다 - 조립 서버(cmd/fd 의 buildHandler)처럼 화면 쓰기도 같은 게이트 사슬을
+// 탄다. 사슬을 다시 짓는다(routes 가 Fallback 을 그때 읽는다).
+func (e *env) withScreen() {
+	e.t.Helper()
+	e.srv.opt.Fallback = web.New(e.svc, web.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	e.h = e.srv.chain(e.srv.routes())
+}
 
 // cellOrNull 은 칸 하나를 읽는다. NULL 은 "<null>" 이다.
 func (e *env) cellOrNull(q string) string {
@@ -163,33 +175,108 @@ func TestTransitionSharedTokenWritesKeepTheirShape(t *testing.T) {
 	}
 }
 
-// TestEveryWriteRouteSitsBehindTheGate 는 경로 감사다: mux 에 등록된 쓰기 경로(GET · HEAD 밖) 전부가 주체 없이는 401 이다 - 곧
-// 핸들러에 닿는 쓰기는 모두 게이트가 실은 주체를 ctx 에 들고 온다. 면제는 세션 이전 경로(JudgePreSessionPath) 둘뿐이다.
-// 개수를 따로 찍는다(경로가 늘면 이 수가 는다 - 줄면 등록 훑기가 무너진 것이다).
+// sideEffectGETs 는 GET 인데 원장에 쓰는 경로다(키는 registeredRoutes 의 꼴 - /api/v1 을 벗긴 것). 게이트 감사는 이것도 쓰기로
+// 본다. 늘리려면 그 쓰기를 재는 단정을 TestEveryWriteRouteSitsBehindTheGate 에 함께 낸다.
+var sideEffectGETs = map[string]string{
+	"GET /items/next": "추천 평가(pick_eval)를 남긴다(service.pickRecommend 의 RecordPickEval)",
+}
+
+// unmatched 는 응답이 「그런 라우트가 없다」(api 의 no_route 또는 화면의 notFound)인가다. 게이트 감사의 양성 대조가 이것으로
+// 등록된 라우트에 닿았는지를 가른다.
+func unmatched(w *httptest.ResponseRecorder) bool {
+	if w.Code != http.StatusNotFound {
+		return false
+	}
+	b := w.Body.String()
+	return strings.Contains(b, `"no_route"`) || strings.Contains(b, "그런 경로가 없다")
+}
+
+// screenOrigin 은 화면 쓰기의 출처 대조(withScreenWrite)를 지나는 머리다 - httptest 의 요청 호스트가 example.com 이다.
+func screenOrigin() reqOpt { return withHeader("Origin", "http://example.com") }
+
+// TestEveryWriteRouteSitsBehindTheGate 는 경로 감사다: 등록된 쓰기 전부(REST 의 GET · HEAD 밖, 원장에 쓰는 GET, 화면의 POST)가
+// 주체 없이는 401 이고, **같은 경로가 주체를 들면 등록된 라우트에 닿는다**(그런 라우트가 없다는 404 가 아니다). 앞 단정만으로는
+// 아무것도 증명하지 못한다 - 게이트가 mux 전체를 감싸서 등록 안 된 경로도 주체 없이는 401 이다(아래 대조가 그것을 잰다).
+// 면제는 세션 이전 경로(JudgePreSessionPath) 둘뿐이다. 인증을 지난 요청이 저장한 행위자 값은 TestWritesTakeTheActorFromTheDeviceToken
+// (REST) · TestScreenWritesRecordThePrincipal(화면)이 잰다. 개수를 따로 찍고 고정한다(줄면 등록 훑기가 무너진 것이다).
 func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.AuthMode = auth.ModeAccounts })
-	writes, exempt := 0, 0
+	e.withScreen()
+	admin := e.bootstrapOn("admin")
+	dev := bearer(e.device("m-audit", admin.AccountID))
+
+	// 대조: 등록 안 된 경로도 주체 없이는 401 이다 - 401 은 등록을 증명하지 않는다. 주체를 들면 「그런 라우트가 없다」 다.
+	for _, path := range []string{"/api/v1/no-such-route", "/actions/no-such-action"} {
+		if w := e.write(http.MethodPost, path, map[string]any{}); w.Code != http.StatusUnauthorized {
+			t.Fatalf("등록 안 된 %s 가 주체 없이 %d 다 - 이 감사의 전제(게이트가 mux 전체를 감싼다)가 바뀌었다", path, w.Code)
+		}
+		if w := e.write(http.MethodPost, path, map[string]any{}, dev, screenOrigin()); !unmatched(w) {
+			t.Fatalf("등록 안 된 %s 가 주체를 들고 %d 다 - 양성 대조가 「없는 라우트」를 못 가른다: %s", path, w.Code, w.Body.String())
+		}
+	}
+
+	type target struct{ route, method, path string }
+	var targets []target
+	rest, sideGETs, screen, exempt := 0, 0, 0, 0
 	for route, site := range registeredRoutes(t) {
 		method, _, _ := strings.Cut(route, " ")
-		path := site.path // 키는 /api/v1 을 벗긴 것이다 - 게이트 판정도 요청도 등록된 그대로의 경로로 한다
+		if method == http.MethodGet || method == http.MethodHead {
+			if _, ok := sideEffectGETs[route]; !ok {
+				continue
+			}
+			sideGETs++
+		} else {
+			if JudgePreSessionPath(site.path) {
+				exempt++
+				continue
+			}
+			rest++
+		}
+		targets = append(targets, target{route, method, site.path})
+	}
+	for route, site := range routesIn(t, webSourceDir(t)) {
+		method, _, _ := strings.Cut(route, " ")
 		if method == http.MethodGet || method == http.MethodHead {
 			continue
 		}
-		writes++
-		if JudgePreSessionPath(path) {
-			exempt++
-			continue
-		}
-		concrete := strings.NewReplacer("{id}", "x", "{name}", "x", "{key}", "x").Replace(path)
-		if strings.ContainsAny(concrete, "{}") {
-			t.Fatalf("%s 의 경로 자리를 못 채웠다 - 감사 시험의 치환표에 그 이름을 더해라", route)
-		}
-		if w := e.write(method, concrete, map[string]any{}); w.Code != http.StatusUnauthorized {
-			t.Errorf("%s 가 주체 없이 %d 다 - 게이트 뒤가 아니다", route, w.Code)
+		screen++
+		targets = append(targets, target{"화면 " + route, method, site.path})
+	}
+	for k := range sideEffectGETs {
+		if _, ok := registeredRoutes(t)[k]; !ok {
+			t.Errorf("원장에 쓰는 GET 표의 %s 가 등록돼 있지 않다 - 지워진 라우트면 표에서도 지워라", k)
 		}
 	}
-	t.Logf("쓰기 경로 %d개: 게이트 뒤 %d · 세션 이전 면제 %d", writes, writes-exempt, exempt)
-	if writes < 25 || exempt != 2 {
-		t.Fatalf("쓰기 경로 %d개 · 면제 %d개 - 등록 훑기가 무너졌거나 면제가 늘었다", writes, exempt)
+
+	for _, tg := range targets {
+		concrete := strings.NewReplacer("{id}", "x", "{name}", "x", "{key}", "x").Replace(tg.path)
+		if strings.ContainsAny(concrete, "{}") {
+			t.Fatalf("%s 의 경로 자리를 못 채웠다 - 감사 시험의 치환표에 그 이름을 더해라", tg.route)
+		}
+		if w := e.write(tg.method, concrete, map[string]any{}, screenOrigin()); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s 가 주체 없이 %d 다 - 게이트 뒤가 아니다", tg.route, w.Code)
+		}
+		if w := e.write(tg.method, concrete, map[string]any{}, dev, screenOrigin()); w.Code == http.StatusUnauthorized || unmatched(w) {
+			t.Errorf("%s 가 주체를 들고 %d 다 - 등록된 라우트에 안 닿았다(경로 · 메서드가 등록과 어긋났다): %s",
+				tg.route, w.Code, strings.TrimSpace(w.Body.String()))
+		}
+	}
+	t.Logf("감사한 쓰기 %d개: REST %d · 원장에 쓰는 GET %d · 화면 %d · 세션 이전 면제 %d", len(targets), rest, sideGETs, screen, exempt)
+	if rest < 26 || sideGETs != 1 || screen != 4 || exempt != 2 {
+		t.Fatalf("REST %d · GET %d · 화면 %d · 면제 %d - 등록 훑기가 무너졌거나 면제가 늘었다", rest, sideGETs, screen, exempt)
+	}
+
+	// 원장에 쓰는 GET 은 정말 쓴다(표가 거짓이 아니다): 주체를 든 추천 한 번이 pick_eval 을 한 행 늘린다.
+	// 그래서 그 라우트는 표에 있어야 한다 - 표에서 빠지면 위 감사가 그 쓰기를 안 잰다.
+	if _, ok := sideEffectGETs["GET /items/next"]; !ok {
+		t.Errorf("pick_eval 을 쓰는 GET /items/next 가 원장에 쓰는 GET 표에 없다 - 게이트 감사 밖으로 빠졌다")
+	}
+	sess := e.openSessionWith("cc-audit", nil, dev)
+	before := e.rawCount("pick_eval")
+	if w := e.do(http.MethodGet, "/api/v1/items/next?project="+testProject+"&session_id="+sess, nil, dev); w.Code != http.StatusOK {
+		t.Fatalf("추천 %d %s", w.Code, w.Body.String())
+	}
+	if after := e.rawCount("pick_eval"); after != before+1 {
+		t.Errorf("GET /items/next 뒤 pick_eval 이 %d → %d 다 - 원장에 쓰는 GET 표가 낡았다", before, after)
 	}
 }

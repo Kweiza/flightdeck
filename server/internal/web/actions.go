@@ -13,6 +13,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/nulesc"
+	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -174,9 +175,9 @@ func NoticeText(code, item string) string {
 // 만들면 "회수했는데 판단이 안 남았다"거나 "CLI 로는 되는데 화면으로는 안 된다"가
 // 생기고, 그 어긋남은 원장에서만 보인다 — 즉 아무도 안 볼 때 생긴다.
 //
-// ★ actor 를 **빈 문자열로 준다.** 그 값이 판단 본문의 "행위자: 대시보드(사람)"를
-// 고르고, 그 문장은 정확히 이 경로에서만 참이다. 여기서 무언가를 채우면 불변으로
-// 남는 기록에 "사람이 눌렀다"가 아닌 다른 것이 적힌다.
+// ★ 자기 신고(claimed actor)는 **빈 문자열로 준다** - 화면에는 그런 칸이 없다. 행위자는 게이트가 ctx 에 실은 주체이고,
+// 판단 본문의 「행위자: 대시보드(사람) · <주체>」 는 그 주체가 화면 표면으로 왔다는 사실(auth.Principal.Screen)이 고른다
+// (service.ActorLine). 여기서 무언가를 채우면 불변으로 남는 기록에 화면이 지어낸 자기 신고가 적힌다.
 func (h *handler) laneRelease(w http.ResponseWriter, r *http.Request) {
 	in, ok := h.formInput(w, r, ActionLaneRelease)
 	if !ok {
@@ -211,8 +212,8 @@ func (h *handler) reclaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	// actor 는 빈 문자열로 준다 — 그 값이 판단 본문의 "행위자: 대시보드(사람)"를 고른다
-	// (레인 회수와 같은 갈래, service 쪽 actorLine 주석 참고).
+	// 자기 신고는 빈 문자열로 준다 - 행위자 문장은 주체와 화면 표면(Principal.Screen)이 고른다
+	// (레인 회수와 같은 갈래, service.ActorLine 주석 참고).
 	if _, err := h.svc.ReclaimClaim(ctx, in.Project, in.Item, "", in.Reason); err != nil {
 		h.fail(w, r, "web.claim.reclaim", in, err)
 		return
@@ -230,6 +231,7 @@ func (h *handler) drop(w http.ResponseWriter, r *http.Request) {
 	}
 	st := h.svc.Store()
 	ctx := r.Context()
+	principal, _ := auth.FromContext(ctx)
 
 	it, err := st.GetItem(ctx, in.Project, in.Item)
 	if err != nil {
@@ -245,9 +247,9 @@ func (h *handler) drop(w http.ResponseWriter, r *http.Request) {
 		// ★ 시도를 **먼저** 예약한다 — 예약 이벤트는 롤백 뒤에도 흘러서(store/store.go:346-352)
 		//   아래가 통째로 죽어도 "누가 무엇을 폐기하려 했나"가 원장에 남는다.
 		//   그래서 이 payload 에는 아래에서야 알게 되는 것(선점을 실제로 닫았는지)을 안 싣는다.
-		t.LogEvent("web.item.drop", in.Project, "", map[string]any{
+		t.LogEvent("web.item.drop", in.Project, "", service.ActorPayload(principal, "", map[string]any{
 			"item": in.Item, "state": string(it.State),
-		})
+		}))
 
 		// ★ 선점을 **SetItemState 앞에서** 닫는다. 순서에 두 가지가 걸려 있다.
 		//
@@ -296,9 +298,8 @@ func (h *handler) drop(w http.ResponseWriter, r *http.Request) {
 		_, err := t.AddJudgment(model.Judgment{
 			Project: in.Project, Kind: model.JudgmentDecision,
 			Title: "항목 폐기: " + in.Item,
-			Body: fmt.Sprintf("대시보드에서 항목을 폐기했다.\n항목: %s\n사유: %s\n%s\n"+
-				"행위자: 대시보드(사람). 세션이 아니라 사람이 누른 것이므로 session_id 는 비어 있다.",
-				in.Item, in.Reason, claimLine),
+			Body: fmt.Sprintf("대시보드에서 항목을 폐기했다.\n항목: %s\n사유: %s\n%s\n%s",
+				in.Item, in.Reason, claimLine, service.ActorLine(principal, "")),
 			Links: []model.JudgmentLink{{TargetKind: "item", TargetID: in.Item}},
 		})
 		return err
@@ -481,7 +482,8 @@ func JudgeProjectView(in ProjectViewInput, known []string) ActionVerdict {
 // 화면에서 프로젝트를 빼거나 되살린다. 핀이 보관을 풀므로 네 축을 한꺼번에 막는다(보관만 막으면 핀이 풀기의 뒷문이 된다).
 // 판정은 API 의 프로젝트 지우기와 같은 주체 축(auth.Principal.Admin)이다.
 func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
-	if p, _ := auth.FromContext(r.Context()); !p.Admin() {
+	principal, _ := auth.FromContext(r.Context())
+	if !principal.Admin() {
 		http.Error(w, "핀 · 보관은 관리자만 바꾼다 - 프로젝트 줄은 모든 계정이 함께 본다.", http.StatusForbidden)
 		return
 	}
@@ -570,7 +572,9 @@ func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "표시 축을 바꾸지 못했다.", http.StatusInternalServerError)
 		return
 	}
-	st.LogEvent(ctx, "web.project.view", in.Target, "", map[string]any{"axis": in.Axis})
+	// ★ 누가 바꿨는지를 싣는다(service.ActorPayload - 다른 쓰기 이벤트와 같은 칸). 관리자가 여럿이면 축만으로는 누가 보관했는지
+	//   원장이 말하지 못한다.
+	st.LogEvent(ctx, "web.project.view", in.Target, "", service.ActorPayload(principal, "", map[string]any{"axis": in.Axis}))
 	h.log.InfoContext(ctx, "프로젝트 표시 축", "route", "POST /actions/project-view",
 		"project", Clip(in.Target, 64), "axis", in.Axis)
 

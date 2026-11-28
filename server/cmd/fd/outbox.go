@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,6 +42,64 @@ type OutboxEntry struct {
 	// **재생은 돌았고 전송이 거절당했다**는 뜻이다. 거절은 몇 번을 다시 보내도 같은 답인데
 	// Replay 는 그 자리에서 멈추고 뒤엣것을 통째로 남겼다.
 	Tries int `json:"tries,omitempty"`
+
+	// Server · Principal 은 이 줄을 쌓은 자격증명이다(OutboxBinding) - 어느 서버에, 어느 주체로 보내려던 쓰기인가. 재생은 지금
+	// 자격증명이 이 둘과 같을 때만 자동으로 보낸다(JudgeReplayBinding). Principal 은 토큰의 지문이지 토큰이 아니다 - 원값을
+	// 파일에 남기지 않는다. 둘 다 비면 이 칸이 생기기 전에 쌓인 줄이다(옛 파일과 호환된다).
+	Server    string `json:"server,omitempty"`
+	Principal string `json:"principal,omitempty"`
+}
+
+// OutboxBinding 은 자격증명 하나(서버 주소 · 토큰)가 아웃박스 줄에 남기는 묶음이다. 순수 함수다. server 는 출처(체계 · 호스트 ·
+// 포트, 소문자 · 기본 포트 채움 - SameOrigin 과 같은 뜻)이고, principal 은 토큰 sha256 앞 16바이트의 16진(토큰이 없으면 none)이다.
+// 토큰 원값은 어디에도 안 남는다 - 큐 파일은 백업 · 동기화로 옮겨 다닐 수 있다.
+func OutboxBinding(serverURL, token string) (server, principal string) {
+	server = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if u, err := url.Parse(server); err == nil && u.Scheme != "" && u.Host != "" {
+		server = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + originPort(u)
+	}
+	principal = "none"
+	if t := strings.TrimSpace(token); t != "" {
+		sum := sha256.Sum256([]byte(t))
+		principal = "sha256:" + hex.EncodeToString(sum[:16])
+	}
+	return server, principal
+}
+
+// ReplayBindingMismatch 는 줄을 쌓은 자격증명과 지금 자격증명이 달라 자동 재생하지 않았다는 뜻이다. 보내지 않았다 - 서버는 이
+// 줄을 못 봤다.
+type ReplayBindingMismatch struct{ Reason string }
+
+func (e *ReplayBindingMismatch) Error() string { return e.Reason }
+
+// JudgeReplayBinding 은 줄 하나를 지금 자격증명(server · principal - OutboxBinding)으로 자동 재생해도 되는가다. 순수 함수다.
+//
+// ★ 왜 묶는가: 서버의 멱등 키는 주체마다 따로다(api.ScopeIdempotencyKey). A 의 토큰으로 보낸 판단이 서버에 커밋되고 응답만
+// 잃은 뒤 B 의 토큰으로 같은 줄을 재생하면, 같은 키도 B 의 범위에서는 새 요청이라 작성자가 B 인 판단이 한 건 더 남는다 - 판단은
+// 추가 전용이라 되돌릴 길이 없다. 다른 서버로 보내는 것도 같다(그 서버에는 처음 온 요청이다). 그래서 자격증명이 바뀌면 멈추고
+// 사람에게 넘긴다: 그 줄이 서버에 닿았는지는 클라이언트가 모르고, 모르는 것을 대신 정하지 않는다.
+//
+// ★ 묶음이 빈 줄(이 칸이 생기기 전에 쌓인 것)은 지금 자격증명으로 보낸다 - 그 줄의 자격증명은 이제 알 길이 없고, 막으면 판을
+// 올린 모든 머신의 대기 판단이 영구히 선다. 토큰을 바꾸는 CLI 자리(fd setup --token)는 바꾸기 전에 옛 자격증명으로 큐를 비운다.
+func JudgeReplayBinding(e OutboxEntry, server, principal string) (bool, string) {
+	if e.Server == "" && e.Principal == "" {
+		return true, "자격증명 묶음이 생기기 전에 쌓인 줄이다 - 지금 자격증명으로 보낸다"
+	}
+	if e.Server == server && e.Principal == principal {
+		return true, "쌓은 자격증명과 같다"
+	}
+	what := "토큰(주체)"
+	switch {
+	case e.Server != server && e.Principal != principal:
+		what = "서버와 토큰(주체)"
+	case e.Server != server:
+		what = "서버"
+	}
+	return false, fmt.Sprintf("이 줄을 쌓은 %s 가 지금과 다르다(쌓은 서버 %s · 지금 %s) - 자동 재생하지 않는다. 옛 자격증명으로 서버에 "+
+		"닿았는데 답을 못 받은 줄이면 지금 자격증명으로 보낼 때 그 판단이 한 번 더 남는다(멱등 키는 주체 · 서버마다 따로다). "+
+		"옛 자격증명(FD_URL · FD_TOKEN 또는 fd setup)으로 되돌려 명령 하나를 돌리면 비워진다. 그 줄이 서버에 안 닿았다고 "+
+		"확인했으면 그 파일(%s)의 server · principal 칸을 지워 지금 자격증명으로 보내게 하라",
+		what, clip(e.Server, 120), clip(server, 120), entryFileName(e.Key))
 }
 
 // RejectedEntry 는 **영구 거절로 판정돼 격리된** 줄이다.
@@ -83,6 +142,12 @@ type ReplayVerdict struct {
 func JudgeReplayFailure(err error, tries int) ReplayVerdict {
 	if err == nil {
 		return ReplayVerdict{}
+	}
+	// ★ **자격증명이 바뀐 줄은 보내지 않았다** - 서버는 그 줄을 못 봤으므로 횟수에 안 세고, 영구로 접지도 않는다(격리하면 사람이
+	//   고를 자리가 사라진다). 멈춰서 남기고 사유로 사람에게 넘긴다(JudgeReplayBinding).
+	var mismatch *ReplayBindingMismatch
+	if errors.As(err, &mismatch) {
+		return ReplayVerdict{Reason: mismatch.Reason}
 	}
 	// ★ **미도달은 횟수에 안 센다. 순서가 여기서 중요하다.**
 	// 서버가 꺼져 있는 동안 명령을 다섯 번 돌리는 것은 완전히 정상이고, 그 다섯 번은

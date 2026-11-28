@@ -75,7 +75,8 @@ func (s *Service) DropInbox(ctx context.Context, sessionID, socket string) (int6
 func (s *Service) Inbox(ctx context.Context, project, machineID string, legacy []store.LegacyAsk) (InboxListing, error) {
 	machineID, _ = machineOf(principalOf(ctx), machineID) // 기기는 토큰에서(machineOf)
 	if project == "" || machineID == "" {
-		return InboxListing{}, inboxRefused("project 와 machine 이 둘 다 필요하다: 보드는 자기 기계의 세션에만 보낸다")
+		return InboxListing{}, inboxRefused("project 와 machine 이 둘 다 필요하다: 보드는 자기 기계의 세션에만 보낸다 - " +
+			"기기 토큰이면 기기는 토큰에서 정해지고, 공용 토큰 · 무인증이면 machine 쿼리에 이 기계의 fd machine-id 를 적어라")
 	}
 	if len(legacy) > legacyAskMax {
 		// 거절하면 원장 쪽 초인종까지 막힌다. 옛 길만 비우고 원장의 받는 곳은 답한다.

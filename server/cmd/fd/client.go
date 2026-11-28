@@ -364,7 +364,9 @@ func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteRe
 					"두 정책이 어긋났으므로 아무것도 쌓지 않는다"
 			return res, fmt.Errorf("%w · %s: %s", ErrUnreachable, cmd, res.Reason)
 		}
-		e := OutboxEntry{Key: key, At: c.Now(), Path: path, Body: json.RawMessage(buf)}
+		// 쌓는 자격증명을 함께 적는다 - 재생은 같은 서버 · 같은 주체일 때만 자동으로 보낸다(JudgeReplayBinding).
+		server, principal := OutboxBinding(c.URL, c.Token)
+		e := OutboxEntry{Key: key, At: c.Now(), Path: path, Body: json.RawMessage(buf), Server: server, Principal: principal}
 		if oerr := c.Outbox.Append(e); oerr != nil {
 			c.Log.Error("아웃박스 적재 실패 — 이 판단은 사라진다",
 				"route", clip(path, 120), "error", oerr.Error())
@@ -398,8 +400,15 @@ func (c *Client) KeyFor(cmd, path string, body []byte) string {
 //
 // ★ 고정 큐를 돌고 **옛 채널 자리 큐도 함께 돈다.** 큐마다 독립이라 한쪽이 막혀도
 // 다른 쪽은 나간다 — 한 큐의 정체가 다른 큐를 인질로 잡지 않는다.
+//
+// ★ 줄을 쌓은 자격증명(서버 · 주체)이 지금과 다르면 **보내지 않고 멈춘다**(JudgeReplayBinding). 그 줄은 큐에 남고 사유가
+// 결과의 Detail · 경고 로그 · fd doctor 로 사람에게 간다.
 func (c *Client) Flush(ctx context.Context) ReplayResult {
+	server, principal := OutboxBinding(c.URL, c.Token)
 	return c.flushAll(ctx, func(_ *Outbox, e OutboxEntry) error {
+		if ok, why := JudgeReplayBinding(e, server, principal); !ok {
+			return &ReplayBindingMismatch{Reason: why}
+		}
 		var body any
 		if uerr := json.Unmarshal(e.Body, &body); uerr != nil {
 			// 해석 불가한 줄은 보낼 수 없다. 버리지 않고 남긴 채 사유를 올린다.

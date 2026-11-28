@@ -193,3 +193,207 @@ func jsonTagsOf(st *ast.StructType, structs map[string]*ast.StructType, seen map
 	}
 	return out
 }
+
+// claimedQueryKeys 는 금지 이름이지만 남긴 질의 · 폼 키다: 갈래(query|form):함수.키 → 왜 남겼나. 늘리려면 그 키가 주체를 못 덮는다는
+// 시험을 함께 낸다(actor_test.go).
+var claimedQueryKeys = map[string]string{
+	"query:handleFindSession.machine": "기기가 정해지지 않은 전환 단계 주체만 읽는다 - 기기 토큰이면 토큰의 기기로 찾는다(machineOf)",
+	"query:handleInbox.machine":       "기기가 정해지지 않은 전환 단계 주체만 읽는다 - 기기 토큰이면 쿼리 없이 토큰의 기기다(machineOf)",
+}
+
+// TestQueryAndFormKeysCarryNoActorFields 는 본문 감사(위)의 짝이다: 핸들러가 읽는 질의 키(r.URL.Query() 의 Get · 색인, 질의를
+// 읽는 도움 함수의 인자)와 폼 키(PostFormValue · FormValue)에도 행위자 · 관측 이름이 없다. internal/api 와 화면(internal/web)을
+// 함께 훑는다. 도움 함수(requireQuery · queryBool …)는 이름으로 적지 않고 **모양으로** 찾는다 - 매개변수를 그대로 Query().Get 에
+// 넘기는 함수다. 키가 글자 그대로도 상수도 아닌 자리는 감사가 못 읽은 것이라 실패한다(질의 전체를 훑는 검사기 JudgeURL 은 빼고).
+func TestQueryAndFormKeysCarryNoActorFields(t *testing.T) {
+	fset := token.NewFileSet()
+	var parsed []*ast.File
+	for _, dir := range []string{apiSourceDir(t), webSourceDir(t)} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			af, err := parser.ParseFile(fset, f, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed = append(parsed, af)
+		}
+	}
+	consts := map[string]string{}
+	for _, af := range parsed {
+		ast.Inspect(af, func(n ast.Node) bool {
+			if vs, ok := n.(*ast.ValueSpec); ok {
+				for i, nm := range vs.Names {
+					if i < len(vs.Values) {
+						if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							consts[nm.Name], _ = strconv.Unquote(lit.Value)
+						}
+					}
+				}
+			}
+			return true
+		})
+	}
+	// isQuery 는 식이 질의 값(…Query() 또는 그것을 받은 지역 이름)인가다.
+	isQuery := func(x ast.Expr, vars map[string]bool) bool {
+		switch v := x.(type) {
+		case *ast.CallExpr:
+			sel, ok := v.Fun.(*ast.SelectorExpr)
+			return ok && sel.Sel.Name == "Query" && len(v.Args) == 0
+		case *ast.Ident:
+			return vars[v.Name]
+		}
+		return false
+	}
+	queryVarsOf := func(fn *ast.FuncDecl) map[string]bool {
+		vars := map[string]bool{}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == len(as.Rhs) {
+				for i, r := range as.Rhs {
+					if id, ok := as.Lhs[i].(*ast.Ident); ok && isQuery(r, nil) {
+						vars[id.Name] = true
+					}
+				}
+			}
+			return true
+		})
+		return vars
+	}
+	paramIndex := func(fn *ast.FuncDecl) map[string]int {
+		out, i := map[string]int{}, 0
+		for _, f := range fn.Type.Params.List {
+			for _, nm := range f.Names {
+				out[nm.Name] = i
+				i++
+			}
+			if len(f.Names) == 0 {
+				i++
+			}
+		}
+		return out
+	}
+	// 1단계: 질의 도움 함수 - 매개변수 하나를 그대로 Query().Get 에 넘기는 함수와 그 매개변수 자리.
+	helpers := map[string]int{}
+	for _, af := range parsed {
+		for _, d := range af.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			params, vars := paramIndex(fn), queryVarsOf(fn)
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 1 {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Get" && isQuery(sel.X, vars) {
+					if id, ok := call.Args[0].(*ast.Ident); ok {
+						if i, ok := params[id.Name]; ok {
+							helpers[fn.Name.Name] = i
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	if len(helpers) < 3 {
+		t.Fatalf("질의 도움 함수를 %d개만 찾았다(%v) - 훑기가 무너졌다", len(helpers), helpers)
+	}
+
+	// 2단계: 키를 모은다.
+	keyOf := func(x ast.Expr) (string, bool) {
+		switch v := x.(type) {
+		case *ast.BasicLit:
+			if v.Kind == token.STRING {
+				s, err := strconv.Unquote(v.Value)
+				return s, err == nil
+			}
+		case *ast.Ident:
+			s, ok := consts[v.Name]
+			return s, ok
+		}
+		return "", false
+	}
+	sites := 0
+	var bad, kept []string
+	used := map[string]bool{}
+	for _, af := range parsed {
+		for _, d := range af.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			if _, helper := helpers[fn.Name.Name]; helper || fn.Name.Name == "JudgeURL" {
+				continue // 도움 함수의 키는 부르는 자리에서 센다 · JudgeURL 은 질의 전체를 훑는 검사기다
+			}
+			vars := queryVarsOf(fn)
+			record := func(kind string, x ast.Expr, at token.Pos) {
+				k, ok := keyOf(x)
+				if !ok {
+					t.Errorf("%s: %s 키가 글자 그대로도 상수도 아니다 - 감사가 이 자리를 못 읽는다", fset.Position(at), kind)
+					return
+				}
+				sites++
+				why, forbidden := forbiddenWriteFields[k]
+				if !forbidden {
+					return
+				}
+				key := kind + ":" + fn.Name.Name + "." + k
+				if reason, ok := claimedQueryKeys[key]; ok {
+					used[key] = true
+					kept = append(kept, key+" ("+reason+")")
+					return
+				}
+				bad = append(bad, key+" - "+why+" 키")
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch v := n.(type) {
+				case *ast.IndexExpr:
+					if isQuery(v.X, vars) {
+						record("query", v.Index, v.Pos())
+					}
+				case *ast.CallExpr:
+					var name string
+					var recv ast.Expr
+					switch f := v.Fun.(type) {
+					case *ast.SelectorExpr:
+						name, recv = f.Sel.Name, f.X
+					case *ast.Ident:
+						name = f.Name
+					}
+					switch {
+					case name == "Get" && recv != nil && isQuery(recv, vars) && len(v.Args) == 1:
+						record("query", v.Args[0], v.Pos())
+					case (name == "PostFormValue" || name == "FormValue") && len(v.Args) == 1:
+						record("form", v.Args[0], v.Pos())
+					default:
+						if i, ok := helpers[name]; ok && i < len(v.Args) {
+							record("query", v.Args[i], v.Pos())
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	sort.Strings(kept)
+	t.Logf("질의 · 폼 키 %d자리(도움 함수 %d개)를 훑었다. 금지 이름 위반 %d · 자기 신고로 남긴 키 %d:\n  %s",
+		sites, len(helpers), len(bad), len(kept), strings.Join(kept, "\n  "))
+	if sites < 30 {
+		t.Fatalf("질의 · 폼 키가 %d자리뿐이다 - 훑기가 무너졌다", sites)
+	}
+	for _, b := range bad {
+		t.Errorf("질의 · 폼에 %s 가 있다 - 행위자는 토큰에서, 관측은 git 에서 온다(DESIGN 「원칙 ①」)", b)
+	}
+	for k := range claimedQueryKeys {
+		if !used[k] {
+			t.Errorf("예외 표의 %s 가 어느 핸들러에도 없다 - 지워진 키면 표에서도 지워라", k)
+		}
+	}
+}

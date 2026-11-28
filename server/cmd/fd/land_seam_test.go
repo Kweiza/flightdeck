@@ -385,9 +385,9 @@ func TestLaneReleaseIsTheOnlyWayOutOfAStuckLane(t *testing.T) {
 
 // `--actor` **없이** 회수해도 누가 했는지가 판단에 남는다.
 //
-// ★ 이 갈래가 하필 **거짓 문장이 실제로 나오는 갈래**다. actor 가 빈 채로 서버에 닿으면
-// service 는 "행위자: 대시보드(사람). 세션이 아니라 사람이 누른 것이므로 …" 라고 적는다 —
-// 셸에서 부른 회수인데 원장에는 대시보드가 눌렀다고 **영구히** 남는다.
+// ★ 이 갈래가 가장 조용하다. 「대시보드(사람)」 은 이제 화면 표면(auth.Principal.Screen)만 고르지만(service.ActorLine),
+// actor 가 빈 채로 서버에 닿으면 판단 본문의 「자기 신고」 가 빠진다 - 계정이 없는 주체(전환 단계)로 셸에서 부른 회수가
+// 누구였는지 원장에 **영구히** 안 남는다.
 // 명시 갈래(--actor)만 왕복시키면 "플래그 없음 → USER@host → wire actor → 판단 본문"이라는
 // 합성이 한 번도 증명되지 않고, 그 조용한 축은 순수 함수 시험으로는 원리적으로 안 보인다.
 func TestLaneReleaseWithoutActorFlagStillRecordsWhoDidIt(t *testing.T) {
