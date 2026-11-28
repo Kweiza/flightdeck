@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,7 +16,9 @@ import (
 	"unicode"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/nulesc"
+	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -246,6 +249,36 @@ func KeepIdemResponse(status int) bool {
 		return false
 	}
 	return true
+}
+
+// ReplaySessionWrite 는 멱등 재생 전에 다시 잴 세션 몫의 쓰기다. 순수 함수다. 세션을 부르지 않는 요청이면 거짓이다.
+//
+// 세션을 부르는 쓰기는 둘 중 하나로 세션을 댄다(ownership_test 의 감사와 같은 축): 경로 /api/v1/sessions/{id}… 이거나 본문 최상위
+// session_id. PATCH /api/v1/sessions/{id} 는 세션 상태 쓰기라 상태 · 사유를 함께 싣는다 - 닫기(done)는 사람 동작의 판정을 탄다
+// (service.AuthorizeSessionWrite 가 SetState 와 같은 판정을 부른다). 본문을 못 읽으면 경로만 본다.
+func ReplaySessionWrite(method, path string, body []byte) (service.SessionWrite, bool) {
+	var b struct {
+		SessionID string `json:"session_id"`
+		State     string `json:"state"`
+		Why       string `json:"why"`
+	}
+	_ = json.Unmarshal(body, &b) // 못 읽는 본문은 처음 처리 때 400 이었다 - 저장된 400 의 재생에 잴 것이 없다
+	const prefix = "/api/v1/sessions/"
+	if rest, ok := strings.CutPrefix(path, prefix); ok && rest != "" {
+		id, sub, _ := strings.Cut(rest, "/")
+		if id == "" {
+			return service.SessionWrite{}, false
+		}
+		w := service.SessionWrite{SessionID: id}
+		if sub == "" && method == http.MethodPatch {
+			w.State, w.Why = model.SessionState(b.State), b.Why
+		}
+		return w, true
+	}
+	if b.SessionID != "" {
+		return service.SessionWrite{SessionID: b.SessionID}, true
+	}
+	return service.SessionWrite{}, false
 }
 
 // idemEntry 는 키 하나의 처리 상태다.

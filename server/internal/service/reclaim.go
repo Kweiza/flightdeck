@@ -105,6 +105,11 @@ func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, claimed, re
 		at, observed := s.lastSignal(ctx, obsHolder)
 		obsSignal = signalObservation(at, observed, now)
 	}
+	// ★ 회수는 사람 동작이다 - 판정(CanReclaim)은 관측한 점유자로 쓰기 전에 한다. 트랜잭션 안 점유자가 그와 다르면 아래
+	//   judgeReclaimIdentity 가 거절하므로, 판정한 세션과 회수하는 세션이 갈릴 수 없다. 거절은 원장 변화 0 이다(실패 이벤트도 없다).
+	if err := s.AuthorizeReclaim(ctx, obsHolder, "claim release"); err != nil {
+		return ClaimReclaimResult{}, err
+	}
 
 	var out ClaimReclaimResult
 	err := s.st.Tx(ctx, func(t *store.Tx) error {

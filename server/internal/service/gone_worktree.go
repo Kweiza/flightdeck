@@ -35,7 +35,9 @@ import (
 //	바로 그 화면이다. 그리고 그 잡은 로그 말고 관측될 자리가 없다(ledgerbackup.go 머리말이
 //	같은 구멍을 스스로 적었다).
 //
-//	읽기 경로가 쓰기를 하는 비용은 이렇게 갚는다: ① 이 파일의 쓰기는 **조건이 다 선 카드에만**
+//	읽기 경로가 쓰기를 하는 비용은 이렇게 갚는다: ⓪ **그 카드의 기기가 보낸 조회만 닫는다**(CanActOnSession -
+//	authz.go). 서버 디스크에서 사라진 것은 서버의 관측이지 그 기기의 관측이 아니다 - 다른 기기 · 화면의 조회는 닫지 않고 읽기로만
+//	남는다. ① 이 파일의 쓰기는 **조건이 다 선 카드에만**
 //	돈다 — 평시 보드는 쓰기가 0이고, 추가 비용도 문자열 비교뿐이다(아래 closeIfWorktreeGone 의
 //	순서: 목록에 있는 카드는 stat 도 원장 조회도 안 탄다. git 호출은 0).
 //	② 쓰기는 카드 한 장당 짧은 트랜잭션 하나이고, 판정의 안전 조건(active · 선점 0 · 카드당 한 번)을
@@ -87,6 +89,13 @@ func (s *Service) closeIfWorktreeGone(ctx context.Context, proj model.Project, v
 	// 선점·blocked 를 든 유령이 남아 있는 동안에도 ②에서 끝나므로 파생마다 원장을 안 친다.
 	cand := judge.WorktreeGoneCandidate(v.Session.Worktree, wl.ok, wl.paths)
 	if !cand.OK {
+		return false
+	}
+	// ★ 소유권: 서버 디스크에 없다는 것은 그 기기에서도 사라졌다는 증거가 아니다. 이 조회가 그 카드의 기기가 보낸 요청(또는 전환 단계
+	//   주체 · 서버 안 호출 - 옛 동작)일 때만 닫는다(CanActOnSession). 다른 기기 · 화면의 조회는 읽기로만 남는다 - 카드는 그대로
+	//   파생되어 나간다. 판정은 원장 · 파일시스템 관측보다 앞이다(조회 0, 문자열 비교 다음).
+	if own := CanActOnSession(principalOf(ctx), v.Session); !own.OK {
+		s.skipGone(ctx, v, "이 조회는 그 카드의 기기가 보낸 것이 아니다: "+own.Reason)
 		return false
 	}
 	_, hasMCP := v.Signals[model.SignalMCP]

@@ -363,6 +363,15 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 			return
 		}
 		if replay {
+			// ★ 저장된 응답은 그 판의 인가로 받은 것이다 - 내주기 전에 **지금** 인가를 다시 잰다(service.AuthorizeSessionWrite, 처음 처리와
+			//   같은 판정). 판정이 좁아진 판으로 올린 뒤의 같은 키가 지금이면 403 인 쓰기의 옛 성공을 받으면 안 된다. 거절은 재생도 쓰기도
+			//   아니다(원장 변화 0).
+			if sw, ok := ReplaySessionWrite(r.Method, r.URL.Path, body); ok {
+				if err := s.svc.AuthorizeSessionWrite(r.Context(), sw); err != nil {
+					s.fail(w, r, err)
+					return
+				}
+			}
 			s.met.incReplay()
 			ct := entry.ctype
 			if ct == "" {

@@ -148,6 +148,9 @@ func (t *Tx) insertWebSession(idHash, accountID, agent string, now, expires time
 	return err
 }
 
+// EventAccountBootstrap 은 부트스트랩이 첫 관리자를 세운 기록이다. 가장 앞선 커밋된 행이 빈 원장의 소유자를 확정한다(OwnerAccount).
+const EventAccountBootstrap = "account.bootstrap"
+
 // BootstrapAdmin 은 관리자가 0명인 원장에 첫 관리자를 만들고 그 계정의 로그인 코드를 낸다. 관리자가 하나라도 있으면
 // 거절한다(RefuseBootstrapClosed) - 세기와 넣기가 한 트랜잭션(전역 쓰기 잠금) 안이라 동시에 두 번 불러도 하나만 선다.
 func (s *Store) BootstrapAdmin(ctx context.Context, login, displayName, email string, now time.Time) (LoginCodeGrant, error) {
@@ -188,7 +191,7 @@ func (s *Store) BootstrapAdmin(ctx context.Context, login, displayName, email st
 			return err
 		}
 		g = LoginCodeGrant{AccountID: id, Login: login, Code: code, ExpiresAt: exp}
-		t.LogEvent("account.bootstrap", "", "", map[string]any{"account_id": id, "login": login})
+		t.LogEvent(EventAccountBootstrap, "", "", map[string]any{"account_id": id, "login": login})
 		return nil
 	})
 	return g, err

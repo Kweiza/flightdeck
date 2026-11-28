@@ -242,6 +242,16 @@ func (h *handler) drop(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, in, v)
 		return
 	}
+	// ★ 폐기는 살아 있는 선점을 함께 닫는다 - 남의 세션 몫을 푸는 사람 동작이라 회수와 같은 판정(service.AuthorizeReclaim)을 쓰기 전에
+	//   지난다. 판정한 점유자와 트랜잭션 안 점유자가 다르면 아래에서 거절한다.
+	holder := ""
+	if c, cerr := st.GetClaim(ctx, in.Project, in.Item); cerr == nil && c.ReleasedAt == nil {
+		holder = c.SessionID
+	}
+	if err := h.svc.AuthorizeReclaim(ctx, holder, "item drop"); err != nil {
+		h.fail(w, r, "web.item.drop", in, err)
+		return
+	}
 
 	err = st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 시도를 **먼저** 예약한다 — 예약 이벤트는 롤백 뒤에도 흘러서(store/store.go:346-352)
@@ -267,6 +277,14 @@ func (h *handler) drop(w http.ResponseWriter, r *http.Request) {
 		//   때문만이 아니다(store/item.go:838) — 회수 경로가 이미 사람이 친 문장을 가공 없이
 		//   넘긴다(service/reclaim.go:129). 같은 컬럼에 두 경로가 다른 모양을 쓰면 나중에
 		//   force_reason 을 읽는 쪽이 접두를 벗겨 가며 읽어야 한다.
+		live, lerr := t.LiveClaim(in.Project, in.Item)
+		switch {
+		case lerr != nil && !errors.Is(lerr, store.ErrNotFound):
+			return lerr
+		case lerr == nil && live.SessionID != holder:
+			return fmt.Errorf("선점이 폐기 직전에 바뀌었다(판정한 점유자 %q, 지금 %q) - 화면을 다시 보고 폐기하라",
+				Clip(holder, 64), Clip(live.SessionID, 64))
+		}
 		claimLine := "선점: 폐기 시점에 살아 있는 선점이 없었다."
 		switch err := t.ForceReleaseClaim(in.Project, in.Item, in.Reason); {
 		case err == nil:
@@ -369,6 +387,14 @@ func (h *handler) refuse(w http.ResponseWriter, in ActionInput, v ActionVerdict)
 // 응답 본문에 내부 이름(SQL·드라이버 원문)을 넣지 않는다 — 원인 전문은 로그로,
 // 고칠 거리는 응답으로.
 func (h *handler) fail(w http.ResponseWriter, r *http.Request, kind string, in ActionInput, err error) {
+	// ★ 회수 판정의 거절(service.CanReclaim)은 아무것도 쓰기 전의 403 이다 - 실패 이벤트도 남기지 않는다(원장 변화 0).
+	var forbidden *service.ReclaimForbiddenError
+	if errors.As(err, &forbidden) {
+		h.log.WarnContext(r.Context(), "대시보드 회수를 거절했다(다른 계정의 세션)",
+			"route", "POST /actions/"+string(in.Kind), "project", in.Project, "item", Clip(in.Item, 64))
+		http.Error(w, "회수할 수 없다: "+Clip(forbidden.Reason, 300), http.StatusForbidden)
+		return
+	}
 	h.log.ErrorContext(r.Context(), "대시보드 쓰기 실패",
 		"route", "POST /actions/"+string(in.Kind),
 		"project", in.Project, "item", Clip(in.Item, 64), "error", err.Error())

@@ -304,9 +304,10 @@ func assertNoRawSecret(t *testing.T, s *Store, secrets ...string) {
 	}
 }
 
-// TestOwnerAccountIsTheMigratedOwnerOrTheFirstAccount 은 소유자 계정 고르기다: 계정이 없으면 빈 글, 빈 원장에서 시작한 서버는 첫
-// 계정(부트스트랩의 첫 관리자), 이관된 원장은 OwnerAccountID 가 더 늦게 만든 계정보다도 먼저다. 역할로 고르지 않는다.
-func TestOwnerAccountIsTheMigratedOwnerOrTheFirstAccount(t *testing.T) {
+// TestOwnerAccountIsTheMigratedOwnerOrTheFirstBootstrap 은 소유자 계정 고르기다: 계정이 없으면 빈 글, 빈 원장에서 시작한 서버는 첫
+// 부트스트랩이 확정한 계정, 이관된 원장은 OwnerAccountID 다. 정렬(created_at)로도 역할로도 고르지 않는다 - 시계가 역행해 더 이른
+// 시각의 계정이 뒤에 생겨도, 관리자가 0명이 되어 두 번째 부트스트랩이 서도 소유자는 그대로다.
+func TestOwnerAccountIsTheMigratedOwnerOrTheFirstBootstrap(t *testing.T) {
 	bothEngines(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		if id, err := s.OwnerAccount(ctx); err != nil || id != "" {
@@ -316,12 +317,24 @@ func TestOwnerAccountIsTheMigratedOwnerOrTheFirstAccount(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// 시계 역행 · 과거 시각으로 되살린 계정: created_at 이 첫 관리자보다 이르다.
 		if _, err := s.db.Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)`,
-			"later-admin", "later-admin", "later-admin", auth.RoleAdmin, fmtTime(authT0.Add(time.Hour))); err != nil {
+			"earlier-admin", "earlier-admin", "earlier-admin", auth.RoleAdmin, fmtTime(authT0.Add(-24*time.Hour))); err != nil {
 			t.Fatal(err)
 		}
 		if id, _ := s.OwnerAccount(ctx); id != g.AccountID {
-			t.Fatalf("소유자 = %q - 첫 계정 %q 여야 한다", id, g.AccountID)
+			t.Fatalf("소유자 = %q - 첫 부트스트랩 %q 여야 한다(시각이 더 이른 계정이 소유자를 빼앗았다)", id, g.AccountID)
+		}
+		// 관리자가 0명이 되어 두 번째 부트스트랩이 선다 - 그것도 더 이른 시각이다.
+		if _, err := s.db.Exec(`UPDATE account SET role = ?`, auth.RoleMember); err != nil {
+			t.Fatal(err)
+		}
+		g2, err := s.BootstrapAdmin(ctx, "second", "", "", authT0.Add(-48*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id, _ := s.OwnerAccount(ctx); id != g.AccountID || id == g2.AccountID {
+			t.Fatalf("소유자 = %q - 두 번째 부트스트랩(%q) 뒤에도 첫 %q 여야 한다", id, g2.AccountID, g.AccountID)
 		}
 		if _, err := s.db.Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)`,
 			OwnerAccountID, OwnerAccountID, OwnerAccountID, auth.RoleAdmin, fmtTime(authT0.Add(2*time.Hour))); err != nil {
@@ -329,6 +342,20 @@ func TestOwnerAccountIsTheMigratedOwnerOrTheFirstAccount(t *testing.T) {
 		}
 		if id, _ := s.OwnerAccount(ctx); id != OwnerAccountID {
 			t.Fatalf("소유자 = %q - 이관된 %q 가 먼저여야 한다", id, OwnerAccountID)
+		}
+	})
+}
+
+// TestOwnerAccountWithoutBootstrapRecordIsUnknown 은 확정 기록이 없는 원장이다: 계정이 있어도(부트스트랩 없이 손으로 넣은 행) 소유자를
+// 지어내지 않는다 - 가장 이른 계정으로 채우면 그 고르기가 정렬로 돌아간다.
+func TestOwnerAccountWithoutBootstrapRecordIsUnknown(t *testing.T) {
+	bothEngines(t, func(t *testing.T, s *Store) {
+		if _, err := s.db.Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)`,
+			"hand", "hand", "hand", auth.RoleAdmin, fmtTime(authT0)); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := s.OwnerAccount(context.Background()); err != nil || id != "" {
+			t.Fatalf("확정 기록 없는 원장의 소유자 = %q, %v - 빈 글이어야 한다", id, err)
 		}
 	})
 }

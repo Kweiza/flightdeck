@@ -140,11 +140,11 @@ func PickDefaultBranch(declared string, refs []model.RefState, headBranch string
 //
 // 같은 3중키면 **같은 세션**이다. 그 판정은 store 가 하고 여기서는 흉내 내지 않는다.
 func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (SessionResult, error) {
-	var res SessionResult
 	// ★ 등록 단계 전 막기가 맨 앞이다 - 아래 자동 등록 · git 파생이 모두 그 뒤에 있다(authz.go).
 	if err := s.openBeforeRegistration(ctx); err != nil {
-		return res, err
+		return SessionResult{}, err
 	}
+	var res SessionResult
 
 	// ★ 기기는 토큰에서 온다(machineOf) - 3중키 되찾기 · 판정 · 등록이 모두 이 값을 쓰므로 맨 앞이다. 기기 토큰이면 요청의
 	//   machine_id 는 자기 신고로만 남고(session.open 의 claimed_machine), 이름(hostname)도 기기 행의 것을 둔다.
@@ -679,7 +679,7 @@ func (s *Service) Beat(ctx context.Context, sessionID string, kind model.SignalK
 // active 는 파생이고 paused·blocked 만 사람이 쓴다(관측으로 구분 불가하므로).
 // blocked 에는 사유가 필수다 — 그 판정은 store.ValidateSessionState 가 하고 여기서 흉내 내지 않는다.
 func (s *Service) SetState(ctx context.Context, sessionID string, st model.SessionState, why string) error {
-	if err := s.actOnSession(ctx, sessionID, "session state"); err != nil {
+	if err := s.authorizeSessionState(ctx, sessionID, st, why); err != nil {
 		return err
 	}
 	if strings.TrimSpace(sessionID) == "" {

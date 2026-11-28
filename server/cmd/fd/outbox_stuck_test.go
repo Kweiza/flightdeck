@@ -78,6 +78,11 @@ func TestJudgeReplayFailureSeparatesPermanentFromTransient(t *testing.T) {
 		// ★ 전송 거절(보내기 전에 클라이언트가 막았다)은 서버가 그 줄을 못 본 것이다 - 오래 돼도 접지 않는다(고침 2 의 중요 3).
 		{"전송 거절은 남긴다", &TransportRefusal{Reason: "평문 원격"}, 0, false},
 		{"전송 거절은 오래돼도 안 접는다", fmt.Errorf("재생: %w", &TransportRefusal{Reason: "평문 원격"}), maxReplayTries - 1, false},
+		// ★ 복구 가능한 인증 거절(계정 일시 중지 · 토큰 철회)은 서버가 그 줄이 아니라 자격증명을 거절한 것이다 - 다시 켜면 통한다.
+		{"401 은 남긴다", &APIError{Status: 401, Code: "unauthorized", Message: "계정이 꺼졌다"}, 0, false},
+		{"401 은 오래돼도 안 접는다", fmt.Errorf("재생: %w", &APIError{Status: 401, Code: "unauthorized"}), maxReplayTries - 1, false},
+		// 남의 세션은 판정의 축(세션의 기기)이 안 바뀐다 - 몇 번을 보내도 같다.
+		{"403 session_not_yours 는 영구다", &APIError{Status: 403, Code: "session_not_yours", Message: "남의 기기 세션"}, 0, true},
 	}
 	for _, c := range cases {
 		v := JudgeReplayFailure(c.err, c.tries)
@@ -86,7 +91,9 @@ func TestJudgeReplayFailureSeparatesPermanentFromTransient(t *testing.T) {
 		}
 		// 세는 축: 서버에 닿아 그 줄에 대해 답한 실패만 센다. 미도달 · 전송 거절은 그 줄에 대한 정보가 아니다.
 		var refused *TransportRefusal
-		if counts := !Unreachable(c.err, 0) && !errors.As(c.err, &refused); v.Counts != counts {
+		var ae *APIError
+		denied := errors.As(c.err, &ae) && ae.Status == 401
+		if counts := !Unreachable(c.err, 0) && !errors.As(c.err, &refused) && !denied; v.Counts != counts {
 			t.Errorf("%s: Counts=%v 여야 하는데 %v 다", c.name, counts, v.Counts)
 		}
 		if strings.TrimSpace(v.Reason) == "" {
@@ -253,5 +260,35 @@ func TestLongOfflineNeverQuarantines(t *testing.T) {
 	}
 	if rej, _ := ob.Rejected(); len(rej) != 0 {
 		t.Errorf("오프라인인데 %d건을 격리했다: %+v", len(rej), rej)
+	}
+}
+
+// 401 은 줄이 나쁘다는 증거가 아니다 — 자격증명이 바뀌었거나 철회됐다는 뜻이다.
+// 몇 번을 돌려도 횟수에 안 세고, 격리하지도 않고, 뒤 줄도 앞지르지 않는다.
+func TestUnauthorizedReplayHoldsWithoutCountingOrQuarantine(t *testing.T) {
+	ob := mkOutbox(t)
+	for _, k := range []string{"a", "b"} {
+		if err := ob.Append(entry(k)); err != nil {
+			t.Fatalf("적재 실패: %v", err)
+		}
+	}
+	send := func(_ context.Context, e OutboxEntry) error {
+		return &APIError{Status: http.StatusUnauthorized, Message: "토큰이 철회됐다"}
+	}
+	for i := 0; i < maxReplayTries*2; i++ {
+		res, err := ob.Replay(context.Background(), send)
+		if err != nil {
+			t.Fatalf("%d회째 재생이 오류로 끝났다: %v", i+1, err)
+		}
+		if res.Sent != 0 || res.Rejected != 0 || res.Remaining != 2 {
+			t.Fatalf("%d회째: 보냄=%d 격리=%d 남음=%d — 0/0/2 여야 한다", i+1, res.Sent, res.Rejected, res.Remaining)
+		}
+	}
+	pend, _ := ob.List()
+	if len(pend) != 2 || pend[0].Tries != 0 || pend[1].Tries != 0 {
+		t.Errorf("401 을 횟수에 셌다: %+v", pend)
+	}
+	if rej, _ := ob.Rejected(); len(rej) != 0 {
+		t.Errorf("401 인데 %d건을 격리했다: %+v", len(rej), rej)
 	}
 }

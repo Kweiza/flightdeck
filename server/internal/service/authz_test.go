@@ -3,19 +3,17 @@ package service
 import (
 	"context"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/printer"
-	"go/token"
-	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/authzaudit"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 인가 시험 - 세션 몫의 쓰기는 그 세션을 연 기기만 하고(CanActOnSession), 세션을 받는 서비스 쓰기 전부가 맨 앞에서 그 판정 하나를
@@ -64,11 +62,107 @@ func TestJudgeOpenBeforeRegistration(t *testing.T) {
 		{"공용 토큰", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "owner", true},
 		{"무인증", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, "", true},
 		{"서버 안 호출", auth.Principal{}, "owner", true},
+		// 계정 id 만 견주던 판이 지나보내던 갈래다: 소유자의 화면 세션 · 계정이 빈 부트스트랩 · 모르는 갈래 · 계정 빈 기기.
+		{"소유자의 화면 세션", auth.Principal{Kind: auth.KindWeb, AccountID: "owner", Role: auth.RoleAdmin, WebSession: "h"}, "owner", false},
+		{"부트스트랩", auth.Principal{Kind: auth.KindBootstrap}, "owner", false},
+		{"부트스트랩(소유자 모름)", auth.Principal{Kind: auth.KindBootstrap}, "", false},
+		{"모르는 갈래(소유자 계정)", auth.Principal{Kind: "oidc", AccountID: "owner"}, "owner", false},
+		{"계정 빈 기기 · 소유자 모름", auth.Principal{Kind: auth.KindDevice, MachineID: "m"}, "", false},
 	}
 	for _, c := range cases {
 		if v := JudgeOpenBeforeRegistration(c.p, c.owner); v.OK != c.ok || v.Reason == "" {
 			t.Errorf("%s: %+v - %v 여야 한다", c.name, v, c.ok)
 		}
+	}
+}
+
+func TestCanCloseCard(t *testing.T) {
+	sess := model.Session{ID: "s1", MachineID: "m-a"}
+	cases := []struct {
+		name           string
+		p              auth.Principal
+		account, why   string
+		ok, missingWhy bool
+	}{
+		{"그 세션을 연 기기(사유 없이)", auth.Principal{Kind: auth.KindDevice, AccountID: "a", MachineID: "m-a"}, "a", "", true, false},
+		{"같은 계정 다른 기기 · 사유", auth.Principal{Kind: auth.KindDevice, AccountID: "a", MachineID: "m-b"}, "a", "은퇴한 기기", true, false},
+		{"같은 계정 다른 기기 · 사유 없음", auth.Principal{Kind: auth.KindDevice, AccountID: "a", MachineID: "m-b"}, "a", " ", false, true},
+		{"관리자 · 다른 계정 · 사유", auth.Principal{Kind: auth.KindDevice, AccountID: "adm", Role: auth.RoleAdmin, MachineID: "m-x"}, "a", "정리", true, false},
+		{"같은 계정 화면 · 사유", auth.Principal{Kind: auth.KindWeb, AccountID: "a", WebSession: "h"}, "a", "정리", true, false},
+		{"다른 계정 회원 · 사유", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", Role: auth.RoleMember, MachineID: "m-k"}, "a", "정리", false, false},
+		{"계정 빈 세션 · 계정 빈 기기", auth.Principal{Kind: auth.KindDevice, MachineID: "m-k"}, "", "정리", false, false},
+		{"전환 단계 공용 토큰", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "a", "", true, false},
+		{"부트스트랩", auth.Principal{Kind: auth.KindBootstrap}, "a", "정리", false, false},
+	}
+	for _, c := range cases {
+		v := CanCloseCard(c.p, sess, c.account, c.why)
+		if v.OK != c.ok || v.MissingReason != c.missingWhy || v.Reason == "" {
+			t.Errorf("%s: %+v - OK=%v MissingReason=%v 여야 한다", c.name, v, c.ok, c.missingWhy)
+		}
+	}
+}
+
+func TestCanReclaim(t *testing.T) {
+	cases := []struct {
+		name          string
+		p             auth.Principal
+		owner, target string
+		ok            bool
+	}{
+		{"관리자", auth.Principal{Kind: auth.KindWeb, AccountID: "adm", Role: auth.RoleAdmin}, "owner", "kim", true},
+		{"소유자 계정(역할이 회원이어도)", auth.Principal{Kind: auth.KindDevice, AccountID: "owner", Role: auth.RoleMember}, "owner", "kim", true},
+		{"대상 세션과 같은 계정", auth.Principal{Kind: auth.KindDevice, AccountID: "kim", Role: auth.RoleMember}, "owner", "kim", true},
+		{"다른 계정 회원", auth.Principal{Kind: auth.KindDevice, AccountID: "lee", Role: auth.RoleMember}, "owner", "kim", false},
+		{"다른 계정 회원 화면", auth.Principal{Kind: auth.KindWeb, AccountID: "lee", Role: auth.RoleMember}, "owner", "kim", false},
+		{"계정 빈 대상 · 회원", auth.Principal{Kind: auth.KindDevice, AccountID: "lee", Role: auth.RoleMember}, "owner", "", false},
+		{"계정 빈 회원 · 계정 빈 대상", auth.Principal{Kind: auth.KindDevice}, "", "", false},
+		{"공용 토큰", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "owner", "kim", true},
+		{"무인증", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, "", "kim", true},
+		{"서버 안 호출", auth.Principal{}, "", "kim", true},
+		{"부트스트랩", auth.Principal{Kind: auth.KindBootstrap}, "owner", "kim", false},
+	}
+	for _, c := range cases {
+		if v := CanReclaim(c.p, c.owner, c.target); v.OK != c.ok || v.Reason == "" {
+			t.Errorf("%s: %+v - %v 여야 한다", c.name, v, c.ok)
+		}
+	}
+}
+
+// TestOpenSessionRefusesNonDevicePrincipalsBeforeRegistration 은 중요 6 이다: 서비스를 직접 불러도(HTTP 게이트 없이) 소유자 계정의
+// 화면 세션 · 부트스트랩 주체는 세션을 못 연다 - 계정 id 만 견주던 판에서는 둘 다 본문의 기기값으로 카드를 열거나 재개했다. 원장
+// 변화는 0 이다.
+func TestOpenSessionRefusesNonDevicePrincipalsBeforeRegistration(t *testing.T) {
+	svc, st := newSvc(t)
+	ctx := context.Background()
+	if _, err := st.BootstrapAdmin(ctx, "owner-admin", "", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := st.OwnerAccount(ctx)
+	if err != nil || owner == "" {
+		t.Fatalf("소유자 %q, %v", owner, err)
+	}
+	var before int
+	if err := st.DB().QueryRow(`SELECT count(*) FROM session`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	in := OpenSessionInput{Project: "p", ProjectPath: t.TempDir(), MachineID: "m-a", Hostname: "h", Worktree: "/w/a", CCSessionID: "cc-a"}
+	for name, p := range map[string]auth.Principal{
+		"소유자의 화면 세션": {Kind: auth.KindWeb, AccountID: owner, Role: auth.RoleAdmin, WebSession: "h"},
+		"부트스트랩":      {Kind: auth.KindBootstrap},
+	} {
+		_, err := svc.OpenSession(auth.WithPrincipal(ctx, p), in)
+		var refused *OwnerDevicesOnlyError
+		if !errors.As(err, &refused) {
+			t.Errorf("%s 의 세션 열기가 %v - OwnerDevicesOnlyError 여야 한다", name, err)
+		}
+	}
+	var after int
+	if err := st.DB().QueryRow(`SELECT count(*) FROM session`).Scan(&after); err != nil || after != before {
+		t.Fatalf("거절된 세션 열기가 세션 행을 남겼다(%d → %d, %v)", before, after, err)
+	}
+	// 대조: 전환 단계 주체는 같은 입력으로 연다(거절이 입력의 꼴이 아니라 주체에서 왔다). 소유자 기기의 통과는 HTTP 시험이 잰다.
+	if _, err := svc.OpenSession(auth.WithPrincipal(ctx, auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}), in); err != nil {
+		t.Fatalf("공용 토큰의 세션 열기가 거절됐다: %v", err)
 	}
 }
 
@@ -103,145 +197,95 @@ func TestActOnSessionRefusesBeforeAnyWrite(t *testing.T) {
 	if err := svc.Beat(own, open.Session.ID, model.SignalPrompt, nil); err != nil {
 		t.Fatalf("자기 기기 세션의 신호가 거절됐다: %v", err)
 	}
-	// 원장에 없는 세션은 판정하지 않는다 - 없음의 처방은 뒤의 쓰기가 낸다.
-	if err := svc.actOnSession(other, "no-such-session", "beat"); err != nil {
-		t.Fatalf("없는 세션에서 인가가 먼저 거절했다: %v", err)
+	// 명시했지만 원장에 없는 세션은 기기 토큰이면 인가에서 바로 404(NotFound) 다 - 생략(빈 id)만 통과한다.
+	if err := svc.actOnSession(other, "no-such-session", "beat"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("없는 세션을 댄 기기 토큰이 %v - NotFound 여야 한다", err)
+	}
+	if err := svc.actOnSession(other, "", "beat"); err != nil {
+		t.Fatalf("세션을 생략한 쓰기가 거절됐다: %v", err)
+	}
+	// 전환 단계 주체는 옛 동작 그대로 세션을 안 읽는다.
+	if err := svc.actOnSession(auth.WithPrincipal(ctx, auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}), "no-such-session", "beat"); err != nil {
+		t.Fatalf("공용 토큰의 없는 세션이 인가에서 거절됐다: %v", err)
 	}
 }
 
-// guardedSessionWrites 는 세션을 받는 서비스 쓰기 전부다(메서드 이름). 늘거나 줄면 감사가 빨개진다 - 새 쓰기가 세션을 받으면 그
-// 첫 문장이 actOnSession 이어야 하고, 이 목록과 api 의 ownership_test.go 표에 함께 오른다.
-var guardedSessionWrites = []string{
-	"AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "Finish", "Land", "LandLeave", "LandReport",
-	"LeaveClaim", "MoveItem", "Note", "Pick", "Prescriptions", "PutInbox", "Rekey", "SetLabels", "SetState",
+// authzGuards 는 인가 호출의 이름이다(authz.go). 감사는 원장 쓰기까지 가는 길이 이 중 하나를 앞서 지났는지 본다.
+var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeRegistration", "AuthorizeReclaim", "CanActOnSession"}
+
+// sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근
+// 것이다(TestSessionWritesAuthorizeFirst). 늘거나 줄면 빨개진다: 새 메서드면 인가가 앞서는지와 api 의 ownership_test.go 표를 함께 본다.
+var sessionWriteRoots = []string{
+	"AddItem", "AddWorkspace", "AmendItem", "Beat", "Board", "CutAfter", "DropInbox", "Finish", "Land", "LandLeave", "LandReport",
+	"LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "Prescriptions", "PutInbox", "ReclaimClaim", "Rekey", "ReleaseLaneRow",
+	"SetLabels", "SetState",
 }
 
-// sessionReadsExempt 는 세션을 받지만 쓰기가 아니라 감사에서 뺀 메서드다: 이름 → 왜.
-var sessionReadsExempt = map[string]string{
-	"ShowItem":          "읽기다 - 세션은 워크스페이스 관문의 「나」로만 쓴다",
-	"GateTargetProject": "판정 도우미다 - 쓰기의 앞에서(actOnSession 뒤에) 불리고 ShowItem 같은 읽기도 쓴다. 아무것도 안 쓴다",
+// guardNotFirst 는 인가가 첫 문장이 아닌 공개 메서드다: 이름 → 왜. 그래도 인가보다 앞선 원장 쓰기는 0 이어야 한다(UnguardedWrite).
+var guardNotFirst = map[string]string{
+	"Board":          "읽기다 - 원장에 쓰는 자리(사라진 워크트리 닫기)는 카드마다 그 안에서 CanActOnSession 을 지난다(gone_worktree.go)",
+	"ReclaimClaim":   "사람 동작이다 - 판정의 대상(관측한 점유자)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
+	"ReleaseLaneRow": "사람 동작이다 - 판정의 대상(관측한 줄 행의 세션)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
 }
 
-// TestSessionWritesAuthorizeFirst 는 원칙의 잠금이다: *Service 의 공개 메서드 중 세션 id 를 받는 것(인자 이름 sessionID, 또는
-// SessionID 칸이 있는 입력 구조체 - service · model 패키지) 전부가 **첫 문장**에서 그 세션 id 로 actOnSession 을 부른다. 첫
-// 문장이어야 거절이 어떤 쓰기(실패 이벤트 포함)보다도 앞선다.
+// TestSessionWritesAuthorizeFirst 는 원칙의 잠금이다. 축은 인자 이름이 아니라 **원장 쓰기**다(authzaudit):
+//   - store 에서 세션을 받는 쓰기 메서드를 찾고(Exec 에 닿는가 · 세션 인자), service 의 모든 함수(공개 · 비공개)의 호출 그래프를 만든다.
+//   - 공개 메서드 어디서든 그 쓰기까지 인가 호출(authzGuards)을 앞서 지나지 않고 닿는 길이 있으면 빨갛다 - 비공개 함수 · 원장에
+//     쓰는 읽기(보드의 사라진 워크트리 닫기)도 여기 걸린다.
+//   - 인가를 지나는 메서드는 인가보다 앞선 원장 쓰기(세션과 무관한 실패 이벤트 포함)가 0 이다 - 거절은 원장 변화 0 이다.
+//   - 세션 쓰기에 닿는 메서드는 첫 문장이 인가다(guardNotFirst 의 사유가 있는 것만 빼고).
 func TestSessionWritesAuthorizeFirst(t *testing.T) {
 	_, self, _, _ := runtime.Caller(0)
-	svcDir := filepath.Dir(self)
-	modelDir := filepath.Join(svcDir, "..", "model")
-	fset := token.NewFileSet()
-	hasSessionID := map[string]bool{} // 「패키지.타입」 → SessionID 칸이 있다
-	var svcFiles []*ast.File
-	for _, dir := range []struct{ path, pkg string }{{svcDir, ""}, {modelDir, "model."}} {
-		files, err := filepath.Glob(filepath.Join(dir.path, "*.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, f := range files {
-			if strings.HasSuffix(f, "_test.go") {
-				continue
-			}
-			src, err := os.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			af, err := parser.ParseFile(fset, f, src, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if dir.pkg == "" {
-				svcFiles = append(svcFiles, af)
-			}
-			ast.Inspect(af, func(n ast.Node) bool {
-				ts, ok := n.(*ast.TypeSpec)
-				if !ok {
-					return true
-				}
-				if st, ok := ts.Type.(*ast.StructType); ok {
-					for _, fl := range st.Fields.List {
-						for _, nm := range fl.Names {
-							if nm.Name == "SessionID" {
-								hasSessionID[dir.pkg+ts.Name.Name] = true
-							}
-						}
-					}
-				}
-				return true
-			})
+	root := authzaudit.Root(self)
+	st, err := authzaudit.LoadStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := authzaudit.Load(st, authzaudit.Options{Dir: filepath.Dir(self), Recv: "Service", StoreVia: []string{"s.st"}, Guards: authzGuards})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessWrites := 0
+	for _, m := range st.Writes {
+		if len(m.SessionArgs) > 0 {
+			sessWrites++
 		}
 	}
-	render := func(e ast.Expr) string {
-		var b strings.Builder
-		_ = printer.Fprint(&b, fset, e)
-		return b.String()
+	if len(st.Writes) < 40 || sessWrites < 15 {
+		t.Fatalf("store 쓰기 %d개 · 세션을 받는 것 %d개 - 훑기가 무너졌다", len(st.Writes), sessWrites)
 	}
-	var guarded, exempt []string
-	usedExempt := map[string]bool{}
-	for _, af := range svcFiles {
-		for _, d := range af.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Recv == nil || !fn.Name.IsExported() || fn.Body == nil {
-				continue
-			}
-			if star, ok := fn.Recv.List[0].Type.(*ast.StarExpr); !ok || render(star.X) != "Service" {
-				continue
-			}
-			want := ""
-			for _, fl := range fn.Type.Params.List {
-				for _, nm := range fl.Names {
-					switch {
-					case nm.Name == "sessionID":
-						want = nm.Name
-					case hasSessionID[render(fl.Type)]:
-						want = nm.Name + ".SessionID"
-					}
-				}
-			}
-			if want == "" {
-				continue
-			}
-			if why, ok := sessionReadsExempt[fn.Name.Name]; ok {
-				usedExempt[fn.Name.Name] = true
-				exempt = append(exempt, fn.Name.Name+" ("+why+")")
-				continue
-			}
-			guarded = append(guarded, fn.Name.Name)
-			if !firstIsActOnSession(fn, want, render) {
-				t.Errorf("%s: 세션(%s)을 받는 쓰기인데 첫 문장이 `if err := s.actOnSession(ctx, %s, …); err != nil` 이 아니다 - "+
-					"남의 기기 세션의 몫을 쓰는 길이 열린다(authz.go)", fset.Position(fn.Pos()), want, want)
-			}
+	var touching []string
+	usedNotFirst := map[string]bool{}
+	for _, k := range g.Roots() {
+		name := strings.TrimPrefix(k, "s.")
+		if p := g.UnguardedPath(k); p != nil {
+			t.Errorf("%s: 인가를 안 지나고 세션 몫의 원장 쓰기에 닿는다: %s", name, strings.Join(p, " → "))
+		}
+		if p := g.UnguardedWrite(k); p != nil {
+			t.Errorf("%s: 인가보다 앞서 원장에 쓴다(거절이 원장 변화 0 이 아니다): %s", name, strings.Join(p, " → "))
+		}
+		if g.ReachesSession(k) == nil {
+			continue
+		}
+		touching = append(touching, name)
+		if _, ok := guardNotFirst[name]; ok {
+			usedNotFirst[name] = true
+			continue
+		}
+		if !g.Funcs[k].FirstIsGuard {
+			t.Errorf("%s: 세션 몫의 쓰기에 닿는데 첫 문장이 `if err := s.<인가>(…); err != nil { return … }` 이 아니다", name)
 		}
 	}
-	sort.Strings(guarded)
-	t.Logf("세션을 받는 서비스 쓰기 %d개 · 읽기로 뺀 것 %d개:\n  쓰기 %s\n  뺀 것 %s",
-		len(guarded), len(exempt), strings.Join(guarded, " · "), strings.Join(exempt, " · "))
-	if got, want := strings.Join(guarded, ","), strings.Join(guardedSessionWrites, ","); got != want {
-		t.Errorf("세션을 받는 서비스 쓰기 목록이 바뀌었다:\n  훑은 것 %s\n  잠근 것 %s\n"+
-			"새 쓰기면 guardedSessionWrites 와 api 의 ownership_test.go 표에 함께 올려라", got, want)
+	sort.Strings(touching)
+	t.Logf("store 쓰기 %d개(세션을 받는 것 %d개) · 세션 쓰기에 닿는 서비스 공개 메서드 %d개:\n  %s",
+		len(st.Writes), sessWrites, len(touching), strings.Join(touching, " · "))
+	if got, want := strings.Join(touching, ","), strings.Join(sessionWriteRoots, ","); got != want {
+		t.Errorf("세션 쓰기에 닿는 서비스 공개 메서드가 바뀌었다:\n  훑은 것 %s\n  잠근 것 %s\n"+
+			"새 메서드면 인가가 앞서는지 보고 sessionWriteRoots 와 api 의 ownership_test.go 표에 함께 올려라", got, want)
 	}
-	for k := range sessionReadsExempt {
-		if !usedExempt[k] {
-			t.Errorf("예외 표의 %s 가 세션을 받는 메서드가 아니다 - 지워진 것이면 표에서도 지워라", k)
+	for k := range guardNotFirst {
+		if !usedNotFirst[k] {
+			t.Errorf("guardNotFirst 의 %s 가 세션 쓰기에 닿는 메서드가 아니다 - 지워진 것이면 표에서도 지워라", k)
 		}
 	}
-}
-
-// firstIsActOnSession 은 fn 의 첫 문장이 `if err := s.actOnSession(ctx, <arg>, …); err != nil { return … }` 인가다.
-func firstIsActOnSession(fn *ast.FuncDecl, arg string, render func(ast.Expr) string) bool {
-	if len(fn.Body.List) == 0 {
-		return false
-	}
-	is, ok := fn.Body.List[0].(*ast.IfStmt)
-	if !ok || is.Init == nil {
-		return false
-	}
-	as, ok := is.Init.(*ast.AssignStmt)
-	if !ok || len(as.Rhs) != 1 {
-		return false
-	}
-	call, ok := as.Rhs[0].(*ast.CallExpr)
-	if !ok || render(call.Fun) != "s.actOnSession" || len(call.Args) != 3 {
-		return false
-	}
-	return render(call.Args[1]) == arg && len(is.Body.List) == 1
 }

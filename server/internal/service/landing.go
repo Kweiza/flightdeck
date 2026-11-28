@@ -764,10 +764,12 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 	// ★ 셋을 **다른 문장으로** 적는다. 판단은 불변으로 남는 기록이라, 못 읽은 것을
 	//   "없다"로 적으면 그 자리에 거짓 사실이 영구히 박힌다(이 기능이 금지하는 부류다).
 	signalLine := "마지막 신호: 관측하지 못했다(회수 직전 줄 목록에 이 행이 없었다)"
+	preSession := ""
 	for _, r := range pre {
 		if r.ID != rowID {
 			continue
 		}
+		preSession = r.SessionID
 		at, observed := s.lastSignal(ctx, r.SessionID)
 		switch {
 		case !observed:
@@ -780,6 +782,12 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 				at.Format(time.RFC3339), now.Sub(*at).Round(time.Second))
 		}
 		break
+	}
+
+	// ★ 회수는 사람 동작이다 - 판정(CanReclaim)은 관측한 줄 행의 세션으로 쓰기 전에 한다. 트랜잭션 안의 행이 그 관측과 다르면
+	//   아래에서 거절한다(판정한 세션과 회수하는 세션이 갈릴 수 없다). 거절은 원장 변화 0 이다.
+	if err := s.AuthorizeReclaim(ctx, preSession, "lane release"); err != nil {
+		return LaneReleaseResult{}, err
 	}
 
 	var out LaneReleaseResult
@@ -810,6 +818,12 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 				Reason: fmt.Sprintf("줄 행 %d 는 프로젝트 %s 의 줄에 살아 있지 않다",
 					rowID, clip(project, 64)),
 				Guidance: "이미 빠졌거나 다른 프로젝트의 번호다 — 지금 번호는 보드의 레인 절이 낸다."}
+		}
+		if target.SessionID != preSession {
+			// 판정(AuthorizeReclaim)은 관측한 행의 세션으로 했다 - 관측에 없던 행을 판정 없이 풀지 않는다.
+			return &RefusedError{What: "lane release",
+				Reason:   fmt.Sprintf("줄 행 %d 가 회수 직전 관측과 다르다(관측 %q, 지금 %q)", rowID, clip(preSession, 64), clip(target.SessionID, 64)),
+				Guidance: "보드의 레인 절을 다시 보고 판정해라 - 같은 판정이면 재실행이 통과한다."}
 		}
 		out.RowID, out.SessionID = target.ID, target.SessionID
 

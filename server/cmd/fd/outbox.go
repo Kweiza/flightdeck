@@ -202,6 +202,16 @@ func JudgeReplayFailure(err error, tries int) ReplayVerdict {
 		return ReplayVerdict{Reason: "보내기 전에 전송을 거절했다(설정 문제라 서버는 이 줄을 못 봤다) - 횟수에 안 세고 남긴다. " +
 			"설정을 고치면 다음 재생이 보낸다: " + clip(refused.Reason, 300)}
 	}
+	// ★ **복구 가능한 인증 거절(401)도 횟수에 안 세고 남긴다.** 서버에 닿았지만 거절의 원인은 그 줄이 아니라 자격증명의 지금
+	//   상태다 - 계정이 잠시 꺼졌거나(관리자가 다시 켠다) 토큰이 철회 · 교체됐다. 서버는 401 을 멱등 표에 남기지 않으므로 같은 계정 ·
+	//   기기를 다시 켜면 같은 줄이 그대로 통한다. 격리하면 자동 재생이 끊겨, 켠 뒤에도 사람이 손으로 꺼내야 한다.
+	//   줄은 쌓은 자격증명에 묶인 채 남는다(JudgeReplayBinding) - 다른 주체로 재생하는 길이 아니다.
+	//   403 session_not_yours 는 다르다: 그 세션은 이 기기의 것이 아니고 판정의 축(세션의 기기)은 안 바뀐다 - 아래 4xx 가지가 격리한다.
+	var denied *APIError
+	if errors.As(err, &denied) && denied.Status == http.StatusUnauthorized {
+		return ReplayVerdict{Reason: "서버가 401 로 자격증명을 거절했다(계정이 꺼졌거나 토큰이 철회 · 교체됐다) - 횟수에 안 세고 남긴다. " +
+			"같은 계정 · 기기가 다시 켜지면 다음 재생이 보낸다(줄은 fd doctor 가 센다): " + clip(denied.Message, 200)}
+	}
 	// 여기부터는 **서버에 닿았는데 실패한** 것이다. 그때만 횟수가 뜻을 갖는다.
 	if tries+1 >= maxReplayTries {
 		return ReplayVerdict{Permanent: true, Counts: true, Reason: fmt.Sprintf(

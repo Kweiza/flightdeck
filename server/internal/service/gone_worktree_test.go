@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"github.com/kweiza/flightdeck/internal/auth"
 	"os"
 	"path/filepath"
 	"strings"
@@ -466,5 +467,42 @@ func TestBoardKeepsCardWhoseWorktreeGitStillListsAsPrunable(t *testing.T) {
 	}
 	if got := sessionState(t, st, ghostID); got.State != model.SessionActive {
 		t.Fatalf("git 이 prunable 로 아직 기록하는 워크트리의 카드를 %q 로 닫았다 — 마운트 밖 워크트리가 전부 닫힌다", got.State)
+	}
+}
+
+// TestBoardClosesAGoneCardOnlyForThatCardsDevice 는 고침 1 이다: 서버 디스크에서 워크트리가 사라진 것은 서버의 관측이지 그 기기의
+// 관측이 아니다. 다른 기기(같은 계정이어도) · 화면 세션의 보드 조회는 그 카드를 닫지 않고 원장에 아무것도 안 쓴다 - 카드는 그대로
+// 나간다. 그 카드의 기기가 보낸 조회는 지금처럼 닫는다.
+func TestBoardClosesAGoneCardOnlyForThatCardsDevice(t *testing.T) {
+	s, st, _, _, mainID, ghostID := gone(t)
+	count := func() int {
+		var n int
+		if err := st.DB().QueryRow(`SELECT count(*) FROM event WHERE kind = ?`, store.EventSessionCloseWorktreeGone).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for name, p := range map[string]auth.Principal{
+		"같은 계정 다른 기기": {Kind: auth.KindDevice, AccountID: "a", MachineID: "m-other"},
+		"다른 계정 기기":    {Kind: auth.KindDevice, AccountID: "b", MachineID: "m-b"},
+		"화면 세션":       {Kind: auth.KindWeb, AccountID: "a", Role: auth.RoleAdmin, WebSession: "h", Screen: true},
+	} {
+		view, err := s.Board(auth.WithPrincipal(ctx(), p), "p", BoardOptions{})
+		if err != nil {
+			t.Fatalf("%s: 보드 실패: %v", name, err)
+		}
+		if got := sessionState(t, st, ghostID); got.State == model.SessionDone || count() != 0 {
+			t.Fatalf("%s 의 보드 조회가 그 기기의 카드를 닫았다(상태 %q, 자동 닫기 이벤트 %d건)", name, got.State, count())
+		}
+		if !contains(cardIDs(view), ghostID) || len(view.ClosedGoneWorktree) != 0 {
+			t.Fatalf("%s: 닫지 않은 카드가 보드에서 빠졌다: %v · %+v", name, cardIDs(view), view.ClosedGoneWorktree)
+		}
+	}
+	own := auth.WithPrincipal(ctx(), auth.Principal{Kind: auth.KindDevice, AccountID: "a", MachineID: "m1"})
+	if _, err := s.Board(own, "p", BoardOptions{Self: mainID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionState(t, st, ghostID); got.State != model.SessionDone || count() != 1 {
+		t.Fatalf("그 카드의 기기가 보낸 조회가 닫지 않았다(상태 %q, 이벤트 %d건)", got.State, count())
 	}
 }

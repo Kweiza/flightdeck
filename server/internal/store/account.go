@@ -21,25 +21,78 @@ import (
 // 계정이 없다(이관 · 역이관의 빈 대상이 원본의 계정 행을 그대로 받게).
 const OwnerAccountID = "owner"
 
-// OwnerAccount 는 이 서버의 소유자 계정 id 다. 계정이 하나도 없으면 빈 글이다.
+// OwnerAccount 는 이 서버의 소유자 계정 id 다. 소유자를 확정한 기록이 없으면 빈 글이다.
 //
-// 이관된 원장은 증분 020 이 만든 OwnerAccountID 이고, 빈 원장에서 시작한 서버는 첫 계정(관리자가 0명일 때만 서는 부트스트랩의 첫
-// 관리자 - 초대는 관리자가 있어야 낸다)이다. 그래서 「OwnerAccountID 가 있으면 그것, 없으면 가장 먼저 만든 계정」 한 질의다. 역할로
-// 고르지 않는다 - 관리자는 여럿일 수 있고 역할은 바뀐다. 소유자는 서버 마운트(FD_REPOS)의 주인이다(service 의
-// JudgeOpenBeforeRegistration).
+// 소유자는 **한 번 확정한 것**을 읽는다 - 정렬로 고르지 않는다:
+//   - 이관된 원장: 증분 020 이 만든 OwnerAccountID.
+//   - 빈 원장에서 시작한 서버: 첫 부트스트랩(관리자가 0명일 때만 서는 첫 관리자)이 남긴 account.bootstrap 이벤트의 계정.
+//     이벤트는 추가 전용이고 id 가 쓴 순서라, 가장 앞선 커밋된 그 행이 그 원장의 소유자를 확정한 기록이다.
+//
+// ★ 「가장 이른 created_at」을 안 쓰는 이유: 시각은 쓰는 쪽의 시계라 되감기거나(시계 역행) 과거 시각으로 계정을 되살리면 소유자가
+// 조용히 바뀐다. 관리자가 다시 0명이 되어 두 번째 부트스트랩이 서도 소유자는 첫 기록 그대로다. 역할로도 고르지 않는다 - 관리자는
+// 여럿일 수 있고 역할은 바뀐다. 소유자는 서버 마운트(FD_REPOS)의 주인이다(service 의 JudgeOpenBeforeRegistration).
+//
+// 롤백된 예약 이벤트(payload 의 결말 표시)와 계정 행이 없는 기록은 건너뛴다 - 서지 않은 부트스트랩은 소유자를 확정하지 않았다.
 func (s *Store) OwnerAccount(ctx context.Context) (string, error) {
-	var id string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id FROM account
-		ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, created_at, id
-		LIMIT 1`, OwnerAccountID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+	var owner int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM account WHERE id = ?`, OwnerAccountID).Scan(&owner); err != nil {
 		return "", fmt.Errorf("소유자 계정 조회 실패: %w", err)
 	}
-	return id, nil
+	if owner > 0 {
+		return OwnerAccountID, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM event WHERE kind = ? ORDER BY id`, EventAccountBootstrap)
+	if err != nil {
+		return "", fmt.Errorf("부트스트랩 기록 조회 실패: %w", err)
+	}
+	var cands []string
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			rows.Close()
+			return "", fmt.Errorf("부트스트랩 기록 해석 실패: %w", err)
+		}
+		if PayloadRolledBack(payload) {
+			continue
+		}
+		if id, ok, err := payloadTopString(payload, "account_id"); err == nil && ok && id != "" {
+			cands = append(cands, id)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return "", fmt.Errorf("부트스트랩 기록 순회 실패: %w", err)
+	}
+	for _, id := range cands {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM account WHERE id = ?`, id).Scan(&n); err != nil {
+			return "", fmt.Errorf("소유자 계정 조회 실패: %w", err)
+		}
+		if n > 0 {
+			return id, nil
+		}
+	}
+	return "", nil
+}
+
+// SessionAccount 는 세션이 속한 계정 id 다: 세션 행의 account_id, 비었으면 그 세션 기기의 계정. 둘 다 비면 빈 글이다(전환 단계의
+// 공용 토큰 · 무인증이 연 세션). 세션이 없으면 NotFound 다.
+//
+// 사람 동작(남의 카드 닫기 · 선점 · 줄 회수)의 판정 축이다(service 의 CanCloseCard · CanReclaim) - 세션 몫의 쓰기(기기 축)가 아니다.
+func (s *Store) SessionAccount(ctx context.Context, sessionID string) (string, error) {
+	var acc sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT coalesce(s.account_id, m.account_id)
+		FROM session s LEFT JOIN machine m ON m.id = s.machine_id
+		WHERE s.id = ?`, sessionID).Scan(&acc)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", notFound(NFSession, "", sessionID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("세션 계정 조회 실패(session_id=%q): %w", clip(sessionID, 64), err)
+	}
+	return acc.String, nil
 }
 
 // ActorColumn 은 행위자 칸 하나의 귀속 상태다: 표의 행 수와 그 칸이 빈 행 수.

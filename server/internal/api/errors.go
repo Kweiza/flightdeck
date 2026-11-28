@@ -49,6 +49,12 @@ type Classified struct {
 	Internal bool
 }
 
+// SessionNotYoursGuidance 는 403 session_not_yours 의 처방이다. 세 갈래가 다른 표면이다 - 세션 몫의 쓰기는 그 기기에서, 남의 카드
+// 닫기는 사람 동작으로(같은 계정 · 관리자, 사유 필수), 남의 선점 · 줄은 회수로(소유자 · 관리자 · 같은 계정).
+const SessionNotYoursGuidance = "세션 몫의 쓰기는 그 세션을 연 기기에서 한다(fd open). " +
+	"남의 카드를 닫으려면 같은 계정의 기기나 관리자로 `fd close --session <카드 id> --why <사유>`. " +
+	"남의 선점 · 줄을 푸는 것은 회수다(소유자 · 관리자 · 같은 계정): `fd claim release` · `fd lane release`."
+
 // ClassifyError 는 하류 오류를 소비자가 읽을 응답으로 옮긴다. 순수 함수다.
 //
 // 아는 타입만 문구를 만들고 **나머지는 전부 500 + 고정 문구**다.
@@ -94,7 +100,18 @@ func ClassifyError(err error) Classified {
 			Status:   http.StatusForbidden,
 			Code:     "session_not_yours",
 			Message:  forbidden.Error(),
-			Guidance: "세션 id 는 이 기기에서 연 세션의 것이어야 한다(fd open). 남의 선점 · 줄을 푸는 것은 사람의 회수다: `fd claim release` · `fd lane release`.",
+			Guidance: SessionNotYoursGuidance,
+		}
+	}
+
+	// 회수 표면(선점 · 줄 행 회수)을 다른 계정의 주체가 불렀다(service.CanReclaim). 아무것도 쓰기 전의 거절이다.
+	var reclaim *service.ReclaimForbiddenError
+	if errors.As(err, &reclaim) {
+		return Classified{
+			Status:   http.StatusForbidden,
+			Code:     "reclaim_forbidden",
+			Message:  reclaim.Error(),
+			Guidance: "회수는 서버 소유자 · 관리자, 또는 그 세션과 같은 계정이 한다. 그 계정의 사람이나 관리자에게 맡겨라.",
 		}
 	}
 

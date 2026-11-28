@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -18,12 +19,20 @@ import (
 // 거절은 아무것도 쓰기 전이라 원장 변화가 0 이다(logFail 의 실패 이벤트도 안 남는다). 그 목록을 감사 시험이 잠근다
 // (authz_audit_test.go: 세션을 받는 서비스 쓰기 전부의 첫 문장이 이 호출이다).
 //
-// ★ 사람이 남의 세션 몫을 푸는 일(선점 회수 · 줄 행 회수)은 세션을 부르지 않는다 - 그 갈래(ReclaimClaim · ReleaseLaneRow)로만 간다.
+// ★ 사람이 남의 세션 몫을 푸는 일(선점 회수 · 줄 행 회수 · 화면의 폐기 · 남의 카드 닫기)은 세션 대행이 아니라 **사람 동작**이다. 축이
+// 기기가 아니라 계정이다: 소유자 · 관리자, 또는 대상 세션과 같은 계정(CanReclaim · CanCloseCard). 세션 몫의 판정(기기 축)을 거기에
+// 그대로 걸면 은퇴한 기기의 낡은 카드 · 선점을 아무도 못 풀고, 판정을 안 걸면 다른 계정이 403 의 안내대로 회수 표면으로 돌아가 남의
+// 일을 푼다.
+//
+// ★ 원장에 쓰는 읽기(보드 파생의 사라진 워크트리 닫기)도 같은 판정을 지난다 - 서버 디스크에 없다는 것은 그 기기에서도 사라졌다는
+// 증거가 아니다. 그 카드를 닫는 것은 그 기기가 보낸 요청(CanActOnSession)뿐이다(gone_worktree.go).
 
 // SessionAuthz 는 세션 하나에 대한 인가 판정이다. 사유를 늘 채운다.
 type SessionAuthz struct {
 	OK     bool
 	Reason string
+	// MissingReason 은 판정은 지나는데 사유가 빠졌다는 것이다(CanCloseCard). 거절(403)이 아니라 입력 부족(400)이다.
+	MissingReason bool
 }
 
 // CanActOnSession 은 주체 p 가 세션 sess 의 몫으로 써도 되는가다. 순수 함수다.
@@ -64,10 +73,13 @@ func (e *SessionForbiddenError) Error() string {
 }
 
 // actOnSession 은 세션을 부르는 쓰기가 맨 앞에서 부르는 유일한 자리다. 세션 id 가 비면(세션 없는 쓰기 - CLI · 서버 안 호출) 판정할
-// 세션이 없어 통과한다. 원장에 없는 세션도 통과한다 - 남의 것일 수 없고, 없음의 처방(404)은 뒤의 쓰기가 제 자리에서 낸다.
+// 세션이 없어 통과한다.
+//
+// ★ **명시했지만 원장에 없는 세션은 여기서 404 다**(기기 토큰). 생략(빈 id)과 「없는 세션을 댔다」는 다른 입력이다 - 통과시키면
+// 세션을 안 읽는 쓰기(꼬리표 · 선행 끊기)가 항목을 바꾸고 없는 세션 id 로 이벤트를 남긴다. 거절은 아무것도 쓰기 전이다.
 //
 // ★ 세션 행을 읽는 것은 기기 토큰 주체뿐이다 - 다른 갈래의 판정은 세션과 무관해(CanActOnSession), 훅마다 오는 신호에 읽기 한 번을
-// 더하지 않는다.
+// 더하지 않는다. 전환 단계 주체의 「없는 세션」은 옛 동작 그대로 뒤의 쓰기가 제 자리에서 다룬다.
 func (s *Service) actOnSession(ctx context.Context, sessionID, what string) error {
 	if sessionID == "" {
 		return nil
@@ -76,11 +88,8 @@ func (s *Service) actOnSession(ctx context.Context, sessionID, what string) erro
 	sess := model.Session{ID: sessionID}
 	if p.Kind == auth.KindDevice {
 		got, err := s.st.GetSession(ctx, sessionID)
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			return nil
-		case err != nil:
-			return err
+		if err != nil {
+			return err // 없음은 store 의 NotFound(404) 그대로다
 		}
 		sess = got
 	}
@@ -92,39 +101,181 @@ func (s *Service) actOnSession(ctx context.Context, sessionID, what string) erro
 	return nil
 }
 
+// CanCloseCard 는 주체 p 가 세션 sess(계정 account) 의 카드를 닫아도 되는가다. 순수 함수다.
+//
+// 카드 닫기는 두 갈래다. 그 세션을 연 기기(또는 전환 단계 주체)의 닫기는 세션 몫이라 CanActOnSession 그대로다. 남의 카드 닫기는
+// **사람 동작**이다 - 은퇴한 기기의 낡은 카드는 그 기기가 다시 오지 않으니 다른 기기에서 닫을 길이 있어야 한다:
+//   - 같은 계정의 기기 · 화면 세션, 또는 관리자: 사유가 있으면 통과. 사유는 원장(session.state 이벤트)에 남는다 - 남의 카드를 사유 없이
+//     닫으면 그 세션 쪽에서 왜 닫혔는지 되짚을 수 없다. 사유만 빠졌으면 MissingReason 이다(거절이 아니라 입력 부족).
+//   - 다른 계정(관리자 아님) · 부트스트랩 · 모르는 갈래: 거절.
+func CanCloseCard(p auth.Principal, sess model.Session, account, why string) SessionAuthz {
+	if v := CanActOnSession(p, sess); v.OK {
+		return v
+	}
+	switch p.Kind {
+	case auth.KindDevice, auth.KindWeb:
+		if !p.Admin() && (p.AccountID == "" || p.AccountID != account) {
+			return SessionAuthz{Reason: fmt.Sprintf("세션 %s 는 다른 계정의 카드다 - 남의 카드 닫기는 같은 계정이나 관리자만 한다",
+				clip(sess.ID, 64))}
+		}
+		if strings.TrimSpace(why) == "" {
+			return SessionAuthz{MissingReason: true, Reason: "다른 기기의 카드를 닫으려면 사유가 필요하다 - 그 세션 쪽에서 왜 닫혔는지 원장에서 읽는다"}
+		}
+		return SessionAuthz{OK: true, Reason: "같은 계정이나 관리자가 사유를 달아 닫는 사람 동작이다"}
+	}
+	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 남의 카드를 닫을 수 없다", clip(string(p.Kind), 32))}
+}
+
+// authorizeSessionState 는 SetState 가 맨 앞에서 부르는 판정이다. 닫기(done)가 아니면 세션 몫의 쓰기 그대로(actOnSession)이고, 닫기면
+// 그 기기의 닫기 또는 사람의 닫기(CanCloseCard)다.
+func (s *Service) authorizeSessionState(ctx context.Context, sessionID string, st model.SessionState, why string) error {
+	if st != model.SessionDone || sessionID == "" {
+		return s.actOnSession(ctx, sessionID, "session state")
+	}
+	p := principalOf(ctx)
+	sess := model.Session{ID: sessionID}
+	account := ""
+	if p.Kind == auth.KindDevice || p.Kind == auth.KindWeb {
+		got, err := s.st.GetSession(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		sess = got
+		if !CanActOnSession(p, sess).OK {
+			if account, err = s.st.SessionAccount(ctx, sessionID); err != nil {
+				return err
+			}
+		}
+	}
+	v := CanCloseCard(p, sess, account, why)
+	switch {
+	case v.OK:
+		return nil
+	case v.MissingReason:
+		return &RefusedError{What: "session close", Reason: v.Reason,
+			Guidance: "fd close --session <카드 id> --why <사유>"}
+	}
+	s.log.WarnContext(ctx, "남의 카드 닫기를 거절했다", "session_id", clip(sessionID, 64), "principal", p.Label())
+	return &SessionForbiddenError{What: "session close", SessionID: sessionID, Reason: v.Reason}
+}
+
+// SessionWrite 는 멱등 재생 전에 다시 잴 세션 몫의 쓰기 하나다(api 의 withIdempotency). State 가 차면 세션 상태 쓰기다.
+type SessionWrite struct {
+	SessionID string
+	State     model.SessionState
+	Why       string
+}
+
+// AuthorizeSessionWrite 는 그 쓰기를 **지금** 해도 되는가다 - 저장된 응답을 재생하기 전에 지금의 인가를 다시 잰다. 처음 처리 때와
+// 같은 판정 함수다(SetState 의 authorizeSessionState, 나머지는 actOnSession). 아무것도 쓰지 않는다.
+//
+// ★ 왜: 멱등 표의 성공 응답은 그 판의 인가로 받은 것이다. 판정이 좁아진 판으로 올린 뒤 같은 키를 다시 보내면, 재생은 쓰기를 다시 하지
+// 않지만 지금이면 403 일 쓰기의 성공을 내준다.
+func (s *Service) AuthorizeSessionWrite(ctx context.Context, w SessionWrite) error {
+	if w.State != "" {
+		return s.authorizeSessionState(ctx, w.SessionID, w.State, w.Why)
+	}
+	return s.actOnSession(ctx, w.SessionID, "replay")
+}
+
+// ReclaimForbiddenError 는 CanReclaim 의 거절이다(403). 아무것도 쓰기 전에 난다.
+type ReclaimForbiddenError struct {
+	What, SessionID, Reason string
+}
+
+func (e *ReclaimForbiddenError) Error() string { return fmt.Sprintf("%s 거절: %s", e.What, e.Reason) }
+
+// CanReclaim 은 주체 p 가 남의 세션(계정 target) 몫 - 선점 · 줄 행 - 을 회수해도 되는가다. 순수 함수다. owner 는 서버 소유자 계정이다.
+//
+//   - 전환 단계 주체(공용 토큰 · 무인증) · 서버 안 호출: 통과(옛 동작 - 누구인지 몰라 가를 축이 없다).
+//   - 기기 토큰 · 화면 세션: 소유자 계정, 관리자, 또는 대상 세션과 같은 계정일 때만. 다른 계정의 회원이 남의 선점을 풀면 그 계정의
+//     작업이 사라진다 - 403 session_not_yours 의 안내가 회수 표면을 가리켜도 그 표면이 같은 축을 지킨다.
+//   - 부트스트랩 · 모르는 갈래: 거절.
+func CanReclaim(p auth.Principal, owner, target string) SessionAuthz {
+	switch p.Kind {
+	case auth.KindShared, auth.KindAnonymous:
+		return SessionAuthz{OK: true, Reason: "전환 단계 주체는 누구인지 몰라 가르지 않는다(옛 동작)"}
+	case "":
+		return SessionAuthz{OK: true, Reason: "게이트를 안 지난 서버 안 호출이다"}
+	case auth.KindDevice, auth.KindWeb:
+		switch {
+		case p.Admin():
+			return SessionAuthz{OK: true, Reason: "관리자다"}
+		case p.AccountID != "" && p.AccountID == owner:
+			return SessionAuthz{OK: true, Reason: "서버 소유자 계정이다"}
+		case p.AccountID != "" && p.AccountID == target:
+			return SessionAuthz{OK: true, Reason: "대상 세션과 같은 계정이다"}
+		}
+		return SessionAuthz{Reason: "대상 세션은 다른 계정의 것이다 - 회수는 소유자 · 관리자, 또는 그 세션과 같은 계정만 한다"}
+	}
+	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 회수할 수 없다", clip(string(p.Kind), 32))}
+}
+
+// AuthorizeReclaim 은 회수 표면(ReclaimClaim · ReleaseLaneRow · 화면의 폐기)이 쓰기 전에 부르는 판정이다. holder 는 회수 대상 세션 id 다
+// - 비면(풀 것이 없다) 판정할 대상이 없어 통과하고, 없음의 처방은 뒤의 쓰기가 낸다. 아무것도 쓰지 않는다.
+func (s *Service) AuthorizeReclaim(ctx context.Context, holder, what string) error {
+	p := principalOf(ctx)
+	if holder == "" || CanReclaim(p, "", "").OK {
+		return nil // 대상이 없거나 원장을 읽을 것 없이 통과하는 주체다
+	}
+	owner, err := s.st.OwnerAccount(ctx)
+	if err != nil {
+		return err
+	}
+	target, err := s.st.SessionAccount(ctx, holder)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if v := CanReclaim(p, owner, target); !v.OK {
+		s.log.WarnContext(ctx, "다른 계정 세션의 회수를 거절했다", "what", what,
+			"session_id", clip(holder, 64), "principal", p.Label())
+		return &ReclaimForbiddenError{What: what, SessionID: holder, Reason: v.Reason}
+	}
+	return nil
+}
+
 // OwnerDevicesOnlyError 는 등록 단계(U-REG) 전에 소유자 계정 밖 기기가 세션을 열려 한 것이다(409).
 type OwnerDevicesOnlyError struct{ Reason string }
 
 func (e *OwnerDevicesOnlyError) Error() string { return "session open 거절: " + e.Reason }
 
 // JudgeOpenBeforeRegistration 은 등록 단계 전에 이 주체가 세션을 열어도 되는가다. 순수 함수다. owner 는 소유자 계정 id 다
-// (store.OwnerAccount - 비면 계정이 하나도 없다).
+// (store.OwnerAccount - 비면 소유자를 확정한 기록이 없다).
 //
 // ★ 왜 막나: 등록 단계 전에는 세션 열기가 클라이언트가 준 project_path 로 처음 보는 프로젝트를 등록하고, 서버가 소유자 홈 마운트 안의
 // 그 경로를 git 으로 읽어 파생 사실을 보드에 올린다(OpenSession). 소유자 아닌 계정의 기기가 그 길을 쓰면 남의 마운트를 읽힌다.
 // 등록 단계의 서버 쪽(자동 등록을 빼는 일)이 이 막기를 푼다.
 //
-// 계정이 없는 주체(전환 단계의 공용 토큰 · 무인증 · 서버 안 호출)는 통과한다 - 지금 배포가 그 길로 돈다.
+// ★ 통과는 **명시한 갈래만**이다. 계정 id 만 견주면 소유자의 화면 세션(기기가 없어 본문의 기기값으로 세션을 연다)과 계정이 빈 부트스트랩
+// 주체까지 지난다:
+//   - 전환 단계 주체(공용 토큰 · 무인증)와 게이트를 안 지난 서버 안 호출: 통과 - 지금 배포가 그 길로 돈다.
+//   - 기기 토큰: 소유자 계정의 기기일 때만.
+//   - 그 밖(화면 세션 · 부트스트랩 · 모르는 갈래): 거절 - 세션은 기기가 연다.
 func JudgeOpenBeforeRegistration(p auth.Principal, owner string) SessionAuthz {
-	switch {
-	case p.AccountID == "":
-		return SessionAuthz{OK: true, Reason: "계정이 없는 주체다(전환 단계 · 서버 안 호출) - 옛 동작"}
-	case owner != "" && p.AccountID == owner:
-		return SessionAuthz{OK: true, Reason: "소유자 계정의 기기다"}
+	switch p.Kind {
+	case auth.KindShared, auth.KindAnonymous:
+		return SessionAuthz{OK: true, Reason: "전환 단계 주체다(공용 토큰 · 무인증) - 옛 동작"}
+	case "":
+		return SessionAuthz{OK: true, Reason: "게이트를 안 지난 서버 안 호출이다"}
+	case auth.KindDevice:
+		if owner != "" && p.AccountID == owner {
+			return SessionAuthz{OK: true, Reason: "소유자 계정의 기기다"}
+		}
+		return SessionAuthz{Reason: "등록 단계 전에는 소유자 기기만 세션을 연다 - 세션 열기가 아직 프로젝트를 자동 등록하고 서버 마운트의 " +
+			"저장소를 읽기 때문이다(프로젝트 등록 단계가 이 막기를 푼다)"}
 	}
-	return SessionAuthz{Reason: "등록 단계 전에는 소유자 기기만 세션을 연다 - 세션 열기가 아직 프로젝트를 자동 등록하고 서버 마운트의 " +
-		"저장소를 읽기 때문이다(프로젝트 등록 단계가 이 막기를 푼다)"}
+	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 세션을 열 수 없다 - 세션은 기기 토큰으로 연다", clip(string(p.Kind), 32))}
 }
 
 // openBeforeRegistration 은 OpenSession 이 맨 앞에서 부르는 등록 단계 전 막기다.
 func (s *Service) openBeforeRegistration(ctx context.Context) error {
 	p := principalOf(ctx)
-	if v := JudgeOpenBeforeRegistration(p, ""); v.OK {
-		return nil // 계정 없는 주체는 원장을 읽지 않는다
-	}
-	owner, err := s.st.OwnerAccount(ctx)
-	if err != nil {
-		return err
+	owner := ""
+	if p.Kind == auth.KindDevice { // 소유자를 견주는 갈래만 원장을 읽는다
+		var err error
+		if owner, err = s.st.OwnerAccount(ctx); err != nil {
+			return err
+		}
 	}
 	if v := JudgeOpenBeforeRegistration(p, owner); !v.OK {
 		s.log.WarnContext(ctx, "소유자 밖 기기의 세션 열기를 거절했다(등록 단계 전)", "principal", p.Label())

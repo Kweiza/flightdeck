@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/authzaudit"
 )
 
 // 소유권 - 기기 X 의 토큰으로 기기 Y 의 세션을 부르는 쓰기는 전부 403 에 원장 변화 0 이다(스펙 성공 기준). 판정은
@@ -156,12 +157,20 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 	for _, eng := range nulEngines {
 		t.Run(string(eng), func(t *testing.T) {
 			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
-			owner := e.bootstrapOn("admin").AccountID
+			grant := e.bootstrapOn("admin")
+			owner := grant.AccountID
 			victim := bearer(e.device("m-victim", owner))
 			e.member("kim")
-			attackers := map[string]reqOpt{
-				"같은 계정 다른 기기": bearer(e.device("m-other", owner)),
-				"다른 계정의 기기":   bearer(e.device("m-kim", "kim")),
+			// 공격자마다 거절의 꼴이 다르다: 기기 토큰은 인가의 403 이고, 화면 쿠키(소유자 계정 · 관리자)는 REST 가 헤더만 받아 인증의
+			// 401 이다 - 어느 쪽이든 원장 변화는 0 이다.
+			attackers := map[string]struct {
+				tok  reqOpt
+				want int
+				code string
+			}{
+				"같은 계정 다른 기기":         {bearer(e.device("m-other", owner)), http.StatusForbidden, "session_not_yours"},
+				"다른 계정의 기기":           {bearer(e.device("m-kim", "kim")), http.StatusForbidden, "session_not_yours"},
+				"화면 세션 쿠키(소유자 · 관리자)": {withCookie(SessionCookieName, e.exchange(grant.LoginCode)), http.StatusUnauthorized, "unauthorized"},
 			}
 			sess := e.openSessionWith("cc-victim", nil, victim)
 			e.openSessionWith("cc-elsewhere", map[string]any{"project": "elsewhere"}, victim) // move 의 대상 프로젝트
@@ -186,12 +195,12 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 				return w.Code, code
 			}
 			cases := sessionWriteCases()
-			for name, tok := range attackers {
+			for name, a := range attackers {
 				for _, c := range cases {
 					before := e.ledgerPrint()
-					status, code := send(c, tok)
-					if status != http.StatusForbidden || code != "session_not_yours" {
-						t.Errorf("%s · %s(%s): %d %s - 403 session_not_yours 여야 한다", name, c.route, c.path(sess), status, code)
+					status, code := send(c, a.tok)
+					if status != a.want || code != a.code {
+						t.Errorf("%s · %s(%s): %d %s - %d %s 여야 한다", name, c.route, c.path(sess), status, code, a.want, a.code)
 					}
 					if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
 						t.Errorf("%s · %s: 거절된 쓰기가 원장 표 %v 를 바꿨다", name, c.route, ch)
@@ -394,6 +403,83 @@ func TestForbiddenResponsesAreNotReplayed(t *testing.T) {
 	for status, keep := range map[int]bool{200: true, 201: true, 400: true, 404: true, 409: true, 401: false, 403: false, 500: false, 503: false} {
 		if KeepIdemResponse(status) != keep {
 			t.Errorf("KeepIdemResponse(%d) = %v", status, !keep)
+		}
+	}
+}
+
+// ledgerWritingGets 는 원장에 쓰는 GET 이다: 경로 → 왜 괜찮은가. **손으로 고르지 않는다** - 아래 감사가 routes() 의 GET 처리기에서
+// store 쓰기까지 가는 길(api · service 의 호출 그래프, authzaudit)을 찾아 이 표와 맞댄다. 새로 원장에 쓰는 GET 이 생기면 빨개진다.
+var ledgerWritingGets = map[string]string{
+	"GET /api/v1/items/next": "추천이 pick 평가를 남기고 카드 파생을 탄다 - 세션을 부르므로 소유권 표(sessionWriteCases)에 있고 " +
+		"인가가 맨 앞이다(service 의 Pick)",
+	"GET /api/v1/dashboard.json": "보드 파생이 관측(ref_state · 변경집합)을 기억하고 사라진 워크트리의 카드를 닫는다 - 닫기는 카드마다 " +
+		"그 카드의 기기가 보낸 요청일 때만이다(CanActOnSession, service 감사가 그 길을 잠근다)",
+	"GET /login": "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",
+}
+
+// TestLedgerWritingGetsAreFoundFromSource 는 원장에 쓰는 GET 의 감사다. 세션을 부르는 GET(sessionWriteCases 의 GET)은 이 목록에
+// 있어야 한다 - 쓰지 않는 GET 을 소유권 표에 올리면 403 을 재는 시험이 아무것도 안 잰다.
+func TestLedgerWritingGetsAreFoundFromSource(t *testing.T) {
+	dir := apiSourceDir(t)
+	root := authzaudit.Root(filepath.Join(dir, "api.go"))
+	st, err := authzaudit.LoadStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := authzaudit.Load(st, authzaudit.Options{Dir: filepath.Join(root, "internal", "service"), Recv: "Service", StoreVia: []string{"s.st"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := authzaudit.Load(st, authzaudit.Options{Dir: dir, Recv: "server", StoreVia: []string{"s.st"},
+		Via: map[string]*authzaudit.Graph{"s.svc": svc}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := g.Funcs["s.routes"]
+	if routes == nil {
+		t.Fatal("routes() 를 못 찾았다")
+	}
+	gets, found := 0, map[string]string{}
+	ast.Inspect(routes.Decl.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			return true
+		}
+		lit, ok := call.Args[0].(*ast.BasicLit)
+		h, ok2 := call.Args[1].(*ast.SelectorExpr)
+		if !ok || !ok2 || lit.Kind != token.STRING {
+			return true
+		}
+		pat, _ := strconv.Unquote(lit.Value)
+		if !strings.HasPrefix(pat, http.MethodGet+" ") {
+			return true
+		}
+		gets++
+		if p := g.ReachesWrite("s." + h.Sel.Name); p != nil {
+			found[pat] = strings.Join(p, " → ")
+		}
+		return true
+	})
+	t.Logf("GET 경로 %d개 중 원장에 쓰는 것 %d개", gets, len(found))
+	if gets < 10 {
+		t.Fatalf("GET 경로가 %d개뿐이다 - 훑기가 무너졌다", gets)
+	}
+	for pat, path := range found {
+		t.Logf("  %s: %s", pat, path)
+		if _, ok := ledgerWritingGets[pat]; !ok {
+			t.Errorf("%s 가 원장에 쓴다(%s) - 세션을 부르면 sessionWriteCases 에, 아니면 사유와 함께 ledgerWritingGets 에 올려라", pat, path)
+		}
+	}
+	for pat := range ledgerWritingGets {
+		if _, ok := found[pat]; !ok {
+			t.Errorf("ledgerWritingGets 의 %s 가 원장에 안 쓴다 - 표에서 지워라", pat)
+		}
+	}
+	for _, c := range sessionWriteCases() {
+		if c.method == http.MethodGet {
+			if _, ok := found[c.route]; !ok {
+				t.Errorf("소유권 표의 GET %s 가 원장에 안 쓴다 - 403 을 재는 시험이 아무것도 안 잰다", c.route)
+			}
 		}
 	}
 }
