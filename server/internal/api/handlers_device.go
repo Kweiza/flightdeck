@@ -103,6 +103,12 @@ func (s *server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, noLedger)
 		return
 	}
+	// ★ 본문을 읽기 전에 요청자 · 서버 전체 폴링 예산을 잰다(device_limit.go). 코드마다의 간격만으로는 서로 다른 미등록 코드를 쏟는
+	//   쪽이 요청마다 원장 조회를 돌린다.
+	if !s.devicePollBudget.allow(requesterKey(r, s.opt.TLS)) {
+		s.slowDown(w, r)
+		return
+	}
 	var req struct {
 		DeviceCode string `json:"device_code"`
 		Origin     string `json:"origin"`
@@ -113,8 +119,7 @@ func (s *server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 	}
 	// ★ 원장 Tx 를 열기 전에 코드마다 폴링 간격을 잰다(device_limit.go). 키는 코드의 해시다 - 원값을 메모리 표에도 안 둔다.
 	if !s.devicePoll.allow(auth.Hash(req.DeviceCode), s.now()) {
-		s.writeError(w, r, Classified{Status: http.StatusTooManyRequests, Code: "slow_down",
-			Message: "교환을 알린 간격보다 자주 물었다", Guidance: "간격을 늘려 다시 물어라(RFC 8628 slow_down)."})
+		s.slowDown(w, r)
 		return
 	}
 	g, err := s.st.ExchangeDeviceCode(r.Context(), req.DeviceCode, req.Origin, req.Proof, s.now)
@@ -127,6 +132,14 @@ func (s *server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 		Token: g.Token, MachineID: g.MachineID, AccountID: g.AccountID, Login: g.Login, Name: g.Name, HintUsed: g.HintUsed,
 		HintReason: g.HintReason,
 	})
+}
+
+// slowDown 은 교환 폴링의 거절이다(RFC 8628 slow_down). 예산 · 간격 어느 쪽에 걸려도 같은 한 응답이다 - CLI 는 간격을 늘려 다시
+// 묻는다(거절로 끝내지 않는다).
+func (s *server) slowDown(w http.ResponseWriter, r *http.Request) {
+	s.met.incRateLimited()
+	s.writeError(w, r, Classified{Status: http.StatusTooManyRequests, Code: "slow_down",
+		Message: "교환을 너무 자주 물었다", Guidance: "간격을 늘려 다시 물어라(RFC 8628 slow_down)."})
 }
 
 // WhoAmI 는 `GET /api/v1/whoami` 응답이다. 계정이 없는 주체(전환 단계의 공용 토큰 · 무인증)는 Kind 만 채운다.

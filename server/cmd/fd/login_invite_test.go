@@ -529,3 +529,96 @@ func TestLoginInviteDoesNotFollowCrossOriginRedirects(t *testing.T) {
 		}
 	}
 }
+
+// TestInviteLoginCarriesProofOnlyToTheStoredBasePath 는 초대 로그인이 저장된 기기 토큰(proof) · 기기 id 를 그 항목의 주소와 **기준
+// 경로까지** 같은 링크에만 싣는다는 것이다(막음: 출처만 맞대어, 같은 호스트의 다른 기준 경로 서비스가 이 기기의 토큰을 받았다).
+// 판정은 아웃박스 묶음과 같은 함수(OutboxBinding)다 - 끝의 / 는 같은 자리다.
+func TestInviteLoginCarriesProofOnlyToTheStoredBasePath(t *testing.T) {
+	dev, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newInviteServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]string{"code": "invite_refused", "message": "없다"}})
+	})
+	for _, c := range []struct {
+		link      string
+		wantProof bool
+	}{
+		{srv.URL + "/a/invite/", true},
+		{srv.URL + "/a/./invite/", true},
+		{srv.URL + "/b/invite/", false},
+		{srv.URL + "/invite/", false},
+		{srv.URL + "/a/b/invite/", false},
+	} {
+		env, cfgPath := inviteEnv(t, srv.URL+"/a")
+		origin, _ := OriginOf(srv.URL)
+		if _, err := UpdateConfig(cfgPath, func(cfg *Config) error {
+			if err := SaveToken(cfgPath, DefaultServerName, StoredToken{Origin: origin, Token: dev, DeviceID: "m-stored"}); err != nil {
+				return err
+			}
+			*cfg = UpsertServer(*cfg, ServerEntry{Name: DefaultServerName, URL: srv.URL + "/a", DeviceID: "m-stored"})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		before := len(srv.requests())
+		if code, out := runInviteLogin(t, env, strings.NewReader(c.link+newInviteToken(t)), "--invite", "-"); code == 0 {
+			t.Fatalf("%s: 거절된 초대로 로그인이 성공했다:\n%s", c.link, out)
+		}
+		reqs := srv.requests()[before:]
+		if len(reqs) != 1 || !strings.HasSuffix(reqs[0].Path, "/api/v1/device/code") {
+			t.Fatalf("%s: 요청 %+v - 기기 코드 요청 하나여야 한다", c.link, reqs)
+		}
+		var body map[string]string
+		_ = json.Unmarshal([]byte(reqs[0].Body), &body)
+		if got := body["proof"] == dev; got != c.wantProof {
+			t.Errorf("%s: proof 를 실었는가 %v - %v 여야 한다(저장된 기준 경로 /a)", c.link, got, c.wantProof)
+		}
+		if got := body["machine_hint"] == "m-stored"; got != c.wantProof {
+			t.Errorf("%s: 저장된 기기 id 를 힌트로 냈는가 %v - %v 여야 한다", c.link, got, c.wantProof)
+		}
+	}
+}
+
+// TestLoginExchangeFailureShowsOnlyTheCLIsWords 는 기기 토큰 교환의 실패가 이 CLI 의 고정 문구 + 상태 수만 낸다는 것이다(막음: 서버 ·
+// 전송 층의 글을 그대로 찍어, 폴링 비밀을 되비친 글이 화면 · 로그에 남았다). 아는 거절 코드는 그 문구, 모르는 것은 한 문장이다.
+func TestLoginExchangeFailureShowsOnlyTheCLIsWords(t *testing.T) {
+	poll, err := auth.NewToken(auth.DeviceCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := poll[len(auth.DeviceCode):]
+	for _, c := range []struct {
+		status int
+		code   string
+		want   string
+	}{
+		{http.StatusNotFound, "device_code_unknown", "서버가 이 기기 코드를 모른다"},
+		{http.StatusGone, "device_code_expired", "만료됐다"},
+		{http.StatusForbidden, "account_disabled", "승인한 계정이 꺼져 있다"},
+		{http.StatusBadRequest, "fdc\\u005f" + body, "기기 토큰으로 바꾸지 못했다"},
+		{http.StatusInternalServerError, "internal", "기기 토큰으로 바꾸지 못했다"},
+	} {
+		srv := newInviteServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/device/code"):
+				m := deviceCodeBody(false)
+				m["device_code"] = poll
+				writeJSON(w, http.StatusCreated, m)
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(c.status)
+				_, _ = io.WriteString(w, `{"error":{"code":"`+c.code+`","message":"되비친 글 fdc\u005f`+body+`","guidance":"`+
+					body[:6]+`\u00`+strconv.FormatInt(int64(body[6]), 16)+body[7:]+`"}}`)
+			}
+		})
+		env, _ := inviteEnv(t, srv.URL)
+		code, out := runInviteLogin(t, env, strings.NewReader(""))
+		if code == 0 {
+			t.Fatalf("%d 거절로 로그인이 성공했다:\n%s", c.status, out)
+		}
+		mustContain(t, "교환 거절", out, c.want, "상태 "+strconv.Itoa(c.status))
+		mustNotLeak(t, "교환 거절의 화면", out, poll, body, body[:6], body[7:], "되비친 글")
+	}
+}

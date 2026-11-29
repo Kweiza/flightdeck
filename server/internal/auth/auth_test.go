@@ -112,6 +112,7 @@ func TestHashIsStableAndNotTheSecret(t *testing.T) {
 // 옛 쿠키보다 먼저다.
 func TestPickPrecedence(t *testing.T) {
 	dev, ses, code := mustToken(t, DeviceToken), mustToken(t, SessionToken), mustToken(t, LoginCode)
+	poll := mustToken(t, DeviceCode)
 	cases := []struct {
 		name    string
 		req     Request
@@ -123,8 +124,10 @@ func TestPickPrecedence(t *testing.T) {
 		{"헤더가 쿠키를 이긴다", Request{Authorization: "Bearer " + dev, SessionCookie: ses, ScreenPath: true}, credDevice, dev, ""},
 		{"bearer 대소문자", Request{Authorization: "bearer " + dev}, credDevice, dev, ""},
 		{"헤더 공유 토큰", Request{Authorization: "Bearer shared"}, credShared, "shared", ""},
-		{"헤더 세션 쿠키 값", Request{Authorization: "Bearer " + ses}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크는 헤더로 못 쓴다"},
-		{"헤더 로그인 코드", Request{Authorization: "Bearer " + code}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크는 헤더로 못 쓴다"},
+		{"헤더 세션 쿠키 값", Request{Authorization: "Bearer " + ses}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크 · 기기 코드는 헤더로 못 쓴다"},
+		{"헤더 로그인 코드", Request{Authorization: "Bearer " + code}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크 · 기기 코드는 헤더로 못 쓴다"},
+		// 기기 코드 흐름의 폴링 비밀은 기기 토큰이 아니다 - 헤더로 내밀면 FD_TOKEN 대조로 흘리지 않고 거절한다.
+		{"헤더 기기 코드", Request{Authorization: "Bearer " + poll}, 0, "", "기기 코드는 헤더로 못 쓴다"},
 		{"잘린 기기 토큰", Request{Authorization: "Bearer " + dev[:20]}, 0, "", "기기 토큰의 모양이 아니다"},
 		{"Bearer 아님", Request{Authorization: "Basic abc"}, 0, "", "Bearer 가 아니다"},
 		{"헤더 꼴이 아님", Request{Authorization: "Bearer a b"}, 0, "", "형식이 아니다"},
@@ -485,6 +488,32 @@ func TestLabelComesOnlyFromThePrincipal(t *testing.T) {
 	} {
 		if got := c.p.Label(); got != c.want {
 			t.Errorf("Label(%+v) = %q, %q 여야 한다", c.p, got, c.want)
+		}
+	}
+}
+
+// TestJudgeScreenWriterTakesBrowserPrincipalsOnly 는 화면 쓰기(/actions/*)를 낼 수 있는 주체의 허용 목록을 잠근다: 화면 세션과
+// 계정이 없는 전환 단계의 화면 주체(FD_TOKEN · 무인증)만 받고, 관리자 계정의 기기 토큰 · 부트스트랩 토큰 · 모르는 꼴은 거절한다.
+func TestJudgeScreenWriterTakesBrowserPrincipalsOnly(t *testing.T) {
+	cases := []struct {
+		p  Principal
+		ok bool
+	}{
+		{Principal{Kind: KindWeb, AccountID: "a", Role: RoleAdmin, WebSession: "s"}, true},
+		{Principal{Kind: KindShared, Role: RoleAdmin}, true},
+		{Principal{Kind: KindAnonymous, Role: RoleAdmin}, true},
+		{Principal{Kind: KindDevice, AccountID: "a", Role: RoleAdmin, MachineID: "m"}, false},
+		{Principal{Kind: KindBootstrap, AccountID: "a", Role: RoleAdmin}, false},
+		{Principal{}, false},
+		{Principal{Kind: "someday", AccountID: "a", Role: RoleAdmin}, false},
+	}
+	for _, c := range cases {
+		v := JudgeScreenWriter(c.p)
+		if v.OK != c.ok || v.Reason == "" {
+			t.Errorf("%+v: %+v - 받기 %v 여야 한다(사유는 늘 채운다)", c.p, v, c.ok)
+		}
+		if !c.ok && v.Code != CodeAccountScreenOnly {
+			t.Errorf("%+v 거절 코드 %q", c.p, v.Code)
 		}
 	}
 }

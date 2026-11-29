@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/kweiza/flightdeck/internal/auth"
 )
 
 // 화면 쓰기가 게이트 사슬을 통과하게 하는 자리다.
@@ -97,7 +99,8 @@ func JudgeScreenOrigin(origin, secFetchSite, host string) OriginVerdict {
 	return OriginVerdict{true, "출처가 이 화면 자신이다"}
 }
 
-// withScreenWrite 는 화면 폼의 출처를 대조하고, 통과한 것의 쿼리 키를 헤더로 올린다.
+// withScreenWrite 는 화면 폼의 출처와 주체(auth.JudgeScreenWriter)를 대조하고, 통과한 것의 쿼리 키를 헤더로 올린다. withAuth
+// 안쪽이라 주체가 정해진 뒤다.
 //
 // chain 에서 **withIdempotency 앞**에 있어야 한다 — 뒤에 두면 이미 400 이 나간 뒤다.
 //
@@ -118,6 +121,15 @@ func (s *server) withScreenWrite(next http.Handler) http.Handler {
 				Message: "화면 쓰기의 출처가 이 화면이 아니다 — " + v.Reason,
 				Guidance: "대시보드 화면에서 버튼을 눌러라. 자동화가 필요하면 " +
 					"화면 액션이 아니라 REST 쓰기(/api/v1/...)를 토큰과 함께 써라.",
+			})
+			return
+		}
+		// ★ 출처 다음은 주체다(auth.JudgeScreenWriter) - 출처 머리는 브라우저 밖에서 지어 보낼 수 있으므로, 기기 토큰을 실은 요청이
+		//   위조한 Origin 으로 화면 쓰기를 내지 못하게. 키를 올리기 전이다(거절된 요청이 멱등 표에 자리를 잡지 않게).
+		if v := auth.JudgeScreenWriter(principal(r)); !v.OK {
+			s.writeError(w, r, Classified{
+				Status: http.StatusForbidden, Code: v.Code, Message: v.Reason,
+				Guidance: "대시보드 화면에서 버튼을 눌러라. 자동화가 필요하면 화면 액션이 아니라 REST 쓰기(/api/v1/...)를 토큰과 함께 써라.",
 			})
 			return
 		}

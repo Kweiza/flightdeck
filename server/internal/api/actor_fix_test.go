@@ -115,7 +115,8 @@ func (e *env) eventPayload(kind string) map[string]any {
 
 // TestScreenWritesRecordThePrincipalOnBothEngines 는 화면 쓰기가 게이트를 지난 주체를 원장에 남기는지 잰다(조립 서버 - 화면이
 // api 의 폴백으로 같은 사슬을 탄다): 항목 폐기의 판단(작성자 · 출처 web · 본문의 행위자 문장)과 이벤트의 actor, 프로젝트 보관을
-// 관리자 둘이 번갈아 했을 때 web.project.view 이벤트가 누가 했는지를 가른다.
+// 관리자 둘이 번갈아 했을 때 web.project.view 이벤트가 누가 했는지를 가른다. 화면 쓰기는 브라우저 주체(화면 세션)만 낸다
+// (auth.JudgeScreenWriter) - REST 쓰기는 기기 토큰이다.
 func TestScreenWritesRecordThePrincipalOnBothEngines(t *testing.T) {
 	for _, eng := range nulEngines {
 		t.Run(string(eng), func(t *testing.T) {
@@ -125,7 +126,7 @@ func TestScreenWritesRecordThePrincipalOnBothEngines(t *testing.T) {
 			e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
 				sqlLit("admin2", "admin2", "admin2", "admin", time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")) + ")")
 			a1 := bearer(e.device("m-a1", first))
-			a2 := bearer(e.device("m-a2", "admin2"))
+			w1, w2 := e.webSession(first), e.webSession("admin2")
 			sess := e.openSessionWith("cc-screen", nil, a1)
 			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
 				"project": testProject, "session_id": sess, "id": "drop-1", "title": "t", "body": "b",
@@ -133,10 +134,10 @@ func TestScreenWritesRecordThePrincipalOnBothEngines(t *testing.T) {
 
 			// ① 항목 폐기.
 			if w := e.screenForm("/actions/drop", url.Values{"project": {testProject}, "item": {"drop-1"},
-				"reason": {"화면에서 폐기하는 시험 사유다"}}, a1); w.Code != http.StatusSeeOther {
+				"reason": {"화면에서 폐기하는 시험 사유다"}}, w1); w.Code != http.StatusSeeOther {
 				t.Fatalf("폐기 %d %s", w.Code, w.Body.String())
 			}
-			who := "account:" + first + " machine:m-a1"
+			who := "account:" + first
 			if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = '항목 폐기: drop-1'"); got != first+" web" {
 				t.Errorf("폐기 판단의 author · via 가 %q 다 - %s web 이어야 한다", got, first)
 			}
@@ -154,8 +155,8 @@ func TestScreenWritesRecordThePrincipalOnBothEngines(t *testing.T) {
 				as   reqOpt
 				want string
 			}{
-				{"archive", a1, who},
-				{"unarchive", a2, "account:admin2 machine:m-a2"},
+				{"archive", w1, who},
+				{"unarchive", w2, "account:admin2"},
 			} {
 				if w := e.screenForm("/actions/project-view", url.Values{"project": {testProject},
 					"axis": {c.axis + ":" + testProject}}, c.as); w.Code != http.StatusSeeOther {
@@ -182,10 +183,10 @@ func TestScreenWritesRecordThePrincipalOnBothEngines(t *testing.T) {
 				{"/actions/lane-release", itoa(intOf(t, row, "row_id")), "랜딩 줄 행 회수: " + sess, "lane.release"},
 			} {
 				if w := e.screenForm(c.path, url.Values{"project": {testProject}, "item": {c.item},
-					"reason": {"화면에서 회수하는 시험 사유다"}}, a2); w.Code != http.StatusSeeOther {
+					"reason": {"화면에서 회수하는 시험 사유다"}}, w2); w.Code != http.StatusSeeOther {
 					t.Fatalf("%s %d %s", c.path, w.Code, w.Body.String())
 				}
-				who2 := "account:admin2 machine:m-a2"
+				who2 := "account:admin2"
 				q := "FROM judgment WHERE title = " + sqlLit(c.title)
 				if got := e.cellOrNull("SELECT author || ' ' || via " + q); got != "admin2 web" {
 					t.Errorf("%s 판단의 author · via 가 %q 다 - admin2 web 이어야 한다", c.path, got)

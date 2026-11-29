@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -557,6 +558,87 @@ func TestDeviceCodePredicatesStandAlone(t *testing.T) {
 		err = s.Tx(ctx, func(tx *Tx) error { return issueDeviceCodeRow(tx, auth.Hash(g2.DeviceCode), "m-other") })
 		if refusalCode(err) != RefuseDeviceCodeIssued {
 			t.Fatalf("교환 술어가 승인 전 행을 바꿨다: %v", err)
+		}
+	})
+}
+
+// TestApproveDeviceCodeRechecksTheApproverInTheTx 는 기기 승인의 읽기 먼저(judgeDeviceRow - 잠금 0)와 쓰기 Tx 사이에 승인하는 사람이
+// 사라지면 승인이 안 서는지 본다(두 엔진). 그 사이 로그아웃: 읽기 먼저는 세션을 안 보므로 잠금 안의 RequireActor 만 잰다. 그 사이 계정
+// 끄기: 읽기 먼저가 지난 뒤 잠금을 기다리는 동안 끄기가 커밋된다. 둘 다 ErrActorGone 이고 그 코드는 승인되지 않는다(approved_by NULL).
+func TestApproveDeviceCodeRechecksTheApproverInTheTx(t *testing.T) {
+	bothEngines(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		addAccount(t, s, "kim", auth.RoleMember)
+		code := func(name string) DeviceCodeGrant {
+			t.Helper()
+			g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: name}, At(authT0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return g
+		}
+
+		gone := webActor(t, s, "kim", auth.NeedAccount)
+		if _, _, err := s.EndWebSession(ctx, gone.Principal.WebSession); err != nil {
+			t.Fatal(err)
+		}
+		g := code("logout")
+		if _, err := s.ApproveDeviceCode(ctx, g.UserCode, gone, At(authT0)); !errors.Is(err, auth.ErrActorGone) {
+			t.Fatalf("로그아웃한 세션의 승인: %v - ErrActorGone 이어야 한다", err)
+		}
+		if by := approvedBy(t, s, g.UserCode); by != "" {
+			t.Fatalf("로그아웃한 세션이 기기를 승인했다(%s)", by)
+		}
+
+		// 끄기는 쓰기 잠금을 쥔 Tx 안에서 걸어 두고, 승인이 읽기 먼저를 지나 잠금 앞에 선 뒤 커밋한다. 창을 못 맞춘 판(끄기가 읽기
+		// 먼저보다 먼저 보였다 - 시계가 한 번만 불렸다)은 다시 돈다.
+		live := webActor(t, s, "kim", auth.NeedAccount)
+		hit := false
+		for try := 0; try < 5 && !hit; try++ {
+			if _, err := s.db.Exec(`UPDATE account SET disabled_at = NULL WHERE id = 'kim'`); err != nil {
+				t.Fatal(err)
+			}
+			g := code(fmt.Sprintf("disable-%d", try))
+			h := hold(t, s.Tx, func(x *Tx) error {
+				_, err := x.tx.ExecContext(x.ctx, `UPDATE account SET disabled_at = ? WHERE id = 'kim'`, fmtTime(authT0))
+				return err
+			})
+			var calls sync.Mutex
+			n := 0
+			started := make(chan struct{})
+			clock := func() time.Time {
+				calls.Lock()
+				defer calls.Unlock()
+				if n++; n == 1 {
+					close(started)
+				}
+				return authT0
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.ApproveDeviceCode(ctx, g.UserCode, live, clock)
+				done <- err
+			}()
+			<-started
+			time.Sleep(50 * time.Millisecond) // 읽기 먼저(질의 한 번)가 끝나고 쓰기 잠금 앞에 설 때까지
+			h.finish(t)
+			err := <-done
+			calls.Lock()
+			inTx := n >= 2
+			calls.Unlock()
+			if !inTx {
+				continue
+			}
+			hit = true
+			if !errors.Is(err, auth.ErrActorGone) {
+				t.Fatalf("읽기 먼저 뒤에 꺼진 계정의 승인: %v - 잠금 안 재판정의 ErrActorGone 이어야 한다", err)
+			}
+			if by := approvedBy(t, s, g.UserCode); by != "" {
+				t.Fatalf("읽기 먼저 뒤에 꺼진 계정이 기기를 승인했다(%s)", by)
+			}
+		}
+		if !hit {
+			t.Fatal("다섯 판 다 끄기가 읽기 먼저보다 먼저 보였다 - 경합 창을 못 맞췄다")
 		}
 	})
 }

@@ -59,7 +59,7 @@ func ParseInviteLink(raw string) (InviteLink, error) {
 	return InviteLink{Server: u.Scheme + "://" + u.Host + strings.TrimRight(p[:i], "/"), Token: tok}, nil
 }
 
-// deviceCodeFailure 는 기기 코드 요청 실패의 글이다. 초대를 실어 보냈으면 이 CLI 의 고정 문구만 싣는다(inviteFailureClass) - 서버 ·
+// deviceCodeFailure 는 기기 코드 요청 실패의 글이다. 초대를 실어 보냈으면 이 CLI 의 고정 문구만 싣는다(failureClass) - 서버 ·
 // 프록시 · 전송 층이 돌려준 글(오류 본문 · 메시지 · 코드 · 리다이렉트 대상 · Go 가 인용하는 응답 조각)은 받은 링크를 어떤 꼴로든
 // 되비출 수 있고(JSON 이스케이프 · HTML 엔티티 · 몸통 일부만 이스케이프 · 쪼개기), 글자 맞추기 가림은 그 꼴을 다 알아볼 수 없다.
 // 초대가 없으면 오류 그대로다(client.do 의 가림은 늘 돈다).
@@ -67,11 +67,12 @@ func deviceCodeFailure(err error, invite *InviteLink) string {
 	if invite == nil {
 		return err.Error()
 	}
-	return inviteFailureClass(err) + " - 초대를 실은 요청이라 서버 · 전송 층이 돌려준 글은 보이지 않는다"
+	return failureClass(err) + " - 초대를 실은 요청이라 서버 · 전송 층이 돌려준 글은 보이지 않는다"
 }
 
-// inviteFailureClass 는 실패의 갈래를 이 CLI 의 문구로 낸다. 순수 함수다. 받은 값 가운데 싣는 것은 상태 수 하나다.
-func inviteFailureClass(err error) string {
+// failureClass 는 실패의 갈래를 이 CLI 의 문구로 낸다. 순수 함수다. 받은 값 가운데 싣는 것은 상태 수 하나다. 비밀(초대 토큰 · 폴링
+// 비밀)을 실은 요청의 실패가 이것을 쓴다(deviceCodeFailure · deviceTokenFailure).
+func failureClass(err error) string {
 	var ae *APIError
 	var up *UpstreamError
 	var refused *TransportRefusal

@@ -775,6 +775,8 @@ func TestPGOpenRefusesUnstampedOrForeignVersion(t *testing.T) {
 	}{
 		{"판 행이 없다", 0, "기록된 버전이 없다"},
 		{"다른 판", SchemaVersion - 1, "기대한다"},
+		// 구 바이너리가 새 판의 원장에 붙는 것(판올림 뒤 되돌린 서버) - 모르는 열 · 제약 위에서 돌지 않고 기동을 거절한다.
+		{"앞선 판", SchemaVersion + 1, "바이너리를 올려라"},
 	} {
 		if c.stamp != 0 {
 			stamp(t, raw, c.stamp)
@@ -788,6 +790,7 @@ func TestPGOpenRefusesUnstampedOrForeignVersion(t *testing.T) {
 			t.Fatalf("%s: 거절 사유에 %q 가 없다: %v", c.name, c.want, err)
 		}
 	}
+	pgExec(t, raw, `DELETE FROM schema_version WHERE version > ?`, SchemaVersion) // 앞선 판 행을 걷어 맞는 판만 남긴다
 	stamp(t, raw, SchemaVersion)
 	s, err := OpenWithLogger(dsn, quietLog())
 	if err != nil {

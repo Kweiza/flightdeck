@@ -16,7 +16,9 @@ import (
 //     (deviceIssueGlobalPerMinute)을 둔다 - 운영자가 일반 한도(RatePerMinute)를 꺼도 늘 켜져 있다. 원장은 요청자마다 대기 코드 수를
 //     자르고(store 의 devicePendingPerRequester - 넘으면 **그 요청자의** 오래된 코드를 밀어낸다), 전역 대기 상한(devicePendingMax)에
 //     닿으면 남의 코드를 밀지 않고 거절한다. 요청자 하나가 남의 대기 코드를 밀어내는 길이 없다.
-//   - 교환은 코드마다 폴링 간격을 잰다. 간격보다 잦으면 slow_down 이다(RFC 8628) - CLI 는 간격을 늘린다.
+//   - 교환은 **본문을 읽기 전에** 폴링 예산(devicePollBudget)을 잰다: 요청자마다 한도와, 서버 전체의 예산(바닥나면 요청자마다 몫을
+//     남긴다 - fairPool). 코드마다의 간격만 재면 서로 다른 미등록 코드를 쏟는 쪽은 요청마다 원장 조회를 돌린다. 그 뒤 코드마다
+//     폴링 간격을 잰다. 어느 쪽에 걸려도 slow_down 이다(RFC 8628) - CLI 는 간격을 늘려 다시 묻고, 거절로 끝내지 않는다.
 //
 // ★ 요청자는 클라이언트 주소다(auth.ClientAddr): 연결이 신뢰 프록시(FD_TLS=proxy 의 FD_TRUSTED_PROXY)에서 왔을 때만 그 프록시가
 // 덧붙인 X-Forwarded-For 를 믿는다 - 앞선 판은 연결 주소만 보아 프록시 뒤에서 모든 사용자가 프록시 주소 한 키를 나눠 썼다(한 사람이
@@ -40,6 +42,47 @@ const (
 // (attemptGate)도 같은 키를 쓴다 - 요청자를 가르는 규칙이 표면마다 갈리지 않게.
 func requesterKey(r *http.Request, p auth.TLSPolicy) string {
 	return auth.RequesterKey(auth.ClientAddr(r.RemoteAddr, r.Header.Values("X-Forwarded-For"), p))
+}
+
+// devicePollPerMinute · devicePollBurst 는 요청자 하나의 교환 요청 한도다. 정직한 CLI 는 코드 하나에 분당 60/간격 번 묻고, 요청자
+// 하나가 쥐는 대기 코드는 원장이 자른다(store 의 devicePendingPerRequester) - 그 곱보다 넉넉하다.
+const (
+	devicePollPerMinute = 120
+	devicePollBurst     = 30
+)
+
+// devicePollGlobalPerMinute · devicePollGlobalBurst 는 서버 전체의 교환 요청 예산이고, devicePollSharePerMinute ·
+// devicePollShareBurst 는 그것이 바닥났을 때 요청자마다 남기는 몫(코드 하나를 정직하게 묻는 속도), devicePollShareTotalPerMinute ·
+// devicePollShareTotalBurst 는 그 몫 전체의 상한이다. 요청자 키를 많이 가진 쪽도 교환의 원장 조회를 분당 두 예산의 합 위로 못 올린다.
+const (
+	devicePollGlobalPerMinute     = 1200
+	devicePollGlobalBurst         = 200
+	devicePollSharePerMinute      = 20
+	devicePollShareBurst          = 5
+	devicePollShareTotalPerMinute = 1200
+	devicePollShareTotalBurst     = 200
+	// devicePollBudgetBuckets 는 예산이 겹마다 쥐는 버킷 수의 상한이다(limiter.max).
+	devicePollBudgetBuckets = 20000
+)
+
+// devicePollBudget 은 기기 토큰 교환의 요청자 · 서버 전체 예산이다(이 파일 머리말의 ★).
+type devicePollBudget struct {
+	requester *limiter
+	global    *fairPool
+}
+
+func newDevicePollBudget(now func() time.Time) *devicePollBudget {
+	return &devicePollBudget{
+		requester: newLimiter(devicePollPerMinute, devicePollBurst, now).withMax(devicePollBudgetBuckets),
+		global: newFairPool(fairRate{devicePollGlobalPerMinute, devicePollGlobalBurst},
+			fairRate{devicePollSharePerMinute, devicePollShareBurst},
+			fairRate{devicePollShareTotalPerMinute, devicePollShareTotalBurst}, devicePollBudgetBuckets, now),
+	}
+}
+
+// allow 는 요청자 requester 의 교환 요청 1건을 받을지 본다. 요청자 한도 → 서버 전체 예산 순이다.
+func (b *devicePollBudget) allow(requester string) bool {
+	return b.requester.allow(requester) && b.global.allow(requester, "")
 }
 
 // devicePollMinGap 은 같은 코드의 교환 요청 사이 최소 간격이다. 알린 간격(store.DeviceCodeInterval)보다 조금 짧게 둔다 - CLI 는 간격만큼

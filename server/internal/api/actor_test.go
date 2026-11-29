@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sort"
 	"strings"
 	"testing"
 
@@ -198,6 +200,59 @@ func unmatched(w *httptest.ResponseRecorder) bool {
 // screenOrigin 은 화면 쓰기의 출처 대조(withScreenWrite)를 지나는 머리다 - httptest 의 요청 호스트가 example.com 이다.
 func screenOrigin() reqOpt { return withHeader("Origin", "http://example.com") }
 
+// screenWriteRoutes 는 등록된 화면 쓰기(/actions/* 의 쓰기 - internal/api 의 계정 화면과 internal/web 의 대시보드)를 전부 모은다.
+func screenWriteRoutes(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, routes := range []map[string]routeSite{registeredRoutes(t), routesIn(t, webSourceDir(t))} {
+		for route := range routes {
+			method, path, _ := strings.Cut(route, " ")
+			if JudgeScreenWrite(method, path).Screen {
+				out = append(out, route)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestScreenWritesRefuseDeviceBearers 는 화면 쓰기 전부가 브라우저 주체만 받는지 잰다(auth.JudgeScreenWriter 한 판정): 관리자 계정의
+// 기기 토큰이 출처 머리를 지어 실어도 403 account_screen_only 이고 원장이 그대로다. 출처 대조는 브라우저 밖의 요청을 못 거른다 -
+// 지어 낸 Origin 이 그대로 맞기 때문이다. 같은 경로를 화면 세션이 내면 그 거절이 아니다(양성 대조, 도달은 게이트 감사가 잰다).
+func TestScreenWritesRefuseDeviceBearers(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.AuthMode = auth.ModeAccounts })
+	e.withScreen()
+	admin := e.bootstrapOn("admin")
+	dev := bearer(e.device("m-admin", admin.AccountID))
+	e.openSessionWith("cc-admin", nil, dev) // 프로젝트를 등록한다 - 표시 축 쓰기가 받을 대상이다
+	routes := screenWriteRoutes(t)
+	if len(routes) != 13 {
+		t.Fatalf("화면 쓰기 %d 개: %v - 등록 훑기가 무너졌거나 화면 쓰기가 늘었다(늘었으면 이 수를 고쳐라)", len(routes), routes)
+	}
+	// 리뷰가 짚은 자리(/actions/project-view)는 받으면 실제로 쓰는 폼이다 - 거절이 「폼이 틀렸다」 에 가려지지 않게.
+	form := url.Values{"project": {testProject}, "id": {testProject}, "axis": {"pin:" + testProject}, "item": {"x"}, "reason": {"r"}, "confirm": {"1"}}.Encode()
+	send := func(route string, cred reqOpt) *httptest.ResponseRecorder {
+		method, path, _ := strings.Cut(route, " ")
+		return e.write(method, path, form, withHeader("Content-Type", "application/x-www-form-urlencoded"), cred, screenOrigin())
+	}
+	before := e.rawCount("event")
+	for _, route := range routes {
+		if w := send(route, dev); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), auth.CodeAccountScreenOnly) {
+			t.Errorf("관리자 기기 토큰의 %s 가 %d 다 - 403 %s 여야 한다: %s", route, w.Code, auth.CodeAccountScreenOnly, strings.TrimSpace(w.Body.String()))
+		}
+	}
+	if after := e.rawCount("event"); after != before {
+		t.Errorf("기기 토큰의 화면 쓰기 뒤 이벤트 %d → %d - 거절이 원장에 닿았다", before, after)
+	}
+	// 양성 대조: 같은 요청을 화면 세션이 내면 화면 전용 거절이 아니다.
+	web := e.webSession(admin.AccountID)
+	for _, route := range routes {
+		if w := send(route, web); strings.Contains(w.Body.String(), auth.CodeAccountScreenOnly) {
+			t.Errorf("화면 세션의 %s 가 화면 전용 거절이다(%d) - 판정이 브라우저 주체를 막는다", route, w.Code)
+		}
+	}
+}
+
 // TestEveryWriteRouteSitsBehindTheGate 는 경로 감사다: 등록된 쓰기 전부(REST 의 GET · HEAD 밖, 원장에 쓰는 GET, 화면의 POST)가
 // 주체 없이는 401 이고, **같은 경로가 주체를 들면 등록된 라우트에 닿는다**(그런 라우트가 없다는 404 가 아니다). 앞 단정만으로는
 // 아무것도 증명하지 못한다 - 게이트가 mux 전체를 감싸서 등록 안 된 경로도 주체 없이는 401 이다(아래 대조가 그것을 잰다).
@@ -208,13 +263,21 @@ func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 	e.withScreen()
 	admin := e.bootstrapOn("admin")
 	dev := bearer(e.device("m-audit", admin.AccountID))
+	// 화면 쓰기(/actions/*)는 브라우저 주체만 받는다(auth.JudgeScreenWriter) - 그 경로는 관리자의 화면 세션으로 든다.
+	web := e.webSession(admin.AccountID)
+	credFor := func(path string) reqOpt {
+		if strings.HasPrefix(path, "/actions/") {
+			return web
+		}
+		return dev
+	}
 
 	// 대조: 등록 안 된 경로도 주체 없이는 401 이다 - 401 은 등록을 증명하지 않는다. 주체를 들면 「그런 라우트가 없다」 다.
 	for _, path := range []string{"/api/v1/no-such-route", "/actions/no-such-action"} {
 		if w := e.write(http.MethodPost, path, map[string]any{}); w.Code != http.StatusUnauthorized {
 			t.Fatalf("등록 안 된 %s 가 주체 없이 %d 다 - 이 감사의 전제(게이트가 mux 전체를 감싼다)가 바뀌었다", path, w.Code)
 		}
-		if w := e.write(http.MethodPost, path, map[string]any{}, dev, screenOrigin()); !unmatched(w) {
+		if w := e.write(http.MethodPost, path, map[string]any{}, credFor(path), screenOrigin()); !unmatched(w) {
 			t.Fatalf("등록 안 된 %s 가 주체를 들고 %d 다 - 양성 대조가 「없는 라우트」를 못 가른다: %s", path, w.Code, w.Body.String())
 		}
 	}
@@ -260,7 +323,7 @@ func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 		if w := e.write(tg.method, concrete, map[string]any{}, screenOrigin()); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s 가 주체 없이 %d 다 - 게이트 뒤가 아니다", tg.route, w.Code)
 		}
-		if w := e.write(tg.method, concrete, map[string]any{}, dev, screenOrigin()); w.Code == http.StatusUnauthorized || unmatched(w) {
+		if w := e.write(tg.method, concrete, map[string]any{}, credFor(concrete), screenOrigin()); w.Code == http.StatusUnauthorized || unmatched(w) {
 			t.Errorf("%s 가 주체를 들고 %d 다 - 등록된 라우트에 안 닿았다(경로 · 메서드가 등록과 어긋났다): %s",
 				tg.route, w.Code, strings.TrimSpace(w.Body.String()))
 		}

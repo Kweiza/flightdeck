@@ -139,12 +139,12 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, clo
 		return DeviceCodeGrant{}, refused(RefuseDeviceBadInput, "기기 이름이 UTF-8 이 아니다")
 	}
 	requester := clip(strings.TrimSpace(req.IP), 64)
-	code, err := auth.NewToken(auth.DeviceToken)
+	// 폴링 코드는 기기 토큰과 같은 세기의 난수이고 제 접두(auth.DeviceCode)를 쓴다 - 기기 토큰으로 오인되지 않고(헤더로 내밀면 pick 이
+	// 거절한다) 로그 가림(auth.RedactTokens)에 걸린다.
+	code, err := auth.NewToken(auth.DeviceCode)
 	if err != nil {
 		return DeviceCodeGrant{}, err
 	}
-	// 폴링 코드는 기기 토큰과 같은 세기의 난수다. 접두를 바꿔 기기 토큰으로 오인되지 않게 한다(헤더로 내밀면 모양에서 거절된다).
-	code = "fdc_" + strings.TrimPrefix(code, string(auth.DeviceToken))
 	out := DeviceCodeGrant{DeviceCode: code, Interval: DeviceCodeInterval}
 	// ★ 틀린 · 끝난 초대는 읽기로 먼저 거절한다(쓰기 잠금 0). 잠금 안에서 같은 술어를 잠금 뒤의 시각으로 다시 잰다.
 	if req.Invite != "" {
@@ -630,7 +630,7 @@ func hintOwnershipRefusal(f HintFacts) string {
 // 잠금을 줄 세우지 못하게. 잠금 안에서는 같은 판정(judgeExchangeRow)을 clock 의 그때 시각으로 다시 잰다 - 잠금을 기다리는 사이
 // 만료된 코드는 토큰으로 안 바뀐다.
 func (s *Store) ExchangeDeviceCode(ctx context.Context, deviceCode, origin, proof string, clock Clock) (DeviceLogin, error) {
-	if !strings.HasPrefix(deviceCode, "fdc_") || len(deviceCode) > 128 {
+	if !strings.HasPrefix(deviceCode, string(auth.DeviceCode)) || len(deviceCode) > 128 {
 		return DeviceLogin{}, refused(RefuseDeviceCodeUnknown, "기기 코드가 아니다 - fd login 을 다시 해라")
 	}
 	origin = clip(strings.TrimSpace(origin), 200)

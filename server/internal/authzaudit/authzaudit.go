@@ -609,15 +609,20 @@ func (g *Graph) Roots() []string {
 	return out
 }
 
-// GetsReachingWrite 는 라우터 함수(routesKey - "s.routes" · "New") 안의 `….HandleFunc("GET …", <수신자>.<처리기>)` 를 훑어, GET 처리기
-// 마다 원장 쓰기에 닿는 길을 낸다(경로 패턴 → 길). gets 는 훑은 GET 수다 - 훑기가 무너져 0 이 되면 「쓰는 GET 없음」 으로 초록이 나지
-// 않게 호출부가 잰다. api 의 routes() 와 web 의 New() 가 이 한 함수로 감사한다.
-func (g *Graph) GetsReachingWrite(routesKey string) (gets int, found map[string]string, err error) {
+// Reaches 는 key 에서 (인가와 무관하게) hits 가 자리를 내는 함수에 닿는가다. 닿으면 그 길이다. 원장 쓰기 밖의 표적(응답에 비밀을
+// 싣는 자리 같은 것)을 호출부가 정해 같은 길 찾기로 잰다.
+func (g *Graph) Reaches(key string, hits func(*Func) []token.Pos) []string {
+	return g.reach(key, map[string]bool{}, hits)
+}
+
+// RouteHandlers 는 라우터 함수(routesKey - "s.routes" · "New") 안의 `….HandleFunc("<메서드> <경로>", <수신자>.<처리기>)` 를 훑어 경로
+// 패턴 → 처리기 열쇠("s.<처리기>")를 낸다. 처리기가 수신자의 메서드가 아닌 등록은 건너뛴다(호출부가 개수를 잰다).
+func (g *Graph) RouteHandlers(routesKey string) (map[string]string, error) {
 	routes := g.Funcs[routesKey]
 	if routes == nil {
-		return 0, nil, fmt.Errorf("%s 를 못 찾았다", routesKey)
+		return nil, fmt.Errorf("%s 를 못 찾았다", routesKey)
 	}
-	found = map[string]string{}
+	out := map[string]string{}
 	ast.Inspect(routes.Decl.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok || len(call.Args) != 2 {
@@ -628,15 +633,31 @@ func (g *Graph) GetsReachingWrite(routesKey string) (gets int, found map[string]
 		if !ok || !ok2 || lit.Kind != token.STRING {
 			return true
 		}
-		pat, uerr := strconv.Unquote(lit.Value)
-		if uerr != nil || !strings.HasPrefix(pat, "GET ") {
-			return true
-		}
-		gets++
-		if p := g.ReachesWrite("s." + h.Sel.Name); p != nil {
-			found[pat] = strings.Join(p, " → ")
+		if pat, err := strconv.Unquote(lit.Value); err == nil {
+			out[pat] = "s." + h.Sel.Name
 		}
 		return true
 	})
+	return out, nil
+}
+
+// GetsReachingWrite 는 라우터 함수(routesKey)의 GET 처리기마다 원장 쓰기에 닿는 길을 낸다(경로 패턴 → 길). gets 는 훑은 GET 수다 -
+// 훑기가 무너져 0 이 되면 「쓰는 GET 없음」 으로 초록이 나지 않게 호출부가 잰다. api 의 routes() 와 web 의 New() 가 이 한 함수로
+// 감사한다.
+func (g *Graph) GetsReachingWrite(routesKey string) (gets int, found map[string]string, err error) {
+	routes, err := g.RouteHandlers(routesKey)
+	if err != nil {
+		return 0, nil, err
+	}
+	found = map[string]string{}
+	for pat, h := range routes {
+		if !strings.HasPrefix(pat, "GET ") {
+			continue
+		}
+		gets++
+		if p := g.ReachesWrite(h); p != nil {
+			found[pat] = strings.Join(p, " → ")
+		}
+	}
 	return gets, found, nil
 }

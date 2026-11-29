@@ -140,6 +140,12 @@ func JudgePreSessionPath(path string) bool {
 	}
 	// 토큰 한 마디(`/invite/{token}` · `/reset/{token}`)만 세션 이전이다 - 그 아래 깊이까지 접두로 열면 등록되지 않은 경로가 URL 관문 ·
 	// 멱등 표를 건너뛴다.
+	return isSecretTokenPath(path)
+}
+
+// isSecretTokenPath 는 경로가 비밀 접두 아래 토큰 한 마디(`/invite/{token}` · `/reset/{token}`)인가다. 순수 함수다. 세션 이전 판정
+// (JudgePreSessionPath)과 비밀 경로 관문(withSecretPaths - 그 밖의 깊이는 404)이 이 한 판정을 본다.
+func isSecretTokenPath(path string) bool {
 	for _, prefix := range []string{InvitePathPrefix, ResetPathPrefix} {
 		if rest, ok := strings.CutPrefix(path, prefix); ok {
 			return rest != "" && !strings.Contains(rest, "/")
@@ -201,6 +207,9 @@ func JudgeNextFrom(method, requestURI string) string {
 // 보내면서 출발지가 이 대시보드였다는 사실을 이용한다.
 //
 // ★ 못 읽은 것은 통과시키지 않는다. 파싱 실패도 "/" 로 접는다.
+//
+// ★ 비밀 경로(JudgeSecretPath - 초대 · 재설정 링크)도 "/" 로 접는다. next 는 폼의 숨은 칸 · 303 Location 으로 되비치므로, 그 경로를
+// 실으면 경로의 토큰이 기록 · 프록시 로그 · Referer 로 샌다.
 func JudgeNext(next string) string {
 	next = strings.TrimSpace(next)
 	// 역슬래시는 일부 브라우저가 / 로 정규화한다. \\evil.com 이 //evil.com 이 되는 길을 막는다.
@@ -210,6 +219,9 @@ func JudgeNext(next string) string {
 	}
 	u, err := url.Parse(next)
 	if err != nil || u.Scheme != "" || u.Host != "" {
+		return "/"
+	}
+	if secret, _ := JudgeSecretPath(u.Path, u.EscapedPath()); secret {
 		return "/"
 	}
 	return u.RequestURI()

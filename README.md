@@ -247,7 +247,9 @@ the terminal - only that one is approved, and the rest is the same as `fd login`
 the shell history and in the process arguments other users on the machine can read (`--invite <link>` is accepted but not
 recommended). A terminal on standard input is refused before reading, since the typed link would be echoed (the same check as
 `fd setup --token -`). fd never prints the link or the token again on screen, in errors or in logs, and does not follow a redirect to
-another origin. An older server that does not know invite logins is reported and fd stops - open the link in a browser, sign up, then
+another origin. If this machine already holds a device token for that server it keeps using that device row, but only when the link's
+server matches the stored server down to the base path - another path on the same host counts as another server and gets no token
+(it comes in as a new device). An older server that does not know invite logins is reported and fd stops - open the link in a browser, sign up, then
 run `fd login <server>`.
 
 **Account pages (web).** On a server with accounts, people do the following in a browser. The dashboard header links to

@@ -88,8 +88,10 @@ type ProjectRemoval struct {
 // 모양(ProjectRemoval.Refusal)으로 보여야 CLI 가 문구를 새로 안 만든다.
 //
 // 행위자는 ctx 의 주체다(principalOf). claimed 는 요청 본문이 적은 이름이고 claimed_actor 로만 남는다(ActorPayload).
+// permit 은 쓰기 Tx 안에서 그 주체를 다시 재는 판정이다(store.Actor.Permit) - 부르는 표면의 앞 판정과 같은 함수다: REST 는
+// auth.RequireAdmin, 관리 화면은 auth.RequireScreen(auth.NeedAdmin).
 func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason string,
-	confirm bool) (ProjectRemoval, error) {
+	confirm bool, permit func(auth.Principal) error) (ProjectRemoval, error) {
 
 	if strings.TrimSpace(reason) == "" {
 		return ProjectRemoval{}, &RefusedError{What: "project remove",
@@ -116,7 +118,7 @@ func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason 
 		out.Refusal = "확인이 없다 — 무엇이 함께 지워질지 위에 있다. 지우려면 --yes 를 붙여라"
 		return out, nil
 	}
-	if err := s.st.RemoveProject(ctx, id, store.Actor{Principal: principalOf(ctx), Permit: auth.RequireAdmin}, s.now); err != nil {
+	if err := s.st.RemoveProject(ctx, id, store.Actor{Principal: principalOf(ctx), Permit: permit}, s.now); err != nil {
 		var raced *store.RemovalRefusedError
 		if errors.As(err, &raced) {
 			// ★ Counts 도 재-판정 시점의 새 값으로 바꾼다 — 호출 밖의 낡은 Counts 를

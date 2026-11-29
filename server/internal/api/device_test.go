@@ -292,6 +292,61 @@ func TestDeviceTokenPollIsPacedPerCodeBeforeTheLedger(t *testing.T) {
 	}
 }
 
+// TestDeviceTokenPollBudgetGuardsTheLedgerPerRequester 는 서로 다른 미등록 코드를 쏟는 요청자가 요청마다 원장을 조회하지 못하는지 본다 -
+// 코드마다의 간격은 코드를 바꾸면 안 걸리므로, 본문을 읽기 전에 요청자마다의 폴링 예산이 선다. 막혀도 slow_down 이다(CLI 는 간격을
+// 늘려 다시 묻는다). 다른 요청자는 그 쏟음에 안 막힌다.
+func TestDeviceTokenPollBudgetGuardsTheLedgerPerRequester(t *testing.T) {
+	clk := &stepClock{at: time.Now().UTC()}
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.AuthMode = auth.ModeAccounts; o.Clock = clk.now })
+	poll := func(remote, code string) *httptest.ResponseRecorder {
+		return e.do(http.MethodPost, DeviceTokenPath, map[string]any{"device_code": code}, withRemote(remote))
+	}
+	for i := 0; i < devicePollBurst; i++ {
+		if w := poll("203.0.113.60:1", "fdc_unknown-"+itoa(i)); errorOf(t, w)["code"] != "device_code_unknown" {
+			t.Fatalf("예산 안 %d 번째 폴링 %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	// 새 코드라도(간격 기록이 없다) 예산이 먼저다 - 원장에 닿지 않고 slow_down. 본문이 깨져도 같다(본문 읽기 전이다).
+	if w := poll("203.0.113.60:1", "fdc_unknown-fresh"); w.Code != http.StatusTooManyRequests || errorOf(t, w)["code"] != "slow_down" {
+		t.Fatalf("예산 넘은 새 코드의 폴링이 원장에 닿았다 %d %s", w.Code, w.Body.String())
+	}
+	if w := e.do(http.MethodPost, DeviceTokenPath, "{not json", withRemote("203.0.113.60:1")); errorOf(t, w)["code"] != "slow_down" {
+		t.Fatalf("예산 넘은 깨진 본문이 본문 읽기까지 갔다 %d %s", w.Code, w.Body.String())
+	}
+	if w := poll("198.51.100.60:1", "fdc_unknown-other"); errorOf(t, w)["code"] != "device_code_unknown" {
+		t.Fatalf("한 요청자의 쏟음이 다른 요청자의 폴링을 막았다 %d %s", w.Code, w.Body.String())
+	}
+}
+
+// TestDevicePollBudgetIsFairWhenTheGlobalPoolIsEmpty 는 서버 전체의 폴링 예산이 선착순이 아닌지 본다 - 요청자 키를 많이 가진 쪽이 예산을
+// 비워도 처음 온 요청자는 몫으로 통과하고, 몫 전체가 바닥나면 막힌다(fairPool).
+func TestDevicePollBudgetIsFairWhenTheGlobalPoolIsEmpty(t *testing.T) {
+	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	b := newDevicePollBudget(func() time.Time { return now })
+	for i := 0; i < devicePollGlobalBurst; i++ {
+		if !b.allow("flood-" + itoa(i)) {
+			t.Fatalf("전역 예산 안 %d 번째가 막혔다", i)
+		}
+	}
+	for i := 0; i < devicePollShareBurst; i++ {
+		if !b.allow("honest") {
+			t.Fatalf("전역 예산이 바닥난 뒤 처음 온 요청자의 %d 번째 폴링이 막혔다", i)
+		}
+	}
+	if b.allow("honest") {
+		t.Fatal("몫을 다 쓴 요청자가 또 통했다")
+	}
+	passed := devicePollShareBurst
+	for i := 0; i < devicePollShareTotalBurst; i++ {
+		if b.allow("many-" + itoa(i)) {
+			passed++
+		}
+	}
+	if passed != devicePollShareTotalBurst {
+		t.Fatalf("전역 예산이 바닥난 뒤 몫으로 지난 수 %d - 몫 전체의 상한 %d 여야 한다", passed, devicePollShareTotalBurst)
+	}
+}
+
 func TestJudgeDevicePoll(t *testing.T) {
 	t0 := time.Now()
 	if !JudgeDevicePoll(time.Time{}, false, t0) || JudgeDevicePoll(t0, true, t0.Add(devicePollMinGap-time.Millisecond)) ||

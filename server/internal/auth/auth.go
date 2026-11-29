@@ -71,10 +71,14 @@ const (
 	// 둔다 - 로그인 코드는 세션 하나를 열 뿐이지만 재설정은 암호를 바꾸고 그 계정의 다른 세션을 모두 끝낸다(힘이 다르다). 옛 판이
 	// 읽는 표(web_session)에 이 행을 두지 않으므로 옛 판의 /login 은 이 값을 모른다.
 	ResetToken TokenKind = "fdr_"
+	// DeviceCode 는 기기 코드 흐름의 폴링 비밀이다(POST /api/v1/device/token 의 device_code). 원장에는 sha256(device_code.code_hash).
+	// 승인된 뒤 이 값 하나로 기기 토큰을 받으므로 가림(RedactTokens) 대상이다. 헤더로는 못 쓴다(pick).
+	DeviceCode TokenKind = "fdc_"
 )
 
-// tokenKinds 는 예약한 접두 전부다 - 꼴 판정(KindOf)과 FD_TOKEN 겹침 경고(SharedTokenCollides)가 같은 목록을 본다.
-var tokenKinds = []TokenKind{DeviceToken, SessionToken, LoginCode, InviteToken, ResetToken}
+// tokenKinds 는 예약한 접두 전부다 - 꼴 판정(KindOf), 로그 가림(RedactTokens), FD_TOKEN 겹침 경고(SharedTokenCollides)가 같은 목록을
+// 본다.
+var tokenKinds = []TokenKind{DeviceToken, SessionToken, LoginCode, InviteToken, ResetToken, DeviceCode}
 
 // tokenBody 는 접두 뒤 글자 수다: 32바이트 난수를 base62 로 적은 길이(⌈256 / log2 62⌉ = 43). 앞을 0 으로 채워 늘 같다.
 const tokenBody = 43
@@ -192,7 +196,7 @@ func SecretOf(sharedToken, v string) TokenKind {
 	return k
 }
 
-// SharedTokenCollides 는 FD_TOKEN 이 이 판이 예약한 접두(fdd_ · fds_ · fdl_ · fdi_ · fdr_)로 시작하는가다. 순수 함수다. 겹쳐도 통한다(pick 의
+// SharedTokenCollides 는 FD_TOKEN 이 이 판이 예약한 접두(tokenKinds)로 시작하는가다. 순수 함수다. 겹쳐도 통한다(pick 의
 // ②가 정확히 같은 값을 먼저 FD_TOKEN 으로 읽는다) - 기동이 경고만 한다. 거절하면 그 FD_TOKEN 으로 붙던 배포가 갱신하는 순간
 // 서버째 못 뜬다.
 func SharedTokenCollides(token string) bool {
@@ -429,8 +433,8 @@ func pick(req Request, sharedToken string) (credential, *Decision) {
 			return credential{credShared, v}, nil
 		case DeviceToken:
 			return credential{credDevice, v}, nil
-		case SessionToken, LoginCode, InviteToken, ResetToken:
-			return credential{}, &Decision{Reason: "이 값은 기기 토큰이 아니다 - 화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크는 헤더로 못 쓴다"}
+		case SessionToken, LoginCode, InviteToken, ResetToken, DeviceCode:
+			return credential{}, &Decision{Reason: "이 값은 기기 토큰이 아니다 - 화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크 · 기기 코드는 헤더로 못 쓴다"}
 		}
 		if strings.HasPrefix(v, string(DeviceToken)) {
 			return credential{}, &Decision{Reason: "기기 토큰의 모양이 아니다 - 잘렸거나 다른 값이 섞였다"}

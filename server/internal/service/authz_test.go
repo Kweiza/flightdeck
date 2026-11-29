@@ -288,3 +288,30 @@ func TestSessionWritesAuthorizeFirst(t *testing.T) {
 		}
 	}
 }
+
+// TestRemoveProjectRechecksWithTheCallersPermit 는 프로젝트 삭제 Tx 의 재판정이 부른 표면이 넘긴 판정으로 서는지 본다: 관리자 화면은
+// auth.RequireScreen(NeedAdmin)(화면 세션만), REST 는 auth.RequireAdmin 이다. 서비스가 판정 하나를 박아 두면 화면 삭제의 Tx 재판정이
+// 화면 쓰기의 판정과 어긋난다 - 같은 주체가 화면 판정에는 거절, REST 판정에는 통과여야 하고, 거절된 삭제는 프로젝트를 안 지운다.
+func TestRemoveProjectRechecksWithTheCallersPermit(t *testing.T) {
+	svc, st := newSvc(t)
+	// 계정이 없는 관리자 주체(전환 단계의 FD_TOKEN)다 - REST 관리자이지만 계정 화면 주체는 아니다.
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin})
+	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := svc.RemoveProject(ctx, "p", "", "정리", true, auth.RequireScreen(auth.NeedAdmin))
+	var sr *auth.ScreenRefusedError
+	if !errors.As(err, &sr) {
+		t.Fatalf("화면 판정을 넘긴 삭제가 %v 다 - Tx 재판정이 넘긴 판정을 안 썼다", err)
+	}
+	if _, err := st.GetProject(ctx, "p"); err != nil {
+		t.Fatalf("거절된 삭제 뒤 프로젝트가 없다: %v", err)
+	}
+	res, err := svc.RemoveProject(ctx, "p", "", "정리", true, auth.RequireAdmin)
+	if err != nil || res.Refusal != "" {
+		t.Fatalf("REST 판정을 넘긴 삭제: %v · %q", err, res.Refusal)
+	}
+	if _, err := st.GetProject(ctx, "p"); err == nil {
+		t.Fatal("REST 판정을 넘긴 삭제 뒤에도 프로젝트가 있다")
+	}
+}

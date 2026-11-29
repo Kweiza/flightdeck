@@ -31,9 +31,15 @@ import (
 
 // secretPageHeaders 는 계정 화면 응답의 머리다. 비밀을 싣는 응답(링크 · 코드)이 공유 캐시 · 브라우저 기록 · 다른 사이트의 Referer · 남의
 // 틀(frame)로 새지 않게 한다. 오류 응답에도 같은 머리를 단다 - 그 경로 자체가 토큰을 싣는다.
+//
+// ★ Referrer-Policy 는 strict-origin 이다 - no-referrer 가 아니다. Referer 에는 출처만 실리므로(경로 · 쿼리 없음) 경로의 토큰은 안
+// 샌다. no-referrer 면 브라우저가 이 문서의 폼 POST 에 `Origin: null` 을 싣는다(Fetch 규격 「append a request Origin header」 - GET ·
+// HEAD 가 아닌 요청의 Origin 은 문서의 Referrer-Policy 를 따른다). 그러면 같은 출처 대조(JudgeScreenOrigin)가 그 화면의 모든 폼(로그인 ·
+// 가입 · 암호 정하기 · 기기 승인 · 관리)을 403 으로 막는다. strict-origin 이 Origin 을 null 로 접는 것은 https 문서가 http 로 보낼
+// 때뿐이다(그때 막히는 것이 맞다).
 func secretPageHeaders(h http.Header) {
 	h.Set("Cache-Control", "no-store")
-	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Referrer-Policy", "strict-origin")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
 }
@@ -61,7 +67,9 @@ func JudgeSecretPath(decoded, escaped string) (secret, canonical bool) {
 
 // withSecretPaths 는 사슬의 가장 바깥이다. 토큰을 싣는 경로의 응답은 어느 층이 내든(한도 · 인증 · mux 의 정규화) 캐시 · Referer ·
 // 틀 금지 머리를 단다 - 핸들러 안에서만 달면 앞 층의 거절과 mux 의 경로 정규화 리다이렉트가 그 머리 없이 나간다. 정규화되지 않은 꼴은
-// 404 로 끊는다: mux 의 301 은 Location 에 그 토큰을 다시 싣는다.
+// 404 로 끊는다: mux 의 301 은 Location 에 그 토큰을 다시 싣는다. 토큰 한 마디가 아닌 깊이(`/invite/<토큰>/x`)도 404 다
+// (isSecretTokenPath) - 그 경로는 세션 이전이 아니라 인증 게이트의 401 로그인 폼에 닿고, 폼의 next · 로그인 뒤 303 Location 이 그
+// 토큰을 되비춘다.
 func (s *server) withSecretPaths(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		secret, canonical := JudgeSecretPath(r.URL.Path, r.URL.EscapedPath())
@@ -70,7 +78,7 @@ func (s *server) withSecretPaths(next http.Handler) http.Handler {
 			return
 		}
 		secretPageHeaders(w.Header())
-		if !canonical {
+		if !canonical || !isSecretTokenPath(r.URL.Path) {
 			http.NotFound(w, r)
 			return
 		}
@@ -216,10 +224,11 @@ func (s *server) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, noLedger)
 		return
 	}
-	if !s.readForm(w, r, "/", "처음으로") {
+	// ★ 시도 한도가 본문 읽기 앞이다 - 대상(링크)이 경로에서 정해지므로 세 겹을 다 잰다. 잘못된 본문도 시도로 센다.
+	if !s.attemptAllowed(w, r, LinkTarget(r.PathValue("token")), s.attemptResult(w, r)) {
 		return
 	}
-	if !s.attemptAllowed(w, r, LinkTarget(r.PathValue("token")), s.attemptResult(w, r)) {
+	if !s.readForm(w, r, "/", "처음으로") {
 		return
 	}
 	login := strings.TrimSpace(r.PostFormValue("login"))
@@ -317,10 +326,11 @@ func (s *server) handleResetConsume(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, noLedger)
 		return
 	}
-	if !s.readForm(w, r, "/", "처음으로") {
+	// ★ 시도 한도가 본문 읽기 앞이다 - 대상(링크)이 경로에서 정해지므로 세 겹을 다 잰다. 잘못된 본문도 시도로 센다.
+	if !s.attemptAllowed(w, r, LinkTarget(r.PathValue("token")), s.attemptResult(w, r)) {
 		return
 	}
-	if !s.attemptAllowed(w, r, LinkTarget(r.PathValue("token")), s.attemptResult(w, r)) {
+	if !s.readForm(w, r, "/", "처음으로") {
 		return
 	}
 	pw, ok := s.newPassword(r, func(status int, why string) { s.renderReset(w, r, status, why) })
@@ -383,12 +393,16 @@ func (s *server) handleDeviceScreen(w http.ResponseWriter, r *http.Request) {
 // deviceForm 은 기기 승인 두 쓰기의 앞부분이다(판정 · 폼 · 시도 한도). 사람 코드를 추측하는 계정이 원장 조회를 이 속도 넘게 못 돈다.
 func (s *server) deviceForm(w http.ResponseWriter, r *http.Request) (auth.Principal, string, bool) {
 	p, ok := s.requireScreen(w, r, auth.NeedAccount)
-	if !ok || !s.readForm(w, r, DeviceVerifyPath, "기기 승인") {
+	if !ok {
 		return p, "", false
 	}
+	// ★ 시도 한도가 본문 읽기 앞이다 - 대상(계정)이 주체에서 정해지므로 세 겹을 다 잰다.
 	if !s.attemptAllowed(w, r, AttemptTarget("", p.AccountID), func(status int, why string) {
 		s.render(w, r, status, s.deviceView(r, why, nil))
 	}) {
+		return p, "", false
+	}
+	if !s.readForm(w, r, DeviceVerifyPath, "기기 승인") {
 		return p, "", false
 	}
 	return p, r.PostFormValue("user_code"), true
@@ -712,7 +726,9 @@ func (s *server) handleAdminProjectRemove(w http.ResponseWriter, r *http.Request
 		return
 	}
 	id, reason := r.PostFormValue("id"), strings.TrimSpace(r.PostFormValue("reason"))
-	res, err := s.svc.RemoveProject(r.Context(), id, "", reason, r.PostFormValue("confirm") == "1")
+	// ★ 쓰기 Tx 안의 재판정도 이 화면의 앞 판정(adminForm 의 requireScreen(NeedAdmin))과 같은 함수다 - 관리자 계정의 기기 토큰은 Tx 에서도
+	//   못 지난다.
+	res, err := s.svc.RemoveProject(r.Context(), id, "", reason, r.PostFormValue("confirm") == "1", auth.RequireScreen(auth.NeedAdmin))
 	if err != nil {
 		s.screenFail(w, r, err, AdminPath, "관리")
 		return

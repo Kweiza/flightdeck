@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/kweiza/flightdeck/internal/auth"
 )
 
 // handleListProjects 는 프로젝트 요약 전부를 낸다.
@@ -38,7 +40,7 @@ func (s *server) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	res, err := s.svc.RemoveProject(r.Context(), r.PathValue("id"), req.Actor, req.Reason, req.Confirm)
+	res, err := s.svc.RemoveProject(r.Context(), r.PathValue("id"), req.Actor, req.Reason, req.Confirm, auth.RequireAdmin)
 	if err != nil {
 		s.fail(w, r, err)
 		return

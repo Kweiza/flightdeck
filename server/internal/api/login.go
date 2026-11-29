@@ -76,6 +76,11 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if s.refusedCrossSite(w, r, "로그인", "대시보드 화면의 폼에서 제출해라.") {
 		return
 	}
+	// ★ 시도 한도의 요청자 겹이 본문 읽기 앞이다 - 잘못된 본문(파싱 실패 · 상한 초과)을 쏟는 쪽도 한도에 걸린다. 대상(로그인 이름)은
+	//   본문에 있으므로 대상 · 서버 전체 겹은 파싱 뒤다(attemptGate).
+	if !s.requesterAllowed(w, r, func(status int, why string) { s.loginRefusedStatus(w, r, status, why, "/") }) {
+		return
+	}
 	// ★ 본문 상한을 **손으로** 건다. 이 경로는 세션 이전이라 withIdempotency 를 통째로
 	// 건너뛰는데(멱등 키를 만들 세션이 없다) MaxBodyBytes 를 거는 자리가 거기뿐이다.
 	// 안 걸면 ParseForm 의 기본값 10MiB 가 서고, 그러면 **아무나 칠 수 있는 무인증
@@ -91,7 +96,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	login := strings.TrimSpace(r.PostFormValue("login"))
 	// ★ 시도 한도가 모든 갈래(서버 토큰 · 로그인 코드 · 암호) 앞이다 - 어느 값이든 추측하는 쪽이 원장 조회 · 암호 해시를 이 속도 넘게
 	//   못 돌린다. 암호 갈래는 로그인 이름도 대상 한도로 잰다(attemptGate).
-	if !s.attemptAllowed(w, r, AttemptTarget(login, ""), func(status int, why string) { s.loginRefusedStatus(w, r, status, why, next) }) {
+	if !s.targetAllowed(w, r, AttemptTarget(login, ""), func(status int, why string) { s.loginRefusedStatus(w, r, status, why, next) }) {
 		return
 	}
 	if login != "" {

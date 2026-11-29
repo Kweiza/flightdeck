@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/authzaudit"
 	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
@@ -83,7 +87,7 @@ func secretOf(t *testing.T, r screen.Result, prefix string) string {
 
 func assertSecretHeaders(t *testing.T, w *httptest.ResponseRecorder, what string) {
 	t.Helper()
-	if cc, rp := w.Header().Get("Cache-Control"), w.Header().Get("Referrer-Policy"); cc != "no-store" || rp != "no-referrer" {
+	if cc, rp := w.Header().Get("Cache-Control"), w.Header().Get("Referrer-Policy"); cc != "no-store" || rp != "strict-origin" {
 		t.Errorf("%s 의 머리 Cache-Control=%q Referrer-Policy=%q", what, cc, rp)
 	}
 }
@@ -437,6 +441,8 @@ func TestAdminRevokeInviteIsNotFoundOrIdempotent(t *testing.T) {
 }
 
 // TestPasswordAttemptLimitsPerRequesterAndTarget 는 암호 시도가 요청자마다, 그리고 주소를 바꿔도 대상(로그인 이름)마다 막히는지 본다.
+// 대상 버킷은 선착순이 아니다 - 한 주소가 남의 로그인 이름으로 버킷을 다 비워도 주인의 다른 주소는 몫으로 통과하고, 몫 전체가 바닥나면
+// 그때 막힌다(fairPool).
 func TestPasswordAttemptLimitsPerRequesterAndTarget(t *testing.T) {
 	e := newAccountEnv(t, freshstore.SQLite)
 	try := func(remote, login string) int {
@@ -454,10 +460,25 @@ func TestPasswordAttemptLimitsPerRequesterAndTarget(t *testing.T) {
 	if c := try("203.0.113.50:1", "fresh"); c != http.StatusTooManyRequests {
 		t.Fatalf("요청자 한도 넘은 시도 %d", c)
 	}
+	// 공격 주소 하나가 관리자 로그인 이름으로 대상 버킷을 다 비운다(요청자 한도와 같은 수다).
 	for i := 0; i < attemptTargetBurst; i++ {
-		if c := try("198.51.100."+itoa(i+1)+":1", "Admin "); c != http.StatusUnauthorized {
+		if c := try("198.51.100.1:1", "Admin "); c != http.StatusUnauthorized {
 			t.Fatalf("대상 한도 안 시도 %d 가 %d", i, c)
 		}
+	}
+	// 주인의 다른 주소는 그 대상을 여전히 시도한다(몫) - 앞선 판은 여기서 429 였다(남의 로그인을 막는 지렛대).
+	if c := try("198.51.100.2:1", "admin"); c != http.StatusUnauthorized {
+		t.Fatalf("공격 주소가 대상 버킷을 비운 뒤 주인의 주소 %d - 한 주소가 남의 로그인을 막는다", c)
+	}
+	// 주소를 바꿔 가며 같은 대상을 두드려도 몫 전체(대상마다)를 넘지 못한다 - 위의 주인이 몫 하나를 썼다.
+	passed := 1
+	for i := 0; i < attemptTargetShareTotalBurst*2; i++ {
+		if try("198.51.100."+itoa(i+10)+":1", "ADMIN") == http.StatusUnauthorized {
+			passed++
+		}
+	}
+	if passed != attemptTargetShareTotalBurst {
+		t.Fatalf("대상 버킷이 바닥난 뒤 몫으로 지난 수 %d - 몫 전체의 상한 %d 여야 한다", passed, attemptTargetShareTotalBurst)
 	}
 	if c := try("198.51.100.200:1", "ADMIN"); c != http.StatusTooManyRequests {
 		t.Fatalf("주소를 바꿔 같은 대상(대소문자만 다름) 시도 %d", c)
@@ -560,6 +581,63 @@ func TestAttemptGateGlobalBudgetAndBuckets(t *testing.T) {
 	wg.Wait()
 }
 
+// TestAttemptTargetShareKeepsTheOwnerIn 은 대상 겹이 선착순이 아닌지 순수하게 잰다 - 한 요청자가 대상 버킷과 제 몫을 다 써도 다른
+// 요청자의 같은 대상 시도는 통과한다. 공격자는 제 몫 뒤에서 막힌다.
+func TestAttemptTargetShareKeepsTheOwnerIn(t *testing.T) {
+	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	g := newAttemptGate(func() time.Time { return now })
+	target := AttemptTarget("boss", "")
+	for i := 0; i < attemptTargetBurst; i++ {
+		if !g.allowTarget("attacker", target) {
+			t.Fatalf("대상 버킷 안 %d 번째가 막혔다", i)
+		}
+	}
+	if !g.allowTarget("owner", target) {
+		t.Fatal("공격자가 대상 버킷을 비운 뒤 주인의 첫 시도가 막혔다 - 한 요청자가 남의 로그인을 막는다")
+	}
+	for i := 0; i < attemptTargetShareBurst; i++ {
+		if !g.allowTarget("attacker", target) {
+			t.Fatalf("대상 버킷이 바닥난 뒤 공격자의 몫 %d 번째가 막혔다", i)
+		}
+	}
+	if g.allowTarget("attacker", target) {
+		t.Fatal("대상 버킷과 제 몫을 다 쓴 공격자가 또 통했다")
+	}
+	if !g.allowTarget("owner", target) {
+		t.Fatal("공격자가 제 몫까지 다 쓴 뒤 주인의 두 번째 시도가 막혔다")
+	}
+	if !g.allowTarget("attacker", AttemptTarget("other", "")) {
+		t.Fatal("한 대상의 몫이 다른 대상의 버킷을 깎았다")
+	}
+}
+
+// TestLoginCountsMalformedBodiesBeforeParsing 은 로그인의 요청자 한도가 본문을 읽기 전이라는 것이다 - 깨진 본문(파싱 실패)을 쏟는
+// 쪽도 한도를 쓰고, 그 뒤의 멀쩡한 시도는 429 다. 앞선 판은 파싱이 먼저라 깨진 본문이 한도에 안 걸렸다. 본문 상한(MaxBodyBytes)을
+// 넘은 폼도 「폼을 못 읽었다」 거절이고 같은 한도를 쓴다.
+func TestLoginCountsMalformedBodiesBeforeParsing(t *testing.T) {
+	e := newAccountEnv(t, freshstore.SQLite)
+	post := func(body string) int {
+		r := loginPost(t, "/login", nil)
+		r.Body = io.NopCloser(strings.NewReader(body))
+		r.ContentLength = int64(len(body))
+		r.RemoteAddr = "203.0.113.70:1"
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	for i := 0; i < attemptBurst-1; i++ {
+		if c := post("login=%zz"); c != http.StatusUnauthorized {
+			t.Fatalf("깨진 본문 %d 번째 %d - 폼을 못 읽었다는 거절이어야 한다", i, c)
+		}
+	}
+	if c := post("password=" + strings.Repeat("x", 2<<20)); c != http.StatusUnauthorized {
+		t.Fatalf("본문 상한을 넘은 폼 %d - 폼을 못 읽었다는 거절이어야 한다", c)
+	}
+	if c := post(url.Values{"login": {"boss"}, "password": {"wrong password!"}}.Encode()); c != http.StatusTooManyRequests {
+		t.Fatalf("깨진 본문으로 요청자 한도를 다 쓴 뒤의 시도 %d - 깨진 본문이 한도 밖이다", c)
+	}
+}
+
 // TestAccountScreenRoutesUseTheirConstants 는 라우트 표의 글자와 판정 상수가 같은 글자인지 본다 - 갈리면 화면 판정(쿠키 · 출처 · 비밀
 // 응답)이 그 라우트를 놓친다.
 func TestAccountScreenRoutesUseTheirConstants(t *testing.T) {
@@ -585,10 +663,63 @@ func TestAccountScreenRoutesUseTheirConstants(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range []string{adminInvitePath, adminResetLinkPath, devicePreviewPath, deviceApprovePath} {
-		if !JudgeSecretResponse(p) {
-			t.Errorf("%s 가 비밀 응답 판정 밖이다", p)
+}
+
+// secretFields 는 응답에 실리면 비밀인 값의 칸 이름이다: 로그인 코드(LoginCode), 기기 승인을 기다리는 사람 코드(UserCode), 초대 ·
+// 재설정 링크의 토큰(Token), 기기 코드(DeviceCode).
+var secretFields = map[string]bool{"LoginCode": true, "UserCode": true, "Token": true, "DeviceCode": true}
+
+// secretSinks 는 함수 몸에서 그 칸을 읽거나(x.UserCode) 채우는(UserCode: …) 자리다.
+func secretSinks(f *authzaudit.Func) []token.Pos {
+	var out []token.Pos
+	ast.Inspect(f.Decl.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			if secretFields[x.Sel.Name] {
+				out = append(out, x.Pos())
+			}
+		case *ast.KeyValueExpr:
+			if id, ok := x.Key.(*ast.Ident); ok && secretFields[id.Name] {
+				out = append(out, x.Pos())
+			}
 		}
+		return true
+	})
+	return out
+}
+
+// TestSecretResponsesAreFoundFromSource 는 비밀 응답 판정(JudgeSecretResponse - 참이면 멱등 표가 응답 본문을 원장에 남기지 않는다)을
+// 손 목록이 아니라 소스로 잰다: 등록된 쓰기 처리기마다 비밀 칸(secretFields)에 닿는 길(api · service 호출 그래프, authzaudit)을 찾아
+// 그 판정과 양쪽으로 맞댄다. 새 쓰기가 비밀을 응답에 실으면 빨개지고, 판정에만 남은 경로도 빨개진다. 세션 이전 경로는 멱등 표를 아예 안
+// 타므로(withIdempotency) 뺀다.
+func TestSecretResponsesAreFoundFromSource(t *testing.T) {
+	g := apiGraph(t)
+	routes, err := g.RouteHandlers("s.routes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes, secret := 0, 0
+	for pat, h := range routes {
+		method, path, ok := strings.Cut(pat, " ")
+		if !ok || !isWrite(method) || JudgePreSessionPath(path) {
+			continue
+		}
+		writes++
+		reach := g.Reaches(h, secretSinks)
+		if reach != nil {
+			secret++
+		}
+		switch judged := JudgeSecretResponse(path); {
+		case reach != nil && !judged:
+			t.Errorf("%s 의 응답이 비밀 칸에 닿는데(%s) JudgeSecretResponse 가 거짓이다 - 멱등 표가 그 비밀을 원장에 남긴다",
+				pat, strings.Join(reach, " → "))
+		case reach == nil && judged:
+			t.Errorf("%s 가 JudgeSecretResponse 참인데 비밀 칸에 안 닿는다 - 판정에서 지워라", pat)
+		}
+	}
+	t.Logf("쓰기 %d개 중 비밀 응답 %d개", writes, secret)
+	if writes < 30 || secret != 5 {
+		t.Fatalf("쓰기 %d · 비밀 응답 %d - 훑기가 무너졌거나 비밀 응답이 늘었다(늘었으면 이 수를 고쳐라)", writes, secret)
 	}
 }
 
@@ -596,8 +727,10 @@ func TestAccountScreenRoutesUseTheirConstants(t *testing.T) {
 func TestRedactTokensMasksEveryKind(t *testing.T) {
 	inv, _ := auth.NewToken(auth.InviteToken)
 	rst, _ := auth.NewToken(auth.ResetToken)
-	got := auth.RedactTokens("smtp: 550 link https://x.example/invite/" + inv + "?a=1 and /reset/" + rst)
-	if strings.Contains(got, inv[4:]) || strings.Contains(got, rst[4:]) || !strings.Contains(got, "/invite/fdi_…?a=1") {
+	poll, _ := auth.NewToken(auth.DeviceCode)
+	got := auth.RedactTokens("smtp: 550 link https://x.example/invite/" + inv + "?a=1 and /reset/" + rst + " poll " + poll)
+	if strings.Contains(got, inv[4:]) || strings.Contains(got, rst[4:]) || strings.Contains(got, poll[4:]) ||
+		!strings.Contains(got, "/invite/fdi_…?a=1") || !strings.Contains(got, "poll fdc_…") {
 		t.Fatalf("가린 글 %q", got)
 	}
 }
@@ -732,10 +865,13 @@ func TestRecordedResponseKeepsTheRedirect(t *testing.T) {
 func TestSecretPathsAreGuardedOutermost(t *testing.T) {
 	e := newAccountEnv(t, freshstore.SQLite)
 	tok := e.invite(auth.RoleMember)
-	for _, p := range []string{"/x/../invite/" + tok, "//invite/" + tok, "/invite/" + tok + "/", "/reset//" + tok, "/x%2Fy/../invite/" + tok} {
+	// 토큰 한 마디보다 깊은 꼴(`/invite/<토큰>/x`)도 404 다 - 그 경로는 인증 게이트의 401 로그인 폼에 닿고, 폼의 next 와 로그인 뒤
+	// 303 Location 이 토큰을 되비춘다. 본문에도 토큰이 없어야 한다.
+	for _, p := range []string{"/x/../invite/" + tok, "//invite/" + tok, "/invite/" + tok + "/", "/reset//" + tok, "/x%2Fy/../invite/" + tok,
+		"/invite/" + tok + "/x", "/reset/" + tok + "/x", "/invite/" + tok + "/x/y"} {
 		w := e.page(p, "")
-		if w.Code != http.StatusNotFound || strings.Contains(w.Header().Get("Location"), tok[4:]) {
-			t.Errorf("정규화 안 된 %q → %d Location=%q", p, w.Code, w.Header().Get("Location"))
+		if w.Code != http.StatusNotFound || strings.Contains(w.Header().Get("Location"), tok[4:]) || strings.Contains(w.Body.String(), tok[4:]) {
+			t.Errorf("정규화 안 된 %q → %d Location=%q 본문에 토큰 %v", p, w.Code, w.Header().Get("Location"), strings.Contains(w.Body.String(), tok[4:]))
 		}
 		assertSecretHeaders(t, w, p)
 	}
@@ -790,18 +926,19 @@ func TestAdminDisableNeedsAnExplicitValue(t *testing.T) {
 	}
 }
 
-// TestInviteLinkHasItsOwnAttemptLimit 는 같은 링크를 주소를 바꿔 가며 두드려도 링크마다 한도가 서는지 본다(LinkTarget).
+// TestInviteLinkHasItsOwnAttemptLimit 는 같은 링크를 주소를 바꿔 가며 두드려도 링크마다 한도가 서는지 본다(LinkTarget). 대상 겹은
+// 선착순이 아니라 버킷이 바닥나면 주소마다 몫이 있다 - 링크 하나의 통과는 버킷 + 몫 전체를 못 넘는다.
 func TestInviteLinkHasItsOwnAttemptLimit(t *testing.T) {
 	e := newAccountEnv(t, freshstore.SQLite)
 	tok := e.invite(auth.RoleMember)
-	refused := 0
-	for i := 0; i < attemptTargetBurst+1; i++ {
+	refused, tries := 0, attemptTargetBurst+attemptTargetShareTotalBurst+1
+	for i := 0; i < tries; i++ {
 		if w := e.page("/invite/"+tok, "", withRemote("198.51.100."+itoa(i+1)+":4000")); w.Code == http.StatusTooManyRequests {
 			refused++
 		}
 	}
 	if refused != 1 {
-		t.Fatalf("주소마다 다른 요청 %d 번 중 링크 한도에 막힌 것이 %d 번이다(기대 1)", attemptTargetBurst+1, refused)
+		t.Fatalf("주소마다 다른 요청 %d 번 중 링크 한도에 막힌 것이 %d 번이다(기대 1)", tries, refused)
 	}
 	if LinkTarget(tok) == "" || strings.Contains(LinkTarget(tok), tok[4:]) || LinkTarget("") != "" {
 		t.Fatalf("링크 대상 키 %q", LinkTarget(tok))

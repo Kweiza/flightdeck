@@ -656,6 +656,41 @@ func (l *limiter) evictLocked(now time.Time) {
 	delete(l.buckets, victim)
 }
 
+// fairPool 은 키마다의 버킷(pool)을 먼저 온 순서로 쓰되, 그것이 바닥나면 요청자마다 작은 몫(share)을 남기는 한도다. 몫은 그 키의 몫
+// 전체 상한(shareTotal) 안에서만 나간다.
+//
+// ★ 선착순 버킷 하나면 요청을 쏟는 쪽 하나가 그 키를 쓰는 모든 사람을 막는다(남의 로그인 · 폴링을 429 로). 몫이 있으면 쏟는 쪽이
+// 버킷을 다 비워도 다른 요청자의 첫 몇 번은 통과하고, 쏟는 쪽은 제 몫만큼으로 준다. 버킷이 남은 동안 쓴 요청은 몫을 안 깎는다 - 평소
+// 쓰임이 위급할 때의 몫을 먹지 않게. 몫 전체 상한이 있어 요청자 키를 아주 많이 가진 쪽도 그 키의 통과 수를 pool + shareTotal 위로 못
+// 올린다(그만큼 가진 쪽이면 몫 전체도 바닥난다 - 이 한도가 못 막는 자리다).
+//
+// 자격증명 이전 표면의 시도 한도(attemptGate 의 대상 겹 · 서버 전체 겹)와 기기 토큰 교환의 폴링 예산(devicePollBudget)이 이 한 꼴을 쓴다.
+type fairPool struct {
+	pool       *limiter // 키마다
+	share      *limiter // (요청자, 키)마다
+	shareTotal *limiter // 키마다
+}
+
+// fairRate 는 fairPool 한 겹의 분당 속도와 버스트다.
+type fairRate struct{ perMinute, burst int }
+
+// newFairPool 은 fairPool 하나를 만든다. max 는 겹마다 쥘 버킷 수의 상한이다(limiter.max).
+func newFairPool(pool, share, shareTotal fairRate, max int, now func() time.Time) *fairPool {
+	return &fairPool{
+		pool:       newLimiter(pool.perMinute, pool.burst, now).withMax(max),
+		share:      newLimiter(share.perMinute, share.burst, now).withMax(max),
+		shareTotal: newLimiter(shareTotal.perMinute, shareTotal.burst, now).withMax(max),
+	}
+}
+
+// allow 는 요청자 requester 의 key 요청 1건을 통과시킬지 본다(fairPool 의 ★).
+func (f *fairPool) allow(requester, key string) bool {
+	if f.pool.allow(key) {
+		return true
+	}
+	return f.share.allow(requester+"\x00"+key) && f.shareTotal.allow(key)
+}
+
 func hostOf(remoteAddr string) string {
 	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
 		return h

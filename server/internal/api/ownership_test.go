@@ -407,19 +407,9 @@ func TestForbiddenResponsesAreNotReplayed(t *testing.T) {
 	}
 }
 
-// ledgerWritingGets 는 원장에 쓰는 GET 이다: 경로 → 왜 괜찮은가. **손으로 고르지 않는다** - 아래 감사가 routes() 의 GET 처리기에서
-// store 쓰기까지 가는 길(api · service 의 호출 그래프, authzaudit)을 찾아 이 표와 맞댄다. 새로 원장에 쓰는 GET 이 생기면 빨개진다.
-var ledgerWritingGets = map[string]string{
-	"GET /api/v1/items/next": "추천이 pick 평가를 남기고 카드 파생을 탄다 - 세션을 부르므로 소유권 표(sessionWriteCases)에 있고 " +
-		"인가가 맨 앞이다(service 의 Pick)",
-	"GET /api/v1/dashboard.json": "보드 파생이 관측(ref_state · 변경집합)을 기억한다(rememberRef · rememberChangeSet) - 세션 상태는 " +
-		"안 바꾼다(워크트리가 서버에서 사라진 카드는 표시만 한다, service/gone_worktree.go)",
-	"GET /login": "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",
-}
-
-// TestLedgerWritingGetsAreFoundFromSource 는 원장에 쓰는 GET 의 감사다. 세션을 부르는 GET(sessionWriteCases 의 GET)은 이 목록에
-// 있어야 한다 - 쓰지 않는 GET 을 소유권 표에 올리면 403 을 재는 시험이 아무것도 안 잰다.
-func TestLedgerWritingGetsAreFoundFromSource(t *testing.T) {
+// apiGraph 는 api 꾸러미의 함수 그래프다(service 그래프로 s.svc 호출을 잇는다) - 소스에서 라우트의 도달을 재는 감사들이 같이 쓴다.
+func apiGraph(t *testing.T) *authzaudit.Graph {
+	t.Helper()
 	dir := apiSourceDir(t)
 	root := authzaudit.Root(filepath.Join(dir, "api.go"))
 	st, err := authzaudit.LoadStore(root)
@@ -435,7 +425,23 @@ func TestLedgerWritingGetsAreFoundFromSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gets, found, err := g.GetsReachingWrite("s.routes")
+	return g
+}
+
+// ledgerWritingGets 는 원장에 쓰는 GET 이다: 경로 → 왜 괜찮은가. **손으로 고르지 않는다** - 아래 감사가 routes() 의 GET 처리기에서
+// store 쓰기까지 가는 길(api · service 의 호출 그래프, authzaudit)을 찾아 이 표와 맞댄다. 새로 원장에 쓰는 GET 이 생기면 빨개진다.
+var ledgerWritingGets = map[string]string{
+	"GET /api/v1/items/next": "추천이 pick 평가를 남기고 카드 파생을 탄다 - 세션을 부르므로 소유권 표(sessionWriteCases)에 있고 " +
+		"인가가 맨 앞이다(service 의 Pick)",
+	"GET /api/v1/dashboard.json": "보드 파생이 관측(ref_state · 변경집합)을 기억한다(rememberRef · rememberChangeSet) - 세션 상태는 " +
+		"안 바꾼다(워크트리가 서버에서 사라진 카드는 표시만 한다, service/gone_worktree.go)",
+	"GET /login": "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",
+}
+
+// TestLedgerWritingGetsAreFoundFromSource 는 원장에 쓰는 GET 의 감사다. 세션을 부르는 GET(sessionWriteCases 의 GET)은 이 목록에
+// 있어야 한다 - 쓰지 않는 GET 을 소유권 표에 올리면 403 을 재는 시험이 아무것도 안 잰다.
+func TestLedgerWritingGetsAreFoundFromSource(t *testing.T) {
+	gets, found, err := apiGraph(t).GetsReachingWrite("s.routes")
 	if err != nil {
 		t.Fatal(err)
 	}

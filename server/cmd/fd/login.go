@@ -182,9 +182,23 @@ func (a *App) credentialClient(cfg Config, path, name, rawURL string) *Client {
 // 또 새 행을 받고, 옛 행의 토큰은 살아 남았다.
 // ★ 토큰 파일의 기기 id 가 먼저다 - 교환 뒤 설정 쓰기가 실패하면(SaveTokenThenConfig) 설정의 기기 id 는 옛 것이거나 없는데, proof 는
 // 새 토큰이다. 두 값이 다른 행을 가리키면 서버는 그 행을 이어 주지 않는다.
-func loginClaim(cfg Config, path, server, origin, machine string) (hint, proof string) {
+// ★ 초대 로그인(invited)은 저장된 항목의 주소가 target 과 **기준 경로까지** 같을 때만 그 항목의 proof · 기기 id 를 싣는다(아웃박스
+// 묶음과 같은 판정 - OutboxBinding 의 server). 주소는 받은 링크가 정하므로, 출처만 맞대면 같은 호스트의 다른 기준 경로(다른 서비스)로
+// 이 기기의 토큰을 보낸다. 어긋나면 이 머신의 machine-id 만 내민다 - 새 기기 행으로 들어간다.
+func loginClaim(cfg Config, path, server, target, machine string, invited bool) (hint, proof string) {
 	hint = machine
-	if i := cfg.Server(server); i >= 0 {
+	origin, _ := OriginOf(target)
+	i := cfg.Server(server)
+	if invited {
+		if i < 0 {
+			return hint, ""
+		}
+		bound, _ := OutboxBinding(serverURL(cfg.Servers[i]), "")
+		if want, _ := OutboxBinding(target, ""); bound != want {
+			return hint, ""
+		}
+	}
+	if i >= 0 {
 		s := cfg.Servers[i]
 		if o, ok := OriginOf(serverURL(s)); ok && o == origin && strings.TrimSpace(s.DeviceID) != "" {
 			hint = strings.TrimSpace(s.DeviceID)
@@ -249,7 +263,7 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL)) {
 		return 1
 	}
-	hint, proof := loginClaim(cfg, path, server, origin, a.machine)
+	hint, proof := loginClaim(cfg, path, server, target, a.machine, invite != nil)
 
 	bare := a.clientFor(target, "") // 자격증명 이전 경로다 - Authorization 은 안 싣는다(소유 증명은 본문의 proof 하나)
 	code, ok := a.requestDeviceCode(ctx, out, bare, hint, proof, invite)
@@ -384,12 +398,34 @@ func (a *App) pollDeviceToken(ctx context.Context, bare *Client, code deviceCode
 			interval += 5 * time.Second
 			continue
 		case Unreachable(err, 0):
-			a.log.Warn("기기 토큰 교환이 서버에 닿지 않았다 - 다시 묻는다", "error", clip(err.Error(), 200))
+			a.log.Warn("기기 토큰 교환이 서버에 닿지 않았다 - 다시 묻는다", "error", failureClass(err))
 			continue
 		default:
-			return deviceTokenReply{}, err
+			return deviceTokenReply{}, deviceTokenFailure(err)
 		}
 	}
+}
+
+// deviceTokenRefusals 는 교환 거절 코드마다 이 CLI 가 내는 문구다(deviceTokenFailure). 서버의 문장은 안 싣는다.
+var deviceTokenRefusals = map[string]string{
+	"device_code_unknown":      "서버가 이 기기 코드를 모른다(만료돼 치워졌거나 다른 서버의 것) - fd login 을 다시 해라",
+	"device_code_expired":      "기기 코드가 승인되지 않은 채 만료됐다 - fd login 을 다시 해라",
+	"device_code_already_used": "이 기기 코드는 이미 토큰으로 바뀌었다(한 번만 쓴다) - fd login 을 다시 해라",
+	"device_revoked":           "이어 받을 기기 행이 그사이 철회됐다 - fd login 을 다시 해라",
+	"account_disabled":         "승인한 계정이 꺼져 있다 - 관리자에게 물어라",
+}
+
+// deviceTokenFailure 는 교환 실패의 글이다. 순수 함수다. 이 CLI 의 고정 문구(아는 거절 코드면 그 문구) + 상태 수만 싣는다 - 교환
+// 요청은 폴링 비밀(auth.DeviceCode)을 실었고, 서버 · 프록시 · 전송 층이 돌려준 글은 그것을 어떤 꼴로든 되비출 수 있다(deviceCodeFailure
+// 와 같은 규율 - 글자 맞추기 가림은 그 꼴을 다 알아보지 못한다).
+func deviceTokenFailure(err error) error {
+	var ae *APIError
+	if errors.As(err, &ae) {
+		if why, ok := deviceTokenRefusals[ae.Code]; ok {
+			return fmt.Errorf("%s(%s)", why, failureClass(err))
+		}
+	}
+	return fmt.Errorf("기기 토큰으로 바꾸지 못했다: %s - 폴링 비밀을 실은 요청이라 서버 · 전송 층이 돌려준 글은 보이지 않는다", failureClass(err))
 }
 
 // runLogout 은 `fd logout [--server <이름>] [--hold-outbox]` 다. 그 서버 항목의 토큰 파일을 지운다 - 기기 토큰이면 서버에서 그 기기를

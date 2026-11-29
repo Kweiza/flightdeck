@@ -652,6 +652,13 @@ func TestJudgeNext(t *testing.T) {
 		"javascript:alert(1)": "/",
 		"relative":            "/", // 슬래시로 안 시작하면 거절한다
 		"/\\evil.com":         "/", // 일부 브라우저가 \ 를 / 로 정규화한다
+		// 비밀 경로(초대 · 재설정 링크)는 어떤 꼴로 와도 next 에 안 싣는다 - 폼의 숨은 칸 · 303 Location 으로 토큰이 되비친다.
+		"/invite/fdi_secret":          "/",
+		"/reset/fdr_secret?x=1":       "/",
+		"/invite/fdi_secret/x":        "/",
+		"/x/../reset/fdr_secret":      "/",
+		"/%69nvite/fdi_secret":        "/",
+		"/api/v1/counters/reset/next": "/api/v1/counters/reset/next", // 가운데의 같은 이름 마디는 비밀 경로가 아니다
 	}
 	for next, want := range cases {
 		if got := JudgeNext(next); got != want {

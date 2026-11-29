@@ -76,6 +76,21 @@ func (e *env) device(machineID, accountID string) string {
 	return tok
 }
 
+// webSession 은 계정 하나의 화면 세션 행을 원장에 넣고 그 쿠키를 싣는 요청 옵션을 낸다(로그인 흐름은 다른 시험이 잰다 - 여기서는
+// 행을 직접 단다). 화면 쓰기(/actions/*)는 브라우저 주체만 받으므로(auth.JudgeScreenWriter) 그 시험이 기기 토큰 대신 이것을 쓴다.
+func (e *env) webSession(accountID string) reqOpt {
+	e.t.Helper()
+	tok, err := auth.NewToken(auth.SessionToken)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	at, exp := now.Format("2006-01-02T15:04:05.000000Z"), now.Add(auth.SessionTTL).Format("2006-01-02T15:04:05.000000Z")
+	e.rawExec("INSERT INTO web_session(id_hash, account_id, created_at, expires_at, last_seen_at) VALUES (" +
+		sqlLit(auth.Hash(tok), accountID, at, exp, at) + ")")
+	return withCookie(SessionCookieName, tok)
+}
+
 func (e *env) member(id string) {
 	e.t.Helper()
 	e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +

@@ -157,9 +157,11 @@ type server struct {
 	lim  *limiter
 	now  func() time.Time
 
-	// deviceIssue · devicePoll 은 기기 코드 흐름의 자격증명 이전 한도다(device_limit.go). 일반 한도(lim)와 달리 늘 켜져 있다.
+	// deviceIssue · devicePollBudget · devicePoll 은 기기 코드 흐름의 자격증명 이전 한도다(device_limit.go). 일반 한도(lim)와 달리
+	// 늘 켜져 있다.
 	deviceIssue       *limiter
 	deviceIssueGlobal *limiter
+	devicePollBudget  *devicePollBudget
 	devicePoll        *devicePollGate
 	// attempts 는 자격증명 이전 화면(로그인 · 가입 · 재설정 · 기기 승인 코드)의 시도 한도와 암호 해시 자리다(attempt_limit.go).
 	attempts *attemptGate
@@ -287,6 +289,7 @@ func newServer(svc *service.Service, opt Options) *server {
 
 		deviceIssue:       newLimiter(deviceIssuePerMinute, deviceIssueBurst, opt.Clock),
 		deviceIssueGlobal: newLimiter(deviceIssueGlobalPerMinute, deviceIssueGlobalBurst, opt.Clock),
+		devicePollBudget:  newDevicePollBudget(opt.Clock),
 		devicePoll:        newDevicePollGate(),
 		attempts:          newAttemptGate(opt.Clock),
 	}
@@ -435,14 +438,15 @@ func (s *server) routes() *http.ServeMux {
 
 // chain 은 게이트를 순서대로 감싼다. **순서가 계약이다.**
 //
-//	secretPaths — 토큰을 싣는 경로(/invite/<토큰> · /reset/<토큰>)면 어느 층의 응답이든 no-store · no-referrer 를 달고,
-//	              정규화 안 된 꼴은 404 다(mux 의 정규화 리다이렉트는 Location 에 토큰을 되싣는다). 그래서 맨 바깥이다
+//	secretPaths — 토큰을 싣는 경로(/invite/<토큰> · /reset/<토큰>)면 어느 층의 응답이든 no-store · strict-origin 을 달고,
+//	              정규화 안 된 꼴 · 토큰 한 마디가 아닌 깊이는 404 다(mux 의 정규화 리다이렉트 · 401 폼의 next 가 토큰을
+//	              되싣는다). 그래서 맨 바깥이다
 //	requestID  — 상관키를 만든다. 401·429 응답에도 실린다
 //	 transport — 403. FD_TLS=proxy 에서 신뢰 프록시 밖의 연결(auth.JudgeTransport). 자격증명을 보기 전이다
 //	  rateLimit — 429. 로그 줄 없음(초과 트래픽이 그대로 로그 증폭이 된다)
 //	    auth    — 401(원장 장애는 503). 로그 줄 없음. 통과한 주체를 ctx 에 싣는다
 //	      accessLog — 여기서부터 "게이트를 통과한 요청"이다. 1건당 1줄
-//	        screenWrite — 화면 폼의 출처를 대조하고 쿼리 키를 헤더로 올린다
+//	        screenWrite — 403. 화면 폼의 출처와 주체(브라우저 주체만 - auth.JudgeScreenWriter)를 대조하고 쿼리 키를 헤더로 올린다
 //	          nulGate   — URL(경로 · 질의)의 NUL 을 400 으로(nul.go)
 //	            idempotency — 쓰기 재시도를 같은 결과로 접는다
 //	              recover   — 패닉을 500 으로. 액세스 로그가 그 500 을 본다

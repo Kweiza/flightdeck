@@ -610,16 +610,22 @@ func TestInviteAndResetPredicatesStandAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		live := newInvite(t, s, "boss", auth.RoleMember)
+		// 거둔 초대 - 안 썼고 안 끝났다. 술어의 `revoked_at IS NULL` 만 이 행을 거른다.
+		revoked := newInvite(t, s, "boss", auth.RoleMember)
+		if changed, err := s.RevokeInvite(ctx, revoked.ID, AccountActor("boss"), At(authT0)); err != nil || !changed {
+			t.Fatalf("거두기 %v, %v", changed, err)
+		}
 		for name, call := range map[string]func(*Tx) error{
 			"쓴 초대":  func(tx *Tx) error { return useInviteRow(tx, used.ID, "kim", authT0) },
 			"끝난 초대": func(tx *Tx) error { return useInviteRow(tx, live.ID, "kim", live.ExpiresAt) },
+			"거둔 초대": func(tx *Tx) error { return useInviteRow(tx, revoked.ID, "kim", authT0) },
 		} {
 			if err := s.Tx(ctx, call); !errors.Is(err, ErrInviteRefused) {
 				t.Fatalf("%s 술어: %v", name, err)
 			}
 		}
 		if n := countRows(t, s, `SELECT count(*) FROM invite WHERE used_by = 'kim'`); n != 0 {
-			t.Fatal("초대 술어가 쓴 · 끝난 행을 다시 썼다")
+			t.Fatal("초대 술어가 쓴 · 끝난 · 거둔 행을 다시 썼다")
 		}
 		r, err := s.IssueResetLink(ctx, "kim", AccountActor("boss"), At(authT0))
 		if err != nil {
@@ -642,7 +648,7 @@ func TestInviteAndResetPredicatesStandAlone(t *testing.T) {
 		if f, err := s.ResetView(ctx, r2.Token, authT0); err != nil || f.Login != "kim" {
 			t.Fatalf("새 재설정 링크 %+v, %v", f, err)
 		}
-		assertNoRawSecret(t, s, used.Token, live.Token, r.Token, r2.Token)
+		assertNoRawSecret(t, s, used.Token, live.Token, revoked.Token, r.Token, r2.Token)
 	})
 }
 

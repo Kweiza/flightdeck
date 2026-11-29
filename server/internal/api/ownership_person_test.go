@@ -192,6 +192,7 @@ func TestClosingACardThatHoldsAClaimIsRefusedOnTheServer(t *testing.T) {
 
 // TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount 는 중요 4 다: 회수 표면 다섯(REST 선점 회수 · 줄 행 회수, 화면의 회수 · 줄 행
 // 회수 · 폐기)은 소유자 · 관리자, 또는 대상 세션과 같은 계정만 한다. 다른 계정 회원은 403 이고 원장이 그대로다(실패 이벤트도 없다).
+// REST 표면은 기기 토큰으로, 화면 표면은 그 사람의 화면 세션으로 낸다(화면 쓰기는 브라우저 주체만 - auth.JudgeScreenWriter).
 func TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount(t *testing.T) {
 	for _, eng := range nulEngines {
 		t.Run(string(eng), func(t *testing.T) {
@@ -203,6 +204,9 @@ func TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount(t *testing.T) {
 			e.member("lee")
 			kim2 := bearer(e.device("m-kim-2", "kim"))
 			lee := bearer(e.device("m-lee", "lee"))
+			// 사람마다의 두 자격증명 - REST 는 기기 토큰, 화면은 화면 세션이다.
+			restAs := map[string]reqOpt{"owner": od, "kim": kim2, "lee": lee}
+			webAs := map[string]reqOpt{"owner": e.webSession(owner), "kim": e.webSession("kim"), "lee": e.webSession("lee")}
 			// 등록 단계 전이라 세션은 소유자 기기만 연다 - 회원 kim 의 세션은 그 행의 계정을 kim 으로 두어 흉내 낸다(등록 단계 뒤의 모양).
 			kimSess := func(cc string) string {
 				id := e.openSessionWith(cc, nil, od)
@@ -222,22 +226,22 @@ func TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount(t *testing.T) {
 			row := itoa(intOf(t, e.okBody(t, e.write(http.MethodPost, "/api/v1/landing", map[string]any{
 				"project": testProject, "session_id": s1, "mode": LandModeAcquire}, od), "land acquire"), "row_id"))
 			reason := "회수 판정을 재는 시험 사유다"
-			rest := func(path string) func(reqOpt) *httpResult {
-				return func(tok reqOpt) *httpResult {
-					w := e.write(http.MethodPost, path, map[string]any{"project": testProject, "reason": reason}, tok)
+			rest := func(path string) func(string) *httpResult {
+				return func(who string) *httpResult {
+					w := e.write(http.MethodPost, path, map[string]any{"project": testProject, "reason": reason}, restAs[who])
 					return resultOf(w)
 				}
 			}
-			screen := func(path, item string) func(reqOpt) *httpResult {
-				return func(tok reqOpt) *httpResult {
-					w := e.screenForm(path, url.Values{"project": {testProject}, "item": {item}, "reason": {reason}}, tok)
+			screen := func(path, item string) func(string) *httpResult {
+				return func(who string) *httpResult {
+					w := e.screenForm(path, url.Values{"project": {testProject}, "item": {item}, "reason": {reason}}, webAs[who])
 					return resultOf(w)
 				}
 			}
 			surfaces := []struct {
 				what string
 				code string
-				send func(reqOpt) *httpResult
+				send func(string) *httpResult
 				ok   int
 			}{
 				{"REST 선점 회수", "reclaim_forbidden", rest("/api/v1/items/rc-2/claim/release"), http.StatusOK},
@@ -246,14 +250,14 @@ func TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount(t *testing.T) {
 				{"화면 폐기", "", screen("/actions/drop", "drop-1"), http.StatusSeeOther},
 			}
 			for _, c := range surfaces {
-				e.assertRefusedUnchanged(t, "다른 계정 회원의 "+c.what, http.StatusForbidden, c.code, func() *httpResult { return c.send(lee) })
+				e.assertRefusedUnchanged(t, "다른 계정 회원의 "+c.what, http.StatusForbidden, c.code, func() *httpResult { return c.send("lee") })
 			}
 			// 화면 줄 행 회수도 같은 판정이다(REST 와 같은 행이라 회수 전에 잰다).
 			e.assertRefusedUnchanged(t, "다른 계정 회원의 화면 줄 행 회수", http.StatusForbidden, "", func() *httpResult {
-				return screen("/actions/lane-release", row)(lee)
+				return screen("/actions/lane-release", row)("lee")
 			})
-			// 같은 계정(kim 의 다른 기기) · 관리자(소유자)는 지난다.
-			who := []reqOpt{od, kim2, kim2, kim2}
+			// 같은 계정(kim 의 다른 기기 · kim 의 화면 세션) · 관리자(소유자)는 지난다.
+			who := []string{"owner", "kim", "kim", "kim"}
 			for i, c := range surfaces {
 				if r := c.send(who[i]); r.status != c.ok {
 					t.Errorf("%s: %d %s - %d 여야 한다", c.what, r.status, clip(r.body, 300), c.ok)

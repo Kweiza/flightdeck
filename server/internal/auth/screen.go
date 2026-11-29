@@ -61,6 +61,22 @@ func JudgeAccountScreen(p Principal, need ScreenNeed) ScreenVerdict {
 	return ScreenVerdict{OK: true, Reason: "계정 세션이다"}
 }
 
+// JudgeScreenWriter 는 이 주체가 화면 쓰기(/actions/*)를 낼 수 있는가다. 순수 함수다. 화면 쓰기의 모든 경로가 이 한 판정을 지난다
+// (api 의 withScreenWrite).
+//
+// ★ 화면 쓰기는 브라우저의 것이다. 받는 주체를 **꼽아 둔다**(허용 목록): 화면 세션(KindWeb)과, 계정이 없는 전환 단계의 화면
+// 주체(FD_TOKEN - KindShared, 무인증 - KindAnonymous: 옛 동작 그대로). 기기 토큰(KindDevice)은 관리자 계정의 것이어도 거절한다 - 훅 ·
+// MCP 가 쥐는 값이고, 출처 머리(Origin · Sec-Fetch-Site)는 브라우저 밖에서 얼마든지 지어 보낼 수 있어 출처 대조로는 Bearer 를 실은
+// 자동화를 못 거른다. 부트스트랩 토큰과 모르는 꼴도 거절이다(새 주체 꼴이 생겨도 조용히 열리지 않게).
+func JudgeScreenWriter(p Principal) ScreenVerdict {
+	switch p.Kind {
+	case KindWeb, KindShared, KindAnonymous:
+		return ScreenVerdict{OK: true, Reason: "화면 주체다"}
+	}
+	return ScreenVerdict{Code: CodeAccountScreenOnly,
+		Reason: "화면 쓰기는 브라우저 로그인으로만 한다 - 기기 토큰 · 부트스트랩 토큰으로는 못 쓴다"}
+}
+
 // ActorFact 는 쓰기 Tx 안에서 다시 읽은 주체의 지금 사실이다(store 의 Tx.ActorNow 가 채운다).
 type ActorFact struct {
 	// AccountFound 는 그 계정 행이 있는가다. Role · Disabled 는 있을 때만 뜻이 있다.
