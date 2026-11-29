@@ -198,12 +198,7 @@ func (s *server) refuseAuth(w http.ResponseWriter, r *http.Request, d auth.Decis
 	//
 	// ★ Next 는 JudgeNext 가 아니라 JudgeNextFrom 이다. 이 요청이 GET 이 아니면
 	// 그 URI 로 되돌아갈 수 없다 — 로그인 성공은 303 이고 303 은 GET 으로 재생된다.
-	if s.opt.LoginScreen != nil && JudgeLoginScreen(r.Header.Get("Accept")) {
-		s.opt.LoginScreen(w, r, LoginView{
-			Error:  d.Reason,
-			Next:   JudgeNextFrom(r.Method, r.URL.RequestURI()),
-			Action: JudgeLoginAction(r.URL.Path),
-		})
+	if s.loginForm(w, r, http.StatusUnauthorized, d.Reason, JudgeNextFrom(r.Method, r.URL.RequestURI())) {
 		return
 	}
 	w.Header().Set("WWW-Authenticate", `Bearer realm="flightdeck"`)
@@ -345,7 +340,10 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 
-		fp := Fingerprint(r.Method, r.URL.Path, body)
+		// 지문은 이스케이프된 경로로 짓는다 - mux 는 그 꼴을 마디로 나눠 라우트와 {id} 를 고르므로, 같은 이스케이프 경로면 같은 라우트 ·
+		// 같은 값이다. 푼 경로로 지으면 `/a%2Fb/x` 와 `/a/b/x` 가 같은 지문이 되어, 재시도가 다른 라우트로 처음 처리의 응답을 받는다
+		// (재생의 인가 재판정 ReplayRule 은 재시도가 맞춘 라우트로 고르므로 관리자 쓰기의 옛 성공이 강등 뒤에 나간다).
+		fp := Fingerprint(r.Method, r.URL.EscapedPath(), body)
 		// 이 라우트가 재기동을 넘겨야 하는가. 판정은 순수 함수가 하고 사유를 함께 낸다.
 		pv := JudgePersistIdempotency(r.Method, r.URL.Path)
 		entry, replay, m := s.idem.begin(r.Context(), key, fp, pv.Persist)
@@ -382,6 +380,18 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 				return
 			}
 			r = r.WithContext(auth.WithPrincipal(r.Context(), d.Principal))
+			// ★ 계정 화면의 쓰기(관리 · 기기 승인)는 그 화면의 주체 판정을 **지금 주체로** 다시 잰다 - 강등 · 끄기가 커밋된 뒤의 같은
+			//   키가 관리자 때의 옛 성공을 받으면 안 된다. 판정은 핸들러 앞과 쓰기 Tx 안의 그것과 같은 함수다(auth.JudgeAccountScreen).
+			if need, ok := AccountScreenWrite(r.Method, r.URL.Path); ok {
+				if v := auth.JudgeAccountScreen(d.Principal, need); !v.OK {
+					s.screenRefused(w, r, v)
+					return
+				}
+			}
+			// 화면 밖의 관리자 쓰기와 기기 철회도 처음 처리와 같은 인가를 지금 주체로 다시 잰다(replayAuthorized).
+			if !s.replayAuthorized(w, r, d.Principal) {
+				return
+			}
 			if sw, ok := ReplaySessionWrite(r.Method, r.URL.Path, body); ok {
 				if err := s.svc.AuthorizeSessionWrite(r.Context(), sw); err != nil {
 					s.fail(w, r, err)
@@ -389,14 +399,17 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 				}
 			}
 			s.met.incReplay()
-			ct := entry.ctype
+			location, ct, replayBody := ReplayedResponse(entry.status, entry.ctype, entry.body)
 			if ct == "" {
 				ct = "application/json; charset=utf-8"
+			}
+			if location != "" {
+				w.Header().Set("Location", location)
 			}
 			w.Header().Set("Content-Type", ct)
 			w.Header().Set("Idempotency-Replayed", "true")
 			w.WriteHeader(entry.status)
-			if _, err := w.Write(entry.body); err != nil {
+			if _, err := w.Write(replayBody); err != nil {
 				s.log.WarnContext(r.Context(), "멱등 재생 응답 쓰기 실패", "error", err.Error())
 			}
 			return
@@ -407,8 +420,8 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 			// ★ 요청 컨텍스트의 취소를 떼고 저장한다. 클라이언트가 응답을 받자마자 끊으면
 			//   그 컨텍스트가 죽는데, 그때 저장을 건너뛰면 **끊는 클라이언트일수록**
 			//   멱등 기억이 안 남는다 — 재시도하는 쪽이 정확히 그 클라이언트다.
-			s.idem.finish(context.WithoutCancel(r.Context()), key, entry,
-				rec.status, rec.Header().Get("Content-Type"), rec.body.Bytes(), pv.Persist)
+			ct, recorded := RecordedResponse(rec.status, rec.Header(), rec.body.Bytes())
+			s.idem.finish(context.WithoutCancel(r.Context()), key, entry, rec.status, ct, recorded, pv.Persist)
 		}()
 		next.ServeHTTP(rec, r)
 	})
@@ -550,7 +563,22 @@ type limiter struct {
 	rate    float64 // 초당
 	burst   float64
 	now     func() time.Time
+	// max 는 쥘 버킷 수의 상한이다(0 이면 없다). 넘치면 다 찬 버킷을 걷고, 그래도 넘치면 몇 개를 훑어 가장 많이 남은(덜 쓴) 버킷을
+	// 내보낸다 - 키를 바꿔 가며 부르는 쪽이 메모리를 무한히 쓰지 못하게, 그러면서 상한을 채운 쪽이 새 요청자를 막지 못하게(새 키를
+	// 거절하면 상한이 남을 막는 지렛대가 된다). 내보낸 키는 다음에 가득 찬 버킷으로 다시 선다.
+	max int
+	// lastSweep 은 마지막 걷기 시각이다. 걷기는 O(버킷 수)라 limiterSweepEvery 에 한 번만 한다(요청마다 돌면 그 자체가 CPU 지렛대다).
+	lastSweep time.Time
 }
+
+// limiterSweepEvery 는 다 찬 버킷 걷기의 최소 간격이다.
+const limiterSweepEvery = 10 * time.Second
+
+// limiterEvictSample 은 상한에서 내보낼 버킷을 고를 때 훑는 수다(맵 순회 순서는 정해지지 않아 표본이 된다).
+const limiterEvictSample = 64
+
+// withMax 는 버킷 수 상한을 단다.
+func (l *limiter) withMax(n int) *limiter { l.max = n; return l }
 
 func newLimiter(perMinute, burst int, now func() time.Time) *limiter {
 	l := &limiter{buckets: map[string]*bucket{}, now: now}
@@ -569,16 +597,27 @@ func (l *limiter) allow(key string) bool {
 	if l.rate <= 0 {
 		return true
 	}
-	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// 시각은 잠금 안에서 읽는다 - 잠금 밖에서 읽으면 동시 요청의 처리 순서가 시각 순서와 뒤집힌다.
+	now := l.now()
 	b, ok := l.buckets[key]
 	if !ok {
+		if l.max > 0 && len(l.buckets) >= l.max {
+			l.sweepLocked(now)
+			if len(l.buckets) >= l.max {
+				l.evictLocked(now)
+			}
+		}
 		b = &bucket{tokens: l.burst, last: now}
 		l.buckets[key] = b
 	}
 	b.tokens = Refill(b.tokens, b.last, now, l.rate, l.burst)
-	b.last = now
+	// last 는 「여기까지 채웠다」는 시각이라 뒤로 가지 않는다. 늦은 시각(시계 되돌림 · 주입한 시계)으로 last 를 당기면 다음 요청이 이미
+	// 채운 구간을 다시 채워 한도의 합을 넘는다.
+	if now.After(b.last) {
+		b.last = now
+	}
 	if b.tokens < 1 {
 		return false
 	}
@@ -589,13 +628,32 @@ func (l *limiter) allow(key string) bool {
 	return true
 }
 
-// sweepLocked 는 다 찬 버킷을 걷어낸다(가진 상태가 없는 것과 같다).
+// sweepLocked 는 다 찬 버킷을 걷어낸다(가진 상태가 없는 것과 같다). limiterSweepEvery 안에 다시 부르면 아무것도 안 한다.
 func (l *limiter) sweepLocked(now time.Time) {
+	if !l.lastSweep.IsZero() && now.Sub(l.lastSweep) < limiterSweepEvery {
+		return
+	}
+	l.lastSweep = now
 	for k, b := range l.buckets {
 		if Refill(b.tokens, b.last, now, l.rate, l.burst) >= l.burst {
 			delete(l.buckets, k)
 		}
 	}
+}
+
+// evictLocked 는 버킷 몇 개(limiterEvictSample)를 훑어 가장 많이 남은 하나를 내보낸다. 많이 쓴(거의 빈) 버킷이 남으므로 쏟는 쪽의
+// 한도 기록은 웬만해선 안 지워진다.
+func (l *limiter) evictLocked(now time.Time) {
+	victim, most, seen := "", -1.0, 0
+	for k, b := range l.buckets {
+		if t := Refill(b.tokens, b.last, now, l.rate, l.burst); t > most {
+			victim, most = k, t
+		}
+		if seen++; seen >= limiterEvictSample {
+			break
+		}
+	}
+	delete(l.buckets, victim)
 }
 
 func hostOf(remoteAddr string) string {

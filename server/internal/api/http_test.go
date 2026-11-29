@@ -636,12 +636,12 @@ func TestUnauthorizedBrowserGetsForm(t *testing.T) {
 	var gotView LoginView
 	e := newEnv(t, func(o *Options) {
 		o.Token = "s3cret"
-		o.LoginScreen = func(w http.ResponseWriter, r *http.Request, v LoginView) {
+		o.Screens = loginScreens(func(w http.ResponseWriter, r *http.Request, v LoginView) {
 			gotView = v
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte("<form>토큰</form>"))
-		}
+		})
 	})
 
 	rec := e.do(http.MethodGet, "/?project=Kweiza", nil,
@@ -665,9 +665,9 @@ func TestUnauthorizedBrowserGetsForm(t *testing.T) {
 func TestUnauthorizedCLIStaysJSON(t *testing.T) {
 	e := newEnv(t, func(o *Options) {
 		o.Token = "s3cret"
-		o.LoginScreen = func(w http.ResponseWriter, r *http.Request, v LoginView) {
+		o.Screens = loginScreens(func(w http.ResponseWriter, r *http.Request, v LoginView) {
 			t.Fatal("CLI 요청에 폼을 냈다 — Accept 를 안 본 것이다")
-		}
+		})
 	})
 	for _, path := range []string{"/", "/api/v1/items/next"} {
 		rec := e.do(http.MethodGet, path, nil,

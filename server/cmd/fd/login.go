@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,8 +32,14 @@ type deviceCodeReply struct {
 	VerificationURI string    `json:"verification_uri"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	IntervalSeconds int       `json:"interval_seconds"`
+	// InviteBound 는 서버가 이 코드를 요청 본문의 초대(invite)에 묶었는가다. 초대 로그인을 모르는 옛 서버는 그 칸을 버리고 이 칸을 안
+	// 싣는다(거짓) - fd login --invite 는 그때 선다(코드를 쳐도 가입이 아니다).
+	InviteBound bool `json:"invite_bound"`
 	// ★ 힌트를 걷었는지는 이 응답에 없다(무인증 응답이라 그 기기 행의 사실을 흘리지 않는다) - 승인 화면과 교환 응답(HintReason)이 말한다.
 }
+
+// codeInviteRefused 는 서버가 기기 코드 요청의 초대를 받지 않을 때(없음 · 만료 · 철회 · 이미 씀 - 사유를 안 가른다)의 오류 코드다(404).
+const codeInviteRefused = "invite_refused"
 
 type deviceTokenReply struct {
 	Token     string `json:"token"`
@@ -196,11 +203,13 @@ func loginClaim(cfg Config, path, server, origin, machine string) (hint, proof s
 	return hint, tf.Token
 }
 
-// runLogin 은 `fd login [<url>] [--name <서버 이름>] [--hold-outbox]` 다.
+// runLogin 은 `fd login [<url>] [--name <서버 이름>] [--hold-outbox]` 와 `fd login --invite - [--name …]`(login_invite.go) 다.
 func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("login")
 	name := fs.String("name", "", "이 서버 항목의 이름(토큰 파일 이름). 비면 같은 주소의 항목, 없으면 default 나 호스트 이름")
 	hold := fs.Bool(holdOutboxFlag, false, "지금 자격증명으로 쌓인 아웃박스 줄이 남아 있어도 토큰을 바꾼다(fd setup 과 같은 관문)")
+	inviteFlag := fs.String("invite", "", "초대 링크로 가입하며 이 기기를 로그인한다. - 이면 표준 입력에서 한 줄을 읽는다(링크를 인자로 주면 셸 기록 · "+
+		"프로세스 인자에 남는다). 서버 주소는 링크에서 읽는다")
 	pos, rest := TakeFirstPositional(args)
 	if err := fs.Parse(rest); err != nil {
 		return 2
@@ -208,9 +217,12 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	if pos == "" {
 		pos = fs.Arg(0)
 	}
-	target := a.cli.URL
-	if strings.TrimSpace(pos) != "" {
-		target = strings.TrimRight(strings.TrimSpace(pos), "/")
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	target, invite, err := a.loginTarget(pos, *inviteFlag, given["invite"])
+	if err != nil {
+		fmt.Fprintf(out, "로그인하지 않았다: %v\n", err)
+		return 1
 	}
 	if why := CredentialTransportRefusal(target, true, a.cli.AllowInsecureHTTP); why != "" {
 		fmt.Fprintf(out, "로그인하지 않았다: %s\n", why)
@@ -240,21 +252,10 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	hint, proof := loginClaim(cfg, path, server, origin, a.machine)
 
 	bare := a.clientFor(target, "") // 자격증명 이전 경로다 - Authorization 은 안 싣는다(소유 증명은 본문의 proof 하나)
-	raw, _, err := bare.do(ctx, http.MethodPost, "/api/v1/device/code",
-		map[string]string{"name": a.host, "machine_hint": hint, "proof": proof}, "")
-	if err != nil {
-		fmt.Fprintf(out, "로그인하지 않았다: 기기 코드를 못 받았다: %v\n", err)
+	code, ok := a.requestDeviceCode(ctx, out, bare, hint, proof, invite)
+	if !ok {
 		return 1
 	}
-	var code deviceCodeReply
-	if err := json.Unmarshal(raw, &code); err != nil || code.DeviceCode == "" || code.UserCode == "" {
-		fmt.Fprintln(out, "로그인하지 않았다: 서버의 기기 코드 응답을 읽지 못했다")
-		return 1
-	}
-	verify := target + code.VerificationURI
-	fmt.Fprintf(out, "브라우저에서 %s 를 열고 이 코드를 넣어라:\n\n    %s\n\n%s 까지 기다린다(Ctrl-C 로 그만둔다).\n",
-		verify, code.UserCode, code.ExpiresAt.Local().Format("15:04:05"))
-
 	got, err := a.pollDeviceToken(ctx, bare, code, origin, proof)
 	if err != nil {
 		fmt.Fprintf(out, "로그인하지 않았다: %v\n", err)
@@ -288,6 +289,67 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	}
 	fmt.Fprintln(out, "★ 지금 도는 세션에는 안 붙는다 — Claude Code 를 다시 시작해야 훅·MCP 가 이 토큰을 본다.")
 	return 0
+}
+
+// loginTarget 은 fd login 이 갈 서버 주소와 실을 초대다(초대가 없으면 nil). 초대 링크를 주면 주소는 그 링크의 것이다 - 서버 주소 인자와
+// 함께 주면 어느 주소인지 모르므로 거절한다. 둘 다 없으면 지금 요청이 가는 주소다. invited 는 --invite 를 명령줄에 적었는가다(빈 값이어도
+// 참 - 빈 값은 resolveInviteLink 가 거절한다).
+func (a *App) loginTarget(pos, inviteFlag string, invited bool) (string, *InviteLink, error) {
+	pos = strings.TrimSpace(pos)
+	switch {
+	case invited && pos != "":
+		return "", nil, errors.New("--invite 와 서버 주소 인자를 함께 줬다 - 서버 주소는 초대 링크에서 읽는다. 하나만 준다")
+	case invited:
+		inv, err := resolveInviteLink(inviteFlag, a.stdin, readerIsTerminal)
+		if err != nil {
+			return "", nil, err
+		}
+		return inv.Server, &inv, nil
+	case pos != "":
+		return strings.TrimRight(pos, "/"), nil, nil
+	}
+	return a.cli.URL, nil, nil
+}
+
+// requestDeviceCode 는 기기 코드 하나를 받고 사람이 할 일을 화면에 낸다. 받지 못했거나 이 흐름을 이어 갈 수 없으면(서버가 초대를 받지
+// 않았다 · 초대 로그인을 모르는 옛 서버다) 까닭을 내고 거짓이다.
+//
+// ★ 초대 토큰은 요청 본문에만 싣는다. 화면 · 오류에 다시 찍지 않는다 - 안내는 「방금 넣은 링크」라고만 하고, 옛 서버 안내도 서버 주소만
+// 싣는다. 옛 서버는 모르는 칸을 버리므로 코드는 나오지만 초대에 안 묶였다(invite_bound 없음) - 그 코드를 승인해도 가입이 아니라 선다.
+func (a *App) requestDeviceCode(ctx context.Context, out io.Writer, bare *Client, hint, proof string, invite *InviteLink) (deviceCodeReply, bool) {
+	req := map[string]string{"name": a.host, "machine_hint": hint, "proof": proof}
+	if invite != nil {
+		req["invite"] = invite.Token
+	}
+	raw, _, err := bare.do(ctx, http.MethodPost, "/api/v1/device/code", req, "")
+	var ae *APIError
+	switch {
+	case invite != nil && errors.As(err, &ae) && ae.Code == codeInviteRefused:
+		fmt.Fprintf(out, "로그인하지 않았다: 서버가 이 초대를 받지 않았다(없거나 · 만료됐거나 · 철회됐거나 · 이미 썼다 - 초대한 사람에게 새 링크를 받는다): %s\n", deviceCodeFailure(err, invite))
+		return deviceCodeReply{}, false
+	case err != nil:
+		fmt.Fprintf(out, "로그인하지 않았다: 기기 코드를 못 받았다: %s\n", deviceCodeFailure(err, invite))
+		return deviceCodeReply{}, false
+	}
+	var code deviceCodeReply
+	if err := json.Unmarshal(raw, &code); err != nil || code.DeviceCode == "" || code.UserCode == "" {
+		fmt.Fprintln(out, "로그인하지 않았다: 서버의 기기 코드 응답을 읽지 못했다")
+		return deviceCodeReply{}, false
+	}
+	verify := bare.URL + code.VerificationURI
+	until := code.ExpiresAt.Local().Format("15:04:05")
+	switch {
+	case invite != nil && !code.InviteBound:
+		fmt.Fprintf(out, "로그인하지 않았다: 이 서버는 초대 로그인을 모른다 - 브라우저로 초대 링크를 열어 가입한 뒤 fd login %s 를 해라\n", bare.URL)
+		return deviceCodeReply{}, false
+	case invite != nil:
+		fmt.Fprintf(out, "방금 넣은 초대 링크를 브라우저로 열어 가입하고, 가입 화면 「함께 승인할 기기」에서 이 코드를 골라라:\n\n    %s\n\n"+
+			"다른 기기 · 주소에서 가입했으면 %s 에서 이 코드를 쳐라. %s 까지 기다린다(Ctrl-C 로 그만둔다).\n", code.UserCode, verify, until)
+	default:
+		fmt.Fprintf(out, "브라우저에서 %s 를 열고 이 코드를 넣어라:\n\n    %s\n\n%s 까지 기다린다(Ctrl-C 로 그만둔다).\n",
+			verify, code.UserCode, until)
+	}
+	return code, true
 }
 
 // pollDeviceToken 은 승인될 때까지 간격을 두고 교환을 묻는다. 승인 대기(authorization_pending)와 미도달은 다시 묻고, 그 밖의 거절 ·

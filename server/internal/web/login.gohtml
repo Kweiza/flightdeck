@@ -1,53 +1,56 @@
-<!doctype html>
-<html lang="ko">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>flightdeck — 토큰</title>
-<style>
-:root { color-scheme: light dark; --bg:#fbfbfa; --fg:#1c1b19; --dim:#5f5c56; --line:#e0ddd6;
-        --card:#ffffff; --crit:#8f1d1d; --accent:#2f5fb3; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg:#16181c; --fg:#e6e4e0; --dim:#9a978f; --line:#2c3037; --card:#1c1f24;
-          --crit:#f08a8a; --accent:#8fb2f0; }
-}
-* { box-sizing: border-box; }
-body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.55 ui-sans-serif,system-ui,
-       "Noto Sans KR","Apple SD Gothic Neo",sans-serif;
-       min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
-main { width:100%; max-width:380px; background:var(--card); border:1px solid var(--line);
-       border-radius:6px; padding:20px 22px; }
-h1 { font-size:16px; margin:0 0 2px; letter-spacing:.02em; }
-p.sub { color:var(--dim); font-size:12px; margin:0 0 16px; }
-label { display:block; font-size:13px; margin:0 0 6px; }
-input, button { font:inherit; padding:6px 8px; background:var(--bg); color:var(--fg);
-                border:1px solid var(--line); border-radius:4px; }
-input { width:100%; margin-top:4px; }
-button { cursor:pointer; margin-top:12px; width:100%; border-color:var(--accent); color:var(--accent); }
-p.err { color:var(--crit); font-size:13px; margin:0 0 12px; }
-</style>
-</head>
-<body>
+{{/* 로그인 화면(screen.Login). 틀은 screen_base.gohtml 이다.
+
+     ★ action 이 상대경로다. dashboard.gohtml 의 폼·SSE 와 같은 규율 —
+     절대경로로 두면 리버스 프록시의 경로 접두 뒤에서 원점의 /login 을 찾아가고,
+     프록시는 그 경로를 모르므로 로그인이 조용히 실패한다.
+
+     ★ 그런데 상대경로는 **문서 URL 의 깊이**에 붙는다. 이 폼은 뿌리가 아닌 자리에서도
+     뜨므로(POST /actions/reclaim 의 401) 값을 여기 박으면 /actions/login 처럼 없는
+     자리를 가리킨다. 깊이를 세는 것은 api 의 JudgeLoginAction 이고, 여기 오는 것은
+     **이미 계산된 값**이다 — 이 템플릿은 세지 않는다. 두 폼이 같은 값을 쓴다.
+
+     ★ 여는 태그가 `<form method="post" action="` 로 시작한다(class 는 뒤). cmd/fd 의 프록시 접두 왕복 시험이 그 머리로 action 을 꺼낸다.
+
+     ★ Password 가 참이면(계정 원장이 있는 서버) 로그인 이름 · 암호가 먼저고, 로그인 코드 · 서버 토큰은 접어 둔다. 거짓이면
+     토큰 폼 하나다(옛 화면 그대로). 시도한 값은 어느 칸에도 되비추지 않는다. */}}
+{{define "title"}}{{if .Password}}flightdeck - 로그인{{else}}flightdeck — 토큰{{end}}{{end}}
+
+{{define "body"}}
 <main>
   <h1>flightdeck</h1>
-  <p class="sub">이 서버는 토큰이 켜져 있다.</p>
-  {{with .Error}}<p class="err">{{.}}</p>{{end}}
-  {{/* ★ action 이 상대경로다. dashboard.gohtml 의 폼·SSE 와 같은 규율 —
-       절대경로로 두면 리버스 프록시의 경로 접두 뒤에서 원점의 /login 을 찾아가고,
-       프록시는 그 경로를 모르므로 로그인이 조용히 실패한다.
-
-       ★ 그런데 상대경로는 **문서 URL 의 깊이**에 붙는다. 이 폼은 뿌리가 아닌 자리에서도
-       뜨므로(POST /actions/reclaim 의 401) 값을 여기 박으면 /actions/login 처럼 없는
-       자리를 가리킨다. 깊이를 세는 것은 api 의 JudgeLoginAction 이고, 여기 오는 것은
-       **이미 계산된 값**이다 — 이 템플릿은 세지 않는다. */}}
-  <form method="post" action="{{.Action}}">
+  {{if .Password}}
+  <p class="sub">계정의 로그인 이름과 암호로 들어간다.</p>
+  {{template "error" .Error}}
+  <form method="post" action="{{.Action}}" class="stack">
     <input type="hidden" name="next" value="{{.Next}}">
-    <label>토큰
-      <input type="password" name="token" autocomplete="current-password"
+    <label>로그인 이름
+      <input type="text" name="login" autocomplete="username" autocapitalize="none"
              autofocus required spellcheck="false">
+    </label>
+    <label>암호
+      <input type="password" name="password" autocomplete="current-password" required>
     </label>
     <button type="submit">들어간다</button>
   </form>
+  <details class="alt">
+    <summary>로그인 코드 · 서버 토큰으로 들어간다</summary>
+    {{template "tokenForm" .}}
+  </details>
+  {{else}}
+  <p class="sub">이 서버는 토큰이 켜져 있다.</p>
+  {{template "error" .Error}}
+  {{template "tokenForm" .}}
+  {{end}}
 </main>
-</body>
-</html>
+{{end}}
+
+{{define "tokenForm"}}
+  <form method="post" action="{{.Action}}" class="stack">
+    <input type="hidden" name="next" value="{{.Next}}">
+    <label>{{if .Password}}로그인 코드 또는 서버 토큰{{else}}토큰{{end}}
+      <input type="password" name="token" autocomplete="{{if .Password}}one-time-code{{else}}current-password{{end}}"
+             {{if not .Password}}autofocus {{end}}required spellcheck="false">
+    </label>
+    <button type="submit">들어간다</button>
+  </form>
+{{end}}

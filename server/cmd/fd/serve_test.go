@@ -356,15 +356,15 @@ func TestSelfUpdateStatusOfLosesNoFieldAcrossTheLine(t *testing.T) {
 	}
 }
 
-// TestServeAPIOptionsWiresLoginScreen 은 배선 누락을 잡는다.
+// TestServeAPIOptionsWiresScreens 는 배선 누락을 잡는다.
 //
-// ★ 이 시험이 없으면 배선 빠짐이 **조용하다.** LoginScreen 이 nil 이면 api 는 JSON 401 로
+// ★ 이 시험이 없으면 배선 빠짐이 **조용하다.** Screens 가 nil 이면 api 는 JSON 401 로
 // 접히므로 서버는 멀쩡히 뜨고 REST 도 다 돌고, 오직 브라우저에서만 폼 대신 JSON 이 뜬다.
 // serve.go 가 조립을 순수 함수로 뽑아둔 근거가 정확히 이것이다.
-func TestServeAPIOptionsWiresLoginScreen(t *testing.T) {
+func TestServeAPIOptionsWiresScreens(t *testing.T) {
 	opt := serveAPIOptions("tok", 60, slog.Default(), authConfig{}, nil, nil, nil)
-	if opt.LoginScreen == nil {
-		t.Fatal("LoginScreen 이 nil 이다 — 브라우저가 폼 대신 JSON 401 을 본다")
+	if opt.Screens == nil {
+		t.Fatal("Screens 가 nil 이다 — 브라우저가 폼 대신 JSON 401 을 본다")
 	}
 
 	// 실제로 폼을 그리는지 본다. nil 아님만 재면 func(...){} 빈 몸통도 통과한다.
@@ -373,7 +373,7 @@ func TestServeAPIOptionsWiresLoginScreen(t *testing.T) {
 	// 맞바꿔도 컴파일이 통과한다. Action 은 뿌리 값(`./login`)이 아니라 `../login` 이다:
 	// 뿌리 값은 제로값과 구분은 되지만 "옮겨졌다"를 덜 확실하게 보인다.
 	rec := httptest.NewRecorder()
-	opt.LoginScreen(rec, httptest.NewRequest("GET", "/", nil),
+	opt.Screens.Render(rec, httptest.NewRequest("GET", "/", nil), http.StatusUnauthorized,
 		api.LoginView{Error: "토큰이 일치하지 않는다", Next: "/?project=x", Action: "../login"})
 
 	if rec.Code != http.StatusUnauthorized {
@@ -404,7 +404,7 @@ func TestServeAPIOptionsWiresLoginScreen(t *testing.T) {
 // TestServeAPIOptionsLoginScreenFollowsLang 은 로그인 화면이 **화면 옵션 한 벌**을 받는지 본다.
 //
 // ★ 이 배선이 빠지면 FD_LANG=en 에서 대시보드는 영어인데 토큰 폼만 한국어로 뜬다. 서버는 멀쩡히
-// 돌고 표면 시험(web.LoginScreen 을 직접 부른다)도 초록이라, 이 조립 자리에서만 잡힌다.
+// 돌고 표면 시험(web.Screens 를 직접 부른다)도 초록이라, 이 조립 자리에서만 잡힌다.
 func TestServeAPIOptionsLoginScreenFollowsLang(t *testing.T) {
 	for _, tc := range []struct {
 		opts []web.Option
@@ -415,7 +415,7 @@ func TestServeAPIOptionsLoginScreenFollowsLang(t *testing.T) {
 	} {
 		opt := serveAPIOptions("tok", 60, slog.Default(), authConfig{}, nil, nil, tc.opts)
 		rec := httptest.NewRecorder()
-		opt.LoginScreen(rec, httptest.NewRequest("GET", "/", nil), api.LoginView{Next: "/", Action: "./login"})
+		opt.Screens.Render(rec, httptest.NewRequest("GET", "/", nil), http.StatusUnauthorized, api.LoginView{Next: "/", Action: "./login"})
 		if body := rec.Body.String(); !strings.Contains(body, tc.want) {
 			t.Errorf("옵션 %d개: 로그인 화면에 %s 가 없다:\n%s", len(tc.opts), tc.want, body)
 		}

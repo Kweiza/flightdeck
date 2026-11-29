@@ -2,6 +2,7 @@ package main
 
 import (
 	"html"
+	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"regexp"
@@ -92,14 +93,17 @@ func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
 	// serveAPIOptions 가 대시보드와 같은 옵션 한 벌을 넘긴다(TestServeAPIOptionsLoginScreenFollowsLang).
 	// 사유는 api 가 거절할 때 싣는 문장 전부다(api/login.go · api/auth.go).
 	var loginBodies []string
+	screens := web.Screens(web.WithLang(lang.English))
 	for _, why := range append([]string{""}, loginReasonsForLangTest...) {
-		lrec := httptest.NewRecorder()
-		web.LoginScreen(web.WithLang(lang.English))(lrec, httptest.NewRequest("GET", "/", nil),
-			web.LoginView{Error: why, Next: "/", Action: "./login"})
-		loginBodies = append(loginBodies, lrec.Body.String())
-		for _, line := range visibleLines(lrec.Body.String()) {
-			if lang.HasHangul(line) {
-				left = append(left, "login: "+line)
+		for _, password := range []bool{false, true} { // 원장이 있는 서버는 로그인 이름 · 암호 칸을 함께 그린다
+			lrec := httptest.NewRecorder()
+			screens.Render(lrec, httptest.NewRequest("GET", "/", nil), http.StatusUnauthorized,
+				web.LoginView{Error: why, Next: "/", Action: "./login", Password: password})
+			loginBodies = append(loginBodies, lrec.Body.String())
+			for _, line := range visibleLines(lrec.Body.String()) {
+				if lang.HasHangul(line) {
+					left = append(left, "login: "+line)
+				}
 			}
 		}
 	}

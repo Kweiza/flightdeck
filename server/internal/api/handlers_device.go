@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -31,6 +32,9 @@ type DeviceCodeResponse struct {
 	VerificationURI string    `json:"verification_uri"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	IntervalSeconds int       `json:"interval_seconds"`
+	// InviteBound 는 요청의 invite(초대 링크 토큰)로 이 코드를 그 초대에 묶었다는 것이다 - 가입 화면이 이 기기를 「함께 승인할 기기」로
+	// 보인다. 칸이 없으면(옛 판 서버) 초대를 모른다는 뜻이다(fd login --invite 가 그것으로 가른다).
+	InviteBound bool `json:"invite_bound,omitempty"`
 	// ★ machine_hint 를 걷었는지 · 그 까닭은 싣지 않는다(자격증명 이전 응답이다 - store.DeviceCodeGrant.HintDropped). 싣으면 아무 기기
 	// id 나 적어 그 행이 철회됐는지 · 토큰이 달렸는지를 묻는 길이 된다. 까닭은 인증된 승인 화면이 본다(store.PreviewDeviceCode).
 }
@@ -42,7 +46,7 @@ func (s *server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// ★ 원장 Tx 를 열기 전에 요청자별 발급 한도와 전역 발급 속도를 잰다(device_limit.go).
-	ip := deviceRequester(r, s.opt.TLS)
+	ip := requesterKey(r, s.opt.TLS)
 	if !s.deviceIssue.allow(ip) {
 		s.met.incRateLimited()
 		s.writeError(w, r, Classified{Status: http.StatusTooManyRequests, Code: "device_code_rate_limited",
@@ -59,13 +63,15 @@ func (s *server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 		Name        string `json:"name" nul:"text"`
 		MachineHint string `json:"machine_hint"`
 		Proof       string `json:"proof"`
+		// Invite 는 초대 링크의 토큰이다(fd login --invite). 틀린 · 끝난 초대는 404 invite_refused 하나다(store.ErrInviteRefused).
+		Invite string `json:"invite"`
 	}
 	if !s.decode(w, r, &req) {
 		return
 	}
 	g, err := s.st.CreateDeviceCode(r.Context(), store.DeviceCodeRequest{
-		Name: req.Name, MachineHint: req.MachineHint, Proof: req.Proof, IP: ip,
-	}, s.now())
+		Name: req.Name, MachineHint: req.MachineHint, Proof: req.Proof, IP: ip, Invite: strings.TrimSpace(req.Invite),
+	}, s.now)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -73,7 +79,7 @@ func (s *server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	s.writeJSON(w, r, http.StatusCreated, DeviceCodeResponse{
 		DeviceCode: g.DeviceCode, UserCode: g.UserCode, VerificationURI: DeviceVerifyPath,
-		ExpiresAt: g.ExpiresAt, IntervalSeconds: int(g.Interval / time.Second),
+		ExpiresAt: g.ExpiresAt, IntervalSeconds: int(g.Interval / time.Second), InviteBound: g.InviteBound,
 	})
 }
 
@@ -111,7 +117,7 @@ func (s *server) handleDeviceToken(w http.ResponseWriter, r *http.Request) {
 			Message: "교환을 알린 간격보다 자주 물었다", Guidance: "간격을 늘려 다시 물어라(RFC 8628 slow_down)."})
 		return
 	}
-	g, err := s.st.ExchangeDeviceCode(r.Context(), req.DeviceCode, req.Origin, req.Proof, s.now())
+	g, err := s.st.ExchangeDeviceCode(r.Context(), req.DeviceCode, req.Origin, req.Proof, s.now)
 	if err != nil {
 		s.fail(w, r, err)
 		return

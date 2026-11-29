@@ -128,10 +128,10 @@ func TestLoginRejectsWrongTokenWithoutEcho(t *testing.T) {
 	var gotView LoginView
 	h := NewServer(nil, Options{
 		Token: "s3cret",
-		LoginScreen: func(w http.ResponseWriter, r *http.Request, v LoginView) {
+		Screens: loginScreens(func(w http.ResponseWriter, r *http.Request, v LoginView) {
 			gotView = v
 			w.WriteHeader(http.StatusUnauthorized)
-		},
+		}),
 	})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {"wrong-guess"}}))
@@ -251,9 +251,9 @@ func TestLogoutRefusesCrossSite(t *testing.T) {
 func TestLoginRetryAfterWrongTokenIsNotConflated(t *testing.T) {
 	h := NewServer(nil, Options{
 		Token: "s3cret",
-		LoginScreen: func(w http.ResponseWriter, r *http.Request, v LoginView) {
+		Screens: loginScreens(func(w http.ResponseWriter, r *http.Request, v LoginView) {
 			w.WriteHeader(http.StatusUnauthorized)
-		},
+		}),
 	})
 
 	// ① 틀린 토큰 — 401
@@ -346,10 +346,10 @@ func TestLoginFormActionReachesLoginRoute(t *testing.T) {
 			var action string
 			h := NewServer(nil, Options{
 				Token: "s3cret",
-				LoginScreen: func(w http.ResponseWriter, r *http.Request, v LoginView) {
+				Screens: loginScreens(func(w http.ResponseWriter, r *http.Request, v LoginView) {
 					action = v.Action // login.gohtml 의 action="{{.Action}}" 이 찍는 값
 					w.WriteHeader(http.StatusUnauthorized)
-				},
+				}),
 			})
 			req := httptest.NewRequest(c.method, c.doc, nil)
 			req.RemoteAddr = "203.0.113.9:1"
@@ -398,10 +398,10 @@ func TestLoginNextFoldsNonGET(t *testing.T) {
 	var got LoginView
 	h := NewServer(nil, Options{
 		Token: "s3cret",
-		LoginScreen: func(w http.ResponseWriter, r *http.Request, v LoginView) {
+		Screens: loginScreens(func(w http.ResponseWriter, r *http.Request, v LoginView) {
 			got = v
 			w.WriteHeader(http.StatusUnauthorized)
-		},
+		}),
 	})
 	req := httptest.NewRequest("POST", "/actions/reclaim?key=abc", nil)
 	req.RemoteAddr = "203.0.113.9:1"
@@ -512,10 +512,10 @@ func TestLoginTakesAReservedShapeSharedTokenBeforeTheCodeShape(t *testing.T) {
 	}
 
 	var view LoginView
-	h := NewServer(nil, Options{Token: tok, AuthMode: auth.ModeAccounts, LoginScreen: func(w http.ResponseWriter, _ *http.Request, v LoginView) {
+	h := NewServer(nil, Options{Token: tok, AuthMode: auth.ModeAccounts, Screens: loginScreens(func(w http.ResponseWriter, _ *http.Request, v LoginView) {
 		view = v
 		w.WriteHeader(http.StatusUnauthorized)
-	}})
+	})})
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {tok}}))
 	if rec.Code != http.StatusUnauthorized || len(rec.Result().Cookies()) != 0 || !strings.Contains(view.Error, "FD_TOKEN 은 화면 로그인에 못 쓴다") {

@@ -74,10 +74,10 @@ func TestBootstrapAdminOpensOnceAndOnlyWithNoAdmins(t *testing.T) {
 		}
 		// 꺼진 관리자도 센다 - 관리자를 끄고 부트스트랩을 다시 열어 FD_TOKEN 으로 새 관리자를 세우는 길을 안 만든다.
 		addAccount(t, s, "other-admin", auth.RoleAdmin)
-		if _, err := s.SetAccountDisabled(ctx, g.AccountID, true, "", authT0); err != nil {
+		if _, err := s.SetAccountDisabled(ctx, g.AccountID, true, Actor{}, At(authT0)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.SetAccountDisabled(ctx, "other-admin", true, "", authT0); refusalCode(err) != RefuseLastAdmin {
+		if _, err := s.SetAccountDisabled(ctx, "other-admin", true, Actor{}, At(authT0)); refusalCode(err) != RefuseLastAdmin {
 			t.Fatalf("마지막 관리자 끄기: %v", err)
 		}
 		if n, _ := s.AdminCount(ctx); n != 2 {
@@ -127,11 +127,11 @@ func TestLoginCodeIsOneTimeAndBecomesASession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.ExchangeLoginCode(ctx, "not-a-code", "ua", authT0); !errors.Is(err, ErrLoginCodeRefused) {
+		if _, err := s.ExchangeLoginCode(ctx, "not-a-code", "ua", At(authT0)); !errors.Is(err, ErrLoginCodeRefused) {
 			t.Fatalf("모양이 틀린 코드: %v", err)
 		}
 		// 로그인 코드는 그 자체로 화면 세션이 아니다(같은 표의 행이지만 쿠키 자리에서는 접두가 거른다 - auth.pick).
-		w, err := s.ExchangeLoginCode(ctx, g.Code, "Mozilla/5.0\x00\x1b[31m", authT0.Add(time.Minute))
+		w, err := s.ExchangeLoginCode(ctx, g.Code, "Mozilla/5.0\x00\x1b[31m", At(authT0.Add(time.Minute)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +142,7 @@ func TestLoginCodeIsOneTimeAndBecomesASession(t *testing.T) {
 		if err != nil || f.Role != auth.RoleAdmin || f.AccountID != g.AccountID || !f.ExpiresAt.Equal(authT0.Add(time.Minute+auth.SessionTTL)) {
 			t.Fatalf("세션 조회 %+v, %v", f, err)
 		}
-		if _, err := s.ExchangeLoginCode(ctx, g.Code, "ua", authT0.Add(2*time.Minute)); !errors.Is(err, ErrLoginCodeRefused) {
+		if _, err := s.ExchangeLoginCode(ctx, g.Code, "ua", At(authT0.Add(2*time.Minute))); !errors.Is(err, ErrLoginCodeRefused) {
 			t.Fatalf("같은 코드가 두 번 통했다: %v", err)
 		}
 		if _, err := s.WebSessionCredential(ctx, auth.Hash(g.Code)); !errors.Is(err, auth.ErrUnknown) {
@@ -155,7 +155,7 @@ func TestLoginCodeIsOneTimeAndBecomesASession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.ExchangeLoginCode(ctx, r.Code, "ua", authT0.Add(auth.LoginCodeTTL)); !errors.Is(err, ErrLoginCodeRefused) {
+		if _, err := s.ExchangeLoginCode(ctx, r.Code, "ua", At(authT0.Add(auth.LoginCodeTTL))); !errors.Is(err, ErrLoginCodeRefused) {
 			t.Fatalf("만료 시각의 코드가 통했다: %v", err)
 		}
 
@@ -186,14 +186,14 @@ func TestRecoverAdmin(t *testing.T) {
 		}
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		addAccount(t, s, "boss2", auth.RoleAdmin)
-		if _, err := s.SetAccountDisabled(ctx, "boss", true, "boss2", authT0); err != nil {
+		if _, err := s.SetAccountDisabled(ctx, "boss", true, Actor{}, At(authT0)); err != nil {
 			t.Fatal(err)
 		}
 		g, err := s.RecoverAdmin(ctx, "boss", authT0)
 		if err != nil || !g.Reenabled || g.AccountID != "boss" {
 			t.Fatalf("꺼진 관리자 복구 %+v, %v", g, err)
 		}
-		w, err := s.ExchangeLoginCode(ctx, g.Code, "", authT0.Add(time.Minute))
+		w, err := s.ExchangeLoginCode(ctx, g.Code, "", At(authT0.Add(time.Minute)))
 		if err != nil {
 			t.Fatalf("복구 코드가 안 바뀐다: %v", err)
 		}
@@ -222,55 +222,55 @@ func TestRevokeMachineAndDisableReachTheCredential(t *testing.T) {
 		// permit 이 거절하면 아무것도 안 바뀐다(트랜잭션이 되감긴다).
 		denied := errors.New("denied")
 		var gotOwner string
-		if _, err := s.RevokeMachine(ctx, "m-kim", func(owner string) error { gotOwner = owner; return denied }, "x", authT0); !errors.Is(err, denied) || gotOwner != "kim" {
+		if _, err := s.RevokeMachine(ctx, "m-kim", auth.Principal{}, func(_ auth.Principal, owner string) error { gotOwner = owner; return denied }, At(authT0)); !errors.Is(err, denied) || gotOwner != "kim" {
 			t.Fatalf("거절된 철회: %v (owner %q)", err, gotOwner)
 		}
 		if f, _ := s.DeviceCredential(ctx, auth.Hash(tok)); f.Revoked {
 			t.Fatalf("거절된 철회가 기록됐다")
 		}
-		if _, err := s.RevokeMachine(ctx, "m-ghost", func(owner string) error { gotOwner = owner; return denied }, "x", authT0); !errors.Is(err, denied) || gotOwner != "" {
+		if _, err := s.RevokeMachine(ctx, "m-ghost", auth.Principal{}, func(_ auth.Principal, owner string) error { gotOwner = owner; return denied }, At(authT0)); !errors.Is(err, denied) || gotOwner != "" {
 			t.Fatalf("없는 기기가 permit 보다 먼저 404 를 냈다(기기 id 를 캐 볼 수 있다): %v (owner %q)", err, gotOwner)
 		}
-		allow := func(string) error { return nil }
+		allow := func(auth.Principal, string) error { return nil }
 		var nf *NotFoundError
-		if _, err := s.RevokeMachine(ctx, "m-ghost", allow, "boss", authT0); !errors.As(err, &nf) || nf.Kind != NFMachine {
+		if _, err := s.RevokeMachine(ctx, "m-ghost", auth.Principal{AccountID: "boss"}, allow, At(authT0)); !errors.As(err, &nf) || nf.Kind != NFMachine {
 			t.Fatalf("없는 기기: %v", err)
 		}
-		if _, err := s.RevokeMachine(ctx, "m-old", allow, "boss", authT0); refusalCode(err) != RefuseNoDeviceToken {
+		if _, err := s.RevokeMachine(ctx, "m-old", auth.Principal{AccountID: "boss"}, allow, At(authT0)); refusalCode(err) != RefuseNoDeviceToken {
 			t.Fatalf("토큰 없는 기기: %v", err)
 		}
-		r, err := s.RevokeMachine(ctx, "m-kim", allow, "boss", authT0)
+		r, err := s.RevokeMachine(ctx, "m-kim", auth.Principal{AccountID: "boss"}, allow, At(authT0))
 		if err != nil || !r.Changed || r.AccountID != "kim" {
 			t.Fatalf("철회 %+v, %v", r, err)
 		}
 		if f, _ := s.DeviceCredential(ctx, auth.Hash(tok)); !f.Revoked {
 			t.Fatalf("철회가 다음 조회에 안 보인다")
 		}
-		if r, err := s.RevokeMachine(ctx, "m-kim", allow, "boss", authT0); err != nil || r.Changed {
+		if r, err := s.RevokeMachine(ctx, "m-kim", auth.Principal{AccountID: "boss"}, allow, At(authT0)); err != nil || r.Changed {
 			t.Fatalf("두 번째 철회는 쓰기 0 이어야 한다: %+v, %v", r, err)
 		}
 
 		// 계정 끄기 · 켜기.
 		tok2 := addDevice(t, s, "m-kim2", "kim", true)
-		if r, err := s.SetAccountDisabled(ctx, "kim", true, "boss", authT0); err != nil || !r.Changed {
+		if r, err := s.SetAccountDisabled(ctx, "kim", true, AccountActor("boss"), At(authT0)); err != nil || !r.Changed {
 			t.Fatalf("끄기 %+v, %v", r, err)
 		}
 		if f, _ := s.DeviceCredential(ctx, auth.Hash(tok2)); !f.Disabled {
 			t.Fatalf("계정 끄기가 기기 조회에 안 보인다")
 		}
-		if r, _ := s.SetAccountDisabled(ctx, "kim", true, "boss", authT0); r.Changed {
+		if r, _ := s.SetAccountDisabled(ctx, "kim", true, AccountActor("boss"), At(authT0)); r.Changed {
 			t.Fatalf("이미 꺼진 계정을 또 껐다고 했다")
 		}
-		if _, err := s.SetAccountDisabled(ctx, "boss", true, "boss", authT0); refusalCode(err) != RefuseLastAdmin {
+		if _, err := s.SetAccountDisabled(ctx, "boss", true, AccountActor("boss"), At(authT0)); refusalCode(err) != RefuseLastAdmin {
 			t.Fatalf("마지막 관리자 끄기: %v", err)
 		}
-		if r, err := s.SetAccountDisabled(ctx, "kim", false, "boss", authT0); err != nil || !r.Changed {
+		if r, err := s.SetAccountDisabled(ctx, "kim", false, AccountActor("boss"), At(authT0)); err != nil || !r.Changed {
 			t.Fatalf("켜기 %+v, %v", r, err)
 		}
 		if f, _ := s.DeviceCredential(ctx, auth.Hash(tok2)); f.Disabled {
 			t.Fatalf("켜기가 안 보인다")
 		}
-		if _, err := s.SetAccountDisabled(ctx, "ghost", true, "boss", authT0); !errors.As(err, &nf) || nf.Kind != NFAccount {
+		if _, err := s.SetAccountDisabled(ctx, "ghost", true, AccountActor("boss"), At(authT0)); !errors.As(err, &nf) || nf.Kind != NFAccount {
 			t.Fatalf("없는 계정 끄기: %v", err)
 		}
 		assertNoRawSecret(t, s, tok, tok2)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/buildinfo"
 )
 
@@ -38,6 +39,19 @@ type APIError struct {
 	Raw       string
 }
 
+// UpstreamError 는 서버 · 그 앞단이 미도달로 읽히는 상태(Unreachable)를 돌려준 것이다. ErrUnreachable 로 풀린다(아웃박스 · 캐시
+// 판정이 그대로 탄다). 상태를 값으로 두어, 서버 글을 실을 수 없는 자리(초대를 실은 요청, deviceCodeFailure)도 상태는 보인다.
+type UpstreamError struct {
+	Status int
+	Body   string // 가린 본문의 앞부분
+}
+
+func (e *UpstreamError) Error() string {
+	return fmt.Sprintf("%v: 상태 %d: %s", ErrUnreachable, e.Status, e.Body)
+}
+
+func (e *UpstreamError) Unwrap() error { return ErrUnreachable }
+
 func (e *APIError) Error() string {
 	msg := e.Message
 	if msg == "" {
@@ -59,8 +73,9 @@ func parseAPIError(status int, path string, raw []byte) *APIError {
 	e := &APIError{Status: status, Path: path, Raw: string(raw)}
 	var body errBody
 	if err := json.Unmarshal(raw, &body); err == nil {
-		e.Code, e.Message = body.Error.Code, body.Error.Message
-		e.Guidance, e.RequestID = body.Error.Guidance, body.Error.RequestID
+		// 풀어 낸 글도 다시 가린다 - JSON 이스케이프(`fdi\u005f…`)로 적힌 접두는 원문을 훑는 do 의 가림에 안 걸리고 여기서 원값이 된다.
+		e.Code, e.Message = body.Error.Code, auth.RedactTokens(body.Error.Message)
+		e.Guidance, e.RequestID = auth.RedactTokens(body.Error.Guidance), body.Error.RequestID
 	}
 	return e
 }
@@ -264,8 +279,12 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 		return nil, false, fmt.Errorf("%w: 응답 본문 읽기 실패: %v", ErrUnreachable, rerr)
 	}
 	if resp.StatusCode >= 400 {
+		// ★ 서버(또는 그 앞의 프록시)가 받은 비밀을 오류 본문에 되비춰도 터미널 · 셸 기록에 원값을 남기지 않는다 - 표준 입력으로 받은
+		// 초대 링크가 여기서 새면 `--invite -` 가 소용없다. 서버 글이 오류로 들어오는 자리는 여기 하나라 여기서 한 번 가린다(접두로
+		// 알아보는 토큰 전부: 기기 · 세션 · 로그인 코드 · 초대 · 재설정).
+		raw = []byte(auth.RedactTokens(string(raw)))
 		if Unreachable(nil, resp.StatusCode) {
-			return nil, false, fmt.Errorf("%w: 상태 %d: %s", ErrUnreachable, resp.StatusCode, clip(string(raw), 300))
+			return nil, false, &UpstreamError{Status: resp.StatusCode, Body: clip(string(raw), 300)}
 		}
 		return nil, false, parseAPIError(resp.StatusCode, path, raw)
 	}

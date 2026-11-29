@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 var loginCodeRe = regexp.MustCompile(`fdl_[0-9A-Za-z]{43}`)
@@ -49,7 +51,7 @@ func TestAdminBootstrapThenRecover(t *testing.T) {
 	if strings.Contains(errb.String(), second) {
 		t.Fatalf("로그(stderr)에 로그인 코드 원값이 실렸다")
 	}
-	if _, err := h.st.ExchangeLoginCode(context.Background(), second, "", time.Now()); err != nil {
+	if _, err := h.st.ExchangeLoginCode(context.Background(), second, "", store.At(time.Now())); err != nil {
 		t.Fatalf("recover 가 낸 코드가 안 바뀐다: %v", err)
 	}
 	if code, out := h.run("", "admin", "recover", "nobody", "--db", h.db); code != 1 || !strings.Contains(out, "계정") {

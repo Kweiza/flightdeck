@@ -16,6 +16,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 설정 판 2 · 토큰 파일 · 기기 로그인.
@@ -371,7 +372,7 @@ func runLoginApproving(t *testing.T, h *harness, env map[string]string, account 
 			if code == "" {
 				t.Fatalf("화면에 user_code 가 없다:\n%s", out.String())
 			}
-			if _, err := h.st.ApproveDeviceCode(ctx, code, account, time.Now().UTC()); err != nil {
+			if _, err := h.st.ApproveDeviceCode(ctx, code, store.AccountActor(account), store.At(time.Now().UTC())); err != nil {
 				t.Fatalf("승인 실패: %v", err)
 			}
 			approved = true
@@ -613,7 +614,7 @@ func TestLoginKeepsTheNewTokenWhenTheConfigWriteFails(t *testing.T) {
 	old := loginSleep
 	loginSleep = func(ctx context.Context, d time.Duration) error {
 		if !approved {
-			if _, err := h.st.ApproveDeviceCode(ctx, userCodeRE.FindString(out.String()), owner.AccountID, time.Now().UTC()); err != nil {
+			if _, err := h.st.ApproveDeviceCode(ctx, userCodeRE.FindString(out.String()), store.AccountActor(owner.AccountID), store.At(time.Now().UTC())); err != nil {
 				t.Fatalf("승인 실패: %v", err)
 			}
 			if err := os.Chmod(dir, 0o500); err != nil {

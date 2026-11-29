@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
@@ -450,6 +451,39 @@ func JudgeProjectRemoval(counts map[string]int) (bool, string) {
 	return true, "지울 수 있다 — 항목도 판단도 없다"
 }
 
+// RemovalPlan 은 ProjectRefCounts 의 셈을 지우기가 그 행에 하는 일로 나눈 것이다(0 인 셈은 안 싣는다). 셈 전체를 「함께 지워질
+// 행」이라고 보이면 남기는 event 와 남의 판단(judgment_foreign)까지 지워진다고 읽힌다.
+type RemovalPlan struct {
+	// Deleted 는 지우기가 지우는 행이다(삭제 루프가 도는 projectRefTables).
+	Deleted map[string]int
+	// Kept 는 지우지 않고 남기는 기록이다(event - 지웠다는 사실 자체가 거기 남는다).
+	Kept map[string]int
+	// Blocking 은 하나라도 있으면 지우기를 막는 셈이다(JudgeProjectRemoval 이 거절한다).
+	Blocking map[string]int
+}
+
+// removalBlockers 는 JudgeProjectRemoval 이 거절하는 셈이다. 둘이 어긋나지 않는지는 시험이 잰다
+// (TestRemovalPlanAgreesWithTheJudgeAndTheDeleteLoop).
+var removalBlockers = map[string]bool{"item": true, "judgment": true, "judgment_foreign": true}
+
+// PlanProjectRemoval 은 셈을 RemovalPlan 으로 나눈다. 순수 함수다. 막는 셈이 먼저고, 그다음 삭제 루프의 표(projectRefTables)면
+// 지우는 행, 그 밖(합성 키 event 등 루프가 안 보는 셈)은 남기는 기록이다 - 「지운다」는 루프의 목록에서만 나온다.
+func PlanProjectRemoval(counts map[string]int) RemovalPlan {
+	p := RemovalPlan{Deleted: map[string]int{}, Kept: map[string]int{}, Blocking: map[string]int{}}
+	for k, n := range counts {
+		switch {
+		case n <= 0:
+		case removalBlockers[k]:
+			p.Blocking[k] = n
+		case slices.Contains(projectRefTables, k):
+			p.Deleted[k] = n
+		default:
+			p.Kept[k] = n
+		}
+	}
+	return p
+}
+
 // RemovalRefusedError 는 RemoveProject 트랜잭션 **안에서** 다시 평가한 JudgeProjectRemoval
 // 이 거절했다는 뜻이다 — 호출 밖(service.RemoveProject)의 첫 판정과 이 트랜잭션 사이에
 // 원장이 바뀌었다(리뷰 #1: 대개 다른 세션이 fd add 로 항목을 새로 넣었다). 트랜잭션은
@@ -513,8 +547,14 @@ func (e *RemovalBlockedError) Unwrap() error { return e.Err }
 // 그대로 남는다 — 반드시 이 트랜잭션 **안**이어야 한다.
 //
 // ★ event 는 안 지운다 — projectRefTables 의 그 주석대로다.
-func (s *Store) RemoveProject(ctx context.Context, id string) error {
+//
+// by 는 지우는 주체다 - 쓰기 Tx 안에서 그 세션 · 역할을 다시 읽어 판정한다(RequireActor). 요청을 받은 뒤 강등 · 로그아웃이 먼저
+// 커밋됐으면 아무것도 안 지운다.
+func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Clock) error {
 	return s.Tx(ctx, func(t *Tx) error {
+		if _, err := t.RequireActor(by, atStamp(clock())); err != nil {
+			return err
+		}
 		// 지운다는 사실을 **먼저** 예약한다. 예약 이벤트는 롤백 뒤에도 흘러서
 		// 아래가 통째로 죽어도(재-판정 거절 포함) "무엇을 지우려 했나"가 원장에 남는다.
 		t.LogEvent("project.remove", id, "", map[string]any{"project": clip(id, 64)})

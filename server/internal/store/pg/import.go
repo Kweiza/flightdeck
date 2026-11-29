@@ -18,7 +18,8 @@ import (
 // ★ 표 목록(tables)은 이관 판(ImportVersion)의 표 · 칸을 손으로 적은 것이다. 이관은 그 목록이 그대로 맞는 판 범위
 // (ImportFloor..ImportVersion)만 받는다 - 범위 안 판끼리는 인덱스만 다르다. 표나 칸을 바꾸는 증분이 두 엔진에 함께 오르면 이
 // 목록도 같이 고치고, 그 증분은 인덱스만 더한 것이 아니므로 범위의 아래 끝이 그 판으로 오른다. 증분 020(계정 표 넷 · 행위자
-// 칸)이 그것이라 범위는 판 20 하나다 - 판 19 이하의 원본은 먼저 이 판의 fd 로 판을 올린다(sourceRefusal 이 그 명령을 준다).
+// 칸)과 021(암호 재설정 링크 표)이 그것이라 범위는 판 21 하나다 - 판 20 이하의 원본은 먼저 이 판의 fd 로 판을 올린다
+// (sourceRefusal 이 그 명령을 준다).
 // 손으로 적은 목록이 두 엔진의 살아 있는 카탈로그와 같은지는 import_test.go 가 잰다(칼럼 이름 · 순서 · 타입 · NOT NULL ·
 // 기본키 · identity).
 //
@@ -31,7 +32,7 @@ import (
 // 그 위 Steps 가 같은 뜻으로 닿는 판). 역이관이 내는 SQLite 파일이 이 판이고, 빈 Postgres 원장은 `fd migrate --to ImportVersion`
 // 이 이 판까지만 깐다. 이 수가 store.SchemaVersion 과 같은지는 import_test.go 가 잰다. 받는 판은 이 하나가 아니라 범위다
 // (Transferable).
-const ImportVersion = 20
+const ImportVersion = 21
 
 // ImportFloor 는 이관 · 역이관 · 대조가 받는 가장 낮은 판이다. ImportVersion 에서 아래로 인덱스만 더한 증분(IndexOnly)을 거슬러
 // 닿는 판이고, 기준선(BaselineVersion) 아래로는 내려가지 않는다 - Postgres 원장에는 그 아래 판이 없다.
@@ -39,7 +40,7 @@ const ImportVersion = 20
 // ★ 판 범위 규칙은 이것 하나다. 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 아래 판의 원장도 옮길 것(Tables)이 같고, 같은
 // 까닭으로 기록을 잃지 않고 내릴 수 있다(store 의 DownSteps). 그래서 원본과 대상의 판이 범위 안에서 서로 달라도 받는다: 범위가
 // 18-19 이던 동안은 판 18 에서 옮긴 SQLite 원장(표지가 있어 판을 못 올린다)을 판 19 로 오른 Postgres 원장과 맞대는 것이 그
-// 갈래였다. 증분 020 은 인덱스만 더한 것이 아니라 지금 범위는 판 20 하나다 - 옛 판에서 옮기다 선 배포는 그 판으로 마저 가거나
+// 갈래였다. 증분 020 · 021 은 인덱스만 더한 것이 아니라 지금 범위는 판 21 하나다 - 옛 판에서 옮기다 선 배포는 그 판으로 마저 가거나
 // 되돌아간다(README 「켜기 전에 섰을 때」). 인덱스가 받는 값의 상한(MaxBytes)은 이관의 사전 검사(ImportCell)가 범위 전체에 똑같이
 // 잰다 - 범위의 꼭대기가 그 인덱스를 갖기 때문이다.
 func ImportFloor() int { return floorOf(Steps, ImportVersion, BaselineVersion) }
@@ -100,8 +101,8 @@ type Column struct {
 	// `\x00` 네 글자를 담은 다른 이름과 같아지면 그 이름을 가리키던 행이 다른 행을 가리킨다. 바꿔 넣기는 자유 글에만이다.
 	// 표시는 이 카탈로그 한 곳이고, 기준선의 기본키 · UNIQUE · FK 칸을 빠짐없이 덮는지는 import_test.go 가 Postgres 카탈로그로 잰다.
 	Identifier bool
-	// Secret 은 비밀 칸이다: 암호 지문(account.password_hash)과 토큰 · 쿠키 · 기기 코드의 sha256(invite.token_hash ·
-	// machine.token_hash · web_session.id_hash · device_code.code_hash). 대조 · 사전 검사는 원값으로 하지만, 사람이 읽는 행 좌표
+	// Secret 은 비밀 칸이다: 암호 지문(account.password_hash)과 토큰 · 쿠키 · 기기 코드 · 재설정 링크의 sha256(invite.token_hash ·
+	// machine.token_hash · web_session.id_hash · device_code.code_hash · password_reset.token_hash). 대조 · 사전 검사는 원값으로 하지만, 사람이 읽는 행 좌표
 	// (KeyLabel · store 의 원장 칸 관문)에는 원값 대신 12자 지문(SecretMark)을, 바꾼 칸 기록의 키에는 전체 지문(SecretDigest)을
 	// 싣는다 - 이관 보고 · 오류 · 기록 파일은 터미널 · 로그 · 원본 옆 파일로 남는다. NUL 은 바꿔 넣지 않고 거절한다(FaultSecretNUL) - 바꾸면 바꾼 칸 기록이 그
 	// 원래 바이트를 담는다. 표시는 이 카탈로그 한 곳이고, 원장 백업이 안 싣는 비밀 칸(store 의 LedgerSecretColumns)도 이것을 읽는다.
@@ -225,8 +226,9 @@ func TableOf(name string) (Table, bool) {
 	return Table{}, false
 }
 
-// Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 의 계정 표는
-// 그것을 가리키는 표보다 앞에(account · invite · web_session), 기기를 가리키는 device_code 는 끝에 둔다. 읽기만 한다.
+// Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는
+// 그것을 가리키는 표보다 앞에(account · invite · web_session · password_reset), 기기를 가리키는 device_code 는 끝에 둔다.
+// 읽기만 한다.
 //
 // ★ 자기 참조(judgment.supersedes)는 순서로 못 푼다. 옮기기는 FK 검사를 커밋으로 미룬다(기준선의 FK 는 전부 DEFERRABLE 이다).
 func Tables() []Table { return tables }
@@ -240,6 +242,8 @@ var tables = []Table{
 		unique: []Unique{{Name: "invite_token_hash_key", Cols: []string{"token_hash"}}}},
 	{Name: "web_session", Cols: []Column{key(secret(txt("id_hash"))), ref(nn(txt("account_id"))), nn(txt("created_at")),
 		nn(txt("expires_at")), nn(txt("last_seen_at")), txt("user_agent")}},
+	{Name: "password_reset", Cols: []Column{key(secret(txt("token_hash"))), ref(nn(txt("account_id"))), ref(nn(txt("created_by"))),
+		nn(txt("created_at")), nn(txt("expires_at"))}},
 	{Name: "project", Cols: []Column{key(txt("id")), nn(txt("path")), txt("remote_url"), nn(txt("default_branch")),
 		txt("config"), txt("config_from_sha"), nn(txt("created_at")), txt("pinned_at"), txt("archived_at")}},
 	{Name: "machine", Cols: []Column{key(txt("id")), nn(txt("hostname")), nn(txt("first_seen")), nn(txt("last_seen")),

@@ -90,6 +90,7 @@ var wantTables = []string{
 	"landing_queue",          // SQLite 증분 003 — 랜딩 순서 큐
 	"landing_queue_resource", // SQLite 증분 008 — 줄 행이 자원 집합을 갖는다
 	"machine",
+	"password_reset", // 증분 021 - 암호 재설정 링크
 	"pick_eval",
 	"project",
 	"project_member", // SQLite 증분 014 — 루트가 멤버 프로젝트 명부를 갖는다
@@ -119,8 +120,8 @@ var sqliteOnlyTables = map[string]string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// 두 엔진을 함께 본다: PG 사다리의 선언 = wantTables(30), SQLite 의 선언 = wantTables + sqliteOnlyTables(32).
-// DESIGN 「데이터 모델」 절의 「테이블 N개」는 PG 의 30 이다(SQLite 의 32 는 옮기는 동안만 사는 사본의 수다).
+// 두 엔진을 함께 본다: PG 사다리의 선언 = wantTables(31), SQLite 의 선언 = wantTables + sqliteOnlyTables(33).
+// DESIGN 「데이터 모델」 절의 「테이블 N개」는 PG 의 31 이다(SQLite 의 33 은 옮기는 동안만 사는 사본의 수다).
 //
 // SQLite 의 살아 있는 DB `sqlite_master` 는 SQLite 의 선언 수보다 **4 큰** 수를 낸다(2026-09-16 운영 원장
 // mode=ro 사본 실측: 판 16 에서 31). 축이 **둘** 어긋나기 때문이다:

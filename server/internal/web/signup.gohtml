@@ -1,0 +1,42 @@
+{{/* 초대 가입 화면(screen.Signup). 틀은 screen_base.gohtml 이다.
+
+     ★ action 이 비면 속성을 안 쓴다(formAction) - 문서 URL(/invite/<토큰>)로 제출된다. 경로에 토큰이 있어 api 가 값을 안 박는다.
+     ★ 암호는 다시 채우지 않는다. 다시 채우는 것은 로그인 이름 · 표시 이름뿐이다.
+     ★ 기기 승인 라디오는 「승인하지 않는다」가 기본이고, 기기는 하나도 미리 골라 두지 않는다 - 사람이 터미널에 뜬 코드와 같은 것을
+       골라야 그 한 건만 승인된다. 미리 골라 두면 코드를 맞춰 보지 않은 클릭 한 번이 남의 기기를 승인한다. */}}
+{{define "title"}}flightdeck - 가입{{end}}
+
+{{define "body"}}
+<main>
+  <h1>flightdeck 가입</h1>
+  <p class="sub">역할: {{template "role" .Role}} · 초대 만료: {{at .ExpiresAt}}</p>
+  {{template "error" .Error}}
+  <form method="post"{{template "formAction" .Action}} class="stack">
+    <label>로그인 이름
+      <input type="text" name="login" value="{{.Login}}" autocomplete="username" autocapitalize="none"
+             autofocus required spellcheck="false">
+    </label>
+    <label>표시 이름
+      <input type="text" name="display_name" value="{{.DisplayName}}" autocomplete="name">
+    </label>
+    <label>암호
+      <input type="password" name="password" autocomplete="new-password" required>
+    </label>
+    <label>암호 다시
+      <input type="password" name="password2" autocomplete="new-password" required>
+    </label>
+    {{if .Devices}}
+    <fieldset>
+      <legend>가입하며 함께 승인할 기기</legend>
+      <p class="hint">터미널에 뜬 코드와 같은 것만 고른다. 모르는 코드는 고르지 않는다.</p>
+      <label class="choice"><input type="radio" name="device" value="" checked> 승인하지 않는다</label>
+      {{range .Devices}}
+      <label class="choice"><input type="radio" name="device" value="{{.UserCode}}">
+        <span><span class="mono">{{.UserCode}}</span> · {{.Name}} · <span class="mono">{{.IP}}</span> · {{at .RequestedAt}} 요청</span></label>
+      {{end}}
+    </fieldset>
+    {{end}}
+    <button type="submit">가입한다</button>
+  </form>
+</main>
+{{end}}

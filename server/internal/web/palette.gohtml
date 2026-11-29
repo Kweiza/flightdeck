@@ -1,0 +1,10 @@
+{{/* palette 는 모든 화면(대시보드 · 계정 화면)이 함께 쓰는 색 토큰이다. <style> 안에서 부른다.
+     ★ 한 자리다 - 화면마다 :root 를 따로 적으면 어두운 모드 값이 화면마다 표류한다. */}}
+{{define "palette"}}
+:root { color-scheme: light dark; --bg:#fbfbfa; --fg:#1c1b19; --dim:#5f5c56; --line:#e0ddd6;
+        --card:#ffffff; --warn:#8a5a00; --crit:#8f1d1d; --ok:#1f6b3a; --accent:#2f5fb3; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#16181c; --fg:#e6e4e0; --dim:#9a978f; --line:#2c3037; --card:#1c1f24;
+          --warn:#e0a33a; --crit:#f08a8a; --ok:#77d39b; --accent:#8fb2f0; }
+}
+{{end}}

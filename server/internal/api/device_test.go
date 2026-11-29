@@ -55,7 +55,7 @@ func TestDeviceCodeFlowOverHTTP(t *testing.T) {
 	if w := poll(""); w.Code != http.StatusConflict || errorOf(t, w)["code"] != "authorization_pending" {
 		t.Fatalf("승인 전 교환 %d %s", w.Code, w.Body.String())
 	}
-	if _, err := e.st.ApproveDeviceCode(context.Background(), code.UserCode, kim.AccountID, time.Now().UTC()); err != nil {
+	if _, err := e.st.ApproveDeviceCode(context.Background(), code.UserCode, store.AccountActor(kim.AccountID), store.At(time.Now().UTC())); err != nil {
 		t.Fatal(err)
 	}
 	// 같은 멱등 키로 두 번 보낸다 - 멱등 표에 들어갔다면 둘째가 첫 응답(토큰 원값)을 재생한다.

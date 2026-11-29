@@ -204,9 +204,13 @@ func isWrite(method string) bool {
 //
 // 메서드·경로·본문 셋을 전부 넣는다. 키만 보면 클라이언트가 키를 재사용했을 때
 // **다른 요청에 남의 응답을 돌려주게 된다** — 그것이 이 축의 유일한 위험이다.
+//
+// 메서드와 경로는 받은 글자 그대로다(경로는 이스케이프된 꼴). 같은 지문이면 mux 가 같은 라우트를 골라야 재생의 인가 재판정
+// (ReplayRule)이 처음 처리와 같은 갈래로 간다 - mux 는 메서드의 대소문자를 가르므로(`patch` 는 `PATCH` 라우트가 아니다) 접어
+// 넣으면 다른 라우트로 간 재시도가 관리자 쓰기의 옛 성공을 받는다.
 func Fingerprint(method, path string, body []byte) string {
 	h := sha256.New()
-	h.Write([]byte(strings.ToUpper(method)))
+	h.Write([]byte(method))
 	h.Write([]byte{0})
 	h.Write([]byte(path))
 	h.Write([]byte{0})

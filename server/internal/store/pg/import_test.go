@@ -767,15 +767,20 @@ func TestIndexOnly(t *testing.T) {
 }
 
 // 이관 판 범위는 ImportFloor 하나에서 온다: 이관 판에서 아래로 인덱스만 더한 증분을 거슬러 닿는 판이고 기준선 아래로는 안 간다. 지금
-// 꼭대기 증분 020 이 표 · 칸을 더했으므로(계정 표 넷 · 행위자 칸) 범위는 판 20 하나다 - 그 아래 019 가 인덱스만 더한 것이어도
-// 020 에서 선다.
+// 꼭대기 증분 021 이 표를 더했으므로(암호 재설정 링크 표) 범위는 이관 판 하나다 - 그 아래 020 도 표 · 칸을 더했고(계정 표 넷 ·
+// 행위자 칸) 019 만 인덱스를 더했다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
-	if got := pg.ImportFloor(); got != 20 || pg.BaselineVersion != 18 || pg.ImportVersion != 20 {
-		t.Fatalf("ImportFloor = %d(기준선 %d, 이관 판 %d) - 판 20 하나여야 한다", got, pg.BaselineVersion, pg.ImportVersion)
+	top := pg.Steps[len(pg.Steps)-1].To
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportVersion != top || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 꼭대기 판 하나여야 한다",
+			got, pg.BaselineVersion, pg.ImportVersion, top)
 	}
-	for v, want := range map[int]bool{18: false, 19: false, 20: true, 21: false} {
-		if got := pg.Transferable(v); got != want {
-			t.Errorf("Transferable(%d) = %v(기대 %v)", v, got, want)
+	for _, c := range []struct {
+		v    int
+		want bool
+	}{{pg.BaselineVersion, false}, {pg.ImportVersion - 1, false}, {pg.ImportVersion, true}, {pg.ImportVersion + 1, false}} {
+		if got := pg.Transferable(c.v); got != c.want {
+			t.Errorf("Transferable(%d) = %v(기대 %v)", c.v, got, c.want)
 		}
 	}
 	for _, s := range pg.Steps {
@@ -810,7 +815,8 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	}
 }
 
-// 비밀 칸 표시(Column.Secret)는 이름이 `_hash` 로 끝나는 칸 전부이고 그것뿐이다 - 암호 지문 · 토큰 · 쿠키 · 기기 코드의 sha256.
+// 비밀 칸 표시(Column.Secret)는 이름이 `_hash` 로 끝나는 칸 전부이고 그것뿐이다 - 암호 지문 · 토큰 · 쿠키 · 기기 코드 · 재설정
+// 링크의 sha256.
 // 새 해시 칸이 표시 없이 들어오면 그 원값이 행 좌표 · 오류 · 바꾼 칸 기록으로 나간다.
 func TestSecretColumnsAreTheHashColumns(t *testing.T) {
 	var marked, hashes []string
@@ -824,7 +830,8 @@ func TestSecretColumnsAreTheHashColumns(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"account.password_hash", "invite.token_hash", "machine.token_hash", "web_session.id_hash", "device_code.code_hash"}
+	want := []string{"account.password_hash", "invite.token_hash", "machine.token_hash", "web_session.id_hash",
+		"password_reset.token_hash", "device_code.code_hash"}
 	if !slices.Equal(marked, hashes) || len(marked) != len(want) {
 		t.Fatalf("비밀 칸 %v, `_hash` 칸 %v (기대 %v)", marked, hashes, want)
 	}

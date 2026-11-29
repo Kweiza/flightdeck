@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +15,8 @@ import (
 // 사라지고 행은 그대로이며, 다시 올리면 같은 인덱스가 선다. 그 아래로는 거절하고 아무것도 안 바꾼다.
 
 // 내릴 수 있는 증분은 인덱스만 더한 것뿐이다. SQLite 증분 가운데 지금은 019 하나이고, 두 엔진의 019 가 같은 인덱스를 더한다.
-// 그 위의 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰므로 내리지 않는다 - 판 20 원장은 19 로 못 내린다.
+// 그 위의 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를 더하므로 내리지 않는다 - 판 20 원장은
+// 19 로, 판 21 원장은 20 으로 못 내린다. 19 위의 판마다 그 판의 증분에서 선다(위에서부터 처음 만나는 인덱스만이 아닌 증분).
 func TestDownStepsLowerOnlyIndexOnlySteps(t *testing.T) {
 	var downable []int
 	for _, m := range migrations {
@@ -44,17 +46,20 @@ func TestDownStepsLowerOnlyIndexOnlySteps(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].To != 19 {
 		t.Fatalf("19→18: %v, %v", got, err)
 	}
-	for _, c := range []struct {
+	type refusal struct {
 		from, to int
 		want     string
-	}{
+	}
+	refusals := []refusal{
 		{19, 17, "증분 18"},
-		{20, 19, "증분 20"},
-		{20, 18, "증분 20"},
 		{19, 19, "더 낮은 판으로만"},
 		{18, 19, "더 낮은 판으로만"},
 		{2, 1, "증분 2"},
-	} {
+	}
+	for v := 20; v <= SchemaVersion; v++ {
+		refusals = append(refusals, refusal{v, v - 1, fmt.Sprintf("증분 %d", v)}, refusal{v, 18, fmt.Sprintf("증분 %d", v)})
+	}
+	for _, c := range refusals {
 		if _, err := DownSteps(c.from, c.to, migrations); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%d→%d 를 받았거나 사유가 다르다(기대 %q): %v", c.from, c.to, c.want, err)
 		}
@@ -84,7 +89,7 @@ func downFacts(t *testing.T, s *Store) (version int, row19 int, index bool, even
 }
 
 // 두 엔진에서: 판 19 원장을 18 로 내리면 그 인덱스와 판 19 행만 사라지고 행은 그대로다. 더 내리기(17)는 거절하고 아무것도 안
-// 바꾼다. 다시 올리면 같은 인덱스가 선다. 판 20 으로 올린 원장은 19 로도 못 내린다(증분 020 은 인덱스만 더한 것이 아니다).
+// 바꾼다. 다시 올리면 같은 인덱스가 선다. 19 위로 올린 원장은 한 판도 못 내린다(증분 020 · 021 은 인덱스만 더한 것이 아니다).
 func TestMigrateDownIsLossless(t *testing.T) {
 	ctx := context.Background()
 	for _, eng := range []string{"sqlite", "postgres"} {
@@ -134,13 +139,15 @@ func TestMigrateDownIsLossless(t *testing.T) {
 				t.Fatalf("다시 올린 뒤: 판 %d · 판 19 행 %d · 인덱스 %v · 이벤트 %d", v, r, idx, n)
 			}
 
-			// 판 20 은 내리지 않는다 - 거절하고 아무것도 안 바꾼다(인덱스 · 판 19 행 · 행 그대로).
-			up(SchemaVersion)
-			if err := MigrateTo(ctx, path, 19, quietLog()); err == nil || !strings.Contains(err.Error(), "증분 20") {
-				t.Fatalf("20→19 를 받았거나 사유가 다르다: %v", err)
-			}
-			if v, r, idx, n := downFacts(t, s); v != SchemaVersion || r != 1 || !idx || n != 1 {
-				t.Fatalf("20→19 를 거절했는데 원장이 바뀌었다: 판 %d · 판 19 행 %d · 인덱스 %v · 이벤트 %d", v, r, idx, n)
+			// 19 위의 판은 내리지 않는다 - 판마다 한 판 내리기를 거절하고 아무것도 안 바꾼다(인덱스 · 판 19 행 · 행 그대로).
+			for v := 20; v <= SchemaVersion; v++ {
+				up(v)
+				if err := MigrateTo(ctx, path, v-1, quietLog()); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("증분 %d", v)) {
+					t.Fatalf("%d→%d 를 받았거나 사유가 다르다: %v", v, v-1, err)
+				}
+				if got, r, idx, n := downFacts(t, s); got != v || r != 1 || !idx || n != 1 {
+					t.Fatalf("%d→%d 를 거절했는데 원장이 바뀌었다: 판 %d · 판 19 행 %d · 인덱스 %v · 이벤트 %d", v, v-1, got, r, idx, n)
+				}
 			}
 		})
 	}

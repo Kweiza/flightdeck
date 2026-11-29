@@ -113,8 +113,9 @@ func TestFingerprintSeparatesFields(t *testing.T) {
 	if a == b {
 		t.Fatal("경로와 본문의 경계가 옮겨진 두 요청이 같은 지문이다")
 	}
-	if Fingerprint("post", "/a", nil) != Fingerprint("POST", "/a", nil) {
-		t.Fatal("메서드 대소문자는 같은 요청이어야 한다")
+	// 메서드 대소문자는 다른 요청이다 - mux 가 가르는 것을 지문이 접으면 다른 라우트로 간 재시도가 처음 응답을 받는다.
+	if Fingerprint("post", "/a", nil) == Fingerprint("POST", "/a", nil) {
+		t.Fatal("메서드 대소문자가 다른 두 요청이 같은 지문이다")
 	}
 	if Fingerprint("POST", "/a", []byte("1")) == Fingerprint("POST", "/a", []byte("2")) {
 		t.Fatal("본문이 다르면 지문이 달라야 한다")

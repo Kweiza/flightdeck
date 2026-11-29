@@ -1,0 +1,125 @@
+package auth
+
+import (
+	"errors"
+	"time"
+)
+
+// 계정 화면의 주체 판정 - 가입 · 재설정 뒤의 화면(기기 승인 · 관리)이 누구에게 열리는가, 그리고 쓰기 Tx 안에서 그 주체를 지금 사실로
+// 다시 재는 판정(설계 「계정 · 토큰 · 행위자」 · 관리자 화면).
+//
+// ★ 판정이 둘인 까닭. 게이트의 주체(Principal)는 요청이 들어올 때 읽은 것이다. 관리자 쓰기는 그 뒤 쓰기 잠금을 기다리는데, 그사이
+// 다른 관리자의 강등 · 끄기 · 로그아웃 · 재설정이 먼저 커밋될 수 있다 - 요청을 받을 때 관리자였다는 사실이 쓸 때도 관리자라는
+// 보장이 아니다. 그래서 (1) 표면 판정(JudgeAccountScreen)은 요청 앞에서 빨리 거르고, (2) 쓰기 Tx 안에서 그 주체의 지금 사실을 읽어
+// (store 의 Tx.ActorNow → JudgeActorNow) **같은 표면 판정을 다시** 부른다. 판정 함수는 하나다 - 두 자리가 따로 규칙을 적지 않는다.
+
+// ScreenNeed 는 계정 화면이 요구하는 주체다.
+type ScreenNeed int
+
+const (
+	// NeedAccount 는 계정 세션(화면 로그인)이면 된다 - 기기 승인 화면.
+	NeedAccount ScreenNeed = iota + 1
+	// NeedAdmin 은 관리자 계정의 세션이어야 한다 - 관리 화면과 그 쓰기.
+	NeedAdmin
+)
+
+// ScreenVerdict 는 계정 화면 판정이다. OK 가 거짓이면 Code · Reason 을 채운다.
+type ScreenVerdict struct {
+	OK bool
+	// Login 이 참이면 로그인하면 풀린다(계정이 없는 화면 주체 - 무인증 · FD_TOKEN 쿠키). 표면은 401 과 로그인 폼을 낸다. 거짓이면 403 이다.
+	Login  bool
+	Code   string
+	Reason string
+}
+
+// 계정 화면 거절 사유(ScreenVerdict.Code).
+const (
+	CodeAccountLoginRequired = "account_login_required"
+	CodeAccountScreenOnly    = "account_screen_only"
+	CodeAdminOnly            = "admin_only"
+)
+
+// JudgeAccountScreen 은 이 주체가 그 계정 화면을 쓸 수 있는가다. 순수 함수다.
+//
+// ★ **화면 세션(KindWeb)만 받는다.** 관리자 계정의 기기 토큰(KindDevice)도 거절한다: 기기 토큰은 훅 · MCP 가 쥐는 값이라, 그것을
+// 훔친 쪽이 초대 · 재설정 링크를 찍어 내거나 남의 기기를 승인하는 길이 되면 안 된다. 초대 · 승인 · 재설정 · 역할의 「누가」 는
+// 계정이어야 원장에 남는다(invite.created_by 는 NOT NULL 외래 키다) - 계정이 없는 주체(전환 단계의 FD_TOKEN · 무인증)도 거절한다.
+// REST 표면(전환 주체는 옛 동작)은 이 판정을 안 탄다.
+func JudgeAccountScreen(p Principal, need ScreenNeed) ScreenVerdict {
+	if p.Kind != KindWeb || p.AccountID == "" {
+		switch p.Kind {
+		case "", KindShared, KindAnonymous:
+			return ScreenVerdict{Login: true, Code: CodeAccountLoginRequired,
+				Reason: "이 화면은 계정으로 로그인해야 쓴다 - 로그인 이름 · 암호로 들어와라"}
+		}
+		return ScreenVerdict{Code: CodeAccountScreenOnly,
+			Reason: "이 화면은 브라우저의 계정 로그인으로만 쓴다 - 기기 토큰 · 부트스트랩 토큰으로는 못 쓴다"}
+	}
+	if need == NeedAdmin && p.Role != RoleAdmin {
+		return ScreenVerdict{Code: CodeAdminOnly, Reason: "관리자만 한다"}
+	}
+	return ScreenVerdict{OK: true, Reason: "계정 세션이다"}
+}
+
+// ActorFact 는 쓰기 Tx 안에서 다시 읽은 주체의 지금 사실이다(store 의 Tx.ActorNow 가 채운다).
+type ActorFact struct {
+	// AccountFound 는 그 계정 행이 있는가다. Role · Disabled 는 있을 때만 뜻이 있다.
+	AccountFound bool
+	Role         string
+	Disabled     bool
+	// SessionFound · SessionExpires 는 주체가 화면 세션(Principal.WebSession)일 때의 그 행이다.
+	SessionFound   bool
+	SessionExpires time.Time
+	// MachineLive 는 주체가 기기 토큰(Principal.MachineID)일 때 그 기기가 철회되지 않았는가다.
+	MachineLive bool
+}
+
+// ErrActorGone 은 요청을 받은 뒤 그 주체의 자격증명이 사라졌다는 것이다(로그아웃 · 재설정으로 세션이 지워졌다 · 만료 · 기기 철회 ·
+// 계정 끄기 · 계정 없음). 그 쓰기는 아무것도 안 바꾸고 거절된다.
+var ErrActorGone = errors.New("요청을 받은 뒤 이 로그인이 끝났다(로그아웃 · 재설정 · 철회 · 계정 끄기) - 다시 로그인해라")
+
+// JudgeActorNow 는 요청 때의 주체를 쓰기 Tx 안에서 읽은 지금 사실로 갈음한다. 순수 함수다.
+//
+// 계정이 없는 주체(전환 단계의 FD_TOKEN · 무인증 · 서버 안 명령)는 다시 읽을 원장 행이 없어 그대로다 - 그 주체의 힘은 원장이 아니라
+// 서버 설정이 정한다. 계정 주체는 역할을 지금 값으로 바꾸고, 세션 · 기기가 사라졌거나 계정이 꺼졌으면 ErrActorGone 이다.
+func JudgeActorNow(p Principal, f ActorFact, now time.Time) (Principal, error) {
+	if p.AccountID == "" {
+		return p, nil
+	}
+	if !f.AccountFound || f.Disabled {
+		return Principal{}, ErrActorGone
+	}
+	if p.WebSession != "" && (!f.SessionFound || !now.Before(f.SessionExpires)) {
+		return Principal{}, ErrActorGone
+	}
+	if p.MachineID != "" && !f.MachineLive {
+		return Principal{}, ErrActorGone
+	}
+	p.Role = f.Role
+	return p, nil
+}
+
+// ScreenRefusedError 는 계정 화면 · 관리자 쓰기 판정의 거절이다. 쓰기 Tx 안의 재판정(store.Actor.Permit)이 이것을 내고, 표면이 Verdict
+// 로 상태 코드(Login 이면 401, 아니면 403)와 사유를 고른다.
+type ScreenRefusedError struct{ Verdict ScreenVerdict }
+
+func (e *ScreenRefusedError) Error() string { return e.Verdict.Reason }
+
+// RequireScreen 은 JudgeAccountScreen 을 오류로 옮긴 판정이다 - store.Actor.Permit 에 그대로 꽂는다. 표면 앞의 판정과 쓰기 Tx 안의
+// 재판정이 같은 함수를 부른다.
+func RequireScreen(need ScreenNeed) func(Principal) error {
+	return func(p Principal) error {
+		if v := JudgeAccountScreen(p, need); !v.OK {
+			return &ScreenRefusedError{Verdict: v}
+		}
+		return nil
+	}
+}
+
+// RequireAdmin 은 REST 관리자 쓰기(전환 단계의 FD_TOKEN · 무인증도 관리자다 - Principal.Admin)의 재판정이다.
+func RequireAdmin(p Principal) error {
+	if !p.Admin() {
+		return &ScreenRefusedError{Verdict: ScreenVerdict{Code: CodeAdminOnly, Reason: "관리자만 한다"}}
+	}
+	return nil
+}

@@ -118,7 +118,7 @@ func newEnvOn(t *testing.T, eng freshstore.Engine, tune func(*Options)) *env {
 	}
 	srv := newServer(svc, opt)
 	return &env{
-		t: t, srv: srv, h: srv.chain(srv.routes()),
+		t: t, srv: srv, h: srv.handler(),
 		st: st, svc: svc, logs: logs, dbPath: dbPath, repo: repo,
 	}
 }

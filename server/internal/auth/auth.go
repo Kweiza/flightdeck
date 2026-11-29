@@ -65,7 +65,16 @@ const (
 	// LoginCode 는 일회용 로그인 코드다(부트스트랩 · 복구가 낸다). 로그인 폼에 붙여 넣으면 세션 쿠키로 한 번 바뀌고 사라진다.
 	// 원장에서는 세션 쿠키와 같은 표(web_session)의 행이다 - 아직 브라우저에 안 건넨 세션이다. 쿠키로는 못 쓴다(접두가 다르다).
 	LoginCode TokenKind = "fdl_"
+	// InviteToken 은 초대 링크(`/invite/<토큰>`)의 비밀이다. 원장에는 sha256(invite.token_hash). 가입 화면에서 한 번 쓰고 끝난다.
+	InviteToken TokenKind = "fdi_"
+	// ResetToken 은 암호 재설정 링크(`/reset/<토큰>`)의 비밀이다. 원장에는 sha256(password_reset.token_hash). 로그인 코드와 **따로**
+	// 둔다 - 로그인 코드는 세션 하나를 열 뿐이지만 재설정은 암호를 바꾸고 그 계정의 다른 세션을 모두 끝낸다(힘이 다르다). 옛 판이
+	// 읽는 표(web_session)에 이 행을 두지 않으므로 옛 판의 /login 은 이 값을 모른다.
+	ResetToken TokenKind = "fdr_"
 )
+
+// tokenKinds 는 예약한 접두 전부다 - 꼴 판정(KindOf)과 FD_TOKEN 겹침 경고(SharedTokenCollides)가 같은 목록을 본다.
+var tokenKinds = []TokenKind{DeviceToken, SessionToken, LoginCode, InviteToken, ResetToken}
 
 // tokenBody 는 접두 뒤 글자 수다: 32바이트 난수를 base62 로 적은 길이(⌈256 / log2 62⌉ = 43). 앞을 0 으로 채워 늘 같다.
 const tokenBody = 43
@@ -91,7 +100,7 @@ func NewToken(k TokenKind) (string, error) {
 
 // KindOf 는 값이 어느 종류의 **모양**인가다. 접두 + base62 43글자가 아니면 거짓이다 - 원장 조회 전에 거른다.
 func KindOf(v string) (TokenKind, bool) {
-	for _, k := range []TokenKind{DeviceToken, SessionToken, LoginCode} {
+	for _, k := range tokenKinds {
 		body, ok := strings.CutPrefix(v, string(k))
 		if !ok {
 			continue
@@ -105,6 +114,36 @@ func KindOf(v string) (TokenKind, bool) {
 			}
 		}
 		return k, true
+	}
+	return "", false
+}
+
+// RedactTokens 는 글 안의 토큰 꼴(예약 접두 + base62 본문)을 접두만 남기고 가린다. 순수 함수다. 하류 오류 문장(메일 전송 실패 등)이
+// 링크 · 토큰을 실어 와도 로그에는 접두 뒤가 남지 않는다.
+func RedactTokens(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		k, ok := kindAt(s[i:])
+		if !ok {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		b.WriteString(string(k) + "…")
+		i += len(k)
+		for i < len(s) && strings.IndexByte(base62, s[i]) >= 0 {
+			i++
+		}
+	}
+	return b.String()
+}
+
+// kindAt 은 s 가 예약 접두로 시작하는가다.
+func kindAt(s string) (TokenKind, bool) {
+	for _, k := range tokenKinds {
+		if strings.HasPrefix(s, string(k)) {
+			return k, true
+		}
 	}
 	return "", false
 }
@@ -153,16 +192,12 @@ func SecretOf(sharedToken, v string) TokenKind {
 	return k
 }
 
-// SharedTokenCollides 는 FD_TOKEN 이 이 판이 예약한 접두(fdd_ · fds_ · fdl_)로 시작하는가다. 순수 함수다. 겹쳐도 통한다(pick 의
+// SharedTokenCollides 는 FD_TOKEN 이 이 판이 예약한 접두(fdd_ · fds_ · fdl_ · fdi_ · fdr_)로 시작하는가다. 순수 함수다. 겹쳐도 통한다(pick 의
 // ②가 정확히 같은 값을 먼저 FD_TOKEN 으로 읽는다) - 기동이 경고만 한다. 거절하면 그 FD_TOKEN 으로 붙던 배포가 갱신하는 순간
 // 서버째 못 뜬다.
 func SharedTokenCollides(token string) bool {
-	for _, k := range []TokenKind{DeviceToken, SessionToken, LoginCode} {
-		if strings.HasPrefix(token, string(k)) {
-			return true
-		}
-	}
-	return false
+	_, ok := kindAt(token)
+	return ok
 }
 
 // JudgeFirstAdmin 은 이 설정으로 첫 관리자를 만들 길이 있는가다. 순수 함수다. 참이면 기동을 거절한다.
@@ -212,6 +247,9 @@ type Principal struct {
 	AccountID string // 기기 · 세션이면 그 계정. 공유 토큰 · 부트스트랩 · 무인증이면 빈 글
 	Role      string // 계정의 역할. 공유 토큰 · 무인증은 admin(전권), 부트스트랩은 빈 글
 	MachineID string // 기기 토큰이면 그 기기
+	// DeviceToken 은 기기 토큰의 원장 지문(machine.token_hash)이다. 원값이 아니다. 쓰기 Tx 의 주체 재검사(store.Tx.RequireActor)가
+	// 이것으로 「그 기기의 지금 토큰이 이 요청의 토큰인가」를 잰다 - 같은 기기 행의 토큰이 그사이 갈렸으면 옛 토큰의 쓰기는 안 선다.
+	DeviceToken string
 	// WebSession 은 세션 쿠키의 원장 지문(web_session.id_hash)이다. 원값이 아니다.
 	WebSession string
 	// ExpiresAt 은 이 자격증명이 스스로 끝나는 시각이다(화면 세션의 expires_at). 영값이면 끝이 없다(기기 토큰 · FD_TOKEN).
@@ -391,8 +429,8 @@ func pick(req Request, sharedToken string) (credential, *Decision) {
 			return credential{credShared, v}, nil
 		case DeviceToken:
 			return credential{credDevice, v}, nil
-		case SessionToken, LoginCode:
-			return credential{}, &Decision{Reason: "이 값은 기기 토큰이 아니다 - 화면 쿠키 · 로그인 코드는 헤더로 못 쓴다"}
+		case SessionToken, LoginCode, InviteToken, ResetToken:
+			return credential{}, &Decision{Reason: "이 값은 기기 토큰이 아니다 - 화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크는 헤더로 못 쓴다"}
 		}
 		if strings.HasPrefix(v, string(DeviceToken)) {
 			return credential{}, &Decision{Reason: "기기 토큰의 모양이 아니다 - 잘렸거나 다른 값이 섞였다"}
@@ -549,7 +587,7 @@ func judgeDevice(want string, f DeviceFact, err error) Decision {
 		return Decision{Code: CodeAccountDisabled, Reason: "이 기기의 계정이 꺼져 있다 - 관리자에게 물어라"}
 	}
 	return Decision{OK: true, Reason: "기기 토큰이 일치한다",
-		Principal: Principal{Kind: KindDevice, AccountID: f.AccountID, Role: f.Role, MachineID: f.MachineID}}
+		Principal: Principal{Kind: KindDevice, AccountID: f.AccountID, Role: f.Role, MachineID: f.MachineID, DeviceToken: f.TokenHash}}
 }
 
 // session 은 화면 세션 쿠키 갈래다.

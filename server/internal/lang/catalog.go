@@ -218,6 +218,10 @@ var catalog = [][2]string{
 	// 「토큰」「들어간다」 한 낱말 규칙은 표 맨 끝에 있다 — 앞에 두면 그 낱말이 든 다른 문장을 깬다.
 	{"flightdeck — 토큰", "flightdeck — token"},
 	{"이 서버는 토큰이 켜져 있다.", "This server requires a token."},
+	// 원장이 있는 서버의 로그인 화면(screen.Login.Password) - 칸 이름 낱말은 표 맨 끝에 있다(위 머리말과 같은 까닭).
+	{"flightdeck - 로그인", "flightdeck - sign in"},
+	{"계정의 로그인 이름과 암호로 들어간다.", "Sign in with your account's login name and password."},
+	{"로그인 코드 · 서버 토큰으로 들어간다", "Sign in with a login code or the server token"},
 	{"폼을 읽을 수 없다", "Could not read the form"},
 	{"토큰이 일치하지 않는다", "The token does not match"},
 	{"Authorization 헤더가 'Bearer <token>' 형식이 아니다", "The Authorization header is not of the form 'Bearer <token>'"},
@@ -511,6 +515,12 @@ var catalog = [][2]string{
 	{"{n}줄", "{1} rows"},
 	{"{n}자", "{1} chars"},
 	{"창 ", "window "},
+	// 로그인 화면의 칸 이름과 대시보드 머리의 계정 화면 링크 - 낱말이라 맨 끝이다(위 머리말). 「토큰」이 든 것은 「토큰」보다 앞이다.
+	{"로그인 코드 또는 서버 토큰", "Login code or server token"},
+	{"로그인 이름", "Login name"},
+	{"암호", "Password"},
+	{"기기 승인", "Approve a device"},
+	{"관리", "Admin"},
 	// 로그인 화면의 낱말 둘 — 맨 끝이어야 한다(위 머리말).
 	{"토큰", "Token"},
 	{"들어간다", "Sign in"},

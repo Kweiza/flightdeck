@@ -121,7 +121,7 @@ func TestServiceNameIsNotDuplicatedAcrossLayers(t *testing.T) {
 
 	svc := service.New(st, log)
 	srv := newServer(svc, Options{Log: log})
-	h := srv.chain(srv.routes())
+	h := srv.handler()
 
 	// 요청 하나로 액세스 로그 줄을 낸다.
 	r := httptest.NewRequest(http.MethodGet, "/healthz", nil)

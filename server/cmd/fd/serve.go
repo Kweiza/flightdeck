@@ -135,20 +135,15 @@ func serveAPIOptions(token string, ratePerMinute int, log *slog.Logger, ac authC
 	if ledgerJob != nil {
 		opt.LedgerBackup = func() api.LedgerBackupStatus { return ledgerBackupStatusOf(ledgerJob.State()) }
 	}
-	// ★ 화면 로그인 렌더러. **여기서 두 LoginView 를 잇는다** — web 이 api 를 import 하지
-	// 않으므로 타입이 둘이고, 그 둘을 아는 자리는 이 조립 함수뿐이다.
+	// ★ 계정 화면 렌더러(로그인 · 가입 · 암호 정하기 · 기기 승인 · 관리). 값 꼴은 internal/screen 하나라 여기서 잇는 것은 렌더러
+	// 하나다 - web 이 api 를 import 하지 않는다.
 	//
-	// ★ nil 로 두면 실패가 **조용하다**: 서버는 뜨고 REST 도 다 도는데 브라우저에서만
-	// 폼 대신 JSON 401 이 뜬다. 그 모양은 운영에서 사람이 봐야 발견되고, 정확히 그런
-	// 침묵이 이 함수를 순수 함수로 뽑게 만든 사고였다(위 ★ 참고).
+	// ★ nil 로 두면 실패가 **조용하다**: 서버는 뜨고 REST 도 다 도는데 브라우저에서만 폼 대신 JSON 401 · no_screen 이 뜬다. 그
+	// 모양은 운영에서 사람이 봐야 발견되고, 정확히 그런 침묵이 이 함수를 순수 함수로 뽑게 만든 사고였다(위 ★ 참고).
 	//
-	// ★ screenOpts 는 대시보드(web.New)가 받는 **바로 그 한 벌**이다(runServe). 로그인 화면만
-	// 따로 언어를 고르면 FD_LANG=en 에서 대시보드는 영어인데 폼은 한국어로 뜬다 — 이 자리가
-	// 그 길을 탔던 것이 fd-lang-en-login-and-doctor 다.
-	login := web.LoginScreen(screenOpts...)
-	opt.LoginScreen = func(w http.ResponseWriter, r *http.Request, v api.LoginView) {
-		login(w, r, web.LoginView{Error: v.Error, Next: v.Next, Action: v.Action})
-	}
+	// ★ screenOpts 는 대시보드(web.New)가 받는 **바로 그 한 벌**이다(runServe). 계정 화면만 따로 언어를 고르면 FD_LANG=en 에서
+	// 대시보드는 영어인데 폼은 한국어로 뜬다 - 이 자리가 그 길을 탔던 것이 fd-lang-en-login-and-doctor 다.
+	opt.Screens = web.Screens(screenOpts...)
 	return opt
 }
 

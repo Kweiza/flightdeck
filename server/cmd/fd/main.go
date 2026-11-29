@@ -73,6 +73,8 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd alloc <counter>                      원자 발번
   fd doctor                               이 머신과 서버의 축을 실제로 잰다
   fd login [<url>] [--name <서버>]        기기 코드로 기기 토큰을 받는다(브라우저에서 코드를 넣는다). 토큰은 그 주소에만 실린다
+  fd login --invite - [--name <서버>]     초대 링크(표준 입력 한 줄)로 가입하며 이 기기를 로그인한다. 가입 화면에서
+                                          터미널에 뜬 코드를 고른다. 서버 주소는 링크에서 읽는다
   fd logout [--server <서버>]             서버에서 이 기기를 철회하고 토큰 파일을 지운다(못 닿으면 안 지운다)
   fd whoami                               지금 요청이 가는 서버와 서버가 읽은 계정 · 기기를 낸다
   fd admin bootstrap --login <이름>        관리자 0명인 서버에 FD_TOKEN 으로 첫 관리자를 만든다(로그인 코드를 한 번 보인다)

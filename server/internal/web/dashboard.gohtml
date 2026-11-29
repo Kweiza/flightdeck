@@ -5,18 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}}</title>
 <style>
-:root { color-scheme: light dark; --bg:#fbfbfa; --fg:#1c1b19; --dim:#5f5c56; --line:#e0ddd6;
-        --card:#ffffff; --warn:#8a5a00; --crit:#8f1d1d; --ok:#1f6b3a; --accent:#2f5fb3; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg:#16181c; --fg:#e6e4e0; --dim:#9a978f; --line:#2c3037; --card:#1c1f24;
-          --warn:#e0a33a; --crit:#f08a8a; --ok:#77d39b; --accent:#8fb2f0; }
-}
+{{template "palette"}}
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.55 ui-sans-serif,system-ui,
        "Noto Sans KR","Apple SD Gothic Neo",sans-serif; }
 header { padding:14px 18px; border-bottom:1px solid var(--line); }
 header { position:relative; }
-form.logout { position:absolute; top:12px; right:18px; margin:0; }
+.acct { position:absolute; top:12px; right:18px; display:flex; gap:10px; align-items:center; font-size:12px; }
+.acct a { color:var(--accent); text-decoration:none; }
+form.logout { margin:0; }
 form.logout button { font-size:12px; padding:2px 8px; color:var(--dim); }
 h1 { font-size:16px; margin:0 0 4px; letter-spacing:.02em; }
 h2 { font-size:15px; margin:0; }
@@ -156,7 +153,13 @@ button[disabled] { cursor:not-allowed; opacity:.55; }
        사람 의사 없이 일어난다. 상대경로인 이유는 이 페이지의 다른 폼과 같다.
        ★ 인증이 꺼진 서버에서도 보인다 — 그 사실을 화면에 실으려면 Page 에 축이 하나
        늘고, 눌러도 303 으로 여기 돌아올 뿐이라 틀린 동작이 아니다. */}}
-  <form class="logout" method="post" action="logout"><button type="submit">로그아웃</button></form>
+  {{/* ★ 계정 화면 링크는 요청 주체가 고른다(AccountLinksFor) - 화면 세션이 아니면 눌러도 거절될 자리라 안 건다.
+       상대경로인 이유는 이 페이지의 다른 폼 · 링크와 같다(대시보드는 뿌리 한 장이라 ./ 가 서버 뿌리다). */}}
+  <div class="acct">
+    {{if .Links.Device}}<a href="./device">기기 승인</a>{{end}}
+    {{if .Links.Admin}}<a href="./admin">관리</a>{{end}}
+    <form class="logout" method="post" action="logout"><button type="submit">로그아웃</button></form>
+  </div>
 </header>
 
 {{with .Notice}}<p class="notice" style="padding:0 18px">{{.}}</p>{{end}}

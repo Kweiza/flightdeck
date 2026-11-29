@@ -456,7 +456,7 @@ func TestEventsWriteNoFrameOnceDrainingEvenIfAFrameIsReady(t *testing.T) {
 	for i := 0; i < bothReadyRounds; i++ {
 		hg := &hookedGate{inner: auth.NewGate(auth.ModeTransition, "", nil, nil)}
 		srv := newServer(nil, Options{Heartbeat: time.Hour, Authenticator: hg})
-		ts := httptest.NewServer(srv.chain(srv.routes()))
+		ts := httptest.NewServer(srv.handler())
 		hg.arm(2, func() {
 			testFrame(t, srv.hub)
 			srv.Drain()

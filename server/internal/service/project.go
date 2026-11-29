@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/kweiza/flightdeck/internal/auth"
 	"strings"
 	"time"
 
@@ -115,7 +116,7 @@ func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason 
 		out.Refusal = "확인이 없다 — 무엇이 함께 지워질지 위에 있다. 지우려면 --yes 를 붙여라"
 		return out, nil
 	}
-	if err := s.st.RemoveProject(ctx, id); err != nil {
+	if err := s.st.RemoveProject(ctx, id, store.Actor{Principal: principalOf(ctx), Permit: auth.RequireAdmin}, s.now); err != nil {
 		var raced *store.RemovalRefusedError
 		if errors.As(err, &raced) {
 			// ★ Counts 도 재-판정 시점의 새 값으로 바꾼다 — 호출 밖의 낡은 Counts 를

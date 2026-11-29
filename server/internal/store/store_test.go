@@ -170,6 +170,10 @@ func undoNonIdempotentMigrations(t *testing.T, exec func(string) (sql.Result, er
 		`DROP TABLE IF EXISTS session_inbox`,
 		// 019 · event_by_project_kind(인덱스 하나)
 		`DROP INDEX IF EXISTS event_by_project_kind`,
+		// 021 · password_reset(표 + 인덱스). account 를 가리키므로 아래 020 의 account 보다 먼저 걷는다. 014 와 같은 순서로
+		//       인덱스를 먼저 걷는다.
+		`DROP INDEX IF EXISTS password_reset_account`,
+		`DROP TABLE IF EXISTS password_reset`,
 		// 020 · 계정 표 넷 · machine 넓힘 · 사람 칸. 계정을 가리키는 표 · 칸을 먼저 걷고 account 를 맨 끝에 지운다(FK 가 켜져
 		//       있어 거꾸로면 지우기가 선다). item_revision.author 는 위 016 줄의 DROP TABLE 이 함께 가져간다. 귀속이 다시 만든
 		//       judgment_no_update 는 v1 의 글과 같아서 걷지 않는다.

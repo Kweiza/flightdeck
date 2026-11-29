@@ -1,0 +1,51 @@
+{{/* 프로젝트 지우기의 확인 단계(screen.RemoveProject). 틀은 screen_base.gohtml 이다.
+
+     ★ 셈을 지우기가 하는 일로 나눠 보인다(store.PlanProjectRemoval): 막는 셈 · 지울 행 · 남기는 기록. 하나로 보이면 남는 event
+       와 남의 판단까지 지워진다고 읽힌다. Refusal 이 있으면 그 문장과 돌아가기만 있고 확인 폼은 없다 - 거절된 지우기에 단추가 있으면
+       「눌러 보면 되겠지」가 된다.
+     ★ 확인 폼은 관리 화면에서 적은 사유를 그대로 싣는다(hidden) - 사유를 두 번 적게 하지 않고, 센 것과 지우는 것이 같은 요청이다. */}}
+{{define "title"}}flightdeck - 프로젝트 지우기{{end}}
+
+{{define "body"}}
+<main>
+  <h1>프로젝트 지우기</h1>
+  <p class="sub">프로젝트: <span class="mono">{{.Project}}</span>{{with .Reason}} · 사유: {{.}}{{end}}</p>
+  {{with .Blocking}}
+  <h2>지우기를 막는 것</h2>
+  <table>
+    <tr><th>셈</th><th>건수</th></tr>
+    {{range $table, $n := .}}<tr><td class="mono">{{$table}}</td><td>{{$n}}</td></tr>
+    {{end}}
+  </table>
+  {{end}}
+  <h2>지우면 함께 지워질 행</h2>
+  {{with .Deleted}}
+  <table>
+    <tr><th>표</th><th>행</th></tr>
+    {{range $table, $n := .}}<tr><td class="mono">{{$table}}</td><td>{{$n}}</td></tr>
+    {{end}}
+  </table>
+  {{else}}<p class="empty">함께 지워질 행이 없다.</p>{{end}}
+  {{with .Kept}}
+  <h2>지우지 않고 남기는 기록</h2>
+  <table>
+    <tr><th>표</th><th>행</th></tr>
+    {{range $table, $n := .}}<tr><td class="mono">{{$table}}</td><td>{{$n}}</td></tr>
+    {{end}}
+  </table>
+  <p class="hint">event 는 지우지 않는다 - 지웠다는 사실 자체가 거기 남는다.</p>
+  {{end}}
+  {{if .Refusal}}
+  <p class="err">{{.Refusal}}</p>
+  {{else}}
+  <p class="hint">지우면 되돌릴 수 없다. 위 수가 예상과 다르면 지우지 말고 돌아간다.</p>
+  <form method="post" action="{{.Action}}?key={{.Key}}" class="stack">
+    <input type="hidden" name="id" value="{{.Project}}">
+    <input type="hidden" name="reason" value="{{.Reason}}">
+    <input type="hidden" name="confirm" value="1">
+    <button type="submit" class="danger">지운다</button>
+  </form>
+  {{end}}
+  {{with .Back}}<p><a href="{{.}}">돌아간다</a></p>{{end}}
+</main>
+{{end}}

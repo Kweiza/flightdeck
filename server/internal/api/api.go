@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/mail"
+	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -86,36 +88,28 @@ type Options struct {
 	// 그 비대칭은 잠겨 있다고 믿게 만들어서 안 잠근 것보다 나쁘다.
 	Fallback http.Handler
 
-	// LoginScreen 은 401 을 HTML 토큰 폼으로 낼 렌더러다. nil 이면 JSON 401 로 접힌다.
+	// Screens 는 계정 화면(로그인 · 가입 · 암호 정하기 · 기기 승인 · 관리 · 결과)의 렌더러다. nil 이면 화면이 없다 - 401 은 JSON
+	// 으로 접히고, 계정 화면 경로는 JSON 오류를 낸다.
 	//
-	// ★ Fallback 과 **같은 이유의 같은 모양**이다. 토큰을 아는 자리(여기)와 템플릿을 가진
-	// 자리(internal/web)가 다른데, 화면은 게이트 사슬 안에 있어야 하므로 401 을 내는 것도
-	// 이 계층이다. 콜백으로 받으면 api 가 HTML 을 알지 않고도 폼을 낼 수 있고, web 은
-	// 토큰을 모르는 채로 남는다 — 토큰이 두 자리에 살면 상수시간 비교와 대소문자 규칙이
-	// 두 벌이 되고 그 둘은 반드시 표류한다.
+	// ★ Fallback 과 **같은 이유의 같은 모양**이다. 자격증명 · 쿠키 · 시도 한도를 아는 자리(여기)와 템플릿을 가진 자리
+	// (internal/web)가 다른데, 화면은 게이트 사슬 안에 있어야 하므로 그 응답을 내는 것도 이 계층이다. 값 꼴은 두 꾸러미가 함께 아는
+	// internal/screen 에 있다 - api 는 HTML 을 모르고, web 은 토큰을 모른다.
 	//
-	// ★ 이 콜백은 **상태코드를 스스로 쓴다**(401). 여기서 미리 쓰면 렌더러가 500 을 내야
-	// 하는 경우에 헤더가 이미 나가 있다.
-	LoginScreen func(w http.ResponseWriter, r *http.Request, v LoginView)
+	// ★ 상태 코드 · 보안 머리(Cache-Control · Referrer-Policy · CSP)는 이 계층이 정해 넘긴다. 렌더러는 받은 상태 코드를 그대로
+	// 쓴다(미리 쓰면 렌더러가 500 을 내야 할 때 머리가 이미 나가 있다).
+	Screens screen.Renderer
+
+	// Mailer 는 초대 · 재설정 링크를 사람에게 전하는 길이다. nil 이면 mail.Screen(메일을 안 보내고 링크를 화면에 한 번 보인다)이다 -
+	// 배선이 빠져도 링크가 어디로도 새지 않는 쪽이 기본값이다.
+	Mailer mail.Mailer
 }
 
-// LoginView 는 토큰 폼을 그리는 데 필요한 것 전부다.
+// LoginView 는 로그인 폼을 그리는 데 필요한 것 전부다(screen.Login - web 과 같은 꼴 하나다).
 //
 // ★ **토큰 값을 안 담는다.** 되비추면 그 값이 HTML 에 실려 나가고, web/notFound 가
 // 요청 경로에 대해 세워둔 규율("소비자가 이미 아는 것을 되비추지 않는다")이 여기서 깨진다.
-type LoginView struct {
-	// Error 는 직전 시도의 사유다. 비면 첫 방문이다.
-	Error string
-	// Next 는 로그인 뒤 돌아갈 자리다. **호출부가 이미 JudgeNext 를 통과시킨 값이다** —
-	// 렌더러가 그 검증을 다시 하지 않는다. 두 자리에서 검증하면 한쪽만 고쳐진다.
-	Next string
-	// Action 은 이 폼의 action 이 가리켜야 할 **상대경로**다(`./login` · `../login` · …).
-	// **호출부가 이미 JudgeLoginAction 으로 계산한 값이다** — 렌더러가 다시 계산하지
-	// 않는다(Next 와 같은 규율). 렌더러가 계산하면 그 깊이 셈이 두 벌이 되고, 두 벌은
-	// 반드시 표류한다 — 그리고 이 축의 표류는 "토큰을 정확히 쳐도 폼이 다시 뜬다"로
-	// 나타나서 원인이 폼 action 이라는 것이 증상에서 안 보인다.
-	Action string
-}
+// Next 는 호출부가 JudgeNext 를, Action 은 JudgeLoginAction 을 이미 지난 값이다 - 렌더러가 다시 재지 않는다(두 벌은 표류한다).
+type LoginView = screen.Login
 
 func (o Options) withDefaults() Options {
 	if o.Heartbeat <= 0 {
@@ -135,6 +129,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.Log == nil {
 		o.Log = slog.Default()
+	}
+	if o.Mailer == nil {
+		o.Mailer = mail.Screen{}
 	}
 	if o.Clock == nil {
 		o.Clock = func() time.Time { return time.Now().UTC() }
@@ -164,6 +161,8 @@ type server struct {
 	deviceIssue       *limiter
 	deviceIssueGlobal *limiter
 	devicePoll        *devicePollGate
+	// attempts 는 자격증명 이전 화면(로그인 · 가입 · 재설정 · 기기 승인 코드)의 시도 한도와 암호 해시 자리다(attempt_limit.go).
+	attempts *attemptGate
 
 	// mux 는 라우팅 표다. 게이트가 **mux 에 닿기 전에** 되돌아 나갈 때
 	// 라우트 라벨을 스스로 풀기 위해 보관한다 — 아래 resolveRoute 참조.
@@ -255,8 +254,14 @@ func (f surface) Drain() { f.srv.Drain() }
 // 라우터가 그 문자열을 돌려주는 것 자체가 이 계층이 필요로 하는 기능의 전부다.
 func NewServer(svc *service.Service, opt Options) Handler {
 	s := newServer(svc, opt)
+	return surface{Handler: s.handler(), srv: s}
+}
+
+// handler 는 라우팅 표를 짓고(s.mux) 게이트 사슬로 감싼다. 운영(NewServer)과 시험이 같은 배선을 쓴다 - 시험이 사슬만 따로 지으면
+// s.mux 가 비어 mux 로 라우트를 고르는 게이트(멱등 재생의 인가 · 라우트 라벨)가 시험에서만 다른 길로 간다.
+func (s *server) handler() http.Handler {
 	s.mux = s.routes()
-	return surface{Handler: s.chain(s.mux), srv: s}
+	return s.chain(s.mux)
 }
 
 // newServer 는 상태만 만든다. 라우팅과 분리한 이유는 시험이 **같은 게이트 사슬**에
@@ -283,6 +288,7 @@ func newServer(svc *service.Service, opt Options) *server {
 		deviceIssue:       newLimiter(deviceIssuePerMinute, deviceIssueBurst, opt.Clock),
 		deviceIssueGlobal: newLimiter(deviceIssueGlobalPerMinute, deviceIssueGlobalBurst, opt.Clock),
 		devicePoll:        newDevicePollGate(),
+		attempts:          newAttemptGate(opt.Clock),
 	}
 	s.idem.log = opt.Log
 	if svc != nil {
@@ -395,6 +401,24 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("POST /logout", s.handleLogout)
 
+	// 계정 화면(account_screens.go). 초대 · 재설정은 자격증명 이전이라 게이트 앞이다(JudgePreSessionPath - 경로의 토큰이 자격증명이다).
+	// 기기 승인 · 관리는 화면 세션(쿠키)으로 연다(JudgeScreenPath) - 관리자 계정의 기기 토큰으로는 못 연다(auth.JudgeAccountScreen).
+	mux.HandleFunc("GET /invite/{token}", s.handleInviteForm)
+	mux.HandleFunc("POST /invite/{token}", s.handleInviteAccept)
+	mux.HandleFunc("GET /reset/{token}", s.handleResetForm)
+	mux.HandleFunc("POST /reset/{token}", s.handleResetConsume)
+	mux.HandleFunc("GET /device", s.handleDeviceScreen)
+	mux.HandleFunc("POST /actions/device/preview", s.handleDevicePreview)
+	mux.HandleFunc("POST /actions/device/approve", s.handleDeviceApprove)
+	mux.HandleFunc("GET /admin", s.handleAdminScreen)
+	mux.HandleFunc("POST /actions/admin/invite", s.handleAdminInvite)
+	mux.HandleFunc("POST /actions/admin/invite-revoke", s.handleAdminInviteRevoke)
+	mux.HandleFunc("POST /actions/admin/account-role", s.handleAdminAccountRole)
+	mux.HandleFunc("POST /actions/admin/account-disable", s.handleAdminAccountDisable)
+	mux.HandleFunc("POST /actions/admin/reset-link", s.handleAdminResetLink)
+	mux.HandleFunc("POST /actions/admin/device-revoke", s.handleAdminDeviceRevoke)
+	mux.HandleFunc("POST /actions/admin/project-remove", s.handleAdminProjectRemove)
+
 	// 못 맞춘 요청. Fallback 이 있으면 그쪽으로 넘기고, 없으면 JSON 404 다.
 	// 기본 404 는 평문이라 클라이언트가 오류 본문을 파싱하는 경로가 두 벌이 된다.
 	//
@@ -411,6 +435,8 @@ func (s *server) routes() *http.ServeMux {
 
 // chain 은 게이트를 순서대로 감싼다. **순서가 계약이다.**
 //
+//	secretPaths — 토큰을 싣는 경로(/invite/<토큰> · /reset/<토큰>)면 어느 층의 응답이든 no-store · no-referrer 를 달고,
+//	              정규화 안 된 꼴은 404 다(mux 의 정규화 리다이렉트는 Location 에 토큰을 되싣는다). 그래서 맨 바깥이다
 //	requestID  — 상관키를 만든다. 401·429 응답에도 실린다
 //	 transport — 403. FD_TLS=proxy 에서 신뢰 프록시 밖의 연결(auth.JudgeTransport). 자격증명을 보기 전이다
 //	  rateLimit — 429. 로그 줄 없음(초과 트래픽이 그대로 로그 증폭이 된다)
@@ -427,7 +453,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withRequestID(s.withTransport(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenWrite(s.withURLGate(s.withIdempotency(s.withRecover(s.withRelativeLocation(h))))))))))
+	return s.withSecretPaths(s.withRequestID(s.withTransport(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenWrite(s.withURLGate(s.withIdempotency(s.withRecover(s.withRelativeLocation(h)))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.

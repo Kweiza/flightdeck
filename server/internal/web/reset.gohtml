@@ -1,0 +1,20 @@
+{{/* 암호 정하기 화면(screen.Reset). 틀은 screen_base.gohtml 이다.
+     ★ action 규칙은 가입과 같다(formAction - 비면 문서 URL /reset/<토큰> 으로 제출된다). 암호는 다시 채우지 않는다. */}}
+{{define "title"}}flightdeck - 암호 정하기{{end}}
+
+{{define "body"}}
+<main>
+  <h1>암호 정하기</h1>
+  <p class="sub">로그인 이름: <span class="mono">{{.Login}}</span> · 링크 만료: {{at .ExpiresAt}}</p>
+  {{template "error" .Error}}
+  <form method="post"{{template "formAction" .Action}} class="stack">
+    <label>새 암호
+      <input type="password" name="password" autocomplete="new-password" autofocus required>
+    </label>
+    <label>새 암호 다시
+      <input type="password" name="password2" autocomplete="new-password" required>
+    </label>
+    <button type="submit">암호를 정한다</button>
+  </form>
+</main>
+{{end}}

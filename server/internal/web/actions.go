@@ -605,6 +605,11 @@ func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
 	// 잠그려는 것은 "같은 Tx 를 쓰는가"라는 구조이지 SQLite 잠금 타이밍이 아니다.
 	now := h.now()
 	err = st.Tx(ctx, func(t *store.Tx) error {
+		// ★ 관리자 판정을 쓰기 Tx 안에서 지금 주체로 다시 잰다(store.Tx.RequireActor) - 위의 판정은 요청 때의 것이라, 그사이 강등 ·
+		//   로그아웃 · 끄기가 커밋됐으면 이 쓰기는 아무것도 안 바꾼다.
+		if _, err := t.RequireActor(store.Actor{Principal: principal, Permit: auth.RequireAdmin}, h.now()); err != nil {
+			return err
+		}
 		cur, err := t.GetProject(in.Target)
 		if err != nil {
 			return err
@@ -632,6 +637,11 @@ func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
 		// 로 보낸다) — JudgeProjectView 가 이미 known 목록으로 존재를 확인했으므로 여기서
 		// 나는 NotFound 는 그 확인과 이 Tx 사이에 프로젝트가 지워진 경합뿐이다. 클라이언트가
 		// 들고 있던 목록이 낡았다는 뜻이라 400 이 맞다 — 서버 결함이 아니다.
+		var refused *auth.ScreenRefusedError
+		if errors.As(err, &refused) || errors.Is(err, auth.ErrActorGone) {
+			http.Error(w, "핀 · 보관은 관리자만 바꾼다 - 요청을 받은 뒤 관리자가 아니게 됐거나 로그인이 끝났다.", http.StatusForbidden)
+			return
+		}
 		var nf *store.NotFoundError
 		if errors.As(err, &nf) {
 			h.log.ErrorContext(ctx, "프로젝트 조회 실패",
@@ -650,13 +660,25 @@ func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
 	h.log.InfoContext(ctx, "프로젝트 표시 축", "route", "POST /actions/project-view",
 		"project", Clip(in.Target, 64), "axis", in.Axis)
 
-	// ★ notice 코드로 축 이름 자체(pin/unpin/archive/unarchive)를 싣는다 — "project-view"
-	// 라는 코드를 실었었는데 NoticeText 의 고정 목록에 그 이름이 없어 default 로 빠져
-	// 빈 문장이 됐다(리뷰 Minor-5, 실측). item 도 함께 실어 대상을 문장에 담는다
-	// (drop/reclaim 등 다른 쓰기의 back() 과 같은 모양).
+	h.seeOther(w, r, ProjectViewReturn(r.PostFormValue("back"), in))
+}
+
+// ProjectViewReturn 은 표시 축 쓰기가 성공한 뒤 돌아갈 자리다(뿌리 기준 절대경로 - 깊이는 seeOther 가 센다). 순수 함수다.
+//
+// ★ back 이 정확히 "admin" 일 때만 관리 화면(/admin)이고, 그 밖의 값은 전부 대시보드다. 폼 값을 목적지로 쓰지 않는다 - 쓰면
+// 링크 하나로 남의 사이트로 보내는 열린 리다이렉트가 된다. 갈래를 늘릴 때는 이 한 자리에 이름을 더한다.
+//
+// ★ notice 코드로 축 이름 자체(pin/unpin/archive/unarchive)를 싣는다 — "project-view"
+// 라는 코드를 실었었는데 NoticeText 의 고정 목록에 그 이름이 없어 default 로 빠져
+// 빈 문장이 됐다(리뷰 Minor-5, 실측). item 도 함께 실어 대상을 문장에 담는다
+// (drop/reclaim 등 다른 쓰기의 back() 과 같은 모양). 관리 화면에는 보던 프로젝트가 없어 project 를 안 싣는다.
+func ProjectViewReturn(back string, in ProjectViewInput) string {
 	q := url.Values{}
-	q.Set("project", in.Project)
 	q.Set("notice", in.Axis)
 	q.Set("item", in.Target)
-	h.seeOther(w, r, "/?"+q.Encode())
+	if back == "admin" {
+		return "/admin?" + q.Encode()
+	}
+	q.Set("project", in.Project)
+	return "/?" + q.Encode()
 }

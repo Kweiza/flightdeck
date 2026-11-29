@@ -43,7 +43,24 @@ const BootstrapPath = "/admin/bootstrap"
 
 // JudgeSecretResponse 는 이 경로의 응답이 비밀(로그인 코드 원값)을 싣는가다. 순수 함수다. 참이면 멱등 표에 안 들어간다 - 멱등
 // 기록은 응답 본문을 원장(idempotency 표)에 남기므로, 거기 실리면 한 번만 보인다던 코드가 원장에 평문으로 산다.
-func JudgeSecretResponse(path string) bool { return path == BootstrapPath }
+//
+// 관리 화면의 초대 · 재설정 링크 내기(응답이 그 링크를 한 번 보인다)와 기기 승인 화면의 두 쓰기(응답이 대기 중인 사람 코드를 싣는다 -
+// 승인 전의 그 값은 남의 기기를 자기 계정으로 들이는 열쇠다)도 같은 까닭으로 참이다.
+func JudgeSecretResponse(path string) bool {
+	switch path {
+	case BootstrapPath, adminInvitePath, adminResetLinkPath, devicePreviewPath, deviceApprovePath:
+		return true
+	}
+	return false
+}
+
+// 비밀을 싣는 화면 쓰기 경로다(JudgeSecretResponse).
+const (
+	adminInvitePath    = "/actions/admin/invite"
+	adminResetLinkPath = "/actions/admin/reset-link"
+	devicePreviewPath  = "/actions/device/preview"
+	deviceApprovePath  = "/actions/device/approve"
+)
 
 // JudgeScreenPath 는 이 경로가 화면인가다 — **쿠키를 인정하는 유일한 조건**이다. 순수 함수다.
 //
@@ -55,9 +72,12 @@ func JudgeSecretResponse(path string) bool { return path == BootstrapPath }
 // ★ /events 가 참인 이유. 화면이 무는 짧은 별칭이고(api.go 의 그 라우트), EventSource 는
 // 임의 헤더를 못 싣는다. 이 경로가 쿠키를 안 받으면 화면은 멀쩡히 뜨는데 영원히 안 갱신된다.
 // /api/v1/events 는 REST 쪽이라 거짓이다.
+//
+// ★ 기기 승인(DeviceVerifyPath)과 관리(AdminPath)도 화면이다 - 사람이 브라우저로 여는 쪽이고 쿠키로만 열린다(그 안의 판정은
+// auth.JudgeAccountScreen 이 계정 세션만 받는다).
 func JudgeScreenPath(path string) bool {
 	switch path {
-	case "/", "/events":
+	case "/", "/events", DeviceVerifyPath, AdminPath:
 		return true
 	}
 	return strings.HasPrefix(path, screenActionPrefix)
@@ -110,13 +130,30 @@ const SessionCookieName = "fd_session"
 // 토큰을 받는 길이다). 교환 응답은 기기 토큰 원값이라 멱등 표에 들어가면 원장에 평문으로 산다 - 멱등 밖인 이유가 하나 더 있다.
 //
 // ★ /healthz 는 여기 **없다.** 그것은 읽기 하나이고 멱등과 무관하다 - 인증 게이트만 그 경로를 따로 앞에서 보낸다.
+//
+// ★ 초대 · 재설정 화면(InvitePathPrefix · ResetPathPrefix)도 여기 있다: 그 링크를 받은 사람은 아직 계정이 없거나 암호를 모른다 -
+// 경로의 토큰이 곧 자격증명이고, 판정은 핸들러가 원장에서 한다(account_screens.go). 응답이 새 세션 쿠키를 구우므로 멱등 밖이다.
 func JudgePreSessionPath(path string) bool {
 	switch path {
 	case "/login", "/logout", DeviceCodePath, DeviceTokenPath:
 		return true
 	}
+	// 토큰 한 마디(`/invite/{token}` · `/reset/{token}`)만 세션 이전이다 - 그 아래 깊이까지 접두로 열면 등록되지 않은 경로가 URL 관문 ·
+	// 멱등 표를 건너뛴다.
+	for _, prefix := range []string{InvitePathPrefix, ResetPathPrefix} {
+		if rest, ok := strings.CutPrefix(path, prefix); ok {
+			return rest != "" && !strings.Contains(rest, "/")
+		}
+	}
 	return false
 }
+
+// 계정 화면 경로(account_screens.go). 라우트 표에는 글자 그대로 적고, 같은 글자인지는 TestAccountScreenRoutesUseTheirConstants 가 잰다.
+const (
+	InvitePathPrefix = "/invite/"
+	ResetPathPrefix  = "/reset/"
+	AdminPath        = "/admin"
+)
 
 // JudgeLoginAction 은 이 경로에서 뜬 폼의 action 이 가리켜야 할 **상대경로**다. 순수 함수다.
 //

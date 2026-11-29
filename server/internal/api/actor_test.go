@@ -21,7 +21,7 @@ import (
 func (e *env) withScreen() {
 	e.t.Helper()
 	e.srv.opt.Fallback = web.New(e.svc, web.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
-	e.h = e.srv.chain(e.srv.routes())
+	e.h = e.srv.handler()
 }
 
 // cellOrNull 은 칸 하나를 읽는다. NULL 은 "<null>" 이다. q 가 **정확히 한 행**을 내지 않으면 시험을 멈춘다 - 스칼라 부분 질의는 행이
@@ -266,8 +266,9 @@ func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 		}
 	}
 	t.Logf("감사한 쓰기 %d개: REST %d · 원장에 쓰는 GET %d · 화면 %d · 세션 이전 면제 %d", len(targets), rest, sideGETs, screen, exempt)
-	// 면제 넷: 화면 로그인 · 로그아웃과 기기 코드 흐름의 둘(코드 내기 · 교환 - 아직 토큰이 없는 기기가 부른다, JudgePreSessionPath).
-	if rest < 26 || sideGETs != 1 || screen != 4 || exempt != 4 {
+	// 면제 여섯: 화면 로그인 · 로그아웃, 기기 코드 흐름의 둘(코드 내기 · 교환 - 아직 토큰이 없는 기기가 부른다), 초대 가입 · 암호
+	// 정하기(경로의 토큰이 자격증명이다 - 아직 세션이 없는 사람이 부른다, JudgePreSessionPath).
+	if rest < 26 || sideGETs != 1 || screen != 4 || exempt != 6 {
 		t.Fatalf("REST %d · GET %d · 화면 %d · 면제 %d - 등록 훑기가 무너졌거나 면제가 늘었다", rest, sideGETs, screen, exempt)
 	}
 

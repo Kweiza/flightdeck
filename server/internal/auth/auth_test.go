@@ -123,8 +123,8 @@ func TestPickPrecedence(t *testing.T) {
 		{"헤더가 쿠키를 이긴다", Request{Authorization: "Bearer " + dev, SessionCookie: ses, ScreenPath: true}, credDevice, dev, ""},
 		{"bearer 대소문자", Request{Authorization: "bearer " + dev}, credDevice, dev, ""},
 		{"헤더 공유 토큰", Request{Authorization: "Bearer shared"}, credShared, "shared", ""},
-		{"헤더 세션 쿠키 값", Request{Authorization: "Bearer " + ses}, 0, "", "화면 쿠키 · 로그인 코드는 헤더로 못 쓴다"},
-		{"헤더 로그인 코드", Request{Authorization: "Bearer " + code}, 0, "", "화면 쿠키 · 로그인 코드는 헤더로 못 쓴다"},
+		{"헤더 세션 쿠키 값", Request{Authorization: "Bearer " + ses}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크는 헤더로 못 쓴다"},
+		{"헤더 로그인 코드", Request{Authorization: "Bearer " + code}, 0, "", "화면 쿠키 · 로그인 코드 · 초대 · 재설정 링크는 헤더로 못 쓴다"},
 		{"잘린 기기 토큰", Request{Authorization: "Bearer " + dev[:20]}, 0, "", "기기 토큰의 모양이 아니다"},
 		{"Bearer 아님", Request{Authorization: "Basic abc"}, 0, "", "Bearer 가 아니다"},
 		{"헤더 꼴이 아님", Request{Authorization: "Bearer a b"}, 0, "", "형식이 아니다"},
@@ -364,7 +364,7 @@ func TestDeviceAndSessionCredentials(t *testing.T) {
 	for _, mode := range []Mode{ModeTransition, ModeAccounts} {
 		g := NewGate(mode, "shared-secret", dir, func() time.Time { return now })
 		d := g.Authenticate(ctx, Request{Authorization: "Bearer " + dev})
-		if !d.OK || d.Principal != (Principal{Kind: KindDevice, AccountID: "a1", Role: RoleMember, MachineID: "m1"}) {
+		if !d.OK || d.Principal != (Principal{Kind: KindDevice, AccountID: "a1", Role: RoleMember, MachineID: "m1", DeviceToken: Hash(dev)}) {
 			t.Errorf("%s: 기기 토큰 %+v", mode, d)
 		}
 		d = g.Authenticate(ctx, Request{SessionCookie: ses, ScreenPath: true})

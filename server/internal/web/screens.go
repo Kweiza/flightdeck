@@ -1,0 +1,156 @@
+package web
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"html/template"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/screen"
+)
+
+// 계정 화면(로그인 · 가입 · 암호 정하기 · 기기 승인 · 결과 · 관리 · 프로젝트 지우기 확인)의 렌더러다.
+//
+// ★ **이 패키지는 자격증명을 모른다.** 대조 · 쿠키 · 시도 제한 · 상태 코드 · 보안 머리(Cache-Control 말고는 Referrer-Policy · CSP)는
+// api 의 일이고, 여기 있는 것은 값(screen.View)을 문서로 옮기는 일뿐이다. 토큰이 두 자리에 살면 상수시간 비교와 대소문자 규칙이 두
+// 벌이 되고, 그 둘은 반드시 표류한다.
+//
+// ★ **api 를 import 하지 않는다.** 두 꾸러미가 함께 아는 값 꼴은 internal/screen 에 있다 - 화면 패키지가 REST 표면을 알기 시작하면
+// 그 방향은 되돌리기 어렵다.
+
+// LoginView 는 로그인 폼을 그리는 데 필요한 것 전부다(screen.Login 과 같은 꼴 하나다 - 두 벌로 두면 필드가 표류한다).
+type LoginView = screen.Login
+
+// Screens 는 계정 화면 렌더러를 만든다. 옵션은 대시보드(New)의 것과 같다 - 배선(cmd/fd/serve.go)이 **같은 한 벌**을 둘에 넘겨
+// 언어(WithLang) · 로거가 화면마다 안 갈린다.
+//
+// ★ 상태 코드는 받은 값 그대로다. 401 · 404 · 429 를 고르는 축은 api 에 있다 - 여기서 화면 꼴로 상태를 정하면 로그인 실패가
+// /metrics 의 unauthorized 축에서 사라지는 것 같은 어긋남이 렌더러 쪽에서 생긴다.
+//
+// ★ 버퍼 · 캐시 금지 · 언어 경계는 대시보드와 같은 길(writePage)이다. 화면마다 번역 길을 따로 두지 않는다 - 사유(Error)도 렌더된
+// 문서의 텍스트 노드라 같은 표로 옮겨진다(표에 없는 문장은 한국어로 남는다).
+func Screens(opts ...Option) screen.Renderer {
+	h := newHandler(nil, opts)
+	return screen.RendererFunc(h.renderScreen)
+}
+
+func (h *handler) renderScreen(w http.ResponseWriter, r *http.Request, status int, v screen.View) {
+	route := RouteLabel(r.Method, r.Pattern)
+	page, ok := screenPageOf(v)
+	if !ok {
+		// ★ 값을 로그에 싣지 않는다(%T 는 꼴 이름뿐이다) - Result.Link 처럼 비밀을 든 값이 있다.
+		h.log.ErrorContext(r.Context(), "모르는 계정 화면 꼴", "route", route, "view", fmt.Sprintf("%T", v))
+		http.Error(w, "이 화면을 그리지 못했다. 서버 로그의 원인 전문을 보라.", http.StatusInternalServerError)
+		return
+	}
+	// ★ 계정 화면의 스크립트는 결과 화면의 인라인 한 줄뿐이다 - 그 해시만 허용해 주입된 스크립트가 돌지 못하게 한다. api 가 단
+	//   정책(frame-ancestors)에 덧붙인다. 해시는 이 패키지의 템플릿이 정하므로 여기서 싣는다(api 가 템플릿을 모른다).
+	csp := "script-src " + resultScriptCSP + "; object-src 'none'; base-uri 'none'; form-action 'self'"
+	if prev := w.Header().Get("Content-Security-Policy"); prev != "" {
+		csp = prev + "; " + csp
+	}
+	w.Header().Set("Content-Security-Policy", csp)
+	h.writePage(r, w, page.tpl, v, status, route, page.what)
+}
+
+// RouteLabel 은 계정 화면 로그의 route 값이다. 순수 함수다.
+//
+// ★ 요청 경로를 싣지 않는다 - /invite/<토큰> · /reset/<토큰> 은 경로 자체가 자격증명이다. 묶인 패턴(http.Request.Pattern)은
+// `GET /invite/{token}` 꼴이라 비밀이 없다. 패턴이 비면(인증 게이트가 mux 앞에서 그린 화면) 메서드만 남긴다.
+func RouteLabel(method, pattern string) string {
+	if pattern != "" {
+		return pattern
+	}
+	return method + " (gate)"
+}
+
+// screenPage 는 화면 꼴 하나의 템플릿과 로그 이름이다.
+type screenPage struct {
+	tpl  *template.Template
+	what surface
+}
+
+// screenPageOf 는 값 꼴로 화면을 고른다. 모르는 꼴(포인터 · nil 포함)은 거짓이다 - 엉뚱한 화면으로 떨어지지 않는다.
+func screenPageOf(v screen.View) (screenPage, bool) {
+	switch v.(type) {
+	case screen.Login:
+		return screenPages.login, true
+	case screen.Signup:
+		return screenPages.signup, true
+	case screen.Reset:
+		return screenPages.reset, true
+	case screen.Device:
+		return screenPages.device, true
+	case screen.Result:
+		return screenPages.result, true
+	case screen.Admin:
+		return screenPages.admin, true
+	case screen.RemoveProject:
+		return screenPages.removeProject, true
+	}
+	return screenPage{}, false
+}
+
+// screenFuncs 는 계정 화면 템플릿의 함수다.
+//
+// ★ 대시보드(tpl)와 같은 규율이다 - **이스케이프를 끄는 함수(template.HTML · template.URL 반환)를 들이지 않는다.**
+var screenFuncs = template.FuncMap{"at": FormatAt}
+
+// FormatAt 은 화면에 찍는 시각이다(UTC, 분까지). 영값은 「-」다 - 「0001-01-01」은 사실처럼 읽힌다. 순수 함수다.
+func FormatAt(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+// screenBase 는 계정 화면의 틀(머리 · 스타일 · 공통 조각)이다. 화면마다 이것을 복제해 그 화면의 title · body 를 얹는다 - 머리와
+// 스타일을 화면마다 복사하지 않는다.
+//
+// ★ 기동 시 한 번 파싱한다. 파싱 실패는 요청 시각이 아니라 **여기서** 죽어야 한다.
+// ★ 대시보드(tpl)와 한 벌로 묶지 않는다 - 묶으면 계정 화면이 대시보드 Page 의 필드를 실수로 참조해도 파싱이 통과한다.
+var screenBase = template.Must(template.New("screen_base.gohtml").Funcs(screenFuncs).
+	ParseFS(files, "screen_base.gohtml", "palette.gohtml"))
+
+func screenTemplate(file string) *template.Template {
+	return template.Must(template.Must(screenBase.Clone()).ParseFS(files, file))
+}
+
+var screenPages = struct {
+	login, signup, reset, device, result, admin, removeProject screenPage
+}{
+	login:         screenPage{screenTemplate("login.gohtml"), surface{"로그인 화면", "로그인 화면을"}},
+	signup:        screenPage{screenTemplate("signup.gohtml"), surface{"가입 화면", "가입 화면을"}},
+	reset:         screenPage{screenTemplate("reset.gohtml"), surface{"암호 정하기 화면", "암호 정하기 화면을"}},
+	device:        screenPage{screenTemplate("device.gohtml"), surface{"기기 승인 화면", "기기 승인 화면을"}},
+	result:        screenPage{screenTemplate("result.gohtml"), surface{"결과 화면", "결과 화면을"}},
+	admin:         screenPage{screenTemplate("admin.gohtml"), surface{"관리 화면", "관리 화면을"}},
+	removeProject: screenPage{screenTemplate("remove_project.gohtml"), surface{"프로젝트 지우기 확인 화면", "프로젝트 지우기 확인 화면을"}},
+}
+
+// ResultScriptCSP 는 결과 화면의 인라인 스크립트(한 번 보이는 링크를 브라우저 주소로 절대화한다)의 CSP 원천값(`'sha256-…'`)이다.
+// 계정 화면 렌더러(renderScreen)가 Content-Security-Policy 의 `script-src` 로 싣는다. 스크립트가 막혀도 화면은 성립한다(상대경로가
+// 그대로 보인다).
+//
+// ★ 템플릿 원문에서 센다 - 값을 손으로 적어 두면 스크립트를 고친 날 CSP 가 조용히 그것을 막는다. 스크립트 안에 템플릿 동작이 없어야
+// 원문과 렌더 결과가 같다(screens_test.go 가 렌더 결과로 다시 잰다).
+func ResultScriptCSP() string { return resultScriptCSP }
+
+var resultScriptCSP = inlineScriptCSP("result.gohtml")
+
+func inlineScriptCSP(file string) string {
+	src, err := files.ReadFile(file)
+	if err != nil {
+		panic(err)
+	}
+	_, rest, ok := strings.Cut(string(src), "<script>")
+	body, _, ok2 := strings.Cut(rest, "</script>")
+	if !ok || !ok2 || strings.Contains(body, "{{") {
+		panic(file + " 의 인라인 스크립트를 못 찾았거나 그 안에 템플릿 동작이 있다 - CSP 해시가 렌더 결과와 갈린다")
+	}
+	sum := sha256.Sum256([]byte(body))
+	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+}

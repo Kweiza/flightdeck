@@ -342,6 +342,21 @@ func TestBothEnginesRefuseTheSameWrites(t *testing.T) {
 				counted("SELECT count(*) FROM judgment WHERE author = 'a1'", 3),
 			},
 		)},
+		{"암호 재설정 링크(증분 021)", []step{
+			pass("INSERT INTO account(id, login, display_name, role, created_at) VALUES ('a1', 'alice', '앨리스', 'admin', " + at + ")"),
+			pass("INSERT INTO account(id, login, display_name, role, created_at) VALUES ('a2', 'bob', 'b', 'member', " + at + ")"),
+			pass("INSERT INTO password_reset(token_hash, account_id, created_by, created_at, expires_at) VALUES ('r1', 'a2', 'a1', " + at + ", " + at + ")"),
+			reject(unique, "INSERT INTO password_reset(token_hash, account_id, created_by, created_at, expires_at) VALUES ('r1', 'a1', 'a1', "+at+", "+at+")"),
+			reject(foreignKey, "INSERT INTO password_reset(token_hash, account_id, created_by, created_at, expires_at) VALUES ('r2', 'nope', 'a1', "+at+", "+at+")"),
+			reject(foreignKey, "INSERT INTO password_reset(token_hash, account_id, created_by, created_at, expires_at) VALUES ('r2', 'a2', 'nope', "+at+", "+at+")"),
+			reject(notNull, "INSERT INTO password_reset(account_id, created_by, created_at, expires_at) VALUES ('a2', 'a1', "+at+", "+at+")"),
+			reject(notNull, "INSERT INTO password_reset(token_hash, account_id, created_by, created_at) VALUES ('r2', 'a2', 'a1', "+at+")"),
+			// 링크가 가리키는 계정은 못 지운다(CASCADE 가 없다). 쓴 링크는 행을 지운다.
+			reject(foreignKey, "DELETE FROM account WHERE id = 'a2'"),
+			counted("SELECT count(*) FROM password_reset", 1),
+			pass("DELETE FROM password_reset WHERE token_hash = 'r1'"),
+			counted("SELECT count(*) FROM password_reset", 0),
+		}},
 		{"FK 와 함께 지우기", []step{
 			reject(foreignKey, "INSERT INTO session(id, project, machine_id, worktree, cc_session_id, opened_at) VALUES ('s3', 'nope', 'm', '/w3', 'c3', "+at+")"),
 			reject(foreignKey, "INSERT INTO judgment(id, at, kind, body, supersedes) VALUES ('j2', "+at+", 'decision', 'b', 'nope')"),

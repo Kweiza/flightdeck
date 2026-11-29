@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{template "title" .}}</title>
+<style>
+{{template "palette"}}
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.55 ui-sans-serif,system-ui,
+       "Noto Sans KR","Apple SD Gothic Neo",sans-serif;
+       min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; }
+main { width:100%; max-width:380px; background:var(--card); border:1px solid var(--line);
+       border-radius:6px; padding:20px 22px; }
+main.wide { max-width:1200px; align-self:flex-start; }
+h1 { font-size:16px; margin:0 0 2px; letter-spacing:.02em; }
+h2 { font-size:14px; margin:22px 0 8px; }
+a { color:var(--accent); }
+p.sub { color:var(--dim); font-size:12px; margin:0 0 16px; }
+p.hint { color:var(--dim); font-size:12px; margin:6px 0; }
+p.err { color:var(--crit); font-size:13px; margin:0 0 12px; }
+p.notice { color:var(--ok); font-size:13px; margin:0 0 12px; }
+.empty { color:var(--dim); font-size:13px; margin:6px 0; }
+.dim { color:var(--dim); }
+.off { color:var(--crit); }
+.mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
+label { display:block; font-size:13px; margin:0 0 10px; }
+input, select, button { font:inherit; padding:6px 8px; background:var(--bg); color:var(--fg);
+                        border:1px solid var(--line); border-radius:4px; }
+button { cursor:pointer; border-color:var(--accent); color:var(--accent); }
+button.danger { border-color:var(--crit); color:var(--crit); }
+form.stack input:not([type=radio]), input.full { width:100%; margin-top:4px; }
+form.stack button { width:100%; margin-top:4px; }
+fieldset { border:1px solid var(--line); border-radius:4px; margin:0 0 12px; padding:8px 10px; }
+legend { font-size:12px; color:var(--dim); padding:0 4px; }
+label.choice { display:flex; gap:8px; align-items:baseline; margin:4px 0; }
+details.alt { margin-top:16px; }
+details.alt > summary { cursor:pointer; color:var(--dim); font-size:12px; margin-bottom:10px; }
+table { border-collapse:collapse; width:100%; font-size:13px; margin:0 0 8px; }
+th, td { text-align:left; border-bottom:1px solid var(--line); padding:5px 8px; vertical-align:top; }
+th { color:var(--dim); font-weight:600; font-size:12px; }
+form.write { display:flex; flex-wrap:wrap; gap:8px; align-items:end; margin:0 0 10px; }
+form.write label { margin:0; font-size:12px; color:var(--dim); display:flex; flex-direction:column; gap:3px; }
+form.inline { display:inline-flex; gap:6px; align-items:center; margin:0 4px 2px 0; }
+form.inline select, form.inline input, form.inline button { padding:2px 6px; font-size:12px; }
+</style>
+</head>
+<body>
+{{template "body" .}}
+</body>
+</html>
+{{- /* ── 공통 조각 ── 화면마다 같은 사실을 같은 말로 쓴다. 조각 사이의 줄바꿈은 </html> 뒤로 새지 않게 다듬는다(-). */ -}}
+{{define "error"}}{{with .}}<p class="err">{{.}}</p>{{end}}{{end}}
+{{- define "role"}}{{if eq . "admin"}}관리자{{else if eq . "member"}}회원{{else}}{{.}}{{end}}{{end}}
+{{- define "inviteState"}}{{if eq . "live"}}살아 있음{{else if eq . "used"}}쓰임{{else if eq . "revoked"}}거둠{{else if eq . "expired"}}만료{{else}}{{.}}{{end}}{{end}}
+{{- /* formAction 은 폼의 action 속성이다. 값이 비면 속성을 **아예 안 쓴다** - 문서 URL 로 제출된다(가입 · 암호 정하기는 경로에 토큰이
+     있어 api 가 그 값을 화면에 박지 않는다). action="" 도 같은 뜻이지만 빈 속성은 「값을 빠뜨렸다」와 구분되지 않는다. */ -}}
+{{define "formAction"}}{{with .}} action="{{.}}"{{end}}{{end}}

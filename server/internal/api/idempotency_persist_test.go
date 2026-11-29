@@ -37,7 +37,7 @@ func (e *env) restart() {
 		e.t.Fatal("전제가 깨졌다 — 새 서버에 멱등 영속 계층이 안 붙었다")
 	}
 	e.srv = srv
-	e.h = srv.chain(srv.routes())
+	e.h = srv.handler()
 }
 
 func (e *env) judgmentCount(kind model.JudgmentKind) int {

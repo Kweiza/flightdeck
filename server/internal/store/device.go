@@ -73,9 +73,12 @@ type DeviceCodeRequest struct {
 	// Proof 는 이 머신이 그 hint 행에서 받아 쥔 지금 기기 토큰이다(없으면 빈 글). 토큰이 달린 행은 그 토큰을 내민 머신에게만 이어
 	// 준다(JudgeHintAdoption). 원장에 남기지 않는다 - 해시를 그 행의 token_hash 와 맞대 보기만 한다.
 	Proof string
-	// IP 는 요청자 키다(api 의 deviceRequester - 클라이언트 주소, IPv6 는 /64). 승인 화면에 보이고, 요청자마다의 대기 상한
+	// IP 는 요청자 키다(api 의 requesterKey - 클라이언트 주소, IPv6 는 /64). 승인 화면에 보이고, 요청자마다의 대기 상한
 	// (devicePendingPerRequester)이 이 값으로 묶는다.
 	IP string
+	// Invite 는 초대 링크의 토큰 원값이다(fd login --invite). 있으면 그 초대가 살아 있어야 코드를 내고, 코드를 그 초대에 묶는다 - 가입
+	// 화면이 이 코드를 「함께 승인할 기기」로 보인다. 원장에는 초대 id 만 남는다.
+	Invite string
 }
 
 // DeviceCodeGrant 는 새로 낸 기기 코드다. DeviceCode 는 원값이고 여기 한 번뿐이다.
@@ -88,6 +91,8 @@ type DeviceCodeGrant struct {
 	// 않는다**(api 의 DeviceCodeResponse 에 이 칸이 없다): 걷은 까닭(철회됨 · 토큰 있음)이든 걷었다는 사실이든 무인증 호출자에게
 	// 돌려주면 아무 기기 id 나 적어 그 행의 상태를 묻는 길이 된다. 까닭은 인증된 승인 화면(PreviewDeviceCode)이 본다.
 	HintDropped bool
+	// InviteBound 는 코드를 초대에 묶었는가다(가입 화면이 이 기기를 함께 승인할 수 있다).
+	InviteBound bool
 }
 
 // deviceHintMax 는 machine_hint 의 최대 길이다. machine-id 는 `m-` + 32 hex 다.
@@ -123,8 +128,9 @@ func shownDeviceName(name string) string {
 	return n
 }
 
-// CreateDeviceCode 는 기기 코드 하나를 낸다. 자격증명 없이 부르는 길이다(아직 토큰이 없는 기기가 부른다).
-func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now time.Time) (DeviceCodeGrant, error) {
+// CreateDeviceCode 는 기기 코드 하나를 낸다. 자격증명 없이 부르는 길이다(아직 토큰이 없는 기기가 부른다). 시각은 잠금을 얻은 뒤에
+// 다시 읽는다(clock) - 잠금을 기다리는 사이 끝난 초대에 코드를 묶지 않고, 만료 · 치우기도 그 시각으로 잰다.
+func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, clock Clock) (DeviceCodeGrant, error) {
 	hint := strings.TrimSpace(req.MachineHint)
 	if err := JudgeMachineHint(hint); err != nil {
 		return DeviceCodeGrant{}, refused(RefuseDeviceBadInput, err.Error())
@@ -132,7 +138,6 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now
 	if !utf8.ValidString(req.Name) {
 		return DeviceCodeGrant{}, refused(RefuseDeviceBadInput, "기기 이름이 UTF-8 이 아니다")
 	}
-	now = atStamp(now)
 	requester := clip(strings.TrimSpace(req.IP), 64)
 	code, err := auth.NewToken(auth.DeviceToken)
 	if err != nil {
@@ -140,8 +145,24 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now
 	}
 	// 폴링 코드는 기기 토큰과 같은 세기의 난수다. 접두를 바꿔 기기 토큰으로 오인되지 않게 한다(헤더로 내밀면 모양에서 거절된다).
 	code = "fdc_" + strings.TrimPrefix(code, string(auth.DeviceToken))
-	out := DeviceCodeGrant{DeviceCode: code, ExpiresAt: now.Add(DeviceCodeTTL), Interval: DeviceCodeInterval}
+	out := DeviceCodeGrant{DeviceCode: code, Interval: DeviceCodeInterval}
+	// ★ 틀린 · 끝난 초대는 읽기로 먼저 거절한다(쓰기 잠금 0). 잠금 안에서 같은 술어를 잠금 뒤의 시각으로 다시 잰다.
+	if req.Invite != "" {
+		if _, err := liveInviteID(ctx, s.db, req.Invite, atStamp(clock())); err != nil {
+			return DeviceCodeGrant{}, err
+		}
+	}
 	err = s.Tx(ctx, func(t *Tx) error {
+		now := atStamp(clock())
+		out.ExpiresAt = now.Add(DeviceCodeTTL)
+		var invite string
+		if req.Invite != "" {
+			var err error
+			if invite, err = liveInviteID(t.ctx, t.tx, req.Invite, now); err != nil {
+				return err
+			}
+			out.InviteBound = true
+		}
 		// 끝난 코드는 치운다: 만료됐고 토큰을 안 낸 행. 토큰을 낸 행은 그 기기가 어디서 왔는지의 기록이라 남긴다.
 		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM device_code WHERE expires_at <= ? AND issued_machine IS NULL`, fmtTime(now)); err != nil {
 			return fmt.Errorf("끝난 기기 코드 치우기 실패: %w", err)
@@ -192,16 +213,17 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now
 			}
 		}
 		_, err := t.tx.ExecContext(t.ctx, `
-			INSERT INTO device_code(code_hash, user_code, machine_hint, requested_name, requested_ip, requested_at, expires_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			INSERT INTO device_code(code_hash, user_code, machine_hint, requested_name, requested_ip, requested_at, expires_at, invite_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			auth.Hash(code), out.UserCode, nullStr(hint), shownDeviceName(req.Name), requester,
-			fmtTime(now), fmtTime(out.ExpiresAt))
+			fmtTime(now), fmtTime(out.ExpiresAt), nullStr(invite))
 		if err != nil {
 			return fmt.Errorf("기기 코드 기록 실패: %w", err)
 		}
 		// ★ user_code 원문은 싣지 않는다 - 대기 중인 코드는 그 값을 친 계정이 승인하는 열쇠다(이벤트를 읽는 누구든 남의 기기를 자기
-		// 계정으로 승인하게 된다). 승인 뒤의 이벤트(device_code.approve)는 이미 쓴 값이라 싣는다.
-		t.LogEvent("device_code.create", "", "", map[string]any{"machine_hint": hint, "hint_dropped": out.HintDropped})
+		// 계정으로 승인하게 된다). 승인 이벤트(device_code.approve)도 같다 - 되감긴 Tx 의 이벤트도 남아 그 코드가 아직 대기일 수 있다.
+		t.LogEvent("device_code.create", "", "", map[string]any{"machine_hint": hint, "hint_dropped": out.HintDropped,
+			"invite_id": invite})
 		return nil
 	})
 	if err != nil {
@@ -315,81 +337,109 @@ type DeviceTarget struct {
 	Reason string
 }
 
-// ApproveDeviceCode 는 사람이 친 user_code 의 기기 코드를 그 계정으로 승인한다. 한 번만 선다(`approved_by IS NULL`). accountID 는
-// 승인하는 사람의 계정(화면 세션의 주체)이다. 승인한 행의 요청 사실과 토큰이 달릴 기기(Target)를 돌려준다.
-func (s *Store) ApproveDeviceCode(ctx context.Context, userCode, accountID string, now time.Time) (DeviceRequest, error) {
-	return s.lookupDeviceCode(ctx, userCode, accountID, now, true)
-}
-
-// PreviewDeviceCode 는 승인 화면이 승인 **전에** 보이는 같은 사실이다 - 아무것도 안 쓴다. 판정은 ApproveDeviceCode 와 같은 함수다.
-func (s *Store) PreviewDeviceCode(ctx context.Context, userCode, accountID string, now time.Time) (DeviceRequest, error) {
-	return s.lookupDeviceCode(ctx, userCode, accountID, now, false)
-}
-
-func (s *Store) lookupDeviceCode(ctx context.Context, userCode, accountID string, now time.Time, approve bool) (DeviceRequest, error) {
+// ApproveDeviceCode 는 사람이 친 user_code 의 기기 코드를 그 주체의 계정으로 승인한다. 한 번만 선다(`approved_by IS NULL`). by 는
+// 승인하는 사람(화면 세션의 주체)이다 - 쓰기 Tx 안에서 그 세션 · 계정을 다시 읽어 판정한다(RequireActor). 승인한 행의 요청 사실과
+// 토큰이 달릴 기기(Target)를 돌려준다.
+//
+// ★ 없는 코드 · 만료 · 이미 승인은 **읽기로 먼저** 거절한다(쓰기 잠금 0) - 코드를 추측하는 요청이 전역 쓰기 잠금을 줄 세우지 못하게.
+// 잠금 안에서는 같은 판정을 clock 의 그때 시각으로 다시 잰다(잠금을 기다리는 동안 만료된 코드는 승인하지 않는다).
+func (s *Store) ApproveDeviceCode(ctx context.Context, userCode string, by Actor, clock Clock) (DeviceRequest, error) {
 	uc := NormalizeUserCode(userCode)
-	now = atStamp(now)
+	if _, err := judgeDeviceRow(ctx, s.db, uc, by.By(), atStamp(clock()), ""); err != nil {
+		return DeviceRequest{}, err
+	}
 	var out DeviceRequest
 	err := s.Tx(ctx, func(t *Tx) error {
-		approver, err := readApprover(t.ctx, t.tx, accountID)
+		now := atStamp(clock())
+		who, err := t.RequireActor(by, now)
 		if err != nil {
 			return err
 		}
-		if approver.disabled {
-			return refused(RefuseAccountDisabled, "꺼진 계정은 기기를 승인할 수 없다")
-		}
-		var reqAt, exp string
-		var approvedBy, hint sql.NullString
-		err = t.tx.QueryRowContext(t.ctx, `
-			SELECT requested_name, requested_ip, requested_at, expires_at, approved_by, machine_hint
-			FROM device_code WHERE user_code = ?`, uc).Scan(&out.Name, &out.IP, &reqAt, &exp, &approvedBy, &hint)
-		if errors.Is(err, sql.ErrNoRows) {
-			return refused(RefuseDeviceCodeUnknown, "그 코드의 기기 요청이 없다 - 터미널에 뜬 코드를 그대로 쳐라")
-		}
-		if err != nil {
-			return fmt.Errorf("기기 코드 조회 실패: %w", err)
-		}
-		if out.RequestedAt, err = parseTime(reqAt); err != nil {
-			return err
-		}
-		if out.ExpiresAt, err = parseTime(exp); err != nil {
-			return err
-		}
-		if !now.Before(out.ExpiresAt) {
-			return refused(RefuseDeviceCodeExpired, "그 기기 요청은 만료됐다 - 기기에서 fd login 을 다시 해라")
-		}
-		if approvedBy.Valid {
-			return refused(RefuseDeviceCodeApproved, "그 기기 요청은 이미 승인됐다")
-		}
-		// 남은 hint 는 코드를 낼 때 소유 증명을 통과한(또는 토큰 없는 행이던) 것이다 - 그 사실을 참으로 두고 지금 행으로 판정한다.
-		// 교환이 그 기기의 토큰으로 다시 잰다.
-		f, _, err := readHintRow(t.ctx, t.tx, hint.String, "")
+		out, err = approveDeviceInTx(t, uc, who.AccountID, now, "")
 		if err != nil {
 			return err
 		}
-		f.ProofMatches = true
-		f.Approver, f.ApproverPrivileged, f.Owner = accountID, approver.privileged, approver.owner
-		v := JudgeHintAdoption(f)
-		out.Target = DeviceTarget{Replaces: v.Replaces, Reason: v.Reason}
-		if v.Use {
-			out.Target.MachineID = hint.String
-		}
-		out.UserCode = uc
-		if !approve {
-			return nil
-		}
-		if err := approveDeviceCodeRow(t, uc, accountID, now); err != nil {
-			return err
-		}
-		out.Approved = true
+		// ★ 사람 코드(user_code)는 이벤트에 싣지 않는다. 이벤트는 되감긴 Tx 의 것도 남고(flushDeferred) 모든 계정이 /events 로 읽는다 -
+		//   커밋이 실패해 아직 대기 중인 코드를 남이 그 이벤트에서 보고 자기 계정으로 승인하지 못하게.
 		t.LogEvent("device_code.approve", "", "", map[string]any{
-			"user_code": uc, "account_id": accountID, "target_machine": out.Target.MachineID, "replaces": out.Target.Replaces,
+			"account_id": who.AccountID, "target_machine": out.Target.MachineID, "replaces": out.Target.Replaces,
+			"via": "device",
 		})
 		return nil
 	})
 	if err != nil {
 		return DeviceRequest{}, err
 	}
+	return out, nil
+}
+
+// PreviewDeviceCode 는 승인 화면이 승인 **전에** 보이는 같은 사실이다 - 아무것도 안 쓰고 쓰기 잠금도 안 잡는다. 판정은
+// ApproveDeviceCode 와 같은 함수(judgeDeviceRow)다.
+func (s *Store) PreviewDeviceCode(ctx context.Context, userCode, accountID string, now time.Time) (DeviceRequest, error) {
+	return judgeDeviceRow(ctx, s.db, NormalizeUserCode(userCode), accountID, atStamp(now), "")
+}
+
+// approveDeviceInTx 는 잠금 안에서 그 행을 다시 판정하고 한 번 술어로 승인한다. 초대 가입(inviteID)과 기기 승인 화면이 같이 쓴다.
+func approveDeviceInTx(t *Tx, uc, accountID string, now time.Time, inviteID string) (DeviceRequest, error) {
+	out, err := judgeDeviceRow(t.ctx, t.tx, uc, accountID, now, inviteID)
+	if err != nil {
+		return DeviceRequest{}, err
+	}
+	if err := approveDeviceCodeRow(t, uc, accountID, now); err != nil {
+		return DeviceRequest{}, err
+	}
+	out.Approved = true
+	return out, nil
+}
+
+// judgeDeviceRow 는 user_code 한 행을 읽어 승인할 수 있는가와 토큰이 달릴 기기(Target)를 판정한다. 읽기만 한다 - q 가 원장(읽기
+// 먼저)이든 쓰기 Tx(잠금 안 재확인)든 같은 판정이다. inviteID 가 있으면 그 초대에 묶인 행만 본다(가입 화면이 고른 기기).
+func judgeDeviceRow(ctx context.Context, q Reader, uc, accountID string, now time.Time, inviteID string) (DeviceRequest, error) {
+	var out DeviceRequest
+	approver, err := readApprover(ctx, q, accountID)
+	if err != nil {
+		return out, err
+	}
+	if approver.disabled {
+		return out, refused(RefuseAccountDisabled, "꺼진 계정은 기기를 승인할 수 없다")
+	}
+	var reqAt, exp string
+	var approvedBy, hint, invite sql.NullString
+	err = q.QueryRowContext(ctx, `
+		SELECT requested_name, requested_ip, requested_at, expires_at, approved_by, machine_hint, invite_id
+		FROM device_code WHERE user_code = ?`, uc).Scan(&out.Name, &out.IP, &reqAt, &exp, &approvedBy, &hint, &invite)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && inviteID != "" && invite.String != inviteID {
+		return out, refused(RefuseDeviceCodeUnknown, "그 코드의 기기 요청이 없다 - 터미널에 뜬 코드를 그대로 쳐라")
+	}
+	if err != nil {
+		return out, fmt.Errorf("기기 코드 조회 실패: %w", err)
+	}
+	if out.RequestedAt, err = parseTime(reqAt); err != nil {
+		return out, err
+	}
+	if out.ExpiresAt, err = parseTime(exp); err != nil {
+		return out, err
+	}
+	if !now.Before(out.ExpiresAt) {
+		return out, refused(RefuseDeviceCodeExpired, "그 기기 요청은 만료됐다 - 기기에서 fd login 을 다시 해라")
+	}
+	if approvedBy.Valid {
+		return out, refused(RefuseDeviceCodeApproved, "그 기기 요청은 이미 승인됐다")
+	}
+	// 남은 hint 는 코드를 낼 때 소유 증명을 통과한(또는 토큰 없는 행이던) 것이다 - 그 사실을 참으로 두고 지금 행으로 판정한다.
+	// 교환이 그 기기의 토큰으로 다시 잰다.
+	f, _, err := readHintRow(ctx, q, hint.String, "")
+	if err != nil {
+		return out, err
+	}
+	f.ProofMatches = true
+	f.Approver, f.ApproverPrivileged, f.Owner = accountID, approver.privileged, approver.owner
+	v := JudgeHintAdoption(f)
+	out.Target = DeviceTarget{Replaces: v.Replaces, Reason: v.Reason}
+	if v.Use {
+		out.Target.MachineID = hint.String
+	}
+	out.UserCode = uc
 	return out, nil
 }
 
@@ -575,40 +625,28 @@ func hintOwnershipRefusal(f HintFacts) string {
 // origin 은 CLI 가 이 서버를 부른 주소의 체계 · 호스트 · 포트다. 기기 행의 token_origin(표시용)에 남는다 - 판정의 입력이 아니다.
 // proof 는 그 머신이 hint 행에서 받아 쥔 지금 기기 토큰이다(JudgeHintAdoption 의 소유 증명). 판정은 **이 Tx 의 행**으로 다시 한다 -
 // 코드를 낸 뒤 · 승인한 뒤 행이 바뀌었을 수 있다.
-func (s *Store) ExchangeDeviceCode(ctx context.Context, deviceCode, origin, proof string, now time.Time) (DeviceLogin, error) {
+//
+// ★ 없음 · 이미 바꿈 · 만료 · 승인 전은 **읽기로 먼저** 거절한다(쓰기 잠금 0) - CLI 의 대기 폴링과 코드를 추측하는 요청이 전역 쓰기
+// 잠금을 줄 세우지 못하게. 잠금 안에서는 같은 판정(judgeExchangeRow)을 clock 의 그때 시각으로 다시 잰다 - 잠금을 기다리는 사이
+// 만료된 코드는 토큰으로 안 바뀐다.
+func (s *Store) ExchangeDeviceCode(ctx context.Context, deviceCode, origin, proof string, clock Clock) (DeviceLogin, error) {
 	if !strings.HasPrefix(deviceCode, "fdc_") || len(deviceCode) > 128 {
 		return DeviceLogin{}, refused(RefuseDeviceCodeUnknown, "기기 코드가 아니다 - fd login 을 다시 해라")
 	}
 	origin = clip(strings.TrimSpace(origin), 200)
-	now = atStamp(now)
+	h := auth.Hash(deviceCode)
+	if _, err := judgeExchangeRow(ctx, s.db, h, atStamp(clock())); err != nil {
+		return DeviceLogin{}, err
+	}
 	var out DeviceLogin
 	err := s.Tx(ctx, func(t *Tx) error {
-		h := auth.Hash(deviceCode)
-		var hint, approvedBy, issued sql.NullString
-		var name, exp string
-		err := t.tx.QueryRowContext(t.ctx, `
-			SELECT machine_hint, requested_name, expires_at, approved_by, issued_machine FROM device_code WHERE code_hash = ?`, h).
-			Scan(&hint, &name, &exp, &approvedBy, &issued)
-		if errors.Is(err, sql.ErrNoRows) {
-			return refused(RefuseDeviceCodeUnknown, "그 기기 코드를 서버가 모른다(만료돼 치워졌거나 밀려났거나 다른 서버의 것) - fd login 을 다시 해라")
-		}
-		if err != nil {
-			return fmt.Errorf("기기 코드 조회 실패: %w", err)
-		}
-		if issued.Valid {
-			return refused(RefuseDeviceCodeIssued, "그 기기 코드는 이미 토큰으로 바뀌었다(한 번만 쓴다) - fd login 을 다시 해라")
-		}
-		expires, err := parseTime(exp)
+		now := atStamp(clock())
+		row, err := judgeExchangeRow(t.ctx, t.tx, h, now)
 		if err != nil {
 			return err
 		}
-		if !now.Before(expires) {
-			return refused(RefuseDeviceCodeExpired, "기기 코드가 만료됐다 - fd login 을 다시 해라")
-		}
-		if !approvedBy.Valid {
-			return refused(RefuseDeviceCodePending, "아직 승인되지 않았다")
-		}
-		account := approvedBy.String
+		hint, name := row.hint, row.name
+		account := row.approvedBy
 		approver, err := readApprover(t.ctx, t.tx, account)
 		if err != nil {
 			return fmt.Errorf("승인한 계정 조회 실패: %w", err)
@@ -668,6 +706,45 @@ func (s *Store) ExchangeDeviceCode(ctx context.Context, deviceCode, origin, proo
 		return DeviceLogin{}, err
 	}
 	return out, nil
+}
+
+// exchangeRow 는 토큰으로 바꿀 수 있는 기기 코드 행이다(judgeExchangeRow).
+type exchangeRow struct {
+	hint       sql.NullString
+	name       string
+	approvedBy string
+}
+
+// judgeExchangeRow 는 그 폴링 코드가 지금 토큰으로 바뀔 수 있는가다 - 읽기 먼저 거절(s.db)과 잠금 안 재판정(t.tx)이 같은 이 함수를
+// 쓴다. 없음 · 이미 바꿈 · 만료 · 승인 전은 거절이다.
+func judgeExchangeRow(ctx context.Context, q Reader, h string, now time.Time) (exchangeRow, error) {
+	var r exchangeRow
+	var approvedBy, issued sql.NullString
+	var exp string
+	err := q.QueryRowContext(ctx, `
+		SELECT machine_hint, requested_name, expires_at, approved_by, issued_machine FROM device_code WHERE code_hash = ?`, h).
+		Scan(&r.hint, &r.name, &exp, &approvedBy, &issued)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, refused(RefuseDeviceCodeUnknown, "그 기기 코드를 서버가 모른다(만료돼 치워졌거나 밀려났거나 다른 서버의 것) - fd login 을 다시 해라")
+	}
+	if err != nil {
+		return r, fmt.Errorf("기기 코드 조회 실패: %w", err)
+	}
+	if issued.Valid {
+		return r, refused(RefuseDeviceCodeIssued, "그 기기 코드는 이미 토큰으로 바뀌었다(한 번만 쓴다) - fd login 을 다시 해라")
+	}
+	expires, err := parseTime(exp)
+	if err != nil {
+		return r, err
+	}
+	if !now.Before(expires) {
+		return r, refused(RefuseDeviceCodeExpired, "기기 코드가 만료됐다 - fd login 을 다시 해라")
+	}
+	if !approvedBy.Valid {
+		return r, refused(RefuseDeviceCodePending, "아직 승인되지 않았다")
+	}
+	r.approvedBy = approvedBy.String
+	return r, nil
 }
 
 // newMachineID 는 서버가 내는 기기 id 다. 클라이언트의 machine-id 와 같은 꼴(`m-` + 32 hex)이다.

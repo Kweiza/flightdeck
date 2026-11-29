@@ -13,7 +13,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-//go:embed dashboard.gohtml login.gohtml
+//go:embed *.gohtml
 var files embed.FS
 
 // tpl 은 기동 시 한 번 파싱한다. 파싱 실패는 요청 시각이 아니라 **여기서** 죽어야 한다 —
@@ -22,12 +22,7 @@ var tpl = template.Must(template.New("dashboard.gohtml").Funcs(template.FuncMap{
 	// ★ 함수는 이것 하나다. **이스케이프를 끄는 함수(template.HTML 반환)를 절대 들이지 않는다** —
 	// 하나 있으면 그것을 쓰는 자리가 반드시 생기고, 그 순간 저장 XSS 가 열린다.
 	"join": func(sep string, xs []string) string { return strings.Join(xs, sep) },
-}).ParseFS(files, "dashboard.gohtml"))
-
-// loginTpl 도 기동 시 한 번 파싱한다. tpl 과 따로 두는 이유는 이 화면이 대시보드의
-// 템플릿 함수(join)도 데이터 모양도 쓰지 않기 때문이다 — 한 벌로 묶으면 로그인 화면이
-// 대시보드 Page 의 필드를 실수로 참조해도 파싱이 통과한다.
-var loginTpl = template.Must(template.New("login.gohtml").ParseFS(files, "login.gohtml"))
+}).ParseFS(files, "dashboard.gohtml", "palette.gohtml"))
 
 const (
 	// defaultRefresh 는 SSE 유실까지 되맞추는 주기적 부분 갱신 간격(초)이다.
@@ -133,13 +128,14 @@ func New(svc *service.Service, opts ...Option) http.Handler {
 	h.mux.HandleFunc("POST /actions/reclaim", h.reclaim)
 	h.mux.HandleFunc("POST /actions/drop", h.drop)
 	h.mux.HandleFunc("POST /actions/lane-release", h.laneRelease)
+	// 글자는 screen.ProjectViewPath 와 같다 - 라우트 감사가 리터럴만 읽으므로 여기는 글자를 적고, 이 꾸러미의 시험이 그 상수로 이 라우트를 친다.
 	h.mux.HandleFunc("POST /actions/project-view", h.projectView)
 	h.mux.HandleFunc("/", h.notFound)
 	return h
 }
 
-// newHandler 는 기본값에 옵션을 입힌 설정 한 벌이다. 대시보드(New)와 로그인 화면
-// (LoginScreen)이 **같은 옵션을 같은 자리에서** 읽는다 — 언어·로거를 화면마다 따로 받으면
+// newHandler 는 기본값에 옵션을 입힌 설정 한 벌이다. 대시보드(New)와 계정 화면
+// (Screens)이 **같은 옵션을 같은 자리에서** 읽는다 — 언어·로거를 화면마다 따로 받으면
 // 한쪽만 영어가 되는 표류가 생긴다(로그인 화면이 FD_LANG 을 못 받던 것이 그 모양이었다).
 func newHandler(svc *service.Service, opts []Option) *handler {
 	h := &handler{
@@ -199,19 +195,17 @@ func (h *handler) dashboard(w http.ResponseWriter, r *http.Request) {
 
 // render 는 대시보드 한 장을 낸다.
 func (h *handler) render(r *http.Request, w http.ResponseWriter, page Page, status int) {
-	h.writePage(r, w, tpl, page, status, "GET /", dashboardScreen)
+	h.writePage(r, w, tpl, page, status, "GET /", dashboardSurface)
 }
 
-// screen 은 writePage 가 로그·오류 문장에 쓰는 화면 이름이다. 목적격 조사는 받침에 따라
+// surface 는 writePage 가 로그·오류 문장에 쓰는 화면 이름이다. 목적격 조사는 받침에 따라
 // 갈리므로 이름과 함께 적는다 — 조사를 덧붙여 만들면 「로그인 화면를」이 나온다.
-type screen struct{ name, object string }
+// (계정 화면들의 이름은 screens.go 의 screenPages 에 있다.)
+type surface struct{ name, object string }
 
-var (
-	dashboardScreen = screen{"대시보드", "대시보드를"}
-	loginScreen     = screen{"로그인 화면", "로그인 화면을"}
-)
+var dashboardSurface = surface{"대시보드", "대시보드를"}
 
-// writePage 는 HTML 화면 하나를 **버퍼에 다 찍은 뒤에만** 내보낸다. 대시보드와 로그인 화면이
+// writePage 는 HTML 화면 하나를 **버퍼에 다 찍은 뒤에만** 내보낸다. 대시보드와 계정 화면이
 // 이 한 길을 탄다 — 언어 경계(h.lang.HTML)·캐시 금지·전송 실패 기록이 화면마다 갈리지 않는다.
 //
 // ★ 스트림에 직접 찍으면 템플릿이 중간에 실패했을 때 **반쪽 HTML 이 그 상태코드로 나간다**.
@@ -220,7 +214,9 @@ var (
 //
 // ★ no-store: 대시보드는 낡은 판을 보이면 안 되고, 로그인 화면은 캐시되면 로그아웃한 뒤
 // 뒤로 가기로 폼이 되살아나 그 폼의 next 가 낡는다.
-func (h *handler) writePage(r *http.Request, w http.ResponseWriter, t *template.Template, data any, status int, route string, what screen) {
+//
+// ★ route 는 로그 값이다. 요청 경로를 그대로 싣지 않는다 - 계정 화면은 경로에 비밀이 있다(RouteLabel).
+func (h *handler) writePage(r *http.Request, w http.ResponseWriter, t *template.Template, data any, status int, route string, what surface) {
 	var buf bytes.Buffer
 	if err := t.Execute(&buf, data); err != nil {
 		h.log.ErrorContext(r.Context(), what.name+" 렌더 실패",

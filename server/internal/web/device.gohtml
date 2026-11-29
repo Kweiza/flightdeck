@@ -1,0 +1,47 @@
+{{/* 기기 승인 화면(screen.Device). 틀은 screen_base.gohtml 이다.
+
+     ★ 두 단계다. Preview 가 nil 이면 코드 입력 폼만 있고, 승인 단추는 미리보기 단계에서만 나온다 - 코드를 친 손이 그 기기의
+       이름 · IP · 시각을 보고 나서야 승인한다.
+     ★ 「다른 코드」는 같은 입력 폼을 접어 둔 것이다. 링크로 두려면 입력 단계의 GET 경로가 값에 있어야 하는데 screen.Device 에는
+       두 폼의 action(POST)만 있다 - 미리보기 문서에서 PreviewAction 으로 GET 하면 없는 자리다. */}}
+{{define "title"}}flightdeck - 기기 승인{{end}}
+
+{{define "body"}}
+<main>
+  <h1>기기 승인</h1>
+  {{template "error" .Error}}
+  {{with .Preview}}
+  <p class="sub">승인하면 이 기기가 이 계정의 기기 토큰을 받는다.</p>
+  <table>
+    <tr><th>코드</th><td class="mono">{{.UserCode}}</td></tr>
+    <tr><th>기기 이름</th><td>{{.Name}}</td></tr>
+    <tr><th>요청한 IP</th><td class="mono">{{.IP}}</td></tr>
+    <tr><th>요청 시각</th><td>{{at .RequestedAt}}</td></tr>
+    <tr><th>만료</th><td>{{at .ExpiresAt}}</td></tr>
+    <tr><th>대상</th><td>{{.Target}}</td></tr>
+  </table>
+  <p class="hint">터미널에 뜬 코드와 같을 때만 승인한다.</p>
+  <form method="post" action="{{$.ApproveAction}}" class="stack">
+    <input type="hidden" name="user_code" value="{{.UserCode}}">
+    <button type="submit">승인한다</button>
+  </form>
+  <details class="alt">
+    <summary>다른 코드</summary>
+    {{template "codeForm" $}}
+  </details>
+  {{else}}
+  <p class="sub">터미널(fd login)에 뜬 코드를 적는다.</p>
+  {{template "codeForm" .}}
+  {{end}}
+</main>
+{{end}}
+
+{{define "codeForm"}}
+  <form method="post" action="{{.PreviewAction}}" class="stack">
+    <label>코드
+      <input type="text" name="user_code" autocomplete="off" autocapitalize="characters"
+             {{if not .Preview}}autofocus {{end}}required spellcheck="false">
+    </label>
+    <button type="submit">확인한다</button>
+  </form>
+{{end}}

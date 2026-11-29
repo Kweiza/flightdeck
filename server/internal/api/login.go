@@ -88,6 +88,16 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := JudgeNext(r.PostFormValue("next"))
+	login := strings.TrimSpace(r.PostFormValue("login"))
+	// ★ 시도 한도가 모든 갈래(서버 토큰 · 로그인 코드 · 암호) 앞이다 - 어느 값이든 추측하는 쪽이 원장 조회 · 암호 해시를 이 속도 넘게
+	//   못 돌린다. 암호 갈래는 로그인 이름도 대상 한도로 잰다(attemptGate).
+	if !s.attemptAllowed(w, r, AttemptTarget(login, ""), func(status int, why string) { s.loginRefusedStatus(w, r, status, why, next) }) {
+		return
+	}
+	if login != "" {
+		s.passwordLogin(w, r, login, r.PostFormValue("password"), next)
+		return
+	}
 	got := strings.TrimSpace(r.PostFormValue("token"))
 	// ★ FD_TOKEN 과 정확히 같은 값을 꼴보다 먼저 가른다(auth.SecretOf - 헤더의 pick 과 같은 한 자리). 예약 접두(fdl_)로 시작하는
 	// 옛 FD_TOKEN 을 꼴로 먼저 보면 로그인 코드 교환으로 빠져 401 이다 - 헤더로는 통하는 같은 값이 폼에서만 막힌다.
@@ -102,7 +112,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.opt.AuthMode == auth.ModeAccounts {
 		if got == "" {
-			s.loginRefused(w, r, "로그인 코드를 적어라", next)
+			s.loginRefused(w, r, "로그인 이름 · 암호나 로그인 코드를 적어라", next)
 			return
 		}
 		s.loginRefused(w, r, "로그인 코드가 아니다 - 관리자에게 로그인 코드를 받아라. FD_TOKEN 은 화면 로그인에 못 쓴다(부트스트랩 전용)", next)
@@ -142,9 +152,47 @@ func (s *server) exchangeLoginCode(w http.ResponseWriter, r *http.Request, code,
 		s.loginRefused(w, r, "이 서버는 계정 원장이 없어 로그인 코드를 못 바꾼다", next)
 		return
 	}
-	got, err := s.st.ExchangeLoginCode(r.Context(), code, r.UserAgent(), s.now())
+	got, err := s.st.ExchangeLoginCode(r.Context(), code, r.UserAgent(), s.now)
 	if errors.Is(err, store.ErrLoginCodeRefused) {
 		s.loginRefused(w, r, store.ErrLoginCodeRefused.Error(), next)
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie, int(auth.SessionTTL/time.Second))
+	s.seeOther(w, r, next)
+}
+
+// passwordLogin 은 로그인 이름 · 암호로 화면 세션을 연다. 옛 쿠키는 지운다(grantLoginCookie).
+//
+// ★ 없는 계정 · 암호 없는 계정 · 꺼진 계정도 같은 비용의 해시를 돈다(auth.VerifyPasswordOrDummy) - 응답 시간이 계정의 있고 없음을
+// 말하지 않게. 거절 문장도 하나다(store.ErrPasswordRefused). 암호를 잰 해시가 잠금 안에서 그대로일 때만 세션이 선다
+// (store.PasswordLogin) - 그사이 재설정 · 끄기가 커밋됐으면 옛 암호로는 안 열린다.
+func (s *server) passwordLogin(w http.ResponseWriter, r *http.Request, login, password, next string) {
+	if s.st == nil {
+		s.loginRefused(w, r, "이 서버는 계정 원장이 없어 암호로 로그인할 수 없다", next)
+		return
+	}
+	c, err := s.st.PasswordCandidate(r.Context(), login)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ok, err := s.verifyPassword(r.Context(), c.Hash, password)
+	if err != nil {
+		cl := ClassifyError(err)
+		s.loginRefusedStatus(w, r, cl.Status, cl.Message, next)
+		return
+	}
+	if !ok {
+		s.loginRefused(w, r, store.ErrPasswordRefused.Error(), next)
+		return
+	}
+	got, err := s.st.PasswordLogin(r.Context(), c, r.UserAgent(), s.now)
+	if errors.Is(err, store.ErrPasswordRefused) {
+		s.loginRefused(w, r, store.ErrPasswordRefused.Error(), next)
 		return
 	}
 	if err != nil {
@@ -226,15 +274,45 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 // 깊이 0 을 내 `./login` 을 돌려준다. 즉 재시도 폼도 같은 자리를 가리킨다.
 // 상수로 박지 않는 이유는 같은 계산이 두 벌이 되지 않게 하기 위해서다.
 func (s *server) loginRefused(w http.ResponseWriter, r *http.Request, why, next string) {
-	s.met.incUnauthorized()
-	if s.opt.LoginScreen != nil && JudgeLoginScreen(r.Header.Get("Accept")) {
-		s.opt.LoginScreen(w, r, LoginView{Error: why, Next: next, Action: JudgeLoginAction(r.URL.Path)})
+	s.loginRefusedStatus(w, r, http.StatusUnauthorized, why, next)
+}
+
+// loginRefusedStatus 는 loginRefused 와 같고 상태 코드만 고른다(시도 한도의 429 · 해시 자리의 503 도 같은 폼으로 되돌린다). 401 만
+// unauthorized 로 센다 - 429 는 부른 쪽이 rate_limited 로 셌다.
+func (s *server) loginRefusedStatus(w http.ResponseWriter, r *http.Request, status int, why, next string) {
+	if status == http.StatusUnauthorized {
+		s.met.incUnauthorized()
+	}
+	if s.loginForm(w, r, status, why, next) {
 		return
 	}
-	w.Header().Set("WWW-Authenticate", `Bearer realm="flightdeck"`)
+	code := "unauthorized"
+	switch status {
+	case http.StatusUnauthorized:
+		w.Header().Set("WWW-Authenticate", `Bearer realm="flightdeck"`)
+	case http.StatusTooManyRequests:
+		code = "attempt_rate_limited"
+	default:
+		code = "attempt_busy"
+	}
 	s.writeError(w, r, Classified{
-		Status: http.StatusUnauthorized, Code: "unauthorized",
+		Status: status, Code: code,
 		Message:  why,
 		Guidance: UnauthorizedGuidance(s.opt.AuthMode),
 	})
+}
+
+// loginForm 은 로그인 폼을 그 상태 코드로 그린다. 화면 렌더러가 없거나 소비자가 HTML 을 안 받으면(JudgeLoginScreen) 거짓이다 -
+// 부르는 쪽이 JSON 을 낸다. 게이트의 401(refuseAuth)과 로그인 거절(loginRefused)이 이 한 자리를 쓴다.
+//
+// ★ Action 은 여기서 계산한다(JudgeLoginAction). 이 폼은 뿌리가 아닌 경로에서도 뜨므로 문서 URL 의 깊이만큼 거슬러 올라가야
+// 한다 - 박아 두면 /actions/login 같은 없는 자리를 가리키고 그 자리도 다시 401 이다.
+//
+// ★ 원장이 있는 서버는 로그인 이름 · 암호 폼을 먼저 보인다(Password) - 로그인 코드 · 서버 토큰 칸은 접혀 있다.
+func (s *server) loginForm(w http.ResponseWriter, r *http.Request, status int, why, next string) bool {
+	if s.opt.Screens == nil || !JudgeLoginScreen(r.Header.Get("Accept")) {
+		return false
+	}
+	s.render(w, r, status, LoginView{Error: why, Next: next, Action: JudgeLoginAction(r.URL.Path), Password: s.st != nil})
+	return true
 }

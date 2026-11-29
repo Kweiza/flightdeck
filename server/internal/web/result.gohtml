@@ -1,0 +1,25 @@
+{{/* 쓰기 결과 화면(screen.Result). 틀은 screen_base.gohtml 이다.
+
+     ★ Link 는 한 번만 보이는 비밀 링크(초대 · 재설정)다. 서버는 상대경로만 준다 - 서버가 자기 바깥 주소(프록시 · tailscale 뒤)를 모르니
+       절대 주소는 브라우저가 지금 주소로 채운다(아래 스크립트). 스크립트가 없거나 막히면 상대경로가 그대로 보인다.
+     ★ 그 링크를 <a href> 로 걸지 않는다. 걸면 관리자가 눌러서 자기 브라우저에서 그 가입 · 암호 정하기를 써 버리는 일이
+       생긴다 - 이 칸은 복사해 전하는 자리다. 인라인 style 속성도 안 쓴다(CSP 의 style-src 가 그것을 따로 막는다).
+     ★ 스크립트 안에는 템플릿 동작을 두지 않는다. 값은 input 에서 읽는다 - 그래야 스크립트가 늘 같은 글이고 CSP 해시
+       (ResultScriptCSP)가 렌더 결과와 같다. */}}
+{{define "title"}}flightdeck - {{.Title}}{{end}}
+
+{{define "body"}}
+<main>
+  <h1>{{.Title}}</h1>
+  {{with .Message}}<p>{{.}}</p>{{end}}
+  {{with .Link}}
+  <label>한 번만 보이는 링크
+    <input id="once-link" class="mono full" type="text" value="{{.}}" readonly spellcheck="false" autocomplete="off">
+  </label>
+  <p class="hint">지금 복사해 받을 사람에게 전한다. 이 화면을 떠나면 다시 볼 수 없다.</p>
+  {{with $.LinkNote}}<p class="hint">{{.}}</p>{{end}}
+  <script>(function () { var i = document.getElementById("once-link"); try { i.value = new URL(i.value, location.href).href; } catch (e) {} })();</script>
+  {{end}}
+  {{with .Back}}<p><a href="{{.}}">{{or $.BackLabel "돌아간다"}}</a></p>{{end}}
+</main>
+{{end}}

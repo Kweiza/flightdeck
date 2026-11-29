@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/screen"
 )
 
 // TestParseProjectAxis 는 버튼 값의 해석이다. 순수 함수라 표로 본다.
@@ -85,7 +86,7 @@ func TestProjectViewWritePinsAndRedirects(t *testing.T) {
 	f.addProject(testProject)
 	f.addProject("dead")
 
-	rec := f.post("/actions/project-view", url.Values{
+	rec := f.post(screen.ProjectViewPath, url.Values{
 		"project": {testProject},
 		"axis":    {"pin:" + testProject},
 	})
@@ -95,7 +96,7 @@ func TestProjectViewWritePinsAndRedirects(t *testing.T) {
 	// ★ 이 단정이 없으면 이 자리의 되돌림 수정에 회귀 방어가 하나도 없다. 실측:
 	// h.seeOther 를 옛 http.Redirect 로 되돌려도 전 스위트가 초록이었다 —
 	// back() 이 낳는 시험 둘만 Location 을 보고 있었고 이 갈래는 아무도 안 봤다.
-	if landed := resolveFrom(t, "/actions/project-view", rec.Header().Get("Location")); landed.Path != "/dcp-dev-board/" {
+	if landed := resolveFrom(t, screen.ProjectViewPath, rec.Header().Get("Location")); landed.Path != "/dcp-dev-board/" {
 		t.Fatalf("Location 이 %q 에 착지한다 — 접두 안의 뿌리여야 한다", landed.Path)
 	}
 
@@ -118,7 +119,7 @@ func TestProjectViewWritePinsAndRedirects(t *testing.T) {
 func TestProjectViewIsAdminOnly(t *testing.T) {
 	f := newFixture(t).withRepo("feat")
 	f.addProject(testProject)
-	if rec := f.post("/actions/project-view", url.Values{"project": {testProject}, "axis": {"archive:" + testProject}}); rec.Code != 303 {
+	if rec := f.post(screen.ProjectViewPath, url.Values{"project": {testProject}, "axis": {"archive:" + testProject}}); rec.Code != 303 {
 		t.Fatalf("관리자의 보관이 %d 다", rec.Code)
 	}
 	ctx := context.Background()
@@ -129,7 +130,7 @@ func TestProjectViewIsAdminOnly(t *testing.T) {
 	member := auth.Principal{Kind: auth.KindDevice, AccountID: "a-member", Role: auth.RoleMember, MachineID: "m1"}
 	for _, who := range []auth.Principal{member, {}} {
 		for _, axis := range []string{"pin", "unpin", "archive", "unarchive"} {
-			rec := f.postAs(who, "/actions/project-view", url.Values{"project": {testProject}, "axis": {axis + ":" + testProject}})
+			rec := f.postAs(who, screen.ProjectViewPath, url.Values{"project": {testProject}, "axis": {axis + ":" + testProject}})
 			if rec.Code != http.StatusForbidden {
 				t.Errorf("%+v 의 %s 가 %d 다 - 403 이어야 한다", who, axis, rec.Code)
 			}
@@ -147,7 +148,7 @@ func TestProjectViewIsAdminOnly(t *testing.T) {
 // TestProjectViewWriteRefusesUnknownTarget 은 없는 프로젝트를 400 으로 거절한다는 단정이다.
 func TestProjectViewWriteRefusesUnknownTarget(t *testing.T) {
 	f := newFixture(t).withRepo("feat")
-	rec := f.post("/actions/project-view", url.Values{
+	rec := f.post(screen.ProjectViewPath, url.Values{
 		"project": {testProject},
 		"axis":    {"pin:없는프로젝트"},
 	})
@@ -192,7 +193,7 @@ func TestProjectViewButtonsWorkOnTheNotFoundPage(t *testing.T) {
 	}
 
 	// 그 화면에서 별을 누른 것과 같은 요청을 보낸다. 400 이면 회귀다.
-	rec := f.post("/actions/project-view", url.Values{
+	rec := f.post(screen.ProjectViewPath, url.Values{
 		"project": {sent},
 		"axis":    {"pin:junk"},
 	})
@@ -219,7 +220,7 @@ func TestProjectViewArchiveThenUnarchive(t *testing.T) {
 	f.addProject("junk")
 	f.pin(testProject)
 
-	if rec := f.post("/actions/project-view", url.Values{
+	if rec := f.post(screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"archive:junk"},
 	}); rec.Code != 303 {
 		t.Fatalf("보관 응답 %d, 기대 303", rec.Code)
@@ -227,7 +228,7 @@ func TestProjectViewArchiveThenUnarchive(t *testing.T) {
 	_, html := f.get("")
 	mustContain(t, navOf(t, html), "보관 1", "보관 뒤에는 그 수가 줄에 나야 한다")
 
-	if rec := f.post("/actions/project-view", url.Values{
+	if rec := f.post(screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"unarchive:junk"},
 	}); rec.Code != 303 {
 		t.Fatalf("되돌리기 응답 %d, 기대 303", rec.Code)
@@ -332,7 +333,7 @@ func TestProjectViewOnlyTouchesTheAxisItChanges(t *testing.T) {
 		t.Fatalf("표시 축 직접 설정 실패: %v", err)
 	}
 
-	if rec := f.post("/actions/project-view", url.Values{
+	if rec := f.post(screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"unarchive:both"},
 	}); rec.Code != 303 {
 		t.Fatalf("되돌리기 응답 %d, 기대 303", rec.Code)
@@ -354,3 +355,30 @@ func TestProjectViewOnlyTouchesTheAxisItChanges(t *testing.T) {
 // ★ 클래스만 세면 이 폼이 GET 으로 바뀌어도 하나로 세어져, render_test.go 의 POST 뺄셈이
 // 하나 어긋나 **이 폼과 무관한 자리에서** 빨개진다(로그아웃이 같은 함정을 겪었다).
 const projectViewFormOpen = `<form class="pview" method="post" action="actions/project-view`
+
+// TestProjectViewRechecksTheAdminInsideTheWrite 는 요청 때 관리자였던 주체가 쓰기 Tx 에 들어설 때는 관리자가 아니면(그사이 강등이
+// 커밋됐다) 표시 축이 안 바뀌는지 본다 - 요청 앞의 판정만으로는 그 강등을 못 본다.
+func TestProjectViewRechecksTheAdminInsideTheWrite(t *testing.T) {
+	f := newFixture(t).withRepo("feat")
+	f.addProject(testProject)
+	if _, err := f.st.DB().Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES ('a-demoted', 'demoted', 'd', 'member', '2026-11-01T00:00:00.000000Z')`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	before, err := f.st.GetProject(ctx, testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := auth.Principal{Kind: auth.KindWeb, AccountID: "a-demoted", Role: auth.RoleAdmin, Screen: true}
+	rec := f.postAs(stale, screen.ProjectViewPath, url.Values{"project": {testProject}, "axis": {"archive:" + testProject}})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("강등된 관리자의 보관이 %d 다 - 403 이어야 한다", rec.Code)
+	}
+	after, err := f.st.GetProject(ctx, testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.ArchivedAt.Equal(before.ArchivedAt) {
+		t.Fatalf("강등된 관리자의 보관이 원장을 바꿨다: %v → %v", before.ArchivedAt, after.ArchivedAt)
+	}
+}

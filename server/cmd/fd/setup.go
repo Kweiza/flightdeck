@@ -554,8 +554,8 @@ type setupTokenInput struct {
 // ★ 「명시했지만 빈 값」은 생략이 아니다. `--token-file ""`(변수가 빈 채 펼쳐진 `--token-file "$F"`)이나 `--token ""` 을 생략으로
 // 읽으면 `--url` 과 함께 준 명령이 토큰 없이 주소만 저장하고 성공한다 - 그래서 플래그를 적었는지(*Given)로 가르고 빈 값은 거절한다.
 //
-// ★ `--token -` 의 stdin 이 터미널이면 읽기 전에 거절한다. 터미널에서 읽으면 친 토큰이 화면에 그대로 보이고(반향), Enter 뒤에도
-// EOF(Ctrl-D)를 기다려 멈춘 것처럼 보인다. 파이프 · 파일만 받는다.
+// ★ `--token -` 의 stdin 읽기와 두 길(stdin · 파일)의 한 줄 판정은 `fd login --invite -` 와 같은 함수다(readStdinSecret · secretLine) -
+// 터미널이면 읽기 전에 거절하고, 상한 · 빈 값 · 여러 줄을 거절한다.
 func resolveSetupToken(in setupTokenInput) (string, error) {
 	if in.FileGiven && strings.TrimSpace(in.File) == "" {
 		return "", errors.New("--token-file 에 빈 경로를 줬다 - 토큰 파일 경로를 준다(예: --token-file " + serverTokenFile + ")")
@@ -571,57 +571,20 @@ func resolveSetupToken(in setupTokenInput) (string, error) {
 	if in.Clear && (file != "" || in.Flag != "") {
 		return "", errors.New("--clear-token 과 --token · --token-file 을 함께 줬다 - 하나만 준다")
 	}
-	var raw []byte
-	var src string
 	switch {
 	case fromStdin:
-		if in.Stdin == nil {
-			return "", errors.New("--token - 은 표준 입력에서 토큰을 읽는데 표준 입력이 없다")
-		}
-		if in.IsTerminal == nil || in.IsTerminal(in.Stdin) {
-			return "", errors.New("--token - 의 표준 입력이 터미널이다 - 친 토큰이 화면에 보인다. 파이프나 파일로 넣어라" +
-				"(예: fd setup --token - < " + serverTokenFile + ", 또는 --token-file " + serverTokenFile + ")")
-		}
-		b, err := io.ReadAll(io.LimitReader(in.Stdin, maxTokenBytes+1))
-		if err != nil {
-			return "", fmt.Errorf("--token - : 표준 입력을 못 읽었다: %v", err)
-		}
-		raw, src = b, "표준 입력(--token -)"
+		return readStdinSecret(in.Stdin, in.IsTerminal, "--token -",
+			"fd setup --token - < "+serverTokenFile+", 또는 --token-file "+serverTokenFile)
 	case file != "":
 		b, err := in.ReadFile(file)
 		if err != nil {
 			return "", fmt.Errorf("--token-file: %v", err)
 		}
-		raw, src = b, "--token-file 의 파일"
+		return secretLine(b, "--token-file 의 파일")
 	default:
 		return in.Flag, nil
 	}
-	if len(raw) > maxTokenBytes {
-		return "", fmt.Errorf("%s 이 토큰으로는 너무 길다(%d 바이트 넘음) - 토큰 한 줄만 둔다", src, maxTokenBytes)
-	}
-	v := strings.TrimSpace(string(raw))
-	if v == "" {
-		return "", fmt.Errorf("%s 이 비었다(공백뿐이다) - 토큰을 넣지 않았다", src)
-	}
-	if strings.ContainsAny(v, "\r\n") {
-		return "", fmt.Errorf("%s 에 줄이 여럿이다 - 토큰 한 줄만 둔다", src)
-	}
-	return v, nil
 }
-
-// readerIsTerminal 은 r 이 터미널인가다. 문자 장치(char device)인 *os.File 을 터미널로 본다 - 터미널 · 콘솔(유닉스 · 윈도)이 그렇다.
-// /dev/null 같은 다른 문자 장치도 참이지만 거기서 토큰을 읽을 일이 없으니 거절 쪽으로 넘친다. 파이프 · 일반 파일 · 메모리 리더는 거짓이다.
-func readerIsTerminal(r io.Reader) bool {
-	f, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
-
-// maxTokenBytes 는 --token-file · --token - 이 읽는 상한이다. 토큰은 한 줄이다 - 엉뚱한 파일을 통째로 설정에 싣지 않는다.
-const maxTokenBytes = 4096
 
 // readTokenFile 은 --token-file 의 파일을 상한까지 읽는다. 오류에 경로는 싣지만 내용은 안 싣는다.
 //

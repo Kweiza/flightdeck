@@ -36,6 +36,7 @@ const importAt = "'2026-01-02T03:04:05.000006Z'"
 //   - item_after 의 rowid 틈(3 · 5 · 7)과 넣은 순서와 다른 rowid 순서
 //   - 자기 참조(judgment.supersedes)
 //   - 증분 020 의 표 넷과 칸: 값이 든 행과 NULL 인 행이 함께(machine.token_hash · judgment.author · item_revision.author)
+//   - 증분 021 의 표: 남이 낸 링크와 자기가 낸 링크(password_reset.created_by)
 const importSeed = `
 INSERT INTO project(id, path, remote_url, default_branch, config, config_from_sha, created_at, pinned_at, archived_at) VALUES
   ('p', '/r/p', 'git@example.invalid:p.git', 'main', NULL, NULL, ` + importAt + `, NULL, NULL),
@@ -48,6 +49,8 @@ INSERT INTO invite(id, token_hash, created_by, role, email, created_at, expires_
   ('v2', 'th2', 'a1', 'admin', 'c@example.invalid', ` + importAt + `, ` + importAt + `, NULL, NULL, ` + importAt + `);
 INSERT INTO web_session(id_hash, account_id, created_at, expires_at, last_seen_at, user_agent) VALUES
   ('wh1', 'a1', ` + importAt + `, ` + importAt + `, ` + importAt + `, NULL), ('wh2', 'a2', ` + importAt + `, ` + importAt + `, ` + importAt + `, '');
+INSERT INTO password_reset(token_hash, account_id, created_by, created_at, expires_at) VALUES
+  ('rh1', 'a2', 'a1', ` + importAt + `, ` + importAt + `), ('rh2', 'a1', 'a1', ` + importAt + `, ` + importAt + `);
 INSERT INTO machine(id, hostname, first_seen, last_seen, account_id, name, token_hash, token_prefix, token_origin, issued_at,
     revoked_at, revoked_by) VALUES
   ('m', 'h', ` + importAt + `, ` + importAt + `, 'a1', 'h', 'tk1', 'fd_m_abc', 'https://fd.example.invalid', ` + importAt + `, NULL, NULL),
@@ -857,7 +860,7 @@ func TestTransferPlanFollowsTheRange(t *testing.T) {
 			t.Errorf("판 %d: %s(기대 %s)", v, got, want)
 		}
 	}
-	// 증분 020 이 인덱스만 더한 것이 아니어서 범위가 한 판(20)이 됐다 - 한 판이면 그 판만 적는다("20-20" 이 아니라).
+	// 증분 020 · 021 이 인덱스만 더한 것이 아니어서 범위가 한 판(이관 판)이 됐다 - 한 판이면 그 판만 적는다("21-21" 이 아니라).
 	if pg.ImportFloor() != pg.ImportVersion {
 		t.Fatalf("범위가 %d-%d 다 - 한 판이라는 아래 기대를 다시 써라", pg.ImportFloor(), pg.ImportVersion)
 	}

@@ -171,7 +171,8 @@ func TestAppendOnlyRefusesUpdateDeleteTruncate(t *testing.T) {
 }
 
 // 행위자 칸(증분 020)은 추가 전용 트리거 밑에 있다: 판단의 author · via, 개정의 author 를 앱 역할도 주인도 못 고친다. 옛 행
-// 귀속은 소유 역할이 트리거를 끄고 돈다 - 앱 역할은 그 끄기부터 못 한다(표의 주인이 아니다). 새 표 넷의 행은 앱 역할이 쓴다.
+// 귀속은 소유 역할이 트리거를 끄고 돈다 - 앱 역할은 그 끄기부터 못 한다(표의 주인이 아니다). 계정 표(증분 020 의 넷 ·
+// 021 의 password_reset)의 행은 앱 역할이 쓴다.
 func TestActorColumnsStayAppendOnlyAndAccountTablesAreAppWritable(t *testing.T) {
 	db := openPG(t)
 	app, owner := as(t, db, pg.AppRole), as(t, db, pg.OwnerRole)
@@ -194,15 +195,17 @@ func TestActorColumnsStayAppendOnlyAndAccountTablesAreAppWritable(t *testing.T) 
 		"INSERT INTO invite(id, token_hash, created_by, role, created_at, expires_at) VALUES ('v1', 'th', 'a1', 'member', " + at + ", " + at + ")",
 		"INSERT INTO web_session(id_hash, account_id, created_at, expires_at, last_seen_at) VALUES ('w1', 'a1', " + at + ", " + at + ", " + at + ")",
 		"INSERT INTO device_code(code_hash, user_code, requested_name, requested_ip, requested_at, expires_at) VALUES ('d1', 'U', 'h', '192.0.2.1', " + at + ", " + at + ")",
+		"INSERT INTO password_reset(token_hash, account_id, created_by, created_at, expires_at) VALUES ('r1', 'a1', 'a1', " + at + ", " + at + ")",
 		"UPDATE account SET disabled_at = " + at,
 		"UPDATE invite SET revoked_at = " + at,
 		"UPDATE web_session SET last_seen_at = " + at,
 		"UPDATE device_code SET approved_by = 'a1', approved_at = " + at,
+		"UPDATE password_reset SET expires_at = " + at,
 		"UPDATE machine SET account_id = 'a1', token_hash = 'tk', token_prefix = 'fd_abcde', revoked_by = 'a1'",
 		"UPDATE session SET account_id = 'a1'",
 		"UPDATE item SET created_by = 'a1', created_session = 's1'",
 		"INSERT INTO judgment(id, at, kind, body, author, via) VALUES ('j2', " + at + ", 'decision', 'b', 'a1', 'cli')",
-		"DELETE FROM device_code", "DELETE FROM web_session", "DELETE FROM invite",
+		"DELETE FROM device_code", "DELETE FROM web_session", "DELETE FROM invite", "DELETE FROM password_reset",
 	} {
 		mustExec(t, app, q)
 	}

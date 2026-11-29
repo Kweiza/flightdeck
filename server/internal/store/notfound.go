@@ -24,6 +24,7 @@ const (
 	NFProject      NotFoundKind = "프로젝트"
 	NFMachine      NotFoundKind = "머신"
 	NFAccount      NotFoundKind = "계정"
+	NFInvite       NotFoundKind = "초대"
 	NFItem         NotFoundKind = "항목"
 	NFClaim        NotFoundKind = "선점"
 	NFLiveClaim    NotFoundKind = "살아 있는 선점"
@@ -54,7 +55,7 @@ func NotFoundKinds() []NotFoundKind {
 	return []NotFoundKind{
 		NFProject, NFMachine, NFItem, NFClaim, NFLiveClaim, NFSession,
 		NFJudgment, NFSnapshot, NFResourceHold, NFIdempotency, NFRefState, NFChangeSet,
-		NFLiveLandingRow, NFItemAfter, NFAccount,
+		NFLiveLandingRow, NFItemAfter, NFAccount, NFInvite,
 	}
 }
 

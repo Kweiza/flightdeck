@@ -1,0 +1,185 @@
+// Package screen 은 api 가 그리는 계정 화면(로그인 · 가입 · 암호 정하기 · 기기 승인 · 결과)의 값 꼴과 렌더러 경계다.
+//
+// ★ 이 꾸러미가 있는 까닭. 자격증명 · 쿠키 · 시도 제한에 닿는 쓰기는 api 가 쥐고, 템플릿은 web 이 쥔다. api 는 web 을 import 하지
+// 않는다(의존 방향이 거꾸로다). 그래서 두 꾸러미가 함께 아는 값 꼴을 여기 두고, web 이 Renderer 를 구현하고, 조립(fd serve)이 한 번
+// 꽂는다. 화면마다 콜백을 하나씩 두면 조립의 잇기가 화면 수만큼 늘고 하나가 빠져도 조용하다.
+//
+// ★ 값에는 비밀을 담지 않는다 - 예외는 Result.Link 하나다(초대 · 재설정 링크를 한 번 보이는 자리). 시도한 암호 · 토큰 · 코드를 되비추는
+// 칸이 없는 것이 그 규율의 자리다.
+package screen
+
+import (
+	"net/http"
+	"time"
+)
+
+// ProjectViewPath 는 대시보드의 핀 · 보관 쓰기 경로다(관리자만). api 의 멱등 재생이 이 글자로 그 쓰기를 알아본다(api.ReplayRule).
+// web 은 라우트 감사가 리터럴만 읽으므로 같은 글자를 적어 걸고, web 의 시험이 이 상수로 그 라우트를 친다 - 한쪽만 바뀐 날 재생의
+// 관리자 재검사가 조용히 빠지지 않고 그 시험이 404 로 빨개진다.
+const ProjectViewPath = "/actions/project-view"
+
+// View 는 그릴 화면 하나다. 이 꾸러미의 꼴만 만족한다.
+type View interface{ screenView() }
+
+// Renderer 는 화면 하나를 그 상태 코드로 쓴다. 상태 코드는 부르는 쪽(api)이 정한다 - 401 · 404 · 429 가 화면을 고르는 축이 아니다.
+type Renderer interface {
+	Render(w http.ResponseWriter, r *http.Request, status int, v View)
+}
+
+// RendererFunc 는 함수 하나를 Renderer 로 쓴다(http.HandlerFunc 와 같은 꼴).
+type RendererFunc func(w http.ResponseWriter, r *http.Request, status int, v View)
+
+// Render 는 f 를 부른다.
+func (f RendererFunc) Render(w http.ResponseWriter, r *http.Request, status int, v View) {
+	f(w, r, status, v)
+}
+
+// Login 은 로그인 폼이다.
+type Login struct {
+	// Error 는 직전 시도의 사유다. 비면 첫 방문이다.
+	Error string
+	// Next 는 로그인 뒤 돌아갈 자리다(부르는 쪽이 이미 JudgeNext 를 지난 값이다 - 렌더러가 다시 재지 않는다).
+	Next string
+	// Action 은 폼 action 의 상대경로다(부르는 쪽이 JudgeLoginAction 으로 계산했다).
+	Action string
+	// Password 가 참이면 로그인 이름 · 암호 칸을 먼저 보이고 로그인 코드 · 서버 토큰 칸은 접어 둔다(원장이 있는 서버).
+	Password bool
+}
+
+// PendingDevice 는 가입 화면이 보이는 대기 기기 하나다 - 그 초대 흐름(fd login --invite)에서 묶인 기기 코드다.
+type PendingDevice struct {
+	UserCode    string
+	Name        string
+	IP          string
+	RequestedAt time.Time
+}
+
+// Signup 은 초대 가입 폼이다.
+type Signup struct {
+	Error  string
+	Action string
+	// Role · ExpiresAt 은 그 초대의 사실이다.
+	Role      string
+	ExpiresAt time.Time
+	// Login · DisplayName 은 거절 뒤 다시 채우는 값이다(암호는 다시 채우지 않는다).
+	Login       string
+	DisplayName string
+	// Devices 는 가입하며 함께 승인할 수 있는 기기들이다. 사람이 터미널에 뜬 코드와 같은 것을 골라야 그 한 건만 승인된다.
+	Devices []PendingDevice
+}
+
+// Reset 은 암호 정하기 폼이다.
+type Reset struct {
+	Error     string
+	Action    string
+	Login     string
+	ExpiresAt time.Time
+}
+
+// DevicePreview 는 승인 전에 보이는 기기 요청이다.
+type DevicePreview struct {
+	UserCode    string
+	Name        string
+	IP          string
+	RequestedAt time.Time
+	ExpiresAt   time.Time
+	// Target 은 승인하면 토큰이 달릴 기기를 사람 말로 적은 것이다(새 기기 · 기존 기기 X 대체).
+	Target string
+}
+
+// Device 는 기기 승인 화면이다. Preview 가 nil 이면 코드 입력 단계다 - 승인 단추는 미리보기 단계에서만 나온다.
+type Device struct {
+	Error string
+	// PreviewAction · ApproveAction 은 두 폼의 상대경로다.
+	PreviewAction string
+	ApproveAction string
+	Preview       *DevicePreview
+}
+
+// Result 는 쓰기 결과 한 장이다.
+type Result struct {
+	Title   string
+	Message string
+	// Link 는 한 번만 보이는 링크(상대경로, 비밀 포함)다. 비면 없다. 화면이 브라우저 주소로 절대 주소를 채운다.
+	Link     string
+	LinkNote string
+	// Back · BackLabel 은 돌아갈 자리(상대경로)와 그 이름이다.
+	Back      string
+	BackLabel string
+}
+
+// Admin 은 관리 화면 한 장이다(관리자 계정의 화면 세션만 본다).
+type Admin struct {
+	// Notice · Error 는 직전 쓰기의 결과 한 줄이다(비밀은 없다 - 초대 · 재설정 링크는 Result 로 한 번 보인다).
+	Notice string
+	Error  string
+	// Base 는 이 문서에서 서버 뿌리로 가는 상대 접두다(`./` · `../` …). 폼 action 은 `{{.Base}}actions/admin/<동작>` 이다.
+	Base string
+	// Key 는 이 렌더의 멱등 키 접두다. 폼마다 `?key={{.Key}}-<동작>-<대상>` 으로 싣는다 - 같은 장의 더블클릭은 같은 키로 접히고,
+	// 새 렌더는 새 키다(대시보드의 Page.WriteKey 와 같은 규율).
+	Key string
+	// SelfID 는 보고 있는 관리자 자신의 계정 id 다(자기 행의 단추를 가린다).
+	SelfID   string
+	Accounts []AdminAccount
+	Invites  []AdminInvite
+	Devices  []AdminDevice
+	Projects []AdminProject
+	Settings []AdminSetting
+}
+
+// AdminAccount 는 계정 목록 한 행이다.
+type AdminAccount struct {
+	ID, Login, DisplayName, Email, Role string
+	Disabled, HasPassword               bool
+	LiveDevices                         int
+	CreatedAt                           time.Time
+}
+
+// AdminInvite 는 초대 목록 한 행이다. State 는 live · used · revoked · expired 중 하나다.
+type AdminInvite struct {
+	ID, Role, Email, CreatedBy, UsedBy, State string
+	CreatedAt, ExpiresAt                      time.Time
+}
+
+// AdminDevice 는 기기 목록 한 행이다(토큰은 앞 8글자만).
+type AdminDevice struct {
+	ID, Account, Name, TokenPrefix string
+	Live                           bool
+	IssuedAt, LastSeen, RevokedAt  time.Time
+}
+
+// AdminProject 는 프로젝트 목록 한 행이다. 보관 · 되살리기는 대시보드의 표시 축 동작(/actions/project-view, back=admin)이고,
+// 지우기는 두 단계(세기 → 확인)다.
+type AdminProject struct {
+	ID       string
+	Pinned   bool
+	Archived bool
+}
+
+// AdminSetting 은 서버 설정 한 줄이다(읽기 전용 - 이 화면은 설정을 바꾸지 않는다).
+type AdminSetting struct {
+	Name, Value, Note string
+}
+
+// RemoveProject 는 프로젝트 지우기의 확인 단계다. Refusal 이 비면 지울 수 있고, 확인 폼(Action · Key)이 보인다.
+type RemoveProject struct {
+	Project string
+	// Deleted · Kept · Blocking 은 셈을 지우기가 하는 일로 나눈 것이다(store.PlanProjectRemoval): 지울 행 · 남기는 기록 ·
+	// 지우기를 막는 셈(표 이름 → 수, 0 은 없다).
+	Deleted  map[string]int
+	Kept     map[string]int
+	Blocking map[string]int
+	Refusal  string
+	Reason   string
+	Action   string
+	Key      string
+	Back     string
+}
+
+func (Login) screenView()         {}
+func (Signup) screenView()        {}
+func (Reset) screenView()         {}
+func (Device) screenView()        {}
+func (Result) screenView()        {}
+func (Admin) screenView()         {}
+func (RemoveProject) screenView() {}

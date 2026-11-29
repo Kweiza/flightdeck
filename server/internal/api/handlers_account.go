@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 계정 표면 — 부트스트랩 · 기기 철회 · 계정 끄기(설계 「REST `/api/v1/` — 정본」).
@@ -100,14 +101,14 @@ func (s *server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, noLedger)
 		return
 	}
-	res, err := s.st.RevokeMachine(r.Context(), id, func(owner string) error {
-		if !JudgeRevokeDevice(p, owner) {
+	res, err := s.st.RevokeMachine(r.Context(), id, p, func(now auth.Principal, owner string) error {
+		if !JudgeRevokeDevice(now, owner) {
 			return errDenied
 		}
 		return nil
-	}, p.AccountID, s.now())
+	}, s.now)
 	if errors.Is(err, errDenied) {
-		s.writeError(w, r, forbidden("revoke_forbidden", "남의 기기는 관리자만 철회한다", "자기 기기는 그 기기의 계정으로 철회해라."))
+		s.writeError(w, r, revokeForbidden)
 		return
 	}
 	if err != nil {
@@ -117,8 +118,12 @@ func (s *server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, RevokeResult{ID: id, Changed: res.Changed, StreamsCut: s.hub.Cut(CutMachine(id))})
 }
 
-// errDenied 는 철회 판정(JudgeRevokeDevice)이 트랜잭션을 되감게 하는 표지다. 응답은 핸들러가 403 으로 고른다.
+// errDenied 는 철회 판정(JudgeRevokeDevice)이 트랜잭션을 되감게 하는 표지다. 판정은 쓰기 Tx 안에서 다시 읽은 지금 주체로 한다
+// (store.RevokeMachine). 응답은 핸들러가 403 으로 고른다.
 var errDenied = errors.New("주체가 이 기기를 철회할 수 없다")
+
+// revokeForbidden 은 철회 판정이 거절한 응답이다. 처음 처리와 멱등 재생(replayAuthorized)이 같은 것을 낸다.
+var revokeForbidden = forbidden("revoke_forbidden", "남의 기기는 관리자만 철회한다", "자기 기기는 그 기기의 계정으로 철회해라.")
 
 // handleSetAccountDisabled 는 계정을 끄거나 켠다(PATCH /api/v1/admin/accounts/{id}, 관리자만). 끄면 그 계정의 열린 스트림을
 // 모두 끊는다. 이 판이 받는 칸은 disabled 하나다 - 역할 바꾸기 · 암호 재설정 링크는 관리자 화면 단계의 몫이다.
@@ -143,7 +148,7 @@ func (s *server) handleSetAccountDisabled(w http.ResponseWriter, r *http.Request
 		return
 	}
 	id := r.PathValue("id")
-	res, err := s.st.SetAccountDisabled(r.Context(), id, *req.Disabled, p.AccountID, s.now())
+	res, err := s.st.SetAccountDisabled(r.Context(), id, *req.Disabled, store.Actor{Principal: p, Permit: auth.RequireAdmin}, s.now)
 	if err != nil {
 		s.fail(w, r, err)
 		return

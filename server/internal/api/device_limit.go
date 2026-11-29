@@ -12,7 +12,7 @@ import (
 // 기기 코드 흐름의 자격증명 이전 한도(설계 「REST `/api/v1/` — 정본」 · 계정 단계).
 //
 // ★ 코드 내기 · 토큰 교환은 아무나 부르는 길이고 둘 다 원장 쓰기 Tx 를 연다. 그래서 둘 다 **Tx 를 열기 전에** 메모리에서 거른다:
-//   - 코드 내기는 요청자(deviceRequester)마다 발급 한도(deviceIssuePerMinute)를 두고, 그 위에 서버 전체의 발급 속도 상한
+//   - 코드 내기는 요청자(requesterKey)마다 발급 한도(deviceIssuePerMinute)를 두고, 그 위에 서버 전체의 발급 속도 상한
 //     (deviceIssueGlobalPerMinute)을 둔다 - 운영자가 일반 한도(RatePerMinute)를 꺼도 늘 켜져 있다. 원장은 요청자마다 대기 코드 수를
 //     자르고(store 의 devicePendingPerRequester - 넘으면 **그 요청자의** 오래된 코드를 밀어낸다), 전역 대기 상한(devicePendingMax)에
 //     닿으면 남의 코드를 밀지 않고 거절한다. 요청자 하나가 남의 대기 코드를 밀어내는 길이 없다.
@@ -36,8 +36,9 @@ const (
 	deviceIssueGlobalBurst     = 30
 )
 
-// deviceRequester 는 이 요청의 요청자 키다(한도의 키이자 원장의 requested_ip - 승인 화면이 보인다).
-func deviceRequester(r *http.Request, p auth.TLSPolicy) string {
+// requesterKey 는 이 요청의 요청자 키다(한도의 키이자 원장의 requested_ip - 승인 화면이 보인다). 자격증명 이전 표면의 시도 한도
+// (attemptGate)도 같은 키를 쓴다 - 요청자를 가르는 규칙이 표면마다 갈리지 않게.
+func requesterKey(r *http.Request, p auth.TLSPolicy) string {
 	return auth.RequesterKey(auth.ClientAddr(r.RemoteAddr, r.Header.Values("X-Forwarded-For"), p))
 }
 

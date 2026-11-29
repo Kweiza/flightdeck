@@ -261,46 +261,32 @@ var ErrLoginCodeRefused = errors.New("로그인 코드가 맞지 않거나 만�
 
 // ExchangeLoginCode 는 로그인 코드를 한 번 바꿔 새 화면 세션을 연다. 코드 행은 지운다(일회용). 지우기와 새 행 넣기가 한
 // 트랜잭션이라 같은 코드로 동시에 두 번 불러도 하나만 선다.
-func (s *Store) ExchangeLoginCode(ctx context.Context, code, userAgent string, now time.Time) (WebLogin, error) {
+//
+// ★ 없는 코드 · 만료 · 꺼진 계정은 **읽기로 먼저** 거절한다(쓰기 잠금 0). 잠금 안에서는 지우기 술어가 clock 의 그때 시각으로 만료를
+// 다시 잰다 - 잠금을 기다리는 동안 만료된 코드는 바꾸지 않는다.
+func (s *Store) ExchangeLoginCode(ctx context.Context, code, userAgent string, clock Clock) (WebLogin, error) {
 	if k, ok := auth.KindOf(code); !ok || k != auth.LoginCode {
 		return WebLogin{}, ErrLoginCodeRefused
 	}
-	now = atStamp(now)
+	if _, err := liveLoginCode(ctx, s.db, code, atStamp(clock())); err != nil {
+		return WebLogin{}, err
+	}
 	var out WebLogin
 	err := s.Tx(ctx, func(t *Tx) error {
-		var account, exp string
-		var disabled sql.NullString
-		err := t.tx.QueryRowContext(t.ctx, `
-			SELECT w.account_id, w.expires_at, a.disabled_at
-			FROM web_session w JOIN account a ON a.id = w.account_id
-			WHERE w.id_hash = ?`, auth.Hash(code)).Scan(&account, &exp, &disabled)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrLoginCodeRefused
-		}
-		if err != nil {
-			return fmt.Errorf("로그인 코드 조회 실패: %w", err)
-		}
-		expires, err := parseTime(exp)
+		now := atStamp(clock())
+		account, err := liveLoginCode(t.ctx, t.tx, code, now)
 		if err != nil {
 			return err
 		}
-		if !now.Before(expires) || disabled.Valid {
-			return ErrLoginCodeRefused
-		}
-		res, err := t.tx.ExecContext(t.ctx, `DELETE FROM web_session WHERE id_hash = ?`, auth.Hash(code))
+		res, err := t.tx.ExecContext(t.ctx, `DELETE FROM web_session WHERE id_hash = ? AND expires_at > ?`, auth.Hash(code), fmtTime(now))
 		if err != nil {
 			return fmt.Errorf("로그인 코드 지우기 실패: %w", err)
 		}
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
 			return ErrLoginCodeRefused
 		}
-		cookie, err := auth.NewToken(auth.SessionToken)
-		if err != nil {
+		if out, err = t.openWebSession(account, userAgent, now); err != nil {
 			return err
-		}
-		out = WebLogin{AccountID: account, Cookie: cookie, IDHash: auth.Hash(cookie), ExpiresAt: now.Add(auth.SessionTTL)}
-		if err := t.insertWebSession(out.IDHash, account, shownAgent(userAgent), now, out.ExpiresAt); err != nil {
-			return fmt.Errorf("화면 세션 기록 실패: %w", err)
 		}
 		t.LogEvent("web_session.login", "", "", map[string]any{"account_id": account, "via": "login-code"})
 		return nil
@@ -309,6 +295,21 @@ func (s *Store) ExchangeLoginCode(ctx context.Context, code, userAgent string, n
 		return WebLogin{}, err
 	}
 	return out, nil
+}
+
+// liveLoginCode 는 로그인 코드가 가리키는 켜진 계정이다(안 끝난 코드). 못 쓰면 ErrLoginCodeRefused 하나다.
+func liveLoginCode(ctx context.Context, q Reader, code string, now time.Time) (string, error) {
+	var account string
+	err := q.QueryRowContext(ctx, `
+		SELECT w.account_id FROM web_session w JOIN account a ON a.id = w.account_id
+		WHERE w.id_hash = ? AND w.expires_at > ? AND a.disabled_at IS NULL`, auth.Hash(code), fmtTime(now)).Scan(&account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrLoginCodeRefused
+	}
+	if err != nil {
+		return "", fmt.Errorf("로그인 코드 조회 실패: %w", err)
+	}
+	return account, nil
 }
 
 // shownAgent 는 User-Agent 를 원장 칸에 맞게 다듬는다(깨진 UTF-8 · 제어 문자를 걷고 자른다).
@@ -353,19 +354,41 @@ type Revocation struct {
 	Changed   bool
 }
 
-// RevokeMachine 은 기기 토큰을 철회한다. permit 은 그 기기의 계정 id 를 받아 이 주체가 철회해도 되는지 판정한다(트랜잭션 안,
-// 읽은 값으로, 없는 기기면 빈 글). by 는 철회한 계정(없으면 빈 글 - FD_TOKEN 전환 단계)이다. 토큰이 없는 기기(훅이 등록한 옛 머신)는 거절한다.
-func (s *Store) RevokeMachine(ctx context.Context, machineID string, permit func(accountID string) error, by string, now time.Time) (Revocation, error) {
-	now = atStamp(now)
+// MachineOwner 는 기기 행의 계정이다(없는 기기 · 계정 없는 옛 머신이면 빈 글). 읽기만 한다 - 멱등 재생이 기기 철회의 인가를 지금
+// 주체로 다시 잴 때 쓴다(처음 처리는 RevokeMachine 의 쓰기 Tx 안에서 같은 행을 읽는다). 없는 기기도 빈 글이라 판정이 같다 - 남의
+// 기기를 철회할 수 없는 계정에게는 있든 없든 403 이다.
+func (s *Store) MachineOwner(ctx context.Context, machineID string) (string, error) {
+	var account sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT account_id FROM machine WHERE id = ?`, machineID).Scan(&account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("기기 주인 조회 실패: %w", err)
+	}
+	return account.String, nil
+}
+
+// RevokeMachine 은 기기 토큰을 철회한다. by 는 철회하는 주체다 - 쓰기 Tx 안에서 그 세션 · 기기 · 역할을 다시 읽어(ActorNow) 지금
+// 주체로 permit(지금 주체, 그 기기의 계정 id - 없는 기기면 빈 글)을 부른다. 원장에 남는 「누가」는 지금 주체의 계정이다(없으면 빈 글 -
+// FD_TOKEN 전환 단계). 없는 기기는 404, 이미 철회된 기기는 아무것도 안 바꾸는 성공이다 - 둘을 같은 Tx 안에서 가른다. 토큰이 없는
+// 기기(훅이 등록한 옛 머신)는 거절한다.
+func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Principal,
+	permit func(now auth.Principal, owner string) error, clock Clock) (Revocation, error) {
 	var r Revocation
 	err := s.Tx(ctx, func(t *Tx) error {
+		now := atStamp(clock())
+		who, err := t.ActorNow(by, now)
+		if err != nil {
+			return err
+		}
 		var account, token, revoked sql.NullString
-		err := t.tx.QueryRowContext(t.ctx, `SELECT account_id, token_hash, revoked_at FROM machine WHERE id = ?`, machineID).
+		err = t.tx.QueryRowContext(t.ctx, `SELECT account_id, token_hash, revoked_at FROM machine WHERE id = ?`, machineID).
 			Scan(&account, &token, &revoked)
 		if errors.Is(err, sql.ErrNoRows) {
 			// ★ 없는 기기도 permit 을 먼저 지난다(주인 없음 = 빈 글). 404 를 먼저 내면 남의 기기를 철회할 수 없는 계정이
 			// 기기 id 가 있는지 없는지를 캐 볼 수 있다.
-			if err := permit(""); err != nil {
+			if err := permit(who, ""); err != nil {
 				return err
 			}
 			return notFound(NFMachine, "", machineID)
@@ -373,7 +396,7 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, permit func
 		if err != nil {
 			return fmt.Errorf("기기 조회 실패(id=%q): %w", clip(machineID, 64), err)
 		}
-		if err := permit(account.String); err != nil {
+		if err := permit(who, account.String); err != nil {
 			return err
 		}
 		r.AccountID = account.String
@@ -384,25 +407,29 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, permit func
 			return nil
 		}
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE machine SET revoked_at = ?, revoked_by = ? WHERE id = ?`,
-			fmtTime(now), nullStr(by), machineID); err != nil {
+			fmtTime(now), nullStr(who.AccountID), machineID); err != nil {
 			return fmt.Errorf("기기 철회 실패: %w", err)
 		}
 		r.Changed = true
-		t.LogEvent("machine.revoke", "", "", map[string]any{"machine_id": machineID, "account_id": account.String, "by": by})
+		t.LogEvent("machine.revoke", "", "", map[string]any{"machine_id": machineID, "account_id": account.String, "by": who.AccountID})
 		return nil
 	})
 	return r, err
 }
 
 // SetAccountDisabled 는 계정을 끄거나 켠다. 마지막으로 켜진 관리자를 끄는 것은 거절한다(RefuseLastAdmin) - 끄면 화면으로
-// 관리할 사람이 없어진다. by 는 바꾼 계정이다.
-func (s *Store) SetAccountDisabled(ctx context.Context, accountID string, disable bool, by string, now time.Time) (Revocation, error) {
-	now = atStamp(now)
+// 관리할 사람이 없어진다. by 는 바꾼 주체다 - 쓰기 Tx 안에서 그 세션 · 역할을 다시 읽어 판정한다(RequireActor).
+func (s *Store) SetAccountDisabled(ctx context.Context, accountID string, disable bool, by Actor, clock Clock) (Revocation, error) {
 	r := Revocation{AccountID: accountID}
 	err := s.Tx(ctx, func(t *Tx) error {
+		now := atStamp(clock())
+		who, err := t.RequireActor(by, now)
+		if err != nil {
+			return err
+		}
 		var role string
 		var disabled sql.NullString
-		err := t.tx.QueryRowContext(t.ctx, `SELECT role, disabled_at FROM account WHERE id = ?`, accountID).Scan(&role, &disabled)
+		err = t.tx.QueryRowContext(t.ctx, `SELECT role, disabled_at FROM account WHERE id = ?`, accountID).Scan(&role, &disabled)
 		if errors.Is(err, sql.ErrNoRows) {
 			return notFound(NFAccount, "", accountID)
 		}
@@ -414,24 +441,25 @@ func (s *Store) SetAccountDisabled(ctx context.Context, accountID string, disabl
 		}
 		var at any
 		kind := "account.enable"
+		payload := map[string]any{"account_id": accountID, "by": who.AccountID}
 		if disable {
 			if role == auth.RoleAdmin {
-				var live int
-				if err := t.tx.QueryRowContext(t.ctx,
-					`SELECT count(*) FROM account WHERE role = ? AND disabled_at IS NULL`, auth.RoleAdmin).Scan(&live); err != nil {
-					return fmt.Errorf("켜진 관리자 재기 실패: %w", err)
-				}
-				if live <= 1 {
-					return refused(RefuseLastAdmin, "마지막으로 켜진 관리자는 못 끈다 - 다른 관리자를 먼저 세워라")
+				if err := refuseLastLiveAdmin(t, "마지막으로 켜진 관리자는 못 끈다 - 다른 관리자를 먼저 세워라"); err != nil {
+					return err
 				}
 			}
 			at, kind = fmtTime(now), "account.disable"
+			d, err := dropIssuedLinks(t, accountID, true, now)
+			if err != nil {
+				return err
+			}
+			d.into(payload)
 		}
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE account SET disabled_at = ? WHERE id = ?`, at, accountID); err != nil {
 			return fmt.Errorf("계정 상태 바꾸기 실패: %w", err)
 		}
 		r.Changed = true
-		t.LogEvent(kind, "", "", map[string]any{"account_id": accountID, "by": by})
+		t.LogEvent(kind, "", "", payload)
 		return nil
 	})
 	return r, err

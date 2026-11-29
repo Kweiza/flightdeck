@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -105,7 +106,7 @@ func TestRemoveProjectDeletesChildrenAndKeepsEvents(t *testing.T) {
 	}
 	s.LogEvent(ctx, "project.test", "junk", "", map[string]any{"why": "삭제 뒤에도 남아야 한다"})
 
-	if err := s.RemoveProject(ctx, "junk"); err != nil {
+	if err := s.RemoveProject(ctx, "junk", Actor{}, At(time.Now())); err != nil {
 		t.Fatalf("삭제 실패: %v", err)
 	}
 	if _, err := s.GetProject(ctx, "junk"); err == nil {
@@ -184,7 +185,7 @@ func TestRemoveProjectRejudgesInsideTransactionCatchesLateItem(t *testing.T) {
 	}
 
 	// ③ confirm=true 로 실제 삭제를 부른다 — 트랜잭션 안의 재-판정이 새 항목을 봐야 한다.
-	err = s.RemoveProject(ctx, "junk")
+	err = s.RemoveProject(ctx, "junk", Actor{}, At(time.Now()))
 	var raced *RemovalRefusedError
 	if !errors.As(err, &raced) {
 		t.Fatalf("RemovalRefusedError 를 기대했는데 %v(타입 %T) 다", err, err)
@@ -257,7 +258,7 @@ func TestRemoveProjectRefusesRaceViaInternalRejudge(t *testing.T) {
 			"못 본 채 통과시킨다", counts["judgment_foreign"])
 	}
 
-	err = s.RemoveProject(ctx, "junk") // 사전 판정을 거치지 않고 직접 부른다
+	err = s.RemoveProject(ctx, "junk", Actor{}, At(time.Now())) // 사전 판정을 거치지 않고 직접 부른다
 	var raced *RemovalRefusedError
 	if !errors.As(err, &raced) {
 		t.Fatalf("RemovalRefusedError 를 기대했는데 %v(타입 %T) 다", err, err)
@@ -304,7 +305,7 @@ func TestRemoveProjectTranslatesForeignLandingQueueFKViolation(t *testing.T) {
 		t.Fatalf("랜딩 줄 등록 실패: %v", err)
 	}
 
-	err = s.RemoveProject(ctx, "junk")
+	err = s.RemoveProject(ctx, "junk", Actor{}, At(time.Now()))
 	var blocked *RemovalBlockedError
 	if !errors.As(err, &blocked) {
 		t.Fatalf("RemovalBlockedError 를 기대했는데 %v(타입 %T) 다", err, err)
@@ -319,5 +320,28 @@ func TestRemoveProjectTranslatesForeignLandingQueueFKViolation(t *testing.T) {
 	// junk 프로젝트는 실패 뒤에도 그대로 있어야 한다(트랜잭션 롤백).
 	if _, gerr := s.GetProject(ctx, "junk"); gerr != nil {
 		t.Fatalf("실패했는데 프로젝트가 지워졌다: %v", gerr)
+	}
+}
+
+// TestRemovalPlanAgreesWithTheJudgeAndTheDeleteLoop 는 확인 화면의 나눔이 실제 지우기와 같은지 본다: 막는 셈은 정확히
+// JudgeProjectRemoval 이 거절하는 셈이고, 지우는 행은 삭제 루프의 표뿐이며, 루프가 안 보는 셈(event)은 남기는 기록이다.
+func TestRemovalPlanAgreesWithTheJudgeAndTheDeleteLoop(t *testing.T) {
+	keys := append(append([]string{}, projectRefTables...), "event", "judgment_foreign")
+	for _, k := range keys {
+		ok, _ := JudgeProjectRemoval(map[string]int{k: 1})
+		if removalBlockers[k] == ok {
+			t.Errorf("%s 한 건: 판정 ok=%v 인데 막는 셈 목록은 %v 다", k, ok, removalBlockers[k])
+		}
+		p := PlanProjectRemoval(map[string]int{k: 1})
+		_, del := p.Deleted[k]
+		_, kept := p.Kept[k]
+		_, blk := p.Blocking[k]
+		inLoop := slices.Contains(projectRefTables, k)
+		if blk != removalBlockers[k] || del != (inLoop && !blk) || kept != (!inLoop && !blk) {
+			t.Errorf("%s 한 건의 나눔: 지움 %v · 남김 %v · 막음 %v (루프 %v)", k, del, kept, blk, inLoop)
+		}
+	}
+	if p := PlanProjectRemoval(map[string]int{"session": 0, "event": 0}); len(p.Deleted)+len(p.Kept)+len(p.Blocking) != 0 {
+		t.Errorf("0 인 셈을 실었다: %+v", p)
 	}
 }

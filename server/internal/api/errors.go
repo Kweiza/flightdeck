@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -215,6 +216,31 @@ func ClassifyError(err error) Classified {
 		return ConflictAdvice(conflict)
 	}
 
+	// 계정 화면 · 관리자 쓰기의 주체 판정 거절(auth.JudgeAccountScreen · RequireAdmin - 쓰기 Tx 안의 재판정도 이것을 낸다). 로그인하면
+	// 풀리는 거절은 401, 그 밖은 403 이다.
+	var screenRefused *auth.ScreenRefusedError
+	if errors.As(err, &screenRefused) {
+		status := http.StatusForbidden
+		if screenRefused.Verdict.Login {
+			status = http.StatusUnauthorized
+		}
+		return Classified{Status: status, Code: screenRefused.Verdict.Code, Message: screenRefused.Verdict.Reason}
+	}
+	// 요청을 받은 뒤 그 주체의 자격증명이 사라졌다(로그아웃 · 재설정 · 철회 · 끄기가 먼저 커밋됐다). 쓰기는 아무것도 안 바꿨다.
+	if errors.Is(err, auth.ErrActorGone) {
+		return Classified{Status: http.StatusUnauthorized, Code: "actor_gone", Message: auth.ErrActorGone.Error()}
+	}
+	// 초대 · 재설정 링크를 못 쓴다. 없음 · 만료 · 이미 씀 · 거둠을 가르지 않는다(store 의 그 두 오류).
+	if errors.Is(err, store.ErrInviteRefused) {
+		return Classified{Status: http.StatusNotFound, Code: "invite_refused", Message: store.ErrInviteRefused.Error()}
+	}
+	if errors.Is(err, store.ErrResetRefused) {
+		return Classified{Status: http.StatusNotFound, Code: "reset_refused", Message: store.ErrResetRefused.Error()}
+	}
+	if errors.Is(err, errHashBusy) {
+		return Classified{Status: http.StatusServiceUnavailable, Code: "attempt_busy", Message: attemptBusy}
+	}
+
 	// 계정 쓰기의 원장 거절(부트스트랩이 닫혔다 · 마지막 관리자 · 토큰 없는 기기 …). 사유는 store 가 사람이 읽을 문장으로
 	// 지었고 비밀을 안 싣는다.
 	var accountRefused *store.AccountRefusedError
@@ -265,6 +291,7 @@ var notFoundGuidance = map[store.NotFoundKind]string{
 		"훅이 도는지, project 인자의 철자가 맞는지 확인해라.",
 	store.NFMachine: "머신이 등록돼 있지 않다 — 세션을 열면 함께 등록된다(fd open).",
 	store.NFAccount: "그 계정이 없다 — 로그인 이름 · 계정 id 철자를 확인해라.",
+	store.NFInvite:  "그 초대가 없다 — 관리 화면의 초대 목록에서 id 를 확인해라.",
 	store.NFItem: "항목 id 오타이거나 아직 큐에 없는 항목이다 — fd next 로 목록을 보고, " +
 		"없으면 fd add 로 넣어라. 이미 끝난 항목이면 409(claim_refused)로 온다.",
 	store.NFClaim: "그 항목에 선점 행이 아예 없다 — 아직 아무도 집지 않았다는 뜻이다(fd pick <id>).",

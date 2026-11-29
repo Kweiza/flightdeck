@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -400,6 +401,8 @@ type Page struct {
 	HasProject bool
 	Notice     string
 	Error      string
+	// Links 는 머리의 계정 화면 링크다(AccountLinksFor - 요청 주체가 고른다).
+	Links AccountLinks
 	// NotFound 는 **요청한 프로젝트가 없다**는 뜻이다. "등록된 프로젝트가 아직 하나도 없다"와
 	// 가른다 — 뒤쪽은 서버가 정상이고 아무도 안 붙은 것뿐이라 404 로 답하면 거짓말이 된다.
 	NotFound   bool
@@ -414,6 +417,23 @@ type Page struct {
 	Landing    LandingPanel
 	Blocked    BlockedPanel
 	Search     SearchPanel
+}
+
+// AccountLinks 는 대시보드 머리의 계정 화면 링크다.
+type AccountLinks struct {
+	Device bool // 기기 승인(/device)
+	Admin  bool // 관리(/admin)
+}
+
+// AccountLinksFor 는 요청 주체로 머리의 계정 화면 링크를 고른다. 순수 함수다.
+//
+// ★ 판정은 그 화면 자신의 것이다(auth.JudgeAccountScreen) - 링크를 거는 규칙을 따로 적으면 「링크는 보이는데 누르면 거절」로 갈린다.
+// 계정이 정해진 화면 세션만 통과한다: 공유 토큰 · 무인증 · 기기 토큰으로 온 대시보드에는 링크가 없다(Role 이 admin 이어도).
+func AccountLinksFor(p auth.Principal, ok bool) AccountLinks {
+	if !ok {
+		return AccountLinks{}
+	}
+	return AccountLinks{Device: auth.JudgeAccountScreen(p, auth.NeedAccount).OK, Admin: auth.JudgeAccountScreen(p, auth.NeedAdmin).OK}
 }
 
 // WriteKey 는 쓰기 폼 하나의 멱등 키다. 템플릿이 폼 action 의 쿼리에 싣고,
@@ -573,6 +593,7 @@ func (h *handler) buildPage(ctx context.Context, req pageRequest) Page {
 		Refresh:    h.refresh,
 		SSEPath:    h.ssePath,
 		Notice:     req.notice,
+		Links:      AccountLinksFor(auth.FromContext(ctx)),
 	}
 
 	st := h.svc.Store()

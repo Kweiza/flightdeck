@@ -1,0 +1,127 @@
+package api
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/screen"
+)
+
+// 멱등 재생의 두 몫 - 내주기 전에 인가를 지금 주체로 다시 재는 것(ReplayRule · replayAuthorized)과, 기록에 담고 되살리는 응답의 꼴
+// (RecordedResponse · ReplayedResponse).
+
+// replayRule 은 재생 앞에서 지금 주체로 다시 잴 인가의 종류다.
+type replayRule int
+
+const (
+	// replayAsIs 는 따로 잴 것이 없다(자격증명 · 화면 판정 · 세션 쓰기 재인가는 이 앞뒤에서 늘 잰다).
+	replayAsIs replayRule = iota
+	// replayNeedsAdmin 은 처음 처리가 관리자를 요구한 쓰기다.
+	replayNeedsAdmin
+	// replayNeedsDeviceOwner 는 기기 철회다 - 관리자는 누구의 기기든, 계정은 자기 기기만(JudgeRevokeDevice).
+	replayNeedsDeviceOwner
+)
+
+// 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
+const (
+	projectRemovePattern = "POST /api/v1/projects/{id}/remove"
+	accountPatchPattern  = "PATCH /api/v1/admin/accounts/{id}"
+	deviceRevokePattern  = "POST /api/v1/devices/{id}/revoke"
+)
+
+// ReplayRule 은 재생할 쓰기가 처음 처리에서 지난 인가가 무엇인가다. 순수 함수다. pattern 은 mux 가 이 요청에 실제로 고른 라우트
+// 패턴이다(mux.Handler) - 경로를 따로 쪼개 가르면 `%2F` 를 품은 id 같은 꼴에서 라우터가 고른 동작과 어긋나 재검사가 빠진다.
+// web 의 라우트는 api mux 의 Fallback("/") 뒤라 패턴이 "/" 이므로 그 갈래만 경로로 가른다(web 의 mux 도 그 경로를 그대로 맞춘다).
+func ReplayRule(method, pattern, urlPath string) replayRule {
+	switch pattern {
+	case projectRemovePattern, accountPatchPattern:
+		return replayNeedsAdmin
+	case deviceRevokePattern:
+		return replayNeedsDeviceOwner
+	case "/":
+		if method == http.MethodPost && urlPath == screen.ProjectViewPath {
+			return replayNeedsAdmin
+		}
+	}
+	return replayAsIs
+}
+
+// replayAuthorized 는 재생 앞에서 그 쓰기의 인가를 지금 주체로 다시 잰다 - 처음 처리의 쓰기 Tx 가 쓰는 것과 같은 판정이다
+// (auth.RequireAdmin · JudgeRevokeDevice). 강등 · 끄기 뒤의 같은 키가 옛 성공을 받지 못하게. 거절이면 그 응답을 쓰고 거짓이다.
+func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth.Principal) bool {
+	pattern := ""
+	if s.mux != nil {
+		_, pattern = s.mux.Handler(r)
+	}
+	switch ReplayRule(r.Method, pattern, r.URL.Path) {
+	case replayNeedsAdmin:
+		if err := auth.RequireAdmin(p); err != nil {
+			s.fail(w, r, err)
+			return false
+		}
+	case replayNeedsDeviceOwner:
+		if s.st == nil {
+			s.writeError(w, r, noLedger)
+			return false
+		}
+		id, ok := PatternValue(deviceRevokePattern, r.URL.EscapedPath(), "id")
+		if !ok {
+			s.writeError(w, r, revokeForbidden)
+			return false
+		}
+		owner, err := s.st.MachineOwner(r.Context(), id)
+		if err != nil {
+			s.fail(w, r, err)
+			return false
+		}
+		if !JudgeRevokeDevice(p, owner) {
+			s.writeError(w, r, revokeForbidden)
+			return false
+		}
+	}
+	return true
+}
+
+// PatternValue 는 mux 가 pattern 으로 맞춘 경로에서 {name} 마디의 값이다. 순수 함수다. 재생은 라우팅 앞이라 r.PathValue 가 아직
+// 비어 있어, mux 와 같은 방식으로 구한다: 이스케이프된 경로를 `/` 로 나눠 패턴과 같은 자리의 마디를 그 마디만 푼다. 접두 · 접미 글자로
+// 잘라 내면 고정 마디가 이스케이프된 꼴(`/api/v1/devic%65s/…`)에서 mux 가 준 값과 어긋난다. 마디 수가 다르거나 풀 수 없으면 거짓이다.
+func PatternValue(pattern, escapedPath, name string) (string, bool) {
+	if _, p, ok := strings.Cut(pattern, " "); ok {
+		pattern = p
+	}
+	want, got := strings.Split(pattern, "/"), strings.Split(escapedPath, "/")
+	if len(want) != len(got) {
+		return "", false
+	}
+	for i, seg := range want {
+		if seg == "{"+name+"}" {
+			v, err := url.PathUnescape(got[i])
+			return v, err == nil
+		}
+	}
+	return "", false
+}
+
+// replayLocationType 은 리다이렉트 응답을 멱등 기록에 담을 때의 꼴이다. 기록 표에는 Location 칸이 없어(상태 · 꼴 · 본문뿐) 목적지를
+// 본문 자리에 싣고 이 꼴로 표시한다 - 칸을 더하면 스키마가 오른다. 이 꼴을 모르는 옛 판이 재생하면 Location 없는 3xx 와 목적지
+// 글이 나간다(이 판 전의 재생과 같은 모양이라 새로 깨지는 것은 없다).
+const replayLocationType = "application/x-fd-replay-location"
+
+// RecordedResponse 는 멱등 기록에 담을 꼴과 본문이다. 순수 함수다. 3xx 에 Location 이 있으면 그 목적지를 담는다 - 화면 폼의 처음
+// 응답은 303 이라, 목적지 없이 담으면 재생이 브라우저를 아무 데로도 못 돌려보낸다. 폼 POST 의 리다이렉트 본문은 비어 있어 버릴 것이 없다.
+func RecordedResponse(status int, h http.Header, body []byte) (ctype string, recorded []byte) {
+	if loc := h.Get("Location"); status >= 300 && status < 400 && loc != "" {
+		return replayLocationType, []byte(loc)
+	}
+	return h.Get("Content-Type"), body
+}
+
+// ReplayedResponse 는 기록에서 되살린 응답이다. 순수 함수다. RecordedResponse 가 목적지를 담았으면 그것을 Location 으로 돌려준다.
+func ReplayedResponse(status int, ctype string, body []byte) (location, outType string, out []byte) {
+	if ctype == replayLocationType && status >= 300 && status < 400 {
+		return string(body), "text/plain; charset=utf-8", nil
+	}
+	return "", ctype, body
+}
