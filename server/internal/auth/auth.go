@@ -9,7 +9,8 @@
 // 401 이다.
 //
 // ★ 루프백 면제는 없다(두 단계 모두). 토큰을 켠 서버는 루프백에서도 자격증명을 요구한다. FD_TOKEN 이 빈 서버가 무인증으로 도는
-// 것은 transition 에만 남은 옛 동작이고, accounts 에는 그 갈래가 없다.
+// 것은 transition 에만 남은 옛 동작이고, accounts 에는 그 갈래가 없다. 그 옛 동작도 루프백에서 곧장 온(전달 헤더 없는) 요청에만
+// 남는다(JudgeAnonymousRequest) - 면제가 아니라 토큰 없는 로컬 개발 서버의 범위다.
 //
 // 판정은 순수 함수 셋(pick · judgeDevice · judgeSession)이고, FD_TOKEN 갈래(shared)와 원장 조회(Directory)는 Gate 가 그 사이에 한다.
 package auth
@@ -193,7 +194,7 @@ const (
 	KindShared Kind = "shared"
 	// KindBootstrap 은 accounts 단계에서 관리자 0명일 때 /admin/bootstrap 에 온 FD_TOKEN 이다. 첫 관리자를 만드는 일만 한다.
 	KindBootstrap Kind = "bootstrap"
-	// KindAnonymous 는 FD_TOKEN 이 빈 transition 서버의 무인증 통과다(옛 동작). accounts 에는 없다. 옛 동작 그대로 전권이다
+	// KindAnonymous 는 FD_TOKEN 이 빈 transition 서버의 무인증 통과다(옛 동작 - 루프백 직접 연결만, JudgeAnonymousRequest). accounts 에는 없다. 옛 동작 그대로 전권이다
 	// (Admin) - 무인증이 항목 · 판단 · 선점 쓰기를 다 받는 서버에서 프로젝트 지우기 · 계정 끄기만 막으면 경계가 아니라 막다른
 	// 길이다(그 서버에서는 부트스트랩도 못 해 관리자가 될 길이 없다). 경계가 필요하면 FD_TOKEN 을 켜거나 accounts 로 좁힌다.
 	KindAnonymous Kind = "anonymous"
@@ -299,6 +300,10 @@ type Request struct {
 	ScreenPath bool
 	// BootstrapPath 는 /admin/bootstrap 인가다 - accounts 단계의 FD_TOKEN 이 통하는 유일한 자리다.
 	BootstrapPath bool
+	// RemoteAddr 는 이 연결의 원격 주소(host:port)이고 Header 는 요청 헤더 전부(http.Header 그대로)다. 토큰 없는 전환 서버가 무인증으로
+	// 통과시켜도 되는 요청인가(JudgeAnonymousRequest)를 이 둘로 잰다 - 다른 갈래는 안 본다.
+	RemoteAddr string
+	Header     map[string][]string
 }
 
 // Decision 은 판정 한 번이다. 사유는 늘 채운다 - "헤더가 없다"와 "철회됐다"와 "부트스트랩 전용이다"는 처방이 다르다.
@@ -433,36 +438,76 @@ func (g *Gate) authenticate(ctx context.Context, req Request) Decision {
 	case credSession:
 		return g.session(ctx, c.value)
 	case credShared:
-		return g.shared(ctx, c.value, req.BootstrapPath)
+		return g.shared(ctx, c.value, req)
 	}
-	if g.mode == ModeTransition && g.token == "" {
+	if g.mode == ModeTransition && g.token == "" && JudgeAnonymousRequest(req.RemoteAddr, req.Header) {
 		return Decision{OK: true, Principal: anonymous,
 			Reason: "서버에 토큰이 설정되지 않았다 - 전환 단계라 무인증으로 통과했다"}
 	}
-	return Decision{Reason: "자격증명이 없다 - Authorization: Bearer <기기 토큰> 을 실어라(루프백도 같다)"}
+	return Decision{Reason: noCredential}
 }
+
+// noCredential 은 자격증명 없는 요청의 거절 사유다. 토큰 없는 전환 서버가 전달된 요청을 거절할 때도 이 문장 그대로다 - 사유가
+// 갈리면 밖에서 「이 서버는 토큰이 없다」를 읽는 오라클이 된다.
+const noCredential = "자격증명이 없다 - Authorization: Bearer <기기 토큰> 을 실어라(루프백도 같다)"
+
+// JudgeAnonymousRequest 는 토큰 없는 전환 서버가 이 요청을 무인증 주체로 통과시켜도 되는가다. 순수 함수다. 무인증 통과의 두 갈래
+// (자격증명 없음 · FD_TOKEN 꼴의 값)가 이 판정 하나만 거친다.
+//
+// 기동 판정(JudgeAnonymousExposure)은 설정만 본다 - 루프백 · 평문으로 띄운 서버를 사람이 나중에 tailscale serve · nginx · ssh -R
+// 로 내보내면 그 판정은 이미 지났다. 그래서 요청마다 다시 잰다: **원격 주소가 루프백이고 · 전달 헤더(X-Forwarded-* · Forwarded ·
+// X-Real-IP · Tailscale-User-*)가 하나도 없을 때만** 참이다. 원격 주소를 못 읽었으면 거짓이다.
+//
+// 남는 틈: 헤더를 안 붙이는 TCP 중계(ssh -R · socat · tailscale serve 의 TCP 전달)는 같은 호스트의 직접 연결과 구별되지 않는다.
+// 그 배치는 FD_TOKEN 이나 FD_AUTH=accounts 로만 닫힌다.
+func JudgeAnonymousRequest(remoteAddr string, header map[string][]string) bool {
+	a, _ := remoteIP(remoteAddr) // 못 읽으면 영값이라 루프백이 아니다
+	if !a.IsLoopback() {
+		return false
+	}
+	for name := range header {
+		if relayHeader(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// relayHeader 는 이 헤더 이름이 앞의 프록시 · 중계가 붙이는 것인가다. 이름은 대소문자를 가리지 않는다(http.Header 는 정규형이지만
+// 손으로 만든 지도는 아닐 수 있다).
+func relayHeader(name string) bool {
+	n := strings.ToLower(name)
+	return n == "forwarded" || n == "x-real-ip" || strings.HasPrefix(n, "x-forwarded-") || strings.HasPrefix(n, "tailscale-user-")
+}
+
+// wrongToken 은 FD_TOKEN 꼴 값이 안 맞을 때의 사유다.
+const wrongToken = "토큰이 일치하지 않는다"
 
 // anonymous 는 토큰 없는 전환 서버의 무인증 주체다(KindAnonymous 의 ★ - 옛 동작 그대로 전권).
 var anonymous = Principal{Kind: KindAnonymous, Role: RoleAdmin}
 
 // shared 는 FD_TOKEN 갈래다.
-func (g *Gate) shared(ctx context.Context, v string, bootstrapPath bool) Decision {
+func (g *Gate) shared(ctx context.Context, v string, req Request) Decision {
 	if g.token == "" {
 		if g.mode == ModeTransition {
-			// 옛 동작: 토큰이 없는 서버는 무엇을 내밀든 무인증으로 통과한다(클라이언트에 토큰이 남은 채 서버만 끈 배포).
+			if !JudgeAnonymousRequest(req.RemoteAddr, req.Header) {
+				// 토큰 켠 서버의 틀린 토큰과 같은 사유다(noCredential 의 ★ - 오라클을 안 만든다).
+				return Decision{Reason: wrongToken}
+			}
+			// 옛 동작: 토큰이 없는 서버는 루프백 직접 연결이면 무엇을 내밀든 무인증으로 통과한다(클라이언트에 토큰이 남은 채 서버만 끈 배포).
 			return Decision{OK: true, Principal: anonymous,
 				Reason: "서버에 토큰이 설정되지 않아 대조할 기준이 없다 - 전환 단계라 무인증으로 통과했다"}
 		}
 		return Decision{Reason: "이 값은 기기 토큰이 아니고 이 서버에는 FD_TOKEN 이 없다 - fd login 으로 기기 토큰을 받아라"}
 	}
 	if !sameSecret(v, g.token) {
-		return Decision{Reason: "토큰이 일치하지 않는다"}
+		return Decision{Reason: wrongToken}
 	}
 	if g.mode == ModeTransition {
 		return Decision{OK: true, Principal: Principal{Kind: KindShared, Role: RoleAdmin},
 			Reason: "FD_TOKEN 이 일치한다(전환 단계 - 기기마다 fd login 을 마치면 FD_AUTH=accounts 로 좁혀라)"}
 	}
-	if !bootstrapPath {
+	if !req.BootstrapPath {
 		return Decision{Reason: "FD_TOKEN 은 부트스트랩 전용이다(FD_AUTH=accounts) - 기기 토큰(fd login)이나 화면 로그인을 써라"}
 	}
 	if g.dir == nil {

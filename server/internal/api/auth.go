@@ -26,6 +26,8 @@ func authRequest(r *http.Request) auth.Request {
 		SharedCookie:  cookieValue(r, LoginCookieName),
 		ScreenPath:    JudgeScreenPath(r.URL.Path),
 		BootstrapPath: r.URL.Path == BootstrapPath,
+		RemoteAddr:    r.RemoteAddr,
+		Header:        r.Header,
 	}
 }
 

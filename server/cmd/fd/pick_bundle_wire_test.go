@@ -101,6 +101,9 @@ func serverIgnoringItemIDs(t *testing.T, target string) *httptest.Server {
 	inner := proxy.Director
 	proxy.Director = func(r *http.Request) {
 		inner(r)
+		// 이 중계는 구서버 흉내일 뿐이다 - X-Forwarded-For 를 안 붙인다(nil 이면 ReverseProxy 가 그대로 둔다). 붙이면 토큰 없는
+		// 시험 서버가 전달된 요청으로 읽고 401 이다(auth.JudgeAnonymousRequest).
+		r.Header["X-Forwarded-For"] = nil
 		if r.Body == nil {
 			return
 		}

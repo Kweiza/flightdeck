@@ -545,3 +545,25 @@ func TestIdempotentReplayRechecksTheCredential(t *testing.T) {
 		t.Fatalf("철회된 자격증명에 저장된 응답을 내줬다")
 	}
 }
+
+// TestTokenlessServerRefusesRelayedRequests 는 토큰 없는 전환 서버가 게이트에서 요청마다 루프백 직접 연결을 재는가다(표면 배선 -
+// authRequest 가 원격 주소 · 헤더를 판정에 싣는가). 재현: 루프백 · 평문으로 뜬 서버를 tailscale serve · nginx 로 내보내면 밖의
+// 요청이 루프백에서 전달 헤더를 달고 오고, 포트 전달이면 루프백 밖 주소로 온다 - 둘 다 무인증 관리자로 통했다.
+func TestTokenlessServerRefusesRelayedRequests(t *testing.T) {
+	e := newEnv(t, nil)
+	const path = "/api/v1/landing/queue?project=" + testProject
+	if w := e.do(http.MethodGet, path, nil); w.Code != http.StatusOK {
+		t.Fatalf("루프백 직접 연결이 %d 다 - 로컬 개발 서버의 옛 동작이 끊겼다: %s", w.Code, w.Body.String())
+	}
+	for name, opt := range map[string]reqOpt{
+		"tailscale serve": withHeader("Tailscale-User-Login", "someone@example.com"),
+		"nginx":           withHeader("X-Forwarded-For", "203.0.113.9"),
+		"X-Real-IP":       withHeader("X-Real-IP", "203.0.113.9"),
+		"Forwarded":       withHeader("Forwarded", "for=203.0.113.9"),
+		"포트 전달":           withRemote("203.0.113.9:4000"),
+	} {
+		if w := e.do(http.MethodGet, path, nil, opt); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: 토큰 없는 서버가 전달된 요청에 %d 를 냈다 - 401 이어야 한다: %s", name, w.Code, w.Body.String())
+		}
+	}
+}

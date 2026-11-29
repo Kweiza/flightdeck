@@ -251,9 +251,74 @@ func TestTransitionDefaultKeepsSharedTokenDeployment(t *testing.T) {
 		t.Errorf("토큰 켠 서버의 무자격 요청이 통했거나 사유가 다르다: %+v", d)
 	}
 	open := NewGate(mode, "", &fakeDir{}, nil)
-	for name, req := range map[string]Request{"무자격": {}, "남은 토큰": {Authorization: "Bearer leftover"}} {
+	const lo = "127.0.0.1:50000"
+	for name, req := range map[string]Request{"무자격": {RemoteAddr: lo}, "남은 토큰": {Authorization: "Bearer leftover", RemoteAddr: lo}} {
 		if d := open.Authenticate(ctx, req); !d.OK || d.Principal.Kind != KindAnonymous {
-			t.Errorf("%s: 토큰 없는 전환 단계 서버가 옛날처럼 통과시키지 않았다: %+v", name, d)
+			t.Errorf("%s: 토큰 없는 전환 단계 서버가 루프백 직접 연결을 옛날처럼 통과시키지 않았다: %+v", name, d)
+		}
+	}
+}
+
+// TestAnonymousPassNeedsADirectLoopbackRequest 는 토큰 없는 전환 서버의 무인증 통과가 요청마다 루프백 직접 연결을 재는가다.
+// 재현: 루프백 · 평문으로 띄워 기동 판정을 지난 서버를 tailscale serve · nginx 로 내보내면 밖의 요청이 루프백 원격 주소에 전달
+// 헤더를 달고 온다 - 기동 판정만 있으면 그 요청이 무인증 관리자로 통했다. 원격 주소가 루프백 밖이면(포트 전달) 헤더도 없다.
+// 무인증 두 갈래(자격증명 없음 · FD_TOKEN 꼴 값) 모두 재고, 거절 사유는 토큰 켠 서버의 것과 같아야 한다(오라클 없음).
+func TestAnonymousPassNeedsADirectLoopbackRequest(t *testing.T) {
+	ctx := context.Background()
+	open := NewGate(ModeTransition, "", &fakeDir{}, nil)
+	closed := NewGate(ModeTransition, "shared-secret", &fakeDir{}, nil)
+	hdr := func(k string) map[string][]string { return map[string][]string{k: {"x"}} }
+	cases := []struct {
+		name   string
+		remote string
+		header map[string][]string
+		want   bool
+	}{
+		{"루프백 v4 직접", "127.0.0.1:1", nil, true},
+		{"루프백 v6 직접", "[::1]:1", nil, true},
+		{"루프백 v4-mapped 직접", "[::ffff:127.0.0.1]:1", nil, true},
+		{"관계없는 헤더", "127.0.0.1:1", hdr("User-Agent"), true},
+		{"루프백 밖", "192.0.2.1:1", nil, false},
+		{"사설망 주소", "10.1.2.3:1", nil, false},
+		{"모든 인터페이스 주소", "[::]:1", nil, false},
+		{"못 읽은 원격 주소", "garbage", nil, false},
+		{"빈 원격 주소", "", nil, false},
+		{"X-Forwarded-For", "127.0.0.1:1", hdr("X-Forwarded-For"), false},
+		{"X-Forwarded-Proto", "127.0.0.1:1", hdr("X-Forwarded-Proto"), false},
+		{"X-Forwarded-Host", "127.0.0.1:1", hdr("X-Forwarded-Host"), false},
+		{"Forwarded", "127.0.0.1:1", hdr("Forwarded"), false},
+		{"X-Real-Ip(정규형)", "127.0.0.1:1", hdr("X-Real-Ip"), false},
+		{"x-real-ip(소문자 지도)", "127.0.0.1:1", hdr("x-real-ip"), false},
+		{"Tailscale-User-Login", "[::1]:1", hdr("Tailscale-User-Login"), false},
+		{"Tailscale-User-Name", "127.0.0.1:1", hdr("Tailscale-User-Name"), false},
+		{"빈 값 헤더도 있음이다", "127.0.0.1:1", map[string][]string{"X-Forwarded-For": {}}, false},
+	}
+	for _, c := range cases {
+		if got := JudgeAnonymousRequest(c.remote, c.header); got != c.want {
+			t.Errorf("%s: JudgeAnonymousRequest = %v, 기대 %v", c.name, got, c.want)
+		}
+		for _, cred := range []struct {
+			what  string
+			req   Request
+			wrong string
+		}{
+			{"자격증명 없음", Request{RemoteAddr: c.remote, Header: c.header}, noCredential},
+			{"FD_TOKEN 꼴 값", Request{Authorization: "Bearer leftover", RemoteAddr: c.remote, Header: c.header}, wrongToken},
+			{"옛 쿠키", Request{SharedCookie: "leftover", ScreenPath: true, RemoteAddr: c.remote, Header: c.header}, wrongToken},
+		} {
+			d := open.Authenticate(ctx, cred.req)
+			if d.OK != c.want || (d.OK && d.Principal.Kind != KindAnonymous) {
+				t.Errorf("%s · %s: 토큰 없는 게이트 = %+v, 통과 기대 %v", c.name, cred.what, d, c.want)
+				continue
+			}
+			if d.OK {
+				continue
+			}
+			ref := closed.Authenticate(ctx, cred.req)
+			if d.Reason != cred.wrong || d.Reason != ref.Reason || d.Code != ref.Code {
+				t.Errorf("%s · %s: 거절 사유 %q(%q)가 토큰 켠 서버의 %q(%q)와 다르다 - 밖에서 토큰 없는 서버를 가려낸다",
+					c.name, cred.what, d.Reason, d.Code, ref.Reason, ref.Code)
+			}
 		}
 	}
 }

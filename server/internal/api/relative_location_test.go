@@ -40,7 +40,8 @@ func TestMuxRedirectLocationIsRelative(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := NewServer(nil, Options{})
 			req := httptest.NewRequest(c.method, c.path, nil)
-			req.RemoteAddr = "203.0.113.9:1"
+			// 토큰 없는 전환 조립이라 루프백 직접 연결이어야 무인증으로 mux 까지 닿는다(auth.JudgeAnonymousRequest).
+			req.RemoteAddr = "127.0.0.1:1"
 			if c.method != http.MethodGet {
 				// ★ /actions/ 는 화면 쓰기 경로라 withScreenWrite 의 출처 대조를 먼저
 				// 통과해야 mux 까지 닿는다 — CSRF 방어는 이 축과 무관하니 헤더로 채운다.

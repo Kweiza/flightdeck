@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -469,8 +470,12 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 	home := homeDir(a.env)
 	path, pathSrc := ConfigPath(a.env, home)
 
-	token, terr := resolveSetupToken(*setToken, *tokenFile, *clearToken, a.stdin, func(f string) ([]byte, error) {
-		return readTokenFile(expandHome(f, home))
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	token, terr := resolveSetupToken(setupTokenInput{
+		Flag: *setToken, FlagGiven: given["token"], File: *tokenFile, FileGiven: given["token-file"], Clear: *clearToken,
+		Stdin: a.stdin, IsTerminal: readerIsTerminal,
+		ReadFile: func(f string) ([]byte, error) { return readTokenFile(expandHome(f, home)) },
 	})
 	if terr != nil {
 		fmt.Fprintf(out, "설정을 저장하지 않았다: %v\n", terr)
@@ -525,41 +530,71 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 	return 0
 }
 
-// resolveSetupToken 은 fd setup 이 저장할 토큰을 고른다. 순수 함수다(stdin 과 파일 읽기를 받는다).
+// setupTokenInput 은 resolveSetupToken 이 재는 사실이다. *Given 은 그 플래그를 명령줄에 적었는가다(값이 빈 글이어도 참) - 「빈 값을
+// 줬다」와 「안 줬다」를 가른다.
+type setupTokenInput struct {
+	Flag      string // --token 의 값("-" 이면 stdin)
+	FlagGiven bool
+	File      string // --token-file 의 경로
+	FileGiven bool
+	Clear     bool // --clear-token
+	Stdin     io.Reader
+	// IsTerminal 은 stdin 이 터미널인가다. --token - 에서 읽기 **전에** 묻는다.
+	IsTerminal func(io.Reader) bool
+	ReadFile   func(string) ([]byte, error)
+}
+
+// resolveSetupToken 은 fd setup 이 저장할 토큰을 고른다. 순수 함수다(stdin · 터미널 판정 · 파일 읽기를 받는다).
 //
 // ★ 토큰 값을 argv 에 싣지 않는 길이 정본이다: `--token-file <파일>` 이나 `--token -`(stdin). argv 는 같은 머신의 다른 사용자도
 // ps 로 읽고 셸 이력에 남는다 - `--token "$(cat 파일)"` 도 셸이 펼친 뒤 argv 다. `--token <값>` 은 앞 판과의 호환으로 받는다.
 // 둘을 함께 주면 어느 쪽을 저장했는지 모르므로 거절하고, 파일 · stdin 이 비었으면 거절한다(빈 값이 보고 갈래로 접히면 토큰을 넣었다고
 // 믿는 머신이 토큰 없이 남는다). 오류에 값을 싣지 않는다.
-func resolveSetupToken(flag, file string, clear bool, stdin io.Reader, readFile func(string) ([]byte, error)) (string, error) {
-	fromStdin := flag == "-"
-	file = strings.TrimSpace(file)
-	if file != "" && flag != "" {
+//
+// ★ 「명시했지만 빈 값」은 생략이 아니다. `--token-file ""`(변수가 빈 채 펼쳐진 `--token-file "$F"`)이나 `--token ""` 을 생략으로
+// 읽으면 `--url` 과 함께 준 명령이 토큰 없이 주소만 저장하고 성공한다 - 그래서 플래그를 적었는지(*Given)로 가르고 빈 값은 거절한다.
+//
+// ★ `--token -` 의 stdin 이 터미널이면 읽기 전에 거절한다. 터미널에서 읽으면 친 토큰이 화면에 그대로 보이고(반향), Enter 뒤에도
+// EOF(Ctrl-D)를 기다려 멈춘 것처럼 보인다. 파이프 · 파일만 받는다.
+func resolveSetupToken(in setupTokenInput) (string, error) {
+	if in.FileGiven && strings.TrimSpace(in.File) == "" {
+		return "", errors.New("--token-file 에 빈 경로를 줬다 - 토큰 파일 경로를 준다(예: --token-file " + serverTokenFile + ")")
+	}
+	if in.FlagGiven && strings.TrimSpace(in.Flag) == "" {
+		return "", errors.New("--token 에 빈 값을 줬다 - 토큰을 지우려면 --clear-token 이다")
+	}
+	fromStdin := in.Flag == "-"
+	file := strings.TrimSpace(in.File)
+	if file != "" && in.Flag != "" {
 		return "", errors.New("--token 과 --token-file 을 함께 줬다 - 하나만 준다")
 	}
-	if clear && (file != "" || flag != "") {
+	if in.Clear && (file != "" || in.Flag != "") {
 		return "", errors.New("--clear-token 과 --token · --token-file 을 함께 줬다 - 하나만 준다")
 	}
 	var raw []byte
 	var src string
 	switch {
 	case fromStdin:
-		if stdin == nil {
+		if in.Stdin == nil {
 			return "", errors.New("--token - 은 표준 입력에서 토큰을 읽는데 표준 입력이 없다")
 		}
-		b, err := io.ReadAll(io.LimitReader(stdin, maxTokenBytes+1))
+		if in.IsTerminal == nil || in.IsTerminal(in.Stdin) {
+			return "", errors.New("--token - 의 표준 입력이 터미널이다 - 친 토큰이 화면에 보인다. 파이프나 파일로 넣어라" +
+				"(예: fd setup --token - < " + serverTokenFile + ", 또는 --token-file " + serverTokenFile + ")")
+		}
+		b, err := io.ReadAll(io.LimitReader(in.Stdin, maxTokenBytes+1))
 		if err != nil {
 			return "", fmt.Errorf("--token - : 표준 입력을 못 읽었다: %v", err)
 		}
 		raw, src = b, "표준 입력(--token -)"
 	case file != "":
-		b, err := readFile(file)
+		b, err := in.ReadFile(file)
 		if err != nil {
 			return "", fmt.Errorf("--token-file: %v", err)
 		}
 		raw, src = b, "--token-file 의 파일"
 	default:
-		return flag, nil
+		return in.Flag, nil
 	}
 	if len(raw) > maxTokenBytes {
 		return "", fmt.Errorf("%s 이 토큰으로는 너무 길다(%d 바이트 넘음) - 토큰 한 줄만 둔다", src, maxTokenBytes)
@@ -574,17 +609,63 @@ func resolveSetupToken(flag, file string, clear bool, stdin io.Reader, readFile 
 	return v, nil
 }
 
+// readerIsTerminal 은 r 이 터미널인가다. 문자 장치(char device)인 *os.File 을 터미널로 본다 - 터미널 · 콘솔(유닉스 · 윈도)이 그렇다.
+// /dev/null 같은 다른 문자 장치도 참이지만 거기서 토큰을 읽을 일이 없으니 거절 쪽으로 넘친다. 파이프 · 일반 파일 · 메모리 리더는 거짓이다.
+func readerIsTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
 // maxTokenBytes 는 --token-file · --token - 이 읽는 상한이다. 토큰은 한 줄이다 - 엉뚱한 파일을 통째로 설정에 싣지 않는다.
 const maxTokenBytes = 4096
 
 // readTokenFile 은 --token-file 의 파일을 상한까지 읽는다. 오류에 경로는 싣지만 내용은 안 싣는다.
+//
+// ★ 심볼릭 링크를 따르지 않고(O_NOFOLLOW) 비차단으로(O_NONBLOCK) 연 뒤, **같은 핸들**의 fstat 으로 잰다(judgeTokenFile). 경로로
+// 다시 stat 하면 그 사이에 바뀐 파일을 재고, FIFO 는 막는 열기에서 쓰는 쪽이 올 때까지 멈춘다. O_NOFOLLOW 가 없는 플랫폼(윈도)은
+// 열기 전에 Lstat 으로 링크를 거른다(tokenFileNoFollow). 있는 플랫폼에서 미리 거르지 않는 것은 일부러다 - 그 거름이 열기 플래그의
+// 일을 가려 플래그가 빠져도 시험이 초록이 된다.
 func readTokenFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	symlink := func() bool {
+		li, err := os.Lstat(path)
+		return err == nil && li.Mode()&os.ModeSymlink != 0
+	}
+	refuseLink := fmt.Errorf("%s 은 심볼릭 링크다 - 따르지 않는다. 실제 토큰 파일 경로를 준다", clip(path, 200))
+	if !tokenFileNoFollow && symlink() {
+		return nil, refuseLink
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|tokenFileOpenFlags, 0)
 	if err != nil {
+		if symlink() {
+			return nil, refuseLink // O_NOFOLLOW 의 ELOOP(BSD 는 EMLINK)를 사람 말로
+		}
 		return nil, err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if err := judgeTokenFile(path, fi.Mode(), tokenFilePermsMeaningful); err != nil {
+		return nil, err
+	}
 	return io.ReadAll(io.LimitReader(f, maxTokenBytes+1))
+}
+
+// judgeTokenFile 은 연 토큰 파일을 읽어도 되는가다. 순수 함수다. 일반 파일이어야 하고(FIFO · 장치 · 디렉토리는 거절), 권한을 뜻
+// 있게 재는 플랫폼에서는 그룹 · 남에게 아무 권한이 없어야 한다 - 남이 읽을 수 있는 파일의 토큰은 이미 샌 것이다.
+func judgeTokenFile(path string, m os.FileMode, checkPerm bool) error {
+	if !m.IsRegular() {
+		return fmt.Errorf("%s 은 일반 파일이 아니다(%s) - 토큰 한 줄을 담은 파일을 준다", clip(path, 200), m.Type())
+	}
+	if checkPerm && m.Perm()&0o077 != 0 {
+		return fmt.Errorf("%s 의 권한이 %04o 다 - 그룹 · 남이 읽을 수 있는 토큰은 받지 않는다. chmod 600 %s", clip(path, 200), m.Perm(), clip(path, 200))
+	}
+	return nil
 }
 
 // expandHome 은 따옴표로 묶여 셸이 안 펼친 앞머리 ~/ 를 home 으로 바꾼다.

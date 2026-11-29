@@ -364,6 +364,12 @@ func TestServerTokenEnsureMakesOnePrivateTokenAndKeepsIt(t *testing.T) {
 	}
 }
 
+// tokenInput 은 플래그를 값이 있을 때만 적은 것으로 치는 입력이다(앞 판 시험 표의 뜻 그대로). stdin 은 터미널이 아니다.
+func tokenInput(flag, file string, clear bool, stdin io.Reader, read func(string) ([]byte, error)) setupTokenInput {
+	return setupTokenInput{Flag: flag, FlagGiven: flag != "", File: file, FileGiven: file != "", Clear: clear, Stdin: stdin,
+		IsTerminal: func(io.Reader) bool { return false }, ReadFile: read}
+}
+
 // TestResolveSetupTokenKeepsTheValueOffArgv 는 fd setup 이 토큰을 argv 밖에서 받는 두 길(--token-file · --token -)이다(막음: 기동
 // 안내가 `fd setup --token "$(cat ~/.flightdeck/token)"` 이라 펼친 값이 ps 에 보였다). 겹마다 따로 잰다: 파일 · stdin 을 읽고 끝
 // 줄바꿈을 다듬는다 · 둘을 함께 주거나 --clear-token 과 섞으면 거절 · 비었거나 여러 줄 · 너무 길면 거절 · 오류에 값을 안 싣는다 ·
@@ -391,7 +397,7 @@ func TestResolveSetupTokenKeepsTheValueOffArgv(t *testing.T) {
 		{"", "", nil, ""},                         // 아무것도 안 줬다 - 보고 갈래
 	}
 	for _, c := range ok {
-		got, err := resolveSetupToken(c.flag, c.file, false, c.stdin, read)
+		got, err := resolveSetupToken(tokenInput(c.flag, c.file, false, c.stdin, read))
 		if err != nil || got != c.want {
 			t.Errorf("flag=%q file=%q: %q %v, 기대 %q", c.flag, c.file, got, err, c.want)
 		}
@@ -417,7 +423,7 @@ func TestResolveSetupTokenKeepsTheValueOffArgv(t *testing.T) {
 		{"", "/missing", false, nil, "--token-file"},
 	}
 	for _, c := range bad {
-		got, err := resolveSetupToken(c.flag, c.file, c.clear, c.stdin, read)
+		got, err := resolveSetupToken(tokenInput(c.flag, c.file, c.clear, c.stdin, read))
 		if err == nil {
 			t.Errorf("flag=%q file=%q clear=%v: 통과했다(%q)", c.flag, c.file, c.clear, got)
 			continue

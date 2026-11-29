@@ -250,6 +250,7 @@ func TestSubscriptionScopeDistinguishesSilenceFromBadFilter(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 		defer cancel()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/events"+q, nil).WithContext(ctx)
+		req.RemoteAddr = "127.0.0.1:54321" // 토큰 없는 전환 조립 - 루프백 직접 연결만 무인증으로 받는다
 		w := httptest.NewRecorder()
 		e.h.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {

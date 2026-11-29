@@ -222,7 +222,9 @@ type authConfig struct {
 // 명시다 - 다만 그 서버가 루프백 밖에서 듣거나(addr), 루프백이어도 FD_TLS 가 켜졌거나 신뢰 프록시가 있으면(프록시가 밖의 요청을
 // 루프백으로 넘긴다) transition 단계에서 기동을 거절한다(auth.JudgeAnonymousExposure - 해석한 전송 정책을 넘긴다). 바깥 사슬
 // (fd-update · README 의 fdwhere · fdc)만 막으면 사슬 밖 기동 길(README 빠른 시작 · 손 compose up · fd setup 의 기동 안내)이 무인증
-// 관리자 서버를 띄운다 - 뿌리는 이 한 자리다. 루프백 · 평문 · 프록시 없음인 로컬 개발 · 시험만 지금처럼 토큰 없이 뜬다.
+// 관리자 서버를 띄운다 - 뿌리는 이 판정 하나다. 루프백 · 평문 · 프록시 없음인 로컬 개발 · 시험만 지금처럼 토큰 없이 뜬다. 여기서는
+// --addr 의 이름을 재고, runServe 가 묶인 리스너 주소로 같은 판정을 한 번 더 건다(refuseExposedListener). 뜬 뒤의 요청은 게이트가
+// 요청마다 잰다(auth.JudgeAnonymousRequest).
 func readAuthConfig(env func(string) (string, bool), addr string) (authConfig, error) {
 	if v, ok := env("FD_TOKEN"); ok && v != "" && strings.TrimSpace(v) == "" {
 		return authConfig{}, errors.New("FD_TOKEN 이 공백뿐이다 - 그대로 띄우면 공용 토큰 없이(무인증으로) 뜬다. 토큰을 주거나 칸을 지워라")
@@ -240,6 +242,21 @@ func readAuthConfig(env func(string) (string, bool), addr string) (authConfig, e
 		return authConfig{}, errors.New(why)
 	}
 	return authConfig{Mode: mode, TLS: tp}, nil
+}
+
+// serveListen 은 runServe 가 포트를 여는 자리다. 시험이 묶인 주소를 바꿔 끼운다(refuseExposedListener 의 배선 - 이름이 루프백 밖으로
+// 풀리는 호스트는 시험 기계에서 못 만든다).
+var serveListen = api.Listen
+
+// refuseExposedListener 는 실제로 묶인 리스너 주소(ln.Addr)를 기동 판정(auth.JudgeAnonymousExposure)에 다시 넣는다. 거절이면 리스너를
+// 닫고 이유를 낸다 - 요청을 하나도 받기 전이다. 판정은 readAuthConfig 가 --addr 에 쓴 것과 같은 한 판정이다(이름 판정은 앞 거름).
+func refuseExposedListener(ln net.Listener, ac authConfig, tokenSet bool) error {
+	refuse, why := auth.JudgeAnonymousExposure(ln.Addr().String(), ac.TLS, ac.Mode, tokenSet)
+	if !refuse {
+		return nil
+	}
+	_ = ln.Close()
+	return errors.New("--addr 가 실제로 묶인 주소(" + clip(ln.Addr().String(), 80) + ")로 재면 - " + why)
 }
 
 // runServe 는 `fd serve` 다.
@@ -335,11 +352,17 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 
 	// ★ 리스너를 조립 **뒤에** 연다. 열린 순간부터 backlog 가 쌓이므로 받을 준비가
 	// 끝난 뒤 여는 것이 맞다.
-	ln, lerr := api.Listen(ctx, *addr, log)
+	ln, lerr := serveListen(ctx, *addr, log)
 	if lerr != nil {
 		// 처방은 여기 붙는다 — 바인드 실패를 아는 유일한 자리다.
 		log.Error("서버를 띄우지 못했다", "route", clip(*addr, 120),
 			"error", lerr.Error(), "reason", PortAdvice(*addr, lerr))
+		return 1
+	}
+	// ★ 요청을 받기 **전에** 실제로 묶인 주소를 다시 잰다. readAuthConfig 는 --addr 의 이름을 봤을 뿐이다 - localhost 같은 이름은
+	// 리스너가 다시 풀어, 그 이름이 루프백 밖으로 풀리는 호스트에서는 무인증 관리자 서버가 밖에서 듣는다.
+	if err := refuseExposedListener(ln, ac, token != ""); err != nil {
+		log.Error("묶인 주소로는 띄우지 않는다", "route", clip(ln.Addr().String(), 120), "reason", err.Error())
 		return 1
 	}
 	if tlsConf != nil {

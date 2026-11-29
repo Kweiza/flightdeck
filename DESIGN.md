@@ -1208,9 +1208,14 @@ worktree 축을 빼면 그 축은 아무 데서도 복구되지 않는다** — 
 - `transition` 은 위 둘에 더해 `FD_TOKEN`(헤더 · 옛 `fd_token` 쿠키)도 받는다. 그 주체는 관리자 역할의 공용 주체다.
   헤더 값 · `/login` 폼 값이 `FD_TOKEN` 과 정확히 같으면 꼴(`fdd_` · `fds_` · `fdl_`)을 보기 전에 공유 토큰으로 읽는다(두 자리가
   분류기 `auth.SecretOf` 하나를 같이 쓴다) - 예약 접두로 시작하는 옛 `FD_TOKEN` 도 그대로 통하고, 기동이 바꾸라고 경고만 한다(값은 안 싣는다).
-  `FD_TOKEN` 이 비어 있으면 옛날처럼 무인증으로 통한다(그 주체도 전권이다) - 다만 그런 서버는 루프백에 묶을 때만 뜬다. 루프백 밖
-  (컨테이너의 `:7420` 처럼 모든 인터페이스도)이면 기동을 거절한다(`auth.JudgeAnonymousExposure`, `readAuthConfig` 한 자리 - 사슬 밖
-  기동 길인 README 빠른 시작 · 손 compose up · `fd setup` 의 기동 안내도 여기서 막힌다). **새 판으로 갈아도 지금 붙은 기기 · 훅 · MCP · 화면이 하나도
+  `FD_TOKEN` 이 비어 있으면 옛날처럼 무인증으로 통한다(그 주체도 전권이다) - 다만 두 겹으로 좁힌다. ① 기동: 루프백에 묶고 ·
+  `FD_TLS` 가 꺼졌으며 · 신뢰 프록시가 없을 때만 뜬다. 루프백 밖(컨테이너의 `:7420` 처럼 모든 인터페이스도)이거나 `FD_TLS=proxy` ·
+  `files` · 신뢰 프록시가 있으면 기동을 거절한다(`auth.JudgeAnonymousExposure`). `--addr` 의 이름으로 한 번(`readAuthConfig` - 사슬 밖
+  기동 길인 README 빠른 시작 · 손 compose up · `fd setup` 의 기동 안내도 여기서 막힌다), 요청을 받기 전에 **실제로 묶인 리스너 주소**로
+  한 번 더 잰다(`localhost` 같은 이름은 리스너가 다시 푼다). ② 요청마다: 원격 주소가 루프백이고 전달 헤더(`X-Forwarded-*` ·
+  `Forwarded` · `X-Real-IP` · `Tailscale-User-*`)가 없을 때만 무인증으로 통과한다(`auth.JudgeAnonymousRequest`) - 뜬 뒤 tailscale
+  serve · nginx 로 내보낸 배치를 막는다. 아니면 토큰 켠 서버와 같은 사유의 401 이다. 헤더를 안 붙이는 TCP 중계(`ssh -R` · socat)는
+  같은 호스트의 직접 연결과 구별되지 않아 `FD_TOKEN` · `accounts` 로만 닫힌다. **새 판으로 갈아도 지금 붙은 기기 · 훅 · MCP · 화면이 하나도
   401 로 떨어지지 않는 것이 이 단계의 몫이다.** 각 기기가 `fd login` 으로 기기 토큰을 받은 뒤 `FD_AUTH=accounts` 로 좁힌다.
 - `accounts` 에서 `FD_TOKEN` 은 관리자가 0명인 동안 `POST /admin/bootstrap` 한 곳에서만 듣는다. 관리자가 한 명이라도
   있으면(꺼진 관리자도 센다) 어디서든 401 이다. 관리자 계정을 못 쓰게 됐으면 컨테이너 안에서

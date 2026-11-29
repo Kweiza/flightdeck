@@ -152,6 +152,9 @@ func (e *env) do(method, path string, body any, opts ...reqOpt) *httptest.Respon
 	}
 	r := httptest.NewRequest(method, path, rdr)
 	r.Header.Set("Content-Type", contentTypeJSON)
+	// ★ 기본은 루프백 직접 연결이다. 이 조립의 대부분은 토큰 없는 전환 서버(로컬 개발)이고, 그 서버는 루프백 · 전달 헤더 없음인
+	// 요청만 무인증으로 받는다(auth.JudgeAnonymousRequest). 원격 주소 축을 재는 시험은 withRemote 로 덮는다.
+	r.RemoteAddr = "127.0.0.1:54321"
 	for _, o := range opts {
 		o(r)
 	}
