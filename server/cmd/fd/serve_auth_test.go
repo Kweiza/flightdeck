@@ -95,3 +95,19 @@ func envMap(m map[string]string) func(string) (string, bool) {
 		return v, ok
 	}
 }
+
+// TestReadAuthConfigRefusesAWhitespaceOnlyToken 은 공백뿐인 FD_TOKEN 으로는 서버가 안 뜬다는 것이다(막음: 읽는 자리가 다듬어 빈 값으로
+// 읽어, 토큰을 줬다고 믿는 서버가 transition 단계에서 공용 토큰 없이 - 무인증 관리자로 - 떴다). 칸이 없거나 빈 글은 「토큰 없음」의
+// 명시라 받는다(compose 의 `${FD_TOKEN:-}`).
+func TestReadAuthConfigRefusesAWhitespaceOnlyToken(t *testing.T) {
+	for _, v := range []string{" ", "\t", "  \n", "\r\n"} {
+		if _, err := readAuthConfig(envMap(map[string]string{"FD_TOKEN": v})); err == nil || !strings.Contains(err.Error(), "FD_TOKEN") {
+			t.Errorf("공백뿐인 FD_TOKEN %q 로 기동 설정이 통과했다: %v", v, err)
+		}
+	}
+	for _, m := range []map[string]string{nil, {"FD_TOKEN": ""}, {"FD_TOKEN": "shared"}, {"FD_TOKEN": " shared "}} {
+		if _, err := readAuthConfig(envMap(m)); err != nil {
+			t.Errorf("%v 가 거절됐다: %v", m, err)
+		}
+	}
+}

@@ -29,13 +29,22 @@ const DeviceCodeTTL = 10 * time.Minute
 // DeviceCodeInterval 은 CLI 가 교환을 다시 묻는 간격이다.
 const DeviceCodeInterval = 3 * time.Second
 
-// devicePendingMax 는 한 원장에 동시에 살아 있는(만료 전 · 승인 전) 기기 코드의 상한이다. 코드 내기는 자격증명 없이 부르는 길이라
-// 상한이 없으면 아무나 행을 무한히 쌓는다.
+// devicePendingPerRequester 는 요청자 하나(requested_ip - api 의 요청자 키: IPv4 주소 · IPv6 /64)가 동시에 쥐는 대기 코드(만료 전 ·
+// 승인 전)의 상한이다. 넘으면 **그 요청자의** 가장 오래된 대기 코드를 밀어낸다 - fd login 을 몇 번 다시 한 사람은 자기 옛 코드만 잃는다.
+const devicePendingPerRequester = 5
+
+// devicePendingMax 는 한 원장에 동시에 살아 있는 대기 기기 코드의 상한이다. 코드 내기는 자격증명 없이 부르는 길이라 상한이 없으면 아무나
+// 행을 무한히 쌓는다.
 //
-// ★ 상한에 닿으면 **가장 오래된 대기 코드를 밀어낸다** - 거절하지 않는다. 거절하면 이 상한이 무인증 전역 잠금이 된다(누구든 200 건을
-// 쌓아 두면 그동안 아무도 로그인을 못 한다). 밀려난 코드의 CLI 는 교환에서 device_code_unknown 을 받고 fd login 을 다시 한다. 요청자
-// 하나가 쌓는 속도는 API 의 요청자별 발급 한도(api 의 deviceIssueLimiter)가 먼저 막는다.
+// ★ 상한에 닿으면 **가장 많이 쥔 요청자의** 가장 오래된 대기 코드 하나를 밀어낸다 - 그 요청자가 새 요청자보다 둘 이상 더 쥐었을 때만
+// (evictHeaviestRequester). 아니면 거절한다(RefuseDeviceCodeBusy). 앞선 판은 전역에서 가장 오래된 대기 코드를 밀어내서, 코드를 쏟아부으면
+// 남의 대기 코드(사람이 지금 승인하려는 하나)를 골라 밀어낼 수 있었다. 이제 코드 하나를 쥔 사람은 둘 넘게 쥔 요청자가 있는 동안 안
+// 밀리고, 쏟아붓는 쪽은 제 코드부터 잃는다. 상한을 고르게 채우려면 요청자 키(IPv4 주소 · IPv6 /64)가 devicePendingMax 개 가까이 있어야
+// 하고, 그 속도는 api 의 전역 발급 속도 상한이 자른다.
 const devicePendingMax = 200
+
+// RefuseDeviceCodeBusy 는 전역 대기 상한에 닿아 코드를 안 낸 거절이다(잠시 뒤 다시).
+const RefuseDeviceCodeBusy = "device_code_busy"
 
 // userCodeAlphabet 은 사람이 옮겨 치는 코드의 글자다 - 모음(낱말이 되는 것)과 헷갈리는 글자(0 O 1 I L)를 뺀 대문자 자음 20자.
 const userCodeAlphabet = "BCDFGHJKMNPQRSTVWXYZ"
@@ -64,7 +73,8 @@ type DeviceCodeRequest struct {
 	// Proof 는 이 머신이 그 hint 행에서 받아 쥔 지금 기기 토큰이다(없으면 빈 글). 토큰이 달린 행은 그 토큰을 내민 머신에게만 이어
 	// 준다(JudgeHintAdoption). 원장에 남기지 않는다 - 해시를 그 행의 token_hash 와 맞대 보기만 한다.
 	Proof string
-	// IP 는 요청한 곳이다(승인 화면에 보인다).
+	// IP 는 요청자 키다(api 의 deviceRequester - 클라이언트 주소, IPv6 는 /64). 승인 화면에 보이고, 요청자마다의 대기 상한
+	// (devicePendingPerRequester)이 이 값으로 묶는다.
 	IP string
 }
 
@@ -74,8 +84,10 @@ type DeviceCodeGrant struct {
 	UserCode   string
 	ExpiresAt  time.Time
 	Interval   time.Duration
-	// HintDropped 는 machine_hint 를 걷은 사유다(비면 걷지 않았다). 걷었으면 교환이 새 기기 id 를 낸다.
-	HintDropped string
+	// HintDropped 는 machine_hint 를 걷었는가다. 걷었으면 교환이 새 기기 id 를 낸다. **원장 안의 사실이다 - 자격증명 이전 응답에 싣지
+	// 않는다**(api 의 DeviceCodeResponse 에 이 칸이 없다): 걷은 까닭(철회됨 · 토큰 있음)이든 걷었다는 사실이든 무인증 호출자에게
+	// 돌려주면 아무 기기 id 나 적어 그 행의 상태를 묻는 길이 된다. 까닭은 인증된 승인 화면(PreviewDeviceCode)이 본다.
+	HintDropped bool
 }
 
 // deviceHintMax 는 machine_hint 의 최대 길이다. machine-id 는 `m-` + 32 hex 다.
@@ -121,6 +133,7 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now
 		return DeviceCodeGrant{}, refused(RefuseDeviceBadInput, "기기 이름이 UTF-8 이 아니다")
 	}
 	now = atStamp(now)
+	requester := clip(strings.TrimSpace(req.IP), 64)
 	code, err := auth.NewToken(auth.DeviceToken)
 	if err != nil {
 		return DeviceCodeGrant{}, err
@@ -133,15 +146,20 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now
 		if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM device_code WHERE expires_at <= ? AND issued_machine IS NULL`, fmtTime(now)); err != nil {
 			return fmt.Errorf("끝난 기기 코드 치우기 실패: %w", err)
 		}
+		if err := evictRequesterOverflow(t, requester); err != nil {
+			return err
+		}
 		var pending int
 		if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM device_code WHERE approved_by IS NULL`).Scan(&pending); err != nil {
 			return fmt.Errorf("살아 있는 기기 코드 재기 실패: %w", err)
 		}
-		if over := pending - devicePendingMax + 1; over > 0 {
-			if _, err := t.tx.ExecContext(t.ctx, `
-				DELETE FROM device_code WHERE code_hash IN (
-				  SELECT code_hash FROM device_code WHERE approved_by IS NULL ORDER BY requested_at, code_hash LIMIT ?)`, over); err != nil {
-				return fmt.Errorf("오래된 대기 기기 코드 밀어내기 실패: %w", err)
+		if pending >= devicePendingMax {
+			evicted, err := evictHeaviestRequester(t, requester)
+			if err != nil {
+				return err
+			}
+			if !evicted {
+				return refused(RefuseDeviceCodeBusy, "대기 중인 기기 코드가 너무 많다 - 잠시 뒤 fd login 을 다시 해라")
 			}
 		}
 		// ★ 이 hint 행을 이 요청이 이어 쓸 수 없으면(철회된 행 · 토큰이 달렸는데 그 토큰을 못 내밀었다) 힌트를 여기서 걷는다 - 승인
@@ -151,8 +169,8 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now
 			if err != nil {
 				return err
 			}
-			if why := hintOwnershipRefusal(f); why != "" {
-				out.HintDropped = why
+			if hintOwnershipRefusal(f) != "" {
+				out.HintDropped = true
 				hint = ""
 			}
 		}
@@ -176,20 +194,70 @@ func (s *Store) CreateDeviceCode(ctx context.Context, req DeviceCodeRequest, now
 		_, err := t.tx.ExecContext(t.ctx, `
 			INSERT INTO device_code(code_hash, user_code, machine_hint, requested_name, requested_ip, requested_at, expires_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			auth.Hash(code), out.UserCode, nullStr(hint), shownDeviceName(req.Name), clip(strings.TrimSpace(req.IP), 64),
+			auth.Hash(code), out.UserCode, nullStr(hint), shownDeviceName(req.Name), requester,
 			fmtTime(now), fmtTime(out.ExpiresAt))
 		if err != nil {
 			return fmt.Errorf("기기 코드 기록 실패: %w", err)
 		}
 		// ★ user_code 원문은 싣지 않는다 - 대기 중인 코드는 그 값을 친 계정이 승인하는 열쇠다(이벤트를 읽는 누구든 남의 기기를 자기
 		// 계정으로 승인하게 된다). 승인 뒤의 이벤트(device_code.approve)는 이미 쓴 값이라 싣는다.
-		t.LogEvent("device_code.create", "", "", map[string]any{"machine_hint": hint, "hint_dropped": out.HintDropped != ""})
+		t.LogEvent("device_code.create", "", "", map[string]any{"machine_hint": hint, "hint_dropped": out.HintDropped})
 		return nil
 	})
 	if err != nil {
 		return DeviceCodeGrant{}, err
 	}
 	return out, nil
+}
+
+// evictRequesterOverflow 는 그 요청자의 대기 코드가 새 코드 하나를 더할 자리가 남게(devicePendingPerRequester - 1 개 이하) 그 요청자의
+// 가장 오래된 대기 코드부터 지운다. 다른 요청자의 행은 술어(requested_ip = ?)가 안 건드린다.
+func evictRequesterOverflow(t *Tx, requester string) error {
+	var mine int
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM device_code WHERE approved_by IS NULL AND requested_ip = ?`, requester).Scan(&mine); err != nil {
+		return fmt.Errorf("요청자의 대기 기기 코드 재기 실패: %w", err)
+	}
+	over := mine - devicePendingPerRequester + 1
+	if over <= 0 {
+		return nil
+	}
+	if _, err := t.tx.ExecContext(t.ctx, `
+		DELETE FROM device_code WHERE code_hash IN (
+		  SELECT code_hash FROM device_code WHERE approved_by IS NULL AND requested_ip = ? ORDER BY requested_at, code_hash LIMIT ?)`,
+		requester, over); err != nil {
+		return fmt.Errorf("요청자의 오래된 대기 기기 코드 밀어내기 실패: %w", err)
+	}
+	return nil
+}
+
+// evictHeaviestRequester 는 전역 상한에서 대기 코드를 가장 많이 쥔 요청자(같으면 가장 오래된 코드를 쥔 쪽)의 가장 오래된 대기 코드 하나를
+// 지운다 - 그 요청자의 몫이 이 요청자의 몫보다 둘 이상 많을 때만이다(한도를 넘은 쪽만 밀린다). 지웠으면 true 다.
+func evictHeaviestRequester(t *Tx, requester string) (bool, error) {
+	var mine int
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM device_code WHERE approved_by IS NULL AND requested_ip = ?`, requester).Scan(&mine); err != nil {
+		return false, fmt.Errorf("요청자의 대기 기기 코드 재기 실패: %w", err)
+	}
+	var heavy string
+	var n int
+	err := t.tx.QueryRowContext(t.ctx, `
+		SELECT requested_ip, count(*) FROM device_code WHERE approved_by IS NULL
+		GROUP BY requested_ip ORDER BY count(*) DESC, min(requested_at), requested_ip LIMIT 1`).Scan(&heavy, &n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("가장 많이 쥔 요청자 재기 실패: %w", err)
+	}
+	if n < mine+2 {
+		return false, nil
+	}
+	if _, err := t.tx.ExecContext(t.ctx, `
+		DELETE FROM device_code WHERE code_hash IN (
+		  SELECT code_hash FROM device_code WHERE approved_by IS NULL AND requested_ip = ? ORDER BY requested_at, code_hash LIMIT 1)`,
+		heavy); err != nil {
+		return false, fmt.Errorf("가장 많이 쥔 요청자의 대기 기기 코드 밀어내기 실패: %w", err)
+	}
+	return true, nil
 }
 
 // newUserCode 는 사람이 치는 코드 하나다: XXXX-XXXX.

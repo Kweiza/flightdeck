@@ -457,7 +457,10 @@ func switchedOnRig(t *testing.T, shell procShell, procs readmeProcs) *procRig {
 	return r
 }
 
-const newShellRepos = "export FD_REPOS='/repos/one' FD_REPOS2='/repos/two' FD_REPOS3='' FD_REPOS4=''"
+// newShellAuth 는 새 셸이 「다시 돌 때(새 셸)」의 읽기 줄로 다시 주는 서버 토큰이다(1 의 fdwhere 가 읽어 둔 값은 새 셸에 없다).
+const newShellAuth = "export FD_TOKEN='token-of-the-running-server'"
+
+const newShellRepos = "export FD_REPOS='/repos/one' FD_REPOS2='/repos/two' FD_REPOS3='' FD_REPOS4=''; " + newShellAuth
 
 func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	t.Run("끝까지 돈다", func(t *testing.T) {
@@ -504,11 +507,13 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		if strings.Contains(out, "token-of-the-running-server") {
 			t.Fatalf("fdwhere 가 토큰을 출력했다:\n%s", out)
 		}
-		r = upgradeRig(t, shell, procs)
-		r.env["FDT_FD_TOKEN"] = ""
-		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
-		if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "FD_TOKEN") {
-			t.Fatalf("도는 서버의 토큰이 비었는데 덩이가 서지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		for _, tok := range []string{"", "  "} { // 공백뿐도 빈 것이다 - 서버는 그 값으로 기동을 거절한다
+			r = upgradeRig(t, shell, procs)
+			r.env["FDT_FD_TOKEN"] = tok
+			rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+			if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "FD_TOKEN") {
+				t.Fatalf("도는 서버의 토큰이 %q 인데 덩이가 서지 않았다(rc=%s):\n%s\n%s", tok, rc, strings.Join(calls, "\n"), out)
+			}
 		}
 	})
 	t.Run("옛 서버를 못 내리면 아무것도 안 옮긴다", func(t *testing.T) {
@@ -645,6 +650,24 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		}
 		r.write(filepath.Join(r.state, "hash"), hash+"\n")
 	}
+	t.Run("새 셸에서 서버 토큰 없이 이으면 fdc 가 렌더 · 기동 전에 선다", func(t *testing.T) {
+		// 막음: 서버를 내린 뒤 새 셸에서 FD_TOKEN · FD_AUTH 없이 8 의 fdc up 을 하면 서버가 공용 토큰 없이(무인증으로) 떴다.
+		for _, tok := range []string{"", "export FD_TOKEN='  '"} {
+			r := switchedOnRig(t, shell, procs)
+			served(r, "h1")
+			rc, calls, out := r.run(r.work, "export FD_REPOS='/repos/one' FD_REPOS2='/repos/two' FD_REPOS3='' FD_REPOS4=''; "+tok, procs.upgrade)
+			if rc == "0" || called(calls, "up -d --build") != "" || called(calls, "config --hash flightdeck") != "" || !strings.Contains(out, "read -rs FD_TOKEN") {
+				t.Fatalf("토큰 %q 로 덩이가 렌더 · 기동했거나 무엇을 줄지 안 댔다(rc=%s):\n%s\n%s", tok, rc, strings.Join(calls, "\n"), out)
+			}
+		}
+		r := switchedOnRig(t, shell, procs)
+		served(r, "h1")
+		r.env["FDT_FD_AUTH"] = "accounts"
+		rc, calls, out := r.run(r.work, "export FD_REPOS='/repos/one' FD_REPOS2='/repos/two' FD_REPOS3='' FD_REPOS4=''; export FD_AUTH=accounts", procs.upgrade)
+		if rc != "0" || called(calls, "up -d --build") == "" {
+			t.Fatalf("계정 단계(FD_AUTH=accounts)는 공용 토큰 없이도 떠야 한다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+	})
 	t.Run("이 자리의 서버가 이미 돌았고 설정이 같으면 맞대지 않고 8 만 돈다", func(t *testing.T) {
 		r := switchedOnRig(t, shell, procs)
 		served(r, "h1")
@@ -804,7 +827,7 @@ func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
 	}
 	t.Run("돌아가기: 겹을 내리고 표지를 지우고 기본 경로로 띄운다", func(t *testing.T) {
 		r := stopped(t)
-		rc, calls, out := r.run(r.work, "", procs.back)
+		rc, calls, out := r.run(r.work, newShellAuth, procs.back)
 		if rc != "0" {
 			t.Fatalf("돌아가기가 %s 로 섰다:\n%s", rc, out)
 		}
@@ -819,7 +842,7 @@ func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
 	t.Run("돌아가기가 선다: 선택 파일이 켜져 있다", func(t *testing.T) {
 		r := stopped(t)
 		_ = os.Rename(r.off(), r.on())
-		rc, calls, _ := r.run(r.work, "", procs.back)
+		rc, calls, _ := r.run(r.work, newShellAuth, procs.back)
 		if rc == "0" || len(composeCalls(calls)) != 0 || !r.exists(r.data("fd.db.moved-to-postgres")) {
 			t.Fatalf("켜진 선택 파일에서 돌아가기가 compose 를 불렀거나 표지를 지웠다(rc=%s):\n%s", rc, strings.Join(calls, "\n"))
 		}
@@ -849,7 +872,9 @@ func offRig(t *testing.T, shell procShell, procs readmeProcs) *procRig {
 }
 
 func checkRollback(t *testing.T, shell procShell, procs readmeProcs) {
-	resume := func(r *procRig) string { return "p=newp w='" + r.work + "'; export FD_REPOS='/repos/one'" }
+	resume := func(r *procRig) string {
+		return "p=newp w='" + r.work + "'; export FD_REPOS='/repos/one'; " + newShellAuth
+	}
 	t.Run("끝까지 돈다", func(t *testing.T) {
 		r := rollbackRig(t, shell, procs)
 		// 옮긴 SQLite 원장의 판올림 전 사본 둘 - 낸 원장의 사본이 아니라 `fd migrate --rollback` 이 고를 자리에 남으면 안 된다.
@@ -1317,10 +1342,13 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 					t.Errorf("accounts 단계의 빈 토큰 서버를 그대로 못 올렸다(rc=%s): %q\n%s", rc, a, out)
 				}
 				delete(r.env, "FDT_FD_AUTH")
-				r.serverUp("oldp", r.old)
-				rc, calls, out = r.exec(r.work, script)
-				if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "FD_TOKEN") {
-					t.Errorf("도는 서버의 FD_TOKEN 이 비었는데 사슬이 내리기 전에 서지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+				for _, tok := range []string{"", " \t "} { // 공백뿐도 빈 것이다 - 서버는 그 값으로 기동을 거절한다
+					r.env["FDT_FD_TOKEN"] = tok
+					r.serverUp("oldp", r.old)
+					rc, calls, out = r.exec(r.work, script)
+					if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "FD_TOKEN") {
+						t.Errorf("도는 서버의 FD_TOKEN 이 %q 인데 사슬이 내리기 전에 서지 않았다(rc=%s):\n%s\n%s", tok, rc, strings.Join(calls, "\n"), out)
+					}
 				}
 				delete(r.env, "FDT_FD_TOKEN")
 				// ★ 올리기가 서면(migrate 가 되돌리기 창 · 증분 실패로 섰다) 사슬이 새 자리의 migrate 기록으로 그 사유를 보이고 실패로

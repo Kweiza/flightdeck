@@ -31,8 +31,7 @@ type deviceCodeReply struct {
 	VerificationURI string    `json:"verification_uri"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	IntervalSeconds int       `json:"interval_seconds"`
-	// HintDropped 는 서버가 이 머신의 machine-id 를 걷은 사유다(비면 걷지 않았다) - 승인하면 새 기기 id 를 받는다.
-	HintDropped string `json:"hint_dropped"`
+	// ★ 힌트를 걷었는지는 이 응답에 없다(무인증 응답이라 그 기기 행의 사실을 흘리지 않는다) - 승인 화면과 교환 응답(HintReason)이 말한다.
 }
 
 type deviceTokenReply struct {
@@ -179,6 +178,21 @@ func deviceProof(cfg Config, path, name, origin string) string {
 	return ""
 }
 
+// loginHint 는 fd login 이 내밀 기기 id 힌트다. 그 서버 항목이 같은 origin 에서 받은 기기 id 가 있으면 그것이다 - 다시 로그인하면 그 행을
+// 이어 받아 옛 토큰을 갈아 끼운다(서버의 소유 증명은 proof). 없으면 이 머신의 machine-id 다.
+//
+// ★ 앞선 판은 언제나 machine-id 를 내밀었다. 첫 로그인에서 서버가 machine-id 를 걷어 새 id 를 냈으면(남의 행 등) 다시 로그인할 때마다
+// 또 새 행을 받고, 옛 행의 토큰은 살아 남았다.
+func loginHint(cfg Config, server, origin, machine string) string {
+	if i := cfg.Server(server); i >= 0 {
+		s := cfg.Servers[i]
+		if o, ok := OriginOf(serverURL(s)); ok && o == origin && strings.TrimSpace(s.DeviceID) != "" {
+			return strings.TrimSpace(s.DeviceID)
+		}
+	}
+	return machine
+}
+
 // runLogin 은 `fd login [<url>] [--name <서버 이름>] [--hold-outbox]` 다.
 func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("login")
@@ -216,10 +230,11 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	proof := deviceProof(cfg, path, server, origin)
+	hint := loginHint(cfg, server, origin, a.machine)
 
 	bare := a.clientFor(target, "") // 자격증명 이전 경로다 - Authorization 은 안 싣는다(소유 증명은 본문의 proof 하나)
 	raw, _, err := bare.do(ctx, http.MethodPost, "/api/v1/device/code",
-		map[string]string{"name": a.host, "machine_hint": a.machine, "proof": proof}, "")
+		map[string]string{"name": a.host, "machine_hint": hint, "proof": proof}, "")
 	if err != nil {
 		fmt.Fprintf(out, "로그인하지 않았다: 기기 코드를 못 받았다: %v\n", err)
 		return 1
@@ -232,9 +247,6 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	verify := target + code.VerificationURI
 	fmt.Fprintf(out, "브라우저에서 %s 를 열고 이 코드를 넣어라:\n\n    %s\n\n%s 까지 기다린다(Ctrl-C 로 그만둔다).\n",
 		verify, code.UserCode, code.ExpiresAt.Local().Format("15:04:05"))
-	if code.HintDropped != "" {
-		fmt.Fprintf(out, "★ 서버가 이 머신의 machine-id(%s)를 기기 id 로 쓰지 않는다: %s\n", a.machine, code.HintDropped)
-	}
 
 	got, err := a.pollDeviceToken(ctx, bare, code, origin, proof)
 	if err != nil {
@@ -242,24 +254,21 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	// 기다리는 동안 다른 채널이 설정을 고쳤을 수 있다 - 잠금 안에서 다시 읽고 그 위에 얹는다(UpdateConfig). 토큰 파일도 그 잠금 안에서 쓴다.
-	_, err = UpdateConfig(path, func(cfg *Config) error {
+	_, err = UpdateConfigTokens(path, func(cfg *Config) ([]TokenChange, error) {
 		if name, jerr := JudgeLoginServerName(*cfg, target, server); jerr != nil || name != server {
-			return fmt.Errorf("기다리는 동안 설정의 서버 항목이 바뀌었다(%v) - 그 토큰은 버린다, 다시 로그인해라", jerr)
-		}
-		if err := SaveToken(path, server, StoredToken{Origin: origin, Token: got.Token}); err != nil {
-			return fmt.Errorf("토큰을 저장하지 못했다(그 토큰은 버린다 - 다시 로그인해라): %w", err)
+			return nil, fmt.Errorf("기다리는 동안 설정의 서버 항목이 바뀌었다(%v) - 그 토큰은 버린다, 다시 로그인해라", jerr)
 		}
 		*cfg = UpsertServer(*cfg, ServerEntry{Name: server, URL: target, DeviceID: got.MachineID, Account: got.Login, DeviceName: got.Name})
-		return nil
+		return []TokenChange{{Server: server, Token: &StoredToken{Origin: origin, Token: got.Token}}}, nil
 	})
 	if err != nil {
-		fmt.Fprintf(out, "로그인을 마치지 못했다: %v\n", err)
+		fmt.Fprintf(out, "로그인을 마치지 못했다(그 토큰은 버린다 - 다시 로그인해라): %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "로그인했다 · 서버 %s (%s) · 계정 %s · 기기 %s (%s)\n", server, target, orDash(got.Login), got.MachineID, orDash(got.Name))
-	if got.MachineID != a.machine {
-		fmt.Fprintf(out, "★ 이 기기의 id(%s)가 이 머신의 machine-id(%s)와 다르다 - 서버가 그 id 의 행을 이어 주지 않아 새 id 를 받았다(%s). "+
-			"로그인 전에 연 세션은 이 토큰으로 이어지지 않는다(새 세션부터 쓴다).\n", got.MachineID, a.machine, orDash(got.HintReason))
+	if got.MachineID != hint {
+		fmt.Fprintf(out, "★ 이 기기의 id(%s)가 내민 기기 id(%s)와 다르다 - 서버가 그 id 의 행을 이어 주지 않아 새 id 를 받았다(%s). "+
+			"로그인 전에 연 세션은 이 토큰으로 이어지지 않는다(새 세션부터 쓴다).\n", got.MachineID, hint, orDash(got.HintReason))
 	}
 	fmt.Fprintln(out, "★ 지금 도는 세션에는 안 붙는다 — Claude Code 를 다시 시작해야 훅·MCP 가 이 토큰을 본다.")
 	return 0
@@ -361,15 +370,12 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 	} else {
 		fmt.Fprintf(out, "서버 %s 의 토큰은 기기 토큰이 아니다(공용 토큰) - 서버에서는 철회하지 않고 이 머신에서만 지운다\n", server)
 	}
-	_, err := UpdateConfig(path, func(cfg *Config) error {
-		if err := RemoveToken(path, server); err != nil {
-			return err
-		}
+	_, err := UpdateConfigTokens(path, func(cfg *Config) ([]TokenChange, error) {
 		if i := cfg.Server(server); i >= 0 {
 			cfg.Servers = append([]ServerEntry(nil), cfg.Servers...)
 			cfg.Servers[i].DeviceID, cfg.Servers[i].Account, cfg.Servers[i].DeviceName = "", "", ""
 		}
-		return nil
+		return []TokenChange{{Server: server}}, nil
 	})
 	if err != nil {
 		fmt.Fprintf(out, "토큰 파일 · 설정을 고치지 못했다: %v\n", err)

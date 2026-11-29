@@ -239,7 +239,7 @@ func TestSaveConfigDoesNotLeaveTempFiles(t *testing.T) {
 		t.Fatalf("읽기 실패: %v", err)
 	}
 	for _, e := range ents {
-		if e.Name() != "config.json" {
+		if e.Name() != "config.json" && e.Name() != "servers.json" {
 			t.Errorf("찌꺼기 파일이 남았다: %s", e.Name())
 		}
 	}

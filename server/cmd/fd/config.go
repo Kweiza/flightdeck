@@ -42,16 +42,19 @@ import (
 // ★ 판 2(설정 판 2): 서버가 여럿이고(servers[]) 저장소마다 어느 서버에 묶이는지(repos[])를 적는다. 서버마다 토큰은 tokens/<서버 이름>
 // 파일 하나에 그 토큰을 받은 주소(origin)와 함께 둔다(StoredToken).
 //
-// ★ 판 1 과 같은 파일을 함께 읽는다(호환 거울). 판 1(`{url, token}`)은 **읽는 자리에서 옮기지 않는다** - 판 1 꼴을 그대로 servers[0]
-// 하나로 본다(ConvertConfigV1). 판 2 로 쓰는 일(fd login · fd project register · fd setup)이 생겨도 맨 위 url · token 칸은 지우지 않고
-// 남긴다(Config.URL · Config.Token). 옛 판 fd · 보드는 그 두 칸만 읽고 모르는 칸(servers[] · repos[])은 무시하므로, 새 판 바이너리가 한 번
-// 돌아도 재기동한 옛 MCP · 훅 · 요청마다 다시 읽는 옛 보드가 계속 같은 주소 · 토큰을 본다. 앞선 판은 읽는 자리에서 판 2 로 옮기며 그
-// 두 칸을 지웠다 - 새 판이 한 번 읽기만 해도 옛 판 리더가 기본 주소 · 무토큰으로 떨어졌고, 바이너리를 내려도 되돌아오지 않았다.
-// 거울의 토큰(공용 토큰)은 사람이 명시 명령(fd setup --token · --clear-token · --url)으로만 바꾸거나 지운다.
-// 옛 판 fd setup 이 이 파일을 판 1 로 다시 써도(servers[] · repos[] 가 사라진다) 새 판은 그 판 1 을 servers[0] 으로 읽는다 - 깨지지 않는다.
+// ★ 파일이 둘이다. config.json 은 **판 1 꼴(url · token) 그대로** 둔다 - 옛 판 fd · 보드가 함께 읽고 쓰는 파일이다. 판 2 의 칸
+// (servers[] · repos[])은 같은 디렉토리의 servers.json(0600, ServersPath)에 둔다 - 옛 판은 그 파일을 모르므로 **절대 쓰지 않는다.**
+// 앞선 판은 두 칸을 config.json 에 함께 두었는데, 옛 판 fd setup 은 모르는 칸을 버리고 두 칸짜리로 다시 쓰므로 섞여 도는 동안 한 번의
+// 옛 setup 이 repos[] 묶기를 지워 B 서버에 묶였던 저장소가 첫 서버 A 로 갔다.
 //
-// ★ 쓰기는 모두 같은 잠금 아래서 다시 읽고 고쳐 쓴다(UpdateConfig). 원자 교체(writeFileAtomic)는 파일 하나의 찢김만 막는다 - 두
-// 채널이 같은 순간 읽고 고쳐 쓰면 늦은 쪽이 그사이 쓴 것을 옛 스냅숏으로 덮는다.
+//   - servers[0] 의 주소와 공용 토큰은 config.json 의 url · token 이다(옛 판이 읽고 쓰는 그 칸 - Config.URL · Config.Token). servers.json 은
+//     servers[0] 의 주소를 적지 않는다: 옛 판 fd setup --url 이 주소를 바꾸면 새 판도 그 주소를 본다(두 자리가 갈리지 않는다). 그 항목의
+//     기기 토큰 파일은 받은 origin 에 묶였으니 바뀐 주소로는 안 실린다(TokenFor).
+//   - servers.json 이 없으면(판 1 만 있는 머신) config.json 을 servers[0] 하나로 본다(ConvertConfigV1). **읽는 자리에서 옮기지 않는다.**
+//   - 거울의 토큰(공용 토큰)은 사람이 명시 명령(fd setup --token · --clear-token · --url)으로만 바꾸거나 지운다.
+//
+// ★ 쓰기는 모두 같은 잠금(config.json.lock) 아래서 두 파일을 다시 읽고 고쳐 쓴다(UpdateConfig). 원자 교체(writeFileAtomic)는 파일 하나의
+// 찢김만 막는다 - 두 채널이 같은 순간 읽고 고쳐 쓰면 늦은 쪽이 그사이 쓴 것을 옛 스냅숏으로 덮는다.
 
 // ConfigSchema 는 지금 설정 판이다.
 const ConfigSchema = 2
@@ -59,15 +62,28 @@ const ConfigSchema = 2
 // DefaultServerName 은 판 1 을 본 서버 항목과 이름 없이 처음 로그인한 서버의 이름이다.
 const DefaultServerName = "default"
 
-// Config 는 파일에 저장되는 것 전부다. **작게 유지한다** — 파생 가능한 값(역할·도달성)은 여기 두지 않는다.
+// Config 는 두 파일(config.json · servers.json)에 저장되는 것 전부다. **작게 유지한다** — 파생 가능한 값(역할·도달성)은 여기 두지 않는다.
 type Config struct {
+	Schema  int
+	Servers []ServerEntry
+	Repos   []RepoBinding
+	// URL · Token 은 config.json 의 두 칸이다(판 1 꼴 - 옛 판 리더가 읽고 쓴다). servers[0] 의 주소가 URL 이고(읽을 때 그 값으로 채운다),
+	// 새 판은 Token 을 servers[0] 의 토큰 파일 다음 후보로, URL 의 origin 으로 가는 요청에만 싣는다(mirrorToken). SaveConfig 가 URL 을
+	// servers[0] 의 주소로 맞춘다(syncMirror).
+	URL   string
+	Token string
+}
+
+// serversFile 은 servers.json 의 꼴이다. servers[0] 의 주소는 적지 않는다(config.json 의 url 이 그 자리다).
+type serversFile struct {
 	Schema  int           `json:"schema"`
 	Servers []ServerEntry `json:"servers"`
 	Repos   []RepoBinding `json:"repos"`
-	// URL · Token 은 판 1 의 두 칸이다(호환 거울 - 옛 판 리더가 읽는다). 새 판은 Token 을 servers[0] 의 토큰 파일이 없을 때만, 그리고
-	// URL 의 origin 으로 가는 요청에만 싣는다(mirrorToken). SaveConfig 가 URL 을 servers[0] 의 주소로 맞춘다(syncMirror).
-	URL   string `json:"url,omitempty"`
-	Token string `json:"token,omitempty"`
+}
+
+// ServersPath 는 판 2 칸(servers[] · repos[])의 파일 자리다. config.json 옆이다.
+func ServersPath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "servers.json")
 }
 
 // ServerEntry 는 서버 하나다. 기기 id · 계정 · 기기 이름은 fd login 이 받은 표시 사실이다(정본은 서버다 - fd whoami 가 다시 묻는다).
@@ -244,27 +260,22 @@ func LoadToken(configPath, server string) (st StoredToken, found bool, warn stri
 	return st, true, warn
 }
 
-// SaveToken 은 서버 하나의 토큰 파일을 원자적으로 쓴다(디렉토리 0700 · 파일 0600).
+// SaveToken 은 서버 하나의 토큰 파일을 원자적으로 쓴다(디렉토리 0700 · 파일 0600). 설정과 함께 바꾸는 자리는 UpdateConfigTokens 를 쓴다.
 func SaveToken(configPath, server string, st StoredToken) error {
-	if err := JudgeServerName(server); err != nil {
-		return err
-	}
-	buf, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return fmt.Errorf("토큰 직렬화 실패: %w", err)
-	}
-	return writeFileAtomic(TokenPath(configPath, server), append(buf, '\n'))
+	return commitToken(configPath, TokenChange{Server: server, Token: &st})
 }
 
 // RemoveToken 은 서버 하나의 토큰 파일을 지운다. 없으면 아무것도 안 한다.
 func RemoveToken(configPath, server string) error {
-	if err := JudgeServerName(server); err != nil {
+	return commitToken(configPath, TokenChange{Server: server})
+}
+
+func commitToken(configPath string, c TokenChange) error {
+	w, err := encodeToken(configPath, c)
+	if err != nil {
 		return err
 	}
-	if err := os.Remove(TokenPath(configPath, server)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("토큰 파일을 못 지웠다: %w", err)
-	}
-	return nil
+	return commitWrites([]fileWrite{w})
 }
 
 // mirrorToken 은 거울 칸(Config.Token, 판 1 의 공용 토큰)을 servers[0] 의 토큰으로 본 것이다. 그 토큰은 거울 주소(Config.URL, 비면
@@ -358,61 +369,103 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-// LoadConfig 는 설정 하나를 읽는다. **없는 것은 오류가 아니다**(아직 설정 안 한 것뿐이다). **읽기만 한다** - 판 1 도 그 자리에서
-// 옮기지 않는다(머리말의 호환 거울).
+// LoadConfig 는 설정(config.json 과 servers.json)을 읽는다. **없는 것은 오류가 아니다**(아직 설정 안 한 것뿐이다). **읽기만 한다** -
+// 판 1 도 그 자리에서 옮기지 않는다(머리말).
 //
 // ★ 깨진 파일에 죽지 않는다. 오타 하나로 모든 fd 호출이 멈추면 그쪽이 더 나쁘다.
 // 다만 **조용히 넘어가지도 않는다** — 사유를 warn 으로 올려 fd doctor 가 찍게 한다.
 // (값, 출처, 경고) 셋을 내는 이 모양은 MachineID 가 이미 쓰는 것이다.
 func LoadConfig(path string) (cfg Config, found bool, warn string) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return Config{Schema: ConfigSchema}, false, ""
-		}
-		return Config{Schema: ConfigSchema}, false, fmt.Sprintf("설정 파일을 못 읽었다(%s): %s", clip(path, 200), clip(err.Error(), 200))
+	cfg, found, warn, _ = readConfig(path)
+	return cfg, found, warn
+}
+
+// readConfig 는 LoadConfig 에 더해, 있는데 못 읽은 파일이 있었는가(broken)를 낸다 - 쓰기(UpdateConfig)는 그 파일을 덮지 않는다.
+func readConfig(path string) (cfg Config, found bool, warn string, broken bool) {
+	v1, f1, w1, b1 := readFileOf(path, "설정 파일 config.json", func(b []byte) (configV1, error) { return ParseConfigV1(b) })
+	sf, f2, w2, b2 := readFileOf(ServersPath(path), "서버 목록 servers.json", ParseServersFile)
+	warn = joinWarn(w1, w2)
+	if b1 {
+		return Config{Schema: ConfigSchema}, false, joinWarn(warn, "이번 실행은 환경변수와 기본값으로 간다"), true
 	}
-	if fi, serr := os.Stat(path); serr == nil {
-		if perm := fi.Mode().Perm(); perm&0o077 != 0 {
-			warn = fmt.Sprintf("설정 파일 권한이 %04o 다(%s) — chmod 600 %s", perm, clip(path, 200), clip(path, 200))
-		}
+	if b2 {
+		warn = joinWarn(warn, "이번 실행은 config.json 의 주소 · 토큰만 쓴다(저장소 묶기 없음)")
+		f2 = false
 	}
-	cfg, err = ParseConfig(b)
-	if err != nil {
-		return Config{Schema: ConfigSchema}, false, joinWarn(warn, fmt.Sprintf("설정 파일 config.json 을 해석하지 못했다(%s): %s — "+
-			"이번 실행은 환경변수와 기본값으로 간다", clip(path, 200), clip(err.Error(), 200)))
-	}
+	cfg = ComposeConfig(v1, sf, f2)
 	if jerr := JudgeServerEntries(cfg.Servers); jerr != nil {
 		warn = joinWarn(warn, "설정 파일의 서버 항목이 어긋난다("+clip(jerr.Error(), 300)+") - 그 주소로 가는 요청은 고른 항목의 토큰만 싣는다")
 	}
-	return cfg, true, warn
+	return cfg, f1 || f2, warn, b1 || b2
 }
 
-// ParseConfig 는 설정 파일 바이트를 읽는다. 순수 함수다. 판 1(schema 없음 · 1)은 그 뜻 그대로 servers[0] 하나로 본다(ConvertConfigV1).
-func ParseConfig(b []byte) (Config, error) {
-	var probe struct {
-		Schema int `json:"schema"`
-	}
-	if err := json.Unmarshal(b, &probe); err != nil {
-		return Config{}, err
-	}
-	switch probe.Schema {
-	case 0, 1:
-		var v1 configV1
-		_ = json.Unmarshal(b, &v1) // probe 가 이미 JSON 객체임을 봤다 - 칸 꼴이 틀리면 빈 값이다
-		return ConvertConfigV1(v1), nil
-	case ConfigSchema:
-		var cfg Config
-		if err := json.Unmarshal(b, &cfg); err != nil {
-			return Config{}, err
+// readFileOf 는 설정 파일 하나를 읽는다. 없으면 found 거짓 · 경고 없음, 있는데 못 읽었거나 해석하지 못했으면 broken 참 · 경고다. 넓은
+// 권한은 경고다.
+func readFileOf[T any](path, what string, parse func([]byte) (T, error)) (v T, found bool, warn string, broken bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return v, false, "", false
 		}
-		for i := range cfg.Servers {
-			cfg.Servers[i].URL = strings.TrimRight(strings.TrimSpace(cfg.Servers[i].URL), "/")
-		}
-		cfg.URL = strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
-		return cfg, nil
+		return v, false, fmt.Sprintf("%s 을 못 읽었다(%s): %s", what, clip(path, 200), clip(err.Error(), 200)), true
 	}
-	return Config{}, fmt.Errorf("판(schema %d)을 이 fd 가 모른다 - fd 를 갱신해라", probe.Schema)
+	if fi, serr := os.Stat(path); serr == nil {
+		if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+			warn = fmt.Sprintf("%s 권한이 %04o 다(%s) — chmod 600 %s", what, perm, clip(path, 200), clip(path, 200))
+		}
+	}
+	v, err = parse(b)
+	if err != nil {
+		return v, false, joinWarn(warn, fmt.Sprintf("%s 을 해석하지 못했다(%s): %s", what, clip(path, 200), clip(err.Error(), 200))), true
+	}
+	return v, true, warn, false
+}
+
+// ParseConfigV1 은 config.json 을 읽는다. 순수 함수다. 판 1 꼴(url · token)만 본다 - 다른 칸은 옛 판처럼 버린다.
+func ParseConfigV1(b []byte) (configV1, error) {
+	var v1 configV1
+	if err := json.Unmarshal(b, &v1); err != nil {
+		return configV1{}, err
+	}
+	return v1, nil
+}
+
+// ParseServersFile 은 servers.json 을 읽는다. 순수 함수다.
+func ParseServersFile(b []byte) (serversFile, error) {
+	var sf serversFile
+	if err := json.Unmarshal(b, &sf); err != nil {
+		return serversFile{}, err
+	}
+	if sf.Schema != ConfigSchema {
+		return serversFile{}, fmt.Errorf("판(schema %d)을 이 fd 가 모른다 - fd 를 갱신해라", sf.Schema)
+	}
+	for i := range sf.Servers {
+		sf.Servers[i].URL = strings.TrimRight(strings.TrimSpace(sf.Servers[i].URL), "/")
+	}
+	return sf, nil
+}
+
+// ComposeConfig 는 두 파일의 뜻을 하나로 본 값이다. 순수 함수다. servers.json 이 없으면(hasServers 거짓) 판 1 그대로 servers[0] 하나다
+// (ConvertConfigV1). 있으면 그 목록이고, servers[0] 의 주소는 config.json 의 url 이다 - 옛 판 setup --url 이 바꾸는 자리가 거기다.
+func ComposeConfig(v1 configV1, sf serversFile, hasServers bool) Config {
+	base := ConvertConfigV1(v1)
+	if !hasServers || len(sf.Servers) == 0 && len(sf.Repos) == 0 {
+		return base
+	}
+	cfg := Config{Schema: ConfigSchema, Servers: append([]ServerEntry(nil), sf.Servers...), Repos: append([]RepoBinding(nil), sf.Repos...),
+		URL: base.URL, Token: base.Token}
+	if cfg.Repos == nil {
+		cfg.Repos = []RepoBinding{}
+	}
+	if len(cfg.Servers) == 0 {
+		cfg.Servers = base.Servers
+	} else {
+		cfg.Servers[0].URL = base.URL
+	}
+	if cfg.Servers == nil {
+		cfg.Servers = []ServerEntry{}
+	}
+	return cfg
 }
 
 func joinWarn(a, b string) string {
@@ -453,35 +506,127 @@ func orDefaultURL(u string) string {
 	return u
 }
 
-// SaveConfig 는 설정(판 2 + 호환 거울)을 원자적으로 쓴다. 0600 이다. **잠금 없이 부르지 않는다** - 고쳐 쓰는 자리는 UpdateConfig 를
-// 거친다(읽은 뒤 쓰기 사이에 남이 쓴 것을 덮지 않게).
+// SaveConfig 는 설정을 두 파일에 원자적으로 쓴다(servers.json 먼저, 그다음 config.json - 둘 다 0600). **잠금 없이 부르지 않는다** -
+// 고쳐 쓰는 자리는 UpdateConfig 를 거친다(읽은 뒤 쓰기 사이에 남이 쓴 것을 덮지 않게). config.json 은 판 1 꼴 두 칸만 쓴다 - 옛 판이
+// 읽고 다시 써도 잃을 칸이 없다.
 //
 // 원자 교체인 이유: 다른 채널이 같은 순간 이 파일을 읽고 있을 수 있다.
 // 부분 기록된 JSON 은 다음 읽기에서 "해석 실패"가 되고, 그러면 방금 설정한 사람이
 // 자기가 무엇을 잘못했는지 모른 채 경고를 본다.
 func SaveConfig(path string, cfg Config) error {
+	ws, err := encodeConfig(path, cfg)
+	if err != nil {
+		return err
+	}
+	return commitWrites(ws)
+}
+
+// fileWrite 는 쓰기 하나다. Data 가 nil 이면 그 파일을 지운다.
+type fileWrite struct {
+	Path string
+	Data []byte
+}
+
+// encodeConfig 는 설정의 두 파일 쓰기다. 판정(JudgeServerEntries)이 여기서 끝난다 - 아무것도 안 쓴다.
+func encodeConfig(path string, cfg Config) ([]fileWrite, error) {
 	cfg = syncMirror(cfg)
-	cfg.Schema = ConfigSchema
-	if cfg.Servers == nil {
-		cfg.Servers = []ServerEntry{}
+	sf := serversFile{Schema: ConfigSchema, Servers: append([]ServerEntry(nil), cfg.Servers...), Repos: cfg.Repos}
+	if sf.Servers == nil {
+		sf.Servers = []ServerEntry{}
 	}
-	if cfg.Repos == nil {
-		cfg.Repos = []RepoBinding{}
+	if sf.Repos == nil {
+		sf.Repos = []RepoBinding{}
 	}
-	for i := range cfg.Servers {
-		if cfg.Servers[i].AttachRoots == nil {
-			cfg.Servers[i].AttachRoots = []string{}
+	for i := range sf.Servers {
+		if sf.Servers[i].AttachRoots == nil {
+			sf.Servers[i].AttachRoots = []string{}
 		}
 	}
-	if err := JudgeServerEntries(cfg.Servers); err != nil {
-		return fmt.Errorf("설정을 저장하지 않았다: %w", err)
+	if err := JudgeServerEntries(sf.Servers); err != nil {
+		return nil, fmt.Errorf("설정을 저장하지 않았다: %w", err)
 	}
-	buf, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("설정 직렬화 실패: %w", err)
+	if len(sf.Servers) > 0 {
+		sf.Servers[0].URL = "" // config.json 의 url 이 그 자리다(머리말)
 	}
-	if err := writeFileAtomic(path, append(buf, '\n')); err != nil {
-		return fmt.Errorf("설정을 저장하지 못했다: %w", err)
+	var out []fileWrite
+	for _, w := range []struct {
+		path string
+		v    any
+	}{{ServersPath(path), sf}, {path, configV1{URL: cfg.URL, Token: cfg.Token}}} {
+		buf, err := json.MarshalIndent(w.v, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("설정 직렬화 실패: %w", err)
+		}
+		out = append(out, fileWrite{Path: w.path, Data: append(buf, '\n')})
+	}
+	return out, nil
+}
+
+// TokenChange 는 설정 쓰기 하나가 함께 바꿀 토큰 파일이다. Token 이 nil 이면 그 서버의 토큰 파일을 지운다.
+type TokenChange struct {
+	Server string
+	Token  *StoredToken
+}
+
+// encodeToken 은 토큰 파일 쓰기 하나다. 판정(JudgeServerName)이 여기서 끝난다.
+func encodeToken(path string, c TokenChange) (fileWrite, error) {
+	if err := JudgeServerName(c.Server); err != nil {
+		return fileWrite{}, err
+	}
+	w := fileWrite{Path: TokenPath(path, c.Server)}
+	if c.Token != nil {
+		buf, err := json.MarshalIndent(*c.Token, "", "  ")
+		if err != nil {
+			return fileWrite{}, fmt.Errorf("토큰 직렬화 실패: %w", err)
+		}
+		w.Data = append(buf, '\n')
+	}
+	return w, nil
+}
+
+// commitWrites 는 쓰기 여럿을 차례로 한다. 하나라도 실패하면 앞서 한 것을 원래 바이트로 되돌린다(없던 파일은 지운다) - 토큰 파일만
+// 바뀌고 설정은 옛 것인 채로 남지 않게. 되돌리기마저 실패하면 그 사실을 오류에 싣는다.
+func commitWrites(ws []fileWrite) error {
+	type before struct {
+		path string
+		data []byte
+		had  bool
+	}
+	var done []before
+	undo := func() string {
+		var failed []string
+		for i := len(done) - 1; i >= 0; i-- {
+			b := done[i]
+			var err error
+			if b.had {
+				err = writeFileAtomic(b.path, b.data)
+			} else if rerr := os.Remove(b.path); rerr != nil && !os.IsNotExist(rerr) {
+				err = rerr
+			}
+			if err != nil {
+				failed = append(failed, clip(b.path, 200))
+			}
+		}
+		if len(failed) > 0 {
+			return " - 되돌리지 못한 파일: " + strings.Join(failed, ", ")
+		}
+		return " - 앞서 쓴 파일은 원래대로 되돌렸다"
+	}
+	for _, w := range ws {
+		old, err := os.ReadFile(w.Path)
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("쓰기 전에 %s 를 못 읽었다: %w%s", clip(w.Path, 200), err, undo())
+		}
+		b := before{path: w.Path, data: old, had: err == nil}
+		// 실패한 쓰기 자신은 되돌릴 것이 없다(원자 교체 · 지우기는 실패하면 그 파일을 안 바꾼다) - 성공한 것만 되돌림 목록에 싣는다.
+		if w.Data == nil {
+			if rerr := os.Remove(w.Path); rerr != nil && !os.IsNotExist(rerr) {
+				return fmt.Errorf("%s 를 못 지웠다: %w%s", clip(w.Path, 200), rerr, undo())
+			}
+		} else if err := writeFileAtomic(w.Path, w.Data); err != nil {
+			return fmt.Errorf("설정을 저장하지 못했다: %w%s", err, undo())
+		}
+		done = append(done, b)
 	}
 	return nil
 }
@@ -493,26 +638,46 @@ const configLockBudget = 3 * time.Second
 // ConfigLockPath 는 설정 쓰기 잠금 파일의 자리다.
 func ConfigLockPath(path string) string { return path + ".lock" }
 
-// UpdateConfig 는 설정 쓰기 하나다: 잠금 → 다시 읽기 → mutate → 쓰기. 토큰 파일 쓰기도 mutate 안에서 한다(같은 잠금 아래). mutate 가
-// 오류를 내면 아무것도 안 쓴다. 파일이 있는데 해석하지 못했으면 덮지 않는다(사람이 고칠 것을 지운다).
+// UpdateConfig 는 토큰 파일을 안 바꾸는 설정 쓰기다(UpdateConfigTokens).
+func UpdateConfig(path string, mutate func(cfg *Config) error) (Config, error) {
+	return UpdateConfigTokens(path, func(cfg *Config) ([]TokenChange, error) { return nil, mutate(cfg) })
+}
+
+// UpdateConfigTokens 는 설정 쓰기 하나다: 잠금 → 다시 읽기 → mutate(순수 - 바꿀 설정과 토큰 파일을 정한다) → 판정 · 직렬화 → 쓰기.
+// **판정이 모두 끝난 뒤에** 쓴다 - mutate 가 오류를 내거나 판정(같은 주소의 두 항목 · 서버 이름)이 거절하면 아무 파일도 안 바뀐다. 쓰기
+// 도중 실패하면 앞서 쓴 파일을 되돌린다(commitWrites). 파일이 있는데 해석하지 못했으면 덮지 않는다(사람이 고칠 것을 지운다).
+//
+// ★ 앞선 판은 mutate 안에서 토큰 파일을 먼저 쓰고 판정을 그 뒤(SaveConfig)에 두어, 주소가 겹쳐 저장이 거절돼도 기기 토큰 파일은 이미
+// 덮여 있었다.
 //
 // ★ 잠금 기구가 없는 플랫폼(outbox_lock_other)에서는 잠금 없이 돈다 - 잰 척하지 않는다(그 사실은 이 주석과 queueLockSupported 가 말한다).
-func UpdateConfig(path string, mutate func(cfg *Config) error) (Config, error) {
+func UpdateConfigTokens(path string, mutate func(cfg *Config) ([]TokenChange, error)) (Config, error) {
 	var out Config
 	body := func() error {
-		cfg, found, warn := LoadConfig(path)
-		if !found {
-			if _, err := os.Stat(path); err == nil {
-				return fmt.Errorf("설정 파일을 읽지 못해 덮지 않는다 - 먼저 고쳐라: %s", clip(warn, 300))
+		cfg, _, warn, broken := readConfig(path)
+		if broken {
+			return fmt.Errorf("설정 파일을 읽지 못해 덮지 않는다 - 먼저 고쳐라: %s", clip(warn, 300))
+		}
+		changes, err := mutate(&cfg)
+		if err != nil {
+			return err
+		}
+		var ws []fileWrite
+		for _, c := range changes {
+			w, err := encodeToken(path, c)
+			if err != nil {
+				return err
 			}
+			ws = append(ws, w)
 		}
-		if err := mutate(&cfg); err != nil {
+		cw, err := encodeConfig(path, cfg)
+		if err != nil {
 			return err
 		}
-		if err := SaveConfig(path, cfg); err != nil {
+		if err := commitWrites(append(ws, cw...)); err != nil {
 			return err
 		}
-		out = cfg
+		out = syncMirror(cfg)
 		return nil
 	}
 	if !queueLockSupported {
@@ -659,6 +824,13 @@ type SetupSave struct {
 	TokenLabel string
 	// OldURL 은 바꾸기 전 그 항목의 주소다 - 관문이 이 주소 · 그 토큰(바꾸는 대상의 지금 자격증명)으로 남은 줄을 잰다.
 	OldURL string
+	// GateToken 은 관문이 잰 그 항목의 지금 토큰이다(credentialClient 와 같은 읽기 - 없으면 빈 글). Apply 가 잠금 안에서 다시 잰 값과
+	// 맞대 본다.
+	GateToken string
+
+	// 계획의 입력이다 - Apply 가 잠금 안에서 다시 읽은 설정으로 같은 계획을 다시 세운다.
+	setURL, setToken string
+	clear            bool
 }
 
 // PlanSetupSave 는 첫 서버 항목에 주소 · 토큰을 정하는 계획이다. 순수 계산이다(토큰 파일을 읽기만 한다). 서버 항목이 없으면 default
@@ -671,9 +843,14 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 		cfg.Servers = []ServerEntry{{Name: DefaultServerName, AttachRoots: []string{}}}
 	}
 	cfg.Servers = append([]ServerEntry(nil), cfg.Servers...)
-	p := SetupSave{Config: cfg, Server: 0}
+	p := SetupSave{Config: cfg, Server: 0, setURL: setURL, setToken: setToken, clear: clear}
 	srv := &p.Config.Servers[0]
 	p.OldURL = serverURL(*srv)
+	if o, ok := OriginOf(p.OldURL); ok {
+		if tf, found, _, _ := cfg.TokenFor(path, srv.Name, o); found {
+			p.GateToken = tf.Token
+		}
+	}
 	if v := strings.TrimRight(strings.TrimSpace(setURL), "/"); v != "" {
 		srv.URL = v
 	}
@@ -704,30 +881,34 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 	return p, nil
 }
 
-// Apply 는 계획을 디스크에 쓴다(UpdateConfig 의 잠금 아래 - 잠금 안에서 다시 읽은 설정에 이 계획의 항목 · 거울을 얹는다). 토큰 파일을
-// 먼저 쓴다 - 설정 쓰기가 실패해도 토큰은 자기 origin 에만 실리니 옛 주소로 새지 않는다.
+// Apply 는 계획을 디스크에 쓴다. 잠금 안에서 설정을 다시 읽고 **같은 입력으로 계획을 다시 세운 뒤**(PlanSetupSave) 그 계획을 쓴다 - 잠금
+// 밖에서 세운 계획의 설정 · 토큰을 그대로 얹으면 그사이 다른 fd 가 쓴 것(토큰 지우기 · 다른 항목)을 되살리거나 덮는다. 다시 세운
+// 계획이 관문이 잰 것(대상 항목 · 옛 주소 · 그 토큰 · 자격증명을 바꾸는가)과 다르면 아무것도 안 쓰고 거절한다 - 관문을 안 지난
+// 바꾸기가 된다. 판정(같은 주소의 두 항목 등)은 UpdateConfigTokens 가 **어느 파일도 쓰기 전에** 끝낸다 - 거절되면 토큰 파일도 그대로다.
 func (p SetupSave) Apply(path string) error {
-	_, err := UpdateConfig(path, func(cfg *Config) error {
-		name := p.Config.Servers[p.Server].Name
-		switch {
-		case p.RemoveToken:
-			if err := RemoveToken(path, name); err != nil {
-				return err
-			}
-		case p.Token != nil:
-			if err := SaveToken(path, name, *p.Token); err != nil {
-				return err
-			}
+	name := p.Config.Servers[p.Server].Name
+	_, err := UpdateConfigTokens(path, func(cfg *Config) ([]TokenChange, error) {
+		fresh, err := PlanSetupSave(*cfg, path, p.setURL, p.setToken, p.clear)
+		if err != nil {
+			return nil, err
 		}
-		want := p.Config.Servers[p.Server]
-		if i := cfg.Server(name); i >= 0 {
-			cfg.Servers = append([]ServerEntry(nil), cfg.Servers...)
-			cfg.Servers[i].URL = want.URL
-		} else {
-			cfg.Servers = append([]ServerEntry{want}, cfg.Servers...)
+		if fresh.Config.Servers[fresh.Server].Name != name || fresh.OldURL != p.OldURL || fresh.GateToken != p.GateToken || (fresh.Changed && !p.Changed) {
+			return nil, errors.New("계획한 뒤 설정이 바뀌었다(다른 fd 가 그사이 설정을 썼다) - 아무것도 안 바꿨다. fd setup 을 다시 해라")
 		}
-		cfg.URL, cfg.Token = p.Config.URL, p.Config.Token
-		return nil
+		*cfg = fresh.Config
+		return fresh.tokenChanges(), nil
 	})
 	return err
+}
+
+// tokenChanges 는 이 계획이 바꿀 토큰 파일이다.
+func (p SetupSave) tokenChanges() []TokenChange {
+	name := p.Config.Servers[p.Server].Name
+	switch {
+	case p.RemoveToken:
+		return []TokenChange{{Server: name}}
+	case p.Token != nil:
+		return []TokenChange{{Server: name, Token: p.Token}}
+	}
+	return nil
 }

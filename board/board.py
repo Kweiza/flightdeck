@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """flightdeck 칸반 보드: 소유자의 작업 데스크톱. 정적 페이지 하나, fd API 프록시, 로컬 파일 창구.
 
-토큰은 이 프로세스만 안다(~/.flightdeck/config.json, 요청마다 다시 읽음). 페이지 · 응답 ·
+토큰은 이 프로세스만 안다(~/.flightdeck/config.json · 옆 servers.json · tokens/, 요청마다 다시 읽음). 페이지 · 응답 ·
 로그에는 토큰을 싣지 않는다. 원본은 fd 하나다: 소유자가 보드에서 한 일은 fd 의 꼬리표와
 판단 노트(note)로만 남고, 이 프로세스는 아무 상태도 갖지 않는다.
 
@@ -631,40 +631,63 @@ def read_token_file(name):
     return got if isinstance(got, dict) else None
 
 
-def endpoint_of(cfg, token_of, env_url="", env_token=""):
+def endpoint_of(cfg, servers, token_of, env_url="", env_token=""):
     """(fd 주소, 토큰). 순수 함수(token_of 는 토큰 파일 읽기). fd 클라이언트의 ResolveEndpoint 와 같은 규칙:
-    주소는 FD_URL > 설정(판 2 는 servers[0], 판 1 은 url) > 기본. 토큰은 FD_TOKEN > 요청 주소와 같은 origin 에서 받은 저장된 토큰 > 없음
+    주소는 FD_URL > config.json 의 url(첫 서버의 주소) > 기본. 토큰은 FD_TOKEN > 요청 주소와 같은 origin 에서 받은 저장된 토큰 > 없음
     - 셸에 남은 FD_URL 이 저장된 토큰을 다른 호스트로 싣지 않는다.
-    판 2 의 저장된 토큰은 servers[0] 의 토큰 파일, 없으면 맨 위 url · token 칸(호환 거울 - 옛 판 fd 가 읽는 공용 토큰)이다. 거울
-    토큰은 맨 위 url 의 origin 에 묶인다."""
-    if cfg.get("schema") == 2:
-        servers = cfg.get("servers") or [{}]
-        srv = servers[0] if isinstance(servers[0], dict) else {}
-        url = (srv.get("url") or FD_DEFAULT_URL).rstrip("/")
-        tok = token_of(srv.get("name") or "") or {}
-        stored, bound = tok.get("token") or "", tok.get("origin") or ""
-        if not stored and cfg.get("token"):
-            stored, bound = cfg.get("token"), origin_of((cfg.get("url") or FD_DEFAULT_URL).rstrip("/"))
-    else:
-        url = (cfg.get("url") or FD_DEFAULT_URL).rstrip("/")
-        stored, bound = cfg.get("token") or "", origin_of(url)
+    cfg 는 config.json(판 1 꼴 url · token - 옛 판 fd 와 함께 쓰는 파일), servers 는 그 옆 servers.json(판 2 의 servers[] · repos[],
+    없으면 빈 dict)이다. 저장된 토큰 후보는 첫 서버(servers.json 의 servers[0], 없으면 default)의 토큰 파일이 먼저, 그다음이
+    config.json 의 공용 토큰(그 url 의 origin 에 묶인다)이다 - 앞선 판은 config.json 이 판 1 꼴이면 토큰 파일을 안 보고 공용 토큰을
+    골라 기기 토큰으로 로그인한 머신(accounts 단계)에서 거절됐다. 서버 항목이 하나도 없으면(빈 설정) 저장된 토큰을 안 싣는다."""
+    url = (cfg.get("url") or FD_DEFAULT_URL).strip().rstrip("/")
+    lst = servers.get("servers") if isinstance(servers, dict) else None
+    first = lst[0] if isinstance(lst, list) and lst and isinstance(lst[0], dict) else {}
+    configured = bool(first) or bool((cfg.get("url") or "").strip()) or bool((cfg.get("token") or "").strip())
     if env_url:
-        url = env_url.rstrip("/")
+        url = env_url.strip().rstrip("/")
     if env_token:
         return url, env_token
-    return url, stored if stored and bound == origin_of(url) else ""
+    if not configured:
+        return url, ""
+    cands = []
+    tok = token_of(first.get("name") or "default") or {}
+    if str(tok.get("token") or "").strip():
+        cands.append((str(tok.get("token")).strip(), str(tok.get("origin") or "").strip()))
+    if str(cfg.get("token") or "").strip():
+        cands.append((str(cfg.get("token")).strip(), origin_of((cfg.get("url") or FD_DEFAULT_URL).rstrip("/"))))
+    want = origin_of(url)
+    for token, bound in cands:
+        if bound and bound == want:
+            return url, token
+    return url, ""
+
+
+def read_json_dict(path, required):
+    """JSON 객체 파일 하나. 없으면(required 가 아닐 때) 빈 dict, 깨졌으면 예외."""
+    try:
+        with open(path) as f:
+            got = json.load(f)
+    except FileNotFoundError:
+        if required:
+            raise
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def fd_config():
-    """(fd 주소, 토큰). 환경 FD_URL · FD_TOKEN 이 있으면 그것, 없으면 fd 클라이언트 설정 파일(요청마다 다시 읽음, 판 1 · 판 2)."""
-    cfg = {}
+    """(fd 주소, 토큰). 환경 FD_URL · FD_TOKEN 이 있으면 그것, 없으면 fd 클라이언트 설정 파일(요청마다 다시 읽음 - config.json 과
+    그 옆 servers.json · tokens/)."""
+    cfg, servers = {}, {}
     try:
-        with open(CONFIG) as f:
-            cfg = json.load(f)
+        cfg = read_json_dict(CONFIG, True)
     except (OSError, ValueError):
         if not (env("FD_URL") and env("FD_TOKEN")):
             raise
-    return endpoint_of(cfg if isinstance(cfg, dict) else {}, read_token_file, env("FD_URL"), env("FD_TOKEN"))
+    try:
+        servers = read_json_dict(os.path.join(os.path.dirname(CONFIG), "servers.json"), False)
+    except (OSError, ValueError):
+        servers = {}  # 깨진 서버 목록은 fd 클라이언트처럼 config.json 의 주소 · 토큰만 쓴다
+    return endpoint_of(cfg, servers, read_token_file, env("FD_URL"), env("FD_TOKEN"))
 
 
 FD_OPENER = urllib.request.build_opener(NoRedirect)  # fd 호출도 리다이렉트를 안 따른다 - Authorization 이 다른 곳으로 따라가지 않게

@@ -129,6 +129,67 @@ func TestOldReaderKeepsAddressAndTokenThroughNewWrites(t *testing.T) {
 	}
 }
 
+// TestOldSetupRewriteKeepsServersAndRepoBindings 는 옛 → 새 → 옛 setup → 새 왕복에서 판 2 의 자료가 살아남는다는 것이다(막음: 판 2 를
+// config.json 에 두어, 옛 판 fd setup 이 모르는 칸(servers[] · repos[])을 버리고 다시 쓰면 다른 서버에 묶은 저장소가 첫 서버로 접혔다).
+// 판 2 의 자료는 옛 판이 안 쓰는 servers.json 에 있고, config.json 은 판 1 꼴 두 칸뿐이다.
+func TestOldSetupRewriteKeepsServersAndRepoBindings(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	const urlA, urlB, urlA2 = "https://a.example.internal:7420", "https://b.example.internal:7420", "https://a2.example.internal:7420"
+	writeAsV059(t, path, v059Config{URL: urlA, Token: "shared-a"}) // 옛
+	// 새: 두 번째 서버 B 에 로그인하고 저장소를 B 에 묶는다.
+	originB, _ := OriginOf(urlB)
+	if _, err := UpdateConfigTokens(path, func(cfg *Config) ([]TokenChange, error) {
+		*cfg = UpsertServer(*cfg, ServerEntry{Name: "b", URL: urlB, DeviceID: "m-b"})
+		*cfg = BindRepo(*cfg, RepoBinding{CommonDir: "/r/b/.git", Server: "b", Project: "pb"})
+		return []TokenChange{{Server: "b", Token: &StoredToken{Origin: originB, Token: "fdd_token-of-b"}}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	var keys map[string]any
+	if err := json.Unmarshal(raw, &keys); err != nil || len(keys) != 2 || keys["url"] != urlA || keys["token"] != "shared-a" {
+		t.Fatalf("config.json 이 판 1 꼴 두 칸이 아니다: %s", raw)
+	}
+	// 옛 setup: config.json 을 판 1 로 다시 쓴다(주소를 바꾸고 토큰을 갈았다). servers.json 은 모른다.
+	writeAsV059(t, path, v059Config{URL: urlA2, Token: "shared-a2"})
+	if c := readAsV059(t, path); c.URL != urlA2 || c.Token != "shared-a2" {
+		t.Fatalf("옛 판이 제 쓰기를 못 읽는다: %+v", c)
+	}
+	// 새: 묶기 · 두 번째 서버 · 그 토큰이 그대로고, 첫 서버는 옛 setup 이 바꾼 주소 · 토큰이다.
+	env := envOf(map[string]string{"FD_STATE_DIR": dir})
+	if ep := ResolveEndpointFor(env, "/h", "/r/b/.git"); ep.URL != urlB || ep.Token != "fdd_token-of-b" || ep.TokenServer != "b" {
+		t.Fatalf("옛 setup 뒤 B 에 묶인 저장소가 B 로 안 간다: %s %q (%s)", ep.URL, ep.Token, ep.TokenSource)
+	}
+	if ep := ResolveEndpointFor(env, "/h", "/r/other/.git"); ep.URL != urlA2 || ep.Token != "shared-a2" {
+		t.Fatalf("첫 서버가 옛 setup 의 주소 · 토큰을 안 따른다: %s %q", ep.URL, ep.Token)
+	}
+	cfg, _, warn := LoadConfig(path)
+	if warn != "" || len(cfg.Servers) != 2 || cfg.Servers[1].DeviceID != "m-b" || cfg.Repo("/r/b/.git") < 0 {
+		t.Fatalf("판 2 자료가 사라졌다: %+v %q", cfg, warn)
+	}
+	// 새 판이 다시 써도 옛 판은 제 두 칸을 그대로 읽는다.
+	if _, err := UpdateConfig(path, func(*Config) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if c := readAsV059(t, path); c.URL != urlA2 || c.Token != "shared-a2" {
+		t.Fatalf("새 판의 다시 쓰기가 옛 판의 두 칸을 바꿨다: %+v", c)
+	}
+}
+
+// TestServersFileIsNotCreatedByReading 은 읽는 자리에서 옮기지 않는다는 것이다 - 판 1 만 있는 자리에서 읽기 · 엔드포인트 고르기는
+// servers.json 을 안 만든다.
+func TestServersFileIsNotCreatedByReading(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	writeAsV059(t, path, v059Config{URL: "https://a.example.internal:7420", Token: "shared"})
+	_, _, _ = LoadConfig(path)
+	_ = ResolveEndpointFor(envOf(map[string]string{"FD_STATE_DIR": dir}), "/h", "/r/x/.git")
+	if _, err := os.Stat(ServersPath(path)); !os.IsNotExist(err) {
+		t.Fatalf("읽기가 servers.json 을 만들었다: %v", err)
+	}
+}
+
 // TestMirrorTokenFollowsOnlyExplicitSetup 은 거울 칸의 공용 토큰이 fd setup 으로만 바뀐다는 것이다 - --token 은 거울까지 쓰고,
 // --clear-token 은 거울까지 지우고, --url 로 다른 origin 이 되면 거울 토큰을 비운다(옛 판 리더는 origin 을 안 가려 새 주소로 보낸다).
 func TestMirrorTokenFollowsOnlyExplicitSetup(t *testing.T) {
@@ -220,9 +281,8 @@ func TestSelectedEntrysTokenWinsOverASameOriginEntry(t *testing.T) {
 	path := filepath.Join(dir, "config.json")
 	const u = "https://fd.example.internal:7420"
 	origin, _ := OriginOf(u)
-	raw := `{"schema": 2, "servers": [{"name": "a", "url": "` + u + `", "attach_roots": []}, {"name": "b", "url": "` + u + `/", "attach_roots": []}],
-	  "repos": [{"common_dir": "/r/b/.git", "server": "b", "project": "pb", "fingerprint": [], "attach": false}]}`
-	writeV1(t, path, raw)
+	writeV2(t, path, Config{Servers: []ServerEntry{{Name: "a", URL: u}, {Name: "b", URL: u + "/"}},
+		Repos: []RepoBinding{{CommonDir: "/r/b/.git", Server: "b", Project: "pb"}}})
 	for name, tok := range map[string]string{"a": "fdd_token-of-account-a", "b": "fdd_token-of-account-b"} {
 		if err := SaveToken(path, name, StoredToken{Origin: origin, Token: tok}); err != nil {
 			t.Fatal(err)
@@ -305,8 +365,7 @@ func TestHookPayloadCwdPicksTheServerOfThatRepo(t *testing.T) {
 		t.Helper()
 		cfg := Config{Schema: 2, Servers: []ServerEntry{{Name: "a", URL: srvA.URL}, {Name: "b", URL: srvB.URL}},
 			Repos: []RepoBinding{{CommonDir: cdA, Server: "a", Project: "pa"}, {CommonDir: cdB, Server: bServer, Project: "pb"}}}
-		buf, _ := json.Marshal(cfg)
-		writeV1(t, path, string(buf))
+		writeV2(t, path, cfg)
 	}
 	write("b")
 	app := newApp(envOf(env), quietLogger(), repoA, strings.NewReader(""))
@@ -345,8 +404,7 @@ func logoutApp(t *testing.T, aURL, bURL, bToken string) (app *App, path string) 
 	env := envOf(map[string]string{"FD_STATE_DIR": state, "HOME": t.TempDir(), "FD_LOG": "error", "FD_TIMEOUT": "2s"})
 	path = filepath.Join(state, "config.json")
 	cfg := Config{Schema: ConfigSchema, Servers: []ServerEntry{{Name: "a", URL: aURL}, {Name: "b", URL: bURL}}}
-	buf, _ := json.Marshal(cfg)
-	writeV1(t, path, string(buf))
+	writeV2(t, path, cfg)
 	origin, _ := OriginOf(bURL)
 	if err := SaveToken(path, "b", StoredToken{Origin: origin, Token: bToken}); err != nil {
 		t.Fatal(err)

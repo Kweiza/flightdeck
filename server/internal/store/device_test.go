@@ -114,7 +114,7 @@ func TestDeviceCodeFlowIssuesOnceOnTheHintRow(t *testing.T) {
 
 		// 다시 로그인하면(그 머신이 지금 토큰을 내민다) 같은 행의 토큰이 갈린다 - 옛 토큰은 모른다. 승인 화면은 「기존 기기 대체」를 안다.
 		g2, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "laptop", MachineHint: "m-local", Proof: dl.Token}, authT0.Add(3*time.Minute))
-		if err != nil || g2.HintDropped != "" {
+		if err != nil || g2.HintDropped {
 			t.Fatalf("다시 로그인 코드 %+v, %v", g2, err)
 		}
 		if pv, err := s.PreviewDeviceCode(ctx, g2.UserCode, "kim", authT0.Add(3*time.Minute)); err != nil || pv.Target.MachineID != "m-local" || !pv.Target.Replaces || pv.Approved {
@@ -165,7 +165,7 @@ func TestDeviceCodeHintNeedsTheRowsTokenToTakeItOver(t *testing.T) {
 		// 남의 머신이 m-lee 를 적고 증명 없이(또는 틀린 증명으로) 코드를 낸다 - lee 가 그 코드를 승인해도 새 id 다.
 		for _, proof := range []string{"", "fdd_" + strings.Repeat("Z", 43)} {
 			g, req, dl := loginWith(t, s, "m-lee", proof, "lee")
-			if g.HintDropped == "" || req.Target.MachineID != "" || req.Target.Replaces {
+			if !g.HintDropped || req.Target.MachineID != "" || req.Target.Replaces {
 				t.Fatalf("증명 없는 hint 를 승인 화면이 기존 기기로 보인다: %+v %+v", g, req.Target)
 			}
 			if dl.HintUsed || dl.MachineID == "m-lee" {
@@ -179,7 +179,7 @@ func TestDeviceCodeHintNeedsTheRowsTokenToTakeItOver(t *testing.T) {
 		// 코드를 낼 때는 토큰 없는 행이었는데 교환 전에 토큰이 달렸다 - 교환이 그 Tx 의 행으로 다시 재서 새 id 를 낸다.
 		addDevice(t, s, "m-late", "lee", false)
 		g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "x", MachineHint: "m-late"}, authT0)
-		if err != nil || g.HintDropped != "" {
+		if err != nil || g.HintDropped {
 			t.Fatalf("코드 %+v, %v", g, err)
 		}
 		if _, err := s.ApproveDeviceCode(ctx, g.UserCode, "lee", authT0); err != nil {
@@ -198,7 +198,7 @@ func TestDeviceCodeHintNeedsTheRowsTokenToTakeItOver(t *testing.T) {
 			t.Fatal(err)
 		}
 		g, req, dl := loginWith(t, s, "m-lee", leeTok, "lee")
-		if g.HintDropped == "" || req.Target.MachineID != "" || dl.HintUsed || dl.MachineID == "m-lee" {
+		if !g.HintDropped || req.Target.MachineID != "" || dl.HintUsed || dl.MachineID == "m-lee" {
 			t.Fatalf("철회된 행을 다시 로그인이 이어 썼다: %+v %+v %+v", g, req.Target, dl)
 		}
 		var revoked sql.NullString
@@ -377,16 +377,33 @@ func TestDeviceCodeApproveAndExchangeRaceStandOne(t *testing.T) {
 	})
 }
 
-// TestDeviceCodeCapEvictsTheOldestInsteadOfRefusing 는 전역 대기 상한이 무인증 전역 잠금이 아니라는 것이다(중요: 상한에 닿으면 코드 내기를
-// 거절해서, 누구든 상한만큼 쌓아 두면 그동안 아무도 로그인을 못 했다). 상한에서는 가장 오래된 대기 코드를 밀어낸다. 생성 이벤트에는
-// user_code 원문이 없다(대기 중인 그 값을 친 계정이 그 기기를 승인한다).
-func TestDeviceCodeCapEvictsTheOldestInsteadOfRefusing(t *testing.T) {
+// pendingOf 는 그 요청자의 대기 코드 수다(빈 글이면 전체).
+func pendingOf(t *testing.T, s *Store, requester string) int {
+	t.Helper()
+	var n int
+	q, args := `SELECT count(*) FROM device_code WHERE approved_by IS NULL`, []any{}
+	if requester != "" {
+		q, args = q+` AND requested_ip = ?`, []any{requester}
+	}
+	if err := s.db.QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestDeviceCodeRequesterCapEvictsOnlyItsOwn 은 요청자 상한을 넘으면 그 요청자의 가장 오래된 대기 코드만 밀린다는 것이다(막음: 앞선 판은
+// 전역에서 가장 오래된 코드를 밀어내 쏟아붓는 쪽이 남의 대기 코드를 골라 지웠다). 생성 이벤트에는 user_code 원문이 없다.
+func TestDeviceCodeRequesterCapEvictsOnlyItsOwn(t *testing.T) {
 	bothEngines(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "kim", auth.RoleMember)
+		honest, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "honest", IP: "192.0.2.7"}, authT0)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var first DeviceCodeGrant
-		for i := 0; i < devicePendingMax; i++ {
-			g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: fmt.Sprint("flood-", i)}, authT0.Add(time.Duration(i)*time.Millisecond))
+		for i := 0; i < devicePendingPerRequester+3; i++ {
+			g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: fmt.Sprint("flood-", i), IP: "198.51.100.9"}, authT0.Add(time.Duration(i+1)*time.Millisecond))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -394,20 +411,17 @@ func TestDeviceCodeCapEvictsTheOldestInsteadOfRefusing(t *testing.T) {
 				first = g
 			}
 		}
-		at := authT0.Add(time.Second)
-		g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "honest"}, at)
-		if err != nil {
-			t.Fatalf("상한에 닿았다고 정직한 코드 내기를 거절했다: %v", err)
+		if n := pendingOf(t, s, "198.51.100.9"); n != devicePendingPerRequester {
+			t.Fatalf("쏟아부은 요청자의 대기 코드 %d 건(%d 건이어야 한다)", n, devicePendingPerRequester)
 		}
-		if _, err := s.ApproveDeviceCode(ctx, g.UserCode, "kim", at); err != nil {
-			t.Fatalf("새 코드를 승인 못 한다: %v", err)
+		if _, err := s.ExchangeDeviceCode(ctx, first.DeviceCode, "", "", authT0.Add(time.Second)); refusalCode(err) != RefuseDeviceCodeUnknown {
+			t.Fatalf("쏟아부은 요청자의 가장 오래된 코드가 안 밀려났다: %v", err)
 		}
-		var pending int
-		if err := s.db.QueryRow(`SELECT count(*) FROM device_code WHERE approved_by IS NULL`).Scan(&pending); err != nil || pending != devicePendingMax-1 {
-			t.Fatalf("대기 코드 %d 건(%d 건이어야 한다), %v", pending, devicePendingMax-1, err)
+		if n := pendingOf(t, s, "192.0.2.7"); n != 1 {
+			t.Fatalf("남의 대기 코드가 밀려났다: %d 건", n)
 		}
-		if _, err := s.ExchangeDeviceCode(ctx, first.DeviceCode, "", "", at); refusalCode(err) != RefuseDeviceCodeUnknown {
-			t.Fatalf("가장 오래된 코드가 안 밀려났다: %v", err)
+		if _, err := s.PreviewDeviceCode(ctx, honest.UserCode, "kim", authT0.Add(time.Second)); refusalCode(err) == RefuseDeviceCodeUnknown {
+			t.Fatalf("남의 대기 코드를 못 찾는다: %v", err)
 		}
 		rows, err := s.db.Query(`SELECT payload FROM event WHERE kind = 'device_code.create'`)
 		if err != nil {
@@ -419,9 +433,69 @@ func TestDeviceCodeCapEvictsTheOldestInsteadOfRefusing(t *testing.T) {
 			if err := rows.Scan(&p); err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(p, g.UserCode) || strings.Contains(p, first.UserCode) || strings.Contains(p, "user_code") {
+			if strings.Contains(p, honest.UserCode) || strings.Contains(p, first.UserCode) || strings.Contains(p, "user_code") {
 				t.Fatalf("생성 이벤트에 user_code 가 실렸다: %s", p)
 			}
+		}
+	})
+}
+
+// TestDeviceCodeGlobalCapEvictsOnlyTheHeaviest 는 전역 상한에서 밀리는 것이 남보다 둘 이상 더 쥔 요청자의 코드뿐이라는 것이다(막음:
+// 공격자가 조종하는 밀어내기). 새 요청자는 가장 많이 쥔 요청자의 가장 오래된 코드를 밀고, 모두 하나씩 쥐었으면 아무것도 안 밀고 거절한다.
+func TestDeviceCodeGlobalCapEvictsOnlyTheHeaviest(t *testing.T) {
+	bothEngines(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		at := func(i int) time.Time { return authT0.Add(time.Duration(i) * time.Millisecond) }
+		// 요청자마다 상한만큼 - 전역 상한이 찬다.
+		i := 0
+		for r := 0; r < devicePendingMax/devicePendingPerRequester; r++ {
+			for k := 0; k < devicePendingPerRequester; k++ {
+				if _, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "flood", IP: fmt.Sprintf("2001:db8:0:%x::/64", r)}, at(i)); err != nil {
+					t.Fatal(err)
+				}
+				i++
+			}
+		}
+		if n := pendingOf(t, s, ""); n != devicePendingMax {
+			t.Fatalf("전제: 대기 코드 %d 건", n)
+		}
+		if _, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "honest", IP: "192.0.2.7"}, at(i)); err != nil {
+			t.Fatalf("전역 상한에서 새 요청자를 거절했다(한도를 넘은 쪽이 있다): %v", err)
+		}
+		i++
+		if n := pendingOf(t, s, "2001:db8:0:0::/64"); n != devicePendingPerRequester-1 {
+			t.Fatalf("가장 많이 쥐고 가장 오래된 요청자의 코드가 하나 밀려야 한다: %d 건", n)
+		}
+		if n := pendingOf(t, s, ""); n != devicePendingMax {
+			t.Fatalf("대기 코드 %d 건(%d 건이어야 한다)", n, devicePendingMax)
+		}
+	})
+	bothEngines(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		// 모두 하나씩 쥐었다 - 새 요청자(0)도, 이미 하나 쥔 요청자도 남의 코드를 못 민다.
+		var honest DeviceCodeGrant
+		for r := 0; r < devicePendingMax; r++ {
+			g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "one", IP: fmt.Sprintf("198.51.%d.%d", r/250, r%250)}, authT0.Add(time.Duration(r)*time.Millisecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r == 0 {
+				honest = g
+			}
+		}
+		for _, ip := range []string{"203.0.113.1", "198.51.0.5"} {
+			if _, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "attacker", IP: ip}, authT0.Add(time.Second)); refusalCode(err) != RefuseDeviceCodeBusy {
+				t.Fatalf("%s: 모두 하나씩 쥔 상한에서 남의 코드를 밀었거나 거절하지 않았다: %v", ip, err)
+			}
+		}
+		if n := pendingOf(t, s, "198.51.0.0"); n != 1 {
+			t.Fatalf("가장 오래된 하나짜리 요청자의 코드가 밀렸다: %d 건", n)
+		}
+		if _, err := s.ExchangeDeviceCode(ctx, honest.DeviceCode, "", "", authT0.Add(time.Second)); refusalCode(err) != RefuseDeviceCodePending {
+			t.Fatalf("하나짜리 요청자의 코드가 살아 있지 않다: %v", err)
+		}
+		if n := pendingOf(t, s, ""); n != devicePendingMax {
+			t.Fatalf("거절이 행을 지웠다: %d 건", n)
 		}
 	})
 }

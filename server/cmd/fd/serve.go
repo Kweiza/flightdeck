@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -215,7 +216,14 @@ type authConfig struct {
 //
 // ★ FD_AUTH 의 기본값은 transition 이다. 지금 배포는 FD_TOKEN 하나로 모든 기기 · 훅 · MCP · 보드가 붙는다 - 기본값을 accounts
 // 로 두면 이 판으로 갈아 끼우는 순간 그 전부가 401 이다. 각 기기가 fd login 으로 옮긴 뒤 사람이 FD_AUTH=accounts 로 좁힌다.
+//
+// ★ 공백뿐인 FD_TOKEN 은 기동을 거절한다. 읽는 자리(envOr)는 값을 다듬어 빈 값으로 읽으므로, 그대로 두면 사람이 토큰을 줬다고 믿는
+// 서버가 transition 단계에서 공용 토큰 없이(무인증 관리자로) 뜬다. 칸이 없거나 빈 글(compose 의 `${FD_TOKEN:-}`)은 「토큰 없음」의
+// 명시라 그대로 받는다 - 바깥 사슬(fd-update · README 의 fdwhere · fdc)이 그 갈래를 내리기 전에 막는다.
 func readAuthConfig(env func(string) (string, bool)) (authConfig, error) {
+	if v, ok := env("FD_TOKEN"); ok && v != "" && strings.TrimSpace(v) == "" {
+		return authConfig{}, errors.New("FD_TOKEN 이 공백뿐이다 - 그대로 띄우면 공용 토큰 없이(무인증으로) 뜬다. 토큰을 주거나 칸을 지워라")
+	}
 	mode, err := auth.ParseMode(envOr(env, "FD_AUTH", ""))
 	if err != nil {
 		return authConfig{}, err

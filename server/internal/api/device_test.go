@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -153,6 +156,113 @@ func TestDeviceCodeIssueIsLimitedPerRequesterBeforeTheLedger(t *testing.T) {
 	clk.step(time.Minute)
 	if w := issue("198.51.100.7:3000"); w.Code != http.StatusCreated {
 		t.Fatalf("1분 뒤에도 막혀 있다 %d %s", w.Code, w.Body.String())
+	}
+}
+
+// TestDeviceCodeIssueKeysOnTheClientAddress 는 요청자 한도의 키다: 신뢰 프록시 설정이 켜졌을 때만 전달 주소, IPv6 는 /64(막음: 프록시 뒤의
+// 모두가 한 한도를 나눠 쓰고, 프록시 밖에서는 X-Forwarded-For 를 바꿔 한도를 피했고, IPv6 주소를 바꿔 피했다).
+func TestDeviceCodeIssueKeysOnTheClientAddress(t *testing.T) {
+	limited := func(t *testing.T, e *env, opts func(i int) []reqOpt) bool {
+		t.Helper()
+		for i := 0; i <= deviceIssueBurst; i++ {
+			w := e.do(http.MethodPost, DeviceCodePath, map[string]any{"name": "x"}, opts(i)...)
+			if w.Code == http.StatusTooManyRequests {
+				if c := errorOf(t, w)["code"]; c != "device_code_rate_limited" {
+					t.Fatalf("요청자 한도가 아닌 거절: %s", c)
+				}
+				return true
+			}
+		}
+		return false
+	}
+	xff := func(v string) reqOpt { return withHeader("X-Forwarded-For", v) }
+	https := withHeader("X-Forwarded-Proto", "https")
+	t.Run("프록시 설정 없이는 전달 머리를 바꿔도 한 요청자다", func(t *testing.T) {
+		e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.AuthMode = auth.ModeAccounts })
+		if !limited(t, e, func(i int) []reqOpt { return []reqOpt{withRemote("192.0.2.7:1"), xff(fmt.Sprintf("203.0.113.%d", i))} }) {
+			t.Fatal("X-Forwarded-For 를 바꿔 요청자 한도를 피했다")
+		}
+	})
+	pol := auth.TLSPolicy{Mode: auth.TLSProxy, Trusted: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	t.Run("신뢰 프록시 뒤에서는 전달 주소마다 따로다", func(t *testing.T) {
+		e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.AuthMode = auth.ModeAccounts; o.TLS = pol })
+		if limited(t, e, func(i int) []reqOpt {
+			return []reqOpt{withRemote("10.1.1.1:1"), https, xff(fmt.Sprintf("203.0.113.%d", i))}
+		}) {
+			t.Fatal("신뢰 프록시 뒤의 다른 클라이언트들이 한 한도를 나눠 쓴다")
+		}
+		if !limited(t, e, func(i int) []reqOpt {
+			return []reqOpt{withRemote("10.1.1.1:1"), https, xff(fmt.Sprintf("198.51.100.%d, 198.51.100.200", i))}
+		}) {
+			t.Fatal("사슬 왼쪽(클라이언트가 적은 값)을 바꿔 한도를 피했다")
+		}
+	})
+	t.Run("IPv6 는 /64 로 묶인다", func(t *testing.T) {
+		e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.AuthMode = auth.ModeAccounts })
+		if !limited(t, e, func(i int) []reqOpt { return []reqOpt{withRemote(fmt.Sprintf("[2001:db8:1:2::%x]:1", i+1))} }) {
+			t.Fatal("같은 /64 안에서 주소를 바꿔 한도를 피했다")
+		}
+	})
+}
+
+// TestDeviceCodeIssueHasAGlobalRateCap 은 요청자가 많아도 전역 발급 속도 상한이 원장 앞에서 자른다는 것이다(막음: 요청자 키를 많이 쥔
+// 쪽이 전역 대기 상한을 채웠다).
+func TestDeviceCodeIssueHasAGlobalRateCap(t *testing.T) {
+	clk := &stepClock{at: time.Now().UTC()}
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.AuthMode = auth.ModeAccounts; o.Clock = clk.now })
+	issue := func(i int) *httptest.ResponseRecorder {
+		return e.do(http.MethodPost, DeviceCodePath, map[string]any{"name": "x"}, withRemote(fmt.Sprintf("198.51.%d.%d:1", i/200, i%200)))
+	}
+	for i := 0; i < deviceIssueGlobalBurst; i++ {
+		if w := issue(i); w.Code != http.StatusCreated {
+			t.Fatalf("상한 안의 %d 번째 %d %s", i+1, w.Code, w.Body.String())
+		}
+	}
+	before := e.rawCount("device_code")
+	if w := issue(deviceIssueGlobalBurst); w.Code != http.StatusTooManyRequests || errorOf(t, w)["code"] != "device_code_busy" {
+		t.Fatalf("전역 상한을 넘은 코드 내기 %d %s", w.Code, w.Body.String())
+	}
+	if after := e.rawCount("device_code"); after != before {
+		t.Fatalf("전역 상한을 넘은 요청이 원장에 썼다(%d → %d)", before, after)
+	}
+	clk.step(time.Minute)
+	if w := issue(deviceIssueGlobalBurst + 1); w.Code != http.StatusCreated {
+		t.Fatalf("1분 뒤에도 막혀 있다 %d %s", w.Code, w.Body.String())
+	}
+}
+
+// TestDeviceCodeResponseSaysNothingAboutTheHintRow 는 무인증 코드 응답이 hint 행의 사실(행 없음 · 토큰 있음 · 철회)을 안 싣는다는 것이다
+// (중요: 걷은 사유가 응답에 실려 아무나 남의 machine-id 를 물어 그 기기의 상태를 알았다). 세 경우와 hint 없음의 응답 칸이 같다.
+func TestDeviceCodeResponseSaysNothingAboutTheHintRow(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.AuthMode = auth.ModeAccounts })
+	kim := e.bootstrapOn("kim")
+	e.device("m-held", kim.AccountID)
+	e.device("m-gone", kim.AccountID)
+	e.rawExec("UPDATE machine SET revoked_at = '2026-01-01T00:00:00.000000Z' WHERE id = 'm-gone'")
+	keysOf := func(hint string, i int) []string {
+		w := e.do(http.MethodPost, DeviceCodePath, map[string]any{"name": "x", "machine_hint": hint}, withRemote(fmt.Sprintf("203.0.113.%d:1", i)))
+		if w.Code != http.StatusCreated {
+			t.Fatalf("%q: %d %s", hint, w.Code, w.Body.String())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		var ks []string
+		for k := range m {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		return ks
+	}
+	want := strings.Join(keysOf("", 1), ",")
+	if strings.Contains(want, "hint") {
+		t.Fatalf("코드 응답에 hint 칸이 있다: %s", want)
+	}
+	for i, hint := range []string{"m-nobody", "m-held", "m-gone"} {
+		if got := strings.Join(keysOf(hint, i+2), ","); got != want {
+			t.Fatalf("hint %s 의 응답 칸 %s 가 hint 없는 응답 %s 와 다르다", hint, got, want)
+		}
 	}
 }
 

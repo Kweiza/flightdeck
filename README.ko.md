@@ -191,14 +191,16 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 
 각 변수의 함정과 이유는 [서버 운영](docs/server.ko.md)에 있다.
 
-**세션 설정 파일(판 2).** `~/.flightdeck/config.json` 은 서버 목록(`servers[]`)과 저장소 묶기(`repos[]`)를 적고 **토큰은 담지 않는다** —
-서버마다 `~/.flightdeck/tokens/<서버 이름>`(0600)에 그 토큰을 받은 주소와 함께 둔다. 요청은 주소의 체계 · 호스트 · 포트가 그 주소와
-같을 때만 저장된 토큰을 싣는다. 그래서 `FD_URL` 로 다른 주소를 주면 저장된 토큰은 안 따라가고, 그 주소에 토큰을 보내려면 `FD_TOKEN` 을
-함께 준다. 옛 판(`{url, token}`)은 **읽기만 하고 옮기지 않는다** — 새 판은 그것을 서버 `default` 하나와 그 토큰으로 읽는다. 판 2 로
-쓰는 일(`fd login` · `fd project register` · `fd setup`)이 생겨도 맨 위 `url` · `token` 칸은 **호환 거울로 남는다**: 옛 판 fd · 보드는
-그 두 칸만 읽고 모르는 칸(`servers[]` · `repos[]`)은 버리므로, 섞여 도는 동안에도 같은 주소 · 같은 공용 토큰으로 붙는다. 옛 판
-`fd setup` 이 판 1 로 다시 써도 새 판은 그대로 읽는다. 거울의 공용 토큰은 `fd setup --token` · `--clear-token`(그리고 주소를 다른
-곳으로 바꾸는 `--url`) 으로만 바뀐다 — `fd logout` 은 기기 토큰 파일만 지운다. 설정 쓰기는 모두 같은 파일 잠금 아래서 다시 읽고 고쳐
+**세션 설정 파일(판 2).** 파일이 둘이다. `~/.flightdeck/config.json` 은 **옛 판 꼴(`{url, token}`) 그대로** 첫 서버의 주소와 공용
+토큰을 적는다 - 옛 판 fd · 보드가 함께 읽고 쓰는 파일이다. 서버 목록(`servers[]`)과 저장소 묶기(`repos[]`)는 그 옆
+`~/.flightdeck/servers.json`(0600)에 적는다 - 옛 판은 그 파일을 모르므로 쓰지 않고, 그래서 섞여 도는 동안 옛 판 `fd setup` 이
+`config.json` 을 다시 써도 묶기가 사라지지 않는다. 첫 서버의 주소는 늘 `config.json` 의 `url` 이다(옛 판 `fd setup --url` 이 바꾸면
+새 판도 그 주소를 본다). 기기 토큰은 서버마다 `~/.flightdeck/tokens/<서버 이름>`(0600)에 그 토큰을 받은 주소와 함께 둔다. 요청은
+주소의 체계 · 호스트 · 포트가 그 주소와 같을 때만 저장된 토큰을 싣는다 - 기기 토큰 파일이 먼저, 없으면 `config.json` 의 공용 토큰이다.
+그래서 `FD_URL` 로 다른 주소를 주면 저장된 토큰은 안 따라가고, 그 주소에 토큰을 보내려면 `FD_TOKEN` 을 함께 준다. 옛 판만 있는
+머신(`servers.json` 없음)은 **읽기만 하고 옮기지 않는다** — 새 판은 `config.json` 을 서버 `default` 하나와 그 토큰으로 읽는다. 공용
+토큰은 `fd setup --token` · `--clear-token`(그리고 주소를 다른 곳으로 바꾸는 `--url`) 으로만 바뀐다 — `fd logout` 은 기기 토큰 파일만
+지운다. 설정 쓰기는 모두 같은 파일 잠금 아래서 다시 읽고 고쳐
 쓴다. 저장소에 묶인 서버가 설정에 없으면(묶기가 깨졌다) 그 저장소의 요청은 첫 서버로 접지 않고 거절된다(`FD_URL` 을 주면 그
 주소로 간다).
 
@@ -280,7 +282,9 @@ EOF
    거기에 더해 도는 서버의 compose 프로젝트(p) · 자리(w)를 이 셸에 읽는다. 둘 다 끝 줄이 새 셸에서 다시 줄 값이다.'
 fdc() {
   if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
-  FD_TOKEN="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null)}" \
+  fdct="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null || :)}"
+  case " $* " in *" up "*|*" config "*) if [ -z "$(printf '%s' "$fdct" | tr -d '[:space:]')" ] && [ "${FD_AUTH-}" != accounts ]; then echo 'FD_TOKEN 이 비었고(공백뿐도) FD_AUTH 가 accounts 가 아니다 - 이대로 렌더 · 기동하면 서버가 공용 토큰 없이(무인증으로) 뜬다: 서버가 도는 동안이면 fdwhere 로 읽고, 내린 뒤 새 셸이면 export FD_AUTH=<1 이 낸 값> 뒤 서버 토큰을 read -rs FD_TOKEN && export FD_TOKEN 으로 준다(값은 화면에 안 뜬다, README 「다시 돌 때(새 셸)」)' >&2; return 1; fi ;; esac
+  FD_TOKEN="$fdct" \
   FD_UID="${FD_UID:-$(id -u)}" FD_GID="${FD_GID:-$(id -g)}" \
   COMPOSE_ENV_FILES="${FDC_ENV:-$([ ! -e /etc/flightdeck/compose.env ] || echo /etc/flightdeck/compose.env)}" docker compose "$@"
 }
@@ -293,8 +297,8 @@ fdrepos() {
 fdwhere() {
   unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4 FD_TOKEN FD_AUTH
   fdp=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project"}}') && fdw=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}') && [ -n "$fdp" ] && [ -d "$fdw" ] &&
-    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$fdtok" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
-    fdrepos && export FD_TOKEN="$fdtok" FD_AUTH="$fdauth" && p=$fdp w=$fdw && echo "도는 서버(새 셸에서 다시 줄 값): p='$p' w='$w' · FD_TOKEN · FD_AUTH 는 이 셸에 읽어 두었다(출력하지 않는다)"
+    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$(printf '%s' "$fdtok" | tr -d '[:space:]')" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나(공백뿐도) 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
+    fdrepos && export FD_TOKEN="$fdtok" FD_AUTH="$fdauth" && p=$fdp w=$fdw && echo "도는 서버(새 셸에서 다시 줄 값): p='$p' w='$w' · 인증 단계(새 셸에서 다시 줄 값): export FD_AUTH='$FD_AUTH' · FD_TOKEN 은 이 셸에 읽어 두었다(출력하지 않는다 - 새 셸이면 「다시 돌 때」의 읽기 줄)"
 }
 ```
 
@@ -317,8 +321,12 @@ fdwhere() {
   자리 · 마운트 · 서버 env)가 **모두** 성공한 뒤에야 값을 한꺼번에 둔다 - 하나라도 못 읽으면 다 빈 채다. 서버를 내린 뒤에는 끝 줄이 낸
   값을 다시 준다.
 - `fdwhere` 는 도는 서버의 `FD_TOKEN` · `FD_AUTH` 도 이 셸에 읽어 둔다(`export`, 출력하지 않는다) - 내린 뒤 올리기(`fdc up`)가 그 서버와
-  같은 토큰 · 인증 단계로 뜨게. `FD_TOKEN` 이 비었으면(인증 단계가 `accounts` 가 아닐 때) 선다 - 그대로 올리면 무인증으로 뜬다. 새
-  셸에서 이어 갈 때는 서버가 도는 동안 `fdwhere` 를 다시 돌리거나 `FD_TOKEN` 을 직접 준다.
+  같은 토큰 · 인증 단계로 뜨게. `FD_TOKEN` 이 비었으면(공백뿐도 - 서버는 그 값으로 기동을 거절한다. 인증 단계가 `accounts` 가 아닐
+  때) 선다 - 그대로 올리면 무인증으로 뜬다. 인증 단계는 비밀이 아니라 끝 줄에 낸다(`export FD_AUTH='…'`). 새 셸에서 이어 갈 때는
+  서버가 도는 동안 `fdwhere` 를 다시 돌리거나, 내린 뒤면 아래 「다시 돌 때(새 셸)」의 읽기 줄로 준다.
+- `fdc` 는 `up` · `config`(서버 설정을 렌더하는 두 명령)에서 `FD_TOKEN`(셸 값, 없으면 `~/.flightdeck/token`)이 비었고(공백뿐도)
+  `FD_AUTH` 가 `accounts` 가 아니면 compose 를 부르지 않고 무엇을 줄지 낸다 - 서버를 내린 뒤 새 셸에서 두 값 없이 `fdc up` 하면
+  공용 토큰 없는 전환 단계(무인증 관리자)로 뜬다. `ps` · `down` · `run` · `build` 따위는 그대로 부른다.
 - 마운트는 docker 가 낸 출력 **한 줄을 경로 하나로** 읽어 차례대로 슬롯에 넣는다 - 공백이 든 경로(`/repos/team one`)도 한
   경로다. 공백으로 가르는 `set -- $(…)` 는 그 경로를 둘로 갈라 없는 경로 둘을 붙인다. 줄이 넷을 넘으면(슬롯은 넷이다) 다섯째부터
   조용히 빠지므로 읽기가 선다. `fd-update` 의 갱신 사슬이 이 두 함수의 조회 줄을 글자 그대로 쓴다(시험이 맞댄다).
@@ -515,6 +523,10 @@ curl -s localhost:7420/healthz
   다시 준다: `export FD_REPOS=… FD_REPOS2=… FD_REPOS3=… FD_REPOS4=…` 와 `p='…' w='…'`(표지가 남은 뒤면 저장소 마운트만 있으면
   된다). 1 을 다시 돌리면 못 읽고 그 값들을 비운다 - 끝 두 줄을 준다. 그 뒤 2-8 덩이를 붙여 넣는다. 저장소 마운트가 없으면
   덩이가 선다 - 8 이 그 마운트로 서버를 띄우므로 1 이 읽은 값 그대로 준다.
+  **서버 토큰 · 인증 단계도 다시 준다** - 1 의 `fdwhere` 가 이 셸에 읽어 둔 값은 새 셸에 없고, 없으면 8 의 `fdc up` 이 선다(위
+  `fdc` 의 관문). 인증 단계는 1 이 낸 `export FD_AUTH='…'` 를 그대로 주고, 토큰은 값을 화면에 내지 않는 읽기 줄로 준다(`accounts`
+  단계면 토큰이 없어도 된다):
+  `[ "${FD_AUTH-}" = accounts ] || { printf 'FD_TOKEN: ' >&2; read -rs FD_TOKEN; echo >&2; export FD_TOKEN; }`
 - 옮긴 뒤 SQLite 원장(`fd.db` 와 옆 파일)은 그 자리에 두어도 된다 - 표지가 SQLite 쪽에서 그 원장을 막는다. 치우려면
   (선택) 서버를 내린 채 `fd.db` · `fd.db-wal` · `fd.db-shm` 을 같은 디렉토리의 다른 이름으로 옮기고 읽기 전용으로 둔다. **표지는
   옮기지 않는다** - 표지가 없으면 그 자리에 새 SQLite 원장이 생길 수 있다.
@@ -582,7 +594,7 @@ Postgres 원장의 판을 둘 다 읽어 맞대고(verify), 어느 쪽이든 이
 옛 판이면 옛 판의 자리에서 그 판의 덩이로 마저 가거나 나 로 돌아간 뒤, 이 판으로 갱신한다. Postgres 원장만 이 판으로 올라 있으면
 (SQLite 원장은 표지가 막아 옛 판에 남았다) 어느 판의 덩이로도 잇지 못한다 - **멈춘다.** 어느 원장도 지우지 않고 사람이 정한다.
 
-나 는 가 의 표가 「돌아가려면 나」라 한 때와, 업그레이드가 「4 끝」 전에 섰을 때만 돈다. 이 자리의 Postgres 겹(`db` 와 one-shot)을
+나 는 가 의 표가 「돌아가려면 나」라 한 때와, 업그레이드가 「4 끝」 전에 섰을 때만 돈다. 띄우기(`fdc up`)는 서버 토큰 · 인증 단계가 셸에 있어야 한다 - 새 셸이면 「다시 돌 때(새 셸)」의 읽기 줄로 준다. 이 자리의 Postgres 겹(`db` 와 one-shot)을
 내리고, 표지를 지우고(서버가 쓴 적 없는 Postgres 원장이 SQLite 원장과 같거나 비었다), 이 판의 기본 경로로 띄운다. 선택 파일은
 꺼진 채 둔다. 이관이 표지를 남겼으면 원장 옆 판올림 전 사본도 `fd.db.pre-import-<시각>.bak/` 로 옮겨 두었다 - 같은 원장으로
 돌아가니 `fd migrate --rollback` 에 쓸 사본이 필요하면 그 디렉토리에서 원장 옆으로 손으로 옮겨 놓는다.
@@ -708,7 +720,7 @@ fdwhere
   꺼 둔 선택 파일로 `db` 를 다시 띄워 남은 `fd-back.db` 를 지금 Postgres 원장과 맞댄다. 그 사이 원장에 쓰였거나 다른 때의 파일이면
   4 가 서고 아무것도 놓지 않는다. 6 은 옛 원장을 옆 이름(`fd.db.pre-back-<시각>`)으로, 그 판올림 전 사본을 옆 디렉토리
   (`fd.db.pre-back-<시각>.bak/`)로 옮길 뿐 지우지 않는다. 새 셸이면 1 의 끝
-  두 줄을 다시 준다(서버가 내려가 1 은 못 읽는다). 6 이 낸 파일을 놓은 뒤 7 에서 섰으면 덩이가 그렇게 대고 서니 7 만 다시 돈다.
+  두 줄과 서버 토큰(「다시 돌 때(새 셸)」의 읽기 줄)을 다시 준다(서버가 내려가 1 은 못 읽는다). 6 이 낸 파일을 놓은 뒤 7 에서 섰으면 덩이가 그렇게 대고 서니 7 만 다시 돈다.
   4 가 서서 되돌리기를 그만두려면 선택 파일을 다시 켜고(`mv -n /etc/flightdeck/compose.env.off /etc/flightdeck/compose.env`)
   `(cd "$w" && fdc -p "$p" up -d --build)` 로 Postgres 원장을 다시 띄운 뒤, 남은 `fd-back.db` 를 옆 이름으로 옮긴다.
 - **서버 컨테이너가 없어** 1 이 못 읽으면(업그레이드의 8 이 서버를 만들기 전에 섰다) 업그레이드를 돌린 자리에서 `w=$PWD` 와 그

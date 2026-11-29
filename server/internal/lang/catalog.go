@@ -39,6 +39,9 @@ var catalog = [][2]string{
 	{"(꼬리표 없음)", "(no label)"},
 	{"(라벨 없음)", "(no label)"},
 	{" · 미상 · ", " · unknown · "},
+	// 보드 카드의 브랜치 칸(mcpsrv boardCard) - 브랜치 이름이 없는 갈래와 못 읽은 갈래. 이름이 있으면 사용자 값이다.
+	{"(분리 HEAD)", "(detached HEAD)"},
+	{"브랜치 ?(못 읽음)", "branch ?(unread)"},
 	{"창 밖 선점 · {$}", "claim outside the window · {1}"},
 	{"  위 선점은 자동으로 안 풀린다 — 신호 나이를 보고 판정한 사람이 푼다: ", "  These claims are never released automatically — a person who has judged the signal age releases them: "},
 	{"(사유는 판단으로 원장에 남는다)", "(the reason stays in the ledger as a judgment)"},

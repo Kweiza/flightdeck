@@ -31,8 +31,8 @@ type DeviceCodeResponse struct {
 	VerificationURI string    `json:"verification_uri"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	IntervalSeconds int       `json:"interval_seconds"`
-	// HintDropped 는 machine_hint 를 걷은 사유다(비면 걷지 않았다) - 승인하면 새 기기 id 가 된다.
-	HintDropped string `json:"hint_dropped,omitempty"`
+	// ★ machine_hint 를 걷었는지 · 그 까닭은 싣지 않는다(자격증명 이전 응답이다 - store.DeviceCodeGrant.HintDropped). 싣으면 아무 기기
+	// id 나 적어 그 행이 철회됐는지 · 토큰이 달렸는지를 묻는 길이 된다. 까닭은 인증된 승인 화면이 본다(store.PreviewDeviceCode).
 }
 
 // handleDeviceCode 는 기기 코드 하나를 낸다(POST /api/v1/device/code, 자격증명 없음).
@@ -41,12 +41,18 @@ func (s *server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, noLedger)
 		return
 	}
-	// ★ 원장 Tx 를 열기 전에 요청자별 발급 한도를 잰다(device_limit.go).
-	ip := hostOf(r.RemoteAddr)
+	// ★ 원장 Tx 를 열기 전에 요청자별 발급 한도와 전역 발급 속도를 잰다(device_limit.go).
+	ip := deviceRequester(r, s.opt.TLS)
 	if !s.deviceIssue.allow(ip) {
 		s.met.incRateLimited()
 		s.writeError(w, r, Classified{Status: http.StatusTooManyRequests, Code: "device_code_rate_limited",
 			Message: "이 주소에서 기기 코드를 너무 자주 냈다", Guidance: "1분쯤 뒤에 fd login 을 다시 해라."})
+		return
+	}
+	if !s.deviceIssueGlobal.allow("") {
+		s.met.incRateLimited()
+		s.writeError(w, r, Classified{Status: http.StatusTooManyRequests, Code: "device_code_busy",
+			Message: "이 서버가 지금 기기 코드를 너무 많이 내고 있다", Guidance: "잠시 뒤에 fd login 을 다시 해라."})
 		return
 	}
 	var req struct {
@@ -67,7 +73,7 @@ func (s *server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	s.writeJSON(w, r, http.StatusCreated, DeviceCodeResponse{
 		DeviceCode: g.DeviceCode, UserCode: g.UserCode, VerificationURI: DeviceVerifyPath,
-		ExpiresAt: g.ExpiresAt, IntervalSeconds: int(g.Interval / time.Second), HintDropped: g.HintDropped,
+		ExpiresAt: g.ExpiresAt, IntervalSeconds: int(g.Interval / time.Second),
 	})
 }
 

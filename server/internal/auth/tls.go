@@ -196,6 +196,50 @@ func ForwardedHTTPS(lines []string) bool {
 	return seen
 }
 
+// ClientAddr 는 요청을 낸 클라이언트의 주소다. 순수 함수다. forwardedFor 는 X-Forwarded-For 줄 전부(r.Header.Values)다.
+//
+// ★ 전달된 주소는 **연결이 신뢰 프록시(FD_TLS=proxy 의 FD_TRUSTED_PROXY, 또는 루프백)에서 왔을 때만** 믿는다 - 그 밖에서는 아무나
+// 그 머리를 적어 보낸다. 믿을 때는 사슬을 오른쪽(연결에 가장 가까운 쪽)부터 읽어 신뢰 프록시가 아닌 첫 주소를 고른다. 왼쪽 끝을
+// 고르면 클라이언트가 스스로 적어 보낸 값(프록시는 그 뒤에 덧붙일 뿐이다)을 고르게 된다. 못 읽은 값을 만나면 거기서 멈추고 연결
+// 주소로 간다 - 사슬이 깨진 자리 뒤는 누가 적었는지 모른다.
+func ClientAddr(remoteAddr string, forwardedFor []string, p TLSPolicy) (netip.Addr, bool) {
+	a, ok := remoteIP(remoteAddr)
+	if !ok || p.Mode != TLSProxy || !(a.IsLoopback() || trusted(a, p.Trusted)) {
+		return a, ok
+	}
+	var chain []string
+	for _, line := range forwardedFor {
+		for _, v := range strings.Split(line, ",") {
+			chain = append(chain, strings.TrimSpace(v))
+		}
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		c, err := netip.ParseAddr(strings.Trim(chain[i], "[]"))
+		if err != nil {
+			return a, true
+		}
+		c = c.Unmap()
+		if c.IsLoopback() || trusted(c, p.Trusted) {
+			continue
+		}
+		return c, true
+	}
+	return a, true
+}
+
+// RequesterKey 는 요청자 한도의 키다. 순수 함수다. IPv4 는 주소 하나, IPv6 는 /64 다 - IPv6 의 한 회선은 보통 /64 하나를 통째로
+// 받으므로 주소 하나를 키로 두면 주소를 바꿔 가며 한도를 피한다. 못 읽은 주소는 한 키(빈 글이 아닌 "unknown")로 묶는다.
+func RequesterKey(a netip.Addr, ok bool) string {
+	if !ok || !a.IsValid() {
+		return "unknown"
+	}
+	a = a.Unmap()
+	if a.Is4() {
+		return a.String()
+	}
+	return netip.PrefixFrom(a, 64).Masked().String()
+}
+
 // remoteIP 는 RemoteAddr(host:port)의 IP 다.
 func remoteIP(remoteAddr string) (netip.Addr, bool) {
 	ap, err := netip.ParseAddrPort(remoteAddr)

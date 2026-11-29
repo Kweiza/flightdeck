@@ -154,3 +154,48 @@ func TestServerTLSConfigReportsPathNotContent(t *testing.T) {
 		t.Fatalf("없는 인증서: %v", err)
 	}
 }
+
+// TestClientAddrTrustsForwardedOnlyBehindATrustedProxy 는 요청자 키의 주소다: 전달 머리(X-Forwarded-For)는 신뢰 프록시 설정(proxy)이
+// 켜졌고 연결이 신뢰 프록시 · 루프백에서 왔을 때만 읽는다(막음: 프록시 뒤에서는 모두 한 주소로 묶이고, 프록시 밖에서는 머리를 적어 키를
+// 바꿨다). 사슬은 오른쪽부터 읽어 신뢰 프록시가 아닌 첫 주소다 - 왼쪽 끝(클라이언트가 적은 값)을 고르지 않는다.
+func TestClientAddrTrustsForwardedOnlyBehindATrustedProxy(t *testing.T) {
+	proxy := TLSPolicy{Mode: TLSProxy, Trusted: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	cases := []struct {
+		name, remote string
+		xff          []string
+		p            TLSPolicy
+		want         string
+	}{
+		{"평문 - 머리를 안 읽는다", "192.0.2.7:1", []string{"203.0.113.9"}, TLSPolicy{}, "192.0.2.7"},
+		{"proxy 인데 신뢰 밖 연결 - 머리를 안 읽는다", "192.0.2.7:1", []string{"203.0.113.9"}, proxy, "192.0.2.7"},
+		{"신뢰 프록시 - 전달 주소", "10.1.2.3:1", []string{"203.0.113.9"}, proxy, "203.0.113.9"},
+		{"루프백 프록시 - 전달 주소", "127.0.0.1:1", []string{"203.0.113.9"}, proxy, "203.0.113.9"},
+		{"왼쪽 끝은 클라이언트가 적은 값 - 오른쪽부터", "10.1.2.3:1", []string{"198.51.100.1, 203.0.113.9"}, proxy, "203.0.113.9"},
+		{"사슬 안의 신뢰 프록시는 건너뛴다", "10.1.2.3:1", []string{"203.0.113.9", "10.4.4.4"}, proxy, "203.0.113.9"},
+		{"깨진 사슬은 연결 주소", "10.1.2.3:1", []string{"203.0.113.9, not-an-ip"}, proxy, "10.1.2.3"},
+		{"머리 없음은 연결 주소", "10.1.2.3:1", nil, proxy, "10.1.2.3"},
+	}
+	for _, c := range cases {
+		a, ok := ClientAddr(c.remote, c.xff, c.p)
+		if !ok || a.String() != c.want {
+			t.Errorf("%s: %v %v (%s 이어야 한다)", c.name, a, ok, c.want)
+		}
+	}
+}
+
+// TestRequesterKeyGroupsIPv6By64 는 IPv6 가 /64 로 묶인다는 것이다(막음: 주소를 바꿔 가며 요청자 한도를 피했다).
+func TestRequesterKeyGroupsIPv6By64(t *testing.T) {
+	k := func(s string) string { return RequesterKey(netip.MustParseAddr(s), true) }
+	if k("2001:db8:1:2::1") != k("2001:db8:1:2:ffff::9") || k("2001:db8:1:2::1") != "2001:db8:1:2::/64" {
+		t.Fatalf("같은 /64 가 다른 키다: %s %s", k("2001:db8:1:2::1"), k("2001:db8:1:2:ffff::9"))
+	}
+	if k("2001:db8:1:2::1") == k("2001:db8:1:3::1") {
+		t.Fatal("다른 /64 가 같은 키다")
+	}
+	if k("192.0.2.7") != "192.0.2.7" || k("::ffff:192.0.2.7") != "192.0.2.7" || k("192.0.2.7") == k("192.0.2.8") {
+		t.Fatalf("IPv4 키 %s %s", k("192.0.2.7"), k("::ffff:192.0.2.7"))
+	}
+	if RequesterKey(netip.Addr{}, false) != "unknown" {
+		t.Fatal("못 읽은 주소의 키")
+	}
+}

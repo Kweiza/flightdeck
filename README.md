@@ -200,15 +200,17 @@ The server reads environment variables through compose; sessions read `~/.flight
 
 The traps behind each one are in [Running the server](docs/server.md).
 
-**Session config file (format 2).** `~/.flightdeck/config.json` lists the servers (`servers[]`) and the repo bindings (`repos[]`) and
-**holds no token**: each server's token lives in `~/.flightdeck/tokens/<server name>` (0600) together with the address it was issued
-for. A request carries a stored token only when its scheme, host and port match that address. So pointing `FD_URL` at another address
-leaves the stored token behind; to send a token there, give `FD_TOKEN` too. The old format (`{url, token}`) is **read in place, never
-converted** — the new version reads it as a single server `default` with that token. Once something writes format 2 (`fd login`,
-`fd project register`, `fd setup`), the top-level `url` and `token` fields **stay as a compatibility mirror**: an old fd or board reads
-only those two and drops the fields it does not know (`servers[]`, `repos[]`), so while versions are mixed they keep the same address
-and shared token. An old `fd setup` rewriting format 1 is still read as is. The mirrored shared token changes only through
-`fd setup --token` or `--clear-token` (and `--url` to another origin); `fd logout` deletes only the device token file. Every config write
+**Session config file (format 2).** There are two files. `~/.flightdeck/config.json` keeps **the old format (`{url, token}`) as
+it is**, holding the first server's address and the shared token - the file an old fd or board also reads and writes. The server
+list (`servers[]`) and the repo bindings (`repos[]`) live next to it in `~/.flightdeck/servers.json` (0600) - an old version does
+not know that file and never writes it, so while versions are mixed an old `fd setup` rewriting `config.json` does not drop the
+bindings. The first server's address is always the `url` in `config.json` (when an old `fd setup --url` changes it, the new
+version sees that address too). Each server's device token lives in `~/.flightdeck/tokens/<server name>` (0600) together with the
+address it was issued for. A request carries a stored token only when its scheme, host and port match that address - the device
+token file first, else the shared token in `config.json`. So pointing `FD_URL` at another address leaves the stored token behind;
+to send a token there, give `FD_TOKEN` too. A machine with only the old format (no `servers.json`) is **read in place, never
+converted** — the new version reads `config.json` as a single server `default` with that token. The shared token changes only
+through `fd setup --token` or `--clear-token` (and `--url` to another origin); `fd logout` deletes only the device token file. Every config write
 re-reads and rewrites under the same file lock. A repo bound to a server missing from the config (a broken binding) is refused
 instead of falling back to the first server (`FD_URL` sends it to that address).
 
@@ -300,7 +302,9 @@ EOF
    shell. The last line of each is what to give again in a new shell.'
 fdc() {
   if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
-  FD_TOKEN="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null)}" \
+  fdct="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null || :)}"
+  case " $* " in *" up "*|*" config "*) if [ -z "$(printf '%s' "$fdct" | tr -d '[:space:]')" ] && [ "${FD_AUTH-}" != accounts ]; then echo 'FD_TOKEN 이 비었고(공백뿐도) FD_AUTH 가 accounts 가 아니다 - 이대로 렌더 · 기동하면 서버가 공용 토큰 없이(무인증으로) 뜬다: 서버가 도는 동안이면 fdwhere 로 읽고, 내린 뒤 새 셸이면 export FD_AUTH=<1 이 낸 값> 뒤 서버 토큰을 read -rs FD_TOKEN && export FD_TOKEN 으로 준다(값은 화면에 안 뜬다, README 「다시 돌 때(새 셸)」)' >&2; return 1; fi ;; esac
+  FD_TOKEN="$fdct" \
   FD_UID="${FD_UID:-$(id -u)}" FD_GID="${FD_GID:-$(id -g)}" \
   COMPOSE_ENV_FILES="${FDC_ENV:-$([ ! -e /etc/flightdeck/compose.env ] || echo /etc/flightdeck/compose.env)}" docker compose "$@"
 }
@@ -313,8 +317,8 @@ fdrepos() {
 fdwhere() {
   unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4 FD_TOKEN FD_AUTH
   fdp=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project"}}') && fdw=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}') && [ -n "$fdp" ] && [ -d "$fdw" ] &&
-    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$fdtok" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
-    fdrepos && export FD_TOKEN="$fdtok" FD_AUTH="$fdauth" && p=$fdp w=$fdw && echo "running server (give again in a new shell): p='$p' w='$w' · FD_TOKEN and FD_AUTH are read into this shell (not printed)"
+    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$(printf '%s' "$fdtok" | tr -d '[:space:]')" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나(공백뿐도) 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
+    fdrepos && export FD_TOKEN="$fdtok" FD_AUTH="$fdauth" && p=$fdp w=$fdw && echo "running server (give again in a new shell): p='$p' w='$w' · auth mode (give again in a new shell): export FD_AUTH='$FD_AUTH' · FD_TOKEN is read into this shell (not printed - in a new shell, the read line of \"Running it again\")"
 }
 ```
 
@@ -340,9 +344,14 @@ fdwhere() {
   directory, mounts, server env) has succeeded, all at once - when any one fails, all stay empty. Once the server is down, give
   again what their last line printed.
 - `fdwhere` also reads the running server's `FD_TOKEN` and `FD_AUTH` into this shell (`export`, never printed), so the up after
-  the down (`fdc up`) starts with the same token and auth mode. An empty `FD_TOKEN` (when the auth mode is not `accounts`) stops it -
-  bringing that up would start the server unauthenticated. To carry on in a new shell, run `fdwhere` again while the server runs,
-  or give `FD_TOKEN` yourself.
+  the down (`fdc up`) starts with the same token and auth mode. An empty `FD_TOKEN` (whitespace only too - the server refuses to
+  start with one; when the auth mode is not `accounts`) stops it - bringing that up would start the server unauthenticated. The
+  auth mode is not a secret, so the last line prints it (`export FD_AUTH='…'`). To carry on in a new shell, run `fdwhere` again
+  while the server runs, or once it is down give them with the read line of "Running it again (in a new shell)" below.
+- On `up` and `config` (the two commands that render the server's settings) `fdc` does not call compose when `FD_TOKEN` (the
+  shell value, else `~/.flightdeck/token`) is empty (or whitespace only) and `FD_AUTH` is not `accounts`, and prints what to
+  give - `fdc up` in a new shell without the two values after the server is down would start it in the transition mode with no
+  shared token (an unauthenticated admin). `ps`, `down`, `run`, `build` and the rest are called as they are.
 - The mounts read **one line of docker's output as one path** and fill the slots in order - a path with a space
   (`/repos/team one`) is one path too. `set -- $(…)`, which splits on blanks, would cut that path in two and mount two paths
   that do not exist. More than four lines (there are four slots) would drop the fifth on silently, so the read stops
@@ -571,6 +580,10 @@ curl -s localhost:7420/healthz
   were: `export FD_REPOS=… FD_REPOS2=… FD_REPOS3=… FD_REPOS4=…` and `p='…' w='…'` (once the marker is there, the repository
   mounts are enough). Running step 1 again cannot read them and clears them: give the two lines. Then paste the 2-8 block.
   Without the repository mounts the block stops; step 8 starts the server with them, so give the values step 1 read.
+  **Give the server token and auth mode again too** - the values step 1's `fdwhere` read into that shell are not in the new
+  one, and without them step 8's `fdc up` stops (the gate of `fdc` above). Give the auth mode as the `export FD_AUTH='…'` step 1
+  printed, and the token with a read line that does not show the value (in the `accounts` mode no token is needed):
+  `[ "${FD_AUTH-}" = accounts ] || { printf 'FD_TOKEN: ' >&2; read -rs FD_TOKEN; echo >&2; export FD_TOKEN; }`
 - After the move the SQLite ledger (`fd.db` and its side files) may stay where it is: the marker blocks it on the SQLite
   side. To tidy up (optional), with the server down, move `fd.db`, `fd.db-wal` and `fd.db-shm` to other names in the same
   directory and make them read-only. **Do not move the marker**: without it a new SQLite ledger could appear in that place.
@@ -652,7 +665,7 @@ the older version's block in its directory, or go back with B, and then update t
 has been raised to this version (the marker held the SQLite ledger back on the older version), no version's block can go on -
 **stop.** Delete neither ledger; a person decides.
 
-Run B only when A's table says "to go back, B", or when the upgrade stopped before "4 done". It takes this directory's
+Run B only when A's table says "to go back, B", or when the upgrade stopped before "4 done". Starting the server (`fdc up`) needs the server token and auth mode in the shell - in a new shell, give them with the read line of "Running it again (in a new shell)". It takes this directory's
 Postgres layer (db and the one-shots) down, removes the marker (no server ever wrote to the Postgres ledger, and it matches
 the SQLite ledger or is empty), and starts on this version's default path. The selection file stays off. If the import left
 the marker, it also moved the ledger's pre-upgrade copies into `fd.db.pre-import-<time>.bak/` - since you go back to the same
@@ -794,8 +807,8 @@ fdwhere
   file and compares the remaining `fd-back.db` with the Postgres ledger now. If the ledger was written in between, or the
   file is from another time, step 4 stops and nothing is put in place. Step 6 only moves the old ledger to a side name
   (`fd.db.pre-back-<time>`) and its pre-upgrade copies to a side directory (`fd.db.pre-back-<time>.bak/`), never deletes
-  them. In a new shell, give step 1's last two lines again (with the server down,
-  step 1 reads nothing). If step 6 put the file in place and step 7 stopped, the block says so and stops: run only step 7
+  them. In a new shell, give step 1's last two lines and the server token (the read line of "Running it again (in a new shell)")
+  again (with the server down, step 1 reads nothing). If step 6 put the file in place and step 7 stopped, the block says so and stops: run only step 7
   again. To give up the rollback when step 4 stops, switch the selection file on again
   (`mv -n /etc/flightdeck/compose.env.off /etc/flightdeck/compose.env`), start the Postgres ledger again with
   `(cd "$w" && fdc -p "$p" up -d --build)`, then move the remaining `fd-back.db` to a side name.

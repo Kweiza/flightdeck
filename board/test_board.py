@@ -3,6 +3,7 @@
 Go 시험(server/cmd/fd/board_py_test.go)이 이것을 돌리고 「OK」 줄을 단언한다.
 """
 import atexit
+import json
 import importlib
 import shutil
 import os
@@ -267,31 +268,57 @@ class FdEndpoint(unittest.TestCase):
     """보드가 fd 에 싣는 주소 · 토큰(fd 클라이언트 설정 판 1 · 판 2). 저장된 토큰은 받은 origin 으로만 간다."""
 
     TOK = {"default": {"origin": "https://fd.example.internal:7420", "token": "t-device"}}
-    V2 = {"schema": 2, "servers": [{"name": "default", "url": "https://FD.example.internal:7420/"}], "repos": []}
+    # config.json 은 판 1 꼴이다(옛 판 fd 와 함께 쓰는 파일), servers.json 이 판 2 칸이다.
+    CFG = {"url": "https://FD.example.internal:7420/"}
+    SRV = {"schema": 2, "servers": [{"name": "default", "attach_roots": []}], "repos": []}
 
-    def test_v2_reads_the_token_file_of_the_first_server(self):
-        self.assertEqual(B.endpoint_of(self.V2, self.TOK.get), ("https://FD.example.internal:7420", "t-device"))
+    def test_reads_the_token_file_of_the_first_server(self):
+        self.assertEqual(B.endpoint_of(self.CFG, self.SRV, self.TOK.get), ("https://FD.example.internal:7420", "t-device"))
 
-    def test_v2_never_sends_a_token_to_another_origin(self):
-        self.assertEqual(B.endpoint_of(self.V2, self.TOK.get, "https://other.example:7420"), ("https://other.example:7420", ""))
+    def test_device_token_wins_over_the_shared_token_even_without_servers_json(self):
+        """막음: config.json 이 판 1 꼴이면 토큰 파일을 안 보고 공용 토큰을 골랐다 - 로그인한 머신(accounts 단계)에서 거절됐다."""
+        shared = dict(self.CFG, token="t-shared")
+        self.assertEqual(B.endpoint_of(shared, {}, self.TOK.get)[1], "t-device")
+        self.assertEqual(B.endpoint_of(shared, self.SRV, self.TOK.get)[1], "t-device")
+        self.assertEqual(B.endpoint_of(shared, {}, {}.get)[1], "t-shared")  # 토큰 파일이 없을 때만 공용 토큰
+        named = {"schema": 2, "servers": [{"name": "home"}], "repos": []}
+        self.assertEqual(B.endpoint_of(shared, named, {"home": self.TOK["default"]}.get)[1], "t-device")
+        self.assertEqual(B.endpoint_of(shared, named, self.TOK.get)[1], "t-shared")  # 첫 서버의 이름으로 찾는다
+
+    def test_never_sends_a_token_to_another_origin(self):
+        self.assertEqual(B.endpoint_of(self.CFG, self.SRV, self.TOK.get, "https://other.example:7420"), ("https://other.example:7420", ""))
         moved = {"default": {"origin": "https://old.example:7420", "token": "t-old"}}
-        self.assertEqual(B.endpoint_of(self.V2, moved.get)[1], "")
+        self.assertEqual(B.endpoint_of(self.CFG, self.SRV, moved.get)[1], "")
+        # 토큰 파일이 다른 origin 의 것이면 같은 origin 의 공용 토큰으로 간다(fd 클라이언트의 TokenFor 와 같다).
+        self.assertEqual(B.endpoint_of(dict(self.CFG, token="t-shared"), self.SRV, moved.get)[1], "t-shared")
 
     def test_env_token_wins_when_given(self):
-        self.assertEqual(B.endpoint_of(self.V2, self.TOK.get, "https://other.example:7420", "t-env"), ("https://other.example:7420", "t-env"))
+        self.assertEqual(B.endpoint_of(self.CFG, self.SRV, self.TOK.get, "https://other.example:7420", "t-env"), ("https://other.example:7420", "t-env"))
 
     def test_v1_keeps_working(self):
         v1 = {"url": "http://127.0.0.1:7420", "token": "t-shared"}
-        self.assertEqual(B.endpoint_of(v1, {}.get), ("http://127.0.0.1:7420", "t-shared"))
-        self.assertEqual(B.endpoint_of({"token": "t-shared"}, {}.get), ("http://127.0.0.1:7420", "t-shared"))
-        self.assertEqual(B.endpoint_of(v1, {}.get, "http://elsewhere.example:7420")[1], "")
+        self.assertEqual(B.endpoint_of(v1, {}, {}.get), ("http://127.0.0.1:7420", "t-shared"))
+        self.assertEqual(B.endpoint_of({"token": "t-shared"}, {}, {}.get), ("http://127.0.0.1:7420", "t-shared"))
+        self.assertEqual(B.endpoint_of(v1, {}, {}.get, "http://elsewhere.example:7420")[1], "")
+        self.assertEqual(B.endpoint_of({}, {}, self.TOK.get), ("http://127.0.0.1:7420", ""))  # 빈 설정은 저장된 토큰을 안 싣는다
 
-    def test_v2_falls_back_to_the_mirror_token_on_its_origin(self):
-        mirror = dict(self.V2, url="https://fd.example.internal:7420", token="t-shared")
-        self.assertEqual(B.endpoint_of(mirror, {}.get), ("https://FD.example.internal:7420", "t-shared"))
-        self.assertEqual(B.endpoint_of(mirror, self.TOK.get)[1], "t-device")  # 토큰 파일이 먼저다
-        moved = dict(mirror, url="https://old.example:7420")
-        self.assertEqual(B.endpoint_of(moved, {}.get)[1], "")  # 거울 토큰은 맨 위 url 의 origin 에만
+    def test_fd_config_reads_both_files(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        old = B.CONFIG
+        try:
+            B.CONFIG = os.path.join(d, "config.json")
+            with open(B.CONFIG, "w") as f:
+                json.dump({"url": "https://fd.example.internal:7420", "token": "t-shared"}, f)
+            os.makedirs(os.path.join(d, "tokens"))
+            with open(os.path.join(d, "tokens", "home"), "w") as f:
+                json.dump({"origin": "https://fd.example.internal:7420", "token": "t-device"}, f)
+            self.assertEqual(B.fd_config()[1], "t-shared")  # servers.json 이 없으면 첫 서버는 default
+            with open(os.path.join(d, "servers.json"), "w") as f:
+                json.dump({"schema": 2, "servers": [{"name": "home"}], "repos": []}, f)
+            self.assertEqual(B.fd_config(), ("https://fd.example.internal:7420", "t-device"))
+        finally:
+            B.CONFIG = old
 
     def test_fd_call_does_not_follow_redirects(self):
         """fd 가 리다이렉트로 답하면 따라가지 않는다 - Authorization 이 다른 출처로 따라가면 토큰이 샌다."""

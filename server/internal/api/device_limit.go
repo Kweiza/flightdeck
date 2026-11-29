@@ -1,28 +1,45 @@
 package api
 
 import (
+	"net/http"
 	"sync"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 기기 코드 흐름의 자격증명 이전 한도(설계 「REST `/api/v1/` — 정본」 · 계정 단계).
 //
 // ★ 코드 내기 · 토큰 교환은 아무나 부르는 길이고 둘 다 원장 쓰기 Tx 를 연다. 그래서 둘 다 **Tx 를 열기 전에** 메모리에서 거른다:
-//   - 코드 내기는 요청자(원격 주소)마다 발급 한도(deviceIssuePerMinute)를 둔다 - 운영자가 일반 한도(RatePerMinute)를 꺼도 늘 켜져 있다.
-//     원장의 전역 대기 상한(store 의 devicePendingMax)은 거절하지 않고 오래된 코드를 밀어낸다 - 그래서 요청자 하나가 상한을 채워
-//     남의 로그인을 막으려면 이 한도를 넘어야 한다.
+//   - 코드 내기는 요청자(deviceRequester)마다 발급 한도(deviceIssuePerMinute)를 두고, 그 위에 서버 전체의 발급 속도 상한
+//     (deviceIssueGlobalPerMinute)을 둔다 - 운영자가 일반 한도(RatePerMinute)를 꺼도 늘 켜져 있다. 원장은 요청자마다 대기 코드 수를
+//     자르고(store 의 devicePendingPerRequester - 넘으면 **그 요청자의** 오래된 코드를 밀어낸다), 전역 대기 상한(devicePendingMax)에
+//     닿으면 남의 코드를 밀지 않고 거절한다. 요청자 하나가 남의 대기 코드를 밀어내는 길이 없다.
 //   - 교환은 코드마다 폴링 간격을 잰다. 간격보다 잦으면 slow_down 이다(RFC 8628) - CLI 는 간격을 늘린다.
 //
-// 원격 주소는 연결의 주소(RemoteAddr)다. 신뢰 프록시 뒤에 두면 모든 요청이 프록시 주소 하나로 보여 이 한도가 전역 한도가 된다 -
-// 프록시 뒤 운영의 남은 일이다.
+// ★ 요청자는 클라이언트 주소다(auth.ClientAddr): 연결이 신뢰 프록시(FD_TLS=proxy 의 FD_TRUSTED_PROXY)에서 왔을 때만 그 프록시가
+// 덧붙인 X-Forwarded-For 를 믿는다 - 앞선 판은 연결 주소만 보아 프록시 뒤에서 모든 사용자가 프록시 주소 한 키를 나눠 썼다(한 사람이
+// 한도를 다 쓰면 남의 첫 로그인도 429). 키는 IPv4 주소 하나, IPv6 /64 다(auth.RequesterKey) - 앞선 판은 IPv6 주소 하나를 키로 두어
+// 주소를 바꿔 가며 한도를 피했다.
 
 // deviceIssuePerMinute · deviceIssueBurst 는 요청자 하나의 코드 내기 한도다. 사람 하나가 fd login 을 몇 번 다시 하는 데는 넉넉하다.
 const (
 	deviceIssuePerMinute = 10
 	deviceIssueBurst     = 5
 )
+
+// deviceIssueGlobalPerMinute · deviceIssueGlobalBurst 는 서버 전체의 코드 내기 속도 상한이다. 요청자 키를 많이 가진 쪽(주소가 많은
+// 쪽)도 원장의 쓰기 Tx 를 이 속도 넘게는 못 연다. 한 원장의 사람들이 동시에 로그인하는 데는 넉넉하다.
+const (
+	deviceIssueGlobalPerMinute = 120
+	deviceIssueGlobalBurst     = 30
+)
+
+// deviceRequester 는 이 요청의 요청자 키다(한도의 키이자 원장의 requested_ip - 승인 화면이 보인다).
+func deviceRequester(r *http.Request, p auth.TLSPolicy) string {
+	return auth.RequesterKey(auth.ClientAddr(r.RemoteAddr, r.Header.Values("X-Forwarded-For"), p))
+}
 
 // devicePollMinGap 은 같은 코드의 교환 요청 사이 최소 간격이다. 알린 간격(store.DeviceCodeInterval)보다 조금 짧게 둔다 - CLI 는 간격만큼
 // 자고 부르므로 그 사이가 늘 간격 이상이지만, 시계 · 전송 흔들림에 정직한 CLI 가 걸리지 않게.

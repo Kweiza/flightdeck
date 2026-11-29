@@ -3,6 +3,7 @@ package main
 import (
 	"html"
 	"net/http/httptest"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -21,7 +22,19 @@ import (
 //
 // ★ 기본값(한국어)이 한 글자도 안 바뀐다는 것은 이 모듈의 나머지 시험 전부가 잰다 —
 // 그 시험들은 FD_LANG 없이 돌고 한국어 문장을 그대로 단정한다.
+//
+// ★ 보드 카드는 명령을 부른 자리(cwd)의 git 사실(브랜치 · 미커밋 경로 · 워크트리)을 싣는다. 앞선 판은 이 패키지 디렉토리(시험을 돌린
+// 체크아웃)에서 돌아, 체크아웃이 분리 HEAD 이면 표에 없던 「(분리 HEAD)」 때문에 빨갛고 브랜치에 있으면 초록이었다 - 결과가 돌린 사람의
+// 체크아웃에 달렸다. 그래서 시험이 자기 저장소를 세운다: 커밋 둘 위의 **분리 HEAD**(브랜치 이름이 없는 갈래 - 이름이 있는 갈래는 사용자
+// 값이라 번역 대상이 아니다)에서 부른다.
 func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
+	repo := gitRepo(t)
+	for _, args := range [][]string{{"-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "second"}, {"checkout", "-q", "--detach", "HEAD~1"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	t.Chdir(repo)
 	h := newHarness(t)
 	en := func(cc string, args ...string) string {
 		t.Helper()

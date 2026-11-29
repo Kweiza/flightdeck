@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,12 +14,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // 설정 판 2 · 토큰 파일 · 기기 로그인.
 
 // ── 판 1 을 그대로 읽기 ─────────────────────────────────────────────────────────────
+
+// writeV2 는 판 2 설정을 판정 없이 두 파일로 쓴다(servers.json + config.json 의 url) - 손으로 고친 설정(같은 주소의 두 항목 등)을
+// 그대로 놓는 시험용이다. 판정을 지나는 쓰기는 SaveConfig 다.
+func writeV2(t *testing.T, path string, cfg Config) {
+	t.Helper()
+	sf := serversFile{Schema: ConfigSchema, Servers: cfg.Servers, Repos: cfg.Repos}
+	buf, err := json.Marshal(sf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeV1(t, ServersPath(path), string(buf))
+	u := cfg.URL
+	if u == "" && len(cfg.Servers) > 0 {
+		u = cfg.Servers[0].URL
+	}
+	v1, _ := json.Marshal(configV1{URL: u, Token: cfg.Token})
+	writeV1(t, path, string(v1))
+}
 
 func writeV1(t *testing.T, path, body string) {
 	t.Helper()
@@ -176,6 +196,143 @@ func TestPlanSetupSaveDoesNotCarryTheTokenToANewURL(t *testing.T) {
 	}
 	if p, _ := PlanSetupSave(cfg, path, "", "", true); !p.Changed || !p.RemoveToken {
 		t.Fatalf("토큰 지우기 계획이 틀렸다: %+v", p)
+	}
+}
+
+// snapshot 은 디렉토리 아래 모든 파일의 이름 · 바이트다(잠금 파일은 뺀다).
+func snapshot(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	_ = filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+		if err != nil || fi.IsDir() || strings.HasSuffix(p, ".lock") {
+			return nil
+		}
+		raw, _ := os.ReadFile(p)
+		rel, _ := filepath.Rel(dir, p)
+		b.WriteString(rel + "=" + string(raw) + "\n")
+		return nil
+	})
+	return b.String()
+}
+
+// TestSetupApplyReplansInsideTheLock 는 fd setup 의 저장이 잠금 안에서 다시 읽고 다시 세운 계획으로 쓴다는 것이다(막음: 잠금 밖에서
+// 세운 계획의 설정 · 토큰을 그대로 얹어, 그사이 다른 setup 이 지운 토큰을 되살리거나 관문이 안 잰 자격증명으로 바꿨다). 계획 뒤 그
+// 항목의 토큰이 바뀌었으면 아무것도 안 쓰고 거절한다.
+func TestSetupApplyReplansInsideTheLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	const u = "https://fd.example.internal:7420"
+	saveServer(t, path, u, "")
+	cfg, _, _ := LoadConfig(path)
+	if p, err := PlanSetupSave(cfg, path, "", "shared-1", false); err != nil || p.Apply(path) != nil {
+		t.Fatalf("전제: 토큰 넣기 %v", err)
+	}
+	// 계획 A: 같은 origin 의 주소 바꾸기(관문은 shared-1 로 잰다).
+	cfg, _, _ = LoadConfig(path)
+	planA, err := PlanSetupSave(cfg, path, u+"/", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planA.Changed = true // 관문을 지났다고 친다 - 이 시험은 잠금 안의 다시 재기를 본다
+	// 그사이 다른 fd setup --clear-token 이 끝났다.
+	cfg2, _, _ := LoadConfig(path)
+	if p, err := PlanSetupSave(cfg2, path, "", "", true); err != nil || p.Apply(path) != nil {
+		t.Fatalf("다른 setup 의 지우기 %v", err)
+	}
+	before := snapshot(t, dir)
+	if err := planA.Apply(path); err == nil || !strings.Contains(err.Error(), "계획한 뒤 설정이 바뀌었다") {
+		t.Fatalf("계획 뒤 토큰이 바뀌었는데 거절하지 않았다: %v", err)
+	}
+	if after := snapshot(t, dir); after != before {
+		t.Fatalf("거절했는데 파일이 바뀌었다:\n전 %s\n후 %s", before, after)
+	}
+	if c, _, _ := LoadConfig(path); c.Token != "" || c.HasStoredToken(path, DefaultServerName) {
+		t.Fatalf("지운 토큰이 되살아났다: %+v", c)
+	}
+	// 계획 뒤 다른 항목이 더해졌다 - 계획이 그대로면 그 항목을 지우지 않고 쓴다.
+	cfg, _, _ = LoadConfig(path)
+	planB, err := PlanSetupSave(cfg, path, "", "shared-2", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateConfig(path, func(c *Config) error {
+		*c = UpsertServer(*c, ServerEntry{Name: "b", URL: "https://b.example.internal:7420"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := planB.Apply(path); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := LoadConfig(path); len(c.Servers) != 2 || c.Token != "shared-2" {
+		t.Fatalf("잠금 밖 계획이 그사이 더한 항목을 덮었다: %+v", c)
+	}
+}
+
+// TestSetupApplyJudgesBeforeWriting 은 판정(같은 주소의 두 항목)이 거절하면 토큰 파일도 안 바뀐다는 것이다(막음: 토큰 파일을 먼저 쓰고
+// 설정 저장에서 거절해, 첫 서버의 토큰 파일이 이미 덮여 있었다).
+func TestSetupApplyJudgesBeforeWriting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	const urlA, urlB = "https://a.example.internal:7420", "https://b.example.internal:7420"
+	saveServer(t, path, urlA, "fdd_token-of-a")
+	if _, err := UpdateConfig(path, func(c *Config) error {
+		*c = UpsertServer(*c, ServerEntry{Name: "b", URL: urlB})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	cfg, _, _ := LoadConfig(path)
+	plan, err := PlanSetupSave(cfg, path, urlB, "shared-x", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Apply(path); err == nil || !strings.Contains(err.Error(), "같은") {
+		t.Fatalf("같은 주소의 두 항목을 거절하지 않았다: %v", err)
+	}
+	if after := snapshot(t, dir); after != before {
+		t.Fatalf("거절했는데 파일이 바뀌었다:\n전 %s\n후 %s", before, after)
+	}
+}
+
+// TestSetupApplyRollsBackOnAFailedWrite 는 쓰기 도중 실패하면 앞서 쓴 토큰 파일을 되돌린다는 것이다(부분 쓰기 금지). 설정 디렉토리만
+// 쓰기 금지로 두어 토큰 파일 뒤의 servers.json 쓰기가 실패하게 한다.
+func TestSetupApplyRollsBackOnAFailedWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 는 디렉토리 권한을 무시한다")
+	}
+	for _, had := range []bool{true, false} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.json")
+		tok := ""
+		if had {
+			tok = "shared-old"
+		}
+		saveServer(t, path, "https://fd.example.internal:7420", tok)
+		if err := os.MkdirAll(filepath.Dir(TokenPath(path, DefaultServerName)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := UpdateConfig(path, func(*Config) error { return nil }); err != nil { // 잠금 파일을 미리 만든다
+			t.Fatal(err)
+		}
+		before := snapshot(t, dir)
+		cfg, _, _ := LoadConfig(path)
+		plan, err := PlanSetupSave(cfg, path, "", "shared-new", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		err = plan.Apply(path)
+		_ = os.Chmod(dir, 0o700)
+		if err == nil || !strings.Contains(err.Error(), "되돌렸다") {
+			t.Fatalf("쓰기가 실패했는데 되돌렸다고 하지 않는다(토큰 파일 있었음 %v): %v", had, err)
+		}
+		if after := snapshot(t, dir); after != before {
+			t.Fatalf("쓰기 실패 뒤 파일이 바뀌었다(토큰 파일 있었음 %v):\n전 %s\n후 %s", had, before, after)
+		}
 	}
 }
 
@@ -359,5 +516,52 @@ func TestLoginAndLogoutShareTheCredentialGate(t *testing.T) {
 	}
 	if pend, err := ob.List(); err != nil || len(pend) != 1 {
 		t.Fatalf("줄이 사라졌다(%d, %v)", len(pend), err)
+	}
+}
+
+// TestReloginReusesTheStoredDeviceID 는 다시 로그인이 저장된 기기 id 를 힌트로 내민다는 것이다(막음: 언제나 이 머신의 machine-id 를
+// 내밀어, 첫 로그인에서 서버가 machine-id 를 걷고 새 id 를 냈으면 다시 로그인할 때마다 또 새 행을 받고 옛 행의 토큰이 살아 남았다).
+func TestReloginReusesTheStoredDeviceID(t *testing.T) {
+	h := newHarnessAuth(t, "shared-token-of-the-transition-deployment")
+	env := map[string]string{}
+	for k, v := range h.env {
+		env[k] = v
+	}
+	cfgPath, _ := ConfigPath(envOf(env), h.home)
+	writeV1(t, cfgPath, `{"url": "`+h.srv.URL+`"}`)
+	owner, err := h.st.BootstrapAdmin(context.Background(), "kim", "Kim", "", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 이 머신의 machine-id 행은 철회됐다 - 서버는 그 id 를 걷고 새 id 를 낸다.
+	mid, _, _ := MachineID(envOf(env), h.home)
+	at := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	if _, err := h.st.DB().Exec(`INSERT INTO machine(id, hostname, first_seen, last_seen, revoked_at) VALUES (?, 'h', ?, ?, ?)`, mid, at, at, at); err != nil {
+		t.Fatal(err)
+	}
+	login := func() (string, StoredToken) {
+		t.Helper()
+		code, out, errOut := runLoginApproving(t, h, env, owner.AccountID)
+		if code != 0 {
+			t.Fatalf("login 실패(%d):\n%s\n%s", code, out, errOut)
+		}
+		cfg, _, _ := LoadConfig(cfgPath)
+		st, _, _ := LoadToken(cfgPath, DefaultServerName)
+		return cfg.Servers[0].DeviceID, st
+	}
+	id1, tok1 := login()
+	if id1 == "" || id1 == mid {
+		t.Fatalf("전제: 철회된 machine-id 를 걷고 새 id 를 받아야 한다: %q", id1)
+	}
+	id2, tok2 := login()
+	if id2 != id1 || tok2.Token == tok1.Token {
+		t.Fatalf("다시 로그인이 저장된 기기 행(%s)을 안 이었다: %s (토큰 갈림 %v)", id1, id2, tok2.Token != tok1.Token)
+	}
+	if _, err := h.st.DeviceCredential(context.Background(), auth.Hash(tok1.Token)); err == nil {
+		t.Fatal("다시 로그인한 뒤에도 옛 토큰이 통한다")
+	}
+	var rows int
+	if err := h.st.DB().QueryRow(`SELECT count(*) FROM machine WHERE token_hash IS NOT NULL`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("토큰 달린 기기 행 %d 개(하나여야 한다), %v", rows, err)
 	}
 }
