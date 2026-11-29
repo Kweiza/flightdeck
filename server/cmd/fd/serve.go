@@ -219,9 +219,10 @@ type authConfig struct {
 //
 // ★ 공백뿐인 FD_TOKEN 은 기동을 거절한다. 읽는 자리(envOr)는 값을 다듬어 빈 값으로 읽으므로, 그대로 두면 사람이 토큰을 줬다고 믿는
 // 서버가 transition 단계에서 공용 토큰 없이(무인증 관리자로) 뜬다. 칸이 없거나 빈 글(compose 의 `${FD_TOKEN:-}`)은 「토큰 없음」의
-// 명시다 - 다만 그 서버가 루프백 밖에서 들으면(addr) transition 단계에서 기동을 거절한다(auth.JudgeAnonymousExposure). 바깥 사슬
+// 명시다 - 다만 그 서버가 루프백 밖에서 듣거나(addr), 루프백이어도 FD_TLS 가 켜졌거나 신뢰 프록시가 있으면(프록시가 밖의 요청을
+// 루프백으로 넘긴다) transition 단계에서 기동을 거절한다(auth.JudgeAnonymousExposure - 해석한 전송 정책을 넘긴다). 바깥 사슬
 // (fd-update · README 의 fdwhere · fdc)만 막으면 사슬 밖 기동 길(README 빠른 시작 · 손 compose up · fd setup 의 기동 안내)이 무인증
-// 관리자 서버를 띄운다 - 뿌리는 이 한 자리다. 루프백에 묶은 로컬 개발 · 시험은 지금처럼 토큰 없이 뜬다.
+// 관리자 서버를 띄운다 - 뿌리는 이 한 자리다. 루프백 · 평문 · 프록시 없음인 로컬 개발 · 시험만 지금처럼 토큰 없이 뜬다.
 func readAuthConfig(env func(string) (string, bool), addr string) (authConfig, error) {
 	if v, ok := env("FD_TOKEN"); ok && v != "" && strings.TrimSpace(v) == "" {
 		return authConfig{}, errors.New("FD_TOKEN 이 공백뿐이다 - 그대로 띄우면 공용 토큰 없이(무인증으로) 뜬다. 토큰을 주거나 칸을 지워라")
@@ -230,13 +231,13 @@ func readAuthConfig(env func(string) (string, bool), addr string) (authConfig, e
 	if err != nil {
 		return authConfig{}, err
 	}
-	if refuse, why := auth.JudgeAnonymousExposure(addr, mode, envOr(env, "FD_TOKEN", "") != ""); refuse {
-		return authConfig{}, errors.New(why)
-	}
 	tp, err := auth.ParseTLS(envOr(env, "FD_TLS", ""), envOr(env, "FD_TLS_CERT", ""),
 		envOr(env, "FD_TLS_KEY", ""), envOr(env, "FD_TRUSTED_PROXY", ""))
 	if err != nil {
 		return authConfig{}, err
+	}
+	if refuse, why := auth.JudgeAnonymousExposure(addr, tp, mode, envOr(env, "FD_TOKEN", "") != ""); refuse {
+		return authConfig{}, errors.New(why)
 	}
 	return authConfig{Mode: mode, TLS: tp}, nil
 }

@@ -29,7 +29,7 @@ Three things come from the environment:
   would be an unauthenticated admin anyone can reach. Only a loopback-bound server (`--addr 127.0.0.1:…`) starts without a token,
   and `/healthz` says so. If you are moving a server that already used a token, you must supply the same value. Note that with the container, requests from the host are **not loopback**
   either (they arrive from the bridge gateway), so the token exemption does not apply and the client
-  needs the same value via `fd setup --token …`.
+  needs the same value via `fd setup --token-file <file>` (or `--token -` from stdin; a value on argv shows up in `ps`).
 - **`FD_UID`/`FD_GID`** — the `~/.flightdeck` volume and the repositories belong to the host user.
   If yours is not the default 1000 (`id -u`), then without these the DB opens but cannot be written,
   and git becomes suspicious about ownership.

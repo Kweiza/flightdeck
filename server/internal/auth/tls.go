@@ -118,27 +118,43 @@ func JudgeBind(addr string, p TLSPolicy, m Mode) BindVerdict {
 	return BindVerdict{Warn: why + " (FD_AUTH=accounts 에서는 기동을 거절한다)", Reason: "전환 단계라 경고만 한다"}
 }
 
-// JudgeAnonymousExposure 는 이 설정으로 뜨면 무인증 관리자 서버가 루프백 밖에 열리는가다. 순수 함수다. 참이면 기동을 거절한다.
+// JudgeAnonymousExposure 는 이 설정으로 뜨면 무인증 관리자 서버가 밖에 열리는가다. 순수 함수다. 참이면 기동을 거절한다. p 는 이미
+// 해석한 전송 정책(ParseTLS)이다.
 //
 // transition 단계에서 FD_TOKEN 이 비면 게이트는 자격증명 없는 요청을 관리자 전권으로 통과시킨다(옛 동작 - Gate.authenticate 의
-// anonymous). 루프백에 묶은 서버(로컬 개발 · 시험)는 그대로 둔다. 루프백 밖이면(컨테이너의 :7420 처럼 모든 인터페이스도) 그 전권이 망
-// 전체에 열리므로 띄우지 않는다 - 사슬(fdc · fd-update) 밖의 기동 길(README 빠른 시작 · 손 compose up · fd setup 의 기동 안내)도 이
-// 한 자리에서 막힌다. 듣는 주소를 못 읽었으면 루프백이 아닌 것으로 본다(JudgeBind 가 따로 거절한다). accounts 는 무인증 주체가 없다.
-func JudgeAnonymousExposure(addr string, m Mode, tokenSet bool) (refuse bool, reason string) {
+// anonymous). 그 서버를 띄워도 되는 자리는 **루프백에 묶고 · 평문(FD_TLS off)이며 · 신뢰 프록시가 없는** 로컬 개발 · 시험 하나다.
+// 셋 중 하나라도 어긋나면 그 전권이 밖에 열리므로 띄우지 않는다:
+//
+//   - 루프백 밖(컨테이너의 :7420 처럼 모든 인터페이스도): 망 전체가 곧장 붙는다.
+//   - FD_TLS=proxy 이거나 신뢰 프록시가 있다: 루프백에 묶어도 앞의 리버스 프록시 · tailscale serve 가 밖의 요청을 루프백으로
+//     넘긴다 - bind 주소만 보면 바로 이 배치가 통과한다.
+//   - FD_TLS=files: TLS 로 직접 듣는 것은 밖의 고객을 받으려는 배치다(포트 전달 · 터널이 루프백 앞에 선다).
+//
+// 사슬(fdc · fd-update) 밖의 기동 길(README 빠른 시작 · 손 compose up · fd setup 의 기동 안내)도 이 한 자리에서 막힌다. 듣는 주소를
+// 못 읽었으면 루프백이 아닌 것으로 본다(JudgeBind 가 따로 거절한다). accounts 는 무인증 주체가 없다. 이유에 신뢰 프록시 목록 같은
+// 설정 값은 싣지 않는다.
+func JudgeAnonymousExposure(addr string, p TLSPolicy, m Mode, tokenSet bool) (refuse bool, reason string) {
 	if m != ModeTransition || tokenSet {
 		return false, ""
 	}
+	const give = "공용 토큰을 FD_TOKEN 으로 주거나(README 「빠른 시작」의 ~/.flightdeck/token), 관리자 계정을 만든 뒤 FD_AUTH=accounts 로 띄워라"
+	const head = "FD_TOKEN 이 비었고 FD_AUTH 가 accounts 가 아니다(기본 transition) - "
 	host, _, err := net.SplitHostPort(addr)
-	if err == nil && IsLoopbackHost(host) {
-		return false, ""
+	if err != nil || !IsLoopbackHost(host) {
+		where := clip(addr, 80)
+		if err == nil {
+			where = shownHost(host)
+		}
+		return true, head + "이대로 루프백 밖(" + where + ")에서 들으면 누구나 무인증 관리자로 붙는다. " + give +
+			". 로컬 개발이면 --addr 를 127.0.0.1 로 묶고 FD_TLS 를 꺼라"
 	}
-	where := clip(addr, 80)
-	if err == nil {
-		where = shownHost(host)
+	if p.Mode == TLSProxy || len(p.Trusted) > 0 {
+		return true, head + "루프백에 묶었어도 FD_TLS=proxy(신뢰 프록시)면 앞의 프록시가 밖의 요청을 넘겨 누구나 무인증 관리자로 붙는다. " + give
 	}
-	return true, "FD_TOKEN 이 비었고 FD_AUTH 가 accounts 가 아니다(기본 transition) - 이대로 루프백 밖(" + where + ")에서 들으면 " +
-		"누구나 무인증 관리자로 붙는다. 공용 토큰을 FD_TOKEN 으로 주거나(README 「빠른 시작」의 ~/.flightdeck/token), 관리자 계정을 " +
-		"만든 뒤 FD_AUTH=accounts 로 띄우거나, --addr 를 127.0.0.1 로 묶어라"
+	if p.Mode != TLSOff {
+		return true, head + "루프백에 묶었어도 FD_TLS=" + clip(string(p.Mode), 20) + " 는 밖의 고객을 받는 배치라 누구나 무인증 관리자로 붙는다. " + give
+	}
+	return false, ""
 }
 
 func shownHost(h string) string {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -304,8 +305,9 @@ func serverStartSteps(s SetupState) []SetupStep {
 		}
 		return []SetupStep{start, {
 			What:    "이 머신의 세션에 서버 토큰을 넣는다",
-			Command: `fd setup --token "$(cat ` + serverTokenFile + `)"`,
-			Why:     "서버는 루프백 요청에도 자격증명을 요구한다(컨테이너에는 호스트 요청도 루프백이 아니다) - 같은 파일에서 읽어 값은 화면에 안 낸다",
+			Command: "fd setup --token-file " + serverTokenFile,
+			Why: "서버는 루프백 요청에도 자격증명을 요구한다(컨테이너에는 호스트 요청도 루프백이 아니다) - 같은 파일에서 읽어 값은 화면에도 " +
+				"argv(ps · 셸 이력)에도 안 싣는다",
 		}}
 	}
 	return []SetupStep{{
@@ -443,7 +445,8 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("setup")
 	setURL := fs.String("url", "", "서버 주소를 정한다(예: https://fd.example.internal:7420). 이 머신이 서버면 "+DefaultURL+
 		". 원격은 https 다 - 토큰은 평문 http 로 루프백 밖에 안 나간다("+InsecureHTTPEnv+"=1 이 탈출구)")
-	setToken := fs.String("token", "", "서버 토큰. --url 과 함께 쓴다")
+	setToken := fs.String("token", "", "서버 토큰. 값을 여기 적으면 argv 라 ps · 셸 이력에 보인다 - --token-file <파일> 이나 --token - (stdin)을 써라")
+	tokenFile := fs.String("token-file", "", "서버 토큰을 이 파일에서 읽는다(예: "+serverTokenFile+"). 값이 argv 에 안 실린다")
 	clearToken := fs.Bool("clear-token", false, "저장된 토큰을 지운다")
 	holdOutbox := fs.Bool(holdOutboxFlag, false, "지금 자격증명으로 쌓인 아웃박스 줄이 남아 있어도 서버 주소 · 토큰을 바꾼다. "+
 		"그 줄은 지우지 않고 옛 자격증명에 묶인 채 보류로 남는다(옛 토큰이 철회됐거나 서버에 영영 못 닿을 때만)")
@@ -465,6 +468,15 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 
 	home := homeDir(a.env)
 	path, pathSrc := ConfigPath(a.env, home)
+
+	token, terr := resolveSetupToken(*setToken, *tokenFile, *clearToken, a.stdin, func(f string) ([]byte, error) {
+		return readTokenFile(expandHome(f, home))
+	})
+	if terr != nil {
+		fmt.Fprintf(out, "설정을 저장하지 않았다: %v\n", terr)
+		return 1
+	}
+	*setToken = token
 
 	// ── 저장 갈래 ───────────────────────────────────────────────────────────
 	if strings.TrimSpace(*setURL) != "" || strings.TrimSpace(*setToken) != "" || *clearToken {
@@ -511,6 +523,76 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "\n설정 파일  %s (%s)\n", path, pathSrc)
 	}
 	return 0
+}
+
+// resolveSetupToken 은 fd setup 이 저장할 토큰을 고른다. 순수 함수다(stdin 과 파일 읽기를 받는다).
+//
+// ★ 토큰 값을 argv 에 싣지 않는 길이 정본이다: `--token-file <파일>` 이나 `--token -`(stdin). argv 는 같은 머신의 다른 사용자도
+// ps 로 읽고 셸 이력에 남는다 - `--token "$(cat 파일)"` 도 셸이 펼친 뒤 argv 다. `--token <값>` 은 앞 판과의 호환으로 받는다.
+// 둘을 함께 주면 어느 쪽을 저장했는지 모르므로 거절하고, 파일 · stdin 이 비었으면 거절한다(빈 값이 보고 갈래로 접히면 토큰을 넣었다고
+// 믿는 머신이 토큰 없이 남는다). 오류에 값을 싣지 않는다.
+func resolveSetupToken(flag, file string, clear bool, stdin io.Reader, readFile func(string) ([]byte, error)) (string, error) {
+	fromStdin := flag == "-"
+	file = strings.TrimSpace(file)
+	if file != "" && flag != "" {
+		return "", errors.New("--token 과 --token-file 을 함께 줬다 - 하나만 준다")
+	}
+	if clear && (file != "" || flag != "") {
+		return "", errors.New("--clear-token 과 --token · --token-file 을 함께 줬다 - 하나만 준다")
+	}
+	var raw []byte
+	var src string
+	switch {
+	case fromStdin:
+		if stdin == nil {
+			return "", errors.New("--token - 은 표준 입력에서 토큰을 읽는데 표준 입력이 없다")
+		}
+		b, err := io.ReadAll(io.LimitReader(stdin, maxTokenBytes+1))
+		if err != nil {
+			return "", fmt.Errorf("--token - : 표준 입력을 못 읽었다: %v", err)
+		}
+		raw, src = b, "표준 입력(--token -)"
+	case file != "":
+		b, err := readFile(file)
+		if err != nil {
+			return "", fmt.Errorf("--token-file: %v", err)
+		}
+		raw, src = b, "--token-file 의 파일"
+	default:
+		return flag, nil
+	}
+	if len(raw) > maxTokenBytes {
+		return "", fmt.Errorf("%s 이 토큰으로는 너무 길다(%d 바이트 넘음) - 토큰 한 줄만 둔다", src, maxTokenBytes)
+	}
+	v := strings.TrimSpace(string(raw))
+	if v == "" {
+		return "", fmt.Errorf("%s 이 비었다(공백뿐이다) - 토큰을 넣지 않았다", src)
+	}
+	if strings.ContainsAny(v, "\r\n") {
+		return "", fmt.Errorf("%s 에 줄이 여럿이다 - 토큰 한 줄만 둔다", src)
+	}
+	return v, nil
+}
+
+// maxTokenBytes 는 --token-file · --token - 이 읽는 상한이다. 토큰은 한 줄이다 - 엉뚱한 파일을 통째로 설정에 싣지 않는다.
+const maxTokenBytes = 4096
+
+// readTokenFile 은 --token-file 의 파일을 상한까지 읽는다. 오류에 경로는 싣지만 내용은 안 싣는다.
+func readTokenFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxTokenBytes+1))
+}
+
+// expandHome 은 따옴표로 묶여 셸이 안 펼친 앞머리 ~/ 를 home 으로 바꾼다.
+func expandHome(p, home string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok && home != "" {
+		return filepath.Join(home, rest)
+	}
+	return p
 }
 
 // setupGate 는 fd setup 의 자격증명 관문이다. **계획이 잡은 스냅숏(대상 항목의 옛 주소 · 그 토큰 - SetupSave.OldURL · GateToken)으로

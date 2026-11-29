@@ -164,3 +164,47 @@ func TestComposeServerWithItsTokenStillStarts(t *testing.T) {
 		t.Fatal("토큰 없는 컨테이너 설정(모든 인터페이스 · transition)이 통과했다")
 	}
 }
+
+// TestReadAuthConfigRefusesAnAnonymousLoopbackServerBehindAProxy 는 기동 판정이 **해석한 전송 정책**을 판정에 넘긴다는 것이다(막음:
+// 루프백에 묶고 FD_TLS=proxy · FD_TRUSTED_PROXY 로 프록시 뒤에 둔 무토큰 transition 서버가 bind 주소만 보는 판정을 통과했다). 토큰 ·
+// accounts 는 저마다 혼자서 통과시킨다. 거절 이유에 신뢰 프록시 목록 · 인증서 경로를 싣지 않는다.
+func TestReadAuthConfigRefusesAnAnonymousLoopbackServerBehindAProxy(t *testing.T) {
+	proxy := map[string]string{"FD_TLS": "proxy", "FD_TRUSTED_PROXY": "192.0.2.0/24"}
+	files := map[string]string{"FD_TLS": "files", "FD_TLS_CERT": "/srv/c.pem", "FD_TLS_KEY": "/srv/k.pem"}
+	with := func(base map[string]string, k, v string) map[string]string {
+		m := map[string]string{k: v}
+		for bk, bv := range base {
+			m[bk] = bv
+		}
+		return m
+	}
+	for _, addr := range []string{"127.0.0.1:7420", "localhost:7420", "[::1]:7420"} {
+		for name, vars := range map[string]map[string]string{"proxy": proxy, "files": files} {
+			_, err := readAuthConfig(envMap(vars), addr)
+			if err == nil {
+				t.Errorf("%s · %s: 프록시 · TLS 뒤 무토큰 transition 서버가 통과했다", addr, name)
+				continue
+			}
+			for _, leak := range []string{"192.0.2", "/srv/"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Errorf("%s · %s: 거절이 설정 값 %q 를 싣는다: %v", addr, name, leak, err)
+				}
+			}
+			for _, want := range []string{"FD_TOKEN", "FD_AUTH=accounts"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s · %s: 거절이 %q 를 안 말한다: %v", addr, name, want, err)
+				}
+			}
+			if _, err := readAuthConfig(envMap(with(vars, "FD_TOKEN", "shared")), addr); err != nil {
+				t.Errorf("%s · %s + 토큰이 거절됐다: %v", addr, name, err)
+			}
+			if _, err := readAuthConfig(envMap(with(vars, "FD_AUTH", "accounts")), addr); err != nil {
+				t.Errorf("%s · %s + accounts 가 거절됐다: %v", addr, name, err)
+			}
+		}
+		// 평문 · 프록시 없음 루프백은 지금처럼 뜬다.
+		if _, err := readAuthConfig(envMap(map[string]string{"FD_TLS": ""}), addr); err != nil {
+			t.Errorf("%s · 평문 루프백이 거절됐다: %v", addr, err)
+		}
+	}
+}

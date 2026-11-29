@@ -42,7 +42,7 @@ fd setup
 ## 5. 저장하고 확인한다
 
 ```
-fd setup --url <주소> [--token <토큰>]
+fd setup --url <주소> [--token-file <토큰 파일> | --token -]   # 토큰 값을 argv 에 적지 마라: ps · 셸 이력에 남는다
 fd doctor
 ```
 

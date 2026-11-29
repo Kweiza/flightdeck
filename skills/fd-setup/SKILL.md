@@ -43,7 +43,7 @@ shots at package managers.
 ## 5. Save and confirm
 
 ```
-fd setup --url <url> [--token <token>]
+fd setup --url <url> [--token-file <token file> | --token -]   # never a token value on argv: ps and shell history keep it
 fd doctor
 ```
 

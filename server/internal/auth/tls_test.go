@@ -199,3 +199,69 @@ func TestRequesterKeyGroupsIPv6By64(t *testing.T) {
 		t.Fatal("못 읽은 주소의 키")
 	}
 }
+
+// TestJudgeAnonymousExposureOnlyAllowsPlainLoopbackWithoutProxy 는 무인증 transition 서버가 뜨는 자리를 잠근다: 루프백 bind ·
+// FD_TLS off · 신뢰 프록시 없음 셋이 다 맞을 때만이다(막음: 루프백에 묶고 리버스 프록시 · tailscale serve 가 밖으로 내보내는 배치가
+// bind 주소만 보는 판정을 통과해 무인증 관리자 서버가 밖에 열렸다). 표는 bind × TLS × 신뢰 프록시 × 토큰 × 단계 전부이고, 통과의
+// 근거(토큰 · accounts)와 거절의 겹(bind · proxy 모드 · 신뢰 목록 · files)을 하나씩 따로 잰다.
+func TestJudgeAnonymousExposureOnlyAllowsPlainLoopbackWithoutProxy(t *testing.T) {
+	cidr := netip.MustParsePrefix("192.0.2.0/24")
+	trusted := []netip.Prefix{cidr}
+	policies := []struct {
+		name  string
+		p     TLSPolicy
+		plain bool // off 이고 신뢰 프록시가 없다
+	}{
+		{"off", TLSPolicy{Mode: TLSOff}, true},
+		{"off+신뢰", TLSPolicy{Mode: TLSOff, Trusted: trusted}, false}, // ParseTLS 는 안 만들지만 판정은 겹마다 따로 본다
+		{"proxy", TLSPolicy{Mode: TLSProxy}, false},                  // 신뢰 목록 없이도 proxy 모드 하나로 거절
+		{"proxy+신뢰", TLSPolicy{Mode: TLSProxy, Trusted: trusted}, false},
+		{"files", TLSPolicy{Mode: TLSFiles, CertFile: "/c.pem", KeyFile: "/k.pem"}, false},
+		{"모르는 모드", TLSPolicy{Mode: TLSMode("bogus")}, false},
+	}
+	binds := []struct {
+		addr     string
+		loopback bool
+	}{
+		{"127.0.0.1:7420", true}, {"localhost:7420", true}, {"[::1]:7420", true},
+		{":7420", false}, {"0.0.0.0:7420", false}, {"[::]:7420", false}, {"10.0.0.5:7420", false}, {"no-port", false},
+	}
+	for _, b := range binds {
+		for _, pc := range policies {
+			for _, m := range []Mode{ModeTransition, ModeAccounts} {
+				for _, tok := range []bool{false, true} {
+					refuse, why := JudgeAnonymousExposure(b.addr, pc.p, m, tok)
+					want := m == ModeTransition && !tok && !(b.loopback && pc.plain)
+					if refuse != want {
+						t.Errorf("%s · %s · %s · token=%v: refuse=%v, 기대 %v (%s)", b.addr, pc.name, m, tok, refuse, want, why)
+						continue
+					}
+					if !refuse {
+						if why != "" {
+							t.Errorf("%s · %s: 통과에 이유가 붙었다: %q", b.addr, pc.name, why)
+						}
+						continue
+					}
+					for _, need := range []string{"FD_TOKEN", "FD_AUTH=accounts"} {
+						if !strings.Contains(why, need) {
+							t.Errorf("%s · %s: 거절이 %q 를 안 말한다: %s", b.addr, pc.name, need, why)
+						}
+					}
+					if strings.Contains(why, "192.0.2") || strings.Contains(why, "/c.pem") || strings.Contains(why, "/k.pem") {
+						t.Errorf("%s · %s: 거절 이유에 설정 값이 실렸다: %s", b.addr, pc.name, why)
+					}
+					// 루프백 거절은 왜 막는지를 그 배치로 말한다 - 프록시 뒤면 프록시를, files 면 그 모드를.
+					if b.loopback && (pc.p.Mode == TLSProxy || len(pc.p.Trusted) > 0) && !strings.Contains(why, "신뢰 프록시") {
+						t.Errorf("%s · %s: 프록시 뒤 거절이 프록시를 안 말한다: %s", b.addr, pc.name, why)
+					}
+					if b.loopback && pc.p.Mode == TLSFiles && !strings.Contains(why, "FD_TLS=files") {
+						t.Errorf("%s · %s: files 거절이 그 모드를 안 말한다: %s", b.addr, pc.name, why)
+					}
+					if b.loopback && strings.Contains(why, "루프백 밖") {
+						t.Errorf("%s · %s: 루프백 bind 를 루프백 밖이라 한다: %s", b.addr, pc.name, why)
+					}
+				}
+			}
+		}
+	}
+}

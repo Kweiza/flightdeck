@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -301,8 +303,9 @@ func TestServerStartCarriesTheServerToken(t *testing.T) {
 	if !strings.Contains(start, serverTokenEnsure+" && "+serverTokenEnv+" ") {
 		t.Errorf("fd setup 의 기동이 서버 토큰을 안 싣는다: %s", start)
 	}
-	if client != `fd setup --token "$(cat `+serverTokenFile+`)"` {
-		t.Errorf("이 머신의 세션에 같은 토큰을 넣는 단계가 없다: %+v", p.Steps)
+	// 토큰은 파일 이름으로 넘긴다 - `--token "$(cat …)"` 은 셸이 펼친 뒤 argv(ps · 셸 이력)에 값이 실린다.
+	if client != "fd setup --token-file "+serverTokenFile {
+		t.Errorf("이 머신의 세션에 같은 토큰을 파일로 넣는 단계가 없다: %+v", p.Steps)
 	}
 	// 도커 없는 임시 기동은 루프백에 묶는다 - 토큰 없이 뜰 수 있는 자리다.
 	p = PlanSetup(state(func(s *SetupState) { s.Reachable = false; s.Docker = false }))
@@ -358,5 +361,72 @@ func TestServerTokenEnsureMakesOnePrivateTokenAndKeepsIt(t *testing.T) {
 	cmd.Env = append(os.Environ(), "HOME="+home)
 	if out, _ := cmd.CombinedOutput(); len(out) != 0 {
 		t.Fatalf("한 마디가 무언가를 출력했다(값이 샐 수 있다): %q", out)
+	}
+}
+
+// TestResolveSetupTokenKeepsTheValueOffArgv 는 fd setup 이 토큰을 argv 밖에서 받는 두 길(--token-file · --token -)이다(막음: 기동
+// 안내가 `fd setup --token "$(cat ~/.flightdeck/token)"` 이라 펼친 값이 ps 에 보였다). 겹마다 따로 잰다: 파일 · stdin 을 읽고 끝
+// 줄바꿈을 다듬는다 · 둘을 함께 주거나 --clear-token 과 섞으면 거절 · 비었거나 여러 줄 · 너무 길면 거절 · 오류에 값을 안 싣는다 ·
+// 옛 --token <값> 은 그대로다.
+func TestResolveSetupTokenKeepsTheValueOffArgv(t *testing.T) {
+	const secret = "tok-0123456789abcdef"
+	files := map[string]string{"/t": secret + "\n", "/crlf": secret + "\r\n", "/empty": "", "/blank": " \n\t",
+		"/two": secret + "\nsecond-line\n", "/big": strings.Repeat("a", maxTokenBytes+1)}
+	read := func(f string) ([]byte, error) {
+		v, ok := files[f]
+		if !ok {
+			return nil, fmt.Errorf("open %s: no such file", f)
+		}
+		return []byte(v), nil
+	}
+	ok := []struct {
+		flag, file string
+		stdin      io.Reader
+		want       string
+	}{
+		{"", "/t", nil, secret},
+		{"", " /crlf ", nil, secret},
+		{"-", "", strings.NewReader(secret + "\n"), secret},
+		{"legacy-value", "", nil, "legacy-value"}, // 호환
+		{"", "", nil, ""},                         // 아무것도 안 줬다 - 보고 갈래
+	}
+	for _, c := range ok {
+		got, err := resolveSetupToken(c.flag, c.file, false, c.stdin, read)
+		if err != nil || got != c.want {
+			t.Errorf("flag=%q file=%q: %q %v, 기대 %q", c.flag, c.file, got, err, c.want)
+		}
+	}
+	bad := []struct {
+		flag, file string
+		clear      bool
+		stdin      io.Reader
+		want       string
+	}{
+		{"x", "/t", false, nil, "함께"},
+		{"-", "/t", false, strings.NewReader(secret), "함께"},
+		{"", "/t", true, nil, "--clear-token"},
+		{"-", "", true, strings.NewReader(secret), "--clear-token"},
+		{"x", "", true, nil, "--clear-token"},
+		{"", "/empty", false, nil, "비었다"},
+		{"", "/blank", false, nil, "비었다"},
+		{"-", "", false, strings.NewReader(""), "비었다"},
+		{"-", "", false, nil, "표준 입력이 없다"},
+		{"", "/two", false, nil, "줄이 여럿"},
+		{"", "/big", false, nil, "너무 길다"},
+		{"-", "", false, strings.NewReader(strings.Repeat("b", maxTokenBytes+1)), "너무 길다"},
+		{"", "/missing", false, nil, "--token-file"},
+	}
+	for _, c := range bad {
+		got, err := resolveSetupToken(c.flag, c.file, c.clear, c.stdin, read)
+		if err == nil {
+			t.Errorf("flag=%q file=%q clear=%v: 통과했다(%q)", c.flag, c.file, c.clear, got)
+			continue
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("flag=%q file=%q: 오류가 %q 를 안 말한다: %v", c.flag, c.file, c.want, err)
+		}
+		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "second-line") {
+			t.Errorf("flag=%q file=%q: 오류에 토큰 값이 실렸다: %v", c.flag, c.file, err)
+		}
 	}
 }

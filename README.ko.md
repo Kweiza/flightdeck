@@ -85,7 +85,8 @@ curl -s localhost:7420/healthz
 이미지 이름이 판을 안 타는 고정 이름(`flightdeck:local`)이라 빼면 앞서 지은 옛 이미지로 뜬다.
 둘째 줄은 서버 토큰(공용 토큰 `FD_TOKEN`)을 `~/.flightdeck/token`(0600)에 한 번 만든다(있으면 그대로, 값은 화면에 안 낸다).
 **토큰 없이는 서버가 뜨지 않는다** - 컨테이너는 모든 인터페이스에서 들어서, 빈 `FD_TOKEN` 의 전환 단계 서버는 누구나 붙는 무인증
-관리자가 되기 때문이다(기동이 그 사유와 함께 선다). 이 머신의 세션은 `fd setup --token "$(cat ~/.flightdeck/token)"` 로 같은 값을 갖는다.
+관리자가 되기 때문이다(기동이 그 사유와 함께 선다). 이 머신의 세션은 `fd setup --token-file ~/.flightdeck/token`(또는 stdin 의 `--token -`)으로 같은 값을 갖는다.
+토큰 값을 명령줄에 적지 마라 - argv 는 `ps` · 셸 이력이 읽는다(`--token "$(cat …)"` 도 셸이 펼치면 argv 다).
 
 **2. 플러그인을 설치한다** — 세션을 돌리는 머신마다.
 

@@ -94,7 +94,8 @@ server starts from an old image built earlier.
 The second line creates the server token (the shared token `FD_TOKEN`) once in `~/.flightdeck/token` (0600; kept if it exists, never
 printed). **The server does not start without a token** - the container listens on every interface, and a transition-mode server with an
 empty `FD_TOKEN` would be an unauthenticated admin anyone can reach (startup stops with that reason). Sessions on this machine get the same
-value with `fd setup --token "$(cat ~/.flightdeck/token)"`.
+value with `fd setup --token-file ~/.flightdeck/token` (or `--token -` from stdin) - never put the token itself on the command line,
+where `ps` and shell history can read it; `--token "$(cat …)"` is still the value on argv once the shell expands it.
 
 **2. Install the plugin** — on every machine that runs sessions.
 

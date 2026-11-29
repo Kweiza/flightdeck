@@ -274,3 +274,55 @@ func TestSetupGateMeasuresThePlannedCredential(t *testing.T) {
 		t.Fatalf("관문이 줄을 건드렸다(%d건, err=%v)", len(pend), err)
 	}
 }
+
+// TestSetupSavesATokenFromAFileOrStdin 은 --token-file · --token - 이 실제 명령 길에서 저장까지 가고, 파일의 ~/ 앞머리를 HOME 으로
+// 읽으며, 거절된 입력은 설정을 안 바꾼다는 것이다. 볼 것은 이 서버 주소로 싣는 토큰(TokenFor)이다.
+func TestSetupSavesATokenFromAFileOrStdin(t *testing.T) {
+	h := newHarness(t)
+	env := h.unpinnedEnv(nil)
+	delete(env, "FD_URL")
+	delete(env, "FD_TOKEN")
+	cfgPath, _ := ConfigPath(envOf(env), h.home)
+	stored := func() string {
+		t.Helper()
+		cfg, _, _ := LoadConfig(cfgPath)
+		o, _ := OriginOf("http://x:7420")
+		tf, found, _, _ := cfg.TokenFor(cfgPath, cfg.Servers[0].Name, o)
+		if !found {
+			return ""
+		}
+		return tf.Token
+	}
+	if err := os.MkdirAll(filepath.Join(h.home, ".flightdeck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.home, ".flightdeck", "token"), []byte("from-file-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := h.runEnv(env, "", "setup", "--url", "http://x:7420", "--token-file", "~/.flightdeck/token"); code != 0 {
+		t.Fatalf("--token-file 저장 실패:\n%s", out)
+	}
+	if got := stored(); got != "from-file-token" {
+		t.Fatalf("--token-file 의 값이 저장되지 않았다: %q", got)
+	}
+	code, out := h.runEnv(env, "from-stdin-token\n", "setup", "--token", "-")
+	if code != 0 {
+		t.Fatalf("--token - 저장 실패:\n%s", out)
+	}
+	if got := stored(); got != "from-stdin-token" {
+		t.Fatalf("--token - 의 값이 저장되지 않았다: %q", got)
+	}
+	if strings.Contains(out, "from-stdin-token") {
+		t.Errorf("저장 출력에 토큰 값이 나왔다:\n%s", out)
+	}
+	// 거절된 입력은 아무것도 안 바꾼다 - 빈 stdin 이 보고 갈래로 접혀 「저장했다」고 믿게 하지 않는다.
+	if code, out := h.runEnv(env, "", "setup", "--token", "-"); code == 0 || !strings.Contains(out, "저장하지 않았다") {
+		t.Fatalf("빈 stdin 이 통과했다(%d):\n%s", code, out)
+	}
+	if code, out := h.runEnv(env, "", "setup", "--token-file", filepath.Join(h.home, "nope")); code == 0 {
+		t.Fatalf("없는 파일이 통과했다:\n%s", out)
+	}
+	if got := stored(); got != "from-stdin-token" {
+		t.Fatalf("거절된 입력이 저장된 토큰을 바꿨다: %q", got)
+	}
+}
