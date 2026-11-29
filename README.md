@@ -293,15 +293,22 @@ first admin while there are none. The order is **confirm that every device conne
 token, and only then invite a second person**. Done the other way round, entries that a session you did not reopen wrote with the
 shared token stay in its outbox with 401. None of the commands below put a token value on the screen or on a command line.
 
-**Prerequisites.** The server and the plugin on every device are 0.62 or later (`/fd-update`, and update the plugin on each device):
-signup, device approval, the admin screen and `fd login` arrive in that version. The board's `fd=` field, the `requests by principal` line
-of `fd doctor`, the start-up judgment of a narrowed ledger (step 6 below) and the refusal of `fd setup --token*` over a device token
-arrive in the version that carries this section: with an older server that line of `fd doctor` says `not reported by the server
-(older build)`, and an older board says `fd=unknown`. The server's `/healthz` says `"auth_mode":"transition"`. `fdc` and `fdwhere` below are the shell
+**Prerequisites - two versions.** Steps 1-5 need the server and the plugin on every device at 0.62 or later (`/fd-update`, and update
+the plugin on each device): signup, device approval, the admin screen and `fd login` arrive in that version. **From the narrowing of step
+6 on, the server must be the version that carries this section.** The start-up judgment that keeps a narrowed ledger from starting
+without `FD_AUTH` (the ledger's auth-mode marker) arrives there: a 0.62 server also starts with `FD_AUTH=accounts` and its `/healthz`
+says `"auth_mode":"accounts"`, but it writes no marker, so a later start without `FD_AUTH` quietly reopens the transition stage. The
+check line before step 6 measures the running server. The board's `fd=` field, the `requests by principal` line of `fd doctor` and the
+refusal of `fd setup --token*` over a device token arrive in that version too: with an older server that line of `fd doctor` says
+`not reported by the server (older build)`, and an older board says `fd=unknown`. The server's `/healthz` says `"auth_mode":"transition"`. `fdc` and `fdwhere` below are the shell
 functions of step 5 of the preparation in "Running on Postgres" (they work as they are for a container on a SQLite ledger too). The
 selection file is `/etc/flightdeck/compose.env`: on a SQLite ledger without one, create the first directory of preparation step 2
-(`/etc/flightdeck`) and write a new file in it. If only the switched-off file (`.off`) exists you are in the middle of an upgrade; finish
-that first.
+(`/etc/flightdeck`) and write a new file in it. A SQLite ledger's selection file has no overlay line (`COMPOSE_FILE`): `fd-update` and
+the upgrade tell a Postgres ledger by that line (the file merely existing is not enough), and if you later move to Postgres, preparation
+step 4 carries this file's lines into the switched-off file. If only the switched-off file (`.off`) exists you are in the middle of an
+upgrade; finish that first. Every `fdwhere` in this section runs inside a subshell `( … )`: `fdwhere` reads the running server's shared
+token into the shell, and `fd whoami` or a session started from a shell that kept it goes with the shared token instead of the device
+token.
 
 **1. Transport and address (container).** The container listens on every interface (`:7420`), so in plain text it does not start in
 `accounts` (start-up stops with the reason). Where a reverse proxy in front terminates TLS, open it with `FD_TLS=proxy`. First make every
@@ -316,7 +323,7 @@ read -rs T; printf '%s\n' "$T" | fd setup --url https://fd.example.internal:7420
 
 Then, while writes are paused, write `FD_TLS=proxy` and `FD_TRUSTED_PROXY=<CIDR>` (the address the proxy connects from: even a proxy on
 the host reaches the container from the Docker bridge's gateway address) into the selection file and restart with
-`fdwhere && (cd "$w" && fdc -p "$p" up -d --build)`. If `fd whoami` on each device still answers, it worked; a 403 `transport_refused`
+`(fdwhere && cd "$w" && fdc -p "$p" up -d --build)`. If `fd whoami` on each device still answers, it worked; a 403 `transport_refused`
 means the trusted CIDR or the proxy's header overwrite needs fixing. For the server to listen with TLS itself use `FD_TLS=files`
 (`FD_TLS_CERT` and `FD_TLS_KEY` are paths inside the container, so they need their own mount): after that restart the plain address no
 longer answers, so drain each device's outbox first (`fd status` and `fd doctor` of step 5) and move the addresses after the restart.
@@ -333,7 +340,11 @@ On a fresh empty ledger, `fd admin bootstrap --login <name>` on the server host 
 this machine's shared token and works only while there are no admins). Either way, enter that code (once, one hour) at
 `<server address>/login` in a browser, then on `/admin` issue a password reset link for your own account, open it and set a password.
 
-**3. A device token on each device (the server host included).**
+**3. A device token on each device (the server host included).** **First remove `FD_TOKEN` from the client environment.** If your
+shell profile or the env of the Claude Code settings carries `FD_TOKEN`, take it out and open a new terminal (also close a shell where
+`fdwhere` ran outside a subshell: it reads the running server's shared token into that shell). The environment wins over the stored
+device token, so if it stays, everything started from that environment goes with the shared token, starting with the `fd whoami` below
+(the `토큰` (token) line of `fd whoami` says where it read it; `fd setup` warns too). In that new terminal:
 
 ```bash
 fd login
@@ -341,11 +352,9 @@ fd whoami
 ```
 
 Type the code shown in the terminal at `<server address>/device` in the browser. When `fd whoami` says `주체 device · 계정 <name>` (principal
-device, account), the token is in place (these diagnostic lines are Korean in every language setting). Then, in this order:
+device, account) and its `토큰` line is not `FD_TOKEN 환경변수` (the FD_TOKEN environment variable), the token is in place (these
+diagnostic lines are Korean in every language setting). Then, in this order:
 
-- **Remove `FD_TOKEN` from the client environment first.** If your shell profile or the env of the Claude Code settings carries
-  `FD_TOKEN`, take it out. The environment wins over the stored device token, so anything started from that environment keeps going
-  with the shared token (the `토큰` (token) line of `fd whoami` says where it read it; `fd setup` warns too).
 - **Close and reopen every Claude Code window on that device.** An MCP server reads its credential when it starts: the MCP of a window
   left open keeps writing with the shared token until the window closes.
 - **Check from inside a reopened window.** Run `fd whoami` in that session's shell and see that the server, account and device are the
@@ -382,11 +391,21 @@ each `fd doctor` counts once itself). If they grow, something still arrives with
 in the environment, an old board, a script). **A count of 0 does not prove that no idle old MCP is left**: it may simply not have called
 in the meantime. That is why reopening the windows in step 3 is the procedure and this count only an aid.
 
-**6. Narrow.** Put the line `FD_AUTH=accounts` in the selection file (if there is already an `FD_AUTH=` line, change that line). Then
-restart; `unset FD_AUTH` drops the current value (empty) that `fdwhere` read, so that the selection file decides:
+**6. Narrow.** First measure that the running server is a version that knows the start-up judgment of a narrowed ledger (the marker;
+see the prerequisites). The marker shipped in the same version as `requests by principal`: a server that does not report those counts
+(`not reported by the server (older build)`) does not know the marker either, and an unread count leaves the version unknown. On this
+device:
 
 ```bash
-fdwhere && unset FD_AUTH && (cd "$w" && fdc -p "$p" up -d --build)
+fd doctor | grep -Eq '(주체별 요청 수|requests by principal)  [a-z_]+ [0-9]' && echo 'go on to step 6' || echo 'stop - the running server is a version without the marker, or the counts could not be read: bring the server up to date with /fd-update and start again from step 5'
+```
+
+Go on only after `go on to step 6`. Put the line `FD_AUTH=accounts` in the selection file (if there is already an `FD_AUTH=` line, change
+that line). Then restart; when the selection file has an `FD_AUTH=` line, `fdwhere` does not put the running server's value into the
+shell, so the selection file decides (the up line of `/fd-update` makes the same judgment):
+
+```bash
+(fdwhere && cd "$w" && fdc -p "$p" up -d --build)
 ```
 
 For `fd serve` outside a container, add `FD_AUTH=accounts` to the start command. When the `/healthz` of the server address says
@@ -403,38 +422,65 @@ step 7.** Those are entries that a session you did not reopen queued during the 
 nor quarantined. Roll back explicitly ("Rolling back"), send them once with the shared-token replay of step 5, reopen that window and
 do step 6 again.
 
-**7. Rotate the shared token.** Keep the old value in a file next to it until the checks of step 8 are done. Pass the new value only to
-the server's start command: with `unset FD_TOKEN`, `fdc` reads the server token file:
+**7. Rotate the shared token.** Keep the old value in a file next to it (`token.old`) until the checks of step 8 are done. Pass the new
+value only to the server's start command: with `unset FD_TOKEN`, `fdc` reads the server token file. The block is a subshell under
+`set -eu`, so if the new value cannot be made it stops without restarting. After the restart it compares the running server's
+`FD_TOKEN` with the new token file by fingerprint (sha256), never printing the value. If `token.old` already exists it carries on with
+the earlier rotation (it does not make yet another value):
 
 ```bash
-(umask 077 && cp ~/.flightdeck/token ~/.flightdeck/token.old && openssl rand -hex 32 > ~/.flightdeck/token.new && mv ~/.flightdeck/token.new ~/.flightdeck/token)
-fdwhere && unset FD_AUTH FD_TOKEN && (cd "$w" && fdc -p "$p" up -d --build)
+( set -eu
+  d=$HOME/.flightdeck; umask 077
+  fp() { printf '%s' "$1" | openssl dgst -sha256; }
+  if [ -e "$d/token.old" ]; then echo "7: carrying on with the earlier rotation ($d/token.old exists - it goes only after step 8)"; else cp "$d/token" "$d/token.old"; fi
+  if [ "$(fp "$(cat "$d/token")")" = "$(fp "$(cat "$d/token.old")")" ]; then
+    openssl rand -hex 32 > "$d/token.new"; [ -s "$d/token.new" ]; mv "$d/token.new" "$d/token"
+  fi
+  fdwhere || exit 1
+  unset FD_TOKEN
+  cd "$w"; fdc -p "$p" up -d --build
+  run=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}')
+  run=$(printf '%s\n' "$run" | sed -n 's/^FD_TOKEN=//p')
+  if [ "$(fp "$run")" != "$(fp "$(cat "$d/token")")" ]; then echo '7: the running server FD_TOKEN is not the value of the new token file - do not go on to step 8' >&2; exit 1; fi
+  echo '7 done: the running server came up with the new shared token (the fingerprints match)'
+)
 ```
 
 For `fd serve` outside a container, restart it with `FD_AUTH=accounts FD_TOKEN="$(cat ~/.flightdeck/token)"`. The old value left in the
 shared slot of each device's `config.json` no longer works anywhere (no need to delete it: the devices go with their device tokens).
 
 **8. After the swap.** In a new shell (open a new terminal), see that a restart driven by the selection file alone still comes up in
-`accounts`. If the line is missing the server refuses to start; neither way opens the transition stage:
+`accounts`. If the line is missing the server refuses to start; neither way opens the transition stage. The shell's `FD_AUTH` is
+cleared (even if `fdwhere` carried it) so only the selection file is left:
 
 ```bash
-fdwhere && unset FD_AUTH FD_TOKEN && (cd "$w" && fdc -p "$p" up -d --build --force-recreate --no-deps flightdeck)
+(fdwhere && unset FD_TOKEN FD_AUTH && cd "$w" && fdc -p "$p" up -d --build --force-recreate --no-deps flightdeck)
 ```
 
-Then, on the server host, try four credentials against a protected API. First set `u` to the server address (for example
-`u=https://fd.example.internal:7420`; if the system does not trust the certificate of `files`, add `--cacert <certificate>` to curl).
-The response bodies are discarded and only the status numbers are printed:
+Then, on the server host, try four credentials against a protected API of **the same server**. First set `u` to the server address
+(for example `u=https://fd.example.internal:7420`; if the system does not trust the certificate of `files`, add `--cacert <certificate>`
+to the curl in the block). The response bodies are discarded and only the status numbers are printed. The block deletes `token.old`
+only when the old shared token, the new shared token and no token are all 401 and `fd whoami` of this device at the same address
+(`FD_URL="$u"`) says `주체 device` (the owner's device, 200); if anything else, it stops without deleting:
 
 ```bash
-fdst() { curl -s -o /dev/null -w "$1 %{http_code}\n" -K - "$u/api/v1/whoami"; }
-printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.flightdeck/token.old)" | fdst old-shared
-printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.flightdeck/token)" | fdst new-shared
-: | fdst no-token
-fd whoami
-rm ~/.flightdeck/token.old
+( set -eu
+  : "${u:?set u to the server address}"
+  d=$HOME/.flightdeck
+  unset FD_TOKEN
+  st() { curl -s -o /dev/null -w '%{http_code}' -K - "$u/api/v1/whoami"; }
+  old=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$d/token.old")" | st)
+  new=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$d/token")" | st)
+  none=$(: | st)
+  echo "old-shared $old · new-shared $new · no-token $none"
+  if [ "$old" != 401 ] || [ "$new" != 401 ] || [ "$none" != 401 ]; then echo '8: not all three are 401 - token.old stays' >&2; exit 1; fi
+  me=$(FD_URL="$u" fd whoami)
+  if ! printf '%s\n' "$me" | grep -q '^주체 device '; then echo '8: this device does not read as device at the same address - token.old stays' >&2; exit 1; fi
+  rm "$d/token.old"
+  echo '8 done: on the same server the old shared, new shared and no token are 401 and this device is device - token.old deleted'
+)
 ```
 
-It is done when `old-shared`, `new-shared` and `no-token` are all 401 and `fd whoami` says `주체 device` (the owner's device, 200).
 `printf` (a shell builtin) hands the token to curl through its config on standard input (`-K -`), so it never sits on a command line.
 
 **9. A second person.** Before the invitation, if you use the board, have the second person check from their own tailnet login device
@@ -463,7 +509,7 @@ to the start command. That start writes the marker back to `transition`, after w
 as it does today. Device tokens keep working, and if you rotated in step 7 only the new value works as the shared principal.
 
 **Failure rehearsal (do it once on a deployment's first move).** Deliberately leave one window unreopened, stop the server
-(`(cd "$w" && fdc -p "$p" stop flightdeck)`) and leave one judgment from that window: it is queued in the outbox with the shared token.
+(`(fdwhere && cd "$w" && fdc -p "$p" stop flightdeck)`) and leave one judgment from that window: it is queued in the outbox with the shared token.
 Narrow and start as in step 6, and `fd doctor` on that device counts the entry as one under another credential (the point where the
 move stops). Roll back and do the shared-token replay of step 5: exactly one judgment lands in the ledger and pending drops to 0.
 `TestCutoverRehearsalReplaysTheOldWriteExactlyOnce` in `cmd/fd` measures the same flow.
@@ -526,14 +572,17 @@ sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck /var/backups
 : '4. Write the choice down in the selection file. No passwords in it, only locations and names. Which ledger it is (the
    deployment name FD_PG_INSTANCE - the names of the db container and both volumes - and, if you change it, the database
    name FD_PG_DATABASE) lives only in this file. Write it under its switched-off name (.off): switching it on is one step of
-   starting or upgrading below.'
-cat > /etc/flightdeck/compose.env.off <<'EOF'
+   starting or upgrading below. If a SQLite ledger narrowed to the accounts stage already has a selection file (FD_AUTH, FD_TLS …
+   without an overlay line), its lines are carried over too - upgrade step 7 swaps this file in when it switches on.'
+{ cat <<'EOF'
 COMPOSE_FILE=compose.yaml:compose.postgres.yaml
 FD_PG_INSTANCE=flightdeck
 FD_PG_SERVER_PGPASS_HOST=/etc/flightdeck/server.pgpass
 FD_PG_BACKUP_PGPASS_HOST=/etc/flightdeck/backup.pgpass
 FD_BACKUP_HOST=/var/backups/flightdeck
 EOF
+  grep -sv '^COMPOSE_FILE=' /etc/flightdeck/compose.env || :
+} > /etc/flightdeck/compose.env.off
 
 : '5. Keep these in your shell config. fdc is the head that calls compose; fdrepos reads the repository mounts of the
    running server into FD_REPOS…FD_REPOS4, and fdwhere also reads its compose project (p) and directory (w) into this
@@ -541,7 +590,8 @@ EOF
 fdc() {
   if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
   fdct="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null || :)}"
-  case " $* " in *" up "*|*" config "*) if [ -z "$(printf '%s' "$fdct" | tr -d '[:space:]')" ] && [ "${FD_AUTH-}" != accounts ]; then echo 'FD_TOKEN 이 비었고(공백뿐도) FD_AUTH 가 accounts 가 아니다 - 이대로 렌더 · 기동하면 서버가 공용 토큰 없이(무인증으로) 뜬다: 서버가 도는 동안이면 fdwhere 로 읽고, 내린 뒤 새 셸이면 export FD_AUTH=<1 이 낸 값> 뒤 서버 토큰을 read -rs FD_TOKEN && export FD_TOKEN 으로 준다(값은 화면에 안 뜬다, README 「다시 돌 때(새 셸)」)' >&2; return 1; fi ;; esac
+  fdca="${FD_AUTH-$(sed -n 's/^FD_AUTH=//p' "${FDC_ENV:-/etc/flightdeck/compose.env}" 2>/dev/null | tail -n 1)}"
+  case " $* " in *" up "*|*" config "*) if [ -z "$(printf '%s' "$fdct" | tr -d '[:space:]')" ] && [ "$fdca" != accounts ]; then echo 'FD_TOKEN 이 비었고(공백뿐도) 인증 단계(셸의 FD_AUTH, 없으면 선택 파일의 FD_AUTH= 줄)가 accounts 가 아니다 - 이대로 렌더 · 기동하면 서버가 공용 토큰 없이(무인증으로) 뜬다: 서버가 도는 동안이면 fdwhere 로 읽고, 내린 뒤 새 셸이면 1 이 export FD_AUTH=… 를 냈을 때만 그 값을 주고 서버 토큰을 read -rs FD_TOKEN && export FD_TOKEN 으로 준다(값은 화면에 안 뜬다, README 「다시 돌 때(새 셸)」)' >&2; return 1; fi ;; esac
   FD_TOKEN="$fdct" \
   FD_UID="${FD_UID:-$(id -u)}" FD_GID="${FD_GID:-$(id -g)}" \
   COMPOSE_ENV_FILES="${FDC_ENV:-$([ ! -e /etc/flightdeck/compose.env ] || echo /etc/flightdeck/compose.env)}" docker compose "$@"
@@ -556,7 +606,7 @@ fdwhere() {
   unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4 FD_TOKEN FD_AUTH
   fdp=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project"}}') && fdw=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}') && [ -n "$fdp" ] && [ -d "$fdw" ] &&
     fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$(printf '%s' "$fdtok" | tr -d '[:space:]')" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나(공백뿐도) 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
-    fdrepos && export FD_TOKEN="$fdtok" FD_AUTH="$fdauth" && p=$fdp w=$fdw && echo "running server (give again in a new shell): p='$p' w='$w' · auth mode (give again in a new shell): export FD_AUTH='$FD_AUTH' · FD_TOKEN is read into this shell (not printed - in a new shell, the read line of \"Running it again\")"
+    fdrepos && export FD_TOKEN="$fdtok" && if [ -n "$fdauth" ] && ! grep -qs '^FD_AUTH=' /etc/flightdeck/compose.env; then export FD_AUTH="$fdauth"; else unset FD_AUTH; fi && p=$fdp w=$fdw && echo "running server (give again in a new shell): p='$p' w='$w' · auth mode: ${FD_AUTH:+give again in a new shell export FD_AUTH=}${FD_AUTH:-the selection file decides (not handed over from the shell)} · FD_TOKEN is read into this shell (not printed - in a new shell, the read line of \"Running it again\")"
 }
 ```
 
@@ -583,13 +633,19 @@ fdwhere() {
   again what their last line printed.
 - `fdwhere` also reads the running server's `FD_TOKEN` and `FD_AUTH` into this shell (`export`, never printed), so the up after
   the down (`fdc up`) starts with the same token and auth mode. An empty `FD_TOKEN` (whitespace only too - the server refuses to
-  start with one; when the auth mode is not `accounts`) stops it - bringing that up would start the server unauthenticated. The
-  auth mode is not a secret, so the last line prints it (`export FD_AUTH='…'`). To carry on in a new shell, run `fdwhere` again
+  start with one; when the auth mode is not `accounts`) stops it - bringing that up would start the server unauthenticated.
+  `FD_AUTH` goes into the shell only when it has a value and the selection file has no `FD_AUTH=` line: when it is empty or the file
+  has that line, the shell's value is cleared and the selection file decides (the default `transition` without one). Shell values
+  come before the selection file (empty ones too), so carrying it would let the running server's old value beat a stage written into
+  the file (the same text as the up line of `fd-update`). The auth mode is not a secret, so the last line prints it (`export FD_AUTH=…`
+  when carried, otherwise that the selection file decides). To carry on in a new shell, run `fdwhere` again
   while the server runs, or once it is down give them with the read line of "Running it again (in a new shell)" below.
 - On `up` and `config` (the two commands that render the server's settings) `fdc` does not call compose when `FD_TOKEN` (the
-  shell value, else `~/.flightdeck/token`) is empty (or whitespace only) and `FD_AUTH` is not `accounts`, and prints what to
+  shell value, else `~/.flightdeck/token`) is empty (or whitespace only) and the auth mode is not `accounts`, and prints what to
   give - `fdc up` in a new shell without the two values after the server is down would start it in the transition mode with no
-  shared token (an unauthenticated admin). `ps`, `down`, `run`, `build` and the rest are called as they are.
+  shared token (an unauthenticated admin). The auth mode is read in the order compose reads it: the shell's `FD_AUTH` (empty too),
+  else the `FD_AUTH=` line of the selection file (the switched-off file too when `FDC_ENV` picks it) - so the accounts stage that
+  `fdwhere` left to that line, without handing it over from the shell, passes as well. `ps`, `down`, `run`, `build` and the rest are called as they are.
 - The mounts read **one line of docker's output as one path** and fill the slots in order - a path with a space
   (`/repos/team one`) is one path too. `set -- $(…)`, which splits on blanks, would cut that path in two and mount two paths
   that do not exist. More than four lines (there are four slots) would drop the fifth on silently, so the read stops
@@ -683,10 +739,10 @@ fdwhere
   on=/etc/flightdeck/compose.env; off=$on.off; mark=$HOME/.flightdeck/fd.db.moved-to-postgres
   : "${FD_REPOS:?run step 1 first (in a new shell, give its last two lines again)}"
   unset FDC_ENV
-  if [ -e "$on" ] && [ ! -e "$mark" ]; then
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on" && [ ! -e "$mark" ]; then
     echo "the selection file ($on) is on but there is no move marker - before the move, rename it to $off and run again" >&2; exit 1
   fi
-  if [ ! -e "$on" ]; then
+  if ! grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     if [ ! -e "$mark" ]; then
       : "${p:?run step 1 first}" "${w:?run step 1 first}"
       : '2. Take it down from the directory of the old version and check that no container of that project is left (hand-run
@@ -759,7 +815,12 @@ SQL
     done
     echo "7: the server here has already run - it wrote to this ledger, so no compare with SQLite, and the settings that created that server and db are the same as now"
   fi
-  if [ ! -e "$on" ]; then mv -n "$off" "$on"; [ -e "$on" ]; [ ! -e "$off" ]; fi
+  if ! grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
+    : 'Switch on. If a SQLite ledger selection file (accounts-stage lines) exists, swap it only when the switched-off file holds all of its lines - preparation step 4 carries them over.'
+    left=$(grep -svxF -f "$off" "$on" || :)
+    if [ -n "$left" ]; then echo "7: the selection file ($on) has lines the switched-off file ($off) lacks - switching on would lose them: copy them into $off and paste again - the lines: $left" >&2; exit 1; fi
+    mv -f "$off" "$on"; [ -e "$on" ]; [ ! -e "$off" ]
+  fi
   unset FDC_ENV
   echo "7 done: selection file on"
   : '8. Start on the Postgres ledger. It worked if the board shows the moved items.'
@@ -819,8 +880,8 @@ curl -s localhost:7420/healthz
   mounts are enough). Running step 1 again cannot read them and clears them: give the two lines. Then paste the 2-8 block.
   Without the repository mounts the block stops; step 8 starts the server with them, so give the values step 1 read.
   **Give the server token and auth mode again too** - the values step 1's `fdwhere` read into that shell are not in the new
-  one, and without them step 8's `fdc up` stops (the gate of `fdc` above). Give the auth mode as the `export FD_AUTH='…'` step 1
-  printed, and the token with a read line that does not show the value (in the `accounts` mode no token is needed):
+  one, and without them step 8's `fdc up` stops (the gate of `fdc` above). Give the auth mode as the `export FD_AUTH=…` step 1
+  printed, if it printed one (not when it said the selection file decides), and the token with a read line that does not show the value (in the `accounts` mode no token is needed):
   `[ "${FD_AUTH-}" = accounts ] || { printf 'FD_TOKEN: ' >&2; read -rs FD_TOKEN; echo >&2; export FD_TOKEN; }`
 - After the move the SQLite ledger (`fd.db` and its side files) may stay where it is: the marker blocks it on the SQLite
   side. To tidy up (optional), with the server down, move `fd.db`, `fd.db-wal` and `fd.db-shm` to other names in the same
@@ -830,7 +891,7 @@ curl -s localhost:7420/healthz
   there, `migrate` with the override sees an `fd.db` left there as a ledger that was never moved and refuses, and once the
   original is gone, `migrate` started without the override creates a new, empty SQLite ledger in that place. Leave the marker
   after checking that the original matches what was moved; moving the original out (optional) comes after that:
-  `( set -eu; unset FDC_ENV; [ -e /etc/flightdeck/compose.env ] || export FDC_ENV=/etc/flightdeck/compose.env.off; fdc run --rm migrate migrate verify --from /data/fd.db; touch ~/.flightdeck/fd.db.moved-to-postgres )`
+  `( set -eu; unset FDC_ENV; grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' /etc/flightdeck/compose.env || export FDC_ENV=/etc/flightdeck/compose.env.off; fdc run --rm migrate migrate verify --from /data/fd.db; touch ~/.flightdeck/fd.db.moved-to-postgres )`
 - **If both ledgers have already been written to separately** (a SQLite server wrote to the old ledger after the move, for
   example), take both servers down and **delete neither ledger**. `verify --from` lists the rows that differ by primary
   key; a person decides which side to keep. There is no merge command.
@@ -875,7 +936,7 @@ the upgrade block again (step 3 carries the raise on).
      Postgres ledger.'
   on=/etc/flightdeck/compose.env
   unset FDC_ENV
-  if [ -e "$on" ]; then echo 'the selection file is on - this is not the branch for it ("Going back within 72 hours")' >&2; exit 1; fi
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo 'the selection file layers the Postgres overlay (it is on) - this is not the branch for it ("Going back within 72 hours")' >&2; exit 1; fi
   export FDC_ENV="$on.off"; [ -f "$FDC_ENV" ]
   up=$(docker ps -q --filter label=com.docker.compose.service=flightdeck)
   if [ -n "$up" ]; then echo 'a server is running - take it down in its project, then measure again' >&2; exit 1; fi
@@ -914,7 +975,7 @@ ledger, move them back next to it by hand if you need one for `fd migrate --roll
   : 'B. Go back to SQLite.'
   on=/etc/flightdeck/compose.env
   unset FDC_ENV
-  if [ -e "$on" ]; then echo 'the selection file is on - this is not the branch for it ("Going back within 72 hours")' >&2; exit 1; fi
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo 'the selection file layers the Postgres overlay (it is on) - this is not the branch for it ("Going back within 72 hours")' >&2; exit 1; fi
   : "${FD_REPOS:?give again the repository mount line from the upgrade step 1}"
   export FDC_ENV="$on.off"; [ -f "$FDC_ENV" ]
   fdc down
@@ -972,7 +1033,7 @@ fdwhere
   : "${p:?run step 1 first}" "${w:?run step 1 first}" "${FD_REPOS:?run step 1 first}"
   unset FDC_ENV
   cd "$w"
-  if [ -e "$on" ]; then
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     : 'Only the file this run writes goes into the place of the ledger: if an earlier run left one, do not start.'
     for s in '' -wal -shm -journal; do
       if [ -e "$d/fd-back.db$s" ]; then echo "$d/fd-back.db$s from an earlier run is still there - move it to a side name, then run again" >&2; exit 1; fi
@@ -1002,9 +1063,15 @@ fdwhere
   fi
   fdc -p "$p" run --rm migrate migrate verify --from /data/fd-back.db --exported
   echo "4 done: the exported file matches the ledger now"
-  : '5. Switch the selection file off and take the Postgres layer down. Left on, the next update or restart would layer
-     Postgres again.'
-  if [ -e "$on" ]; then mv -n "$on" "$off"; [ ! -e "$on" ]; fi
+  : '5. Switch the Postgres overlay of the selection file off and take the Postgres layer down. Left on, the next update or
+     restart would layer Postgres again. The switched-off file is the switched-on file as it was, and the selection file keeps
+     only the lines outside the overlay (COMPOSE_FILE, FD_PG_*, FD_BACKUP_HOST) - the accounts-stage lines FD_AUTH, FD_TLS … -
+     so the SQLite ledger starts with them too.'
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
+    grep -Ev '^(COMPOSE_FILE|FD_PG_[A-Z0-9_]*|FD_BACKUP_HOST)=' "$on" > "$on.sqlite" || :
+    mv -n "$on" "$off"; [ ! -e "$on" ]
+    if [ -s "$on.sqlite" ]; then mv -n "$on.sqlite" "$on"; else rm -f "$on.sqlite"; fi
+  fi
   export FDC_ENV="$off"
   fdc -p "$p" down
   unset FDC_ENV
@@ -1048,7 +1115,7 @@ fdwhere
   them. In a new shell, give step 1's last two lines and the server token (the read line of "Running it again (in a new shell)")
   again (with the server down, step 1 reads nothing). If step 6 put the file in place and step 7 stopped, the block says so and stops: run only step 7
   again. To give up the rollback when step 4 stops, switch the selection file on again
-  (`mv -n /etc/flightdeck/compose.env.off /etc/flightdeck/compose.env`), start the Postgres ledger again with
+  (`mv -f /etc/flightdeck/compose.env.off /etc/flightdeck/compose.env` - the switched-off file holds every line of the switched-on one), start the Postgres ledger again with
   `(cd "$w" && fdc -p "$p" up -d --build)`, then move the remaining `fd-back.db` to a side name.
 - **If there is no server container** and step 1 cannot read anything (the upgrade's step 8 stopped before creating the
   server), give `w=$PWD` from where the upgrade ran and that directory's project

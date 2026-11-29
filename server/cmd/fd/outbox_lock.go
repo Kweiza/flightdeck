@@ -4,7 +4,16 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/filelock"
 )
+
+// 잠금 원시 함수는 internal/filelock 한 벌이다(플랫폼마다 갈리는 것은 그 패키지 안의 두 함수뿐이다). 원장의 서버 잠금
+// (store.HoldServerLock)도 같은 것을 쓴다.
+const queueLockSupported = filelock.Supported
+
+func tryQueueLock(f *os.File) (bool, error) { return filelock.TryLock(f) }
+func unlockQueue(f *os.File)                { filelock.Unlock(f) }
 
 // 큐 하나에 대한 **프로세스 간** 배타 잠금이다.
 //

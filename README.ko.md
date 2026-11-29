@@ -268,13 +268,18 @@ fd logout                                    # 서버에서 이 기기를 철회
 기기가 기기 토큰으로 붙은 것을 확인하고, 좁히고, 공용 토큰을 바꾼 뒤에 둘째 사람을 초대한다**이다. 거꾸로 가면 다시 열지 않은
 세션이 공용 토큰으로 쓴 줄이 401 로 아웃박스에 남는다. 아래 명령은 토큰 값을 화면 · 명령줄 인자에 싣지 않는다.
 
-**전제.** 서버와 모든 기기의 플러그인이 0.62 이상이다(`/fd-update`, 기기마다 플러그인 갱신) - 가입 · 기기 승인 · 관리 화면과
-`fd login` 이 그 판부터다. 보드의 `fd=` 칸, `fd doctor` 의 「주체별 요청 수」, 좁힌 원장의 기동 판정(아래 6), 기기 토큰을 덮는
-`fd setup --token*` 의 거절은 이 절이 실린 판부터다 - 옛 판 서버면 `fd doctor` 가 「서버가 안 낸다(옛 판)」를, 옛 판 보드면
-`fd=unknown` 을 낸다. 서버 `/healthz` 가 `"auth_mode":"transition"` 이다. 아래의 `fdc` · `fdwhere` 는 「Postgres 로 띄우기」 준비
+**전제 - 판이 둘이다.** 1-5 는 서버와 모든 기기의 플러그인이 0.62 이상이면 된다(`/fd-update`, 기기마다 플러그인 갱신) - 가입 ·
+기기 승인 · 관리 화면과 `fd login` 이 그 판부터다. **6 의 좁히기부터는 서버가 이 절이 실린 판이어야 한다.** 좁힌 원장을 `FD_AUTH`
+없이 띄우지 않는 기동 판정(원장의 인증 단계 표지)이 그 판부터다 - 0.62 서버도 `FD_AUTH=accounts` 로 뜨고 `/healthz` 가
+`"auth_mode":"accounts"` 를 내지만 표지를 안 적어, 그 뒤 `FD_AUTH` 가 빠진 기동이 말없이 전환 단계로 연다. 6 앞의 확인 줄이 도는
+서버를 잰다. 보드의 `fd=` 칸, `fd doctor` 의 「주체별 요청 수」, 기기 토큰을 덮는 `fd setup --token*` 의 거절도 그 판부터다 - 옛 판
+서버면 `fd doctor` 가 「서버가 안 낸다(옛 판)」를, 옛 판 보드면 `fd=unknown` 을 낸다. 서버 `/healthz` 가 `"auth_mode":"transition"` 이다. 아래의 `fdc` · `fdwhere` 는 「Postgres 로 띄우기」 준비
 5 의 셸 함수다(SQLite 원장의 컨테이너에도 그대로 쓴다). 선택 파일은 `/etc/flightdeck/compose.env` 다 - SQLite 원장이라 없으면
-준비 2 의 첫 디렉토리(`/etc/flightdeck`)를 만들고 그 안에 새로 쓴다. 꺼 둔 파일(`.off`)만 있으면 업그레이드 도중이다 - 그것부터
-끝낸다.
+준비 2 의 첫 디렉토리(`/etc/flightdeck`)를 만들고 그 안에 새로 쓴다. SQLite 원장의 선택 파일에는 덮개 줄(`COMPOSE_FILE`)이 없다 -
+`fd-update` · 업그레이드는 그 줄로 Postgres 원장인지 가르고(파일이 있다는 것만으로는 아니다), 나중에 Postgres 로 옮기면 준비 4 가
+이 파일의 줄을 꺼 둔 파일에 잇는다. 꺼 둔 파일(`.off`)만 있으면 업그레이드 도중이다 - 그것부터 끝낸다. 이 절의 `fdwhere` 는 모두
+부분 셸 `( … )` 안에서 돈다 - `fdwhere` 는 도는 서버의 공용 토큰을 셸에 읽어 두고, 그 값이 남은 셸의 `fd whoami` · 세션은 기기
+토큰 대신 공용 토큰으로 간다.
 
 **1. 전송과 주소(컨테이너).** 컨테이너는 모든 인터페이스(`:7420`)에서 들어서, 평문 그대로는 `accounts` 로 뜨지 않는다(기동이
 사유와 함께 선다). 앞의 리버스 프록시가 TLS 를 끝내는 배치면 `FD_TLS=proxy` 로 연다. 먼저 각 기기(서버 호스트 포함)가 프록시의
@@ -287,7 +292,7 @@ read -rs T; printf '%s\n' "$T" | fd setup --url https://fd.example.internal:7420
 ```
 
 그 뒤 쓰기를 멈춘 때 선택 파일에 `FD_TLS=proxy` 와 `FD_TRUSTED_PROXY=<CIDR>`(프록시가 붙어 오는 주소 - 호스트의 프록시도
-컨테이너에는 Docker 브리지의 게이트웨이 주소로 보인다)를 적고 `fdwhere && (cd "$w" && fdc -p "$p" up -d --build)` 로 다시 띄운다.
+컨테이너에는 Docker 브리지의 게이트웨이 주소로 보인다)를 적고 `(fdwhere && cd "$w" && fdc -p "$p" up -d --build)` 로 다시 띄운다.
 각 기기 `fd whoami` 가 그대로 답하면 된 것이고, 403 `transport_refused` 면 신뢰 CIDR 이나 프록시의 머리 덮어쓰기를 고친다. 서버가
 직접 TLS 로 들으려면 `FD_TLS=files`(`FD_TLS_CERT` · `FD_TLS_KEY` 는 컨테이너 안 경로라 마운트가 따로 있어야 한다)다 - 그 재기동
 뒤에는 평문 주소가 안 닿으므로, 먼저 각 기기의 아웃박스를 비우고(5 의 `fd status` · `fd doctor`) 재기동 뒤에 주소를 옮긴다.
@@ -303,19 +308,19 @@ docker exec flightdeck fd admin recover owner
 토큰으로 친다 - 관리자가 0명일 때만 통한다). 어느 쪽이든 그 코드(한 번 · 1시간)를 브라우저 `<서버 주소>/login` 에 넣고, `/admin`
 에서 자기 계정의 암호 재설정 링크를 내 열어 암호를 정한다.
 
-**3. 각 기기(서버 호스트 포함)에서 기기 토큰을 받는다.**
+**3. 각 기기(서버 호스트 포함)에서 기기 토큰을 받는다.** **먼저 클라이언트 환경의 `FD_TOKEN` 을 지운다.** 셸 설정 · Claude Code
+설정의 env 따위에 `FD_TOKEN` 이 있으면 빼고 새 터미널을 연다(`fdwhere` 를 부분 셸 밖에서 돌린 셸도 닫는다 - 도는 서버의 공용
+토큰을 그 셸에 읽어 둔다). 환경 값은 저장한 기기 토큰보다 먼저라, 남기면 아래 `fd whoami` 부터 그 환경에서 뜬 것은 모두 공용
+토큰으로 간다(`fd whoami` 의 `토큰` 줄이 어디서 읽었는지 낸다, `fd setup` 도 경고한다). 그 새 터미널에서:
 
 ```bash
 fd login
 fd whoami
 ```
 
-터미널에 뜬 코드를 브라우저 `<서버 주소>/device` 에 친다. `fd whoami` 가 `주체 device · 계정 <이름>` 을 내면 받은 것이다. 그 뒤
-순서대로 한다.
+터미널에 뜬 코드를 브라우저 `<서버 주소>/device` 에 친다. `fd whoami` 가 `주체 device · 계정 <이름>` 을 내고 `토큰` 줄이
+`FD_TOKEN 환경변수` 가 아니면 받은 것이다. 그 뒤 순서대로 한다.
 
-- **클라이언트 환경의 `FD_TOKEN` 을 먼저 지운다.** 셸 설정 · Claude Code 설정의 env 따위에 `FD_TOKEN` 이 있으면 뺀다. 환경 값은
-  저장한 기기 토큰보다 먼저라, 남기면 그 환경에서 뜬 것은 모두 공용 토큰으로 간다(`fd whoami` 의 `토큰` 줄이 어디서 읽었는지
-  낸다, `fd setup` 도 경고한다).
 - **그 기기의 Claude Code 창을 모두 닫고 다시 연다.** MCP 서버는 뜰 때 자격증명을 읽는다 - 열려 있던 창의 MCP 는 창을 닫을 때까지
   공용 토큰으로 쓴다.
 - **다시 연 창 안에서 확인한다.** 그 세션의 셸로 `fd whoami` 를 쳐 서버 · 계정 · 기기가 기대한 것인지 본다(세션의 셸과 MCP 는 같은
@@ -348,11 +353,19 @@ fd doctor
 있다(다시 안 연 창, 환경 `FD_TOKEN`, 옛 보드, 스크립트). **계수 0은 쉬는 옛 MCP 까지 증명하지 않는다** - 그 사이에 안 불렀을
 뿐일 수 있다. 그래서 3 의 창 다시 열기가 본 절차이고 이 수는 보조다.
 
-**6. 좁힌다.** 선택 파일에 `FD_AUTH=accounts` 한 줄을 둔다(이미 `FD_AUTH=` 줄이 있으면 그 줄을 고친다). 그리고 다시 띄운다 -
-`unset FD_AUTH` 는 `fdwhere` 가 읽어 둔 지금 값(빈 값)을 지워 선택 파일이 정하게 한다:
+**6. 좁힌다.** 먼저 도는 서버가 좁힌 원장의 기동 판정(표지)을 아는 판인지 잰다(전제). 표지는 「주체별 요청 수」와 같은 판에
+실렸다 - 서버가 그 수를 안 내면(「서버가 안 낸다(옛 판)」) 표지도 모르고, 못 읽었으면 판을 모른다. 이 기기에서:
 
 ```bash
-fdwhere && unset FD_AUTH && (cd "$w" && fdc -p "$p" up -d --build)
+fd doctor | grep -Eq '(주체별 요청 수|requests by principal)  [a-z_]+ [0-9]' && echo '6 으로 간다' || echo '멈춘다 - 도는 서버가 표지를 모르는 판이거나 수를 못 읽었다: /fd-update 로 서버를 올리고 5 부터 다시 한다'
+```
+
+`6 으로 간다` 가 나올 때만 잇는다. 선택 파일에 `FD_AUTH=accounts` 한 줄을 둔다(이미 `FD_AUTH=` 줄이 있으면 그 줄을 고친다). 그리고
+다시 띄운다 - `fdwhere` 는 선택 파일에 `FD_AUTH=` 줄이 있으면 도는 서버의 값을 셸에 싣지 않아 선택 파일이 정한다(`/fd-update` 의
+올리기도 같은 판정이다):
+
+```bash
+(fdwhere && cd "$w" && fdc -p "$p" up -d --build)
 ```
 
 컨테이너 밖 `fd serve` 면 기동 명령에 `FD_AUTH=accounts` 를 더한다. 서버 주소의 `/healthz` 가 `"auth_mode":"accounts"` 면
@@ -367,38 +380,63 @@ compose up 처럼 `FD_AUTH` 를 안 넘기는 길이 조용히 전환 단계로(
 사이에 다시 열지 않은 세션이 쌓은 줄이다 - 401 로 남을 뿐 잃지도 격리되지도 않는다. 명시적으로 되돌리고(「되돌리기」), 5 의
 공용 토큰 재생으로 그 줄을 한 번 보내고, 그 창을 다시 연 뒤 6 을 다시 한다.
 
-**7. 공용 토큰을 바꾼다.** 옛 값은 확인(8)이 끝날 때까지 옆 파일에 둔다. 새 값은 서버 기동 명령에만 넘긴다 - `unset FD_TOKEN`
-이면 `fdc` 가 서버 토큰 파일을 읽는다:
+**7. 공용 토큰을 바꾼다.** 옛 값은 확인(8)이 끝날 때까지 옆 파일(`token.old`)에 둔다. 새 값은 서버 기동 명령에만 넘긴다 -
+`unset FD_TOKEN` 이면 `fdc` 가 서버 토큰 파일을 읽는다. 덩이는 `set -eu` 를 건 부분 셸이라 새 값을 못 만들면 다시 띄우지 않고
+선다. 띄운 뒤 도는 서버의 `FD_TOKEN` 이 새 토큰 파일의 값인지 지문(sha256)으로 맞댄다 - 값은 화면에 안 낸다. `token.old` 가 이미
+있으면 앞 교체를 잇는다(새 값을 또 만들지 않는다):
 
 ```bash
-(umask 077 && cp ~/.flightdeck/token ~/.flightdeck/token.old && openssl rand -hex 32 > ~/.flightdeck/token.new && mv ~/.flightdeck/token.new ~/.flightdeck/token)
-fdwhere && unset FD_AUTH FD_TOKEN && (cd "$w" && fdc -p "$p" up -d --build)
+( set -eu
+  d=$HOME/.flightdeck; umask 077
+  fp() { printf '%s' "$1" | openssl dgst -sha256; }
+  if [ -e "$d/token.old" ]; then echo "7: 앞 교체를 잇는다($d/token.old 가 있다 - 8 이 끝나야 지운다)"; else cp "$d/token" "$d/token.old"; fi
+  if [ "$(fp "$(cat "$d/token")")" = "$(fp "$(cat "$d/token.old")")" ]; then
+    openssl rand -hex 32 > "$d/token.new"; [ -s "$d/token.new" ]; mv "$d/token.new" "$d/token"
+  fi
+  fdwhere || exit 1
+  unset FD_TOKEN
+  cd "$w"; fdc -p "$p" up -d --build
+  run=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}')
+  run=$(printf '%s\n' "$run" | sed -n 's/^FD_TOKEN=//p')
+  if [ "$(fp "$run")" != "$(fp "$(cat "$d/token")")" ]; then echo '7: 도는 서버의 FD_TOKEN 이 새 토큰 파일의 값이 아니다 - 8 로 가지 않는다' >&2; exit 1; fi
+  echo '7 끝: 도는 서버가 새 공용 토큰으로 떴다(지문이 맞다)'
+)
 ```
 
 컨테이너 밖 `fd serve` 면 `FD_AUTH=accounts FD_TOKEN="$(cat ~/.flightdeck/token)"` 로 다시 띄운다. 각 기기 `config.json` 의 공용
 칸에 남은 옛 값은 이제 어디서도 안 통한다(지우지 않아도 된다 - 기기는 기기 토큰으로 간다).
 
 **8. 교체 후 확인.** 새 셸(터미널을 새로 연다)에서 선택 파일만으로 다시 띄워도 `accounts` 로 뜨는지 본다. 줄이 빠졌으면 서버가
-기동을 거절한다 - 어느 쪽도 전환 단계로 열리지 않는다:
+기동을 거절한다 - 어느 쪽도 전환 단계로 열리지 않는다. 셸의 `FD_AUTH` 를 지워(`fdwhere` 가 실었어도) 선택 파일만 남긴다:
 
 ```bash
-fdwhere && unset FD_AUTH FD_TOKEN && (cd "$w" && fdc -p "$p" up -d --build --force-recreate --no-deps flightdeck)
+(fdwhere && unset FD_TOKEN FD_AUTH && cd "$w" && fdc -p "$p" up -d --build --force-recreate --no-deps flightdeck)
 ```
 
-그리고 서버 호스트에서 보호 API 에 네 자격증명을 대 본다. 먼저 `u` 에 서버 주소를 둔다(예 `u=https://fd.example.internal:7420`,
-`files` 의 인증서를 시스템이 안 믿으면 curl 에 `--cacert <인증서>` 를 더한다). 응답 본문은 버리고 상태 숫자만 낸다:
+그리고 서버 호스트에서 **같은 서버**의 보호 API 에 네 자격증명을 대 본다. 먼저 `u` 에 서버 주소를 둔다(예
+`u=https://fd.example.internal:7420`, `files` 의 인증서를 시스템이 안 믿으면 덩이의 curl 에 `--cacert <인증서>` 를 더한다). 응답
+본문은 버리고 상태 숫자만 낸다. 덩이는 옛 공용 · 새 공용 · 무토큰이 모두 401 이고 같은 주소(`FD_URL="$u"`)로 이 기기의
+`fd whoami` 가 `주체 device`(소유자의 기기, 200)일 때만 `token.old` 를 지운다 - 하나라도 아니면 지우지 않고 선다:
 
 ```bash
-fdst() { curl -s -o /dev/null -w "$1 %{http_code}\n" -K - "$u/api/v1/whoami"; }
-printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.flightdeck/token.old)" | fdst old-shared
-printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.flightdeck/token)" | fdst new-shared
-: | fdst no-token
-fd whoami
-rm ~/.flightdeck/token.old
+( set -eu
+  : "${u:?u 에 서버 주소를 둔다}"
+  d=$HOME/.flightdeck
+  unset FD_TOKEN
+  st() { curl -s -o /dev/null -w '%{http_code}' -K - "$u/api/v1/whoami"; }
+  old=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$d/token.old")" | st)
+  new=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$d/token")" | st)
+  none=$(: | st)
+  echo "old-shared $old · new-shared $new · no-token $none"
+  if [ "$old" != 401 ] || [ "$new" != 401 ] || [ "$none" != 401 ]; then echo '8: 셋이 모두 401 이 아니다 - token.old 를 지우지 않는다' >&2; exit 1; fi
+  me=$(FD_URL="$u" fd whoami)
+  if ! printf '%s\n' "$me" | grep -q '^주체 device '; then echo '8: 같은 주소에서 이 기기가 device 로 안 읽힌다 - token.old 를 지우지 않는다' >&2; exit 1; fi
+  rm "$d/token.old"
+  echo '8 끝: 같은 서버에서 옛 공용 · 새 공용 · 무토큰이 401 이고 이 기기가 device 다 - token.old 를 지웠다'
+)
 ```
 
-`old-shared` · `new-shared` · `no-token` 이 모두 401 이고 `fd whoami` 가 `주체 device`(소유자의 기기, 200)면 된 것이다. 토큰은
-`printf`(셸 내장)가 curl 의 표준 입력 설정(`-K -`)으로 넘겨 명령줄 인자에 안 실린다.
+토큰은 `printf`(셸 내장)가 curl 의 표준 입력 설정(`-K -`)으로 넘겨 명령줄 인자에 안 실린다.
 
 **9. 둘째 사람.** 초대 전에, 보드를 쓰면 둘째 사람이 자기 tailnet 로그인 기기에서 보드에 막히는지 본다. `b` 에 보드 주소를
 두고(`BOARD_READY` 의 `hosts=` 이름, 예 `b=https://board.example.internal:37430`) 본문은 버린다 - 막힘이 풀려 있으면 그 화면을 받는다:
@@ -423,7 +461,7 @@ read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L
 주체로 통하는 것은 새 값뿐이다.
 
 **실패 리허설(처음 옮기는 배포면 한 번 해 본다).** 다시 열지 않은 창 하나를 일부러 남기고, 서버를 내린 채
-(`(cd "$w" && fdc -p "$p" stop flightdeck)`) 그 창에서 판단 하나를 남긴다 - 아웃박스에 공용 토큰으로 쌓인다. 6 으로 좁혀 띄우면
+(`(fdwhere && cd "$w" && fdc -p "$p" stop flightdeck)`) 그 창에서 판단 하나를 남긴다 - 아웃박스에 공용 토큰으로 쌓인다. 6 으로 좁혀 띄우면
 그 기기의 `fd doctor` 가 그 줄을 다른 자격증명의 줄로 센다(전환이 멈추는 자리). 되돌리고, 5 의 공용 토큰 재생을 하면 그 판단이
 원장에 정확히 한 건 남고 대기가 0건이 된다. 같은 흐름을 `cmd/fd` 의 `TestCutoverRehearsalReplaysTheOldWriteExactlyOnce` 가 잰다.
 
@@ -478,21 +516,25 @@ sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck /var/backups
 
 : '4. 고른 것을 선택 파일에 적는다. 비밀번호는 없고 자리 · 이름만 있다. 어느 원장인지(배포 이름 FD_PG_INSTANCE - db 컨테이너 ·
    두 볼륨의 이름, 바꾸면 DB 이름 FD_PG_DATABASE)는 이 파일에만 둔다. 꺼 둔 이름(.off)으로 쓴다 - 켜는 것은 아래 띄우기 ·
-   업그레이드의 한 단계다.'
-cat > /etc/flightdeck/compose.env.off <<'EOF'
+   업그레이드의 한 단계다. SQLite 원장을 계정 단계로 좁혀 선택 파일이 이미 있으면(덮개 줄 없이 FD_AUTH · FD_TLS …) 그 줄도
+   잇는다 - 업그레이드 7 이 켤 때 이 파일로 바꿔 끼운다.'
+{ cat <<'EOF'
 COMPOSE_FILE=compose.yaml:compose.postgres.yaml
 FD_PG_INSTANCE=flightdeck
 FD_PG_SERVER_PGPASS_HOST=/etc/flightdeck/server.pgpass
 FD_PG_BACKUP_PGPASS_HOST=/etc/flightdeck/backup.pgpass
 FD_BACKUP_HOST=/var/backups/flightdeck
 EOF
+  grep -sv '^COMPOSE_FILE=' /etc/flightdeck/compose.env || :
+} > /etc/flightdeck/compose.env.off
 
 : '5. 셸 설정에 둔다. fdc 는 compose 를 부르는 머리, fdrepos 는 도는 서버의 저장소 마운트를 FD_REPOS…FD_REPOS4 로, fdwhere 는
    거기에 더해 도는 서버의 compose 프로젝트(p) · 자리(w)를 이 셸에 읽는다. 둘 다 끝 줄이 새 셸에서 다시 줄 값이다.'
 fdc() {
   if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
   fdct="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null || :)}"
-  case " $* " in *" up "*|*" config "*) if [ -z "$(printf '%s' "$fdct" | tr -d '[:space:]')" ] && [ "${FD_AUTH-}" != accounts ]; then echo 'FD_TOKEN 이 비었고(공백뿐도) FD_AUTH 가 accounts 가 아니다 - 이대로 렌더 · 기동하면 서버가 공용 토큰 없이(무인증으로) 뜬다: 서버가 도는 동안이면 fdwhere 로 읽고, 내린 뒤 새 셸이면 export FD_AUTH=<1 이 낸 값> 뒤 서버 토큰을 read -rs FD_TOKEN && export FD_TOKEN 으로 준다(값은 화면에 안 뜬다, README 「다시 돌 때(새 셸)」)' >&2; return 1; fi ;; esac
+  fdca="${FD_AUTH-$(sed -n 's/^FD_AUTH=//p' "${FDC_ENV:-/etc/flightdeck/compose.env}" 2>/dev/null | tail -n 1)}"
+  case " $* " in *" up "*|*" config "*) if [ -z "$(printf '%s' "$fdct" | tr -d '[:space:]')" ] && [ "$fdca" != accounts ]; then echo 'FD_TOKEN 이 비었고(공백뿐도) 인증 단계(셸의 FD_AUTH, 없으면 선택 파일의 FD_AUTH= 줄)가 accounts 가 아니다 - 이대로 렌더 · 기동하면 서버가 공용 토큰 없이(무인증으로) 뜬다: 서버가 도는 동안이면 fdwhere 로 읽고, 내린 뒤 새 셸이면 1 이 export FD_AUTH=… 를 냈을 때만 그 값을 주고 서버 토큰을 read -rs FD_TOKEN && export FD_TOKEN 으로 준다(값은 화면에 안 뜬다, README 「다시 돌 때(새 셸)」)' >&2; return 1; fi ;; esac
   FD_TOKEN="$fdct" \
   FD_UID="${FD_UID:-$(id -u)}" FD_GID="${FD_GID:-$(id -g)}" \
   COMPOSE_ENV_FILES="${FDC_ENV:-$([ ! -e /etc/flightdeck/compose.env ] || echo /etc/flightdeck/compose.env)}" docker compose "$@"
@@ -507,7 +549,7 @@ fdwhere() {
   unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4 FD_TOKEN FD_AUTH
   fdp=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project"}}') && fdw=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}') && [ -n "$fdp" ] && [ -d "$fdw" ] &&
     fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$(printf '%s' "$fdtok" | tr -d '[:space:]')" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나(공백뿐도) 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
-    fdrepos && export FD_TOKEN="$fdtok" FD_AUTH="$fdauth" && p=$fdp w=$fdw && echo "도는 서버(새 셸에서 다시 줄 값): p='$p' w='$w' · 인증 단계(새 셸에서 다시 줄 값): export FD_AUTH='$FD_AUTH' · FD_TOKEN 은 이 셸에 읽어 두었다(출력하지 않는다 - 새 셸이면 「다시 돌 때」의 읽기 줄)"
+    fdrepos && export FD_TOKEN="$fdtok" && if [ -n "$fdauth" ] && ! grep -qs '^FD_AUTH=' /etc/flightdeck/compose.env; then export FD_AUTH="$fdauth"; else unset FD_AUTH; fi && p=$fdp w=$fdw && echo "도는 서버(새 셸에서 다시 줄 값): p='$p' w='$w' · 인증 단계: ${FD_AUTH:+새 셸에서 다시 줄 값 export FD_AUTH=}${FD_AUTH:-선택 파일이 정한다(셸로 넘기지 않는다)} · FD_TOKEN 은 이 셸에 읽어 두었다(출력하지 않는다 - 새 셸이면 「다시 돌 때」의 읽기 줄)"
 }
 ```
 
@@ -531,11 +573,15 @@ fdwhere() {
   값을 다시 준다.
 - `fdwhere` 는 도는 서버의 `FD_TOKEN` · `FD_AUTH` 도 이 셸에 읽어 둔다(`export`, 출력하지 않는다) - 내린 뒤 올리기(`fdc up`)가 그 서버와
   같은 토큰 · 인증 단계로 뜨게. `FD_TOKEN` 이 비었으면(공백뿐도 - 서버는 그 값으로 기동을 거절한다. 인증 단계가 `accounts` 가 아닐
-  때) 선다 - 그대로 올리면 무인증으로 뜬다. 인증 단계는 비밀이 아니라 끝 줄에 낸다(`export FD_AUTH='…'`). 새 셸에서 이어 갈 때는
+  때) 선다 - 그대로 올리면 무인증으로 뜬다. `FD_AUTH` 는 값이 있고 선택 파일에 `FD_AUTH=` 줄이 없을 때만 싣는다 - 비었거나 그 줄이
+  있으면 이 셸의 값을 지우고 선택 파일(없으면 기본 `transition`)이 정한다. 셸 값은 선택 파일보다 먼저라(빈 값도), 실으면 파일에
+  고쳐 적은 단계를 도는 서버의 옛 값이 이긴다(`fd-update` 의 올리기와 같은 글자다). 인증 단계는 비밀이 아니라 끝 줄에 낸다(실었으면
+  `export FD_AUTH=…`, 아니면 「선택 파일이 정한다」). 새 셸에서 이어 갈 때는
   서버가 도는 동안 `fdwhere` 를 다시 돌리거나, 내린 뒤면 아래 「다시 돌 때(새 셸)」의 읽기 줄로 준다.
 - `fdc` 는 `up` · `config`(서버 설정을 렌더하는 두 명령)에서 `FD_TOKEN`(셸 값, 없으면 `~/.flightdeck/token`)이 비었고(공백뿐도)
-  `FD_AUTH` 가 `accounts` 가 아니면 compose 를 부르지 않고 무엇을 줄지 낸다 - 서버를 내린 뒤 새 셸에서 두 값 없이 `fdc up` 하면
-  공용 토큰 없는 전환 단계(무인증 관리자)로 뜬다. `ps` · `down` · `run` · `build` 따위는 그대로 부른다.
+  인증 단계가 `accounts` 가 아니면 compose 를 부르지 않고 무엇을 줄지 낸다 - 서버를 내린 뒤 새 셸에서 두 값 없이 `fdc up` 하면
+  공용 토큰 없는 전환 단계(무인증 관리자)로 뜬다. 인증 단계는 compose 가 읽는 차례 그대로 셸의 `FD_AUTH`(빈 값도), 없으면 선택
+  파일(`FDC_ENV` 가 고른 꺼 둔 파일도)의 `FD_AUTH=` 줄이다 - `fdwhere` 가 그 줄이 있어 셸로 넘기지 않은 계정 단계도 지난다. `ps` · `down` · `run` · `build` 따위는 그대로 부른다.
 - 마운트는 docker 가 낸 출력 **한 줄을 경로 하나로** 읽어 차례대로 슬롯에 넣는다 - 공백이 든 경로(`/repos/team one`)도 한
   경로다. 공백으로 가르는 `set -- $(…)` 는 그 경로를 둘로 갈라 없는 경로 둘을 붙인다. 줄이 넷을 넘으면(슬롯은 넷이다) 다섯째부터
   조용히 빠지므로 읽기가 선다. `fd-update` 의 갱신 사슬이 이 두 함수의 조회 줄을 글자 그대로 쓴다(시험이 맞댄다).
@@ -617,10 +663,10 @@ fdwhere
   on=/etc/flightdeck/compose.env; off=$on.off; mark=$HOME/.flightdeck/fd.db.moved-to-postgres
   : "${FD_REPOS:?1 을 먼저 돌린다(새 셸이면 1 의 끝 두 줄을 다시 준다)}"
   unset FDC_ENV
-  if [ -e "$on" ] && [ ! -e "$mark" ]; then
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on" && [ ! -e "$mark" ]; then
     echo "선택 파일($on)이 켜져 있는데 이관 표지가 없다 - 옮기기 전이면 꺼 둔 이름($off)으로 돌리고 다시 돈다" >&2; exit 1
   fi
-  if [ ! -e "$on" ]; then
+  if ! grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     if [ ! -e "$mark" ]; then
       : "${p:?1 을 먼저 돌린다}" "${w:?1 을 먼저 돌린다}"
       : '2. 옛 판의 자리에서 내리고, 그 프로젝트의 컨테이너가 하나도 안 남았는지(손으로 돌린 run 컨테이너도), 어느 프로젝트에도
@@ -686,7 +732,12 @@ SQL
     done
     echo "7: 이 자리의 서버가 이미 돌았다 - 서버가 쓴 원장이라 맞대지 않고, 그 서버 · db 를 만든 설정이 지금과 같다"
   fi
-  if [ ! -e "$on" ]; then mv -n "$off" "$on"; [ -e "$on" ]; [ ! -e "$off" ]; fi
+  if ! grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
+    : '켠다. SQLite 원장의 선택 파일(계정 단계 줄)이 있으면 꺼 둔 파일이 그 줄을 다 담을 때만 바꿔 끼운다 - 준비 4 가 그 줄을 잇는다.'
+    left=$(grep -svxF -f "$off" "$on" || :)
+    if [ -n "$left" ]; then echo "7: 선택 파일($on)에 꺼 둔 파일($off)에 없는 줄이 있다 - 켜면 그 줄을 잃는다: 그 줄을 $off 에 옮겨 적고 다시 붙여 넣는다 - 그 줄: $left" >&2; exit 1; fi
+    mv -f "$off" "$on"; [ -e "$on" ]; [ ! -e "$off" ]
+  fi
   unset FDC_ENV
   echo "7 끝: 선택 파일이 켜졌다"
   : '8. Postgres 원장으로 띄운다. 보드에 옮긴 항목이 보이면 된 것이다.'
@@ -733,7 +784,7 @@ curl -s localhost:7420/healthz
   된다). 1 을 다시 돌리면 못 읽고 그 값들을 비운다 - 끝 두 줄을 준다. 그 뒤 2-8 덩이를 붙여 넣는다. 저장소 마운트가 없으면
   덩이가 선다 - 8 이 그 마운트로 서버를 띄우므로 1 이 읽은 값 그대로 준다.
   **서버 토큰 · 인증 단계도 다시 준다** - 1 의 `fdwhere` 가 이 셸에 읽어 둔 값은 새 셸에 없고, 없으면 8 의 `fdc up` 이 선다(위
-  `fdc` 의 관문). 인증 단계는 1 이 낸 `export FD_AUTH='…'` 를 그대로 주고, 토큰은 값을 화면에 내지 않는 읽기 줄로 준다(`accounts`
+  `fdc` 의 관문). 인증 단계는 1 이 `export FD_AUTH=…` 를 냈으면 그대로 주고(「선택 파일이 정한다」고 냈으면 주지 않는다), 토큰은 값을 화면에 내지 않는 읽기 줄로 준다(`accounts`
   단계면 토큰이 없어도 된다):
   `[ "${FD_AUTH-}" = accounts ] || { printf 'FD_TOKEN: ' >&2; read -rs FD_TOKEN; echo >&2; export FD_TOKEN; }`
 - 옮긴 뒤 SQLite 원장(`fd.db` 와 옆 파일)은 그 자리에 두어도 된다 - 표지가 SQLite 쪽에서 그 원장을 막는다. 치우려면
@@ -743,7 +794,7 @@ curl -s localhost:7420/healthz
   남긴다 - 원본을 원장 자리 밖으로 옮기더라도.** 원장 자리에 표지가 없으면 덮개를 얹은 `migrate` 는 거기 남은 `fd.db` 를 이관
   안 된 원장으로 보고 거절하고, 원본을 치웠으면 덮개 없이 띄운 `migrate` 가 그 자리에 빈 SQLite 원장을 새로 만든다. 원본이
   옮긴 것과 같은지 맞댄 뒤에 남기고, 원본을 치우는 것(선택)은 그 뒤다:
-  `( set -eu; unset FDC_ENV; [ -e /etc/flightdeck/compose.env ] || export FDC_ENV=/etc/flightdeck/compose.env.off; fdc run --rm migrate migrate verify --from /data/fd.db; touch ~/.flightdeck/fd.db.moved-to-postgres )`
+  `( set -eu; unset FDC_ENV; grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' /etc/flightdeck/compose.env || export FDC_ENV=/etc/flightdeck/compose.env.off; fdc run --rm migrate migrate verify --from /data/fd.db; touch ~/.flightdeck/fd.db.moved-to-postgres )`
 - **두 원장에 이미 따로 쓰였으면**(옮긴 뒤 SQLite 판 서버가 옛 원장에 썼다 등) 두 서버를 다 내리고 **어느 원장도 지우지
   않는다.** `verify --from` 으로 어긋난 행을 기본키로 보고 어느 쪽을 살릴지 사람이 정한다. 합치는 명령은 없다.
 - 거절 갈래와 대조의 자세한 모양은 아래 「SQLite 원장을 Postgres 로 옮기기」에 있다.
@@ -778,7 +829,7 @@ SQLite 판올림 · selfcheck 가 섰다) 이 판으로는 SQLite 판도 못 뜰
      SQLite 원장과 맞댄다. 대조표의 「대상 행」이 Postgres 원장의 행이다.'
   on=/etc/flightdeck/compose.env
   unset FDC_ENV
-  if [ -e "$on" ]; then echo '선택 파일이 켜져 있다 - 이 갈래가 아니다(「72시간 안에 되돌리기」)' >&2; exit 1; fi
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo '선택 파일이 Postgres 덮개를 얹는다(켜져 있다) - 이 갈래가 아니다(「72시간 안에 되돌리기」)' >&2; exit 1; fi
   export FDC_ENV="$on.off"; [ -f "$FDC_ENV" ]
   up=$(docker ps -q --filter label=com.docker.compose.service=flightdeck)
   if [ -n "$up" ]; then echo '서버가 돈다 - 그 프로젝트에서 내린 뒤 다시 잰다' >&2; exit 1; fi
@@ -813,7 +864,7 @@ Postgres 원장의 판을 둘 다 읽어 맞대고(verify), 어느 쪽이든 이
   : '나. SQLite 판으로 돌아간다.'
   on=/etc/flightdeck/compose.env
   unset FDC_ENV
-  if [ -e "$on" ]; then echo '선택 파일이 켜져 있다 - 이 갈래가 아니다(「72시간 안에 되돌리기」)' >&2; exit 1; fi
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo '선택 파일이 Postgres 덮개를 얹는다(켜져 있다) - 이 갈래가 아니다(「72시간 안에 되돌리기」)' >&2; exit 1; fi
   : "${FD_REPOS:?업그레이드의 1 이 낸 저장소 마운트 줄을 다시 준다}"
   export FDC_ENV="$on.off"; [ -f "$FDC_ENV" ]
   fdc down
@@ -862,7 +913,7 @@ fdwhere
   : "${p:?1 을 먼저 돌린다}" "${w:?1 을 먼저 돌린다}" "${FD_REPOS:?1 을 먼저 돌린다}"
   unset FDC_ENV
   cd "$w"
-  if [ -e "$on" ]; then
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     : '이번 실행이 낸 파일만 원장 자리에 둔다 - 앞 실행이 남긴 파일이 있으면 시작하지 않는다.'
     for s in '' -wal -shm -journal; do
       if [ -e "$d/fd-back.db$s" ]; then echo "앞 실행이 낸 $d/fd-back.db$s 가 남았다 - 옆 이름으로 옮긴 뒤 다시 돈다" >&2; exit 1; fi
@@ -890,8 +941,14 @@ fdwhere
   fi
   fdc -p "$p" run --rm migrate migrate verify --from /data/fd-back.db --exported
   echo "4 끝: 낸 파일이 지금 원장과 맞다"
-  : '5. 선택 파일을 끄고 Postgres 겹을 내린다. 켜 두면 다음 갱신 · 재기동이 다시 Postgres 겹을 얹는다.'
-  if [ -e "$on" ]; then mv -n "$on" "$off"; [ ! -e "$on" ]; fi
+  : '5. 선택 파일의 Postgres 덮개를 끄고 겹을 내린다. 켜 두면 다음 갱신 · 재기동이 다시 Postgres 겹을 얹는다. 꺼 둔 파일은 켠 파일
+     그대로이고, 선택 파일에는 덮개에 딸린 줄(COMPOSE_FILE · FD_PG_* · FD_BACKUP_HOST) 밖의 줄(계정 단계 줄 FD_AUTH · FD_TLS …)만
+     남긴다 - SQLite 원장도 그 줄로 뜬다.'
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
+    grep -Ev '^(COMPOSE_FILE|FD_PG_[A-Z0-9_]*|FD_BACKUP_HOST)=' "$on" > "$on.sqlite" || :
+    mv -n "$on" "$off"; [ ! -e "$on" ]
+    if [ -s "$on.sqlite" ]; then mv -n "$on.sqlite" "$on"; else rm -f "$on.sqlite"; fi
+  fi
   export FDC_ENV="$off"
   fdc -p "$p" down
   unset FDC_ENV
@@ -930,7 +987,7 @@ fdwhere
   4 가 서고 아무것도 놓지 않는다. 6 은 옛 원장을 옆 이름(`fd.db.pre-back-<시각>`)으로, 그 판올림 전 사본을 옆 디렉토리
   (`fd.db.pre-back-<시각>.bak/`)로 옮길 뿐 지우지 않는다. 새 셸이면 1 의 끝
   두 줄과 서버 토큰(「다시 돌 때(새 셸)」의 읽기 줄)을 다시 준다(서버가 내려가 1 은 못 읽는다). 6 이 낸 파일을 놓은 뒤 7 에서 섰으면 덩이가 그렇게 대고 서니 7 만 다시 돈다.
-  4 가 서서 되돌리기를 그만두려면 선택 파일을 다시 켜고(`mv -n /etc/flightdeck/compose.env.off /etc/flightdeck/compose.env`)
+  4 가 서서 되돌리기를 그만두려면 선택 파일을 다시 켜고(`mv -f /etc/flightdeck/compose.env.off /etc/flightdeck/compose.env` - 꺼 둔 파일이 켠 파일의 줄을 다 담는다)
   `(cd "$w" && fdc -p "$p" up -d --build)` 로 Postgres 원장을 다시 띄운 뒤, 남은 `fd-back.db` 를 옆 이름으로 옮긴다.
 - **서버 컨테이너가 없어** 1 이 못 읽으면(업그레이드의 8 이 서버를 만들기 전에 섰다) 업그레이드를 돌린 자리에서 `w=$PWD` 와 그
   자리의 프로젝트 `p=$(docker inspect "$(fdc ps -aq db)" -f '{{index .Config.Labels "com.docker.compose.project"}}')` 를 주고,

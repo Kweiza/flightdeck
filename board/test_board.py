@@ -443,7 +443,8 @@ class FdTransport(unittest.TestCase):
             self.assertEqual((code, body["error"]["code"]), (502, "fd_transport_refused"))
             self.assertNotIn("t-secret", json.dumps(body, ensure_ascii=False))
             self.assertNotIn("t-se", body["error"]["message"])
-        self.assertEqual(health, (502, {"ok": False, "fd": False, "fd_principal": "unknown", "fd_auth_mode": "unknown"}))
+        self.assertEqual(health, (502, {"ok": False, "fd": False, "fd_principal": "unknown", "fd_auth_mode": "unknown",
+                                        "fd_error": "fd_transport_refused"}))
 
     def test_loopback_http_and_https_still_go(self):
         for url in ("http://127.0.0.1:7420", "http://localhost:7420", "http://[::1]:7420", "https://fd.example.internal:7420"):
@@ -455,6 +456,56 @@ class FdTransport(unittest.TestCase):
                 B.fd_config, B.FD_OPENER = keep
             self.assertEqual(code, 200, url)
             self.assertEqual(rec.seen, [(url + "/api/v1/projects", "Bearer t-secret")], url)
+
+
+    def test_loopback_http_never_rides_the_environment_proxy(self):
+        """막음: 기본 opener 는 루프백 http 도 환경 HTTP_PROXY 로 보낸다 - Bearer 가 평문으로 그 프록시에 실린다. 프록시를 세운
+        환경에서 fd_opener 를 지어도 프록시 수신은 0건이고 fd 가 직접 받는다. https 만 환경 프록시를 따른다(fd_proxies)."""
+        import http.server
+        import threading
+        hits = {"proxy": [], "fd": []}
+
+        def handler(name):
+            class H(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    hits[name].append((self.path, self.headers.get("Authorization")))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"ok": true}')
+
+                def log_message(self, *a):
+                    pass
+            return H
+
+        proxy = http.server.HTTPServer(("127.0.0.1", 0), handler("proxy"))
+        fd = http.server.HTTPServer(("127.0.0.1", 0), handler("fd"))
+        for srv in (proxy, fd):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        pu = "http://127.0.0.1:%d" % proxy.server_port
+        names = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+        saved = {k: os.environ.get(k) for k in names}
+        keep = B.fd_config, B.FD_OPENER
+        try:
+            for k in names:
+                os.environ.pop(k, None)
+            os.environ.update({"HTTP_PROXY": pu, "http_proxy": pu, "HTTPS_PROXY": pu, "https_proxy": pu, "ALL_PROXY": pu, "all_proxy": pu})
+            B.fd_config = lambda: ("http://127.0.0.1:%d" % fd.server_port, "t-secret")
+            B.FD_OPENER = B.fd_opener()
+            code, _ = B.fd_get("/api/v1/whoami")
+        finally:
+            B.fd_config, B.FD_OPENER = keep
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            for srv in (proxy, fd):
+                srv.shutdown()
+                srv.server_close()
+        self.assertEqual(hits["proxy"], [])  # 프록시에는 아무것도 안 갔다
+        self.assertEqual((code, hits["fd"]), (200, [("/api/v1/whoami", "Bearer t-secret")]))
+        self.assertEqual(B.fd_proxies({"http": pu, "https": pu, "ftp": pu, "no": "x"}), {"https": pu, "no": "x"})
 
 
 class Principal(unittest.TestCase):
@@ -522,10 +573,11 @@ class Embed(unittest.TestCase):
 
 
 class InstallReady(unittest.TestCase):
-    """install.sh 의 마지막 판정(BOARD_READY 의 fd= · 기기 토큰이 아니면 경고 또는 BOARD_INSTALL_FAILED). install.sh 는 launchd 를
-    건드리므로 통째로 돌리지 않는다 - 그 판정 덩이만 소스에서 잘라, 보드 /healthz 를 흉내 내는 curl 함수와 함께 bash 로 돌린다."""
+    """install.sh 의 마지막 판정(보드 /healthz 한 응답의 상태 · fd= · 기기 토큰이 아니면 경고 또는 BOARD_INSTALL_FAILED). install.sh 는
+    launchd 를 건드리므로 통째로 돌리지 않는다 - 그 판정 덩이만 소스에서 잘라, 보드 /healthz 를 흉내 내는 curl 함수(부를 때마다
+    FAKE_HZ<n> 의 n 번째 답, 다 쓰면 마지막 답)와 루프백만 내는 lsof 함수와 함께 bash 로 돌린다."""
 
-    START = "# 보드가 fd 를 누구로 읽는가"
+    START = "# 보드 /healthz 를 **한 응답으로** 판정한다"
     END = 'owners=$owners fd=$principal"'
 
     @classmethod
@@ -535,33 +587,56 @@ class InstallReady(unittest.TestCase):
         i, j = src.index(cls.START), src.index(cls.END) + len(cls.END)
         cls.block = src[i:j]
 
-    def run_block(self, healthz, require=None):
+    def run_block(self, *answers, require=None):
+        """answers 는 (본문, 상태 숫자) 차례다. 상태 숫자가 None 이면 그 조회는 연결 실패(curl 이 000 을 내고 7 로 끝난다)다.
+        부른 횟수는 파일에 센다 - install.sh 는 curl 을 $( … ) 안에서 부르므로 셸 변수로 세면 부름마다 첫 답이 나온다."""
         import subprocess
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tempfile.gettempdir(), "FAKE_HZ": healthz}
-        if require is not None:
-            env["FD_BOARD_REQUIRE_DEVICE"] = require
-        script = ("set -euo pipefail\ncurl() { printf '%s' \"$FAKE_HZ\"; }\npy=" + sys.executable +
-                  "\nport=7430 lport=7431 label=L here=/x hosts= owners=1\n" + self.block + "\n")
-        p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+        with tempfile.TemporaryDirectory() as d:
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": d, "N": str(len(answers)),
+                   "CALLS": os.path.join(d, "calls")}
+            for n, (body, code) in enumerate(answers, 1):
+                env["FAKE_HZ%d" % n] = body
+                env["FAKE_CODE%d" % n] = "" if code is None else str(code)
+            if require is not None:
+                env["FD_BOARD_REQUIRE_DEVICE"] = require
+            script = ("set -euo pipefail\necho 0 > \"$CALLS\"\n"
+                      "curl() { local calls b c; calls=$(( $(cat \"$CALLS\") + 1 )); echo \"$calls\" > \"$CALLS\"; "
+                      "[ \"$calls\" -le \"$N\" ] || calls=$N; eval \"b=\\${FAKE_HZ$calls} c=\\${FAKE_CODE$calls}\"; "
+                      "printf '%s' \"$b\"; if [ -z \"$c\" ]; then printf '\\n000'; return 7; fi; printf '\\n%s' \"$c\"; }\n"
+                      "lsof() { printf 'COMMAND PID USER FD TYPE DEVICE SIZE NODE NAME\\npy 1 u 3u IPv4 0 0t0 TCP 127.0.0.1:%s (LISTEN)\\n' \"${3#-iTCP:}\"; }\n"
+                      "sleep() { :; }\npy=" + sys.executable +
+                      "\nport=7430 lport=7431 label=L here=/x hosts= owners=1 log=/dev/null\n" + self.block + "\n")
+            p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+            self.calls = int(open(env["CALLS"]).read().strip() or 0)
         return p.returncode, p.stdout, p.stderr
 
-    def hz(self, principal=None, mode=None):
-        d = {"ok": True, "fd": True}
+    def hz(self, principal=None, mode=None, fd_error=None, ok=True):
+        d = {"ok": ok, "fd": ok}
         if principal is not None:
             d["fd_principal"] = principal
         if mode is not None:
             d["fd_auth_mode"] = mode
+        if fd_error is not None:
+            d["fd_error"] = fd_error
         return json.dumps(d)
 
     def test_device_is_ready_without_a_warning(self):
         for mode in ("transition", "accounts"):
-            code, out, err = self.run_block(self.hz("device", mode), require="1")
+            code, out, err = self.run_block((self.hz("device", mode), 200), require="1")
             self.assertEqual(code, 0, err)
             self.assertTrue(out.strip().startswith("BOARD_READY ") and out.strip().endswith(" fd=device"), out)
             self.assertEqual(err, "")
 
+    def test_every_principal_kind_passes_through(self):
+        """install.sh 는 주체 목록을 따로 두지 않고 보드가 고른 이름을 싣는다 - 보드의 PRINCIPAL_KINDS(서버 auth.Kinds 와 Go 시험이
+        맞댄다) 전부가 fd=<이름> 으로 나온다. 목록을 다시 두면 서버에 갈래가 늘 때 그 주체가 unknown 으로 읽힌다."""
+        for kind in B.PRINCIPAL_KINDS + ("rejected", "unknown"):
+            code, out, err = self.run_block((self.hz(kind, "transition"), 200))
+            self.assertEqual(code, 0, (kind, err))
+            self.assertTrue(out.strip().endswith(" fd=" + kind), (kind, out))
+
     def test_shared_in_transition_warns_and_is_ready(self):
-        code, out, err = self.run_block(self.hz("shared", "transition"))
+        code, out, err = self.run_block((self.hz("shared", "transition"), 200))
         self.assertEqual(code, 0, err)
         self.assertTrue(out.strip().endswith(" fd=shared"), out)
         self.assertIn("기기 토큰이 아니라 shared", err)
@@ -570,20 +645,52 @@ class InstallReady(unittest.TestCase):
     def test_not_device_fails_in_accounts_or_when_cutover_check_asks(self):
         for principal, mode, require in (("shared", "accounts", None), ("rejected", "accounts", None), ("unknown", "accounts", "0"),
                                          ("shared", "transition", "1"), ("anonymous", "transition", "1"), (None, None, "1")):
-            code, out, err = self.run_block(self.hz(principal, mode), require=require)
+            code, out, err = self.run_block((self.hz(principal, mode), 200), require=require)
             self.assertEqual(code, 1, (principal, mode, require))
             self.assertNotIn("BOARD_READY", out, (principal, mode, require))
             self.assertIn("BOARD_INSTALL_FAILED: 보드가 기기 토큰이 아니라 %s 로" % (principal or "unknown"), err)
 
-    def test_old_board_or_garbage_reads_unknown(self):
-        for body in (self.hz(), "not json", "[]", self.hz("device; rm -rf /", "accounts"), ""):
-            code, out, err = self.run_block(body)
-            if "accounts" in body:
-                self.assertEqual(code, 1, body)
-                continue
+    def test_judges_the_same_response_that_answered_200(self):
+        """막음: 첫 조회가 200 이면 그 응답으로 주체 · 단계를 판정한다 - 그 뒤 조회가 실패해도 fd=unknown 으로 바뀌어 accounts 서버가
+        BOARD_READY 로 지나가는 일이 없다. 대역 curl 은 둘째 부름부터 연결 실패다."""
+        code, out, err = self.run_block((self.hz("shared", "accounts"), 200), ("", None))
+        self.assertEqual(code, 1, out)
+        self.assertIn("BOARD_INSTALL_FAILED: 보드가 기기 토큰이 아니라 shared 로", err)
+        self.assertEqual(self.calls, 1, "200 을 받은 뒤 /healthz 를 다시 물었다")
+        code, out, err = self.run_block((self.hz("device", "accounts"), 200), ("", None))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.strip().endswith(" fd=device"), out)
+
+    def test_unreadable_answer_fails_but_missing_fields_read_unknown(self):
+        """조회 실패(200 인데 본문을 못 읽음 · 연결 실패)는 늘 BOARD_INSTALL_FAILED 다. 칸이 없는 것(옛 판 board.py)은 unknown 이고
+        전환 단계면 경고만이다 - 둘을 가른다."""
+        for body in ("not json", "[]", ""):
+            code, out, err = self.run_block((body, 200))
+            self.assertEqual(code, 1, body)
+            self.assertNotIn("BOARD_READY", out, body)
+            self.assertIn("보드 /healthz 를 못 읽었다(상태 200)", err, body)
+        code, out, err = self.run_block(("", None))
+        self.assertEqual(code, 1, out)
+        self.assertIn("= 000 · 보드 /healthz 를 못 읽었다", err)
+        for body in (self.hz(), self.hz("device; rm -rf /", "transition")):
+            code, out, err = self.run_block((body, 200))
             self.assertEqual(code, 0, (body, err))
             self.assertTrue(out.strip().endswith(" fd=unknown"), (body, out))
             self.assertIn("기기 토큰이 아니라 unknown", err)
+        code, out, err = self.run_block((self.hz("device; rm -rf /", "accounts"), 200))
+        self.assertEqual(code, 1, out)
+
+    def test_failure_names_the_fd_error(self):
+        """보드 /healthz 가 502 면 fd 실패 갈래(fd_error)로 처방을 고른다 - 평문 http 거절을 「fd 서버가 떠 있는지」로 안내하지 않는다.
+        메시지 원문(주소)은 안 싣는다."""
+        for fd_error, want in (("fd_transport_refused", "보드가 fd 로 보내지 않았다 - fd 주소가 루프백 밖 평문 http"),
+                               ("fd_unconfigured", "보드가 fd 설정"), ("fd_redirect", "fd 가 리다이렉트로"),
+                               ("fd_unreachable", "보드가 fd 에 닿지 않았다"), ("http_503", "fd /healthz 가 503 로 답했다")):
+            code, out, err = self.run_block((self.hz("unknown", "unknown", fd_error, ok=False), 502))
+            self.assertEqual(code, 1, fd_error)
+            self.assertIn("= 502 · " + want, err, fd_error)
+            if fd_error != "fd_unreachable":
+                self.assertNotIn("떠 있는지", err, fd_error)
 
 
 class Access(unittest.TestCase):

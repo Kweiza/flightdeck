@@ -117,13 +117,42 @@ launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 for _ in $(seq 1 50); do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 0.1; done
 launchctl bootstrap "gui/$(id -u)" "$plist"
 
+# 보드 /healthz 를 **한 응답으로** 판정한다(아래 hzjudge): 상태 숫자 · fd 주체 · 인증 단계 · fd 실패 갈래가 다 같은 응답에서 온다 -
+# 첫 조회가 200 인데 둘째 조회가 실패해 주체만 unknown 으로 바뀌는 틈이 없다. 판정은 갈래 이름만 낸다(토큰 · 주소 · 계정 없음).
+hzjudge='
+import json, re, sys
+raw = sys.stdin.read()
+body, _, code = raw.rpartition("\n")
+code = code.strip() if re.fullmatch(r"[0-9]{3}", code.strip()) else "000"
+def name(v):
+    return v if isinstance(v, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,39}", v) else None
+try:
+    d = json.loads(body)
+except ValueError:
+    d = None
+if not isinstance(d, dict):
+    print(code, "unreadable", "unknown", "unknown", "-")
+else:
+    print(code, "read", name(d.get("fd_principal")) or "unknown", name(d.get("fd_auth_mode")) or "unknown", name(d.get("fd_error")) or "-")'
+hz=""
 for _ in $(seq 1 50); do
-  code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$lport/healthz" || true)"
-  [ "$code" = "200" ] && break
+  hz="$( { curl -s -w '\n%{http_code}' "http://127.0.0.1:$lport/healthz" || true; } | "$py" -I -c "$hzjudge" 2>/dev/null || true)"
+  [ "${hz%% *}" = "200" ] && break
   sleep 0.2
 done
-if [ "$code" != "200" ]; then
-  echo "BOARD_INSTALL_FAILED: http://127.0.0.1:$lport/healthz = $code (로그 $log, fd 서버가 떠 있는지 curl -s localhost:7420/healthz)" >&2
+# hz 의 갈래(hzjudge 의 출력): 상태 숫자 · 읽음(read)/못 읽음(unreadable) · 주체 · 인증 단계 · fd 실패 갈래(fd /healthz 가 200 이 아닐 때).
+set -- ${hz:-000 unreadable unknown unknown -}
+code=$1 hzread=$2 principal=$3 fdmode=$4 fderr=$5
+if [ "$code" != "200" ] || [ "$hzread" != "read" ]; then
+  case "$fderr" in
+    fd_transport_refused) hint="보드가 fd 로 보내지 않았다 - fd 주소가 루프백 밖 평문 http 다: fd 서버를 https 로 열고 fd setup --url https://… 로 고친다" ;;
+    fd_unconfigured) hint="보드가 fd 설정(~/.flightdeck/config.json · servers.json)을 못 읽었다 - fd setup 으로 주소를 정한다" ;;
+    fd_redirect) hint="fd 가 리다이렉트로 답했다 - 토큰을 실은 요청은 따라가지 않는다: fd 설정의 주소를 고친다" ;;
+    fd_unreachable) hint="보드가 fd 에 닿지 않았다 - fd 서버가 떠 있는지 curl -s localhost:7420/healthz" ;;
+    http_*) hint="fd /healthz 가 ${fderr#http_} 로 답했다 - fd 서버의 로그를 본다" ;;
+    *) hint="보드 /healthz 를 못 읽었다(상태 $code) - 보드 로그를 본다" ;;
+  esac
+  echo "BOARD_INSTALL_FAILED: http://127.0.0.1:$lport/healthz = $code · $hint (로그 $log)" >&2
   tail -5 "$log" >&2 || true
   exit 1
 fi
@@ -135,19 +164,8 @@ for p in "$port" "$lport"; do
     exit 1
   fi
 done
-# 보드가 fd 를 누구로 읽는가(/healthz 의 fd_principal · fd_auth_mode, 갈래 이름만). 옛 board.py 면 칸이 없어 unknown 이다.
-fdinfo="$(curl -s "http://127.0.0.1:$lport/healthz" | "$py" -I -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except ValueError:
-    d = {}
-d = d if isinstance(d, dict) else {}
-p, m = d.get("fd_principal"), d.get("fd_auth_mode")
-print(p if p in ("device", "shared", "anonymous", "web", "bootstrap", "rejected") else "unknown",
-      m if m in ("transition", "accounts") else "unknown")' 2>/dev/null || true)"
-principal="${fdinfo%% *}"; principal="${principal:-unknown}"
-fdmode="${fdinfo##* }"; fdmode="${fdmode:-unknown}"
+# 보드가 fd 를 누구로 읽는가(같은 응답의 fd_principal · fd_auth_mode). 칸이 없으면(옛 판 board.py) unknown - 조회가 실패한 것(위
+# BOARD_INSTALL_FAILED)과 다르다. 주체 이름은 보드가 고른 것을 그대로 싣는다(board.py 의 PRINCIPAL_KINDS - 서버 auth.Kinds 와 맞댄다).
 if [ "$principal" != "device" ]; then
   why="보드가 기기 토큰이 아니라 $principal 로 fd 를 읽는다 - 이 기기에서 fd login 뒤 다시 돌린다(fd 인증 단계 $fdmode)"
   if [ "$fdmode" = "accounts" ] || [ "${FD_BOARD_REQUIRE_DEVICE:-}" = "1" ]; then

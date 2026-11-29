@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -109,5 +110,92 @@ func TestLedgerModeFailsClosed(t *testing.T) {
 	}
 	if !noteLedgerMode(context.Background(), failingModeStore{writeErr: boom}, "", log) {
 		t.Fatal("적을 표지가 없는데 쓰기 실패로 막았다")
+	}
+}
+
+// serveOnce 는 dbPath 원장으로 runServe 를 한 번 돌린다(FD_AUTH=fdAuth 명시). listen 이 serveListen 자리를 대신한다.
+func serveOnce(t *testing.T, dbPath, fdAuth string, listen func(context.Context, string, *slog.Logger) (net.Listener, error)) (int, string) {
+	t.Helper()
+	prev := serveListen
+	serveListen = listen
+	t.Cleanup(func() { serveListen = prev })
+	env := func(k string) (string, bool) {
+		switch k {
+		case "FD_LEDGER":
+			return filepath.Join(filepath.Dir(dbPath), "ledger"), true
+		case "FD_TOKEN":
+			return "shared-for-bootstrap", true
+		case "FD_AUTH":
+			return fdAuth, true
+		}
+		return "", false
+	}
+	var logs bytes.Buffer
+	code := runServe([]string{"--addr", "127.0.0.1:7420", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&logs, nil)))
+	return code, logs.String()
+}
+
+func lastAuthModeOf(t *testing.T, dbPath string) string {
+	t.Helper()
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m, err := st.LastAuthMode(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// TestServeWritesTheMarkerOnlyAfterTheBind 는 「표지는 포트를 연 뒤 적는다」의 배선이다: 포트를 못 연 accounts 기동은 원장의
+// 단계를 바꾸지 않는다. 표지 쓰기를 판정 바로 뒤(포트 앞)로 옮기면 빨갛다 - 같은 원장에 물린 포트로 뜨려던 둘째 기동이 표지를
+// 바꾸면, 다음 빈 FD_AUTH 재기동이 그것을 따른다. runServe 배선 시험은 SQLite 원장이다(표지 저장은 store 의 두 엔진 시험이 잰다).
+func TestServeWritesTheMarkerOnlyAfterTheBind(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "fd.db")
+	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
+		t.Fatalf("DB 적용 실패: %v", err)
+	}
+	refused := func(context.Context, string, *slog.Logger) (net.Listener, error) {
+		return nil, errors.New("address already in use")
+	}
+	if code, logs := serveOnce(t, dbPath, "accounts", refused); code != 1 || lastAuthModeOf(t, dbPath) != "" {
+		t.Fatalf("포트를 못 연 accounts 기동: 종료 %d · 표지 %q (1 · 빈 글). 로그: %s", code, lastAuthModeOf(t, dbPath), logs)
+	}
+}
+
+// TestServeRefusesASecondServerOnTheSameLedger 는 서버 잠금의 배선이다: 같은 원장의 서버 잠금을 다른 프로세스(여기서는 따로 연
+// Store)가 쥐고 있으면 runServe 는 표지 판정 · 포트에 닿기 전에 선다 - 표지를 읽고 쓰는 사이에 다른 기동이 낄 틈이 없다. 쥔 쪽이
+// 놓으면 같은 기동이 뜬다.
+func TestServeRefusesASecondServerOnTheSameLedger(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "fd.db")
+	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
+		t.Fatalf("DB 적용 실패: %v", err)
+	}
+	prevWait := serveLockWait
+	serveLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { serveLockWait = prevWait })
+	other, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	held, err := other.HoldServerLock(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listened := 0
+	listen := func(context.Context, string, *slog.Logger) (net.Listener, error) {
+		listened++
+		return &boundListener{addr: tcpAddr("127.0.0.1:7420")}, nil
+	}
+	code, logs := serveOnce(t, dbPath, "accounts", listen)
+	if code != 1 || listened != 0 || lastAuthModeOf(t, dbPath) != "" || !strings.Contains(logs, "서버 잠금을 못 잡아") {
+		t.Fatalf("같은 원장에 둘째 서버: 종료 %d · 포트 %d회 · 표지 %q (1 · 0 · 빈 글). 로그: %s", code, listened, lastAuthModeOf(t, dbPath), logs)
+	}
+	held.Release()
+	if code, logs := serveOnce(t, dbPath, "accounts", listen); listened != 1 || lastAuthModeOf(t, dbPath) != "accounts" {
+		t.Fatalf("잠금을 놓은 뒤 기동: 종료 %d · 포트 %d회 · 표지 %q (1회 · accounts). 로그: %s", code, listened, lastAuthModeOf(t, dbPath), logs)
 	}
 }

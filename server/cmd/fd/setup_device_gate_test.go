@@ -185,3 +185,31 @@ func TestSetupCLIRefusesTheDeviceTokenOverwrite(t *testing.T) {
 		t.Fatalf("거절했는데 파일이 바뀌었다:\n전 %s\n후 %s", before, after)
 	}
 }
+
+// TestSetupTokenRefusalIsTheSaveGate 는 fd setup 의 권고가 쓰는 판정(SetupTokenRefusal)이 실제 저장 관문(PlanSetupSave 의
+// JudgeSetupToken)과 같은 답을 낸다는 것이다 - 기기 토큰 파일이 있으면 둘 다 거절, 없으면 둘 다 통과. 권고가 거절될 명령을 권하지
+// 않는다(fd setup --token-file 대신 fd logout 먼저).
+func TestSetupTokenRefusalIsTheSaveGate(t *testing.T) {
+	const u = "https://fd.example.internal:7420"
+	origin, _ := OriginOf(u)
+	for _, c := range []struct {
+		name   string
+		setup  func(t *testing.T, path string)
+		refuse bool
+	}{
+		{"빈 설정", func(*testing.T, string) {}, false},
+		{"공용 토큰만", func(t *testing.T, path string) { saveServer(t, path, u, "shared-x") }, false},
+		{"기기 토큰 파일", func(t *testing.T, path string) { saveDeviceLogin(t, path, u, origin, newDeviceToken(t)) }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			c.setup(t, path)
+			cfg, _, _ := LoadConfig(path)
+			_, saveErr := PlanSetupSave(cfg, path, "", "shared-new", false)
+			gateErr := SetupTokenRefusal(path)
+			if (gateErr != nil) != c.refuse || (saveErr != nil) != c.refuse {
+				t.Fatalf("권고 판정 %v · 저장 관문 %v - 둘 다 거절=%v 여야 한다", gateErr, saveErr, c.refuse)
+			}
+		})
+	}
+}

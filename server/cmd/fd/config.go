@@ -906,9 +906,7 @@ type SetupSave struct {
 // 지운다. 주소를 다른 origin 으로 바꾸면 거울 토큰은 SaveConfig 가 비운다(syncMirror) - --token 을 함께 주면 그 토큰이 거울에 간다.
 // 기기 토큰을 공용 칸에 쓰거나 기기 토큰 파일을 덮는 --token 은 거절한다(JudgeSetupToken).
 func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (SetupSave, error) {
-	if len(cfg.Servers) == 0 {
-		cfg.Servers = []ServerEntry{{Name: DefaultServerName, AttachRoots: []string{}}}
-	}
+	cfg = withSetupTarget(cfg)
 	cfg.Servers = append([]ServerEntry(nil), cfg.Servers...)
 	p := SetupSave{Config: cfg, Server: 0, setURL: setURL, setToken: setToken, clear: clear}
 	srv := &p.Config.Servers[0]
@@ -982,6 +980,22 @@ func JudgeSetupToken(path, server, token string) error {
 			"fd setup --clear-token: %s", server, clip(warn, 300))
 	}
 	return nil
+}
+
+// withSetupTarget 은 fd setup 이 쓰는 서버 항목(늘 첫 항목, 없으면 기본 이름의 새 항목)을 세운 설정이다. PlanSetupSave 와
+// SetupTokenRefusal 이 이 하나로 고른다.
+func withSetupTarget(cfg Config) Config {
+	if len(cfg.Servers) == 0 {
+		cfg.Servers = []ServerEntry{{Name: DefaultServerName, AttachRoots: []string{}}}
+	}
+	return cfg
+}
+
+// SetupTokenRefusal 은 지금 이 설정(path)에 fd setup --token · --token-file 을 치면 거절되는가다 - 값과 무관한 겹(그 항목의 토큰
+// 파일이 기기 토큰이거나 못 읽었다)만 잰다(JudgeSetupToken 그대로). fd setup 의 권고가 거절될 명령을 권하지 않게 쓴다.
+func SetupTokenRefusal(path string) error {
+	cfg, _, _ := LoadConfig(path)
+	return JudgeSetupToken(path, withSetupTarget(cfg).Servers[0].Name, "")
 }
 
 // isDeviceToken 은 값이 기기 토큰의 꼴(예약 접두 + 본문)인가다.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -40,6 +41,8 @@ type harness struct {
 	mode    auth.Mode // 인증 단계(FD_AUTH). 영값은 전환 단계다 - 바꾼 값은 다음 up() 부터 듣는다(down · up 이 재기동이다)
 	env     map[string]string
 	home    string // unpinnedEnv 가 쓰는 **가짜 홈**. 진짜 홈을 건드리지 않기 위한 자리다
+	// wrap 은 다음 up() 부터 서버 핸들러를 감싼다(응답만 잃는 길 따위를 흉내 낸다). nil 이면 그대로다.
+	wrap func(http.Handler) http.Handler
 }
 
 // newHarness 는 실물 store + internal/api + internal/web 을 한 주소에 붙인다.
@@ -169,7 +172,11 @@ func (h *harness) up() {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	handler := buildHandler(h.svc, web.New(h.svc, web.WithLogger(quiet)),
 		api.Options{Log: quiet, Token: h.token, AuthMode: h.mode})
-	srv := httptest.NewUnstartedServer(handler)
+	var served http.Handler = handler
+	if h.wrap != nil {
+		served = h.wrap(handler)
+	}
+	srv := httptest.NewUnstartedServer(served)
 	ln, err := listenOn(h.srv.URL)
 	if err != nil {
 		h.t.Fatalf("같은 주소로 다시 못 띄웠다: %v", err)

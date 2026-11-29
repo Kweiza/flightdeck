@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -50,13 +52,40 @@ func TestCutoverRehearsalReplaysTheOldWriteExactlyOnce(t *testing.T) {
 		t.Fatalf("401 로 남아야 할 줄이 격리됐다: %d건 (err=%v)", len(rej), err)
 	}
 
+	// 되돌린 서버는 첫 재생을 **기록한 뒤 응답만 잃는다**(연결이 응답 전에 끊긴다 - 프록시 · 망). 줄은 아웃박스에 남고, 다음 재생이
+	// 같은 멱등 키로 다시 보낸다 - 원장의 판단은 한 건이어야 한다. 첫 재생이 성공해 둘째가 빈 큐를 보는 길만 재면 멱등 처리를 빼도
+	// 초록이다.
 	h.down()
 	h.mode = auth.ModeTransition
+	lost := 0
+	h.wrap = func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if lost == 0 && r.Method == http.MethodPost && strings.Contains(r.URL.Path, "judgment") {
+				lost++
+				next.ServeHTTP(httptest.NewRecorder(), r) // 서버는 기록한다
+				if hj, ok := w.(http.Hijacker); ok {
+					if c, _, err := hj.Hijack(); err == nil {
+						_ = c.Close() // 응답 없이 끊는다
+						return
+					}
+				}
+				t.Fatal("응답을 잃게 할 수 없다(Hijacker 아님)")
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 	h.up()
-	run("되돌린 뒤 첫 재생", "status")
+	h.runEnv(old, "", "status") // 첫 재생 - 기록됐지만 응답을 잃었다(status 의 종료코드는 이 시험의 축이 아니다)
+	if lost != 1 || decisions() != 1 {
+		t.Fatalf("응답만 잃는 길이 안 났다: 잃은 응답 %d · 판단 %d건 (1 · 1)", lost, decisions())
+	}
+	if out := run("응답을 잃은 뒤 doctor", "doctor"); !strings.Contains(out, "아웃박스 대기 1건") {
+		t.Fatalf("응답을 잃은 줄이 아웃박스에 안 남았다:\n%s", out)
+	}
 	run("되돌린 뒤 둘째 재생", "status")
+	run("되돌린 뒤 셋째 재생", "status")
 	if n := decisions(); n != 1 {
-		t.Fatalf("되돌린 뒤 판단이 %d건이다 - 옛 자격증명으로 정확히 한 번 재생해야 한다", n)
+		t.Fatalf("되돌린 뒤 판단이 %d건이다 - 응답을 잃고 다시 보낸 줄도 원장에는 정확히 한 건이어야 한다", n)
 	}
 	if out := run("되돌린 뒤 doctor", "doctor"); !strings.Contains(out, "아웃박스 대기 0건") {
 		t.Fatalf("되돌린 뒤에도 아웃박스가 남았다:\n%s", out)

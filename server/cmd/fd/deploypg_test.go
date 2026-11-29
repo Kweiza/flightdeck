@@ -434,7 +434,7 @@ func TestComposePostgresNeedsItsHostPaths(t *testing.T) {
 // 갈리면 한쪽이 덮개를 뺀다.
 func TestDeploySettingsSitOutsideServerMounts(t *testing.T) {
 	root := pluginRoot(t)
-	head := "cat > " + composeEnvPath + ".off <<'EOF'"
+	head := "{ cat <<'EOF'"
 	for _, readme := range []string{"README.ko.md", "README.md"} {
 		raw, err := os.ReadFile(filepath.Join(root, readme))
 		if err != nil {
@@ -455,10 +455,14 @@ func TestDeploySettingsSitOutsideServerMounts(t *testing.T) {
 		if want := `COMPOSE_ENV_FILES="${FDC_ENV:-` + composeEnvSel + `}" docker compose "$@"`; !strings.HasSuffix(fdc, want) {
 			t.Errorf("%s 의 fdc 가 선택 파일 %s 을 fd setup · fd-update 와 같은 판정으로 안 본다(%s)", readme, composeEnvPath, want)
 		}
+		// 준비 4 는 덮개 줄(아래 EOF 까지)에 SQLite 원장 선택 파일의 줄(계정 단계 줄)을 이어 꺼 둔 이름으로 쓴다.
 		_, rest, ok := strings.Cut(body, head+"\n")
-		block, _, closed := strings.Cut(rest, "\nEOF\n")
+		block, tail, closed := strings.Cut(rest, "\nEOF\n")
 		if !ok || !closed {
 			t.Fatalf("%s 에 선택 파일을 쓰는 `%s` … EOF 가 없다", readme, head)
+		}
+		if redirect, _, _ := strings.Cut(tail, "\n```"); !strings.Contains("\n"+redirect+"\n", "\n} > "+composeEnvPath+".off\n") {
+			t.Errorf("%s 의 준비 4 가 `} > %s.off` 로 꺼 둔 이름에 쓰지 않는다", readme, composeEnvPath)
 		}
 		set := map[string]string{}
 		for _, ln := range strings.Split(block, "\n") {
@@ -867,5 +871,85 @@ func TestDBRolesRefusesBadSettings(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(r.dir, "argv")); err == nil {
 			t.Errorf("%s: 설정을 거절하고도 psql 을 불렀다", c.name)
 		}
+	}
+}
+
+// TestPostgresIsJudgedByTheOverlayLine 은 「Postgres 원장인가」를 선택 파일이 **있다**는 것이 아니라 그 파일의 덮개 줄(composeEnvPG -
+// COMPOSE_FILE 줄의 compose.postgres.yaml)로 잰다는 것이다. README 「Postgres 원장」 의 절차 덩이와 fd-update 스킬이 같은 글자를
+// 쓰고, 도는 서버의 인증 단계를 셸로 실을지(composeAuthCarry) · 끌 때 꺼 둔 파일로 보낼 줄(composePGLines)도 한 글자다.
+//
+// ★ SQLite 원장도 선택 파일을 쓴다 - 「계정 단계로 옮기기」 6 의 FD_AUTH=accounts 줄(덮개 줄 없이). 파일의 있음으로 재면 그
+// 배포의 갱신이 「Postgres 인데 덮개가 없다」 · 「SQLite 인데 파일이 있다」로 서고, 업그레이드가 「켜져 있는데 표지가 없다」로
+// 서며, 되돌리기가 계정 단계 줄째 꺼 SQLite 원장이 FD_AUTH 없이(기동 거절로) 뜬다. 셸 값은 빈 값도 선택 파일보다 먼저라, 도는
+// 서버의 값을 늘 실으면 파일에 고쳐 적은 단계를 옛 값이 이긴다.
+// ★ compose 에 선택 파일을 줄지(composeEnvSel)는 따로다 - 그것은 엔진과 상관없이 「파일이 있다」다. 바꾼 뒤의 확인(mv 뒤
+// `[ -e "$on" ]`)도 판정이 아니라 남는다.
+func TestPostgresIsJudgedByTheOverlayLine(t *testing.T) {
+	root := pluginRoot(t)
+	existJudge := regexp.MustCompile(`if !? ?\[ !? ?-e ("\$on"|` + regexp.QuoteMeta(composeEnvPath) + `) \]|\[ !? ?-e ("\$on"|` + regexp.QuoteMeta(composeEnvPath) + `) \] (\|\||&&)`)
+	for _, sec := range []struct{ readme, head string }{{"README.ko.md", "\n## Postgres 원장\n"}, {"README.md", "\n## Postgres ledger\n"}} {
+		text, _ := pasteSection(t, sec.readme, sec.head, 12)
+		if m := existJudge.FindAllString(strings.ReplaceAll(text, composeEnvSel, ""), -1); len(m) != 0 {
+			t.Errorf("%s 의 %q 절이 선택 파일의 있음으로 판정한다(덮개 줄 composeEnvPG 로 잰다): %q", sec.readme, strings.TrimSpace(sec.head), m)
+		}
+		if n := strings.Count(text, composeEnvPG+` "$on"`) + strings.Count(text, composeEnvPG+" "+composeEnvPath); n < 8 {
+			t.Errorf("%s 의 덮개 줄 판정이 %d 곳이다 - 업그레이드 셋 · 사본 · 가 · 나 · 되돌리기 둘, 여덟 곳이어야 한다", sec.readme, n)
+		}
+		_, fdwhere, _ := strings.Cut(text, "\nfdwhere() {\n")
+		fdwhere, _, _ = strings.Cut(fdwhere, "\n}\n")
+		if !strings.Contains(fdwhere, composeAuthCarry) || strings.Count(text, `FD_AUTH="$fdauth"`) != 1 {
+			t.Errorf("%s 의 fdwhere 가 도는 서버의 인증 단계를 composeAuthCarry 한 자리로만 싣지 않는다:\n%s", sec.readme, fdwhere)
+		}
+		if !strings.Contains(text, "grep -Ev "+composePGLines+` "$on" > "$on.sqlite"`) {
+			t.Errorf("%s 의 되돌리기 5 가 덮개에 딸린 줄(composePGLines) 밖의 줄을 선택 파일에 남기지 않는다", sec.readme)
+		}
+	}
+	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
+		raw, err := os.ReadFile(filepath.Join(root, "skills", "fd-update", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		if m := existJudge.FindAllString(strings.ReplaceAll(text, composeEnvSel, ""), -1); len(m) != 0 {
+			t.Errorf("fd-update/%s 가 선택 파일의 있음으로 판정한다: %q", f, m)
+		}
+		if want := "postgres://*) ! " + composeEnvPG + " " + composeEnvPath + ";; *) " + composeEnvPG + " " + composeEnvPath + ";; esac"; !strings.Contains(updateChain(t, f), want) {
+			t.Errorf("fd-update/%s 의 FD_DB 맞대기가 덮개 줄로 재지 않는다(%s)", f, want)
+		}
+		if want := "{ " + composeAuthCarry + "; FD_TOKEN=\"$fdtok\" "; !strings.Contains(updateChain(t, f), want) || strings.Count(text, `FD_AUTH="$fdauth"`) != 1 {
+			t.Errorf("fd-update/%s 의 올리기가 인증 단계를 composeAuthCarry 한 자리로만 싣지 않는다(%s)", f, want)
+		}
+	}
+	// 덮개에 딸린 줄: compose.postgres.yaml 만 읽는 변수는 모두 composePGLines 에 걸리고, compose.yaml 이 읽는 변수(FD_AUTH · FD_TLS
+	// …)는 하나도 안 걸린다 - 되돌리기가 끈 SQLite 원장은 그 줄로 뜬다.
+	lines := regexp.MustCompile(strings.Trim(composePGLines, "'"))
+	vars := func(f string) map[string]bool {
+		raw, err := os.ReadFile(filepath.Join(root, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, m := range regexp.MustCompile(`\$\{([A-Z][A-Z0-9_]*)`).FindAllStringSubmatch(string(raw), -1) {
+			out[m[1]] = true
+		}
+		return out
+	}
+	base, over := vars("compose.yaml"), vars("compose.postgres.yaml")
+	only := 0
+	for v := range over {
+		if !base[v] {
+			only++
+			if !lines.MatchString(v + "=x") {
+				t.Errorf("compose.postgres.yaml 만 읽는 %s 가 덮개에 딸린 줄(composePGLines)에 안 걸린다 - 되돌리기가 그 줄을 SQLite 선택 파일에 남긴다", v)
+			}
+		}
+	}
+	for v := range base {
+		if lines.MatchString(v + "=x") {
+			t.Errorf("compose.yaml 이 읽는 %s 가 덮개에 딸린 줄(composePGLines)에 걸린다 - 되돌리기가 그 줄을 SQLite 원장에서 뺀다", v)
+		}
+	}
+	if only < 4 || !lines.MatchString("COMPOSE_FILE=compose.yaml:compose.postgres.yaml") {
+		t.Fatalf("compose.postgres.yaml 만 읽는 변수를 %d 개만 찾았다(또는 덮개 줄이 안 걸린다) - 재는 쪽이 자리를 잃었다", only)
 	}
 }

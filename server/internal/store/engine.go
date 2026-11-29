@@ -535,11 +535,10 @@ func (s *Store) openMigrateSession(ctx context.Context) (*migrateSession, error)
 	if eng != enginePG {
 		return &migrateSession{h: s.db.raw, eng: eng}, nil
 	}
-	c, err := s.db.raw.Conn(ctx)
+	m, err := s.pinSession(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("이전 실행기 연결을 얻지 못했다: %w", eng.connFault(err))
+		return nil, fmt.Errorf("이전 실행기 연결을 얻지 못했다: %w", err)
 	}
-	m := &migrateSession{h: c, eng: eng, pin: c}
 	var got bool
 	if err := m.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(?)`, migrateLockKey).Scan(&got); err != nil {
 		m.release()
@@ -580,6 +579,16 @@ func (m *migrateSession) held(ctx context.Context) error {
 
 // release 는 세션을 놓는다. 놓기가 실패해도(연결이 이미 끊겼다) 잠금은 세션과 함께 사라진다. 살아 있는데 실패했으면
 // 연결을 버려 세션을 끝낸다 - 쥔 채로 풀에 돌려보내면 그 연결을 받는 다음 질의가 잠금을 쥔 줄 모르고 쥔다.
+// pinSession 은 Postgres 풀에서 연결 하나를 떼어 낸 세션이다 - 세션 advisory 잠금은 연결에 붙으므로 쥐는 동안 그 연결을 놓지
+// 않는다(이전 실행기 잠금 · 서버 잠금). release 가 그 연결의 잠금을 다 놓고 닫는다.
+func (s *Store) pinSession(ctx context.Context) (*migrateSession, error) {
+	c, err := s.db.raw.Conn(ctx)
+	if err != nil {
+		return nil, s.db.eng.connFault(err)
+	}
+	return &migrateSession{h: c, eng: s.db.eng, pin: c}, nil
+}
+
 func (m *migrateSession) release() {
 	if m.pin == nil {
 		return

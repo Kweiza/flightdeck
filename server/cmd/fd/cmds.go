@@ -1700,7 +1700,7 @@ const principalMetric = `flightdeck_principal_requests_total{kind="`
 // 호출에 공용 토큰을 실을 것)까지 증명하지 않는다 - 창 다시 열기와 기기마다 whoami 가 정본이다.
 func RenderPrincipalRequests(body string, err error) string {
 	if err != nil {
-		return "  주체별 요청 수  못 읽었다 - " + clip(err.Error(), 200)
+		return "  주체별 요청 수  못 읽었다 - " + diagOf(err)
 	}
 	var parts []string
 	for _, l := range strings.Split(body, "\n") {

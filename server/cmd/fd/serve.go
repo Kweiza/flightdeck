@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -248,6 +249,25 @@ type ledgerModeStore interface {
 	NoteAuthMode(ctx context.Context, mode string) error
 }
 
+// serveLockWait 는 기동이 서버 잠금을 기다리는 상한이다(store.ServerLockWait - 자기 갱신의 exec 틈을 덮는다). 시험이 줄인다.
+var serveLockWait = store.ServerLockWait
+
+// serverLocker 는 서버 잠금을 잡는 원장의 자리다(store.Store).
+type serverLocker interface {
+	HoldServerLock(ctx context.Context, wait time.Duration) (*store.ServerLock, error)
+}
+
+// holdServerLock 은 runServe 가 표지 판정 앞에서 서버 잠금을 잡는 자리다. 못 잡으면 ok 거짓이고 이유는 로그에 남겼다.
+// ★ runServe 밖으로 뺀 것은 gateLedgerMode 와 같은 까닭이다(시험).
+func holdServerLock(ctx context.Context, st serverLocker, log *slog.Logger) (*store.ServerLock, bool) {
+	lock, err := st.HoldServerLock(ctx, serveLockWait)
+	if err != nil {
+		log.Error("원장의 서버 잠금을 못 잡아 기동을 중단한다", "error", err.Error())
+		return nil, false
+	}
+	return lock, true
+}
+
 // gateLedgerMode 는 원장을 연 뒤 · 포트를 열기 전의 인증 단계 판정이다(auth.JudgeLedgerMode - 한 번 accounts 로 좁힌 원장은 FD_AUTH
 // 가 비면 뜨지 않는다). 거절이면 ok 거짓이고 이유는 로그에 남겼다. 뜰 수 있으면 포트를 연 뒤 적을 표지(빈 글이면 안 적는다)를 낸다.
 // ★ 표지를 못 읽었으면 뜨지 않는다 - 모르는 채 뜨면 좁힌 원장이 빈 FD_AUTH 로 transition 에 뜬다.
@@ -356,6 +376,14 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 			log.Error("DB 닫기 실패", "error", cerr.Error())
 		}
 	}()
+	// ★ 서버 잠금을 표지 판정 **앞에서** 잡고 이 함수가 끝날 때까지 쥔다(store.HoldServerLock 의 ★ - 판정과 표지 쓰기 사이에 같은
+	// 원장의 다른 기동이 끼지 못한다). 못 잡으면 판정에 닿기 전에 선다. 놓기는 st.Close 보다 먼저다(defer 는 거꾸로 돈다 -
+	// Postgres 잠금은 그 원장의 연결이 쥔다).
+	lock, ok := holdServerLock(context.Background(), st, log)
+	if !ok {
+		return 1
+	}
+	defer lock.Release()
 	// ★ 원장을 연 뒤 · 포트를 열기 전이다. 한 번 accounts 로 좁힌 원장은 FD_AUTH 가 빠진 기동 길로 뜨지 않는다(gateLedgerMode).
 	modeRecord, modeOK := gateLedgerMode(context.Background(), st, ac, log)
 	if !modeOK {

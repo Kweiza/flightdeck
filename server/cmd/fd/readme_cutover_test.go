@@ -1,9 +1,19 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/api"
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/lang"
 )
 
 // tokenOnArgv 는 토큰 원값을 명령줄 인자로 넘기는 꼴이다: `--token <값>`(표준 입력 `-` · 파일 `--token-file` 밖), `--token=…`,
@@ -81,6 +91,249 @@ func TestCutoverDocsSayWhatTheCountDoesNotProve(t *testing.T) {
 		}
 		if strings.Contains(sec, "localhost:7431") {
 			t.Errorf("%s 의 %s 절이 보드 주소를 localhost:7431 로 적는다 - BOARD_READY 의 local= 을 쓴다", c.readme, strings.TrimSpace(c.head))
+		}
+	}
+}
+
+// accountsHeads 는 「계정 단계로 옮기기」 절의 두 판(정본 · 번역본) 머리와, 6 의 판 재기 줄이 내는 「간다」 · 「멈춘다」 글이다.
+var accountsHeads = []struct{ readme, head, goOn, stop string }{
+	{"README.ko.md", "\n## 계정 단계로 옮기기\n", "6 으로 간다", "멈춘다 - "},
+	{"README.md", "\n## Moving to the accounts stage\n", "go on to step 6", "stop - "},
+}
+
+// accountsBlock 은 「계정 단계로 옮기기」 절에서 marker 를 담은 bash 블록 하나다(하나가 아니면 시험이 선다).
+func accountsBlock(t *testing.T, readme, head, marker string) string {
+	t.Helper()
+	_, blocks := pasteSection(t, readme, head, 11)
+	var hit []string
+	for _, b := range blocks {
+		if strings.Contains(b, marker) {
+			hit = append(hit, b)
+		}
+	}
+	if len(hit) != 1 {
+		t.Fatalf("%s 의 %q 절에서 %q 를 담은 블록이 %d 개다 - 하나여야 한다", readme, strings.TrimSpace(head), marker, len(hit))
+	}
+	return hit[0]
+}
+
+// TestAccountsStep6GoesOnOnlyWithTheCounts 는 「계정 단계로 옮기기」 6 의 판 재기 줄을 README(정본 · 번역본)에서 글자 그대로 떼어,
+// fd doctor 가 실제로 내는 주체별 요청 수 줄(RenderPrincipalRequests, 영어 출력이면 그 번역)에 돌린다. 수를 낸 줄에서만 6 으로
+// 가고, 옛 판 · 못 읽음에서는 멈춘다 - 원장의 인증 단계 표지는 그 수와 같은 판에 실렸다.
+//
+// ★ 한때 6 은 판을 재지 않고 좁혔다 - 표지를 모르는 0.62 서버는 좁힌 원장을 그 뒤 빈 FD_AUTH 로도 전환 단계로 띄운다.
+func TestAccountsStep6GoesOnOnlyWithTheCounts(t *testing.T) {
+	counts := RenderPrincipalRequests(api.RenderMetrics(api.MetricsSnapshot{Principals: map[auth.Kind]uint64{auth.KindDevice: 3}}), nil)
+	old := RenderPrincipalRequests("flightdeck_requests_total 1\n", nil)
+	failed := RenderPrincipalRequests("", errors.New("dial tcp 127.0.0.1:7420: connect: connection refused"))
+	if lang.English.Text(counts) == counts || lang.English.Text(old) == old || lang.English.Text(failed) == failed {
+		t.Fatal("주체별 요청 수 줄이 영어로 안 바뀐다 - 영어 출력 갈래를 못 잰다")
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "fd"), []byte("#!/bin/sh\n[ \"$1\" = doctor ] || exit 2\nprintf '  아웃박스 대기 0건\\n%s\\n' \"$FDT_DOCTOR\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range accountsHeads {
+		line := strings.TrimSpace(accountsBlock(t, c.readme, c.head, "fd doctor | grep"))
+		for _, d := range []struct {
+			name, out string
+			goOn      bool
+		}{
+			{"수", counts, true}, {"수(영어)", lang.English.Text(counts), true},
+			{"옛 판", old, false}, {"옛 판(영어)", lang.English.Text(old), false},
+			{"못 읽음", failed, false}, {"못 읽음(영어)", lang.English.Text(failed), false},
+		} {
+			cmd := exec.Command("bash", "-c", line)
+			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "LANG=C.UTF-8", "FDT_DOCTOR=" + d.out}
+			raw, _ := cmd.CombinedOutput()
+			out := string(raw)
+			if strings.Contains(out, c.goOn) != d.goOn || (!d.goOn && !strings.Contains(out, c.stop)) {
+				t.Errorf("%s 의 6 판 재기 줄이 doctor 의 %s 줄(%q)에 %q 를 냈다(갈 것 %v)", c.readme, d.name, d.out, strings.TrimSpace(out), d.goOn)
+			}
+		}
+	}
+}
+
+// fakeOpenSSL 은 진짜 openssl 을 감싼 대역이다 - FDT_RAND_FAIL 이 있으면 rand 가 실패한다(새 토큰을 못 만든다).
+const fakeOpenSSL = "#!/bin/sh\nif [ \"$1\" = rand ] && [ -n \"${FDT_RAND_FAIL-}\" ]; then echo 'openssl: rand 가 섰다' >&2; exit 1; fi\nexec %s \"$@\"\n"
+
+// fakeTokenCurl 은 8 의 보호 API 대역이다: 표준 입력 설정(-K -)에 실린 Bearer 값이 FDT_OLD · FDT_NEW 면 그 코드(FDT_OLD_CODE ·
+// FDT_NEW_CODE, 기본 401), 없으면 FDT_NONE_CODE(기본 401)를 낸다. 명령줄 인자는 FDT_LOG.curl 에 적는다.
+const fakeTokenCurl = `#!/bin/sh
+printf '%s\n' "$*" >> "$FDT_LOG.curl"
+cfg=$(cat)
+case "$cfg" in
+*"Bearer $FDT_OLD\""*) printf '%s' "${FDT_OLD_CODE:-401}" ;;
+*"Bearer $FDT_NEW\""*) printf '%s' "${FDT_NEW_CODE:-401}" ;;
+*) printf '%s' "${FDT_NONE_CODE:-401}" ;;
+esac
+`
+
+// fakeWhoami 는 8 의 fd whoami 대역이다: FD_URL 이 FDT_URL 이면 FDT_KIND(기본 device) 주체, 아니면 shared 다(다른 서버).
+const fakeWhoami = "#!/bin/sh\n[ \"$1\" = whoami ] || exit 2\nif [ \"${FD_URL-}\" = \"$FDT_URL\" ]; then echo \"주체 ${FDT_KIND:-device} · 계정 owner\"; else echo '주체 shared · 공용 토큰'; fi\n"
+
+// TestAccountsTokenSwapBlocks 는 「계정 단계로 옮기기」 7(공용 토큰 바꾸기) · 8(교체 후 확인)의 덩이를 README(정본 · 번역본)에서
+// 글자 그대로 떼어 대역 docker · openssl · curl · fd 로, 사람이 붙여 넣는 셸에서 돌린다.
+//
+//   - 7 은 새 값을 만든 뒤에만 띄우고, 띄운 서버의 FD_TOKEN 이 새 토큰 파일의 값인지 지문으로 맞댄다. token.old 가 있으면 앞 교체를
+//     잇는다(새 값을 또 만들지 않는다). 새 값을 못 만들면 띄우지 않는다.
+//   - 8 은 같은 서버에서 옛 공용 · 새 공용 · 무토큰이 모두 401 이고 같은 주소로 이 기기가 device 일 때만 token.old 를 지운다.
+//
+// ★ 한때 7 은 바꾸기 줄과 띄우기 줄이 따로라 새 값을 못 만들어도 옛 값으로 띄웠고(바뀐 줄 알았다), 다시 붙여 넣으면 token.old 를
+// 덮어 옛 값을 잃었다. 8 은 네 줄의 결과와 상관없이 token.old 를 지웠다.
+func TestAccountsTokenSwapBlocks(t *testing.T) {
+	realSSL, err := exec.LookPath("openssl")
+	if err != nil {
+		t.Fatalf("openssl 이 없다 - 7 의 덩이가 쓰는 명령이다: %v", err)
+	}
+	const url = "https://srv.example.internal:7420"
+	for _, c := range accountsHeads {
+		procs := loadReadmeProcs(t, c.readme)
+		swap := accountsBlock(t, c.readme, c.head, `openssl rand -hex 32 > "$d/token.new"`)
+		check := accountsBlock(t, c.readme, c.head, `rm "$d/token.old"`)
+		for _, shell := range pasteShells(t) {
+			t.Run(c.readme+"/"+shell.name, func(t *testing.T) {
+				t.Parallel()
+				rig := func(t *testing.T) *procRig {
+					r := newProcRig(t, shell, procs)
+					r.write(r.data("token"), "T1")
+					r.serverUp("p1", r.work)
+					r.env["FDT_FD_AUTH"], r.env["FDT_TRACK_TOKEN"] = "accounts", "1"
+					for name, body := range map[string]string{"openssl": fmt.Sprintf(fakeOpenSSL, realSSL), "curl": fakeTokenCurl, "fd": fakeWhoami} {
+						if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return r
+				}
+				hex64 := regexp.MustCompile(`^[0-9a-f]{64}$`)
+				t.Run("7: 바꾸고 띄운 서버의 지문을 맞댄다", func(t *testing.T) {
+					r := rig(t)
+					rc, calls, out := r.run(r.work, "", swap)
+					tok := r.read(r.data("token"))
+					if rc != "0" || r.read(r.data("token.old")) != "T1" || !hex64.MatchString(tok) {
+						t.Fatalf("7 이 옛 값을 token.old 에 두고 새 값으로 바꾸지 않았다(rc=%s · 새 값 %q):\n%s", rc, tok, out)
+					}
+					if a := r.authOf("-p p1 up -d --build"); !ran(called(calls, "-p p1 up -d --build"), r.work, "") || a != "TOKEN="+tok+" AUTH=accounts" {
+						t.Fatalf("7 이 도는 서버의 자리에서 새 토큰으로 안 띄웠다: %q\n%s", a, strings.Join(calls, "\n"))
+					}
+					if strings.Contains(out, tok) {
+						t.Fatalf("7 이 새 토큰을 화면에 냈다:\n%s", out)
+					}
+				})
+				t.Run("7: 앞 교체를 이으면 새 값을 또 만들지 않는다", func(t *testing.T) {
+					r := rig(t)
+					r.write(r.data("token.old"), "T1")
+					r.write(r.data("token"), "T2")
+					rc, _, out := r.run(r.work, "", swap)
+					if rc != "0" || r.read(r.data("token")) != "T2" || r.authOf("-p p1 up -d --build") != "TOKEN=T2 AUTH=accounts" {
+						t.Fatalf("앞 교체를 이은 7 이 값을 또 바꿨거나 그 값으로 안 띄웠다(rc=%s · %q):\n%s", rc, r.authOf("-p p1 up -d --build"), out)
+					}
+				})
+				t.Run("7: 새 값을 못 만들면 띄우지 않고, 다시 붙여 넣으면 바꾼다", func(t *testing.T) {
+					r := rig(t)
+					r.env["FDT_RAND_FAIL"] = "1"
+					rc, calls, out := r.run(r.work, "", swap)
+					if rc == "0" || called(calls, "-p p1 up -d --build") != "" || r.read(r.data("token")) != "T1" {
+						t.Fatalf("새 값을 못 만들었는데 7 이 띄웠거나 토큰을 바꿨다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+					}
+					delete(r.env, "FDT_RAND_FAIL")
+					rc, _, out = r.run(r.work, "", swap)
+					if tok := r.read(r.data("token")); rc != "0" || !hex64.MatchString(tok) || r.read(r.data("token.old")) != "T1" {
+						t.Fatalf("token.old 만 남은 자리에서 다시 붙여 넣은 7 이 바꾸지 않았다(rc=%s · %q):\n%s", rc, tok, out)
+					}
+				})
+				t.Run("7: 도는 서버가 새 값으로 안 떴으면 8 로 가지 않는다", func(t *testing.T) {
+					r := rig(t)
+					delete(r.env, "FDT_TRACK_TOKEN")
+					rc, _, out := r.run(r.work, "", swap)
+					if rc == "0" || !(strings.Contains(out, "8 로 가지 않는다") || strings.Contains(out, "do not go on to step 8")) {
+						t.Fatalf("도는 서버의 토큰이 새 값이 아닌데 7 이 끝났다(rc=%s):\n%s", rc, out)
+					}
+				})
+				check8 := func(t *testing.T, prelude string, env map[string]string) (*procRig, string, string) {
+					r := newProcRig(t, shell, procs)
+					r.write(r.data("token.old"), "OLDSHARED")
+					r.write(r.data("token"), "NEWSHARED")
+					for name, body := range map[string]string{"curl": fakeTokenCurl, "fd": fakeWhoami} {
+						if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil {
+							t.Fatal(err)
+						}
+					}
+					r.env["FDT_OLD"], r.env["FDT_NEW"], r.env["FDT_URL"] = "OLDSHARED", "NEWSHARED", url
+					maps.Copy(r.env, env)
+					rc, _, out := r.run(r.work, prelude, check)
+					return r, rc, out
+				}
+				t.Run("8: 셋이 401 이고 같은 주소에서 device 면 token.old 를 지운다", func(t *testing.T) {
+					r, rc, out := check8(t, "u="+url, nil)
+					if rc != "0" || r.exists(r.data("token.old")) || !strings.Contains(out, "old-shared 401 · new-shared 401 · no-token 401") {
+						t.Fatalf("8 이 끝나지 않았거나 token.old 를 안 지웠다(rc=%s):\n%s", rc, out)
+					}
+					argv, _ := os.ReadFile(r.log + ".curl")
+					if n := strings.Count(string(argv), "\n"); n != 3 || strings.Contains(string(argv), "SHARED") || !strings.Contains(string(argv), url+"/api/v1/whoami") {
+						t.Fatalf("8 의 curl 이 셋이 아니거나 토큰을 명령줄에 실었거나 같은 주소로 안 갔다:\n%s", argv)
+					}
+				})
+				for _, tc := range []struct {
+					name, prelude string
+					env           map[string]string
+				}{
+					{"옛 공용이 통한다", "u=" + url, map[string]string{"FDT_OLD_CODE": "200"}},
+					{"새 공용이 통한다", "u=" + url, map[string]string{"FDT_NEW_CODE": "200"}},
+					{"무토큰이 통한다", "u=" + url, map[string]string{"FDT_NONE_CODE": "200"}},
+					{"서버가 안 받는다", "u=" + url, map[string]string{"FDT_OLD_CODE": "000", "FDT_NEW_CODE": "000", "FDT_NONE_CODE": "000"}},
+					{"이 기기가 device 가 아니다", "u=" + url, map[string]string{"FDT_KIND": "shared"}},
+					{"whoami 가 다른 주소로 간다", "u=" + url, map[string]string{"FDT_URL": "https://other.example.internal:7420"}},
+					{"u 가 없다", "", nil},
+				} {
+					t.Run("8: 지우지 않는다: "+tc.name, func(t *testing.T) {
+						r, rc, out := check8(t, tc.prelude, tc.env)
+						if rc == "0" || !r.exists(r.data("token.old")) {
+							t.Fatalf("%s 인데 8 이 0 으로 끝났거나 token.old 를 지웠다(rc=%s):\n%s", tc.name, rc, out)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+// TestAccountsStepsKeepTheSharedTokenOutOfTheShell 은 「계정 단계로 옮기기」 가 공용 토큰을 클라이언트 셸에 남기지 않는지 잰다: 3 은
+// 환경의 FD_TOKEN 을 지우라는 말이 첫 `fd whoami` 보다 앞이고, 절의 `fdwhere` 는 모두 부분 셸 `( … )` 안에서 돈다(블록 · 산문의
+// 명령 둘 다).
+//
+// ★ fdwhere 는 도는 서버의 공용 토큰을 그 셸에 export 한다. 부분 셸 밖에서 돌리면 그 셸의 다음 fd whoami · 세션이 기기 토큰이
+// 아니라 공용 토큰으로 가고(환경 값이 저장한 기기 토큰보다 먼저다), 좁힌 뒤에는 401 이다. 한때 3 은 device 를 먼저 확인하고 환경
+// 정리를 뒤에 말했다.
+func TestAccountsStepsKeepTheSharedTokenOutOfTheShell(t *testing.T) {
+	for _, c := range []struct{ readme, head, step3, clear string }{
+		{"README.ko.md", "\n## 계정 단계로 옮기기\n", "**3. ", "먼저 클라이언트 환경의 `FD_TOKEN` 을 지운다"},
+		{"README.md", "\n## Moving to the accounts stage\n", "**3. ", "First remove `FD_TOKEN` from the client environment"},
+	} {
+		sec, _ := pasteSection(t, c.readme, c.head, 11)
+		_, step3, ok := strings.Cut(sec, "\n"+c.step3)
+		step3, _, _ = strings.Cut(step3, "\n**4. ")
+		clear, who := strings.Index(step3, c.clear), strings.Index(step3, "\nfd whoami\n")
+		if !ok || clear < 0 || who < 0 || clear > who {
+			t.Errorf("%s 의 3 이 환경 FD_TOKEN 지우기(%d)를 첫 fd whoami(%d) 앞에 두지 않는다", c.readme, clear, who)
+		}
+		n := 0
+		for _, cmd := range commandsIn(sec) {
+			cmd = strings.TrimSpace(cmd)
+			if !regexp.MustCompile(`(^|[^a-z_])fdwhere( |$|&|;|\|)`).MatchString(cmd) || strings.HasPrefix(cmd, "fdwhere()") {
+				continue
+			}
+			if cmd == "fdwhere" { // 산문이 함수 이름을 가리킬 뿐이다
+				continue
+			}
+			n++
+			if !strings.HasPrefix(cmd, "(") && !strings.HasPrefix(cmd, "fdwhere || exit 1") {
+				t.Errorf("%s 의 계정 절이 fdwhere 를 부분 셸 밖에서 돌린다: %q", c.readme, cmd)
+			}
+		}
+		if n < 4 {
+			t.Fatalf("%s 의 계정 절에서 fdwhere 를 부르는 명령을 %d 개만 찾았다 - 재는 쪽이 자리를 잃었다", c.readme, n)
 		}
 	}
 }

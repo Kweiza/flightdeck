@@ -34,6 +34,8 @@ import (
 // readmeProcs 는 README 하나에서 뗀 절차 덩이다.
 type readmeProcs struct {
 	defs, upgrade, measure, back, rollback string
+	// prep4 는 준비 4 의 선택 파일 쓰기(`{ cat <<'EOF'` … `} > …/compose.env.off`)다.
+	prep4 string
 }
 
 // readmeBlocks 는 글의 ```bash 블록들이다. 목록 안에 들여 쓴 블록은 그 들여쓰기만큼 걷어 낸다.
@@ -78,6 +80,11 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 	// 셸 함수: 준비 5 의 fdc · fdrepos · fdwhere(블록 끝까지), 관리 명령의 sql · srvsql · nodump 줄.
 	setup := one("준비", "fdc() {")
 	p.defs = setup[strings.Index(setup, "fdc() {"):] + "\n"
+	if i, j := strings.Index(setup, "{ cat <<'EOF'\n"), strings.Index(setup, "\n} > /etc/flightdeck/compose.env.off\n"); i < 0 || j < i {
+		t.Fatalf("%s 의 준비 덩이에서 4 의 선택 파일 쓰기를 못 찾았다", readme)
+	} else {
+		p.prep4 = setup[i : j+len("\n} > /etc/flightdeck/compose.env.off\n")]
+	}
 	for _, ln := range strings.Split(one("관리 명령", "nodump() {"), "\n") {
 		if strings.HasPrefix(ln, "sql() {") || strings.HasPrefix(ln, "srvsql() {") || strings.HasPrefix(ln, "nodump() {") {
 			p.defs += ln + "\n"
@@ -108,8 +115,9 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // 그때의 FDT_HASH 로 적는다, 기본 h1). `config --hash` 는 지금의 FDT_HASH 를 낸다. FDT_UP_CREATE_ONLY 가 있으면 up 은 컨테이너를
 // 만들기만 하고 실패한다(db · migrate 에서 섰다). FDT_MOUNTS 가 있으면 서버의 저장소 마운트는 그 줄들이다(기본 /repos/one ·
 // /repos/two). 서버 env 는 FD_DB(FDT_FD_DB) · FD_TOKEN(FDT_FD_TOKEN, 기본 token-of-the-running-server) · FD_AUTH(FDT_FD_AUTH 가 있을
-// 때만)다. 부를 때의 FD_TOKEN · FD_AUTH 는 FDT_LOG.auth 에 따로 적는다. FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다. FDT_STATE/pgrows 가 있으면 Postgres 원장에 행이 있다 - 이관의
-// 예행이 「대상이 비어 있지 않다」로 선다(본 이관이 커밋하며 만든다).
+// 때만)다. FDT_TRACK_TOKEN 이 있으면 up 이 받은 FD_TOKEN 을 적어 두고 서버 env 가 그 값을 낸다(띄운 서버의 토큰). 부를 때의
+// FD_TOKEN · FD_AUTH 는 FDT_LOG.auth 에 따로 적는다. FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다. FDT_STATE/pgrows 가
+// 있으면 Postgres 원장에 행이 있다 - 이관의 예행이 「대상이 비어 있지 않다」로 선다(본 이관이 커밋하며 만든다).
 const fakeDocker = `#!/bin/sh
 printf 'PWD=%s ENV=%s REPOS=%s,%s,%s,%s ARGS=%s\n' "$PWD" "${COMPOSE_ENV_FILES-}" "${FD_REPOS-}" "${FD_REPOS2-}" "${FD_REPOS3-}" "${FD_REPOS4-}" "$*" >> "$FDT_LOG"
 printf 'ARGS=%s TOKEN=%s AUTH=%s\n' "$*" "${FD_TOKEN-<unset>}" "${FD_AUTH-<unset>}" >> "$FDT_LOG.auth"
@@ -132,6 +140,7 @@ compose)
   esac
   case "$*" in *" up -d"|*" up -d --build")
     : > "$st/created"; echo "${FDT_HASH:-h1}" > "$st/hash"
+    [ -z "${FDT_TRACK_TOKEN-}" ] || printf '%s' "${FD_TOKEN-}" > "$st/token"
     if [ -n "${FDT_UP_CREATE_ONLY-}" ]; then echo "대역 docker: 만들기만 하고 섰다" >&2; exit 1; fi
     : > "$st/up"; : > "$st/started" ;;
   esac
@@ -144,7 +153,9 @@ inspect)
   *config-hash*) cat "$st/hash" ;;
   *State.Status*) if [ -e "$st/up" ]; then echo running; elif [ -e "$st/started" ]; then echo exited; else echo created; fi ;;
   *Mounts*) if [ -n "${FDT_MOUNTS+x}" ]; then printf '%s\n' "$FDT_MOUNTS"; else printf '%s\n' /repos/one /repos/two; fi ;;
-  *Config.Env*) echo "FD_DB=${FDT_FD_DB:-/data/fd.db}"; echo "FD_TOKEN=${FDT_FD_TOKEN-token-of-the-running-server}"; [ -z "${FDT_FD_AUTH+x}" ] || echo "FD_AUTH=$FDT_FD_AUTH" ;;
+  *Config.Env*) echo "FD_DB=${FDT_FD_DB:-/data/fd.db}"
+    if [ -n "${FDT_TRACK_TOKEN-}" ] && [ -e "$st/token" ]; then echo "FD_TOKEN=$(cat "$st/token")"; else echo "FD_TOKEN=${FDT_FD_TOKEN-token-of-the-running-server}"; fi
+    [ -z "${FDT_FD_AUTH+x}" ] || echo "FD_AUTH=$FDT_FD_AUTH" ;;
   esac
   exit 0 ;;
 ps)
@@ -501,7 +512,8 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.data("token"), "client-copy")
 		rc, _, out := r.run(r.work, "fdwhere", procs.upgrade)
-		if a := r.authOf("up -d --build"); rc != "0" || a != "TOKEN=token-of-the-running-server AUTH=" {
+		// 도는 서버에 FD_AUTH 가 없다 - 셸로 넘기지 않는다(빈 값을 넘기면 선택 파일의 줄을 이긴다).
+		if a := r.authOf("up -d --build"); rc != "0" || a != "TOKEN=token-of-the-running-server AUTH=<unset>" {
 			t.Fatalf("8 의 up 이 도는 서버의 토큰으로 안 떴다(rc=%s): %q\n%s", rc, a, out)
 		}
 		if strings.Contains(out, "token-of-the-running-server") {
@@ -514,6 +526,74 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "FD_TOKEN") {
 				t.Fatalf("도는 서버의 토큰이 %q 인데 덩이가 서지 않았다(rc=%s):\n%s\n%s", tok, rc, strings.Join(calls, "\n"), out)
 			}
+		}
+	})
+	// ★ 인증 단계는 값이 있고 선택 파일에 FD_AUTH= 줄이 없을 때만 셸로 싣는다(composeAuthCarry) - 줄이 있으면 그 줄이 정한다.
+	//   셸 값은 빈 값도 선택 파일보다 먼저라, 실으면 파일에 고쳐 적은 단계를 도는 서버의 옛 값이 이긴다.
+	t.Run("fdwhere 는 선택 파일에 FD_AUTH 줄이 없을 때만 도는 서버의 인증 단계를 싣는다", func(t *testing.T) {
+		for _, tc := range []struct{ name, file, auth, say string }{
+			{"줄이 없다", "", "AUTH=accounts", "export FD_AUTH=accounts"},
+			{"줄이 있다", "FD_AUTH=transition\n", "AUTH=<unset>", "선택 파일이 정한다|the selection file decides"},
+		} {
+			r := upgradeRig(t, shell, procs)
+			r.env["FDT_FD_AUTH"] = "accounts"
+			if tc.file != "" {
+				r.write(r.off(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n"+tc.file)
+				r.write(r.on(), tc.file)
+			}
+			rc, _, out := r.run(r.work, "fdwhere", procs.upgrade)
+			if a := r.authOf("up -d --build"); rc != "0" || a != "TOKEN=token-of-the-running-server "+tc.auth {
+				t.Fatalf("%s: 8 의 up 이 받은 인증 단계 = %q(기대 %s, rc=%s)\n%s", tc.name, a, tc.auth, rc, out)
+			}
+			if !regexp.MustCompile(tc.say).MatchString(out) {
+				t.Fatalf("%s: fdwhere 의 끝 줄이 인증 단계를 %q 로 대지 않았다:\n%s", tc.name, tc.say, out)
+			}
+		}
+	})
+	// ★ SQLite 원장도 선택 파일을 쓴다 - 「계정 단계로 옮기기」 6 의 FD_AUTH=accounts 줄(덮개 줄 없이). Postgres 인지는 덮개 줄
+	//   (composeEnvPG)로 재므로 그 파일이 있어도 업그레이드는 「켜져 있다」로 서지 않는다. 준비 4 가 그 줄을 꺼 둔 파일에 잇고,
+	//   7 이 켤 때 꺼 둔 파일로 바꿔 끼운다 - 계정 단계 줄을 잃지 않는다.
+	t.Run("SQLite 원장의 선택 파일은 준비 4 가 잇고 7 이 바꿔 끼운다", func(t *testing.T) {
+		r := newProcRig(t, shell, procs)
+		r.write(r.on(), "FD_AUTH=accounts\nFD_TLS=proxy\n")
+		r.write(r.data("fd.db"), "old")
+		r.serverUp("oldp", r.old)
+		r.env["FDT_FD_AUTH"] = "accounts"
+		if rc, _, out := r.exec(r.work, r.sub(procs.prep4)+"\necho \"BLOCK_RC=$?\""); rc != "0" {
+			t.Fatalf("준비 4 가 %s 로 섰다:\n%s", rc, out)
+		}
+		if off := r.read(r.off()); !strings.Contains(off, "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n") || !strings.HasSuffix(off, "\nFD_AUTH=accounts\nFD_TLS=proxy") {
+			t.Fatalf("준비 4 가 선택 파일의 줄을 꺼 둔 파일에 잇지 않았다:\n%s", off)
+		}
+		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+		if rc != "0" {
+			t.Fatalf("SQLite 원장의 선택 파일이 있는 업그레이드가 %s 로 섰다:\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+		if c := called(calls, "run --rm --no-deps migrate migrate import-sqlite --from /data/fd.db"); !ran(c, r.work, r.off()) {
+			t.Errorf("5 의 옮기기가 꺼 둔 파일로 안 돌았다: %q", c)
+		}
+		if on := r.read(r.on()); r.exists(r.off()) || !strings.HasPrefix(on, "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n") || !strings.HasSuffix(on, "\nFD_AUTH=accounts\nFD_TLS=proxy") {
+			t.Fatalf("7 이 꺼 둔 파일로 바꿔 끼우지 않았다(꺼 둔 파일 남음 %v):\n%s", r.exists(r.off()), on)
+		}
+		if c := called(calls, "up -d --build"); !ran(c, r.work, r.on()) || r.authOf("up -d --build") != "TOKEN=token-of-the-running-server AUTH=<unset>" {
+			t.Errorf("8 이 켠 선택 파일 · 그 파일의 인증 단계로 안 떴다: %q · %q", c, r.authOf("up -d --build"))
+		}
+	})
+	t.Run("켠 선택 파일에 꺼 둔 파일에 없는 줄이 있으면 7 이 켜지 않는다", func(t *testing.T) {
+		r := upgradeRig(t, shell, procs)
+		r.write(r.on(), "FD_AUTH=accounts\n")
+		r.env["FDT_FD_AUTH"] = "accounts"
+		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+		if rc == "0" || called(calls, "up -d --build") != "" || !r.exists(r.off()) || r.read(r.on()) != "FD_AUTH=accounts" {
+			t.Fatalf("켜면 줄을 잃는데 7 이 켰거나 띄웠다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+		if !strings.Contains(out, "FD_AUTH=accounts") || !(strings.Contains(out, "켜면 그 줄을 잃는다") || strings.Contains(out, "would lose them")) {
+			t.Fatalf("7 이 잃을 줄과 처방을 대지 않았다:\n%s", out)
+		}
+		// 그 줄을 꺼 둔 파일에 옮겨 적고 다시 붙여 넣으면 켠다(5 까지 된 자리에서 잇는다).
+		r.write(r.off(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\nFD_AUTH=accounts\n")
+		if rc, _, out := r.run(r.work, newShellRepos, procs.upgrade); rc != "0" || r.exists(r.off()) || !strings.Contains(r.read(r.on()), "COMPOSE_FILE=") {
+			t.Fatalf("줄을 옮겨 적은 뒤 다시 돈 덩이가 켜지 않았다(rc=%s):\n%s", rc, out)
 		}
 	})
 	t.Run("옛 서버를 못 내리면 아무것도 안 옮긴다", func(t *testing.T) {
@@ -666,6 +746,15 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		rc, calls, out := r.run(r.work, "export FD_REPOS='/repos/one' FD_REPOS2='/repos/two' FD_REPOS3='' FD_REPOS4=''; export FD_AUTH=accounts", procs.upgrade)
 		if rc != "0" || called(calls, "up -d --build") == "" {
 			t.Fatalf("계정 단계(FD_AUTH=accounts)는 공용 토큰 없이도 떠야 한다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+		// ★ 계정 단계가 선택 파일의 줄에만 있어도(fdwhere 가 셸로 넘기지 않았다) fdc 는 compose 가 읽는 차례대로 그 줄을 읽어 지난다.
+		r = switchedOnRig(t, shell, procs)
+		served(r, "h1")
+		r.write(r.on(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\nFD_AUTH=accounts\n")
+		r.env["FDT_FD_AUTH"] = "accounts"
+		rc, calls, out = r.run(r.work, "export FD_REPOS='/repos/one' FD_REPOS2='/repos/two' FD_REPOS3='' FD_REPOS4=''", procs.upgrade)
+		if rc != "0" || called(calls, "up -d --build") == "" || r.authOf("up -d --build") != "TOKEN= AUTH=<unset>" {
+			t.Fatalf("선택 파일의 FD_AUTH=accounts 줄로 fdc 가 공용 토큰 없이 띄우지 않았다(rc=%s · %q):\n%s\n%s", rc, r.authOf("up -d --build"), strings.Join(calls, "\n"), out)
 		}
 	})
 	t.Run("이 자리의 서버가 이미 돌았고 설정이 같으면 맞대지 않고 8 만 돈다", func(t *testing.T) {
@@ -839,6 +928,18 @@ func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatal("돌아간 뒤 표지가 남았거나 선택 파일이 바뀌었다")
 		}
 	})
+	// SQLite 원장의 선택 파일(덮개 줄 없이 계정 단계 줄)은 켜진 것이 아니다 - 재기 · 돌아가기가 서지 않고, 돌아간 서버는 그 줄로 뜬다.
+	t.Run("덮개 줄 없는 선택 파일은 켜진 것이 아니다", func(t *testing.T) {
+		r := stopped(t)
+		r.write(r.on(), "FD_AUTH=accounts\n")
+		if rc, calls, out := r.run(r.work, "", procs.measure); rc != "0" || !strings.Contains(called(calls, "run --rm migrate migrate verify --from /data/fd.db"), " ENV="+r.off()+" ") {
+			t.Fatalf("덮개 줄 없는 선택 파일에서 재기가 섰거나 꺼 둔 파일로 안 맞댔다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+		rc, calls, out := r.run(r.work, newShellAuth, procs.back)
+		if rc != "0" || !ran(called(calls, "up -d --build"), r.work, r.on()) || r.exists(r.data("fd.db.moved-to-postgres")) || r.read(r.on()) != "FD_AUTH=accounts" {
+			t.Fatalf("덮개 줄 없는 선택 파일에서 돌아가기가 섰거나 그 파일로 안 띄웠다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+	})
 	t.Run("돌아가기가 선다: 선택 파일이 켜져 있다", func(t *testing.T) {
 		r := stopped(t)
 		_ = os.Rename(r.off(), r.on())
@@ -918,6 +1019,24 @@ func checkRollback(t *testing.T, shell procShell, procs readmeProcs) {
 			if p := filepath.Join(kept[0]+".bak", b); !r.exists(p) || r.read(p) != "old-bak" {
 				t.Errorf("판올림 전 사본 %s 이 옛 원장 옆 디렉토리(%s.bak)로 옮지 않았다", b, filepath.Base(kept[0]))
 			}
+		}
+	})
+	// ★ 끄는 것은 덮개다: 선택 파일의 덮개에 딸린 줄(composePGLines)만 꺼 둔 파일로 가고 계정 단계 줄(FD_AUTH · FD_TLS …)은 켠
+	//   자리에 남는다 - SQLite 원장도 그 단계로 뜬다(옮기기 전에 accounts 로 좁힌 원장은 FD_AUTH 없이 안 뜬다). 꺼 둔 파일은 켠
+	//   파일 그대로라 다시 켤 때(업그레이드 7) 줄을 잃지 않는다.
+	t.Run("끄면 덮개 줄만 꺼 둔 파일로 가고 계정 단계 줄은 남는다", func(t *testing.T) {
+		r := rollbackRig(t, shell, procs)
+		full := "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\nFD_PG_INSTANCE=flightdeck\nFD_BACKUP_HOST=/var/backups/flightdeck\nFD_AUTH=accounts\nFD_TLS=proxy"
+		r.write(r.on(), full+"\n")
+		rc, calls, out := r.run(r.old, "fdwhere", procs.rollback)
+		if rc != "0" {
+			t.Fatalf("덩이가 %s 로 섰다:\n%s", rc, out)
+		}
+		if on, off := r.read(r.on()), r.read(r.off()); on != "FD_AUTH=accounts\nFD_TLS=proxy" || off != full || r.exists(r.on()+".sqlite") {
+			t.Fatalf("끈 뒤 선택 파일 = %q · 꺼 둔 파일 = %q(기대 계정 단계 줄 · 켠 파일 그대로)", on, off)
+		}
+		if c := called(calls, "-p newp up -d --build"); !ran(c, r.work, r.on()) {
+			t.Errorf("돌아간 서버가 남은 선택 파일(계정 단계 줄)로 안 떴다: %q", c)
 		}
 	})
 	t.Run("앞 실행이 낸 파일이 있으면 시작하지 않는다", func(t *testing.T) {
@@ -1332,7 +1451,7 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 				}
 				// ★ 올리기는 도는 서버의 FD_TOKEN · FD_AUTH 로 뜬다 - 내리기 전에 읽은 값이다. 클라이언트 쪽 사본(~/.flightdeck/token ·
 				//   config.json 의 token)은 읽지 않는다(중요: 내린 뒤 그 사본에서 찾아 빈 값 · 옛 값으로 띄웠다).
-				if a := r.authOf("up -d --build"); a != "TOKEN=token-of-the-running-server AUTH=" {
+				if a := r.authOf("up -d --build"); a != "TOKEN=token-of-the-running-server AUTH=<unset>" {
 					t.Errorf("올리기가 도는 서버의 토큰 · 인증 단계로 안 떴다: %q", a)
 				}
 				r.env["FDT_FD_TOKEN"], r.env["FDT_FD_AUTH"] = "", "accounts"
@@ -1341,6 +1460,29 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 				if a := r.authOf("up -d --build"); rc != "0" || a != "TOKEN= AUTH=accounts" {
 					t.Errorf("accounts 단계의 빈 토큰 서버를 그대로 못 올렸다(rc=%s): %q\n%s", rc, a, out)
 				}
+				// ★ SQLite 원장도 계정 단계 줄을 선택 파일에 둔다(덮개 줄 없이) - Postgres 인지는 덮개 줄로 잰다: 갱신은 서지 않고
+				//   그 파일을 compose 에 주며, 파일의 FD_AUTH= 줄이 정하게 도는 서버의 값을 셸로 넘기지 않는다.
+				r.write(r.on(), "FD_AUTH=accounts\n")
+				r.serverUp("oldp", r.old)
+				rc, calls, out = r.exec(r.work, script)
+				if c := called(calls, "up -d --build"); rc != "0" || !ran(c, dst, r.on()) || r.authOf("up -d --build") != "TOKEN= AUTH=<unset>" {
+					t.Errorf("덮개 줄 없는 선택 파일(SQLite 원장)에서 사슬이 섰거나 그 파일 · 그 줄로 안 올렸다(rc=%s): %q · %q\n%s", rc, c, r.authOf("up -d --build"), out)
+				}
+				// 어긋남은 덮개 줄로 잰다: postgres:// 인데 덮개 줄이 없거나, SQLite 인데 덮개 줄이 있으면 내리기 전에 선다.
+				for _, tc := range []struct{ name, db, file string }{
+					{"Postgres 서버 · 덮개 줄 없는 선택 파일", "postgres://fd_server@db:5432/flightdeck", "FD_AUTH=accounts\n"},
+					{"SQLite 서버 · 덮개 줄 있는 선택 파일", "", "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\nFD_AUTH=accounts\n"},
+				} {
+					r.write(r.on(), tc.file)
+					r.env["FDT_FD_DB"] = tc.db
+					r.serverUp("oldp", r.old)
+					rc, calls, out = r.exec(r.work, script)
+					if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "COMPOSE_FILE") {
+						t.Errorf("%s: 사슬이 내리기 전에 서지 않았다(rc=%s):\n%s\n%s", tc.name, rc, strings.Join(calls, "\n"), out)
+					}
+				}
+				delete(r.env, "FDT_FD_DB")
+				_ = os.Remove(r.on())
 				delete(r.env, "FDT_FD_AUTH")
 				for _, tok := range []string{"", " \t "} { // 공백뿐도 빈 것이다 - 서버는 그 값으로 기동을 거절한다
 					r.env["FDT_FD_TOKEN"] = tok

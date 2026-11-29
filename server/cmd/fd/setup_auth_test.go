@@ -76,6 +76,16 @@ func TestPlanSetupAuthBranches(t *testing.T) {
 		{"11 환경 FD_TOKEN · 기기 토큰 없음(계정)", func(s *SetupState) { s.AuthMode = "accounts"; s.Who = rej("unauthorized"); s.EnvToken = true }, false, []string{"fd login"}, "", false, "거절", "", "환경 FD_TOKEN 을 지운다", false},
 		{"12 확인 불가(5xx · 전송 실패)", func(s *SetupState) { s.AuthMode = "transition"; s.Who = WhoProbe{State: whoFailed, Detail: "503"} }, false, nil, "", false, "확인 못 함 - 503", "확인하지 못했다", "", false},
 		{"12 fd 가 안 싣는 주체", func(s *SetupState) { s.AuthMode = "transition"; s.Who = ok("web") }, false, nil, "", false, "확인 못 함", "", "", false},
+		// 어긋남: healthz 는 accounts 인데 whoami 가 없거나 계정 단계가 안 받는 주체로 답했다 - 섞인 판 · 다른 서버로 가는 경로.
+		{"어긋남 accounts · whoami 404", func(s *SetupState) { s.AuthMode = "accounts"; s.Who = WhoProbe{State: whoAbsent} }, false, nil, "fd login", false, "어긋남 - 서버가 계정 단계(accounts)라는데 whoami 가 없다", "섞인 서버 판", "", false},
+		{"어긋남 accounts · 공용 주체", func(s *SetupState) { s.AuthMode = "accounts"; s.Who = ok("shared") }, false, nil, "fd login", false, "어긋남 - ", "섞인 서버 판", "", false},
+		{"어긋남 accounts · 무인증 주체", func(s *SetupState) { s.AuthMode = "accounts"; s.Who = ok("anonymous") }, false, nil, "fd login", false, "anonymous 로 받았다", "섞인 서버 판", "", false},
+		// 기기 토큰 파일이 있어 fd setup --token-file 이 거절되는 기기에는 그 명령 대신 fd logout 을 먼저 권한다(SetupTokenRefusal).
+		{"전환 · 거절 · --token-file 이 거절될 기기", func(s *SetupState) {
+			s.AuthMode = "transition"
+			s.Who = rej("unauthorized")
+			s.HeldDevice, s.TokenSetRefused = true, true
+		}, false, []string{"fd login"}, "", false, "거절", "", "먼저 fd logout", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -172,6 +182,25 @@ func TestProbeWhoSeparatesRejectedFromUnconfirmed(t *testing.T) {
 			t.Errorf("사유에 토큰이 실렸다: %q", w.Detail)
 		}
 	}
+	// 서버 · 앞단이 낸 본문은 사유에 안 실린다 - 앞단이 공용 토큰(임의 문자열이라 예약 접두 가림이 못 잡는다)을 되비춰도.
+	const reflected = "plain-shared-token-value"
+	for _, err := range []error{
+		&APIError{Status: 502, Code: "proxy_" + reflected, Message: "Authorization: Bearer " + reflected, Raw: reflected, Guidance: reflected},
+		&APIError{Status: 503, Code: "internal", Message: reflected},
+		&UpstreamError{Status: 502, Body: "Bearer " + reflected},
+		fmt.Errorf("감싼 오류: %w", &APIError{Status: 500, Raw: reflected}),
+	} {
+		w := probeWho(whoAmIReply{}, err)
+		if strings.Contains(w.Detail, reflected) || !strings.Contains(w.Detail, "HTTP 50") {
+			t.Errorf("%T 의 사유 = %q - 상태 숫자 · 알려진 갈래만이어야 한다", err, w.Detail)
+		}
+		if line := RenderPrincipalRequests("", err); strings.Contains(line, reflected) || !strings.Contains(line, "HTTP 50") {
+			t.Errorf("fd doctor 의 주체별 요청 수 줄 = %q - 상태 숫자 · 알려진 갈래만이어야 한다", line)
+		}
+	}
+	if got := diagOf(&APIError{Status: 401, Code: auth.CodeCredentialRevoked, Message: reflected}); got != "HTTP 401 credential_revoked" {
+		t.Errorf("알려진 갈래 = %q", got)
+	}
 	if w := probeWho(whoAmIReply{}, errors.New("x")); w.State != whoFailed {
 		t.Errorf("모르는 오류 = %+v (failed)", w)
 	}
@@ -210,5 +239,13 @@ func TestSetupReportReadsWhoTheServerSays(t *testing.T) {
 	_, out = h.runEnv(env, "", "setup")
 	if !strings.Contains(out, "인증      공용 토큰") || !strings.Contains(out, "FD_TOKEN 이 이 기기의 기기 토큰보다 먼저 실린다") {
 		t.Fatalf("환경 FD_TOKEN 경고가 안 났다:\n%s", out)
+	}
+	// 다른 origin 에 묶인 기기 토큰 파일(이 요청에는 안 실린다 - 무토큰 401) - fd setup --token-file 은 그 파일 때문에 거절되므로
+	// 권하지 않고 fd logout 을 먼저 권한다(관측 TokenSetRefused 의 배선).
+	delete(env, "FD_TOKEN")
+	saveDeviceLogin(t, cfgPath, h.srv.URL, "https://other.example.internal:7420", newDeviceToken(t))
+	_, out = h.runEnv(env, "", "setup")
+	if !strings.Contains(out, "거절(401") || !strings.Contains(out, "먼저 fd logout") || strings.Contains(out, "공용 토큰을 고치려면") {
+		t.Fatalf("--token-file 이 거절될 기기에 그 명령을 권했다:\n%s", out)
 	}
 }

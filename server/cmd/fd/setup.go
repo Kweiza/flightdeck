@@ -124,6 +124,9 @@ type SetupState struct {
 	// HeldDevice 는 FD_TOKEN 을 가리고 풀면 이 요청에 기기 토큰이 실리는가다(이 기기가 그 서버에 fd login 해 둔 파일이 있다). 파일의
 	// 꼴일 뿐 유효성 증명이 아니다 - 통하는지는 Who 가 잰다.
 	HeldDevice bool
+	// TokenSetRefused 는 지금 fd setup --token-file 을 치면 거절되는가다(SetupTokenRefusal - fd setup 이 쓰는 그 판정 하나). 거절되는
+	// 기기에는 그 명령을 권하지 않는다.
+	TokenSetRefused bool
 }
 
 // WhoProbe 는 fd setup 이 서버에 「이 자격증명을 누구로 읽나」를 물은 결과다(observeSetup 이 GET /api/v1/whoami 로 잰다).
@@ -277,8 +280,13 @@ func planAuth(s SetupState) authPlan {
 		return ap
 	}
 	w := s.Who
+	accounts := s.AuthMode == string(auth.ModeAccounts)
 	switch w.State {
 	case whoAbsent:
+		if accounts {
+			// ★ 계정 단계 서버는 whoami 를 낸다(그 판부터 accounts 가 있다). healthz 와 whoami 가 다른 판 · 다른 서버에서 왔다.
+			return mismatch(ap, "서버가 계정 단계(accounts)라는데 whoami 가 없다(404)")
+		}
 		ap.Line = "서버가 기기 로그인 전 판이다(whoami 가 없다) - /fd-update 로 서버를 올린 뒤 " + loginCmd
 		return ap
 	case whoOK:
@@ -287,6 +295,10 @@ func planAuth(s SetupState) authPlan {
 			ap.Line = "기기 토큰 · 계정 " + orDash(clip(w.Login, 60)) + "(" + orDash(clip(w.Role, 20)) + ") · 기기 " + orDash(clip(w.MachineName, 60))
 			return ap
 		case auth.KindShared, auth.KindAnonymous:
+			if accounts {
+				// ★ 계정 단계 서버는 공용 토큰 · 무인증 주체를 받지 않는다 - 받았다면 whoami 에 답한 것은 그 서버가 아니다.
+				return mismatch(ap, "서버가 계정 단계(accounts)라는데 whoami 가 이 요청을 "+w.Kind+" 로 받았다")
+			}
 			if w.Kind == string(auth.KindShared) {
 				ap.Line = "공용 토큰(FD_TOKEN) - 전환 단계(" + clip(s.AuthMode, 20) + ")라 통한다"
 			} else {
@@ -315,6 +327,10 @@ func planAuth(s SetupState) authPlan {
 		case s.AuthMode == string(auth.ModeAccounts):
 			ap.Steps = append(ap.Steps, login("계정 단계(FD_AUTH=accounts) 서버는 기기 토큰만 받는다 - 계정이 없으면 받은 초대 링크로 "+
 				"fd login --invite - (링크는 표준 입력 한 줄로)"))
+		case s.TokenSetRefused:
+			// ★ 이 기기에는 그 서버의 기기 토큰 파일이 있다 - fd setup --token-file 은 거절된다(SetupTokenRefusal). 권하지 않는다.
+			ap.Steps = append(ap.Steps, login("서버가 이 자격증명을 거절했다(전환 단계) - 기기 토큰을 새로 받는다. 공용 토큰으로 "+
+				"돌아가려면 먼저 fd logout(서버가 철회한다) 뒤 fd setup --token-file <파일>"))
 		default:
 			ap.Steps = append(ap.Steps, login("서버가 이 자격증명을 거절했다(전환 단계) - 기기 토큰으로 붙는다. 공용 토큰을 고치려면 서버의 "+
 				"토큰 파일로 fd setup --token-file <파일> (값을 argv 에 싣지 않는다)"))
@@ -324,6 +340,16 @@ func planAuth(s SetupState) authPlan {
 	ap.Line = "확인 못 함 - " + orDash(clip(w.Detail, 200))
 	ap.Blocked = true
 	ap.Reason = "서버가 이 자격증명을 누구로 읽는지 확인하지 못했다 - fd whoami · fd doctor 로 본다"
+	return ap
+}
+
+// mismatch 는 healthz 의 인증 단계와 whoami 가 서로 어긋난 갈래다(섞인 서버 판 · 다른 서버로 가는 프록시 경로). 준비 완료가 아니다 -
+// 지금 붙은 것이 그 계정 단계 서버라는 증명이 없다.
+func mismatch(ap authPlan, what string) authPlan {
+	ap.Line = "어긋남 - " + what
+	ap.Blocked = true
+	ap.Reason = "healthz 와 whoami 가 다른 서버 · 다른 판에서 왔다(섞인 서버 판이거나 프록시가 경로를 다른 곳으로 보낸다) - 서버 판과 " +
+		"앞단의 경로를 맞춘 뒤 fd whoami · fd doctor 로 다시 본다"
 	return ap
 }
 
@@ -379,8 +405,9 @@ func goInstallStep(s SetupState, why string) SetupStep {
 // (TestDeploySettingsSitOutsideServerMounts)이 렌더한 마운트와 이 자리를 맞댄다.
 const composeEnvPath = "/etc/flightdeck/compose.env"
 
-// composeEnvSel 은 선택 파일이 켜져 있으면(composeEnvPath 가 있으면) 그 자리를, 꺼져 있으면 빈 값을 내는 셸 한 마디다. compose
-// 머리(composeCmd)와 README 의 fdc(꺼 둔 파일을 FDC_ENV 로 대신 줄 수 있다)가 이 글자 하나로 고른다 - 시험이 둘을 맞댄다.
+// composeEnvSel 은 선택 파일(composeEnvPath)이 있으면 그 자리를, 없으면 빈 값을 내는 셸 한 마디다 - Postgres 덮개를 얹을지는
+// 그 파일의 COMPOSE_FILE 줄이 정한다(composeEnvPG). compose 머리(composeCmd)와 README 의 fdc(꺼 둔 파일을 FDC_ENV 로 대신 줄 수
+// 있다)가 이 글자 하나로 고른다 - 시험이 둘을 맞댄다.
 const composeEnvSel = `$([ ! -e ` + composeEnvPath + ` ] || echo ` + composeEnvPath + `)`
 
 // composeCmd 는 이 기계의 배포가 고른 덮개 파일을 얹어 docker compose 를 부르는 셸 머리다. composeEnvPath 가 있으면 그것을
@@ -415,6 +442,31 @@ const composeEnvGuard = `if [ -e ~/.flightdeck/compose.env ]; then echo '선택 
 	`어느 원장(볼륨 · DB)인지는 선택 파일 ` + composeEnvPath + `(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 ` +
 	`새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 ` +
 	`(README 「Postgres 로 띄우기」)' >&2; false; fi`
+
+// composeEnvPG 는 선택 파일이 Postgres 덮개를 얹는지 - 그 파일의 COMPOSE_FILE 줄이 compose.postgres.yaml 을 담는지 - 재는 셸 한
+// 마디다(뒤에 파일 자리를 붙인다). 원장이 Postgres 인지는 이 한 줄로만 가른다: fd-update 의 「도는 서버의 FD_DB 와 선택 파일」 맞대기 ·
+// README 의 업그레이드 · 켜기 전에 섰을 때 · 72시간 되돌리기 · 사본 표지 줄(시험 TestPostgresIsJudgedByTheOverlayLine 이 글자를
+// 맞댄다). compose 에 선택 파일을 줄지(composeEnvSel)는 따로다 - 그것은 엔진과 상관없이 「파일이 있다」다.
+//
+// ★ 파일이 **있다**로 가르지 않는다. SQLite 원장도 계정 단계 줄(FD_AUTH · FD_TLS · FD_TRUSTED_PROXY)을 이 파일에 둔다(README
+// 「계정 단계로 옮기기」) - 있음으로 가르면 좁힌 SQLite 배포의 갱신이 매번 「어긋난다」로 서고, 업그레이드가 그 파일을 켠 Postgres
+// 선택 파일로 읽어 시작을 거절하며, 꺼 둔 파일과 서로 덮어 덮개 줄이나 FD_AUTH 줄을 잃는다.
+const composeEnvPG = `grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml'`
+
+// composePGLines 는 선택 파일에서 Postgres 덮개에 딸린 줄(덮개 자신 · compose.postgres.yaml 만 읽는 변수)을 고르는 grep -E 식이다.
+// 72시간 되돌리기의 5 가 이 줄만 꺼 둔 파일로 옮기고 나머지(계정 단계 줄)는 선택 파일에 남긴다 - SQLite 원장도 그 줄로 뜬다. 시험이
+// compose.postgres.yaml 에만 있는 변수와 이 식을 맞댄다.
+const composePGLines = `'^(COMPOSE_FILE|FD_PG_[A-Z0-9_]*|FD_BACKUP_HOST)='`
+
+// composeAuthCarry 는 도는 서버의 인증 단계($fdauth - 그 서버 env 에서 읽은 FD_AUTH)를 다음 기동에 셸 값으로 실을지 정하는 셸 한
+// 마디다. README 의 fdwhere 와 fd-update 의 올리기가 이 글자 하나를 쓴다(시험이 맞댄다). 값이 비었거나 선택 파일에 FD_AUTH= 줄이
+// 있으면 싣지 않고 이 셸의 값도 지운다 - 선택 파일(없으면 기본 transition)이 정한다.
+//
+// ★ compose 는 셸 값을 선택 파일보다 먼저 읽는다(빈 값도 준 것이다). 도는 서버의 값을 늘 실으면 선택 파일에 고쳐 적은 단계
+// (좁히기 · 명시적 되돌리기)를 갱신이 옛 값으로 덮고, 빈 값을 실으면 accounts 줄을 빈 값이 이겨 좁힌 원장이 기동을 거절한다.
+// ★ README 의 fdc 토큰 관문은 compose 와 같은 차례(셸의 FD_AUTH, 없으면 선택 파일의 FD_AUTH= 줄)로 인증 단계를 읽는다 - 여기서
+// 싣지 않은 계정 단계도 공용 토큰 없이 지난다.
+const composeAuthCarry = `if [ -n "$fdauth" ] && ! grep -qs '^FD_AUTH=' ` + composeEnvPath + `; then export FD_AUTH="$fdauth"; else unset FD_AUTH; fi`
 
 // serverTokenFile 은 서버 토큰(공용 토큰 FD_TOKEN)을 두는 자리다. README 「빠른 시작」 · fdc 의 그 자리와 같다(시험이 맞댄다).
 const serverTokenFile = "~/.flightdeck/token"
@@ -872,6 +924,8 @@ func (a *App) observeSetup(ctx context.Context) SetupState {
 		return a.env(k)
 	}
 	st.HeldDevice = isDeviceToken(ResolveEndpointFor(noEnvToken, homeDir(a.env), a.cliRepo).Token)
+	cfgPath, _ := ConfigPath(a.env, homeDir(a.env))
+	st.TokenSetRefused = SetupTokenRefusal(cfgPath) != nil
 	if st.Reachable && st.AuthMode != "" {
 		st.Who = probeWho(fetchWhoAmI(ctx, a.cli))
 	}
@@ -893,7 +947,35 @@ func probeWho(me whoAmIReply, err error) WhoProbe {
 			return WhoProbe{State: whoAbsent}
 		}
 	}
-	return WhoProbe{State: whoFailed, Detail: clip(auth.RedactTokens(err.Error()), 200)}
+	return WhoProbe{State: whoFailed, Detail: diagOf(err)}
+}
+
+// diagKnownCodes 는 진단 출력(diagOf)에 그대로 싣는 서버의 기계 갈래다. 서버가 짓는 이름만이다 - 목록 밖의 code 는 앞단이 지은
+// 것일 수 있어 안 싣는다.
+var diagKnownCodes = map[string]bool{
+	auth.CodeAccountDisabled: true, auth.CodeCredentialRevoked: true, auth.CodeCredentialUnknown: true,
+	auth.CodeAccountLoginRequired: true, auth.CodeAccountScreenOnly: true, auth.CodeAdminOnly: true,
+	"unauthorized": true, "transport_refused": true, "rate_limited": true, "internal": true,
+}
+
+// diagOf 는 진단 출력(fd setup 의 인증 줄 · fd doctor 의 주체별 요청 수)에 싣는 오류 한 마디다. 순수 함수다.
+//
+// ★ 서버 · 앞단이 낸 본문(APIError 의 Message · Raw · Guidance, UpstreamError 의 Body)은 싣지 않는다. 앞단(리버스 프록시)이 오류
+// 본문에 요청 머리를 되비추면 공용 토큰 원값이 화면에 찍힌다 - 예약 접두 가림(auth.RedactTokens)은 임의 문자열인 FD_TOKEN 을 못
+// 가린다. 상태 숫자와 알려진 기계 갈래(diagKnownCodes)만 낸다. 그 밖의 오류(전송 실패 - Go 가 지은 글)는 가린 글을 낸다.
+func diagOf(err error) string {
+	var ae *APIError
+	if errors.As(err, &ae) {
+		if diagKnownCodes[ae.Code] {
+			return fmt.Sprintf("HTTP %d %s", ae.Status, ae.Code)
+		}
+		return fmt.Sprintf("HTTP %d", ae.Status)
+	}
+	var ue *UpstreamError
+	if errors.As(err, &ue) {
+		return fmt.Sprintf("HTTP %d(서버 앞단 · 미도달)", ue.Status)
+	}
+	return clip(auth.RedactTokens(err.Error()), 200)
 }
 
 // detectDistro 는 /etc/os-release 의 ID 를 읽는다. 못 읽으면 빈 문자열이다.

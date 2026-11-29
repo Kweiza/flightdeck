@@ -248,7 +248,8 @@ func JudgeLedgerMode(m Mode, explicit bool, recorded string) LedgerModeVerdict {
 		if raised {
 			return LedgerModeVerdict{Refuse: true, Reason: "이 원장은 FD_AUTH=accounts 로 좁힌 적이 있다(원장의 마지막 인증 단계 표지가 " +
 				clip(string(last), 40) + ") - FD_AUTH 없이 띄우면 기본값 transition 으로 공용 토큰 · 무인증 통과가 다시 열린다. " +
-				"FD_AUTH=accounts 로 띄워라(선택 파일 /etc/flightdeck/compose.env 에 적으면 모든 기동 길이 같은 단계로 뜬다). " +
+				"FD_AUTH=accounts 로 띄워라(선택 파일 /etc/flightdeck/compose.env 에 FD_AUTH=accounts 줄로 적으면 README 의 띄우기 · " +
+				"/fd-update 가 그 줄로 띄운다 - 셸에 export 한 FD_AUTH 는 빈 값도 그 줄보다 먼저라 unset FD_AUTH 로 지운다). " +
 				"되돌리려면 FD_AUTH=transition 을 명시한다"}
 		}
 		return LedgerModeVerdict{}

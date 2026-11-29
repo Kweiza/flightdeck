@@ -702,7 +702,20 @@ def fd_config():
     return endpoint_of(cfg, servers, read_token_file, env("FD_URL"), env("FD_TOKEN"))
 
 
-FD_OPENER = urllib.request.build_opener(NoRedirect)  # fd 호출도 리다이렉트를 안 따른다 - Authorization 이 다른 곳으로 따라가지 않게
+def fd_proxies(env_proxies):
+    """fd 호출이 탈 프록시. 순수 함수. https 만 환경 프록시(HTTPS_PROXY · NO_PROXY)를 따르고 http 는 늘 직접 연결이다. http 는
+    루프백뿐인데(transport_refusal), 기본 opener 는 루프백 http 도 환경 HTTP_PROXY 로 보낸다(NO_PROXY 에 없으면) - 그러면
+    Authorization 이 평문으로 그 프록시에 실린다. fd 의 Go 클라이언트(ProxyFromEnvironment)도 루프백은 프록시에 안 보낸다."""
+    return {k: v for k, v in env_proxies.items() if k in ("https", "no")}
+
+
+def fd_opener():
+    """fd 로 가는 요청의 opener 하나(fd_call 만 쓴다): 리다이렉트를 안 따르고(Authorization 이 다른 곳으로 따라가지 않게), 프록시는
+    fd_proxies 대로. 환경은 부를 때 읽는다."""
+    return urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler(fd_proxies(urllib.request.getproxies())))
+
+
+FD_OPENER = fd_opener()
 
 
 def transport_refusal(url):
@@ -796,7 +809,23 @@ def health_of():
     ok = code == 200
     principal = principal_of(*fd_get("/api/v1/whoami")) if ok else "unknown"
     fd_ok = body.get("ok", False) if isinstance(body, dict) else False
-    return (200 if ok else 502), {"ok": ok, "fd": fd_ok, "fd_principal": principal, "fd_auth_mode": auth_mode_of(body)}
+    out = {"ok": ok, "fd": fd_ok, "fd_principal": principal, "fd_auth_mode": auth_mode_of(body)}
+    if not ok:
+        out["fd_error"] = fd_error_of(code, body)
+    return (200 if ok else 502), out
+
+
+FD_CALL_ERRORS = ("fd_unconfigured", "fd_transport_refused", "fd_redirect", "fd_unreachable")  # fd_call 이 스스로 내는 갈래
+
+
+def fd_error_of(code, body):
+    """fd /healthz 가 200 이 아닐 때의 갈래 이름 하나. 순수 함수. fd_call 이 연결 전 · 전송에서 낸 갈래(FD_CALL_ERRORS)면 그 이름,
+    아니면 fd 가 답한 상태 숫자(http_<n>). 메시지(주소 · 사유 원문)는 싣지 않는다 - install.sh 가 이 이름으로 처방을 고른다."""
+    err = body.get("error") if isinstance(body, dict) else None
+    c = err.get("code") if isinstance(err, dict) else None
+    if c in FD_CALL_ERRORS:
+        return c
+    return "http_%d" % code if isinstance(code, int) and 100 <= code <= 599 else "unknown"
 
 
 def drop_inbox(session_id, sock):
