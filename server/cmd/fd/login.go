@@ -165,32 +165,35 @@ func (a *App) credentialClient(cfg Config, path, name, rawURL string) *Client {
 	return a.clientFor(rawURL, tok)
 }
 
-// deviceProof 는 그 서버 항목이 그 origin 에서 받아 지금 쥔 기기 토큰이다(없으면 빈 글). fd login 이 기기 코드 요청 · 교환에 싣는다 -
-// 서버는 토큰이 달린 기기 행을 그 토큰을 내민 머신에게만 이어 준다(store.JudgeHintAdoption 의 소유 증명).
-func deviceProof(cfg Config, path, name, origin string) string {
-	tf, found, _, _ := cfg.TokenFor(path, name, origin)
-	if !found {
-		return ""
-	}
-	if kind, ok := auth.KindOf(tf.Token); ok && kind == auth.DeviceToken {
-		return tf.Token
-	}
-	return ""
-}
-
-// loginHint 는 fd login 이 내밀 기기 id 힌트다. 그 서버 항목이 같은 origin 에서 받은 기기 id 가 있으면 그것이다 - 다시 로그인하면 그 행을
-// 이어 받아 옛 토큰을 갈아 끼운다(서버의 소유 증명은 proof). 없으면 이 머신의 machine-id 다.
+// loginClaim 은 fd login 이 기기 코드 요청 · 교환에 내밀 기기 id 힌트(hint)와 소유 증명(proof)이다. 순수 계산이다(토큰 파일을 읽기만 한다).
+//
+// proof 는 그 서버 항목이 그 origin 에서 받아 지금 쥔 기기 토큰이다(없으면 빈 글) - 서버는 토큰이 달린 기기 행을 그 토큰을 내민
+// 머신에게만 이어 준다(store.JudgeHintAdoption 의 소유 증명). hint 는 그 토큰과 함께 받은 기기 id(토큰 파일), 없으면 그 서버 항목이 같은
+// origin 에서 받은 기기 id(설정의 표시 사실), 없으면 이 머신의 machine-id 다 - 다시 로그인하면 그 행을 이어 받아 옛 토큰을 갈아 끼운다.
 //
 // ★ 앞선 판은 언제나 machine-id 를 내밀었다. 첫 로그인에서 서버가 machine-id 를 걷어 새 id 를 냈으면(남의 행 등) 다시 로그인할 때마다
 // 또 새 행을 받고, 옛 행의 토큰은 살아 남았다.
-func loginHint(cfg Config, server, origin, machine string) string {
+// ★ 토큰 파일의 기기 id 가 먼저다 - 교환 뒤 설정 쓰기가 실패하면(SaveTokenThenConfig) 설정의 기기 id 는 옛 것이거나 없는데, proof 는
+// 새 토큰이다. 두 값이 다른 행을 가리키면 서버는 그 행을 이어 주지 않는다.
+func loginClaim(cfg Config, path, server, origin, machine string) (hint, proof string) {
+	hint = machine
 	if i := cfg.Server(server); i >= 0 {
 		s := cfg.Servers[i]
 		if o, ok := OriginOf(serverURL(s)); ok && o == origin && strings.TrimSpace(s.DeviceID) != "" {
-			return strings.TrimSpace(s.DeviceID)
+			hint = strings.TrimSpace(s.DeviceID)
 		}
 	}
-	return machine
+	tf, found, _, _ := cfg.TokenFor(path, server, origin)
+	if !found {
+		return hint, ""
+	}
+	if kind, ok := auth.KindOf(tf.Token); !ok || kind != auth.DeviceToken {
+		return hint, ""
+	}
+	if tf.DeviceID != "" {
+		hint = tf.DeviceID
+	}
+	return hint, tf.Token
 }
 
 // runLogin 은 `fd login [<url>] [--name <서버 이름>] [--hold-outbox]` 다.
@@ -215,7 +218,12 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	}
 	home := homeDir(a.env)
 	path, _ := ConfigPath(a.env, home)
-	cfg, _, _ := LoadConfig(path)
+	// ★ 고칠 설정을 못 읽으면 서버에 묻기 전에 선다 - 교환이 끝나면 서버는 옛 토큰을 이미 갈았는데 그 결과를 설정에 못 남긴다.
+	cfg, err := readConfigForWrite(path)
+	if err != nil {
+		fmt.Fprintf(out, "로그인하지 않았다: %v\n", err)
+		return 1
+	}
 	server, err := JudgeLoginServerName(cfg, target, *name)
 	if err != nil {
 		fmt.Fprintf(out, "로그인하지 않았다: %v\n", err)
@@ -229,8 +237,7 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL)) {
 		return 1
 	}
-	proof := deviceProof(cfg, path, server, origin)
-	hint := loginHint(cfg, server, origin, a.machine)
+	hint, proof := loginClaim(cfg, path, server, origin, a.machine)
 
 	bare := a.clientFor(target, "") // 자격증명 이전 경로다 - Authorization 은 안 싣는다(소유 증명은 본문의 proof 하나)
 	raw, _, err := bare.do(ctx, http.MethodPost, "/api/v1/device/code",
@@ -253,16 +260,25 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "로그인하지 않았다: %v\n", err)
 		return 1
 	}
-	// 기다리는 동안 다른 채널이 설정을 고쳤을 수 있다 - 잠금 안에서 다시 읽고 그 위에 얹는다(UpdateConfig). 토큰 파일도 그 잠금 안에서 쓴다.
-	_, err = UpdateConfigTokens(path, func(cfg *Config) ([]TokenChange, error) {
-		if name, jerr := JudgeLoginServerName(*cfg, target, server); jerr != nil || name != server {
-			return nil, fmt.Errorf("기다리는 동안 설정의 서버 항목이 바뀌었다(%v) - 그 토큰은 버린다, 다시 로그인해라", jerr)
-		}
-		*cfg = UpsertServer(*cfg, ServerEntry{Name: server, URL: target, DeviceID: got.MachineID, Account: got.Login, DeviceName: got.Name})
-		return []TokenChange{{Server: server, Token: &StoredToken{Origin: origin, Token: got.Token}}}, nil
-	})
-	if err != nil {
-		fmt.Fprintf(out, "로그인을 마치지 못했다(그 토큰은 버린다 - 다시 로그인해라): %v\n", err)
+	// ★ 교환이 끝난 순간 서버는 그 행의 옛 토큰을 이미 갈았다 - 새 토큰을 **토큰 파일에 먼저** 쓰고 되돌리지 않는다(SaveTokenThenConfig).
+	//   기다리는 동안 다른 채널이 설정을 고쳤을 수 있다 - 설정은 같은 잠금 안에서 다시 읽고 그 위에 얹는다.
+	saved, err := SaveTokenThenConfig(path, TokenChange{Server: server, Token: &StoredToken{Origin: origin, Token: got.Token, DeviceID: got.MachineID}},
+		func(cfg *Config) error {
+			if name, jerr := JudgeLoginServerName(*cfg, target, server); jerr != nil || name != server {
+				return fmt.Errorf("기다리는 동안 설정의 서버 항목이 바뀌었다(%v)", jerr)
+			}
+			*cfg = UpsertServer(*cfg, ServerEntry{Name: server, URL: target, DeviceID: got.MachineID, Account: got.Login, DeviceName: got.Name})
+			return nil
+		})
+	switch {
+	case err != nil && saved:
+		fmt.Fprintf(out, "로그인을 마치지 못했다: 서버가 준 새 토큰은 %s 에 저장했다(그 주소 %s 로 가는 요청에만 실린다 - 서버는 옛 토큰을 이미 "+
+			"갈았다), 설정은 못 고쳤다: %v\n그 까닭을 고친 뒤 fd login %s --name %s 을 다시 하면 이 토큰으로 같은 기기 행(%s)을 이어 받는다\n",
+			TokenPath(path, server), origin, err, target, server, got.MachineID)
+		return 1
+	case err != nil:
+		fmt.Fprintf(out, "로그인을 마치지 못했다: 새 토큰을 저장하지 못했다 - 서버는 이 기기의 옛 토큰을 이미 갈았으니 까닭을 고친 뒤 fd login 을 "+
+			"다시 한다(소유자 · 관리자가 그 기기 행을 이어 주거나 새 행을 받는다): %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "로그인했다 · 서버 %s (%s) · 계정 %s · 기기 %s (%s)\n", server, target, orDash(got.Login), got.MachineID, orDash(got.Name))
@@ -329,7 +345,12 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 	}
 	home := homeDir(a.env)
 	path, _ := ConfigPath(a.env, home)
-	cfg, _, _ := LoadConfig(path)
+	// ★ 고칠 설정을 못 읽으면 철회하기 전에 선다 - 철회한 뒤 토큰 파일 · 설정을 못 고치면 죽은 토큰만 남는다.
+	cfg, err := readConfigForWrite(path)
+	if err != nil {
+		fmt.Fprintf(out, "로그아웃하지 않았다: %v\n", err)
+		return 1
+	}
 	server := strings.TrimSpace(*name)
 	if server == "" {
 		server = a.cli.Endpoint.TokenServer
@@ -370,7 +391,7 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 	} else {
 		fmt.Fprintf(out, "서버 %s 의 토큰은 기기 토큰이 아니다(공용 토큰) - 서버에서는 철회하지 않고 이 머신에서만 지운다\n", server)
 	}
-	_, err := UpdateConfigTokens(path, func(cfg *Config) ([]TokenChange, error) {
+	_, err = UpdateConfigTokens(path, func(cfg *Config) ([]TokenChange, error) {
 		if i := cfg.Server(server); i >= 0 {
 			cfg.Servers = append([]ServerEntry(nil), cfg.Servers...)
 			cfg.Servers[i].DeviceID, cfg.Servers[i].Account, cfg.Servers[i].DeviceName = "", "", ""

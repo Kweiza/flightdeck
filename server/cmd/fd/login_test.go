@@ -565,3 +565,122 @@ func TestReloginReusesTheStoredDeviceID(t *testing.T) {
 		t.Fatalf("토큰 달린 기기 행 %d 개(하나여야 한다), %v", rows, err)
 	}
 }
+
+// TestLoginKeepsTheNewTokenWhenTheConfigWriteFails 는 고침 3 의 3 이다(막음: 교환으로 서버가 그 기기 행의 토큰을 갈아 끼운 뒤 servers.json
+// 쓰기가 실패하면 토큰 파일까지 되돌려, 로컬에는 무효인 옛 토큰만 남고 다시 로그인은 그 행의 소유를 증명하지 못해 새 행을 받았다).
+// 새 토큰은 토큰 파일에 먼저 쓰고 되돌리지 않는다 - 설정만 못 고친 것을 말하고, 고친 뒤 다시 로그인하면 같은 행을 이어 받는다.
+func TestLoginKeepsTheNewTokenWhenTheConfigWriteFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 는 디렉토리 권한을 무시한다")
+	}
+	const shared = "shared-token-of-the-transition-deployment"
+	h := newHarnessAuth(t, shared)
+	env := map[string]string{}
+	for k, v := range h.env {
+		env[k] = v
+	}
+	cfgPath, _ := ConfigPath(envOf(env), h.home)
+	writeV1(t, cfgPath, `{"url": "`+h.srv.URL+`", "token": "`+shared+`"}`)
+	if err := os.MkdirAll(filepath.Dir(TokenPath(cfgPath, DefaultServerName)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateConfig(cfgPath, func(*Config) error { return nil }); err != nil { // 잠금 파일 · servers.json 을 미리 만든다
+		t.Fatal(err)
+	}
+	owner, err := h.st.BootstrapAdmin(context.Background(), "kim", "Kim", "", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 이 머신의 machine-id 행을 철회해 둔다(로그인 → 로그아웃) - 다음 로그인이 machine-id 가 아닌 새 id 를 받아, 다시 로그인이 그 id 를
+	// 설정이 아니라 토큰 파일에서 읽어야 하는 갈래를 세운다.
+	if code, o, e := runLoginApproving(t, h, env, owner.AccountID); code != 0 {
+		t.Fatalf("첫 login 실패(%d):\n%s\n%s", code, o, e)
+	}
+	if w := runWho(t, env); !strings.Contains(w, "주체 device") {
+		t.Fatalf("전제: 첫 로그인이 안 통한다:\n%s", w)
+	}
+	{
+		var o, e bytes.Buffer
+		if code := run([]string{"logout"}, envOf(env), strings.NewReader(""), &o, &e); code != 0 {
+			t.Fatalf("logout 실패(%d):\n%s\n%s", code, o.String(), e.String())
+		}
+	}
+	mid, _, _ := MachineID(envOf(env), h.home)
+	dir := filepath.Dir(cfgPath)
+	// 승인하는 순간(교환 전) 설정 디렉토리만 쓰기 금지로 둔다 - tokens/ 는 쓸 수 있고, servers.json 의 임시 파일은 못 만든다.
+	var out, errb syncBuffer
+	approved := false
+	old := loginSleep
+	loginSleep = func(ctx context.Context, d time.Duration) error {
+		if !approved {
+			if _, err := h.st.ApproveDeviceCode(ctx, userCodeRE.FindString(out.String()), owner.AccountID, time.Now().UTC()); err != nil {
+				t.Fatalf("승인 실패: %v", err)
+			}
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			approved = true
+		}
+		return nil
+	}
+	t.Cleanup(func() { loginSleep = old; _ = os.Chmod(dir, 0o700) })
+	code := run([]string{"login"}, envOf(env), strings.NewReader(""), &out, &errb)
+	loginSleep = old
+	_ = os.Chmod(dir, 0o700)
+	if code == 0 {
+		t.Fatalf("설정을 못 썼는데 로그인이 성공했다고 한다:\n%s", out.String())
+	}
+	st, ok, _ := LoadToken(cfgPath, DefaultServerName)
+	if !ok || !strings.HasPrefix(st.Token, "fdd_") || st.DeviceID == "" {
+		t.Fatalf("교환으로 받은 새 토큰을 버렸다 - 서버는 이미 갈았다: %+v\n%s", st, out.String())
+	}
+	if st.DeviceID == mid {
+		t.Fatalf("전제: 철회된 machine-id 행(%s)을 다시 받았다", mid)
+	}
+	if cfg, _, _ := LoadConfig(cfgPath); cfg.Servers[0].DeviceID == st.DeviceID {
+		t.Fatalf("전제: 설정을 못 썼다는데 설정에 새 기기 id 가 있다")
+	}
+	for _, want := range []string{"저장했다", "설정은 못 고쳤다", "fd login"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("안내가 %q 를 안 말한다:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String()+errb.String(), st.Token) {
+		t.Fatal("토큰 원값이 화면에 나왔다")
+	}
+	if who := runWho(t, env); !strings.Contains(who, "주체 device") || !strings.Contains(who, st.DeviceID) {
+		t.Fatalf("저장된 새 토큰이 통하지 않는다:\n%s", who)
+	}
+
+	// 까닭을 고친 뒤 다시 로그인: 새 토큰을 소유 증명으로 내밀어 같은 행을 잇는다.
+	code, out2, errOut := runLoginApproving(t, h, env, owner.AccountID)
+	if code != 0 {
+		t.Fatalf("다시 login 실패(%d):\n%s\n%s", code, out2, errOut)
+	}
+	st2, _, _ := LoadToken(cfgPath, DefaultServerName)
+	cfg, _, _ := LoadConfig(cfgPath)
+	if st2.DeviceID != st.DeviceID || cfg.Servers[0].DeviceID != st.DeviceID || st2.Token == st.Token {
+		t.Fatalf("다시 로그인이 같은 기기 행(%s)을 안 이었다: 토큰 파일 %s · 설정 %s\n%s", st.DeviceID, st2.DeviceID, cfg.Servers[0].DeviceID, out2)
+	}
+	ds, err := h.st.ListDevices(context.Background(), owner.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := 0
+	for _, d := range ds {
+		if d.RevokedAt.IsZero() {
+			live++
+		}
+	}
+	if len(ds) != 2 || live != 1 {
+		t.Fatalf("기기 행이 %d개(살아 있는 것 %d)다 - 다시 로그인이 새 행을 받았다(철회된 machine-id 행 하나 · 이어 받은 행 하나여야 한다): %+v", len(ds), live, ds)
+	}
+}
+
+// runWho 는 fd whoami 의 화면이다.
+func runWho(t *testing.T, env map[string]string) string {
+	t.Helper()
+	var out, errb bytes.Buffer
+	run([]string{"whoami"}, envOf(env), strings.NewReader(""), &out, &errb)
+	return out.String() + errb.String()
+}

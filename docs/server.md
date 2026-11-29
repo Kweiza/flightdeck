@@ -13,7 +13,8 @@ Starting and connecting the server, the environment variables and their traps, w
 ```bash
 git clone https://github.com/Kweiza/flightdeck.git
 cd flightdeck
-FD_TOKEN="$(cat ~/.flightdeck/token 2>/dev/null)" docker compose up -d --build
+{ [ -s ~/.flightdeck/token ] || (umask 077 && mkdir -p ~/.flightdeck && openssl rand -hex 32 > ~/.flightdeck/token); }
+FD_TOKEN="$(cat ~/.flightdeck/token)" docker compose up -d --build
 curl -s localhost:7420/healthz
 ```
 
@@ -23,9 +24,10 @@ The screen is at <http://localhost:7420> — one read-only page.
 
 Three things come from the environment:
 
-- **`FD_TOKEN`** — omit it and the server comes up with auth disabled. `/healthz` says so, but it
-  **only says so; it does not block.** If you are moving a server that already used a token, you must
-  supply the same value. Note that with the container, requests from the host are **not loopback**
+- **`FD_TOKEN`** — the second line above creates it once in `~/.flightdeck/token` (0600; kept if it exists, never printed).
+  Empty, with `FD_AUTH` other than `accounts`, **the server refuses to start** - the container listens on every interface, so it
+  would be an unauthenticated admin anyone can reach. Only a loopback-bound server (`--addr 127.0.0.1:…`) starts without a token,
+  and `/healthz` says so. If you are moving a server that already used a token, you must supply the same value. Note that with the container, requests from the host are **not loopback**
   either (they arrive from the bridge gateway), so the token exemption does not apply and the client
   needs the same value via `fd setup --token …`.
 - **`FD_UID`/`FD_GID`** — the `~/.flightdeck` volume and the repositories belong to the host user.
@@ -55,7 +57,7 @@ cd ~/.claude/plugins/cache/<marketplace>/flightdeck/<version>
 To run without Docker:
 
 ```bash
-cd server && go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db
+cd server && FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db
 ```
 
 > **This replaces the container — do not run both.** compose mounts `~/.flightdeck:/data`, so the
@@ -70,10 +72,10 @@ cd server && go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db
 
 ```bash
 export FD_URL=http://<server-host>:7420
-export FD_TOKEN=<same token as the server>   # only if you gave the server FD_TOKEN
+export FD_TOKEN=<same token as the server>   # the server's ~/.flightdeck/token (fd login for a device token)
 ```
 
-Without a token, auth is off. **`/healthz` announces that** — it is never left open quietly.
+A server without a token starts only when bound to loopback. **`/healthz` announces that** — it is never left open quietly.
 
 ---
 

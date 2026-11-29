@@ -212,21 +212,26 @@ type authConfig struct {
 	TLS  auth.TLSPolicy
 }
 
-// readAuthConfig 는 FD_AUTH · FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY 를 읽는다. 순수 함수다(env 를 받는다).
+// readAuthConfig 는 FD_TOKEN · FD_AUTH · FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY 를 듣는 주소(addr)와 함께 잰다. 순수 함수다(env 를 받는다).
 //
 // ★ FD_AUTH 의 기본값은 transition 이다. 지금 배포는 FD_TOKEN 하나로 모든 기기 · 훅 · MCP · 보드가 붙는다 - 기본값을 accounts
 // 로 두면 이 판으로 갈아 끼우는 순간 그 전부가 401 이다. 각 기기가 fd login 으로 옮긴 뒤 사람이 FD_AUTH=accounts 로 좁힌다.
 //
 // ★ 공백뿐인 FD_TOKEN 은 기동을 거절한다. 읽는 자리(envOr)는 값을 다듬어 빈 값으로 읽으므로, 그대로 두면 사람이 토큰을 줬다고 믿는
 // 서버가 transition 단계에서 공용 토큰 없이(무인증 관리자로) 뜬다. 칸이 없거나 빈 글(compose 의 `${FD_TOKEN:-}`)은 「토큰 없음」의
-// 명시라 그대로 받는다 - 바깥 사슬(fd-update · README 의 fdwhere · fdc)이 그 갈래를 내리기 전에 막는다.
-func readAuthConfig(env func(string) (string, bool)) (authConfig, error) {
+// 명시다 - 다만 그 서버가 루프백 밖에서 들으면(addr) transition 단계에서 기동을 거절한다(auth.JudgeAnonymousExposure). 바깥 사슬
+// (fd-update · README 의 fdwhere · fdc)만 막으면 사슬 밖 기동 길(README 빠른 시작 · 손 compose up · fd setup 의 기동 안내)이 무인증
+// 관리자 서버를 띄운다 - 뿌리는 이 한 자리다. 루프백에 묶은 로컬 개발 · 시험은 지금처럼 토큰 없이 뜬다.
+func readAuthConfig(env func(string) (string, bool), addr string) (authConfig, error) {
 	if v, ok := env("FD_TOKEN"); ok && v != "" && strings.TrimSpace(v) == "" {
 		return authConfig{}, errors.New("FD_TOKEN 이 공백뿐이다 - 그대로 띄우면 공용 토큰 없이(무인증으로) 뜬다. 토큰을 주거나 칸을 지워라")
 	}
 	mode, err := auth.ParseMode(envOr(env, "FD_AUTH", ""))
 	if err != nil {
 		return authConfig{}, err
+	}
+	if refuse, why := auth.JudgeAnonymousExposure(addr, mode, envOr(env, "FD_TOKEN", "") != ""); refuse {
+		return authConfig{}, errors.New(why)
 	}
 	tp, err := auth.ParseTLS(envOr(env, "FD_TLS", ""), envOr(env, "FD_TLS_CERT", ""),
 		envOr(env, "FD_TLS_KEY", ""), envOr(env, "FD_TRUSTED_PROXY", ""))
@@ -247,7 +252,7 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 	}
 	// ★ 인증 단계 · 전송 정책을 DB 를 열기 **전에** 읽는다. 잘못 적은 값으로 원장을 열고 판올림까지 건 뒤 거절하면 남는 것이
 	// 없다. 루프백 밖 평문 bind 의 거절도 여기서 정한다(auth.JudgeBind).
-	ac, err := readAuthConfig(env)
+	ac, err := readAuthConfig(env, *addr)
 	if err != nil {
 		log.Error("인증 설정을 읽지 못해 기동을 중단한다", "error", err.Error())
 		return 2

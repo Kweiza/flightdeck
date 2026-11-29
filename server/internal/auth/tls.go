@@ -118,6 +118,29 @@ func JudgeBind(addr string, p TLSPolicy, m Mode) BindVerdict {
 	return BindVerdict{Warn: why + " (FD_AUTH=accounts 에서는 기동을 거절한다)", Reason: "전환 단계라 경고만 한다"}
 }
 
+// JudgeAnonymousExposure 는 이 설정으로 뜨면 무인증 관리자 서버가 루프백 밖에 열리는가다. 순수 함수다. 참이면 기동을 거절한다.
+//
+// transition 단계에서 FD_TOKEN 이 비면 게이트는 자격증명 없는 요청을 관리자 전권으로 통과시킨다(옛 동작 - Gate.authenticate 의
+// anonymous). 루프백에 묶은 서버(로컬 개발 · 시험)는 그대로 둔다. 루프백 밖이면(컨테이너의 :7420 처럼 모든 인터페이스도) 그 전권이 망
+// 전체에 열리므로 띄우지 않는다 - 사슬(fdc · fd-update) 밖의 기동 길(README 빠른 시작 · 손 compose up · fd setup 의 기동 안내)도 이
+// 한 자리에서 막힌다. 듣는 주소를 못 읽었으면 루프백이 아닌 것으로 본다(JudgeBind 가 따로 거절한다). accounts 는 무인증 주체가 없다.
+func JudgeAnonymousExposure(addr string, m Mode, tokenSet bool) (refuse bool, reason string) {
+	if m != ModeTransition || tokenSet {
+		return false, ""
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err == nil && IsLoopbackHost(host) {
+		return false, ""
+	}
+	where := clip(addr, 80)
+	if err == nil {
+		where = shownHost(host)
+	}
+	return true, "FD_TOKEN 이 비었고 FD_AUTH 가 accounts 가 아니다(기본 transition) - 이대로 루프백 밖(" + where + ")에서 들으면 " +
+		"누구나 무인증 관리자로 붙는다. 공용 토큰을 FD_TOKEN 으로 주거나(README 「빠른 시작」의 ~/.flightdeck/token), 관리자 계정을 " +
+		"만든 뒤 FD_AUTH=accounts 로 띄우거나, --addr 를 127.0.0.1 로 묶어라"
+}
+
 func shownHost(h string) string {
 	if h == "" {
 		return "모든 인터페이스"

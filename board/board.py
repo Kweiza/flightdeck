@@ -686,7 +686,11 @@ def fd_config():
     try:
         servers = read_json_dict(os.path.join(os.path.dirname(CONFIG), "servers.json"), False)
     except (OSError, ValueError):
-        servers = {}  # 깨진 서버 목록은 fd 클라이언트처럼 config.json 의 주소 · 토큰만 쓴다
+        # 깨진 서버 목록은 fd 클라이언트처럼 어느 서버에도 보내지 않는다(fail closed) - config.json 의 첫 서버가 그 목록의 첫 서버인지
+        # 모른다. 환경 FD_URL 로 이 실행의 주소를 정했으면 그것(토큰은 FD_TOKEN 뿐)이다.
+        if not env("FD_URL"):
+            raise
+        return endpoint_of({}, {}, read_token_file, env("FD_URL"), env("FD_TOKEN"))
     return endpoint_of(cfg, servers, read_token_file, env("FD_URL"), env("FD_TOKEN"))
 
 

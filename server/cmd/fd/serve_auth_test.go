@@ -70,20 +70,20 @@ func TestServeAPIOptionsCarriesAuthConfig(t *testing.T) {
 // TestReadAuthConfigDefaultsToTransition 은 이 판의 전환 길을 잠근다: FD_AUTH 를 안 적은 지금 배포는 전환 단계로 뜬다. 기본값이
 // accounts 면 갈아 끼우는 순간 FD_TOKEN 하나로 붙던 기기 · 훅 · 보드가 전부 401 이다(그 왕복은 harness 의 FD_TOKEN 시험들이 본다).
 func TestReadAuthConfigDefaultsToTransition(t *testing.T) {
-	ac, err := readAuthConfig(envMap(nil))
+	ac, err := readAuthConfig(envMap(nil), loopbackAddr)
 	if err != nil {
 		t.Fatalf("빈 환경이 거절됐다: %v", err)
 	}
 	if ac.Mode != auth.ModeTransition || ac.TLS.Mode != auth.TLSOff {
 		t.Fatalf("기본값이 전환 단계 · 평문이 아니다: %+v", ac)
 	}
-	ac, err = readAuthConfig(envMap(map[string]string{"FD_AUTH": "accounts", "FD_TLS": "proxy", "FD_TRUSTED_PROXY": "172.16.0.0/12"}))
+	ac, err = readAuthConfig(envMap(map[string]string{"FD_AUTH": "accounts", "FD_TLS": "proxy", "FD_TRUSTED_PROXY": "172.16.0.0/12"}), ":7420")
 	if err != nil || ac.Mode != auth.ModeAccounts || ac.TLS.Mode != auth.TLSProxy || len(ac.TLS.Trusted) != 1 {
 		t.Fatalf("좁힌 설정을 못 읽었다: %+v %v", ac, err)
 	}
 	// 오타는 기본값으로 접지 않는다 - 좁혔다고 믿는 서버가 FD_TOKEN 을 어디서나 받는다.
 	for _, bad := range []map[string]string{{"FD_AUTH": "acounts"}, {"FD_TLS": "on"}, {"FD_TLS_CERT": "/x.pem"}} {
-		if _, err := readAuthConfig(envMap(bad)); err == nil {
+		if _, err := readAuthConfig(envMap(bad), loopbackAddr); err == nil {
 			t.Fatalf("%v 가 통과했다", bad)
 		}
 	}
@@ -101,13 +101,66 @@ func envMap(m map[string]string) func(string) (string, bool) {
 // 명시라 받는다(compose 의 `${FD_TOKEN:-}`).
 func TestReadAuthConfigRefusesAWhitespaceOnlyToken(t *testing.T) {
 	for _, v := range []string{" ", "\t", "  \n", "\r\n"} {
-		if _, err := readAuthConfig(envMap(map[string]string{"FD_TOKEN": v})); err == nil || !strings.Contains(err.Error(), "FD_TOKEN") {
+		if _, err := readAuthConfig(envMap(map[string]string{"FD_TOKEN": v}), loopbackAddr); err == nil || !strings.Contains(err.Error(), "FD_TOKEN") {
 			t.Errorf("공백뿐인 FD_TOKEN %q 로 기동 설정이 통과했다: %v", v, err)
 		}
 	}
 	for _, m := range []map[string]string{nil, {"FD_TOKEN": ""}, {"FD_TOKEN": "shared"}, {"FD_TOKEN": " shared "}} {
-		if _, err := readAuthConfig(envMap(m)); err != nil {
+		if _, err := readAuthConfig(envMap(m), loopbackAddr); err != nil {
 			t.Errorf("%v 가 거절됐다: %v", m, err)
 		}
+	}
+}
+
+// loopbackAddr 는 토큰 없는 transition 서버가 뜰 수 있는 듣는 주소다(로컬 개발 · 시험의 자리).
+const loopbackAddr = "127.0.0.1:7420"
+
+// TestReadAuthConfigRefusesAnAnonymousServerOffLoopback 은 고침 3 의 1 이다(막음: README 빠른 시작 · fd setup 의 기동 안내처럼 fdc 를
+// 안 거치는 길이 transition + 빈 FD_TOKEN 으로 모든 인터페이스에서 듣는 무인증 관리자 서버를 띄웠다). 뿌리는 서버의 기동 판정 한
+// 자리다: 루프백 밖이면 거절하고 무엇을 줄지 말한다. 겹마다 따로 잰다 - 루프백 · 토큰 · accounts 가 저마다 통과의 근거다.
+func TestReadAuthConfigRefusesAnAnonymousServerOffLoopback(t *testing.T) {
+	for _, addr := range []string{":7420", "0.0.0.0:7420", "[::]:7420", "10.0.0.5:7420", "fd.example.internal:7420", "no-port"} {
+		for _, vars := range []map[string]string{nil, {"FD_TOKEN": ""}, {"FD_AUTH": "transition"}, {"FD_AUTH": ""}} {
+			_, err := readAuthConfig(envMap(vars), addr)
+			if err == nil {
+				t.Errorf("%s · %v: 루프백 밖 무토큰 transition 서버가 통과했다", addr, vars)
+				continue
+			}
+			for _, want := range []string{"FD_TOKEN", "FD_AUTH=accounts", "127.0.0.1"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s · %v: 거절이 %q 를 안 말한다: %v", addr, vars, want, err)
+				}
+			}
+		}
+	}
+	// 겹 하나씩: 루프백에 묶었다 · 토큰을 줬다 · accounts 다 - 저마다 혼자서 통과시킨다.
+	pass := []struct {
+		addr string
+		vars map[string]string
+	}{
+		{"127.0.0.1:7420", nil}, {"localhost:7420", nil}, {"[::1]:7420", nil}, {"127.0.0.1:0", map[string]string{"FD_TOKEN": ""}},
+		{":7420", map[string]string{"FD_TOKEN": "shared"}},
+		{"0.0.0.0:7420", map[string]string{"FD_TOKEN": " shared "}},
+		{":7420", map[string]string{"FD_AUTH": "accounts"}},
+	}
+	for _, c := range pass {
+		if _, err := readAuthConfig(envMap(c.vars), c.addr); err != nil {
+			t.Errorf("%s · %v 가 거절됐다: %v", c.addr, c.vars, err)
+		}
+	}
+}
+
+// TestComposeServerWithItsTokenStillStarts 는 운영 컨테이너 쪽이다: compose 가 렌더하는 env(FD_ADDR :7420 · FD_AUTH 빈 값 ·
+// FD_TLS 빈 값)에 FD_TOKEN 이 있으면 지금처럼 뜬다 - 이 판으로 갈아 끼워도 토큰을 쥔 배포는 안 선다. 비면 선다.
+func TestComposeServerWithItsTokenStillStarts(t *testing.T) {
+	rendered := map[string]string{"FD_ADDR": ":7420", "FD_AUTH": "", "FD_TLS": "", "FD_TLS_CERT": "", "FD_TLS_KEY": "",
+		"FD_TRUSTED_PROXY": "", "FD_TOKEN": "the-running-servers-shared-token"}
+	addr := envOr(envMap(rendered), "FD_ADDR", ":7420")
+	if ac, err := readAuthConfig(envMap(rendered), addr); err != nil || ac.Mode != auth.ModeTransition {
+		t.Fatalf("토큰을 쥔 컨테이너 설정이 거절됐다: %+v %v", ac, err)
+	}
+	rendered["FD_TOKEN"] = ""
+	if _, err := readAuthConfig(envMap(rendered), addr); err == nil {
+		t.Fatal("토큰 없는 컨테이너 설정(모든 인터페이스 · transition)이 통과했다")
 	}
 }

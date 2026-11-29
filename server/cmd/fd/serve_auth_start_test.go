@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,5 +73,27 @@ func TestServeWarnsOnASharedTokenWithAReservedPrefix(t *testing.T) {
 	}
 	if _, logs := serveUntilBind(t, map[string]string{"FD_TOKEN": "plain-shared-secret"}); strings.Contains(logs, "예약 접두") {
 		t.Fatalf("예약 접두가 없는 FD_TOKEN 에 경고가 났다: %s", logs)
+	}
+}
+
+// TestServeRefusesAnAnonymousServerOffLoopbackBeforeTheLedger 는 고침 3 의 1 의 기동 이음매다: 모든 인터페이스 · transition · 빈
+// FD_TOKEN 이면 runServe 가 원장을 열기 전에 선다(DB 파일이 안 생긴다). 판정이 readAuthConfig 에만 있고 runServe 가 듣는 주소를 안
+// 넘기면(또는 부르지 않으면) 이 시험이 빨갛다.
+func TestServeRefusesAnAnonymousServerOffLoopbackBeforeTheLedger(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "fd.db")
+	env := func(k string) (string, bool) {
+		if k == "FD_LEDGER" {
+			return filepath.Join(dir, "ledger"), true
+		}
+		return "", false
+	}
+	var buf bytes.Buffer
+	code := runServe([]string{"--addr", "0.0.0.0:0", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&buf, nil)))
+	if code != 2 || !strings.Contains(buf.String(), "무인증 관리자") {
+		t.Fatalf("루프백 밖 무토큰 transition 서버가 안 섰다(%d): %s", code, buf.String())
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("거절 전에 원장을 열었다: %v", err)
 	}
 }

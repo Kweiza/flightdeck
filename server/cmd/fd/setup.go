@@ -261,6 +261,16 @@ const composeEnvGuard = `if [ -e ~/.flightdeck/compose.env ]; then echo '선택 
 	`새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 ` +
 	`(README 「Postgres 로 띄우기」)' >&2; false; fi`
 
+// serverTokenFile 은 서버 토큰(공용 토큰 FD_TOKEN)을 두는 자리다. README 「빠른 시작」 · fdc 의 그 자리와 같다(시험이 맞댄다).
+const serverTokenFile = "~/.flightdeck/token"
+
+// serverTokenEnsure 는 서버 토큰 파일이 비었거나 없으면 새 값으로 만드는(0600 · 디렉토리 0700) 셸 한 마디다. 값은 출력하지 않는다.
+// ★ 홑따옴표 없이 쓴다 - ~ 가 풀려야 한다(composeEnvGuard 와 같다).
+const serverTokenEnsure = `{ [ -s ` + serverTokenFile + ` ] || (umask 077 && mkdir -p ~/.flightdeck && openssl rand -hex 32 > ` + serverTokenFile + `); }`
+
+// serverTokenEnv 는 compose 에 서버 토큰을 그 파일에서 실어 주는 셸 한 마디다(명령 앞의 환경 지정).
+const serverTokenEnv = `FD_TOKEN="$(cat ` + serverTokenFile + `)"`
+
 // serverStartSteps 는 서버를 띄우는 길이다.
 //
 // ★ **둘을 구분해서 낸다.** 이 레포에는 상시 실행의 정식 방법이 없다(systemd·launchd 정의가
@@ -275,20 +285,27 @@ const composeEnvGuard = `if [ -e ~/.flightdeck/compose.env ]; then echo '선택 
 // ★ `--build` 로 띄운다(fd-update 의 올리기 · README 의 띄우기와 같다). 이미지 이름이 판을 안 타는 고정 이름이라
 // (flightdeck:local · flightdeck-pg:local) 앞 판이 지은 이미지가 남아 있으면 `up -d` 는 그것으로 뜬다 - 이 판의 접속 규칙 ·
 // 계정 스크립트 대신 옛것으로. 짓기는 캐시가 맞으면 아무것도 안 한다.
+//
+// ★ 서버 토큰을 싣고 띄운다(serverTokenEnsure · serverTokenEnv). 컨테이너는 모든 인터페이스에서 들어서, 빈 FD_TOKEN 의 transition 서버는
+// 기동을 거절한다(auth.JudgeAnonymousExposure). 토큰은 ~/.flightdeck/token(0600) 한 곳에 두고 없으면 만든다 - 값은 화면에 안 낸다. 이
+// 머신의 세션도 같은 파일에서 그 값을 받는다(둘째 단계).
 func serverStartSteps(s SetupState) []SetupStep {
 	if s.Docker {
-		const up = composeEnvGuard + " && FD_UID=$(id -u) FD_GID=$(id -g) " + composeCmd + " up -d --build"
-		if s.PluginRoot != "" {
-			return []SetupStep{{
-				What:    "서버 기동(지원되는 상시 실행 경로)",
-				Command: "cd " + setupShellQuote(s.PluginRoot) + " && " + up,
-				Why:     "restart 정책이 있어 재부팅·크래시를 넘긴다. DB 는 ~/.flightdeck 에 붙는다",
-			}}
-		}
-		return []SetupStep{{
+		const up = composeEnvGuard + " && " + serverTokenEnsure + " && " + serverTokenEnv + " FD_UID=$(id -u) FD_GID=$(id -g) " + composeCmd + " up -d --build"
+		const why = "restart 정책이 있어 재부팅·크래시를 넘긴다. DB 는 ~/.flightdeck 에 붙는다. 서버 토큰은 " + serverTokenFile +
+			"(0600, 없으면 만든다 - 값은 화면에 안 낸다)이다 - 토큰 없이는 서버가 뜨지 않는다(모든 인터페이스에서 듣는 무인증 관리자 서버가 된다)"
+		start := SetupStep{
 			What:    "서버 기동(지원되는 상시 실행 경로 — flightdeck 루트, compose.yaml 이 있는 자리에서)",
 			Command: up,
-			Why:     "restart 정책이 있어 재부팅·크래시를 넘긴다. DB 는 ~/.flightdeck 에 붙는다",
+			Why:     why,
+		}
+		if s.PluginRoot != "" {
+			start.What, start.Command = "서버 기동(지원되는 상시 실행 경로)", "cd "+setupShellQuote(s.PluginRoot)+" && "+up
+		}
+		return []SetupStep{start, {
+			What:    "이 머신의 세션에 서버 토큰을 넣는다",
+			Command: `fd setup --token "$(cat ` + serverTokenFile + `)"`,
+			Why:     "서버는 루프백 요청에도 자격증명을 요구한다(컨테이너에는 호스트 요청도 루프백이 아니다) - 같은 파일에서 읽어 값은 화면에 안 낸다",
 		}}
 	}
 	return []SetupStep{{
@@ -451,7 +468,11 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 
 	// ── 저장 갈래 ───────────────────────────────────────────────────────────
 	if strings.TrimSpace(*setURL) != "" || strings.TrimSpace(*setToken) != "" || *clearToken {
-		cfg, _, _ := LoadConfig(path)
+		cfg, cerr := readConfigForWrite(path)
+		if cerr != nil {
+			fmt.Fprintf(out, "설정을 저장하지 않았다: %v\n", cerr)
+			return 1
+		}
 		plan, perr := PlanSetupSave(cfg, path, *setURL, *setToken, *clearToken)
 		if perr != nil {
 			fmt.Fprintf(out, "설정을 저장하지 않았다: %v\n", perr)
@@ -460,11 +481,9 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 		// ★ 자격증명을 바꾸기 전에 아웃박스를 **지금 자격증명으로** 비우고, 지금 묶음의 줄이 남았으면 바꾸지 않는다
 		//   (credentialSwitch - fd login · fd logout 과 같은 관문 하나다). 멱등 표의 키는 주체 범위가 붙어서(`ScopeIdempotencyKey`),
 		//   옛 토큰으로 서버에 닿았는데 답을 못 받은 줄을 새 토큰이 다시 보내면 서버는 다른 키로 읽고 판단을 한 번 더 남긴다. 서버
-		//   주소도 묶음의 칸이라(OutboxBinding) 주소를 바꿔도 같다. 관문은 바꾸는 대상(첫 서버 항목)의 지금 자격증명으로 잰다(credentialClient).
-		if plan.Changed {
-			if !a.credentialSwitch(ctx, out, *holdOutbox, a.credentialClient(cfg, path, plan.Config.Servers[plan.Server].Name, plan.OldURL)) {
-				return 1
-			}
+		//   주소도 묶음의 칸이라(OutboxBinding) 주소를 바꿔도 같다. 관문은 바꾸는 대상(첫 서버 항목)의 지금 자격증명으로 잰다(setupGate).
+		if plan.Changed && !a.setupGate(ctx, out, *holdOutbox, plan) {
+			return 1
 		}
 		if err := plan.Apply(path); err != nil {
 			fmt.Fprintf(out, "설정을 저장하지 못했다: %v\n", err)
@@ -492,6 +511,16 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "\n설정 파일  %s (%s)\n", path, pathSrc)
 	}
 	return 0
+}
+
+// setupGate 는 fd setup 의 자격증명 관문이다. **계획이 잡은 스냅숏(대상 항목의 옛 주소 · 그 토큰 - SetupSave.OldURL · GateToken)으로
+// 잰다** - 토큰 파일을 다시 읽지 않는다. Apply 는 잠금 안에서 다시 세운 계획을 같은 스냅숏과 맞대 다르면 거절하므로, 관문이 잰 것과
+// 바꾸는 것이 한 자격증명이다.
+//
+// ★ 앞선 판은 관문에서 토큰을 다시 읽었다(credentialClient). 계획 때 A · 관문 때 B · 적용 때 다시 A 면 관문은 B 의 줄을 재고, Apply
+// 는 계획(A)과 같다고 보고 바꿔 A 로 쌓인 줄을 확인 없이 새 자격증명으로 넘겼다.
+func (a *App) setupGate(ctx context.Context, out io.Writer, hold bool, plan SetupSave) bool {
+	return a.credentialSwitch(ctx, out, hold, a.clientFor(plan.OldURL, plan.GateToken))
 }
 
 // composeRoot 는 런처가 넘긴 플러그인 트리(FD_PLUGIN_ROOT)에 compose.yaml 이 **실제로 있을 때만**

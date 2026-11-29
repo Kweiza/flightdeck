@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,4 +246,31 @@ func TestSetupSwitchIgnoresEntriesHeldByAnotherCredential(t *testing.T) {
 func storedTokenOf(cfgPath string) string {
 	st, _, _ := LoadToken(cfgPath, DefaultServerName)
 	return st.Token
+}
+
+// TestSetupGateMeasuresThePlannedCredential 은 고침 3 의 2 다(막음: 계획 · 관문 · 적용이 토큰을 따로 읽어, 계획 때 A · 관문 때 B ·
+// 적용 때 다시 A 면 관문이 B 의 줄을 재고 적용은 계획과 같다고 보고 A 로 쌓인 줄을 확인 없이 넘겼다). 관문은 계획이 잡은 스냅숏(옛
+// 주소 · 그 토큰 A)으로 잰다 - 관문 직전에 토큰 파일이 B 로 바뀌어도 A 로 쌓인 줄을 세어 거절한다.
+func TestSetupGateMeasuresThePlannedCredential(t *testing.T) {
+	_, env, cfgPath, ob := setupSwitchHarness(t) // 서버는 내려간 채 - A(옛 토큰)로 쌓인 줄 1건
+	cfg, _, _ := LoadConfig(cfgPath)
+	plan, err := PlanSetupSave(cfg, cfgPath, "", switchedToken, false)
+	if err != nil || !plan.Changed || plan.GateToken != "old-shared-token-before-the-switch" {
+		t.Fatalf("전제가 깨졌다 - 계획이 A 를 스냅숏으로 안 잡았다: %+v %v", plan, err)
+	}
+	origin, _ := OriginOf(plan.OldURL)
+	if err := SaveToken(cfgPath, DefaultServerName, StoredToken{Origin: origin, Token: "token-b-written-by-another-fd"}); err != nil {
+		t.Fatal(err)
+	}
+	app := newApp(envOf(env), quietLogger(), t.TempDir(), strings.NewReader(""))
+	var out strings.Builder
+	if app.setupGate(context.Background(), &out, false, plan) {
+		t.Fatalf("관문이 계획 뒤 바뀐 토큰(B)으로 재서 A 로 쌓인 줄을 못 봤다:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "1건 남았다") {
+		t.Errorf("거절이 A 로 쌓인 줄 수를 안 말한다:\n%s", out.String())
+	}
+	if pend, err := ob.List(); err != nil || len(pend) != 1 {
+		t.Fatalf("관문이 줄을 건드렸다(%d건, err=%v)", len(pend), err)
+	}
 }

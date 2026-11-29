@@ -13,7 +13,8 @@
 ```bash
 git clone https://github.com/Kweiza/flightdeck.git
 cd flightdeck
-FD_TOKEN="$(cat ~/.flightdeck/token 2>/dev/null)" docker compose up -d --build
+{ [ -s ~/.flightdeck/token ] || (umask 077 && mkdir -p ~/.flightdeck && openssl rand -hex 32 > ~/.flightdeck/token); }
+FD_TOKEN="$(cat ~/.flightdeck/token)" docker compose up -d --build
 curl -s localhost:7420/healthz
 ```
 
@@ -23,8 +24,10 @@ curl -s localhost:7420/healthz
 
 세 가지를 환경에서 받는다:
 
-- **`FD_TOKEN`** — 안 주면 인증이 꺼진 채 뜬다. 그 사실은 `/healthz` 가 말하지만,
-  **말할 뿐 막지는 않는다.** 이미 토큰을 쓰던 서버를 옮기는 중이라면 반드시 같은 값을 준다.
+- **`FD_TOKEN`** — 위 둘째 줄이 `~/.flightdeck/token`(0600)에 한 번 만든다(있으면 그대로, 값은 화면에 안 낸다). 비었고
+  `FD_AUTH` 가 `accounts` 가 아니면 **서버가 기동을 거절한다** - 컨테이너는 모든 인터페이스에서 들어서 누구나 붙는 무인증
+  관리자가 되기 때문이다. 루프백(`--addr 127.0.0.1:…`)에 묶은 서버만 토큰 없이 뜨고 `/healthz` 가 그 사실을 알린다.
+  이미 토큰을 쓰던 서버를 옮기는 중이라면 반드시 같은 값을 준다.
   컨테이너로 띄우면 호스트에서 오는 요청도 **루프백이 아니다**(브리지 게이트웨이로 보인다) —
   즉 토큰 면제가 안 걸리므로, 클라이언트 쪽도 `fd setup --token …` 으로 같은 값을 가져야 한다.
 - **`FD_UID`/`FD_GID`** — 볼륨 `~/.flightdeck` 와 저장소는 호스트 사용자의 것이다.
@@ -52,7 +55,7 @@ cd ~/.claude/plugins/cache/<마켓플레이스>/flightdeck/<버전>
 도커 없이 돌리려면:
 
 ```bash
-cd server && go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db
+cd server && FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db
 ```
 
 > **컨테이너 대신 쓰는 명령이다 — 같이 돌리지 마라.** compose 가 `~/.flightdeck:/data` 를
@@ -67,10 +70,10 @@ cd server && go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db
 
 ```bash
 export FD_URL=http://<서버머신>:7420
-export FD_TOKEN=<서버와 같은 토큰>   # 서버에 FD_TOKEN 을 줬을 때만
+export FD_TOKEN=<서버와 같은 토큰>   # 서버의 ~/.flightdeck/token 값(기기 토큰으로 로그인했으면 fd login)
 ```
 
-토큰을 안 주면 인증이 꺼진다. **그 사실은 `/healthz` 가 알린다** — 조용히 열어 두지 않는다.
+토큰 없는 서버는 루프백에 묶었을 때만 뜬다. **그 사실은 `/healthz` 가 알린다** — 조용히 열어 두지 않는다.
 
 ---
 

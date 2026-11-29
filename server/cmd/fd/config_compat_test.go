@@ -475,3 +475,63 @@ func TestLogoutKeepsTheTokenUnlessTheServerSaysItIsGone(t *testing.T) {
 		})
 	}
 }
+
+// TestBrokenServersFileSendsNowhere 는 고침 3 의 4 다(막음: servers.json 해석 실패를 「묶기 없음」으로 읽어, 서버 B 에 묶인 저장소의
+// 요청을 config.json 의 A 로 보냈다). 판 2 머신에서 어느 쪽 파일이든 못 읽었으면 어느 서버에도 안 보낸다(fail closed) - 사유는 어느
+// 파일 · 무엇이 깨졌는지를 싣는다. FD_URL 로 이 실행의 주소를 명시하면 보내되 저장된 토큰은 안 싣는다(FD_TOKEN 뿐).
+func TestBrokenServersFileSendsNowhere(t *testing.T) {
+	srvA, gotA := recordingServer(t)
+	repo := gitRepo(t)
+	state := t.TempDir()
+	env := map[string]string{"FD_STATE_DIR": state, "HOME": t.TempDir(), "FD_LOG": "error", "FD_TIMEOUT": "2s"}
+	path := filepath.Join(state, "config.json")
+	cd := resolveProject(envOf(env), repo).CommonDir
+	writeV2(t, path, Config{Schema: 2, Token: "shared-token-of-a", Servers: []ServerEntry{{Name: "a", URL: srvA.URL}, {Name: "b", URL: "https://fd-b.example.internal:7420"}},
+		Repos: []RepoBinding{{CommonDir: cd, Server: "b", Project: "pb"}}})
+	writeV1(t, ServersPath(path), `{"schema":2,"servers":[{"name":"a"},{"name":"b","url":"https://fd-b.example.internal:7420"}],"repos":[`) // 잘렸다
+
+	ep := ResolveEndpointFor(envOf(env), env["HOME"], cd)
+	if ep.Refuse == "" || ep.Token != "" {
+		t.Fatalf("깨진 servers.json 으로 보낸다: refuse=%q token=%q url=%s", ep.Refuse, ep.Token, ep.URL)
+	}
+	for _, want := range []string{"servers.json", "해석하지 못했다", "FD_URL"} {
+		if !strings.Contains(ep.Refuse, want) {
+			t.Errorf("거절이 %q 를 안 말한다: %s", want, ep.Refuse)
+		}
+	}
+	if ep0 := ResolveEndpointFor(envOf(env), env["HOME"], ""); ep0.Refuse == "" {
+		t.Errorf("묶기 없는 요청도 config.json 의 첫 서버로 보낸다 - 그 첫 서버가 목록의 첫 서버인지 모른다: %s", ep0.URL)
+	}
+	app := newApp(envOf(env), quietLogger(), repo, strings.NewReader(""))
+	_, err := app.cli.Healthz(context.Background())
+	var refused *TransportRefusal
+	if !errors.As(err, &refused) || len(gotA()) != 0 {
+		t.Fatalf("깨진 servers.json 의 요청이 A 로 갔다(err=%v, A %v)", err, gotA())
+	}
+	// 고칠 쓰기도 서버에 묻기 전에 선다.
+	var out strings.Builder
+	if code := app.runLogin(context.Background(), []string{srvA.URL}, &out); code == 0 || !strings.Contains(out.String(), "servers.json") || len(gotA()) != 0 {
+		t.Fatalf("깨진 설정으로 로그인이 서버에 물었다(%d, A %v):\n%s", code, gotA(), out.String())
+	}
+
+	// FD_URL 로 명시하면 보낸다 - 저장된 토큰(config.json 의 공용 토큰)은 안 싣는다.
+	env["FD_URL"] = srvA.URL
+	if ep := ResolveEndpointFor(envOf(env), env["HOME"], cd); ep.Refuse != "" || ep.Token != "" {
+		t.Fatalf("FD_URL 로 명시했는데 거절하거나 저장된 토큰을 실었다: refuse=%q token=%q", ep.Refuse, ep.Token)
+	}
+	delete(env, "FD_URL")
+
+	// servers.json 이 멀쩡하고 config.json 이 깨져도 판 2 머신이라 선다.
+	writeV2(t, path, Config{Schema: 2, Servers: []ServerEntry{{Name: "a", URL: srvA.URL}}, Repos: []RepoBinding{}})
+	writeV1(t, path, `{"url": `)
+	if ep := ResolveEndpointFor(envOf(env), env["HOME"], cd); ep.Refuse == "" || !strings.Contains(ep.Refuse, "config.json") {
+		t.Fatalf("판 2 머신의 깨진 config.json 으로 보낸다: %+v", ep)
+	}
+	// 판 1 만 있는 머신(servers.json 없음)의 깨진 config.json 은 옛 판처럼 기본값으로 간다 - 어길 묶기가 없다.
+	if err := os.Remove(ServersPath(path)); err != nil {
+		t.Fatal(err)
+	}
+	if ep := ResolveEndpointFor(envOf(env), env["HOME"], cd); ep.Refuse != "" {
+		t.Fatalf("판 1 머신의 깨진 config.json 을 거절했다: %s", ep.Refuse)
+	}
+}

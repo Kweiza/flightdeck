@@ -1111,7 +1111,7 @@ func TestComposeGuidanceSharesOneHead(t *testing.T) {
 	}
 	// ★ 이미지 이름이 고정(flightdeck:local · flightdeck-pg:local)이라 `--build` 없이 띄우면 같은 이름의 옛 이미지로 뜬다 -
 	//   fd-update · README 처럼 짓고 띄운다.
-	if !strings.HasSuffix(start, composeEnvGuard+" && FD_UID=$(id -u) FD_GID=$(id -g) "+composeCmd+" up -d --build") {
+	if !strings.HasSuffix(start, composeEnvGuard+" && "+serverTokenEnsure+" && "+serverTokenEnv+" FD_UID=$(id -u) FD_GID=$(id -g) "+composeCmd+" up -d --build") {
 		t.Errorf("fd setup 의 기동 명령이 관문 · compose 머리 · --build 로 띄우지 않는다: %q", start)
 	}
 	for _, sig := range [][2]bool{{true, false}, {false, true}} {

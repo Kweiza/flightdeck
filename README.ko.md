@@ -76,12 +76,16 @@ land           랜딩 줄에 선다 → 차례가 오면 머지 → land(result:
 ```bash
 git clone https://github.com/Kweiza/flightdeck.git
 cd flightdeck
-docker compose up -d --build
+{ [ -s ~/.flightdeck/token ] || (umask 077 && mkdir -p ~/.flightdeck && openssl rand -hex 32 > ~/.flightdeck/token); }
+FD_TOKEN="$(cat ~/.flightdeck/token)" docker compose up -d --build
 curl -s localhost:7420/healthz
 ```
 
 `/healthz` 가 `{"ok":true,"api_version":"1","db_ok":true,…}` 를 내면 된 것이다. `--build` 는 받은 판으로 이미지를 짓는다 -
 이미지 이름이 판을 안 타는 고정 이름(`flightdeck:local`)이라 빼면 앞서 지은 옛 이미지로 뜬다.
+둘째 줄은 서버 토큰(공용 토큰 `FD_TOKEN`)을 `~/.flightdeck/token`(0600)에 한 번 만든다(있으면 그대로, 값은 화면에 안 낸다).
+**토큰 없이는 서버가 뜨지 않는다** - 컨테이너는 모든 인터페이스에서 들어서, 빈 `FD_TOKEN` 의 전환 단계 서버는 누구나 붙는 무인증
+관리자가 되기 때문이다(기동이 그 사유와 함께 선다). 이 머신의 세션은 `fd setup --token "$(cat ~/.flightdeck/token)"` 로 같은 값을 갖는다.
 
 **2. 플러그인을 설치한다** — 세션을 돌리는 머신마다.
 
@@ -95,13 +99,14 @@ curl -s localhost:7420/healthz
 > 1·2 단계는 `/fd-setup` 스킬이 대신 해 준다 — 이 머신이 서버인지 클라이언트인지 묻고,
 > 없는 것만 승인받아 설치한다.
 
-- **서버가 다른 머신이면** 세션 쪽에 `FD_URL=https://<서버>:7420` 을 준다(토큰을 쓰면 `FD_TOKEN` 도).
+- **서버가 다른 머신이면** 세션 쪽에 `FD_URL=https://<서버>:7420` 과 `FD_TOKEN`(서버의 `~/.flightdeck/token` 값, 기기 토큰이면 `fd login`)을 준다.
   토큰은 평문 `http` 로 루프백 밖에 안 나간다 - 서버를 `FD_TLS=files` · `proxy` 로 열거나, 망 자체를 믿으면 `FD_INSECURE_HTTP=1`.
   **토큰을 바꾸기 전에 아웃박스를 비운다**(`fd doctor` 가 남은 건수를 낸다). 멱등 키는 주체마다 따로라, 옛 토큰으로 닿았는데
   답을 못 받은 판단을 새 토큰이 다시 보내면 두 번 남는다. `fd setup --token` · `--url` 은 저장 전에 지금 자격증명으로 먼저 보내고, 그래도
   지금 자격증명의 줄이 남으면 바꾸지 않는다(남은 건수와 비우는 법을 낸다). 옛 토큰이 철회됐거나 서버에 영영 못 닿으면 `--hold-outbox` 로
   바꾼다 - 남은 줄은 지우지 않고 옛 자격증명에 묶인 채 보류로 남는다.
-- **도커 없이** 돌리려면 `cd server && go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db`.
+- **도커 없이** 돌리려면 `cd server && FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db`
+  (토큰은 위와 같다 - 루프백 밖에서 듣는 서버는 토큰 없이 안 뜬다. `--addr 127.0.0.1:7420` 이면 이 머신에서만 토큰 없이 뜬다).
   컨테이너와 같은 DB 를 가리키므로 **둘을 같이 돌리지 마라.**
 - **이미 `flightdeck@kweiza-cc-plugins` 로 깔았다면** 그대로 둬라 — 같은 저장소를 받는다. 둘을 함께 켜지는 마라.
 
@@ -173,7 +178,7 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 
 | 변수 | 쪽 | 뜻 |
 |---|---|---|
-| `FD_TOKEN` | 서버 · 세션 | 인증 토큰. 안 주면 인증 없이 뜨고 `/healthz` 가 그 사실을 알린다 |
+| `FD_TOKEN` | 서버 · 세션 | 인증 토큰(공용 토큰). 비었고 `FD_AUTH` 가 `accounts` 가 아니면 루프백 밖에서 듣는 서버는 기동을 거절한다 - 루프백에 묶은 서버만 인증 없이 뜨고 `/healthz` 가 그 사실을 알린다 |
 | `FD_REPOS` | 서버 | 저장소가 있는 자리(기본 `$HOME`). 파생의 전부가 여기서 나온다 — **갱신할 때 잃지 마라** |
 | `FD_REPOS2`–`FD_REPOS4` | 서버 | 저장소가 여러 트리에 흩어져 있을 때 추가 마운트 |
 | `FD_UID` · `FD_GID` | 서버 | 호스트 사용자 id(기본 1000) |
@@ -202,7 +207,10 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 토큰은 `fd setup --token` · `--clear-token`(그리고 주소를 다른 곳으로 바꾸는 `--url`) 으로만 바뀐다 — `fd logout` 은 기기 토큰 파일만
 지운다. 설정 쓰기는 모두 같은 파일 잠금 아래서 다시 읽고 고쳐
 쓴다. 저장소에 묶인 서버가 설정에 없으면(묶기가 깨졌다) 그 저장소의 요청은 첫 서버로 접지 않고 거절된다(`FD_URL` 을 주면 그
-주소로 간다).
+주소로 간다). `servers.json` 이 있는데 두 파일 가운데 하나라도 못 읽으면 같다 - 묶기를 모르는 채 `config.json` 의 첫 서버로 보내지
+않고, 어느 파일이 왜 깨졌는지를 `fd doctor` 가 낸다(설정을 고치는 `fd login` · `fd logout` · `fd setup` 도 서버에 묻기 전에 선다).
+`fd login` 은 서버가 준 새 기기 토큰을 설정보다 **먼저** 토큰 파일에 쓴다 - 서버는 그 순간 옛 토큰을 이미 갈았으므로, 설정 쓰기가
+실패해도 새 토큰은 남고 까닭을 고친 뒤 다시 로그인하면 같은 기기 행을 이어 받는다.
 
 ```bash
 fd login https://fd.example.internal:7420   # 브라우저에서 보이는 코드를 넣어 기기 토큰을 받는다(--name 으로 서버 이름)

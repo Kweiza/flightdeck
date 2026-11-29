@@ -83,13 +83,18 @@ on first use) and git.
 ```bash
 git clone https://github.com/Kweiza/flightdeck.git
 cd flightdeck
-docker compose up -d --build
+{ [ -s ~/.flightdeck/token ] || (umask 077 && mkdir -p ~/.flightdeck && openssl rand -hex 32 > ~/.flightdeck/token); }
+FD_TOKEN="$(cat ~/.flightdeck/token)" docker compose up -d --build
 curl -s localhost:7420/healthz
 ```
 
 `/healthz` printing `{"ok":true,"api_version":"1","db_ok":true,…}` means you are done. `--build` builds the image from the
 version you fetched - the image name is a fixed name that does not carry the version (`flightdeck:local`), so without it the
 server starts from an old image built earlier.
+The second line creates the server token (the shared token `FD_TOKEN`) once in `~/.flightdeck/token` (0600; kept if it exists, never
+printed). **The server does not start without a token** - the container listens on every interface, and a transition-mode server with an
+empty `FD_TOKEN` would be an unauthenticated admin anyone can reach (startup stops with that reason). Sessions on this machine get the same
+value with `fd setup --token "$(cat ~/.flightdeck/token)"`.
 
 **2. Install the plugin** — on every machine that runs sessions.
 
@@ -103,14 +108,16 @@ server starts from an old image built earlier.
 > The `/fd-setup` skill can do steps 1 and 2 for you — it asks whether this machine is the server or a
 > client, and installs only what is missing, after your approval.
 
-- **Server on another machine?** Give sessions `FD_URL=https://<server>:7420` (and `FD_TOKEN` if you set one).
+- **Server on another machine?** Give sessions `FD_URL=https://<server>:7420` and `FD_TOKEN` (the server's `~/.flightdeck/token`, or `fd login` for a device token).
   A token never leaves loopback over plain `http` - open the server with `FD_TLS=files` or `proxy`, or set `FD_INSECURE_HTTP=1` if you trust the network itself.
   **Drain the outbox before you change the token** (`fd doctor` shows what is left). Idempotency keys are scoped per principal, so a judgment
   that reached the server under the old token without an answer is recorded twice when the new token resends it. `fd setup --token` / `--url`
   replays with the current credential before saving and refuses to switch while entries of the current credential remain (it prints the count and
   how to drain them). If the old token was revoked or the server is gone for good, switch with `--hold-outbox` - the remaining entries are not
   deleted; they stay held, bound to the old credential.
-- **Without Docker:** `cd server && go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db`.
+- **Without Docker:** `cd server && FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db`
+  (same token as above - a server listening beyond loopback does not start without one; with `--addr 127.0.0.1:7420` it starts
+  without a token for this machine only).
   It points at the same database as the container, so **never run both.**
 - **Already installed as `flightdeck@kweiza-cc-plugins`?** Keep it — it fetches this repository. Do not enable both.
 
@@ -182,7 +189,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 
 | Variable | Side | Meaning |
 |---|---|---|
-| `FD_TOKEN` | server · session | Auth token. Without it the server runs unauthenticated, and `/healthz` says so |
+| `FD_TOKEN` | server · session | Auth token (the shared token). Empty, with `FD_AUTH` other than `accounts`, a server listening beyond loopback refuses to start - only a loopback-bound server runs unauthenticated, and `/healthz` says so |
 | `FD_REPOS` | server | Where your repositories live (default `$HOME`). Everything derived comes from here — **keep it across upgrades** |
 | `FD_REPOS2`–`FD_REPOS4` | server | Extra mounts when repositories live in several trees |
 | `FD_UID` · `FD_GID` | server | Host user and group id (default 1000) |
@@ -212,7 +219,11 @@ to send a token there, give `FD_TOKEN` too. A machine with only the old format (
 converted** — the new version reads `config.json` as a single server `default` with that token. The shared token changes only
 through `fd setup --token` or `--clear-token` (and `--url` to another origin); `fd logout` deletes only the device token file. Every config write
 re-reads and rewrites under the same file lock. A repo bound to a server missing from the config (a broken binding) is refused
-instead of falling back to the first server (`FD_URL` sends it to that address).
+instead of falling back to the first server (`FD_URL` sends it to that address). The same holds when `servers.json` exists and either
+file cannot be read - requests are not sent to the first server in `config.json` without knowing the bindings, and `fd doctor` says which
+file broke and why (`fd login`, `fd logout` and `fd setup`, which rewrite the config, stop before asking the server too). `fd login` writes the
+new device token to its token file **before** the config - the server has already replaced the old token at that moment, so if the config
+write fails the new token stays, and logging in again after fixing the cause takes over the same device row.
 
 ```bash
 fd login https://fd.example.internal:7420   # enter the code shown in the browser to get a device token (--name names the server)

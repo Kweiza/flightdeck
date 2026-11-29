@@ -320,6 +320,26 @@ class FdEndpoint(unittest.TestCase):
         finally:
             B.CONFIG = old
 
+    def test_fd_config_refuses_a_broken_servers_json(self):
+        """깨진 servers.json 은 「묶기 없음」이 아니다 - config.json 의 주소 · 토큰으로 보내지 않고 선다(fd 클라이언트와 같은 fail closed).
+        환경 FD_URL 로 이 실행의 주소를 정했으면 그것이고, 토큰은 FD_TOKEN 뿐이다(저장된 토큰은 안 싣는다)."""
+        import tempfile
+        d = tempfile.mkdtemp()
+        old, old_env = B.CONFIG, B.env
+        try:
+            B.CONFIG = os.path.join(d, "config.json")
+            with open(B.CONFIG, "w") as f:
+                json.dump({"url": "https://fd-a.example.internal:7420", "token": "t-shared-a"}, f)
+            with open(os.path.join(d, "servers.json"), "w") as f:
+                f.write("{ broken")
+            B.env = lambda k, default="": ""
+            with self.assertRaises(ValueError):
+                B.fd_config()
+            B.env = lambda k, default="": {"FD_URL": "https://fd-a.example.internal:7420"}.get(k, default)
+            self.assertEqual(B.fd_config(), ("https://fd-a.example.internal:7420", ""))
+        finally:
+            B.CONFIG, B.env = old, old_env
+
     def test_fd_call_does_not_follow_redirects(self):
         """fd 가 리다이렉트로 답하면 따라가지 않는다 - Authorization 이 다른 출처로 따라가면 토큰이 샌다."""
         import http.server

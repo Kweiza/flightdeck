@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -280,5 +281,82 @@ func TestLauncherExportsThePluginRoot(t *testing.T) {
 	ex := strings.LastIndex(s, `exec "$bin" "$@"`)
 	if exp < 0 || ex < 0 || exp > ex {
 		t.Fatalf("bin/fd 가 exec 전에 FD_PLUGIN_ROOT 를 내보내지 않는다(export@%d exec@%d)", exp, ex)
+	}
+}
+
+// TestServerStartCarriesTheServerToken 은 고침 3 의 1 의 안내 쪽이다: 서버는 루프백 밖 무토큰 transition 기동을 거절하므로, 사슬 밖의
+// 기동 길(fd setup 의 기동 단계 · README 빠른 시작 두 판)이 같은 토큰 파일 한 마디(serverTokenEnsure · serverTokenEnv)로 토큰을 싣고
+// 띄워야 한다. 이 머신의 세션도 같은 파일에서 받는다.
+func TestServerStartCarriesTheServerToken(t *testing.T) {
+	p := PlanSetup(state(func(s *SetupState) { s.Reachable = false; s.PluginRoot = "/opt/fd" }))
+	var start, client string
+	for _, st := range p.Steps {
+		switch {
+		case strings.Contains(st.Command, " up -d"):
+			start = st.Command
+		case strings.HasPrefix(st.Command, "fd setup --token"):
+			client = st.Command
+		}
+	}
+	if !strings.Contains(start, serverTokenEnsure+" && "+serverTokenEnv+" ") {
+		t.Errorf("fd setup 의 기동이 서버 토큰을 안 싣는다: %s", start)
+	}
+	if client != `fd setup --token "$(cat `+serverTokenFile+`)"` {
+		t.Errorf("이 머신의 세션에 같은 토큰을 넣는 단계가 없다: %+v", p.Steps)
+	}
+	// 도커 없는 임시 기동은 루프백에 묶는다 - 토큰 없이 뜰 수 있는 자리다.
+	p = PlanSetup(state(func(s *SetupState) { s.Reachable = false; s.Docker = false }))
+	for _, st := range p.Steps {
+		if strings.Contains(st.Command, "fd serve") && !strings.Contains(st.Command, "--addr 127.0.0.1:") {
+			t.Errorf("도커 없는 기동이 루프백 밖에 묶는다(토큰 없이는 거절된다): %s", st.Command)
+		}
+	}
+	root := pluginRoot(t)
+	for _, f := range []string{"README.ko.md", "README.md"} {
+		raw, err := os.ReadFile(filepath.Join(root, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "cd flightdeck\n"+serverTokenEnsure+"\n"+serverTokenEnv+" docker compose up -d --build\n") {
+			t.Errorf("%s 의 빠른 시작이 서버 토큰 파일 한 마디로 토큰을 싣고 띄우지 않는다", f)
+		}
+	}
+}
+
+// TestServerTokenEnsureMakesOnePrivateTokenAndKeepsIt 는 그 한 마디를 실제 셸로 돌린다: 없으면 0600 파일(디렉토리 0700)에 빈 값이
+// 아닌 토큰을 만들고, 다시 돌면 그대로 두며, 값을 출력하지 않는다.
+func TestServerTokenEnsureMakesOnePrivateTokenAndKeepsIt(t *testing.T) {
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("openssl 이 없다")
+	}
+	home := t.TempDir()
+	run := func() string {
+		cmd := exec.Command("sh", "-c", serverTokenEnsure+` && printf '%s' "$(cat `+serverTokenFile+`)" | wc -c`)
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("한 마디가 실패했다: %v %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if n := run(); n != "64" {
+		t.Fatalf("토큰 길이가 %s 다(64 hex 여야 한다)", n)
+	}
+	path := filepath.Join(home, ".flightdeck", "token")
+	first, _ := os.ReadFile(path)
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("토큰 파일 권한이 0600 이 아니다: %v %v", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Dir(path)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("토큰 디렉토리 권한이 0700 이 아니다: %v %v", fi, err)
+	}
+	run()
+	if again, _ := os.ReadFile(path); string(again) != string(first) {
+		t.Fatal("다시 돌았더니 있던 토큰을 바꿨다 - 붙은 세션이 전부 401 이다")
+	}
+	cmd := exec.Command("sh", "-c", serverTokenEnsure)
+	cmd.Env = append(os.Environ(), "HOME="+home)
+	if out, _ := cmd.CombinedOutput(); len(out) != 0 {
+		t.Fatalf("한 마디가 무언가를 출력했다(값이 샐 수 있다): %q", out)
 	}
 }

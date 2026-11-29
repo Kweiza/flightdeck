@@ -72,6 +72,9 @@ type Config struct {
 	// servers[0] 의 주소로 맞춘다(syncMirror).
 	URL   string
 	Token string
+	// Unreadable 는 이 설정으로는 어느 서버에도 보내지 않는 사유다(비면 보낸다 - 파일에 안 쓴다). 저장소 묶기(servers.json)가 있는데 못
+	// 읽었으면 채운다(readConfig) - 묶기를 모르는 채 config.json 의 첫 서버로 보내면 다른 서버에 묶인 저장소의 판단이 그리로 간다.
+	Unreadable string
 }
 
 // serversFile 은 servers.json 의 꼴이다. servers[0] 의 주소는 적지 않는다(config.json 의 url 이 그 자리다).
@@ -116,6 +119,10 @@ type configV1 struct {
 type StoredToken struct {
 	Origin string `json:"origin"`
 	Token  string `json:"token"`
+	// DeviceID 는 fd login 이 이 토큰과 함께 받은 기기 id 다(공용 토큰이면 빈 글). 다시 로그인이 내밀 힌트로 설정(servers.json)의 표시
+	// 사실보다 먼저 쓴다 - 교환 직후 토큰 파일을 설정보다 먼저 쓰므로(SaveTokenThenConfig), 설정 쓰기가 실패해도 다음 로그인이 이 행을
+	// 이 토큰으로 이어 받는다.
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 // Server 는 이름으로 찾은 서버 항목의 자리다. 없으면 -1 이다.
@@ -179,6 +186,9 @@ func (c *Config) Repo(commonDir string) int {
 // ★ 묶기가 없는 서버 이름을 가리키면(설정을 손으로 고쳤다) **첫 서버로 보내지 않는다** - -1 과 거절 사유(refuse)를 낸다. 사람이 이
 // 저장소를 다른 서버에 묶겠다고 적었는데 그 판단을 첫 서버에 보내면 묶기의 뜻을 말없이 뒤집는다.
 func (c *Config) SelectServer(commonDir string) (idx int, why, refuse string) {
+	if c.Unreadable != "" {
+		return -1, "", c.Unreadable
+	}
 	if strings.TrimSpace(commonDir) != "" {
 		if r := c.Repo(commonDir); r >= 0 {
 			if i := c.Server(c.Repos[r].Server); i >= 0 {
@@ -256,7 +266,7 @@ func LoadToken(configPath, server string) (st StoredToken, found bool, warn stri
 	if uerr := json.Unmarshal(b, &st); uerr != nil || strings.TrimSpace(st.Token) == "" {
 		return StoredToken{}, false, fmt.Sprintf("토큰 파일을 해석하지 못했다(%s) - 이번 실행은 그 토큰 없이 간다", clip(path, 200))
 	}
-	st.Token, st.Origin = strings.TrimSpace(st.Token), strings.TrimSpace(st.Origin)
+	st.Token, st.Origin, st.DeviceID = strings.TrimSpace(st.Token), strings.TrimSpace(st.Origin), strings.TrimSpace(st.DeviceID)
 	return st, true, warn
 }
 
@@ -373,7 +383,8 @@ func writeFileAtomic(path string, data []byte) error {
 // 판 1 도 그 자리에서 옮기지 않는다(머리말).
 //
 // ★ 깨진 파일에 죽지 않는다. 오타 하나로 모든 fd 호출이 멈추면 그쪽이 더 나쁘다.
-// 다만 **조용히 넘어가지도 않는다** — 사유를 warn 으로 올려 fd doctor 가 찍게 한다.
+// 다만 **조용히 넘어가지도 않는다** — 사유를 warn 으로 올려 fd doctor 가 찍게 한다. 판 2 머신(servers.json 이 있다)이면 요청은
+// 보내지 않는다(Config.Unreadable - readConfig 의 ★) - 묶기를 모르는 채 다른 서버로 보내는 쪽이 멈추는 쪽보다 나쁘다.
 // (값, 출처, 경고) 셋을 내는 이 모양은 MachineID 가 이미 쓰는 것이다.
 func LoadConfig(path string) (cfg Config, found bool, warn string) {
 	cfg, found, warn, _ = readConfig(path)
@@ -381,16 +392,23 @@ func LoadConfig(path string) (cfg Config, found bool, warn string) {
 }
 
 // readConfig 는 LoadConfig 에 더해, 있는데 못 읽은 파일이 있었는가(broken)를 낸다 - 쓰기(UpdateConfig)는 그 파일을 덮지 않는다.
+//
+// ★ 판 2 머신(servers.json 이 있다)에서 어느 쪽이든 못 읽었으면 **보내지 않는다**(Config.Unreadable - fail closed). 앞선 판은 깨진
+// servers.json 을 「묶기 없음」으로 읽어, 서버 B 에 묶인 저장소의 요청을 config.json 의 A 로 보냈다. FD_URL 로 이 실행의 주소를 명시하면
+// 보낸다(묶기가 깨졌을 때와 같다 - ResolveEndpointFor) - 그때 토큰은 FD_TOKEN 뿐이다(어느 항목의 토큰인지 모른다).
+// 판 1 만 있는 머신(servers.json 없음)의 깨진 config.json 은 옛 판처럼 환경변수와 기본값으로 간다 - 어길 묶기가 없다.
 func readConfig(path string) (cfg Config, found bool, warn string, broken bool) {
 	v1, f1, w1, b1 := readFileOf(path, "설정 파일 config.json", func(b []byte) (configV1, error) { return ParseConfigV1(b) })
 	sf, f2, w2, b2 := readFileOf(ServersPath(path), "서버 목록 servers.json", ParseServersFile)
 	warn = joinWarn(w1, w2)
-	if b1 {
-		return Config{Schema: ConfigSchema}, false, joinWarn(warn, "이번 실행은 환경변수와 기본값으로 간다"), true
-	}
-	if b2 {
-		warn = joinWarn(warn, "이번 실행은 config.json 의 주소 · 토큰만 쓴다(저장소 묶기 없음)")
-		f2 = false
+	if b1 || b2 {
+		cfg = Config{Schema: ConfigSchema}
+		if !f2 && !b2 {
+			return cfg, false, joinWarn(warn, "이번 실행은 환경변수와 기본값으로 간다"), true
+		}
+		cfg.Unreadable = "설정을 못 읽어 어느 서버에도 보내지 않는다(" + clip(warn, 400) + ") - 저장소 묶기(servers.json)를 모르는 채 다른 서버로 " +
+			"보내지 않는다. 그 파일을 고치거나(fd doctor 가 사유를 낸다) 이 실행만 FD_URL · FD_TOKEN 으로 정해라"
+		return cfg, false, joinWarn(warn, "이번 실행은 어느 서버에도 보내지 않는다(FD_URL 로 정하지 않는 한)"), true
 	}
 	cfg = ComposeConfig(v1, sf, f2)
 	if jerr := JudgeServerEntries(cfg.Servers); jerr != nil {
@@ -653,10 +671,10 @@ func UpdateConfig(path string, mutate func(cfg *Config) error) (Config, error) {
 // ★ 잠금 기구가 없는 플랫폼(outbox_lock_other)에서는 잠금 없이 돈다 - 잰 척하지 않는다(그 사실은 이 주석과 queueLockSupported 가 말한다).
 func UpdateConfigTokens(path string, mutate func(cfg *Config) ([]TokenChange, error)) (Config, error) {
 	var out Config
-	body := func() error {
-		cfg, _, warn, broken := readConfig(path)
-		if broken {
-			return fmt.Errorf("설정 파일을 읽지 못해 덮지 않는다 - 먼저 고쳐라: %s", clip(warn, 300))
+	err := withConfigLock(path, func() error {
+		cfg, err := readConfigForWrite(path)
+		if err != nil {
+			return err
 		}
 		changes, err := mutate(&cfg)
 		if err != nil {
@@ -679,18 +697,64 @@ func UpdateConfigTokens(path string, mutate func(cfg *Config) ([]TokenChange, er
 		}
 		out = syncMirror(cfg)
 		return nil
+	})
+	return out, err
+}
+
+// SaveTokenThenConfig 는 fd login 의 쓰기다: 잠금 → **토큰 파일을 먼저 원자적으로 쓴다(되돌리지 않는다)** → 다시 읽기 → mutate → 판정 ·
+// 설정 쓰기. tokenSaved 는 토큰 파일이 디스크에 있는가다 - 참인데 err 가 있으면 설정만 못 고친 것이다.
+//
+// ★ UpdateConfigTokens 와 순서가 다른 이유: 교환이 끝난 순간 서버는 그 기기 행의 옛 토큰을 이미 갈았다. 설정 쓰기가 실패했다고 토큰
+// 파일까지 되돌리면 로컬에는 무효인 옛 토큰만 남고, 다시 로그인은 그 행의 소유를 증명하지 못해(proof) 새 행을 받는다. 새 토큰은 그
+// 토큰을 받은 origin 과 기기 id 를 함께 싣고(StoredToken) origin 이 같은 요청에만 실리므로, 설정이 못 따라와도 다른 곳으로 새지 않는다.
+func SaveTokenThenConfig(path string, tc TokenChange, mutate func(cfg *Config) error) (tokenSaved bool, err error) {
+	w, err := encodeToken(path, tc)
+	if err != nil {
+		return false, err
 	}
+	err = withConfigLock(path, func() error {
+		if err := writeFileAtomic(w.Path, w.Data); err != nil {
+			return fmt.Errorf("토큰 파일을 쓰지 못했다: %w", err)
+		}
+		tokenSaved = true
+		cfg, err := readConfigForWrite(path)
+		if err != nil {
+			return err
+		}
+		if err := mutate(&cfg); err != nil {
+			return err
+		}
+		cw, err := encodeConfig(path, cfg)
+		if err != nil {
+			return err
+		}
+		return commitWrites(cw)
+	})
+	return tokenSaved, err
+}
+
+// readConfigForWrite 는 고쳐 쓸 설정을 읽는다. 있는데 못 읽은 파일이 있으면 거절한다(덮으면 사람이 고칠 것을 지운다).
+func readConfigForWrite(path string) (Config, error) {
+	cfg, _, warn, broken := readConfig(path)
+	if broken {
+		return Config{}, fmt.Errorf("설정 파일을 읽지 못해 덮지 않는다 - 먼저 고쳐라: %s", clip(warn, 300))
+	}
+	return cfg, nil
+}
+
+// withConfigLock 은 설정 쓰기 잠금 안에서 body 를 돈다. 잠금 기구가 없는 플랫폼에서는 잠금 없이 돈다(UpdateConfigTokens 의 ★).
+func withConfigLock(path string, body func() error) error {
 	if !queueLockSupported {
-		return out, body()
+		return body()
 	}
 	locked, err := withLockFile(ConfigLockPath(path), configLockBudget, body)
 	if err != nil {
-		return out, err
+		return err
 	}
 	if !locked {
-		return out, fmt.Errorf("설정 잠금(%s)을 %s 안에 못 잡았다 - 다른 fd 가 설정을 쓰는 중이다. 잠시 뒤 다시 해라", clip(ConfigLockPath(path), 200), configLockBudget)
+		return fmt.Errorf("설정 잠금(%s)을 %s 안에 못 잡았다 - 다른 fd 가 설정을 쓰는 중이다. 잠시 뒤 다시 해라", clip(ConfigLockPath(path), 200), configLockBudget)
 	}
-	return out, nil
+	return nil
 }
 
 // ResolveEndpoint 는 이번 실행이 쓸 주소·토큰을 정한다(저장소 묶기 없이 - 첫 서버). ResolveEndpointFor 를 보라.
