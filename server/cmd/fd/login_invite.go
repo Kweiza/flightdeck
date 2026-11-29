@@ -82,7 +82,7 @@ func failureClass(err error) string {
 	case errors.As(err, &up):
 		return fmt.Sprintf("상태 %d(서버나 그 앞단이 답하지 못했다)", up.Status)
 	case errors.As(err, &refused):
-		return "보내기를 거절했다(서버가 다른 출처로 리다이렉트했거나 지정한 인증서를 쓸 수 없다)"
+		return "보내기를 거절했다(서버가 다른 출처나 기준 경로 밖으로 리다이렉트했거나 지정한 인증서를 쓸 수 없다)"
 	}
 	return "서버에 닿지 못했다(주소 · 망 · TLS 를 확인한다)"
 }

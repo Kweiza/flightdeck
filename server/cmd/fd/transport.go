@@ -97,6 +97,52 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+// WithinBase 는 target 이 서버 주소 base(출처 + 기준 경로) 안인가다. 순수 함수다. 출처가 같고(SameOrigin), target 의 경로가 이스케이프된
+// 꼴 그대로 base 의 경로로 시작하며, 그 뒤가 평이한 마디뿐이어야 참이다 - 빈 마디 · `.` · `..` · 이스케이프(`%` - 역슬래시도 그 꼴로
+// 온다)가 있으면 거짓이다.
+//
+// ★ 정리(path.Clean · 디코드)한 경로로 맞대지 않는다. 프록시마다 `%2F` · `..` 를 푸는 방식이 달라, 정리하면 같아 보이는 두 경로가 서로
+// 다른 서비스로 갈 수 있다. 이스케이프된 꼴의 접두가 같고 그 뒤에 오를 길(`..` · 이스케이프)이 없으면 어느 쪽으로 풀어도 base 의 요청과
+// 같은 자리다. base 자체의 꼴은 안 고친다(저장된 주소가 신뢰의 자리다).
+func WithinBase(base, target *url.URL) bool {
+	if !SameOrigin(base, target) {
+		return false
+	}
+	bp, p := strings.TrimRight(base.EscapedPath(), "/"), target.EscapedPath()
+	if p != bp && !strings.HasPrefix(p, bp+"/") {
+		return false
+	}
+	rest := strings.TrimSuffix(strings.TrimPrefix(p[len(bp):], "/"), "/")
+	if rest == "" {
+		return true
+	}
+	if strings.Contains(rest, "%") {
+		return false
+	}
+	for _, seg := range strings.Split(rest, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// checkRedirectWithin 은 checkRedirect 에 더해 서버 주소 base 의 기준 경로 밖으로 가는 리다이렉트도 따라가지 않는다(WithinBase).
+// 기존 자격증명을 본문에 실은 요청(fd login 의 proof)이 쓴다 - 307 · 308 은 본문을 그대로 다시 보내므로, 같은 출처의 다른 기준 경로(다른
+// 서비스)로 따라가면 그 자격증명이 그 서비스로 간다. base 를 못 풀면 리다이렉트를 하나도 안 따라간다.
+func checkRedirectWithin(base string) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if err := checkRedirect(req, via); err != nil {
+			return err
+		}
+		if b, err := url.Parse(base); err != nil || !WithinBase(b, req.URL) {
+			return &TransportRefusal{Reason: "서버가 기준 경로 밖으로 리다이렉트했다 - 기존 자격증명을 싣고 따라가지 않는다. " +
+				"서버 주소(fd setup --url)를 리다이렉트 대상으로 고쳐라"}
+		}
+		return nil
+	}
+}
+
 // LocalServerURL 은 이 머신에서 도는 서버를 가리키는 기본 주소다. 순수 함수다(env 를 받는다).
 //
 // ★ 주소는 서버 설정(FD_ADDR · FD_TLS)에서 고른다. 서버와 같은 환경을 받는 곳(컨테이너의 헬스체크 fd doctor)이 서버가 실제로

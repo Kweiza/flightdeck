@@ -172,7 +172,16 @@ func (a *App) credentialClient(cfg Config, path, name, rawURL string) *Client {
 	return a.clientFor(rawURL, tok)
 }
 
-// loginClaim 은 fd login 이 기기 코드 요청 · 교환에 내밀 기기 id 힌트(hint)와 소유 증명(proof)이다. 순수 계산이다(토큰 파일을 읽기만 한다).
+// loginClaimed 는 loginClaim 의 답이다.
+type loginClaimed struct {
+	Hint  string // 내밀 기기 id 힌트
+	Proof string // 소유 증명(지금 쥔 기기 토큰) - 비면 안 싣는다
+	// URL 은 기기 코드 요청 · 교환을 보낼 서버 주소다. proof 를 실으면 그 proof 가 묶인 주소다.
+	URL string
+}
+
+// loginClaim 은 fd login 이 기기 코드 요청 · 교환에 내밀 기기 id 힌트(hint)와 소유 증명(proof), 그리고 그 둘을 보낼 주소다. 순수 계산이다
+// (토큰 파일을 읽기만 한다).
 //
 // proof 는 그 서버 항목이 그 origin 에서 받아 지금 쥔 기기 토큰이다(없으면 빈 글) - 서버는 토큰이 달린 기기 행을 그 토큰을 내민
 // 머신에게만 이어 준다(store.JudgeHintAdoption 의 소유 증명). hint 는 그 토큰과 함께 받은 기기 id(토큰 파일), 없으면 그 서버 항목이 같은
@@ -185,36 +194,54 @@ func (a *App) credentialClient(cfg Config, path, name, rawURL string) *Client {
 // ★ 초대 로그인(invited)은 저장된 항목의 주소가 target 과 **기준 경로까지** 같을 때만 그 항목의 proof · 기기 id 를 싣는다(아웃박스
 // 묶음과 같은 판정 - OutboxBinding 의 server). 주소는 받은 링크가 정하므로, 출처만 맞대면 같은 호스트의 다른 기준 경로(다른 서비스)로
 // 이 기기의 토큰을 보낸다. 어긋나면 이 머신의 machine-id 만 내민다 - 새 기기 행으로 들어간다.
-func loginClaim(cfg Config, path, server, target, machine string, invited bool) (hint, proof string) {
-	hint = machine
+// ★ 맞아서 proof 를 실으면 요청은 **저장된 항목의 주소**로 간다(URL) - 링크에서는 초대 토큰만 꺼낸다. 판정은 정리한 경로로 맞대지만
+// 요청은 링크의 원래 경로(`/x%2F..%2Fa` 같은 꼴)로 나가므로, 이스케이프된 경로를 가르는 프록시 뒤에서는 판정을 지난 링크가 다른 서비스로
+// 그 토큰을 보낸다. 저장된 주소는 이 기기 토큰을 Authorization 에 싣고 가는 그 주소다. proof 를 안 실으면 링크의 주소 그대로다.
+func loginClaim(cfg Config, path, server, target, machine string, invited bool) loginClaimed {
+	c := loginClaimed{Hint: machine, URL: target}
 	origin, _ := OriginOf(target)
 	i := cfg.Server(server)
+	proofTo := target
 	if invited {
 		if i < 0 {
-			return hint, ""
+			return c
 		}
-		bound, _ := OutboxBinding(serverURL(cfg.Servers[i]), "")
+		stored := serverURL(cfg.Servers[i])
+		bound, _ := OutboxBinding(stored, "")
 		if want, _ := OutboxBinding(target, ""); bound != want {
-			return hint, ""
+			return c
 		}
+		proofTo = stored
 	}
 	if i >= 0 {
 		s := cfg.Servers[i]
 		if o, ok := OriginOf(serverURL(s)); ok && o == origin && strings.TrimSpace(s.DeviceID) != "" {
-			hint = strings.TrimSpace(s.DeviceID)
+			c.Hint = strings.TrimSpace(s.DeviceID)
 		}
 	}
 	tf, found, _, _ := cfg.TokenFor(path, server, origin)
 	if !found {
-		return hint, ""
+		return c
 	}
 	if kind, ok := auth.KindOf(tf.Token); !ok || kind != auth.DeviceToken {
-		return hint, ""
+		return c
 	}
 	if tf.DeviceID != "" {
-		hint = tf.DeviceID
+		c.Hint = tf.DeviceID
 	}
-	return hint, tf.Token
+	c.Proof, c.URL = tf.Token, proofTo
+	return c
+}
+
+// loginClient 는 그 주장(loginClaimed)을 보낼 무토큰 클라이언트다 - 자격증명 이전 경로라 Authorization 은 안 싣는다(소유 증명은 본문의
+// proof 하나). proof 를 실으면 그 주소의 기준 경로 밖으로 가는 리다이렉트도 따라가지 않는다(checkRedirectWithin) - 같은 출처의 다른
+// 서비스로 가는 307 · 308 이 그 본문(proof)을 다시 보낸다.
+func (a *App) loginClient(claim loginClaimed) *Client {
+	c := a.clientFor(claim.URL, "")
+	if claim.Proof != "" {
+		c.HTTP.CheckRedirect = checkRedirectWithin(c.URL)
+	}
+	return c
 }
 
 // runLogin 은 `fd login [<url>] [--name <서버 이름>] [--hold-outbox]` 와 `fd login --invite - [--name …]`(login_invite.go) 다.
@@ -255,7 +282,6 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "로그인하지 않았다: %v\n", err)
 		return 1
 	}
-	origin, _ := OriginOf(target)
 	entryURL := target
 	if i := cfg.Server(server); i >= 0 {
 		entryURL = serverURL(cfg.Servers[i])
@@ -263,14 +289,16 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL)) {
 		return 1
 	}
-	hint, proof := loginClaim(cfg, path, server, target, a.machine, invite != nil)
-
-	bare := a.clientFor(target, "") // 자격증명 이전 경로다 - Authorization 은 안 싣는다(소유 증명은 본문의 proof 하나)
-	code, ok := a.requestDeviceCode(ctx, out, bare, hint, proof, invite)
+	// ★ 여기부터 서버 주소는 claim.URL 하나다 - 요청 · 저장 · 안내가 같은 주소를 쓴다. proof 를 실은 초대 로그인이면 저장된 항목의 주소다
+	//   (loginClaim) - 링크의 꼴로 항목 주소를 덮지 않는다.
+	claim := loginClaim(cfg, path, server, target, a.machine, invite != nil)
+	origin, _ := OriginOf(claim.URL)
+	bare := a.loginClient(claim)
+	code, ok := a.requestDeviceCode(ctx, out, bare, claim.Hint, claim.Proof, invite)
 	if !ok {
 		return 1
 	}
-	got, err := a.pollDeviceToken(ctx, bare, code, origin, proof)
+	got, err := a.pollDeviceToken(ctx, bare, code, origin, claim.Proof)
 	if err != nil {
 		fmt.Fprintf(out, "로그인하지 않았다: %v\n", err)
 		return 1
@@ -279,27 +307,27 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	//   기다리는 동안 다른 채널이 설정을 고쳤을 수 있다 - 설정은 같은 잠금 안에서 다시 읽고 그 위에 얹는다.
 	saved, err := SaveTokenThenConfig(path, TokenChange{Server: server, Token: &StoredToken{Origin: origin, Token: got.Token, DeviceID: got.MachineID}},
 		func(cfg *Config) error {
-			if name, jerr := JudgeLoginServerName(*cfg, target, server); jerr != nil || name != server {
+			if name, jerr := JudgeLoginServerName(*cfg, claim.URL, server); jerr != nil || name != server {
 				return fmt.Errorf("기다리는 동안 설정의 서버 항목이 바뀌었다(%v)", jerr)
 			}
-			*cfg = UpsertServer(*cfg, ServerEntry{Name: server, URL: target, DeviceID: got.MachineID, Account: got.Login, DeviceName: got.Name})
+			*cfg = UpsertServer(*cfg, ServerEntry{Name: server, URL: claim.URL, DeviceID: got.MachineID, Account: got.Login, DeviceName: got.Name})
 			return nil
 		})
 	switch {
 	case err != nil && saved:
 		fmt.Fprintf(out, "로그인을 마치지 못했다: 서버가 준 새 토큰은 %s 에 저장했다(그 주소 %s 로 가는 요청에만 실린다 - 서버는 옛 토큰을 이미 "+
 			"갈았다), 설정은 못 고쳤다: %v\n그 까닭을 고친 뒤 fd login %s --name %s 을 다시 하면 이 토큰으로 같은 기기 행(%s)을 이어 받는다\n",
-			TokenPath(path, server), origin, err, target, server, got.MachineID)
+			TokenPath(path, server), origin, err, claim.URL, server, got.MachineID)
 		return 1
 	case err != nil:
 		fmt.Fprintf(out, "로그인을 마치지 못했다: 새 토큰을 저장하지 못했다 - 서버는 이 기기의 옛 토큰을 이미 갈았으니 까닭을 고친 뒤 fd login 을 "+
 			"다시 한다(소유자 · 관리자가 그 기기 행을 이어 주거나 새 행을 받는다): %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(out, "로그인했다 · 서버 %s (%s) · 계정 %s · 기기 %s (%s)\n", server, target, orDash(got.Login), got.MachineID, orDash(got.Name))
-	if got.MachineID != hint {
+	fmt.Fprintf(out, "로그인했다 · 서버 %s (%s) · 계정 %s · 기기 %s (%s)\n", server, claim.URL, orDash(got.Login), got.MachineID, orDash(got.Name))
+	if got.MachineID != claim.Hint {
 		fmt.Fprintf(out, "★ 이 기기의 id(%s)가 내민 기기 id(%s)와 다르다 - 서버가 그 id 의 행을 이어 주지 않아 새 id 를 받았다(%s). "+
-			"로그인 전에 연 세션은 이 토큰으로 이어지지 않는다(새 세션부터 쓴다).\n", got.MachineID, hint, orDash(got.HintReason))
+			"로그인 전에 연 세션은 이 토큰으로 이어지지 않는다(새 세션부터 쓴다).\n", got.MachineID, claim.Hint, orDash(got.HintReason))
 	}
 	fmt.Fprintln(out, "★ 지금 도는 세션에는 안 붙는다 — Claude Code 를 다시 시작해야 훅·MCP 가 이 토큰을 본다.")
 	return 0

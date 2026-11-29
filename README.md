@@ -249,7 +249,9 @@ recommended). A terminal on standard input is refused before reading, since the 
 `fd setup --token -`). fd never prints the link or the token again on screen, in errors or in logs, and does not follow a redirect to
 another origin. If this machine already holds a device token for that server it keeps using that device row, but only when the link's
 server matches the stored server down to the base path - another path on the same host counts as another server and gets no token
-(it comes in as a new device). An older server that does not know invite logins is reported and fd stops - open the link in a browser, sign up, then
+(it comes in as a new device). When it does carry that token, the requests go to the stored server address rather than the link
+(only the invite token is taken from the link), and a redirect outside that base path is not followed. An older server that does not
+know invite logins is reported and fd stops - open the link in a browser, sign up, then
 run `fd login <server>`.
 
 **Account pages (web).** On a server with accounts, people do the following in a browser. The dashboard header links to

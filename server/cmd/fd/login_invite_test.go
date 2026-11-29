@@ -199,7 +199,8 @@ type inviteServer struct {
 	reqs []recordedRequest
 }
 
-type recordedRequest struct{ Method, Path, Body string }
+// Path 는 풀린 경로(r.URL.Path), Wire 는 줄에 실려 온 이스케이프된 꼴(r.URL.EscapedPath) 그대로다 - `%2F` 를 가르는 프록시가 보는 것이 Wire 다.
+type recordedRequest struct{ Method, Path, Wire, Body string }
 
 func newInviteServer(t *testing.T, route func(w http.ResponseWriter, r *http.Request, body string)) *inviteServer {
 	t.Helper()
@@ -207,7 +208,7 @@ func newInviteServer(t *testing.T, route func(w http.ResponseWriter, r *http.Req
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
-		s.reqs = append(s.reqs, recordedRequest{r.Method, r.URL.Path, string(b)})
+		s.reqs = append(s.reqs, recordedRequest{r.Method, r.URL.Path, r.URL.EscapedPath(), string(b)})
 		s.mu.Unlock()
 		route(w, r, string(b))
 	}))
@@ -620,5 +621,173 @@ func TestLoginExchangeFailureShowsOnlyTheCLIsWords(t *testing.T) {
 		}
 		mustContain(t, "교환 거절", out, c.want, "상태 "+strconv.Itoa(c.status))
 		mustNotLeak(t, "교환 거절의 화면", out, poll, body, body[:6], body[7:], "되비친 글")
+	}
+}
+
+// storeDeviceToken 은 서버 항목 default 를 주소 entryURL 과 그 출처에 묶인 기기 토큰(proof) · 기기 id 로 둔다.
+func storeDeviceToken(t *testing.T, cfgPath, entryURL, tok, deviceID string) {
+	t.Helper()
+	origin, _ := OriginOf(entryURL)
+	if _, err := UpdateConfig(cfgPath, func(cfg *Config) error {
+		if err := SaveToken(cfgPath, DefaultServerName, StoredToken{Origin: origin, Token: tok, DeviceID: deviceID}); err != nil {
+			return err
+		}
+		*cfg = UpsertServer(*cfg, ServerEntry{Name: DefaultServerName, URL: entryURL, DeviceID: deviceID})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestInviteLoginSendsProofOnlyToTheStoredAddress 는 초대 로그인이 proof 를 실으면 기기 코드 요청 · 교환을 **저장된 항목의 주소**로만
+// 보낸다는 것이다(막음: 판정은 정리한 기준 경로로 맞대고 요청은 링크의 원래 경로로 보내, `%2F` 를 가르는 프록시 뒤에서는 판정을 지난
+// 링크가 다른 서비스로 그 토큰을 보냈다). 링크에서는 초대 토큰만 꺼낸다 - 줄에 실린 경로(Wire)로 재고, 항목 주소도 링크의 꼴로 안 덮는다.
+func TestInviteLoginSendsProofOnlyToTheStoredAddress(t *testing.T) {
+	dev, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newInviteServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/api/v1/device/code"):
+			writeJSON(w, http.StatusCreated, deviceCodeBody(true))
+		case strings.HasSuffix(r.URL.Path, "/api/v1/device/token"):
+			writeJSON(w, http.StatusOK, map[string]string{"token": fresh, "machine_id": "m-stored", "login": "kim", "name": "host"})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	stored := srv.URL + "/other"
+	for _, base := range []string{
+		"/a%2F..%2Fother", // 정리하면 /other - 이스케이프를 가르는 프록시에는 /a 아래다
+		"/other/x/..",
+		"/other/.",
+		"/other", // 대조: 꼴이 같아도 같은 자리로 간다
+	} {
+		env, cfgPath := inviteEnv(t, stored)
+		storeDeviceToken(t, cfgPath, stored, dev, "m-stored")
+		link := srv.URL + base + "/invite/" + newInviteToken(t)
+		before := len(srv.requests())
+		code, out := runInviteLogin(t, env, strings.NewReader(link), "--invite", "-")
+		if code != 0 {
+			t.Fatalf("%s: 로그인 실패(%d):\n%s", base, code, out)
+		}
+		var proofs int
+		for _, r := range srv.requests()[before:] {
+			if r.Wire != "/other/api/v1/device/code" && r.Wire != "/other/api/v1/device/token" {
+				t.Errorf("%s: 저장된 주소(/other) 밖의 경로 %q 로 요청이 나갔다(proof 실림 %v)", base, r.Wire, strings.Contains(r.Body, dev))
+			}
+			if strings.Contains(r.Body, dev) {
+				proofs++
+			}
+		}
+		if proofs != 2 {
+			t.Errorf("%s: proof 를 실은 요청 %d건 - 기기 코드 요청 · 교환 2건이어야 한다(대조가 안 섰다)", base, proofs)
+		}
+		cfg, _, _ := LoadConfig(cfgPath)
+		if i := cfg.Server(DefaultServerName); i < 0 || cfg.Servers[i].URL != stored {
+			t.Errorf("%s: 서버 항목의 주소가 저장된 주소가 아니다(링크의 꼴로 덮었다): %+v", base, cfg.Servers)
+		}
+		if base != "/other" && strings.Contains(out, base) {
+			t.Errorf("%s: 안내가 링크의 주소를 서버 주소로 찍었다:\n%s", base, out)
+		}
+	}
+}
+
+// TestLoginProofDoesNotFollowRedirectsOutsideTheBase 는 proof 를 실은 요청(초대 로그인 · 주소 로그인의 기기 코드 요청 · 교환)이 같은
+// 출처라도 저장된 기준 경로 밖으로 가는 리다이렉트를 따라가지 않는다는 것이다 - 307 · 308 은 본문(proof)을 다시 보낸다. 기준 경로 안의
+// 리다이렉트는 따라간다(대조).
+func TestLoginProofDoesNotFollowRedirectsOutsideTheBase(t *testing.T) {
+	dev, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var at, loc string // 리다이렉트를 낼 자리(device/code · device/token)와 그 Location
+	var status int
+	srv := newInviteServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		mu.Lock()
+		redirectAt, location, st := at, loc, status
+		mu.Unlock()
+		if r.URL.EscapedPath() == "/a/api/v1/device/"+redirectAt {
+			w.Header().Set("Location", location)
+			w.WriteHeader(st)
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/device/code"):
+			writeJSON(w, http.StatusCreated, deviceCodeBody(true))
+		case strings.HasSuffix(r.URL.Path, "/device/token"):
+			writeJSON(w, http.StatusOK, map[string]string{"token": dev, "machine_id": "m-stored", "login": "kim", "name": "host"})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	stored := srv.URL + "/a"
+	type flow struct {
+		name  string
+		stdin func() string
+		args  []string
+	}
+	flows := []flow{
+		{"초대", func() string { return stored + "/invite/" + newInviteToken(t) }, []string{"--invite", "-"}},
+		{"주소", func() string { return "" }, []string{stored}},
+	}
+	followed := func(reqs []recordedRequest) []string {
+		var off []string
+		for _, r := range reqs {
+			if r.Wire != "/a/api/v1/device/code" && r.Wire != "/a/api/v1/device/token" {
+				off = append(off, r.Wire)
+			}
+		}
+		return off
+	}
+	for _, f := range flows {
+		for _, step := range []string{"code", "token"} {
+			// 대조: 기준 경로 안의 307 은 따라가고 proof 를 다시 보낸다.
+			mu.Lock()
+			at, loc, status = step, "/a/moved/device/"+step, http.StatusTemporaryRedirect
+			mu.Unlock()
+			env, cfgPath := inviteEnv(t, stored)
+			storeDeviceToken(t, cfgPath, stored, dev, "m-stored")
+			before := len(srv.requests())
+			runInviteLogin(t, env, strings.NewReader(f.stdin()), f.args...)
+			resent := false
+			for _, r := range srv.requests()[before:] {
+				resent = resent || (r.Wire == "/a/moved/device/"+step && strings.Contains(r.Body, dev))
+			}
+			if !resent {
+				t.Fatalf("%s · %s: 대조가 안 섰다 - 기준 경로 안의 307 이 proof 를 다시 보내지 않았다: %+v", f.name, step, srv.requests()[before:])
+			}
+
+			for _, target := range []string{
+				"/b/api/v1/device/" + step,
+				"/a/../b/api/v1/device/" + step,
+				"/a/%2E%2E/b/api/v1/device/" + step,
+				"/a%2F..%2Fb/api/v1/device/" + step,
+				"/ab/api/v1/device/" + step,
+			} {
+				for _, st := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+					mu.Lock()
+					at, loc, status = step, target, st
+					mu.Unlock()
+					env, cfgPath := inviteEnv(t, stored)
+					storeDeviceToken(t, cfgPath, stored, dev, "m-stored")
+					before := len(srv.requests())
+					code, out := runInviteLogin(t, env, strings.NewReader(f.stdin()), f.args...)
+					if code == 0 || !strings.Contains(out, "리다이렉트") {
+						t.Errorf("%s · %s · %d %s: 기준 경로 밖 리다이렉트에서 서지 않았거나 사유가 없다(%d):\n%s", f.name, step, st, target, code, out)
+					}
+					if off := followed(srv.requests()[before:]); len(off) != 0 {
+						t.Errorf("%s · %s · %d %s: 리다이렉트를 따라가 기준 경로 밖에 요청 %d건(%v) - proof 가 실렸다", f.name, step, st, target, len(off), off)
+					}
+					mustNotLeak(t, "화면", out, dev)
+				}
+			}
+		}
 	}
 }

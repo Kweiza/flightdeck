@@ -211,6 +211,77 @@ func TestSameOrigin(t *testing.T) {
 	}
 }
 
+// TestWithinBase 는 기준 경로 안 판정의 겹마다 한 갈래씩이다(출처 · 접두 · 마디 경계 · 이스케이프 · 역슬래시 · 빈 마디 · 점 마디). 경로는
+// 이스케이프된 꼴 그대로 맞댄다 - 정리하면 같아 보이는 꼴도 밖이다.
+func TestWithinBase(t *testing.T) {
+	u := func(s string) *url.URL {
+		p, err := url.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, c := range []struct {
+		base, target string
+		within       bool
+	}{
+		{"https://h/a", "https://h/a/api/v1/device/code", true},
+		{"https://h/a/", "https://h/a/api/v1/device/code", true}, // 끝 / 는 같은 자리
+		{"https://h/a", "https://h/a", true},
+		{"https://h/a", "https://h/a/", true},
+		{"https://h/a", "https://h:443/a/x/", true},
+		{"https://h", "https://h/api/v1/device/code", true}, // 뿌리 주소
+		{"https://h/a", "http://h/a/x", false},              // 출처
+		{"https://h/a", "https://h:8443/a/x", false},
+		{"https://h/a", "https://h/b/x", false},  // 접두
+		{"https://h/a", "https://h/ab/x", false}, // 마디 경계
+		{"https://h/a", "https://h/a%2F..%2Fb/x", false},
+		{"https://h/a", "https://h/a/%2E%2E/b/x", false}, // 이스케이프
+		{"https://h/a", "https://h/a/x%2Fy", false},
+		{"https://h/a", `https://h/a/..\b`, false}, // 역슬래시(EscapedPath 는 %5C 로 낸다)
+		{"https://h/a", "https://h/a//b", false},   // 빈 마디
+		{"https://h/a", "https://h/a/./b", false},  // 점 마디
+		{"https://h/a", "https://h/a/x/../../b", false},
+	} {
+		if got := WithinBase(u(c.base), u(c.target)); got != c.within {
+			t.Errorf("WithinBase(%s, %s) = %v - %v 여야 한다", c.base, c.target, got, c.within)
+		}
+	}
+}
+
+// TestCheckRedirectWithinKeepsTheOriginRule 는 기준 경로 리다이렉트 판정이 출처 판정(checkRedirect)의 규칙 - 10번 상한 · 다른 출처
+// 거절 - 을 그대로 지고, 못 푸는 주소에서는 하나도 안 따라간다는 것이다.
+func TestCheckRedirectWithinKeepsTheOriginRule(t *testing.T) {
+	req := func(s string) *http.Request {
+		r, err := http.NewRequest(http.MethodPost, s, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	first := []*http.Request{req("https://h/a/api/v1/device/code")}
+	ten := make([]*http.Request, 10)
+	for i := range ten {
+		ten[i] = first[0]
+	}
+	var refused *TransportRefusal
+	if err := checkRedirectWithin("https://h/a")(req("https://h/a/moved"), first); err != nil {
+		t.Fatalf("기준 경로 안 리다이렉트를 거절했다: %v", err)
+	}
+	if err := checkRedirectWithin("https://h/a")(req("https://h/a/moved"), ten); err == nil {
+		t.Error("기준 경로 안이라도 10번을 넘는 리다이렉트를 따라간다")
+	}
+	if err := checkRedirectWithin("https://h/a")(req("https://g/a/moved"), first); !errors.As(err, &refused) || !strings.Contains(err.Error(), "다른 출처") {
+		t.Errorf("다른 출처 리다이렉트의 거절이 출처 판정의 것이 아니다: %v", err)
+	}
+	if err := checkRedirectWithin("https://h/b")(req("https://h/a/moved"), first); !errors.As(err, &refused) {
+		t.Errorf("기준 경로 밖 리다이렉트를 따라간다: %v", err)
+	}
+	if err := checkRedirectWithin("https://h/%zz")(req("https://h/a/moved"), first); !errors.As(err, &refused) {
+		t.Errorf("못 푸는 서버 주소로 리다이렉트를 따라간다: %v", err)
+	}
+}
+
 // TestLocalServerURLFollowsTheServerConfig 는 기본 주소가 서버 설정(FD_ADDR · FD_TLS)을 따르는가다(중요 8).
 func TestLocalServerURLFollowsTheServerConfig(t *testing.T) {
 	for _, c := range []struct {
