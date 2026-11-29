@@ -468,6 +468,21 @@ const composePGLines = `'^(COMPOSE_FILE|FD_PG_[A-Z0-9_]*|FD_BACKUP_HOST)='`
 // 싣지 않은 계정 단계도 공용 토큰 없이 지난다.
 const composeAuthCarry = `if [ -n "$fdauth" ] && ! grep -qs '^FD_AUTH=' ` + composeEnvPath + `; then export FD_AUTH="$fdauth"; else unset FD_AUTH; fi`
 
+// composeNextAuth 는 다음 기동의 실효 인증 단계를 fdnext 에 두는 셸 한 마디다: 선택 파일에 FD_AUTH= 줄이 있으면 그 마지막 값(빈
+// 값이면 기본 transition), 없으면 도는 서버의 값($fdauth) - composeAuthCarry 가 다음 기동에 싣는 차례와 같다. composeTokenGate 가
+// 그 값으로 잰다.
+const composeNextAuth = `fdnext=$(if grep -qs '^FD_AUTH=' ` + composeEnvPath + `; then sed -n 's/^FD_AUTH=//p' ` + composeEnvPath +
+	` | tail -n 1; else printf '%s' "$fdauth"; fi)`
+
+// composeTokenGate 는 도는 서버의 공용 토큰($fdtok)이 비었을 때(공백뿐도) 내리기 **전에** 서는 셸 판정의 머리다(뒤에 그 말의
+// 처방 echo 가 붙는다 - 정본 · 번역본의 말만 다르다). README 의 fdwhere 와 fd-update 의 내리기 줄이 composeNextAuth 뒤에 이 글자를
+// 쓴다(시험이 맞댄다). 빈 토큰이 괜찮은 것은 다음 기동이 accounts 로 뜰 때뿐이고, 그 단계는 도는 서버의 값이 아니라 다음 기동의
+// 실효값(composeNextAuth)이다.
+//
+// ★ 한때 이 관문은 도는 서버의 FD_AUTH 로 쟀다. 도는 서버가 accounts 인데 선택 파일을 transition 으로 고쳤거나(되돌리기) 빈
+// FD_AUTH= 줄이 있으면, 관문은 지나고 내린 뒤의 기동이 공용 토큰 없이 transition 으로 뜨려 들었다(서버가 거절하거나 무인증).
+const composeTokenGate = composeNextAuth + ` && if [ -z "$(printf '%s' "$fdtok" | tr -d '[:space:]')" ] && [ "$fdnext" != accounts ]; then echo '`
+
 // serverTokenFile 은 서버 토큰(공용 토큰 FD_TOKEN)을 두는 자리다. README 「빠른 시작」 · fdc 의 그 자리와 같다(시험이 맞댄다).
 const serverTokenFile = "~/.flightdeck/token"
 
@@ -942,7 +957,8 @@ func probeWho(me whoAmIReply, err error) WhoProbe {
 	if errors.As(err, &ae) {
 		switch ae.Status {
 		case 401:
-			return WhoProbe{State: whoRejected, Code: ae.Code}
+			// ★ 401 의 code 도 진단의 허용 목록(diagCode)을 지난다 - 앞단이 지은 code 에 되비친 토큰이 인증 줄에 찍히지 않는다.
+			return WhoProbe{State: whoRejected, Code: diagCode(ae.Code)}
 		case 404:
 			return WhoProbe{State: whoAbsent}
 		}
@@ -958,6 +974,15 @@ var diagKnownCodes = map[string]bool{
 	"unauthorized": true, "transport_refused": true, "rate_limited": true, "internal": true,
 }
 
+// diagCode 는 서버가 낸 기계 갈래(code)를 진단 출력에 실어도 되면 그대로, 아니면 빈 글을 낸다. 순수 함수다. 진단 출력의 code 는
+// 상태 숫자마다(401 의 거절 갈래 포함) 이 한 자리만 지난다.
+func diagCode(code string) string {
+	if diagKnownCodes[code] {
+		return code
+	}
+	return ""
+}
+
 // diagOf 는 진단 출력(fd setup 의 인증 줄 · fd doctor 의 주체별 요청 수)에 싣는 오류 한 마디다. 순수 함수다.
 //
 // ★ 서버 · 앞단이 낸 본문(APIError 의 Message · Raw · Guidance, UpstreamError 의 Body)은 싣지 않는다. 앞단(리버스 프록시)이 오류
@@ -966,8 +991,8 @@ var diagKnownCodes = map[string]bool{
 func diagOf(err error) string {
 	var ae *APIError
 	if errors.As(err, &ae) {
-		if diagKnownCodes[ae.Code] {
-			return fmt.Sprintf("HTTP %d %s", ae.Status, ae.Code)
+		if c := diagCode(ae.Code); c != "" {
+			return fmt.Sprintf("HTTP %d %s", ae.Status, c)
 		}
 		return fmt.Sprintf("HTTP %d", ae.Status)
 	}

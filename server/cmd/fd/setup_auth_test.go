@@ -198,6 +198,15 @@ func TestProbeWhoSeparatesRejectedFromUnconfirmed(t *testing.T) {
 			t.Errorf("fd doctor 의 주체별 요청 수 줄 = %q - 상태 숫자 · 알려진 갈래만이어야 한다", line)
 		}
 	}
+	// 401 의 code 도 같은 허용 목록을 지난다 - 앞단이 401 본문의 code 에 토큰을 되비춰도 인증 줄 · 권고에 안 실린다.
+	for _, mode := range []string{"transition", "accounts"} {
+		w := probeWho(whoAmIReply{}, &APIError{Status: 401, Code: "Bearer " + reflected, Message: reflected})
+		ap := planAuth(SetupState{Reachable: true, AuthMode: mode, Who: w})
+		shown := ap.Line + " " + ap.Reason + " " + fmt.Sprint(ap.Steps)
+		if w.State != whoRejected || w.Code != "" || strings.Contains(shown, reflected) || !strings.Contains(ap.Line, "거절(401") {
+			t.Errorf("401 의 모르는 code: %+v · 인증 줄 %q - 거절로 읽되 code 는 안 실어야 한다", w, shown)
+		}
+	}
 	if got := diagOf(&APIError{Status: 401, Code: auth.CodeCredentialRevoked, Message: reflected}); got != "HTTP 401 credential_revoked" {
 		t.Errorf("알려진 갈래 = %q", got)
 	}

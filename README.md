@@ -424,7 +424,8 @@ do step 6 again.
 
 **7. Rotate the shared token.** Keep the old value in a file next to it (`token.old`) until the checks of step 8 are done. Pass the new
 value only to the server's start command: with `unset FD_TOKEN`, `fdc` reads the server token file. The block is a subshell under
-`set -eu`, so if the new value cannot be made it stops without restarting. After the restart it compares the running server's
+`set -eu`, so if the new value cannot be made it stops without restarting - an empty (whitespace only too) value or one equal to
+the old value also stops it before the restart. After the restart it compares the running server's
 `FD_TOKEN` with the new token file by fingerprint (sha256), never printing the value. If `token.old` already exists it carries on with
 the earlier rotation (it does not make yet another value):
 
@@ -436,6 +437,7 @@ the earlier rotation (it does not make yet another value):
   if [ "$(fp "$(cat "$d/token")")" = "$(fp "$(cat "$d/token.old")")" ]; then
     openssl rand -hex 32 > "$d/token.new"; [ -s "$d/token.new" ]; mv "$d/token.new" "$d/token"
   fi
+  if [ -z "$(tr -d '[:space:]' < "$d/token")" ] || [ "$(fp "$(cat "$d/token")")" = "$(fp "$(cat "$d/token.old")")" ]; then echo '7: the new token is empty or equals the old one (no new value was made) - not restarting' >&2; exit 1; fi
   fdwhere || exit 1
   unset FD_TOKEN
   cd "$w"; fdc -p "$p" up -d --build
@@ -458,15 +460,18 @@ cleared (even if `fdwhere` carried it) so only the selection file is left:
 ```
 
 Then, on the server host, try four credentials against a protected API of **the same server**. First set `u` to the server address
-(for example `u=https://fd.example.internal:7420`; if the system does not trust the certificate of `files`, add `--cacert <certificate>`
+and `o` to the owner account's name (`owner` from step 2, or the name made with `--login`) (for example
+`u=https://fd.example.internal:7420 o=owner`; if the system does not trust the certificate of `files`, add `--cacert <certificate>`
 to the curl in the block). The response bodies are discarded and only the status numbers are printed. The block deletes `token.old`
-only when the old shared token, the new shared token and no token are all 401 and `fd whoami` of this device at the same address
-(`FD_URL="$u"`) says `주체 device` (the owner's device, 200); if anything else, it stops without deleting:
+only when the old shared token, the new shared token and no token are all 401, `fd whoami` of this device at the same address
+(`FD_URL="$u"`) says `주체 device · 계정 <o>` (the owner's device, 200), and the fingerprints measured again right before the delete
+say old value ≠ new value = the value the running server takes; if anything else, it stops without deleting:
 
 ```bash
 ( set -eu
-  : "${u:?set u to the server address}"
+  : "${u:?set u to the server address}" "${o:?set o to the owner account name}"
   d=$HOME/.flightdeck
+  fp() { printf '%s' "$1" | openssl dgst -sha256; }
   unset FD_TOKEN
   st() { curl -s -o /dev/null -w '%{http_code}' -K - "$u/api/v1/whoami"; }
   old=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$d/token.old")" | st)
@@ -475,9 +480,13 @@ only when the old shared token, the new shared token and no token are all 401 an
   echo "old-shared $old · new-shared $new · no-token $none"
   if [ "$old" != 401 ] || [ "$new" != 401 ] || [ "$none" != 401 ]; then echo '8: not all three are 401 - token.old stays' >&2; exit 1; fi
   me=$(FD_URL="$u" fd whoami)
-  if ! printf '%s\n' "$me" | grep -q '^주체 device '; then echo '8: this device does not read as device at the same address - token.old stays' >&2; exit 1; fi
+  who=$(printf '%s\n' "$me" | grep '^주체 ' || :)
+  case "$who" in "주체 device · 계정 $o"|"주체 device · 계정 $o "*) ;; *) echo "8: this device does not read as a device of the owner account ($o) at the same address - token.old stays" >&2; exit 1 ;; esac
+  run=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}')
+  run=$(printf '%s\n' "$run" | sed -n 's/^FD_TOKEN=//p')
+  if [ "$(fp "$(cat "$d/token.old")")" = "$(fp "$(cat "$d/token")")" ] || [ "$(fp "$run")" != "$(fp "$(cat "$d/token")")" ]; then echo '8: the old and new values are the same or the running server does not take the new value (fingerprints) - token.old stays' >&2; exit 1; fi
   rm "$d/token.old"
-  echo '8 done: on the same server the old shared, new shared and no token are 401 and this device is device - token.old deleted'
+  echo '8 done: on the same server the old shared, new shared and no token are 401, this device is the owner device and the running server takes the new value - token.old deleted'
 )
 ```
 
@@ -605,7 +614,7 @@ fdrepos() {
 fdwhere() {
   unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4 FD_TOKEN FD_AUTH
   fdp=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project"}}') && fdw=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}') && [ -n "$fdp" ] && [ -d "$fdw" ] &&
-    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$(printf '%s' "$fdtok" | tr -d '[:space:]')" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나(공백뿐도) 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
+    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && fdnext=$(if grep -qs '^FD_AUTH=' /etc/flightdeck/compose.env; then sed -n 's/^FD_AUTH=//p' /etc/flightdeck/compose.env | tail -n 1; else printf '%s' "$fdauth"; fi) && if [ -z "$(printf '%s' "$fdtok" | tr -d '[:space:]')" ] && [ "$fdnext" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나(공백뿐도) 못 읽었는데 다음 기동의 인증 단계(선택 파일의 FD_AUTH= 줄, 없으면 도는 서버의 값)가 accounts 가 아니다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
     fdrepos && export FD_TOKEN="$fdtok" && if [ -n "$fdauth" ] && ! grep -qs '^FD_AUTH=' /etc/flightdeck/compose.env; then export FD_AUTH="$fdauth"; else unset FD_AUTH; fi && p=$fdp w=$fdw && echo "running server (give again in a new shell): p='$p' w='$w' · auth mode: ${FD_AUTH:+give again in a new shell export FD_AUTH=}${FD_AUTH:-the selection file decides (not handed over from the shell)} · FD_TOKEN is read into this shell (not printed - in a new shell, the read line of \"Running it again\")"
 }
 ```
@@ -633,7 +642,10 @@ fdwhere() {
   again what their last line printed.
 - `fdwhere` also reads the running server's `FD_TOKEN` and `FD_AUTH` into this shell (`export`, never printed), so the up after
   the down (`fdc up`) starts with the same token and auth mode. An empty `FD_TOKEN` (whitespace only too - the server refuses to
-  start with one; when the auth mode is not `accounts`) stops it - bringing that up would start the server unauthenticated.
+  start with one) stops it when the next start's auth mode is not `accounts` - bringing that up would start the server
+  unauthenticated. The next start's mode is not the running server's value but the selection file's `FD_AUTH=` line (the last one,
+  an empty value meaning the default `transition`), and the running server's value only when there is no such line - a rollback that
+  set the file to `transition` and an empty `FD_AUTH=` line stop before the down too.
   `FD_AUTH` goes into the shell only when it has a value and the selection file has no `FD_AUTH=` line: when it is empty or the file
   has that line, the shell's value is cleared and the selection file decides (the default `transition` without one). Shell values
   come before the selection file (empty ones too), so carrying it would let the running server's old value beat a stage written into
@@ -818,7 +830,7 @@ SQL
   if ! grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     : 'Switch on. If a SQLite ledger selection file (accounts-stage lines) exists, swap it only when the switched-off file holds all of its lines - preparation step 4 carries them over.'
     left=$(grep -svxF -f "$off" "$on" || :)
-    if [ -n "$left" ]; then echo "7: the selection file ($on) has lines the switched-off file ($off) lacks - switching on would lose them: copy them into $off and paste again - the lines: $left" >&2; exit 1; fi
+    if [ -n "$left" ]; then echo "7: the selection file ($on) has lines the switched-off file ($off) lacks - switching on would lose them: fix them in $off (one line per key) and paste again - the lines: $left" >&2; exit 1; fi
     mv -f "$off" "$on"; [ -e "$on" ]; [ ! -e "$off" ]
   fi
   unset FDC_ENV
@@ -1033,6 +1045,11 @@ fdwhere
   : "${p:?run step 1 first}" "${w:?run step 1 first}" "${FD_REPOS:?run step 1 first}"
   unset FDC_ENV
   cd "$w"
+  : 'If an earlier run was cut in step 5 and left the lines to keep ($on.sqlite), restore them first - put them in place when the
+     selection file is missing, delete them when it is there (step 5 was cut before the switch).'
+  if [ -e "$on.sqlite" ]; then
+    if [ -f "$on" ]; then rm -f "$on.sqlite"; else mv "$on.sqlite" "$on"; echo "an earlier run was cut in step 5: restored the lines to keep of the selection file"; fi
+  fi
   if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     : 'Only the file this run writes goes into the place of the ledger: if an earlier run left one, do not start.'
     for s in '' -wal -shm -journal; do
@@ -1066,11 +1083,14 @@ fdwhere
   : '5. Switch the Postgres overlay of the selection file off and take the Postgres layer down. Left on, the next update or
      restart would layer Postgres again. The switched-off file is the switched-on file as it was, and the selection file keeps
      only the lines outside the overlay (COMPOSE_FILE, FD_PG_*, FD_BACKUP_HOST) - the accounts-stage lines FD_AUTH, FD_TLS … -
-     so the SQLite ledger starts with them too.'
+     so the SQLite ledger starts with them too. The switched-off copy is made first, and the selection file is replaced with one
+     mv from a temporary file in the same directory - wherever it is cut, either the switched-on file or the lines to keep are in
+     place.'
   if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
+    cp -p "$on" "$off.tmp"; mv -f "$off.tmp" "$off"
     grep -Ev '^(COMPOSE_FILE|FD_PG_[A-Z0-9_]*|FD_BACKUP_HOST)=' "$on" > "$on.sqlite" || :
-    mv -n "$on" "$off"; [ ! -e "$on" ]
-    if [ -s "$on.sqlite" ]; then mv -n "$on.sqlite" "$on"; else rm -f "$on.sqlite"; fi
+    if [ -s "$on.sqlite" ]; then mv -f "$on.sqlite" "$on"; else rm -f "$on.sqlite" "$on"; fi
+    if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo "5: the selection file ($on) still layers the overlay - stop and ask" >&2; exit 1; fi
   fi
   export FDC_ENV="$off"
   fdc -p "$p" down
@@ -1107,6 +1127,11 @@ fdwhere
   again: move it to a side name (the export does not overwrite an existing file, and this block only puts in place the file
   this run wrote). Find and stop whatever is attached or running and paste the block again. To give up the rollback, start
   again on the Postgres ledger as it is with `(cd "$w" && fdc -p "$p" up -d --build)`.
+- If it was cut **while step 5 was switching the selection file**, the block pasted again first restores the remaining
+  `compose.env.sqlite` (the lines to keep) at its start - into place when the selection file is missing, deleted when it is there
+  (cut before the switch). The switched-off copy is made before the switch, so the overlay lines and the accounts-stage lines
+  (`FD_AUTH`, `FD_TLS` …) survive on one side wherever it is cut. If the selection file is still on, it stops on the exported
+  `fd-back.db` (the case above).
 - If it stops **after step 5 switched the selection file off** (step 5's down, 6 or 7), pasting the block again runs step 4
   again before putting anything in place: it checks that no server runs, starts `db` again from the switched-off selection
   file and compares the remaining `fd-back.db` with the Postgres ledger now. If the ledger was written in between, or the

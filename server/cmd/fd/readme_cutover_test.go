@@ -154,8 +154,10 @@ func TestAccountsStep6GoesOnOnlyWithTheCounts(t *testing.T) {
 	}
 }
 
-// fakeOpenSSL 은 진짜 openssl 을 감싼 대역이다 - FDT_RAND_FAIL 이 있으면 rand 가 실패한다(새 토큰을 못 만든다).
-const fakeOpenSSL = "#!/bin/sh\nif [ \"$1\" = rand ] && [ -n \"${FDT_RAND_FAIL-}\" ]; then echo 'openssl: rand 가 섰다' >&2; exit 1; fi\nexec %s \"$@\"\n"
+// fakeOpenSSL 은 진짜 openssl 을 감싼 대역이다 - FDT_RAND_FAIL 이 있으면 rand 가 실패하고(새 토큰을 못 만든다), FDT_RAND_OUT 이
+// 있으면 rand 가 그 값을 낸다(성공한 척 빈 값 · 옛값을 낸다).
+const fakeOpenSSL = "#!/bin/sh\nif [ \"$1\" = rand ] && [ -n \"${FDT_RAND_FAIL-}\" ]; then echo 'openssl: rand 가 섰다' >&2; exit 1; fi\n" +
+	"if [ \"$1\" = rand ] && [ -n \"${FDT_RAND_OUT+x}\" ]; then printf '%%s\\n' \"$FDT_RAND_OUT\"; exit 0; fi\nexec %s \"$@\"\n"
 
 // fakeTokenCurl 은 8 의 보호 API 대역이다: 표준 입력 설정(-K -)에 실린 Bearer 값이 FDT_OLD · FDT_NEW 면 그 코드(FDT_OLD_CODE ·
 // FDT_NEW_CODE, 기본 401), 없으면 FDT_NONE_CODE(기본 401)를 낸다. 명령줄 인자는 FDT_LOG.curl 에 적는다.
@@ -169,8 +171,9 @@ case "$cfg" in
 esac
 `
 
-// fakeWhoami 는 8 의 fd whoami 대역이다: FD_URL 이 FDT_URL 이면 FDT_KIND(기본 device) 주체, 아니면 shared 다(다른 서버).
-const fakeWhoami = "#!/bin/sh\n[ \"$1\" = whoami ] || exit 2\nif [ \"${FD_URL-}\" = \"$FDT_URL\" ]; then echo \"주체 ${FDT_KIND:-device} · 계정 owner\"; else echo '주체 shared · 공용 토큰'; fi\n"
+// fakeWhoami 는 8 의 fd whoami 대역이다: FD_URL 이 FDT_URL 이면 FDT_KIND(기본 device) 주체 · FDT_LOGIN(기본 owner) 계정(fd whoami 의
+// 꼴 그대로 표시 이름 · 역할이 뒤에 붙는다), 아니면 shared 다(다른 서버).
+const fakeWhoami = "#!/bin/sh\n[ \"$1\" = whoami ] || exit 2\nif [ \"${FD_URL-}\" = \"$FDT_URL\" ]; then echo \"주체 ${FDT_KIND:-device} · 계정 ${FDT_LOGIN:-owner} (Owner) · 역할 admin\"; else echo '주체 shared · 공용 토큰'; fi\n"
 
 // TestAccountsTokenSwapBlocks 는 「계정 단계로 옮기기」 7(공용 토큰 바꾸기) · 8(교체 후 확인)의 덩이를 README(정본 · 번역본)에서
 // 글자 그대로 떼어 대역 docker · openssl · curl · fd 로, 사람이 붙여 넣는 셸에서 돌린다.
@@ -243,6 +246,17 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 						t.Fatalf("token.old 만 남은 자리에서 다시 붙여 넣은 7 이 바꾸지 않았다(rc=%s · %q):\n%s", rc, tok, out)
 					}
 				})
+				// ★ 난수가 성공한 척 빈 값(공백뿐) · 옛값을 내면 7 이 띄우기 전에 선다 - 옛값으로 띄우고 바뀐 줄 알지 않는다.
+				for _, out := range []string{" ", "T1"} {
+					t.Run(fmt.Sprintf("7: 새 값이 %q 면 띄우지 않는다", out), func(t *testing.T) {
+						r := rig(t)
+						r.env["FDT_RAND_OUT"] = out
+						rc, calls, log := r.run(r.work, "", swap)
+						if rc == "0" || called(calls, "-p p1 up -d --build") != "" || r.read(r.data("token.old")) != "T1" {
+							t.Fatalf("새 값이 %q 인데 7 이 띄웠거나 token.old 를 잃었다(rc=%s):\n%s\n%s", out, rc, strings.Join(calls, "\n"), log)
+						}
+					})
+				}
 				t.Run("7: 도는 서버가 새 값으로 안 떴으면 8 로 가지 않는다", func(t *testing.T) {
 					r := rig(t)
 					delete(r.env, "FDT_TRACK_TOKEN")
@@ -261,12 +275,19 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 						}
 					}
 					r.env["FDT_OLD"], r.env["FDT_NEW"], r.env["FDT_URL"] = "OLDSHARED", "NEWSHARED", url
+					r.serverUp("p1", r.work)
+					r.env["FDT_FD_TOKEN"] = "NEWSHARED" // 도는 서버가 받는 값
 					maps.Copy(r.env, env)
+					if tok, ok := env["FDT_SAME"]; ok { // 7 이 새 값을 못 만든 채 8 로 왔다 - 옛값 = 새 값
+						r.write(r.data("token.old"), tok)
+						r.write(r.data("token"), tok)
+						r.env["FDT_OLD"], r.env["FDT_NEW"], r.env["FDT_FD_TOKEN"] = tok, tok, tok
+					}
 					rc, _, out := r.run(r.work, prelude, check)
 					return r, rc, out
 				}
 				t.Run("8: 셋이 401 이고 같은 주소에서 device 면 token.old 를 지운다", func(t *testing.T) {
-					r, rc, out := check8(t, "u="+url, nil)
+					r, rc, out := check8(t, "u="+url+" o=owner", nil)
 					if rc != "0" || r.exists(r.data("token.old")) || !strings.Contains(out, "old-shared 401 · new-shared 401 · no-token 401") {
 						t.Fatalf("8 이 끝나지 않았거나 token.old 를 안 지웠다(rc=%s):\n%s", rc, out)
 					}
@@ -279,13 +300,18 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 					name, prelude string
 					env           map[string]string
 				}{
-					{"옛 공용이 통한다", "u=" + url, map[string]string{"FDT_OLD_CODE": "200"}},
-					{"새 공용이 통한다", "u=" + url, map[string]string{"FDT_NEW_CODE": "200"}},
-					{"무토큰이 통한다", "u=" + url, map[string]string{"FDT_NONE_CODE": "200"}},
-					{"서버가 안 받는다", "u=" + url, map[string]string{"FDT_OLD_CODE": "000", "FDT_NEW_CODE": "000", "FDT_NONE_CODE": "000"}},
-					{"이 기기가 device 가 아니다", "u=" + url, map[string]string{"FDT_KIND": "shared"}},
-					{"whoami 가 다른 주소로 간다", "u=" + url, map[string]string{"FDT_URL": "https://other.example.internal:7420"}},
-					{"u 가 없다", "", nil},
+					{"옛 공용이 통한다", "u=" + url + " o=owner", map[string]string{"FDT_OLD_CODE": "200"}},
+					{"새 공용이 통한다", "u=" + url + " o=owner", map[string]string{"FDT_NEW_CODE": "200"}},
+					{"무토큰이 통한다", "u=" + url + " o=owner", map[string]string{"FDT_NONE_CODE": "200"}},
+					{"서버가 안 받는다", "u=" + url + " o=owner", map[string]string{"FDT_OLD_CODE": "000", "FDT_NEW_CODE": "000", "FDT_NONE_CODE": "000"}},
+					{"이 기기가 device 가 아니다", "u=" + url + " o=owner", map[string]string{"FDT_KIND": "shared"}},
+					{"whoami 가 다른 주소로 간다", "u=" + url + " o=owner", map[string]string{"FDT_URL": "https://other.example.internal:7420"}},
+					{"u 가 없다", "o=owner", nil},
+					{"o 가 없다", "u=" + url, nil},
+					{"다른 계정의 기기다", "u=" + url + " o=owner", map[string]string{"FDT_LOGIN": "owner2"}},
+					{"옛값과 새 값이 같다(같은 토큰으로 8)", "u=" + url + " o=owner", map[string]string{"FDT_SAME": "SAMESHARED"}},
+					{"도는 서버가 새 값을 안 받는다", "u=" + url + " o=owner", map[string]string{"FDT_FD_TOKEN": "OLDSHARED"}},
+					{"도는 서버를 못 잰다", "u=" + url + " o=owner", map[string]string{"FDT_FAIL": "^inspect flightdeck"}},
 				} {
 					t.Run("8: 지우지 않는다: "+tc.name, func(t *testing.T) {
 						r, rc, out := check8(t, tc.prelude, tc.env)

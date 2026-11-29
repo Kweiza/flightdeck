@@ -564,10 +564,7 @@ func (m *migrateSession) held(ctx context.Context) error {
 	if m.pin == nil {
 		return nil
 	}
-	var n int
-	err := m.QueryRowContext(ctx, `SELECT count(DISTINCT (classid, objid)) FROM pg_catalog.pg_locks
-		WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted AND objsubid = 1
-		  AND ((classid::bigint << 32) | objid::bigint) IN (?, ?)`, migrateLockKey, globalLockKey).Scan(&n)
+	n, err := m.advisoryHeld(ctx, migrateLockKey, globalLockKey)
 	if err != nil {
 		return fmt.Errorf("이전 실행기 잠금을 다시 재지 못했다(연결이 끊겼으면 잠금도 사라졌다): %w", err)
 	}
@@ -575,6 +572,21 @@ func (m *migrateSession) held(ctx context.Context) error {
 		return fmt.Errorf("이전 실행기가 잠금을 잃었다(쥔 잠금 %d개, 기대 2)", n)
 	}
 	return nil
+}
+
+// advisoryHeld 는 이 세션의 연결이 지금 쥔 세션 advisory 잠금 가운데 keys 에 든 것의 수다 - 쥔 잠금을 다시 재는 한 자리다
+// (이전 실행기 held · 서버 잠금의 다시 재기). 연결이 끊겼으면 질의가 실패한다.
+func (m *migrateSession) advisoryHeld(ctx context.Context, keys ...int64) (int, error) {
+	args := make([]any, len(keys))
+	for i, k := range keys {
+		args[i] = k
+	}
+	in := strings.TrimSuffix(strings.Repeat("?, ", len(keys)), ", ")
+	var n int
+	err := m.QueryRowContext(ctx, `SELECT count(DISTINCT (classid, objid)) FROM pg_catalog.pg_locks
+		WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted AND objsubid = 1
+		  AND ((classid::bigint << 32) | objid::bigint) IN (`+in+`)`, args...).Scan(&n)
+	return n, err
 }
 
 // release 는 세션을 놓는다. 놓기가 실패해도(연결이 이미 끊겼다) 잠금은 세션과 함께 사라진다. 살아 있는데 실패했으면

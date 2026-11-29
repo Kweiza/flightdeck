@@ -268,6 +268,37 @@ func holdServerLock(ctx context.Context, st serverLocker, log *slog.Logger) (*st
 	return lock, true
 }
 
+// heldLock 은 쥔 뒤에도 잃을 수 있는 잠금이다(store.ServerLock): Lost 는 잃었을 때 닫히고, Err 는 그 사유(쥐고 있으면 nil)다.
+type heldLock interface {
+	Lost() <-chan struct{}
+	Err() error
+}
+
+// serveUnderLock 은 서버 잠금을 쥔 채 run(요청 받기)을 돌린다. 잠금을 잃으면 사유를 로그 한 줄로 남기고 run 의 문맥을 끊는다 -
+// run 은 듣기를 닫고 드레인한 뒤 돌아온다. 잠금을 잃었으면 run 의 결과와 상관없이 1 이다(감독자 · 사람이 정상 종료로 읽지 않는다).
+//
+// ★ 왜 내려가는가. 잠금을 잃은 채 돌면 같은 원장의 둘째 기동이 잠금을 잡고 표지 판정을 지나, 서버 둘이 한 원장으로 요청을 받는다
+// (store.HoldServerLock 의 ★). 다시 잡아 보지 않는다 - 그 사이 다른 서버가 잡았으면 이쪽이 물러나는 것이 맞고, 아니면 감독자의
+// 재기동이 처음부터 잠금 · 판정을 다시 지난다.
+// ★ runServe 밖으로 뺀 것은 gateLedgerMode 와 같은 까닭이다(시험).
+func serveUnderLock(ctx context.Context, lock heldLock, log *slog.Logger, run func(context.Context) int) int {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-lock.Lost():
+			log.Error("원장의 서버 잠금을 잃어 요청을 더 받지 않고 내려간다", "error", lock.Err().Error())
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	code := run(ctx)
+	if lock.Err() != nil {
+		return 1
+	}
+	return code
+}
+
 // gateLedgerMode 는 원장을 연 뒤 · 포트를 열기 전의 인증 단계 판정이다(auth.JudgeLedgerMode - 한 번 accounts 로 좁힌 원장은 FD_AUTH
 // 가 비면 뜨지 않는다). 거절이면 ok 거짓이고 이유는 로그에 남겼다. 뜰 수 있으면 포트를 연 뒤 적을 표지(빈 글이면 안 적는다)를 낸다.
 // ★ 표지를 못 읽었으면 뜨지 않는다 - 모르는 채 뜨면 좁힌 원장이 빈 FD_AUTH 로 transition 에 뜬다.
@@ -463,7 +494,10 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 		"api_version", service.APIVersion, "auth_mode", string(ac.Mode), "tls", string(ac.TLS.Mode), "token_set", token != "",
 		"ledger_out", clip(ledgerJob.route, 200))
 
-	return serveWithWatcher(ctx, ln, handler, log, watcher)
+	// ★ 쥔 서버 잠금을 잃으면(Postgres 연결이 끊겼다) 요청을 더 받지 않고 내려간다(serveUnderLock).
+	return serveUnderLock(ctx, lock, log, func(ctx context.Context) int {
+		return serveWithWatcher(ctx, ln, handler, log, watcher)
+	})
 }
 
 // newServeWatcher 는 runServe 의 감시기 조립이다. 두 줄짜리인데도 **밖으로 뺀 이유는

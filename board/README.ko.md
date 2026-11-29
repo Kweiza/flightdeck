@@ -104,7 +104,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 
 | 칸 | 값 |
 | --- | --- |
-| `fd_principal` | fd `GET /api/v1/whoami` 가 200 이면 그 `kind`(`device` · `shared` · `anonymous` · `web` · `bootstrap`), 401 이면 `rejected`, 그 밖(whoami 가 없는 옛 서버 · 5xx · 전송 실패)은 `unknown`. whoami 는 fd `/healthz` 가 200 일 때만 묻는다 |
+| `fd_principal` | fd `GET /api/v1/whoami` 가 200 이면 그 `kind`(`device` · `shared` · `anonymous` · `web` · `bootstrap`), 401 이면 `rejected`, 404(whoami 가 없는 옛 서버)면 `unknown`, 그 밖(5xx · 전송 실패)은 `failed` 이고 그 갈래를 `fd_whoami_error` 에 싣는다 - `install.sh` 는 `failed` 면 `BOARD_INSTALL_FAILED` 로 선다. whoami 는 fd `/healthz` 가 200 일 때만 묻는다 |
 | `fd_auth_mode` | fd `/healthz` 의 `auth_mode`(`transition` · `accounts`), 없거나 못 읽으면 `unknown` |
 
 `fd=device` 를 내는 것은 이 칸이 든 판의 `board.py` 부터다. 옛 판 플러그인 자리에서 깐 보드는 `fd=unknown` 이다, 지금 판

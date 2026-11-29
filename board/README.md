@@ -111,7 +111,7 @@ port it is reached only after the owner identity check.
 
 | Field | Value |
 | --- | --- |
-| `fd_principal` | the `kind` of fd `GET /api/v1/whoami` when it answers 200 (`device` · `shared` · `anonymous` · `web` · `bootstrap`), `rejected` on 401, `unknown` otherwise (an old server without whoami · 5xx · transport failure). whoami is asked only when fd `/healthz` is 200 |
+| `fd_principal` | the `kind` of fd `GET /api/v1/whoami` when it answers 200 (`device` · `shared` · `anonymous` · `web` · `bootstrap`), `rejected` on 401, `unknown` on 404 (an old server without whoami), `failed` otherwise (5xx · transport failure) with that branch in `fd_whoami_error` - `install.sh` stops with `BOARD_INSTALL_FAILED` on `failed`. whoami is asked only when fd `/healthz` is 200 |
 | `fd_auth_mode` | `auth_mode` of fd `/healthz` (`transition` · `accounts`), `unknown` when missing or unreadable |
 
 `fd=device` appears from the `board.py` release that carries these fields. A board installed from an older plugin release's

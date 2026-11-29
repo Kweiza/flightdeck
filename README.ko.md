@@ -382,7 +382,7 @@ compose up 처럼 `FD_AUTH` 를 안 넘기는 길이 조용히 전환 단계로(
 
 **7. 공용 토큰을 바꾼다.** 옛 값은 확인(8)이 끝날 때까지 옆 파일(`token.old`)에 둔다. 새 값은 서버 기동 명령에만 넘긴다 -
 `unset FD_TOKEN` 이면 `fdc` 가 서버 토큰 파일을 읽는다. 덩이는 `set -eu` 를 건 부분 셸이라 새 값을 못 만들면 다시 띄우지 않고
-선다. 띄운 뒤 도는 서버의 `FD_TOKEN` 이 새 토큰 파일의 값인지 지문(sha256)으로 맞댄다 - 값은 화면에 안 낸다. `token.old` 가 이미
+선다 - 만든 값이 비었거나(공백뿐도) 옛값과 같아도 띄우기 전에 선다. 띄운 뒤 도는 서버의 `FD_TOKEN` 이 새 토큰 파일의 값인지 지문(sha256)으로 맞댄다 - 값은 화면에 안 낸다. `token.old` 가 이미
 있으면 앞 교체를 잇는다(새 값을 또 만들지 않는다):
 
 ```bash
@@ -393,6 +393,7 @@ compose up 처럼 `FD_AUTH` 를 안 넘기는 길이 조용히 전환 단계로(
   if [ "$(fp "$(cat "$d/token")")" = "$(fp "$(cat "$d/token.old")")" ]; then
     openssl rand -hex 32 > "$d/token.new"; [ -s "$d/token.new" ]; mv "$d/token.new" "$d/token"
   fi
+  if [ -z "$(tr -d '[:space:]' < "$d/token")" ] || [ "$(fp "$(cat "$d/token")")" = "$(fp "$(cat "$d/token.old")")" ]; then echo '7: 새 토큰이 비었거나 옛값과 같다(새 값을 못 만들었다) - 다시 띄우지 않는다' >&2; exit 1; fi
   fdwhere || exit 1
   unset FD_TOKEN
   cd "$w"; fdc -p "$p" up -d --build
@@ -413,15 +414,17 @@ compose up 처럼 `FD_AUTH` 를 안 넘기는 길이 조용히 전환 단계로(
 (fdwhere && unset FD_TOKEN FD_AUTH && cd "$w" && fdc -p "$p" up -d --build --force-recreate --no-deps flightdeck)
 ```
 
-그리고 서버 호스트에서 **같은 서버**의 보호 API 에 네 자격증명을 대 본다. 먼저 `u` 에 서버 주소를 둔다(예
-`u=https://fd.example.internal:7420`, `files` 의 인증서를 시스템이 안 믿으면 덩이의 curl 에 `--cacert <인증서>` 를 더한다). 응답
-본문은 버리고 상태 숫자만 낸다. 덩이는 옛 공용 · 새 공용 · 무토큰이 모두 401 이고 같은 주소(`FD_URL="$u"`)로 이 기기의
-`fd whoami` 가 `주체 device`(소유자의 기기, 200)일 때만 `token.old` 를 지운다 - 하나라도 아니면 지우지 않고 선다:
+그리고 서버 호스트에서 **같은 서버**의 보호 API 에 네 자격증명을 대 본다. 먼저 `u` 에 서버 주소를, `o` 에 소유자 계정 이름(2 의
+`owner` 나 `--login` 으로 만든 이름)을 둔다(예 `u=https://fd.example.internal:7420 o=owner`, `files` 의 인증서를 시스템이 안 믿으면
+덩이의 curl 에 `--cacert <인증서>` 를 더한다). 응답 본문은 버리고 상태 숫자만 낸다. 덩이는 옛 공용 · 새 공용 · 무토큰이 모두 401 이고
+같은 주소(`FD_URL="$u"`)로 이 기기의 `fd whoami` 가 `주체 device · 계정 <o>`(소유자의 기기, 200)이며, 지우기 직전에 다시 잰 지문으로
+옛값 ≠ 새 값 = 도는 서버가 받는 값일 때만 `token.old` 를 지운다 - 하나라도 아니면 지우지 않고 선다:
 
 ```bash
 ( set -eu
-  : "${u:?u 에 서버 주소를 둔다}"
+  : "${u:?u 에 서버 주소를 둔다}" "${o:?o 에 소유자 계정 이름을 둔다}"
   d=$HOME/.flightdeck
+  fp() { printf '%s' "$1" | openssl dgst -sha256; }
   unset FD_TOKEN
   st() { curl -s -o /dev/null -w '%{http_code}' -K - "$u/api/v1/whoami"; }
   old=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$d/token.old")" | st)
@@ -430,9 +433,13 @@ compose up 처럼 `FD_AUTH` 를 안 넘기는 길이 조용히 전환 단계로(
   echo "old-shared $old · new-shared $new · no-token $none"
   if [ "$old" != 401 ] || [ "$new" != 401 ] || [ "$none" != 401 ]; then echo '8: 셋이 모두 401 이 아니다 - token.old 를 지우지 않는다' >&2; exit 1; fi
   me=$(FD_URL="$u" fd whoami)
-  if ! printf '%s\n' "$me" | grep -q '^주체 device '; then echo '8: 같은 주소에서 이 기기가 device 로 안 읽힌다 - token.old 를 지우지 않는다' >&2; exit 1; fi
+  who=$(printf '%s\n' "$me" | grep '^주체 ' || :)
+  case "$who" in "주체 device · 계정 $o"|"주체 device · 계정 $o "*) ;; *) echo "8: 같은 주소에서 이 기기가 소유자 계정($o)의 device 로 안 읽힌다 - token.old 를 지우지 않는다" >&2; exit 1 ;; esac
+  run=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}')
+  run=$(printf '%s\n' "$run" | sed -n 's/^FD_TOKEN=//p')
+  if [ "$(fp "$(cat "$d/token.old")")" = "$(fp "$(cat "$d/token")")" ] || [ "$(fp "$run")" != "$(fp "$(cat "$d/token")")" ]; then echo '8: 옛값과 새 값이 같거나 도는 서버가 새 값을 받지 않는다(지문) - token.old 를 지우지 않는다' >&2; exit 1; fi
   rm "$d/token.old"
-  echo '8 끝: 같은 서버에서 옛 공용 · 새 공용 · 무토큰이 401 이고 이 기기가 device 다 - token.old 를 지웠다'
+  echo '8 끝: 같은 서버에서 옛 공용 · 새 공용 · 무토큰이 401 이고 이 기기가 소유자의 device 이며 도는 서버가 새 값을 받는다 - token.old 를 지웠다'
 )
 ```
 
@@ -548,7 +555,7 @@ fdrepos() {
 fdwhere() {
   unset p w FD_REPOS FD_REPOS2 FD_REPOS3 FD_REPOS4 FD_TOKEN FD_AUTH
   fdp=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project"}}') && fdw=$(docker inspect flightdeck -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}') && [ -n "$fdp" ] && [ -d "$fdw" ] &&
-    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && if [ -z "$(printf '%s' "$fdtok" | tr -d '[:space:]')" ] && [ "$fdauth" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나(공백뿐도) 못 읽었다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
+    fdenv=$(docker inspect flightdeck -f '{{range .Config.Env}}{{println .}}{{end}}') && fdtok=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_TOKEN=//p') && fdauth=$(printf '%s\n' "$fdenv" | sed -n 's/^FD_AUTH=//p') && fdnext=$(if grep -qs '^FD_AUTH=' /etc/flightdeck/compose.env; then sed -n 's/^FD_AUTH=//p' /etc/flightdeck/compose.env | tail -n 1; else printf '%s' "$fdauth"; fi) && if [ -z "$(printf '%s' "$fdtok" | tr -d '[:space:]')" ] && [ "$fdnext" != accounts ]; then echo '도는 서버의 FD_TOKEN 이 비었거나(공백뿐도) 못 읽었는데 다음 기동의 인증 단계(선택 파일의 FD_AUTH= 줄, 없으면 도는 서버의 값)가 accounts 가 아니다 - 그대로 올리면 공용 토큰 없이(무인증으로) 뜬다: 내리지 않는다, 멈추고 묻는다' >&2; false; fi &&
     fdrepos && export FD_TOKEN="$fdtok" && if [ -n "$fdauth" ] && ! grep -qs '^FD_AUTH=' /etc/flightdeck/compose.env; then export FD_AUTH="$fdauth"; else unset FD_AUTH; fi && p=$fdp w=$fdw && echo "도는 서버(새 셸에서 다시 줄 값): p='$p' w='$w' · 인증 단계: ${FD_AUTH:+새 셸에서 다시 줄 값 export FD_AUTH=}${FD_AUTH:-선택 파일이 정한다(셸로 넘기지 않는다)} · FD_TOKEN 은 이 셸에 읽어 두었다(출력하지 않는다 - 새 셸이면 「다시 돌 때」의 읽기 줄)"
 }
 ```
@@ -572,8 +579,9 @@ fdwhere() {
   자리 · 마운트 · 서버 env)가 **모두** 성공한 뒤에야 값을 한꺼번에 둔다 - 하나라도 못 읽으면 다 빈 채다. 서버를 내린 뒤에는 끝 줄이 낸
   값을 다시 준다.
 - `fdwhere` 는 도는 서버의 `FD_TOKEN` · `FD_AUTH` 도 이 셸에 읽어 둔다(`export`, 출력하지 않는다) - 내린 뒤 올리기(`fdc up`)가 그 서버와
-  같은 토큰 · 인증 단계로 뜨게. `FD_TOKEN` 이 비었으면(공백뿐도 - 서버는 그 값으로 기동을 거절한다. 인증 단계가 `accounts` 가 아닐
-  때) 선다 - 그대로 올리면 무인증으로 뜬다. `FD_AUTH` 는 값이 있고 선택 파일에 `FD_AUTH=` 줄이 없을 때만 싣는다 - 비었거나 그 줄이
+  같은 토큰 · 인증 단계로 뜨게. `FD_TOKEN` 이 비었으면(공백뿐도 - 서버는 그 값으로 기동을 거절한다) 다음 기동의 인증 단계가 `accounts` 가
+  아닐 때 선다 - 그대로 올리면 무인증으로 뜬다. 다음 기동의 단계는 도는 서버의 값이 아니라 선택 파일의 `FD_AUTH=` 줄(마지막 줄, 빈 값이면
+  기본 `transition`), 그 줄이 없을 때만 도는 서버의 값이다 - 파일을 `transition` 으로 고친 되돌리기 · 빈 `FD_AUTH=` 줄도 내리기 전에 선다. `FD_AUTH` 는 값이 있고 선택 파일에 `FD_AUTH=` 줄이 없을 때만 싣는다 - 비었거나 그 줄이
   있으면 이 셸의 값을 지우고 선택 파일(없으면 기본 `transition`)이 정한다. 셸 값은 선택 파일보다 먼저라(빈 값도), 실으면 파일에
   고쳐 적은 단계를 도는 서버의 옛 값이 이긴다(`fd-update` 의 올리기와 같은 글자다). 인증 단계는 비밀이 아니라 끝 줄에 낸다(실었으면
   `export FD_AUTH=…`, 아니면 「선택 파일이 정한다」). 새 셸에서 이어 갈 때는
@@ -735,7 +743,7 @@ SQL
   if ! grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     : '켠다. SQLite 원장의 선택 파일(계정 단계 줄)이 있으면 꺼 둔 파일이 그 줄을 다 담을 때만 바꿔 끼운다 - 준비 4 가 그 줄을 잇는다.'
     left=$(grep -svxF -f "$off" "$on" || :)
-    if [ -n "$left" ]; then echo "7: 선택 파일($on)에 꺼 둔 파일($off)에 없는 줄이 있다 - 켜면 그 줄을 잃는다: 그 줄을 $off 에 옮겨 적고 다시 붙여 넣는다 - 그 줄: $left" >&2; exit 1; fi
+    if [ -n "$left" ]; then echo "7: 선택 파일($on)에 꺼 둔 파일($off)에 없는 줄이 있다 - 켜면 그 줄을 잃는다: 그 줄을 $off 에 고쳐 적고(같은 키 줄은 하나로) 다시 붙여 넣는다 - 그 줄: $left" >&2; exit 1; fi
     mv -f "$off" "$on"; [ -e "$on" ]; [ ! -e "$off" ]
   fi
   unset FDC_ENV
@@ -913,6 +921,11 @@ fdwhere
   : "${p:?1 을 먼저 돌린다}" "${w:?1 을 먼저 돌린다}" "${FD_REPOS:?1 을 먼저 돌린다}"
   unset FDC_ENV
   cd "$w"
+  : '앞 실행이 5 에서 끊겨 선택 파일의 남길 줄($on.sqlite)이 남았으면 그것부터 되돌린다 - 선택 파일이 없으면 그 자리에 두고, 있으면
+     (5 가 바꾸기 전에 끊겼다) 남은 것을 지운다.'
+  if [ -e "$on.sqlite" ]; then
+    if [ -f "$on" ]; then rm -f "$on.sqlite"; else mv "$on.sqlite" "$on"; echo "앞 실행이 5 에서 끊겼다: 선택 파일의 남길 줄을 되돌렸다"; fi
+  fi
   if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     : '이번 실행이 낸 파일만 원장 자리에 둔다 - 앞 실행이 남긴 파일이 있으면 시작하지 않는다.'
     for s in '' -wal -shm -journal; do
@@ -943,11 +956,13 @@ fdwhere
   echo "4 끝: 낸 파일이 지금 원장과 맞다"
   : '5. 선택 파일의 Postgres 덮개를 끄고 겹을 내린다. 켜 두면 다음 갱신 · 재기동이 다시 Postgres 겹을 얹는다. 꺼 둔 파일은 켠 파일
      그대로이고, 선택 파일에는 덮개에 딸린 줄(COMPOSE_FILE · FD_PG_* · FD_BACKUP_HOST) 밖의 줄(계정 단계 줄 FD_AUTH · FD_TLS …)만
-     남긴다 - SQLite 원장도 그 줄로 뜬다.'
+     남긴다 - SQLite 원장도 그 줄로 뜬다. 꺼 둔 사본을 먼저 뜨고, 선택 파일은 같은 디렉토리 임시 파일에서 mv 한 번으로 바꾼다 -
+     어디서 끊겨도 켠 파일이나 남길 줄 가운데 하나는 제자리에 있다.'
   if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
+    cp -p "$on" "$off.tmp"; mv -f "$off.tmp" "$off"
     grep -Ev '^(COMPOSE_FILE|FD_PG_[A-Z0-9_]*|FD_BACKUP_HOST)=' "$on" > "$on.sqlite" || :
-    mv -n "$on" "$off"; [ ! -e "$on" ]
-    if [ -s "$on.sqlite" ]; then mv -n "$on.sqlite" "$on"; else rm -f "$on.sqlite"; fi
+    if [ -s "$on.sqlite" ]; then mv -f "$on.sqlite" "$on"; else rm -f "$on.sqlite" "$on"; fi
+    if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo "5: 선택 파일($on)이 아직 덮개를 얹는다 - 멈추고 묻는다" >&2; exit 1; fi
   fi
   export FDC_ENV="$off"
   fdc -p "$p" down
@@ -982,6 +997,9 @@ fdwhere
   가 남았으면 다시 붙여 넣은 덩이가 그것을 보고 선다 - 옆 이름으로 옮긴다(역이관은 있는 파일을 덮지 않고, 이 덩이는 이번 실행이
   낸 파일만 놓는다). 붙은 연결 · 도는 서버를 찾아 내리고 덩이를 다시 붙여 넣는다. 되돌리기를 그만두려면
   `(cd "$w" && fdc -p "$p" up -d --build)` 로 Postgres 원장 그대로 다시 띄운다.
+- **5 가 선택 파일을 바꾸는 도중에** 끊겼으면 다시 붙여 넣은 덩이가 시작에서 남은 `compose.env.sqlite`(남길 줄)부터 되돌린다 -
+  선택 파일이 없으면 그 자리에 두고, 있으면(바꾸기 전에 끊겼다) 지운다. 꺼 둔 사본은 바꾸기 전에 떠 두므로 덮개 줄 · 계정 단계 줄
+  (`FD_AUTH` · `FD_TLS` …)은 어디서 끊겨도 한쪽에 남는다. 선택 파일이 아직 켜져 있으면 낸 `fd-back.db` 를 보고 선다(위 갈래).
 - **5 가 선택 파일을 끈 뒤에** 서면(5 의 내리기 · 6 · 7) 다시 붙여 넣은 덩이는 놓기 전에 4 를 다시 돈다: 서버가 안 도는지 보고,
   꺼 둔 선택 파일로 `db` 를 다시 띄워 남은 `fd-back.db` 를 지금 Postgres 원장과 맞댄다. 그 사이 원장에 쓰였거나 다른 때의 파일이면
   4 가 서고 아무것도 놓지 않는다. 6 은 옛 원장을 옆 이름(`fd.db.pre-back-<시각>`)으로, 그 판올림 전 사본을 옆 디렉토리

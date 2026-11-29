@@ -590,10 +590,14 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		if !strings.Contains(out, "FD_AUTH=accounts") || !(strings.Contains(out, "켜면 그 줄을 잃는다") || strings.Contains(out, "would lose them")) {
 			t.Fatalf("7 이 잃을 줄과 처방을 대지 않았다:\n%s", out)
 		}
-		// 그 줄을 꺼 둔 파일에 옮겨 적고 다시 붙여 넣으면 켠다(5 까지 된 자리에서 잇는다).
+		// 처방은 덧붙이기가 아니라 고쳐 적기다 — 꺼 둔 파일에 같은 키 줄이 이미 있으면 둘이 되어 마지막 줄이 이긴다.
+		if !(strings.Contains(out, "고쳐 적고(같은 키 줄은 하나로)") || strings.Contains(out, "fix them in")) || !(strings.Contains(out, "같은 키 줄은 하나로") || strings.Contains(out, "one line per key")) {
+			t.Fatalf("7 의 처방이 같은 키 줄을 하나로 고쳐 적으라고 하지 않는다:\n%s", out)
+		}
+		// 그 줄을 꺼 둔 파일에 고쳐 적고 다시 붙여 넣으면 켠다(5 까지 된 자리에서 잇는다).
 		r.write(r.off(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\nFD_AUTH=accounts\n")
 		if rc, _, out := r.run(r.work, newShellRepos, procs.upgrade); rc != "0" || r.exists(r.off()) || !strings.Contains(r.read(r.on()), "COMPOSE_FILE=") {
-			t.Fatalf("줄을 옮겨 적은 뒤 다시 돈 덩이가 켜지 않았다(rc=%s):\n%s", rc, out)
+			t.Fatalf("줄을 고쳐 적은 뒤 다시 돈 덩이가 켜지 않았다(rc=%s):\n%s", rc, out)
 		}
 	})
 	t.Run("옛 서버를 못 내리면 아무것도 안 옮긴다", func(t *testing.T) {
@@ -1039,6 +1043,60 @@ func checkRollback(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Errorf("돌아간 서버가 남은 선택 파일(계정 단계 줄)로 안 떴다: %q", c)
 		}
 	})
+	// ★ 5 의 바꾸기는 어디서 끊겨도 계정 단계 줄(FD_AUTH · FD_TLS)을 잃지 않는다: 꺼 둔 사본을 먼저 뜨고, 선택 파일은 같은 디렉토리
+	//   임시 파일(compose.env.sqlite)에서 mv 한 번으로 바꾸며, 다시 붙여 넣은 덩이는 남은 임시 파일부터 되돌린다. 한때 5 는 켠 파일을
+	//   꺼 둔 이름으로 옮긴 뒤 남길 줄을 놓았다 - 그 사이에 끊기면 다시 붙여 넣은 덩이가 「5 뒤에서 잇는다」로 가 남길 줄을 버리고,
+	//   SQLite 원장이 FD_AUTH 없이(좁힌 원장이면 기동 거절, 아니면 전환 단계로) 떴다.
+	keep := "FD_AUTH=accounts\nFD_TLS=proxy"
+	full := "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\nFD_PG_INSTANCE=flightdeck\n" + keep
+	t.Run("5 의 바꾸기가 끊긴 뒤 다시 붙여 넣어도 계정 단계 줄이 산다", func(t *testing.T) {
+		r := rollbackRig(t, shell, procs)
+		r.write(r.on(), full+"\n")
+		r.write(filepath.Join(r.bin, "mv"), "#!/bin/sh\nif [ -n \"${FDT_MV_FAIL-}\" ] && printf '%s' \"$*\" | grep -Eq -- \"$FDT_MV_FAIL\"; then echo \"대역 mv: 끊는다($*)\" >&2; exit 1; fi\nexec /bin/mv \"$@\"\n")
+		if err := os.Chmod(filepath.Join(r.bin, "mv"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r.env["FDT_MV_FAIL"] = `compose\.env\.sqlite .*compose\.env$`
+		if rc, _, out := r.run(r.old, "fdwhere", procs.rollback); rc == "0" || !strings.Contains(out, "대역 mv: 끊는다") {
+			t.Fatalf("5 의 바꾸기에서 끊기지 않았다(rc=%s) - 시험이 그 자리를 못 잰다:\n%s", rc, out)
+		}
+		delete(r.env, "FDT_MV_FAIL")
+		if on, off := r.read(r.on()), r.read(r.off()); on != full || off != full {
+			t.Fatalf("끊긴 뒤 선택 파일 = %q · 꺼 둔 파일 = %q(둘 다 켠 파일 그대로여야 한다)", on, off)
+		}
+		// 선택 파일이 켜진 채라 다시 붙여 넣은 덩이는 낸 파일을 보고 선다 - 글대로 옆 이름으로 옮기고 다시 붙여 넣는다.
+		if rc, calls, _ := r.run(r.old, resume(r), procs.rollback); rc == "0" || len(composeCalls(calls)) != 0 || r.exists(r.on()+".sqlite") {
+			t.Fatalf("켜진 선택 파일 · 남은 fd-back.db 로 다시 돈 덩이가 서지 않았거나 남은 임시 파일을 안 지웠다(rc=%s)", rc)
+		}
+		if err := os.Rename(r.data("fd-back.db"), r.data("fd-back.db.side")); err != nil {
+			t.Fatal(err)
+		}
+		rc, calls, out := r.run(r.old, resume(r), procs.rollback)
+		if rc != "0" {
+			t.Fatalf("다시 붙여 넣은 덩이가 %s 로 섰다:\n%s", rc, out)
+		}
+		if on, off := r.read(r.on()), r.read(r.off()); on != keep || off != full || r.exists(r.on()+".sqlite") {
+			t.Fatalf("다시 돈 뒤 선택 파일 = %q · 꺼 둔 파일 = %q(기대 계정 단계 줄 · 켠 파일 그대로)", on, off)
+		}
+		if c := called(calls, "-p newp up -d --build"); !ran(c, r.work, r.on()) {
+			t.Errorf("돌아간 서버가 계정 단계 줄로 안 떴다: %q", c)
+		}
+	})
+	t.Run("끊긴 5 가 남긴 남길 줄부터 되돌리고 잇는다", func(t *testing.T) {
+		r := offRig(t, shell, procs)
+		r.write(r.off(), full+"\n")
+		r.write(r.on()+".sqlite", keep+"\n") // 선택 파일은 꺼 둔 이름으로 갔고 남길 줄은 아직 제자리에 못 갔다
+		rc, calls, out := r.run(r.old, resume(r), procs.rollback)
+		if rc != "0" {
+			t.Fatalf("남길 줄이 남은 자리에서 덩이가 %s 로 섰다:\n%s", rc, out)
+		}
+		if on := r.read(r.on()); on != keep || r.exists(r.on()+".sqlite") || r.read(r.off()) != full {
+			t.Fatalf("되돌린 뒤 선택 파일 = %q(기대 %q) · 임시 파일 남음 %v", on, keep, r.exists(r.on()+".sqlite"))
+		}
+		if c := called(calls, "-p newp up -d --build"); !ran(c, r.work, r.on()) || r.read(r.data("fd.db")) != "back" {
+			t.Errorf("되돌린 계정 단계 줄로 놓고 띄우지 않았다: %q", c)
+		}
+	})
 	t.Run("앞 실행이 낸 파일이 있으면 시작하지 않는다", func(t *testing.T) {
 		r := rollbackRig(t, shell, procs)
 		r.write(r.data("fd-back.db"), "stale")
@@ -1482,6 +1540,16 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 					}
 				}
 				delete(r.env, "FDT_FD_DB")
+				// ★ 빈 토큰 관문은 다음 기동의 실효 단계로 잰다(composeNextAuth): 도는 서버가 accounts 여도 선택 파일의 FD_AUTH= 줄(마지막
+				//   줄)이 transition 이거나 비었으면 내리기 전에 선다 - 내린 뒤의 기동은 그 줄로 뜬다.
+				for _, file := range []string{"FD_AUTH=transition\n", "FD_AUTH=\n", "FD_AUTH=accounts\nFD_AUTH=transition\n"} {
+					r.write(r.on(), file)
+					r.serverUp("oldp", r.old)
+					rc, calls, out = r.exec(r.work, script)
+					if rc == "0" || len(composeCalls(calls)) != 0 || !strings.Contains(out, "FD_TOKEN") {
+						t.Errorf("빈 토큰 accounts 서버 · 선택 파일 %q: 사슬이 내리기 전에 서지 않았다(rc=%s):\n%s\n%s", file, rc, strings.Join(calls, "\n"), out)
+					}
+				}
 				_ = os.Remove(r.on())
 				delete(r.env, "FDT_FD_AUTH")
 				for _, tok := range []string{"", " \t "} { // 공백뿐도 빈 것이다 - 서버는 그 값으로 기동을 거절한다
@@ -1539,6 +1607,63 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 					rc, calls, out = r.exec(r.work, script)
 					if rc == "0" || len(composeCalls(calls)) != 0 {
 						t.Errorf("%s: 사슬이 서지 않고 compose 를 불렀다(rc=%s):\n%s\n%s", tc.name, rc, strings.Join(calls, "\n"), out)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestTokenGateReadsTheNextStartMode 는 fdwhere(README 정본 · 번역본)와 fd-update 의 내리기 줄이 빈 토큰 관문을 한 글자
+// (composeNextAuth + composeTokenGate)로 쓰고, 그 관문이 도는 서버의 값이 아니라 다음 기동의 실효 인증 단계로 잰다는 것이다: 선택
+// 파일에 FD_AUTH= 줄이 있으면 그 마지막 값(빈 값이면 기본 transition), 없으면 도는 서버의 값. fdwhere 를 사람이 붙여 넣는 셸로 돌린다
+// (fd-update 사슬의 같은 갈래는 TestUpdateSkillChainRunsInEveryShell).
+//
+// ★ 한때 관문은 도는 서버의 FD_AUTH 로 쟀다 - 빈 토큰 accounts 서버에서 선택 파일을 transition 으로 고친(또는 빈 FD_AUTH= 줄) 채
+// 갱신하면 관문을 지나 내린 뒤, 공용 토큰 없이 transition 으로 뜨려 들었다.
+func TestTokenGateReadsTheNextStartMode(t *testing.T) {
+	gate := composeTokenGate
+	for _, f := range []string{"README.ko.md", "README.md"} {
+		text, _ := pasteSection(t, f, map[string]string{"README.ko.md": "\n## Postgres 원장\n", "README.md": "\n## Postgres ledger\n"}[f], 12)
+		_, fdwhere, _ := strings.Cut(text, "\nfdwhere() {\n")
+		fdwhere, _, _ = strings.Cut(fdwhere, "\n}\n")
+		if !strings.Contains(fdwhere, gate) || strings.Contains(readmeBody(t, f), `"$fdauth" != accounts`) {
+			t.Errorf("%s 의 fdwhere 가 빈 토큰 관문을 composeTokenGate 한 글자로 쓰지 않는다(또는 도는 서버의 값으로 재는 줄이 남았다)", f)
+		}
+	}
+	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
+		raw, err := os.ReadFile(filepath.Join(pluginRoot(t), "skills", "fd-update", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(updateChain(t, f), gate) || strings.Contains(string(raw), `"$fdauth" != accounts`) {
+			t.Errorf("fd-update/%s 의 내리기 줄이 빈 토큰 관문을 composeTokenGate 한 글자로 쓰지 않는다", f)
+		}
+	}
+	for _, readme := range []string{"README.ko.md", "README.md"} {
+		procs := loadReadmeProcs(t, readme)
+		for _, shell := range pasteShells(t) {
+			t.Run(readme+"/"+shell.name, func(t *testing.T) {
+				t.Parallel()
+				for _, tc := range []struct {
+					name, file string
+					pass       bool
+				}{
+					{"줄이 없으면 도는 서버의 accounts", "", true},
+					{"줄이 accounts", "FD_AUTH=accounts\n", true},
+					{"줄이 transition", "FD_AUTH=transition\n", false},
+					{"줄이 비었다", "FD_AUTH=\n", false},
+					{"마지막 줄이 비었다", "FD_AUTH=accounts\nFD_AUTH=\n", false},
+				} {
+					r := newProcRig(t, shell, procs)
+					r.serverUp("p1", r.work)
+					r.env["FDT_FD_TOKEN"], r.env["FDT_FD_AUTH"] = "", "accounts"
+					if tc.file != "" {
+						r.write(r.on(), tc.file)
+					}
+					rc, _, out := r.run(r.work, "", "(\n  fdwhere\n)")
+					if (rc == "0") != tc.pass || (!tc.pass && !strings.Contains(out, "FD_TOKEN")) {
+						t.Errorf("빈 토큰 accounts 서버 · %s: fdwhere rc=%s (지날 것 %v)\n%s", tc.name, rc, tc.pass, out)
 					}
 				}
 			})

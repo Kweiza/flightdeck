@@ -787,13 +787,16 @@ AUTH_MODES = ("transition", "accounts")
 
 def principal_of(code, body):
     """fd GET /api/v1/whoami 의 답을 보드가 fd 를 읽는 주체 하나로. 순수 함수. 200 이면 그 kind(모르는 값은 unknown), 401 이면
-    rejected(fd 가 이 자격증명을 거절했다), 그 밖(404 = whoami 가 없는 옛 서버 · 5xx · 전송 실패 · 거절)은 unknown. 계정 이름 ·
-    기기 id 는 옮기지 않는다."""
+    rejected(fd 가 이 자격증명을 거절했다), 404 면 unknown(whoami 가 없는 옛 서버), 그 밖(5xx · 403 · 429 · 보드 쪽 전송 실패 ·
+    거절)은 failed(물었는데 답을 못 읽었다 - 주체를 모른다고 접지 않는다, install.sh 가 설치를 멈춘다). 계정 이름 · 기기 id 는
+    옮기지 않는다."""
     if code == 401:
         return "rejected"
-    if code == 200 and isinstance(body, dict) and body.get("kind") in PRINCIPAL_KINDS:
-        return body["kind"]
-    return "unknown"
+    if code == 200:
+        return body["kind"] if isinstance(body, dict) and body.get("kind") in PRINCIPAL_KINDS else "unknown"
+    if code == 404:
+        return "unknown"
+    return "failed"
 
 
 def auth_mode_of(body):
@@ -804,14 +807,22 @@ def auth_mode_of(body):
 
 def health_of():
     """(상태, 본문) 보드 /healthz. fd /healthz 가 200 일 때만 whoami 를 묻는다(같은 fd_call, 같은 자격증명). 본문에는 갈래 이름만
-    싣는다: fd_principal(principal_of) · fd_auth_mode(auth_mode_of). install.sh 의 BOARD_READY 의 fd= 가 이것을 읽는다."""
+    싣는다: fd_principal(principal_of) · fd_auth_mode(auth_mode_of), whoami 를 못 읽었으면(failed) 그 갈래 fd_whoami_error(fd_error_of).
+    install.sh 의 BOARD_READY 의 fd= 가 이것을 읽는다."""
     code, body = fd_get("/healthz")
     ok = code == 200
-    principal = principal_of(*fd_get("/api/v1/whoami")) if ok else "unknown"
+    principal, who_error = "unknown", None
+    if ok:
+        wcode, wbody = fd_get("/api/v1/whoami")
+        principal = principal_of(wcode, wbody)
+        if principal == "failed":
+            who_error = fd_error_of(wcode, wbody)
     fd_ok = body.get("ok", False) if isinstance(body, dict) else False
     out = {"ok": ok, "fd": fd_ok, "fd_principal": principal, "fd_auth_mode": auth_mode_of(body)}
     if not ok:
         out["fd_error"] = fd_error_of(code, body)
+    if who_error:
+        out["fd_whoami_error"] = who_error
     return (200 if ok else 502), out
 
 
@@ -819,7 +830,7 @@ FD_CALL_ERRORS = ("fd_unconfigured", "fd_transport_refused", "fd_redirect", "fd_
 
 
 def fd_error_of(code, body):
-    """fd /healthz 가 200 이 아닐 때의 갈래 이름 하나. 순수 함수. fd_call 이 연결 전 · 전송에서 낸 갈래(FD_CALL_ERRORS)면 그 이름,
+    """fd 응답(/healthz · whoami)이 200 이 아닐 때의 갈래 이름 하나. 순수 함수. fd_call 이 연결 전 · 전송에서 낸 갈래(FD_CALL_ERRORS)면 그 이름,
     아니면 fd 가 답한 상태 숫자(http_<n>). 메시지(주소 · 사유 원문)는 싣지 않는다 - install.sh 가 이 이름으로 처방을 고른다."""
     err = body.get("error") if isinstance(body, dict) else None
     c = err.get("code") if isinstance(err, dict) else None

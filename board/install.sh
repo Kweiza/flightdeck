@@ -131,18 +131,20 @@ try:
 except ValueError:
     d = None
 if not isinstance(d, dict):
-    print(code, "unreadable", "unknown", "unknown", "-")
+    print(code, "unreadable", "unknown", "unknown", "-", "-")
 else:
-    print(code, "read", name(d.get("fd_principal")) or "unknown", name(d.get("fd_auth_mode")) or "unknown", name(d.get("fd_error")) or "-")'
+    print(code, "read", name(d.get("fd_principal")) or "unknown", name(d.get("fd_auth_mode")) or "unknown", name(d.get("fd_error")) or "-",
+          name(d.get("fd_whoami_error")) or "-")'
 hz=""
 for _ in $(seq 1 50); do
   hz="$( { curl -s -w '\n%{http_code}' "http://127.0.0.1:$lport/healthz" || true; } | "$py" -I -c "$hzjudge" 2>/dev/null || true)"
   [ "${hz%% *}" = "200" ] && break
   sleep 0.2
 done
-# hz 의 갈래(hzjudge 의 출력): 상태 숫자 · 읽음(read)/못 읽음(unreadable) · 주체 · 인증 단계 · fd 실패 갈래(fd /healthz 가 200 이 아닐 때).
-set -- ${hz:-000 unreadable unknown unknown -}
-code=$1 hzread=$2 principal=$3 fdmode=$4 fderr=$5
+# hz 의 갈래(hzjudge 의 출력): 상태 숫자 · 읽음(read)/못 읽음(unreadable) · 주체 · 인증 단계 · fd 실패 갈래(fd /healthz 가 200 이 아닐 때) ·
+# whoami 실패 갈래(주체가 failed 일 때).
+set -- ${hz:-000 unreadable unknown unknown - -}
+code=$1 hzread=$2 principal=$3 fdmode=$4 fderr=$5 whoerr=${6:--}
 if [ "$code" != "200" ] || [ "$hzread" != "read" ]; then
   case "$fderr" in
     fd_transport_refused) hint="보드가 fd 로 보내지 않았다 - fd 주소가 루프백 밖 평문 http 다: fd 서버를 https 로 열고 fd setup --url https://… 로 고친다" ;;
@@ -165,7 +167,13 @@ for p in "$port" "$lport"; do
   fi
 done
 # 보드가 fd 를 누구로 읽는가(같은 응답의 fd_principal · fd_auth_mode). 칸이 없으면(옛 판 board.py) unknown - 조회가 실패한 것(위
-# BOARD_INSTALL_FAILED)과 다르다. 주체 이름은 보드가 고른 것을 그대로 싣는다(board.py 의 PRINCIPAL_KINDS - 서버 auth.Kinds 와 맞댄다).
+# BOARD_INSTALL_FAILED)과 다르다. 보드가 whoami 를 물었는데 못 읽었으면(failed - 5xx · 전송 실패) unknown 으로 접지 않고 선다: 기기
+# 토큰으로 읽는지 모른 채 BOARD_READY 를 내면 accounts 로 좁힌 뒤 보드가 401 로 선다.
+if [ "$principal" = "failed" ]; then
+  echo "BOARD_INSTALL_FAILED: 보드가 fd /healthz 는 읽었는데 whoami 를 못 읽었다($whoerr) - 보드가 fd 를 누구로 읽는지 모른다: fd 서버의 로그를 보고 다시 돌린다 (로그 $log)" >&2
+  exit 1
+fi
+# 주체 이름은 보드가 고른 것을 그대로 싣는다(board.py 의 PRINCIPAL_KINDS - 서버 auth.Kinds 와 맞댄다).
 if [ "$principal" != "device" ]; then
   why="보드가 기기 토큰이 아니라 $principal 로 fd 를 읽는다 - 이 기기에서 fd login 뒤 다시 돌린다(fd 인증 단계 $fdmode)"
   if [ "$fdmode" = "accounts" ] || [ "${FD_BOARD_REQUIRE_DEVICE:-}" = "1" ]; then

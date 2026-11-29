@@ -519,8 +519,25 @@ class Principal(unittest.TestCase):
         self.assertEqual(B.principal_of(200, None), "unknown")
         self.assertEqual(B.principal_of(401, {"error": {"code": "credential_revoked"}}), "rejected")
         self.assertEqual(B.principal_of(401, None), "rejected")
-        for code in (403, 404, 500, 502, 503):  # 404 = whoami 가 없는 옛 서버, 502 = 보드 쪽 전송 실패 · 거절
-            self.assertEqual(B.principal_of(code, {"kind": "device"}), "unknown", code)
+        self.assertEqual(B.principal_of(404, {"kind": "device"}), "unknown")  # whoami 가 없는 옛 서버
+        # 물었는데 답을 못 읽었다(5xx · 보드 쪽 전송 실패 · 거절) - unknown 으로 접지 않는다(install.sh 가 멈춘다).
+        for code in (403, 429, 500, 502, 503):
+            self.assertEqual(B.principal_of(code, {"kind": "device"}), "failed", code)
+
+    def test_health_of_names_the_whoami_failure(self):
+        """fd /healthz 는 200 인데 whoami 가 5xx · 전송 실패면 fd_principal 은 failed 이고 fd_whoami_error 가 그 갈래 이름이다(원문 없음).
+        whoami 가 404(옛 서버)면 unknown 이고 fd_whoami_error 를 싣지 않는다."""
+        keep = B.fd_get
+        try:
+            for who, principal, err in (((503, {"error": {"code": "http_503", "message": "Bearer secret"}}), "failed", "http_503"),
+                                        ((502, {"error": {"code": "fd_unreachable", "message": "dial 127.0.0.1"}}), "failed", "fd_unreachable"),
+                                        ((404, {}), "unknown", None), ((200, {"kind": "device"}), "device", None)):
+                B.fd_get = lambda path, _w=who, **q: (200, {"ok": True, "auth_mode": "accounts"}) if path == "/healthz" else _w
+                code, body = B.health_of()
+                self.assertEqual((code, body["fd_principal"], body.get("fd_whoami_error")), (200, principal, err), who)
+                self.assertNotIn("secret", json.dumps(body))
+        finally:
+            B.fd_get = keep
 
     def test_auth_mode_of(self):
         self.assertEqual(B.auth_mode_of({"auth_mode": "transition"}), "transition")
@@ -679,6 +696,21 @@ class InstallReady(unittest.TestCase):
             self.assertIn("기기 토큰이 아니라 unknown", err)
         code, out, err = self.run_block((self.hz("device; rm -rf /", "accounts"), 200))
         self.assertEqual(code, 1, out)
+
+    def test_whoami_failure_stops_but_an_old_board_reads_unknown(self):
+        """막음: 보드 /healthz 가 200 인데 보드의 whoami 가 5xx · 전송 실패(fd_principal failed)면 unknown 으로 접지 않고
+        BOARD_INSTALL_FAILED 로 선다 - 전환 단계 · 확인 요구 없음이어도. 칸이 없는 것(옛 판 board.py)만 unknown 이다(경고 뒤 BOARD_READY)."""
+        for whoerr in ("http_503", "fd_unreachable"):
+            d = json.loads(self.hz("failed", "transition"))
+            d["fd_whoami_error"] = whoerr
+            code, out, err = self.run_block((json.dumps(d), 200))
+            self.assertEqual(code, 1, (whoerr, out))
+            self.assertNotIn("BOARD_READY", out, whoerr)
+            self.assertIn("BOARD_INSTALL_FAILED: 보드가 fd /healthz 는 읽었는데 whoami 를 못 읽었다(%s)" % whoerr, err)
+        code, out, err = self.run_block((self.hz(None, None), 200))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.strip().endswith(" fd=unknown"), out)
+        self.assertNotIn("BOARD_INSTALL_FAILED", err)
 
     def test_failure_names_the_fd_error(self):
         """보드 /healthz 가 502 면 fd 실패 갈래(fd_error)로 처방을 고른다 - 평문 http 거절을 「fd 서버가 떠 있는지」로 안내하지 않는다.

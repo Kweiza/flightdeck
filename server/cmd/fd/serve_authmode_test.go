@@ -8,11 +8,13 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
 // TestServeKeepsTheAccountsStageAcrossRestarts 는 runServe 의 배선이다(결정 D2): FD_AUTH=accounts 로 뜬 기동이 포트를 연 뒤 원장에
@@ -197,5 +199,130 @@ func TestServeRefusesASecondServerOnTheSameLedger(t *testing.T) {
 	held.Release()
 	if code, logs := serveOnce(t, dbPath, "accounts", listen); listened != 1 || lastAuthModeOf(t, dbPath) != "accounts" {
 		t.Fatalf("잠금을 놓은 뒤 기동: 종료 %d · 포트 %d회 · 표지 %q (1회 · accounts). 로그: %s", code, listened, lastAuthModeOf(t, dbPath), logs)
+	}
+}
+
+// fakeHeldLock 은 serveUnderLock 시험의 잠금이다 - lose 가 잃게 한다.
+type fakeHeldLock struct {
+	lost chan struct{}
+	err  error
+}
+
+func (l *fakeHeldLock) Lost() <-chan struct{} { return l.lost }
+func (l *fakeHeldLock) Err() error {
+	select {
+	case <-l.lost:
+		return l.err
+	default:
+		return nil
+	}
+}
+func (l *fakeHeldLock) lose(err error) { l.err = err; close(l.lost) }
+
+// TestServeStopsWhenTheServerLockIsLost 는 서버 잠금을 잃은 서버의 배선이다(serveUnderLock): 잃으면 요청 받기(run)의 문맥이 끝나고,
+// 사유가 로그 한 줄에 남으며, run 이 0 을 내도 종료 코드는 1 이다. 잃지 않으면 run 의 코드 그대로다. 잠금을 실제로 잃는 갈래(잠금
+// 연결 끊기)는 store 의 TestServerLockIsLostWhenItsConnectionDies 가 잰다.
+func TestServeStopsWhenTheServerLockIsLost(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	lock := &fakeHeldLock{lost: make(chan struct{})}
+	ended := make(chan int, 1)
+	go func() {
+		ended <- serveUnderLock(context.Background(), lock, log, func(ctx context.Context) int {
+			select {
+			case <-ctx.Done():
+				return 0 // 드레인 뒤 정상 종료처럼 돌아온다
+			case <-time.After(5 * time.Second):
+				return 7
+			}
+		})
+	}()
+	lock.lose(errors.New("서버 잠금을 다시 재지 못했다(연결이 끊겼다)"))
+	select {
+	case code := <-ended:
+		if code != 1 || !strings.Contains(buf.String(), "서버 잠금을 잃어") || !strings.Contains(buf.String(), "연결이 끊겼다") {
+			t.Fatalf("잠금을 잃은 서버: 종료 %d (1) · 로그 %s", code, buf.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("잠금을 잃었는데 서버 문맥이 끝나지 않았다 - 잠금 없이 요청을 계속 받는다")
+	}
+	kept := &fakeHeldLock{lost: make(chan struct{})}
+	if code := serveUnderLock(context.Background(), kept, log, func(context.Context) int { return 0 }); code != 0 {
+		t.Fatalf("잠금을 쥔 채 정상 종료한 서버의 코드 = %d (0)", code)
+	}
+}
+
+// lockedBuf 는 여러 고루틴이 쓰는 로그 버퍼다.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (w *lockedBuf) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+func (w *lockedBuf) String() string { w.mu.Lock(); defer w.mu.Unlock(); return w.b.String() }
+
+// TestServeGoesDownWhenItLosesTheServerLock 는 서버 잠금을 잃는 갈래의 runServe 배선이다(Postgres 원장): 뜬 서버의 원장 연결을 모두
+// 끊으면(DB 재시작 꼴 - 잠금 연결도 끊겨 잠금이 사라진다) 서버가 사유를 로그에 남기고 1 로 내려간다. serveUnderLock 을 안 거치면
+// 서버는 잠금 없이 계속 돈다.
+func TestServeGoesDownWhenItLosesTheServerLock(t *testing.T) {
+	dsn := storetest.NewBare(t, "")
+	if err := store.Migrate(context.Background(), dsn, nil); err != nil {
+		t.Fatalf("이전 실행기: %v", err)
+	}
+	prevCheck := store.ServerLockCheck
+	store.ServerLockCheck = 50 * time.Millisecond
+	t.Cleanup(func() { store.ServerLockCheck = prevCheck })
+	bound := make(chan net.Addr, 1)
+	prev := serveListen
+	serveListen = func(context.Context, string, *slog.Logger) (net.Listener, error) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err == nil {
+			bound <- ln.Addr()
+		}
+		return ln, err
+	}
+	t.Cleanup(func() { serveListen = prev })
+	ledger := t.TempDir()
+	env := func(k string) (string, bool) {
+		switch k {
+		case "FD_LEDGER":
+			return ledger, true
+		case "FD_TOKEN":
+			return "shared-for-bootstrap", true
+		case "FD_AUTH":
+			return "transition", true
+		}
+		return "", false
+	}
+	logs := &lockedBuf{}
+	ended := make(chan int, 1)
+	go func() {
+		ended <- runServe([]string{"--addr", "127.0.0.1:7420", "--db", dsn}, env, slog.New(slog.NewJSONHandler(logs, nil)))
+	}()
+	select {
+	case <-bound:
+	case code := <-ended:
+		t.Fatalf("서버가 뜨기 전에 %d 로 끝났다: %s", code, logs.String())
+	case <-time.After(30 * time.Second):
+		t.Fatalf("서버가 뜨지 않았다: %s", logs.String())
+	}
+	time.Sleep(5 * store.ServerLockCheck)
+	select {
+	case code := <-ended:
+		t.Fatalf("잠금을 쥔 서버가 %d 로 내려갔다: %s", code, logs.String())
+	default:
+	}
+	storetest.CutConnections(t, dsn)
+	select {
+	case code := <-ended:
+		if code != 1 || !strings.Contains(logs.String(), "서버 잠금을 잃어") {
+			t.Fatalf("잠금을 잃은 서버: 종료 %d (1) · 로그 %s", code, logs.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("원장 연결이 끊겨 잠금을 잃었는데 서버가 내려가지 않았다: %s", logs.String())
 	}
 }
