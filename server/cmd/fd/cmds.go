@@ -1685,8 +1685,39 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(out, RenderHealth(h, true, a.cli.URL))
+	metricsRaw, merr := a.cli.ReadFresh(ctx, "/metrics") // 캐시된 계수는 「지금 누가 오나」에 답이 아니다
+	fmt.Fprintln(out, RenderPrincipalRequests(string(metricsRaw), merr))
 	fmt.Fprintln(out, "  프로젝트별 git 도달성은 서버 표면에 없다 — 이 도구는 그 축을 재지 않았다.")
 	return 0
+}
+
+// principalMetric 은 서버 /metrics 의 주체 갈래별 요청 수 줄의 머리다(api.RenderMetrics 와 같은 글자 - 시험이 맞댄다).
+const principalMetric = `flightdeck_principal_requests_total{kind="`
+
+// RenderPrincipalRequests 는 서버 /metrics 본문에서 주체 갈래별 요청 수를 한 줄로 낸다. 순수 함수다. 계정 단계로 좁히기 전(README
+// 「계정 단계로 옮기기」)에 공용 토큰(shared) · 무인증(anonymous) 요청이 아직 오는지를 서버 쪽에서 보는 보조 축이다 - 두 번 재어 그
+// 사이에 늘지 않는지 본다. 이 doctor 의 /metrics 요청도 지금 자격증명의 갈래로 하나 센다. 0 이 늘지 않는 것은 쉬고 있는 옛 MCP(다음
+// 호출에 공용 토큰을 실을 것)까지 증명하지 않는다 - 창 다시 열기와 기기마다 whoami 가 정본이다.
+func RenderPrincipalRequests(body string, err error) string {
+	if err != nil {
+		return "  주체별 요청 수  못 읽었다 - " + clip(err.Error(), 200)
+	}
+	var parts []string
+	for _, l := range strings.Split(body, "\n") {
+		rest, ok := strings.CutPrefix(l, principalMetric)
+		if !ok {
+			continue
+		}
+		kind, n, ok := strings.Cut(rest, `"} `)
+		if !ok {
+			continue
+		}
+		parts = append(parts, clip(kind, 20)+" "+clip(strings.TrimSpace(n), 20))
+	}
+	if len(parts) == 0 {
+		return "  주체별 요청 수  서버가 안 낸다(옛 판)"
+	}
+	return "  주체별 요청 수  " + strings.Join(parts, " · ") + "  (서버가 뜬 뒤 · 이 요청 포함 - 0 이 쉬는 옛 MCP 까지 증명하지는 않는다)"
 }
 
 // legacyBinPrefix 는 **옛** 런처가 짓던 산출물의 이름 접두다.

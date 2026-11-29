@@ -155,6 +155,7 @@ func (s *server) withAuth(next http.Handler) http.Handler {
 			s.refuseAuth(w, r, d)
 			return
 		}
+		s.met.incPrincipal(d.Principal.Kind)
 		next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), d.Principal)))
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/api"
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -35,7 +36,8 @@ type harness struct {
 	state   string
 	db      string // SQLite 파일. **재기동을 넘어 살아남는 유일한 것**이라 좌표를 들고 있는다
 	project string
-	token   string // 빈 문자열이면 인증 꺼짐. newHarnessAuth 가 채운다
+	token   string    // 빈 문자열이면 인증 꺼짐. newHarnessAuth 가 채운다
+	mode    auth.Mode // 인증 단계(FD_AUTH). 영값은 전환 단계다 - 바꾼 값은 다음 up() 부터 듣는다(down · up 이 재기동이다)
 	env     map[string]string
 	home    string // unpinnedEnv 가 쓰는 **가짜 홈**. 진짜 홈을 건드리지 않기 위한 자리다
 }
@@ -63,7 +65,7 @@ func newHarnessAuth(t *testing.T, token string) *harness {
 	t.Cleanup(hs.closeStore) // srv.Close 보다 **먼저** 등록한다 — 정리는 LIFO 라 나중에 돈다
 
 	quiet := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	h := buildHandler(hs.svc, web.New(hs.svc, web.WithLogger(quiet)), api.Options{Log: quiet, Token: token})
+	h := buildHandler(hs.svc, web.New(hs.svc, web.WithLogger(quiet)), api.Options{Log: quiet, Token: token, AuthMode: hs.mode})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	hs.srv = srv
@@ -166,7 +168,7 @@ func (h *harness) up() {
 	h.t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	handler := buildHandler(h.svc, web.New(h.svc, web.WithLogger(quiet)),
-		api.Options{Log: quiet, Token: h.token})
+		api.Options{Log: quiet, Token: h.token, AuthMode: h.mode})
 	srv := httptest.NewUnstartedServer(handler)
 	ln, err := listenOn(h.srv.URL)
 	if err != nil {

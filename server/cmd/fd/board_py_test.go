@@ -1,11 +1,15 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/auth"
 )
 
 // 보드(board/board.py)는 Go 가 아니라 파이썬 한 파일이라 go test 가 안 본다. 그래서 그 시험
@@ -34,5 +38,40 @@ func TestBoardPythonSuite(t *testing.T) {
 	}
 	if !strings.Contains(text, "\nOK") {
 		t.Fatalf("보드 시험 출력에 OK 줄이 없다:\n%s", text)
+	}
+}
+
+// TestBoardKnowsEveryPrincipalKind 는 보드가 fd 를 읽는 주체 이름(board.py 의 PRINCIPAL_KINDS)과 인증 단계 이름(AUTH_MODES)이
+// 서버의 갈래(auth.Kinds · auth.Mode) 전부와 같은지 본다. 서버에 갈래가 늘었는데 보드가 모르면 보드는 그 주체를 unknown 으로
+// 보고, install.sh 의 fd= 가 device 를 확인하지 못한 것으로 읽혀 설치가 멈춘다.
+func TestBoardKnowsEveryPrincipalKind(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(pluginRoot(t), "board", "board.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tuple := func(name string) []string {
+		t.Helper()
+		m := regexp.MustCompile(`(?m)^` + name + ` = \(([^)]*)\)`).FindSubmatch(src)
+		if m == nil {
+			t.Fatalf("board.py 에서 %s 를 못 찾았다", name)
+		}
+		var out []string
+		for _, q := range regexp.MustCompile(`"([a-z]+)"`).FindAllSubmatch(m[1], -1) {
+			out = append(out, string(q[1]))
+		}
+		slices.Sort(out)
+		return out
+	}
+	var kinds []string
+	for _, k := range auth.Kinds {
+		kinds = append(kinds, string(k))
+	}
+	slices.Sort(kinds)
+	if got := tuple("PRINCIPAL_KINDS"); !slices.Equal(got, kinds) {
+		t.Fatalf("board.py PRINCIPAL_KINDS %v 가 auth.Kinds %v 와 다르다", got, kinds)
+	}
+	modes := []string{string(auth.ModeAccounts), string(auth.ModeTransition)}
+	if got := tuple("AUTH_MODES"); !slices.Equal(got, modes) {
+		t.Fatalf("board.py AUTH_MODES %v 가 서버 단계 %v 와 다르다", got, modes)
 	}
 }

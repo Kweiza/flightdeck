@@ -92,6 +92,23 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 - 다시 부르면 지금 plist 의 설정 값을 이어받는다(안 준 변수만). 값을 바꾸려면 변수를 주고 다시 부른다.
 - 코드만 고친 뒤: `launchctl kickstart -k gui/$(id -u)/com.$(id -un).flightdeck-board`.
 - macOS 밖에서는 `python3 -I board/board.py` 를 그 OS 의 서비스로 띄운다(설정은 아래 환경 변수).
+- `BOARD_READY` 의 끝 칸 `fd=` 는 보드가 fd 를 읽는 주체다(보드 `/healthz` 의 `fd_principal`, 아래 「fd 를 누구로 읽나」).
+  `device` 가 아니면 경고 한 줄을 내고, fd 가 계정 단계(`accounts`)이거나 `FD_BOARD_REQUIRE_DEVICE=1`(계정 단계로 옮기는 전환
+  점검)을 주고 부르면 `BOARD_READY` 대신 `BOARD_INSTALL_FAILED` 로 끝난다. 그때는 이 기기에서 `fd login` 뒤 다시 부른다.
+  이 변수는 plist 에 적지 않는다(그 설치 한 번의 점검이다).
+
+### fd 를 누구로 읽나
+
+보드 `/healthz` 는 갈래 이름만 낸다(계정 이름 · 기기 id · 토큰 없음). 로컬 포트에서는 그대로 읽고, 바깥 포트에서는 소유자
+신원 검사 뒤에만 닿는다.
+
+| 칸 | 값 |
+| --- | --- |
+| `fd_principal` | fd `GET /api/v1/whoami` 가 200 이면 그 `kind`(`device` · `shared` · `anonymous` · `web` · `bootstrap`), 401 이면 `rejected`, 그 밖(whoami 가 없는 옛 서버 · 5xx · 전송 실패)은 `unknown`. whoami 는 fd `/healthz` 가 200 일 때만 묻는다 |
+| `fd_auth_mode` | fd `/healthz` 의 `auth_mode`(`transition` · `accounts`), 없거나 못 읽으면 `unknown` |
+
+`fd=device` 를 내는 것은 이 칸이 든 판의 `board.py` 부터다. 옛 판 플러그인 자리에서 깐 보드는 `fd=unknown` 이다, 지금 판
+플러그인 자리에서 `install.sh` 를 다시 부른다(`BOARD_READY` 의 `board=` 가 그 자리다).
 
 ## 설정
 
@@ -107,6 +124,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 | `BOARD_LINKS` | `~/.config/flightdeck-board/links.json` | 위 링크 줄(기계별 파일, 저장소 밖). 꼴은 `links.example.json`: `[{"name", "url", "project"?}]`, `project` 가 있으면 그 프로젝트에서만. 없으면 링크 줄이 빈다. 이름에 「미리보기」가 든 링크(그 프로젝트 것이 먼저)가 상대 미리보기 줄의 기본 주소다. 요청마다 다시 읽음 |
 | `FD_CONFIG` | `~/.flightdeck/config.json` | fd 주소 · 토큰을 읽는 파일(fd 클라이언트 설정과 같은 것, 요청마다 다시 읽음). 주소는 `config.json` 의 `url`, 첫 서버의 이름은 옆 `servers.json` 에서 읽는다. 토큰은 그 서버의 `tokens/<서버 이름>`(기기 토큰)이 먼저이고 없을 때만 `config.json` 의 공용 토큰이며, 어느 쪽이든 그 토큰을 받은 주소로만 싣는다 |
 | `FD_URL` · `FD_TOKEN` | (설정 파일) | 있으면 설정 파일보다 먼저. `FD_URL` 만 다른 주소로 주면 저장된 토큰은 안 실린다(`FD_TOKEN` 을 함께 준다) |
+| `FD_BOARD_REQUIRE_DEVICE` | (없음) | `install.sh` 만 읽는다(plist 에 안 적는다). `1` 이면 보드가 fd 를 기기 토큰으로 읽지 않을 때 `BOARD_READY` 를 내지 않는다(위 「설치」) |
 | `BOARD_TAILNET` | (install.sh: tailscale 이름의 접미사) | `/api/embed` 가 부를 tailnet 접미사(예: `<tailnet>.ts.net`) |
 | `BOARD_PREVIEW_PORTS` | (없음) | `/api/embed` 가 부를 이 맥(localhost)의 포트(쉼표 구분) |
 | `BOARD_AUTH` | `~/.config/flightdeck-board/auth.json` | 접근 비밀 · 소유자 로그인(아래 「접근」) |
@@ -135,6 +153,10 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
   보드는 그 경계를 지키지 않는다(그 프로세스는 이미 `~/.flightdeck/config.json` 의 토큰을 읽을 수 있다).
 - 미리보기 확인 `/api/embed` 는 같은 출처 요청만 받고, 이 기계 tailnet 접미사(`BOARD_TAILNET`) 아래 이름과 `BOARD_PREVIEW_PORTS` 의
   `localhost` · `127.0.0.1` 만 HEAD 로 부르며, 리다이렉트는 따라가지 않는다.
+- fd 로 가는 요청(`/api/*` 대신 부르기 · `/healthz` · whoami)은 한 자리(`fd_call`)에서 나가고, fd 주소가 루프백(`localhost` ·
+  `127.0.0.0/8` · `::1`) 밖의 평문 `http://` 이면 연결을 열기 전에 502 `fd_transport_refused` 로 선다. 토큰이 망에 그대로 실리기
+  때문이다(리다이렉트를 안 따르는 것만으로는 첫 요청의 머리를 못 지킨다). fd 서버를 https 로 열고 fd 설정의 주소를 `https://` 로
+  고친다. fd 클라이언트의 `FD_INSECURE_HTTP=1` 같은 탈출구는 보드에 없다.
 
 조정자 · 스크립트는 로컬 포트로 읽는다:
 

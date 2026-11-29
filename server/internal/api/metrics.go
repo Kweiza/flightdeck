@@ -2,11 +2,13 @@ package api
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -37,6 +39,11 @@ type MetricsSnapshot struct {
 	IdemConflicts uint64
 	SSEDropped    uint64
 	SSESubs       int
+
+	// Principals 는 게이트를 지난 요청 수를 그 주체 갈래(auth.Kind)별로 센 것이다. 계정 단계로 좁히기 전에 「아직 공용 토큰(shared) ·
+	// 무인증(anonymous)으로 오는 요청이 있나」를 서버 쪽에서 보는 보조 축이다 - 이 프로세스가 뜬 뒤부터이고, 0 이 늘지 않는 것은 쉬고
+	// 있는 옛 MCP(다음 호출에 공용 토큰을 실을 것)까지 증명하지 않는다. 숫자만이다(토큰 · 계정 · 기기는 라벨에 안 싣는다).
+	Principals map[auth.Kind]uint64
 
 	// 세션 카드 파생 — **요청 지표와 다른 축이다.** 그쪽은 라우트별 총 시간이고
 	// 이쪽은 그중 git 저장소 전수 훑기가 먹은 몫이라, 둘을 겹쳐 봐야
@@ -119,6 +126,12 @@ func RenderMetrics(s MetricsSnapshot) string {
 	b.WriteString("# TYPE flightdeck_session_card_derive_seconds_total counter\n")
 	fmt.Fprintf(&b, "flightdeck_session_card_derive_seconds_total %.6f\n", s.DeriveSeconds)
 
+	b.WriteString("# HELP flightdeck_principal_requests_total 게이트를 지난 요청 수(주체 갈래별 - 이 프로세스가 뜬 뒤부터)\n")
+	b.WriteString("# TYPE flightdeck_principal_requests_total counter\n")
+	for _, k := range principalKindsOf(s.Principals) {
+		fmt.Fprintf(&b, "flightdeck_principal_requests_total{kind=\"%s\"} %d\n", escapeLabel(string(k)), s.Principals[k])
+	}
+
 	renderDBStats(&b, s.DB)
 
 	b.WriteString("# HELP flightdeck_sse_subscribers 지금 붙어 있는 SSE 구독자 수\n")
@@ -126,6 +139,19 @@ func RenderMetrics(s MetricsSnapshot) string {
 	fmt.Fprintf(&b, "flightdeck_sse_subscribers %d\n", s.SSESubs)
 
 	return b.String()
+}
+
+// principalKindsOf 는 쓸 갈래 순서다: auth.Kinds 전부(안 온 갈래가 빠지면 0 과 「안 잰다」가 섞인다), 그 밖에 센 갈래가 있으면 이름 순으로 뒤에.
+func principalKindsOf(m map[auth.Kind]uint64) []auth.Kind {
+	out := append([]auth.Kind(nil), auth.Kinds...)
+	var extra []auth.Kind
+	for k := range m {
+		if !slices.Contains(auth.Kinds, k) {
+			extra = append(extra, k)
+		}
+	}
+	sort.Slice(extra, func(i, j int) bool { return extra[i] < extra[j] })
+	return append(out, extra...)
 }
 
 // renderDBStats 는 잠금 대기 히스토그램(공간별) · 잠금 못 얻음 · 연결 풀 대기를 쓴다.
@@ -177,6 +203,7 @@ func newMetrics() *metrics {
 		Requests:      map[RequestKey]uint64{},
 		DurationSum:   map[string]float64{},
 		DurationCount: map[string]uint64{},
+		Principals:    map[auth.Kind]uint64{},
 	}}
 }
 
@@ -195,6 +222,9 @@ func (m *metrics) incPanic()        { m.mu.Lock(); m.snap.Panics++; m.mu.Unlock(
 func (m *metrics) incReplay()       { m.mu.Lock(); m.snap.IdemReplays++; m.mu.Unlock() }
 func (m *metrics) incConflict()     { m.mu.Lock(); m.snap.IdemConflicts++; m.mu.Unlock() }
 
+// incPrincipal 은 게이트를 지난 요청 1건을 그 주체 갈래로 센다.
+func (m *metrics) incPrincipal(k auth.Kind) { m.mu.Lock(); m.snap.Principals[k]++; m.mu.Unlock() }
+
 // snapshot 은 렌더링에 넘길 값 사본이다. 맵을 복사하지 않으면
 // 렌더링 중에 다른 요청이 같은 맵을 쓴다.
 func (m *metrics) snapshot(sseSubs int, sseDropped uint64) MetricsSnapshot {
@@ -204,6 +234,7 @@ func (m *metrics) snapshot(sseSubs int, sseDropped uint64) MetricsSnapshot {
 		Requests:      make(map[RequestKey]uint64, len(m.snap.Requests)),
 		DurationSum:   make(map[string]float64, len(m.snap.DurationSum)),
 		DurationCount: make(map[string]uint64, len(m.snap.DurationCount)),
+		Principals:    make(map[auth.Kind]uint64, len(m.snap.Principals)),
 		Unauthorized:  m.snap.Unauthorized,
 		RateLimited:   m.snap.RateLimited,
 		Panics:        m.snap.Panics,
@@ -220,6 +251,9 @@ func (m *metrics) snapshot(sseSubs int, sseDropped uint64) MetricsSnapshot {
 	}
 	for k, v := range m.snap.DurationCount {
 		out.DurationCount[k] = v
+	}
+	for k, v := range m.snap.Principals {
+		out.Principals[k] = v
 	}
 	return out
 }

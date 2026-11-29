@@ -70,10 +70,19 @@ cd server && FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr 
 
 ## If the server is on another machine, say where
 
+On a server with accounts, get a device token on each device (the server address as the argument; enter the code in the browser):
+
 ```bash
-export FD_URL=http://<server-host>:7420
-export FD_TOKEN=<same token as the server>   # the server's ~/.flightdeck/token (fd login for a device token)
+fd login https://<server-host>:7420
 ```
+
+On a transition-stage server without accounts yet, give the shared token on standard input. Paste the value of the server's `~/.flightdeck/token` and press Enter (it does not show and never sits on a command line):
+
+```bash
+read -rs T; printf '%s\n' "$T" | fd setup --url https://<server-host>:7420 --token -; unset T
+```
+
+Do not keep `FD_TOKEN` in your shell profile: the environment wins over the stored device token. The order for moving from the shared token to device tokens is "Moving to the accounts stage" in the README.
 
 A server without a token starts only when bound to loopback. **`/healthz` announces that** — it is never left open quietly.
 

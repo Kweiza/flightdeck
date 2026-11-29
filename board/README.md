@@ -98,6 +98,25 @@ The board is **a host process, not inside the container**, the images and logs w
 - Re-running inherits the current plist's values for variables you do not pass.
 - After a code-only change: `launchctl kickstart -k gui/$(id -u)/com.$(id -un).flightdeck-board`.
 - Outside macOS, run `python3 -I board/board.py` as that OS's service with the variables below.
+- The last field of `BOARD_READY`, `fd=`, is the principal the board reads fd as (`fd_principal` of the board's `/healthz`, see
+  "Who the board reads fd as" below). When it is not `device` the script prints one warning line, and when fd is in the accounts
+  stage (`accounts`) or you pass `FD_BOARD_REQUIRE_DEVICE=1` (the cutover check while moving to the accounts stage) it ends with
+  `BOARD_INSTALL_FAILED` instead of `BOARD_READY`. Then run `fd login` on this machine and run the script again. The variable is
+  not written to the plist (it checks that one install).
+
+### Who the board reads fd as
+
+The board's `/healthz` returns only kind names (no account name · device id · token). The local port reads it as is; on the outer
+port it is reached only after the owner identity check.
+
+| Field | Value |
+| --- | --- |
+| `fd_principal` | the `kind` of fd `GET /api/v1/whoami` when it answers 200 (`device` · `shared` · `anonymous` · `web` · `bootstrap`), `rejected` on 401, `unknown` otherwise (an old server without whoami · 5xx · transport failure). whoami is asked only when fd `/healthz` is 200 |
+| `fd_auth_mode` | `auth_mode` of fd `/healthz` (`transition` · `accounts`), `unknown` when missing or unreadable |
+
+`fd=device` appears from the `board.py` release that carries these fields. A board installed from an older plugin release's
+directory shows `fd=unknown`; run `install.sh` again from the current release's plugin directory (the `board=` field of
+`BOARD_READY` is that directory).
 
 ## Configuration
 
@@ -111,6 +130,7 @@ The board is **a host process, not inside the container**, the images and logs w
 | `BOARD_LINKS` | `~/.config/flightdeck-board/links.json` | top link row, a per-machine file outside the repository; shape in `links.example.json` (`project` limits an entry to that project). Missing means no links. A link whose name contains 미리보기 (the project's own first) is the base for relative preview lines |
 | `FD_CONFIG` | `~/.flightdeck/config.json` | where the fd URL and token are read (the fd client config, re-read per request). The URL comes from `url` in `config.json` and the first server's name from `servers.json` next to it. The token is that server's `tokens/<server name>` (the device token) first and the shared token in `config.json` only when there is none, and either is sent only to the address it was issued for |
 | `FD_URL` · `FD_TOKEN` | (config file) | take precedence over the file. Setting only `FD_URL` to another address drops the stored token (give `FD_TOKEN` too) |
+| `FD_BOARD_REQUIRE_DEVICE` | (none) | read only by `install.sh` (not written to the plist). `1` withholds `BOARD_READY` when the board does not read fd with a device token ("Install" above) |
 | `BOARD_TAILNET` | (install.sh: suffix of the tailscale name) | tailnet suffix `/api/embed` may call (e.g. `<tailnet>.ts.net`) |
 | `BOARD_PREVIEW_PORTS` | (none) | localhost ports `/api/embed` may call (comma-separated) |
 | `BOARD_AUTH` | `~/.config/flightdeck-board/auth.json` | access secret · owner logins (see Access) |
@@ -137,6 +157,11 @@ can be forged and is not used for the decision (one place, `access_denied` in `b
   the identity header on 7430. The board does not defend that boundary (such a process can already read the token in `~/.flightdeck/config.json`).
 - The preview check `/api/embed` accepts same-origin requests only, HEADs only names under this machine's tailnet suffix (`BOARD_TAILNET`)
   and `localhost` · `127.0.0.1` on `BOARD_PREVIEW_PORTS`, and does not follow redirects.
+- Requests to fd (the `/api/*` proxy · `/healthz` · whoami) leave from one place (`fd_call`), and when the fd address is plain
+  `http://` outside loopback (`localhost` · `127.0.0.0/8` · `::1`) they stop with 502 `fd_transport_refused` before a connection is
+  opened, because the token would cross the network as is (not following redirects does not protect the first request's headers).
+  Serve fd over https and change the address in the fd config to `https://`. The board has no escape hatch like the fd client's
+  `FD_INSECURE_HTTP=1`.
 
 Coordinators and scripts read through the local port:
 

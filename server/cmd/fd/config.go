@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
 )
 
 // 설정 — 서버 주소와 토큰. **채널 환경과 무관한 고정 자리에 둔다.**
@@ -902,6 +904,7 @@ type SetupSave struct {
 //
 // ★ fd setup 은 공용 토큰을 넣는 명령이라 토큰 파일과 거울 칸(Config.Token - 옛 판 리더가 읽는다)을 함께 쓴다. --clear-token 은 둘 다
 // 지운다. 주소를 다른 origin 으로 바꾸면 거울 토큰은 SaveConfig 가 비운다(syncMirror) - --token 을 함께 주면 그 토큰이 거울에 간다.
+// 기기 토큰을 공용 칸에 쓰거나 기기 토큰 파일을 덮는 --token 은 거절한다(JudgeSetupToken).
 func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (SetupSave, error) {
 	if len(cfg.Servers) == 0 {
 		cfg.Servers = []ServerEntry{{Name: DefaultServerName, AttachRoots: []string{}}}
@@ -927,9 +930,15 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 	switch {
 	case clear:
 		p.RemoveToken, p.TokenLabel = true, "지웠다(토큰 파일과 공용 토큰 칸 둘 다)"
+		if st, found, _ := LoadToken(path, srv.Name); found && isDeviceToken(st.Token) {
+			p.TokenLabel += " - 지운 기기 토큰은 서버에서 철회되지 않았다: 관리 화면(/admin)에서 이 기기를 철회한다(서버에 닿으면 fd logout 이 철회까지 한다)"
+		}
 		p.Changed = p.Changed || cfg.HasStoredToken(path, srv.Name)
 		p.Config.Token = ""
 	case strings.TrimSpace(setToken) != "":
+		if err := JudgeSetupToken(path, srv.Name, strings.TrimSpace(setToken)); err != nil {
+			return SetupSave{}, err
+		}
 		p.Token = &StoredToken{Origin: origin, Token: strings.TrimSpace(setToken)}
 		p.Changed = p.Changed || !found || cur.StoredToken != *p.Token
 		p.TokenLabel = "설정됨 (" + origin + " 에 묶음)"
@@ -943,6 +952,42 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 		p.TokenLabel = "없음"
 	}
 	return p, nil
+}
+
+// JudgeSetupToken 은 fd setup --token · --token-file · --token - 이 서버 항목 server 에 공용 토큰 token 을 넣어도 되는가다. 토큰 파일을
+// 읽기만 한다. 거절이면 PlanSetupSave 가 계획을 안 세우고, Apply 가 잠금 안에서 다시 세우는 계획도 같은 판정을 지나므로 계획과 쓰기
+// 사이에 다른 fd 가 로그인했어도 잠금 안에서 거절한다 - 어느 파일도 쓰기 전이다(UpdateConfigTokens).
+//
+// ★ 두 겹이다. 하나는 값이 기기 토큰이다: fd setup 은 토큰 파일과 공용 칸(config.json - 옛 판 fd · 보드가 공용 토큰으로 읽는 거울)을
+// 함께 쓰므로, 기기 토큰을 주면 같은 값이든 빈 설정이든 그 값이 공용 칸에 남는다 - 옛 판이 그것을 공용 토큰으로 싣고, fd logout 이
+// 지우지 않는 둘째 사본이 된다. 다른 하나는 그 항목의 토큰 파일이 기기 토큰이다: 덮으면 서버에서 철회되지 않은 기기 토큰을 버린다
+// (빠른 시작 · fd setup 의 기동 안내를 다시 따른 서버 호스트가 걸리는 자리). 덮는 것은 파일 이름(서버 이름)이라 origin 과 무관하게
+// 잰다. 토큰 파일이 있는데 못 읽었으면 그 안을 모르는 채 덮지 않는다.
+//
+// ★ 탈출구는 --clear-token 이다(그 결과 줄이 철회 안 된 기기 토큰을 짚는다). 공용 토큰으로 돌아가는 정식 길은 fd logout(서버가 철회)
+// 뒤 --token 이다. 사유에 토큰 값 · 앞글자를 싣지 않는다.
+func JudgeSetupToken(path, server, token string) error {
+	if isDeviceToken(token) {
+		return errors.New("--token 에 기기 토큰을 줬다 - fd setup 은 서버의 공용 토큰(FD_TOKEN)만 넣는다. 기기 토큰은 fd login 이 그 서버의 " +
+			"토큰 파일에만 둔다(공용 칸 config.json 에 쓰면 옛 판 fd · 보드가 그것을 공용 토큰으로 싣고, fd logout 이 지우지 않는 사본이 남는다)")
+	}
+	st, found, warn := LoadToken(path, server)
+	switch {
+	case found && isDeviceToken(st.Token):
+		return fmt.Errorf("서버 %s 에는 이 기기의 기기 토큰(fd login)이 있다 - --token 은 그것을 공용 토큰으로 덮어, 서버에서 철회되지 않은 "+
+			"기기 토큰을 버린다. 공용 토큰으로 돌아가려면 먼저 fd logout(서버가 철회한다), 서버에 못 닿으면 fd setup --clear-token 뒤 관리 "+
+			"화면(/admin)에서 이 기기를 철회한다", server)
+	case !found && warn != "":
+		return fmt.Errorf("서버 %s 의 토큰 파일을 읽지 못해 덮지 않는다(기기 토큰이면 철회되지 않은 채 버려진다) - 먼저 고치거나 "+
+			"fd setup --clear-token: %s", server, clip(warn, 300))
+	}
+	return nil
+}
+
+// isDeviceToken 은 값이 기기 토큰의 꼴(예약 접두 + 본문)인가다.
+func isDeviceToken(v string) bool {
+	k, ok := auth.KindOf(strings.TrimSpace(v))
+	return ok && k == auth.DeviceToken
 }
 
 // Apply 는 계획을 디스크에 쓴다. 잠금 안에서 설정을 다시 읽고 **같은 입력으로 계획을 다시 세운 뒤**(PlanSetupSave) 그 계획을 쓴다 - 잠금

@@ -217,6 +217,53 @@ func JudgeFirstAdmin(m Mode, tokenSet bool, admins int) (refuse bool, reason str
 		"POST /admin/bootstrap)이 없다. FD_TOKEN 을 주고 띄워 fd admin bootstrap 으로 첫 관리자를 만들어라"
 }
 
+// LedgerModeVerdict 는 JudgeLedgerMode 의 판정이다.
+type LedgerModeVerdict struct {
+	// Refuse 가 참이면 기동을 거절한다(포트를 열기 전). Reason 이 처방이다.
+	Refuse bool
+	Reason string
+	// Record 는 원장에 새로 적을 표지다(빈 글이면 안 적는다). 기동이 포트를 연 뒤에 적는다.
+	Record Mode
+	// Warn 은 거절은 아니지만 기동 로그에 남길 사실이다(명시한 되돌리기).
+	Warn string
+}
+
+// JudgeLedgerMode 는 이 기동의 인증 단계(m - 빈 FD_AUTH 는 transition 으로 풀린 값, explicit - FD_AUTH 를 글자로 줬나)를 원장에
+// 마지막으로 적힌 표지(recorded - 없으면 빈 글)와 맞댄다. 순수 함수다.
+//
+// ★ 한 번 accounts 로 올린 원장은 FD_AUTH 가 비면(기본값 transition 으로 풀리면) 기동을 거절한다. 빠른 시작 · fd setup 의 기동 안내 ·
+// 새 셸의 손 compose up 은 FD_AUTH 를 안 싣는다 - 그 길로 다시 뜬 서버가 말없이 공용 토큰 · 무인증 통과를 다시 열지 않게, 판정은
+// 기동 길마다가 아니라 서버 기동 한 자리(뿌리)에 둔다(JudgeAnonymousExposure 와 같은 규율).
+// ★ 되돌리기는 FD_AUTH=transition 을 **명시**할 때만이다. 그 기동은 transition 표지를 적어, 그 뒤 빈 FD_AUTH 기동은 다시 지금 동작이다
+// (사람이 고른 단계가 transition 이다). 다시 좁히면(FD_AUTH=accounts) accounts 표지가 다시 선다 - 마지막 표지가 이긴다.
+// ★ 표지가 있는데 읽지 못했으면(모르는 값) 「올렸다」로 읽는다 - 모르는 것을 transition 으로 접으면 표지가 깨진 원장이 공용 토큰으로 뜬다.
+// ★ 표지 전(빈 원장 · 옛 판에서 올린 원장)의 빈 FD_AUTH 는 지금 동작 그대로다(transition, 아무것도 안 적는다).
+func JudgeLedgerMode(m Mode, explicit bool, recorded string) LedgerModeVerdict {
+	last := Mode(strings.TrimSpace(recorded))
+	if last == "" {
+		last = ModeTransition
+	}
+	raised := last != ModeTransition
+	if !explicit {
+		if raised {
+			return LedgerModeVerdict{Refuse: true, Reason: "이 원장은 FD_AUTH=accounts 로 좁힌 적이 있다(원장의 마지막 인증 단계 표지가 " +
+				clip(string(last), 40) + ") - FD_AUTH 없이 띄우면 기본값 transition 으로 공용 토큰 · 무인증 통과가 다시 열린다. " +
+				"FD_AUTH=accounts 로 띄워라(선택 파일 /etc/flightdeck/compose.env 에 적으면 모든 기동 길이 같은 단계로 뜬다). " +
+				"되돌리려면 FD_AUTH=transition 을 명시한다"}
+		}
+		return LedgerModeVerdict{}
+	}
+	v := LedgerModeVerdict{}
+	if m != last {
+		v.Record = m
+	}
+	if raised && m == ModeTransition {
+		v.Warn = "FD_AUTH=transition 을 명시해 계정 단계에서 전환 단계로 되돌린다 - 공용 토큰(FD_TOKEN)이 다시 전권으로 통한다. " +
+			"다시 좁히려면 FD_AUTH=accounts 로 띄운다"
+	}
+	return v
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 주체
 // ─────────────────────────────────────────────────────────────────────────────
@@ -238,6 +285,9 @@ const (
 	// 길이다(그 서버에서는 부트스트랩도 못 해 관리자가 될 길이 없다). 경계가 필요하면 FD_TOKEN 을 켜거나 accounts 로 좁힌다.
 	KindAnonymous Kind = "anonymous"
 )
+
+// Kinds 는 주체 갈래 전부다. /metrics 의 주체별 계수와 보드(board/board.py 의 PRINCIPAL_KINDS)가 이 목록을 따른다.
+var Kinds = []Kind{KindDevice, KindWeb, KindShared, KindAnonymous, KindBootstrap}
 
 // 계정 역할(account.role).
 const (

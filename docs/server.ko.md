@@ -68,10 +68,19 @@ cd server && FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr 
 
 ## 서버가 다른 머신이면 주소를 알려준다
 
+계정이 있는 서버면 기기마다 기기 토큰을 받는다(서버 주소를 인자로, 브라우저에서 코드를 넣는다):
+
 ```bash
-export FD_URL=http://<서버머신>:7420
-export FD_TOKEN=<서버와 같은 토큰>   # 서버의 ~/.flightdeck/token 값(기기 토큰으로 로그인했으면 fd login)
+fd login https://<서버머신>:7420
 ```
+
+계정이 아직 없는 전환 단계 서버면 공용 토큰을 표준 입력으로 준다. 서버의 `~/.flightdeck/token` 값을 붙여 넣고 Enter(화면에 안 보이고 명령줄 인자에도 안 실린다):
+
+```bash
+read -rs T; printf '%s\n' "$T" | fd setup --url https://<서버머신>:7420 --token -; unset T
+```
+
+셸 설정에 `FD_TOKEN` 을 두지 않는다 - 환경 값은 저장한 기기 토큰보다 먼저다. 공용 토큰에서 기기 토큰으로 옮기는 순서는 README 「계정 단계로 옮기기」다.
 
 토큰 없는 서버는 루프백에 묶었을 때만 뜬다. **그 사실은 `/healthz` 가 알린다** — 조용히 열어 두지 않는다.
 

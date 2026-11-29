@@ -204,7 +204,10 @@ func buildIdentity(stat func(string) (ExeID, error)) string {
 // authConfig 는 fd serve 의 인증 단계와 전송 정책이다.
 type authConfig struct {
 	Mode auth.Mode
-	TLS  auth.TLSPolicy
+	// ModeExplicit 는 FD_AUTH 를 글자로 줬는가다(빈 값 · 없음이면 거짓 - Mode 는 기본값 transition 으로 풀렸다). 원장 표지 판정
+	// (auth.JudgeLedgerMode)이 「되돌리기를 명시했다」와 「값이 빠진 기동 길로 떴다」를 이것으로 가른다.
+	ModeExplicit bool
+	TLS          auth.TLSPolicy
 }
 
 // readAuthConfig 는 FD_TOKEN · FD_AUTH · FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY 를 듣는 주소(addr)와 함께 잰다. 순수 함수다(env 를 받는다).
@@ -236,7 +239,48 @@ func readAuthConfig(env func(string) (string, bool), addr string) (authConfig, e
 	if refuse, why := auth.JudgeAnonymousExposure(addr, tp, mode, envOr(env, "FD_TOKEN", "") != ""); refuse {
 		return authConfig{}, errors.New(why)
 	}
-	return authConfig{Mode: mode, TLS: tp}, nil
+	return authConfig{Mode: mode, ModeExplicit: envOr(env, "FD_AUTH", "") != "", TLS: tp}, nil
+}
+
+// ledgerModeStore 는 원장 표지 판정이 읽고 쓰는 원장의 두 자리다(store.Store).
+type ledgerModeStore interface {
+	LastAuthMode(ctx context.Context) (string, error)
+	NoteAuthMode(ctx context.Context, mode string) error
+}
+
+// gateLedgerMode 는 원장을 연 뒤 · 포트를 열기 전의 인증 단계 판정이다(auth.JudgeLedgerMode - 한 번 accounts 로 좁힌 원장은 FD_AUTH
+// 가 비면 뜨지 않는다). 거절이면 ok 거짓이고 이유는 로그에 남겼다. 뜰 수 있으면 포트를 연 뒤 적을 표지(빈 글이면 안 적는다)를 낸다.
+// ★ 표지를 못 읽었으면 뜨지 않는다 - 모르는 채 뜨면 좁힌 원장이 빈 FD_AUTH 로 transition 에 뜬다.
+// ★ runServe 밖으로 뺀 것은 시험 때문이다(newServeWatcher 의 ★ - runServe 는 통째로 변이 투명하다).
+func gateLedgerMode(ctx context.Context, st ledgerModeStore, ac authConfig, log *slog.Logger) (record auth.Mode, ok bool) {
+	recorded, err := st.LastAuthMode(ctx)
+	if err != nil {
+		log.Error("원장의 인증 단계 표지를 읽지 못해 기동을 중단한다", "error", err.Error())
+		return "", false
+	}
+	v := auth.JudgeLedgerMode(ac.Mode, ac.ModeExplicit, recorded)
+	if v.Refuse {
+		log.Error("계정 단계로 좁힌 원장을 FD_AUTH 없이 띄우지 않는다", "reason", v.Reason)
+		return "", false
+	}
+	if v.Warn != "" {
+		log.Warn("인증 단계를 되돌린다", "auth_mode", string(ac.Mode), "reason", v.Warn)
+	}
+	return v.Record, true
+}
+
+// noteLedgerMode 는 포트를 연 뒤 명시한 인증 단계를 원장 표지로 적는다(gateLedgerMode 가 정한 것). 못 적으면 뜨지 않는다 - accounts
+// 표지가 안 선 채 뜨면 다음 빈 FD_AUTH 기동이 말없이 transition 으로 뜬다.
+func noteLedgerMode(ctx context.Context, st ledgerModeStore, mode auth.Mode, log *slog.Logger) bool {
+	if mode == "" {
+		return true
+	}
+	if err := st.NoteAuthMode(ctx, string(mode)); err != nil {
+		log.Error("인증 단계 표지를 원장에 못 적어 기동을 중단한다", "auth_mode", string(mode), "error", err.Error())
+		return false
+	}
+	log.Info("인증 단계 표지를 원장에 적었다", "auth_mode", string(mode))
+	return true
 }
 
 // serveListen 은 runServe 가 포트를 여는 자리다. 시험이 묶인 주소를 바꿔 끼운다(refuseExposedListener 의 배선 - 이름이 루프백 밖으로
@@ -312,6 +356,11 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 			log.Error("DB 닫기 실패", "error", cerr.Error())
 		}
 	}()
+	// ★ 원장을 연 뒤 · 포트를 열기 전이다. 한 번 accounts 로 좁힌 원장은 FD_AUTH 가 빠진 기동 길로 뜨지 않는다(gateLedgerMode).
+	modeRecord, modeOK := gateLedgerMode(context.Background(), st, ac, log)
+	if !modeOK {
+		return 1
+	}
 	// ★ 원장을 연 뒤 · 포트를 열기 전이다. 관리자 수는 원장에만 있고, 첫 관리자를 만들 길이 없는 서버는 듣기 전에 선다.
 	// transition 은 관리자 수와 무관하게 뜬다(JudgeFirstAdmin) - 그 단계는 원장을 묻지 않는다.
 	if ac.Mode == auth.ModeAccounts {
@@ -362,6 +411,11 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 	}
 	if tlsConf != nil {
 		ln = tls.NewListener(ln, tlsConf)
+	}
+	// ★ 표지는 포트를 연 뒤에 적는다 - 뜨지 못한 기동(포트가 물렸다)이 원장의 단계를 바꾸지 않는다(noteBuild 와 같은 순서).
+	if !noteLedgerMode(context.Background(), st, modeRecord, log) {
+		_ = ln.Close()
+		return 1
 	}
 
 	// ★ **바인드 성공 뒤다.** 리스너가 열리기 전에 적으면 포트를 이미 물린 기동도

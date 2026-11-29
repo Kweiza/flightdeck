@@ -1273,6 +1273,33 @@ worktree 축을 빼면 그 축은 아무 데서도 복구되지 않는다** — 
   `::1` 로만 다이얼한다 - 프록시나 해석 결과가 루프백 밖이면 면제한 평문 토큰이 망을 건넌다. `FD_TLS_CERT` 로 고정한 인증서를
   못 읽으면 기본 신뢰로 붙지 않고 보내기 전에 거절한다. 이미 쌓인 줄의 재생이 `TransportRefusal` 을 받으면 서버가 못 본 줄이라
   시도 횟수에 안 세고 큐를 그대로 둔다(설정을 고치면 다음 재생이 보낸다) - 세면 다섯 번째 재생이 멀쩡한 판단을 격리한다.
+- **좁힌 원장은 좁힌 채로 뜬다.** `FD_AUTH` 를 밝혀 띄운 기동은 단계가 바뀌었을 때 원장에 표지를 남긴다(추가 전용 `event` 의
+  `server.auth_mode`, 값은 그 단계 - `store.NoteAuthMode`, 전송 판정까지 지난 뒤). 기동은 포트를 열기 전에 마지막 표지를 읽어
+  판정한다(`auth.JudgeLedgerMode`, `cmd/fd` 의 `gateLedgerMode`). 표지가 `accounts` 인데 `FD_AUTH` 가 비었으면(빈 값도) 기동을
+  거절한다 - 선택 파일이 빠진 새 셸 · `fd setup` 의 기동 안내 · 손 compose up 이 조용히 공용 토큰을 다시 여는 길이다. 되돌리기는
+  명시적 `FD_AUTH=transition` 뿐이고, 그 기동이 표지를 `transition` 으로 다시 적는다. 표지를 못 읽거나 못 쓰면 기동을 거절한다
+  (모르는 것을 전환 단계로 접지 않는다). 스키마는 안 오른다. 표지를 모르는 옛 판 이미지는 표지를 안 본다.
+- **누가 공용 토큰으로 오는지 센다.** 게이트를 지난 요청을 주체 갈래(`auth.Kinds`)마다 센다 - `/metrics` 의
+  `flightdeck_principal_requests_total{kind}`, 서버가 뜬 뒤의 누적이고 토큰 · 계정 · 기기는 싣지 않는다. 무인증 `/healthz` 에는
+  싣지 않는다(누가 붙는지를 밖에 알리는 신호가 된다). `fd doctor` 가 그 줄을 읽어 낸다. 좁히기 전의 보조일 뿐이다 - 0 이 쉬는
+  옛 MCP 까지 증명하지는 않는다.
+- **`fd setup` 은 인증을 따로 판정한다.** 서버에 닿으면 `/healthz` 의 단계와 `GET /api/v1/whoami` 로 지금 자격증명이 누구로
+  읽히는지 잰다(`probeWho` → 순수 함수 `planAuth`). 기기 토큰이면 준비 완료다. 전환 단계의 공용 · 무인증 주체도 지금 쓸 수
+  있으니 준비 완료이고, 「계정 단계로 옮길 때」 권고를 판정과 따로 낸다(`SetupPlan.Advice`). 401 은 「거절」, 전송 실패 · 5xx 는
+  「확인 못 함」이고 둘 다 준비 완료가 아니다. 기기 토큰 파일이 있다는 것(`HeldDevice`)은 파일의 꼴이지 유효성 증명이 아니라서
+  판정에 안 쓰고 처방을 고르는 데만 쓴다. `fd setup --token*` 은 기기 토큰을 공용 칸에 쓰지 않는다 - 값이 기기 토큰이거나 그
+  서버에 기기 토큰 파일이 있으면 두 파일(`config.json` · `tokens/<서버>`)을 건드리기 전에 거절한다(`JudgeSetupToken`, 설정 잠금
+  안에서 다시 잰다). `--clear-token` 이 기기 토큰을 지우면 서버에서 철회되지 않았다는 것과 철회하는 자리를 함께 낸다.
+- **보드도 같은 자격증명 자리를 읽는다.** `board.py` 는 `tokens/<첫 서버>` 의 기기 토큰(받은 주소가 같을 때), 없으면
+  `config.json` 의 공용 칸을 싣는다. 보드 `/healthz` 의 `fd_principal`(whoami 의 `kind`, 401 이면 `rejected`) · `fd_auth_mode` 가
+  보드가 fd 를 누구로 읽는지 내고, `install.sh` 가 그것을 `BOARD_READY` 의 `fd=` 로 싣는다 - `accounts` 이거나
+  `FD_BOARD_REQUIRE_DEVICE=1` 이면 `device` 가 아닐 때 `BOARD_READY` 를 내지 않는다. 보드의 fd 전송은 한 자리(`fd_call`)에서
+  나가고 루프백 밖 평문 `http://` 로는 연결을 열지 않는다. 보드가 아는 주체 이름은 `auth.Kinds` 와 시험이 맞대고
+  (`TestBoardKnowsEveryPrincipalKind`), 읽는 응답 키는 `TestBoardReadsTheseFields` 가 잠근다.
+- **옮기는 순서는 README 「계정 단계로 옮기기」가 정본이다.** 전송과 주소 → 소유자 계정 → 기기마다 `fd login` · 환경
+  `FD_TOKEN` 지우기 · 창 다시 열기 → 보드 → 쓰기 멈추고 아웃박스 0 → `FD_AUTH=accounts` → 공용 토큰 교체 → 확인(옛 공용 · 새
+  공용 · 무토큰 401, 소유자 기기 200) → 초대. 재기동 사이에 옛 세션이 쌓은 줄은 401 로 남고(횟수 · 격리 없음), 명시적으로
+  되돌리면 옛 자격증명의 재생이 정확히 한 번 보낸다 - `TestCutoverRehearsalReplaysTheOldWriteExactlyOnce` 가 그 흐름을 잰다.
 
 **전송 정책은 `FD_TLS` 다.** `files` 는 서버가 `FD_TLS_CERT` · `FD_TLS_KEY` 로 직접 TLS 로 듣는다. `proxy` 는 앞의
 리버스 프록시가 TLS 를 끝내고, 서버는 `FD_TRUSTED_PROXY`(CIDR 목록)와 루프백에서 온 연결만 받는다. 거기서 벗어나
@@ -1764,10 +1791,12 @@ flightdeck 안쪽(이벤트 여섯의 async·이름·SessionEnd 의 폭)을 계�
 
 ### CLI `bin/fd`
 
-`status open beat note next pick show add amend move label finish alloc project doctor export import watch`
+`status open beat note next pick add finish close move label amend show after land lane claim project alloc setup login logout whoami doctor admin migrate import export`
 
 **`serve`·`mcp`·`hook` 처럼 사람이 직접 안 부르는 서브명령이 이 목록 밖에 있다.**
 `selfcheck` 가 그중 하나다 — 자동 갱신 축이 새 바이너리를 **자식으로 돌려 검증**할 때만 쓴다(§7).
+`help` · `version` 도 목록 밖이다(쓰는 법 · API 판만 낸다). 이 목록은 `cmd/fd/main.go` 의 `run` 분기와 같아야 한다 -
+`TestDesignCLIListMatchesMain` 이 둘을 맞댄다.
 
 **`fd project ls|rm` 은 사람의 표면이다**(`claim release` 와 같은 갈래). 세션이 프로젝트를
 만드는 것은 자동 등록이라(`internal/service/session.go` 의 `OpenSession` — 등록 안 된
@@ -2835,7 +2864,7 @@ YAML 전체를 들이면 그 파서가 읽는 모든 것(앵커·별칭·태그�
 | 표류 자동 탐지기 | 정밀도 미지수의 연구 과제다. §5 의 셋으로 나눠 훨씬 싸게 부분 처리한다 |
 | 열화 등급 4단계·선점의 오프라인 재생 | 재생 시 충돌 판정이 필요해 복잡도가 곱해진다. 잃어도 다시 만들면 되는 것에 재생 기구를 만들지 않는다 |
 | 러너 다중화 | Tier B 에서 "러너 1대"가 배타를 표현하는 수단이고, 공유 캐시 경합이 되살아난다. **다만 아키텍처에 못박지 않는다** — 발산하면 검증 병렬 / 병합 직렬로 여는 경로를 구조로 남긴다 |
-| 사람 간 권한 분리·RBAC·알림 라우팅 | 사용자 1명, 토큰 1개 |
+| ~~사람 간 권한 분리·RBAC·알림 라우팅~~ - **계정 · 역할만 열었다 (2026-11-29)** | 계정(관리자 · 회원) · 기기 토큰 · 초대로 사람을 가른다(§6 「인증은 단계(`FD_AUTH`)로 갈린다」, 옮기는 순서는 README 「계정 단계로 옮기기」). 관리자만 하는 일(계정 끄기 · 켜기, 프로젝트 지우기 등)은 403 `admin_only` 로 막는다. **프로젝트별 권한과 알림 라우팅은 아직 안 만든다** - 사람마다 다른 프로젝트를 맡는 운영이 생기면 그때 프로젝트 등록 단계와 함께 연다 |
 | 진척 판정 자동화 | 판정 자체가 적대 감사이지 계산이 아니다. `snapshot` 으로 보관하고 신선도만 파생으로 붙인다 |
 | 핸드오프 본문의 구조화 강제 | 세션들이 이미 규율의 절을 넘어 스스로 셋을 발명했다. 고정하면 그 셋이 갈 곳을 잃는다 |
 | ~~항목 본문(`title`·`body`) 수정 — 일반 amend~~ — **열었다 (2026-09-16)** | **판정의 지위가 원래 미결이었다** — 이 행은 "영구 결정으로 못박지 않는다"를 함께 적고, 열 때 물을 것까지 지정했다: "amend 를 만들까"가 아니라 **"열린 항목의 틀린 전제를 다음 `pick` 이 보게 하려면 무엇이 필요한가"**. 그 질문의 답이 실사용에서 나왔다 — 정정을 얹는 경로(`note`)가 네 자리에서 샌다: 원문이 정본처럼 읽힌다 · 제목만 나는 화면엔 안 보인다 · **닫힌 항목엔 안 닿는다**(큐가 `state='open'`) · 오타와 리네임 추종까지 판단 한 건을 쌓아 원장이 정정 잡음으로 불어난다. 그래서 `amend` 를 열되 **축 셋으로 못박는다** — `title`·`body`·`paths`. 옛 값은 `item_revision`(증분 016, 추가 전용)에 **고치기 직전의 값**으로 쌓이므로 복구 경로가 0이 아니다. **여전히 안 여는 것:** 판단 본문(트리거 그대로) · 선행(`item_after`, 아래 행) · `state`·`close_reason`. 부재를 지키던 관문은 지우지 않고 **유일 작성자 관문**으로 전환했다(`store/item_body_single_writer_test.go`) — §11 이 경고한 것은 "본문을 못 고치는 것"이 아니라 "표면마다 무엇을 고칠 수 있나가 갈리는 것"이고 그 경고는 지금 더 유효하다. 설계 정본은 `docs/superpowers/specs/2026-09-16-item-amend-surface-design.md` |

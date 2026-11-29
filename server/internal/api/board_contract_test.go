@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/auth"
 )
 
 // TestBoardReadsTheseFields 는 칸반 보드(board/board.py)가 읽는 응답 꼴을 잠근다.
@@ -167,6 +169,19 @@ func TestBoardReadsTheseFields(t *testing.T) {
 	}), "받는 곳 지우기")
 	if gone["dropped"] != float64(1) {
 		t.Fatalf("지운 행이 %v 다: 1 이어야 한다", gone["dropped"])
+	}
+
+	// 보드가 fd 를 누구로 읽나(board.py 의 principal_of · auth_mode_of): whoami 의 kind, /healthz 의 auth_mode.
+	// 값의 갈래는 cmd/fd 의 TestBoardKnowsEveryPrincipalKind 가 board.py 의 목록과 맞춘다.
+	who := e.okBody(t, e.do(http.MethodGet, "/api/v1/whoami", nil), "whoami")
+	has("whoami", who, "kind")
+	if who["kind"] != string(auth.KindAnonymous) {
+		t.Fatalf("토큰 없는 transition 서버에 물은 whoami 의 kind 가 %v 다: anonymous 여야 한다", who["kind"])
+	}
+	hz := e.okBody(t, e.do(http.MethodGet, "/healthz", nil), "healthz")
+	has("healthz", hz, "auth_mode")
+	if hz["auth_mode"] != "transition" {
+		t.Fatalf("/healthz 의 auth_mode 가 %v 다: transition 이어야 한다", hz["auth_mode"])
 	}
 }
 

@@ -109,7 +109,11 @@ where `ps` and shell history can read it; `--token "$(cat …)"` is still the va
 > The `/fd-setup` skill can do steps 1 and 2 for you — it asks whether this machine is the server or a
 > client, and installs only what is missing, after your approval.
 
-- **Server on another machine?** Give sessions `FD_URL=https://<server>:7420` and `FD_TOKEN` (the server's `~/.flightdeck/token`, or `fd login` for a device token).
+- **Server on another machine?** On each device, get a device token with `fd login https://<server>:7420` (a server with accounts; see
+  "Moving to the accounts stage" below). For a transition-stage server without accounts yet, give the shared token on standard input:
+  `read -rs T; printf '%s\n' "$T" | fd setup --url https://<server>:7420 --token -; unset T` (paste the value of the server's
+  `~/.flightdeck/token` and press Enter; it does not show). Do not keep `FD_TOKEN` in your shell profile: the environment wins over the
+  stored device token, so it keeps sending the shared token even after `fd login`.
   A token never leaves loopback over plain `http` - open the server with `FD_TLS=files` or `proxy`, or set `FD_INSECURE_HTTP=1` if you trust the network itself.
   **Drain the outbox before you change the token** (`fd doctor` shows what is left). Idempotency keys are scoped per principal, so a judgment
   that reached the server under the old token without an answer is recorded twice when the new token resends it. `fd setup --token` / `--url`
@@ -190,7 +194,9 @@ The server reads environment variables through compose; sessions read `~/.flight
 
 | Variable | Side | Meaning |
 |---|---|---|
-| `FD_TOKEN` | server · session | Auth token (the shared token). Empty, with `FD_AUTH` other than `accounts`, a server listening beyond loopback refuses to start - only a loopback-bound server runs unauthenticated, and `/healthz` says so |
+| `FD_TOKEN` | server · session | The shared token. In the transition stage (`transition`) it works alongside device tokens; in the accounts stage (`accounts`) it only creates the first admin while there are none. Empty, with `FD_AUTH` other than `accounts`, a server listening beyond loopback refuses to start - only a loopback-bound server runs unauthenticated, and `/healthz` says so. On the session side the environment value wins over a stored device token |
+| `FD_AUTH` | server | The auth stage. Empty or `transition` accepts the shared token together with device tokens and screen logins; `accounts` accepts only device tokens and screen logins. A ledger once started in `accounts` no longer starts with an empty value - the only way back is an explicit `transition` (see "Moving to the accounts stage" below) |
+| `FD_TLS` | server | Transport. Empty is plain text; with `files` the server listens with TLS itself using `FD_TLS_CERT` and `FD_TLS_KEY` (paths inside the container); with `proxy` a proxy in front terminates TLS and the server accepts only connections from `FD_TRUSTED_PROXY` (a CIDR list) and loopback. Plain text beyond loopback refuses to start in `accounts` |
 | `FD_REPOS` | server | Where your repositories live (default `$HOME`). Everything derived comes from here — **keep it across upgrades** |
 | `FD_REPOS2`–`FD_REPOS4` | server | Extra mounts when repositories live in several trees |
 | `FD_UID` · `FD_GID` | server | Host user and group id (default 1000) |
@@ -278,6 +284,189 @@ finish · show, land, the tail and Stop prescriptions are covered first. A line 
 (`server/internal/lang/catalog.go`) does not cover stays in Korean as a whole — no half-translated
 lines. The login page translates only its heading, guidance and field names. `fd doctor`, the account pages (sign-up, setting a password,
 device approval, admin) and rarer diagnostics are still Korean.
+
+## Moving to the accounts stage
+
+A server in the transition stage (`FD_AUTH` empty or `transition`) accepts the shared token (`FD_TOKEN`) alongside device tokens and
+screen logins. The accounts stage (`accounts`) accepts only device tokens and screen logins; `FD_TOKEN` is then used only to create the
+first admin while there are none. The order is **confirm that every device connects with a device token, narrow, rotate the shared
+token, and only then invite a second person**. Done the other way round, entries that a session you did not reopen wrote with the
+shared token stay in its outbox with 401. None of the commands below put a token value on the screen or on a command line.
+
+**Prerequisites.** The server and the plugin on every device are 0.62 or later (`/fd-update`, and update the plugin on each device):
+signup, device approval, the admin screen and `fd login` arrive in that version. The board's `fd=` field, the `requests by principal` line
+of `fd doctor`, the start-up judgment of a narrowed ledger (step 6 below) and the refusal of `fd setup --token*` over a device token
+arrive in the version that carries this section: with an older server that line of `fd doctor` says `not reported by the server
+(older build)`, and an older board says `fd=unknown`. The server's `/healthz` says `"auth_mode":"transition"`. `fdc` and `fdwhere` below are the shell
+functions of step 5 of the preparation in "Running on Postgres" (they work as they are for a container on a SQLite ledger too). The
+selection file is `/etc/flightdeck/compose.env`: on a SQLite ledger without one, create the first directory of preparation step 2
+(`/etc/flightdeck`) and write a new file in it. If only the switched-off file (`.off`) exists you are in the middle of an upgrade; finish
+that first.
+
+**1. Transport and address (container).** The container listens on every interface (`:7420`), so in plain text it does not start in
+`accounts` (start-up stops with the reason). Where a reverse proxy in front terminates TLS, open it with `FD_TLS=proxy`. First make every
+device (the server host included) connect through the proxy's `https` address: `proxy` requires on every request outside the health
+check an `X-Forwarded-Proto: https` that the proxy overwrote, so even the server host's sessions get 403 `transport_refused` on the
+plain loopback address. Move a device that does not use that address together with its shared token (changing only the address leaves
+the shared slot behind at the old one). Replace the example address with the proxy's:
+
+```bash
+read -rs T; printf '%s\n' "$T" | fd setup --url https://fd.example.internal:7420 --token -; unset T
+```
+
+Then, while writes are paused, write `FD_TLS=proxy` and `FD_TRUSTED_PROXY=<CIDR>` (the address the proxy connects from: even a proxy on
+the host reaches the container from the Docker bridge's gateway address) into the selection file and restart with
+`fdwhere && (cd "$w" && fdc -p "$p" up -d --build)`. If `fd whoami` on each device still answers, it worked; a 403 `transport_refused`
+means the trusted CIDR or the proxy's header overwrite needs fixing. For the server to listen with TLS itself use `FD_TLS=files`
+(`FD_TLS_CERT` and `FD_TLS_KEY` are paths inside the container, so they need their own mount): after that restart the plain address no
+longer answers, so drain each device's outbox first (`fd status` and `fd doctor` of step 5) and move the addresses after the restart.
+A server started outside a container with `fd serve --addr 127.0.0.1:7420` is plain loopback and skips this step.
+
+**2. The owner account.** A ledger brought up from an older version already has the admin `owner` (no password). On the server host,
+issue a login code once:
+
+```bash
+docker exec flightdeck fd admin recover owner
+```
+
+On a fresh empty ledger, `fd admin bootstrap --login <name>` on the server host creates the first admin and issues the code (it uses
+this machine's shared token and works only while there are no admins). Either way, enter that code (once, one hour) at
+`<server address>/login` in a browser, then on `/admin` issue a password reset link for your own account, open it and set a password.
+
+**3. A device token on each device (the server host included).**
+
+```bash
+fd login
+fd whoami
+```
+
+Type the code shown in the terminal at `<server address>/device` in the browser. When `fd whoami` says `주체 device · 계정 <name>` (principal
+device, account), the token is in place (these diagnostic lines are Korean in every language setting). Then, in this order:
+
+- **Remove `FD_TOKEN` from the client environment first.** If your shell profile or the env of the Claude Code settings carries
+  `FD_TOKEN`, take it out. The environment wins over the stored device token, so anything started from that environment keeps going
+  with the shared token (the `토큰` (token) line of `fd whoami` says where it read it; `fd setup` warns too).
+- **Close and reopen every Claude Code window on that device.** An MCP server reads its credential when it starts: the MCP of a window
+  left open keeps writing with the shared token until the window closes.
+- **Check from inside a reopened window.** Run `fd whoami` in that session's shell and see that the server, account and device are the
+  ones you expect (the session's shell and its MCP inherit the same environment). The `인증` (auth) line of `fd setup` says
+  `기기 토큰 · 계정 …` (device token, account).
+- Once a device holds a device token, do not put the shared token back with `fd setup --token*`. This version refuses; earlier versions
+  overwrite the device token.
+
+**4. The board (only on the device that runs it).** Run it again from the current plugin directory as
+`FD_BOARD_REQUIRE_DEVICE=1 board/install.sh`. If the board does not read fd with a device token it stops with `BOARD_INSTALL_FAILED`
+instead of `BOARD_READY`. It worked when `board=` in `BOARD_READY` is that version's directory and the line says `fd=device`. Later checks
+use the `local=` address of that line (`fd_principal` and `fd_auth_mode` of `<local=>/healthz`).
+
+**5. Before the swap.** Pause writes: start no new work and let running sessions finish theirs. Then, on each device:
+
+```bash
+fd status
+fd doctor
+```
+
+`fd status` replays the outbox with the current credential, and `outbox pending` of `fd doctor` (`아웃박스 대기` in Korean output) must be 0. If something is
+pending, read the lines below it: a positive count is not all shared-token entries. A line saying `다른 자격증명(서버 · 토큰)으로 쌓여 자동 재생하지 않는다`
+(queued under another credential, server and token, so not replayed automatically) means a window you did not reopen (shared token) queued them. While the
+old credential still works, replay them once with the shared token on that device (paste the value and press Enter; it does not show):
+
+```bash
+(printf 'FD_TOKEN: ' >&2; read -rs FD_TOKEN; echo >&2; export FD_TOKEN; fd status >/dev/null; fd doctor)
+```
+
+Entries of the same binding share their idempotency keys, so sending them twice still records one. Drain any other pending entries
+(server unreachable, recovery wait) as `fd doctor` prescribes. As a server-side aid, read the `requests by principal` line of `fd doctor` on one device
+twice, a few minutes apart. `shared` and `anonymous` must not grow (the counts accumulate since the server started, and
+each `fd doctor` counts once itself). If they grow, something still arrives with the shared token (a window not reopened, an `FD_TOKEN`
+in the environment, an old board, a script). **A count of 0 does not prove that no idle old MCP is left**: it may simply not have called
+in the meantime. That is why reopening the windows in step 3 is the procedure and this count only an aid.
+
+**6. Narrow.** Put the line `FD_AUTH=accounts` in the selection file (if there is already an `FD_AUTH=` line, change that line). Then
+restart; `unset FD_AUTH` drops the current value (empty) that `fdwhere` read, so that the selection file decides:
+
+```bash
+fdwhere && unset FD_AUTH && (cd "$w" && fdc -p "$p" up -d --build)
+```
+
+For `fd serve` outside a container, add `FD_AUTH=accounts` to the start command. When the `/healthz` of the server address says
+`"auth_mode":"accounts"`, it is narrowed. This start leaves a "raised to the accounts stage" marker in the ledger. From then on the ledger
+does not start without `FD_AUTH` (an empty value included): start-up stops with the reason (the container restarts over and over and
+`docker logs flightdeck` shows the reason). That keeps paths that do not pass `FD_AUTH` (a new shell, the start hint of `fd setup`, a
+hand-run compose up) from quietly reopening the transition stage, where the shared token works again. The only way back is an explicit
+`FD_AUTH=transition` (see "Rolling back" below). An older image that does not know the marker ignores it: when you roll the version
+back, pass `FD_AUTH=accounts` with it.
+
+After narrowing, measure again on each device: `fd whoami` still says `주체 device`, the outbox of `fd doctor` after `fd status` is
+0, and the board's `<local=>/healthz` says `fd_principal` `device` and `fd_auth_mode` `accounts`. **If it is not 0, do not go on to
+step 7.** Those are entries that a session you did not reopen queued during the restart: they only wait with 401, they are neither lost
+nor quarantined. Roll back explicitly ("Rolling back"), send them once with the shared-token replay of step 5, reopen that window and
+do step 6 again.
+
+**7. Rotate the shared token.** Keep the old value in a file next to it until the checks of step 8 are done. Pass the new value only to
+the server's start command: with `unset FD_TOKEN`, `fdc` reads the server token file:
+
+```bash
+(umask 077 && cp ~/.flightdeck/token ~/.flightdeck/token.old && openssl rand -hex 32 > ~/.flightdeck/token.new && mv ~/.flightdeck/token.new ~/.flightdeck/token)
+fdwhere && unset FD_AUTH FD_TOKEN && (cd "$w" && fdc -p "$p" up -d --build)
+```
+
+For `fd serve` outside a container, restart it with `FD_AUTH=accounts FD_TOKEN="$(cat ~/.flightdeck/token)"`. The old value left in the
+shared slot of each device's `config.json` no longer works anywhere (no need to delete it: the devices go with their device tokens).
+
+**8. After the swap.** In a new shell (open a new terminal), see that a restart driven by the selection file alone still comes up in
+`accounts`. If the line is missing the server refuses to start; neither way opens the transition stage:
+
+```bash
+fdwhere && unset FD_AUTH FD_TOKEN && (cd "$w" && fdc -p "$p" up -d --build --force-recreate --no-deps flightdeck)
+```
+
+Then, on the server host, try four credentials against a protected API. First set `u` to the server address (for example
+`u=https://fd.example.internal:7420`; if the system does not trust the certificate of `files`, add `--cacert <certificate>` to curl).
+The response bodies are discarded and only the status numbers are printed:
+
+```bash
+fdst() { curl -s -o /dev/null -w "$1 %{http_code}\n" -K - "$u/api/v1/whoami"; }
+printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.flightdeck/token.old)" | fdst old-shared
+printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.flightdeck/token)" | fdst new-shared
+: | fdst no-token
+fd whoami
+rm ~/.flightdeck/token.old
+```
+
+It is done when `old-shared`, `new-shared` and `no-token` are all 401 and `fd whoami` says `주체 device` (the owner's device, 200).
+`printf` (a shell builtin) hands the token to curl through its config on standard input (`-K -`), so it never sits on a command line.
+
+**9. A second person.** Before the invitation, if you use the board, have the second person check from their own tailnet login device
+that the board turns them away. Set `b` to the board address (a name from `hosts=` in `BOARD_READY`, for example
+`b=https://board.example.internal:37430`); the body is discarded, since an open board would hand them that page:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' "$b/"
+```
+
+It must be 403, and the same line from the owner's device is 200 (the contrast). If the second person does not get 403, stop: that
+person is in the owner logins of the board's access settings, or the board is open outside serve. `owners=` in `BOARD_READY` is only the
+number of owner logins; it does not say who they are. Then issue an invitation link on `/admin` and hand it over yourself (it shows only
+once). The recipient, on their own device:
+
+```bash
+read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L
+```
+
+Until the project registration stage, devices of accounts other than the owner's cannot open sessions (409 `owner_devices_only`): they
+get as far as the screens and `fd whoami`.
+
+**Rolling back.** accounts → transition is explicit only: change the line in the selection file to `FD_AUTH=transition` (deleting it
+leaves an empty value, and start-up stops) and restart with the same line as in step 6. Outside a container, pass `FD_AUTH=transition`
+to the start command. That start writes the marker back to `transition`, after which an empty `FD_AUTH` starts in the transition stage
+as it does today. Device tokens keep working, and if you rotated in step 7 only the new value works as the shared principal.
+
+**Failure rehearsal (do it once on a deployment's first move).** Deliberately leave one window unreopened, stop the server
+(`(cd "$w" && fdc -p "$p" stop flightdeck)`) and leave one judgment from that window: it is queued in the outbox with the shared token.
+Narrow and start as in step 6, and `fd doctor` on that device counts the entry as one under another credential (the point where the
+move stops). Roll back and do the shared-token replay of step 5: exactly one judgment lands in the ledger and pending drops to 0.
+`TestCutoverRehearsalReplaysTheOldWriteExactlyOnce` in `cmd/fd` measures the same flow.
 
 ## Postgres ledger
 

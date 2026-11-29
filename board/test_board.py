@@ -3,6 +3,7 @@
 Go 시험(server/cmd/fd/board_py_test.go)이 이것을 돌리고 「OK」 줄을 단언한다.
 """
 import atexit
+import io
 import json
 import importlib
 import shutil
@@ -10,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -259,6 +261,7 @@ class Config(unittest.TestCase):
 
 
 OWNER = "owner@example.com"
+SECOND = "second@example.com"
 SECRET = "s" * 40
 AUTH = {"secret": SECRET, "owner_logins": [OWNER]}
 TS = "board.example.ts.net:37430"
@@ -390,6 +393,91 @@ class FdEndpoint(unittest.TestCase):
         self.assertEqual(B.origin_of("no-scheme"), "")
 
 
+class Recorder:
+    """fd 로 나가는 연결의 자리(FD_OPENER)를 대신한다. 여기 닿은 요청이 망에 나간 요청이다 - 루프백 밖 이름은 시험 기계에서
+    실제 서버로 풀 수 없으므로(풀리지 않으면 거절이 없어도 0건이라 시험이 헛돈다) 전송 자리에서 센다."""
+
+    def __init__(self, body=b'{"ok": true}'):
+        self.seen, self.body = [], body
+
+    def open(self, req, timeout=None):
+        self.seen.append((req.full_url, req.get_header("Authorization")))
+        r = Resp(self.body)
+        r.status = 200
+        return r
+
+
+class Resp(io.BytesIO):
+    status = 200
+
+
+class FdTransport(unittest.TestCase):
+    """막음: 루프백 밖 평문 http 는 Authorization 을 망에 싣는다 - NoRedirect 는 첫 요청의 머리를 못 지킨다. fd 로 가는 요청 전부가
+    fd_call 한 자리에서 연결을 열기 전에 transport_refusal 을 지난다."""
+
+    def with_fd(self, url, rec):
+        keep = B.fd_config, B.FD_OPENER
+        B.fd_config, B.FD_OPENER = (lambda: (url, "t-secret")), rec
+        return keep
+
+    def test_refusal_table(self):
+        for ok in ("https://fd.example.internal:7420", "HTTPS://fd.example.internal", "http://127.0.0.1:7420", "http://127.8.9.1:7420",
+                   "http://localhost:7420", "http://LOCALHOST.:7420", "http://[::1]:7420", "http://[::ffff:127.0.0.1]:7420"):
+            self.assertEqual(B.transport_refusal(ok + "/healthz"), "", ok)
+        for bad in ("http://fd.example.internal:7420", "http://100.64.0.1:7420", "http://0.0.0.0:7420", "http://[::]:7420",
+                    "http://localhost.example:7420", "ftp://127.0.0.1/x", "file:///etc/hosts", "no-scheme", "http://", "http://h:99999"):
+            self.assertNotEqual(B.transport_refusal(bad), "", bad)
+        self.assertIn("http://fd.example.internal:7420", B.transport_refusal("http://fd.example.internal:7420/api/v1/whoami"))
+
+    def test_sends_nothing_to_plain_http_off_loopback(self):
+        rec = Recorder()
+        keep = self.with_fd("http://fd.example.internal:7420", rec)
+        try:
+            got = [B.fd_get("/api/v1/projects"), B.fd_get("/healthz"), B.fd_get("/api/v1/whoami"),
+                   B.fd_post("/api/v1/judgments", {"title": "t"}), B.drop_inbox("s1", "/tmp/x.sock")]
+            health = B.health_of()
+        finally:
+            B.fd_config, B.FD_OPENER = keep
+        self.assertEqual(rec.seen, [])  # 연결을 하나도 안 열었다
+        for code, body in got:
+            self.assertEqual((code, body["error"]["code"]), (502, "fd_transport_refused"))
+            self.assertNotIn("t-secret", json.dumps(body, ensure_ascii=False))
+            self.assertNotIn("t-se", body["error"]["message"])
+        self.assertEqual(health, (502, {"ok": False, "fd": False, "fd_principal": "unknown", "fd_auth_mode": "unknown"}))
+
+    def test_loopback_http_and_https_still_go(self):
+        for url in ("http://127.0.0.1:7420", "http://localhost:7420", "http://[::1]:7420", "https://fd.example.internal:7420"):
+            rec = Recorder()
+            keep = self.with_fd(url, rec)
+            try:
+                code, _ = B.fd_get("/api/v1/projects")
+            finally:
+                B.fd_config, B.FD_OPENER = keep
+            self.assertEqual(code, 200, url)
+            self.assertEqual(rec.seen, [(url + "/api/v1/projects", "Bearer t-secret")], url)
+
+
+class Principal(unittest.TestCase):
+    """보드 /healthz 의 fd_principal · fd_auth_mode: 갈래 이름만(계정 이름 · 기기 id · 토큰 없음)."""
+
+    def test_principal_of(self):
+        for kind in ("device", "shared", "anonymous", "web", "bootstrap"):
+            self.assertEqual(B.principal_of(200, {"kind": kind, "login": "owner", "machine_id": "m1"}), kind)
+        self.assertEqual(B.principal_of(200, {"kind": "admin"}), "unknown")
+        self.assertEqual(B.principal_of(200, {}), "unknown")
+        self.assertEqual(B.principal_of(200, None), "unknown")
+        self.assertEqual(B.principal_of(401, {"error": {"code": "credential_revoked"}}), "rejected")
+        self.assertEqual(B.principal_of(401, None), "rejected")
+        for code in (403, 404, 500, 502, 503):  # 404 = whoami 가 없는 옛 서버, 502 = 보드 쪽 전송 실패 · 거절
+            self.assertEqual(B.principal_of(code, {"kind": "device"}), "unknown", code)
+
+    def test_auth_mode_of(self):
+        self.assertEqual(B.auth_mode_of({"auth_mode": "transition"}), "transition")
+        self.assertEqual(B.auth_mode_of({"auth_mode": "accounts"}), "accounts")
+        for body in ({}, {"auth_mode": "open"}, {"auth_mode": None}, None, []):
+            self.assertEqual(B.auth_mode_of(body), "unknown", body)
+
+
 class Embed(unittest.TestCase):
     def test_allowlist(self):
         ok = lambda u: B.embed_allowed(u, "tail0.ts.net", {8000})[0]
@@ -431,6 +519,71 @@ class Embed(unittest.TestCase):
         self.assertFalse(v["ok"])
         self.assertIn("리다이렉트", v["reason"])
         self.assertEqual(hits, ["/start"])  # /next 로 안 갔다
+
+
+class InstallReady(unittest.TestCase):
+    """install.sh 의 마지막 판정(BOARD_READY 의 fd= · 기기 토큰이 아니면 경고 또는 BOARD_INSTALL_FAILED). install.sh 는 launchd 를
+    건드리므로 통째로 돌리지 않는다 - 그 판정 덩이만 소스에서 잘라, 보드 /healthz 를 흉내 내는 curl 함수와 함께 bash 로 돌린다."""
+
+    START = "# 보드가 fd 를 누구로 읽는가"
+    END = 'owners=$owners fd=$principal"'
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(HERE, "install.sh")) as f:
+            src = f.read()
+        i, j = src.index(cls.START), src.index(cls.END) + len(cls.END)
+        cls.block = src[i:j]
+
+    def run_block(self, healthz, require=None):
+        import subprocess
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tempfile.gettempdir(), "FAKE_HZ": healthz}
+        if require is not None:
+            env["FD_BOARD_REQUIRE_DEVICE"] = require
+        script = ("set -euo pipefail\ncurl() { printf '%s' \"$FAKE_HZ\"; }\npy=" + sys.executable +
+                  "\nport=7430 lport=7431 label=L here=/x hosts= owners=1\n" + self.block + "\n")
+        p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+        return p.returncode, p.stdout, p.stderr
+
+    def hz(self, principal=None, mode=None):
+        d = {"ok": True, "fd": True}
+        if principal is not None:
+            d["fd_principal"] = principal
+        if mode is not None:
+            d["fd_auth_mode"] = mode
+        return json.dumps(d)
+
+    def test_device_is_ready_without_a_warning(self):
+        for mode in ("transition", "accounts"):
+            code, out, err = self.run_block(self.hz("device", mode), require="1")
+            self.assertEqual(code, 0, err)
+            self.assertTrue(out.strip().startswith("BOARD_READY ") and out.strip().endswith(" fd=device"), out)
+            self.assertEqual(err, "")
+
+    def test_shared_in_transition_warns_and_is_ready(self):
+        code, out, err = self.run_block(self.hz("shared", "transition"))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.strip().endswith(" fd=shared"), out)
+        self.assertIn("기기 토큰이 아니라 shared", err)
+        self.assertNotIn("BOARD_INSTALL_FAILED", err)
+
+    def test_not_device_fails_in_accounts_or_when_cutover_check_asks(self):
+        for principal, mode, require in (("shared", "accounts", None), ("rejected", "accounts", None), ("unknown", "accounts", "0"),
+                                         ("shared", "transition", "1"), ("anonymous", "transition", "1"), (None, None, "1")):
+            code, out, err = self.run_block(self.hz(principal, mode), require=require)
+            self.assertEqual(code, 1, (principal, mode, require))
+            self.assertNotIn("BOARD_READY", out, (principal, mode, require))
+            self.assertIn("BOARD_INSTALL_FAILED: 보드가 기기 토큰이 아니라 %s 로" % (principal or "unknown"), err)
+
+    def test_old_board_or_garbage_reads_unknown(self):
+        for body in (self.hz(), "not json", "[]", self.hz("device; rm -rf /", "accounts"), ""):
+            code, out, err = self.run_block(body)
+            if "accounts" in body:
+                self.assertEqual(code, 1, body)
+                continue
+            self.assertEqual(code, 0, (body, err))
+            self.assertTrue(out.strip().endswith(" fd=unknown"), (body, out))
+            self.assertIn("기기 토큰이 아니라 unknown", err)
 
 
 class Access(unittest.TestCase):
@@ -497,9 +650,12 @@ class Http(unittest.TestCase):
         c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
         c.request(method, path, body=body, headers={"Host": host, **{k.replace("_", "-"): v for k, v in h.items()}})
         r = c.getresponse()
-        r.read()
+        r.data = r.read()
         c.close()
         return r
+
+    def refusal(self, r):
+        return json.loads(r.data)["error"]["message"]
 
     def test_public_spoofed_loopback_host_gets_403_and_no_cookie(self):
         r = self.call(self.pub, "/")
@@ -517,6 +673,85 @@ class Http(unittest.TestCase):
         self.assertEqual(self.call(self.pub, "/api/config", **me).status, 403)
         self.assertEqual(self.call(self.pub, "/api/config", Cookie="fdboard=" + SECRET, **me).status, 200)
         self.assertEqual(self.call(self.pub, "/", Host="evil.example:7430", **me).status, 421)
+
+    def test_second_login_is_refused_even_with_a_valid_cookie(self):
+        """운영 절차 「둘째 사람 확인」 의 시험판. 같은 허용 파일(owner_logins)로 소유자 + 쿠키는 통하고, 둘째 로그인은 **유효한 쿠키를
+        들고도** 모든 경로에서 403 이다 - 쿠키가 없어서 난 403(소유자 + 쿠키 없음)과 까닭으로 가른다."""
+        with tempfile.TemporaryDirectory() as root:
+            shot = os.path.join(root, "shot.png")
+            with open(shot, "wb") as f:
+                f.write(b"png")
+            keep = B.FILE_ROOTS, B.ROOT_PREFIXES
+            B.FILE_ROOTS, B.ROOT_PREFIXES = B.roots_of(root)
+            try:
+                file_path = "/file?path=" + urllib.parse.quote(shot)
+                owner = {"Tailscale_User_Login": OWNER, "Cookie": "fdboard=" + SECRET}
+                self.assertEqual(self.call(self.pub, "/", **owner).status, 200)
+                r = self.call(self.pub, file_path, **owner)
+                self.assertEqual((r.status, r.data), (200, b"png"))
+                no_cookie = self.call(self.pub, file_path, Tailscale_User_Login=OWNER)
+                self.assertEqual(no_cookie.status, 403)
+                self.assertIn("쿠키", self.refusal(no_cookie))  # 쿠키가 없어서 난 403 의 까닭
+                second = {"Tailscale_User_Login": SECOND, "Cookie": "fdboard=" + SECRET}
+                for path in ("/", "/healthz", file_path, "/api/config"):
+                    for h in (second, {"Tailscale_User_Login": SECOND}):  # 유효한 쿠키를 들고도 · 쿠키 없이도
+                        r = self.call(self.pub, path, **h)
+                        self.assertEqual(r.status, 403, (path, h))
+                        self.assertIn("소유자", self.refusal(r), (path, h))
+                        self.assertNotIn("쿠키", self.refusal(r), (path, h))
+                        self.assertIsNone(r.getheader("Set-Cookie"))
+                        self.assertNotIn(b"png", r.data)
+            finally:
+                B.FILE_ROOTS, B.ROOT_PREFIXES = keep
+
+    def test_healthz_says_which_principal_reads_fd(self):
+        """보드 /healthz 의 fd_principal · fd_auth_mode 는 실제 fd 응답(/healthz · whoami)에서 온다. whoami 는 fd /healthz 가 200 일
+        때만 묻는다. 본문에 계정 이름 · 기기 id · 토큰이 없다."""
+        import http.server
+        import threading
+        state = {"health": 200, "whoami": (200, {"kind": "device", "login": "owner", "machine_id": "m-1", "machine_name": "mac"})}
+        seen = []
+
+        class Fd(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                code, body = (state["health"], {"ok": state["health"] == 200, "auth_mode": "accounts"}) \
+                    if self.path == "/healthz" else state["whoami"]
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        fd = http.server.HTTPServer(("127.0.0.1", 0), Fd)
+        threading.Thread(target=fd.serve_forever, daemon=True).start()
+        keep = B.fd_config
+        B.fd_config = lambda: ("http://127.0.0.1:%d" % fd.server_port, "t-device-secret")
+        try:
+            r = self.call(self.loc, "/healthz")
+            self.assertEqual(r.status, 200)
+            self.assertEqual(json.loads(r.data), {"ok": True, "fd": True, "fd_principal": "device", "fd_auth_mode": "accounts"})
+            for leak in (b"t-device", b"owner", b"m-1", b"mac"):
+                self.assertNotIn(leak, r.data)
+            self.assertEqual(seen, [("/healthz", "Bearer t-device-secret"), ("/api/v1/whoami", "Bearer t-device-secret")])
+            state["whoami"] = (401, {"error": {"code": "credential_revoked"}})
+            self.assertEqual(json.loads(self.call(self.loc, "/healthz").data)["fd_principal"], "rejected")
+            state["whoami"] = (404, {"error": {"code": "not_found"}})
+            self.assertEqual(json.loads(self.call(self.loc, "/healthz").data)["fd_principal"], "unknown")
+            state["health"] = 503
+            del seen[:]
+            r = self.call(self.loc, "/healthz")
+            self.assertEqual(r.status, 502)
+            self.assertEqual(json.loads(r.data)["fd_principal"], "unknown")
+            self.assertEqual([p for p, _ in seen], ["/healthz"])  # fd 가 아프면 whoami 를 안 묻는다
+        finally:
+            B.fd_config = keep
+            fd.shutdown()
+            fd.server_close()
 
     def test_public_embed_same_origin(self):
         me = {"Tailscale_User_Login": OWNER, "Cookie": "fdboard=" + SECRET}

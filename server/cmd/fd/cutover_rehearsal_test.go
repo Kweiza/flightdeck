@@ -1,0 +1,64 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/model"
+)
+
+// TestCutoverRehearsalReplaysTheOldWriteExactlyOnce 는 README 「계정 단계로 옮기기」의 실패 리허설이다.
+//
+// 다시 열지 않은 세션(공용 토큰으로 도는 옛 MCP)이 서버가 내려간 사이 판단 한 건을 쌓는다. 서버가 accounts 로 다시 뜨면 그 줄의
+// 재생은 401 이고, 줄은 횟수 · 격리 없이 남아 fd doctor 가 센다 - 전환은 여기서 멈춘다(아웃박스 0 이 아니다). 명시적
+// FD_AUTH=transition 으로 되돌리면 같은 공용 토큰의 다음 재생이 그 줄을 보낸다. 재생을 두 번 돌려도 원장의 판단은 한 건이다
+// (같은 주체 · 같은 멱등 키).
+func TestCutoverRehearsalReplaysTheOldWriteExactlyOnce(t *testing.T) {
+	withTimeBudget(t, degradeBudget)
+	const shared = "shared-token-for-the-cutover-rehearsal"
+	h := newHarnessAuth(t, shared)
+	old := map[string]string{}
+	for k, v := range h.env {
+		old[k] = v
+	}
+	old["FD_TOKEN"] = shared
+	run := func(what string, args ...string) string {
+		t.Helper()
+		code, out := h.runEnv(old, "", args...)
+		if code != 0 {
+			t.Fatalf("%s 가 실패했다(%d): %s", what, code, out)
+		}
+		return out
+	}
+	decisions := func() int { return len(h.judgments(model.JudgmentDecision)) }
+
+	run("세션 열기", "open")
+	h.down()
+	mustContain(t, "내려간 사이의 note", run("내려간 사이의 note", "note", "--kind", "decision", "--body", "옛 세션이 남긴 판단"), "아웃박스에 쌓았다")
+
+	h.mode = auth.ModeAccounts
+	h.up()
+	for i := 0; i < maxReplayTries+1; i++ {
+		h.runEnv(old, "", "status") // 재생은 401 이다 - status 의 종료코드는 이 시험의 축이 아니다
+	}
+	if n := decisions(); n != 0 {
+		t.Fatalf("accounts 서버가 공용 토큰의 줄을 받았다(판단 %d건)", n)
+	}
+	mustContain(t, "좁힌 뒤 doctor", run("좁힌 뒤 doctor", "doctor"), "아웃박스 대기 1건")
+	if rej, err := newOutbox(envOf(old), h.home).Rejected(); err != nil || len(rej) != 0 {
+		t.Fatalf("401 로 남아야 할 줄이 격리됐다: %d건 (err=%v)", len(rej), err)
+	}
+
+	h.down()
+	h.mode = auth.ModeTransition
+	h.up()
+	run("되돌린 뒤 첫 재생", "status")
+	run("되돌린 뒤 둘째 재생", "status")
+	if n := decisions(); n != 1 {
+		t.Fatalf("되돌린 뒤 판단이 %d건이다 - 옛 자격증명으로 정확히 한 번 재생해야 한다", n)
+	}
+	if out := run("되돌린 뒤 doctor", "doctor"); !strings.Contains(out, "아웃박스 대기 0건") {
+		t.Fatalf("되돌린 뒤에도 아웃박스가 남았다:\n%s", out)
+	}
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 보드를 이 맥의 launchd 서비스로 올린다(다시 부르면 새 설정 · 새 경로로 다시 올린다).
 #
-#   board/install.sh            plist 를 쓰고 bootout → bootstrap, /healthz 가 200 이면 BOARD_READY 한 줄
+#   board/install.sh            plist 를 쓰고 bootout → bootstrap, /healthz 가 200 이면 BOARD_READY 한 줄(끝 칸 fd= 는 보드가 fd 를 읽는 주체)
 #   board/install.sh --print    plist 만 stdout 으로(아무것도 안 바꾼다)
 #   board/install.sh --uninstall
 #
@@ -13,6 +13,8 @@
 #   BOARD_OWNER_LOGIN: 접근 설정 파일이 새로 생길 때 넣을 소유자 tailnet 로그인(없으면 이 기계 tailscale 사용자).
 #     로그인 · 비밀은 저장소 밖 0600 파일에만 쓰고 화면에 찍지 않는다.
 #   BOARD_LABEL(com.<사용자>.flightdeck-board) · BOARD_PYTHON(/usr/bin/python3)
+#   FD_BOARD_REQUIRE_DEVICE=1: 전환 점검. 보드가 fd 를 기기 토큰(fd login)으로 읽지 않으면 BOARD_READY 를 내지 않는다
+#     (plist 에는 안 적는다 - 이 설치 한 번의 점검이다). fd 가 계정 단계(accounts)면 이 변수 없이도 그렇다.
 #
 # tailscale serve 는 건드리지 않는다(공유 설정). 경로가 없으면 칠 명령만 알려 준다.
 set -euo pipefail
@@ -133,7 +135,28 @@ for p in "$port" "$lport"; do
     exit 1
   fi
 done
-echo "BOARD_READY http://127.0.0.1:$port local=http://127.0.0.1:$lport label=$label board=$here/board.py hosts=${hosts:-(루프백만)} owners=$owners"
+# 보드가 fd 를 누구로 읽는가(/healthz 의 fd_principal · fd_auth_mode, 갈래 이름만). 옛 board.py 면 칸이 없어 unknown 이다.
+fdinfo="$(curl -s "http://127.0.0.1:$lport/healthz" | "$py" -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    d = {}
+d = d if isinstance(d, dict) else {}
+p, m = d.get("fd_principal"), d.get("fd_auth_mode")
+print(p if p in ("device", "shared", "anonymous", "web", "bootstrap", "rejected") else "unknown",
+      m if m in ("transition", "accounts") else "unknown")' 2>/dev/null || true)"
+principal="${fdinfo%% *}"; principal="${principal:-unknown}"
+fdmode="${fdinfo##* }"; fdmode="${fdmode:-unknown}"
+if [ "$principal" != "device" ]; then
+  why="보드가 기기 토큰이 아니라 $principal 로 fd 를 읽는다 - 이 기기에서 fd login 뒤 다시 돌린다(fd 인증 단계 $fdmode)"
+  if [ "$fdmode" = "accounts" ] || [ "${FD_BOARD_REQUIRE_DEVICE:-}" = "1" ]; then
+    echo "BOARD_INSTALL_FAILED: $why" >&2
+    exit 1
+  fi
+  echo "주의: $why. 계정 단계(accounts)로 좁히면 보드의 fd 호출은 401 이다" >&2
+fi
+echo "BOARD_READY http://127.0.0.1:$port local=http://127.0.0.1:$lport label=$label board=$here/board.py hosts=${hosts:-(루프백만)} owners=$owners fd=$principal"
 if [ -n "$hosts" ] && command -v tailscale >/dev/null 2>&1; then
   ts_port="${hosts##*:}"
   # pipefail 아래서 grep -q 가 먼저 끝나면 앞 명령이 SIGPIPE 로 져서 「없음」으로 읽힌다: 먼저 받아 둔다.

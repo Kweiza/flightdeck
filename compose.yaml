@@ -150,7 +150,8 @@ services:
       # 만들어 FD_TOKEN="$(cat ~/.flightdeck/token)" 로 싣는다.
       FD_TOKEN: "${FD_TOKEN:-}"
       # 인증 단계. 비면 transition(FD_TOKEN 과 기기 토큰을 함께 받는다) - 각 기기가 fd login 을 마친 뒤
-      # accounts 로 좁힌다(DESIGN 「REST `/api/v1/` — 정본」). 오타는 기동 오류다.
+      # accounts 로 좁힌다(README 「계정 단계로 옮기기」). 오타는 기동 오류다. 한 번 accounts 로 띄운 원장은 그 뒤 빈 값으로
+      # 뜨지 않는다 - 되돌리기는 명시적인 FD_AUTH=transition 뿐이다(선택 파일에 적어 두면 새 셸 · 갱신도 같은 단계로 뜬다).
       FD_AUTH: "${FD_AUTH:-}"
       # 전송 정책. 비면 평문(앞에서 TLS 를 끝내는 지금 배포). proxy 면 FD_TRUSTED_PROXY 의 CIDR 에서 온 연결만 받는다.
       # files 는 인증서 파일을 컨테이너에 마운트해야 한다(FD_TLS_CERT · FD_TLS_KEY 는 컨테이너 안 경로다).

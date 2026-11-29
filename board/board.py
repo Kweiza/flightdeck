@@ -495,14 +495,22 @@ def cookie_ok(header, secret):
     return False
 
 
+def loopback_host(host):
+    """이 맥 자신인가(fd 클라이언트의 IsLoopbackHost 와 같은 규칙): 이름은 localhost 하나, 주소는 127.0.0.0/8 · ::1(IPv4 사상 포함)."""
+    h = (host or "").strip().lower().rstrip(".").strip("[]")
+    if h == "localhost":
+        return True
+    try:
+        a = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    return (getattr(a, "ipv4_mapped", None) or a).is_loopback
+
+
 def check_bind(addr):
     """보드는 루프백에만 묶는다. 바깥 주소에 열면 Tailscale-User-Login 을 누구나 위조할 수 있다."""
-    try:
-        if ipaddress.ip_address(addr).is_loopback:
-            return
-    except ValueError:
-        if addr == "localhost":
-            return
+    if loopback_host(addr):
+        return
     raise SystemExit("BOARD_BIND_REFUSED: BOARD_ADDR=%s 는 루프백이 아님. 보드는 127.0.0.1 에만 열고 "
                      "바깥에는 tailscale serve 로만 낸다" % addr)
 
@@ -697,6 +705,28 @@ def fd_config():
 FD_OPENER = urllib.request.build_opener(NoRedirect)  # fd 호출도 리다이렉트를 안 따른다 - Authorization 이 다른 곳으로 따라가지 않게
 
 
+def transport_refusal(url):
+    """'' 이면 보내도 된다, 아니면 거절 까닭. 순수 함수. fd 로 가는 요청 전부(fd_call 하나: /api/* · /healthz · whoami)가 연결을
+    열기 전에 이 판정을 지난다: https 는 어디든, http 는 루프백만. 루프백 밖 평문 http 는 Authorization(기기 토큰 · 공용 토큰)과
+    본문을 망에 그대로 싣는다. 리다이렉트 막기(NoRedirect)는 첫 요청의 머리를 지키지 못한다. 토큰 유무와 무관하게 막는다(토큰
+    없는 요청도 루프백 밖에서는 통하지 않는다 - 서버의 무인증 통과는 루프백 직접 연결뿐이다). 까닭에는 체계 · 호스트 · 포트만 싣는다."""
+    try:
+        u = urllib.parse.urlsplit((url or "").strip())
+        host = u.hostname
+        u.port  # 잘못된 포트는 여기서 ValueError
+    except ValueError:
+        return "fd 주소를 못 읽음 - https://<호스트>:<포트> 꼴로 적는다"
+    scheme = (u.scheme or "").lower()
+    if not host:
+        return "fd 주소에 호스트가 없음 - https://<호스트>:<포트> 꼴로 적는다"
+    if scheme == "https" or (scheme == "http" and loopback_host(host)):
+        return ""
+    if scheme == "http":
+        return ("루프백 밖 평문 http(%s)로는 fd 에 보내지 않음 - 토큰이 망에 그대로 실린다. fd 서버를 https 로 열고 "
+                "fd 설정의 주소를 https:// 로 고친다" % origin_of(url))
+    return "모르는 주소 체계(%s) - fd 주소는 http(루프백) · https 만" % scheme[:20]
+
+
 def fd_call(method, path, body=None, **query):
     try:
         base, token = fd_config()
@@ -704,6 +734,9 @@ def fd_call(method, path, body=None, **query):
         return 502, {"error": {"code": "fd_unconfigured",
                                "message": "fd 주소 · 토큰을 못 읽음(%s, 또는 환경 FD_URL · FD_TOKEN): %s" % (CONFIG, e)}}
     url = base + path + ("?" + urllib.parse.urlencode(query, doseq=True) if query else "")  # 목록 값은 되풀이 인자
+    why = transport_refusal(url)
+    if why:  # 머리(Authorization)를 만들기 전, 연결을 열기 전
+        return 502, {"error": {"code": "fd_transport_refused", "message": why}}
     headers = {"Authorization": "Bearer " + token} if token else {}
     data = None
     if body is not None:
@@ -733,6 +766,37 @@ def fd_get(path, **query):
 
 def fd_post(path, body):
     return fd_call("POST", path, body)
+
+
+PRINCIPAL_KINDS = ("device", "shared", "anonymous", "web", "bootstrap")  # fd 의 auth.Kind 전부
+AUTH_MODES = ("transition", "accounts")
+
+
+def principal_of(code, body):
+    """fd GET /api/v1/whoami 의 답을 보드가 fd 를 읽는 주체 하나로. 순수 함수. 200 이면 그 kind(모르는 값은 unknown), 401 이면
+    rejected(fd 가 이 자격증명을 거절했다), 그 밖(404 = whoami 가 없는 옛 서버 · 5xx · 전송 실패 · 거절)은 unknown. 계정 이름 ·
+    기기 id 는 옮기지 않는다."""
+    if code == 401:
+        return "rejected"
+    if code == 200 and isinstance(body, dict) and body.get("kind") in PRINCIPAL_KINDS:
+        return body["kind"]
+    return "unknown"
+
+
+def auth_mode_of(body):
+    """fd /healthz 의 auth_mode(transition · accounts). 없거나(0.56 이하) 못 읽으면 unknown. 순수 함수."""
+    v = body.get("auth_mode") if isinstance(body, dict) else None
+    return v if v in AUTH_MODES else "unknown"
+
+
+def health_of():
+    """(상태, 본문) 보드 /healthz. fd /healthz 가 200 일 때만 whoami 를 묻는다(같은 fd_call, 같은 자격증명). 본문에는 갈래 이름만
+    싣는다: fd_principal(principal_of) · fd_auth_mode(auth_mode_of). install.sh 의 BOARD_READY 의 fd= 가 이것을 읽는다."""
+    code, body = fd_get("/healthz")
+    ok = code == 200
+    principal = principal_of(*fd_get("/api/v1/whoami")) if ok else "unknown"
+    fd_ok = body.get("ok", False) if isinstance(body, dict) else False
+    return (200 if ok else 502), {"ok": ok, "fd": fd_ok, "fd_principal": principal, "fd_auth_mode": auth_mode_of(body)}
 
 
 def drop_inbox(session_id, sock):
@@ -1117,8 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
             cookie = "%s=%s; HttpOnly; SameSite=Strict; Path=/" % (COOKIE, AUTH["secret"])  # 신원 검사(gate) 뒤에만
             return self.send(200, page, "text/html; charset=utf-8", extra={"Set-Cookie": cookie})
         if path == "/healthz":
-            code, body = fd_get("/healthz")
-            return self.send(200 if code == 200 else 502, {"ok": code == 200, "fd": body.get("ok", False)})
+            return self.send(*health_of())
         if path == "/api/config":
             return self.send(200, {"default_project": DEFAULT_PROJECT})
         if path == "/api/links":

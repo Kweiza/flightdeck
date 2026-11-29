@@ -100,7 +100,10 @@ curl -s localhost:7420/healthz
 > 1·2 단계는 `/fd-setup` 스킬이 대신 해 준다 — 이 머신이 서버인지 클라이언트인지 묻고,
 > 없는 것만 승인받아 설치한다.
 
-- **서버가 다른 머신이면** 세션 쪽에 `FD_URL=https://<서버>:7420` 과 `FD_TOKEN`(서버의 `~/.flightdeck/token` 값, 기기 토큰이면 `fd login`)을 준다.
+- **서버가 다른 머신이면** 기기마다 `fd login https://<서버>:7420` 으로 기기 토큰을 받는다(계정이 있는 서버, 아래 「계정 단계로 옮기기」).
+  계정이 아직 없는 전환 단계 서버면 공용 토큰을 표준 입력으로 준다:
+  `read -rs T; printf '%s\n' "$T" | fd setup --url https://<서버>:7420 --token -; unset T`(서버의 `~/.flightdeck/token` 값을 붙여 넣고
+  Enter, 화면에 안 보인다). 셸 설정에 `FD_TOKEN` 을 두지 않는다 - 환경 값은 저장한 기기 토큰보다 먼저라 `fd login` 뒤에도 공용 토큰으로 간다.
   토큰은 평문 `http` 로 루프백 밖에 안 나간다 - 서버를 `FD_TLS=files` · `proxy` 로 열거나, 망 자체를 믿으면 `FD_INSECURE_HTTP=1`.
   **토큰을 바꾸기 전에 아웃박스를 비운다**(`fd doctor` 가 남은 건수를 낸다). 멱등 키는 주체마다 따로라, 옛 토큰으로 닿았는데
   답을 못 받은 판단을 새 토큰이 다시 보내면 두 번 남는다. `fd setup --token` · `--url` 은 저장 전에 지금 자격증명으로 먼저 보내고, 그래도
@@ -179,7 +182,9 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 
 | 변수 | 쪽 | 뜻 |
 |---|---|---|
-| `FD_TOKEN` | 서버 · 세션 | 인증 토큰(공용 토큰). 비었고 `FD_AUTH` 가 `accounts` 가 아니면 루프백 밖에서 듣는 서버는 기동을 거절한다 - 루프백에 묶은 서버만 인증 없이 뜨고 `/healthz` 가 그 사실을 알린다 |
+| `FD_TOKEN` | 서버 · 세션 | 공용 토큰. 전환 단계(`transition`)에서는 기기 토큰과 함께 통하고, 계정 단계(`accounts`)에서는 관리자가 0명일 때 첫 관리자를 만드는 데만 통한다. 비었고 `FD_AUTH` 가 `accounts` 가 아니면 루프백 밖에서 듣는 서버는 기동을 거절한다 - 루프백에 묶은 서버만 인증 없이 뜨고 `/healthz` 가 그 사실을 알린다. 세션 쪽 환경 값은 저장한 기기 토큰보다 먼저다 |
+| `FD_AUTH` | 서버 | 인증 단계. 비거나 `transition` 이면 공용 토큰과 기기 토큰 · 화면 로그인을 함께 받고, `accounts` 면 기기 토큰 · 화면 로그인만 받는다. 한 번 `accounts` 로 띄운 원장은 그 뒤 빈 값으로 뜨지 않는다 - 되돌리기는 명시적인 `transition` 뿐이다(아래 「계정 단계로 옮기기」) |
+| `FD_TLS` | 서버 | 전송. 비면 평문, `files` 는 서버가 `FD_TLS_CERT` · `FD_TLS_KEY`(컨테이너 안 경로)로 직접 TLS 로 듣고, `proxy` 는 앞의 프록시가 TLS 를 끝내며 서버는 `FD_TRUSTED_PROXY`(CIDR 목록)와 루프백에서 온 연결만 받는다. 루프백 밖 평문은 `accounts` 에서 기동을 거절한다 |
 | `FD_REPOS` | 서버 | 저장소가 있는 자리(기본 `$HOME`). 파생의 전부가 여기서 나온다 — **갱신할 때 잃지 마라** |
 | `FD_REPOS2`–`FD_REPOS4` | 서버 | 저장소가 여러 트리에 흩어져 있을 때 추가 마운트 |
 | `FD_UID` · `FD_GID` | 서버 | 호스트 사용자 id(기본 1000) |
@@ -255,6 +260,172 @@ fd logout                                    # 서버에서 이 기기를 철회
 꼬리, Stop 처방이 1차 범위다. 번역표(`server/internal/lang/catalog.go`)에 없는 줄은 **줄째 한국어로**
 남는다(반쪽 번역을 안 낸다). 로그인 화면은 머리 · 안내 · 칸 이름만 옮긴다. `fd doctor` · 계정 화면(가입 · 암호 정하기 · 기기 승인 · 관리) ·
 드문 진단 문구는 아직 한국어다.
+
+## 계정 단계로 옮기기
+
+전환 단계(`FD_AUTH` 가 비었거나 `transition`)의 서버는 공용 토큰(`FD_TOKEN`)과 기기 토큰 · 화면 로그인을 함께 받는다. 계정
+단계(`accounts`)는 기기 토큰 · 화면 로그인만 받고, `FD_TOKEN` 은 관리자가 0명일 때 첫 관리자를 만드는 데만 쓴다. 순서는 **모든
+기기가 기기 토큰으로 붙은 것을 확인하고, 좁히고, 공용 토큰을 바꾼 뒤에 둘째 사람을 초대한다**이다. 거꾸로 가면 다시 열지 않은
+세션이 공용 토큰으로 쓴 줄이 401 로 아웃박스에 남는다. 아래 명령은 토큰 값을 화면 · 명령줄 인자에 싣지 않는다.
+
+**전제.** 서버와 모든 기기의 플러그인이 0.62 이상이다(`/fd-update`, 기기마다 플러그인 갱신) - 가입 · 기기 승인 · 관리 화면과
+`fd login` 이 그 판부터다. 보드의 `fd=` 칸, `fd doctor` 의 「주체별 요청 수」, 좁힌 원장의 기동 판정(아래 6), 기기 토큰을 덮는
+`fd setup --token*` 의 거절은 이 절이 실린 판부터다 - 옛 판 서버면 `fd doctor` 가 「서버가 안 낸다(옛 판)」를, 옛 판 보드면
+`fd=unknown` 을 낸다. 서버 `/healthz` 가 `"auth_mode":"transition"` 이다. 아래의 `fdc` · `fdwhere` 는 「Postgres 로 띄우기」 준비
+5 의 셸 함수다(SQLite 원장의 컨테이너에도 그대로 쓴다). 선택 파일은 `/etc/flightdeck/compose.env` 다 - SQLite 원장이라 없으면
+준비 2 의 첫 디렉토리(`/etc/flightdeck`)를 만들고 그 안에 새로 쓴다. 꺼 둔 파일(`.off`)만 있으면 업그레이드 도중이다 - 그것부터
+끝낸다.
+
+**1. 전송과 주소(컨테이너).** 컨테이너는 모든 인터페이스(`:7420`)에서 들어서, 평문 그대로는 `accounts` 로 뜨지 않는다(기동이
+사유와 함께 선다). 앞의 리버스 프록시가 TLS 를 끝내는 배치면 `FD_TLS=proxy` 로 연다. 먼저 각 기기(서버 호스트 포함)가 프록시의
+`https` 주소로 붙게 한다 - `proxy` 는 헬스체크 밖의 모든 요청에 프록시가 덮어쓴 `X-Forwarded-Proto: https` 를 요구해서, 서버
+호스트의 세션도 루프백 평문 주소로는 403 `transport_refused` 다. 그 주소로 붙지 않는 기기는 공용 토큰과 함께 옮긴다(주소만 바꾸면
+공용 칸이 새 주소로 안 따라간다). 예의 주소를 그 프록시 주소로 바꿔 친다:
+
+```bash
+read -rs T; printf '%s\n' "$T" | fd setup --url https://fd.example.internal:7420 --token -; unset T
+```
+
+그 뒤 쓰기를 멈춘 때 선택 파일에 `FD_TLS=proxy` 와 `FD_TRUSTED_PROXY=<CIDR>`(프록시가 붙어 오는 주소 - 호스트의 프록시도
+컨테이너에는 Docker 브리지의 게이트웨이 주소로 보인다)를 적고 `fdwhere && (cd "$w" && fdc -p "$p" up -d --build)` 로 다시 띄운다.
+각 기기 `fd whoami` 가 그대로 답하면 된 것이고, 403 `transport_refused` 면 신뢰 CIDR 이나 프록시의 머리 덮어쓰기를 고친다. 서버가
+직접 TLS 로 들으려면 `FD_TLS=files`(`FD_TLS_CERT` · `FD_TLS_KEY` 는 컨테이너 안 경로라 마운트가 따로 있어야 한다)다 - 그 재기동
+뒤에는 평문 주소가 안 닿으므로, 먼저 각 기기의 아웃박스를 비우고(5 의 `fd status` · `fd doctor`) 재기동 뒤에 주소를 옮긴다.
+컨테이너 밖에서 `fd serve --addr 127.0.0.1:7420` 으로 띄운 서버는 루프백 평문이라 이 단계가 없다.
+
+**2. 소유자 계정.** 옛 판에서 올린 원장이면 관리자 `owner`(암호 없음)가 이미 있다. 서버 호스트에서 로그인 코드를 한 번 낸다:
+
+```bash
+docker exec flightdeck fd admin recover owner
+```
+
+빈 원장으로 새로 띄웠으면 서버 호스트에서 `fd admin bootstrap --login <이름>` 이 첫 관리자를 만들고 코드를 낸다(이 머신의 공용
+토큰으로 친다 - 관리자가 0명일 때만 통한다). 어느 쪽이든 그 코드(한 번 · 1시간)를 브라우저 `<서버 주소>/login` 에 넣고, `/admin`
+에서 자기 계정의 암호 재설정 링크를 내 열어 암호를 정한다.
+
+**3. 각 기기(서버 호스트 포함)에서 기기 토큰을 받는다.**
+
+```bash
+fd login
+fd whoami
+```
+
+터미널에 뜬 코드를 브라우저 `<서버 주소>/device` 에 친다. `fd whoami` 가 `주체 device · 계정 <이름>` 을 내면 받은 것이다. 그 뒤
+순서대로 한다.
+
+- **클라이언트 환경의 `FD_TOKEN` 을 먼저 지운다.** 셸 설정 · Claude Code 설정의 env 따위에 `FD_TOKEN` 이 있으면 뺀다. 환경 값은
+  저장한 기기 토큰보다 먼저라, 남기면 그 환경에서 뜬 것은 모두 공용 토큰으로 간다(`fd whoami` 의 `토큰` 줄이 어디서 읽었는지
+  낸다, `fd setup` 도 경고한다).
+- **그 기기의 Claude Code 창을 모두 닫고 다시 연다.** MCP 서버는 뜰 때 자격증명을 읽는다 - 열려 있던 창의 MCP 는 창을 닫을 때까지
+  공용 토큰으로 쓴다.
+- **다시 연 창 안에서 확인한다.** 그 세션의 셸로 `fd whoami` 를 쳐 서버 · 계정 · 기기가 기대한 것인지 본다(세션의 셸과 MCP 는 같은
+  환경을 물려받는다). `fd setup` 의 `인증` 줄이 `기기 토큰 · 계정 …` 이다.
+- 기기 토큰을 받은 뒤에는 `fd setup --token*` 으로 공용 토큰을 다시 넣지 않는다. 이 판은 거절하고, 그 전 판은 기기 토큰을 덮는다.
+
+**4. 보드(쓰는 기기만).** 지금 판 플러그인 자리에서 `FD_BOARD_REQUIRE_DEVICE=1 board/install.sh` 로 다시 부른다. 보드가 fd 를
+기기 토큰으로 읽지 않으면 `BOARD_READY` 대신 `BOARD_INSTALL_FAILED` 로 선다. `BOARD_READY` 의 `board=` 가 그 판 자리이고
+`fd=device` 면 된 것이다. 뒤의 확인은 그 줄의 `local=` 주소로 한다(`<local=>/healthz` 의 `fd_principal` · `fd_auth_mode`).
+
+**5. 교체 전.** 쓰기를 멈춘다 - 새 일을 시작하지 않고, 도는 세션은 일을 끝내게 둔다. 그리고 각 기기에서:
+
+```bash
+fd status
+fd doctor
+```
+
+`fd status` 가 아웃박스를 지금 자격증명으로 재생하고, `fd doctor` 의 `아웃박스 대기` 가 0건이어야 한다. 대기가 있으면 그 아래
+줄을 읽는다 - 양수라고 모두 공용 토큰의 줄은 아니다. 「다른 자격증명(서버 · 토큰)으로 쌓여 자동 재생하지 않는다」 는 줄이면
+다시 열지 않은 창(공용 토큰)이 쌓은 것이다. 옛 자격증명이 아직 통하는 지금, 그 기기에서 공용 토큰으로 한 번 재생한다(값을
+붙여 넣고 Enter, 화면에 안 보인다):
+
+```bash
+(printf 'FD_TOKEN: ' >&2; read -rs FD_TOKEN; echo >&2; export FD_TOKEN; fd status >/dev/null; fd doctor)
+```
+
+같은 묶음의 줄은 멱등 키가 같아 두 번 보내도 한 건이다. 그 밖의 대기(서버에 못 닿았다 · 복구 대기)는 `fd doctor` 가 내는
+처방대로 비운다. 서버 쪽 보조로, 한 기기에서 `fd doctor` 의 `주체별 요청 수` 를 몇 분 사이를 두고 두 번 잰다. `shared` ·
+`anonymous` 가 늘지 않아야 한다(서버가 뜬 뒤의 누적이고, `fd doctor` 자신도 한 번씩 센다). 늘면 아직 공용 토큰으로 오는 것이
+있다(다시 안 연 창, 환경 `FD_TOKEN`, 옛 보드, 스크립트). **계수 0은 쉬는 옛 MCP 까지 증명하지 않는다** - 그 사이에 안 불렀을
+뿐일 수 있다. 그래서 3 의 창 다시 열기가 본 절차이고 이 수는 보조다.
+
+**6. 좁힌다.** 선택 파일에 `FD_AUTH=accounts` 한 줄을 둔다(이미 `FD_AUTH=` 줄이 있으면 그 줄을 고친다). 그리고 다시 띄운다 -
+`unset FD_AUTH` 는 `fdwhere` 가 읽어 둔 지금 값(빈 값)을 지워 선택 파일이 정하게 한다:
+
+```bash
+fdwhere && unset FD_AUTH && (cd "$w" && fdc -p "$p" up -d --build)
+```
+
+컨테이너 밖 `fd serve` 면 기동 명령에 `FD_AUTH=accounts` 를 더한다. 서버 주소의 `/healthz` 가 `"auth_mode":"accounts"` 면
+좁혀졌다. 이 기동이 원장에 「계정 단계로 올렸다」 표지를 남긴다. 그 뒤 이 원장은 `FD_AUTH` 없이(빈 값도) 뜨지 않는다 - 기동이
+사유를 내고 선다(컨테이너는 재시작을 되풀이하고 `docker logs flightdeck` 이 사유를 낸다). 새 셸 · `fd setup` 의 기동 안내 · 손
+compose up 처럼 `FD_AUTH` 를 안 넘기는 길이 조용히 전환 단계로(공용 토큰이 다시 통하게) 여는 것을 막는다. 되돌리기는 명시적인
+`FD_AUTH=transition` 뿐이다(아래 「되돌리기」). 이 표지를 모르는 옛 판 이미지로 띄우면 표지를 안 본다 - 판을 내릴 때는
+`FD_AUTH=accounts` 를 함께 준다.
+
+좁힌 뒤 각 기기에서 다시 잰다: `fd whoami` 가 그대로 `주체 device`, `fd status` 뒤 `fd doctor` 의 아웃박스 대기가 0건, 보드
+`<local=>/healthz` 의 `fd_principal` 이 `device` · `fd_auth_mode` 가 `accounts`. **0건이 아니면 7 로 가지 않는다.** 재기동
+사이에 다시 열지 않은 세션이 쌓은 줄이다 - 401 로 남을 뿐 잃지도 격리되지도 않는다. 명시적으로 되돌리고(「되돌리기」), 5 의
+공용 토큰 재생으로 그 줄을 한 번 보내고, 그 창을 다시 연 뒤 6 을 다시 한다.
+
+**7. 공용 토큰을 바꾼다.** 옛 값은 확인(8)이 끝날 때까지 옆 파일에 둔다. 새 값은 서버 기동 명령에만 넘긴다 - `unset FD_TOKEN`
+이면 `fdc` 가 서버 토큰 파일을 읽는다:
+
+```bash
+(umask 077 && cp ~/.flightdeck/token ~/.flightdeck/token.old && openssl rand -hex 32 > ~/.flightdeck/token.new && mv ~/.flightdeck/token.new ~/.flightdeck/token)
+fdwhere && unset FD_AUTH FD_TOKEN && (cd "$w" && fdc -p "$p" up -d --build)
+```
+
+컨테이너 밖 `fd serve` 면 `FD_AUTH=accounts FD_TOKEN="$(cat ~/.flightdeck/token)"` 로 다시 띄운다. 각 기기 `config.json` 의 공용
+칸에 남은 옛 값은 이제 어디서도 안 통한다(지우지 않아도 된다 - 기기는 기기 토큰으로 간다).
+
+**8. 교체 후 확인.** 새 셸(터미널을 새로 연다)에서 선택 파일만으로 다시 띄워도 `accounts` 로 뜨는지 본다. 줄이 빠졌으면 서버가
+기동을 거절한다 - 어느 쪽도 전환 단계로 열리지 않는다:
+
+```bash
+fdwhere && unset FD_AUTH FD_TOKEN && (cd "$w" && fdc -p "$p" up -d --build --force-recreate --no-deps flightdeck)
+```
+
+그리고 서버 호스트에서 보호 API 에 네 자격증명을 대 본다. 먼저 `u` 에 서버 주소를 둔다(예 `u=https://fd.example.internal:7420`,
+`files` 의 인증서를 시스템이 안 믿으면 curl 에 `--cacert <인증서>` 를 더한다). 응답 본문은 버리고 상태 숫자만 낸다:
+
+```bash
+fdst() { curl -s -o /dev/null -w "$1 %{http_code}\n" -K - "$u/api/v1/whoami"; }
+printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.flightdeck/token.old)" | fdst old-shared
+printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.flightdeck/token)" | fdst new-shared
+: | fdst no-token
+fd whoami
+rm ~/.flightdeck/token.old
+```
+
+`old-shared` · `new-shared` · `no-token` 이 모두 401 이고 `fd whoami` 가 `주체 device`(소유자의 기기, 200)면 된 것이다. 토큰은
+`printf`(셸 내장)가 curl 의 표준 입력 설정(`-K -`)으로 넘겨 명령줄 인자에 안 실린다.
+
+**9. 둘째 사람.** 초대 전에, 보드를 쓰면 둘째 사람이 자기 tailnet 로그인 기기에서 보드에 막히는지 본다. `b` 에 보드 주소를
+두고(`BOARD_READY` 의 `hosts=` 이름, 예 `b=https://board.example.internal:37430`) 본문은 버린다 - 막힘이 풀려 있으면 그 화면을 받는다:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' "$b/"
+```
+
+403 이어야 하고, 소유자 기기에서 같은 줄은 200 이다(대조). 둘째 사람 쪽이 403 이 아니면 멈춘다 - 보드 접근 설정의 소유자
+로그인 목록에 그 사람이 있거나 보드가 serve 밖으로 열렸다. `BOARD_READY` 의 `owners=` 는 소유자 로그인의 수일 뿐 누구인지는
+말하지 않는다. 그 뒤 `/admin` 에서 초대 링크를 내 직접 전한다(한 번만 보인다). 받은 사람은 자기 기기에서:
+
+```bash
+read -rs L; printf '%s\n' "$L" | fd login --invite -; unset L
+```
+
+프로젝트 등록 단계 전에는 소유자 밖 계정의 기기가 세션을 못 연다(409 `owner_devices_only`) - 화면 · `fd whoami` 까지다.
+
+**되돌리기.** accounts → transition 은 명시적으로만 한다: 선택 파일의 줄을 `FD_AUTH=transition` 으로 고치고(지우면 빈 값이라
+기동이 선다) 6 과 같은 줄로 다시 띄운다. 컨테이너 밖이면 기동 명령에 `FD_AUTH=transition` 을 준다. 이 기동이 표지를
+`transition` 으로 다시 적어, 그 뒤 빈 `FD_AUTH` 는 지금처럼 전환 단계로 뜬다. 기기 토큰은 그대로 통하고, 7 에서 바꿨으면 공용
+주체로 통하는 것은 새 값뿐이다.
+
+**실패 리허설(처음 옮기는 배포면 한 번 해 본다).** 다시 열지 않은 창 하나를 일부러 남기고, 서버를 내린 채
+(`(cd "$w" && fdc -p "$p" stop flightdeck)`) 그 창에서 판단 하나를 남긴다 - 아웃박스에 공용 토큰으로 쌓인다. 6 으로 좁혀 띄우면
+그 기기의 `fd doctor` 가 그 줄을 다른 자격증명의 줄로 센다(전환이 멈추는 자리). 되돌리고, 5 의 공용 토큰 재생을 하면 그 판단이
+원장에 정확히 한 건 남고 대기가 0건이 된다. 같은 흐름을 `cmd/fd` 의 `TestCutoverRehearsalReplaysTheOldWriteExactlyOnce` 가 잰다.
 
 ## Postgres 원장
 

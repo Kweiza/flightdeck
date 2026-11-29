@@ -1059,14 +1059,14 @@ func checkRollback(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 }
 
-// pasteSections 는 사람이 블록을 그대로 터미널에 붙여 넣는 README 절이다 - 「빠른 시작」 과 「Postgres 원장」. min 은 그 절에서
+// pasteSections 는 사람이 블록을 그대로 터미널에 붙여 넣는 README 절이다 - 「빠른 시작」 · 「계정 단계로 옮기기」 · 「Postgres 원장」. min 은 그 절에서
 // 찾아야 할 bash 블록의 최소 개수다(절을 잘못 자르면 블록을 몇 개 못 찾고 조용히 초록이 된다).
 var pasteSections = []struct {
 	readme, head string
 	min          int
 }{
-	{"README.ko.md", "\n## 빠른 시작\n", 1}, {"README.ko.md", "\n## Postgres 원장\n", 12},
-	{"README.md", "\n## Quick start\n", 1}, {"README.md", "\n## Postgres ledger\n", 12},
+	{"README.ko.md", "\n## 빠른 시작\n", 1}, {"README.ko.md", "\n## 계정 단계로 옮기기\n", 11}, {"README.ko.md", "\n## Postgres 원장\n", 12},
+	{"README.md", "\n## Quick start\n", 1}, {"README.md", "\n## Moving to the accounts stage\n", 11}, {"README.md", "\n## Postgres ledger\n", 12},
 }
 
 // pasteSection 은 README 의 그 절(다음 `## ` 앞까지)과 그 절의 bash 블록이다.

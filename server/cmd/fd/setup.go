@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/kweiza/flightdeck/internal/auth"
 )
 
 // 셋업 판정 — **관측과 판정을 가른다.**
@@ -112,7 +114,33 @@ type SetupState struct {
 	// PluginRoot 는 compose.yaml 이 있는 플러그인 트리다(composeRoot). 비면 모른다.
 	// 서버 기동 명령이 그 자리로 cd 한다 — /fd-setup 은 명령을 세션의 작업 디렉토리에서 돌린다.
 	PluginRoot string
+
+	// AuthMode 는 healthz 의 auth_mode 다(transition · accounts). 도달했는데 비었으면 그 축을 안 내는 옛 서버(0.56 이하)다.
+	AuthMode string
+	// Who 는 서버가 지금 실린 자격증명을 누구로 읽는지다(whoami). 도달했고 AuthMode 가 있을 때만 묻는다.
+	Who WhoProbe
+	// EnvToken 은 환경 FD_TOKEN 이 있는가다 - 저장된 토큰(기기 토큰 포함)보다 먼저 실린다(ResolveEndpointFor).
+	EnvToken bool
+	// HeldDevice 는 FD_TOKEN 을 가리고 풀면 이 요청에 기기 토큰이 실리는가다(이 기기가 그 서버에 fd login 해 둔 파일이 있다). 파일의
+	// 꼴일 뿐 유효성 증명이 아니다 - 통하는지는 Who 가 잰다.
+	HeldDevice bool
 }
+
+// WhoProbe 는 fd setup 이 서버에 「이 자격증명을 누구로 읽나」를 물은 결과다(observeSetup 이 GET /api/v1/whoami 로 잰다).
+type WhoProbe struct {
+	// State 는 빈 글(안 물었다) · ok(200) · rejected(401) · absent(404 - whoami 가 없는 판) · failed(전송 실패 · 5xx · 그 밖 상태)다.
+	State                          string
+	Kind, Login, Role, MachineName string
+	Code                           string // rejected 의 기계 갈래(credential_revoked · credential_unknown · account_disabled · unauthorized)
+	Detail                         string // failed 의 사유(토큰 값 없음)
+}
+
+const (
+	whoOK       = "ok"
+	whoRejected = "rejected"
+	whoAbsent   = "absent"
+	whoFailed   = "failed"
+)
 
 // SetupStep 은 사람에게 보여 주고 승인을 받을 명령 하나다.
 //
@@ -123,6 +151,8 @@ type SetupStep struct {
 	Command string // 실행할 명령 그대로
 	Why     string // 왜 필요한가
 	Sudo    bool   // 관리자 권한을 요구하는가
+	// ByHand 는 사람이 자기 터미널에서 친다는 것이다(fd login - 기기 코드를 보며 브라우저 승인을 기다린다). 스킬이 대신 돌리지 않는다.
+	ByHand bool
 }
 
 // SetupPlan 은 판정 결과다.
@@ -135,6 +165,12 @@ type SetupPlan struct {
 	Verify    string // 다 하고 나서 무엇으로 확인하나
 	Endpoint  Endpoint
 	Reachable bool
+	// Auth 는 인증 줄이다(서버가 이 자격증명을 누구로 읽나 · 못 쟀으면 그 사유). 토큰 값 · 앞글자를 싣지 않는다.
+	Auth string
+	// AuthWarn 은 인증 줄 아래의 경고다(환경 FD_TOKEN 이 기기 토큰보다 먼저 실린다).
+	AuthWarn string
+	// Advice 는 지금 그대로 쓸 수 있지만 계정 단계로 옮길 때 할 일이다. Ready 에 안 센다(「할 일 없음」과 따로 낸다).
+	Advice []SetupStep
 }
 
 // PlanSetup 은 관측값만 보고 할 일을 정한다. 순수 함수다.
@@ -162,6 +198,7 @@ func PlanSetup(s SetupState) SetupPlan {
 		p.Steps = append(p.Steps, goInstallStep(s, why))
 	}
 
+	authBlocked := false
 	switch p.Role {
 	case RoleServer:
 		if !s.Reachable {
@@ -178,11 +215,127 @@ func PlanSetup(s SetupState) SetupPlan {
 			"`fd setup --url <주소>` 로 정해라", clip(s.Endpoint.URL, 200), clip(s.Endpoint.URLSource, 120))
 	}
 
-	p.Ready = len(p.Steps) == 0 && s.Reachable && p.Role != RoleUnknown
+	if p.Role != RoleUnknown {
+		ap := planAuth(s)
+		p.Auth, p.AuthWarn, p.Advice = ap.Line, ap.Warn, ap.Advice
+		p.Steps = append(p.Steps, ap.Steps...)
+		if ap.Reason != "" {
+			p.Reason = joinLines(p.Reason, ap.Reason)
+		}
+		authBlocked = ap.Blocked
+	}
+
+	p.Ready = len(p.Steps) == 0 && s.Reachable && p.Role != RoleUnknown && !authBlocked
 	if p.Ready && p.Reason == "" {
 		p.Reason = "이미 셋업돼 있다 — 바꿀 것이 없다"
 	}
 	return p
+}
+
+// authPlan 은 planAuth 의 판정이다.
+type authPlan struct {
+	Line   string      // 인증 줄
+	Warn   string      // 인증 줄 아래 경고
+	Reason string      // 지금 상태 절에 붙는 사유(막힘의 까닭)
+	Steps  []SetupStep // 필수(Ready 를 막는다)
+	Advice []SetupStep // 권고(Ready 에 안 센다)
+	// Blocked 는 자격증명이 지금 통하지 않거나 통하는지 확인하지 못했다는 것이다(거절 · 확인 불가). 참이면 Ready 가 아니다.
+	Blocked bool
+}
+
+// loginCmd 는 이 기기의 기기 로그인 명령이다. 사람이 자기 터미널에서 친다(기기 코드를 보며 브라우저 승인을 기다린다).
+const loginCmd = "fd login"
+
+// envTokenWarn 은 환경 FD_TOKEN 이 저장된 기기 토큰보다 먼저 실린다는 경고다.
+const envTokenWarn = "환경의 FD_TOKEN 이 이 기기의 기기 토큰보다 먼저 실린다 - 세션 환경(Claude Code 설정의 env · 셸 프로필)에서 지우고 " +
+	"Claude Code 를 다시 연다"
+
+// planAuth 는 인증 갈래를 정한다. 순수 함수다. PlanSetup 만 부른다.
+//
+// ★ 축은 설정 판(판 1 · 판 2)이 아니라 **실제로 실은 자격증명과 서버가 그것을 누구로 읽었나(Who)**다. 판 1 의 거울 칸과 판 2 의
+// 미로그인은 같은 갈래(공용 · 없음)에 떨어진다.
+// ★ Ready 를 막는 것은 자격증명이 지금 통하지 않거나(거절 401) 통하는지 확인하지 못한(전송 실패 · 5xx · 모르는 주체) 갈래뿐이다. 전환
+// 단계에서 실제로 통한 공용 · 무인증은 정상이라 「할 일 없음」을 지키고, 로그인은 권고(Advice)로 따로 낸다(결정 D4).
+// ★ HeldDevice(기기 토큰 파일이 있다)는 유효성 증명이 아니다 - 통하는지는 Who 만 말한다.
+func planAuth(s SetupState) authPlan {
+	login := func(why string) SetupStep {
+		if s.EnvToken && !s.HeldDevice {
+			why += " · 로그인 뒤 환경 FD_TOKEN 을 지운다 - 남으면 기기 토큰보다 먼저 실린다"
+		}
+		return SetupStep{What: "이 기기를 서버에 로그인한다(터미널에 뜬 코드를 서버의 /device 화면에 넣는다)", Command: loginCmd, Why: why, ByHand: true}
+	}
+	var ap authPlan
+	if s.EnvToken && s.HeldDevice {
+		ap.Warn = envTokenWarn
+	}
+	if !s.Reachable {
+		ap.Line = "확인 못 함 - 서버에 못 닿았다"
+		return ap
+	}
+	if strings.TrimSpace(s.AuthMode) == "" {
+		ap.Line = "서버가 인증 단계를 안 알린다(옛 판) - 계정은 서버를 올린 뒤(/fd-update)"
+		return ap
+	}
+	w := s.Who
+	switch w.State {
+	case whoAbsent:
+		ap.Line = "서버가 기기 로그인 전 판이다(whoami 가 없다) - /fd-update 로 서버를 올린 뒤 " + loginCmd
+		return ap
+	case whoOK:
+		switch auth.Kind(w.Kind) {
+		case auth.KindDevice:
+			ap.Line = "기기 토큰 · 계정 " + orDash(clip(w.Login, 60)) + "(" + orDash(clip(w.Role, 20)) + ") · 기기 " + orDash(clip(w.MachineName, 60))
+			return ap
+		case auth.KindShared, auth.KindAnonymous:
+			if w.Kind == string(auth.KindShared) {
+				ap.Line = "공용 토큰(FD_TOKEN) - 전환 단계(" + clip(s.AuthMode, 20) + ")라 통한다"
+			} else {
+				ap.Line = "토큰 없음(무인증 통과) - 토큰 없는 전환 단계 서버라 통한다"
+			}
+			if s.EnvToken && s.HeldDevice {
+				return ap // 이미 로그인했다 - 환경 FD_TOKEN 을 지우면 기기 토큰이 실린다(Warn)
+			}
+			ap.Advice = append(ap.Advice, login("계정 단계(FD_AUTH=accounts)로 옮길 때 - 그 서버는 기기 토큰만 받는다. 소유자 계정이 먼저다"+
+				"(README 「계정 단계로 옮기기」)"))
+			return ap
+		}
+		ap.Line = "확인 못 함 - 서버가 이 요청을 fd 가 싣지 않는 주체(" + orDash(clip(w.Kind, 20)) + ")로 읽었다"
+		ap.Blocked = true
+		return ap
+	case whoRejected:
+		ap.Line = "거절(401 " + orDash(clip(w.Code, 40)) + ")"
+		ap.Blocked = true
+		switch {
+		case s.EnvToken && s.HeldDevice:
+			ap.Reason = "서버가 환경 FD_TOKEN 을 거절했다 - " + envTokenWarn + "(fd login 은 답이 아니다 - 기기 토큰은 이미 있다)"
+		case w.Code == auth.CodeAccountDisabled:
+			ap.Reason = "이 기기의 계정이 꺼져 있다 - 관리자에게 묻는다(다시 로그인해도 같다)"
+		case s.HeldDevice && (w.Code == auth.CodeCredentialRevoked || w.Code == auth.CodeCredentialUnknown):
+			ap.Steps = append(ap.Steps, login("서버가 이 기기 토큰을 거절했다(철회됐거나 서버가 모른다) - 새로 받는다"))
+		case s.AuthMode == string(auth.ModeAccounts):
+			ap.Steps = append(ap.Steps, login("계정 단계(FD_AUTH=accounts) 서버는 기기 토큰만 받는다 - 계정이 없으면 받은 초대 링크로 "+
+				"fd login --invite - (링크는 표준 입력 한 줄로)"))
+		default:
+			ap.Steps = append(ap.Steps, login("서버가 이 자격증명을 거절했다(전환 단계) - 기기 토큰으로 붙는다. 공용 토큰을 고치려면 서버의 "+
+				"토큰 파일로 fd setup --token-file <파일> (값을 argv 에 싣지 않는다)"))
+		}
+		return ap
+	}
+	ap.Line = "확인 못 함 - " + orDash(clip(w.Detail, 200))
+	ap.Blocked = true
+	ap.Reason = "서버가 이 자격증명을 누구로 읽는지 확인하지 못했다 - fd whoami · fd doctor 로 본다"
+	return ap
+}
+
+// joinLines 는 빈 글이 아닌 둘을 줄바꿈으로 잇는다.
+func joinLines(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "\n" + b
 }
 
 // goInstallStep 은 OS 별 Go 설치 명령이다.
@@ -304,6 +457,11 @@ func serverStartSteps(s SetupState) []SetupStep {
 		if s.PluginRoot != "" {
 			start.What, start.Command = "서버 기동(지원되는 상시 실행 경로)", "cd "+setupShellQuote(s.PluginRoot)+" && "+up
 		}
+		// ★ 이 기기가 이미 그 서버에 로그인해 있으면(기기 토큰 파일) 공용 토큰 넣기 단계를 뺀다 - 그 단계는 기기 토큰 파일을 공용 토큰으로
+		//   덮어 서버에서 철회되지 않은 기기 토큰을 버린다(JudgeSetupToken 이 어차피 거절한다).
+		if s.HeldDevice {
+			return []SetupStep{start}
+		}
 		return []SetupStep{start, {
 			What:    "이 머신의 세션에 서버 토큰을 넣는다",
 			Command: "fd setup --token-file " + serverTokenFile,
@@ -341,6 +499,12 @@ func RenderSetupPlan(p SetupPlan) string {
 	} else {
 		b.WriteString("  도달      ✗ 응답이 없다\n")
 	}
+	if strings.TrimSpace(p.Auth) != "" {
+		fmt.Fprintf(&b, "  인증      %s\n", p.Auth)
+	}
+	if strings.TrimSpace(p.AuthWarn) != "" {
+		fmt.Fprintf(&b, "  ! %s\n", p.AuthWarn)
+	}
 	if strings.TrimSpace(p.Endpoint.Warn) != "" {
 		fmt.Fprintf(&b, "  ! %s\n", clip(p.Endpoint.Warn, 400))
 	}
@@ -354,18 +518,30 @@ func RenderSetupPlan(p SetupPlan) string {
 		}
 	} else {
 		b.WriteString("\n■ 할 일 — **실행 전에 사람의 승인을 받아라**\n")
-		for i, s := range p.Steps {
-			mark := ""
-			if s.Sudo {
-				mark = " [관리자 권한]"
-			}
-			fmt.Fprintf(&b, "  %d. %s%s\n     $ %s\n     왜: %s\n", i+1, s.What, mark, s.Command, s.Why)
-		}
+		renderSteps(&b, p.Steps)
+	}
+	if len(p.Advice) > 0 {
+		b.WriteString("\n■ 계정 단계로 옮길 때 - 지금은 그대로 쓸 수 있다(위 판정과 따로다)\n")
+		renderSteps(&b, p.Advice)
 	}
 	if strings.TrimSpace(p.Verify) != "" {
 		fmt.Fprintf(&b, "\n■ 확인\n  %s\n", p.Verify)
 	}
 	return b.String()
+}
+
+// renderSteps 는 단계 목록을 쓴다. [관리자 권한] 은 sudo, [직접] 은 사람이 자기 터미널에서 친다(스킬이 돌리지 않는다).
+func renderSteps(b *strings.Builder, steps []SetupStep) {
+	for i, s := range steps {
+		mark := ""
+		if s.Sudo {
+			mark += " [관리자 권한]"
+		}
+		if s.ByHand {
+			mark += " [직접]"
+		}
+		fmt.Fprintf(b, "  %d. %s%s\n     $ %s\n     왜: %s\n", i+1, s.What, mark, s.Command, s.Why)
+	}
 }
 
 func roleLabel(r Role) string {
@@ -680,10 +856,44 @@ func (a *App) observeSetup(ctx context.Context) SetupState {
 		PluginRoot: composeRoot(a.env),
 	}
 	// 도달성은 healthz 로 잰다 — 인증 게이트 앞이라 토큰 없이도 답한다.
-	if _, err := a.cli.Healthz(ctx); err == nil {
+	h, err := a.cli.Healthz(ctx)
+	if err == nil {
 		st.Reachable = true
+		st.AuthMode = strings.TrimSpace(h.AuthMode)
+	}
+	if v, ok := a.env("FD_TOKEN"); ok && strings.TrimSpace(v) != "" {
+		st.EnvToken = true
+	}
+	// 같은 해석(ResolveEndpointFor)을 FD_TOKEN 만 가리고 한 번 더 - 사본 규칙을 따로 두지 않는다.
+	noEnvToken := func(k string) (string, bool) {
+		if k == "FD_TOKEN" {
+			return "", false
+		}
+		return a.env(k)
+	}
+	st.HeldDevice = isDeviceToken(ResolveEndpointFor(noEnvToken, homeDir(a.env), a.cliRepo).Token)
+	if st.Reachable && st.AuthMode != "" {
+		st.Who = probeWho(fetchWhoAmI(ctx, a.cli))
 	}
 	return st
+}
+
+// probeWho 는 whoami 결과를 판정의 꼴로 옮긴다. 순수 함수다. 401 은 거절(기계 갈래와 함께), 404 는 whoami 가 없는 판, 그 밖의 오류
+// (전송 실패 · 5xx · 403 · 429)는 확인 불가다. 사유에 토큰을 싣지 않는다(서버 글은 Client.do 가 이미 가렸다).
+func probeWho(me whoAmIReply, err error) WhoProbe {
+	if err == nil {
+		return WhoProbe{State: whoOK, Kind: me.Kind, Login: me.Login, Role: me.Role, MachineName: me.MachineName}
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		switch ae.Status {
+		case 401:
+			return WhoProbe{State: whoRejected, Code: ae.Code}
+		case 404:
+			return WhoProbe{State: whoAbsent}
+		}
+	}
+	return WhoProbe{State: whoFailed, Detail: clip(auth.RedactTokens(err.Error()), 200)}
 }
 
 // detectDistro 는 /etc/os-release 의 ID 를 읽는다. 못 읽으면 빈 문자열이다.

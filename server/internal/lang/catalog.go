@@ -330,6 +330,10 @@ var catalog = [][2]string{
 	{"  처방 채널   Stop 훅 stdout      (2026-08-04 실측: 주입됨)", "  prescription channel  Stop hook stdout  (measured 2026-08-04: injected)"},
 	{"  ! 아웃박스를 못 읽었다: ", "  ! could not read the outbox: "},
 	{"  아웃박스 대기 {n}건 (", "  outbox pending: {1} ("},
+	// fd doctor 의 주체별 요청 수(RenderPrincipalRequests) - 갈래 이름과 수는 ASCII 라 그대로 둔다.
+	{"  주체별 요청 수  못 읽었다 - {$}", "  requests by principal  could not read - {1}"},
+	{"  주체별 요청 수  서버가 안 낸다(옛 판)", "  requests by principal  not reported by the server (older build)"},
+	{"  주체별 요청 수  {}  (서버가 뜬 뒤 · 이 요청 포함 - 0 이 쉬는 옛 MCP 까지 증명하지는 않는다)", "  requests by principal  {1}  (since the server started · including this request - 0 does not prove that no idle old MCP is left)"},
 	{"  ! 격리 파일을 못 읽었다: ", "  ! could not read the quarantine file: "},
 	{"  ! 격리 기록 {n}건 · 고유 판단 {n}건 — 영구 거절이라 큐에서 뺐다(버리지 않았다)", "  ! quarantine records: {1} · distinct judgments: {2} — permanently rejected, so taken out of the queue (not discarded)"},
 	{"  ! 격리 기록 {n}건 · 고유 판단 {n}건 — 영구 거절이라 격리했다(버리지 않았다)", "  ! quarantine records: {1} · distinct judgments: {2} — permanently rejected, so quarantined (not discarded)"},
