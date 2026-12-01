@@ -662,7 +662,7 @@ fdsamever() {
   fdlv=$(sqlite3 -readonly "$HOME/.flightdeck/fd.db" 'SELECT MAX(version) FROM schema_version' 2>/dev/null) || fdlv=
   if [ -z "$fdsv" ] || [ "$fdsv" != "$fdlv" ]; then echo "자리($1)가 아는 SQLite 판(${fdsv:-못 읽었다})과 원장(~/.flightdeck/fd.db)의 판(${fdlv:-못 읽었다 - sqlite3 가 있어야 한다})이 같지 않다 - 그 자리의 compose 로 띄우면 서버보다 먼저 도는 migrate 가 원본을 그 판으로 올리거나 서버가 원장을 못 연다: 원장과 같은 판의 설치본 · 체크아웃 루트를 준다(README 「업그레이드: SQLite 원장을 Postgres 로」)" >&2; return 1; fi
 }
-fdlast() { cd "$HOME" && { [ -d flightdeck-sqlite-last ] || git clone https://github.com/Kweiza/flightdeck.git flightdeck-sqlite-last; } && cd flightdeck-sqlite-last && git fetch -q --tags origin && git checkout -q sqlite-last && [ "$(git rev-parse 'sqlite-last^{commit}')" = 777d366c2536867f6daa00f6675164613375fed6 ]; }
+fdlast() { cd "$HOME" && { [ -d flightdeck-sqlite-last ] || git clone https://github.com/Kweiza/flightdeck.git flightdeck-sqlite-last; } && cd flightdeck-sqlite-last && fdgs=$(git status --porcelain --untracked-files=all --ignored) && if [ -n "$fdgs" ]; then echo '~/flightdeck-sqlite-last 가 깨끗하지 않다(고친 · 추적 안 된 · 무시된 파일이 있다 - git status 로 본다) - 그 파일이 빌드 · 사본 올리기에 실린다: 아무것도 지우지 않고 선다. 손으로 옮기거나 지운 뒤 다시 돈다' >&2; false; fi && git fetch -q --tags origin && git checkout -q sqlite-last && [ "$(git rev-parse 'sqlite-last^{commit}')" = 777d366c2536867f6daa00f6675164613375fed6 ]; }
 ```
 
 - `fdc` 는 선택 파일이 켜져 있으면(`/etc/flightdeck/compose.env`) 그것을 compose 의 env 파일로 준다(`COMPOSE_ENV_FILES`,
@@ -708,8 +708,11 @@ fdlast() { cd "$HOME" && { [ -d flightdeck-sqlite-last ] || git clone https://gi
   판의 compose 는 서버보다 먼저 migrate 를 돌려 원장을 그 판까지 올리므로, 옛 판을 다시 띄우는 자리(업그레이드 머리의 복구 ·
   「켜기 전에 섰을 때」의 나)가 원장과 같은 판이어야 원본이 그대로다. 증분 번호만 맞댄다(같은 번호의 다른 커밋은 가르지 않는다).
   `fdlast` 는 마지막 SQLite 판(태그 `sqlite-last`)의 체크아웃 `~/flightdeck-sqlite-last` 를 받고(있으면 다시 받지 않고 태그만 읽는다)
-  태그가 그 커밋인지 확인한 뒤 그 자리로 옮긴다 - 셸의 자리를 바꾸므로 부분 셸에서 부른다. 그 판은 사본만 올리는 데 쓴다(「원장이
-  이관 판(22)이어야 한다」) - 원장이 22 가 아니면 서버로 띄우지 않는다.
+  태그가 그 커밋인지 확인한 뒤 그 자리로 옮긴다 - 셸의 자리를 바꾸므로 부분 셸에서 부른다. 있던 체크아웃의 작업 트리가 깨끗하지
+  않으면(`git status` 에 고친 · 추적 안 된 · 무시된 파일 - compose · 증분을 고친 자국도) 아무것도 지우지 않고 선다 - 태그의 커밋이
+  맞아도 그 파일이 빌드 · 사본 올리기에 실린다. 그 판은 사본만 올리는 데 쓴다(「원장이 이관 판(22)이어야 한다」) - 원장이 22 가
+  아니면 서버로 띄우지 않고, 원본을 22 로 올려도 된다고 고른 복구(업그레이드 머리의 `raise_original=yes`)만 그 판으로 띄워 원본을
+  올린다.
 
 ★ **선택 파일 · pgpass · 덤프를 서버 마운트 밖에 둔다.** 서버는 같은 uid 로 `FD_REPOS`(기본 홈 전체)를 읽기 전용으로,
 `~/.flightdeck` 를 읽고 쓰게 붙인다. 홈 안에 두면 `0600` 이어도 서버가 덤프 계정의 비밀번호와 원장 전체의 덤프를 읽고,
@@ -775,6 +778,7 @@ SQLite 판에서 쌓은 원장을 들고 Postgres 원장으로 넘어가는 절�
 
 ```bash
 ( set -eu
+  if [ ! -s "$HOME/.flightdeck/fd.db" ]; then echo '원본 원장(~/.flightdeck/fd.db)이 없거나 비었다 - 옛 판의 migrate 가 그 자리에 새 원장을 만들고 서버가 빈 원장으로 뜬다: 원본을 제자리에 둔 뒤 다시 돈다' >&2; exit 1; fi
   if [ "${raise_original-}" = yes ]; then fdlast || exit 1; o=$PWD; else : "${o:?원장과 같은 SQLite 판의 설치본 루트를 o 에 준다}"; fdsamever "$o" || exit 1; fi
   cd "$o"; fdc up -d --build; fdc ps -a
 )
@@ -782,14 +786,16 @@ SQLite 판에서 쌓은 원장을 들고 Postgres 원장으로 넘어가는 절�
 
 같은 판을 구하지 못하면(판 15 이하는 이 저장소 이력에 없다) 원본을 22 로 올려도 된다고 **고를 때만** `raise_original=yes` 를 주고 위
 줄을 돈다 - `o` 대신 `fdlast` 의 체크아웃에서 띄우고, 그 판의 migrate 가 원본을 22 로 올린다(올리기 전 원본을 옆에
-`fd.db.bak-<시각>` 으로 남긴다). 그 뒤의 옛 판은 `sqlite-last` 다 - 「켜기 전에 섰을 때」의 나 도 그 자리(1 이 읽는 `w`)에서 띄운다.
+`fd.db.bak-<시각>` 으로 남긴다). 어느 쪽이든 원본(`~/.flightdeck/fd.db`)이 없거나 비었으면 띄우기 전에 선다 - 옛 판의 migrate 가 그
+자리에 새 원장을 만든다. 그 뒤의 옛 판은 `sqlite-last` 다 - 「켜기 전에 섰을 때」의 나 도 그 자리(1 이 읽는 `w`)에서 띄운다.
 
 **원장이 이관 판(22)이어야 한다.** 이관은 표 · 칸이 마지막 SQLite 판(22)과 같은 판만 받는다 - 20 은 19 에 계정 표와 행위자
 칸을 더하고 옛 행을 소유자 계정에 귀속했고, 21 은 20 에 표 하나(`password_reset`)를 더했고, 22 는 21 에 항목의 담당자 · 띄운 세션 칸을 더하고 사람 차례 항목에 담당자를
 채웠다(셋 다 인덱스만 더한 것이 아니라 범위가 한 판이다). 이 판은 SQLite 원장을 올리지 못한다 - 더 옛 판이면 5 의 예행이 사본의
 판을 대며 선다. 그때는 덩이 밖에서 **사본만** 마지막 SQLite 판(태그 `sqlite-last` - 0.64.1, SQLite 사본을 22 까지 올리는 마지막 판)의
-fd 로 올리고 덩이를 다시 붙여 넣는다(Go 가 든다). `sqlite-last` 는 여기서 사본을 올리는 데만 쓴다 - 원장이 22 가 아니면 서버로 띄우지
-않는다(위). 아래 줄은 준비 5 의 `fdlast` 로 그 판의 체크아웃을 받아 확인하고 부분 셸에서 돈다 - 이 셸의 자리를 바꾸지 않으므로 같은
+fd 로 올리고 덩이를 다시 붙여 넣는다(Go 가 든다). `sqlite-last` 는 여기서 사본을 올리는 데만 쓴다 - 원장이 22 가 아니면 기본으로는
+서버로 띄우지 않고, 원본을 22 로 올려도 된다고 고른 복구(위의 `raise_original=yes`)만 그 판으로 띄워 원본을 올린다. 아래 줄은
+준비 5 의 `fdlast` 로 그 판의 체크아웃을 받아 확인하고 부분 셸에서 돈다 - 이 셸의 자리를 바꾸지 않으므로 같은
 자리(저장소 또는 이 판의 설치본 루트)에서 덩이를 다시 붙여 넣는다. 다시 붙여 넣은 덩이는 올린 사본을 다시 뜨지 않는다. 원본은 옛 판
 그대로 남아 옛 판이 계속 연다.
 
@@ -811,8 +817,8 @@ fd 로 올리고 덩이를 다시 붙여 넣는다(Go 가 든다). `sqlite-last`
 Postgres 원장의 트리거로 거절한다 - 그때는 아무것도 커밋되지 않았고 원본도 그대로니 멈추고 묻는다.
 
 **0 은 준비, 1 은 이 셸에 값을 읽고, 2-8 은 덩이 하나다.** 0 은 「Postgres 로 띄우기」의 준비 1-5(볼륨 · 자리 · pgpass · 꺼 둔
-선택 파일 · 셸 함수)다 - 켜지도 띄우지도 않는다. 이 기계에 `sqlite3`(3.27 이상 - `VACUUM INTO`)가 있어야 한다(3 이 사본을 뜬다 - 없으면 덩이가
-2 전에 선다). 3 · 6 은 원본의 지문을 `openssl` 로 잰다(준비 3 이 쓰는 그것). 1 은 도는 서버의 compose 프로젝트 · 자리와 저장소 마운트를 이 셸에 읽는다.
+선택 파일 · 셸 함수)다 - 켜지도 띄우지도 않는다. 이 기계에 `sqlite3` **3.28.0 이상**이 있어야 한다(3 이 읽기 전용 원본을 `VACUUM INTO` 로 떠 사본을 만든다 - 읽기 전용 원본의
+`VACUUM INTO` 는 3.28.0 부터다. 없거나 낮으면 덩이가 옛 서버를 내리기 전, 2 앞에서 판을 재고 선다). 3 · 6 은 원본의 지문을 `openssl` 로 잰다(준비 3 이 쓰는 그것). 1 은 도는 서버의 compose 프로젝트 · 자리와 저장소 마운트를 이 셸에 읽는다.
 서버를 내리면 못 읽으므로 1 의 끝 두 줄이 새 셸에서 다시 줄 값이다(아래 「다시 돌 때」). 덩이는 `set -eu` 를 건 부분 셸이라
 어느 명령이든 실패하면 그 자리에서 덩이째 서고 뒤 단계는 돌지 않는다 - 옛 서버를 못 내렸는데 옮기거나, 대조가 섰는데
 원장 자리에 표지를 남기거나 선택 파일을 켜는 일이 없다. 마지막으로 나온 「n 끝」 줄이 선 자리다. 사유를 고친 뒤 같은 덩이를 다시
@@ -827,7 +833,7 @@ fdwhere
 ( set -eu
   on=/etc/flightdeck/compose.env; off=$on.off; d=$HOME/.flightdeck
   copy=$d/fd-move.db; cmark=$copy.moved-to-postgres; mark=$d/fd.db.moved-to-postgres
-  srcprint() { for f in fd.db fd.db-wal; do if [ -e "$d/$f" ]; then n=$(wc -c < "$d/$f") && h=$(openssl dgst -sha256 < "$d/$f") || return 1; printf '%s %d %s\n' "$f" "$n" "$(printf '%s\n' "$h" | sed 's/.* //')"; else printf '%s -\n' "$f"; fi; done; }
+  srcprint() { for f in fd.db fd.db-wal; do if [ -s "$d/$f" ]; then n=$(wc -c < "$d/$f") && h=$(openssl dgst -sha256 < "$d/$f") || return 1; printf '%s %d %s\n' "$f" "$n" "$(printf '%s\n' "$h" | sed 's/.* //')"; else printf '%s -\n' "$f"; fi; done; }
   srcsame() { was=$(cat "$1") && now=$(srcprint) && [ "$now" = "$was" ]; }
   srvgone() { names=$(docker ps -a --format '{{.Names}}') || return 1; if printf '%s\n' "$names" | grep -qx flightdeck; then echo "$1: 서버 컨테이너(flightdeck)가 남았다 - 그 프로젝트에서 내린 뒤 다시 돈다" >&2; return 1; fi; }
   : "${FD_REPOS:?1 을 먼저 돌린다(새 셸이면 1 의 끝 두 줄을 다시 준다)}"
@@ -841,8 +847,11 @@ fdwhere
     fi
     if [ ! -e "$cmark" ]; then
       : "${p:?1 을 먼저 돌린다}" "${w:?1 을 먼저 돌린다}"
-      if [ ! -e "$copy" ] && ! command -v sqlite3 >/dev/null; then
-        echo '이 기계에 sqlite3 가 없다 - 3 이 그것으로 원장의 일관 사본을 뜬다: 설치한 뒤(Debian · Ubuntu 는 sudo apt-get install sqlite3, macOS 는 기본으로 있다) 다시 붙여 넣는다. 아직 아무것도 바꾸지 않았다' >&2; exit 1
+      if [ ! -e "$copy" ]; then
+        sv=$(sqlite3 -version 2>/dev/null | sed -n '1s/^\([0-9][0-9]*\.[0-9][0-9]*\)\..*/\1/p') || sv=
+        if [ -z "$sv" ] || ! printf '%s\n' "$sv" | awk -F. '{ exit !($1 > 3 || ($1 == 3 && $2 >= 28)) }'; then
+          echo "이 기계의 sqlite3 가 없거나 3.28.0 보다 낮다(${sv:-없다}) - 3 이 그것으로 읽기 전용 원본의 일관 사본을 뜨는데(VACUUM INTO), 읽기 전용 원본은 3.28.0 부터 받는다: 설치 · 갱신한 뒤(Debian · Ubuntu 는 sudo apt-get install sqlite3, macOS 는 기본으로 있다) 다시 붙여 넣는다. 아직 아무것도 바꾸지 않았다" >&2; exit 1
+        fi
       fi
       : '2. 옛 판의 자리에서 내리고, 그 프로젝트의 컨테이너가 하나도 안 남았는지(손으로 돌린 run 컨테이너도), 어느 프로젝트에도
          서버 컨테이너(flightdeck)가 없는지 본다.'
@@ -853,8 +862,8 @@ fdwhere
       echo "2 끝: 내렸다"
       : '3. 원장의 일관 사본(fd-move.db)을 뜬다 - 첫 줄에서 서버 컨테이너가 없는지 다시 본다. sqlite3 를 읽기 전용(-readonly)으로 열어
          VACUUM INTO 로 뜬다: fd.db-wal 에만 있는 커밋까지 담고(cp 는 그것을 잃는다), 원본(fd.db · fd.db-wal)은 바꾸지 않는다(읽기
-         전용 연결은 닫으며 체크포인트하지 않는다). 반쯤 쓴 사본을 남기지 않게 .part 로 뜬 뒤 옮긴다. 원본의 지문(크기 · sha256)을
-         뜨기 앞과 뒤 두 번 재 같을 때만 사본과 그 지문(fd-move.db.source)을 확정한다 - 다르면(뜨는 동안 누가 원본에 썼다) 사본을
+         전용 연결은 닫으며 체크포인트하지 않는다). 반쯤 쓴 사본을 남기지 않게 .part 로 뜬 뒤 옮긴다. 원본의 지문(크기 · sha256 - 없는
+         파일과 0 바이트 파일은 같은 「-」다: 읽기 전용 연결이 빈 fd.db-wal 을 남겨도 쓴 것이 아니다)을 뜨기 앞과 뒤 두 번 재 같을 때만 사본과 그 지문(fd-move.db.source)을 확정한다 - 다르면(뜨는 동안 누가 원본에 썼다) 사본을
          버리고 선다. 6 이 원장 자리에 표지를 남기기 직전에 원본을 그 지문과 다시 맞댄다. 사본이 이미 있으면 다시 뜨지 않는다 -
          sqlite-last 로 올린 사본을 덮지 않는다. 다만 원본이 그 지문과 다르면(사본을 뜬 뒤 옛 서버가 원본에 썼다) 선다.'
       srvgone 3 || exit 1
@@ -935,22 +944,39 @@ SQL
   fi
   unset FDC_ENV
   echo "7 끝: 선택 파일이 켜졌다"
-  : '8. Postgres 원장으로 띄운다. 「8 끝」 뒤에 건강 확인을 따로 한다 - /healthz 를 받을 때까지 몇 초 기다리고(환경 프록시 · ~/.curlrc
-     를 타지 않는다), 닿지 못하거나 db_ok · db_locale_ok 가 true 가 아니면 덩이가 0 아닌 코드로 끝난다(8 은 이미 끝났다 - 덩이를
-     다시 붙여 넣지 않는다).'
+  : '8. Postgres 원장으로 띄운다. 「8 끝」 뒤에 건강 확인을 따로 한다 - 띄운 서비스(flightdeck)의 실제 엔드포인트로 묻는다: 게시
+     주소 · 포트는 compose 의 port 로 읽고(모든 인터페이스면 127.0.0.1), 렌더(compose config)의 FD_TLS 가 files 면 https 다. https 는
+     서버 인증서 파일(FD_TLS_CERT)을 컨테이너에서 꺼내 그것을 믿을 CA 로 주고(--cacert - 검증을 끄지 않는다) 그 DNS 이름으로 그
+     주소에 붙는다. 꺼내지 못하거나 DNS 이름이 없으면 「TLS 확인 건너뜀」 한 줄로 끝난다. /healthz 를 받을 때까지 몇 초 기다리고
+     (환경 프록시 · ~/.curlrc 를 타지 않는다), 닿지 못하거나 db_ok · db_locale_ok 가 true 가 아니면 덩이가 0 아닌 코드로 끝난다
+     (8 은 이미 끝났다 - 덩이를 다시 붙여 넣지 않는다).'
   fdc up -d --build
   fdc ps -a
   echo "8 끝: Postgres 원장으로 띄웠다(기동 요청)"
-  hc=0; h=$(curl -q --noproxy '*' -sS --max-time 5 --retry 10 --retry-connrefused --retry-delay 1 localhost:7420/healthz) || hc=$?
+  if ! hp=$(fdc port flightdeck 7420) || ! hcfg=$(fdc config --format json); then echo '건강 확인: 띄운 서버의 게시 주소(compose port)나 렌더(compose config)를 읽지 못했다 - fdc ps -a 와 fdc logs flightdeck 로 본다(8 은 끝났다 - 덩이를 다시 붙여 넣지 않는다)' >&2; exit 1; fi
+  hh=${hp%:*}; hn=${hp##*:}
+  case "$hh" in ''|0.0.0.0|'[::]') hh=127.0.0.1 ;; esac
+  htls=$(printf '%s\n' "$hcfg" | sed -n 's/.*"FD_TLS": *"\([^"]*\)".*/\1/p' | head -n 1)
+  hu=http://$hh:$hn/healthz; hca=; set --
+  if [ "$htls" = files ]; then
+    hcrt=$(printf '%s\n' "$hcfg" | sed -n 's/.*"FD_TLS_CERT": *"\([^"]*\)".*/\1/p' | head -n 1); hca=$(mktemp); hcn=
+    if [ -n "$hcrt" ] && fdc cp "flightdeck:$hcrt" "$hca" >/dev/null 2>&1; then hcn=$(openssl x509 -in "$hca" -noout -text 2>/dev/null | sed -n 's/.*DNS:\([^,]*\).*/\1/p' | head -n 1) || hcn=; fi
+    if [ -z "$hcn" ]; then rm -f "$hca"; echo "건강 확인: TLS 확인 건너뜀 - 서버 인증서(FD_TLS_CERT)를 컨테이너에서 꺼내지 못했거나 그 인증서에 DNS 이름이 없다: 서버 주소의 /healthz 를 그 이름으로 직접 본다(8 은 끝났다)"; exit 0; fi
+    hu=https://$hcn:$hn/healthz; set -- --cacert "$hca" --connect-to "$hcn:$hn:$hh:$hn"
+  fi
+  hc=0; h=$(curl -q --noproxy '*' -sS --max-time 5 --retry 10 --retry-connrefused --retry-delay 1 "$@" "$hu") || hc=$?
+  [ -z "$hca" ] || rm -f "$hca"
   printf '%s\n' "$h"
-  if [ "$hc" != 0 ]; then echo "건강 확인: /healthz 에 닿지 못했다(curl $hc - 7 은 연결 거절, 28 은 시간 초과) - 서버가 아직 안 받거나 게시 주소가 루프백이 아니다: fdc ps -a 와 fdc logs flightdeck 로 본다(8 은 끝났다 - 덩이를 다시 붙여 넣지 않는다)" >&2; exit 1; fi
+  if [ "$hc" != 0 ]; then echo "건강 확인: $hu 에 닿지 못했다(curl $hc - 7 은 연결 거절, 28 은 시간 초과, 60 · 35 는 TLS) - 서버가 아직 안 받는다: fdc ps -a 와 fdc logs flightdeck 로 본다(8 은 끝났다 - 덩이를 다시 붙여 넣지 않는다)" >&2; exit 1; fi
   if ! printf '%s' "$h" | grep -q '"db_ok":true' || ! printf '%s' "$h" | grep -q '"db_locale_ok":true'; then echo '건강 확인: /healthz 의 db_ok · db_locale_ok 가 true 가 아니다 - 원장 DB 가 관문을 못 지났다: fdc logs flightdeck 로 본다(8 은 끝났다 - 덩이를 다시 붙여 넣지 않는다)' >&2; exit 1; fi
   echo "건강 확인: /healthz 의 db_ok · db_locale_ok 가 true 다"
 )
 ```
 
 끝 줄이 「건강 확인: … true 다」면 된 것이다 - 보드에 옮긴 항목이 보인다. 「8 끝」 뒤에 건강 확인이 서면(덩이가 0 아닌 코드로 끝난다)
-서버는 이미 띄웠다 - 덩이를 다시 붙여 넣지 말고 그 줄이 대는 대로 본다.
+서버는 이미 띄웠다 - 덩이를 다시 붙여 넣지 말고 그 줄이 대는 대로 본다. 건강 확인은 띄운 서버의 게시 주소 · 포트(`FD_PUBLISH_ADDR`)와
+전송(`FD_TLS=files` 면 https - 서버 인증서를 믿을 CA 로 주고 검증을 끄지 않는다)을 따른다. 「TLS 확인 건너뜀」으로 끝나면 서버 인증서를
+꺼내지 못했거나 그 인증서에 DNS 이름이 없다 - 서버 주소의 `/healthz` 를 그 이름으로 직접 본다.
 
 - **NUL 은 자유 글에만 `\x00` 로 옮겨지고, 식별자 · JSON 키의 NUL 은 거절한다.** SQLite 는 글 칸에 NUL 바이트(0x00)를
   담지만 Postgres 는 못 담는다. 5 의 예행 · 옮기기와 6 · 7 의 맞대기는 자유 글(본문 · 제목 같은 글 칸, JSON 칸의 글 값)의 NUL 을
@@ -960,7 +986,7 @@ SQL
   UNIQUE · 다른 행을 가리키는 칸)과 JSON 키의 NUL 은 바꾸지 않고 5 의 예행이 사전 검사로 거절한다 - 사본에서 그 행을 고친 뒤
   다시 돌린다. 원본은 그대로다. 규칙과 되돌리는 법은 아래 「SQLite 원장을 Postgres 로 옮기기」.
 - **3 이 서면**(서버 컨테이너가 남았다 · 원장이 없다 · 사본을 뜨는 동안 원본이 바뀌었다 · 원본이 사본을 뜬 때의 지문과 다르다)
-  Postgres 쪽은 아무것도 바뀌지 않았고 옛 서버만 내려가 있다(`sqlite3` 가 없으면 2 전에 서서 아무것도 안 바뀐다). 뜨는 동안 바뀌었으면
+  Postgres 쪽은 아무것도 바뀌지 않았고 옛 서버만 내려가 있다(`sqlite3` 가 없거나 3.28.0 보다 낮으면 2 전에 서서 아무것도 안 바뀐다). 뜨는 동안 바뀌었으면
   3 이 그 사본을 이미 버렸다 - 쓴 것을 멈추고 다시 붙여 넣는다. 사유를 고쳐 덩이를 다시 붙여 넣거나, 옛 판으로 다시 띄운다(「켜기 전에
   섰을 때」 - 가 로 잰 뒤 나). 원본이 지문과 다르면(사본을 뜬 뒤 옛 서버가 원본에 썼다 - 수정 시각이 아니라 내용으로 잰다) 사본과 그 옆 파일
   (`fd-move.db*` - 지문 `fd-move.db.source` 도)을 옆 이름으로 옮긴 뒤 다시 붙여 넣는다 - 3 이 새로 뜬다.
@@ -1031,7 +1057,8 @@ VM)에서 한다. 거기서도 운영과 다른 값을 준다: 프로젝트 이�
 ```bash
 ( set -eu
   : '가. 잰다 - 원장 · 표지 · 선택 파일을 고치지 않는다. 선택 파일이 꺼져 있고 어느 쪽 서버도 안 도는지 보고, 이 판의 이미지를 지은
-     뒤 Postgres 원장에 원장 행이 있는지 4 와 같은 판정으로 잰다(판을 바꾸지 않는다). 행이 있으면 옮긴 사본과 맞댄다 - 대조표의
+     뒤 Postgres 원장에 원장 행이나 이관 기록이 있는지 4 와 같은 판정으로 잰다(판을 바꾸지 않는다). 이관 기록은 5 의 옮기기가
+     커밋하며 판 표에 남긴다 - 행 없는 사본을 옮겨도 남으니 커밋은 행 수가 아니라 그것으로 잰다. 있으면 옮긴 사본과 맞댄다 - 대조표의
      「대상 행」이 Postgres 원장의 행이다. 끝 줄(「가 끝: …」) 하나가 판정이다.'
   on=/etc/flightdeck/compose.env; d=$HOME/.flightdeck
   unset FDC_ENV
@@ -1042,7 +1069,7 @@ VM)에서 한다. 거기서도 운영과 다른 값을 준다: 프로젝트 이�
   if [ -e "$d/fd-move.db.moved-to-postgres" ]; then cm=있다; else cm=없다; fi
   fdc build
   if fdc run --rm migrate migrate --to 22 --require-empty --dry-run; then
-    if [ "$cm" = 없다 ]; then echo '가 끝: 커밋 전이다 - Postgres 원장에 원장 행이 없다'; else echo '가 끝: 멈춘다 - 사본 표지가 있는데 Postgres 원장에 원장 행이 없다(선택 파일이 옮긴 원장이 아닌 것을 고른다)'; fi
+    if [ "$cm" = 없다 ]; then echo '가 끝: 커밋 전이다 - Postgres 원장에 원장 행도 이관 기록도 없다'; else echo '가 끝: 멈춘다 - 사본 표지가 있는데 Postgres 원장에 원장 행도 이관 기록도 없다(선택 파일이 옮긴 원장이 아닌 것을 고른다)'; fi
   elif [ ! -e "$d/fd-move.db" ]; then echo '가 끝: 멈춘다 - Postgres 원장이 비지 않았거나 재지 못했는데(위 줄) 맞댈 사본(fd-move.db)이 없다'
   elif fdc run --rm --no-deps migrate migrate verify --from /data/fd-move.db; then echo "가 끝: 옮겼다 - 사본과 맞다(사본 표지가 $cm)"
   else echo '가 끝: 사본과 맞지 않거나 못 쟀다 - 위에 대조표가 있으면 멈추고, 없으면 그 사유를 고쳐 가 를 다시 돈다'; fi
@@ -1051,10 +1078,10 @@ VM)에서 한다. 거기서도 운영과 다른 값을 준다: 프로젝트 이�
 
 | 가 의 끝 줄 | 뜻 | 고른다 |
 |---|---|---|
-| 「가 끝: 커밋 전이다」 | 5 의 옮기기가 커밋하지 않았다(돌지 않았거나 커밋 전에 섰다) - Postgres 원장에 원장 행이 없다 | 이어 가려면 사유를 고쳐 업그레이드의 2-8 덩이를 다시 붙여 넣는다. 돌아가려면 나 |
+| 「가 끝: 커밋 전이다」 | 5 의 옮기기가 커밋하지 않았다(돌지 않았거나 커밋 전에 섰다) - Postgres 원장에 원장 행도 이관 기록도 없다 | 이어 가려면 사유를 고쳐 업그레이드의 2-8 덩이를 다시 붙여 넣는다. 돌아가려면 나 |
 | 「가 끝: 옮겼다 - 사본과 맞다(사본 표지가 있다)」 | 옮겼고, 그 뒤 어느 쪽에도 안 썼다 | 이어 가려면 덩이를 다시 붙여 넣는다(6 부터 돈다). 돌아가려면 나 |
 | 「가 끝: 옮겼다 - 사본과 맞다(사본 표지가 없다)」 | 옮겼는데(커밋) 표지만 못 남겼다 | 이어 가려면 `touch ~/.flightdeck/fd-move.db.moved-to-postgres` 뒤 덩이를 다시 붙여 넣는다(다시 옮기지 않는다). 돌아가려면 나 |
-| 「가 끝: 멈춘다 - …」 | 사본 표지와 Postgres 원장이 어긋난다 · 행이 있는데 맞댈 사본이 없다 | **멈춘다.** 어느 원장도 지우지 않고 사람이 정한다 |
+| 「가 끝: 멈춘다 - …」 | 사본 표지와 Postgres 원장이 어긋난다 · 행이나 이관 기록이 있는데 맞댈 사본이 없다 | **멈춘다.** 어느 원장도 지우지 않고 사람이 정한다 |
 | 「가 끝: 사본과 맞지 않거나 못 쟀다」 · 위에 대조표가 있다 | 어느 쪽엔가 따로 쓰였다 | **멈춘다.** 어느 원장도 지우지 않는다. 대조표의 어긋난 행(기본키)을 보고 사람이 정한다 |
 | 「가 끝: 사본과 맞지 않거나 못 쟀다」 · 대조표가 없다, 또는 끝 줄 없이 섰다 | 못 쟀다(접속 · 이미지 · 판 · 옆 파일) | 위 사유를 고치고 가 를 다시 돈다 |
 

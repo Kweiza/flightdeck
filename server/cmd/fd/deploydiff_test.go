@@ -2,15 +2,18 @@ package main
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
 // TestMain 은 이 시험 바이너리를 fd 로도 쓰게 한다: FDT_RUN_AS_FD=1 이면 시험 대신 fd 의 run 을 돈다. README · fd-update 절차
-// 시험의 대역 docker 가 `compose run … migrate deploy-diff` 를 이것으로 돌린다 - 사슬이 맞대는 것은 진짜 `fd deploy-diff` 다.
+// 시험의 대역 docker 가 `compose run … flightdeck deploy-diff` 를 이것으로 돌린다 - 사슬이 맞대는 것은 진짜 `fd deploy-diff` 다.
 func TestMain(m *testing.M) {
 	if os.Getenv("FDT_RUN_AS_FD") == "1" {
 		os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr))
@@ -77,6 +80,7 @@ func deployRender(over map[string]string) string {
 // 원장 환경 키를 맞대고, 다르면 다른 칸의 이름만 내며 1 로 끝나는지다. 같은 렌더는 0 이다 - 렌더에 없는 익명 볼륨 · 이미지 env ·
 // 서버 토큰 · one-shot 서비스는 맞대지 않는다.
 func TestDeployDiffComparesTheStructure(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	for _, tc := range []struct {
 		name string
 		over map[string]string
@@ -113,6 +117,7 @@ func TestDeployDiffComparesTheStructure(t *testing.T) {
 // TestDeployDiffRefusesWhatItCannotCompare 는 맞댈 수 없는 입력이 「같다」가 아니라는 것이다: 서비스의 도는 컨테이너가 없거나
 // 둘이거나, 렌더에 없으면 다르다(1). 입력을 못 읽거나 인자를 받으면 2 다.
 func TestDeployDiffRefusesWhatItCannotCompare(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	var running []json.RawMessage
 	if err := json.Unmarshal([]byte(deployRunning), &running); err != nil {
 		t.Fatal(err)
@@ -141,46 +146,84 @@ func TestDeployDiffRefusesWhatItCannotCompare(t *testing.T) {
 	}
 }
 
-// TestDeployDiffRunsTheServerStartGate 는 포트 · 마운트 · 원장 환경이 같아도 다음 기동의 서버가 기동 판정에서 서면 deploy-diff 가
-// 1 로 끝나는지다 - 렌더의 flightdeck 환경 · 기동 명령으로 서버와 같은 판정(parseServeFlags · judgeServeStart)을 돌리고, 원장의
-// 인증 단계 표지 판정(auth.JudgeLedgerMode)을 도는 서버의 FD_AUTH 와 맞댄다. 줄은 거절 코드 · 칸 이름뿐이다(처방 글 · 값을 안 낸다).
-func TestDeployDiffRunsTheServerStartGate(t *testing.T) {
-	str := func(s string) *string { return &s }
-	run := func(t *testing.T, runningEnv []string, env map[string]*string, entry, command []string) (int, string) {
-		t.Helper()
-		var running []map[string]any
-		var next map[string]any
-		if err := json.Unmarshal([]byte(deployRunning), &running); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal([]byte(deployRender(nil)), &next); err != nil {
-			t.Fatal(err)
-		}
-		cfg := running[0]["Config"].(map[string]any)
-		for _, kv := range runningEnv {
-			cfg["Env"] = append(cfg["Env"].([]any), kv)
-		}
-		fd := next["services"].(map[string]any)["flightdeck"].(map[string]any)
-		e := fd["environment"].(map[string]any)
-		for k, v := range env {
-			if v == nil {
-				delete(e, k)
-			} else {
-				e[k] = *v
-			}
-		}
-		if entry != nil {
-			fd["entrypoint"] = entry
-		}
-		if command != nil {
-			fd["command"] = command
-		}
-		a, _ := json.Marshal(running)
-		b, _ := json.Marshal(next)
-		var out bytes.Buffer
-		rc := runDeployDiff(nil, strings.NewReader(string(a)+"\n"+string(b)+"\n"), &out)
-		return rc, out.String()
+// deployCase 는 기동 판정 시험의 입력이다: 도는 서버에 덧붙일 env · 기동 명령(Cmd), 렌더의 flightdeck 환경(nil 값은 지운다) ·
+// entrypoint · command(nil 이면 렌더에 안 적는다 - 빈 목록은 `[]` 로 적힌다).
+type deployCase struct {
+	runningEnv, runningCmd []string
+	env                    map[string]*string
+	entry, command         []string
+}
+
+// runDeployCase 는 deployRunning · deployRender(nil) 에 c 를 얹어 fd deploy-diff 를 돌린다.
+func runDeployCase(t *testing.T, c deployCase) (int, string) {
+	t.Helper()
+	var running []map[string]any
+	var next map[string]any
+	if err := json.Unmarshal([]byte(deployRunning), &running); err != nil {
+		t.Fatal(err)
 	}
+	if err := json.Unmarshal([]byte(deployRender(nil)), &next); err != nil {
+		t.Fatal(err)
+	}
+	cfg := running[0]["Config"].(map[string]any)
+	for _, kv := range c.runningEnv {
+		cfg["Env"] = append(cfg["Env"].([]any), kv)
+	}
+	if c.runningCmd != nil {
+		cfg["Cmd"] = c.runningCmd
+	}
+	fd := next["services"].(map[string]any)["flightdeck"].(map[string]any)
+	e := fd["environment"].(map[string]any)
+	for k, v := range c.env {
+		if v == nil {
+			delete(e, k)
+		} else {
+			e[k] = *v
+		}
+	}
+	if c.entry != nil {
+		fd["entrypoint"] = c.entry
+	}
+	if c.command != nil {
+		fd["command"] = c.command
+	}
+	a, _ := json.Marshal(running)
+	b, _ := json.Marshal(next)
+	var out bytes.Buffer
+	rc := runDeployDiff(nil, strings.NewReader(string(a)+"\n"+string(b)+"\n"), &out)
+	return rc, out.String()
+}
+
+// writeTLSPair 는 dir 에 자체 서명 인증서와 그 키를 PEM 으로 쓰고 두 경로를 낸다.
+func writeTLSPair(t *testing.T, dir, name string) (cert, key string) {
+	t.Helper()
+	c, der := selfSignedCert(t, name)
+	kd, err := x509.MarshalPKCS8PrivateKey(c.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, key = filepath.Join(dir, name+".crt"), filepath.Join(dir, name+".key")
+	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kd}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cert, key
+}
+
+// TestDeployDiffRunsTheServerStartGate 는 포트 · 마운트 · 원장 환경이 같아도 다음 기동의 서버가 기동 판정에서 서면 deploy-diff 가
+// 1 로 끝나는지다 - 렌더의 flightdeck 환경 · 기동 명령으로 서버와 같은 판정(parseServeFlags · judgeServeStart · auth.ServerTLSConfig ·
+// ledgerGate)을 돌리고, 원장의 인증 단계 표지 판정(auth.JudgeLedgerMode)을 도는 서버의 FD_AUTH 와 맞댄다. 줄은 거절 코드 · 칸
+// 이름뿐이다(처방 글 · 값 · 인증서 경로를 안 낸다). FD_TLS=files 는 인증서와 키를 실제로 읽어 짝을 잰다. `command: []` 는 이미지
+// 기본값이 아니라 빈 명령이고, 기동 명령의 --db 는 FD_DB 대신 원장 관문을 지난다.
+func TestDeployDiffRunsTheServerStartGate(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home) // 원장 관문이 재는 이 환경의 SQLite 원장 자리(~/.flightdeck/fd.db) - 시험 밖 원장을 안 본다
+	certDir := t.TempDir()
+	cert, key := writeTLSPair(t, certDir, "fd.example")
+	_, otherKey := writeTLSPair(t, certDir, "other.example")
+	str := func(s string) *string { return &s }
 	proxy := map[string]*string{"FD_TLS": str("proxy"), "FD_TRUSTED_PROXY": str("172.16.0.0/12")}
 	with := func(base map[string]*string, kv ...string) map[string]*string {
 		m := map[string]*string{}
@@ -196,30 +239,40 @@ func TestDeployDiffRunsTheServerStartGate(t *testing.T) {
 		}
 		return m
 	}
+	files := func(c, k string) map[string]*string {
+		return with(nil, "FD_TLS", "files", "FD_TLS_CERT", c, "FD_TLS_KEY", k)
+	}
+	sqliteDB := []string{"serve", "--db", "/data/fd.db"}
+	pgDB := []string{"serve", "--db", "postgres://fd_server@db:5432/flightdeck"}
 	for _, tc := range []struct {
-		name           string
-		running        []string
-		env            map[string]*string
-		entry, command []string
-		want           string // 빈 글이면 지난다(0)
+		name string
+		c    deployCase
+		want string // 빈 글이면 지난다(0)
 	}{
-		{"그대로", nil, nil, nil, nil, ""},
-		{"신뢰 프록시를 갖춘 proxy", nil, proxy, nil, nil, ""},
-		{"FD_TLS=proxy 인데 신뢰 프록시가 없다", nil, with(nil, "FD_TLS", "proxy"), nil, nil, "flightdeck: 기동 판정 거절(tls) - 칸 FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY"},
-		{"공백뿐인 토큰", nil, with(nil, "FD_TOKEN", "  "), nil, nil, "flightdeck: 기동 판정 거절(token-blank) - 칸 FD_TOKEN"},
-		{"모르는 인증 단계", nil, with(nil, "FD_AUTH", "bogus"), nil, nil, "flightdeck: 기동 판정 거절(auth-mode) - 칸 FD_AUTH"},
-		{"토큰 없는 transition 이 모든 인터페이스에서 듣는다", nil, with(nil, "FD_TOKEN", "<nil>"), nil, nil, "flightdeck: 기동 판정 거절(anonymous) - 칸 FD_TOKEN"},
-		{"토큰 없는 transition 이 FD_ADDR 로 루프백에 묶였다", nil, with(nil, "FD_TOKEN", "", "FD_ADDR", "127.0.0.1:7420"), nil, nil, ""},
-		{"토큰 없는 transition 이 기동 명령의 --addr 로 루프백에 묶였다", nil, with(nil, "FD_TOKEN", ""), nil, []string{"serve", "--addr", "127.0.0.1:7420"}, ""},
-		{"accounts 가 루프백 밖 평문으로 듣는다", nil, with(nil, "FD_AUTH", "accounts"), nil, nil, "flightdeck: 기동 판정 거절(bind) - 칸 FD_ADDR"},
-		{"좁힌 원장을 FD_AUTH 없이 띄운다", []string{"FD_AUTH=accounts"}, proxy, nil, nil, "flightdeck: 기동 판정 거절(ledger-mode) - 칸 FD_AUTH"},
-		{"좁힌 원장을 accounts 로 띄운다", []string{"FD_AUTH=accounts"}, with(proxy, "FD_AUTH", "accounts"), nil, nil, ""},
-		{"serve 가 아닌 기동 명령", nil, nil, nil, []string{"doctor"}, "flightdeck: 기동 판정 거절(command)"},
-		{"진입점을 바꿨다", nil, nil, []string{"/bin/sh"}, nil, "flightdeck: 기동 판정 거절(command)"},
-		{"serve 플래그를 못 읽는다", nil, nil, nil, []string{"serve", "--rate-per-minute", "many"}, "flightdeck: 기동 판정 거절(command)"},
+		{"그대로", deployCase{}, ""},
+		{"신뢰 프록시를 갖춘 proxy", deployCase{env: proxy}, ""},
+		{"FD_TLS=proxy 인데 신뢰 프록시가 없다", deployCase{env: with(nil, "FD_TLS", "proxy")}, "flightdeck: 기동 판정 거절(tls) - 칸 FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY"},
+		{"공백뿐인 토큰", deployCase{env: with(nil, "FD_TOKEN", "  ")}, "flightdeck: 기동 판정 거절(token-blank) - 칸 FD_TOKEN"},
+		{"모르는 인증 단계", deployCase{env: with(nil, "FD_AUTH", "bogus")}, "flightdeck: 기동 판정 거절(auth-mode) - 칸 FD_AUTH"},
+		{"토큰 없는 transition 이 모든 인터페이스에서 듣는다", deployCase{env: with(nil, "FD_TOKEN", "<nil>")}, "flightdeck: 기동 판정 거절(anonymous) - 칸 FD_TOKEN"},
+		{"토큰 없는 transition 이 FD_ADDR 로 루프백에 묶였다", deployCase{env: with(nil, "FD_TOKEN", "", "FD_ADDR", "127.0.0.1:7420")}, ""},
+		{"토큰 없는 transition 이 기동 명령의 --addr 로 루프백에 묶였다", deployCase{env: with(nil, "FD_TOKEN", ""), runningCmd: []string{"serve", "--addr", "127.0.0.1:7420"}, command: []string{"serve", "--addr", "127.0.0.1:7420"}}, ""},
+		{"accounts 가 루프백 밖 평문으로 듣는다", deployCase{env: with(nil, "FD_AUTH", "accounts")}, "flightdeck: 기동 판정 거절(bind) - 칸 FD_ADDR"},
+		{"좁힌 원장을 FD_AUTH 없이 띄운다", deployCase{runningEnv: []string{"FD_AUTH=accounts"}, env: proxy}, "flightdeck: 기동 판정 거절(ledger-mode) - 칸 FD_AUTH"},
+		{"좁힌 원장을 accounts 로 띄운다", deployCase{runningEnv: []string{"FD_AUTH=accounts"}, env: with(proxy, "FD_AUTH", "accounts")}, ""},
+		{"serve 가 아닌 기동 명령", deployCase{command: []string{"doctor"}}, "flightdeck: 기동 판정 거절(command)"},
+		{"빈 기동 명령(command: [])", deployCase{command: []string{}}, "flightdeck: 기동 판정 거절(command)"},
+		{"진입점을 바꿨다", deployCase{entry: []string{"/bin/sh"}}, "flightdeck: 기동 판정 거절(command)"},
+		{"빈 진입점(entrypoint: [])", deployCase{entry: []string{}}, "flightdeck: 기동 판정 거절(command)"},
+		{"serve 플래그를 못 읽는다", deployCase{command: []string{"serve", "--rate-per-minute", "many"}}, "flightdeck: 기동 판정 거절(command)"},
+		{"인증서와 키가 짝이다", deployCase{env: files(cert, key)}, ""},
+		{"키가 다른 인증서의 것이다", deployCase{env: files(cert, otherKey)}, "flightdeck: 기동 판정 거절(tls-files) - 칸 FD_TLS_CERT · FD_TLS_KEY"},
+		{"키 파일 이름을 잘못 적었다", deployCase{env: files(cert, key+".missing")}, "flightdeck: 기동 판정 거절(tls-files) - 칸 FD_TLS_CERT · FD_TLS_KEY"},
+		{"기동 명령의 --db 가 SQLite 원장이다", deployCase{runningCmd: sqliteDB, command: sqliteDB}, "flightdeck: 기동 판정 거절(ledger) - 칸 FD_DB · command --db"},
+		{"기동 명령의 --db 가 Postgres 원장이다", deployCase{runningCmd: pgDB, command: pgDB}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rc, out := run(t, tc.running, tc.env, tc.entry, tc.command)
+			rc, out := runDeployCase(t, tc.c)
 			if tc.want == "" {
 				if rc != 0 || !strings.Contains(out, "deploy-diff: 같다") {
 					t.Fatalf("기동 판정을 지날 렌더인데 rc=%d:\n%s", rc, out)
@@ -229,10 +282,58 @@ func TestDeployDiffRunsTheServerStartGate(t *testing.T) {
 			if rc != 1 || !strings.Contains(out, tc.want) || strings.Contains(out, "다음 기동이 도는 컨테이너와 다르다") {
 				t.Fatalf("rc=%d(기대 1), %q 가 없거나 구조 차이로 냈다:\n%s", rc, tc.want, out)
 			}
-			for _, leak := range []string{"secret-server-token", "172.16.0.0", "CIDR", "bogus", "평문 HTTP", "many"} {
+			for _, leak := range []string{"secret-server-token", "172.16.0.0", "CIDR", "bogus", "평문 HTTP", "many", certDir, "/data/fd.db", "README"} {
 				if strings.Contains(out, leak) {
 					t.Fatalf("거절 코드 · 칸 이름 말고 값 · 처방 글(%q)을 냈다:\n%s", leak, out)
 				}
+			}
+		})
+	}
+}
+
+// TestDeployDiffGatesTheLedgerOutsideTheCommand 는 기동 명령에 --db 가 없으면 서버처럼 이 환경의 SQLite 원장 자리(HOME 의
+// ~/.flightdeck/fd.db, 컨테이너면 /data/fd.db)에 이관 표지 없는 원장이 남았는지 재고(ledgerGate), --db 로 Postgres 원장을
+// 명시하면 재지 않는다는 것이다.
+func TestDeployDiffGatesTheLedgerOutsideTheCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".flightdeck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".flightdeck", "fd.db"), []byte("SQLite format 3\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rc, out := runDeployCase(t, deployCase{}); rc != 1 || !strings.Contains(out, "flightdeck: 기동 판정 거절(ledger) - 칸 FD_DB · command --db") {
+		t.Fatalf("이관 표지 없는 SQLite 원장 옆의 기동을 받았다(rc=%d):\n%s", rc, out)
+	}
+	pgDB := []string{"serve", "--db", "postgres://fd_server@db:5432/flightdeck"}
+	if rc, out := runDeployCase(t, deployCase{runningCmd: pgDB, command: pgDB}); rc != 0 {
+		t.Fatalf("--db 로 명시한 Postgres 원장을 거절했다(rc=%d):\n%s", rc, out)
+	}
+}
+
+// TestDeployDiffComparesTheServeCommandLedger 는 다음 기동의 기동 명령 --db 가 도는 서버와 다르면(FD_DB 는 같아도) 다르다는 것이다 -
+// --db 는 FD_DB 보다 먼저인 원장이다. 줄은 칸 이름뿐이다.
+func TestDeployDiffComparesTheServeCommandLedger(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	other := []string{"serve", "--db", "postgres://fd_server@db:5432/other"}
+	for _, tc := range []struct {
+		name            string
+		running, render []string
+		rc              int
+	}{
+		{"둘 다 --db 가 없다", nil, nil, 0},
+		{"다음 기동만 --db 로 다른 원장을 고른다", nil, other, 1},
+		{"도는 서버만 --db 로 띄웠다", other, nil, 1},
+		{"같은 --db", other, other, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc, out := runDeployCase(t, deployCase{runningCmd: tc.running, command: tc.render})
+			if rc != tc.rc || (tc.rc == 1) != strings.Contains(out, "flightdeck: 기동 명령 --db") {
+				t.Fatalf("rc=%d(기대 %d):\n%s", rc, tc.rc, out)
+			}
+			if strings.Contains(out, "/other") {
+				t.Fatalf("칸 이름 말고 값을 냈다:\n%s", out)
 			}
 		})
 	}

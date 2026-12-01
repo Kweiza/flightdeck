@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/store/pg"
@@ -108,7 +110,7 @@ func sqliteLedgerRefusal(shown, mark string, exists, moved bool) error {
 
 // 이관 기록: 이관(ImportSQLite)은 커밋하는 트랜잭션 안에서 옮겨 간 Postgres 원장의 판 표(schema_version)에 옮긴 때를 주석으로
 // 단다(MovedRecordSQL). 언제 옮긴 원장인지의 정본이다 - 표지 파일은 이 환경의 SQLite 원장 자리 옆에 있어 그 원장과 묶이지 않는다.
-// 옛 판의 되돌리기 창(이관 뒤 72시간, 2026-12-01 에 끝났다)이 이것을 읽었다 - 이 판은 읽지 않고 남기기만 한다.
+// 이관 커밋의 증거이기도 하다 - 빈 대상 판정(occupied)이 읽어(movedRecorded), 행 없는 사본을 옮긴 원장도 빈 원장으로 내지 않는다.
 //
 // ★ 표 · 칸이 아니라 판 표의 주석인 까닭: 판 규칙을 안 건드린다. 판 기록(판 · 적용 시각 행)은 MAX(version) · 사본 대조 · 내림이 읽는
 // 정의라 이관 행을 섞으면 그 셋이 다 그 행을 알아야 하고, 새 표 · 칸은 판을 올린다. 주석은 판과 무관하게 기준선 위 어느 판에나
@@ -121,6 +123,15 @@ const movedRecordPrefix = "flightdeck moved-from-sqlite "
 // MovedRecordSQL 은 옮긴 때 at 의 이관 기록을 Postgres 원장에 다는 문장이다. 순수 함수다. 이관이 커밋 직전 그 트랜잭션에서 돈다.
 func MovedRecordSQL(at time.Time) string {
 	return `COMMENT ON TABLE schema_version IS '` + movedRecordPrefix + at.UTC().Format(time.RFC3339) + `'`
+}
+
+// movedRecorded 는 Postgres 원장에 이관 기록(MovedRecordSQL 이 단 판 표의 주석)이 있는가다. 판 표가 없으면 없다. 읽기뿐이다.
+func movedRecorded(ctx context.Context, q Reader) (bool, error) {
+	var note sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT obj_description(to_regclass('schema_version'), 'pg_class')`).Scan(&note); err != nil {
+		return false, fmt.Errorf("대상의 이관 기록을 재지 못했다: %w", err)
+	}
+	return note.Valid && strings.HasPrefix(note.String, movedRecordPrefix), nil
 }
 
 // UnmovedSQLiteRefusal 은 Postgres 원장을 판올림(fd migrate)하려는데 이 환경의 SQLite 원장 자리 sqlite 에 표지 없는 원장이

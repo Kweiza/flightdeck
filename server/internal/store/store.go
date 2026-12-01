@@ -991,7 +991,7 @@ func (s *Store) migrateTo(ctx context.Context, run migrateRun) error {
 		return err
 	}
 	if run.requireEmpty {
-		if err := requireEmptyTarget(ctx, sess, hasTable, dbVersion, run.target); err != nil {
+		if err := requireEmptyTarget(ctx, sess, hasTable, dbVersion, objects, run.target); err != nil {
 			return err
 		}
 	}

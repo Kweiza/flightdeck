@@ -1565,3 +1565,81 @@ func TestMigrateRequireEmptyRefusesBeforeTheFirstChange(t *testing.T) {
 		}
 	})
 }
+
+// TestEmptyTargetProbeJudgesLikeTheMigrator 는 판을 바꾸지 않는 빈 대상 재기(ProbeEmptyTarget - `--require-empty --dry-run`, 업그레이드의
+// 가 가 커밋 여부를 재는 자리)와 실제 실행기의 빈 대상 판정(migrateTo 의 requireEmptyTarget)이 같은 함수 · 같은 판 재기 값으로 같은
+// 답을 내는지다. 판 기록 없이 사용자 표 객체가 있는 DB 는 둘 다 거절하고(재기가 객체 수를 버리면 재기만 받는다), 행 없는 사본을
+// 옮긴 원장은 행 · 순번이 없어도 이관 기록으로 둘 다 거절한다(표지를 쓰기 전에 끊겨도 커밋은 이관 기록이 증거다).
+func TestEmptyTargetProbeJudgesLikeTheMigrator(t *testing.T) {
+	ctx := context.Background()
+	requireEmpty := func(t *testing.T, path string) error {
+		t.Helper()
+		m, run := pgMigrator(t, path, MigrateOptions{Target: pg.ImportVersion, RequireEmpty: true, BackupDir: t.TempDir()})
+		run.backup = func(context.Context, *migrateSession, int) (string, error) { return "시험 덤프", nil }
+		err := m.migrateTo(ctx, run)
+		_ = m.Close()
+		return err
+	}
+	bare := func(seed string) func(t *testing.T) string {
+		return func(t *testing.T) string {
+			path := storetest.NewBare(t, "")
+			if seed != "" {
+				s := pgOpen(t, path)
+				pgExec(t, s, seed)
+				_ = s.Close()
+			}
+			return path
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		ledger func(t *testing.T) string
+		want   string // 빈 글이면 둘 다 받는다
+	}{
+		{"빈 DB", bare(""), ""},
+		{"판 기록 없이 행이 든 표가 남았다", bare(`CREATE TABLE item(id text); INSERT INTO item VALUES ('x')`), "schema_version 표가 없는데 객체가"},
+		{"판 기록이 빈 판 표 옆에 다른 표가 있다", bare(`CREATE TABLE schema_version(version bigint NOT NULL, applied_at text NOT NULL); CREATE TABLE item(id text)`), "기록된 버전이 없다"},
+		{"행이 든 판 21", func(t *testing.T) string {
+			path, s := ledgerAtVersion(t, pg.ImportVersion-1)
+			pgExec(t, s, `INSERT INTO project(id, path, created_at) VALUES ('p', '/repo', '2026-01-01T00:00:00Z')`)
+			_ = s.Close()
+			return path
+		}, "project"},
+		{"행 없는 사본을 옮겼고 표지 전에 끊겼다", func(t *testing.T) string {
+			src := importSource(t, "")
+			dsn, dst := importTarget(t)
+			_ = dst.Close()
+			if _, err := importLedger(t, ctx, src, dsn, TransferOptions{}); err != nil {
+				t.Fatalf("행 없는 사본의 이관: %v", err)
+			}
+			if err := os.Remove(MovedMarker(src)); err != nil {
+				t.Fatal(err)
+			}
+			s := pgOpen(t, dsn)
+			if n := targetRows(t, s); n != 0 {
+				t.Fatalf("행 없는 사본을 옮겼는데 대상에 %d 행", n)
+			}
+			_ = s.Close()
+			return dsn
+		}, "schema_version 의 이관 기록"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := tc.ledger(t)
+			settleLedger(t, path)
+			probe := ProbeEmptyTarget(ctx, path, pg.ImportVersion)
+			settleLedger(t, path)
+			real := requireEmpty(t, path)
+			if tc.want == "" {
+				if probe != nil || real != nil {
+					t.Fatalf("빈 대상을 거절했다 - 재기 %v, 실행기 %v", probe, real)
+				}
+				return
+			}
+			for who, err := range map[string]error{"재기(--dry-run)": probe, "실행기": real} {
+				if err == nil || !strings.Contains(err.Error(), "대상이 비어 있지 않다") || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("%s 가 %q 로 거절하지 않았다: %v", who, tc.want, err)
+				}
+			}
+		})
+	}
+}

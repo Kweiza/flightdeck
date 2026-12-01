@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/store/pg"
@@ -280,6 +281,27 @@ func TestSelfcheckMigrateFirstRefusesWhatMigrateRefuses(t *testing.T) {
 	var v int
 	if err := db.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v); err != nil || v != pg.BaselineVersion {
 		t.Fatalf("거절했는데 원장의 판이 %d 다(%v)", v, err)
+	}
+}
+
+// TestSelfcheckMigrateFirstGivesTheUpgradeCheckNoDeadline 은 --migrate-first 가 판올림 대기에 거는 migrate 의 사전 판정(키 상한 -
+// 큰 event 표를 훑는다)에 selfcheck 의 10초 제한을 물려주지 않는다는 것이다. 실제 migrate 에는 제한이 없다 - 물려주면 migrate 가
+// 지날 원장을 이것만 계속 거절한다.
+func TestSelfcheckMigrateFirstGivesTheUpgradeCheckNoDeadline(t *testing.T) {
+	path := pgLedger(t, store.SchemaVersion-1)
+	called := false
+	orig := probeUpgrade
+	t.Cleanup(func() { probeUpgrade = orig })
+	probeUpgrade = func(ctx context.Context, p string) error {
+		called = true
+		if d, ok := ctx.Deadline(); ok {
+			t.Errorf("판올림 사전 판정에 제한(%s 남음)을 물려줬다 - 실제 migrate 에는 없다", time.Until(d).Round(time.Second))
+		}
+		return orig(ctx, p)
+	}
+	var out bytes.Buffer
+	if code := runSelfcheck([]string{"--migrate-first"}, selfcheckEnv(t, path), &out); code != 0 || !called {
+		t.Fatalf("판올림 대기를 받지 않았거나(%d) 사전 판정을 안 불렀다(%v): %s", code, called, out.String())
 	}
 }
 

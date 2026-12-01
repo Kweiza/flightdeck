@@ -50,20 +50,21 @@ func ProbeUpgrade(ctx context.Context, path string) error {
 }
 
 // ProbeEmptyTarget 은 이관 대상을 까는 판올림(`fd migrate --to N --require-empty`)의 빈 대상 판정(requireEmptyTarget - 같은 함수)을
-// **읽기만 해서** 잰다: 판 · 스키마를 바꾸지 않고 잠금도 잡지 않는다. nil 이면 빈 원장이다(판 기록이 없거나, 판이 target 이하이고
-// 원장 행 · 번호를 낸 순번이 없다). 업그레이드가 켜기 전에 섰을 때 앞 실행이 Postgres 원장에 커밋했는지를 사본 없이 잰다 - 표지 ·
-// 그 실행의 마지막 출력으로는 모른다(이관은 커밋한 **뒤에** 표지를 쓴다).
+// **읽기만 해서** 잰다: 판 · 스키마를 바꾸지 않고 잠금도 잡지 않는다. nil 이면 빈 원장이다(객체 없는 빈 DB 이거나, 판이 target
+// 이하이고 원장 행 · 번호를 낸 순번 · 이관 기록이 없다 - 실행기와 같은 판 재기 값 · 같은 기준). 업그레이드가 켜기 전에 섰을 때 앞
+// 실행이 Postgres 원장에 커밋했는지를 사본 없이 잰다 - 표지 · 그 실행의 마지막 출력으로는 모른다(이관은 커밋한 **뒤에** 표지를
+// 쓴다). 커밋의 증거는 이관이 커밋하는 트랜잭션에서 남긴 이관 기록이다(행 없는 사본도 남긴다).
 func ProbeEmptyTarget(ctx context.Context, path string, target int) error {
 	s, err := probeOpen(path)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	hasTable, dbVersion, _, err := readMigrationState(ctx, s.db)
+	hasTable, dbVersion, objects, err := readMigrationState(ctx, s.db)
 	if err != nil {
 		return err
 	}
-	return requireEmptyTarget(ctx, s.db, hasTable, dbVersion, target)
+	return requireEmptyTarget(ctx, s.db, hasTable, dbVersion, objects, target)
 }
 
 // probeOpen 은 읽기 재기가 붙는 원장이다. 접속 URL 이 아니면(SQLite 파일) 붙기 전에 선다. 붙었다는 기동 로그 한 줄은 버린다.

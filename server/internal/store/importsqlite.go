@@ -507,22 +507,29 @@ func targetReady(ctx context.Context, q dbtx) error {
 }
 
 // requireEmptyTarget 은 이관 대상을 까는 판올림(`fd migrate --to 22 --require-empty`)의 빈 대상 검사다. 실행기 세션(잠금을 쥔 연결)
-// 에서 판을 잰 직후, 판 · 스키마를 바꾸기 **전에** 돈다: 판 기록이 없거나(빈 DB - 객체만 있는 DB 는 판정이 따로 거절한다), 판이 target
-// 이하이고 있는 원장 표가 모두 비었고 번호를 낸 순번이 없어야 한다(occupied).
+// 에서 판을 잰 직후, 판 · 스키마를 바꾸기 **전에** 돈다: 판 기록이 없는 빈 DB 이거나, 판이 target 이하이고 있는 원장 표가 모두
+// 비었고 번호를 낸 순번 · 이관 기록이 없어야 한다(occupied). 판 재기(readMigrationState)가 읽은 객체 수까지 받아, 실행기의 판정
+// (PlanMigration)이 거절할 DB(판 기록 없이 사용자 표 객체가 있다 · 판 기록 없는 객체)도 여기서 같은 기준으로 거절한다.
 //
 // ★ 이관은 빈 원장에만 쓴다(targetReady). 그 검사가 이관에서야 서면 그 앞의 판올림이 이미 남의 원장(배포 이름 FD_PG_INSTANCE ·
 // DB 이름을 잘못 골랐다)을 올린 뒤다 - 판올림은 되돌릴 수 없다.
 // ★ 기준선만 깐 빈 원장(앞 실행이 판올림 뒤 · 이관 전에 섰다)은 받는다 - 다시 붙여 넣은 절차가 그 자리에서 잇는다.
 // ★ 판이 낮은 원장에는 그 판에 없는 표가 있다 - 있는 표만 잰다(to_regclass).
 //
-// ★ 판을 바꾸지 않는 재기(ProbeEmptyTarget - `fd migrate --require-empty --dry-run`)가 같은 함수를 잠금 없는 연결로 부른다(q).
-func requireEmptyTarget(ctx context.Context, q Reader, hasTable bool, dbVersion, target int) error {
-	if !hasTable {
-		return nil
-	}
+// ★ 판을 바꾸지 않는 재기(ProbeEmptyTarget - `fd migrate --require-empty --dry-run`)가 같은 함수를 잠금 없는 연결로, 같은 판 재기
+// 값으로 부른다(q). 객체 수를 버리면 판 기록 없이 행이 든 표가 남은 DB 를 재기만 받고 실행기는 거절한다.
+// ★ 행 없는 사본의 이관도 커밋하면 이관 기록(MovedRecordSQL)을 남긴다 - 행 · 순번만 재면 그 원장을 「커밋 전」으로 낸다(occupied).
+func requireEmptyTarget(ctx context.Context, q Reader, hasTable bool, dbVersion, objects, target int) error {
 	if dbVersion > target {
 		return fmt.Errorf("대상이 비어 있지 않다(판 %d 원장 - 이관 대상 판 %d 보다 높다) - --require-empty: 판을 바꾸지 않았다. "+
 			"이관 대상은 빈 원장이다: 배포 이름(FD_PG_INSTANCE) · DB(FD_PG_DATABASE)가 새 원장을 가리키는지 본다", dbVersion, target)
+	}
+	if plan := PlanMigration(hasTable, dbVersion, objects, target); plan.Action == MigrateReject {
+		return fmt.Errorf("대상이 비어 있지 않다(%s) - --require-empty: 판을 바꾸지 않았다. 이관 대상은 빈 원장이다: 배포 이름"+
+			"(FD_PG_INSTANCE) · DB(FD_PG_DATABASE)가 새 원장을 가리키는지 본다", plan.Reason)
+	}
+	if !hasTable {
+		return nil
 	}
 	var present []pg.Table
 	for _, t := range pg.Tables() {
@@ -545,8 +552,11 @@ func requireEmptyTarget(ctx context.Context, q Reader, hasTable bool, dbVersion,
 	return nil
 }
 
-// occupied 는 tables 가운데 행이 있는 표와 번호를 낸 identity 순번(issuedSequences)이다. 비면 빈 원장이다. 이관의 빈 대상 검사
-// (targetReady)와 이관 대상을 까는 판올림의 빈 대상 검사(requireEmptyTarget)가 이 하나를 지난다.
+// occupied 는 tables 가운데 행이 있는 표, 번호를 낸 identity 순번(issuedSequences), 그리고 이관 기록(movedRecorded - 커밋한 이관이
+// 판 표에 남긴다)이다. 비면 빈 원장이다. 이관의 빈 대상 검사(targetReady)와 이관 대상을 까는 판올림의 빈 대상 검사
+// (requireEmptyTarget)가 이 하나를 지난다.
+// ★ 이관 기록이 커밋의 증거다 - 행 없는 사본을 옮긴 원장은 행도 순번도 없다. 그 기록이 있는 원장은 빈 원장이 아니다(다시 옮기지
+// 않는다, 업그레이드의 가 가 「커밋 전」으로 내지 않는다).
 func occupied(ctx context.Context, q Reader, tables []pg.Table) ([]string, error) {
 	var busy []string
 	for _, t := range tables {
@@ -562,7 +572,15 @@ func occupied(ctx context.Context, q Reader, tables []pg.Table) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	return append(busy, issued...), nil
+	busy = append(busy, issued...)
+	moved, err := movedRecorded(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	if moved {
+		busy = append(busy, "schema_version 의 이관 기록")
+	}
+	return busy, nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

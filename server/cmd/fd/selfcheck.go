@@ -11,6 +11,9 @@ import (
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
+// probeUpgrade 는 --migrate-first 가 판올림 대기에 거는 migrate 의 사전 판정이다(store.ProbeUpgrade). 시험이 받은 ctx 를 잰다.
+var probeUpgrade = store.ProbeUpgrade
+
 // dbEnv 는 원장 자리를 주는 환경 변수다. serve(DefaultDBPath)와 selfcheck 가 같은 이름을 쓴다.
 const dbEnv = "FD_DB"
 
@@ -63,9 +66,11 @@ func runSelfcheck(args []string, env func(string) (string, bool), out io.Writer)
 	// ★ 판올림 대기는 실제 migrate 가 원장을 바꾸기 전에 거는 판정(증분 경로 · 로케일 · 인덱스 키 상한)을 같은 함수로 지나야 받는다
 	//   (store.ProbeUpgrade) - 「upgrade 라서」 받으면 migrate 가 키 상한에서 설 원장을 통과로 내고, 갱신 사슬이 그 사이 옛 서버를
 	//   내린다.
+	// ★ 그 판정에는 위 10초 제한을 물려주지 않는다(context.Background) - 실제 migrate(main 의 ctx)에 제한이 없으므로 같은 판정이다.
+	//   키 상한 검사는 큰 event 표를 훑으므로, 제한을 물려주면 migrate 가 지날 원장을 이것만 계속 거절한다.
 	switch err := store.OpenRefusal(plan); {
 	case err != nil && *migrateFirst && plan.Action == store.MigrateUpgrade:
-		if perr := store.ProbeUpgrade(ctx, raw); perr != nil {
+		if perr := probeUpgrade(context.Background(), raw); perr != nil {
 			fmt.Fprintf(out, "selfcheck: 이 판의 migrate 가 이 원장을 올리지 않는다 - %s\n", perr)
 			return 1
 		}

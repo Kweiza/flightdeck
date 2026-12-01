@@ -124,8 +124,9 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // /repos/two). 서버 env(`-f` 조회)는 FD_DB(FDT_FD_DB) · FD_TOKEN(FDT_FD_TOKEN, 기본 token-of-the-running-server) · FD_AUTH(FDT_FD_AUTH
 // 가 있을 때만)다. FDT_TRACK_TOKEN 이 있으면 up 이 받은 FD_TOKEN 을 적어 두고 서버 env 가 그 값을 낸다(띄운 서버의 토큰). 부를 때의
 // FD_TOKEN · FD_AUTH 는 FDT_LOG.auth 에, FD_UID · FD_GID 는 FDT_LOG.uid 에 따로 적는다. FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다. FDT_STATE/pgrows 가
-// 있으면 Postgres 원장에 행이 있다 - 빈 대상을 요구하는 판 깔기(`--require-empty`)와 이관의 예행이 「대상이 비어 있지 않다」로
-// 선다(본 이관이 커밋하며 만든다). 이관 · 대조는 `--from` 의 원장(/data 는 ~/.flightdeck)이 없으면 서고, 이관은 그 내용이 v21 이면
+// 있으면 Postgres 원장에 행이 있고, FDT_STATE/moved 가 있으면 판 표에 이관 기록이 있다 - 둘 중 하나면 빈 대상을 요구하는 판
+// 깔기(`--require-empty`, 예행 포함)와 이관의 예행이 「대상이 비어 있지 않다」로 선다. 본 이관이 커밋하며 이관 기록을 남기고, 사본이
+// 빈 원장(내용 empty)이 아니면 행도 남긴다. 이관 · 대조는 `--from` 의 원장(/data 는 ~/.flightdeck)이 없으면 서고, 이관은 그 내용이 v21 이면
 // 「원본이 SQLite 판 21 이다」로 선다(판올림 전 사본). 본 이관은 커밋한 뒤 그 원장 옆에 이관 표지를 남긴다 - FDT_IMPORT_NOMARK 가
 // 있으면 커밋만 하고 표지를 못 남겼다며 선다. db-roles 를 띄우면 그 앞의 migrate 처럼 원장 관문을 잰다: 원장 자리에 표지 없는
 // fd.db 가 있으면 선다.
@@ -135,8 +136,13 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // 로 바꿀 수 있다. `config --format json` 은 선택 파일(COMPOSE_ENV_FILES)과 셸의 FD_REPOS… · HOME 으로 같은 칸을 compose 처럼
 // 렌더한다(선택 파일이 없거나 pgpass · 덤프 자리 줄이 없으면 compose 처럼 그 변수를 대고 선다). 서버의 인증 · 전송 칸(FD_AUTH ·
 // FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY)은 셸에 있으면(빈 값도) 그 값, 없으면 선택 파일의 줄이다 - compose 처럼.
-// 도는 서버의 inspect 는 FDT_FD_AUTH 가 있을 때 FD_AUTH 를 싣는다. 둘의 기본값은 compose.yaml 과 같다. `run … -T migrate deploy-diff` 는 이 시험 바이너리를 fd 로 돌려(FDT_FD · FDT_RUN_AS_FD) 표준 입력을 그대로 넘긴다 - 맞대는
-// 것은 진짜 `fd deploy-diff` 다.
+// 도는 서버의 inspect 는 FDT_FD_AUTH 가 있을 때 FD_AUTH 를 싣는다. 둘의 기본값은 compose.yaml 과 같다. `run … -T flightdeck deploy-diff`(새 서버와 같은
+// 마운트 · 사용자의 일회 컨테이너)는 이 시험 바이너리를 fd 로 돌려(FDT_FD · FDT_RUN_AS_FD) 표준 입력을 그대로 넘긴다 - 맞대는 것은
+// 진짜 `fd deploy-diff` 다.
+//
+// 업그레이드 8 의 건강 확인: `port flightdeck 7420` 은 선택 파일(COMPOSE_ENV_FILES)의 FD_PUBLISH_ADDR 로 게시한 주소를 compose 처럼
+// 낸다(주소가 없으면 0.0.0.0). `cp flightdeck:<자리> <곳>` 은 FDT_TLS_CERT_SRC 가 있으면 그 파일을 곳에 옮기고, 없으면 컨테이너에
+// 그 파일이 없다며 선다.
 const fakeDocker = `#!/bin/sh
 printf 'PWD=%s ENV=%s REPOS=%s,%s,%s,%s ARGS=%s\n' "$PWD" "${COMPOSE_ENV_FILES-}" "${FD_REPOS-}" "${FD_REPOS2-}" "${FD_REPOS3-}" "${FD_REPOS4-}" "$*" >> "$FDT_LOG"
 printf 'ARGS=%s TOKEN=%s AUTH=%s\n' "$*" "${FD_TOKEN-<unset>}" "${FD_AUTH-<unset>}" >> "$FDT_LOG.auth"
@@ -180,15 +186,21 @@ compose)
   case " $* " in
   *" import-sqlite "*" --dry-run "*)
     if [ -e "$st/pgrows" ]; then echo "대상이 비어 있지 않다(item 3 행) - 이관은 빈 원장에만 쓴다" >&2; exit 1; fi
+    if [ -e "$st/moved" ]; then echo "대상이 비어 있지 않다(schema_version 의 이관 기록) - 이관은 빈 원장에만 쓴다" >&2; exit 1; fi
     if [ "$(cat "$from")" = v21 ]; then echo "원본이 SQLite 판 21 이다 - 이관 판(22)까지 올린 뒤 옮긴다" >&2; exit 1; fi ;;
   *" import-sqlite "*)
     if [ "$(cat "$from")" = v21 ]; then echo "원본이 SQLite 판 21 이다 - 이관 판(22)까지 올린 뒤 옮긴다" >&2; exit 1; fi
-    : > "$st/pgrows"
+    : > "$st/moved"; [ "$(cat "$from")" = empty ] || : > "$st/pgrows"
     if [ -n "${FDT_IMPORT_NOMARK-}" ]; then echo "옮겼다(3 행, 커밋했다) - 그런데 원본 옆에 이관 표지를 남기지 못했다" >&2; exit 1; fi
     : > "$from.moved-to-postgres" ;;
   *" migrate --to "*" --require-empty "*)
-    if [ -e "$st/pgrows" ]; then echo "대상이 비어 있지 않다(item 3 행) - 판을 바꾸지 않는다" >&2; exit 1; fi ;;
-  *" -T migrate deploy-diff "*) FDT_RUN_AS_FD=1 "$FDT_FD" deploy-diff; exit $? ;;
+    if [ -e "$st/pgrows" ]; then echo "대상이 비어 있지 않다(item 3 행) - 판을 바꾸지 않는다" >&2; exit 1; fi
+    if [ -e "$st/moved" ]; then echo "대상이 비어 있지 않다(schema_version 의 이관 기록) - 판을 바꾸지 않는다" >&2; exit 1; fi ;;
+  *" -T flightdeck deploy-diff "*) FDT_RUN_AS_FD=1 "$FDT_FD" deploy-diff; exit $? ;;
+  *" port flightdeck 7420 "*) sel "${COMPOSE_ENV_FILES-}"; echo "${hip:-0.0.0.0}:$hport" ;;
+  *" cp flightdeck:"*)
+    for a in "$@"; do last=$a; done
+    if [ -z "${FDT_TLS_CERT_SRC-}" ] || ! cp "$FDT_TLS_CERT_SRC" "$last"; then echo "Error response from daemon: Could not find the file in container flightdeck" >&2; exit 1; fi ;;
   *" up -d --build db-roles "*)
     if [ -e "$HOME/.flightdeck/fd.db" ] && [ ! -e "$HOME/.flightdeck/fd.db.moved-to-postgres" ]; then echo "대역 docker: 원장 관문 - 원장 자리에 표지 없는 fd.db 가 있다" >&2; exit 1; fi ;;
   *" ps -aq db-roles "*) echo rolesid ;;
@@ -261,9 +273,12 @@ exit 0
 //     옮기고 지운다 - 원장 파일의 내용이 바뀐다(진짜 sqlite3 와 같다 - 읽기 전용 연결은 체크포인트하지 않는다). FDT_SQLITE_RACE 가
 //     있으면 뜬 뒤 원장에 한 건 쓴다(뜨는 동안 다른 프로세스가 썼다).
 //   - `-readonly <원장> 'SELECT MAX(version) FROM schema_version'` 은 원장의 판을 낸다: 내용이 `v<N>` 이면 N, 아니면 22.
+//   - `-version` 은 판(FDT_SQLITE_VERSION, 기본 3.45.1)을 진짜처럼 낸다 - FDT_LOG 에 적지 않는다(부름 수를 세는 시험이 그대로다).
 //
-// FDT_SQLITE_FAIL 이 있으면 실패한다.
+// FDT_SQLITE_FAIL 이 있으면 (`-version` 밖의 부름이) 실패한다. FDT_SQLITE_WAL_LEFT 가 empty 면 읽기 전용으로 뜬 뒤 빈 fd.db-wal 을
+// 남긴다(진짜 sqlite3 가 쓸 수 있는 디렉토리에서 그렇게 한다 - 쓴 것은 없다), commit 이면 뜬 뒤 fd.db-wal 에 커밋 한 건을 쓴다.
 const fakeSQLite = `#!/bin/sh
+if [ "$*" = -version ]; then echo "${FDT_SQLITE_VERSION:-3.45.1} 2024-01-30 16:01:20 fake"; exit 0; fi
 printf 'SQLITE3 PWD=%s ARGS=%s\n' "$PWD" "$*" >> "$FDT_LOG"
 if [ -n "${FDT_SQLITE_FAIL-}" ]; then echo "대역 sqlite3: 실패를 낸다" >&2; exit 1; fi
 ro=; if [ "$1" = -readonly ]; then ro=1; shift; fi
@@ -276,6 +291,7 @@ if [ -e "$to" ]; then echo "Runtime error: output file already exists" >&2; exit
 if [ -f "$1-wal" ]; then cat "$1" "$1-wal" > "$to"; else cp "$1" "$to"; fi
 if [ -z "$ro" ] && [ -f "$1-wal" ]; then cat "$1-wal" >> "$1" && rm -f "$1-wal"; fi
 if [ -n "${FDT_SQLITE_RACE-}" ]; then printf '+race' >> "$1"; fi
+case "${FDT_SQLITE_WAL_LEFT-}" in empty) [ -e "$1-wal" ] || : > "$1-wal" ;; commit) printf '+commit' >> "$1-wal" ;; esac
 `
 
 // fakeCurl 은 업그레이드 8 의 건강 확인 대역이다: 부른 인자를 FDT_LOG 에 `CURL ARGS=<인자>` 로 적고 /healthz 의 몸을 낸다(FDT_DB_OK
@@ -287,7 +303,7 @@ echo "{\"ok\":true,\"db_ok\":${FDT_DB_OK:-true},\"db_locale_ok\":true}"
 `
 
 // fakeGit · fakeGo 는 sqlite-last 한 줄(「원장이 이관 판(22)이어야 한다」)의 대역이다. git 은 clone 이면 그 자리에 server 를 만들고,
-// rev-parse 는 태그 sqlite-last 가 가리킬 커밋을 낸다. go 는 `run ./cmd/fd migrate --db <사본>` 만 받아 사본을 v22 로 고친다. 둘 다
+// rev-parse 는 태그 sqlite-last 가 가리킬 커밋을 낸다. status 는 FDT_GIT_STATUS(작업 트리에 남은 파일 줄, 기본 빈 값 - 깨끗하다)를 낸다. go 는 `run ./cmd/fd migrate --db <사본>` 만 받아 사본을 v22 로 고친다. 둘 다
 // 부른 자리와 인자를 FDT_LOG 에 적는다. fakeSudo 는 적기만 한다 - 시험이 운영 자리에 손대지 않는다.
 const (
 	fakeGit = `#!/bin/sh
@@ -295,6 +311,7 @@ printf 'GIT PWD=%s ARGS=%s\n' "$PWD" "$*" >> "$FDT_LOG"
 case "$1" in
 clone) mkdir -p "$3/server" ;;
 rev-parse) echo 777d366c2536867f6daa00f6675164613375fed6 ;;
+status) [ -z "${FDT_GIT_STATUS-}" ] || printf '%s\n' "$FDT_GIT_STATUS" ;;
 esac
 `
 	fakeGo = `#!/bin/sh
@@ -430,13 +447,13 @@ func (r *procRig) setMtime(path string, d time.Duration) {
 	}
 }
 
-// srcPrint 는 원장 자리(dir)의 원본 지문이다 - 업그레이드 3 의 srcprint 와 같은 꼴(파일마다 `이름 크기 sha256`, 없으면 `이름 -`).
+// srcPrint 는 원장 자리(dir)의 원본 지문이다 - 업그레이드 3 의 srcprint 와 같은 꼴(파일마다 `이름 크기 sha256`, 없거나 0 바이트면 `이름 -`).
 // 3 이 사본 옆에 남긴 지문이 이 꼴과 같은지는 「끝까지 돈다」가 잰다.
 func srcPrint(dir string) string {
 	var b strings.Builder
 	for _, f := range []string{"fd.db", "fd.db-wal"} {
 		raw, err := os.ReadFile(filepath.Join(dir, f))
-		if err != nil {
+		if err != nil || len(raw) == 0 { // 덩이의 srcprint 처럼 없는 파일과 0 바이트 파일은 같은 「-」다
 			fmt.Fprintf(&b, "%s -\n", f)
 			continue
 		}
@@ -605,6 +622,29 @@ const upgradeImport = "run --rm --no-deps migrate migrate import-sqlite --from /
 // ran 은 기록 줄이 자리 pwd · 선택 파일 env 로 돌았는지다.
 func ran(c, pwd, env string) bool { return strings.HasPrefix(c, "PWD="+pwd+" ENV="+env+" REPOS=") }
 
+// healthCalls 는 기록 가운데 건강 확인의 curl 호출이다.
+func healthCalls(calls []string) []string {
+	var out []string
+	for _, c := range calls {
+		if strings.HasPrefix(c, "CURL ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// cpDest 는 건강 확인이 서버 인증서를 꺼내 둔 자리(첫 `cp flightdeck:` 호출의 끝 인자)다(없으면 "").
+func cpDest(calls []string) string {
+	for _, c := range composeCalls(calls) {
+		if _, a, ok := strings.Cut(c, " ARGS=compose cp flightdeck:"); ok {
+			if f := strings.Fields(a); len(f) == 2 {
+				return f[1]
+			}
+		}
+	}
+	return ""
+}
+
 // TestREADMEProceduresStopWhole 은 README(정본 · 번역본)의 두 절차(업그레이드 · 켜기 전에 섰을 때)가 첫 실패에서 통째로 서고, 선 자리에 맞는 것만 남기며, 다시
 // 붙여 넣으면 된 단계를 건너뛰는지 잰다 - 사람이 붙여 넣는 대화형 셸로.
 func TestREADMEProceduresStopWhole(t *testing.T) {
@@ -690,7 +730,7 @@ func TestUpgradeStep6RefusesMixedVersions(t *testing.T) {
 // upgradeRig 는 업그레이드 전의 자리다: 꺼 둔 선택 파일, SQLite 원장(사본은 아직 없다), 옛 판 자리에서 도는 서버.
 func upgradeRig(t *testing.T, shell procShell, procs readmeProcs) *procRig {
 	r := newProcRig(t, shell, procs)
-	r.write(r.off(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n")
+	r.write(r.off(), updatePGSel)
 	r.write(r.data("fd.db"), "old")
 	r.serverUp("oldp", r.old)
 	return r
@@ -700,7 +740,7 @@ func upgradeRig(t *testing.T, shell procShell, procs readmeProcs) *procRig {
 // 행, 내려간 서버.
 func switchedOnRig(t *testing.T, shell procShell, procs readmeProcs) *procRig {
 	r := newProcRig(t, shell, procs)
-	r.write(r.on(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n")
+	r.write(r.on(), updatePGSel)
 	r.write(r.data("fd.db"), "old")
 	r.copied("old")
 	r.write(r.data("fd-move.db.moved-to-postgres"), "")
@@ -765,8 +805,12 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		if c := called(calls, "up -d --build"); !strings.Contains(c, " REPOS=/repos/one,/repos/two,, ") {
 			t.Errorf("8 의 up 이 1 이 읽은 저장소 마운트로 안 돌았다: %q", c)
 		}
-		if n := len(composeCalls(calls)); !strings.HasSuffix(composeCalls(calls)[n-1], " ARGS=compose ps -a") {
-			t.Errorf("마지막 compose 호출이 ps -a 가 아니다: %q", composeCalls(calls)[n-1])
+		// 8 은 띄운 뒤 ps -a 를 내고, 건강 확인이 띄운 서비스의 게시 주소(compose port)와 렌더(compose config)를 켠 선택 파일로 읽는다.
+		if cc, u := composeCalls(calls), calledAt(calls, "up -d --build"); u < 0 || !slices.EqualFunc(cc[u+1:], []string{"ps -a", "port flightdeck 7420", "config --format json"},
+			func(c, want string) bool {
+				return ran(c, r.work, r.on()) && strings.HasSuffix(c, " ARGS=compose "+want)
+			}) {
+			t.Errorf("8 의 올리기 뒤 compose 호출이 ps -a · port · config(켠 선택 파일)가 아니다:\n%s", strings.Join(calls, "\n"))
 		}
 		// 8 은 「8 끝」 뒤에 부분 셸(set -eu) 안에서 /healthz 를 따로 잰다 - 그 출력과 건강 확인 줄이 덩이의 종료 코드(부분 셸이
 		// 닫힌 뒤 찍는다)보다 먼저, 「8 끝」 뒤에 나온다.
@@ -776,15 +820,61 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		if e8 == nil || ok == nil || h < e8[0] || ok[0] < h || ok[0] > b {
 			t.Errorf("8 이 「8 끝」 뒤에 부분 셸 안에서 /healthz 를 재고 건강 확인 줄을 따로 내지 않았다:\n%s", out)
 		}
-		// 건강 확인은 환경 프록시 · ~/.curlrc 를 타지 않는다(-q 는 첫 인자여야 ~/.curlrc 를 건너뛴다).
-		if c := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "CURL ") }); c < 0 || !strings.HasPrefix(calls[c], "CURL ARGS=-q --noproxy * ") {
-			t.Errorf("8 의 건강 확인이 -q --noproxy '*' 로 /healthz 를 재지 않았다: %v", calls)
+		// 건강 확인은 환경 프록시 · ~/.curlrc 를 타지 않는다(-q 는 첫 인자여야 ~/.curlrc 를 건너뛴다). 모든 인터페이스에 게시한
+		// 서버(선택 파일에 FD_PUBLISH_ADDR 가 없다)는 루프백으로 묻고, FD_TLS 가 files 가 아니면 http 다.
+		if c := healthCalls(calls); len(c) != 1 || !strings.HasPrefix(c[0], "CURL ARGS=-q --noproxy * ") || !strings.HasSuffix(c[0], " http://127.0.0.1:7420/healthz") {
+			t.Errorf("8 의 건강 확인이 -q --noproxy '*' 로 게시 주소의 /healthz 를 한 번 재지 않았다: %v", c)
+		}
+	})
+	// 중요: 건강 확인은 띄운 서비스의 실제 엔드포인트로 묻는다 - 게시 주소 · 포트는 compose port, 전송은 렌더의 FD_TLS 다. 한때
+	//   localhost:7420 의 http 로만 물어, 다른 주소 · 포트에 게시했거나 FD_TLS=files 인 서버를 「닿지 못했다」로 냈다.
+	t.Run("건강 확인은 띄운 서버의 게시 주소 · 포트로 묻는다", func(t *testing.T) {
+		r := upgradeRig(t, shell, procs)
+		r.write(r.off(), updatePGSel+"FD_PUBLISH_ADDR=127.0.0.1:17420\n")
+		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+		if c := healthCalls(calls); rc != "0" || len(c) != 1 || !strings.HasSuffix(c[0], " http://127.0.0.1:17420/healthz") {
+			t.Fatalf("건강 확인이 게시 주소 · 포트(127.0.0.1:17420)로 묻지 않았다(rc=%s): %v\n%s", rc, c, out)
+		}
+	})
+	t.Run("FD_TLS=files 면 서버 인증서를 믿을 CA 로 주고 https 로 묻는다", func(t *testing.T) {
+		r := upgradeRig(t, shell, procs)
+		r.write(r.off(), updatePGSel+"FD_TLS=files\nFD_TLS_CERT=/certs/fd.crt\nFD_TLS_KEY=/certs/fd.key\n")
+		r.env["FDT_TLS_CERT_SRC"], _ = writeTLSPair(t, t.TempDir(), "fd.example.test")
+		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+		if rc != "0" || !ran(called(calls, "cp flightdeck:/certs/fd.crt "+cpDest(calls)), r.work, r.on()) {
+			t.Fatalf("건강 확인이 렌더의 FD_TLS_CERT 를 띄운 서버에서 꺼내지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+		// 검증을 끄지 않는다(-k · --insecure 없음) - 꺼낸 서버 인증서를 CA 로 주고, 그 DNS 이름으로 게시 주소에 붙는다.
+		c := healthCalls(calls)
+		if len(c) != 1 || !strings.Contains(c[0], " --cacert "+cpDest(calls)+" ") ||
+			!strings.HasSuffix(c[0], " --connect-to fd.example.test:7420:127.0.0.1:7420 https://fd.example.test:7420/healthz") ||
+			strings.Contains(c[0], " -k") || strings.Contains(c[0], "--insecure") {
+			t.Fatalf("건강 확인이 서버 인증서를 CA 로 준 https 로 묻지 않았다: %v", c)
+		}
+		if r.exists(cpDest(calls)) {
+			t.Errorf("건강 확인이 꺼낸 인증서 사본(%s)을 남겼다", cpDest(calls))
+		}
+		if !regexp.MustCompile(`건강 확인: /healthz 의 db_ok · db_locale_ok 가 true 다|health check: db_ok and db_locale_ok of /healthz are true`).MatchString(out) {
+			t.Fatalf("https 건강 확인이 끝 줄을 내지 않았다:\n%s", out)
+		}
+	})
+	t.Run("FD_TLS=files 인데 서버 인증서를 못 꺼내면 TLS 확인 건너뜀 한 줄로 끝난다", func(t *testing.T) {
+		r := upgradeRig(t, shell, procs)
+		r.write(r.off(), updatePGSel+"FD_TLS=files\nFD_TLS_CERT=/certs/fd.crt\nFD_TLS_KEY=/certs/fd.key\n")
+		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+		if rc != "0" || len(healthCalls(calls)) != 0 || !regexp.MustCompile(`건강 확인: TLS 확인 건너뜀|health check: TLS check skipped`).MatchString(out) ||
+			len(regexp.MustCompile(`건강 확인: |health check: `).FindAllString(out, -1)) != 1 {
+			t.Fatalf("인증서를 못 꺼냈는데 「TLS 확인 건너뜀」 한 줄로 끝나지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+		if d := cpDest(calls); d == "" || r.exists(d) {
+			t.Errorf("못 꺼낸 인증서 자리(%q)를 남겼거나 꺼내려 하지 않았다", d)
 		}
 	})
 	// 막음(사소): 「8 끝」 과 건강 확인을 갈라 낸다 - /healthz 에 닿지 못했거나 db_ok 가 true 가 아니면 덩이가 0 아닌 코드로 끝난다.
 	//   한때는 닿지 못해도 안내 한 줄만 내고 0 으로 끝나, 서버가 안 뜬 업그레이드가 끝난 것으로 보였다.
 	for _, tc := range []struct{ name, env, val, why string }{
-		{"닿지 못한다", "FDT_CURL_FAIL", "1", `건강 확인: /healthz 에 닿지 못했다\(curl 7 |health check: /healthz did not answer \(curl 7 `},
+		{"닿지 못한다", "FDT_CURL_FAIL", "1", `건강 확인: http://127\.0\.0\.1:7420/healthz 에 닿지 못했다\(curl 7 |health check: http://127\.0\.0\.1:7420/healthz did not answer \(curl 7 `},
+		{"게시 주소를 못 읽는다", "FDT_FAIL", "port flightdeck 7420$", `건강 확인: 띄운 서버의 게시 주소\(compose port\)|health check: could not read the published address`},
 		{"db_ok 가 false", "FDT_DB_OK", "false", `건강 확인: /healthz 의 db_ok · db_locale_ok 가 true 가 아니다|health check: db_ok and db_locale_ok of /healthz are not true`},
 	} {
 		t.Run("건강 확인이 서면 「8 끝」 뒤에 0 아닌 코드로 끝난다: "+tc.name, func(t *testing.T) {
@@ -832,7 +922,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			r := upgradeRig(t, shell, procs)
 			r.env["FDT_FD_AUTH"] = "accounts"
 			if tc.file != "" {
-				r.write(r.off(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n"+tc.file)
+				r.write(r.off(), updatePGSel+tc.file)
 				r.write(r.on(), tc.file)
 			}
 			rc, _, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -890,7 +980,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("7 의 처방이 같은 키 줄을 하나로 고쳐 적으라고 하지 않는다:\n%s", out)
 		}
 		// 그 줄을 꺼 둔 파일에 고쳐 적고 다시 붙여 넣으면 켠다(5 까지 된 자리에서 잇는다).
-		r.write(r.off(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\nFD_AUTH=accounts\nFD_EXTRA_SECRET=value-not-to-print\n")
+		r.write(r.off(), updatePGSel+"FD_AUTH=accounts\nFD_EXTRA_SECRET=value-not-to-print\n")
 		if rc, _, out := r.run(r.work, newShellRepos, procs.upgrade); rc != "0" || r.exists(r.off()) || !strings.Contains(r.read(r.on()), "COMPOSE_FILE=") {
 			t.Fatalf("줄을 고쳐 적은 뒤 다시 돈 덩이가 켜지 않았다(rc=%s):\n%s", rc, out)
 		}
@@ -1015,6 +1105,50 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		rc, calls, out = r.run(r.work, newShellRepos+"; p=oldp w='"+r.old+"'", procs.upgrade)
 		if rc != "0" || len(sqliteCalls(calls)) != 1 || r.read(r.data("fd-move.db")) != "old" || r.exists(r.data("fd-move.db.part")) {
 			t.Fatalf("다시 붙여 넣은 덩이가 남은 .part 를 치우고 사본을 새로 뜨지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+	})
+	// 읽기 전용 원본의 VACUUM INTO 는 sqlite3 3.28.0 부터다 - 낮은 판은 옛 서버를 내린 뒤 3 에서 선다. 덩이는 2 앞에서 판을 재고 선다.
+	for _, v := range []struct {
+		version string
+		ok      bool
+	}{{"3.27.2", false}, {"3.9.0", false}, {"2.8.17", false}, {"3.28.0", true}, {"3.100.1", true}} {
+		t.Run("sqlite3 "+v.version, func(t *testing.T) {
+			r := upgradeRig(t, shell, procs)
+			r.env["FDT_SQLITE_VERSION"] = v.version
+			rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+			if v.ok {
+				if rc != "0" || len(sqliteCalls(calls)) != 1 {
+					t.Fatalf("sqlite3 %s 에서 업그레이드가 섰다(rc=%s):\n%s\n%s", v.version, rc, strings.Join(calls, "\n"), out)
+				}
+				return
+			}
+			if rc == "0" || len(composeCalls(calls)) != 0 || len(sqliteCalls(calls)) != 0 || !strings.Contains(out, "3.28.0") {
+				t.Fatalf("sqlite3 %s 인데 덩이가 2 전에 3.28.0 을 대며 서지 않았다(rc=%s):\n%s\n%s", v.version, rc, strings.Join(calls, "\n"), out)
+			}
+			if !r.exists(filepath.Join(r.state, "up")) || r.exists(r.data("fd-move.db")) {
+				t.Fatal("sqlite3 판이 낮아 섰는데 옛 서버가 내려갔거나 사본이 생겼다")
+			}
+		})
+	}
+	// 지문은 없는 fd.db-wal 과 0 바이트 fd.db-wal 을 같은 상태로 본다 - 쓸 수 있는 디렉토리의 읽기 전용 연결은 빈 WAL 을 남긴다(쓴 것이
+	// 없다). 커밋이 든 WAL(크기 · 해시가 다르다)은 여전히 다르다.
+	t.Run("3 의 읽기 전용 연결이 빈 WAL 을 남겨도 사본을 확정한다", func(t *testing.T) {
+		r := upgradeRig(t, shell, procs)
+		r.env["FDT_SQLITE_WAL_LEFT"] = "empty"
+		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+		if rc != "0" || r.read(r.data("fd-move.db")) != "old" || !r.exists(r.data("fd.db.moved-to-postgres")) {
+			t.Fatalf("빈 WAL 을 쓰기로 보고 섰다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+		if raw, err := os.ReadFile(r.data("fd.db-wal")); err != nil || len(raw) != 0 {
+			t.Fatalf("대역이 빈 WAL 을 남기지 않았다(%q, %v) - 시험이 그 경우를 재지 않았다", raw, err)
+		}
+	})
+	t.Run("3 이 뜨는 동안 WAL 에 커밋이 들면 사본을 버리고 선다", func(t *testing.T) {
+		r := upgradeRig(t, shell, procs)
+		r.env["FDT_SQLITE_WAL_LEFT"] = "commit"
+		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+		if rc == "0" || called(calls, "build") != "" || r.exists(r.data("fd-move.db")) || !regexp.MustCompile(`3: 사본을 뜨는 동안|3: the fingerprint of the original \(fd.db, fd.db-wal\) changed while`).MatchString(out) {
+			t.Fatalf("뜨는 동안 WAL 에 커밋이 들었는데 3 이 이어 갔다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
 		}
 	})
 	t.Run("sqlite3 가 없으면 2 전에 서고, 사본이 있으면 sqlite3 없이 간다", func(t *testing.T) {
@@ -1207,7 +1341,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		// ★ 계정 단계가 선택 파일의 줄에만 있어도(fdwhere 가 셸로 넘기지 않았다) fdc 는 compose 가 읽는 차례대로 그 줄을 읽어 지난다.
 		r = switchedOnRig(t, shell, procs)
 		served(r, "h1")
-		r.write(r.on(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\nFD_AUTH=accounts\n")
+		r.write(r.on(), updatePGSel+"FD_AUTH=accounts\n")
 		r.env["FDT_FD_AUTH"] = "accounts"
 		rc, calls, out = r.run(r.work, "export FD_REPOS='/repos/one' FD_REPOS2='/repos/two' FD_REPOS3='' FD_REPOS4=''", procs.upgrade)
 		if rc != "0" || called(calls, "up -d --build") == "" || r.authOf("up -d --build") != "TOKEN= AUTH=<unset>" {
@@ -1324,7 +1458,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		// 앞 실행의 5 가 커밋한 직후 끊겼다: Postgres 원장에 행이 있고 표지는 없다. 서버는 앞 실행이 내렸다 - 새 셸에서 1 의 끝 두
 		// 줄을 다시 준다.
 		r := newProcRig(t, shell, procs)
-		r.write(r.off(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n")
+		r.write(r.off(), updatePGSel)
 		r.write(r.data("fd.db"), "old")
 		r.write(filepath.Join(r.state, "pgrows"), "")
 		rc, calls, out := r.run(r.work, newShellRepos+"; p=oldp w='"+r.old+"'", procs.upgrade)
@@ -1367,23 +1501,28 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 }
 
 func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
-	// stopped 는 업그레이드가 6 의 대조 뒤 · 7 이 켜기 전에 선 자리다: 꺼 둔 선택 파일, 원본 · 사본과 두 표지, 옮긴 행이 있는
-	// Postgres 원장, 내려간 서버.
+	// stopped 는 업그레이드가 6 의 대조 뒤 · 7 이 켜기 전에 선 자리다: 꺼 둔 선택 파일, 원본 · 사본과 두 표지, 옮긴 행과 이관
+	// 기록이 있는 Postgres 원장, 내려간 서버.
 	stopped := func(t *testing.T) *procRig {
 		r := newProcRig(t, shell, procs)
-		r.write(r.off(), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n")
+		r.write(r.off(), updatePGSel)
 		r.write(r.data("fd.db"), "old")
 		r.copied("old")
 		r.write(r.data("fd-move.db.moved-to-postgres"), "")
 		r.write(r.data("fd.db.moved-to-postgres"), "")
 		r.write(filepath.Join(r.state, "pgrows"), "")
+		r.write(filepath.Join(r.state, "moved"), "")
 		r.env["FD_REPOS"] = "/repos/one"
 		return r
 	}
 	// backPrelude 는 나 의 앞줄이다 - 새 셸에서 1 의 끝 두 줄(p · w)과 서버 토큰을 다시 준다. w 는 옛 판의 자리다.
 	backPrelude := func(r *procRig) string { return "p=oldp w='" + r.old + "'; " + newShellAuth }
-	// 가 는 언제나 Postgres 원장에 행이 있는지 재고(4 와 같은 판정, 판을 바꾸지 않는다), 있으면 사본과 맞대 끝 줄 하나로 가른다 -
-	// 이번 실행의 마지막 「n 끝」 줄이나 표지만으로 고르지 않는다(표지 없이 커밋했을 수 있다).
+	// 가 는 언제나 Postgres 원장에 원장 행이나 이관 기록이 있는지 재고(4 와 같은 판정, 판을 바꾸지 않는다), 있으면 사본과 맞대 끝
+	// 줄 하나로 가른다 - 이번 실행의 마지막 「n 끝」 줄이나 표지만으로 고르지 않는다(표지 없이 커밋했을 수 있다).
+	empty := func(r *procRig) {
+		_ = os.Remove(filepath.Join(r.state, "pgrows"))
+		_ = os.Remove(filepath.Join(r.state, "moved"))
+	}
 	for _, tc := range []struct {
 		name   string
 		setup  func(r *procRig)
@@ -1394,10 +1533,19 @@ func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
 		{"옮겼는데 사본 표지만 없다", func(r *procRig) { _ = os.Remove(r.data("fd-move.db.moved-to-postgres")) },
 			`가 끝: 옮겼다 - 사본과 맞다\(사본 표지가 없다\)|A done: moved - matches the copy \(copy marker missing\)`, true},
 		{"커밋 전이다", func(r *procRig) {
-			_ = os.Remove(filepath.Join(r.state, "pgrows"))
+			empty(r)
 			_ = os.Remove(r.data("fd-move.db.moved-to-postgres"))
 		}, `가 끝: 커밋 전이다|A done: before the commit`, false},
-		{"사본 표지가 있는데 행이 없다", func(r *procRig) { _ = os.Remove(filepath.Join(r.state, "pgrows")) }, `가 끝: 멈춘다 - |A done: stop - `, false},
+		// 중요: 행 없는 사본을 옮긴 원장에는 행이 없다 - 커밋의 증거는 이관 기록이다. 표지를 쓰기 전에 끊겼으면 가 가 행 수로
+		//   「커밋 전」을 내고, 그대로 이어 가면 다시 옮긴다(돌아가면 두 원장이 갈라진다).
+		{"행 없는 사본을 옮겼고 표지 전에 끊겼다", func(r *procRig) {
+			empty(r)
+			r.write(filepath.Join(r.state, "moved"), "")
+			r.copied("empty")
+			_ = os.Remove(r.data("fd-move.db.moved-to-postgres"))
+			_ = os.Remove(r.data("fd.db.moved-to-postgres"))
+		}, `가 끝: 옮겼다 - 사본과 맞다\(사본 표지가 없다\)|A done: moved - matches the copy \(copy marker missing\)`, true},
+		{"사본 표지가 있는데 행이 없다", empty, `가 끝: 멈춘다 - |A done: stop - `, false},
 		{"행이 있는데 맞댈 사본이 없다", func(r *procRig) { _ = os.Remove(r.data("fd-move.db")) }, `가 끝: 멈춘다 - .*fd-move\.db|A done: stop - .*fd-move\.db`, false},
 		{"사본과 맞지 않는다", func(r *procRig) { r.env["FDT_FAIL"] = "migrate verify" },
 			`가 끝: 사본과 맞지 않거나 못 쟀다|A done: no match with the copy, or not measured`, true},
@@ -1545,6 +1693,42 @@ func checkRecover(t *testing.T, shell procShell, procs readmeProcs) {
 			}
 		})
 	}
+	// 원본을 22 로 올려도 된다는 동의는 새 원장을 만들어도 된다는 동의가 아니다 - 원본이 없거나 비었으면 raise_original=yes 도 fdlast ·
+	// compose 전에 선다(옛 판의 migrate 가 그 자리에 새 원장을 만들고 서버가 빈 원장으로 뜬다).
+	for _, empty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("선다: raise_original=yes 인데 원본이 없다(0 바이트 %v)", empty), func(t *testing.T) {
+			r := down(t)
+			if empty {
+				r.write(r.data("fd.db"), "")
+			} else {
+				_ = os.Remove(r.data("fd.db"))
+			}
+			rc, calls, out := r.run(r.work, "raise_original=yes", procs.recover)
+			if rc == "0" || len(composeCalls(calls)) != 0 || strings.Contains(strings.Join(calls, "\n"), "GIT ") {
+				t.Fatalf("원본이 없는데 raise_original=yes 의 복구가 sqlite-last 를 받거나 띄웠다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+			}
+			if !regexp.MustCompile(`원본 원장\(~/\.flightdeck/fd\.db\)이 없거나 비었다|the original ledger \(~/\.flightdeck/fd\.db\) is missing or empty`).MatchString(out) {
+				t.Fatalf("원본이 없다는 사유를 대지 않았다:\n%s", out)
+			}
+		})
+	}
+	// fdlast 가 재사용하는 체크아웃은 태그의 커밋이 맞아도 고친 · 추적 안 된 파일(compose · 증분)이 빌드에 실린다 - 깨끗하지 않으면
+	// 아무것도 지우지 않고(checkout · clean · reset 을 안 부른다) 띄우기 전에 선다.
+	t.Run("선다: sqlite-last 체크아웃이 깨끗하지 않다", func(t *testing.T) {
+		r := down(t)
+		if err := os.MkdirAll(filepath.Join(r.home, "flightdeck-sqlite-last", "server"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		r.env["FDT_GIT_STATUS"] = "?? compose.override.yaml\n M server/internal/store/migrations/022_item_assignee.sql"
+		rc, calls, out := r.run(r.work, "raise_original=yes", procs.recover)
+		joined := strings.Join(calls, "\n")
+		if rc == "0" || len(composeCalls(calls)) != 0 || regexp.MustCompile(`ARGS=(checkout|clean|reset|stash|fetch)`).MatchString(joined) || !strings.Contains(joined, "ARGS=status --porcelain") {
+			t.Fatalf("깨끗하지 않은 체크아웃에서 이어 갔거나 지웠다(rc=%s):\n%s\n%s", rc, joined, out)
+		}
+		if !regexp.MustCompile(`flightdeck-sqlite-last 가 깨끗하지 않다|flightdeck-sqlite-last is not clean`).MatchString(out) {
+			t.Fatalf("깨끗하지 않다는 사유를 대지 않았다:\n%s", out)
+		}
+	})
 	t.Run("원본을 올려도 된다고 고르면 sqlite-last 의 체크아웃에서 띄운다", func(t *testing.T) {
 		r := down(t)
 		rc, calls, out := r.run(r.work, "raise_original=yes", procs.recover)
@@ -1804,8 +1988,9 @@ func updateSelfcheck(t *testing.T, f string) string {
 	return hit[0][1]
 }
 
-// deployDiffArgs 는 갱신 사슬이 새 판 자리의 migrate 컨테이너로 도는 맞대기다(표준 입력으로 inspect 와 렌더를 받는다).
-const deployDiffArgs = "run --rm --build --no-deps -T migrate deploy-diff"
+// deployDiffArgs 는 갱신 사슬이 새 판 자리의 flightdeck 일회 컨테이너(새 서버와 같은 마운트 · 사용자)로 도는 맞대기다(표준 입력으로
+// inspect 와 렌더를 받는다).
+const deployDiffArgs = "run --rm --build --no-deps -T flightdeck deploy-diff"
 
 // updatePGSel 은 갱신 사슬 시험의 선택 파일이다 - README 「Postgres 로 띄우기」 준비 4 의 줄(배포 이름 · pgpass · 덤프 자리)이다.
 // updatePGDB 는 그 파일이 렌더하는 서버의 원장(FD_DB)이다.
@@ -1864,6 +2049,11 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 				if head := func(c string) string { h, _, _ := strings.Cut(c, " ARGS="); return h }; head(render) != head(up) || r.authOf("config --format json") != r.authOf("up -d --build") {
 					t.Errorf("맞대기 렌더와 올리기의 입력이 다르다: %q · %q / %q · %q", render, up, r.authOf("config --format json"), r.authOf("up -d --build"))
 				}
+				// ★ 맞대기는 새 서버와 같은 서비스(flightdeck)의 일회 컨테이너로, 올리기와 같은 uid · gid · 토큰으로 돈다 - FD_TLS=files 면
+				//   새 서버의 마운트 · 사용자로 인증서 · 키를 실제로 읽는다(migrate 컨테이너는 그 마운트도 그 사용자도 아니다).
+				if u := r.uidOf(deployDiffArgs); u == "" || strings.Contains(u, "<unset>") || u != r.uidOf("up -d --build") || r.authOf(deployDiffArgs) != r.authOf("up -d --build") {
+					t.Errorf("맞대기가 올리기와 같은 uid · gid · 토큰으로 안 돌았다: %q · %q / 올리기 %q · %q", u, r.authOf(deployDiffArgs), r.uidOf("up -d --build"), r.authOf("up -d --build"))
+				}
 				if !strings.Contains(out, "deploy-diff: 같다") {
 					t.Errorf("맞대기가 같다고 내지 않았다:\n%s", out)
 				}
@@ -1900,11 +2090,16 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 					t.Errorf("FD_AUTH= 줄이 있는 선택 파일에서 사슬이 섰거나 그 파일 · 그 줄로 안 렌더 · 올렸다(rc=%s): %q · %q\n%s", rc, c, r.authOf("up -d --build"), out)
 				}
 				// ★ 포트 · 마운트 · 원장 환경이 같아도 새 서버가 기동 판정에서 서면 내리지 않는다(deploy-diff 가 렌더 환경으로 서버와 같은
-				//   판정을 돈다): FD_TLS=proxy 인데 FD_TRUSTED_PROXY 줄이 빠진 선택 파일, 루프백 밖 평문의 accounts. 거절 코드 · 칸 이름만
-				//   낸다 - 처방 글(설정 값이 실린다)은 싣지 않는다.
+				//   판정을 돈다): FD_TLS=proxy 인데 FD_TRUSTED_PROXY 줄이 빠진 선택 파일, 루프백 밖 평문의 accounts, 짝이 안 맞는 인증서 ·
+				//   키(FD_TLS=files - 실제로 읽어 잰다). 거절 코드 · 칸 이름만 낸다 - 처방 글(설정 값 · 경로가 실린다)은 싣지 않는다.
+				tlsDir := t.TempDir()
+				certA, _ := writeTLSPair(t, tlsDir, "a.example")
+				_, keyB := writeTLSPair(t, tlsDir, "b.example")
 				for _, tc := range []struct{ name, file, code string }{
 					{"신뢰 프록시 줄이 빠졌다", updatePGSel + "FD_TLS=proxy\nFD_AUTH=accounts\n", "기동 판정 거절(tls) - 칸 FD_TLS"},
 					{"루프백 밖 평문", updatePGSel + "FD_AUTH=accounts\n", "기동 판정 거절(bind) - 칸 FD_ADDR"},
+					{"인증서와 키의 짝이 안 맞는다", updatePGSel + "FD_TLS=files\nFD_TLS_CERT=" + certA + "\nFD_TLS_KEY=" + keyB + "\nFD_AUTH=accounts\n",
+						"기동 판정 거절(tls-files) - 칸 FD_TLS_CERT · FD_TLS_KEY"},
 				} {
 					r.write(r.on(), tc.file)
 					r.serverUp("oldp", r.old)
@@ -1912,7 +2107,7 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 					if rc == "0" || called(calls, "down") != "" || called(calls, "up -d --build") != "" || !strings.Contains(out, tc.code) || !r.exists(filepath.Join(r.state, "up")) {
 						t.Errorf("%s: 새 서버가 기동 판정에서 설 렌더인데 사슬이 내리기 전에 서지 않았다(rc=%s):\n%s\n%s", tc.name, rc, strings.Join(calls, "\n"), out)
 					}
-					if strings.Contains(out, "CIDR") || strings.Contains(out, "평문 HTTP") {
+					if strings.Contains(out, "CIDR") || strings.Contains(out, "평문 HTTP") || strings.Contains(out, tlsDir) {
 						t.Errorf("%s: 맞대기가 기동 판정의 처방 글을 냈다 - 코드 · 칸 이름만:\n%s", tc.name, out)
 					}
 				}
@@ -2183,6 +2378,29 @@ func TestReadmeQuotesTheLedgerUnassignedLine(t *testing.T) {
 		}
 		if want := "「" + ledgerUnassignedHead + "N」"; !strings.Contains(string(b), want) {
 			t.Errorf("%s 가 %q 를 인용하지 않는다", f, want)
+		}
+	}
+}
+
+// TestReadmeSQLiteLastSentenceNamesTheRaiseException 은 README(ko · en)의 「`sqlite-last` 는 사본을 올리는 데만 쓴다」 문장이 기본
+// 경로(원장이 22 가 아니면 서버로 띄우지 않는다)와 그 예외(원본을 올려도 된다고 고른 복구 `raise_original=yes` 만 그 판으로 띄운다)를
+// 한 문장에 함께 적는지 본다. 예외 없이 「띄우지 않는다」고만 쓰면 옛 서버 복구의 raise_original=yes 갈래와 어긋난다.
+func TestReadmeSQLiteLastSentenceNamesTheRaiseException(t *testing.T) {
+	for _, tc := range []struct{ f, head, end, base string }{
+		{"README.ko.md", "`sqlite-last` 는 여기서 사본을 올리는 데만 쓴다", "다. ", "기본으로는"},
+		{"README.md", "`sqlite-last` is used here only to raise the copy", ". ", "by default"},
+	} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "..", tc.f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rest, ok := strings.Cut(string(b), tc.head)
+		sentence, _, ended := strings.Cut(rest, tc.end)
+		if !ok || !ended {
+			t.Fatalf("%s 에 %q 로 시작해 끝나는 문장이 없다", tc.f, tc.head)
+		}
+		if !strings.Contains(sentence, tc.base) || !strings.Contains(sentence, "`raise_original=yes`") {
+			t.Errorf("%s 의 sqlite-last 문장이 기본 경로(%q)와 raise_original=yes 예외를 함께 적지 않는다:%s", tc.f, tc.base, sentence)
 		}
 	}
 }

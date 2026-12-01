@@ -1133,12 +1133,13 @@ func TestPostgresIsJudgedByTheOverlayLine(t *testing.T) {
 			t.Errorf("fd-update/%s 가 덮개 줄로 원장을 가른다 - 이 판의 compose 는 Postgres 배치 하나다: 도는 서버의 원장과 다음 렌더를 맞댄다", f)
 		}
 		// ★ 인증 단계는 맞대기 렌더 **앞에서** 한 번 정한다(composeAuthCarry 한 자리) - 내리기 전의 렌더(deploy-diff 가 도는 컨테이너와
-		//   맞댄다)와 올리기가 같은 머리(토큰 · UID/GID · 선택 파일)와 같은 단계로 렌더한다. 둘이 다르면 맞댄 설정과 뜨는 설정이 갈린다.
+		//   맞댄다), 그 맞대기를 도는 flightdeck 일회 컨테이너, 올리기가 같은 머리(토큰 · UID/GID · 선택 파일)와 같은 단계로 돈다. 다르면
+		//   맞댄 설정 · 인증서를 읽은 사용자와 뜨는 설정 · 사용자가 갈린다.
 		chain := updateChain(t, f)
 		carry, head := composeAuthCarry+" && fddbc=", `FD_TOKEN="$fdtok" FD_UID=$(id -u) FD_GID=$(id -g) `+composeCmd
-		render, up := strings.Index(chain, head+" config --format json)"), strings.Index(chain, "{ "+head+" up -d --build ")
-		if c := strings.Index(chain, carry); c < 0 || render < c || up < render || strings.Count(chain, head) != 2 || strings.Count(text, `FD_AUTH="$fdauth"`) != 1 {
-			t.Errorf("fd-update/%s 의 맞대기 렌더 · 올리기가 composeAuthCarry 한 자리 뒤에서 같은 머리로 돌지 않는다(단계 %d · 렌더 %d · 올리기 %d)", f, c, render, up)
+		render, diff, up := strings.Index(chain, head+" config --format json)"), strings.Index(chain, head+" "+deployDiffArgs+")"), strings.Index(chain, "{ "+head+" up -d --build ")
+		if c := strings.Index(chain, carry); c < 0 || render < c || diff < render || up < diff || strings.Count(chain, head) != 3 || strings.Count(text, `FD_AUTH="$fdauth"`) != 1 {
+			t.Errorf("fd-update/%s 의 맞대기 렌더 · 맞대기 · 올리기가 composeAuthCarry 한 자리 뒤에서 같은 머리로 돌지 않는다(단계 %d · 렌더 %d · 맞대기 %d · 올리기 %d)", f, c, render, diff, up)
 		}
 	}
 }
