@@ -111,8 +111,9 @@ func (s *Service) requireWriter(ctx context.Context, t *store.Tx, pr writeProbe)
 //
 //   - 이름: 옛 이름은 새 이름으로, 사람 셋은 하나만(judge.PlanHumanLabels). 서로 다른 사람 상태를 함께 더하면 거절(400).
 //   - 담당자 기본값: 쓴 뒤 사람 차례(status:human)인데 담당자가 비면 채운다(V3). 이미 있으면 덮지 않고, 사람 차례를 떼도 그대로 둔다.
-//     누구로: 주체의 계정(기기 · 화면) → 없으면(공용 토큰 · 무인증 · 서버 안 호출) 이 Tx 스냅숏의 소유자 계정 → 그것도 없으면
-//     AssignRefusedError(409, 원장 변화 0).
+//     누구로: DefaultAssignee(이 Tx 에서 다시 잰 주체, 이 Tx 스냅숏의 소유자) - CanAssign 이 통과하는 주체(관리자 · 소유자 계정)는
+//     자기 계정, 그 밖(회원 · 공용 토큰 · 무인증 · 서버 안 호출)은 소유자 계정이다. 정할 계정이 없으면 AssignRefusedError(409,
+//     원장 변화 0).
 //   - 띄운 세션: 더하기에 status:running 이 있고(이미 붙어 있어도) 쓰기를 부른 세션이 원장에 있으면 그 세션. 세션 없는 더하기는 칸을
 //     안 바꾸고, status:running 을 떼도 그대로 둔다(그 카드의 답을 띄운 세션이 받는다).
 func planLabelWrite(t *store.Tx, w writer, cur []string, curAssignee string, add, rm []string) (store.LabelWrite, error) {
@@ -144,19 +145,17 @@ func planLabelWrite(t *store.Tx, w writer, cur []string, curAssignee string, add
 
 // defaultAssignee 는 사람 차례의 담당자 기본값이다(planLabelWrite 머리말).
 func defaultAssignee(t *store.Tx, p auth.Principal) (string, error) {
-	if p.AccountID != "" {
-		return p.AccountID, nil
-	}
 	owner, err := t.OwnerAccount()
 	if err != nil {
 		return "", err
 	}
-	if owner == "" {
+	a := DefaultAssignee(p, owner)
+	if a == "" {
 		return "", &AssignRefusedError{Code: CodeNoAssigneeAccount,
 			Reason:   "사람 차례(status:human)에는 담당자가 있어야 하는데 담당자로 정할 계정이 없다",
 			Guidance: "`fd admin bootstrap` 으로 첫 관리자를 만든 뒤 다시 하라 - 그 계정이 소유자 기본 담당자가 된다."}
 	}
-	return owner, nil
+	return a, nil
 }
 
 // labelItem 은 쓰기 Tx 안에서 새 항목의 꼬리표 · 담당자 · 띄운 세션을 정한다(AddItem · 후속 등록). 받은 꼬리표는 더하기로 읽는다.

@@ -86,7 +86,8 @@ func TestLabelHumanRenamesAndFillsAssignee(t *testing.T) {
 	for _, e := range bothLedgers() {
 		t.Run(e.name, func(t *testing.T) {
 			f := newHumanFixture(t, e, true)
-			// 옛 훅의 FD_OWNER(--add status:owner)를 기기 토큰 주체가 보낸다 → 새 이름 + 담당자 = 그 주체의 계정
+			// 옛 훅의 FD_OWNER(--add status:owner)를 회원의 기기 토큰 주체가 보낸다 → 새 이름 + 담당자 = 소유자 계정(회원은 CanAssign
+			// 밖이라 자기를 앉히지 못한다 - DefaultAssignee)
 			res, err := f.s.SetLabels(aliceDevice(), LabelInput{Project: "p", SessionID: f.sess, ItemID: "x",
 				Add: []string{"status:owner"}})
 			if err != nil {
@@ -95,8 +96,8 @@ func TestLabelHumanRenamesAndFillsAssignee(t *testing.T) {
 			if !slices.Equal(res.After, []string{judge.StatusHuman}) {
 				t.Errorf("after = %v", res.After)
 			}
-			if it := f.item(t, "x"); it.Assignee != "alice" || !slices.Equal(it.Labels, []string{judge.StatusHuman}) {
-				t.Errorf("저장 = %v / %q, want [status:human] / alice", it.Labels, it.Assignee)
+			if it := f.item(t, "x"); it.Assignee != store.OwnerAccountID || !slices.Equal(it.Labels, []string{judge.StatusHuman}) {
+				t.Errorf("저장 = %v / %q, want [status:human] / 소유자", it.Labels, it.Assignee)
 			}
 		})
 	}
@@ -111,6 +112,75 @@ func TestLabelHumanDefaultsToOwnerForSharedPrincipal(t *testing.T) {
 			}
 			if got := f.item(t, "x").Assignee; got != store.OwnerAccountID {
 				t.Errorf("담당자 = %q, want 소유자", got)
+			}
+		})
+	}
+}
+
+// TestDefaultAssignee 는 빈 카드의 담당자 기본값이 CanAssign(주체, 소유자, "") 하나로 갈리는지 겹마다 잰다: 그 판정이 통과하는
+// 관리자만 자기 계정이고, 회원 · 전환 단계 주체 · 서버 안 호출은 소유자 계정이며, 소유자가 없으면 빈 글(부르는 자리의 409)이다.
+// 소유자 계정 자신은 두 갈래가 같은 값(소유자)이라 겹으로 가르지 않는다.
+func TestDefaultAssignee(t *testing.T) {
+	dev := func(acct, role string) auth.Principal {
+		return auth.Principal{Kind: auth.KindDevice, AccountID: acct, Role: role, MachineID: "m"}
+	}
+	cases := []struct {
+		name, owner string
+		p           auth.Principal
+		want        string
+	}{
+		{"관리자(소유자 아님)", "owner", dev("adm", auth.RoleAdmin), "adm"},
+		{"화면 세션 관리자", "owner", auth.Principal{Kind: auth.KindWeb, AccountID: "adm", Role: auth.RoleAdmin}, "adm"},
+		{"소유자 계정", "owner", dev("owner", auth.RoleMember), "owner"},
+		{"회원은 소유자에게", "owner", dev("alice", auth.RoleMember), "owner"},
+		{"공용 토큰(역할 admin)", "owner", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "owner"},
+		{"무인증(역할 admin)", "owner", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, "owner"},
+		{"부트스트랩", "owner", auth.Principal{Kind: auth.KindBootstrap}, "owner"},
+		{"서버 안 호출", "owner", auth.Principal{}, "owner"},
+		{"소유자 없음 · 관리자", "", dev("adm", auth.RoleAdmin), "adm"},
+		{"소유자 없음 · 회원", "", dev("alice", auth.RoleMember), ""},
+		{"소유자 없음 · 공용 토큰", "", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, ""},
+	}
+	for _, c := range cases {
+		if got := DefaultAssignee(c.p, c.owner); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestLabelHumanDefaultFollowsCanAssign 는 꼬리표 쓰기가 빈 카드의 담당자를 채울 때 /assign 의 판정을 돌아가지 않는지 두 엔진에서
+// 잰다: 회원은 자기를 못 앉히고(소유자), 관리자는 자기다. 역할은 게이트 시각의 주체가 아니라 쓰기 Tx 안에서 다시 읽은 계정 행에서
+// 온다 - 강등된 관리자는 소유자에게, 승격된 회원은 자기에게.
+func TestLabelHumanDefaultFollowsCanAssign(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, true)
+			rawExec(t, f.st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('adm', 'adm', 'adm', 'admin', '2026-01-01T00:00:00.000000Z')`)
+			for _, id := range []string{"a1", "a2", "a3", "a4"} {
+				if err := f.st.AddItem(context.Background(), model.Item{Project: "p", ID: id, Title: "t", Body: "b", CreatedAt: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			human := func(ctx context.Context, id string) string {
+				t.Helper()
+				if _, err := f.s.SetLabels(ctx, LabelInput{Project: "p", ItemID: id, Add: []string{judge.StatusHuman}}); err != nil {
+					t.Fatalf("%s: %v", id, err)
+				}
+				return f.item(t, id).Assignee
+			}
+			if got := human(asAccount("alice", auth.RoleMember), "a1"); got != store.OwnerAccountID {
+				t.Errorf("회원 → %q, want 소유자", got)
+			}
+			if got := human(asAccount("adm", auth.RoleAdmin), "a2"); got != "adm" {
+				t.Errorf("관리자 → %q, want adm", got)
+			}
+			rawExec(t, f.st, `UPDATE account SET role = 'member' WHERE id = 'adm'`,
+				`UPDATE account SET role = 'admin' WHERE id = 'alice'`)
+			if got := human(asAccount("adm", auth.RoleAdmin), "a3"); got != store.OwnerAccountID {
+				t.Errorf("강등된 관리자(게이트 시각 admin) → %q, want 소유자", got)
+			}
+			if got := human(asAccount("alice", auth.RoleMember), "a4"); got != "alice" {
+				t.Errorf("승격된 회원(게이트 시각 member) → %q, want alice", got)
 			}
 		})
 	}
@@ -189,7 +259,7 @@ func TestAddItemRenamesLegacyHumanLabels(t *testing.T) {
 				t.Fatal(err)
 			}
 			it := f.item(t, "z")
-			if !slices.Equal(it.Labels, []string{judge.StatusHuman, judge.StatusRunning}) || it.Assignee != "alice" ||
+			if !slices.Equal(it.Labels, []string{judge.StatusHuman, judge.StatusRunning}) || it.Assignee != store.OwnerAccountID ||
 				it.DispatchedBy != f.sess {
 				t.Errorf("z = %v / %q / %q", it.Labels, it.Assignee, it.DispatchedBy)
 			}

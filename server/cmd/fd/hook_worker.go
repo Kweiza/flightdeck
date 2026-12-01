@@ -757,7 +757,7 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 			continue
 		}
 		// 사람 차례는 옛 철자로 보낸다(judge.WireName) - 새 서버는 새 이름(status:human)으로 바꿔 적고, 옛 서버에는 옛 보드가 읽는
-		// 철자로 남는다. 담당자는 서버가 정한다(쓰는 주체의 계정, 없으면 소유자 계정).
+		// 철자로 남는다. 담당자는 서버가 정한다(service.DefaultAssignee - 관리자 · 소유자는 자기 계정, 그 밖은 소유자 계정).
 		if note, ok := unlabel(item, "--add", judge.WireName(judge.StatusHuman)); ok {
 			add(item+": 사람 차례로 돌림", true)
 		} else {

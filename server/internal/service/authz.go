@@ -284,6 +284,20 @@ func (s *Service) openBeforeRegistration(ctx context.Context) error {
 	return nil
 }
 
+// DefaultAssignee 는 담당자가 빈 카드를 사람 차례(status:human)로 만드는 주체 p 가 채울 담당자다. 순수 함수다. owner 는 서버
+// 소유자 계정이다(없으면 빈 글).
+//
+// 빈 카드에 담당자를 채우는 것도 담당자 정하기라 판정은 CanAssign 하나다: CanAssign(p, owner, "") 가 통과하는 주체(관리자 · 소유자
+// 계정)만 자기 계정이 되고, 그 밖 - 회원(남이 맡지 않은 카드라도 /assign 으로는 자기를 못 앉힌다), 전환 단계 주체(공용 토큰 ·
+// 무인증), 서버 안 호출 - 은 소유자 계정이다. 꼬리표 쓰기가 /assign 의 판정을 돌아가는 길이 되지 않는다. 빈 글이면 정할 계정이
+// 없다는 뜻이고, 부르는 자리가 거절한다(no_assignee_account).
+func DefaultAssignee(p auth.Principal, owner string) string {
+	if CanAssign(p, owner, "").OK {
+		return p.AccountID
+	}
+	return owner
+}
+
 // CanAssign 은 주체 p 가 담당자가 current 인 카드의 담당자를 바꿔도 되는가다. 순수 함수다. owner 는 서버 소유자 계정이다.
 //
 // 규칙은 하나다: **계정이 정해진 주체**가 관리자이거나, 소유자 계정이거나, 그 카드의 지금 담당자(넘기기)일 때만. 남이 맡은 카드를

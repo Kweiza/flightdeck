@@ -193,8 +193,8 @@ Starting a worker: `fd add --id <unit> --title ... --body - --label status:runni
 a worker that picks the item shows as running anyway. Handing to a person: `fd label <unit> --rm status:running --add status:owner`
 plus a `사람:` line (and `선택:` if needed; the spelling sent is the old name - see Old names). After landing: `fd pick <unit>` then `fd finish <unit> --outcome done ...` with a `커밋: <sha>` line.
 Over MCP the same is `add(labels)` · `label(add, rm)` · `pick` · `finish`.
-`status:human` always has an assignee: when empty the server fills in the writing principal's account, or (shared token) the owner account. A
-ledger with no account at all gets 409 `no_assignee_account` (retry after `fd admin bootstrap`). Change the assignee with `fd assign <unit> <login>`.
+`status:human` always has an assignee: when empty the server fills it in - the writing principal's account if that
+account may set assignees (admin · owner), otherwise (member · shared token) the owner account (the same check as `fd assign`). A ledger with no account at all gets 409 `no_assignee_account` (retry after `fd admin bootstrap`). Change the assignee with `fd assign <unit> <login>`.
 
 **Old names.** `status:owner` · `status:owner-done` · `status:owner-ask` and the line head `소유자:` are read with the same meaning
 (`LEGACY_HUMAN` in `board.py`, `judge.LegacyHumanStatus` on the server - a Go test compares the two tables). The server rewrites an old-name write

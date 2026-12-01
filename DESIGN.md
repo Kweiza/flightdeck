@@ -2427,7 +2427,8 @@ counters: [contract_revision]
 
 **사람 차례 꼬리표 넷 — 서버의 쓰기 규칙 (2026-12-01).** `status:human` · `status:human-done` · `status:human-ask` ·
 `status:running` 은 여전히 어떤 배제 판정(적격 · 선점 · 겹침)에도 안 쓴다. 서버가 이 이름을 보는 것은 **쓰기 규칙 둘**뿐이다:
-`status:human` 에는 담당자가 늘 있고(비었으면 쓰는 주체의 계정, 없으면 소유자 계정으로 채우고, 둘 다 없으면 409
+`status:human` 에는 담당자가 늘 있고(비었으면 `service.DefaultAssignee` 로 채운다 - 담당자 판정 `CanAssign` 이 통과하는 주체(관리자 ·
+소유자)는 자기 계정, 그 밖(회원 · 공용 토큰 · 무인증)은 소유자 계정이라 꼬리표 쓰기가 `fd assign` 의 판정을 돌아가지 않는다. 정할 계정이 없으면 409
 `no_assignee_account` 로 아무것도 안 쓴다 - 증분 022 의 트리거가 마지막 방어. 이 409 는 「아직 준비 안 됨」이라 멱등 기록에
 안 남고, `finish` 후속에서는 그 후속만 건너뛴다), `status:running` 을 단 세션이 그 카드를 띄운
 세션(`item.dispatched_by`)이다. 옛 이름 `status:owner*` 는 쓰기에서 새 이름으로 바뀌고 사람 셋은 한 카드에 하나만 남는다

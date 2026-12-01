@@ -188,8 +188,8 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 작업자를 띄울 때는 `fd add -id <단위> -title ... -body - -label status:running`(이미 있으면 `fd label <단위> -add status:running`),
 작업자가 직접 집으면 `fd pick <단위>` 만으로도 진행 중에 뜬다. 사람에게 넘길 때는
 `fd label <단위> -rm status:running -add status:owner` 하고 본문에 `사람:` 줄(필요하면 `선택:` 줄)을 넣는다(보내는 철자는 옛 이름이다 - 아래 「옛 이름」).
-`status:human` 에는 담당자가 늘 있다: 비었으면 서버가 쓰는 주체의 계정, 없으면(공용 토큰) 소유자 계정으로 채운다. 계정이 하나도
-없는 원장이면 409 `no_assignee_account` 다(`fd admin bootstrap` 뒤 다시). 담당자를 바꾸는 것은 `fd assign <단위> <로그인>` 이다.
+`status:human` 에는 담당자가 늘 있다: 비었으면 서버가 채운다 - 쓰는 주체가 담당자를 정할 수 있는 계정(관리자 · 소유자)이면 그 계정,
+그 밖(회원 · 공용 토큰)은 소유자 계정이다(`fd assign` 과 같은 판정). 계정이 하나도 없는 원장이면 409 `no_assignee_account` 다(`fd admin bootstrap` 뒤 다시). 담당자를 바꾸는 것은 `fd assign <단위> <로그인>` 이다.
 
 **옛 이름.** `status:owner` · `status:owner-done` · `status:owner-ask` 와 줄 머리 `소유자:` 는 같은 뜻으로 읽는다(보드
 `board.py` 의 `LEGACY_HUMAN`, 서버 `judge.LegacyHumanStatus` - Go 시험이 두 표를 맞댄다). 서버는 옛 이름 쓰기를 새 이름으로 바꿔 적고,
