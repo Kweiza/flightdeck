@@ -1,9 +1,9 @@
 [English](README.md) | **한국어**
 
-# 소유자 칸반 보드
+# 칸반 보드
 
-flightdeck 큐를 칸반으로 보는 사람(소유자)의 작업 데스크톱. 원본은 fd 하나이고 보드는 상태를 갖지 않는다.
-소유자가 보드에서 한 일은 fd 의 꼬리표와 판단 노트로만 남는다. 세션(Claude Code · Codex)은 이 규약을
+flightdeck 큐를 칸반으로 보는 사람의 작업 데스크톱. 원본은 fd 하나이고 보드는 상태를 갖지 않는다.
+사람이 보드에서 한 일은 fd 의 꼬리표와 판단 노트로만 남는다. 세션(Claude Code · Codex)은 이 규약을
 MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)과 `fd-pickup` · `fd-handoff` 스킬로 받는다.
 **이 파일이 규약의 정본이다**, 다른 곳에 옮겨 적지 말고 이 파일을 가리킨다.
 
@@ -23,10 +23,12 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
     파일: /절대/경로.md|txt|json|log 로컬 글 파일 -> 상세에서 내용 보기(md 는 렌더, 긴 로그는 끝 200줄)
     링크: 이름 | https://...          바깥 링크(콘솔, PR, 스토어) -> 버튼
     커밋: <sha>                      GitHub 링크로(그 프로젝트 저장소의 origin 에서 주소를 만듦)
-    소유자: 무엇을 · 어디서 · 버튼 이름   소유자가 할 일 한 줄 -> 카드 맨 위 강조
-    선택: A안 설명 | B안 설명 | ...     소유자에게 묻는 질문의 보기 -> 상세에 버튼(결정 꼴이면 보기 카드마다)
+    사람: 무엇을 · 어디서 · 버튼 이름     담당자(사람)가 할 일 한 줄 -> 카드 맨 위 강조
+    선택: A안 설명 | B안 설명 | ...     사람에게 묻는 질문의 보기 -> 상세에 버튼(결정 꼴이면 보기 카드마다)
 
-**소유자에게 고르게 할 때**: `선택:` 줄만 두지 않는다. 본문에 이 네 덩어리를 다 쓴다.
+`할 일:` 은 사람 몫이 아니라 작업 설명 줄 머리로 남는다(보드가 강조하지 않는다). 옛 줄 머리 `소유자:` 는 `사람:` 과 같게 읽는다.
+
+**사람에게 고르게 할 때**: `선택:` 줄만 두지 않는다. 본문에 이 네 덩어리를 다 쓴다.
 1. 질문: 무엇을 정해야 하는지 한두 문장, 지금 정해야 하는 까닭.
 2. 배경: 지금 상태 · 잰 숫자 · 비교 대상(원작 · 경쟁작 · 이전 판)은 어떻게 하는지 · 정하지 않으면 무엇이 막히는지.
 3. 보기마다 한 단락: 무엇이 바뀌는지, 좋은 점, 나쁜 점 · 위험, 돈(수익)에 미치는 영향, 되돌릴 수 있는지, 드는 일.
@@ -59,7 +61,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 - 판정자 줄은 `### 추천` 안에서 한 줄에 한 사람(`Claude:` · `Codex:` · `Fable:` · `Opus:` · `astra:`, 앞에 `- ` 가능).
   각 줄이 처음 이름 댄 보기가 다르거나, 추천 절에 「의견 갈림」 · 「갈렸」이 있으면 「의견 갈림」 표시.
 - 고르기는 보기 카드의 버튼 → 카드 안 확인 줄 「고르기 확정」(브라우저 confirm 없음) → 기존 `/api/choose`.
-  고른 뒤(가장 늦은 `소유자 선택:` 노트, 조정자가 다시 `status:owner` 로 묻는 중이 아니면) 그 보기에 「고름」, 버튼은 잠긴다.
+  고른 뒤(가장 늦은 `소유자 선택:` 노트, 조정자가 다시 `status:human` 으로 묻는 중이 아니면) 그 보기에 「고름」, 버튼은 잠긴다.
   읽는 곳은 `board.py` 의 `decision_of()` · `chosen_of()` 한 곳이다.
 
 - 로컬 경로는 허용 뿌리(`BOARD_FILE_ROOTS`, 기본 `~/Developments` · `/private/tmp/claude-<uid>`) 아래만 보인다(realpath 로 판정, 기호 링크로 밖에 나가면 403).
@@ -106,6 +108,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 | --- | --- |
 | `fd_principal` | fd `GET /api/v1/whoami` 가 200 이면 그 `kind`(`device` · `shared` · `anonymous` · `web` · `bootstrap`), 401 이면 `rejected`, 404(whoami 가 없는 옛 서버)면 `unknown`, 그 밖(5xx · 전송 실패)은 `failed` 이고 그 갈래를 `fd_whoami_error` 에 싣는다 - `install.sh` 는 `failed` 면 `BOARD_INSTALL_FAILED` 로 선다. whoami 는 fd `/healthz` 가 200 일 때만 묻는다 |
 | `fd_auth_mode` | fd `/healthz` 의 `auth_mode`(`transition` · `accounts`), 없거나 못 읽으면 `unknown` |
+| `convention` | `human`: 이 보드가 사람 차례 새 이름(`status:human*`)과 옛 이름을 다 읽는다. 없으면 옛 보드다 - 다시 설치한다 |
 
 `fd=device` 를 내는 것은 이 칸이 든 판의 `board.py` 부터다. 옛 판 플러그인 자리에서 깐 보드는 `fd=unknown` 이다, 지금 판
 플러그인 자리에서 `install.sh` 를 다시 부른다(`BOARD_READY` 의 `board=` 가 그 자리다).
@@ -178,12 +181,21 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 | --- | --- |
 | 끝남 | 닫힌 항목(done · dropped). 최근 30장씩 더 불러오되, 열 머리 수는 원장의 전체 수다(검색 · 꼬리표로 거르는 중에는 불러온 것 가운데 맞는 수) |
 | 진행 중 | 꼬리표 `status:running`, 또는 어느 세션이 선점 중 |
-| 소유자 차례 | 꼬리표 `status:owner`(소유자가 할 일), `status:owner-done` · `status:owner-ask`(맨 위 「조정자에게 돌아간 것」) |
+| 사람 차례 | 꼬리표 `status:human`(담당자가 할 일), `status:human-done` · `status:human-ask`(맨 위 「조정자에게 돌아간 것」) |
 | 대기 | 그 밖의 열린 항목 |
 
 작업자를 띄울 때는 `fd add -id <단위> -title ... -body - -label status:running`(이미 있으면 `fd label <단위> -add status:running`),
-작업자가 직접 집으면 `fd pick <단위>` 만으로도 진행 중에 뜬다. 소유자에게 넘길 때는
-`fd label <단위> -rm status:running -add status:owner` 하고 본문에 `소유자:` 줄(필요하면 `선택:` 줄)을 넣는다.
+작업자가 직접 집으면 `fd pick <단위>` 만으로도 진행 중에 뜬다. 사람에게 넘길 때는
+`fd label <단위> -rm status:running -add status:human` 하고 본문에 `사람:` 줄(필요하면 `선택:` 줄)을 넣는다.
+`status:human` 에는 담당자가 늘 있다: 비었으면 서버가 쓰는 주체의 계정, 없으면(공용 토큰) 소유자 계정으로 채운다. 계정이 하나도
+없는 원장이면 409 `no_assignee_account` 다(`fd admin bootstrap` 뒤 다시). 담당자를 바꾸는 것은 `fd assign <단위> <로그인>` 이다.
+
+**옛 이름.** `status:owner` · `status:owner-done` · `status:owner-ask` 와 줄 머리 `소유자:` 는 같은 뜻으로 **읽기만** 받는다(보드
+`board.py` 의 `LEGACY_HUMAN`, 서버 `judge.LegacyHumanStatus` - Go 시험이 두 표를 맞댄다). 쓰는 쪽(보드 · 훅 · 스킬)은 새 이름만
+낸다. 서버도 옛 이름 쓰기를 새 이름으로 바꿔 적고, 사람 상태는 한 카드에 하나만 남긴다. 남은 열린 옛 카드는 `fd admin board-convention`
+(서버 컨테이너 안, `--dry-run` 으로 먼저 보고 `--restore` 로 되돌린다)이 옮긴다. 옛 이름 읽기는 그 이관 한 달 뒤 뺀다.
+**플러그인을 올리면 보드도 다시 설치한다**(`board/install.sh`, `fd-update` 스킬의 한 단계): 보드는 설치한 판 자리의 `board.py`
+로 계속 돌아, 옛 보드는 새 이름 카드를 「대기」에 두고 수신함에서 놓친다. 새 보드는 `/healthz` 에 `"convention": "human"` 을 내고, `install.sh` 는 떠 있는 보드가 그것을 안 내면 `BOARD_READY` 대신 `BOARD_INSTALL_FAILED` 로 선다.
 착륙하면 `fd pick <단위>` 뒤 `fd finish <단위> -outcome done -title ... -body -` 로 닫고 본문에 `커밋: <sha>` 줄을 넣는다.
 버릴 때는 `-outcome dropped -close-reason "<까닭>"`. MCP 로는 같은 일을 `add(labels)` · `label(add, rm)` · `pick` · `finish` 로 한다.
 
@@ -198,7 +210,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
   SendMessage 로 새로 맡긴 카드는 그 띄우기에 기록되지 않아 끝날 때 닫히지 않는다(조정 세션이 손으로 닫는다).
 - 끝날 때(`SubagentStop`, `fd hook worker-close`): 작업자의 마지막 말에서 줄을 읽는다.
   `FD_FINISH <id> [done|dropped]` 다음 줄부터 `FD_END` 까지가 finish 본문(안에 `FD_FOLLOWUPS [...]` 한 줄을 두면 후속). 후속이 카드가 되는 것은 `"blocks"` 칸이 `money|data|privacy|security|loss|deploy|owner` 중 하나인 객체뿐이다. 문자열 후속과 blocks 가 없는 객체는 카드를 만들지 않고 finish 본문에 「미룬 후속」 줄로, 환경 변수 `FD_FOLLOWUP_SINK` 에 항목 id 가 있으면 그 항목에 not-done 판단 하나로 모인다(작업자마다 잔손질 카드가 쌓여 큐가 실제 일보다 불어나는 것을 막는다),
-  `FD_OWNER <id>` 는 `status:running` 을 떼고 `status:owner`, `FD_BLOCKED <id> <사유>` 는 `status:running` 을 떼고 blocked 판단.
+  `FD_OWNER <id>` 는 `status:running` 을 떼고 `status:human`(담당자는 서버가 정한다), `FD_BLOCKED <id> <사유>` 는 `status:running` 을 떼고 blocked 판단.
   닫는 것은 **그 작업자를 띄운 호출(작업자 기록 옆 `.meta.json` 의 `toolUseId`)에 이 세션의 띄울 때 훅이 꼬리표를 단 카드**뿐이다
   (설정 폴더의 `hooks/fd-worker-cards/` 기록, 띄우기마다 0600 파일, 닫은 카드는 빠진다). meta 를 못 읽거나 `parentAgentId` 가 있으면(작업자가 띄운 작업자) 아무것도 닫지 않는다. id 는 `^[A-Za-z0-9][A-Za-z0-9._/-]*$` 꼴만 받는다. 그 밖은 거절하고 결과 줄로 알린다.
   결과는 조정 세션에 systemMessage 로, 그리고 Claude Code 설정 폴더(`CLAUDE_CONFIG_DIR`, 없으면 홈의 `.claude`)의 `hooks/fd-worker-close.log` 에 한 줄씩 남는다.
@@ -206,7 +218,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
   옛 판(0.45.0)이 함께 걸린 세션에서는 새 판이 옛 판의 표식도 잡아 옛 판을 막고, 옛 판이 먼저 맡은 호출에는 손대지 않고 「조정 세션을 다시 연다」고 알린다. 실패한 보고를 다시 받을 때 지우는 것은 새 판의 표식뿐이라, 늦게 온 옛 판이 그 보고를 묶음 없이 다시 하지 못한다.
 - 닫는 낱말(`FD_FINISH` 등)이 보이는데 규약 꼴이 아니면(줄 머리가 아님 · `FD_END` 빠짐) 아무것도 닫지 않았다고 알린다. 실패한 보고는 표식을 지워, 같은 보고를 다시 받으면 다시 해 본다.
 
-## 소유자 동작이 fd 에 남기는 흔적
+## 사람의 보드 동작이 fd 에 남기는 흔적
 
 보드의 쓰기는 POST 만, 같은 출처(Sec-Fetch-Site same-origin 또는 Origin 이 보드 호스트)와 JSON 만 받는다.
 판단 노트는 모두 kind `decision`, 제목 머리 `[fdboard]` 이고 그 항목에 링크된다(세션 없음). 보드 · 수신함은 세션이 붙은 노트를 제목이 같아도 소유자 노트로 치지 않는다.
@@ -214,11 +226,11 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 | 동작 | 꼬리표 | 판단 노트(제목 / 본문) |
 | --- | --- | --- |
 | 댓글(버튼 또는 글칸에서 ⌘/Ctrl+Enter) | 그대로 | `[fdboard] 소유자 댓글` / 쓴 글 |
-| 「했어」(status:owner 카드만) | `-status:owner +status:owner-done` | `[fdboard] 소유자: 했어` / `소유자: 했어` |
-| 선택 버튼 | `-status:owner +status:owner-done` | `[fdboard] 소유자 선택: <보기>` / `소유자 선택: <보기>` |
-| 상태 옮기기(끌어 놓기 · 상세 메뉴) | 진행 중 `+status:running`, 소유자 차례 `+status:owner`, 대기 = 넷 다 뗌(옮길 때 다른 status:* 는 뗌) | `[fdboard] 소유자: 옮김 -> <열>` / 같은 글(꼬리표가 바뀌었을 때만) |
+| 「했어」(status:human 카드만) | `-status:human +status:human-done`(옛 철자 카드는 그 철자를 뺀다) | `[fdboard] 소유자: 했어` / `소유자: 했어` |
+| 선택 버튼 | `-status:human +status:human-done` | `[fdboard] 소유자 선택: <보기>` / `소유자 선택: <보기>` |
+| 상태 옮기기(끌어 놓기 · 상세 메뉴) | 진행 중 `+status:running`, 사람 차례 `+status:human`, 대기 = 넷 다 뗌(옛 철자도, 옮길 때 다른 status:* 는 뗌) | `[fdboard] 소유자: 옮김 -> <열>` / 같은 글(꼬리표가 바뀌었을 때만) |
 | 끝남으로 옮기기 | 막음(닫기는 조정자가 커밋과 함께), 안내 팝업만 | 없음 |
-| 새 카드 | 새 항목 id `owner-<YYYYMMDD-HHMMSS>-<4자>`, `+status:owner-ask` | 없음(본문 끝에 「(소유자가 보드에서 맡긴 일)」) |
+| 새 카드 | 새 항목 id `owner-<YYYYMMDD-HHMMSS>-<4자>`, `+status:human-ask` | 없음(본문 끝에 「(소유자가 보드에서 맡긴 일)」) |
 
 선점된 카드는 꼬리표를 바꿔도 진행 중에 남는다(선점이 열을 이긴다). 닫힌 항목은 꼬리표를 바꾸지 않는다(댓글은 됨).
 
@@ -226,13 +238,13 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 
     curl -s 'http://127.0.0.1:7431/api/inbox?project=<프로젝트 id>'
 
-- `items`: 열린 항목 중 `status:owner-done` · `status:owner-ask` 인 것(`kind`, 본문, 그 항목의 `[fdboard]` 노트 시간순).
+- `items`: 열린 항목 중 `status:human-done` · `status:human-ask`(옛 철자 `status:owner-done` · `status:owner-ask` 도)인 것(`kind` 는 그대로 `owner-done` · `owner-ask`, 본문, 그 항목의 `[fdboard]` 노트 시간순).
 - `recent_owner_notes`: 그 프로젝트의 최근 `[fdboard]` 노트 30개(최신 먼저, `item` = 항목 id). 댓글만 남긴 카드도 여기서 보인다.
 
 로컬 포트(7431)로 읽으면 보드가 그 프로젝트를 「읽음」으로 적는다(아래 「세션에 알림」의 안 읽힘 경고). 바깥 포트로 읽은 것은 치지 않는다.
 
-조정자는 읽고 처리한 뒤 꼬리표를 정리한다: 확인 끝이면 닫기(`finish`), 일을 시작하면 `fd label <id> -rm status:owner-done -add status:running`,
-소유자에게 되물을 것이면 `-rm status:owner-done -add status:owner`.
+조정자는 읽고 처리한 뒤 꼬리표를 정리한다: 확인 끝이면 닫기(`finish`), 일을 시작하면 `fd label <id> -rm status:human-done -add status:running`,
+사람에게 되물을 것이면 `-rm status:human-done -add status:human`.
 
 ## 세션에 알림
 
@@ -300,7 +312,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 2. 처리할 카드는 **먼저 `fd pick <카드 id>`** 로 선점한다(카드 id 는 알림 글이 아니라 수신함 응답의 것). 다른 세션이 선점 중이라 거절되면 그 세션 몫이니 건너뛴다(두 세션이 같은 일을 하지 않게).
    닫힌 카드에 남은 댓글은 선점 없이 읽기만 한다.
 3. 처리는 위 「조정자가 읽는 곳」 대로: 확인 끝이면 `finish`(선점도 반납), 일을 이어 가면 선점을 쥔 채 `status:running`,
-   소유자에게 되물을 것이면 `-rm status:owner-done -add status:owner` 뒤 `fd claim release --item <카드 id> --reason "소유자에게 되물음"`
+   사람에게 되물을 것이면 `-rm status:human-done -add status:human` 뒤 `fd claim release --item <카드 id> --reason "사람에게 되물음"`
    (선점이 남으면 카드가 진행 중에 머문다).
 4. 소유자의 뜻은 fd 의 `[fdboard]` 노트와 꼬리표가 정본이다. 알림이 없다고 수신함을 안 읽어도 되는 것은 아니다:
    세션 시작과 깨어날 때마다 읽는 규칙은 그대로다(못 보낸 알림 · 등록 전 세션 · 대화상자에 붙들린 알림이 있다).

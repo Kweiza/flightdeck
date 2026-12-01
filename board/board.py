@@ -8,7 +8,8 @@
 열(column) 판정은 column_of() 한 곳에 있다:
   끝남       = state done · dropped
   진행 중    = 꼬리표 status:running, 또는 어느 세션이 선점 중
-  소유자 차례 = 꼬리표 status:owner(소유자가 할 일), status:owner-done · status:owner-ask(조정자에게 돌아간 것)
+  사람 차례 = 꼬리표 status:human(담당자가 할 일), status:human-done · status:human-ask(조정자에게 돌아간 것).
+  옛 이름 status:owner* 도 같은 뜻으로 읽고(LEGACY_HUMAN), 쓰기는 새 이름만 낸다.
   대기       = 그 밖의 열린 항목
 
 카드 본문 규약(README 「카드 본문 규약」)은 directives_of() 한 곳에서 읽는다.
@@ -96,38 +97,57 @@ def read_auth(path):
 AUTH = read_auth(AUTH_FILE)
 
 # 꼬리표: 열을 가르는 것. 카드의 꼬리표 칩에서는 뺀다(열이 이미 말한다).
-OWNER_TODO, OWNER_DONE, OWNER_ASK, RUNNING = "status:owner", "status:owner-done", "status:owner-ask", "status:running"
-STATUS_LABELS = (OWNER_TODO, OWNER_DONE, OWNER_ASK, RUNNING)
+# 이름의 정본은 fd 의 judge.HumanStatuses · judge.LegacyHumanStatus 다(Go 시험 TestBoardKnowsHumanLabels 가 이 두 줄을 맞댄다).
+# 쓰기는 새 이름만, 읽기는 두 철자를 다 받는다(canon_labels) - 이관 전의 열린 카드와 옛 훅 · 옛 서버가 쓴 옛 이름.
+HUMAN_TODO, HUMAN_DONE, HUMAN_ASK, RUNNING = "status:human", "status:human-done", "status:human-ask", "status:running"
+LEGACY_HUMAN = {"status:owner": HUMAN_TODO, "status:owner-done": HUMAN_DONE, "status:owner-ask": HUMAN_ASK}  # 옛 이름 -> 새 이름(읽기만)
+STATUS_LABELS = (HUMAN_TODO, HUMAN_DONE, HUMAN_ASK, RUNNING)  # 새 이름(쓰는 것)
+CONVENTION = "human"  # /healthz 의 convention: 이 보드가 새 이름(과 옛 이름)을 읽는다 - fd-update 가 다시 설치한 뒤 이것으로 잰다
 # 보드가 남기는 판단 노트의 제목 머리. 검색 낱말이기도 하다(/api/inbox 가 이 낱말로 찾는다).
 NOTE_MARK = "[fdboard]"
 NOTE_KIND = "decision"
 CHOICE_PREFIX = "소유자 선택: "
 MOVE_PREFIX = "소유자: 옮김 -> "  # 상태 옮기기가 남기는 노트 머리(제목 · 본문)
-COLUMN_NAMES = {"waiting": "대기", "owner": "소유자 차례", "running": "진행 중"}  # 선택 버튼이 남기는 노트 본문 머리(chosen_of 가 다시 읽는다)
+COLUMN_NAMES = {"waiting": "대기", "owner": "사람 차례", "running": "진행 중"}  # 선택 버튼이 남기는 노트 본문 머리(chosen_of 가 다시 읽는다)
 
-DIRECTIVE_RE = re.compile(r"^\s*(미리보기|그림|영상|파일|링크|커밋|소유자|선택)\s*:\s*(.+?)\s*$", re.M)
+DIRECTIVE_RE = re.compile(r"^\s*(미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택)\s*:\s*(.+?)\s*$", re.M)  # 소유자: 는 사람: 의 옛 이름
 SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 
 
 # ---- 순수 규칙 -------------------------------------------------------------
 
+def canon_label(label):
+    """옛 이름이면 새 이름, 아니면 그대로. 순수 함수."""
+    return LEGACY_HUMAN.get(label, label)
+
+
+def canon_labels(labels):
+    """꼬리표를 새 이름으로 읽은 집합. 순수 함수. 판정은 모두 이것으로 한다(두 철자를 한 자리에서 접는다)."""
+    return {canon_label(l) for l in labels or []}
+
+
+def spelled(labels, names):
+    """카드에 실제로 붙은 철자 중 새 이름이 names 에 드는 것(빼기 요청용). 순수 함수. 옛 서버는 이름을 안 바꾸므로 붙은 철자 그대로 뺀다."""
+    return [l for l in labels or [] if canon_label(l) in names]
+
+
 def column_of(item, claimed):
     if item.get("State") in ("done", "dropped"):
         return "done"
-    labels = item.get("Labels") or []
+    labels = canon_labels(item.get("Labels"))
     if RUNNING in labels or item["ID"] in claimed:
         return "running"
-    if OWNER_TODO in labels or OWNER_DONE in labels or OWNER_ASK in labels:
+    if labels & {HUMAN_TODO, HUMAN_DONE, HUMAN_ASK}:
         return "owner"
     return "waiting"
 
 
 def owner_state_of(labels):
-    """소유자 열 안의 묶음: todo(소유자가 할 일) · back(조정자에게 돌아간 것) · ''."""
-    labels = labels or []
-    if OWNER_DONE in labels or OWNER_ASK in labels:
+    """사람 차례 열 안의 묶음: todo(담당자가 할 일) · back(조정자에게 돌아간 것) · ''."""
+    labels = canon_labels(labels)
+    if HUMAN_DONE in labels or HUMAN_ASK in labels:
         return "back"
-    if OWNER_TODO in labels:
+    if HUMAN_TODO in labels:
         return "todo"
     return ""
 
@@ -173,14 +193,14 @@ def directives_of(body, bases=None):
         elif key == "커밋":
             for sha in SHA_RE.findall(val):
                 d["commits"].append({"sha": sha, "url": repo_url + "/commit/" + sha if repo_url else ""})
-        elif key == "소유자":
+        elif key in ("사람", "소유자"):
             d["owner"].append(val)
         elif key == "선택":
             d["choices"] += [c.strip() for c in val.split("|") if c.strip()]
     return d
 
 
-# 결정 카드 본문 꼴(README 「소유자에게 고르게 할 때」): ### 질문 / ### 배경 / ### 보기: 이름 / ### 추천
+# 결정 카드 본문 꼴(README 「사람에게 고르게 할 때」): ### 질문 / ### 배경 / ### 보기: 이름 / ### 추천
 DECISION_HEAD_RE = re.compile(r"^###\s+(질문|배경|추천|보기\s*[:：]\s*(.+?))\s*$")
 COLON_HEAD_RE = re.compile(r"^(질문|배경|추천|보기)\s*[:：]\s*(.*?)\s*$")  # 줄 맨 앞만(목록 · 들여쓰기 안은 내용)
 OPTION_ITEM_RE = re.compile(r"^[-*]\s+(.+?)\s*[:：]\s+(.+?)\s*$")  # 「보기:」 아래 「- 이름: 설명」
@@ -267,8 +287,8 @@ def decision_of(body, choices):
 
 
 def chosen_of(judgments, labels):
-    """소유자가 보드에서 고른 보기(가장 늦은 「소유자 선택:」 노트). 조정자가 다시 묻는 중(status:owner)이면 ''."""
-    if OWNER_TODO in (labels or []):
+    """사람이 보드에서 고른 보기(가장 늦은 「소유자 선택:」 노트). 조정자가 다시 묻는 중(status:human)이면 ''."""
+    if HUMAN_TODO in canon_labels(labels):
         return ""
     picks = sorted((j for j in judgments or [] if is_owner_note(j)
                     and (j.get("Body") or "").startswith(CHOICE_PREFIX)), key=lambda j: j.get("At") or "")
@@ -297,8 +317,8 @@ def card_of(item, claimed, bases=None):
         "title": item.get("Title") or item["ID"],
         "summary": (decision["question"].splitlines() or [""])[0][:200] if decision else summary_of(body),
         "decision": decision,
-        "labels": [l for l in labels if l not in STATUS_LABELS],
-        "status_labels": [l for l in labels if l in STATUS_LABELS],
+        "labels": [l for l in labels if canon_label(l) not in STATUS_LABELS],
+        "status_labels": [l for l in STATUS_LABELS if l in canon_labels(labels)],  # 새 이름으로(화면은 이것만 본다)
         "owner_state": owner_state_of(labels),
         "state": item.get("State"),
         "close_reason": item.get("CloseReason") or "",
@@ -348,11 +368,11 @@ def board_of(project, dash, closed, bases=None):
 
 
 def move_labels(target):
-    """열 이름 -> (더할 꼬리표, 뺄 꼬리표). 끝남은 여기서 다루지 않는다(닫기는 조정자가 커밋과 함께)."""
+    """열 이름 -> (더할 꼬리표, 뺄 꼬리표), 둘 다 새 이름. 끝남은 여기서 다루지 않는다(닫기는 조정자가 커밋과 함께)."""
     if target == "running":
-        return [RUNNING], [OWNER_TODO, OWNER_DONE, OWNER_ASK]
+        return [RUNNING], [HUMAN_TODO, HUMAN_DONE, HUMAN_ASK]
     if target == "owner":
-        return [OWNER_TODO], [RUNNING, OWNER_DONE, OWNER_ASK]
+        return [HUMAN_TODO], [RUNNING, HUMAN_DONE, HUMAN_ASK]
     if target == "waiting":
         return [], list(STATUS_LABELS)
     return None
@@ -818,7 +838,7 @@ def health_of():
         if principal == "failed":
             who_error = fd_error_of(wcode, wbody)
     fd_ok = body.get("ok", False) if isinstance(body, dict) else False
-    out = {"ok": ok, "fd": fd_ok, "fd_principal": principal, "fd_auth_mode": auth_mode_of(body)}
+    out = {"ok": ok, "fd": fd_ok, "fd_principal": principal, "fd_auth_mode": auth_mode_of(body), "convention": CONVENTION}
     if not ok:
         out["fd_error"] = fd_error_of(code, body)
     if who_error:
@@ -956,9 +976,10 @@ def act_note(project, req):
 
 
 def act_done(project, req, item):
-    if OWNER_TODO not in (item.get("Labels") or []):
-        return 409, err("not_owner_turn", "소유자 차례(status:owner) 카드가 아님")
-    code, body = set_labels(project, req["id"], [OWNER_DONE], [OWNER_TODO])
+    labels = item.get("Labels") or []
+    if HUMAN_TODO not in canon_labels(labels):
+        return 409, err("not_owner_turn", "사람 차례(status:human) 카드가 아님")
+    code, body = set_labels(project, req["id"], [HUMAN_DONE], spelled(labels, {HUMAN_TODO}))
     if code != 200:
         return code, body
     return owner_note(project, req["id"], "소유자: 했어", "소유자: 했어")
@@ -973,8 +994,7 @@ def act_choose(project, req, item):
     if code not in (200, 201):
         return code, body
     labels = item.get("Labels") or []
-    rm = [l for l in (OWNER_TODO,) if l in labels]
-    return set_labels(project, req["id"], [OWNER_DONE], rm)
+    return set_labels(project, req["id"], [HUMAN_DONE], spelled(labels, {HUMAN_TODO}))
 
 
 def act_move(project, req, item):
@@ -987,8 +1007,8 @@ def act_move(project, req, item):
         return 400, err("bad_column", "모르는 열: %s" % to)
     add, rm = plan
     labels = item.get("Labels") or []
-    rm = [l for l in rm if l in labels]
-    add = [l for l in add if l not in labels]
+    rm = spelled(labels, set(rm))  # 붙은 철자 그대로(옛 이름 포함) 뺀다
+    add = [l for l in add if l not in canon_labels(labels)]
     if not add and not rm:
         return 200, {"item": item, "unchanged": True}
     code, body = set_labels(project, req["id"], add, rm)
@@ -1005,7 +1025,7 @@ def act_add(project, req):
     body = (req.get("body") or "").strip() or title
     iid = "owner-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     return fd_post("/api/v1/items", {"project": project, "id": iid, "title": title,
-                                     "body": body + "\n\n(소유자가 보드에서 맡긴 일)", "labels": [OWNER_ASK]})
+                                     "body": body + "\n\n(소유자가 보드에서 맡긴 일)", "labels": [HUMAN_ASK]})
 
 
 ACTIONS = {"/api/note": act_note, "/api/done": act_done, "/api/choose": act_choose, "/api/move": act_move}
@@ -1129,20 +1149,22 @@ def perform(path, project, req, tell):
 
 
 def inbox_of(project):
-    """조정자가 한 번에 읽는 것: 돌아온 카드(owner-done · owner-ask)와 그 소유자 노트, 최근 소유자 노트."""
+    """조정자가 한 번에 읽는 것: 돌아온 카드(human-done · human-ask, 옛 이름 owner-done · owner-ask 도)와 그 소유자 노트, 최근 소유자 노트.
+    kind 값(owner-ask · owner-done)은 받는 세션이 읽는 이름이라 그대로 둔다."""
     code, dash = fd_get("/api/v1/dashboard.json", project=project)
     if code != 200:
         return code, dash
     items = []
     for it in dash.get("open_items") or []:
         labels = it.get("Labels") or []
-        if OWNER_DONE not in labels and OWNER_ASK not in labels:
+        canon = canon_labels(labels)
+        if HUMAN_DONE not in canon and HUMAN_ASK not in canon:
             continue
         c2, detail = fd_get(item_path(it["ID"]), project=project)
         notes = [j for j in (detail.get("judgments") or []) if is_owner_note(j)] if c2 == 200 else []
         notes.sort(key=lambda j: j.get("At") or "")
         items.append({"id": it["ID"], "title": it.get("Title"), "labels": labels,
-                      "kind": "owner-ask" if OWNER_ASK in labels else "owner-done",
+                      "kind": "owner-ask" if HUMAN_ASK in canon else "owner-done",
                       "body": it.get("Body") or "",
                       "owner_notes": [{"at": j.get("At"), "title": j.get("Title"), "body": j.get("Body")}
                                       for j in notes]})

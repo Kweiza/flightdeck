@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 작업자 카드 훅 둘 - 조정 세션이 작업자(서브에이전트)를 띄우고 거둘 때 보드 카드를 같이 움직인다.
@@ -97,7 +99,7 @@ func WorkerCardFooter(ids []string, readme string) string {
 	return "\n\n## 보드 카드 닫기 (훅이 붙임, 카드 " + strings.Join(ids, ", ") + ")\n" +
 		"fd 항목을 pick · finish 하지 않는다. 일이 **완전히 끝난 마지막 보고**의 끝에 아래 중 하나를 그대로 쓴다(중간 보고에는 쓰지 않는다). 조정 세션의 훅이 이 줄을 읽어 카드를 닫는다.\n" +
 		"- 끝남: 줄 `FD_FINISH " + first + "` (버리면 `FD_FINISH " + first + " dropped`), 다음 줄부터 finish 본문(카드 본문 규약 줄: 무엇을 했나 · `커밋: <sha>` · `파일: <절대 경로>` 등, 정본 " + readme + "), 후속이 있으면 `FD_FOLLOWUPS [{\"id\":\"…\",\"title\":\"…\",\"body\":\"…\",\"blocks\":\"…\"}]` 한 줄(카드가 되는 것은 blocks 가 " + strings.Join(FollowupBlockKinds, "|") + " 인 것뿐, 그 밖 잔손질·확인은 blocks 없이 적으면 미룬 목록 한 줄로 간다), 마지막 줄 `FD_END`.\n" +
-		"- 소유자에게 고르게 돌림(선택 카드를 다 썼을 때): 줄 `FD_OWNER " + first + "`.\n" +
+		"- 담당자에게 고르게 돌림(선택 카드를 다 썼을 때): 줄 `FD_OWNER " + first + "`.\n" +
 		"- 막힘: 줄 `FD_BLOCKED " + first + " <사유 한 줄>`.\n"
 }
 
@@ -472,7 +474,7 @@ func (a *App) hookWorkerCard(ctx context.Context, raw []byte, out io.Writer) {
 		return
 	}
 	for _, i := range cards {
-		code, msg := a.fdCall(ctx, (*App).runLabel, "", append([]string{i, "--add", "status:running"}, sess...)...)
+		code, msg := a.fdCall(ctx, (*App).runLabel, "", append([]string{i, "--add", judge.StatusRunning}, sess...)...)
 		if code != 0 {
 			deny(fmt.Sprintf("fd label %s 실패: %s (항목이 없으면 fd add 로 먼저 만든다)", i, runeHead(msg, 300)))
 			return
@@ -667,7 +669,7 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 	}
 	// unlabel 은 status:running 을 뗀다. 못 뗐으면 결과 줄에 덧붙일 말을 낸다(옛 훅은 버렸다)
 	unlabel := func(item string, more ...string) (string, bool) {
-		code, o := call((*App).runLabel, "", append([]string{item, "--rm", "status:running"}, more...)...)
+		code, o := call((*App).runLabel, "", append([]string{item, "--rm", judge.StatusRunning}, more...)...)
 		if code != 0 {
 			return " (꼬리표 실패 " + runeHead(o, 120) + ")", false
 		}
@@ -754,10 +756,11 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 		if !allowed(item) {
 			continue
 		}
-		if note, ok := unlabel(item, "--add", "status:owner"); ok {
-			add(item+": 소유자 차례로 돌림", true)
+		// 사람 차례는 새 이름으로 쓴다(judge.StatusHuman). 담당자는 서버가 정한다(쓰는 주체의 계정, 없으면 소유자 계정).
+		if note, ok := unlabel(item, "--add", judge.StatusHuman); ok {
+			add(item+": 사람 차례로 돌림", true)
 		} else {
-			add(item+": 소유자 차례로 실패"+note, false)
+			add(item+": 사람 차례로 실패"+note, false)
 		}
 	}
 

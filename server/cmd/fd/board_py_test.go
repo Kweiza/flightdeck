@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // 보드(board/board.py)는 Go 가 아니라 파이썬 한 파일이라 go test 가 안 본다. 그래서 그 시험
@@ -73,5 +75,44 @@ func TestBoardKnowsEveryPrincipalKind(t *testing.T) {
 	modes := []string{string(auth.ModeAccounts), string(auth.ModeTransition)}
 	if got := tuple("AUTH_MODES"); !slices.Equal(got, modes) {
 		t.Fatalf("board.py AUTH_MODES %v 가 서버 단계 %v 와 다르다", got, modes)
+	}
+}
+
+// TestBoardKnowsHumanLabels 는 보드(board.py)의 사람 차례 이름 두 줄 - 새 이름(HUMAN_TODO · HUMAN_DONE · HUMAN_ASK · RUNNING)과
+// 옛 이름 표(LEGACY_HUMAN) - 이 서버의 정본(judge.HumanStatuses · judge.StatusRunning · judge.LegacyHumanStatus)과 같은지 본다.
+// 어긋나면 한쪽이 새 이름으로 쓴 카드를 다른 쪽이 사람 차례로 못 읽는다(보드의 「했어」가 409, 수신함이 돌아온 카드를 놓친다).
+func TestBoardKnowsHumanLabels(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(pluginRoot(t), "board", "board.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^HUMAN_TODO, HUMAN_DONE, HUMAN_ASK, RUNNING = ("[^"]*"), ("[^"]*"), ("[^"]*"), ("[^"]*")$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("board.py 에서 HUMAN_TODO, HUMAN_DONE, HUMAN_ASK, RUNNING 줄을 못 찾았다")
+	}
+	var got []string
+	for _, q := range m[1:] {
+		got = append(got, strings.Trim(string(q), `"`))
+	}
+	want := append(slices.Clone(judge.HumanStatuses), judge.StatusRunning)
+	if !slices.Equal(got, want) {
+		t.Fatalf("board.py 의 새 이름 %v 가 judge %v 와 다르다", got, want)
+	}
+
+	lm := regexp.MustCompile(`(?m)^LEGACY_HUMAN = \{([^}]*)\}`).FindSubmatch(src)
+	if lm == nil {
+		t.Fatal("board.py 에서 LEGACY_HUMAN 을 못 찾았다")
+	}
+	names := map[string]string{"HUMAN_TODO": got[0], "HUMAN_DONE": got[1], "HUMAN_ASK": got[2]}
+	legacy := map[string]string{}
+	for _, p := range regexp.MustCompile(`"([^"]+)"\s*:\s*([A-Z_]+)`).FindAllSubmatch(lm[1], -1) {
+		n, ok := names[string(p[2])]
+		if !ok {
+			t.Fatalf("board.py LEGACY_HUMAN 의 %s 는 새 이름 상수가 아니다", p[2])
+		}
+		legacy[string(p[1])] = n
+	}
+	if !maps.Equal(legacy, judge.LegacyHumanStatus) {
+		t.Fatalf("board.py LEGACY_HUMAN %v 가 judge.LegacyHumanStatus %v 와 다르다", legacy, judge.LegacyHumanStatus)
 	}
 }

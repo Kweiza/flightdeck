@@ -208,7 +208,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
 <div class="layout">
   <main id="board">
     <section class="column col-waiting" data-col="waiting"><h2><span class="dot" style="background:var(--waiting)"></span>대기 <span class="n">0</span></h2><div class="cards"></div></section>
-    <section class="column col-owner" data-col="owner"><h2><span class="dot" style="background:var(--owner)"></span>소유자 차례 <span class="n">0</span></h2><div class="cards"></div></section>
+    <section class="column col-owner" data-col="owner"><h2><span class="dot" style="background:var(--owner)"></span>사람 차례 <span class="n">0</span></h2><div class="cards"></div></section>
     <section class="column col-running" data-col="running"><h2><span class="dot" style="background:var(--running)"></span>진행 중 <span class="n">0</span></h2><div class="cards"></div></section>
     <section class="column col-done" data-col="done"><h2><span class="dot" style="background:var(--done)"></span>끝남 <span class="n">0</span></h2><div class="cards"></div><button class="more" type="button" hidden>더 보기</button></section>
   </main>
@@ -227,7 +227,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
 (() => {
   const REFRESH_MS = 30000, DONE_STEP = 30;
   const COLS = ["waiting", "owner", "running", "done"];
-  const COL_NAME = { owner: "소유자 차례", running: "진행 중", waiting: "대기", done: "끝남" };
+  const COL_NAME = { owner: "사람 차례", running: "진행 중", waiting: "대기", done: "끝남" };
   const MARK = "[fdboard]";
   const $ = (s, el = document) => el.querySelector(s);
   const store = {
@@ -306,7 +306,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
       b.addEventListener("dragstart", (e) => { state.dragging = true; e.dataTransfer.setData("text/plain", c.id); e.dataTransfer.effectAllowed = "move"; });
       b.addEventListener("dragend", () => { state.dragging = false; });
     }
-    if (c.owner_state === "back") b.append(el("div", "back-note", (c.status_labels || []).includes("status:owner-ask") ? "소유자가 맡긴 일" : "소유자가 했음, 조정자 확인 대기"));
+    if (c.owner_state === "back") b.append(el("div", "back-note", (c.status_labels || []).includes("status:human-ask") ? "사람이 맡긴 일" : "사람이 했음, 조정자 확인 대기"));
     if (c.owner_state === "todo") (c.owner || []).forEach((t) => b.append(el("div", "todo", t)));
     b.append(el("div", "t", c.title));
     if (c.decision) b.append(el("div", "q", c.summary));
@@ -355,7 +355,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
         const back = list.filter((c) => c.owner_state === "back"), todo = list.filter((c) => c.owner_state !== "back");
         kids = [];
         if (back.length) kids.push(el("div", "group-h back", `조정자에게 돌아간 것 ${back.length}`), ...back.map(cardEl));
-        if (todo.length) kids.push(el("div", "group-h", `소유자가 할 일 ${todo.length}`), ...todo.map(cardEl));
+        if (todo.length) kids.push(el("div", "group-h", `사람이 할 일 ${todo.length}`), ...todo.map(cardEl));
       } else kids = list.map(cardEl);
       box.replaceChildren(...kids);
       box.scrollTop = top;
@@ -458,17 +458,18 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     catch (e) { popup(`하지 못함: ${e.message}`); }
   }
 
+  // 사람 차례 묶음. 꼬리표는 보드가 새 이름으로 접은 c.status_labels 로 읽는다(옛 이름 status:owner* 도 같은 뜻, board.py canon_labels).
   function ownerBlock(c, it) {
     const out = [];
-    const labels = it.Labels || [];
-    if (labels.includes("status:owner") && it.State === "open") {
+    const labels = c.status_labels || [];
+    if (labels.includes("status:human") && it.State === "open") {
       (c.owner || []).forEach((t) => out.push(el("div", "todo", t)));
       const done = el("button", "primary", "했어");
       done.onclick = () => act("/api/done", { id: it.ID }, "했어 남김");
       const row = el("div", "row"); row.append(done);
       out.push(row);
-    } else if (labels.includes("status:owner-done")) out.push(el("div", "back-note", "소유자가 했음, 조정자 확인 대기"));
-    else if (labels.includes("status:owner-ask")) out.push(el("div", "back-note", "소유자가 조정자에게 맡긴 일"));
+    } else if (labels.includes("status:human-done")) out.push(el("div", "back-note", "사람이 했음, 조정자 확인 대기"));
+    else if (labels.includes("status:human-ask")) out.push(el("div", "back-note", "사람이 조정자에게 맡긴 일"));
     if ((c.choices || []).length && it.State === "open" && !c.decision) {
       const row = el("div", "row");
       c.choices.forEach((ch) => { const b = el("button", "choice", ch); b.onclick = () => act("/api/choose", { id: it.ID, choice: ch }, "선택 남김"); row.append(b); });
@@ -483,7 +484,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     catch (e) { console.warn("markdown", e); return el("pre", null, text || ""); }
   }
 
-  // 결정 꼴 카드(README 「소유자에게 고르게 할 때」): 질문 · 배경 · 보기 카드 · 추천. 고르기는 /api/choose 그대로.
+  // 결정 꼴 카드(README 「사람에게 고르게 할 때」): 질문 · 배경 · 보기 카드 · 추천. 고르기는 /api/choose 그대로.
   async function decisionBlock(dc, it) {
     const box = el("div", "decision");
     const open = it.State === "open", chosen = dc.chosen || "";

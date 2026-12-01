@@ -436,3 +436,35 @@ func TestResolveSetupTokenKeepsTheValueOffArgv(t *testing.T) {
 		}
 	}
 }
+
+// TestServerStartTellsHowToGetAnAssignee 는 새 원장의 사람 차례 409(no_assignee_account)를 서버 기동 안내 두 자리(fd setup 의 기동
+// 단계 · README 빠른 시작)가 미리 알리는지 본다. 계정이 없는 새 원장에서 FD_OWNER 가 처음 거절될 때 그 길을 찾을 자리가 없었다.
+func TestServerStartTellsHowToGetAnAssignee(t *testing.T) {
+	p := PlanSetup(state(func(s *SetupState) { s.Reachable = false; s.PluginRoot = "/opt/fd" }))
+	found := false
+	for _, st := range p.Steps {
+		if strings.Contains(st.Command, " up -d") {
+			found = strings.Contains(st.Why, noAssigneeHint)
+		}
+	}
+	if !found {
+		t.Errorf("fd setup 의 서버 기동 단계가 계정 없는 원장의 사람 차례 거절을 안 알린다: %+v", p.Steps)
+	}
+	root := pluginRoot(t)
+	for _, f := range []string{"README.ko.md", "README.md"} {
+		raw, err := os.ReadFile(filepath.Join(root, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		quick := string(raw)
+		if i := strings.Index(quick, "cd flightdeck\n"); i >= 0 {
+			quick = quick[i:]
+		}
+		if j := strings.Index(quick, "\n## "); j >= 0 {
+			quick = quick[:j]
+		}
+		if !strings.Contains(quick, "no_assignee_account") || !strings.Contains(quick, "fd admin bootstrap --login") {
+			t.Errorf("%s 의 빠른 시작에 계정 없는 원장의 사람 차례 409 안내(no_assignee_account · fd admin bootstrap --login)가 없다", f)
+		}
+	}
+}

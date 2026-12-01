@@ -62,7 +62,7 @@ starts only once it succeeds. When the up fails the chain shows why with `logs m
 
 ## 5. Look at the evidence that it updated
 
-Check **both**: `fd status | head -1` prints `파생 git@` with a just-now stamp, **and** `claude plugin list` prints the new version. One alone mistakes a half-update for current.
+Check **both**: `fd status | head -1` prints `파생 git@` with a just-now stamp, **and** `claude plugin list` prints the new version. One alone mistakes a half-update for current. **If this machine runs the board, reinstall it after the container**: `[ ! -d ~/.config/flightdeck-board ] || ~/.claude/plugins/cache/<marketplace>/flightdeck/<new version>/board/install.sh`. The board keeps running the `board.py` of the release directory it was installed from, and an old board leaves new-name human-turn cards (`status:human*`) in Waiting and misses them in the inbox. Expect `BOARD_READY` - it also checks that the running board reads both names (`convention: human` on `/healthz`) and stops with `BOARD_INSTALL_FAILED` otherwise (stop and ask).
 
 ## 6. Always pass on what the human must do
 

@@ -443,7 +443,7 @@ class FdTransport(unittest.TestCase):
             self.assertEqual((code, body["error"]["code"]), (502, "fd_transport_refused"))
             self.assertNotIn("t-secret", json.dumps(body, ensure_ascii=False))
             self.assertNotIn("t-se", body["error"]["message"])
-        self.assertEqual(health, (502, {"ok": False, "fd": False, "fd_principal": "unknown", "fd_auth_mode": "unknown",
+        self.assertEqual(health, (502, {"ok": False, "fd": False, "fd_principal": "unknown", "fd_auth_mode": "unknown", "convention": "human",
                                         "fd_error": "fd_transport_refused"}))
 
     def test_loopback_http_and_https_still_go(self):
@@ -627,8 +627,10 @@ class InstallReady(unittest.TestCase):
             self.calls = int(open(env["CALLS"]).read().strip() or 0)
         return p.returncode, p.stdout, p.stderr
 
-    def hz(self, principal=None, mode=None, fd_error=None, ok=True):
+    def hz(self, principal=None, mode=None, fd_error=None, ok=True, convention="human"):
         d = {"ok": ok, "fd": ok}
+        if convention is not None:
+            d["convention"] = convention
         if principal is not None:
             d["fd_principal"] = principal
         if mode is not None:
@@ -636,6 +638,17 @@ class InstallReady(unittest.TestCase):
         if fd_error is not None:
             d["fd_error"] = fd_error
         return json.dumps(d)
+
+    def test_old_board_without_the_human_convention_fails(self):
+        """막음: 떠 있는 보드가 /healthz 에 convention human 을 안 내면(옛 board.py) BOARD_READY 대신 BOARD_INSTALL_FAILED 다 - 옛 보드는
+        사람 차례 새 이름 카드를 「대기」에 두고 수신함에서 놓친다."""
+        for conv in (None, "owner"):
+            code, out, err = self.run_block((self.hz("device", "accounts", convention=conv), 200))
+            self.assertEqual(code, 1, conv)
+            self.assertNotIn("BOARD_READY", out, conv)
+            self.assertIn("꼬리표 규약 human", err, conv)
+        code, out, err = self.run_block((self.hz("device", "accounts"), 200))
+        self.assertEqual(code, 0, err)
 
     def test_device_is_ready_without_a_warning(self):
         for mode in ("transition", "accounts"):
@@ -873,7 +886,7 @@ class Http(unittest.TestCase):
         try:
             r = self.call(self.loc, "/healthz")
             self.assertEqual(r.status, 200)
-            self.assertEqual(json.loads(r.data), {"ok": True, "fd": True, "fd_principal": "device", "fd_auth_mode": "accounts"})
+            self.assertEqual(json.loads(r.data), {"ok": True, "fd": True, "fd_principal": "device", "fd_auth_mode": "accounts", "convention": "human"})
             for leak in (b"t-device", b"owner", b"m-1", b"mac"):
                 self.assertNotIn(leak, r.data)
             self.assertEqual(seen, [("/healthz", "Bearer t-device-secret"), ("/api/v1/whoami", "Bearer t-device-secret")])

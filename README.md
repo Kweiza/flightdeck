@@ -109,6 +109,9 @@ where `ps` and shell history can read it; `--token "$(cat …)"` is still the va
 > The `/fd-setup` skill can do steps 1 and 2 for you — it asks whether this machine is the server or a
 > client, and installs only what is missing, after your approval.
 
+- **A new ledger has no accounts.** A human's turn (`status:human`, a worker's `FD_OWNER`) needs an assignee, so with no account at all the
+  server refuses that write with 409 `no_assignee_account`. Create the first admin on the server host with `fd admin bootstrap --login <name>`; that account becomes the default assignee.
+
 - **Server on another machine?** On each device, get a device token with `fd login https://<server>:7420` (a server with accounts; see
   "Moving to the accounts stage" below). For a transition-stage server without accounts yet, give the shared token on standard input:
   `read -rs T; printf '%s\n' "$T" | fd setup --url https://<server>:7420 --token -; unset T` (paste the value of the server's
@@ -167,11 +170,11 @@ fd doctor                         # actually measure this machine and the server
 
 Every parameter and the habits that go with them are in the [Tool reference](docs/reference.md).
 
-### Owner kanban: `board/`
+### Kanban board: `board/`
 
 A web board where a person sees the queue as a kanban and answers on the spot (one Python stdlib file, a host process).
-Columns come from labels (`status:running` · `status:owner` · `status:owner-done` · `status:owner-ask`); cards are drawn from
-convention lines in the body (`미리보기:` · `그림:` · `커밋:` · `소유자:` · `선택:` …). Sessions receive the convention as one line
+Columns come from labels (`status:running` · `status:human` · `status:human-done` · `status:human-ask`; the old names `status:owner*` are still read); cards are drawn from
+convention lines in the body (`미리보기:` · `그림:` · `커밋:` · `사람:` · `선택:` …). Sessions receive the convention as one line
 of the MCP instructions. Install, configuration and the full convention: [board/README.md](board/README.md).
 
 ## codex

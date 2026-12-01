@@ -516,11 +516,17 @@ const serverTokenEnv = `FD_TOKEN="$(cat ` + serverTokenFile + `)"`
 // ★ 서버 토큰을 싣고 띄운다(serverTokenEnsure · serverTokenEnv). 컨테이너는 모든 인터페이스에서 들어서, 빈 FD_TOKEN 의 transition 서버는
 // 기동을 거절한다(auth.JudgeAnonymousExposure). 토큰은 ~/.flightdeck/token(0600) 한 곳에 두고 없으면 만든다 - 값은 화면에 안 낸다. 이
 // 머신의 세션도 같은 파일에서 그 값을 받는다(둘째 단계).
+// noAssigneeHint 는 계정이 하나도 없는 새 원장의 안내다. 사람 차례(status:human)에는 담당자가 있어야 해서, 계정 없는 주체(공용
+// 토큰)의 기본 담당자인 소유자 계정이 없으면 서버가 그 쓰기를 409 no_assignee_account 로 거절한다(코드 동작은 그대로, 길만 알린다).
+const noAssigneeHint = "새 원장에는 계정이 없어 사람 차례(FD_OWNER · status:human)가 409 no_assignee_account 로 거절된다 - " +
+	"서버 호스트에서 fd admin bootstrap --login <이름> 으로 첫 관리자를 만들면 그 계정이 기본 담당자다"
+
 func serverStartSteps(s SetupState) []SetupStep {
 	if s.Docker {
 		const up = composeEnvGuard + " && " + serverTokenEnsure + " && " + serverTokenEnv + " FD_UID=$(id -u) FD_GID=$(id -g) " + composeCmd + " up -d --build"
 		const why = "restart 정책이 있어 재부팅·크래시를 넘긴다. DB 는 ~/.flightdeck 에 붙는다. 서버 토큰은 " + serverTokenFile +
-			"(0600, 없으면 만든다 - 값은 화면에 안 낸다)이다 - 토큰 없이는 서버가 뜨지 않는다(모든 인터페이스에서 듣는 무인증 관리자 서버가 된다)"
+			"(0600, 없으면 만든다 - 값은 화면에 안 낸다)이다 - 토큰 없이는 서버가 뜨지 않는다(모든 인터페이스에서 듣는 무인증 관리자 서버가 된다). " +
+			noAssigneeHint
 		start := SetupStep{
 			What:    "서버 기동(지원되는 상시 실행 경로 — flightdeck 루트, compose.yaml 이 있는 자리에서)",
 			Command: up,

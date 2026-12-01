@@ -100,6 +100,9 @@ curl -s localhost:7420/healthz
 > 1·2 단계는 `/fd-setup` 스킬이 대신 해 준다 — 이 머신이 서버인지 클라이언트인지 묻고,
 > 없는 것만 승인받아 설치한다.
 
+- **새 원장에는 계정이 없다.** 사람 차례(`status:human`, 작업자의 `FD_OWNER`)에는 담당자가 있어야 해서, 계정이 하나도 없으면 서버가
+  그 쓰기를 409 `no_assignee_account` 로 거절한다. 서버 호스트에서 `fd admin bootstrap --login <이름>` 으로 첫 관리자를 만들면 그 계정이 기본 담당자다.
+
 - **서버가 다른 머신이면** 기기마다 `fd login https://<서버>:7420` 으로 기기 토큰을 받는다(계정이 있는 서버, 아래 「계정 단계로 옮기기」).
   계정이 아직 없는 전환 단계 서버면 공용 토큰을 표준 입력으로 준다:
   `read -rs T; printf '%s\n' "$T" | fd setup --url https://<서버>:7420 --token -; unset T`(서버의 `~/.flightdeck/token` 값을 붙여 넣고
@@ -155,11 +158,11 @@ fd doctor                         # 이 머신과 서버의 상태를 실제로 
 
 파라미터 전체와 쓰는 규율은 [도구 레퍼런스](docs/reference.ko.md)에 있다.
 
-### 소유자 칸반: `board/`
+### 칸반 보드: `board/`
 
 사람이 큐를 칸반으로 보고 그 자리에서 답하는 웹 보드(파이썬 표준 라이브러리 한 파일, 호스트 프로세스).
-열은 꼬리표(`status:running` · `status:owner` · `status:owner-done` · `status:owner-ask`)로 갈리고, 카드는 본문의
-규약 줄(`미리보기:` · `그림:` · `커밋:` · `소유자:` · `선택:` …)로 그려진다. 세션은 그 규약을 MCP 안내문 한 줄로 받는다.
+열은 꼬리표(`status:running` · `status:human` · `status:human-done` · `status:human-ask`, 옛 이름 `status:owner*` 도 읽는다)로 갈리고, 카드는 본문의
+규약 줄(`미리보기:` · `그림:` · `커밋:` · `사람:` · `선택:` …)로 그려진다. 세션은 그 규약을 MCP 안내문 한 줄로 받는다.
 설치 · 설정 · 규약 전문은 [board/README.ko.md](board/README.ko.md).
 
 ## codex

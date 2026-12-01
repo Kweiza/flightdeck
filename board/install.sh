@@ -131,10 +131,10 @@ try:
 except ValueError:
     d = None
 if not isinstance(d, dict):
-    print(code, "unreadable", "unknown", "unknown", "-", "-")
+    print(code, "unreadable", "unknown", "unknown", "-", "-", "-")
 else:
     print(code, "read", name(d.get("fd_principal")) or "unknown", name(d.get("fd_auth_mode")) or "unknown", name(d.get("fd_error")) or "-",
-          name(d.get("fd_whoami_error")) or "-")'
+          name(d.get("fd_whoami_error")) or "-", name(d.get("convention")) or "-")'
 hz=""
 for _ in $(seq 1 50); do
   hz="$( { curl -s -w '\n%{http_code}' "http://127.0.0.1:$lport/healthz" || true; } | "$py" -I -c "$hzjudge" 2>/dev/null || true)"
@@ -142,9 +142,9 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 # hz 의 갈래(hzjudge 의 출력): 상태 숫자 · 읽음(read)/못 읽음(unreadable) · 주체 · 인증 단계 · fd 실패 갈래(fd /healthz 가 200 이 아닐 때) ·
-# whoami 실패 갈래(주체가 failed 일 때).
-set -- ${hz:-000 unreadable unknown unknown - -}
-code=$1 hzread=$2 principal=$3 fdmode=$4 fderr=$5 whoerr=${6:--}
+# whoami 실패 갈래(주체가 failed 일 때) · 꼬리표 규약(convention, 새 이름 status:human* 을 읽는 보드면 human).
+set -- ${hz:-000 unreadable unknown unknown - - -}
+code=$1 hzread=$2 principal=$3 fdmode=$4 fderr=$5 whoerr=${6:--} convention=${7:--}
 if [ "$code" != "200" ] || [ "$hzread" != "read" ]; then
   case "$fderr" in
     fd_transport_refused) hint="보드가 fd 로 보내지 않았다 - fd 주소가 루프백 밖 평문 http 다: fd 서버를 https 로 열고 fd setup --url https://… 로 고친다" ;;
@@ -156,6 +156,12 @@ if [ "$code" != "200" ] || [ "$hzread" != "read" ]; then
   esac
   echo "BOARD_INSTALL_FAILED: http://127.0.0.1:$lport/healthz = $code · $hint (로그 $log)" >&2
   tail -5 "$log" >&2 || true
+  exit 1
+fi
+# 떠 있는 보드가 사람 차례 새 이름(status:human*)을 읽는가. 아니면 이 자리의 board.py 가 아닌 옛 보드가 답한 것이다 - 옛 보드는 새 이름
+# 카드를 「대기」에 두고 수신함에서 놓친다(README 「열과 상태를 바꾸는 법」). fd-update 가 플러그인 갱신 뒤 이 스크립트를 다시 부른다.
+if [ "$convention" != "human" ]; then
+  echo "BOARD_INSTALL_FAILED: 보드 /healthz 가 꼬리표 규약 human 을 안 낸다($convention) - 사람 차례 새 이름(status:human*)을 못 읽는 옛 board.py 가 답했다: 이 install.sh 와 같은 자리의 board.py($here/board.py)가 떴는지 로그를 본다 (로그 $log)" >&2
   exit 1
 fi
 # 두 포트 모두 루프백에만 묶였는가(바깥에 열리면 신원 헤더를 누구나 위조한다).

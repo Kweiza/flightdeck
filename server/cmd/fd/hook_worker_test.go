@@ -334,9 +334,9 @@ func TestWorkerCloseOwnerAndBlocked(t *testing.T) {
 	h.addItem("wc-b")
 	tu := h.launch(repo, "fd:wc-o fd:wc-b")
 	_, out := h.run(closePayload(t, repo, "ag", tu, "FD_OWNER wc-o\nFD_BLOCKED wc-b 서버가 없다\n"), "hook", "worker-close")
-	mustContain(t, "systemMessage", out, "wc-o: 소유자 차례로 돌림", "wc-b: 막힘 기록 완료")
+	mustContain(t, "systemMessage", out, "wc-o: 사람 차례로 돌림", "wc-b: 막힘 기록 완료")
 	if o := h.item("wc-o"); !hasLabel(o, "status:human") || o.Assignee != "owner" || hasLabel(o, "status:running") {
-		t.Fatalf("소유자 차례로 안 갔다: %v", o.Labels)
+		t.Fatalf("사람 차례로 안 갔다: %v", o.Labels)
 	}
 	if b := h.item("wc-b"); hasLabel(b, "status:running") {
 		t.Fatalf("막힌 항목에 status:running 이 남았다: %v", b.Labels)
@@ -465,8 +465,8 @@ func TestWorkerCloseOnlyClosesItsOwnCards(t *testing.T) {
 	if it := h.item("other"); it.State == model.ItemDone || !hasLabel(it, "status:running") {
 		t.Fatalf("남의 카드가 바뀌었다: %s %v", it.State, it.Labels)
 	}
-	if it := h.item("unlaunched"); hasLabel(it, "status:owner") {
-		t.Fatalf("띄우지 않은 카드가 소유자 차례로 갔다: %v", it.Labels)
+	if it := h.item("unlaunched"); hasLabel(it, "status:human") {
+		t.Fatalf("띄우지 않은 카드가 사람 차례로 갔다: %v", it.Labels)
 	}
 	if it := h.item("mine"); it.State != model.ItemDone {
 		t.Fatalf("제 카드가 안 닫혔다: %s", it.State)
@@ -491,7 +491,7 @@ func TestValidWorkerCardID(t *testing.T) {
 }
 
 // TestWorkerCardBindingEdges 는 묶음이 새는 자리를 잠근다: 작업자가 띄운 작업자, 카드 없이 띄우는 종류,
-// 소유자 차례 뒤 이어 받은 닫기.
+// 사람 차례 뒤 이어 받은 닫기.
 func TestWorkerCardBindingEdges(t *testing.T) {
 	h := newHarness(t)
 	repo := fdRepo(t, true)
@@ -532,10 +532,10 @@ func TestWorkerCardBindingEdges(t *testing.T) {
 	pb, _ := json.Marshal(m)
 	_, out = h.run(string(pb), "hook", "worker-close")
 	mustContain(t, "도우미", out, "helper: 카드 없이 띄우는 종류(Explore)의 작업자라 거절함")
-	// 소유자 차례로 돌린 뒤 이어 받은 작업자(같은 띄우기)는 그 카드를 닫을 수 있다
+	// 사람 차례로 돌린 뒤 이어 받은 작업자(같은 띄우기)는 그 카드를 닫을 수 있다
 	rtu := h.launch(repo, "fd:resume")
 	_, out = h.run(closePayload(t, repo, "ag-r", rtu, "FD_OWNER resume\n"), "hook", "worker-close")
-	mustContain(t, "소유자", out, "resume: 소유자 차례로 돌림")
+	mustContain(t, "사람 차례", out, "resume: 사람 차례로 돌림")
 	_, out = h.run(closePayload(t, repo, "ag-r", rtu, "FD_FINISH resume\n이어서 끝냄\nFD_END\n"), "hook", "worker-close")
 	mustContain(t, "이어 닫기", out, "resume: finish done 완료")
 }
@@ -572,7 +572,7 @@ func TestWorkerHooksYieldToOldVersion(t *testing.T) {
 		t.Fatalf("옛 판이 맡은 닫기에 손댔다")
 	}
 	_, out = h.run(closePayload(t, repo, "ag-new", tu, msg), "hook", "worker-close")
-	mustContain(t, "새 닫기", out, "mix: 소유자 차례로 돌림")
+	mustContain(t, "새 닫기", out, "mix: 사람 차례로 돌림")
 	if ok, _ := a.workerOnce("close", "ag-new\x00"+msg); ok {
 		t.Fatal("새 판이 옛 판의 닫기 표식을 잡지 않았다")
 	}

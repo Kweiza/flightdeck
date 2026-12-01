@@ -72,7 +72,7 @@ DB 증분은 compose 의 `migrate` 단계가 서버보다 먼저 얹고 얹기 �
 ## 5. 갱신됐다는 증거를 본다
 
 `fd status | head -1` 이 `파생 git@<방금 시각>` 을 내는지, `claude plugin list` 가 새 버전을
-내는지 **둘 다** 본다. 하나만 보면 반쪽 갱신을 최신으로 착각한다.
+내는지 **둘 다** 본다. 하나만 보면 반쪽 갱신을 최신으로 착각한다. **보드를 쓰는 머신이면 컨테이너 다음에 보드를 다시 설치한다**: `[ ! -d ~/.config/flightdeck-board ] || ~/.claude/plugins/cache/<마켓플레이스>/flightdeck/<새 버전>/board/install.sh`. 보드는 설치한 판 자리의 `board.py` 로 계속 돌아, 옛 보드는 사람 차례 새 이름(`status:human*`) 카드를 「대기」에 두고 수신함에서 놓친다. `BOARD_READY` 가 나와야 한다 - 떠 있는 보드가 두 이름을 다 읽는지(`/healthz` 의 `convention: human`)까지 재고, 아니면 `BOARD_INSTALL_FAILED` 로 선다(멈추고 묻는다).
 
 ## 6. 사람이 할 일을 반드시 전한다
 
