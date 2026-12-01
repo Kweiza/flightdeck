@@ -1360,7 +1360,7 @@ func TestContainerFilesKeepTheDesignedCoordinates(t *testing.T) {
 		t.Fatalf("compose.yaml 이 없다: %v", err)
 	}
 	mustContain(t, "compose.yaml", string(cf),
-		"7420:7420",
+		`"${FD_PUBLISH_ADDR:-7420}:7420"`, // 기본값 · 빈 값 · 루프백은 TestComposePublishAddr 가 렌더로 잰다
 		"~/.flightdeck:/data",
 		"restart: unless-stopped",
 		"healthcheck:",

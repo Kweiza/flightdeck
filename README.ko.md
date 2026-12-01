@@ -185,6 +185,7 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 | `FD_TOKEN` | 서버 · 세션 | 공용 토큰. 전환 단계(`transition`)에서는 기기 토큰과 함께 통하고, 계정 단계(`accounts`)에서는 관리자가 0명일 때 첫 관리자를 만드는 데만 통한다. 비었고 `FD_AUTH` 가 `accounts` 가 아니면 루프백 밖에서 듣는 서버는 기동을 거절한다 - 루프백에 묶은 서버만 인증 없이 뜨고 `/healthz` 가 그 사실을 알린다. 세션 쪽 환경 값은 저장한 기기 토큰보다 먼저다 |
 | `FD_AUTH` | 서버 | 인증 단계. 비거나 `transition` 이면 공용 토큰과 기기 토큰 · 화면 로그인을 함께 받고, `accounts` 면 기기 토큰 · 화면 로그인만 받는다. 한 번 `accounts` 로 띄운 원장은 그 뒤 빈 값으로 뜨지 않는다 - 되돌리기는 명시적인 `transition` 뿐이다(아래 「계정 단계로 옮기기」) |
 | `FD_TLS` | 서버 | 전송. 비면 평문, `files` 는 서버가 `FD_TLS_CERT` · `FD_TLS_KEY`(컨테이너 안 경로)로 직접 TLS 로 듣고, `proxy` 는 앞의 프록시가 TLS 를 끝내며 서버는 `FD_TRUSTED_PROXY`(CIDR 목록)와 루프백에서 온 연결만 받는다. 루프백 밖 평문은 `accounts` 에서 기동을 거절한다 |
+| `FD_PUBLISH_ADDR` | 서버 | compose 가 서버 포트를 게시할 호스트 주소 · 포트(`<주소>:<포트>`, 예 `127.0.0.1:7420`). 비면 지금처럼 모든 인터페이스의 7420 이다. `FD_TLS=proxy` 면 루프백에 묶는다(아래 「계정 단계로 옮기기」 1). 선택 파일에 적고 셸로 넘기지 않는다 - 셸의 빈 값이 선택 파일을 이겨 모든 인터페이스로 돌아간다 |
 | `FD_REPOS` | 서버 | 저장소가 있는 자리(기본 `$HOME`). 파생의 전부가 여기서 나온다 — **갱신할 때 잃지 마라** |
 | `FD_REPOS2`–`FD_REPOS4` | 서버 | 저장소가 여러 트리에 흩어져 있을 때 추가 마운트 |
 | `FD_UID` · `FD_GID` | 서버 | 호스트 사용자 id(기본 1000) |
@@ -281,7 +282,7 @@ fd logout                                    # 서버에서 이 기기를 철회
 부분 셸 `( … )` 안에서 돈다 - `fdwhere` 는 도는 서버의 공용 토큰을 셸에 읽어 두고, 그 값이 남은 셸의 `fd whoami` · 세션은 기기
 토큰 대신 공용 토큰으로 간다.
 
-**1. 전송과 주소(컨테이너).** 컨테이너는 모든 인터페이스(`:7420`)에서 들어서, 평문 그대로는 `accounts` 로 뜨지 않는다(기동이
+**1. 전송과 주소(컨테이너).** 컨테이너는 기본으로 모든 인터페이스(`:7420`)에 게시해서, 평문 그대로는 `accounts` 로 뜨지 않는다(기동이
 사유와 함께 선다). 앞의 리버스 프록시가 TLS 를 끝내는 배치면 `FD_TLS=proxy` 로 연다. 먼저 각 기기(서버 호스트 포함)가 프록시의
 `https` 주소로 붙게 한다 - `proxy` 는 헬스체크 밖의 모든 요청에 프록시가 덮어쓴 `X-Forwarded-Proto: https` 를 요구해서, 서버
 호스트의 세션도 루프백 평문 주소로는 403 `transport_refused` 다. 그 주소로 붙지 않는 기기는 공용 토큰과 함께 옮긴다(주소만 바꾸면
@@ -291,11 +292,64 @@ fd logout                                    # 서버에서 이 기기를 철회
 read -rs T; printf '%s\n' "$T" | fd setup --url https://fd.example.internal:7420 --token -; unset T
 ```
 
-그 뒤 쓰기를 멈춘 때 선택 파일에 `FD_TLS=proxy` 와 `FD_TRUSTED_PROXY=<CIDR>`(프록시가 붙어 오는 주소 - 호스트의 프록시도
-컨테이너에는 Docker 브리지의 게이트웨이 주소로 보인다)를 적고 `(fdwhere && cd "$w" && fdc -p "$p" up -d --build)` 로 다시 띄운다.
-각 기기 `fd whoami` 가 그대로 답하면 된 것이고, 403 `transport_refused` 면 신뢰 CIDR 이나 프록시의 머리 덮어쓰기를 고친다. 서버가
+`proxy` 는 **직행 길을 닫아야** 성립한다. 컨테이너에는 호스트의 프록시도, 다른 기기가 `:7420` 으로 곧장 붙은 연결도 같은
+게이트웨이 주소로 보일 수 있다 - 직행 길이 열려 있으면 평문 요청이 `X-Forwarded-Proto: https` 한 줄로 전송 관문을 지나고(그 요청의
+토큰 · 쿠키는 평문으로 망을 건넜다) `X-Forwarded-For` 로 시도 한도의 요청자 몫을 피한다. 그래서 게시를 호스트 루프백에 묶고,
+신뢰 주소는 잰 한 주소만 적고, 다른 기기에서 직행 길이 닫혔는지 잰다. 직행 재기 줄은 서버 호스트가 아닌 기기에서 돌린다. `h` 에
+서버 호스트 자신의 이름 · 주소(프록시 주소가 아니다)를 둔다(예 `h=fd-host.example.internal`). 토큰은 싣지 않는다:
+
+```bash
+( set -u
+  : "${h:?h 에 서버 호스트 자신의 이름 · 주소를 둔다}"
+  c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'X-Forwarded-Proto: https' "http://$h:7420/api/v1/whoami"); e=$?
+  echo "직행: curl $e · HTTP $c"
+  if [ "$e" = 7 ] || [ "$c" = 403 ]; then echo '직행 길이 닫혔다(연결 거절 또는 403)'; else echo '직행 길이 닫히지 않았다(401 이면 직행 평문이 관문을 지났다) - 멈춘다' >&2; exit 1; fi
+)
+```
+
+**바꾸기 전에 한 번 돌린다** - 그때는 `HTTP 401` 로 서야 맞다(그 주소로 서버에 곧장 닿는다는 대조다). 401 이 아니면 `h` 가
+서버 호스트가 아니다 - 고친 뒤 다시 잰다.
+
+신뢰 주소(`FD_TRUSTED_PROXY`)는 범위가 아니라 **잰 한 주소**다(IPv4 면 `/32`). 두 길로 재서 맞댄다. 둘 다 `FD_TLS` 를 켜기
+**전에** 잰다 - 켠 뒤의 승인 화면은 프록시가 전한 기기 주소를 보인다. 둘째 길이 화면 로그인을 쓰므로 켜기는 2(소유자 계정)를
+마친 뒤에 한다.
+
+- 서버 호스트에서 컨테이너 망의 게이트웨이:
+
+  ```bash
+  (g=$(docker inspect flightdeck -f '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}') && printf '게이트웨이: %s\n' "$g")
+  ```
+
+- 서버 호스트에서 `fd login <프록시 주소>` 를 시작하고, 터미널에 뜬 코드를 브라우저 `<프록시 주소>/device` 에 친다. 승인하기 전
+  화면의 요청 주소가 서버가 본 프록시의 주소다. **승인하지 않고** 터미널을 Ctrl-C 로 끊는다(코드는 시간이 지나면 끝난다 - 기기
+  토큰은 3 에서 받는다).
+
+둘이 같으면 그 주소다. 다르면 승인 화면의 값이 서버가 실제로 본 주소다 - 그 하나만 쓰고, 둘을 덮는 범위로 넓히지 않는다.
+
+그 뒤 쓰기를 멈춘 때 선택 파일에 세 줄을 적는다: `FD_TLS=proxy`, `FD_TRUSTED_PROXY=<잰 주소>/32`, `FD_PUBLISH_ADDR=127.0.0.1:7420`
+(프록시가 붙는 루프백 주소 · 포트 - 프록시의 대상과 같게). `FD_PUBLISH_ADDR` 는 셸에 두지 않는다 - compose 는 셸 값을 선택
+파일보다 먼저 읽고, 빈 값은 기본값(모든 인터페이스)으로 접혀 루프백 묶기를 말없이 푼다(`fdc` · `/fd-update` 는 셸에 그 값이 있으면
+빈 값도 선다). 그리고 다시 띄운 뒤 실제 게시를 잰다:
+
+```bash
+(fdwhere && cd "$w" && fdc -p "$p" up -d --build)
+```
+
+```bash
+( set -eu
+  pa=$(docker port flightdeck 7420/tcp)
+  printf '게시: %s\n' "$pa"
+  if printf '%s\n' "$pa" | grep -Evq '^(127\.0\.0\.1|\[::1\]):'; then echo '1: 멈춘다 - 게시가 루프백 밖에도 열렸다: 셸의 FD_PUBLISH_ADDR(빈 값도)를 지우고 선택 파일의 줄을 고쳐 다시 띄운다' >&2; exit 1; fi
+  echo '1: 게시가 루프백뿐이다'
+)
+```
+
+각 기기 `fd whoami` 가 그대로 답하면 신뢰 주소가 맞다 - 403 `transport_refused` 면 신뢰 주소나 프록시의 머리 덮어쓰기를 고친다.
+그리고 다른 기기에서 위 직행 재기 줄을 다시 돌려 `직행 길이 닫혔다` 를 본다. **401 이면 멈춘다** - 직행 평문이 관문을 지났다(게시가
+루프백 밖에도 열렸거나 신뢰 주소가 직행 연결까지 덮는다). 서버가
 직접 TLS 로 들으려면 `FD_TLS=files`(`FD_TLS_CERT` · `FD_TLS_KEY` 는 컨테이너 안 경로라 마운트가 따로 있어야 한다)다 - 그 재기동
 뒤에는 평문 주소가 안 닿으므로, 먼저 각 기기의 아웃박스를 비우고(5 의 `fd status` · `fd doctor`) 재기동 뒤에 주소를 옮긴다.
+직행 길을 확실히 닫을 수 없는 배치(프록시가 다른 호스트에 있어 루프백에 묶을 수 없다)면 `files` 가 더 안전하다.
 컨테이너 밖에서 `fd serve --addr 127.0.0.1:7420` 으로 띄운 서버는 루프백 평문이라 이 단계가 없다.
 
 **2. 소유자 계정.** 옛 판에서 올린 원장이면 관리자 `owner`(암호 없음)가 이미 있다. 서버 호스트에서 로그인 코드를 한 번 낸다:
@@ -538,7 +592,7 @@ EOF
 : '5. 셸 설정에 둔다. fdc 는 compose 를 부르는 머리, fdrepos 는 도는 서버의 저장소 마운트를 FD_REPOS…FD_REPOS4 로, fdwhere 는
    거기에 더해 도는 서버의 compose 프로젝트(p) · 자리(w)를 이 셸에 읽는다. 둘 다 끝 줄이 새 셸에서 다시 줄 값이다.'
 fdc() {
-  if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
+  if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PUBLISH_ADDR+x}" ]; then echo 'FD_PUBLISH_ADDR 는 셸에서 주지 않는다 - 서버 포트를 게시할 주소는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저고 빈 값은 모든 인터페이스로 접혀 루프백 묶기를 말없이 푼다: 값을 선택 파일에 적고 unset FD_PUBLISH_ADDR 뒤 다시 돌린다 (README 「계정 단계로 옮기기」)' >&2; false; fi || return
   fdct="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null || :)}"
   fdca="${FD_AUTH-$(sed -n 's/^FD_AUTH=//p' "${FDC_ENV:-/etc/flightdeck/compose.env}" 2>/dev/null | tail -n 1)}"
   case " $* " in *" up "*|*" config "*) if [ -z "$(printf '%s' "$fdct" | tr -d '[:space:]')" ] && [ "$fdca" != accounts ]; then echo 'FD_TOKEN 이 비었고(공백뿐도) 인증 단계(셸의 FD_AUTH, 없으면 선택 파일의 FD_AUTH= 줄)가 accounts 가 아니다 - 이대로 렌더 · 기동하면 서버가 공용 토큰 없이(무인증으로) 뜬다: 서버가 도는 동안이면 fdwhere 로 읽고, 내린 뒤 새 셸이면 1 이 export FD_AUTH=… 를 냈을 때만 그 값을 주고 서버 토큰을 read -rs FD_TOKEN && export FD_TOKEN 으로 준다(값은 화면에 안 뜬다, README 「다시 돌 때(새 셸)」)' >&2; return 1; fi ;; esac

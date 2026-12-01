@@ -363,3 +363,142 @@ func TestAccountsStepsKeepTheSharedTokenOutOfTheShell(t *testing.T) {
 		}
 	}
 }
+
+// accountsStep1 은 「계정 단계로 옮기기」 1 의 직행 재기 줄 · 게시 재기 줄이 내는 「닫혔다」 · 「루프백뿐」 글이다.
+var accountsStep1 = []struct{ readme, head, closed, loopOnly string }{
+	{"README.ko.md", "\n## 계정 단계로 옮기기\n", "직행 길이 닫혔다(", "1: 게시가 루프백뿐이다"},
+	{"README.md", "\n## Moving to the accounts stage\n", "the direct path is closed (", "1: the publish is loopback only"},
+}
+
+// fakeDirectCurl 은 직행 재기의 curl 대역이다: 인자를 FDT_LOG.curl 에 적고, 상태 숫자 FDT_CODE 를 낸 뒤 FDT_EXIT(기본 0)로 끝난다
+// (진짜 curl 은 연결 못 한 때도 -w 의 %{http_code} 를 000 으로 낸다).
+const fakeDirectCurl = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FDT_LOG.curl\"\nprintf '%s' \"$FDT_CODE\"\nexit \"${FDT_EXIT:-0}\"\n"
+
+// TestAccountsStep1DirectPathCheck 는 「계정 단계로 옮기기」 1 의 직행 재기 줄을 README(정본 · 번역본)에서 글자 그대로 떼어 대역
+// curl 로, 사람이 붙여 넣는 셸에서 돌린다. 「닫혔다」는 연결 거절(curl 7) · 403 뿐이다 - 401 은 직행 평문이 전송 관문을 지난 것이고,
+// 이름을 못 찾았다(6) · 시간이 다 됐다(28) · 다른 상태는 못 잰 것이다. 줄은 위조 머리를 실은 평문 요청이고 토큰은 싣지 않는다.
+//
+// ★ FD_TLS=proxy 는 직행 길이 열려 있으면 X-Forwarded-Proto: https 한 줄로 평문 관문을 지난다(판정자 둘). 이 줄이 그 길이 닫혔는지
+// 재는 유일한 자리다.
+func TestAccountsStep1DirectPathCheck(t *testing.T) {
+	for _, c := range accountsStep1 {
+		procs := loadReadmeProcs(t, c.readme)
+		block := accountsBlock(t, c.readme, c.head, "X-Forwarded-Proto: https")
+		for _, shell := range pasteShells(t) {
+			t.Run(c.readme+"/"+shell.name, func(t *testing.T) {
+				t.Parallel()
+				for _, tc := range []struct {
+					name, code, exit string
+					closed           bool
+				}{
+					{"연결 거절", "000", "7", true},
+					{"403", "403", "0", true},
+					{"401 - 관문을 지났다", "401", "0", false},
+					{"200", "200", "0", false},
+					{"이름을 못 찾았다", "000", "6", false},
+					{"시간이 다 됐다", "000", "28", false},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						r := newProcRig(t, shell, procs)
+						if err := os.WriteFile(filepath.Join(r.bin, "curl"), []byte(fakeDirectCurl), 0o755); err != nil {
+							t.Fatal(err)
+						}
+						r.env["FDT_CODE"], r.env["FDT_EXIT"] = tc.code, tc.exit
+						rc, _, out := r.run(r.work, "h=fd-host.example.internal", block)
+						if (rc == "0") != tc.closed || strings.Contains(out, c.closed) != tc.closed {
+							t.Fatalf("curl %s · HTTP %s 에 직행 재기가 rc=%s 로 끝났다(닫혔다고 볼 것 %v):\n%s", tc.exit, tc.code, rc, tc.closed, out)
+						}
+						argv, err := os.ReadFile(r.log + ".curl")
+						if err != nil {
+							t.Fatal(err)
+						}
+						a := string(argv)
+						if !strings.Contains(a, "X-Forwarded-Proto: https") || !strings.Contains(a, "http://fd-host.example.internal:7420/api/v1/whoami") ||
+							strings.Contains(a, "Authorization") || strings.Contains(a, "-K") {
+							t.Fatalf("직행 재기의 curl 이 위조 머리를 실은 평문 요청이 아니거나 자격증명을 싣는다:\n%s", a)
+						}
+					})
+				}
+				t.Run("h 가 없으면 재지 않는다", func(t *testing.T) {
+					r := newProcRig(t, shell, procs)
+					if err := os.WriteFile(filepath.Join(r.bin, "curl"), []byte(fakeDirectCurl), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					r.env["FDT_CODE"], r.env["FDT_EXIT"] = "000", "7"
+					rc, _, out := r.run(r.work, "", block)
+					if rc == "0" || r.exists(r.log+".curl") {
+						t.Fatalf("h 가 없는데 직행 재기가 돌았다(rc=%s):\n%s", rc, out)
+					}
+				})
+			})
+		}
+	}
+}
+
+// fakePortDocker 는 게시 재기의 docker 대역이다: `docker port flightdeck 7420/tcp` 에 FDT_PORT(줄바꿈은 \n)를 내고 FDT_PORT_RC(기본
+// 0)로 끝난다.
+const fakePortDocker = "#!/bin/sh\n[ \"$1 $2 $3\" = 'port flightdeck 7420/tcp' ] || exit 9\nprintf '%b' \"$FDT_PORT\"\nexit \"${FDT_PORT_RC:-0}\"\n"
+
+// TestAccountsStep1PublishCheck 는 「계정 단계로 옮기기」 1 의 게시 재기 줄을 README(정본 · 번역본)에서 떼어 대역 docker 로 돌린다.
+// 게시가 루프백(127.0.0.1 · [::1])뿐일 때만 지나고, 모든 인터페이스 · 루프백과 섞인 다른 주소 · 빈 게시(빈 줄도 루프백이 아니다) · 못 읽음은 선다.
+//
+// ★ 선택 파일 관문(composeEnvGuard)은 fdc · fd setup · fd-update 의 길만 덮는다. 손 compose 나 옛 판 사슬로 띄운 게시까지 실제 값으로
+// 재는 자리가 이 줄이다.
+func TestAccountsStep1PublishCheck(t *testing.T) {
+	for _, c := range accountsStep1 {
+		procs := loadReadmeProcs(t, c.readme)
+		block := accountsBlock(t, c.readme, c.head, "docker port flightdeck 7420/tcp")
+		for _, shell := range pasteShells(t) {
+			t.Run(c.readme+"/"+shell.name, func(t *testing.T) {
+				t.Parallel()
+				for _, tc := range []struct {
+					name, port, rc string
+					ok             bool
+				}{
+					{"IPv4 루프백", `127.0.0.1:7420\n`, "0", true},
+					{"IPv6 루프백", `[::1]:7420\n`, "0", true},
+					{"모든 인터페이스", `0.0.0.0:7420\n[::]:7420\n`, "0", false},
+					{"루프백과 다른 주소가 섞였다", `127.0.0.1:7420\n0.0.0.0:7420\n`, "0", false},
+					{"게시가 없다", ``, "0", false},
+					{"docker 가 섰다", ``, "1", false},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						r := newProcRig(t, shell, procs)
+						if err := os.WriteFile(filepath.Join(r.bin, "docker"), []byte(fakePortDocker), 0o755); err != nil {
+							t.Fatal(err)
+						}
+						r.env["FDT_PORT"], r.env["FDT_PORT_RC"] = tc.port, tc.rc
+						rc, _, out := r.run(r.work, "", block)
+						if (rc == "0") != tc.ok || strings.Contains(out, c.loopOnly) != tc.ok {
+							t.Fatalf("게시 %q(docker %s)에 게시 재기가 rc=%s 로 끝났다(지날 것 %v):\n%s", tc.port, tc.rc, rc, tc.ok, out)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+// TestAccountsStep1NamesTheProxyConditions 는 「계정 단계로 옮기기」 1 이 proxy 배치의 조건 둘을 적는지 잰다: 게시를 루프백에 묶는
+// 선택 파일 줄, 범위가 아닌 잰 한 주소의 신뢰(두 재는 법 - 컨테이너 망의 게이트웨이 · 켜기 전 승인 화면의 요청 주소), 바꾸기 전
+// 대조 401 과 바꾼 뒤 401 이면 멈춤.
+func TestAccountsStep1NamesTheProxyConditions(t *testing.T) {
+	for _, c := range []struct {
+		readme, head string
+		wants        []string
+	}{
+		{"README.ko.md", "\n## 계정 단계로 옮기기\n", []string{"`FD_PUBLISH_ADDR=127.0.0.1:7420`", "`FD_TRUSTED_PROXY=<잰 주소>/32`",
+			"{{println .Gateway}}", "/device", "**승인하지 않고**", "**바꾸기 전에 한 번 돌린다**", "**401 이면 멈춘다**"}},
+		{"README.md", "\n## Moving to the accounts stage\n", []string{"`FD_PUBLISH_ADDR=127.0.0.1:7420`", "`FD_TRUSTED_PROXY=<measured address>/32`",
+			"{{println .Gateway}}", "/device", "**Do not approve**", "**Run it once before the change**", "**On 401, stop**"}},
+	} {
+		sec, _ := pasteSection(t, c.readme, c.head, 11)
+		_, step1, _ := strings.Cut(sec, "\n**1. ")
+		step1, _, _ = strings.Cut(step1, "\n**2. ")
+		for _, w := range c.wants {
+			if !strings.Contains(step1, w) {
+				t.Errorf("%s 의 계정 절 1 에 %q 가 없다", c.readme, w)
+			}
+		}
+	}
+}

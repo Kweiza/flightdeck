@@ -70,10 +70,11 @@ type OriginVerdict struct {
 // 둘 다 있으면 **둘 다** 봐야 한다. 브라우저는 어긋나게 안 보내지만, 손으로 만든
 // 요청은 한쪽만 맞춰 통과를 노릴 수 있다.
 //
-// ★ **스킴은 대조하지 않고 호스트만 본다.** 이 서버는 루프백 평문 HTTP 로 뜨고,
-// 이 레포에는 X-Forwarded-Proto 를 신뢰하는 자리가 하나도 없다 — 스킴을 비교하려면
-// 없는 신뢰를 새로 만들어야 하고, 그 신뢰가 곧 다음 우회로가 된다.
-// CSRF 가 막으려는 것은 **다른 호스트**의 페이지이므로 호스트 대조가 그 축을 덮는다.
+// ★ **스킴은 대조하지 않고 호스트만 본다.** 브라우저가 보는 스킴(앞단 프록시의 https)과 이 서버가 받는 연결의 스킴은
+// 다르고, 그 사이를 잇는 X-Forwarded-Proto 는 전송 판정만 읽는다: FD_TLS=proxy 에서 auth.JudgeTransport 가 루프백 · 신뢰
+// 프록시에서 온 연결에 https 를 요구하고, 평문 배치에서는 auth.CookieSecure 가 쿠키의 Secure 를 정하는 데만 쓴다(평문
+// 배치의 그 머리는 누구나 적어 보내므로 판정의 근거가 못 된다). 출처 대조에 그 머리를 더하면 평문 배치에서 위조할 수 있는
+// 신뢰를 하나 더 만들 뿐이다. CSRF 가 막으려는 것은 **다른 호스트**의 페이지이므로 호스트 대조가 그 축을 덮는다.
 func JudgeScreenOrigin(origin, secFetchSite, host string) OriginVerdict {
 	origin, secFetchSite = strings.TrimSpace(origin), strings.TrimSpace(secFetchSite)
 	if origin == "" && secFetchSite == "" {

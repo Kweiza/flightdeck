@@ -422,7 +422,7 @@ const composeCmd = `COMPOSE_ENV_FILES="` + composeEnvSel + `" docker compose`
 
 // composeEnvGuard 는 선택 파일(composeEnvPath)이 이 배포의 고른 것을 정하는 **한 곳**이 아니면 처방을 내고 거짓으로 끝나는 셸
 // 한 마디다. compose 머리를 부르는 모든 안내(fd setup 의 기동 · fd-update 스킬의 모든 사슬 · README 의 fdc)가 그 앞에 문다 -
-// 시험(TestComposeGuidanceSharesOneHead · TestDeploySettingsSitOutsideServerMounts)이 그 글자를 맞댄다. 두 갈래다:
+// 시험(TestComposeGuidanceSharesOneHead · TestDeploySettingsSitOutsideServerMounts)이 그 글자를 맞댄다. 세 갈래다:
 //
 //   - 선택 파일의 옛 자리(~/.flightdeck/compose.env)에 파일이 남아 있다. 옛 자리는 서버가 쓰는 /data 안이라 읽지 않는다
 //     (composeEnvPath 의 ★). 다만 말없이 건너뛰면 그 파일로 고른 Postgres 배포가 기본 compose(SQLite)로 뜨려 들어(이관 표지가
@@ -431,6 +431,8 @@ const composeCmd = `COMPOSE_ENV_FILES="` + composeEnvSel + `" docker compose`
 //     선택 파일보다 먼저 읽는다 - 한 셸에서 준 값으로 옮기고, 그 값이 빠진 새 셸에서 이어 띄우면 다른 볼륨(빈 원장이나 다른
 //     배포의 원장)을 고른다. 값은 선택 파일에만 둔다(README 준비 4 가 적는다). 같은 값이어도 거절한다 - 비교할 자리를 셸에
 //     두면 그것이 둘째 정본이다. 빈 값도 준 것이다(`+x`): compose 는 셸의 빈 값도 선택 파일보다 먼저 읽는다.
+//   - 셸이 서버 포트의 게시 주소(FD_PUBLISH_ADDR)를 준다. 같은 까닭에 더해, 셸의 **빈 값**은 compose 의 기본값(모든 인터페이스)으로
+//     접혀 선택 파일의 루프백 묶기(FD_TLS=proxy 배치의 직행 길 닫기, README 「계정 단계로 옮기기」 1)를 말없이 푼다.
 //
 // ★ if 한 덩이다. `a && [ … ] || { … } && b` 로 이으면 셸이 `((a && [ … ]) || { … }) && b` 로 묶어, a 가 실패해도 이 처방을 낸다.
 // ★ 홑따옴표 없이 쓴다 - ~ 가 풀려야 한다. sh · bash · zsh 가 같게 푼다. 문구 안에는 홑따옴표를 쓰지 않는다.
@@ -441,7 +443,10 @@ const composeEnvGuard = `if [ -e ~/.flightdeck/compose.env ]; then echo '선택 
 	`elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - ` +
 	`어느 원장(볼륨 · DB)인지는 선택 파일 ` + composeEnvPath + `(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 ` +
 	`새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 ` +
-	`(README 「Postgres 로 띄우기」)' >&2; false; fi`
+	`(README 「Postgres 로 띄우기」)' >&2; false; ` +
+	`elif [ -n "${FD_PUBLISH_ADDR+x}" ]; then echo 'FD_PUBLISH_ADDR 는 셸에서 주지 않는다 - 서버 포트를 게시할 주소는 선택 파일 ` +
+	composeEnvPath + `(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저고 빈 값은 모든 인터페이스로 접혀 루프백 묶기를 ` +
+	`말없이 푼다: 값을 선택 파일에 적고 unset FD_PUBLISH_ADDR 뒤 다시 돌린다 (README 「계정 단계로 옮기기」)' >&2; false; fi`
 
 // composeEnvPG 는 선택 파일이 Postgres 덮개를 얹는지 - 그 파일의 COMPOSE_FILE 줄이 compose.postgres.yaml 을 담는지 - 재는 셸 한
 // 마디다(뒤에 파일 자리를 붙인다). 원장이 Postgres 인지는 이 한 줄로만 가른다: fd-update 의 「도는 서버의 FD_DB 와 선택 파일」 맞대기 ·

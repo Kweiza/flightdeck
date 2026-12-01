@@ -10,7 +10,7 @@
 #   되돌리기는 `fd migrate --rollback` 이다.
 #
 # 띄우는 법:  FD_TOKEN="$(cat ~/.flightdeck/token)" docker compose up -d --build   (토큰 파일은 README 「빠른 시작」이 만든다)
-# 보는 법:    http://<서버머신>:7420
+# 보는 법:    http://<서버머신>:7420   (FD_PUBLISH_ADDR 로 게시를 루프백에 묶었으면 그 호스트의 프록시 주소로)
 # 세션 쪽:    export FD_URL=https://<서버머신>:7420   (원격은 https - 토큰은 평문 http 로 루프백 밖에 안 나간다)
 #
 # ★ **되돌리는 법(컨테이너)**. 적용이 깨져 서버가 안 뜨면 사유는 `docker compose logs migrate`
@@ -87,9 +87,17 @@ services:
     #   안 드러난다. uid 가 1000 이 아니면 FD_UID/FD_GID 를 준다(`id -u`·`id -g`).
     user: "${FD_UID:-1000}:${FD_GID:-1000}"
     ports:
-      # 127.0.0.1 로 묶지 않는다: 다른 머신의 세션이 붙는 것이 이 제품의 전부다.
-      # 대신 FD_TOKEN 이 모든 요청에 자격증명을 요구한다(루프백도 같다) - 없으면 서버가 안 뜬다(아래 FD_TOKEN 의 ★).
-      - "7420:7420"
+      # 기본은 모든 인터페이스다: 다른 머신의 세션이 곧장 붙는 것이 이 제품의 전부다. 대신 FD_TOKEN 이 모든 요청에 자격증명을
+      # 요구한다(루프백도 같다) - 없으면 서버가 안 뜬다(아래 FD_TOKEN 의 ★).
+      #
+      # ★ FD_PUBLISH_ADDR(`<호스트 주소>:<포트>`, 예 127.0.0.1:7420)로 게시를 한 주소에 묶는다. FD_TLS=proxy 배치는 **루프백에
+      #   묶는다**: 컨테이너에는 호스트의 프록시도 직행 클라이언트도 같은 게이트웨이 주소로 보일 수 있어, 직행 길이 열려 있으면 평문
+      #   요청이 X-Forwarded-Proto 한 줄로 전송 관문을 지나고 X-Forwarded-For 로 요청자 한도를 피한다(README 「계정 단계로 옮기기」 1).
+      # ★ 값은 선택 파일(/etc/flightdeck/compose.env)에 적고 셸로 넘기지 않는다. compose 는 셸 값을 선택 파일보다 먼저 읽고, 빈 값은
+      #   아래 기본값(모든 인터페이스)으로 접힌다 - 셸에 export 한 빈 FD_PUBLISH_ADDR 하나가 선택 파일의 루프백 묶기를 말없이 푼다.
+      #   그래서 fd setup · fd-update · README 의 fdc 는 셸에 이 값이 있으면(빈 값도) 선다(선택 파일 관문, cmd/fd 의 composeEnvGuard),
+      #   그 길 밖의 손 compose 까지 덮으려고 README 의 1 은 띄운 뒤 `docker port` 로 실제 게시를 잰다.
+      - "${FD_PUBLISH_ADDR:-7420}:7420"
     volumes:
       # DB · 로그.
       - ~/.flightdeck:/data

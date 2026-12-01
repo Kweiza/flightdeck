@@ -600,6 +600,8 @@ func TestComposeEnvGuard(t *testing.T) {
 		{"셸이 빈 FD_PG_INSTANCE 를 준다", []string{"FD_PG_INSTANCE="}, false, true},
 		{"셸이 FD_PG_DATABASE 를 준다", []string{"FD_PG_DATABASE=flightdeck"}, false, true},
 		{"다른 FD_PG_ 값은 지난다", []string{"FD_PG_SERVER_USER=fd_server"}, false, false},
+		{"셸이 FD_PUBLISH_ADDR 를 준다", []string{"FD_PUBLISH_ADDR=127.0.0.1:7420"}, false, true},
+		{"셸이 빈 FD_PUBLISH_ADDR 를 준다", []string{"FD_PUBLISH_ADDR="}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -617,7 +619,11 @@ func TestComposeEnvGuard(t *testing.T) {
 			if passed := err == nil && strings.Contains(string(out), "지났다"); passed == tc.stops {
 				t.Fatalf("관문이 %s(섰다=%v):\n%s", map[bool]string{true: "서야 하는데 지났다", false: "지나야 하는데 섰다"}[tc.stops], !passed, out)
 			}
-			if tc.stops && !strings.Contains(string(out), "README 「Postgres 로 띄우기」") {
+			want := "README 「Postgres 로 띄우기」"
+			if strings.HasPrefix(strings.Join(tc.env, " "), "FD_PUBLISH_ADDR=") {
+				want = "unset FD_PUBLISH_ADDR 뒤 다시 돌린다 (README 「계정 단계로 옮기기」)"
+			}
+			if tc.stops && !strings.Contains(string(out), want) {
 				t.Errorf("선 관문이 처방(README 자리)을 안 냈다:\n%s", out)
 			}
 		})
@@ -953,3 +959,58 @@ func TestPostgresIsJudgedByTheOverlayLine(t *testing.T) {
 		t.Fatalf("compose.postgres.yaml 만 읽는 변수를 %d 개만 찾았다(또는 덮개 줄이 안 걸린다) - 재는 쪽이 자리를 잃었다", only)
 	}
 }
+
+// composePort 는 렌더한 게시 하나다.
+type composePort struct {
+	HostIP    string `json:"host_ip"`
+	Target    int    `json:"target"`
+	Published string `json:"published"`
+	Protocol  string `json:"protocol"`
+}
+
+// TestComposePublishAddr 는 서버 포트의 게시 주소(FD_PUBLISH_ADDR)를 렌더한 설정으로 잰다: 안 주거나 빈 값이면 지금 동작(모든
+// 인터페이스의 7420) 그대로이고, 주면 그 주소 하나에 묶인다. Postgres 덮개를 얹어도 같다(덮개는 서버의 게시를 안 건드린다).
+//
+// ★ FD_TLS=proxy 배치는 이 값으로 게시를 루프백에 묶어 직행 길을 닫는다(README 「계정 단계로 옮기기」 1). 기본값이 바뀌면 기존
+// 배치가 갱신 한 번에 말없이 다른 주소에 열리거나 닫힌다.
+func TestComposePublishAddr(t *testing.T) {
+	all := composePort{Target: 7420, Published: "7420", Protocol: "tcp"}
+	loop := composePort{HostIP: "127.0.0.1", Target: 7420, Published: "7420", Protocol: "tcp"}
+	for _, files := range [][]string{{"compose.yaml"}, {"compose.yaml", "compose.postgres.yaml"}} {
+		for _, tc := range []struct {
+			name string
+			addr *string
+			want composePort
+		}{
+			{"안 주면 모든 인터페이스", nil, all},
+			{"빈 값도 모든 인터페이스", new(string), all},
+			{"루프백에 묶는다", ptr("127.0.0.1:7420"), loop},
+		} {
+			t.Run(strings.Join(files, "+")+"/"+tc.name, func(t *testing.T) {
+				env := pgLayerEnv()
+				if tc.addr != nil {
+					env["FD_PUBLISH_ADDR"] = *tc.addr
+				}
+				m := mustRender(t, env, nil, files...)
+				srv := m.Services["flightdeck"]
+				if len(srv.Ports) != 1 {
+					t.Fatalf("서버의 게시가 %d 개다(%s) - 하나여야 한다", len(srv.Ports), srv.Ports)
+				}
+				var got composePort
+				if err := json.Unmarshal(srv.Ports[0], &got); err != nil {
+					t.Fatal(err)
+				}
+				if got != tc.want {
+					t.Fatalf("FD_PUBLISH_ADDR=%v 의 게시가 %+v 다 - %+v 여야 한다", tc.addr, got, tc.want)
+				}
+				for name, svc := range m.Services {
+					if name != "flightdeck" && len(svc.Ports) != 0 {
+						t.Errorf("%s 가 포트를 낸다(%s) - 게시는 서버 하나다", name, svc.Ports)
+					}
+				}
+			})
+		}
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

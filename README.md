@@ -197,6 +197,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_TOKEN` | server · session | The shared token. In the transition stage (`transition`) it works alongside device tokens; in the accounts stage (`accounts`) it only creates the first admin while there are none. Empty, with `FD_AUTH` other than `accounts`, a server listening beyond loopback refuses to start - only a loopback-bound server runs unauthenticated, and `/healthz` says so. On the session side the environment value wins over a stored device token |
 | `FD_AUTH` | server | The auth stage. Empty or `transition` accepts the shared token together with device tokens and screen logins; `accounts` accepts only device tokens and screen logins. A ledger once started in `accounts` no longer starts with an empty value - the only way back is an explicit `transition` (see "Moving to the accounts stage" below) |
 | `FD_TLS` | server | Transport. Empty is plain text; with `files` the server listens with TLS itself using `FD_TLS_CERT` and `FD_TLS_KEY` (paths inside the container); with `proxy` a proxy in front terminates TLS and the server accepts only connections from `FD_TRUSTED_PROXY` (a CIDR list) and loopback. Plain text beyond loopback refuses to start in `accounts` |
+| `FD_PUBLISH_ADDR` | server | The host address and port compose publishes the server port on (`<address>:<port>`, e.g. `127.0.0.1:7420`). Empty keeps today's 7420 on every interface. With `FD_TLS=proxy` bind it to loopback (step 1 of "Moving to the accounts stage" below). Write it in the selection file, not the shell - an empty shell value wins over the selection file and goes back to every interface |
 | `FD_REPOS` | server | Where your repositories live (default `$HOME`). Everything derived comes from here — **keep it across upgrades** |
 | `FD_REPOS2`–`FD_REPOS4` | server | Extra mounts when repositories live in several trees |
 | `FD_UID` · `FD_GID` | server | Host user and group id (default 1000) |
@@ -310,7 +311,7 @@ upgrade; finish that first. Every `fdwhere` in this section runs inside a subshe
 token into the shell, and `fd whoami` or a session started from a shell that kept it goes with the shared token instead of the device
 token.
 
-**1. Transport and address (container).** The container listens on every interface (`:7420`), so in plain text it does not start in
+**1. Transport and address (container).** By default the container publishes on every interface (`:7420`), so in plain text it does not start in
 `accounts` (start-up stops with the reason). Where a reverse proxy in front terminates TLS, open it with `FD_TLS=proxy`. First make every
 device (the server host included) connect through the proxy's `https` address: `proxy` requires on every request outside the health
 check an `X-Forwarded-Proto: https` that the proxy overwrote, so even the server host's sessions get 403 `transport_refused` on the
@@ -321,13 +322,68 @@ the shared slot behind at the old one). Replace the example address with the pro
 read -rs T; printf '%s\n' "$T" | fd setup --url https://fd.example.internal:7420 --token -; unset T
 ```
 
-Then, while writes are paused, write `FD_TLS=proxy` and `FD_TRUSTED_PROXY=<CIDR>` (the address the proxy connects from: even a proxy on
-the host reaches the container from the Docker bridge's gateway address) into the selection file and restart with
-`(fdwhere && cd "$w" && fdc -p "$p" up -d --build)`. If `fd whoami` on each device still answers, it worked; a 403 `transport_refused`
-means the trusted CIDR or the proxy's header overwrite needs fixing. For the server to listen with TLS itself use `FD_TLS=files`
+`proxy` only holds **once the direct path is closed**. The container may see the host's proxy and a device that connects straight to
+`:7420` as the same gateway address - while the direct path is open, a plain request gets through the transport gate with one
+`X-Forwarded-Proto: https` line (that request's token or cookie already crossed the network in plain text) and dodges the requester
+share of the attempt limits with `X-Forwarded-For`. So bind the publish to the host's loopback, trust only the one address you
+measured, and check from another device that the direct path is closed. Run the direct check on a device other than the server host.
+Set `h` to the server host's own name or address (not the proxy address), e.g. `h=fd-host.example.internal`. No token is sent:
+
+```bash
+( set -u
+  : "${h:?set h to the name or address of the server host itself}"
+  c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'X-Forwarded-Proto: https' "http://$h:7420/api/v1/whoami"); e=$?
+  echo "direct: curl $e · HTTP $c"
+  if [ "$e" = 7 ] || [ "$c" = 403 ]; then echo 'the direct path is closed (connection refused or 403)'; else echo 'the direct path is not closed (401 means a direct plain request got through the gate) - stop' >&2; exit 1; fi
+)
+```
+
+**Run it once before the change** - it should then stop with `HTTP 401` (the control: that address reaches the server directly). If
+it is not 401, `h` is not the server host - fix it and measure again.
+
+The trusted address (`FD_TRUSTED_PROXY`) is **the one address you measured**, not a range (`/32` for IPv4). Measure it two ways and
+compare. Measure both **before** turning `FD_TLS` on - once it is on, the approval screen shows the device address the proxy passed
+along. The second way uses a screen login, so turn it on after step 2 (the owner account).
+
+- On the server host, the gateway of the container's network:
+
+  ```bash
+  (g=$(docker inspect flightdeck -f '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}') && printf 'gateway: %s\n' "$g")
+  ```
+
+- On the server host, start `fd login <proxy address>` and enter the code from the terminal at `<proxy address>/device` in a browser.
+  The request address on the screen before approving is the proxy's address as the server saw it. **Do not approve** - cut the
+  terminal with Ctrl-C (the code expires on its own; the device token comes in step 3).
+
+If the two match, that is the address. If they differ, the approval screen's value is the address the server actually saw - use
+that one alone and do not widen to a range that covers both.
+
+Then, while writes are paused, write three lines into the selection file: `FD_TLS=proxy`, `FD_TRUSTED_PROXY=<measured address>/32`,
+`FD_PUBLISH_ADDR=127.0.0.1:7420` (the loopback address and port the proxy connects to - the same as the proxy's target). Do not put
+`FD_PUBLISH_ADDR` in the shell - compose reads the shell value before the selection file, and an empty value falls back to the
+default (every interface), silently undoing the loopback bind (`fdc` and `/fd-update` stop when the shell has it, even empty). Then restart and measure the actual publish:
+
+```bash
+(fdwhere && cd "$w" && fdc -p "$p" up -d --build)
+```
+
+```bash
+( set -eu
+  pa=$(docker port flightdeck 7420/tcp)
+  printf 'publish: %s\n' "$pa"
+  if printf '%s\n' "$pa" | grep -Evq '^(127\.0\.0\.1|\[::1\]):'; then echo '1: stop - the publish is open beyond loopback: remove FD_PUBLISH_ADDR from the shell (an empty value too), fix the line in the selection file and restart' >&2; exit 1; fi
+  echo '1: the publish is loopback only'
+)
+```
+
+If `fd whoami` on each device still answers, the trusted address is right - a 403 `transport_refused` means the trusted address or
+the proxy's header overwrite needs fixing. Then run the direct check above again from another device and look for
+`the direct path is closed`. **On 401, stop** - a direct plain request got through the gate (the publish is open beyond loopback, or
+the trusted address also covers direct connections). For the server to listen with TLS itself use `FD_TLS=files`
 (`FD_TLS_CERT` and `FD_TLS_KEY` are paths inside the container, so they need their own mount): after that restart the plain address no
 longer answers, so drain each device's outbox first (`fd status` and `fd doctor` of step 5) and move the addresses after the restart.
-A server started outside a container with `fd serve --addr 127.0.0.1:7420` is plain loopback and skips this step.
+Where the direct path cannot be closed for sure (the proxy runs on another host, so the publish cannot be bound to loopback), `files`
+is the safer choice. A server started outside a container with `fd serve --addr 127.0.0.1:7420` is plain loopback and skips this step.
 
 **2. The owner account.** A ledger brought up from an older version already has the admin `owner` (no password). On the server host,
 issue a login code once:
@@ -597,7 +653,7 @@ EOF
    running server into FD_REPOS…FD_REPOS4, and fdwhere also reads its compose project (p) and directory (w) into this
    shell. The last line of each is what to give again in a new shell.'
 fdc() {
-  if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; fi || return
+  if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PUBLISH_ADDR+x}" ]; then echo 'FD_PUBLISH_ADDR 는 셸에서 주지 않는다 - 서버 포트를 게시할 주소는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저고 빈 값은 모든 인터페이스로 접혀 루프백 묶기를 말없이 푼다: 값을 선택 파일에 적고 unset FD_PUBLISH_ADDR 뒤 다시 돌린다 (README 「계정 단계로 옮기기」)' >&2; false; fi || return
   fdct="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null || :)}"
   fdca="${FD_AUTH-$(sed -n 's/^FD_AUTH=//p' "${FDC_ENV:-/etc/flightdeck/compose.env}" 2>/dev/null | tail -n 1)}"
   case " $* " in *" up "*|*" config "*) if [ -z "$(printf '%s' "$fdct" | tr -d '[:space:]')" ] && [ "$fdca" != accounts ]; then echo 'FD_TOKEN 이 비었고(공백뿐도) 인증 단계(셸의 FD_AUTH, 없으면 선택 파일의 FD_AUTH= 줄)가 accounts 가 아니다 - 이대로 렌더 · 기동하면 서버가 공용 토큰 없이(무인증으로) 뜬다: 서버가 도는 동안이면 fdwhere 로 읽고, 내린 뒤 새 셸이면 1 이 export FD_AUTH=… 를 냈을 때만 그 값을 주고 서버 토큰을 read -rs FD_TOKEN && export FD_TOKEN 으로 준다(값은 화면에 안 뜬다, README 「다시 돌 때(새 셸)」)' >&2; return 1; fi ;; esac
