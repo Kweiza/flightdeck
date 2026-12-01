@@ -537,7 +537,7 @@ func TestReloginReusesTheStoredDeviceID(t *testing.T) {
 	// 이 머신의 machine-id 행은 철회됐다 - 서버는 그 id 를 걷고 새 id 를 낸다.
 	mid, _, _ := MachineID(envOf(env), h.home)
 	at := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
-	if _, err := h.st.DB().Exec(`INSERT INTO machine(id, hostname, first_seen, last_seen, revoked_at) VALUES (?, 'h', ?, ?, ?)`, mid, at, at, at); err != nil {
+	if _, err := h.st.DB().Exec(`INSERT INTO machine(id, hostname, first_seen, last_seen, revoked_at) VALUES ($1, 'h', $2, $3, $4)`, mid, at, at, at); err != nil {
 		t.Fatal(err)
 	}
 	login := func() (string, StoredToken) {

@@ -17,6 +17,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // 이 파일의 소비자 좌표계는 **JSON-RPC 프레임과 MCP 응답 문자열**이다.
@@ -62,16 +63,8 @@ func newRepo(t *testing.T) string {
 
 func newSvc(t *testing.T) (*service.Service, *store.Store) {
 	t.Helper()
-	dbp1 := filepath.Join(t.TempDir(), "fd.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbp1, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.OpenWithLogger(dbp1, discard())
-	if err != nil {
-		t.Fatalf("DB 열기 실패: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
+	// 운영과 같은 엔진(Postgres)의 지금 판 빈 원장이다(FD_TEST_PG 가 있어야 한다).
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, discard())
 	return service.New(st, discard()), st
 }
 

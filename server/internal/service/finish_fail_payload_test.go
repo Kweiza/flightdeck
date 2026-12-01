@@ -19,7 +19,7 @@ func readEventPayload(t *testing.T, st *store.Store, kind string) map[string]any
 	t.Helper()
 	var raw string
 	if err := st.DB().QueryRowContext(ctx(),
-		`SELECT payload FROM event WHERE kind = ? ORDER BY id DESC LIMIT 1`, kind).Scan(&raw); err != nil {
+		`SELECT payload FROM event WHERE kind = $1 ORDER BY id DESC LIMIT 1`, kind).Scan(&raw); err != nil {
 		t.Fatalf("%s 이벤트가 없다: %v", kind, err)
 	}
 	var p map[string]any

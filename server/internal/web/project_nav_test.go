@@ -236,7 +236,7 @@ func TestArchivedProjectLastSessionAgeHasExactlyOneSuffix(t *testing.T) {
 	// 실제로 "N일" 모양으로 나오게 한다. render_test.go 의 다른 시험들과 같은
 	// SQL 우회다(TestDashboardSaysWhatTheWindowCutOff 를 보라).
 	oldOpened := fixedNow.Add(-3 * 24 * time.Hour).Format("2006-01-02T15:04:05.000000Z")
-	if _, err := f.st.DB().Exec(`UPDATE session SET opened_at = ? WHERE id = ?`,
+	if _, err := f.st.DB().Exec(`UPDATE session SET opened_at = $1 WHERE id = $2`,
 		oldOpened, sess.ID); err != nil {
 		t.Fatalf("세션 개시 시각 되돌리기 실패: %v", err)
 	}

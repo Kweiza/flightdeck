@@ -9,6 +9,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // `import --apply` → `export --to-legacy` 왕복.
@@ -19,16 +20,8 @@ import (
 
 func applyFixture(t *testing.T) (*store.Store, ImportPlan) {
 	t.Helper()
-	dbp1 := filepath.Join(t.TempDir(), "fd.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbp1, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.Open(dbp1)
-	if err != nil {
-		t.Fatalf("DB 를 열지 못했다: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	// 운영과 같은 엔진(Postgres)의 지금 판 빈 원장이다(FD_TEST_PG 가 있어야 한다).
+	st := freshstore.Open(t)
 
 	p := planFixture(t)
 	if _, err := Apply(context.Background(), st, p, fxCode); err != nil {

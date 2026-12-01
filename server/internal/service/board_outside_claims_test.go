@@ -38,7 +38,7 @@ func TestBoardNamesClaimHoldersOutsideTheWindow(t *testing.T) {
 	}
 	old := stamp(now.Add(-3 * time.Hour))
 	if _, err := st.DB().ExecContext(ctx(),
-		`UPDATE session SET opened_at = ? WHERE id = ?`, old, outside.Session.ID); err != nil {
+		`UPDATE session SET opened_at = $1 WHERE id = $2`, old, outside.Session.ID); err != nil {
 		t.Fatalf("개시 시각 되돌리기 실패: %v", err)
 	}
 
@@ -84,7 +84,7 @@ func TestBoardOutsideClaimsSkipsSessionsWithoutClaims(t *testing.T) {
 	quiet := openSession(t, s, "p", repo, repo, "cc-quiet", "조용")
 	old := stamp(now.Add(-3 * time.Hour))
 	if _, err := st.DB().ExecContext(ctx(),
-		`UPDATE session SET opened_at = ? WHERE id = ?`, old, quiet.Session.ID); err != nil {
+		`UPDATE session SET opened_at = $1 WHERE id = $2`, old, quiet.Session.ID); err != nil {
 		t.Fatalf("개시 시각 되돌리기 실패: %v", err)
 	}
 

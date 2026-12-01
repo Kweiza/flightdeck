@@ -14,6 +14,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // boundListener 는 묶인 주소만 지어낸 리스너다. 이름이 루프백 밖으로 풀리는 호스트를 시험 기계에서 못 만들어 Addr 만 바꿔 낸다.
@@ -77,15 +78,12 @@ func TestServeRefusesWhenTheNameBindsOffLoopback(t *testing.T) {
 	t.Cleanup(func() { serveListen = prev })
 
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "fd.db")
+	dbPath := freshstore.NewPostgres(t) // 운영과 같은 엔진의 지금 판 원장
 	env := func(k string) (string, bool) {
 		if k == "FD_LEDGER" {
 			return filepath.Join(dir, "ledger"), true
 		}
 		return "", false
-	}
-	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
 	}
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))

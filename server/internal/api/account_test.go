@@ -188,7 +188,7 @@ func TestBootstrapInTransitionIsOnceAndNotMemoized(t *testing.T) {
 		t.Fatalf("부트스트랩 %d %s", w.Code, w.Body.String())
 	}
 	var n int
-	if err := e.st.DB().QueryRow(`SELECT count(*) FROM idempotency WHERE key = ?`, "boot:1").Scan(&n); err != nil || n != 0 {
+	if err := e.st.DB().QueryRow(`SELECT count(*) FROM idempotency WHERE key = $1`, "boot:1").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("부트스트랩 응답이 멱등 표에 들어갔다(%d, %v)", n, err)
 	}
 	w = e.do(http.MethodPost, BootstrapPath, map[string]any{"login": "admin"}, bearer(sharedToken), withKey("boot:1"))

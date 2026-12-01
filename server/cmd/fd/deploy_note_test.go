@@ -4,11 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // noteBuild 는 **실물 실행 파일**을 관측해 원장에 적고, 같은 이미지로 다시 떠도 안 늘린다.
@@ -19,16 +18,7 @@ import (
 // 적어야 한다. 시험 바이너리도 실행 파일이므로 이 경로가 그대로 돈다.
 func TestNoteBuildObservesRealBinaryOnce(t *testing.T) {
 	ctx := context.Background()
-	dbp1 := filepath.Join(t.TempDir(), "fd.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbp1, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.Open(dbp1)
-	if err != nil {
-		t.Fatalf("DB 를 못 열었다: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := freshstore.Open(t)
 	log := quietLogger()
 
 	count := func() int {

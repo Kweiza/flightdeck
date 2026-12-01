@@ -564,7 +564,7 @@ func TestLikeContainsMatchesLiterally(t *testing.T) {
 // 「SQLite 만 맞힌다」로 고정한다. 조각 하나만 품은 판단(d10 · d11)은 조각을 AND 로 거는지 본다.
 func TestSearchJudgmentsPGCoversFTS(t *testing.T) {
 	ctx := context.Background()
-	lite, pg := newStore(t), newPGStore(t, lockTimeout)
+	lite, pg := newSQLiteStore(t), newPGStore(t, lockTimeout)
 	docs := []struct{ id, title, body string }{
 		{"d1", "배포 절차", "fd-update 로 판을 올린다"},
 		{"d2", "", "fd update 를 먼저 돌린다"},
@@ -667,7 +667,7 @@ func TestSearchJudgmentsHasNoTermLimit(t *testing.T) {
 	without := func(i int) []string { return slices.Delete(slices.Clone(words), i, i+1) }
 	upper := slices.Clone(words)
 	upper[90] = "W090"
-	lite, pg := newStore(t), newPGStore(t, lockTimeout)
+	lite, pg := newSQLiteStore(t), newPGStore(t, lockTimeout)
 	for _, s := range []*Store{lite, pg} {
 		seed(t, s, "p")
 		for _, d := range []struct {
@@ -751,7 +751,7 @@ func TestTrgmSearchBindCountIsBounded(t *testing.T) {
 	}
 	// 상한을 넘으면 두 엔진 모두 질의 전에 입력 오류다.
 	var tooLong *SearchQueryTooLongError
-	for _, st := range []*Store{newStore(t), s} {
+	for _, st := range []*Store{newSQLiteStore(t), s} {
 		if _, err := st.SearchJudgments(ctx, "", strings.Repeat("a", MaxSearchQueryBytes+1), 0); !errors.As(err, &tooLong) {
 			t.Fatalf("상한을 넘는 검색어: %v(SearchQueryTooLongError 를 기대)", err)
 		}

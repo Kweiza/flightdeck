@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -14,13 +13,7 @@ import (
 // 그 경로를 타는 시험이 하나도 없어서 계측이 구조적으로 항상 0이 되는 것을 못 봤다.
 
 func TestTxLogEventDoesNotDeadlockAndSurvivesRollback(t *testing.T) {
-	dbp := filepath.Join(t.TempDir(), "fd.db")
-	mustMigrate(t, dbp)
-	s, err := Open(dbp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := newStore(t)
 	ctx := context.Background()
 
 	// ── 커밋 경로 ──
@@ -31,7 +24,7 @@ func TestTxLogEventDoesNotDeadlockAndSurvivesRollback(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 교착이 있었다면 busy_timeout(5초)을 통째로 기다린다. 여유 있게 2초로 문다.
+	// 교착이 있었다면 잠금 대기 상한(5초)을 통째로 기다린다. 여유 있게 2초로 문다.
 	if el := time.Since(start); el > 2*time.Second {
 		t.Errorf("트랜잭션 안 LogEvent 가 %v 걸렸다 — 쓰기 잠금 교착이다", el)
 	}
@@ -58,14 +51,9 @@ func TestTxLogEventDoesNotDeadlockAndSurvivesRollback(t *testing.T) {
 
 func TestStoreLogEventInsideTxIsTheTrapThisReplaces(t *testing.T) {
 	// 이 시험은 함정이 실재함을 못박는다. Tx.LogEvent 가 없으면 사람은 s.LogEvent 를 부르고,
-	// 그러면 busy_timeout 만큼 멈춘 뒤 조용히 아무것도 안 남긴다.
-	dbp := filepath.Join(t.TempDir(), "fd.db")
-	mustMigrate(t, dbp)
-	s, err := Open(dbp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	// 그러면 잠금 대기 상한만큼 멈춘 뒤 조용히 아무것도 안 남긴다(바깥 Tx 가 쓰기 잠금을 쥐고 있다).
+	// 상한을 1초로 줄여 연다 - 기다리는 길이 아니라 막히는 길을 잰다.
+	s := newPGStore(t, time.Second)
 	ctx := context.Background()
 
 	start := time.Now()
@@ -77,7 +65,7 @@ func TestStoreLogEventInsideTxIsTheTrapThisReplaces(t *testing.T) {
 
 	// 대조 전제: 이 경로가 정말로 막히는가. 안 막히면 이 시험은 아무것도 안 지킨다.
 	if n != 0 || elapsed < 500*time.Millisecond {
-		t.Skipf("이 판의 SQLite 설정에서는 트랜잭션 안 별도 커넥션 쓰기가 막히지 않는다"+
+		t.Skipf("이 판의 잠금 설정에서는 트랜잭션 안 별도 커넥션 쓰기가 막히지 않는다"+
 			"(경과 %v, 기록 %d건) — Tx.LogEvent 를 쓰는 이유는 그래도 유효하다", elapsed, n)
 	}
 	t.Logf("확인: 트랜잭션 안 s.TryLogEvent 는 %v 걸리고 %d건 남는다 — 그래서 Tx.LogEvent 가 있다", elapsed, n)

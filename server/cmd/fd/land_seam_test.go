@@ -71,7 +71,7 @@ func laneHolder(t *testing.T, h *harness) (string, bool) {
 func laneRowByID(t *testing.T, h *harness, id int64) (kind, detail string) {
 	t.Helper()
 	row := h.st.DB().QueryRowContext(context.Background(),
-		`SELECT coalesce(left_kind,''), coalesce(left_detail,'') FROM landing_queue WHERE id = ?`, id)
+		`SELECT coalesce(left_kind,''), coalesce(left_detail,'') FROM landing_queue WHERE id = $1`, id)
 	if err := row.Scan(&kind, &detail); err != nil {
 		t.Fatalf("줄 행 %d 를 못 읽었다: %v", id, err)
 	}

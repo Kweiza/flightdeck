@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"log/slog"
 	"net"
 	"os"
@@ -11,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
-	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // serveUntilBind 는 runServe 를 이미 물린 포트로 부른다. 인증 설정의 기동 판정을 지나면 바인드에서 「서버를 띄우지 못했다」로
@@ -24,10 +23,7 @@ func serveUntilBind(t *testing.T, vars map[string]string) (code int, logs string
 	}
 	t.Cleanup(func() { busy.Close() })
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "fd.db")
-	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
-		t.Fatal(err)
-	}
+	dbPath := freshstore.NewPostgres(t) // 운영과 같은 엔진의 지금 판 원장
 	env := func(k string) (string, bool) {
 		if k == "FD_LEDGER" {
 			return filepath.Join(dir, "ledger"), true

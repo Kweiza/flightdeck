@@ -19,6 +19,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/store/storetest"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -99,16 +100,7 @@ func TestLedgerDataUnchangedIgnoresManifest(t *testing.T) {
 // 한 회차가 실제로 원장을 낳고, 안 바뀌면 건너뛰고, 판단이 늘면 다시 쓴다.
 func TestLedgerBackupOnceWritesThenSkipsThenWrites(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "fd.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.OpenWithLogger(dbPath, quietLog())
-	if err != nil {
-		t.Fatalf("DB 열기 실패: %v", err)
-	}
-	defer st.Close()
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog()) // 운영과 같은 엔진의 빈 원장
 	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
 		t.Fatalf("프로젝트 등록 실패: %v", err)
 	}
@@ -196,16 +188,7 @@ func TestLedgerBackupStatusOfDoesNotFoldNeverRanIntoEpoch(t *testing.T) {
 // 회차가 돌면 잡이 그것을 기억하고, 그 값이 API 모양까지 온다.
 func TestLedgerBackupJobRemembersItsLastTick(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "fd.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.OpenWithLogger(dbPath, quietLog())
-	if err != nil {
-		t.Fatalf("DB 열기 실패: %v", err)
-	}
-	defer st.Close()
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog()) // 운영과 같은 엔진의 빈 원장
 	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
 		t.Fatalf("프로젝트 등록 실패: %v", err)
 	}
@@ -351,16 +334,7 @@ func TestCommitLedgerGenerationOnlyOnRealChange(t *testing.T) {
 // 잡의 회차가 저널까지 민다 — 파일을 안 써도 저널은 시도한다.
 func TestLedgerBackupJobPushesToJournalEvenWhenFilesUnchanged(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "fd.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.OpenWithLogger(dbPath, quietLog())
-	if err != nil {
-		t.Fatalf("DB 열기 실패: %v", err)
-	}
-	defer st.Close()
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog()) // 운영과 같은 엔진의 빈 원장
 	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
 		t.Fatalf("프로젝트 등록 실패: %v", err)
 	}

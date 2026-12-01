@@ -28,7 +28,7 @@ func fixtureArgs() (code, docs string) {
 
 // ★ 예행은 DB 를 **한 바이트도** 안 건드린다.
 func TestImportDryRunDoesNotTouchDB(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 	code, docs := fixtureArgs()
 
 	// 대조 전제 ①: DB 파일이 실제로 있고 크기가 0이 아니어야 한다.
@@ -67,7 +67,7 @@ func TestImportDryRunDoesNotTouchDB(t *testing.T) {
 
 // DB 파일이 아예 없을 때도 예행은 만들지 않는다(WAL·마이그레이션·백업 전부).
 func TestImportDryRunDoesNotCreateDB(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 	code, docs := fixtureArgs()
 	fresh := filepath.Join(t.TempDir(), "nested", "new.db")
 
@@ -236,7 +236,7 @@ func TestExportJudgmentsRejectsExplicitProject(t *testing.T) {
 
 // 실제로 내보낸다. FD_PROJECT 는 환경에 있지만 거절 사유가 아니다.
 func TestExportJudgmentsWritesFilesAndPrintsLosses(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 
 	// 판단을 REST 로 넣는다 — 실물 경로다. closeStore 뒤에는 REST 를 못 쓴다.
 	rc, out := h.run("", "note", "--kind", "decision", "--body", "왕복 대상 판단")
@@ -276,7 +276,7 @@ func TestExportJudgmentsWritesFilesAndPrintsLosses(t *testing.T) {
 //	이 I/O 만으로 마이크로초 여러 개가 흐른다), nowStampString() 의 마이크로초
 //	해상도에서 두 값이 우연히 같을 실무적 여지가 없다.
 func TestExportJudgmentsRerunNeedsNoForce(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 	rc, out := h.run("", "note", "--kind", "decision", "--body", "판단")
 	if rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
@@ -318,7 +318,7 @@ func readManifestExportedAt(t *testing.T, dir string) string {
 
 // 내보내기는 DB 를 안 건드린다.
 func TestExportJudgmentsLeavesDBUntouched(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 	rc, out := h.run("", "note", "--kind", "decision", "--body", "판단")
 	if rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
@@ -431,7 +431,7 @@ func readManifestCounts(t *testing.T, dir string) ledger.Counts {
 
 // 내보낸 원장이 **빈 DB 에** 그대로 들어간다. 이것이 "무손실"의 실물 증명이다.
 func TestImportJudgmentsRestoresIntoEmptyDB(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "복원 대상 판단"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}
@@ -468,7 +468,7 @@ func TestImportJudgmentsRestoresIntoEmptyDB(t *testing.T) {
 // 원장 줄의 짝 없는 서로게이트는 풀기 전에 거절한다 - 고치기 전에는 풀기가 U+FFFD 로 바꾼 뒤라 사전 검사(ScreenLedger)가 흔적을
 // 못 보고 바뀐 글을 넣었다. 예행 · 적용 모두 DB 를 만들지 않고 어느 파일 몇째 줄인지 말한다.
 func TestImportJudgmentsRefusesALineDecodingWouldAlter(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "서로게이트 앞"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}
@@ -511,7 +511,7 @@ func TestImportJudgmentsRefusesALineDecodingWouldAlter(t *testing.T) {
 
 // 예행은 **DB 를 열지도 않는다**. 여는 것만으로 파일이 생기면 "안 건드린다"가 거짓이다.
 func TestImportJudgmentsDryRunDoesNotCreateDB(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "판단"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}
@@ -536,7 +536,7 @@ func TestImportJudgmentsDryRunDoesNotCreateDB(t *testing.T) {
 
 // 세대가 다른 원장은 거절한다 — 지금까지 manifest.schema_version 을 보는 자리가 없었다.
 func TestImportJudgmentsRefusesSchemaVersionMismatch(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "판단"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}
@@ -573,7 +573,7 @@ func TestImportJudgmentsRefusesSchemaVersionMismatch(t *testing.T) {
 
 // 비어 있지 않은 DB 에는 안 넣는다 — 병합 복원은 다른 연산이다.
 func TestImportJudgmentsRefusesNonEmptyDB(t *testing.T) {
-	h := newHarness(t)
+	h := newSQLiteHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "판단"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}

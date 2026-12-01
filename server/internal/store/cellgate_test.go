@@ -310,7 +310,8 @@ func TestCellGateLogsOnlyWhatReachedTheLedger(t *testing.T) {
 		}
 	})
 	// 실패한 문장 하나: SQLite 는 문장이 실패해도 트랜잭션이 살아 커밋된다 - 그 문장의 바꿔 넣기를 남기면 커밋 뒤 로그에 실린다.
-	s := newStore(t)
+	// (Postgres 는 실패한 문장 뒤의 트랜잭션을 버린다 - 그 갈래는 위의 「저장점 안에서 실패한 문장」이 잰다.)
+	s := newSQLiteStore(t)
 	seed(t, s, "p")
 	mustItem(t, s, "p", "i1")
 	var logged bytes.Buffer

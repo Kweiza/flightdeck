@@ -3,20 +3,13 @@ package store
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
 func TestMissingItemIsNotSilentSuccess(t *testing.T) {
-	dbp := filepath.Join(t.TempDir(), "fd.db")
-	mustMigrate(t, dbp)
-	s, err := Open(dbp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := newStore(t)
 	ctx := context.Background()
 	if err := s.UpsertProject(ctx, model.Project{ID: "p", Path: "/p", DefaultBranch: "main"}); err != nil {
 		t.Fatal(err)

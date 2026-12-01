@@ -25,7 +25,7 @@ type ledgerEngine struct {
 
 func bothLedgers() []ledgerEngine {
 	return []ledgerEngine{
-		{"sqlite", newSvc},
+		{"sqlite", newSQLiteSvc},
 		{"postgres", newPGSvc},
 	}
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,13 +8,12 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/service"
-	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 	"github.com/kweiza/flightdeck/internal/web"
 )
 
@@ -79,16 +77,7 @@ func TestLoginRoundTripBehindPathPrefix(t *testing.T) {
 	const token = "s3cret"
 
 	quiet := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
-	dbp1 := filepath.Join(t.TempDir(), "fd.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbp1, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.Open(dbp1)
-	if err != nil {
-		t.Fatalf("DB 를 못 열었다: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := freshstore.Open(t)
 	svc := service.New(st, quiet)
 
 	opt := serveAPIOptions(token, 0, quiet, authConfig{}, nil, nil, nil)

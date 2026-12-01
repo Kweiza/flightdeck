@@ -295,6 +295,24 @@ func TestConnFaultPassesOnlyServerErrors(t *testing.T) {
 	if got := engineSQLite.connFault(netErr); got != netErr {
 		t.Errorf("SQLite 의 오류를 바꿨다: %v", got)
 	}
+
+	// 닫힌 핸들: 종류로 옮기되 그 종류가 「닫혔다」로 읽혀야 한다. 문구는 실물 database/sql 에서 받는다 - 표준 라이브러리가
+	// 문구를 바꾸면 여기가 빨개진다(sqlClosedText 를 우리가 정한 값으로 우리가 확인하지 않는다).
+	db, err := sql.Open("pgx", "postgres://fd@127.0.0.1:1/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed := db.Ping()
+	if closed == nil || closed.Error() != sqlClosedText {
+		t.Fatalf("전제가 깨졌다 - 닫힌 핸들의 Ping 이 %v 를 냈다(%q 를 기대했다)", closed, sqlClosedText)
+	}
+	var ce *connError
+	if got := enginePG.connFault(closed); !errors.As(got, &ce) || !strings.Contains(ce.fault, "닫혔다") {
+		t.Errorf("닫힌 핸들의 오류가 그 종류로 안 읽힌다: %v", got)
+	}
 }
 
 // TestLockSpaceFollowsTheEngine 은 대기 계측의 잠금 공간 라벨이 실제로 잡는 잠금을 따르는지 잰다.

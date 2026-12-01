@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -83,15 +82,9 @@ func TestHooksPutTheInboxIntoTheLedger(t *testing.T) {
 		t.Fatalf("clear 뒤 받는 곳 = %+v, 모드가 bypassPermissions 로 남아야 한다", rows)
 	}
 
-	// 토큰은 읽지도 보내지도 않는다: 원장 파일(본문 · WAL) 어디에도 그 글자가 없어야 한다.
-	for _, p := range []string{h.db, h.db + "-wal"} {
-		raw, err := os.ReadFile(p)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(raw), inboxTestToken) {
-			t.Fatalf("%s 에 메시징 토큰이 들어갔다", filepath.Base(p))
-		}
+	// 토큰은 읽지도 보내지도 않는다: 원장의 어느 표 어느 행에도 그 글자가 없어야 한다.
+	if table := h.ledgerTableContaining(inboxTestToken); table != "" {
+		t.Fatalf("원장 표 %s 에 메시징 토큰이 들어갔다", table)
 	}
 	keys := map[string]any{}
 	raw, _ := json.Marshal(inboxReq{})

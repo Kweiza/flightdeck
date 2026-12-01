@@ -93,9 +93,10 @@ type env struct {
 
 const testProject = "cp"
 
+// newEnv 는 운영과 같은 엔진(Postgres)의 빈 원장 위에 서버 한 벌을 세운다(FD_TEST_PG 가 있어야 한다).
 func newEnv(t *testing.T, tune func(*Options)) *env {
 	t.Helper()
-	return newEnvOn(t, freshstore.SQLite, tune)
+	return newEnvOn(t, freshstore.Postgres, tune)
 }
 
 // newEnvOn 은 엔진 eng 의 빈 원장 위에 서버 한 벌을 세운다(Postgres 는 FD_TEST_PG 가 있어야 한다 - freshstore.OpenOn).

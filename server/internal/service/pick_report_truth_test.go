@@ -38,11 +38,11 @@ func breakJudgmentTime(t *testing.T, st *store.Store, itemID string) {
 	// 이 행을 읽고 죽어서, 정작 재현하려는 "커밋 **뒤**" 갈래에 도달하지 못한다.
 	if _, err := st.DB().ExecContext(ctx(),
 		`INSERT INTO judgment(id, project, session_id, at, kind, title, body)
-		 VALUES (?, 'p', NULL, '해석불가', 'decision', '깨진 시각', '본문')`, id); err != nil {
+		 VALUES ($1, 'p', NULL, '해석불가', 'decision', '깨진 시각', '본문')`, id); err != nil {
 		t.Fatalf("깨진 판단 행을 못 넣었다: %v", err)
 	}
 	if _, err := st.DB().ExecContext(ctx(),
-		`INSERT INTO judgment_link(judgment_id, target_kind, target_id) VALUES (?, 'item', ?)`,
+		`INSERT INTO judgment_link(judgment_id, target_kind, target_id) VALUES ($1, 'item', $2)`,
 		id, itemID); err != nil {
 		t.Fatalf("깨진 판단 링크를 못 넣었다: %v", err)
 	}

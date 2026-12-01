@@ -37,7 +37,7 @@ func TestFinishSurvivesALinkThatRepeatsTheItem(t *testing.T) {
 		t.Fatalf("판단이 %d건이다 — 1건이어야 한다", n)
 	}
 	if n := countRows(t, st,
-		`SELECT count(*) FROM judgment_link WHERE judgment_id = ? AND target_id = 'batch7'`,
+		`SELECT count(*) FROM judgment_link WHERE judgment_id = $1 AND target_id = 'batch7'`,
 		res.Judgment.ID); n != 1 {
 		t.Fatalf("판단 링크가 %d건이다 — 중복이 제거돼 1건이어야 한다", n)
 	}

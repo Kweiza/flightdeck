@@ -316,7 +316,7 @@ func TestFinishWhileHoldingTheLaneLetsTheSessionQueueAgain(t *testing.T) {
 
 	// 옛 행은 finish 로 닫혀 있어야 한다 — 유령이 없다.
 	if n := countRows(t, st,
-		`SELECT count(*) FROM landing_queue WHERE id = ? AND left_kind = 'finish'`, mine.RowID); n != 1 {
+		`SELECT count(*) FROM landing_queue WHERE id = $1 AND left_kind = 'finish'`, mine.RowID); n != 1 {
 		t.Fatalf("첫 줄 행이 finish 로 안 닫혔다(id=%d)", mine.RowID)
 	}
 }
@@ -423,7 +423,7 @@ func TestFinishSurvivesAForcedReleaseRacingIt(t *testing.T) {
 		t.Fatalf("트랜잭션 안에서 읽었으면 반납을 시도할 일이 없다 — 건너뛴 반납이 %d건 있다", n)
 	}
 	if n := countRows(t, st,
-		`SELECT count(*) FROM judgment WHERE project='p' AND session_id=?`, me.Session.ID); n != 1 {
+		`SELECT count(*) FROM judgment WHERE project='p' AND session_id=$1`, me.Session.ID); n != 1 {
 		t.Fatalf("판단 행이 안 남았다(%d건) — 강제 회수 경합이 핸드오프를 함께 지웠다", n)
 	}
 	it, err := st.GetItem(ctx(), "p", "batch7")

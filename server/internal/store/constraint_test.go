@@ -189,7 +189,12 @@ func TestAsFaultWrapsOnlyTxFaults(t *testing.T) {
 // 항목 id 중복은 **타입 있는 오류**로 올라온다.
 // 이것이 없으면 표면이 500 을 내고, 500 은 멱등 표에 안 남아 재시도가 계속 하류로 들어간다.
 func TestDuplicateItemIDIsTypedConflict(t *testing.T) {
-	s := newStore(t)
+	bothEngines(t, func(t *testing.T, s *Store) {
+		duplicateItemIDIsTypedConflict(t, s)
+	})
+}
+
+func duplicateItemIDIsTypedConflict(t *testing.T, s *Store) {
 	ctx := context.Background()
 	seed(t, s, "p")
 
@@ -213,9 +218,17 @@ func TestDuplicateItemIDIsTypedConflict(t *testing.T) {
 	if c.Target != TargetItem || c.ID != "t9-dup" || c.Project != "p" {
 		t.Errorf("좌표가 안 실렸다: target=%q project=%q id=%q", c.Target, c.Project, c.ID)
 	}
-	if c.Code != sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
-		t.Errorf("확장 결과 코드가 %d 다 — 실물 드라이버가 %d 를 낸다고 기대했다",
-			c.Code, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
+	// 실물 드라이버가 낸 코드가 실렸는가 - 엔진마다 한 칸만 찬다.
+	switch s.db.eng {
+	case engineSQLite:
+		if c.Code != sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
+			t.Errorf("확장 결과 코드가 %d 다 — 실물 드라이버가 %d 를 낸다고 기대했다",
+				c.Code, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
+		}
+	default:
+		if c.State != "23505" {
+			t.Errorf("SQLSTATE 가 %q 다 — 실물 드라이버가 23505 를 낸다고 기대했다", c.State)
+		}
 	}
 	// 원문은 물려 있어야 한다(로그가 유일한 원천이다).
 	if c.Unwrap() == nil {
@@ -276,8 +289,9 @@ func TestClaimWithUnknownSessionIsMissingRef(t *testing.T) {
 
 // ★ CHECK 위반은 **접지 않는다.** 실물 드라이버가 내는 오류로 확인한다 —
 // 순수 함수만 단정하면 "우리가 정한 숫자를 우리가 확인"하는 것이 된다.
+// SQLite 드라이버 쪽이다. Postgres 드라이버 쪽은 TestPGConstraintErrorsAreJudged 의 「CHECK 는 안 접는다」 줄이 잰다.
 func TestCheckViolationIsNotFoldedToConflict(t *testing.T) {
-	s := newStore(t)
+	s := newSQLiteStore(t)
 	ctx := context.Background()
 	seed(t, s, "p")
 

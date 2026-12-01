@@ -126,7 +126,7 @@ func TestNowSectionKeepsClaimHoldersOutsideTheWindow(t *testing.T) {
 	// injected_clock_test.go). 남긴 이유는 형제 시험과 같다: 이 시험이 재는 것은 창 판정이
 	// 아니라 **창 밖 선점자가 ①에 남는다**는 필터의 성질이다.
 	old := time.Now().UTC().Add(-12 * time.Hour).Format("2006-01-02T15:04:05.000000Z")
-	if _, err := f.st.DB().Exec(`UPDATE session SET opened_at = ? WHERE id = ?`, old, stale.ID); err != nil {
+	if _, err := f.st.DB().Exec(`UPDATE session SET opened_at = $1 WHERE id = $2`, old, stale.ID); err != nil {
 		t.Fatalf("개시 시각 되돌리기 실패: %v", err)
 	}
 

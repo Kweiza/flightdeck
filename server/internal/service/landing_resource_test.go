@@ -229,7 +229,7 @@ func TestLandReentryOfHolderStaysTurn(t *testing.T) {
 	}
 
 	if n := countRows(t, st,
-		`SELECT count(*) FROM event WHERE project = 'p' AND session_id = ? AND kind = 'lane.grant'`, a); n != 1 {
+		`SELECT count(*) FROM event WHERE project = 'p' AND session_id = $1 AND kind = 'lane.grant'`, a); n != 1 {
 		t.Errorf("grant 이벤트가 %d건이다(기대 1) — 재진입은 재확인이지 부여가 아니다", n)
 	}
 }
@@ -293,7 +293,7 @@ func TestLandReportReleasesTheWholeResourceSet(t *testing.T) {
 		t.Errorf("r2 가 반납 안 됐다 — HeldBy 가 %v 다(기대 ErrNotFound)", err)
 	}
 	if n := countRows(t, st,
-		`SELECT count(*) FROM landing_queue WHERE id = ? AND left_at IS NULL`, mine.RowID); n != 0 {
+		`SELECT count(*) FROM landing_queue WHERE id = $1 AND left_at IS NULL`, mine.RowID); n != 0 {
 		t.Errorf("줄 행이 안 닫혔다(id=%d)", mine.RowID)
 	}
 }
@@ -330,7 +330,7 @@ func TestLandReportHealsHoldWithoutRow(t *testing.T) {
 		t.Errorf("r1 이 반납 안 됐다 — HeldBy 가 %v 다(기대 ErrNotFound)", err)
 	}
 	if n := countRows(t, st,
-		`SELECT count(*) FROM event WHERE project = 'p' AND session_id = ? `+
+		`SELECT count(*) FROM event WHERE project = 'p' AND session_id = $1 `+
 			`AND kind = 'lane.divergent'`, a); n != 1 {
 		t.Errorf("lane.divergent 이벤트가 %d건이다(기대 1) — 어긋났던 사실이 원장에 남아야 한다", n)
 	}
@@ -367,7 +367,7 @@ func TestLandLeaveHealsHoldWithoutRow(t *testing.T) {
 		t.Errorf("r1 이 반납 안 됐다 — HeldBy 가 %v 다(기대 ErrNotFound) — 거짓 성공이다", err)
 	}
 	if n := countRows(t, st,
-		`SELECT count(*) FROM event WHERE project = 'p' AND session_id = ? `+
+		`SELECT count(*) FROM event WHERE project = 'p' AND session_id = $1 `+
 			`AND kind = 'lane.divergent'`, a); n != 1 {
 		t.Errorf("lane.divergent 이벤트가 %d건이다(기대 1) — 어긋났던 사실이 원장에 남아야 한다", n)
 	}

@@ -13,11 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 	"github.com/kweiza/flightdeck/internal/web"
 )
 
@@ -35,7 +38,7 @@ type harness struct {
 	st      *store.Store
 	svc     *service.Service
 	state   string
-	db      string // SQLite 파일. **재기동을 넘어 살아남는 유일한 것**이라 좌표를 들고 있는다
+	db      string // 원장 자리(Postgres 접속 URL · SQLite 파일). **재기동을 넘어 살아남는 유일한 것**이라 좌표를 들고 있는다
 	project string
 	token   string    // 빈 문자열이면 인증 꺼짐. newHarnessAuth 가 채운다
 	mode    auth.Mode // 인증 단계(FD_AUTH). 영값은 전환 단계다 - 바꾼 값은 다음 up() 부터 듣는다(down · up 이 재기동이다)
@@ -45,7 +48,8 @@ type harness struct {
 	wrap func(http.Handler) http.Handler
 }
 
-// newHarness 는 실물 store + internal/api + internal/web 을 한 주소에 붙인다.
+// newHarness 는 실물 store + internal/api + internal/web 을 한 주소에 붙인다. 원장은 운영과 같은 엔진(Postgres)이다
+// (FD_TEST_PG 가 있어야 한다).
 func newHarness(t *testing.T) *harness { return newHarnessAuth(t, "") }
 
 // newHarnessAuth 는 토큰을 켠 하네스다.
@@ -55,12 +59,25 @@ func newHarness(t *testing.T) *harness { return newHarnessAuth(t, "") }
 // 인증이 걸린다는 것을 시험하려면 먼저 인증을 켜야 한다 — 대조가 없으면 검사도 없다.
 func newHarnessAuth(t *testing.T, token string) *harness {
 	t.Helper()
+	return newHarnessAt(t, token, freshstore.NewPostgres(t))
+}
+
+// newSQLiteHarness 는 원장이 SQLite 파일인 하네스다. **SQLite 파일 원장에만 있는 CLI 길**(fd export --judgments 의
+// 파일 읽기 · 파일 시각 · WAL)을 재는 시험만 쓴다 - 그 길이 빠질 때 이 도우미도 그 시험들과 함께 빠진다.
+func newSQLiteHarness(t *testing.T) *harness {
+	t.Helper()
+	return newHarnessAt(t, "", filepath.Join(t.TempDir(), "fd.db"))
+}
+
+// newHarnessAt 은 원장 자리 db 위에 하네스를 세운다. 판 적용은 openStore 가 한다.
+func newHarnessAt(t *testing.T, token, db string) *harness {
+	t.Helper()
 	dir := t.TempDir()
 	hs := &harness{
 		t:       t,
 		token:   token,
 		state:   filepath.Join(dir, "state"),
-		db:      filepath.Join(dir, "fd.db"),
+		db:      db,
 		project: "testproj",
 		home:    filepath.Join(dir, "home"),
 	}
@@ -98,10 +115,10 @@ func newHarnessAuth(t *testing.T, token string) *harness {
 	return hs
 }
 
-// openStore 는 DB 파일 하나를 열고 그 위에 서비스를 새로 만든다.
+// openStore 는 원장 하나를 열고 그 위에 서비스를 새로 만든다.
 //
-// 파일 경로를 필드로 들고 있는 이유: 재기동을 **볼륨은 같고 프로세스는 새로**로
-// 흉내 내려면 같은 파일을 다시 열 수 있어야 한다(restartProcess).
+// 원장 자리를 필드로 들고 있는 이유: 재기동을 **볼륨은 같고 프로세스는 새로**로
+// 흉내 내려면 같은 원장을 다시 열 수 있어야 한다(restartProcess).
 func (h *harness) openStore() {
 	h.t.Helper()
 	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
@@ -114,6 +131,44 @@ func (h *harness) openStore() {
 	}
 	h.st = st
 	h.svc = service.New(st, quietLogger())
+}
+
+// ledgerTableContaining 은 원장(Postgres)의 표 가운데 행 글에 needle 이 든 첫 표의 이름을 낸다. 없으면 빈 글이다.
+// 표 목록은 카탈로그에서 읽는다 - 손으로 적으면 새 표가 이 검사를 말없이 지나간다.
+func (h *harness) ledgerTableContaining(needle string) string {
+	h.t.Helper()
+	ctx := context.Background()
+	db := h.st.DB()
+	rows, err := db.QueryContext(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`)
+	if err != nil {
+		h.t.Fatalf("원장 표 목록 읽기: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			h.t.Fatal(err)
+		}
+		tables = append(tables, n)
+	}
+	if err := rows.Err(); err != nil {
+		h.t.Fatal(err)
+	}
+	rows.Close()
+	if len(tables) == 0 {
+		h.t.Fatal("전제가 깨졌다 - 원장에 표가 하나도 없다(Postgres 원장이 아니다)")
+	}
+	for _, n := range tables {
+		var hit bool
+		q := `SELECT EXISTS (SELECT 1 FROM ` + pgx.Identifier{n}.Sanitize() + ` t WHERE strpos(t::text, $1) > 0)`
+		if err := db.QueryRowContext(ctx, q, needle).Scan(&hit); err != nil {
+			h.t.Fatalf("원장 표 %s 읽기: %v", n, err)
+		}
+		if hit {
+			return n
+		}
+	}
+	return ""
 }
 
 // closeStore 는 지금 열려 있는 DB 를 닫는다. 두 번 불러도 안전하다.

@@ -60,7 +60,7 @@ func TestPickRefusesACardClosedBeforeItsTransaction(t *testing.T) {
 	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "닫힌 카드") {
 		t.Fatalf("닫힌 카드의 선점이 %v 다 - claim_refused(닫힌 카드)로 거절해야 한다", err)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM claim WHERE item_id = ?`, "it-race"); n != 0 {
+	if n := countRows(t, st, `SELECT COUNT(*) FROM claim WHERE item_id = $1`, "it-race"); n != 0 {
 		t.Fatalf("거절했는데 선점 행이 %d건이다", n)
 	}
 	if it, gerr := s.st.GetItem(ctx(), "p", "it-race"); gerr != nil || it.State != model.ItemOpen {

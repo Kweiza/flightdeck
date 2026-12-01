@@ -247,7 +247,7 @@ func TestBoardOldestOutsideOnlyCountsHiddenSessions(t *testing.T) {
 		t.Fatalf("비트 실패: %v", err)
 	}
 	if _, err := st.DB().ExecContext(ctx(),
-		`INSERT INTO signal(session_id, kind, at) VALUES (?, 'commit', ?)`,
+		`INSERT INTO signal(session_id, kind, at) VALUES ($1, 'commit', $2)`,
 		visible.Session.ID, stamp(now.Add(-6*time.Hour))); err != nil {
 		t.Fatalf("옛 신호 심기 실패: %v", err)
 	}
@@ -256,7 +256,7 @@ func TestBoardOldestOutsideOnlyCountsHiddenSessions(t *testing.T) {
 	hidden := openSession(t, s, "p", repo, repo, "cc-hidden", "숨은")
 	hiddenAt := stamp(now.Add(-3 * time.Hour))
 	if _, err := st.DB().ExecContext(ctx(),
-		`UPDATE session SET opened_at = ? WHERE id = ?`, hiddenAt, hidden.Session.ID); err != nil {
+		`UPDATE session SET opened_at = $1 WHERE id = $2`, hiddenAt, hidden.Session.ID); err != nil {
 		t.Fatalf("세션 개시 시각 되돌리기 실패: %v", err)
 	}
 	// ★ 신호를 **심는다**. 이 시험이 재는 것은 OldestOutside 이고 그 재료가 신호인데,
@@ -265,7 +265,7 @@ func TestBoardOldestOutsideOnlyCountsHiddenSessions(t *testing.T) {
 	// `if lastSeen.IsZero() { continue }` 가 걸려 OldestOutside 가 비고,
 	// 이 시험은 "화면이 침묵한다"를 통과로 읽는다. 재는 축을 픽스처가 직접 세운다.
 	if _, err := st.DB().ExecContext(ctx(),
-		`INSERT INTO signal(session_id, kind, at) VALUES (?, 'prompt', ?)`,
+		`INSERT INTO signal(session_id, kind, at) VALUES ($1, 'prompt', $2)`,
 		hidden.Session.ID, hiddenAt); err != nil {
 		t.Fatalf("숨은 세션 신호 심기 실패: %v", err)
 	}

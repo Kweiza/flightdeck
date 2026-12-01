@@ -1,0 +1,4 @@
+{"id":"01M8S4FYV2B55NPJWQ4P1T9T9R","project":"bench","session_id":"01M8S4FYTV3Q45WK6M1TH24K8Y","at":"2026-12-01T15:45:07.938900Z","kind":"decision","title":"고정본 판단 하나","body":"검색 낱말: 고정본 · 판단 · lane","supersedes":null,"author":null,"via":"session"}
+{"id":"01M8S4FYV4FV00XRW2HDWMVTCX","project":"bench","session_id":"01M8S4FYTXAZSFVMX8AZYYXR5E","at":"2026-12-01T15:45:07.940088Z","kind":"ask","title":"mixed 낱말 판단","body":"혼합 mixed 본문, 레인 대기","supersedes":null,"author":null,"via":"session"}
+{"id":"01M8S4FYV659PZ14VQFXATN3JX","project":"bench","session_id":"01M8S4FYTV3Q45WK6M1TH24K8Y","at":"2026-12-01T15:45:07.942416Z","kind":"handoff","title":"알파 마무리","body":"마무리 본문 - followup 하나를 남긴다","supersedes":null,"author":null,"via":"session"}
+{"id":"01M8S4FYV8V68PDAYB2KCH2WBR","project":"bench","session_id":"01M8S4FYTXAZSFVMX8AZYYXR5E","at":"2026-12-01T15:45:07.944967Z","kind":"handoff","title":"베타 접음","body":"접은 까닭 본문","supersedes":null,"author":null,"via":"session"}

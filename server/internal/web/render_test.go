@@ -50,7 +50,7 @@ type fixtureOpt func(*fixtureConfig)
 
 type fixtureConfig struct {
 	clock  func() time.Time
-	engine freshstore.Engine // 비면 SQLite
+	engine freshstore.Engine // 비면 Postgres(운영 원장과 같은 엔진)
 }
 
 // withEngine 은 원장의 저장 엔진을 고른다(Postgres 는 FD_TEST_PG 가 있어야 한다 - freshstore.OpenOn).
@@ -75,7 +75,7 @@ func newFixture(t *testing.T, opts ...fixtureOpt) *fixture {
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if cfg.engine == "" {
-		cfg.engine = freshstore.SQLite
+		cfg.engine = freshstore.Postgres
 	}
 	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) - freshstore 가 열기 전에 올린다.
 	st, _ := freshstore.OpenOn(t, cfg.engine, log)
@@ -265,7 +265,7 @@ func TestDashboardSaysWhatTheWindowCutOff(t *testing.T) {
 	// 이 항목에 얹지 않았다.
 	hidden := f.openSession("cc-hidden", "숨은 세션")
 	hiddenAt := now.Add(-3 * time.Hour).Format("2006-01-02T15:04:05.000000Z")
-	if _, err := f.st.DB().Exec(`UPDATE session SET opened_at = ? WHERE id = ?`, hiddenAt, hidden.ID); err != nil {
+	if _, err := f.st.DB().Exec(`UPDATE session SET opened_at = $1 WHERE id = $2`, hiddenAt, hidden.ID); err != nil {
 		t.Fatalf("세션 개시 시각 되돌리기 실패: %v", err)
 	}
 	// 보이는 세션 하나 — 대조군.

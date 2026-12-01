@@ -1,0 +1,2 @@
+{"id":"01M8S4FYTV3Q45WK6M1TH24K8Y","project":"bench","machine_id":"fixture-m","worktree":"/srv/fd-fixture/wt-00","cc_session_id":"cc-fixture-00","label":"wt-00","state":"active","blocked_why":null,"opened_at":"2026-12-01T15:45:07.931242Z","harness":null,"account_id":null}
+{"id":"01M8S4FYTXAZSFVMX8AZYYXR5E","project":"bench","machine_id":"fixture-m","worktree":"/srv/fd-fixture/wt-01","cc_session_id":"cc-fixture-01","label":"wt-01","state":"done","blocked_why":null,"opened_at":"2026-12-01T15:45:07.932847Z","harness":null,"account_id":null}

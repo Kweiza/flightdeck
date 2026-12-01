@@ -26,7 +26,7 @@ import (
 func judgmentsLinkedTo(t *testing.T, h *harness, itemID string) []string {
 	t.Helper()
 	rows, err := h.st.DB().QueryContext(context.Background(),
-		`SELECT judgment_id FROM judgment_link WHERE target_kind='item' AND target_id=?`, itemID)
+		`SELECT judgment_id FROM judgment_link WHERE target_kind='item' AND target_id=$1`, itemID)
 	if err != nil {
 		t.Fatalf("판단 링크 조회 실패(%s): %v", itemID, err)
 	}

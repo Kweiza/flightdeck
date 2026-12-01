@@ -53,7 +53,7 @@ func laneHolders(t *testing.T, st *store.Store, sessionID string) int {
 	return countRows(t, st, `
 		SELECT count(*) FROM resource_hold
 		WHERE project = 'p' AND resource = 'landing' AND released_at IS NULL
-		  AND (? = '' OR session_id = ?)`, sessionID, sessionID)
+		  AND ($1 = '' OR session_id = $2)`, sessionID, sessionID)
 }
 
 // divergentHolds 는 **두 표가 어긋난 건수**다. 항상 0이어야 한다 —
@@ -336,7 +336,7 @@ func TestSecondReportAfterReleasingSaysTheRowIsAlreadyClosed(t *testing.T) {
 		t.Errorf("응답이 다른 줄 행을 가리킨다: %d(기대 %d)", fin.RowID, waiting.RowID)
 	}
 	if n := countRows(t, st,
-		`SELECT count(*) FROM landing_queue WHERE id = ? AND left_kind = 'finish'`, waiting.RowID); n != 1 {
+		`SELECT count(*) FROM landing_queue WHERE id = $1 AND left_kind = 'finish'`, waiting.RowID); n != 1 {
 		t.Errorf("보고가 닫힌 종류를 덮었다(id=%d) — 마무리가 닫은 행이 세션의 반납으로 둔갑한다", waiting.RowID)
 	}
 
@@ -421,7 +421,7 @@ func TestLandReportRefusesKindsThatOnlyOtherPathsMayWrite(t *testing.T) {
 			"landing_queue 는 이력이라 되돌릴 수 없다", n)
 	}
 	if n := countRows(t, st,
-		`SELECT count(*) FROM landing_queue WHERE id = ? AND left_at IS NULL`, mine.RowID); n != 1 {
+		`SELECT count(*) FROM landing_queue WHERE id = $1 AND left_at IS NULL`, mine.RowID); n != 1 {
 		t.Errorf("거절당한 보고가 자기 줄 행을 닫았다(id=%d)", mine.RowID)
 	}
 }
@@ -463,7 +463,7 @@ func TestReclaimedSessionIsToldSoAndItsRowStaysForce(t *testing.T) {
 	}
 
 	if n := countRows(t, st,
-		`SELECT count(*) FROM landing_queue WHERE id = ? AND left_kind = 'force'`, mine.RowID); n != 1 {
+		`SELECT count(*) FROM landing_queue WHERE id = $1 AND left_kind = 'force'`, mine.RowID); n != 1 {
 		t.Errorf("회수된 줄 행이 force 로 안 남았다(id=%d)", mine.RowID)
 	}
 	if n := countRows(t, st,
@@ -499,7 +499,7 @@ func TestLeaveWorksWithoutHoldingTheLane(t *testing.T) {
 	}
 
 	if n := countRows(t, st,
-		`SELECT count(*) FROM landing_queue WHERE session_id = ? AND left_kind = 'leave'`, b); n != 1 {
+		`SELECT count(*) FROM landing_queue WHERE session_id = $1 AND left_kind = 'leave'`, b); n != 1 {
 		t.Errorf("이탈한 줄 행이 leave 로 안 닫혔다")
 	}
 	// 앞사람의 점유는 건드리면 안 된다.
@@ -542,7 +542,7 @@ func TestReleaseLaneRowWorksOnAWaitingRow(t *testing.T) {
 		t.Errorf("대기 행 회수가 점유자의 레인을 건드렸다(점유 %d건)", n)
 	}
 	if n := countRows(t, st,
-		`SELECT count(*) FROM landing_queue WHERE id = ? AND left_kind = 'force'`, waiting.RowID); n != 1 {
+		`SELECT count(*) FROM landing_queue WHERE id = $1 AND left_kind = 'force'`, waiting.RowID); n != 1 {
 		t.Errorf("회수된 대기 행이 force 로 안 닫혔다")
 	}
 }
@@ -593,7 +593,7 @@ func TestReleaseLaneRowLeavesAJudgment(t *testing.T) {
 	}
 	if n := countRows(t, st, `
 		SELECT count(*) FROM judgment_link
-		WHERE judgment_id = ? AND target_kind = 'session' AND target_id = ?`, j.ID, a); n != 1 {
+		WHERE judgment_id = $1 AND target_kind = 'session' AND target_id = $2`, j.ID, a); n != 1 {
 		t.Errorf("회수 판단이 대상 세션에 안 걸렸다 — 나중에 좌표로 못 찾는다")
 	}
 }
@@ -739,7 +739,7 @@ func TestLaneReleaseJudgmentSaysWhenTheSignalCouldNotBeRead(t *testing.T) {
 	}
 	// 신호 조회만 실패시킨다. 이 세션은 신호를 **실제로 남겼으므로**(twoSessions 가 Beat 한다)
 	// "없음"이 나오면 그것은 거짓이다.
-	if n := countRows(t, st, `SELECT count(*) FROM signal WHERE session_id = ?`, a); n == 0 {
+	if n := countRows(t, st, `SELECT count(*) FROM signal WHERE session_id = $1`, a); n == 0 {
 		t.Fatalf("사전 조건이 깨졌다 — 이 세션에 신호가 하나도 없다")
 	}
 	if _, err := st.DB().ExecContext(ctx(), `ALTER TABLE signal RENAME TO signal_hidden`); err != nil {
@@ -1008,7 +1008,7 @@ func TestReportReleasesTheLaneEvenWhenTheQueueRowIsGone(t *testing.T) {
 	}
 	// 이미 닫힌 행은 ok 로 덮이지 않는다(CloseLandingRowBySession 은 살아 있는 행만 본다).
 	if n := countRows(t, st,
-		`SELECT count(*) FROM landing_queue WHERE id = ? AND left_kind = 'finish'`, mine.RowID); n != 1 {
+		`SELECT count(*) FROM landing_queue WHERE id = $1 AND left_kind = 'finish'`, mine.RowID); n != 1 {
 		t.Errorf("닫혀 있던 행이 다른 종류로 덮였다(id=%d)", mine.RowID)
 	}
 
@@ -1067,7 +1067,7 @@ func TestWaitingSessionsReportIsToldItNeverHeldTheLane(t *testing.T) {
 
 	// 줄 행은 그대로 살아 있어야 한다 — 남의 레인에 보고한 것이 자기 자리를 못 없앤다.
 	if n := countRows(t, st,
-		`SELECT count(*) FROM landing_queue WHERE id = ? AND left_at IS NULL`, waiting.RowID); n != 1 {
+		`SELECT count(*) FROM landing_queue WHERE id = $1 AND left_at IS NULL`, waiting.RowID); n != 1 {
 		t.Errorf("대기 중 세션의 보고가 자기 줄 행을 닫았다(id=%d) — 오타 한 번이 순번을 날린다", waiting.RowID)
 	}
 	// 앞사람의 점유도 그대로여야 한다.

@@ -1,0 +1,56 @@
+[
+  {
+    "key": "bench-3",
+    "method": "POST",
+    "path": "/api/v1/items",
+    "body": "{\"body\":\"검색 고정본 본문 - 레인을 탄다\",\"id\":\"fx-alpha\",\"labels\":[\"area:store\"],\"paths\":[\"server/alpha/\"],\"project\":\"bench\",\"session_id\":\"01M8S4FYTV3Q45WK6M1TH24K8Y\",\"title\":\"고정본 첫 항목\"}"
+  },
+  {
+    "key": "bench-4",
+    "method": "POST",
+    "path": "/api/v1/items",
+    "body": "{\"body\":\"English body with lane token\",\"id\":\"fx-beta\",\"paths\":[\"server/beta.go\"],\"project\":\"bench\",\"session_id\":\"01M8S4FYTV3Q45WK6M1TH24K8Y\",\"title\":\"lane mixed 항목\"}"
+  },
+  {
+    "key": "bench-5",
+    "method": "POST",
+    "path": "/api/v1/items",
+    "body": "{\"after\":[{\"item\":\"fx-alpha\"}],\"body\":\"알파 뒤에 온다\",\"id\":\"fx-gamma\",\"paths\":[\"docs/\"],\"project\":\"bench\",\"session_id\":\"01M8S4FYTV3Q45WK6M1TH24K8Y\",\"title\":\"뒤따르는 항목\"}"
+  },
+  {
+    "key": "bench-7",
+    "method": "POST",
+    "path": "/api/v1/judgments",
+    "body": "{\"body\":\"검색 낱말: 고정본 · 판단 · lane\",\"item_id\":\"fx-alpha\",\"kind\":\"decision\",\"project\":\"bench\",\"session_id\":\"01M8S4FYTV3Q45WK6M1TH24K8Y\",\"title\":\"고정본 판단 하나\"}"
+  },
+  {
+    "key": "bench-8",
+    "method": "POST",
+    "path": "/api/v1/judgments",
+    "body": "{\"body\":\"혼합 mixed 본문, 레인 대기\",\"kind\":\"ask\",\"project\":\"bench\",\"session_id\":\"01M8S4FYTXAZSFVMX8AZYYXR5E\",\"title\":\"mixed 낱말 판단\"}"
+  },
+  {
+    "key": "bench-11",
+    "method": "POST",
+    "path": "/api/v1/items/fx-alpha/finish",
+    "body": "{\"body\":\"마무리 본문 - followup 하나를 남긴다\",\"followups\":[{\"body\":\"후속 본문\",\"id\":\"fx-delta\",\"paths\":[\"server/delta/\"],\"title\":\"followup 항목\"}],\"links\":[{\"target_id\":\"fx-gamma\",\"target_kind\":\"item\"}],\"outcome\":\"done\",\"project\":\"bench\",\"session_id\":\"01M8S4FYTV3Q45WK6M1TH24K8Y\",\"title\":\"알파 마무리\"}"
+  },
+  {
+    "key": "bench-13",
+    "method": "POST",
+    "path": "/api/v1/items/fx-beta/finish",
+    "body": "{\"body\":\"접은 까닭 본문\",\"close_reason\":\"고정본에서 접는 갈래\",\"outcome\":\"dropped\",\"project\":\"bench\",\"session_id\":\"01M8S4FYTXAZSFVMX8AZYYXR5E\",\"title\":\"베타 접음\"}"
+  },
+  {
+    "key": "bench-17",
+    "method": "POST",
+    "path": "/api/v1/counters/fixture-seq/next",
+    "body": "{\"project\":\"bench\"}"
+  },
+  {
+    "key": "bench-18",
+    "method": "POST",
+    "path": "/api/v1/counters/fixture-seq/next",
+    "body": "{\"project\":\"bench\"}"
+  }
+]

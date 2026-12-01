@@ -218,7 +218,7 @@ func TestLiveSchemaAfterAllMigrationsMatchesTheDeclaredList(t *testing.T) {
 	// ★ 그림자 표는 우리가 정한 값이 아니다 — FTS5 가 judgment_fts 뒤에 만드는 넷이다(sqlite_sequence 는 liveTables 가
 	//   이미 뺀다). fts5 옵션이나 SQLite 판이 바뀌면 조용히 달라지므로 세는 대상에서 뺀다(위 시험의 머리말과 같은 규율).
 	var live []string
-	for _, n := range liveTables(t, newStore(t)) {
+	for _, n := range liveTables(t, newSQLiteStore(t)) {
 		if !strings.HasPrefix(n, "judgment_fts_") {
 			live = append(live, n)
 		}

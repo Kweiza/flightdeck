@@ -145,7 +145,7 @@ func TestBoardNeverClosesAGoneWorktreeCardFromAnyReader(t *testing.T) {
 	if got := sessionState(t, st, ghostID); got.State != model.SessionActive {
 		t.Fatalf("pick 의 카드 파생이 사라진 카드를 %q 로 바꿨다", got.State)
 	}
-	if n := countRows(t, st, `SELECT COUNT(*) FROM event WHERE kind = ?`, store.EventSessionCloseWorktreeGone); n != 0 {
+	if n := countRows(t, st, `SELECT COUNT(*) FROM event WHERE kind = $1`, store.EventSessionCloseWorktreeGone); n != 0 {
 		t.Fatalf("자동 닫기 이벤트가 %d건이다(%s 이전) - 조회 길은 닫지 않는다", n, before)
 	}
 }

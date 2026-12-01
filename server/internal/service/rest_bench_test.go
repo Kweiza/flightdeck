@@ -86,6 +86,12 @@ func newRESTBenchOn(tb testing.TB, n int, st *store.Store) *restBench {
 			tb.Fatalf("디렉토리 생성 실패: %v", err)
 		}
 	}
+	return newRESTBenchAt(tb, st, repo, worktrees)
+}
+
+// newRESTBenchAt 은 원장 st 위에 저장소 repo 와 워크트리들(그 자리 그대로 - 디렉토리를 만들지 않는다)의 서버를 세운다.
+func newRESTBenchAt(tb testing.TB, st *store.Store, repo string, worktrees []string) *restBench {
+	tb.Helper()
 	git := newStillGit(repo, worktrees)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := service.New(st, log, service.WithGitFactory(func(string) service.GitReader { return git }))

@@ -1111,7 +1111,7 @@ func TestLedgerOpenRefusalSpeaksPerAction(t *testing.T) {
 
 // OpenLedger 가 그 문구를 실제로 쓰는지 — 순수 함수만 시험하면 배선이 빠져도 초록이다.
 func TestOpenLedgerRefusesOldBinaryWithoutSayingRunServe(t *testing.T) {
-	s := newStore(t)
+	s := newSQLiteStore(t)
 	path := s.path
 	// 이 바이너리보다 높은 버전을 기록해 "구 바이너리 · 신 DB" 를 만든다.
 	if _, err := s.db.ExecContext(context.Background(),

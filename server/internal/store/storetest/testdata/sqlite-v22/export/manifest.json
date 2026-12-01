@@ -1,0 +1,15 @@
+{
+  "format": "fd-judgment-backup",
+  "format_version": 3,
+  "schema_version": 22,
+  "exported_at": "2026-12-01T00:00:00.000000Z",
+  "counts": {
+    "accounts": 0,
+    "machines": 1,
+    "projects": 1,
+    "sessions": 2,
+    "judgments": 4,
+    "judgment_links": 7,
+    "snapshots": 1
+  }
+}

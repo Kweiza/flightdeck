@@ -234,7 +234,7 @@ func seedCloseDeclaration(t *testing.T, st *store.Store, project, sessionID, ite
 	t.Helper()
 	payload := fmt.Sprintf(`{"item":%q,"mode":%q,"bytes":10300,"count":0}`, itemID, mode)
 	if _, err := st.DB().ExecContext(ctx(),
-		`INSERT INTO event(at, project, session_id, kind, payload) VALUES (?, ?, ?, 'item.finish', ?)`,
+		`INSERT INTO event(at, project, session_id, kind, payload) VALUES ($1, $2, $3, 'item.finish', $4)`,
 		at.UTC().Format("2006-01-02T15:04:05.000000Z"), project, sessionID, payload); err != nil {
 		t.Fatalf("종료 선언 심기 실패(item=%s mode=%s): %v", itemID, mode, err)
 	}

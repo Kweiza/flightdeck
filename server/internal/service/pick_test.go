@@ -952,7 +952,7 @@ func TestPickRecordsBundleInPickEval(t *testing.T) {
 	}
 	lead := res.Item.ID
 	if n := countRows(t, st,
-		`SELECT count(*) FROM pick_eval WHERE picked = ?`, lead); n != 1 {
+		`SELECT count(*) FROM pick_eval WHERE picked = $1`, lead); n != 1 {
 		t.Fatalf("picked 에 선두 %q 가 안 남았다", lead)
 	}
 	if n := countRows(t, st,

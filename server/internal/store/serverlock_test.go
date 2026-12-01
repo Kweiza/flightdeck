@@ -91,13 +91,13 @@ func TestServerLockAdmitsOneServerPerLedger(t *testing.T) {
 func openLockTrio(t *testing.T, engine string) (a, b, other *Store) {
 	t.Helper()
 	if engine == "sqlite" {
-		a = newStore(t)
+		a = newSQLiteStore(t)
 		b, err := OpenWithLogger(a.path, quietLog())
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = b.Close() })
-		return a, b, newStore(t)
+		return a, b, newSQLiteStore(t)
 	}
 	openTwice := func() (*Store, *Store) {
 		dsn := storetest.New(t)
@@ -182,7 +182,7 @@ func TestServerLockIsLostWhenItsConnectionDies(t *testing.T) {
 // ★ 한때 잠금 파일은 연 경로 그대로 옆이었다 - 링크로 연 둘째 서버는 다른 잠금 파일을 잡아 한 원장에 서버 둘이 떴다.
 func TestServerLockFollowsSymlinks(t *testing.T) {
 	ctx := context.Background()
-	a := newStore(t)
+	a := newSQLiteStore(t)
 	link := filepath.Join(t.TempDir(), "via-link.db")
 	if err := os.Symlink(a.path, link); err != nil {
 		t.Skipf("심볼릭 링크를 못 만든다: %v", err)

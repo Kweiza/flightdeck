@@ -5,13 +5,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // 이 파일은 ReclaimClaim(사람의 선점 회수)만 다룬다.
@@ -180,16 +180,7 @@ func TestReclaimClaimWithoutLiveClaimIsNotFound(t *testing.T) {
 // 고친 바로 그 결함 부류다.
 func TestReclaimClaimJudgmentUsesInjectedClock(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbp1 := filepath.Join(t.TempDir(), "fd.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbp1, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.OpenWithLogger(dbp1, log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, log)
 	fixed := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 	svc := New(st, log, WithClock(func() time.Time { return fixed }))
 

@@ -660,7 +660,7 @@ func TestListClosedLimitContract(t *testing.T) {
 // ★ JSON5 행은 일부러 갈린다: SQLite 는 받고 payloadTopString 은 오류다(계약: 표준 JSON 만). 원장 payload 는
 // encoding/json 출력이라 생기지 않고, 옛 원장을 옮길 때의 검사는 이관 쪽 몫이다.
 func TestPayloadTopStringReadsLikeJSONExtract(t *testing.T) {
-	s := newStore(t)
+	s := newSQLiteStore(t)
 	const hit, miss, fail = "hit", "miss", "error"
 	for _, c := range []struct {
 		why, payload, id, want string

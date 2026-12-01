@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -10,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/service"
-	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // service.name 은 **한 줄에 한 번만** 찍혀야 한다.
@@ -108,16 +107,7 @@ func TestServiceNameIsNotDuplicatedAcrossLayers(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})).
 		With("service.name", "flightdeck")
 
-	dir := t.TempDir()
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dir+"/fd.db", nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.OpenWithLogger(dir+"/fd.db", log)
-	if err != nil {
-		t.Fatalf("DB 열기 실패: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, log)
 
 	svc := service.New(st, log)
 	srv := newServer(svc, Options{Log: log})

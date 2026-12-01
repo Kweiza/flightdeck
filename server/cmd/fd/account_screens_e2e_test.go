@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"html"
 	"io"
@@ -11,7 +10,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -19,7 +17,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/service"
-	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 	"github.com/kweiza/flightdeck/internal/web"
 )
 
@@ -170,15 +168,7 @@ func TestAccountScreensRenderEndToEnd(t *testing.T) {
 	const token = "s3cret-e2e-token"
 	logs := &lockedBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	dbp := filepath.Join(t.TempDir(), "fd.db")
-	if err := store.Migrate(context.Background(), dbp, nil); err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(dbp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := freshstore.Open(t)
 	svc := service.New(st, log)
 	opt := serveAPIOptions(token, 0, log, authConfig{Mode: auth.ModeAccounts}, nil, nil, nil)
 	upstream := httptest.NewServer(buildHandler(svc, web.New(svc, web.WithLogger(log)), opt))

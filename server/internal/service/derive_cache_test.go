@@ -17,6 +17,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/gitreader"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // 카드 파생의 비용이 카드 수에 비례하지 않는다는 것을 **git 호출 수**로 잠근다(derive_cache.go 머리말).
@@ -151,15 +152,7 @@ func (g *gitCounter) take() map[string]int {
 func newCountingSvc(t *testing.T, opts ...Option) (*Service, *store.Store, *gitCounter) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbp := filepath.Join(t.TempDir(), "fd.db")
-	if err := store.Migrate(context.Background(), dbp, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.OpenWithLogger(dbp, log)
-	if err != nil {
-		t.Fatalf("DB 열기 실패: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, log)
 	gc := &gitCounter{n: map[string]int{}, gate: map[string]chan struct{}{}, fail: map[string]error{}}
 	svc := New(st, log, append([]Option{WithGitFactory(gc.factory)}, opts...)...)
 	return svc, st, gc

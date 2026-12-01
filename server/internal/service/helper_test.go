@@ -29,8 +29,15 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// newSvc 는 새 SQLite 원장 위의 서비스다. opts 는 New 에 그대로 넘긴다.
+// newSvc 는 새 Postgres 시험 원장(운영 원장과 같은 엔진) 위의 서비스다. opts 는 New 에 그대로 넘긴다.
 func newSvc(t *testing.T, opts ...Option) (*Service, *store.Store) {
+	t.Helper()
+	return newPGSvc(t, opts...)
+}
+
+// newSQLiteSvc 는 새 SQLite 원장 위의 서비스다. 두 엔진을 맞대는 시험(bothLedgers)의 SQLite 쪽만 쓴다 - SQLite 실행 경로가
+// 빠질 때 함께 빠진다.
+func newSQLiteSvc(t *testing.T, opts ...Option) (*Service, *store.Store) {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dbp1 := filepath.Join(t.TempDir(), "fd.db")

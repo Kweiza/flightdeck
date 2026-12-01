@@ -265,6 +265,10 @@ func pgFault(err error) string {
 		return "취소(부른 쪽의 문맥이 끝났다)"
 	case errors.Is(err, pgx.ErrTxCommitRollback):
 		return "커밋이 롤백으로 끝났다(앞 문장의 오류로 버려진 트랜잭션이다)"
+	case err.Error() == sqlClosedText:
+		// database/sql 이 닫힌 핸들에서 스스로 내는 고정 문구다(드라이버 본문이 없다). 그 표지가 패키지 밖에 안 드러나 errors.Is
+		// 로 못 견주므로 문구로 읽는다. 이것을 못 읽으면 종료 중에 받은 요청의 원인이 「분류하지 못한 드라이버 오류」로 로그에 남는다.
+		return "원장 핸들이 이미 닫혔다(" + sqlClosedText + ")"
 	case errors.Is(err, driver.ErrBadConn):
 		// database/sql 은 풀에서 꺼낸 연결이 이미 끊겨 있으면 이것을 낸다(그 연결은 버린다). 트랜잭션 안이면 그 트랜잭션이
 		// 묶인 연결이 죽은 것이다.
@@ -284,6 +288,9 @@ func pgFault(err error) string {
 	}
 	return fmt.Sprintf("분류하지 못한 드라이버 오류(%T)", inner)
 }
+
+// sqlClosedText 는 database/sql 이 닫힌 *sql.DB 에서 내는 오류의 문구다(그 표지 errDBClosed 는 내보내지 않는다).
+const sqlClosedText = "sql: database is closed"
 
 // connFault 는 Postgres 드라이버가 말하는 자리에서 받은 오류를 store 경계에서 옮긴다. SQLite 면 그대로 낸다.
 //

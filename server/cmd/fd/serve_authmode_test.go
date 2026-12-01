@@ -15,6 +15,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/store/storetest"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // TestServeKeepsTheAccountsStageAcrossRestarts 는 runServe 의 배선이다(결정 D2): FD_AUTH=accounts 로 뜬 기동이 포트를 연 뒤 원장에
@@ -22,10 +23,7 @@ import (
 // 기동만 통과해 되돌리기 표지를 남긴다. 그 뒤의 빈 FD_AUTH 는 지금 동작이다. 순수 판정만 재면 runServe 가 그것을 안 불러도 초록이다.
 func TestServeKeepsTheAccountsStageAcrossRestarts(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "fd.db")
-	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
+	dbPath := freshstore.NewPostgres(t) // 운영과 같은 엔진의 지금 판 원장
 	listened := 0
 	prev := serveListen
 	serveListen = func(_ context.Context, addr string, _ *slog.Logger) (net.Listener, error) {
@@ -121,10 +119,11 @@ func serveOnce(t *testing.T, dbPath, fdAuth string, listen func(context.Context,
 	prev := serveListen
 	serveListen = listen
 	t.Cleanup(func() { serveListen = prev })
+	ledger := t.TempDir()
 	env := func(k string) (string, bool) {
 		switch k {
 		case "FD_LEDGER":
-			return filepath.Join(filepath.Dir(dbPath), "ledger"), true
+			return ledger, true
 		case "FD_TOKEN":
 			return "shared-for-bootstrap", true
 		case "FD_AUTH":
@@ -153,12 +152,9 @@ func lastAuthModeOf(t *testing.T, dbPath string) string {
 
 // TestServeWritesTheMarkerOnlyAfterTheBind 는 「표지는 포트를 연 뒤 적는다」의 배선이다: 포트를 못 연 accounts 기동은 원장의
 // 단계를 바꾸지 않는다. 표지 쓰기를 판정 바로 뒤(포트 앞)로 옮기면 빨갛다 - 같은 원장에 물린 포트로 뜨려던 둘째 기동이 표지를
-// 바꾸면, 다음 빈 FD_AUTH 재기동이 그것을 따른다. runServe 배선 시험은 SQLite 원장이다(표지 저장은 store 의 두 엔진 시험이 잰다).
+// 바꾸면, 다음 빈 FD_AUTH 재기동이 그것을 따른다. runServe 배선 시험은 운영과 같은 Postgres 원장이다(표지 저장은 store 시험이 잰다).
 func TestServeWritesTheMarkerOnlyAfterTheBind(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "fd.db")
-	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
+	dbPath := freshstore.NewPostgres(t)
 	refused := func(context.Context, string, *slog.Logger) (net.Listener, error) {
 		return nil, errors.New("address already in use")
 	}
@@ -171,10 +167,7 @@ func TestServeWritesTheMarkerOnlyAfterTheBind(t *testing.T) {
 // Store)가 쥐고 있으면 runServe 는 표지 판정 · 포트에 닿기 전에 선다 - 표지를 읽고 쓰는 사이에 다른 기동이 낄 틈이 없다. 쥔 쪽이
 // 놓으면 같은 기동이 뜬다.
 func TestServeRefusesASecondServerOnTheSameLedger(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "fd.db")
-	if err := store.Migrate(context.Background(), dbPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
+	dbPath := freshstore.NewPostgres(t)
 	prevWait := serveLockWait
 	serveLockWait = 100 * time.Millisecond
 	t.Cleanup(func() { serveLockWait = prevWait })

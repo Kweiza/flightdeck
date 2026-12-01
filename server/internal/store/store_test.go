@@ -17,11 +17,19 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 실물 SQLite 파일로 돌린다. 목(mock) 을 만들지 않는다 —
+// 실물 원장으로 돌린다. 목(mock) 을 만들지 않는다 —
 // 이 계층이 지키는 것의 대부분(트리거·부분 유니크 인덱스·FK·원자적 발번)이
 // **DB 엔진의 동작**이라, 흉내로 바꾸는 순간 시험이 사본을 단정하게 된다.
 
+// newStore 는 업무 시험의 원장이다: 지금 판의 빈 Postgres 시험 DB(newPGStore). 운영 원장이 Postgres 다.
 func newStore(t *testing.T) *Store {
+	t.Helper()
+	return newPGStore(t, lockTimeout)
+}
+
+// newSQLiteStore 는 지금 판의 빈 SQLite 파일 원장이다. **SQLite 실행 경로 자체를 재는 시험만** 쓴다(판올림 · pragma ·
+// 파일 잠금 · 역이관 · 두 엔진 맞대기의 SQLite 쪽) - 그 경로가 빠질 때 이 도우미도 그 시험들과 함께 빠진다.
+func newSQLiteStore(t *testing.T) *Store {
 	t.Helper()
 	// 로그를 버린다 — 마이그레이션 INFO 가 시험 출력을 덮는다.
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -233,7 +241,7 @@ func TestEmbeddedSchemaIsReal(t *testing.T) {
 }
 
 func TestOpenAppliesSchemaAndPragmas(t *testing.T) {
-	s := newStore(t)
+	s := newSQLiteStore(t)
 	ctx := context.Background()
 
 	var v int
@@ -1602,14 +1610,8 @@ func TestEventLedgerIsAppendOnly(t *testing.T) {
 func TestLogEventNeverPanicsAndWarnsOnFailure(t *testing.T) {
 	var buf strings.Builder
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	dbp := filepath.Join(t.TempDir(), "fd.db")
-	mustMigrate(t, dbp)
-	mustMigrate(t, dbp)
-	s, err := OpenWithLogger(dbp, log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := newStore(t)
+	s.log = log
 
 	// 직렬화 불가능한 payload → 기록 실패. 상위는 계속 돌아야 한다.
 	s.LogEvent(context.Background(), "x", "", "", make(chan int))

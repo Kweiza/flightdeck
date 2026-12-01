@@ -28,7 +28,7 @@ func bothEngines(t *testing.T, run func(t *testing.T, s *Store)) {
 // 다른 쪽에 되쓰는 왕복)이 쓴다. 엔진 목록은 여기 한 곳이다.
 func eachEngine(t *testing.T, run func(t *testing.T, open func(*testing.T) *Store)) {
 	t.Helper()
-	t.Run("sqlite", func(t *testing.T) { run(t, newStore) })
+	t.Run("sqlite", func(t *testing.T) { run(t, newSQLiteStore) })
 	t.Run("postgres", func(t *testing.T) {
 		run(t, func(t *testing.T) *Store { return newPGStore(t, lockTimeout) })
 	})

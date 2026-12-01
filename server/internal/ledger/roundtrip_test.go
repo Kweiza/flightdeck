@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"io"
-	"log/slog"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -16,6 +14,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/ledger"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // ★ 이 시험이 "무손실"의 유일한 증명이다.
@@ -23,17 +22,7 @@ import (
 // 이것이 없으면 이 저장소가 만든 것은 "복원해 본 적 없는 백업"이다.
 func TestLedgerSurvivesFullRoundTrip(t *testing.T) {
 	ctx := context.Background()
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	srcPath := filepath.Join(t.TempDir(), "src.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), srcPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	src, err := store.OpenWithLogger(srcPath, quiet)
-	if err != nil {
-		t.Fatalf("원본 DB 열기 실패: %v", err)
-	}
+	src, srcPath := openLedger(t)
 	seedLedgerFixture(t, src, srcPath)
 
 	want, err := src.ReadLedger(ctx)
@@ -92,16 +81,7 @@ func TestLedgerSurvivesFullRoundTrip(t *testing.T) {
 	// ★ 완전히 빈 DB 에 되쓴다. seed 를 부르지 않는다 — Task 10 이 폐포를 닫았으므로
 	//   machine·project·session 까지 원장이 다 갖고 와야 한다. 미리 심어 줘야 통과한다면
 	//   그것은 폐포가 안 닫힌 것이고, 이 시험의 존재 이유가 바로 그것을 잡는 것이다.
-	dstPath := filepath.Join(t.TempDir(), "dst.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dstPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	dst, err := store.OpenWithLogger(dstPath, quiet)
-	if err != nil {
-		t.Fatalf("복원 DB 열기 실패: %v", err)
-	}
-	defer dst.Close()
+	dst, _ := openLedger(t)
 
 	if err := dst.WriteLedger(ctx, got); err != nil {
 		t.Fatalf("빈 DB 되쓰기 실패 — 폐포가 안 닫혔다: %v", err)
@@ -116,39 +96,21 @@ func TestLedgerSurvivesFullRoundTrip(t *testing.T) {
 	}
 }
 
-// 복원한 DB 에서 전문검색이 실제로 동작하는지 본다.
-// judgment_fts 는 내보내지 않는데, 그것을 손실 0이라고 주장하는 근거가
-// "AFTER INSERT 트리거가 다시 채운다" 하나뿐이다 — 그 주장을 여기서 실측한다.
+// 복원한 DB 에서 검색이 실제로 동작하는지 본다.
+// 검색이 쓰는 색인(판단 제목 · 본문의 낱말 색인)은 원장에 안 싣는다 - 그것을 손실 0이라고 주장하는 근거가
+// "되쓴 판단 행에서 색인이 다시 선다" 하나뿐이다 — 그 주장을 여기서 실측한다.
 func TestRestoredDBHasWorkingFullTextSearch(t *testing.T) {
 	ctx := context.Background()
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	dbp1 := filepath.Join(t.TempDir(), "src.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbp1, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	src, err := store.OpenWithLogger(dbp1, quiet)
-	if err != nil {
-		t.Fatalf("원본 열기 실패: %v", err)
-	}
-	seedLedgerFixture(t, src, dbp1)
+	src, srcPath := openLedger(t)
+	seedLedgerFixture(t, src, srcPath)
 	dump, err := src.ReadLedger(ctx)
 	if err != nil {
 		t.Fatalf("원장 읽기 실패: %v", err)
 	}
 	src.Close()
 
-	dbp2 := filepath.Join(t.TempDir(), "dst.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbp2, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	dst, err := store.OpenWithLogger(dbp2, quiet)
-	if err != nil {
-		t.Fatalf("복원 DB 열기 실패: %v", err)
-	}
-	defer dst.Close()
+	dst, _ := openLedger(t)
 	// 여기도 seed 를 안 부른다 — 폐포가 닫혔으므로 원장만으로 복원된다.
 	if err := dst.WriteLedger(ctx, dump); err != nil {
 		t.Fatalf("WriteLedger 실패: %v", err)
@@ -159,8 +121,14 @@ func TestRestoredDBHasWorkingFullTextSearch(t *testing.T) {
 		t.Fatalf("복원본 검색 실패: %v", err)
 	}
 	if len(hits) == 0 {
-		t.Fatal("복원 후 전문검색이 아무것도 못 찾는다 — judgment_fts 가 안 채워졌다")
+		t.Fatal("복원 후 검색이 아무것도 못 찾는다 — 되쓴 판단에서 색인이 안 섰다")
 	}
+}
+
+// openLedger 는 지금 판의 빈 원장(운영 원장과 같은 Postgres)을 열고 그 접속 URL 을 함께 낸다. 시험이 끝나면 닫는다.
+func openLedger(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	return freshstore.OpenOn(t, freshstore.Postgres, nil)
 }
 
 // anyJudgmentHasSession 은 SessionID 가 채워진(NULL 이 아닌) 판단이 하나라도 있는지 본다.
@@ -340,10 +308,10 @@ const (
 // seedIncrementColumns 는 증분이 폐포 표에 더한 nullable 칸을 채운다: 계정 표와 증분 020 의 칸(기기 · 세션의 계정, 판단의
 // 작성자 · 갈래), 그리고 그 전 증분의 칸(project.pinned_at · archived_at, session.harness, judgment_link.target_project). 020 의
 // 칸을 쓰는 저장 계층이 아직 없어(store/account.go 머리말) 원장 파일에 SQL 로 바로 쓴다 - 옛 칸도 같은 자리에서 채워 이 관문의
-// 입력을 한 곳에 둔다. 판단은 추가 전용이라 칸을 채운 새 행을 넣는다.
+// 입력을 한 곳에 둔다. 판단은 추가 전용이라 칸을 채운 새 행을 넣는다. path 는 원장의 접속 URL 이다(openLedger).
 func seedIncrementColumns(t *testing.T, path string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("pgx", path)
 	if err != nil {
 		t.Fatalf("원장 파일 열기 실패: %v", err)
 	}
@@ -386,23 +354,12 @@ func seedIncrementColumns(t *testing.T, path string) {
 // 손으로 적으면 새 nullable 컬럼이 조용해지고, 실제로 이 축을 처방한 항목 본문이 "여섯"을
 // 적었는데 실측하면 **열하나**였다.
 //
-// ★ 스키마는 증분까지 올린 원장의 카탈로그다(PRAGMA table_info). schema.sql 은 판 1 의 글이라 증분이 더한 표 · 칸
+// ★ 스키마는 증분까지 올린 원장의 카탈로그다(pg_attribute). 기준선 글만 읽으면 증분이 더한 표 · 칸
 // (account, judgment.author 같은 것)이 거기 없다 - 글을 읽으면 증분이 더한 nullable 칸이 이 관문을 말없이 지나간다.
 // 원장이 일부러 안 싣는 비밀 칸(store.LedgerSecretColumns)은 뺀다.
 func TestRoundTripFixtureExercisesEveryNullableColumn(t *testing.T) {
 	ctx := context.Background()
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	srcPath := filepath.Join(t.TempDir(), "src.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), srcPath, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	src, err := store.OpenWithLogger(srcPath, quiet)
-	if err != nil {
-		t.Fatalf("원본 DB 열기 실패: %v", err)
-	}
-	defer src.Close()
+	src, srcPath := openLedger(t)
 	seedLedgerFixture(t, src, srcPath)
 
 	want, err := src.ReadLedger(ctx)
@@ -471,16 +428,19 @@ func assertSomeRowCarries(t *testing.T, table, col string, slice any) {
 		"넣거나, 읽기가 정말 이 컬럼을 버리고 있는지 확인해라.", table, col)
 }
 
-// liveNullableColumns 는 path 원장의 표 하나에서 NULL 이 될 수 있는 칸을 선언 순서로 낸다(기본키 · NOT NULL 은 빠진다).
-// 원장이 일부러 안 싣는 비밀 칸도 뺀다.
+// liveNullableColumns 는 path 원장(접속 URL)의 표 하나에서 NULL 이 될 수 있는 칸을 선언 순서로 낸다(기본키 · NOT NULL 은
+// 빠진다). 원장이 일부러 안 싣는 비밀 칸도 뺀다.
 func liveNullableColumns(t *testing.T, path, table string) []string {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("pgx", path)
 	if err != nil {
-		t.Fatalf("원장 파일 열기 실패: %v", err)
+		t.Fatalf("원장 열기 실패: %v", err)
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT name, "notnull", pk FROM pragma_table_info(?) ORDER BY cid`, table)
+	rows, err := db.Query(`SELECT a.attname, a.attnotnull, COALESCE(a.attnum = ANY(i.indkey), false)
+		FROM pg_attribute a LEFT JOIN pg_index i ON i.indrelid = a.attrelid AND i.indisprimary
+		WHERE a.attrelid = to_regclass('public.' || quote_ident($1)) AND a.attnum > 0 AND NOT a.attisdropped
+		ORDER BY a.attnum`, table)
 	if err != nil {
 		t.Fatalf("%s 칸 목록 조회 실패: %v", table, err)
 	}
@@ -493,12 +453,12 @@ func liveNullableColumns(t *testing.T, path, table string) []string {
 	n := 0
 	for rows.Next() {
 		var name string
-		var notNull, pk int
+		var notNull, pk bool
 		if err := rows.Scan(&name, &notNull, &pk); err != nil {
 			t.Fatalf("%s 칸 목록 해석 실패: %v", table, err)
 		}
 		n++
-		if notNull == 0 && pk == 0 && !secret[table+"."+name] {
+		if !notNull && !pk && !secret[table+"."+name] {
 			out = append(out, name)
 		}
 	}

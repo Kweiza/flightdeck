@@ -161,7 +161,7 @@ func TestEventKeysOverTheCapAreRefusedOnBothEngines(t *testing.T) {
 
 // 관문은 Postgres 만 잰다 - SQLite 의 B-tree 는 상한이 없어 같은 행으로 판을 올린다.
 func TestKeyLimitGateIsPostgresOnly(t *testing.T) {
-	s := newStore(t)
+	s := newSQLiteStore(t)
 	if _, err := s.db.ExecContext(context.Background(), `INSERT INTO event(at, project, kind, payload) VALUES ('a', ?, 'k', '{}')`,
 		incompressible(6, 2800)); err != nil {
 		t.Fatal(err)

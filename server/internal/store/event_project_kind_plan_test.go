@@ -259,7 +259,7 @@ func TestEventPlanStatementsHoldTheirPlan(t *testing.T) {
 	})
 
 	t.Run("sqlite", func(t *testing.T) {
-		s := newStore(t)
+		s := newSQLiteStore(t)
 		for _, st := range eventPlanStatements {
 			t.Run(st.name, func(t *testing.T) {
 				rows, err := s.db.raw.Query("EXPLAIN QUERY PLAN "+st.sql, st.liteArgs...)

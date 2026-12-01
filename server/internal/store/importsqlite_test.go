@@ -646,7 +646,7 @@ func TestImportSQLiteDoesNotCommitWithoutTheRecord(t *testing.T) {
 // 의 U+0000 은 앞 판 서버가 쓴 꼴이다(지금 서버는 원장 칸 관문이 그 글을 `\x00` 표기로 옮겨 쓴다).
 func TestImportSQLiteKeepsTheLabelEventInStepWithTheItem(t *testing.T) {
 	ctx := context.Background()
-	s := newStore(t)
+	s := newSQLiteStore(t)
 	seed(t, s, "p")
 	sess := mustSession(t, s, "p", "cc")
 	if err := s.AddItem(ctx, model.Item{Project: "p", ID: "it", Title: "제목", Labels: []string{`\x00z`}}); err != nil {

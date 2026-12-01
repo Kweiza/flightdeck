@@ -212,7 +212,7 @@ func (e *env) assertNoSecretInLogs(secrets ...string) {
 // TestAccountScreensRefuseDeviceBearerAndMembers 는 관리 화면 · 기기 승인 화면이 화면 세션 계정만 받는지 본다 - 관리자 계정의 기기
 // 토큰은 403(초대 0건), 멤버의 관리 쓰기는 403, 자격증명 없음은 401 로그인 폼이다.
 func TestAccountScreensRefuseDeviceBearerAndMembers(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	dev := bearer(e.device("m-admin", e.admin.AccountID))
 	for _, path := range []string{AdminPath, DeviceVerifyPath} {
 		if w := e.page(path, "", dev); w.Code != http.StatusForbidden {
@@ -247,7 +247,7 @@ func TestAccountScreensRefuseDeviceBearerAndMembers(t *testing.T) {
 
 // TestAdminReplayAfterDemotionIsRefused 는 관리자일 때 받은 성공을 강등 뒤 같은 키로 재생하지 못하는지, 강등 뒤 새 쓰기도 0건인지 본다.
 func TestAdminReplayAfterDemotionIsRefused(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	deputyCookie, _ := e.signup(e.invite(auth.RoleAdmin), "deputy", "")
 	kimCookie, _ := e.signup(e.invite(auth.RoleMember), "kim", "")
 	_ = kimCookie
@@ -370,7 +370,7 @@ func grantedSession(w *httptest.ResponseRecorder) string {
 
 // TestDeviceApproveScreen 은 계정 화면 세션이 사람 코드를 보고(미리보기) 승인하는지, 없는 코드는 같은 화면의 거절인지 본다.
 func TestDeviceApproveScreen(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	kimCookie, _ := e.signup(e.invite(auth.RoleMember), "kim", "")
 	code := e.do(http.MethodPost, DeviceCodePath, map[string]any{"name": "desk"})
 	var dc struct {
@@ -410,7 +410,7 @@ func TestDeviceApproveScreen(t *testing.T) {
 
 // TestAdminRevokeInviteIsNotFoundOrIdempotent 는 없는 초대 거두기는 404, 두 번째 거두기는 아무것도 안 바꾸는 성공인지 본다.
 func TestAdminRevokeInviteIsNotFoundOrIdempotent(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	if w := e.form("/actions/admin/invite-revoke", url.Values{"id": {"nope"}}, e.adminCookie); w.Code != http.StatusNotFound {
 		t.Fatalf("없는 초대 거두기 %d %s", w.Code, w.Body.String())
 	}
@@ -444,7 +444,7 @@ func TestAdminRevokeInviteIsNotFoundOrIdempotent(t *testing.T) {
 // 대상 버킷은 선착순이 아니다 - 한 주소가 남의 로그인 이름으로 버킷을 다 비워도 주인의 다른 주소는 몫으로 통과하고, 몫 전체가 바닥나면
 // 그때 막힌다(fairPool).
 func TestPasswordAttemptLimitsPerRequesterAndTarget(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	try := func(remote, login string) int {
 		r := loginPost(t, "/login", url.Values{"login": {login}, "password": {"wrong password!"}, "next": {"/"}})
 		r.RemoteAddr = remote
@@ -615,7 +615,7 @@ func TestAttemptTargetShareKeepsTheOwnerIn(t *testing.T) {
 // 쪽도 한도를 쓰고, 그 뒤의 멀쩡한 시도는 429 다. 앞선 판은 파싱이 먼저라 깨진 본문이 한도에 안 걸렸다. 본문 상한(MaxBodyBytes)을
 // 넘은 폼도 「폼을 못 읽었다」 거절이고 같은 한도를 쓴다.
 func TestLoginCountsMalformedBodiesBeforeParsing(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	post := func(body string) int {
 		r := loginPost(t, "/login", nil)
 		r.Body = io.NopCloser(strings.NewReader(body))
@@ -738,7 +738,7 @@ func TestRedactTokensMasksEveryKind(t *testing.T) {
 // TestAdminWriteReplayRechecksTheAdmin 는 화면 밖의 관리자 쓰기(REST 계정 끄기)와 남의 기기 철회도 강등 뒤 같은 키의 재생이 옛 성공을
 // 못 받는지 본다(ReplayRule · replayAuthorized).
 func TestAdminWriteReplayRechecksTheAdmin(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	deputyCookie, _ := e.signup(e.invite(auth.RoleAdmin), "deputy", "")
 	e.signup(e.invite(auth.RoleMember), "kim", "")
 	kim := e.accountID("kim")
@@ -784,7 +784,7 @@ func TestAdminWriteReplayRechecksTheAdmin(t *testing.T) {
 // TestDeviceOwnerReplayReadsTheIDLikeTheMux 는 자기 기기 철회의 재생이 고정 마디가 이스케이프된 경로에서도 mux 가 준 그 id 로 주인을
 // 재는지 본다 - 접두 글자로 잘라 내면 엉뚱한 id 로 주인이 비어 자기 기기의 재시도가 403 이 된다.
 func TestDeviceOwnerReplayReadsTheIDLikeTheMux(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	e.signup(e.invite(auth.RoleMember), "kim", "")
 	kim := e.accountID("kim")
 	dev := bearer(e.device("m-kim", kim))
@@ -816,7 +816,7 @@ func TestDeviceOwnerReplayReadsTheIDLikeTheMux(t *testing.T) {
 // TestReplayRuleNamesRegisteredRoutes 는 재생의 인가 갈래가 mux 가 실제로 고르는 패턴으로 갈리는지 본다 - 패턴 글자가 등록 글자와
 // 어긋나면 그 쓰기의 재검사가 조용히 빠진다. %2F 를 품은 id 도 라우터가 고른 동작 그대로 갈린다.
 func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	for _, c := range []struct {
 		method, target string
 		want           replayRule
@@ -865,7 +865,7 @@ func TestRecordedResponseKeepsTheRedirect(t *testing.T) {
 // TestSecretPathsAreGuardedOutermost 는 토큰을 싣는 경로의 응답이 앞 층의 거절에도 비밀 머리를 달고, 정규화 안 된 꼴은 mux 의
 // 리다이렉트(Location 에 토큰) 대신 404 인지, 세션 이전 경로가 토큰 한 마디뿐인지 본다.
 func TestSecretPathsAreGuardedOutermost(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	tok := e.invite(auth.RoleMember)
 	// 토큰 한 마디보다 깊은 꼴(`/invite/<토큰>/x`)도 404 다 - 그 경로는 인증 게이트의 401 로그인 폼에 닿고, 폼의 next 와 로그인 뒤
 	// 303 Location 이 토큰을 되비춘다. 본문에도 토큰이 없어야 한다.
@@ -912,7 +912,7 @@ func TestSecretPathsAreGuardedOutermost(t *testing.T) {
 
 // TestAdminDisableNeedsAnExplicitValue 는 끄기 폼에 값이 없거나 다른 값이면 켜기로 읽지 않고 거절하는지 본다.
 func TestAdminDisableNeedsAnExplicitValue(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	e.signup(e.invite(auth.RoleMember), "kim", "")
 	kim := e.accountID("kim")
 	if w := e.form("/actions/admin/account-disable", url.Values{"id": {kim}, "disabled": {"1"}}, e.adminCookie); w.Code != http.StatusSeeOther {
@@ -931,7 +931,7 @@ func TestAdminDisableNeedsAnExplicitValue(t *testing.T) {
 // TestInviteLinkHasItsOwnAttemptLimit 는 같은 링크를 주소를 바꿔 가며 두드려도 링크마다 한도가 서는지 본다(LinkTarget). 대상 겹은
 // 선착순이 아니라 버킷이 바닥나면 주소마다 몫이 있다 - 링크 하나의 통과는 버킷 + 몫 전체를 못 넘는다.
 func TestInviteLinkHasItsOwnAttemptLimit(t *testing.T) {
-	e := newAccountEnv(t, freshstore.SQLite)
+	e := newAccountEnv(t, freshstore.Postgres)
 	tok := e.invite(auth.RoleMember)
 	refused, tries := 0, attemptTargetBurst+attemptTargetShareTotalBurst+1
 	for i := 0; i < tries; i++ {
