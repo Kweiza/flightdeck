@@ -1,30 +1,115 @@
-# flightdeck — 서비스 2개(적용 one-shot + 서버), 러너 0, 시크릿 0(설계 「배치」 절의 Tier A). 원장은 SQLite 파일 하나다.
-#   Postgres 원장(db · 접속 계정 · 매일 덤프)은 덮개 파일 compose.postgres.yaml 을 **얹을 때만** 켜진다 - 이 파일 하나로 도는
-#   기본 `up` 은 그 파일의 어느 줄도 안 읽는다. 고르는 법과 까닭은 그 파일의 머리말, 옮기는 절차는 README 「업그레이드: SQLite 원장을 Postgres 로」.
+# flightdeck — 원장은 Postgres 다. 서비스 다섯: db(Postgres 17) → migrate(스키마 · 초사용자) → db-roles(접속 계정) → flightdeck(서버 ·
+#   앱 계정) · db-backup(매일 덤프). 설계 「배치」 절.
+#
+# ★ **준비가 먼저다**(한 번 - README 「Postgres 로 띄우기」): 선택 파일 /etc/flightdeck/compose.env · 볼륨 둘 · pgpass 두 파일 ·
+#   덤프 자리. 준비 전의 `up` 은 아래 시크릿 · 덤프 자리 · external 볼륨에서 **설정 해석 단계에서 선다** - compose 는 설정이 안
+#   서면 컨테이너를 하나도 안 바꾸므로, 떠 있던 서버는 그대로 돈다.
+# ★ **SQLite 원장은 이 판부터 열지 않는다.** migrate · 서버가 원장 관문에서 선다(SQLite 파일은 열지도 새로 만들지도 않는다).
+#   /data(~/.flightdeck)에 이관 표지 없는 fd.db 가 남아 있으면 migrate 가 거절한다 - 이관 판까지만 까는 `--to 22` 는 받는다.
+#   옮기는 절차는 README 「업그레이드: SQLite 원장을 Postgres 로」.
+# ★ **compose.postgres.yaml 은 빈 덮개다.** 옛 선택 파일의 `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` 이 그대로 풀리게
+#   남긴다. 그 줄은 **계속 둔다** - 지우면 같은 선택 파일을 읽는 옛 판 설치본(되돌리기 배포)이 SQLite 배치를 고른다. 렌더는
+#   이 파일 하나 = 빈 덮개를 얹은 것 = 옛 판의 이 파일 + 덮개다(시험 TestComposeBaseIsTheOldPostgresLayer).
 #
 # ★ **두 단계인 이유**(2026-08-23, 설계 §7 처방 ①). 그전까지 스키마 적용은 store.Open() 안,
 #   곧 `fd serve` 기동 경로에 있었다. 그래서 나쁜 증분은 "서버가 안 뜬다"로 나타났고
 #   restart 정책이 그것을 무한히 되풀이했다 — §7 이 크래시루프라 부른 모양이다. 이제 적용은
 #   아래 migrate 단계에서만 일어나고, 서버는 그것이 **성공으로 끝난 뒤에만** 뜬다.
-#   적용이 실패하면 서버는 아예 안 뜨고 `docker compose logs migrate` 에 사유가 남으며,
-#   되돌리기는 `fd migrate --rollback` 이다.
+#   적용이 실패하면 서버는 아예 안 뜨고 `docker compose logs migrate` 에 사유가 남는다.
 #
-# 띄우는 법:  FD_TOKEN="$(cat ~/.flightdeck/token)" docker compose up -d --build   (토큰 파일은 README 「빠른 시작」이 만든다)
+# 띄우는 법:  README 「빠른 시작」(선택 파일을 COMPOSE_ENV_FILES 로 주고 서버 토큰을 실어 `up -d --build`)
 # 보는 법:    http://<서버머신>:7420   (FD_PUBLISH_ADDR 로 게시를 루프백에 묶었으면 그 호스트의 프록시 주소로)
 # 세션 쪽:    export FD_URL=https://<서버머신>:7420   (원격은 https - 토큰은 평문 http 로 루프백 밖에 안 나간다)
 #
-# ★ **되돌리는 법(컨테이너)**. 적용이 깨져 서버가 안 뜨면 사유는 `docker compose logs migrate`
-#   에 있고, 그 줄이 백업 파일명까지 적는다. 되돌리기는:
+# ★ **되돌리는 법(컨테이너)**. 판올림이 깨져 서버가 안 뜨면 사유는 `docker compose logs migrate` 에 있다. 되돌리기는
 #
-#     docker compose run --rm --no-deps migrate migrate --db /data/fd.db --rollback
+#     docker compose run --rm --no-deps migrate migrate --rollback
 #
+#   이 판올림 전 덤프를 고르고 복원 스크립트를 낸다(살아 있는 DB 를 덮지 않는다 - 서버를 멈추고 사람이 돌린다).
 #   ★★ `migrate` 가 **두 번** 나오는 것이 오타가 아니다. 앞은 서비스 이름이고 뒤는
 #      서브커맨드다. 그리고 뒤에 `fd` 를 적으면 안 된다 — ENTRYPOINT 가 이미 그 바이너리라
 #      `fd fd migrate …` 가 되어 `모르는 명령: fd` 로 죽는다(2026-08-23 실기동에서 확인).
 #      `--no-deps` 가 없으면 compose 가 이 서비스를 띄우기 전에 의존을 먼저 풀려 든다.
+#
+# ★ **선택 파일은 서버 마운트 밖에 둔다**(/etc/flightdeck). 서버는 /data(~/.flightdeck)에 쓰고 FD_REPOS(기본 홈 전체)를 읽는다 -
+#   그 안에 두면 서버가 바꾼 덮개 · 시크릿 자리를 다음 갱신(사람이, 때로 root 로 돌린다)이 믿는다. 옛 자리(~/.flightdeck/compose.env)에
+#   파일이 남아 있으면 fd setup 의 기동 · fd-update · README 의 fdc 가 처방을 내고 멈춘다. 그 파일은 대조가 맞은 뒤에 켜고
+#   (compose.env.off → compose.env)(README 「업그레이드: SQLite 원장을 Postgres 로」).
+#
+# ★ **시크릿은 접속 계정 둘의 pgpass 파일뿐이다.** 초사용자(postgres)는 비밀번호가 없다: 아무도 모르는 난수로 만들고(아래 db
+#   의 POSTGRES_PASSWORD_FILE), 접속 규칙(deploy/pg_hba.conf)이 그 TCP 접속을 IPv4 · IPv6 모두 거절한다. 소켓 볼륨(pgrun)을 붙인
+#   관리 컨테이너(migrate · db-roles)만 소켓의 trust 로 붙는다. 서버와 매일 덤프는 그 볼륨이 없다.
+#
+# ★ **판 디렉토리를 붙이지 않는다.** db · db-roles · db-backup 은 Postgres 이미지(deploy/Dockerfile - postgres:17 에 접속 규칙 ·
+#   계정 스크립트 · 덤프 스크립트를 굽는다) 하나로 돈다. compose 를 부르는 디렉토리는 플러그인 설치본의 판 디렉토리라 정리로
+#   지워질 수 있는데, restart: unless-stopped 인 db · db-backup 이 거기서 bind 하면 재부팅 · 크래시 뒤 다시 뜨지 못한다. 이미지는
+#   그 컨테이너가 붙드는 동안 남는다. 시험(TestComposeServicesDoNotBindThePluginDirectory)이 렌더한 마운트를 잰다.
+#
+# ★ **이름과 덤프 자리는 배포마다 따로다.** db 컨테이너와 두 볼륨의 이름은 배포 이름 FD_PG_INSTANCE(기본 flightdeck) 하나에서
+#   나오고, 덤프 자리 FD_BACKUP_HOST 는 기본값이 없다. 같은 소켓 볼륨을 쓰는 다른 프로젝트(예행 · 시험)의 migrate 는 이 원장
+#   클러스터에 초사용자로 붙는다 - 예행은 다른 Docker 환경에서, 그래도 다른 FD_PG_INSTANCE · FD_BACKUP_HOST 로 한다(README
+#   「업그레이드: SQLite 원장을 Postgres 로」의 예행). 어느 원장인지를 정하는 FD_PG_INSTANCE · FD_PG_DATABASE 는 선택 파일에만
+#   적는다 - compose 는 셸 값을 env 파일보다 먼저 써서, 그 값이 빠진 새 셸은 다른 볼륨(빈 원장)을 고른다. 셸이 주면 기동 · 갱신 ·
+#   fdc 의 관문이 선다(README 「Postgres 로 띄우기」).
 
 services:
-  # ★ 적용 단계. **이 서비스만 스키마를 바꾼다.**
+  # ★ 원장 DB. 포트를 내지 않는다 - compose 망 안의 서비스만 `db:5432` 로 닿는다.
+  #
+  # ★ container_name 을 고정한다(배포 이름에서). 데이터 볼륨(pgdata)이 프로젝트 밖의 고정 이름이라, 옛 판 자리를 안 내리고 새 판
+  #   자리에서 `up` 하면 같은 데이터 디렉토리에 postmaster 가 둘 뜬다 - 컨테이너마다 PID 이름공간이 달라 postmaster.pid 가 그것을
+  #   못 막고 원장이 깨진다. 이름이 같으면 둘째가 이름 충돌로 선다. 컨테이너 이름과 두 볼륨 이름이 FD_PG_INSTANCE 하나에서
+  #   나오므로, 하나만 바꿔 이름이 다른 둘이 한 볼륨에 붙는 일이 없다.
+  db:
+    build:
+      context: ./deploy
+    image: flightdeck-pg:local
+    container_name: ${FD_PG_INSTANCE:-flightdeck}-db
+    # ★ **접속 규칙은 deploy/pg_hba.conf 하나다**(hba_file). 이미지에 0644 로 구워져 있다(deploy/Dockerfile - 판 디렉토리를 bind
+    #   하지 않는다, 머리말). 데이터 볼륨 안의 pg_hba.conf(첫 초기화의 initdb 인자와 이미지 진입점이 쓴 것)는 읽지 않는다 - initdb
+    #   인자는 기존 볼륨에 다시 먹지 않으므로, 볼륨 안 파일에 기대면 그 볼륨을 처음 만든 날의 규칙으로 뜬다. 이 줄은 기동마다 먹어
+    #   이미 있는 볼륨도 같은 규칙이다.
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/fd_hba.conf"]
+    restart: unless-stopped
+    # 끝내기 검사점(checkpoint)을 기다린다. 기본 10초를 넘기면 SIGKILL 이고, 다음 기동이 WAL 되감기(복구)부터 한다.
+    stop_grace_period: 1m
+    environment:
+      POSTGRES_DB: "${FD_PG_DATABASE:-flightdeck}"
+      # ★ 초사용자의 비밀번호는 커널이 읽을 때마다 새로 내는 난수다. 이미지의 진입점이 첫 초기화 때 한 번 읽고 버린다 -
+      #   어디에도 안 적히고 아무도 모른다. 관리 작업은 소켓으로 한다(머리말).
+      POSTGRES_PASSWORD_FILE: /proc/sys/kernel/random/uuid
+      # ★ 로케일을 박는다(재설계 스펙의 DB 만들기 절, compose.test.yaml 의 pg-test 와 같은 인자에 인증 둘을 더한다).
+      #   - builtin C.UTF-8: 정렬이 코드포인트 순이라 SQLite 의 BINARY 와 같은 ORDER BY 를 낸다.
+      #   - --lc-ctype=C.UTF-8: pg_trgm 은 datctype(libc)으로 글자를 가른다. `C` 면 한글 trigram 이 0개라 판단 검색이 말없이
+      #     0건이 된다. 이미지의 LANG(en_US.utf8)에 기대지 않는다. 서버가 기동 때 datlocale · datcollate · datctype ·
+      #     show_trgm 을 잰다(`/healthz` 의 db_locale_ok).
+      #   - --auth-local=trust · --auth-host=scram-sha-256: 볼륨 안 pg_hba.conf 의 기본값이다. 이 compose 는 그 파일을 안
+      #     읽지만(위 command 의 hba_file), 이 볼륨을 다른 길로 띄우는 날 initdb 기본값(trust)이면 127.0.0.1 이 비밀번호 없이
+      #     열린다.
+      #   initdb 인자라 **첫 초기화 때만** 먹는다. 이미 있는 볼륨의 로케일은 이 줄을 고쳐도 안 바뀐다.
+      POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8 --lc-collate=C.UTF-8 --lc-ctype=C.UTF-8 -E UTF8 --auth-local=trust --auth-host=scram-sha-256"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - pgrun:/var/run/postgresql
+    healthcheck:
+      # ★ TCP(127.0.0.1)로 잰다. 첫 초기화 동안 진입점이 띄우는 임시 서버는 소켓만 듣는다 - 소켓으로 재면 초기화가 끝나기
+      #   전에 healthy 가 되어 migrate 가 임시 서버에 붙는다. pg_isready 는 인증 요청까지만 보고 로그인하지 않는다.
+      # ★ 서버 계정 이름으로 잰다 - 서버가 타는 줄(SCRAM)에서 비밀번호 요청을 받고 끊으므로 로그에 아무것도 안 남는다. 초사용자로
+      #   재도 판정은 같지만(pg_isready 는 거절도 「떠 있다」로 친다) 접속 규칙이 거절하며 10초마다 FATAL 줄을 남긴다.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${FD_PG_SERVER_USER:-fd_server}", "-d", "${FD_PG_DATABASE:-flightdeck}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 2m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # ★ 이전 실행기이자 **관리 컨테이너**다. 초사용자로 소켓에 붙는다 - 빈 DB 의 준비(역할 · 스키마 public 권한 · pg_trgm)는
+  #   초사용자만 한다(server/internal/store/pg/bootstrap.sql 머리말). 손으로 돌리는 관리 명령(import-sqlite · export-sqlite ·
+  #   verify · 되돌리기 · 되살리기 · psql)도 이 서비스로 한다: 원장(/data), 덤프 자리(/backups), psql · pg_dump · pg_restore
+  #   (이미지의 postgresql17-client)가 다 여기 있다.
   #
   # ★ restart: "no" 다. one-shot 은 끝나는 것이 정상이고, 재시작 정책을 걸면 성공한 적용을
   #   무한히 다시 돌린다(멱등이라 해가 없지만, 그 로그가 "무언가 반복 실패 중"으로 읽힌다).
@@ -33,7 +118,11 @@ services:
   #   다음 `up` 이 이름 충돌로 멈춘다 — 갱신 경로가 정확히 그때 막힌다.
   #
   # ★ 저장소 마운트가 없다. 이 단계는 git 을 안 읽는다 — 스키마만 만진다.
+  #
   migrate:
+    depends_on:
+      db:
+        condition: service_healthy
     build:
       context: ./server
       dockerfile: Dockerfile
@@ -44,28 +133,86 @@ services:
     #   인자 파서에게 첫 낱말은 서브커맨드라 `모르는 명령: /usr/local/bin/fd` 로 exit 2 다.
     #   그러면 아래 `service_completed_successfully` 가 제 일을 해서 **서버가 아예 안 뜬다**.
     #   2026-08-23 실기동에서 그렇게 죽는 것을 봤다 — 텍스트 관문은 그때도 초록이었다.
-    command: ["migrate", "--db", "/data/fd.db"]
+    # ★ `--db` 를 안 준다 - 원장은 아래 FD_DB 다. /data 는 원장 관문이 이관 안 된 SQLite 원장(/data/fd.db)을 재는 자리이자
+    #   import-sqlite 의 원본 자리다.
+    command: ["migrate"]
     restart: "no"
     # 서버와 **같은 uid** 로 돈다. 다르면 이 단계가 만든 파일을 서버가 못 쓴다.
     user: "${FD_UID:-1000}:${FD_GID:-1000}"
     volumes:
       - ~/.flightdeck:/data
+      - pgrun:/var/run/postgresql
+      # 판올림 전 덤프 자리(FD_BACKUP_DIR). 매일 덤프와 같은 호스트 자리의 뿌리다 - 매일 덤프는 그 아래 daily/ 를 쓴다.
+      # 기본값이 없다(아래 db-backup 의 ★).
+      - ${FD_BACKUP_HOST:?덤프 자리 - 서버 마운트(FD_REPOS 기본 홈 전체 · ~/.flightdeck) 밖에 미리 만든다(README 「Postgres 로 띄우기」)}:/backups
     environment:
       FD_LOG: "${FD_LOG:-info}"
       # 판올림 전 덤프의 기한. db-backup 과 같은 설정 하나라 .env 의 값이 두 서비스에 같이 간다.
       FD_DUMP_TIMEOUT: "${FD_DUMP_TIMEOUT:-}"
+      FD_DB: "postgres://postgres@/${FD_PG_DATABASE:-flightdeck}?host=/var/run/postgresql"
+      FD_BACKUP_DIR: /backups
+      # psql · pg_restore 와 되돌리기 스크립트(`fd migrate --rollback` 이 내는 것)가 읽는 libpq 접속.
+      PGHOST: /var/run/postgresql
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGDATABASE: "${FD_PG_DATABASE:-flightdeck}"
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "5"
 
+  # ★ 접속 계정을 맞추는 one-shot(deploy/db-roles.sh - 이미지에 구워져 있다). 스키마를 올린 뒤, 서버와 매일 덤프가 뜨기 전에 돈다.
+  #   서버 계정(FD_PG_SERVER_USER)은 fd_app 의 구성원, 덤프 계정(FD_PG_BACKUP_USER)은 pg_read_all_data 의 구성원이고, 둘 다
+  #   특권 속성이 없다. 없으면 만들고, 있으면 속성 · 구성원 자격을 재어 어긋나면 고치지 않고 멈춘다(누가 왜 그렇게 만들었는지는
+  #   사람이 본다). 비밀번호는 돌 때마다 pgpass 파일의 값으로 둔다. 바꾸는 법: 두 파일을 **제자리에서** 고치고(새 파일로 바꿔
+  #   끼우면 붙어 있는 컨테이너에서 그 파일이 사라진다) `docker compose up -d --force-recreate --no-deps db-roles flightdeck
+  #   db-backup`. 서버는 기동 때 한 번 읽으므로 다시 만들어야 새 값으로 붙는다.
+  db-roles:
+    build:
+      context: ./deploy
+    image: flightdeck-pg:local
+    restart: "no"
+    user: "${FD_UID:-1000}:${FD_GID:-1000}"
+    entrypoint: ["sh", "/usr/local/bin/fd-db-roles"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - pgrun:/var/run/postgresql
+    secrets:
+      - fd_pg_server_pgpass
+      - fd_pg_backup_pgpass
+    environment:
+      PGHOST: /var/run/postgresql
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGDATABASE: "${FD_PG_DATABASE:-flightdeck}"
+      FD_PG_SERVER_USER: "${FD_PG_SERVER_USER:-fd_server}"
+      FD_PG_BACKUP_USER: "${FD_PG_BACKUP_USER:-fd_backup}"
+      FD_PG_SERVER_PGPASS: /run/secrets/fd_pg_server_pgpass
+      FD_PG_BACKUP_PGPASS: /run/secrets/fd_pg_backup_pgpass
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # ★ 서버는 앱 계정으로 TCP 에 붙는다. 소켓 볼륨과 덤프 자리를 안 붙인다 - 서버는 초사용자로도, 덤프 계정으로도 못 붙는다.
+  #   비밀번호는 pgpass 시크릿 파일로만 받는다(pgx 가 PGPASSFILE 을 읽는다). 환경 변수 · URL 에 싣지 않는다 - docker inspect 에
+  #   보인다.
   flightdeck:
     # ★ **service_completed_successfully 다.** 그냥 depends_on 은 "시작됐다"까지만 보므로
     #   적용이 실패해도 서버가 뜬다 — 그러면 이 단계를 둔 의미가 통째로 사라진다.
     depends_on:
       migrate:
         condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      db-roles:
+        condition: service_completed_successfully
+    secrets:
+      - fd_pg_server_pgpass
     build:
       context: ./server
       dockerfile: Dockerfile
@@ -81,9 +228,9 @@ services:
     #   TestComposeStopGraceExceedsShutdownGrace 가 이 부등식을 붙든다.
     stop_grace_period: 20s
     # ★ 볼륨 주인의 uid 로 돈다. 이미지는 `USER nonroot`(65532)로 굳어 있는데 볼륨은
-    #   호스트 사용자(보통 1000)의 것이라, 그대로 두면 DB 를 **열되 못 쓴다** —
-    #   읽기는 되므로 기동은 성공하고, 첫 쓰기에서야 SQLite 가 readonly 로 죽는다.
-    #   즉 실패가 기동 시점이 아니라 첫 세션 등록 시점에 나서 원인이 권한이라는 것이
+    #   호스트 사용자(보통 1000)의 것이라, 그대로 두면 /data 를 **열되 못 쓴다** —
+    #   읽기는 되므로 기동은 성공하고, 첫 쓰기에서야 권한 오류로 죽는다.
+    #   즉 실패가 기동 시점이 아니라 첫 쓰기 시점에 나서 원인이 권한이라는 것이
     #   안 드러난다. uid 가 1000 이 아니면 FD_UID/FD_GID 를 준다(`id -u`·`id -g`).
     user: "${FD_UID:-1000}:${FD_GID:-1000}"
     ports:
@@ -99,7 +246,7 @@ services:
       #   그 길 밖의 손 compose 까지 덮으려고 README 의 1 은 띄운 뒤 `docker port` 로 실제 게시를 잰다.
       - "${FD_PUBLISH_ADDR:-7420}:7420"
     volumes:
-      # DB · 로그.
+      # 원장 관문이 재는 옛 SQLite 원장 자리(이관 원본 · 이관 표지).
       - ~/.flightdeck:/data
       # ★ 판단 원장(설계 §7 의 "매시간 판단 백업"). **DB 와 다른 마운트다** — 백업 잡이
       #   생기는 시점에 가르기로 접어 뒀던 그 시점이 왔다(`fd serve` 안 티커가 매시간 쓴다).
@@ -149,7 +296,8 @@ services:
       - ${FD_REPOS4:-${FD_REPOS:-${HOME}}}:${FD_REPOS4:-${FD_REPOS:-${HOME}}}:ro
     environment:
       FD_ADDR: ":7420"
-      FD_DB: "/data/fd.db"
+      FD_DB: "postgres://${FD_PG_SERVER_USER:-fd_server}@db:5432/${FD_PG_DATABASE:-flightdeck}"
+      PGPASSFILE: /run/secrets/fd_pg_server_pgpass
       # 판단 원장이 착지하는 자리. 위 볼륨의 컨테이너 쪽 경로와 **같아야 한다** —
       # 어긋나면 잡은 컨테이너 안에만 쓰고 호스트에는 아무것도 안 남는다.
       FD_LEDGER: "/ledger"
@@ -184,3 +332,115 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+
+  # ★ Postgres 원장의 매일 덤프(재설계 스펙의 백업 절: 매일 `pg_dump -Fc`, 14개 보관). 매시간 판단 원장(/ledger)과 다른
+  #   겹이다 - 그것은 여섯 표의 결정적 산출물이고, 이것은 원장 전체를 새 DB 로 되살리는 복원 수단이다.
+  #
+  # ★ 이미지는 db 와 **같은 이미지**다(deploy/Dockerfile - 스크립트가 구워져 있다). pg_dump 는 자기보다 높은 서버를 거절한다.
+  #   그 FROM 은 compose.test.yaml 의 pg-test 와 같은 이미지다(TestComposePostgresImagesMatchTheTestServer 가 맞댄다).
+  #
+  # ★ **`fd migrate` 가 돌기 전에 멈춘다(depends_on 의 restart: true).** pg_dump 는 끝날 때까지 모든 표의 ACCESS SHARE 잠금을
+  #   쥐고, 판을 올리는 증분의 DDL 은 그 잠금을 lock_timeout(5초) 안에 못 얻으면 실패한다 - 갱신이 마침 덤프 시각에 걸리면
+  #   판올림이 선다. 고른 길은 「migrate 전에 덤프를 멈춘다」다: compose 가 migrate 를 다시 만들 때(새 이미지 · 설정) 이
+  #   서비스를 먼저 멈추고, migrate 가 성공으로 끝난 뒤 다시 띄운다. 내렸다 올리는 `up`(fd-update)은 처음부터 migrate 뒤에
+  #   띄운다. 다른 두 길을 안 고른 까닭: 재시도는 판올림을 덤프 길이(최대 FD_DUMP_TIMEOUT)만큼 미루면서 실패를 「한 번 더」로
+  #   덮고, 공유 잠금(권고 잠금)은 두 프로그램에 같은 잠금 키 · 같은 대기 규칙을 심어야 하는데 pg_dump 는 거기에 낄 자리가
+  #   없다(스크립트가 따로 잠금 연결을 쥔 채 덤프해야 한다). 손으로 돌리는 migrate(`docker compose run`, `up --no-deps
+  #   migrate`)에는 compose 가 이것을 안 한다 - 그 절차(README)는 db-backup 을 먼저 멈춘다.
+  # ★ **손으로 돌린 덤프(`run --rm db-backup once`)는 이것으로 안 멈춘다.** `restart: true` 도 `stop db-backup` 도 서비스의
+  #   컨테이너만 멈추고, `run` 이 만든 컨테이너는 `down` 도 남긴다. 그 덤프가 표 잠금을 쥔 채면 판올림의 DDL 이 실패한다 - 그래서
+  #   손으로 migrate · 역이관 · 되살리기 · 갱신을 하기 전에 `docker ps --filter label=com.docker.compose.service=db-backup` 이 비었는지
+  #   본다(README 「Postgres 로 띄우기」의 관리 명령).
+  #
+  # ★ 비밀번호는 pgpass 파일 하나로만 받는다(아래 secrets). 파일 권한은 0600 이고 주인은 FD_UID 여야 한다(libpq 가 그보다
+  #   열린 파일을 무시하고, 이 서비스는 FD_UID 로 돈다 - compose 의 파일 시크릿은 호스트 파일을 그대로 붙인다).
+  #
+  # ★ 덤프 자리는 /backups/daily/<DB> 다(DB 이름은 소문자 · 숫자 · _ · - 밖의 바이트를 %XX 로 옮긴다). /backups 바로
+  #   아래는 `fd migrate` 가 판을 올리기 전에 뜨는 덤프 자리라(FD_BACKUP_DIR), 회전이 그것을 못 지우게 하위 자리를 쓴다.
+  #   되돌리기가 덤프를 고르는 훑기도 하위 자리를 안 본다. DB 마다 따로라 FD_PG_DATABASE 를 바꿔도 옛 DB 의 덤프가 새 DB 의
+  #   때 확인에 쓰이거나 새 DB 의 회전에 지워지지 않는다. 다만 **FD_BACKUP_HOST 는 배포마다 따로 둔다**(배포 이름 FD_PG_INSTANCE
+  #   와 함께 - 머리말) - 같은 DB 이름을 쓰는 두 배포가 한 자리를 나누면 서로의 덤프로 때를 재고 서로의 덤프를 회전한다.
+  #
+  # ★ **FD_BACKUP_HOST 는 기본값이 없고, 서버 마운트 밖에 미리 만든다**(주인 FD_UID, 0700. 예: /var/backups/flightdeck). 덤프는
+  #   원장 전체다 - 서버는 FD_REPOS(기본 홈 전체)를 읽으므로 홈 안 자리면 서버가 모든 덤프를 읽는다. pgpass 처럼 기본값을 두지
+  #   않는다: root 없이 만들 수 있는 홈 밖 자리가 없어 기본값은 늘 홈 안이 된다. 비면 `up` 이 이 사유로 선다. 자리가 없으면
+  #   Linux 의 Docker 가 root 소유 0755 로 만들어 이 서비스가 첫 덤프부터 못 쓴다(스크립트가 그때 고치는 명령을 로그에 낸다).
+  #
+  # ★ 덤프 한 번의 기한은 FD_DUMP_TIMEOUT 이다(기본 30m). `fd migrate` 의 판올림 전 덤프와 **같은 설정 하나**다 - 둘 다
+  #   「이 원장의 정상 덤프가 걸리는 시간 + 여유」라 같은 값이 맞고, 늘릴 때 한 곳만 늘리는 어긋남이 없다. 같은 이름 ·
+  #   같은 Go 시간 표기 · 같은 범위로 읽고 시험이 둘을 맞댄다(TestDBBackupDeadlineReadsLikeFdMigrate). 기한을 넘은 pg_dump 는
+  #   끊고 실패로 친다.
+  #
+  # ★ 한 DB 자리에서는 한 실행만 돈다(자리의 flock). 정기 덤프가 도는 중에 `docker compose run --rm db-backup once` 를
+  #   돌리면 그 once 는 아무것도 안 하고 3 으로 끝난다.
+  #
+  # ★ 덤프는 원장 전체라 파일 권한을 0600 으로 쓴다(스크립트의 umask). 이름에는 시각만 있다.
+  db-backup:
+    build:
+      context: ./deploy
+    image: flightdeck-pg:local
+    restart: unless-stopped
+    # 호스트 사용자로 돈다. 다르면 쌓인 덤프를 호스트에서 못 지우고, 자리를 못 만든다.
+    user: "${FD_UID:-1000}:${FD_GID:-1000}"
+    # ★ 이미지의 진입점(postgres 를 띄우는 스크립트)을 안 탄다 - 이 컨테이너는 DB 를 띄우지 않는다.
+    entrypoint: ["sh", "/usr/local/bin/fd-db-backup"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+        restart: true
+      db-roles:
+        condition: service_completed_successfully
+    volumes:
+      - ${FD_BACKUP_HOST:?덤프 자리 - 서버 마운트(FD_REPOS 기본 홈 전체 · ~/.flightdeck) 밖에 미리 만든다(README 「Postgres 로 띄우기」)}:/backups
+    secrets:
+      - fd_pg_backup_pgpass
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: "${FD_PG_DATABASE:-flightdeck}"
+      PGUSER: "${FD_PG_BACKUP_USER:-fd_backup}"
+      PGPASSFILE: /run/secrets/fd_pg_backup_pgpass
+      FD_DB_BACKUP_DIR: /backups/daily
+      FD_DB_BACKUP_KEEP: "14"
+      FD_DUMP_TIMEOUT: "${FD_DUMP_TIMEOUT:-}"
+    # 가장 새 덤프가 간격 + 확인 두 번 + 기한(기본 26시간 30분)보다 낡으면 unhealthy 다 - 덤프가 조용히 멈춘 것이
+    # `docker compose ps` 에 보인다. 잘 도는 동안 가장 새 덤프의 나이는 간격 + 확인 한 번 + 덤프 시간을 안 넘는다.
+    healthcheck:
+      test: ["CMD", "sh", "/usr/local/bin/fd-db-backup", "check"]
+      interval: 10m
+      timeout: 10s
+      retries: 3
+      start_period: 1h
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  # ★ 두 볼륨 모두 **프로젝트 밖의 고정 이름이고, compose 가 만들지 않는다**. 이름은 배포 이름(FD_PG_INSTANCE, 기본
+  #   flightdeck)에서 나온다. 한 번 만든다:
+  #     docker volume create flightdeck-pgdata && docker volume create flightdeck-pgrun
+  #   - compose 프로젝트 이름은 디렉토리 이름이다. 플러그인 설치본은 판마다 디렉토리가 달라(…/flightdeck/<버전>), 프로젝트
+  #     볼륨이면 갱신 한 번에 새 빈 볼륨을 만들고 옛 원장을 옛 프로젝트에 남긴다 - 서버는 빈 원장으로 뜬다.
+  #   - external 이라 `docker compose down -v` 가 못 지우고, 볼륨이 없으면 빈 DB 를 새로 만드는 대신 `up` 이 선다.
+  #   - compose 가 만든 볼륨에 이름만 고정하면 다른 판의 디렉토리에서 쓸 때마다 「다른 프로젝트가 만든 볼륨이다」 경고가 난다.
+  # 원장 데이터.
+  pgdata:
+    external: true
+    name: ${FD_PG_INSTANCE:-flightdeck}-pgdata
+  # 소켓 자리. 판이 바뀐 디렉토리에서 돌리는 관리 명령(fd-update 의 selfcheck)도 같은 소켓에 닿는다 - 같은 까닭으로 이 볼륨을
+  # 붙인 다른 프로젝트도 이 클러스터에 초사용자로 닿는다(머리말). 소켓 · 잠금 파일뿐이라 비워도 db 가 다시 만든다.
+  pgrun:
+    external: true
+    name: ${FD_PG_INSTANCE:-flightdeck}-pgrun
+
+secrets:
+  # ★ 두 파일 모두 **서버 마운트 밖에** 둔다(예: /etc/flightdeck/, 주인 FD_UID, 0600). 서버는 같은 uid 로 FD_REPOS(기본 홈
+  #   전체)를 읽기 전용으로 붙인다 - 홈 안에 두면 0600 이어도 서버가 덤프 계정의 비밀번호까지 읽는다. 기본값을 두지 않는다:
+  #   root 없이 만들 수 있는 홈 밖 자리가 없어, 기본값은 늘 홈 안이 된다. 비면 `up` 이 이 사유로 선다.
+  # 줄의 꼴은 `db:5432:<DB>:<계정>:<비밀번호>` 하나다(deploy/db-roles.sh 가 libpq 와 pgx 가 같게 읽는 꼴만 받는다).
+  fd_pg_server_pgpass:
+    file: ${FD_PG_SERVER_PGPASS_HOST:?서버 계정의 pgpass 파일 자리 - 홈 밖에 둔다(README 「Postgres 로 띄우기」)}
+  fd_pg_backup_pgpass:
+    file: ${FD_PG_BACKUP_PGPASS_HOST:?덤프 계정의 pgpass 파일 자리 - 홈 밖에 둔다(README 「Postgres 로 띄우기」)}

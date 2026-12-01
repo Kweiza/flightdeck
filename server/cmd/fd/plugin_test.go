@@ -1111,8 +1111,8 @@ func TestComposeGuidanceSharesOneHead(t *testing.T) {
 	}
 	// ★ 이미지 이름이 고정(flightdeck:local · flightdeck-pg:local)이라 `--build` 없이 띄우면 같은 이름의 옛 이미지로 뜬다 -
 	//   fd-update · README 처럼 짓고 띄운다.
-	if !strings.HasSuffix(start, composeEnvGuard+" && "+serverTokenEnsure+" && "+serverTokenEnv+" FD_UID=$(id -u) FD_GID=$(id -g) "+composeCmd+" up -d --build") {
-		t.Errorf("fd setup 의 기동 명령이 관문 · compose 머리 · --build 로 띄우지 않는다: %q", start)
+	if !strings.HasSuffix(start, composeEnvGuard+" && "+pgPrepGuard+" && "+serverTokenEnsure+" && "+serverTokenEnv+" FD_UID=$(id -u) FD_GID=$(id -g) "+composeCmd+" up -d --build") {
+		t.Errorf("fd setup 의 기동 명령이 관문 · Postgres 준비 관문 · compose 머리 · --build 로 띄우지 않는다: %q", start)
 	}
 	for _, sig := range [][2]bool{{true, false}, {false, true}} {
 		if _, why := containerVerdict(sig[0], sig[1]); strings.Contains(why, "docker compose") || !strings.Contains(why, "/fd-update") {
@@ -1149,8 +1149,8 @@ func TestComposeGuidanceSharesOneHead(t *testing.T) {
 		if n < 3 {
 			t.Errorf("fd-update/%s 의 compose 자리가 %d 곳이다 - 재기(selfcheck) · 내리기 · 올리기 셋이어야 한다", f, n)
 		}
-		// ★ 내리기 전에 두 관문을 같은 사슬에 `&&` 로 문다 - 옛 자리의 선택 파일, 그리고 도는 서버의 FD_DB 와 선택 파일의 두 방향
-		//   맞대기(postgres:// 인데 파일이 없거나, SQLite 인데 파일이 있다). 다른 줄에 두면 앞 줄이 서도 다음 줄의 down 이 돈다.
+		// ★ 내리기 전에 관문들을 같은 사슬에 `&&` 로 문다 - 옛 자리의 선택 파일, 그리고 도는 서버의 FD_DB 와 다음 기동 렌더의
+		//   맞대기(TestUpdateSkillChainRunsInEveryShell 이 돌려 잰다). 다른 줄에 두면 앞 줄이 서도 다음 줄의 down 이 돈다.
 		if !strings.Contains(down, composeEnvGuard+" && ") || !strings.Contains(down, "FD_DB=") ||
 			strings.Count(down, composeEnvPath) <= strings.Count(composeCmd, composeEnvPath) {
 			t.Errorf("fd-update/%s 의 내리기 사슬이 선택 파일 관문 · FD_DB 맞대기를 먼저 묻지 않는다:\n  %s", f, down)
@@ -1419,7 +1419,8 @@ func TestComposeAppliesMigrationsInASeparateStepBeforeServing(t *testing.T) {
 		//   그 형태는 **한 번도 안 돌았다**(2026-08-23 실기동). 텍스트만 보는 시험이
 		//   깨진 형태를 못박고 있었던 것이다 — 둘의 관계는
 		//   TestComposeCommandsDoNotRepeatTheEntrypoint 가 문다.
-		`command: ["migrate", "--db", "/data/fd.db"]`,
+		// 원장은 FD_DB(Postgres 접속 URL)다 - `--db /data/fd.db` 가 남으면 원장 관문이 그 SQLite 파일 앞에서 선다.
+		`command: ["migrate"]`,
 		// 서버는 그것이 **성공으로 끝난 뒤에만** 뜬다. 단순 depends_on 은 "시작됐다"까지만
 		// 보므로, 적용이 실패해도 서버가 뜬다 — 그러면 이 단계를 둔 의미가 없다.
 		"condition: service_completed_successfully",
@@ -1470,8 +1471,8 @@ func TestComposeCommandsDoNotRepeatTheEntrypoint(t *testing.T) {
 	}
 	entry := m[1]
 
-	// 기본 파일과 Postgres 겹(덮개 파일이 migrate 의 command 를 갈아 끼운다) 둘 다 잰다.
-	for _, name := range []string{"compose.yaml", "compose.postgres.yaml"} {
+	// 원장 배치는 compose.yaml 하나에 있다(compose.postgres.yaml 은 빈 덮개 - TestComposeBaseIsTheOldPostgresLayer).
+	for _, name := range []string{"compose.yaml"} {
 		cf, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatalf("%s 이 없다: %v", name, err)

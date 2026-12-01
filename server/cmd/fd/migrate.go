@@ -79,6 +79,9 @@ func ensureDBDir(path string) error {
 func openDB(env func(string) (string, bool), log *slog.Logger, dbFlag string, migrate bool) (*store.Store, string, error) {
 	path := resolveDBPath(env, dbFlag)
 	shown := store.ParseTarget(path).Shown()
+	if err := ledgerGate(env, path, strings.TrimSpace(dbFlag) != "", 0, ledgerOpen); err != nil {
+		return nil, shown, err
+	}
 	if err := ensureDBDir(path); err != nil {
 		return nil, shown, fmt.Errorf("DB 디렉토리를 만들지 못했다(%q): %w", shown, err)
 	}
@@ -345,6 +348,11 @@ func (a *App) runExport(ctx context.Context, args []string, out io.Writer) int {
 func (a *App) exportJudgments(ctx context.Context, dbFlag, outDir string, out io.Writer) int {
 	raw := resolveDBPath(a.env, dbFlag)
 	path := store.ParseTarget(raw).Shown() // 아래 로그 · 출력에는 이 표시값만 싣는다
+	if err := ledgerGate(a.env, raw, strings.TrimSpace(dbFlag) != "", 0, ledgerOpen); err != nil {
+		a.log.Error("원장을 열지 않는다", "db_path", path, "error", err.Error())
+		fmt.Fprintf(out, "%s\n", err)
+		return 1
+	}
 
 	st, err := store.OpenLedger(ctx, raw, a.log)
 	if err != nil {

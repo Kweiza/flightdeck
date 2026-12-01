@@ -94,6 +94,17 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 
 	path := resolveDBPath(a.env, *dbPath)
 	shown := store.ParseTarget(path).Shown() // 로그 · 출력에는 이 표시값만 싣는다
+	// ★ 원장 관문이 디렉토리 만들기 · 되돌리기 · 판 재기(「이미 맞다」)보다 먼저다(ledgerGate). --rollback 아닌 `--db <SQLite 파일>` 만
+	// 그 파일을 이관 판까지 올린다(이관 원본 사본) - 그 밖의 SQLite 원장은 열지 않는다.
+	use := ledgerRaiseCopy
+	if *rollback {
+		use = ledgerOpen
+	}
+	if err := ledgerGate(a.env, path, strings.TrimSpace(*dbPath) != "", *to, use); err != nil {
+		a.log.Error("적용 거절", "path", shown, "error", err.Error())
+		fmt.Fprintf(out, "적용하지 않는다: %s\n", err)
+		return 1
+	}
 	if err := ensureDBDir(path); err != nil {
 		fmt.Fprintf(out, "DB 디렉토리를 만들지 못했다(%s): %s\n", shown, err)
 		return 1
@@ -120,22 +131,13 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 		return 0
 	}
 
-	// ★ 이 환경의 원장(--db 없이 FD_DB)이 Postgres 면, 같은 환경의 SQLite 원장 자리에 이관 표지 없는 원장이 남았는지 잰다
-	//   (store.UnmovedSQLiteRefusal) - 덮개 파일을 얹고 이관 없이 띄운 compose 가 빈 Postgres 원장을 새로 쓰기 시작하는 길을
-	//   여기서 막는다. 판이 맞아 아무것도 안 하는 날에도 잰다(그날 서버가 뜬다). --db 로 준 원장은 이 환경의 원장인지 모르므로
-	//   재지 않는다.
+	// ★ 이 환경의 SQLite 원장 자리에 이관 표지 없는 원장이 남았는지는 위 원장 관문이 이미 쟀다(store.UnmovedSQLiteRefusal) - 판이 맞아
+	//   아무것도 안 하는 날에도 잰다(그날 서버가 뜬다).
 	// ★ 되돌리기 창은 길과 상관없이 잰다(--db · FD_DB · compose 의 migrate). 정본은 그 원장에 이관이 남긴 기록이고, 기록이 없는
 	//   원장(옛 판이 옮겼다)만 같은 자리의 표지로 잰다 - 표지가 원장 식별을 적었으면 그 원장일 때만(MigrateOptions.Moved).
 	moved := ""
 	if store.ParseTarget(path).Postgres() {
 		moved = sqliteLedgerPath(a.env)
-		if strings.TrimSpace(*dbPath) == "" {
-			if err := store.UnmovedSQLiteRefusal(moved, *to); err != nil {
-				a.log.Error("적용 거절", "path", shown, "error", err.Error())
-				fmt.Fprintf(out, "적용하지 않는다: %s\n", err)
-				return 1
-			}
-		}
 	}
 
 	target := store.SchemaVersion

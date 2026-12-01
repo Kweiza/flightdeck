@@ -52,17 +52,18 @@ curl -s localhost:7420/healthz
 cd ~/.claude/plugins/cache/<마켓플레이스>/flightdeck/<버전>
 ```
 
-도커 없이 돌리려면:
+도커 없이 돌리려면 Postgres 를 직접 마련해 접속 URL 을 `FD_DB` 로 주고, 스키마를 깐 뒤 띄운다(원장은 Postgres 다 - SQLite 원장은
+열지 않는다):
 
 ```bash
-cd server && FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db
+cd server && FD_DB='postgres://…' go run ./cmd/fd migrate && FD_DB='postgres://…' FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr :7420
 ```
 
-> **컨테이너 대신 쓰는 명령이다 — 같이 돌리지 마라.** compose 가 `~/.flightdeck:/data` 를
-> 마운트하므로 위의 `--db` 는 **컨테이너가 쥔 바로 그 DB** 다. 같은 포트면 바인드에서
+> **컨테이너 대신 쓰는 명령이다 — 같이 돌리지 마라.** 컨테이너와 같은 원장 URL 을 주면 위의 `FD_DB` 는
+> **컨테이너가 쥔 바로 그 원장** 이다. 같은 포트면 바인드에서
 > 멈추지만(그때는 원장을 안 건드린다), 포트만 바꿔 띄우면 그 임시 바이너리가 원장에
 > **배포로 적힌다** — 그 뒤 컨테이너가 재기동하면 배포가 한 건 더 생긴다.
-> 컨테이너를 띄운 채 실험하려면 `--db` 도 함께 딴 자리로 돌려라.
+> 컨테이너를 띄운 채 실험하려면 `FD_DB` 도 함께 딴 원장으로 돌려라.
 
 ---
 

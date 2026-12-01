@@ -15,8 +15,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/api"
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/ledger"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -174,6 +176,53 @@ func v22Scenario(tb testing.TB, r *restBench) {
 	if !removal.Removed {
 		tb.Fatalf("고정본 시나리오: 프로젝트를 못 지웠다(%s)", removal.Refusal)
 	}
+	v22Accounts(tb, r.st, s0)
+}
+
+// v22AccountsAt 은 v22Accounts 가 쓰는 고정 시각이다(만료 · 발급 시각이 고정본에 그대로 남는다).
+var v22AccountsAt = time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+
+// v22Accounts 는 공용 토큰 시나리오가 안 타는 표(계정 · 웹 세션 · 초대 · 기기 코드 · 비밀번호 재설정 · 받은편지함 · 신호 · 워크스페이스
+// 멤버)를 서버 핸들러가 부르는 그 store 쓰기로 채운다 - 행 모양(해시 칸 · 만료 · 귀속)은 그 함수들이 정한다. 비밀 원값(로그인 코드 ·
+// 쿠키 · 초대 · 기기 코드 · 재설정 토큰)은 원장에 해시로만 남고, 기기 이름 · 주소 · 사용자 에이전트는 이 기기와 무관한 고정 문자열이다
+// (주소는 문서용 192.0.2.0/24). job 표는 쓰는 길이 없어(schema.sql 의 Tier B) 비어 있다.
+func v22Accounts(tb testing.TB, st *store.Store, sess string) {
+	tb.Helper()
+	ctx := context.Background()
+	at := store.At(v22AccountsAt)
+	must := func(what string, err error) {
+		tb.Helper()
+		if err != nil {
+			tb.Fatalf("고정본 시나리오: %s: %v", what, err)
+		}
+	}
+	admin, err := st.BootstrapAdmin(ctx, "fx-admin", "고정본 관리자", "", v22AccountsAt)
+	must("첫 관리자", err)
+	_, err = st.ExchangeLoginCode(ctx, admin.Code, "fixture-agent", at)
+	must("로그인 코드 교환(웹 세션)", err)
+	by := store.AccountActor(admin.AccountID)
+	inv, err := st.CreateInvite(ctx, by, "member", "", at)
+	must("초대", err)
+	dc, err := st.CreateDeviceCode(ctx, store.DeviceCodeRequest{Name: "fixture-device", IP: "192.0.2.0", Invite: inv.Token}, at)
+	must("초대에 묶인 기기 코드", err)
+	hash, err := auth.HashPassword("fixture-password")
+	must("비밀번호 해시", err)
+	member, err := st.AcceptInvite(ctx, store.SignupRequest{Token: inv.Token, Login: "fx-member", DisplayName: "고정본 회원",
+		PasswordHash: hash, UserCode: dc.UserCode, UserAgent: "fixture-agent"}, at)
+	must("초대 수락(가입 · 기기 승인)", err)
+	if !member.Device.Approved {
+		tb.Fatalf("고정본 시나리오: 가입이 기기를 승인하지 않았다(%s)", member.DeviceRefusal)
+	}
+	_, err = st.CreateInvite(ctx, by, "admin", "", at) // 쓰지 않은 초대 하나
+	must("남는 초대", err)
+	_, err = st.CreateDeviceCode(ctx, store.DeviceCodeRequest{Name: "fixture-pending", IP: "192.0.2.1"}, at) // 승인 안 된 코드
+	must("기다리는 기기 코드", err)
+	_, err = st.IssueResetLink(ctx, member.AccountID, by, at)
+	must("비밀번호 재설정 링크", err)
+	must("받은편지함", func() error { _, err := st.PutInbox(ctx, sess, "fixture.sock", "default", v22AccountsAt); return err }())
+	must("신호", st.Beat(ctx, sess, model.SignalPrompt, v22AccountsAt))
+	must("워크스페이스 멤버", st.ReplaceWorkspaceMembers(ctx, benchProject,
+		[]model.WorkspaceMember{{Project: "fx-member-repo", Path: "libs/member"}}, v22AccountsAt))
 }
 
 // v22Bench 는 원장 st 위에 고정본 시나리오의 서버를 세운다.
@@ -345,10 +394,10 @@ func TestSQLiteV22FixtureOnPostgres(t *testing.T) {
 			t.Errorf("표 %s: 원본 %d 행 · 대상 %d 행, 고정본 %d 행", c.Table, c.Source, c.Target, rows[c.Table])
 		}
 	}
-	for _, table := range []string{"judgment", "judgment_link", "item", "item_after", "item_revision", "event", "resource_hold",
-		"landing_queue", "snapshot", "idempotency", "session", "claim", "pick_eval", "counter"} {
-		if rows[table] == 0 {
-			t.Errorf("전제가 깨졌다 - 고정본의 %s 가 비었다(이 시험이 그 표를 안 본다)", table)
+	// 이관 표 목록(pg.Tables)에서 센다 - 손으로 쓴 목록은 새 표를 놓친다. job 만 비었다: 쓰는 길이 없다(v22Accounts).
+	for _, tab := range pg.Tables() {
+		if empty := rows[tab.Name] == 0; empty != (tab.Name == "job") {
+			t.Errorf("전제가 깨졌다 - 고정본의 %s 가 %d 행이다(job 만 비어야 한다 - 빈 표는 이 시험이 안 본다)", tab.Name, rows[tab.Name])
 		}
 	}
 

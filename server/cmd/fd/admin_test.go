@@ -90,7 +90,7 @@ func TestAdminBoardConventionPrintsRefusalGuidanceAndCount(t *testing.T) {
 	// 022 이전에 닫힌 담당자 없는 사람 차례 둘 - 트리거를 내려 넣는다(원장 수 2)
 	exec(`INSERT INTO account(id, login, display_name, role, created_at, disabled_at) VALUES
 	      ('owner', 'owner', 'owner', 'admin', '2026-01-01T00:00:00.000000Z', '2026-01-02T00:00:00.000000Z')`,
-		`DROP TRIGGER item_human_needs_assignee_insert`,
+		`DROP TRIGGER item_human_needs_assignee_insert ON item`,
 		`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
 		 ('p', 'x', 't', 'b', '[]', '["status:owner"]', 'open', '2026-01-01T00:00:00.000000Z'),
 		 ('p', 'c1', 't', 'b', '[]', '["status:human"]', 'done', '2026-01-01T00:00:00.000000Z'),

@@ -11,10 +11,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -182,46 +184,27 @@ func renderPG(t *testing.T) composeModel {
 	return mustRender(t, pgLayerEnv(), nil, "compose.yaml", "compose.postgres.yaml")
 }
 
-// TestComposeDefaultPathStaysSQLite 는 덮개 파일을 안 얹은 기본 `up` 이 SQLite 파일 원장 그대로인지 잰다.
+// TestComposeBaseIsTheOldPostgresLayer 는 원장 배치가 compose.yaml 하나에 있는지 잰다: 그 파일 하나의 렌더가 빈 덮개
+// (compose.postgres.yaml)를 얹은 렌더와 같고(옛 선택 파일의 COMPOSE_FILE 줄이 같은 배치를 고른다), 준비(pgpass 두 자리 · 덤프 자리) 없는
+// `up` 은 설정 해석 단계에서 README 「Postgres 로 띄우기」를 대며 선다 - compose 는 설정이 안 서면 컨테이너를 하나도 안 바꾼다.
 //
-// ★ 이 배포의 첫 약속이다: 갱신 한 번에 서버가 말없이 다른(빈) 원장을 보면 안 된다. Postgres 겹의 변수(DB 이름 · 계정 ·
-//
-//	시크릿 자리)를 다 줘도, profile 을 켜도 기본 렌더에는 그 겹의 서비스 · 시크릿 · 볼륨 · 접속이 하나도 없어야 한다.
-func TestComposeDefaultPathStaysSQLite(t *testing.T) {
+// ★ 렌더가 무엇을 묶는지(서비스 · 원장 URL · 마운트 · 시크릿)는 TestComposePostgresLayerWiring 이 잰다 - 두 조합이 같은 마운트를 함께
+// 잃어도 여기는 같다고 낸다. 옛 판의 compose.yaml + 덮개와 같다는 것은 이 배치를 접어 넣은 커밋에서 한 번 쟀다(같은 프로젝트 이름 ·
+// 디렉토리 · 입력).
+func TestComposeBaseIsTheOldPostgresLayer(t *testing.T) {
 	env := pgLayerEnv()
 	env["FD_PG_DATABASE"] = "other"
 	env["FD_PG_SERVER_USER"] = "someone"
-	for _, extra := range [][]string{nil, {"--profile", "postgres"}} {
-		m := mustRender(t, env, extra, "compose.yaml")
-		if got := m.serviceNames(); !slices.Equal(got, []string{"flightdeck", "migrate"}) {
-			t.Fatalf("기본 compose(%v)의 서비스가 %v 다 - migrate · flightdeck 둘이어야 한다", extra, got)
-		}
-		if len(m.Secrets) != 0 || len(m.Volumes) != 0 {
-			t.Fatalf("기본 compose(%v)에 시크릿 %v · 볼륨 %v 가 있다 - SQLite 배치는 시크릿 0 · 이름 볼륨 0 이다", extra, m.Secrets, m.Volumes)
-		}
-		mig, srv := m.Services["migrate"], m.Services["flightdeck"]
-		if !slices.Equal(mig.Command, []string{"migrate", "--db", "/data/fd.db"}) {
-			t.Errorf("기본 migrate 의 command 가 %q 다 - SQLite 파일을 올려야 한다", mig.Command)
-		}
-		if v, _ := srv.env("FD_DB"); v != "/data/fd.db" {
-			t.Errorf("기본 서버의 FD_DB 가 %q 다 - /data/fd.db 여야 한다", v)
-		}
-		if src, _, ok := srv.mount("/data"); !ok || src != deployHome+"/.flightdeck" {
-			t.Errorf("기본 서버의 /data 가 %q 다 - 홈의 .flightdeck 이어야 한다", src)
-		}
-		for name, s := range m.Services {
-			if len(s.Secrets) > 0 {
-				t.Errorf("기본 %s 에 시크릿 %v 가 붙었다", name, s.secretNames())
-			}
-			for _, k := range []string{"PGPASSFILE", "PGHOST", "FD_BACKUP_DIR"} {
-				if _, ok := s.env(k); ok {
-					t.Errorf("기본 %s 에 Postgres 겹의 %s 가 있다", name, k)
-				}
-			}
-			if _, ok := s.DependsOn["db"]; ok {
-				t.Errorf("기본 %s 가 db 에 기댄다", name)
-			}
-		}
+	base := mustRender(t, env, nil, "compose.yaml")
+	if over := mustRender(t, env, nil, "compose.yaml", "compose.postgres.yaml"); !reflect.DeepEqual(base, over) {
+		t.Fatalf("빈 덮개를 얹은 렌더가 compose.yaml 하나의 렌더와 다르다 - 옛 선택 파일이 다른 배치를 고른다:\n%+v\n%+v", base, over)
+	}
+	if got := base.serviceNames(); !slices.Equal(got, []string{"db", "db-backup", "db-roles", "flightdeck", "migrate"}) {
+		t.Fatalf("compose.yaml 의 서비스가 %v 다", got)
+	}
+	_, stderr, err := renderCompose(t, nil, nil, "compose.yaml")
+	if err == nil || !strings.Contains(stderr, "README 「Postgres 로 띄우기」") {
+		t.Fatalf("준비 없는 compose.yaml 이 설정 해석에서 안 섰다(%v):\n%s", err, stderr)
 	}
 }
 
@@ -630,6 +613,103 @@ func TestComposeEnvGuard(t *testing.T) {
 	}
 }
 
+// TestPGPrepGuardNamesOnlyWhatIsMissing 은 fd setup 의 도커 기동이 문 Postgres 준비 관문(pgPrepGuard)을 셸로 돌려, 준비가 덜 된
+// 상태마다 빠진 것만 대고 서며(있는 것은 대지 않는다) 다 됐으면 지나는지, 그리고 어느 갈래에서도 pgpass 를 쓰지 않는지 잰다.
+//
+// ★ 준비 블록을 통째로 내면 pgpass 하나만 빠진 기계에서 사람이 그 블록을 다시 돌려 있는 pgpass 를 새 비밀번호로 덮는다 - db 의
+// 계정 비밀번호와 어긋나 서버 · 덤프가 못 붙는다.
+func TestPGPrepGuardNamesOnlyWhatIsMissing(t *testing.T) {
+	type state struct{ sel, offOnly, vols, server, backup, dumps bool }
+	all := state{true, false, true, true, true, true}
+	for _, tc := range []struct {
+		name string
+		st   state
+		want []string // 대야 할 것
+		not  []string // 대면 안 되는 것
+	}{
+		{"다 됐다", all, nil, nil},
+		{"아무것도 없다", state{}, []string{"선택 파일", "-pgdata", "-pgrun", "FD_PG_SERVER_PGPASS_HOST= 줄", "FD_BACKUP_HOST= 줄"}, nil},
+		{"꺼 둔 선택 파일만 있다", state{offOnly: true, vols: true}, []string{"mv -n"}, []string{"docker volume create"}},
+		{"볼륨만 없다", state{true, false, false, true, true, true}, []string{"docker volume create fdx-pgdata", "docker volume create fdx-pgrun"}, []string{"PGPASS", "선택 파일 "}},
+		{"덤프 계정 pgpass 만 없다", state{true, false, true, true, false, true}, []string{"FD_PG_BACKUP_PGPASS_HOST 의 "}, []string{"FD_PG_SERVER_PGPASS_HOST", "docker volume create"}},
+		{"덤프 자리만 없다", state{true, false, true, true, true, false}, []string{"FD_BACKUP_HOST 의 "}, []string{"PGPASS", "docker volume create"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, bin := t.TempDir(), t.TempDir()
+			etc := filepath.Join(dir, "etc")
+			if err := os.MkdirAll(etc, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			server, backup, dumps := filepath.Join(etc, "server.pgpass"), filepath.Join(etc, "backup.pgpass"), filepath.Join(dir, "dumps")
+			sel := "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\nFD_PG_INSTANCE=fdx\nFD_PG_SERVER_PGPASS_HOST=" + server +
+				"\nFD_PG_BACKUP_PGPASS_HOST=" + backup + "\nFD_BACKUP_HOST=" + dumps + "\n"
+			on := filepath.Join(etc, "compose.env")
+			if tc.st.sel {
+				mustWrite(t, on, sel)
+			}
+			if tc.st.offOnly {
+				mustWrite(t, on+".off", sel)
+			}
+			for _, f := range []struct {
+				ok   bool
+				path string
+			}{{tc.st.server, server}, {tc.st.backup, backup}} {
+				if f.ok {
+					mustWrite(t, f.path, "db:5432:flightdeck:u:secret\n")
+				}
+			}
+			if tc.st.dumps {
+				if err := os.Mkdir(dumps, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// 대역 docker: 볼륨 조회는 vols 일 때만 성공한다.
+			vols := "exit 1"
+			if tc.st.vols {
+				vols = "exit 0"
+			}
+			mustWrite(t, filepath.Join(bin, "docker"), "#!/bin/sh\n"+vols+"\n")
+			if err := os.Chmod(filepath.Join(bin, "docker"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sh", "-c", strings.ReplaceAll(pgPrepGuard, composeEnvPath, on)+" && echo 지났다")
+			cmd.Env = []string{"HOME=" + dir, "PATH=" + bin + ":/usr/bin:/bin"}
+			out, err := cmd.CombinedOutput()
+			passed := err == nil && strings.Contains(string(out), "지났다")
+			if passed != (tc.want == nil) {
+				t.Fatalf("관문이 %v 로 끝났다(지날 것 %v):\n%s", passed, tc.want == nil, out)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(string(out), w) {
+					t.Errorf("빠진 것 %q 를 대지 않았다:\n%s", w, out)
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(string(out), n) {
+					t.Errorf("있는 것 %q 를 댔다:\n%s", n, out)
+				}
+			}
+			if tc.want != nil && !strings.Contains(string(out), "README 「Postgres 로 띄우기」") {
+				t.Errorf("선 관문이 README 자리를 안 냈다:\n%s", out)
+			}
+			for _, f := range []string{server, backup} {
+				if b, err := os.ReadFile(f); err == nil && string(b) != "db:5432:flightdeck:u:secret\n" {
+					t.Errorf("관문이 pgpass %s 를 고쳤다: %q", f, b)
+				} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func mustWrite(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestComposePostgresNamesFollowOneInstance 는 db 컨테이너와 두 external 볼륨의 이름이 배포 이름(FD_PG_INSTANCE) 하나를 따라
 // 함께 바뀌는지 잰다.
 //
@@ -880,34 +960,36 @@ func TestDBRolesRefusesBadSettings(t *testing.T) {
 	}
 }
 
-// TestPostgresIsJudgedByTheOverlayLine 은 「Postgres 원장인가」를 선택 파일이 **있다**는 것이 아니라 그 파일의 덮개 줄(composeEnvPG -
-// COMPOSE_FILE 줄의 compose.postgres.yaml)로 잰다는 것이다. README 「Postgres 원장」 의 절차 덩이와 fd-update 스킬이 같은 글자를
-// 쓰고, 도는 서버의 인증 단계를 셸로 실을지(composeAuthCarry) · 끌 때 꺼 둔 파일로 보낼 줄(composePGLines)도 한 글자다.
+// TestPostgresIsJudgedByTheOverlayLine 은 README 「Postgres 원장」 의 절차 덩이가 「선택 파일이 Postgres 원장을 고르게 켜졌는가」를
+// 선택 파일이 **있다**는 것이 아니라 그 파일의 덮개 줄(composeEnvPG - COMPOSE_FILE 줄의 compose.postgres.yaml)로 잰다는 것이다. 이 판의
+// 덮개는 비었지만 그 줄은 준비 4 가 적고 옛 판 설치본(되돌리기 배포)이 그 줄로 Postgres 를 고른다. 도는 서버의 인증 단계를 셸로
+// 실을지(composeAuthCarry)도 README 의 fdwhere 와 fd-update 의 올리기가 한 글자다. fd-update 는 덮개 줄로 가르지 않는다 - 도는
+// 서버의 원장과 다음 렌더를 맞댄다(TestUpdateSkillChainRunsInEveryShell).
 //
-// ★ SQLite 원장도 선택 파일을 쓴다 - 「계정 단계로 옮기기」 6 의 FD_AUTH=accounts 줄(덮개 줄 없이). 파일의 있음으로 재면 그
-// 배포의 갱신이 「Postgres 인데 덮개가 없다」 · 「SQLite 인데 파일이 있다」로 서고, 업그레이드가 「켜져 있는데 표지가 없다」로
-// 서며, 되돌리기가 계정 단계 줄째 꺼 SQLite 원장이 FD_AUTH 없이(기동 거절로) 뜬다. 셸 값은 빈 값도 선택 파일보다 먼저라, 도는
-// 서버의 값을 늘 실으면 파일에 고쳐 적은 단계를 옛 값이 이긴다.
-// ★ compose 에 선택 파일을 줄지(composeEnvSel)는 따로다 - 그것은 엔진과 상관없이 「파일이 있다」다. 바꾼 뒤의 확인(mv 뒤
-// `[ -e "$on" ]`)도 판정이 아니라 남는다.
+// ★ SQLite 원장도 선택 파일을 쓴다 - 「계정 단계로 옮기기」 6 의 FD_AUTH=accounts 줄(덮개 줄 없이). 파일의 있음으로 재면 업그레이드가
+// 「켜져 있는데 표지가 없다」로 선다. 셸 값은 빈 값도 선택 파일보다 먼저라, 도는 서버의 값을 늘 실으면 파일에 고쳐 적은 단계를 옛
+// 값이 이긴다.
+// ★ compose 에 선택 파일을 줄지(composeEnvSel)는 따로다 - 그것은 「파일이 있다」다. 바꾼 뒤의 확인(mv 뒤 `[ -e "$on" ]`)도 판정이
+// 아니라 남는다.
+// readmeOverlayJudges 는 README 한 판의 「Postgres 원장」 절에서 덮개 줄(composeEnvPG)로 가르는 자리 수다 - 업그레이드 덩이 셋(켜졌는데
+// 표지가 없다 · 2-6 · 켜기)과 켜기 전에 섰을 때 덩이 둘(가 · 나).
+const readmeOverlayJudges = 5
+
 func TestPostgresIsJudgedByTheOverlayLine(t *testing.T) {
 	root := pluginRoot(t)
 	existJudge := regexp.MustCompile(`if !? ?\[ !? ?-e ("\$on"|` + regexp.QuoteMeta(composeEnvPath) + `) \]|\[ !? ?-e ("\$on"|` + regexp.QuoteMeta(composeEnvPath) + `) \] (\|\||&&)`)
 	for _, sec := range []struct{ readme, head string }{{"README.ko.md", "\n## Postgres 원장\n"}, {"README.md", "\n## Postgres ledger\n"}} {
-		text, _ := pasteSection(t, sec.readme, sec.head, 12)
+		text, _ := pasteSection(t, sec.readme, sec.head, 8)
 		if m := existJudge.FindAllString(strings.ReplaceAll(text, composeEnvSel, ""), -1); len(m) != 0 {
 			t.Errorf("%s 의 %q 절이 선택 파일의 있음으로 판정한다(덮개 줄 composeEnvPG 로 잰다): %q", sec.readme, strings.TrimSpace(sec.head), m)
 		}
-		if n := strings.Count(text, composeEnvPG+` "$on"`) + strings.Count(text, composeEnvPG+" "+composeEnvPath); n < 8 {
-			t.Errorf("%s 의 덮개 줄 판정이 %d 곳이다 - 업그레이드 셋 · 사본 · 가 · 나 · 되돌리기 둘, 여덟 곳이어야 한다", sec.readme, n)
+		if n := strings.Count(text, composeEnvPG+` "$on"`) + strings.Count(text, composeEnvPG+" "+composeEnvPath); n < readmeOverlayJudges {
+			t.Errorf("%s 의 덮개 줄 판정이 %d 곳이다 - %d 곳이어야 한다", sec.readme, n, readmeOverlayJudges)
 		}
 		_, fdwhere, _ := strings.Cut(text, "\nfdwhere() {\n")
 		fdwhere, _, _ = strings.Cut(fdwhere, "\n}\n")
 		if !strings.Contains(fdwhere, composeAuthCarry) || strings.Count(text, `FD_AUTH="$fdauth"`) != 1 {
 			t.Errorf("%s 의 fdwhere 가 도는 서버의 인증 단계를 composeAuthCarry 한 자리로만 싣지 않는다:\n%s", sec.readme, fdwhere)
-		}
-		if !strings.Contains(text, "grep -Ev "+composePGLines+` "$on" > "$on.sqlite"`) {
-			t.Errorf("%s 의 되돌리기 5 가 덮개에 딸린 줄(composePGLines) 밖의 줄을 선택 파일에 남기지 않는다", sec.readme)
 		}
 	}
 	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
@@ -919,44 +1001,12 @@ func TestPostgresIsJudgedByTheOverlayLine(t *testing.T) {
 		if m := existJudge.FindAllString(strings.ReplaceAll(text, composeEnvSel, ""), -1); len(m) != 0 {
 			t.Errorf("fd-update/%s 가 선택 파일의 있음으로 판정한다: %q", f, m)
 		}
-		if want := "postgres://*) ! " + composeEnvPG + " " + composeEnvPath + ";; *) " + composeEnvPG + " " + composeEnvPath + ";; esac"; !strings.Contains(updateChain(t, f), want) {
-			t.Errorf("fd-update/%s 의 FD_DB 맞대기가 덮개 줄로 재지 않는다(%s)", f, want)
+		if strings.Contains(text, composeEnvPG) {
+			t.Errorf("fd-update/%s 가 덮개 줄로 원장을 가른다 - 이 판의 compose 는 Postgres 배치 하나다: 도는 서버의 원장과 다음 렌더를 맞댄다", f)
 		}
 		if want := "{ " + composeAuthCarry + "; FD_TOKEN=\"$fdtok\" "; !strings.Contains(updateChain(t, f), want) || strings.Count(text, `FD_AUTH="$fdauth"`) != 1 {
 			t.Errorf("fd-update/%s 의 올리기가 인증 단계를 composeAuthCarry 한 자리로만 싣지 않는다(%s)", f, want)
 		}
-	}
-	// 덮개에 딸린 줄: compose.postgres.yaml 만 읽는 변수는 모두 composePGLines 에 걸리고, compose.yaml 이 읽는 변수(FD_AUTH · FD_TLS
-	// …)는 하나도 안 걸린다 - 되돌리기가 끈 SQLite 원장은 그 줄로 뜬다.
-	lines := regexp.MustCompile(strings.Trim(composePGLines, "'"))
-	vars := func(f string) map[string]bool {
-		raw, err := os.ReadFile(filepath.Join(root, f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		out := map[string]bool{}
-		for _, m := range regexp.MustCompile(`\$\{([A-Z][A-Z0-9_]*)`).FindAllStringSubmatch(string(raw), -1) {
-			out[m[1]] = true
-		}
-		return out
-	}
-	base, over := vars("compose.yaml"), vars("compose.postgres.yaml")
-	only := 0
-	for v := range over {
-		if !base[v] {
-			only++
-			if !lines.MatchString(v + "=x") {
-				t.Errorf("compose.postgres.yaml 만 읽는 %s 가 덮개에 딸린 줄(composePGLines)에 안 걸린다 - 되돌리기가 그 줄을 SQLite 선택 파일에 남긴다", v)
-			}
-		}
-	}
-	for v := range base {
-		if lines.MatchString(v + "=x") {
-			t.Errorf("compose.yaml 이 읽는 %s 가 덮개에 딸린 줄(composePGLines)에 걸린다 - 되돌리기가 그 줄을 SQLite 원장에서 뺀다", v)
-		}
-	}
-	if only < 4 || !lines.MatchString("COMPOSE_FILE=compose.yaml:compose.postgres.yaml") {
-		t.Fatalf("compose.postgres.yaml 만 읽는 변수를 %d 개만 찾았다(또는 덮개 줄이 안 걸린다) - 재는 쪽이 자리를 잃었다", only)
 	}
 }
 

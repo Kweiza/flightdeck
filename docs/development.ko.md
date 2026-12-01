@@ -18,8 +18,8 @@
 | `skills/` | 스킬 4개 |
 | `board/` | 소유자 칸반 보드(`board.py` · `index.html` · `install.sh`). 시험 `test_board.py` 는 `go test ./cmd/fd` 가 돌린다 |
 | `server/` | Go 모듈 하나 — 서버 · CLI · MCP · 훅이 **한 바이너리**다 |
-| `compose.yaml` | 서버 컨테이너(스키마 적용 one-shot + 서버). 원장은 SQLite 파일 |
-| `compose.postgres.yaml` · `deploy/` | Postgres 원장 덮개 파일(원장 DB · 접속 계정 · 매일 덤프)과 그 스크립트 · 접속 규칙(`db-roles.sh` · `db-backup.sh` · `pg_hba.conf`)을 구운 이미지(`Dockerfile`). 시험 `deploypg_test.go` 가 렌더한 compose 설정으로, `deployhba_test.go` 가 그 이미지로 띄운 실제 Postgres 로, `readmeproc_test.go` 가 README 의 이관 · 되돌리기 절차를 대역 docker 로 잰다 |
+| `compose.yaml` | 원장 DB(Postgres 17) · 스키마 적용 one-shot · 접속 계정 · 서버 · 매일 덤프. 원장은 Postgres 다 |
+| `compose.postgres.yaml` · `deploy/` | 빈 덮개(옛 선택 파일의 `COMPOSE_FILE` 줄이 그대로 풀리게 남긴다)와, 원장 겹의 스크립트 · 접속 규칙(`db-roles.sh` · `db-backup.sh` · `pg_hba.conf`)을 구운 이미지(`Dockerfile`). 시험 `deploypg_test.go` 가 렌더한 compose 설정으로, `deployhba_test.go` 가 그 이미지로 띄운 실제 Postgres 로, `readmeproc_test.go` 가 README 의 이관 절차(업그레이드 · 켜기 전에 섰을 때)를 대역 docker 로 잰다 |
 | `compose.test.yaml` | 시험 전용 Postgres(`pg-test`). 시험이 `FD_TEST_PG` 로 받는다 |
 | `DESIGN.md` | 설계 정본 |
 | `docs/*.md` · `docs/*.ko.md` | 주제별 문서(개념 · 서버 운영 · codex · 여러 저장소 · 레퍼런스 · 개발) |

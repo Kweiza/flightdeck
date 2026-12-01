@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -9,12 +10,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/kweiza/flightdeck/internal/ledger"
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
-// 이관 CLI 의 소비자 좌표계는 **stdout 과 파일시스템**이다.
-// "DB 를 안 건드린다"는 주장은 mtime·크기로만 확인할 수 있다 —
+// 이관 CLI 의 소비자 좌표계는 **stdout 과 원장**이다.
+// "DB 를 안 건드린다"는 주장은 원장의 표 · 행 지문(ledgerPrint)으로만 확인할 수 있다 —
 // 코드를 읽어 "여기서 안 열잖아"라고 단정하면 그 단정은 다음 판올림에서 조용히 거짓이 된다.
 
 // fixtureRoot 는 internal/legacy 의 실물 픽스처다.
@@ -28,17 +32,13 @@ func fixtureArgs() (code, docs string) {
 
 // ★ 예행은 DB 를 **한 바이트도** 안 건드린다.
 func TestImportDryRunDoesNotTouchDB(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 	code, docs := fixtureArgs()
 
-	// 대조 전제 ①: DB 파일이 실제로 있고 크기가 0이 아니어야 한다.
-	// 파일이 없으면 "안 건드렸다"는 단정이 "만들지도 않았다"와 구분되지 않는다.
-	before, err := os.Stat(h.db)
-	if err != nil {
-		t.Fatalf("전제가 깨졌다 — DB 파일이 없다: %v", err)
-	}
-	if before.Size() == 0 {
-		t.Fatal("전제가 깨졌다 — DB 파일 크기가 0이다")
+	// 대조 전제 ①: 원장에 실제로 무엇이 있어야 한다. 비었으면 "안 건드렸다"는 단정이 "깔지도 않았다"와 구분되지 않는다.
+	before := ledgerPrint(t, h.db)
+	if before == "" {
+		t.Fatal("전제가 깨졌다 — 원장에 표가 없다")
 	}
 
 	rc, out := h.run("", "import", "--from-code", code, "--from-docs", docs,
@@ -49,13 +49,8 @@ func TestImportDryRunDoesNotTouchDB(t *testing.T) {
 	mustContain(t, "예행 출력", out,
 		"DB 를 한 바이트도 건드리지 않았다", "건수 대조", "--apply")
 
-	after, err := os.Stat(h.db)
-	if err != nil {
-		t.Fatalf("예행 뒤 DB 파일이 사라졌다: %v", err)
-	}
-	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
-		t.Errorf("예행이 DB 를 건드렸다 — 크기 %d→%d · mtime %s→%s",
-			before.Size(), after.Size(), before.ModTime(), after.ModTime())
+	if after := ledgerPrint(t, h.db); after != before {
+		t.Errorf("예행이 원장을 건드렸다:\n전 %s\n뒤 %s", before, after)
 	}
 
 	// 대조 전제 ②: 이 실행이 정말 무언가 읽긴 했는가.
@@ -65,21 +60,19 @@ func TestImportDryRunDoesNotTouchDB(t *testing.T) {
 	}
 }
 
-// DB 파일이 아예 없을 때도 예행은 만들지 않는다(WAL·마이그레이션·백업 전부).
+// 빈 원장에도 예행은 아무것도 깔지 않는다(마이그레이션 · 덤프 전부).
 func TestImportDryRunDoesNotCreateDB(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 	code, docs := fixtureArgs()
-	fresh := filepath.Join(t.TempDir(), "nested", "new.db")
+	fresh := storetest.NewBare(t, "")
 
 	rc, out := h.run("", "import", "--from-code", code, "--from-docs", docs,
 		"--project", h.project, "--db", fresh)
 	if rc != 0 {
 		t.Fatalf("예행이 실패했다(rc=%d):\n%s", rc, out)
 	}
-	for _, p := range []string{fresh, fresh + "-wal", fresh + "-shm", filepath.Dir(fresh)} {
-		if _, err := os.Stat(p); err == nil {
-			t.Errorf("예행이 %s 를 만들었다 — 예행은 아무것도 안 남겨야 한다", p)
-		}
+	if got := ledgerPrint(t, fresh); got != "" {
+		t.Errorf("예행이 빈 원장에 무엇을 깔았다 — 예행은 아무것도 안 남겨야 한다:\n%s", got)
 	}
 }
 
@@ -193,6 +186,42 @@ func treeFingerprint(t *testing.T, root string) string {
 	return b.String()
 }
 
+// ledgerPrint 는 Postgres 원장 dsn 의 표마다 행 지문을 이름 순으로 이은 것이다(표가 없으면 빈 글). 원장을 건드렸는가를 이것으로
+// 잰다 - 행 · 칸 하나 · 판 기록(schema_version 도 표다)이 바뀌어도 달라진다.
+func ledgerPrint(t *testing.T, dsn string) string {
+	t.Helper()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`)
+	if err != nil {
+		t.Fatalf("원장 표 목록: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, n)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, n := range tables {
+		var sum string
+		q := `SELECT count(*) || ' ' || md5(coalesce(string_agg(t::text, E'\n' ORDER BY t::text), '')) FROM ` + pgx.Identifier{n}.Sanitize() + ` t`
+		if err := db.QueryRow(q).Scan(&sum); err != nil {
+			t.Fatalf("원장 표 %s: %v", n, err)
+		}
+		lines = append(lines, n+" "+sum)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func hashOf(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -236,7 +265,7 @@ func TestExportJudgmentsRejectsExplicitProject(t *testing.T) {
 
 // 실제로 내보낸다. FD_PROJECT 는 환경에 있지만 거절 사유가 아니다.
 func TestExportJudgmentsWritesFilesAndPrintsLosses(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 
 	// 판단을 REST 로 넣는다 — 실물 경로다. closeStore 뒤에는 REST 를 못 쓴다.
 	rc, out := h.run("", "note", "--kind", "decision", "--body", "왕복 대상 판단")
@@ -276,7 +305,7 @@ func TestExportJudgmentsWritesFilesAndPrintsLosses(t *testing.T) {
 //	이 I/O 만으로 마이크로초 여러 개가 흐른다), nowStampString() 의 마이크로초
 //	해상도에서 두 값이 우연히 같을 실무적 여지가 없다.
 func TestExportJudgmentsRerunNeedsNoForce(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 	rc, out := h.run("", "note", "--kind", "decision", "--body", "판단")
 	if rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
@@ -318,7 +347,7 @@ func readManifestExportedAt(t *testing.T, dir string) string {
 
 // 내보내기는 DB 를 안 건드린다.
 func TestExportJudgmentsLeavesDBUntouched(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 	rc, out := h.run("", "note", "--kind", "decision", "--body", "판단")
 	if rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
@@ -326,21 +355,13 @@ func TestExportJudgmentsLeavesDBUntouched(t *testing.T) {
 	h.closeStore()
 	defer h.openStore()
 
-	before, err := os.Stat(h.db)
-	if err != nil {
-		t.Fatalf("stat 실패: %v", err)
-	}
+	before := ledgerPrint(t, h.db)
 	if rc, out := h.run("", "export", "--judgments",
 		"--out", filepath.Join(t.TempDir(), "o"), "--db", h.db); rc != 0 {
 		t.Fatalf("내보내기 실패: %s", out)
 	}
-	after, err := os.Stat(h.db)
-	if err != nil {
-		t.Fatalf("stat 실패: %v", err)
-	}
-	if before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-		t.Errorf("DB 가 바뀌었다: %d/%v → %d/%v",
-			before.Size(), before.ModTime(), after.Size(), after.ModTime())
+	if after := ledgerPrint(t, h.db); after != before {
+		t.Errorf("내보내기가 원장을 바꿨다:\n전 %s\n뒤 %s", before, after)
 	}
 }
 
@@ -431,7 +452,7 @@ func readManifestCounts(t *testing.T, dir string) ledger.Counts {
 
 // 내보낸 원장이 **빈 DB 에** 그대로 들어간다. 이것이 "무손실"의 실물 증명이다.
 func TestImportJudgmentsRestoresIntoEmptyDB(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "복원 대상 판단"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}
@@ -448,7 +469,7 @@ func TestImportJudgmentsRestoresIntoEmptyDB(t *testing.T) {
 	}
 
 	// 빈 DB 에 넣는다. 미리 심어 둘 것이 하나도 없어야 한다.
-	fresh := filepath.Join(t.TempDir(), "restored.db")
+	fresh := storetest.NewBare(t, "")
 	rc, out := h.run("", "import", "--judgments", "--from", outDir, "--db", fresh, "--apply")
 	if rc != 0 {
 		t.Fatalf("되쓰기 실패(rc=%d): %s", rc, out)
@@ -468,7 +489,7 @@ func TestImportJudgmentsRestoresIntoEmptyDB(t *testing.T) {
 // 원장 줄의 짝 없는 서로게이트는 풀기 전에 거절한다 - 고치기 전에는 풀기가 U+FFFD 로 바꾼 뒤라 사전 검사(ScreenLedger)가 흔적을
 // 못 보고 바뀐 글을 넣었다. 예행 · 적용 모두 DB 를 만들지 않고 어느 파일 몇째 줄인지 말한다.
 func TestImportJudgmentsRefusesALineDecodingWouldAlter(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "서로게이트 앞"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}
@@ -493,7 +514,7 @@ func TestImportJudgmentsRefusesALineDecodingWouldAlter(t *testing.T) {
 	}
 
 	for _, apply := range []bool{false, true} {
-		fresh := filepath.Join(t.TempDir(), "restored.db")
+		fresh := storetest.NewBare(t, "")
 		args := []string{"import", "--judgments", "--from", outDir, "--db", fresh}
 		if apply {
 			args = append(args, "--apply")
@@ -503,15 +524,15 @@ func TestImportJudgmentsRefusesALineDecodingWouldAlter(t *testing.T) {
 			t.Fatalf("짝 없는 서로게이트가 든 원장을 받았다(apply=%v): %s", apply, out)
 		}
 		mustContain(t, "거절 문구", out, "짝 없는 서로게이트", "judgments.jsonl")
-		if _, err := os.Stat(fresh); !os.IsNotExist(err) {
-			t.Errorf("거절했는데 DB 를 만들었다(apply=%v): %v", apply, err)
+		if got := ledgerPrint(t, fresh); got != "" {
+			t.Errorf("거절했는데 원장에 무엇을 깔았다(apply=%v):\n%s", apply, got)
 		}
 	}
 }
 
-// 예행은 **DB 를 열지도 않는다**. 여는 것만으로 파일이 생기면 "안 건드린다"가 거짓이다.
+// 예행은 **원장을 열지도 않는다**. 여는 것만으로 기준선이 깔리면 "안 건드린다"가 거짓이다.
 func TestImportJudgmentsDryRunDoesNotCreateDB(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "판단"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}
@@ -523,20 +544,20 @@ func TestImportJudgmentsDryRunDoesNotCreateDB(t *testing.T) {
 		t.Fatalf("내보내기 실패: %s", out)
 	}
 
-	never := filepath.Join(t.TempDir(), "안생겨야한다.db")
+	never := storetest.NewBare(t, "")
 	rc, out := h.run("", "import", "--judgments", "--from", outDir, "--db", never)
 	if rc != 0 {
 		t.Fatalf("예행이 실패했다(rc=%d): %s", rc, out)
 	}
 	mustContain(t, "예행 출력", out, "예행이다", "--apply")
-	if _, err := os.Stat(never); !os.IsNotExist(err) {
-		t.Errorf("예행이 DB 파일을 만들었다 — 한 바이트도 안 건드린다는 계약이 거짓이 된다: %v", err)
+	if got := ledgerPrint(t, never); got != "" {
+		t.Errorf("예행이 빈 원장에 무엇을 깔았다 — 한 바이트도 안 건드린다는 계약이 거짓이 된다:\n%s", got)
 	}
 }
 
 // 세대가 다른 원장은 거절한다 — 지금까지 manifest.schema_version 을 보는 자리가 없었다.
 func TestImportJudgmentsRefusesSchemaVersionMismatch(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "판단"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}
@@ -563,7 +584,7 @@ func TestImportJudgmentsRefusesSchemaVersionMismatch(t *testing.T) {
 		t.Fatalf("manifest 쓰기 실패: %v", err)
 	}
 
-	fresh := filepath.Join(t.TempDir(), "restored.db")
+	fresh := storetest.NewBare(t, "")
 	rc, out := h.run("", "import", "--judgments", "--from", outDir, "--db", fresh, "--apply")
 	if rc == 0 {
 		t.Fatalf("세대가 다른 원장을 그대로 되썼다 — 컬럼이 조용히 어긋난다:\n%s", out)
@@ -573,7 +594,7 @@ func TestImportJudgmentsRefusesSchemaVersionMismatch(t *testing.T) {
 
 // 비어 있지 않은 DB 에는 안 넣는다 — 병합 복원은 다른 연산이다.
 func TestImportJudgmentsRefusesNonEmptyDB(t *testing.T) {
-	h := newSQLiteHarness(t)
+	h := newHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "판단"); rc != 0 {
 		t.Fatalf("판단 등록 실패: %s", out)
 	}

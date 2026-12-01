@@ -197,9 +197,8 @@ func TestShowSeparatesFilesFromURLs(t *testing.T) {
 // TestPostgresURLsNeverReachFileAPIs 는 원장 길이 접속 URL 을 파일 API 에 넘기지 않는지 잰다. 넘기면 「파일이 없다」
 // 오류에 원문(비밀번호)이 실리고, 파일 API 가 그 이름의 파일을 만든다. 앞에 공백이 붙은 URL 도 같은 길이어야 한다
 // (분류는 다듬은 값으로 한다).
-//   - SQLite 파일만 다루는 길(OpenLedger)은 표시값으로 거절한다.
-//   - Postgres 를 다루는 길(판 재기 · 판 적용 · 되돌리기)은 Postgres 로 가서 실패한다(닿지 않는 포트 · 덤프 자리 없음).
-//     그 오류에도 원문 조각이 없다.
+//   - 모든 길(판 재기 · 판 적용 · 되돌리기 · 원장 열기)이 Postgres 로 가서 실패한다(닿지 않는 포트 · 덤프 자리 없음).
+//     그 오류에도 원문 조각이 없다. 원장 열기(OpenLedger)는 Postgres 원장을 기동과 같은 열기로 읽는다(fd export --judgments).
 func TestPostgresURLsNeverReachFileAPIs(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, dsn := range []string{
@@ -217,7 +216,7 @@ func TestPostgresURLsNeverReachFileAPIs(t *testing.T) {
 			"ProbeMigration": {probeErr, "Postgres 접속 실패(postgres)"},
 			"MigrateTo":      {MigrateTo(ctx, dsn, SchemaVersion, nil), "Postgres 접속 실패(postgres)"},
 			"Rollback":       {rbErr, "덤프 자리(--backup-dir)가 없다"},
-			"OpenLedger":     {ledgerErr, "SQLite 파일만"},
+			"OpenLedger":     {ledgerErr, "Postgres 접속 실패(postgres)"},
 		} {
 			if c.err == nil || !strings.Contains(c.err.Error(), c.want) {
 				t.Errorf("%s 가 접속 URL(%q)을 %q 로 안 막았다: %v", name, dsn[:3], c.want, c.err)

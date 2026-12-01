@@ -59,6 +59,11 @@ func runSelfcheck(args []string, env func(string) (string, bool), out io.Writer)
 		fmt.Fprintln(out, "selfcheck: --db 도 "+dbEnv+" 도 비었다 - 무엇을 검사할지가 없다")
 		return 2
 	}
+	// ★ 판 재기보다 먼저 원장 관문이다(ledgerGate) - 기동이 거절할 원장을 「ok」로 내면 감시기가 그 판으로 넘어간 뒤 기동이 선다.
+	if err := ledgerGate(env, raw, strings.TrimSpace(*dbPath) != "", 0, ledgerOpen); err != nil {
+		fmt.Fprintf(out, "selfcheck: 이 판은 이 원장으로 뜨지 않는다 - %s\n", err)
+		return 1
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 

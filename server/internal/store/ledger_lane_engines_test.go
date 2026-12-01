@@ -605,13 +605,30 @@ func TestSearchJudgmentsPGCoversFTS(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	for _, q := range []string{"fd-update", "fd update", "FD", "update", "판단", "판단을", "sync_mode", "ωmega", "école",
-		`"unbalanced`, "-not", "*", "(", "OR OR", "a AND", "없는낱말", "---", "🦊", "판단을\x00남긴다\xff",
-		"ª", "\xaa", "\x00\xaa", "ª\xaa서수"} {
-		l, p := search(lite, q), search(pg, q)
-		for _, id := range l {
+	// ftsHits 는 SQLite 판(FTS5)이 이 판단들에 낸 결과를 얼린 것이다. SQLite 원장 쓰기 길이 있을 때 그 판과 맞대 얼렸다(아래 첫 단정) -
+	// 그 길이 빠지면 SQLite 쪽 검색은 이 표가 대신한다. 낱말 가르기 · 질의 꼴은 SQLite 판에만 있던 코드라 신탁을 다시 짓지 않는다.
+	ftsHits := []struct {
+		q    string
+		hits []string
+	}{
+		{"fd-update", []string{"d1", "d2", "d3", "d4"}},
+		{"fd update", []string{"d1", "d2", "d3", "d4", "d6"}},
+		{"FD", []string{"d1", "d10", "d2", "d3", "d4", "d6"}},
+		{"update", []string{"d1", "d11", "d2", "d3", "d4", "d6"}},
+		{"판단", nil}, {"판단을", []string{"d5"}}, {"sync_mode", []string{"d7"}},
+		{"ωmega", []string{"d8"}}, {"école", []string{"d8"}},
+		{`"unbalanced`, nil}, {"-not", nil}, {"*", nil}, {"(", nil}, {"OR OR", nil}, {"a AND", nil}, {"없는낱말", nil}, {"---", nil},
+		{"🦊", []string{"d12"}}, {"판단을\x00남긴다\xff", []string{"d5"}},
+		{"ª", []string{"d15"}}, {"\xaa", nil}, {"\x00\xaa", nil}, {"ª\xaa서수", []string{"d15"}},
+	}
+	for _, c := range ftsHits {
+		if l := search(lite, c.q); !slices.Equal(l, c.hits) {
+			t.Errorf("%q: SQLite 판 %v - 얼린 결과 %v 와 다르다", clip(c.q, 40), l, c.hits)
+		}
+		p := search(pg, c.q)
+		for _, id := range c.hits {
 			if !slices.Contains(p, id) {
-				t.Errorf("%q: SQLite 판이 맞힌 %s 를 Postgres 판이 못 맞혔다(SQLite %v, Postgres %v)", q, id, l, p)
+				t.Errorf("%q: SQLite 판이 맞힌 %s 를 Postgres 판이 못 맞혔다(SQLite %v, Postgres %v)", clip(c.q, 40), id, c.hits, p)
 			}
 		}
 	}

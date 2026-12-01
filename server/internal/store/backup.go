@@ -676,12 +676,15 @@ func ledgerOpenRefusal(plan MigrationPlan) error {
 //
 // 없는 파일에는 오류를 낸다. sql.Open 은 파일을 **만들기** 때문에, 부재를 확인 안 하고 열면
 // 내보내기가 빈 DB 를 하나 만들어 놓고 "0건 내보냈다"고 말한다(ProbeMigration 과 같은 판단).
+//
+// ★ Postgres 원장이면 기동과 같은 열기(OpenWithLogger)다 - 판이 이 바이너리와 다르면 거절하고(판올림은 `fd migrate` 몫), 스키마를
+// 바꾸지 않는다. 원장 읽기(ReadLedger)는 두 엔진이 같은 길이다. SQLite 갈래는 SQLite 원장 쓰기 길과 함께 빠진다.
 func OpenLedger(ctx context.Context, path string, log *slog.Logger) (*Store, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	if err := sqliteOnly(path, "원장 내보내기(fd export --judgments)"); err != nil {
-		return nil, err
+	if ParseTarget(path).Postgres() {
+		return OpenWithLogger(path, log)
 	}
 	// ★ 이 재기는 대상 파일을 한 바이트도 안 바꾼다 — "거절한다"고 인쇄하는 실행조차
 	//   아카이브를 변조하던 것을 probe.go 가 DSN 에서 막는다(그 함수의 주석 참고).
@@ -1086,7 +1089,8 @@ func fileStamp(at time.Time) string { return at.UTC().Format("20060102T150405Z")
 // quarantineBackups 는 원장 path 옆의 판올림 전 사본(<path>.bak-* - 그 옆 파일까지)을 새 디렉토리
 // <path>.pre-<why>-<시각>.bak/ 로 옮기고 그 디렉토리를 낸다. 옮길 것이 없으면 빈 이름이다. 원장 자리의 원장이 바뀌는(또는 그
 // 자리를 떠나는) 자리가 이 하나를 부른다: 역이관이 낸 원장에 이름을 붙이기 전(ExportSQLite), 이관이 표지를 남긴 뒤(ImportSQLite).
-// 손으로 하는 교체는 README 의 절차가 같은 꼴의 디렉토리로 옮긴다(「72시간 안에 되돌리기」 · 「Postgres 원장을 SQLite 로 되돌리기」).
+// 손으로 하는 교체(사본을 되살리거나 다른 원장을 놓는 일)도 같은 꼴의 디렉토리로 옮긴다 - SQLite 원장을 열지 않는 판의 README 에는
+// 그 절차가 없다(옛 판의 README 「72시간 안에 되돌리기」 · 「Postgres 원장을 SQLite 로 되돌리기」가 그 절차였다).
 //
 // ★ 왜 판 기록 재기(rollbackCandidate 의 isPrefix)만으로 모자라나: 원장을 복제해 두 곳에 다른 기록을 쌓으면 두 원장의 판과
 // 적용 시각이 같다 - 한쪽의 사본이 다른 쪽의 앞부분 재기를 지난다. 그 사본으로 덮으면 이 원장의 기록이 남의 기록으로 갈린다.

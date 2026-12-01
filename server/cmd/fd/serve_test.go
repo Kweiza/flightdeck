@@ -500,6 +500,8 @@ func TestServeKeepsPostgresURLOutOfFilesAndLogs(t *testing.T) {
 					return fdDB, fdDB != ""
 				case "FD_LEDGER":
 					return filepath.Join(dir, "ledger"), true
+				case "HOME": // 원장 관문이 FD_DB 옆 옛 SQLite 자리를 홈에서 잰다 - 이 기계의 홈을 읽지 않게 한다
+					return dir, true
 				}
 				return "", false
 			}

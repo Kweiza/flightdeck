@@ -388,6 +388,12 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 	// ★ path 는 store 에만 넘긴다. 로그에는 shown 이다 - 접속 URL 이면 비밀번호가 든 원문이다.
 	path := resolveDBPath(env, *dbPath)
 	shown := clip(store.ParseTarget(path).Shown(), 200)
+	// ★ 원장 관문이 디렉토리 만들기 · 열기보다 먼저다(ledgerGate) - SQLite 원장을 열지도 만들지도 않고, 이관 안 된 SQLite 원장 옆의
+	// Postgres 원장으로도 뜨지 않는다.
+	if err := ledgerGate(env, path, strings.TrimSpace(*dbPath) != "", 0, ledgerOpen); err != nil {
+		log.Error("원장을 열지 않아 기동을 중단한다", "db_path", shown, "reason", err.Error())
+		return 1
+	}
 	if err := ensureDBDir(path); err != nil {
 		log.Error("DB 디렉토리를 만들지 못해 기동을 중단한다",
 			"db_path", shown, "error", err.Error())

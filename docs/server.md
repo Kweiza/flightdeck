@@ -54,17 +54,18 @@ that is the copy `/plugin` fetched:
 cd ~/.claude/plugins/cache/<marketplace>/flightdeck/<version>
 ```
 
-To run without Docker:
+To run without Docker, provide Postgres yourself, pass its connection URL as `FD_DB`, apply the schema and
+start (the ledger is Postgres - a SQLite ledger is not opened):
 
 ```bash
-cd server && FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr :7420 --db ~/.flightdeck/fd.db
+cd server && FD_DB='postgres://…' go run ./cmd/fd migrate && FD_DB='postgres://…' FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr :7420
 ```
 
-> **This replaces the container — do not run both.** compose mounts `~/.flightdeck:/data`, so the
-> `--db` above is **the very database the container holds**. On the same port you stop at bind (and
+> **This replaces the container — do not run both.** Given the container's ledger URL, the `FD_DB`
+> above is **the very ledger the container holds**. On the same port you stop at bind (and
 > the ledger is untouched), but change only the port and that throwaway binary **records itself as a
 > deployment** in the ledger — and the container's next restart adds another. To experiment while the
-> container runs, move `--db` somewhere else too.
+> container runs, point `FD_DB` at another ledger too.
 
 ---
 

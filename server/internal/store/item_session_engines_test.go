@@ -659,8 +659,14 @@ func TestListClosedLimitContract(t *testing.T) {
 //
 // ★ JSON5 행은 일부러 갈린다: SQLite 는 받고 payloadTopString 은 오류다(계약: 표준 JSON 만). 원장 payload 는
 // encoding/json 출력이라 생기지 않고, 옛 원장을 옮길 때의 검사는 이관 쪽 몫이다.
+// ★ 신탁은 원장이 아니라 SQLite 드라이버(json_extract)다 - 메모리 DB 하나에 묻는다. SQLite 원장 쓰기 길이 빠져도 드라이버는 이관 원본을
+// 읽으려고 남으므로 이 시험도 남는다(unicode61_test 와 같은 처지).
 func TestPayloadTopStringReadsLikeJSONExtract(t *testing.T) {
-	s := newSQLiteStore(t)
+	oracle, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oracle.Close()
 	const hit, miss, fail = "hit", "miss", "error"
 	for _, c := range []struct {
 		why, payload, id, want string
@@ -696,7 +702,7 @@ func TestPayloadTopStringReadsLikeJSONExtract(t *testing.T) {
 		{"JSON5 끝 쉼표", `{"item":"fd-x",}`, "fd-x", fail, true},
 	} {
 		var sqlite sql.NullString
-		sqlErr := s.db.QueryRowContext(context.Background(),
+		sqlErr := oracle.QueryRowContext(context.Background(),
 			`SELECT CASE WHEN json_extract(?, '$.item') = ? THEN 'hit' ELSE 'miss' END`, c.payload, c.id).Scan(&sqlite)
 		if sqlErr != nil {
 			sqlite.String = fail

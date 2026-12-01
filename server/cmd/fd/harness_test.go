@@ -62,13 +62,6 @@ func newHarnessAuth(t *testing.T, token string) *harness {
 	return newHarnessAt(t, token, freshstore.NewPostgres(t))
 }
 
-// newSQLiteHarness 는 원장이 SQLite 파일인 하네스다. **SQLite 파일 원장에만 있는 CLI 길**(fd export --judgments 의
-// 파일 읽기 · 파일 시각 · WAL)을 재는 시험만 쓴다 - 그 길이 빠질 때 이 도우미도 그 시험들과 함께 빠진다.
-func newSQLiteHarness(t *testing.T) *harness {
-	t.Helper()
-	return newHarnessAt(t, "", filepath.Join(t.TempDir(), "fd.db"))
-}
-
 // newHarnessAt 은 원장 자리 db 위에 하네스를 세운다. 판 적용은 openStore 가 한다.
 func newHarnessAt(t *testing.T, token, db string) *harness {
 	t.Helper()

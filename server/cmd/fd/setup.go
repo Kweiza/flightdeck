@@ -405,18 +405,17 @@ func goInstallStep(s SetupState, why string) SetupStep {
 // (TestDeploySettingsSitOutsideServerMounts)이 렌더한 마운트와 이 자리를 맞댄다.
 const composeEnvPath = "/etc/flightdeck/compose.env"
 
-// composeEnvSel 은 선택 파일(composeEnvPath)이 있으면 그 자리를, 없으면 빈 값을 내는 셸 한 마디다 - Postgres 덮개를 얹을지는
-// 그 파일의 COMPOSE_FILE 줄이 정한다(composeEnvPG). compose 머리(composeCmd)와 README 의 fdc(꺼 둔 파일을 FDC_ENV 로 대신 줄 수
-// 있다)가 이 글자 하나로 고른다 - 시험이 둘을 맞댄다.
+// composeEnvSel 은 선택 파일(composeEnvPath)이 있으면 그 자리를, 없으면 빈 값을 내는 셸 한 마디다. compose 머리(composeCmd)와
+// README 의 fdc(꺼 둔 파일을 FDC_ENV 로 대신 줄 수 있다)가 이 글자 하나로 고른다 - 시험이 둘을 맞댄다.
 const composeEnvSel = `$([ ! -e ` + composeEnvPath + ` ] || echo ` + composeEnvPath + `)`
 
-// composeCmd 는 이 기계의 배포가 고른 덮개 파일을 얹어 docker compose 를 부르는 셸 머리다. composeEnvPath 가 있으면 그것을
-// compose 의 env 파일로 주고(그 안의 COMPOSE_FILE 이 Postgres 덮개를 얹는다), 없으면 빈 값이라 기본 compose(SQLite)다. 빈
-// COMPOSE_ENV_FILES 는 안 준 것과 같다.
+// composeCmd 는 이 기계의 배포가 고른 것(선택 파일)을 compose 에 주어 docker compose 를 부르는 셸 머리다. composeEnvPath 가
+// 있으면 그것을 compose 의 env 파일로 주고(배포 이름 · pgpass · 덤프 자리 · 계정 단계 줄), 없으면 빈 값이다 - compose.yaml 은
+// Postgres 배치 하나라 pgpass · 덤프 자리가 비어 렌더가 그 변수를 대고 선다. 빈 COMPOSE_ENV_FILES 는 안 준 것과 같다.
 //
 // ★ 서버를 띄우고 갱신하는 안내가 이 하나를 쓴다(fd setup 의 기동 단계 · fd-update 스킬 - 스킬은 시험이 이 글자와 맞댄다 ·
-// README 의 fdc 는 composeEnvSel 을 쓴다). 안내마다 따로 쓰면 한 곳이 덮개를 빼고, 덮개를 뺀 `up` 은 Postgres 로 옮긴 배포를
-// SQLite 로 띄우려 든다(그 길은 이관 표지가 막지만, 막힌 기동은 서버가 없는 것으로 보인다).
+// README 의 fdc 는 composeEnvSel 을 쓴다). 안내마다 따로 쓰면 한 곳이 선택 파일을 빼고, 선택 파일을 뺀 `up` 은 렌더에서 서거나
+// (셸 값으로 채웠으면) 다른 원장 · 다른 계정 단계로 뜬다.
 // ★ 이 머리를 부르는 명령 사슬은 composeEnvGuard 로 시작한다(아래).
 const composeCmd = `COMPOSE_ENV_FILES="` + composeEnvSel + `" docker compose`
 
@@ -425,8 +424,8 @@ const composeCmd = `COMPOSE_ENV_FILES="` + composeEnvSel + `" docker compose`
 // 시험(TestComposeGuidanceSharesOneHead · TestDeploySettingsSitOutsideServerMounts)이 그 글자를 맞댄다. 세 갈래다:
 //
 //   - 선택 파일의 옛 자리(~/.flightdeck/compose.env)에 파일이 남아 있다. 옛 자리는 서버가 쓰는 /data 안이라 읽지 않는다
-//     (composeEnvPath 의 ★). 다만 말없이 건너뛰면 그 파일로 고른 Postgres 배포가 기본 compose(SQLite)로 뜨려 들어(이관 표지가
-//     막는다) 서버가 없는 것으로만 보인다 - 그래서 멈추고 옮기는 법을 낸다. 서버가 바꿨을 수 있으니 옮기기 전에 내용을 본다.
+//     (composeEnvPath 의 ★). 다만 말없이 건너뛰면 그 파일로 고른 배포가 선택 파일 없이 뜨려 들어(렌더가 pgpass 자리에서 선다)
+//     서버가 없는 것으로만 보인다 - 그래서 멈추고 옮기는 법을 낸다. 서버가 바꿨을 수 있으니 옮기기 전에 내용을 본다.
 //   - 셸이 어느 원장인지를 정하는 값(FD_PG_INSTANCE - db 컨테이너 · 두 볼륨의 이름, FD_PG_DATABASE)을 준다. compose 는 셸 값을
 //     선택 파일보다 먼저 읽는다 - 한 셸에서 준 값으로 옮기고, 그 값이 빠진 새 셸에서 이어 띄우면 다른 볼륨(빈 원장이나 다른
 //     배포의 원장)을 고른다. 값은 선택 파일에만 둔다(README 준비 4 가 적는다). 같은 값이어도 거절한다 - 비교할 자리를 셸에
@@ -448,20 +447,29 @@ const composeEnvGuard = `if [ -e ~/.flightdeck/compose.env ]; then echo '선택 
 	composeEnvPath + `(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저고 빈 값은 모든 인터페이스로 접혀 루프백 묶기를 ` +
 	`말없이 푼다: 값을 선택 파일에 적고 unset FD_PUBLISH_ADDR 뒤 다시 돌린다 (README 「계정 단계로 옮기기」)' >&2; false; fi`
 
-// composeEnvPG 는 선택 파일이 Postgres 덮개를 얹는지 - 그 파일의 COMPOSE_FILE 줄이 compose.postgres.yaml 을 담는지 - 재는 셸 한
-// 마디다(뒤에 파일 자리를 붙인다). 원장이 Postgres 인지는 이 한 줄로만 가른다: fd-update 의 「도는 서버의 FD_DB 와 선택 파일」 맞대기 ·
-// README 의 업그레이드 · 켜기 전에 섰을 때 · 72시간 되돌리기 · 사본 표지 줄(시험 TestPostgresIsJudgedByTheOverlayLine 이 글자를
-// 맞댄다). compose 에 선택 파일을 줄지(composeEnvSel)는 따로다 - 그것은 엔진과 상관없이 「파일이 있다」다.
+// composeEnvPG 는 선택 파일이 Postgres 덮개 줄(COMPOSE_FILE 줄의 compose.postgres.yaml)을 담는지 재는 셸 한 마디다(뒤에 파일 자리를
+// 붙인다). 이 판의 compose.postgres.yaml 은 빈 덮개라 렌더를 바꾸지 않지만, 그 줄은 README 준비 4 가 적고 옛 판 설치본(되돌리기
+// 배포)이 그 줄로 Postgres 배치를 고르므로 계속 쓴다. README 의 업그레이드 · 켜기 전에 섰을 때는 「선택 파일이 Postgres 원장을
+// 고르게 켜졌는가」를 이 한 줄로 가른다(시험 TestPostgresIsJudgedByTheOverlayLine 이 글자를 맞댄다).
 //
 // ★ 파일이 **있다**로 가르지 않는다. SQLite 원장도 계정 단계 줄(FD_AUTH · FD_TLS · FD_TRUSTED_PROXY)을 이 파일에 둔다(README
-// 「계정 단계로 옮기기」) - 있음으로 가르면 좁힌 SQLite 배포의 갱신이 매번 「어긋난다」로 서고, 업그레이드가 그 파일을 켠 Postgres
-// 선택 파일로 읽어 시작을 거절하며, 꺼 둔 파일과 서로 덮어 덮개 줄이나 FD_AUTH 줄을 잃는다.
+// 「계정 단계로 옮기기」) - 있음으로 가르면 업그레이드가 그 파일을 켠 Postgres 선택 파일로 읽어 시작을 거절하고, 꺼 둔 파일과 서로
+// 덮어 덮개 줄이나 FD_AUTH 줄을 잃는다. fd-update 는 이 줄로 가르지 않는다 - 도는 서버의 원장과 다음 렌더를 맞댄다.
 const composeEnvPG = `grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml'`
 
-// composePGLines 는 선택 파일에서 Postgres 덮개에 딸린 줄(덮개 자신 · compose.postgres.yaml 만 읽는 변수)을 고르는 grep -E 식이다.
-// 72시간 되돌리기의 5 가 이 줄만 꺼 둔 파일로 옮기고 나머지(계정 단계 줄)는 선택 파일에 남긴다 - SQLite 원장도 그 줄로 뜬다. 시험이
-// compose.postgres.yaml 에만 있는 변수와 이 식을 맞댄다.
-const composePGLines = `'^(COMPOSE_FILE|FD_PG_[A-Z0-9_]*|FD_BACKUP_HOST)='`
+// pgPrepGuard 는 fd setup 의 도커 기동이 `up` 전에 Postgres 원장 준비(README 「Postgres 로 띄우기」 준비 1-4)를 재는 셸 한 마디다:
+// 선택 파일(composeEnvPath), 그 파일의 배포 이름이 가리키는 볼륨 둘, pgpass 두 파일, 덤프 자리. 하나라도 없으면 **빠진 것과 그것만
+// 마련하는 다음 명령**을 내고 거짓으로 끝난다 - 준비 블록을 통째로 내지 않는다(이미 있는 pgpass 를 새 비밀번호로 덮어쓰면 db 의
+// 계정 비밀번호와 어긋난다). 준비를 대신 하지는 않는다(sudo · 비밀번호를 낳는 일은 사람 몫이다, 자동화는 후속).
+// ★ 볼륨 조회가 실패하면(docker 가 안 돈다) 그 볼륨을 빠진 것으로 낸다 - `docker volume create` 는 있는 볼륨에 아무것도 안 한다.
+// ★ 홑따옴표 없이 쓴다(composeEnvGuard 와 같다) - 문구 안에는 홑따옴표를 쓰지 않는다.
+const pgPrepGuard = `fdf=` + composeEnvPath + `; fdm=; if [ ! -e "$fdf" ]; then fdm="선택 파일 $fdf(꺼 둔 $fdf.off 만 있으면 mv -n $fdf.off $fdf, ` +
+	`없으면 준비 2 · 4)"; fi; fdi=$(sed -n "s/^FD_PG_INSTANCE=//p" "$fdf" 2>/dev/null | tail -n 1); for v in "${fdi:-flightdeck}-pgdata" ` +
+	`"${fdi:-flightdeck}-pgrun"; do docker volume inspect "$v" >/dev/null 2>&1 || fdm="$fdm · 볼륨 $v(docker volume create $v)"; done; ` +
+	`for k in FD_PG_SERVER_PGPASS_HOST FD_PG_BACKUP_PGPASS_HOST FD_BACKUP_HOST; do x=$(sed -n "s/^$k=//p" "$fdf" 2>/dev/null | tail -n 1); ` +
+	`if [ -z "$x" ]; then fdm="$fdm · 선택 파일의 $k= 줄(준비 4)"; elif [ ! -e "$x" ]; then fdm="$fdm · $k 의 $x(준비 2 · 3 에서 그 자리 ` +
+	`하나만 - 있는 pgpass 는 덮어쓰지 않는다)"; fi; done; if [ -n "$fdm" ]; then echo "Postgres 원장 준비가 덜 됐다 - 빠진 것만 마련하고 ` +
+	`다시 돌린다(README 「Postgres 로 띄우기」 준비): $fdm" >&2; false; fi`
 
 // composeAuthCarry 는 도는 서버의 인증 단계($fdauth - 그 서버 env 에서 읽은 FD_AUTH)를 다음 기동에 셸 값으로 실을지 정하는 셸 한
 // 마디다. README 의 fdwhere 와 fd-update 의 올리기가 이 글자 하나를 쓴다(시험이 맞댄다). 값이 비었거나 선택 파일에 FD_AUTH= 줄이
@@ -523,8 +531,10 @@ const noAssigneeHint = "새 원장에는 계정이 없어 사람 차례(FD_OWNER
 
 func serverStartSteps(s SetupState) []SetupStep {
 	if s.Docker {
-		const up = composeEnvGuard + " && " + serverTokenEnsure + " && " + serverTokenEnv + " FD_UID=$(id -u) FD_GID=$(id -g) " + composeCmd + " up -d --build"
-		const why = "restart 정책이 있어 재부팅·크래시를 넘긴다. DB 는 ~/.flightdeck 에 붙는다. 서버 토큰은 " + serverTokenFile +
+		const up = composeEnvGuard + " && " + pgPrepGuard + " && " + serverTokenEnsure + " && " + serverTokenEnv + " FD_UID=$(id -u) FD_GID=$(id -g) " + composeCmd + " up -d --build"
+		const why = "restart 정책이 있어 재부팅·크래시를 넘긴다. 원장은 Postgres 다 - 준비(README 「Postgres 로 띄우기」: 볼륨 둘 · " +
+			composeEnvPath + " · pgpass 두 파일 · 덤프 자리)가 덜 됐으면 빠진 것과 그 명령만 내고 띄우지 않는다. ~/.flightdeck 에 이관 표지 없는 " +
+			"SQLite 원장(fd.db)이 있으면 migrate 가 거절한다 - README 「업그레이드: SQLite 원장을 Postgres 로」. 서버 토큰은 " + serverTokenFile +
 			"(0600, 없으면 만든다 - 값은 화면에 안 낸다)이다 - 토큰 없이는 서버가 뜨지 않는다(모든 인터페이스에서 듣는 무인증 관리자 서버가 된다). " +
 			noAssigneeHint
 		start := SetupStep{
@@ -547,10 +557,13 @@ func serverStartSteps(s SetupState) []SetupStep {
 				"argv(ps · 셸 이력)에도 안 싣는다",
 		}}
 	}
+	// ★ 원장은 Postgres 다. FD_DB 없이 띄우면 원장 관문(ledgerGate)이 서고, 이 환경에 이관 안 된 SQLite 원장이 있으면 FD_DB 를 줘도
+	//   선다 - 이 안내는 관문을 비켜 가는 길을 내지 않는다(TestSetupWithoutDockerMeetsTheLedgerGate).
 	return []SetupStep{{
-		What:    "서버 기동(임시 — 이 터미널을 닫으면 죽는다)",
+		What:    "서버 기동(임시 — 이 터미널을 닫으면 죽는다, " + dbEnv + " 에 Postgres 접속 URL 을 준 셸에서)",
 		Command: "fd serve --addr 127.0.0.1:7420",
-		Why: "docker 가 없다. 이 레포에는 systemd·launchd 정의가 없으므로 " +
+		Why: "docker 가 없다. 원장은 Postgres 라 직접 마련해 " + dbEnv + " 에 그 접속 URL(postgres://…)을 준다 - 없으면 서버가 뜨지 " +
+			"않는다(README 「Postgres 로 띄우기」). 이 레포에는 systemd·launchd 정의가 없으므로 " +
 			"상시 실행을 원하면 docker 를 설치하거나 서비스 정의를 직접 만들어야 한다",
 	}}
 }

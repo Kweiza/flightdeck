@@ -320,7 +320,8 @@ func TestServerStartCarriesTheServerToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(raw), "cd flightdeck\n"+serverTokenEnsure+"\n"+serverTokenEnv+" docker compose up -d --build\n") {
+		// 빠른 시작은 선택 파일을 켠 뒤 fdc 로 띄운다(원장이 Postgres 다 - 준비 1-5 뒤). 토큰은 서버 토큰 파일 한 마디로 싣는다.
+		if !strings.Contains(string(raw), "cd flightdeck\n"+serverTokenEnsure+"\n") || !strings.Contains(string(raw), "\n  "+serverTokenEnv+" fdc up -d --build\ncurl -s localhost:7420/healthz\n") {
 			t.Errorf("%s 의 빠른 시작이 서버 토큰 파일 한 마디로 토큰을 싣고 띄우지 않는다", f)
 		}
 	}

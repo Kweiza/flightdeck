@@ -53,19 +53,20 @@ FROM alpine:3.21
 #   덤프를 뜨고(없으면 판올림이 그 자리에서 선다), 되돌리기 · 되살리기 · 역이관 절차는 이 이미지(compose.postgres.yaml 의
 #   migrate 관리 컨테이너)의 psql · pg_restore 로 돈다. **큰 판은 원장 서버(compose.postgres.yaml 의 db 이미지)와 같거나
 #   높아야 한다** - pg_dump 는 자기보다 높은 서버를 거절한다. db 의 큰 판을 올리는 사람은 이 줄도 올린다
-#   (TestPostgresClientMatchesTheLedgerServer 가 둘을 맞댄다). SQLite 원장으로 도는 기본 배치는 이 도구를 안 쓴다.
+#   (TestPostgresClientMatchesTheLedgerServer 가 둘을 맞댄다).
 RUN apk add --no-cache git postgresql17-client
 WORKDIR /data
 COPY --from=build /out/fd /usr/local/bin/fd
 
-# 볼륨: DB · 판단 백업 · 로그가 전부 여기다(설계 §2).
+# 볼륨: 원장 관문이 재는 옛 SQLite 원장 자리(이관 원본 · 이관 표지)다. 원장은 Postgres 다(FD_DB 에 접속 URL - compose.yaml).
 VOLUME ["/data"]
 EXPOSE 7420
 
 # FD_URL 은 일부러 안 준다. 헬스체크(fd doctor)는 서버와 같은 환경(FD_ADDR · FD_TLS)에서 칠 주소를 고른다 - 고정 주소를 따로 적어
 # 두면 FD_TLS=files 로 띄운 서버를 평문으로 쳐서 unhealthy 가 된다.
-ENV FD_ADDR=":7420" \
-    FD_DB="/data/fd.db"
+# ★ FD_DB 도 안 준다. 원장은 Postgres 라 접속 URL 을 띄우는 쪽(compose.yaml)이 준다 - 비면 원장 관문이 「Postgres 접속 URL 을 준다」로
+#   선다(SQLite 기본 자리로 떨어지지 않는다).
+ENV FD_ADDR=":7420"
 
 # 저장소는 읽기 전용으로 마운트된다. `status` 는 인덱스를 갱신하려 락을 잡는데,
 # 그 자리가 못 쓰면 관측이 통째로 실패한다 — 갱신을 아예 포기시킨다(읽기만 한다).
