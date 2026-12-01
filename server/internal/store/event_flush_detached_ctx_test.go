@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"strconv"
 	"testing"
 	"time"
 )
@@ -84,20 +83,18 @@ func TestFlushCtxKeepsValuesAndDropsCancelAndBoundsWait(t *testing.T) {
 	}
 }
 
-// TestDeferredFlushBudgetExceedsBusyTimeout 은 부등식의 **아래쪽**을 붙든다.
+// TestDeferredFlushBudgetExceedsLockTimeout 은 부등식의 **아래쪽**을 붙든다.
 //
-// 예산이 busy_timeout 보다 작거나 같으면, 정상적으로 줄 선 쓰기를 예산이 먼저 자른다 —
-// 고치려던 유실을 다른 사유로 다시 만드는 것이다. 위쪽 부등식(< api.ShutdownGrace)은
-// store 가 api 를 못 import 하므로 그쪽 패키지에 있다(api/flush_budget_test.go).
-func TestDeferredFlushBudgetExceedsBusyTimeout(t *testing.T) {
-	ms, err := strconv.Atoi(wantPragmas["busy_timeout"])
-	if err != nil {
-		t.Fatalf("busy_timeout 을 못 읽었다(%q) — 이 시험의 좌표가 틀렸다: %v", wantPragmas["busy_timeout"], err)
+// 예산이 잠금 대기 상한(lockTimeout, 연결마다 거는 lock_timeout)보다 작거나 같으면, 정상적으로 줄 선 쓰기를 예산이 먼저
+// 자른다 — 고치려던 유실을 다른 사유로 다시 만드는 것이다. 위쪽 부등식(< api.ShutdownGrace)은 store 가 api 를 못
+// import 하므로 그쪽 패키지에 있다(api/flush_budget_test.go).
+func TestDeferredFlushBudgetExceedsLockTimeout(t *testing.T) {
+	if lockTimeout <= 0 {
+		t.Fatalf("잠금 대기 상한이 %s 다 — 이 시험의 좌표가 틀렸다", lockTimeout)
 	}
-	busy := time.Duration(ms) * time.Millisecond
-	if DeferredFlushBudget <= busy {
-		t.Fatalf("예산 %s 가 busy_timeout %s 보다 크지 않다 — "+
-			"잠금을 정상적으로 기다리는 쓰기를 예산이 먼저 자른다", DeferredFlushBudget, busy)
+	if DeferredFlushBudget <= lockTimeout {
+		t.Fatalf("예산 %s 가 잠금 대기 상한 %s 보다 크지 않다 — "+
+			"잠금을 정상적으로 기다리는 쓰기를 예산이 먼저 자른다", DeferredFlushBudget, lockTimeout)
 	}
 }
 

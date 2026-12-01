@@ -11,9 +11,9 @@ import (
 
 // `fd import --apply` 는 REST 를 안 거치고 원장에 직접 쓴다. 그래도 원장 칸 규칙은 같다(store 의 원장 칸 관문): 자유 글의 NUL 은
 // 이관과 같은 `\x00` 표기로 담고, 이름(항목 id)의 NUL · 깨진 UTF-8 은 그 레코드의 거절이다. 계획(예행)이 그 거절을 미리 내므로
-// 예행이 「넣는다」고 한 것을 적용이 그대로 넣는다 - 두 엔진 모두. 고치기 전에는 Postgres 에서 NUL 한 칸이 가져오기 전체를
+// 예행이 「넣는다」고 한 것을 적용이 그대로 넣는다. 고치기 전에는 Postgres 에서 NUL 한 칸이 가져오기 전체를
 // 롤백했다(22021).
-func TestImportApplyTakesTheLedgerCellRuleOnBothEngines(t *testing.T) {
+func TestImportApplyTakesTheLedgerCellRule(t *testing.T) {
 	sc := scanFixture(t)
 	planned := map[string]bool{}
 	for _, it := range PlanImport(sc, PlanOptions{Project: "cp"}).Items {
@@ -64,23 +64,19 @@ func TestImportApplyTakesTheLedgerCellRuleOnBothEngines(t *testing.T) {
 	if fault != "" {
 		t.Fatal(fault)
 	}
-	for _, eng := range []freshstore.Engine{freshstore.SQLite, freshstore.Postgres} {
-		t.Run(string(eng), func(t *testing.T) {
-			st, _ := freshstore.OpenOn(t, eng, nil)
-			got, err := Apply(context.Background(), st, p, fxCode)
-			if err != nil {
-				t.Fatalf("적용: %v", err)
-			}
-			if got.Items != len(p.Items)+len(p.Issues)+len(p.Blockers) {
-				t.Errorf("넣은 항목 %d건, 계획은 %d건", got.Items, len(p.Items)+len(p.Issues)+len(p.Blockers))
-			}
-			var stored string
-			if err := st.DB().QueryRow("SELECT body FROM item WHERE id = '" + nulBody + "'").Scan(&stored); err != nil {
-				t.Fatal(err)
-			}
-			if stored != want {
-				t.Errorf("넣은 본문 %q, 이관이 옮긴 값 %q", stored, want)
-			}
-		})
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, nil)
+	got, err := Apply(context.Background(), st, p, fxCode)
+	if err != nil {
+		t.Fatalf("적용: %v", err)
+	}
+	if got.Items != len(p.Items)+len(p.Issues)+len(p.Blockers) {
+		t.Errorf("넣은 항목 %d건, 계획은 %d건", got.Items, len(p.Items)+len(p.Issues)+len(p.Blockers))
+	}
+	var stored string
+	if err := st.DB().QueryRow("SELECT body FROM item WHERE id = '" + nulBody + "'").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != want {
+		t.Errorf("넣은 본문 %q, 이관이 옮긴 값 %q", stored, want)
 	}
 }

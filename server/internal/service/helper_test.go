@@ -35,24 +35,6 @@ func newSvc(t *testing.T, opts ...Option) (*Service, *store.Store) {
 	return newPGSvc(t, opts...)
 }
 
-// newSQLiteSvc 는 새 SQLite 원장 위의 서비스다. 두 엔진을 맞대는 시험(bothLedgers)의 SQLite 쪽만 쓴다 - SQLite 실행 경로가
-// 빠질 때 함께 빠진다.
-func newSQLiteSvc(t *testing.T, opts ...Option) (*Service, *store.Store) {
-	t.Helper()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbp1 := filepath.Join(t.TempDir(), "fd.db")
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — 열기 전에 올린다.
-	if err := store.Migrate(context.Background(), dbp1, nil); err != nil {
-		t.Fatalf("DB 적용 실패: %v", err)
-	}
-	st, err := store.OpenWithLogger(dbp1, log)
-	if err != nil {
-		t.Fatalf("DB 열기 실패: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return New(st, log, opts...), st
-}
-
 // newSvcWithClock 은 newSvc 와 같되 시계를 주입한다.
 //
 // ★ 시간을 고정하려고 두는 것이 아니다. **시계가 불리는 자리가 곧 창**인 갈래를 잠글 때 쓴다 —

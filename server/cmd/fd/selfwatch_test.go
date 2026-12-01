@@ -542,21 +542,20 @@ func TestNewSelfWatcherNamesTheBranchItCannotCover(t *testing.T) {
 	}
 }
 
-// TestVerifyWithSelfcheckPassesDBByEngine 은 감시기가 원장 자리를 자식에게 넘기는 꼴을 엔진별로 잰다.
-//   - Postgres 접속 URL: 환경(FD_DB)으로만 넘긴다. 비밀번호를 품고, 프로세스 인자는 같은 기기의 다른 사용자도 읽는다(ps).
-//   - SQLite 파일: 환경과 함께 예전 계약대로 `--db <경로>` 도 넘긴다. FD_DB 를 안 읽는 옛 판 바이너리가 자식이어도
-//     정상 원장을 거절하지 않게.
+// TestVerifyWithSelfcheckPassesTheLedgerOnlyByEnv 는 감시기가 원장 자리를 자식에게 넘기는 꼴을 잰다: argv 는 어느 원장이든
+// `selfcheck` 하나이고 원장은 환경(FD_DB)으로만 간다. 접속 URL 은 비밀번호를 품고, 프로세스 인자는 같은 기기의 다른 사용자도
+// 읽는다(ps). Postgres 가 아닌 값도 argv 에 싣지 않는다 - 자식이 기동과 같은 관문으로 판정한다(TestSelfUpdateChildMeetsTheSameGate).
 //
 // 부모 환경에 다른 FD_DB 가 있어도 넘긴 값이 이겨야 한다.
-func TestVerifyWithSelfcheckPassesDBByEngine(t *testing.T) {
+func TestVerifyWithSelfcheckPassesTheLedgerOnlyByEnv(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("자식을 셸 스크립트로 흉내 낸다")
 	}
 	for _, c := range []struct {
 		name, db, argv string
 	}{
-		{"Postgres 는 환경만", "postgres://fd:hunter2@db/fd", "selfcheck"},
-		{"SQLite 는 --db 도", "/srv/flightdeck/fd.db", "selfcheck --db /srv/flightdeck/fd.db"},
+		{"Postgres 접속 URL", "postgres://fd:hunter2@db/fd", "selfcheck"},
+		{"Postgres 가 아닌 값", "/srv/flightdeck/fd.db", "selfcheck"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			exe := filepath.Join(t.TempDir(), "fd")

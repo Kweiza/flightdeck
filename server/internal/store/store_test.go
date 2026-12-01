@@ -2,19 +2,17 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store/pg"
+	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
 // 실물 원장으로 돌린다. 목(mock) 을 만들지 않는다 —
@@ -25,23 +23,6 @@ import (
 func newStore(t *testing.T) *Store {
 	t.Helper()
 	return newPGStore(t, lockTimeout)
-}
-
-// newSQLiteStore 는 지금 판의 빈 SQLite 파일 원장이다. **SQLite 실행 경로 자체를 재는 시험만** 쓴다(판올림 · pragma ·
-// 파일 잠금 · 역이관 · 두 엔진 맞대기의 SQLite 쪽) - 그 경로가 빠질 때 이 도우미도 그 시험들과 함께 빠진다.
-func newSQLiteStore(t *testing.T) *Store {
-	t.Helper()
-	// 로그를 버린다 — 마이그레이션 INFO 가 시험 출력을 덮는다.
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	dbp := filepath.Join(t.TempDir(), "fd.db")
-	mustMigrate(t, dbp)
-	mustMigrate(t, dbp)
-	s, err := OpenWithLogger(dbp, log)
-	if err != nil {
-		t.Fatalf("Open 실패: %v", err)
-	}
-	t.Cleanup(func() { s.Close() })
-	return s
 }
 
 // seed 는 project·machine 을 넣는다. 세션의 FK 대상이라 없으면 아무것도 못 한다.
@@ -126,103 +107,6 @@ func mustItem(t *testing.T, s *Store, project, id string) {
 	}
 }
 
-// dropNonIdempotentColumns 는 "옛 버전인 척" 픽스처가 schema_version 행을 되돌리기
-// **직전에** 불러야 한다.
-//
-// ★ 왜 필요한가. 이 패키지의 마이그레이션 시험들은 전부 같은 기법을 쓴다 — 먼저
-// OpenWithLogger 로 최신판까지 물리적으로 다 올린 뒤, schema_version 표의 행만 지워
-// 옛 버전인 척한다(makeV1DB 의 주석이 이 규율을 이미 적어 뒀다). DELETE FROM 류 증분은
-// 재적용이 안전하지만 ALTER TABLE ADD COLUMN 류(007…)는 이미 있는 컬럼을 또 만들려다
-// "duplicate column name" 으로 죽는다 — 007 SQL 자신의 주석이 "멱등이 아니어도 족하다,
-// 증분은 schema_version 으로 정확히 한 번만 돈다" 고 적은 전제가 이 픽스처 기법과
-// 정확히 어긋나는 자리다.
-//
-// ★ 왜 한 자리인가. 이 함수가 없으면 되돌리기 지점마다(지금 여섯 곳) 같은 ALTER 두 줄을
-// 복제해야 하고, 새 비멱등 증분이 생길 때마다 그 여섯 곳을 전부 찾아 고쳐야 한다 —
-// 하나라도 빠뜨리면 그 시험만 "duplicate column name" 으로 조용히 깨진다. scanProject 를
-// 하나로 모은 것과 같은 이유다: 컬럼을 나열하는 자리가 여럿이면 하나만 고쳐지고
-// 나머지는 다음 증분에서 깨진다. 새 비멱등 증분은 여기 목록 한 줄만 늘리면 된다.
-//
-// exec 는 `*sql.DB.Exec`·`*sql.Tx.Exec` 를 감싼 것이다 — 두 타입 다 variadic 이라
-// `func(string) (sql.Result, error)` 에 그대로 안 맞으므로 호출부가 감싼다.
-// ★ 이름이 2026-08-23 에 바뀌었다(dropNonIdempotentColumns → undoNonIdempotentMigrations).
-// 증분 011 이 **표를 지우는** 첫 증분이라, v1 로 되돌리기가 더는 "걷기"만이 아니다 —
-// 지워진 것은 **다시 만들어야** 하고, 안 만들면 증분 010 이 없는 표에 DELETE 를 걸어
-// v1 판올림 경로가 통째로 죽는다. 이름을 그대로 뒀으면 다음 사람이 CREATE 를 여기 둘
-// 생각을 못 한다.
-//
-// ★ 새 증분을 더할 때마다 그 **짝**을 여기 더해야 한다. 안 더하면 재판올림이
-// "table already exists" 나 "no such table" 로 죽는데, 그 실패는 마이그레이션 결함처럼
-// 보이지만 실제로는 이 목록의 누락이다.
-func undoNonIdempotentMigrations(t *testing.T, exec func(string) (sql.Result, error)) {
-	t.Helper()
-	for _, q := range []string{
-		// 007 · project.pinned_at·archived_at
-		`ALTER TABLE project DROP COLUMN pinned_at`,
-		`ALTER TABLE project DROP COLUMN archived_at`,
-		// 009 · judgment_link.target_project
-		`ALTER TABLE judgment_link DROP COLUMN target_project`,
-		// 013 · session.harness
-		`ALTER TABLE session DROP COLUMN harness`,
-		// 014 · project_member(표 + 인덱스). 인덱스를 먼저 걷는다 — DROP TABLE 이
-		//       인덱스를 함께 지우지만, 순서를 반대로 두면 다음 사람이 "표를 지웠으니
-		//       인덱스 줄은 없어도 되겠지"로 읽고 015 의 짝에서 같은 실수를 한다.
-		`DROP INDEX IF EXISTS project_member_by_member`,
-		`DROP TABLE IF EXISTS project_member`,
-		// 015 · item_after.dep_project
-		`ALTER TABLE item_after DROP COLUMN dep_project`,
-		// 016 · item_revision(표 + 트리거 둘). DROP TABLE 이 트리거도 함께 지운다.
-		`DROP TABLE IF EXISTS item_revision`,
-		// 018 · session_inbox(표 + 인덱스). 014 와 같은 순서로 인덱스를 먼저 걷는다.
-		`DROP INDEX IF EXISTS session_inbox_socket`,
-		`DROP TABLE IF EXISTS session_inbox`,
-		// 019 · event_by_project_kind(인덱스 하나)
-		`DROP INDEX IF EXISTS event_by_project_kind`,
-		// 022 · item.assignee · dispatched_by(칸 둘 + 트리거 둘). 칸이 account · session 을 가리키므로 아래 020 의 account 보다
-		//       먼저 걷고, 칸을 읽는 트리거를 칸보다 먼저 걷는다.
-		`DROP TRIGGER IF EXISTS item_human_needs_assignee_insert`,
-		`DROP TRIGGER IF EXISTS item_human_needs_assignee_update`,
-		`ALTER TABLE item DROP COLUMN assignee`,
-		`ALTER TABLE item DROP COLUMN dispatched_by`,
-		// 021 · password_reset(표 + 인덱스). account 를 가리키므로 아래 020 의 account 보다 먼저 걷는다. 014 와 같은 순서로
-		//       인덱스를 먼저 걷는다.
-		`DROP INDEX IF EXISTS password_reset_account`,
-		`DROP TABLE IF EXISTS password_reset`,
-		// 020 · 계정 표 넷 · machine 넓힘 · 사람 칸. 계정을 가리키는 표 · 칸을 먼저 걷고 account 를 맨 끝에 지운다(FK 가 켜져
-		//       있어 거꾸로면 지우기가 선다). item_revision.author 는 위 016 줄의 DROP TABLE 이 함께 가져간다. 귀속이 다시 만든
-		//       judgment_no_update 는 v1 의 글과 같아서 걷지 않는다.
-		`DROP TABLE IF EXISTS device_code`,
-		`DROP TABLE IF EXISTS web_session`,
-		`DROP TABLE IF EXISTS invite`,
-		`DROP INDEX IF EXISTS machine_token_hash`,
-		`ALTER TABLE machine DROP COLUMN account_id`,
-		`ALTER TABLE machine DROP COLUMN name`,
-		`ALTER TABLE machine DROP COLUMN token_hash`,
-		`ALTER TABLE machine DROP COLUMN token_prefix`,
-		`ALTER TABLE machine DROP COLUMN token_origin`,
-		`ALTER TABLE machine DROP COLUMN issued_at`,
-		`ALTER TABLE machine DROP COLUMN revoked_at`,
-		`ALTER TABLE machine DROP COLUMN revoked_by`,
-		`ALTER TABLE session DROP COLUMN account_id`,
-		`ALTER TABLE item DROP COLUMN created_by`,
-		`ALTER TABLE item DROP COLUMN created_session`,
-		`ALTER TABLE judgment DROP COLUMN author`,
-		`ALTER TABLE judgment DROP COLUMN via`,
-		`DROP TABLE IF EXISTS account`,
-		// 011 · item_dependents 를 **되살린다**(schema.sql 의 v1 정의 그대로).
-		`CREATE TABLE IF NOT EXISTS item_dependents (
-  project TEXT NOT NULL,
-  item_id TEXT NOT NULL,
-  n       INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (project, item_id)
-)`,
-	} {
-		if _, err := exec(q); err != nil {
-			t.Fatalf("비멱등 증분 되돌리기 실패(%s): %v", q, err)
-		}
-	}
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // 열기 · 마이그레이션
 // ─────────────────────────────────────────────────────────────────────────────
@@ -230,41 +114,23 @@ func undoNonIdempotentMigrations(t *testing.T, exec func(string) (sql.Result, er
 func TestEmbeddedSchemaIsReal(t *testing.T) {
 	// 임베드가 조용히 비면 스키마가 하나도 안 들어간 DB 로 전 시험이 초록이 될 수 있다.
 	// 여기서 못박는다.
-	if len(schemaSQL) < 1000 {
-		t.Fatalf("임베드된 schema.sql 이 너무 짧다(%d바이트) — //go:embed 가 안 걸렸을 수 있다", len(schemaSQL))
+	if len(pg.Baseline) < 1000 {
+		t.Fatalf("임베드된 기준선이 너무 짧다(%d바이트) — //go:embed 가 안 걸렸을 수 있다", len(pg.Baseline))
 	}
 	for _, want := range []string{"CREATE TRIGGER judgment_no_update", "resource_one_holder", "UNIQUE (machine_id, worktree, cc_session_id)"} {
-		if !strings.Contains(schemaSQL, want) {
-			t.Errorf("임베드된 스키마에 %q 가 없다", want)
+		if !strings.Contains(pg.Baseline, want) {
+			t.Errorf("임베드된 기준선에 %q 가 없다", want)
 		}
 	}
 }
 
-func TestOpenAppliesSchemaAndPragmas(t *testing.T) {
-	s := newSQLiteStore(t)
+// 업무 시험의 원장은 지금 판이고 FK 가 실제로 문다 - 「FK 가 있다」는 선언이 아니라 무는 것을 잰다.
+func TestOpenedLedgerIsAtSchemaVersionAndBitesFK(t *testing.T) {
+	s := newStore(t)
 	ctx := context.Background()
-
-	var v int
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_version`).Scan(&v); err != nil {
-		t.Fatalf("schema_version 읽기 실패: %v", err)
-	}
-	if v != SchemaVersion {
+	if v := pgVersion(t, s); v != SchemaVersion {
 		t.Errorf("schema_version = %d, want %d", v, SchemaVersion)
 	}
-
-	// pragma 는 **되읽어** 확인한다. 드라이버가 모르는 pragma 이름을 조용히 무시하므로
-	// "DSN 에 적었다"는 것은 "걸렸다"의 근거가 아니다.
-	for name, want := range wantPragmas {
-		var got string
-		if err := s.db.QueryRowContext(ctx, "PRAGMA "+name).Scan(&got); err != nil {
-			t.Fatalf("PRAGMA %s 실패: %v", name, err)
-		}
-		if !strings.EqualFold(got, want) {
-			t.Errorf("PRAGMA %s = %q, want %q", name, got, want)
-		}
-	}
-
-	// FK 가 실제로 무는지 — pragma 되읽기만으로는 "값이 1이다"까지고 "문다"는 아니다.
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO session(id,project,machine_id,worktree,cc_session_id,state,opened_at)
 		 VALUES ('x','없는프로젝트','없는머신','/w','cc','active','2026-01-01T00:00:00.000000Z')`)
@@ -273,32 +139,24 @@ func TestOpenAppliesSchemaAndPragmas(t *testing.T) {
 	}
 }
 
-func TestOpenIsIdempotent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "fd.db")
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mustMigrate(t, path)
-	s1, err := OpenWithLogger(path, log)
-	if err != nil {
-		t.Fatalf("첫 Open 실패: %v", err)
+// 이미 맞는 원장에 판올림을 다시 돌려도 아무것도 안 바뀐다: 데이터가 남고 덤프도 안 뜬다.
+func TestMigrateIsIdempotent(t *testing.T) {
+	dsn, raw := pgMigrated(t)
+	seed(t, raw, "p")
+	dumps := t.TempDir()
+	if err := MigrateWith(context.Background(), dsn, MigrateOptions{BackupDir: dumps}, quietLog()); err != nil {
+		t.Fatalf("두 번째 판올림 실패: %v", err)
 	}
-	seed(t, s1, "p")
-	s1.Close()
-
-	mustMigrate(t, path)
-	s2, err := OpenWithLogger(path, log)
+	s2, err := OpenWithLogger(dsn, quietLog())
 	if err != nil {
-		t.Fatalf("두 번째 Open 실패: %v", err)
+		t.Fatalf("두 번째 판올림 뒤 Open 실패: %v", err)
 	}
 	defer s2.Close()
 	if _, err := s2.GetProject(context.Background(), "p"); err != nil {
-		t.Errorf("두 번째 Open 후 데이터가 사라졌다: %v", err)
+		t.Errorf("두 번째 판올림 뒤 데이터가 사라졌다: %v", err)
 	}
-	// 백업이 생기면 안 된다 — 적용할 마이그레이션이 없으므로.
-	entries, _ := os.ReadDir(filepath.Dir(path))
-	for _, e := range entries {
-		if strings.Contains(e.Name(), ".bak-") {
-			t.Errorf("마이그레이션이 없는데 백업이 생겼다: %s", e.Name())
-		}
+	if names := dirNames(t, dumps); len(names) != 0 {
+		t.Errorf("얹을 증분이 없는데 덤프가 떴다: %v", names)
 	}
 }
 
@@ -306,30 +164,16 @@ func TestOpenIsIdempotent(t *testing.T) {
 // 대조가 성립했는지를 **결과를 읽기 전에** 단정한다 — 버전 행이 실제로 안 들어갔으면
 // 재열기가 성공해도 그건 "거절이 안 됐다"가 아니라 "시험이 아무것도 안 했다"이다.
 func TestOpenRejectsFutureSchemaVersion(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "fd.db")
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mustMigrate(t, path)
-	s, err := OpenWithLogger(path, log)
-	if err != nil {
-		t.Fatalf("첫 Open 실패: %v", err)
-	}
+	dsn, raw := pgMigrated(t)
 	future := SchemaVersion + 7
-	if _, err := s.db.Exec(`INSERT INTO schema_version(version, applied_at) VALUES (?, ?)`,
-		future, fmtTime(time.Now())); err != nil {
-		t.Fatalf("미래 버전 주입 실패: %v", err)
-	}
+	pgExec(t, raw, `INSERT INTO schema_version(version, applied_at) VALUES (?, ?)`, future, fmtTime(time.Now()))
 	// ── 대조 전제 확인 ──
-	var maxV int
-	if err := s.db.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&maxV); err != nil {
-		t.Fatalf("주입 확인 실패: %v", err)
+	if v := pgVersion(t, raw); v != future {
+		t.Fatalf("전제가 성립하지 않았다: MAX(version)=%d, 기대 %d — 이 상태로는 아래 단정이 무의미하다", v, future)
 	}
-	if maxV != future {
-		t.Fatalf("전제가 성립하지 않았다: MAX(version)=%d, 기대 %d — 이 상태로는 아래 단정이 무의미하다", maxV, future)
-	}
-	s.Close()
 
 	// ── 본 판정 ──
-	s2, err := OpenWithLogger(path, log)
+	s2, err := OpenWithLogger(dsn, quietLog())
 	if err == nil {
 		s2.Close()
 		t.Fatal("구 바이너리가 신 DB 를 열었다 — 조용히 망가지는 경로가 열려 있다")
@@ -340,148 +184,66 @@ func TestOpenRejectsFutureSchemaVersion(t *testing.T) {
 			t.Errorf("거절 사유에 %q 가 없다: %v", want, err)
 		}
 	}
+	// ★ 거절이 `fd migrate` 를 처방하면 운영자를 막다른 길로 보낸다 - 같은 판정으로 판올림도 거절된다. 순수 함수
+	//   (TestOpenRefusalSpeaksPerAction)만 재면 배선이 빠져도 초록이라, 기동이 실제로 내는 문구를 여기서 잰다.
+	if strings.Contains(err.Error(), "fd migrate") {
+		t.Errorf("신 DB 거절이 `fd migrate` 를 처방한다:\n  %v", err)
+	}
 }
 
 func TestOpenRejectsForeignDatabase(t *testing.T) {
-	// schema_version 이 없는데 객체가 있는 DB. 스키마를 덮어 적용하면 남의 DB 를 망가뜨린다.
-	path := filepath.Join(t.TempDir(), "other.db")
-	raw, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
+	// schema_version 이 없는데 객체가 있는 DB. 기준선을 덮어 깔면 남의 DB 를 망가뜨린다.
+	dsn := storetest.NewBare(t, "")
+	raw := pgOpen(t, dsn)
+	pgExec(t, raw, `CREATE TABLE unrelated(x text)`)
+	if !pgTableExists(t, raw, "unrelated") {
+		t.Fatalf("전제가 성립하지 않았다: 객체가 없다")
 	}
-	if _, err := raw.Exec(`CREATE TABLE unrelated(x TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := raw.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n == 0 {
-		t.Fatalf("전제가 성립하지 않았다: 객체가 0개다")
-	}
-	raw.Close()
 
-	s, err := OpenWithLogger(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := OpenWithLogger(dsn, quietLog())
 	if err == nil {
 		s.Close()
-		t.Fatal("남의 DB 위에 스키마를 얹었다")
+		t.Fatal("남의 DB 위에 원장을 얹었다")
 	}
 	if !strings.Contains(err.Error(), "schema_version 표가 없는데") {
 		t.Errorf("거절 사유가 다르다: %v", err)
 	}
 }
 
-// 앞선 적용이 schema_version 만 만들고 곧바로 끊긴 상태. 다시 적용하되 **먼저 백업한다.**
-func TestMigrationBacksUpBeforeApplying(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "fd.db")
-
-	raw, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.Exec(`CREATE TABLE schema_version(version INTEGER NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	// ── 대조 전제 확인: 버전 행 0건, 객체는 그 표 하나뿐 ──
-	var rows, objects int
-	if err := raw.QueryRow(`SELECT count(*) FROM schema_version`).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if err := raw.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&objects); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 0 || objects != 1 {
-		t.Fatalf("전제가 성립하지 않았다: schema_version 행 %d개, 객체 %d개 — 이 상태가 아니면 아래는 다른 경로를 본다", rows, objects)
-	}
-	raw.Close()
-
-	mustMigrate(t, path)
-	s, err := OpenWithLogger(path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatalf("재적용 Open 실패: %v", err)
-	}
-	defer s.Close()
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var backups []string
-	for _, e := range entries {
-		if strings.Contains(e.Name(), ".bak-") {
-			backups = append(backups, e.Name())
-		}
-	}
-	if len(backups) != 1 {
-		t.Fatalf("백업이 정확히 1개여야 하는데 %d개: %v", len(backups), backups)
-	}
-	// 백업은 **진짜 열리는 DB** 여야 한다 — 0바이트 파일을 만들어 놓고 초록이 나면 안 된다.
-	bak, err := sql.Open("sqlite", "file:"+filepath.Join(dir, backups[0]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer bak.Close()
-	var n int
-	if err := bak.QueryRow(`SELECT count(*) FROM schema_version`).Scan(&n); err != nil {
-		t.Fatalf("백업이 열리지 않는다(빈 파일을 만들어 놓은 것과 구분돼야 한다): %v", err)
-	}
-	// 그리고 스키마는 적용됐다.
-	seed(t, s, "p")
-	if _, err := s.GetProject(context.Background(), "p"); err != nil {
-		t.Errorf("재적용 후 스키마가 없다: %v", err)
-	}
-}
-
-// ★ 객체가 있는데 버전 기록이 없는 DB 는 **다시 적용하지 않는다.**
-// schema.sql 은 멱등이 아니다(IF NOT EXISTS 가 schema_version 하나뿐) —
-// 조용히 시도하면 "table already exists" 로 죽으면서 DB 를 반쯤 만진 상태로 남긴다.
+// ★ 객체가 있는데 버전 기록이 없는 원장은 **다시 적용하지 않는다.**
+// 기준선은 멱등이 아니다(IF NOT EXISTS 가 schema_version 하나뿐) —
+// 조용히 시도하면 "already exists" 로 죽으면서 원장을 반쯤 만진 상태로 남긴다.
 func TestMigrationRefusesToReapplyOverExistingObjects(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "fd.db")
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	mustMigrate(t, path)
-	s, err := OpenWithLogger(path, log)
-	if err != nil {
-		t.Fatalf("첫 Open 실패: %v", err)
-	}
-	seed(t, s, "p")
-	if _, err := s.db.Exec(`DELETE FROM schema_version`); err != nil {
-		t.Fatal(err)
-	}
+	dsn, raw := pgMigrated(t)
+	seed(t, raw, "p")
+	pgExec(t, raw, `DELETE FROM schema_version`)
 	// ── 대조 전제 확인 ──
-	var rows, objects int
-	if err := s.db.QueryRow(`SELECT count(*) FROM schema_version`).Scan(&rows); err != nil {
-		t.Fatal(err)
+	if n := pgCount(t, raw, `SELECT count(*) FROM schema_version`); n != 0 {
+		t.Fatalf("전제가 성립하지 않았다: 버전 행 %d개", n)
 	}
-	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&objects); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 0 || objects <= 1 {
-		t.Fatalf("전제가 성립하지 않았다: 버전 행 %d개, 객체 %d개", rows, objects)
-	}
-	s.Close()
 
-	s2, err := OpenWithLogger(path, log)
-	if err == nil {
-		s2.Close()
-		t.Fatal("멱등하지 않은 스키마를 기존 객체 위에 다시 적용했다")
-	}
-	for _, want := range []string{"멱등이 아니라", "백업"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("거절 사유에 %q 가 없다: %v", want, err)
+	for name, err := range map[string]error{
+		"Open": func() error {
+			s, err := OpenWithLogger(dsn, quietLog())
+			if err == nil {
+				s.Close()
+			}
+			return err
+		}(),
+		"Migrate": MigrateWith(context.Background(), dsn, MigrateOptions{BackupDir: t.TempDir()}, quietLog()),
+	} {
+		if err == nil {
+			t.Fatalf("%s: 멱등하지 않은 기준선을 기존 객체 위에 다시 적용했다", name)
+		}
+		for _, want := range []string{"멱등이 아니라", "덤프"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: 거절 사유에 %q 가 없다: %v", name, want, err)
+			}
 		}
 	}
 	// 데이터는 그대로 남아 있어야 한다 — 거절이지 파괴가 아니다.
-	chk, err := sql.Open("sqlite", "file:"+path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer chk.Close()
-	var pid string
-	if err := chk.QueryRow(`SELECT id FROM project WHERE id = 'p'`).Scan(&pid); err != nil {
-		t.Errorf("거절 과정에서 데이터가 사라졌다: %v", err)
+	if n := pgCount(t, raw, `SELECT count(*) FROM project WHERE id = 'p'`); n != 1 {
+		t.Errorf("거절 과정에서 데이터가 사라졌다: 프로젝트 %d 행", n)
 	}
 }
 
@@ -1433,7 +1195,7 @@ func TestJudgmentBodyMustNotBeBlank(t *testing.T) {
 }
 
 func TestSearchJudgments(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		seed(t, s, "p")
 		ctx := context.Background()
 		a := mustSession(t, s, "p", "cc-A")
@@ -1450,21 +1212,6 @@ func TestSearchJudgments(t *testing.T) {
 		add("계약 개정", "raw-envelope 에 sync_mode 를 넣었다")
 		add("기각한 후보", "structlog 도입은 의존성 최소주의에 어긋나 기각")
 
-		// ── 대조 전제: FTS 인덱스에 실제로 3건이 들어갔는가.
-		//    external content FTS 는 트리거가 안 걸리면 조용히 0건이 되고,
-		//    그러면 "검색이 안 된다"와 "결과가 없다"가 구분되지 않는다.
-		//    ★ 색인을 MATCH 로 읽는다. `count(*)` 는 external content 표의 원본(judgment)을 읽어 트리거가 없어도 3이다.
-		//    Postgres 판은 FTS 표가 없다 - 판단 표를 바로 훑으므로(trgmSearch) 이 전제가 없다.
-		if !s.Postgres() {
-			var n int
-			if err := s.db.QueryRow(`SELECT count(*) FROM judgment_fts WHERE judgment_fts MATCH '"DLQ" OR "envelope" OR "structlog"'`).Scan(&n); err != nil {
-				t.Fatalf("FTS 표 조회 실패: %v", err)
-			}
-			if n != 3 {
-				t.Fatalf("전제가 성립하지 않았다: judgment_fts 에 %d건(기대 3건) — 삽입 트리거가 안 걸렸다", n)
-			}
-		}
-
 		hits, err := s.SearchJudgments(ctx, "p", "DLQ", 10)
 		if err != nil {
 			t.Fatalf("검색 실패: %v", err)
@@ -1478,7 +1225,7 @@ func TestSearchJudgments(t *testing.T) {
 			t.Errorf("제목 검색 결과가 틀렸다: %d건, err=%v", len(hits), err)
 		}
 
-		// 표 밖: FTS5 문법 문자가 든 검색어도 **죽지 않아야** 한다.
+		// 표 밖: 검색 문법처럼 보이는 글자가 든 검색어도 **죽지 않아야** 한다.
 		// 그대로 넘기면 구문 오류로 죽고, 그러면 결과 없음과 구분되지 않는다.
 		for _, q := range []string{"sync_mode", `"unbalanced`, "a AND", "-not", "*", "(", "OR OR"} {
 			if _, err := s.SearchJudgments(ctx, "p", q, 10); err != nil {

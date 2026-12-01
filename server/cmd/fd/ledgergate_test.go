@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
 	"maps"
 	"os"
@@ -23,7 +24,8 @@ type gateCmd struct {
 	args func(db string) []string
 }
 
-// gateCmds 는 원장 관문(ledgerGate)을 지나는 명령 전부다. migrate 의 「사본 올리기」(--db 로 준 있는 SQLite 파일)는 따로 잰다.
+// gateCmds 는 원장 관문(ledgerGate)을 지나는 명령 전부다. `fd migrate --db <있는 SQLite 파일>` 은 따로 잰다
+// (TestMigrateRefusesAnExplicitSQLiteLedger).
 var gateCmds = []gateCmd{
 	{"serve", func(db string) []string { return []string{"serve", "--addr", "127.0.0.1:0", "--db", db} }},
 	{"selfcheck", func(db string) []string { return []string{"selfcheck", "--db", db} }},
@@ -34,15 +36,31 @@ var gateCmds = []gateCmd{
 	}},
 }
 
-// runGate 는 명령 c 를 원장 db 로 돌려 종료 코드와 출력(표준 출력 + 오류)을 낸다.
+// runGate 는 명령 args 를 환경 env 로 돌려 종료 코드와 출력(표준 출력 + 오류)을 낸다.
+//
+// ★ serve 는 run 대신 마감(gateDeadline) 있는 ctx 로 runServe 를 부른다. 관문이 빠져 서버가 떠 버려도 시험이 마감에 빨갛게 끝나고
+// 서버는 내려간다. 그때 서버가 쓰는 자리(판단 원장 내보내기 FD_LEDGER · 바이너리 캐시 FD_STATE_DIR)는 env 가 따로 안 주면 시험
+// 디렉토리다 - 이 기계의 홈에 쓰지 않는다. 로그는 서버 고루틴이 runServe 반환 뒤에도 쓸 수 있어 잠근 버퍼로 받는다.
 func runGate(t *testing.T, env map[string]string, args []string) (int, string) {
 	t.Helper()
+	if args[0] == "serve" {
+		e := maps.Clone(env)
+		for _, k := range []string{"FD_LEDGER", "FD_STATE_DIR"} {
+			if _, ok := e[k]; !ok {
+				e[k] = t.TempDir()
+			}
+		}
+		logs := &lockedBuf{}
+		code := runServe(serveCtx(t, gateDeadline), args[1:], envOf(e), newLogger(envOf(e), logs))
+		return code, logs.String()
+	}
 	var out, errb bytes.Buffer
 	code := run(args, envOf(env), strings.NewReader(""), &out, &errb)
 	return code, out.String() + errb.String()
 }
 
-// dirPrint 는 디렉토리 dir 의 파일 이름 · 내용 지문이다(재귀, 정렬).
+// dirPrint 는 디렉토리 dir 의 파일 이름 · 크기 · 수정 시각 · 내용 지문이다(재귀, 정렬). 옆 파일(-wal · -shm · 이관 표지 · 백업)이
+// 생기거나 사라져도 다르다.
 func dirPrint(t *testing.T, dir string) string {
 	t.Helper()
 	var lines []string
@@ -59,7 +77,11 @@ func dirPrint(t *testing.T, dir string) string {
 		if err != nil {
 			return err
 		}
-		lines = append(lines, fmt.Sprintf("%s %x", rel, sha256.Sum256(b)))
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		lines = append(lines, fmt.Sprintf("%s %d %d %x", rel, fi.Size(), fi.ModTime().UnixNano(), sha256.Sum256(b)))
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -117,59 +139,61 @@ func TestLedgerGateRefusesSQLiteBeforeTouchingIt(t *testing.T) {
 	}
 }
 
-// TestMigrateRaisesOnlyAnExplicitSQLiteCopy 는 SQLite 원장 갈래의 예외 하나다: `fd migrate --db <있는 SQLite 파일>` 은 그 파일을 이관
-// 판까지 올린다(마지막 SQLite 판이 하는 사본 올리기). 같은 파일이어도 FD_DB 로 고르거나 --rollback · 다른 --to 를 주면 선다.
-func TestMigrateRaisesOnlyAnExplicitSQLiteCopy(t *testing.T) {
-	ctx := context.Background()
-	at21 := func(t *testing.T) string {
-		t.Helper()
-		p := filepath.Join(t.TempDir(), "copy.db")
-		if err := store.MigrateTo(ctx, p, 21, quietLogger()); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	env := map[string]string{"HOME": t.TempDir()}
-	for _, c := range []struct {
+// TestMigrateRefusesAnExplicitSQLiteLedger 는 원장 관문의 SQLite 갈래에 예외가 없다는 것이다: `fd migrate --db <있는 SQLite 원장>` 은
+// --to 가 없어도 · 이관 판(--to 22)을 줘도, 그 파일이 이관 판이어도 그보다 낮아도 선다. 낮은 판 사본은 마지막 SQLite 판(태그
+// sqlite-last)의 fd 로 올린다 - 이 판은 SQLite 원장을 열지도 올리지도 않는다.
+//
+// ★ 관문에서 서는가를 출력 머리(「적용하지 않는다: 」 + 그 자리의 거절)로 가른다. 관문이 그 파일을 지나 보내도 store 뿌리
+// (ProbeMigration · MigrateWith)가 같은 거절로 다시 서므로 종료 코드 · 거절 문구만으로는 관문의 예외가 안 보인다 - 그때 머리는
+// 「적용 실패: 」다. 파일 자리(바이트 · 크기 · 수정 시각 · 옆 파일)는 어느 쪽이든 그대로여야 한다.
+func TestMigrateRefusesAnExplicitSQLiteLedger(t *testing.T) {
+	for _, src := range []struct {
 		name string
-		args func(p string) []string
-		fdDB bool
+		make func(t *testing.T, at string) string
 	}{
-		{"FD_DB 로 고른 원장", func(string) []string { return []string{"migrate"} }, true},
-		{"--rollback", func(p string) []string { return []string{"migrate", "--rollback", "--db", p} }, false},
-		{"이관 판 아닌 --to", func(p string) []string { return []string{"migrate", "--to", "20", "--db", p} }, false},
+		{"판 22 원장", func(t *testing.T, at string) string { return copyLedger(t, storetest.SQLiteV22(t), at) }},
+		{"이관 판보다 낮은 원장", func(t *testing.T, at string) string {
+			return lowerSQLiteLedger(t, copyLedger(t, storetest.SQLiteV22(t), at))
+		}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			p := at21(t)
-			e := maps.Clone(env)
-			if c.fdDB {
-				e[dbEnv] = p
-			}
-			before := dirPrint(t, filepath.Dir(p))
-			if code, out := runGate(t, e, c.args(p)); code == 0 || !strings.Contains(out, "이 판부터 열지 않는다") {
-				t.Fatalf("rc=%d:\n%s", code, clip(out, 800))
-			}
-			if after := dirPrint(t, filepath.Dir(p)); after != before {
-				t.Fatalf("거절했는데 사본 자리가 바뀌었다")
-			}
-		})
+		for _, to := range []string{"", "22"} {
+			t.Run(src.name+"/--to="+to, func(t *testing.T) {
+				dir := t.TempDir()
+				p := src.make(t, filepath.Join(dir, "fd.db"))
+				before := dirPrint(t, dir)
+				args := []string{"migrate", "--db", p}
+				if to != "" {
+					args = append(args, "--to", to)
+				}
+				code, out := runGate(t, map[string]string{"HOME": t.TempDir()}, args)
+				head := "적용하지 않는다: " + store.SQLiteLedgerRefusal(p).Error()
+				if code != 1 || !strings.HasPrefix(out, head) || !strings.Contains(out, "이 판부터 열지 않는다") {
+					t.Fatalf("rc=%d (1), 머리가 관문 거절 %q 가 아니다:\n%s", code, clip(head, 200), clip(out, 1200))
+				}
+				if after := dirPrint(t, dir); after != before {
+					t.Fatalf("거절했는데 원장 자리가 바뀌었다:\n전 %s\n뒤 %s", before, after)
+				}
+			})
+		}
 	}
-	for _, to := range []string{"", "22"} {
-		t.Run("사본 올리기 --to="+to, func(t *testing.T) {
-			p := at21(t)
-			args := []string{"migrate", "--db", p}
-			if to != "" {
-				args = append(args, "--to", to)
-			}
-			if code, out := runGate(t, env, args); code != 0 {
-				t.Fatalf("사본을 올리지 못했다 rc=%d:\n%s", code, clip(out, 800))
-			}
-			plan, err := store.ProbeMigration(ctx, p)
-			if err != nil || plan.Action != store.MigrateNone || pg.ImportVersion != store.SchemaVersion {
-				t.Fatalf("올린 사본의 계획 %+v (%v) - 이관 판 %d 이어야 한다", plan, err, pg.ImportVersion)
-			}
-		})
+}
+
+// lowerSQLiteLedger 는 SQLite 원장 p 의 가장 높은 판 기록을 지워 한 판 낮은 원장으로 만들고 p 를 낸다(이관 판보다 낮은 원본).
+func lowerSQLiteLedger(t *testing.T, p string) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer db.Close()
+	var v int
+	if _, err := db.Exec(`DELETE FROM schema_version WHERE version = (SELECT max(version) FROM schema_version)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT max(version) FROM schema_version`).Scan(&v); err != nil || v != pg.ImportVersion-1 {
+		t.Fatalf("낮춘 원장의 판 %d (%v) - %d 여야 한다", v, err, pg.ImportVersion-1)
+	}
+	return p
 }
 
 // TestPostgresLedgerRefusesBesideAnUnmovedSQLiteLedger 는 원장 관문의 Postgres 갈래다: FD_DB 로 고른 Postgres 원장으로 뜨는 명령
@@ -208,9 +232,9 @@ func TestPostgresLedgerRefusesBesideAnUnmovedSQLiteLedger(t *testing.T) {
 	}
 }
 
-// TestSelfUpdateChildMeetsTheSameGate 는 자기 갱신이 새 바이너리를 자식 selfcheck 로 부르는 꼴(selfcheckArgs 의 argv · 환경 FD_DB)이
-// FD_DB 로 뜬 기동과 같은 관문 판정을 받는가다 - 감시기가 「ok」를 받고 넘어간 뒤 기동이 서는 길이 없어야 한다. 이관 안 된 SQLite 원장
-// (--db 로 실린다) · 그 옆의 Postgres 원장(환경으로만 간다)은 기동과 같은 사유로 서고, 표지가 생기면 지난다.
+// TestSelfUpdateChildMeetsTheSameGate 는 자기 갱신이 새 바이너리를 자식 selfcheck 로 부르는 꼴(argv 는 늘 `selfcheck` 하나 · 원장은
+// 환경 FD_DB 로만 - verifyWithSelfcheck)이 FD_DB 로 뜬 기동과 같은 관문 판정을 받는가다 - 감시기가 「ok」를 받고 넘어간 뒤 기동이
+// 서는 길이 없어야 한다. SQLite 원장 · 이관 안 된 SQLite 원장 옆의 Postgres 원장은 기동과 같은 사유로 서고, 표지가 생기면 지난다.
 func TestSelfUpdateChildMeetsTheSameGate(t *testing.T) {
 	if dataVolume() {
 		t.Skip("/data 가 있는 기계다 - 이 환경의 SQLite 원장 자리가 가짜 홈 밖이다")
@@ -228,8 +252,8 @@ func TestSelfUpdateChildMeetsTheSameGate(t *testing.T) {
 	child := func(db string) (int, string, error) {
 		env := envOf(map[string]string{"HOME": home, dbEnv: db})
 		var out bytes.Buffer
-		code := runSelfcheck(selfcheckArgs(db)[1:], env, &out)
-		return code, out.String(), ledgerGate(env, resolveDBPath(env, ""), false, 0, ledgerOpen) // FD_DB 로 뜬 기동의 판정
+		code := runSelfcheck(nil, env, &out)
+		return code, out.String(), ledgerGate(env, resolveDBPath(env, ""), false, 0) // FD_DB 로 뜬 기동의 판정
 	}
 	for _, db := range []string{lite, dsn} {
 		code, out, boot := child(db)
@@ -274,24 +298,6 @@ func TestSetupWithoutDockerMeetsTheLedgerGate(t *testing.T) {
 	env := map[string]string{"HOME": home, dbEnv: storetest.NewBare(t, "")}
 	if code, out := runGate(t, env, argv); code == 0 || !strings.Contains(out, "이관 표지(") {
 		t.Fatalf("이관 안 된 SQLite 원장 옆에서 안내 그대로의 기동 rc=%d:\n%s", code, clip(out, 800))
-	}
-}
-
-// TestSQLiteLedgerRefusalNamesOneWayEach 는 거절 문구 셋이 그 자리의 사실 둘(원장 · 표지)로만 갈리고, 갈래마다 다음 한 길을 대는가다.
-func TestSQLiteLedgerRefusalNamesOneWayEach(t *testing.T) {
-	for _, c := range []struct {
-		exists, moved bool
-		want, not     string
-	}{
-		{true, false, "import-sqlite", "옮겼다"},
-		{true, true, "Postgres 로 옮겼다", "import-sqlite"},
-		{false, true, "Postgres 로 옮겼다", "import-sqlite"},
-		{false, false, "postgres:// 접속 URL 을 준다", "import-sqlite"},
-	} {
-		got := sqliteLedgerRefusal("/x/fd.db", c.exists, c.moved).Error()
-		if !strings.Contains(got, c.want) || strings.Contains(got, c.not) {
-			t.Errorf("원장 %v · 표지 %v: %q 가 있고 %q 는 없어야 한다:\n%s", c.exists, c.moved, c.want, c.not, got)
-		}
 	}
 }
 

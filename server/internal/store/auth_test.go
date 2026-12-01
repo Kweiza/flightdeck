@@ -11,7 +11,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 )
 
-// 계정 판정 길(store/auth.go)의 시험. 두 엔진에서 같은 단정을 돈다 - 운영 원장이 Postgres 다.
+// 계정 판정 길(store/auth.go)의 시험. 운영 원장인 Postgres 에서 돈다(onLedger).
 
 var authT0 = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 
@@ -51,7 +51,7 @@ func addDevice(t *testing.T, s *Store, id, account string, token bool) string {
 }
 
 func TestBootstrapAdminOpensOnceAndOnlyWithNoAdmins(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		if n, err := s.AdminCount(ctx); err != nil || n != 0 {
 			t.Fatalf("빈 원장 관리자 수 = %d, %v", n, err)
@@ -89,7 +89,7 @@ func TestBootstrapAdminOpensOnceAndOnlyWithNoAdmins(t *testing.T) {
 }
 
 func TestBootstrapAdminRaceStandsOne(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		const n = 6
 		var wg sync.WaitGroup
@@ -121,7 +121,7 @@ func TestBootstrapAdminRaceStandsOne(t *testing.T) {
 }
 
 func TestLoginCodeIsOneTimeAndBecomesASession(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		g, err := s.BootstrapAdmin(ctx, "admin", "", "", authT0)
 		if err != nil {
@@ -174,7 +174,7 @@ func TestLoginCodeIsOneTimeAndBecomesASession(t *testing.T) {
 }
 
 func TestRecoverAdmin(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		var nf *NotFoundError
 		if _, err := s.RecoverAdmin(ctx, "ghost", authT0); !errors.As(err, &nf) || nf.Kind != NFAccount {
@@ -204,7 +204,7 @@ func TestRecoverAdmin(t *testing.T) {
 }
 
 func TestRevokeMachineAndDisableReachTheCredential(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		addAccount(t, s, "kim", auth.RoleMember)
@@ -308,7 +308,7 @@ func assertNoRawSecret(t *testing.T, s *Store, secrets ...string) {
 // 부트스트랩이 확정한 계정, 이관된 원장은 OwnerAccountID 다. 정렬(created_at)로도 역할로도 고르지 않는다 - 시계가 역행해 더 이른
 // 시각의 계정이 뒤에 생겨도, 관리자가 0명이 되어 두 번째 부트스트랩이 서도 소유자는 그대로다.
 func TestOwnerAccountIsTheMigratedOwnerOrTheFirstBootstrap(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		if id, err := s.OwnerAccount(ctx); err != nil || id != "" {
 			t.Fatalf("빈 원장의 소유자 = %q, %v", id, err)
@@ -349,7 +349,7 @@ func TestOwnerAccountIsTheMigratedOwnerOrTheFirstBootstrap(t *testing.T) {
 // TestOwnerAccountWithoutBootstrapRecordIsUnknown 은 확정 기록이 없는 원장이다: 계정이 있어도(부트스트랩 없이 손으로 넣은 행) 소유자를
 // 지어내지 않는다 - 가장 이른 계정으로 채우면 그 고르기가 정렬로 돌아간다.
 func TestOwnerAccountWithoutBootstrapRecordIsUnknown(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		if _, err := s.db.Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)`,
 			"hand", "hand", "hand", auth.RoleAdmin, fmtTime(authT0)); err != nil {
 			t.Fatal(err)
@@ -365,16 +365,11 @@ func TestOwnerAccountWithoutBootstrapRecordIsUnknown(t *testing.T) {
 // 거절되면) 관리자는 있는데 소유자를 확정한 기록이 없는 원장이 됐다(OwnerAccount 가 빈 글이다).
 // 그리고 결말 표시가 없는 기록은 소유자를 확정하지 않는다(표시 이전의 예약 이벤트는 롤백 뒤에도 흘렀다).
 func TestBootstrapRecordIsAtomicWithTheAccount(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
-		if s.Postgres() {
-			pgExec(t, s, `CREATE FUNCTION t_refuse_boot() RETURNS trigger LANGUAGE plpgsql AS
-				$$ BEGIN IF NEW.kind = 'account.bootstrap' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$`)
-			pgExec(t, s, `CREATE TRIGGER t_refuse_boot BEFORE INSERT ON event FOR EACH ROW EXECUTE FUNCTION t_refuse_boot()`)
-		} else if _, err := s.db.Exec(`CREATE TRIGGER t_refuse_boot BEFORE INSERT ON event
-			WHEN NEW.kind = 'account.bootstrap' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
-			t.Fatal(err)
-		}
+		pgExec(t, s, `CREATE FUNCTION t_refuse_boot() RETURNS trigger LANGUAGE plpgsql AS
+			$$ BEGIN IF NEW.kind = 'account.bootstrap' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$`)
+		pgExec(t, s, `CREATE TRIGGER t_refuse_boot BEFORE INSERT ON event FOR EACH ROW EXECUTE FUNCTION t_refuse_boot()`)
 		if _, err := s.BootstrapAdmin(ctx, "first", "", "", authT0); err == nil {
 			t.Fatal("소유자 확정 기록이 거절됐는데 부트스트랩이 섰다")
 		}
@@ -382,11 +377,7 @@ func TestBootstrapRecordIsAtomicWithTheAccount(t *testing.T) {
 		if err := s.db.QueryRow(`SELECT count(*) FROM account`).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("기록 없이 계정 %d개가 남았다(%v) - 관리자만 있고 소유자는 없는 원장이다", n, err)
 		}
-		if s.Postgres() {
-			pgExec(t, s, `DROP TRIGGER t_refuse_boot ON event`)
-		} else if _, err := s.db.Exec(`DROP TRIGGER t_refuse_boot`); err != nil {
-			t.Fatal(err)
-		}
+		pgExec(t, s, `DROP TRIGGER t_refuse_boot ON event`)
 
 		// 결말 표시가 없는 기록(손으로 넣은 · 표시 이전 행)은 소유자를 확정하지 않는다 - 그 뒤의 커밋된 부트스트랩이 확정한다.
 		if _, err := s.db.Exec(`INSERT INTO account(id, login, display_name, role, created_at) VALUES (?, ?, ?, ?, ?)`,

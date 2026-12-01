@@ -7,9 +7,9 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 두 엔진 모두 쓸 수 있는 빈 원장을 열고, 부를 때마다 서로 다른 원장이다.
+// 쓸 수 있는 빈 원장을 열고, 부를 때마다 서로 다른 원장이다.
 func TestOpenGivesFreshWritableLedger(t *testing.T) {
-	for _, e := range []Engine{SQLite, Postgres} {
+	for _, e := range []Engine{Postgres} {
 		t.Run(string(e), func(t *testing.T) {
 			ctx := context.Background()
 			a, _ := OpenOn(t, e, nil)

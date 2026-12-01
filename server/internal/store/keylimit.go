@@ -22,9 +22,6 @@ import (
 // 이름이라 상한보다 훨씬 작다. 새 행은 쓰기 관문이 같은 상한으로 막는다(eventKeyRefusal). 상한까지 채운 값을 그 인덱스가 받는지는
 // keylimit_test.go 가 압축이 안 되는 값으로 잰다.
 func keyLimitGate(ctx context.Context, q dbtx, at int) error {
-	if q.dialect() != enginePG {
-		return nil
-	}
 	var bad []string
 	for _, t := range pg.Tables() {
 		var keys []string

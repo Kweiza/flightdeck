@@ -52,7 +52,7 @@ func TestServeSkipsDeployNoteWhenBindFails(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
 
-	got := runServe([]string{"--addr", busy.Addr().String(), "--db", dbPath}, env, log)
+	got := runServe(serveCtx(t, serveDeadline), []string{"--addr", busy.Addr().String(), "--db", dbPath}, env, log)
 	if got != 1 {
 		t.Fatalf("이미 물린 포트인데 runServe 가 %d 를 냈다 — 바인드 실패가 종료코드에 안 나온다", got)
 	}

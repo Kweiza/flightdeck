@@ -47,7 +47,7 @@ func TestServeKeepsTheAccountsStageAcrossRestarts(t *testing.T) {
 			return "", false
 		}
 		var logs bytes.Buffer
-		code := runServe([]string{"--addr", "127.0.0.1:7420", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&logs, nil)))
+		code := runServe(serveCtx(t, serveDeadline), []string{"--addr", "127.0.0.1:7420", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&logs, nil)))
 		return code, logs.String()
 	}
 	last := func() string {
@@ -132,7 +132,7 @@ func serveOnce(t *testing.T, dbPath, fdAuth string, listen func(context.Context,
 		return "", false
 	}
 	var logs bytes.Buffer
-	code := runServe([]string{"--addr", "127.0.0.1:7420", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&logs, nil)))
+	code := runServe(serveCtx(t, serveDeadline), []string{"--addr", "127.0.0.1:7420", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&logs, nil)))
 	return code, logs.String()
 }
 
@@ -293,8 +293,9 @@ func TestServeGoesDownWhenItLosesTheServerLock(t *testing.T) {
 	}
 	logs := &lockedBuf{}
 	ended := make(chan int, 1)
+	ctx := serveCtx(t, serveDeadline)
 	go func() {
-		ended <- runServe([]string{"--addr", "127.0.0.1:7420", "--db", dsn}, env, slog.New(slog.NewJSONHandler(logs, nil)))
+		ended <- runServe(ctx, []string{"--addr", "127.0.0.1:7420", "--db", dsn}, env, slog.New(slog.NewJSONHandler(logs, nil)))
 	}()
 	select {
 	case <-bound:

@@ -18,7 +18,7 @@ import (
 // `ORDER BY at` 만 쓰면 SQLite 가 같은 `at` 안의 순서를 보장하지 않아 **같은 질의가
 // 선점과 반납 사이를 오간다.** 그 흔들림은 화면에 안 뜬다.
 func TestClaimHolderAtBreaksTimestampTiesByInsertOrder(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		holder := mustSession(t, s, "p", "cc-주인")

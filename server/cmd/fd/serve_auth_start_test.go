@@ -32,7 +32,7 @@ func serveUntilBind(t *testing.T, vars map[string]string) (code int, logs string
 		return v, ok
 	}
 	var buf bytes.Buffer
-	code = runServe([]string{"--addr", busy.Addr().String(), "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&buf, nil)))
+	code = runServe(serveCtx(t, serveDeadline), []string{"--addr", busy.Addr().String(), "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&buf, nil)))
 	return code, buf.String()
 }
 
@@ -85,7 +85,7 @@ func TestServeRefusesAnAnonymousServerOffLoopbackBeforeTheLedger(t *testing.T) {
 		return "", false
 	}
 	var buf bytes.Buffer
-	code := runServe([]string{"--addr", "0.0.0.0:0", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&buf, nil)))
+	code := runServe(serveCtx(t, gateDeadline), []string{"--addr", "0.0.0.0:0", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&buf, nil)))
 	if code != 2 || !strings.Contains(buf.String(), "무인증 관리자") {
 		t.Fatalf("루프백 밖 무토큰 transition 서버가 안 섰다(%d): %s", code, buf.String())
 	}

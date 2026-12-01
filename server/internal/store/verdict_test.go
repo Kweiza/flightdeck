@@ -350,23 +350,21 @@ func TestValidateSessionState(t *testing.T) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CheckPragmas · FTSQuery
+// CheckPragmasAgainst(이관 원본의 DSN pragma 되읽기)
 // ─────────────────────────────────────────────────────────────────────────────
 
-func TestCheckPragmas(t *testing.T) {
-	ok := map[string]string{"busy_timeout": "5000", "foreign_keys": "1", "journal_mode": "wal"}
-	if err := CheckPragmas(ok); err != nil {
+func TestCheckPragmasAgainst(t *testing.T) {
+	ok := map[string]string{"busy_timeout": busyTimeoutMS, "foreign_keys": "1"}
+	if err := CheckPragmasAgainst(ledgerWantPragmas, ok); err != nil {
 		t.Fatalf("정상 값인데 거절했다: %v", err)
 	}
-	// 대소문자는 허용한다 — SQLite 가 journal_mode 를 판에 따라 다르게 낸다.
-	if err := CheckPragmas(map[string]string{
-		"busy_timeout": "5000", "foreign_keys": "1", "journal_mode": "WAL"}); err != nil {
+	// 대소문자는 허용한다 — SQLite 가 journal_mode 같은 글 값을 판에 따라 다르게 낸다.
+	if err := CheckPragmasAgainst(map[string]string{"journal_mode": "wal"}, map[string]string{"journal_mode": "WAL"}); err != nil {
 		t.Errorf("대문자 WAL 을 거절했다: %v", err)
 	}
 
-	// ★ 가장 위험한 조합: foreign_keys 가 안 걸린 것. FK 위반이 조용히 통과한다.
-	bad := map[string]string{"busy_timeout": "5000", "foreign_keys": "0", "journal_mode": "wal"}
-	err := CheckPragmas(bad)
+	// ★ 가장 위험한 조합: foreign_keys 가 안 걸린 것. 이관 원본의 FK 를 믿고 읽는 검사가 조용히 빈다.
+	err := CheckPragmasAgainst(ledgerWantPragmas, map[string]string{"busy_timeout": busyTimeoutMS, "foreign_keys": "0"})
 	if err == nil {
 		t.Fatal("foreign_keys=0 인데 통과시켰다")
 	}
@@ -375,43 +373,11 @@ func TestCheckPragmas(t *testing.T) {
 	}
 
 	// 표 밖: 아예 못 읽은 경우와 값이 틀린 경우는 처방이 다르므로 문구가 달라야 한다.
-	missing := CheckPragmas(map[string]string{"busy_timeout": "5000", "foreign_keys": "1"})
+	missing := CheckPragmasAgainst(ledgerWantPragmas, map[string]string{"busy_timeout": busyTimeoutMS})
 	if missing == nil {
-		t.Fatal("journal_mode 가 없는데 통과시켰다")
+		t.Fatal("foreign_keys 가 없는데 통과시켰다")
 	}
 	if !strings.Contains(missing.Error(), "읽지 못함") {
 		t.Errorf("부재와 불일치를 구분하지 않는다: %v", missing)
-	}
-}
-
-func TestFTSQuery(t *testing.T) {
-	cases := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{"단어 하나", "핸드오프", `"핸드오프"`},
-		{"두 단어는 AND", "랜딩 실패", `"랜딩" "실패"`},
-		{"빈 문자열", "", ""},
-		{"공백만", "   \t ", ""},
-		// FTS5 문법 문자가 그대로 가면 구문 오류로 죽고, 그러면
-		// "결과 없음"과 "질의가 깨짐"이 같은 빈 목록으로 접힌다.
-		{"하이픈", "not-done", `"not-done"`},
-		{"큰따옴표는 겹쳐 이스케이프", `say "hi"`, `"say" """hi"""`},
-		{"별표", "tools*", `"tools*"`},
-		{"괄호와 콜론", "a:(b)", `"a:(b)"`},
-		{"OR 도 리터럴이 된다", "a OR b", `"a" "OR" "b"`},
-		// NUL 은 FTS5 해석기에서 글의 끝이다. 구절 안의 빈칸(같은 가름표)으로 바꾼다.
-		{"NUL 은 구절 안의 빈칸", "판단\x00남긴다 x", `"판단 남긴다" "x"`},
-		// 깨진 UTF-8 바이트도 구절 안의 빈칸이다. 그대로 두면 unicode61 이 홀로 선 0xAA 를 ª(U+00AA) 낱말로 읽는다.
-		{"깨진 바이트는 구절 안의 빈칸", "ª\xaa서수 \xff", `"ª 서수" " "`},
-		{"NUL 과 깨진 바이트", "\x00\xaa", `"  "`},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := FTSQuery(c.raw); got != c.want {
-				t.Errorf("FTSQuery(%q) = %q, want %q", c.raw, got, c.want)
-			}
-		})
 	}
 }

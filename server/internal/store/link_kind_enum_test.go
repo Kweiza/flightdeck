@@ -1,14 +1,13 @@
 package store
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store/pg"
 )
 
 // Go 의 열거와 스키마의 CHECK 열거가 **갈리면 판단이 죽는다.**
@@ -23,20 +22,24 @@ import (
 //	  ValidateLink 를 안 타는 경로에서만 쓸 수 있는 값이 생겨 계약이 두 벌이 된다.
 //
 // 그래서 사람이 두 자리를 함께 고치는 규율에 기대지 않고 기계가 본다.
+//
+// 열거의 정본은 Postgres 기준선(pg/001_baseline.sql)이다. 그 위 증분이 이 CHECK 를 고치면 기준선만 읽는 이 시험이
+// 낡은 열거를 지키게 되므로, 증분 어디에도 target_kind 가 없다는 것을 함께 잰다.
 func TestLinkTargetKindsMatchSchemaCheck(t *testing.T) {
-	p := filepath.Join("schema.sql")
-	b, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatalf("%s 를 못 읽었다 — 이 시험의 좌표가 틀렸다: %v", p, err)
+	src := pg.Baseline
+	for _, st := range pg.Steps {
+		if strings.Contains(st.SQL, "target_kind") {
+			t.Fatalf("증분 %d(%s)이 target_kind 를 만진다 — 기준선만 읽는 이 시험이 낡은 열거를 지킨다. "+
+				"살아 있는 원장의 CHECK 를 읽도록 고쳐라", st.To, st.Name)
+		}
 	}
-	src := string(b)
 
 	// judgment_link 의 target_kind CHECK 절만 집는다. 다른 표의 CHECK 를 잡으면
 	// 이 시험이 엉뚱한 열거를 지키게 된다.
-	re := regexp.MustCompile(`target_kind\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(\s*target_kind\s+IN\s*\(([^)]*)\)`)
+	re := regexp.MustCompile(`(?i)target_kind\s+TEXT\s+NOT\s+NULL\s+CHECK\s*\(\s*target_kind\s+IN\s*\(([^)]*)\)`)
 	m := re.FindStringSubmatch(src)
 	if m == nil {
-		t.Fatalf("schema.sql 에서 judgment_link.target_kind 의 CHECK 열거를 못 찾았다 — " +
+		t.Fatalf("기준선에서 judgment_link.target_kind 의 CHECK 열거를 못 찾았다 — " +
 			"스키마가 그 모양을 바꿨으면 이 시험의 정규식을 따라 고쳐라. " +
 			"찾지 못한 것을 통과로 접으면 이 관문이 침묵한다")
 	}
@@ -57,7 +60,7 @@ func TestLinkTargetKindsMatchSchemaCheck(t *testing.T) {
 	sort.Strings(got)
 	sort.Strings(fromSchema)
 	if strings.Join(got, ",") != strings.Join(fromSchema, ",") {
-		t.Errorf("열거가 갈렸다.\n  Go(LinkTargetKinds): %v\n  schema.sql CHECK   : %v\n"+
+		t.Errorf("열거가 갈렸다.\n  Go(LinkTargetKinds): %v\n  기준선 CHECK       : %v\n"+
 			"넓은 쪽이 Go 면 전단 관문이 통과시킨 값이 tx 안에서 죽어 **판단이 롤백된다.**",
 			got, fromSchema)
 	}

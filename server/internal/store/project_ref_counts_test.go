@@ -116,9 +116,9 @@ var knownProjectRefTables = map[string]string{
 // 보므로 증분에서 생긴 표도, 앞으로 생길 표도 자동으로 걸린다 — 사람이 목록을 손으로
 // 갱신하는 것을 잊어도 이 시험이 대신 빨개진다.
 //
-// 두 엔진에서 돈다. 목록 하나를 두 엔진이 같이 쓰므로, 한 엔진의 스키마에만 project 칸이 생겨도 여기서 빨갛다.
+// 살아 있는 원장의 카탈로그로 잰다 - 증분에만 project 칸이 생겨도 여기서 빨갛다.
 func TestProjectRefTablesCoverEveryProjectColumn(t *testing.T) {
-	bothEngines(t, func(t *testing.T, st *Store) { projectRefTablesCoverEveryProjectColumn(t, st) })
+	onLedger(t, func(t *testing.T, st *Store) { projectRefTablesCoverEveryProjectColumn(t, st) })
 }
 
 func projectRefTablesCoverEveryProjectColumn(t *testing.T, st *Store) {

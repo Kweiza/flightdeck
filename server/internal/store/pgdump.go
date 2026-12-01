@@ -32,8 +32,7 @@ import (
 // Postgres 판올림 전 덤프(pg_dump -Fc)와 되돌리기 절차
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// SQLite 판은 판올림 전에 원장 옆에 VACUUM INTO 사본(<db>.bak-*)을 뜨고 `fd migrate --rollback` 이 그것을 덮는다.
-// Postgres 판은 같은 자리에서 `pg_dump -Fc` 로 백업 자리에 fd-<원장>-from<판>-<시각>.dump 를 뜬다. 되돌리기는 살아 있는
+// 판올림은 증분을 얹기 전에 `pg_dump -Fc` 로 백업 자리에 fd-<원장>-from<판>-<시각>.dump 를 뜬다. 되돌리기는 살아 있는
 // DB 를 덮지 않는다 - 그 덤프를 **새 DB** 로 복원하는 스크립트를 낸다(pgRollbackScript). 증분은 트랜잭션째 되감기므로
 // 실패한 단이 반쯤 남는 일은 없고, 덤프가 필요한 것은 끝까지 커밋된 판올림을 통째로 물리는 날이다.
 //
@@ -60,7 +59,7 @@ import (
 // 비밀번호 조각이 든다(pgFault 의 ★). 알려진 원인만 고정 문구로 가른다(pgDumpFault).
 
 // dumpPrefix · dumpExt 는 덤프 파일 이름의 앞뒤다: fd-<원장>-from<판>-<시각>.dump. <원장>은 ledgerID, <판>은 덤프를 뜬
-// 판(판올림의 출발 판), <시각>은 BackupSuffix 와 같은 폭 고정 UTC 라 사전순이 곧 시간순이다.
+// 판(판올림의 출발 판), <시각>은 fileStamp 꼴(폭 고정 UTC)이라 사전순이 곧 시간순이다.
 const (
 	dumpPrefix = "fd-"
 	dumpFrom   = "-from"

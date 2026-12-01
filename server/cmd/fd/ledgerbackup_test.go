@@ -18,7 +18,6 @@ import (
 	"github.com/kweiza/flightdeck/internal/ledger"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
-	"github.com/kweiza/flightdeck/internal/store/storetest"
 	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
@@ -374,10 +373,10 @@ func TestLedgerBackupJobPushesToJournalEvenWhenFilesUnchanged(t *testing.T) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 두 엔진의 원장이 같은 바이트다
+// 원장 백업이 원본을 인코딩한 것과 같은 바이트다
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ledgerParityFixture 는 엔진 차이가 드러날 값만 모은 원장이다. 정렬 축(id · (judgment_id, target_kind, target_id) ·
+// ledgerParityFixture 는 원장 엔진의 정렬 · 글 칸 처리가 드러날 값만 모은 원장이다. 정렬 축(id · (judgment_id, target_kind, target_id) ·
 // (project, key))마다 대소문자 · 밑줄 · 공백 · 발음 구별 기호 · 한글을 섞었다 - 언어 규칙 정렬(en_US 등)이면 그 순서가
 // 코드포인트 순서와 갈린다. 글 칸에는 NULL 과 빈 글, 이모지 · 줄바꿈 · 탭 · 따옴표 · 역슬래시 · <>& 를 넣었다.
 // NUL 은 없다(Postgres text 가 거절하고, 이관 사전 검사가 막는 값이다). 넣는 순서는 일부러 정렬 순서가 아니다.
@@ -444,36 +443,13 @@ func sortedLedger(d store.LedgerDump) store.LedgerDump {
 	return out
 }
 
-// openLedgerParityStores 는 같은 판의 빈 원장 둘(SQLite 파일 · Postgres 시험 DB)을 이전 실행기로 깔고 서버처럼 연다.
-func openLedgerParityStores(t *testing.T) map[string]*store.Store {
-	t.Helper()
-	ctx := context.Background()
-	out := map[string]*store.Store{}
-	for name, target := range map[string]string{
-		"sqlite":   filepath.Join(t.TempDir(), "fd.db"),
-		"postgres": storetest.NewBare(t, ""),
-	} {
-		if err := store.Migrate(ctx, target, quietLog()); err != nil {
-			t.Fatalf("%s 원장 깔기: %v", name, err)
-		}
-		st, err := store.OpenWithLogger(target, quietLog())
-		if err != nil {
-			t.Fatalf("%s 원장 열기: %v", name, err)
-		}
-		t.Cleanup(func() { _ = st.Close() })
-		out[name] = st
-	}
-	return out
-}
-
-// TestLedgerBackupBytesMatchAcrossEngines 는 매시간 원장 백업의 산출물이 두 엔진에서 같은 바이트인지 잰다(재설계 스펙의
-// U-PG 성공 기준 「판단 원장 JSONL 내보내기 바이트가 SQLite 판과 같다」). 같은 원장을 두 엔진에 되쓰고 같은 시각으로 한
-// 회차씩 돌려, 매니페스트까지 파일마다 바이트를 맞댄다.
+// TestLedgerBackupBytesMatchTheEncodedSource 는 매시간 원장 백업의 산출물이 원본(정렬한 픽스처)을 직접 인코딩한 것과 같은 바이트인지
+// 잰다(재설계 스펙의 U-PG 성공 기준 「판단 원장 JSONL 내보내기 바이트가 SQLite 판과 같다」 - SQLite 판의 인코딩이 이 인코딩이다).
+// 원장을 Postgres 에 되쓰고 고정 시각으로 한 회차 돌려, 매니페스트까지 파일마다 바이트를 맞댄다.
 //
-// ★ 두 엔진이 같은 것을 똑같이 잃어도 서로는 같다. 그래서 산출물을 원본(정렬한 픽스처)을 직접 인코딩한 것과도 맞댄다.
-// 정렬은 코드포인트 순서여야 한다 - Postgres 원장이 언어 규칙 정렬로 만들어지면 정렬 축에서 줄 순서가 갈린다(로케일 관문이
+// ★ 정렬은 코드포인트 순서여야 한다 - Postgres 원장이 언어 규칙 정렬로 만들어지면 정렬 축에서 줄 순서가 갈린다(로케일 관문이
 // 기동에서 막는 그 축이다).
-func TestLedgerBackupBytesMatchAcrossEngines(t *testing.T) {
+func TestLedgerBackupBytesMatchTheEncodedSource(t *testing.T) {
 	ctx := context.Background()
 	const at = "2026-11-27T05:00:00.000000Z"
 	fixture := ledgerParityFixture()
@@ -481,38 +457,26 @@ func TestLedgerBackupBytesMatchAcrossEngines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("원본 인코딩: %v", err)
 	}
-
-	got := map[string]map[string][]byte{}
-	for name, st := range openLedgerParityStores(t) {
-		if err := st.WriteLedger(ctx, fixture); err != nil {
-			t.Fatalf("%s 되쓰기: %v", name, err)
-		}
-		dir := filepath.Join(t.TempDir(), name)
-		if _, wrote, err := ledgerBackupOnce(ctx, st, dir, at); err != nil || !wrote {
-			t.Fatalf("%s 회차: wrote=%v err=%v", name, wrote, err)
-		}
-		files := map[string][]byte{}
-		for f := range want {
-			b, err := os.ReadFile(filepath.Join(dir, f))
-			if err != nil {
-				t.Fatalf("%s 산출물 %s 읽기: %v", name, f, err)
-			}
-			files[f] = b
-		}
-		got[name] = files
-	}
-
 	if len(want) < 8 {
 		t.Fatalf("원장 파일이 %d개다 - 일곱 표 + 매니페스트여야 한다: %v", len(want), slices.Sorted(maps.Keys(want)))
 	}
+
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog()) // 운영과 같은 엔진의 빈 원장
+	if err := st.WriteLedger(ctx, fixture); err != nil {
+		t.Fatalf("되쓰기: %v", err)
+	}
+	dir := t.TempDir()
+	if _, wrote, err := ledgerBackupOnce(ctx, st, dir, at); err != nil || !wrote {
+		t.Fatalf("회차: wrote=%v err=%v", wrote, err)
+	}
 	for _, f := range slices.Sorted(maps.Keys(want)) {
-		lite, pg := got["sqlite"][f], got["postgres"][f]
-		if !bytes.Equal(lite, pg) {
-			t.Errorf("%s 가 엔진마다 다르다.\n  sqlite:   %q\n  postgres: %q", f, lite, pg)
+		got, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatalf("산출물 %s 읽기: %v", f, err)
 		}
-		if !bytes.Equal(lite, want[f]) {
-			t.Errorf("%s 가 원본을 인코딩한 것과 다르다(두 엔진이 같은 것을 잃었거나 정렬이 코드포인트 순서가 아니다).\n"+
-				"  산출물: %q\n  원본:   %q", f, lite, want[f])
+		if !bytes.Equal(got, want[f]) {
+			t.Errorf("%s 가 원본을 인코딩한 것과 다르다(원장이 무엇을 잃었거나 정렬이 코드포인트 순서가 아니다).\n"+
+				"  산출물: %q\n  원본:   %q", f, got, want[f])
 		}
 	}
 }

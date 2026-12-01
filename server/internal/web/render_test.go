@@ -45,17 +45,11 @@ type fixture struct {
 
 const testProject = "cp"
 
-// fixtureOpt 는 하네스의 축을 바꾼다. 지금 있는 축은 시계와 저장 엔진이다.
+// fixtureOpt 는 하네스의 축을 바꾼다. 지금 있는 축은 시계다.
 type fixtureOpt func(*fixtureConfig)
 
 type fixtureConfig struct {
-	clock  func() time.Time
-	engine freshstore.Engine // 비면 Postgres(운영 원장과 같은 엔진)
-}
-
-// withEngine 은 원장의 저장 엔진을 고른다(Postgres 는 FD_TEST_PG 가 있어야 한다 - freshstore.OpenOn).
-func withEngine(e freshstore.Engine) fixtureOpt {
-	return func(c *fixtureConfig) { c.engine = e }
+	clock func() time.Time
 }
 
 // withClock 은 **서비스와 화면 양쪽에 같은 시계**를 준다.
@@ -74,11 +68,8 @@ func newFixture(t *testing.T, opts ...fixtureOpt) *fixture {
 		o(&cfg)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if cfg.engine == "" {
-		cfg.engine = freshstore.Postgres
-	}
-	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) - freshstore 가 열기 전에 올린다.
-	st, _ := freshstore.OpenOn(t, cfg.engine, log)
+	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) - freshstore 가 열기 전에 올린다(FD_TEST_PG 가 있어야 한다).
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, log)
 
 	var svcOpts []service.Option
 	webOpts := []Option{WithLogger(log), WithRefresh(7)}
@@ -586,7 +577,7 @@ func TestEmptyPickLedgerSaysSoInsteadOfShowingZeroDistribution(t *testing.T) {
 }
 
 // TestQueueAndLandingSurviveColumnsTheyDoNotShow 는 ③의 분포와 ④의 이력이 자기가 찍지 않는 칸의 깨진 값에 통째로
-// 사라지지 않는지 잰다. 칸을 고르는 것은 store 의 접근자이고 두 엔진 시험은 그쪽에 있다 - 여기서는 화면이 그 접근자를
+// 사라지지 않는지 잰다. 칸을 고르는 것은 store 의 접근자이고 그 시험은 그쪽에 있다 - 여기서는 화면이 그 접근자를
 // 쓰는지를 잰다. 항목 전부를 읽는 ListClosed 로 바꾸면 ④가 오류 한 줄이 된다.
 func TestQueueAndLandingSurviveColumnsTheyDoNotShow(t *testing.T) {
 	f := newFixture(t).withRepo("feat")

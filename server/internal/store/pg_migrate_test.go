@@ -125,27 +125,19 @@ func failingBackup(t *testing.T) func(context.Context, *migrateSession, int) (st
 	}
 }
 
-// TestMigrateHintNamesWhoMayRunIt 은 기동 거절의 처방(OpenRefusal)이 Postgres 원장에는 누구로 붙어 `fd migrate` 를 돌릴지
-// 말하는지 잰다. 서버 계정(앱 역할)으로 돌리면 준비 · 증분이 권한으로 실패한다. 접속 URL 의 조각은 싣지 않는다.
+// TestMigrateHintNamesWhoMayRunIt 은 기동 거절의 처방(OpenRefusal)이 누구로 붙어 `fd migrate` 를 돌릴지 말하는지 잰다. 서버
+// 계정(앱 역할)으로 돌리면 준비 · 증분이 권한으로 실패한다. 처방은 판정만 받는다 - 접속 URL 의 조각이 실릴 자리가 없다.
 func TestMigrateHintNamesWhoMayRunIt(t *testing.T) {
-	const dsn = "postgres://fd_app_user:s3cret@db.example/ledger"
 	for _, a := range []MigrationAction{MigrateApply, MigrateUpgrade} {
-		err := OpenRefusal(MigrationPlan{Action: a, Reason: "시험 사유"}, dsn)
+		err := OpenRefusal(MigrationPlan{Action: a, Reason: "시험 사유"})
 		if err == nil || !strings.Contains(err.Error(), "초사용자나 소유 역할("+pg.OwnerRole+")로 접속해 `fd migrate`") {
 			t.Fatalf("%s 처방: %v", a, err)
 		}
-		for _, leak := range []string{"s3cret", "fd_app_user", "db.example", "ledger"} {
-			if strings.Contains(err.Error(), leak) {
-				t.Errorf("%s 처방에 접속 조각 %q 가 실렸다: %v", a, leak, err)
-			}
-		}
 	}
-	for _, tg := range []Target{ParseTarget(dsn), ParseTarget("/srv/fd.db")} {
-		if h := migrateHint(tg); strings.Contains(h, "—") {
-			t.Errorf("처방에 긴 대시: %q", h)
-		}
+	if strings.Contains(migrateHint, "—") {
+		t.Errorf("처방에 긴 대시: %q", migrateHint)
 	}
-	if err := OpenRefusal(MigrationPlan{Action: MigrateNone}, dsn); err != nil {
+	if err := OpenRefusal(MigrationPlan{Action: MigrateNone}); err != nil {
 		t.Fatalf("none 인데 거절: %v", err)
 	}
 }
@@ -757,7 +749,7 @@ func TestPGDumpAndRestoreRehearsal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := Rollback(ctx, dsn, dir, quietLog())
+	out, err := Rollback(ctx, dsn, dir)
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -831,7 +823,7 @@ func TestPGRollbackScriptPutsTheLedgerBackOnFailure(t *testing.T) {
 	pgExec(t, s, `REVOKE SELECT ON machine FROM `+role)
 	pgExec(t, s, `DROP ROLE `+role)
 	undecodableDB(t)
-	out, err := Rollback(ctx, dsn, dir, quietLog())
+	out, err := Rollback(ctx, dsn, dir)
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -874,7 +866,7 @@ func TestPGRollbackScriptStopsWithoutCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	stamp(t, s, SchemaVersion+1)
-	out, err := Rollback(ctx, dsn, dir, quietLog())
+	out, err := Rollback(ctx, dsn, dir)
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -922,7 +914,7 @@ func TestPGRollbackScriptRefusesAnotherLedger(t *testing.T) {
 	if err := m.migrateTo(ctx, run); err != nil {
 		t.Fatalf("덤프를 뜨는 판올림: %v", err)
 	}
-	out, err := Rollback(ctx, dsn, dir, quietLog())
+	out, err := Rollback(ctx, dsn, dir)
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -992,7 +984,7 @@ func TestPGOddNameRehearsal(t *testing.T) {
 	if err := m.migrateTo(ctx, run); err != nil {
 		t.Fatalf("덤프를 뜨는 판올림: %v", err)
 	}
-	out, err := Rollback(ctx, dsn, dir, quietLog())
+	out, err := Rollback(ctx, dsn, dir)
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -1419,7 +1411,7 @@ func TestPGRollbackScriptChecksTheDumpFirst(t *testing.T) {
 	if err := m.migrateTo(ctx, run); err != nil {
 		t.Fatalf("덤프를 뜨는 판올림: %v", err)
 	}
-	out, err := Rollback(ctx, dsn, dir, quietLog())
+	out, err := Rollback(ctx, dsn, dir)
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -1428,7 +1420,7 @@ func TestPGRollbackScriptChecksTheDumpFirst(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(headOnly, filepath.Base(out.Backup)), []byte(storetest.FakeDump(name, 16)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	unreadable, err := Rollback(ctx, dsn, headOnly, quietLog())
+	unreadable, err := Rollback(ctx, dsn, headOnly)
 	if err != nil {
 		t.Fatalf("머리만 있는 덤프의 Rollback: %v", err)
 	}

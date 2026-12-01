@@ -16,16 +16,15 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// item.go · session.go 의 업무 SQL 이 두 엔진에서 같은 답을 내는지 잰다. 모든 단정을 SQLite 파일과 Postgres 시험 DB
-// 에서 한 번씩 돈다(bothEngines) - SQLite 는 지금 운영 길이라 답이 그대로여야 하고, Postgres 는 옮겨 갈 길이다.
+// item.go · session.go 의 업무 SQL 이 Postgres 원장에서 맞는 답을 내는지 잰다(onLedger). SQLite 원장에서 옮겨 오며 답이
+// 그대로여야 했던 자리들이다.
 //
 // ★ 방언이 갈리던 자리 넷과 답이 갈릴 수 있던 자리(롤백 행 재생, 0행 경로, 같은 시각 순서, limit 계약)는 아래 시험들이
-// 따로 잠근다. 첫 시험은 두 파일의 나머지 실행 자리를 실제 호출로 한 번씩 다 지나게 해, 「읽어 보니 두 엔진에 같은
-// 꼴이다」를 실행으로 굳힌다.
+// 따로 잠근다. 첫 시험은 두 파일의 나머지 실행 자리를 실제 호출로 한 번씩 다 지나게 한다.
 
-// TestItemSessionSQLRunsOnBothEngines 는 item.go · session.go 의 공개 질의를 한 줄거리로 다 부른다.
-func TestItemSessionSQLRunsOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+// TestItemSessionSQLRuns 는 item.go · session.go 의 공개 질의를 한 줄거리로 다 부른다.
+func TestItemSessionSQLRuns(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
@@ -357,10 +356,10 @@ func openAt(t *testing.T, s *Store, project, worktree, cc string, at time.Time) 
 	return sess
 }
 
-// TestListClosedPutsUndatedRowsLast 는 닫힌 시각이 없는 행이 두 엔진 모두에서 「최근에 닫힌 순」 목록의 끝에 서는지
+// TestListClosedPutsUndatedRowsLast 는 닫힌 시각이 없는 행이 「최근에 닫힌 순」 목록의 끝에 서는지
 // 잰다. Postgres 는 NULL 을 DESC 의 처음에 두므로, 정렬이 그것을 적지 않으면 limit 1 이 시각 없는 행을 낸다.
 func TestListClosedPutsUndatedRowsLast(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		closed := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
@@ -389,7 +388,7 @@ func TestListClosedPutsUndatedRowsLast(t *testing.T) {
 // 쓰기(writeClaim)를 직접 불러 직렬성이 깨진 자리를 흉내 낸다. 조건 없는 upsert 였다면 SQLite 는 남의 선점을 말없이
 // 덮고, Postgres 는 트리거 claim_one_live_holder 의 23505 로 트랜잭션을 버린다(그 뒤의 점유자 읽기가 25P02 로 죽는다).
 func TestWriteClaimLeavesALiveClaimAlone(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "it")
@@ -441,13 +440,13 @@ func TestWriteClaimLeavesALiveClaimAlone(t *testing.T) {
 	})
 }
 
-// TestClaimHolderAtReadsTheItemFromThePayload 는 원장 payload 의 item 을 두 엔진이 같이 읽는지 잰다.
+// TestClaimHolderAtReadsTheItemFromThePayload 는 원장 payload 의 item 을 읽는지 잰다.
 //
 // ★ payload 의 다른 칸에 \u0000 이스케이프가 든 행을 둔다. Postgres 는 json · jsonb 어느 쪽으로 읽어도 그것을
 // 거절해(22P05) 질의 전체가 죽는다 - SQL 이 payload 를 해석하지 않고 Go 가 읽는 까닭이다(payloadTopString).
 // 중복 키 행은 첫 값의 항목만 점유자를 얻는지 양쪽 항목에서 본다(json_extract 와 같은 뜻).
 func TestClaimHolderAtReadsTheItemFromThePayload(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		x := mustSession(t, s, "p", "cc-x")
@@ -482,7 +481,7 @@ func TestClaimHolderAtReadsTheItemFromThePayload(t *testing.T) {
 // TestClaimHolderAtSkipsRolledBackRows 는 결말 표시가 롤백인 원장 행이 점유자 재생에 안 끼는지 잰다. 롤백된 마무리는
 // 점유자를 비우지 않고, 롤백된 선점은 점유자를 만들지 않는다. 표시 없는 옛 행과 커밋 표시 행은 센다(대조).
 func TestClaimHolderAtSkipsRolledBackRows(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		a := mustSession(t, s, "p", "cc-a")
@@ -519,7 +518,7 @@ func TestClaimHolderAtSkipsRolledBackRows(t *testing.T) {
 // ClaimItem 호출로 재현해, 0행 경로가 점유자를 담은 거절이나 이어 쥐기로 끝나는지 잰다. 끼움 자리(claimGap)가 그
 // 틈에 선점 행을 넣는다 - 쓰기가 한 줄로 서는 운영에서는 생기지 않는 틈이다.
 func TestClaimItemAnswersAClaimThatAppearedAfterTheCheck(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "it")
@@ -563,10 +562,10 @@ func TestClaimItemAnswersAClaimThatAppearedAfterTheCheck(t *testing.T) {
 	})
 }
 
-// TestSameTimeRowsKeepOneOrder 는 정렬 칸이 같은 행들이 두 엔진에서 같은 순서로 나오는지 잰다. 같은 opened_at 의 세션을
+// TestSameTimeRowsKeepOneOrder 는 정렬 칸이 같은 행들이 늘 같은 순서로 나오는지 잰다. 같은 opened_at 의 세션을
 // id 순과 다른 순서로 넣고, 같은 항목 id 를 두 프로젝트에서 쥔다(넣는 순서도 거꾸로).
 func TestSameTimeRowsKeepOneOrder(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		seed(t, s, "q")
@@ -633,10 +632,10 @@ func TestSameTimeRowsKeepOneOrder(t *testing.T) {
 	})
 }
 
-// TestListClosedLimitContract 는 limit 의 세 갈래가 두 엔진에서 같은지 잰다: 음수는 전부, 0 은 빈 목록, 양수는 그만큼.
+// TestListClosedLimitContract 는 limit 의 세 갈래를 잰다: 음수는 전부, 0 은 빈 목록, 양수는 그만큼.
 // 전체 수는 셋 다 같다. Postgres 는 음수 LIMIT 을 오류로 거절하므로 LIMIT 절을 그대로 두면 음수 갈래가 죽는다.
 func TestListClosedLimitContract(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		for _, id := range []string{"c1", "c2", "c3"} {

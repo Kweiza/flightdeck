@@ -2,7 +2,7 @@ package pg_test
 
 // 기준선을 PG 에서 잠근다: 추가 전용 트리거(UPDATE · DELETE · TRUNCATE) · FK 미루기와 이력 옮기기 · 살아 있는
 // 선점 · identity 번호(서버 코드에 OVERRIDING 이 없는지까지) · snapshot 의 긴 키와 지문 겹침 · 앱 역할의 권한 ·
-// 판단 검색 인덱스 · 준비(멱등 · 임시 표 · 앱 역할 검사 · 동시 준비). SQLite 와 맞대는 시험은 parity_test.go 다.
+// 판단 검색 인덱스 · 준비(멱등 · 임시 표 · 앱 역할 검사 · 동시 준비).
 //
 // ★ 외부 시험 패키지(pg_test)인 까닭: storetest 가 pg 를 import 한다. 패키지 안 시험이면 순환이다.
 
@@ -33,8 +33,8 @@ import (
 // at 은 시험 행의 시각이다(저장 표기와 같은 고정 폭).
 const at = "'2026-01-01T00:00:00.000000Z'"
 
-// seedSQL 은 두 엔진에 똑같이 넣는 최소 원장이다: 프로젝트 둘 · 기계 하나 · 세션 둘 · 항목 둘, 그리고 추가 전용
-// 표 셋에 한 행씩. 자리표시 없이 글자로만 적는다 — 두 엔진이 같은 문장을 받는다.
+// seedSQL 은 시험 DB 에 넣는 최소 원장이다: 프로젝트 둘 · 기계 하나 · 세션 둘 · 항목 둘, 그리고 추가 전용
+// 표 셋에 한 행씩.
 const seedSQL = `
 INSERT INTO project(id, path, created_at) VALUES ('p', '/r/p', ` + at + `), ('p2', '/r/p2', ` + at + `);
 INSERT INTO machine(id, hostname, first_seen, last_seen) VALUES ('m', 'h', ` + at + `, ` + at + `);
@@ -110,6 +110,37 @@ func count(t *testing.T, db execer, q string) int {
 		t.Fatalf("%s: %v", q, err)
 	}
 	return n
+}
+
+// strs 는 질의 q 의 행마다 칸 값을 글자로 낸다(NULL 은 빈 글자).
+func strs(t *testing.T, db *sql.DB, q string, args ...any) [][]string {
+	t.Helper()
+	r, err := db.Query(q, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	defer r.Close()
+	cols, _ := r.Columns()
+	var out [][]string
+	for r.Next() {
+		row := make([]sql.NullString, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range row {
+			ptrs[i] = &row[i]
+		}
+		if err := r.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		vals := make([]string, len(cols))
+		for i, v := range row {
+			vals[i] = v.String
+		}
+		out = append(out, vals)
+	}
+	if err := r.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // refused 는 q 가 SQLSTATE code 로 거절되는지 본다. constraint · msg 는 빈 값이면 안 본다.

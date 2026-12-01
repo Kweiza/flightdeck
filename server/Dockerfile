@@ -50,8 +50,8 @@ FROM alpine:3.21
 # git 은 파생의 유일한 외부 의존이다.
 #
 # ★ postgresql17-client(psql · pg_dump · pg_restore)는 Postgres 원장의 도구다. `fd migrate` 는 판을 올리기 전에 pg_dump 로
-#   덤프를 뜨고(없으면 판올림이 그 자리에서 선다), 되돌리기 · 되살리기 · 역이관 절차는 이 이미지(compose.postgres.yaml 의
-#   migrate 관리 컨테이너)의 psql · pg_restore 로 돈다. **큰 판은 원장 서버(compose.postgres.yaml 의 db 이미지)와 같거나
+#   덤프를 뜨고(없으면 판올림이 그 자리에서 선다), 되돌리기 · 되살리기 절차는 이 이미지(compose.yaml 의
+#   migrate 관리 컨테이너)의 psql · pg_restore 로 돈다. **큰 판은 원장 서버(compose.yaml 의 db 이미지)와 같거나
 #   높아야 한다** - pg_dump 는 자기보다 높은 서버를 거절한다. db 의 큰 판을 올리는 사람은 이 줄도 올린다
 #   (TestPostgresClientMatchesTheLedgerServer 가 둘을 맞댄다).
 RUN apk add --no-cache git postgresql17-client

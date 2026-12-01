@@ -1,18 +1,16 @@
 // Package freshstore 는 store 밖의 시험(외부 시험 패키지 · 다른 패키지)에 빈 원장 하나를 열어 준다.
 //
-// ★ 저장 엔진을 바꿀 때 시험 쪽에서 고칠 자리가 이 파일 하나가 되게 둔다. 기본(Open)은 운영 원장과 같은 Postgres 이고, 두
-// 엔진을 맞대는 시험 · 벤치는 OpenOn 으로 엔진을 고른다.
+// ★ 저장 엔진을 바꿀 때 시험 쪽에서 고칠 자리가 이 파일 하나가 되게 둔다. 원장은 운영과 같은 Postgres 하나다(store 뿌리는
+// SQLite 원장을 열지 않는다 - store.SQLiteLedgerRefusal). OpenOn 은 원장의 자리까지 함께 내야 하는 시험이 쓴다.
 //
 // ★ storetest 와 패키지를 가른 까닭: 이것은 store 를 import 해야 하는데, storetest 는 store 의 패키지 안
 // 시험이 부르므로 store 를 import 하면 순환이다. 그래서 store 의 패키지 안 시험은 이것을 못 부른다.
 package freshstore
 
 import (
-	"context"
 	"database/sql"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -23,10 +21,7 @@ import (
 // Engine 은 OpenOn 이 여는 원장의 저장 엔진이다.
 type Engine string
 
-const (
-	SQLite   Engine = "sqlite"
-	Postgres Engine = "postgres"
-)
+const Postgres Engine = "postgres"
 
 // Open 은 스키마를 다 올린 빈 Postgres 원장을 연다(FD_TEST_PG 가 있어야 한다 - OpenOn). 시험이 끝나면 닫는다. 로그는 버린다.
 func Open(tb testing.TB) *store.Store {
@@ -56,9 +51,8 @@ func NewPostgres(tb testing.TB) string {
 	return at
 }
 
-// OpenOn 은 엔진 e 로 스키마를 다 올린 빈 원장을 열고, 그 원장의 자리(SQLite 파일 경로 · Postgres 접속 URL)를 함께 낸다.
-// 시험이 끝나면 닫는다. log 가 nil 이면 버린다.
-// Postgres 는 NewPostgres 의 자리를 연다.
+// OpenOn 은 엔진 e 로 스키마를 다 올린 빈 원장을 열고, 그 원장의 자리(Postgres 접속 URL)를 함께 낸다. 시험이 끝나면
+// 닫는다. log 가 nil 이면 버린다. Postgres 는 NewPostgres 의 자리를 연다.
 func OpenOn(tb testing.TB, e Engine, log *slog.Logger) (*store.Store, string) {
 	tb.Helper()
 	if log == nil {
@@ -66,11 +60,6 @@ func OpenOn(tb testing.TB, e Engine, log *slog.Logger) (*store.Store, string) {
 	}
 	var at string
 	switch e {
-	case SQLite:
-		at = filepath.Join(tb.TempDir(), "fd.db")
-		if err := store.Migrate(context.Background(), at, log); err != nil {
-			tb.Fatalf("DB 적용 실패: %v", err)
-		}
 	case Postgres:
 		at = NewPostgres(tb)
 	default:

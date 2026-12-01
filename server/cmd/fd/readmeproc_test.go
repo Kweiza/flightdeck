@@ -506,9 +506,9 @@ func TestUpgradeStep6RefusesMixedVersions(t *testing.T) {
 		{"둘 다 이관 판", pg.ImportVersion, pg.ImportVersion, 0, "두 원장이 맞다"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			src := filepath.Join(t.TempDir(), "fd.db")
-			if err := store.MigrateTo(ctx, src, c.lite, quietLogger()); err != nil {
-				t.Fatalf("SQLite 원장을 판 %d 로: %v", c.lite, err)
+			src := storetest.EmptySQLiteV22(t) // 이 판에는 SQLite 판올림이 없다 - 고정본 스키마를 깔고 옛 판은 판 기록을 낮춘다
+			if c.lite < pg.ImportVersion {
+				lowerSQLiteLedger(t, src)
 			}
 			dsn := storetest.NewBare(t, "")
 			if err := store.MigrateTo(ctx, dsn, c.pgv, quietLogger()); err != nil {

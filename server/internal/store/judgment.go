@@ -279,39 +279,9 @@ func (s *Store) fillLinks(ctx context.Context, js []model.Judgment) ([]model.Jud
 // 전문 검색
 // ─────────────────────────────────────────────────────────────────────────────
 
-// FTSQuery 는 사람이 친 검색어를 FTS5 가 받는 안전한 질의로 바꾼다. 순수 함수다. SQLite 판 검색(ftsSearch)만 쓴다 -
-// Postgres 판의 짝은 SearchTerms 다.
-//
-// ★ 왜 필요한가: FTS5 의 MATCH 는 자체 문법이 있어서 `-`·`"`·`*`·`(`·`:` 같은 문자가
-// 들어오면 **구문 오류로 죽는다**. 사용자가 친 문자열을 그대로 넘기면
-// "결과 없음"과 "질의가 깨져서 못 돌았음"이 같은 빈 목록으로 접힌다.
-// 그래서 토큰마다 큰따옴표로 감싸 전부 리터럴로 만든다(내부 `"` 는 겹쳐 이스케이프).
-// 토큰 사이는 FTS5 의 기본 결합(AND)에 맡긴다.
-//
-// 잃는 것: 사용자가 OR·NEAR·접두 검색 문법을 직접 쓸 수 없다.
-// 그것이 필요해지면 **인자를 하나 늘려** 원문 통과 경로를 여는 것이 맞다 —
-// 지금 문법을 반쯤 허용하면 어느 문자가 살아 있는지 아무도 모르는 상태가 된다.
-//
-// ★ NUL 과 깨진 UTF-8 바이트는 구절 안의 빈칸으로 바꾼다(cleanSearchText). 둘 다 그대로 두면 Postgres 판과 다른
-// 낱말을 본다:
-//   - NUL: FTS5 의 질의 해석기는 NUL 을 글의 끝으로 읽어 따옴표가 안 닫힌 질의가 되고(unterminated string) 검색이
-//     오류로 죽는다.
-//   - 깨진 바이트: unicode61 은 홀로 선 이어짐 바이트를 그 값의 코드포인트로 읽는다. `%AA` 만 친 검색이 `ª`(U+00AA)
-//     낱말을 찾고, 조각 나누기(SearchTerms)가 그 바이트를 가름표로 두는 Postgres 판은 0건이다.
-//
-// unicode61 에서 빈칸은 가름표라, 바꾼 뒤의 낱말이 SearchTerms 의 조각과 같다.
-func FTSQuery(raw string) string {
-	var toks []string
-	for _, f := range strings.Fields(raw) {
-		f = cleanSearchText(f)
-		toks = append(toks, `"`+strings.ReplaceAll(f, `"`, `""`)+`"`)
-	}
-	return strings.Join(toks, " ")
-}
-
 // cleanSearchText 는 검색어에서 두 엔진이 글로 받지 못하는 것(NUL · 깨진 UTF-8 바이트)을 빈칸으로 바꾼다. 순수 함수다.
-// 나머지 글자는 그대로 둔다. SQLite 판은 FTS5 구절(FTSQuery)에, Postgres 판은 순위의 유사도 인자(trgmSearch)에 쓴다.
-// 두 자리 모두 빈칸이 가름표라 NUL · 깨진 바이트를 가름표로 두는 SearchTerms 와 낱말 경계가 같다.
+// 나머지 글자는 그대로 둔다. 순위의 유사도 인자(trgmSearch)에 쓴다. 빈칸이 가름표라 NUL · 깨진 바이트를 가름표로 두는
+// SearchTerms 와 낱말 경계가 같다.
 func cleanSearchText(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, " "), "\x00", " ")
 }
@@ -324,10 +294,9 @@ func cleanSearchText(s string) string {
 // unicode61 에서 낱말 글자다. 결합 기호 중 unicode61 이 떼어 내는 것(remove_diacritics)도 가름표다: unicode61 은 기호를
 // 떼고 앞뒤를 한 낱말로 잇지만(`cafe` + U+0301 + `bar` 는 `cafebar`) Postgres 는 기호를 떼지 못하므로, 이어 붙인 조각은
 // 원문에 없는 글자열이 되고 갈라 두면 조각마다 원문 안에 그대로 있다. 깨진 UTF-8 바이트도 가름표다 - 조각을 Postgres 에
-// 넘길 때 22021(인코딩 오류)로 질의가 통째로 거절되지 않게. SQLite 판도 그 바이트를 가름표로 본다(FTSQuery 가 빈칸으로
-// 바꾼다).
+// 넘길 때 22021(인코딩 오류)로 질의가 통째로 거절되지 않게. 옛 SQLite 판도 그 바이트를 가름표로 봤다.
 //
-// ★ 왜 공백만이 아니라 가름표로도 나누나. SQLite 판(FTSQuery)은 공백 토큰 하나를 **구절**로 넘기고 unicode61 이 그것을
+// ★ 왜 공백만이 아니라 가름표로도 나누나. 옛 SQLite 판(FTS5)은 공백 토큰 하나를 **구절**로 넘기고 unicode61 이 그것을
 // 구두점에서 낱말로 가른다 - 그래서 `fd-update` 는 구절 「fd update」 라 `fd update` · `fd, update` 에도 맞는다.
 // `ILIKE '%fd-update%'` 는 거기에 안 맞는다. 조각으로 나누면 FTS5 가 맞힌 판단은 조각을 다 품으므로 이쪽도 맞힌다
 // (낱말 단위 검색의 상위집합). 거꾸로는 아니다 - `판단` 이 `판단을` 에 맞는 것처럼 더 맞힌다.
@@ -343,7 +312,7 @@ func cleanSearchText(s string) string {
 //
 // 6.1 이후에 생긴 글자는 예외가 아니다 - 가름표는 표로 맞췄고, 접기는 FTS5 가 그 글자를 안 접어 Postgres 쪽이 더 맞힌다.
 //
-// 조각이 없으면(가름표만 친 검색) 빈 슬라이스다 - 맞을 판단이 없다. SQLite 판도 그 검색에 0건이다.
+// 조각이 없으면(가름표만 친 검색) 빈 슬라이스다 - 맞을 판단이 없다. 옛 SQLite 판도 그 검색에 0건이었다.
 func SearchTerms(raw string) []string {
 	return strings.FieldsFunc(raw, func(r rune) bool {
 		return r == utf8.RuneError || unicode61Separator(r) // 깨진 바이트는 RuneError 로 온다
@@ -378,24 +347,8 @@ type searchQuery struct {
 	shown string // 오류 문구에 싣는 바꾼 검색어
 }
 
-// searchCols 는 검색 결과의 칸이다(judgmentCols 순서, 판단 표의 별칭 j). FTS5 표와 조인하면 title · body 가 겹쳐
-// 별칭이 필요하다.
+// searchCols 는 검색 결과의 칸이다(judgmentCols 순서, 판단 표의 별칭 j).
 const searchCols = `j.id, j.project, j.session_id, j.at, j.kind, j.title, j.body, j.supersedes`
-
-// ftsSearch 는 SQLite 판의 검색이다. 결과는 FTS5 의 rank 순(관련도 높은 순)이다.
-func ftsSearch(project, raw string, limit int) searchQuery {
-	q := FTSQuery(raw)
-	return searchQuery{
-		sql: `SELECT ` + searchCols + `
-		FROM judgment_fts f
-		JOIN judgment j ON j.rowid = f.rowid
-		WHERE judgment_fts MATCH ? AND (? = '' OR j.project = ?)
-		ORDER BY rank
-		LIMIT ?`,
-		args:  []any{q, project, project, limit},
-		shown: q,
-	}
-}
 
 // judgmentText 는 Postgres 판 검색이 훑는 판단의 글이다.
 //
@@ -490,11 +443,10 @@ func (e *SearchQueryTooLongError) Error() string {
 
 // SearchJudgments 는 판단을 전문 검색한다.
 //
-// project 가 비어 있으면 전 프로젝트를 본다. 결과는 관련도 높은 순이다. 무엇으로 찾고 어떻게 줄 세우는지는 엔진마다
-// 다르다(engine.judgmentSearch): SQLite 판은 FTS5 의 낱말 구절 검색과 rank, Postgres 판은 부분 일치와 trigram 유사도.
-// Postgres 판이 맞히는 집합은 받아들인 예외 둘(SearchTerms 의 ★: 발음 구별 기호 접기 · 대소문자 특수 접기 11자)을
-// 빼면 SQLite 판의 상위집합이다. 순위는 같지 않으므로 상한(limit)에 잘린 목록끼리는
-// 상위집합이 안 선다. 검색어의 낱말 수에는 두 엔진 모두 상한이 없고, 원문 바이트에만 상한이 있다(MaxSearchQueryBytes).
+// project 가 비어 있으면 전 프로젝트를 본다. 결과는 관련도 높은 순이다. 조각(SearchTerms)마다 부분 일치를 걸고 trigram
+// 유사도로 줄 세운다(trgmSearch). 맞히는 집합은 받아들인 예외 둘(SearchTerms 의 ★: 발음 구별 기호 접기 · 대소문자 특수
+// 접기 11자)을 빼면 옛 SQLite 판(FTS5 의 낱말 구절 검색)의 상위집합이다. 순위는 같지 않으므로 상한(limit)에 잘린 목록끼리는
+// 상위집합이 안 선다. 검색어의 낱말 수에는 상한이 없고, 원문 바이트에만 상한이 있다(MaxSearchQueryBytes).
 // 판단이 쌓이면 grep 이 유일한 도달 경로가 되는 것을 막는 자리다.
 func (s *Store) SearchJudgments(ctx context.Context, project, query string, limit int) ([]model.Judgment, error) {
 	if strings.TrimSpace(query) == "" {
@@ -508,7 +460,7 @@ func (s *Store) SearchJudgments(ctx context.Context, project, query string, limi
 	if limit <= 0 {
 		limit = 50
 	}
-	sq := s.db.dialect().judgmentSearch(project, query, limit)
+	sq := trgmSearch(project, query, limit)
 	if sq.sql == "" {
 		return nil, nil
 	}
@@ -560,11 +512,12 @@ func (t *Tx) PutSnapshot(s model.Snapshot) error {
 	if s.ComputedAt.IsZero() {
 		s.ComputedAt = nowStamp()
 	}
-	// 충돌 대상은 기본키다. 키 쪽 칸 이름이 엔진마다 다르다(snapshotKey - Postgres 판은 키의 지문).
+	// 충돌 대상은 기본키다. 키 쪽 칸은 키 원문이 아니라 그 지문이다(pg/001_baseline.sql - 원문은 길이 제한이 없는데 B-tree
+	// 항목은 상한이 있다). 지문이 같은 다른 키는 넣기 전 트리거가 거절하므로 「프로젝트 안에서 키 하나에 행 하나」다.
 	if _, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO snapshot(project, key, value, method, evidence, input_digest, computed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(project, `+t.tx.dialect().snapshotKey()+`) DO UPDATE SET
+		ON CONFLICT(project, key_digest) DO UPDATE SET
 		  value = excluded.value, method = excluded.method, evidence = excluded.evidence,
 		  input_digest = excluded.input_digest, computed_at = excluded.computed_at`,
 		s.Project, s.Key, s.Value, string(s.Method),

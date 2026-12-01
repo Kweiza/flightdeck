@@ -507,7 +507,7 @@ func TestServeKeepsPostgresURLOutOfFilesAndLogs(t *testing.T) {
 			}
 			var logs bytes.Buffer
 			log := slog.New(slog.NewJSONHandler(&logs, nil))
-			if got := runServe(args, env, log); got != 1 {
+			if got := runServe(serveCtx(t, serveDeadline), args, env, log); got != 1 {
 				t.Fatalf("닿을 수 없는 원장인데 runServe 가 %d 를 냈다", got)
 			}
 			out := logs.String()
@@ -532,4 +532,19 @@ func TestServeKeepsPostgresURLOutOfFilesAndLogs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 시험의 runServe 는 마감 있는 ctx 로 돈다. 관문이 빠져 서버가 떠 버려도 시험은 마감에 깨끗이 빨개지고 다음 시험으로 넘어간다
+// (gateDeadline - 원장을 열기 전에 서야 하는 기동). 뜨는 것이 맞는 기동도 시험이 끝나면 내려간다(serveDeadline).
+const (
+	gateDeadline  = 5 * time.Second
+	serveDeadline = time.Minute
+)
+
+// serveCtx 는 d 뒤에 끝나고 시험이 끝날 때도 끝나는 ctx 다.
+func serveCtx(t *testing.T, d time.Duration) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	t.Cleanup(cancel)
+	return ctx
 }

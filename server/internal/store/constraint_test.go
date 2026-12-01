@@ -12,110 +12,61 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kweiza/flightdeck/internal/model"
-	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // 제약 위반 → 타입 있는 오류.
 //
 // 이 파일의 단정은 두 층이다.
-//   ① 순수 함수(JudgeConstraintCode) — 코드 하나하나의 판정과 **사유**
+//   ① 순수 함수(JudgeSQLState) — 코드 하나하나의 판정과 **사유**
 //   ② 실물 드라이버 — 우리가 기대는 것이 실제로 그렇게 나오는가
 //
-// ②가 없으면 ①은 우리가 지어낸 숫자표를 우리가 단정하는 것이 된다.
-// 드라이버 판올림이 확장 결과 코드를 안 켜는 날 ①은 초록인 채로 전부 500 이 나간다.
+// ②가 없으면 ①은 우리가 지어낸 코드표를 우리가 단정하는 것이 된다.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ① 순수 함수
 // ─────────────────────────────────────────────────────────────────────────────
 
-func TestJudgeConstraintCode(t *testing.T) {
-	cases := []struct {
-		name         string
-		code         int
-		wantKind     ConflictKind
-		wantInReason string
-	}{
-		{"PK 중복", sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY, ConflictDuplicate, "이미 있다"},
-		{"UNIQUE 중복", sqlite3.SQLITE_CONSTRAINT_UNIQUE, ConflictDuplicate, "이미 있다"},
-		{"rowid 중복", sqlite3.SQLITE_CONSTRAINT_ROWID, ConflictDuplicate, "이미 있다"},
-		{"FK", sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY, ConflictMissingRef, "등록돼 있지 않다"},
-
-		// ★ 아래 셋은 **일부러 안 접는다.** 1차 방어를 지나 DB 까지 닿았다는 뜻이라
-		//   호출자가 고칠 거리가 아니다. 4xx 로 접으면 서버 결함이 "사용자 잘못"으로
-		//   분류돼 영영 안 고쳐진다.
-		{"CHECK 는 안 접는다", sqlite3.SQLITE_CONSTRAINT_CHECK, "", "1차 방어"},
-		{"NOT NULL 은 안 접는다", sqlite3.SQLITE_CONSTRAINT_NOTNULL, "", "1차 방어"},
-		{"트리거 ABORT 는 안 접는다", sqlite3.SQLITE_CONSTRAINT_TRIGGER, "", "1차 방어"},
-
-		{"확장 코드 없는 제약", sqlite3.SQLITE_CONSTRAINT, "", "종류를 못 가린다"},
-		{"모르는 제약 축", sqlite3.SQLITE_CONSTRAINT_VTAB, "", "아는 축이 아닌"},
-		{"제약이 아님", sqlite3.SQLITE_BUSY, "", "제약 위반이 아니다"},
-		{"코드 없음", 0, "", "결과 코드가 없다"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := JudgeConstraintCode(c.code)
-			if got.Kind != c.wantKind {
-				t.Errorf("Kind = %q, want %q (사유: %s)", got.Kind, c.wantKind, got.Reason)
-			}
-			if !strings.Contains(got.Reason, c.wantInReason) {
-				t.Errorf("사유에 %q 가 없다: %q", c.wantInReason, got.Reason)
-			}
-		})
-	}
-}
-
-// TestJudgeBusyFamily 는 SQLite BUSY 를 확장 코드부터 가르는지 잰다. 확장 없는 BUSY 만 「busy_timeout 을 다
-// 기다렸다」이고, BUSY_SNAPSHOT 은 기다린 것이 아니라 낡은 스냅숏이다(처방이 「트랜잭션 전체를 다시」다).
-func TestJudgeBusyFamily(t *testing.T) {
-	for _, c := range []struct {
-		name      string
-		code      int
-		fault     FaultKind
-		inReason  string
-		notReason string
-	}{
-		{"잠금 못 얻음", sqlite3.SQLITE_BUSY, FaultLockUnavailable, "교착 회피 즉시 반환", "busy_timeout 을 넘었다"},
-		{"낡은 스냅숏", sqlite3.SQLITE_BUSY_SNAPSHOT, FaultSerialization, "BUSY_SNAPSHOT", "넘었다"},
-		{"복구 중", sqlite3.SQLITE_BUSY_RECOVERY, FaultLockUnavailable, "단정하지 않는다", "넘었다"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			v := JudgeConstraintCode(c.code)
-			if v.Kind != "" || v.Fault != c.fault {
-				t.Fatalf("(Kind, Fault) = (%q, %q), 기대 (\"\", %q): %s", v.Kind, v.Fault, c.fault, v.Reason)
-			}
-			if !strings.Contains(v.Reason, c.inReason) || (c.notReason != "" && strings.Contains(v.Reason, c.notReason)) {
-				t.Fatalf("사유가 다르다(있어야 할 것 %q, 없어야 할 것 %q): %s", c.inReason, c.notReason, v.Reason)
-			}
-		})
-	}
-}
-
-// 표 밖 케이스: 사유는 **어떤 코드에도** 비면 안 된다.
+// 표 밖 케이스: 사유는 **어떤 SQLSTATE 에도** 비면 안 된다.
 // 사유가 없으면 "접지 않기로 했다"와 "이 축을 아예 안 본다"가 구분되지 않는다.
-func TestJudgeConstraintCodeAlwaysGivesReason(t *testing.T) {
-	for code := 0; code <= 3200; code++ {
-		v := JudgeConstraintCode(code)
-		if strings.TrimSpace(v.Reason) == "" {
-			t.Fatalf("코드 %d 의 사유가 비었다", code)
+func TestJudgeSQLStateAlwaysGivesReason(t *testing.T) {
+	const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	n := 0
+	for _, a := range chars {
+		for _, b := range chars {
+			for _, sub := range []string{"000", "001", "502", "503", "505", "514", "P01", "P02", "P03"} {
+				state := string(a) + string(b) + sub
+				v := JudgeSQLState(state)
+				n++
+				if strings.TrimSpace(v.Reason) == "" {
+					t.Fatalf("SQLSTATE %s 의 사유가 비었다", state)
+				}
+				switch v.Kind {
+				case "", ConflictDuplicate, ConflictMissingRef:
+				default:
+					t.Fatalf("SQLSTATE %s 가 모르는 종류를 냈다: %q", state, v.Kind)
+				}
+			}
 		}
-		switch v.Kind {
-		case "", ConflictDuplicate, ConflictMissingRef:
-		default:
-			t.Fatalf("코드 %d 가 모르는 종류를 냈다: %q", code, v.Kind)
-		}
+	}
+	if n < 36*36 {
+		t.Fatalf("잰 SQLSTATE %d 개 - 표를 다 돌지 않았다", n)
 	}
 }
 
-// ConstraintCode 는 **감싼 오류 안에서도** 코드를 찾아야 한다.
+// driverCodeOf 는 **감싼 오류 안에서도** 코드를 찾아야 한다.
 // 저장 계층이 fmt.Errorf 로 문맥을 덧붙이므로 여기가 끊기면 전부 500 으로 돌아간다.
-func TestConstraintCodeFindsWrappedDriverError(t *testing.T) {
-	if got := ConstraintCode(errors.New("드라이버와 무관한 오류")); got != 0 {
-		t.Fatalf("드라이버 오류가 아닌데 코드 %d 를 냈다", got)
+func TestDriverCodeFindsWrappedDriverError(t *testing.T) {
+	if got := driverCodeOf(errors.New("드라이버와 무관한 오류")); got != (driverCode{}) {
+		t.Fatalf("드라이버 오류가 아닌데 코드 %v 를 냈다", got)
+	}
+	wrapped := fmt.Errorf("바깥: %w", fmt.Errorf("안쪽: %w", &pgconn.PgError{Code: "23505", ConstraintName: "item_pkey"}))
+	if got := driverCodeOf(wrapped); got.state != "23505" || got.constraint != "item_pkey" {
+		t.Fatalf("감싼 드라이버 오류의 코드를 못 찾았다: %v", got)
 	}
 }
 
-// JudgeSQLState 는 Postgres 의 SQLSTATE 를 SQLite 와 **같은 축**으로 판정한다(실물은 pg_tx_test.go).
+// JudgeSQLState 는 Postgres 의 SQLSTATE 를 제약 축(중복 · 참조 없음 · 안 접음)과 트랜잭션 실패 축으로 판정한다(실물은
+// pg_tx_test.go).
 func TestJudgeSQLState(t *testing.T) {
 	for _, c := range []struct {
 		name, state  string
@@ -189,7 +140,7 @@ func TestAsFaultWrapsOnlyTxFaults(t *testing.T) {
 // 항목 id 중복은 **타입 있는 오류**로 올라온다.
 // 이것이 없으면 표면이 500 을 내고, 500 은 멱등 표에 안 남아 재시도가 계속 하류로 들어간다.
 func TestDuplicateItemIDIsTypedConflict(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		duplicateItemIDIsTypedConflict(t, s)
 	})
 }
@@ -218,17 +169,9 @@ func duplicateItemIDIsTypedConflict(t *testing.T, s *Store) {
 	if c.Target != TargetItem || c.ID != "t9-dup" || c.Project != "p" {
 		t.Errorf("좌표가 안 실렸다: target=%q project=%q id=%q", c.Target, c.Project, c.ID)
 	}
-	// 실물 드라이버가 낸 코드가 실렸는가 - 엔진마다 한 칸만 찬다.
-	switch s.db.eng {
-	case engineSQLite:
-		if c.Code != sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
-			t.Errorf("확장 결과 코드가 %d 다 — 실물 드라이버가 %d 를 낸다고 기대했다",
-				c.Code, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
-		}
-	default:
-		if c.State != "23505" {
-			t.Errorf("SQLSTATE 가 %q 다 — 실물 드라이버가 23505 를 낸다고 기대했다", c.State)
-		}
+	// 실물 드라이버가 낸 코드가 실렸는가.
+	if c.State != "23505" {
+		t.Errorf("SQLSTATE 가 %q 다 — 실물 드라이버가 23505 를 낸다고 기대했다", c.State)
 	}
 	// 원문은 물려 있어야 한다(로그가 유일한 원천이다).
 	if c.Unwrap() == nil {
@@ -284,40 +227,6 @@ func TestClaimWithUnknownSessionIsMissingRef(t *testing.T) {
 	}
 	if c.Kind != ConflictMissingRef || c.Target != TargetClaim {
 		t.Errorf("판정이 다르다: kind=%q target=%q (사유: %s)", c.Kind, c.Target, c.Reason)
-	}
-}
-
-// ★ CHECK 위반은 **접지 않는다.** 실물 드라이버가 내는 오류로 확인한다 —
-// 순수 함수만 단정하면 "우리가 정한 숫자를 우리가 확인"하는 것이 된다.
-// SQLite 드라이버 쪽이다. Postgres 드라이버 쪽은 TestPGConstraintErrorsAreJudged 의 「CHECK 는 안 접는다」 줄이 잰다.
-func TestCheckViolationIsNotFoldedToConflict(t *testing.T) {
-	s := newSQLiteStore(t)
-	ctx := context.Background()
-	seed(t, s, "p")
-
-	var raw error
-	if err := s.Tx(ctx, func(t2 *Tx) error {
-		// state='dropped' 인데 사유가 없다 → 스키마 CHECK 가 문다.
-		// 정상 경로는 ValidateFinish 가 앞에서 막으므로 여기까지 오는 것은 서버 결함이다.
-		_, raw = t2.tx.ExecContext(t2.ctx, `
-			INSERT INTO item(project,id,title,body,paths,labels,state,close_reason,created_at)
-			VALUES ('p','t9-chk','t','b','[]','[]','dropped',NULL,'2026-01-01T00:00:00.000000Z')`)
-		return nil
-	}); err != nil {
-		t.Fatalf("트랜잭션 실패: %v", err)
-	}
-	// ── 대조 전제: CHECK 가 실제로 물었는가 ──
-	if raw == nil {
-		t.Fatal("전제가 깨졌다 — 사유 없는 dropped 가 들어갔다(CHECK 가 안 문다)")
-	}
-	if got := ConstraintCode(raw); got != sqlite3.SQLITE_CONSTRAINT_CHECK {
-		t.Fatalf("전제가 깨졌다 — 코드가 %d 다(CHECK %d 를 기대했다)",
-			got, sqlite3.SQLITE_CONSTRAINT_CHECK)
-	}
-
-	// ── 본 판정 ──
-	if c := conflictOf(raw, TargetItem, "p", "t9-chk", ""); c != nil {
-		t.Fatalf("CHECK 위반이 4xx 로 접혔다 — 서버 결함이 '사용자 잘못'으로 분류된다: %v", c)
 	}
 }
 

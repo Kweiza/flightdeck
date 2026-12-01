@@ -99,9 +99,9 @@ var itemKeyedNotMoved = map[string]string{}
 // 이 시험은 목록을 적지 않는다. 적용이 끝난 스키마에서 `project`·`item_id` 칼럼을 함께 든 표를
 // 전부 찾아, 이동 목록(itemKeyedTables)이나 안 옮기는 목록(사유와 함께) 중 한 곳에 있기를 요구한다.
 //
-// 두 엔진에서 돈다. 이동 목록 하나를 두 엔진이 같이 쓰므로, 한 엔진에만 (project, item_id) 표가 생겨도 여기서 빨갛다.
+// 살아 있는 원장의 카탈로그로 잰다 - 증분에만 (project, item_id) 표가 생겨도 여기서 빨갛다.
 func TestMoveItemListCoversEveryTableKeyedToItem(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		var found []string
 		for _, tbl := range liveTables(t, s) {
 			cols := liveColumnSet(t, s, tbl)

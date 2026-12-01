@@ -146,7 +146,7 @@ func CutConnections(tb testing.TB, dsn string) {
 }
 
 // SettleClients 는 dsn 의 DB 에 붙은 클라이언트 연결이 keep 개 이하가 될 때까지 기다린다. 시험이 닫은 연결도 서버 쪽
-// 백엔드는 조금 늦게 빠진다 - 「이 실행 말고 붙은 연결이 없어야」 하는 길(이관 · 역이관)을 돌리기 전에 앞 단계(채우기 · 앞
+// 백엔드는 조금 늦게 빠진다 - 「이 실행 말고 붙은 연결이 없어야」 하는 길(이관)을 돌리기 전에 앞 단계(채우기 · 앞
 // 명령)의 연결이 다 빠지기를 기다리는 자리다. 운영 코드는 기다리지 않는다 - 남은 연결은 거절이다.
 func SettleClients(tb testing.TB, dsn string, keep int) {
 	tb.Helper()

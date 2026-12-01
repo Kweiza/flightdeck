@@ -30,7 +30,7 @@ import (
 
 // 선행 하나를 끊으면 행이 사라지고 종속 수가 그만큼 준다.
 func TestRemoveAfterDropsTheRowAndTheDependentCount(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "dep")
@@ -68,7 +68,7 @@ func TestRemoveAfterDropsTheRowAndTheDependentCount(t *testing.T) {
 // 이 축이 없으면 오타 난 dep 이름이 성공으로 답한다. 사람은 처방을 집행했다고 믿고 떠나고,
 // 항목은 그대로 after-dropped-dep 로 굶는다 — 그리고 다음 세션이 같은 조사를 처음부터 다시 한다.
 func TestRemoveAfterRefusesWhenNoSuchDependencyIsAttached(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "dep")
@@ -111,7 +111,7 @@ func TestRemoveAfterRefusesWhenNoSuchDependencyIsAttached(t *testing.T) {
 // 그때 한 행만 지우면 남은 행이 그대로 미충족으로 읽혀 **거짓이 남는데 오류가 없다.**
 // 그것이 pick 자격을 가르는 축이라, 조용히 굶는 항목이 생긴다.
 func TestRemoveAfterDropsEveryDuplicateRow(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "dep")
@@ -155,7 +155,7 @@ func TestRemoveAfterDropsEveryDuplicateRow(t *testing.T) {
 // after-bad-ref(rc=128, 오타이거나 지워진 커밋)도 기다려서 안 풀리는 축이라 같은 동사가 필요하다.
 // 종속 수는 dep_item 축에서만 나오므로, sha 를 끊고 엉뚱한 항목의 행을 건드리면 그 항목의 순위가 내려간다.
 func TestRemoveAfterCutsAShaDepAndLeavesTheReverseIndexAlone(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "dep")
@@ -192,7 +192,7 @@ func TestRemoveAfterCutsAShaDepAndLeavesTheReverseIndexAlone(t *testing.T) {
 // WHERE 에서 item_id 가 빠지면 dep 하나를 끊는 명령이 그 dep 을 기다리던 모두를 푼다.
 // 지운 행 수만큼 수가 줄어 겉보기 정합은 맞으므로, 이 시험이 없으면 아무 데서도 안 걸린다.
 func TestRemoveAfterLeavesTheSameDepOnOtherItemsIntact(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "dep")
@@ -227,7 +227,7 @@ func TestRemoveAfterLeavesTheSameDepOnOtherItemsIntact(t *testing.T) {
 // 그건 스키마 CHECK 상 존재할 수 없는 행이라 0건이 나온다. 즉 "없다"로 답하는데 진짜 사유는
 // **입력이 틀린 것**이다 — 사람은 dep 이름을 의심하러 간다.
 func TestRemoveAfterRefusesAMalformedDepBeforeTouchingTheTable(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "waiter")
@@ -258,7 +258,7 @@ func TestRemoveAfterRefusesAMalformedDepBeforeTouchingTheTable(t *testing.T) {
 // ★ **done·dropped 는 안 센다.** 끝난 항목은 이 선행이 폐기돼도 아무것도 안 잃는다.
 // 그것까지 세면 오래된 프로젝트일수록 거짓 거절이 늘어 관문이 벽이 된다.
 func TestDependentItemsNamesOnlyTheLivingOnes(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		for _, id := range []string{"dep", "w-open", "w-claimed", "w-done", "w-dropped"} {
@@ -315,7 +315,7 @@ func TestDependentItemsNamesOnlyTheLivingOnes(t *testing.T) {
 // 적격인가"에 답할 자리가 어디에도 없다. item.move 가 같은 이유로 원장을 쓴다(그쪽은 SSE 만
 // 부르다 걸렸다).
 func TestRemoveAfterLeavesTheCutInTheLedger(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "dep")

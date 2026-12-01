@@ -724,7 +724,7 @@ srvsql() { fdc run --rm --no-deps -T --entrypoint sh flightdeck -c 'exec psql -X
 nodump() { if ! dumps=$(docker ps --filter label=com.docker.compose.service=db-backup --format '{{.Names}}(once={{.Label "com.docker.compose.oneoff"}})'); then echo 'docker ps 가 실패했다 - db-backup 컨테이너가 도는지 모른다: Docker 를 확인하고 다시 잰다' >&2; return 1; fi; if [ -n "$dumps" ]; then echo "db-backup 컨테이너가 돈다: $dumps - once=True 는 손으로 돌린 덤프다(끝나기를 기다렸다가 다시 잰다). once=False 는 서비스 컨테이너다(그 프로젝트에서 stop db-backup 한 뒤 다시 잰다)" >&2; return 1; fi; }
 ```
 
-- **손으로 `fd migrate` · 역이관 · 되살리기를 돌리기 전에는 매일 덤프를 멈추고 손으로 돌린 덤프까지 끝났는지 본다**:
+- **손으로 `fd migrate` · 되살리기를 돌리기 전에는 매일 덤프를 멈추고 손으로 돌린 덤프까지 끝났는지 본다**:
   `fdc stop db-backup && nodump`. pg_dump 는 끝날 때까지 모든 표의 잠금을 쥐고, 판을 올리는 DDL 은 그 잠금을
   lock_timeout(5초) 안에 못 얻으면 실패한다. `fdc up` 이 migrate 를 다시 만들 때(새 이미지 · 설정)는 compose 가 매일 덤프를
   먼저 멈췄다가 migrate 가 성공한 뒤 다시 띄운다(`depends_on` 의 `restart: true`). `run` 과 `up --no-deps migrate` 에는 그것이
@@ -746,7 +746,7 @@ nodump() { if ! dumps=$(docker ps --filter label=com.docker.compose.service=db-b
 SQLite 판에서 쌓은 원장을 들고 Postgres 원장으로 넘어가는 절차다. 옮기는 동안 서버는 내려가 있다. 이 판은 SQLite 원장을 열지
 않으므로 옮기는 것은 원장의 일관 사본이다: 옛 서버를 내리고, 이 기계의 `sqlite3` 로 사본을 뜨고, 판이 낮으면 **사본만** 올리고,
 빈 Postgres 원장에 옮기고, 따로 맞대 본 뒤에야 새 서버를 띄운다. 원본(`~/.flightdeck/fd.db`)은 읽기만 한다. 서버가 Postgres 에
-쓰기 시작한 뒤에는 SQLite 로 돌아가는 길이 없다 - 복구는 Postgres 안에서 한다(아래 「72시간 안에 되돌리기」).
+쓰기 시작한 뒤에는 SQLite 로 돌아가는 길이 없다 - 복구는 Postgres 안에서 한다(아래 「옮긴 뒤 되돌리기」).
 
 **원장이 이관 판(22)이어야 한다.** 이관은 표 · 칸이 마지막 SQLite 판(22)과 같은 판만 받는다 - 20 은 19 에 계정 표와 행위자
 칸을 더하고 옛 행을 소유자 계정에 귀속했고, 21 은 20 에 표 하나(`password_reset`)를 더했고, 22 는 21 에 항목의 담당자 · 띄운 세션 칸을 더하고 사람 차례 항목에 담당자를
@@ -922,7 +922,7 @@ curl -s localhost:7420/healthz
   그 사이 선택 파일이 다른 배포 이름 · DB 를 가리키면 8 의 up 이 다른 볼륨 · DB 로 다시 만들기 때문이다.
   「8 끝」 뒤에는 이 덩이를 다시 쓰지 않는다 - 서버를 `fdc down` 으로 지운
   뒤면 서버가 쓴 원장이 옮긴 사본과 어긋나 7 이 선다. 다시 띄우기는 `fdc up -d --build` 다. 서버가 Postgres 에 쓰기 시작했으니
-  SQLite 로 돌아가는 길은 없다(「72시간 안에 되돌리기」).
+  SQLite 로 돌아가는 길은 없다(「옮긴 뒤 되돌리기」).
 - **어느 원장인지는 선택 파일에만 있다.** 배포 이름(`FD_PG_INSTANCE` - db 컨테이너 · 두 볼륨의 이름)과 DB(`FD_PG_DATABASE`)는
   준비 4 의 선택 파일에 적고 셸에서 주지 않는다 - 셸이 주면 `fdc` 의 관문이 compose 를 부르기 전에 선다. 셸 값은 선택 파일보다
   먼저라, 한 셸에서 준 값으로 4-6 을 돌고 그 값이 빠진 새 셸에서 8 을 이으면 다른 볼륨(빈 원장)을 고른다. 7 은 새 셸에서
@@ -974,7 +974,7 @@ VM)에서 한다. 거기서도 운영과 다른 값을 준다: 프로젝트 이�
      옮긴 사본과 맞댄다. 대조표의 「대상 행」이 Postgres 원장의 행이다.'
   on=/etc/flightdeck/compose.env; d=$HOME/.flightdeck
   unset FDC_ENV
-  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo '선택 파일이 Postgres 덮개를 얹는다(켜져 있다) - 이 갈래가 아니다(「72시간 안에 되돌리기」)' >&2; exit 1; fi
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo '선택 파일이 Postgres 덮개를 얹는다(켜져 있다) - 이 갈래가 아니다(「옮긴 뒤 되돌리기」)' >&2; exit 1; fi
   export FDC_ENV="$on.off"; [ -f "$FDC_ENV" ]
   up=$(docker ps -q --filter label=com.docker.compose.service=flightdeck)
   if [ -n "$up" ]; then echo '서버가 돈다 - 그 프로젝트에서 내린 뒤 다시 잰다' >&2; exit 1; fi
@@ -1010,7 +1010,7 @@ Postgres 원장만 이 판으로 올라 있고 원본은 표지가 막아 옛 �
   : '나. 옛 판(SQLite)으로 돌아간다 - 이 자리의 Postgres 겹을 내리고, 두 표지를 지우고, 옛 판의 자리에서 띄운다.'
   on=/etc/flightdeck/compose.env
   unset FDC_ENV
-  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo '선택 파일이 Postgres 덮개를 얹는다(켜져 있다) - 이 갈래가 아니다(「72시간 안에 되돌리기」)' >&2; exit 1; fi
+  if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo '선택 파일이 Postgres 덮개를 얹는다(켜져 있다) - 이 갈래가 아니다(「옮긴 뒤 되돌리기」)' >&2; exit 1; fi
   : "${FD_REPOS:?업그레이드의 1 이 낸 저장소 마운트 줄을 다시 준다}" "${p:?업그레이드의 1 이 낸 p · w 줄을 다시 준다}" "${w:?업그레이드의 1 이 낸 p · w 줄을 다시 준다}"
   if [ ! -d "$w" ]; then echo "옛 판의 자리($w)가 없다 - 옛 판의 플러그인 설치본이나 sqlite-last 를 받은 체크아웃의 루트를 w 로 주고 다시 돈다" >&2; exit 1; fi
   export FDC_ENV="$on.off"; [ -f "$FDC_ENV" ]
@@ -1027,7 +1027,7 @@ Postgres 원장만 이 판으로 올라 있고 원본은 표지가 막아 옛 �
   옆 이름으로 옮기고 Postgres 원장을 비운 뒤(볼륨을 새로 만든다) 한다 - 이관은 빈 대상만 받고, 남은 사본은 3 이 다시 뜨지
   않는다(옛 서버가 그 뒤 원본에 썼으면 3 이 선다).
 
-#### 72시간 안에 되돌리기
+#### 옮긴 뒤 되돌리기
 
 이 판에는 SQLite 로 되돌리는 절차가 없다. **Postgres 에 쓴 뒤 표지를 지우고 옛 SQLite 원장으로 돌아가는 것은 복구 절차가 아니다** -
 옮긴 뒤 Postgres 에 쌓인 항목 · 선점 · 판단을 잃고, 이 판은 SQLite 원장을 열지 않는다(원장 관문이 선다). 서버가 Postgres 에 쓰기
@@ -1040,19 +1040,13 @@ Postgres 원장만 이 판으로 올라 있고 원본은 표지가 막아 옛 �
   `fdc up -d --build` 한다. 선택 파일의 `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` 줄이 옛 판의 덮개를 얹어 Postgres 배치를
   고르므로 그 줄은 지우지 않는다(「Postgres 로 띄우기」 준비 4). 옛 판은 그 판이 아는 원장 판까지만 연다 - 이 판이 원장을 그 위로
   올렸으면 옛 판의 `migrate` 가 「DB 판이 그 판이 아는 것보다 높다」로 선다.
-- **되돌리기 창.** 옮긴 때부터 72시간 동안 `migrate` 는 인덱스만 더한 것이 아닌 증분을 Postgres 원장에 얹지 않고 창이 닫히는
-  때(UTC)를 대며 선다(서버도 안 뜬다) - 그동안 원장은 옛 판도 여는 판에 머문다. 옮긴 때는 이관이 커밋하며 Postgres 원장에 남긴
-  기록에서 읽는다 - 어느 길(`--db` · `FD_DB` · 컨테이너)로 그 원장을 열어도 같다. 그 기록이 없는 원장(옛 판이 옮겼다)은 이 환경의
-  원장 자리 표지(`fd.db.moved-to-postgres`)의 옮긴 때로 재고(표지가 원장 식별을 실었으면 그 원장일 때만), 기록도 표지도 없으면 창
-  밖으로 본다. 옛 판으로 되돌리지 않기로 했으면 `fdc run --rm migrate migrate --allow-in-rollback-window` 로 올린 뒤 띄운다.
-  그 판올림은 덤프를 뜨기 전에 인덱스 키 상한을 넘는 행을 찾고, 있으면 행 좌표를 대고 원장을 지금 판 그대로 둔 채
-  선다(아래 「SQLite 원장을 Postgres 로 옮기기」의 사전 검사와 같은 상한). 그 행은 고치지 않는다 - 추가 전용 감사 원장이라 자르면
+- **판올림은 옮긴 때와 상관없이 한다.** 옛 판에 있던 되돌리기 창(옮긴 뒤 72시간 동안 인덱스만 더한 것이 아닌 증분을 붙잡던 것)과
+  `--allow-in-rollback-window` 는 이 판에 없다. 판올림은 덤프를 뜨기 전에 인덱스 키 상한을 넘는 행을 찾고, 있으면 행 좌표를 대고
+  원장을 지금 판 그대로 둔 채 선다(아래 「SQLite 원장을 Postgres 로 옮기기」의 사전 검사와 같은 상한). 그 행은 고치지 않는다 - 추가 전용 감사 원장이라 자르면
   SQLite 원본 · 덤프와 달라진다. 좌표를 실어 이슈로 알려 달라.
 - `fd migrate --to N`(N 이 지금 판보다 낮다)은 인덱스만 더한 증분만 내린다 - 그 인덱스를 지우고 판 행을 지울 뿐 기록은 그대로다.
   표 · 칸을 바꾼 증분 아래로는 거절하고 아무것도 안 바꾼다. 판올림 전 덤프로 덮는
   `--rollback` 은 그 덤프 뒤의 쓰기를 잃는다 - 판만 내리는 데에 쓰지 않는다.
-- `fd migrate export-sqlite`(Postgres 원장을 새 SQLite 파일로 낸다)는 남아 있지만 되돌리기 절차가 아니다 - 이 판은 낸 파일을 열지
-  않는다.
 
 ### Postgres 원장의 매일 덤프
 
@@ -1144,7 +1138,7 @@ fd migrate verify --from fd-copy.db --db <URL>
 - `fd migrate verify` 도 같은 계정으로 돌린다. 앱 역할은 identity 시퀀스를 읽을 권한(SELECT)이 없어 순번을 대조하지 못한다.
 - 원본이 판 22 보다 옛 판이면 거절한다. 먼저 마지막 SQLite 판(태그 `sqlite-last`)의 fd 로 사본만 판올림한다(`fd migrate --db <사본>` -
   위 「업그레이드: SQLite 원장을 Postgres 로」의 「원장이 이관 판(22)이어야 한다」). 이 판은 SQLite 원장을 열지 않는다. 판 범위는 코드 한 곳
-  (인덱스만 더한 증분)에서 나오고, 이관 · 대조 · 역이관이 같은 범위를 쓴다. 지금은 한 판(22)이다 - 그 아래 증분 022 · 021 · 020 이
+  (인덱스만 더한 증분)에서 나오고, 이관 · 대조가 같은 범위를 쓴다. 지금은 한 판(22)이다 - 그 아래 증분 022 · 021 · 020 이
   인덱스만 더한 것이 아니다.
 - 대조표 위에 원본의 소유자 귀속을 적는다: 소유자 계정(`owner`)이 있는가, 행위자 칸(기기 · 세션의 계정, 항목 · 판단 · 개정의
   작성자, 판단의 갈래)마다 빈 행 수. 판정에는 넣지 않는다 - 이 판의 쓰기는 아직 행위자 칸을 채우지 않아, 판올림 뒤에 쓴 행은

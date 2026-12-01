@@ -5,6 +5,7 @@ package pg_test
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"go/ast"
@@ -16,19 +17,30 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/store/pg"
+	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
-// 손으로 적은 이관 카탈로그가 두 엔진의 살아 있는 카탈로그와 같다: 표 목록(옮기지 않는 것을 뺀), 칸 이름 · 순서 · 타입 ·
-// NOT NULL · 행 좌표 칸(SQLite 기본키) · identity · AUTOINCREMENT, 그리고 FK 순서(부모가 먼저). 옮기지 않는 표의 이름
-// 목록(LeftBehindNames)도 이관 판 원본에 실제로 있는 표다.
-func TestImportCatalogMatchesBothEngines(t *testing.T) {
-	if pg.ImportVersion != store.SchemaVersion {
-		t.Fatalf("이관 판 %d 이 SQLite 의 마지막 판 %d 과 다르다 - SQLite 판이 오르면 카탈로그를 그 판으로 다시 적어야 한다",
-			pg.ImportVersion, store.SchemaVersion)
+// openImportSource 는 이관 판 SQLite 원본(storetest 의 판 22 고정본)을 읽기 전용으로 연다.
+func openImportSource(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+storetest.SQLiteV22(t)+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
 	}
-	lite, pgdb := openSQLite(t), openPG(t)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// 손으로 적은 이관 카탈로그가 이관 판 SQLite 원본과 Postgres 의 살아 있는 카탈로그와 같다: 표 목록(옮기지 않는 것을 뺀),
+// 칸 이름 · 순서 · 타입 · NOT NULL · 행 좌표 칸(SQLite 기본키) · identity · AUTOINCREMENT, 그리고 FK 순서(부모가 먼저).
+// 옮기지 않는 표의 이름 목록(LeftBehindNames)도 이관 판 원본에 실제로 있는 표다.
+func TestImportCatalogMatchesBothEngines(t *testing.T) {
+	lite, pgdb := openImportSource(t), openPG(t)
+	if v := count(t, lite, `SELECT max(version) FROM schema_version`); v != pg.ImportVersion {
+		t.Fatalf("이관 판 %d 이 SQLite 원본 고정본의 판 %d 과 다르다 - 이관 판이 바뀌면 고정본과 카탈로그를 그 판으로 다시 적어야 한다",
+			pg.ImportVersion, v)
+	}
 	cat := map[string]pg.Table{}
 	pos := map[string]int{}
 	for i, tb := range pg.Tables() {
@@ -219,7 +231,7 @@ func TestCellFaults(t *testing.T) {
 		{"U+FFFD 로 같아질 두 키", doc, `{"\ud800\u0000":1,"\ufffd\u0000":2}`, `{"\ud800\u0000":1,"\ufffd\u0000":2}`, pg.FaultJSONSurrogate, ""},
 		{"U+0000 없는 문서의 \\x00 표기는 그대로다", doc, `["\\x00"]`, `["\\x00"]`, "", ""},
 		{"JSON 은 받는다", doc, `{"a":[1,"b"]}`, `{"a":[1,"b"]}`, "", ""},
-		// 상한은 Cell 이 재지 않는다 - 대조 · 역이관은 원문 그대로 옮기고 맞댄다(ImportCell 만 잰다).
+		// 상한은 Cell 이 재지 않는다 - 대조는 원문 그대로 맞댄다(ImportCell 만 잰다).
 		{"Cell 은 상한을 재지 않는다", capped, "abcde", "abcde", "", ""},
 	} {
 		got, fault, rw := pg.Cell(c.col, c.in)
@@ -229,7 +241,7 @@ func TestCellFaults(t *testing.T) {
 	}
 }
 
-// 인덱스 키 상한(Column.MaxBytes)은 Postgres 로 옮겨 넣을 값의 규칙(ImportCell)에만 있다. 대조 · 역이관이 지나는 Cell · SettledCell
+// 인덱스 키 상한(Column.MaxBytes)은 Postgres 로 옮겨 넣을 값의 규칙(ImportCell)에만 있다. 대조가 지나는 Cell · SettledCell
 // 은 같은 값을 받는다. ImportCell 은 Cell 의 다른 검사 · 바꿔 넣기를 그대로 하고, 상한은 바꿔 넣은 값(옮겨 넣을 바이트)으로 잰다.
 func TestImportCellAloneCapsTheIndexKey(t *testing.T) {
 	capped := pg.Column{Name: "p", Kind: pg.Text, MaxBytes: 4}
@@ -641,37 +653,31 @@ func TestJSONBRefusesWhatImportRewritesOrRefuses(t *testing.T) {
 	}
 }
 
-// INSERT 는 Postgres 쪽에서 identity 가 있는 표에만 OVERRIDING SYSTEM VALUE 를 붙이고(SQLite 쪽은 어느 표에도 붙이지
-// 않는다), 행마다 칸 수만큼 자리표시를 둔다. 칸 이름은 같은 엔진의 SelectSQL 과 같다 - SQLite 쪽 item_after 는 seq 자리가
-// rowid 다(역이관이 seq 를 rowid 로 되돌리는 축).
+// INSERT 는 identity 가 있는 표에만 OVERRIDING SYSTEM VALUE 를 붙이고, 행마다 칸 수만큼 자리표시를 둔다. 칸 이름은
+// Postgres 쪽 SelectSQL 과 같다 - item_after 의 seq 도 rowid 로 바뀌지 않고 제 이름이다.
 func TestInsertSQL(t *testing.T) {
 	for _, tb := range pg.Tables() {
-		for _, sqlite := range []bool{false, true} {
-			q := tb.InsertSQL(3, sqlite)
-			_, id := tb.Identity()
-			if strings.Contains(q, "OVERRIDING SYSTEM VALUE") != (id && !sqlite) {
-				t.Errorf("%s(sqlite %v): identity %v 인데 %q", tb.Name, sqlite, id, q)
-			}
-			if n := strings.Count(q, "?"); n != 3*len(tb.Cols) {
-				t.Errorf("%s(sqlite %v): 자리표시 %d, 기대 %d", tb.Name, sqlite, n, 3*len(tb.Cols))
-			}
-			cols := strings.TrimPrefix(tb.SelectSQL(sqlite), "SELECT ")
-			cols = strings.TrimSuffix(cols, " FROM "+tb.Name)
-			if !strings.HasPrefix(q, "INSERT INTO "+tb.Name+" ("+cols+")") {
-				t.Errorf("%s(sqlite %v): 넣는 칸이 읽는 칸(%s)과 다르다: %q", tb.Name, sqlite, cols, q)
-			}
+		q := tb.InsertSQL(3)
+		_, id := tb.Identity()
+		if strings.Contains(q, "OVERRIDING SYSTEM VALUE") != id {
+			t.Errorf("%s: identity %v 인데 %q", tb.Name, id, q)
+		}
+		if n := strings.Count(q, "?"); n != 3*len(tb.Cols) {
+			t.Errorf("%s: 자리표시 %d, 기대 %d", tb.Name, n, 3*len(tb.Cols))
+		}
+		cols := strings.TrimPrefix(tb.SelectSQL(false), "SELECT ")
+		cols = strings.TrimSuffix(cols, " FROM "+tb.Name)
+		if !strings.HasPrefix(q, "INSERT INTO "+tb.Name+" ("+cols+")") {
+			t.Errorf("%s: 넣는 칸이 읽는 칸(%s)과 다르다: %q", tb.Name, cols, q)
 		}
 	}
 	after := pg.Tables()[slices.IndexFunc(pg.Tables(), func(tb pg.Table) bool { return tb.Name == "item_after" })]
-	if q := after.InsertSQL(1, true); !strings.Contains(q, "(rowid, ") && !strings.Contains(q, ", rowid") {
-		t.Errorf("SQLite 쪽 item_after INSERT 에 rowid 가 없다: %q", q)
-	}
-	if q := after.InsertSQL(1, false); strings.Contains(q, "rowid") {
-		t.Errorf("Postgres 쪽 item_after INSERT 에 rowid 가 있다: %q", q)
+	if q := after.InsertSQL(1); strings.Contains(q, "rowid") {
+		t.Errorf("item_after INSERT 에 rowid 가 있다: %q", q)
 	}
 }
 
-// InsertSQL 을 부르는(가리키는) 자리는 원장 옮기기(store 의 copyTables - 이관 · 역이관이 함께 쓴다) 하나다. 그 함수의
+// InsertSQL 을 부르는(가리키는) 자리는 이관(store 의 copyTables) 하나다. 그 함수의
 // Postgres 쪽 INSERT 는 identity 칸에 옛 번호를 넣는 구절(OVERRIDING SYSTEM VALUE)을 붙이는데, 그 구절이 이 패키지 안에
 // 있어서 서버 코드의 OVERRIDING 을 훑는 시험(TestServerCodeNeverOverridesIdentity)이 앱 코드의 호출을 못 본다. 그래서
 // 부르는 자리를 소스에서 잠근다.

@@ -87,7 +87,7 @@ func (a *App) runAdminBootstrap(ctx context.Context, args []string, out io.Write
 
 func (a *App) runAdminRecover(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("admin recover")
-	dbPath := fs.String("db", "", "원장: SQLite 파일 경로 또는 Postgres 접속 URL(비면 서버와 같은 자리)")
+	dbPath := fs.String("db", "", "원장: Postgres 접속 URL(비면 서버와 같은 자리)")
 	login, rest := splitLeadingArg(args)
 	if err := fs.Parse(rest); err != nil {
 		return 2
@@ -126,7 +126,7 @@ func (a *App) runAdminRecover(ctx context.Context, args []string, out io.Writer)
 // 바꾸기 전 원장 수를 내고 1 로 끝난다. 미리 보기도 같다 - 이관 전 확인(README)이 보는 끝 줄은 거절에도 나온다.
 func (a *App) runAdminBoardConvention(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("admin board-convention")
-	dbPath := fs.String("db", "", "원장: SQLite 파일 경로 또는 Postgres 접속 URL(비면 서버와 같은 자리)")
+	dbPath := fs.String("db", "", "원장: Postgres 접속 URL(비면 서버와 같은 자리)")
 	dry := fs.Bool("dry-run", false, "바꿀 것만 보이고 쓰지 않는다")
 	restore := fs.Bool("restore", false, "이관 기록(item.convention)으로 되돌린다 - 이관 뒤 다른 쓰기로 바뀐 카드는 건너뛴다")
 	if err := fs.Parse(args); err != nil {

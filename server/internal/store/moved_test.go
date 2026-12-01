@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/store/pg"
+	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
 // touchMarker 는 SQLite 원장 path 의 이관 표지를 빈 파일로 남긴다(손으로 `touch` 한 표지와 같다).
@@ -23,46 +24,219 @@ func touchMarker(t *testing.T, path string) {
 	}
 }
 
-// sqliteGateRefusals 는 SQLite 원장 path 를 여는 · 만드는 · 되돌리는 문 전부를 두드려 각 문의 오류를 낸다(거절이면 비지 않은
-// 글). 판 재기(ProbeMigration)는 거절 계획의 사유를 낸다.
-func sqliteGateRefusals(t *testing.T, path string) map[string]string {
-	t.Helper()
-	ctx := context.Background()
-	got := map[string]string{}
-	note := func(name string, err error) {
-		if err != nil {
-			got[name] = err.Error()
-		} else {
-			got[name] = ""
-		}
-	}
-	plan, err := ProbeMigration(ctx, path)
-	switch {
-	case err != nil:
-		got["ProbeMigration"] = "오류: " + err.Error()
-	case plan.Action == MigrateReject:
-		got["ProbeMigration"] = plan.Reason
-	default:
-		got["ProbeMigration"] = ""
-	}
-	s, err := OpenWithLogger(path, quietLog())
-	if err == nil {
-		s.Close()
-	}
-	note("OpenWithLogger", err)
-	note("Migrate", Migrate(ctx, path, quietLog()))
-	_, err = Rollback(ctx, path, "", quietLog())
-	note("Rollback", err)
-	l, err := OpenLedger(ctx, path, quietLog())
-	if err == nil {
-		l.Close()
-	}
-	note("OpenLedger", err)
-	return got
+// liteSidecars 는 SQLite 원장 path 옆에 SQLite 가 만드는 곁파일 자리다(WAL · 공유 메모리 · 롤백 저널).
+func liteSidecars(path string) []string {
+	return []string{path + "-wal", path + "-shm", path + "-journal"}
 }
 
-// 이관 표지가 있으면 SQLite 원장을 여는 · 새로 만드는 · 되돌리는 문이 전부 같은 처방으로 선다 - 원장 파일이 있든 없든. 없는
-// 자리에는 파일을 만들지 않고, 있는 원장은 바이트 하나 안 바뀐다. 표지를 지우면(되돌리기의 rm) 같은 문이 다시 열린다.
+// storeRootDoors 는 원장 인자를 받아 원장을 여는 store 의 문 전부다(기동 · 판올림 · 판 재기 · 되돌리기). 이 판은 셋 다 Postgres
+// 원장만 연다 - 접속 URL 이 아닌 인자는 sql.Open 전에 SQLiteLedgerRefusal 로 선다.
+func storeRootDoors(t *testing.T) map[string]func(path string) error {
+	ctx := context.Background()
+	return map[string]func(string) error{
+		"OpenWithLogger": func(path string) error {
+			s, err := OpenWithLogger(path, quietLog())
+			if err == nil {
+				s.Close()
+			}
+			return err
+		},
+		"Migrate": func(path string) error { return Migrate(ctx, path, quietLog()) },
+		"MigrateWith": func(path string) error {
+			return MigrateWith(ctx, path, MigrateOptions{Target: pg.ImportVersion, BackupDir: t.TempDir()}, quietLog())
+		},
+		"ProbeMigration": func(path string) error {
+			plan, err := ProbeMigration(ctx, path)
+			if err == nil {
+				return fmt.Errorf("판 재기가 오류 없이 계획 %+v 을 냈다", plan)
+			}
+			return err
+		},
+		"Rollback": func(path string) error {
+			_, err := Rollback(ctx, path, t.TempDir())
+			return err
+		},
+	}
+}
+
+// spot 은 원장 자리 하나의 겉모습이다: 디렉토리의 이름 목록, 원장 파일의 내용 · 크기 · 고친 때(없으면 빈 값), 곁파일마다 있는가.
+type spot struct {
+	names    []string
+	body     string
+	size     int64
+	mtime    time.Time
+	sidecars []bool
+}
+
+// spotOf 는 원장 path 자리(그 디렉토리가 없으면 빈 이름 목록)의 겉모습을 잰다.
+func spotOf(t *testing.T, path string) spot {
+	t.Helper()
+	var sp spot
+	if entries, err := os.ReadDir(filepath.Dir(path)); err == nil {
+		for _, e := range entries {
+			sp.names = append(sp.names, e.Name())
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(path); err == nil {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sp.body, sp.size, sp.mtime = string(raw), fi.Size(), fi.ModTime()
+	}
+	for _, p := range liteSidecars(path) {
+		_, err := os.Lstat(p)
+		sp.sidecars = append(sp.sidecars, err == nil)
+	}
+	return sp
+}
+
+func (a spot) equal(b spot) bool {
+	return slices.Equal(a.names, b.names) && a.body == b.body && a.size == b.size && a.mtime.Equal(b.mtime) &&
+		slices.Equal(a.sidecars, b.sidecars)
+}
+
+// TestStoreRootNeverOpensASQLiteLedger 는 store 의 뿌리(기동 · 판올림 · 판 재기 · 되돌리기)가 SQLite 원장을 열지도 새로 만들지도
+// 않는다는 것이다. 없는 디렉토리 아래 없는 자리에는 파일도 디렉토리도 만들지 않고, 판 22 원장(이관 판 고정본)은 「이 판부터 열지
+// 않는다」로 서며 그 파일의 바이트 · 크기 · 고친 때와 곁파일(-wal · -shm · -journal)의 있고 없음이 그대로다. 문마다 오류는
+// SQLiteLedgerRefusal(path) 와 같다 - 원장 관문(cmd)과 같은 처방이다.
+//
+// ★ sql.Open("sqlite") 는 없는 파일을 만들고, 읽기만 해도 곁파일을 만들거나 WAL 헤더를 고친다. 거절이 여는 것보다 뒤에 있으면 여기서
+// 빨갛다.
+func TestStoreRootNeverOpensASQLiteLedger(t *testing.T) {
+	fixture := storetest.SQLiteV22(t)
+	for door, open := range storeRootDoors(t) {
+		t.Run(door, func(t *testing.T) {
+			// (i) 없는 디렉토리 아래 없는 자리
+			parent := filepath.Join(t.TempDir(), "없는-디렉토리")
+			missing := filepath.Join(parent, "fd.db")
+			err := open(missing)
+			if want := SQLiteLedgerRefusal(missing); err == nil || err.Error() != want.Error() {
+				t.Errorf("없는 자리: %v\n 기대 %v", err, want)
+			}
+			if err != nil && !strings.Contains(err.Error(), "Postgres 접속 URL 이 아니다") {
+				t.Errorf("없는 자리의 거절이 접속 URL 처방이 아니다: %v", err)
+			}
+			if _, serr := os.Lstat(parent); !os.IsNotExist(serr) {
+				t.Errorf("없는 자리를 거절하며 디렉토리를 만들었다: %v", serr)
+			}
+
+			// (ii) 판 22 원장 - 이관 판 고정본의 사본(고친 때를 과거로 박아 고침이 보이게)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "fd.db")
+			mustWrite(t, path, mustRead(t, fixture))
+			old := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+			must(t, os.Chtimes(path, old, old))
+			before := spotOf(t, path)
+			err = open(path)
+			if want := SQLiteLedgerRefusal(path); err == nil || err.Error() != want.Error() {
+				t.Errorf("판 22 원장: %v\n 기대 %v", err, want)
+			}
+			if err != nil && (!strings.Contains(err.Error(), "이 판부터 열지 않는다") || !strings.Contains(err.Error(), "이 원장은 건드리지 않았다")) {
+				t.Errorf("판 22 원장의 거절이 이관 처방이 아니다: %v", err)
+			}
+			if after := spotOf(t, path); !after.equal(before) {
+				t.Errorf("판 22 원장을 거절하며 자리를 바꿨다:\n 전 이름 %v 크기 %d 고친 때 %v 곁파일 %v\n 뒤 이름 %v 크기 %d 고친 때 %v 곁파일 %v (내용 같음 %v)",
+					before.names, before.size, before.mtime, before.sidecars, after.names, after.size, after.mtime, after.sidecars, after.body == before.body)
+			}
+		})
+	}
+}
+
+// TestMarkerDecidesBothRefusals 는 원장 자리와 이관 표지를 재는 곳이 하나(sqliteLedgerAt)라서 두 거절이 같은 자리를 같게 읽는다는
+// 것이다. 표지가 있으면 SQLiteLedgerRefusal 은 「Postgres 로 옮겼다」 갈래(표지 자리를 댄다)이고 UnmovedSQLiteRefusal 은 받는다.
+// 표지 없이 원장이 있으면 UnmovedSQLiteRefusal 은 거절하되 이관 판까지만 까는 단계(--to pg.ImportVersion)는 받는다. 자리를 재지
+// 못하면(부모가 파일 · 표지 이름이 NAME_MAX 를 넘는다) 둘 다 「재지 못했다」로 선다 - 옮겼는지 모르는 채로 어느 쪽도 열지 않는다.
+func TestMarkerDecidesBothRefusals(t *testing.T) {
+	for _, withLedger := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "fd.db")
+		if withLedger {
+			mustWrite(t, path, mustRead(t, storetest.SQLiteV22(t)))
+		}
+		touchMarker(t, path)
+		if exists, moved, err := sqliteLedgerAt(path); err != nil || exists != withLedger || !moved {
+			t.Fatalf("원장 %v · 표지 있음을 (%v, %v, %v) 로 쟀다", withLedger, exists, moved, err)
+		}
+		err := SQLiteLedgerRefusal(path)
+		if err == nil || !strings.Contains(err.Error(), "Postgres 로 옮겼다(이관 표지 "+MovedMarker(path)+")") {
+			t.Errorf("원장 %v · 표지 있음: 옮겼다 갈래가 아니다: %v", withLedger, err)
+		}
+		if err := UnmovedSQLiteRefusal(path, 0); err != nil {
+			t.Errorf("원장 %v · 표지 있음: Postgres 쪽이 거절했다: %v", withLedger, err)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "fd.db")
+	mustWrite(t, path, mustRead(t, storetest.SQLiteV22(t)))
+	if exists, moved, err := sqliteLedgerAt(path); err != nil || !exists || moved {
+		t.Fatalf("원장 있음 · 표지 없음을 (%v, %v, %v) 로 쟀다", exists, moved, err)
+	}
+	if err := SQLiteLedgerRefusal(path); err == nil || !strings.Contains(err.Error(), "이 판부터 열지 않는다") {
+		t.Errorf("표지 없는 원장: 원장 있음 갈래가 아니다: %v", err)
+	}
+	if err := UnmovedSQLiteRefusal(path, 0); err == nil || !strings.Contains(err.Error(), "이관 표지(") {
+		t.Errorf("표지 없는 원장을 두고 Postgres 쪽이 받았다: %v", err)
+	}
+	if err := UnmovedSQLiteRefusal(path, pg.ImportVersion); err != nil {
+		t.Errorf("이관 판까지만 까는 단계(--to %d)를 거절했다: %v", pg.ImportVersion, err)
+	}
+
+	// 재지 못하는 자리 둘: 부모가 파일(ENOTDIR) · 원장 이름은 되지만 표지 이름이 NAME_MAX(255)를 넘는다(ENAMETOOLONG).
+	dir := t.TempDir()
+	file := filepath.Join(dir, "plain")
+	must(t, os.WriteFile(file, nil, 0o644))
+	long := filepath.Join(dir, strings.Repeat("l", 236)+".db")
+	must(t, os.WriteFile(long, nil, 0o644))
+	for name, at := range map[string]string{"부모가 파일": filepath.Join(file, "fd.db"), "표지 이름이 길다": long} {
+		if _, _, err := sqliteLedgerAt(at); err == nil || !strings.Contains(err.Error(), "재지 못했다") {
+			t.Errorf("%s: 재지 못한 자리를 잰 것으로 봤다: %v", name, err)
+		}
+		if err := SQLiteLedgerRefusal(at); err == nil || !strings.Contains(err.Error(), "재지 못했다") {
+			t.Errorf("%s: SQLiteLedgerRefusal 이 재지 못한 것을 안 말한다: %v", name, err)
+		}
+		if err := UnmovedSQLiteRefusal(at, 0); err == nil || !strings.Contains(err.Error(), "재지 못했다") {
+			t.Errorf("%s: 재지 못한 자리를 Postgres 쪽이 받았다: %v", name, err)
+		}
+	}
+}
+
+// TestSQLiteLedgerRefusalNamesOneWayEach 는 SQLite 원장 거절의 순수 갈래 셋이 저마다 한 길만 댄다는 것이다: 표지가 있으면 옮겨 간
+// 원장의 URL 을 주라 하고 표지 자리를 대며, 표지 없이 원장이 있으면 사본을 떠 import-sqlite 로 옮기라 하고(이관 판 · 옛 사본을
+// 올릴 마지막 SQLite 판 태그), 둘 다 없으면 postgres:// 접속 URL 을 주라 한다. 표지가 있으면 원장이 있어도 옮겼다 갈래다.
+func TestSQLiteLedgerRefusalNamesOneWayEach(t *testing.T) {
+	const shown, mark = "/x/fd.db", "/x/fd.db.moved-to-postgres"
+	for _, c := range []struct {
+		exists, moved bool
+		want          []string
+		not           []string
+	}{
+		{true, true, []string{"Postgres 로 옮겼다(이관 표지 " + mark + ")"}, []string{"import-sqlite", "Postgres 접속 URL 이 아니다"}},
+		{false, true, []string{"Postgres 로 옮겼다(이관 표지 " + mark + ")"}, []string{"import-sqlite", "Postgres 접속 URL 이 아니다"}},
+		{true, false, []string{"`fd migrate import-sqlite --from <사본>`", "태그 sqlite-last", fmt.Sprintf("판 %d ", pg.ImportVersion), "이 판부터 열지 않는다"},
+			[]string{"옮겼다(", "Postgres 접속 URL 이 아니다"}},
+		{false, false, []string{"Postgres 접속 URL 이 아니다", "postgres:// 접속 URL 을 준다"}, []string{"import-sqlite", "옮겼다("}},
+	} {
+		got := sqliteLedgerRefusal(shown, mark, c.exists, c.moved).Error()
+		for _, w := range c.want {
+			if !strings.Contains(got, w) {
+				t.Errorf("원장 %v · 표지 %v: %q 가 없다:\n%s", c.exists, c.moved, w, got)
+			}
+		}
+		for _, n := range c.not {
+			if strings.Contains(got, n) {
+				t.Errorf("원장 %v · 표지 %v: %q 가 있다:\n%s", c.exists, c.moved, n, got)
+			}
+		}
+		if !strings.Contains(got, shown) || strings.Contains(got, "—") {
+			t.Errorf("원장 %v · 표지 %v: 원장 자리를 안 대거나 긴 대시가 있다:\n%s", c.exists, c.moved, got)
+		}
+	}
+}
+
+// 이관 표지가 있으면 store 의 문이 전부 같은 처방(옮겼다)으로 선다 - 원장 파일이 있든 없든. 없는 자리에는 파일을 만들지 않고,
+// 있는 원장은 바이트 하나 안 바뀐다.
 func TestMovedMarkerClosesEverySQLiteDoor(t *testing.T) {
 	for _, withFile := range []bool{true, false} {
 		name := "원장 없음"
@@ -70,98 +244,46 @@ func TestMovedMarkerClosesEverySQLiteDoor(t *testing.T) {
 			name = "원장 있음"
 		}
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "fd.db")
-			var before []byte
+			path := filepath.Join(t.TempDir(), "fd.db")
 			if withFile {
-				mustMigrate(t, path)
-				// 되돌리기가 「백업이 없다」 로 서지 않게 백업을 하나 둔다 - 서는 까닭이 표지여야 한다.
-				raw, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path+".bak-20260101T000000Z", raw, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				before = raw
+				mustWrite(t, path, mustRead(t, storetest.SQLiteV22(t)))
 			}
 			touchMarker(t, path)
-			names := dirNames(t, dir)
-
-			for door, why := range sqliteGateRefusals(t, path) {
-				if !strings.Contains(why, "Postgres 로 옮겼다") || !strings.Contains(why, "rm") ||
-					!strings.Contains(why, "72시간 안에 되돌리기") {
-					t.Errorf("%s 가 표지를 보고 처방과 함께 서지 않았다: %q", door, why)
+			before := spotOf(t, path)
+			for door, open := range storeRootDoors(t) {
+				if err := open(path); err == nil || !strings.Contains(err.Error(), "Postgres 로 옮겼다") {
+					t.Errorf("%s 가 표지를 보고 옮겼다 처방으로 서지 않았다: %v", door, err)
 				}
 			}
-			if got := dirNames(t, dir); !slices.Equal(got, names) {
-				t.Fatalf("표지가 있는데 자리에 파일이 생기거나 사라졌다: %v → %v", names, got)
+			if after := spotOf(t, path); !after.equal(before) {
+				t.Fatalf("표지가 있는데 자리가 바뀌었다: %v → %v", before.names, after.names)
 			}
-			if withFile {
-				if raw, _ := os.ReadFile(path); string(raw) != string(before) {
-					t.Fatal("표지가 있는데 원장 파일이 바뀌었다")
-				}
-			}
-
-			if err := os.Remove(MovedMarker(path)); err != nil {
-				t.Fatal(err)
-			}
-			if err := Migrate(context.Background(), path, quietLog()); err != nil {
-				t.Fatalf("표지를 지웠는데 판올림이 선다: %v", err)
-			}
-			s, err := Open(path)
-			if err != nil {
-				t.Fatalf("표지를 지웠는데 기동이 선다: %v", err)
-			}
-			s.Close()
 		})
 	}
 }
 
-// 표지는 있는가만 본다 - 빈 파일 · 못 읽는 파일 · 디렉토리도 표지다. 표지 자리를 재지 못하면(이름이 길어 ENAMETOOLONG) 옮겼는지
-// 모르므로 연다고 보지 않는다. 내용을 읽으면 옮긴 때 · 원장 · 행 수가 거절 문구에 붙는다.
-func TestMovedMarkerIsPresenceOnlyAndFailsClosed(t *testing.T) {
+// 표지는 있는가만 본다 - 빈 파일 · 못 읽는 파일 · 디렉토리 · 내용 있는 파일 모두 표지다.
+func TestMovedMarkerIsPresenceOnly(t *testing.T) {
 	cases := []struct {
 		name string
 		make func(t *testing.T, mark string)
-		want string
 	}{
-		{"빈 파일", func(t *testing.T, mark string) { must(t, os.WriteFile(mark, nil, 0o644)) }, "Postgres 로 옮겼다"},
-		{"못 읽는 파일", func(t *testing.T, mark string) { must(t, os.WriteFile(mark, []byte("{}"), 0)) }, "Postgres 로 옮겼다"},
-		{"디렉토리", func(t *testing.T, mark string) { must(t, os.Mkdir(mark, 0o755)) }, "Postgres 로 옮겼다"},
+		{"빈 파일", func(t *testing.T, mark string) { must(t, os.WriteFile(mark, nil, 0o644)) }},
+		{"못 읽는 파일", func(t *testing.T, mark string) { must(t, os.WriteFile(mark, []byte("{}"), 0)) }},
+		{"디렉토리", func(t *testing.T, mark string) { must(t, os.Mkdir(mark, 0o755)) }},
 		{"내용", func(t *testing.T, mark string) {
 			raw, _ := json.Marshal(movedNote{MovedAt: "2026-11-27T01:02:03Z", Ledger: "0123456789abcdef", Rows: 42})
 			must(t, os.WriteFile(mark, raw, 0o644))
-		}, "Postgres 로 옮겼다(이관 표지 "},
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "fd.db")
 			c.make(t, MovedMarker(path))
-			err := movedRefusal(path)
-			if err == nil || !strings.Contains(err.Error(), c.want) {
+			if err := SQLiteLedgerRefusal(path); err == nil || !strings.Contains(err.Error(), "Postgres 로 옮겼다") {
 				t.Fatalf("표지(%s)를 보고 서지 않았다: %v", c.name, err)
 			}
-			if c.name == "내용" && !strings.Contains(err.Error(), "2026-11-27T01:02:03Z 에 Postgres 원장 0123456789abcdef 로 42 행") {
-				t.Fatalf("표지 내용이 거절 문구에 안 붙었다: %v", err)
-			}
 		})
-	}
-
-	// 원장 이름(옆 파일 -wal · -shm 까지)은 되지만 표지 이름은 NAME_MAX(255)를 넘는다 - 표지 자리를 재지 못한다.
-	// 원장은 짧은 이름으로 만들어 옮긴다 - 그 이름의 판올림은 바로 이 표지 재기에 선다.
-	short := filepath.Join(t.TempDir(), "fd.db")
-	mustMigrate(t, short)
-	long := filepath.Join(filepath.Dir(short), strings.Repeat("l", 236)+".db")
-	must(t, os.Rename(short, long))
-	if err := movedRefusal(long); err == nil || !strings.Contains(err.Error(), "재지 못했다") {
-		t.Fatalf("재지 못한 표지를 없는 것으로 봤다: %v", err)
-	}
-	if plan, err := ProbeMigration(context.Background(), long); err != nil || plan.Action != MigrateReject {
-		t.Fatalf("재지 못한 표지에 판 재기가 거절을 안 냈다: %v %+v", err, plan)
-	}
-	if err := UnmovedSQLiteRefusal(long, 0); err == nil || !strings.Contains(err.Error(), "재지 못했다") {
-		t.Fatalf("재지 못한 표지를 Postgres 쪽이 옮긴 것으로 봤다: %v", err)
 	}
 }
 
@@ -180,7 +302,7 @@ func TestUnmovedSQLiteRefusal(t *testing.T) {
 	if err := UnmovedSQLiteRefusal(path, 0); err != nil {
 		t.Fatalf("SQLite 원장이 없는데 거절했다: %v", err)
 	}
-	mustMigrate(t, path)
+	mustWrite(t, path, mustRead(t, storetest.SQLiteV22(t)))
 	for _, to := range []int{0, pg.ImportVersion - 1, pg.ImportVersion + 1} {
 		err := UnmovedSQLiteRefusal(path, to)
 		if err == nil || !strings.Contains(err.Error(), "이관을 거치지 않은 새 원장") ||
@@ -205,7 +327,7 @@ func TestUnmovedSQLiteRefusal(t *testing.T) {
 }
 
 // 이관은 커밋한 뒤에만 원본 옆에 표지를 남긴다: 예행은 아무것도 안 남기고, 본 실행은 표지(내용 · 모드)만 남기며 임시 파일을
-// 안 남긴다. 그 뒤 SQLite 쪽 문은 서고, 읽기만 하는 맞대기는 그대로 돌며, 같은 원본을 다시 옮기지 않는다.
+// 안 남긴다. 그 뒤 store 의 문은 옮겼다 처방으로 서고, 읽기만 하는 맞대기는 그대로 돌며, 같은 원본을 다시 옮기지 않는다.
 func TestImportSQLiteLeavesTheMovedMarker(t *testing.T) {
 	ctx := context.Background()
 	src := importSource(t, importSeed)
@@ -220,7 +342,7 @@ func TestImportSQLiteLeavesTheMovedMarker(t *testing.T) {
 		t.Fatal("예행이 대상 원장에 이관 기록을 남겼다")
 	}
 	// 읽기 전용으로 열어도 SQLite 가 빈 옆 파일(-wal · -shm)을 만든다 - 그것 말고는 그대로여야 한다.
-	if got := slices.DeleteFunc(dirNames(t, dir), func(n string) bool { return slices.Contains(pg.Sidecars(src), filepath.Join(dir, n)) }); !slices.Equal(got, before) {
+	if got := slices.DeleteFunc(dirNames(t, dir), func(n string) bool { return slices.Contains(liteSidecars(src), filepath.Join(dir, n)) }); !slices.Equal(got, before) {
 		t.Fatalf("예행이 원본 디렉토리에 무엇을 남겼다: %v → %v", before, got)
 	}
 
@@ -254,7 +376,7 @@ func TestImportSQLiteLeavesTheMovedMarker(t *testing.T) {
 	if err != nil || at.Before(start) || at.After(time.Now().UTC().Add(time.Second)) {
 		t.Errorf("표지의 옮긴 때 %q 가 이관 시각이 아니다(%v)", note.MovedAt, err)
 	}
-	// 대상 원장의 이관 기록(되돌리기 창의 정본)이 표지의 옮긴 때와 같다.
+	// 대상 원장의 이관 기록(언제 옮긴 원장인지의 정본)이 표지의 옮긴 때와 같다.
 	if rec, ok := ledgerMovedAt(t, tgt); !ok || !rec.Equal(at) {
 		t.Errorf("대상 원장의 이관 기록 %v(%v)이 표지의 옮긴 때 %v 와 다르다", rec, ok, at)
 	}
@@ -264,16 +386,17 @@ func TestImportSQLiteLeavesTheMovedMarker(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(note.Ledger) {
 		t.Errorf("표지의 원장 식별 %q 가 덤프 이름의 원장 식별 꼴이 아니다", note.Ledger)
 	}
-	if note.Note == "" || !strings.Contains(note.Undo, "rm") {
-		t.Errorf("표지가 무엇인지 · 지우는 길을 안 적었다: %+v", note)
+	// 되돌리기는 Postgres 안에서 한다(판올림 전 덤프 · 매일 덤프) - 역이관(export-sqlite)과 표지 지우기(rm)는 길과 함께 사라졌다.
+	if note.Note == "" || !strings.Contains(note.Undo, "fd migrate --rollback") || !strings.Contains(note.Undo, "매일 덤프") {
+		t.Errorf("표지가 무엇인지 · 되돌리는 길을 안 적었다: %+v", note)
 	}
 
-	for door, why := range sqliteGateRefusals(t, src) {
-		if !strings.Contains(why, "Postgres 로 옮겼다") || !strings.Contains(why, note.MovedAt) {
-			t.Errorf("옮긴 원본을 %s 가 표지 내용과 함께 거절하지 않았다: %q", door, why)
+	for door, open := range storeRootDoors(t) {
+		if err := open(src); err == nil || !strings.Contains(err.Error(), "Postgres 로 옮겼다") {
+			t.Errorf("옮긴 원본을 %s 가 옮겼다 처방으로 거절하지 않았다: %v", door, err)
 		}
 	}
-	if again, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog()); err != nil || !again.Matched() {
+	if again, err := VerifySQLite(ctx, src, dsn, quietLog()); err != nil || !again.Matched() {
 		t.Fatalf("옮긴 원본과의 맞대기가 섰다: %v", err)
 	}
 	fresh, dst := importTarget(t)
@@ -302,7 +425,7 @@ func TestImportSQLiteRefusesWhenTheMarkerCannotBeLeft(t *testing.T) {
 	dsn, dst := importTarget(t)
 	// 옆 파일이 미리 있으면 SQLite 는 읽기 전용 디렉토리에서도 원본을 연다(옆 파일에 쓴다) - 거절이 원본 열기가 아니라 표지
 	// 자리에서 나야 한다.
-	for _, p := range pg.Sidecars(src)[:2] {
+	for _, p := range liteSidecars(src)[:2] {
 		must(t, os.WriteFile(p, nil, 0o644))
 	}
 	must(t, os.Chmod(dir, 0o555))
@@ -340,104 +463,28 @@ func TestLeaveMovedMarkSaysTheCommitHappened(t *testing.T) {
 	}
 }
 
-// movedNoteAt 는 SQLite 원장 path 옆에 at 에 원장 ledger(빈 값이면 식별 없이)로 옮겼다고 적은 표지를 남긴다(이관이 남기는 꼴).
-func movedNoteAt(t *testing.T, path string, at time.Time, ledger string) {
-	t.Helper()
-	raw, err := json.Marshal(movedNote{MovedAt: at.UTC().Format(time.RFC3339), Ledger: ledger, Schema: pg.ImportVersion})
-	must(t, err)
-	must(t, os.WriteFile(MovedMarker(path), raw, 0o644))
-}
-
-// ledgerMovedAt 은 Postgres 원장 s 의 이관 기록이다(없으면 false).
+// ledgerMovedAt 은 Postgres 원장 s 의 이관 기록(판 표의 주석, MovedRecordSQL)이 적은 옮긴 때다(기록이 없으면 false).
 func ledgerMovedAt(t *testing.T, s *Store) (time.Time, bool) {
 	t.Helper()
-	at, ok, err := readMovedRecord(context.Background(), s.db)
-	must(t, err)
-	return at, ok
+	var note *string
+	if err := s.db.raw.QueryRowContext(context.Background(),
+		`SELECT obj_description('schema_version'::regclass, 'pg_class')`).Scan(&note); err != nil {
+		t.Fatal(err)
+	}
+	if note == nil || !strings.HasPrefix(*note, movedRecordPrefix) {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339, strings.TrimPrefix(*note, movedRecordPrefix))
+	if err != nil {
+		t.Fatalf("이관 기록 %q 의 때를 못 읽는다: %v", *note, err)
+	}
+	return at, true
 }
 
-// stepsOf 는 Postgres 증분 가운데 인덱스만 더한 것(index)과 아닌 것(other) 하나씩이다.
-func stepsOf(t *testing.T) (index, other Migration) {
-	t.Helper()
-	var hasIndex, hasOther bool
-	for _, m := range pgMigrations {
-		if _, ok := pg.IndexOnly(m.SQL); ok && !hasIndex {
-			index, hasIndex = m, true
-		} else if !ok && !hasOther {
-			other, hasOther = m, true
-		}
-	}
-	if !hasIndex || !hasOther {
-		t.Fatalf("인덱스만 더한 증분(%v)과 아닌 증분(%v)이 다 있어야 한다", hasIndex, hasOther)
-	}
-	return index, other
-}
-
-// 되돌리기 창의 판정: 창을 연 때부터 RollbackWindow 동안 인덱스만 더한 것이 아닌 증분을 거절하고, 닫히는 때(그 순간 포함)부터는
-// 받는다. 인덱스만 더한 증분은 창 안에서도 받는다(내림으로 옛 판에 닿는다). 거절 문구는 닫히는 때(UTC)와 넘는 플래그를 댄다.
-func TestRollbackWindowRefusal(t *testing.T) {
-	index, other := stepsOf(t)
-	opened := time.Date(2026, 11, 27, 1, 2, 3, 0, time.FixedZone("KST", 9*3600))
-	for _, c := range []struct {
-		name   string
-		now    time.Time
-		steps  []Migration
-		refuse bool
-	}{
-		{"창을 연 때", opened, []Migration{other}, true},
-		{"닫히기 직전", opened.Add(RollbackWindow - time.Second), []Migration{index, other}, true},
-		{"닫히는 때", opened.Add(RollbackWindow), []Migration{other}, false},
-		{"창 밖", opened.Add(RollbackWindow + time.Hour), []Migration{other}, false},
-		{"창 안의 인덱스만 더한 증분", opened.Add(time.Hour), []Migration{index}, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			err := rollbackWindowRefusal("이관 표지 /d/fd.db.moved-to-postgres", opened, c.now, c.steps)
-			if (err != nil) != c.refuse {
-				t.Fatalf("거절 %v 여야 한다: %v", c.refuse, err)
-			}
-			if err == nil {
-				return
-			}
-			for _, want := range []string{"2026-11-26T16:02:03Z 에 열렸고(이관 표지 /d/fd.db.moved-to-postgres)",
-				"2026-11-29T16:02:03Z(UTC)에 닫힌다", "판 " + fmt.Sprint(other.To) + " 의 증분",
-				"--allow-in-rollback-window", "README 「72시간 안에 되돌리기」"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("거절 문구에 %q 가 없다: %v", want, err)
-				}
-			}
-			if strings.Contains(err.Error(), "판 "+fmt.Sprint(index.To)+" ") {
-				t.Errorf("인덱스만 더한 증분까지 막는 판으로 댔다: %v", err)
-			}
-		})
-	}
-}
-
-// 표지가 연 창은 표지 내용의 옮긴 때 · 원장 식별이다. 못 읽으면(손으로 touch 한 빈 표지 · 깨진 내용) 표지 파일의 고친 때로 재고
-// 식별은 비운다. 표지가 없으면 창이 없다.
-func TestMovedAtReadsTheNoteThenTheFileTime(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "fd.db")
-	if _, _, ok, err := movedAt(path); ok || err != nil {
-		t.Fatalf("표지가 없는데 창이 열렸다: %v %v", ok, err)
-	}
-	at := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
-	movedNoteAt(t, path, at, "0123456789abcdef")
-	if got, led, ok, err := movedAt(path); !ok || err != nil || !got.Equal(at) || led != "0123456789abcdef" {
-		t.Fatalf("표지 내용의 옮긴 때 · 식별을 안 읽었다: %v %q %v %v", got, led, ok, err)
-	}
-	mtime := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
-	for _, body := range []string{"", `{"moved_at":"어제"}`} {
-		must(t, os.WriteFile(MovedMarker(path), []byte(body), 0o644))
-		must(t, os.Chtimes(MovedMarker(path), mtime, mtime))
-		if got, led, ok, err := movedAt(path); !ok || err != nil || !got.Equal(mtime) || led != "" {
-			t.Fatalf("내용 %q 의 표지가 파일의 고친 때로 안 쟀다: %v %q %v %v", body, got, led, ok, err)
-		}
-	}
-}
-
-// 이관 기록은 판 표의 주석이다: 다는 문장이 단 때를 읽고, 머리가 다른 주석 · 주석 없음은 기록이 아니며, 머리는 맞는데 때가 깨졌으면
-// 오류다(정본이 깨졌다 - 창 밖으로 보지 않는다).
-func TestMovedRecordRoundTrips(t *testing.T) {
-	_, s := ledgerAtVersion(t, "postgres", pg.ImportVersion)
+// 이관 기록은 판 표의 주석이다: 머리 뒤에 옮긴 때를 UTC RFC3339 로 적는다(옛 판이 그 꼴로 읽었다). 기록을 안 단 원장 · 머리가 다른
+// 주석은 기록이 아니다.
+func TestMovedRecordIsATableCommentInUTC(t *testing.T) {
+	_, s := ledgerAtVersion(t, pg.ImportVersion)
 	if _, ok := ledgerMovedAt(t, s); ok {
 		t.Fatal("기록을 안 단 원장에 기록이 있다")
 	}
@@ -447,130 +494,15 @@ func TestMovedRecordRoundTrips(t *testing.T) {
 	}
 	at := time.Date(2026, 11, 27, 1, 2, 3, 0, time.FixedZone("KST", 9*3600))
 	pgExec(t, s, MovedRecordSQL(at))
+	var note string
+	if err := s.db.raw.QueryRowContext(context.Background(),
+		`SELECT obj_description('schema_version'::regclass, 'pg_class')`).Scan(&note); err != nil {
+		t.Fatal(err)
+	}
+	if want := movedRecordPrefix + "2026-11-26T16:02:03Z"; note != want {
+		t.Fatalf("이관 기록 %q, 기대 %q", note, want)
+	}
 	if got, ok := ledgerMovedAt(t, s); !ok || !got.Equal(at) {
 		t.Fatalf("기록 %v %v, 기대 %v", got, ok, at)
-	}
-	pgExec(t, s, `COMMENT ON TABLE schema_version IS '`+movedRecordPrefix+`어제'`)
-	if _, _, err := readMovedRecord(context.Background(), s.db); err == nil || !strings.Contains(err.Error(), "옮긴 때를 읽지 못했다") {
-		t.Fatalf("깨진 기록이 오류가 아니다: %v", err)
-	}
-}
-
-// Postgres 판올림이 되돌리기 창 안이면 인덱스만 더한 것이 아닌 증분을 얹지 않고 원장을 그 판에 둔다(덤프도 안 뜬다 - 판은 따로
-// 잰다). 창의 정본은 원장의 이관 기록이다: 이 환경의 표지 자리(Moved)를 안 줘도(--db) 재고, 깨진 표지의 오래된 고친 때나 다른 때를
-// 적은 표지로 닫히지 않는다. 기록이 없는 원장(옛 판이 옮겼다)만 표지로 잰다 - 표지가 적은 원장 식별이 이 원장일 때 · 식별이 없을
-// 때만이다. 둘 다 없거나 창 밖이거나 플래그를 주면 올린다. 인덱스만 더한 증분은 창 안에서도 얹는다.
-func TestPostgresUpgradeHoldsInTheRollbackWindow(t *testing.T) {
-	ctx := context.Background()
-	index, other := stepsOf(t)
-	// 표지의 꼴: 없음 · 식별 없는 내용 · 이 원장 식별 · 다른 원장 식별 · 깨진 내용(고친 때만 남는다).
-	const (
-		noMark = iota
-		markBare
-		markSame
-		markOther
-		markBroken
-	)
-	for _, c := range []struct {
-		name     string
-		from, to int
-		record   time.Duration // 원장의 이관 기록이 이만큼 앞이다(0 이면 기록이 없다)
-		mark     int
-		markAgo  time.Duration
-		moved    bool // 이 환경의 표지 자리를 준다(--db 로 열어도 준다 - false 는 표지 자리를 모르는 실행기다)
-		allow    bool
-		refuse   bool
-	}{
-		{"기록 · 창 안 · 표지 자리 없음", other.To - 1, other.To, time.Hour, noMark, 0, false, false, true},
-		{"기록 · 창 안 · 표지 없음", other.To - 1, other.To, time.Hour, noMark, 0, true, false, true},
-		{"기록 · 창 안 · 깨진 표지의 고친 때는 창 밖", other.To - 1, other.To, time.Hour, markBroken, RollbackWindow + 30*time.Hour, true, false, true},
-		{"기록 · 창 안 · 표지는 창 밖", other.To - 1, other.To, time.Hour, markBare, RollbackWindow + time.Hour, true, false, true},
-		{"기록 · 창 밖 · 표지는 창 안", other.To - 1, other.To, RollbackWindow + time.Hour, markBare, time.Hour, true, false, false},
-		{"기록 · 창 밖", other.To - 1, other.To, RollbackWindow + time.Hour, noMark, 0, false, false, false},
-		{"기록 · 창 안 · 플래그", other.To - 1, other.To, time.Hour, noMark, 0, true, true, false},
-		{"기록 · 창 안 · 인덱스만 더한 증분", index.To - 1, index.To, time.Hour, noMark, 0, true, false, false},
-		{"기록 없음 · 표지 창 안", other.To - 1, other.To, 0, markBare, time.Hour, true, false, true},
-		{"기록 없음 · 이 원장의 표지 창 안", other.To - 1, other.To, 0, markSame, time.Hour, true, false, true},
-		{"기록 없음 · 다른 원장의 표지 창 안", other.To - 1, other.To, 0, markOther, time.Hour, true, false, false},
-		{"기록 없음 · 깨진 표지의 고친 때 창 안", other.To - 1, other.To, 0, markBroken, time.Hour, true, false, true},
-		{"기록 없음 · 표지 창 밖", other.To - 1, other.To, 0, markBare, RollbackWindow + time.Hour, true, false, false},
-		{"기록 없음 · 표지 창 안 · 플래그", other.To - 1, other.To, 0, markBare, time.Hour, true, true, false},
-		{"기록 없음 · 표지 없음", other.To - 1, other.To, 0, noMark, 0, true, false, false},
-		{"기록 없음 · 표지 창 안 · 표지 자리 없음", other.To - 1, other.To, 0, markBare, time.Hour, false, false, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			path, s := ledgerAtVersion(t, "postgres", c.from)
-			if c.record != 0 {
-				pgExec(t, s, MovedRecordSQL(time.Now().Add(-c.record)))
-			}
-			lite := filepath.Join(t.TempDir(), "fd.db")
-			at := time.Now().Add(-c.markAgo)
-			switch c.mark {
-			case markBare:
-				movedNoteAt(t, lite, at, "")
-			case markSame, markOther:
-				led, err := readLedgerFacts(ctx, s.db)
-				must(t, err)
-				if c.mark == markOther {
-					led.ID = "fedcba9876543210"
-				}
-				movedNoteAt(t, lite, at, led.ID)
-			case markBroken:
-				must(t, os.WriteFile(MovedMarker(lite), []byte(`{"moved_at":`), 0o644))
-				must(t, os.Chtimes(MovedMarker(lite), at, at))
-			}
-			opt := MigrateOptions{Target: c.to, BackupDir: t.TempDir(), AllowInRollbackWindow: c.allow}
-			if c.moved {
-				opt.Moved = lite
-			}
-			m, run := pgMigrator(t, path, opt)
-			dumped := false
-			run.backup = func(context.Context, *migrateSession, int) (string, error) {
-				dumped = true
-				return "시험 덤프", nil
-			}
-			err := m.migrateTo(ctx, run)
-			if (err != nil) != c.refuse {
-				t.Fatalf("거절 %v 여야 한다: %v", c.refuse, err)
-			}
-			want := c.to
-			if c.refuse {
-				want = c.from
-				if !strings.Contains(err.Error(), "되돌리기 창 안이다") || dumped {
-					t.Fatalf("창의 거절이 아니거나 거절 전에 덤프를 떴다(%v): %v", dumped, err)
-				}
-				src := "이 원장에 이관이 남긴 기록"
-				if c.record == 0 {
-					src = "이관 표지 " + MovedMarker(lite)
-				}
-				if !strings.Contains(err.Error(), src) {
-					t.Fatalf("창을 연 출처(%s)를 안 댔다: %v", src, err)
-				}
-			}
-			if v := pgVersion(t, s); v != want {
-				t.Fatalf("판이 %d 다 - %d 여야 한다", v, want)
-			}
-		})
-	}
-}
-
-// 원장의 이관 기록이 깨졌으면(머리는 맞는데 때를 못 읽는다) 창 안인지 모르므로 올리지 않는다 - 표지로 물러서지 않는다. 플래그는 넘는다.
-func TestPostgresUpgradeHoldsOnABrokenMovedRecord(t *testing.T) {
-	_, other := stepsOf(t)
-	for _, allow := range []bool{false, true} {
-		path, s := ledgerAtVersion(t, "postgres", other.To-1)
-		pgExec(t, s, `COMMENT ON TABLE schema_version IS '`+movedRecordPrefix+`어제'`)
-		m, run := pgMigrator(t, path, MigrateOptions{Target: other.To, BackupDir: t.TempDir(), AllowInRollbackWindow: allow})
-		run.backup = func(context.Context, *migrateSession, int) (string, error) { return "시험 덤프", nil }
-		err := m.migrateTo(context.Background(), run)
-		if allow {
-			if err != nil || pgVersion(t, s) != other.To {
-				t.Fatalf("플래그로도 안 올렸다: %v", err)
-			}
-			continue
-		}
-		if err == nil || !strings.Contains(err.Error(), "되돌리기 창 안인지 모르므로") || pgVersion(t, s) != other.To-1 {
-			t.Fatalf("깨진 기록 위에서 올렸거나 다른 오류다(판 %d): %v", pgVersion(t, s), err)
-		}
 	}
 }

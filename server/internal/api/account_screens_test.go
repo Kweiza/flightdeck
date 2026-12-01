@@ -18,7 +18,6 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/authzaudit"
 	"github.com/kweiza/flightdeck/internal/screen"
-	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // 계정 화면(초대 가입 · 암호 정하기 · 기기 승인 · 관리)의 HTTP 시험. 화면은 viewScreens 로 값을 JSON 으로 받아 잰다 - 템플릿은 web 의
@@ -31,9 +30,9 @@ type accountEnv struct {
 	adminCookie string
 }
 
-func newAccountEnv(t *testing.T, eng freshstore.Engine) *accountEnv {
+func newAccountEnv(t *testing.T) *accountEnv {
 	t.Helper()
-	e := newEnvOn(t, eng, func(o *Options) {
+	e := newEnv(t, func(o *Options) {
 		o.Token = sharedToken
 		o.AuthMode = auth.ModeAccounts
 		o.Screens = viewScreens()
@@ -131,67 +130,63 @@ func (e *accountEnv) accountID(login string) string {
 	return e.rawCell("SELECT id FROM account WHERE login = '" + login + "'")
 }
 
-// TestInviteSignupApproveWhoamiRehearsal 은 초대 → 가입(고른 기기 함께 승인) → 기기 토큰 교환 → whoami 한 바퀴를 두 엔진에서 돈다.
+// TestInviteSignupApproveWhoamiRehearsal 은 초대 → 가입(고른 기기 함께 승인) → 기기 토큰 교환 → whoami 한 바퀴를 돈다.
 func TestInviteSignupApproveWhoamiRehearsal(t *testing.T) {
-	for _, eng := range nulEngines {
-		t.Run(string(eng), func(t *testing.T) {
-			e := newAccountEnv(t, eng)
-			token := e.invite(auth.RoleMember)
+	e := newAccountEnv(t)
+	token := e.invite(auth.RoleMember)
 
-			code := e.do(http.MethodPost, DeviceCodePath, map[string]any{"name": "laptop", "invite": token})
-			if code.Code != http.StatusOK && code.Code != http.StatusCreated {
-				t.Fatalf("기기 코드 %d %s", code.Code, code.Body.String())
-			}
-			var dc struct {
-				DeviceCode  string `json:"device_code"`
-				UserCode    string `json:"user_code"`
-				InviteBound bool   `json:"invite_bound"`
-			}
-			if err := json.Unmarshal(code.Body.Bytes(), &dc); err != nil || !dc.InviteBound {
-				t.Fatalf("초대에 묶인 기기 코드 %+v, %v", dc, err)
-			}
-			form := e.page(InvitePathPrefix+token, "")
-			assertSecretHeaders(t, form, "가입 화면")
-			sv := view[screen.Signup](t, form)
-			if len(sv.Devices) != 1 || sv.Devices[0].UserCode != dc.UserCode {
-				t.Fatalf("가입 화면의 기기 %+v", sv.Devices)
-			}
-			cookie, res := e.signup(token, "park", dc.UserCode)
-			if !strings.Contains(res.Message, dc.UserCode) {
-				t.Fatalf("가입 결과가 함께 승인한 기기를 말하지 않는다: %q", res.Message)
-			}
-			tok := e.do(http.MethodPost, DeviceTokenPath, map[string]any{"device_code": dc.DeviceCode})
-			if tok.Code != http.StatusOK {
-				t.Fatalf("기기 토큰 교환 %d %s", tok.Code, tok.Body.String())
-			}
-			var dl struct {
-				Token string `json:"token"`
-				Login string `json:"login"`
-			}
-			if err := json.Unmarshal(tok.Body.Bytes(), &dl); err != nil || dl.Login != "park" {
-				t.Fatalf("교환 %+v, %v", dl, err)
-			}
-			who := e.do(http.MethodGet, "/api/v1/whoami", nil, bearer(dl.Token))
-			if who.Code != http.StatusOK || !strings.Contains(who.Body.String(), `"login":"park"`) {
-				t.Fatalf("whoami %d %s", who.Code, who.Body.String())
-			}
-			// 새 계정의 화면 세션으로 기기 승인 화면이 열린다(관리 화면은 아니다).
-			if w := e.page(DeviceVerifyPath, cookie); w.Code != http.StatusOK {
-				t.Fatalf("가입한 계정의 기기 승인 화면 %d", w.Code)
-			}
-			if w := e.page(AdminPath, cookie); w.Code != http.StatusForbidden {
-				t.Fatalf("멤버의 관리 화면 %d", w.Code)
-			}
-			// 같은 초대로 두 번째 가입은 404 한 문장이다.
-			again := e.form(InvitePathPrefix+token, url.Values{"login": {"park2"}, "password": {"correct horse battery"},
-				"password2": {"correct horse battery"}}, "")
-			if again.Code != http.StatusNotFound {
-				t.Fatalf("쓴 초대로 두 번째 가입 %d %s", again.Code, again.Body.String())
-			}
-			assertSecretHeaders(t, again, "쓴 초대의 거절")
-			e.assertNoSecretInLogs(token, dl.Token, cookie)
-		})
+	code := e.do(http.MethodPost, DeviceCodePath, map[string]any{"name": "laptop", "invite": token})
+	if code.Code != http.StatusOK && code.Code != http.StatusCreated {
+		t.Fatalf("기기 코드 %d %s", code.Code, code.Body.String())
 	}
+	var dc struct {
+		DeviceCode  string `json:"device_code"`
+		UserCode    string `json:"user_code"`
+		InviteBound bool   `json:"invite_bound"`
+	}
+	if err := json.Unmarshal(code.Body.Bytes(), &dc); err != nil || !dc.InviteBound {
+		t.Fatalf("초대에 묶인 기기 코드 %+v, %v", dc, err)
+	}
+	form := e.page(InvitePathPrefix+token, "")
+	assertSecretHeaders(t, form, "가입 화면")
+	sv := view[screen.Signup](t, form)
+	if len(sv.Devices) != 1 || sv.Devices[0].UserCode != dc.UserCode {
+		t.Fatalf("가입 화면의 기기 %+v", sv.Devices)
+	}
+	cookie, res := e.signup(token, "park", dc.UserCode)
+	if !strings.Contains(res.Message, dc.UserCode) {
+		t.Fatalf("가입 결과가 함께 승인한 기기를 말하지 않는다: %q", res.Message)
+	}
+	tok := e.do(http.MethodPost, DeviceTokenPath, map[string]any{"device_code": dc.DeviceCode})
+	if tok.Code != http.StatusOK {
+		t.Fatalf("기기 토큰 교환 %d %s", tok.Code, tok.Body.String())
+	}
+	var dl struct {
+		Token string `json:"token"`
+		Login string `json:"login"`
+	}
+	if err := json.Unmarshal(tok.Body.Bytes(), &dl); err != nil || dl.Login != "park" {
+		t.Fatalf("교환 %+v, %v", dl, err)
+	}
+	who := e.do(http.MethodGet, "/api/v1/whoami", nil, bearer(dl.Token))
+	if who.Code != http.StatusOK || !strings.Contains(who.Body.String(), `"login":"park"`) {
+		t.Fatalf("whoami %d %s", who.Code, who.Body.String())
+	}
+	// 새 계정의 화면 세션으로 기기 승인 화면이 열린다(관리 화면은 아니다).
+	if w := e.page(DeviceVerifyPath, cookie); w.Code != http.StatusOK {
+		t.Fatalf("가입한 계정의 기기 승인 화면 %d", w.Code)
+	}
+	if w := e.page(AdminPath, cookie); w.Code != http.StatusForbidden {
+		t.Fatalf("멤버의 관리 화면 %d", w.Code)
+	}
+	// 같은 초대로 두 번째 가입은 404 한 문장이다.
+	again := e.form(InvitePathPrefix+token, url.Values{"login": {"park2"}, "password": {"correct horse battery"},
+		"password2": {"correct horse battery"}}, "")
+	if again.Code != http.StatusNotFound {
+		t.Fatalf("쓴 초대로 두 번째 가입 %d %s", again.Code, again.Body.String())
+	}
+	assertSecretHeaders(t, again, "쓴 초대의 거절")
+	e.assertNoSecretInLogs(token, dl.Token, cookie)
 }
 
 // assertNoSecretInLogs 는 로그 · 멱등 표 · 이벤트에 비밀 원값(접두 뒤 본문)이 없는지 본다.
@@ -212,7 +207,7 @@ func (e *env) assertNoSecretInLogs(secrets ...string) {
 // TestAccountScreensRefuseDeviceBearerAndMembers 는 관리 화면 · 기기 승인 화면이 화면 세션 계정만 받는지 본다 - 관리자 계정의 기기
 // 토큰은 403(초대 0건), 멤버의 관리 쓰기는 403, 자격증명 없음은 401 로그인 폼이다.
 func TestAccountScreensRefuseDeviceBearerAndMembers(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	dev := bearer(e.device("m-admin", e.admin.AccountID))
 	for _, path := range []string{AdminPath, DeviceVerifyPath} {
 		if w := e.page(path, "", dev); w.Code != http.StatusForbidden {
@@ -247,7 +242,7 @@ func TestAccountScreensRefuseDeviceBearerAndMembers(t *testing.T) {
 
 // TestAdminReplayAfterDemotionIsRefused 는 관리자일 때 받은 성공을 강등 뒤 같은 키로 재생하지 못하는지, 강등 뒤 새 쓰기도 0건인지 본다.
 func TestAdminReplayAfterDemotionIsRefused(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	deputyCookie, _ := e.signup(e.invite(auth.RoleAdmin), "deputy", "")
 	kimCookie, _ := e.signup(e.invite(auth.RoleMember), "kim", "")
 	_ = kimCookie
@@ -303,59 +298,55 @@ func TestAdminReplayAfterDemotionIsRefused(t *testing.T) {
 // TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode 는 재설정 링크가 한 번 쓰이고, 앞선 화면 세션을 끝내고, /login 의 토큰 칸에서는
 // 안 듣는지(옛 판의 /login 도 그 꼴을 모른다 - 표가 다르다) 본다.
 func TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode(t *testing.T) {
-	for _, eng := range nulEngines {
-		t.Run(string(eng), func(t *testing.T) {
-			e := newAccountEnv(t, eng)
-			kimCookie, _ := e.signup(e.invite(auth.RoleMember), "kim", "")
-			kim := e.accountID("kim")
-			w := e.form(adminResetLinkPath, url.Values{"id": {kim}}, e.adminCookie)
-			if w.Code != http.StatusOK {
-				t.Fatalf("재설정 링크 %d %s", w.Code, w.Body.String())
-			}
-			assertSecretHeaders(t, w, "재설정 링크 응답")
-			reset := secretOf(t, view[screen.Result](t, w), string(auth.ResetToken))
-
-			// 재설정 토큰은 로그인 코드가 아니다.
-			rec := httptest.NewRecorder()
-			e.h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {reset}, "next": {"/"}}))
-			if rec.Code != http.StatusUnauthorized || grantedSession(rec) != "" {
-				t.Fatalf("재설정 토큰으로 /login %d", rec.Code)
-			}
-			if n := e.rawCell("SELECT count(*) FROM password_reset"); n != "1" {
-				t.Fatal("/login 이 재설정 링크를 썼다")
-			}
-
-			if f := view[screen.Reset](t, e.page(ResetPathPrefix+reset, "")); f.Login != "kim" {
-				t.Fatalf("암호 정하기 화면 %+v", f)
-			}
-			if w := e.form(ResetPathPrefix+reset, url.Values{"password": {"new horse battery"}, "password2": {"other"}}, ""); w.Code != http.StatusBadRequest {
-				t.Fatalf("두 칸이 다른 암호 %d", w.Code)
-			}
-			w = e.form(ResetPathPrefix+reset, url.Values{"password": {"new horse battery"}, "password2": {"new horse battery"}}, "")
-			if w.Code != http.StatusOK {
-				t.Fatalf("암호 정하기 %d %s", w.Code, w.Body.String())
-			}
-			fresh := cookieOf(t, w)
-			if w := e.page(DeviceVerifyPath, kimCookie); w.Code != http.StatusUnauthorized {
-				t.Fatalf("재설정 뒤 옛 세션 %d", w.Code)
-			}
-			if w := e.page(DeviceVerifyPath, fresh); w.Code != http.StatusOK {
-				t.Fatalf("재설정 뒤 새 세션 %d", w.Code)
-			}
-			if w := e.form(ResetPathPrefix+reset, url.Values{"password": {"x horse battery"}, "password2": {"x horse battery"}}, ""); w.Code != http.StatusNotFound {
-				t.Fatalf("쓴 재설정 링크 %d", w.Code)
-			}
-			// 새 암호로 로그인한다(옛 암호는 아니다).
-			for pw, want := range map[string]int{"correct horse battery": http.StatusUnauthorized, "new horse battery": http.StatusSeeOther} {
-				rec := httptest.NewRecorder()
-				e.h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"login": {"kim"}, "password": {pw}, "next": {"/"}}))
-				if rec.Code != want {
-					t.Errorf("암호 %q 로그인 %d - %d 여야 한다", pw, rec.Code, want)
-				}
-			}
-			e.assertNoSecretInLogs(reset, fresh, kimCookie)
-		})
+	e := newAccountEnv(t)
+	kimCookie, _ := e.signup(e.invite(auth.RoleMember), "kim", "")
+	kim := e.accountID("kim")
+	w := e.form(adminResetLinkPath, url.Values{"id": {kim}}, e.adminCookie)
+	if w.Code != http.StatusOK {
+		t.Fatalf("재설정 링크 %d %s", w.Code, w.Body.String())
 	}
+	assertSecretHeaders(t, w, "재설정 링크 응답")
+	reset := secretOf(t, view[screen.Result](t, w), string(auth.ResetToken))
+
+	// 재설정 토큰은 로그인 코드가 아니다.
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {reset}, "next": {"/"}}))
+	if rec.Code != http.StatusUnauthorized || grantedSession(rec) != "" {
+		t.Fatalf("재설정 토큰으로 /login %d", rec.Code)
+	}
+	if n := e.rawCell("SELECT count(*) FROM password_reset"); n != "1" {
+		t.Fatal("/login 이 재설정 링크를 썼다")
+	}
+
+	if f := view[screen.Reset](t, e.page(ResetPathPrefix+reset, "")); f.Login != "kim" {
+		t.Fatalf("암호 정하기 화면 %+v", f)
+	}
+	if w := e.form(ResetPathPrefix+reset, url.Values{"password": {"new horse battery"}, "password2": {"other"}}, ""); w.Code != http.StatusBadRequest {
+		t.Fatalf("두 칸이 다른 암호 %d", w.Code)
+	}
+	w = e.form(ResetPathPrefix+reset, url.Values{"password": {"new horse battery"}, "password2": {"new horse battery"}}, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("암호 정하기 %d %s", w.Code, w.Body.String())
+	}
+	fresh := cookieOf(t, w)
+	if w := e.page(DeviceVerifyPath, kimCookie); w.Code != http.StatusUnauthorized {
+		t.Fatalf("재설정 뒤 옛 세션 %d", w.Code)
+	}
+	if w := e.page(DeviceVerifyPath, fresh); w.Code != http.StatusOK {
+		t.Fatalf("재설정 뒤 새 세션 %d", w.Code)
+	}
+	if w := e.form(ResetPathPrefix+reset, url.Values{"password": {"x horse battery"}, "password2": {"x horse battery"}}, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("쓴 재설정 링크 %d", w.Code)
+	}
+	// 새 암호로 로그인한다(옛 암호는 아니다).
+	for pw, want := range map[string]int{"correct horse battery": http.StatusUnauthorized, "new horse battery": http.StatusSeeOther} {
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"login": {"kim"}, "password": {pw}, "next": {"/"}}))
+		if rec.Code != want {
+			t.Errorf("암호 %q 로그인 %d - %d 여야 한다", pw, rec.Code, want)
+		}
+	}
+	e.assertNoSecretInLogs(reset, fresh, kimCookie)
 }
 
 // grantedSession 은 응답이 구운 세션 쿠키 값이다(없거나 지우기면 빈 글).
@@ -370,7 +361,7 @@ func grantedSession(w *httptest.ResponseRecorder) string {
 
 // TestDeviceApproveScreen 은 계정 화면 세션이 사람 코드를 보고(미리보기) 승인하는지, 없는 코드는 같은 화면의 거절인지 본다.
 func TestDeviceApproveScreen(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	kimCookie, _ := e.signup(e.invite(auth.RoleMember), "kim", "")
 	code := e.do(http.MethodPost, DeviceCodePath, map[string]any{"name": "desk"})
 	var dc struct {
@@ -410,7 +401,7 @@ func TestDeviceApproveScreen(t *testing.T) {
 
 // TestAdminRevokeInviteIsNotFoundOrIdempotent 는 없는 초대 거두기는 404, 두 번째 거두기는 아무것도 안 바꾸는 성공인지 본다.
 func TestAdminRevokeInviteIsNotFoundOrIdempotent(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	if w := e.form("/actions/admin/invite-revoke", url.Values{"id": {"nope"}}, e.adminCookie); w.Code != http.StatusNotFound {
 		t.Fatalf("없는 초대 거두기 %d %s", w.Code, w.Body.String())
 	}
@@ -444,7 +435,7 @@ func TestAdminRevokeInviteIsNotFoundOrIdempotent(t *testing.T) {
 // 대상 버킷은 선착순이 아니다 - 한 주소가 남의 로그인 이름으로 버킷을 다 비워도 주인의 다른 주소는 몫으로 통과하고, 몫 전체가 바닥나면
 // 그때 막힌다(fairPool).
 func TestPasswordAttemptLimitsPerRequesterAndTarget(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	try := func(remote, login string) int {
 		r := loginPost(t, "/login", url.Values{"login": {login}, "password": {"wrong password!"}, "next": {"/"}})
 		r.RemoteAddr = remote
@@ -615,7 +606,7 @@ func TestAttemptTargetShareKeepsTheOwnerIn(t *testing.T) {
 // 쪽도 한도를 쓰고, 그 뒤의 멀쩡한 시도는 429 다. 앞선 판은 파싱이 먼저라 깨진 본문이 한도에 안 걸렸다. 본문 상한(MaxBodyBytes)을
 // 넘은 폼도 「폼을 못 읽었다」 거절이고 같은 한도를 쓴다.
 func TestLoginCountsMalformedBodiesBeforeParsing(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	post := func(body string) int {
 		r := loginPost(t, "/login", nil)
 		r.Body = io.NopCloser(strings.NewReader(body))
@@ -738,7 +729,7 @@ func TestRedactTokensMasksEveryKind(t *testing.T) {
 // TestAdminWriteReplayRechecksTheAdmin 는 화면 밖의 관리자 쓰기(REST 계정 끄기)와 남의 기기 철회도 강등 뒤 같은 키의 재생이 옛 성공을
 // 못 받는지 본다(ReplayRule · replayAuthorized).
 func TestAdminWriteReplayRechecksTheAdmin(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	deputyCookie, _ := e.signup(e.invite(auth.RoleAdmin), "deputy", "")
 	e.signup(e.invite(auth.RoleMember), "kim", "")
 	kim := e.accountID("kim")
@@ -784,7 +775,7 @@ func TestAdminWriteReplayRechecksTheAdmin(t *testing.T) {
 // TestDeviceOwnerReplayReadsTheIDLikeTheMux 는 자기 기기 철회의 재생이 고정 마디가 이스케이프된 경로에서도 mux 가 준 그 id 로 주인을
 // 재는지 본다 - 접두 글자로 잘라 내면 엉뚱한 id 로 주인이 비어 자기 기기의 재시도가 403 이 된다.
 func TestDeviceOwnerReplayReadsTheIDLikeTheMux(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	e.signup(e.invite(auth.RoleMember), "kim", "")
 	kim := e.accountID("kim")
 	dev := bearer(e.device("m-kim", kim))
@@ -816,7 +807,7 @@ func TestDeviceOwnerReplayReadsTheIDLikeTheMux(t *testing.T) {
 // TestReplayRuleNamesRegisteredRoutes 는 재생의 인가 갈래가 mux 가 실제로 고르는 패턴으로 갈리는지 본다 - 패턴 글자가 등록 글자와
 // 어긋나면 그 쓰기의 재검사가 조용히 빠진다. %2F 를 품은 id 도 라우터가 고른 동작 그대로 갈린다.
 func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	for _, c := range []struct {
 		method, target string
 		want           replayRule
@@ -865,7 +856,7 @@ func TestRecordedResponseKeepsTheRedirect(t *testing.T) {
 // TestSecretPathsAreGuardedOutermost 는 토큰을 싣는 경로의 응답이 앞 층의 거절에도 비밀 머리를 달고, 정규화 안 된 꼴은 mux 의
 // 리다이렉트(Location 에 토큰) 대신 404 인지, 세션 이전 경로가 토큰 한 마디뿐인지 본다.
 func TestSecretPathsAreGuardedOutermost(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	tok := e.invite(auth.RoleMember)
 	// 토큰 한 마디보다 깊은 꼴(`/invite/<토큰>/x`)도 404 다 - 그 경로는 인증 게이트의 401 로그인 폼에 닿고, 폼의 next 와 로그인 뒤
 	// 303 Location 이 토큰을 되비춘다. 본문에도 토큰이 없어야 한다.
@@ -912,7 +903,7 @@ func TestSecretPathsAreGuardedOutermost(t *testing.T) {
 
 // TestAdminDisableNeedsAnExplicitValue 는 끄기 폼에 값이 없거나 다른 값이면 켜기로 읽지 않고 거절하는지 본다.
 func TestAdminDisableNeedsAnExplicitValue(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	e.signup(e.invite(auth.RoleMember), "kim", "")
 	kim := e.accountID("kim")
 	if w := e.form("/actions/admin/account-disable", url.Values{"id": {kim}, "disabled": {"1"}}, e.adminCookie); w.Code != http.StatusSeeOther {
@@ -931,7 +922,7 @@ func TestAdminDisableNeedsAnExplicitValue(t *testing.T) {
 // TestInviteLinkHasItsOwnAttemptLimit 는 같은 링크를 주소를 바꿔 가며 두드려도 링크마다 한도가 서는지 본다(LinkTarget). 대상 겹은
 // 선착순이 아니라 버킷이 바닥나면 주소마다 몫이 있다 - 링크 하나의 통과는 버킷 + 몫 전체를 못 넘는다.
 func TestInviteLinkHasItsOwnAttemptLimit(t *testing.T) {
-	e := newAccountEnv(t, freshstore.Postgres)
+	e := newAccountEnv(t)
 	tok := e.invite(auth.RoleMember)
 	refused, tries := 0, attemptTargetBurst+attemptTargetShareTotalBurst+1
 	for i := 0; i < tries; i++ {

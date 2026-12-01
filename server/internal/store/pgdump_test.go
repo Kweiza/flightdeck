@@ -726,11 +726,11 @@ func TestRollbackPGPicksThisLedgersDump(t *testing.T) {
 		return p
 	}
 
-	if _, err := Rollback(ctx, dsn, "", quietLog()); err == nil || !strings.Contains(err.Error(), "덤프 자리(--backup-dir)가 없다") {
+	if _, err := Rollback(ctx, dsn, ""); err == nil || !strings.Contains(err.Error(), "덤프 자리(--backup-dir)가 없다") {
 		t.Fatalf("빈 자리: %v", err)
 	}
 	const unreachable = "postgres://fduser:s3cret-pw@127.0.0.1:1/ledger?sslmode=disable&connect_timeout=2"
-	if _, err := Rollback(ctx, unreachable, t.TempDir(), quietLog()); err == nil || !strings.Contains(err.Error(), "되돌릴 원장을 가리려면") ||
+	if _, err := Rollback(ctx, unreachable, t.TempDir()); err == nil || !strings.Contains(err.Error(), "되돌릴 원장을 가리려면") ||
 		strings.Contains(err.Error(), "s3cret-pw") {
 		t.Fatalf("닿지 않는 원장: %v", err)
 	}
@@ -741,12 +741,12 @@ func TestRollbackPGPicksThisLedgersDump(t *testing.T) {
 	write(dir, "fd-"+ledgerB+"-from"+strconv.Itoa(SchemaVersion)+"-20261109T000000Z.dump", storetest.FakeDump(led.name, 16)) // 다른 원장
 
 	// 지금 판 = 덤프를 뜬 판: 덤프 뒤로 커밋된 판올림이 없다(판올림이 실패해 되감겼다).
-	if _, err := Rollback(ctx, dsn, dir, quietLog()); err == nil || !strings.Contains(err.Error(), "되돌릴 판올림이 없다") {
+	if _, err := Rollback(ctx, dsn, dir); err == nil || !strings.Contains(err.Error(), "되돌릴 판올림이 없다") {
 		t.Fatalf("판올림이 커밋되지 않은 원장: %v", err)
 	}
 
 	stamp(t, s, SchemaVersion+1) // 덤프 뒤로 판올림이 커밋됐다
-	out, err := Rollback(ctx, dsn, dir, quietLog())
+	out, err := Rollback(ctx, dsn, dir)
 	if err != nil || out.Backup != newest {
 		t.Fatalf("Rollback = %+v, %v (기대 %q)", out, err, newest)
 	}
@@ -782,14 +782,14 @@ func TestRollbackPGPicksThisLedgersDump(t *testing.T) {
 
 	// 덤프 자리를 상대 경로로 받아도 스크립트에는 절대 경로가 실린다 - 사람은 스크립트를 다른 디렉토리에서 돌린다.
 	t.Chdir(filepath.Dir(dir))
-	rel, err := Rollback(ctx, dsn, filepath.Base(dir), quietLog())
+	rel, err := Rollback(ctx, dsn, filepath.Base(dir))
 	if err != nil || rel.Backup != newest || !strings.Contains(rel.Script, "dump='"+newest+"'") {
 		t.Fatalf("상대 경로의 덤프 자리: %q, %v (기대 %q)", rel.Backup, err, newest)
 	}
 
 	// 덤프 머리의 DB 이름이 원장 이름과 바이트까지 같아야 한다 - 줄바꿈을 공백으로 바꾼 이름도 다른 이름이다.
 	odd := write(dir, "fd-"+led.ID+"-from"+strconv.Itoa(SchemaVersion)+"-20261103T000000Z.dump", storetest.FakeDump(led.name+" ", 16))
-	if _, err := Rollback(ctx, dsn, dir, quietLog()); err == nil || !strings.Contains(err.Error(), "DB 이름이 원장의 실제 이름(current_database())과 다르다") ||
+	if _, err := Rollback(ctx, dsn, dir); err == nil || !strings.Contains(err.Error(), "DB 이름이 원장의 실제 이름(current_database())과 다르다") ||
 		strings.Contains(err.Error(), led.name) {
 		t.Fatalf("이름이 다른 덤프: %v", err)
 	}
@@ -797,7 +797,7 @@ func TestRollbackPGPicksThisLedgersDump(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(dir, "fd-"+led.ID+"-from"+strconv.Itoa(SchemaVersion)+"-20261104T000000Z.dump", storetest.FakeDump(led.name, 16)[:20])
-	if _, err := Rollback(ctx, dsn, dir, quietLog()); err == nil || !strings.Contains(err.Error(), "가장 최근 덤프가 깨졌다") {
+	if _, err := Rollback(ctx, dsn, dir); err == nil || !strings.Contains(err.Error(), "가장 최근 덤프가 깨졌다") {
 		t.Fatalf("깨진 최신 덤프: %v", err)
 	}
 	if !strings.Contains(pgFailureHint(""), "덤프를 뜨지 않았다") || !strings.Contains(pgFailureHint(newest), "fd migrate --rollback") {

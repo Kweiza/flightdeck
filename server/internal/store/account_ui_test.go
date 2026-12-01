@@ -12,7 +12,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 )
 
-// 초대 가입 · 암호 정하기 · 관리자 쓰기의 원장 시험(설계 「관리자 화면」). 두 엔진에서 같은 단정을 돈다.
+// 초대 가입 · 암호 정하기 · 관리자 쓰기의 원장 시험(설계 「관리자 화면」). Postgres 원장에서 돈다(onLedger).
 
 // fakeHash 는 원장 시험의 암호 해시 자리다 - 원장은 해시를 맞춰 보지 않고 그대로 담는다(argon2 는 표면이 잠금 밖에서 돈다).
 const fakeHash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0c2FsdA$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g"
@@ -73,7 +73,7 @@ func countRows(t *testing.T, s *Store, q string, args ...any) int {
 // TestDeviceEventsNeverCarryTheUserCode 는 기기 코드의 어느 이벤트(만들기 · /device 승인 · 가입 승인)에도 사람 코드 원값이 없다는
 // 것이다. 지연 이벤트는 Tx 가 되감겨도 남으므로(flushDeferred), 승인 이벤트에 실으면 커밋이 실패해 아직 대기인 코드가 /events 로 읽힌다.
 func TestDeviceEventsNeverCarryTheUserCode(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		inv := newInvite(t, s, "boss", auth.RoleMember)
@@ -119,7 +119,7 @@ func TestDeviceEventsNeverCarryTheUserCode(t *testing.T) {
 }
 
 func TestInviteSignupApprovesOnlyThePickedDevice(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		inv := newInvite(t, s, "boss", auth.RoleMember)
@@ -176,7 +176,7 @@ func TestInviteSignupApprovesOnlyThePickedDevice(t *testing.T) {
 // TestInviteAndResetRefuseWithoutAWriteLock 는 틀린 토큰 · 없는 초대 · 꼴이 다른 토큰이 읽기로 먼저 거절되는지 본다 - 쓰기 잠금을 한
 // 번도 안 잡는다(전역 쓰기 잠금을 쥔 채로 불러도 막히지 않고 곧장 거절된다).
 func TestInviteAndResetRefuseWithoutAWriteLock(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		inv := newInvite(t, s, "boss", auth.RoleMember)
@@ -234,7 +234,7 @@ func TestInviteAndResetRefuseWithoutAWriteLock(t *testing.T) {
 // TestConsumeExpiringWhileWaitingForTheLockIsZero 는 읽기 먼저 단계에서는 살아 있었는데 잠금을 쥔 뒤에는 끝난 초대 · 재설정 링크 ·
 // 로그인 코드 · 기기 코드가 0번 소비되는지 본다(잠금 안의 시계로 다시 잰다).
 func TestConsumeExpiringWhileWaitingForTheLockIsZero(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		addAccount(t, s, "kim", auth.RoleMember)
@@ -342,7 +342,7 @@ func raceN(n int, f func(i int) error) (int, []error) {
 
 // TestInviteAndResetRacesStandOne 는 같은 초대로 동시 가입, 가입 대 거두기, 같은 재설정 링크로 동시 소비가 하나만 서는지 본다.
 func TestInviteAndResetRacesStandOne(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		addAccount(t, s, "kim", auth.RoleMember)
@@ -413,7 +413,7 @@ func TestInviteAndResetRacesStandOne(t *testing.T) {
 // TestPasswordLoginLosesToResetAndDisable 는 암호를 맞춘 뒤 잠금을 기다리는 사이 재설정 · 끄기가 먼저 커밋되면 옛 해시로는 세션이 안
 // 서는지, 동시에 돌아도 옛 암호로 연 세션이 살아남지 않는지 본다.
 func TestPasswordLoginLosesToResetAndDisable(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		addAccount(t, s, "kim", auth.RoleMember)
@@ -484,7 +484,7 @@ func TestPasswordLoginLosesToResetAndDisable(t *testing.T) {
 // TestAdminWritesAfterDemotionWriteNothing 은 요청을 받을 때는 관리자였는데 쓰기 Tx 에 들어설 때는 아닌 주체(강등 · 로그아웃 · 끄기가
 // 먼저 커밋됐다)의 관리자 쓰기가 원장을 하나도 안 바꾸는지 본다 - 행 · 이벤트 수까지.
 func TestAdminWritesAfterDemotionWriteNothing(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		addAccount(t, s, "deputy", auth.RoleAdmin)
@@ -562,7 +562,7 @@ func TestAdminWritesAfterDemotionWriteNothing(t *testing.T) {
 // TestMutualDemotionLeavesAnAdmin 은 두 관리자가 서로를 동시에 내리면 하나만 서는지 본다 - 뒤에 선 쪽은 잠금 안에서 이미 관리자가
 // 아니다. 관리자가 셋이라 「마지막 관리자」 거절은 이 경합을 가리지 않는다(셋째가 남아 있어 둘 다 그 판정은 통과한다).
 func TestMutualDemotionLeavesAnAdmin(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		for round := 0; round < 4; round++ {
 			r := string(rune('0' + round))
@@ -601,7 +601,7 @@ func TestMutualDemotionLeavesAnAdmin(t *testing.T) {
 
 // TestInviteAndResetPredicatesStandAlone 은 앞 조회 없이 한 번 술어만 불러도 이미 쓴 · 끝난 행을 다시 쓰지 않는지 본다.
 func TestInviteAndResetPredicatesStandAlone(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		addAccount(t, s, "kim", auth.RoleMember)
@@ -655,7 +655,7 @@ func TestInviteAndResetPredicatesStandAlone(t *testing.T) {
 // TestRevokeInviteMissingIsNotFoundAndRepeatIsNoop 는 없는 초대는 404, 두 번째 거두기는 아무것도 안 바꾸는 성공, 쓴 초대는 거절인지
 // 본다.
 func TestRevokeInviteMissingIsNotFoundAndRepeatIsNoop(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		var nf *NotFoundError
@@ -700,7 +700,7 @@ func TestRevokeInviteMissingIsNotFoundAndRepeatIsNoop(t *testing.T) {
 // TestLosingAdminEndsTheLinksItIssued 는 관리자 자격을 잃으면(강등 · 끄기) 그 사람이 낸 안 쓴 초대 · 재설정 링크가 같은 Tx 에서 끝나는지,
 // 다시 올리거나 켜도 안 살아나는지, 끈 계정 앞으로 난 재설정 링크도 끝나는지 본다. 낸 사람은 결과 화면에서 링크를 봤다.
 func TestLosingAdminEndsTheLinksItIssued(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		addAccount(t, s, "kim", auth.RoleAdmin)
@@ -757,7 +757,7 @@ func TestLosingAdminEndsTheLinksItIssued(t *testing.T) {
 // TestDeviceActorLosesItsWritesWhenTheTokenRotates 는 게이트가 지은 기기 주체(토큰 지문을 든다)가, 같은 기기 행의 토큰이 그사이 갈렸으면
 // 쓰기 Tx 의 재검사에서 떨어지는지 본다. 새 토큰의 주체는 그대로 쓴다.
 func TestDeviceActorLosesItsWritesWhenTheTokenRotates(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "boss", auth.RoleAdmin)
 		addAccount(t, s, "kim", auth.RoleAdmin)

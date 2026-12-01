@@ -5,13 +5,14 @@ import (
 	"embed"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite" // 고정본을 SQLite 파일로 깔 때만 쓴다
 )
 
 // SQLite 원장 판 22 고정본과 그 기대값이다. SQLite 쓰기 길이 아직 있을 때 실물 쓰기 길(REST · 멱등 기록 · 프로젝트 지우기)로
-// 만들어 얼렸다 - 만든 시험은 internal/service/sqlite_v22_fixture_test.go 다. SQLite 판은 22 에서 다시 안 오르므로 이 파일들은
+// 만들어 얼렸다 - 만든 시험(internal/service/sqlite_v22_fixture_test.go)은 그 쓰기 길과 함께 지웠다. SQLite 판은 22 에서 다시 안 오르므로 이 파일들은
 // 바뀌지 않는다. 손으로 고치지 마라.
 //
 //   - ledger.sql: 데이터가 든 판 22 원장의 SQL 덤프(표 · 행 · rowid · sqlite_sequence · 색인 · 트리거, FTS 는 다시 짓는다)
@@ -32,9 +33,34 @@ func SQLiteV22(tb testing.TB) string {
 	tb.Helper()
 	dump := SQLiteV22File(tb, "ledger.sql")
 	if len(dump) == 0 {
-		tb.Fatal("고정본 ledger.sql 이 비었다 - 만드는 시험을 FD_REGEN_SQLITE_V22=1 로 돌려 채워라")
+		tb.Fatal("고정본 ledger.sql 이 비었다 - 얼린 파일이 빠졌다(git 에서 되살린다. 만드는 길은 없다)")
 	}
 	return LoadSQLiteDump(tb, string(dump))
+}
+
+// EmptySQLiteV22 는 판 22 고정본의 스키마(표 · 색인 · 트리거 · 판 기록 schema_version)만 행 없이 이 시험만의 새 SQLite 파일에
+// 깔고 그 경로를 낸다. 시험이 제 행을 넣는 이관 원본이 쓴다 - 이 판에는 SQLite 원장을 새로 만드는 길(판올림 실행기)이 없다.
+// 업무 행과 발번(sqlite_sequence)은 싣지 않는다. 고정본 덤프는 행 하나가 한 줄(INSERT INTO "표")이다 - 그 줄을 걸러 낸다.
+func EmptySQLiteV22(tb testing.TB) string {
+	tb.Helper()
+	var keep strings.Builder
+	for _, line := range strings.SplitAfter(string(SQLiteV22File(tb, "ledger.sql")), "\n") {
+		if !isFixtureRow(line) {
+			keep.WriteString(line)
+		}
+	}
+	return LoadSQLiteDump(tb, keep.String())
+}
+
+// isFixtureRow 는 고정본 덤프의 줄 line 이 업무 행 · 발번 한 줄인가다. 판 기록과 전문 색인 다시 짓기('rebuild')는 행이 아니다.
+func isFixtureRow(line string) bool {
+	switch {
+	case strings.HasPrefix(line, `INSERT INTO "schema_version"`), strings.HasPrefix(line, `INSERT INTO "judgment_fts"`):
+		return false
+	case strings.HasPrefix(line, "INSERT INTO sqlite_sequence"):
+		return true
+	}
+	return strings.HasPrefix(line, `INSERT INTO "`)
 }
 
 // SQLiteV22File 은 고정본 디렉토리 안 name(예: "search.json", "export/judgments.jsonl")의 바이트를 낸다.

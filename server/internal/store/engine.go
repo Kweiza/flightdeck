@@ -30,12 +30,11 @@ import (
 //
 // 엔진이 갈리는 자리는 이 파일(열기 · 트랜잭션 시작 · 자리표시 · 엔진마다 다른 질의 조각)과 constraint.go(오류 번역)
 // 둘뿐이다. 질의를 쓰는 자리(item.go 등)는 엔진을 모른다 - `?` 자리표시로 쓰고 conn · txConn 을 지난다. 스키마가
-// 엔진마다 달라 질의 조각이 갈려야 하는 자리는 dialect() 의 메서드가 고른다(itemAfterOrder · snapshotKey · judgmentSearch ·
-// deferForeignKeys).
 // 날 *sql.DB · *sql.Tx 는 이 파일 밖으로 안 나간다. 예외는 DB() 하나이고 시험만 쓴다. engine_test.go 가 store 안의 경계를,
 // 그리고 store 밖 소스가 database/sql 을 안 쓰는 것을 소스로 잠근다.
 //
-// ★ 두 엔진이 함께 있는 것은 옮기는 동안뿐이다. Postgres 로 옮긴 뒤 SQLite 실행 경로는 빠진다.
+// ★ 원장은 Postgres 다. engineSQLite 는 「이관 · 대조의 읽기 전용 원본」 뜻으로만 남는다(openSQLiteReader) - 그 위로는
+// 읽기 트랜잭션만 연다.
 
 type engine int
 
@@ -107,7 +106,7 @@ func (t Target) Shown() string {
 // String 은 Shown 이다. %v · %s 로 찍혀도 원문이 안 나간다.
 func (t Target) String() string { return t.Shown() }
 
-// sqliteOnly 는 SQLite 파일만 다루는 길(원장 내보내기의 열기, OpenLedger)이 Postgres 접속 URL 을
+// sqliteOnly 는 SQLite 파일만 다루는 길(이관 · 대조의 원본 --from)이 Postgres 접속 URL 을
 // 받았을 때의 거절이다. nil 이면 파일 경로이고, 부르는 쪽은 받은 값을 그대로 파일 경로로 쓴다(ParseTarget 의 ★).
 //
 // ★ 그 길들은 인자를 파일 API(os.Stat · filepath.Glob · sql.Open("sqlite"))에 넘기고 오류에 원문을 싣는다.
@@ -118,11 +117,11 @@ func sqliteOnly(target, what string) error {
 	if !t.Postgres() {
 		return nil
 	}
-	return fmt.Errorf("%s 는 아직 SQLite 파일만 다룬다(%s)", what, t.Shown())
+	return fmt.Errorf("%s 는 SQLite 파일만 다룬다(%s)", what, t.Shown())
 }
 
-// lockTimeout 은 잠금 하나를 기다리는 상한이다. 두 엔진이 같은 값을 쓴다 -
-// SQLite 는 busy_timeout pragma 로, Postgres 는 연결마다 lock_timeout 으로 건다.
+// lockTimeout 은 잠금 하나를 기다리는 상한이다. 원장(Postgres)은 연결마다 lock_timeout 으로, 이관 원본을 읽는
+// SQLite 연결은 busy_timeout pragma(busyTimeoutMS)로 같은 값을 건다.
 // DeferredFlushBudget 의 아래쪽 부등식이 이 값이다.
 const lockTimeout = 5 * time.Second
 
@@ -465,15 +464,6 @@ func columnsQuery(e engine) string {
 	return `SELECT name FROM pragma_table_info(?) ORDER BY cid`
 }
 
-// baseVersion 은 빈 DB 에 처음 까는 기준선의 판이다. SQLite 는 schema.sql(1판) 위에 증분 전부를 얹고, Postgres 는
-// 기준선이 곧 SQLite 18판을 접어 넣은 판이다(pgBaseline).
-func (e engine) baseVersion() int {
-	if e == enginePG {
-		return pgBaseline.To
-	}
-	return BaseSchemaVersion
-}
-
 // stepRole 은 증분 하나를 적용하기 전에 트랜잭션 안에서 바꿔 타는 역할이다. 빈 문자열이면 안 바꾼다.
 //
 // ★ Postgres 의 표 · 함수 · 트리거는 소유 역할(pg.OwnerRole)의 것이어야 앱 역할과 권한이 갈린다(pg/001_baseline.sql
@@ -503,7 +493,6 @@ type sessHandle interface {
 //     행 갱신이 끝날 때까지 놓지 않는다. 그래서 판을 읽은 뒤 다른 실행기가 판을 올리지 못하고, 덤프를 시작한 뒤 첫 증분
 //     전에 업무 쓰기가 커밋하지 못한다(그 쓰기는 기다리다 판올림 뒤에 커밋하거나 lock_timeout 으로 실패한다 - 덤프 뒤에
 //     끼어 복원하면 사라지는 쓰기가 없다).
-//   - SQLite: 풀(*sql.DB) 그대로이고 잠그지 않는다. 앞 판과 같은 길이다(파일 하나를 BEGIN IMMEDIATE 가 한 줄로 세운다).
 //
 // ★ 증분 트랜잭션은 이 연결 위에서 연다. 업무 쓰기와 같은 문장(pg_advisory_xact_lock(globalLockKey))을 첫 문장으로 잡지만
 // 같은 세션이 이미 그 키를 쥐고 있으므로 곧장 받는다(권고 잠금은 세션 안에서 다시 잡혀도 기다리지 않는다). 다른 연결에서
@@ -514,7 +503,7 @@ type sessHandle interface {
 type migrateSession struct {
 	h   sessHandle
 	eng engine
-	pin *sql.Conn // Postgres 만. nil 이면 풀이고 잠금이 없다
+	pin *sql.Conn
 }
 
 func (m *migrateSession) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
@@ -538,10 +527,6 @@ func (m *migrateSession) dialect() engine { return m.eng }
 // (pg_advisory_lock, 상한은 연결의 lock_timeout) - 쥐고 있는 것은 짧은 업무 쓰기 트랜잭션이다. 그 대기는 업무 쓰기와 같은
 // 계측(LockGlobal)에 들고, 대기 초과는 같은 TxFault(lock_not_available)로 나간다.
 func (s *Store) openMigrateSession(ctx context.Context) (*migrateSession, error) {
-	eng := s.db.eng
-	if eng != enginePG {
-		return &migrateSession{h: s.db.raw, eng: eng}, nil
-	}
 	m, err := s.pinSession(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("이전 실행기 연결을 얻지 못했다: %w", err)
@@ -566,11 +551,8 @@ func (s *Store) openMigrateSession(ctx context.Context) (*migrateSession, error)
 }
 
 // held 는 이 세션이 두 잠금을 아직 쥐고 있는가를 잰다. 연결이 끊겼으면 질의가 실패하고, 살아 있어도 잠금이 없으면
-// 거절한다. SQLite 는 잠금이 없어 늘 nil 이다.
+// 거절한다.
 func (m *migrateSession) held(ctx context.Context) error {
-	if m.pin == nil {
-		return nil
-	}
 	n, err := m.advisoryHeld(ctx, migrateLockKey, globalLockKey)
 	if err != nil {
 		return fmt.Errorf("이전 실행기 잠금을 다시 재지 못했다(연결이 끊겼으면 잠금도 사라졌다): %w", err)
@@ -609,9 +591,6 @@ func (s *Store) pinSession(ctx context.Context) (*migrateSession, error) {
 }
 
 func (m *migrateSession) release() {
-	if m.pin == nil {
-		return
-	}
 	if _, err := m.ExecContext(context.Background(), `SELECT pg_advisory_unlock_all()`); err != nil {
 		_ = m.pin.Raw(func(any) error { return driver.ErrBadConn })
 	}
@@ -840,7 +819,7 @@ func (t *txConn) Commit() error {
 }
 func (t *txConn) Rollback() error { return t.eng.connFault(t.raw.Rollback()) }
 
-// dialect 는 이 핸들의 엔진이다. 질의 본문이 엔진마다 다른 자리(itemAfterOrder)가 고른다.
+// dialect 는 이 핸들의 엔진이다. 이관이 원본(SQLite)과 대상(Postgres)을 가를 때 본다.
 func (t *txConn) dialect() engine { return t.eng }
 func (c *conn) dialect() engine   { return c.eng }
 
@@ -1060,8 +1039,7 @@ type txKind int
 const (
 	// txWrite 는 업무 쓰기(Tx) · 이벤트 추가 · 증분 적용이다. 전역 잠금 하나에서 한 줄로 선다.
 	txWrite txKind = iota
-	// txObs 는 관측 적재(ObsTx)다. Postgres 에서는 (기기, 저장소) 잠금만 잡는다 - 전역 잠금과 서로 안 막는다.
-	// SQLite 에서는 txWrite 와 같다(BEGIN IMMEDIATE 가 전역이다).
+	// txObs 는 관측 적재(ObsTx)다. (기기, 저장소) 잠금만 잡는다 - 전역 잠금과 서로 안 막는다.
 	txObs
 	// txRead 는 여러 질의 읽기(ReadTx)다. 잠그지 않고 한 스냅숏을 본다.
 	txRead
@@ -1093,72 +1071,26 @@ const (
 // ★ Postgres 의 읽기는 REPEATABLE READ READ ONLY 다. 여러 질의가 한 스냅숏을 봐야 질의 사이에 닫힌 세션이
 // 목록에는 있고 축에는 없는 카드가 안 나온다. 읽기 전용 RR 은 직렬화 실패가 없다.
 //
-// ★ SQLite 는 DSN 의 _txlock=immediate 로 쓰기가 BEGIN IMMEDIATE 다(그것이 곧 전역 쓰기 잠금이다).
-// 읽기 전용이면 드라이버가 그냥 BEGIN(deferred)을 내고, WAL 에서 첫 읽기에 스냅숏이 잡힌다.
+// ★ SQLite 는 이관 · 대조의 원본(읽기 전용 연결)만 연다. 드라이버가 그냥 BEGIN(deferred)을 내고, WAL 에서 첫 읽기에
+// 스냅숏이 잡힌다.
 func (e engine) txOptions(k txKind) *sql.TxOptions {
 	switch {
 	case e == enginePG && k == txRead:
 		return &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
-	case e == enginePG:
-		return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	case k == txRead:
 		return &sql.TxOptions{ReadOnly: true}
-	default:
-		return nil
 	}
+	return &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 }
 
-// itemAfterOrder 는 item_after 의 삽입 순서 칸이다. SQLite 판은 PK 가 없어 행 정체 rowid 가 그 축이고, Postgres
-// 판은 같은 자리를 seq identity 로 둔다(pg/001_baseline.sql). 이관이 rowid 값을 seq 에 그대로 옮겨 두 판의 순서가 같다.
-// 스키마를 안 바꾸고 두 엔진에서 같은 순서를 내는 길이 칸 이름 하나를 엔진이 고르는 것뿐이다.
-func (e engine) itemAfterOrder() string {
-	if e == enginePG {
-		return "seq"
-	}
-	return "rowid"
-}
-
-// snapshotKey 는 snapshot 의 기본키에서 키 쪽 칸이다(upsert 의 충돌 대상). SQLite 판은 (project, key) 이고, Postgres
-// 판은 키 원문 대신 그 지문을 둔다(pg/001_baseline.sql - 원문은 길이 제한이 없는데 B-tree 항목은 상한이 있다).
-// ON CONFLICT 는 유니크 인덱스의 칸을 그대로 적어야 하고 Postgres 의 DO UPDATE 는 대상을 뺄 수 없다. 한 문장(읽고 쓰기가
-// 문장 하나)으로 두 엔진을 같이 쓰는 길이 칸 이름 하나를 엔진이 고르는 것뿐이다. 지문이 같은 다른 키는 Postgres 의
-// 넣기 전 트리거가 거절하므로 「프로젝트 안에서 키 하나에 행 하나」는 두 판이 같다.
-func (e engine) snapshotKey() string {
-	if e == enginePG {
-		return "key_digest"
-	}
-	return "key"
-}
-
-// deferForeignKeys 는 이 트랜잭션의 FK 검사를 커밋까지 미루는 문장이다(항목 옮기기 · 원장 되쓰기). SQLite 판은 pragma 이고
-// 커밋 · 롤백 때 저절로 꺼진다. Postgres 판은 SET CONSTRAINTS 이고 이 트랜잭션에만 걸린다. 미룰 수 있는 것은 DEFERRABLE 로
-// 선언한 제약뿐이라 기준선(pg/001_baseline.sql)이 FK 를 전부 DEFERRABLE INITIALLY IMMEDIATE 로 둔다 - 평소에는 지금처럼
-// 문장마다 검사하고, 이 문장 뒤로만 커밋까지 미룬다. pragma 가 FK 전부를 미루므로 ALL 이 같은 뜻이다.
-// 같은 뜻의 공통 구문이 두 엔진에 없어 문장 하나를 엔진이 고른다.
-func (e engine) deferForeignKeys() string {
-	if e == enginePG {
-		return "SET CONSTRAINTS ALL DEFERRED"
-	}
-	return "PRAGMA defer_foreign_keys = ON"
-}
-
-// judgmentSearch 는 판단 전문 검색의 질의다. 검색 색인이 엔진마다 다른 물건이다: SQLite 판은 FTS5 가상 표
-// (judgment_fts)이고 Postgres 판은 그 자리의 pg_trgm 식 인덱스(judgment_text_trgm)다. 짓는 것은 judgment.go 의
-// ftsSearch · trgmSearch 이고, 여기는 고르기만 한다. SQLite 판은 원문(raw)을 FTS5 구절로, Postgres 판은 원문을 조각
-// (SearchTerms)으로 나눠 쓴다.
-func (e engine) judgmentSearch(project, raw string, limit int) searchQuery {
-	if e == enginePG {
-		return trgmSearch(project, raw, limit)
-	}
-	return ftsSearch(project, raw, limit)
-}
+// deferForeignKeys 는 이 트랜잭션의 FK 검사를 커밋까지 미루는 문장이다(항목 옮기기 · 원장 되쓰기 · 이관). 이 트랜잭션에만
+// 걸린다. 미룰 수 있는 것은 DEFERRABLE 로 선언한 제약뿐이라 기준선(pg/001_baseline.sql)이 FK 를 전부 DEFERRABLE INITIALLY
+// IMMEDIATE 로 둔다 - 평소에는 문장마다 검사하고, 이 문장 뒤로만 커밋까지 미룬다.
+const deferForeignKeys = "SET CONSTRAINTS ALL DEFERRED"
 
 // lockStmt 는 트랜잭션이 첫 문장으로 잡는 잠금이다. 빈 문자열이면 따로 잡지 않는다.
 // 트랜잭션 잠금(xact)이라 커밋 · 롤백 · 연결 끊김 어느 쪽으로 끝나도 풀린다.
 func (e engine) lockStmt(sp txSpec) (string, []any) {
-	if e != enginePG {
-		return "", nil
-	}
 	switch sp.kind {
 	case txWrite:
 		return `SELECT pg_advisory_xact_lock(?)`, []any{globalLockKey}
@@ -1174,8 +1106,7 @@ func (e engine) lockStmt(sp txSpec) (string, []any) {
 // 부르는 자리는 runTx(Tx · ObsTx) · ReadTx · sessionTx(증분 · SQLite 이관) · exportSnapshot(판올림 전 덤프의 스냅숏) 넷뿐이다
 // (engine_test.go 가 잠근다).
 //
-// 쓰기 종류는 잠금을 받기까지 기다린 시간을 잰다(/metrics). Postgres 는 잠금 문장만 잰다 - 연결 풀 대기는
-// DBStats 의 풀 축이 따로 센다. SQLite 는 BEGIN IMMEDIATE 가 곧 잠금이라 BeginTx 전체를 잰다(풀 대기가 섞인다).
+// 쓰기 종류는 잠금을 받기까지 기다린 시간을 잰다(/metrics). 잠금 문장만 잰다 - 연결 풀 대기는 DBStats 의 풀 축이 따로 센다.
 func (s *Store) begin(ctx context.Context, sp txSpec) (*txConn, error) {
 	eng := s.db.eng
 	var h sessHandle = s.db.raw
@@ -1196,7 +1127,7 @@ func (s *Store) begin(ctx context.Context, sp txSpec) (*txConn, error) {
 		}
 	}
 	if sp.kind != txRead {
-		s.locks.observe(eng.lockSpace(sp.kind), time.Since(start), err)
+		s.locks.observe(lockSpace(sp.kind), time.Since(start), err)
 	}
 	if err != nil {
 		return nil, err
@@ -1212,19 +1143,16 @@ func (s *Store) begin(ctx context.Context, sp txSpec) (*txConn, error) {
 type LockSpace string
 
 const (
-	LockGlobal LockSpace = "global" // 업무 쓰기 · 이벤트 추가 · 증분 적용(SQLite 는 관측 적재도)
-	LockObs    LockSpace = "obs"    // 관측 적재(Postgres 의 (기기, 저장소) 잠금)
+	LockGlobal LockSpace = "global" // 업무 쓰기 · 이벤트 추가 · 증분 적용
+	LockObs    LockSpace = "obs"    // 관측 적재((기기, 저장소) 잠금)
 )
 
 // LockSpaces 는 잠금 공간 전부다. 표면이 둘 다 늘 내도록(0 과 「안 잰다」를 안 섞게) 목록으로 둔다.
 func LockSpaces() []LockSpace { return []LockSpace{LockGlobal, LockObs} }
 
-// lockSpace 는 쓰기 종류가 실제로 잡는 잠금 공간이다. 순수 함수다.
-//
-// ★ 엔진을 본다. 관측 잠금이 따로 있는 것은 Postgres 뿐이고, SQLite 의 ObsTx 는 BEGIN IMMEDIATE 라 전역 쓰기
-// 잠금에서 업무 쓰기와 한 줄로 선다. 종류만 보고 obs 로 적으면 SQLite 의 전역 잠금 대기가 obs 칸에 숨는다.
-func (e engine) lockSpace(k txKind) LockSpace {
-	if e == enginePG && k == txObs {
+// lockSpace 는 쓰기 종류가 실제로 잡는 잠금 공간이다(lockStmt 와 짝). 순수 함수다.
+func lockSpace(k txKind) LockSpace {
+	if k == txObs {
 		return LockObs
 	}
 	return LockGlobal
@@ -1241,8 +1169,7 @@ type LockWait struct {
 	Buckets [len(LockWaitBuckets)]uint64
 	Count   uint64
 	Sum     float64
-	// NotAcquired 는 잠금을 못 얻고 실패한 건수다(FaultLockUnavailable). 대기 상한을 넘은 것만이 아니다 - SQLite 의
-	// BUSY 는 교착을 피하려고 기다리지 않고 곧장 나기도 하고, 코드로는 그 둘이 안 갈린다. 그래서 「시간 초과」라 부르지 않는다.
+	// NotAcquired 는 잠금을 못 얻고 실패한 건수다(FaultLockUnavailable).
 	NotAcquired uint64
 }
 

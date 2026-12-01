@@ -198,7 +198,7 @@ func TestShowSeparatesFilesFromURLs(t *testing.T) {
 // 오류에 원문(비밀번호)이 실리고, 파일 API 가 그 이름의 파일을 만든다. 앞에 공백이 붙은 URL 도 같은 길이어야 한다
 // (분류는 다듬은 값으로 한다).
 //   - 모든 길(판 재기 · 판 적용 · 되돌리기 · 원장 열기)이 Postgres 로 가서 실패한다(닿지 않는 포트 · 덤프 자리 없음).
-//     그 오류에도 원문 조각이 없다. 원장 열기(OpenLedger)는 Postgres 원장을 기동과 같은 열기로 읽는다(fd export --judgments).
+//     그 오류에도 원문 조각이 없다. 원장 열기(OpenWithLogger)는 기동과 fd export --judgments 가 함께 쓴다.
 func TestPostgresURLsNeverReachFileAPIs(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, dsn := range []string{
@@ -207,8 +207,8 @@ func TestPostgresURLsNeverReachFileAPIs(t *testing.T) {
 	} {
 		ctx := context.Background()
 		_, probeErr := ProbeMigration(ctx, dsn)
-		_, rbErr := Rollback(ctx, dsn, "", nil)
-		_, ledgerErr := OpenLedger(ctx, dsn, nil)
+		_, rbErr := Rollback(ctx, dsn, "")
+		_, openErr := OpenWithLogger(dsn, quietLog())
 		for name, c := range map[string]struct {
 			err  error
 			want string
@@ -216,7 +216,7 @@ func TestPostgresURLsNeverReachFileAPIs(t *testing.T) {
 			"ProbeMigration": {probeErr, "Postgres 접속 실패(postgres)"},
 			"MigrateTo":      {MigrateTo(ctx, dsn, SchemaVersion, nil), "Postgres 접속 실패(postgres)"},
 			"Rollback":       {rbErr, "덤프 자리(--backup-dir)가 없다"},
-			"OpenLedger":     {ledgerErr, "Postgres 접속 실패(postgres)"},
+			"OpenWithLogger": {openErr, "Postgres 접속 실패(postgres)"},
 		} {
 			if c.err == nil || !strings.Contains(c.err.Error(), c.want) {
 				t.Errorf("%s 가 접속 URL(%q)을 %q 로 안 막았다: %v", name, dsn[:3], c.want, c.err)
@@ -314,21 +314,17 @@ func TestConnFaultPassesOnlyServerErrors(t *testing.T) {
 	}
 }
 
-// TestLockSpaceFollowsTheEngine 은 대기 계측의 잠금 공간 라벨이 실제로 잡는 잠금을 따르는지 잰다.
-// SQLite 의 ObsTx 는 BEGIN IMMEDIATE(전역)라 obs 로 적으면 전역 대기가 obs 칸에 숨는다.
-func TestLockSpaceFollowsTheEngine(t *testing.T) {
+// TestLockSpaceFollowsTheLock 은 대기 계측의 잠금 공간 라벨이 실제로 잡는 잠금(lockStmt)을 따르는지 잰다.
+func TestLockSpaceFollowsTheLock(t *testing.T) {
 	for _, c := range []struct {
-		eng  engine
 		kind txKind
 		want LockSpace
 	}{
-		{enginePG, txWrite, LockGlobal},
-		{enginePG, txObs, LockObs},
-		{engineSQLite, txWrite, LockGlobal},
-		{engineSQLite, txObs, LockGlobal},
+		{txWrite, LockGlobal},
+		{txObs, LockObs},
 	} {
-		if got := c.eng.lockSpace(c.kind); got != c.want {
-			t.Errorf("%s 의 종류 %d 가 %q 칸이다(기대 %q)", c.eng, c.kind, got, c.want)
+		if got := lockSpace(c.kind); got != c.want {
+			t.Errorf("종류 %d 가 %q 칸이다(기대 %q)", c.kind, got, c.want)
 		}
 	}
 }
@@ -405,14 +401,12 @@ func isDBField(e ast.Expr) bool {
 //
 // ★ 이것이 「모든 실행 자리가 자리표시 감싸개를 탄다」의 근거다. store 의 질의는 s.db(conn) · t.tx(txConn) ·
 // ReadTx 의 Reader 로만 나가고, 그 셋의 메서드가 감싸개다. 날 *sql.DB · *sql.Tx 에 손이 닿는 자리가 생기면
-// 그 자리의 `?` 는 Postgres 에서 그대로 나간다. 남은 예외는 SQLite 전용 길이라 Postgres 로 옮긴 뒤 빠진다.
+// 그 자리의 `?` 는 Postgres 에서 그대로 나간다. 남은 예외는 이관 · 대조의 SQLite 원본을 읽기 전용으로 여는 길 하나다.
 func TestRawHandlesStayInEngine(t *testing.T) {
 	src := parseStoreSource(t)
 	allowed := map[site]string{
 		{"store.go", "DB"}:                "저수준 접근자 - 시험 전용(store 밖 소스는 TestNoRawDatabaseOutsideStore 가 막는다)",
-		{"store.go", "openRaw"}:           "SQLite 파일 열기",
-		{"probe.go", "probeMigrationVia"}: "SQLite 파일의 판 재기",
-		{"backup.go", "openSQLiteReader"}: "SQLite 파일 읽기 전용 열기(원장 내보내기 · 이관 원본)",
+		{"backup.go", "openSQLiteReader"}: "SQLite 파일 읽기 전용 열기(이관 · 대조 원본)",
 	}
 	raw := map[string]bool{"DB": true, "Tx": true, "Conn": true, "Stmt": true, "Open": true, "OpenDB": true, "TxOptions": true}
 	var bad []string
@@ -514,8 +508,88 @@ func TestNoRawDatabaseOutsideStore(t *testing.T) {
 	}
 }
 
+// TestSQLiteOpensOnlyForReading 은 모듈의 시험 아닌 소스에서 SQLite 드라이버로 여는 자리(sql.Open("sqlite", …))를 잠근다:
+// 이관 · 대조 원본을 읽기 전용으로 여는 store 의 openSQLiteReader 와, 시험 고정본을 까는 storetest 의 LoadSQLiteDump 둘뿐이다.
+// 원장은 Postgres 다 - 다른 자리에서 SQLite 를 열면 그 길이 없는 파일을 만들거나 옛 원장에 쓴다. 드라이버 이름이 글자
+// 그대로가 아닌 sql.Open 도 센다(이름을 변수로 넘기면 무엇을 여는지 소스로 못 가린다).
+func TestSQLiteOpensOnlyForReading(t *testing.T) {
+	root, err := filepath.Abs("../..") // server 모듈 뿌리
+	if err != nil {
+		t.Fatal(err)
+	}
+	// opens 는 파일 f 에서 Postgres(pgx) 아닌 드라이버로 sql.Open 을 부르는 자리(감싼 함수)다.
+	opens := func(fset *token.FileSet, rel string, f *ast.File) []string {
+		var out []string
+		for _, decl := range f.Decls {
+			where := "(패키지 수준)"
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				where = fn.Name.Name
+			}
+			ast.Inspect(decl, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Open" {
+					return true
+				}
+				if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "sql" {
+					return true
+				}
+				if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING && lit.Value == `"pgx"` {
+					return true
+				}
+				out = append(out, rel+" "+where)
+				return true
+			})
+		}
+		return out
+	}
+	// 탐지 자체를 합성 소스로 잰다 - 빈 탐지가 초록으로 숨지 않게.
+	fset := token.NewFileSet()
+	probe, err := parser.ParseFile(fset, "probe.go", `package p
+func lite() { sql.Open("sqlite", "x") }
+func named(d string) { sql.Open(d, "x") }
+func pgx() { sql.Open("pgx", "x") }`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := opens(fset, "probe.go", probe); !slices.Equal(got, []string{"probe.go lite", "probe.go named"}) {
+		t.Fatalf("SQLite 열기 탐지가 죽었다: 합성 소스에서 %v", got)
+	}
+	var got []string
+	scanned := 0
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go"):
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		scanned++
+		rel, _ := filepath.Rel(root, path)
+		got = append(got, opens(fset, filepath.ToSlash(rel), f)...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scanned < 50 {
+		t.Fatalf("훑은 Go 파일이 %d 개다 - 뿌리(%s)를 잘못 잡았다", scanned, root)
+	}
+	slices.Sort(got)
+	if want := []string{"internal/store/backup.go openSQLiteReader", "internal/store/storetest/sqlitefixture.go LoadSQLiteDump"}; !slices.Equal(got, want) {
+		t.Errorf("SQLite 를 여는 자리가 다르다 - 원장은 Postgres 다\n 얻음 %v\n 기대 %v", got, want)
+	}
+}
+
 // TestTxKindsAreFour 는 트랜잭션을 여는 자리를 잠근다: BeginTx 는 begin 한 곳, begin 을 부르는 것은
-// runTx(Tx · ObsTx) · ReadTx · sessionTx(증분 적용 · SQLite 이관) · exportSnapshot(판올림 전 덤프의 스냅숏) 넷뿐이다.
+// runTx(Tx · ObsTx) · ReadTx · sessionTx(증분 적용 · 내림 · SQLite 이관) · exportSnapshot(판올림 전 덤프의 스냅숏) 넷뿐이다.
 //
 // ★ 직렬성 규칙(격리 수준 · 전역 잠금)은 begin 에만 산다. 다른 자리에서 트랜잭션을 열면 그 트랜잭션은
 // 잠금도 격리 수준도 없이 돈다 - Postgres 에서 조용히 깨지는 바로 그 모양이다.
@@ -558,10 +632,7 @@ func TestTxKindsAreFour(t *testing.T) {
 // 쓰기를 숨기는 길 셋을 다 본다: s.db.Exec*, s.db.Query* 로 INSERT/UPDATE/DELETE, 쓰는 도우미에 s.db 넘기기.
 func TestWritesOutsideTxAreListed(t *testing.T) {
 	src := parseStoreSource(t)
-	allowed := map[site]string{
-		{"store.go", "applyBase"}:  "SQLite schema.sql 적용 - PRAGMA 가 있어 트랜잭션 밖이어야 한다",
-		{"store.go", "sealBackup"}: "SQLite 판올림 전 VACUUM INTO(임시 이름에 뜬다)",
-	}
+	allowed := map[site]string{}
 
 	// 쓰는 도우미에 s.db 를 넘기는 길. 지금 dbtx 도우미는 다 읽기라 실제 소스에선 0건이 정상이다 -
 	// 그래서 탐지 자체를 합성 소스로 따로 잰다(빈 탐지가 초록으로 숨지 않게).
@@ -696,7 +767,7 @@ func looksLikeWrite(q string) bool {
 // 따옴표나 또 다른 `?` 면(값 둘이 연산자 없이 붙을 수 없으니) 연산자 자리다. 키를 물을 일이 생기면
 // `jsonb_exists(…)` 처럼 함수로 쓴다.
 //
-// ★ 훑는 곳은 둘이다: Go 소스의 문자열 조각과 store 의 .sql 파일(SQLite 스키마 · 증분, Postgres 기준선 · 준비).
+// ★ 훑는 곳은 둘이다: Go 소스의 문자열 조각과 store 의 .sql 파일(Postgres 기준선 · 증분 · 준비).
 // .sql 은 인자 없이 돌므로 따옴표 밖 `?` 는 연산자 꼴이든 아니든 하나도 있으면 안 된다(bindDollar 의 ★ 인자 수).
 //
 // ★ 한계: 문자열 조각을 하나씩 보므로 실행 중에 이어 붙여 만드는 SQL(`"payload ?" + col` 처럼 연산자와 피연산자가
@@ -724,16 +795,16 @@ func TestStoreSQLHasNoJSONBQuestionOperators(t *testing.T) {
 	})
 
 	var sqlFiles []string
-	for _, g := range []string{"*.sql", "migrations/*.sql", "pg/*.sql"} {
+	for _, g := range []string{"*.sql", "pg/*.sql"} {
 		m, err := filepath.Glob(g)
 		if err != nil {
 			t.Fatal(err)
 		}
 		sqlFiles = append(sqlFiles, m...)
 	}
-	// SQLite 증분 18 + SQLite 스키마 1 + Postgres 셋(준비 · 기준선 · 증분 019). 덜 세면 아래 단정이 그냥 초록이다.
-	if len(sqlFiles) < 22 || !slices.Contains(sqlFiles, filepath.Join("pg", "001_baseline.sql")) {
-		t.Fatalf("store 의 .sql 파일을 %d개만 찾았다(pg 기준선 포함 22개 이상이어야 한다): %v", len(sqlFiles), sqlFiles)
+	// Postgres 의 준비 · 기준선 · 그 위 증분(019 부터). 덜 세면 아래 단정이 그냥 초록이다.
+	if want := 2 + len(pgMigrations); len(sqlFiles) < want || !slices.Contains(sqlFiles, filepath.Join("pg", "001_baseline.sql")) {
+		t.Fatalf("store 의 .sql 파일을 %d개만 찾았다(pg 기준선 포함 %d개 이상이어야 한다): %v", len(sqlFiles), want, sqlFiles)
 	}
 	for _, f := range sqlFiles {
 		b, err := os.ReadFile(f)

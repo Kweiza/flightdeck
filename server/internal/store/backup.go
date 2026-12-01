@@ -5,13 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,9 +19,8 @@ import (
 
 // 판단 원장 내보내기 — `fd export --judgments` 의 저장 계층.
 //
-// ★ 이름을 "백업"이라고 하지 않는다. 이 패키지에서 backup·BackupSuffix·<db>.bak-* 는
-// 이미 마이그레이션 직전 VACUUM INTO 로 뜨는 **DB 파일 사본**을 뜻한다. 두 개념이
-// 같은 낱말을 쓰면 오류 문구와 로그에서 섞인다.
+// ★ 이름을 "백업"이라고 하지 않는다. 이 패키지에서 백업은 판올림 직전에 뜨는 **원장 덤프**(backupPG)를 뜻한다.
+// 두 개념이 같은 낱말을 쓰면 오류 문구와 로그에서 섞인다.
 //
 // ★ model 을 거치지 않는다. nullStr/str 이 NULL 과 빈 문자열을 접기 때문이다.
 // 그 접힘이 왕복으로 닫히는지는 "빈 문자열이 저장된 행이 원리적으로 없다"는 별도 논증에
@@ -501,19 +498,14 @@ func ptrOf(ns sql.NullString) *string {
 	return &v
 }
 
-// ledgerDSN 은 원장 읽기 전용 접속 문자열이다. 기본 dsn() 과 두 곳이 다르다.
+// ledgerQuery 는 SQLite 원장을 읽기만 하는 접속 인자다(importSourceDSN 이 mode=ro 를 더한다). 옛 SQLite 판의 쓰기 DSN 과
+// 두 곳이 다르다.
 //
-//	_txlock=deferred      기본은 immediate 다. 읽기 스냅숏만 잡고 서버 쓰기를 안 막는다.
-//	                      deferred 의 알려진 위험(읽기 뒤 쓰기 승격이 SQLITE_BUSY 로 즉시
-//	                      실패하고 busy_timeout 이 안 듣는다)은 원장이 쓰기를 하지 않으므로
-//	                      발생할 자리가 없다.
-//	journal_mode 를 안 건다  그것이 이 DSN 에서 파일을 바꿀 수 있는 유일한 pragma 다.
-//	                      대상은 롤백저널일 수 있다 — VACUUM INTO 로 뜬 <db>.bak-* 이 그 모드이고,
-//	                      그것이 바로 이 명령이 건져야 할 물건이다. 걸면 그 헤더를 영구히 고친다.
-//	                      되읽기 확인은 ledgerWantPragmas 로 한다(journal_mode 가 빠진 판) —
-//	                      요청하지도 않은 pragma 를 요구하면 롤백저널 DB 마다 거짓 진단이 난다.
-func ledgerDSN(path string) string { return sqliteURI(path, ledgerQuery()) }
-
+//	_txlock=deferred      읽기 스냅숏만 잡는다. deferred 의 알려진 위험(읽기 뒤 쓰기 승격이 SQLITE_BUSY 로 즉시
+//	                      실패하고 busy_timeout 이 안 듣는다)은 쓰기를 하지 않으므로 발생할 자리가 없다.
+//	journal_mode 를 안 건다  그것이 파일을 바꿀 수 있는 유일한 pragma 다. 원본은 롤백저널일 수 있다 - VACUUM INTO 로
+//	                      뜬 사본이 그 모드이고, 걸면 그 헤더를 영구히 고친다. 되읽기 확인은 ledgerWantPragmas 로
+//	                      한다(journal_mode 가 빠진 판) - 요청하지도 않은 pragma 를 요구하면 거짓 진단이 난다.
 func ledgerQuery() url.Values {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout("+busyTimeoutMS+")")
@@ -522,12 +514,12 @@ func ledgerQuery() url.Values {
 	return q
 }
 
-// importSourceDSN 은 SQLite 이관 · 대조의 원본(openImportSource)을 여는 접속 문자열이다. ledgerDSN 에 mode=ro 를 더한다 -
+// importSourceDSN 은 SQLite 이관 · 대조의 원본(openImportSource)을 여는 접속 문자열이다. ledgerQuery 에 mode=ro 를 더한다 -
 // 원본은 옮길 것일 뿐이라 이관이 그 파일에 쓸 자리가 없다. 읽기 전용 연결은 없는 파일을 만들지 않고, 끝낼 때 -wal 을
 // 본 파일로 옮기지(체크포인트) 않는다.
 //
-// ★ OpenLedger 가 mode=ro 를 안 쓰는 까닭(서버가 죽은 채 남은 -wal)은 이관에 없다. 이관은 비지 않은 -wal 이 옆에 있는
-// 원본을 열기 전에 거절한다(sourceWALRefusal).
+// ★ 읽기 전용 연결은 서버가 죽은 채 남은 -wal 을 복구하지 못한다. 이관은 비지 않은 -wal 이 옆에 있는 원본을 열기 전에
+// 거절한다(sourceWALRefusal).
 func importSourceDSN(path string) string {
 	q := ledgerQuery()
 	q.Set("mode", "ro")
@@ -553,7 +545,7 @@ func (s *Store) WriteLedger(ctx context.Context, d LedgerDump) error {
 		// ★ supersedes 는 judgment 를 자기참조하고, 원장의 id 순서가 그 참조 순서와 같다는
 		//   보장이 없다. FK 검사를 커밋 시점으로 미뤄 순서 제약을 없앤다(move.go 와 같은 수단).
 		//   미루기는 **이 트랜잭션에만** 걸리고 커밋 때 전부 검사된다(deferForeignKeys).
-		if _, err := t.tx.ExecContext(t.ctx, t.tx.dialect().deferForeignKeys()); err != nil {
+		if _, err := t.tx.ExecContext(t.ctx, deferForeignKeys); err != nil {
 			return fmt.Errorf("FK 검사 미루기 실패: %w", err)
 		}
 		for _, r := range ledgerRows(d) {
@@ -635,74 +627,11 @@ func ledgerRows(d LedgerDump) []ledgerRow {
 	return out
 }
 
-// ledgerOpenRefusal 은 원장 열기를 거절하는 문구다. 순수 함수다.
+// openSQLiteReader 는 SQLite 파일 path 를 접속 문자열 connStr(importSourceDSN)로 읽으려고 연다. 판을 재지도 스키마를
+// 바꾸지도 않는다 - 판은 부르는 쪽이 잰다(이관 판). SQLite 이관 · 대조의 원본(openImportSource)이 쓴다.
 //
-// ★ 왜 갈래를 가르나. 예전에는 non-None 넷을 한 문장으로 뭉쳤다:
-//
-//	"이 바이너리로 열면 DB 가 바뀐다(%s) — … (먼저 fd serve 를 이 바이너리로 올려 스키마를 맞춰라)"
-//
-// 그런데 non-None 중 **셋이 MigrateReject** 이고, 그것은 정의상 "열어도 DB 를 안 바꾼다 —
-// 아예 안 연다"다. 앞 절이 거짓이고, 뒤 절은 어느 갈래도 fd serve 재기동으로 안 풀린다
-// (남의 DB거나 · 끊긴 마이그레이션이라 백업에서 되돌려야 하거나 · 바이너리가 낡았거나).
-//
-// 특히 dbVersion > codeVersion 에서는 한 문장이 **정반대를 말했다**. Reason 은 "바이너리를
-// 올려라"인데 꼬리는 "이 바이너리로 serve 를 올려라"이고, 그 처방을 따르면 selfcheck 가
-// 같은 판정으로 기동도 거절한다. 이 저장소에서 실제로 났던 상황이다(수동 빌드 서버가
-// 19시간·115커밋만큼 낡은 채로 돌았다) — 하필 판단 원장을 뜨는 것이 가장 절실한
-// 상황에서만 보이는 문구였다.
-//
-// ★ MigrateReject 에는 처방을 **일부러 안 붙인다.** Reason 이 갈래마다 다른 처방을 이미
-// 담고 있어서(손으로 확인하라 · 백업에서 되돌려라 · 바이너리를 올려라), 고정 꼬리를 붙이면
-// 그중 하나와 반드시 어긋난다. 갈래를 가르는 선례는 selfcheck.go 가 이미 쓴다.
-func ledgerOpenRefusal(plan MigrationPlan) error {
-	// Reason 은 PlanMigration 이 항상 채운다 — 어느 갈래든 새 사유를 지어내지 않는다.
-	if plan.Action == MigrateReject {
-		return fmt.Errorf("이 바이너리는 이 DB 를 아예 열지 않는다(스키마도 안 바꾼다) "+
-			"— 원장 내보내기를 거절한다: %s", plan.Reason)
-	}
-	return fmt.Errorf("이 바이너리로 열면 DB 가 바뀐다(%s) — 원장 내보내기를 거절한다: %s "+
-		"(먼저 fd serve 를 이 바이너리로 올려 스키마를 맞춰라)", plan.Action, plan.Reason)
-}
-
-// OpenLedger 는 원장을 읽기 위해 DB 를 연다. **스키마를 바꾸지 않는다.**
-//
-// ★ store.Open 을 쓰지 않는 이유. 그것은 verifyPragmas 다음에 반드시 s.migrate 를 돌고,
-// 판정에 따라 증분을 적용하며 그 앞에서 VACUUM INTO 백업을 뜬다. 즉 낡은 DB 를 만나면
-// **백업하기 전에 스키마를 바꾼다.** 백업이 그 계기가 되면 안 된다.
-//
-// ★ mode=ro 를 쓰지 않는 이유. 서버가 죽은 채 -wal 이 남아 있으면 읽기 전용 연결은
-// WAL 복구를 못 해 **열기 자체가 실패한다.** 원장 내보내기는 정확히 그 상황에서 돌아야 한다.
-// "이행이 필요하면 거절"이 mode=ro 보다 강하다 — 애초에 바꿀 수 있는 상태로 안 들어간다.
-//
-// 없는 파일에는 오류를 낸다. sql.Open 은 파일을 **만들기** 때문에, 부재를 확인 안 하고 열면
-// 내보내기가 빈 DB 를 하나 만들어 놓고 "0건 내보냈다"고 말한다(ProbeMigration 과 같은 판단).
-//
-// ★ Postgres 원장이면 기동과 같은 열기(OpenWithLogger)다 - 판이 이 바이너리와 다르면 거절하고(판올림은 `fd migrate` 몫), 스키마를
-// 바꾸지 않는다. 원장 읽기(ReadLedger)는 두 엔진이 같은 길이다. SQLite 갈래는 SQLite 원장 쓰기 길과 함께 빠진다.
-func OpenLedger(ctx context.Context, path string, log *slog.Logger) (*Store, error) {
-	if log == nil {
-		log = slog.Default()
-	}
-	if ParseTarget(path).Postgres() {
-		return OpenWithLogger(path, log)
-	}
-	// ★ 이 재기는 대상 파일을 한 바이트도 안 바꾼다 — "거절한다"고 인쇄하는 실행조차
-	//   아카이브를 변조하던 것을 probe.go 가 DSN 에서 막는다(그 함수의 주석 참고).
-	plan, err := ProbeMigration(ctx, path)
-	if err != nil {
-		return nil, fmt.Errorf("원장을 읽기 전에 DB 상태를 재지 못했다(path=%q): %w", clip(path, 200), err)
-	}
-	if plan.Action != MigrateNone {
-		return nil, ledgerOpenRefusal(plan)
-	}
-	return openSQLiteReader(ctx, path, ledgerDSN(path), log)
-}
-
-// openSQLiteReader 는 SQLite 파일 path 를 접속 문자열 connStr(ledgerDSN · importSourceDSN)로 읽으려고 연다. 판을 재지도
-// 스키마를 바꾸지도 않는다 - 판은 부르는 쪽이 잰다(원장 내보내기는 이 바이너리의 판, 이관은 이관 판). 원장 내보내기
-// (OpenLedger)와 SQLite 이관의 원본(openImportSource)이 나눠 쓴다.
-//
-// 없는 파일에는 오류를 낸다. sql.Open 은 파일을 **만들기** 때문이다(OpenLedger 의 ★).
+// 없는 파일에는 오류를 낸다. sql.Open 은 파일을 **만든다** - 확인 안 하고 열면 빈 DB 를 하나 만들어 놓고 「빈 DB 다」라고
+// 답한다.
 func openSQLiteReader(ctx context.Context, path, connStr string, log *slog.Logger) (*Store, error) {
 	if log == nil {
 		log = slog.Default()
@@ -725,7 +654,7 @@ func openSQLiteReader(ctx context.Context, path, connStr string, log *slog.Logge
 
 	s := &Store{db: &conn{raw: db, eng: engineSQLite}, path: path, log: log}
 	// DSN pragma 가 실제로 걸렸는지 되읽어 확인한다 — 드라이버는 모르는 pragma 를 조용히 무시한다.
-	// ledgerDSN 이 요청한 것만 본다. journal_mode 는 요청하지 않았으므로 요구하지도 않는다.
+	// ledgerQuery 가 요청한 것만 본다. journal_mode 는 요청하지 않았으므로 요구하지도 않는다.
 	if err := s.verifyPragmas(ctx, ledgerWantPragmas); err != nil {
 		db.Close()
 		return nil, err
@@ -735,273 +664,25 @@ func openSQLiteReader(ctx context.Context, path, connStr string, log *slog.Logge
 
 // RollbackOutcome 은 되돌리기 한 번의 결과다.
 type RollbackOutcome struct {
-	// Backup 은 고른 백업이다(SQLite 는 원장 옆 사본, Postgres 는 판올림 전 덤프).
+	// Backup 은 고른 판올림 전 덤프다.
 	Backup string
-	// Kept 는 덮기 전의 원장을 남긴 이름이다(SQLite, <db>.pre-rollback-<시각> 과 그 옆 파일). 되돌리기는 지금 원장을 지우지 않는다.
-	Kept string
-	// Steps 는 사람이 돌 절차의 설명이다. 비어 있으면 이 명령이 원장을 이미 갈았다(SQLite). Postgres 는 살아 있는 DB 를
-	// 덮지 않고, 덤프를 새 DB 로 복원하는 절차를 낸다(pgRollbackSteps).
+	// Steps 는 사람이 돌 절차의 설명이다. 살아 있는 DB 를 덮지 않고, 덤프를 새 DB 로 복원하는 절차를 낸다(pgRollbackSteps).
 	Steps string
 	// Script 는 Postgres 의 복원 셸 스크립트다(pgRollbackScript). 그대로 돌리는 것이 절차다 - 접속은 환경 변수로만 받고
 	// 출력에 비밀번호도 호스트도 없다.
 	Script string
 }
 
-// Rollback 은 판올림 전 백업 중 **가장 최근 것**으로 되돌린다. `fd migrate --rollback` 의 본체다. 엔진은 path 로 가른다.
-//
-//   - SQLite: <db>.bak-* 중 최신이 이 원장의 온전한 사본일 때만 원장 위에 덮는다(rollbackSQLite).
-//   - Postgres: 원장에 붙어 식별과 판을 읽고, backupDir 의 덤프 중 그 원장의 최신(fd-<원장>-from<판>-<시각>.dump)을 고른다.
-//     머리를 재고, 덤프 뒤로 커밋된 판올림이 있을 때만 복원 절차를 낸다(rollbackPG). 원장은 바꾸지 않는다.
-func Rollback(ctx context.Context, path, backupDir string, log *slog.Logger) (RollbackOutcome, error) {
-	if log == nil {
-		log = slog.Default()
+// Rollback 은 판올림 전 덤프 중 **가장 최근 것**으로 되돌리는 절차를 낸다. `fd migrate --rollback` 의 본체다. 원장에 붙어
+// 식별과 판을 읽고, backupDir 의 덤프 중 그 원장의 최신(fd-<원장>-from<판>-<시각>.dump)을 고른다. 머리를 재고, 덤프 뒤로
+// 커밋된 판올림이 있을 때만 복원 절차를 낸다(rollbackPG). 원장은 바꾸지 않는다. 접속 URL 이 아니면(SQLite 파일) 열기 전에
+// 선다(SQLiteLedgerRefusal).
+func Rollback(ctx context.Context, path, backupDir string) (RollbackOutcome, error) {
+	t := ParseTarget(path)
+	if !t.Postgres() {
+		return RollbackOutcome{}, SQLiteLedgerRefusal(path)
 	}
-	if ParseTarget(path).Postgres() {
-		return rollbackPG(ctx, ParseTarget(path), backupDir)
-	}
-	return rollbackSQLite(ctx, path, time.Now(), log)
-}
-
-// rollbackSQLite 는 <db>.bak-* 중 가장 최근 것으로 DB 를 되돌린다. 고른 백업과 지금 원장을 남긴 이름을 낸다. at 은 남기는 이름의
-// 시각이다(<db>.pre-rollback-<at>).
-//
-// ★ 덮기 전에 후보를 잰다(rollbackCandidate) - 다 뜬 사본이고(integrity_check · 옆 저널 없음) **이 원장의** 판올림 전 사본이고
-// 그 뒤로 이 원장에 커밋된 판올림이 있어야 한다. 덜 뜬 사본이나 남의 원장의 사본으로 덮으면 되돌리기가 원장을 잃는 자리가 된다.
-// ★ **지금 원장을 지우지 않는다.** 덮기 전에 원장 파일을 <db>.pre-rollback-<시각> 으로 베끼고 -wal · -shm · -journal 을 그
-// 이름 옆으로 옮긴다(옆 파일까지 한 벌이라 그 이름으로 열면 덮기 직전 상태다 - keepLedger). 앞선 판은 -wal 을 지웠다 - 체크포인트
-// 안 된 커밋이 거기 있으면 되돌리기와 함께 사라졌다. 옆 파일은 원장 자리에서는 치워야 한다: 백업은 VACUUM INTO 로 뜬 일관 사본이라
-// WAL 이 없는데, 옛 -wal 을 남기면 되돌린 파일 위에 반쯤 적용된 상태가 되살아난다.
-// ★ 남기는 이름은 **있는 파일을 갈지 않는다**(linkFresh). 같은 초에 두 번 돌면 두 번째가 같은 이름을 고르는데, 앞선 판은 그
-// 이름을 rename 으로 덮어 첫 번째가 남긴 원장(판올림 뒤의 기록이 남은 마지막 사본)을 지웠다.
-// ★ 순서: 후보를 원장 옆 임시 파일로 베껴 굳히고 → 지금 원장을 베껴 남기고 → 옆 파일을 남긴 이름으로 옮기고 → 임시 파일을 원장
-// 이름으로 바꾼다. 어디서 끊겨도 원장 자리에 파일이 없는 순간이 없고(이름 바꾸기 하나로 갈린다), 지금 원장은 남긴 이름에 있다.
-//
-// ★ **서버가 멈춰 있어야 한다.** 이 함수는 그것을 강제하지 못한다 — 파일을 쥔 프로세스를
-// 이 자리에서 알 방법이 없다. 도는 서버 밑에서 파일을 갈면 그 프로세스는 옛 페이지 캐시
-// 위에서 계속 돌고, 그 상태는 어디에도 안 나타난다.
-func rollbackSQLite(ctx context.Context, path string, at time.Time, log *slog.Logger) (RollbackOutcome, error) {
-	var out RollbackOutcome
-	// 옮긴 원장(이관 표지)의 판을 되돌리면 SQLite 원장이 다시 살아난다 - 표지는 README 의 두 절차만 손으로 지운다(moved.go 머리말).
-	if err := movedRefusal(path); err != nil {
-		return out, err
-	}
-	src, err := rollbackCandidate(ctx, path)
-	if err != nil {
-		return out, err
-	}
-	staged, err := stageCopy(src, path)
-	if err != nil {
-		return out, fmt.Errorf("백업을 원장 옆에 베끼지 못했다(%q): %w", clip(src, 200), err)
-	}
-	defer os.Remove(staged) // 이름을 바꾼 뒤면 지울 것이 없다
-	kept, err := keepLedger(path, path+".pre-rollback-"+fileStamp(at))
-	if err != nil {
-		return out, fmt.Errorf("덮기 전에 지금 원장을 남기지 못했다 - 덮지 않는다: %w", err)
-	}
-	if err := os.Rename(staged, path); err != nil {
-		return out, fmt.Errorf("백업을 되돌리지 못했다(%q → %q): %w - 지금 원장은 %q 에 있다(옆 파일 포함)",
-			clip(src, 200), clip(path, 200), err, clip(kept, 200))
-	}
-	if err := syncDir(filepath.Dir(path)); err != nil {
-		return out, fmt.Errorf("되돌린 원장의 디렉토리를 굳히지 못했다(%q): %w", clip(path, 200), err)
-	}
-	log.Info("백업으로 되돌렸다", "path", path, "backup", src, "kept", kept)
-	return RollbackOutcome{Backup: src, Kept: kept}, nil
-}
-
-// rollbackCandidate 는 되돌릴 백업을 고른다: <db>.bak-* 중 가장 최근의 보통 파일이고, 다 뜬 원장이고(checkLedgerCopy), 이 바이너리가
-// 여는 판이고, **이 원장의** 판올림 전 사본이고, 그 뒤로 이 원장에 커밋된 판올림이 있어야 한다. 하나라도 아니면 고르지 않고 사유를
-// 낸다 - 그보다 옛 사본으로 내려가 고르지 않는다(그 사이의 기록을 잃는다).
-//
-// ★ 옆 파일(-journal · -wal · -shm)은 후보가 아니다. 뜨는 도중 끊긴 옛 판의 사본은 <db>.bak-<시각>-journal 을 남기는데, 이름이
-// 사본보다 뒤에 정렬돼 「가장 최근」으로 골라졌다.
-// ★ 「이 원장의 사본」은 판 기록(schema_version 의 판 · 적용 시각)으로 잰다: 사본의 판 기록이 지금 원장의 판 기록 앞부분과 같아야
-// 한다. 판올림은 원장의 옛 판 행을 고치지 않고 위에 더하기만 하므로 이 원장을 올리기 전에 뜬 사본이면 늘 같다. 원장을 바꿔 놓은 뒤
-// (역이관이 낸 파일을 둔 72시간 되돌리기 · 손으로 되살리기) 남은 옛 원장의 사본은 판 행을 새로 적은 원장과 어긋난다 - 그 사본으로
-// 덮으면 맞대기를 마친 원장이 그 뒤의 기록 없이 옛 판으로 돌아간다. 판만 내리려면 `fd migrate --to N` 이다(DownSteps). 이 재기는
-// 판 기록이 같은 복제 원장(같은 판 · 같은 적용 시각, 다른 기록)의 사본은 가르지 못한다 - 그래서 원장을 바꾸는 자리가 옛 후보를
-// 치운다(quarantineBackups).
-// ★ **판 기록이 지금 원장과 같은 사본은 고르지 않는다.** 되돌리기는 판올림을 무르는 명령인데, 같으면 그 사본 뒤로 이 원장에 커밋된
-// 판올림이 없다: 판올림이 첫 단에서 실패해 되감겼거나(무를 것이 없다), 앞선 되돌리기가 이미 그 사본으로 덮었다. 뒤 갈래에서 덮으면
-// 첫 되돌리기 뒤에 쓴 기록만 잃는다 - 같은 초에 두 번 돈 되돌리기가 판 19 원장의 마지막 사본을 판 18 로 덮은 길이 이것이었다.
-func rollbackCandidate(ctx context.Context, path string) (string, error) {
-	found, err := filepath.Glob(path + ".bak-*")
-	if err != nil {
-		return "", fmt.Errorf("백업을 찾지 못했다(path=%q): %w", clip(path, 200), err)
-	}
-	var backups []string
-	for _, b := range found {
-		if fi, err := os.Lstat(b); err == nil && fi.Mode().IsRegular() && !isSidecar(b) {
-			backups = append(backups, b)
-		}
-	}
-	if len(backups) == 0 {
-		return "", fmt.Errorf("되돌릴 백업이 없다 — %s.bak-* 이 하나도 없다. "+
-			"백업은 판올림이 기존 데이터 위에 증분을 얹을 때만 뜬다(빈 DB 를 새로 세운 경우는 안 뜬다)",
-			clip(path, 200))
-	}
-	// 파일명의 스탬프는 폭이 고정된 UTC 라 사전순이 곧 시간순이다(timeLayout 과 같은 규율).
-	sort.Strings(backups)
-	src := backups[len(backups)-1]
-	refuse := func(why string, args ...any) error {
-		return fmt.Errorf("가장 최근 백업 %s 으로 되돌리지 않는다 - "+why+". 그보다 옛 백업으로 되돌리려면(그 사이의 기록을 잃는다) "+
-			"이 파일을 다른 이름으로 옮긴 뒤 다시 돈다", append([]any{clip(src, 200)}, args...)...)
-	}
-	rows, err := checkLedgerCopy(ctx, src)
-	if err != nil {
-		return "", refuse("다 뜬 원장이 아니다(%v)", err)
-	}
-	if v := topVersion(rows); v < BaseSchemaVersion || v > SchemaVersion {
-		return "", refuse("그 사본은 판 %d 이다(이 바이너리는 %d-%d 판을 연다)", v, BaseSchemaVersion, SchemaVersion)
-	}
-	cur, err := ledgerVersionRows(ctx, path)
-	if err != nil {
-		return "", refuse("지금 원장의 판 기록을 읽지 못해 이 원장의 사본인지 모른다(%v)", err)
-	}
-	if !isPrefix(rows, cur) {
-		return "", refuse("이 원장의 판올림 전 사본이 아니다(판 기록이 지금 원장과 다르다 - 원장을 바꿔 놓은 뒤 남은 옛 원장의 사본이다: " +
-			"역이관 · 되살리기). 덮으면 그 뒤의 기록을 잃는다. 판만 내리려면 `fd migrate --to <판>` 이 인덱스만 더한 판을 기록을 잃지 " +
-			"않고 내린다(README 「72시간 안에 되돌리기」)")
-	}
-	if len(rows) == len(cur) {
-		return "", refuse("그 사본은 판 기록이 지금 원장과 같다(판 %d) - 그 뒤로 이 원장에 커밋된 판올림이 없어 무를 것이 없다(판올림이 "+
-			"첫 단에서 되감겼거나 앞선 되돌리기가 이미 그 사본으로 덮었다). 덮으면 그 사본 뒤에 쓴 기록만 잃는다", topVersion(cur))
-	}
-	return src, nil
-}
-
-// isSidecar 는 p 가 SQLite 원장 옆 파일(-wal · -shm · -journal, pg.Sidecars)의 이름인가다.
-func isSidecar(p string) bool {
-	for _, side := range pg.Sidecars("") {
-		if strings.HasSuffix(p, side) {
-			return true
-		}
-	}
-	return false
-}
-
-// versionRow 는 schema_version 의 한 행이다. 판올림 전 사본이 어느 원장의 것인지 이 행들로 잰다(rollbackCandidate).
-type versionRow struct {
-	Version   int
-	AppliedAt string
-}
-
-// topVersion 은 판 기록의 가장 높은 판이다. 비었으면 0 이다.
-func topVersion(rows []versionRow) int {
-	if len(rows) == 0 {
-		return 0
-	}
-	return rows[len(rows)-1].Version
-}
-
-// isPrefix 는 판 기록 a 가 b 의 앞부분과 같은가다(같아도 된다).
-func isPrefix(a, b []versionRow) bool {
-	return len(a) <= len(b) && slices.Equal(a, b[:len(a)])
-}
-
-// readVersionRows 는 schema_version 의 행 전부를 판 순서로 읽는다. 표가 없으면 오류다.
-func readVersionRows(ctx context.Context, q Reader) ([]versionRow, error) {
-	var out []versionRow
-	err := eachRow(ctx, q, `SELECT version, applied_at FROM schema_version ORDER BY version`, nil, "schema_version",
-		func(r *rowSet) error {
-			var v versionRow
-			if err := r.Scan(&v.Version, &v.AppliedAt); err != nil {
-				return err
-			}
-			out = append(out, v)
-			return nil
-		})
-	return out, err
-}
-
-// checkLedgerCopy 는 판올림 전 사본 path 가 다 뜬 원장인지 재고 그 판 기록을 낸다: 옆 파일(-journal · -wal)이 없고, integrity_check
-// 가 ok 이고, 판 표를 읽는다. 사본을 뜰 때(backup)와 그것으로 덮기 전(rollbackCandidate)이 이 하나로 잰다. 파일을 바꾸지 않는다
-// (읽기 전용 연결, importSourceDSN).
-//
-// ★ 옆 저널이 있으면 끝나지 않은 쓰기다 - 그 사본을 여는 연결이 저널을 되감아 다른 파일이 된다. 읽기 전용 연결은 되감지 못해 열기가
-// 실패하지만, 사유를 먼저 말한다.
-func checkLedgerCopy(ctx context.Context, path string) ([]versionRow, error) {
-	for _, side := range pg.Sidecars(path) {
-		if _, err := os.Lstat(side); err == nil {
-			return nil, fmt.Errorf("옆에 %s 이 있다 - 뜨는 도중 끊긴 사본이다", clip(filepath.Base(side), 200))
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("옆 파일 %s 을 재지 못했다: %w", clip(side, 200), err)
-		}
-	}
-	r, err := openSQLiteReader(ctx, path, importSourceDSN(path), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer r.Close()
-	var verdict string
-	if err := r.db.QueryRowContext(ctx, `PRAGMA integrity_check(1)`).Scan(&verdict); err != nil {
-		return nil, fmt.Errorf("integrity_check 를 돌리지 못했다: %w", err)
-	}
-	if verdict != "ok" {
-		return nil, fmt.Errorf("integrity_check: %s", clip(verdict, 200))
-	}
-	return readVersionRows(ctx, r.db)
-}
-
-// ledgerVersionRows 는 지금 원장 path 의 판 기록을 읽는다. 기록을 바꾸지 않는다 - 원장 내보내기 · 판 재기와 같은 접속 문자열(ledgerDSN)이고,
-// 남은 -wal 의 커밋까지 읽는다.
-func ledgerVersionRows(ctx context.Context, path string) ([]versionRow, error) {
-	r, err := openSQLiteReader(ctx, path, ledgerDSN(path), nil)
-	if err != nil {
-		return nil, err
-	}
-	defer r.Close()
-	return readVersionRows(ctx, r.db)
-}
-
-// stageCopy 는 src 를 name 옆 숨은 임시 파일(.<name 의 끝 이름>.stage-*)로 베껴 굳히고 그 이름을 낸다. 부르는 쪽이 이름을
-// 붙이거나 지운다.
-//
-// ★ 최종 이름에 바로 쓰지 않는다 - 베끼는 도중 끊기면 원본도 사본도 아닌 파일이 그 이름으로 남는다. 되돌리기는 이미 무언가
-// 잘못된 상황에서 부르는 명령이라, 그 자리에서 한 번 더 잃으면 남는 것이 없다.
-func stageCopy(src, name string) (string, error) {
-	tmp, err := os.CreateTemp(filepath.Dir(name), "."+filepath.Base(name)+".stage-*")
-	if err != nil {
-		return "", err
-	}
-	if err := copyInto(tmp, src); err != nil {
-		os.Remove(tmp.Name())
-		return "", err
-	}
-	return tmp.Name(), nil
-}
-
-// keepLedger 는 덮기 전의 원장 path 를 name(<db>.pre-rollback-<시각>) 자리에 남기고 남긴 이름을 낸다: 원장 파일을 숨은 임시
-// 파일로 베껴 굳힌 뒤, 원장 옆 파일(-wal · -shm · -journal)과 한 벌로 있는 이름을 갈지 않는 길로 붙이고(linkFresh - name 이나 그
-// 옆 이름이 차 있으면 번호를 붙인다), 다 붙은 뒤에야 원장 옆 파일을 뗀다. 원장 파일은 옮기지 않고 베낀다 - 원장 자리에 파일이
-// 없는 순간을 만들지 않는다(rollbackSQLite 의 ★).
-//
-// ★ 옆 파일은 모두 붙거나 하나도 안 붙는다(linkSet). 못 붙이면 이 실행이 붙인 것을 다 떼고 원장 옆 파일은 그대로 둔다 - -wal 만
-// 떠나 원장이 체크포인트 안 된 커밋을 잃는 반쪽 상태도, 옆 파일 없는 남긴 원장도 만들지 않는다.
-func keepLedger(path, name string) (string, error) {
-	tmp, err := stageCopy(path, name)
-	if err != nil {
-		return "", fmt.Errorf("원장 %q 을 베끼지 못했다: %w", clip(path, 200), err)
-	}
-	sides := pg.Sidecars(path)
-	kept, err := linkFresh(tmp, name, sides...)
-	if kept == "" {
-		os.Remove(tmp)
-		return "", fmt.Errorf("지금 원장을 남길 이름을 붙이지 못했다(원장 옆 파일은 그대로다): %w", err)
-	}
-	if err != nil {
-		return kept, err
-	}
-	for i, keptSide := range pg.Sidecars(kept) {
-		if _, err := os.Lstat(keptSide); err != nil {
-			continue // 원장 옆에 없던 옆 파일이다 - 붙인 이름 옆 자리는 비어 있었다(linkSet)
-		}
-		if err := os.Remove(sides[i]); err != nil {
-			return kept, fmt.Errorf("옆 파일 %q 을 원장 옆에서 떼지 못했다(같은 파일이 %q 에도 있다): %w",
-				clip(sides[i], 200), clip(keptSide, 200), err)
-		}
-	}
-	return kept, syncDir(filepath.Dir(path))
+	return rollbackPG(ctx, t, backupDir)
 }
 
 // maxNameNumber 는 freshName 이 이름 뒤에 붙여 보는 번호의 끝이다(-001 … -999).
@@ -1009,7 +690,7 @@ const maxNameNumber = 999
 
 // freshName 은 base + suffix 가 차 있으면 base-001 + suffix, base-002 + suffix … 를 차례로 create 에 넘겨, 처음으로 새로 만든 이름을
 // 낸다. create 는 그 이름이 이미 있으면 fs.ErrExist 로 실패하는 연산이어야 한다(link(2) · mkdir(2) - **있는 것을 갈지 않는다**).
-// 번호는 폭이 고정돼 사전순이 곧 붙인 순서다(rollbackCandidate 의 정렬).
+// 번호는 폭이 고정돼 사전순이 곧 붙인 순서다.
 func freshName(base, suffix string, create func(string) error) (string, error) {
 	for i := 0; i <= maxNameNumber; i++ {
 		name := base + suffix
@@ -1028,73 +709,17 @@ func freshName(base, suffix string, create func(string) error) (string, error) {
 	return "", fmt.Errorf("%q 와 그 뒤 번호 %d 개가 다 차 있다", clip(base+suffix, 200), maxNameNumber)
 }
 
-// linkFresh 는 다 쓰고 굳힌 파일 tmp 에 이름 name 을 붙이되 **이미 있는 이름은 갈지 않는다**(freshName - 하드 링크는 대상이
-// 있으면 실패한다, os.Rename 은 말없이 덮는다). sides 는 tmp 와 한 벌로 그 이름 옆에 붙일 옆 파일이다(pg.Sidecars 순서) - 붙일
-// 이름과 그 옆 이름이 모두 빈 첫 번호에 한 벌로 붙는다(linkSet). 붙인 이름을 내고, tmp 를 떼고, 그 디렉토리를 굳힌다. 이름을
-// 붙이기 전에 실패하면 빈 이름과 오류를 내고 tmp 는 부르는 쪽이 지운다. 붙인 뒤에 실패하면 붙인 이름과 오류를 낸다(그 이름의
-// 파일은 다 쓴 것이다).
-//
-// ★ 같은 초에 두 실행이 같은 이름을 고르는 자리가 둘이다: 판올림 전 사본(<db>.bak-<초>, sealBackup)과 되돌리기가 남기는 지금
-// 원장(<db>.pre-rollback-<초>, keepLedger). 앞선 판은 rename 으로 이름을 붙여 뒤 실행이 앞 실행의 파일을 덮었다.
-func linkFresh(tmp, name string, sides ...string) (string, error) {
-	to, err := freshName(name, "", func(n string) error { return linkSet(tmp, sides, n) })
-	if err != nil {
-		return "", err
-	}
-	if err := os.Remove(tmp); err != nil {
-		return to, fmt.Errorf("%q 에 이름을 붙였는데 임시 이름 %q 을 떼지 못했다: %w", clip(to, 200), clip(tmp, 200), err)
-	}
-	if err := syncDir(filepath.Dir(to)); err != nil {
-		return to, fmt.Errorf("%q 에 붙인 이름을 굳히지 못했다(디렉토리 fsync): %w", clip(to, 200), err)
-	}
-	return to, nil
-}
-
-// linkSet 은 tmp 를 n 에, sides[i] 를 n 의 옆 이름(pg.Sidecars(n)[i])에 하드 링크로 붙인다 - 모두 붙거나 하나도 안 붙는다. n 이나
-// 그 옆 이름이 하나라도 차 있으면 아무것도 붙이지 않고 fs.ErrExist 다(freshName 이 다음 번호로 간다). 옆 이름은 원본 옆 파일이
-// 없어도 비어 있어야 한다 - 끊긴 앞 실행이 남긴 -wal 이 새로 붙인 파일에 얹혀 되살아나지 않게. 없는 원본 옆 파일은 건너뛴다.
-func linkSet(tmp string, sides []string, n string) error {
-	dsts := pg.Sidecars(n)
-	for _, d := range append([]string{n}, dsts...) {
-		if _, err := os.Lstat(d); err == nil {
-			return fs.ErrExist
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	if err := os.Link(tmp, n); err != nil {
-		return err
-	}
-	made := []string{n}
-	for i, side := range sides {
-		err := os.Link(side, dsts[i])
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			for _, m := range made {
-				os.Remove(m)
-			}
-			return fmt.Errorf("옆 파일 %q 을 %q 옆에 붙이지 못했다: %w", clip(side, 200), clip(n, 200), err)
-		}
-		made = append(made, dsts[i])
-	}
-	return nil
-}
-
-// fileStamp 는 원장 옆에 남기는 이름의 시각 꼴이다(UTC, 폭이 고정돼 사전순이 곧 시간순이다). 판올림 전 사본(BackupSuffix) ·
-// 되돌리기가 남긴 원장 · 치운 사본의 디렉토리가 이 하나를 쓴다.
+// fileStamp 는 원장 옆에 남기는 이름의 시각 꼴이다(UTC, 폭이 고정돼 사전순이 곧 시간순이다). 치운 사본의 디렉토리 · 바꾼 칸
+// 기록 · 판올림 전 덤프 이름이 이 꼴이다.
 func fileStamp(at time.Time) string { return at.UTC().Format("20060102T150405Z") }
 
 // quarantineBackups 는 원장 path 옆의 판올림 전 사본(<path>.bak-* - 그 옆 파일까지)을 새 디렉토리
-// <path>.pre-<why>-<시각>.bak/ 로 옮기고 그 디렉토리를 낸다. 옮길 것이 없으면 빈 이름이다. 원장 자리의 원장이 바뀌는(또는 그
-// 자리를 떠나는) 자리가 이 하나를 부른다: 역이관이 낸 원장에 이름을 붙이기 전(ExportSQLite), 이관이 표지를 남긴 뒤(ImportSQLite).
-// 손으로 하는 교체(사본을 되살리거나 다른 원장을 놓는 일)도 같은 꼴의 디렉토리로 옮긴다 - SQLite 원장을 열지 않는 판의 README 에는
-// 그 절차가 없다(옛 판의 README 「72시간 안에 되돌리기」 · 「Postgres 원장을 SQLite 로 되돌리기」가 그 절차였다).
+// <path>.pre-<why>-<시각>.bak/ 로 옮기고 그 디렉토리를 낸다. 옮길 것이 없으면 빈 이름이다. 원장이 그 자리를 떠나는 자리,
+// 곧 이관이 표지를 남긴 뒤(ImportSQLite)가 이것을 부른다.
 //
-// ★ 왜 판 기록 재기(rollbackCandidate 의 isPrefix)만으로 모자라나: 원장을 복제해 두 곳에 다른 기록을 쌓으면 두 원장의 판과
-// 적용 시각이 같다 - 한쪽의 사본이 다른 쪽의 앞부분 재기를 지난다. 그 사본으로 덮으면 이 원장의 기록이 남의 기록으로 갈린다.
-// 원장이 바뀌는 순간에 옛 후보를 치우면 그 뒤에 남는 후보는 바뀐 원장이 뜬 사본뿐이다.
+// ★ 그 사본은 옛 SQLite 판의 `fd migrate --rollback` 후보다. 그 명령은 판 기록(판 · 적용 시각)의 앞부분으로 「이 원장의 사본」을
+// 재는데, 원장을 복제해 두 곳에 다른 기록을 쌓으면 두 원장의 판과 적용 시각이 같아 한쪽의 사본이 그 재기를 지난다. 원장이
+// 떠나는 순간에 옛 후보를 치우면 그 자리에 뒤에 놓일 원장이 남의 사본으로 덮이지 않는다.
 // ★ 지우지 않는다. 디렉토리는 새로 만든다(있으면 번호를 붙인다 - 있는 디렉토리에 섞지 않는다). 새 디렉토리라 옮긴 이름이 겹치지
 // 않는다. 하나라도 못 옮기면 거기서 서고 오류가 남은 것을 댄다.
 func quarantineBackups(path, why string, at time.Time) (string, error) {
@@ -1121,36 +746,4 @@ func quarantineBackups(path, why string, at time.Time) (string, error) {
 		return dir, fmt.Errorf("판올림 전 사본을 옮긴 뒤 %q 의 디렉토리를 굳히지 못했다: %w", clip(path, 200), err)
 	}
 	return dir, nil
-}
-
-// copyInto 는 src 의 바이트를 열린 파일 dst 에 쓰고 굳힌 뒤 닫는다. 실패해도 dst 를 닫는다.
-func copyInto(dst *os.File, src string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		dst.Close()
-		return err
-	}
-	defer in.Close()
-	if _, err := io.Copy(dst, in); err != nil {
-		dst.Close()
-		return err
-	}
-	if err := dst.Sync(); err != nil {
-		dst.Close()
-		return err
-	}
-	return dst.Close()
-}
-
-// syncFile 은 파일 p 를 굳힌다(fsync).
-func syncFile(p string) error {
-	f, err := os.OpenFile(p, os.O_RDWR, 0)
-	if err != nil {
-		return err
-	}
-	err = f.Sync()
-	if cerr := f.Close(); cerr != nil && err == nil {
-		err = cerr
-	}
-	return err
 }

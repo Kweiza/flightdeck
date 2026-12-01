@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -64,13 +62,9 @@ func (l *ServerLock) Err() error {
 	}
 }
 
-// watch 는 쥔 동안 every 마다 check 로 잠금을 다시 잰다. 실패하면 사유를 적고 Lost 를 닫고 끝난다. check 가 nil 이면(잃을 일이
-// 없다) 곧장 끝난다.
+// watch 는 쥔 동안 every 마다 check 로 잠금을 다시 잰다. 실패하면 사유를 적고 Lost 를 닫고 끝난다.
 func (l *ServerLock) watch(check func(context.Context) error, every time.Duration) {
 	defer close(l.done)
-	if check == nil {
-		return
-	}
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -98,17 +92,12 @@ func (l *ServerLock) watch(check func(context.Context) error, every time.Duratio
 // (공용 토큰 · 무인증 통과)으로 요청을 받는다. 판정 앞에서 잡아 서버가 끝날 때까지 쥐면 그 창이 없다 - 둘째 기동은 판정에
 // 닿기 전에 선다.
 //
-//   - Postgres: 풀에서 떼어 낸 연결 하나(pin)가 세션 advisory 잠금(serveLockKey)을 쥔다. advisory 잠금은 DB 마다 따로라 같은
-//     클러스터의 다른 원장(DB)과 안 부딪힌다. 연결이 끊기면 잠금도 사라진다(DB 재시작 - 남은 틈, 아래 ★). 풀 상한(8) 가운데
-//     하나를 쥔다 - 커밋 뒤 이벤트 흘리기가 쓰는 둘째 연결까지 남는다.
-//   - SQLite: 원장 실경로(심볼릭 링크를 푼 자리, serverLockPath) 옆 잠금 파일(<원장>.serve-lock)의 배타 파일 잠금(flock ·
-//     LockFileEx)이다. SQLite 자신의 잠금(fcntl)과 다른 파일이라 서로 안 건드린다. 커널이 프로세스가 죽을 때 푼다. 파일 잠금 기구가
-//     없는 플랫폼이면 잡은 척하지 않고 기동을 거절한다(tryFileLock). NFS · 다른 커널 너머(VM 의 바인드 마운트)에서는 안 걸릴 수
-//     있다 - 그때는 오늘처럼 무잠금이다(outbox 잠금과 같은 축).
+// 풀에서 떼어 낸 연결 하나(pin)가 세션 advisory 잠금(serveLockKey)을 쥔다. advisory 잠금은 DB 마다 따로라 같은 클러스터의
+// 다른 원장(DB)과 안 부딪힌다. 연결이 끊기면 잠금도 사라진다(DB 재시작 - 남은 틈, 아래 ★). 풀 상한(8) 가운데 하나를 쥔다 -
+// 커밋 뒤 이벤트 흘리기가 쓰는 둘째 연결까지 남는다.
 //
-// ★ 기다리는 까닭은 자기 갱신이다. 감시기는 syscall.Exec 로 새 판에 넘어가고, 옛 판이 쥔 연결 · 파일은 exec 가 닫는다(모두
-// CLOEXEC). 파일 잠금은 그때 곧장 풀리지만 Postgres 는 서버 쪽 백엔드가 끊긴 것을 알고 내려갈 때 푼다 - 새 판이 그보다
-// 먼저 잡아 보면 한 번은 못 잡는다. wait 는 그 틈을 덮는 상한이고, 다른 서버가 정말 떠 있으면 그 뒤 거절한다.
+// ★ 기다리는 까닭은 자기 갱신이다. 감시기는 syscall.Exec 로 새 판에 넘어가고, 옛 판이 쥔 연결은 exec 가 닫는다(CLOEXEC).
+// Postgres 는 서버 쪽 백엔드가 끊긴 것을 알고 내려갈 때 잠금을 푼다 - 새 판이 그보다 먼저 잡아 보면 한 번은 못 잡는다. wait 는 그 틈을 덮는 상한이고, 다른 서버가 정말 떠 있으면 그 뒤 거절한다.
 // ★ 잠금은 쥔 뒤에도 잃을 수 있다: Postgres 연결이 서버가 도는 중에 끊기면(DB 재시작 · pg_terminate_backend) 잠금도 사라진다.
 // 그대로 돌면 둘째 기동이 잠금을 잡고 표지 판정을 지나 서버 둘이 같은 원장으로 돈다. 그래서 쥔 동안 ServerLockCheck 마다 그 연결이
 // 잠금을 아직 쥐는지 다시 재고, 못 재거나 안 쥐면 Lost 를 닫는다 - fd serve 는 그때 요청을 더 받지 않고 0 아닌 코드로 내려간다
@@ -143,56 +132,21 @@ func (s *Store) HoldServerLock(ctx context.Context, wait time.Duration) (*Server
 	}
 }
 
-// serverLockHandle 은 엔진마다의 잠금 자리를 연다: try 는 기다리지 않고 한 번 잡아 보고(남이 쥐었으면 false, nil), check 는 잡은
-// 잠금을 아직 쥐는지 다시 잰다(잃을 일이 없으면 nil), release 는 잡았든 못 잡았든 그 자리를 닫는다(잡았으면 놓는다).
+// serverLockHandle 은 잠금 자리를 연다: try 는 기다리지 않고 한 번 잡아 보고(남이 쥐었으면 false, nil), check 는 잡은
+// 잠금을 아직 쥐는지 다시 재고, release 는 잡았든 못 잡았든 그 자리를 닫는다(잡았으면 놓는다).
 func (s *Store) serverLockHandle(ctx context.Context) (try func(context.Context) (bool, error), check func(context.Context) error, release func(), err error) {
-	if s.db.eng == enginePG {
-		m, err := s.pinSession(ctx)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("서버 잠금 연결을 얻지 못했다: %w", err)
-		}
-		try = func(ctx context.Context) (bool, error) {
-			var got bool
-			err := m.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(?)`, serveLockKey).Scan(&got)
-			return got, err
-		}
-		check = m.checkServerLock
-		// ★ 놓기는 이전 실행기 세션과 같다(migrateSession.release): 그 연결의 잠금을 다 놓고, 놓기가 실패하면 연결을 버린다 -
-		// 쥔 채로 풀에 돌려보내면 그 연결을 받는 다음 질의가 잠금을 이어 쥔다. 이 연결은 서버 잠금만 쥔다.
-		return try, check, m.release, nil
-	}
-	lockPath, err := serverLockPath(s.path)
+	m, err := s.pinSession(ctx)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, fmt.Errorf("서버 잠금 연결을 얻지 못했다: %w", err)
 	}
-	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("서버 잠금 파일을 열지 못했다: %w", err)
+	try = func(ctx context.Context) (bool, error) {
+		var got bool
+		err := m.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(?)`, serveLockKey).Scan(&got)
+		return got, err
 	}
-	try = func(context.Context) (bool, error) { return tryFileLock(f) }
-	release = func() {
-		unlockFile(f)
-		_ = f.Close()
-	}
-	// 파일 잠금은 프로세스가 쥐는 동안 잃지 않는다(커널이 프로세스가 죽을 때 푼다) - 다시 잴 것이 없다.
-	return try, nil, release, nil
-}
-
-// serverLockPath 는 SQLite 원장의 서버 잠금 파일 자리다: 원장 경로를 절대 경로로 · 심볼릭 링크를 다 푼 실경로 옆의
-// <원장>.serve-lock.
-//
-// ★ 실경로에서 만든다. 원장 경로를 그대로 쓰면 같은 원장을 심볼릭 링크(또는 다른 상대 경로)로 연 둘째 서버가 다른 잠금 파일을 잡아,
-// 원장 하나에 서버 둘이 뜬다. 원장은 이미 열렸으니(OpenWithLogger) 풀 수 없으면 기동을 거절한다.
-func serverLockPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("서버 잠금 자리를 정하지 못했다(원장 경로를 절대 경로로 못 바꿨다): %w", err)
-	}
-	real, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", fmt.Errorf("서버 잠금 자리를 정하지 못했다(원장 경로의 심볼릭 링크를 못 풀었다): %w", err)
-	}
-	return real + ".serve-lock", nil
+	// ★ 놓기는 이전 실행기 세션과 같다(migrateSession.release): 그 연결의 잠금을 다 놓고, 놓기가 실패하면 연결을 버린다 -
+	// 쥔 채로 풀에 돌려보내면 그 연결을 받는 다음 질의가 잠금을 이어 쥔다. 이 연결은 서버 잠금만 쥔다.
+	return try, m.checkServerLock, m.release, nil
 }
 
 // checkServerLock 은 이 세션의 연결이 서버 잠금을 아직 쥐는지 잰다(ServerLock.watch 의 Postgres 재기). 연결이 끊겼으면 질의가

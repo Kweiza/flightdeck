@@ -60,7 +60,7 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 	//
 	//   ① 공백만 든 사유("   ")는 CHECK(reason <> '') 를 **통과해 그대로 저장된다.**
 	//      되짚을 수 없는 개정이 추가 전용 표에 남는데, 사유를 남기는 것이 이 표의 존재 이유다.
-	//   ② 정말 빈 사유가 CHECK 까지 닿으면 JudgeConstraintCode 가 CHECK 를 **일부러 안 접어**
+	//   ② 정말 빈 사유가 CHECK 까지 닿으면 JudgeSQLState 가 CHECK 를 **일부러 안 접어**
 	//      500 으로 나간다(1차 방어가 앞에 있다는 전제다). 호출자가 고칠 거리인데 등급이 틀리고,
 	//      500 은 멱등 표에 안 남아 재시도가 계속 하류로 들어간다.
 	//

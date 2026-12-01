@@ -107,7 +107,7 @@ services:
         max-file: "5"
 
   # ★ 이전 실행기이자 **관리 컨테이너**다. 초사용자로 소켓에 붙는다 - 빈 DB 의 준비(역할 · 스키마 public 권한 · pg_trgm)는
-  #   초사용자만 한다(server/internal/store/pg/bootstrap.sql 머리말). 손으로 돌리는 관리 명령(import-sqlite · export-sqlite ·
+  #   초사용자만 한다(server/internal/store/pg/bootstrap.sql 머리말). 손으로 돌리는 관리 명령(import-sqlite ·
   #   verify · 되돌리기 · 되살리기 · psql)도 이 서비스로 한다: 원장(/data), 덤프 자리(/backups), psql · pg_dump · pg_restore
   #   (이미지의 postgresql17-client)가 다 여기 있다.
   #

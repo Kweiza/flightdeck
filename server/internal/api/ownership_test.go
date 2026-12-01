@@ -76,15 +76,11 @@ func sessionWriteCases() []sessionWriteCase {
 	}
 }
 
-// ledgerPrint 는 원장 전부(모든 표의 모든 행)의 지문이다: 표 → 행들을 정렬해 이은 sha256. 엔진마다 표 목록을 그 카탈로그에서 읽는다.
+// ledgerPrint 는 원장 전부(모든 표의 모든 행)의 지문이다: 표 → 행들을 정렬해 이은 sha256. 표 목록은 카탈로그에서 읽는다.
 func (e *env) ledgerPrint() map[string]string {
 	e.t.Helper()
-	q := `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`
-	if e.st.Postgres() {
-		q = `SELECT tablename FROM pg_tables WHERE schemaname = current_schema()`
-	}
 	db := e.st.DB()
-	rows, err := db.Query(q)
+	rows, err := db.Query(`SELECT tablename FROM pg_tables WHERE schemaname = current_schema()`)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -154,66 +150,62 @@ func changedTables(before, after map[string]string) []string {
 // 기기 · 다른 계정의 기기)으로 부르면 403 session_not_yours 이고 원장의 어느 표도 안 바뀐다. 그 뒤 세션을 연 기기의 토큰으로 같은
 // 요청을 보내면 403 이 아니다(판정이 막는 것이 요청의 꼴이 아니라 주체다).
 func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
-	for _, eng := range nulEngines {
-		t.Run(string(eng), func(t *testing.T) {
-			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
-			grant := e.bootstrapOn("admin")
-			owner := grant.AccountID
-			victim := bearer(e.device("m-victim", owner))
-			e.member("kim")
-			// 공격자마다 거절의 꼴이 다르다: 기기 토큰은 인가의 403 이고, 화면 쿠키(소유자 계정 · 관리자)는 REST 가 헤더만 받아 인증의
-			// 401 이다 - 어느 쪽이든 원장 변화는 0 이다.
-			attackers := map[string]struct {
-				tok  reqOpt
-				want int
-				code string
-			}{
-				"같은 계정 다른 기기":         {bearer(e.device("m-other", owner)), http.StatusForbidden, "session_not_yours"},
-				"다른 계정의 기기":           {bearer(e.device("m-kim", "kim")), http.StatusForbidden, "session_not_yours"},
-				"화면 세션 쿠키(소유자 · 관리자)": {withCookie(SessionCookieName, e.exchange(grant.LoginCode)), http.StatusUnauthorized, "unauthorized"},
-			}
-			sess := e.openSessionWith("cc-victim", nil, victim)
-			e.openSessionWith("cc-elsewhere", map[string]any{"project": "elsewhere"}, victim) // move 의 대상 프로젝트
-			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
-				"project": testProject, "session_id": sess, "id": ownItem, "title": "t", "body": "b",
-			}, victim), "항목")
-			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/"+ownItem+"/claim",
-				map[string]any{"project": testProject, "session_id": sess}, victim), "선점")
-			e.okBody(t, e.write(http.MethodPut, "/api/v1/sessions/"+sess+"/inbox",
-				map[string]any{"socket": "/tmp/fd-test/victim.sock", "mode": "default"}, victim), "받는 곳")
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	grant := e.bootstrapOn("admin")
+	owner := grant.AccountID
+	victim := bearer(e.device("m-victim", owner))
+	e.member("kim")
+	// 공격자마다 거절의 꼴이 다르다: 기기 토큰은 인가의 403 이고, 화면 쿠키(소유자 계정 · 관리자)는 REST 가 헤더만 받아 인증의
+	// 401 이다 - 어느 쪽이든 원장 변화는 0 이다.
+	attackers := map[string]struct {
+		tok  reqOpt
+		want int
+		code string
+	}{
+		"같은 계정 다른 기기":         {bearer(e.device("m-other", owner)), http.StatusForbidden, "session_not_yours"},
+		"다른 계정의 기기":           {bearer(e.device("m-kim", "kim")), http.StatusForbidden, "session_not_yours"},
+		"화면 세션 쿠키(소유자 · 관리자)": {withCookie(SessionCookieName, e.exchange(grant.LoginCode)), http.StatusUnauthorized, "unauthorized"},
+	}
+	sess := e.openSessionWith("cc-victim", nil, victim)
+	e.openSessionWith("cc-elsewhere", map[string]any{"project": "elsewhere"}, victim) // move 의 대상 프로젝트
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+		"project": testProject, "session_id": sess, "id": ownItem, "title": "t", "body": "b",
+	}, victim), "항목")
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items/"+ownItem+"/claim",
+		map[string]any{"project": testProject, "session_id": sess}, victim), "선점")
+	e.okBody(t, e.write(http.MethodPut, "/api/v1/sessions/"+sess+"/inbox",
+		map[string]any{"socket": "/tmp/fd-test/victim.sock", "mode": "default"}, victim), "받는 곳")
 
-			send := func(c sessionWriteCase, tok reqOpt) (int, string) {
-				var body any
-				if c.body != nil {
-					body = c.body(sess)
-				}
-				w := e.write(c.method, c.path(sess), body, tok)
-				code := ""
-				if w.Code >= 400 {
-					code, _ = errorOf(t, w)["code"].(string)
-				}
-				return w.Code, code
+	send := func(c sessionWriteCase, tok reqOpt) (int, string) {
+		var body any
+		if c.body != nil {
+			body = c.body(sess)
+		}
+		w := e.write(c.method, c.path(sess), body, tok)
+		code := ""
+		if w.Code >= 400 {
+			code, _ = errorOf(t, w)["code"].(string)
+		}
+		return w.Code, code
+	}
+	cases := sessionWriteCases()
+	for name, a := range attackers {
+		for _, c := range cases {
+			before := e.ledgerPrint()
+			status, code := send(c, a.tok)
+			if status != a.want || code != a.code {
+				t.Errorf("%s · %s(%s): %d %s - %d %s 여야 한다", name, c.route, c.path(sess), status, code, a.want, a.code)
 			}
-			cases := sessionWriteCases()
-			for name, a := range attackers {
-				for _, c := range cases {
-					before := e.ledgerPrint()
-					status, code := send(c, a.tok)
-					if status != a.want || code != a.code {
-						t.Errorf("%s · %s(%s): %d %s - %d %s 여야 한다", name, c.route, c.path(sess), status, code, a.want, a.code)
-					}
-					if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
-						t.Errorf("%s · %s: 거절된 쓰기가 원장 표 %v 를 바꿨다", name, c.route, ch)
-					}
-				}
+			if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
+				t.Errorf("%s · %s: 거절된 쓰기가 원장 표 %v 를 바꿨다", name, c.route, ch)
 			}
-			// 세션을 연 기기는 같은 요청들이 판정을 지난다(그 뒤의 업무 거절 4xx 는 이 시험의 축이 아니다).
-			for _, c := range cases {
-				if status, code := send(c, victim); status == http.StatusForbidden || status >= 500 {
-					t.Errorf("세션을 연 기기의 %s 가 %d %s 다 - 판정을 지나야 한다", c.route, status, code)
-				}
-			}
-		})
+		}
+	}
+	// 세션을 연 기기는 같은 요청들이 판정을 지난다(그 뒤의 업무 거절 4xx 는 이 시험의 축이 아니다).
+	for _, c := range cases {
+		if status, code := send(c, victim); status == http.StatusForbidden || status >= 500 {
+			t.Errorf("세션을 연 기기의 %s 가 %d %s 다 - 판정을 지나야 한다", c.route, status, code)
+		}
 	}
 }
 
@@ -340,26 +332,22 @@ func TestSessionWriteRoutesAreAllInTheOwnershipTable(t *testing.T) {
 // TestOpenSessionIsOwnerDevicesOnlyBeforeRegistration 은 등록 단계 전 막기다: 소유자 계정 밖 기기의 세션 열기는 409 이고 원장이 안
 // 바뀐다(자동 등록 · 기기 행 · 세션 행 0). 소유자 계정의 기기 · 공용 토큰(전환 단계)은 지금처럼 연다.
 func TestOpenSessionIsOwnerDevicesOnlyBeforeRegistration(t *testing.T) {
-	for _, eng := range nulEngines {
-		t.Run(string(eng), func(t *testing.T) {
-			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
-			owner := e.bootstrapOn("admin").AccountID
-			e.member("kim")
-			kim := bearer(e.device("m-kim", "kim"))
-			before := e.ledgerPrint()
-			w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
-				"project": "kims-repo", "project_path": e.repo, "worktree": e.repo, "cc_session_id": "cc-kim",
-			}, kim)
-			if w.Code != http.StatusConflict || errorOf(t, w)["code"] != "owner_devices_only" {
-				t.Fatalf("다른 계정 기기의 세션 열기가 %d %s 다 - 409 owner_devices_only 여야 한다", w.Code, w.Body.String())
-			}
-			if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
-				t.Fatalf("거절된 세션 열기가 원장 표 %v 를 바꿨다", ch)
-			}
-			e.openSessionWith("cc-owner", nil, bearer(e.device("m-owner", owner)))
-			e.openSessionWith("cc-shared", nil, bearer(sharedToken))
-		})
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := e.bootstrapOn("admin").AccountID
+	e.member("kim")
+	kim := bearer(e.device("m-kim", "kim"))
+	before := e.ledgerPrint()
+	w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
+		"project": "kims-repo", "project_path": e.repo, "worktree": e.repo, "cc_session_id": "cc-kim",
+	}, kim)
+	if w.Code != http.StatusConflict || errorOf(t, w)["code"] != "owner_devices_only" {
+		t.Fatalf("다른 계정 기기의 세션 열기가 %d %s 다 - 409 owner_devices_only 여야 한다", w.Code, w.Body.String())
 	}
+	if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
+		t.Fatalf("거절된 세션 열기가 원장 표 %v 를 바꿨다", ch)
+	}
+	e.openSessionWith("cc-owner", nil, bearer(e.device("m-owner", owner)))
+	e.openSessionWith("cc-shared", nil, bearer(sharedToken))
 }
 
 // TestTransitionPrincipalsStillActOnAnySession 은 기존 배포 비파괴다: 전환 단계의 공용 토큰과 무인증(FD_TOKEN 이 빈 서버)은 기기를

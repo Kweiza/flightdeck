@@ -8,11 +8,11 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 )
 
-// TestAuthModeMarkerOnBothEngines 는 인증 단계 표지(server.auth_mode)를 두 엔진에서 적고 읽어, 기동 판정(auth.JudgeLedgerMode)이
+// TestAuthModeMarker 는 인증 단계 표지(server.auth_mode)를 적고 읽어, 기동 판정(auth.JudgeLedgerMode)이
 // 그 값으로 「표지 전 빈 값은 지금 동작 · 표지 뒤 빈 값은 거절 · transition 명시는 통과(되돌리기 표지) · 다시 accounts」를 내는지
 // 잰다(결정 D2). 마지막 표지는 id 가 가장 큰 행이다.
-func TestAuthModeMarkerOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestAuthModeMarker(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		start := func(m auth.Mode, explicit bool) auth.LedgerModeVerdict {
 			t.Helper()

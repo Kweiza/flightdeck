@@ -15,16 +15,15 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// judgment.go · landing.go · resource.go · event.go · idempotency.go 의 업무 SQL 이 두 엔진에서 같은 답을 내는지 잰다.
-// 모든 단정을 SQLite 파일과 Postgres 시험 DB 에서 한 번씩 돈다(bothEngines).
+// judgment.go · landing.go · resource.go · event.go · idempotency.go 의 업무 SQL 이 Postgres 원장에서 도는지 잰다(onLedger).
 //
-// ★ Postgres 에서 실패하던 자리 넷(판단 검색의 FTS5, snapshot upsert 의 충돌 대상, 발번 upsert 의 모호한 칸 이름,
+// ★ Postgres 로 옮기며 실패하던 자리 넷(판단 검색의 FTS5, snapshot upsert 의 충돌 대상, 발번 upsert 의 모호한 칸 이름,
 // 멱등 초과분 청소의 `LIMIT -1`)은 아래 시험들이 따로 잠근다. 첫 시험은 다섯 파일의 나머지 실행 자리를 실제 호출로
-// 한 번씩 다 지나게 해, 「읽어 보니 두 엔진에 같은 꼴이다」를 실행으로 굳힌다.
+// 한 번씩 다 지나게 한다.
 
-// TestLedgerLaneSQLRunsOnBothEngines 는 다섯 파일의 공개 질의를 한 줄거리로 다 부른다.
-func TestLedgerLaneSQLRunsOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+// TestLedgerLaneSQLRuns 는 다섯 파일의 공개 질의를 한 줄거리로 다 부른다.
+func TestLedgerLaneSQLRuns(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
@@ -184,7 +183,7 @@ func TestLedgerLaneSQLRunsOnBothEngines(t *testing.T) {
 		if _, err := s.AcquireResource(ctx, "p", "landing", Holder{SessionID: b.ID}, at(0)); !errors.As(err, &held) || held.Holder.SessionID != a.ID {
 			t.Fatalf("쥐인 자원 다시 잡기: %v", err)
 		}
-		// 같은 시각이면 자원 이름순이다 - 바이트 순(대문자가 소문자 앞)이 두 엔진에서 같은지도 본다.
+		// 같은 시각이면 자원 이름순이다 - 바이트 순(대문자가 소문자 앞)인지도 본다.
 		for _, r := range []string{"alpha", "Zeta"} {
 			if _, err := s.AcquireResource(ctx, "p", r, Holder{JobID: "job-" + r}, at(0)); err != nil {
 				t.Fatal(err)
@@ -319,12 +318,12 @@ func holdNames(hs []model.ResourceHold) string {
 	return strings.Join(names, ",")
 }
 
-// TestPutSnapshotKeepsOneRowPerKey 는 같은 키를 다시 쓰면 그 행을 덮고, 긴 키도 두 엔진에서 같은지 잰다.
+// TestPutSnapshotKeepsOneRowPerKey 는 같은 키를 다시 쓰면 그 행을 덮고, 긴 키도 그렇게 되는지 잰다.
 //
 // ★ Postgres 판의 기본키는 키 원문이 아니라 지문이다(snapshotKey). 충돌 대상을 (project, key) 로 두면 Postgres 는
 // 「맞는 유니크 제약이 없다」(42P10)로 모든 쓰기를 거절했다. 긴 키(B-tree 항목 상한을 넘는 길이)는 지문을 둔 까닭이다.
 func TestPutSnapshotKeepsOneRowPerKey(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		seed(t, s, "q")
@@ -354,7 +353,7 @@ func TestPutSnapshotKeepsOneRowPerKey(t *testing.T) {
 // ★ 앞 판은 `LIMIT -1 OFFSET ?`(SQLite 의 「상한 없음」)로 앞 max 개를 건너뛴 나머지를 지웠고, Postgres 는 음수
 // LIMIT 을 거절해(2201W) 멱등 기록이 하나도 저장되지 않았다(청소가 저장과 한 트랜잭션이다).
 func TestIdemSweepKeepsTheNewest(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 		put := func(key string, m, max int, ttl time.Duration) {
@@ -400,59 +399,23 @@ func TestIdemSweepKeepsTheNewest(t *testing.T) {
 	})
 }
 
-// TestIdemSweepSurvivesNullKey 는 NULL 키 행이 있어도 초과분 청소가 돌고, 그 행도 같이 걷히는지 잰다.
-//
-// ★ SQLite 의 `key TEXT PRIMARY KEY` 는 NULL 을 받는다(Postgres 는 거절한다). 남길 목록에 NULL 이 들면 `NOT IN` 이
-// 모든 행에서 NULL 이 되어 청소가 조용히 0건이었다. NULL 행을 가장 새 시각에 두어야 남길 목록에 든다 - 그래야 이
-// 시험이 그 결함에 닿는다.
-func TestIdemSweepSurvivesNullKey(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
-		ctx := context.Background()
-		t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-		put := func(key string, m, max int) {
-			t.Helper()
-			r := IdemRecord{Key: key, Fingerprint: "f", Status: 200, ContentType: "x", Body: []byte(key), At: t0.Add(time.Duration(m) * time.Minute)}
-			if err := s.PutIdemRecord(ctx, r, 0, max); err != nil {
-				t.Fatalf("PutIdemRecord(%s): %v", key, err)
-			}
-		}
-		for i, k := range []string{"a", "b", "c"} {
-			put(k, i, 0) // 아직 청소하지 않는다
-		}
-		_, err := s.db.ExecContext(ctx, `INSERT INTO idempotency(key, fingerprint, status, ctype, body, at) VALUES (NULL, 'f', 200, 'x', ?, ?)`,
-			[]byte("n"), fmtTime(t0.Add(time.Hour)))
-		if s.Postgres() {
-			if err == nil {
-				t.Fatal("Postgres 의 기본키가 NULL 을 받았다")
-			}
-			return
-		}
-		if err != nil {
-			t.Fatalf("전제: SQLite 의 TEXT PRIMARY KEY 는 NULL 을 받는다: %v", err)
-		}
-		put("d", 10, 2)
-		var nulls int
-		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM idempotency WHERE key IS NULL`).Scan(&nulls); err != nil {
-			t.Fatal(err)
-		}
-		n, err := s.CountIdemRecords(ctx)
-		if err != nil || nulls != 0 || n != 2 {
-			t.Fatalf("청소 뒤 %d행(NULL 키 %d행), 기대 c · d 두 행: %v", n, nulls, err)
-		}
-		for _, k := range []string{"c", "d"} {
-			if _, err := s.GetIdemRecord(ctx, k); err != nil {
-				t.Fatalf("최신 %s 가 남아야 한다: %v", k, err)
-			}
-		}
-	})
+// TestIdemKeyIsNeverNull 은 멱등 표의 기본키가 NULL 키 행을 거절하는지 잰다. 남길 목록에 NULL 이 들면 초과분 청소의
+// `NOT IN` 이 모든 행에서 NULL 이 되어 청소가 조용히 0건이 된다 - 그 행이 원장에 들 수 없어야 한다.
+func TestIdemKeyIsNeverNull(t *testing.T) {
+	s := newStore(t)
+	_, err := s.db.ExecContext(context.Background(), `INSERT INTO idempotency(key, fingerprint, status, ctype, body, at) VALUES (NULL, 'f', 200, 'x', ?, ?)`,
+		[]byte("n"), fmtTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)))
+	if err == nil {
+		t.Fatal("Postgres 의 기본키가 NULL 을 받았다")
+	}
 }
 
-// TestNextCounterHandsOutEachNumberOnce 는 동시 발번이 두 엔진에서 1 부터 빠짐 · 겹침 없이 나오는지 잰다.
+// TestNextCounterHandsOutEachNumberOnce 는 동시 발번이 1 부터 빠짐 · 겹침 없이 나오는지 잰다.
 //
 // ★ Postgres 는 upsert 의 DO UPDATE 안에서 맨 칸 이름 value 를 excluded 와 모호하다(42702)며 거절해 발번이 한 번도
 // 안 됐다. 동시성 자체(전역 잠금)는 pg_tx_test.go 가 날 SQL 로 재고, 여기는 그 잠금 아래에서 이 문장이 도는지 본다.
 func TestNextCounterHandsOutEachNumberOnce(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		const workers, each = 8, 25
@@ -489,7 +452,7 @@ func TestNextCounterHandsOutEachNumberOnce(t *testing.T) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 판단 검색 - SQLite 판은 FTS5, Postgres 판은 pg_trgm 부분 일치
+// 판단 검색 - pg_trgm 부분 일치(옛 SQLite 판은 FTS5)
 // ─────────────────────────────────────────────────────────────────────────────
 
 // TestSearchTermsSplitsLikeUnicode61 은 조각 나누기의 대표 사례를 범주별로 고정한다. 판정 하나하나는 SQLite 에 물어
@@ -556,15 +519,15 @@ func TestLikeContainsMatchesLiterally(t *testing.T) {
 	}
 }
 
-// TestSearchJudgmentsPGCoversFTS 는 같은 판단을 두 엔진에 넣고 검색한 결과에서 Postgres 판이 SQLite 판의 상위집합인지 잰다
-// (상한 없이 - 순위가 엔진마다 달라 잘린 목록끼리는 상위집합이 안 선다).
+// TestSearchJudgmentsPGCoversFTS 는 판단을 Postgres 원장에 넣고 검색한 결과가 옛 SQLite 판(FTS5)이 같은 판단에 낸 결과(얼린
+// 표)의 상위집합인지 잰다(상한 없이 - 순위가 엔진마다 달라 잘린 목록끼리는 상위집합이 안 선다).
 //
 // ★ 이것이 가름표 나누기(SearchTerms)의 까닭이다. 공백 토큰을 통째로 ILIKE 에 걸면 `fd-update` 가 FTS5 는 맞히는
 // `fd update` · `fd, update` 를 못 맞힌다. 받아들인 예외(글자 접기 둘)는 상위집합 고리에 넣지 않고 아래 표에
 // 「SQLite 만 맞힌다」로 고정한다. 조각 하나만 품은 판단(d10 · d11)은 조각을 AND 로 거는지 본다.
 func TestSearchJudgmentsPGCoversFTS(t *testing.T) {
 	ctx := context.Background()
-	lite, pg := newSQLiteStore(t), newPGStore(t, lockTimeout)
+	pg := newPGStore(t, lockTimeout)
 	docs := []struct{ id, title, body string }{
 		{"d1", "배포 절차", "fd-update 로 판을 올린다"},
 		{"d2", "", "fd update 를 먼저 돌린다"},
@@ -584,12 +547,10 @@ func TestSearchJudgmentsPGCoversFTS(t *testing.T) {
 		{"f1", "", "ẛqz1"}, {"f2", "", "µqz2"}, {"f3", "", "ϐqz3"}, {"f4", "", "ϵqz4"}, {"f5", "", "ϑqz5"},
 		{"f6", "", "ϰqz6"}, {"f7", "", "ϖqz7"}, {"f8", "", "ϱqz8"}, {"f9", "", "ϕqz9"},
 	}
-	for _, s := range []*Store{lite, pg} {
-		seed(t, s, "p")
-		for _, d := range docs {
-			if _, err := s.AddJudgment(ctx, model.Judgment{ID: d.id, Project: "p", Kind: model.JudgmentDecision, Title: d.title, Body: d.body}); err != nil {
-				t.Fatal(err)
-			}
+	seed(t, pg, "p")
+	for _, d := range docs {
+		if _, err := pg.AddJudgment(ctx, model.Judgment{ID: d.id, Project: "p", Kind: model.JudgmentDecision, Title: d.title, Body: d.body}); err != nil {
+			t.Fatal(err)
 		}
 	}
 	search := func(s *Store, q string) []string {
@@ -605,8 +566,8 @@ func TestSearchJudgmentsPGCoversFTS(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	// ftsHits 는 SQLite 판(FTS5)이 이 판단들에 낸 결과를 얼린 것이다. SQLite 원장 쓰기 길이 있을 때 그 판과 맞대 얼렸다(아래 첫 단정) -
-	// 그 길이 빠지면 SQLite 쪽 검색은 이 표가 대신한다. 낱말 가르기 · 질의 꼴은 SQLite 판에만 있던 코드라 신탁을 다시 짓지 않는다.
+	// ftsHits 는 옛 SQLite 판(FTS5)이 이 판단들에 낸 결과를 얼린 것이다. SQLite 원장 쓰기 길이 있을 때 그 판과 맞대 얼렸다 -
+	// 그 길이 빠진 뒤로 SQLite 쪽 검색은 이 표가 대신한다. 낱말 가르기 · 질의 꼴은 SQLite 판에만 있던 코드라 신탁을 다시 짓지 않는다.
 	ftsHits := []struct {
 		q    string
 		hits []string
@@ -622,9 +583,6 @@ func TestSearchJudgmentsPGCoversFTS(t *testing.T) {
 		{"ª", []string{"d15"}}, {"\xaa", nil}, {"\x00\xaa", nil}, {"ª\xaa서수", []string{"d15"}},
 	}
 	for _, c := range ftsHits {
-		if l := search(lite, c.q); !slices.Equal(l, c.hits) {
-			t.Errorf("%q: SQLite 판 %v - 얼린 결과 %v 와 다르다", clip(c.q, 40), l, c.hits)
-		}
 		p := search(pg, c.q)
 		for _, id := range c.hits {
 			if !slices.Contains(p, id) {
@@ -632,7 +590,8 @@ func TestSearchJudgmentsPGCoversFTS(t *testing.T) {
 			}
 		}
 	}
-	// 상위집합이 빈 집합끼리 서는 것이 아님을 수로 본다.
+	// 상위집합이 빈 집합끼리 서는 것이 아님을 수로 본다. lite 는 옛 SQLite 판이 낸 결과(얼린 것)다 - 받아들인 예외가 어디서
+	// 갈리는지 적어 둔다. 재는 것은 Postgres 판이다.
 	for _, c := range []struct {
 		q        string
 		lite, pg []string
@@ -662,16 +621,16 @@ func TestSearchJudgmentsPGCoversFTS(t *testing.T) {
 		{"φqz9", []string{"f9"}, nil, "받아들인 예외: 대소문자 특수 접기(ϕ→φ)"},
 		{"---", nil, nil, "가름표만 친 검색은 맞을 판단이 없다(조각 없는 검색이 전부를 내면 안 된다)"},
 	} {
-		if l, p := search(lite, c.q), search(pg, c.q); !slices.Equal(l, c.lite) || !slices.Equal(p, c.pg) {
-			t.Errorf("%q(%s): SQLite %v(기대 %v), Postgres %v(기대 %v)", clip(c.q, 40), c.why, l, c.lite, p, c.pg)
+		if p := search(pg, c.q); !slices.Equal(p, c.pg) {
+			t.Errorf("%q(%s): Postgres %v(기대 %v, 옛 SQLite 판 %v)", clip(c.q, 40), c.why, p, c.pg, c.lite)
 		}
 	}
 }
 
-// TestSearchJudgmentsHasNoTermLimit 는 검색어의 조각 수에 상한이 없는지 두 엔진에서 잰다. 앞 판은 조각 33개부터
-// 두 엔진 모두 입력 오류로 거절해, 예전 SQLite 판이 찾던 검색(`w0` 부터 `w32` 까지)이 깨졌다.
+// TestSearchJudgmentsHasNoTermLimit 는 검색어의 조각 수에 상한이 없는지 잰다. 앞 판은 조각 33개부터 입력 오류로
+// 거절해, 예전 SQLite 판이 찾던 검색(`w0` 부터 `w32` 까지)이 깨졌다.
 //
-// 33개 · 100개 검색이 두 엔진에서 같은 판단을 찾는지 본다(빈칸이 없어도 조각으로 센다). Postgres 판은 앞 32개 조각만
+// 33개 · 100개 검색이 맞는 판단을 찾는지 본다(빈칸이 없어도 조각으로 센다). Postgres 판은 앞 32개 조각만
 // 인덱스 조건이고 나머지는 배열 하나로 넘긴 행 거르기라(trgmSearch 의 ★), 빠진 조각이 그 거르기 쪽에 있는 판단(head ·
 // most)이 안 맞는지(AND), 대문자로 적은 판단(upper)이 맞는지(대소문자 무시) 본다. 낱말 길이를 같게 둬 부분 일치가
 // 다른 낱말 안에서 맞는 일이 없게 한다(w005 는 w050 안에 없다).
@@ -684,22 +643,20 @@ func TestSearchJudgmentsHasNoTermLimit(t *testing.T) {
 	without := func(i int) []string { return slices.Delete(slices.Clone(words), i, i+1) }
 	upper := slices.Clone(words)
 	upper[90] = "W090"
-	lite, pg := newSQLiteStore(t), newPGStore(t, lockTimeout)
-	for _, s := range []*Store{lite, pg} {
-		seed(t, s, "p")
-		for _, d := range []struct {
-			id    string
-			words []string
-		}{
-			{"all", words},
-			{"head", words[:32]},  // w032 부터 없다
-			{"most", without(90)}, // w090 만 없다
-			{"upper", upper},
-		} {
-			if _, err := s.AddJudgment(ctx, model.Judgment{ID: d.id, Project: "p", Kind: model.JudgmentDecision,
-				Body: strings.Join(d.words, " ")}); err != nil {
-				t.Fatal(err)
-			}
+	s := newPGStore(t, lockTimeout)
+	seed(t, s, "p")
+	for _, d := range []struct {
+		id    string
+		words []string
+	}{
+		{"all", words},
+		{"head", words[:32]},  // w032 부터 없다
+		{"most", without(90)}, // w090 만 없다
+		{"upper", upper},
+	} {
+		if _, err := s.AddJudgment(ctx, model.Judgment{ID: d.id, Project: "p", Kind: model.JudgmentDecision,
+			Body: strings.Join(d.words, " ")}); err != nil {
+			t.Fatal(err)
 		}
 	}
 	for _, c := range []struct {
@@ -713,13 +670,11 @@ func TestSearchJudgmentsHasNoTermLimit(t *testing.T) {
 		{strings.Join(upper, " "), "all,upper"},
 		{strings.Join(words, " ") + " 없는낱말", ""},
 	} {
-		for _, s := range []*Store{lite, pg} {
-			js, err := s.SearchJudgments(ctx, "", c.q, 0)
-			ids := strings.Split(judgmentIDs(js), ",")
-			slices.Sort(ids)
-			if got := strings.Join(ids, ","); err != nil || got != c.want {
-				t.Errorf("조각 %d개 검색(%s): %q %v, 기대 %q", len(SearchTerms(c.q)), s.db.eng, got, err, c.want)
-			}
+		js, err := s.SearchJudgments(ctx, "", c.q, 0)
+		ids := strings.Split(judgmentIDs(js), ",")
+		slices.Sort(ids)
+		if got := strings.Join(ids, ","); err != nil || got != c.want {
+			t.Errorf("조각 %d개 검색: %q %v, 기대 %q", len(SearchTerms(c.q)), got, err, c.want)
 		}
 	}
 }
@@ -728,8 +683,7 @@ func TestSearchJudgmentsHasNoTermLimit(t *testing.T) {
 // 않는지 잰다. 조각마다 바인드를 붙이면 조각이 수만 개인 검색어가 문장 하나의 바인드 한도(65,535)를 넘어 질의를 못
 // 짓는다. 한도를 넘는 조각 수로 Postgres 에서 실제로 돌려, 드라이버가 []string 을 text[] 로 넘기는지와 질의가 메모리를
 // 조각 수의 제곱으로 쓰지 않는지(그 꼴은 이 조각 수에서 Postgres 백엔드가 메모리 부족으로 죽는다)까지 본다. 조각은
-// 모두 같은 낱말이다 - 서로 다른 낱말 7만 개를 품은 본문은 부분 일치에 행마다 수십 초가 걸린다. SQLite 판은 돌리지
-// 않는다(FTS5 가 구절 7만 개에 십여 초를 쓴다). 두 엔진의 같은 결과는 TestSearchJudgmentsHasNoTermLimit 가 잰다.
+// 모두 같은 낱말이다 - 서로 다른 낱말 7만 개를 품은 본문은 부분 일치에 행마다 수십 초가 걸린다.
 func TestTrgmSearchBindCountIsBounded(t *testing.T) {
 	ctx := context.Background()
 	// 질의 짓기는 상한과 무관하게 조각 수만 개에서도 바인드가 묶이는지 본다(순수).
@@ -766,12 +720,10 @@ func TestTrgmSearchBindCountIsBounded(t *testing.T) {
 	if js, err := s.SearchJudgments(ctx, "", raw, 0); err != nil || judgmentIDs(js) != "hit" {
 		t.Fatalf("조각 %d개(%d 바이트) 검색: %q %v", len(parts), len(raw), judgmentIDs(js), err)
 	}
-	// 상한을 넘으면 두 엔진 모두 질의 전에 입력 오류다.
+	// 상한을 넘으면 질의 전에 입력 오류다.
 	var tooLong *SearchQueryTooLongError
-	for _, st := range []*Store{newSQLiteStore(t), s} {
-		if _, err := st.SearchJudgments(ctx, "", strings.Repeat("a", MaxSearchQueryBytes+1), 0); !errors.As(err, &tooLong) {
-			t.Fatalf("상한을 넘는 검색어: %v(SearchQueryTooLongError 를 기대)", err)
-		}
+	if _, err := s.SearchJudgments(ctx, "", strings.Repeat("a", MaxSearchQueryBytes+1), 0); !errors.As(err, &tooLong) {
+		t.Fatalf("상한을 넘는 검색어: %v(SearchQueryTooLongError 를 기대)", err)
 	}
 }
 

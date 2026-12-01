@@ -21,7 +21,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/store/pg"
 )
 
-// 원장 칸 관문(cellgate.go)을 문장 하나 · 인자 하나 단위로 잰다. 쓰기 길 전체(두 엔진 · HTTP)는 api 의 nul_test.go 가 잰다.
+// 원장 칸 관문(cellgate.go)을 문장 하나 · 인자 하나 단위로 잰다. 쓰기 길 전체(HTTP)는 api 의 nul_test.go 가 잰다.
 
 // slotsOf 는 꼴의 자리표시마다 「인자가 담기는 칸 이름 / 행 좌표」다.
 func slotsOf(sh *cellShape) []string {
@@ -229,9 +229,9 @@ func TestCellGateRefusesWhatTheImportRefuses(t *testing.T) {
 }
 
 // 바꿔 넣기는 원장에 닿은 문장의 것만 로그로 낸다: 영향 행이 0 인 UPDATE(선점 없는 항목의 강제 반납), 행을 안 돌려준
-// INSERT … RETURNING(insertUnlessTaken 의 충돌), 실패한 문장, 저장점까지 되돌린 문장의 바꿔 넣기는 버린다. 두 엔진 모두.
+// INSERT … RETURNING(insertUnlessTaken 의 충돌), 실패한 문장, 저장점까지 되돌린 문장의 바꿔 넣기는 버린다.
 func TestCellGateLogsOnlyWhatReachedTheLedger(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		mustItem(t, s, "p", "i1")
@@ -309,30 +309,10 @@ func TestCellGateLogsOnlyWhatReachedTheLedger(t *testing.T) {
 			}
 		}
 	})
-	// 실패한 문장 하나: SQLite 는 문장이 실패해도 트랜잭션이 살아 커밋된다 - 그 문장의 바꿔 넣기를 남기면 커밋 뒤 로그에 실린다.
-	// (Postgres 는 실패한 문장 뒤의 트랜잭션을 버린다 - 그 갈래는 위의 「저장점 안에서 실패한 문장」이 잰다.)
-	s := newSQLiteStore(t)
-	seed(t, s, "p")
-	mustItem(t, s, "p", "i1")
-	var logged bytes.Buffer
-	s.log = slog.New(slog.NewTextHandler(&logged, nil))
-	if err := s.Tx(context.Background(), func(t *Tx) error {
-		_, err := t.tx.ExecContext(t.ctx, `INSERT INTO item(project, id, title, body, paths, labels, created_at) VALUES (?, ?, ?, ?, '[]', '[]', ?)`,
-			"p", "i1", "제목\x00", "b", fmtTime(nowStamp()))
-		if err == nil {
-			return errors.New("겹친 넣기가 성공했다")
-		}
-		return nil // 오류를 삼키고 커밋한다
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(logged.String(), "원장 칸의 NUL 을") {
-		t.Errorf("실패한 문장의 바꿔 넣기를 적었다:\n%s", logged.String())
-	}
 }
 
 // 관문이 거절하면 트랜잭션이 망가진다: 부른 쪽이 그 오류를 삼키고 끝까지 가도 앞서 쓴 행까지 아무것도 커밋되지 않는다(Postgres 가
-// 22021 로 트랜잭션을 버리는 것과 같은 결말이 SQLite 에서도 난다). 바꿔 넣은 칸은 커밋된 뒤에만 로그로 낸다.
+// 22021 로 트랜잭션을 버리는 것과 같은 결말). 바꿔 넣은 칸은 커밋된 뒤에만 로그로 낸다.
 func TestCellRefusalPoisonsTheTransaction(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
@@ -504,10 +484,8 @@ func TestDynamicWriteStatementsHaveReadableShapes(t *testing.T) {
 	if len(tables) != 13 {
 		t.Errorf("잰 표 %d 개(%v), 바라는 것 13", len(tables), tables)
 	}
-	for _, e := range []engine{engineSQLite, enginePG} {
-		if sh, err := shapeOf(e.deferForeignKeys()); err != nil || !sh.read {
-			t.Errorf("FK 미루기(%v): %+v %v", e, sh, err)
-		}
+	if sh, err := shapeOf(deferForeignKeys); err != nil || !sh.read {
+		t.Errorf("FK 미루기: %+v %v", sh, err)
 	}
 }
 

@@ -1,7 +1,7 @@
 package store
 
 // SQLite → Postgres 이관(ImportSQLite)과 대조(VerifySQLite)를 실물 두 원장으로 잰다: 표 전부를 채운 원본의 왕복,
-// 사전 검사 갈래마다의 거절(아무것도 안 쓴다), NUL 을 바꿔 옮기는 규칙과 그 보고 · 역이관 왕복, 판 거절, 빈 원장이 아닌 대상(행 · 번호를 낸 순번)의 거절, 지워진 최고 번호
+// 사전 검사 갈래마다의 거절(아무것도 안 쓴다), NUL 을 바꿔 옮기는 규칙과 그 보고, 판 거절, 빈 원장이 아닌 대상(행 · 번호를 낸 순번)의 거절, 지워진 최고 번호
 // 뒤의 순번, 예행이 본 실행과 같은 거절을 받고 아무것도 안 남기는지, 대조가 어긋나면 커밋하지 않는지, 비지 않은 -wal 과
 // 경로 글자, 그리고 옮긴 뒤 바뀐 행 · 순번 · 이관이 받지 않을 원본을 대조가 잡는지.
 
@@ -21,8 +21,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store/pg"
 	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
@@ -109,11 +109,11 @@ INSERT INTO item_revision(project, item_id, rev, at, session_id, title, body, pa
 INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at) VALUES ('s1', 'm', '/run/s.sock', '', ` + importAt + `);
 `
 
-// importSource 는 이관 판 SQLite 원장 파일을 만들고 seed 를 넣는다. 파일 경로를 낸다.
+// importSource 는 이관 판 SQLite 원장 파일(판 22 고정본의 스키마, 행 없음 - storetest.EmptySQLiteV22)에 seed 를 넣는다. 파일
+// 경로를 낸다.
 func importSource(t *testing.T, seed string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "fd.db")
-	mustMigrate(t, path)
+	path := storetest.EmptySQLiteV22(t)
 	if seed != "" {
 		liteExec(t, path, seed)
 	}
@@ -133,9 +133,52 @@ func liteExec(t *testing.T, path, q string) {
 	}
 }
 
+// liteAtVersion 은 SQLite 원장 path 의 판 기록을 판 v 까지로 깎고(그 위 행을 지운다) path 를 낸다. 이관 · 대조의 판 판정은
+// schema_version 의 최댓값만 읽는다 - 이 판에는 SQLite 판올림 실행기가 없어 낮은 판 원장을 따로 못 만든다.
+func liteAtVersion(t *testing.T, path string, v int) string {
+	t.Helper()
+	liteExec(t, path, fmt.Sprintf(`DELETE FROM schema_version WHERE version > %d`, v))
+	return path
+}
+
+func mustRead(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func mustWrite(t *testing.T, p string, b []byte) {
+	t.Helper()
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// globIn 은 dir 안에서 pattern 에 맞는 이름들이다.
+func globIn(t *testing.T, dir, pattern string) []string {
+	t.Helper()
+	m, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func pgString(t *testing.T, s *Store, q string) string {
+	t.Helper()
+	var v string
+	if err := s.db.QueryRowContext(context.Background(), q).Scan(&v); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+	return v
+}
+
 // importTarget 은 기준선 · 판 행이 있는 빈 Postgres 원장을 만든다. 접속 URL 과, 같은 원장을 연 Store(대상 재기용)를 낸다.
 //
-// ★ 그 Store 는 연결을 쥐고 있지 않는다(SetMaxIdleConns(0) - 질의마다 열고 닫는다). 이관 · 역이관은 그 원장에 붙은 다른
+// ★ 그 Store 는 연결을 쥐고 있지 않는다(SetMaxIdleConns(0) - 질의마다 열고 닫는다). 이관은 그 원장에 붙은 다른
 // 연결을 거절한다(soleClient) - 재기용 Store 가 쉬는 연결을 쥐면 옮기기마다 그 Store 를 닫아야 한다.
 func importTarget(t *testing.T) (string, *Store) {
 	t.Helper()
@@ -156,13 +199,6 @@ func importLedger(t *testing.T, ctx context.Context, from, to string, opt Transf
 	t.Helper()
 	settleLedger(t, to)
 	return ImportSQLite(ctx, from, to, opt, quietLog())
-}
-
-// exportLedger 는 ExportSQLite 다. 원본에 대해 importLedger 와 같이 기다린다.
-func exportLedger(t *testing.T, ctx context.Context, from, to string, opt TransferOptions) (TransferReport, error) {
-	t.Helper()
-	settleLedger(t, from)
-	return ExportSQLite(ctx, from, to, opt, quietLog())
 }
 
 // settleLedger 는 dsn 이 Postgres 원장이면 거기 붙은 클라이언트 연결이 다 빠지기를 기다린다(storetest.SettleClients).
@@ -248,7 +284,7 @@ func TestImportSQLiteRoundTrip(t *testing.T) {
 		t.Errorf("귀속 축이 %+v 다, 기대 %+v", rep.Attribution, wantAttr)
 	}
 
-	again, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog())
+	again, err := VerifySQLite(ctx, src, dsn, quietLog())
 	if err != nil || !again.Matched() {
 		t.Fatalf("옮긴 뒤 대조: %v\n%+v", err, again.Tables)
 	}
@@ -405,7 +441,7 @@ func TestImportSQLiteRefusesFaultsAndWritesNothing(t *testing.T) {
 // 표기와 함께, 항목 본문)와 JSON 칸의 \u0000(항목 라벨 - 같은 행, 이벤트 내용 - U+0000 이 든 글만, 같은 문서의 \x00 표기는
 // 그대로). 예행 · 이관 · 대조가 바꾼 칸을 표 · 칸 · 규칙 · 행 좌표와 바꾼 행 수로 내고(조용히 바꾸지 않는다), 이관은 바꾼 칸
 // 전부를 원래 바이트와 함께 기록 파일로 남기고 이관 표지가 그 파일을 댄다. 대조는 바꾼 값으로 맞대 맞다. 옮긴 JSON 은 jsonb 로
-// 읽힌다. 역이관은 Postgres 값을 그대로 낸다 - 낸 파일에는 NUL 이 없고, 그 파일과 Postgres 의 변환 없는 대조가 맞다.
+// 읽힌다.
 func TestImportSQLiteRewritesNULAndReportsIt(t *testing.T) {
 	ctx := context.Background()
 	src := importSource(t, importSeed)
@@ -517,38 +553,12 @@ func TestImportSQLiteRewritesNULAndReportsIt(t *testing.T) {
 		}
 	}
 
-	again, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog())
+	again, err := VerifySQLite(ctx, src, dsn, quietLog())
 	if err != nil || !again.Matched() {
 		t.Fatalf("옮긴 뒤 대조: %v\n%+v", err, again.Tables)
 	}
 	checkRewrites("대조", again)
 
-	back := exportBack(t)
-	out, err := exportLedger(t, ctx, dsn, back, TransferOptions{})
-	if err != nil || len(out.Rewrites) != 0 || out.RewrittenRows != 0 {
-		t.Fatalf("역이관: %v, 바꾼 칸 %+v · %d 행", err, out.Rewrites, out.RewrittenRows)
-	}
-	for q, v := range map[string]string{
-		`SELECT body FROM judgment WHERE id = 'j3'`:    moved[`SELECT body FROM judgment WHERE id = 'j3'`],
-		`SELECT body FROM item WHERE id = 'i1'`:        moved[`SELECT body FROM item WHERE id = 'i1'`],
-		`SELECT payload FROM event WHERE kind = 'nul'`: moved[`SELECT payload FROM event WHERE kind = 'nul'`],
-	} {
-		var got string
-		liteQuery(t, back, q, &got)
-		if got != v {
-			t.Errorf("역이관 %s = %q, 기대 %q(Postgres 값 그대로)", q, got, v)
-		}
-	}
-	var nul int64
-	liteQuery(t, back, `SELECT (SELECT count(*) FROM judgment WHERE instr(CAST(body AS BLOB), X'00') > 0)
-		+ (SELECT count(*) FROM item WHERE instr(CAST(body AS BLOB), X'00') > 0)`, &nul)
-	if nul != 0 {
-		t.Fatalf("역이관이 NUL 을 되살렸다: %d 행", nul)
-	}
-	settleLedger(t, dsn)
-	if rep, err := VerifySQLite(ctx, back, dsn, VerifyOptions{Exported: true}, quietLog()); err != nil || !rep.Matched() || len(rep.Rewrites) != 0 {
-		t.Fatalf("역이관 파일의 대조: %v, 바꾼 칸 %+v", err, rep.Rewrites)
-	}
 }
 
 // readRecord 는 바꾼 칸의 기록 파일 path 를 줄마다 읽는다. 줄마다 모르는 키 없는 JSON 하나여야 한다.
@@ -646,20 +656,16 @@ func TestImportSQLiteDoesNotCommitWithoutTheRecord(t *testing.T) {
 // 의 U+0000 은 앞 판 서버가 쓴 꼴이다(지금 서버는 원장 칸 관문이 그 글을 `\x00` 표기로 옮겨 쓴다).
 func TestImportSQLiteKeepsTheLabelEventInStepWithTheItem(t *testing.T) {
 	ctx := context.Background()
-	s := newSQLiteStore(t)
-	seed(t, s, "p")
-	sess := mustSession(t, s, "p", "cc")
-	if err := s.AddItem(ctx, model.Item{Project: "p", ID: "it", Title: "제목", Labels: []string{`\x00z`}}); err != nil {
-		t.Fatal(err)
-	}
-	src := s.Path()
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// 앞 판 서버가 그 항목의 라벨을 ["a" + NUL] 에서 바꾸며 쓴 이벤트(SetLabels 의 꼴) - before 의 U+0000 은 그 판이 쓴 꼴이다. 지금
-	// 서버는 원장 칸 관문이 그 글을 `\x00` 표기로 옮겨 쓰므로 시험이 문장으로 넣는다.
-	liteExec(t, src, `INSERT INTO event(at, project, session_id, kind, payload) VALUES (`+importAt+`, 'p', '`+sess.ID+
-		`', 'item.label', '{"after":["\\x00z"],"before":["a\u0000"],"item":"it"}')`)
+	// 항목의 라벨은 지금 서버가 쓴 꼴(`\x00` 네 글자)이고, 앞 판 서버가 그 항목의 라벨을 ["a" + NUL] 에서 바꾸며 쓴 이벤트(SetLabels
+	// 의 꼴) - before 의 U+0000 은 그 판이 쓴 꼴이다. 지금 서버는 원장 칸 관문이 그 글을 `\x00` 표기로 옮겨 쓰므로 시험이 문장으로 넣는다.
+	src := importSource(t, `INSERT INTO project(id, path, default_branch, created_at) VALUES ('p', '/repo/p', 'main', `+importAt+`);
+		INSERT INTO machine(id, hostname, first_seen, last_seen) VALUES ('m1', 'dev', `+importAt+`, `+importAt+`);
+		INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at) VALUES
+			('s1', 'p', 'm1', '/repo/p', 'cc', 'active', `+importAt+`);
+		INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+			('p', 'it', '제목', '', '[]', '["\\x00z"]', 'open', `+importAt+`);
+		INSERT INTO event(at, project, session_id, kind, payload) VALUES (`+importAt+`, 'p', 's1', 'item.label',
+			'{"after":["\\x00z"],"before":["a\u0000"],"item":"it"}');`)
 	dsn, dst := importTarget(t)
 	rep, err := importLedger(t, ctx, src, dsn, TransferOptions{})
 	if err != nil {
@@ -769,21 +775,22 @@ func TestImportSQLiteRefusesATargetThatIsNotEmpty(t *testing.T) {
 	}
 }
 
-// 이관 판보다 낮은 원본은 먼저 올리라는 안내와 함께 거절한다(예행도). 이 명령은 옛 증분을 갖지 않는다.
+// 이관 판보다 낮은 원본은 먼저 올리라는 안내(마지막 SQLite 판 sqlite-last 의 fd 로 사본만 올린다)와 함께 거절한다(예행도). 이 판은
+// SQLite 증분을 갖지 않는다. 판 판정은 schema_version 의 최댓값만 읽으므로 원본은 고정본의 판 기록을 깎아 만든다(liteAtVersion).
 func TestImportSQLiteRefusesAnOlderSource(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "old.db")
 	below := pg.ImportFloor() - 1
-	mustMigrateTo(t, path, below)
+	path := liteAtVersion(t, storetest.SQLiteV22(t), below)
 	dsn, dst := importTarget(t)
 	older := fmt.Sprintf("판 %d", below)
 	for _, dry := range []bool{true, false} {
 		_, err := importLedger(t, ctx, path, dsn, TransferOptions{DryRun: dry})
-		if err == nil || !strings.Contains(err.Error(), older) || !strings.Contains(err.Error(), "fd migrate --db") {
+		if err == nil || !strings.Contains(err.Error(), older) || !strings.Contains(err.Error(), "sqlite-last") ||
+			!strings.Contains(err.Error(), "fd migrate --db") {
 			t.Fatalf("예행 %v: %s 원본을 받았거나 안내가 없다: %v", dry, older, err)
 		}
 	}
-	if _, err := VerifySQLite(ctx, path, dsn, VerifyOptions{}, quietLog()); err == nil || !strings.Contains(err.Error(), older) {
+	if _, err := VerifySQLite(ctx, path, dsn, quietLog()); err == nil || !strings.Contains(err.Error(), older) {
 		t.Fatalf("대조가 %s 원본을 받았다: %v", older, err)
 	}
 	if n := targetRows(t, dst); n != 0 {
@@ -797,23 +804,17 @@ func TestImportSQLiteRefusesAnOlderSource(t *testing.T) {
 	}
 }
 
-// 이관 판 범위(pg.ImportFloor-ImportVersion) 안이면 원본과 대상의 판이 서로 달라도 옮기고 맞댄다. 「켜기 전에 섰을 때」에서 이어 가는
-// 갈래가 이것이다: 판 18 에서 옮긴 SQLite 원장(표지가 있어 판을 못 올린다)을 이 판의 실행기가 19 로 올린 Postgres 원장과 맞댄다.
-// 반대(판 19 원본 · 판 18 대상)와 역이관(판 18 원본)도 받는다.
+// 이관 판 범위(pg.ImportFloor-ImportVersion) 안이면 원본과 대상의 판이 서로 달라도 옮기고 맞댄다: 바닥 판 원본 → 이관 판 대상,
+// 반대(이관 판 원본 · 바닥 판 대상)도 받는다. 범위가 한 판이면(지금) 서로 다른 판이 없어 건너뛴다.
 func TestTransferAcceptsTheVersionRange(t *testing.T) {
 	ctx := context.Background()
 	floor := pg.ImportFloor()
 	if floor >= pg.ImportVersion {
 		t.Skip("이관 판 범위가 한 판이다 - 서로 다른 판이 없다")
 	}
-	at := func(v int) string {
-		path := filepath.Join(t.TempDir(), "fd.db")
-		mustMigrateTo(t, path, v)
-		liteExec(t, path, importSeed)
-		return path
-	}
+	at := func(v int) string { return liteAtVersion(t, importSource(t, importSeed), v) }
 
-	t.Run("판 18 원본 → 판 19 대상", func(t *testing.T) {
+	t.Run("바닥 판 원본 → 이관 판 대상", func(t *testing.T) {
 		src := at(floor)
 		dsn, dst := importTarget(t)
 		for _, dry := range []bool{true, false} {
@@ -822,7 +823,7 @@ func TestTransferAcceptsTheVersionRange(t *testing.T) {
 			}
 		}
 		settleLedger(t, dsn)
-		if _, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog()); err != nil {
+		if _, err := VerifySQLite(ctx, src, dsn, quietLog()); err != nil {
 			t.Fatalf("범위 안의 원본을 대조가 거절했다: %v", err)
 		}
 		if n := targetRows(t, dst); n == 0 {
@@ -830,20 +831,11 @@ func TestTransferAcceptsTheVersionRange(t *testing.T) {
 		}
 	})
 
-	t.Run("판 19 원본 → 판 18 대상 → 역이관", func(t *testing.T) {
+	t.Run("이관 판 원본 → 바닥 판 대상", func(t *testing.T) {
 		src := at(pg.ImportVersion)
 		dsn, _ := pgAtBaseline(t)
 		if _, err := importLedger(t, ctx, src, dsn, TransferOptions{}); err != nil {
 			t.Fatalf("범위 안의 대상을 거절했다: %v", err)
-		}
-		back := exportBack(t)
-		if _, err := exportLedger(t, ctx, dsn, back, TransferOptions{}); err != nil {
-			t.Fatalf("판 18 원장의 역이관을 거절했다: %v", err)
-		}
-		var v int
-		liteQuery(t, back, `SELECT max(version) FROM schema_version`, &v)
-		if v != pg.ImportVersion {
-			t.Fatalf("역이관이 낸 원장의 판이 %d 다(이관 판 %d 이어야 한다)", v, pg.ImportVersion)
 		}
 	})
 }
@@ -906,7 +898,7 @@ func TestVerifySQLiteCatchesChangedRows(t *testing.T) {
 			for _, q := range strings.Split(c.change, ";") {
 				pgExec(t, dst, q)
 			}
-			rep, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog())
+			rep, err := VerifySQLite(ctx, src, dsn, quietLog())
 			if err == nil || rep.Matched() {
 				t.Fatalf("바뀐 대상이 맞다고 나왔다: %v", err)
 			}
@@ -931,7 +923,7 @@ func TestVerifySQLiteCatchesChangedRows(t *testing.T) {
 			t.Fatalf("이관: %v", err)
 		}
 		pgExec(t, dst, `UPDATE item SET labels = '[' WHERE id = 'i1'`)
-		rep, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog())
+		rep, err := VerifySQLite(ctx, src, dsn, quietLog())
 		if err == nil || !strings.Contains(err.Error(), "대상 값 검사") {
 			t.Fatalf("대상 값 검사에 걸린 칸을 판정에 넣지 않았다: %v", err)
 		}
@@ -951,7 +943,7 @@ func TestVerifySQLiteCatchesChangedRows(t *testing.T) {
 			t.Fatalf("이관: %v", err)
 		}
 		pgExec(t, dst, `SELECT setval(pg_get_serial_sequence('pick_eval', 'id'), 2)`)
-		rep, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog())
+		rep, err := VerifySQLite(ctx, src, dsn, quietLog())
 		if err == nil {
 			t.Fatal("되감긴 순번이 맞다고 나왔다")
 		}
@@ -1054,7 +1046,7 @@ func TestVerifySQLiteRefusesASourceTheImportWouldRefuse(t *testing.T) {
 	if typ != "blob" {
 		t.Fatalf("시험 전제: counter.value 가 %s 다(blob 이어야 한다)", typ)
 	}
-	rep, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog())
+	rep, err := VerifySQLite(ctx, src, dsn, quietLog())
 	if err == nil || !strings.Contains(err.Error(), "사전 검사") {
 		t.Fatalf("사전 검사에 걸린 원본을 맞다고 했다: %v", err)
 	}
@@ -1091,7 +1083,7 @@ func TestImportSQLiteRefusesAPendingWAL(t *testing.T) {
 			return err
 		},
 		"이관": func() error { _, err := importLedger(t, ctx, src, dsn, TransferOptions{}); return err },
-		"대조": func() error { _, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog()); return err },
+		"대조": func() error { _, err := VerifySQLite(ctx, src, dsn, quietLog()); return err },
 	} {
 		if err := run(); err == nil || !strings.Contains(err.Error(), "-wal") || !strings.Contains(err.Error(), "VACUUM INTO") {
 			t.Fatalf("%s: 비지 않은 -wal 옆의 원본을 받았거나 처방이 없다: %v", name, err)
@@ -1119,7 +1111,7 @@ func TestImportSQLiteOpensTheNamedFileOnly(t *testing.T) {
 	dir := t.TempDir()
 	name := "fd%20copy#1.db"
 	src := filepath.Join(dir, name)
-	mustMigrate(t, src)
+	mustWrite(t, src, mustRead(t, importSource(t, "")))
 	liteExec(t, src, importSeed)
 	dsn, dst := importTarget(t)
 	if _, err := importLedger(t, ctx, src, dsn, TransferOptions{}); err != nil {
@@ -1138,7 +1130,7 @@ func TestImportSQLiteOpensTheNamedFileOnly(t *testing.T) {
 		}
 	}
 	missing := filepath.Join(dir, "none.db")
-	if _, err := VerifySQLite(ctx, missing, dsn, VerifyOptions{}, quietLog()); err == nil || !strings.Contains(err.Error(), "없다") {
+	if _, err := VerifySQLite(ctx, missing, dsn, quietLog()); err == nil || !strings.Contains(err.Error(), "없다") {
 		t.Fatalf("없는 원본을 받았다: %v", err)
 	}
 	if _, err := os.Stat(missing); !errors.Is(err, fs.ErrNotExist) {
@@ -1150,6 +1142,46 @@ func TestImportSQLiteOpensTheNamedFileOnly(t *testing.T) {
 	}
 	if got, want := sqliteURI("/a/b%c?d#e.db", nil), "file:/a/b%25c%3fd%23e.db?"; got != want {
 		t.Fatalf("sqliteURI = %q, 기대 %q", got, want)
+	}
+}
+
+// 이관 원본을 읽는 길(예행 · 이관 · 대조)은 원본 파일의 바이트를 한 자도 바꾸지 않는다 - 저널 모드까지.
+//
+// ★ 크기 · 수정 시각으로는 저널 모드가 안 보인다. journal_mode 전환은 파일 헤더의 18 · 19번째 바이트(1 이면 롤백저널, 2 면
+// WAL)만 고치므로 크기가 그대로고, 같은 초 안에서 끝나면 수정 시각도 그대로다. 옛 원장 열기(OpenLedger)는 판 재기가 WAL 을
+// 거는 접속 문자열을 써서 롤백저널 원본(VACUUM INTO 산출물이 이 모드다)을 WAL 로 영구 변환했다 - 그래서 원본이 롤백저널인지
+// 먼저 재고, 읽은 뒤 바이트 전체를 맞댄다.
+func TestImportReadsTheSourceWithoutRewritingIt(t *testing.T) {
+	ctx := context.Background()
+	src := importSource(t, importSeed)
+	// 고정본은 WAL 이다 - 롤백저널로 되돌린다(VACUUM INTO 산출물의 모양). WAL 원본에서는 WAL 을 거는 읽기가 무연산이다.
+	liteExec(t, src, `PRAGMA journal_mode=delete`)
+	head := func() [2]byte {
+		b := mustRead(t, src)
+		if len(b) < 20 {
+			t.Fatalf("원본 헤더가 %d 바이트다", len(b))
+		}
+		return [2]byte{b[18], b[19]}
+	}
+	if got := head(); got != [2]byte{1, 1} {
+		t.Fatalf("전제가 깨졌다: 원본이 롤백저널이 아니다(헤더 %d/%d) - 저널 모드 전환이 무연산이라 이 시험이 아무것도 안 본다", got[0], got[1])
+	}
+	before := mustRead(t, src)
+	dsn, _ := importTarget(t)
+	for _, step := range []struct {
+		name string
+		run  func() error
+	}{
+		{"예행", func() error { _, err := importLedger(t, ctx, src, dsn, TransferOptions{DryRun: true}); return err }},
+		{"이관", func() error { _, err := importLedger(t, ctx, src, dsn, TransferOptions{}); return err }},
+		{"대조", func() error { _, err := VerifySQLite(ctx, src, dsn, quietLog()); return err }},
+	} {
+		if err := step.run(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if after := mustRead(t, src); !bytes.Equal(after, before) {
+			t.Fatalf("%s 이 원본을 바꿨다(헤더 %d/%d, 크기 %d → %d)", step.name, after[18], after[19], len(before), len(after))
+		}
 	}
 }
 
@@ -1224,7 +1256,7 @@ func TestTransferLabelsSecretKeysByFingerprint(t *testing.T) {
 	}
 
 	pgExec(t, dst, `UPDATE web_session SET user_agent = 'x' WHERE id_hash = '`+raw+`'`)
-	vrep, err := VerifySQLite(ctx, src, dsn, VerifyOptions{}, quietLog())
+	vrep, err := VerifySQLite(ctx, src, dsn, quietLog())
 	if err == nil || strings.Contains(err.Error(), raw) {
 		t.Fatalf("바뀐 대상이 어긋나야 하고 오류에 비밀 원값이 없어야 한다: %v", err)
 	}
@@ -1277,5 +1309,186 @@ func TestRewriteRecordPicksTheRowPastAMarkCollision(t *testing.T) {
 	}
 	if b, err := os.ReadFile(rep.RewriteRecord); err != nil || bytes.Contains(b, []byte(nul)) || bytes.Contains(b, []byte(lit)) {
 		t.Fatalf("바꾼 칸 기록에 비밀 원값이 실렸다(%v)", err)
+	}
+}
+
+// 옛 백업을 치우는 디렉토리는 늘 새로 만든다 - 같은 이름의 디렉토리가 있으면 번호를 붙이고, 있던 디렉토리에 섞지 않는다. 옮길 것이
+// 없으면 아무것도 만들지 않는다.
+func TestQuarantineBackupsUsesAFreshDirectory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fd.db")
+	at := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	if got, err := quarantineBackups(path, "import", at); err != nil || got != "" {
+		t.Fatalf("옮길 것이 없는데 %q, %v", got, err)
+	}
+	if left := globIn(t, dir, "*"); len(left) != 0 {
+		t.Fatalf("옮길 것이 없는데 만들었다: %v", left)
+	}
+	taken := path + ".pre-import-20261127T120000Z.bak"
+	if err := os.Mkdir(taken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(taken, "먼저 있던 것"), []byte("x"))
+	bak := path + ".bak-" + fileStamp(at)
+	mustWrite(t, bak, []byte("사본"))
+	mustWrite(t, bak+"-wal", []byte("옆"))
+	got, err := quarantineBackups(path, "import", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != path+".pre-import-20261127T120000Z-001.bak" {
+		t.Fatalf("있는 디렉토리를 다시 썼거나 이름이 다르다: %q", got)
+	}
+	if left := globIn(t, taken, "*"); len(left) != 1 {
+		t.Fatalf("있던 디렉토리에 섞었다: %v", left)
+	}
+	if !bytes.Equal(mustRead(t, filepath.Join(got, filepath.Base(bak))), []byte("사본")) ||
+		!bytes.Equal(mustRead(t, filepath.Join(got, filepath.Base(bak)+"-wal")), []byte("옆")) {
+		t.Fatal("사본과 옆 파일을 그대로 옮기지 않았다")
+	}
+	if left := globIn(t, dir, "fd.db.bak-*"); len(left) != 0 {
+		t.Fatalf("원장 옆에 사본이 남았다: %v", left)
+	}
+}
+
+// 이관 대상에 이 실행 말고 붙은 연결이 있으면 예행 · 본 실행 모두 거절한다 - 처방(서버를 내려라)과 남은 연결의 역할 ·
+// application_name 을 싣고, 아무것도 남기지 않는다. 그 연결을 닫으면 같은 실행이 지난다.
+func TestImportRefusesATargetWithAnotherClient(t *testing.T) {
+	ctx := context.Background()
+	attach := func(t *testing.T, dsn string) *Store {
+		t.Helper()
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Set("application_name", "t-other-client")
+		u.RawQuery = q.Encode()
+		other, err := openPG(ParseTarget(u.String()), quietLog(), lockTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return other
+	}
+	src := importSource(t, importSeed)
+	to, fresh := importTarget(t)
+	u, err := url.Parse(to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := "역할 " + u.User.Username() // 붙인 연결은 시험 접속 URL 의 사용자로 붙는다
+	refused := func(t *testing.T, err error, head string) {
+		t.Helper()
+		for _, want := range []string{head + " 원장에 이 실행 말고 붙은 연결이 1 개", "application_name t-other-client", role, "fd serve"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%q 로 거절하지 않았다: %v", want, err)
+			}
+		}
+	}
+
+	seqs := identityStates(t, fresh)
+	other := attach(t, to)
+	for _, dry := range []bool{true, false} {
+		storetest.SettleClients(t, to, 1)
+		_, err := ImportSQLite(ctx, src, to, TransferOptions{DryRun: dry}, quietLog())
+		refused(t, err, "대상")
+	}
+	if n := targetRows(t, fresh); n != 0 || !maps.Equal(identityStates(t, fresh), seqs) {
+		t.Fatalf("거절했는데 대상에 %d 행 · 순번 %v", n, identityStates(t, fresh))
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := importLedger(t, ctx, src, to, TransferOptions{}); err != nil {
+		t.Fatalf("연결을 닫은 뒤 이관: %v", err)
+	}
+}
+
+// 종류(backend_type)가 가려진 연결도 센다. 초사용자가 아닌 역할은 남의 역할의 연결을 pg_stat_activity 에서 종류 NULL 로
+// 본다 - 서버(앱 역할)와 실행기(소유 역할의 구성원)가 그렇다. 종류만 보고 세면 그 서버를 못 본다.
+func TestSoleClientCountsAConnectionWhoseKindIsHidden(t *testing.T) {
+	ctx := context.Background()
+	dsn, dst := importTarget(t)
+	serverURL, _ := loginAs(t, dst, dsn, pg.AppRole)
+	runURL, _ := loginAs(t, dst, dsn, pg.OwnerRole)
+	server, err := openPG(ParseTarget(serverURL), quietLog(), lockTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	run, err := openPG(ParseTarget(runURL), quietLog(), lockTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Close()
+	storetest.SettleClients(t, dsn, 2)
+	err = run.ReadTx(ctx, func(q Reader) error {
+		var hidden int64
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type IS NULL AND usesysid IS NOT NULL`).
+			Scan(&hidden); err != nil {
+			return err
+		}
+		if hidden != 1 {
+			t.Fatalf("시험 전제: 실행기 역할에게 서버 연결의 종류가 가려져야 한다(가려진 연결 %d)", hidden)
+		}
+		return soleClient(ctx, q, "원본")
+	})
+	if err == nil || !strings.Contains(err.Error(), "붙은 연결이 1 개") || !strings.Contains(err.Error(), "역할 t_login_") {
+		t.Fatalf("종류가 가려진 서버 연결을 세지 않았다: %v", err)
+	}
+}
+
+// umaskedMode 는 dir 에 ledgerFileMode 로 새 파일을 만들었을 때 실제로 얻는 모드다(이 프로세스의 umask 가 거른 값).
+func umaskedMode(t *testing.T, dir string) fs.FileMode {
+	t.Helper()
+	p := filepath.Join(dir, ".umask-probe")
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_EXCL, ledgerFileMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(p)
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+// 넓은 umask 를 무시하고 모드를 넓히지 않는다 - umask 077 이면 바꾼 칸 기록도 남이 못 읽는다.
+func TestCreateExclusiveRespectsUmask(t *testing.T) {
+	dir := t.TempDir()
+	f, err := createExclusive(dir, ".x.rewritten-", ledgerFileMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := umaskedMode(t, dir); fi.Mode().Perm() != want {
+		t.Fatalf("임시 파일 모드 %v - umask 를 거친 %v 여야 한다", fi.Mode().Perm(), want)
+	}
+	if fi.Mode().Perm()&^ledgerFileMode != 0 {
+		t.Fatalf("임시 파일 모드 %v 가 %v 보다 넓다", fi.Mode().Perm(), ledgerFileMode)
+	}
+}
+
+// 이 패키지가 내는 원장 파일(바꾼 칸 기록)은 umask 와 무관하게 주인만 읽는다 - 판 20 원장은 암호 · 토큰 지문을 담는다.
+// umask 022(흔한 기본값)에 0644 로 만들면 남이 읽는다.
+func TestLedgerFilesAreOwnerOnly(t *testing.T) {
+	f, err := createExclusive(t.TempDir(), ".x.rewritten-", ledgerFileMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		t.Fatalf("원장 파일 모드 %v - 그룹 · 남이 읽는다", perm)
 	}
 }

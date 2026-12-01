@@ -56,18 +56,6 @@ func dataVolume() bool {
 	return err == nil
 }
 
-// ensureDBDir 는 SQLite 파일의 부모 디렉토리를 만든다. Postgres 접속 URL 이면 아무것도 안 한다.
-//
-// ★ 접속 URL 을 파일 API 에 넘기지 않는 자리가 여기 하나다(serve · migrate · 이관이 나눠 쓴다). filepath.Dir 은
-// `postgres://사용자:비밀@호스트/db` 를 `postgres:/사용자:비밀@호스트` 로 접어, 비밀이 이름에 든 디렉토리를 현재
-// 폴더에 만든다.
-func ensureDBDir(path string) error {
-	if store.ParseTarget(path).Postgres() {
-		return nil
-	}
-	return os.MkdirAll(filepath.Dir(path), 0o755)
-}
-
 // openDB 는 이관용으로 DB 를 연다. serve 와 같은 자리를 고른다.
 //
 // ★ migrate 인자로 **적용 여부를 부르는 쪽이 고른다.** 적용이 기동에서 분리된 뒤(설계 §7 ①)
@@ -79,11 +67,8 @@ func ensureDBDir(path string) error {
 func openDB(env func(string) (string, bool), log *slog.Logger, dbFlag string, migrate bool) (*store.Store, string, error) {
 	path := resolveDBPath(env, dbFlag)
 	shown := store.ParseTarget(path).Shown()
-	if err := ledgerGate(env, path, strings.TrimSpace(dbFlag) != "", 0, ledgerOpen); err != nil {
+	if err := ledgerGate(env, path, strings.TrimSpace(dbFlag) != "", 0); err != nil {
 		return nil, shown, err
-	}
-	if err := ensureDBDir(path); err != nil {
-		return nil, shown, fmt.Errorf("DB 디렉토리를 만들지 못했다(%q): %w", shown, err)
 	}
 	if migrate {
 		if err := store.Migrate(context.Background(), path, log); err != nil {
@@ -106,7 +91,7 @@ func (a *App) runImport(ctx context.Context, args []string, out io.Writer) int {
 	code := fs.String("from-code", "", "코드 레포 루트(.claude/{sessions,queue,handoffs} 를 품은 곳)")
 	docs := fs.String("from-docs", "", "문서 레포 루트(slides/status.html 을 품은 곳)")
 	project := fs.String("project", "", "넣을 프로젝트 id(비면 FD_PROJECT 또는 코드 레포 디렉토리 이름)")
-	dbPath := fs.String("db", "", "SQLite 파일 경로(비면 자동)")
+	dbPath := fs.String("db", "", "원장: Postgres 접속 URL(비면 FD_DB)")
 	apply := fs.Bool("apply", false, "실제로 쓴다. 없으면 예행이다")
 	dryRun := fs.Bool("dry-run", false, "예행(기본값이라 붙일 필요는 없다)")
 	fromJudgments := fs.Bool("judgments", false, "판단 원장(JSONL 일곱)을 빈 DB 에 되쓴다")
@@ -237,7 +222,7 @@ func (a *App) runExport(ctx context.Context, args []string, out io.Writer) int {
 	toJudgments := fs.Bool("judgments", false, "판단 원장(judgment·judgment_link·snapshot)을 JSONL 로 낸다 — **DB 전량**이다")
 	outDir := fs.String("out", "", "되쓸 디렉토리(반드시 준다 — 원본 위에 쓰지 않기 위해서다)")
 	project := fs.String("project", "", "프로젝트 id(비면 FD_PROJECT)")
-	dbPath := fs.String("db", "", "SQLite 파일 경로(비면 자동)")
+	dbPath := fs.String("db", "", "원장: Postgres 접속 URL(비면 FD_DB)")
 	force := fs.Bool("force", false, "비어 있지 않은 자리에도 되쓴다(git 작업 트리는 이것으로도 안 된다)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -342,19 +327,10 @@ func (a *App) runExport(ctx context.Context, args []string, out io.Writer) int {
 
 // exportJudgments 는 `fd export --judgments` 다.
 //
-// ★ openDB 를 쓰지 않는다. 그것은 store.OpenWithLogger 를 부르고, 그 안에서 반드시
-// migrate 가 돈다 — 낡은 DB 를 만나면 원장을 뜨기 전에 스키마를 바꾼다.
-// store.OpenLedger 는 ProbeMigration 으로 먼저 재고 이행이 필요하면 거절한다.
+// ★ 읽는 명령이라 판올림하지 않는다(openDB 의 migrate=false). 판이 다른 원장은 store.OpenWithLogger 가 스키마를 안 바꾸고
+// 거절한다 - 원장을 뜨기 전에 스키마를 바꾸지 않는다.
 func (a *App) exportJudgments(ctx context.Context, dbFlag, outDir string, out io.Writer) int {
-	raw := resolveDBPath(a.env, dbFlag)
-	path := store.ParseTarget(raw).Shown() // 아래 로그 · 출력에는 이 표시값만 싣는다
-	if err := ledgerGate(a.env, raw, strings.TrimSpace(dbFlag) != "", 0, ledgerOpen); err != nil {
-		a.log.Error("원장을 열지 않는다", "db_path", path, "error", err.Error())
-		fmt.Fprintf(out, "%s\n", err)
-		return 1
-	}
-
-	st, err := store.OpenLedger(ctx, raw, a.log)
+	st, path, err := openDB(a.env, a.log, dbFlag, false) // path 는 표시값이다 - 로그 · 출력에는 이것만 싣는다
 	if err != nil {
 		a.log.Error("원장용 DB 를 열지 못했다", "db_path", path, "error", err.Error())
 		fmt.Fprintf(out, "%s\n", err)
@@ -429,8 +405,8 @@ func nowStampString() string {
 // 트리거로 UPDATE·DELETE 가 물리적으로 금지돼 있어 **잘못 들어간 행을 못 고친다** —
 // 그래서 들어가기 전에 막는 것이 유일한 방벽이다.
 //
-// ★ store.Open 을 쓴다(OpenLedger 가 아니다). 되쓰기는 스키마가 이 판과 맞는 DB 를
-// 요구하므로 이행이 필요하면 그것이 먼저 일어나야 한다. 대상은 보통 갓 만든 빈 파일이다.
+// ★ 판올림해서 연다(openDB 의 migrate=true). 되쓰기는 스키마가 이 판과 맞는 DB 를
+// 요구하므로 이행이 필요하면 그것이 먼저 일어나야 한다. 대상은 보통 갓 만든 빈 원장이다.
 func (a *App) importJudgments(ctx context.Context, dbFlag, fromDir string, apply bool, out io.Writer) int {
 	d, m, err := ledger.Read(fromDir)
 	if err != nil {

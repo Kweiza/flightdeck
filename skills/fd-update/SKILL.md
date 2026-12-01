@@ -57,7 +57,7 @@ cd ~/.claude/plugins/cache/<marketplace>/flightdeck/<new version> &&
 
 **Bring it up from the installed cache directory.** Bring it up from the dev repo and the installed build and
 the running build diverge. The compose `migrate` step applies DB migrations before the server and backs up first; the server
-starts only once it succeeds. When the up fails the chain shows why with `logs migrate` — inside the rollback window (72 hours after the move) migrate stops on a migration that does more than add indexes and names when the window closes. Only if you will not go back to the older version, run `run --rm migrate migrate --allow-in-rollback-window` with the same compose head and run the up line again — otherwise stop and ask (README "Going back within 72 hours"). A Postgres ledger sits in fixed-name volumes and survives the move.
+starts only once it succeeds. When the up fails the chain shows why with `logs migrate` — if rows are over the index key limit, migrate stops before the dump with their coordinates and leaves the ledger as it is. Do not fix those rows; stop and ask (README "Upgrades run whenever the ledger was moved"). A Postgres ledger sits in fixed-name volumes and survives the move.
 
 ## 5. Look at the evidence that it updated
 

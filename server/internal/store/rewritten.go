@@ -2,8 +2,12 @@ package store
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,4 +116,25 @@ func writeRewriteRecord(from string, cells []rewrittenCell, at time.Time) (strin
 		return name, fmt.Errorf("기록 파일 %s 에 붙인 이름을 굳히지 못했다(디렉토리 fsync): %w", clip(name, 200), err)
 	}
 	return name, nil
+}
+
+// ledgerFileMode 는 원장 자료를 담는 파일(바꾼 칸 기록)을 만들 때 주는 모드다: 주인만 읽고 쓴다(0600). 바꾼 칸 기록은 원본
+// 바이트(암호 · 토큰 지문 칸 포함)를 담는다 - umask 022 에 0644 로 만들면 같은 기계의 누구나 읽는다.
+const ledgerFileMode fs.FileMode = 0o600
+
+// createExclusive 는 dir 안에 prefix 로 시작하는 겹치지 않는 이름의 새 파일을 mode 로 만든다(O_EXCL - 있는 파일은 안 연다).
+// os.CreateTemp 와 같지만 모드를 받는다 - 프로세스 umask 가 그 모드를 거른다.
+func createExclusive(dir, prefix string, mode fs.FileMode) (*os.File, error) {
+	var b [8]byte
+	for range 10000 {
+		if _, err := rand.Read(b[:]); err != nil {
+			return nil, err
+		}
+		f, err := os.OpenFile(filepath.Join(dir, prefix+hex.EncodeToString(b[:])), os.O_RDWR|os.O_CREATE|os.O_EXCL, mode)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return f, err
+	}
+	return nil, fmt.Errorf("%s 에 겹치지 않는 임시 이름을 못 찾았다", dir)
 }

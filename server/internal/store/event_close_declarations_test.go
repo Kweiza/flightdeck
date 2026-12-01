@@ -323,12 +323,12 @@ func TestCloseDeclarationsByItemEmptyIsEmptyMapNotError(t *testing.T) {
 }
 
 // TestCloseDeclarationsByItemReadsFirstValueByExactKey 는 종료 선언의 항목 · mode 를 원장의 다른 판독(ClaimHolderAt ·
-// 결말 표시)과 같은 규칙으로 읽는지 두 엔진에서 잰다: 중복 키는 첫 값, 키는 글자 그대로.
+// 결말 표시)과 같은 규칙으로 읽는지 잰다: 중복 키는 첫 값, 키는 글자 그대로.
 //
 // ★ 구조체로 풀면 `{"item":"A","item":"B"}` 를 B 로 세고 "Item" 도 item 으로 잡는다. 그러면 같은 원장 행이 선점 이력
 // (첫 값 A)과 종료 선언(끝 값 B)에서 다른 항목의 것이 된다.
 func TestCloseDeclarationsByItemReadsFirstValueByExactKey(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		a := mustSession(t, s, "p", "cc-a")

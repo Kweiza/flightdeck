@@ -1,14 +1,14 @@
 package ledger
 
 import (
-	"os"
-	"path/filepath"
+	"database/sql"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -33,7 +33,8 @@ import (
 // 이 규칙이 있으면 다섯째 target_kind 가 들어오거나 표가 폐포 안팎으로 옮겨갈 때
 // 사람이 반드시 판단하게 된다.
 func TestLinkTargetKindFatesFollowTheSchema(t *testing.T) {
-	schema := readSchemaSQL(t)
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, nil) // 지금 판까지 오른 빈 원장 - 스키마는 그 카탈로그다
+	schema := st.DB()
 
 	// ① 스키마가 허용하는 target_kind 전부.
 	kinds := schemaLinkTargetKinds(t, schema)
@@ -96,44 +97,49 @@ func TestLossesTextNamesEveryLinkKind(t *testing.T) {
 	}
 }
 
-func readSchemaSQL(t *testing.T) string {
+// schemaLinkTargetKinds 는 지금 판 원장(Postgres)의 카탈로그에서 judgment_link.target_kind 의 CHECK 가 허용하는 값들이다.
+// 기준선 파일이 아니라 판올림을 다 지난 원장을 읽는다 - 뒤 판이 CHECK 를 바꾸면 그것이 스키마다.
+func schemaLinkTargetKinds(t *testing.T, db *sql.DB) []string {
 	t.Helper()
-	p := filepath.Join("..", "store", "schema.sql")
-	b, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatalf("schema.sql 을 못 읽었다(%s): %v", p, err)
-	}
-	return string(b)
-}
-
-// schemaLinkTargetKinds 는 judgment_link.target_kind 의 CHECK 가 허용하는 값들이다.
-func schemaLinkTargetKinds(t *testing.T, schema string) []string {
-	t.Helper()
-	re := regexp.MustCompile(`target_kind\s+TEXT\s+NOT NULL\s+CHECK\s*\(target_kind IN \(([^)]*)\)\)`)
-	m := re.FindStringSubmatch(schema)
-	if m == nil {
-		t.Fatal("judgment_link.target_kind 의 CHECK 를 못 찾았다 — 이 관문의 좌표가 틀렸다")
+	var def string
+	if err := db.QueryRow(`SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c
+		WHERE c.conrelid = 'judgment_link'::regclass AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%target_kind%'`).Scan(&def); err != nil {
+		t.Fatalf("judgment_link.target_kind 의 CHECK 를 못 찾았다 — 이 관문의 좌표가 틀렸다: %v", err)
 	}
 	var out []string
-	for _, s := range strings.Split(m[1], ",") {
-		if s = strings.Trim(strings.TrimSpace(s), "'"); s != "" {
-			out = append(out, s)
+	for _, m := range regexp.MustCompile(`'([^']*)'`).FindAllStringSubmatch(def, -1) {
+		if m[1] != "" {
+			out = append(out, m[1])
 		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("CHECK 에서 값을 하나도 못 뽑았다 — 이 관문이 눈이 멀었다: %s", def)
 	}
 	sort.Strings(out)
 	return out
 }
 
-// schemaTableNames 는 schema.sql 이 만드는 표 이름 전부다.
-func schemaTableNames(t *testing.T, schema string) map[string]bool {
+// schemaTableNames 는 지금 판 원장(Postgres)의 표 이름 전부다.
+func schemaTableNames(t *testing.T, db *sql.DB) map[string]bool {
 	t.Helper()
-	re := regexp.MustCompile(`(?m)^CREATE TABLE (?:IF NOT EXISTS )?(\w+)`)
+	rows, err := db.Query(`SELECT tablename FROM pg_tables WHERE schemaname = current_schema()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
 	out := map[string]bool{}
-	for _, m := range re.FindAllStringSubmatch(schema, -1) {
-		out[m[1]] = true
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		out[n] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	if len(out) == 0 {
-		t.Fatal("schema.sql 에서 표를 하나도 못 뽑았다 — 이 관문이 눈이 멀었다")
+		t.Fatal("원장에서 표를 하나도 못 뽑았다 — 이 관문이 눈이 멀었다")
 	}
 	return out
 }

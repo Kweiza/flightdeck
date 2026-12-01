@@ -12,8 +12,7 @@ import (
 
 // SQLite 원장을 이 기준선으로 옮기는 규칙이다 - `fd migrate import-sqlite` · `fd migrate verify` 의 순수한 몫.
 // 무엇을 어떤 순서로 옮기고, 어떤 값을 거절하고, 행을 어떻게 재는지(verify.go)만 정한다. 두 원장을 열고 읽고 쓰는 실행은
-// store 의 importsqlite.go 다. 거꾸로 옮기는 역이관(`fd migrate export-sqlite`)도 같은 표 목록 · 값 검사 · 행 지문을 쓰고,
-// 그쪽에만 있는 규칙은 export.go 다.
+// store 의 importsqlite.go 다. 거꾸로(Postgres → SQLite) 옮기는 길은 없다.
 //
 // ★ 표 목록(tables)은 이관 판(ImportVersion)의 표 · 칸을 손으로 적은 것이다. 이관은 그 목록이 그대로 맞는 판 범위
 // (ImportFloor..ImportVersion)만 받는다 - 범위 안 판끼리는 인덱스만 다르다. 표나 칸을 바꾸는 증분이 두 엔진에 함께 오르면 이
@@ -28,13 +27,12 @@ import (
 // 만든다). 만료된 행도 옮긴다 - 만료는 서버의 보존 기한(설정값)이 정하는 것이라 이관이 시계를 보고 거를 자리가 아니고,
 // 서버가 다음 기록 때 그 기한으로 청소한다.
 
-// ImportVersion 은 이관 · 역이관 · 대조가 아는 가장 높은 판이다. 두 엔진이 함께 오른 마지막 판이다(SQLite 의 마지막 판 = 기준선과
-// 그 위 Steps 가 같은 뜻으로 닿는 판). 역이관이 내는 SQLite 파일이 이 판이고, 빈 Postgres 원장은 `fd migrate --to ImportVersion`
-// 이 이 판까지만 깐다. 이 수가 store.SchemaVersion 과 같은지는 import_test.go 가 잰다. 받는 판은 이 하나가 아니라 범위다
+// ImportVersion 은 이관 · 대조가 아는 가장 높은 판이다. 두 엔진이 함께 오른 마지막 판이다(SQLite 의 마지막 판 = 기준선과
+// 그 위 Steps 가 같은 뜻으로 닿는 판). 빈 Postgres 원장은 `fd migrate --to ImportVersion` 이 이 판까지만 깐다. 이 수가 store.SchemaVersion 과 같은지는 import_test.go 가 잰다. 받는 판은 이 하나가 아니라 범위다
 // (Transferable).
 const ImportVersion = 22
 
-// ImportFloor 는 이관 · 역이관 · 대조가 받는 가장 낮은 판이다. ImportVersion 에서 아래로 인덱스만 더한 증분(IndexOnly)을 거슬러
+// ImportFloor 는 이관 · 대조가 받는 가장 낮은 판이다. ImportVersion 에서 아래로 인덱스만 더한 증분(IndexOnly)을 거슬러
 // 닿는 판이고, 기준선(BaselineVersion) 아래로는 내려가지 않는다 - Postgres 원장에는 그 아래 판이 없다.
 //
 // ★ 판 범위 규칙은 이것 하나다. 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 아래 판의 원장도 옮길 것(Tables)이 같고, 같은
@@ -64,7 +62,7 @@ func floorOf(steps []Step, top, base int) int {
 	return v
 }
 
-// Transferable 은 판 v 의 원장을 이관 · 역이관 · 대조가 받는가다(ImportFloor 이상 ImportVersion 이하). 순수 함수다.
+// Transferable 은 판 v 의 원장을 이관 · 대조가 받는가다(ImportFloor 이상 ImportVersion 이하). 순수 함수다.
 func Transferable(v int) bool { return v >= ImportFloor() && v <= ImportVersion }
 
 // Kind 는 칸이 기준선에서 갖는 타입이다. SQLite 는 칸 타입을 강제하지 않으므로 읽은 값이 이 타입으로 옮겨지는지를
@@ -120,7 +118,7 @@ type Column struct {
 	// 넘으면 넣기를 거절하는데, SQLite 는 상한이 없다. 그 인덱스의 키 칸에만 둔다(event_by_project_kind 의 project · kind,
 	// EventProjectMaxBytes). Postgres 가 **새로 받는** 값에만 잰다: 이관의 사전 검사(ImportCell)가 넘는 값을 FaultTooLong 으로
 	// 거절하고, Postgres 판올림은 그 인덱스를 만들기 전에 같은 상한으로 잰다(store 의 keyLimitGate), 새 행은 store 의 쓰기 관문이
-	// 막는다. 이미 원장에 있는 값을 맞대거나(대조) SQLite 로 내는(역이관) 길은 재지 않는다 - 원문 그대로 옮기고 맞댄다.
+	// 막는다. 이미 원장에 있는 값을 맞대는 대조는 재지 않는다 - 원문 그대로 맞댄다.
 	MaxBytes int
 }
 
@@ -331,8 +329,8 @@ const (
 	FaultKeyNull Fault = "기본키 NULL"
 	// FaultNull: NOT NULL 칸의 NULL.
 	FaultNull Fault = "NOT NULL 칸의 NULL"
-	// FaultNUL: 변환 없이 맞대는 값(SettledCell - 옮긴 대상, 역이관의 Postgres 원본, 역이관이 낸 SQLite 파일)의 글 칸에 NUL
-	// 바이트가 있다. Postgres 에서는 날 수 없고, 역이관이 낸 파일에 있으면 낸 뒤에 무엇이 넣은 것이다. 이관의 SQLite 원본에 든
+	// FaultNUL: 변환 없이 맞대는 값(SettledCell - 옮긴 Postgres 대상)의 글 칸에 NUL 바이트가 있다. Postgres 에서는 날 수
+	// 없다. 이관의 SQLite 원본에 든
 	// NUL 은 자유 글이면 바꿔 넣고(RewriteNUL) 식별자 칸이면 FaultIdentNUL 이다.
 	FaultNUL Fault = "NUL 바이트"
 	// FaultIdentNUL: 이관의 SQLite 원본에서 식별자 칸(Column.Identifier - 기본키 · UNIQUE · 다른 행을 가리키는 칸)의 NUL
@@ -353,7 +351,7 @@ const (
 	FaultJSON Fault = "깨진 JSON"
 	// FaultJSONSurrogate: JSON 문서의 글(키 포함)에 짝 없는 서로게이트 이스케이프(홀로 선 `\ud800`)가 있다. jsonb 는 그 문서를
 	// 거절하고, 디코드하면 U+FFFD 로 바뀌어 다른 두 글이 같아진다. 서버(json.Marshal)는 그렇게 쓰지 않는다. 이관의 사전 검사
-	// (Cell)에서만 난다 - SQLite 의 JSON 함수는 그 문서를 읽으므로 역이관 · 그 파일의 대조(SettledCell)는 원문 그대로 둔다.
+	// (Cell)에서만 난다 - 옮긴 대상의 대조(SettledCell)는 원문 그대로 둔다.
 	// 행 좌표에 그 글의 자리(JSON Pointer)를 싣는다(FaultLabel).
 	FaultJSONSurrogate Fault = "JSON 안의 짝 없는 서로게이트"
 	// FaultJSONKeyNUL: JSON 문서의 키(멤버 이름)에 든 U+0000(`\u0000`). 바꿔 넣지 않는다 - 키는 그 객체 안의 식별자라, 바꾼 키가
@@ -391,7 +389,7 @@ const (
 // 규칙으로 바꿔 넣은 값이면 바꾼 값과 그 갈래(Rewrite)를 낸다. 셋째 값과 둘째 값은 함께 차지 않는다.
 //
 // ★ 이관의 원본 훑기 · 옮기기(그 위의 ImportCell), `fd migrate verify` 의 원본 쪽이 이것 하나로 읽는다 - 옮긴 값과 대조가
-// 맞대는 원본 값이 같은 규칙을 지난다. 변환 없이 맞대는 쪽(옮긴 대상, 역이관의 원본, 역이관이 낸 파일)은 SettledCell 이다.
+// 맞대는 원본 값이 같은 규칙을 지난다. 변환 없이 맞대는 쪽(옮긴 대상)은 SettledCell 이다.
 //
 // ★ 값을 바꾸지 않고 옮기는 갈래 둘을 받는다: 글 칸에 든 BLOB(같은 바이트가 UTF-8 이면 글이다)과 bytea 칸에 든 TEXT.
 // 바이트가 그대로이고, 옮긴 값의 타입이 칸 타입이라 대상에서 읽은 값과 행 해시의 표지까지 같다. 바이트가 바뀌어야 하는
@@ -446,21 +444,17 @@ func convert(c Column, v any, text func(Column, string) (string, Fault, Rewrite)
 	return v, FaultStorage, ""
 }
 
-// SettledCell 은 변환 없이 맞대는 값 v 를 잰다: 옮긴 대상(이관 · 역이관의 커밋 전 대조, `fd migrate verify` 의 Postgres 쪽),
-// 역이관의 원본(Postgres), 역이관이 낸 SQLite 파일(`fd migrate verify --exported`)이다. 값을 바꾸지 않는다 - 셋째 값은 늘 비었다.
+// SettledCell 은 변환 없이 맞대는 값 v 를 잰다: 옮긴 Postgres 대상(이관의 커밋 전 대조, `fd migrate verify` 의 Postgres 쪽)이다.
+// 값을 바꾸지 않는다 - 셋째 값은 늘 비었다.
 // 거절은 어느 한쪽 엔진이 못 담거나 못 읽는 값뿐이다(settledText - 깨진 UTF-8, 깨진 JSON, 글 칸의 NUL 바이트)에 더해, 기본키 ·
 // NOT NULL 칸의 NULL 과 저장 갈래가 칸 타입과 다른 값(FaultStorage, Text → 글 · Int → 정수 · Bytes → BLOB 이어야 한다)이다.
 // 걸리면 값은 받은 그대로 돌려줘 행 해시의 표지도 원본과 갈린다.
 //
-// ★ 바꿔 넣기는 이관의 SQLite 원본만의 사정이다. 변환 없이 맞대는 쪽에 그 규칙을 걸면 두 쪽이 다른 값을 같다고 한다: 역이관이
-// 낸 파일에 넣은 NUL 이 Postgres 의 `\x00` 네 글자와 같아진다. 그래서 두 쪽을 다 원문 그대로 맞댄다.
-// ★ 이관이 jsonb 때문에 거는 규칙(JSON 글 · 키의 `\u0000`, 짝 없는 서로게이트)도 걸지 않는다. 두 엔진 다 글 칸이라 원문 그대로
-// 담고 SQLite 의 JSON 함수도 그 문서를 읽는다 - Postgres 판 서버가 쓴 그런 값(쓰기 길에 원장 칸 관문이 서기 전 판이 쓴 것) 하나에
-// 역이관(72시간 되돌리기)이 서면 안 된다.
-// 그 파일을 다시 Postgres 로 옮길 때 이관의 사전 검사가 그 행을 바꿔 넣거나 좌표와 함께 거절한다(인덱스 키 상한과 같은 자리다).
-// ★ Cell 이 받는 두 저장 갈래(글 칸의 BLOB, bytea 칸의 TEXT)도 원본의 사정이다 - SQLite 원본은 칸 타입을 강제하지 않아
-// 그렇게 쌓였을 수 있고, 바이트가 그대로라 옮겨도 된다. 대상에 다른 갈래로 남았으면 넣은 뒤에 무엇이 바꾼 것이다. 바이트가
-// 같아 지문으로는 안 갈리므로 여기서 잰다. SQLite 쪽의 자리다 - Postgres 는 엔진이 칸 타입을 강제해 늘 맞는다.
+// ★ 바꿔 넣기는 이관의 SQLite 원본만의 사정이다. 옮긴 대상의 값은 이미 바꿔 넣은 값이라 그 규칙을 다시 걸지 않는다 - 원문
+// 그대로 맞댄다. 이관이 jsonb 때문에 거는 규칙(JSON 글 · 키의 `\u0000`, 짝 없는 서로게이트)도 걸지 않는다.
+// ★ Cell 이 받는 두 저장 갈래(글 칸의 BLOB, bytea 칸의 TEXT)는 SQLite 원본의 사정이다 - 칸 타입을 강제하지 않아 그렇게
+// 쌓였을 수 있고, 바이트가 그대로라 옮겨도 된다. 저장 갈래 검사는 그 갈래가 대상에 남지 않았는지 잰다 - Postgres 는 엔진이
+// 칸 타입을 강제해 늘 맞는다.
 func SettledCell(c Column, v any) (any, Fault, Rewrite) {
 	out, f, _ := convert(c, v, settledText)
 	switch {
@@ -476,9 +470,8 @@ func SettledCell(c Column, v any) (any, Fault, Rewrite) {
 // (Column.MaxBytes)을 넘는 글이면 FaultTooLong 이다. 상한은 옮겨 넣을 바이트(바꿔 넣은 값)로 잰다. 이관의 사전 검사 · 옮기기가
 // 이것을 쓴다.
 //
-// ★ 상한은 Cell 에 두지 않는다. Cell 은 대조(verify)도 지나고 역이관(Postgres → SQLite)은 그 위의 SettledCell 을 지나는데, 그
-// 길의 값은 이미 원장에 있는 원문이다 - 상한에 걸려 그 길이 막히면 남는 처방이 감사 행을 자르는 것뿐이고, 그러면 두 원장이
-// 달라진다. Postgres 의 인덱스가 이미 받은 값(짧은 kind 옆의 2048 바이트 넘는 project)도 칸별 상한에는 걸린다.
+// ★ 상한은 Cell 에 두지 않는다. Cell 은 대조(verify)도 지나는데, 그 길의 값은 이미 두 원장에 있는 원문이다 - 상한에 걸려 그
+// 길이 막히면 남는 처방이 감사 행을 자르는 것뿐이고, 그러면 두 원장이 달라진다. Postgres 의 인덱스가 이미 받은 값(짧은 kind 옆의 2048 바이트 넘는 project)도 칸별 상한에는 걸린다.
 func ImportCell(c Column, v any) (any, Fault, Rewrite) {
 	out, f, rw := Cell(c, v)
 	if f != "" || c.MaxBytes == 0 {
@@ -682,20 +675,17 @@ func (t Table) DeclaredColumns(sqlite bool) []string {
 	return out
 }
 
-// InsertSQL 은 표에 rows 행을 한 문장으로 넣는 INSERT 다(`?` 자리표시, 행마다 칸 수만큼). 칸 이름은 SelectSQL 과 같다.
-//
-//   - Postgres(sqlite 가 거짓): identity 칸이 있으면 OVERRIDING SYSTEM VALUE 를 붙인다 - GENERATED ALWAYS 칸에 옛 번호를
-//     그대로 넣는 길은 그것뿐이다.
-//   - SQLite: Rowid 칸 자리에 rowid 를 넣는다 - item_after 의 seq 값이 그 행의 rowid 로 돌아온다(순서의 축이 값 그대로다).
-//     AUTOINCREMENT 표의 id 는 INTEGER PRIMARY KEY 라 넣은 값이 곧 rowid 다.
+// InsertSQL 은 Postgres 원장의 표에 rows 행을 한 문장으로 넣는 INSERT 다(`?` 자리표시, 행마다 칸 수만큼). 칸 이름은
+// Postgres 쪽 SelectSQL 과 같다. identity 칸이 있으면 OVERRIDING SYSTEM VALUE 를 붙인다 - GENERATED ALWAYS 칸에 옛 번호를
+// 그대로 넣는 길은 그것뿐이다.
 //
 // ★ OVERRIDING 구절이 이 함수 안에 있어서 서버 코드의 OVERRIDING 을 훑는 시험(TestServerCodeNeverOverridesIdentity)이 이
-// 함수를 부르는 자리를 못 본다. 부르는 자리는 원장 옮기기(store 의 copyTables - 이관과 역이관이 함께 쓴다) 하나여야 한다 -
-// import_test.go 의 TestInsertSQLIsCalledOnlyByTheImport 가 소스에서 잠근다.
-func (t Table) InsertSQL(rows int, sqlite bool) string {
+// 함수를 부르는 자리를 못 본다. 부르는 자리는 이관(store 의 copyTables) 하나여야 한다 - import_test.go 의
+// TestInsertSQLIsCalledOnlyByTheImport 가 소스에서 잠근다.
+func (t Table) InsertSQL(rows int) string {
 	var b strings.Builder
-	b.WriteString("INSERT INTO " + t.Name + " (" + strings.Join(t.columnNames(sqlite), ", ") + ")")
-	if _, ok := t.Identity(); ok && !sqlite {
+	b.WriteString("INSERT INTO " + t.Name + " (" + strings.Join(t.columnNames(false), ", ") + ")")
+	if _, ok := t.Identity(); ok {
 		b.WriteString(" OVERRIDING SYSTEM VALUE")
 	}
 	b.WriteString(" VALUES ")

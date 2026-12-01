@@ -221,7 +221,7 @@ func TestSelfcheckIsWiredIntoMain(t *testing.T) {
 
 // TestSelfcheckPassesAMigratedPostgresLedger 는 이전 실행기가 올린 Postgres 원장을 selfcheck 가 기동과 같은 판 재기로
 // 통과시키는지 잰다. --db 가 비면 FD_DB 를 잰다 - 감시기는 원장 자리를 늘 이 환경 변수로 넘기고, 접속 URL 은 argv 에 싣지 않는다
-// (selfcheckArgs). 출력에 그 원문이 없어야 한다.
+// (verifyWithSelfcheck). 출력에 그 원문이 없어야 한다.
 func TestSelfcheckPassesAMigratedPostgresLedger(t *testing.T) {
 	dsn := storetest.NewBare(t, "")
 	if err := store.Migrate(context.Background(), dsn, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {

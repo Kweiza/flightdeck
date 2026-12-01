@@ -659,7 +659,7 @@ func TestPGConstraintErrorsAreJudged(t *testing.T) {
 				}
 				return
 			}
-			if ce == nil || ce.Kind != c.kind || ce.State != c.state || ce.Constraint != c.constraint || ce.Code != 0 {
+			if ce == nil || ce.Kind != c.kind || ce.State != c.state || ce.Constraint != c.constraint {
 				t.Fatalf("ConflictError 가 다르다: %+v", ce)
 			}
 			if want := "code=" + c.state + "/" + c.constraint; !strings.Contains(ce.Error(), want) {

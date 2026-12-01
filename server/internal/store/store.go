@@ -1,13 +1,13 @@
-// Package store 는 flightdeck 의 저장 계층이다(SQLite, 그리고 옮겨 가는 Postgres).
+// Package store 는 flightdeck 의 저장 계층이다. 원장은 Postgres 이고, SQLite 원장은 이관 원본으로 읽기만 한다(importsqlite.go).
 //
-// 정본은 schema.sql(Postgres 는 pg/001_baseline.sql)이고 이 패키지는 그 위의 얇은 접근층이다.
+// 정본은 pg/001_baseline.sql 과 그 위 증분(pg.Steps)이고 이 패키지는 그 위의 얇은 접근층이다.
 // 엔진이 갈리는 자리는 engine.go(열기 · 트랜잭션 시작 · 자리표시)와 constraint.go(오류 번역)뿐이다. 스키마의 제약이
 // 실제로 났던 사고를 막으므로, 여기서 **제약을 미리 흉내 내 판정하지 않는다** —
 // 예를 들어 자원 배타는 부분 유니크 인덱스가 지키고, 이 코드는 그 위반을 받아
 // 점유자를 담은 오류로 옮길 뿐이다. 앱에서 먼저 조회해 판정하면 그 사이에 남이 잡는다.
 //
 // 판정이 필요한 자리는 전부 **순수 함수**로 빼고 시험이 그 함수를 직접 부른다
-// (PlanMigration·UpgradeSteps·JudgeClaim·JudgeConstraintCode·ValidateSnapshot·
+// (PlanMigration·UpgradeSteps·JudgeClaim·JudgeSQLState·ValidateSnapshot·
 // ValidateHolder·ValidateFinish·ValidateIdemRecord).
 // 판정이 함수 본문에 흩어지면 시험이 그 로직의 사본을 단정하게 되고, 그러면 변이가 조용히 샌다.
 // 그리고 다중 조건은 불리언이 아니라 **사유**를 돌려준다 — 사유가 없으면
@@ -17,13 +17,10 @@ package store
 import (
 	"context"
 	"database/sql"
-	_ "embed"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,84 +31,9 @@ import (
 	"github.com/kweiza/flightdeck/internal/store/pg"
 )
 
-//go:embed schema.sql
-var schemaSQL string
-
-//go:embed migrations/002_idempotency.sql
-var migration002 string
-
-//go:embed migrations/003_landing_queue.sql
-var migration003 string
-
-//go:embed migrations/004_pick_bundle.sql
-var migrationPickBundle string
-
-//go:embed migrations/005_footprint_absolute_backfill.sql
-var migrationFootprintPurge string
-
-//go:embed migrations/006_footprint_worktree_prefix_backfill.sql
-var migrationWorktreePrefixPurge string
-
-//go:embed migrations/007_project_view_axis.sql
-var migrationProjectViewAxis string
-
-//go:embed migrations/008_resource_queue.sql
-var migrationResourceQueue string
-
-//go:embed migrations/009_judgment_link_target_project.sql
-var migrationLinkTargetProject string
-
-//go:embed migrations/010_retire_item_dependents.sql
-var migrationRetireItemDependents string
-
-//go:embed migrations/011_drop_item_dependents.sql
-var migrationDropItemDependents string
-
-//go:embed migrations/012_recover_swallowed_judgment_links.sql
-var migrationRecoverSwallowedLinks string
-
-//go:embed migrations/013_session_harness.sql
-var migrationSessionHarness string
-
-//go:embed migrations/014_workspace_members.sql
-var migrationWorkspaceMembers string
-
-//go:embed migrations/015_item_after_dep_project.sql
-var migrationItemAfterDepProject string
-
-//go:embed migrations/016_item_revision.sql
-var migrationItemRevision string
-
-//go:embed migrations/017_item_revision_follows_move.sql
-var migrationItemRevisionFollowsMove string
-
-//go:embed migrations/018_session_inbox.sql
-var migrationSessionInbox string
-
-//go:embed migrations/019_event_by_project_kind.sql
-var migrationEventByProjectKind string
-
-//go:embed migrations/020_accounts.sql
-var migrationAccounts string
-
-//go:embed migrations/021_password_reset.sql
-var migrationPasswordReset string
-
-//go:embed migrations/022_item_assignee.sql
-var migrationItemAssignee string
-
-// SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. 두 엔진이 같은 수를 쓴다(SQLite 는 migrations, Postgres 는
-// 기준선 위 pgMigrations 로 닿는다).
+// SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
 const SchemaVersion = 22
-
-// BaseSchemaVersion 은 schema.sql 하나가 만드는 버전이다.
-//
-// ★ 빈 DB 도 "schema.sql → 증분 전부"를 거쳐 올라간다. 신규 DB 를 위해 schema.sql 에
-// 같은 표를 한 번 더 적으면 그 표의 정의가 두 벌이 되고, 두 벌은 반드시 표류한다 —
-// 그때 신규 설치와 업그레이드가 **다른 모양의 DB** 를 갖게 되는데 그 차이는
-// 문제가 터지기 전까지 아무 데도 안 보인다. 정의는 한 자리에만 둔다.
-const BaseSchemaVersion = 1
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -124,42 +46,12 @@ type Migration struct {
 	base bool
 }
 
-// migrations 는 BaseSchemaVersion 위에 순서대로 얹는 증분 전부다.
-//
-// ★ 트랜잭션 안에서 돌 수 있어야 한다 — PRAGMA journal_mode 같은 문을 넣으면 안 된다.
-// (schema.sql 은 그것 때문에 트랜잭션 밖에서 돈다.)
-var migrations = []Migration{
-	{To: 2, Name: "멱등 기록을 DB 로", SQL: migration002},
-	{To: 3, Name: "랜딩 순서 큐", SQL: migration003},
-	{To: 4, Name: "pick_eval 이 묶음을 담는다", SQL: migrationPickBundle},
-	{To: 5, Name: "절대경로 발자국을 지운다", SQL: migrationFootprintPurge},
-	{To: 6, Name: "워크트리 접두 발자국을 지운다", SQL: migrationWorktreePrefixPurge},
-	{To: 7, Name: "프로젝트에 핀·보관 축", SQL: migrationProjectViewAxis},
-	{To: 8, Name: "줄 행이 자원 집합을 갖는다", SQL: migrationResourceQueue},
-	{To: 9, Name: "판단 링크가 대상 프로젝트를 싣는다", SQL: migrationLinkTargetProject},
-	{To: 10, Name: "죽은 역인덱스의 값을 비운다", SQL: migrationRetireItemDependents},
-	{To: 11, Name: "죽은 표 item_dependents 를 걷는다", SQL: migrationDropItemDependents},
-	{To: 12, Name: "삼킴으로 죽은 판단 링크 21행을 되살린다", SQL: migrationRecoverSwallowedLinks},
-	{To: 13, Name: "세션이 하네스를 싣는다", SQL: migrationSessionHarness},
-	{To: 14, Name: "루트가 멤버 프로젝트 명부를 갖는다", SQL: migrationWorkspaceMembers},
-	{To: 15, Name: "선행이 프로젝트를 넘는다", SQL: migrationItemAfterDepProject},
-	{To: 16, Name: "항목 본문의 개정 이력 표를 만든다", SQL: migrationItemRevision},
-	{To: 17, Name: "개정 이력이 항목을 따라 옮겨 간다", SQL: migrationItemRevisionFollowsMove},
-	{To: 18, Name: "세션이 받는 곳(inbox 소켓)을 싣는다", SQL: migrationSessionInbox},
-	{To: 19, Name: "event 를 (project, kind, id) 로 찾는다", SQL: migrationEventByProjectKind},
-	{To: 20, Name: "계정 · 기기 토큰 · 행위자 칸, 옛 행을 소유자 계정에 귀속", SQL: migrationAccounts},
-	{To: 21, Name: "암호 재설정 링크 표", SQL: migrationPasswordReset},
-	{To: 22, Name: "항목 담당자 · 띄운 세션 칸, 사람 차례에는 담당자", SQL: migrationItemAssignee},
-}
-
 // pgBaseline 은 빈 Postgres DB 에 까는 기준선 단이다. 준비(초사용자) · 기준선(소유 역할) · 판 행이 한 트랜잭션이다 -
-// 도중에 끊기면 통째로 되감겨 빈 DB 로 남는다. SQLite 처럼 schema.sql(1판) 위에 증분 17개를 다시 얹지 않는다:
-// 기준선이 SQLite 18판을 접어 넣은 것이다(pg/schema.go).
+// 도중에 끊기면 통째로 되감겨 빈 DB 로 남는다. 기준선은 SQLite 18판을 접어 넣은 것이다(pg/schema.go).
 var pgBaseline = Migration{To: pg.BaselineVersion, Name: "Postgres 기준선(준비 · 표 · 권한)", SQL: pg.Fresh(), base: true}
 
 // pgMigrations 는 Postgres 기준선 위에 순서대로 얹는 증분이다. 목록의 정본은 pg.Steps 다 - 시험 원판(storetest)이 같은
 // 목록을 싣는다(store 를 import 못 하므로 목록이 pg 에 산다). 한 단이 한 트랜잭션이고 소유 역할로 돈다(engine.stepRole).
-// SQLite 에 오르는 증분은 같은 판 번호로 여기에도 실린다(pg/schema.go 머리말, schema_table_count_test.go 가 잰다).
 var pgMigrations = pgStepMigrations(pg.Steps)
 
 // pgStepMigrations 는 pg 의 증분 목록을 이전 실행기의 단으로 옮긴다. 순수 함수다.
@@ -196,20 +88,12 @@ type Reader interface {
 	QueryRowContext(ctx context.Context, q string, args ...any) *row
 }
 
-// catalogReader 는 엔진을 아는 읽기 면이다 - 판 재기(readMigrationState)처럼 엔진마다 문장이 다른 읽기가 받는다. dbtx 와
-// 실행기 세션이 만족하고, ReadTx 의 Reader 는 onEngine 으로 엔진을 붙여 준다.
+// catalogReader 는 엔진을 아는 읽기 면이다 - 판 재기(readMigrationState)처럼 엔진마다 문장이 다른 읽기가 받는다(이관 원본
+// SQLite · 원장 Postgres). dbtx 와 실행기 세션이 만족한다.
 type catalogReader interface {
 	Reader
 	dialect() engine
 }
-
-// onEngine 은 Reader 에 그 원장의 엔진을 붙인다(catalogReader). 원장 옮기기가 원본 스냅숏(ReadTx) 안에서 판을 잴 때 쓴다.
-type onEngine struct {
-	Reader
-	eng engine
-}
-
-func (r onEngine) dialect() engine { return r.eng }
 
 // dbtx 는 단발 핸들(conn)과 트랜잭션(txConn)이 함께 만족하는 최소 면이다.
 // 질의 구현을 한 벌로 두기 위한 것이다 — 두 벌이 되면 트랜잭션 경로와 단발 경로가 표류한다.
@@ -237,35 +121,18 @@ type Store struct {
 
 // Tx 는 진행 중인 쓰기 트랜잭션이다.
 //
-// ★ **직렬성: DB 전체에서 쓰기 트랜잭션 하나씩이다.** 두 엔진이 같은 뜻을 다른 수단으로 세운다(engine.go 의 begin).
+// ★ **직렬성: DB 전체에서 쓰기 트랜잭션 하나씩이다**(engine.go 의 begin). READ COMMITTED 로 열고 첫 문장으로 전역
+// 트랜잭션 advisory 잠금(globalLockKey)을 잡는다. 잠금은 커밋 · 롤백과 함께 풀린다. 잠금을 받은 뒤의 문장마다 새 스냅숏이라
+// 앞 쓰기의 커밋이 보인다 - 그래서 「미선점 확인 → 삽입 사이에 창이 없다」 같은 클로저들의 정당화가 옛 SQLite 판(BEGIN
+// IMMEDIATE)과 같이 선다. 잠금 대기 상한은 연결의 lock_timeout(lockTimeout)이다. 재시도는 없다.
 //
-//   - Postgres: READ COMMITTED 로 열고 첫 문장으로 전역 트랜잭션 advisory 잠금(globalLockKey)을 잡는다.
-//     잠금은 커밋 · 롤백과 함께 풀린다. 잠금을 받은 뒤의 문장마다 새 스냅숏이라 앞 쓰기의 커밋이 보인다 -
-//     그래서 「미선점 확인 → 삽입 사이에 창이 없다」 같은 클로저들의 정당화가 SQLite 때와 같이 선다.
-//     잠금 대기 상한은 연결의 lock_timeout(lockTimeout)이다. 재시도는 없다.
-//   - SQLite: DSN 의 `_txlock=immediate` 로 **BEGIN IMMEDIATE** 가 곧 전역 쓰기 잠금이다. 아래는 그 판의 근거다.
-//
-// ★ **오류의 뜻은 엔진마다 다르다.** SQLite 는 실패한 문장만 되돌리고 트랜잭션은 산다. Postgres 는 한 문장이
-// 실패하면 트랜잭션 전체를 버리고(25P02) 뒤 문장과 커밋이 다 실패한다. 클로저 안에서 DB 오류를 받고 이어 가면
-// Postgres 에서 그 트랜잭션은 커밋되지 않는다 - runTx 가 그것을 TxFault(FaultAborted)로 낸다.
+// ★ **오류의 뜻.** 한 문장이 실패하면 Postgres 는 트랜잭션 전체를 버리고(25P02) 뒤 문장과 커밋이 다 실패한다. 클로저 안에서
+// DB 오류를 받고 이어 가면 그 트랜잭션은 커밋되지 않는다 - runTx 가 그것을 TxFault(FaultAborted)로 낸다.
 // 오류를 받고 이어 가야 하는 자리는 둘 중 하나로 쓴다(savepoint_guard_test.go 가 소스로 잠근다):
 //   - 오류 자체를 안 만든다: 흡수할 것이 그 문장의 유니크 충돌 하나뿐이면 `INSERT … ON CONFLICT DO NOTHING RETURNING`(insertUnlessTaken).
 //   - 오류를 저장점 안에 가둔다: 흡수할 오류가 남의 메서드 안에서 나거나 종류를 가려 받아야 하면 Savepoint.
 //
-// 이 아래는 SQLite 판의 근거다.
-//
-// 무엇을 사는가를 정확히 적는다. **배타 자체는 이것과 무관하다** — 두 트랜잭션이 같은 것을
-// 쓰려 하면 SQLite 가 어느 모드에서든 하나를 거절하므로, 이중 선점은 deferred 에서도 안 난다.
-// immediate 가 사는 것은 **신뢰성**이다: deferred 는 읽기 스냅숏을 잡은 뒤 남이 커밋하면
-// 쓰기 승격이 SQLITE_BUSY 로 즉시 실패하고(스냅숏 충돌이라 busy_timeout 이 안 듣는다),
-// 그러면 정상 요청이 "database is locked" 로 사용자에게 올라간다.
-// BEGIN 시점에 쓰기 잠금을 잡으면 그 승격 자체가 사라지고 대기가 busy_timeout 안에서 줄을 선다.
-//
-// 실측: 읽고 나서 쓰는 트랜잭션 24개를 동시에 돌리면 deferred 는 19~21개가 죽고 immediate 는
-// 0개가 죽는다(TestTxSurvivesReadThenWriteContention 이 그 축을 동작으로 본다).
-//
-// 대가: 읽기 전용 작업도 이 함수를 거치면 쓰기 잠금을 잡아 서로 직렬화된다.
-// 그래서 **읽기는 Tx 를 안 거치고** Store 의 조회 메서드가 s.db 로 바로 질의한다(WAL 이라 안 막힌다).
+// 읽기 전용 작업은 Tx 를 안 거친다 - 거치면 전역 잠금을 잡아 서로 직렬화된다. Store 의 조회 메서드가 s.db 로 바로 질의하고,
 // 여러 질의가 한 시점을 봐야 하는 읽기는 ReadTx 다.
 //
 // 중첩 트랜잭션은 지원하지 않는다. 트랜잭션 안의 저장점(Savepoint)은 오류를 가두는 데만 쓴다.
@@ -446,90 +313,32 @@ func Open(path string) (*Store, error) {
 
 // OpenWithLogger 는 Open 에 로거를 주입한다.
 //
-// path 가 Postgres 접속 URL(postgres://…)이면 Postgres 원장에 붙은 뒤 판 재기(planOpen)를 지나야 연다 - 판이 이
-// 바이너리와 같고 DB 로케일이 관문을 지나야 한다(기동 검사). 아니면 SQLite 파일이고, 붙기 전에 잰다(아래 ★).
-// 가르는 것은 ParseTarget 이다.
+// path 는 Postgres 접속 URL(postgres://…)이다. 원장에 붙은 뒤 판 재기(planOpen)를 지나야 연다 - 판이 이 바이너리와
+// 같고 DB 로케일이 관문을 지나야 한다(기동 검사). 접속 URL 이 아니면(SQLite 파일) 붙기 전에 선다(SQLiteLedgerRefusal) -
+// sql.Open 은 없는 파일을 **만든다**. 가르는 것은 ParseTarget 이다.
 func OpenWithLogger(path string, log *slog.Logger) (*Store, error) {
 	if log == nil {
 		log = slog.Default()
 	}
 	t := ParseTarget(path)
-	if t.Postgres() {
-		s, err := openPG(t, log, lockTimeout)
-		if err != nil {
-			return nil, err
-		}
-		plan, err := planOpen(context.Background(), s.db)
-		switch {
-		case err != nil:
-			err = fmt.Errorf("DB 상태를 재지 못했다(%s): %w - %s", s.path, err, migrateHint(t))
-		case plan.Action != MigrateNone:
-			err = openRefusal(plan, t)
-		}
-		if err != nil {
-			s.Close()
-			return nil, err
-		}
-		return s, nil
+	if !t.Postgres() {
+		return nil, SQLiteLedgerRefusal(path)
 	}
-	// ★ **재기가 sql.Open 보다 앞에 선다.** sql.Open 은 없는 파일을 **만들기** 때문에,
-	//   뒤에 두면 빈 DB 를 하나 만들어 놓고 "빈 DB 다" 라고 거절하게 되고 그 파일이 다음
-	//   재기에는 "있는 DB" 로 보인다. ProbeMigration 머리말이 같은 함정을 적어 뒀다.
-	//
-	// ★ 여기서 적용하지 않는 근거는 store.go 마이그레이션 절에 있다 — 옛 판단("적용을 떼면
-	//   fail-open 훅이 안 올라간 DB 를 만난다")의 전제가 전수 실측에서 거짓이었다.
-	plan, perr := ProbeMigration(context.Background(), path)
-	if perr != nil {
-		return nil, fmt.Errorf("DB 상태를 재지 못했다(path=%q): %w — %s", clip(path, 200), perr, migrateHint(t))
-	}
-	if plan.Action != MigrateNone {
-		return nil, openRefusal(plan, t)
-	}
-
-	return openRaw(path, log)
-}
-
-// openRaw 는 재기 없이 DB 를 연다. **Open 과 Migrate 가 나눠 쓰는 본체다.**
-//
-// ★ 이것이 따로 있어야 하는 이유: Migrate 는 정의상 "스키마가 안 맞는 DB" 를 열어야 하는데,
-// Open 은 바로 그것을 거절한다. 한 함수로 두면 적용 경로가 자기 관문에 막힌다.
-//
-// ★ **패키지 밖으로 내보내지 않는다.** 이 문은 관문을 지나지 않으므로, 밖에서 부를 수 있으면
-// 적용을 기동에서 분리한 의미가 없어진다 — 누구든 이것으로 열고 스키마를 만질 수 있다.
-//
-// SQLite 파일만 연다. Postgres 는 OpenWithLogger · MigrateWith 가 openPG 로 가른다.
-//
-// ★ 이관 표지가 있는 원장(Postgres 로 옮겼다)은 열지 않는다(movedRefusal). sql.Open 이 없는 파일을 **만들기** 때문에 이 문이
-// 판올림(Migrate)이 빈 원장을 새로 만드는 유일한 자리다 - 덮개 파일을 빼고 띄운 compose 가 여기서 선다.
-func openRaw(path string, log *slog.Logger) (*Store, error) {
-	if log == nil {
-		log = slog.Default()
-	}
-	if err := movedRefusal(path); err != nil {
+	s, err := openPG(t, log, lockTimeout)
+	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn(path))
+	// ★ 여기서 적용하지 않는 근거는 store.go 마이그레이션 절에 있다 — 옛 판단("적용을 떼면
+	//   fail-open 훅이 안 올라간 DB 를 만난다")의 전제가 전수 실측에서 거짓이었다.
+	plan, err := planOpen(context.Background(), s.db)
+	switch {
+	case err != nil:
+		err = fmt.Errorf("DB 상태를 재지 못했다(%s): %w - %s", s.path, err, migrateHint)
+	case plan.Action != MigrateNone:
+		err = openRefusal(plan)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("sqlite 열기 실패(path=%q): %w", path, err)
-	}
-	// 동시 커넥션 상한. WAL 이라 읽기는 서로 막지 않고, 쓰기는 immediate 트랜잭션이
-	// busy_timeout 안에서 줄을 선다. 무제한으로 두면 파일 핸들만 늘고 이득이 없다.
-	db.SetMaxOpenConns(8)
-	db.SetMaxIdleConns(8)
-
-	if err := db.PingContext(context.Background()); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("sqlite 접속 실패(path=%q): %w", path, err)
-	}
-
-	s := &Store{db: &conn{raw: db, eng: engineSQLite}, path: path, log: log}
-
-	// ★ DSN pragma 가 실제로 먹었는지 되읽어 확인한다.
-	//   드라이버는 **모르는 pragma 이름을 조용히 무시한다**(실물로 확인: `_pragma=nonsense(1)` 이
-	//   오류 없이 열린다). 그래서 "DSN 에 적었다"는 것은 "걸렸다"의 근거가 못 된다.
-	//   foreign_keys 가 안 걸린 채로 도는 것은 FK 위반이 조용히 통과하는 최악의 경로다.
-	if err := s.verifyPragmas(context.Background(), wantPragmas); err != nil {
-		db.Close()
+		s.Close()
 		return nil, err
 	}
 	return s, nil
@@ -537,55 +346,36 @@ func openRaw(path string, log *slog.Logger) (*Store, error) {
 
 // migrateHint 는 적용이 기동에서 분리됐다는 사실과 **다음에 칠 것**을 낸다. 순수 함수다.
 //
-// ★ RollbackHint 와 같은 규율이다: 절차가 실패한 그 자리에 다음 수가 있어야 한다.
+// ★ rollbackHint 와 같은 규율이다: 절차가 실패한 그 자리에 다음 수가 있어야 한다.
 // 이 문구가 없으면 거절은 "안 뜬다" 로만 보이고, 그 상태에서 운영자가 할 수 있는 것은
 // 같은 바이너리를 다시 띄우는 것뿐이다 — 그것이 §7 이 크래시루프라 부른 모양이다.
 //
-// Postgres 원장이면 `--db` 에 실을 것이 없다 - 표시값(pgShown)은 접속 URL 이 아니고, 원문은 비밀번호를 품는다. 접속 계정은
-// 서버 계정(앱 역할)이 아니라 초사용자나 소유 역할이어야 한다 - 증분은 소유 역할로 돌고(engine.stepRole), 빈 DB 의 준비는
-// 역할을 만든다.
-func migrateHint(t Target) string {
-	if t.Postgres() {
-		return "적용은 기동에서 분리돼 있다(설계 §7 ①) - 같은 원장에 초사용자나 소유 역할(" + pg.OwnerRole +
-			")로 접속해 `fd migrate` 를 먼저 돌려라"
-	}
-	return fmt.Sprintf("적용은 기동에서 분리돼 있다(설계 §7 ①) - `fd migrate --db %s` 를 먼저 돌려라", clip(t.Shown(), 200))
-}
+// `--db` 에 실을 것이 없다 - 표시값(pgShown)은 접속 URL 이 아니고, 원문은 비밀번호를 품는다. 접속 계정은 서버 계정(앱
+// 역할)이 아니라 초사용자나 소유 역할이어야 한다 - 증분은 소유 역할로 돌고(engine.stepRole), 빈 DB 의 준비는 역할을 만든다.
+const migrateHint = "적용은 기동에서 분리돼 있다(설계 §7 ①) - 같은 원장에 초사용자나 소유 역할(" + pg.OwnerRole +
+	")로 접속해 `fd migrate` 를 먼저 돌려라"
 
 // openRefusal 은 Open 이 적용 없이 거절할 때의 사유다. 순수 함수다.
 //
 // ★ MigrateReject 를 가르는 이유: 그 갈래는 `fd migrate` 로 못 고친다(DB 가 이 바이너리보다
 // 높거나 flightdeck 의 DB 가 아니다). 거기에 같은 처방을 붙이면 운영자가 고칠 수 없는 것을
 // 고치려 들고, 그 시도가 다음 판올림 대상을 한 번 더 만진다.
-func openRefusal(plan MigrationPlan, t Target) error {
+func openRefusal(plan MigrationPlan) error {
 	if plan.Action == MigrateNone {
 		return nil
 	}
 	if plan.Action == MigrateReject {
 		return fmt.Errorf("이 바이너리는 이 DB 를 아예 열지 않는다(스키마도 안 바꾼다): %s", plan.Reason)
 	}
-	return fmt.Errorf("스키마가 이 바이너리와 안 맞는다(%s): %s — %s", plan.Action, plan.Reason, migrateHint(t))
+	return fmt.Errorf("스키마가 이 바이너리와 안 맞는다(%s): %s — %s", plan.Action, plan.Reason, migrateHint)
 }
 
-// OpenRefusal 은 기동(OpenWithLogger)이 계획 plan 의 원장 path 를 거절할 사유다. none 이면 nil 이다. fd selfcheck 가 기동과
-// 같은 판정 · 같은 처방을 내려고 쓴다 - 거절 갈래(reject)와 `fd migrate` 로 고칠 갈래(apply · upgrade)의 문구가 한 벌이다.
-func OpenRefusal(plan MigrationPlan, path string) error { return openRefusal(plan, ParseTarget(path)) }
+// OpenRefusal 은 기동(OpenWithLogger)이 계획 plan 의 원장을 거절할 사유다. none 이면 nil 이다. fd selfcheck 가 기동과 같은
+// 판정 · 같은 처방을 내려고 쓴다 - 거절 갈래(reject)와 `fd migrate` 로 고칠 갈래(apply · upgrade)의 문구가 한 벌이다.
+func OpenRefusal(plan MigrationPlan) error { return openRefusal(plan) }
 
-// dsn 은 접속 문자열을 만든다.
-//
-// busy_timeout 은 잠금 대기 상한(lockTimeout, 스키마 주석 §2 의 `busy_timeout=5000`)이고,
-// _txlock=immediate 는 Tx 주석의 실측 근거로 건다.
-func dsn(path string) string {
-	q := url.Values{}
-	q.Add("_pragma", "busy_timeout("+busyTimeoutMS+")")
-	q.Add("_pragma", "foreign_keys(1)")
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Set("_txlock", "immediate")
-	return sqliteURI(path, q)
-}
-
-// sqliteURI 는 SQLite 파일 path 를 q 와 함께 여는 URI 접속 문자열(file:<경로>?<q>)이다. 기본 dsn · 원장 읽기(ledgerDSN) ·
-// 이관 원본(importSourceDSN)이 이 하나로 짓는다.
+// sqliteURI 는 SQLite 파일 path 를 q 와 함께 여는 URI 접속 문자열(file:<경로>?<q>)이다. 읽기만 하는 두 길(이관 원본
+// importSourceDSN · 판 재기 probeDSN)이 이 하나로 짓는다.
 //
 // ★ 경로의 %, ?, # 를 인코딩한다. 드라이버는 file: 접속 문자열을 URI 로 열고(SQLITE_OPEN_URI), SQLite 는 URI 경로의 %XX 를
 // 풀고 ? 와 # 에서 경로를 끊는다. 그대로 두면 `fd%20copy.db` 가 `fd copy.db` 를 열고(없으면 만든다), `a#b.db` 가 `a` 를
@@ -596,33 +386,23 @@ func sqliteURI(path string, q url.Values) string {
 
 var sqlitePath = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23")
 
-// busyTimeoutMS 는 SQLite 의 busy_timeout pragma 값(밀리초)이다. Postgres 의 lock_timeout 과 같은 상한이다.
+// busyTimeoutMS 는 이관 원본을 읽는 SQLite 연결의 busy_timeout pragma 값(밀리초)이다. 원장(Postgres)의 lock_timeout 과 같은 상한이다.
 var busyTimeoutMS = millis(lockTimeout)
 
-// wantPragmas 는 기본 DSN(dsn)이 요청한 pragma 와 기대값이다.
-var wantPragmas = map[string]string{
-	"busy_timeout": busyTimeoutMS,
-	"foreign_keys": "1",
-	"journal_mode": "wal",
-}
-
-// ledgerWantPragmas 는 원장 DSN(ledgerDSN)이 요청한 pragma 와 기대값이다.
+// ledgerWantPragmas 는 이관 원본 DSN(importSourceDSN · ledgerQuery)이 요청한 pragma 와 기대값이다.
 //
-// ★ journal_mode 가 없는 것이 요점이다. ledgerDSN 은 그것을 **일부러 요청하지 않는다**
+// ★ journal_mode 가 없는 것이 요점이다. ledgerQuery 는 그것을 **일부러 요청하지 않는다**
 // (파일을 바꿀 수 있는 유일한 pragma 라서다). 요청하지 않은 것을 되읽어 요구하면,
 // 롤백저널 DB 마다 원인과 무관한 진단이 나온다 —
 // "DSN pragma 가 실제로 걸리지 않았다: journal_mode=delete(기대 wal)".
 // 그 문구는 DSN 문법을 의심하라고 말하는데 DSN 은 애초에 결백하다. 거짓 진단이다.
 //
-// 이 갈래가 없던 동안은 ProbeMigration 이 두 줄 위에서 파일을 WAL 로 바꿔 준 덕에
+// 이 갈래가 없던 동안은 옛 SQLite 원장 판의 ProbeMigration 이 파일을 WAL 로 바꿔 준 덕에
 // 이 요구가 **우연히** 통과하고 있었다. 그 우연이 곧 결함이었다.
 var ledgerWantPragmas = map[string]string{
 	"busy_timeout": busyTimeoutMS,
 	"foreign_keys": "1",
 }
-
-// CheckPragmas 는 되읽은 pragma 값들이 기본 DSN 의 기대와 맞는지 판정한다.
-func CheckPragmas(got map[string]string) error { return CheckPragmasAgainst(wantPragmas, got) }
 
 // CheckPragmasAgainst 는 되읽은 pragma 값들이 want 와 맞는지 판정한다.
 //
@@ -778,7 +558,7 @@ func (o *ObsTx) Ctx() context.Context { return o.ctx }
 
 // ObsTx 는 관측 적재 트랜잭션이다. 전역 잠금이 아니라 (기기, 저장소) 잠금을 잡는다 - 관측은 기기 × 저장소마다
 // 잦게 오고, 관측 표 사이에는 선점 · 레인 같은 배타 불변식이 없어 업무 쓰기와 한 줄로 설 까닭이 없다.
-// 같은 (기기, 저장소) 끼리만 한 줄로 선다. SQLite 에서는 Tx 와 같다(BEGIN IMMEDIATE 가 전역이다).
+// 같은 (기기, 저장소) 끼리만 한 줄로 선다.
 func (s *Store) ObsTx(ctx context.Context, device, repo string, fn func(*ObsTx) error) error {
 	return s.runTx(ctx, txSpec{kind: txObs, device: device, repo: repo}, func(tx *txConn) error {
 		return fn(&ObsTx{tx: tx, ctx: ctx})
@@ -862,9 +642,9 @@ func (s *Store) ReadTx(ctx context.Context, fn func(Reader) error) error {
 //
 // **8초는 잰 값이 아니라 부등식 둘이 가둔 값이다. 양끝이 둘 다 이 저장소의 상수다.**
 //
-// busy_timeout(5s) < DeferredFlushBudget(8s) < api.ShutdownGrace(10s)
+// lockTimeout(5s) < DeferredFlushBudget(8s) < api.ShutdownGrace(10s)
 //
-// 아래쪽 5초는 SQLite 가 잠금 하나를 기다리는 최댓값이다(dsn 의 busy_timeout).
+// 아래쪽 5초는 쓰기 하나가 잠금을 기다리는 최댓값이다(연결의 lock_timeout).
 // 예산이 그보다 작거나 같으면 정상적으로 줄 선 쓰기를 예산이 먼저 자른다 —
 // 고치려던 유실을 다른 사유로 다시 만드는 것이다.
 // 위쪽 10초는 종료 유예다(api.ShutdownGrace). 그 유예를 넘긴 인플라이트는 끊기고
@@ -947,8 +727,8 @@ func (t *Tx) Ctx() context.Context { return t.ctx }
 //	① 마이그레이션을 **별도 one-shot 으로 분리** — compose.yaml 의 migrate 서비스가
 //	   `fd migrate` 를 돌고, 서버는 service_completed_successfully 로 그것이 성공으로
 //	   끝난 뒤에만 뜬다. 이 파일의 Open 은 **어떤 적용도 하지 않는다.**
-//	② 기동 전 DB 백업 — PlanMigration 이 판정하고 VACUUM INTO 로 뜬다.
-//	③ 롤백 명령 — `fd migrate --rollback` 이 <db>.bak-* 중 최신(이 원장의 온전한 사본일 때만)으로 되돌린다.
+//	② 기동 전 DB 백업 — PlanMigration 이 판정하고 판올림 전 덤프(pg_dump -Fc)를 뜬다(backupPG).
+//	③ 롤백 명령 — `fd migrate --rollback` 이 판올림 전 덤프 중 최신으로 되돌린다(rollbackPG).
 //	   인덱스만 더한 판은 `fd migrate --to N` 이 기록을 잃지 않고 내린다(DownSteps).
 //
 // **적용을 기동에 남겼던 옛 판단과 그것이 뒤집힌 경위.** 근거는 한 문장이었다: "적용을 떼면
@@ -976,7 +756,7 @@ func (t *Tx) Ctx() context.Context { return t.ctx }
 // neverExempt 라 그 예외로도 못 연다 — 그 셋을 "다른 시험이 본다" 고 적어 뒀던 것이
 // 실측으로 거짓이었기 때문이다(지목된 두 시험이 DROP TABLE 을 둘 다 통과시켰다).
 //
-// **그 조건은 2026-08-23 에 충족됐고 처방이 이행됐다.** RollbackHint 는 이제 문구로 자리를
+// **그 조건은 2026-08-23 에 충족됐고 처방이 이행됐다.** rollbackHint 는 이제 문구로 자리를
 // 메우는 것이 아니라 **실제 명령을 가리킨다** — 절차가 실패한 그 자리에 수단이 있어야
 // 한다는 규율은 그대로이고, 가리키는 곳만 바뀌었다.
 //
@@ -1007,21 +787,14 @@ type MigrateOptions struct {
 	// Target 은 이 판까지만 올린다. 0 이면 SchemaVersion 이다.
 	Target int
 	// BackupDir 은 Postgres 원장의 판올림 전 덤프(pg_dump -Fc) 자리다. 기존 데이터 위에 증분을 얹는데 비어 있으면
-	// 거절한다 - 덤프 없이 판을 올리지 않는다(dumpPG). SQLite 는 안 쓴다(사본이 원장 옆에 뜬다).
+	// 거절한다 - 덤프 없이 판을 올리지 않는다(dumpPG).
 	BackupDir string
 	// DumpTimeout 은 Postgres 판올림 전 덤프 한 번의 기한이다(FD_DUMP_TIMEOUT). 0 이면 DefaultDumpTimeout 이다. 같은 값이
-	// 스냅숏 트랜잭션의 서버 상한과 pg_dump 자식의 문맥에 걸린다(snapshotTxLimits · backupPG). SQLite 는 안 쓴다.
+	// 스냅숏 트랜잭션의 서버 상한과 pg_dump 자식의 문맥에 걸린다(snapshotTxLimits · backupPG).
 	DumpTimeout time.Duration
-	// Moved 는 이 환경의 SQLite 원장 자리다. Postgres 원장의 되돌리기 창(RollbackWindow - 그 안이면 인덱스만 더한 것이 아닌 증분을
-	// 얹지 않는다, rollbackWindowGate)은 원장의 이관 기록으로 재고, 기록이 없는 원장(옛 판이 옮겼다)만 이 자리 옆 이관 표지로 잰다.
-	// 비면 표지를 안 본다(원장의 기록은 잰다). SQLite 는 안 쓴다.
-	Moved string
-	// AllowInRollbackWindow 는 그 창 안에서도 얹는다(`fd migrate --allow-in-rollback-window`) - 옛 판으로 되돌리지 않기로 한
-	// 사람의 선택이다.
-	AllowInRollbackWindow bool
 }
 
-// MigrateWith 는 원장을 opt 대로 올린다. 엔진은 path 로 가른다(ParseTarget).
+// MigrateWith 는 Postgres 원장 path 를 opt 대로 올린다. 접속 URL 이 아니면 열기 전에 선다(SQLiteLedgerRefusal).
 func MigrateWith(ctx context.Context, path string, opt MigrateOptions, log *slog.Logger) error {
 	if log == nil {
 		log = slog.Default()
@@ -1034,71 +807,30 @@ func MigrateWith(ctx context.Context, path string, opt MigrateOptions, log *slog
 	return s.migrateTo(ctx, run)
 }
 
-// openMigrator 는 이전 실행기가 쓸 원장(판 재기 없이 연다)과 그 엔진의 실행 입력을 낸다.
-//
-// ★ 두 엔진이 같은 실행기(migrateTo)를 탄다. 엔진마다 다른 것은 여기서 고르는 셋이다 - 여는 길(openRaw · openPG),
-// 기준선 위 증분 목록(migrations · pgMigrations), 판올림 전 백업(원장 옆 VACUUM INTO 사본 · pg_dump 덤프). 기준선을
-// 까는 길은 applyBase 가 가른다.
+// openMigrator 는 이전 실행기가 쓸 원장(판 재기 없이 연다)과 실행 입력(기준선 위 증분 목록 pgMigrations · 판올림 전 덤프)을
+// 낸다.
 func openMigrator(path string, opt MigrateOptions, log *slog.Logger) (*Store, migrateRun, error) {
 	run := migrateRun{target: opt.Target}
 	if run.target == 0 {
 		run.target = SchemaVersion
 	}
 	t := ParseTarget(path)
-	if t.Postgres() {
-		limit, err := opt.dumpTimeout()
-		if err != nil {
-			return nil, run, err
-		}
-		s, err := openPG(t, log, lockTimeout)
-		if err != nil {
-			return nil, run, err
-		}
-		run.steps = pgMigrations
-		if !opt.AllowInRollbackWindow {
-			run.window = func(ctx context.Context, q Reader, steps []Migration) error {
-				return rollbackWindowGate(ctx, q, opt.Moved, steps, time.Now())
-			}
-		}
-		run.backup = func(ctx context.Context, sess *migrateSession, from int) (string, error) {
-			return s.backupPG(ctx, t, sess, from, opt.BackupDir, limit)
-		}
-		return s, run, nil
+	if !t.Postgres() {
+		return nil, run, SQLiteLedgerRefusal(path)
 	}
-	s, err := openRaw(path, log)
+	limit, err := opt.dumpTimeout()
 	if err != nil {
 		return nil, run, err
 	}
-	run.steps = migrations
-	run.backup = func(ctx context.Context, _ *migrateSession, from int) (string, error) {
-		return s.backup(ctx, from, time.Now())
+	s, err := openPG(t, log, lockTimeout)
+	if err != nil {
+		return nil, run, err
+	}
+	run.steps = pgMigrations
+	run.backup = func(ctx context.Context, sess *migrateSession, from int) (string, error) {
+		return s.backupPG(ctx, t, sess, from, opt.BackupDir, limit)
 	}
 	return s, run, nil
-}
-
-// RollbackHint 는 SQLite 판올림이 깨졌을 때 오류에 붙이는 다음 수다. 순수 함수다. dbPath 는 그 원장의 경로다 - 부르는 쪽이
-// 절대 경로로 준다(rollbackHint).
-//
-// ★ 이 문구가 오류와 로그에 실린다. 앞선 판은 업그레이드 경로에서 백업 경로를
-// **지역 변수로 버려서**, 정확히 §7 이 겨냥한 상황(다음 증분이 깨지는 날)에
-// 오류가 "무엇을 얹다 실패했다"만 말하고 **어디로 되돌리는지는 말하지 못했다.**
-// 적용 경로(MigrateApply)는 backup=%q 를 실었는데 업그레이드 경로는 안 실었다 —
-// 같은 상황을 다루는 두 경로가 다르게 생겼으면 한쪽이 틀린 것이다.
-//
-// ★ 명령에 **대상 원장을 셸 인용해 싣는다**(`--db '<경로>'`). 앞선 판은 `fd migrate --rollback` 만 적어, `--db A` 로 올리다 선
-// 사람이 그대로 돌리면 기본 원장(FD_DB · ~/.flightdeck/fd.db) B 를 되돌렸다 - B 옆에 온전한 백업이 있으면 모든 재기를 지나 B 를
-// 덮는다. 손으로 파일을 옮기는 처방은 싣지 않는다: 그 처방은 옆 파일 하나를 못 옮겨도 다음 줄(cp -f)이 원장을 덮었다. 재기 · 지금
-// 원장 남기기 · 옆 파일 옮기기는 명령이 한다(rollbackSQLite).
-func RollbackHint(dbPath, backupPath string) string {
-	cmd := "fd migrate --rollback --db " + shellQuote(dbPath)
-	if strings.TrimSpace(backupPath) == "" {
-		return "이번 적용은 백업을 뜨지 않았다(빈 DB 이거나 메모리 DB 다) — 이번 판올림이 남긴 되돌릴 파일이 없다. " +
-			"그 원장 옆의 옛 백업(.bak-*)은 서버를 멈추고 `" + cmd + "` 가 재고 그중 최신을 쓴다."
-	}
-	return fmt.Sprintf("실패한 단은 트랜잭션째 되감겼다(원장은 마지막으로 커밋된 판에 있다). 판올림 전 백업은 %s 이다. 이미 커밋된 "+
-		"단까지 물리려면 서버를 멈추고 `%s` 를 돈다 - 백업을 재고(다 뜬 이 원장의 사본인가, 그 뒤로 커밋된 판올림이 있는가) 지금 "+
-		"원장을 옆 파일까지 <원장>.pre-rollback-<시각> 으로 남긴 뒤 덮는다. 커밋된 단이 없으면 거절한다(무를 것이 없다).",
-		clip(backupPath, 200), cmd)
 }
 
 // MigrationAction 은 여는 시점에 무엇을 할지다.
@@ -1156,14 +888,14 @@ func PlanMigration(hasVersionTable bool, dbVersion, objectCount, codeVersion int
 
 	case dbVersion == 0:
 		// ★ 객체는 있는데 버전 기록이 없다. **다시 적용하면 안 된다** —
-		//   schema.sql 은 멱등이 아니다(IF NOT EXISTS 는 schema_version 하나뿐이라
+		//   기준선은 멱등이 아니다(IF NOT EXISTS 는 schema_version 하나뿐이라
 		//   재적용이 "table already exists" 로 죽고, 그 시점의 DB 는 반쯤 적용된 채 남는다).
 		//   조용히 시도해 실패하는 것보다 사유를 말하고 멈추는 쪽이 복구 가능하다.
 		return MigrationPlan{
 			Action: MigrateReject, Backup: false,
 			Reason: fmt.Sprintf("스키마 객체가 %d개 있는데 schema_version 에 기록된 버전이 없다 "+
-				"— 기준선(SQLite schema.sql · Postgres pg/001_baseline.sql)은 멱등이 아니라 재적용이 실패한다. "+
-				"앞선 마이그레이션이 중간에 끊긴 것이므로 판올림 전 백업(SQLite <db>.bak-* · Postgres fd-<원장>-from<판>-<시각>.dump)에서 "+
+				"— 기준선(pg/001_baseline.sql)은 멱등이 아니라 재적용이 실패한다. "+
+				"앞선 마이그레이션이 중간에 끊긴 것이므로 판올림 전 덤프(fd-<원장>-from<판>-<시각>.dump)에서 "+
 				"되돌리거나 손으로 버전을 기록하라", objectCount),
 		}
 
@@ -1223,17 +955,14 @@ func UpgradeSteps(from, to int, avail []Migration) ([]Migration, error) {
 	return out, nil
 }
 
-// migrateRun 은 이전 실행기 한 번의 입력이다. 엔진마다 다른 것을 여기서 받는다(openMigrator 가 채운다).
+// migrateRun 은 이전 실행기 한 번의 입력이다(openMigrator 가 채운다).
 type migrateRun struct {
 	target int
-	// steps 는 기준선 위 증분이다(migrations · pgMigrations). 시험이 바꿔 넣는다.
+	// steps 는 기준선 위 증분이다(pgMigrations). 시험이 바꿔 넣는다.
 	steps []Migration
 	// backup 은 판올림 전 백업을 뜨고 그 자리를 낸다. sess 는 실행기 세션(잠금을 쥔 연결)이고 from 은 덤프를 뜨는 판이다 -
 	// 덤프는 최종 이름을 붙이기 전에 그 세션에서 잠금을 다시 잰다(sealDump).
 	backup func(ctx context.Context, sess *migrateSession, from int) (string, error)
-	// window 는 얹을 증분 steps 를 되돌리기 창이 막는 사유다(rollbackWindowGate - q 는 판을 읽은 실행기 세션이다). nil 이면 재지
-	// 않는다(SQLite · 플래그).
-	window func(ctx context.Context, q Reader, steps []Migration) error
 }
 
 // migrateTo 는 run.target 까지 올린다. 두 엔진이 같은 길을 탄다:
@@ -1289,7 +1018,7 @@ func (s *Store) migrateTo(ctx context.Context, run migrateRun) error {
 	//   업그레이드가 다른 모양의 DB 를 갖게 된다.
 	from := dbVersion
 	if plan.Action == MigrateApply {
-		from = s.db.eng.baseVersion()
+		from = pgBaseline.To
 	}
 	steps, err := UpgradeSteps(from, run.target, run.steps)
 	if err != nil {
@@ -1297,15 +1026,9 @@ func (s *Store) migrateTo(ctx context.Context, run migrateRun) error {
 			"path", s.path, "db_version", dbVersion, "code_version", run.target, "error", err.Error())
 		return fmt.Errorf("스키마 거절: %w", err)
 	}
-	// ★ 되돌리기 창(run.window) · 로케일 · 인덱스 키 상한(keyLimitGate)은 백업 · 증분 전에 잰다 - 거절될 DB 의 덤프를 뜨고 증분을 얹을 까닭이 없다. 빈 DB 는
+	// ★ 로케일 · 인덱스 키 상한(keyLimitGate)은 백업 · 증분 전에 잰다 - 거절될 DB 의 덤프를 뜨고 증분을 얹을 까닭이 없다. 빈 DB 는
 	//   로케일을 기준선 단 안에서 잰다(pg_trgm 이 거기서 생긴다, stepBody).
 	if plan.Action == MigrateUpgrade {
-		if run.window != nil {
-			if err := run.window(ctx, sess, steps); err != nil {
-				s.log.Error("되돌리기 창 안이라 DB 를 올리지 않는다", "path", s.path, "db_version", dbVersion, "error", err.Error())
-				return err
-			}
-		}
 		if err := localeGate(ctx, sess); err != nil {
 			return err
 		}
@@ -1419,25 +1142,10 @@ func downBody(ctx context.Context, tx *txConn, m Migration) error {
 	return nil
 }
 
-// applyBase 는 빈 DB 에 기준선을 깐다. 엔진마다 길이 다르다.
-//
-//   - SQLite: schema.sql 을 **트랜잭션 밖에서** 돌리고(그 안의 PRAGMA journal_mode 가 트랜잭션 안에서 못 돈다) 1판을 적는다.
-//     중간에 끊기면 남는 것은 백업뿐이고, 그 상태는 PlanMigration 이 다음 실행에서 dbVersion==0 으로 잡아 다시 적용한다.
-//   - Postgres: 준비 · 기준선 · 판 행이 한 트랜잭션(pgBaseline 단)이다. 끊기면 통째로 되감겨 빈 DB 로 남는다.
+// applyBase 는 빈 DB 에 기준선을 깐다. 준비 · 기준선 · 판 행이 한 트랜잭션(pgBaseline 단)이다 - 끊기면 통째로 되감겨 빈
+// DB 로 남는다.
 func (s *Store) applyBase(ctx context.Context, sess *migrateSession) error {
-	if s.db.eng == enginePG {
-		return s.applySteps(ctx, sess, []Migration{pgBaseline})
-	}
-	if _, err := s.db.ExecContext(ctx, schemaSQL); err != nil {
-		return fmt.Errorf("스키마 적용 실패(path=%q): %w", s.path, err)
-	}
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO schema_version(version, applied_at) VALUES (?, ?)`,
-		BaseSchemaVersion, fmtTime(time.Now()),
-	); err != nil {
-		return fmt.Errorf("schema_version 기록 실패(스키마는 적용됨, path=%q): %w", s.path, err)
-	}
-	return nil
+	return s.applySteps(ctx, sess, []Migration{pgBaseline})
 }
 
 // applySteps 는 고른 증분을 차례로 얹는다. **한 단이 한 트랜잭션이다** — 중간에 끊겨도 얹힌 단까지는 버전 기록과
@@ -1478,7 +1186,7 @@ func (s *Store) stepTx(ctx context.Context, sess *migrateSession, m Migration, b
 }
 
 // sessionTx 는 실행기 세션(sess) 위 쓰기 트랜잭션 하나의 수명이다: 열고 → body → 커밋, 실패하면 되감는다. 증분 적용
-// (stepTx)과 원장 옮기기(transferInto - 이관 · 역이관)가 쓴다 - 둘 다 실행기가 쥔 두 세션 잠금과 같은 연결에서 돌아야 한다(txSpec.on).
+// (stepTx)과 원장 옮기기(transferInto - 이관)가 쓴다 - 둘 다 실행기가 쥔 두 세션 잠금과 같은 연결에서 돌아야 한다(txSpec.on).
 // what 은 오류 문구의 머리다. 끝에서 오류를 한 번 옮긴다(asFault) - 잠금 대기 초과(55P03)도 Tx 와 같은 *TxFault 로 나간다.
 //
 // ★ 열자마자 되감기를 미뤄 둔다(defer). body 가 패닉이면 명시 롤백을 건너뛰는데, 그러면 트랜잭션이 열린 채로 세션 해제
@@ -1575,88 +1283,10 @@ func (s *Store) rollbackable(err error, backupPath string) error {
 	return fmt.Errorf("%w — %s", err, hint)
 }
 
-// rollbackHint 는 이 원장의 엔진에 맞는 되돌리기 절차다. Postgres 는 실패한 단이 트랜잭션째 되감긴다는 것부터 말한다 -
-// 덤프 복원은 끝까지 커밋된 판올림을 통째로 물릴 때의 수단이다.
+// rollbackHint 는 판올림이 깨졌을 때의 되돌리기 절차다. 실패한 단이 트랜잭션째 되감긴다는 것부터 말한다 - 덤프 복원은 끝까지
+// 커밋된 판올림을 통째로 물릴 때의 수단이다.
 func (s *Store) rollbackHint(backupPath string) string {
-	if s.db.eng == enginePG {
-		return "실패한 단은 트랜잭션째 되감겼다(DB 는 마지막으로 커밋된 판에 있다). " + pgFailureHint(backupPath)
-	}
-	path := s.path
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs // 안내의 명령은 어느 디렉토리에서 돌려도 이 원장을 가리켜야 한다
-	}
-	return RollbackHint(path, backupPath)
-}
-
-// BackupSuffix 는 백업 파일 이름의 꼬리를 만든다. 사전순 = 시간순이다(같은 초에 겹치면 linkFresh 가 번호를 붙인다).
-func BackupSuffix(at time.Time) string {
-	return ".bak-" + fileStamp(at)
-}
-
-// backup 은 마이그레이션 직전 스냅숏을 뜨고 붙인 이름을 낸다. from 은 뜨는 원장의 판이다 - 사본이 그 판인지 잰다. at 은 이름의
-// 시각이다(<db>.bak-<at>).
-//
-// 파일을 그냥 복사하지 않고 VACUUM INTO 를 쓴다 — WAL 모드에서는 .db 파일만 베끼면
-// -wal 에 남은 커밋이 빠져 **조용히 낡은 사본**이 된다. VACUUM INTO 는 그 시점의
-// 일관된 DB 하나를 만든다.
-//
-// ★ **최종 이름(<db>.bak-*)에 바로 쓰지 않는다.** 그 이름이 곧 `fd migrate --rollback` 의 후보라, 뜨는 도중 프로세스 · 전원이
-// 끊기면 덜 쓴 사본(과 그 옆 -journal)이 가장 최근 백업으로 골라진다. 같은 디렉토리의 숨은 임시 이름(.<db>.bak-*.partial-*)에
-// 뜨고, 다 뜬 원장인지(checkLedgerCopy - integrity_check · 판) 잰 뒤 굳히고(fsync) 이름을 붙이고 디렉토리를 굳힌다. 끊기면 숨은
-// 이름만 남는다 - 후보가 아니다(rollbackCandidate). 이 실행이 실패로 끝나면 그 자리에서 지운다.
-// ★ 이름은 **있는 파일을 갈지 않는 길**로 붙인다(linkFresh). 같은 초에 두 실행이 같은 이름을 고르면 앞선 판은 rename 으로 먼저
-// 붙은 사본을 덮었다 - 이제 뒤 실행이 번호 붙은 이름(<db>.bak-<시각>-001)을 받는다.
-func (s *Store) backup(ctx context.Context, from int, at time.Time) (string, error) {
-	if s.path == "" || strings.Contains(s.path, ":memory:") {
-		return "", nil // 메모리 DB 는 뜰 것이 없다. 무해한 무시라 여기 적는다
-	}
-	name := s.path + BackupSuffix(at)
-	dir := filepath.Dir(name)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("백업 디렉토리 생성 실패(dir=%q): %w", dir, err)
-	}
-	// VACUUM INTO 는 대상이 없거나 빈 파일이어야 한다. 겹치지 않는 빈 파일을 먼저 잡는다(모드는 ledgerFileMode - 주인만 읽는다).
-	f, err := createExclusive(dir, "."+filepath.Base(name)+".partial-", ledgerFileMode)
-	if err != nil {
-		return "", fmt.Errorf("마이그레이션 전 백업의 임시 파일을 만들지 못했다(dir=%q): %w", dir, err)
-	}
-	tmp := f.Name()
-	if err := f.Close(); err != nil {
-		removeLedgerFiles(tmp, s.log)
-		return "", fmt.Errorf("마이그레이션 전 백업의 임시 파일을 닫지 못했다(%q): %w", tmp, err)
-	}
-	dst, err := s.sealBackup(ctx, tmp, name, from)
-	if err != nil {
-		removeLedgerFiles(tmp, s.log)
-		return "", err
-	}
-	return dst, nil
-}
-
-// sealBackup 은 임시 이름 tmp 에 원장을 뜨고, 다 뜬 from 판 원장인지 잰 뒤 굳혀 name 에(차 있으면 번호를 붙여 - linkFresh) 이름을
-// 붙이고 그 이름을 낸다(backup 의 ★).
-func (s *Store) sealBackup(ctx context.Context, tmp, name string, from int) (string, error) {
-	// VACUUM INTO 는 파라미터 바인딩을 안 받는다. 경로는 사용자 입력이 아니라
-	// 서버 설정에서 온 값이고, 작은따옴표만 이스케이프하면 리터럴로 안전하다.
-	q := "VACUUM INTO '" + strings.ReplaceAll(tmp, "'", "''") + "'"
-	if _, err := s.db.ExecContext(ctx, q); err != nil {
-		return "", fmt.Errorf("마이그레이션 전 백업 실패(dst=%q): %w", name, err)
-	}
-	rows, err := checkLedgerCopy(ctx, tmp)
-	if err != nil {
-		return "", fmt.Errorf("마이그레이션 전 백업을 뜬 사본이 온전하지 않다(dst=%q) - 판을 올리지 않는다: %w", name, err)
-	}
-	if v := topVersion(rows); v != from {
-		return "", fmt.Errorf("마이그레이션 전 백업을 뜬 사본의 판이 %d 인데 원장은 %d판이다(dst=%q) - 판을 올리지 않는다", v, from, name)
-	}
-	if err := syncFile(tmp); err != nil {
-		return "", fmt.Errorf("마이그레이션 전 백업을 굳히지 못했다(dst=%q): %w", name, err)
-	}
-	dst, err := linkFresh(tmp, name)
-	if err != nil {
-		return "", fmt.Errorf("마이그레이션 전 백업에 이름을 붙이지 못했다 - 판을 올리지 않는다: %w", err)
-	}
-	return dst, nil
+	return "실패한 단은 트랜잭션째 되감겼다(DB 는 마지막으로 커밋된 판에 있다). " + pgFailureHint(backupPath)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

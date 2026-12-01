@@ -10,7 +10,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 증분 022(항목 담당자 · 띄운 세션 칸, 사람 차례에는 담당자)를 두 엔진에서 잰다.
+// 증분 022(항목 담당자 · 띄운 세션 칸, 사람 차례에는 담당자)를 Postgres 원장에서 잰다.
 
 const assigneeAt = "'2026-01-01T00:00:00.000000Z'"
 
@@ -44,126 +44,116 @@ func insertItemRaw(s *Store, id, labels, state, assignee string) error {
 // 빈 행에만 소유자 계정이 채워지는지 잰다. 비슷한 글자(human-done · 글자 안의 부분 문자열)는 그대로다.
 func TestMigration022FillsHumanItems(t *testing.T) {
 	ctx := context.Background()
-	for _, eng := range []string{"sqlite", "postgres"} {
-		for _, owner := range []bool{true, false} {
-			name := eng + "/소유자 없음"
-			if owner {
-				name = eng + "/소유자 있음"
-			}
-			t.Run(name, func(t *testing.T) {
-				path, s := ledgerAtVersion(t, eng, 21)
-				assigneeSeed(t, s, owner)
-				for _, q := range []string{
-					`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
-					 ('p', 'h', 't', 'b', '[]', '["m","status:human"]', 'open', ` + assigneeAt + `),
-					 ('p', 'hd', 't', 'b', '[]', '["status:human-done"]', 'open', ` + assigneeAt + `),
-					 ('p', 'sub', 't', 'b', '[]', '["x\"status:human"]', 'open', ` + assigneeAt + `),
-					 ('p', 'old', 't', 'b', '[]', '["status:owner"]', 'open', ` + assigneeAt + `),
-					 ('p', 'none', 't', 'b', '[]', '[]', 'open', ` + assigneeAt + `)`,
-				} {
-					if _, err := s.db.ExecContext(ctx, q); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if err := raiseLedger(t, path, 22, nil); err != nil {
-					t.Fatalf("21→22: %v", err)
-				}
-				got := scanStrings(t, s, `SELECT id || '=' || COALESCE(assignee, '-') || '/' || COALESCE(dispatched_by, '-') FROM item ORDER BY id`)
-				want := []string{"h=-/-", "hd=-/-", "none=-/-", "old=-/-", "sub=-/-"}
-				if owner {
-					want[0] = "h=owner/-"
-				}
-				if !slices.Equal(got, want) {
-					t.Fatalf("올린 뒤 = %v, want %v", got, want)
-				}
-			})
+	for _, owner := range []bool{true, false} {
+		name := "소유자 없음"
+		if owner {
+			name = "소유자 있음"
 		}
+		t.Run(name, func(t *testing.T) {
+			path, s := ledgerAtVersion(t, 21)
+			assigneeSeed(t, s, owner)
+			for _, q := range []string{
+				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+				 ('p', 'h', 't', 'b', '[]', '["m","status:human"]', 'open', ` + assigneeAt + `),
+				 ('p', 'hd', 't', 'b', '[]', '["status:human-done"]', 'open', ` + assigneeAt + `),
+				 ('p', 'sub', 't', 'b', '[]', '["x\"status:human"]', 'open', ` + assigneeAt + `),
+				 ('p', 'old', 't', 'b', '[]', '["status:owner"]', 'open', ` + assigneeAt + `),
+				 ('p', 'none', 't', 'b', '[]', '[]', 'open', ` + assigneeAt + `)`,
+			} {
+				if _, err := s.db.ExecContext(ctx, q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := raiseLedger(t, path, 22, nil); err != nil {
+				t.Fatalf("21→22: %v", err)
+			}
+			got := scanStrings(t, s, `SELECT id || '=' || COALESCE(assignee, '-') || '/' || COALESCE(dispatched_by, '-') FROM item ORDER BY id`)
+			want := []string{"h=-/-", "hd=-/-", "none=-/-", "old=-/-", "sub=-/-"}
+			if owner {
+				want[0] = "h=owner/-"
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("올린 뒤 = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
 // TestMigration022FillsWithTheBootstrapOwner 는 'owner' 행이 없는 원장(첫 관리자를 부트스트랩으로 만든 원장)에서 채움이 서버의
-// 소유자 판정(ownerAccount)과 같은 계정 - 커밋된 첫 부트스트랩 기록의 계정 - 을 쓰는지 두 엔진에서 잰다. 커밋 표시가 없거나
+// 소유자 판정(ownerAccount)과 같은 계정 - 커밋된 첫 부트스트랩 기록의 계정 - 을 쓰는지 잰다. 커밋 표시가 없거나
 // 계정 행이 없거나 JSON 이 아닌 기록은 건너뛴다.
 func TestMigration022FillsWithTheBootstrapOwner(t *testing.T) {
 	ctx := context.Background()
-	for _, eng := range []string{"sqlite", "postgres"} {
-		t.Run(eng, func(t *testing.T) {
-			path, s := ledgerAtVersion(t, eng, 21)
-			assigneeSeed(t, s, false)
-			for _, q := range []string{
-				`INSERT INTO account(id, login, display_name, role, created_at) VALUES
-				 ('boot', 'boot', 'boot', 'admin', ` + assigneeAt + `), ('late', 'late', 'late', 'admin', ` + assigneeAt + `)`,
-				`INSERT INTO event(at, kind, payload) VALUES
-				 (` + assigneeAt + `, 'account.bootstrap', 'not json'),
-				 (` + assigneeAt + `, 'account.bootstrap', '["x"]'),
-				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"late","tx":"rolled_back"}'),
-				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"gone","tx":"committed"}'),
-				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"boot","tx":"committed"}'),
-				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"late","tx":"committed"}')`,
-				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
-				 ('p', 'h', 't', 'b', '[]', '["status:human"]', 'done', ` + assigneeAt + `)`,
-			} {
-				if _, err := s.db.ExecContext(ctx, q); err != nil {
-					t.Fatalf("%v\n%s", err, q)
-				}
-			}
-			want, err := s.OwnerAccount(ctx)
-			if err != nil || want != "boot" {
-				t.Fatalf("서버 판정 = %q, %v", want, err)
-			}
-			if err := raiseLedger(t, path, 22, nil); err != nil {
-				t.Fatalf("21→22: %v", err)
-			}
-			if got := scanStrings(t, s, `SELECT COALESCE(assignee, '-') FROM item WHERE id = 'h'`); !slices.Equal(got, []string{want}) {
-				t.Fatalf("채운 담당자 = %v, want %s", got, want)
-			}
-		})
+	path, s := ledgerAtVersion(t, 21)
+	assigneeSeed(t, s, false)
+	for _, q := range []string{
+		`INSERT INTO account(id, login, display_name, role, created_at) VALUES
+		 ('boot', 'boot', 'boot', 'admin', ` + assigneeAt + `), ('late', 'late', 'late', 'admin', ` + assigneeAt + `)`,
+		`INSERT INTO event(at, kind, payload) VALUES
+		 (` + assigneeAt + `, 'account.bootstrap', 'not json'),
+		 (` + assigneeAt + `, 'account.bootstrap', '["x"]'),
+		 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"late","tx":"rolled_back"}'),
+		 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"gone","tx":"committed"}'),
+		 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"boot","tx":"committed"}'),
+		 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"late","tx":"committed"}')`,
+		`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+		 ('p', 'h', 't', 'b', '[]', '["status:human"]', 'done', ` + assigneeAt + `)`,
+	} {
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%v\n%s", err, q)
+		}
+	}
+	want, err := s.OwnerAccount(ctx)
+	if err != nil || want != "boot" {
+		t.Fatalf("서버 판정 = %q, %v", want, err)
+	}
+	if err := raiseLedger(t, path, 22, nil); err != nil {
+		t.Fatalf("21→22: %v", err)
+	}
+	if got := scanStrings(t, s, `SELECT COALESCE(assignee, '-') FROM item WHERE id = 'h'`); !slices.Equal(got, []string{want}) {
+		t.Fatalf("채운 담당자 = %v, want %s", got, want)
 	}
 }
 
 // TestMigration022ReadsTheFirstStringAccount 는 채움이 부트스트랩 기록의 키를 서버 판정(OwnerAccount · payloadTopString)과 같은 계약 -
-// 키의 **첫 값**, 그것이 JSON 문자열일 때만 - 으로 읽는지 두 엔진에서 잰다. 앞 기록 셋은 저마다 한 겹을 잰다: tx 가 중복 키(첫 값
+// 키의 **첫 값**, 그것이 JSON 문자열일 때만 - 으로 읽는지 잰다. 앞 기록 셋은 저마다 한 겹을 잰다: tx 가 중복 키(첫 값
 // rolled_back), account_id 가 숫자 1(계정 "1" 이 있다), account_id 가 중복 키(첫 값 first, 둘째 값 second). 서버 판정은 first 다.
 func TestMigration022ReadsTheFirstStringAccount(t *testing.T) {
 	ctx := context.Background()
-	for _, eng := range []string{"sqlite", "postgres"} {
-		t.Run(eng, func(t *testing.T) {
-			path, s := ledgerAtVersion(t, eng, 21)
-			assigneeSeed(t, s, false)
-			for _, q := range []string{
-				`INSERT INTO account(id, login, display_name, role, created_at) VALUES
-				 ('late', 'late', 'late', 'admin', ` + assigneeAt + `), ('1', 'one', 'one', 'admin', ` + assigneeAt + `),
-				 ('first', 'first', 'first', 'admin', ` + assigneeAt + `), ('second', 'second', 'second', 'admin', ` + assigneeAt + `)`,
-				`INSERT INTO event(at, kind, payload) VALUES
-				 (` + assigneeAt + `, 'account.bootstrap', '{"tx":"rolled_back","account_id":"late","tx":"committed"}'),
-				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":1,"tx":"committed"}'),
-				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"first","account_id":"second","tx":"committed"}')`,
-				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
-				 ('p', 'h', 't', 'b', '[]', '["status:human"]', 'done', ` + assigneeAt + `)`,
-			} {
-				if _, err := s.db.ExecContext(ctx, q); err != nil {
-					t.Fatalf("%v\n%s", err, q)
-				}
-			}
-			want, err := s.OwnerAccount(ctx)
-			if err != nil || want != "first" {
-				t.Fatalf("서버 판정 = %q, %v - first 여야 한다", want, err)
-			}
-			if err := raiseLedger(t, path, 22, nil); err != nil {
-				t.Fatalf("21→22: %v", err)
-			}
-			if got := scanStrings(t, s, `SELECT COALESCE(assignee, '-') FROM item WHERE id = 'h'`); !slices.Equal(got, []string{want}) {
-				t.Fatalf("채운 담당자 = %v, want %s", got, want)
-			}
-		})
+	path, s := ledgerAtVersion(t, 21)
+	assigneeSeed(t, s, false)
+	for _, q := range []string{
+		`INSERT INTO account(id, login, display_name, role, created_at) VALUES
+		 ('late', 'late', 'late', 'admin', ` + assigneeAt + `), ('1', 'one', 'one', 'admin', ` + assigneeAt + `),
+		 ('first', 'first', 'first', 'admin', ` + assigneeAt + `), ('second', 'second', 'second', 'admin', ` + assigneeAt + `)`,
+		`INSERT INTO event(at, kind, payload) VALUES
+		 (` + assigneeAt + `, 'account.bootstrap', '{"tx":"rolled_back","account_id":"late","tx":"committed"}'),
+		 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":1,"tx":"committed"}'),
+		 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"first","account_id":"second","tx":"committed"}')`,
+		`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+		 ('p', 'h', 't', 'b', '[]', '["status:human"]', 'done', ` + assigneeAt + `)`,
+	} {
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%v\n%s", err, q)
+		}
+	}
+	want, err := s.OwnerAccount(ctx)
+	if err != nil || want != "first" {
+		t.Fatalf("서버 판정 = %q, %v - first 여야 한다", want, err)
+	}
+	if err := raiseLedger(t, path, 22, nil); err != nil {
+		t.Fatalf("21→22: %v", err)
+	}
+	if got := scanStrings(t, s, `SELECT COALESCE(assignee, '-') FROM item WHERE id = 'h'`); !slices.Equal(got, []string{want}) {
+		t.Fatalf("채운 담당자 = %v, want %s", got, want)
 	}
 }
 
-// TestItemHumanNeedsAssigneeTrigger 는 V3 의 마지막 방어(스키마 트리거)를 두 엔진에서 잰다: 서비스를 안 지나는 직접 INSERT ·
+// TestItemHumanNeedsAssigneeTrigger 는 V3 의 마지막 방어(스키마 트리거)를 잰다: 서비스를 안 지나는 직접 INSERT ·
 // 꼬리표만 바꾸는 UPDATE · 담당자만 비우는 UPDATE 가 모두 거절되고, 비슷한 글자는 지나간다. JSON 이스케이프로 적은 같은 글자도
 // 사람 차례다(글자 비교가 아니라 배열 원소 판정).
 func TestItemHumanNeedsAssigneeTrigger(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		assigneeSeed(t, s, true)
 		if err := insertItemRaw(s, "a", `["status:human"]`, "open", ""); err == nil {
@@ -175,7 +165,7 @@ func TestItemHumanNeedsAssigneeTrigger(t *testing.T) {
 		if err := insertItemRaw(s, "c", `["status:human"]`, "done", ""); err == nil {
 			t.Error("닫힌 항목이라고 담당자 없는 사람 차례가 지나갔다")
 		}
-		// 배열이 아닌 JSON(객체 · 최상위 문자열)은 원소가 없다 - 두 엔진이 같은 판정을 쓴다
+		// 배열이 아닌 JSON(객체 · 최상위 문자열)은 원소가 없다
 		for i, l := range []string{`["status:human-done"]`, `["status:humane"]`, `["x\"status:human"]`, `["status:owner"]`, `[]`,
 			`{"a":"status:human"}`, `"status:human"`} {
 			if err := insertItemRaw(s, "ok"+string(rune('0'+i)), l, "open", ""); err != nil {
@@ -205,7 +195,7 @@ func TestItemHumanNeedsAssigneeTrigger(t *testing.T) {
 
 // TestSetLabelsWritesAssigneeAndDispatcher 는 Tx.SetLabels 가 nil 이면 칸을 그대로 두고, 값이 있으면 쓰는지 잰다.
 func TestSetLabelsWritesAssigneeAndDispatcher(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		assigneeSeed(t, s, true)
 		if err := insertItemRaw(s, "x", `[]`, "open", ""); err != nil {
@@ -235,7 +225,7 @@ func TestSetLabelsWritesAssigneeAndDispatcher(t *testing.T) {
 // TestRemoveProjectClearsDispatchedBy 는 지우는 프로젝트의 세션이 다른 프로젝트 항목의 띄운 세션이어도 삭제가 서고 그 칸만 비는지
 // 잰다(created_session 과 같은 처리).
 func TestRemoveProjectClearsDispatchedBy(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		assigneeSeed(t, s, true)
 		if err := s.UpsertProject(ctx, model.Project{ID: "junk", Path: "/r/junk", DefaultBranch: "main"}); err != nil {

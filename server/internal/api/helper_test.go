@@ -93,14 +93,8 @@ type env struct {
 
 const testProject = "cp"
 
-// newEnv 는 운영과 같은 엔진(Postgres)의 빈 원장 위에 서버 한 벌을 세운다(FD_TEST_PG 가 있어야 한다).
+// newEnv 는 빈 Postgres 원장 위에 서버 한 벌을 세운다(FD_TEST_PG 가 있어야 한다 - freshstore.OpenOn).
 func newEnv(t *testing.T, tune func(*Options)) *env {
-	t.Helper()
-	return newEnvOn(t, freshstore.Postgres, tune)
-}
-
-// newEnvOn 은 엔진 eng 의 빈 원장 위에 서버 한 벌을 세운다(Postgres 는 FD_TEST_PG 가 있어야 한다 - freshstore.OpenOn).
-func newEnvOn(t *testing.T, eng freshstore.Engine, tune func(*Options)) *env {
 	t.Helper()
 	repo := filepath.Join(t.TempDir(), "repo")
 	if err := os.MkdirAll(repo, 0o755); err != nil {
@@ -110,7 +104,7 @@ func newEnvOn(t *testing.T, eng freshstore.Engine, tune func(*Options)) *env {
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	// ★ 적용은 기동에서 분리돼 있다(설계 §7 ①) — freshstore 가 열기 전에 올린다.
-	st, dbPath := freshstore.OpenOn(t, eng, log)
+	st, dbPath := freshstore.OpenOn(t, freshstore.Postgres, log)
 
 	svc := service.New(st, log)
 	opt := Options{Log: log}

@@ -40,97 +40,93 @@ func (e *env) cellOrNull(q string) string {
 // TestWritesTakeTheActorFromTheDeviceToken 은 기기 토큰으로 온 쓰기 다섯(세션 열기 · 항목 · 판단 · 개정 · 선점 회수)이 행위자 칸을
 // 그 토큰의 계정 · 기기로 채우고, 본문이 적은 다른 기기 · 이름이 그것을 못 덮는지 잰다.
 func TestWritesTakeTheActorFromTheDeviceToken(t *testing.T) {
-	for _, eng := range nulEngines {
-		t.Run(string(eng), func(t *testing.T) {
-			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
-			owner := e.bootstrapOn("admin").AccountID // 등록 단계 전에는 소유자 계정의 기기만 세션을 연다
-			kim := bearer(e.device("m-kim", owner))
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	owner := e.bootstrapOn("admin").AccountID // 등록 단계 전에는 소유자 계정의 기기만 세션을 연다
+	kim := bearer(e.device("m-kim", owner))
 
-			// ① 세션 열기: 본문의 machine_id · hostname 은 자칭이다. 기기는 토큰의 것, 이름은 기기 행의 것이다.
-			w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
-				"project": testProject, "project_path": e.repo, "machine_id": "m-forged", "hostname": "forged-host",
-				"worktree": e.repo, "cc_session_id": "cc-kim",
-			}, kim)
-			if w.Code != http.StatusCreated {
-				t.Fatalf("세션 열기 %d %s", w.Code, w.Body.String())
-			}
-			sess := decodeBody(t, w)["session"].(map[string]any)["ID"].(string)
-			if got := e.cellOrNull("SELECT machine_id FROM session WHERE id = '" + sess + "'"); got != "m-kim" {
-				t.Errorf("세션의 기기가 %q 다 - 본문의 m-forged 가 아니라 토큰의 m-kim 이어야 한다", got)
-			}
-			if got := e.cellOrNull("SELECT account_id FROM session WHERE id = '" + sess + "'"); got != owner {
-				t.Errorf("session.account_id 가 %q 다 - 토큰의 계정이어야 한다", got)
-			}
-			if n := e.rawCell("SELECT count(*) FROM machine WHERE id = 'm-forged'"); n != "0" {
-				t.Errorf("본문이 적은 기기 m-forged 의 행이 생겼다(%s행)", n)
-			}
-			if got := e.cellOrNull("SELECT hostname FROM machine WHERE id = 'm-kim'"); got != "m-kim" {
-				t.Errorf("기기 행의 이름이 %q 로 바뀌었다 - 이름은 기기 행이 정본이다", got)
-			}
-			var opened map[string]any
-			if err := json.Unmarshal([]byte(e.rawCell(
-				"SELECT payload FROM event WHERE kind = 'session.open' ORDER BY id DESC LIMIT 1")), &opened); err != nil {
-				t.Fatal(err)
-			}
-			if opened["machine"] != "m-kim" || opened["claimed_machine"] != "m-forged" {
-				t.Errorf("session.open payload %v - machine 은 토큰의 기기, 자칭은 claimed_machine 이어야 한다", opened)
-			}
+	// ① 세션 열기: 본문의 machine_id · hostname 은 자칭이다. 기기는 토큰의 것, 이름은 기기 행의 것이다.
+	w := e.write(http.MethodPost, "/api/v1/sessions", map[string]any{
+		"project": testProject, "project_path": e.repo, "machine_id": "m-forged", "hostname": "forged-host",
+		"worktree": e.repo, "cc_session_id": "cc-kim",
+	}, kim)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("세션 열기 %d %s", w.Code, w.Body.String())
+	}
+	sess := decodeBody(t, w)["session"].(map[string]any)["ID"].(string)
+	if got := e.cellOrNull("SELECT machine_id FROM session WHERE id = '" + sess + "'"); got != "m-kim" {
+		t.Errorf("세션의 기기가 %q 다 - 본문의 m-forged 가 아니라 토큰의 m-kim 이어야 한다", got)
+	}
+	if got := e.cellOrNull("SELECT account_id FROM session WHERE id = '" + sess + "'"); got != owner {
+		t.Errorf("session.account_id 가 %q 다 - 토큰의 계정이어야 한다", got)
+	}
+	if n := e.rawCell("SELECT count(*) FROM machine WHERE id = 'm-forged'"); n != "0" {
+		t.Errorf("본문이 적은 기기 m-forged 의 행이 생겼다(%s행)", n)
+	}
+	if got := e.cellOrNull("SELECT hostname FROM machine WHERE id = 'm-kim'"); got != "m-kim" {
+		t.Errorf("기기 행의 이름이 %q 로 바뀌었다 - 이름은 기기 행이 정본이다", got)
+	}
+	var opened map[string]any
+	if err := json.Unmarshal([]byte(e.rawCell(
+		"SELECT payload FROM event WHERE kind = 'session.open' ORDER BY id DESC LIMIT 1")), &opened); err != nil {
+		t.Fatal(err)
+	}
+	if opened["machine"] != "m-kim" || opened["claimed_machine"] != "m-forged" {
+		t.Errorf("session.open payload %v - machine 은 토큰의 기기, 자칭은 claimed_machine 이어야 한다", opened)
+	}
 
-			// ② 세션 찾기: 쿼리의 machine 도 자칭이다 - 남의 기기 이름을 적어도 토큰의 기기로 찾는다.
-			if w := e.do(http.MethodGet, "/api/v1/sessions?machine=m-forged&worktree="+e.repo+"&cc=cc-kim", nil, kim); w.Code != http.StatusOK {
-				t.Errorf("자칭 machine 쿼리로 자기 세션을 못 찾았다 %d %s", w.Code, w.Body.String())
-			}
+	// ② 세션 찾기: 쿼리의 machine 도 자칭이다 - 남의 기기 이름을 적어도 토큰의 기기로 찾는다.
+	if w := e.do(http.MethodGet, "/api/v1/sessions?machine=m-forged&worktree="+e.repo+"&cc=cc-kim", nil, kim); w.Code != http.StatusOK {
+		t.Errorf("자칭 machine 쿼리로 자기 세션을 못 찾았다 %d %s", w.Code, w.Body.String())
+	}
 
-			// ③ 항목 · ④ 판단 · ⑤ 개정.
-			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
-				"project": testProject, "session_id": sess, "id": "act-1", "title": "t", "body": "b",
-			}, kim), "항목")
-			if got := e.cellOrNull("SELECT created_by FROM item WHERE id = 'act-1'"); got != owner {
-				t.Errorf("item.created_by 가 %q 다", got)
-			}
-			if got := e.cellOrNull("SELECT created_session FROM item WHERE id = 'act-1'"); got != sess {
-				t.Errorf("item.created_session 이 %q 다 - 만든 세션 %q 여야 한다", got, sess)
-			}
-			if w := e.write(http.MethodPost, "/api/v1/judgments", map[string]any{
-				"project": testProject, "session_id": sess, "kind": "decision", "title": "act", "body": "행위자 칸",
-				"item_id": "act-1",
-			}, kim); w.Code != http.StatusCreated && w.Code != http.StatusOK {
-				t.Fatalf("판단 %d %s", w.Code, w.Body.String())
-			}
-			if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = 'act'"); got != owner+" session" {
-				t.Errorf("judgment.author · via 가 %q 다 - 소유자 session 이어야 한다", got)
-			}
-			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/act-1/amend", map[string]any{
-				"project": testProject, "session_id": sess, "title": "고친 제목", "reason": "오타",
-			}, kim), "개정")
-			if got := e.cellOrNull("SELECT author FROM item_revision WHERE item_id = 'act-1'"); got != owner {
-				t.Errorf("item_revision.author 가 %q 다", got)
-			}
+	// ③ 항목 · ④ 판단 · ⑤ 개정.
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+		"project": testProject, "session_id": sess, "id": "act-1", "title": "t", "body": "b",
+	}, kim), "항목")
+	if got := e.cellOrNull("SELECT created_by FROM item WHERE id = 'act-1'"); got != owner {
+		t.Errorf("item.created_by 가 %q 다", got)
+	}
+	if got := e.cellOrNull("SELECT created_session FROM item WHERE id = 'act-1'"); got != sess {
+		t.Errorf("item.created_session 이 %q 다 - 만든 세션 %q 여야 한다", got, sess)
+	}
+	if w := e.write(http.MethodPost, "/api/v1/judgments", map[string]any{
+		"project": testProject, "session_id": sess, "kind": "decision", "title": "act", "body": "행위자 칸",
+		"item_id": "act-1",
+	}, kim); w.Code != http.StatusCreated && w.Code != http.StatusOK {
+		t.Fatalf("판단 %d %s", w.Code, w.Body.String())
+	}
+	if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = 'act'"); got != owner+" session" {
+		t.Errorf("judgment.author · via 가 %q 다 - 소유자 session 이어야 한다", got)
+	}
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items/act-1/amend", map[string]any{
+		"project": testProject, "session_id": sess, "title": "고친 제목", "reason": "오타",
+	}, kim), "개정")
+	if got := e.cellOrNull("SELECT author FROM item_revision WHERE item_id = 'act-1'"); got != owner {
+		t.Errorf("item_revision.author 가 %q 다", got)
+	}
 
-			// ⑥ 선점 회수: 본문 actor 가 남의 계정 꼴이어도 행위자는 주체다. 판단 본문 · 이벤트 모두.
-			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/act-1/claim",
-				map[string]any{"project": testProject, "session_id": sess}, kim), "선점")
-			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/act-1/claim/release", map[string]any{
-				"project": testProject, "actor": "account:admin", "reason": "시험 회수",
-			}, kim), "회수")
-			body := e.rawCell("SELECT body FROM judgment WHERE title = '선점 회수: act-1'")
-			for _, want := range []string{"행위자: account:" + owner + " machine:m-kim.", "자기 신고: account:admin"} {
-				if !strings.Contains(body, want) {
-					t.Errorf("회수 판단 본문에 %q 가 없다:\n%s", want, body)
-				}
-			}
-			if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = '선점 회수: act-1'"); got != owner+" cli" {
-				t.Errorf("회수 판단의 author · via 가 %q 다 - 소유자 cli 여야 한다", got)
-			}
-			var ev map[string]any
-			if err := json.Unmarshal([]byte(e.rawCell(
-				"SELECT payload FROM event WHERE kind = 'claim.reclaim' ORDER BY id DESC LIMIT 1")), &ev); err != nil {
-				t.Fatal(err)
-			}
-			if ev["actor"] != "account:"+owner+" machine:m-kim" || ev["claimed_actor"] != "account:admin" {
-				t.Errorf("claim.reclaim payload %v - actor 는 주체, 본문은 claimed_actor 여야 한다", ev)
-			}
-		})
+	// ⑥ 선점 회수: 본문 actor 가 남의 계정 꼴이어도 행위자는 주체다. 판단 본문 · 이벤트 모두.
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items/act-1/claim",
+		map[string]any{"project": testProject, "session_id": sess}, kim), "선점")
+	e.okBody(t, e.write(http.MethodPost, "/api/v1/items/act-1/claim/release", map[string]any{
+		"project": testProject, "actor": "account:admin", "reason": "시험 회수",
+	}, kim), "회수")
+	body := e.rawCell("SELECT body FROM judgment WHERE title = '선점 회수: act-1'")
+	for _, want := range []string{"행위자: account:" + owner + " machine:m-kim.", "자기 신고: account:admin"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("회수 판단 본문에 %q 가 없다:\n%s", want, body)
+		}
+	}
+	if got := e.cellOrNull("SELECT author || ' ' || via FROM judgment WHERE title = '선점 회수: act-1'"); got != owner+" cli" {
+		t.Errorf("회수 판단의 author · via 가 %q 다 - 소유자 cli 여야 한다", got)
+	}
+	var ev map[string]any
+	if err := json.Unmarshal([]byte(e.rawCell(
+		"SELECT payload FROM event WHERE kind = 'claim.reclaim' ORDER BY id DESC LIMIT 1")), &ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev["actor"] != "account:"+owner+" machine:m-kim" || ev["claimed_actor"] != "account:admin" {
+		t.Errorf("claim.reclaim payload %v - actor 는 주체, 본문은 claimed_actor 여야 한다", ev)
 	}
 }
 

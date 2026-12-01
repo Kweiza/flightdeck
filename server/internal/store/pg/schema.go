@@ -14,8 +14,7 @@
 // 적고 실행기가 적는 것과 같다.
 //
 // ★ 이관(SQLite → PG)이 지켜야 할 것. 저장 계층을 PG 로 옮기는 쪽도 여기를 본다. 이관의 순수 규칙은 import.go ·
-// verify.go 이고(옮기는 표 목록 · 칸의 뜻 · 사전 검사 · 행 지문 · 순번), 실행은 store 의 ImportSQLite 다. 거꾸로
-// 옮기는 역이관(PG → SQLite, store 의 ExportSQLite)도 같은 규칙을 쓰고 그쪽에만 있는 것은 export.go 다.
+// verify.go 이고(옮기는 표 목록 · 칸의 뜻 · 사전 검사 · 행 지문 · 순번), 실행은 store 의 ImportSQLite 다.
 //   - identity 칼럼 다섯(pick_eval · resource_hold · event · landing_queue 의 id, item_after.seq)은
 //     GENERATED ALWAYS 다. 옛 번호를 그대로 넣으려면 OwnerRole 로 `INSERT … OVERRIDING SYSTEM VALUE` 하고,
 //     같은 트랜잭션에서 표마다 `ALTER SEQUENCE <pg_get_serial_sequence('<표>', '<칼럼>')> RESTART WITH n+1` 로 번호를
@@ -78,11 +77,11 @@ var Steps = []Step{
 	{To: 22, Name: "항목 담당자 · 띄운 세션 칸, 사람 차례에는 담당자", SQL: stepItemAssignee},
 }
 
-// IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. 두 엔진의 증분에
-// 같은 규칙을 쓴다(store 는 SQLite 증분에도 이것을 부른다).
+// IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. store 의 DownSteps 가
+// 이것으로 내릴 증분을 고른다.
 //
-// ★ 이것이 판 범위 규칙의 바탕이다. 인덱스만 더한 증분은 표 · 칸 · 행을 바꾸지 않으므로 (1) 그 아래 판의 원장도 이관 · 역이관 ·
-// 대조가 같은 모양으로 받고(ImportFloor), (2) 그 인덱스를 지우고 판 행을 지우면 기록을 잃지 않고 아래 판으로 내린다(store 의
+// ★ 이것이 판 범위 규칙의 바탕이다. 인덱스만 더한 증분은 표 · 칸 · 행을 바꾸지 않으므로 (1) 그 아래 판의 원장도 이관 · 대조가
+// 같은 모양으로 받고(ImportFloor), (2) 그 인덱스를 지우고 판 행을 지우면 기록을 잃지 않고 아래 판으로 내린다(store 의
 // DownSteps). 내림 SQL 을 손으로 따로 적지 않는다 - 올림에서 읽어 내므로 두 벌이 없다.
 // ★ 받는 문장은 `CREATE INDEX <이름> ON …` 꼴뿐이다. 문장마다 그 꼴이어야 하고, 줄 전체가 `--` 주석인 줄과 빈 줄은 건너뛴다(줄
 // 끝 주석이 붙은 문장은 안 받는다 - 모르는 꼴은 「인덱스만」이 아니다). UNIQUE 는 안 받는다: 아래 판이 받던 행을 거절하므로

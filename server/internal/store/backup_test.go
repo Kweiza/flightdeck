@@ -2,11 +2,7 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"io"
-	"log/slog"
 	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -20,7 +16,7 @@ import (
 // 원장 읽기는 DB 전량이다 — 프로젝트로 안 거른다.
 // project 가 NULL 인 판단이 스키마상 가능하고, WHERE project = ? 는 그런 행을 절대 못 잡는다.
 func TestReadLedgerCoversAllProjectsAndNullProject(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p1")
 		seed(t, s, "p2")
@@ -53,7 +49,7 @@ func TestReadLedgerCoversAllProjectsAndNullProject(t *testing.T) {
 
 // 판단 정렬은 id 순이다. ULID 라 생성순이고, 같은 DB 면 같은 바이트가 나와야 한다.
 func TestReadLedgerIsDeterministicallyOrdered(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		for i := 0; i < 5; i++ {
@@ -181,7 +177,7 @@ func TestPGReadLedgerReadsOneSnapshot(t *testing.T) {
 // 시각은 DB 원문 문자열 그대로다. time.Time 으로 접으면 마셜이 후행 0을 지워
 // 폭이 흔들리고, 그러면 사전순 정렬이 시간순과 어긋난다(store.go 의 timeLayout 주석).
 func TestReadLedgerKeepsRawTimestampString(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		linkJudgment(t, s, "p", model.JudgmentDecision, "i1")
@@ -217,7 +213,7 @@ func snapshotByKey(t *testing.T, d LedgerDump, key string) LedgerSnapshot {
 // 포인터로 나와야 한다. str() 을 썼다면 NULL 과 "" 가 똑같이 non-nil 빈 문자열
 // 포인터가 되어 이 시험이 못 잡는다 — ptrOf() 를 쓴 이유가 정확히 이것이다.
 func TestReadLedgerSnapshotsDistinguishNullFromValue(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 
@@ -261,7 +257,7 @@ func TestReadLedgerSnapshotsDistinguishNullFromValue(t *testing.T) {
 // 어긋나면 반드시 걸리게 한다 — 예컨대 value 와 key 에 같은 문자열을 주면
 // 그 둘이 뒤바뀌어도 시험이 통과하므로, 값을 겹치지 않게 고른다.
 func TestReadLedgerSnapshotsPreserveColumnOrder(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "ordp")
 
@@ -298,7 +294,7 @@ func TestReadLedgerSnapshotsPreserveColumnOrder(t *testing.T) {
 // 정렬은 (project, key) 오름차순이다. 두 프로젝트에 키를 사전순 역순으로 넣어
 // 삽입 순서가 아니라 ORDER BY 가 결과를 정한다는 것을 확인한다.
 func TestReadLedgerSnapshotsOrderedByProjectThenKey(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "q1")
 		seed(t, s, "q2")
@@ -337,7 +333,7 @@ func TestReadLedgerSnapshotsOrderedByProjectThenKey(t *testing.T) {
 // computed_at 도 판단의 at 과 같은 이유로 DB 원문 폭 고정 문자열이어야 한다
 // (time.Time 으로 접으면 마셜이 후행 0을 지워 폭이 흔들린다).
 func TestReadLedgerSnapshotsKeepRawTimestampString(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		if err := s.PutSnapshot(ctx, model.Snapshot{
@@ -358,204 +354,10 @@ func TestReadLedgerSnapshotsKeepRawTimestampString(t *testing.T) {
 	})
 }
 
-// journalHeaderOf 는 SQLite 파일 헤더의 18·19번째 바이트다 — 1 이면 롤백저널, 2 면 WAL.
-//
-// ★ size/ModTime 으로는 이 축이 안 보인다. journal_mode 전환은 파일 앞 20바이트만 고치므로
-// 크기가 안 변하고, 같은 초 안에서 끝나면 ModTime 도 흔들리지 않는다.
-// TestOpenLedgerDoesNotMigrateOrBackup 이 정확히 그 이유로 "대상을 안 바꾼다"를
-// 증명하지 못했다(픽스처가 이미 WAL 이라 전환이 무연산이었다).
-func journalHeaderOf(t *testing.T, path string) [2]byte {
-	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatalf("헤더를 읽을 파일을 열지 못했다(%s): %v", path, err)
-	}
-	defer f.Close()
-	var head [20]byte
-	if _, err := io.ReadFull(f, head[:]); err != nil {
-		t.Fatalf("헤더 20바이트를 읽지 못했다(%s): %v", path, err)
-	}
-	return [2]byte{head[18], head[19]}
-}
-
-// makeRollbackJournalDB 는 **롤백저널 모드**의 v4 DB 를 만든다.
-//
-// ★ 이것이 실제로 건져야 할 대상의 모양이다. migrate 직전 VACUUM INTO 로 뜨는
-// <db>.bak-* 산출물이 정확히 이 모드로 나온다(실측: 이 머신의 fd.db.bak-* 헤더가 1/1).
-func makeRollbackJournalDB(t *testing.T, path string, downgradeTo int) {
-	t.Helper()
-	mustMigrate(t, path)
-	s, err := OpenWithLogger(path, testLogger())
-	if err != nil {
-		t.Fatalf("픽스처 초기 Open 실패: %v", err)
-	}
-	seed(t, s, "p")
-	linkJudgment(t, s, "p", model.JudgmentDecision, "i1")
-	if downgradeTo > 0 {
-		if _, err := s.db.Exec(`DELETE FROM schema_version WHERE version > ?`, downgradeTo); err != nil {
-			t.Fatalf("픽스처 버전 되돌리기 실패: %v", err)
-		}
-	}
-	if err := s.Close(); err != nil {
-		t.Fatalf("픽스처 닫기 실패: %v", err)
-	}
-
-	// WAL 을 걷어 롤백저널로 되돌린다. journal_mode 를 안 거는 DSN 으로 열어야
-	// 이 전환이 곧바로 되감기지 않는다.
-	raw, err := sql.Open("sqlite", ledgerDSN(path))
-	if err != nil {
-		t.Fatalf("픽스처 raw 열기 실패: %v", err)
-	}
-	var mode string
-	if err := raw.QueryRow(`PRAGMA journal_mode=delete`).Scan(&mode); err != nil {
-		t.Fatalf("픽스처 journal_mode 전환 실패: %v", err)
-	}
-	if err := raw.Close(); err != nil {
-		t.Fatalf("픽스처 raw 닫기 실패: %v", err)
-	}
-
-	// ── 전제 확인 ── 픽스처가 정말 롤백저널이어야 아래 단정이 의미를 갖는다.
-	if got := journalHeaderOf(t, path); got != [2]byte{1, 1} {
-		t.Fatalf("픽스처가 롤백저널이 아니다(헤더 %d/%d) — 이 시험이 아무것도 안 본다", got[0], got[1])
-	}
-}
-
-// 원장 열기는 **대상 파일의 저널 모드를 바꾸지 않는다** — 거절할 때도, 성공할 때도.
-//
-// ★ 이 시험이 겨냥하는 결함: OpenLedger 의 첫 줄인 ProbeMigration 이 기본 dsn() 을 써서
-// `journal_mode(WAL)` 을 걸었다. ledgerDSN 이 일부러 지운 유일한 쓰기 pragma 를 두 줄 위에서
-// 되살리는 것이라, "거절한다"고 인쇄하는 실행이 아카이브를 WAL 로 영구 변환했다.
-// 이 명령이 존재하는 이유가 "망가진 DB 에서 판단을 건진다"인데, 그 대상이 마지막 남은
-// 백업 하나뿐인 상황에서 오타 한 번이 그것을 고쳐 버린다.
-func TestOpenLedgerDoesNotRewriteJournalMode(t *testing.T) {
-	t.Run("거절 경로", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "fd.db")
-		makeRollbackJournalDB(t, path, BaseSchemaVersion)
-		before := journalHeaderOf(t, path)
-
-		s, err := OpenLedger(context.Background(), path, testLogger())
-		if err == nil {
-			s.Close()
-			t.Fatal("이행이 필요한 DB 를 열었다 — 거절해야 한다")
-		}
-		if !strings.Contains(err.Error(), "거절") {
-			t.Errorf("거절 문구가 아니다: %v", err)
-		}
-		if after := journalHeaderOf(t, path); after != before {
-			t.Errorf("거절하면서 대상을 바꿨다: 헤더 %d/%d → %d/%d",
-				before[0], before[1], after[0], after[1])
-		}
-	})
-
-	t.Run("성공 경로", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "fd.db")
-		makeRollbackJournalDB(t, path, 0)
-		before := journalHeaderOf(t, path)
-
-		s, err := OpenLedger(context.Background(), path, testLogger())
-		if err != nil {
-			t.Fatalf("롤백저널 DB 를 열지 못했다 — VACUUM INTO 산출물이 이 모드다: %v", err)
-		}
-		d, err := s.ReadLedger(context.Background())
-		if err != nil {
-			t.Fatalf("ReadLedger 실패: %v", err)
-		}
-		if len(d.Judgments) != 1 {
-			t.Fatalf("판단이 %d건 — 1건을 기대한다", len(d.Judgments))
-		}
-		if err := s.Close(); err != nil {
-			t.Fatalf("닫기 실패: %v", err)
-		}
-		if after := journalHeaderOf(t, path); after != before {
-			t.Errorf("성공 경로가 대상을 바꿨다: 헤더 %d/%d → %d/%d",
-				before[0], before[1], after[0], after[1])
-		}
-	})
-}
-
-// 원장 열기는 스키마를 바꾸지 않는다. store.Open 은 반드시 migrate 를 돌고
-// 그 앞에서 VACUUM INTO 를 뜨는데, 백업이 그 계기가 되면 안 된다.
-//
-// ★ 이 시험은 "대상을 안 바꾼다"의 **일부만** 본다. 픽스처를 OpenWithLogger 로 만들어
-// 이미 WAL 인 파일을 재므로 journal_mode 전환이 무연산이 되고, 그래서 size/ModTime
-// 단정이 저절로 참이 된다 — 대상이 실제로 바뀌는 유일한 방식에 눈이 멀어 있다.
-// 그 축은 TestOpenLedgerDoesNotRewriteJournalMode 가 롤백저널 픽스처로 본다.
-// 여기서 픽스처 모드를 바꾸지 않는 이유: 이 시험의 대상은 "증분·백업이 안 도는가"이고
-// 그것은 WAL 인 정상 DB 에서 재는 것이 맞다.
-func TestOpenLedgerDoesNotMigrateOrBackup(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "fd.db")
-
-	// 먼저 정상 Open 으로 스키마를 올린다.
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mustMigrate(t, path)
-	s, err := OpenWithLogger(path, quiet)
-	if err != nil {
-		t.Fatalf("초기 Open 실패: %v", err)
-	}
-	seed(t, s, "p")
-	linkJudgment(t, s, "p", model.JudgmentDecision, "i1")
-	if err := s.Close(); err != nil {
-		t.Fatalf("닫기 실패: %v", err)
-	}
-
-	before, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat 실패: %v", err)
-	}
-
-	ls, err := OpenLedger(context.Background(), path, quiet)
-	if err != nil {
-		t.Fatalf("OpenLedger 실패: %v", err)
-	}
-	d, err := ls.ReadLedger(context.Background())
-	if err != nil {
-		t.Fatalf("ReadLedger 실패: %v", err)
-	}
-	if len(d.Judgments) != 1 {
-		t.Fatalf("판단이 %d건 — 1건을 기대한다", len(d.Judgments))
-	}
-	if err := ls.Close(); err != nil {
-		t.Fatalf("원장 핸들 닫기 실패: %v", err)
-	}
-
-	after, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat 실패: %v", err)
-	}
-	if before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-		t.Errorf("DB 파일이 바뀌었다: %d/%v → %d/%v",
-			before.Size(), before.ModTime(), after.Size(), after.ModTime())
-	}
-	// 새 .bak 이 뜨지 않았는지 본다.
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("디렉토리 훑기 실패: %v", err)
-	}
-	for _, e := range ents {
-		if strings.Contains(e.Name(), ".bak-") {
-			t.Errorf("원장 열기가 백업 파일을 만들었다: %s", e.Name())
-		}
-	}
-}
-
-// 없는 파일은 만들지 않고 거절한다. sql.Open 은 파일을 만들기 때문에,
-// 부재를 확인 안 하면 백업이 빈 DB 를 하나 만들어 놓고 "0건 백업했다"고 말한다.
-func TestOpenLedgerRejectsMissingFile(t *testing.T) {
-	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	path := filepath.Join(t.TempDir(), "없다.db")
-	if _, err := OpenLedger(context.Background(), path, quiet); err == nil {
-		t.Fatal("없는 파일을 열었다 — 부재는 오류여야 한다")
-	}
-	if _, err := os.Stat(path); err == nil {
-		t.Error("없는 파일을 만들어 버렸다")
-	}
-}
-
 // 되쓰기는 원문을 그대로 되살린다 — id·at·NULL 까지.
 // AddJudgment 를 안 쓰는 이유가 이것이다(그것은 빈 ID/At 을 자기가 채운다).
 func TestWriteLedgerRestoresRowsVerbatim(t *testing.T) {
-	eachEngine(t, func(t *testing.T, open func(*testing.T) *Store) {
+	withLedgers(t, func(t *testing.T, open func(*testing.T) *Store) {
 		src := open(t)
 		ctx := context.Background()
 		seed(t, src, "p")
@@ -621,12 +423,12 @@ func supersedesLedger(ids, parents []string) LedgerDump {
 	return d
 }
 
-// TestWriteLedgerRestoresChildBeforeParentOnBothEngines 는 부모가 나중에 오는 원장을 두 엔진이 다 되쓰는지 잰다.
+// TestWriteLedgerRestoresChildBeforeParent 는 부모가 나중에 오는 원장을 되쓰는지 잰다.
 //
-// ★ 판단 FK 는 두 엔진 모두 문장마다 검사한다(Postgres 기준선은 DEFERRABLE INITIALLY IMMEDIATE). 되쓰기가 커밋까지 미루지
+// ★ 판단 FK 는 문장마다 검사한다(Postgres 기준선은 DEFERRABLE INITIALLY IMMEDIATE). 되쓰기가 커밋까지 미루지
 // 않으면 첫 판단의 INSERT 가 없는 부모에 막힌다. 미루는 문장은 엔진마다 다르다(deferForeignKeys).
-func TestWriteLedgerRestoresChildBeforeParentOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestWriteLedgerRestoresChildBeforeParent(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		want := supersedesLedger([]string{"j0-child", "j1-parent"}, []string{"j1-parent", ""})
 		if err := s.WriteLedger(ctx, want); err != nil {
@@ -642,11 +444,11 @@ func TestWriteLedgerRestoresChildBeforeParentOnBothEngines(t *testing.T) {
 	})
 }
 
-// TestWriteLedgerRejectsMissingParentAtCommitOnBothEngines 는 미루기가 검사를 빼는 것이 아니라 커밋으로 옮기는 것인지 두
+// TestWriteLedgerRejectsMissingParentAtCommit 는 미루기가 검사를 빼는 것이 아니라 커밋으로 옮기는 것인지 두
 // 엔진에서 잰다: 끝까지 없는 부모를 가리키면 커밋이 참조 없음으로 실패하고, 트랜잭션이 통째로 되돌아가 먼저 넣은 행
 // (프로젝트 · 바른 판단)도 남지 않는다.
-func TestWriteLedgerRejectsMissingParentAtCommitOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestWriteLedgerRejectsMissingParentAtCommit(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		err := s.WriteLedger(ctx, supersedesLedger([]string{"j0-fine", "j1-orphan"}, []string{"", "j9-ghost"}))
 		if err == nil {
@@ -678,7 +480,7 @@ func TestWriteLedgerRejectsMissingParentAtCommitOnBothEngines(t *testing.T) {
 // "판단 자체의 중복만" 격리해서 보려면 TestWriteLedgerRejectsDuplicateJudgmentEvenWhenClosureExists 를 봐라 —
 // 이 시험은 그보다 넓은 축("중복 되쓰기는 전부 거절되고 부분 적용이 없다")을 지킨다.
 func TestWriteLedgerRejectsDuplicateID(t *testing.T) {
-	eachEngine(t, func(t *testing.T, open func(*testing.T) *Store) {
+	withLedgers(t, func(t *testing.T, open func(*testing.T) *Store) {
 		src := open(t)
 		ctx := context.Background()
 		seed(t, src, "p")
@@ -715,7 +517,7 @@ func TestWriteLedgerRejectsDuplicateID(t *testing.T) {
 // project·session)를 dst 에 먼저 정상 되쓴 뒤, **판단만 담은** LedgerDump 를 다시 넘긴다 —
 // 그러면 FK 는 이미 만족돼 있으므로 이번에는 judgment.id 의 PK 위반에서만 걸린다.
 func TestWriteLedgerRejectsDuplicateJudgmentEvenWhenClosureExists(t *testing.T) {
-	eachEngine(t, func(t *testing.T, open func(*testing.T) *Store) {
+	withLedgers(t, func(t *testing.T, open func(*testing.T) *Store) {
 		src := open(t)
 		ctx := context.Background()
 		seed(t, src, "p")
@@ -753,7 +555,7 @@ func TestWriteLedgerRejectsDuplicateJudgmentEvenWhenClosureExists(t *testing.T) 
 // 원장은 FK 폐포를 통째로 담는다. session.id 는 서버 발급 ULID 라 새 DB 에서 재현할 수 없고,
 // 그래서 세션을 안 담으면 세션 걸린 판단(실측 85%)이 FK 위반으로 전부 롤백된다.
 func TestReadLedgerCoversTheFullFKClosure(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p1")
 		sess := mustSession(t, s, "p1", "cc-closure")
@@ -795,7 +597,7 @@ func TestReadLedgerCoversTheFullFKClosure(t *testing.T) {
 // 빈 DB 에 되쓰면 폐포가 통째로 복원된다 — 미리 심어 둘 것이 하나도 없어야 한다.
 // 이것이 "무손실" 등급의 실제 의미다.
 func TestWriteLedgerRestoresIntoATrulyEmptyDB(t *testing.T) {
-	eachEngine(t, func(t *testing.T, open func(*testing.T) *Store) {
+	withLedgers(t, func(t *testing.T, open func(*testing.T) *Store) {
 		src := open(t)
 		ctx := context.Background()
 		seed(t, src, "p1")
@@ -836,7 +638,7 @@ func TestWriteLedgerRestoresIntoATrulyEmptyDB(t *testing.T) {
 // state='blocked' 세션은 CHECK(state<>'blocked' OR blocked_why 가 비지 않음) 를 통과해야 한다.
 // 지금 실 DB 에 blocked 세션이 0건이라 이 축은 시험이 만들어야만 검증된다.
 func TestWriteLedgerRestoresBlockedSession(t *testing.T) {
-	eachEngine(t, func(t *testing.T, open func(*testing.T) *Store) {
+	withLedgers(t, func(t *testing.T, open func(*testing.T) *Store) {
 		src := open(t)
 		ctx := context.Background()
 		seed(t, src, "p1")
@@ -880,7 +682,7 @@ func TestWriteLedgerRestoresBlockedSession(t *testing.T) {
 // 로 넣은 **원래 값**과 dst.GetProject 가 돌려주는 값을 직접 견준다 — 자기 자신과 비교하지
 // 않는다.
 func TestWriteLedgerRestoresProjectViewAxisInOrder(t *testing.T) {
-	eachEngine(t, func(t *testing.T, open func(*testing.T) *Store) {
+	withLedgers(t, func(t *testing.T, open func(*testing.T) *Store) {
 		src := open(t)
 		ctx := context.Background()
 		seed(t, src, "p") // p·기본 머신을 만든다.
@@ -934,7 +736,7 @@ func TestWriteLedgerRestoresProjectViewAxisInOrder(t *testing.T) {
 // ★ 그래서 목록은 표당 **하나**다(ledgerTables). 읽기와 쓰기가 각자 목록을 들면 관문이
 // 한쪽만 재게 되고, 재지 않은 쪽이 정확히 위의 조용한 손실 자리가 된다.
 //
-// 두 엔진의 스키마와 맞댄다. 목록 하나를 두 엔진이 같이 쓰므로, Postgres 기준선에만 칸이 하나 더 생겨도 여기서 빨갛다
+// 살아 있는 원장의 스키마와 맞댄다. Postgres 기준선 · 증분에 칸이 하나 더 생겨도 여기서 빨갛다
 // (계산 칼럼은 원장이 실을 것이 아니라 도우미가 뺀다 - catalog_test.go 의 columnsQuery).
 func TestLedgerColumnListsMatchTheSchema(t *testing.T) {
 	// 전제 — 폐포가 일곱 표라는 것 자체를 못박는다. 늘거나 줄면 사람이 판단해야 한다:
@@ -949,7 +751,7 @@ func TestLedgerColumnListsMatchTheSchema(t *testing.T) {
 		t.Fatalf("원장 폐포의 표 집합이 달라졌다.\n  발견: %v\n  기대: %v", names, want)
 	}
 
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		for _, e := range ledgerTables {
 			schema := liveColumns(t, s, e.name)
 			listed := ledgerColNames(e.cols)
@@ -1045,34 +847,31 @@ func TestLedgerSQLHasNoInlineColumnLists(t *testing.T) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 원장 열기 거절 문구는 **갈래마다 다른 사실**을 말한다
+// 기동 거절 문구는 **갈래마다 다른 사실**을 말한다
 // ─────────────────────────────────────────────────────────────────────────────
 //
 // 예전에는 non-None 넷을 한 문장으로 뭉쳤다. 그런데 그중 셋이 MigrateReject 이고
-// 그것은 정의상 "열어도 DB 를 안 바꾼다 — 아예 안 연다"라서, 앞 절("이 바이너리로 열면
-// DB 가 바뀐다")이 거짓이고 뒤 절("먼저 fd serve 를 이 바이너리로 올려 스키마를 맞춰라")은
+// 그것은 정의상 "열어도 DB 를 안 바꾼다 — 아예 안 연다"라서, 처방(`fd migrate` 로 스키마를 맞춰라)이
 // 어느 갈래도 그 방법으로 안 풀린다.
 //
 // ★ dbVersion > codeVersion 에서는 한 문장이 **정반대를 말했다**: Reason 은 "바이너리를
-// 올려라"인데 꼬리는 "이 바이너리로 serve 를 올려라"였고, 그 처방을 따르면 같은 판정으로
-// 기동도 거절된다. 이 저장소에서 실제로 났던 상황이고(수동 빌드 서버가 19시간·115커밋
-// 만큼 낡은 채로 돌았다), 하필 판단 원장을 뜨는 것이 가장 절실한 상황에서만 보인다.
-func TestLedgerOpenRefusalSpeaksPerAction(t *testing.T) {
+// 올려라"인데 꼬리는 "스키마를 맞춰라"였고, 그 처방을 따르면 같은 판정으로 다시 거절된다.
+// 이 저장소에서 실제로 났던 상황이다(수동 빌드 서버가 19시간·115커밋 만큼 낡은 채로 돌았다).
+func TestOpenRefusalSpeaksPerAction(t *testing.T) {
 	// 계획을 손으로 짓지 않는다 — PlanMigration 을 통과시켜야 이 시험이 실제 판정에 묶인다.
 	cases := []struct {
-		name                   string
-		hasTable               bool
-		dbVersion, objects     int
-		wantAction             MigrationAction
-		wantsServePrescription bool
-		wantsChangesTheDBClaim bool
+		name                     string
+		hasTable                 bool
+		dbVersion, objects       int
+		wantAction               MigrationAction
+		wantsMigratePrescription bool
 	}{
-		{"빈 DB — 열면 스키마가 적용된다", false, 0, 0, MigrateApply, true, true},
-		{"버전표만 있다 — 열면 다시 적용된다", true, 0, 1, MigrateApply, true, true},
-		{"증분이 얹힌다", true, SchemaVersion - 1, 12, MigrateUpgrade, true, true},
-		{"버전표 없이 객체가 있다 — 안 연다", false, 0, 12, MigrateReject, false, false},
-		{"객체는 있는데 버전 기록이 없다 — 안 연다", true, 0, 12, MigrateReject, false, false},
-		{"구 바이너리 · 신 DB — 안 연다", true, SchemaVersion + 1, 12, MigrateReject, false, false},
+		{"빈 DB — 적용하면 스키마가 깔린다", false, 0, 0, MigrateApply, true},
+		{"버전표만 있다 — 다시 적용된다", true, 0, 1, MigrateApply, true},
+		{"증분이 얹힌다", true, SchemaVersion - 1, 12, MigrateUpgrade, true},
+		{"버전표 없이 객체가 있다 — 안 연다", false, 0, 12, MigrateReject, false},
+		{"객체는 있는데 버전 기록이 없다 — 안 연다", true, 0, 12, MigrateReject, false},
+		{"구 바이너리 · 신 DB — 안 연다", true, SchemaVersion + 1, 12, MigrateReject, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1081,54 +880,26 @@ func TestLedgerOpenRefusalSpeaksPerAction(t *testing.T) {
 				t.Fatalf("이 시험의 좌표가 틀렸다 — 판정이 %q 인데 %q 를 기대했다: %s",
 					plan.Action, c.wantAction, plan.Reason)
 			}
-			msg := ledgerOpenRefusal(plan).Error()
+			msg := OpenRefusal(plan).Error()
 
 			// 어느 갈래든 Reason 은 그대로 실린다 — 새 문구를 지어내지 않는다는 규율이다.
 			if !strings.Contains(msg, plan.Reason) {
 				t.Errorf("거절 문구가 판정의 사유를 안 싣는다.\n  문구: %s\n  사유: %s", msg, plan.Reason)
 			}
-			if got := strings.Contains(msg, "fd serve"); got != c.wantsServePrescription {
+			if got := strings.Contains(msg, migrateHint); got != c.wantsMigratePrescription {
 				if got {
-					t.Errorf("안 여는 갈래(%s)에 `fd serve` 처방이 붙었다 — 그 처방으로는 "+
+					t.Errorf("안 여는 갈래(%s)에 `fd migrate` 처방이 붙었다 — 그 처방으로는 "+
 						"안 풀리고, 구 바이너리·신 DB 갈래에서는 사유와 **정반대**를 말한다:\n  %s",
 						plan.Action, msg)
 				} else {
-					t.Errorf("DB 가 실제로 바뀌는 갈래(%s)에 처방이 없다 — 운영자가 "+
+					t.Errorf("적용으로 풀리는 갈래(%s)에 처방이 없다 — 운영자가 "+
 						"무엇을 해야 하는지 못 읽는다:\n  %s", plan.Action, msg)
 				}
 			}
-			if got := strings.Contains(msg, "DB 가 바뀐다"); got != c.wantsChangesTheDBClaim {
-				if got {
-					t.Errorf("안 여는 갈래(%s)가 'DB 가 바뀐다'고 말한다 — 거짓이다:\n  %s",
-						plan.Action, msg)
-				} else {
-					t.Errorf("바뀌는 갈래(%s)가 그 사실을 안 말한다:\n  %s", plan.Action, msg)
-				}
+			if got := strings.Contains(msg, "스키마도 안 바꾼다"); got != !c.wantsMigratePrescription {
+				t.Errorf("갈래(%s)가 '스키마도 안 바꾼다' 를 %v 로 말한다 - 안 여는 갈래만 그 사실을 말해야 한다:\n  %s",
+					plan.Action, got, msg)
 			}
 		})
-	}
-}
-
-// OpenLedger 가 그 문구를 실제로 쓰는지 — 순수 함수만 시험하면 배선이 빠져도 초록이다.
-func TestOpenLedgerRefusesOldBinaryWithoutSayingRunServe(t *testing.T) {
-	s := newSQLiteStore(t)
-	path := s.path
-	// 이 바이너리보다 높은 버전을 기록해 "구 바이너리 · 신 DB" 를 만든다.
-	if _, err := s.db.ExecContext(context.Background(),
-		`UPDATE schema_version SET version = ?`, SchemaVersion+1); err != nil {
-		t.Fatalf("버전 올리기 실패: %v", err)
-	}
-	s.Close()
-
-	_, err := OpenLedger(context.Background(), path, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err == nil {
-		t.Fatal("구 바이너리가 신 DB 의 원장을 열었다 — 모르는 스키마 위에서 읽는다")
-	}
-	if strings.Contains(err.Error(), "fd serve") {
-		t.Errorf("거절이 `fd serve` 를 처방한다 — 같은 판정으로 기동도 거절되므로 "+
-			"운영자를 막다른 길로 보낸다:\n  %v", err)
-	}
-	if strings.Contains(err.Error(), "DB 가 바뀐다") {
-		t.Errorf("안 여는 갈래인데 'DB 가 바뀐다'고 말한다:\n  %v", err)
 	}
 }

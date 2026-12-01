@@ -48,8 +48,7 @@ import (
 // 시간으로 두면 빠른 엔진일수록 표본과 원장이 커져 두 엔진이 다른 것을 잰다. 지연은 요청 종류마다
 // p50 · p95 · p99(ms, 가까운 순위)로 낸다. 두 출력은 benchstat 으로 맞댄다.
 //
-// ★ 전 크기 원장 모양(BenchmarkRESTLifecycleFullLedger)은 두 엔진을 한 번에 잰다. Postgres 쪽은 시험 PG 가 있어야 한다
-// (FD_TEST_PG - 없으면 실패한다):
+// ★ 원장은 시험 PG 에 연다(FD_TEST_PG - 없으면 실패한다). 전 크기 원장 모양(BenchmarkRESTLifecycleFullLedger):
 //
 //	FD_TEST_PG=… go test ./internal/service -run '^$' -bench FullLedger -benchtime 200x -count 3
 
@@ -254,20 +253,16 @@ func benchLifecycle(b *testing.B, r *restBench, n int, fresh bool) {
 	lat.report(b, "pick", "note", "finish")
 }
 
-// BenchmarkRESTLifecycleFullLedger 는 fresh/1 한살이를 **전 크기 원장 모양** 위에서 두 엔진으로 잰다.
+// BenchmarkRESTLifecycleFullLedger 는 fresh/1 한살이를 **전 크기 원장 모양** 위에서 잰다.
 //
 // ★ 왜 따로 두나: 위 벤치는 op 마다 빈 원장에서 시작해 event 표가 작다. 원장 크기를 따라 자라는 비용(pick 마다 도는
 // 종료 선언 조회 - event 를 project + kind 로 걸러 id 순으로 읽는다)은 거기서 안 보인다. Postgres 는 문 캐시의 일반 계획이
 // 맞는 인덱스 없이 표 전체를 훑었고(증분 019 가 고쳤다), 그 퇴행은 작은 원장에서 0 에 가깝다.
 // ★ 원장은 합성이다(seedFullLedger). 운영 원장의 값은 쓰지 않는다 - 모양(행 수 · 종류 비율 · 프로젝트 수)만 닮게 둔다.
 func BenchmarkRESTLifecycleFullLedger(b *testing.B) {
-	for _, e := range []freshstore.Engine{freshstore.SQLite, freshstore.Postgres} {
-		b.Run("engine="+string(e), func(b *testing.B) {
-			st, at := freshstore.OpenOn(b, e, nil)
-			seedFullLedger(b, e, at)
-			benchLifecycle(b, newRESTBenchOn(b, 1, st), 1, true)
-		})
-	}
+	st, at := freshstore.OpenOn(b, freshstore.Postgres, nil)
+	seedFullLedger(b, at)
+	benchLifecycle(b, newRESTBenchOn(b, 1, st), 1, true)
 }
 
 // 전 크기 원장 모양: 이벤트 수십만 행이 남의 프로젝트 스물과 세션 수백에 걸쳐 있고, 대부분은 처방 · 박동이며 항목 마무리는
@@ -296,12 +291,11 @@ func fullLedgerKind(i int) string {
 	return "session.beat"
 }
 
-// seedFullLedger 는 엔진 e 의 원장 자리 at 에 합성 이벤트를 넣는다. 값은 이 파일의 상수뿐이라 문장에 그대로 싣는다
-// (엔진마다 다른 자리표 문법을 피한다). Postgres 는 계획이 통계로 고르므로 넣은 뒤 ANALYZE 한다.
-func seedFullLedger(tb testing.TB, e freshstore.Engine, at string) {
+// seedFullLedger 는 원장 자리 at 에 합성 이벤트를 넣는다. 값은 이 파일의 상수뿐이라 문장에 그대로 싣는다. Postgres 는 계획이
+// 통계로 고르므로 넣은 뒤 ANALYZE 한다.
+func seedFullLedger(tb testing.TB, at string) {
 	tb.Helper()
-	driver := map[freshstore.Engine]string{freshstore.SQLite: "sqlite", freshstore.Postgres: "pgx"}[e]
-	db, err := sql.Open(driver, at)
+	db, err := sql.Open("pgx", at)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -334,10 +328,8 @@ func seedFullLedger(tb testing.TB, e freshstore.Engine, at string) {
 	if err := tx.Commit(); err != nil {
 		tb.Fatal(err)
 	}
-	if e == freshstore.Postgres {
-		if _, err := db.ExecContext(ctx, `ANALYZE event`); err != nil {
-			tb.Fatal(err)
-		}
+	if _, err := db.ExecContext(ctx, `ANALYZE event`); err != nil {
+		tb.Fatal(err)
 	}
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM event`).Scan(&n); err != nil || n < fullLedgerEvents {

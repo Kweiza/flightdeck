@@ -98,7 +98,7 @@ func itemKeyedMove(tbl string) string {
 // 검사하면 첫 UPDATE 가 막힌다. 커밋 때는 모두 새 좌표라 맞는다. 미루지 않아도 되는 순서는 없다 - 딸린 행을 먼저 옮기면
 // 그 행이 아직 없는 새 좌표를 가리킨다.
 func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
-	if _, err := t.tx.ExecContext(t.ctx, t.tx.dialect().deferForeignKeys()); err != nil {
+	if _, err := t.tx.ExecContext(t.ctx, deferForeignKeys); err != nil {
 		return fmt.Errorf("FK 검사 지연 설정 실패: %w", err)
 	}
 	res, err := t.tx.ExecContext(t.ctx,

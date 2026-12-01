@@ -13,7 +13,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 )
 
-// 기기 코드 흐름(store/device.go)의 시험. 두 엔진에서 같은 단정을 돈다.
+// 기기 코드 흐름(store/device.go)의 시험. Postgres 원장에서 돈다(onLedger).
 
 func TestJudgeHintAdoption(t *testing.T) {
 	// 기본 사실: 행이 있고, kim 의 것이고, 토큰이 달렸고, 그 토큰을 내밀었다.
@@ -66,7 +66,7 @@ func TestNormalizeUserCode(t *testing.T) {
 }
 
 func TestDeviceCodeFlowIssuesOnceOnTheHintRow(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "kim", auth.RoleMember)
 		// 로그인 전 그 머신이 공용 토큰으로 세션을 열던 행: 계정은 kim 이 이미 단 것으로 둔다(같은 계정 이어 붙이기).
@@ -157,7 +157,7 @@ func loginWith(t *testing.T, s *Store, hint, proof, account string) (DeviceCodeG
 // 적는 값이라 그 행의 주인이 승인하면 - 남이 보낸 코드를 속아 승인하면 - 그 기기의 살아 있는 토큰이 남의 머신 것으로 갈렸다).
 // 토큰이 달린 행은 그 토큰을 내민 머신에게만 이어 주고, 철회된 행은 다시 로그인이 철회를 풀지 않는다.
 func TestDeviceCodeHintNeedsTheRowsTokenToTakeItOver(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, OwnerAccountID, auth.RoleAdmin)
 		addAccount(t, s, "lee", auth.RoleMember)
@@ -228,7 +228,7 @@ func TestDeviceCodeHintNeedsTheRowsTokenToTakeItOver(t *testing.T) {
 }
 
 func TestDeviceCodeHintRespectsAccountsAndOwner(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, OwnerAccountID, auth.RoleAdmin)
 		addAccount(t, s, "kim", auth.RoleMember)
@@ -276,7 +276,7 @@ func TestDeviceCodeHintRespectsAccountsAndOwner(t *testing.T) {
 }
 
 func TestDeviceCodeRefusals(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "kim", auth.RoleMember)
 		addAccount(t, s, "admin2", auth.RoleAdmin)
@@ -330,7 +330,7 @@ func TestDeviceCodeRefusals(t *testing.T) {
 
 // 승인 · 교환을 동시에 여럿 → 하나만 선다(설계 「표」 절의 한 번 술어).
 func TestDeviceCodeApproveAndExchangeRaceStandOne(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "kim", auth.RoleMember)
 		addAccount(t, s, "lee", auth.RoleMember)
@@ -395,7 +395,7 @@ func pendingOf(t *testing.T, s *Store, requester string) int {
 // TestDeviceCodeRequesterCapEvictsOnlyItsOwn 은 요청자 상한을 넘으면 그 요청자의 가장 오래된 대기 코드만 밀린다는 것이다(막음: 앞선 판은
 // 전역에서 가장 오래된 코드를 밀어내 쏟아붓는 쪽이 남의 대기 코드를 골라 지웠다). 생성 이벤트에는 user_code 원문이 없다.
 func TestDeviceCodeRequesterCapEvictsOnlyItsOwn(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "kim", auth.RoleMember)
 		honest, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: "honest", IP: "192.0.2.7"}, At(authT0))
@@ -444,7 +444,7 @@ func TestDeviceCodeRequesterCapEvictsOnlyItsOwn(t *testing.T) {
 // TestDeviceCodeGlobalCapEvictsOnlyTheHeaviest 는 전역 상한에서 밀리는 것이 남보다 둘 이상 더 쥔 요청자의 코드뿐이라는 것이다(막음:
 // 공격자가 조종하는 밀어내기). 새 요청자는 가장 많이 쥔 요청자의 가장 오래된 코드를 밀고, 모두 하나씩 쥐었으면 아무것도 안 밀고 거절한다.
 func TestDeviceCodeGlobalCapEvictsOnlyTheHeaviest(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		at := func(i int) time.Time { return authT0.Add(time.Duration(i) * time.Millisecond) }
 		// 요청자마다 상한만큼 - 전역 상한이 찬다.
@@ -471,7 +471,7 @@ func TestDeviceCodeGlobalCapEvictsOnlyTheHeaviest(t *testing.T) {
 			t.Fatalf("대기 코드 %d 건(%d 건이어야 한다)", n, devicePendingMax)
 		}
 	})
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		// 모두 하나씩 쥐었다 - 새 요청자(0)도, 이미 하나 쥔 요청자도 남의 코드를 못 민다.
 		var honest DeviceCodeGrant
@@ -504,7 +504,7 @@ func TestDeviceCodeGlobalCapEvictsOnlyTheHeaviest(t *testing.T) {
 // TestDeviceCodePredicatesStandAlone 은 승인 · 교환의 한 번 술어를 **앞 검사 없이** 따로 잰다(사소: 두 겹 - 앞의 조회와 조건부 UPDATE
 // - 중 앞 겹만 시험에 걸려, 술어를 지워도 초록이었다). 겹마다 따로 빨강이 나야 한다.
 func TestDeviceCodePredicatesStandAlone(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "kim", auth.RoleMember)
 		addAccount(t, s, "lee", auth.RoleMember)
@@ -563,10 +563,10 @@ func TestDeviceCodePredicatesStandAlone(t *testing.T) {
 }
 
 // TestApproveDeviceCodeRechecksTheApproverInTheTx 는 기기 승인의 읽기 먼저(judgeDeviceRow - 잠금 0)와 쓰기 Tx 사이에 승인하는 사람이
-// 사라지면 승인이 안 서는지 본다(두 엔진). 그 사이 로그아웃: 읽기 먼저는 세션을 안 보므로 잠금 안의 RequireActor 만 잰다. 그 사이 계정
+// 사라지면 승인이 안 서는지 본다. 그 사이 로그아웃: 읽기 먼저는 세션을 안 보므로 잠금 안의 RequireActor 만 잰다. 그 사이 계정
 // 끄기: 읽기 먼저가 지난 뒤 잠금을 기다리는 동안 끄기가 커밋된다. 둘 다 ErrActorGone 이고 그 코드는 승인되지 않는다(approved_by NULL).
 func TestApproveDeviceCodeRechecksTheApproverInTheTx(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		addAccount(t, s, "kim", auth.RoleMember)
 		code := func(name string) DeviceCodeGrant {

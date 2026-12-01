@@ -13,25 +13,21 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// Tx 안에서 DB 오류를 받고 이어 가는 두 꼴(Tx.Savepoint · insertUnlessTaken)의 시험. 두 엔진에서 같은 단정을 돈다 -
-// SQLite 는 지금 운영 길이라 동작이 그대로여야 하고, Postgres 는 실패한 문장 뒤의 트랜잭션을 통째로 버리는(25P02)
-// 엔진이라 이 꼴이 없으면 커밋이 안 된다. 저장점 없이 삼킨 트랜잭션이 버려지는 것은 pg_tx_test.go 의
+// Tx 안에서 DB 오류를 받고 이어 가는 두 꼴(Tx.Savepoint · insertUnlessTaken)의 시험. Postgres 는 실패한 문장 뒤의 트랜잭션을
+// 통째로 버리는(25P02) 엔진이라 이 꼴이 없으면 커밋이 안 된다. 저장점 없이 삼킨 트랜잭션이 버려지는 것은 pg_tx_test.go 의
 // TestPGSwallowedErrorAbortsTheTx 가 잰다(이 파일 단정들의 대조군이다).
 
-// bothEngines 는 run 을 SQLite 파일과 Postgres 시험 DB 에서 한 번씩 돈다.
-func bothEngines(t *testing.T, run func(t *testing.T, s *Store)) {
+// onLedger 는 run 을 지금 판의 빈 Postgres 시험 원장(newStore)에서 돈다.
+func onLedger(t *testing.T, run func(t *testing.T, s *Store)) {
 	t.Helper()
-	eachEngine(t, func(t *testing.T, open func(*testing.T) *Store) { run(t, open(t)) })
+	withLedgers(t, func(t *testing.T, open func(*testing.T) *Store) { run(t, open(t)) })
 }
 
-// eachEngine 은 bothEngines 의 여는 쪽을 run 에 넘긴다. 같은 엔진의 DB 가 둘 이상 필요한 시험(원장을 한쪽에서 읽어
-// 다른 쪽에 되쓰는 왕복)이 쓴다. 엔진 목록은 여기 한 곳이다.
-func eachEngine(t *testing.T, run func(t *testing.T, open func(*testing.T) *Store)) {
+// withLedgers 는 onLedger 의 여는 쪽을 run 에 넘긴다. 원장이 둘 이상 필요한 시험(원장을 한쪽에서 읽어 다른 쪽에 되쓰는 왕복)이
+// 쓴다.
+func withLedgers(t *testing.T, run func(t *testing.T, open func(*testing.T) *Store)) {
 	t.Helper()
-	t.Run("sqlite", func(t *testing.T) { run(t, newSQLiteStore) })
-	t.Run("postgres", func(t *testing.T) {
-		run(t, func(t *testing.T) *Store { return newPGStore(t, lockTimeout) })
-	})
+	run(t, newStore)
 }
 
 func machineIDs(t *testing.T, s *Store) []string {
@@ -58,7 +54,7 @@ func machineIDs(t *testing.T, s *Store) []string {
 // TestSavepointTrapsTheErrorAndKeepsTheTx 는 저장점이 오류를 그 안에 가두는지 잰다: 실패한 저장점은 자기 안에서 쓴 것만
 // 되돌리고 오류를 그대로 내며, 트랜잭션은 살아 뒤 문장과 커밋이 돈다. 성공한 저장점 · 중첩도 함께 본다.
 func TestSavepointTrapsTheErrorAndKeepsTheTx(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		err := s.Tx(context.Background(), func(x *Tx) error {
 			if err := insertMachine(x, "before"); err != nil {
 				return err
@@ -105,7 +101,7 @@ func TestSavepointTrapsTheErrorAndKeepsTheTx(t *testing.T) {
 // 지원하지 않는다)에서 죽어 이 시험의 첫 단계도 못 지났다. 그것을 넘었어도 막힌 삽입 뒤의 점유자 조회는 버려진
 // 트랜잭션(25P02)에 닿는 자리였다.
 func TestAcquireResourceNamesTheHolder(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		a, b := mustSession(t, s, "p", "cc-a"), mustSession(t, s, "p", "cc-b")
@@ -157,7 +153,7 @@ func TestAcquireResourceNamesTheHolder(t *testing.T) {
 // 드라이버가 지원하지 않는다)에서 죽었다. 그것을 넘었어도 막힌 삽입 뒤의 행 조회는 버려진 트랜잭션(25P02)에 닿는
 // 자리였다.
 func TestEnqueueLandingReentersAndTheTxGoesOn(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		a := mustSession(t, s, "p", "cc-a")
@@ -208,9 +204,9 @@ func TestEnqueueLandingReentersAndTheTxGoesOn(t *testing.T) {
 
 // TestSavepointCleanupFailureStopsTheTx 는 저장점을 되돌리지 못하면 fn 의 오류(중복 · 없음) 대신 흡수할 수 없는
 // *SavepointError 가 오고, 부른 쪽이 그것을 삼키고 이어 써도 아무것도 커밋되지 않는지 잰다. fn 안의 ROLLBACK 이 바깥
-// 트랜잭션을 끝내 ROLLBACK TO 가 실패하는 길이다 - 그 연결에서 뒤 문장은 두 엔진 다 자동 커밋으로 돈다.
+// 트랜잭션을 끝내 ROLLBACK TO 가 실패하는 길이다 - 그 연결에서 뒤 문장은 자동 커밋으로 돈다.
 func TestSavepointCleanupFailureStopsTheTx(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		var spErr, afterErr error
 		err := s.Tx(context.Background(), func(x *Tx) error {
 			if err := insertMachine(x, "before"); err != nil {
@@ -254,13 +250,13 @@ func TestSavepointCleanupFailureStopsTheTx(t *testing.T) {
 // TestBrokenTxFlushesItsEventsAfterRollback 은 저장점만 사라지고 바깥 트랜잭션은 열린 채 남은 정리 실패를 클로저가
 // 삼켰을 때, 커밋 거절 뒤 예약 이벤트가 롤백 표시를 달고 원장에 남는지 잰다. 망가진 트랜잭션의 커밋은 드라이버에 안
 // 가서 트랜잭션과 그 전역 잠금이 열린 채 남는다 - 롤백 전에 예약 이벤트를 흘리던 판은 이벤트 쓰기가 자기 잠금을 잠금
-// 대기 상한까지 기다리다 기록을 잃었다(두 엔진 다).
+// 대기 상한까지 기다리다 기록을 잃었다.
 //
 // ★ 실패를 바깥 저장점 안의 안쪽 저장점에서 낸다. Postgres 는 최상위에서 문장이 실패하면 그 자리에서 트랜잭션의 잠금을
 // 다 푼다(ROLLBACK 을 기다리는 버려진 블록만 남는다) - 그러면 잠금 대기가 안 생겨 이 갈래를 못 밟는다. 하위 트랜잭션
 // (저장점) 안의 실패는 그 저장점의 것만 풀고 최상위의 전역 잠금은 그대로 쥔다. SQLite 는 어느 쪽이든 쥔다.
 func TestBrokenTxFlushesItsEventsAfterRollback(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		var spErr error
 		start := time.Now()
 		err := s.Tx(context.Background(), func(x *Tx) error {
@@ -305,7 +301,7 @@ func TestBrokenTxFlushesItsEventsAfterRollback(t *testing.T) {
 // TestSavepointPanicDoesNotCommitItsWrites 는 fn 이 쓰고 패닉하면 그 쓰기를 되돌린 뒤 패닉을 올리는지 잰다. 부른 쪽이 같은
 // 트랜잭션에서 recover 하고 커밋해도 패닉 전에 쓴 것은 안 남고, 트랜잭션은 그대로 이어 쓴다.
 func TestSavepointPanicDoesNotCommitItsWrites(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		var recovered any
 		err := s.Tx(context.Background(), func(x *Tx) error {
 			if err := insertMachine(x, "before"); err != nil {
@@ -335,7 +331,7 @@ func TestSavepointPanicDoesNotCommitItsWrites(t *testing.T) {
 }
 
 // TestUnabsorbableRaisesStoreFailuresOnly 는 흡수 금지 판정이 저장층 실패(드라이버 오류 · 트랜잭션 결함 · 문맥 끝 ·
-// 저장점 정리 실패)는 다 잡고, 뜻으로 흡수하는 없음 · 값 해석 오류는 놓아 주는지 잰다. 드라이버 오류는 두 엔진에서
+// 저장점 정리 실패)는 다 잡고, 뜻으로 흡수하는 없음 · 값 해석 오류는 놓아 주는지 잰다. 드라이버 오류는 원장에서
 // 실제로 낸다.
 func TestUnabsorbableRaisesStoreFailuresOnly(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -358,7 +354,7 @@ func TestUnabsorbableRaisesStoreFailuresOnly(t *testing.T) {
 			t.Errorf("%s: Unabsorbable(%v) = %v(기대 %v)", name, c.err, got, c.want)
 		}
 	}
-	bothEngines(t, func(t *testing.T, s *Store) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		_, schemaErr := s.db.ExecContext(context.Background(), `SELECT no_such_column FROM machine`)
 		if schemaErr == nil || !Unabsorbable(schemaErr) {
 			t.Fatalf("스키마 어긋남을 흡수해도 된다고 판정했다: %v", schemaErr)

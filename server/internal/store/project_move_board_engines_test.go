@@ -12,17 +12,16 @@ import (
 )
 
 // project.go · move.go · amend.go · workspace.go · conversation.go · inbox.go · deploy.go · prescribe_reach.go 와
-// 보드가 읽는 표(선점 · 큐 판정 · 잡 · 닫힌 항목)의 업무 SQL 이 두 엔진에서 같은 답을 내는지 잰다. 모든 단정을 SQLite
-// 파일과 Postgres 시험 DB 에서 한 번씩 돈다(bothEngines).
+// 보드가 읽는 표(선점 · 큐 판정 · 잡 · 닫힌 항목)의 업무 SQL 이 Postgres 원장에서 맞는 답을 내는지 잰다(onLedger).
 //
 // ★ Postgres 에서 실패하던 자리 셋(이동의 FK 검사 미루기 PRAGMA, 확인율 대화 키의 char(31), 대화 줄 이력의 EXISTS 를
 // 정수로 읽기)과 원장 payload 판독 둘(대화의 done 항목, 마지막 배포 바이너리), 보드 목록의 같은 시각 끝맺음, 보드 목록이
 // 자기가 안 찍는 칸의 깨진 값을 견디는 것은 아래 시험들이 따로 잠근다. 원장 되쓰기의 FK 미루기는 backup_test.go 가 잰다.
 // 첫 시험은 범위 파일의 나머지 공개 질의를 실제 호출로 한 번씩 다 지나게 한다.
 
-// TestProjectWorkspaceInboxDeploySQLRunsOnBothEngines 는 범위 파일의 공개 질의를 한 줄거리로 부른다.
-func TestProjectWorkspaceInboxDeploySQLRunsOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+// TestProjectWorkspaceInboxDeploySQLRuns 는 범위 파일의 공개 질의를 한 줄거리로 부른다.
+func TestProjectWorkspaceInboxDeploySQLRuns(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		seed(t, s, "q")
@@ -152,13 +151,13 @@ func TestProjectWorkspaceInboxDeploySQLRunsOnBothEngines(t *testing.T) {
 	})
 }
 
-// TestMoveItemDefersForeignKeysOnBothEngines 는 딸린 행이 FK 로 걸린 항목이 두 엔진에서 옮겨지는지 잰다.
+// TestMoveItemDefersForeignKeys 는 딸린 행이 FK 로 걸린 항목이 옮겨지는지 잰다.
 //
 // ★ Postgres 기준선은 FK 를 DEFERRABLE INITIALLY IMMEDIATE 로 선언한다. 항목 행을 먼저 옮기는 순간 선점 · 선행 · 개정
 // 행이 옛 좌표를 가리키므로, 검사를 커밋까지 미루지 않으면 첫 UPDATE 가 막힌다(SQLite 의 PRAGMA 는 Postgres 에서
 // 구문 오류였다).
-func TestMoveItemDefersForeignKeysOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestMoveItemDefersForeignKeys(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "from")
 		seed(t, s, "to")
@@ -214,13 +213,13 @@ func TestMoveItemDefersForeignKeysOnBothEngines(t *testing.T) {
 	})
 }
 
-// TestConversationLifecycleOnBothEngines 는 대화 라이프사이클의 줄 이력 · done 항목 판독을 두 엔진에서 잰다.
+// TestConversationLifecycle 는 대화 라이프사이클의 줄 이력 · done 항목 판독을 잰다.
 //
 // ★ 줄 이력(EXISTS)은 Postgres 에서 불리언이라 정수로 읽으면 Scan 이 실패했다. done 항목은 원장 payload 판독기
 // 하나로 읽는다: 중복 키는 첫 값, 키는 글자 그대로, 결말 칸(tx)이 문자열이 아니면 「결말 없음」이라 센다.
 // 구조체 풀기는 셋 다 거꾸로 읽었다(끝 값 · 대소문자 무시 · 형이 안 맞으면 행 전체를 버림).
-func TestConversationLifecycleOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestConversationLifecycle(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		a, _, err := s.OpenSession(ctx, "p", "m1", "/w/A", "cc-shared", "", time.Time{})
@@ -280,12 +279,12 @@ func TestConversationLifecycleOnBothEngines(t *testing.T) {
 	})
 }
 
-// TestAckReachFoldsConversationsOnBothEngines 는 확인율 도달성이 대화 키(기계 · cc)로 카드를 접는지 두 엔진에서 잰다.
+// TestAckReachFoldsConversations 는 확인율 도달성이 대화 키(기계 · cc)로 카드를 접는지 잰다.
 //
 // ★ 대화 키는 두 칸을 구분자로 이어 만든다. Postgres 는 SQL 안의 char(31) 을 형 이름으로 읽어 질의 전체가 구문
 // 오류였다. 발화는 카드 A 가, 판단은 같은 대화의 카드 B 가 남겨야 「판단에 닿는다」가 나온다 - 키가 접혀야 맞는다.
-func TestAckReachFoldsConversationsOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestAckReachFoldsConversations(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		a, _, err := s.OpenSession(ctx, "p", "m1", "/w/A", "cc-shared", "", time.Time{})
@@ -322,11 +321,11 @@ func TestAckReachFoldsConversationsOnBothEngines(t *testing.T) {
 	})
 }
 
-// TestNoteServerBuildReadsTheFirstExeOnBothEngines 는 마지막 배포의 바이너리를 원장 판독기로 읽는지 잰다.
+// TestNoteServerBuildReadsTheFirstExe 는 마지막 배포의 바이너리를 원장 판독기로 읽는지 잰다.
 //
 // ★ 중복 키는 첫 값이다(json_extract 와 같다). 구조체 풀기는 끝 값을 읽어, 같은 바이너리를 새 배포로 또 적었다.
-func TestNoteServerBuildReadsTheFirstExeOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestNoteServerBuildReadsTheFirstExe(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		pgExec(t, s, `INSERT INTO event(at, kind, payload) VALUES (?, ?, ?)`,
 			fmtTime(time.Now().UTC()), eventServerDeploy, `{"exe":"/bin/a","exe":"/bin/b"}`)
@@ -341,14 +340,14 @@ func TestNoteServerBuildReadsTheFirstExeOnBothEngines(t *testing.T) {
 	})
 }
 
-// TestBoardListsBreakTiesOnBothEngines 는 보드가 읽는 세 목록(살아 있는 선점 · 큐 판정 · 미확인 잡)의 순서 · 거르기 ·
-// 개수 제한을 두 엔진에서 잰다.
+// TestBoardListsBreakTies 는 보드가 읽는 세 목록(살아 있는 선점 · 큐 판정 · 미확인 잡)의 순서 · 거르기 ·
+// 개수 제한을 잰다.
 //
 // ★ 같은 시각의 행은 끝맺음 칸이 순서를 정한다. 적지 않으면 순서를 엔진이 고르고, limit 이 자르는 행도 엔진마다
 // 달라진다. 행은 기대 순서의 **반대**로 넣는다 - 끝맺음이 빠지면 넣은 순서가 그대로 드러난다.
 // ★ limit 음수는 「전부」다. Postgres 는 음수 LIMIT 을 오류로 거절한다.
-func TestBoardListsBreakTiesOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestBoardListsBreakTies(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		seed(t, s, "q")
@@ -455,13 +454,13 @@ func TestBoardListsBreakTiesOnBothEngines(t *testing.T) {
 	})
 }
 
-// TestBoardReadersSkipColumnsTheyDoNotShowOnBothEngines 는 보드의 두 목록(큐 판정 · 닫힌 항목 요약)이 자기가 쓰지 않는
-// 칸의 깨진 값 때문에 목록 전체를 잃지 않는지, 그리고 쓰는 칸의 깨진 값은 삼키지 않는지 두 엔진에서 잰다.
+// TestBoardReadersSkipColumnsTheyDoNotShow 는 보드의 두 목록(큐 판정 · 닫힌 항목 요약)이 자기가 쓰지 않는
+// 칸의 깨진 값 때문에 목록 전체를 잃지 않는지, 그리고 쓰는 칸의 깨진 값은 삼키지 않는지 잰다.
 //
-// ★ 깨진 값은 저장 API 를 거치지 않고 표에 직접 쓴다(RecordPickEval · AddItem 은 늘 바른 JSON 을 쓴다). 두 엔진의
-// 스키마 모두 그 칸을 text 로 두어 막지 않는다.
-func TestBoardReadersSkipColumnsTheyDoNotShowOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+// ★ 깨진 값은 저장 API 를 거치지 않고 표에 직접 쓴다(RecordPickEval · AddItem 은 늘 바른 JSON 을 쓴다). 스키마가
+// 그 칸을 text 로 두어 막지 않는다.
+func TestBoardReadersSkipColumnsTheyDoNotShow(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		a := mustSession(t, s, "p", "cc-a")

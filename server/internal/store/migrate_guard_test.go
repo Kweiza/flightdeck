@@ -2,15 +2,14 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/store/pg"
+	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
 // 이 파일이 지키는 것은 **설계 §7 의 판단이 뒤집히는 순간**이다.
@@ -280,108 +279,9 @@ type exemption struct {
 // destructiveExempt 는 증분 번호 → 그 증분이 여는 예외다.
 //
 // ★ 여기 오르는 것은 **그 증분에 한정**된다. 조작 단위 허용이 아니라 증분 단위 허용이다 —
-// "DELETE FROM 은 이제 괜찮다" 가 아니라 "005 의 DELETE FROM 은 이런 이유로 괜찮다" 여야
+// "UPDATE 는 이제 괜찮다" 가 아니라 "020 의 UPDATE 는 이런 이유로 괜찮다" 여야
 // 다음 증분이 같은 판정을 다시 받는다.
 var destructiveExempt = map[int]exemption{
-	// 005 · 절대경로 발자국 삭제.
-	5: {
-		ops: []op{opDeleteFrom},
-		why: "footprint 는 D(파생) 계층이고 참조하는 표가 없다. 지우는 행은 judge.comparablePath 가 " +
-			"이미 처방 축에서 배제한 절대경로뿐이며, 그 좌표계로는 관문(Beat·Pick)이 쓰는 " +
-			"session.worktree 기준으로 상대화할 수 있는 행이 0건이라 살릴 방법 자체가 없다. " +
-			"판올림 전 VACUUM INTO 백업이 자동으로 뜨고 RollbackHint 가 복구 절차를 낸다. " +
-			"근거 전문은 005 머리말과 설계 §7 에 있다.",
-	},
-	// 006 · 워크트리 접두 발자국 삭제.
-	//
-	// ★ 005 의 사유를 복사하면 안 된다. 저쪽 ⒝ 는 "읽는 쪽이 이미 배제한 행"인데
-	// 이 행들에는 그 문장이 **거짓**이다 — 접두 경로는 절대경로가 아니라 comparablePath 를
-	// 통과하고, 그래서 배제되는 대신 거짓 증거로 인용된다.
-	6: {
-		ops: []op{opDeleteFrom},
-		why: "footprint 는 D(파생) 계층이고 참조하는 표가 없다. 지우는 행은 judge.comparablePath 를 " +
-			"통과해 grounded=true 로 세어지면서 pathRelated 에서는 성분 0번부터 갈려 100% 안 덮인 " +
-			"것으로 인용되는 행이다 — 배제된 것이 아니라 **읽혀서 거짓 증거가 된다**(실측: 인용 처방 " +
-			"22건, 전부 outside: 키). 접두를 벗겨 살리면 형제 워크트리의 같은 이름 파일이 한 문자열로 " +
-			"합쳐져 4530e3c 의 판단과 DESIGN §3 이 없앤 조상 트리 상속이 되살아난다. 유입은 같은 " +
-			"회차의 관문(service/session.go 의 judge.CarriesWorktreePrefix)이 막았고, 생산 문이 " +
-			"Beat 하나뿐이라 그것으로 0이 된다. 판올림 전 VACUUM INTO 백업이 자동으로 뜬다. " +
-			"근거 전문은 006 머리말에 있다.",
-	},
-	// 011 · 죽은 표 item_dependents 를 걷는다(DROP TABLE).
-	//
-	// ★ 005·006·008·010 의 사유를 복사하면 안 된다 — 저쪽은 전부 **데이터**가 사라지는 조작이고
-	// 근거도 "그 값이 재구성된다"였다. 여기는 **구조**가 사라지고, 그래서 근거의 축이 다르다:
-	// 값은 이미 010 이 비워서 지울 것이 없고, 이 예외가 서는 자리는 "실패해도 되돌아온다"다.
-	11: {
-		ops: []op{opDropTable},
-		why: "지우는 것은 **빈 표 하나**다 — 010 이 값을 비웠고(143행→0행) 읽는 문·쓰는 문이 " +
-			"모두 0이라, 이 DROP 이 없애는 것은 데이터가 아니라 구조뿐이다. 그리고 이 회차에 " +
-			"설계 §7 처방 ⒜ 가 이행돼 **적용이 기동에서 분리됐다**: store.Open 은 어떤 적용도 " +
-			"하지 않고 스키마가 안 맞으면 거절하며, 적용 실패는 `fd migrate` 한 명령 안에서 끝나고 " +
-			"`fd migrate --rollback` 이 판올림 전 백업으로 되돌린다. 즉 이 조작이 실패해도 서버가 " +
-			"크래시루프에 빠지지 않는다 — neverExempt 가 opDropTable 을 막던 상황이 구조적으로 " +
-			"성립하지 않는다. 값이 다시 필요하면 item_after 에서 재계산된다(011 머리말 ⒝, " +
-			"복원되는 것은 행 집합이 아니라 함수다). 그 전제는 " +
-			"TestMigrationApplyIsSeparatedFromStartup 이 지킨다.",
-	},
-	// 008 · landing_queue_resource 백필(INSERT … SELECT).
-	//
-	// ★ 005·006 의 사유(읽는 쪽이 이미 배제/오염된 행)를 복사하면 안 된다 — 이 이행은
-	// 지우는 쪽이 아니라 **새로 만든 표를 채우는 쪽**이라 축이 다르다.
-	8: {
-		ops: []op{opInsertSelect},
-		why: "이 INSERT…SELECT 는 기존 표(landing_queue)를 한 글자도 안 바꾼다 — 이 증분이 " +
-			"새로 만든 표 landing_queue_resource 에 파생 행을 채울 뿐이다. 채우는 값은 " +
-			"결정적이다: 이 증분 이전에는 자원이 'landing' 하나뿐이었으므로 " +
-			"`SELECT id, 'landing' FROM landing_queue` 는 원본이 그대로인 한 언제 다시 돌려도 " +
-			"같은 결과를 낸다 — 즉 이 백필은 **재현 가능**하다. 되돌리기도 간단하다: " +
-			"landing_queue_resource 를 참조하는 다른 표가 없으므로 DROP TABLE " +
-			"landing_queue_resource 한 줄로 이 증분 이전 상태와 동일해진다. 판올림 전 " +
-			"VACUUM INTO 백업도 자동으로 뜬다. 근거 전문은 008 머리말에 있다.",
-	},
-	// 010 · 죽은 역인덱스 item_dependents 를 비운다(DELETE FROM).
-	//
-	// ★ 005·006 의 사유("읽는 쪽이 이미 배제/오염된 행")를 복사하면 안 된다. 저쪽은 한 표
-	//   안에서 지울 행과 살릴 행을 갈랐지만 여기는 **표 전체가 죽었다** — 읽는 문이 0이라
-	//   배제할 읽는 쪽 자체가 없다. 그래서 근거의 축이 "안 읽힌다"가 아니라 **"재구성된다"** 다.
-	10: {
-		ops: []op{opDeleteFrom},
-		why: "item_dependents 는 읽는 문이 0이고(2026-08-21 개정으로 Store.Dependents 가 파생이 됐다) " +
-			"쓰는 문도 같은 커밋에서 0이 된다(bumpDependents 와 호출 셋 제거) — 그 부재는 " +
-			"TestItemDependentsStaysRetired 가 쓰기 경로 넷을 실제로 태워 지킨다. **구조는 안 " +
-			"건드린다**: 표도 인덱스도 남고 조작은 DELETE FROM 하나뿐이라, 구조가 사라지는 " +
-			"neverExempt 셋에 안 걸린다(표 자체의 제거는 별도 항목이 지고 그때는 fd migrate 가 " +
-			"먼저다). 지우는 값은 **100% 재구성된다** — 전수 실측(2026-08-22, 143행, 예외 0)으로 " +
-			"n 이 item_after 의 dep_item 간선 수와 전부 일치했고 이 증분은 item_after 를 한 행도 " +
-			"안 건드리므로, `INSERT INTO item_dependents SELECT project, dep_item, COUNT(*) FROM " +
-			"item_after WHERE dep_item IS NOT NULL GROUP BY 1,2` 한 줄이 되돌리기다(중복 간선 0건이라 " +
-			"COUNT(*) 와 COUNT(DISTINCT item_id) 가 같은 값을 낸다). **복원되는 것은 행 집합이 아니라 " +
-			"함수다**: 운영 사본 예행에서 143행 중 141행이 값까지 살아났고 못 살아난 둘은 n=0 인 행이라 " +
-			"되살릴 값 자체가 없다(읽는 쪽에게 '행 없음'과 'n=0' 은 같은 값이었다). 판올림 전 " +
-			"VACUUM INTO 백업도 자동으로 뜬다. 근거 전문과 삭제 분포는 010 머리말에 있다.",
-	},
-	// 012 · 삼킴으로 죽은 판단↔항목 링크 21행 복구(INSERT … SELECT).
-	//
-	// ★ 008 의 사유("새로 만든 표를 채운다")를 복사하면 안 된다. 저쪽은 이 증분이 방금 만든
-	//   빈 표가 대상이라 채우는 것 말고 할 수 있는 일이 없었지만, 여기는 **이미 8009행이
-	//   살고 있는 표**에 행을 더한다. 그래서 축이 "빈 표를 채운다"가 아니라
-	//   **"기존 행을 한 글자도 안 바꾼다"** 다.
-	12: {
-		ops: []op{opInsertSelect},
-		why: "judgment_link 에 21행을 **더하기만** 한다 — 기존 8009행을 한 글자도 안 바꾸고, " +
-			"judgment·item·item.close_reason 은 읽기만 한다(운영 사본 예행 2026-08-23: " +
-			"judgment 4534 불변 · 오염 close_reason 20건 불변 · 링크 8009→8030). " +
-			"되돌리기는 그 21행의 DELETE 다 — PK 가 (judgment_id, target_kind, target_id) 라 " +
-			"정확히 지목되고, 지우면 이 증분 이전 상태와 동일해진다. **넣는 값이 결정적이다**: " +
-			"각 항목 id 는 삼켜진 판단 본문의 꼬리에서 그대로 읽은 것이고 judgment 는 추가 전용이라 " +
-			"(judgment_no_update·judgment_no_delete) 그 본문이 변하지 않는다 — 언제 다시 돌려도 " +
-			"같은 21행이다. **멱등이다**: NOT EXISTS 가 이미 있는 링크를 거른다(사본에서 두 번 " +
-			"돌려 8030 고정 확인). 신규 설치 DB 에서는 judgment 조인이 0행이라 아무것도 안 " +
-			"들어간다 — 조건 없이 VALUES 로 밀면 judgment_id 의 REFERENCES judgment(id) 가 " +
-			"FK 위반을 내 적용 자체가 실패하므로, 그 조건부가 opInsertSelect 를 부른 이유다. " +
-			"판올림 전 VACUUM INTO 백업도 자동으로 뜬다. 근거 전문과 21쌍은 012 머리말에 있다.",
-	},
 	// 020 · 계정 표 · 행위자 칸을 더하고 옛 행을 소유자 계정에 귀속한다.
 	20: {
 		ops: []op{opUpdateSet, opInsertSelect, opDropTable},
@@ -399,7 +299,7 @@ var destructiveExempt = map[int]exemption{
 			"끝에서 지우는 것뿐이고 영구 표는 하나도 안 지운다. 추가 전용 트리거 둘(judgment_no_update · " +
 			"item_revision_no_update)은 같은 트랜잭션에서 지웠다 다시 만든다(이 판정 밖의 DROP TRIGGER) - 되감기면 함께 " +
 			"되돌아온다. 예외는 그 자리로 좁혔다(only) - 같은 증분의 다른 표 지우기 · 기존 칸 고치기는 막힌다" +
-			"(TestMigration020ExemptionIsNarrow, 두 엔진). 판올림 전 VACUUM INTO 백업도 뜬다. 근거 전문은 020 머리말에 있다.",
+			"(TestMigration020ExemptionIsNarrow). 판올림 전 VACUUM INTO 백업도 뜬다. 근거 전문은 020 머리말에 있다.",
 	},
 	// 022 · 항목 담당자 · 띄운 세션 칸을 더하고, 이미 새 이름 status:human 을 단 행의 빈 담당자를 소유자 계정으로 채운다.
 	22: {
@@ -473,10 +373,10 @@ func unexcused(to int, sql string) []opSite {
 	return out
 }
 
-// guardedMigrations 는 이 가드가 훑는 증분 전부다: SQLite 증분(migrations)과 Postgres 증분(pg.Steps - 기준선 위). 같은 판 번호는
-// 같은 뜻이라 예외 표 하나를 함께 쓴다. 기준선(pg/001_baseline.sql)은 SQLite 판 18 을 접은 빈 DB 의 정의라 훑지 않는다.
+// guardedMigrations 는 이 가드가 훑는 증분 전부다: Postgres 증분(pg.Steps - 기준선 위). 판 번호는 옛 SQLite 증분과 같은 뜻이라
+// 예외 표가 그 번호로 적혀 있다. 기준선(pg/001_baseline.sql)은 SQLite 판 18 을 접은 빈 DB 의 정의라 훑지 않는다.
 func guardedMigrations() []Migration {
-	out := slices.Clone(migrations)
+	var out []Migration
 	for _, st := range pg.Steps {
 		out = append(out, Migration{To: st.To, Name: "pg/" + st.Name, SQL: st.SQL})
 	}
@@ -600,12 +500,8 @@ func sameOpSet(a, b []op) bool {
 func TestBundledMigrationsAreAdditive(t *testing.T) {
 	// ── 대조가 성립했는지 먼저 단정한다 ─────────────────────────────────────
 	// 증분 목록이 비면 이 시험은 아무것도 안 보면서 통과한다.
-	if len(migrations) == 0 {
-		t.Fatal("전제가 깨졌다 — 번들된 증분이 0건이다. 볼 것이 없으면 지킬 것도 없다")
-	}
-
 	if len(pg.Steps) == 0 {
-		t.Fatal("전제가 깨졌다 — Postgres 증분(pg.Steps)이 0건이다")
+		t.Fatal("전제가 깨졌다 — Postgres 증분(pg.Steps)이 0건이다. 볼 것이 없으면 지킬 것도 없다")
 	}
 	for _, m := range guardedMigrations() {
 		if strings.TrimSpace(m.SQL) == "" {
@@ -746,7 +642,7 @@ func TestDestructiveSitesReadTheTarget(t *testing.T) {
 	}
 }
 
-// 증분 020 의 좁은 예외는 그 증분이 실제로 쓰는 자리만 연다. 같은 글에 영구 표 지우기나 기존 칸 고치기를 덧붙이면 두 엔진 모두
+// 증분 020 의 좁은 예외는 그 증분이 실제로 쓰는 자리만 연다. 같은 글에 영구 표 지우기나 기존 칸 고치기를 덧붙이면
 // 막힌다 - 예외가 「020 의 DROP TABLE · UPDATE 전부」였을 때는 지나갔다. 별칭을 단 UPDATE(`UPDATE machine AS m SET …`)는 예전에
 // 자리 읽기에서 빠져 막히지 않았다. 한정 이름 · 꼴을 모르는 UPDATE 는 예외에 안 맞아 막힌다.
 func TestMigration020ExemptionIsNarrow(t *testing.T) {
@@ -818,38 +714,33 @@ func TestNeverExemptOpsAreActuallyDetected(t *testing.T) {
 // 빨개졌다면 고칠 것은 이 시험이 아니다. 적용이 기동 경로로 돌아간 것이고, 그러면
 // destructiveExempt[11] 의 DROP TABLE 예외가 근거를 잃는다.
 func TestMigrationApplyIsSeparatedFromStartup(t *testing.T) {
-	log := testLogger()
+	log := quietLog()
 
-	// ① 빈 자리에 DB 를 만들지 않는다.
-	fresh := filepath.Join(t.TempDir(), "fd.db")
+	// ① 빈 DB 에 원장을 깔지 않는다.
+	fresh := storetest.NewBare(t, "")
 	if s, err := OpenWithLogger(fresh, log); err == nil {
 		s.Close()
-		t.Error("Open 이 빈 자리에 DB 를 만들었다 — 신규 설치 경로가 기동 안에 있다. " +
+		t.Error("Open 이 빈 DB 에 원장을 깔았다 — 신규 설치 경로가 기동 안에 있다. " +
 			"neverExempt 에서 opDropTable 을 뺀 근거가 무너진다")
+	}
+	if pgTableExists(t, pgOpen(t, fresh), "schema_version") {
+		t.Error("Open 이 빈 DB 에 판 표를 남겼다 — 신규 설치 경로의 앞머리가 기동 안에서 돌았다")
 	}
 
 	// ② 판올림이 필요한 DB 를 적용하지 않는다.
-	//    ★ 여기가 진짜 축이다. ①만 보면 "빈 파일을 안 만든다"까지만 지켜지고,
+	//    ★ 여기가 진짜 축이다. ①만 보면 "빈 DB 에 안 깐다"까지만 지켜지고,
 	//      기존 DB 에 증분을 얹는 경로는 그대로 열어 둔 채로도 초록이 된다.
 	//
-	//    ★ **진짜 1판 DB 를 만든다.** 앞선 판은 최신까지 올린 뒤 schema_version 만 지웠는데,
+	//    ★ **진짜 기준선 판 DB 를 만든다.** 앞선 판은 최신까지 올린 뒤 schema_version 만 지웠는데,
 	//      그러면 객체는 최신 모양인 채 버전만 1이라 판정이 MigrateUpgrade 가 아니라
 	//      MigrateReject(재적용 거절)로 빠진다 — 적용을 기동에 되돌리는 변이를 심어도
 	//      **다른 이유로** 거절돼서 이 시험이 초록이었다(2026-08-23 변이로 확인).
-	//      그 함정을 피하는 수단이 이 회차에 생긴 --to 다.
-	old := filepath.Join(t.TempDir(), "old.db")
-	mustMigrateTo(t, old, BaseSchemaVersion)
+	//      그 함정을 피하는 수단이 --to 다.
+	old, raw := ledgerAtVersion(t, pg.BaselineVersion)
 
 	// ── 대조가 성립했는지 먼저 단정한다 ──
 	// 이 DB 의 판정이 정말 "증분을 얹어야 한다"여야 아래 단정이 무언가를 지킨다.
-	hasTable, dbVersion, objects, perr := func() (bool, int, int, error) {
-		raw, err := sql.Open("sqlite", dsn(old))
-		if err != nil {
-			return false, 0, 0, err
-		}
-		defer raw.Close()
-		return readMigrationState(context.Background(), &conn{raw: raw, eng: engineSQLite})
-	}()
+	hasTable, dbVersion, objects, perr := readMigrationState(context.Background(), raw.db)
 	if perr != nil {
 		t.Fatalf("전제 확인 실패: %v", perr)
 	}
@@ -863,5 +754,8 @@ func TestMigrationApplyIsSeparatedFromStartup(t *testing.T) {
 		s.Close()
 		t.Error("Open 이 판올림이 필요한 DB 를 열었다 — 적용이 기동 경로에 남아 있다. " +
 			"neverExempt 에서 opDropTable 을 뺀 근거가 무너진다")
+	}
+	if v := pgVersion(t, raw); v != pg.BaselineVersion {
+		t.Errorf("Open 이 거절하면서 판을 %d 로 올렸다 — 적용이 기동 경로에 남아 있다", v)
 	}
 }

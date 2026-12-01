@@ -88,7 +88,7 @@ func TestServeRefusesWhenTheNameBindsOffLoopback(t *testing.T) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
 
-	if got := runServe([]string{"--addr", "localhost:7420", "--db", dbPath}, env, log); got != 1 {
+	if got := runServe(serveCtx(t, serveDeadline), []string{"--addr", "localhost:7420", "--db", dbPath}, env, log); got != 1 {
 		t.Fatalf("루프백 밖에 묶인 무인증 서버인데 runServe 가 %d 를 냈다. 로그: %s", got, logs.String())
 	}
 	if gotAddr != "localhost:7420" {

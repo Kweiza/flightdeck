@@ -65,11 +65,11 @@ func catalogNames(t *testing.T, s *Store, what, q string, args ...any) []string 
 	return out
 }
 
-// TestLiveColumnsReadDeclarationOrderOnBothEngines 는 도우미 자신을 잰다: 두 엔진에서 칸 목록이 선언 순서이고, 없는 표는
+// TestLiveColumnsReadDeclarationOrder 는 도우미 자신을 잰다: 칸 목록이 선언 순서이고, 없는 표는
 // 0행이다(그래서 liveColumns 가 그것을 실패로 바꿀 수 있다). 표 목록 쪽은 표 수 시험 둘(schema_table_count_test.go)이
 // 선언과 맞대어 잰다.
-func TestLiveColumnsReadDeclarationOrderOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestLiveColumnsReadDeclarationOrder(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		want := []string{"id", "hostname", "first_seen", "last_seen",
 			"account_id", "name", "token_hash", "token_prefix", "token_origin", "issued_at", "revoked_at", "revoked_by"}
 		if got := liveColumns(t, s, "machine"); !slices.Equal(got, want) {

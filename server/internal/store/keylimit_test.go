@@ -15,8 +15,7 @@ import (
 
 // event_by_project_kind(project, kind, id) 의 키 칸 상한(pg.Column.MaxBytes)을 잠근다: 상한까지 채운 값은 Postgres 의 B-tree 가
 // 받고, 넘는 값은 실제로 못 받으며(그래서 관문이 있어야 한다), Postgres 판올림은 넘는 행을 덤프 · 증분 전에 행 좌표와 함께 거절하되
-// 행을 고치라고 하지 않고, 새 행은 두 엔진의 쓰기 관문이 같은 상한으로 막는다. 이관의 사전 검사(FaultTooLong)는 importsqlite_test.go,
-// 상한을 두지 않는 역이관 · 대조는 exportsqlite_test.go 가 잰다.
+// 행을 고치라고 하지 않고, 새 행은 쓰기 관문이 같은 상한으로 막는다. 이관의 사전 검사(FaultTooLong)는 importsqlite_test.go 가 잰다.
 
 // incompressible 은 n 바이트의 압축이 안 되는 UTF-8 글이다: 한글 음절을 무작위로 잇고 남는 바이트는 ASCII 로 채운다. Postgres 는
 // 큰 인덱스 항목을 압축해 넣으려 하므로, 되풀이가 있는 값(strings.Repeat)은 상한을 재지 못한다.
@@ -48,7 +47,7 @@ func TestEventKeyCapsFitTheIndex(t *testing.T) {
 }
 
 // pgAtBaseline 은 기준선(판 18)에서 멈춘 Postgres 원장이다 - 증분 019 의 인덱스가 없다. 낸 Store 는 쉬는 연결을 쥐지 않는다
-// (importTarget 의 ★ - 이관 · 역이관이 그 원장에 붙은 다른 연결을 거절한다).
+// (importTarget 의 ★ - 이관이 그 원장에 붙은 다른 연결을 거절한다).
 func pgAtBaseline(t *testing.T) (string, *Store) {
 	t.Helper()
 	dsn := storetest.NewBare(t, "")
@@ -117,10 +116,10 @@ func TestPGUpgradeRefusesAnOverLimitKeyBeforeTheDump(t *testing.T) {
 	}
 }
 
-// 새 행은 두 엔진에서 같은 상한으로 막는다(eventKeyRefusal): 이벤트 한 줄 넣기와 프로젝트 등록이 상한을 넘는 project · kind 를
+// 새 행은 같은 상한으로 막는다(eventKeyRefusal): 이벤트 한 줄 넣기와 프로젝트 등록이 상한을 넘는 project · kind 를
 // *KeyTooLongError 로 거절하고 아무것도 안 쓴다. 상한까지는 받는다.
-func TestEventKeysOverTheCapAreRefusedOnBothEngines(t *testing.T) {
-	bothEngines(t, func(t *testing.T, s *Store) {
+func TestEventKeysOverTheCapAreRefused(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		count := func() int {
 			var n int
@@ -157,16 +156,4 @@ func TestEventKeysOverTheCapAreRefusedOnBothEngines(t *testing.T) {
 			t.Fatalf("거절했는데 프로젝트가 %d 개다: %v", projects, err)
 		}
 	})
-}
-
-// 관문은 Postgres 만 잰다 - SQLite 의 B-tree 는 상한이 없어 같은 행으로 판을 올린다.
-func TestKeyLimitGateIsPostgresOnly(t *testing.T) {
-	s := newSQLiteStore(t)
-	if _, err := s.db.ExecContext(context.Background(), `INSERT INTO event(at, project, kind, payload) VALUES ('a', ?, 'k', '{}')`,
-		incompressible(6, 2800)); err != nil {
-		t.Fatal(err)
-	}
-	if err := keyLimitGate(context.Background(), s.db, SchemaVersion); err != nil {
-		t.Fatalf("SQLite 원장을 쟀다: %v", err)
-	}
 }

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/hex"
-	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -11,8 +10,8 @@ import (
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
-// `fd migrate import-sqlite` · `fd migrate verify` - SQLite 원장을 빈 Postgres 원장으로 옮기고 두 원장을 맞댄다. 거꾸로 옮기는
-// `fd migrate export-sqlite` 는 exportsqlite.go 이고 보고(printTransferReport)를 함께 쓴다.
+// `fd migrate import-sqlite` · `fd migrate verify` - SQLite 원장을 빈 Postgres 원장으로 옮기고 두 원장을 맞댄다. 거꾸로 옮기는 길
+// (Postgres → SQLite)은 없다 - 옮긴 뒤의 복구는 Postgres 안에서 한다(판올림 전 덤프 · 매일 덤프).
 //
 // ★ 판정 · 옮기기 · 대조는 전부 store(ImportSQLite · VerifySQLite)와 그 순수 규칙(store/pg 의 import.go · verify.go)이
 // 진다. 이 파일은 플래그를 읽고 결과를 사람에게 말하는 것뿐이다 - runMigrate 와 같은 규율이다.
@@ -23,7 +22,6 @@ import (
 var migrateSubcommands = map[string]func(a *App, ctx context.Context, args []string, out io.Writer) int{
 	"import-sqlite": (*App).runImportSQLite,
 	"verify":        (*App).runVerifySQLite,
-	"export-sqlite": (*App).runExportSQLite,
 }
 
 // importFlags 는 두 동사가 같이 받는 플래그다. 대상의 기본값은 판올림과 같은 규칙(resolveDBPath)이다.
@@ -32,18 +30,14 @@ type importFlags struct {
 	dryRun   bool
 }
 
-// parseImportFlags 는 두 동사의 플래그를 읽는다. more 가 있으면 동사만의 플래그를 더 달고 쓰는 법에 붙일 꼬리를 낸다.
-func (a *App) parseImportFlags(name string, args []string, more func(*flag.FlagSet) string) (importFlags, bool) {
+// parseImportFlags 는 두 동사의 플래그를 읽는다.
+func (a *App) parseImportFlags(name string, args []string) (importFlags, bool) {
 	fs := newFlagSet("migrate " + name)
 	from := fs.String("from", "", "옮길 SQLite 원장 파일(서버를 내린 원본이나 VACUUM INTO 로 뜬 사본. 읽기 전용으로 연다)")
 	to := fs.String("db", "", "대상 Postgres 접속 URL(비면 "+dbEnv+")")
 	dry := fs.Bool("dry-run", false, "원장에 아무것도 쓰지 않고 잰다(원본 디렉토리에 이관 표지를 남길 수 있는지도 잰다)")
-	usage := ""
-	if more != nil {
-		usage = more(fs)
-	}
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || strings.TrimSpace(*from) == "" {
-		fmt.Fprintf(fs.Output(), "쓰는 법: fd migrate %s --from <fd.db> [--db <postgres URL>] [--dry-run]%s\n", name, usage)
+		fmt.Fprintf(fs.Output(), "쓰는 법: fd migrate %s --from <fd.db> [--db <postgres URL>] [--dry-run]\n", name)
 		return importFlags{}, false
 	}
 	return importFlags{from: *from, to: resolveDBPath(a.env, *to), dryRun: *dry}, true
@@ -51,7 +45,7 @@ func (a *App) parseImportFlags(name string, args []string, more func(*flag.FlagS
 
 // runImportSQLite 는 `fd migrate import-sqlite` 다.
 func (a *App) runImportSQLite(ctx context.Context, args []string, out io.Writer) int {
-	f, ok := a.parseImportFlags("import-sqlite", args, nil)
+	f, ok := a.parseImportFlags("import-sqlite", args)
 	if !ok {
 		return 2
 	}
@@ -77,30 +71,20 @@ func (a *App) runImportSQLite(ctx context.Context, args []string, out io.Writer)
 	default:
 		fmt.Fprintf(out, "\n  옮겼다: %d 행, 대조가 맞았다\n", rep.Copied)
 		printRewritten(out, rep)
-		fmt.Fprintf(out, "  이관 표지를 남겼다: %s - SQLite 판은 이 원장을 다시 열지 않는다(되돌리기는 README 「72시간 안에 되돌리기」)\n",
+		fmt.Fprintf(out, "  이관 표지를 남겼다: %s - 옛 SQLite 판 fd 도 이 원장을 다시 열지 않는다\n",
 			store.MovedMarker(f.from))
 	}
 	return 0
 }
 
 // runVerifySQLite 는 `fd migrate verify` 다. 쓰지 않으므로 --dry-run 을 받아도 하는 일이 같다(두 동사의 플래그가 한 벌이다).
-// --exported 는 이 동사만 받는다(store.VerifyOptions.Exported).
 func (a *App) runVerifySQLite(ctx context.Context, args []string, out io.Writer) int {
-	var exported *bool
-	f, ok := a.parseImportFlags("verify", args, func(fs *flag.FlagSet) string {
-		exported = fs.Bool("exported", false, "--from 이 export-sqlite 가 낸 파일이다 - 두 원장을 변환 없이 맞댄다"+
-			"(이관 원본에 거는 NUL 바꿔 넣기를 걸지 않는다)")
-		return " [--exported]"
-	})
+	f, ok := a.parseImportFlags("verify", args)
 	if !ok {
 		return 2
 	}
-	rep, err := store.VerifySQLite(ctx, f.from, f.to, store.VerifyOptions{Exported: *exported}, a.log)
-	head := "fd migrate verify"
-	if *exported {
-		head += " --exported"
-	}
-	printTransferReport(out, head, rep)
+	rep, err := store.VerifySQLite(ctx, f.from, f.to, a.log)
+	printTransferReport(out, "fd migrate verify", rep)
 	if err != nil {
 		a.log.Error("SQLite 대조 실패", "from", rep.From, "to", rep.To, "error", err.Error())
 		fmt.Fprintf(out, "\n  어긋남 · 실패: %s\n", err)
@@ -124,7 +108,7 @@ func printRewritten(out io.Writer, rep store.TransferReport) {
 	}
 }
 
-// printTransferReport 는 이관 · 역이관 · 대조 보고를 사람 말로 낸다. 접속 URL 원문은 보고에 없다(표시값뿐이다).
+// printTransferReport 는 이관 · 대조 보고를 사람 말로 낸다. 접속 URL 원문은 보고에 없다(표시값뿐이다).
 func printTransferReport(out io.Writer, head string, rep store.TransferReport) {
 	fmt.Fprintf(out, "%s · %s → %s\n", head, rep.From, rep.To)
 	printCells(out, "사전 검사에 걸린 원본 행(표 · 칸 · 사유 · 수 · 행 좌표)", rep.Faults)

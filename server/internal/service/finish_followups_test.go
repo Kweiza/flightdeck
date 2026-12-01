@@ -147,7 +147,7 @@ func TestFinishFollowupGateIsPerItem(t *testing.T) {
 	}
 }
 
-// TestFollowupEligibilityStaysInItsProject 는 후속 자격이 마무리하는 항목의 프로젝트에서 만든 것만 보는지 두 엔진에서
+// TestFollowupEligibilityStaysInItsProject 는 후속 자격이 마무리하는 항목의 프로젝트에서 만든 것만 보는지
 // 잰다. 루트를 선점한 세션이 멤버 프로젝트에 twin 을 만들고, 루트에는 남의 열린 twin 이 있다. 세션 이벤트를 프로젝트
 // 없이 읽던 판은 멤버에서 만든 twin 의 생성 이벤트로 루트의 남의 twin 을 「이 세션이 만든 열린 항목」으로 보고, 이
 // 마무리의 판단을 걸었다(관문도 그것을 바닥에 떨어뜨린 후속으로 봤다).
@@ -155,50 +155,46 @@ func TestFinishFollowupGateIsPerItem(t *testing.T) {
 // 대조: 같은 세션이 멤버 프로젝트의 항목을 마무리할 때는 그 프로젝트에서 만든 twin 을 잇는다 - 거르기가 정당한 자격까지
 // 죽이지 않는지 본다.
 func TestFollowupEligibilityStaysInItsProject(t *testing.T) {
-	for _, e := range bothLedgers() {
-		t.Run(e.name, func(t *testing.T) {
-			s, st := e.open(t)
-			root := wsRepo(t, twoMemberYAML, "member-a", "member-b")
-			me := openSession(t, s, "repo", root, root, "cc-root", "").Session.ID
-			a := filepath.Join(root, "member-a")
-			openSession(t, s, "search-api", a, a, "cc-a", "") // 멤버 프로젝트를 원장에 세운다
-			other := openSession(t, s, "repo", root, root, "cc-other", "").Session.ID
-			addItem(t, s, "repo", "batch7", nil, nil)
-			addItem(t, s, "search-api", "member7", nil, nil)
-			claimed(t, s, "repo", me, "batch7")
-			claimed(t, s, "search-api", me, "member7")
+	s, st := newSvc(t)
+	root := wsRepo(t, twoMemberYAML, "member-a", "member-b")
+	me := openSession(t, s, "repo", root, root, "cc-root", "").Session.ID
+	a := filepath.Join(root, "member-a")
+	openSession(t, s, "search-api", a, a, "cc-a", "") // 멤버 프로젝트를 원장에 세운다
+	other := openSession(t, s, "repo", root, root, "cc-other", "").Session.ID
+	addItem(t, s, "repo", "batch7", nil, nil)
+	addItem(t, s, "search-api", "member7", nil, nil)
+	claimed(t, s, "repo", me, "batch7")
+	claimed(t, s, "search-api", me, "member7")
 
-			addItemAs(t, s, "search-api", me, "twin") // 이 세션이 멤버에 만든 것
-			addItemAs(t, s, "repo", other, "twin")    // 루트의 같은 id 는 남의 것이다
+	addItemAs(t, s, "search-api", me, "twin") // 이 세션이 멤버에 만든 것
+	addItemAs(t, s, "repo", other, "twin")    // 루트의 같은 id 는 남의 것이다
 
-			if got := s.followupCandidates(ctx(), FinishInput{Project: "repo", SessionID: me, ItemID: "batch7"}); slices.Contains(got, "twin") {
-				t.Errorf("관문이 루트에 있는 남의 twin 을 이 세션이 바닥에 떨어뜨린 후속으로 본다: %v", got)
-			}
-			_, err := s.Finish(ctx(), FinishInput{
-				Project: "repo", SessionID: me, ItemID: "batch7",
-				Outcome: model.ItemDone, Title: "끝냈다", Body: "판단 본문",
-				Followups: []FollowupInput{{ID: "twin"}},
-			})
-			var ref *RefusedError
-			if !errors.As(err, &ref) {
-				t.Fatalf("멤버에서 만든 twin 으로 루트의 남의 twin 을 잇는 마무리가 거절되지 않았다: %v", err)
-			}
-			if n := countRows(t, st, `SELECT count(*) FROM judgment_link WHERE target_kind = 'item' AND target_id = 'twin'`); n != 0 {
-				t.Fatalf("남의 twin 에 이 마무리의 판단 링크가 %d건 걸렸다", n)
-			}
+	if got := s.followupCandidates(ctx(), FinishInput{Project: "repo", SessionID: me, ItemID: "batch7"}); slices.Contains(got, "twin") {
+		t.Errorf("관문이 루트에 있는 남의 twin 을 이 세션이 바닥에 떨어뜨린 후속으로 본다: %v", got)
+	}
+	_, err := s.Finish(ctx(), FinishInput{
+		Project: "repo", SessionID: me, ItemID: "batch7",
+		Outcome: model.ItemDone, Title: "끝냈다", Body: "판단 본문",
+		Followups: []FollowupInput{{ID: "twin"}},
+	})
+	var ref *RefusedError
+	if !errors.As(err, &ref) {
+		t.Fatalf("멤버에서 만든 twin 으로 루트의 남의 twin 을 잇는 마무리가 거절되지 않았다: %v", err)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM judgment_link WHERE target_kind = 'item' AND target_id = 'twin'`); n != 0 {
+		t.Fatalf("남의 twin 에 이 마무리의 판단 링크가 %d건 걸렸다", n)
+	}
 
-			res, err := s.Finish(ctx(), FinishInput{
-				Project: "search-api", SessionID: me, ItemID: "member7",
-				Outcome: model.ItemDone, Title: "끝냈다", Body: "판단 본문",
-				Followups: []FollowupInput{{ID: "twin"}},
-			})
-			if err != nil {
-				t.Fatalf("멤버에서 만든 twin 을 그 멤버의 마무리가 못 잇는다: %v", err)
-			}
-			if !slices.Equal(res.LinkedFollowups, []string{"twin"}) {
-				t.Fatalf("이은 후속이 %v 다(기대 [twin])", res.LinkedFollowups)
-			}
-		})
+	res, err := s.Finish(ctx(), FinishInput{
+		Project: "search-api", SessionID: me, ItemID: "member7",
+		Outcome: model.ItemDone, Title: "끝냈다", Body: "판단 본문",
+		Followups: []FollowupInput{{ID: "twin"}},
+	})
+	if err != nil {
+		t.Fatalf("멤버에서 만든 twin 을 그 멤버의 마무리가 못 잇는다: %v", err)
+	}
+	if !slices.Equal(res.LinkedFollowups, []string{"twin"}) {
+		t.Fatalf("이은 후속이 %v 다(기대 [twin])", res.LinkedFollowups)
 	}
 }
 

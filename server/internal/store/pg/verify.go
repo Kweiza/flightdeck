@@ -12,7 +12,7 @@ import (
 )
 
 // 이관 대조의 순수한 몫이다: 행 하나의 지문, 표 하나의 대조, 순번 하나의 판정. 두 원장에서 같은 규칙으로 잰다 - 읽은 값은
-// 이관의 SQLite 원본이면 Cell, 변환 없이 맞대는 쪽(옮긴 대상 · 역이관의 원본 · 역이관이 낸 파일)이면 SettledCell 을 지나 같은
+// 이관의 SQLite 원본이면 Cell, 변환 없이 맞대는 쪽(옮긴 대상)이면 SettledCell 을 지나 같은
 // 꼴(nil · int64 · string · []byte)이 된 뒤 여기에 온다. 이관 원본의 NUL 은 Cell 이 바꿔 넣는 값(nulesc)으로 재므로 지문도 옮긴
 // 값과 같은 값을 잰다.
 
@@ -224,8 +224,7 @@ func digest(marks []RowMark) [32]byte {
 //
 //   - AUTOINCREMENT 표: greatest(maxID, held). 지워진 최고 번호도 다시 내지 않는다.
 //   - 아닌 표(item_after): maxID. SQLite rowid 표는 지워진 최고 번호를 기억하지 못해 다음 번호가 max(rowid)+1 이다. 이관은
-//     그 원본이 실제로 낼 번호를 잇고, 역이관이 만든 SQLite 원장도 이 규칙으로 번호를 낸다 - Postgres 시퀀스가 그보다 앞서
-//     있었어도(맨 끝 행을 지웠다) 그 번호는 SQLite 에 옮길 자리가 없다. 순서의 축(seq 값)은 행에 실려 그대로 옮는다.
+//     그 원본이 실제로 낼 번호를 잇는다. 순서의 축(seq 값)은 행에 실려 그대로 옮는다.
 func Floor(t Table, maxID, held int64) int64 {
 	if t.AutoIncrement {
 		return max(maxID, held)

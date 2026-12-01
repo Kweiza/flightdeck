@@ -349,11 +349,12 @@ func refuseExposedListener(ln net.Listener, ac authConfig, tokenSet bool) error 
 	return errors.New("--addr 가 실제로 묶인 주소(" + clip(ln.Addr().String(), 80) + ")로 재면 - " + why)
 }
 
-// runServe 는 `fd serve` 다.
-func runServe(args []string, env func(string) (string, bool), log *slog.Logger) int {
+// runServe 는 `fd serve` 다. ctx 가 끝나면(또는 SIGINT · SIGTERM) 서버가 내려간다 - 시험은 마감 있는 ctx 를 준다. 관문을 지나
+// 떠 버린 기동이 시험을 붙들지 않고 마감에서 깨끗이 빨개진다.
+func runServe(ctx context.Context, args []string, env func(string) (string, bool), log *slog.Logger) int {
 	fs := newFlagSet("serve")
 	addr := fs.String("addr", envOr(env, "FD_ADDR", ":7420"), "수신 주소")
-	dbPath := fs.String("db", "", "SQLite 파일 경로 또는 postgres:// 접속 URL(비면 자동)")
+	dbPath := fs.String("db", "", "원장: Postgres 접속 URL(비면 FD_DB)")
 	rate := fs.Int("rate-per-minute", 0, "원격 주소당 분당 요청 상한(0 이면 무제한)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -388,15 +389,10 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 	// ★ path 는 store 에만 넘긴다. 로그에는 shown 이다 - 접속 URL 이면 비밀번호가 든 원문이다.
 	path := resolveDBPath(env, *dbPath)
 	shown := clip(store.ParseTarget(path).Shown(), 200)
-	// ★ 원장 관문이 디렉토리 만들기 · 열기보다 먼저다(ledgerGate) - SQLite 원장을 열지도 만들지도 않고, 이관 안 된 SQLite 원장 옆의
-	// Postgres 원장으로도 뜨지 않는다.
-	if err := ledgerGate(env, path, strings.TrimSpace(*dbPath) != "", 0, ledgerOpen); err != nil {
+	// ★ 원장 관문이 열기보다 먼저다(ledgerGate) - SQLite 원장을 열지도 만들지도 않고, 이관 안 된 SQLite 원장 옆의 Postgres
+	// 원장으로도 뜨지 않는다.
+	if err := ledgerGate(env, path, strings.TrimSpace(*dbPath) != "", 0); err != nil {
 		log.Error("원장을 열지 않아 기동을 중단한다", "db_path", shown, "reason", err.Error())
-		return 1
-	}
-	if err := ensureDBDir(path); err != nil {
-		log.Error("DB 디렉토리를 만들지 못해 기동을 중단한다",
-			"db_path", shown, "error", err.Error())
 		return 1
 	}
 
@@ -406,8 +402,8 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 		return 1
 	}
 	// ★ 자동 갱신 경로에서는 이 defer 가 **안 돈다.** syscall.Exec 는 스택째 버린다.
-	// 그래도 되는 근거: exec 뒤에도 같은 프로세스라 POSIX 락이 자기 자신과 안 부딪히고,
-	// 커밋된 것은 WAL 파일에 남아 새 이미지가 그대로 이어 읽는다. 잃는 것은 이 로그 한 줄이다.
+	// 그래도 되는 근거: 커밋된 것은 원장 서버에 있고, exec 가 닫는 접속과 함께 서버 잠금(Postgres advisory)이 풀리며
+	// 새 이미지는 그 틈을 serveLockWait 동안 기다려 다시 잡는다. 잃는 것은 이 로그 한 줄이다.
 	defer func() {
 		if cerr := st.Close(); cerr != nil {
 			log.Error("DB 닫기 실패", "error", cerr.Error())
@@ -416,7 +412,7 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 	// ★ 서버 잠금을 표지 판정 **앞에서** 잡고 이 함수가 끝날 때까지 쥔다(store.HoldServerLock 의 ★ - 판정과 표지 쓰기 사이에 같은
 	// 원장의 다른 기동이 끼지 못한다). 못 잡으면 판정에 닿기 전에 선다. 놓기는 st.Close 보다 먼저다(defer 는 거꾸로 돈다 -
 	// Postgres 잠금은 그 원장의 연결이 쥔다).
-	lock, ok := holdServerLock(context.Background(), st, log)
+	lock, ok := holdServerLock(ctx, st, log)
 	if !ok {
 		return 1
 	}
@@ -456,7 +452,7 @@ func runServe(args []string, env func(string) (string, bool), log *slog.Logger) 
 	ledgerJob := newLedgerBackupJob(log, st, LedgerOutDir(env, home, inContainer), ledgerBackupInterval)
 	handler := buildHandler(svc, webH, serveAPIOptions(token, *rate, log, ac, watcher, ledgerJob, screenOpts))
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	// ★ 리스너를 조립 **뒤에** 연다. 열린 순간부터 backlog 가 쌓이므로 받을 준비가
