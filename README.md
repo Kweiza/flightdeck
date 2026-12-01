@@ -699,7 +699,8 @@ EOF
 : '5. Keep these in your shell config. fdc is the head that calls compose; fdrepos reads the repository mounts of the
    running server into FD_REPOS…FD_REPOS4, and fdwhere also reads its compose project (p) and directory (w) into this
    shell. The last line of each is what to give again in a new shell. sql, srvsql and nodump are the three of "Admin
-   commands" below - step 6 of the upgrade uses srvsql.'
+   commands" below - step 6 of the upgrade uses srvsql. fdsamever and fdlast are for the upgrade of a SQLite ledger, when it
+   starts the old version again or raises only the copy.'
 fdc() {
   if [ -e ~/.flightdeck/compose.env ]; then echo '선택 파일의 옛 자리 ~/.flightdeck/compose.env 는 서버가 쓸 수 있는 /data 안이라 더는 읽지 않는다 - 내용을 확인한 뒤 /etc/flightdeck/compose.env 로 옮기고 다시 돌린다: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck && mv -n ~/.flightdeck/compose.env /etc/flightdeck/compose.env (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PG_INSTANCE+x}${FD_PG_DATABASE+x}" ]; then echo 'FD_PG_INSTANCE · FD_PG_DATABASE 는 셸에서 주지 않는다 - 어느 원장(볼륨 · DB)인지는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저라 새 셸에서 빠지면 다른 원장으로 뜬다: 값을 선택 파일에 적고 unset FD_PG_INSTANCE FD_PG_DATABASE 뒤 다시 돌린다 (README 「Postgres 로 띄우기」)' >&2; false; elif [ -n "${FD_PUBLISH_ADDR+x}" ]; then echo 'FD_PUBLISH_ADDR 는 셸에서 주지 않는다 - 서버 포트를 게시할 주소는 선택 파일 /etc/flightdeck/compose.env(꺼 두었으면 .off) 한 곳에 적는다. 셸 값은 선택 파일보다 먼저고 빈 값은 모든 인터페이스로 접혀 루프백 묶기를 말없이 푼다: 값을 선택 파일에 적고 unset FD_PUBLISH_ADDR 뒤 다시 돌린다 (README 「계정 단계로 옮기기」)' >&2; false; fi || return
   fdct="${FD_TOKEN-$(cat ~/.flightdeck/token 2>/dev/null || :)}"
@@ -724,6 +725,12 @@ fdwhere() {
 sql() { fdc run --rm --no-deps --entrypoint psql migrate -X -v ON_ERROR_STOP=1 "$@"; }
 srvsql() { fdc run --rm --no-deps -T --entrypoint sh flightdeck -c 'exec psql -X -v ON_ERROR_STOP=1 -d "$FD_DB" "$@"' sh "$@"; }
 nodump() { if ! dumps=$(docker ps --filter label=com.docker.compose.service=db-backup --format '{{.Names}}(once={{.Label "com.docker.compose.oneoff"}})'); then echo 'docker ps failed - cannot tell whether a db-backup container is running: check Docker, then check again' >&2; return 1; fi; if [ -n "$dumps" ]; then echo "db-backup containers are running: $dumps - once=True is a dump started by hand (wait for it to end, then check again); once=False is the service container (stop db-backup in that project, then check again)" >&2; return 1; fi; }
+fdsamever() {
+  fdsv=$(find "$1/server/internal/store/migrations" -maxdepth 1 -name '[0-9]*_*.sql' 2>/dev/null | sed -n 's|.*/0*\([0-9][0-9]*\)_[^/]*\.sql$|\1|p' | sort -n | tail -n 1)
+  fdlv=$(sqlite3 -readonly "$HOME/.flightdeck/fd.db" 'SELECT MAX(version) FROM schema_version' 2>/dev/null) || fdlv=
+  if [ -z "$fdsv" ] || [ "$fdsv" != "$fdlv" ]; then echo "the SQLite version that $1 knows (${fdsv:-not read}) is not the version of the ledger ~/.flightdeck/fd.db (${fdlv:-not read - sqlite3 is needed}) - starting with the compose there, the migrate that runs before the server raises the original to that version or the server cannot open the ledger: give the root of an installation or checkout at the ledger's version (README \"Upgrade: SQLite ledger to Postgres\")" >&2; return 1; fi
+}
+fdlast() { cd "$HOME" && { [ -d flightdeck-sqlite-last ] || git clone https://github.com/Kweiza/flightdeck.git flightdeck-sqlite-last; } && cd flightdeck-sqlite-last && git fetch -q --tags origin && git checkout -q sqlite-last && [ "$(git rev-parse 'sqlite-last^{commit}')" = 777d366c2536867f6daa00f6675164613375fed6 ]; }
 ```
 
 - When the selection file is switched on (`/etc/flightdeck/compose.env`), `fdc` hands it to compose as its env file
@@ -777,6 +784,16 @@ nodump() { if ! dumps=$(docker ps --filter label=com.docker.compose.service=db-b
   number (never the password).
 - If you change the database or account names (`FD_PG_DATABASE`, `FD_PG_SERVER_USER`, `FD_PG_BACKUP_USER`, in the selection
   file), change the pgpass lines too.
+- `fdsamever <dir>` checks that the SQLite version that directory (the root of an installation or checkout) knows (the number
+  of the last step in `server/internal/store/migrations`) is the version of the ledger `~/.flightdeck/fd.db` (`schema_version`,
+  only read with `sqlite3 -readonly`). It stops when they differ or cannot be measured - a SQLite version's compose runs migrate
+  before the server and raises the ledger to its version, so the place that starts the old version again (the recovery at the
+  head of the upgrade, and B of "Stopped before switching on") must be at the ledger's version to leave the original as it is.
+  It compares the step number only (it does not tell apart two commits with the same number). `fdlast` gets the checkout
+  `~/flightdeck-sqlite-last` of the last SQLite version (tag `sqlite-last`; if it is there it is not cloned again, only the tag
+  is read), checks that the tag is that commit, and moves into it - it changes the shell's directory, so call it in a subshell.
+  That version is for raising only the copy ("The ledger must be at the import version (22)") - unless the ledger is at 22, it
+  is never started as the server.
 
 ★ **Keep the selection file, the pgpass files and the dumps outside the server's mounts.** The server runs as the same uid,
 mounts `FD_REPOS` (the whole home by default) read-only and `~/.flightdeck` read-write. Inside the home, even at `0600`, the
@@ -838,29 +855,46 @@ Postgres there is no way back to SQLite - recovery happens inside Postgres ("Goi
 **On a SQLite ledger, do not run `/fd-update`; follow this section.** This version's `/fd-update` stops before taking the
 server down when the running server is on a SQLite ledger, but an installed skill of an older version (0.64 or earlier) does not
 know that - it takes the old server down, then fails to render this version's compose (the pgpass place) and leaves no server
-running. If that already happened, start the old server again on the last SQLite version (tag `sqlite-last` - 0.64.1, the last
-version that runs on a SQLite ledger, raises a SQLite copy to 22 and has the import command), then do this section from the
-start. The line below gets a checkout of that version in your home (`~/flightdeck-sqlite-last`; if it is there it is not cloned
-again, only the tag is read), checks that the tag is that commit, and starts it in a subshell. If you had narrowed the
-repository mounts before it went down, give the same `FD_REPOS` … in the shell first (the token is the shell's `FD_TOKEN`, else
-the server token file).
+running. If that already happened, start the old server again **at the SQLite version of the ledger**, then do this section
+from the start. ★ **Do not start it on another version** - a SQLite version's compose runs migrate before the server and raises
+the original (`~/.flightdeck/fd.db`) to its version (starting on the last SQLite version `sqlite-last` raises it to 22, and the
+old version can no longer open it). The line below starts in the directory given as `o` only when it is at the ledger's version
+(it uses `fdsamever` and `fdc` from preparation step 5 - the preparation starts nothing, so put it in place first). `o` is the
+installed plugin of the version that went down, or, if that is gone, a checkout of that version: SQLite version N is the commit
+right before the one that added step N+1, and version 22 is `sqlite-last` itself (`~/flightdeck-sqlite-last`, which `fdlast`
+gets). For version 21, get it with
+`(fdlast && git worktree add ../flightdeck-sqlite-21 "$(git log -1 --format=%H --diff-filter=A sqlite-last -- 'server/internal/store/migrations/022_*')^")`
+and give `o=~/flightdeck-sqlite-21` (for another version change the two numbers). If you had narrowed the repository mounts
+before it went down, give the same `FD_REPOS` … in the shell first (the token is the shell's `FD_TOKEN`, else the server token
+file).
 
 ```bash
-( set -eu; cd "$HOME"; [ -d flightdeck-sqlite-last ] || git clone https://github.com/Kweiza/flightdeck.git flightdeck-sqlite-last; cd flightdeck-sqlite-last; git fetch -q --tags origin; git checkout -q sqlite-last; [ "$(git rev-parse 'sqlite-last^{commit}')" = 777d366c2536867f6daa00f6675164613375fed6 ]; FD_TOKEN="${FD_TOKEN-$(cat ~/.flightdeck/token)}" FD_UID="$(id -u)" FD_GID="$(id -g)" COMPOSE_ENV_FILES="$([ ! -e /etc/flightdeck/compose.env ] || echo /etc/flightdeck/compose.env)" docker compose up -d --build )
+( set -eu
+  if [ "${raise_original-}" = yes ]; then fdlast || exit 1; o=$PWD; else : "${o:?give o the root of an installation at the SQLite version of the ledger}"; fdsamever "$o" || exit 1; fi
+  cd "$o"; fdc up -d --build; fdc ps -a
+)
 ```
+
+If you cannot get that version (version 15 and older are not in this repository's history), run the line above with
+`raise_original=yes` **only if you choose** to let the original be raised to 22 - it starts in `fdlast`'s checkout instead of
+`o`, and that version's migrate raises the original to 22 (it keeps the original from before next to it as
+`fd.db.bak-<time>`). After that the old version is `sqlite-last` - B of "Stopped before switching on" starts in that directory
+too (the `w` step 1 reads).
 
 **The ledger must be at the import version (22).** The import only takes versions whose tables and columns match the last
 SQLite version (22) - 20 added the account tables and actor columns to 19 and attributed the old rows to an owner account, and
 21 added one table (`password_reset`) to 20, and 22 added the assignee and dispatching-session columns to items and filled the
 assignee of human-turn items (all three do more than add an index, so the range is one version). This version cannot raise a
 SQLite ledger - an older ledger makes step 5's dry run stop, naming the copy's version. Then, outside the block, raise **only the
-copy** with the fd of the last SQLite version (tag `sqlite-last` - above) and paste the block again (it needs Go). The line below
-gets and checks the same checkout as the line above and runs in a subshell - it does not change this shell's directory, so paste
-the block again from the same place (the root of the repository or of this version's installed plugin). The block pasted again
-does not take the raised copy again. The original stays at the old version, and the old version keeps opening it.
+copy** with the fd of the last SQLite version (tag `sqlite-last` - 0.64.1, the last version that raises a SQLite copy to 22) and
+paste the block again (it needs Go). `sqlite-last` is used here only to raise the copy - unless the ledger is at 22, it is never
+started as the server (above). The line below gets and checks that version's checkout with `fdlast` from preparation step 5 and
+runs in a subshell - it does not change this shell's directory, so paste the block again from the same place (the root of the
+repository or of this version's installed plugin). The block pasted again does not take the raised copy again. The original
+stays at the old version, and the old version keeps opening it.
 
 ```bash
-( set -eu; cd "$HOME"; [ -d flightdeck-sqlite-last ] || git clone https://github.com/Kweiza/flightdeck.git flightdeck-sqlite-last; cd flightdeck-sqlite-last; git fetch -q --tags origin; git checkout -q sqlite-last; [ "$(git rev-parse 'sqlite-last^{commit}')" = 777d366c2536867f6daa00f6675164613375fed6 ]; cd server; go run ./cmd/fd migrate --db ~/.flightdeck/fd-move.db )
+( set -eu; fdlast || exit 1; cd server; go run ./cmd/fd migrate --db ~/.flightdeck/fd-move.db )
 ```
 
 **Right before moving, count the human-turn rows without an assignee in the whole source ledger (closed cards included) - it
@@ -874,9 +908,11 @@ guidance says first.
 If it is not 0: when there is no account at all, create the first admin with `fd admin bootstrap`; fill the open cards' assignee
 with `docker exec flightdeck fd admin board-convention`, and count again with the same dry run. If it is still not 0, what remains
 are closed cards (the convention command only changes open cards) - do not move; stop and ask. If the running server is an older
-version that does not print that line, first start the old server again on the last SQLite version (`sqlite-last`), then count -
-do not raise it with `/fd-update` (above). Take it down where it runs (`(fdwhere && cd "$w" && fdc -p "$p" down)` - that
-`fdwhere` keeps the repository mounts and the token in this shell), then start it with the line at the head.
+version without that command and line (0.63 or earlier - ledger version 21 or lower), skip this check - do not start the old
+server again on another version to count (its migrate raises the original, above). For that ledger, when only the copy is raised
+(the line above, after step 5 stops naming the version), step 22 fills the empty assignee of human-turn (`status:human`) rows
+with the owner account (when there is one), and any row left is refused by step 5's dry run through the Postgres ledger's
+trigger - then nothing is committed and the original is unchanged, so stop and ask.
 
 **Step 0 is setup, step 1 reads values into this shell, steps 2-8 are one block.** Step 0 is setup steps 1-5 of "Running on
 Postgres" (volumes, places, pgpass, switched-off selection file, shell functions): do not switch it on or start it. This machine
@@ -899,7 +935,8 @@ fdwhere
   on=/etc/flightdeck/compose.env; off=$on.off; d=$HOME/.flightdeck
   copy=$d/fd-move.db; cmark=$copy.moved-to-postgres; mark=$d/fd.db.moved-to-postgres
   srcprint() { for f in fd.db fd.db-wal; do if [ -e "$d/$f" ]; then n=$(wc -c < "$d/$f") && h=$(openssl dgst -sha256 < "$d/$f") || return 1; printf '%s %d %s\n' "$f" "$n" "$(printf '%s\n' "$h" | sed 's/.* //')"; else printf '%s -\n' "$f"; fi; done; }
-  srcsame() { was=$(cat "$copy.source") && now=$(srcprint) && [ "$now" = "$was" ]; }
+  srcsame() { was=$(cat "$1") && now=$(srcprint) && [ "$now" = "$was" ]; }
+  srvgone() { names=$(docker ps -a --format '{{.Names}}') || return 1; if printf '%s\n' "$names" | grep -qx flightdeck; then echo "$1: the server container (flightdeck) is still there - take it down in its project, then run again" >&2; return 1; fi; }
   : "${FD_REPOS:?run step 1 first (in a new shell, give its last two lines again)}"
   unset FDC_ENV
   if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on" && [ ! -e "$mark" ]; then
@@ -919,24 +956,28 @@ fdwhere
       (cd "$w" && fdc -p "$p" down)
       left=$(docker ps -aq --filter label=com.docker.compose.project="$p")
       if [ -n "$left" ]; then echo "containers of the old version's project ($p) are left - take them down there, then run again" >&2; exit 1; fi
-      names=$(docker ps -a --format '{{.Names}}')
-      if printf '%s\n' "$names" | grep -qx flightdeck; then echo 'the server container (flightdeck) is still there - take it down in its project, then run again' >&2; exit 1; fi
+      srvgone 2 || exit 1
       echo "2 done: it is down"
-      : '3. Take a consistent copy of the ledger (fd-move.db). VACUUM INTO carries the commits that are only in fd.db-wal (cp
-         loses them). It is written as .part and then moved, so no half-written copy is left. After sqlite3 ends (closing may
-         move the WAL into the original), the fingerprint (size and sha256) of the original (fd.db and fd.db-wal) is left next
-         to the copy (fd-move.db.source) - step 6 measures the original again right before leaving the marker in the place of
-         the ledger and leaves it only when they are the same. If the copy is already there it is not taken again - a copy
-         raised with sqlite-last is not overwritten. But if the original differs from that fingerprint (the old server wrote
-         to it after the copy was taken), it stops.'
+      : '3. Take a consistent copy of the ledger (fd-move.db) - its first line checks again that no server container is left.
+         sqlite3 opens the ledger read-only (-readonly) and takes the copy with VACUUM INTO: it carries the commits that are only
+         in fd.db-wal (cp loses them) and leaves the original (fd.db and fd.db-wal) unchanged (a read-only connection does not
+         checkpoint when it closes). It is written as .part and then moved, so no half-written copy is left. The fingerprint
+         (size and sha256) of the original is measured before and after the copy, and only when the two are the same are the
+         copy and that fingerprint (fd-move.db.source) kept - if they differ (something wrote to the original during the copy)
+         the copy is thrown away and it stops. Step 6 compares the original with that fingerprint again right before leaving
+         the marker in the place of the ledger. If the copy is already there it is not taken again - a copy raised with
+         sqlite-last is not overwritten. But if the original differs from that fingerprint (the old server wrote to it after
+         the copy was taken), it stops.'
+      srvgone 3 || exit 1
       if [ -e "$copy" ]; then
-        if ! srcsame; then echo "3: the original (fd.db, fd.db-wal) differs from its fingerprint ($copy.source) taken with the copy ($copy), or could not be measured - the old server wrote to it after the copy was taken, or when the copy was taken is unknown: move the copy and its side files (fd-move.db*) to side names and paste again (step 3 takes a new one)" >&2; exit 1; fi
+        if ! srcsame "$copy.source"; then echo "3: the original (fd.db, fd.db-wal) differs from its fingerprint ($copy.source) taken with the copy ($copy), or could not be measured - the old server wrote to it after the copy was taken, or when the copy was taken is unknown: move the copy and its side files (fd-move.db*) to side names and paste again (step 3 takes a new one)" >&2; exit 1; fi
         echo "3 done: the copy is already there - not taken again"
       else
         if [ ! -f "$d/fd.db" ]; then echo "3: there is no ledger ($d/fd.db) - with no SQLite ledger to move, this is not the procedure (start as in \"Running on Postgres\")" >&2; exit 1; fi
         rm -f "$copy.part" "$copy.source.part"
-        (cd "$d" && sqlite3 fd.db "VACUUM INTO 'fd-move.db.part'")
         srcprint > "$copy.source.part"
+        (cd "$d" && sqlite3 -readonly fd.db "VACUUM INTO 'fd-move.db.part'")
+        if ! srcsame "$copy.source.part"; then rm -f "$copy.part" "$copy.source.part"; echo '3: the fingerprint of the original (fd.db, fd.db-wal) changed while the copy was taken, or could not be measured again - something wrote to the original (a server, another process): the copy is thrown away and it stops. Stop what wrote, then paste again (step 3 takes a new copy)' >&2; exit 1; fi
         mv "$copy.source.part" "$copy.source"; mv "$copy.part" "$copy"
         echo "3 done: the copy is taken"
       fi
@@ -973,7 +1014,7 @@ fdwhere
     if ! fdc run --rm migrate migrate verify --from /data/fd-move.db; then
       echo '6: the copy and the Postgres ledger do not match at the import version (22), or could not be compared (line above) - stopping without creating the accounts or leaving the marker in the place of the ledger. If the line above names the version of the source or the target, it is a ledger whose move stopped on an older version: do not go on with this version, follow "A move that stopped with the block of the old version" under "Stopped before switching on". Otherwise measure with A in the same section' >&2; exit 1
     fi
-    if ! srcsame; then echo "6: the original (fd.db, fd.db-wal) differs from its fingerprint ($copy.source) taken with the copy, or could not be measured - if the old server wrote to it after the copy was taken, the Postgres ledger does not have those writes: stopping without leaving the marker in the ledger's place (go back to the old version with B of \"Stopped before switching on\", then move again)" >&2; exit 1; fi
+    if ! srcsame "$copy.source"; then echo "6: the original (fd.db, fd.db-wal) differs from its fingerprint ($copy.source) taken with the copy, or could not be measured - if the old server wrote to it after the copy was taken, the Postgres ledger does not have those writes: stopping without leaving the marker in the ledger's place (go back to the old version with B of \"Stopped before switching on\", then move again)" >&2; exit 1; fi
     touch "$mark"
     fdc up -d --build db-roles
     [ "$(docker wait "$(fdc ps -aq db-roles)")" = 0 ]
@@ -1011,16 +1052,23 @@ SQL
   fi
   unset FDC_ENV
   echo "7 done: selection file on"
-  : '8. Start on the Postgres ledger and look at /healthz (it waits a few seconds until the server answers). It worked if
-     the board shows the moved items.'
+  : '8. Start on the Postgres ledger. The health check comes separately after "8 done" - it waits a few seconds for /healthz,
+     and if it does not answer or db_ok and db_locale_ok are not true the block ends with a non-zero code (step 8 is already
+     done - do not paste the block again).'
   fdc up -d --build
   fdc ps -a
-  echo "8 done: running on the Postgres ledger"
-  curl -sS --retry 10 --retry-connrefused --retry-delay 1 localhost:7420/healthz || echo '/healthz did not answer - the server is not taking requests yet, or the publish address is not loopback: look with fdc ps -a and fdc logs flightdeck' >&2
+  echo "8 done: started on the Postgres ledger (start requested)"
+  hc=0; h=$(curl -q --noproxy '*' -sS --max-time 5 --retry 10 --retry-connrefused --retry-delay 1 localhost:7420/healthz) || hc=$?
+  printf '%s\n' "$h"
+  if [ "$hc" != 0 ]; then echo "health check: /healthz did not answer (curl $hc - 7 is connection refused, 28 is a timeout) - the server is not taking requests yet, or the publish address is not loopback: look with fdc ps -a and fdc logs flightdeck (step 8 is done - do not paste the block again)" >&2; exit 1; fi
+  if ! printf '%s' "$h" | grep -q '"db_ok":true' || ! printf '%s' "$h" | grep -q '"db_locale_ok":true'; then echo 'health check: db_ok and db_locale_ok of /healthz are not true - the ledger database did not pass its gate: look with fdc logs flightdeck (step 8 is done - do not paste the block again)' >&2; exit 1; fi
+  echo "health check: db_ok and db_locale_ok of /healthz are true"
 )
 ```
 
-`/healthz` must have `db_ok` and `db_locale_ok` true.
+It worked when the last line is "health check: … true" - the board shows the moved items. If the health check fails after
+"8 done" (the block ends with a non-zero code), the server has already been started - do not paste the block again; look where
+that line points.
 
 - **NUL becomes `\x00` in free text only; a NUL in an identifier or a JSON key is refused.** SQLite holds NUL bytes (0x00)
   in text columns; Postgres cannot. Step 5's dry run and move and the comparisons of steps 6 and 7 do not refuse a NUL in free
@@ -1032,9 +1080,11 @@ SQL
   column that points at another row) or in a JSON key is not changed: step 5's dry run refuses it in the pre-checks - fix that
   row in the copy and run it again. The original is left as it is. The rule and how to reverse it are in "Moving a SQLite
   ledger to Postgres" below.
-- **If step 3 stops** (no ledger; the original differs from the fingerprint taken with the copy), nothing changed on the Postgres
-  side and only the old server is down (without `sqlite3` it stops before step 2 and nothing changes). Fix the cause and paste the
-  block again, or start the old version again (B of "Stopped before switching on"). If the original differs from the fingerprint
+- **If step 3 stops** (a server container is left; no ledger; the original changed while the copy was taken; the original
+  differs from the fingerprint taken with the copy), nothing changed on the Postgres side and only the old server is down
+  (without `sqlite3` it stops before step 2 and nothing changes). If it changed while the copy was taken, step 3 has already
+  thrown that copy away - stop what wrote and paste again. Fix the cause and paste the block again, or start the old version
+  again ("Stopped before switching on" - measure with A, then B). If the original differs from the fingerprint
   (the old server wrote to it after the copy was taken - measured by content, not by modification time), move the copy and its
   side files (`fd-move.db*`, the fingerprint `fd-move.db.source` too) to side names, then paste again - step 3 takes a new copy.
 - If it stops **before step 5 leaves the marker next to the copy** (a refusal or failure in 2-5), nothing is committed (the
@@ -1050,7 +1100,8 @@ SQL
   If you do not know the result, measure the Postgres ledger's rows with A of "Stopped before switching on" before pasting
   again - pasting again by mistake does not move twice: step 4 checks that the target is empty before changing its version and
   stops with "대상이 비어 있지 않다" (the target is not empty) (the import also only takes an empty ledger), and the block points to A. For any other cause, fix it and paste the block
-  again. To go back to the old version, measure first with "Stopped before switching on" and then choose.
+  again. To go back to the old version, measure first with A of "Stopped before switching on" and choose by its last line -
+  not by the last "n done" line of this run (if step 4 stopped with "대상이 비어 있지 않다", an earlier run may have committed).
 - If it stops **after step 5 left the marker next to the copy but before step 7 switched the selection file on** (6 or 7),
   the ledger is already in Postgres and no server has written to it yet. Fix the cause and paste the block again: it skips 2-5
   and starts at 6. The marker in the ledger's place only appears after step 6's compare matches - if the compare fails, the
@@ -1109,45 +1160,46 @@ the old version (SQLite) (if step 2 stopped before taking the old server down, n
 the selection file is off this version's server never starts, so no server has written to the Postgres ledger - that is why
 going back to the old version is still possible. But this version's compose cannot start on SQLite: remove both markers (in the
 ledger's place and next to the copy) and start with the compose of **the old version's directory** (the `w` step 1 read - the old version's installed
-plugin or checkout, or, if that is gone, the `sqlite-last` checkout `~/flightdeck-sqlite-last` that the line at the head of the
-upgrade gets). **Do not choose from the marker alone**: the import
-writes the marker next to the copy **after** it commits, so it may have committed without one, and going back to the old
-version and writing there would split the two ledgers (a new move would also stop with "not empty"). So measure with both
-servers down (A), then choose from the table. Run it where the upgrade ran (the root of the repository or of this version's
+plugin or checkout, or, if that is gone, a checkout at the ledger's version - the same as `o` at the head of the upgrade). That
+directory must be at the ledger's version - B checks it with `fdsamever` and stops before changing anything when it is not
+(another version's migrate raises the original).
+**Do not choose from the markers or the last line alone**: the import writes the marker next to the copy **after** it commits,
+so it may have committed without one, and the last "n done" line of this run does not know whether an earlier run committed
+(if step 4 stopped with "대상이 비어 있지 않다", that was an earlier run's doing). Going back to the old version and writing
+there then would split the two ledgers (a new move would also stop with "not empty"). So always measure with A with both
+servers down, and choose by A's last line. Run it where the upgrade ran (the root of the repository or of this version's
 installed plugin).
-
-**If it stopped before "4 done"** (the last "n done" line is "2 done" or "3 done"), step 5's move never ran: the Postgres
-ledger has no ledger rows, so choose without measuring A (without step 4's image and baseline, A only ends in "not
-measured"). To go on, fix the cause and paste the upgrade block again. To go back, run B. The `up` of B in the old directory
-builds with `--build` - the image step 4 built from this version holds the same fixed name (`flightdeck:local`), so without it
-even the old directory starts this version's image (which does not open a SQLite ledger). `--build` builds it again from the
-old version's source.
 
 ```bash
 ( set -eu
-  : 'A. Measure; this changes nothing. Check that the selection file is off and that neither server runs, read both
-     markers, and compare the Postgres ledger with the moved copy. In the comparison table, the target rows are the rows of
-     the Postgres ledger.'
+  : 'A. Measure - this changes no ledger, marker or selection file. Check that the selection file is off and that neither
+     server runs, build the image of this version, and measure whether the Postgres ledger has ledger rows with the same judgement
+     as step 4 (it does not change the version). If it has rows, compare it with the moved copy - in the comparison table,
+     the target rows are the rows of the Postgres ledger. The one last line ("A done: …") is the verdict.'
   on=/etc/flightdeck/compose.env; d=$HOME/.flightdeck
   unset FDC_ENV
   if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo 'the selection file layers the Postgres overlay (it is on) - this is not the branch for it ("Going back after the move")' >&2; exit 1; fi
   export FDC_ENV="$on.off"; [ -f "$FDC_ENV" ]
   up=$(docker ps -q --filter label=com.docker.compose.service=flightdeck)
   if [ -n "$up" ]; then echo 'a server is running - take it down in its project, then measure again' >&2; exit 1; fi
-  if [ -e "$d/fd-move.db.moved-to-postgres" ]; then echo 'A: the copy marker is there'; else echo 'A: there is no copy marker'; fi
-  if [ -e "$d/fd.db.moved-to-postgres" ]; then echo "A: the marker in the ledger's place is there (step 6's compare matched)"; else echo "A: there is no marker in the ledger's place"; fi
-  if fdc run --rm migrate migrate verify --from /data/fd-move.db; then echo 'A done: match'; else echo 'A done: no match or not measured - read the output above'; fi
+  if [ -e "$d/fd-move.db.moved-to-postgres" ]; then cm=there; else cm=missing; fi
+  fdc build
+  if fdc run --rm migrate migrate --to 22 --require-empty --dry-run; then
+    if [ "$cm" = missing ]; then echo 'A done: before the commit - the Postgres ledger has no ledger rows'; else echo 'A done: stop - the copy marker is there but the Postgres ledger has no ledger rows (the selection file picks a ledger that is not the moved one)'; fi
+  elif [ ! -e "$d/fd-move.db" ]; then echo 'A done: stop - the Postgres ledger is not empty or could not be measured (line above), and there is no copy (fd-move.db) to compare'
+  elif fdc run --rm --no-deps migrate migrate verify --from /data/fd-move.db; then echo "A done: moved - matches the copy (copy marker $cm)"
+  else echo 'A done: no match with the copy, or not measured - with a comparison table above, stop; without one, fix that cause and run A again'; fi
 )
 ```
 
-| What A shows | Meaning | Choose |
+| A's last line | Meaning | Choose |
 |---|---|---|
-| copy marker · match | moved, and nothing wrote to either side since | to go on, paste the upgrade's 2-8 block again (it starts at 6); to go back, B |
-| no copy marker · match | moved (committed) but the marker was not left | to go on, `touch ~/.flightdeck/fd-move.db.moved-to-postgres`, then paste the block again (do not move again); to go back, B |
-| no copy marker · no match, and every target row count in the table is 0 | stopped before committing: the Postgres ledger has only the baseline | fix the cause and paste the block again, or to go back, B |
-| no copy marker · no table, "대상이 빈 DB 다" (the target is an empty database) | stopped before the baseline: the Postgres ledger is empty | fix the cause and paste the block again, or to go back, B |
-| any other run without a table | not measured (connection, image, version, side files, no copy) | fix the cause above and run A again. If the upgrade stopped before "4 done", choose as above without measuring A |
-| anything else (copy marker but no match; rows in the target but no match) | something wrote to one side separately | **Stop.** Delete neither ledger. Look at the rows that differ (primary keys) in the table; a person decides |
+| "A done: before the commit" | step 5's move did not commit (it never ran, or stopped before committing) - the Postgres ledger has no ledger rows | to go on, fix the cause and paste the upgrade's 2-8 block again; to go back, B |
+| "A done: moved - matches the copy (copy marker there)" | moved, and nothing wrote to either side since | to go on, paste the block again (it starts at 6); to go back, B |
+| "A done: moved - matches the copy (copy marker missing)" | moved (committed) but the marker was not left | to go on, `touch ~/.flightdeck/fd-move.db.moved-to-postgres`, then paste the block again (do not move again); to go back, B |
+| "A done: stop - …" | the copy marker and the Postgres ledger disagree, or there are rows but no copy to compare | **Stop.** Delete neither ledger; a person decides |
+| "A done: no match with the copy, or not measured" with a comparison table above | something wrote to one side separately | **Stop.** Delete neither ledger. Look at the rows that differ (primary keys) in the table; a person decides |
+| "A done: no match with the copy, or not measured" without a table, or it stopped without a last line | not measured (connection, image, version, side files) | fix the cause above and run A again |
 
 **A move that stopped with the block of the old version** (the ledger's place has the marker but there is no copy marker - the old
 version's block moved the original without a copy) does not go on with this version's block - the block stops before step 2,
@@ -1157,13 +1209,17 @@ go back with that version's copy of this section, and then update to this versio
 to this version and the marker held the original back on the old version, no version's block can go on - **stop.** Delete
 neither ledger; a person decides.
 
-Run B only when A's table says "to go back, B", or when the upgrade stopped before "4 done". Starting the server (`fdc up`)
-needs the server token and auth mode, and step 1's last two lines (repository mounts, `p`, `w`), in the shell - in a new shell,
-give them as in "Running it again (in a new shell)". It takes this directory's Postgres layer (`db` and the one-shots) down,
-removes both markers (no server ever wrote to the Postgres ledger, and it matches the copy or is empty - the original is still
-at the old version), and starts in the old version's directory. The selection file stays off. The marker next to the copy goes
-too: once the old version writes to the original again the copy is stale, and with that marker left a later upgrade block
-would skip 2 (taking the old server down) to 5.
+Run B only when A's last line is "before the commit" or "moved - matches the copy" (the table's "to go back, B"). Starting the
+server (`fdc up`) needs the server token and auth mode, and step 1's last two lines (repository mounts, `p`, `w`), in the
+shell - in a new shell, give them as in "Running it again (in a new shell)". It first checks that the old version's directory
+(`w`) is at the ledger's version (`fdsamever` - when it is not, it stops without changing anything), takes this directory's
+Postgres layer (`db` and the one-shots) down, removes both markers (no server ever wrote to the Postgres ledger, and it matches
+the copy or is empty - the original is still at the old version), and starts in the old version's directory. The selection
+file stays off. The marker next to the copy goes too: once the old version writes to the original again the copy is stale, and
+with that marker left a later upgrade block would skip 2 (taking the old server down) to 5. The `up` in the old directory
+builds with `--build` - the image step 4 and A built from this version holds the same fixed name (`flightdeck:local`), so
+without it even the old directory starts this version's image (which does not open a SQLite ledger). `--build` builds it again
+from the old version's source.
 
 ```bash
 ( set -eu
@@ -1173,7 +1229,7 @@ would skip 2 (taking the old server down) to 5.
   unset FDC_ENV
   if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then echo 'the selection file layers the Postgres overlay (it is on) - this is not the branch for it ("Going back after the move")' >&2; exit 1; fi
   : "${FD_REPOS:?give again the repository mount line from the upgrade step 1}" "${p:?give again the p and w line from the upgrade step 1}" "${w:?give again the p and w line from the upgrade step 1}"
-  if [ ! -d "$w" ]; then echo "the old version's directory ($w) is not there - give the root of the old version's installed plugin, or of the sqlite-last checkout (~/flightdeck-sqlite-last - the line at the head of the upgrade gets it), as w and run again" >&2; exit 1; fi
+  fdsamever "$w" || exit 1
   export FDC_ENV="$on.off"; [ -f "$FDC_ENV" ]
   fdc down
   unset FDC_ENV

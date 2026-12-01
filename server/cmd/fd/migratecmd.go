@@ -81,7 +81,13 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 	rollback := fs.Bool("rollback", false, "판올림 전 덤프 중 최신 것을 골라 복원 절차를 낸다(살아 있는 원장은 덮지 않는다)")
 	backupDir := fs.String("backup-dir", "", "Postgres 판올림 전 덤프 자리(비면 "+backupDirEnv+", 그것도 비면 "+defaultBackupDir+" 가 있을 때 그곳)")
 	requireEmpty := fs.Bool("require-empty", false, "원장 행 · 번호를 낸 순번이 하나라도 있으면(빈 원장이 아니면) 판을 바꾸기 전에 선다 - 이관 대상을 깔 때")
+	dryRun := fs.Bool("dry-run", false, "--require-empty 와 함께: 빈 원장인지만 같은 판정으로 재고 판을 바꾸지 않는다(잠금도 잡지 않는다) - "+
+		"이관이 켜기 전에 섰을 때 앞 실행이 커밋했는지 사본 없이 잰다")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *dryRun && !*requireEmpty {
+		fmt.Fprintln(out, "--dry-run 은 --require-empty 와 함께만 쓴다(빈 원장인지 재기) - 아무것도 하지 않는다")
 		return 2
 	}
 
@@ -126,6 +132,16 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 	target := store.SchemaVersion
 	if *to != 0 {
 		target = *to
+	}
+	// ★ 빈 원장 재기는 실행기와 **같은 판정**(store.ProbeEmptyTarget → requireEmptyTarget)을 읽기만 해서 돈다 - 판 · 스키마 · 덤프 · 잠금이
+	//   없다. 빈 DB(판 기록 없음)도 빈 원장이다.
+	if *dryRun {
+		if err := store.ProbeEmptyTarget(ctx, path, target); err != nil {
+			fmt.Fprintf(out, "fd migrate · %s\n\n  빈 원장이 아니거나 재지 못했다(판을 바꾸지 않았다): %s\n", shown, err)
+			return 1
+		}
+		fmt.Fprintf(out, "fd migrate · %s\n\n  빈 원장이다(원장 행 · 번호를 낸 순번이 없다, 판 %d 이하) - 판을 바꾸지 않았다\n", shown, target)
+		return 0
 	}
 	// 판이 맞아 아무것도 안 하는 날에도 잰다 - 설정이 틀린 것을 판올림 날에야 알면 늦다.
 	dumpTimeout, err := resolveDumpTimeout(a.env)

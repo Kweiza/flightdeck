@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/pg"
 	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
@@ -250,6 +251,35 @@ func TestSelfcheckPassesAMigratedPostgresLedger(t *testing.T) {
 	}
 	if strings.Contains(got, dsn) {
 		t.Fatalf("출력에 접속 URL 원문이 실렸다: %s", got)
+	}
+}
+
+// TestSelfcheckMigrateFirstRefusesWhatMigrateRefuses 는 --migrate-first 가 판올림 대기를 「upgrade 라서」 받지 않고, 실제 migrate 가
+// 원장을 바꾸기 전에 거는 판정(증분 경로 · 키 상한 - store 의 upgradePreflight)을 같은 함수로 지나야 받는지다. 판 18 원장에
+// 인덱스 키 상한을 넘는 event.project 가 있으면 migrate 가 서므로 selfcheck 도 선다 - 받으면 갱신 사슬이 그 사이 옛 서버를 내린다.
+// 같은 원장에서 실제 migrate 도 같은 사유로 서는지 함께 잰다(두 판정이 한 함수다).
+func TestSelfcheckMigrateFirstRefusesWhatMigrateRefuses(t *testing.T) {
+	dsn := pgLedger(t, -1)
+	migrated(t, dsn, pg.BaselineVersion)
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO event(at, project, kind, payload) VALUES ('a', $1, 'k', '{}')`, strings.Repeat("p", pg.EventProjectMaxBytes+1)); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := runSelfcheck([]string{"--migrate-first"}, selfcheckEnv(t, dsn), &out); code != 1 || !strings.Contains(out.String(), "인덱스 키 상한을 넘는") {
+		t.Fatalf("키 상한을 넘는 판 %d 원장을 --migrate-first 가 받았다(%d): %s", pg.BaselineVersion, code, out.String())
+	}
+	err = store.MigrateTo(context.Background(), dsn, store.SchemaVersion, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil || !strings.Contains(err.Error(), "인덱스 키 상한을 넘는") {
+		t.Fatalf("같은 원장에서 실제 migrate 가 키 상한으로 서지 않았다: %v", err)
+	}
+	var v int
+	if err := db.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v); err != nil || v != pg.BaselineVersion {
+		t.Fatalf("거절했는데 원장의 판이 %d 다(%v)", v, err)
 	}
 }
 

@@ -514,7 +514,9 @@ func targetReady(ctx context.Context, q dbtx) error {
 // DB 이름을 잘못 골랐다)을 올린 뒤다 - 판올림은 되돌릴 수 없다.
 // ★ 기준선만 깐 빈 원장(앞 실행이 판올림 뒤 · 이관 전에 섰다)은 받는다 - 다시 붙여 넣은 절차가 그 자리에서 잇는다.
 // ★ 판이 낮은 원장에는 그 판에 없는 표가 있다 - 있는 표만 잰다(to_regclass).
-func requireEmptyTarget(ctx context.Context, sess *migrateSession, hasTable bool, dbVersion, target int) error {
+//
+// ★ 판을 바꾸지 않는 재기(ProbeEmptyTarget - `fd migrate --require-empty --dry-run`)가 같은 함수를 잠금 없는 연결로 부른다(q).
+func requireEmptyTarget(ctx context.Context, q Reader, hasTable bool, dbVersion, target int) error {
 	if !hasTable {
 		return nil
 	}
@@ -525,14 +527,14 @@ func requireEmptyTarget(ctx context.Context, sess *migrateSession, hasTable bool
 	var present []pg.Table
 	for _, t := range pg.Tables() {
 		var ok bool
-		if err := sess.QueryRowContext(ctx, `SELECT to_regclass(?) IS NOT NULL`, t.Name).Scan(&ok); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT to_regclass(?) IS NOT NULL`, t.Name).Scan(&ok); err != nil {
 			return fmt.Errorf("대상의 %s 가 있는지 재지 못했다: %w", t.Name, err)
 		}
 		if ok {
 			present = append(present, t)
 		}
 	}
-	busy, err := occupied(ctx, sess, present)
+	busy, err := occupied(ctx, q, present)
 	if err != nil {
 		return err
 	}

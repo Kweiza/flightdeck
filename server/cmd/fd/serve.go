@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -226,21 +227,78 @@ type authConfig struct {
 // 요청마다 잰다(auth.JudgeAnonymousRequest).
 func readAuthConfig(env func(string) (string, bool), addr string) (authConfig, error) {
 	if v, ok := env("FD_TOKEN"); ok && v != "" && strings.TrimSpace(v) == "" {
-		return authConfig{}, errors.New("FD_TOKEN 이 공백뿐이다 - 그대로 띄우면 공용 토큰 없이(무인증으로) 뜬다. 토큰을 주거나 칸을 지워라")
+		return authConfig{}, refuseStart("token-blank", []string{"FD_TOKEN"},
+			errors.New("FD_TOKEN 이 공백뿐이다 - 그대로 띄우면 공용 토큰 없이(무인증으로) 뜬다. 토큰을 주거나 칸을 지워라"))
 	}
 	mode, err := auth.ParseMode(envOr(env, "FD_AUTH", ""))
 	if err != nil {
-		return authConfig{}, err
+		return authConfig{}, refuseStart("auth-mode", []string{"FD_AUTH"}, err)
 	}
 	tp, err := auth.ParseTLS(envOr(env, "FD_TLS", ""), envOr(env, "FD_TLS_CERT", ""),
 		envOr(env, "FD_TLS_KEY", ""), envOr(env, "FD_TRUSTED_PROXY", ""))
 	if err != nil {
-		return authConfig{}, err
+		return authConfig{}, refuseStart("tls", []string{"FD_TLS", "FD_TLS_CERT", "FD_TLS_KEY", "FD_TRUSTED_PROXY"}, err)
 	}
 	if refuse, why := auth.JudgeAnonymousExposure(addr, tp, mode, envOr(env, "FD_TOKEN", "") != ""); refuse {
-		return authConfig{}, errors.New(why)
+		return authConfig{}, refuseStart("anonymous", []string{"FD_TOKEN", "FD_AUTH", "FD_TLS", "FD_TRUSTED_PROXY", "FD_ADDR"}, errors.New(why))
 	}
 	return authConfig{Mode: mode, ModeExplicit: envOr(env, "FD_AUTH", "") != "", TLS: tp}, nil
+}
+
+// startRefusal 은 기동 판정(judgeServeStart)의 거절이다. Code 는 거절의 알려진 이름, Fields 는 그 판정이 읽은 칸 이름이다 - 값은
+// 싣지 않는다. Error 는 사람에게 보일 처방이다(서버 기동 로그). deploy-diff 는 Code · Fields 만 낸다 - 처방에는 설정 값(FD_AUTH ·
+// FD_TLS 의 글 · 듣는 주소)이 실리고, 입력의 렌더에는 서버 토큰도 들어 있다.
+type startRefusal struct {
+	Code   string
+	Fields []string
+	// config 는 설정을 읽는 단계의 거절인가다(참이면 runServe 가 2, 듣는 주소 거절은 1 - 옛 종료 코드 그대로).
+	config bool
+	err    error
+}
+
+func (r *startRefusal) Error() string { return r.err.Error() }
+func (r *startRefusal) Unwrap() error { return r.err }
+
+func refuseStart(code string, fields []string, err error) *startRefusal {
+	return &startRefusal{Code: code, Fields: fields, config: true, err: err}
+}
+
+// judgeServeStart 는 fd serve 가 원장을 열기 전에 거는 기동 판정 전부다 - 토큰 · 인증 단계 · 전송 정책 · 무인증 노출
+// (readAuthConfig)과 듣는 주소(auth.JudgeBind). 순수 함수다. 거절이면 *startRefusal 이고, 뜨되 알릴 경고는 bind.Warn 이다.
+//
+// ★ deploy-diff 가 **같은 함수**를 갱신의 최종 렌더 환경(다음에 실제로 뜰 값)으로 돌린다. 포트 · 마운트 · 원장 환경이 같아도
+// 인증 · 전송 칸 하나(FD_TLS=proxy 인데 FD_TRUSTED_PROXY 가 빠진 선택 파일)가 새 서버를 세우면, 옛 서버를 내린 뒤에야 선다.
+// 원장을 연 뒤의 판정(원장의 인증 단계 표지 - gateLedgerMode)은 같은 순수 판정 auth.JudgeLedgerMode 를 deploy-diff 가 따로 건다.
+func judgeServeStart(env func(string) (string, bool), addr string) (authConfig, auth.BindVerdict, error) {
+	ac, err := readAuthConfig(env, addr)
+	if err != nil {
+		return authConfig{}, auth.BindVerdict{}, err
+	}
+	v := auth.JudgeBind(addr, ac.TLS, ac.Mode)
+	if v.Refuse {
+		return authConfig{}, v, &startRefusal{Code: "bind", Fields: []string{"FD_ADDR", "FD_TLS", "FD_AUTH"}, err: errors.New(v.Reason)}
+	}
+	return ac, v, nil
+}
+
+// serveOptions 는 fd serve 의 플래그다.
+type serveOptions struct {
+	addr, db string
+	rate     int
+}
+
+// parseServeFlags 는 fd serve 의 플래그 해석이다 - runServe 와 deploy-diff(다음 기동의 듣는 주소)가 같은 해석을 쓴다. 해석 오류는
+// errOut 에 쓴다(deploy-diff 는 버린다 - 오류 글에 플래그 값이 실린다).
+func parseServeFlags(args []string, env func(string) (string, bool), errOut io.Writer) (serveOptions, error) {
+	fs := newFlagSet("serve")
+	fs.SetOutput(errOut)
+	addr := fs.String("addr", envOr(env, "FD_ADDR", ":7420"), "수신 주소")
+	dbPath := fs.String("db", "", "원장: Postgres 접속 URL(비면 FD_DB)")
+	rate := fs.Int("rate-per-minute", 0, "원격 주소당 분당 요청 상한(0 이면 무제한)")
+	if err := fs.Parse(args); err != nil {
+		return serveOptions{}, err
+	}
+	return serveOptions{addr: *addr, db: *dbPath, rate: *rate}, nil
 }
 
 // ledgerModeStore 는 원장 표지 판정이 읽고 쓰는 원장의 두 자리다(store.Store).
@@ -352,31 +410,27 @@ func refuseExposedListener(ln net.Listener, ac authConfig, tokenSet bool) error 
 // runServe 는 `fd serve` 다. ctx 가 끝나면(또는 SIGINT · SIGTERM) 서버가 내려간다 - 시험은 마감 있는 ctx 를 준다. 관문을 지나
 // 떠 버린 기동이 시험을 붙들지 않고 마감에서 깨끗이 빨개진다.
 func runServe(ctx context.Context, args []string, env func(string) (string, bool), log *slog.Logger) int {
-	fs := newFlagSet("serve")
-	addr := fs.String("addr", envOr(env, "FD_ADDR", ":7420"), "수신 주소")
-	dbPath := fs.String("db", "", "원장: Postgres 접속 URL(비면 FD_DB)")
-	rate := fs.Int("rate-per-minute", 0, "원격 주소당 분당 요청 상한(0 이면 무제한)")
-	if err := fs.Parse(args); err != nil {
+	opts, err := parseServeFlags(args, env, os.Stderr)
+	if err != nil {
 		return 2
 	}
-	// ★ 인증 단계 · 전송 정책을 DB 를 열기 **전에** 읽는다. 잘못 적은 값으로 원장을 열고 판올림까지 건 뒤 거절하면 남는 것이
-	// 없다. 루프백 밖 평문 bind 의 거절도 여기서 정한다(auth.JudgeBind).
-	ac, err := readAuthConfig(env, *addr)
-	if err != nil {
+	// ★ 인증 단계 · 전송 정책 · 듣는 주소를 DB 를 열기 **전에** 잰다(judgeServeStart - deploy-diff 와 같은 한 판정). 잘못 적은
+	// 값으로 원장을 열고 판올림까지 건 뒤 거절하면 남는 것이 없다.
+	ac, bind, err := judgeServeStart(env, opts.addr)
+	if ref := (*startRefusal)(nil); errors.As(err, &ref) && !ref.config {
+		log.Error("이 주소로는 띄우지 않는다", "route", clip(opts.addr, 120), "reason", err.Error())
+		return 1
+	} else if err != nil {
 		log.Error("인증 설정을 읽지 못해 기동을 중단한다", "error", err.Error())
 		return 2
+	}
+	if bind.Warn != "" {
+		log.Warn("평문 HTTP 로 루프백 밖에서 듣는다", "route", clip(opts.addr, 120), "reason", bind.Warn)
 	}
 	tlsConf, err := auth.ServerTLSConfig(ac.TLS)
 	if err != nil {
 		log.Error("TLS 인증서를 읽지 못해 기동을 중단한다", "error", err.Error())
 		return 1
-	}
-	switch v := auth.JudgeBind(*addr, ac.TLS, ac.Mode); {
-	case v.Refuse:
-		log.Error("이 주소로는 띄우지 않는다", "route", clip(*addr, 120), "reason", v.Reason)
-		return 1
-	case v.Warn != "":
-		log.Warn("평문 HTTP 로 루프백 밖에서 듣는다", "route", clip(*addr, 120), "reason", v.Warn)
 	}
 	token := envOr(env, "FD_TOKEN", "")
 	if auth.SharedTokenCollides(token) {
@@ -387,11 +441,11 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 
 	home, _ := os.UserHomeDir()
 	// ★ path 는 store 에만 넘긴다. 로그에는 shown 이다 - 접속 URL 이면 비밀번호가 든 원문이다.
-	path := resolveDBPath(env, *dbPath)
+	path := resolveDBPath(env, opts.db)
 	shown := clip(store.ParseTarget(path).Shown(), 200)
 	// ★ 원장 관문이 열기보다 먼저다(ledgerGate) - SQLite 원장을 열지도 만들지도 않고, 이관 안 된 SQLite 원장 옆의 Postgres
 	// 원장으로도 뜨지 않는다.
-	if err := ledgerGate(env, path, strings.TrimSpace(*dbPath) != "", 0); err != nil {
+	if err := ledgerGate(env, path, strings.TrimSpace(opts.db) != "", 0); err != nil {
 		log.Error("원장을 열지 않아 기동을 중단한다", "db_path", shown, "reason", err.Error())
 		return 1
 	}
@@ -450,18 +504,18 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	// ★ 잡을 핸들러보다 먼저 만든다 — api.Options.LedgerBackup 콜백이 이 잡의 State() 를
 	//   물으므로 조립 시점에 이미 있어야 한다(감시기와 같은 이유).
 	ledgerJob := newLedgerBackupJob(log, st, LedgerOutDir(env, home, inContainer), ledgerBackupInterval)
-	handler := buildHandler(svc, webH, serveAPIOptions(token, *rate, log, ac, watcher, ledgerJob, screenOpts))
+	handler := buildHandler(svc, webH, serveAPIOptions(token, opts.rate, log, ac, watcher, ledgerJob, screenOpts))
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	// ★ 리스너를 조립 **뒤에** 연다. 열린 순간부터 backlog 가 쌓이므로 받을 준비가
 	// 끝난 뒤 여는 것이 맞다.
-	ln, lerr := serveListen(ctx, *addr, log)
+	ln, lerr := serveListen(ctx, opts.addr, log)
 	if lerr != nil {
 		// 처방은 여기 붙는다 — 바인드 실패를 아는 유일한 자리다.
-		log.Error("서버를 띄우지 못했다", "route", clip(*addr, 120),
-			"error", lerr.Error(), "reason", PortAdvice(*addr, lerr))
+		log.Error("서버를 띄우지 못했다", "route", clip(opts.addr, 120),
+			"error", lerr.Error(), "reason", PortAdvice(opts.addr, lerr))
 		return 1
 	}
 	// ★ 요청을 받기 **전에** 실제로 묶인 주소를 다시 잰다. readAuthConfig 는 --addr 의 이름을 봤을 뿐이다 - localhost 같은 이름은

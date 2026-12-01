@@ -173,6 +173,44 @@ func TestMigrateRequireEmptyLaysOnlyAnEmptyTarget(t *testing.T) {
 	}
 }
 
+// `fd migrate --to 22 --require-empty --dry-run`(README 「켜기 전에 섰을 때」의 가)은 실행기와 같은 빈 대상 판정을 읽기만 해서 잰다:
+// 빈 DB · 기준선만 깐 빈 원장은 0, 행이 생긴 원장은 1 이고, 어느 쪽이든 판 · 스키마를 바꾸지 않는다. --require-empty 없이는 받지 않는다.
+func TestMigrateRequireEmptyDryRunOnlyMeasures(t *testing.T) {
+	h := newHarness(t)
+	dsn := storetest.NewBare(t, "")
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	hasVersion := func() bool {
+		var ok bool
+		if err := db.QueryRow(`SELECT to_regclass('schema_version') IS NOT NULL`).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	dry := []string{"migrate", "--db", dsn, "--to", itoa(int64(pg.ImportVersion)), "--require-empty", "--dry-run"}
+	if rc, out := h.run("", dry...); rc != 0 || !strings.Contains(out, "빈 원장이다") || hasVersion() {
+		t.Fatalf("빈 DB 의 재기가 rc=%d 거나 판을 깔았다(%v): %s", rc, hasVersion(), out)
+	}
+	if rc, out := h.run("", "migrate", "--db", dsn, "--to", itoa(int64(pg.ImportVersion)), "--require-empty"); rc != 0 {
+		t.Fatalf("빈 원장 깔기가 rc=%d: %s", rc, out)
+	}
+	if rc, out := h.run("", dry...); rc != 0 || !strings.Contains(out, "빈 원장이다") {
+		t.Fatalf("기준선만 깐 빈 원장의 재기가 rc=%d: %s", rc, out)
+	}
+	if _, err := db.Exec(`INSERT INTO project(id, path, created_at) VALUES ('p', '/repo', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if rc, out := h.run("", dry...); rc != 1 || !strings.Contains(out, "대상이 비어 있지 않다") || strings.Contains(out, dsn) {
+		t.Fatalf("행이 있는 원장의 재기가 rc=%d 거나 접속 URL 을 냈다: %s", rc, out)
+	}
+	if rc, out := h.run("", "migrate", "--db", dsn, "--dry-run"); rc != 2 || !strings.Contains(out, "--require-empty 와 함께만") {
+		t.Fatalf("--require-empty 없는 --dry-run 을 받았다(rc=%d): %s", rc, out)
+	}
+}
+
 // Postgres 의 --rollback 은 원장에 붙어 그 원장의 가장 최근 덤프를 고르고 복원 스크립트를 내며, 되돌렸다고 말하지 않는다.
 // 덤프 자리는 --backup-dir, 없으면 FD_BACKUP_DIR 이다. 원장을 --db 없이 FD_DB 로 골라도 같다 - 이 환경의 SQLite 원장 자리가
 // 비었으면 SQLite 판정(원장 관문)에서 서지 않고 그 원장의 덤프 고르기에 닿으며, 그 자리에 아무것도 만들지 않는다. 출력에 접속

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -9,6 +10,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/kweiza/flightdeck/internal/auth"
 )
 
 // runDeployDiff 는 `fd deploy-diff` 다. 표준 입력으로 JSON 둘을 차례로 받는다: 도는 컨테이너의 `docker inspect` 배열, 그리고 다음
@@ -20,7 +23,9 @@ import (
 // 주소 · 원장 기록 자리(/ledger) · 시크릿 파일이 바뀐 렌더를 같다고 냈다.
 // ★ 맞대는 것은 늘 도는 서비스 셋(deployServices)의 게시 포트(주소 포함) · 마운트(원본 · 대상) · 원장 환경 키(deployLedgerEnv)다.
 // one-shot(migrate · db-roles)은 맞대지 않는다 - 매 up 에 다시 만들어진다.
-// ★ 출력은 다른 칸의 **이름**(서비스 · 칸 · 대상 경로 · 키 이름)뿐이다. 값(원본 경로 · 게시 주소 · 환경 값)은 싣지 않는다 - 입력의
+// ★ 구조가 같아도 새 서버가 기동 판정에서 서면 내린 뒤에 선다 - 렌더의 flightdeck 환경 · 기동 명령으로 서버와 같은 판정을 돌린다
+// (deployStartGate). 거절이면 1 이다.
+// ★ 출력은 다른 칸의 **이름**(서비스 · 칸 · 대상 경로 · 키 이름)과 기동 판정의 거절 코드뿐이다. 값(원본 경로 · 게시 주소 · 환경 값)은 싣지 않는다 - 입력의
 // inspect 에는 서버 토큰(FD_TOKEN)도 들어 있다. 입력을 읽지 못하면 2 로 끝나고 무엇을 못 읽었는지만 낸다.
 func runDeployDiff(args []string, stdin io.Reader, out io.Writer) int {
 	if len(args) > 0 {
@@ -38,16 +43,78 @@ func runDeployDiff(args []string, stdin io.Reader, out io.Writer) int {
 		fmt.Fprintln(out, "deploy-diff: 둘째 입력(다음 기동의 compose config JSON)을 읽지 못했다")
 		return 2
 	}
-	diffs := deployDiff(running, next)
-	if len(diffs) == 0 {
-		fmt.Fprintln(out, "deploy-diff: 같다 - 다음 기동의 게시 포트 · 마운트 · 원장 환경이 도는 컨테이너와 같다")
+	diffs, refusals := deployDiff(running, next), deployStartGate(running, next)
+	if len(diffs) == 0 && len(refusals) == 0 {
+		fmt.Fprintln(out, "deploy-diff: 같다 - 다음 기동의 게시 포트 · 마운트 · 원장 환경이 도는 컨테이너와 같고, 새 서버의 기동 판정(인증 · 전송 · 토큰 · 듣는 주소 · 원장 인증 단계)을 지난다")
 		return 0
 	}
-	fmt.Fprintln(out, "deploy-diff: 다음 기동이 도는 컨테이너와 다르다(칸 이름만 낸다 - 값은 docker inspect 와 같은 입력의 compose config 로 본다):")
-	for _, d := range diffs {
-		fmt.Fprintln(out, "  "+d)
+	if len(diffs) > 0 {
+		fmt.Fprintln(out, "deploy-diff: 다음 기동이 도는 컨테이너와 다르다(칸 이름만 낸다 - 값은 docker inspect 와 같은 입력의 compose config 로 본다):")
+		for _, d := range diffs {
+			fmt.Fprintln(out, "  "+d)
+		}
+	}
+	if len(refusals) > 0 {
+		fmt.Fprintln(out, "deploy-diff: 다음 기동의 서버가 기동 판정에서 선다 - 내리면 새 서버가 뜨지 않는다(거절 코드 · 칸 이름만 낸다):")
+		for _, r := range refusals {
+			fmt.Fprintln(out, "  "+r)
+		}
 	}
 	return 1
+}
+
+// deployStartGate 는 다음 기동의 flightdeck 서비스가 기동 판정에서 서는가다 - 렌더의 환경 · 기동 명령으로 서버와 **같은 함수**
+// (parseServeFlags · judgeServeStart)를 돌리고, 원장의 인증 단계 표지 판정(auth.JudgeLedgerMode)을 도는 서버의 FD_AUTH 와 맞댄다.
+// 비면 선다는 근거가 없다. 줄은 거절 코드와 칸 이름뿐이다(값 · 처방 글은 싣지 않는다 - startRefusal 의 ★).
+//
+// ★ 원장 표지는 도는 서버의 명시한 FD_AUTH 다. 그 서버는 기동 때 명시한 단계를 원장에 적었거나(noteLedgerMode), 명시하지 않았으면
+// accounts 표지가 없는 원장이라 떴다(gateLedgerMode) - 어느 쪽이든 표지는 그 값으로 읽힌다.
+// ★ 인증서 파일(FD_TLS=files 의 FD_TLS_CERT · FD_TLS_KEY)을 실제로 읽는 판정(auth.ServerTLSConfig)은 여기서 안 건다 - 이 명령은 서버
+// 컨테이너의 마운트 밖에서 돈다. 마운트 원본이 같은지는 deployDiff 가 잰다.
+func deployStartGate(running []inspectedContainer, next renderedDeploy) []string {
+	r, ok := next.Services["flightdeck"]
+	if !ok {
+		return nil // deployDiff 가 「렌더에 없다」로 이미 선다
+	}
+	env := func(k string) (string, bool) {
+		v, ok := r.Environment[k]
+		if !ok || v == nil {
+			return "", false
+		}
+		return *v, true
+	}
+	args := r.Command
+	if len(args) == 0 {
+		args = []string{"serve"} // 이미지의 CMD
+	}
+	if len(r.Entrypoint) > 0 || args[0] != "serve" {
+		return []string{"flightdeck: 기동 판정 거절(command) - 칸 entrypoint · command(fd serve 가 아니다)"}
+	}
+	opts, err := parseServeFlags(args[1:], env, io.Discard)
+	if err != nil {
+		return []string{"flightdeck: 기동 판정 거절(command) - 칸 command(fd serve 의 플래그를 못 읽었다)"}
+	}
+	ac, _, err := judgeServeStart(env, opts.addr)
+	if ref := (*startRefusal)(nil); errors.As(err, &ref) {
+		return []string{"flightdeck: 기동 판정 거절(" + ref.Code + ") - 칸 " + strings.Join(ref.Fields, " · ")}
+	} else if err != nil {
+		return []string{"flightdeck: 기동 판정 거절(unknown)"}
+	}
+	recorded := ""
+	for _, c := range running {
+		if c.Config.Labels["com.docker.compose.service"] != "flightdeck" {
+			continue
+		}
+		for _, kv := range c.Config.Env {
+			if k, v, _ := strings.Cut(kv, "="); k == "FD_AUTH" {
+				recorded = v
+			}
+		}
+	}
+	if v := auth.JudgeLedgerMode(ac.Mode, ac.ModeExplicit, recorded); v.Refuse {
+		return []string{"flightdeck: 기동 판정 거절(ledger-mode) - 칸 FD_AUTH"}
+	}
+	return nil
 }
 
 // deployServices 는 맞대는 서비스다 - 늘 도는 셋.
@@ -82,6 +149,8 @@ type inspectedContainer struct {
 
 type renderedDeploy struct {
 	Services map[string]struct {
+		Entrypoint  []string           `json:"entrypoint"`
+		Command     []string           `json:"command"`
 		Environment map[string]*string `json:"environment"`
 		Ports       []struct {
 			HostIP    string          `json:"host_ip"`

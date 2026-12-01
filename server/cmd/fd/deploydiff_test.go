@@ -140,3 +140,100 @@ func TestDeployDiffRefusesWhatItCannotCompare(t *testing.T) {
 		})
 	}
 }
+
+// TestDeployDiffRunsTheServerStartGate 는 포트 · 마운트 · 원장 환경이 같아도 다음 기동의 서버가 기동 판정에서 서면 deploy-diff 가
+// 1 로 끝나는지다 - 렌더의 flightdeck 환경 · 기동 명령으로 서버와 같은 판정(parseServeFlags · judgeServeStart)을 돌리고, 원장의
+// 인증 단계 표지 판정(auth.JudgeLedgerMode)을 도는 서버의 FD_AUTH 와 맞댄다. 줄은 거절 코드 · 칸 이름뿐이다(처방 글 · 값을 안 낸다).
+func TestDeployDiffRunsTheServerStartGate(t *testing.T) {
+	str := func(s string) *string { return &s }
+	run := func(t *testing.T, runningEnv []string, env map[string]*string, entry, command []string) (int, string) {
+		t.Helper()
+		var running []map[string]any
+		var next map[string]any
+		if err := json.Unmarshal([]byte(deployRunning), &running); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(deployRender(nil)), &next); err != nil {
+			t.Fatal(err)
+		}
+		cfg := running[0]["Config"].(map[string]any)
+		for _, kv := range runningEnv {
+			cfg["Env"] = append(cfg["Env"].([]any), kv)
+		}
+		fd := next["services"].(map[string]any)["flightdeck"].(map[string]any)
+		e := fd["environment"].(map[string]any)
+		for k, v := range env {
+			if v == nil {
+				delete(e, k)
+			} else {
+				e[k] = *v
+			}
+		}
+		if entry != nil {
+			fd["entrypoint"] = entry
+		}
+		if command != nil {
+			fd["command"] = command
+		}
+		a, _ := json.Marshal(running)
+		b, _ := json.Marshal(next)
+		var out bytes.Buffer
+		rc := runDeployDiff(nil, strings.NewReader(string(a)+"\n"+string(b)+"\n"), &out)
+		return rc, out.String()
+	}
+	proxy := map[string]*string{"FD_TLS": str("proxy"), "FD_TRUSTED_PROXY": str("172.16.0.0/12")}
+	with := func(base map[string]*string, kv ...string) map[string]*string {
+		m := map[string]*string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i+1 < len(kv); i += 2 {
+			if kv[i+1] == "<nil>" {
+				m[kv[i]] = nil
+			} else {
+				m[kv[i]] = str(kv[i+1])
+			}
+		}
+		return m
+	}
+	for _, tc := range []struct {
+		name           string
+		running        []string
+		env            map[string]*string
+		entry, command []string
+		want           string // 빈 글이면 지난다(0)
+	}{
+		{"그대로", nil, nil, nil, nil, ""},
+		{"신뢰 프록시를 갖춘 proxy", nil, proxy, nil, nil, ""},
+		{"FD_TLS=proxy 인데 신뢰 프록시가 없다", nil, with(nil, "FD_TLS", "proxy"), nil, nil, "flightdeck: 기동 판정 거절(tls) - 칸 FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY"},
+		{"공백뿐인 토큰", nil, with(nil, "FD_TOKEN", "  "), nil, nil, "flightdeck: 기동 판정 거절(token-blank) - 칸 FD_TOKEN"},
+		{"모르는 인증 단계", nil, with(nil, "FD_AUTH", "bogus"), nil, nil, "flightdeck: 기동 판정 거절(auth-mode) - 칸 FD_AUTH"},
+		{"토큰 없는 transition 이 모든 인터페이스에서 듣는다", nil, with(nil, "FD_TOKEN", "<nil>"), nil, nil, "flightdeck: 기동 판정 거절(anonymous) - 칸 FD_TOKEN"},
+		{"토큰 없는 transition 이 FD_ADDR 로 루프백에 묶였다", nil, with(nil, "FD_TOKEN", "", "FD_ADDR", "127.0.0.1:7420"), nil, nil, ""},
+		{"토큰 없는 transition 이 기동 명령의 --addr 로 루프백에 묶였다", nil, with(nil, "FD_TOKEN", ""), nil, []string{"serve", "--addr", "127.0.0.1:7420"}, ""},
+		{"accounts 가 루프백 밖 평문으로 듣는다", nil, with(nil, "FD_AUTH", "accounts"), nil, nil, "flightdeck: 기동 판정 거절(bind) - 칸 FD_ADDR"},
+		{"좁힌 원장을 FD_AUTH 없이 띄운다", []string{"FD_AUTH=accounts"}, proxy, nil, nil, "flightdeck: 기동 판정 거절(ledger-mode) - 칸 FD_AUTH"},
+		{"좁힌 원장을 accounts 로 띄운다", []string{"FD_AUTH=accounts"}, with(proxy, "FD_AUTH", "accounts"), nil, nil, ""},
+		{"serve 가 아닌 기동 명령", nil, nil, nil, []string{"doctor"}, "flightdeck: 기동 판정 거절(command)"},
+		{"진입점을 바꿨다", nil, nil, []string{"/bin/sh"}, nil, "flightdeck: 기동 판정 거절(command)"},
+		{"serve 플래그를 못 읽는다", nil, nil, nil, []string{"serve", "--rate-per-minute", "many"}, "flightdeck: 기동 판정 거절(command)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rc, out := run(t, tc.running, tc.env, tc.entry, tc.command)
+			if tc.want == "" {
+				if rc != 0 || !strings.Contains(out, "deploy-diff: 같다") {
+					t.Fatalf("기동 판정을 지날 렌더인데 rc=%d:\n%s", rc, out)
+				}
+				return
+			}
+			if rc != 1 || !strings.Contains(out, tc.want) || strings.Contains(out, "다음 기동이 도는 컨테이너와 다르다") {
+				t.Fatalf("rc=%d(기대 1), %q 가 없거나 구조 차이로 냈다:\n%s", rc, tc.want, out)
+			}
+			for _, leak := range []string{"secret-server-token", "172.16.0.0", "CIDR", "bogus", "평문 HTTP", "many"} {
+				if strings.Contains(out, leak) {
+					t.Fatalf("거절 코드 · 칸 이름 말고 값 · 처방 글(%q)을 냈다:\n%s", leak, out)
+				}
+			}
+		})
+	}
+}

@@ -1021,29 +1021,13 @@ func (s *Store) migrateTo(ctx context.Context, run migrateRun) error {
 		return fmt.Errorf("알 수 없는 마이그레이션 판정: %q (%s)", plan.Action, plan.Reason)
 	}
 
-	// ★ 얹을 증분을 백업 · 적용 **전에** 고른다. 빠진 단이 있으면 아무것도 안 바꾸고 거절한다. 뒤에서 알면 백업만 하나
-	//   늘고, Postgres 는 기준선이 커밋된 채 남는다(기준선 18판보다 낮은 --to 가 그 모양이다).
-	// ★ 신규 DB 도 증분을 그대로 탄다. 신규용으로 기준선에 같은 표를 또 적으면 정의가 두 벌이 되고, 신규 설치와
-	//   업그레이드가 다른 모양의 DB 를 갖게 된다.
-	from := dbVersion
-	if plan.Action == MigrateApply {
-		from = pgBaseline.To
-	}
-	steps, err := UpgradeSteps(from, run.target, run.steps)
+	// ★ 증분 경로 · 로케일 · 인덱스 키 상한을 백업 · 적용 **전에** 잰다(upgradePreflight - fd selfcheck --migrate-first 가 같은
+	//   함수를 쓴다).
+	steps, err := upgradePreflight(ctx, sess, plan, dbVersion, run.target, run.steps)
 	if err != nil {
-		s.log.Error("업그레이드 경로가 없어 DB 를 올리지 않는다",
+		s.log.Error("판올림 사전 판정에서 서 DB 를 올리지 않는다",
 			"path", s.path, "db_version", dbVersion, "code_version", run.target, "error", err.Error())
-		return fmt.Errorf("스키마 거절: %w", err)
-	}
-	// ★ 로케일 · 인덱스 키 상한(keyLimitGate)은 백업 · 증분 전에 잰다 - 거절될 DB 의 덤프를 뜨고 증분을 얹을 까닭이 없다. 빈 DB 는
-	//   로케일을 기준선 단 안에서 잰다(pg_trgm 이 거기서 생긴다, stepBody).
-	if plan.Action == MigrateUpgrade {
-		if err := localeGate(ctx, sess); err != nil {
-			return err
-		}
-		if err := keyLimitGate(ctx, sess, dbVersion); err != nil {
-			return err
-		}
+		return err
 	}
 
 	start := time.Now()
@@ -1070,6 +1054,36 @@ func (s *Store) migrateTo(ctx context.Context, run migrateRun) error {
 	s.log.Info("마이그레이션 완료",
 		"path", s.path, "version", run.target, "duration", time.Since(start).Seconds())
 	return nil
+}
+
+// upgradePreflight 는 판올림이 원장을 바꾸기(백업 · 기준선 · 증분) 전에 읽기만으로 거는 판정이고, 얹을 증분을 낸다. 쓰지 않는다.
+// migrateTo 와 판올림 사전 점검(ProbeUpgrade - fd selfcheck --migrate-first)이 **같은 함수**를 쓴다 - 사전 점검이 따로 재면
+// 실제 migrate 가 거절할 원장(키 상한을 넘는 행)을 통과로 내고, 갱신 사슬이 그 사이 옛 서버를 내린다.
+//
+// ★ 얹을 증분을 백업 · 적용 **전에** 고른다. 빠진 단이 있으면 아무것도 안 바꾸고 거절한다. 뒤에서 알면 백업만 하나 늘고,
+// Postgres 는 기준선이 커밋된 채 남는다(기준선 18판보다 낮은 --to 가 그 모양이다).
+// ★ 신규 DB 도 증분을 그대로 탄다. 신규용으로 기준선에 같은 표를 또 적으면 정의가 두 벌이 되고, 신규 설치와 업그레이드가 다른
+// 모양의 DB 를 갖게 된다.
+// ★ 로케일 · 인덱스 키 상한(keyLimitGate)은 판올림(upgrade)에서만 잰다 - 거절될 DB 의 덤프를 뜨고 증분을 얹을 까닭이 없다. 빈 DB 는
+// 로케일을 기준선 단 안에서 잰다(pg_trgm 이 거기서 생긴다, stepBody).
+func upgradePreflight(ctx context.Context, q dbtx, plan MigrationPlan, dbVersion, target int, avail []Migration) ([]Migration, error) {
+	from := dbVersion
+	if plan.Action == MigrateApply {
+		from = pgBaseline.To
+	}
+	steps, err := UpgradeSteps(from, target, avail)
+	if err != nil {
+		return nil, fmt.Errorf("스키마 거절: %w", err)
+	}
+	if plan.Action == MigrateUpgrade {
+		if err := localeGate(ctx, q); err != nil {
+			return nil, err
+		}
+		if err := keyLimitGate(ctx, q, dbVersion); err != nil {
+			return nil, err
+		}
+	}
+	return steps, nil
 }
 
 // DownSteps 는 from 판에서 to 판으로 내릴 증분을 내리는 순서(위 판부터)로 고른다. 순수 함수다. `fd migrate --to N`(N 이 지금

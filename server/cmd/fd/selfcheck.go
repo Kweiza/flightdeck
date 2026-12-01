@@ -37,8 +37,8 @@ const dbEnv = "FD_DB"
 func runSelfcheck(args []string, env func(string) (string, bool), out io.Writer) int {
 	fs := newFlagSet("selfcheck")
 	dbPath := fs.String("db", "", "검사할 원장: Postgres 접속 URL(비면 "+dbEnv+", 그것도 비면 기동과 같은 기본 자리)")
-	migrateFirst := fs.Bool("migrate-first", false, "up 의 migrate 가 먼저 올릴 판(판올림 대기 - upgrade 계획)도 통과로 낸다. "+
-		"갱신 스킬이 새 판 자리에서 묻는 자리다 - 자기 갱신(감시기)은 쓰지 않는다")
+	migrateFirst := fs.Bool("migrate-first", false, "up 의 migrate 가 먼저 올릴 판(판올림 대기 - upgrade 계획)도 migrate 와 같은 "+
+		"사전 판정(증분 경로 · 키 상한)을 지나면 통과로 낸다. 갱신 스킬이 새 판 자리에서 묻는 자리다 - 자기 갱신(감시기)은 쓰지 않는다")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -60,7 +60,16 @@ func runSelfcheck(args []string, env func(string) (string, bool), out io.Writer)
 	}
 	// ★ --migrate-first 는 판올림 대기(upgrade)만 더 받는다 - compose 의 up 은 서버보다 migrate 를 먼저 돌려 그 판을 올린다. 빈 DB
 	//   (apply) · 거절(reject)은 그대로 선다. 감시기는 이 플래그 없이 부른다: 제자리 재기동에는 migrate 가 앞서지 않는다.
-	if err := store.OpenRefusal(plan); err != nil && !(*migrateFirst && plan.Action == store.MigrateUpgrade) {
+	// ★ 판올림 대기는 실제 migrate 가 원장을 바꾸기 전에 거는 판정(증분 경로 · 로케일 · 인덱스 키 상한)을 같은 함수로 지나야 받는다
+	//   (store.ProbeUpgrade) - 「upgrade 라서」 받으면 migrate 가 키 상한에서 설 원장을 통과로 내고, 갱신 사슬이 그 사이 옛 서버를
+	//   내린다.
+	switch err := store.OpenRefusal(plan); {
+	case err != nil && *migrateFirst && plan.Action == store.MigrateUpgrade:
+		if perr := store.ProbeUpgrade(ctx, raw); perr != nil {
+			fmt.Fprintf(out, "selfcheck: 이 판의 migrate 가 이 원장을 올리지 않는다 - %s\n", perr)
+			return 1
+		}
+	case err != nil:
 		fmt.Fprintf(out, "selfcheck: 이 판으로 DB 를 열면 거절된다 - %s\n", err)
 		return 1
 	}
