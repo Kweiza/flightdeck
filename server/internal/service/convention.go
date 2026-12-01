@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -135,8 +136,12 @@ func (s *Service) ApplyConvention(ctx context.Context, restore, dryRun bool, by 
 		// ★ 잔여 위반은 이 Tx 안에서 오류로 되감는다 - 소유자 계정이 없는 원장의 담당자 없는 새 이름 카드는 PlanConvention 이 「바꿀 것
 		//   없음」으로 건너뛰어, 다른 카드만 옮긴 채 커밋하고 실패를 보고하게 된다. 미리 보기는 남은 수를 그대로 보인다(되감는다).
 		if !restore && !dryRun && (res.Legacy > 0 || res.Unassigned > 0) {
+			admins, err := t.AdminCount()
+			if err != nil {
+				return err
+			}
 			return &ConventionRefusedError{Reason: fmt.Sprintf("옮긴 뒤에도 열린 카드에 옛 이름 %d · 담당자 없는 사람 차례 %d 가 남는다 "+
-				"(`fd admin bootstrap` 으로 첫 관리자를 만든 뒤 다시 돌려라) - 아무것도 안 바꿨다", res.Legacy, res.Unassigned)}
+				"(%s) - 아무것도 안 바꿨다", res.Legacy, res.Unassigned, noAssigneeGuidance(admins))}
 		}
 		if dryRun {
 			return errDryRun
@@ -185,10 +190,14 @@ func applyConvention(t *store.Tx, by string, res *ConventionResult) error {
 			Reason: "사람 상태가 둘 이상인 열린 카드가 있다 - 어느 것을 남길지 `fd label <항목> --rm <꼬리표>` 로 하나만 남긴 뒤 다시 돌려라"}
 	}
 	for _, p := range plans {
-		if p.assignee == "" && judge.NeedsAssignee(p.labels, "") {
-			return &AssignRefusedError{Code: CodeNoAssigneeAccount,
-				Reason:   "사람 차례 카드의 담당자로 정할 소유자 계정이 없다",
-				Guidance: "`fd admin bootstrap` 으로 첫 관리자를 만든 뒤 다시 돌려라."}
+		// 빈 담당자를 채우는 카드는 꼬리표 쓰기의 기본값과 같은 길(defaultAssignee)로 채운다. 이관은 실행자와 상관없이 소유자 계정으로
+		// 채우므로 서버 안 호출 주체로 부른다 - 소유자가 없으면 no_assignee_account, 꺼져 있으면 assignee_disabled 로 통째로 선다.
+		if judge.NeedsAssignee(p.labels, p.it.Assignee) {
+			a, err := defaultAssignee(t, auth.Principal{})
+			if err != nil {
+				return err
+			}
+			p.assignee = a
 		}
 		if err := writeConvention(t, p.it, p.labels, p.assignee, ConventionReason, false, by, res); err != nil {
 			return err

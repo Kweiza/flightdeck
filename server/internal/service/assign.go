@@ -68,10 +68,8 @@ func (s *Service) Assign(ctx context.Context, in AssignInput) (AssignResult, err
 		if err != nil {
 			return err
 		}
-		if target.Disabled {
-			return &AssignRefusedError{Code: "assignee_disabled",
-				Reason:   "계정 " + clip(in.Login, 64) + " 는 꺼져 있다 - 꺼진 계정에게 맡기지 않는다",
-				Guidance: "켜진 계정의 로그인 이름을 줘라(관리 화면의 계정 목록)."}
+		if err := refuseDisabledAssignee(target, "켜진 계정의 로그인 이름을 줘라(관리 화면의 계정 목록)."); err != nil {
+			return err
 		}
 		if cur.Assignee != "" {
 			prev, err := t.AccountByID(cur.Assignee)

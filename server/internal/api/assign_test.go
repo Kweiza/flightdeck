@@ -146,12 +146,49 @@ func TestNoAssigneeAccountIsNotReplayed(t *testing.T) {
 		status int
 		code   string
 		keep   bool
-	}{{409, "no_assignee_account", false}, {409, "item_closed", true}, {200, "no_assignee_account", true}, {400, "", true}} {
+	}{{409, "no_assignee_account", false}, {409, "assignee_disabled", false}, {409, "item_closed", true},
+		{200, "no_assignee_account", true}, {400, "", true}} {
 		if KeepIdemResponse(c.status, c.code) != c.keep {
 			t.Errorf("KeepIdemResponse(%d, %q) = %v", c.status, c.code, !c.keep)
 		}
 	}
 	if got := RecordedErrorCode([]byte(`{"error":{"code":"no_assignee_account","message":"m"}}`)); got != "no_assignee_account" {
 		t.Errorf("RecordedErrorCode = %q", got)
+	}
+}
+
+// TestDisabledOwnerIsNotReplayed 는 꺼진 소유자 계정 때문에 선 사람 차례 쓰기(409 assignee_disabled)도 「아직 준비 안 됨」이라 멱등
+// 기록에 안 남는 것이다: 소유자 계정을 다시 켠 뒤 같은 키(훅의 고정 키)로 보내면 재생이 아니라 새로 처리되어 선다.
+func TestDisabledOwnerIsNotReplayed(t *testing.T) {
+	for _, eng := range nulEngines {
+		t.Run(string(eng), func(t *testing.T) {
+			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
+			owner := e.bootstrapOn("admin").AccountID
+			shared := bearer(sharedToken)
+			e.openSessionWith("cc-a", nil, shared) // 프로젝트를 등록한다
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+				"project": testProject, "id": "card", "title": "t", "body": "b"}, shared), "항목")
+			e.rawExec("UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = " + sqlLit(owner))
+			body := map[string]any{"project": testProject, "add": []string{"status:human"}}
+			before := e.rawCount("idempotency")
+			w := e.do(http.MethodPost, "/api/v1/items/card/label", body, shared, withKey("hook:2"))
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "assignee_disabled") {
+				t.Fatalf("꺼진 소유자 = %d %s", w.Code, w.Body.String())
+			}
+			if after := e.rawCount("idempotency"); after != before {
+				t.Fatalf("꺼진 소유자 409 가 원장 멱등 표에 %d행을 남겼다", after-before)
+			}
+			if got := e.rawCell("SELECT labels || '/' || COALESCE(assignee, '-') FROM item WHERE id = 'card'"); got != `[]/-` {
+				t.Fatalf("거절 뒤 = %s", got)
+			}
+			e.rawExec("UPDATE account SET disabled_at = NULL WHERE id = " + sqlLit(owner))
+			w = e.do(http.MethodPost, "/api/v1/items/card/label", body, shared, withKey("hook:2"))
+			if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "" {
+				t.Fatalf("소유자를 켠 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
+			}
+			if got := e.rawCell("SELECT labels || '/' || COALESCE(assignee, '-') FROM item WHERE id = 'card'"); got != `["status:human"]/`+owner {
+				t.Fatalf("재시도 뒤 = %s", got)
+			}
+		})
 	}
 }

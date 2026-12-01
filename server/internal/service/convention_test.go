@@ -90,6 +90,9 @@ func TestApplyConventionRollsBackOnResidualViolation(t *testing.T) {
 			if !errors.As(err, &refused) {
 				t.Fatalf("err = %v (%+v), want 잔여 위반 거절", err, res)
 			}
+			if !bootstrapGuided(refused.Reason) { // 계정이 없는 원장 - 첫 관리자를 만드는 길이다
+				t.Errorf("잔여 위반 안내 = %q", refused.Reason)
+			}
 			if it := f.item(t, "d"); !slices.Equal(it.Labels, []string{"status:owner-done"}) {
 				t.Errorf("되감겨야 하는데 옛 카드가 바뀌었다: %v", it.Labels)
 			}
@@ -190,8 +193,8 @@ func TestApplyConventionWithoutOwnerChangesNothing(t *testing.T) {
 				 ('p', 'b', 't', 'b', '[]', '["status:owner"]', 'open', '2026-01-01T00:00:00.000000Z')`)
 			_, err := f.s.ApplyConvention(context.Background(), false, false, "시험")
 			var refused *AssignRefusedError
-			if !errors.As(err, &refused) {
-				t.Fatalf("err = %v, want AssignRefusedError", err)
+			if !errors.As(err, &refused) || refused.Code != CodeNoAssigneeAccount || !bootstrapGuided(refused.Guidance) {
+				t.Fatalf("err = %v, want 부트스트랩 안내의 no_assignee_account", err)
 			}
 			if it := f.item(t, "a"); !slices.Equal(it.Labels, []string{"status:owner-done"}) {
 				t.Errorf("거절됐는데 앞 카드가 바뀌었다: %v", it.Labels)

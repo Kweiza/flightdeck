@@ -20,12 +20,54 @@ import (
 // 남기지 않는다(api 의 KeepIdemResponse) - `fd admin bootstrap` 뒤 같은 키의 재시도가 새로 처리된다.
 const CodeNoAssigneeAccount = "no_assignee_account"
 
+// CodeAssigneeDisabled 는 담당자로 앉힐 계정이 꺼져 있다는 409 의 코드다(refuseDisabledAssignee). 계정을 되살리면 같은 요청이 서는
+// 「아직 준비 안 됨」 거절이라 멱등 기록에 남기지 않는다(api 의 KeepIdemResponse).
+const CodeAssigneeDisabled = "assignee_disabled"
+
 // AssignRefusedError 는 담당자 쓰기가 지금 원장 상태 때문에 설 수 없다는 것이다(409). 아무것도 쓰기 전에 난다.
 type AssignRefusedError struct {
 	Code, Reason, Guidance string
 }
 
 func (e *AssignRefusedError) Error() string { return "담당자 거절: " + e.Reason }
+
+// refuseDisabledAssignee 는 담당자로 앉힐 계정 a 가 꺼져 있으면 409 assignee_disabled 다. a 는 부르는 자리가 쓰기 Tx 안에서 다시 읽은
+// 행이다. 담당자를 정하는 자리 - `fd assign` 의 대상, 사람 차례의 기본값(defaultAssignee) - 가 이 판정 하나만 거친다. guidance 는
+// 그 자리에서 풀 길이다.
+func refuseDisabledAssignee(a store.AccountRef, guidance string) error {
+	if !a.Disabled {
+		return nil
+	}
+	return &AssignRefusedError{Code: CodeAssigneeDisabled,
+		Reason:   "담당자로 앉힐 계정 " + clip(a.Login, 64) + " 는 꺼져 있다 - 꺼진 계정에게 맡기지 않는다",
+		Guidance: guidance}
+}
+
+// noAssigneeGuidance 는 담당자로 정할 계정이 없을 때(소유자 확정 기록이 없고 쓰는 주체가 담당자를 못 정한다) 그 원장에서 풀 길이다.
+// 순수 함수다. admins 는 BootstrapAdmin 의 관문과 같은 관리자 수(Tx.AdminCount)다.
+//
+//   - 0: `fd admin bootstrap` 이 서고, 그 첫 관리자가 소유자 확정 기록을 남겨 기본 담당자가 된다.
+//   - 그 밖(관리자는 있는데 소유자 기록이 없는 옛 원장): 부트스트랩은 거절된다(꺼진 관리자도 센다). 담당자를 정할 수 있는 관리자가
+//     직접 정하고, 관리자가 모두 꺼졌으면 `fd admin recover` 가 되살린다.
+func noAssigneeGuidance(admins int) string {
+	if admins == 0 {
+		return "`fd admin bootstrap --login <이름>` 으로 첫 관리자를 만든 뒤 다시 하라 - 그 계정이 소유자 기본 담당자가 된다."
+	}
+	return "관리자는 있는데 소유자 확정 기록이 없는 원장이라 `fd admin bootstrap` 은 거절된다 - 관리자가 `fd assign <항목> <로그인>` 으로 " +
+		"담당자를 정하거나, status:human 꼬리표를 관리자 토큰으로 달아라(그 관리자가 담당자가 된다). 켜진 관리자가 없으면 서버 컨테이너 안의 " +
+		"`fd admin recover <로그인>` 으로 되살린다."
+}
+
+// noAssigneeRefusal 은 사람 차례의 담당자로 정할 계정이 없다는 409 no_assignee_account 다. 안내는 이 Tx 에서 잰 관리자 수로 가른다.
+func noAssigneeRefusal(t *store.Tx) error {
+	admins, err := t.AdminCount()
+	if err != nil {
+		return err
+	}
+	return &AssignRefusedError{Code: CodeNoAssigneeAccount,
+		Reason:   "사람 차례(status:human)에는 담당자가 있어야 하는데 담당자로 정할 계정이 없다",
+		Guidance: noAssigneeGuidance(admins)}
+}
 
 // AssignForbiddenError 는 CanAssign 의 거절이다(403). 아무것도 쓰기 전에 난다.
 type AssignForbiddenError struct{ Reason string }
@@ -112,8 +154,8 @@ func (s *Service) requireWriter(ctx context.Context, t *store.Tx, pr writeProbe)
 //   - 이름: 옛 이름은 새 이름으로, 사람 셋은 하나만(judge.PlanHumanLabels). 서로 다른 사람 상태를 함께 더하면 거절(400).
 //   - 담당자 기본값: 쓴 뒤 사람 차례(status:human)인데 담당자가 비면 채운다(V3). 이미 있으면 덮지 않고, 사람 차례를 떼도 그대로 둔다.
 //     누구로: DefaultAssignee(이 Tx 에서 다시 잰 주체, 이 Tx 스냅숏의 소유자) - CanAssign 이 통과하는 주체(관리자 · 소유자 계정)는
-//     자기 계정, 그 밖(회원 · 공용 토큰 · 무인증 · 서버 안 호출)은 소유자 계정이다. 정할 계정이 없으면 AssignRefusedError(409,
-//     원장 변화 0).
+//     자기 계정, 그 밖(회원 · 공용 토큰 · 무인증 · 서버 안 호출)은 소유자 계정이다. 정할 계정이 없거나(no_assignee_account) 정한
+//     계정이 꺼져 있으면(assignee_disabled) AssignRefusedError(409, 원장 변화 0) - defaultAssignee.
 //   - 띄운 세션: 더하기에 status:running 이 있고(이미 붙어 있어도) 쓰기를 부른 세션이 원장에 있으면 그 세션. 세션 없는 더하기는 칸을
 //     안 바꾸고, status:running 을 떼도 그대로 둔다(그 카드의 답을 띄운 세션이 받는다).
 func planLabelWrite(t *store.Tx, w writer, cur []string, curAssignee string, add, rm []string) (store.LabelWrite, error) {
@@ -143,7 +185,12 @@ func planLabelWrite(t *store.Tx, w writer, cur []string, curAssignee string, add
 	return out, nil
 }
 
-// defaultAssignee 는 사람 차례의 담당자 기본값이다(planLabelWrite 머리말).
+// disabledOwnerGuidance 는 기본 담당자(소유자 계정)가 꺼져 있을 때 풀 길이다.
+const disabledOwnerGuidance = "소유자 계정을 되살리거나(관리 화면의 켜기), 관리자가 `fd assign <항목> <로그인>` 으로 담당자를 정하라."
+
+// defaultAssignee 는 사람 차례의 담당자 기본값이다(planLabelWrite 머리말). 정할 계정이 없으면 409 no_assignee_account(noAssigneeRefusal),
+// 정한 계정을 이 Tx 에서 다시 읽어 꺼져 있으면 409 assignee_disabled(refuseDisabledAssignee - `fd assign` 과 같은 판정)다. 관리자 ·
+// 소유자 주체의 자기 계정은 RequireActor 를 지나 늘 켜져 있으니, 실제로 걸리는 것은 꺼진 소유자 계정이다.
 func defaultAssignee(t *store.Tx, p auth.Principal) (string, error) {
 	owner, err := t.OwnerAccount()
 	if err != nil {
@@ -151,9 +198,14 @@ func defaultAssignee(t *store.Tx, p auth.Principal) (string, error) {
 	}
 	a := DefaultAssignee(p, owner)
 	if a == "" {
-		return "", &AssignRefusedError{Code: CodeNoAssigneeAccount,
-			Reason:   "사람 차례(status:human)에는 담당자가 있어야 하는데 담당자로 정할 계정이 없다",
-			Guidance: "`fd admin bootstrap` 으로 첫 관리자를 만든 뒤 다시 하라 - 그 계정이 소유자 기본 담당자가 된다."}
+		return "", noAssigneeRefusal(t)
+	}
+	ref, err := t.AccountByID(a)
+	if err != nil {
+		return "", err
+	}
+	if err := refuseDisabledAssignee(ref, disabledOwnerGuidance); err != nil {
+		return "", err
 	}
 	return a, nil
 }
@@ -174,7 +226,7 @@ func labelItem(t *store.Tx, w writer, it *model.Item) error {
 	return nil
 }
 
-// labelRefusal 은 labelItem 의 오류가 그 항목만의 거절 - 담당자로 정할 계정이 없다(AssignRefusedError) · 서로 다른 사람 상태를 함께
+// labelRefusal 은 labelItem 의 오류가 그 항목만의 거절 - 담당자로 정할 계정이 없거나 꺼져 있다(AssignRefusedError) · 서로 다른 사람 상태를 함께
 // 더했다(RefusedError) - 이면 그 사유다. finish 가 그 후속만 건너뛰는 갈래를 고른다(저장층 실패는 거짓).
 func labelRefusal(err error) (string, bool) {
 	var refused *AssignRefusedError

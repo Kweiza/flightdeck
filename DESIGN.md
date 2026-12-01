@@ -2429,8 +2429,11 @@ counters: [contract_revision]
 `status:running` 은 여전히 어떤 배제 판정(적격 · 선점 · 겹침)에도 안 쓴다. 서버가 이 이름을 보는 것은 **쓰기 규칙 둘**뿐이다:
 `status:human` 에는 담당자가 늘 있고(비었으면 `service.DefaultAssignee` 로 채운다 - 담당자 판정 `CanAssign` 이 통과하는 주체(관리자 ·
 소유자)는 자기 계정, 그 밖(회원 · 공용 토큰 · 무인증)은 소유자 계정이라 꼬리표 쓰기가 `fd assign` 의 판정을 돌아가지 않는다. 정할 계정이 없으면 409
-`no_assignee_account` 로 아무것도 안 쓴다 - 증분 022 의 트리거가 마지막 방어. 이 409 는 「아직 준비 안 됨」이라 멱등 기록에
-안 남고, `finish` 후속에서는 그 후속만 건너뛴다), `status:running` 을 단 세션이 그 카드를 띄운
+`no_assignee_account` 로 아무것도 안 쓴다 - 증분 022 의 트리거가 마지막 방어. 그 안내는 관리자 수(`BootstrapAdmin` 의 관문과 같은 수)로
+갈린다 - 0 이면 `fd admin bootstrap`, 관리자는 있는데 소유자 확정 기록이 없는 옛 원장이면 부트스트랩이 거절되므로 관리자가 `fd assign` 으로
+정하거나 관리자 토큰으로 꼬리표를 단다. 정한 계정을 같은 Tx 에서 다시 읽어 꺼져 있으면(꺼진 소유자) `fd assign` 과 같은 판정
+`refuseDisabledAssignee` 로 409 `assignee_disabled` 다. 두 409 는 「아직 준비 안 됨」이라 멱등 기록에 안 남고, `finish` 후속에서는 그
+후속만 건너뛰며, 규약 이관(`fd admin board-convention`)의 소유자 채우기도 같은 판정을 지난다), `status:running` 을 단 세션이 그 카드를 띄운
 세션(`item.dispatched_by`)이다. 옛 이름 `status:owner*` 는 쓰기에서 새 이름으로 바뀌고 사람 셋은 한 카드에 하나만 남는다
 (`judge.PlanHumanLabels`). 읽는 자리에서 원장을 고쳐 쓰지 않는다 - 남은 열린 옛 카드는 `fd admin board-convention` 이 옮긴다.
 이 판의 클라이언트(훅 `FD_OWNER` · 보드 · 안내문)는 더하기를 옛 철자로 보낸다(`judge.WireName`) - 새 서버에는 결과가 같고, 섞인 판에서

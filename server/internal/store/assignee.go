@@ -24,6 +24,9 @@ const EventItemConvention = "item.convention"
 // OwnerAccount 는 이 Tx 의 스냅숏으로 읽은 소유자 계정이다(Store.OwnerAccount 와 같은 규칙). 비면 소유자를 확정한 기록이 없다.
 func (t *Tx) OwnerAccount() (string, error) { return ownerAccount(t.ctx, t.tx) }
 
+// AdminCount 는 이 Tx 의 스냅숏으로 잰 관리자 수다(꺼진 관리자 포함). BootstrapAdmin 의 관문과 같은 수다 - 0 일 때만 부트스트랩이 선다.
+func (t *Tx) AdminCount() (int, error) { return adminCount(t.ctx, t.tx) }
+
 // AccountRef 는 담당자 판정에 쓰는 계정 한 행이다.
 type AccountRef struct {
 	ID, Login string

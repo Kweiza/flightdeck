@@ -244,8 +244,9 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //   - 401 · 403: 안 남긴다 — 인가 거절은 아무것도 쓰지 않은 응답이고(service.CanActOnSession · 관리자 판정), 그 판정의 축(토큰 철회 ·
 //     역할 · 계정 끄기)은 바뀐다. 남기면 역할을 받은 뒤의 같은 키 재시도에 옛 거절이 나가고, 거절된 쓰기 하나가 원장의 멱등 표에
 //     행을 남긴다(「403 에 원장 변화 0」이 깨진다).
-//   - 「아직 준비 안 됨」 거절(notReadyCodes - 계정이 없어 담당자를 못 정한 409 등): 안 남긴다 — 아무것도 쓰지 않은 거절이고, 원장
-//     밖의 한 동작(`fd admin bootstrap`)으로 풀린다. 남기면 부트스트랩 뒤 같은 키의 재시도(훅의 고정 키)가 옛 409 를 재생한다.
+//   - 「아직 준비 안 됨」 거절(notReadyCodes - 계정이 없어 담당자를 못 정한 409 · 담당자로 앉힐 계정이 꺼진 409): 안 남긴다 — 아무것도
+//     쓰지 않은 거절이고, 그 요청 밖의 한 동작(`fd admin bootstrap` · 계정 켜기)으로 풀린다. 남기면 그 뒤 같은 키의 재시도(훅의 고정
+//     키)가 옛 409 를 재생한다.
 //   - 그 밖(2xx · 다른 4xx): 남긴다.
 //
 // code 는 오류 응답 본문의 code 다(RecordedErrorCode, 오류 본문이 아니면 빈 글).
@@ -261,9 +262,10 @@ func KeepIdemResponse(status int, code string) bool {
 	return true
 }
 
-// notReadyCodes 는 「아직 준비 안 됨」 거절의 코드다 - 원장이 그 쓰기를 받을 준비(첫 관리자 등)가 되면 같은 요청이 선다.
+// notReadyCodes 는 「아직 준비 안 됨」 거절의 코드다 - 원장이 그 쓰기를 받을 준비(첫 관리자 · 켜진 담당자 계정)가 되면 같은 요청이 선다.
 var notReadyCodes = map[string]bool{
 	service.CodeNoAssigneeAccount: true,
+	service.CodeAssigneeDisabled:  true,
 }
 
 // RecordedErrorCode 는 응답 본문이 오류 본문(ErrorBody)이면 그 code, 아니면 빈 글이다. 순수 함수다.

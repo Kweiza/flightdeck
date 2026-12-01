@@ -85,7 +85,7 @@ func assignFailure(err error) string {
 		return "404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다(fd doctor 로 서버 판을 본다)"
 	case ae.Status == http.StatusNotFound:
 		return "404 " + clip(ae.Code, 40) + " - 그 항목이나 로그인 이름이 없다"
-	case ae.Status == http.StatusConflict && (ae.Code == "item_closed" || ae.Code == "assignee_disabled"):
+	case ae.Status == http.StatusConflict && (ae.Code == "item_closed" || ae.Code == service.CodeAssigneeDisabled):
 		return "409 " + ae.Code
 	}
 	return fmt.Sprintf("%d %s", ae.Status, clip(ae.Code, 40))

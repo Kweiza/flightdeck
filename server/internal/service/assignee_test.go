@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -691,5 +692,223 @@ func TestFinishCountsOnlyCreatedFollowups(t *testing.T) {
 	}
 	if rep, err := st.QueueReproduction(context.Background(), "p", 10); err != nil || rep.Followups != 0 {
 		t.Errorf("재생산율 분자 = %+v, %v - 만든 것이 0 이면 0 이다", rep, err)
+	}
+}
+
+// assignRefusal 은 err 가 그 코드의 담당자 거절(409)이면 그 오류다. 아니면 시험을 멈춘다.
+func assignRefusal(t *testing.T, err error, code string) *AssignRefusedError {
+	t.Helper()
+	var refused *AssignRefusedError
+	if !errors.As(err, &refused) || refused.Code != code {
+		t.Fatalf("err = %v, want 409 %s", err, code)
+	}
+	return refused
+}
+
+// TestLabelHumanRefusesADisabledOwner 는 기본 담당자로 정한 소유자 계정이 꺼져 있으면 꼬리표 쓰기(label · add)가 `fd assign` 과 같은
+// 409 assignee_disabled 로 서고 원장이 그대로인지 두 엔진에서 잰다 - 회원 · 공용 토큰 두 갈래. 판정은 쓰기 Tx 안에서 다시 읽은 계정 행이라
+// 다시 켜면 같은 쓰기가 선다. 자기 계정이 기본값인 관리자는 소유자가 꺼져 있어도 선다.
+func TestLabelHumanRefusesADisabledOwner(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, true)
+			rawExec(t, f.st,
+				`INSERT INTO account(id, login, display_name, role, created_at) VALUES ('adm', 'adm', 'adm', 'admin', '2026-01-01T00:00:00.000000Z')`,
+				`UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'owner'`)
+			labels, adds := f.events(t, "item.label"), f.events(t, "item.add")
+			for name, c := range map[string]context.Context{"회원": aliceDevice(), "공용 토큰": sharedCtx()} {
+				in := LabelInput{Project: "p", ItemID: "x", Add: []string{judge.StatusHuman}}
+				if name == "회원" {
+					in.SessionID = f.sess
+				}
+				_, err := f.s.SetLabels(c, in)
+				if r := assignRefusal(t, err, CodeAssigneeDisabled); r.Guidance != disabledOwnerGuidance {
+					t.Errorf("%s 안내 = %q", name, r.Guidance)
+				}
+				_, err = f.s.AddItem(c, AddItemInput{Project: "p", ID: "y", Title: "t", Body: "b", Labels: []string{"status:owner"}})
+				assignRefusal(t, err, CodeAssigneeDisabled)
+			}
+			if it := f.item(t, "x"); len(it.Labels) != 0 || it.Assignee != "" {
+				t.Errorf("거절됐는데 바뀌었다: %v / %q", it.Labels, it.Assignee)
+			}
+			if n := countRows(t, f.st, `SELECT count(*) FROM item WHERE id = 'y'`); n != 0 {
+				t.Errorf("거절된 add 가 항목 %d건을 만들었다", n)
+			}
+			if l, a := f.events(t, "item.label"), f.events(t, "item.add"); l != labels || a != adds {
+				t.Errorf("거절이 이벤트를 남겼다: item.label %d → %d, item.add %d → %d", labels, l, adds, a)
+			}
+			// 관리자는 자기 계정이 기본값이다 - 꺼진 소유자와 상관없다
+			if _, err := f.s.AddItem(asAccount("adm", auth.RoleAdmin), AddItemInput{Project: "p", ID: "z", Title: "t", Body: "b",
+				Labels: []string{judge.StatusHuman}}); err != nil {
+				t.Fatalf("관리자 add = %v", err)
+			}
+			if got := f.item(t, "z").Assignee; got != "adm" {
+				t.Errorf("관리자 add 담당자 = %q, want adm", got)
+			}
+			rawExec(t, f.st, `UPDATE account SET disabled_at = NULL WHERE id = 'owner'`)
+			if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "x", Add: []string{judge.StatusHuman}}); err != nil {
+				t.Fatalf("소유자를 켠 뒤 = %v", err)
+			}
+			if got := f.item(t, "x").Assignee; got != store.OwnerAccountID {
+				t.Errorf("소유자를 켠 뒤 담당자 = %q", got)
+			}
+		})
+	}
+}
+
+// bootstrapGuided · adminGuided 는 no_assignee_account 안내가 어느 길(첫 관리자 만들기 · 관리자가 직접 정하기)을 가리키는가다.
+// 시험이 기대값을 noAssigneeGuidance 로 다시 지으면 그 함수의 갈래를 합쳐도 같은 값끼리 맞아 초록이 된다 - 글로 잰다.
+func bootstrapGuided(g string) bool {
+	return strings.Contains(g, "fd admin bootstrap --login") && !strings.Contains(g, "fd assign")
+}
+
+func adminGuided(g string) bool {
+	return strings.Contains(g, "fd assign") && strings.Contains(g, judge.StatusHuman) && !strings.Contains(g, "fd admin bootstrap --login")
+}
+
+// TestNoAssigneeGuidance 는 담당자로 정할 계정이 없을 때의 안내가 부트스트랩이 서는 조건(관리자 0명)으로 갈리는지 잰다.
+func TestNoAssigneeGuidance(t *testing.T) {
+	zero, some := noAssigneeGuidance(0), noAssigneeGuidance(1)
+	if !bootstrapGuided(zero) {
+		t.Errorf("관리자 0명 = %q", zero)
+	}
+	if !adminGuided(some) {
+		t.Errorf("관리자 있음 = %q", some)
+	}
+	if noAssigneeGuidance(3) != some {
+		t.Errorf("관리자 수가 1 넘으면 같은 안내다")
+	}
+}
+
+// TestLabelHumanWithoutOwnerRecordGuidesByAdmins 는 소유자 확정 기록이 없는 원장의 409 no_assignee_account 안내를 두 엔진에서 잰다:
+// 관리자가 있으면(부트스트랩이 거절된다) 관리자가 직접 정하라는 안내, 관리자 0명이면(계정이 있어도) 부트스트랩 안내다. 어느 쪽이든
+// 원장 변화 0 이고, 관리자 주체는 자기 계정으로 선다.
+func TestLabelHumanWithoutOwnerRecordGuidesByAdmins(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, false)
+			// 회원만 있는 원장(관리자 0명) - 부트스트랩이 선다
+			rawExec(t, f.st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('alice', 'alice', 'alice', 'member', '2026-01-01T00:00:00.000000Z')`)
+			before := f.events(t, "item.label")
+			label := func(c context.Context) error {
+				_, err := f.s.SetLabels(c, LabelInput{Project: "p", ItemID: "x", Add: []string{judge.StatusHuman}})
+				return err
+			}
+			if r := assignRefusal(t, label(sharedCtx()), CodeNoAssigneeAccount); !bootstrapGuided(r.Guidance) {
+				t.Errorf("관리자 0명 안내 = %q", r.Guidance)
+			}
+			// 관리자는 있는데 소유자 기록이 없다(020 의 owner 도 부트스트랩 기록도 없다)
+			rawExec(t, f.st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('adm', 'adm', 'adm', 'admin', '2026-01-01T00:00:00.000000Z')`)
+			for name, c := range map[string]context.Context{"회원": asAccount("alice", auth.RoleMember), "공용 토큰": sharedCtx()} {
+				if r := assignRefusal(t, label(c), CodeNoAssigneeAccount); !adminGuided(r.Guidance) {
+					t.Errorf("%s: 관리자 있음 안내 = %q", name, r.Guidance)
+				}
+			}
+			if it := f.item(t, "x"); len(it.Labels) != 0 || it.Assignee != "" {
+				t.Errorf("거절됐는데 바뀌었다: %v / %q", it.Labels, it.Assignee)
+			}
+			if got := f.events(t, "item.label"); got != before {
+				t.Errorf("거절이 item.label 을 남겼다 %d → %d", before, got)
+			}
+			// 안내대로 관리자 토큰으로 달면 그 관리자가 담당자다
+			if err := label(asAccount("adm", auth.RoleAdmin)); err != nil {
+				t.Fatalf("관리자 = %v", err)
+			}
+			if got := f.item(t, "x").Assignee; got != "adm" {
+				t.Errorf("관리자 담당자 = %q", got)
+			}
+		})
+	}
+}
+
+// TestFinishSkipsFollowupsTheDefaultAssigneeRefuses 는 finish 후속의 담당자 기본값 거절 - 꺼진 소유자(assignee_disabled), 관리자는
+// 있는데 소유자 기록이 없는 원장(no_assignee_account) - 이 판단을 롤백하지 않고 그 후속만 건너뛰며 사유를 남기는지 두 엔진에서 잰다.
+func TestFinishSkipsFollowupsTheDefaultAssigneeRefuses(t *testing.T) {
+	cases := []struct {
+		name, setup, why string
+	}{
+		{"꺼진 소유자", `INSERT INTO account(id, login, display_name, role, created_at, disabled_at) VALUES ('owner', 'owner', 'owner', 'admin', '2026-01-01T00:00:00.000000Z', '2026-01-02T00:00:00.000000Z')`, "꺼져 있다"},
+		{"소유자 기록 없음", `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('adm', 'adm', 'adm', 'admin', '2026-01-01T00:00:00.000000Z')`, "담당자로 정할 계정이 없다"},
+	}
+	for _, e := range bothLedgers() {
+		for _, c := range cases {
+			t.Run(e.name+"/"+c.name, func(t *testing.T) {
+				s, st := e.open(t)
+				repo, wt := newRepoWithWorktree(t, "feat")
+				me := openSession(t, s, "p", repo, wt, "cc-1", "트랙")
+				addItem(t, s, "p", "w", nil, nil)
+				claimed(t, s, "p", me.Session.ID, "w")
+				rawExec(t, st, c.setup)
+				res, err := s.Finish(ctx(), FinishInput{
+					Project: "p", SessionID: me.Session.ID, ItemID: "w",
+					Outcome: model.ItemDone, Title: "w", Body: "①…②…③…④…",
+					Followups: []FollowupInput{
+						{ID: "human", Title: "사람", Body: "b", Labels: []string{"status:owner"}},
+						{ID: "plain", Title: "보통", Body: "b"},
+					},
+				})
+				if err != nil {
+					t.Fatalf("담당자 거절이 판단까지 죽였다: %v", err)
+				}
+				if !slices.Equal(res.SkippedFollowups, []string{"human"}) || len(res.Followups) != 1 || res.Followups[0].ID != "plain" {
+					t.Fatalf("skipped=%v followups=%v", res.SkippedFollowups, res.Followups)
+				}
+				if n := countRows(t, st, `SELECT count(*) FROM judgment`); n != 1 {
+					t.Errorf("판단 %d건", n)
+				}
+				if n := countRows(t, st, `SELECT count(*) FROM item WHERE id = 'human'`); n != 0 {
+					t.Errorf("건너뛴 후속이 %d건 만들어졌다", n)
+				}
+				if n := countRows(t, st, `SELECT count(*) FROM event WHERE kind = 'item.followup_skipped' AND payload LIKE '%"item":"human"%' AND payload LIKE '%`+c.why+`%'`); n != 1 {
+					t.Errorf("건너뜀 기록(사유 %q) %d건", c.why, n)
+				}
+			})
+		}
+	}
+}
+
+// TestApplyConventionJudgesTheOwnerLikeALabelWrite 는 규약 이관이 빈 담당자를 소유자로 채울 때 꼬리표 쓰기의 기본값과 같은 판정을
+// 지나는지 두 엔진에서 잰다: 꺼진 소유자는 409 assignee_disabled, 관리자는 있는데 소유자 기록이 없으면 관리자 안내의
+// no_assignee_account, 채울 카드 없이 남은 위반(022 이전 행)의 거절도 같은 안내다. 어느 쪽이든 한 Tx 라 아무것도 안 바뀐다.
+func TestApplyConventionJudgesTheOwnerLikeALabelWrite(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, true)
+			bg := context.Background()
+			rawExec(t, f.st, `UPDATE item SET labels = '["status:owner"]' WHERE id = 'x'`,
+				`UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'owner'`)
+			_, err := f.s.ApplyConvention(bg, false, false, "시험")
+			if r := assignRefusal(t, err, CodeAssigneeDisabled); r.Guidance != disabledOwnerGuidance {
+				t.Errorf("꺼진 소유자 안내 = %q", r.Guidance)
+			}
+			if it := f.item(t, "x"); !slices.Equal(it.Labels, []string{"status:owner"}) || it.Assignee != "" {
+				t.Errorf("거절됐는데 바뀌었다: %v / %q", it.Labels, it.Assignee)
+			}
+			// 소유자 기록을 없앤다(020 의 owner 를 지운다) - 관리자 adm 은 남는다
+			rawExec(t, f.st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('adm', 'adm', 'adm', 'admin', '2026-01-01T00:00:00.000000Z')`,
+				`UPDATE machine SET account_id = NULL WHERE account_id = 'owner'`,
+				`UPDATE session SET account_id = NULL WHERE account_id = 'owner'`,
+				`DELETE FROM account WHERE id = 'owner'`)
+			_, err = f.s.ApplyConvention(bg, false, false, "시험")
+			if r := assignRefusal(t, err, CodeNoAssigneeAccount); !adminGuided(r.Guidance) {
+				t.Errorf("소유자 기록 없음 안내 = %q", r.Guidance)
+			}
+			// 채울 옛 카드가 없고 022 이전의 새 이름 행만 남았다 - 잔여 위반 거절도 같은 안내다
+			drop := `DROP TRIGGER item_human_needs_assignee_insert`
+			if e.name == "postgres" {
+				drop += ` ON item`
+			}
+			rawExec(t, f.st, `UPDATE item SET labels = '[]' WHERE id = 'x'`, drop,
+				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+				 ('p', 'h', 't', 'b', '[]', '["status:human"]', 'open', '2026-01-01T00:00:00.000000Z')`)
+			_, err = f.s.ApplyConvention(bg, false, false, "시험")
+			var refused *ConventionRefusedError
+			if !errors.As(err, &refused) || !adminGuided(refused.Reason) {
+				t.Errorf("잔여 위반 err = %v, want 관리자 안내", err)
+			}
+			if got := f.events(t, store.EventItemConvention); got != 0 {
+				t.Errorf("기록 %d 건", got)
+			}
+		})
 	}
 }
