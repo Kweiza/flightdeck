@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -505,5 +506,120 @@ func TestFinishSkipsAFollowupWhoseLabelsAreRefused(t *testing.T) {
 	}
 	if n := countRows(t, st, `SELECT count(*) FROM judgment_link WHERE target_id IN ('human', 'both')`); n != 0 {
 		t.Errorf("건너뛴 후속에 판단 링크 %d건", n)
+	}
+}
+
+// TestWriteRefusesASessionDeletedAfterTheGate 는 세션을 처음 본 뒤(관문을 지난 뒤) 쓰기 Tx 에 들기 전에 그 세션이 지워지면 add · label 이
+// 404 이고 원장이 그대로인지 두 엔진에서 잰다(전환 단계 주체). 관문 뒤에 세션을 다시 재면 이 창의 삭제를 「처음부터 미등록」으로
+// 오인해 출처 칸이 빈 성공이 된다 - 처음 본 값(probeWriter)을 Tx 까지 넘기는 것이 이 시험의 몫이다.
+func TestWriteRefusesASessionDeletedAfterTheGate(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, true)
+			f.s.afterGate = func() { rawExec(t, f.st, `DELETE FROM session WHERE id = '`+f.sess+`'`) }
+			before := f.events(t, "item.label")
+			var nf *store.NotFoundError
+			_, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", SessionID: f.sess, ItemID: "x", Add: []string{"m"}})
+			if !errors.As(err, &nf) || nf.Kind != store.NFSession {
+				t.Fatalf("label err = %v, want 세션 없음", err)
+			}
+			if it := f.item(t, "x"); len(it.Labels) != 0 {
+				t.Errorf("거절됐는데 꼬리표가 바뀌었다: %v", it.Labels)
+			}
+			if got := f.events(t, "item.label"); got != before {
+				t.Errorf("item.label %d → %d", before, got)
+			}
+			// add: 세션을 다시 열고 같은 창에서 지운다
+			sess, _, err := f.st.OpenSession(context.Background(), "p", "m", "/wt2", "cc2", "라벨2", time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.s.afterGate = func() { rawExec(t, f.st, `DELETE FROM session WHERE id = '`+sess.ID+`'`) }
+			_, err = f.s.AddItem(sharedCtx(), AddItemInput{Project: "p", ID: "y", Title: "t", Body: "b", SessionID: sess.ID})
+			if !errors.As(err, &nf) || nf.Kind != store.NFSession {
+				t.Fatalf("add err = %v, want 세션 없음", err)
+			}
+			if _, err := f.st.GetItem(context.Background(), "p", "y"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("거절된 add 가 항목을 만들었다: %v", err)
+			}
+		})
+	}
+}
+
+// finishEventPayload 는 그 세션의 하나뿐인 item.finish 의 count · attempted 다.
+func finishEventPayload(t *testing.T, st *store.Store, session string) (count, attempted int) {
+	t.Helper()
+	evs, err := st.ListSessionEvents(context.Background(), session, "item.finish", time.Time{})
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("item.finish 이벤트가 %d건이다(err=%v)", len(evs), err)
+	}
+	var p struct {
+		Count     *int `json:"count"`
+		Attempted *int `json:"attempted"`
+	}
+	if err := json.Unmarshal([]byte(evs[0].Payload), &p); err != nil || p.Count == nil || p.Attempted == nil {
+		t.Fatalf("payload %s 를 못 읽었다: %v", evs[0].Payload, err)
+	}
+	return *p.Count, *p.Attempted
+}
+
+// TestFinishSkipsFollowupsAfterARefusedFollowup 은 꼬리표 거절로 빠진 후속을 선행(after)으로 가리키는 같은 요청의 후속이 사슬로 함께
+// 빠지고(만들면 아무도 집을 수 없다) 좌표 · 사유가 원장에 남으며, item.finish 의 count 가 실제로 만든 수인지 잰다.
+func TestFinishSkipsFollowupsAfterARefusedFollowup(t *testing.T) {
+	s, st := newSvc(t) // 계정이 없는 원장 - 사람 차례 후속은 거절된다
+	repo, wt := newRepoWithWorktree(t, "feat")
+	me := openSession(t, s, "p", repo, wt, "cc-1", "트랙")
+	addItem(t, s, "p", "w", nil, nil)
+	claimed(t, s, "p", me.Session.ID, "w")
+	res, err := s.Finish(ctx(), FinishInput{
+		Project: "p", SessionID: me.Session.ID, ItemID: "w",
+		Outcome: model.ItemDone, Title: "w", Body: "①…②…③…④…",
+		Followups: []FollowupInput{
+			{ID: "c", Title: "셋째", Body: "b", After: []model.After{{Item: "b"}}}, // 사슬: 앞에 와도 빠진다
+			{ID: "a", Title: "사람", Body: "b", Labels: []string{"status:human"}},
+			{ID: "b", Title: "둘째", Body: "b", After: []model.After{{Item: "a"}}},
+			{ID: "d", Title: "보통", Body: "b"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("마무리 실패: %v", err)
+	}
+	if !slices.Equal(res.SkippedFollowups, []string{"a", "b", "c"}) || len(res.Followups) != 1 || res.Followups[0].ID != "d" {
+		t.Fatalf("skipped=%v followups=%v", res.SkippedFollowups, res.Followups)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM item WHERE id IN ('a', 'b', 'c')`); n != 0 {
+		t.Errorf("빠진 후속 · 그 뒤 후속이 %d건 만들어졌다", n)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM event WHERE kind = 'item.followup_skipped' AND payload LIKE '%"after":"p/a"%' AND payload LIKE '%"item":"b"%'`); n != 1 {
+		t.Errorf("b 의 건너뜀(선행 p/a) 기록 %d건", n)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM event WHERE kind = 'item.followup_skipped' AND payload LIKE '%"after":"p/b"%' AND payload LIKE '%"item":"c"%'`); n != 1 {
+		t.Errorf("c 의 건너뜀(선행 p/b) 기록 %d건", n)
+	}
+	if count, attempted := finishEventPayload(t, st, me.Session.ID); count != 1 || attempted != 4 {
+		t.Errorf("item.finish count=%d attempted=%d, want 1 · 4", count, attempted)
+	}
+}
+
+// TestFinishCountsOnlyCreatedFollowups 는 후속이 모두 꼬리표 거절로 빠지면 item.finish 의 count 가 0 인지(계획값 1 이 아니다) 잰다 -
+// 재생산율 R 의 분자다(store.QueueReproduction).
+func TestFinishCountsOnlyCreatedFollowups(t *testing.T) {
+	s, st := newSvc(t)
+	repo, wt := newRepoWithWorktree(t, "feat")
+	me := openSession(t, s, "p", repo, wt, "cc-1", "트랙")
+	addItem(t, s, "p", "w", nil, nil)
+	claimed(t, s, "p", me.Session.ID, "w")
+	if _, err := s.Finish(ctx(), FinishInput{
+		Project: "p", SessionID: me.Session.ID, ItemID: "w",
+		Outcome: model.ItemDone, Title: "w", Body: "①…②…③…④…",
+		Followups: []FollowupInput{{ID: "a", Title: "사람", Body: "b", Labels: []string{"status:human"}}},
+	}); err != nil {
+		t.Fatalf("마무리 실패: %v", err)
+	}
+	if count, attempted := finishEventPayload(t, st, me.Session.ID); count != 0 || attempted != 1 {
+		t.Errorf("item.finish count=%d attempted=%d, want 0 · 1", count, attempted)
+	}
+	if rep, err := st.QueueReproduction(context.Background(), "p", 10); err != nil || rep.Followups != 0 {
+		t.Errorf("재생산율 분자 = %+v, %v - 만든 것이 0 이면 0 이다", rep, err)
 	}
 }

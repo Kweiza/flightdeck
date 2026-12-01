@@ -38,6 +38,17 @@ func CanonStatus(l string) string {
 	return k
 }
 
+// WireName 은 클라이언트(훅 · 보드)가 서버에 **더하기로 보내는** 철자다. 순수 함수다. 사람 상태의 새 이름이면 옛 이름, 아니면 그대로다.
+//
+// ★ 섞인 판의 몫이다. 새 서버는 받은 옛 이름을 저장할 때 새 이름으로 바꿔 적어(PlanHumanLabels) 결과가 같고, 옛 서버(이름을 안
+// 바꾼다)에는 다른 기기의 옛 보드가 읽는 철자로 남는다. 새 철자를 클라이언트가 직접 쓰는 것은 옛 이름 읽기를 걷는 판에서 바꾼다.
+func WireName(n string) string {
+	if old := legacyOf(n); old != "" {
+		return old
+	}
+	return n
+}
+
 // legacyOf 는 새 이름 n 의 옛 이름이다(없으면 빈 글).
 func legacyOf(n string) string {
 	for old, nw := range LegacyHumanStatus {

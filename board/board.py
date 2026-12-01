@@ -9,7 +9,7 @@
   끝남       = state done · dropped
   진행 중    = 꼬리표 status:running, 또는 어느 세션이 선점 중
   사람 차례 = 꼬리표 status:human(담당자가 할 일), status:human-done · status:human-ask(조정자에게 돌아간 것).
-  옛 이름 status:owner* 도 같은 뜻으로 읽고(LEGACY_HUMAN), 쓰기는 새 이름만 낸다.
+  옛 이름 status:owner* 도 같은 뜻으로 읽고(LEGACY_HUMAN), 더하기는 옛 철자로 보낸다(wire_labels - 새 서버가 새 이름으로 바꿔 적는다).
   대기       = 그 밖의 열린 항목
 
 카드 본문 규약(README 「카드 본문 규약」)은 directives_of() 한 곳에서 읽는다.
@@ -98,10 +98,13 @@ AUTH = read_auth(AUTH_FILE)
 
 # 꼬리표: 열을 가르는 것. 카드의 꼬리표 칩에서는 뺀다(열이 이미 말한다).
 # 이름의 정본은 fd 의 judge.HumanStatuses · judge.LegacyHumanStatus 다(Go 시험 TestBoardKnowsHumanLabels 가 이 두 줄을 맞댄다).
-# 쓰기는 새 이름만, 읽기는 두 철자를 다 받는다(canon_labels) - 이관 전의 열린 카드와 옛 훅 · 옛 서버가 쓴 옛 이름.
+# 읽기는 두 철자를 다 받는다(canon_labels) - 이관 전의 열린 카드와 옛 훅 · 옛 서버가 쓴 옛 이름. 판정 · 화면은 새 이름으로 하고,
+# 서버에 **보내는 더하기**만 옛 철자다(wire_labels): 새 서버는 저장할 때 새 이름으로 바꿔 적고, 옛 서버에는 다른 기기의 옛 보드가
+# 읽는 철자로 남는다. 새 철자를 직접 보내는 것은 옛 이름 읽기를 걷을 때(board-legacy-human-read-retire) 함께 바꾼다.
 HUMAN_TODO, HUMAN_DONE, HUMAN_ASK, RUNNING = "status:human", "status:human-done", "status:human-ask", "status:running"
-LEGACY_HUMAN = {"status:owner": HUMAN_TODO, "status:owner-done": HUMAN_DONE, "status:owner-ask": HUMAN_ASK}  # 옛 이름 -> 새 이름(읽기만)
-STATUS_LABELS = (HUMAN_TODO, HUMAN_DONE, HUMAN_ASK, RUNNING)  # 새 이름(쓰는 것)
+LEGACY_HUMAN = {"status:owner": HUMAN_TODO, "status:owner-done": HUMAN_DONE, "status:owner-ask": HUMAN_ASK}  # 옛 이름 -> 새 이름
+WIRE_HUMAN = {new: old for old, new in LEGACY_HUMAN.items()}  # 새 이름 -> 보내는 철자(옛 이름)
+STATUS_LABELS = (HUMAN_TODO, HUMAN_DONE, HUMAN_ASK, RUNNING)  # 새 이름(판정 · 화면)
 CONVENTION = "human"  # /healthz 의 convention: 이 보드가 새 이름(과 옛 이름)을 읽는다 - fd-update 가 다시 설치한 뒤 이것으로 잰다
 # 보드가 남기는 판단 노트의 제목 머리. 검색 낱말이기도 하다(/api/inbox 가 이 낱말로 찾는다).
 NOTE_MARK = "[fdboard]"
@@ -124,6 +127,11 @@ def canon_label(label):
 def canon_labels(labels):
     """꼬리표를 새 이름으로 읽은 집합. 순수 함수. 판정은 모두 이것으로 한다(두 철자를 한 자리에서 접는다)."""
     return {canon_label(l) for l in labels or []}
+
+
+def wire_labels(names):
+    """서버에 더하기로 보낼 철자. 순수 함수. 사람 상태의 새 이름은 옛 철자로 보낸다(새 서버는 새 이름으로 바꿔 적는다)."""
+    return [WIRE_HUMAN.get(n, n) for n in names or []]
 
 
 def spelled(labels, names):
@@ -874,7 +882,8 @@ def owner_note(project, iid, title, body):
 
 
 def set_labels(project, iid, add, rm):
-    return fd_post(item_path(iid) + "/label", {"project": project, "add": add, "rm": rm})
+    """add 는 새 이름으로 받아 보내는 철자로 옮긴다(wire_labels). rm 은 카드에 붙은 철자 그대로다(spelled)."""
+    return fd_post(item_path(iid) + "/label", {"project": project, "add": wire_labels(add), "rm": rm})
 
 
 _project_cache = {}  # project -> (읽은 때, {"path", "repo"})
@@ -1025,7 +1034,7 @@ def act_add(project, req):
     body = (req.get("body") or "").strip() or title
     iid = "owner-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     return fd_post("/api/v1/items", {"project": project, "id": iid, "title": title,
-                                     "body": body + "\n\n(소유자가 보드에서 맡긴 일)", "labels": [HUMAN_ASK]})
+                                     "body": body + "\n\n(소유자가 보드에서 맡긴 일)", "labels": wire_labels([HUMAN_ASK])})
 
 
 ACTIONS = {"/api/note": act_note, "/api/done": act_done, "/api/choose": act_choose, "/api/move": act_move}

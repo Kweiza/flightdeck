@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -120,6 +121,44 @@ func TestMigration022FillsWithTheBootstrapOwner(t *testing.T) {
 	}
 }
 
+// TestMigration022ReadsTheFirstStringAccount 는 채움이 부트스트랩 기록의 키를 서버 판정(OwnerAccount · payloadTopString)과 같은 계약 -
+// 키의 **첫 값**, 그것이 JSON 문자열일 때만 - 으로 읽는지 두 엔진에서 잰다. 앞 기록 셋은 저마다 한 겹을 잰다: tx 가 중복 키(첫 값
+// rolled_back), account_id 가 숫자 1(계정 "1" 이 있다), account_id 가 중복 키(첫 값 first, 둘째 값 second). 서버 판정은 first 다.
+func TestMigration022ReadsTheFirstStringAccount(t *testing.T) {
+	ctx := context.Background()
+	for _, eng := range []string{"sqlite", "postgres"} {
+		t.Run(eng, func(t *testing.T) {
+			path, s := ledgerAtVersion(t, eng, 21)
+			assigneeSeed(t, s, false)
+			for _, q := range []string{
+				`INSERT INTO account(id, login, display_name, role, created_at) VALUES
+				 ('late', 'late', 'late', 'admin', ` + assigneeAt + `), ('1', 'one', 'one', 'admin', ` + assigneeAt + `),
+				 ('first', 'first', 'first', 'admin', ` + assigneeAt + `), ('second', 'second', 'second', 'admin', ` + assigneeAt + `)`,
+				`INSERT INTO event(at, kind, payload) VALUES
+				 (` + assigneeAt + `, 'account.bootstrap', '{"tx":"rolled_back","account_id":"late","tx":"committed"}'),
+				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":1,"tx":"committed"}'),
+				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"first","account_id":"second","tx":"committed"}')`,
+				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+				 ('p', 'h', 't', 'b', '[]', '["status:human"]', 'done', ` + assigneeAt + `)`,
+			} {
+				if _, err := s.db.ExecContext(ctx, q); err != nil {
+					t.Fatalf("%v\n%s", err, q)
+				}
+			}
+			want, err := s.OwnerAccount(ctx)
+			if err != nil || want != "first" {
+				t.Fatalf("서버 판정 = %q, %v - first 여야 한다", want, err)
+			}
+			if err := raiseLedger(t, path, 22, nil); err != nil {
+				t.Fatalf("21→22: %v", err)
+			}
+			if got := scanStrings(t, s, `SELECT COALESCE(assignee, '-') FROM item WHERE id = 'h'`); !slices.Equal(got, []string{want}) {
+				t.Fatalf("채운 담당자 = %v, want %s", got, want)
+			}
+		})
+	}
+}
+
 // TestItemHumanNeedsAssigneeTrigger 는 V3 의 마지막 방어(스키마 트리거)를 두 엔진에서 잰다: 서비스를 안 지나는 직접 INSERT ·
 // 꼬리표만 바꾸는 UPDATE · 담당자만 비우는 UPDATE 가 모두 거절되고, 비슷한 글자는 지나간다. JSON 이스케이프로 적은 같은 글자도
 // 사람 차례다(글자 비교가 아니라 배열 원소 판정).
@@ -222,4 +261,11 @@ func TestRemoveProjectClearsDispatchedBy(t *testing.T) {
 			t.Errorf("띄운 세션 칸 = %v", got)
 		}
 	})
+}
+
+// TestStatusHumanMatchesJudge 는 store 가 트리거와 같은 글자로 세는 이름이 judge 의 정본과 같은지 본다(store 는 judge 를 가져오지 않는다).
+func TestStatusHumanMatchesJudge(t *testing.T) {
+	if statusHuman != judge.StatusHuman {
+		t.Fatalf("store 의 statusHuman %q ≠ judge.StatusHuman %q", statusHuman, judge.StatusHuman)
+	}
 }

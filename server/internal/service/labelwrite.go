@@ -48,7 +48,9 @@ type writeProbe struct {
 	seen      bool // 잠금 앞에서 원장에 있었다(전환 단계 주체 · 서버 안 호출만 잰다 - 기기 주체는 잠금 안에서 늘 404 다)
 }
 
-// probeWriter 는 쓰기 Tx 앞에서 세션의 있음을 본다(add · label · finish 의 Tx 바로 앞). 읽기만 한다.
+// probeWriter 는 쓰기 Tx 앞에서 세션의 있음을 본다. 읽기만 한다. add · label · finish 가 세션을 **처음 보는 자리**(워크스페이스 관문
+// GateTargetProject 앞)에서 부르고 그 값을 쓰기 Tx 까지 넘긴다 - 관문도 세션을 읽으므로, 그 뒤에 다시 재면 관문과 재기 사이에 지워진
+// 세션이 「처음부터 미등록」으로 보인다.
 func (s *Service) probeWriter(ctx context.Context, sessionID string) (writeProbe, error) {
 	pr := writeProbe{sessionID: sessionID}
 	if sessionID == "" || principalOf(ctx).Kind == auth.KindDevice {

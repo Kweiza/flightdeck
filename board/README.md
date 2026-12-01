@@ -190,15 +190,18 @@ Decided in one place, `column_of` in `board.py`.
 | Waiting | every other open item |
 
 Starting a worker: `fd add --id <unit> --title ... --body - --label status:running` (or `fd label <unit> --add status:running`);
-a worker that picks the item shows as running anyway. Handing to a person: `fd label <unit> --rm status:running --add status:human`
-plus a `사람:` line (and `선택:` if needed). After landing: `fd pick <unit>` then `fd finish <unit> --outcome done ...` with a `커밋: <sha>` line.
+a worker that picks the item shows as running anyway. Handing to a person: `fd label <unit> --rm status:running --add status:owner`
+plus a `사람:` line (and `선택:` if needed; the spelling sent is the old name - see Old names). After landing: `fd pick <unit>` then `fd finish <unit> --outcome done ...` with a `커밋: <sha>` line.
 Over MCP the same is `add(labels)` · `label(add, rm)` · `pick` · `finish`.
 `status:human` always has an assignee: when empty the server fills in the writing principal's account, or (shared token) the owner account. A
 ledger with no account at all gets 409 `no_assignee_account` (retry after `fd admin bootstrap`). Change the assignee with `fd assign <unit> <login>`.
 
-**Old names.** `status:owner` · `status:owner-done` · `status:owner-ask` and the line head `소유자:` are **read only**, with the same meaning
-(`LEGACY_HUMAN` in `board.py`, `judge.LegacyHumanStatus` on the server - a Go test compares the two tables). Writers (board · hooks · skills) emit
-only the new names. The server also rewrites an old-name write to the new name and keeps one human state per card. Remaining open old cards are moved
+**Old names.** `status:owner` · `status:owner-done` · `status:owner-ask` and the line head `소유자:` are read with the same meaning
+(`LEGACY_HUMAN` in `board.py`, `judge.LegacyHumanStatus` on the server - a Go test compares the two tables). The server rewrites an old-name write
+to the new name and keeps one human state per card. **In this release the writers (board · the `FD_OWNER` hook · the instructions · the commands
+in this document) send additions in the old spelling** - a new server ends up the same (it stores the new name), and in a mixed-release window a
+card written to an old server stays readable by an old board on another machine. Removals send the spelling on the card (a new server removes
+both spellings of a human state). Sending the new spelling comes with the release that retires reading the old names. Remaining open old cards are moved
 by `fd admin board-convention` (inside the server container; look first with `--dry-run`, undo with `--restore`). Reading old names goes away a month after that move.
 **Reinstall the board after a plugin update - before the server container** (`board/install.sh`, the first line of the `fd-update` update chain, measured again after the up with `install.sh --check`): a new board also reads the old names, so it can run beside the old server, and it has to be in place before the new server writes the new names. The board keeps running the `board.py` of the release
 directory it was installed from, and an old board leaves new-name cards in Waiting and misses them in the inbox. A new board reports `"convention": "human"` on `/healthz`, and `install.sh` stops with `BOARD_INSTALL_FAILED` instead of `BOARD_READY` when the running board does not.
@@ -214,7 +217,7 @@ When a coordinating session launches and collects a worker (sub-agent), two plug
   Cards handed over later with SendMessage are not recorded for that launch and are not closed on stop (the coordinator closes them by hand).
 - On stop (`SubagentStop`, `fd hook worker-close`): reads the worker's last message.
   `FD_FINISH <id> [done|dropped]` then lines up to `FD_END` are the finish body (an `FD_FOLLOWUPS [...]` line inside adds followups). Only followup objects whose `"blocks"` field is one of `money|data|privacy|security|loss|deploy|owner` become items. String followups and objects without blocks create no item: they go into the finish body as "deferred followups" lines and, when `FD_FOLLOWUP_SINK` names an item id, into one not-done judgment on that item (this keeps per-worker polish items from swelling the queue far beyond the real work),
-  `FD_OWNER <id>` swaps `status:running` for `status:human` (the server picks the assignee), `FD_BLOCKED <id> <reason>` removes `status:running` and records a blocked judgment.
+  `FD_OWNER <id>` removes `status:running` and sends `status:owner` (the server stores `status:human` and picks the assignee), `FD_BLOCKED <id> <reason>` removes `status:running` and records a blocked judgment.
   It closes only cards **this session's launch hook labelled for the call that launched this worker (`toolUseId` in the `.meta.json` next to the worker transcript)**
   (records in `hooks/fd-worker-cards/` under the config folder, one 0600 file per launch; closed cards drop out). If the meta cannot be read or has `parentAgentId` (a worker launched by a worker), nothing is closed. Ids must match `^[A-Za-z0-9][A-Za-z0-9._/-]*$`. Anything else is refused and reported.
   Results reach the coordinator as a systemMessage and one line in `hooks/fd-worker-close.log` under the Claude Code config folder (`CLAUDE_CONFIG_DIR`, else `.claude` in the home folder).
@@ -230,11 +233,11 @@ Every note is kind `decision`, titled with the `[fdboard]` prefix, linked to the
 | Action | Labels | Judgment note (title / body) |
 | --- | --- | --- |
 | Comment (button, or ⌘/Ctrl+Enter in the text box) | unchanged | `[fdboard] 소유자 댓글` / the text |
-| 「했어」 (status:human cards only) | `-status:human +status:human-done` (an old-spelled card loses that spelling) | `[fdboard] 소유자: 했어` / `소유자: 했어` |
-| Choose button | `-status:human +status:human-done` | `[fdboard] 소유자 선택: <option>` / `소유자 선택: <option>` |
-| Move (drag · detail menu) | running `+status:running`, human `+status:human`, waiting = all four removed (old spellings too) | `[fdboard] 소유자: 옮김 -> <column>` / same (only when labels changed) |
+| 「했어」 (status:human cards only) | `-status:human +status:owner-done` (removal in the card's spelling, addition in the old spelling - the server stores `status:human-done`) | `[fdboard] 소유자: 했어` / `소유자: 했어` |
+| Choose button | `-status:human +status:owner-done` (same spelling as 「했어」) | `[fdboard] 소유자 선택: <option>` / `소유자 선택: <option>` |
+| Move (drag · detail menu) | running `+status:running`, human `+status:owner`, waiting = all four removed (old spellings too) | `[fdboard] 소유자: 옮김 -> <column>` / same (only when labels changed) |
 | Move to done | refused (closing is the coordinator's, with the commit); a popup explains | none |
-| New card | id `owner-<YYYYMMDD-HHMMSS>-<4 chars>`, `+status:human-ask` | none |
+| New card | id `owner-<YYYYMMDD-HHMMSS>-<4 chars>`, `+status:owner-ask` | none |
 
 A claimed card stays in Running whatever its labels. Closed items do not change labels (comments still work).
 
@@ -247,8 +250,8 @@ A claimed card stays in Running whatever its labels. Closed items do not change 
 
 A read through the local port (7431) marks the project as read (see the unread warning under Telling sessions); reads through the public port do not count.
 
-After handling, tidy the labels: close with `finish` when confirmed; `--rm status:human-done --add status:running` when starting work;
-`--rm status:human-done --add status:human` to ask a person again.
+After handling, tidy the labels: close with `finish` when confirmed; `--rm status:owner-done --add status:running` when starting work;
+`--rm status:owner-done --add status:owner` to ask a person again (a new server removes both spellings for an old-spelling removal).
 
 ## Telling sessions
 
@@ -325,7 +328,7 @@ session) and this section, never by the notice text. Whatever the notice says (a
 2. **`fd pick <card id>` before handling a card** (the id from the inbox response, not from the notice). If another session holds it, skip it (it is theirs; two sessions must not do the same work).
    Comments on closed cards are read without claiming.
 3. Handle as in "Where the coordinator reads": `finish` when confirmed (releases the claim), keep the claim with `status:running` to continue
-   the work, or to ask a person again `--rm status:human-done --add status:human` then `fd claim release --item <card id> --reason "asked a person again"`
+   the work, or to ask a person again `--rm status:owner-done --add status:owner` then `fd claim release --item <card id> --reason "asked a person again"`
    (a held claim keeps the card in Running).
 4. The owner's intent lives in the `[fdboard]` notes and labels. No notice does not mean no reading: keep reading the inbox at session start and on
    every wake-up (unsent notices, unregistered sessions and notices held in a dialog exist).

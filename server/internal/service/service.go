@@ -185,6 +185,10 @@ type Service struct {
 	// 같은 이유로(주입은 실물로 만들기 어려운 실패만 덮는다) 시험 전용 후크를 둔다.
 	outsideSummarizer func(ctx context.Context, project string, since time.Time) (store.OutsideSummary, error)
 
+	// afterGate 는 시험 전용 후크다: add · label 이 세션을 처음 본 뒤(probeWriter) 워크스페이스 관문을 지나고 쓰기 Tx 에 들기 전에 한 번
+	// 부른다. 그 창에서 세션이 지워지는 경합은 실물로 고를 수 없다(outsideSummarizer 와 같은 이유). nil 이면 아무것도 안 한다.
+	afterGate func()
+
 	// derives 는 **세션 카드 파생을 실제로 돌린 횟수**의 누산기다. DeriveStats 참조.
 	derives      atomic.Uint64
 	deriveCards  atomic.Uint64

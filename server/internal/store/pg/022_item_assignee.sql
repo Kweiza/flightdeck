@@ -11,7 +11,9 @@
 --     않게(SQLite 증분의 json_valid 갈래와 같은 뜻).
 --   - 거절은 SQLSTATE 23514(check_violation), 제약 이름 자리에 트리거 이름을 싣는다.
 --   - 채움 대조는 020 처럼 GET DIAGNOSTICS 로 잰다. 소유자는 SQLite 증분과 같은 규칙(store 의 ownerAccount)으로 찾는다 - 'owner' 행,
---     없으면 커밋된 첫 부트스트랩 기록의 계정. JSON 이 아니거나 객체가 아닌 payload 는 건너뛴다(판올림을 세우지 않게).
+--     없으면 커밋된 첫 부트스트랩 기록의 계정. JSON 이 아니거나 객체가 아닌 payload 는 건너뛴다(판올림을 세우지 않게). 키는 첫 값만,
+--     문자열일 때만 받는다(SQLite 증분 · store 의 payloadTopString 과 같은 계약) - json 의 ->> 는 중복 키의 마지막 값을 내므로 json_each
+--     를 문서 순서로 읽는다.
 
 ALTER TABLE item ADD COLUMN assignee text REFERENCES account(id) DEFERRABLE INITIALLY IMMEDIATE;
 ALTER TABLE item ADD COLUMN dispatched_by text REFERENCES session(id) DEFERRABLE INITIALLY IMMEDIATE;
@@ -50,20 +52,26 @@ DECLARE
   owner_id text;
   ev       record;
   doc      json;
+  tx_v     json;
+  acc_v    json;
 BEGIN
   SELECT id INTO owner_id FROM account WHERE id = 'owner';
   IF owner_id IS NULL THEN
     FOR ev IN SELECT payload FROM event WHERE kind = 'account.bootstrap' ORDER BY id LOOP
       BEGIN
         doc := ev.payload::json;
+        CONTINUE WHEN json_typeof(doc) <> 'object';
+        -- 키마다 **첫 값**(문서 순서)만 본다 - json 의 ->> 는 중복 키의 마지막 값을 낸다(jsonb 는 마지막만 남긴다). store 의
+        -- payloadTopString 과 같은 계약이다: 첫 값이 문자열일 때만 받는다.
+        SELECT j.value INTO tx_v FROM json_each(doc) WITH ORDINALITY AS j(key, value, n) WHERE j.key = 'tx' ORDER BY j.n LIMIT 1;
+        SELECT j.value INTO acc_v FROM json_each(doc) WITH ORDINALITY AS j(key, value, n) WHERE j.key = 'account_id' ORDER BY j.n LIMIT 1;
+        IF json_typeof(tx_v) = 'string' AND tx_v #>> '{}' = 'committed' AND json_typeof(acc_v) = 'string' THEN
+          SELECT id INTO owner_id FROM account WHERE id = acc_v #>> '{}';
+          EXIT WHEN owner_id IS NOT NULL;
+        END IF;
       EXCEPTION WHEN invalid_text_representation OR untranslatable_character THEN
-        CONTINUE; -- JSON 이 아닌 기록 - 커밋을 단정할 관측이 없다
+        CONTINUE; -- JSON 이 아니거나 못 푸는 값(\u0000) - 커밋을 단정할 관측이 없다
       END;
-      IF json_typeof(doc) = 'object' AND json_typeof(doc -> 'tx') = 'string' AND doc ->> 'tx' = 'committed'
-         AND json_typeof(doc -> 'account_id') = 'string' THEN
-        SELECT id INTO owner_id FROM account WHERE id = doc ->> 'account_id';
-        EXIT WHEN owner_id IS NOT NULL;
-      END IF;
     END LOOP;
   END IF;
   SELECT count(*) INTO want FROM item

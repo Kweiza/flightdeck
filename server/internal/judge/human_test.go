@@ -97,3 +97,19 @@ func TestNeedsAssignee(t *testing.T) {
 		}
 	}
 }
+
+// TestWireName 은 클라이언트가 보내는 철자가 사람 셋은 옛 이름, 나머지는 그대로이고, 서버의 읽기(CanonStatus)가 그것을 다시 새 이름으로
+// 접는지 잰다 - 보낸 철자와 저장되는 이름이 한 표(LegacyHumanStatus)에서 나온다.
+func TestWireName(t *testing.T) {
+	for _, n := range HumanStatuses {
+		w := WireName(n)
+		if _, ok := LegacyHumanStatus[w]; !ok || CanonStatus(w) != n {
+			t.Errorf("WireName(%s) = %s - 옛 이름이고 CanonStatus 로 %s 가 돼야 한다", n, w, n)
+		}
+	}
+	for _, n := range []string{StatusRunning, "m", "status:owner"} {
+		if WireName(n) != n {
+			t.Errorf("WireName(%s) = %s, want 그대로", n, WireName(n))
+		}
+	}
+}

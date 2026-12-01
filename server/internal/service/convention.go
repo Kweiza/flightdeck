@@ -41,6 +41,9 @@ type ConventionResult struct {
 	Skipped    []string
 	Legacy     int // 옛 이름(status:owner*)이 남은 열린 카드
 	Unassigned int // 사람 차례인데 담당자가 빈 열린 카드(V3 위반)
+	// LedgerUnassigned 는 이 명령이 **바꾸기 전** 원장 전체(닫힌 카드 포함)의 담당자 없는 사람 차례 행 수다(store.UnassignedHumanRows).
+	// 미리 보기의 Unassigned 는 가상 적용 뒤 열린 카드라 이 수와 다르다 - Postgres 이관 전 확인은 이 수로 한다(README).
+	LedgerUnassigned int
 }
 
 // conventionPayload 는 item.convention 의 payload 다.
@@ -115,6 +118,9 @@ func (s *Service) ApplyConvention(ctx context.Context, restore, dryRun bool, by 
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		res = ConventionResult{}
 		var err error
+		if res.LedgerUnassigned, err = t.UnassignedHumanRows(); err != nil {
+			return err
+		}
 		if restore {
 			err = restoreConvention(t, by, &res)
 		} else {

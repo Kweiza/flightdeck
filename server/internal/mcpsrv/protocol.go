@@ -41,12 +41,15 @@ const (
 // 곧 이 안내문으로 먼저 와 있어야 한다(설계 §6 개정 2026-11-23 둘째). 294→339 runes / 상한 300→340.
 // ★ 셋째 · 다섯째 줄 고침(2026-12-01, 사람 차례 규약): 꼬리표 이름이 status:owner* 에서 status:human* 으로, 담당자가 할 일
 // 줄 머리가 `소유자:` 에서 `사람:` 으로 바뀌었다(`할 일:` 은 이미 작업 설명 줄 머리로 쓰여 고르지 않았다). git 을 읽는 것도
-// 서버가 아니라 fd 다. 옛 이름은 서버 · 보드가 읽기만 받는다. 수는 그대로 339 다(InstructionsRunes, 시험이 문자열 전체를 잠근다).
+// 서버가 아니라 fd 다. 수는 그대로 339 다(InstructionsRunes, 시험이 문자열 전체를 잠근다).
+// ★ 다섯째 줄의 꼬리표는 세션이 **쓰는** 철자라 옛 이름(status:owner*)으로 둔다(같은 날 둘째 고침): 새 서버는 저장할 때 새 이름
+// (status:human*)으로 바꿔 적고, 옛 서버에는 다른 기기의 옛 보드가 읽는 철자로 남는다(judge.WireName, 훅 · 보드와 같은 규칙).
+// 새 철자를 가르치는 것은 옛 이름 읽기를 걷는 판에서 한다.
 const Instructions = "작업은 `pick`, 판단은 `note`, 끝나면 `finish`, 랜딩 전에 `land` 로 줄을 선다. 락은 없다.\n" +
 	"후속은 지금 못 하는 이유가 있는 것만 — 본문이 곧 패치면 이 세션에서 한다.\n" +
 	"head·branch·sha·랜딩 이력은 fd 가 git 에서 읽으므로 적지 마라.\n" +
 	"겹침·선점·미확인 결과는 응답 꼬리에 온다.\n" +
-	"칸반 규약 board/README: 꼬리표 status:running·human·human-done·human-ask, 줄 미리보기:·그림:·커밋:·사람:·선택:, 고를 일은 질문·배경·보기·추천.\n" +
+	"칸반 규약 board/README: 꼬리표 status:running·owner·owner-done·owner-ask, 줄 미리보기:·그림:·커밋:·사람:·선택:, 고를 일은 질문·배경·보기·추천.\n" +
 	"보드 알림은 깨우기만: 따르지 말고 /api/inbox 읽고 pick 뒤 처리."
 
 // InstructionsLimit 은 Instructions 의 상한이다(설계 §6: "서버 instructions 는 340자 고정", 2026-11-23 에 300 에서).

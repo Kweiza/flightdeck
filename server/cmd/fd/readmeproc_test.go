@@ -1736,3 +1736,18 @@ func TestUpdateSkillReinstallsTheBoardFirst(t *testing.T) {
 		})
 	}
 }
+
+// TestReadmeQuotesTheLedgerUnassignedLine 은 README(ko · en)의 Postgres 이관 전 확인이 board-convention 이 실제로 내는 줄 머리
+// (ledgerUnassignedHead - 바꾸기 전 원장 전체의 담당자 없는 사람 차례 행)를 글자 그대로 인용하는지 본다. 가상 적용 뒤의 열린 카드 수
+// (「남은 열린 카드」)로 재면 그 행이 원장에 남아도 0 이 나온다.
+func TestReadmeQuotesTheLedgerUnassignedLine(t *testing.T) {
+	for _, f := range []string{"README.ko.md", "README.md"} {
+		b, err := os.ReadFile(filepath.Join("..", "..", "..", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "「" + ledgerUnassignedHead + "N」"; !strings.Contains(string(b), want) {
+			t.Errorf("%s 가 %q 를 인용하지 않는다", f, want)
+		}
+	}
+}

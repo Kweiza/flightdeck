@@ -1473,10 +1473,19 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 		return model.Item{}, &RefusedError{What: "add", Reason: err.Error(),
 			Guidance: "항목 id 는 브랜치 이름과 워크트리 디렉토리 이름으로 그대로 쓰인다."}
 	}
+	// ★ 세션의 있음은 처음 볼 때 한 번 재서 쓰기 Tx 까지 넘긴다(SetLabels 와 같은 자리 · 같은 이유 - 관문 뒤에 재면 그 사이에 지워진
+	//   세션을 「처음부터 미등록」으로 오인한다).
+	pr, err := s.probeWriter(ctx, in.SessionID)
+	if err != nil {
+		return model.Item{}, err
+	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
 	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
 		return model.Item{}, err
+	}
+	if s.afterGate != nil {
+		s.afterGate()
 	}
 	if strings.TrimSpace(in.Title) == "" {
 		return model.Item{}, &RefusedError{What: "add", Reason: "제목이 비었다"}
@@ -1524,10 +1533,6 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 		Project: in.Project, ID: in.ID, Title: in.Title, Body: in.Body,
 		Paths: in.Paths, Labels: in.Labels, State: model.ItemOpen, After: in.After,
 		CreatedSession: in.SessionID,
-	}
-	pr, err := s.probeWriter(ctx, in.SessionID)
-	if err != nil {
-		return model.Item{}, err
 	}
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 주체 · 세션 재판정과 꼬리표 · 담당자 · 띄운 세션은 SetLabels 와 같은 길이다(labelwrite.go). 예약 이벤트보다 먼저다 -

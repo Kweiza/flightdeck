@@ -139,3 +139,44 @@ func (t *Tx) ConventionRecords() ([]ConventionRecord, error) {
 	}
 	return out, rows.Err()
 }
+
+// UnassignedHumanRows 는 원장 전체(닫힌 항목 포함)에서 사람 차례(status:human)인데 담당자가 빈 행 수다. 판정은 증분 022 트리거와 같다 -
+// labels 가 JSON 배열이고 그 원소 하나가 글자 그대로 "status:human" 인 행(배열이 아니거나 못 읽으면 원소가 없다). Postgres 이관은 그
+// 트리거가 있는 원장에 원본 행을 INSERT 하므로 이 수가 0 이 아니면 이관이 선다 - `fd admin board-convention` 이 이관 전에 이 수를 낸다.
+func (t *Tx) UnassignedHumanRows() (int, error) {
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT labels FROM item WHERE assignee IS NULL`)
+	if err != nil {
+		return 0, fmt.Errorf("담당자 없는 항목 조회 실패: %w", err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var labels sql.NullString
+		if err := rows.Scan(&labels); err != nil {
+			return 0, fmt.Errorf("담당자 없는 항목 해석 실패: %w", err)
+		}
+		if labelsHaveElement(labels.String, statusHuman) {
+			n++
+		}
+	}
+	return n, rows.Err()
+}
+
+// statusHuman 은 트리거가 재는 글자다(judge.StatusHuman 과 같다 - store 는 judge 를 가져오지 않는다. 시험이 맞댄다).
+const statusHuman = "status:human"
+
+// labelsHaveElement 는 labels 가 JSON 배열이고 그 원소 하나가 글자 그대로 want 인가다. 순수 함수다. 배열이 아니거나 못 읽으면 거짓이다
+// (트리거의 json_valid · json_type = 'array' 갈래, Postgres fd_labels_have 와 같은 뜻). 못 푸는 원소는 찾는 값일 수 없다.
+func labelsHaveElement(labels, want string) bool {
+	var elems []json.RawMessage
+	if json.Unmarshal([]byte(labels), &elems) != nil {
+		return false
+	}
+	for _, e := range elems {
+		var s string
+		if json.Unmarshal(e, &s) == nil && s == want {
+			return true
+		}
+	}
+	return false
+}

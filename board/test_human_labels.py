@@ -76,14 +76,14 @@ class Actions(unittest.TestCase):
             self.posts.clear()
             code, _ = B.act_done("p", {"id": "c"}, {"ID": "c", "Labels": [l, "m"]})
             self.assertEqual(code, 200)
-            self.assertEqual(self.labels_sent(), [(["status:human-done"], [l])], l)
+            self.assertEqual(self.labels_sent(), [(["status:owner-done"], [l])], l)
         code, body = B.act_done("p", {"id": "c"}, {"ID": "c", "Labels": ["status:human-ask"]})
         self.assertEqual((code, body["error"]["code"]), (409, "not_owner_turn"))
 
-    def test_choose_writes_new_name(self):
-        item = {"ID": "c", "Body": "선택: A | B", "Labels": ["status:owner"]}
+    def test_choose_sends_old_spelling(self):
+        item = {"ID": "c", "Body": "선택: A | B", "Labels": ["status:human"]}
         B.act_choose("p", {"id": "c", "choice": "A"}, item)
-        self.assertEqual(self.labels_sent(), [(["status:human-done"], ["status:owner"])])
+        self.assertEqual(self.labels_sent(), [(["status:owner-done"], ["status:human"])])
 
     def test_move_to_waiting_strips_both_spellings(self):
         item = {"ID": "c", "Labels": ["status:owner-done", "status:human-ask", "status:running", "m"]}
@@ -95,15 +95,27 @@ class Actions(unittest.TestCase):
         self.assertEqual(self.labels_sent(), [(["status:running"], ["status:owner"])])
         self.posts.clear()
         B.act_move("p", {"id": "c", "to": "owner"}, {"ID": "c", "Labels": ["status:running"]})
-        self.assertEqual(self.labels_sent(), [(["status:human"], ["status:running"])])
+        self.assertEqual(self.labels_sent(), [(["status:owner"], ["status:running"])])
         self.posts.clear()
         code, body = B.act_move("p", {"id": "c", "to": "owner"}, {"ID": "c", "Labels": ["status:owner"]})
         self.assertTrue(body.get("unchanged"))  # 옛 철자도 이미 사람 차례다
         self.assertEqual(self.posts, [])
 
-    def test_new_card_asks_in_new_name(self):
+    def test_new_card_asks_in_old_spelling(self):
         B.act_add("p", {"title": "t"})
-        self.assertEqual(self.posts[-1][1]["labels"], ["status:human-ask"])
+        self.assertEqual(self.posts[-1][1]["labels"], ["status:owner-ask"])
+
+    def test_writes_send_old_spelling(self):
+        """보드가 서버에 보내는 더하기에는 새 철자가 없다 - 섞인 판에서 옛 서버 · 다른 기기의 옛 보드가 읽는 철자로 남게(새 서버는 바꿔 적는다)."""
+        self.assertEqual(B.wire_labels(["status:human", "status:human-done", "status:human-ask", "status:running", "m"]),
+                         ["status:owner", "status:owner-done", "status:owner-ask", "status:running", "m"])
+        for to, labels in (("owner", ["status:running"]), ("running", ["status:human"]), ("waiting", ["status:human"])):
+            B.act_move("p", {"id": "c", "to": to}, {"ID": "c", "Labels": labels})
+        B.act_done("p", {"id": "c"}, {"ID": "c", "Labels": ["status:human"]})
+        B.act_add("p", {"title": "t"})
+        sent = [l for p, b in self.posts for l in (b.get("add") or b.get("labels") or [])]
+        self.assertTrue(sent)
+        self.assertFalse([l for l in sent if l.startswith("status:human")], sent)
 
     def test_inbox_finds_both_spellings(self):
         self.items = {i: {"ID": i, "Title": i, "Labels": [l]} for i, l in (

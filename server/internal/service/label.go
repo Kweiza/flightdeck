@@ -67,10 +67,19 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 			Guidance: "요청 본문의 project 를 채워라. CLI 는 `.flightdeck.yaml` 의 프로젝트를 자동으로 싣는다.",
 		}
 	}
+	// ★ 세션의 있음은 **처음 볼 때** 한 번 재서(probeWriter) 쓰기 Tx 까지 넘긴다 - 관문(GateTargetProject)도 세션을 읽으므로, 그 뒤에
+	//   다시 재면 관문과 재기 사이에 지워진 세션을 「처음부터 미등록」으로 오인해 출처 칸이 빈 성공이 된다(Tx 안의 requireWriter 가 404).
+	pr, err := s.probeWriter(ctx, in.SessionID)
+	if err != nil {
+		return res, err
+	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
 	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
 		return res, err
+	}
+	if s.afterGate != nil {
+		s.afterGate()
 	}
 	if in.ItemID == "" {
 		return res, &RefusedError{
@@ -97,10 +106,6 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 	}
 
 	var before, after []string
-	pr, err := s.probeWriter(ctx, in.SessionID)
-	if err != nil {
-		return res, err
-	}
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 주체 · 세션을 이 잠금 안에서 다시 잰다(labelwrite.go 의 requireWriter) - 아무것도 읽거나 쓰기 전이다.
 		w, werr := s.requireWriter(ctx, t, pr)

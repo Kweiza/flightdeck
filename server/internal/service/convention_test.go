@@ -202,3 +202,38 @@ func TestApplyConventionWithoutOwnerChangesNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestConventionReportsTheWholeLedgerBeforeChanging 은 board-convention 이 바꾸기 **전** 원장 전체(닫힌 카드 포함)의 담당자 없는 사람
+// 차례 행 수를 내는지 두 엔진에서 잰다 - Postgres 이관 전 확인(README)이 이 수를 본다. 미리 보기의 Unassigned 는 가상 적용 뒤 열린
+// 카드라 0 이어도 원장에는 그 행들이 남아 이관의 INSERT 트리거에 걸린다. 판정은 트리거와 같다: 배열 원소 글자 그대로(이스케이프를 푼
+// 값), 비슷한 글자 · 배열이 아닌 문서는 세지 않는다.
+func TestConventionReportsTheWholeLedgerBeforeChanging(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, true)
+			drop := `DROP TRIGGER item_human_needs_assignee_insert`
+			if e.name == "postgres" {
+				drop += ` ON item`
+			}
+			rawExec(t, f.st, drop,
+				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+				 ('p', 'h', 't', 'b', '[]', '["status:human"]', 'open', '2026-01-01T00:00:00.000000Z'),
+				 ('p', 'c', 't', 'b', '[]', '["status:human"]', 'done', '2026-01-01T00:00:00.000000Z'),
+				 ('p', 'esc', 't', 'b', '[]', '["\u0073tatus:human"]', 'done', '2026-01-01T00:00:00.000000Z'),
+				 ('p', 'sub', 't', 'b', '[]', '["x\"status:human"]', 'done', '2026-01-01T00:00:00.000000Z'),
+				 ('p', 'obj', 't', 'b', '[]', '{"k":"status:human"}', 'done', '2026-01-01T00:00:00.000000Z'),
+				 ('p', 'hd', 't', 'b', '[]', '["status:human-done"]', 'done', '2026-01-01T00:00:00.000000Z')`)
+			res, err := f.s.ApplyConvention(context.Background(), false, true, "시험")
+			if err != nil || res.Unassigned != 0 || res.LedgerUnassigned != 3 {
+				t.Fatalf("미리 보기 = 열린 %d · 원장 %d, %v - 0 · 3 이어야 한다", res.Unassigned, res.LedgerUnassigned, err)
+			}
+			if res, err = f.s.ApplyConvention(context.Background(), false, false, "시험"); err != nil || res.LedgerUnassigned != 3 {
+				t.Fatalf("적용 = 원장 %d, %v - 바꾸기 전 3 이어야 한다", res.LedgerUnassigned, err)
+			}
+			// 열린 카드만 채워졌다 - 닫힌 두 행은 남는다(이관 전 확인이 0 이 아니면 멈추고 묻는다, README)
+			if res, err = f.s.ApplyConvention(context.Background(), false, true, "시험"); err != nil || res.LedgerUnassigned != 2 {
+				t.Fatalf("다시 미리 보기 = 원장 %d, %v - 2 여야 한다", res.LedgerUnassigned, err)
+			}
+		})
+	}
+}

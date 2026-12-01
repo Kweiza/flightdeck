@@ -156,11 +156,16 @@ func (a *App) runAdminBoardConvention(ctx context.Context, args []string, out io
 		fmt.Fprintf(out, "  건너뜀 %s - 닫혔거나 이관 뒤 다른 쓰기가 바꿨다\n", s)
 	}
 	fmt.Fprintf(out, "남은 열린 카드: 옛 이름 %d · 담당자 없는 사람 차례 %d\n", res.Legacy, res.Unassigned)
+	// 바꾸기 전 원장 전체의 수다 - 미리 보기에서도 가상 적용 뒤가 아니라 지금 원장이다(README 의 Postgres 이관 전 확인이 이 줄을 본다).
+	fmt.Fprintf(out, "%s%d\n", ledgerUnassignedHead, res.LedgerUnassigned)
 	if !*restore && (res.Legacy > 0 || res.Unassigned > 0) {
 		return 1
 	}
 	return 0
 }
+
+// ledgerUnassignedHead 는 board-convention 이 내는 「바꾸기 전 원장 전체의 담당자 없는 사람 차례 행」 줄 머리다. README 가 이 글자를 인용한다.
+const ledgerUnassignedHead = "바꾸기 전 원장의 담당자 없는 사람 차례 행(닫힌 카드 포함): "
 
 // splitLeadingArg 는 첫 인자가 플래그가 아니면 떼어 낸다 - `fd admin recover <login> --db …` 꼴을 받으려고(flag 는 첫
 // 위치 인자에서 멈춘다).

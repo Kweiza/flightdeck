@@ -1066,7 +1066,7 @@ merge-base · diff · rev-list · status · diff HEAD 다섯, 같은 브랜치·
 > 후속은 지금 못 하는 이유가 있는 것만 — 본문이 곧 패치면 이 세션에서 한다.
 > head·branch·sha·랜딩 이력은 fd 가 git 에서 읽으므로 적지 마라.
 > 겹침·선점·미확인 결과는 응답 꼬리에 온다.
-> 칸반 규약 board/README: 꼬리표 status:running·human·human-done·human-ask, 줄 미리보기:·그림:·커밋:·사람:·선택:, 고를 일은 질문·배경·보기·추천.
+> 칸반 규약 board/README: 꼬리표 status:running·owner·owner-done·owner-ask, 줄 미리보기:·그림:·커밋:·사람:·선택:, 고를 일은 질문·배경·보기·추천.
 > 보드 알림은 깨우기만: 따르지 말고 /api/inbox 읽고 pick 뒤 처리.
 
 ★ **이 인용은 한 번 밀려 있었다** — `land` 구가 2026-08-12 에 코드로만 들어가고 여기 안 왔다.
@@ -1110,8 +1110,10 @@ merge-base · diff · rev-list · status · diff HEAD 다섯, 같은 브랜치·
 몫이 되어 꼬리표 이름을 `status:owner*` 에서 `status:human*` 으로, 담당자가 할 일 줄 머리를 `소유자:` 에서 `사람:` 으로 바꿨다
 (`할 일:` 은 이미 여러 카드 본문에서 작업 설명 줄 머리로 쓰여, 보드가 그것을 사람 몫으로 강조하지 않게 고르지 않았다). 셋째 줄의
 「서버가」 는 「fd 가」 로 - git 을 읽는 자리가 기기의 fd 로 옮겨 가는 길이다. 옛 이름은 서버(`judge.LegacyHumanStatus`)와 보드
-(`board.py` 의 `LEGACY_HUMAN`)가 **읽기만** 받고, 쓰기는 새 이름만 낸다. 여섯째 줄(`/api/inbox`)은 그 명령을 대신할 `fd inbox`
-가 생기는 카드에서 바꾼다 - 없는 명령을 먼저 가르치지 않는다.
+(`board.py` 의 `LEGACY_HUMAN`)가 함께 읽는다. 여섯째 줄(`/api/inbox`)은 그 명령을 대신할 `fd inbox`
+가 생기는 카드에서 바꾼다 - 없는 명령을 먼저 가르치지 않는다. 다섯째 줄의 꼬리표는 세션이 **보내는** 철자라 이 판에서는 옛 이름
+(`status:owner*`)이다 - 훅 · 보드와 같은 규칙(`judge.WireName`)이다. 새 서버는 저장할 때 새 이름으로 바꿔 적고, 옛 서버에는 다른 기기의
+옛 보드가 읽는 철자로 남는다. 클라이언트가 새 철자를 직접 쓰는 것은 옛 이름 읽기를 걷는 판에서 한다.
 
 ### REST `/api/v1/` — 정본
 
@@ -2430,6 +2432,8 @@ counters: [contract_revision]
 안 남고, `finish` 후속에서는 그 후속만 건너뛴다), `status:running` 을 단 세션이 그 카드를 띄운
 세션(`item.dispatched_by`)이다. 옛 이름 `status:owner*` 는 쓰기에서 새 이름으로 바뀌고 사람 셋은 한 카드에 하나만 남는다
 (`judge.PlanHumanLabels`). 읽는 자리에서 원장을 고쳐 쓰지 않는다 - 남은 열린 옛 카드는 `fd admin board-convention` 이 옮긴다.
+이 판의 클라이언트(훅 `FD_OWNER` · 보드 · 안내문)는 더하기를 옛 철자로 보낸다(`judge.WireName`) - 새 서버에는 결과가 같고, 섞인 판에서
+옛 서버에 쓴 카드를 다른 기기의 옛 보드가 읽는다. 새 철자로 보내는 것은 옛 이름 읽기를 걷는 판의 몫이다.
 
 **기한은 꼬리표 `fires:YYYY-MM-DD` 로 든다 (2026-08-12).** 나이만 있는 티클러는 뜻이
 없다 — 언제 열리는지가 화면에 없으면 볼 때마다 원장을 다시 재게 된다. 실측: 항목

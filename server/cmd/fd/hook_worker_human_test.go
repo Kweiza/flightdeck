@@ -11,10 +11,10 @@ import (
 	"testing"
 )
 
-// TestWorkerCloseOwnerSendsNewName 은 FD_OWNER 가 **보내는** 꼬리표가 새 이름(status:human)인지 본다. 새 서버는 옛 이름을 받아도
-// 새 이름으로 바꿔 적어 원장만 보면 갈리지 않는다 - 그래서 요청 본문을 잰다. 배포 순서(플러그인 → 컨테이너)의 창에 새 훅이 옛
-// 서버(이름을 안 바꾼다)에 옛 이름을 쓰면, 그 카드는 이관 전까지 옛 철자로 남는다.
-func TestWorkerCloseOwnerSendsNewName(t *testing.T) {
+// TestWorkerCloseOwnerSendsOldSpelling 은 FD_OWNER 가 **보내는** 꼬리표가 옛 철자(status:owner)이고 새 서버가 그것을 새 이름
+// (status:human)으로 저장하는지 본다. 원장만 보면 두 철자가 갈리지 않아 요청 본문을 함께 잰다. 섞인 판(새 훅 · 옛 서버, 다른 기기의
+// 옛 보드)에서 옛 서버에는 옛 보드가 읽는 철자로 남아야 한다 - 새 철자를 직접 쓰는 것은 옛 이름 읽기를 걷는 판의 몫이다.
+func TestWorkerCloseOwnerSendsOldSpelling(t *testing.T) {
 	h := newHarness(t)
 	repo := fdRepo(t, true)
 	h.seedOwner()
@@ -60,10 +60,10 @@ func TestWorkerCloseOwnerSendsNewName(t *testing.T) {
 		t.Fatalf("꼬리표 요청이 %d번 갔다(%v) - 한 번이어야 한다", len(sent), sent)
 	}
 	add, rm := strs(sent[0]["add"]), strs(sent[0]["rm"])
-	if !slices.Equal(add, []string{"status:human"}) || !slices.Equal(rm, []string{"status:running"}) {
-		t.Fatalf("FD_OWNER 가 add=%v rm=%v 를 보냈다 - add [status:human] rm [status:running] 이어야 한다", add, rm)
+	if !slices.Equal(add, []string{"status:owner"}) || !slices.Equal(rm, []string{"status:running"}) {
+		t.Fatalf("FD_OWNER 가 add=%v rm=%v 를 보냈다 - add [status:owner] rm [status:running] 이어야 한다", add, rm)
 	}
-	if it := h.item("wc-n"); !hasLabel(it, "status:human") || it.Assignee != "owner" {
+	if it := h.item("wc-n"); !hasLabel(it, "status:human") || hasLabel(it, "status:owner") || it.Assignee != "owner" {
 		t.Fatalf("사람 차례로 안 갔다: %v (담당자 %q)", it.Labels, it.Assignee)
 	}
 }

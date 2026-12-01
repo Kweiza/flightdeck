@@ -828,10 +828,15 @@ SQLite version (22) - 20 added the account tables and actor columns to 19 and at
 assignee of human-turn items (all three do more than add an index, so the range is one version). An older ledger is
 raised first on this version's default path: that is step 3 (step 3 always raises it to 22).
 
-**Before moving, run `fd admin board-convention --dry-run` against the source and check that the last line shows 0 human
-turns without an assignee.** The Postgres ledger's trigger (a human turn must have an assignee) refuses such rows on INSERT
-and the import stops. If it is not 0, there is no account to assign: create the first admin with `fd admin bootstrap`, run
-`fd admin board-convention`, and check again.
+**Right before moving, count the human-turn rows without an assignee in the whole source ledger (closed cards included) - it
+must be 0.** While this version's server is still up (before step 1), it is the N on the last line of
+`docker exec flightdeck fd admin board-convention --dry-run`: 「바꾸기 전 원장의 담당자 없는 사람 차례 행(닫힌 카드 포함): N」. The line above
+it (「남은 열린 카드」) counts open cards after a simulated apply and is not this check - it can be 0 while such rows remain in the
+ledger. The Postgres ledger's trigger (a human turn must have an assignee) refuses such rows on INSERT and step 5's dry run stops.
+If it is not 0: when there is no account at all, create the first admin with `fd admin bootstrap`; fill the open cards' assignee
+with `docker exec flightdeck fd admin board-convention`, and count again with the same dry run. If it is still not 0, what remains
+are closed cards (the convention command only changes open cards) - do not move; stop and ask. If the running server is older
+than this version the line is missing - bring it to this version with `fd-update` first, then count.
 
 **Step 0 is setup, step 1 reads values into this shell, steps 2-8 are one block.** Step 0 is setup steps 1-5 of "Running on
 Postgres" (volumes, places, pgpass, switched-off selection file, shell functions): do not switch it on or start it. Step 1

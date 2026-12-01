@@ -17,7 +17,9 @@
 --
 -- ★ 채움: 판올림 전에 이미 새 이름 status:human 을 단 열린 · 닫힌 행 가운데 담당자가 빈 것을 소유자 계정으로 채운다(새 훅이 옛 서버에
 --   쓴 창). 소유자는 서버의 판정(store 의 ownerAccount)과 같은 규칙으로 찾는다: 'owner' 행이 있으면 그것, 없으면 커밋된 첫 부트스트랩
---   기록(event account.bootstrap, payload 의 tx = committed, id 순)의 account_id 가운데 계정 행이 있는 첫 것. 고정 id 'owner' 만
+--   기록(event account.bootstrap, payload 의 tx = committed, id 순)의 account_id 가운데 계정 행이 있는 첫 것. 키는 그 이름의 **첫
+--   값**만 보고 그것이 JSON 문자열일 때만 받는다(store 의 payloadTopString 과 같은 계약) - 중복 키면 뒤 값을 안 보고, 숫자 1 은 계정
+--   id "1" 이 아니다. json_extract 대신 json_each 를 문서 순서(id)로 읽는다: 중복 키의 어느 값을 내는지 기대지 않는다. 고정 id 'owner' 만
 --   보면 첫 관리자를 부트스트랩으로 만든 원장(020 이 'owner' 를 안 만든 원장)에서 담당자가 비고, 그 행은 엔진 간 이관 때 대상의
 --   INSERT 트리거에 막힌다. 둘 다 없으면 채우지 않는다. 바꾼 행 수를 020 처럼 대조한다. 옛 이름 status:owner* 행은 여기서 안 바꾼다 - 그 이관은 전용
 --   경로(`fd admin board-convention`)가 꼬리표 · 담당자의 전후값과 사유를 원장에 남기며 한다. dispatched_by 는 채우지 않는다(옛
@@ -33,9 +35,13 @@ CREATE TEMP TABLE assignee_fill_owner AS
 SELECT COALESCE(
   (SELECT id FROM account WHERE id = 'owner'),
   (SELECT a.id FROM event e JOIN account a
-     ON a.id = json_extract(CASE WHEN json_valid(e.payload) AND json_type(e.payload) = 'object' THEN e.payload ELSE '{}' END, '$.account_id')
+     ON a.id = (SELECT CASE WHEN j.type = 'text' THEN j.value END
+                FROM json_each(CASE WHEN json_valid(e.payload) AND json_type(e.payload) = 'object' THEN e.payload ELSE '{}' END) j
+                WHERE j.key = 'account_id' ORDER BY j.id LIMIT 1)
    WHERE e.kind = 'account.bootstrap'
-     AND json_extract(CASE WHEN json_valid(e.payload) AND json_type(e.payload) = 'object' THEN e.payload ELSE '{}' END, '$.tx') = 'committed'
+     AND (SELECT CASE WHEN j.type = 'text' THEN j.value END
+          FROM json_each(CASE WHEN json_valid(e.payload) AND json_type(e.payload) = 'object' THEN e.payload ELSE '{}' END) j
+          WHERE j.key = 'tx' ORDER BY j.id LIMIT 1) = 'committed'
    ORDER BY e.id LIMIT 1)) AS id;
 
 CREATE TEMP TABLE assignee_fill_want AS

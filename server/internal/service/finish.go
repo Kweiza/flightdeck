@@ -66,10 +66,11 @@ type FinishResult struct {
 	Judgment  model.Judgment `json:"judgment"`
 	Followups []model.Item   `json:"followups,omitempty"`
 	Released  []string       `json:"released,omitempty"` // 함께 반납한 자원
-	// SkippedFollowups 는 판단을 지키려고 tx 안에서 건너뛴 후속이다. 사유는 넷이다:
+	// SkippedFollowups 는 판단을 지키려고 tx 안에서 건너뛴 후속이다. 사유는 다섯이다:
 	// 새로 만들려던 id 가 분류 뒤 이 트랜잭션 사이에 이미 생겼다 · 이을 대상이
 	// 사라졌거나 못 읽었다 · 이을 대상이 분류 뒤 닫혔다 · 새 후속의 꼬리표를 쓸 수
-	// 없다(담당자로 정할 계정이 없다 · 사람 상태가 둘이다). 각 사유는 원장
+	// 없다(담당자로 정할 계정이 없다 · 사람 상태가 둘이다) · 선행(after)으로 가리킨 같은
+	// 요청의 후속이 꼬리표 거절로 빠졌다(사슬로). 각 사유는 원장
 	// item.followup_skipped 에 남는다(이 칸은 id 만 낸다). Released 와 같은 성격의
 	// 칸이다: "요청한 것과 실제로 된 것이 다르다"를 그 자리에서 말한다.
 	SkippedFollowups []string `json:"skipped_followups,omitempty"`
@@ -183,6 +184,12 @@ func JudgeFinish(outcome model.ItemState, itemID, body, closeReason string) Fini
 // 그 반쪽 상태가 기존 도구에서 "핸드오프는 했는데 후속이 유입되지 않은" 결함이었다.
 func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, error) {
 	if err := s.actOnSession(ctx, in.SessionID, "finish"); err != nil {
+		return FinishResult{}, err
+	}
+	// 세션의 있음은 처음 볼 때 한 번 잰다(labelwrite.go 의 probeWriter, add · label 과 같은 자리) - 후속을 만들 때만 쓰기 Tx 안에서
+	// 다시 잰다(requireWriter). 관문 뒤에 재면 그 사이에 지워진 세션을 「처음부터 미등록」으로 오인한다.
+	pr, err := s.probeWriter(ctx, in.SessionID)
+	if err != nil {
 		return FinishResult{}, err
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
@@ -320,34 +327,26 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 
 	now := s.now()
 
-	// 후속을 만들 때만 세션을 잠금 앞에서 본다(labelwrite.go 의 probeWriter) - 후속 없는 finish 는 옛 동작 그대로다.
-	var pr writeProbe
-	if len(plan.Create) > 0 {
-		var perr error
-		if pr, perr = s.probeWriter(ctx, in.SessionID); perr != nil {
-			return FinishResult{}, perr
-		}
-	}
 	var out FinishResult
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 시도를 **먼저** 예약한다. Tx.LogEvent 는 롤백된 뒤에도 흘러가므로
 		//   "무엇을 시도했다 실패했나"가 원장에 남는다 — 끝에 두면 성공한 것만 세게 되고,
 		//   그러면 §10 의 "세션당 쓰기 호출 수"가 실패를 못 본다.
-		t.LogEvent("item.finish", in.Project, in.SessionID, map[string]any{
+		finishEv := map[string]any{
 			"item": in.ItemID, "mode": string(in.Outcome),
-			// ★ count 는 **만들 것의 수**다. 잇기를 여기 세면 store.QueueReproduction 이
-			//   만들지도 않은 항목을 재생산율 R 의 분자로 더한다 — DESIGN §10 이 R 을 이 설계의
-			//   판정 축으로 세운 자리라 조용히 거짓이 된다.
+			// ★ count 는 **실제로 만든 후속의 수**다(아래 후속 등록이 끝난 뒤 out.Followups 로 채운다). 잇기를 여기 세면
+			//   store.QueueReproduction 이 만들지도 않은 항목을 재생산율 R 의 분자로 더한다 — DESIGN §10 이 R 을 이 설계의
+			//   판정 축으로 세운 자리라 조용히 거짓이 된다. 같은 이유로 tx 안에서 건너뛴 후속(꼬리표 거절 · 중복 · 그 선행을
+			//   잃은 후속)도 세지 않는다 - 계획값을 적으면 만든 것이 0 인 마무리가 R 에 1 을 더한다.
 			//
-			// ★ 같은 부류의 **롤백 갈래는 여기가 아니라 저장층이 막는다.** 이 줄이 예약한
-			//   이벤트는 tx 가 롤백돼도 흘러가고(store.go 의 flushDeferred), 그때 payload 에
-			//   결말이 찍혀(store.TxOutcomeKey) QueueReproduction 이 분모·분자에서 뺀다.
-			//   그러므로 이 자리의 count 는 "만들려 한 수"이지 "만들어진 수"가 아니다 —
-			//   그 구분을 여기서 지우지 마라. 롤백된 시도의 count 를 0으로 적으면 무엇을
-			//   시도했는지가 원장에서 사라지고, 그것이 이 이벤트의 존재 이유다.
-			"count": len(plan.Create), "linked": len(plan.Link),
+			// ★ attempted 는 **만들려 한 수**다(분류가 정한 계획). 이 줄이 예약한 이벤트는 tx 가 롤백돼도 흘러가고(store.go 의
+			//   flushDeferred), 그때 payload 에 결말이 찍혀(store.TxOutcomeKey) QueueReproduction 이 분모·분자에서 뺀다 - 무엇을
+			//   시도했는지는 롤백된 행에서도 attempted 로 남는다. 그것이 이 이벤트의 존재 이유라 count 와 따로 둔다.
+			//   예약된 payload 는 흘릴 때 복사하므로(store 의 withOutcome) 아래에서 count 를 고친 값이 실린다.
+			"count": 0, "attempted": len(plan.Create), "linked": len(plan.Link),
 			"bytes": len(in.Body), // §10 "세션당 판단 바이트" — 0 에 수렴하면 위험 신호다
-		})
+		}
+		t.LogEvent("item.finish", in.Project, in.SessionID, finishEv)
 
 		// ★ 무엇을 만들고 무엇을 이을지 **이 안에서** 확정한다. 트랜잭션 밖 분류는 참고값이고,
 		//   BEGIN IMMEDIATE(store/store.go:211)가 다른 커넥션을 막는 이 안쪽이 정본이다.
@@ -463,6 +462,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		// ★ 꼬리표 판정이 그 후속만의 거절(담당자로 정할 계정이 없다 · 사람 상태가 둘이다)이면 그 후속만 건너뛰고 판단은 남긴다 -
 		//   위 중복 갈래와 같은 규율이다. 그 밖의 오류(저장층 실패)는 판단과 함께 올린다.
 		labeled := creates[:0]
+		refused := map[[2]string]bool{} // 꼬리표 거절로 빠진 후속(프로젝트, id)
 		for _, it := range creates {
 			// 저장점 안에서 부른다 - 소유자 조회 같은 읽기 오류를 받고 이어 가면 Postgres 는 트랜잭션을 버린다(아래 AddItem 과 같은 규율)
 			if err := t.Savepoint(func(sp *store.Tx) error { return labelItem(sp, fw, &it) }); err != nil {
@@ -475,11 +475,22 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 					"item": it.ID,
 					"why":  "후속의 꼬리표를 쓸 수 없다(" + clip(why, 200) + ") — 판단을 지키려고 이 후속만 건너뛴다",
 				})
+				refused[[2]string{it.Project, it.ID}] = true
 				continue
 			}
 			labeled = append(labeled, it)
 		}
-		creates = labeled
+		// ★ 빠진 후속을 선행(after)으로 가리키는 같은 요청의 후속도 건너뛴다(사슬로). 만들면 그 선행이 원장에 영영 없어 아무도 집을 수
+		//   없는 항목이 큐에 남는다. 좌표(프로젝트/id)와 사유를 원장에 남긴다.
+		kept, orphaned := dropFollowupsAfter(labeled, refused)
+		for _, d := range orphaned {
+			out.SkippedFollowups = append(out.SkippedFollowups, d.Item.ID)
+			t.LogEvent("item.followup_skipped", d.Item.Project, in.SessionID, map[string]any{
+				"item": d.Item.ID, "after": d.After,
+				"why": "선행 후속 " + clip(d.After, 200) + " 를 이 마무리에서 건너뛰어 이 후속은 집을 수 없다 — 판단을 지키려고 이 후속도 건너뛴다",
+			})
+		}
+		creates = kept
 		for _, it := range creates {
 			if err := t.Savepoint(func(sp *store.Tx) error { return sp.AddItem(it) }); err != nil {
 				var conflict *store.ConflictError
@@ -518,6 +529,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			})
 			out.Followups = append(out.Followups, it)
 		}
+		finishEv["count"] = len(out.Followups) // 실제로 만든 수(위 finishEv 의 ★)
 
 		// ① 판단 — 이것이 원리적으로 파생 불가한 유일한 자산이다. 실행은 ② 뒤다(② 머리의 ★).
 		//
@@ -1005,4 +1017,51 @@ func (s *Service) Alloc(ctx context.Context, project, counter string) (int64, er
 	})
 	s.log.InfoContext(ctx, "발번", "project", project, "mode", clip(counter, 64), "count", n)
 	return n, nil
+}
+
+// orphanedFollowup 은 선행 후속을 잃어 함께 건너뛴 후속이다. After 는 잃은 선행의 좌표(프로젝트/id)다.
+type orphanedFollowup struct {
+	Item  model.Item
+	After string
+}
+
+// dropFollowupsAfter 는 items 가운데 선행(after)이 gone(프로젝트, id)을 가리키는 것을 빼고, 뺀 것도 gone 에 더해 사슬로 뺀다. 순수
+// 함수다(gone 은 고치지 않는다). 선행의 프로젝트가 비면 그 후속과 같은 프로젝트다(model.After). 남은 것은 받은 순서 그대로다.
+func dropFollowupsAfter(items []model.Item, gone map[[2]string]bool) (kept []model.Item, dropped []orphanedFollowup) {
+	g := make(map[[2]string]bool, len(gone))
+	for k := range gone {
+		g[k] = true
+	}
+	lost := func(it model.Item) (string, bool) {
+		for _, a := range it.After {
+			if a.Item == "" {
+				continue
+			}
+			p := a.Project
+			if p == "" {
+				p = it.Project
+			}
+			if g[[2]string{p, a.Item}] {
+				return p + "/" + a.Item, true
+			}
+		}
+		return "", false
+	}
+	kept = items
+	for {
+		var next []model.Item
+		n := len(dropped)
+		for _, it := range kept {
+			if at, ok := lost(it); ok {
+				dropped = append(dropped, orphanedFollowup{Item: it, After: at})
+				g[[2]string{it.Project, it.ID}] = true
+				continue
+			}
+			next = append(next, it)
+		}
+		kept = next
+		if len(dropped) == n {
+			return kept, dropped
+		}
+	}
 }
