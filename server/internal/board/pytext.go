@@ -1,0 +1,63 @@
+package board
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Python 3 의 글자 규칙(str.isspace · str.strip · str.splitlines · re 의 \s · \w)을 옮긴 것이다. board.py 가 이 규칙으로 본문을
+// 읽으므로, 같은 답을 내려면 Go 의 기본으로는 모자란다: regexp 의 \s 는 ASCII 뿐이고, strings.TrimSpace 는 \x1c-\x1f 를 안
+// 걷으며, 줄 끝은 \n 하나가 아니고(CRLF · U+2028 …), \b 는 ASCII 낱말만 본다(한글이 붙은 sha 가 갈린다).
+// 세 집합(공백 · 줄 끝 · 낱말 글자)이 Python 과 같은지는 testdata/cards.json 의 py_space · py_line_break · py_word 를 두 언어가 잰다.
+
+// spaceClass 는 Python re 의 \s(str 패턴)와 같은 글자 묶음이다. isSpace 와 같은 집합이다(시험이 전 범위로 맞댄다).
+const spaceClass = `[\t\n\v\f\r\x{1c}-\x{20}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]`
+
+// isSpace 는 Python str.isspace 다: 유니코드 White_Space 에 \x1c-\x1f(정보 구분자)가 더해진다.
+func isSpace(r rune) bool { return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f) }
+
+// strip 은 Python str.strip() 이다.
+func strip(s string) string { return strings.TrimFunc(s, isSpace) }
+
+// isLineBreak 는 Python str.splitlines 가 줄을 끊는 글자다(\r\n 은 둘을 한 끊음으로 친다).
+func isLineBreak(r rune) bool {
+	switch r {
+	case '\n', '\r', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
+		return true
+	}
+	return false
+}
+
+// splitLines 는 Python str.splitlines() 다(끊는 글자는 버린다). 빈 글은 줄 0개, 끝의 끊음 하나는 빈 줄을 안 만든다.
+func splitLines(s string) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		i += n
+		if !isLineBreak(r) {
+			continue
+		}
+		out = append(out, s[start:i-n])
+		if r == '\r' && i < len(s) && s[i] == '\n' {
+			i++
+		}
+		start = i
+	}
+	if start < len(s) {
+		out = append(out, s[start:])
+	}
+	return out
+}
+
+// isWord 는 Python re 의 \w(str 패턴)다: 글자 · 숫자(유니코드) 또는 밑줄.
+func isWord(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) }
+
+// clipRunes 는 Python s[:n] 이다(바이트가 아니라 글자로 자른다).
+func clipRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
+}

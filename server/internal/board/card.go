@@ -1,0 +1,169 @@
+package board
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+)
+
+// 열(column)의 키다. 화면이 이 키를 읽는다(사람 차례 열의 키는 옛 낱말 owner 그대로).
+const (
+	ColumnDone    = "done"    // 끝남: 닫힌 항목(done · dropped)
+	ColumnRunning = "running" // 진행 중: 꼬리표 status:running, 또는 어느 세션이 선점 중
+	ColumnHuman   = "owner"   // 사람 차례: 사람 셋 중 하나(옛 철자 status:owner* 도)
+	ColumnWaiting = "waiting" // 대기: 그 밖의 열린 항목
+)
+
+// 사람 차례 열 안의 묶음이다(카드 JSON 의 owner_state).
+const (
+	HumanTodo = "todo" // status:human - 담당자가 할 일
+	HumanBack = "back" // status:human-done · status:human-ask - 조정자에게 돌아간 것
+)
+
+// NoteMark 는 보드가 남기는 사람 노트의 제목 머리다. ChoicePrefix 는 고르기 노트 본문의 머리다(Chosen 이 다시 읽는다).
+const (
+	NoteMark     = "[fdboard]"
+	ChoicePrefix = "소유자 선택: "
+)
+
+// summaryRunes 는 카드 요약 한 줄의 글자 상한이다.
+const summaryRunes = 200
+
+// artifactLedgerHead 로 시작하는 줄은 요약으로 안 쓴다(장부 머리 줄이 카드마다 같은 첫 줄이 된다).
+const artifactLedgerHead = "(Artifact 장부"
+
+// statusLabels 는 열을 가르는 꼬리표다(새 이름, 판정 · 화면 순서). 카드의 꼬리표 칩에서는 뺀다 - 열이 이미 말한다.
+var statusLabels = append(slices.Clone(judge.HumanStatuses), judge.StatusRunning)
+
+// canonSet 은 꼬리표를 새 이름으로 읽은 집합이다(두 철자를 judge.CanonStatus 한 자리에서 접는다).
+func canonSet(labels []string) map[string]bool {
+	set := make(map[string]bool, len(labels))
+	for _, l := range labels {
+		set[judge.CanonStatus(l)] = true
+	}
+	return set
+}
+
+// Column 은 카드의 열이다. 순수 함수다. 닫힘이 먼저, 그다음 진행 중(꼬리표나 선점 - 선점이 사람 차례를 이긴다), 사람 차례, 대기.
+func Column(it model.Item, claimed bool) string {
+	if it.State == model.ItemDone || it.State == model.ItemDropped {
+		return ColumnDone
+	}
+	set := canonSet(it.Labels)
+	if set[judge.StatusRunning] || claimed {
+		return ColumnRunning
+	}
+	for _, h := range judge.HumanStatuses {
+		if set[h] {
+			return ColumnHuman
+		}
+	}
+	return ColumnWaiting
+}
+
+// HumanState 는 사람 차례 열 안의 묶음이다: HumanBack(조정자에게 돌아간 것이 먼저) · HumanTodo · 빈 글. 순수 함수다. 두 철자를 다 읽는다.
+func HumanState(labels []string) string {
+	set := canonSet(labels)
+	switch {
+	case set[judge.StatusHumanDone] || set[judge.StatusHumanAsk]:
+		return HumanBack
+	case set[judge.StatusHuman]:
+		return HumanTodo
+	}
+	return ""
+}
+
+// Summary 는 본문의 요약 한 줄이다: 규약 줄과 장부 머리 줄이 아닌 첫 줄(앞뒤 공백을 걷고 200자까지). 순수 함수다.
+func Summary(body string) string {
+	for _, line := range splitLines(body) {
+		if line = strip(line); line != "" && !isDirectiveLine(line) && !strings.HasPrefix(line, artifactLedgerHead) {
+			return clipRunes(line, summaryRunes)
+		}
+	}
+	return ""
+}
+
+// IsHumanNote 는 보드가 남긴 사람 노트인가다: 제목 머리가 NoteMark 이고 세션이 없다(보드는 세션 없이 쓴다). 순수 함수다.
+// 세션이 NoteMark 제목을 흉내 내 쓴 노트는 사람 노트가 아니다 - 고른 보기 · 수신함이 믿는 기준이라서.
+func IsHumanNote(j model.Judgment) bool {
+	return strings.HasPrefix(j.Title, NoteMark) && j.SessionID == ""
+}
+
+// Chosen 은 사람이 보드에서 고른 보기다(가장 늦은 고르기 노트, 때가 같으면 뒤의 것). 조정자가 다시 묻는 중(status:human)이면
+// 빈 글이다. 순수 함수다.
+func Chosen(judgments []model.Judgment, labels []string) string {
+	if canonSet(labels)[judge.StatusHuman] {
+		return ""
+	}
+	var pick *model.Judgment
+	for i := range judgments {
+		j := &judgments[i]
+		if IsHumanNote(*j) && strings.HasPrefix(j.Body, ChoicePrefix) && (pick == nil || !j.At.Before(pick.At)) {
+			pick = j
+		}
+	}
+	if pick == nil {
+		return ""
+	}
+	return strip(strings.TrimPrefix(pick.Body, ChoicePrefix))
+}
+
+// Card 는 칸반 카드 하나다. 규약 줄 칸(Directives)이 카드 칸과 같은 높이로 펴진다.
+type Card struct {
+	ID           string          `json:"id"`
+	Title        string          `json:"title"`
+	Summary      string          `json:"summary"`
+	Decision     *Decision       `json:"decision"`
+	Labels       []string        `json:"labels"`        // 열을 가르는 꼬리표(두 철자)를 뺀 칩
+	StatusLabels []string        `json:"status_labels"` // 열을 가르는 꼬리표, 새 이름으로
+	HumanState   string          `json:"owner_state"`
+	State        model.ItemState `json:"state"`
+	CloseReason  string          `json:"close_reason"`
+	Column       string          `json:"column"`
+	Claimed      bool            `json:"claimed"`
+	CreatedAt    time.Time       `json:"created_at"`
+	ClosedAt     *time.Time      `json:"closed_at"`
+	UpdatedAt    time.Time       `json:"updated_at"`
+	Directives
+}
+
+// CardOf 는 항목 하나를 칸반 카드로 읽는다. 순수 함수다. 결정 꼴이면 요약은 질문 첫 줄이고, 커밋: 줄이 없으면 랜딩 sha 가 커밋이다.
+func CardOf(it model.Item, claimed bool, b Bases) Card {
+	d := DirectivesOf(it.Body, b)
+	if len(d.Commits) == 0 && it.LandedRef != "" {
+		d.Commits = []Commit{commitOf(it.LandedRef, b.Repo)}
+	}
+	c := Card{ID: it.ID, Title: it.Title, Decision: DecisionOf(it.Body, d.Choices), Labels: []string{}, StatusLabels: []string{},
+		HumanState: HumanState(it.Labels), State: it.State, CloseReason: it.CloseReason, Column: Column(it, claimed),
+		Claimed: claimed, CreatedAt: it.CreatedAt, ClosedAt: it.ClosedAt, UpdatedAt: it.CreatedAt, Directives: d}
+	if c.Title == "" {
+		c.Title = it.ID
+	}
+	if c.Decision != nil {
+		first := ""
+		if lines := splitLines(c.Decision.Question); len(lines) > 0 {
+			first = lines[0]
+		}
+		c.Summary = clipRunes(first, summaryRunes)
+	} else {
+		c.Summary = Summary(it.Body)
+	}
+	set := canonSet(it.Labels)
+	for _, l := range it.Labels {
+		if !slices.Contains(statusLabels, judge.CanonStatus(l)) {
+			c.Labels = append(c.Labels, l)
+		}
+	}
+	for _, l := range statusLabels {
+		if set[l] {
+			c.StatusLabels = append(c.StatusLabels, l)
+		}
+	}
+	if it.ClosedAt != nil {
+		c.UpdatedAt = *it.ClosedAt
+	}
+	return c
+}

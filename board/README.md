@@ -16,7 +16,9 @@ The line prefixes stay Korean (`미리보기:` …) because the board parses the
 ## Card body convention
 
 Workers and coordinators write these lines in an fd item body. A line anywhere in the body is recognised by its
-prefix, and one kind may appear several times. They are read in one place, `directives_of()` in `board.py`.
+prefix, and one kind may appear several times. They are read by `directives_of()` in `board.py` and by its Go
+counterpart `DirectivesOf` in `server/internal/board`. One table (`server/internal/board/testdata/cards.json`) checks
+that both give the same answers - change the convention there and in both together.
 
     미리보기: https://...             web preview URL -> open button on the card, iframe in the detail (new-tab button if blocked)
     미리보기: ?run=a&gate=2           only what goes after the address (starts with ? / #) -> joined to the project's 미리보기 link into a full URL
@@ -66,7 +68,7 @@ list card the first line of the question and a "추천: name" chip.
   If they name different options first, or the section says 「의견 갈림」 · 「갈렸」, it is marked as a split.
 - Choosing: the option's button → an in-card confirm row → `/api/choose`. Afterwards (the latest `소유자 선택:` note,
   unless the coordinator is asking again with `status:human`) the option shows 「고름」 and the buttons lock.
-  Read in one place: `decision_of()` · `chosen_of()` in `board.py`.
+  Read by `decision_of()` · `chosen_of()` in `board.py` and the Go `DecisionOf` · `Chosen` (checked by the same table).
 
 - Local paths are served only under the allowed roots (`BOARD_FILE_ROOTS`, default `~/Developments` · `/private/tmp/claude-<uid>`),
   judged by realpath; a symlink that leaves them is 403. Only known text · image · video extensions (`TEXT_TYPES` · `MEDIA_TYPES`).
@@ -180,7 +182,7 @@ locks the server response fields the board reads, rename one on the server and i
 
 ## Columns and how to move a card
 
-Decided in one place, `column_of` in `board.py`.
+Decided by `column_of` in `board.py` and the Go `Column` (checked by the same table).
 
 | Column | Rule |
 | --- | --- |

@@ -299,7 +299,7 @@ def chosen_of(judgments, labels):
     if HUMAN_TODO in canon_labels(labels):
         return ""
     picks = sorted((j for j in judgments or [] if is_owner_note(j)
-                    and (j.get("Body") or "").startswith(CHOICE_PREFIX)), key=lambda j: j.get("At") or "")
+                    and (j.get("Body") or "").startswith(CHOICE_PREFIX)), key=at_key)
     return picks[-1]["Body"][len(CHOICE_PREFIX):].strip() if picks else ""
 
 
@@ -1080,6 +1080,12 @@ def parse_at(s):
         return None
 
 
+def at_key(j):
+    """판단 · 노트를 때 순으로 놓는 열쇠(못 읽는 때는 맨 앞). 때 문자열로 정렬하지 않는다 - fd 는 소수 자리 끝의 0 을 떼어
+    내므로(RFC 3339 나노초) 문자열로는 같은 초 안에서 「…00Z」 가 「…00.5Z」 보다 뒤로 간다. Go 판(board.Chosen)은 때로 잰다."""
+    return parse_at(j.get("At")) or 0.0
+
+
 def claims_at(dash):
     """대시보드의 선점 -> {카드: 가장 늦게 선점한 때}. 놓은 선점도 집었던 흔적이다. 문자열 선점(옛 서버)은 때가 없어 뺀다."""
     out = {}
@@ -1171,7 +1177,7 @@ def inbox_of(project):
             continue
         c2, detail = fd_get(item_path(it["ID"]), project=project)
         notes = [j for j in (detail.get("judgments") or []) if is_owner_note(j)] if c2 == 200 else []
-        notes.sort(key=lambda j: j.get("At") or "")
+        notes.sort(key=at_key)
         items.append({"id": it["ID"], "title": it.get("Title"), "labels": labels,
                       "kind": "owner-ask" if HUMAN_ASK in canon else "owner-done",
                       "body": it.get("Body") or "",
@@ -1181,7 +1187,7 @@ def inbox_of(project):
     recent = []
     if code == 200:
         js = sorted((j for j in found.get("judgments") or [] if is_owner_note(j)),
-                    key=lambda j: j.get("At") or "", reverse=True)[:30]
+                    key=at_key, reverse=True)[:30]
         for j in js:
             target = next((l.get("TargetID") for l in j.get("Links") or [] if l.get("TargetKind") == "item"), "")
             recent.append({"at": j.get("At"), "item": target, "title": j.get("Title"), "body": j.get("Body")})

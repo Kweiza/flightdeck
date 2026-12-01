@@ -39,52 +39,11 @@ B = load_board(BOARD_WATCH=os.path.join(WATCH_DIR, "inbox-watch.json"), BOARD_FI
                FD_CONFIG="/nonexistent/config.json", BOARD_PROJECT="", BOARD_HOSTS="board.example.ts.net:37430",
                BOARD_AUTH="/nonexistent/auth.json", BOARD_TAILNET="", BOARD_PREVIEW_PORTS="", BOARD_ADDR="", BOARD_PORT="", BOARD_LOCAL_PORT="")
 
-DECISION = """맨 윗줄 요약
-### 질문
-붉은 테두리를 쓸까?
-지금 정해야 카드 그림을 뽑는다.
-### 배경
-- 지금 테두리는 회색
-### 보기: 붉은 테두리 (추천)
-눈에 띈다.
-그림: /x/red.png
-### 보기: 회색 그대로
-일이 없다.
-### 추천
-붉은 테두리가 낫다.
-Claude: 붉은 테두리, 구매 버튼이 산다
-- Codex: 회색 그대로, 덜 시끄럽다
-선택: 붉은 테두리 (추천) | 회색 그대로
-"""
+# 카드 본문 판정(규약 줄 · 결정 카드 · 고른 보기 · 열 · 사람 차례 묶음 · 요약 · 카드)은 표 하나
+# (server/internal/board/testdata/cards.json)로 test_card_table.py 가 잰다 - 같은 표를 Go 판이 함께 잰다.
 
 
-class Directives(unittest.TestCase):
-    def test_lines(self):
-        d = B.directives_of("미리보기: https://p.ts.net:1/\n그림: /a.png\n영상: /b.mp4\n파일: /c.md\n"
-                            "링크: 콘솔 | https://play.google.com/\n커밋: abc1234 def5678\n"
-                            "소유자: 누를 것 · 탭 · 버튼\n선택: A | B\n미리보기: 상대주소", {"repo": "https://github.com/o/r"})
-        self.assertEqual(d["previews"], ["https://p.ts.net:1/"])
-        self.assertEqual(d["preview_missing"], ["상대주소"])
-        self.assertEqual(d["images"], ["/a.png"])
-        self.assertEqual(d["videos"], ["/b.mp4"])
-        self.assertEqual(d["files"], ["/c.md"])
-        self.assertEqual(d["links"], [{"name": "콘솔", "url": "https://play.google.com/"}])
-        self.assertEqual([c["url"] for c in d["commits"]],
-                         ["https://github.com/o/r/commit/abc1234", "https://github.com/o/r/commit/def5678"])
-        self.assertEqual(d["owner"], ["누를 것 · 탭 · 버튼"])
-        self.assertEqual(d["choices"], ["A", "B"])
-
-    def test_relative_preview(self):
-        """주소 뒤 쿼리 · 경로만 적은 미리보기는 그 프로젝트 미리보기 주소에 붙여 전체 URL 이 된다."""
-        body = "미리보기: ?run=s21&gate=22\n미리보기: /play/?x=1\n미리보기: #t"
-        d = B.directives_of(body, {"preview": "https://p.ts.net:9/game/"})
-        self.assertEqual(d["previews"], ["https://p.ts.net:9/game/?run=s21&gate=22", "https://p.ts.net:9/play/?x=1",
-                                         "https://p.ts.net:9/game/#t"])
-        self.assertEqual(d["preview_missing"], [])
-        d = B.directives_of(body)  # 기본 주소가 없으면 버리지 않고 까닭 자리로
-        self.assertEqual(d["previews"], [])
-        self.assertEqual(d["preview_missing"], ["?run=s21&gate=22", "/play/?x=1", "#t"])
-
+class PreviewBase(unittest.TestCase):
     def test_preview_base(self):
         raw = [{"name": "모두 미리보기", "url": "https://all/"}, {"name": "게임 미리보기", "url": "https://g/", "project": "game"},
                {"name": "콘솔", "url": "https://c/", "project": "game"}, {"name": "남 미리보기", "url": "https://o/", "project": "other"}]
@@ -92,29 +51,6 @@ class Directives(unittest.TestCase):
         self.assertEqual(B.preview_base_of(raw, "x"), "https://all/")
         self.assertEqual(B.preview_base_of(raw[2:3], "game"), "")
         self.assertEqual(B.preview_base_of({"bad": 1}, "game"), "")
-
-    def test_github_url(self):
-        for remote in ("git@github.com:team/game-x.git", "https://github.com/team/game-x", "ssh://git@github.com/team/game-x.git"):
-            self.assertEqual(B.github_url(remote), "https://github.com/team/game-x")
-        self.assertEqual(B.github_url("git@gitlab.com:a/b.git"), "")
-
-
-COLON_DECISION = """질문: 청크를 어떤 크기로 자를까요? 측정에서 떨어졌습니다.
-
-배경:
-- 1,500자는 500자보다 낮다: 0.917→0.817
-- 원인은 하루 기록 하나
-
-보기:
-- 하루 기록만 500자 (추천): 날짜 노트만 500자로.
-  합치기 전에 다시 채점한다.
-- 1,500자 그대로 + qwen3: 원가 그대로.
-
-추천: 하루 기록만 500자. 떨어진 곳만 고친다.
-Fable: 하루 기록만 500자, 구현이 작다
-astra: 1,500자 그대로 + qwen3, 원가가 먼저
-선택: 하루 기록만 500자 (추천) | 1,500자 그대로 + qwen3
-"""
 
 
 class Counts(unittest.TestCase):
@@ -128,70 +64,12 @@ class Counts(unittest.TestCase):
             self.assertEqual(B.board_of("p", dash, dict(closed, total=bad))["counts"]["done"], 3)
 
 
-class Decision(unittest.TestCase):
-    def test_colon_form(self):
-        """머리를 ### 대신 「질문:」 줄로, 보기를 「보기:」 아래 「- 이름: 설명」 목록으로 써도 같은 결정 묶음이다."""
-        d = B.decision_of(COLON_DECISION, B.directives_of(COLON_DECISION)["choices"])
-        self.assertEqual(d["question"], "청크를 어떤 크기로 자를까요? 측정에서 떨어졌습니다.")
-        self.assertEqual(d["background"], "- 1,500자는 500자보다 낮다: 0.917→0.817\n- 원인은 하루 기록 하나")
-        self.assertEqual([o["name"] for o in d["options"]], ["하루 기록만 500자", "1,500자 그대로 + qwen3"])
-        self.assertEqual(d["options"][0]["body"], "날짜 노트만 500자로.\n  합치기 전에 다시 채점한다.")
-        self.assertEqual([o["choice"] for o in d["options"]], ["하루 기록만 500자 (추천)", "1,500자 그대로 + qwen3"])
-        self.assertEqual(d["recommended"], "하루 기록만 500자")
-        self.assertEqual(d["recommendation"], "하루 기록만 500자. 떨어진 곳만 고친다.")
-        self.assertEqual(len(d["judges"]), 2)
-        self.assertTrue(d["split"])
-
-    def test_heading_option_keeps_bullets(self):
-        """### 보기: 이름 아래의 「- 가: 나」 목록은 보기 본문이다(보기로 쪼개지 않는다)."""
-        body = "### 질문\n고를까?\n### 보기: 가\n- 좋은 점: 빠름\n- 나쁜 점: 비쌈\n### 보기: 나\n그대로\n선택: 가 | 나"
-        d = B.decision_of(body, B.directives_of(body)["choices"])
-        self.assertEqual([o["name"] for o in d["options"]], ["가", "나"])
-        self.assertEqual(d["options"][0]["body"], "- 좋은 점: 빠름\n- 나쁜 점: 비쌈")
-
-    def test_four_parts(self):
-        d = B.decision_of(DECISION, B.directives_of(DECISION)["choices"])
-        self.assertEqual(d["question"], "붉은 테두리를 쓸까?\n지금 정해야 카드 그림을 뽑는다.")
-        self.assertEqual(d["background"], "- 지금 테두리는 회색")
-        self.assertEqual([o["name"] for o in d["options"]], ["붉은 테두리", "회색 그대로"])
-        self.assertEqual([o["choice"] for o in d["options"]], ["붉은 테두리 (추천)", "회색 그대로"])
-        self.assertEqual(d["options"][0]["body"], "눈에 띈다.")  # 그림: 줄은 절 글에서 빠진다
-        self.assertEqual(d["recommended"], "붉은 테두리")
-        self.assertEqual([(j["who"], j["pick"]) for j in d["judges"]], [("Claude", "붉은 테두리"), ("Codex", "회색 그대로")])
-        self.assertTrue(d["split"])
-        self.assertEqual(d["recommendation"], "붉은 테두리가 낫다.")
-
-    def test_card_summary_is_question(self):
-        card = B.card_of({"ID": "x", "Body": DECISION, "Labels": ["status:owner", "ui"], "State": "open"}, set())
-        self.assertEqual(card["summary"], "붉은 테두리를 쓸까?")
-        self.assertEqual(card["column"], "owner")
-        self.assertEqual(card["labels"], ["ui"])
-
-    def test_old_form(self):
-        body = "고를 것\n선택: A안 | B안"
-        self.assertIsNone(B.decision_of(body, B.directives_of(body)["choices"]))
-        self.assertEqual(B.card_of({"ID": "y", "Body": body}, set())["choices"], ["A안", "B안"])
-
-    def test_chosen(self):
-        js = [{"Title": "[fdboard] 소유자 선택: A", "Body": "소유자 선택: A", "At": "2026-11-23T01:00:00Z"},
-              {"Title": "[fdboard] 소유자 선택: B", "Body": "소유자 선택: B", "At": "2026-11-23T02:00:00Z"},
-              {"Title": "남의 노트", "Body": "소유자 선택: C", "At": "2026-11-23T03:00:00Z"}]
-        self.assertEqual(B.chosen_of(js, ["status:owner-done"]), "B")
-        self.assertEqual(B.chosen_of(js, ["status:owner"]), "")  # 조정자가 다시 묻는 중
-
-
 class Claims(unittest.TestCase):
     def test_str_and_dict(self):
         dash = {"sessions": [
             {"view": {"Claims": ["a", {"ItemID": "b"}, {"ItemID": "c", "ReleasedAt": "2026-11-23T00:00:00Z"}]}},
             {"view": {"Claims": None}}, {}]}
         self.assertEqual(B.claimed_ids(dash), {"a", "b"})
-
-    def test_column(self):
-        self.assertEqual(B.column_of({"ID": "a", "State": "open"}, {"a"}), "running")
-        self.assertEqual(B.column_of({"ID": "a", "State": "done", "Labels": ["status:running"]}, {"a"}), "done")
-        self.assertEqual(B.column_of({"ID": "a", "State": "open", "Labels": ["status:owner-ask"]}, set()), "owner")
-        self.assertEqual(B.column_of({"ID": "a", "State": "open"}, set()), "waiting")
 
     def test_move(self):
         self.assertEqual(B.move_labels("waiting"), ([], list(B.STATUS_LABELS)))

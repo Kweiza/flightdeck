@@ -14,7 +14,8 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 ## 카드 본문 규약
 
 작업자 · 조정자는 fd 항목 본문에 아래 줄을 쓴다. 본문 안 아무 곳의 줄을 접두어로 알아보고, 한 종류를 여러 줄 써도 된다.
-읽는 곳은 `board.py` 의 `directives_of()` 한 곳이다.
+읽는 곳은 `board.py` 의 `directives_of()` 와 그 Go 판 `server/internal/board` 의 `DirectivesOf` 다. 두 판은 표 하나
+(`server/internal/board/testdata/cards.json`)로 같은 답을 내는지 맞댄다 - 규약을 바꾸면 그 표와 두 판을 함께 고친다.
 
     미리보기: https://...            웹 미리보기 URL -> 카드에 열기 버튼, 상세에서는 iframe(막히면 새 탭 버튼)
     미리보기: ?run=a&gate=2          주소 뒤에 붙일 것만(? · / · # 로 시작) -> 그 프로젝트 「미리보기」 링크 주소에 붙여 전체 URL 로
@@ -62,7 +63,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
   각 줄이 처음 이름 댄 보기가 다르거나, 추천 절에 「의견 갈림」 · 「갈렸」이 있으면 「의견 갈림」 표시.
 - 고르기는 보기 카드의 버튼 → 카드 안 확인 줄 「고르기 확정」(브라우저 confirm 없음) → 기존 `/api/choose`.
   고른 뒤(가장 늦은 `소유자 선택:` 노트, 조정자가 다시 `status:human` 으로 묻는 중이 아니면) 그 보기에 「고름」, 버튼은 잠긴다.
-  읽는 곳은 `board.py` 의 `decision_of()` · `chosen_of()` 한 곳이다.
+  읽는 곳은 `board.py` 의 `decision_of()` · `chosen_of()` 와 Go 판 `DecisionOf` · `Chosen` 이다(같은 표로 맞댄다).
 
 - 로컬 경로는 허용 뿌리(`BOARD_FILE_ROOTS`, 기본 `~/Developments` · `/private/tmp/claude-<uid>`) 아래만 보인다(realpath 로 판정, 기호 링크로 밖에 나가면 403).
   아는 글 · 그림 · 영상 확장자(board.py TEXT_TYPES · MEDIA_TYPES)만 준다. 숨김 경로 조각(`.claude` · `.playwright-mcp` 만 예외, 그래서 `.certs` · `.env` · `.git` · `.ssh` 는 막힘)과 비밀 꼴 이름(조각 안 어디든 key · secret · token · credential · password · passwd · private · auth, 그래서 monkey.png 같은 오탐도 막힘, `*.pem` · `*.p12` · `*.jks`)은 403. 이 보드의 이름(127.0.0.1 · localhost · `BOARD_HOSTS`)이 아닌 Host 는 421.
@@ -176,7 +177,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 
 ## 열과 상태를 바꾸는 법
 
-열은 fd 의 상태와 꼬리표로 정해진다(`board.py` column_of 한 곳).
+열은 fd 의 상태와 꼬리표로 정해진다(`board.py` column_of 와 Go 판 `Column`, 같은 표로 맞댄다).
 
 | 열 | 판정 |
 | --- | --- |

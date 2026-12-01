@@ -2,6 +2,7 @@
 
 보드는 두 철자를 다 읽고 새 이름만 쓴다. 빼기는 카드에 실제로 붙은 철자로 보낸다 - 옛 서버는 이름을 안 바꿔, 새 이름만 빼라고
 보내면 옛 철자가 남는다. 수신함(/api/inbox)과 「대기」 옮기기가 옛 철자 카드를 놓치지 않는지도 본다.
+두 철자를 읽는 판정(열 · 사람 차례 묶음 · 고른 보기 · 카드 칩)은 표 하나로 test_card_table.py 가 잰다(Go 판과 같은 표).
 """
 import os
 import sys
@@ -12,34 +13,6 @@ from test_board import B  # noqa: E402  (같은 설정으로 읽은 board)
 
 
 class Names(unittest.TestCase):
-    def test_both_spellings_read_the_same(self):
-        for old, new in (("status:owner", "status:human"), ("status:owner-done", "status:human-done"),
-                         ("status:owner-ask", "status:human-ask")):
-            for l in (old, new):
-                self.assertEqual(B.column_of({"ID": "x", "State": "open", "Labels": [l]}, set()), "owner", l)
-            self.assertEqual(B.owner_state_of([old]), B.owner_state_of([new]))
-        self.assertEqual(B.owner_state_of(["status:human"]), "todo")
-        self.assertEqual(B.owner_state_of(["status:human-ask"]), "back")
-        self.assertEqual(B.owner_state_of(["status:human-done"]), "back")
-        self.assertEqual(B.column_of({"ID": "x", "State": "open", "Labels": ["status:humane"]}, set()), "waiting")
-
-    def test_card_folds_status_labels_to_new_names(self):
-        card = B.card_of({"ID": "x", "Body": "b", "State": "open", "Labels": ["status:owner-done", "ui"]}, set())
-        self.assertEqual(card["status_labels"], ["status:human-done"])  # 화면은 새 이름만 본다
-        self.assertEqual(card["labels"], ["ui"])  # 옛 철자도 칩에서 빠진다
-        self.assertEqual(card["owner_state"], "back")
-
-    def test_chosen_waits_while_asking_in_either_spelling(self):
-        js = [{"At": "1", "Title": "[fdboard] 소유자 선택: A", "Body": "소유자 선택: A", "SessionID": ""}]
-        for l in ("status:human", "status:owner"):
-            self.assertEqual(B.chosen_of(js, [l]), "", l)
-        self.assertEqual(B.chosen_of(js, ["status:human-done"]), "A")
-
-    def test_person_line_and_old_owner_line(self):
-        d = B.directives_of("할 일: 작업 설명\n사람: 버튼 누르기\n소유자: 옛 줄\n")
-        self.assertEqual(d["owner"], ["버튼 누르기", "옛 줄"])  # 할 일: 은 작업 설명이라 사람 몫으로 안 읽는다
-        self.assertEqual(B.summary_of("사람: 버튼\n본문 첫 줄"), "본문 첫 줄")
-
     def test_write_names_are_new(self):
         self.assertEqual(B.STATUS_LABELS, ("status:human", "status:human-done", "status:human-ask", "status:running"))
         for target in ("running", "owner", "waiting"):

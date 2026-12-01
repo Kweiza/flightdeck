@@ -15,9 +15,9 @@ import (
 )
 
 // 보드(board/board.py)는 Go 가 아니라 파이썬 한 파일이라 go test 가 안 본다. 그래서 그 시험
-// (board/test_board.py: 카드 본문 규약 · 결정 카드 네 부분 · 선점 꼴 둘 · 파일 창구의 거부)을
-// 여기서 돌려 **같은 관문**에 물린다. 보드가 읽는 서버 응답 꼴은 api 패키지의
-// TestBoardReadsTheseFields 가 따로 잠근다.
+// (board/test_*.py: 선점 꼴 둘 · 파일 창구의 거부 · 사람 차례 쓰기, 그리고 test_card_table.py 가 카드 판정 표
+// internal/board/testdata/cards.json 을 Go 판과 같은 기대값으로 맞대는 것)을 여기서 돌려 **같은 관문**에 물린다.
+// 보드가 읽는 서버 응답 꼴은 api 패키지의 TestBoardReadsTheseFields 가 따로 잠근다.
 //
 // ★ 종료코드가 아니라 unittest 의 마지막 「OK」 줄과 돈 시험 수를 단언한다. 발견이 0건이면
 // unittest 도 「OK」로 끝나므로 수가 0 이 아닌지를 함께 본다.

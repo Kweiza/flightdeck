@@ -1,0 +1,2001 @@
+{
+ "about": "칸반 카드 판정 표 하나. Go(server/internal/board/board_test.go)와 Python(board/test_card_table.py)이 같은 기대값과 맞댄다. body 는 줄 목록이고 \\n 으로 잇는다. 판정을 고치면 여기 기대값을 고치고 두 판을 함께 고친다.",
+ "directives": [
+  {
+   "name": "모든 줄 머리",
+   "body": [
+    "미리보기: https://p.ts.net:1/",
+    "그림: /a.png",
+    "영상: /b.mp4",
+    "파일: /c.md",
+    "링크: 콘솔 | https://play.google.com/",
+    "커밋: abc1234 def5678",
+    "소유자: 누를 것 · 탭 · 버튼",
+    "선택: A | B",
+    "미리보기: 상대주소"
+   ],
+   "bases": {
+    "repo": "https://github.com/o/r",
+    "preview": ""
+   },
+   "want": {
+    "previews": [
+     "https://p.ts.net:1/"
+    ],
+    "preview_missing": [
+     "상대주소"
+    ],
+    "images": [
+     "/a.png"
+    ],
+    "videos": [
+     "/b.mp4"
+    ],
+    "files": [
+     "/c.md"
+    ],
+    "links": [
+     {
+      "name": "콘솔",
+      "url": "https://play.google.com/"
+     }
+    ],
+    "commits": [
+     {
+      "sha": "abc1234",
+      "url": "https://github.com/o/r/commit/abc1234"
+     },
+     {
+      "sha": "def5678",
+      "url": "https://github.com/o/r/commit/def5678"
+     }
+    ],
+    "owner": [
+     "누를 것 · 탭 · 버튼"
+    ],
+    "choices": [
+     "A",
+     "B"
+    ]
+   }
+  },
+  {
+   "name": "상대 미리보기는 기본 주소에 붙는다",
+   "body": [
+    "미리보기: ?run=s21&gate=22",
+    "미리보기: /play/?x=1",
+    "미리보기: #t"
+   ],
+   "bases": {
+    "repo": "",
+    "preview": "https://p.ts.net:9/game/"
+   },
+   "want": {
+    "previews": [
+     "https://p.ts.net:9/game/?run=s21&gate=22",
+     "https://p.ts.net:9/play/?x=1",
+     "https://p.ts.net:9/game/#t"
+    ],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "기본 주소가 없으면 상대 미리보기는 까닭 자리로",
+   "body": [
+    "미리보기: ?run=s21&gate=22",
+    "미리보기: /play/?x=1",
+    "미리보기: #t"
+   ],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [
+     "?run=s21&gate=22",
+     "/play/?x=1",
+     "#t"
+    ],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "기본 주소가 http 가 아니면 상대 미리보기를 안 붙인다",
+   "body": [
+    "미리보기: ?a=1",
+    "미리보기: http://h/x"
+   ],
+   "bases": {
+    "repo": "",
+    "preview": "p.ts.net/"
+   },
+   "want": {
+    "previews": [
+     "http://h/x"
+    ],
+    "preview_missing": [
+     "?a=1"
+    ],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "사람 줄과 옛 소유자 줄, 할 일 은 사람 몫이 아니다",
+   "body": [
+    "할 일: 작업 설명",
+    "사람: 버튼 누르기",
+    "소유자: 옛 줄",
+    ""
+   ],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [
+     "버튼 누르기",
+     "옛 줄"
+    ],
+    "choices": []
+   }
+  },
+  {
+   "name": "링크: 이름 없음 · http 아님 · 이름에 막대",
+   "body": [
+    "링크: https://only/",
+    "링크: 콘솔 | ftp://x",
+    "링크: a | b | https://c/",
+    "링크:  | http://d/",
+    "링크: 이름 | https://e/ | 꼬리"
+   ],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [
+     {
+      "name": "https://only/",
+      "url": "https://only/"
+     },
+     {
+      "name": "a | b",
+      "url": "https://c/"
+     },
+     {
+      "name": "http://d/",
+      "url": "http://d/"
+     }
+    ],
+    "commits": [],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "커밋: 낱말 경계는 유니코드, 소문자 16진 7~40자",
+   "body": [
+    "커밋: abc1234 abc1234가 0xabc1234 ABCDEF1 abc123 1234567,7654321 abc1234_x (fedcba9) 이것은abcdef0",
+    "커밋: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   ],
+   "bases": {
+    "repo": "https://github.com/o/r",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [
+     {
+      "sha": "abc1234",
+      "url": "https://github.com/o/r/commit/abc1234"
+     },
+     {
+      "sha": "1234567",
+      "url": "https://github.com/o/r/commit/1234567"
+     },
+     {
+      "sha": "7654321",
+      "url": "https://github.com/o/r/commit/7654321"
+     },
+     {
+      "sha": "fedcba9",
+      "url": "https://github.com/o/r/commit/fedcba9"
+     },
+     {
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "url": "https://github.com/o/r/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     }
+    ],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "커밋: 저장소가 없으면 링크가 빈다",
+   "body": [
+    "커밋: abc1234"
+   ],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [
+     {
+      "sha": "abc1234",
+      "url": ""
+     }
+    ],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "유니코드 공백 · CRLF · 들여쓰기 · 콜론 앞 공백",
+   "body": [
+    "\u3000그림\u00a0:\u00a0/a.png\u3000\r",
+    "그림: /b.png\r",
+    "    그림 : /c.png",
+    "\t영상:\u001c/d.mp4\u001f",
+    "그림：/전각콜론.png",
+    "그림 /콜론없음.png",
+    ""
+   ],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [
+     "/a.png",
+     "/b.png",
+     "/c.png"
+    ],
+    "videos": [
+     "/d.mp4"
+    ],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "값이 빈 규약 줄은 다음 줄을 값으로 읽는다",
+   "body": [
+    "사람:",
+    "버튼 누르기",
+    "그림:",
+    "",
+    "",
+    "다음 단락"
+   ],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [
+     "다음 단락"
+    ],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [
+     "버튼 누르기"
+    ],
+    "choices": []
+   }
+  },
+  {
+   "name": "선택: 빈 보기는 버리고 앞뒤 공백을 걷는다",
+   "body": [
+    "선택: A |  | B (추천) |",
+    "선택:   C"
+   ],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": [
+     "A",
+     "B (추천)",
+     "C"
+    ]
+   }
+  },
+  {
+   "name": "줄 구분자 U+2028 뒤의 규약 줄은 줄 머리가 아니다",
+   "body": [
+    "본문\u2028그림: /안보임.png",
+    "그림: /보임.png"
+   ],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [
+     "/보임.png"
+    ],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "빈 본문",
+   "body": [],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": []
+   }
+  }
+ ],
+ "decision": [
+  {
+   "name": "네 부분 ### 꼴",
+   "body": [
+    "맨 윗줄 요약",
+    "### 질문",
+    "붉은 테두리를 쓸까?",
+    "지금 정해야 카드 그림을 뽑는다.",
+    "### 배경",
+    "- 지금 테두리는 회색",
+    "### 보기: 붉은 테두리 (추천)",
+    "눈에 띈다.",
+    "그림: /x/red.png",
+    "### 보기: 회색 그대로",
+    "일이 없다.",
+    "### 추천",
+    "붉은 테두리가 낫다.",
+    "Claude: 붉은 테두리, 구매 버튼이 산다",
+    "- Codex: 회색 그대로, 덜 시끄럽다",
+    "선택: 붉은 테두리 (추천) | 회색 그대로",
+    ""
+   ],
+   "want": {
+    "question": "붉은 테두리를 쓸까?\n지금 정해야 카드 그림을 뽑는다.",
+    "background": "- 지금 테두리는 회색",
+    "options": [
+     {
+      "name": "붉은 테두리",
+      "body": "눈에 띈다.",
+      "choice": "붉은 테두리 (추천)",
+      "recommended": true
+     },
+     {
+      "name": "회색 그대로",
+      "body": "일이 없다.",
+      "choice": "회색 그대로",
+      "recommended": false
+     }
+    ],
+    "recommendation": "붉은 테두리가 낫다.",
+    "judges": [
+     {
+      "who": "Claude",
+      "text": "붉은 테두리, 구매 버튼이 산다",
+      "pick": "붉은 테두리"
+     },
+     {
+      "who": "Codex",
+      "text": "회색 그대로, 덜 시끄럽다",
+      "pick": "회색 그대로"
+     }
+    ],
+    "split": true,
+    "recommended": "붉은 테두리",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "콜론 꼴과 보기 목록",
+   "body": [
+    "질문: 청크를 어떤 크기로 자를까요? 측정에서 떨어졌습니다.",
+    "",
+    "배경:",
+    "- 1,500자는 500자보다 낮다: 0.917→0.817",
+    "- 원인은 하루 기록 하나",
+    "",
+    "보기:",
+    "- 하루 기록만 500자 (추천): 날짜 노트만 500자로.",
+    "  합치기 전에 다시 채점한다.",
+    "- 1,500자 그대로 + qwen3: 원가 그대로.",
+    "",
+    "추천: 하루 기록만 500자. 떨어진 곳만 고친다.",
+    "Fable: 하루 기록만 500자, 구현이 작다",
+    "astra: 1,500자 그대로 + qwen3, 원가가 먼저",
+    "선택: 하루 기록만 500자 (추천) | 1,500자 그대로 + qwen3",
+    ""
+   ],
+   "want": {
+    "question": "청크를 어떤 크기로 자를까요? 측정에서 떨어졌습니다.",
+    "background": "- 1,500자는 500자보다 낮다: 0.917→0.817\n- 원인은 하루 기록 하나",
+    "options": [
+     {
+      "name": "하루 기록만 500자",
+      "body": "날짜 노트만 500자로.\n  합치기 전에 다시 채점한다.",
+      "choice": "하루 기록만 500자 (추천)",
+      "recommended": true
+     },
+     {
+      "name": "1,500자 그대로 + qwen3",
+      "body": "원가 그대로.",
+      "choice": "1,500자 그대로 + qwen3",
+      "recommended": false
+     }
+    ],
+    "recommendation": "하루 기록만 500자. 떨어진 곳만 고친다.",
+    "judges": [
+     {
+      "who": "Fable",
+      "text": "하루 기록만 500자, 구현이 작다",
+      "pick": "하루 기록만 500자"
+     },
+     {
+      "who": "astra",
+      "text": "1,500자 그대로 + qwen3, 원가가 먼저",
+      "pick": "1,500자 그대로 + qwen3"
+     }
+    ],
+    "split": true,
+    "recommended": "하루 기록만 500자",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "### 보기 아래 목록은 보기 본문이다",
+   "body": [
+    "### 질문",
+    "고를까?",
+    "### 보기: 가",
+    "- 좋은 점: 빠름",
+    "- 나쁜 점: 비쌈",
+    "### 보기: 나",
+    "그대로",
+    "선택: 가 | 나"
+   ],
+   "want": {
+    "question": "고를까?",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "- 좋은 점: 빠름\n- 나쁜 점: 비쌈",
+      "choice": "가",
+      "recommended": false
+     },
+     {
+      "name": "나",
+      "body": "그대로",
+      "choice": "나",
+      "recommended": false
+     }
+    ],
+    "recommendation": "",
+    "judges": [],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "옛 꼴(선택: 줄만)은 결정 카드가 아니다",
+   "body": [
+    "고를 것",
+    "선택: A안 | B안"
+   ],
+   "want": null
+  },
+  {
+   "name": "질문 없이 보기만이면 결정 카드가 아니다",
+   "body": [
+    "### 보기: 가",
+    "설명",
+    "선택: 가"
+   ],
+   "want": null
+  },
+  {
+   "name": "보기 없이 질문만이면 결정 카드가 아니다",
+   "body": [
+    "### 질문",
+    "고를까?",
+    "선택: 가"
+   ],
+   "want": null
+  },
+  {
+   "name": "추천 표지가 선택 줄에만 있어도 추천이다, 맞는 선택이 없는 보기는 고를 수 없다",
+   "body": [
+    "### 질문",
+    "어느 쪽?",
+    "### 보기: 가",
+    "가 설명",
+    "### 보기: 나",
+    "나 설명",
+    "### 보기: 다",
+    "다 설명",
+    "선택: 가 (추천) | 나 | 나"
+   ],
+   "want": {
+    "question": "어느 쪽?",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "가 설명",
+      "choice": "가 (추천)",
+      "recommended": true
+     },
+     {
+      "name": "나",
+      "body": "나 설명",
+      "choice": "나",
+      "recommended": false
+     },
+     {
+      "name": "다",
+      "body": "다 설명",
+      "choice": "",
+      "recommended": false
+     }
+    ],
+    "recommendation": "",
+    "judges": [],
+    "split": false,
+    "recommended": "가",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "판정자 다섯과 대소문자, 이름 앞머리가 같으면 글자 순서",
+   "body": [
+    "### 질문",
+    "고를까?",
+    "### 보기: A안",
+    "a",
+    "### 보기: A안 확장",
+    "b",
+    "### 추천",
+    "둘 다 괜찮다.",
+    "- ASTRA (gpt): A안 확장이 낫다",
+    "opus xhigh: A안 확장",
+    "Fable：A안",
+    "* claude: 둘 다 아니다",
+    "Codex:  ",
+    "Gemini: A안",
+    "선택: A안 | A안 확장"
+   ],
+   "want": {
+    "question": "고를까?",
+    "background": "",
+    "options": [
+     {
+      "name": "A안",
+      "body": "a",
+      "choice": "A안",
+      "recommended": false
+     },
+     {
+      "name": "A안 확장",
+      "body": "b",
+      "choice": "A안 확장",
+      "recommended": false
+     }
+    ],
+    "recommendation": "둘 다 괜찮다.\nGemini: A안",
+    "judges": [
+     {
+      "who": "ASTRA",
+      "text": "A안 확장이 낫다",
+      "pick": "A안"
+     },
+     {
+      "who": "opus",
+      "text": "A안 확장",
+      "pick": "A안"
+     },
+     {
+      "who": "Fable",
+      "text": "A안",
+      "pick": "A안"
+     },
+     {
+      "who": "claude",
+      "text": "둘 다 아니다",
+      "pick": ""
+     },
+     {
+      "who": "Codex",
+      "text": " ",
+      "pick": ""
+     }
+    ],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "이름 앞머리가 같으면 글자 순서 - 긴 이름이 먼저 놓여도",
+   "body": [
+    "### 질문",
+    "고를까?",
+    "### 보기: A안 확장",
+    "b",
+    "### 보기: A안",
+    "a",
+    "### 추천",
+    "Claude: A안 확장",
+    "선택: A안 확장 | A안"
+   ],
+   "want": {
+    "question": "고를까?",
+    "background": "",
+    "options": [
+     {
+      "name": "A안 확장",
+      "body": "b",
+      "choice": "A안 확장",
+      "recommended": false
+     },
+     {
+      "name": "A안",
+      "body": "a",
+      "choice": "A안",
+      "recommended": false
+     }
+    ],
+    "recommendation": "",
+    "judges": [
+     {
+      "who": "Claude",
+      "text": "A안 확장",
+      "pick": "A안"
+     }
+    ],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "같은 보기를 대면 갈림이 아니다",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 보기: 나",
+    "y",
+    "### 추천",
+    "가",
+    "Claude: 가 가 나",
+    "Codex: 가",
+    "선택: 가 | 나"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     },
+     {
+      "name": "나",
+      "body": "y",
+      "choice": "나",
+      "recommended": false
+     }
+    ],
+    "recommendation": "가",
+    "judges": [
+     {
+      "who": "Claude",
+      "text": "가 가 나",
+      "pick": "가"
+     },
+     {
+      "who": "Codex",
+      "text": "가",
+      "pick": "가"
+     }
+    ],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "갈림 낱말: 의견이 갈",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 추천",
+    "의견이 갈렸다",
+    "선택: 가"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     }
+    ],
+    "recommendation": "의견이 갈렸다",
+    "judges": [],
+    "split": true,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "갈림 낱말: 갈렸",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 추천",
+    "판정자 둘이 갈렸다",
+    "선택: 가"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     }
+    ],
+    "recommendation": "판정자 둘이 갈렸다",
+    "judges": [],
+    "split": true,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "갈림 낱말: 의견 갈림",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 추천",
+    "의견 갈림 있음",
+    "선택: 가"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     }
+    ],
+    "recommendation": "의견 갈림 있음",
+    "judges": [],
+    "split": true,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "꼴 밖 머리는 절을 끝낸다, ## 도",
+   "body": [
+    "### 질문",
+    "q1",
+    "## 다른 절",
+    "안 들어간다",
+    "### 보기: 가",
+    "x",
+    "### 덧붙임",
+    "안 들어간다",
+    "### 질문",
+    "둘째 질문은 안 쓴다"
+   ],
+   "want": {
+    "question": "q1",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "",
+      "recommended": false
+     }
+    ],
+    "recommendation": "",
+    "judges": [],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "CRLF · U+2028 · 전각 콜론 머리",
+   "body": [
+    "질문： 고를까?\r",
+    "배경:\r",
+    "둘째 줄\u2028셋째 줄\r",
+    "### 보기：가\r",
+    "본문\r",
+    "그림: /절에서빠짐.png\u2028보기 글\r",
+    "선택: 가\r",
+    ""
+   ],
+   "want": {
+    "question": "고를까?",
+    "background": "둘째 줄\n셋째 줄",
+    "options": [
+     {
+      "name": "가",
+      "body": "본문\n보기 글",
+      "choice": "가",
+      "recommended": false
+     }
+    ],
+    "recommendation": "",
+    "judges": [],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "보기: 목록 앞 빈 줄 · 목록 밖 줄은 앞 보기에 붙는다",
+   "body": [
+    "질문: q",
+    "보기:",
+    "",
+    "앞에 붙을 곳 없음",
+    "- 가: 하나",
+    "",
+    "이음 줄",
+    "- 나: 둘",
+    "추천: 가",
+    "선택: 가 | 나"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "하나\n\n이음 줄",
+      "choice": "가",
+      "recommended": false
+     },
+     {
+      "name": "나",
+      "body": "둘",
+      "choice": "나",
+      "recommended": false
+     }
+    ],
+    "recommendation": "가",
+    "judges": [],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "머리 꼴 아님: 들여 쓴 질문 · 질문 추가",
+   "body": [
+    "  질문: 들여 씀",
+    "### 질문 추가",
+    "x",
+    "### 질문",
+    "진짜",
+    "### 보기: 가",
+    "",
+    "선택: 가"
+   ],
+   "want": {
+    "question": "진짜",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "",
+      "choice": "가",
+      "recommended": false
+     }
+    ],
+    "recommendation": "",
+    "judges": [],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  }
+ ],
+ "chosen": [
+  {
+   "name": "가장 늦은 사람 노트, 남의 노트는 아니다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "[fdboard] 소유자 선택: B",
+     "Body": "소유자 선택: B",
+     "At": "2026-11-23T02:00:00Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "남의 노트",
+     "Body": "소유자 선택: C",
+     "At": "2026-11-23T03:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [
+    "status:owner-done"
+   ],
+   "want": "B"
+  },
+  {
+   "name": "다시 묻는 중(옛 철자)이면 없다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [
+    "status:owner"
+   ],
+   "want": ""
+  },
+  {
+   "name": "다시 묻는 중(새 철자)이면 없다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [
+    "status:human"
+   ],
+   "want": ""
+  },
+  {
+   "name": "새 철자 human-done 에서는 고른 것",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [
+    "status:human-done"
+   ],
+   "want": "A"
+  },
+  {
+   "name": "세션이 흉내 낸 노트는 아니다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "[fdboard] 소유자 선택: Z",
+     "Body": "소유자 선택: Z",
+     "At": "2026-11-23T05:00:00Z",
+     "SessionID": "s-1"
+    }
+   ],
+   "labels": [],
+   "want": "A"
+  },
+  {
+   "name": "본문 머리가 고르기가 아니면 아니다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "[fdboard] 소유자: 했어",
+     "Body": "소유자: 했어",
+     "At": "2026-11-23T05:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [
+    "status:human-ask"
+   ],
+   "want": "A"
+  },
+  {
+   "name": "때는 글자가 아니라 때로 잰다(소수 자리가 다르다)",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: 늦은 것",
+     "Body": "소유자 선택: 늦은 것",
+     "At": "2026-11-23T01:00:00.5Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "[fdboard] 소유자 선택: 이른 것",
+     "Body": "소유자 선택: 이른 것",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "[fdboard] 소유자 선택: 더 이른 것",
+     "Body": "소유자 선택: 더 이른 것",
+     "At": "2026-11-23T01:00:00.45Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [],
+   "want": "늦은 것"
+  },
+  {
+   "name": "때가 같으면 뒤의 것, 값의 앞뒤 공백은 걷는다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "[fdboard] 소유자 선택: B",
+     "Body": "소유자 선택:  B안 (추천)  ",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [],
+   "want": "B안 (추천)"
+  },
+  {
+   "name": "노트가 없으면 없다",
+   "judgments": [],
+   "labels": [
+    "status:human-done"
+   ],
+   "want": ""
+  }
+ ],
+ "column": [
+  {
+   "name": "선점이면 진행 중",
+   "item": {
+    "ID": "a",
+    "State": "open"
+   },
+   "claimed": true,
+   "want": "running"
+  },
+  {
+   "name": "닫힘이 선점 · 꼬리표를 이긴다",
+   "item": {
+    "ID": "a",
+    "State": "done",
+    "Labels": [
+     "status:running"
+    ]
+   },
+   "claimed": true,
+   "want": "done"
+  },
+  {
+   "name": "버린 항목도 끝남",
+   "item": {
+    "ID": "a",
+    "State": "dropped",
+    "Labels": [
+     "status:human"
+    ]
+   },
+   "claimed": false,
+   "want": "done"
+  },
+  {
+   "name": "꼬리표 없으면 대기",
+   "item": {
+    "ID": "a",
+    "State": "open"
+   },
+   "claimed": false,
+   "want": "waiting"
+  },
+  {
+   "name": "status:running 은 진행 중",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "status:running"
+    ]
+   },
+   "claimed": false,
+   "want": "running"
+  },
+  {
+   "name": "진행 중이 사람 차례를 이긴다",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "status:human",
+     "status:running"
+    ]
+   },
+   "claimed": false,
+   "want": "running"
+  },
+  {
+   "name": "선점이 사람 차례를 이긴다",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "status:owner"
+    ]
+   },
+   "claimed": true,
+   "want": "running"
+  },
+  {
+   "name": "사람 차례 status:owner",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "x",
+     "status:owner"
+    ]
+   },
+   "claimed": false,
+   "want": "owner"
+  },
+  {
+   "name": "사람 차례 status:human",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "x",
+     "status:human"
+    ]
+   },
+   "claimed": false,
+   "want": "owner"
+  },
+  {
+   "name": "사람 차례 status:owner-done",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "x",
+     "status:owner-done"
+    ]
+   },
+   "claimed": false,
+   "want": "owner"
+  },
+  {
+   "name": "사람 차례 status:human-done",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "x",
+     "status:human-done"
+    ]
+   },
+   "claimed": false,
+   "want": "owner"
+  },
+  {
+   "name": "사람 차례 status:owner-ask",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "x",
+     "status:owner-ask"
+    ]
+   },
+   "claimed": false,
+   "want": "owner"
+  },
+  {
+   "name": "사람 차례 status:human-ask",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "x",
+     "status:human-ask"
+    ]
+   },
+   "claimed": false,
+   "want": "owner"
+  },
+  {
+   "name": "비슷한 이름은 사람 차례가 아니다",
+   "item": {
+    "ID": "a",
+    "State": "open",
+    "Labels": [
+     "status:humane",
+     "status:owners",
+     "human"
+    ]
+   },
+   "claimed": false,
+   "want": "waiting"
+  }
+ ],
+ "human_state": [
+  {
+   "name": "status:human",
+   "labels": [
+    "status:human"
+   ],
+   "want": "todo"
+  },
+  {
+   "name": "status:owner",
+   "labels": [
+    "status:owner"
+   ],
+   "want": "todo"
+  },
+  {
+   "name": "status:human-done",
+   "labels": [
+    "status:human-done"
+   ],
+   "want": "back"
+  },
+  {
+   "name": "status:owner-done",
+   "labels": [
+    "status:owner-done"
+   ],
+   "want": "back"
+  },
+  {
+   "name": "status:human-ask",
+   "labels": [
+    "status:human-ask"
+   ],
+   "want": "back"
+  },
+  {
+   "name": "status:owner-ask",
+   "labels": [
+    "status:owner-ask"
+   ],
+   "want": "back"
+  },
+  {
+   "name": "status:running",
+   "labels": [
+    "status:running"
+   ],
+   "want": ""
+  },
+  {
+   "name": "status:humane",
+   "labels": [
+    "status:humane"
+   ],
+   "want": ""
+  },
+  {
+   "name": "돌아온 것이 할 일을 이긴다",
+   "labels": [
+    "status:human",
+    "status:owner-done"
+   ],
+   "want": "back"
+  },
+  {
+   "name": "꼬리표 없음",
+   "labels": [],
+   "want": ""
+  }
+ ],
+ "summary": [
+  {
+   "name": "사람 줄을 건너뛴다",
+   "body": [
+    "사람: 버튼",
+    "본문 첫 줄"
+   ],
+   "want": "본문 첫 줄"
+  },
+  {
+   "name": "빈 줄 · 규약 줄 · 장부 머리를 건너뛰고 앞뒤 공백을 걷는다",
+   "body": [
+    "",
+    "  ",
+    "그림: /a.png",
+    "(Artifact 장부 v2)",
+    "\u3000 진짜 첫 줄 \u00a0",
+    "둘째"
+   ],
+   "want": "진짜 첫 줄"
+  },
+  {
+   "name": "200자로 자른다(글자 수)",
+   "body": [
+    "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+   ],
+   "want": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가"
+  },
+  {
+   "name": "규약 줄뿐이면 빈 글",
+   "body": [
+    "그림: /a.png",
+    "선택: A | B"
+   ],
+   "want": ""
+  },
+  {
+   "name": "빈 본문",
+   "body": [],
+   "want": ""
+  }
+ ],
+ "github_url": [
+  {
+   "remote": "git@github.com:team/game-x.git",
+   "want": "https://github.com/team/game-x"
+  },
+  {
+   "remote": "https://github.com/team/game-x",
+   "want": "https://github.com/team/game-x"
+  },
+  {
+   "remote": "ssh://git@github.com/team/game-x.git",
+   "want": "https://github.com/team/game-x"
+  },
+  {
+   "remote": "  https://github.com/team/game-x.git/\n",
+   "want": "https://github.com/team/game-x"
+  },
+  {
+   "remote": "git@gitlab.com:a/b.git",
+   "want": ""
+  },
+  {
+   "remote": "https://github.com/team",
+   "want": ""
+  },
+  {
+   "remote": "https://github.com/a/b/c",
+   "want": ""
+  },
+  {
+   "remote": "",
+   "want": ""
+  }
+ ],
+ "card": [
+  {
+   "name": "결정 카드의 요약은 질문 첫 줄",
+   "item": {
+    "ID": "x",
+    "Title": "결정",
+    "Body": "맨 윗줄 요약\n### 질문\n붉은 테두리를 쓸까?\n지금 정해야 카드 그림을 뽑는다.\n### 배경\n- 지금 테두리는 회색\n### 보기: 붉은 테두리 (추천)\n눈에 띈다.\n그림: /x/red.png\n### 보기: 회색 그대로\n일이 없다.\n### 추천\n붉은 테두리가 낫다.\nClaude: 붉은 테두리, 구매 버튼이 산다\n- Codex: 회색 그대로, 덜 시끄럽다\n선택: 붉은 테두리 (추천) | 회색 그대로\n",
+    "Labels": [
+     "status:owner",
+     "ui"
+    ],
+    "State": "open",
+    "CreatedAt": "2026-11-23T01:00:00Z"
+   },
+   "claimed": false,
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "id": "x",
+    "title": "결정",
+    "summary": "붉은 테두리를 쓸까?",
+    "decision": {
+     "question": "붉은 테두리를 쓸까?\n지금 정해야 카드 그림을 뽑는다.",
+     "background": "- 지금 테두리는 회색",
+     "options": [
+      {
+       "name": "붉은 테두리",
+       "body": "눈에 띈다.",
+       "choice": "붉은 테두리 (추천)",
+       "recommended": true
+      },
+      {
+       "name": "회색 그대로",
+       "body": "일이 없다.",
+       "choice": "회색 그대로",
+       "recommended": false
+      }
+     ],
+     "recommendation": "붉은 테두리가 낫다.",
+     "judges": [
+      {
+       "who": "Claude",
+       "text": "붉은 테두리, 구매 버튼이 산다",
+       "pick": "붉은 테두리"
+      },
+      {
+       "who": "Codex",
+       "text": "회색 그대로, 덜 시끄럽다",
+       "pick": "회색 그대로"
+      }
+     ],
+     "split": true,
+     "recommended": "붉은 테두리",
+     "chosen": ""
+    },
+    "labels": [
+     "ui"
+    ],
+    "status_labels": [
+     "status:human"
+    ],
+    "owner_state": "todo",
+    "state": "open",
+    "close_reason": "",
+    "column": "owner",
+    "claimed": false,
+    "created_at": "2026-11-23T01:00:00Z",
+    "closed_at": null,
+    "updated_at": "2026-11-23T01:00:00Z",
+    "previews": [],
+    "preview_missing": [],
+    "images": [
+     "/x/red.png"
+    ],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": [
+     "붉은 테두리 (추천)",
+     "회색 그대로"
+    ]
+   }
+  },
+  {
+   "name": "옛 꼴은 선택 보기만",
+   "item": {
+    "ID": "y",
+    "Title": "",
+    "Body": "고를 것\n선택: A안 | B안",
+    "State": "open",
+    "CreatedAt": "2026-11-23T01:00:00Z"
+   },
+   "claimed": false,
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "id": "y",
+    "title": "y",
+    "summary": "고를 것",
+    "decision": null,
+    "labels": [],
+    "status_labels": [],
+    "owner_state": "",
+    "state": "open",
+    "close_reason": "",
+    "column": "waiting",
+    "claimed": false,
+    "created_at": "2026-11-23T01:00:00Z",
+    "closed_at": null,
+    "updated_at": "2026-11-23T01:00:00Z",
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": [
+     "A안",
+     "B안"
+    ]
+   }
+  },
+  {
+   "name": "사람 꼬리표는 새 이름으로 접고 칩에서 뺀다",
+   "item": {
+    "ID": "x",
+    "Title": "t",
+    "Body": "b",
+    "State": "open",
+    "Labels": [
+     "status:owner-done",
+     "ui",
+     "status:human-ask",
+     "status:running",
+     "fires:2026-12-30"
+    ],
+    "CreatedAt": "2026-11-23T01:00:00Z"
+   },
+   "claimed": true,
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "id": "x",
+    "title": "t",
+    "summary": "b",
+    "decision": null,
+    "labels": [
+     "ui",
+     "fires:2026-12-30"
+    ],
+    "status_labels": [
+     "status:human-done",
+     "status:human-ask",
+     "status:running"
+    ],
+    "owner_state": "back",
+    "state": "open",
+    "close_reason": "",
+    "column": "running",
+    "claimed": true,
+    "created_at": "2026-11-23T01:00:00Z",
+    "closed_at": null,
+    "updated_at": "2026-11-23T01:00:00Z",
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "커밋 줄이 없으면 랜딩 sha",
+   "item": {
+    "ID": "z",
+    "Title": "t",
+    "Body": "본문",
+    "State": "done",
+    "LandedRef": "0123456789abcdef",
+    "CreatedAt": "2026-11-23T01:00:00Z",
+    "ClosedAt": "2026-11-24T02:30:00.5Z"
+   },
+   "claimed": true,
+   "bases": {
+    "repo": "https://github.com/o/r",
+    "preview": ""
+   },
+   "want": {
+    "id": "z",
+    "title": "t",
+    "summary": "본문",
+    "decision": null,
+    "labels": [],
+    "status_labels": [],
+    "owner_state": "",
+    "state": "done",
+    "close_reason": "",
+    "column": "done",
+    "claimed": true,
+    "created_at": "2026-11-23T01:00:00Z",
+    "closed_at": "2026-11-24T02:30:00.5Z",
+    "updated_at": "2026-11-24T02:30:00.5Z",
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [
+     {
+      "sha": "0123456789abcdef",
+      "url": "https://github.com/o/r/commit/0123456789abcdef"
+     }
+    ],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "커밋 줄이 있으면 랜딩 sha 를 안 붙인다",
+   "item": {
+    "ID": "z",
+    "Title": "t",
+    "Body": "커밋: abcdef0",
+    "State": "dropped",
+    "CloseReason": "중복",
+    "LandedRef": "0123456789abcdef",
+    "CreatedAt": "2026-11-23T01:00:00Z",
+    "ClosedAt": "2026-11-24T02:30:00Z"
+   },
+   "claimed": false,
+   "bases": {
+    "repo": "https://github.com/o/r",
+    "preview": ""
+   },
+   "want": {
+    "id": "z",
+    "title": "t",
+    "summary": "",
+    "decision": null,
+    "labels": [],
+    "status_labels": [],
+    "owner_state": "",
+    "state": "dropped",
+    "close_reason": "중복",
+    "column": "done",
+    "claimed": false,
+    "created_at": "2026-11-23T01:00:00Z",
+    "closed_at": "2026-11-24T02:30:00Z",
+    "updated_at": "2026-11-24T02:30:00Z",
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [
+     {
+      "sha": "abcdef0",
+      "url": "https://github.com/o/r/commit/abcdef0"
+     }
+    ],
+    "owner": [],
+    "choices": []
+   }
+  },
+  {
+   "name": "결정 질문 첫 줄이 길면 200자",
+   "item": {
+    "ID": "w",
+    "Title": "t",
+    "Body": "### 질문\n나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나\n둘째\n### 보기: 가\nx",
+    "State": "open",
+    "CreatedAt": "2026-11-23T01:00:00Z"
+   },
+   "claimed": false,
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "id": "w",
+    "title": "t",
+    "summary": "나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나",
+    "decision": {
+     "question": "나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나나\n둘째",
+     "background": "",
+     "options": [
+      {
+       "name": "가",
+       "body": "x",
+       "choice": "",
+       "recommended": false
+      }
+     ],
+     "recommendation": "",
+     "judges": [],
+     "split": false,
+     "recommended": "",
+     "chosen": ""
+    },
+    "labels": [],
+    "status_labels": [],
+    "owner_state": "",
+    "state": "open",
+    "close_reason": "",
+    "column": "waiting",
+    "claimed": false,
+    "created_at": "2026-11-23T01:00:00Z",
+    "closed_at": null,
+    "updated_at": "2026-11-23T01:00:00Z",
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": []
+   }
+  }
+ ],
+ "py_space": [
+  9,
+  10,
+  11,
+  12,
+  13,
+  28,
+  29,
+  30,
+  31,
+  32,
+  133,
+  160,
+  5760,
+  8192,
+  8193,
+  8194,
+  8195,
+  8196,
+  8197,
+  8198,
+  8199,
+  8200,
+  8201,
+  8202,
+  8232,
+  8233,
+  8239,
+  8287,
+  12288
+ ],
+ "py_line_break": [
+  10,
+  11,
+  12,
+  13,
+  28,
+  29,
+  30,
+  133,
+  8232,
+  8233
+ ],
+ "py_word": [
+  {
+   "rune": 48,
+   "want": true
+  },
+  {
+   "rune": 57,
+   "want": true
+  },
+  {
+   "rune": 65,
+   "want": true
+  },
+  {
+   "rune": 90,
+   "want": true
+  },
+  {
+   "rune": 95,
+   "want": true
+  },
+  {
+   "rune": 97,
+   "want": true
+  },
+  {
+   "rune": 122,
+   "want": true
+  },
+  {
+   "rune": 45,
+   "want": false
+  },
+  {
+   "rune": 32,
+   "want": false
+  },
+  {
+   "rune": 46,
+   "want": false
+  },
+  {
+   "rune": 58,
+   "want": false
+  },
+  {
+   "rune": 170,
+   "want": true
+  },
+  {
+   "rune": 178,
+   "want": true
+  },
+  {
+   "rune": 183,
+   "want": false
+  },
+  {
+   "rune": 688,
+   "want": true
+  },
+  {
+   "rune": 768,
+   "want": false
+  },
+  {
+   "rune": 1632,
+   "want": true
+  },
+  {
+   "rune": 2307,
+   "want": false
+  },
+  {
+   "rune": 7838,
+   "want": true
+  },
+  {
+   "rune": 8204,
+   "want": false
+  },
+  {
+   "rune": 8544,
+   "want": true
+  },
+  {
+   "rune": 8585,
+   "want": true
+  },
+  {
+   "rune": 12295,
+   "want": true
+  },
+  {
+   "rune": 12593,
+   "want": true
+  },
+  {
+   "rune": 19968,
+   "want": true
+  },
+  {
+   "rune": 44032,
+   "want": true
+  },
+  {
+   "rune": 55203,
+   "want": true
+  },
+  {
+   "rune": 65296,
+   "want": true
+  },
+  {
+   "rune": 65313,
+   "want": true
+  },
+  {
+   "rune": 65306,
+   "want": false
+  },
+  {
+   "rune": 12289,
+   "want": false
+  },
+  {
+   "rune": 128512,
+   "want": false
+  }
+ ]
+}

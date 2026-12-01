@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -122,6 +123,7 @@ func RenderShow(res service.ShowResult, opt ShowRenderOptions) string {
 	if len(it.Labels) > 0 {
 		fmt.Fprintf(&head, "꼬리표: %s\n", strings.Join(it.Labels, ", "))
 	}
+	head.WriteString(showPeopleLines(it))
 	if strings.TrimSpace(it.Body) != "" {
 		head.WriteString("본문:\n" + indent(clipBody(it.Body), "  ") + "\n")
 	} else {
@@ -135,6 +137,29 @@ func RenderShow(res service.ShowResult, opt ShowRenderOptions) string {
 	fixed := head.String() + "\n"
 	section, tally := renderShowJudgments(res, now, EstimateTokens(fixed), budget)
 	return fixed + section + renderShowBudgetNotes(tally, budget, rest)
+}
+
+// showHumanState 는 사람 차례 묶음을 show 가 말하는 문장이다. 묶음 판정은 보드 화면과 같은 함수(board.HumanState - 옛 철자
+// status:owner* 도 읽는다)이고, 문장은 board/README 「사람 차례」 열의 말이다.
+var showHumanState = map[string]string{
+	board.HumanTodo: "사람 차례: 담당자가 할 일",
+	board.HumanBack: "사람 차례: 조정자에게 돌아간 것(사람이 했거나 새로 맡겼다)",
+}
+
+// showPeopleLines 는 사람 축 줄이다: 사람 차례 묶음 · 담당자(계정 id) · 띄운 세션. 값이 있는 줄만 낸다 - 그 칸이 없는 옛 서버
+// 응답이면 담당자 · 띄운 세션 줄이 안 나온다(없는 것을 「없다」고 단정하지 않는다).
+func showPeopleLines(it model.Item) string {
+	var b strings.Builder
+	if line, ok := showHumanState[board.HumanState(it.Labels)]; ok {
+		b.WriteString(line + "\n")
+	}
+	if it.Assignee != "" {
+		fmt.Fprintf(&b, "담당자: %s\n", it.Assignee)
+	}
+	if it.DispatchedBy != "" {
+		fmt.Fprintf(&b, "띄운 세션: %s\n", it.DispatchedBy)
+	}
+	return b.String()
 }
 
 // ShowRESTPath 는 **자르지 않는 정본**의 경로다.

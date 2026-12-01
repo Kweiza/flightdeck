@@ -3,6 +3,7 @@ package mcpsrv
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -455,4 +456,46 @@ func TestRenderShowDoesNotClaimNothingChangedWhenItCannotKnow(t *testing.T) {
 		t.Fatalf("빈 축을 «같은 값 재지정»으로 단정한다 — 읽는 사이에 개정이 들어와도 축이 비는데, "+
 			"그때는 무엇이 바뀌었는지 **모르는** 것이다:\n%s", got)
 	}
+}
+
+// TestRenderShowNamesTheHumanAxis 는 show 의 사람 축 줄(사람 차례 묶음 · 담당자 · 띄운 세션)을 잰다. 묶음은 보드와 같은 판정
+// (board.HumanState)이라 옛 철자도 같은 줄이고, 값이 없는 줄은 안 낸다. 줄은 꼬리표 줄 바로 아래 본문 앞이다.
+func TestRenderShowNamesTheHumanAxis(t *testing.T) {
+	cases := []struct {
+		name               string
+		labels             []string
+		assignee, dispatch string
+		want               []string // 꼬리표 줄과 본문 줄 사이에 나와야 하는 줄
+	}{
+		{"새 철자 할 일 · 담당자", []string{"status:human"}, "acct-1", "", []string{"사람 차례: 담당자가 할 일", "담당자: acct-1"}},
+		{"옛 철자 할 일", []string{"status:owner"}, "acct-1", "", []string{"사람 차례: 담당자가 할 일", "담당자: acct-1"}},
+		{"했어 - 돌아간 것", []string{"status:human-done"}, "acct-1", "",
+			[]string{"사람 차례: 조정자에게 돌아간 것(사람이 했거나 새로 맡겼다)", "담당자: acct-1"}},
+		{"옛 철자 새로 맡김 - 돌아간 것", []string{"status:owner-ask"}, "", "",
+			[]string{"사람 차례: 조정자에게 돌아간 것(사람이 했거나 새로 맡겼다)"}},
+		{"진행 중 · 띄운 세션", []string{"status:running"}, "", "sess-1", []string{"띄운 세션: sess-1"}},
+		{"사람 축 없음", []string{"area:x"}, "", "", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := showRes()
+			res.Item.Labels, res.Item.Assignee, res.Item.DispatchedBy = c.labels, c.assignee, c.dispatch
+			out := RenderShow(res, ShowRenderOptions{Now: t0})
+			lines := strings.Split(out, "\n")
+			at := lineIndex(lines, "꼬리표: ")
+			body := lineIndex(lines, "본문:")
+			if at < 0 || body < 0 {
+				t.Fatalf("꼬리표 · 본문 줄을 못 찾았다:\n%s", out)
+			}
+			got := lines[at+1 : body]
+			if strings.Join(got, "\n") != strings.Join(c.want, "\n") {
+				t.Errorf("꼬리표와 본문 사이 줄 = %q, 원하는 것 %q\n%s", got, c.want, out)
+			}
+		})
+	}
+}
+
+// lineIndex 는 prefix 로 시작하는 첫 줄의 자리다(없으면 -1).
+func lineIndex(lines []string, prefix string) int {
+	return slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, prefix) })
 }
