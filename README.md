@@ -833,6 +833,9 @@ must be 0.** While this version's server is still up (before step 1), it is the 
 `docker exec flightdeck fd admin board-convention --dry-run`: 「바꾸기 전 원장의 담당자 없는 사람 차례 행(닫힌 카드 포함): N」. The line above
 it (「남은 열린 카드」) counts open cards after a simulated apply and is not this check - it can be 0 while such rows remain in the
 ledger. The Postgres ledger's trigger (a human turn must have an assignee) refuses such rows on INSERT and step 5's dry run stops.
+If the dry run exits 1 on an assignee refusal (the owner account is disabled, or there is no owner record), this line still
+comes last, after the reason and the guidance - the convention command below is refused the same way, so resolve it as the
+guidance says first.
 If it is not 0: when there is no account at all, create the first admin with `fd admin bootstrap`; fill the open cards' assignee
 with `docker exec flightdeck fd admin board-convention`, and count again with the same dry run. If it is still not 0, what remains
 are closed cards (the convention command only changes open cards) - do not move; stop and ask. If the running server is older

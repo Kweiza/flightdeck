@@ -157,12 +157,18 @@ func TestNoAssigneeAccountIsNotReplayed(t *testing.T) {
 	}
 }
 
-// TestDisabledOwnerIsNotReplayed 는 꺼진 소유자 계정 때문에 선 사람 차례 쓰기(409 assignee_disabled)도 「아직 준비 안 됨」이라 멱등
-// 기록에 안 남는 것이다: 소유자 계정을 다시 켠 뒤 같은 키(훅의 고정 키)로 보내면 재생이 아니라 새로 처리되어 선다.
-func TestDisabledOwnerIsNotReplayed(t *testing.T) {
+// TestDisabledOwnerIsNotReplayedFromMemory 는 꺼진 소유자 계정 때문에 선 사람 차례 쓰기(409 assignee_disabled)도 「아직 준비 안 됨」이라
+// **메모리 멱등 표**에 안 남는 것이다: 소유자 계정을 다시 켠 뒤 같은 키(훅의 고정 키)로 보내면 재생이 아니라 새로 처리되어 선다.
+// /label 은 원장 멱등 대상이 아니라(JudgePersistIdempotency) 이 재시도가 볼 수 있는 옛 기록은 메모리 표뿐이다 - 원장 층은
+// TestDisabledOwnerIsNotReplayedFromLedger(POST /api/v1/items)가 잰다.
+func TestDisabledOwnerIsNotReplayedFromMemory(t *testing.T) {
 	for _, eng := range nulEngines {
 		t.Run(string(eng), func(t *testing.T) {
 			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
+			const path = "/api/v1/items/card/label"
+			if JudgePersistIdempotency(http.MethodPost, path).Persist {
+				t.Fatal("전제가 깨졌다 - /label 이 원장 멱등 대상이 됐다. 이 시험은 메모리 층만 잰다(원장 층 시험을 함께 고쳐라)")
+			}
 			owner := e.bootstrapOn("admin").AccountID
 			shared := bearer(sharedToken)
 			e.openSessionWith("cc-a", nil, shared) // 프로젝트를 등록한다
@@ -170,24 +176,66 @@ func TestDisabledOwnerIsNotReplayed(t *testing.T) {
 				"project": testProject, "id": "card", "title": "t", "body": "b"}, shared), "항목")
 			e.rawExec("UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = " + sqlLit(owner))
 			body := map[string]any{"project": testProject, "add": []string{"status:human"}}
-			before := e.rawCount("idempotency")
-			w := e.do(http.MethodPost, "/api/v1/items/card/label", body, shared, withKey("hook:2"))
+			w := e.do(http.MethodPost, path, body, shared, withKey("hook:2"))
 			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "assignee_disabled") {
 				t.Fatalf("꺼진 소유자 = %d %s", w.Code, w.Body.String())
-			}
-			if after := e.rawCount("idempotency"); after != before {
-				t.Fatalf("꺼진 소유자 409 가 원장 멱등 표에 %d행을 남겼다", after-before)
 			}
 			if got := e.rawCell("SELECT labels || '/' || COALESCE(assignee, '-') FROM item WHERE id = 'card'"); got != `[]/-` {
 				t.Fatalf("거절 뒤 = %s", got)
 			}
 			e.rawExec("UPDATE account SET disabled_at = NULL WHERE id = " + sqlLit(owner))
-			w = e.do(http.MethodPost, "/api/v1/items/card/label", body, shared, withKey("hook:2"))
+			w = e.do(http.MethodPost, path, body, shared, withKey("hook:2"))
 			if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "" {
 				t.Fatalf("소유자를 켠 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
 			}
 			if got := e.rawCell("SELECT labels || '/' || COALESCE(assignee, '-') FROM item WHERE id = 'card'"); got != `["status:human"]/`+owner {
 				t.Fatalf("재시도 뒤 = %s", got)
+			}
+		})
+	}
+}
+
+// TestDisabledOwnerIsNotReplayedFromLedger 는 같은 409 assignee_disabled 가 **원장 멱등 표**에도 안 남는 것이다. 원장 멱등 대상인
+// POST /api/v1/items(JudgePersistIdempotency)에서 꺼진 소유자로 사람 차례 항목을 만들다 409 를 받고, 서버를 다시 세워(메모리 표가
+// 빈다) 소유자를 켠 뒤 같은 키로 보내면 원장이 옛 409 를 재생하지 않고 새로 처리해 선다. 원장 표의 행 수로도 잰다.
+// 대조: 그 성공은 원장 표에 한 행으로 남고, 다시 세운 뒤 같은 키는 원장에서 재생된다 - 이 시험이 원장 층을 실제로 본다.
+func TestDisabledOwnerIsNotReplayedFromLedger(t *testing.T) {
+	for _, eng := range nulEngines {
+		t.Run(string(eng), func(t *testing.T) {
+			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
+			const path = "/api/v1/items"
+			if !JudgePersistIdempotency(http.MethodPost, path).Persist {
+				t.Fatal("전제가 깨졌다 - 항목 추가가 원장 멱등 대상이 아니다")
+			}
+			owner := e.bootstrapOn("admin").AccountID
+			shared := bearer(sharedToken)
+			e.openSessionWith("cc-a", nil, shared) // 프로젝트를 등록한다
+			e.rawExec("UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = " + sqlLit(owner))
+			body := map[string]any{"project": testProject, "id": "card", "title": "t", "body": "b", "labels": []string{"status:human"}}
+			items, before := e.rawCount("item"), e.rawCount("idempotency")
+			w := e.do(http.MethodPost, path, body, shared, withKey("hook:3"))
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "assignee_disabled") {
+				t.Fatalf("꺼진 소유자 = %d %s", w.Code, w.Body.String())
+			}
+			if n, m := e.rawCount("item"), e.rawCount("idempotency"); n != items || m != before {
+				t.Fatalf("꺼진 소유자 409 가 원장에 남았다: item %d→%d · idempotency %d→%d", items, n, before, m)
+			}
+			e.restart() // 메모리 표를 비운다 - 아래 재시도가 볼 수 있는 옛 기록은 원장 표뿐이다
+			e.rawExec("UPDATE account SET disabled_at = NULL WHERE id = " + sqlLit(owner))
+			w = e.do(http.MethodPost, path, body, shared, withKey("hook:3"))
+			if w.Code != http.StatusCreated || w.Header().Get("Idempotency-Replayed") != "" {
+				t.Fatalf("소유자를 켠 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
+			}
+			if got := e.rawCell("SELECT labels || '/' || COALESCE(assignee, '-') FROM item WHERE id = 'card'"); got != `["status:human"]/`+owner {
+				t.Fatalf("재시도 뒤 = %s", got)
+			}
+			if m := e.rawCount("idempotency"); m != before+1 {
+				t.Fatalf("성공이 원장 멱등 표에 %d행 - 1행이어야 한다(아니면 이 시험이 원장 층을 못 본다)", m-before)
+			}
+			e.restart()
+			w = e.do(http.MethodPost, path, body, shared, withKey("hook:3"))
+			if w.Code != http.StatusCreated || w.Header().Get("Idempotency-Replayed") != "true" {
+				t.Fatalf("대조 - 다시 세운 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
 			}
 		})
 	}

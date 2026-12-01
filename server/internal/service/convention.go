@@ -45,6 +45,9 @@ type ConventionResult struct {
 	// LedgerUnassigned 는 이 명령이 **바꾸기 전** 원장 전체(닫힌 카드 포함)의 담당자 없는 사람 차례 행 수다(store.UnassignedHumanRows).
 	// 미리 보기의 Unassigned 는 가상 적용 뒤 열린 카드라 이 수와 다르다 - Postgres 이관 전 확인은 이 수로 한다(README).
 	LedgerUnassigned int
+	// LedgerCounted 는 LedgerUnassigned 를 쟀다는 것이다. 이관이 거절돼도(꺼진 소유자 등) 잰 수는 남는다 - 미리 보기가 서도 이관 전
+	// 확인 수치를 낸다. 거짓이면 LedgerUnassigned 의 0 은 「0 행」이 아니라 「못 쟀다」다.
+	LedgerCounted bool
 }
 
 // conventionPayload 는 item.convention 의 payload 다.
@@ -114,14 +117,18 @@ func PlanConvention(labels []string, assignee, owner string) ([]string, string, 
 
 // ApplyConvention 은 열린 옛 카드를 이관한다(restore 면 되돌린다). dryRun 이면 계산만 하고 쓰지 않는다. 한 Tx 다 - 중간에 서면
 // 아무것도 안 바뀐다. by 는 기록에 남길 실행 표면이다.
+//
+// 오류(거절 포함)면 결과에는 바꾸기 전 원장 수(LedgerUnassigned · LedgerCounted)만 남는다 - 계획한 변경 · 남은 수는 되감긴 쓰기의
+// 것이라 버린다. 그 수는 쓰기 전에 같은 Tx 에서 잰 것이라 거절과 상관없이 맞다(README 의 이관 전 확인이 미리 보기의 거절에도 선다).
 func (s *Service) ApplyConvention(ctx context.Context, restore, dryRun bool, by string) (ConventionResult, error) {
 	var res ConventionResult
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		res = ConventionResult{}
-		var err error
-		if res.LedgerUnassigned, err = t.UnassignedHumanRows(); err != nil {
+		n, err := t.UnassignedHumanRows()
+		if err != nil {
 			return err
 		}
+		res.LedgerUnassigned, res.LedgerCounted = n, true
 		if restore {
 			err = restoreConvention(t, by, &res)
 		} else {
@@ -148,10 +155,10 @@ func (s *Service) ApplyConvention(ctx context.Context, restore, dryRun bool, by 
 		}
 		return nil
 	})
-	if errors.Is(err, errDryRun) {
-		err = nil
+	if err != nil && !errors.Is(err, errDryRun) {
+		return ConventionResult{LedgerUnassigned: res.LedgerUnassigned, LedgerCounted: res.LedgerCounted}, err
 	}
-	return res, err
+	return res, nil
 }
 
 func applyConvention(t *store.Tx, by string, res *ConventionResult) error {

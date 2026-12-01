@@ -121,6 +121,9 @@ func (a *App) runAdminRecover(ctx context.Context, args []string, out io.Writer)
 // runAdminBoardConvention 은 사람 차례 규약 이관(service.ApplyConvention)이다. recover 처럼 서버 컨테이너 안에서 원장을 직접 연다 -
 // 한 Tx 라 중간에 서면 아무것도 안 바뀌고, 다시 돌려도 바뀌는 것이 0 이다. 쓰기 뒤 열린 카드에 옛 이름 · 담당자 없는 사람 차례가
 // 남으면 1 로 끝난다.
+//
+// 거절(꺼진 소유자 · 소유자 기록 없음 등)이면 사유 · 안내(AssignRefusedError.Guidance - HTTP 를 안 타니 APIError 처럼 실려 오지 않는다)와
+// 바꾸기 전 원장 수를 내고 1 로 끝난다. 미리 보기도 같다 - 이관 전 확인(README)이 보는 끝 줄은 거절에도 나온다.
 func (a *App) runAdminBoardConvention(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("admin board-convention")
 	dbPath := fs.String("db", "", "원장: SQLite 파일 경로 또는 Postgres 접속 URL(비면 서버와 같은 자리)")
@@ -138,6 +141,11 @@ func (a *App) runAdminBoardConvention(ctx context.Context, args []string, out io
 	res, err := service.New(st, a.log).ApplyConvention(ctx, *restore, *dry, "fd admin board-convention")
 	if err != nil {
 		fmt.Fprintf(out, "규약 이관 실패(%s): %s\n", shown, err)
+		var refused *service.AssignRefusedError
+		if errors.As(err, &refused) && refused.Guidance != "" {
+			fmt.Fprintln(out, refused.Guidance)
+		}
+		printLedgerUnassigned(out, res)
 		return 1
 	}
 	what := "옮겼다"
@@ -156,8 +164,7 @@ func (a *App) runAdminBoardConvention(ctx context.Context, args []string, out io
 		fmt.Fprintf(out, "  건너뜀 %s - 닫혔거나 이관 뒤 다른 쓰기가 바꿨다\n", s)
 	}
 	fmt.Fprintf(out, "남은 열린 카드: 옛 이름 %d · 담당자 없는 사람 차례 %d\n", res.Legacy, res.Unassigned)
-	// 바꾸기 전 원장 전체의 수다 - 미리 보기에서도 가상 적용 뒤가 아니라 지금 원장이다(README 의 Postgres 이관 전 확인이 이 줄을 본다).
-	fmt.Fprintf(out, "%s%d\n", ledgerUnassignedHead, res.LedgerUnassigned)
+	printLedgerUnassigned(out, res)
 	if !*restore && (res.Legacy > 0 || res.Unassigned > 0) {
 		return 1
 	}
@@ -166,6 +173,15 @@ func (a *App) runAdminBoardConvention(ctx context.Context, args []string, out io
 
 // ledgerUnassignedHead 는 board-convention 이 내는 「바꾸기 전 원장 전체의 담당자 없는 사람 차례 행」 줄 머리다. README 가 이 글자를 인용한다.
 const ledgerUnassignedHead = "바꾸기 전 원장의 담당자 없는 사람 차례 행(닫힌 카드 포함): "
+
+// printLedgerUnassigned 는 board-convention 의 끝 줄이다 - 바꾸기 전 원장 전체의 수라 미리 보기에서도 가상 적용 뒤가 아니라 지금
+// 원장이고, 이관이 거절돼도 쟀으면 낸다(README 의 Postgres 이관 전 확인이 이 줄을 본다). 못 쟀으면(원장 읽기 실패) 0 으로 꾸미지 않고
+// 줄을 안 낸다.
+func printLedgerUnassigned(out io.Writer, res service.ConventionResult) {
+	if res.LedgerCounted {
+		fmt.Fprintf(out, "%s%d\n", ledgerUnassignedHead, res.LedgerUnassigned)
+	}
+}
 
 // splitLeadingArg 는 첫 인자가 플래그가 아니면 떼어 낸다 - `fd admin recover <login> --db …` 꼴을 받으려고(flag 는 첫
 // 위치 인자에서 멈춘다).

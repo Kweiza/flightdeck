@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -236,6 +237,39 @@ func TestConventionReportsTheWholeLedgerBeforeChanging(t *testing.T) {
 			// 열린 카드만 채워졌다 - 닫힌 두 행은 남는다(이관 전 확인이 0 이 아니면 멈추고 묻는다, README)
 			if res, err = f.s.ApplyConvention(context.Background(), false, true, "시험"); err != nil || res.LedgerUnassigned != 2 {
 				t.Fatalf("다시 미리 보기 = 원장 %d, %v - 2 여야 한다", res.LedgerUnassigned, err)
+			}
+		})
+	}
+}
+
+// TestApplyConventionKeepsTheLedgerCountOnRefusal 은 이관이 담당자 거절(꺼진 소유자)로 서도 - 미리 보기 · 적용 둘 다 - 결과에 바꾸기 전
+// 원장 수(LedgerUnassigned · LedgerCounted)가 남고, 되감긴 쓰기의 계획(Changes · 남은 수)은 버려지는지 두 엔진에서 잰다. 거절 앞에
+// 옮길 수 있는 카드(a)를 두어 버려지는 계획이 실제로 생기게 한다. CLI 가 거절에도 이관 전 확인의 끝 줄을 내는 바탕이다.
+func TestApplyConventionKeepsTheLedgerCountOnRefusal(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, true)
+			drop := `DROP TRIGGER item_human_needs_assignee_insert`
+			if e.name == "postgres" {
+				drop += ` ON item`
+			}
+			rawExec(t, f.st, `UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'owner'`, drop,
+				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+				 ('p', 'a', 't', 'b', '[]', '["status:owner-done"]', 'open', '2026-01-01T00:00:00.000000Z'),
+				 ('p', 'b', 't', 'b', '[]', '["status:owner"]', 'open', '2026-01-01T00:00:00.000000Z'),
+				 ('p', 'c', 't', 'b', '[]', '["status:human"]', 'done', '2026-01-01T00:00:00.000000Z')`)
+			for _, dry := range []bool{true, false} {
+				res, err := f.s.ApplyConvention(context.Background(), false, dry, "시험")
+				assignRefusal(t, err, CodeAssigneeDisabled)
+				if want := (ConventionResult{LedgerUnassigned: 1, LedgerCounted: true}); !reflect.DeepEqual(res, want) {
+					t.Errorf("dry=%v: 결과 = %+v, want %+v", dry, res, want)
+				}
+			}
+			if it := f.item(t, "a"); !slices.Equal(it.Labels, []string{"status:owner-done"}) {
+				t.Errorf("거절됐는데 앞 카드가 바뀌었다: %v", it.Labels)
+			}
+			if got := f.events(t, store.EventItemConvention); got != 0 {
+				t.Errorf("기록 %d 건", got)
 			}
 		})
 	}
