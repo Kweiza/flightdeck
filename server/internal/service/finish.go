@@ -442,6 +442,20 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		// ★ 건너뛰는 것은 **item 표의 중복**뿐이다(ConflictError.Target, store/constraint.go). AddItem 은 item_after 도
 		//   쓰므로, 대상을 안 보면 선행 행의 키 충돌까지 「같은 id 의 항목이 이미 있다」로 접어 거짓 사유를 원장에
 		//   굳히고 커밋한다. 다른 표의 중복은 이 후속을 만들다 서버가 불변식을 깬 것이라 올린다.
+		// ★ 후속의 꼬리표 · 담당자 · 띄운 세션은 add · label 과 같은 길이다(labelwrite.go) - 후속에 옛 이름 status:owner 가 오면 새
+		//   이름으로, 사람 차례면 담당자를 채운다. 주체 · 세션도 그 길처럼 이 잠금 안에서 다시 잰다(후속을 만들 때만).
+		var fw writer
+		if len(creates) > 0 {
+			var werr error
+			if fw, werr = s.requireWriter(ctx, t, in.SessionID); werr != nil {
+				return werr
+			}
+		}
+		for i := range creates {
+			if err := labelItem(t, fw, &creates[i]); err != nil {
+				return err
+			}
+		}
 		for _, it := range creates {
 			if err := t.Savepoint(func(sp *store.Tx) error { return sp.AddItem(it) }); err != nil {
 				var conflict *store.ConflictError

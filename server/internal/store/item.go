@@ -192,12 +192,12 @@ func (t *Tx) AddItem(it model.Item) error {
 	}
 	if _, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO item(project, id, title, body, paths, labels, state, close_reason, landed_ref, created_at, closed_at,
-		                 created_by, created_session)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                 created_by, created_session, assignee, dispatched_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.Project, it.ID, it.Title, it.Body, pathsJSON, labelsJSON,
 		string(it.State), nullStr(it.CloseReason), nullStr(it.LandedRef),
 		fmtTime(it.CreatedAt), nullTimePtr(it.ClosedAt),
-		t.author(), createdSession); err != nil {
+		t.author(), createdSession, nullStr(it.Assignee), nullStr(it.DispatchedBy)); err != nil {
 		// 중복 id 는 오타·재등록에서 흔한 **정상적인 거절**이다 — 타입 있는 오류로 올려야
 		// 표면이 409 로 접고 처방을 낼 수 있다. 그대로 올리면 500 이 되고,
 		// 500 은 멱등 표에 안 남아 재시도가 계속 하류로 들어간다.
@@ -466,18 +466,19 @@ func (s *Store) DeleteItem(ctx context.Context, project, itemID string) error {
 	return s.Tx(ctx, func(t *Tx) error { return t.DeleteItem(project, itemID) })
 }
 
-const itemCols = `project, id, title, body, paths, labels, state, close_reason, landed_ref, created_at, closed_at`
+const itemCols = `project, id, title, body, paths, labels, state, close_reason, landed_ref, created_at, closed_at, assignee, dispatched_by`
 
 func scanItem(sc interface{ Scan(...any) error }) (model.Item, error) {
 	var it model.Item
 	var pathsRaw, labelsRaw, state, created string
-	var closeReason, landed, closed sql.NullString
+	var closeReason, landed, closed, assignee, dispatched sql.NullString
 	if err := sc.Scan(&it.Project, &it.ID, &it.Title, &it.Body, &pathsRaw, &labelsRaw,
-		&state, &closeReason, &landed, &created, &closed); err != nil {
+		&state, &closeReason, &landed, &created, &closed, &assignee, &dispatched); err != nil {
 		return it, err
 	}
 	it.State = model.ItemState(state)
 	it.CloseReason, it.LandedRef = str(closeReason), str(landed)
+	it.Assignee, it.DispatchedBy = str(assignee), str(dispatched)
 	if err := json.Unmarshal([]byte(pathsRaw), &it.Paths); err != nil {
 		return it, fmt.Errorf("항목 paths 해석 실패(id=%q): %w", clip(it.ID, 64), err)
 	}
@@ -930,18 +931,26 @@ func (s *Store) SetLandedRef(ctx context.Context, project, itemID, sha string) e
 // `Want` 에 넣을 값이 없고, 현재 상태를 넣으면 **"이미 done 다 — done 로 되돌릴 수 없다"**
 // 라는 틀린 문장이 사용자에게 나간다. 그래서 그 거절은 `service.RefusedError`(What·Reason·
 // **Guidance**)로 service 에 두고, 이 함수는 쓰기만 한다.
-func (t *Tx) SetLabels(project, itemID string, labels []string, sessionID string) error {
+func (t *Tx) SetLabels(project, itemID, sessionID string, w LabelWrite) error {
 	before, err := t.GetItem(project, itemID)
 	if err != nil {
 		return err
 	}
 
-	labelsJSON, err := marshalStrings(labels)
+	labelsJSON, err := marshalStrings(w.Labels)
 	if err != nil {
 		return fmt.Errorf("항목 labels 직렬화 실패(id=%q): %w", clip(itemID, 64), err)
 	}
+	assignee, dispatched := before.Assignee, before.DispatchedBy
+	if w.Assignee != nil {
+		assignee = *w.Assignee
+	}
+	if w.DispatchedBy != nil {
+		dispatched = *w.DispatchedBy
+	}
 	res, err := t.tx.ExecContext(t.ctx,
-		`UPDATE item SET labels = ? WHERE project = ? AND id = ?`, labelsJSON, project, itemID)
+		`UPDATE item SET labels = ?, assignee = ?, dispatched_by = ? WHERE project = ? AND id = ?`,
+		labelsJSON, nullStr(assignee), nullStr(dispatched), project, itemID)
 	if err != nil {
 		return fmt.Errorf("항목 labels 갱신 실패(project=%q id=%q): %w",
 			clip(project, 64), clip(itemID, 64), err)
@@ -950,17 +959,32 @@ func (t *Tx) SetLabels(project, itemID string, labels []string, sessionID string
 		return err
 	}
 
-	t.LogEvent("item.label", project, sessionID, map[string]any{
+	payload := map[string]any{
 		"item":   clip(itemID, 100),
 		"before": before.Labels,
-		"after":  labels,
-	})
+		"after":  w.Labels,
+	}
+	for k, v := range w.Note {
+		payload[k] = v
+	}
+	t.LogEvent("item.label", project, sessionID, payload)
 	return nil
 }
 
-// SetLabels 는 단발 트랜잭션으로 감싼 것이다.
+// LabelWrite 는 꼬리표 쓰기 한 번이다. 담당자 · 띄운 세션은 nil 이면 그대로 둔다 - 그 둘을 채울지는 service 가 같은 Tx 안에서
+// 정한다(service 의 planLabelWrite). Note 는 item.label 이벤트에 더 실을 것(채운 담당자 · 띄운 세션)이다.
+type LabelWrite struct {
+	Labels       []string
+	Assignee     *string
+	DispatchedBy *string
+	Note         map[string]any
+}
+
+// SetLabels 는 단발 트랜잭션으로 감싼 것이다(꼬리표만 쓴다).
 func (s *Store) SetLabels(ctx context.Context, project, itemID string, labels []string, sessionID string) error {
-	return s.Tx(ctx, func(t *Tx) error { return t.SetLabels(project, itemID, labels, sessionID) })
+	return s.Tx(ctx, func(t *Tx) error {
+		return t.SetLabels(project, itemID, sessionID, LabelWrite{Labels: labels})
+	})
 }
 
 // affectedOne 은 UPDATE 가 정확히 한 행을 건드렸는지 본다.

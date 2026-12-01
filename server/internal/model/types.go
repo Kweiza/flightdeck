@@ -259,6 +259,12 @@ type Item struct {
 	// 없는 세션 id 면 저장 계층이 칸을 비운다(store 의 AddItem) - 출처 칸 하나가 등록을 깨지 않게.
 	// 만든 계정(item.created_by)은 칸이 없다 - 저장 계층이 쓰기 ctx 의 주체에서 채운다.
 	CreatedSession string
+	// Assignee 는 이 카드의 담당자 계정 id 다(item.assignee, 증분 022). 사람 차례(status:human)에는 늘 있다(V3 - 서버가 쓰기 Tx 안에서
+	// 기본값을 채우고, 스키마 트리거가 마지막으로 막는다). 비면 담당자가 없다.
+	Assignee string
+	// DispatchedBy 는 이 카드에 status:running 을 단 세션이다(item.dispatched_by, 증분 022). 요청 본문이 아니라 그 쓰기를 부른
+	// 세션(원장에 있을 때만)에서 서버가 채운다. 비면 띄운 세션을 모른다.
+	DispatchedBy string
 }
 
 // ItemRevision 은 항목 본문의 개정 이력 한 행이다(증분 016, 추가 전용).

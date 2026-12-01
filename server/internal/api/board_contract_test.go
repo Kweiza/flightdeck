@@ -17,6 +17,9 @@ import (
 func TestBoardReadsTheseFields(t *testing.T) {
 	e := newEnv(t, nil)
 	sess := e.openSession("cc-board")
+	// 사람 차례에는 담당자가 있어야 한다(V3) - 계정 없는 주체(보드의 공용 토큰 · 무인증)의 기본 담당자는 소유자 계정이다.
+	e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
+		sqlLit("owner", "owner", "owner", "admin", "2026-01-01T00:00:00.000000Z") + ")")
 	e.addItemIn(t, testProject, sess, "bd-open", map[string]any{"labels": []string{"status:owner"}})
 	e.addItemIn(t, testProject, sess, "bd-claimed", nil)
 	e.addItemIn(t, testProject, sess, "bd-closed", nil)
@@ -109,8 +112,8 @@ func TestBoardReadsTheseFields(t *testing.T) {
 	detail := e.okBody(t, e.do(http.MethodGet, "/api/v1/items/bd-open?project="+testProject, nil), "items/{id}")
 	item := obj("item", detail["item"])
 	has("item", item, "ID", "Title", "Body", "Labels", "State", "CreatedAt")
-	if labels := list("item.Labels", item["Labels"]); len(labels) != 1 || labels[0] != "status:owner-done" {
-		t.Fatalf("꼬리표가 %v 다: status:owner-done 하나여야 한다", labels)
+	if labels := list("item.Labels", item["Labels"]); len(labels) != 1 || labels[0] != "status:human-done" {
+		t.Fatalf("꼬리표가 %v 다: 옛 보드의 「선택」(owner 빼기 + owner-done 더하기)은 새 이름 status:human-done 하나여야 한다", labels)
 	}
 	js := list("judgments", detail["judgments"])
 	if len(js) == 0 {

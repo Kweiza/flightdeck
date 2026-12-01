@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -99,6 +98,11 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 
 	var before, after []string
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
+		// ★ 주체 · 세션을 이 잠금 안에서 다시 잰다(labelwrite.go 의 requireWriter) - 아무것도 읽거나 쓰기 전이다.
+		w, werr := s.requireWriter(ctx, t, in.SessionID)
+		if werr != nil {
+			return werr
+		}
 		cur, gerr := t.GetItem(in.Project, in.ItemID)
 		if gerr != nil {
 			return gerr
@@ -121,9 +125,13 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 					"그쪽은 닫힌 항목에도 붙고 원장에 남는다.",
 			}
 		}
-		before = cur.Labels
-		after = judge.ApplyLabels(cur.Labels, in.Add, in.Rm)
-		return t.SetLabels(in.Project, in.ItemID, after, in.SessionID)
+		// 이름 바꾸기 · 사람 셋 배타 · 담당자 기본값 · 띄운 세션은 이 한 길이다(planLabelWrite).
+		lw, perr := planLabelWrite(t, w, cur.Labels, cur.Assignee, in.Add, in.Rm)
+		if perr != nil {
+			return perr
+		}
+		before, after = cur.Labels, lw.Labels
+		return t.SetLabels(in.Project, in.ItemID, in.SessionID, lw)
 	})
 	if err != nil {
 		return res, err

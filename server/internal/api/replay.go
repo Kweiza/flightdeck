@@ -1,12 +1,14 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/screen"
+	"github.com/kweiza/flightdeck/internal/service"
 )
 
 // 멱등 재생의 두 몫 - 내주기 전에 인가를 지금 주체로 다시 재는 것(ReplayRule · replayAuthorized)과, 기록에 담고 되살리는 응답의 꼴
@@ -22,6 +24,8 @@ const (
 	replayNeedsAdmin
 	// replayNeedsDeviceOwner 는 기기 철회다 - 관리자는 누구의 기기든, 계정은 자기 기기만(JudgeRevokeDevice).
 	replayNeedsDeviceOwner
+	// replayNeedsAssign 은 담당자 바꾸기다 - 소유자 · 관리자 · 지금 담당자만(service.CanAssign).
+	replayNeedsAssign
 )
 
 // 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
@@ -40,6 +44,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayNeedsAdmin
 	case deviceRevokePattern:
 		return replayNeedsDeviceOwner
+	case itemAssignPattern:
+		return replayNeedsAssign
 	case "/":
 		if method == http.MethodPost && urlPath == screen.ProjectViewPath {
 			return replayNeedsAdmin
@@ -50,7 +56,7 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 
 // replayAuthorized 는 재생 앞에서 그 쓰기의 인가를 지금 주체로 다시 잰다 - 처음 처리의 쓰기 Tx 가 쓰는 것과 같은 판정이다
 // (auth.RequireAdmin · JudgeRevokeDevice). 강등 · 끄기 뒤의 같은 키가 옛 성공을 받지 못하게. 거절이면 그 응답을 쓰고 거짓이다.
-func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth.Principal) bool {
+func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth.Principal, body []byte) bool {
 	pattern := ""
 	if s.mux != nil {
 		_, pattern = s.mux.Handler(r)
@@ -78,6 +84,18 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth
 		}
 		if !JudgeRevokeDevice(p, owner) {
 			s.writeError(w, r, revokeForbidden)
+			return false
+		}
+	case replayNeedsAssign:
+		id, ok := PatternValue(itemAssignPattern, r.URL.EscapedPath(), "id")
+		var b assignRequest
+		_ = json.Unmarshal(body, &b) // 못 읽는 본문은 처음 처리 때 400 이었다 - 빈 프로젝트로 재면 없음(404)이다
+		if !ok {
+			s.fail(w, r, &service.AssignForbiddenError{Reason: "재생할 항목을 경로에서 못 읽었다"})
+			return false
+		}
+		if err := s.svc.AuthorizeAssign(r.Context(), b.Project, id); err != nil {
+			s.fail(w, r, err)
 			return false
 		}
 	}

@@ -356,6 +356,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/items/{id}/move", s.handleMoveItem)
 	// 꼬리표. 고칠 수 있는 축은 이 하나뿐이다 — move·after/cut 과 같은 전용 동사다.
 	mux.HandleFunc("POST /api/v1/items/{id}/label", s.handleLabelItem)
+	// 담당자. 해도 되는지는 service.CanAssign(소유자 · 관리자 · 지금 담당자)이다.
+	mux.HandleFunc("POST /api/v1/items/{id}/assign", s.handleAssignItem)
 	// 본문 제자리 수정. 축은 title·body·paths 셋뿐이다 — handlers_items.go 의 amendRequest 참고.
 	mux.HandleFunc("POST /api/v1/items/{id}/amend", s.handleAmendItem)
 	// 선행 절단. DELETE 가 아니라 POST 인 이유는 handlers_items.go 의 cutAfterRequest 에 있다.

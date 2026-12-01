@@ -498,6 +498,35 @@ func (s *server) handleLabelItem(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, res)
 }
 
+// assignRequest 는 항목의 담당자를 바꾸는 요청이다. 행위자 칸은 없다 - 행위자는 게이트가 실은 주체다(DESIGN 「원칙 ①」).
+// 필드 이름이 cmd/fd 의 assignReq 와 어긋나면 서버가 조용히 0값을 받는다(이음매 시험이 잠근다).
+type assignRequest struct {
+	Project string `json:"project"`
+	Login   string `json:"login" nul:"text"`
+}
+
+// itemAssignPattern 은 assign 라우트다. 멱등 재생의 재판정(ReplayRule)이 같은 글자로 고른다.
+const itemAssignPattern = "POST /api/v1/items/{id}/assign"
+
+func (s *server) handleAssignItem(w http.ResponseWriter, r *http.Request) {
+	var req assignRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	res, err := s.svc.Assign(r.Context(), service.AssignInput{
+		Project: req.Project, ItemID: r.PathValue("id"), Login: req.Login,
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// SSE 알림용이다. 원장 행(item.assign)은 store 가 트랜잭션 안에서 남긴다.
+	s.publish(r, "item.assign", req.Project, "", map[string]any{
+		"item": clip(res.Item.ID, 100), "before": res.Before, "after": res.After,
+	})
+	s.writeJSON(w, r, http.StatusOK, res)
+}
+
 // amendRequest 는 항목 본문을 고치는 요청이다.
 //
 // label·move·after/cut 과 같은 규율로 **전용 동사**다 — 일반 PATCH 를 열면 "무엇까지

@@ -101,6 +101,9 @@ const (
 	// CmdAmend 는 이미 있는 항목의 본문을 고치는 것이다(`fd amend`).
 	CmdAmend = "amend"
 
+	// CmdAssign 은 항목의 담당자를 바꾸는 것이다(`fd assign`).
+	CmdAssign = "assign"
+
 	// CmdShow 는 항목 하나의 이력을 읽는 것이다(`fd show`). **쓰기가 아니다** —
 	// 이 표의 다른 상수들과 달리 Client.Write 로 안 나가고 Client.Read 를 탄다.
 	//
@@ -191,6 +194,10 @@ func JudgeOffline(cmd string) OfflineVerdict {
 			"꼬리표 더하기·빼기는 지금 그 항목에 무엇이 붙어 있는지를 원장에서 실시간으로 " +
 				"읽어 계산한다 — 아웃박스에 쌓아 재생하면 그 사이 다른 경로로 꼬리표가 " +
 				"바뀌었어도 낡은 요청이 그대로 덮는다. 서버가 돌아오면 지금 상태를 보고 다시 실행하라"}
+	case CmdAssign:
+		return OfflineVerdict{OfflineRefuse,
+			"담당자 바꾸기는 지금 그 카드의 담당자를 보고 하는 사람의 판단이다 — 아웃박스에 쌓아 재생하면 그 사이 " +
+				"다른 사람이 맡았거나 카드가 닫혔어도 낡은 요청이 그대로 덮는다. 서버가 돌아오면 지금 담당자를 보고 다시 실행하라"}
 	case CmdPrescriptions:
 		// ★ 사람이 치는 명령이 아니라 Stop 훅(hook.go 의 hookStop)의 내부 호출이다. 이
 		//   거절은 훅을 안 막는다 — 훅은 fail-open 이라(hookStop 머리 주석) 경고 로그만

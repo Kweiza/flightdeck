@@ -401,6 +401,19 @@ var destructiveExempt = map[int]exemption{
 			"되돌아온다. 예외는 그 자리로 좁혔다(only) - 같은 증분의 다른 표 지우기 · 기존 칸 고치기는 막힌다" +
 			"(TestMigration020ExemptionIsNarrow, 두 엔진). 판올림 전 VACUUM INTO 백업도 뜬다. 근거 전문은 020 머리말에 있다.",
 	},
+	// 022 · 항목 담당자 · 띄운 세션 칸을 더하고, 이미 새 이름 status:human 을 단 행의 빈 담당자를 소유자 계정으로 채운다.
+	22: {
+		ops: []op{opUpdateSet, opInsertSelect, opDropTable},
+		only: map[op][]string{
+			opUpdateSet:    {"item.assignee"},
+			opInsertSelect: {"assignee_fill_count"},
+			opDropTable:    {"temp.assignee_fill_want", "temp.assignee_fill_count"},
+		},
+		why: "UPDATE 는 이 증분이 **방금 더한 칸**(item.assignee)에만, 그 칸이 빈 사람 차례 행에만 쓴다 - 기존 칸은 읽기만 하므로 " +
+			"그 칸을 비우면 이 증분 이전 값과 같다. INSERT … SELECT 는 바꾼 행 수(changes())를 미리 센 수와 함께 적는 대조 행 " +
+			"하나다(SQLite). DROP TABLE 은 그 셈 · 대조를 담은 TEMP 표 둘을 같은 트랜잭션 끝에서 지우는 것뿐이고 영구 표는 하나도 " +
+			"안 지운다. 판올림 전 백업도 뜨고 `fd migrate --rollback` 이 되돌린다. 근거 전문은 022 머리말에 있다.",
+	},
 }
 
 // neverExempt 는 예외로도 못 여는 조작이다. 데이터가 아니라 **구조**가 사라지는 것들이다.

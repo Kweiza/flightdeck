@@ -18,7 +18,7 @@ import (
 // ★ 표 목록(tables)은 이관 판(ImportVersion)의 표 · 칸을 손으로 적은 것이다. 이관은 그 목록이 그대로 맞는 판 범위
 // (ImportFloor..ImportVersion)만 받는다 - 범위 안 판끼리는 인덱스만 다르다. 표나 칸을 바꾸는 증분이 두 엔진에 함께 오르면 이
 // 목록도 같이 고치고, 그 증분은 인덱스만 더한 것이 아니므로 범위의 아래 끝이 그 판으로 오른다. 증분 020(계정 표 넷 · 행위자
-// 칸)과 021(암호 재설정 링크 표)이 그것이라 범위는 판 21 하나다 - 판 20 이하의 원본은 먼저 이 판의 fd 로 판을 올린다
+// 칸) · 021(암호 재설정 링크 표) · 022(항목 담당자 칸)가 그것이라 범위는 판 22 하나다 - 판 21 이하의 원본은 먼저 이 판의 fd 로 판을 올린다
 // (sourceRefusal 이 그 명령을 준다).
 // 손으로 적은 목록이 두 엔진의 살아 있는 카탈로그와 같은지는 import_test.go 가 잰다(칼럼 이름 · 순서 · 타입 · NOT NULL ·
 // 기본키 · identity).
@@ -32,7 +32,7 @@ import (
 // 그 위 Steps 가 같은 뜻으로 닿는 판). 역이관이 내는 SQLite 파일이 이 판이고, 빈 Postgres 원장은 `fd migrate --to ImportVersion`
 // 이 이 판까지만 깐다. 이 수가 store.SchemaVersion 과 같은지는 import_test.go 가 잰다. 받는 판은 이 하나가 아니라 범위다
 // (Transferable).
-const ImportVersion = 21
+const ImportVersion = 22
 
 // ImportFloor 는 이관 · 역이관 · 대조가 받는 가장 낮은 판이다. ImportVersion 에서 아래로 인덱스만 더한 증분(IndexOnly)을 거슬러
 // 닿는 판이고, 기준선(BaselineVersion) 아래로는 내려가지 않는다 - Postgres 원장에는 그 아래 판이 없다.
@@ -263,7 +263,8 @@ var tables = []Table{
 		doc(nn(txt("paths"))), nn(txt("computed_at"))}},
 	{Name: "item", Cols: []Column{key(txt("project")), key(txt("id")), nn(txt("title")), nn(txt("body")),
 		doc(nn(txt("paths"))), doc(nn(txt("labels"))), nn(txt("state")), txt("close_reason"), txt("landed_ref"),
-		nn(txt("created_at")), txt("closed_at"), ref(txt("created_by")), ref(txt("created_session"))}},
+		nn(txt("created_at")), txt("closed_at"), ref(txt("created_by")), ref(txt("created_session")),
+		ref(txt("assignee")), ref(txt("dispatched_by"))}},
 	{Name: "item_after", Cols: []Column{ref(nn(txt("project"))), ref(nn(txt("item_id"))), ref(txt("dep_item")),
 		ref(txt("dep_job")), ref(txt("dep_sha")), ref(txt("dep_project")), rowid(ident(num("seq")))}},
 	{Name: "claim", Cols: []Column{key(txt("project")), key(txt("item_id")), ref(nn(txt("session_id"))), nn(txt("at")),

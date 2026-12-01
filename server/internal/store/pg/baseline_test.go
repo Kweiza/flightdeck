@@ -483,7 +483,8 @@ func TestAppRoleIsDMLOnly(t *testing.T) {
 		fns = append(fns, f[0])
 	}
 	if want := []string{"fd_append_only " + pg.OwnerRole, "fd_claim_one_live_holder " + pg.OwnerRole,
-		"fd_item_revision_moves_with_item " + pg.OwnerRole, "fd_key_digest " + pg.OwnerRole,
+		"fd_item_human_needs_assignee " + pg.OwnerRole, "fd_item_revision_moves_with_item " + pg.OwnerRole,
+		"fd_key_digest " + pg.OwnerRole, "fd_labels_have " + pg.OwnerRole,
 		"fd_snapshot_key_digest_unique " + pg.OwnerRole}; !slices.Equal(fns, want) {
 		t.Errorf("함수와 주인이 %q 다, %q 여야 한다", fns, want)
 	}

@@ -430,6 +430,13 @@ var pgOnlyTriggers = []string{
 	"snapshot.snapshot_key_digest_unique 행",
 }
 
+// sharedRuleTriggers 는 두 엔진이 같은 이름으로 둔 규칙 트리거다(추가 전용이 아니다) - 그 표에 TRUNCATE 문 트리거를 기대하지 않는다.
+var sharedRuleTriggers = map[string]bool{
+	// 사람 차례(status:human)에는 담당자가 있다(증분 022, V3).
+	"item_human_needs_assignee_insert": true,
+	"item_human_needs_assignee_update": true,
+}
+
 // sqliteOnly 는 SQLite 에만 있고 기준선이 일부러 안 옮긴 것이다(FTS5 와 그 그림자 표 · 넣기 트리거,
 // AUTOINCREMENT 의 sqlite_sequence).
 func sqliteOnly(name string) bool {
@@ -476,7 +483,9 @@ func TestBaselineHasTheSameShapeAsSQLite(t *testing.T) {
 	}
 	for name, table := range wantTrig {
 		wantPG[table+"."+name+" 행"] = true
-		wantPG[table+"."+table+"_no_truncate 문"] = true
+		if !sharedRuleTriggers[name] {
+			wantPG[table+"."+table+"_no_truncate 문"] = true
+		}
 	}
 	if w, g := slices.Sorted(maps.Keys(wantPG)), slices.Sorted(maps.Keys(gotTrig)); !slices.Equal(w, g) {
 		t.Errorf("트리거\n  SQLite 에서 기대 %q\n  PG              %q", w, g)

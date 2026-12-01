@@ -315,6 +315,11 @@ func IdempotencyStable(cmd string) (bool, string) {
 		return false, "응답이 지금 상태다(그 순간의 before·after·실제 변화분) — 고정하면 " +
 			"꼬리표가 그 사이 도로 바뀐 뒤 같은 본문으로 다시 불러도 실제 쓰기 없이 " +
 			"옛 성공 응답이 재생된다"
+	case CmdAssign:
+		// ★ CmdLabel 과 같은 위험이다. 담당자를 넘겼다가 도로 받은 뒤 같은 본문으로 다시 부르면 고정 키가 실제 쓰기 없이 옛 성공을
+		//   재생한다.
+		return false, "응답이 지금 상태다(그 순간의 before·after) — 고정하면 담당자가 그 사이 도로 바뀐 뒤 같은 본문으로 " +
+			"다시 불러도 실제 쓰기 없이 옛 성공 응답이 재생된다"
 	case CmdAmend:
 		// ★ CmdLabel·CmdMove·CmdAfterCut 과 같은 위험이다. 제목을 고쳤다가 다른 경로로
 		//   도로 돌린 뒤 **같은 본문**으로 다시 부르면, 고정 키가 그때와 같은 값을 내

@@ -116,6 +116,28 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 담당자를 바꿀 수 없는 주체다(service.CanAssign). 아무것도 쓰기 전의 거절이다.
+	var assignForbidden *service.AssignForbiddenError
+	if errors.As(err, &assignForbidden) {
+		return Classified{
+			Status:   http.StatusForbidden,
+			Code:     "assign_forbidden",
+			Message:  assignForbidden.Error(),
+			Guidance: "담당자는 서버 소유자 · 관리자, 또는 그 카드의 지금 담당자가 바꾼다. 공용 토큰이면 fd login 으로 기기 토큰을 받아라.",
+		}
+	}
+
+	// 담당자 쓰기가 지금 원장 상태 때문에 설 수 없다(닫힌 항목 · 꺼진 대상 계정 · 담당자로 정할 계정 없음). 쓰기 전의 거절이다.
+	var assignRefused *service.AssignRefusedError
+	if errors.As(err, &assignRefused) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     assignRefused.Code,
+			Message:  assignRefused.Error(),
+			Guidance: assignRefused.Guidance,
+		}
+	}
+
 	// 등록 단계 전에 소유자 계정 밖 기기가 세션을 열려 했다(service.JudgeOpenBeforeRegistration).
 	var ownerOnly *service.OwnerDevicesOnlyError
 	if errors.As(err, &ownerOnly) {

@@ -819,10 +819,11 @@ round, `migrate` with the override refuses while an unmarked `fd.db` remains. On
 This takes the ledger you built on SQLite into a Postgres ledger. The server is down during the move. For 72 hours afterwards
 you can go back to SQLite, carrying along what was written in Postgres ("Going back within 72 hours" below).
 
-**The ledger must be at the import version (21).** The import only takes versions whose tables and columns match the last
-SQLite version (21) - 20 added the account tables and actor columns to 19 and attributed the old rows to an owner account, and
-21 added one table (`password_reset`) to 20 (both do more than add an index, so the range is one version). An older ledger is
-raised first on this version's default path: that is step 3 (step 3 always raises it to 21).
+**The ledger must be at the import version (22).** The import only takes versions whose tables and columns match the last
+SQLite version (22) - 20 added the account tables and actor columns to 19 and attributed the old rows to an owner account, and
+21 added one table (`password_reset`) to 20, and 22 added the assignee and dispatching-session columns to items and filled the
+assignee of open human-turn items (all three do more than add an index, so the range is one version). An older ledger is
+raised first on this version's default path: that is step 3 (step 3 always raises it to 22).
 
 **Step 0 is setup, step 1 reads values into this shell, steps 2-8 are one block.** Step 0 is setup steps 1-5 of "Running on
 Postgres" (volumes, places, pgpass, switched-off selection file, shell functions): do not switch it on or start it. Step 1
@@ -857,17 +858,17 @@ fdwhere
       names=$(docker ps -a --format '{{.Names}}')
       if printf '%s\n' "$names" | grep -qx flightdeck; then echo 'the server container (flightdeck) is still there - take it down in its project, then run again' >&2; exit 1; fi
       echo "2 done: it is down"
-      : '3. Build the image of this version and raise the SQLite ledger to this version (nothing happens at 21). selfcheck
+      : '3. Build the image of this version and raise the SQLite ledger to this version (nothing happens at 22). selfcheck
          must say ok.'
       fdc build
       fdc run --rm --no-deps migrate migrate --db /data/fd.db
       fdc run --rm --no-deps migrate selfcheck --db /data/fd.db
       echo "3 done: the SQLite ledger is at this version"
       : '4. Build the image of the Postgres layer from the switched-off selection file and lay only up to the import version
-         (the baseline and the steps above it - stops at version 21). db starts with it.'
+         (the baseline and the steps above it - stops at version 22). db starts with it.'
       export FDC_ENV="$off"; [ -f "$FDC_ENV" ]
       fdc build
-      fdc run --rm migrate migrate --to 21
+      fdc run --rm migrate migrate --to 22
       echo "4 done: laid up to the import version"
       : '5. Dry run, then move. After committing, the move leaves a move marker (fd.db.moved-to-postgres) next to the
          source. No marker, no further.'
@@ -883,13 +884,13 @@ fdwhere
     : '6. On the switched-off selection file, create and check the login accounts (db-roles), then connect as the server
        account to the ledger of the server: the moved tables must be readable and TEMPORARY must be gone. Before that, read the
        versions of both the SQLite ledger and the Postgres ledger and compare them (verify) - both must be at the import version
-       (21) and match. If either is not (a move that stopped on an older version), stop without changing the accounts - once
+       (22) and match. If either is not (a move that stopped on an older version), stop without changing the accounts - once
        the migrate that runs before db-roles raises a lower Postgres ledger and the accounts change, 7 cannot compare it with the
        SQLite ledger the marker holds back.'
     export FDC_ENV="$off"; [ -f "$FDC_ENV" ]
     fdc build
     if ! fdc run --rm migrate migrate verify --from /data/fd.db; then
-      echo '6: the two ledgers do not match at the import version (21), or could not be compared (line above) - stopping without creating the accounts. If the line above names the version of the source or the target, the move stopped on an older version: do not go on with this version, follow "A move that stopped on an older version" under "Stopped before switching on". Otherwise measure with A in the same section' >&2; exit 1
+      echo '6: the two ledgers do not match at the import version (22), or could not be compared (line above) - stopping without creating the accounts. If the line above names the version of the source or the target, the move stopped on an older version: do not go on with this version, follow "A move that stopped on an older version" under "Stopped before switching on". Otherwise measure with A in the same section' >&2; exit 1
     fi
     fdc up -d --build db-roles
     [ "$(docker wait "$(fdc ps -aq db-roles)")" = 0 ]
@@ -1058,10 +1059,10 @@ the upgrade block again (step 3 carries the raise on).
 | any other run without a table | not measured (connection, image, version, side files) | fix the cause above and run A again. If the upgrade stopped before "4 done", choose as above without measuring A |
 | anything else (marker but no match; rows in the target but no match) | something wrote to one side separately | **Stop.** Delete neither ledger. Look at the rows that differ (primary keys) in the table; a person decides |
 
-**A move that stopped on an older version (import version 20 or lower) does not go on with this version.** The comparison,
-the import and the export only take a ledger at the import version (21). Raising that Postgres ledger leaves the SQLite ledger
+**A move that stopped on an older version (import version 21 or lower) does not go on with this version.** The comparison,
+the import and the export only take a ledger at the import version (22). Raising that Postgres ledger leaves the SQLite ledger
 at the older version behind the marker, so step 7 refuses it with "raise it first", and from there the older version cannot
-take over either (it refuses a version 21 ledger). So at step 6, before the accounts change (db-roles), this version's block
+take over either (it refuses a version 22 ledger). So at step 6, before the accounts change (db-roles), this version's block
 reads the versions of both the SQLite ledger and the Postgres ledger and compares them (verify), and if either is not at the
 import version it stops without raising anything and points here. If the Postgres ledger is on the older version, finish with
 the older version's block in its directory, or go back with B, and then update to this version. If only the Postgres ledger
@@ -1096,8 +1097,8 @@ ledger, move them back next to it by hand if you need one for `fd migrate --roll
 
 #### Going back within 72 hours
 
-The 72 hours after the move are the rollback window. `export-sqlite` moves the Postgres ledger (import version 21)
-into a **new** SQLite file at the last SQLite version (21), so the items, claims and judgments written in Postgres after the
+The 72 hours after the move are the rollback window. `export-sqlite` moves the Postgres ledger (import version 22)
+into a **new** SQLite file at the last SQLite version (22), so the items, claims and judgments written in Postgres after the
 move come back too. During the window, do not update to a flightdeck version that raises the Postgres schema past the last
 SQLite version: `export-sqlite` only takes a ledger at its own import version. **`migrate` holds upgrades inside the
 window:** for 72 hours from the move time it does not apply a migration that does more than add indexes, and stops naming
@@ -1105,9 +1106,9 @@ when the window closes (UTC) - the server does not start either. The move time c
 Postgres ledger when it commits, whichever way the ledger is opened (`--db`, `FD_DB` or the container). A ledger without that
 record (moved by an older version) is measured by the move time in this environment's move marker (`fd.db.moved-to-postgres`;
 only for that ledger when the marker names a ledger id), and with neither record nor marker the window counts as closed. Bringing this version up inside the window
-after a move on an older version (import version 20 or lower) is that case - migrations 020 and 021 do more than add indexes, so once
-applied, going down (`--to`) is refused, the older version's `export-sqlite` refuses 21, and `--rollback`, which restores the
-pre-upgrade dump, loses the writes after it. That ledger stays at its older version (20 or 19), so go back with the older version's copy of this
+after a move on an older version (import version 21 or lower) is that case - migrations 020, 021 and 022 do more than add indexes, so once
+applied, going down (`--to`) is refused, the older version's `export-sqlite` refuses 22, and `--rollback`, which restores the
+pre-upgrade dump, loses the writes after it. That ledger stays at its older version (21, 20 or 19), so go back with the older version's copy of this
 section in its directory. If you will not go back to the older version, raise it with
 `fdc run --rm migrate migrate --allow-in-rollback-window` and then bring it up - after that, go back with this version's
 `export-sqlite`. Before the dump, that upgrade looks for rows over the index key limit and, if
@@ -1241,14 +1242,14 @@ fdwhere
 - The Postgres ledger (volume `flightdeck-pgdata`) stays. A later move needs an empty target: the import refuses otherwise.
 
 **Going back to SQLite is not going back to an older version's image.** Step 7 starts this version's image, and the ledger
-put in place is at version 21 (the export always writes the last SQLite version). flightdeck at version 20 or lower refuses
-that ledger with "the database version is higher than this version knows", and version 21 is not lowered (`--to N` below) - the
+put in place is at version 22 (the export always writes the last SQLite version). flightdeck at version 21 or lower refuses
+that ledger with "the database version is higher than this version knows", and version 22 is not lowered (`--to N` below) - the
 ledger put in place only runs on this version's image or a newer one.
 
 `--to N` (N below the current version) only lowers steps that just add indexes: it drops that index and the version row and
 keeps every record (version 19 → 18 is such a step). Below a step that changed tables or columns it refuses and changes
-nothing (versions 21 → 20 and 20 → 19 are such steps - step 020 added the account tables and actor columns and wrote the owner
-account into the old rows, and 021 added one table, `password_reset`). Do not lower with `fd migrate --rollback`: that command **overwrites** the ledger with a pre-upgrade copy and loses
+nothing (versions 22 → 21, 21 → 20 and 20 → 19 are such steps - step 020 added the account tables and actor columns and wrote the owner
+account into the old rows, 021 added one table, `password_reset`, and 022 added the assignee and dispatching-session columns to items). Do not lower with `fd migrate --rollback`: that command **overwrites** the ledger with a pre-upgrade copy and loses
 what was written after it. The rollback checks the copy before overwriting: it refuses a copy that is not complete (a
 `-journal` left next to it, a failing integrity_check) or that is not this ledger's pre-upgrade copy (its version history
 differs from the ledger's - an old copy left behind after the ledger was replaced by an export or a restore). It also
@@ -1334,7 +1335,7 @@ In a compose deployment, move with "Upgrade: SQLite ledger to Postgres" above. T
 themselves do and refuse; `<URL>` below connects as the superuser or a member of `fd_owner` (in the compose `migrate` service
 `FD_DB` is that URL, so leave out `--db`).
 
-`fd migrate import-sqlite` moves a ledger at the import version (21 - the version whose tables and columns match the last
+`fd migrate import-sqlite` moves a ledger at the import version (22 - the version whose tables and columns match the last
 SQLite version) into an **empty** Postgres ledger in one
 transaction. Inside that transaction it then compares the two ledgers and does not commit on any mismatch.
 `fd migrate verify` runs only that comparison again (it writes nothing). The comparison covers, per table, the row count and
@@ -1346,8 +1347,8 @@ ever issued); mismatched rows are listed by primary key. Exit codes: 0 = moved �
 : '1. Stop the server that writes the source. Pass the ledger file itself to --from, or, to keep a copy, take one with
    VACUUM INTO. Do not copy it with cp (see below).'
 sqlite3 fd.db "VACUUM INTO 'fd-copy.db'"
-: '2. Lay the target database up to the import version (the baseline and the steps above it), stopping at 21.'
-fd migrate --db <URL> --to 21
+: '2. Lay the target database up to the import version (the baseline and the steps above it), stopping at 22.'
+fd migrate --db <URL> --to 22
 : '3. Dry run: runs the same transaction as the real import to the end and rolls it back instead of committing.'
 fd migrate import-sqlite --from fd-copy.db --db <URL> --dry-run
 : '4. Move. On success it prints the comparison table and the number of rows moved.'
@@ -1368,16 +1369,16 @@ fd migrate verify --from fd-copy.db --db <URL>
   dry run refuses just as the real import does.
 - Run `fd migrate verify` with the same account. The app role has no privilege (SELECT) to read the identity sequences, so
   it cannot compare them.
-- A source older than version 21 is refused. First upgrade the copy with this version of fd (`fd migrate --db <copy>`). The
+- A source older than version 22 is refused. First upgrade the copy with this version of fd (`fd migrate --db <copy>`). The
   range comes from one place in the code (the steps that only add indexes), and the import, the comparison and the export
-  all use it. It is one version (21) now - steps 021 and 020 below it do more than add an index.
+  all use it. It is one version (22) now - steps 022, 021 and 020 below it do more than add an index.
 - Above the comparison table the report prints the source's owner attribution: whether the owner account (`owner`) exists,
   and per actor column (the account of machines and sessions, the author of items, judgments and revisions, the channel of
   judgments) how many rows are empty. It is not part of the verdict - this version's writes do not fill the actor columns
   yet, so rows written after the upgrade leave them empty.
 - A source whose tables or columns differ from the import version (a hand-edited ledger) is refused.
 - A target with even one row in a business table is refused, as is one whose identity sequence has ever issued a number
-  (even after the rows were deleted), one not at the import version (21), or one that fails the locale gate.
+  (even after the rows were deleted), one not at the import version (22), or one that fails the locale gate.
 - If any connection other than this run is attached to the target database (a server, psql, ...), the dry run and the real
   import both refuse and list each remaining connection's pid · role · application_name. Some writes of an attached server
   (observation records) do not take the migration lock and would interleave with the moving transaction.
@@ -1463,8 +1464,8 @@ fd migrate verify --from fd-copy.db --db <URL>
 In a compose deployment, go back with "Going back within 72 hours" above ("Stopped before switching on" if the selection
 file was never switched on). This section covers what the command itself does and refuses.
 
-`fd migrate export-sqlite` is the reverse of the import. It moves a Postgres ledger at the import version (21) into a **new** SQLite file
-(version 21) - the way back to the SQLite build, carrying the items, claims, events and judgments written on Postgres since
+`fd migrate export-sqlite` is the reverse of the import. It moves a Postgres ledger at the import version (22) into a **new** SQLite file
+(version 22) - the way back to the SQLite build, carrying the items, claims, events and judgments written on Postgres since
 the import. It runs the same transaction and the same comparison as the import (row counts, fingerprints over every column,
 sequences), writes into a temporary file next to the target, and gives it the `--to` name only when the comparison matches.
 On a mismatch or failure (and always on a dry run) no file is left behind. Exit codes are the same as the import's.
@@ -1492,7 +1493,7 @@ fd migrate verify --from fd-back.db --db <URL> --exported
 
 - If a file already sits at `--to`, or a `-wal` · `-shm` · `-journal` sits next to it, the export refuses. It never
   overwrites, and a leftover `-wal` cannot be replayed into the new file.
-- The source must be at the import version (21). A Postgres ledger upgraded past it has no place in the SQLite
+- The source must be at the import version (22). A Postgres ledger upgraded past it has no place in the SQLite
   build and is refused. So is a ledger whose tables or columns differ from the import version (a hand-edited ledger). The version and the shape are measured in
   the snapshot the export copies from. The account is the same as for the import (a superuser or a member of `fd_owner` - it
   reads the sequences).

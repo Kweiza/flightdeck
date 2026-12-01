@@ -97,10 +97,13 @@ var migrationAccounts string
 //go:embed migrations/021_password_reset.sql
 var migrationPasswordReset string
 
+//go:embed migrations/022_item_assignee.sql
+var migrationItemAssignee string
+
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. 두 엔진이 같은 수를 쓴다(SQLite 는 migrations, Postgres 는
 // 기준선 위 pgMigrations 로 닿는다).
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 21
+const SchemaVersion = 22
 
 // BaseSchemaVersion 은 schema.sql 하나가 만드는 버전이다.
 //
@@ -146,6 +149,7 @@ var migrations = []Migration{
 	{To: 19, Name: "event 를 (project, kind, id) 로 찾는다", SQL: migrationEventByProjectKind},
 	{To: 20, Name: "계정 · 기기 토큰 · 행위자 칸, 옛 행을 소유자 계정에 귀속", SQL: migrationAccounts},
 	{To: 21, Name: "암호 재설정 링크 표", SQL: migrationPasswordReset},
+	{To: 22, Name: "항목 담당자 · 띄운 세션 칸, 사람 차례에는 담당자", SQL: migrationItemAssignee},
 }
 
 // pgBaseline 은 빈 Postgres DB 에 까는 기준선 단이다. 준비(초사용자) · 기준선(소유 역할) · 판 행이 한 트랜잭션이다 -

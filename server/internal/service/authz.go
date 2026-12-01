@@ -283,3 +283,26 @@ func (s *Service) openBeforeRegistration(ctx context.Context) error {
 	}
 	return nil
 }
+
+// CanAssign 은 주체 p 가 담당자가 current 인 카드의 담당자를 바꿔도 되는가다. 순수 함수다. owner 는 서버 소유자 계정이다.
+//
+// 규칙은 하나다: **계정이 정해진 주체**가 관리자이거나, 소유자 계정이거나, 그 카드의 지금 담당자(넘기기)일 때만. 남이 맡은 카드를
+// 다른 회원이 가져가거나 넘기면 403 이다.
+//   - 전환 단계 주체(공용 토큰 · 무인증)는 역할이 admin 이어도 통과하지 않는다 - assign 은 새 동사라 지킬 옛 동작이 없고, 누구인지
+//     모르는 주체가 담당자를 정하면 원장의 행위자가 비어 그 결정을 누가 했는지 되짚을 수 없다. `fd login` 으로 기기 토큰을 받는다.
+//   - 게이트를 안 지난 서버 안 호출(영값 주체) · 부트스트랩 · 모르는 갈래도 계정이 없어 거절이다(닫히는 쪽).
+func CanAssign(p auth.Principal, owner, current string) SessionAuthz {
+	if p.AccountID == "" {
+		return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 담당자를 정할 수 없다 - 계정이 정해진 주체(기기 토큰 · 화면 세션)만 한다",
+			clip(p.Label(), 32))}
+	}
+	switch {
+	case p.Admin():
+		return SessionAuthz{OK: true, Reason: "관리자다"}
+	case p.AccountID == owner:
+		return SessionAuthz{OK: true, Reason: "서버 소유자 계정이다"}
+	case p.AccountID == current:
+		return SessionAuthz{OK: true, Reason: "이 카드의 지금 담당자다(넘기기)"}
+	}
+	return SessionAuthz{Reason: "이 카드는 다른 계정이 맡았다 - 담당자는 소유자 · 관리자, 또는 지금 담당자만 바꾼다"}
+}

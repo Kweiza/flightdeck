@@ -170,6 +170,12 @@ func undoNonIdempotentMigrations(t *testing.T, exec func(string) (sql.Result, er
 		`DROP TABLE IF EXISTS session_inbox`,
 		// 019 · event_by_project_kind(인덱스 하나)
 		`DROP INDEX IF EXISTS event_by_project_kind`,
+		// 022 · item.assignee · dispatched_by(칸 둘 + 트리거 둘). 칸이 account · session 을 가리키므로 아래 020 의 account 보다
+		//       먼저 걷고, 칸을 읽는 트리거를 칸보다 먼저 걷는다.
+		`DROP TRIGGER IF EXISTS item_human_needs_assignee_insert`,
+		`DROP TRIGGER IF EXISTS item_human_needs_assignee_update`,
+		`ALTER TABLE item DROP COLUMN assignee`,
+		`ALTER TABLE item DROP COLUMN dispatched_by`,
 		// 021 · password_reset(표 + 인덱스). account 를 가리키므로 아래 020 의 account 보다 먼저 걷는다. 014 와 같은 순서로
 		//       인덱스를 먼저 걷는다.
 		`DROP INDEX IF EXISTS password_reset_account`,

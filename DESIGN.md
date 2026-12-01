@@ -1129,6 +1129,7 @@ POST   /claims/leave                (세션이 **자기** 선점을 놓는다 �
 POST   /items/{id}/after/cut        (선행 하나를 끊는다 — `after-dropped-dep`·`after-bad-ref` 의 유일한 탈출구)
 POST   /items/{id}/move             (고칠 수 있는 축은 프로젝트 하나뿐 — 본문·제목은 이 동사가 아니라 아래 amend 가 고친다)
 POST   /items/{id}/label            (고칠 수 있는 축은 꼬리표 하나뿐 — 본문·제목은 아래 amend 가, 선행은 여전히 §11 이 "안 만든다"로 판정했다)
+POST   /items/{id}/assign           (담당자를 바꾼다 — 소유자·관리자·그 카드의 지금 담당자만, 공용 토큰·무인증은 거절. 행위자는 토큰에서)
 POST   /items/{id}/amend            (제목·본문·경로를 제자리에서 고친다 — 준 것만 고치고 응답은 실제 변화분 + 개정 번호를 낸다. 옛 값은 item_revision 에 쌓인다, §11)
 POST   /landing                     (줄 서기·보고·이탈 셋이 한 표면 — 셋 다 자기 줄 행 하나를 다룬다)
 POST   /landing/rows/{id}/release   (물린 줄 행을 사람이 회수 — 남의 점유를 끊는 일이라 위와 갈랐다)
@@ -1791,7 +1792,7 @@ flightdeck 안쪽(이벤트 여섯의 async·이름·SessionEnd 의 폭)을 계�
 
 ### CLI `bin/fd`
 
-`status open beat note next pick add finish close move label amend show after land lane claim project alloc setup login logout whoami doctor admin migrate import export`
+`status open beat note next pick add finish close move label assign amend show after land lane claim project alloc setup login logout whoami doctor admin migrate import export`
 
 **`serve`·`mcp`·`hook` 처럼 사람이 직접 안 부르는 서브명령이 이 목록 밖에 있다.**
 `selfcheck` 가 그중 하나다 — 자동 갱신 축이 새 바이너리를 **자식으로 돌려 검증**할 때만 쓴다(§7).

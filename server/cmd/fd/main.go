@@ -53,6 +53,7 @@ const usage = `fd — flightdeck 클라이언트/서버
                                           덮어쓰기가 아니라 새 행이 옛 행을 가리킨다
   fd move <item-id> --project <대상>      항목을 다른 프로젝트로 옮긴다(고칠 수 있는 것은 이 한 축뿐)
   fd label <item-id> --add/--rm <꼬리표>  이미 있는 항목의 꼬리표를 고친다(둘 다 반복 지정 가능)
+  fd assign <item-id> <login>            항목의 담당자를 바꾼다(소유자 · 관리자 · 지금 담당자만)
   fd amend <item-id> --title/--body/--path … --reason <사유>
                                           이미 있는 항목의 제목·본문·경로를 제자리에서 고친다
                                           (고칠 수 있는 축은 이 셋뿐이다). --reason 은 필수이고
@@ -179,6 +180,8 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		return app.runMove(ctx, args[1:], stdout)
 	case "label":
 		return app.runLabel(ctx, args[1:], stdout)
+	case "assign":
+		return app.runAssign(ctx, args[1:], stdout)
 	case "amend":
 		return app.runAmend(ctx, args[1:], stdout)
 	case "show":

@@ -1526,12 +1526,29 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 		CreatedSession: in.SessionID,
 	}
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
-		t.LogEvent("item.add", in.Project, in.SessionID, map[string]any{
-			"item": it.ID, "paths": len(it.Paths), "after": len(it.After),
-		})
+		// ★ 주체 · 세션 재판정과 꼬리표 · 담당자 · 띄운 세션은 SetLabels 와 같은 길이다(labelwrite.go). 예약 이벤트보다 먼저다 -
+		//   거절이면 행 · 이벤트 변화가 0 이다.
+		w, werr := s.requireWriter(ctx, t, in.SessionID)
+		if werr != nil {
+			return werr
+		}
+		if err := labelItem(t, w, &it); err != nil {
+			return err
+		}
+		payload := map[string]any{"item": it.ID, "paths": len(it.Paths), "after": len(it.After)}
+		if it.Assignee != "" {
+			payload["assignee_default"] = it.Assignee
+		}
+		if it.DispatchedBy != "" {
+			payload["dispatched_by"] = it.DispatchedBy
+		}
+		t.LogEvent("item.add", in.Project, in.SessionID, payload)
 		return t.AddItem(it)
 	})
 	if err != nil {
+		if refusedBeforeWrite(err) {
+			return model.Item{}, err
+		}
 		s.logFail(ctx, "item.add", in.Project, in.SessionID, err, failAbout{Item: in.ID})
 		s.log.ErrorContext(ctx, "항목 등록 실패",
 			"project", clip(in.Project, 64), "item", clip(in.ID, 64), "error", err.Error())

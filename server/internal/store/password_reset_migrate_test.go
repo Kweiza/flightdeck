@@ -25,8 +25,9 @@ func TestMigration021PasswordResetIsAppWritable(t *testing.T) {
 				('a1', 'alice', 'a', 'admin', `+at+`), ('a2', 'bob', 'b', 'member', `+at+`)`); err != nil {
 				t.Fatal(err)
 			}
-			if err := raiseLedger(t, path, 21, nil); err != nil {
-				t.Fatalf("20→21: %v", err)
+			// 21 과 그 위 증분까지 올린다 - 서버 자리는 지금 판만 연다
+			if err := raiseLedger(t, path, SchemaVersion, nil); err != nil {
+				t.Fatalf("20→%d: %v", SchemaVersion, err)
 			}
 			var v int
 			if err := s.db.QueryRowContext(ctx, `SELECT max(version) FROM schema_version`).Scan(&v); err != nil || v != SchemaVersion {

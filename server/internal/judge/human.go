@@ -1,0 +1,157 @@
+package judge
+
+import "fmt"
+
+// 사람 차례 꼬리표의 이름표 - 정본은 이 파일 하나다(순수).
+//
+// ★ 사람 셋(StatusHuman · StatusHumanDone · StatusHumanAsk)은 이름이 바뀌었다: 옛 이름 status:owner* 는 서버 소유자 한 사람만
+// 뜻했고, 담당자 칸(item.assignee)이 생긴 뒤로는 「그 카드의 담당자」가 할 차례다. 쓰기는 새 이름만 남기고, 옛 이름은 읽기만
+// 받는다 - 옛 훅 · 옛 보드 · 떠 있는 옛 MCP 가 옛 이름을 쓰면 그 쓰기에서 새 이름으로 바꿔 적는다(PlanHumanLabels). 읽는
+// 자리에서 원장을 고쳐 쓰지 않는다 - 바꾸는 것은 그 꼬리표 이름을 부른 쓰기뿐이고, 남은 열린 옛 카드는 전용 이관
+// (`fd admin board-convention`)이 옮긴다.
+//
+// ★ 꼬리표는 여전히 배제 판정에 안 쓴다(설계 §5). 서버가 이 이름을 읽는 것은 쓰기 규칙 둘뿐이다: 사람 차례(StatusHuman)에는
+// 담당자가 늘 있다(V3, NeedsAssignee), status:running 을 단 세션이 그 카드를 띄운 세션이다(dispatched_by).
+const (
+	StatusHuman     = "status:human"      // 담당자가 할 차례
+	StatusHumanDone = "status:human-done" // 사람이 했다 - 세션 차례
+	StatusHumanAsk  = "status:human-ask"  // 사람이 보드에서 맡긴 새 일 - 세션 차례
+	StatusRunning   = "status:running"    // 진행 중
+)
+
+// HumanStatuses 는 사람 셋이다(새 이름). 한 카드에는 이 가운데 하나만 남는다(PlanHumanLabels 의 배타).
+var HumanStatuses = []string{StatusHuman, StatusHumanDone, StatusHumanAsk}
+
+// LegacyHumanStatus 는 옛 이름 → 새 이름이다. 읽기만 받는다. 보드(board/board.py)의 읽기 표도 같은 뜻이어야 한다.
+var LegacyHumanStatus = map[string]string{
+	"status:owner":      StatusHuman,
+	"status:owner-done": StatusHumanDone,
+	"status:owner-ask":  StatusHumanAsk,
+}
+
+// CanonStatus 는 옛 이름이면 새 이름, 아니면 그대로다(앞뒤 공백을 걷은 값). 순수 함수다.
+func CanonStatus(l string) string {
+	k := LabelKey(l)
+	if n, ok := LegacyHumanStatus[k]; ok {
+		return n
+	}
+	return k
+}
+
+// legacyOf 는 새 이름 n 의 옛 이름이다(없으면 빈 글).
+func legacyOf(n string) string {
+	for old, nw := range LegacyHumanStatus {
+		if nw == n {
+			return old
+		}
+	}
+	return ""
+}
+
+func isHuman(n string) bool {
+	for _, h := range HumanStatuses {
+		if h == n {
+			return true
+		}
+	}
+	return false
+}
+
+// HumanConflictError 는 서로 다른 사람 상태를 한 쓰기에서 함께 더하려 한 것이다. 한 카드에는 사람 상태가 하나라 어느 것을
+// 남길지 정할 수 없다 - 거절한다(원장 변화 0).
+type HumanConflictError struct{ States []string }
+
+func (e *HumanConflictError) Error() string {
+	return fmt.Sprintf("사람 상태는 한 카드에 하나다 - 한 쓰기에서 %v 를 함께 더할 수 없다", e.States)
+}
+
+// PlanHumanLabels 는 받은 더하기 · 빼기를 ApplyLabels 에 넣을 꼴로 옮긴다. 순수 함수다.
+//
+//  1. 같은 꼴이 더하기와 빼기에 함께 오면 더하기를 버린다 - ApplyLabels 의 「빼기가 더하기를 이긴다」를 이름을 바꾸기 **전의**
+//     글자로 먼저 잰다(옛 이름 둘을 함께 보낸 옛 클라이언트의 요청이 바꾼 뒤 서로 다른 글자가 되어 더하기가 살아나지 않게).
+//  2. 더하기의 옛 이름은 새 이름으로 바꾼다. 서로 다른 사람 상태가 둘 이상 남으면 HumanConflictError 다.
+//  3. 빼기의 사람 상태는 두 철자를 다 뺀다(이관된 카드에 옛 보드가 `--rm status:owner` 를 보내도 status:human 이 빠지게). 단
+//     그 상태를 이 쓰기가 더하면 그 상태의 철자는 늘리지 않는다 - `--rm status:owner --add status:human` 은 옛 철자를 새 철자
+//     하나로 바꾸는 요청이고, 새 철자까지 빼면 빼기가 더하기를 이겨 사람 차례가 사라진다. 받은 빼기 글자 자체는 그대로 둔다.
+//
+// 이름을 바꾸지 않은 꼬리표는 받은 글자 그대로 넘긴다(공백 · NUL 표기를 원장 꼴로 맞대는 것은 ApplyLabels 의 일이다).
+//  4. 사람 상태를 더하면 그 상태의 옛 철자와 나머지 사람 둘의 두 철자를 뺀다(배타). 옛 보드의 「선택」은 status:owner 가 있을 때만
+//     그것을 빼고 owner-done 을 더한다 - 이관된 카드에서는 빼기가 비어 배타가 없으면 human 과 human-done 이 함께 남는다.
+func PlanHumanLabels(add, rm []string) (add2, rm2 []string, err error) {
+	rmKeys := make(map[string]bool, len(rm))
+	for _, l := range rm {
+		if k := LabelKey(l); k != "" {
+			rmKeys[k] = true
+		}
+	}
+	addSet := make(map[string]bool, len(add))
+	var adding []string // 더하는 사람 상태(새 이름, 처음 나온 순서)
+	add2 = make([]string, 0, len(add))
+	for _, l := range add {
+		k := LabelKey(l)
+		if k == "" || rmKeys[k] {
+			continue
+		}
+		c := CanonStatus(k)
+		if addSet[c] {
+			continue
+		}
+		addSet[c] = true
+		if isHuman(c) {
+			adding = append(adding, c)
+		}
+		if c == k {
+			c = l // 이름을 안 바꾼 꼬리표는 받은 글자 그대로 넘긴다 - 원장 꼴 맞대기(NUL 표기 등)는 ApplyLabels 의 몫이다
+		}
+		add2 = append(add2, c)
+	}
+	if len(adding) > 1 {
+		return nil, nil, &HumanConflictError{States: adding}
+	}
+
+	rm2 = make([]string, 0, len(rm)+4)
+	seen := make(map[string]bool, len(rm)+4)
+	push := func(l string) {
+		if l != "" && !seen[l] {
+			seen[l] = true
+			rm2 = append(rm2, l)
+		}
+	}
+	for _, l := range rm {
+		k := LabelKey(l)
+		if k == "" {
+			continue
+		}
+		push(l) // 받은 글자 그대로 - 원장에 그대로 있는 값부터 지우는 것은 ApplyLabels 의 몫이다
+		if c := CanonStatus(k); isHuman(c) && !addSet[c] {
+			push(c)
+			push(legacyOf(c))
+		}
+	}
+	for _, c := range adding {
+		push(legacyOf(c))
+		for _, h := range HumanStatuses {
+			if h != c {
+				push(h)
+				push(legacyOf(h))
+			}
+		}
+	}
+	return add2, rm2, nil
+}
+
+// HasLabel 은 labels 에 꼴이 want 인 꼬리표가 있는가다. 순수 함수다.
+func HasLabel(labels []string, want string) bool {
+	for _, l := range labels {
+		if LabelKey(l) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsAssignee 는 이 꼬리표 · 담당자로 쓰면 V3(사람 차례에는 담당자가 있다)를 깨는가다. 순수 함수다. 새 이름 status:human 만
+// 잰다 - 옛 이름 status:owner 는 쓰기에서 새 이름으로 바뀌므로 원장의 옛 철자는 이관 전의 행이다(스키마 트리거도 새 이름만 잰다).
+func NeedsAssignee(labels []string, assignee string) bool {
+	return assignee == "" && HasLabel(labels, StatusHuman)
+}

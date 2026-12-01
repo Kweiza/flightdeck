@@ -301,6 +301,25 @@ func envelopeCases() []envelopeCase {
 			return sess
 		},
 	}, {
+		// 담당자 바꾸기는 세션 좌표가 없는 쓰기다(행위자는 토큰의 계정). 관리자 기기 토큰으로 부른다 - 전환 주체는 거절된다.
+		name: "item.assign",
+		kind: "item.assign",
+		prepare: func(t *testing.T, e *env, project, sess string) {
+			e.addItemIn(t, project, sess, itemID("env-assign", project), nil)
+			if e.rawCell("SELECT count(*) FROM account WHERE id = 'env-adm'") == "0" {
+				e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
+					sqlLit("env-adm", "env-adm", "env-adm", "admin", "2026-01-01T00:00:00.000000Z") + ")")
+			}
+		},
+		fire: func(t *testing.T, e *env, project, sess string) string {
+			tok := e.device("m-env-"+project, "env-adm")
+			e.okBody(t, e.write(http.MethodPost,
+				"/api/v1/items/"+itemID("env-assign", project)+"/assign", map[string]any{
+					"project": project, "login": "env-adm",
+				}, bearer(tok)), "담당자")
+			return ""
+		},
+	}, {
 		name: "item.amend",
 		kind: "item.amend",
 		prepare: func(t *testing.T, e *env, project, sess string) {

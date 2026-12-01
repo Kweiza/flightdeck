@@ -122,6 +122,16 @@ func (h *harness) addItem(id string) {
 	}
 }
 
+// seedOwner 는 소유자 계정을 넣는다 - 사람 차례(status:human)에는 담당자가 있어야 하고(V3), 계정 없는 주체의 기본 담당자는
+// 소유자 계정이다. 계정이 하나도 없는 원장에서 FD_OWNER 는 거절된다.
+func (h *harness) seedOwner() {
+	h.t.Helper()
+	if _, err := h.st.DB().Exec(`INSERT INTO account(id, login, display_name, role, created_at)
+		VALUES ('owner', 'owner', 'owner', 'admin', '2026-01-01T00:00:00.000000Z')`); err != nil {
+		h.t.Fatalf("소유자 계정을 못 넣었다: %v", err)
+	}
+}
+
 func (h *harness) item(id string) model.Item {
 	h.t.Helper()
 	it, err := h.st.GetItem(context.Background(), h.project, id)
@@ -319,12 +329,13 @@ func TestWorkerCloseDeferredWithoutSinkStaysInBody(t *testing.T) {
 func TestWorkerCloseOwnerAndBlocked(t *testing.T) {
 	h := newHarness(t)
 	repo := fdRepo(t, true)
+	h.seedOwner()
 	h.addItem("wc-o")
 	h.addItem("wc-b")
 	tu := h.launch(repo, "fd:wc-o fd:wc-b")
 	_, out := h.run(closePayload(t, repo, "ag", tu, "FD_OWNER wc-o\nFD_BLOCKED wc-b 서버가 없다\n"), "hook", "worker-close")
 	mustContain(t, "systemMessage", out, "wc-o: 소유자 차례로 돌림", "wc-b: 막힘 기록 완료")
-	if o := h.item("wc-o"); !hasLabel(o, "status:owner") || hasLabel(o, "status:running") {
+	if o := h.item("wc-o"); !hasLabel(o, "status:human") || o.Assignee != "owner" || hasLabel(o, "status:running") {
 		t.Fatalf("소유자 차례로 안 갔다: %v", o.Labels)
 	}
 	if b := h.item("wc-b"); hasLabel(b, "status:running") {
@@ -484,6 +495,7 @@ func TestValidWorkerCardID(t *testing.T) {
 func TestWorkerCardBindingEdges(t *testing.T) {
 	h := newHarness(t)
 	repo := fdRepo(t, true)
+	h.seedOwner()
 	for _, i := range []string{"nested", "victim", "helper", "resume"} {
 		h.addItem(i)
 	}
@@ -533,6 +545,7 @@ func TestWorkerCardBindingEdges(t *testing.T) {
 func TestWorkerHooksYieldToOldVersion(t *testing.T) {
 	h := newHarness(t)
 	repo := fdRepo(t, true)
+	h.seedOwner()
 	h.addItem("mix")
 	a := newApp(envOf(h.env), quietLogger(), "", nil)
 	// 옛 판이 먼저 맡은 띄우기
@@ -555,7 +568,7 @@ func TestWorkerHooksYieldToOldVersion(t *testing.T) {
 	}
 	_, out = h.run(closePayload(t, repo, "ag-old", tu, msg), "hook", "worker-close")
 	mustContain(t, "닫기", out, workerOldRan)
-	if hasLabel(h.item("mix"), "status:owner") {
+	if hasLabel(h.item("mix"), "status:human") {
 		t.Fatalf("옛 판이 맡은 닫기에 손댔다")
 	}
 	_, out = h.run(closePayload(t, repo, "ag-new", tu, msg), "hook", "worker-close")

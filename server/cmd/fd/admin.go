@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/api"
+	"github.com/kweiza/flightdeck/internal/service"
 )
 
 // fd admin - 계정 단계의 관리자 손잡이 둘.
@@ -25,6 +26,9 @@ const adminUsage = `fd admin bootstrap --login <이름> [--name <표시 이름>]
                                           관리자가 0명인 서버에 FD_TOKEN 으로 첫 관리자를 만들고 로그인 코드를 낸다
 fd admin recover <login> [--db <원장>]   서버 컨테이너 안에서 원장을 직접 열어 그 관리자의 새 로그인 코드를 낸다
                                           (꺼진 관리자면 다시 켠다)
+fd admin board-convention [--dry-run] [--restore] [--db <원장>]
+                                          서버 컨테이너 안에서 열린 옛 카드(status:owner*)를 status:human* 으로 옮기고
+                                          사람 차례의 빈 담당자를 소유자 계정으로 채운다(--restore 는 그 이관을 되돌린다)
 `
 
 func (a *App) runAdmin(ctx context.Context, args []string, out io.Writer) int {
@@ -37,6 +41,8 @@ func (a *App) runAdmin(ctx context.Context, args []string, out io.Writer) int {
 		return a.runAdminBootstrap(ctx, args[1:], out)
 	case "recover":
 		return a.runAdminRecover(ctx, args[1:], out)
+	case "board-convention":
+		return a.runAdminBoardConvention(ctx, args[1:], out)
 	default:
 		fmt.Fprintf(out, "모르는 admin 명령: %s\n\n%s", clip(args[0], 40), adminUsage)
 		return 2
@@ -109,6 +115,50 @@ func (a *App) runAdminRecover(ctx context.Context, args []string, out io.Writer)
 		what = "꺼져 있던 관리자를 다시 켜고 새 로그인 코드를 냈다"
 	}
 	printLoginCode(out, what, g.Login, g.AccountID, g.Code, g.ExpiresAt)
+	return 0
+}
+
+// runAdminBoardConvention 은 사람 차례 규약 이관(service.ApplyConvention)이다. recover 처럼 서버 컨테이너 안에서 원장을 직접 연다 -
+// 한 Tx 라 중간에 서면 아무것도 안 바뀌고, 다시 돌려도 바뀌는 것이 0 이다. 쓰기 뒤 열린 카드에 옛 이름 · 담당자 없는 사람 차례가
+// 남으면 1 로 끝난다.
+func (a *App) runAdminBoardConvention(ctx context.Context, args []string, out io.Writer) int {
+	fs := newFlagSet("admin board-convention")
+	dbPath := fs.String("db", "", "원장: SQLite 파일 경로 또는 Postgres 접속 URL(비면 서버와 같은 자리)")
+	dry := fs.Bool("dry-run", false, "바꿀 것만 보이고 쓰지 않는다")
+	restore := fs.Bool("restore", false, "이관 기록(item.convention)으로 되돌린다 - 이관 뒤 다른 쓰기로 바뀐 카드는 건너뛴다")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	st, shown, err := openDB(a.env, a.log, *dbPath, false)
+	if err != nil {
+		fmt.Fprintf(out, "원장을 못 열었다: %s\n", err)
+		return 1
+	}
+	defer st.Close()
+	res, err := service.New(st, a.log).ApplyConvention(ctx, *restore, *dry, "fd admin board-convention")
+	if err != nil {
+		fmt.Fprintf(out, "규약 이관 실패(%s): %s\n", shown, err)
+		return 1
+	}
+	what := "옮겼다"
+	if *restore {
+		what = "되돌렸다"
+	}
+	if *dry {
+		what += "(미리 보기 - 쓰지 않았다)"
+	}
+	fmt.Fprintf(out, "규약 이관 · 열린 카드 %d장을 %s\n", len(res.Changes), what)
+	for _, c := range res.Changes {
+		fmt.Fprintf(out, "  %s/%s  꼬리표 %v → %v  담당자 %q → %q\n", c.Project, c.ItemID, c.LabelsBefore, c.LabelsAfter,
+			c.AssigneeBefore, c.AssigneeAfter)
+	}
+	for _, s := range res.Skipped {
+		fmt.Fprintf(out, "  건너뜀 %s - 닫혔거나 이관 뒤 다른 쓰기가 바꿨다\n", s)
+	}
+	fmt.Fprintf(out, "남은 열린 카드: 옛 이름 %d · 담당자 없는 사람 차례 %d\n", res.Legacy, res.Unassigned)
+	if !*restore && (res.Legacy > 0 || res.Unassigned > 0) {
+		return 1
+	}
 	return 0
 }
 

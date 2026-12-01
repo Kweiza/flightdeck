@@ -305,7 +305,8 @@ func TestFailedUpgradeHintRollsBackTheLedgerItNamed(t *testing.T) {
 	if rc, out := h.runEnv(env, "", "migrate", "--db", a, "--to", itoa(store.SchemaVersion-2)); rc != 0 {
 		t.Fatalf("대상 원장 준비 실패(rc=%d): %s", rc, out)
 	}
-	selfcheckDBAt(t, a, `CREATE TABLE password_reset(x INTEGER)`)
+	// 마지막 증분(022)이 만들 트리거 이름을 먼저 차지해 그 단만 막는다 - 그 앞 단(021)은 커밋된다.
+	selfcheckDBAt(t, a, `CREATE TRIGGER item_human_needs_assignee_insert BEFORE INSERT ON item BEGIN SELECT 1; END`)
 
 	rc, out := h.runEnv(env, "", "migrate", "--db", a)
 	if rc != 1 {
