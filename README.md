@@ -325,25 +325,90 @@ read -rs T; printf '%s\n' "$T" | fd setup --url https://fd.example.internal:7420
 `proxy` only holds **once the direct path is closed**. The container may see the host's proxy and a device that connects straight to
 `:7420` as the same gateway address - while the direct path is open, a plain request gets through the transport gate with one
 `X-Forwarded-Proto: https` line (that request's token or cookie already crossed the network in plain text) and dodges the requester
-share of the attempt limits with `X-Forwarded-For`. So bind the publish to the host's loopback, trust only the one address you
-measured, and check from another device that the direct path is closed. Run the direct check on a device other than the server host.
-Set `h` to the server host's own name or address (not the proxy address), e.g. `h=fd-host.example.internal`. No token is sent:
+share of the attempt limits with `X-Forwarded-For`. So the order is: here in step 1, point the proxy's target at loopback and bind the
+publish to the host's loopback, closing the direct path → step 2 (the owner account) → measure the trusted address → turn `proxy` on,
+restart and check → step 3. The second way of measuring the trusted address uses a screen login, so turning `proxy` on comes after
+step 2.
+
+First set up the proxy. Change the proxy's target (the server address the proxy connects to) to `127.0.0.1:7420` - the same loopback
+address and port as the `FD_PUBLISH_ADDR` you will write into the selection file below. Then check that the proxy drops the
+`X-Forwarded-For` coming in from devices and overwrites it with the real connecting address - if it passes it along, a requester
+address made up by a device still reaches the server even with the direct path closed. **If you do not know that it overwrites,
+stop** - check the proxy's configuration first.
+
+On the server host, measure the current publish:
+
+```bash
+( set -eu
+  pa=$(docker port flightdeck 7420/tcp)
+  printf 'publish: %s\n' "$pa"
+  if printf '%s\n' "$pa" | grep -Evq '^(127\.0\.0\.1|\[::1\]):'; then echo '1: the publish is open beyond loopback - before binding, go on to the direct control below. After restarting with the bind, stop: remove FD_PUBLISH_ADDR from the shell (an empty value too), fix the line in the selection file and restart' >&2; exit 1; fi
+  echo '1: the publish is loopback only'
+)
+```
+
+If it says `1: the publish is loopback only`, the direct path is already closed in this deployment - skip the control below. Do not
+reopen the port to run it. If the publish is open beyond loopback, check the direct path as a control before the change. Run the
+direct check on a device other than the server host. Set `h` to the server host's own name or address (not the proxy address), e.g.
+`h=fd-host.example.internal`. No token is sent, and it does not go through the environment's proxy or `~/.curlrc`:
 
 ```bash
 ( set -u
   : "${h:?set h to the name or address of the server host itself}"
-  c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'X-Forwarded-Proto: https' "http://$h:7420/api/v1/whoami"); e=$?
+  c=$(curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'X-Forwarded-Proto: https' "http://$h:7420/api/v1/whoami"); e=$?
   echo "direct: curl $e · HTTP $c"
-  if [ "$e" = 7 ] || [ "$c" = 403 ]; then echo 'the direct path is closed (connection refused or 403)'; else echo 'the direct path is not closed (401 means a direct plain request got through the gate) - stop' >&2; exit 1; fi
+  if [ "$e" = 7 ]; then echo 'the direct path is closed (connection refused)'
+  elif [ "$e" = 0 ] && [ "$c" = 403 ]; then echo 'the direct path is closed (403 - it reached the server, but the transport gate refused it as outside the trusted address)'
+  elif [ "$e" = 0 ] && [ "$c" = 401 ]; then echo 'a direct plain request got through the transport gate (401) - right as the control before binding, stop after binding' >&2; exit 1
+  elif [ "$e" = 28 ]; then echo 'timed out (curl 28) - cannot tell a block from a slow network: judge by the publish check (docker port) on the server host - stop' >&2; exit 1
+  else echo 'could not measure the direct path - stop' >&2; exit 1; fi
 )
 ```
 
 **Run it once before the change** - it should then stop with `HTTP 401` (the control: that address reaches the server directly). If
 it is not 401, `h` is not the server host - fix it and measure again.
 
-The trusted address (`FD_TRUSTED_PROXY`) is **the one address you measured**, not a range (`/32` for IPv4). Measure it two ways and
-compare. Measure both **before** turning `FD_TLS` on - once it is on, the approval screen shows the device address the proxy passed
-along. The second way uses a screen login, so turn it on after step 2 (the owner account).
+Then, while writes are paused, write one line into the selection file: `FD_PUBLISH_ADDR=127.0.0.1:7420` (the same loopback address
+and port as the proxy's target). Do not put `FD_PUBLISH_ADDR` in the shell - compose reads the shell value before the selection file,
+and an empty value falls back to the default (every interface), silently undoing the loopback bind (`fdc` and `/fd-update` stop when
+the shell has it, even empty). Then restart - this block measures the publish address (`host_ip`) of the rendered configuration
+before starting, and does not start unless it is loopback:
+
+```bash
+(
+  fdwhere || exit 1
+  cd "$w" || exit 1
+  hi=$(fdc -p "$p" config | sed -n 's/^ *host_ip: *//p')
+  printf 'rendered publish address: %s\n' "${hi:-(none - every interface)}"
+  case "$hi" in 127.0.0.1|::1) ;; *) echo '1: stop - the rendered publish is not loopback: fix the FD_PUBLISH_ADDR line in the selection file, remove the shell value (an empty one too) and run it again' >&2; exit 1 ;; esac
+  fdc -p "$p" up -d --build
+)
+```
+
+After it is up, run the publish check above again and look for `1: the publish is loopback only`, then run the direct check above
+again from another device and look for `the direct path is closed`. **On 401, stop** - a direct plain request got through the gate
+(the publish is open beyond loopback).
+
+For the server to listen with TLS itself use `FD_TLS=files` (`FD_TLS_CERT` and `FD_TLS_KEY` are paths inside the container, so they
+need their own mount): after that restart the plain address no longer answers, so drain each device's outbox first (`fd status` and
+`fd doctor` of step 5) and move the addresses after the restart. Where the direct path cannot be closed for sure (the proxy runs on
+another host, so the publish cannot be bound to loopback), `files` is the safer choice. A server started outside a container with
+`fd serve --addr 127.0.0.1:7420` is plain loopback and skips this step.
+
+**2. The owner account.** A ledger brought up from an older version already has the admin `owner` (no password). On the server host,
+issue a login code once:
+
+```bash
+docker exec flightdeck fd admin recover owner
+```
+
+On a fresh empty ledger, `fd admin bootstrap --login <name>` on the server host creates the first admin and issues the code (it uses
+this machine's shared token and works only while there are no admins). Either way, enter that code (once, one hour) at
+`<server address>/login` in a browser, then on `/admin` issue a password reset link for your own account, open it and set a password.
+
+**After step 2 - turning `proxy` on (when step 1 chose the proxy deployment).** The trusted address (`FD_TRUSTED_PROXY`) is **the
+one address you measured**, not a range (`/32` for IPv4, `/128` for IPv6). Measure it two ways and compare. Measure both **before**
+turning `FD_TLS` on - once it is on, the approval screen shows the device address the proxy passed along.
 
 - On the server host, the gateway of the container's network:
 
@@ -358,43 +423,12 @@ along. The second way uses a screen login, so turn it on after step 2 (the owner
 If the two match, that is the address. If they differ, the approval screen's value is the address the server actually saw - use
 that one alone and do not widen to a range that covers both.
 
-Then, while writes are paused, write three lines into the selection file: `FD_TLS=proxy`, `FD_TRUSTED_PROXY=<measured address>/32`,
-`FD_PUBLISH_ADDR=127.0.0.1:7420` (the loopback address and port the proxy connects to - the same as the proxy's target). Do not put
-`FD_PUBLISH_ADDR` in the shell - compose reads the shell value before the selection file, and an empty value falls back to the
-default (every interface), silently undoing the loopback bind (`fdc` and `/fd-update` stop when the shell has it, even empty). Then restart and measure the actual publish:
-
-```bash
-(fdwhere && cd "$w" && fdc -p "$p" up -d --build)
-```
-
-```bash
-( set -eu
-  pa=$(docker port flightdeck 7420/tcp)
-  printf 'publish: %s\n' "$pa"
-  if printf '%s\n' "$pa" | grep -Evq '^(127\.0\.0\.1|\[::1\]):'; then echo '1: stop - the publish is open beyond loopback: remove FD_PUBLISH_ADDR from the shell (an empty value too), fix the line in the selection file and restart' >&2; exit 1; fi
-  echo '1: the publish is loopback only'
-)
-```
-
-If `fd whoami` on each device still answers, the trusted address is right - a 403 `transport_refused` means the trusted address or
-the proxy's header overwrite needs fixing. Then run the direct check above again from another device and look for
-`the direct path is closed`. **On 401, stop** - a direct plain request got through the gate (the publish is open beyond loopback, or
-the trusted address also covers direct connections). For the server to listen with TLS itself use `FD_TLS=files`
-(`FD_TLS_CERT` and `FD_TLS_KEY` are paths inside the container, so they need their own mount): after that restart the plain address no
-longer answers, so drain each device's outbox first (`fd status` and `fd doctor` of step 5) and move the addresses after the restart.
-Where the direct path cannot be closed for sure (the proxy runs on another host, so the publish cannot be bound to loopback), `files`
-is the safer choice. A server started outside a container with `fd serve --addr 127.0.0.1:7420` is plain loopback and skips this step.
-
-**2. The owner account.** A ledger brought up from an older version already has the admin `owner` (no password). On the server host,
-issue a login code once:
-
-```bash
-docker exec flightdeck fd admin recover owner
-```
-
-On a fresh empty ledger, `fd admin bootstrap --login <name>` on the server host creates the first admin and issues the code (it uses
-this machine's shared token and works only while there are no admins). Either way, enter that code (once, one hour) at
-`<server address>/login` in a browser, then on `/admin` issue a password reset link for your own account, open it and set a password.
+Then, while writes are paused, add two lines to the selection file: `FD_TLS=proxy` and `FD_TRUSTED_PROXY=<measured address>/32`
+(`/128` for IPv6). Restart with the start block of step 1 (it does not start unless the rendered publish is loopback) and look for
+`1: the publish is loopback only` from the publish check. If `fd whoami` on each device still answers, the trusted address is right -
+a 403 `transport_refused` means the trusted address or the proxy's header overwrite needs fixing. Then run the direct check again from
+another device and look for `the direct path is closed`. **On 401, stop** - a direct plain request got through the gate (the publish
+is open beyond loopback, or the trusted address also covers direct connections). Then go on to step 3.
 
 **3. A device token on each device (the server host included).** **First remove `FD_TOKEN` from the client environment.** If your
 shell profile or the env of the Claude Code settings carries `FD_TOKEN`, take it out and open a new terminal (also close a shell where
@@ -685,11 +719,13 @@ fdwhere() {
   repository mounts (`FD_REPOS` …) come from the shell as before (`fdrepos`). Shell values win over the selection file, and
   with it the directory's `.env` is not read.
 - The first line of `fdc` is the same gate as the start step of `fd setup` and `fd-update` (the same text, in Korean). In
-  either of two cases it prints what to do and does not call compose: a file is left at the selection file's old place (see
-  the star note below), or the shell gives `FD_PG_INSTANCE` or `FD_PG_DATABASE` (even empty). Those two decide which ledger
+  any of three cases it prints what to do and does not call compose: a file is left at the selection file's old place (see
+  the star note below), the shell gives `FD_PG_INSTANCE` or `FD_PG_DATABASE` (even empty), or the shell gives
+  `FD_PUBLISH_ADDR` (even empty). The first two decide which ledger
   (volume, database) it is, and shell values win over the selection file: moving with values given in one shell and
   carrying on in a new shell without them would pick another volume (an empty ledger). So they live only in the selection
-  file (setup step 4). The gate is followed by `|| return`, not `&&`, and the body ends in the one compose line - zsh does
+  file (setup step 4). An empty shell `FD_PUBLISH_ADDR` falls back to the default (every interface) and silently undoes the
+  selection file's loopback bind - so it too lives only in the selection file (step 1 of "Moving to the accounts stage"). The gate is followed by `|| return`, not `&&`, and the body ends in the one compose line - zsh does
   not stop the `set -e` block that called a function whose body ends in `if … fi && …` when that function fails (bash does).
 - `fdrepos` and `fdwhere` read only while the server runs. They first clear this shell's values (`FD_REPOS` …, `p`, `w`), and
   when they cannot read (the server is down) they fail and leave them empty: the next block never inherits values read
