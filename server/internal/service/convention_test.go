@@ -25,12 +25,83 @@ func TestPlanConvention(t *testing.T) {
 		{"두 철자는 하나로", []string{"status:owner", judge.StatusHuman}, "bob", []string{judge.StatusHuman}, "bob", true},
 		{"새 이름 · 담당자 없음도 채운다", []string{judge.StatusHuman}, "", []string{judge.StatusHuman}, "owner", true},
 		{"바꿀 것 없음", []string{"m", judge.StatusHuman}, "bob", []string{"m", judge.StatusHuman}, "bob", false},
+		{"사람 상태가 아닌 중복은 그대로", []string{"m", "m", "status:owner"}, "bob", []string{"m", "m", judge.StatusHuman}, "bob", true},
+		{"사람 상태 없는 카드의 중복도 그대로", []string{"m", "m"}, "", []string{"m", "m"}, "", false},
 	}
 	for _, c := range cases {
-		l, a, ch := PlanConvention(c.labels, c.assignee, "owner")
-		if !slices.Equal(l, c.wantLabels) || a != c.wantAssignee || ch != c.wantChanged {
-			t.Errorf("%s: %v / %q / %v", c.name, l, a, ch)
+		l, a, ch, err := PlanConvention(c.labels, c.assignee, "owner")
+		if err != nil || !slices.Equal(l, c.wantLabels) || a != c.wantAssignee || ch != c.wantChanged {
+			t.Errorf("%s: %v / %q / %v / %v", c.name, l, a, ch, err)
 		}
+	}
+	// 서로 다른 사람 상태가 둘이면(옛 · 새 철자를 섞어도) 거절이다 - 어느 것을 남길지 이관이 정할 수 없다.
+	for _, labels := range [][]string{{"status:owner", "status:owner-done"}, {judge.StatusHuman, "status:owner-ask"}, {"status:owner", judge.StatusHuman, judge.StatusHumanDone}} {
+		var hc *judge.HumanConflictError
+		if _, _, _, err := PlanConvention(labels, "", "owner"); !errors.As(err, &hc) || len(hc.States) != 2 {
+			t.Errorf("%v: err = %v, want 사람 상태 둘의 거절", labels, err)
+		}
+	}
+}
+
+// TestApplyConventionRefusesTwoHumanStates 는 사람 상태가 둘인 열린 옛 카드가 하나라도 있으면 이관이 그 카드의 좌표를 내며 거절되고,
+// 다른 카드도 안 바뀌는지 잰다(미리 보기도 같은 거절).
+func TestApplyConventionRefusesTwoHumanStates(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, true)
+			rawExec(t, f.st,
+				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+				 ('p', 'a', 't', 'b', '[]', '["status:owner-done"]', 'open', '2026-01-01T00:00:00.000000Z'),
+				 ('p', 'both', 't', 'b', '[]', '["status:owner","status:owner-done"]', 'open', '2026-01-01T00:00:00.000000Z')`)
+			for _, dry := range []bool{true, false} {
+				_, err := f.s.ApplyConvention(context.Background(), false, dry, "시험")
+				var refused *ConventionRefusedError
+				if !errors.As(err, &refused) || !slices.Equal(refused.Cards, []string{"p/both [status:human status:human-done]"}) {
+					t.Fatalf("dry=%v: err = %v, want 좌표를 낸 거절", dry, err)
+				}
+			}
+			if it := f.item(t, "a"); !slices.Equal(it.Labels, []string{"status:owner-done"}) {
+				t.Errorf("거절됐는데 다른 카드가 바뀌었다: %v", it.Labels)
+			}
+			if got := f.events(t, store.EventItemConvention); got != 0 {
+				t.Errorf("기록 %d 건", got)
+			}
+		})
+	}
+}
+
+// TestApplyConventionRollsBackOnResidualViolation 은 계정 없는 원장에 담당자 없는 새 이름 사람 차례(022 이전에 들어온 행)와 옮길 수
+// 있는 옛 카드가 함께 있으면, 이관이 옛 카드만 옮긴 채 커밋하지 않고 잔여 위반으로 전부 되감는지 잰다.
+func TestApplyConventionRollsBackOnResidualViolation(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, false)
+			drop := `DROP TRIGGER item_human_needs_assignee_insert`
+			if e.name == "postgres" {
+				drop += ` ON item`
+			}
+			// 022 이전에 들어온 행을 흉내 낸다 - 트리거가 생기기 전의 행이다.
+			rawExec(t, f.st, drop,
+				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+				 ('p', 'h', 't', 'b', '[]', '["status:human"]', 'open', '2026-01-01T00:00:00.000000Z'),
+				 ('p', 'd', 't', 'b', '[]', '["status:owner-done"]', 'open', '2026-01-01T00:00:00.000000Z')`)
+			res, err := f.s.ApplyConvention(context.Background(), false, false, "시험")
+			var refused *ConventionRefusedError
+			if !errors.As(err, &refused) {
+				t.Fatalf("err = %v (%+v), want 잔여 위반 거절", err, res)
+			}
+			if it := f.item(t, "d"); !slices.Equal(it.Labels, []string{"status:owner-done"}) {
+				t.Errorf("되감겨야 하는데 옛 카드가 바뀌었다: %v", it.Labels)
+			}
+			if got := f.events(t, store.EventItemConvention); got != 0 {
+				t.Errorf("기록 %d 건", got)
+			}
+			// 미리 보기는 거절 없이 남은 수를 보인다
+			res, err = f.s.ApplyConvention(context.Background(), false, true, "시험")
+			if err != nil || res.Unassigned != 1 || len(res.Changes) != 1 {
+				t.Errorf("미리 보기 = %+v, %v", res, err)
+			}
+		})
 	}
 }
 

@@ -87,6 +87,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 
     board/install.sh             # plist 를 쓰고 다시 올린 뒤 /healthz 200 이면 BOARD_READY 한 줄
     board/install.sh --print     # 쓸 plist 만 보기
+    board/install.sh --check     # 다시 올리지 않고 떠 있는 보드의 /healthz 만 잰다(BOARD_READY)
     board/install.sh --uninstall
 
 - 라벨 `com.<사용자>.flightdeck-board`, KeepAlive, 로그 `~/Library/Logs/flightdeck-board.log`.
@@ -194,7 +195,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 `board.py` 의 `LEGACY_HUMAN`, 서버 `judge.LegacyHumanStatus` - Go 시험이 두 표를 맞댄다). 쓰는 쪽(보드 · 훅 · 스킬)은 새 이름만
 낸다. 서버도 옛 이름 쓰기를 새 이름으로 바꿔 적고, 사람 상태는 한 카드에 하나만 남긴다. 남은 열린 옛 카드는 `fd admin board-convention`
 (서버 컨테이너 안, `--dry-run` 으로 먼저 보고 `--restore` 로 되돌린다)이 옮긴다. 옛 이름 읽기는 그 이관 한 달 뒤 뺀다.
-**플러그인을 올리면 보드도 다시 설치한다**(`board/install.sh`, `fd-update` 스킬의 한 단계): 보드는 설치한 판 자리의 `board.py`
+**플러그인을 올리면 보드도 다시 설치한다 - 서버 컨테이너보다 먼저**(`board/install.sh`, `fd-update` 스킬의 갱신 사슬 첫 줄, 올린 뒤 `install.sh --check` 로 다시 잰다): 새 보드는 옛 이름도 읽으니 옛 서버 곁에서 돌아도 되고, 새 서버가 새 이름을 쓰기 전에 깔려 있어야 한다. 보드는 설치한 판 자리의 `board.py`
 로 계속 돌아, 옛 보드는 새 이름 카드를 「대기」에 두고 수신함에서 놓친다. 새 보드는 `/healthz` 에 `"convention": "human"` 을 내고, `install.sh` 는 떠 있는 보드가 그것을 안 내면 `BOARD_READY` 대신 `BOARD_INSTALL_FAILED` 로 선다.
 착륙하면 `fd pick <단위>` 뒤 `fd finish <단위> -outcome done -title ... -body -` 로 닫고 본문에 `커밋: <sha>` 줄을 넣는다.
 버릴 때는 `-outcome dropped -close-reason "<까닭>"`. MCP 로는 같은 일을 `add(labels)` · `label(add, rm)` · `pick` · `finish` 로 한다.

@@ -102,20 +102,38 @@ func (s *Service) Assign(ctx context.Context, in AssignInput) (AssignResult, err
 	return res, nil
 }
 
-// AuthorizeAssign 은 멱등 재생 전에 그 assign 을 **지금** 주체로 해도 되는가다 - 처음 처리와 같은 판정(CanAssign)이다. 아무것도
-// 쓰지 않는다. 항목이 없으면 그 없음을 그대로 낸다.
-func (s *Service) AuthorizeAssign(ctx context.Context, project, itemID string) error {
-	p := principalOf(ctx)
-	owner, err := s.st.OwnerAccount(ctx)
-	if err != nil {
-		return err
-	}
-	it, err := s.st.GetItem(ctx, strings.TrimSpace(project), strings.TrimSpace(itemID))
-	if err != nil {
-		return err
-	}
-	if v := CanAssign(p, owner, it.Assignee); !v.OK {
-		return &AssignForbiddenError{Reason: v.Reason}
-	}
-	return nil
+// AuthorizeAssign 은 멱등 재생 전에 저장된 assign 성공을 **지금** 주체에게 내줘도 되는가다 - 처음 처리의 판정(CanAssign)을 그 처리가
+// 본 담당자로 다시 잰다. 아무것도 쓰지 않는다. 항목이 없으면 그 없음을 그대로 낸다.
+//
+// ★ 판정에 넣는 「지금 담당자」는 원장의 지금 값이 아니라 저장된 응답의 before(처음 처리가 본 담당자의 로그인)다. 넘기기가
+// 커밋되면 담당자가 바뀌어 지금 값으로는 넘긴 사람 자신의 재시도가 403 이 되고, 반대로 그 뒤 카드를 받은 사람은 자기가 안 한
+// 넘기기의 성공을 받는다. 주체는 쓰기 Tx 안에서 다시 읽는다(RequireActor - 꺼짐 · 철회 · 강등이 반영된 값, Assign 과 같은 규율).
+func (s *Service) AuthorizeAssign(ctx context.Context, project, itemID, before string) error {
+	return s.st.Tx(ctx, func(t *store.Tx) error {
+		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
+		if err != nil {
+			return err
+		}
+		if _, err := t.GetItem(strings.TrimSpace(project), strings.TrimSpace(itemID)); err != nil {
+			return err
+		}
+		owner, err := t.OwnerAccount()
+		if err != nil {
+			return err
+		}
+		cur := ""
+		if before != "" && now.AccountID != "" {
+			me, err := t.AccountByID(now.AccountID)
+			if err != nil {
+				return err
+			}
+			if me.Login == before {
+				cur = now.AccountID
+			}
+		}
+		if v := CanAssign(now, owner, cur); !v.OK {
+			return &AssignForbiddenError{Reason: v.Reason}
+		}
+		return nil
+	})
 }

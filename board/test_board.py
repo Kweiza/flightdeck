@@ -738,6 +738,41 @@ class InstallReady(unittest.TestCase):
                 self.assertNotIn("떠 있는지", err, fd_error)
 
 
+    @unittest.skipUnless(sys.platform == "darwin", "install.sh 는 macOS 만 돈다(launchd)")
+    def test_check_mode_judges_without_reinstalling(self):
+        """--check 는 plist · 접근 설정을 쓰지 않고 launchd 를 안 부른 채 떠 있는 보드의 /healthz 만 같은 판정으로 잰다 - fd-update 가
+        컨테이너를 올린 뒤 부른다(보드는 컨테이너보다 먼저 다시 설치한다). 대역 launchctl · plutil · curl · lsof 를 PATH 앞에 둔다."""
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            bin_ = os.path.join(d, "bin")
+            os.mkdir(bin_)
+            calls = os.path.join(d, "calls")
+            fakes = {
+                "launchctl": 'echo "launchctl $*" >> "$CALLS"',
+                "plutil": 'echo "plutil $*" >> "$CALLS"',
+                "tailscale": "exit 1",
+                "curl": "printf '%s\\n200' \"$FAKE_HZ\"",
+                "lsof": "printf 'COMMAND PID USER FD TYPE DEVICE SIZE NODE NAME\\npy 1 u 3u IPv4 0 0t0 TCP 127.0.0.1:%s (LISTEN)\\n' \"${3#-iTCP:}\"",
+            }
+            for name, body in fakes.items():
+                path = os.path.join(bin_, name)
+                with open(path, "w") as f:
+                    f.write("#!/bin/sh\n" + body + "\n")
+                os.chmod(path, 0o755)
+            env = {"PATH": bin_ + ":/usr/bin:/bin:/usr/sbin:/sbin", "HOME": d, "CALLS": calls, "BOARD_PYTHON": sys.executable,
+                   "FAKE_HZ": json.dumps({"ok": True, "fd": True, "convention": "human", "fd_principal": "device", "fd_auth_mode": "accounts"})}
+            p = subprocess.run(["bash", os.path.join(HERE, "install.sh"), "--check"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertTrue(p.stdout.strip().startswith("BOARD_READY "), p.stdout)
+            self.assertFalse(os.path.exists(calls), open(calls).read() if os.path.exists(calls) else "")
+            self.assertFalse(os.path.exists(os.path.join(d, "Library", "LaunchAgents")), "plist 를 썼다")
+            self.assertFalse(os.path.exists(os.path.join(d, ".config")), "접근 설정을 썼다")
+            env["FAKE_HZ"] = json.dumps({"ok": True, "fd": True, "fd_principal": "device", "fd_auth_mode": "accounts"})
+            p = subprocess.run(["bash", os.path.join(HERE, "install.sh"), "--check"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn("꼬리표 규약 human", p.stderr)
+
+
 class Access(unittest.TestCase):
     def deny(self, path, method="GET", local=False, auth=AUTH, **h):
         return B.access_denied({k.replace("_", "-"): v for k, v in h.items()}, path, method, local, auth)

@@ -80,6 +80,46 @@ func TestMigration022FillsHumanItems(t *testing.T) {
 	}
 }
 
+// TestMigration022FillsWithTheBootstrapOwner 는 'owner' 행이 없는 원장(첫 관리자를 부트스트랩으로 만든 원장)에서 채움이 서버의
+// 소유자 판정(ownerAccount)과 같은 계정 - 커밋된 첫 부트스트랩 기록의 계정 - 을 쓰는지 두 엔진에서 잰다. 커밋 표시가 없거나
+// 계정 행이 없거나 JSON 이 아닌 기록은 건너뛴다.
+func TestMigration022FillsWithTheBootstrapOwner(t *testing.T) {
+	ctx := context.Background()
+	for _, eng := range []string{"sqlite", "postgres"} {
+		t.Run(eng, func(t *testing.T) {
+			path, s := ledgerAtVersion(t, eng, 21)
+			assigneeSeed(t, s, false)
+			for _, q := range []string{
+				`INSERT INTO account(id, login, display_name, role, created_at) VALUES
+				 ('boot', 'boot', 'boot', 'admin', ` + assigneeAt + `), ('late', 'late', 'late', 'admin', ` + assigneeAt + `)`,
+				`INSERT INTO event(at, kind, payload) VALUES
+				 (` + assigneeAt + `, 'account.bootstrap', 'not json'),
+				 (` + assigneeAt + `, 'account.bootstrap', '["x"]'),
+				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"late","tx":"rolled_back"}'),
+				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"gone","tx":"committed"}'),
+				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"boot","tx":"committed"}'),
+				 (` + assigneeAt + `, 'account.bootstrap', '{"account_id":"late","tx":"committed"}')`,
+				`INSERT INTO item(project, id, title, body, paths, labels, state, created_at) VALUES
+				 ('p', 'h', 't', 'b', '[]', '["status:human"]', 'done', ` + assigneeAt + `)`,
+			} {
+				if _, err := s.db.ExecContext(ctx, q); err != nil {
+					t.Fatalf("%v\n%s", err, q)
+				}
+			}
+			want, err := s.OwnerAccount(ctx)
+			if err != nil || want != "boot" {
+				t.Fatalf("서버 판정 = %q, %v", want, err)
+			}
+			if err := raiseLedger(t, path, 22, nil); err != nil {
+				t.Fatalf("21→22: %v", err)
+			}
+			if got := scanStrings(t, s, `SELECT COALESCE(assignee, '-') FROM item WHERE id = 'h'`); !slices.Equal(got, []string{want}) {
+				t.Fatalf("채운 담당자 = %v, want %s", got, want)
+			}
+		})
+	}
+}
+
 // TestItemHumanNeedsAssigneeTrigger 는 V3 의 마지막 방어(스키마 트리거)를 두 엔진에서 잰다: 서비스를 안 지나는 직접 INSERT ·
 // 꼬리표만 바꾸는 UPDATE · 담당자만 비우는 UPDATE 가 모두 거절되고, 비슷한 글자는 지나간다. JSON 이스케이프로 적은 같은 글자도
 // 사람 차례다(글자 비교가 아니라 배열 원소 판정).
@@ -90,13 +130,15 @@ func TestItemHumanNeedsAssigneeTrigger(t *testing.T) {
 		if err := insertItemRaw(s, "a", `["status:human"]`, "open", ""); err == nil {
 			t.Error("담당자 없는 사람 차례 INSERT 가 지나갔다")
 		}
-		if err := insertItemRaw(s, "e", `["status:human"]`, "open", ""); err == nil {
+		if err := insertItemRaw(s, "e", `["status:\u0068uman"]`, "open", ""); err == nil {
 			t.Error("이스케이프로 적은 사람 차례 INSERT 가 지나갔다")
 		}
 		if err := insertItemRaw(s, "c", `["status:human"]`, "done", ""); err == nil {
 			t.Error("닫힌 항목이라고 담당자 없는 사람 차례가 지나갔다")
 		}
-		for i, l := range []string{`["status:human-done"]`, `["status:humane"]`, `["x\"status:human"]`, `["status:owner"]`, `[]`} {
+		// 배열이 아닌 JSON(객체 · 최상위 문자열)은 원소가 없다 - 두 엔진이 같은 판정을 쓴다
+		for i, l := range []string{`["status:human-done"]`, `["status:humane"]`, `["x\"status:human"]`, `["status:owner"]`, `[]`,
+			`{"a":"status:human"}`, `"status:human"`} {
 			if err := insertItemRaw(s, "ok"+string(rune('0'+i)), l, "open", ""); err != nil {
 				t.Errorf("%s 가 거절됐다: %v", l, err)
 			}

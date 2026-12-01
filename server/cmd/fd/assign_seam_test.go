@@ -55,3 +55,20 @@ func TestAssignSeam(t *testing.T) {
 		t.Fatalf("로그인 빠짐 rc=%d:\n%s", code, out)
 	}
 }
+
+// TestAssignFailureSplitsCodelessNotFound 는 fd assign 의 실패 한 줄이 코드 없는 404(옛 판 · 앞단의 평문 404)를 서버 판 안내로,
+// 구조화된 없음(항목 · 계정)을 「없다」로 가르는지 잰다. 서버 본문(Message)은 싣지 않는다.
+func TestAssignFailureSplitsCodelessNotFound(t *testing.T) {
+	for _, c := range []struct {
+		err  *APIError
+		want string
+	}{
+		{&APIError{Status: 404, Message: "404 page not found"}, "404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다(fd doctor 로 서버 판을 본다)"},
+		{&APIError{Status: 404, Code: "not_found", Message: "m"}, "404 not_found - 그 항목이나 로그인 이름이 없다"},
+		{&APIError{Status: 404, Code: "no_route"}, "서버가 이 판보다 낮다 - assign 이 없다(/fd-update 로 서버를 올려라)"},
+	} {
+		if got := assignFailure(c.err); got != c.want {
+			t.Errorf("assignFailure(%+v) = %q, want %q", *c.err, got, c.want)
+		}
+	}
+}

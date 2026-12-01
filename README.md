@@ -825,8 +825,13 @@ you can go back to SQLite, carrying along what was written in Postgres ("Going b
 **The ledger must be at the import version (22).** The import only takes versions whose tables and columns match the last
 SQLite version (22) - 20 added the account tables and actor columns to 19 and attributed the old rows to an owner account, and
 21 added one table (`password_reset`) to 20, and 22 added the assignee and dispatching-session columns to items and filled the
-assignee of open human-turn items (all three do more than add an index, so the range is one version). An older ledger is
+assignee of human-turn items (all three do more than add an index, so the range is one version). An older ledger is
 raised first on this version's default path: that is step 3 (step 3 always raises it to 22).
+
+**Before moving, run `fd admin board-convention --dry-run` against the source and check that the last line shows 0 human
+turns without an assignee.** The Postgres ledger's trigger (a human turn must have an assignee) refuses such rows on INSERT
+and the import stops. If it is not 0, there is no account to assign: create the first admin with `fd admin bootstrap`, run
+`fd admin board-convention`, and check again.
 
 **Step 0 is setup, step 1 reads values into this shell, steps 2-8 are one block.** Step 0 is setup steps 1-5 of "Running on
 Postgres" (volumes, places, pgpass, switched-off selection file, shell functions): do not switch it on or start it. Step 1

@@ -97,9 +97,13 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 	}
 
 	var before, after []string
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	pr, err := s.probeWriter(ctx, in.SessionID)
+	if err != nil {
+		return res, err
+	}
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 주체 · 세션을 이 잠금 안에서 다시 잰다(labelwrite.go 의 requireWriter) - 아무것도 읽거나 쓰기 전이다.
-		w, werr := s.requireWriter(ctx, t, in.SessionID)
+		w, werr := s.requireWriter(ctx, t, pr)
 		if werr != nil {
 			return werr
 		}

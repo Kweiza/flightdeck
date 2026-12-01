@@ -93,6 +93,7 @@ The board is **a host process, not inside the container**, the images and logs w
 
     board/install.sh             # write the plist, reload, print one BOARD_READY line once /healthz is 200
     board/install.sh --print     # only print the plist
+    board/install.sh --check     # judge the running board's /healthz without reinstalling (BOARD_READY)
     board/install.sh --uninstall
 
 - Label `com.<user>.flightdeck-board`, KeepAlive, log `~/Library/Logs/flightdeck-board.log`. The plist points at the
@@ -199,7 +200,7 @@ ledger with no account at all gets 409 `no_assignee_account` (retry after `fd ad
 (`LEGACY_HUMAN` in `board.py`, `judge.LegacyHumanStatus` on the server - a Go test compares the two tables). Writers (board · hooks · skills) emit
 only the new names. The server also rewrites an old-name write to the new name and keeps one human state per card. Remaining open old cards are moved
 by `fd admin board-convention` (inside the server container; look first with `--dry-run`, undo with `--restore`). Reading old names goes away a month after that move.
-**Reinstall the board after a plugin update** (`board/install.sh`, one step of the `fd-update` skill): the board keeps running the `board.py` of the release
+**Reinstall the board after a plugin update - before the server container** (`board/install.sh`, the first line of the `fd-update` update chain, measured again after the up with `install.sh --check`): a new board also reads the old names, so it can run beside the old server, and it has to be in place before the new server writes the new names. The board keeps running the `board.py` of the release
 directory it was installed from, and an old board leaves new-name cards in Waiting and misses them in the inbox. A new board reports `"convention": "human"` on `/healthz`, and `install.sh` stops with `BOARD_INSTALL_FAILED` instead of `BOARD_READY` when the running board does not.
 
 ### Worker card hooks (installed by the plugin)

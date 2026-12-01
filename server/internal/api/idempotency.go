@@ -244,15 +244,35 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //   - 401 · 403: 안 남긴다 — 인가 거절은 아무것도 쓰지 않은 응답이고(service.CanActOnSession · 관리자 판정), 그 판정의 축(토큰 철회 ·
 //     역할 · 계정 끄기)은 바뀐다. 남기면 역할을 받은 뒤의 같은 키 재시도에 옛 거절이 나가고, 거절된 쓰기 하나가 원장의 멱등 표에
 //     행을 남긴다(「403 에 원장 변화 0」이 깨진다).
+//   - 「아직 준비 안 됨」 거절(notReadyCodes - 계정이 없어 담당자를 못 정한 409 등): 안 남긴다 — 아무것도 쓰지 않은 거절이고, 원장
+//     밖의 한 동작(`fd admin bootstrap`)으로 풀린다. 남기면 부트스트랩 뒤 같은 키의 재시도(훅의 고정 키)가 옛 409 를 재생한다.
 //   - 그 밖(2xx · 다른 4xx): 남긴다.
-func KeepIdemResponse(status int) bool {
+//
+// code 는 오류 응답 본문의 code 다(RecordedErrorCode, 오류 본문이 아니면 빈 글).
+func KeepIdemResponse(status int, code string) bool {
 	switch {
 	case status >= http.StatusInternalServerError:
 		return false
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return false
+	case status >= http.StatusBadRequest && notReadyCodes[code]:
+		return false
 	}
 	return true
+}
+
+// notReadyCodes 는 「아직 준비 안 됨」 거절의 코드다 - 원장이 그 쓰기를 받을 준비(첫 관리자 등)가 되면 같은 요청이 선다.
+var notReadyCodes = map[string]bool{
+	service.CodeNoAssigneeAccount: true,
+}
+
+// RecordedErrorCode 는 응답 본문이 오류 본문(ErrorBody)이면 그 code, 아니면 빈 글이다. 순수 함수다.
+func RecordedErrorCode(body []byte) string {
+	var b ErrorBody
+	if json.Unmarshal(body, &b) != nil {
+		return ""
+	}
+	return b.Error.Code
 }
 
 // ReplaySessionWrite 는 멱등 재생 전에 다시 잴 세션 몫의 쓰기다. 순수 함수다. 세션을 부르지 않는 요청이면 거짓이다.
@@ -298,7 +318,7 @@ type idemEntry struct {
 	status int
 	body   []byte
 	ctype  string
-	cached bool // KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403)은 저장하지 않는다
+	cached bool // KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403 · 준비 안 됨)은 저장하지 않는다
 }
 
 // idemStore 는 키 → 결과 표다. **두 층이다.**
@@ -434,13 +454,13 @@ func (s *idemStore) begin(ctx context.Context, key, fingerprint string, persist 
 
 // finish 는 처리 결과를 저장하고 대기자를 깨운다.
 //
-// KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403)은 어느 층에도 저장하지 않는다 — 사유는 그 함수에 있다.
+// KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403 · 준비 안 됨)은 어느 층에도 저장하지 않는다 — 사유는 그 함수에 있다.
 func (s *idemStore) finish(ctx context.Context, key string, e *idemEntry,
 	status int, ctype string, body []byte, persist bool) {
 
 	s.mu.Lock()
 	e.status, e.ctype, e.body = status, ctype, body
-	e.cached = KeepIdemResponse(status)
+	e.cached = KeepIdemResponse(status, RecordedErrorCode(body))
 	if !e.cached {
 		delete(s.entries, key) // 일시 장애 · 인가 거절은 다시 판정해야 한다
 	}

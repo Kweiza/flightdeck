@@ -3,6 +3,8 @@
 #
 #   board/install.sh            plist 를 쓰고 bootout → bootstrap, /healthz 가 200 이면 BOARD_READY 한 줄(끝 칸 fd= 는 보드가 fd 를 읽는 주체)
 #   board/install.sh --print    plist 만 stdout 으로(아무것도 안 바꾼다)
+#   board/install.sh --check    다시 올리지 않고 떠 있는 보드의 /healthz 만 설치와 같은 판정으로 잰다(BOARD_READY · BOARD_INSTALL_FAILED).
+#                               fd-update 가 컨테이너를 올린 뒤 부른다 - 보드는 컨테이너보다 먼저 다시 설치한다
 #   board/install.sh --uninstall
 #
 # 설정은 환경 변수로 받아 plist 에 적는다(README 「설정」). 안 주면 지금 돌고 있는 plist 의 값을 이어받고,
@@ -78,6 +80,8 @@ if [ "$mode" = "--print" ]; then
   exit 0
 fi
 
+owners="-"
+if [ "$mode" != "--check" ]; then
 mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
 
 # 접근 설정: 없으면 만든다(무작위 비밀 + 소유자 로그인), 있으면 비밀은 그대로 두고 로그인이 비었을 때만 채운다.
@@ -116,6 +120,7 @@ launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 # bootout 은 비동기라 곧바로 bootstrap 하면 「이미 있음」(5)으로 진다. 빠질 때까지 잠깐 기다린다.
 for _ in $(seq 1 50); do launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break; sleep 0.1; done
 launchctl bootstrap "gui/$(id -u)" "$plist"
+fi
 
 # 보드 /healthz 를 **한 응답으로** 판정한다(아래 hzjudge): 상태 숫자 · fd 주체 · 인증 단계 · fd 실패 갈래가 다 같은 응답에서 온다 -
 # 첫 조회가 200 인데 둘째 조회가 실패해 주체만 unknown 으로 바뀌는 틈이 없다. 판정은 갈래 이름만 낸다(토큰 · 주소 · 계정 없음).

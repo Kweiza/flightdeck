@@ -16,6 +16,10 @@ import (
 //   잠금을 기다리는 동안 기기 철회 · 계정 끄기 · 세션 지우기가 먼저 커밋될 수 있다 - 그 값으로 쓰면 이미 없는 주체가 담당자 · 띄운
 //   세션으로 원장에 남는다. 거절은 Tx.LogEvent 보다 먼저라 행 · 이벤트 변화가 0 이다.
 
+// CodeNoAssigneeAccount 는 사람 차례의 담당자로 정할 계정이 하나도 없다는 409 의 코드다. 「아직 준비 안 됨」 거절이라 멱등 기록에
+// 남기지 않는다(api 의 KeepIdemResponse) - `fd admin bootstrap` 뒤 같은 키의 재시도가 새로 처리된다.
+const CodeNoAssigneeAccount = "no_assignee_account"
+
 // AssignRefusedError 는 담당자 쓰기가 지금 원장 상태 때문에 설 수 없다는 것이다(409). 아무것도 쓰기 전에 난다.
 type AssignRefusedError struct {
 	Code, Reason, Guidance string
@@ -34,14 +38,41 @@ type writer struct {
 	session string // 원장에 있는 세션일 때만(띄운 세션 칸에 쓸 수 있는 값)
 }
 
-// requireWriter 는 쓰기 Tx 안에서 주체와 세션을 다시 잰다(add · label 의 맨 앞).
+// writeProbe 는 쓰기 Tx 앞(잠금 밖)에서 본 세션의 있음이다 - probeWriter 가 짓고 requireWriter 가 받는다.
+//
+// ★ 전환 단계 주체는 원장에 없는 세션 id 로도 쓴다(옛 클라이언트, store 의 AddItem). 그 「처음부터 미등록」과, 잠금 밖에서 있던
+// 세션이 잠금을 기다리는 동안 지워진 「확인 뒤 지워짐」은 다른 입력이다 - 뒤의 것을 출처 · 띄운 세션 칸이 빈 성공으로 접으면
+// 지워진 세션의 쓰기가 원장에 남는다. 그래서 잠금 앞에서 한 번 보고(seen), 잠금 안에서 다시 봐 없어졌으면 404 다.
+type writeProbe struct {
+	sessionID string
+	seen      bool // 잠금 앞에서 원장에 있었다(전환 단계 주체 · 서버 안 호출만 잰다 - 기기 주체는 잠금 안에서 늘 404 다)
+}
+
+// probeWriter 는 쓰기 Tx 앞에서 세션의 있음을 본다(add · label · finish 의 Tx 바로 앞). 읽기만 한다.
+func (s *Service) probeWriter(ctx context.Context, sessionID string) (writeProbe, error) {
+	pr := writeProbe{sessionID: sessionID}
+	if sessionID == "" || principalOf(ctx).Kind == auth.KindDevice {
+		return pr, nil
+	}
+	_, err := s.st.GetSession(ctx, sessionID)
+	switch {
+	case err == nil:
+		pr.seen = true
+	case !errors.Is(err, store.ErrNotFound):
+		return pr, err
+	}
+	return pr, nil
+}
+
+// requireWriter 는 쓰기 Tx 안에서 주체와 세션을 다시 잰다(add · label · finish 후속의 맨 앞).
 //
 //   - 주체: t.RequireActor - 계정이 꺼졌거나 기기 토큰이 철회 · 교체됐으면 auth.ErrActorGone(401).
 //   - 세션(기기 토큰): 다시 읽는다. 게이트 앞의 actOnSession 이 있다고 본 세션이 그사이 지워졌으면 404 다 - 띄운 세션 칸 · 출처 칸을
 //     NULL 로 바꿔 쓰지 않는다(「명시했지만 없음」은 「생략」이 아니다). 세션의 기기도 다시 잰다(CanActOnSession).
-//   - 세션(전환 단계 주체 · 서버 안 호출): 옛 동작 그대로 - 원장에 없는 세션 id 는 출처 · 띄운 세션 칸이 비는 것뿐이다(옛 클라이언트가
-//     아직 원장에 없는 세션 id 로 쓴다, store 의 AddItem).
-func (s *Service) requireWriter(ctx context.Context, t *store.Tx, sessionID string) (writer, error) {
+//   - 세션(전환 단계 주체 · 서버 안 호출): 처음부터 원장에 없던 세션 id 는 옛 동작 그대로 출처 · 띄운 세션 칸이 비는 것뿐이다(옛
+//     클라이언트가 아직 원장에 없는 세션 id 로 쓴다, store 의 AddItem). 잠금 앞에서 있던(pr.seen) 세션이 지금 없으면 404 다.
+func (s *Service) requireWriter(ctx context.Context, t *store.Tx, pr writeProbe) (writer, error) {
+	sessionID := pr.sessionID
 	now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
 	if err != nil {
 		return writer{}, err
@@ -65,8 +96,11 @@ func (s *Service) requireWriter(ctx context.Context, t *store.Tx, sessionID stri
 	if err != nil {
 		return writer{}, err
 	}
-	if known {
+	switch {
+	case known:
 		w.session = sessionID
+	case pr.seen:
+		return writer{}, &store.NotFoundError{Kind: store.NFSession, ID: sessionID} // 잠금을 기다리는 동안 지워졌다
 	}
 	return w, nil
 }
@@ -116,7 +150,7 @@ func defaultAssignee(t *store.Tx, p auth.Principal) (string, error) {
 		return "", err
 	}
 	if owner == "" {
-		return "", &AssignRefusedError{Code: "no_assignee_account",
+		return "", &AssignRefusedError{Code: CodeNoAssigneeAccount,
 			Reason:   "사람 차례(status:human)에는 담당자가 있어야 하는데 담당자로 정할 계정이 없다",
 			Guidance: "`fd admin bootstrap` 으로 첫 관리자를 만든 뒤 다시 하라 - 그 계정이 소유자 기본 담당자가 된다."}
 	}
@@ -137,6 +171,17 @@ func labelItem(t *store.Tx, w writer, it *model.Item) error {
 		it.DispatchedBy = *lw.DispatchedBy
 	}
 	return nil
+}
+
+// labelRefusal 은 labelItem 의 오류가 그 항목만의 거절 - 담당자로 정할 계정이 없다(AssignRefusedError) · 서로 다른 사람 상태를 함께
+// 더했다(RefusedError) - 이면 그 사유다. finish 가 그 후속만 건너뛰는 갈래를 고른다(저장층 실패는 거짓).
+func labelRefusal(err error) (string, bool) {
+	var refused *AssignRefusedError
+	var conflict *RefusedError
+	if errors.As(err, &refused) || errors.As(err, &conflict) {
+		return err.Error(), true
+	}
+	return "", false
 }
 
 // refusedBeforeWrite 는 그 오류가 쓰기 전의 거절(주체 · 세션 재판정 · 담당자 판정)인가다 - 거절이면 실패 이벤트도 남기지 않는다(원장 변화 0).

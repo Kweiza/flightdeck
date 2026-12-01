@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -43,6 +44,38 @@ func TestAssignRoute(t *testing.T) {
 	}
 }
 
+// TestAssignHandoffReplays 는 넘기기의 멱등 재생이 넘긴 사람에게 저장된 성공을 내주는지 잰다 - 처음 처리로 담당자가 바뀌었어도
+// 재판정은 그 처리가 본 담당자(응답의 before)로 한다(받은 사람 쪽 갈래는 service 의 TestAuthorizeAssignJudgesTheRecordedHandoff).
+func TestAssignHandoffReplays(t *testing.T) {
+	for _, eng := range nulEngines {
+		t.Run(string(eng), func(t *testing.T) {
+			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
+			admin := e.bootstrapOn("admin").AccountID
+			e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
+				sqlLit("bob", "bob", "bob", "member", "2026-01-01T00:00:00.000000Z") + "), (" +
+				sqlLit("carol", "carol", "carol", "member", "2026-01-01T00:00:00.000000Z") + ")")
+			adm := bearer(e.device("m-a", admin))
+			bob := bearer(e.device("m-b", "bob"))
+			e.openSessionWith("cc-a", nil, adm) // 프로젝트를 등록한다
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+				"project": testProject, "id": "card", "title": "t", "body": "b"}, adm), "항목")
+			path := "/api/v1/items/card/assign"
+			e.okBody(t, e.write(http.MethodPost, path, map[string]any{"project": testProject, "login": "bob"}, adm), "맡기기")
+			body := map[string]any{"project": testProject, "login": "carol"}
+			if w := e.do(http.MethodPost, path, body, bob, withKey("as:1")); w.Code != http.StatusOK {
+				t.Fatalf("넘기기 = %d %s", w.Code, w.Body.String())
+			}
+			w := e.do(http.MethodPost, path, body, bob, withKey("as:1"))
+			if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "true" || !strings.Contains(w.Body.String(), `"before":"bob"`) {
+				t.Fatalf("넘긴 사람의 재생 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
+			}
+			if a := e.rawCell("SELECT assignee FROM item WHERE id = 'card'"); a != "carol" {
+				t.Fatalf("담당자 칸 = %q", a)
+			}
+		})
+	}
+}
+
 // TestOldBoardLabelsLandOnTheNewNames 는 옛 보드(공용 토큰, 옛 이름)의 세 동작을 새 서버에 보낸다: 세션이 사람 차례로 돌리고(FD_OWNER),
 // 사람이 「선택」(owner 빼기 + owner-done 더하기), 보드의 「대기」 이동(owner-ask 더하기). 원장에는 새 이름 하나씩만 남고 사람
 // 차례에는 담당자(소유자 계정)가 있다.
@@ -76,5 +109,49 @@ func TestOldBoardLabelsLandOnTheNewNames(t *testing.T) {
 				t.Fatalf("대기 = %s", got)
 			}
 		})
+	}
+}
+
+// TestNoAssigneeAccountIsNotReplayed 는 「아직 준비 안 됨」 409(no_assignee_account)가 멱등 기록에 안 남는 것이다: 계정 없는 원장에서
+// 공용 토큰의 사람 차례 쓰기가 409 를 받고, 첫 관리자를 만든 뒤 같은 키로 다시 보내면 재생이 아니라 새로 처리되어 선다. 원장의 멱등
+// 표에도 그 409 의 행이 없다.
+func TestNoAssigneeAccountIsNotReplayed(t *testing.T) {
+	for _, eng := range nulEngines {
+		t.Run(string(eng), func(t *testing.T) {
+			e := newEnvOn(t, eng, func(o *Options) { o.Token = sharedToken })
+			shared := bearer(sharedToken)
+			e.openSessionWith("cc-a", nil, shared) // 프로젝트를 등록한다
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
+				"project": testProject, "id": "card", "title": "t", "body": "b"}, shared), "항목")
+			body := map[string]any{"project": testProject, "add": []string{"status:human"}}
+			before := e.rawCount("idempotency")
+			w := e.do(http.MethodPost, "/api/v1/items/card/label", body, shared, withKey("hook:1"))
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "no_assignee_account") {
+				t.Fatalf("계정 없는 원장 = %d %s", w.Code, w.Body.String())
+			}
+			if after := e.rawCount("idempotency"); after != before {
+				t.Fatalf("준비 안 됨 409 가 원장 멱등 표에 %d행을 남겼다", after-before)
+			}
+			owner := e.bootstrapOn("admin").AccountID
+			w = e.do(http.MethodPost, "/api/v1/items/card/label", body, shared, withKey("hook:1"))
+			if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "" {
+				t.Fatalf("부트스트랩 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
+			}
+			if got := e.rawCell("SELECT labels || '/' || COALESCE(assignee, '-') FROM item WHERE id = 'card'"); got != `["status:human"]/`+owner {
+				t.Fatalf("재시도 뒤 = %s", got)
+			}
+		})
+	}
+	for _, c := range []struct {
+		status int
+		code   string
+		keep   bool
+	}{{409, "no_assignee_account", false}, {409, "item_closed", true}, {200, "no_assignee_account", true}, {400, "", true}} {
+		if KeepIdemResponse(c.status, c.code) != c.keep {
+			t.Errorf("KeepIdemResponse(%d, %q) = %v", c.status, c.code, !c.keep)
+		}
+	}
+	if got := RecordedErrorCode([]byte(`{"error":{"code":"no_assignee_account","message":"m"}}`)); got != "no_assignee_account" {
+		t.Errorf("RecordedErrorCode = %q", got)
 	}
 }

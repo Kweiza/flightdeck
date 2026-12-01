@@ -10,7 +10,8 @@
 --   - JSON 배열이 아닌 labels 는 원소가 없는 것으로 본다(거짓) - 판정 함수가 그 행에서 오류를 내 판올림 · 다른 칸 쓰기까지 세우지
 --     않게(SQLite 증분의 json_valid 갈래와 같은 뜻).
 --   - 거절은 SQLSTATE 23514(check_violation), 제약 이름 자리에 트리거 이름을 싣는다.
---   - 채움 대조는 020 처럼 GET DIAGNOSTICS 로 잰다.
+--   - 채움 대조는 020 처럼 GET DIAGNOSTICS 로 잰다. 소유자는 SQLite 증분과 같은 규칙(store 의 ownerAccount)으로 찾는다 - 'owner' 행,
+--     없으면 커밋된 첫 부트스트랩 기록의 계정. JSON 이 아니거나 객체가 아닌 payload 는 건너뛴다(판올림을 세우지 않게).
 
 ALTER TABLE item ADD COLUMN assignee text REFERENCES account(id) DEFERRABLE INITIALLY IMMEDIATE;
 ALTER TABLE item ADD COLUMN dispatched_by text REFERENCES session(id) DEFERRABLE INITIALLY IMMEDIATE;
@@ -44,13 +45,31 @@ $$;
 
 DO $$
 DECLARE
-  want bigint;
-  got  bigint;
+  want     bigint;
+  got      bigint;
+  owner_id text;
+  ev       record;
+  doc      json;
 BEGIN
+  SELECT id INTO owner_id FROM account WHERE id = 'owner';
+  IF owner_id IS NULL THEN
+    FOR ev IN SELECT payload FROM event WHERE kind = 'account.bootstrap' ORDER BY id LOOP
+      BEGIN
+        doc := ev.payload::json;
+      EXCEPTION WHEN invalid_text_representation OR untranslatable_character THEN
+        CONTINUE; -- JSON 이 아닌 기록 - 커밋을 단정할 관측이 없다
+      END;
+      IF json_typeof(doc) = 'object' AND json_typeof(doc -> 'tx') = 'string' AND doc ->> 'tx' = 'committed'
+         AND json_typeof(doc -> 'account_id') = 'string' THEN
+        SELECT id INTO owner_id FROM account WHERE id = doc ->> 'account_id';
+        EXIT WHEN owner_id IS NOT NULL;
+      END IF;
+    END LOOP;
+  END IF;
   SELECT count(*) INTO want FROM item
-  WHERE assignee IS NULL AND EXISTS (SELECT 1 FROM account WHERE id = 'owner') AND fd_labels_have(labels, 'status:human');
-  UPDATE item SET assignee = 'owner'
-  WHERE assignee IS NULL AND EXISTS (SELECT 1 FROM account WHERE id = 'owner') AND fd_labels_have(labels, 'status:human');
+  WHERE owner_id IS NOT NULL AND assignee IS NULL AND fd_labels_have(labels, 'status:human');
+  UPDATE item SET assignee = owner_id
+  WHERE owner_id IS NOT NULL AND assignee IS NULL AND fd_labels_have(labels, 'status:human');
   GET DIAGNOSTICS got = ROW_COUNT;
   IF got <> want THEN
     RAISE EXCEPTION '사람 차례 담당자 채움: item 행 %개 중 %개만 바뀌었다', want, got;

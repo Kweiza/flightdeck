@@ -1670,3 +1670,69 @@ func TestTokenGateReadsTheNextStartMode(t *testing.T) {
 		}
 	}
 }
+
+// boardReinstallHead 는 fd-update 갱신 사슬의 첫 줄이다 - 보드를 쓰는 머신이면 새 판 자리의 board/install.sh 로 보드를 다시 설치한다.
+var boardReinstallHead = regexp.MustCompile(`^\[ ! -d ~/\.config/flightdeck-board \] \|\| ~/\.claude/plugins/cache/<[^>\n]+>/flightdeck/<[^>\n]+>/board/install\.sh &&\n`)
+
+// TestUpdateSkillReinstallsTheBoardFirst 는 fd-update 의 갱신 사슬이 보드를 **컨테이너보다 먼저** 다시 설치하고, 올린 뒤 떠 있는 보드를
+// `--check` 로 다시 재는지 스킬의 글자 그대로 돌려 잰다. 보드 설치가 서면(BOARD_INSTALL_FAILED) 아무 compose 도 부르지 않는다.
+//
+// ★ 순서가 섞인 판의 몫이다(배포 순서: 두 철자를 읽는 쪽을 먼저). 새 서버 · 새 훅이 새 이름(status:human*)을 쓰기 시작한 뒤에 보드를
+//
+//	다시 설치하면, 그 사이 옛 보드가 사람 차례 카드를 「대기」에 두고 수신함에서 놓친다. 새 보드는 옛 이름도 읽어 옛 서버 곁에서 돌아도
+//	된다.
+func TestUpdateSkillReinstallsTheBoardFirst(t *testing.T) {
+	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
+		chain := updateChain(t, f)
+		shell := skillShells(t)[len(pasteShells(t))] // 비대화형 bash
+		t.Run(f, func(t *testing.T) {
+			r := newProcRig(t, shell, readmeProcs{})
+			dst := filepath.Join(r.home, ".claude", "plugins", "cache", "M", "flightdeck", "V")
+			if err := os.MkdirAll(filepath.Join(dst, "board"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// 대역 install.sh - 부른 인자를 docker 기록과 같은 파일에 남긴다(차례를 한 줄로 잰다).
+			r.write(filepath.Join(dst, "board", "install.sh"),
+				"#!/bin/sh\necho \"BOARD $*\" >> \"$FDT_LOG\"\n[ -z \"${FDT_BOARD_FAIL-}\" ] || { echo BOARD_INSTALL_FAILED >&2; exit 1; }\necho BOARD_READY\n")
+			if err := os.Chmod(filepath.Join(dst, "board", "install.sh"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			script := r.sub(chain) + "\necho \"BLOCK_RC=$?\""
+			at := func(calls []string, pred func(string) bool) int {
+				for i, c := range calls {
+					if pred(c) {
+						return i
+					}
+				}
+				return -1
+			}
+			isCompose := func(c string) bool { return strings.Contains(c, " ARGS=compose ") }
+			// 보드를 안 쓰는 머신(설정 자리가 없다)은 보드를 건드리지 않는다.
+			r.serverUp("oldp", r.old)
+			rc, calls, out := r.exec(r.work, script)
+			if rc != "0" || at(calls, func(c string) bool { return strings.HasPrefix(c, "BOARD") }) >= 0 {
+				t.Fatalf("보드 없는 머신에서 사슬이 섰거나 보드를 불렀다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+			}
+			if err := os.MkdirAll(filepath.Join(r.home, ".config", "flightdeck-board"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			r.serverUp("oldp", r.old)
+			rc, calls, out = r.exec(r.work, script)
+			install := at(calls, func(c string) bool { return c == "BOARD " })
+			check := at(calls, func(c string) bool { return c == "BOARD --check" })
+			first := at(calls, isCompose)
+			up := at(calls, func(c string) bool { return isCompose(c) && strings.HasSuffix(c, " up -d --build") })
+			if rc != "0" || install < 0 || first < 0 || install > first || up < 0 || check < up {
+				t.Fatalf("보드 다시 설치가 compose 보다 먼저 · 확인이 올리기 뒤가 아니다(rc=%s, 설치 %d · 첫 compose %d · 올리기 %d · 확인 %d):\n%s\n%s",
+					rc, install, first, up, check, strings.Join(calls, "\n"), out)
+			}
+			// 보드 설치가 서면 내리지도 올리지도 않는다.
+			r.serverUp("oldp", r.old)
+			r.env["FDT_BOARD_FAIL"] = "1"
+			rc, calls, out = r.exec(r.work, script)
+			if rc == "0" || len(composeCalls(calls)) != 0 {
+				t.Fatalf("보드 설치가 섰는데 사슬이 compose 를 불렀다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+			}
+		})
+	}
+}

@@ -1525,10 +1525,14 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 		Paths: in.Paths, Labels: in.Labels, State: model.ItemOpen, After: in.After,
 		CreatedSession: in.SessionID,
 	}
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	pr, err := s.probeWriter(ctx, in.SessionID)
+	if err != nil {
+		return model.Item{}, err
+	}
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 주체 · 세션 재판정과 꼬리표 · 담당자 · 띄운 세션은 SetLabels 와 같은 길이다(labelwrite.go). 예약 이벤트보다 먼저다 -
 		//   거절이면 행 · 이벤트 변화가 0 이다.
-		w, werr := s.requireWriter(ctx, t, in.SessionID)
+		w, werr := s.requireWriter(ctx, t, pr)
 		if werr != nil {
 			return werr
 		}

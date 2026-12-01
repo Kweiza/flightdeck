@@ -275,29 +275,44 @@ func TestLabelAfterGateRevocationWritesNothing(t *testing.T) {
 }
 
 // TestRequireWriterRefusesAVanishedSession 은 잠금 안에서 다시 읽은 세션이 없으면(게이트 뒤에 지워졌다) 기기 주체의 쓰기가 404 이고
-// 출처 · 띄운 세션 칸을 NULL 로 바꿔 쓰지 않는지 잰다.
+// 출처 · 띄운 세션 칸을 NULL 로 바꿔 쓰지 않는지 잰다. 전환 단계 주체는 「처음부터 미등록」(옛 동작, 칸만 빈다)과 「잠금 앞에서 있다가
+// 지워짐」(404)을 가른다 - 그 둘을 가르는 것이 잠금 앞의 probeWriter 다.
 func TestRequireWriterRefusesAVanishedSession(t *testing.T) {
 	for _, e := range bothLedgers() {
 		t.Run(e.name, func(t *testing.T) {
 			f := newHumanFixture(t, e, true)
-			err := f.st.Tx(aliceDevice(), func(tx *store.Tx) error {
-				_, err := f.s.requireWriter(aliceDevice(), tx, "gone-session")
-				return err
-			})
-			var nf *store.NotFoundError
-			if !errors.As(err, &nf) || nf.Kind != store.NFSession {
-				t.Fatalf("err = %v, want 세션 없음", err)
+			run := func(ctx context.Context, pr writeProbe) (writer, error) {
+				var w writer
+				err := f.st.Tx(ctx, func(tx *store.Tx) error {
+					var err error
+					w, err = f.s.requireWriter(ctx, tx, pr)
+					return err
+				})
+				return w, err
 			}
-			// 전환 단계 주체는 옛 동작 - 없는 세션은 칸이 비는 것뿐이다
-			err = f.st.Tx(sharedCtx(), func(tx *store.Tx) error {
-				w, err := f.s.requireWriter(sharedCtx(), tx, "gone-session")
-				if err == nil && w.session != "" {
-					t.Errorf("없는 세션이 띄운 세션 값으로 남았다: %q", w.session)
-				}
-				return err
-			})
-			if err != nil {
-				t.Fatalf("전환 단계 주체: %v", err)
+			var nf *store.NotFoundError
+			if _, err := run(aliceDevice(), writeProbe{sessionID: "gone-session"}); !errors.As(err, &nf) || nf.Kind != store.NFSession {
+				t.Fatalf("기기 주체 err = %v, want 세션 없음", err)
+			}
+			// 전환 단계 주체: 처음부터 없던 세션은 옛 동작 - 칸이 비는 것뿐이다
+			pr, err := f.s.probeWriter(sharedCtx(), "gone-session")
+			if err != nil || pr.seen {
+				t.Fatalf("없는 세션의 잠금 앞 관측 = %+v, %v", pr, err)
+			}
+			w, err := run(sharedCtx(), pr)
+			if err != nil || w.session != "" {
+				t.Fatalf("전환 단계 주체 · 처음부터 없음 = %q, %v", w.session, err)
+			}
+			// 잠금 앞에서 있던 세션이 잠금 안에서 없으면 404 다
+			if pr, err = f.s.probeWriter(sharedCtx(), f.sess); err != nil || !pr.seen {
+				t.Fatalf("있는 세션의 잠금 앞 관측 = %+v, %v", pr, err)
+			}
+			if _, err := run(sharedCtx(), writeProbe{sessionID: "gone-session", seen: true}); !errors.As(err, &nf) || nf.Kind != store.NFSession {
+				t.Fatalf("전환 단계 주체 · 확인 뒤 지워짐 err = %v, want 세션 없음", err)
+			}
+			// 잠금 앞에서 있고 지금도 있으면 그 세션이다
+			if w, err := run(sharedCtx(), pr); err != nil || w.session != f.sess {
+				t.Fatalf("전환 단계 주체 · 있음 = %q, %v", w.session, err)
 			}
 		})
 	}
@@ -393,6 +408,44 @@ func TestAssign(t *testing.T) {
 	}
 }
 
+// TestAuthorizeAssignJudgesTheRecordedHandoff 는 멱등 재생 앞 재판정이 넘기기 갈래를 원장의 지금 담당자가 아니라 저장된 응답의
+// before(처음 처리가 본 담당자)로 재는지 본다: 넘긴 사람의 재시도는 통과하고, 그 뒤 카드를 받은 사람은 자기가 안 한 넘기기의
+// 성공을 못 받으며, 넘긴 사람이 그 사이 꺼졌으면 401 이다. 관리자 · 소유자는 before 와 상관없이 통과한다.
+func TestAuthorizeAssignJudgesTheRecordedHandoff(t *testing.T) {
+	for _, e := range bothLedgers() {
+		t.Run(e.name, func(t *testing.T) {
+			f := newHumanFixture(t, e, true)
+			rawExec(t, f.st, `UPDATE item SET assignee = 'bob' WHERE id = 'x'`)
+			bob := asAccount("bob", auth.RoleMember)
+			res, err := f.s.Assign(bob, AssignInput{Project: "p", ItemID: "x", Login: "alice"})
+			if err != nil || res.Before != "bob" {
+				t.Fatalf("넘기기 = %+v, %v", res, err)
+			}
+			var forbidden *AssignForbiddenError
+			if err := f.s.AuthorizeAssign(bob, "p", "x", res.Before); err != nil {
+				t.Errorf("넘긴 사람의 재생 = %v, want 통과", err)
+			}
+			if err := f.s.AuthorizeAssign(aliceDevice(), "p", "x", res.Before); !errors.As(err, &forbidden) {
+				t.Errorf("받은 사람(지금 담당자)의 재생 = %v, want 403", err)
+			}
+			if err := f.s.AuthorizeAssign(bob, "p", "x", ""); !errors.As(err, &forbidden) {
+				t.Errorf("before 없는 회원의 재생 = %v, want 403", err)
+			}
+			if err := f.s.AuthorizeAssign(asAccount("owner", auth.RoleMember), "p", "x", ""); err != nil {
+				t.Errorf("소유자의 재생 = %v, want 통과", err)
+			}
+			var nf *store.NotFoundError
+			if err := f.s.AuthorizeAssign(bob, "p", "nope", res.Before); !errors.As(err, &nf) {
+				t.Errorf("없는 항목의 재생 = %v, want 404", err)
+			}
+			rawExec(t, f.st, `UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'bob'`)
+			if err := f.s.AuthorizeAssign(bob, "p", "x", res.Before); !errors.Is(err, auth.ErrActorGone) {
+				t.Errorf("꺼진 넘긴 사람의 재생 = %v, want ErrActorGone", err)
+			}
+		})
+	}
+}
+
 // TestAssignJudgesTheActorInsideTheTx 는 요청의 주체(관리자)가 그 뒤 강등됐으면 Tx 안에서 다시 읽은 역할로 거절되는지 잰다.
 func TestAssignJudgesTheActorInsideTheTx(t *testing.T) {
 	for _, e := range bothLedgers() {
@@ -407,16 +460,50 @@ func TestAssignJudgesTheActorInsideTheTx(t *testing.T) {
 			if !errors.As(err, &forbidden) {
 				t.Fatalf("err = %v, want 403", err)
 			}
-			// 재생 앞 재판정은 그 재생 요청의 게이트가 읽은 주체로 같은 규칙(CanAssign)을 잰다
-			if err := f.s.AuthorizeAssign(aliceDevice(), "p", "x"); !errors.As(err, &forbidden) {
-				t.Errorf("AuthorizeAssign(회원) = %v, want 403", err)
-			}
-			if err := f.s.AuthorizeAssign(asAccount("bob", auth.RoleMember), "p", "x"); err != nil {
-				t.Errorf("AuthorizeAssign(지금 담당자) = %v, want 통과", err)
+			// 재생 앞 재판정도 Tx 안에서 다시 읽은 주체로 같은 규칙(CanAssign)을 잰다 - 강등된 alice 는 관리자 갈래로 못 지난다
+			if err := f.s.AuthorizeAssign(ctx, "p", "x", ""); !errors.As(err, &forbidden) {
+				t.Errorf("AuthorizeAssign(강등된 관리자) = %v, want 403", err)
 			}
 			if got := f.item(t, "x").Assignee; got != "bob" {
 				t.Errorf("담당자 = %q", got)
 			}
 		})
+	}
+}
+
+// TestFinishSkipsAFollowupWhoseLabelsAreRefused 는 후속 하나의 꼬리표가 거절(담당자로 정할 계정이 없다 · 사람 상태가 둘이다)이면 그
+// 후속만 건너뛰고(SkippedFollowups · item.followup_skipped) 판단과 다른 후속은 남는지 잰다 - 후속 하나 때문에 판단이 죽지 않는다.
+func TestFinishSkipsAFollowupWhoseLabelsAreRefused(t *testing.T) {
+	s, st := newSvc(t) // 계정이 없는 원장 - 사람 차례 후속의 담당자를 정할 계정이 없다
+	repo, wt := newRepoWithWorktree(t, "feat")
+	me := openSession(t, s, "p", repo, wt, "cc-1", "트랙")
+	addItem(t, s, "p", "w", nil, nil)
+	claimed(t, s, "p", me.Session.ID, "w")
+	res, err := s.Finish(ctx(), FinishInput{
+		Project: "p", SessionID: me.Session.ID, ItemID: "w",
+		Outcome: model.ItemDone, Title: "w", Body: "①…②…③…④…",
+		Followups: []FollowupInput{
+			{ID: "human", Title: "사람", Body: "b", Labels: []string{"status:human"}},
+			{ID: "both", Title: "둘", Body: "b", Labels: []string{"status:human", "status:human-done"}},
+			{ID: "plain", Title: "보통", Body: "b", Labels: []string{"m"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("후속 꼬리표 거절이 판단까지 죽였다: %v", err)
+	}
+	if !slices.Equal(res.SkippedFollowups, []string{"human", "both"}) || len(res.Followups) != 1 || res.Followups[0].ID != "plain" {
+		t.Fatalf("skipped=%v followups=%v", res.SkippedFollowups, res.Followups)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM judgment`); n != 1 {
+		t.Errorf("판단 %d건", n)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM item WHERE id IN ('human', 'both')`); n != 0 {
+		t.Errorf("건너뛴 후속이 %d건 만들어졌다", n)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM event WHERE kind = 'item.followup_skipped'`); n != 2 {
+		t.Errorf("item.followup_skipped %d건", n)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM judgment_link WHERE target_id IN ('human', 'both')`); n != 0 {
+		t.Errorf("건너뛴 후속에 판단 링크 %d건", n)
 	}
 }

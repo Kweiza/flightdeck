@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -62,27 +63,49 @@ func (p conventionPayload) asMap() map[string]any {
 // errDryRun 은 미리 보기를 되감는 표지다.
 var errDryRun = errors.New("미리 보기 - 쓰지 않는다")
 
+// ConventionRefusedError 는 이관이 설 수 없다는 것이다 - 한 Tx 라 아무것도 안 바뀐다. Cards 는 막은 카드의 좌표(프로젝트/항목)다.
+type ConventionRefusedError struct {
+	Reason string
+	Cards  []string
+}
+
+func (e *ConventionRefusedError) Error() string {
+	if len(e.Cards) == 0 {
+		return "규약 이관 거절: " + e.Reason
+	}
+	return fmt.Sprintf("규약 이관 거절: %s - %s", e.Reason, strings.Join(e.Cards, ", "))
+}
+
 // PlanConvention 은 열린 카드 하나를 새 규약으로 옮긴 꼬리표 · 담당자다. 순수 함수다. 바꿀 것이 없으면 거짓이다.
-// 옛 이름은 새 이름으로 바꾸고(순서 유지, 겹치면 하나), 사람 차례인데 담당자가 비면 owner 로 채운다.
-func PlanConvention(labels []string, assignee, owner string) ([]string, string, bool) {
+// 옛 이름은 새 이름으로 바꾸고(순서 유지), 사람 상태는 두 철자가 겹치면 하나로 접고, 사람 차례인데 담당자가 비면 owner 로 채운다.
+//
+//   - 사람 상태는 한 카드에 하나다(쓰기의 PlanHumanLabels 와 같은 배타). 옛 카드에 서로 다른 사람 상태가 둘 이상이면(예: owner 와
+//     owner-done) 어느 것을 남길지 이관이 정할 수 없다 - judge.HumanConflictError 로 거절하고 부른 쪽이 그 카드의 좌표를 낸다.
+//   - 사람 상태가 아닌 꼬리표는 받은 그대로다(중복도 그대로) - 이관은 사람 차례 규약만 옮긴다.
+func PlanConvention(labels []string, assignee, owner string) ([]string, string, bool, error) {
 	out := make([]string, 0, len(labels))
-	seen := make(map[string]bool, len(labels))
+	var human []string // 이 카드의 사람 상태(새 이름, 처음 나온 순서)
 	for _, l := range labels {
 		c := l
 		if n, ok := judge.LegacyHumanStatus[judge.LabelKey(l)]; ok {
 			c = n
 		}
-		if seen[c] {
-			continue
+		if k := judge.LabelKey(c); slices.Contains(judge.HumanStatuses, k) {
+			if slices.Contains(human, k) {
+				continue // 같은 사람 상태의 두 철자 - 하나로 접는다
+			}
+			human = append(human, k)
 		}
-		seen[c] = true
 		out = append(out, c)
+	}
+	if len(human) > 1 {
+		return nil, "", false, &judge.HumanConflictError{States: human}
 	}
 	a := assignee
 	if judge.NeedsAssignee(out, a) {
 		a = owner
 	}
-	return out, a, !slices.Equal(out, labels) || a != assignee
+	return out, a, !slices.Equal(out, labels) || a != assignee, nil
 }
 
 // ApplyConvention 은 열린 옛 카드를 이관한다(restore 면 되돌린다). dryRun 이면 계산만 하고 쓰지 않는다. 한 Tx 다 - 중간에 서면
@@ -102,6 +125,12 @@ func (s *Service) ApplyConvention(ctx context.Context, restore, dryRun bool, by 
 		}
 		if err := countConvention(t, &res); err != nil {
 			return err
+		}
+		// ★ 잔여 위반은 이 Tx 안에서 오류로 되감는다 - 소유자 계정이 없는 원장의 담당자 없는 새 이름 카드는 PlanConvention 이 「바꿀 것
+		//   없음」으로 건너뛰어, 다른 카드만 옮긴 채 커밋하고 실패를 보고하게 된다. 미리 보기는 남은 수를 그대로 보인다(되감는다).
+		if !restore && !dryRun && (res.Legacy > 0 || res.Unassigned > 0) {
+			return &ConventionRefusedError{Reason: fmt.Sprintf("옮긴 뒤에도 열린 카드에 옛 이름 %d · 담당자 없는 사람 차례 %d 가 남는다 "+
+				"(`fd admin bootstrap` 으로 첫 관리자를 만든 뒤 다시 돌려라) - 아무것도 안 바꿨다", res.Legacy, res.Unassigned)}
 		}
 		if dryRun {
 			return errDryRun
@@ -123,17 +152,39 @@ func applyConvention(t *store.Tx, by string, res *ConventionResult) error {
 	if err != nil {
 		return err
 	}
+	// 계획을 다 세운 **뒤에** 쓴다 - 사람 상태가 둘인 카드가 하나라도 있으면 그 좌표를 다 모아 아무것도 쓰기 전에 거절한다.
+	type plan struct {
+		it       model.Item
+		labels   []string
+		assignee string
+	}
+	var plans []plan
+	var conflicts []string
 	for _, it := range items {
-		labels, assignee, changed := PlanConvention(it.Labels, it.Assignee, owner)
-		if !changed {
+		labels, assignee, changed, err := PlanConvention(it.Labels, it.Assignee, owner)
+		var hc *judge.HumanConflictError
+		if errors.As(err, &hc) {
+			conflicts = append(conflicts, fmt.Sprintf("%s/%s %v", it.Project, it.ID, hc.States))
 			continue
 		}
-		if assignee == "" && judge.NeedsAssignee(labels, "") {
-			return &AssignRefusedError{Code: "no_assignee_account",
+		if err != nil {
+			return err
+		}
+		if changed {
+			plans = append(plans, plan{it, labels, assignee})
+		}
+	}
+	if len(conflicts) > 0 {
+		return &ConventionRefusedError{Cards: conflicts,
+			Reason: "사람 상태가 둘 이상인 열린 카드가 있다 - 어느 것을 남길지 `fd label <항목> --rm <꼬리표>` 로 하나만 남긴 뒤 다시 돌려라"}
+	}
+	for _, p := range plans {
+		if p.assignee == "" && judge.NeedsAssignee(p.labels, "") {
+			return &AssignRefusedError{Code: CodeNoAssigneeAccount,
 				Reason:   "사람 차례 카드의 담당자로 정할 소유자 계정이 없다",
 				Guidance: "`fd admin bootstrap` 으로 첫 관리자를 만든 뒤 다시 돌려라."}
 		}
-		if err := writeConvention(t, it, labels, assignee, ConventionReason, false, by, res); err != nil {
+		if err := writeConvention(t, p.it, p.labels, p.assignee, ConventionReason, false, by, res); err != nil {
 			return err
 		}
 	}

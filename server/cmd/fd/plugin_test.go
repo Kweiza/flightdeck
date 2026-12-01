@@ -1160,8 +1160,11 @@ func TestComposeGuidanceSharesOneHead(t *testing.T) {
 		// ★ 사슬의 서버 읽기(라벨 · 마운트)는 README 「Postgres 로 띄우기」의 fdwhere · fdrepos 와 **같은 글자**다(정본은 README 한
 		//   곳). 한때 스킬만 `readarray` 로 읽어 zsh · macOS 의 bash 3.2 에서 첫 줄이 127 로 섰고, 공백으로 가르는 `set -- $(…)` 로
 		//   읽어 공백이 든 경로를 둘로 갈랐고, 라벨을 `cd "$(docker inspect …)"` 로 바로 써 조회가 실패해도 지금 자리에서 내렸다.
+		// ★ 사슬의 첫 줄은 보드 다시 설치다(boardReinstallHead) - 그 뒤가 서버 읽기다. 순서는 TestUpdateSkillReinstallsTheBoardFirst 가
+		//   돌려서 잰다.
 		d, u := strings.Index(down, composeCmd+" down"), strings.Index(down, composeCmd+" up -d")
-		if !strings.HasPrefix(down, serverRead) || u < 0 || !strings.Contains(down[d:u], " &&\ncd ") {
+		head := boardReinstallHead.FindString(down)
+		if head == "" || !strings.HasPrefix(down[len(head):], serverRead) || u < 0 || !strings.Contains(down[d:u], " &&\ncd ") {
 			t.Errorf("fd-update/%s 의 서버 읽기(README 의 fdwhere · fdrepos 글자) · 내리기 · 새 자리 cd · 올리기가 한 `&&` 사슬이 아니다:\n  %s\n서버 읽기:\n  %s", f, down, serverRead)
 		}
 		if !strings.Contains(down, `cd "$fdw" && COMPOSE_PROJECT_NAME="$fdp" `) {

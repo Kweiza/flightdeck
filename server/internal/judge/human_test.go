@@ -51,6 +51,10 @@ func TestPlanHumanLabels(t *testing.T) {
 		{"옛 이름 더하기 · 빼기 함께면 빼기", []string{StatusHuman}, []string{"status:owner"}, []string{"status:owner"},
 			[]string{}},
 		{"새 이름 더하기 · 빼기 함께면 빼기", []string{StatusHuman}, []string{StatusHuman}, []string{StatusHuman}, []string{}},
+		// 철자가 엇갈린 같은 상태(새 철자 빼기 + 옛 철자 더하기)도 빼기가 이긴다 - 지금 동작을 잠근다(옛 철자 빼기 + 새 철자 더하기의
+		// 「교체」와 짝이 아니다: 그쪽은 옛 보드가 실제로 보내는 꼴이고, 이쪽은 보내는 표면이 없다)
+		{"새 철자 빼기 + 옛 철자 더하기는 빼기", []string{StatusHuman}, []string{"status:owner"}, []string{StatusHuman}, []string{}},
+		{"새 철자 빼기 + 옛 철자 더하기 · 빈 카드", nil, []string{"status:owner"}, []string{StatusHuman}, []string{}},
 		{"공백 낀 새 이름도 배타", []string{StatusHumanDone}, []string{" status:human "}, nil, []string{StatusHuman}},
 		{"사람 상태 밖은 그대로", []string{"status:owner", "x"}, []string{"y"}, nil, []string{"status:owner", "x", "y"}},
 	}

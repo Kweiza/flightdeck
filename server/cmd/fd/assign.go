@@ -69,7 +69,7 @@ func (a *App) runAssign(ctx context.Context, args []string, out io.Writer) int {
 }
 
 // assignFailure 는 실패 한 줄이다. 진단에 서버 본문을 싣지 않는다(점검표 10) - 상태 숫자와 알려진 코드만. 라우트가 없으면(옛 서버)
-// 서버를 올리라고 말한다.
+// 서버를 올리라고 말하고, 코드 없는 404 는 구조화된 없음(항목 · 계정)과 갈라 서버 판을 보라고 말한다.
 func assignFailure(err error) string {
 	var ae *APIError
 	if !errors.As(err, &ae) {
@@ -80,6 +80,9 @@ func assignFailure(err error) string {
 		return "서버가 이 판보다 낮다 - assign 이 없다(/fd-update 로 서버를 올려라)"
 	case ae.Status == http.StatusForbidden && ae.Code == "assign_forbidden":
 		return "403 assign_forbidden - 담당자는 소유자 · 관리자, 또는 그 카드의 지금 담당자가 바꾼다(공용 토큰이면 fd login)"
+	case ae.Status == http.StatusNotFound && ae.Code == "":
+		// 코드 없는 404 는 이 서버의 구조화된 없음(항목 · 계정)이 아니다 - 라우트 표가 다른 서버(옛 판 · 앞단 프록시)의 평문 404 다
+		return "404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다(fd doctor 로 서버 판을 본다)"
 	case ae.Status == http.StatusNotFound:
 		return "404 " + clip(ae.Code, 40) + " - 그 항목이나 로그인 이름이 없다"
 	case ae.Status == http.StatusConflict && (ae.Code == "item_closed" || ae.Code == "assignee_disabled"):

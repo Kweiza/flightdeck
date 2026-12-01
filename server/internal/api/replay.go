@@ -56,7 +56,10 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 
 // replayAuthorized 는 재생 앞에서 그 쓰기의 인가를 지금 주체로 다시 잰다 - 처음 처리의 쓰기 Tx 가 쓰는 것과 같은 판정이다
 // (auth.RequireAdmin · JudgeRevokeDevice). 강등 · 끄기 뒤의 같은 키가 옛 성공을 받지 못하게. 거절이면 그 응답을 쓰고 거짓이다.
-func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth.Principal, body []byte) bool {
+//
+// status · recorded 는 저장된 응답이다. assign 은 그 응답이 성공일 때만 재고(거절의 재생은 쓰기가 아니다), 처음 처리가 본 담당자(응답의
+// before)로 판정한다 - service.AuthorizeAssign.
+func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth.Principal, body []byte, status int, recorded []byte) bool {
 	pattern := ""
 	if s.mux != nil {
 		_, pattern = s.mux.Handler(r)
@@ -87,6 +90,9 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth
 			return false
 		}
 	case replayNeedsAssign:
+		if status < 200 || status >= 300 {
+			return true
+		}
 		id, ok := PatternValue(itemAssignPattern, r.URL.EscapedPath(), "id")
 		var b assignRequest
 		_ = json.Unmarshal(body, &b) // 못 읽는 본문은 처음 처리 때 400 이었다 - 빈 프로젝트로 재면 없음(404)이다
@@ -94,7 +100,11 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth
 			s.fail(w, r, &service.AssignForbiddenError{Reason: "재생할 항목을 경로에서 못 읽었다"})
 			return false
 		}
-		if err := s.svc.AuthorizeAssign(r.Context(), b.Project, id); err != nil {
+		var done struct {
+			Before string `json:"before"`
+		}
+		_ = json.Unmarshal(recorded, &done) // 못 읽으면 before 가 비어 넘기기 갈래가 닫힌다(관리자 · 소유자만 통과)
+		if err := s.svc.AuthorizeAssign(r.Context(), b.Project, id, done.Before); err != nil {
 			s.fail(w, r, err)
 			return false
 		}

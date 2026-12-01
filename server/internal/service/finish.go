@@ -66,9 +66,10 @@ type FinishResult struct {
 	Judgment  model.Judgment `json:"judgment"`
 	Followups []model.Item   `json:"followups,omitempty"`
 	Released  []string       `json:"released,omitempty"` // 함께 반납한 자원
-	// SkippedFollowups 는 판단을 지키려고 tx 안에서 건너뛴 후속이다. 사유는 셋이다:
+	// SkippedFollowups 는 판단을 지키려고 tx 안에서 건너뛴 후속이다. 사유는 넷이다:
 	// 새로 만들려던 id 가 분류 뒤 이 트랜잭션 사이에 이미 생겼다 · 이을 대상이
-	// 사라졌거나 못 읽었다 · 이을 대상이 분류 뒤 닫혔다. 각 사유는 원장
+	// 사라졌거나 못 읽었다 · 이을 대상이 분류 뒤 닫혔다 · 새 후속의 꼬리표를 쓸 수
+	// 없다(담당자로 정할 계정이 없다 · 사람 상태가 둘이다). 각 사유는 원장
 	// item.followup_skipped 에 남는다(이 칸은 id 만 낸다). Released 와 같은 성격의
 	// 칸이다: "요청한 것과 실제로 된 것이 다르다"를 그 자리에서 말한다.
 	SkippedFollowups []string `json:"skipped_followups,omitempty"`
@@ -319,6 +320,14 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 
 	now := s.now()
 
+	// 후속을 만들 때만 세션을 잠금 앞에서 본다(labelwrite.go 의 probeWriter) - 후속 없는 finish 는 옛 동작 그대로다.
+	var pr writeProbe
+	if len(plan.Create) > 0 {
+		var perr error
+		if pr, perr = s.probeWriter(ctx, in.SessionID); perr != nil {
+			return FinishResult{}, perr
+		}
+	}
 	var out FinishResult
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 시도를 **먼저** 예약한다. Tx.LogEvent 는 롤백된 뒤에도 흘러가므로
@@ -447,15 +456,30 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		var fw writer
 		if len(creates) > 0 {
 			var werr error
-			if fw, werr = s.requireWriter(ctx, t, in.SessionID); werr != nil {
+			if fw, werr = s.requireWriter(ctx, t, pr); werr != nil {
 				return werr
 			}
 		}
-		for i := range creates {
-			if err := labelItem(t, fw, &creates[i]); err != nil {
-				return err
+		// ★ 꼬리표 판정이 그 후속만의 거절(담당자로 정할 계정이 없다 · 사람 상태가 둘이다)이면 그 후속만 건너뛰고 판단은 남긴다 -
+		//   위 중복 갈래와 같은 규율이다. 그 밖의 오류(저장층 실패)는 판단과 함께 올린다.
+		labeled := creates[:0]
+		for _, it := range creates {
+			// 저장점 안에서 부른다 - 소유자 조회 같은 읽기 오류를 받고 이어 가면 Postgres 는 트랜잭션을 버린다(아래 AddItem 과 같은 규율)
+			if err := t.Savepoint(func(sp *store.Tx) error { return labelItem(sp, fw, &it) }); err != nil {
+				why, ok := labelRefusal(err)
+				if !ok {
+					return err
+				}
+				out.SkippedFollowups = append(out.SkippedFollowups, it.ID)
+				t.LogEvent("item.followup_skipped", it.Project, in.SessionID, map[string]any{
+					"item": it.ID,
+					"why":  "후속의 꼬리표를 쓸 수 없다(" + clip(why, 200) + ") — 판단을 지키려고 이 후속만 건너뛴다",
+				})
+				continue
 			}
+			labeled = append(labeled, it)
 		}
+		creates = labeled
 		for _, it := range creates {
 			if err := t.Savepoint(func(sp *store.Tx) error { return sp.AddItem(it) }); err != nil {
 				var conflict *store.ConflictError
