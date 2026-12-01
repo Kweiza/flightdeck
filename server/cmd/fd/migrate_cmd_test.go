@@ -148,6 +148,31 @@ func TestMigrateLaysAPostgresLedgerTheServerCanOpen(t *testing.T) {
 	}
 }
 
+// `fd migrate --to 22 --require-empty`(README 이관 절의 대상 깔기)는 빈 원장을 올리고, 판이 맞은 빈 원장을 다시 돌려도 「이미 맞다」로
+// 건너뛰지 않고 실행기에서 빈 원장인지 잰다. 행이 하나라도 생긴 원장은 판을 그대로 두고 1 로 선다. 접속 URL 은 출력에 없다.
+func TestMigrateRequireEmptyLaysOnlyAnEmptyTarget(t *testing.T) {
+	h := newHarness(t)
+	dsn := storetest.NewBare(t, "")
+	args := []string{"migrate", "--db", dsn, "--to", itoa(int64(pg.ImportVersion)), "--require-empty"}
+	for i := 0; i < 2; i++ {
+		if rc, out := h.run("", args...); rc != 0 || !strings.Contains(out, "빈 원장을 맞췄다") {
+			t.Fatalf("%d 번째: 빈 원장 깔기가 rc=%d: %s", i+1, rc, out)
+		}
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO project(id, path, created_at) VALUES ('p', '/repo', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	rc, out := h.run("", args...)
+	if rc != 1 || !strings.Contains(out, "대상이 비어 있지 않다") || strings.Contains(out, dsn) {
+		t.Fatalf("행이 있는 원장을 rc=%d 로 받았거나 접속 URL 을 냈다: %s", rc, out)
+	}
+}
+
 // Postgres 의 --rollback 은 원장에 붙어 그 원장의 가장 최근 덤프를 고르고 복원 스크립트를 내며, 되돌렸다고 말하지 않는다.
 // 덤프 자리는 --backup-dir, 없으면 FD_BACKUP_DIR 이다. 원장을 --db 없이 FD_DB 로 골라도 같다 - 이 환경의 SQLite 원장 자리가
 // 비었으면 SQLite 판정(원장 관문)에서 서지 않고 그 원장의 덤프 고르기에 닿으며, 그 자리에 아무것도 만들지 않는다. 출력에 접속

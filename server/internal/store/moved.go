@@ -67,7 +67,12 @@ func sqliteLedgerAt(path string) (exists, moved bool, err error) {
 		case lerr == nil:
 			*c.out = true
 		case !errors.Is(lerr, fs.ErrNotExist):
-			return false, false, fmt.Errorf("SQLite 원장 자리 %s 를 재지 못했다 - Postgres 로 옮긴 원장인지 모른다: %w", clip(c.at, 200), lerr)
+			// ★ 오류의 경로는 표시값으로만 싣는다 - PathError 의 문구는 받은 원문(키=값 접속 문자열일 수 있다)을 그대로 담는다.
+			var pe *fs.PathError
+			if errors.As(lerr, &pe) {
+				lerr = pe.Err
+			}
+			return false, false, fmt.Errorf("SQLite 원장 자리 %s 를 재지 못했다 - Postgres 로 옮긴 원장인지 모른다: %w", clip(sqliteShown(c.at), 200), lerr)
 		}
 	}
 	return exists, moved, nil
@@ -81,7 +86,7 @@ func SQLiteLedgerRefusal(path string) error {
 	if err != nil {
 		return fmt.Errorf("%w - 열지도 새로 만들지도 않는다", err)
 	}
-	return sqliteLedgerRefusal(clip(path, 200), clip(MovedMarker(path), 200), exists, moved)
+	return sqliteLedgerRefusal(clip(sqliteShown(path), 200), clip(sqliteShown(MovedMarker(path)), 200), exists, moved)
 }
 
 // sqliteLedgerRefusal 은 SQLite 원장 shown(표시값, 표지 자리 mark)을 열지 않는 사유다. 순수 함수다. 갈래는 그 자리의 사실 둘(원장 ·
@@ -144,7 +149,7 @@ func UnmovedSQLiteRefusal(sqlite string, to int) error {
 		"파일을 원장 자리 밖으로 옮긴다. 이미 옮겼는데 표지만 없으면(사본을 옮겼거나 이관이 표지를 못 남겼다) "+
 		"`fd migrate verify --from %s` 로 맞는지 본 뒤 표지를 남긴다(touch). 두 원장에 이미 따로 쓰였으면 두 서버를 다 내리고 "+
 		"두 원장을 지우지 말고 맞대 본다",
-		clip(sqlite, 200), clip(mark, 200), pg.ImportVersion, clip(sqlite, 200))
+		clip(sqliteShown(sqlite), 200), clip(sqliteShown(mark), 200), pg.ImportVersion, clip(sqliteShown(sqlite), 200))
 }
 
 // movedMark 는 이관이 원본 옆에 표지를 남기려고 미리 잡은 자리다(reserveMovedMark).

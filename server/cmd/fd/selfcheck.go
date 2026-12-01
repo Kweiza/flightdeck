@@ -14,7 +14,7 @@ import (
 // dbEnv 는 원장 자리를 주는 환경 변수다. serve(DefaultDBPath)와 selfcheck 가 같은 이름을 쓴다.
 const dbEnv = "FD_DB"
 
-// runSelfcheck 는 `fd selfcheck --db <경로>` 다. --db 가 비면 FD_DB 를 본다(감시기가 자식에게 그것으로 넘긴다).
+// runSelfcheck 는 `fd selfcheck [--db <경로>] [--migrate-first]` 다. --db 가 비면 FD_DB 를 본다(감시기가 자식에게 그것으로 넘긴다).
 //
 // **재기동해도 되는가**에만 답한다. 이 명령이 0 을 내면 감시기가 syscall.Exec 로 넘어간다.
 // 그래서 여기서 하는 일은 최소여야 한다 — 무엇을 더 볼수록 이 명령 자체가 실패 원인이 된다.
@@ -36,18 +36,15 @@ const dbEnv = "FD_DB"
 // 로그 · 화면에 그대로 간다. SQLite 원장은 원장 관문이 판 재기 전에 거절한다(기동과 같은 판정).
 func runSelfcheck(args []string, env func(string) (string, bool), out io.Writer) int {
 	fs := newFlagSet("selfcheck")
-	dbPath := fs.String("db", "", "검사할 원장: Postgres 접속 URL(비면 "+dbEnv+")")
+	dbPath := fs.String("db", "", "검사할 원장: Postgres 접속 URL(비면 "+dbEnv+", 그것도 비면 기동과 같은 기본 자리)")
+	migrateFirst := fs.Bool("migrate-first", false, "up 의 migrate 가 먼저 올릴 판(판올림 대기 - upgrade 계획)도 통과로 낸다. "+
+		"갱신 스킬이 새 판 자리에서 묻는 자리다 - 자기 갱신(감시기)은 쓰지 않는다")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	raw := *dbPath
-	if strings.TrimSpace(raw) == "" {
-		raw, _ = env(dbEnv)
-	}
-	if strings.TrimSpace(raw) == "" {
-		fmt.Fprintln(out, "selfcheck: --db 도 "+dbEnv+" 도 비었다 - 무엇을 검사할지가 없다")
-		return 2
-	}
+	// ★ 원장 자리는 기동(serve)과 같은 함수로 고른다 - --db · FD_DB 가 비면 기본 자리(SQLite)다. 빈 값을 따로 거절하면 기본 자리에
+	//   옛 SQLite 원장이 있을 때 기동과 달리 이관 안내가 안 나온다.
+	raw := resolveDBPath(env, *dbPath)
 	// ★ 판 재기보다 먼저 원장 관문이다(ledgerGate) - 기동이 거절할 원장을 「ok」로 내면 감시기가 그 판으로 넘어간 뒤 기동이 선다.
 	if err := ledgerGate(env, raw, strings.TrimSpace(*dbPath) != "", 0); err != nil {
 		fmt.Fprintf(out, "selfcheck: 이 판은 이 원장으로 뜨지 않는다 - %s\n", err)
@@ -61,7 +58,9 @@ func runSelfcheck(args []string, env func(string) (string, bool), out io.Writer)
 		fmt.Fprintf(out, "selfcheck: DB 증분 계획을 읽지 못했다: %v\n", err)
 		return 1
 	}
-	if err := store.OpenRefusal(plan); err != nil {
+	// ★ --migrate-first 는 판올림 대기(upgrade)만 더 받는다 - compose 의 up 은 서버보다 migrate 를 먼저 돌려 그 판을 올린다. 빈 DB
+	//   (apply) · 거절(reject)은 그대로 선다. 감시기는 이 플래그 없이 부른다: 제자리 재기동에는 migrate 가 앞서지 않는다.
+	if err := store.OpenRefusal(plan); err != nil && !(*migrateFirst && plan.Action == store.MigrateUpgrade) {
 		fmt.Fprintf(out, "selfcheck: 이 판으로 DB 를 열면 거절된다 - %s\n", err)
 		return 1
 	}

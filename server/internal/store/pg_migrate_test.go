@@ -1501,3 +1501,67 @@ func TestPGDumpGivesUpOnATableLock(t *testing.T) {
 		t.Fatalf("실패한 덤프가 남았다: %q", names)
 	}
 }
+
+// TestMigrateRequireEmptyRefusesBeforeTheFirstChange 는 이관 대상을 까는 판올림(`fd migrate --to 22 --require-empty`)이 빈 원장만
+// 올리고, 행이 있거나 번호를 낸 순번이 있거나 이관 대상 판보다 높은 원장은 **판을 바꾸기 전에** 거절하는지다 - 이관 쪽 빈 대상
+// 검사는 판을 올린 뒤에야 돈다. 빈 원장 · 기준선만 깐 원장(다시 돌림) · 행 없는 판 21 은 받는다.
+func TestMigrateRequireEmptyRefusesBeforeTheFirstChange(t *testing.T) {
+	requireEmpty := func(t *testing.T, path string) error {
+		t.Helper()
+		m, run := pgMigrator(t, path, MigrateOptions{Target: pg.ImportVersion, RequireEmpty: true, BackupDir: t.TempDir()})
+		run.backup = func(context.Context, *migrateSession, int) (string, error) { return "시험 덤프", nil }
+		return m.migrateTo(context.Background(), run)
+	}
+	t.Run("빈 원장을 올리고 다시 돌려도 받는다", func(t *testing.T) {
+		path := storetest.NewBare(t, "")
+		for i := 0; i < 2; i++ {
+			if err := requireEmpty(t, path); err != nil {
+				t.Fatalf("%d 번째: 빈 원장을 거절했다: %v", i+1, err)
+			}
+		}
+		if v := pgVersion(t, pgOpen(t, path)); v != pg.ImportVersion {
+			t.Fatalf("판 %d - 기대 %d", v, pg.ImportVersion)
+		}
+	})
+	t.Run("행 없는 판 21 을 받는다", func(t *testing.T) {
+		path, _ := ledgerAtVersion(t, pg.ImportVersion-1)
+		if err := requireEmpty(t, path); err != nil {
+			t.Fatalf("행 없는 판 %d 를 거절했다: %v", pg.ImportVersion-1, err)
+		}
+		if v := pgVersion(t, pgOpen(t, path)); v != pg.ImportVersion {
+			t.Fatalf("판 %d - 기대 %d", v, pg.ImportVersion)
+		}
+	})
+	for _, tc := range []struct {
+		name, seed string
+		want       []string
+	}{
+		{"행이 있는 판 21", `INSERT INTO project(id, path, created_at) VALUES ('p', '/repo', '2026-01-01T00:00:00Z')`, []string{"대상이 비어 있지 않다", "project"}},
+		{"번호를 낸 순번이 있는 판 21", `SELECT nextval(pg_get_serial_sequence('event', 'id'))`, []string{"대상이 비어 있지 않다", "event.id 순번"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, s := ledgerAtVersion(t, pg.ImportVersion-1)
+			pgExec(t, s, tc.seed)
+			err := requireEmpty(t, path)
+			for _, w := range tc.want {
+				if err == nil || !strings.Contains(err.Error(), w) {
+					t.Fatalf("%q 가 없다: %v", w, err)
+				}
+			}
+			if v := pgVersion(t, s); v != pg.ImportVersion-1 {
+				t.Fatalf("거절했는데 판이 %d 로 바뀌었다 - 기대 %d", v, pg.ImportVersion-1)
+			}
+		})
+	}
+	t.Run("이관 대상 판보다 높은 원장", func(t *testing.T) {
+		path, s := ledgerAtVersion(t, pg.ImportVersion)
+		pgExec(t, s, `UPDATE schema_version SET version = ?`, pg.ImportVersion+1)
+		err := requireEmpty(t, path)
+		if err == nil || !strings.Contains(err.Error(), "대상이 비어 있지 않다") || !strings.Contains(err.Error(), "판 "+strconv.Itoa(pg.ImportVersion+1)) {
+			t.Fatalf("높은 판을 판 이름과 함께 거절하지 않았다: %v", err)
+		}
+		if v := pgVersion(t, s); v != pg.ImportVersion+1 {
+			t.Fatalf("판이 %d 로 바뀌었다 - 기대 %d", v, pg.ImportVersion+1)
+		}
+	})
+}

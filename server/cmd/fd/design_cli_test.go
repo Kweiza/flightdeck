@@ -13,9 +13,9 @@ import (
 	"testing"
 )
 
-// notOnTheCLIList 는 DESIGN 「CLI `bin/fd`」 목록 밖의 분기다: 사람이 직접 안 부르는 것(serve · mcp · hook · selfcheck)과
-// 쓰는 법 · 판만 내는 것(help · version). 목록 밖에 두는 까닭은 그 절의 산문이 적는다.
-var notOnTheCLIList = []string{"serve", "mcp", "hook", "selfcheck", "-h", "--help", "help", "version"}
+// notOnTheCLIList 는 DESIGN 「CLI `bin/fd`」 목록 밖의 분기다: 사람이 직접 안 부르는 것(serve · mcp · hook · selfcheck ·
+// deploy-diff)과 쓰는 법 · 판만 내는 것(help · version). 목록 밖에 두는 까닭은 그 절의 산문이 적는다.
+var notOnTheCLIList = []string{"serve", "mcp", "hook", "selfcheck", "deploy-diff", "-h", "--help", "help", "version"}
 
 // TestDesignCLIListMatchesMain 은 DESIGN 의 CLI 목록이 `cmd/fd/main.go` 의 `run` 이 받는 서브명령과 같은지 잰다.
 // 손으로 맞춘 표는 새 명령이 들어올 때마다 조용히 낡는다(분기에 없는 watch 가 남아 있었고 setup · login 같은 명령이 빠져 있었다).

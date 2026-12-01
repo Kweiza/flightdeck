@@ -1,0 +1,377 @@
+{
+  "name": "fdtest-deploy",
+  "networks": {
+    "default": {
+      "ipam": {},
+      "name": "fdtest-deploy_default"
+    }
+  },
+  "secrets": {
+    "fd_pg_backup_pgpass": {
+      "file": "/etc/fdtest/backup.pgpass",
+      "name": "fdtest-deploy_fd_pg_backup_pgpass"
+    },
+    "fd_pg_server_pgpass": {
+      "file": "/etc/fdtest/server.pgpass",
+      "name": "fdtest-deploy_fd_pg_server_pgpass"
+    }
+  },
+  "services": {
+    "db": {
+      "build": {
+        "context": "@ROOT@/deploy",
+        "dockerfile": "Dockerfile"
+      },
+      "command": [
+        "postgres",
+        "-c",
+        "hba_file=/etc/postgresql/fd_hba.conf"
+      ],
+      "container_name": "flightdeck-db",
+      "entrypoint": null,
+      "environment": {
+        "POSTGRES_DB": "flightdeck",
+        "POSTGRES_INITDB_ARGS": "--locale-provider=builtin --builtin-locale=C.UTF-8 --lc-collate=C.UTF-8 --lc-ctype=C.UTF-8 -E UTF8 --auth-local=trust --auth-host=scram-sha-256",
+        "POSTGRES_PASSWORD_FILE": "/proc/sys/kernel/random/uuid"
+      },
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "2m0s",
+        "test": [
+          "CMD",
+          "pg_isready",
+          "-h",
+          "127.0.0.1",
+          "-U",
+          "fd_server",
+          "-d",
+          "flightdeck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "flightdeck-pg:local",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "5",
+          "max-size": "10m"
+        }
+      },
+      "networks": {
+        "default": null
+      },
+      "restart": "unless-stopped",
+      "stop_grace_period": "1m0s",
+      "volumes": [
+        {
+          "source": "pgdata",
+          "target": "/var/lib/postgresql/data",
+          "type": "volume",
+          "volume": {}
+        },
+        {
+          "source": "pgrun",
+          "target": "/var/run/postgresql",
+          "type": "volume",
+          "volume": {}
+        }
+      ]
+    },
+    "db-backup": {
+      "build": {
+        "context": "@ROOT@/deploy",
+        "dockerfile": "Dockerfile"
+      },
+      "command": null,
+      "depends_on": {
+        "db-roles": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "migrate": {
+          "condition": "service_completed_successfully",
+          "required": true,
+          "restart": true
+        }
+      },
+      "entrypoint": [
+        "sh",
+        "/usr/local/bin/fd-db-backup"
+      ],
+      "environment": {
+        "FD_DB_BACKUP_DIR": "/backups/daily",
+        "FD_DB_BACKUP_KEEP": "14",
+        "FD_DUMP_TIMEOUT": "45m",
+        "PGDATABASE": "flightdeck",
+        "PGHOST": "db",
+        "PGPASSFILE": "/run/secrets/fd_pg_backup_pgpass",
+        "PGPORT": "5432",
+        "PGUSER": "fd_backup"
+      },
+      "healthcheck": {
+        "interval": "10m0s",
+        "retries": 3,
+        "start_period": "1h0m0s",
+        "test": [
+          "CMD",
+          "sh",
+          "/usr/local/bin/fd-db-backup",
+          "check"
+        ],
+        "timeout": "10s"
+      },
+      "image": "flightdeck-pg:local",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "5",
+          "max-size": "10m"
+        }
+      },
+      "networks": {
+        "default": null
+      },
+      "restart": "unless-stopped",
+      "secrets": [
+        {
+          "source": "fd_pg_backup_pgpass",
+          "target": "/run/secrets/fd_pg_backup_pgpass"
+        }
+      ],
+      "user": "1234:5678",
+      "volumes": [
+        {
+          "bind": {},
+          "source": "/srv/fdtest/backups",
+          "target": "/backups",
+          "type": "bind"
+        }
+      ]
+    },
+    "db-roles": {
+      "build": {
+        "context": "@ROOT@/deploy",
+        "dockerfile": "Dockerfile"
+      },
+      "command": null,
+      "depends_on": {
+        "migrate": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "sh",
+        "/usr/local/bin/fd-db-roles"
+      ],
+      "environment": {
+        "FD_PG_BACKUP_PGPASS": "/run/secrets/fd_pg_backup_pgpass",
+        "FD_PG_BACKUP_USER": "fd_backup",
+        "FD_PG_SERVER_PGPASS": "/run/secrets/fd_pg_server_pgpass",
+        "FD_PG_SERVER_USER": "fd_server",
+        "PGDATABASE": "flightdeck",
+        "PGHOST": "/var/run/postgresql",
+        "PGPORT": "5432",
+        "PGUSER": "postgres"
+      },
+      "image": "flightdeck-pg:local",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "5",
+          "max-size": "10m"
+        }
+      },
+      "networks": {
+        "default": null
+      },
+      "restart": "no",
+      "secrets": [
+        {
+          "source": "fd_pg_server_pgpass",
+          "target": "/run/secrets/fd_pg_server_pgpass"
+        },
+        {
+          "source": "fd_pg_backup_pgpass",
+          "target": "/run/secrets/fd_pg_backup_pgpass"
+        }
+      ],
+      "user": "1234:5678",
+      "volumes": [
+        {
+          "source": "pgrun",
+          "target": "/var/run/postgresql",
+          "type": "volume",
+          "volume": {}
+        }
+      ]
+    },
+    "flightdeck": {
+      "build": {
+        "context": "@ROOT@/server",
+        "dockerfile": "Dockerfile"
+      },
+      "command": null,
+      "container_name": "flightdeck",
+      "depends_on": {
+        "db": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "db-roles": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "migrate": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "FD_ADDR": ":7420",
+        "FD_AUTH": "",
+        "FD_DB": "postgres://fd_server@db:5432/flightdeck",
+        "FD_LANG": "",
+        "FD_LEDGER": "/ledger",
+        "FD_LOG": "info",
+        "FD_TLS": "",
+        "FD_TLS_CERT": "",
+        "FD_TLS_KEY": "",
+        "FD_TOKEN": "",
+        "FD_TRUSTED_PROXY": "",
+        "PGPASSFILE": "/run/secrets/fd_pg_server_pgpass"
+      },
+      "healthcheck": {
+        "interval": "30s",
+        "retries": 3,
+        "start_period": "10s",
+        "test": [
+          "CMD",
+          "/usr/local/bin/fd",
+          "doctor"
+        ],
+        "timeout": "5s"
+      },
+      "image": "flightdeck:local",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "5",
+          "max-size": "10m"
+        }
+      },
+      "networks": {
+        "default": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "protocol": "tcp",
+          "published": "7420",
+          "target": 7420
+        }
+      ],
+      "restart": "unless-stopped",
+      "secrets": [
+        {
+          "source": "fd_pg_server_pgpass",
+          "target": "/run/secrets/fd_pg_server_pgpass"
+        }
+      ],
+      "stop_grace_period": "20s",
+      "user": "1234:5678",
+      "volumes": [
+        {
+          "bind": {},
+          "source": "/home/fdtest/.flightdeck",
+          "target": "/data",
+          "type": "bind"
+        },
+        {
+          "bind": {},
+          "source": "/home/fdtest/.flightdeck-ledger",
+          "target": "/ledger",
+          "type": "bind"
+        },
+        {
+          "bind": {},
+          "read_only": true,
+          "source": "/home/fdtest",
+          "target": "/home/fdtest",
+          "type": "bind"
+        }
+      ]
+    },
+    "migrate": {
+      "build": {
+        "context": "@ROOT@/server",
+        "dockerfile": "Dockerfile"
+      },
+      "command": [
+        "migrate"
+      ],
+      "depends_on": {
+        "db": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "FD_BACKUP_DIR": "/backups",
+        "FD_DB": "postgres://postgres@/flightdeck?host=/var/run/postgresql",
+        "FD_DUMP_TIMEOUT": "45m",
+        "FD_LOG": "info",
+        "PGDATABASE": "flightdeck",
+        "PGHOST": "/var/run/postgresql",
+        "PGPORT": "5432",
+        "PGUSER": "postgres"
+      },
+      "image": "flightdeck:local",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "5",
+          "max-size": "10m"
+        }
+      },
+      "networks": {
+        "default": null
+      },
+      "restart": "no",
+      "user": "1234:5678",
+      "volumes": [
+        {
+          "bind": {},
+          "source": "/home/fdtest/.flightdeck",
+          "target": "/data",
+          "type": "bind"
+        },
+        {
+          "source": "pgrun",
+          "target": "/var/run/postgresql",
+          "type": "volume",
+          "volume": {}
+        },
+        {
+          "bind": {},
+          "source": "/srv/fdtest/backups",
+          "target": "/backups",
+          "type": "bind"
+        }
+      ]
+    }
+  },
+  "volumes": {
+    "pgdata": {
+      "external": true,
+      "name": "flightdeck-pgdata"
+    },
+    "pgrun": {
+      "external": true,
+      "name": "flightdeck-pgrun"
+    }
+  }
+}

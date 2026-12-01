@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -112,6 +113,21 @@ const deployHome = "/home/fdtest"
 // .env 는 읽지 않는다(빈 --env-file 을 준다) - 개발자의 설정이 시험의 답을 바꾸면 안 된다.
 func renderCompose(t *testing.T, env map[string]string, extraArgs []string, files ...string) (composeModel, string, error) {
 	t.Helper()
+	raw, stderr, err := renderComposeJSON(t, env, extraArgs, files...)
+	if err != nil {
+		return composeModel{}, stderr, err
+	}
+	var m composeModel
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("compose config 의 JSON 을 못 읽었다: %v\n%s", err, raw)
+	}
+	return m, stderr, nil
+}
+
+// renderComposeJSON 은 renderCompose 의 렌더 그대로(compose config JSON)다. files 는 저장소 루트 기준이고, 절대 경로면 그 파일이다 -
+// 프로젝트 디렉토리는 어느 쪽이든 저장소 루트다(옛 판의 파일을 지금 자리에서 렌더하는 시험).
+func renderComposeJSON(t *testing.T, env map[string]string, extraArgs []string, files ...string) ([]byte, string, error) {
+	t.Helper()
 	root := pluginRoot(t)
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Fatalf("docker CLI 가 없다 - 배포 정의의 시험은 compose 가 렌더한 설정으로 잰다(건너뛰지 않는다): %v", err)
@@ -122,7 +138,10 @@ func renderCompose(t *testing.T, env map[string]string, extraArgs []string, file
 	}
 	args := []string{"compose", "--env-file", empty, "--project-directory", root, "-p", "fdtest-deploy"}
 	for _, f := range files {
-		args = append(args, "-f", filepath.Join(root, f))
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(root, f)
+		}
+		args = append(args, "-f", f)
 	}
 	args = append(args, extraArgs...)
 	args = append(args, "config", "--format", "json")
@@ -149,13 +168,9 @@ func renderCompose(t *testing.T, env map[string]string, extraArgs []string, file
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return composeModel{}, errb.String(), err
+		return nil, errb.String(), err
 	}
-	var m composeModel
-	if err := json.Unmarshal(out.Bytes(), &m); err != nil {
-		t.Fatalf("compose config 의 JSON 을 못 읽었다: %v\n%s", err, out.String())
-	}
-	return m, errb.String(), nil
+	return out.Bytes(), errb.String(), nil
 }
 
 func mustRender(t *testing.T, env map[string]string, extraArgs []string, files ...string) composeModel {
@@ -189,8 +204,7 @@ func renderPG(t *testing.T) composeModel {
 // `up` 은 설정 해석 단계에서 README 「Postgres 로 띄우기」를 대며 선다 - compose 는 설정이 안 서면 컨테이너를 하나도 안 바꾼다.
 //
 // ★ 렌더가 무엇을 묶는지(서비스 · 원장 URL · 마운트 · 시크릿)는 TestComposePostgresLayerWiring 이 잰다 - 두 조합이 같은 마운트를 함께
-// 잃어도 여기는 같다고 낸다. 옛 판의 compose.yaml + 덮개와 같다는 것은 이 배치를 접어 넣은 커밋에서 한 번 쟀다(같은 프로젝트 이름 ·
-// 디렉토리 · 입력).
+// 잃어도 여기는 같다고 낸다. 옛 판의 compose.yaml + 덮개와 같은지는 TestComposeRenderMatchesTheFrozenOldLayers 가 얼린 렌더로 잰다.
 func TestComposeBaseIsTheOldPostgresLayer(t *testing.T) {
 	env := pgLayerEnv()
 	env["FD_PG_DATABASE"] = "other"
@@ -206,6 +220,120 @@ func TestComposeBaseIsTheOldPostgresLayer(t *testing.T) {
 	if err == nil || !strings.Contains(stderr, "README 「Postgres 로 띄우기」") {
 		t.Fatalf("준비 없는 compose.yaml 이 설정 해석에서 안 섰다(%v):\n%s", err, stderr)
 	}
+}
+
+// sqliteLastCommit 은 태그 sqlite-last 의 커밋(0.64.1)이다 - 원장 배치가 아직 base(compose.yaml) + 덮개(compose.postgres.yaml)
+// 둘이던 마지막 판이다.
+const sqliteLastCommit = "777d366c2536867f6daa00f6675164613375fed6"
+
+// oldLayersGolden 은 그 판의 compose.yaml + compose.postgres.yaml 을 pgLayerEnv · 같은 프로젝트 이름 · 같은 디렉토리로 렌더한
+// compose config JSON 을 얼린 것이다(저장소 루트는 @ROOT@ 로 바꿔 둔다). FDT_FREEZE_OLD_LAYERS=1 이면 그 커밋의 두 파일을
+// `git show` 로 꺼내 다시 얼린다 - 그 커밋이 있는 체크아웃에서만 된다.
+const oldLayersGolden = "testdata/compose-sqlite-last-postgres.json"
+
+// TestComposeRenderMatchesTheFrozenOldLayers 는 지금 compose.yaml 하나의 렌더가 옛 판의 base + 덮개 렌더와 칸 하나까지 같은지다. 갱신
+// 사슬은 옛 판(덮개를 고르는 선택 파일)으로 도는 서버를 새 판 compose.yaml 로 다시 띄운다 - 두 렌더가 다르면 같은 선택 파일 · 입력이
+// 다른 배치를 띄운다. 지금 판의 두 조합끼리 맞대는 TestComposeBaseIsTheOldPostgresLayer 는 이것을 못 본다(둘 다 새 파일이다).
+//
+// ★ 다르면 다른 칸의 JSON 자리를 낸다. 의도한 배치 변경이면 이 고정본이 아니라 갱신 사슬 · README 의 갱신 절을 먼저 본다 - 옛 판에서
+// 오는 사용자의 배치가 바뀐다는 뜻이다. compose CLI 가 렌더의 꼴을 바꿨으면(칸이 새로 붙는 등) FDT_FREEZE_OLD_LAYERS=1 로 다시 얼린다.
+func TestComposeRenderMatchesTheFrozenOldLayers(t *testing.T) {
+	root := pluginRoot(t)
+	normalize := func(raw []byte) []byte {
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatalf("compose config 의 JSON 을 못 읽었다: %v", err)
+		}
+		v = replaceStrings(v, root, "@ROOT@")
+		out, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(out, '\n')
+	}
+	golden := filepath.Join(root, "server", "cmd", "fd", oldLayersGolden)
+	if os.Getenv("FDT_FREEZE_OLD_LAYERS") == "1" {
+		dir := t.TempDir()
+		var files []string
+		for _, f := range []string{"compose.yaml", "compose.postgres.yaml"} {
+			body, err := exec.Command("git", "-C", root, "show", sqliteLastCommit+":"+f).Output()
+			if err != nil {
+				t.Fatalf("옛 판의 %s 를 꺼내지 못했다: %v", f, err)
+			}
+			files = append(files, filepath.Join(dir, f))
+			if err := os.WriteFile(files[len(files)-1], body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		raw, stderr, err := renderComposeJSON(t, pgLayerEnv(), nil, files...)
+		if err != nil {
+			t.Fatalf("옛 판의 base + 덮개 렌더가 실패했다: %v\n%s", err, stderr)
+		}
+		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(golden, normalize(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("옛 판 렌더의 고정본이 없다(FDT_FREEZE_OLD_LAYERS=1 로 얼린다): %v", err)
+	}
+	raw, stderr, err := renderComposeJSON(t, pgLayerEnv(), nil, "compose.yaml")
+	if err != nil {
+		t.Fatalf("compose.yaml 렌더가 실패했다: %v\n%s", err, stderr)
+	}
+	if got := normalize(raw); !bytes.Equal(got, want) {
+		var a, b any
+		_ = json.Unmarshal(want, &a)
+		_ = json.Unmarshal(got, &b)
+		t.Fatalf("compose.yaml 하나의 렌더가 옛 판(%s)의 base + 덮개 렌더와 다르다 - 다른 자리: %v", oldLayersGolden, jsonDiffPaths("", a, b))
+	}
+}
+
+// replaceStrings 는 JSON 값 v 의 모든 문자열(키 포함)에서 from 을 to 로 바꾼다.
+func replaceStrings(v any, from, to string) any {
+	switch x := v.(type) {
+	case string:
+		return strings.ReplaceAll(x, from, to)
+	case []any:
+		for i := range x {
+			x[i] = replaceStrings(x[i], from, to)
+		}
+		return x
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[strings.ReplaceAll(k, from, to)] = replaceStrings(e, from, to)
+		}
+		return out
+	}
+	return v
+}
+
+// jsonDiffPaths 는 두 JSON 값이 다른 자리(경로)다.
+func jsonDiffPaths(at string, a, b any) []string {
+	am, aok := a.(map[string]any)
+	bm, bok := b.(map[string]any)
+	if aok && bok {
+		keys := map[string]bool{}
+		for k := range am {
+			keys[k] = true
+		}
+		for k := range bm {
+			keys[k] = true
+		}
+		var out []string
+		for _, k := range slices.Sorted(maps.Keys(keys)) {
+			out = append(out, jsonDiffPaths(at+"."+k, am[k], bm[k])...)
+		}
+		return out
+	}
+	if reflect.DeepEqual(a, b) {
+		return nil
+	}
+	return []string{at}
 }
 
 // TestComposePostgresLayerWiring 은 compose.postgres.yaml 을 얹은 렌더가 배포의 약속대로 묶였는지 잰다.
@@ -1004,8 +1132,13 @@ func TestPostgresIsJudgedByTheOverlayLine(t *testing.T) {
 		if strings.Contains(text, composeEnvPG) {
 			t.Errorf("fd-update/%s 가 덮개 줄로 원장을 가른다 - 이 판의 compose 는 Postgres 배치 하나다: 도는 서버의 원장과 다음 렌더를 맞댄다", f)
 		}
-		if want := "{ " + composeAuthCarry + "; FD_TOKEN=\"$fdtok\" "; !strings.Contains(updateChain(t, f), want) || strings.Count(text, `FD_AUTH="$fdauth"`) != 1 {
-			t.Errorf("fd-update/%s 의 올리기가 인증 단계를 composeAuthCarry 한 자리로만 싣지 않는다(%s)", f, want)
+		// ★ 인증 단계는 맞대기 렌더 **앞에서** 한 번 정한다(composeAuthCarry 한 자리) - 내리기 전의 렌더(deploy-diff 가 도는 컨테이너와
+		//   맞댄다)와 올리기가 같은 머리(토큰 · UID/GID · 선택 파일)와 같은 단계로 렌더한다. 둘이 다르면 맞댄 설정과 뜨는 설정이 갈린다.
+		chain := updateChain(t, f)
+		carry, head := composeAuthCarry+" && fddbc=", `FD_TOKEN="$fdtok" FD_UID=$(id -u) FD_GID=$(id -g) `+composeCmd
+		render, up := strings.Index(chain, head+" config --format json)"), strings.Index(chain, "{ "+head+" up -d --build ")
+		if c := strings.Index(chain, carry); c < 0 || render < c || up < render || strings.Count(chain, head) != 2 || strings.Count(text, `FD_AUTH="$fdauth"`) != 1 {
+			t.Errorf("fd-update/%s 의 맞대기 렌더 · 올리기가 composeAuthCarry 한 자리 뒤에서 같은 머리로 돌지 않는다(단계 %d · 렌더 %d · 올리기 %d)", f, c, render, up)
 		}
 	}
 }

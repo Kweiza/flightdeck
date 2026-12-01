@@ -80,6 +80,7 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 	to := fs.Int("to", 0, "이 판으로 맞춘다: 지금보다 높으면 거기까지만 올리고, 낮으면 인덱스만 더한 판을 기록을 잃지 않고 내린다(0 이면 이 바이너리가 아는 최신)")
 	rollback := fs.Bool("rollback", false, "판올림 전 덤프 중 최신 것을 골라 복원 절차를 낸다(살아 있는 원장은 덮지 않는다)")
 	backupDir := fs.String("backup-dir", "", "Postgres 판올림 전 덤프 자리(비면 "+backupDirEnv+", 그것도 비면 "+defaultBackupDir+" 가 있을 때 그곳)")
+	requireEmpty := fs.Bool("require-empty", false, "원장 행 · 번호를 낸 순번이 하나라도 있으면(빈 원장이 아니면) 판을 바꾸기 전에 선다 - 이관 대상을 깔 때")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -88,6 +89,10 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 	//   (runExport 의 --to-legacy/--judgments 와 같은 규율).
 	if *rollback && *to != 0 {
 		fmt.Fprintln(out, "--to 와 --rollback 을 함께 줬다 — 어느 쪽인지 알 수 없으므로 아무것도 하지 않는다")
+		return 2
+	}
+	if *rollback && *requireEmpty {
+		fmt.Fprintln(out, "--require-empty 와 --rollback 을 함께 줬다 - 되돌리기는 빈 원장을 재지 않는다. 아무것도 하지 않는다")
 		return 2
 	}
 
@@ -131,20 +136,25 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 
 	// ★ 이미 맞으면 **그렇다고 말하고 아무것도 안 한다.** 침묵하면 운영자가 두 번 돌았는지
 	//   아닌지 모르고, 그 모호함이 컨테이너의 one-shot 단계에서 재시작마다 되풀이된다.
-	if plan, err := store.ProbeMigration(ctx, path); err == nil &&
+	// ★ --require-empty 는 판이 맞아도 실행기(store.MigrateWith)로 간다 - 빈 원장인지는 실행기가 잠금 안에서 잰다.
+	if plan, err := store.ProbeMigration(ctx, path); err == nil && !*requireEmpty &&
 		plan.Action == store.MigrateNone && target == store.SchemaVersion {
 		fmt.Fprintf(out, "fd migrate · %s\n\n  이미 맞다: 스키마 %d판\n", shown, store.SchemaVersion)
 		return 0
 	}
 
-	if err := store.MigrateWith(ctx, path, store.MigrateOptions{Target: target, BackupDir: dumps, DumpTimeout: dumpTimeout}, a.log); err != nil {
+	opt := store.MigrateOptions{Target: target, BackupDir: dumps, DumpTimeout: dumpTimeout, RequireEmpty: *requireEmpty}
+	if err := store.MigrateWith(ctx, path, opt, a.log); err != nil {
 		a.log.Error("적용 실패", "path", shown, "target", target, "error", err.Error())
 		fmt.Fprintf(out, "적용 실패: %s\n", err)
 		return 1
 	}
 	// --to 가 최신보다 낮으면 올렸는지 내렸는지(store.DownSteps) 이 자리는 모른다 - 판만 말한다.
 	verb := "올렸다"
-	if target != store.SchemaVersion {
+	switch {
+	case *requireEmpty:
+		verb = "빈 원장을 맞췄다"
+	case target != store.SchemaVersion:
 		verb = "맞췄다"
 	}
 	fmt.Fprintf(out, "fd migrate · %s\n\n  %s: 스키마 %d판\n", shown, verb, target)

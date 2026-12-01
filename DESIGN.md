@@ -1796,6 +1796,8 @@ flightdeck 안쪽(이벤트 여섯의 async·이름·SessionEnd 의 폭)을 계�
 
 **`serve`·`mcp`·`hook` 처럼 사람이 직접 안 부르는 서브명령이 이 목록 밖에 있다.**
 `selfcheck` 가 그중 하나다 — 자동 갱신 축이 새 바이너리를 **자식으로 돌려 검증**할 때만 쓴다(§7).
+`deploy-diff` 도 그렇다 - 갱신 사슬(fd-update 스킬)이 옛 서버를 내리기 전에 새 판의 migrate 컨테이너 안에서 불러, 도는 컨테이너의
+`docker inspect` 와 다음 기동의 렌더를 서비스별 게시 포트 · 마운트 · 원장 환경 키로 맞댄다. 다르면 칸 이름만 내고 1 로 끝나 사슬이 내리지 않는다.
 `help` · `version` 도 목록 밖이다(쓰는 법 · API 판만 낸다). 이 목록은 `cmd/fd/main.go` 의 `run` 분기와 같아야 한다 -
 `TestDesignCLIListMatchesMain` 이 둘을 맞댄다.
 

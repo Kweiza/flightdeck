@@ -181,12 +181,17 @@ func TestPostgresShownCarriesNoURLPiece(t *testing.T) {
 	}
 }
 
-// TestShowSeparatesFilesFromURLs 는 파일 경로는 받은 그대로, 접속 URL 은 고정 표시값으로 내는지 잰다.
+// TestShowSeparatesFilesFromURLs 는 접속 URL 은 고정 표시값으로, 그 밖의 원장 인자는 비밀이 실릴 수 없는 절대 경로일 때만 받은
+// 그대로, 아니면 가린 표시값(hiddenLedger)으로 내는지 잰다 - 키=값 DSN · 다른 스킴의 URL · 상대 경로는 원문을 싣지 않는다.
 func TestShowSeparatesFilesFromURLs(t *testing.T) {
 	for in, want := range map[string]string{
 		"/data/fd.db": "/data/fd.db",
-		"fd.db ":      "fd.db ",
+		"fd.db ":      hiddenLedger,
 		"postgres://fd:hunter2@db:5432/fd?sslpassword=hunter2": "postgres",
+		"host=db user=fd password=hunter2 dbname=fd":           hiddenLedger,
+		"mysql://fd:hunter2@db/fd":                             hiddenLedger,
+		"/data/fd.db?_pragma=key(hunter2)":                     hiddenLedger,
+		"/data/fd@hunter2.db":                                  hiddenLedger,
 	} {
 		if got := ParseTarget(in).Shown(); got != want {
 			t.Errorf("ParseTarget(%q).Shown() = %q, 기대 %q", in, got, want)

@@ -25,7 +25,7 @@ import (
 
 // SQLite 원장 판 22 고정본(storetest.SQLiteV22)으로 Postgres 이관 · 원장 바이트 · 검색 · 멱등 재생을 잰다.
 //
-// ★ 고정본은 SQLite 쓰기 길이 있던 마지막 판(태그 sqlite-last)이 **실물 쓰기 길**로 만들었다: 실물 HTTP(api 게이트 사슬, 멱등 기록
+// ★ 고정본은 SQLite 쓰기 길이 있던 마지막 판(SQLite 쓰기 길이 태그 sqlite-last 와 같은 커밋)이 **실물 쓰기 길**로 만들었다: 실물 HTTP(api 게이트 사슬, 멱등 기록
 // 포함) → service → store. 기대값(export/* · search.json · replay.json)도 그 판이 고정본에서 낸 그대로다. 이 판부터 SQLite 쓰기 길이
 // 없으므로 고정본과 기대값은 다시 만들지 않는다. 저장소 · 워크트리 자리는 이 기기와 무관한 고정 문자열이다.
 

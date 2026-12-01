@@ -792,6 +792,8 @@ type MigrateOptions struct {
 	// DumpTimeout 은 Postgres 판올림 전 덤프 한 번의 기한이다(FD_DUMP_TIMEOUT). 0 이면 DefaultDumpTimeout 이다. 같은 값이
 	// 스냅숏 트랜잭션의 서버 상한과 pg_dump 자식의 문맥에 걸린다(snapshotTxLimits · backupPG).
 	DumpTimeout time.Duration
+	// RequireEmpty 는 빈 원장일 때만 판을 바꾼다(requireEmptyTarget) - 이관 대상을 까는 `fd migrate --to 22 --require-empty`.
+	RequireEmpty bool
 }
 
 // MigrateWith 는 Postgres 원장 path 를 opt 대로 올린다. 접속 URL 이 아니면 열기 전에 선다(SQLiteLedgerRefusal).
@@ -810,7 +812,7 @@ func MigrateWith(ctx context.Context, path string, opt MigrateOptions, log *slog
 // openMigrator 는 이전 실행기가 쓸 원장(판 재기 없이 연다)과 실행 입력(기준선 위 증분 목록 pgMigrations · 판올림 전 덤프)을
 // 낸다.
 func openMigrator(path string, opt MigrateOptions, log *slog.Logger) (*Store, migrateRun, error) {
-	run := migrateRun{target: opt.Target}
+	run := migrateRun{target: opt.Target, requireEmpty: opt.RequireEmpty}
 	if run.target == 0 {
 		run.target = SchemaVersion
 	}
@@ -958,6 +960,8 @@ func UpgradeSteps(from, to int, avail []Migration) ([]Migration, error) {
 // migrateRun 은 이전 실행기 한 번의 입력이다(openMigrator 가 채운다).
 type migrateRun struct {
 	target int
+	// requireEmpty 는 판을 바꾸기 전에 빈 원장인지 잰다(requireEmptyTarget).
+	requireEmpty bool
 	// steps 는 기준선 위 증분이다(pgMigrations). 시험이 바꿔 넣는다.
 	steps []Migration
 	// backup 은 판올림 전 백업을 뜨고 그 자리를 낸다. sess 는 실행기 세션(잠금을 쥔 연결)이고 from 은 덤프를 뜨는 판이다 -
@@ -985,6 +989,11 @@ func (s *Store) migrateTo(ctx context.Context, run migrateRun) error {
 	hasTable, dbVersion, objects, err := readMigrationState(ctx, sess)
 	if err != nil {
 		return err
+	}
+	if run.requireEmpty {
+		if err := requireEmptyTarget(ctx, sess, hasTable, dbVersion, run.target); err != nil {
+			return err
+		}
 	}
 	// ★ 이 바이너리가 아는 판에서 더 낮은 --to 는 내림이다(migrateDown). 모르는 판(SchemaVersion 위)은 PlanMigration 이 거절한다 -
 	//   그 판의 증분을 모르면 무엇을 지울지도 모른다.

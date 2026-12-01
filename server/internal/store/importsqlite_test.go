@@ -777,6 +777,7 @@ func TestImportSQLiteRefusesATargetThatIsNotEmpty(t *testing.T) {
 
 // 이관 판보다 낮은 원본은 먼저 올리라는 안내(마지막 SQLite 판 sqlite-last 의 fd 로 사본만 올린다)와 함께 거절한다(예행도). 이 판은
 // SQLite 증분을 갖지 않는다. 판 판정은 schema_version 의 최댓값만 읽으므로 원본은 고정본의 판 기록을 깎아 만든다(liteAtVersion).
+// ★ 태그 sqlite-last 는 0.64.1 커밋(777d366)이다. 그 뒤 SQLite 증분(migrations/*.sql · schema.sql)과 판올림 실행기는 바뀌지 않아, SQLite 판올림을 걷기 전 커밋의 TestOldSQLiteCopiesRiseToTheImportVersion(판 19 · 21 사본 → 22 → Postgres)이 잰 코드가 그 태그의 코드다.
 func TestImportSQLiteRefusesAnOlderSource(t *testing.T) {
 	ctx := context.Background()
 	below := pg.ImportFloor() - 1

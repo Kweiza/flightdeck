@@ -28,8 +28,12 @@ import (
 // 서버가 다음 기록 때 그 기한으로 청소한다.
 
 // ImportVersion 은 이관 · 대조가 아는 가장 높은 판이다. 두 엔진이 함께 오른 마지막 판이다(SQLite 의 마지막 판 = 기준선과
-// 그 위 Steps 가 같은 뜻으로 닿는 판). 빈 Postgres 원장은 `fd migrate --to ImportVersion` 이 이 판까지만 깐다. 이 수가 store.SchemaVersion 과 같은지는 import_test.go 가 잰다. 받는 판은 이 하나가 아니라 범위다
-// (Transferable).
+// 그 위 Steps 가 같은 뜻으로 닿는 판). 빈 Postgres 원장은 `fd migrate --to ImportVersion` 이 이 판까지만 깐다. 받는 판은 이 하나가
+// 아니라 범위다(Transferable).
+//
+// ★ 이 수는 store.SchemaVersion 과 같아야 한다 - import_test.go 의 TestImportVersionIsTheSchemaVersion 이 잰다. SchemaVersion 을
+// 올리면 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이 7 의 재대조 순서를 함께 고친다(판이 오른 Postgres 원장은 사본과
+// 맞대지 못한다).
 const ImportVersion = 22
 
 // ImportFloor 는 이관 · 대조가 받는 가장 낮은 판이다. ImportVersion 에서 아래로 인덱스만 더한 증분(IndexOnly)을 거슬러

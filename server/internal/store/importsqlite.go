@@ -453,7 +453,7 @@ func targetVersion(ctx context.Context, q dbtx) error {
 	case MigrateNone:
 		return nil
 	case MigrateApply:
-		return fmt.Errorf("대상이 빈 DB 다 - 먼저 이관 판까지 깔아라: 초사용자나 소유 역할(%s)로 `fd migrate --db <대상> --to %d`",
+		return fmt.Errorf("대상이 빈 DB 다 - 먼저 이관 판까지 깔아라: 초사용자나 소유 역할(%s)로 `fd migrate --db <대상> --to %d --require-empty`",
 			pg.OwnerRole, pg.ImportVersion)
 	}
 	return fmt.Errorf("대상이 이관 판 범위(%s)가 아니다: %s", transferRange(), plan.Reason)
@@ -496,24 +496,71 @@ func targetReady(ctx context.Context, q dbtx) error {
 	if err := localeGate(ctx, q); err != nil {
 		return err
 	}
-	var busy []string
+	busy, err := occupied(ctx, q, pg.Tables())
+	if err != nil {
+		return err
+	}
+	if len(busy) > 0 {
+		return fmt.Errorf("대상이 비어 있지 않다(행이 있는 표 · 번호를 낸 순번: %s) - 이관은 빈 원장에만 쓴다", strings.Join(busy, ", "))
+	}
+	return nil
+}
+
+// requireEmptyTarget 은 이관 대상을 까는 판올림(`fd migrate --to 22 --require-empty`)의 빈 대상 검사다. 실행기 세션(잠금을 쥔 연결)
+// 에서 판을 잰 직후, 판 · 스키마를 바꾸기 **전에** 돈다: 판 기록이 없거나(빈 DB - 객체만 있는 DB 는 판정이 따로 거절한다), 판이 target
+// 이하이고 있는 원장 표가 모두 비었고 번호를 낸 순번이 없어야 한다(occupied).
+//
+// ★ 이관은 빈 원장에만 쓴다(targetReady). 그 검사가 이관에서야 서면 그 앞의 판올림이 이미 남의 원장(배포 이름 FD_PG_INSTANCE ·
+// DB 이름을 잘못 골랐다)을 올린 뒤다 - 판올림은 되돌릴 수 없다.
+// ★ 기준선만 깐 빈 원장(앞 실행이 판올림 뒤 · 이관 전에 섰다)은 받는다 - 다시 붙여 넣은 절차가 그 자리에서 잇는다.
+// ★ 판이 낮은 원장에는 그 판에 없는 표가 있다 - 있는 표만 잰다(to_regclass).
+func requireEmptyTarget(ctx context.Context, sess *migrateSession, hasTable bool, dbVersion, target int) error {
+	if !hasTable {
+		return nil
+	}
+	if dbVersion > target {
+		return fmt.Errorf("대상이 비어 있지 않다(판 %d 원장 - 이관 대상 판 %d 보다 높다) - --require-empty: 판을 바꾸지 않았다. "+
+			"이관 대상은 빈 원장이다: 배포 이름(FD_PG_INSTANCE) · DB(FD_PG_DATABASE)가 새 원장을 가리키는지 본다", dbVersion, target)
+	}
+	var present []pg.Table
 	for _, t := range pg.Tables() {
+		var ok bool
+		if err := sess.QueryRowContext(ctx, `SELECT to_regclass(?) IS NOT NULL`, t.Name).Scan(&ok); err != nil {
+			return fmt.Errorf("대상의 %s 가 있는지 재지 못했다: %w", t.Name, err)
+		}
+		if ok {
+			present = append(present, t)
+		}
+	}
+	busy, err := occupied(ctx, sess, present)
+	if err != nil {
+		return err
+	}
+	if len(busy) > 0 {
+		return fmt.Errorf("대상이 비어 있지 않다(행이 있는 표 · 번호를 낸 순번: %s) - --require-empty: 판을 바꾸지 않았다. 이관 대상은 "+
+			"빈 원장이다: 배포 이름(FD_PG_INSTANCE) · DB(FD_PG_DATABASE)가 새 원장을 가리키는지 본다", strings.Join(busy, ", "))
+	}
+	return nil
+}
+
+// occupied 는 tables 가운데 행이 있는 표와 번호를 낸 identity 순번(issuedSequences)이다. 비면 빈 원장이다. 이관의 빈 대상 검사
+// (targetReady)와 이관 대상을 까는 판올림의 빈 대상 검사(requireEmptyTarget)가 이 하나를 지난다.
+func occupied(ctx context.Context, q Reader, tables []pg.Table) ([]string, error) {
+	var busy []string
+	for _, t := range tables {
 		var has bool
 		if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+t.Name+`)`).Scan(&has); err != nil {
-			return fmt.Errorf("대상의 %s 를 재지 못했다: %w", t.Name, err)
+			return nil, fmt.Errorf("대상의 %s 를 재지 못했다: %w", t.Name, err)
 		}
 		if has {
 			busy = append(busy, t.Name)
 		}
 	}
-	issued, err := issuedSequences(ctx, q)
+	issued, err := issuedSequences(ctx, q, tables)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if busy = append(busy, issued...); len(busy) > 0 {
-		return fmt.Errorf("대상이 비어 있지 않다(행이 있는 표 · 번호를 낸 순번: %s) - 이관은 빈 원장에만 쓴다", strings.Join(busy, ", "))
-	}
-	return nil
+	return append(busy, issued...), nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -538,10 +585,10 @@ func identityNext(ctx context.Context, q Reader) (map[string]int64, error) {
 	return out, nil
 }
 
-// issuedSequences 는 대상에서 이미 번호를 낸 identity 시퀀스다(빈 원장 검사 targetReady 의 한 축). 비면 하나도 안 냈다.
-func issuedSequences(ctx context.Context, q Reader) ([]string, error) {
+// issuedSequences 는 대상의 tables 에서 이미 번호를 낸 identity 시퀀스다(빈 원장 검사 occupied 의 한 축). 비면 하나도 안 냈다.
+func issuedSequences(ctx context.Context, q Reader, tables []pg.Table) ([]string, error) {
 	var out []string
-	for _, t := range pg.Tables() {
+	for _, t := range tables {
 		c, ok := t.Identity()
 		if !ok {
 			continue

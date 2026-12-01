@@ -17,9 +17,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/store/pg"
 	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
+
+// 이관 판은 이 바이너리의 판이다. 판이 오르면 이관 카탈로그(Tables) · 판 범위(ImportFloor) · SQLite 원본 고정본, 그리고 README
+// 업그레이드 덩이 7 의 재대조(켜기 전에 Postgres 원장을 사본과 다시 맞대는 것 - 판이 오른 원장은 사본과 맞댈 수 없다) 순서가
+// 그 판에 맞지 않게 된다. 그것들을 고치지 않고 판만 올리면 여기서 선다.
+func TestImportVersionIsTheSchemaVersion(t *testing.T) {
+	if pg.ImportVersion != store.SchemaVersion {
+		t.Fatalf("이관 판 pg.ImportVersion %d 이 store.SchemaVersion %d 과 다르다 - SchemaVersion 을 올리면 import 대상 판 · README 7 의 재대조 순서를 함께 고쳐라",
+			pg.ImportVersion, store.SchemaVersion)
+	}
+}
 
 // openImportSource 는 이관 판 SQLite 원본(storetest 의 판 22 고정본)을 읽기 전용으로 연다.
 func openImportSource(t *testing.T) *sql.DB {

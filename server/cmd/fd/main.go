@@ -30,10 +30,15 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd mcp                                  stdio MCP 서버(플러그인이 부른다)
   fd hook <event>                         훅. stdin 으로 페이로드를 받는다
                                           (session-start|user-prompt|post-tool|pre-compact|stop)
-  fd selfcheck --db <경로>                 이 바이너리로 재기동해도 되는가에만 답한다.
+  fd selfcheck [--db <경로>] [--migrate-first]
+                                          이 바이너리로 재기동해도 되는가에만 답한다.
                                           fd serve 의 자동 갱신이 자식으로 부르고(원장은
                                           FD_DB 로 넘긴다), 거절을 손으로 재현할 때 같은
-                                          명령을 쓴다
+                                          명령을 쓴다. --migrate-first 는 up 의 migrate 가
+                                          먼저 올릴 판(판올림 대기)도 통과로 낸다(갱신 스킬)
+  fd deploy-diff                          표준 입력의 docker inspect 배열과 compose config
+                                          JSON 을 맞대 게시 포트 · 마운트 · 원장 환경이 다른
+                                          칸 이름을 낸다(갱신 스킬이 내리기 전에 부른다)
 
   fd status [--workspace]                 서버 상태 배너 + 보드(--workspace 면 멤버 요약도)
   fd open [--label …]                     세션 등록(재호출은 재개다)
@@ -122,6 +127,9 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		// ★ App 을 만들지 않는다. 이 명령은 재기동 검증의 피험자라, 서버 도달·세션 열기
 		// 같은 축이 끼면 그 축의 실패가 "새 판이 고장났다"로 오독된다.
 		return runSelfcheck(args[1:], env, stdout)
+	case "deploy-diff":
+		// 갱신 사슬이 내리기 전에 새 판의 migrate 컨테이너로 부른다 - 원장 · 서버에 안 붙는다.
+		return runDeployDiff(args[1:], stdin, stdout)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0

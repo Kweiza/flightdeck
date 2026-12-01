@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -138,14 +139,26 @@ func TestSelfcheckFailsWhenDBMissing(t *testing.T) {
 	}
 }
 
+// TestSelfcheckRequiresDBFlag 는 --db · FD_DB 가 비거나 공백이면 기동과 같은 기본 자리(SQLite)를 원장 관문이 재 거절하는지다 - 빈
+// 값이 통과로 새지 않는다(관문 앞의 따로 거절은 걷었다: TestSelfcheckWithoutLedgerArgMeetsTheGateFirst). HOME 은 빈 임시 자리다.
 func TestSelfcheckRequiresDBFlag(t *testing.T) {
 	var out bytes.Buffer
-	if code := runSelfcheck(nil, noSelfcheckEnv, &out); code == 0 {
-		t.Fatal("--db 없이 통과했다")
+	if code := runSelfcheck(nil, selfcheckEnv(t, ""), &out); code != 1 {
+		t.Fatalf("--db 없이 종료코드 %d - %s", code, out.String())
 	}
-	blank := func(k string) (string, bool) { return "  ", k == "FD_DB" }
-	if code := runSelfcheck([]string{"--db", " "}, blank, &out); code != 2 {
-		t.Fatalf("--db 도 FD_DB 도 공백인데 종료코드 %d", code)
+	home := t.TempDir()
+	blank := func(k string) (string, bool) {
+		switch k {
+		case dbEnv:
+			return "  ", true
+		case "HOME":
+			return home, true
+		}
+		return "", false
+	}
+	out.Reset()
+	if code := runSelfcheck([]string{"--db", " "}, blank, &out); code != 1 || !strings.Contains(out.String(), "Postgres 접속 URL 이 아니다") {
+		t.Fatalf("--db 도 FD_DB 도 공백인데 종료코드 %d - %s", code, out.String())
 	}
 }
 
@@ -237,5 +250,115 @@ func TestSelfcheckPassesAMigratedPostgresLedger(t *testing.T) {
 	}
 	if strings.Contains(got, dsn) {
 		t.Fatalf("출력에 접속 URL 원문이 실렸다: %s", got)
+	}
+}
+
+// TestSelfcheckMigrateFirstPassesAPendingUpgrade 는 갱신 스킬이 새 판 자리에서 부르는 `selfcheck --migrate-first` 가 판올림을 기다리는
+// Postgres 원장(이 판보다 한 판 낮다 - 4 의 올리기에서 migrate 가 서버보다 먼저 올린다)을 통과로 내고, 플래그 없는 selfcheck(감시기의
+// 제자리 재기동)는 그대로 거절하는지다. 빈 DB(apply) · 이 판보다 높은 원장 · 거절 계획은 --migrate-first 여도 선다.
+//
+// ★ 한때 새 판의 selfcheck 가 판 21 Postgres 원장(정상적인 21→22 판올림 대기)을 거절해, 갱신 스킬이 내리기 전에 섰다.
+func TestSelfcheckMigrateFirstPassesAPendingUpgrade(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		version int
+		first   int // --migrate-first 의 종료 코드
+	}{
+		{"한 판 낮다(판올림 대기)", store.SchemaVersion - 1, 0},
+		{"이 판", store.SchemaVersion, 0},
+		{"빈 DB", -1, 1},
+		{"이 판보다 높다", store.SchemaVersion + 1, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := pgLedger(t, c.version)
+			var out bytes.Buffer
+			if code := runSelfcheck([]string{"--migrate-first"}, selfcheckEnv(t, path), &out); code != c.first {
+				t.Fatalf("--migrate-first 의 종료 코드 %d(기대 %d) - %s", code, c.first, out.String())
+			}
+			if c.first == 0 && !strings.HasPrefix(out.String(), "fd selfcheck ok build=") {
+				t.Fatalf("계약된 첫 줄이 아니다: %s", out.String())
+			}
+			out.Reset()
+			want := 1
+			if c.version == store.SchemaVersion {
+				want = 0
+			}
+			if code := runSelfcheck(nil, selfcheckEnv(t, path), &out); code != want {
+				t.Fatalf("플래그 없는 selfcheck 의 종료 코드 %d(기대 %d) - %s", code, want, out.String())
+			}
+		})
+	}
+}
+
+// TestSelfcheckWithoutLedgerArgMeetsTheGateFirst 는 --db · FD_DB 가 비면 selfcheck 가 기동과 같은 기본 자리(홈의 SQLite 원장)를
+// 원장 관문으로 재는지다: 그 자리에 옛 SQLite 원장이 있으면 기동처럼 이관 안내로 선다. 빈 값을 관문보다 먼저 따로 거절하던 때는
+// 그 안내가 안 나왔다.
+func TestSelfcheckWithoutLedgerArgMeetsTheGateFirst(t *testing.T) {
+	if _, err := os.Stat("/data"); err == nil {
+		t.Skip("/data 가 있는 자리(컨테이너)에서는 기본 원장 자리가 /data/fd.db 다")
+	}
+	home := t.TempDir()
+	env := func(k string) (string, bool) {
+		if k == "HOME" {
+			return home, true
+		}
+		return "", false
+	}
+	var out bytes.Buffer
+	if code := runSelfcheck(nil, env, &out); code != 1 || !strings.Contains(out.String(), "Postgres 접속 URL 이 아니다") {
+		t.Fatalf("원장 인자 없이(기본 자리에 원장 없음) 종료코드 %d - %s", code, out.String())
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".flightdeck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".flightdeck", "fd.db"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := runSelfcheck([]string{"--db", " "}, env, &out); code != 1 || !strings.Contains(out.String(), "이 판부터 열지 않는다") || !strings.Contains(out.String(), "sqlite-last") {
+		t.Fatalf("기본 자리에 옛 SQLite 원장이 있는데 이관 안내로 서지 않았다(종료코드 %d) - %s", code, out.String())
+	}
+}
+
+// TestNonPostgresLedgerArgNeverLeaksASecret 은 FD_DB · --db 에 postgres:// 가 아닌 접속 문자열(키=값 꼴 · 다른 스킴의 URL · 질의가
+// 붙은 경로)을 잘못 줬을 때 serve · migrate · selfcheck 의 거절 출력(표준 출력 · 로그)에 그 비밀번호가 실리지 않는지다 - 그 출력은
+// 로그 · 감시기 화면으로 그대로 간다. 자리는 가린 표시값(FD_DB(가려짐))으로 댄다.
+func TestNonPostgresLedgerArgNeverLeaksASecret(t *testing.T) {
+	const secret = "pw-must-not-leak"
+	for _, raw := range []string{
+		"host=db user=fd_server password=" + secret + " dbname=flightdeck",
+		"mysql://fd:" + secret + "@db/flightdeck",
+		"/data/fd.db?_pragma=key(" + secret + ")",
+	} {
+		home := t.TempDir()
+		env := func(k string) (string, bool) {
+			switch k {
+			case dbEnv:
+				return raw, true
+			case "HOME":
+				return home, true
+			case "FD_TOKEN":
+				return "token-for-the-leak-test-0123456789", true
+			}
+			return "", false
+		}
+		for _, args := range [][]string{
+			{"serve", "--addr", "127.0.0.1:0"},
+			{"migrate"},
+			{"migrate", "--db", raw},
+			{"migrate", "--db", raw, "--to", "22", "--require-empty"},
+			{"selfcheck"},
+			{"selfcheck", "--db", raw, "--migrate-first"},
+		} {
+			t.Run(fmt.Sprintf("%.12s/%s", raw, strings.Join(args, " ")), func(t *testing.T) {
+				t.Chdir(t.TempDir())
+				var out, errb bytes.Buffer
+				rc := run(args, env, strings.NewReader(""), &out, &errb)
+				got := out.String() + errb.String()
+				if rc == 0 || strings.Contains(got, secret) || !strings.Contains(got, "FD_DB(가려짐)") {
+					t.Fatalf("종료코드 %d - 비밀번호가 실렸거나 가린 표시값으로 대지 않았다:\n%s", rc, got)
+				}
+			})
+		}
 	}
 }

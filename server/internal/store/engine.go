@@ -11,11 +11,13 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -95,12 +97,31 @@ func (t Target) Postgres() bool { return t.eng == enginePG }
 // 그래서 표시 경로는 해석하지 않는다. 무엇에 붙었는지는 붙은 **뒤에** 서버가 말한 값으로 기동 로그에 남긴다(openPG).
 const pgShown = "postgres"
 
-// Shown 은 로그 · 오류 · 출력에 실을 꼴이다. 파일 경로는 그대로, 접속 URL 은 원문과 무관한 pgShown 이다.
+// Shown 은 로그 · 오류 · 출력에 실을 꼴이다. 접속 URL 은 원문과 무관한 pgShown, 그 밖은 sqliteShown 이다.
 func (t Target) Shown() string {
 	if t.eng == enginePG {
 		return pgShown
 	}
-	return t.open
+	return sqliteShown(t.open)
+}
+
+// hiddenLedger 는 파일 경로로 보이지 않는 원장 인자의 표시값이다.
+const hiddenLedger = "FD_DB(가려짐)"
+
+// sqliteShown 은 postgres:// 가 아닌 원장 인자의 표시값이다. 순수 함수다. 절대 경로이고 비밀이 실릴 글자(`=` `@` `?` `&`, 스킴
+// 구분 `://`, 제어 문자)가 없으면 그 경로 그대로, 아니면 hiddenLedger 다.
+//
+// ★ 이 판은 SQLite 원장을 열지 않으므로 이 값은 거절 문구 · 로그에만 실린다 - FD_DB 에 잘못 준 키=값 꼴 접속 문자열
+// (`host=db password=…`)이나 다른 스킴의 URL(`mysql://user:pw@…`)이 그 자리에 원문으로 실리면 비밀번호가 로그로 나간다.
+// 파일 경로의 공백은 이름이라 그대로 둔다.
+func sqliteShown(raw string) string {
+	// 글자 목록의 ? 는 끝에 둔다 - store 의 문자열 조각은 SQL 로 훑인다(TestStoreSQLHasNoJSONBQuestionOperators 가 「?&」를 jsonb
+	// 연산자로 읽는다).
+	if !filepath.IsAbs(raw) || strings.ContainsAny(raw, "=@&?") || strings.Contains(raw, "://") ||
+		strings.ContainsFunc(raw, unicode.IsControl) {
+		return hiddenLedger
+	}
+	return raw
 }
 
 // String 은 Shown 이다. %v · %s 로 찍혀도 원문이 안 나간다.
