@@ -360,6 +360,9 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
   `CLAUDE_CODE_MESSAGING_TOKEN` 은 훅이 읽지도 보내지도 않고 원장에 칸도 없다(macOS · Linux 에서는 없어도 되고, 자식이 아닌 보드가 내밀어도 쓸모가 없다).
   그래서 Windows 는 아직 안 된다. 권한 모드는 프롬프트마다 페이로드의 `permission_mode` 로 고쳐 적고, 세션 시작 때는 명령줄 다음 설정 파일로 짐작한다.
   서버가 닿지 않으면 적지 못하고(줄 세워 두지 않는다), 다음 프롬프트가 다시 적는다.
+  서버도 같은 판정(`judge.CoordinatorWhy`)으로 적기를 거른다: 알려진 다른 하네스나 사람이 안 연 세션(attended=false)의 세션이면
+  409 `not_coordinator` 로 아무것도 안 쓴다. 훅은 그 세션을 띄운 자리(`launch_rel`)와 attended 도 함께 실어, 프롬프트를 다른 워크트리에서
+  쳐 받는 곳이 다른 세션 행으로 옮겨 가도 띄운 자리가 따라간다.
 - **읽기**: 보드는 `GET /api/v1/inbox?project=<카드 프로젝트>&machine=<이 맥의 fd machine-id>` 로 받는 곳을 읽는다(machine-id 는 fd 클라이언트와 같은 자리,
   `FD_STATE_DIR/machine-id` 또는 `~/.flightdeck/machine-id`). 다른 기계의 소켓 경로는 이 맥에서 뜻이 없고 남의 세션 것일 수 있어 기계로 가른다. 닫힌 카드(done)는 빠진다.
 - **옮겨 가는 동안(옛 등록 파일)**: 0.45.x 플러그인으로 이미 떠 있는 세션은 받는 곳을 `BOARD_SESSIONS/<session_id>.json` 에만 적는다. 보드는 그 파일마다 cc 와 그 세션을 띄운 폴더

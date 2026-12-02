@@ -380,6 +380,9 @@ The receiving session sees exactly these two lines (the first is the preview lin
   hook and has no column (optional on macOS and Linux, and useless when presented by a non-child process), so Windows is not supported yet. The mode
   is rewritten from the payload's `permission_mode` on every prompt and guessed from the command line, then settings files, at session start. If the
   server is unreachable nothing is queued; the next prompt writes it again.
+  The server applies the same check (`judge.CoordinatorWhy`): for a session of another known harness, or one no person started
+  (attended=false), it answers 409 `not_coordinator` and writes nothing. The hook also sends where the session was started (`launch_rel`)
+  and attended, so when a prompt in another worktree moves the address to another session row the start place moves with it.
 - **Reading**: the board reads `GET /api/v1/inbox?project=<card project>&machine=<this Mac's fd machine-id>` (the machine-id lives where the fd client
   keeps it, `FD_STATE_DIR/machine-id` or `~/.flightdeck/machine-id`). Socket paths from another machine mean nothing here and may belong to someone
   else's session, hence the machine filter. Closed (done) cards are left out.

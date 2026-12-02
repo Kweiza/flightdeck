@@ -45,6 +45,10 @@ type openReq struct {
 	// Harness 는 **선언된** 하네스다(--harness). 빈 값은 「미상」이고 서버는 그것을
 	// NULL 로 둔다 — 옆 버전 서버(013 이전)는 이 필드를 그냥 무시한다.
 	Harness string `json:"harness,omitempty"`
+	// LaunchRel · Attended 는 이 프로세스의 로컬 관측이다(launchObservation, 증분 026). 생략(nil)은 서버가 있던 관측을 둔다 -
+	// SessionStart 훅만 싣는다. 옛 서버는 모르는 칸을 버린다.
+	LaunchRel *string `json:"launch_rel,omitempty"`
+	Attended  *bool   `json:"attended,omitempty"`
 }
 
 type beatReq struct {

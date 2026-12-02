@@ -213,6 +213,18 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 받는 곳 적기 문이 조정 세션이 아니라고 거절했다(store.PutInbox · judge.CoordinatorWhy). 아무것도 안 썼다. 꼴 거절(400 refused)과
+	// 가르는 409 다 - 같은 요청이 세션의 관측이 바뀐 뒤 선다(멱등 표에 안 남긴다, notReadyCodes).
+	var notCoord *store.NotCoordinatorError
+	if errors.As(err, &notCoord) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     service.CodeNotCoordinator,
+			Message:  fmt.Sprintf("세션 %s 는 조정 세션이 아니다(%s) - 받는 곳을 적지 않았다", clip(notCoord.SessionID, 64), notCoord.Why),
+			Guidance: "보드 알림은 사람이 연 Claude Code 세션만 받는다(board/README 「세션에 알림」의 「등록」). 원장은 그대로다.",
+		}
+	}
+
 	var held *store.ClaimHeldError
 	if errors.As(err, &held) {
 		return Classified{

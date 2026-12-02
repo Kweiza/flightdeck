@@ -1661,7 +1661,12 @@ read git at all. No separate warning row or event is written (it is measured on 
   measures moves - the board JSON and the banner do not start a diff, so theirs are always templates.
 - Where it shows: `fd project sub ls` (the block above), the "서브 프로젝트 낡음" line in the server section of `fd doctor`,
   `subproject_health` in the board JSON, and - only when there are warnings - ` · 서브 프로젝트 낡음 N건(fd project sub ls)`
-  at the end of the first banner line of a coordinator session (a Claude Code session a person started). After `set` ·
+  at the end of the first banner line of a coordinator session (a Claude Code session a person started). It is preceded by the
+  coordinator role: ` · 이 세션: 서브 프로젝트 board 조정(보드 알림 받음)` (this session: coordinates sub-project board, receives board
+  notifications) or ` · 이 세션: 프로젝트 조정(이 기계에 보드 없음)` (coordinates the project, no board on this machine). The role is which
+  sub-project scope of its repository the folder the session was started in (`CLAUDE_PROJECT_DIR`) lies inside; the parenthesis says
+  whether the board on this machine can notify the session (receives · no board on this machine · could not register). When the start
+  folder could not be measured, or against an old server, no role is shown. After `set` ·
   `rm` · `ack` the CLI reads again from the server and prints "남은 낡음(쓰기 개정 N · 지금 개정 M): …" (remaining staleness,
   write revision N · current revision M) - if the two differ, someone else's write came in between. If that read fails, the
   write is still done ("쓰기는 끝났다(개정 N). 남은 낡음은 못 읽었다(…)") and the exit code is 0.

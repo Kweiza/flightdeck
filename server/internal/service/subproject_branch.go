@@ -2,6 +2,7 @@ package service
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"strings"
 
@@ -19,6 +20,25 @@ import (
 // 하나). 스냅숏마다 한 번 짓고 카드마다 judge.AttachOf 로 쓴다.
 func branchScope(project string, src store.BranchSource) judge.SubprojectScope {
 	return judge.SubprojectScopeOf(project, rosterOf(src.Root, src.Members), src.Defs)
+}
+
+// launchPlace 는 세션 열기 응답의 띄운 자리 갈래(SessionResult.Launch)다 - 배너가 읽는 화면이라 갈래 이음매가 여기 있다. 띄운 자리 rel 이 프로젝트 project 의 어느 갈래에 드는가다(judge.LaunchBranch). 갈래 재료(정의 · 명부)는 세션 등록
+// 커밋 **뒤** 읽기 스냅숏 하나에서 읽는다 - 이 읽기가 실패해도 세션은 열려 있고(곁가지 읽기가 등록을 깨지 않는다), 그때는 nil 이다.
+func (s *Service) launchPlace(ctx context.Context, project string, rel *string) *LaunchPlace {
+	var src store.BranchSource
+	if err := s.st.ReadTx(ctx, func(q store.Reader) error {
+		var e error
+		src, e = store.BranchSourceIn(ctx, q, project)
+		return e
+	}); err != nil {
+		s.log.WarnContext(ctx, "띄운 자리의 갈래를 못 읽었다 — 배너에 싣지 않는다", "project", clip(project, 64), "error", err.Error())
+		return nil
+	}
+	name, known := judge.LaunchBranch(rel, branchScope(project, src))
+	if !known {
+		return nil
+	}
+	return &LaunchPlace{Subproject: name}
 }
 
 // SubprojectBranchCount 는 갈래 하나의 열린 카드(open · claimed) 수다. Pinned 는 그 가운데 사람이 고정해 붙은 카드 수다.

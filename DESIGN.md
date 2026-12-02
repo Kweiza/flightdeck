@@ -360,6 +360,13 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   **`session` 칼럼이 아니다.** 소켓은 프로세스 id 로 지어져 재시작마다 바뀌는 일시 경로라 좌표도 속성도 아니고, 칼럼으로 두면 판단 원장
   백업(`ledgerTables`)에 이 기계의 일시 경로가 실려 나간다. 한 기계 · 한 소켓에 한 행(같은 소켓의 옛 행은 쓰기 때 지운다). **토큰 칸이 없다.**
   `pid`·`ended` 를 안 두는 위 `session` 의 규율과 부딪히지 않는다: 살아 있는지는 여기 적지 않고, 보드가 소켓에 붙어 보고 안다.
+  **적기 문**(2026-12-03): `store.PutInbox` 가 같은 Tx 에서 읽은 세션 행으로 조정 세션 판정 `judge.CoordinatorWhy` 를 재고, 아니면
+  쓰기 전에 409 `not_coordinator` 로 거절한다(원장 변화 0 - 그 세션 · 같은 소켓의 남의 받는 곳 행도 그대로, `session.inbox.fail`
+  이벤트도 없다, 멱등 표에 안 남아 관측이 바뀐 뒤 같은 키 재시도가 다시 판정된다). 판정은 입력의 **출처**를 가른다: 훅의 로컬 관측
+  (선언 claude · 환경의 attended · 소켓 - 미상은 거절), 받는 곳이 없는 세션의 첫 등록 요청, 이미 등록된 행. 서버 쪽 미상(하네스 NULL ·
+  attended NULL - 옛 플러그인)은 인증이 아니라 이름 붙은 호환 예외(`legacy_first_put` · `legacy_row`)로만 서고, 알려진 비-Claude ·
+  attended=false 는 예외로 살리지 않는다. 문은 인가(`CanActOnSession`)를 대신하지 않는다 - 인가가 먼저다(남의 기기는 그 세션이 무엇이든
+  403). 꼴 거절은 지금처럼 400 `refused`. 지우기(`DELETE`)는 문을 안 탄다(해제 길).
 - `signal` — 생존 "사실"이지 판정이 아니다. `kind ∈ {prompt, tool, mcp, commit, push}`.
   **PK 가 `(session_id, kind)` 라 종류별 한 행이고 갱신된다 — 횟수·간격·이력이라는 값이 없다.**
   그것들의 재료는 `event` 표뿐이다(§10). 이 문장이 여기 있는 이유는 §4 아래에 있다.
@@ -474,13 +481,25 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   `path.Clean` 으로 안 바뀌는가). 검사에 걸리면 세션 열기를 거절하지 않고 그 칸을 생략으로 친다(경고 로그는 사유 코드와 바이트 수만 -
   원문은 그 기기의 경로다). 이름 자리의 NUL · 깨진 UTF-8 · 잘못된 JSON 형은 지금처럼 요청 풀기가 400 으로 거절한다. `attended` 는
   boolean 이다(참 · 거짓 · NULL, CHECK 없음 - 닫힌 꼴 `pg.NewColumnsOnly` 에 boolean 갈래를 더했다: CHECK 를 단 boolean 은 받지
-  않는다). 쓰는 길은 세션 열기 하나다: `POST /api/v1/sessions` 의 `launch_rel` · `attended` 가 **실렸을 때만** 등록 Tx 안에서
+  않는다). 쓰는 길은 둘이다 - 세션 열기와 받는 곳 적기. `POST /api/v1/sessions` 의 `launch_rel` · `attended` 가 **실렸을 때만** 등록 Tx 안에서
   `store.Tx.SetSessionLaunch` 가 덮고 갱신 뒤 다시 읽은 행을 첫 응답에 싣는다(칸 없음과 JSON null 은 같은 생략이고, 생략은 `""` ·
   `false` 까지 있던 관측을 안 지운다 - 하네스 병합과 같은 규율). rekey 는 행을 제자리에서 고치므로 값이 따라간다. 응답 `Session` 의
   `LaunchRel` · `Attended` 는 값이 있을 때만 실린다(옛 행의 응답 바이트 그대로). 원장 백업 · 복원(`LedgerSession`)이 두 칸을 NULL ·
   `""` · `false` 까지 가려 싣는다. 판 26 → 25 내림은 두 칸이 모두 NULL 일 때만이다 - 다음 세션 열기가 다시 채우는 값이지만 닫힌
   세션 · 다시 안 여는 세션의 관측은 되살릴 길이 없어 자동으로 비우지 않는다(여러 판 내림도 한 트랜잭션이라 025 가 거절하면 026 도
   그대로다).
+  **채우는 자리**(2026-12-03): fd 훅이 선언 하네스가 claude 일 때만 잰다(codex 훅은 부모 환경을 물려받는다 - 생략). `attended` 는 환경
+  (`CLAUDE_CODE_SESSION_ATTENDED`, 없으면 entrypoint), `launch_rel` 은 `CLAUDE_PROJECT_DIR` 에서 `git rev-parse --path-format=absolute
+  --git-common-dir --show-prefix` 한 번(2초 · 4 KiB): 그 공통 디렉토리와 세션 워크트리의 공통 디렉토리가 실경로로 **정확히** 같으면
+  prefix 에서 끝 `/` 하나를 뗀 값, 둘 다 풀렸는데 다르면(확인된 다른 저장소) `""`, 출력 꼴 어긋남(줄이 정확히 둘이 아님 - 이름의
+  개행) · 실경로 못 풂 · 정규형 거절 · git 실패면 생략(NULL). 줄 · 경로를 다듬지 않는다(공백 · 빈 prefix 그대로). SessionStart 의 세션
+  열기가 싣고, **받는 곳 적기(`PUT /sessions/{id}/inbox`)도 같은 관측을 소켓과 함께 싣는다** - 받는 곳은 프롬프트를 친 cwd 의 세션
+  행(3중키)을 따라 옮겨 가므로, 옮긴 행이 같은 Tx 에서 그 프로세스의 관측을 받는다. 다시 재는 것은 **같은 프로세스**의 환경이라 같은
+  cc 의 다른 `--resume` 프로세스나 다른 저장소의 값을 복사하지 않고, 행의 소켓과 관측이 늘 한 프로세스의 것으로 짝이 맞다. 세션 열기
+  응답의 `launch`(`{subproject?}`)는 이번 요청이 실은 띄운 자리가 그 프로젝트의 어느 갈래에 드는가(`judge.LaunchBranch` - 살아 있는
+  정의 하나 안이면 그 이름, 뿌리 · 넓음 · 범위 밖 · 멤버 자리 · 다른 저장소는 프로젝트 몫, NULL 은 모름)이고 커밋 뒤 읽기 스냅숏에서
+  짓는다(못 읽으면 칸 없음). 역할이 아니라 자리다: 조정 세션인가는 훅이 자기 로컬 관측으로 정하고, 배너 첫 줄에 「이 세션: 서브
+  프로젝트 X 조정」 · 「이 세션: 프로젝트 조정」과 받는 곳 적기의 결과(보드 알림 받음 · 이 기계에 보드 없음 · 등록 못 함)를 따로 붙인다.
 - **서브 프로젝트 붙이기(갈래)**: 카드의 갈래는 **읽을 때 계산하고 저장하지 않는다**(`judge.SubprojectScopeOf` 로 스냅숏마다 정의 ·
   명부를 한 번 색인하고 `judge.AttachOf` 로 카드마다 판정한다). 겹침 · 선점 · 레인 · 추천 판정에는 안 들어간다(감사 시험). 경로
   하나는 원문이 절대경로이거나 `..` 성분이면 밖, 다음으로 정의 범위와 루트 프로젝트의 멤버 자리를 담은 성분 나무를 한 번 걸어
@@ -548,7 +567,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   - 표면: `SubprojectsPage.health` · `BoardView.subproject_health`(`omitempty` - 칸 없음은 옛 서버나 정의 0 이지 「낡음 0」이 아니다),
     CLI `fd project sub ls` 블록 · set/rm/ack 뒤 `ReadFresh` 로 다시 읽은 「남은 낡음(쓰기 개정 N · 지금 개정 M)」(읽기 실패는 쓰기
     실패가 아니다 - 종료 0) · doctor 서버 절 줄(상태와 알려진 코드만 - 서버 본문 금지) · 조정 세션(`coordinatorSkip` - 받는 곳 적기와
-    같은 술어) 배너 첫 줄 꼬리(경고만, 캐시 보드면 안 붙인다). 새 라우트 · MCP 도구 · 스키마 변화가 없다.
+    같은 술어 - `judge.CoordinatorWhy` 의 로컬 관측 갈래) 배너 첫 줄 꼬리(경고만, 캐시 보드면 안 붙인다). 새 라우트 · MCP 도구 · 스키마 변화가 없다.
   - 한계: 선점 HEAD 는 서버 저장소의 워크트리 목록에 있는 것만 읽는다(다른 기기의 워크트리 · 워크트리 하위 디렉토리에서 연 세션은
     미확인). ack 기준은 이름만이라 gitlink
     ↔ 같은 이름 디렉터리 바뀜은 새 최상위로 안 잡힌다(옛 기준 행을 고치지 않는다).
@@ -1297,7 +1316,7 @@ GET    /sessions?machine&worktree&cc   (조회 전용 — 3중키. 없으면 404
 GET    /sessions?id=<카드>             (카드 id 로 지목 — 좌표 해석이 없는 유일한 축. 선점을 함께 낸다)
 POST   /sessions/{id}/signals       POST   /sessions/{id}/workspaces  ← 클라이언트 0건(아래)
 POST   /sessions/{id}/rekey         (훅 전용 — /clear·compact 로 갈린 대화의 새 cc 를 카드에 반영)
-PUT    /sessions/{id}/inbox         (훅 전용: 사람이 연 세션의 받는 곳(소켓 · 권한 모드), 보드 초인종의 배달 주소. 토큰은 칸이 없다)
+PUT    /sessions/{id}/inbox         (훅 전용: 사람이 연 세션의 받는 곳(소켓 · 권한 모드 · 그 프로세스의 launch_rel · attended), 보드 초인종의 배달 주소. 토큰은 칸이 없다. 조정 세션이 아니면 409 not_coordinator)
 DELETE /sessions/{id}/inbox         (보드 전용: 연결이 안 되는 소켓의 받는 곳을 지운다, 소켓이 같을 때만)
 GET    /inbox?project&machine&legacy  (보드 전용: 그 프로젝트 · 그 기계의 받는 곳. legacy 는 옮겨 가는 동안 옛 등록 파일의 「cc:띄운 폴더」를 묻는다)
 GET    /items/next                  POST   /items
@@ -1587,7 +1606,7 @@ worktree 축을 빼면 그 축은 아무 데서도 복구되지 않는다** — 
 | 이벤트 | matcher | 하는 일 |
 |---|---|---|
 | `SessionStart` | `startup\|resume\|clear\|compact\|fork` | `fd session open` → `additionalContext` 에 보드 요약 + 내 선점 + 미확인 결과 + **서버 상태 배너**. 사람이 연 세션이면 `PUT /sessions/{id}/inbox`(받는 곳, 보드 설정 폴더가 있을 때만, §3 `session_inbox`) |
-| `UserPromptSubmit` | — | `fd beat --kind prompt` (2초 타임아웃) + 미확인 알림 주입 + 받는 곳의 권한 모드 고쳐 적기(위와 같은 조건) |
+| `UserPromptSubmit` | — | `fd beat --kind prompt` (2초 타임아웃) + 미확인 알림 주입 + 받는 곳의 권한 모드 · 띄운 자리 관측 고쳐 적기(위와 같은 조건, 받는 곳이 다른 세션 행으로 옮겨 가면 관측이 함께 간다) |
 | `PostToolUse` | `Edit\|Write\|NotebookEdit` | `async` `fd beat --kind tool --path <file>` — **미커밋 발자국의 유일한 원천** |
 | `PreCompact` | — | `async` `fd note --draft` — 압축으로 판단이 날아가는 것만 막는다 |
 | `Stop` | — | `fd hook stop` → 처방(발화 5조건, 전이 1회) 주입 + 라이프사이클 단계면 decision:block(대화 단위 판정 · 방벽은 stop_hook_active). **fail-open, 3초** |

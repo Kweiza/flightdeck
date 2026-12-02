@@ -42,18 +42,18 @@ func TestInboxIsReadByProjectAndMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, x := range []struct{ id, sock string }{{a.ID, "/s/a"}, {b.ID, "/s/b"}, {c.ID, "/s/c"}} {
-		if _, err := s.PutInbox(ctx, x.id, x.sock, "default", inboxAt); err != nil {
+		if _, err := s.PutInbox(ctx, x.id, x.sock, "default", LaunchObs{}, inboxAt); err != nil {
 			t.Fatalf("받는 곳 적기 실패: %v", err)
 		}
 	}
-	if _, err := s.PutInbox(ctx, a.ID, "/s/a", "bypassPermissions", inboxAt.Add(time.Minute)); err != nil {
+	if _, err := s.PutInbox(ctx, a.ID, "/s/a", "bypassPermissions", LaunchObs{}, inboxAt.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := inboxSockets(t, s, "p1", "m1"), map[string]string{"cc-a": "/s/a|bypassPermissions"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("p1 · m1 의 받는 곳 = %v, 기대 %v (다른 프로젝트 · 다른 기계가 섞이면 안 된다)", got, want)
 	}
 	// 모드가 비면(모름) 있던 모드를 둔다.
-	if _, err := s.PutInbox(ctx, a.ID, "/s/a", "", inboxAt.Add(2*time.Minute)); err != nil {
+	if _, err := s.PutInbox(ctx, a.ID, "/s/a", "", LaunchObs{}, inboxAt.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if got := inboxSockets(t, s, "p1", "m1")["cc-a"]; got != "/s/a|bypassPermissions" {
@@ -68,10 +68,10 @@ func TestInboxSocketBelongsToOneSession(t *testing.T) {
 	ctx := context.Background()
 	old := mustSession(t, s, "p1", "cc-old")
 	nu := mustSession(t, s, "p1", "cc-new")
-	if _, err := s.PutInbox(ctx, old.ID, "/s/x", "default", inboxAt); err != nil {
+	if _, err := s.PutInbox(ctx, old.ID, "/s/x", "default", LaunchObs{}, inboxAt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutInbox(ctx, nu.ID, "/s/x", "default", inboxAt); err != nil {
+	if _, err := s.PutInbox(ctx, nu.ID, "/s/x", "default", LaunchObs{}, inboxAt); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := inboxSockets(t, s, "p1", "m1"), map[string]string{"cc-new": "/s/x|default"}; !reflect.DeepEqual(got, want) {
@@ -85,7 +85,7 @@ func TestInboxFollowsRekey(t *testing.T) {
 	seed(t, s, "p1")
 	ctx := context.Background()
 	a := mustSession(t, s, "p1", "cc-a")
-	if _, err := s.PutInbox(ctx, a.ID, "/s/a", "default", inboxAt); err != nil {
+	if _, err := s.PutInbox(ctx, a.ID, "/s/a", "default", LaunchObs{}, inboxAt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Rekey(ctx, a.ID, "cc-a2"); err != nil {
@@ -104,7 +104,7 @@ func TestInboxSkipsDoneAndDropsOnlyTheSameSocket(t *testing.T) {
 	a := mustSession(t, s, "p1", "cc-a")
 	d := mustSession(t, s, "p1", "cc-d")
 	for _, id := range []string{a.ID, d.ID} {
-		if _, err := s.PutInbox(ctx, id, "/s/"+id, "", inboxAt); err != nil {
+		if _, err := s.PutInbox(ctx, id, "/s/"+id, "", LaunchObs{}, inboxAt); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -129,7 +129,7 @@ func TestInboxSkipsDoneAndDropsOnlyTheSameSocket(t *testing.T) {
 func TestInboxRefusesUnknownSession(t *testing.T) {
 	s := newStore(t)
 	seed(t, s, "p1")
-	if _, err := s.PutInbox(context.Background(), "nope", "/s/x", "", inboxAt); err == nil {
+	if _, err := s.PutInbox(context.Background(), "nope", "/s/x", "", LaunchObs{}, inboxAt); err == nil {
 		t.Fatal("없는 세션에 받는 곳이 적혔다")
 	}
 }

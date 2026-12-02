@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/service"
 )
 
 // 세션이 받는 곳: 보드 초인종의 배달 주소(board/README 「세션에 알림」).
@@ -136,49 +139,220 @@ func (a *App) inboxSkip() (socket, why string) {
 }
 
 // coordinatorSkip 은 이 세션을 조정 세션(사람이 띄운 claude 세션 - 받는 소켓이 있다)으로 치지 않을 까닭이다(칠 것이면 ""). 소켓도
-// 함께 낸다. 받는 곳 적기(inboxSkip)와 서브 프로젝트 낡음 배너 꼬리(subprojectBannerTail)가 같이 쓴다. 조정자 경로가 따로 서기 전의
-// 근사다 - 사람이 띄운 claude 세션이면 모두 조정 세션으로 친다.
+// 함께 낸다. 받는 곳 적기(inboxSkip)와 배너 첫 줄의 꼬리(조정 역할 · 서브 프로젝트 낡음)가 같이 쓴다. 판정은 judge.CoordinatorWhy
+// 하나다 - 여기는 이 프로세스의 환경을 로컬 관측(CoordLocal)으로 옮기는 겉이다(서버의 받는 곳 문 · 사다리 후보와 같은 함수).
 func coordinatorSkip(env func(string) (string, bool), harness string) (socket, why string) {
-	if harness != model.HarnessClaude {
-		return "", "not_claude"
-	}
-	if !sessionAttended(env) {
-		return "", "unattended"
-	}
+	attended := sessionAttended(env)
 	sock, _ := env(EnvMessagingSocket)
-	if sock = strings.TrimSpace(sock); sock == "" {
-		return "", "no_socket"
+	sock = strings.TrimSpace(sock)
+	v := judge.CoordinatorWhy(judge.CoordinatorInput{
+		Source: judge.CoordLocal, Harness: harness, Attended: &attended, HasSocket: sock != "",
+	})
+	if !v.OK() {
+		return "", v.Why
 	}
 	return sock, ""
+}
+
+// launchObs 는 이 프로세스(훅을 쏜 Claude Code)의 로컬 관측이다: 띄운 자리(그 폴더의 저장소 뿌리 기준 상대 경로) · 사람이 연
+// 세션인가. 세션 열기(SessionStart)와 받는 곳 적기(SessionStart · UserPromptSubmit)가 같은 값을 싣는다. nil 은 생략이다 - 서버가
+// 있던 관측을 안 지운다.
+type launchObs struct {
+	Rel      *string
+	Attended *bool
+}
+
+// launchGitBudget 은 띄운 자리를 재는 git 호출 하나의 상한이다(훅 예산 안 - user-prompt 4초 · session-start 10초).
+const launchGitBudget = 2 * time.Second
+
+// launchGitOutMax 는 그 git 출력의 바이트 상한이다(두 줄 - 공통 디렉토리와 prefix). 넘으면 관측 실패다.
+const launchGitOutMax = 4 << 10
+
+// launchObservation 은 이 프로세스의 로컬 관측을 한 번 재어 둔다(훅 하나 안에서 세션 열기와 받는 곳 적기가 같은 값을 쓴다).
+//
+// ★ 선언 하네스가 claude 일 때만 잰다. codex 훅은 부모의 CLAUDE_PROJECT_DIR · ATTENDED=1 을 물려받으므로 재면 남의 관측이다 - 둘 다
+// 생략이다. 미상도 생략이다(하네스는 환경으로 못 가른다).
+// ★ 받는 곳을 옮길 때도 이 값이 함께 간다: 프롬프트를 다른 워크트리에서 치면 3중키가 다른 세션 행이 열리고 받는 곳이 그 행으로
+// 옮는데, 이 관측을 소켓과 한 요청에 실어 같은 Tx 에서 덮는다(store.PutInbox). 다시 재는 것은 **같은 프로세스**의 환경이라 같은
+// cc 의 다른 --resume 프로세스 · 다른 저장소의 값을 복사하지 않는다.
+func (a *App) launchObservation(ctx context.Context) launchObs {
+	if a.launch != nil {
+		return *a.launch
+	}
+	var o launchObs
+	if a.harness == model.HarnessClaude {
+		attended := sessionAttended(a.env)
+		o.Attended = &attended
+		o.Rel = a.launchRel(ctx)
+	}
+	a.launch = &o
+	return o
+}
+
+// launchRel 은 CLAUDE_PROJECT_DIR(이 Claude Code 를 띄운 폴더)에서 git 을 한 번 불러 띄운 자리를 잰다(launchRelOf). 못 재면 nil 이고
+// 사유는 Debug 로만 남긴다 - 원문 경로는 로그에 싣지 않는다.
+func (a *App) launchRel(ctx context.Context) *string {
+	dir, _ := a.env("CLAUDE_PROJECT_DIR")
+	if strings.TrimSpace(dir) == "" || a.proj.CommonDir == "" {
+		a.log.Debug("띄운 자리를 못 쟀다", "why", "no_launch_dir_or_session_repo")
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, launchGitBudget)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix")
+	cmd.Dir = dir
+	out := &capWriter{max: launchGitOutMax}
+	cmd.Stdout, cmd.Stderr = out, io.Discard
+	if err := cmd.Run(); err != nil || out.over {
+		a.log.Debug("띄운 자리를 못 쟀다", "why", "git")
+		return nil
+	}
+	rel, why := launchRelOf(out.b.String(), a.proj.CommonDir, filepath.EvalSymlinks)
+	if why != "" {
+		a.log.Debug("띄운 자리를 못 쟀다", "why", why)
+	}
+	return rel
+}
+
+// launchRelOf 는 `git rev-parse --path-format=absolute --git-common-dir --show-prefix`(띄운 폴더에서 부른 것)의 출력 out 과 이 세션
+// 워크트리의 공통 디렉토리 sessionCommon 으로 띄운 자리를 낸다. 순수 함수다(실경로 풀기 real 은 시험이 바꾼다). 셋을 가른다:
+//
+// - 두 공통 디렉토리의 실경로가 **정확히** 같다(같은 저장소의 어느 워크트리든) → prefix 에서 끝 `/` 하나를 뗀 값(뿌리면 "").
+// - 둘 다 풀렸는데 다르다(확인된 다른 저장소) → ""(그 세션의 프로젝트에서는 뿌리, 트리 밖은 뿌리).
+// - 출력 꼴이 어긋남 · 실경로를 못 풂 · 정규형 검사(judge.CanonicalLaunchRel)에 걸림 → nil(관측 실패, why 에 사유 코드).
+//
+// ★ 다듬지 않는다: 줄을 TrimSpace 하지 않고, 경로를 Clean 하지 않는다(git 이 낸 상대 경로 그대로) - 공백 · 개행이 든 폴더 이름이
+// 다른 경로로 접히지 않게. 줄이 정확히 둘이 아니면(이름에 개행) 실패다.
+func launchRelOf(out, sessionCommon string, real func(string) (string, error)) (rel *string, why string) {
+	body, ok := strings.CutSuffix(out, "\n")
+	if !ok {
+		return nil, "shape"
+	}
+	lines := strings.Split(body, "\n")
+	if len(lines) != 2 || lines[0] == "" || sessionCommon == "" {
+		return nil, "shape"
+	}
+	mine, err := real(lines[0])
+	if err != nil {
+		return nil, "realpath"
+	}
+	theirs, err := real(sessionCommon)
+	if err != nil {
+		return nil, "realpath"
+	}
+	v := ""
+	if mine == theirs {
+		if p := lines[1]; p != "" {
+			if v, ok = strings.CutSuffix(p, "/"); !ok {
+				return nil, "shape"
+			}
+		}
+	}
+	if _, err := judge.CanonicalLaunchRel(v); err != nil {
+		var le *judge.LaunchRelError
+		if errors.As(err, &le) {
+			return nil, le.Code
+		}
+		return nil, "canonical"
+	}
+	return &v, ""
+}
+
+// capWriter 는 바이트 상한을 넘으면 더 받지 않고 넘었다는 표지만 남기는 쓰기 자리다(바깥 프로세스 출력을 다 담은 뒤 자르지 않는다).
+type capWriter struct {
+	b    strings.Builder
+	max  int
+	over bool
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	if w.b.Len()+len(p) > w.max {
+		w.over = true
+		return len(p), nil
+	}
+	w.b.Write(p)
+	return len(p), nil
 }
 
 type inboxReq struct {
 	Socket string `json:"socket"`
 	Mode   string `json:"mode"`
+	// LaunchRel · Attended 는 이 프로세스의 로컬 관측이다(launchObservation). 옛 서버는 모르는 칸을 버린다.
+	LaunchRel *string `json:"launch_rel,omitempty"`
+	Attended  *bool   `json:"attended,omitempty"`
 }
 
-// tellInbox 는 그 카드의 받는 곳을 원장에 적는다. 실패는 로그로만 남긴다(훅을 막지 않는다).
+// 받는 곳 적기의 결과(tellInbox)다. 배너가 「조정 역할」과 「이 보드에서 지금 받음」을 가르는 데 쓴다.
+const (
+	inboxRegistered = "registered" // 원장에 적었다(서버가 받았다 - 수신 확인은 아니다)
+	inboxNoBoard    = "no_board"   // 이 기계에 보드 설정 폴더(또는 홈)가 없어 적지 않았다
+	inboxSkipped    = "skipped"    // 조정 세션이 아니거나 세션이 없어 적지 않았다
+	inboxRefused    = "refused"    // 서버의 조정 세션 문이 거절했다(409 not_coordinator)
+	inboxFailed     = "failed"     // 그 밖의 실패(미도달 · 옛 서버 · 오류)
+)
+
+// tellInbox 는 그 카드의 받는 곳을 원장에 적고 결과를 낸다. 실패는 로그로만 남긴다(훅을 막지 않는다).
 //
 // ★ 아웃박스에 싣지 않는다(a.cli.Write 가 아니라 do). 서버가 닿지 않을 때 줄 세워 뒀다가 나중에 재생하면
 // 그 사이 끝난 세션의 소켓이 되살아난다. 다음 프롬프트가 지금 값을 다시 적는 것이 맞다.
-func (a *App) tellInbox(ctx context.Context, sessionID string, p HookPayload) {
+// ★ 이 프로세스의 로컬 관측(launchObservation)을 소켓과 함께 싣는다 - 받는 곳이 다른 세션 행으로 옮겨 가면 띄운 자리도 같이 간다.
+func (a *App) tellInbox(ctx context.Context, sessionID string, p HookPayload) string {
 	sock, why := a.inboxSkip()
-	if why != "" {
+	switch {
+	case why == "no_home" || why == "no_board":
 		a.log.Debug("받는 곳을 적지 않는다", "why", why)
-		return
+		return inboxNoBoard
+	case why != "":
+		a.log.Debug("받는 곳을 적지 않는다", "why", why)
+		return inboxSkipped
+	case sessionID == "":
+		return inboxSkipped
 	}
-	if sessionID == "" {
-		return
-	}
+	obs := a.launchObservation(ctx)
 	_, _, err := a.cli.do(ctx, http.MethodPut, "/api/v1/sessions/"+urlPath(sessionID)+"/inbox",
-		inboxReq{Socket: sock, Mode: a.inboxMode(ctx, p)}, FreshKey(a.cli.Session))
-	if err != nil {
-		var ae *APIError
-		if errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed) {
-			// 옛 서버(018 이전)이거나 그 카드가 사라졌다. 프롬프트마다 경고를 쌓지 않는다.
-			a.log.Debug("받는 곳 적기: 서버가 이 경로를 모른다", "status", ae.Status)
-		} else {
-			a.log.Warn("받는 곳 적기 실패", "error", err.Error())
-		}
+		inboxReq{Socket: sock, Mode: a.inboxMode(ctx, p), LaunchRel: obs.Rel, Attended: obs.Attended}, FreshKey(a.cli.Session))
+	if err == nil {
+		return inboxRegistered
 	}
+	var ae *APIError
+	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == service.CodeNotCoordinator:
+		a.log.Info("받는 곳 적기: 서버가 조정 세션이 아니라고 거절했다", "status", ae.Status)
+		return inboxRefused
+	case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed):
+		// 옛 서버(018 이전)이거나 그 카드가 사라졌다. 프롬프트마다 경고를 쌓지 않는다.
+		a.log.Debug("받는 곳 적기: 서버가 이 경로를 모른다", "status", ae.Status)
+	default:
+		a.log.Warn("받는 곳 적기 실패", "error", err.Error())
+	}
+	return inboxFailed
+}
+
+// coordinatorBannerTail 은 조정 세션 배너 첫 줄의 역할 꼬리다. 순수 함수다. 부르는 쪽이 이 프로세스가 조정 세션인지(coordinatorSkip) ·
+// 응답이 캐시가 아닌지를 먼저 가린다. place 는 이번 세션 열기의 띄운 자리 갈래(서버가 낸 자리 - 역할이 아니다), told 는 받는 곳 적기의
+// 결과다(tellInbox).
+//
+// ★ 「조정 역할」과 「이 보드에서 지금 받음」을 가른다: 보드 설정이 없는 기계에서 적기를 건너뛰어도 역할은 참이다. 받음은 서버가
+// 받는 곳을 받았다는 것이지 수신 확인이 아니다.
+// ★ 자리를 모르면(옛 서버 · 띄운 자리 관측 실패 · 갈래 재료를 못 읽음) 침묵한다 - 「모른다」를 「프로젝트 조정」으로 지어내지 않는다.
+// ★ 서브 프로젝트 이름은 정의의 이름 꼴을 지난 것만 싣는다(배너는 세션이 읽는 글이다).
+func coordinatorBannerTail(place *service.LaunchPlace, told string) string {
+	if place == nil {
+		return ""
+	}
+	role := "프로젝트 조정"
+	if place.Subproject != "" {
+		if !judge.ValidSubprojectName(place.Subproject) {
+			return ""
+		}
+		role = "서브 프로젝트 " + place.Subproject + " 조정"
+	}
+	recv := "보드 알림 등록 못 함"
+	switch told {
+	case inboxRegistered:
+		recv = "보드 알림 받음"
+	case inboxNoBoard:
+		recv = "이 기계에 보드 없음"
+	}
+	return " · 이 세션: " + role + "(" + recv + ")"
 }

@@ -108,7 +108,7 @@ func TestProjectWorkspaceInboxDeploySQLRuns(t *testing.T) {
 		}
 
 		// ── 받은편지함 · 옛 등록 판정
-		if _, err := s.PutInbox(ctx, a.ID, "/run/a.sock", "default", at); err != nil {
+		if _, err := s.PutInbox(ctx, a.ID, "/run/a.sock", "default", LaunchObs{}, at); err != nil {
 			t.Fatalf("받은편지함 등록 실패: %v", err)
 		}
 		if box, err := s.ListInbox(ctx, "p", "m1"); err != nil || len(box) != 1 || box[0].SessionID != a.ID || box[0].CCSessionID != "cc-a" {

@@ -15,6 +15,10 @@ import (
 type inboxRequest struct {
 	Socket string `json:"socket"`
 	Mode   string `json:"mode"`
+	// LaunchRel · Attended 는 받는 곳을 적는 프로세스의 로컬 관측이다(세션 열기의 같은 칸과 같은 꼴 · 같은 생략 규칙). 소켓과 한 Tx 에
+	// 덮여 수신처가 다른 세션 행으로 옮겨 갈 때 관측이 함께 간다(store.PutInbox). DELETE 는 안 읽는다. 옛 훅은 안 싣는다.
+	LaunchRel *string `json:"launch_rel"`
+	Attended  *bool   `json:"attended"`
 }
 
 // handlePutInbox 는 세션의 받는 곳을 적는다(있으면 고친다).
@@ -25,7 +29,7 @@ func (s *server) handlePutInbox(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	out, err := s.svc.PutInbox(r.Context(), id, req.Socket, req.Mode)
+	out, err := s.svc.PutInbox(r.Context(), id, req.Socket, req.Mode, store.LaunchObs{Rel: req.LaunchRel, Attended: req.Attended})
 	if err != nil {
 		s.fail(w, r, err)
 		return

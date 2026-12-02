@@ -62,7 +62,17 @@ type SessionResult struct {
 	// WorkspaceDetail 은 **명부를 어떻게 알았나**다. 언제나 채운다 — 「등록했는데 안
 	// 붙는다」를 사람이 스스로 짚으려면 안 바꾼 이유가 화면에 있어야 한다.
 	WorkspaceDetail string `json:"workspace_detail,omitempty"`
+	// Launch 는 이번 열기가 실은 띄운 자리가 이 프로젝트의 어느 갈래에 드는가다(launchPlace). 이번 요청이 launch_rel 을 실어 받았고
+	// 갈래 재료를 읽었을 때만 싣는다 - 생략 · 검사 생략 · 못 읽음은 칸이 없다(「모른다」를 프로젝트 몫으로 지어내지 않는다).
+	// ★ 역할이 아니라 **자리**다. 조정 세션인가는 훅이 자기 로컬 관측으로 judge.CoordinatorWhy 를 재어 정한다 - 서버는 요청의
+	// launch_rel 만으로 조정 역할을 내려 주지 않는다(두 칸은 라우팅 힌트이지 권한 근거가 아니다).
+	Launch *LaunchPlace `json:"launch,omitempty"`
 	Derived
+}
+
+// LaunchPlace 는 띄운 자리의 갈래다. Subproject 가 비면 프로젝트 몫(뿌리 · 넓음 · 범위 밖 · 다른 저장소)이다.
+type LaunchPlace struct {
+	Subproject string `json:"subproject,omitempty"`
 }
 
 // SessionVerdict 는 세션 열기 요청의 판정이다. 사유는 항상 채운다.
@@ -446,6 +456,9 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		Branch: branch, HeadSHA: head, Claims: claims,
 		Workspace: roster, WorkspaceDetail: wsDetail,
 		Derived: d.result(now),
+	}
+	if in.LaunchRel != nil { // 이번 열기가 띄운 자리를 실어 받았을 때만 - 생략으로 둔 옛 관측은 새로 확인한 자리처럼 내지 않는다
+		res.Launch = s.launchPlace(ctx, proj.ID, sess.LaunchRel)
 	}
 	s.log.InfoContext(ctx, "세션 열림",
 		"project", proj.ID, "session_id", sess.ID, "created", created,

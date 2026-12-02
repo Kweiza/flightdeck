@@ -305,9 +305,11 @@ func KeepIdemResponse(rule replayRule, status int, code string) bool {
 }
 
 // notReadyCodes 는 「아직 준비 안 됨」 거절의 코드다 - 원장이 그 쓰기를 받을 준비(첫 관리자 · 켜진 담당자 계정)가 되면 같은 요청이 선다.
+// 조정 세션 문의 거절(service.CodeNotCoordinator)도 같다: 아무것도 안 쓴 거절이고 다음 세션 열기가 관측을 바꾸면 같은 요청이 선다.
 var notReadyCodes = map[string]bool{
 	service.CodeNoAssigneeAccount: true,
 	service.CodeAssigneeDisabled:  true,
+	service.CodeNotCoordinator:    true,
 }
 
 // RecordedErrorCode 는 응답 본문이 오류 본문(ErrorBody)이면 그 code, 아니면 빈 글이다. 순수 함수다.

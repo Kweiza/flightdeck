@@ -34,6 +34,9 @@ type App struct {
 	// claude 로 접지 않는다 — 환경으로는 못 가르기 때문이다.
 	harness string
 	notice  string // 도구가 스스로 못 한 것. 침묵하지 않는다
+	// launch 는 이 프로세스의 띄운 자리 · 사람이 연 세션인가 관측이다(launchObservation 이 한 번 재어 둔다 - 훅 하나가 세션 열기와
+	// 받는 곳 적기에 같은 관측을 싣는다). nil 이면 아직 안 쟀다.
+	launch *launchObs
 	// lang 은 훅이 세션에 넣는 글의 언어다(FD_LANG). 훅 stdout 은 JSON 계약이라
 	// 줄 단위 writer 로 못 감싸고, JSON 을 만들기 전의 글에 입힌다(hook.go).
 	lang       lang.Lang
@@ -266,11 +269,17 @@ const sessionCachePath = "/local/session"
 // stale=true 로 온 결과의 세션 id 는 지금 서버에 없을 수도 있다 — 그래서 그 사실을
 // 호출부가 배너로 나른다. 조용히 쓰면 "등록됐다"는 거짓이 화면에 남는다.
 func (a *App) OpenSession(ctx context.Context, ccSession, label string) (res service.SessionResult, stale bool, err error) {
-	return a.openSession(ctx, openReq{
+	return a.openSession(ctx, a.sessionReq(ccSession, label))
+}
+
+// sessionReq 는 이 App 의 좌표로 지은 세션 열기 요청이다. 띄운 자리 · attended 는 싣지 않는다(생략 - 서버가 있던 관측을 둔다):
+// 그 관측을 싣는 자리는 SessionStart 훅 하나다(hookSessionStart).
+func (a *App) sessionReq(ccSession, label string) openReq {
+	return openReq{
 		Project: a.proj.ID, ProjectPath: a.proj.Path, MachineID: a.machine,
 		Hostname: a.host, Worktree: a.proj.Worktree, CCSessionID: ccSession, Label: label,
 		Harness: a.harness,
-	})
+	}
 }
 
 // openSession 은 **주어진 정체 그대로** 세션을 연다.

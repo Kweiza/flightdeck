@@ -66,6 +66,12 @@ func branchSource(ctx context.Context, q Reader, project string) (BranchSource, 
 	return b, nil
 }
 
+// BranchSourceIn 은 읽는 면 q(ReadTx 스냅숏)에서 BranchSource 를 읽는다 - 다른 읽기와 한 스냅숏에 묶을 자리(세션 열기 뒤 띄운 자리
+// 갈래 · 받는 세션 사다리)가 별도 연결을 열지 않게.
+func BranchSourceIn(ctx context.Context, q Reader, project string) (BranchSource, error) {
+	return branchSource(ctx, q, project)
+}
+
 // BranchSource 는 쓰기 트랜잭션 안에서 다시 읽은 갈래 판정 재료다(고정 쓰기의 판정은 잠금 아래 값으로 한다).
 func (t *Tx) BranchSource(project string) (BranchSource, error) {
 	return branchSource(t.ctx, t.tx, project)

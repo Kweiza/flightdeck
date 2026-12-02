@@ -94,7 +94,33 @@ func TestOpenSessionLaunchFieldsOverwriteOnlyWhenDeclared(t *testing.T) {
 	// 다른 세션(값 없음)의 응답에는 두 칸이 없다.
 	rec := e.write("POST", "/api/v1/sessions", `{"project":"p","project_path":"`+e.repo+`","machine_id":"m1","hostname":"box",`+
 		`"worktree":"/w/b","cc_session_id":"cc-2","label":""}`)
-	if !okOpen(rec.Code) || strings.Contains(rec.Body.String(), "LaunchRel") || strings.Contains(rec.Body.String(), "Attended") {
+	if !okOpen(rec.Code) || strings.Contains(rec.Body.String(), "LaunchRel") || strings.Contains(rec.Body.String(), "Attended") ||
+		strings.Contains(rec.Body.String(), `"launch"`) {
 		t.Fatalf("값 없는 세션의 응답(%d)에 두 칸이 실렸다:\n%s", rec.Code, rec.Body.String())
+	}
+}
+
+// 세션 열기 응답의 launch(띄운 자리의 갈래)는 이번 요청이 launch_rel 을 실어 받았을 때만 실린다 - 생략으로 둔 옛 관측은 새로 확인한
+// 자리처럼 내지 않는다. 검사 생략도 같다. 정의가 없는 프로젝트의 자리는 프로젝트 몫({})이다.
+func TestOpenSessionLaunchPlaceOnlyForThisRequest(t *testing.T) {
+	e := newEnv(t, nil)
+	open := func(extra string) string {
+		t.Helper()
+		body := `{"project":"p","project_path":"` + e.repo + `","machine_id":"m1","hostname":"box","worktree":"/w/a",` +
+			`"cc_session_id":"cc-1","label":"","harness":"claude"` + extra + `}`
+		rec := e.write("POST", "/api/v1/sessions", body)
+		if !okOpen(rec.Code) {
+			t.Fatalf("세션 열기(%s)가 %d:\n%s", extra, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+	if got := open(`,"launch_rel":"board/src","attended":true`); !strings.Contains(got, `"launch":{}`) {
+		t.Fatalf("실은 열기의 응답에 launch 가 {} 가 아니다:\n%s", got)
+	}
+	if got := open(""); strings.Contains(got, `"launch"`) {
+		t.Fatalf("생략한 열기의 응답에 launch 가 실렸다:\n%s", got)
+	}
+	if got := open(`,"launch_rel":"../x"`); strings.Contains(got, `"launch"`) {
+		t.Fatalf("검사 생략한 열기의 응답에 launch 가 실렸다:\n%s", got)
 	}
 }

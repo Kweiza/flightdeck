@@ -2,12 +2,15 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -20,18 +23,60 @@ import (
 // ★ 판정 축이 아니다. 「살아 있나」는 보드가 소켓에 붙어 보고 안다: 여기서 나이로 거르지 않는다
 //   (signal 표 머리말의 규율과 같다: 나이를 불리언으로 만들지 않는다).
 
+// LaunchObs 는 받는 곳을 적는 훅이 함께 싣는 그 프로세스의 로컬 관측이다(띄운 자리 · 사람이 연 세션인가, 증분 026). nil 은 생략이다 -
+// 있던 관측을 안 지운다(옛 플러그인은 싣지 않는다). Rel 은 부르는 쪽이 정규형 검사(judge.CanonicalLaunchRel)를 지난 값만 넘긴다.
+type LaunchObs struct {
+	Rel      *string
+	Attended *bool
+}
+
+// NotCoordinatorError 는 받는 곳 적기 문(PutInbox)이 그 세션을 조정 세션으로 치지 않아 거절했다는 판정이다(judge.CoordinatorWhy).
+// 아무것도 쓰지 않은 거절이다 - 그 세션 · 같은 소켓의 다른 세션의 받는 곳 행도 그대로 둔다. Why 는 judge 의 까닭 낱말이다.
+// ★ 예상된 거절이라 실패 이벤트(session.inbox.fail)를 남기지 않는다(service.PutInbox). 세션의 관측이 바뀌면(다음 SessionStart)
+// 같은 요청이 선다 - 멱등 표에 남기지 않는다(api 의 notReadyCodes).
+type NotCoordinatorError struct {
+	SessionID string
+	Why       string
+}
+
+func (e *NotCoordinatorError) Error() string {
+	return fmt.Sprintf("세션 %s 는 조정 세션이 아니다(%s) - 받는 곳을 적지 않았다", clip(e.SessionID, 64), e.Why)
+}
+
 // PutInbox 는 세션의 받는 곳을 적는다(있으면 고친다). mode 가 비면 있던 모드를 둔다(모르는 것으로 아는 것을 지우지 않는다).
 //
 // 한 기계에서 소켓 하나는 한 살아 있는 세션의 것이다. 같은 기계 · 같은 소켓의 **다른 세션** 행은
 // 낡았다(소켓 경로는 프로세스 id 로 지어져 다시 쓰이고, rekey 가 실패한 /clear 는 새 카드를 연다).
 // 그래서 같은 트랜잭션에서 지운다: 남겨 두면 보드가 한 소켓에 두 세션 id 로 두 번 보낸다.
-func (t *Tx) PutInbox(sessionID, socket, mode string, at time.Time) (model.SessionInbox, error) {
+//
+// ★ 조정 세션 문: 같은 Tx 에서 읽은 세션 행과 이 요청으로 judge.CoordinatorWhy 를 재고, 아니면 *NotCoordinatorError 로 **쓰기 전에**
+// 거절한다. 출처는 그 세션에 받는 곳 행이 이미 있으면 기존 등록 행, 없으면 첫 등록 요청이다. attended 는 요청이 실었으면 그 값(같은
+// Tx 에서 그대로 덮는다), 아니면 행 값이다. 이 문은 인가(service.CanActOnSession)를 대신하지 않는다 - 부르는 쪽이 먼저 잰다.
+//
+// ★ 관측(obs)은 소켓과 함께 옮긴다: 받는 곳은 프롬프트를 친 cwd 의 세션 행을 따라가는데(3중키), 그 행에 띄운 자리가 없으면 받는
+// 곳만 옮겨 가고 띄운 자리는 남는다. 훅은 적을 때마다 같은 프로세스의 관측을 다시 재어 싣고(cmd/fd launchObservation), 여기서 소켓과 한
+// 트랜잭션에 덮는다 - 같은 cc 의 다른 프로세스가 끼어도 행의 소켓과 관측이 한 프로세스의 것으로 짝이 맞다.
+func (t *Tx) PutInbox(sessionID, socket, mode string, obs LaunchObs, at time.Time) (model.SessionInbox, error) {
 	sess, err := t.GetSession(sessionID)
 	if err != nil {
 		return model.SessionInbox{}, err
 	}
 	if strings.TrimSpace(socket) == "" {
 		return model.SessionInbox{}, fmt.Errorf("세션 받는 곳의 소켓이 비었다(session_id=%q)", clip(sessionID, 64))
+	}
+	var have int
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM session_inbox WHERE session_id = ?`, sess.ID).Scan(&have); err != nil {
+		return model.SessionInbox{}, fmt.Errorf("세션 받는 곳 조회 실패(session_id=%q): %w", clip(sess.ID, 64), err)
+	}
+	in := judge.CoordinatorInput{Source: judge.CoordFirstPut, Harness: sess.Harness, Attended: sess.Attended, HasSocket: true}
+	if have > 0 {
+		in.Source = judge.CoordRegistered
+	}
+	if obs.Attended != nil {
+		in.Attended = obs.Attended
+	}
+	if v := judge.CoordinatorWhy(in); !v.OK() {
+		return model.SessionInbox{}, &NotCoordinatorError{SessionID: sess.ID, Why: v.Why}
 	}
 	if _, err := t.tx.ExecContext(t.ctx,
 		`DELETE FROM session_inbox WHERE machine_id = ? AND socket = ? AND session_id <> ?`,
@@ -49,15 +94,20 @@ func (t *Tx) PutInbox(sessionID, socket, mode string, at time.Time) (model.Sessi
 			RefHint: fmt.Sprintf("프로젝트 %s · 머신 %s", clip(sess.Project, 64), clip(sess.MachineID, 64)),
 		}, "세션 받는 곳 적기 실패(session_id=%q)", clip(sess.ID, 64))
 	}
+	if obs.Rel != nil || obs.Attended != nil {
+		if _, err := t.SetSessionLaunch(sess.ID, obs.Rel, obs.Attended); err != nil {
+			return model.SessionInbox{}, err
+		}
+	}
 	return model.SessionInbox{SessionID: sess.ID, CCSessionID: sess.CCSessionID, Socket: socket, Mode: mode, SeenAt: seen}, nil
 }
 
 // PutInbox 는 단발 트랜잭션이다.
-func (s *Store) PutInbox(ctx context.Context, sessionID, socket, mode string, at time.Time) (model.SessionInbox, error) {
+func (s *Store) PutInbox(ctx context.Context, sessionID, socket, mode string, obs LaunchObs, at time.Time) (model.SessionInbox, error) {
 	var out model.SessionInbox
 	err := s.Tx(ctx, func(t *Tx) error {
 		var e error
-		out, e = t.PutInbox(sessionID, socket, mode, at)
+		out, e = t.PutInbox(sessionID, socket, mode, obs, at)
 		return e
 	})
 	return out, err
@@ -176,4 +226,39 @@ func dirWithin(dir, root string) bool {
 		return false
 	}
 	return dir == root || strings.HasPrefix(dir, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator))
+}
+
+// CardSessions 는 카드 하나에 직접 묶인 세션 id 다(받는 세션 사다리 ① 의 재료): 띄운 세션(item.dispatched_by) · 만든 세션
+// (item.created_session) · 지금 선점한 세션. 없으면 빈 글이다.
+type CardSessions struct {
+	Dispatched string
+	Created    string
+	Claimer    string
+}
+
+// CardSessionsIn 은 읽는 면 q(ReadTx 스냅숏 · 쓰기 Tx)에서 카드 (project, item) 의 CardSessions 를 읽는다.
+//
+// ★ 없음 두 가지를 가른다: 카드가 없으면 NotFoundError{NFItem}(공통 not_found 404 - 「항목 p/x 가 없다」), 선점이 없거나 반납됐으면
+// 오류가 아니라 Claimer 가 빈 글이다. 선점 없음의 NFLiveClaim 을 그대로 올리면 같은 ErrNotFound 라 「카드 없음」 404 로 읽힌다.
+// 그 밖의 읽기 실패는 오류다(못 읽은 것을 「없음」으로 접지 않는다).
+func CardSessionsIn(ctx context.Context, q Reader, project, itemID string) (CardSessions, error) {
+	var out CardSessions
+	var disp, created sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT dispatched_by, created_session FROM item WHERE project = ? AND id = ?`,
+		project, itemID).Scan(&disp, &created)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return out, notFound(NFItem, project, itemID)
+	case err != nil:
+		return out, fmt.Errorf("카드 세션 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	out.Dispatched, out.Created = str(disp), str(created)
+	c, err := liveClaim(ctx, q, project, itemID)
+	switch {
+	case err == nil:
+		out.Claimer = c.SessionID
+	case !errors.Is(err, ErrNotFound): // 선점 없음 · 반납됨은 NFClaim · NFLiveClaim - 카드 없음이 아니다
+		return CardSessions{}, err
+	}
+	return out, nil
 }
