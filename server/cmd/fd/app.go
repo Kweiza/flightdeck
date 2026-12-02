@@ -511,21 +511,22 @@ func (a *App) TargetProject(explicit string) string {
 	return a.proj.ID
 }
 
-// Board 는 보드 한 장이다. 미도달이면 캐시 + 배너다.
+// Board 는 보드 한 장이다. 미도달이면 캐시 + 배너다. fresh 는 이 응답을 지금 서버에서 받았는지다(캐시면 거짓 - 그 안의 판정을 지금
+// 경고로 내지 않는다).
 //
 // 경로가 `/api/v1/dashboard.json` 인 이유: 설계 §6 의 REST 표에 board 라는 표면이 없다.
 // 화면 한 장분의 값을 내는 그 엔드포인트가 보드의 정본이다.
-func (a *App) Board(ctx context.Context, self string, opt BoardQuery) (v service.BoardView, banner string, err error) {
+func (a *App) Board(ctx context.Context, self string, opt BoardQuery) (v service.BoardView, banner string, fresh bool, err error) {
 	path := fmt.Sprintf("/api/v1/dashboard.json?project=%s&self=%s&workspace=%t",
 		urlValue(a.TargetProject(opt.Project)), urlValue(self), opt.Workspace)
 	rr, rerr := a.cli.Read(ctx, path)
 	if rerr != nil {
-		return v, rr.Banner, rerr
+		return v, rr.Banner, false, rerr
 	}
 	if uerr := json.Unmarshal(rr.Body, &v); uerr != nil {
-		return v, rr.Banner, fmt.Errorf("보드 응답 해석 실패: %w", uerr)
+		return v, rr.Banner, false, fmt.Errorf("보드 응답 해석 실패: %w", uerr)
 	}
-	return v, rr.Banner, nil
+	return v, rr.Banner, rr.Fresh, nil
 }
 
 // ServerBanner 는 서버 상태 배너다. 도달하면 스큐만 보고, 미도달이면 L1 문안이다.

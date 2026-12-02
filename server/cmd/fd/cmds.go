@@ -148,7 +148,7 @@ func (a *App) runStatus(ctx context.Context, args []string, out io.Writer) int {
 	if serr != nil {
 		a.log.Warn("status: 세션 좌표를 못 얻었다", "reason", clip(serr.Error(), 200))
 	}
-	v, staleBanner, err := a.Board(ctx, self, BoardQuery{Project: *project, Workspace: *workspace})
+	v, staleBanner, _, err := a.Board(ctx, self, BoardQuery{Project: *project, Workspace: *workspace})
 	if err != nil {
 		if staleBanner != "" && banner == "" {
 			fmt.Fprintln(out, staleBanner)
@@ -1687,6 +1687,7 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 	fmt.Fprintln(out, RenderHealth(h, true, a.cli.URL))
 	metricsRaw, merr := a.cli.ReadFresh(ctx, "/metrics") // 캐시된 계수는 「지금 누가 오나」에 답이 아니다
 	fmt.Fprintln(out, RenderPrincipalRequests(string(metricsRaw), merr))
+	fmt.Fprintln(out, a.subprojectDoctorLine(ctx))
 	fmt.Fprintln(out, "  프로젝트별 git 도달성은 서버 표면에 없다 — 이 도구는 그 축을 재지 않았다.")
 	return 0
 }

@@ -66,6 +66,9 @@ func TestTxErrorsAreAbsorbedOnlyInsideSavepoints(t *testing.T) {
 		{"internal/store/store.go", "Savepoint"}: "저장점 자신 - 실패한 fn 뒤의 ROLLBACK TO 가 이 꼴의 정답이다",
 		{"internal/store/subproject_pin.go", "readBranch"}: "읽기 스냅숏(ReadTx - 늘 되감는다)의 마지막 질의다 - 실패는 그 축" +
 			"(BranchRead.Err)에만 싣고 같은 트랜잭션에 뒤 질의가 없다(TestOpenSnapshotBranchCardsAndAxisFailure 가 나머지 축이 사는지 잰다)",
+		{"internal/store/subproject_health.go", "readHealth"}: "읽기 스냅숏(ReadTx - 늘 되감는다)의 마지막 질의들이다 - 처음 실패한" +
+			" 단계에서 멈추고 그 실패는 건강 축(HealthRead.Stage · Err)에만 싣는다. 같은 트랜잭션에 뒤 질의가 없다(갈래 축이 실패하면 아예" +
+			" 안 부른다 - TestHealthFaultStaysOnHealthAxis 가 단계마다 진짜 질의 실패로 앞 축이 사는지 잰다)",
 	}
 	seen := map[site]bool{}
 	var bad []string

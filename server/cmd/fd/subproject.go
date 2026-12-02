@@ -148,6 +148,7 @@ func (a *App) runProjectSubLs(ctx context.Context, args []string, out io.Writer)
 		return 1
 	}
 	renderSubprojects(out, page)
+	renderSubprojectHealth(out, page, rr.Fresh)
 	return 0
 }
 
@@ -239,43 +240,15 @@ func renderBranchCounts(out io.Writer, b service.SubprojectBranches) {
 //
 // ★ 세션 몫은 이 실행의 세션 환경에서만 온다(subprojectSession) - 세션을 열지 않는다. 오프라인이면 거절된다(JudgeOffline).
 func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, out io.Writer) int {
-	fs := newFlagSet("project sub " + op)
-	reason := fs.String("reason", "", "왜 고치나 - 필수. 개정에 남는다")
-	project := fs.String("project", "", "고칠 프로젝트(비면 이 저장소의 것)")
-	var rev *int
-	if op != model.SubprojectAck {
-		rev = fs.Int("rev", 0, "기대하는 지금 개정(fd project sub ls 의 「개정 N」). 주면 그 사이 다른 쓰기가 있을 때 거절된다")
-	}
-	pos, rest := TakeLeadingPositionals(args)
-	if err := fs.Parse(rest); err != nil {
+	w, why, ok := parseSubWrite(op, args)
+	if !ok {
+		if why != "" {
+			fmt.Fprintln(out, why)
+		}
 		return 2
 	}
-	pos = append(pos, fs.Args()...)
-	req := subprojectReq{Op: op, Reason: *reason}
-	switch {
-	case op == model.SubprojectSet && len(pos) >= 2:
-		req.Name, req.Paths = pos[0], pos[1:]
-	case op == model.SubprojectRm && len(pos) == 1:
-		req.Name = pos[0]
-	case op == model.SubprojectAck && len(pos) == 0:
-	default:
-		fmt.Fprintf(out, "%s 의 인자가 맞지 않는다:\n  %s\n", op, projectSubHelp)
-		return 2
-	}
-	if blank := blankSubprojectArg(pos); blank != "" {
-		fmt.Fprintf(out, "%s 의 %s - 고치지 않았다(쓰기 0).\n", op, blank)
-		return 2
-	}
-	set := flagsSet(fs)
-	if !set["reason"] || strings.TrimSpace(*reason) == "" {
-		fmt.Fprintln(out, "사유를 줘라(--reason) - 개정에 남는다.")
-		return 2
-	}
-	if rev != nil && set["rev"] {
-		n := int64(*rev)
-		req.ExpectedRev = &n
-	}
-	target := a.TargetProject(*project)
+	req := w.req
+	target := a.TargetProject(w.project)
 	if strings.TrimSpace(target) == "" {
 		fmt.Fprintln(out, "고칠 프로젝트를 정할 수 없다 - 프로젝트 저장소 안에서 부르거나 --project 를 줘라.")
 		return 2
@@ -307,6 +280,9 @@ func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, 
 		return 1
 	}
 	fmt.Fprintln(out, subprojectDone(got, res.Replayed))
+	for _, l := range a.remainingDrift(ctx, target, got) {
+		fmt.Fprintln(out, l)
+	}
 	return 0
 }
 

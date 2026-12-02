@@ -3,6 +3,16 @@ package lang
 // catalog 은 한국어 출력 → 영어의 표다. **위에서부터 차례로** 적용한다 — 긴 문장이 먼저,
 // 문장 안의 조각(단어·시각·수)이 나중이다. 문법은 lang.go 의 compileRule 을 보라.
 var catalog = [][2]string{
+	// 조정 세션 배너 첫 줄의 꼬리(subprojectBannerTail) - 세션 줄의 {$} 가 삼키기 전에 먼저 바꾼다.
+	{" · 서브 프로젝트 낡음 {n}건(fd project sub ls)", " · {1} stale subproject definition(s) (fd project sub ls)"},
+	// doctor 서버 절의 서브 프로젝트 낡음 줄(subprojectDoctorLine). 값 쪽을 먼저, 머리를 나중에 바꾼다.
+	{"  서브 프로젝트 낡음  서브 프로젝트 없음", "  subproject staleness  no subprojects"},
+	{"  서브 프로젝트 낡음  프로젝트 좌표가 없어 안 쟀다", "  subproject staleness  not measured - no project coordinate"},
+	{"  서브 프로젝트 낡음  이 서버는 서브 프로젝트 낡음을 안 낸다(재지 않았다)", "  subproject staleness  this server does not report it (not measured)"},
+	{"  서브 프로젝트 낡음  못 읽었다(응답 해석 실패)", "  subproject staleness  could not read (response not parsed)"},
+	{"  서브 프로젝트 낡음  못 읽었다({$})", "  subproject staleness  could not read ({1})"},
+	{"서브 프로젝트 낡음 없음(기본 브랜치 {w} · 개정 {n})", "no subproject staleness (default branch {1} · revision {2})"},
+	{"  서브 프로젝트 낡음  ", "  subproject staleness  "},
 	{"보드 · ", "board · "},
 	{"flightdeck 세션 신규({w}) · 프로젝트 {w} · {$}", "flightdeck new session ({1}) · project {2} · {3}"},
 	{"세션 재개({w}) · 프로젝트 {w} · 브랜치 {$}", "session resumed ({1}) · project {2} · branch {3}"},

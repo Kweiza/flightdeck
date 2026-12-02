@@ -120,6 +120,9 @@ type Store struct {
 	// snapshotGap 은 시험의 끼움 자리다: ItemSnapshot 이 항목을 읽은 뒤 나머지 축을 읽기 전에, SubprojectSnapshot 이 정의를 읽은 뒤
 	// 개정 머리를 읽기 전에 불린다(운영은 nil). 그 틈에 다른 연결이 커밋한 쓰기가 이 스냅숏에 안 섞이는지(한 시점) 재는 길이 이것뿐이다.
 	snapshotGap func()
+	// healthFault 는 시험의 끼움 자리다: 건강 재료 읽기(readHealth)의 단계가 끝날 때 불려 참이면 그 자리에서 진짜 질의 실패를 낸다
+	// (운영은 nil). 건강 전용 질의의 실패가 스냅숏의 앞 축을 안 죽이는지 재는 길이 이것뿐이다.
+	healthFault func(stage string) bool
 }
 
 // Tx 는 진행 중인 쓰기 트랜잭션이다.

@@ -1617,6 +1617,55 @@ A card's branch (which subproject it belongs to) is not stored; it is decided fr
 - Branches take no part in overlap, claim, lane or recommendation judgments. No MCP tool takes a branch argument (the `show`
   branch line only reads it).
 
+When the definitions fall behind the repository's shape (a folder was moved, a new top-level folder appeared), flightdeck
+reports it as "stale" (낡음). For now this is the default branch's share: the server compares the tree at the default
+branch tip with the definitions, roster and last `ack` baseline read at the same moment. With no definitions it does not
+read git at all. No separate warning row or event is written (it is measured on every read).
+
+```
+낡음(기본 브랜치 1a2b3c4d5e6f · 개정 7 · 기준 개정 5): 1건
+  ⚠ board 범위 비움. 칠 명령: fd project sub set board web/board --project p --rev 7 --reason 'board 를 web/board 로 옮김' (새 최상위 web 도 함께 풀린다)
+  · api, 브랜치 mu-api 에 있음
+  ? 새 최상위: 미확인(기준 없음, fd project sub ack). 기준을 남기려면: fd project sub ack --reason '<사유>'
+```
+
+- Marks: `⚠` warning, `·` not yet there, `?` unknown.
+  - Scope empty / scope path missing: the scope's paths are (all / some) absent at the tip. If they exist at the HEAD of a
+    branch held by a live claim, it is "not yet there" (`· …, 브랜치 B 에 있음`), not a warning. If the claimed branches
+    could not all be read, emptiness is not concluded - it is unknown.
+  - Shadowed: a definition whose name equals the project or a member id, or which overlaps a member repository's seat, so
+    it is never read as a branch (reported even when the tree cannot be read).
+  - New top-level: a top-level name that appeared after the last `ack` and is covered by no scope or member seat. With no
+    `ack` ever, this axis is unknown (no baseline). A gitlink (submodule) seat counts as present but is not opened.
+- Unknown reasons: no baseline (`no_baseline`) · baseline / health material unreadable from the ledger (`base_unread` ·
+  `health_unread`) · no repository path (`no_repo`) · no default branch (`no_ref`) · top-level list truncated / over the
+  limit (`top_truncated` · `too_large`) · a top-level name that is not UTF-8 (`top_lossy`) · a path that could not be asked
+  (`path_refused`) · claimed branches not all read / beyond 16 (`heads_unread` · `heads_capped`) · timeout (`timeout`) ·
+  repository not safely readable (`repo_outside` · `lazy_fetch_unguarded`) · other git failures (`git_failed` and so on).
+- The command to run carries the target `--project` and the `--rev` at measurement time, so it is refused if another
+  write landed in between. Paths are filled in only when a folder move is proven (every path of the scope moved under one
+  prefix); otherwise it is a template (`fd project sub set board <새 경로…> …`) plus the `rm` alternative. Paths starting
+  with `-` (read as a flag even when quoted), control characters and non-UTF-8 names also yield a template. Only `ls`
+  measures moves - the board JSON and the banner do not start a diff, so theirs are always templates.
+- Where it shows: `fd project sub ls` (the block above), the "서브 프로젝트 낡음" line in the server section of `fd doctor`,
+  `subproject_health` in the board JSON, and - only when there are warnings - ` · 서브 프로젝트 낡음 N건(fd project sub ls)`
+  at the end of the first banner line of a coordinator session (a Claude Code session a person started). After `set` ·
+  `rm` · `ack` the CLI reads again from the server and prints "남은 낡음(쓰기 개정 N · 지금 개정 M): …" (remaining staleness,
+  write revision N · current revision M) - if the two differ, someone else's write came in between. If that read fails, the
+  write is still done ("쓰기는 끝났다(개정 N). 남은 낡음은 못 읽었다(…)") and the exit code is 0.
+- Not received is not clean: against an old server without this field, `ls` says "낡음: 이 서버는 안 낸다(재지 않았다)" (not
+  measured) and doctor says the server does not report it. When the server is unreachable and a cache is shown, the block
+  adds "캐시된 응답이라 지금 경고가 아니다" (cached, not a current warning) and the banner gets no tail.
+- Time limits are 2 seconds for the board and the banner, 5 seconds for `ls` and doctor. Past them only that axis is
+  unknown (timeout); everything else is shown as usual.
+- Limits:
+  - The HEAD of a claimed branch is read by finding the session's worktree in the server repository's worktree list.
+    Worktrees on other machines are not found and become unknown (the server repository's HEAD is not used instead).
+  - The `ack` baseline keeps names only. If a name that was a gitlink at baseline time becomes a directory of the same name
+    (or the reverse), it is not reported as a new top-level name.
+  - If part of the ledger material cannot be read, only the stages from there on are unknown (if only the baseline is
+    unreadable, scope and shadowing are still reported).
+
 ## When the server is down
 
 `SessionStart` injects a banner, so no agent acts as if coordination exists when it does not:

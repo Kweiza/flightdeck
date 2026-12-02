@@ -26,6 +26,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/kweiza/flightdeck/internal/shellq"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -992,7 +994,7 @@ func pgRollbackScript(dump, sum string, led ledgerFacts) string {
 		`unset ` + strings.Join(scriptClears(), " "),
 		`: "${PGHOST:?원장 클러스터의 호스트}" "${PGPORT:?원장 클러스터의 포트}" "${PGUSER:?원장 클러스터의 초사용자}"`,
 		`case "$PGHOST$PGPORT" in *,*) echo '원장 클러스터의 호스트 · 포트는 하나씩 적어라 - 여럿이면 명령마다 다른 서버에 붙을 수 있다' >&2; exit 1;; esac`,
-		`dump=` + shellQuote(dump),
+		`dump=` + shellq.Quote(dump),
 		`digest() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; elif command -v shasum >/dev/null 2>&1; then shasum -a 256; else openssl dgst -sha256 -r; fi; }`,
 		`[ -f "$dump" ] || { echo '덤프가 그 자리에 없다 - 아무것도 바꾸지 않았다' >&2; exit 1; }`,
 		`[ "$(digest < "$dump" | cut -c1-64)" = '` + sum + `' ] || { echo '덤프의 sha256 이 스크립트를 낸 때와 다르다(내용이 바뀌었거나 sha256 도구가 없다) - 아무것도 바꾸지 않았다' >&2; exit 1; }`,
@@ -1032,11 +1034,6 @@ func pgRollbackScript(dump, sum string, led ledgerFacts) string {
 		`fi`,
 		`echo '복원했다 - 망가진 DB 는 <원장 DB>` + brokenSuffix + ` 로 남았다'`,
 	}, "\n")
-}
-
-// shellQuote 는 s 를 POSIX 셸의 홑따옴표 낱말로 싼다. 순수 함수다.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // pgFailureHint 는 Postgres 판올림이 실패했을 때 오류에 붙이는 다음 수다. 순수 함수다. 복원 절차 자체는 되돌리기

@@ -26,10 +26,14 @@ import (
 // branchCallees 는 갈래 판정의 순수 함수 셋이다.
 var branchCallees = map[string]bool{"SubprojectScopeOf": true, "SubprojectOf": true, "AttachOf": true}
 
-// branchCallers 는 그 셋을 불러도 되는 파일이다(server 기준). judge 안의 몸통과 service 의 두 이음매뿐이다.
+// branchCallers 는 그 셋을 불러도 되는 파일이다(server 기준). judge 안의 몸통과 service 의 두 이음매, 그리고 서브 프로젝트 낡음
+// (judge.SubprojectDrift 와 그 원장 · git 재료를 모으는 service 쪽)이다 - 낡음은 같은 정의 · 명부 색인으로 「범위 · 자리가 덮는가」를
+// 재는 읽기 표면(ls · doctor · 보드 JSON · 배너)이고, 그 결과는 겹침 · 선점 · 레인 · 추천 판정에 안 들어간다.
 var branchCallers = []string{
 	"internal/judge/subproject_attach.go",
+	"internal/judge/subproject_drift.go",
 	"internal/service/subproject_branch.go",
+	"internal/service/subproject_health.go",
 	"internal/service/subproject_pin.go",
 }
 

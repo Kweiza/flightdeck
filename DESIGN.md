@@ -482,6 +482,41 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   파생 실패 `subproject` 로 남는다(보드 전체가 실패하지 않는다 - 스냅숏의 마지막 질의라 앞 축을 오염시키지 않는다). 칸이 없는
   응답은 「모른다」지 「프로젝트 몫」이 아니다(show 글은 그 실패를 「갈래: 못 읽었다」와 원인으로 낸다 - 갈래 없는 프로젝트의
   빈 줄과 갈린다).
+- **서브 프로젝트 낡음(건강, 기본 브랜치 몫)**: 정의가 저장소 모양을 못 따라간 것을 **읽을 때 재고 저장하지 않는다**(경고 행 ·
+  이벤트 없음 - 원장 쓰기 0 을 ref_state 까지 내용 비교로 잰다. 끝은 ref 보관 `refState` · `rememberRef` 를 거치지 않고 `BranchTip`
+  으로 바로 읽는다). 판정은 순수 함수 `judge.SubprojectDrift` 하나다. 재료는 두 겹이다:
+  - 원장(`store.HealthRead`): 정의 · 명부와 **같은 읽기 Tx** 의 마지막 질의들로 프로젝트 경로 · 기본 브랜치 · 개정 머리(보드는
+    밖에서 읽은 프로젝트를 T0 로 쓰지 않고 다시 읽는다), 살아 있는 선점의 세션 워크트리, (GET 만) 정의마다 마지막 set 의 기준 커밋,
+    마지막 ack(`name IS NULL`) 기준. PG 는 Tx 안 질의 하나가 실패하면 뒤가 다 죽으므로 건강 질의를 필수 축 · 요청한 이력 **뒤에**
+    두고, 그 안에서도 단계 순서(project → heads → moves → base)로 읽어 처음 실패한 단계만 `Stage` · `Err` 에 싣는다(스냅숏은 선다).
+    기준 조회는 이름 색인 `(project, name, rev)` 의 `name IS NULL` 범위를 역방향으로 한 칸 읽는다 - `ORDER BY name DESC, rev DESC`
+    는 뜻이 없는 상수 열이지만, `rev` 만으로 정렬하면 작은 표의 일반 계획이 PK 역방향 + 이름 사후 거르기를 골라 ack 없는 긴 이력을
+    다 훑는다(EXPLAIN 시험). 정의가 없으면 건강 질의 · git · 판정 자리 기다림이 모두 0 이다.
+  - git: 끝 `BranchTip` → 그 커밋의 `TreeFacts`(최상위 + 살아 있는 범위 경로의 있음), 끝에 없는 경로가 있을 때만 서버 저장소의
+    워크트리 목록(`Worktrees` - 자리를 스스로 잡으므로 자리 잡는 리더가 아니라 원 리더로 부른다)에서 선점 세션의 워크트리를 가장
+    긴 조상 일치로 찾아 그 HEAD 의 `TreeFacts`(워크트리 경로 순 16 개, 넘으면 `heads_capped`, 못 찾으면 `heads_unread` - 저장소
+    HEAD 로 대신하지 않는다), GET 이면 마지막 set 기준 → 끝의 `RenamedPaths`(요청 diff 예산 안).
+  - 자리 · 예산: 보드 JSON · 배너는 화면 자리 2초(옮김 diff 없음 - 제안은 늘 틀), GET subprojects(ls · doctor · 쓰기 뒤 읽기)는
+    세션 자리 5초. 둘 다 판정 자리(`readNow`)를 안 잡는다 - land · finish(③)가 그 자리를 쓴다. 넘기면 그 축만 `tree_unknown`
+    (`timeout`)이고 가려짐 · 기준 축은 남는다.
+  - 판정: 안 보임 ≠ 없음 - 「없음」은 `Present` 에 키가 있고 거짓일 때뿐이다(키 없음은 `path_refused`). `scope_empty` · `scope_missing`
+    은 관련 선점 HEAD 를 상한 안에서 다 읽고 거기에도 없을 때만 경고이고, 어느 HEAD 에 있으면 `scope_pending`(정보)이다. `shadowed`
+    는 같은 T0 정의 · 명부만으로 정해 나무를 못 읽어도 낸다. `new_top` 은 마지막 ack 기준에 없고 어느 범위 · 멤버 자리(성분 경계)도
+    안 덮는 최상위 이름이다 - 기준이 없으면 `top_unknown`(`no_baseline`), 잘린 목록(`top_truncated`) · UTF-8 이 아닌 이름(`top_lossy`)은
+    새 이름으로 확정하지 않는다. gitlink 는 자리로 있음이고 안을 열지 않는다. 순서는 종류(scope_empty · shadowed · scope_missing ·
+    new_top · scope_pending · top_unknown · tree_unknown) → 이름 → 전체 경로열 → 브랜치 → 사유이고, 경고 · 아직 없음 · 미확인 수는
+    50 건 · 256 KiB 로 자르기 **전에** 센다(`Line` 이 잘린 미확인을 0 으로 읽지 않는다). 경로는 줄마다 8 개 + `more`.
+  - 칠 명령(`judge.DriftFix.Command` 하나): set · rm 에 대상 `--project` 와 잰 때의 `--rev`, ack 는 `--rev` 없이 「현재 최상위 전체를
+    기준으로 채택」. 범위의 모든 경로가 마지막 set 기준 → 끝 사이에 지워졌고(Deleted) 옮김 증거가 완전하며(Lossy 아님) 새 경로가
+    한 접두로 모이고, 정리값 = 원문이며 쓰기 검사(`CheckSubprojectWrite`)를 지나고 셸 · 파서에 그대로 서는(`-` 로 시작 · 제어 문자 없음)
+    때만 구체 경로다 - 그 밖은 틀(`<새 경로…>` · `<사유>`)과 rm 대안이다. 구체 명령은 진짜 셸로 나눠 진짜 쓰기 파서(`parseSubWrite`)
+    에 넣는 왕복 시험을 지난다. 그 명령이 덮는 새 최상위는 `also` 로 붙이고 따로 줄을 안 낸다.
+  - 표면: `SubprojectsPage.health` · `BoardView.subproject_health`(`omitempty` - 칸 없음은 옛 서버나 정의 0 이지 「낡음 0」이 아니다),
+    CLI `fd project sub ls` 블록 · set/rm/ack 뒤 `ReadFresh` 로 다시 읽은 「남은 낡음(쓰기 개정 N · 지금 개정 M)」(읽기 실패는 쓰기
+    실패가 아니다 - 종료 0) · doctor 서버 절 줄(상태와 알려진 코드만 - 서버 본문 금지) · 조정 세션(`coordinatorSkip` - 받는 곳 적기와
+    같은 술어) 배너 첫 줄 꼬리(경고만, 캐시 보드면 안 붙인다). 새 라우트 · MCP 도구 · 스키마 변화가 없다.
+  - 한계: 선점 HEAD 는 서버 저장소의 워크트리 목록에 있는 것만 읽는다(다른 기기의 워크트리는 미확인). ack 기준은 이름만이라 gitlink
+    ↔ 같은 이름 디렉터리 바뀜은 새 최상위로 안 잡힌다(옛 기준 행을 고치지 않는다). 브랜치 몫(land · finish 응답)은 셋째 단계다.
 - `item_dependents` — **2026-08-23 에 걷혔다(증분 `011`). 아래는 왜 죽었는지의 기록이다.**
   010 이 값을 비우고(143행→0행) 011 이 구조를 걷는 두 단계였다. 011 이 가능해진 것은 같은
   회차가 §7 처방 ⒜·⒞(`fd migrate` · `--rollback`)를 먼저 지었기 때문이다 — `DROP TABLE` 은

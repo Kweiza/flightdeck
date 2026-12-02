@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/shellq"
 	"github.com/kweiza/flightdeck/internal/store/pg"
 	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
@@ -455,7 +456,7 @@ func TestLeaveMovedMarkSaysTheCommitHappened(t *testing.T) {
 	defer mark.release(quietLog())
 	must(t, os.Remove(mark.tmp)) // 잡아 둔 자리가 사라졌다
 	err = dst.leaveMovedMark(context.Background(), mark, time.Now(), 7, "")
-	if err == nil || !strings.Contains(err.Error(), "7 행, 커밋했다") || !strings.Contains(err.Error(), "touch "+shellQuote(MovedMarker(src))) {
+	if err == nil || !strings.Contains(err.Error(), "7 행, 커밋했다") || !strings.Contains(err.Error(), "touch "+shellq.Quote(MovedMarker(src))) {
 		t.Fatalf("표지를 못 남긴 실패가 커밋 · 손 처방을 안 말한다: %v", err)
 	}
 	if _, err := os.Lstat(MovedMarker(src)); err == nil {

@@ -132,13 +132,20 @@ func (a *App) inboxSkip() (socket, why string) {
 	if st, err := os.Stat(filepath.Join(home, boardConfigDir)); err != nil || !st.IsDir() {
 		return "", "no_board"
 	}
-	if a.harness != model.HarnessClaude {
+	return coordinatorSkip(a.env, a.harness)
+}
+
+// coordinatorSkip 은 이 세션을 조정 세션(사람이 띄운 claude 세션 - 받는 소켓이 있다)으로 치지 않을 까닭이다(칠 것이면 ""). 소켓도
+// 함께 낸다. 받는 곳 적기(inboxSkip)와 서브 프로젝트 낡음 배너 꼬리(subprojectBannerTail)가 같이 쓴다. 조정자 경로가 따로 서기 전의
+// 근사다 - 사람이 띄운 claude 세션이면 모두 조정 세션으로 친다.
+func coordinatorSkip(env func(string) (string, bool), harness string) (socket, why string) {
+	if harness != model.HarnessClaude {
 		return "", "not_claude"
 	}
-	if !sessionAttended(a.env) {
+	if !sessionAttended(env) {
 		return "", "unattended"
 	}
-	sock, _ := a.env(EnvMessagingSocket)
+	sock, _ := env(EnvMessagingSocket)
 	if sock = strings.TrimSpace(sock); sock == "" {
 		return "", "no_socket"
 	}

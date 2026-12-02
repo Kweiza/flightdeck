@@ -34,6 +34,8 @@ type SessionStartInput struct {
 	Blocked    []model.Judgment
 	Pending    int    // 아웃박스에 남아 있는 판단 수 — 고정 자리 + 옛 채널 자리 합계(hookSessionStart 참고)
 	Notice     string // 도구가 스스로 못 한 것(예: machine-id 를 못 적었다)
+	// FirstLineTail 은 첫 줄(세션 줄) 끝에 붙는 꼬리다 - 조정 세션의 서브 프로젝트 낡음(subprojectBannerTail). 없으면 빈 글.
+	FirstLineTail string
 
 	// Unreadable 은 **세다 걸린** 큐다. 각 원소는 "<자리>: <사유>".
 	//
@@ -61,10 +63,10 @@ func RenderSessionStart(in SessionStartInput) string {
 		if in.Created {
 			verb = "신규"
 		}
-		fmt.Fprintf(&b, "flightdeck 세션 %s(%s) · 프로젝트 %s · %s\n",
-			verb, in.SessionID, in.Project, clip(in.Worktree, 160))
+		fmt.Fprintf(&b, "flightdeck 세션 %s(%s) · 프로젝트 %s · %s%s\n",
+			verb, in.SessionID, in.Project, clip(in.Worktree, 160), in.FirstLineTail)
 	} else {
-		fmt.Fprintf(&b, "flightdeck 세션 미등록 — 서버에 닿으면 등록된다(%s)\n", clip(in.ServerURL, 120))
+		fmt.Fprintf(&b, "flightdeck 세션 미등록 — 서버에 닿으면 등록된다(%s)%s\n", clip(in.ServerURL, 120), in.FirstLineTail)
 	}
 	if len(in.Claims) > 0 {
 		fmt.Fprintf(&b, "내 선점: %s — 이 세션은 이미 이것을 쥐고 있다\n", strings.Join(in.Claims, " "))

@@ -33,6 +33,8 @@ type SubprojectSnapshot struct {
 	// 때만 찬다(아니면 nil).
 	History     []model.SubprojectRevision
 	HistoryMore bool // 그보다 오래된 개정이 더 있다
+	// Health 는 서브 프로젝트 낡음의 원장 재료다(정의가 있을 때만, 옮김 기준 포함 - 스냅숏의 마지막 질의들).
+	Health *HealthRead
 }
 
 // SubprojectSnapshot 은 프로젝트 project 의 정의 · 개정 머리 · 명부 · 갈래 집계 카드 · (historyLimit > 0 이면) 최근 개정을 한 읽기
@@ -63,23 +65,34 @@ func (s *Store) SubprojectSnapshot(ctx context.Context, project string, historyL
 		if out.Cards, err = branchCards(ctx, tx, project); err != nil {
 			return err
 		}
-		if historyLimit <= 0 {
-			return nil
-		}
-		if historyLimit > SubprojectHistoryMax {
-			historyLimit = SubprojectHistoryMax
-		}
-		revs, err := subprojectRevisions(ctx, tx, baseTop, `r.project = ? ORDER BY r.rev DESC LIMIT ?`, project, historyLimit+1)
-		if err != nil {
+		if err := s.subprojectHistory(ctx, tx, project, historyLimit, baseTop, &out); err != nil {
 			return err
 		}
-		if len(revs) > historyLimit {
-			revs, out.HistoryMore = revs[:historyLimit], true
+		if len(out.Defs) == 0 {
+			return nil
 		}
-		out.History = revs
-		return nil
+		h, err := s.readHealth(ctx, tx, project, &healthKnown{project: out.Project, rev: out.Rev}, true) // 마지막 질의들이다(HealthRead)
+		out.Health = &h
+		return err
 	})
 	return out, err
+}
+
+// subprojectHistory 는 최근 개정을 historyLimit 개까지 out 에 싣는다(0 이하면 안 읽는다).
+func (s *Store) subprojectHistory(ctx context.Context, tx *txConn, project string, historyLimit int, baseTop bool, out *SubprojectSnapshot) error {
+	if historyLimit <= 0 {
+		return nil
+	}
+	historyLimit = min(historyLimit, SubprojectHistoryMax)
+	revs, err := subprojectRevisions(ctx, tx, baseTop, `r.project = ? ORDER BY r.rev DESC LIMIT ?`, project, historyLimit+1)
+	if err != nil {
+		return err
+	}
+	if len(revs) > historyLimit {
+		revs, out.HistoryMore = revs[:historyLimit], true
+	}
+	out.History = revs
+	return nil
 }
 
 // Subprojects 는 트랜잭션 안에서 읽는 프로젝트 project 의 정의(이름순)다.

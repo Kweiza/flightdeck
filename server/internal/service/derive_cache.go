@@ -149,6 +149,10 @@ type deriveCache struct {
 
 	// bg 는 뒤에서 도는 읽기의 수다. 시험이 그것이 끝나기를 기다릴 때만 쓴다.
 	bg sync.WaitGroup
+
+	// slotWait 는 시험의 끼움 자리다: git 실행 자리가 다 차서 기다리기 **시작할 때** 그 자리의 mode 로 부른다(운영은 nil). 「자리를
+	// 기다렸는가」를 잠 대신 이것으로 잰다.
+	slotWait func(readMode)
 }
 
 func newDeriveCache() *deriveCache {
@@ -181,6 +185,14 @@ func (c *deriveCache) slots(mode readMode) chan struct{} {
 
 // acquire 는 mode 의 git 실행 자리 하나를 잡는다. ctx 가 먼저 끝나면 false.
 func (c *deriveCache) acquire(ctx context.Context, mode readMode) bool {
+	select {
+	case c.slots(mode) <- struct{}{}:
+		return true
+	default:
+	}
+	if c.slotWait != nil {
+		c.slotWait(mode) // 자리가 다 찼다 - 기다리기 시작한다(시험의 끼움 자리)
+	}
 	select {
 	case c.slots(mode) <- struct{}{}:
 		return true

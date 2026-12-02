@@ -37,15 +37,10 @@ func (h *harness) subprojectRevisions() []string {
 	return out
 }
 
-// TestProjectSubSeam 은 `fd project sub` 가 실제 서버 조립(라우트 · 본문 해석 · 인가)을 끝까지 지나는지 잰다. 본문 필드 이름
-// (subprojectReq)이 서버의 subprojectRequest 와 어긋나면 서버가 0값을 받아 400 이 나므로 첫 단정에서 빨갛다.
-//
-//   - 세션 환경이 있으면 그 세션을 서버에서 찾아 본문에 싣고(via=session), 세션을 열지 않는다(POST /api/v1/sessions 0).
-//   - 세션 환경이 없으면 via=cli 다.
-//   - --rev 는 줄 때만 보낸다: 안 주면 머리가 몇이든 쓰이고, 0 을 주면 0 을 보내 409 다.
-//   - 세션 환경의 세션이 서버에 없으면 아무것도 안 보낸다. 공용 토큰은 403 한 줄이다.
-//   - 라우트를 모르는 서버(no_route)면 서버를 올리라고 말한다.
-func TestProjectSubSeam(t *testing.T) {
+// newSubprojectOwnerHarness 는 공용 토큰을 켠 하네스와, 계정 owner(관리자)에 묶인 기기 m-o 의 토큰이다 - 서브 프로젝트 쓰기는 계정이
+// 정해진 기기 토큰에서만 선다. h.env 는 공용 토큰이다.
+func newSubprojectOwnerHarness(t *testing.T) (*harness, string) {
+	t.Helper()
 	const shared = "harness-shared-token"
 	h := newHarnessAuth(t, shared)
 	h.env["FD_TOKEN"] = shared
@@ -63,6 +58,19 @@ func TestProjectSubSeam(t *testing.T) {
 			t.Fatalf("준비 실패: %v", err)
 		}
 	}
+	return h, dev
+}
+
+// TestProjectSubSeam 은 `fd project sub` 가 실제 서버 조립(라우트 · 본문 해석 · 인가)을 끝까지 지나는지 잰다. 본문 필드 이름
+// (subprojectReq)이 서버의 subprojectRequest 와 어긋나면 서버가 0값을 받아 400 이 나므로 첫 단정에서 빨갛다.
+//
+//   - 세션 환경이 있으면 그 세션을 서버에서 찾아 본문에 싣고(via=session), 세션을 열지 않는다(POST /api/v1/sessions 0).
+//   - 세션 환경이 없으면 via=cli 다.
+//   - --rev 는 줄 때만 보낸다: 안 주면 머리가 몇이든 쓰이고, 0 을 주면 0 을 보내 409 다.
+//   - 세션 환경의 세션이 서버에 없으면 아무것도 안 보낸다. 공용 토큰은 403 한 줄이다.
+//   - 라우트를 모르는 서버(no_route)면 서버를 올리라고 말한다.
+func TestProjectSubSeam(t *testing.T) {
+	h, dev := newSubprojectOwnerHarness(t)
 
 	var mu sync.Mutex
 	hits := map[string]int{}

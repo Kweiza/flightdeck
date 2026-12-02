@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/shellq"
 	"github.com/kweiza/flightdeck/internal/store/pg"
 )
 
@@ -236,7 +237,7 @@ func (m *movedMark) release(log *slog.Logger) {
 func (s *Store) leaveMovedMark(ctx context.Context, mark *movedMark, at time.Time, rows int, record string) error {
 	if err := mark.publish(s.movedNoteFor(ctx, at, rows, record)); err != nil {
 		return fmt.Errorf("옮겼다(%d 행, 커밋했다) - 그런데 원본 옆에 이관 표지를 남기지 못했다: %w. 서버를 띄우기 전에 손으로 "+
-			"남긴다: touch %s", rows, err, shellQuote(mark.path))
+			"남긴다: touch %s", rows, err, shellq.Quote(mark.path))
 	}
 	return nil
 }

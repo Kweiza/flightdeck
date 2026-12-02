@@ -1861,13 +1861,15 @@ type OpenSnapshot struct {
 	Claimed map[string]bool  // 항목 id -> 살아 있는 선점이 있다(없으면 없다 = 거짓)
 	// Branch 는 갈래 판정 재료와 갈래 집계 카드(열린 · 진행 중 - Items 와 술어가 다르다)다. 못 읽으면 Branch.Err 만 찬다.
 	Branch BranchRead
+	// Health 는 서브 프로젝트 낡음의 원장 재료다(정의가 있을 때만 - 스냅숏의 마지막 질의들, 못 읽으면 Health.Stage · Err 만).
+	Health *HealthRead
 }
 
 // OpenSnapshot 은 열린 항목 · 개정 번호 · 살아 있는 선점 · 갈래 축을 한 읽기 트랜잭션에서 읽는다(칸반 목록의 끌어 옮기기 표지).
 // 개정 번호와 선점은 itemRev · liveClaimed 와 같은 술어를 프로젝트 전체로 묶어 읽는다.
 func (s *Store) OpenSnapshot(ctx context.Context, project string) (OpenSnapshot, error) {
 	out := OpenSnapshot{Revs: map[string]int64{}, Claimed: map[string]bool{}}
-	err := s.ReadTx(ctx, func(q Reader) error {
+	err := s.readTx(ctx, func(q *txConn) error {
 		var err error
 		if out.Items, err = listOpen(ctx, q, project); err != nil {
 			return err
@@ -1896,7 +1898,11 @@ func (s *Store) OpenSnapshot(ctx context.Context, project string) (OpenSnapshot,
 			}); err != nil {
 			return err
 		}
-		out.Branch, err = readBranch(ctx, q, project, true) // 마지막 질의다(BranchRead)
+		if out.Branch, err = readBranch(ctx, q, project, true); err != nil || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
+			return err // 갈래 축 다음이 건강 축이다 - 정의가 없거나 갈래 재료를 못 읽었으면 더 묻지 않는다
+		}
+		h, err := s.readHealth(ctx, q, project, nil, false) // 마지막 질의들이다(HealthRead)
+		out.Health = &h
 		return err
 	})
 	if err != nil {

@@ -502,7 +502,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	// ★ 훅 배너는 **자기 프로젝트만** 본다(BoardQuery 제로값). 세션 시작마다 형제 큐까지
 	//   끌어오면 그 화면이 멤버 수만큼 길어지고, 배너는 사람이 안 부른 자리라 길어지면
 	//   그대로 소음이 된다 — 워크스페이스 한 줄은 RenderBoard 의 배너가 이미 낸다.
-	v, boardBanner, berr := a.Board(ctx, in.SessionID, BoardQuery{})
+	v, boardBanner, fresh, berr := a.Board(ctx, in.SessionID, BoardQuery{})
 	if berr != nil {
 		a.log.Error("훅에서 보드 조회 실패", "mode", "session-start", "error", berr.Error())
 		if in.Banner == "" && boardBanner != "" {
@@ -512,6 +512,9 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 		in.Board = mcpsrv.RenderBoard(v, mcpsrv.BoardRenderOptions{Self: in.SessionID, Now: a.now()})
 		in.BoardStale = !reachable
 		in.Asks, in.Blocked = v.Asks, v.Blocked
+		if _, why := coordinatorSkip(a.env, a.harness); why == "" && fresh {
+			in.FirstLineTail = subprojectBannerTail(v.SubprojectHealth) // 캐시된 보드의 낡음은 지금 경고가 아니다
+		}
 	}
 	emitContext(out, "SessionStart", a.lang.Text(RenderSessionStart(in)))
 }

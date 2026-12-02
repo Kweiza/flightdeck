@@ -1,0 +1,149 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/kweiza/flightdeck/internal/model"
+)
+
+// 서브 프로젝트 낡음(건강)의 원장 재료 - 정의와 같은 읽기 스냅숏(T0)에서 읽는 프로젝트 경로 · 기본 브랜치, 살아 있는 선점의 워크트리,
+// 정의마다 마지막 set 의 기준 커밋(옮김 제안), 마지막 ack 기준. 판정은 judge.SubprojectDrift, 순서는 service.subprojectHealth 다.
+//
+// ★ 건강 전용 질의는 스냅숏의 **마지막**이다(BranchRead 와 같은 까닭): PG 에서 트랜잭션 안 질의가 실패하면 그 뒤 질의가 모두 실패한다.
+//   필수 자료 · 요청한 이력을 다 읽은 뒤 이것을 읽어야 그 실패가 건강 축(HealthRead.Err)에 갇힌다. 그 안에서도 단계 순서(프로젝트 →
+//   선점 → 옮김 기준 → ack 기준)대로 읽고 처음 실패한 단계를 남긴다 - 기준만 못 읽으면 범위 · 가려짐은 남는다.
+// ★ 정의가 없으면 부르지 않는다(평시 추가 질의 0).
+
+// 건강 읽기의 단계다(HealthRead.Stage - 처음 실패한 단계).
+const (
+	HealthStageProject = "project"
+	HealthStageHeads   = "heads"
+	HealthStageMoves   = "moves"
+	HealthStageBase    = "base"
+)
+
+// HealthHead 는 살아 있는 선점을 쥔 세션 하나와 그 워크트리다(서버 저장소의 워크트리 목록과 맞대 HEAD 를 찾는다).
+type HealthHead struct {
+	Session  string
+	Worktree string
+}
+
+// HealthRead 는 건강 재료다. Stage 가 비었으면 다 읽었다. 아니면 그 단계부터 못 읽었고(Err), 앞 단계 칸은 그대로 쓴다.
+type HealthRead struct {
+	Project model.Project // T0 의 경로 · 기본 브랜치
+	Rev     int64         // T0 의 정의 개정 머리(칠 명령의 --rev)
+	Heads   []HealthHead  // 워크트리 · 세션 순
+	// LastSet 은 정의 이름 → 그 이름의 마지막 개정(set)의 기준 커밋이다(물었을 때만, 기준을 못 읽고 쓴 set 은 빈 글).
+	LastSet   map[string]string
+	BaseKnown bool // 마지막 ack 가 있다
+	BaseRev   int64
+	BaseTop   []string
+	Stage     string
+	Err       error
+}
+
+// 건강 질의다. 기준(ack)은 이름 없는 개정(CHECK ack_unnamed)이라 이름 색인 (project, name, rev) 의 name IS NULL 범위를 뒤에서 한
+// 칸 읽는다 - ack 없는 긴 이력에서도 비용이 고정이다(EXPLAIN 시험). ORDER BY 의 name DESC 는 뜻이 없는 상수 열이지만 계획을
+// 그 색인의 역방향 훑기로 묶는다: rev 만으로 정렬하면 PK (project, rev) 역방향 훑기 + name 사후 거르기가 같은 순서를 내어, 작은 표의
+// 일반 계획이 그쪽을 골라 ack 없는 이력을 다 읽는다. 마지막 set 은 정의마다 같은 색인의 한 칸(LATERAL)이다.
+const (
+	healthHeadsSQL = `SELECT DISTINCT s.worktree, s.id FROM claim c JOIN session s ON s.id = c.session_id
+		WHERE c.project = ? AND c.released_at IS NULL ORDER BY s.worktree, s.id`
+	healthLastSetSQL = `SELECT d.name, r.op, r.base_sha FROM project_subproject d CROSS JOIN LATERAL (
+		SELECT op, base_sha FROM project_subproject_revision x WHERE x.project = d.project AND x.name = d.name
+		ORDER BY x.rev DESC LIMIT 1) r WHERE d.project = ?`
+	healthBaseSQL = `SELECT rev, base_top FROM project_subproject_revision WHERE project = ? AND name IS NULL
+		ORDER BY name DESC, rev DESC LIMIT 1`
+)
+
+// readHealth 는 건강 재료를 스냅숏 q 에서 읽는다. known 이 nil 이면 프로젝트 행 · 개정 머리도 읽는다(보드 - 밖에서 읽은 프로젝트를
+// T0 로 쓰지 않는다), 있으면 같은 스냅숏이 이미 읽은 그 값이다. moves 면 마지막 set 기준도 읽는다. 오류는 반환하지 않고 Stage · Err 에 싣는다 - ctx 가 끝났으면 그것은 스냅숏 전체의
+// 오류라 그대로 낸다.
+// healthKnown 은 같은 스냅숏이 이미 읽은 프로젝트 행과 개정 머리다.
+type healthKnown struct {
+	project model.Project
+	rev     int64
+}
+
+func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *healthKnown, moves bool) (HealthRead, error) {
+	var h HealthRead
+	steps := []struct {
+		stage string
+		run   func() error
+	}{
+		{HealthStageProject, func() (err error) {
+			if known != nil {
+				h.Project, h.Rev = known.project, known.rev
+				return nil
+			}
+			if h.Project, err = getProject(ctx, q, project); err != nil {
+				return err
+			}
+			h.Rev, err = subprojectHead(ctx, q, project)
+			return err
+		}},
+		{HealthStageHeads, func() error {
+			return eachRow(ctx, q, healthHeadsSQL, []any{project}, "선점 워크트리", func(r *rowSet) error {
+				var hd HealthHead
+				if err := r.Scan(&hd.Worktree, &hd.Session); err != nil {
+					return err
+				}
+				h.Heads = append(h.Heads, hd)
+				return nil
+			})
+		}},
+		{HealthStageMoves, func() error {
+			if !moves {
+				return nil
+			}
+			h.LastSet = map[string]string{}
+			return eachRow(ctx, q, healthLastSetSQL, []any{project}, "마지막 set 기준", func(r *rowSet) error {
+				var name, op string
+				var sha sql.NullString
+				if err := r.Scan(&name, &op, &sha); err != nil {
+					return err
+				}
+				if op == model.SubprojectSet { // 살아 있는 정의의 마지막 개정은 set 이다 - 손 원장이면 제안 재료를 안 싣는다
+					h.LastSet[name] = str(sha)
+				}
+				return nil
+			})
+		}},
+		{HealthStageBase, func() error {
+			var top sql.NullString
+			err := q.QueryRowContext(ctx, healthBaseSQL, project).Scan(&h.BaseRev, &top)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				return nil
+			case err != nil:
+				return err
+			}
+			if err := json.Unmarshal([]byte(top.String), &h.BaseTop); err != nil || h.BaseTop == nil {
+				return fmt.Errorf("ack 기준(개정 %d)의 base_top 해석 실패: %v", h.BaseRev, err)
+			}
+			h.BaseKnown = true
+			return nil
+		}},
+	}
+	for _, st := range steps {
+		err := st.run()
+		if err == nil && s.healthFault != nil && s.healthFault(st.stage) {
+			_, err = q.ExecContext(ctx, `SELECT 1/0`) // 시험의 끼움 자리 - 진짜 질의 실패로 트랜잭션을 버린다(운영은 nil)
+		}
+		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return HealthRead{}, cerr
+			}
+			h.Stage, h.Err = st.stage, fmt.Errorf("서브 프로젝트 건강 재료(%s) 읽기 실패: %w", st.stage, err)
+			if st.stage == HealthStageBase {
+				h.BaseKnown, h.BaseRev, h.BaseTop = false, 0, nil
+			}
+			return h, nil
+		}
+	}
+	return h, nil
+}

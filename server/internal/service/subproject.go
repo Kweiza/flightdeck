@@ -426,6 +426,9 @@ type SubprojectsPage struct {
 	HistoryOpen string                 `json:"history_open,omitempty"`
 	// 갈래 집계(열린 · 진행 중 카드를 같은 스냅숏의 정의 · 명부로 판정한 지금 수) - branches · project_share_open · pins_lost · shadowed.
 	SubprojectBranches
+	// Health 는 서브 프로젝트 낡음의 기본 브랜치 몫이다(정의가 있을 때만, 옮김 제안의 칠 명령 포함). 칸이 없고 정의가 있으면 옛 서버다
+	// - 「낡음 0」이 아니다.
+	Health *SubprojectHealth `json:"health,omitempty"`
 }
 
 // SubprojectMember 는 명부 한 줄이다(멤버 저장소의 프로젝트 id 와 루트 기준 경로).
@@ -482,8 +485,12 @@ func (s *Service) Subprojects(ctx context.Context, project string, q Subprojects
 	for _, m := range snap.Members {
 		page.Members = append(page.Members, SubprojectMember{ID: m.Project, Path: m.Path})
 	}
-	page.SubprojectBranches, _ = tallyBranches(branchScope(snap.Project.ID,
-		store.BranchSource{Defs: snap.Defs, Root: snap.Root, Members: snap.Members}), snap.Cards)
+	src := store.BranchSource{Defs: snap.Defs, Root: snap.Root, Members: snap.Members}
+	page.SubprojectBranches, _ = tallyBranches(branchScope(snap.Project.ID, src), snap.Cards)
+	if snap.Health != nil {
+		page.Health = s.subprojectHealth(ctx, readSession, healthReadBudget,
+			healthSource{Project: snap.Project.ID, Branch: src, Read: *snap.Health}, true)
+	}
 	if q.HistoryLimit <= 0 {
 		return page, nil
 	}

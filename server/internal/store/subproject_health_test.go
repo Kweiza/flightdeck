@@ -1,0 +1,204 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kweiza/flightdeck/internal/model"
+)
+
+// 서브 프로젝트 건강 재료(readHealth)를 잰다: 정의 · 머리와 한 시점, 단계마다 실패가 건강 축에만 갇힘(앞 축은 그대로), 기준 조회의
+// 색인, ack 없음과 ack 기준의 구별.
+
+// healthLedger 는 정의 board(rev 1 set) · ack(rev 2) · 살아 있는 선점 하나가 있는 원장이다.
+func healthLedger(t *testing.T, s *Store) model.Session {
+	t.Helper()
+	seed(t, s, "p")
+	subprojectAccount(t, s, "a1")
+	r := ackRevision()
+	r.Op, r.Name, r.BaseSHA, r.BaseTop = model.SubprojectSet, "board", "c1", nil
+	reviseSubproject(t, s, "p", r, []string{"board"})
+	reviseSubproject(t, s, "p", ackRevision(), nil)
+	mustItem(t, s, "p", "it")
+	sess := mustSession(t, s, "p", "cc-a")
+	if _, err := s.ClaimItem(context.Background(), "p", "it", sess.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return sess
+}
+
+// 건강 재료는 정의 · 머리와 같은 시점이다: 정의를 읽은 뒤 다른 연결이 set · ack · 선점을 커밋해도 건강 재료(머리 · 기준 · 선점 ·
+// 마지막 set)에 섞이지 않는다 - 섞이면 칠 명령의 --rev 와 기준이 본 적 없는 정의에 맞춰진다. 다음 읽기는 다 본다.
+func TestHealthIsOneMomentWithDefinitions(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		sess := healthLedger(t, s)
+		fired := false
+		s.snapshotGap = func() {
+			if fired {
+				return
+			}
+			fired = true
+			r := ackRevision()
+			r.Op, r.Name, r.BaseSHA, r.BaseTop = model.SubprojectSet, "board", "c3", nil
+			reviseSubproject(t, s, "p", r, []string{"web/board"})
+			a := ackRevision()
+			a.BaseTop = []string{"server", "web"}
+			reviseSubproject(t, s, "p", a, nil)
+			mustItem(t, s, "p", "it2")
+			other := mustSession(t, s, "p", "cc-b")
+			if _, err := s.ClaimItem(ctx, "p", "it2", other.ID, time.Now()); err != nil {
+				t.Error(err)
+			}
+		}
+		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false)
+		s.snapshotGap = nil
+		if err != nil || !fired || snap.Health == nil {
+			t.Fatalf("스냅숏 = %v (끼움 %v) %+v", err, fired, snap.Health)
+		}
+		h := *snap.Health
+		if h.Err != nil || h.Rev != 2 || snap.Rev != 2 || !h.BaseKnown || h.BaseRev != 2 || !slices.Equal(h.BaseTop, []string{"server"}) ||
+			len(h.Heads) != 1 || h.Heads[0].Session != sess.ID || h.Heads[0].Worktree != "/w/cc-a" || h.LastSet["board"] != "c1" {
+			t.Fatalf("끼움 뒤 커밋이 건강 재료에 섞였다: %+v", h)
+		}
+		next, err := s.SubprojectSnapshot(ctx, "p", 0, false)
+		if err != nil || next.Health.Rev != 4 || next.Health.BaseRev != 4 || len(next.Health.Heads) != 2 || next.Health.LastSet["board"] != "c3" {
+			t.Fatalf("다음 읽기가 끼움을 못 봤다: %+v %v", next.Health, err)
+		}
+	})
+}
+
+// 건강 질의가 단계 하나에서 실패하면(진짜 질의 실패 - 트랜잭션이 버려진다) 스냅숏은 서고 앞 축(정의 · 이력 · 갈래 · 열린 항목)은
+// 그대로이며, 건강 축만 Stage · Err 를 싣고 앞 단계 칸은 남는다. 정의가 없으면 건강 질의를 아예 안 한다.
+func TestHealthFaultStaysOnHealthAxis(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		healthLedger(t, s)
+		for _, stage := range []string{HealthStageProject, HealthStageHeads, HealthStageMoves, HealthStageBase} {
+			s.healthFault = func(st string) bool { return st == stage }
+			snap, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true)
+			if err != nil || snap.Health == nil || len(snap.Defs) != 1 || len(snap.History) != 2 || snap.Rev != 2 {
+				t.Fatalf("%s: 앞 축이 죽었다: %v %+v", stage, err, snap)
+			}
+			h := snap.Health
+			if h.Stage != stage || h.Err == nil {
+				t.Fatalf("%s: 건강 축에 안 실렸다: %+v", stage, h)
+			}
+			if h.BaseKnown || h.BaseTop != nil || h.BaseRev != 0 {
+				t.Errorf("%s: 못 읽은 기준이 남았다: %+v", stage, h)
+			}
+			if stage == HealthStageBase && (len(h.Heads) != 1 || h.LastSet["board"] != "c1") {
+				t.Errorf("기준만 실패: 앞 단계(선점 · 옮김 기준)가 남아야 한다: %+v", h)
+			}
+			if stage == HealthStageMoves && len(h.Heads) != 1 {
+				t.Errorf("옮김 기준 실패: 선점이 남아야 한다: %+v", h)
+			}
+
+			open, err := s.OpenSnapshot(ctx, "p")
+			if err != nil || len(open.Branch.Cards) != 1 || open.Branch.Err != nil || len(open.Branch.Source.Defs) != 1 || open.Health == nil {
+				t.Fatalf("%s: 보드 스냅숏 앞 축이 죽었다: %v %+v", stage, err, open)
+			}
+			if stage == HealthStageMoves { // 보드는 옮김 기준을 안 묻는다 - 그 단계의 끼움은 다음(기준) 질의 전에 걸린다
+				if open.Health.Stage != HealthStageMoves {
+					t.Errorf("보드 옮김 단계: %+v", open.Health)
+				}
+			} else if open.Health.Stage != stage || open.Health.LastSet != nil {
+				t.Errorf("%s: 보드 건강 축: %+v", stage, open.Health)
+			}
+		}
+		s.healthFault = nil
+		pgExec(t, s, `DELETE FROM project_subproject`)
+		var asked []string
+		s.healthFault = func(st string) bool { asked = append(asked, st); return false }
+		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false)
+		open, err2 := s.OpenSnapshot(ctx, "p")
+		s.healthFault = nil
+		if err != nil || err2 != nil || snap.Health != nil || open.Health != nil || len(asked) != 0 {
+			t.Fatalf("정의 0 인데 건강 질의를 했다: %v %v %+v %+v %v", err, err2, snap.Health, open.Health, asked)
+		}
+	})
+}
+
+// ack 가 없으면 기준을 모른다(오류가 아니다), 있으면 그 개정의 base_top 이다 - 빈 목록 [] 도 아는 기준이다.
+func TestHealthBaseKnownOnlyWithAck(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		subprojectAccount(t, s, "a1")
+		r := ackRevision()
+		r.Op, r.Name, r.BaseSHA, r.BaseTop = model.SubprojectSet, "board", "", nil
+		reviseSubproject(t, s, "p", r, []string{"board"})
+		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false)
+		if err != nil || snap.Health == nil || snap.Health.Err != nil || snap.Health.BaseKnown || snap.Health.LastSet["board"] != "" {
+			t.Fatalf("ack 없음: %v %+v", err, snap.Health)
+		}
+		if _, ok := snap.Health.LastSet["board"]; !ok {
+			t.Fatalf("기준 없이 쓴 set 도 이름은 실린다: %+v", snap.Health.LastSet)
+		}
+		a := ackRevision()
+		a.BaseTop = []string{}
+		reviseSubproject(t, s, "p", a, nil)
+		snap, err = s.SubprojectSnapshot(ctx, "p", 0, false)
+		if err != nil || !snap.Health.BaseKnown || snap.Health.BaseRev != 2 || snap.Health.BaseTop == nil || len(snap.Health.BaseTop) != 0 {
+			t.Fatalf("빈 기준: %v %+v", err, snap.Health)
+		}
+	})
+}
+
+// 건강 질의의 일반 계획: 기준(ack)은 이름 색인 (project, name, rev) 의 name IS NULL 범위를 정렬 없이 한 칸, 마지막 set 은 정의마다
+// 같은 색인의 한 칸이다 - PK (project, rev) 로 읽고 이름을 사후에 거르면 ack 없는 긴 이력을 다 훑는다.
+func TestHealthQueriesUseKeys(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		c, err := s.DB().Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		simple := pgx.QueryExecModeSimpleProtocol
+		for _, set := range []string{"SET enable_seqscan = off", "SET plan_cache_mode = force_generic_plan"} {
+			if _, err := c.ExecContext(ctx, set, simple); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer c.ExecContext(ctx, "RESET ALL", simple)
+		for i, q := range []struct{ name, sql, args, key, cond string }{
+			{"ack 기준", healthBaseSQL, "'p'", "project_subproject_revision_by_name", "name IS NULL"},
+			{"마지막 set", healthLastSetSQL, "'p'", "project_subproject_revision_by_name", "name = d.name"},
+		} {
+			bound, err := enginePG.bind(q.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := "hp" + strconv.Itoa(i)
+			if _, err := c.ExecContext(ctx, "PREPARE "+name+" AS "+bound, simple); err != nil {
+				t.Fatalf("%s PREPARE: %v", q.name, err)
+			}
+			var raw string
+			if err := c.QueryRowContext(ctx, "EXPLAIN (FORMAT JSON) EXECUTE "+name+"("+q.args+")", simple).Scan(&raw); err != nil {
+				t.Fatalf("%s EXPLAIN: %v", q.name, err)
+			}
+			var plans []struct {
+				Plan planNode `json:"Plan"`
+			}
+			if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
+				t.Fatalf("%s 계획을 못 읽었다(%v): %s", q.name, err, raw)
+			}
+			hit, sorted := false, false
+			plans[0].Plan.walk(func(n planNode) {
+				hit = hit || (n.Index == q.key && strings.Contains(n.IndexCond, q.cond))
+				sorted = sorted || n.Type == "Sort" || n.Type == "Incremental Sort"
+			})
+			if !hit || sorted {
+				t.Errorf("%s 의 일반 계획이 %s 범위(%s)를 정렬 없이 안 탄다(정렬 %v):\n%s", q.name, q.key, q.cond, sorted, raw)
+			}
+		}
+	})
+}

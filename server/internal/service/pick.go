@@ -13,6 +13,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/shellq"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -308,21 +309,12 @@ func SetupCommands(projectPath, defaultBranch, itemID string) []string {
 	// 그 뒤 worktree 가 엉뚱한 저장소에 브랜치를 만든다.
 	//
 	// 검증만으로 끝내지 않는다 — 공백은 정당한 경로 문자라 거절할 수 없고, 인용만이 그 축을 덮는다.
-	p := shellQuote(projectPath)
+	p := shellq.Quote(projectPath)
 	return []string{
 		"cd " + p,
-		fmt.Sprintf("git worktree add %s -b %s %s", shellQuote(dir), itemID, shellQuote(defaultBranch)),
-		"cd " + shellQuote(projectPath+"/"+dir),
+		fmt.Sprintf("git worktree add %s -b %s %s", shellq.Quote(dir), itemID, shellq.Quote(defaultBranch)),
+		"cd " + shellq.Quote(projectPath+"/"+dir),
 	}
-}
-
-// shellQuote 는 POSIX 셸의 작은따옴표 인용이다.
-//
-// 작은따옴표 안에서는 어떤 문자도 특별하지 않다. 유일한 예외가 작은따옴표 자신이라
-// 그것만 `'\”` 로 닫고-이스케이프-열기 한다. 이 규칙이면 개행·세미콜론·달러·백틱이
-// 전부 리터럴이 된다 — 메타문자 목록을 유지보수할 필요가 없다는 것이 이 방식의 값어치다.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Pick 은 항목 하나를 추천하거나 선점한다.

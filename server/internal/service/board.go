@@ -185,10 +185,13 @@ type BoardView struct {
 	OpenMarks map[string]board.Mark `json:"open_marks,omitempty"`
 	// Subprojects 는 갈래 축이다(IncludeQueue 일 때만, OpenItems 와 같은 스냅숏). nil 이면 안 물었거나 그 축을 못 읽었다(Failures 의
 	// subproject) - 「모른다」지 「갈래 없음」이 아니다. 있으면 cards 가 비어도 `{}` 다.
-	Subprojects *BoardSubprojects    `json:"subprojects,omitempty"`
-	Blocked     []model.Judgment     `json:"blocked,omitempty"`
-	Asks        []model.Judgment     `json:"asks,omitempty"`
-	Held        []model.ResourceHold `json:"held,omitempty"`
+	Subprojects *BoardSubprojects `json:"subprojects,omitempty"`
+	// SubprojectHealth 는 서브 프로젝트 낡음의 기본 브랜치 몫이다(IncludeQueue 이고 정의가 있을 때만, 같은 스냅숏의 정의 · 기준 ·
+	// 선점과 화면 자리 git - 옮김 제안은 안 짓는다). 칸이 없으면 정의가 없거나 옛 서버다 - 「낡음 0」이라는 뜻이 아니다.
+	SubprojectHealth *SubprojectHealth    `json:"subproject_health,omitempty"`
+	Blocked          []model.Judgment     `json:"blocked,omitempty"`
+	Asks             []model.Judgment     `json:"asks,omitempty"`
+	Held             []model.ResourceHold `json:"held,omitempty"`
 	// Lane 은 랜딩 줄이다. **nil 과 빈 값을 구분한다** — nil 은 이 조회가 레인을 안 읽었다는
 	// 뜻이고, Entries 가 빈 슬라이스인 것은 질의는 돌았는데 아무도 안 섰다는 뜻이다(LaneView 주석).
 	Lane *LaneView `json:"lane,omitempty"`
@@ -369,6 +372,11 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		} else {
 			counts, cards := tallyBranches(branchScope(project, snap.Branch.Source), snap.Branch.Cards)
 			view.Subprojects = &BoardSubprojects{Cards: cards, SubprojectBranches: counts}
+		}
+		// ★ 프로젝트 경로 · 기본 브랜치도 그 스냅숏(T0)의 값이다 - 위에서 따로 읽은 proj 를 쓰지 않는다.
+		if snap.Health != nil {
+			view.SubprojectHealth = s.subprojectHealth(ctx, readScreen, healthScreenBudget, healthSource{
+				Project: project, Branch: snap.Branch.Source, Read: *snap.Health}, false)
 		}
 	}
 	if opt.IncludeNotes {
