@@ -43,6 +43,9 @@ import (
 //
 // ★ for-each-ref 로 읽고 ref 이름이 정확히 같은 레코드만 받는다. rev-parse · log 에 `refs/heads/x` 를 주면 그 ref 가 없을 때
 // `refs/tags/refs/heads/x` 같은 다른 ref 로 풀릴 수 있다. 개체는 안 읽는다(커밋인지는 TreeFacts 가 잰다).
+//
+// ★ 그 ref 가 git 심볼릭 ref(내용 `ref: refs/heads/x`)면 따라가지 않고 invalid_input 이다. git 은 대상 ref 를 읽어 그 OID 를 내는데,
+// 경계 검사(refsWithin)는 물은 ref 파일만 잰다 - 대상 파일이 밖을 가리키는 링크면 남의 OID 가 영속 기준(ack)이 된다.
 func (r *Reader) BranchTip(ctx context.Context, name string) (string, error) {
 	if err := validBranchName(name); err != nil {
 		return "", r.treeFail(ctx, "브랜치 끝", name, treeErr(model.TreeErrInvalid, err))
@@ -51,12 +54,14 @@ func (r *Reader) BranchTip(ctx context.Context, name string) (string, error) {
 	if _, err := r.boundary(ctx, ref); err != nil {
 		return "", r.treeFail(ctx, "브랜치 끝", name, err)
 	}
-	out, _, err := r.runCapped(ctx, smallStdoutMax, "for-each-ref", "--format=%(refname)%00%(objectname)%00", ref)
+	out, _, err := r.runCapped(ctx, smallStdoutMax, "for-each-ref", "--format=%(refname)%00%(symref)%00%(objectname)%00", ref)
 	if err != nil {
 		return "", r.treeFail(ctx, "브랜치 끝", name, treeErr(model.TreeErrGit, err))
 	}
 	oid, found, err := parseBranchTip(out, ref)
 	switch {
+	case errors.Is(err, errSymbolicRef):
+		return "", r.treeFail(ctx, "브랜치 끝", name, treeErr(model.TreeErrInvalid, err))
 	case err != nil:
 		return "", r.treeFail(ctx, "브랜치 끝", name, treeErr(model.TreeErrGit, err))
 	case !found:
@@ -447,21 +452,26 @@ func realUnder(base, p string) (string, error) {
 //
 // ★ 파일당 상한과 깊이만으로는 총 작업량이 묶이지 않는다: 단마다 둘로 갈라져 같은 아래로 모이면 깊이 5 에서도 같은 목록을 수십 번 되읽고,
 // 취소를 안 보면 요청이 끝난 뒤에도 판정 자리를 쥔다.
+//
+// ★ 취소 확인은 건너뛰기(방문 집합)보다 **먼저**, 그리고 줄마다 실경로 풀이 앞에서 한다(follow). 이미 들른 곳을 되풀이하는 목록은 들름
+// 수를 안 늘리므로, 확인이 건너뛰기 뒤에 있으면 취소된 뒤에도 줄마다 경로를 다시 푼다.
 type altWalk struct {
 	root         string
 	seen         map[string]bool
 	files, bytes int
+	// resolve 는 alternates 줄의 실경로 풀이다(nil 이면 realUnder - 시험이 부른 수를 센다).
+	resolve func(base, p string) (string, error)
 }
 
 // walk 는 개체 저장소 objects(실경로)의 info/alternates 가 가리키는 곳(과 그곳의 alternates)이 root 안인가다. 파일이 없으면 통과다.
 func (w *altWalk) walk(ctx context.Context, objects string, depth int) error {
+	if err := ctx.Err(); err != nil {
+		return treeErr(model.TreeErrTimeout, err)
+	}
 	if w.seen[objects] {
 		return nil
 	}
 	w.seen[objects] = true
-	if err := ctx.Err(); err != nil {
-		return treeErr(model.TreeErrTimeout, err)
-	}
 	if w.files++; w.files > alternatesFilesMax {
 		return treeErr(model.TreeErrTooLarge, fmt.Errorf("alternates 순회가 개체 저장소 %d 곳을 넘는다", alternatesFilesMax))
 	}
@@ -479,8 +489,20 @@ func (w *altWalk) walk(ctx context.Context, objects string, depth int) error {
 	if len(alts) > 0 && depth >= alternatesMaxDepth {
 		return fmt.Errorf("alternates 가 %d 단을 넘게 이어진다", alternatesMaxDepth)
 	}
+	return w.follow(ctx, objects, alts, depth)
+}
+
+// follow 는 objects 의 alternates 줄 alts 를 차례로 풀어 root 안인지 재고 들른다. 줄마다 풀이 **앞에서** 문맥을 잰다.
+func (w *altWalk) follow(ctx context.Context, objects string, alts []string, depth int) error {
+	resolve := w.resolve
+	if resolve == nil {
+		resolve = realUnder
+	}
 	for _, a := range alts {
-		real, err := realUnder(objects, a)
+		if err := ctx.Err(); err != nil {
+			return treeErr(model.TreeErrTimeout, err)
+		}
+		real, err := resolve(objects, a)
 		if err != nil {
 			return fmt.Errorf("alternates 의 개체 저장소를 못 푼다: %w", err)
 		}

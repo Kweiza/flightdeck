@@ -20,7 +20,8 @@ import (
 // ★ 정의가 없으면 부르지 않는다(평시 추가 질의 0).
 // ★ 건강 질의는 부르는 쪽 예산(by - 보드 · GET 이 스냅숏 **앞**에서 잰 기한)의 남은 몫으로 묶는다: 건강 전용 문장 **각각** 앞에서
 //   스냅숏 트랜잭션에 SET LOCAL statement_timeout · lock_timeout 을 **그때** 남은 몫으로 다시 걸고 묻는다(healthBudget). statement_timeout
-//   은 문장마다 새로 재는 상한이라 한 번만 걸면 합계 예산이 아니다 - 문장 둘이 각각 상한 안에서 끝나도 합이 넘는다. 남은 몫이 없으면 그
+//   은 문장마다 새로 재는 상한이라 한 번만 걸면 합계 예산이 아니다 - 문장 둘이 각각 상한 안에서 끝나도 합이 넘는다. 남은 몫은 SET 마다
+//   보내기 직전에, 그리고 SET 들을 보낸 뒤 문장 직전에 다시 잰다(SET 응답을 기다리는 동안에도 기한이 지난다). 남은 몫이 없으면 그
 //   문장을 안 부르고 timeout 이다. 넘기면(잠금 대기 포함) 그 단계의 실패로 건강 축에만 갇히고 앞 축(정의 · 이력 · 갈래 · 열린 항목)은
 //   산다 - ctx 기한으로 끊지 않는다(드라이버가 연결을 닫아 스냅숏 전체가 실패한다).
 
@@ -79,7 +80,7 @@ func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *h
 	var h HealthRead
 	// armed 는 건강 전용 문장 하나다: 그 앞에서 남은 몫을 다시 건다.
 	armed := func(stage string, run func() error) error {
-		if err := healthBudget(ctx, q, by); err != nil {
+		if err := s.healthBudget(ctx, q, by); err != nil {
 			return err
 		}
 		if s.healthSlow != nil {
@@ -99,7 +100,7 @@ func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *h
 		{HealthStageProject, func() (err error) {
 			if known != nil {
 				// 문장이 없다 - 그래도 남은 몫부터 잰다(지난 기한이면 뒤 단계를 하나도 안 묻는다).
-				if err := healthBudget(ctx, q, by); err != nil {
+				if err := s.healthBudget(ctx, q, by); err != nil {
 					return err
 				}
 				h.Project, h.Rev = known.project, known.rev
@@ -180,22 +181,40 @@ func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *h
 var errHealthBudget = fmt.Errorf("건강 질의 예산이 지났다: %w", context.DeadlineExceeded)
 
 // healthBudget 은 이 트랜잭션의 **다음** 문장에 by 까지의 남은 몫을 statement_timeout · lock_timeout 으로 건다(by 가 0 이면 안 건다 - 꼬리는
-// 부르는 쪽 ctx 기한이 묶는다). 문장마다 앞에서 다시 부른다(readHealth 의 armed). 이미 지났으면 묻지 않고 errHealthBudget 이다.
-func healthBudget(ctx context.Context, q dbtx, by time.Time) error {
+// 부르는 쪽 ctx 기한이 묶는다). 문장마다 앞에서 다시 부른다(readHealth 의 armed). 지났으면 묻지 않고 errHealthBudget 이다.
+//
+// ★ 남은 몫은 SET 마다 보내기 직전에 재고, 두 SET 을 보낸 **뒤** 한 번 더 잰다 - SET 의 응답을 기다리는 동안에도 시간이 가므로, 앞에서
+// 잰 몫으로 문장을 부르면 지난 기한에 문장이 선다. 그때 지났으면 문장을 안 부른다.
+func (s *Store) healthBudget(ctx context.Context, q dbtx, by time.Time) error {
 	if by.IsZero() {
 		return nil
 	}
-	ms := time.Until(by).Milliseconds()
-	if ms < 1 {
-		return errHealthBudget
+	left := func(at string) (int64, error) {
+		now := time.Now()
+		if s.healthClock != nil {
+			now = s.healthClock(at)
+		}
+		ms := by.Sub(now).Milliseconds()
+		if ms < 1 {
+			return 0, errHealthBudget
+		}
+		return ms, nil
 	}
 	for _, knob := range []string{"statement_timeout", "lock_timeout"} {
+		ms, err := left(knob)
+		if err != nil {
+			return err
+		}
 		if _, err := q.ExecContext(ctx, fmt.Sprintf(`SET LOCAL %s = %d`, knob, ms)); err != nil {
 			return err
 		}
 	}
-	return nil
+	_, err := left(healthClockStatement)
+	return err
 }
+
+// healthClockStatement 는 healthClock 의 자리 이름이다: 두 SET 을 보낸 뒤 문장을 부르기 직전.
+const healthClockStatement = "statement"
 
 // DriftRead 는 land 차례 · finish 꼬리(브랜치 몫 낡음)의 원장 재료다. 한 읽기 스냅숏(T0)에서 읽는다(Store.DriftSnapshot).
 type DriftRead struct {

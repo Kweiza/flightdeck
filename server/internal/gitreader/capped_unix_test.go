@@ -290,17 +290,36 @@ func TestCutGitTakesItsGrandchildrenDown(t *testing.T) {
 	}
 }
 
-// 직접 자식(git)은 바로 끝나고 손자만 파이프를 쥔 채 남는 길: 문맥이 안 끝났으니 Cancel 은 안 불리고 Wait 는 WaitDelay 뒤 돌아온다.
-// 돌아온 뒤에는 손자 pid 가 사라져야 한다(그룹을 늘 한 번 거둔다).
+// 직접 자식(git)은 바로 끝나고 손자만 파이프를 쥔 채 남는 길: 문맥이 안 끝났으니 Cancel 은 안 불린다. 리더가 끝나면 거두기 **전에**
+// 그룹을 죽이므로 파이프가 곧 닫혀 WaitDelay 를 기다리지 않고, 결과는 리더의 종료 그대로다(0 이면 성공). 그룹 kill 은 리더가 아직
+// 안 거둬졌을 때(좀비가 그룹 id 를 쥘 때)만 나간다 - 거둔 뒤의 kill 은 번호가 다시 쓰인 무관한 그룹을 칠 수 있다.
 func TestExitedGitLeavesNoGrandchild(t *testing.T) {
 	repo := newRepo(t)
-	for _, tail := range []string{"exit 0", "exit 3"} {
-		t.Run(tail, func(t *testing.T) {
+	for _, tc := range []struct {
+		tail string
+		code int // 0 이면 성공
+	}{{"exit 0", 0}, {"exit 3", 3}} {
+		t.Run(tc.tail, func(t *testing.T) {
 			pidFile := filepath.Join(t.TempDir(), "pid")
-			body := "sleep 300 & echo $! > '" + pidFile + ".tmp'; mv '" + pidFile + ".tmp' '" + pidFile + "'; " + tail
+			body := "sleep 300 & echo $! > '" + pidFile + ".tmp'; mv '" + pidFile + ".tmp' '" + pidFile + "'; " + tc.tail
 			bin, _ := fakeGit(t, map[string]string{"version": body})
-			if _, _, err := New(repo, WithGitBinary(bin), WithTimeout(30*time.Second)).runCapped(ctxT(t), smallStdoutMax, "version"); err == nil {
-				t.Fatal("손자가 파이프를 쥔 채 끝난 실행을 성공으로 읽었다")
+			var kills []error // 그룹 kill 마다 그 순간 리더에 kill(pid, 0) 한 결과 - 거뒀으면 ESRCH 다
+			groupKillHook = func(pid int) { kills = append(kills, syscall.Kill(pid, 0)) }
+			defer func() { groupKillHook = nil }()
+			start := time.Now()
+			_, _, err := New(repo, WithGitBinary(bin), WithTimeout(30*time.Second)).runCapped(ctxT(t), smallStdoutMax, "version")
+			if d := time.Since(start); d >= waitDelay {
+				t.Fatalf("%v 만에 돌아왔다 - 손자가 파이프를 쥐어 WaitDelay(%v)까지 섰다", d, waitDelay)
+			}
+			var ce *CommandError
+			switch {
+			case tc.code == 0 && err != nil:
+				t.Fatalf("리더가 0 으로 끝났는데 실패다: %v", err)
+			case tc.code != 0 && (!errors.As(err, &ce) || ce.ExitCode != tc.code || ce.Err != nil):
+				t.Fatalf("종료코드 %d 그대로여야 한다: %v", tc.code, err)
+			}
+			if len(kills) != 1 || kills[0] != nil {
+				t.Fatalf("그룹 kill 이 리더를 거두기 전에 한 번이어야 한다: %v", kills)
 			}
 			b, err := os.ReadFile(pidFile)
 			if err != nil {
@@ -319,6 +338,21 @@ func TestExitedGitLeavesNoGrandchild(t *testing.T) {
 				t.Fatalf("직접 자식이 끝난 뒤 손자(pid %d)가 남았다: %v", pid, err)
 			}
 		})
+	}
+}
+
+// 거두기를 시작한 뒤의 kill(늦게 온 문맥 취소 - Cancel)은 아무것도 안 보낸다: 리더를 거둔 뒤에는 그룹 번호가 다시 쓰일 수 있다.
+func TestGroupKillAfterReapSendsNothing(t *testing.T) {
+	cmd := exec.CommandContext(ctxT(t), "true")
+	g := ownGroup(cmd)
+	if err := g.run(); err != nil {
+		t.Fatal(err)
+	}
+	called := 0
+	groupKillHook = func(int) { called++ }
+	defer func() { groupKillHook = nil }()
+	if err := g.kill(); !errors.Is(err, os.ErrProcessDone) || called != 0 {
+		t.Fatalf("거둔 뒤 kill: %v · 보냄 %d", err, called)
 	}
 }
 

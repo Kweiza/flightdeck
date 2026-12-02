@@ -324,15 +324,20 @@ func (g *tipGit) BranchTip(context.Context, string) (string, error) { return g.t
 // 선점 HEAD: 세션 워크트리 경로(같은 경로는 하나) 순으로 16 개까지 **대조 전에** 고르고 넘은 수는 Capped, 고른 것 가운데 목록에
 // 없는 세션 워크트리(하위 디렉토리 포함) · HEAD 없는 항목 · 워크트리가 빈 선점은 Unread 다. 같은 목록 항목은 한 번 읽는다.
 func TestObserveHeadsCapsAndCountsUnseen(t *testing.T) {
+	// 경로는 실제 디렉토리다(대조는 실경로 풀이 - 못 푸는 경로는 미확인). /nowhere 만 없다.
+	root := worktreeRoot(t, "bare")
 	var list []gitreader.Worktree
 	var heads []store.HealthHead
 	for i := range judge.DriftHeadsMax + 1 {
-		p := fmt.Sprintf("/w/%02d", i)
+		p := filepath.Join(root, fmt.Sprintf("w/%02d", i))
+		if err := mkdirAll(p + "/sub"); err != nil {
+			t.Fatal(err)
+		}
 		list = append(list, gitreader.Worktree{Path: p, HEAD: strings.Repeat(fmt.Sprint(i%10), 40), Branch: fmt.Sprintf("refs/heads/b%02d", i)})
 		heads = append(heads, store.HealthHead{Worktree: p + "/sub"}, store.HealthHead{Worktree: p})
 	}
-	list = append(list, gitreader.Worktree{Path: "/bare", Bare: true})
-	heads = append(heads, store.HealthHead{Worktree: "/nowhere"}, store.HealthHead{Worktree: "/bare"}, store.HealthHead{Worktree: ""})
+	list = append(list, gitreader.Worktree{Path: root + "/bare", Bare: true})
+	heads = append(heads, store.HealthHead{Worktree: root + "/nowhere"}, store.HealthHead{Worktree: root + "/bare"}, store.HealthHead{Worktree: ""})
 	var asked []string
 	g := &listGit{list: list, treeGit: &treeGit{facts: func(_ context.Context, _ int64, c string, p []string) (model.TreeFacts, error) {
 		asked = append(asked, c)
@@ -459,4 +464,19 @@ func TestDriftWorktreeListKeepsItsOwnCell(t *testing.T) {
 	if ls := s.dc.worktreeList(ctx(), g, "/r", readScreen, s.now); ls.err != nil || len(ls.wts) != 1 {
 		t.Fatalf("새 길의 거절이 옛 목록 칸에 샜다: %+v", ls)
 	}
+}
+
+// worktreeRoot 는 실경로인 새 임시 디렉토리에 rels 를 만들고 그 경로를 낸다(선점 대조는 실경로 풀이라 없는 경로는 미확인이다).
+func worktreeRoot(t *testing.T, rels ...string) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rels {
+		if err := mkdirAll(filepath.Join(root, r)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
 }

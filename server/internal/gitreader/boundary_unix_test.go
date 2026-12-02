@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -328,6 +329,28 @@ func TestRefFilesMustStayInsideTheRepo(t *testing.T) {
 			t.Fatalf("ref 를 안 읽는 입구: %v", err)
 		}
 	})
+	t.Run("심볼릭 ref 의 대상이 밖", func(t *testing.T) {
+		// refs/heads/b 는 안의 일반 파일이지만 내용이 `ref: refs/heads/x` 다 - git 은 x 를 따라가 읽고, x 는 밖을 가리키는 링크다.
+		repo, _, gd := fresh(t)
+		outside := filepath.Join(realTemp(t), "x")
+		writeFile(t, outside, oc+"\n")
+		symlink(t, outside, filepath.Join(gd, "refs", "heads", "x"))
+		writeFile(t, filepath.Join(gd, "refs", "heads", "b"), "ref: refs/heads/x\n")
+		if got := strings.TrimSpace(runGit(t, repo, "for-each-ref", "--format=%(objectname)", "refs/heads/b")); got != oc {
+			t.Fatalf("고정물: git 이 심볼릭 ref 를 따라 밖의 OID 를 안 읽는다(%q, 기대 %q)", got, oc)
+		}
+		_, err := New(repo).BranchTip(ctxT(t), "b")
+		wantTreeErr(t, err, model.TreeErrInvalid, "밖을 가리키는 심볼릭 ref")
+	})
+	t.Run("안의 브랜치를 가리키는 심볼릭 ref 도 따라가지 않는다", func(t *testing.T) {
+		repo, c, gd := fresh(t)
+		writeFile(t, filepath.Join(gd, "refs", "heads", "b"), "ref: refs/heads/main\n")
+		_, err := New(repo).BranchTip(ctxT(t), "b")
+		wantTreeErr(t, err, model.TreeErrInvalid, "안을 가리키는 심볼릭 ref")
+		if tip, err := New(repo).BranchTip(ctxT(t), "main"); err != nil || tip != c {
+			t.Fatalf("보통 브랜치: %q %v", tip, err)
+		}
+	})
 	t.Run("느슨한 ref 의 중간 디렉토리가 밖", func(t *testing.T) {
 		repo, _, gd := fresh(t)
 		outside := realTemp(t)
@@ -493,5 +516,25 @@ func TestAlternatesWalkIsBounded(t *testing.T) {
 		if w.files != 0 {
 			t.Fatalf("취소된 문맥에서 %d 곳을 들렀다", w.files)
 		}
+	})
+	t.Run("취소 뒤 이미 들른 곳을 되풀이하는 줄", func(t *testing.T) {
+		// 같은 대상을 가리키는 줄 1000 개, 대상은 이미 들렀다 - 건너뛰기가 취소 확인보다 앞이면 줄마다 경로를 다시 푼다.
+		repo, _, _, dir := setup(t)
+		a := dir("a-objects")
+		lines := slices.Repeat([]string{a}, 1000)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		calls := 0
+		w := altWalk{root: repo, seen: map[string]bool{a: true}, resolve: func(base, p string) (string, error) {
+			calls++
+			return realUnder(base, p)
+		}}
+		err := w.follow(ctx, a, lines, 0)
+		wantTreeErr(t, err, model.TreeErrTimeout, "취소 뒤 되풀이 줄")
+		if calls != 0 {
+			t.Fatalf("취소된 문맥에서 경로를 %d 번 풀었다", calls)
+		}
+		// 들른 곳에 다시 들어와도 취소가 먼저다(건너뛰기로 조용히 통과하지 않는다).
+		wantTreeErr(t, w.walk(ctx, a, 1), model.TreeErrTimeout, "취소 뒤 들른 곳")
 	})
 }

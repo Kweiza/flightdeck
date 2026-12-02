@@ -185,18 +185,16 @@ func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...strin
 	full := append([]string{"-C", dir}, args...)
 	cmd := exec.CommandContext(killCtx, r.gitBin, full...)
 	cmd.Env = gitEnv(os.Environ())
-	// 문맥이 끝나면(시간 상한 · 넘침) 손자까지 그룹으로 죽인다(유닉스, proc_unix.go). 그래도 파이프를 쥔 것이 남으면 Wait 가 이만큼만
-	// 기다리고 돌아온다.
-	ownGroup(cmd)
+	// 문맥이 끝나면(시간 상한 · 넘침) 손자까지 그룹으로 죽이고, 직접 자식이 스스로 끝나도 거두기 전에 그룹을 한 번 죽인다(유닉스,
+	// proc_unix.go). 그래도 파이프를 쥔 것이 남으면 Wait 가 이만큼만 기다리고 돌아온다.
+	grp := ownGroup(cmd)
 	cmd.WaitDelay = waitDelay
 	out := &capWriter{limit: lim.stdout, kill: kill}
 	errw := &capWriter{limit: lim.stderr, kill: kill}
 	cmd.Stdout, cmd.Stderr = out, errw
 
 	start := time.Now()
-	runErr := cmd.Run()
-	// 직접 자식이 스스로 끝나도 손자가 남을 수 있다 - 돌아온 뒤 그룹을 늘 한 번 거둔다(proc_unix.go).
-	reapGroup(cmd)
+	runErr := grp.run()
 	elapsed := time.Since(start)
 	if runErr == nil && !out.over && !errw.over {
 		return out.buf.Bytes(), errw.buf.Bytes(), nil

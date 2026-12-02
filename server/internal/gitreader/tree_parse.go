@@ -1,6 +1,7 @@
 package gitreader
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -249,7 +250,8 @@ func matchAsked(entries []lsTreeEntry, asked []string) (map[string]bool, error) 
 // ★ 모호한 옮김: 옮긴 쪽(옛) blob 과 같은 blob 을 가진 목적지(추가된 경로 · 옮김의 새 경로)가 그 쌍의 목적지 말고도 하나라도 있으면,
 // git 이 고른 짝은 같은 내용의 후보 가운데 하나일 뿐이다 - 그 쌍에 Ambiguous 를 단다(old/a 가 사라지고 같은 내용의 x/a · y/a 가 생긴 꼴).
 // 유사도 옮김(R100 아래)도 Ambiguous 다: 조금 고친 같은 새 내용이 두 목적지에 생기면 git 은 하나를 유사도로 고르고, 다른 후보는 옛
-// OID 와 blob 이 달라 위 셈에 안 잡힌다.
+// OID 와 blob 이 달라 위 셈에 안 잡힌다. R100 도 같은 내용이 아니다 - git 의 유사도는 줄 덩이의 모음으로 재서 줄 순서만 바꾼 복사본도
+// R100 이다. 그래서 옛 OID == 새 OID 일 때만 같은 내용으로 보고, 그 OID 를 가진 목적지가 그 쌍 하나뿐일 때만 Ambiguous 를 뗀다.
 // 이름은 UTF-8 로 정규화하고 바꾼 쌍은 Lossy 를 단다.
 func parseRawRenamesZ(out []byte) (pairs []model.Rename, deleted []string, err error) {
 	toks := strings.Split(string(out), "\x00")
@@ -293,12 +295,8 @@ func parseRawRenamesZ(out []byte) (pairs []model.Rename, deleted []string, err e
 	}
 	pairs = make([]model.Rename, 0, len(raw))
 	for _, p := range raw {
-		others := dests[p.srcOID]
-		if p.dstOID == p.srcOID {
-			others-- // 그 쌍 자신의 목적지
-		}
-		// 유사도 옮김(R100 아래)은 내용이 바뀐 짝이다 - 같은 새 내용이 여러 목적지에 생겨도 옛 OID 로는 그 후보들을 못 센다.
-		p.rename.Ambiguous = others > 0 || p.status != renameExact
+		// 구체 옮김은 셋이 다 설 때만이다: 상태가 R100, 옛 OID == 새 OID(같은 내용), 그 OID 를 가진 목적지가 이 쌍 하나뿐.
+		p.rename.Ambiguous = !(p.status == renameExact && p.srcOID == p.dstOID && dests[p.srcOID] == 1)
 		pairs = append(pairs, p.rename)
 	}
 	return pairs, deleted, nil
@@ -334,7 +332,7 @@ func rawMode(m string) bool {
 	return true
 }
 
-// renameExact 는 내용이 같은 옮김의 상태 토큰이다(구체 옮김 제안은 이것만 증거로 쓴다).
+// renameExact 는 유사도 100 의 옮김 상태 토큰이다. 같은 내용의 증거는 아니다(OID 를 맞댄다 - parseRawRenamesZ).
 const renameExact = "R100"
 
 // renameStatus 는 상태 토큰이 `R<0~100>` 인가다.
@@ -412,11 +410,17 @@ func parseAlternates(content []byte) ([]string, error) {
 	return out, nil
 }
 
-// parseBranchTip 은 `for-each-ref --format=%(refname)%00%(objectname)%00 refs/heads/<이름>` 출력에서 ref 가 **정확히** 그 이름인 레코드의
-// OID 를 낸다(패턴은 `refs/heads/<이름>/…` 도 맞춘다 - 그런 레코드는 건너뛴다). 없으면 found=false. 같은 ref 가 둘이거나 꼴이 다르면 오류다.
+// errSymbolicRef 는 브랜치 ref 가 git 심볼릭 ref(`ref: …`)라는 뜻이다(parseBranchTip). 따라가지 않고 거절한다.
+var errSymbolicRef = errors.New("브랜치 ref 가 심볼릭 ref 다")
+
+// parseBranchTip 은 `for-each-ref --format=%(refname)%00%(symref)%00%(objectname)%00 refs/heads/<이름>` 출력에서 ref 가 **정확히** 그
+// 이름인 레코드의 OID 를 낸다(패턴은 `refs/heads/<이름>/…` 도 맞춘다 - 그런 레코드는 건너뛴다). 없으면 found=false. 같은 ref 가 둘이거나
+// 꼴이 다르면 오류다. 그 레코드의 symref 칸이 비지 않으면 errSymbolicRef 다 - git 은 심볼릭 ref 를 따라가 대상의 OID 를 내는데, 그 대상
+// 파일은 경계 검사(refsWithin)가 잰 자리가 아니다.
 func parseBranchTip(out []byte, ref string) (oid string, found bool, err error) {
 	toks := strings.Split(string(out), "\x00")
-	for i := 0; i+1 < len(toks); i += 2 {
+	const fields = 3
+	for i := 0; i+fields-1 < len(toks); i += fields {
 		name := strings.TrimLeft(toks[i], "\n")
 		if name != ref {
 			continue
@@ -424,13 +428,16 @@ func parseBranchTip(out []byte, ref string) (oid string, found bool, err error) 
 		if found {
 			return "", false, fmt.Errorf("ref %q 가 두 번 나왔다", ref)
 		}
-		if err := checkOIDShape(toks[i+1]); err != nil {
+		if toks[i+1] != "" {
+			return "", false, fmt.Errorf("%w(%s → %s)", errSymbolicRef, ref, sanitizeExcerpt([]byte(toks[i+1]), 120))
+		}
+		if err := checkOIDShape(toks[i+2]); err != nil {
 			return "", false, fmt.Errorf("ref %q: %w", ref, err)
 		}
-		oid, found = toks[i+1], true
+		oid, found = toks[i+2], true
 	}
-	if rest := strings.TrimSpace(toks[len(toks)-1]); len(toks)%2 == 0 || rest != "" {
-		return "", false, fmt.Errorf("for-each-ref 출력이 필드 2개로 안 떨어진다: %q", sanitizeExcerpt(out, 120))
+	if rest := strings.TrimSpace(toks[len(toks)-1]); len(toks)%fields != 1 || rest != "" {
+		return "", false, fmt.Errorf("for-each-ref 출력이 필드 %d 개로 안 떨어진다: %q", fields, sanitizeExcerpt(out, 120))
 	}
 	return oid, found, nil
 }

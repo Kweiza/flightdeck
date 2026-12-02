@@ -69,7 +69,8 @@ func TestDriftTailMissingInnerWorktreeIsNotLanded(t *testing.T) {
 // 라 경고도 아직 없음도 내지 않고 미확인이다. 진단 자리(GET)는 늘 새로 읽어 그대로 본다.
 func TestObserveHeadsStaleScreenListIsUnread(t *testing.T) {
 	head := strings.Repeat("7", 40)
-	g := &listGit{list: []gitreader.Worktree{{Path: "/w/x", HEAD: head, Branch: "refs/heads/mu-x"}},
+	wx := worktreeRoot(t, "w/x") + "/w/x"
+	g := &listGit{list: []gitreader.Worktree{{Path: wx, HEAD: head, Branch: "refs/heads/mu-x"}},
 		treeGit: &treeGit{facts: func(_ context.Context, _ int64, c string, _ []string) (model.TreeFacts, error) {
 			f := mountFacts(c)
 			f.Present["board"] = true
@@ -79,7 +80,7 @@ func TestObserveHeadsStaleScreenListIsUnread(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	s.now = func() time.Time { return now }
 	s.dc.maxAge, s.dc.refreshAfter = time.Hour, ScreenRefreshAfter
-	heads := []store.HealthHead{{Worktree: "/w/x"}}
+	heads := []store.HealthHead{{Worktree: wx}}
 	if h := s.observeHeads(ctx(), readScreen, "/r", heads, []string{"board"}); len(h.Seen) != 1 || h.Unread != 0 {
 		t.Fatalf("새 목록: %+v", h)
 	}
@@ -107,13 +108,14 @@ func TestObserveHeadsStaleScreenListIsUnread(t *testing.T) {
 // 분리된 HEAD 의 워크트리는 브랜치 이름 대신 짧은 sha 로 낸다(빈 브랜치 이름 「브랜치  에 있음」이 아니다).
 func TestObserveHeadsDetachedHeadIsShortSHA(t *testing.T) {
 	head := strings.Repeat("ab", 20)
-	g := &listGit{list: []gitreader.Worktree{{Path: "/w/d", HEAD: head}},
+	wd := worktreeRoot(t, "w/d") + "/w/d"
+	g := &listGit{list: []gitreader.Worktree{{Path: wd, HEAD: head}},
 		treeGit: &treeGit{facts: func(_ context.Context, _ int64, c string, _ []string) (model.TreeFacts, error) {
 			f := mountFacts(c)
 			f.Present["board"] = true
 			return f, nil
 		}}}
-	h := memoSvc(g).observeHeads(ctx(), readSession, "/r", []store.HealthHead{{Worktree: "/w/d"}}, []string{"board"})
+	h := memoSvc(g).observeHeads(ctx(), readSession, "/r", []store.HealthHead{{Worktree: wd}}, []string{"board"})
 	if len(h.Seen) != 1 || h.Seen[0].Branch != shortSHA(head) {
 		t.Fatalf("%+v", h)
 	}
@@ -280,7 +282,7 @@ func TestDriftWhyTextsAreAllInTheEnglishCatalog(t *testing.T) {
 }
 
 // 선점 HEAD 대조의 비용: 상한(16)은 실경로 풀이 **전에** 걸고 목록은 한 번만 푼다 - 선점 100 · 목록 500 에서 풀이 수 ≤ 목록 + 16.
-// 문맥이 끝났으면 풀이 없이 곧 돌아오고 고른 선점은 모두 미확인이다(넘은 것은 상한 밖).
+// 문맥이 끝났으면 모으지도 정렬하지도 풀지도 않고 곧 돌아온다 - 선점은 모두 미확인이고 상한 밖은 0 이다(상한은 모은 뒤에 잰다).
 func TestPickHeadsBoundsTheResolveWork(t *testing.T) {
 	var list []gitreader.Worktree
 	for i := range 500 {
@@ -291,7 +293,7 @@ func TestPickHeadsBoundsTheResolveWork(t *testing.T) {
 		heads = append(heads, store.HealthHead{Worktree: fmt.Sprintf("/w/%03d", i*5)})
 	}
 	calls := 0
-	count := func(p string) string { calls++; return filepath.Clean(p) }
+	count := func(p string) (string, bool) { calls++; return p, true }
 	picked, unread, capped := pickHeads(ctx(), list, heads, count)
 	if calls > len(list)+judge.DriftHeadsMax || len(picked) != judge.DriftHeadsMax || unread != 0 || capped != 100-judge.DriftHeadsMax ||
 		picked[0].Path != "/w/000" || picked[judge.DriftHeadsMax-1].Path != "/w/075" {
@@ -302,7 +304,7 @@ func TestPickHeadsBoundsTheResolveWork(t *testing.T) {
 	done, cancel := context.WithCancel(ctx())
 	cancel()
 	picked, unread, capped = pickHeads(done, list, heads, count)
-	if calls != 0 || len(picked) != 0 || unread != judge.DriftHeadsMax || capped != 100-judge.DriftHeadsMax {
+	if calls != 0 || len(picked) != 0 || unread != len(heads) || capped != 0 {
 		t.Fatalf("끝난 문맥: 풀이 %d · 고름 %d · 미확인 %d · 상한 밖 %d", calls, len(picked), unread, capped)
 	}
 }
@@ -312,11 +314,11 @@ func TestPickHeadsTwoRegistrationsOnOneRealPathIsUnread(t *testing.T) {
 	head := strings.Repeat("b", 40)
 	for _, other := range []string{strings.Repeat("c", 40), head} {
 		list := []gitreader.Worktree{{Path: "/main", HEAD: head}, {Path: "/old-wt", HEAD: other}, {Path: "/w/y", HEAD: head}}
-		same := func(p string) string {
+		same := func(p string) (string, bool) {
 			if p == "/old-wt" {
-				return "/main" // 옛 등록의 자리가 주 체크아웃을 가리킨다
+				return "/main", true // 옛 등록의 자리가 주 체크아웃을 가리킨다
 			}
-			return filepath.Clean(p)
+			return p, true
 		}
 		picked, unread, _ := pickHeads(ctx(), list, []store.HealthHead{{Worktree: "/main"}, {Worktree: "/w/y"}}, same)
 		if unread != 1 || len(picked) != 1 || picked[0].Path != "/w/y" {
@@ -335,7 +337,7 @@ func TestDriftTailTwoRegistrationsOnOneRealPathIsNotLanded(t *testing.T) {
 	if err := os.Symlink(f.repo, f.wt); err != nil {
 		t.Fatal(err)
 	}
-	if wts, err := gitreader.New(f.repo).BoundedWorktrees(ctx()); err != nil || len(wts) != 2 || realPath(wts[1].Path) != realPath(f.repo) {
+	if wts, err := gitreader.New(f.repo).BoundedWorktrees(ctx()); err != nil || len(wts) != 2 || realOf(t, wts[1].Path) != realOf(t, f.repo) {
 		t.Fatalf("고정물: 옛 등록이 주 체크아웃 실경로로 안 풀린다: %+v %v", wts, err)
 	}
 	sess, _, err := f.st.OpenSession(ctx(), "p", "m", f.repo, "cc-main", "main", time.Time{})
@@ -375,12 +377,88 @@ func TestRealWorktreesCutShortFindsNothing(t *testing.T) {
 	list := []gitreader.Worktree{{Path: "/a", HEAD: strings.Repeat("a", 40)}, {Path: "/b", HEAD: strings.Repeat("b", 40)}}
 	c, cancel := context.WithCancel(ctx())
 	defer cancel()
-	resolve := func(string) string { cancel(); return "/same" } // 첫 풀이 뒤 기한이 끝난다 - /b 는 못 푼다
+	resolve := func(string) (string, bool) { cancel(); return "/same", true } // 첫 풀이 뒤 기한이 끝난다 - /b 는 못 푼다
 	ix := indexRealWorktrees(c, list, resolve)
 	if w, ok := ix.lookup("/same"); ok || ix.complete {
 		t.Fatalf("덜 푼 색인이 %+v 를 찾았다", w)
 	}
 	if _, ok := indexRealWorktrees(ctx(), list[:1], resolve).lookup("/same"); !ok {
 		t.Fatal("다 푼 색인의 하나뿐인 등록을 못 찾았다")
+	}
+}
+
+func realOf(t *testing.T, p string) string {
+	t.Helper()
+	r, ok := realPath(p)
+	if !ok {
+		t.Fatalf("%s 를 못 푼다", p)
+	}
+	return r
+}
+
+// 선점 경로는 풀기 전에 정리(Clean)하지 않는다: `링크/..` 는 링크 대상의 부모다. 정리하면 링크 자리의 부모(다른 워크트리)를 고른다.
+// 못 푸는 경로는 정리한 글로 대신하지 않고 미확인이다. 꼬리(worktreeOf)도 같은 풀이다.
+func TestPickHeadsResolvesTheRawPathBeforeCleaning(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wa, wb := filepath.Join(root, "wa"), filepath.Join(root, "deep", "wb")
+	for _, d := range []string{wa, filepath.Join(wb, "sub")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(wb, "sub"), filepath.Join(wa, "ln")); err != nil {
+		t.Fatal(err)
+	}
+	headA, headB := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	list := []gitreader.Worktree{{Path: wa, HEAD: headA}, {Path: wb, HEAD: headB}}
+	dotdot := wa + "/ln/.." // 정리하면 wa, 실경로는 wb
+	picked, unread, _ := pickHeads(ctx(), list, []store.HealthHead{{Worktree: dotdot}}, realPath)
+	if unread != 0 || len(picked) != 1 || picked[0].HEAD != headB {
+		t.Fatalf("링크/..: 고름 %+v 미확인 %d - wb 여야 한다", picked, unread)
+	}
+	if w, ok := worktreeOf(ctx(), list, dotdot); !ok || w.HEAD != headB {
+		t.Fatalf("꼬리 링크/..: %+v %v", w, ok)
+	}
+	// 못 푸는 경로(없는 자리)는 정리하면 wa 로 읽히지만 미확인이다.
+	gone := wa + "/nope/.."
+	picked, unread, _ = pickHeads(ctx(), list, []store.HealthHead{{Worktree: gone}}, realPath)
+	if unread != 1 || len(picked) != 0 {
+		t.Fatalf("못 푸는 경로: 고름 %+v 미확인 %d", picked, unread)
+	}
+	if w, ok := worktreeOf(ctx(), list, gone); ok {
+		t.Fatalf("꼬리 못 푸는 경로가 %+v 를 찾았다", w)
+	}
+}
+
+// errAfter 는 Err 를 n 번까지 nil 로 답하고 그 뒤로는 끝났다고 답하는 문맥이다 - 모으는 루프 중간 · 정렬 직전에 기한이 끝나는 꼴을
+// 시간 대기 없이 꾸민다.
+type errAfter struct {
+	context.Context
+	n int
+}
+
+func (c *errAfter) Err() error {
+	if c.n > 0 {
+		c.n--
+		return nil
+	}
+	return context.Canceled
+}
+
+// 문맥은 모으는 루프마다와 정렬 직전에 잰다: 모으는 중간에 끝나도, 다 모은 뒤 정렬 전에 끝나도 상한 밖을 세지 않고 모두 미확인이다.
+func TestPickHeadsChecksTheContextWhileCollecting(t *testing.T) {
+	var heads []store.HealthHead
+	for i := range 100 {
+		heads = append(heads, store.HealthHead{Worktree: fmt.Sprintf("/w/%03d", i)})
+	}
+	never := func(string) (string, bool) { t.Fatal("끝난 문맥에서 풀었다"); return "", false }
+	for _, n := range []int{1, len(heads)} { // 둘째 선점 앞 · 정렬 직전
+		picked, unread, capped := pickHeads(&errAfter{Context: ctx(), n: n}, nil, heads, never)
+		if len(picked) != 0 || unread != len(heads) || capped != 0 {
+			t.Fatalf("Err %d 번 뒤 끝남: 고름 %d · 미확인 %d · 상한 밖 %d", n, len(picked), unread, capped)
+		}
 	}
 }

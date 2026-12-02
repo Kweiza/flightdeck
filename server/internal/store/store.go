@@ -126,6 +126,9 @@ type Store struct {
 	// healthSlow 는 시험의 끼움 자리다: 건강 재료 읽기의 단계 문장이 그 단계가 돌려준 만큼 걸린 것처럼, 그 문장 앞에서 건 상한 아래에
 	// pg_sleep 을 끼운다(운영은 nil). 문장마다 남은 몫을 다시 걸지 않으면 합계가 예산을 넘는 것을 재는 길이 이것뿐이다.
 	healthSlow func(stage string) time.Duration
+	// healthClock 은 시험의 끼움 자리다: 건강 문장의 남은 몫을 잴 때 time.Now 대신 불린다(at - 그 SET 의 이름 · healthClockStatement,
+	// 운영은 nil). SET 응답이 늦어 기한이 지난 것을 시간 대기 없이 꾸미는 길이 이것뿐이다.
+	healthClock func(at string) time.Time
 }
 
 // Tx 는 진행 중인 쓰기 트랜잭션이다.

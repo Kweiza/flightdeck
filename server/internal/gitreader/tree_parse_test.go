@@ -2,6 +2,7 @@ package gitreader
 
 import (
 	"context"
+	"errors"
 	"math/rand"
 	"path/filepath"
 	"slices"
@@ -245,8 +246,8 @@ func TestParseRawRenamesZ(t *testing.T) {
 		t.Fatalf("빈 출력: %v %v %v - 빈 목록(nil 아님)이어야 한다", pairs, deleted, err)
 	}
 
-	// 모호함: 옛 blob 과 같은 blob 의 목적지가 그 쌍 말고도 있으면(추가 · 다른 옮김의 새 경로), 또는 내용이 같은 옮김(R100)이 아니면
-	// 그 쌍은 Ambiguous 다.
+	// 모호함: 옛 blob 과 같은 blob 의 목적지가 그 쌍 말고도 있으면(추가 · 다른 옮김의 새 경로), 또는 R100 이 아니거나 옛 OID ≠ 새
+	// OID 면 그 쌍은 Ambiguous 다.
 	for _, c := range []struct {
 		name string
 		out  string
@@ -259,6 +260,10 @@ func TestParseRawRenamesZ(t *testing.T) {
 		{"다른 내용의 추가만 있다", head('a', 'a', "R100") + "old/a\x00x/a\x00" + add('b') + "y/a\x00", []bool{false}},
 		{"유사도 옮김 하나도 모호하다(같은 새 내용의 다른 후보를 옛 OID 로 못 센다)", head('a', 'b', "R090") + "old/a\x00x/a\x00", []bool{true}},
 		{"유사도 옮김 + 같은 새 내용의 추가", head('a', 'b', "R099") + "old/a\x00x/a\x00" + add('b') + "y/a\x00", []bool{true}},
+		// R100 은 같은 내용이 아니다(줄 순서만 바꾼 복사본도 R100) - 옛 OID == 새 OID 일 때만 같은 내용이다.
+		{"줄 순서만 바꾼 같은 복사본 둘(R100 · OID 다름)", head('a', 'b', "R100") + "old/a\x00x/a\x00" + add('b') + "y/a\x00", []bool{true}},
+		{"R100 인데 OID 가 다르고 옛 내용의 추가가 하나", head('a', 'b', "R100") + "old/a\x00x/a\x00" + add('a') + "y/a\x00", []bool{true}},
+		{"OID 가 같아도 R100 이 아니면", head('a', 'a', "R090") + "old/a\x00x/a\x00", []bool{true}},
 		{"바뀐 파일의 새 내용이 옛 내용과 같아도 목적지가 아니다", head('a', 'a', "R100") + "old/a\x00x/a\x00" + head('c', 'a', "M") + "keep\x00",
 			[]bool{false}},
 	} {
@@ -368,22 +373,32 @@ func TestParseAlternates(t *testing.T) {
 
 func TestParseBranchTip(t *testing.T) {
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	out := "refs/heads/main\x00" + a + "\x00\nrefs/heads/main-x\x00" + b + "\x00\n"
+	rec := func(ref, sym, oid string) string { return ref + "\x00" + sym + "\x00" + oid + "\x00\n" }
+	out := rec("refs/heads/main", "", a) + rec("refs/heads/main-x", "", b)
 	if oid, found, err := parseBranchTip([]byte(out), "refs/heads/main"); err != nil || !found || oid != a {
 		t.Fatalf("정확한 ref: %q %v %v", oid, found, err)
 	}
 	// 패턴이 맞춘 아래 ref 만 있으면 없음이다(접두로 맞추지 않는다).
-	if oid, found, err := parseBranchTip([]byte("refs/heads/a/b\x00"+b+"\x00\n"), "refs/heads/a"); err != nil || found || oid != "" {
+	if oid, found, err := parseBranchTip([]byte(rec("refs/heads/a/b", "", b)), "refs/heads/a"); err != nil || found || oid != "" {
 		t.Fatalf("아래 ref 만 있을 때: %q %v %v", oid, found, err)
 	}
 	if _, found, err := parseBranchTip(nil, "refs/heads/main"); err != nil || found {
 		t.Fatalf("빈 출력: %v %v", found, err)
 	}
+	// 심볼릭 ref 는 따라가지 않는다 - 그 ref 의 레코드만. 아래 ref 가 심볼릭이어도 물은 ref 는 읽는다.
+	if _, _, err := parseBranchTip([]byte(rec("refs/heads/main", "refs/heads/x", a)), "refs/heads/main"); !errors.Is(err, errSymbolicRef) {
+		t.Fatalf("심볼릭 ref: %v", err)
+	}
+	if oid, found, err := parseBranchTip([]byte(rec("refs/heads/main", "", a)+rec("refs/heads/main/x", "refs/heads/y", b)),
+		"refs/heads/main"); err != nil || !found || oid != a {
+		t.Fatalf("아래 ref 가 심볼릭: %q %v %v", oid, found, err)
+	}
 	for _, bad := range []string{
-		"refs/heads/main\x00" + a + "\x00\nrefs/heads/main\x00" + b + "\x00\n", // 같은 ref 둘
-		"refs/heads/main\x00abc1234\x00\n",                                     // 짧은 OID
-		"refs/heads/main\x00" + a,                                              // 잘렸다
-		"refs/heads/main\x00" + a + "\x00\njunk",                               // 꼬리
+		rec("refs/heads/main", "", a) + rec("refs/heads/main", "", b), // 같은 ref 둘
+		rec("refs/heads/main", "", "abc1234"),                         // 짧은 OID
+		"refs/heads/main\x00\x00" + a,                                 // 잘렸다
+		rec("refs/heads/main", "", a) + "junk",                        // 꼬리
+		"refs/heads/main\x00" + a + "\x00\n",                          // symref 칸이 없는 옛 꼴
 	} {
 		if _, _, err := parseBranchTip([]byte(bad), "refs/heads/main"); err == nil {
 			t.Errorf("꼴이 아닌 출력 %q 를 받았다", bad)

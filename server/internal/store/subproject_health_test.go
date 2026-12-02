@@ -316,3 +316,40 @@ func TestHealthStatementsShareOneBudget(t *testing.T) {
 		}
 	})
 }
+
+// 남은 몫은 SET 마다 보내기 직전에 재고, 두 SET 을 보낸 뒤 문장 직전에 한 번 더 잰다: SET 응답을 기다리는 동안 기한이 지났으면(시계 끼움
+// 자리 - 문장 직전에만 기한 뒤) 그 문장을 안 부르고 timeout 이다. 앞에서 잰 몫으로 문장을 부르면 지난 기한에 문장이 선다.
+func TestHealthBudgetRechecksAfterTheSets(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		healthLedger(t, s)
+		by := time.Now().Add(time.Hour)
+		var at []string
+		s.healthClock = func(p string) time.Time {
+			at = append(at, p)
+			if p == healthClockStatement {
+				return by.Add(time.Millisecond) // SET 들의 응답이 늦어 기한이 지났다
+			}
+			return time.Now()
+		}
+		var asked []string
+		s.healthSlow = func(st string) time.Duration { asked = append(asked, st); return 0 }
+		defer func() { s.healthClock, s.healthSlow = nil, nil }()
+		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false, by)
+		if err != nil || snap.Health == nil || len(snap.Defs) != 1 || snap.Health.Stage != HealthStageProject ||
+			!errors.Is(snap.Health.Err, context.DeadlineExceeded) || len(asked) != 0 {
+			t.Fatalf("SET 뒤 지난 기한: %v %+v · 부른 문장 %v", err, snap.Health, asked)
+		}
+		if want := []string{"statement_timeout", "lock_timeout", healthClockStatement}; !slices.Equal(at, want) {
+			t.Fatalf("남은 몫을 잰 자리 %v, 기대 %v", at, want)
+		}
+
+		// 기한 안이면 단계마다 같은 세 자리를 재고 다 읽는다.
+		at = nil
+		s.healthClock = func(p string) time.Time { at = append(at, p); return time.Now() }
+		if snap, err = s.SubprojectSnapshot(ctx, "p", 0, false, by); err != nil || snap.Health == nil || snap.Health.Err != nil ||
+			len(at) == 0 || len(at)%3 != 0 {
+			t.Fatalf("기한 안: %v %+v · 잰 자리 %v", err, snap.Health, at)
+		}
+	})
+}

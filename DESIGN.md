@@ -497,15 +497,17 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     칸을 나눈다. 자리를 스스로 잡으므로 자리 잡는 리더가 아니라 원 리더로 부른다)에서 선점 세션의 워크트리를 실경로 **정확
     일치**로 찾아(접두 일치 금지 - 목록에서 사라진 저장소 안 워크트리가 주 체크아웃으로 둔갑한다. 같은 실경로의 등록이 둘 이상이면
     못 찾음이다 - 첫 등록을 고르지 않는다) 그 HEAD 의 `TreeFacts`(세션 워크트리 경로 순 16 개를 대조 **전에** 고르고 넘으면
-    `heads_capped`, 못 찾으면 `heads_unread` - 저장소 HEAD 로 대신하지 않는다. 목록의 실경로는 읽기마다 한 번만 풀고 풀기 전마다
-    기한을 잰다), GET 이면 마지막 set 기준 →
+    `heads_capped`, 못 찾으면 `heads_unread` - 저장소 HEAD 로 대신하지 않는다. 세션 경로는 풀기 전에 정리(`Clean`)하지 않는다 -
+    `링크/..` 는 링크 대상의 부모다. 못 풀면 그 선점은 미확인이다. 목록의 실경로는 읽기마다 한 번만 같은 함수로 풀고 풀기 전마다
+    기한을 잰다. 기한이 끝났으면 모으기 · 정렬도 안 하고 모두 미확인이다), GET 이면 마지막 set 기준 →
     끝의 `RenamedPaths`(요청 diff 예산 안). 화면 자리는 목록 보관본이 `ScreenRefreshAfter`(5초)보다 묵었으면 그 HEAD 들을 증거로 안
     쓰고 모두 `heads_unread` 다(워크트리 → HEAD 대응은 관측이라 시각이 붙는다).
   - 자리 · 예산: 보드 JSON · 배너는 화면 자리 2초(옮김 diff 없음 - 제안은 늘 틀), GET subprojects(ls · doctor · 쓰기 뒤 읽기)는
     세션 자리 4초(CLI 의 HTTP 기한 5초보다 작다 - CLI 가 요청 전체 실패가 아니라 미확인 축을 받는다). 둘 다 판정 자리(`readNow`)를
     안 잡는다 - land · finish(③)가 그 자리를 쓴다. 예산은 원장 스냅숏 **앞**에서 센다: 건강 질의는 문장 **마다** 그 앞에서 스냅숏
     Tx 에 `SET LOCAL statement_timeout` · `lock_timeout` 을 그때 남은 몫으로 다시 걸고 묻는다(문장별 상한이라 한 번 걸면 합계 예산이
-    아니다. 남은 몫이 없으면 그 문장을 안 부른다. ctx 기한으로 끊으면 드라이버가 연결을 닫아 스냅숏 전체가 죽는다) -
+    아니다. 남은 몫은 SET 마다 보내기 직전에, SET 들을 보낸 뒤 문장 직전에 다시 잰다 - SET 응답을 기다리는 동안에도 기한이 지난다.
+    남은 몫이 없으면 그 문장을 안 부른다. ctx 기한으로 끊으면 드라이버가 연결을 닫아 스냅숏 전체가 죽는다) -
     잠금 대기로 넘기면 그 단계의 실패로 건강 축(`Stage`)에만 갇히고 앞 축은 산다. git 축이 넘기면 그 축만 `tree_unknown`
     (`timeout`)이고 가려짐 · 기준 축은 남는다. 건 목록은 첫 건도 256 KiB 상한을 잰다(넘으면 싣지 않고 수만).
   - 판정: 안 보임 ≠ 없음 - 「없음」은 `Present` 에 키가 있고 거짓일 때뿐이다(키 없음은 `path_refused`). `scope_empty` · `scope_missing`
@@ -521,7 +523,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   - 칠 명령(`judge.DriftFix.Command` 하나): set · rm 에 대상 `--project` 와 잰 때의 `--rev`, ack 는 `--rev` 없이 「현재 최상위 전체를
     기준으로 채택」. 범위의 모든 경로가 마지막 set 기준 → 끝 사이에 지워졌고(Deleted) 옮김 증거가 완전하며(Lossy · Ambiguous 아님) 새 경로가
     한 접두로 모이고, 정리값 = 원문이며 쓰기 검사(`CheckSubprojectWrite`)를 지나고 셸 · 파서에 그대로 서는(`-` 로 시작 · 제어 문자 없음)
-    때만 구체 경로다(옮김 증거는 내용이 같은 옮김 `R100` 이고 같은 옛 내용의 목적지가 그 하나일 때뿐 - 유사도 옮김은 `ambiguous`) - 그 밖은 틀(`<새 경로…>` · `<사유>`)과 rm 대안이다. 구체 명령은 진짜 셸로 나눠 진짜 쓰기 파서(`parseSubWrite`)
+    때만 구체 경로다(옮김 증거는 `R100` 이고 옛 OID = 새 OID 이며 그 OID 의 목적지가 그 하나일 때뿐 - 줄 순서만 바꾼 복사본도 `R100` 이라 OID 를 맞댄다. 그 밖은 `ambiguous`) - 그 밖은 틀(`<새 경로…>` · `<사유>`)과 rm 대안이다. 구체 명령은 진짜 셸로 나눠 진짜 쓰기 파서(`parseSubWrite`)
     에 넣는 왕복 시험을 지나고, 사유는 서버 상한(`judge.SubprojectReasonMax`, 2000자) 안에서 앞 몇 쌍 + 「외 n곳」으로 짓는다. 틀은
     사람이 채울 모든 값(set 의 경로 · 모든 틀의 사유 - 구체 사유가 있어도)이 따옴표 안 자리표시(`judge.DriftHole` 꼴 `<…>`)이고,
     CLI 파서(사유 · 프로젝트 · 위치 인자)와 서버 꼴 검사(사유 · 경로)가 그 꼴을 거절한다 - 그대로 붙여 넣어도 원장 변화 0 이다. 그 명령이 덮는 새 최상위는 `also` 로 붙이고 따로 줄을 안 낸다.
@@ -535,13 +537,16 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   - 읽기 경계(`gitreader`): 새 입구(`BranchTip` · `TreeFacts` · `RenamedPaths` · `BoundedWorktrees` · `BoundedAncestry` ·
     `BoundedMergeBase`)는 모두 읽기 git 앞에서 같은 검사(`boundary`)를 지난다 - gitdir · 공통 디렉토리 · 개체 저장소 · alternates
     (중첩까지, git 과 같은 순서로 「기준/항목」을 이은 뒤 실경로)가 저장소 경로 안, alternates 파일은 일반 파일만(열기 전 Lstat ·
-    막히지 않는 열기 · 연 뒤 같은 파일인지), alternates 순회는 개체 저장소마다 한 번(방문 집합) · 64 곳 · 합 256 KiB · 들르기 전
-    기한 확인(넘치면 `too_large`), git 이 ref 를 읽는 파일(`packed-refs` · `refs` · `refs/heads` · 읽을 느슨한 ref · `reftable/` 과
-    그 파일들)은 실경로가 gitdir · 공통 디렉토리 안이고 일반 파일 · 디렉토리만(FIFO 거절), 원격 가져오기는 `GIT_NO_LAZY_FETCH`(git 2.45 부터)로 끄고 그 전 판은 부분 클론 설정
+    막히지 않는 열기 · 연 뒤 같은 파일인지), alternates 순회는 개체 저장소마다 한 번(방문 집합) · 64 곳 · 합 256 KiB · 줄마다 풀기
+    전과 방문 집합 검사보다 먼저 기한 확인(넘치면 `too_large`), git 이 ref 를 읽는 파일(`packed-refs` · `refs` · `refs/heads` · 읽을 느슨한 ref · `reftable/` 과
+    그 파일들)은 실경로가 gitdir · 공통 디렉토리 안이고 일반 파일 · 디렉토리만(FIFO 거절), `BranchTip` 의 ref 가 git 심볼릭 ref
+    (`ref: …`)면 따라가지 않고 `invalid_input`(대상 파일은 경계 검사가 잰 자리가 아니다), 원격 가져오기는 `GIT_NO_LAZY_FETCH`(git 2.45 부터)로 끄고 그 전 판은 부분 클론 설정
     (`extensions.partialclone` · `remote.*.promisor` · `remote.*.partialclonefilter`)이 하나라도 있으면 `lazy_fetch_unguarded`.
-    git 은 유닉스에서 자기 프로세스 그룹으로 띄워 시간 상한 · 넘침 때 손자까지 죽이고, 직접 자식이 스스로 끝나도 Wait 뒤 그룹을
-    한 번 더 거둔다(손자만 파이프를 쥔 길 - 윈도우는 직접 자식만, WaitDelay 상한).
-    옮김은 `--raw` 로 추가까지 읽어 같은 내용의 목적지가 둘 이상인 쌍과 유사도 옮김(`R100` 아래)을 `ambiguous` 로 달고 gitlink 지움을 숨기지 않는다
+    git 은 유닉스에서 자기 프로세스 그룹으로 띄워 시간 상한 · 넘침 때 손자까지 죽이고, 직접 자식이 스스로 끝나도 그 종료를 거두지
+    않고 기다린 뒤(`waitid` · `WNOWAIT`, 리눅스 · 다윈) 좀비가 그룹 번호를 쥔 동안 그룹을 죽이고 그다음 거둔다(손자만 파이프를 쥔
+    길도 WaitDelay 를 안 기다린다). 거둔 뒤에는 늦게 온 취소도 보내지 않는다 - 그룹이 빈 틈에 번호가 다시 쓰이면 무관한 그룹을 친다.
+    한계: 다른 유닉스는 Wait 뒤 한 번 보내는 옛 길이고, 윈도우는 직접 자식만(WaitDelay 상한)이다.
+    옮김은 `--raw` 로 추가까지 읽어 같은 내용의 목적지가 둘 이상인 쌍, 유사도 옮김(`R100` 아래), 옛 OID ≠ 새 OID 인 쌍을 `ambiguous` 로 달고 gitlink 지움을 숨기지 않는다
     (`--ignore-submodules=none`).
   - 한계(경계): 검사와 git 실행 사이에 저장소 안 파일(`.git` · alternates · 심볼릭 링크)을 바꿔치기하는 경합은 막지 않는다 - 저장소
     쓰기 권한이 전제라 위협 모형 밖이다.

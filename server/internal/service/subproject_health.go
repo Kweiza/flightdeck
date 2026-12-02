@@ -206,24 +206,32 @@ func (s *Service) observeHeads(ctx context.Context, mode readMode, repo string, 
 // pickHeads 는 선점들의 워크트리를 목록 항목과 맞대 읽을 HEAD 들(목록 경로 순, 같은 항목은 한 번)과 못 찾은 수 · 상한 밖 수를 낸다.
 // resolve 는 실경로 풀이다(운영은 realPath - 시험이 부른 수를 센다).
 //
-//   - 상한은 대조 **전에** 건다: 세션 워크트리 경로(정리한 글, 같은 경로는 하나)를 경로 순으로 judge.DriftHeadsMax 개까지 고르고 넘는
+//   - 문맥은 모으기 **전**과 모으는 루프마다 잰다: 끝났으면 모으지도 정렬하지도 않고 모든 선점이 unread 다(상한 밖 0).
+//   - 상한은 대조 **전에** 건다: 세션 워크트리 경로(원문 그대로, 같은 글은 하나)를 경로 순으로 judge.DriftHeadsMax 개까지 고르고 넘는
 //     것은 capped 다. 대조는 실경로 풀이(파일 시스템 조회)라, 상한 뒤에 걸면 선점 수만큼 조회가 응답 기한 밖까지 이어진다.
+//   - 경로는 풀기 전에 정리(Clean)하지 않는다 - `링크/..` 는 링크 대상의 부모인데 정리는 링크 자리의 부모로 바꿔 다른 워크트리를 고른다.
 //   - 목록은 한 번만 푼다(realWorktrees). 대조는 실경로가 **정확히** 같고 그 실경로의 등록이 **하나뿐**일 때만 선다(realWorktrees.lookup).
-//   - 워크트리가 빈 선점 · 못 찾은 · HEAD 없는 · 문맥이 끝나 못 푼 것은 unread 다(저장소 HEAD 로 대신하지 않는다).
-func pickHeads(ctx context.Context, list []gitreader.Worktree, heads []store.HealthHead, resolve func(string) string) (
+//   - 워크트리가 빈 선점 · 못 푼 · 못 찾은 · HEAD 없는 · 문맥이 끝나 못 푼 것은 unread 다(저장소 HEAD 로 대신하지 않는다).
+func pickHeads(ctx context.Context, list []gitreader.Worktree, heads []store.HealthHead, resolve func(string) (string, bool)) (
 	picked []gitreader.Worktree, unread, capped int) {
 
 	var wts []string
 	seen := map[string]bool{}
 	for _, hd := range heads {
+		if ctx.Err() != nil {
+			return nil, len(heads), 0
+		}
 		if strings.TrimSpace(hd.Worktree) == "" {
 			unread++
 			continue
 		}
-		if p := filepath.Clean(hd.Worktree); !seen[p] {
+		if p := hd.Worktree; !seen[p] {
 			seen[p] = true
 			wts = append(wts, p)
 		}
+	}
+	if ctx.Err() != nil {
+		return nil, len(heads), 0
 	}
 	slices.Sort(wts)
 	if len(wts) > judge.DriftHeadsMax {
@@ -240,12 +248,17 @@ func pickHeads(ctx context.Context, list []gitreader.Worktree, heads []store.Hea
 			unread++
 			continue
 		}
-		w, ok := ix.lookup(resolve(p))
+		real, ok := resolve(p)
+		if !ok {
+			unread++
+			continue
+		}
+		w, ok := ix.lookup(real)
 		if !ok || w.HEAD == "" { // 꼴이 아닌 HEAD 는 부르는 쪽의 TreeFacts 가 invalid_input 으로 미확인이 된다
 			unread++
 			continue
 		}
-		byPath[filepath.Clean(w.Path)] = w
+		byPath[w.Path] = w
 	}
 	for _, p := range slices.Sorted(maps.Keys(byPath)) {
 		picked = append(picked, byPath[p])
@@ -260,8 +273,9 @@ type realWorktrees struct {
 	complete bool
 }
 
-// indexRealWorktrees 는 목록의 경로마다 resolve 를 한 번 부른다(빈 경로는 뺀다). 부르기 전마다 문맥을 잰다.
-func indexRealWorktrees(ctx context.Context, list []gitreader.Worktree, resolve func(string) string) realWorktrees {
+// indexRealWorktrees 는 목록의 경로마다 resolve 를 한 번 부른다(빈 경로 · 못 푼 경로는 뺀다 - 없는 자리는 어느 실경로와도 같지 않다).
+// 부르기 전마다 문맥을 잰다.
+func indexRealWorktrees(ctx context.Context, list []gitreader.Worktree, resolve func(string) (string, bool)) realWorktrees {
 	ix := realWorktrees{byReal: make(map[string][]gitreader.Worktree, len(list))}
 	for _, w := range list {
 		if ctx.Err() != nil {
@@ -270,8 +284,9 @@ func indexRealWorktrees(ctx context.Context, list []gitreader.Worktree, resolve 
 		if strings.TrimSpace(w.Path) == "" {
 			continue
 		}
-		r := resolve(w.Path)
-		ix.byReal[r] = append(ix.byReal[r], w)
+		if r, ok := resolve(w.Path); ok {
+			ix.byReal[r] = append(ix.byReal[r], w)
+		}
 	}
 	ix.complete = true
 	return ix
@@ -287,20 +302,26 @@ func (ix realWorktrees) lookup(real string) (gitreader.Worktree, bool) {
 	return gitreader.Worktree{}, false
 }
 
-// worktreeOf 는 세션 워크트리 wt 하나를 목록에서 찾는다(land · finish 꼬리 - pickHeads 와 같은 색인 · 같은 「하나뿐」 규칙).
+// worktreeOf 는 세션 워크트리 wt 하나를 목록에서 찾는다(land · finish 꼬리 - pickHeads 와 같은 풀이 · 같은 색인 · 같은 「하나뿐」 규칙).
 func worktreeOf(ctx context.Context, list []gitreader.Worktree, wt string) (gitreader.Worktree, bool) {
 	if strings.TrimSpace(wt) == "" {
 		return gitreader.Worktree{}, false
 	}
-	return indexRealWorktrees(ctx, list, realPath).lookup(realPath(wt))
+	real, ok := realPath(wt)
+	if !ok {
+		return gitreader.Worktree{}, false
+	}
+	return indexRealWorktrees(ctx, list, realPath).lookup(real)
 }
 
-// realPath 는 심볼릭 링크를 푼 절대 경로다(못 풀면 Clean). 읽기만 한다(lstat).
-func realPath(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return filepath.Clean(r)
+// realPath 는 원문 경로 p 의 심볼릭 링크를 푼 실경로다 - 풀기 전에 정리(Clean)하지 않는다(EvalSymlinks 가 `..` 를 앞서 푼 실경로 위에서
+// 처리한다). 못 풀면 ok=false 다(정리한 글로 대신하지 않는다 - 부르는 쪽은 미확인으로 둔다). 읽기만 한다(lstat).
+func realPath(p string) (string, bool) {
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", false
 	}
-	return filepath.Clean(p)
+	return r, true
 }
 
 // driftMoves 는 끝에 없는 경로가 있는 살아 있는 정의마다 옮김 제안 재료(그 정의의 마지막 set 기준 커밋 → 끝)를 읽는다. 요청 하나의
