@@ -321,8 +321,8 @@ type tipGit struct {
 
 func (g *tipGit) BranchTip(context.Context, string) (string, error) { return g.tip, nil }
 
-// 선점 HEAD: 같은 워크트리는 한 번, 워크트리 경로 순으로 16 개까지 읽고 넘은 수는 Capped, 목록에 없는 세션 워크트리(하위 디렉토리
-// 포함) · HEAD 없는 항목은 Unread 다.
+// 선점 HEAD: 세션 워크트리 경로(같은 경로는 하나) 순으로 16 개까지 **대조 전에** 고르고 넘은 수는 Capped, 고른 것 가운데 목록에
+// 없는 세션 워크트리(하위 디렉토리 포함) · HEAD 없는 항목 · 워크트리가 빈 선점은 Unread 다. 같은 목록 항목은 한 번 읽는다.
 func TestObserveHeadsCapsAndCountsUnseen(t *testing.T) {
 	var list []gitreader.Worktree
 	var heads []store.HealthHead
@@ -342,9 +342,10 @@ func TestObserveHeadsCapsAndCountsUnseen(t *testing.T) {
 	}}}
 	s := memoSvc(g)
 	h := s.observeHeads(ctx(), readSession, "/r", heads, []string{"board"})
-	// 워크트리 하위 디렉토리를 쥔 세션(…/sub)은 못 찾음이다 - 품는 항목으로 대응하지 않는다(정확 일치).
-	if len(h.Seen) != judge.DriftHeadsMax || h.Capped != 1 || h.Unread != judge.DriftHeadsMax+1+3 || h.Err != "" || h.Seen[0].Branch != "b00" ||
-		h.Seen[judge.DriftHeadsMax-1].Branch != "b15" {
+	// 경로 순 앞 16 개: /bare · /nowhere · /w/00 · /w/00/sub … /w/06 · /w/06/sub. 나머지 20 개는 Capped 다. 워크트리 하위 디렉토리를 쥔
+	// 세션(…/sub)은 못 찾음이다 - 품는 항목으로 대응하지 않는다(정확 일치). Unread = 빈 워크트리 1 + /nowhere + /bare(HEAD 없음) + sub 7.
+	if len(h.Seen) != 7 || h.Capped != 2*(judge.DriftHeadsMax+1)+2-judge.DriftHeadsMax || h.Unread != 1+1+1+7 || h.Err != "" ||
+		h.Seen[0].Branch != "b00" || h.Seen[6].Branch != "b06" {
 		t.Fatalf("%+v", h)
 	}
 	g.err = errors.New("목록 실패")

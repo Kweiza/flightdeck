@@ -237,7 +237,7 @@ func TestParseRawRenamesZ(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantPairs := []model.Rename{{From: "board/a", To: "web/board/a"}, {From: "x�", To: "y", Lossy: true}}
+	wantPairs := []model.Rename{{From: "board/a", To: "web/board/a"}, {From: "x�", To: "y", Lossy: true, Ambiguous: true}}
 	if !slices.Equal(pairs, wantPairs) || !slices.Equal(deleted, []string{"gone", "sub"}) {
 		t.Fatalf("쌍 %+v 지움 %q", pairs, deleted)
 	}
@@ -245,7 +245,8 @@ func TestParseRawRenamesZ(t *testing.T) {
 		t.Fatalf("빈 출력: %v %v %v - 빈 목록(nil 아님)이어야 한다", pairs, deleted, err)
 	}
 
-	// 모호함: 옛 blob 과 같은 blob 의 목적지가 그 쌍 말고도 있으면(추가 · 다른 옮김의 새 경로) 그 쌍은 Ambiguous 다.
+	// 모호함: 옛 blob 과 같은 blob 의 목적지가 그 쌍 말고도 있으면(추가 · 다른 옮김의 새 경로), 또는 내용이 같은 옮김(R100)이 아니면
+	// 그 쌍은 Ambiguous 다.
 	for _, c := range []struct {
 		name string
 		out  string
@@ -256,7 +257,8 @@ func TestParseRawRenamesZ(t *testing.T) {
 		{"같은 내용 둘이 각각 옮겨졌다", head('a', 'a', "R100") + "old/a\x00x/a\x00" + head('a', 'a', "R100") + "old2/a\x00y/a\x00",
 			[]bool{true, true}},
 		{"다른 내용의 추가만 있다", head('a', 'a', "R100") + "old/a\x00x/a\x00" + add('b') + "y/a\x00", []bool{false}},
-		{"정확하지 않은 옮김 하나", head('a', 'b', "R090") + "old/a\x00x/a\x00", []bool{false}},
+		{"유사도 옮김 하나도 모호하다(같은 새 내용의 다른 후보를 옛 OID 로 못 센다)", head('a', 'b', "R090") + "old/a\x00x/a\x00", []bool{true}},
+		{"유사도 옮김 + 같은 새 내용의 추가", head('a', 'b', "R099") + "old/a\x00x/a\x00" + add('b') + "y/a\x00", []bool{true}},
 		{"바뀐 파일의 새 내용이 옛 내용과 같아도 목적지가 아니다", head('a', 'a', "R100") + "old/a\x00x/a\x00" + head('c', 'a', "M") + "keep\x00",
 			[]bool{false}},
 	} {

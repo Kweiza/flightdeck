@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -275,5 +276,111 @@ func TestDriftWhyTextsAreAllInTheEnglishCatalog(t *testing.T) {
 				t.Errorf("%s: 영어에 한글이 남았다: %q → %q", c, l, en)
 			}
 		}
+	}
+}
+
+// 선점 HEAD 대조의 비용: 상한(16)은 실경로 풀이 **전에** 걸고 목록은 한 번만 푼다 - 선점 100 · 목록 500 에서 풀이 수 ≤ 목록 + 16.
+// 문맥이 끝났으면 풀이 없이 곧 돌아오고 고른 선점은 모두 미확인이다(넘은 것은 상한 밖).
+func TestPickHeadsBoundsTheResolveWork(t *testing.T) {
+	var list []gitreader.Worktree
+	for i := range 500 {
+		list = append(list, gitreader.Worktree{Path: fmt.Sprintf("/w/%03d", i), HEAD: strings.Repeat("a", 40)})
+	}
+	var heads []store.HealthHead
+	for i := range 100 {
+		heads = append(heads, store.HealthHead{Worktree: fmt.Sprintf("/w/%03d", i*5)})
+	}
+	calls := 0
+	count := func(p string) string { calls++; return filepath.Clean(p) }
+	picked, unread, capped := pickHeads(ctx(), list, heads, count)
+	if calls > len(list)+judge.DriftHeadsMax || len(picked) != judge.DriftHeadsMax || unread != 0 || capped != 100-judge.DriftHeadsMax ||
+		picked[0].Path != "/w/000" || picked[judge.DriftHeadsMax-1].Path != "/w/075" {
+		t.Fatalf("풀이 %d 번(상한 %d) · 고름 %d · 미확인 %d · 상한 밖 %d", calls, len(list)+judge.DriftHeadsMax, len(picked), unread, capped)
+	}
+
+	calls = 0
+	done, cancel := context.WithCancel(ctx())
+	cancel()
+	picked, unread, capped = pickHeads(done, list, heads, count)
+	if calls != 0 || len(picked) != 0 || unread != judge.DriftHeadsMax || capped != 100-judge.DriftHeadsMax {
+		t.Fatalf("끝난 문맥: 풀이 %d · 고름 %d · 미확인 %d · 상한 밖 %d", calls, len(picked), unread, capped)
+	}
+}
+
+// 같은 실경로로 풀리는 워크트리 등록이 둘 이상이면(HEAD 가 같든 다르든) 그 세션의 HEAD 를 모른다 - 첫 항목을 고르지 않고 미확인이다.
+func TestPickHeadsTwoRegistrationsOnOneRealPathIsUnread(t *testing.T) {
+	head := strings.Repeat("b", 40)
+	for _, other := range []string{strings.Repeat("c", 40), head} {
+		list := []gitreader.Worktree{{Path: "/main", HEAD: head}, {Path: "/old-wt", HEAD: other}, {Path: "/w/y", HEAD: head}}
+		same := func(p string) string {
+			if p == "/old-wt" {
+				return "/main" // 옛 등록의 자리가 주 체크아웃을 가리킨다
+			}
+			return filepath.Clean(p)
+		}
+		picked, unread, _ := pickHeads(ctx(), list, []store.HealthHead{{Worktree: "/main"}, {Worktree: "/w/y"}}, same)
+		if unread != 1 || len(picked) != 1 || picked[0].Path != "/w/y" {
+			t.Fatalf("같은 실경로 둘(HEAD %s): 고름 %+v 미확인 %d", other[:1], picked, unread)
+		}
+	}
+}
+
+// 꼬리도 같다: 옛 워크트리 등록의 자리가 주 체크아웃을 가리키는 심볼릭 링크가 되어 같은 실경로의 등록이 둘이면, 주 체크아웃에서 연
+// 세션은 HEAD 미확인이고 「랜딩 뒤」를 확정하지 않는다(주 HEAD 는 기본 브랜치 끝의 조상이라 첫 등록을 고르면 landed 다).
+func TestDriftTailTwoRegistrationsOnOneRealPathIsNotLanded(t *testing.T) {
+	f := newTailFixture(t)
+	if err := os.RemoveAll(f.wt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.repo, f.wt); err != nil {
+		t.Fatal(err)
+	}
+	if wts, err := gitreader.New(f.repo).BoundedWorktrees(ctx()); err != nil || len(wts) != 2 || realPath(wts[1].Path) != realPath(f.repo) {
+		t.Fatalf("고정물: 옛 등록이 주 체크아웃 실경로로 안 풀린다: %+v %v", wts, err)
+	}
+	sess, _, err := f.st.OpenSession(ctx(), "p", "m", f.repo, "cc-main", "main", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, site := range []driftSite{landSite, finishSite} {
+		d := f.s.driftTail(ctx(), time.Now(), site, "p", sess.ID)
+		if !slices.Equal(tailWhy(d), []string{"tree_unknown:head_unread"}) || d.Landed || d.Head != "" {
+			t.Fatalf("%s: %q %+v", site.name, tailWhy(d), d)
+		}
+	}
+}
+
+// 응답 바이트 셈은 실린 목록의 json.Marshal 그대로다(대괄호 · 쉼표 포함): 합계가 상한과 같으면 다 싣고, 한 바이트 넘으면 마지막 건을 뺀다.
+func TestClipDriftCountsTheMarshalledBytesExactly(t *testing.T) {
+	items := []judge.Drift{{Kind: judge.DriftNewTop, Paths: []string{"a"}}, {Kind: judge.DriftNewTop, Paths: []string{"b"}},
+		{Kind: judge.DriftNewTop, Paths: []string{"c"}}}
+	all, _ := json.Marshal(items)
+	got, more := clipDrift(items, healthItemsMax, len(all))
+	if b, _ := json.Marshal(got); len(got) != 3 || more != 0 || len(b) != len(all) {
+		t.Fatalf("상한 = 합계: %d 건 · 넘침 %d", len(got), more)
+	}
+	got, more = clipDrift(items, healthItemsMax, len(all)-1)
+	if b, _ := json.Marshal(got); len(got) != 2 || more != 1 || len(b) > len(all)-1 {
+		t.Fatalf("상한 = 합계 - 1: %d 건 · 넘침 %d · %d 바이트", len(got), more, len(b))
+	}
+	one, _ := json.Marshal(items[:1])
+	if got, more = clipDrift(items[:1], healthItemsMax, len(one)); len(got) != 1 || more != 0 {
+		t.Fatalf("한 건이 상한과 같다: %d 건 · 넘침 %d", len(got), more)
+	}
+}
+
+// 기한이 목록을 다 풀기 전에 끝나면 색인은 아무것도 찾지 않는다: 덜 푼 색인에서 「하나뿐」으로 보인 등록에도 같은 실경로의 짝이 뒤에
+// 남았을 수 있다(꼬리 worktreeOf 는 대조마다 기한을 따로 재지 않는다).
+func TestRealWorktreesCutShortFindsNothing(t *testing.T) {
+	list := []gitreader.Worktree{{Path: "/a", HEAD: strings.Repeat("a", 40)}, {Path: "/b", HEAD: strings.Repeat("b", 40)}}
+	c, cancel := context.WithCancel(ctx())
+	defer cancel()
+	resolve := func(string) string { cancel(); return "/same" } // 첫 풀이 뒤 기한이 끝난다 - /b 는 못 푼다
+	ix := indexRealWorktrees(c, list, resolve)
+	if w, ok := ix.lookup("/same"); ok || ix.complete {
+		t.Fatalf("덜 푼 색인이 %+v 를 찾았다", w)
+	}
+	if _, ok := indexRealWorktrees(ctx(), list[:1], resolve).lookup("/same"); !ok {
+		t.Fatal("다 푼 색인의 하나뿐인 등록을 못 찾았다")
 	}
 }

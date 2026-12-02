@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,11 +276,43 @@ func TestHealthWaitsOnlyWithinTheBudget(t *testing.T) {
 		s.healthFault = func(st string) bool { asked = append(asked, st); return false }
 		snap, err = s.SubprojectSnapshot(ctx, "p", 0, false, time.Now().Add(-time.Second))
 		s.healthFault = nil
-		if err != nil || len(snap.Defs) != 1 || snap.Health == nil || snap.Health.Stage != HealthStageProject || len(asked) != 0 {
+		if err != nil || len(snap.Defs) != 1 || snap.Health == nil || snap.Health.Stage != HealthStageProject || len(asked) != 0 ||
+			!errors.Is(snap.Health.Err, context.DeadlineExceeded) {
 			t.Fatalf("지난 기한: %v %+v · 물은 단계 %v", err, snap.Health, asked)
 		}
 		if snap, err = s.SubprojectSnapshot(ctx, "p", 0, false, time.Time{}); err != nil || snap.Health == nil || snap.Health.Err != nil {
 			t.Fatalf("기한 없음: %v %+v", err, snap.Health)
+		}
+	})
+}
+
+// statement_timeout 은 문장마다 새로 재는 상한이라 한 번 건 값은 합계 예산이 아니다: 건강 문장 둘이 각각 예산보다 짧게 기다려도(선점 ·
+// ack 기준 단계 앞에 끼운 pg_sleep) 스냅숏은 예산 안에서 돌아오고, 남은 몫을 넘긴 둘째 단계만 실패다(문장마다 남은 몫을 다시 건다).
+func TestHealthStatementsShareOneBudget(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		healthLedger(t, s)
+		const budget, wait = 1500 * time.Millisecond, time.Second
+		var slept []string
+		s.healthSlow = func(st string) time.Duration {
+			if st == HealthStageHeads || st == HealthStageBase {
+				slept = append(slept, st)
+				return wait
+			}
+			return 0
+		}
+		defer func() { s.healthSlow = nil }()
+		start := time.Now()
+		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false, start.Add(budget))
+		el := time.Since(start)
+		if err != nil || snap.Health == nil || !slices.Equal(slept, []string{HealthStageHeads, HealthStageBase}) {
+			t.Fatalf("스냅숏: %v %+v · 끼운 단계 %v", err, snap.Health, slept)
+		}
+		if el > budget+300*time.Millisecond {
+			t.Fatalf("건강 문장 합계가 예산(%v)을 넘었다: %v", budget, el)
+		}
+		if h := snap.Health; h.Stage != HealthStageBase || len(h.Heads) != 1 || h.BaseKnown || len(snap.Defs) != 1 {
+			t.Fatalf("남은 몫을 넘긴 둘째 단계만 실패여야 한다: %+v", h)
 		}
 	})
 }

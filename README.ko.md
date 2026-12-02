@@ -1414,8 +1414,8 @@ fd project sub pin <항목> --auto                         # 고정을 풀고 �
   - `⚠ 새 최상위`: 마지막 `ack` 뒤에 생긴 최상위 이름이 어느 범위 · 멤버 자리에도 안 든다. `ack` 가 한 번도 없으면 미확인(기준
     없음)이다. gitlink(서브모듈) 자리는 있음으로 보되 그 안을 열지 않는다.
 - 미확인 사유: 기준 없음(`no_baseline`) · 기준 · 건강 재료를 원장에서 못 읽음(`base_unread` · `health_unread`) · 저장소 경로 없음
-  (`no_repo`) · 기본 브랜치 없음(`no_ref`) · 최상위 목록 잘림 · 상한 넘음(`top_truncated` · `too_large`) · UTF-8 이 아닌 최상위 이름
-  (`top_lossy`) · 경로를 못 물음(`path_refused`) · 선점 브랜치를 다 못 읽음 · 16개 밖(`heads_unread` · `heads_capped`) · 시간 초과
+  (`no_repo`) · 기본 브랜치 없음(`no_ref`) · 최상위 목록 잘림 · 상한 넘음(`top_truncated` · `too_large`) · UTF-8 이 아니거나 치환 문자(�)를
+  담은 최상위 이름(`top_lossy`) · 경로를 못 물음(`path_refused`) · 선점 브랜치를 다 못 읽음 · 16개 밖(`heads_unread` · `heads_capped`) · 시간 초과
   (`timeout`) · 저장소를 안전하게 못 읽음(`repo_outside` · `lazy_fetch_unguarded`) · 그 밖의 git 실패(`git_failed` 등).
 - 칠 명령에는 대상 `--project` 와 잰 때의 `--rev` 가 붙는다 - 그 사이 다른 쓰기가 있으면 거절된다. 폴더 옮김이 증명될 때(범위의
   모든 경로가 한 접두로 옮겨졌다)만 경로를 채운 명령이고, 아니면 「칠 명령(채워라): fd project sub set board '<새 경로…>' …」 틀과

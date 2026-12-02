@@ -290,6 +290,38 @@ func TestCutGitTakesItsGrandchildrenDown(t *testing.T) {
 	}
 }
 
+// 직접 자식(git)은 바로 끝나고 손자만 파이프를 쥔 채 남는 길: 문맥이 안 끝났으니 Cancel 은 안 불리고 Wait 는 WaitDelay 뒤 돌아온다.
+// 돌아온 뒤에는 손자 pid 가 사라져야 한다(그룹을 늘 한 번 거둔다).
+func TestExitedGitLeavesNoGrandchild(t *testing.T) {
+	repo := newRepo(t)
+	for _, tail := range []string{"exit 0", "exit 3"} {
+		t.Run(tail, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			body := "sleep 300 & echo $! > '" + pidFile + ".tmp'; mv '" + pidFile + ".tmp' '" + pidFile + "'; " + tail
+			bin, _ := fakeGit(t, map[string]string{"version": body})
+			if _, _, err := New(repo, WithGitBinary(bin), WithTimeout(30*time.Second)).runCapped(ctxT(t), smallStdoutMax, "version"); err == nil {
+				t.Fatal("손자가 파이프를 쥔 채 끝난 실행을 성공으로 읽었다")
+			}
+			b, err := os.ReadFile(pidFile)
+			if err != nil {
+				t.Fatalf("가짜 git 이 손자 pid 를 안 남겼다: %v", err)
+			}
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			if pid <= 0 {
+				t.Fatalf("손자 pid %q", b)
+			}
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+			deadline := time.Now().Add(10 * time.Second)
+			for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
+				runtime.Gosched()
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("직접 자식이 끝난 뒤 손자(pid %d)가 남았다: %v", pid, err)
+			}
+		})
+	}
+}
+
 // BoundedWorktrees 는 출력 상한(worktreeListMax)에서 끊고 자른 목록 대신 too_large 다. 상한 안이면 Worktrees 와 같은 목록이다.
 func TestBoundedWorktreesCutsAnOversizedList(t *testing.T) {
 	repo, first, _ := twoCommitRepo(t)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,8 +29,9 @@ import (
 // ★ 실패는 그 축만이다: git 을 못 읽거나 예산(보드 2초 · GET 4초)을 넘기면 미확인 한 건이고 감싼 응답은 그대로 성공한다. 응답에는
 //   사유 코드만 싣는다(git stderr 원문은 안 싣는다). 예산은 원장 스냅숏 **앞**에서 센다(건강 SQL 의 잠금 대기도 그 안 - store 가
 //   남은 몫으로 묶는다). GET 예산은 CLI 의 HTTP 기한(5초)보다 작다 - CLI 가 요청 전체 실패가 아니라 미확인 축을 받는다.
-// ★ 워크트리 → HEAD 대응은 관측이다: 세션 워크트리는 목록 항목과 실경로가 **정확히** 같을 때만 그 HEAD 를 쓰고(접두 일치는 저장소 안
-//   하위 경로를 주 체크아웃으로 둔갑시킨다), 화면 자리의 보관본 목록은 refreshAfter(5초) 안일 때만 증거로 쓴다.
+// ★ 워크트리 → HEAD 대응은 관측이다: 세션 워크트리는 목록 항목과 실경로가 **정확히** 같고 그 실경로의 등록이 하나뿐일 때만 그 HEAD 를
+//   쓰고(접두 일치는 저장소 안 하위 경로를 주 체크아웃으로 둔갑시킨다), 화면 자리의 보관본 목록은 refreshAfter(5초) 안일 때만 증거로
+//   쓴다.
 // ★ 정의가 없으면 nil 이다 - 추가 질의 · git · 자리 기다림이 0 이다(스냅숏이 건강 재료를 안 읽는다).
 
 // 건강 읽기의 예산 · 상한이다.
@@ -166,10 +168,8 @@ func absentPaths(f model.TreeFacts, paths []string) []string {
 }
 
 // observeHeads 는 살아 있는 선점의 워크트리 HEAD 마다 끝에 없는 경로 gone 의 있음을 읽는다. 워크트리는 서버 저장소의 `worktree list`
-// 에서 찾는다(세션이 댄 경로를 git 에 열지 않는다) - 세션 워크트리와 실경로가 정확히 같은 목록 항목이다(worktreeOf). 못 찾은 세션은
-// Unread 로 센다(저장소 HEAD 로 대신하지 않는다 - 그것은 그 브랜치의 증거가 아니다). 화면 자리에서 목록 보관본이 healthListMaxAge 보다
-// 묵었으면 모든 선점이 Unread 다. 같은 워크트리는 한 번, 워크트리 경로 순으로 judge.DriftHeadsMax 까지 읽고 나머지는 Capped 로 센다.
-// 분리된 HEAD 의 워크트리는 브랜치 이름 대신 짧은 sha 로 낸다.
+// 에서 찾는다(세션이 댄 경로를 git 에 열지 않는다 - pickHeads). 화면 자리에서 목록 보관본이 healthListMaxAge 보다 묵었으면 모든 선점이
+// Unread 다. 분리된 HEAD 의 워크트리는 브랜치 이름 대신 짧은 sha 로 낸다.
 func (s *Service) observeHeads(ctx context.Context, mode readMode, repo string, heads []store.HealthHead, gone []string) judge.HeadsObs {
 	var out judge.HeadsObs
 	if len(heads) == 0 {
@@ -185,27 +185,10 @@ func (s *Service) observeHeads(ctx context.Context, mode readMode, repo string, 
 		out.Unread = len(heads)
 		return out
 	}
-	picked := map[string]gitreader.Worktree{}
-	for _, hd := range heads {
-		w, ok := worktreeOf(ls.wts, hd.Worktree)
-		if !ok || w.HEAD == "" { // 꼴이 아닌 HEAD 는 아래 TreeFacts 가 invalid_input 으로 미확인이 된다
-			out.Unread++
-			continue
-		}
-		picked[filepath.Clean(w.Path)] = w
-	}
-	paths := make([]string, 0, len(picked))
-	for p := range picked {
-		paths = append(paths, p)
-	}
-	slices.Sort(paths)
-	if len(paths) > judge.DriftHeadsMax {
-		out.Capped = len(paths) - judge.DriftHeadsMax
-		paths = paths[:judge.DriftHeadsMax]
-	}
+	var picked []gitreader.Worktree
+	picked, out.Unread, out.Capped = pickHeads(ctx, ls.wts, heads, realPath)
 	g := s.gitIn(repo, mode)
-	for _, p := range paths {
-		w := picked[p]
+	for _, w := range picked {
 		o := judge.HeadObs{Branch: w.ShortBranch()}
 		if o.Branch == "" {
 			o.Branch = shortSHA(w.HEAD)
@@ -220,20 +203,96 @@ func (s *Service) observeHeads(ctx context.Context, mode readMode, repo string, 
 	return out
 }
 
-// worktreeOf 는 세션 워크트리 wt 와 실경로가 **정확히** 같은 목록 항목이다. 접두 일치(품는 항목)를 쓰지 않는다 - 목록에서 사라진
-// 워크트리가 저장소 안(`<저장소>/.flightdeck/worktrees/x`)이면 품는 항목이 주 체크아웃이라, 못 본 선점 HEAD 가 주 체크아웃 HEAD 로
-// 둔갑한다. 그래서 워크트리의 하위 디렉토리를 쥔 세션도 못 찾음(미확인)이다. 실경로를 못 풀면(없는 경로) 정리한 글로 맞댄다.
-func worktreeOf(list []gitreader.Worktree, wt string) (gitreader.Worktree, bool) {
+// pickHeads 는 선점들의 워크트리를 목록 항목과 맞대 읽을 HEAD 들(목록 경로 순, 같은 항목은 한 번)과 못 찾은 수 · 상한 밖 수를 낸다.
+// resolve 는 실경로 풀이다(운영은 realPath - 시험이 부른 수를 센다).
+//
+//   - 상한은 대조 **전에** 건다: 세션 워크트리 경로(정리한 글, 같은 경로는 하나)를 경로 순으로 judge.DriftHeadsMax 개까지 고르고 넘는
+//     것은 capped 다. 대조는 실경로 풀이(파일 시스템 조회)라, 상한 뒤에 걸면 선점 수만큼 조회가 응답 기한 밖까지 이어진다.
+//   - 목록은 한 번만 푼다(realWorktrees). 대조는 실경로가 **정확히** 같고 그 실경로의 등록이 **하나뿐**일 때만 선다(realWorktrees.lookup).
+//   - 워크트리가 빈 선점 · 못 찾은 · HEAD 없는 · 문맥이 끝나 못 푼 것은 unread 다(저장소 HEAD 로 대신하지 않는다).
+func pickHeads(ctx context.Context, list []gitreader.Worktree, heads []store.HealthHead, resolve func(string) string) (
+	picked []gitreader.Worktree, unread, capped int) {
+
+	var wts []string
+	seen := map[string]bool{}
+	for _, hd := range heads {
+		if strings.TrimSpace(hd.Worktree) == "" {
+			unread++
+			continue
+		}
+		if p := filepath.Clean(hd.Worktree); !seen[p] {
+			seen[p] = true
+			wts = append(wts, p)
+		}
+	}
+	slices.Sort(wts)
+	if len(wts) > judge.DriftHeadsMax {
+		capped = len(wts) - judge.DriftHeadsMax
+		wts = wts[:judge.DriftHeadsMax]
+	}
+	if len(wts) == 0 {
+		return nil, unread, capped
+	}
+	ix := indexRealWorktrees(ctx, list, resolve)
+	byPath := map[string]gitreader.Worktree{}
+	for _, p := range wts {
+		if ctx.Err() != nil {
+			unread++
+			continue
+		}
+		w, ok := ix.lookup(resolve(p))
+		if !ok || w.HEAD == "" { // 꼴이 아닌 HEAD 는 부르는 쪽의 TreeFacts 가 invalid_input 으로 미확인이 된다
+			unread++
+			continue
+		}
+		byPath[filepath.Clean(w.Path)] = w
+	}
+	for _, p := range slices.Sorted(maps.Keys(byPath)) {
+		picked = append(picked, byPath[p])
+	}
+	return picked, unread, capped
+}
+
+// realWorktrees 는 워크트리 목록을 실경로로 한 번 푼 색인이다(실경로 → 그 실경로로 풀리는 등록들). complete 는 목록 전부를 풀었다는
+// 뜻이다 - 문맥이 끝나 덜 푼 색인으로는 「하나뿐」을 말할 수 없어 아무것도 안 찾는다.
+type realWorktrees struct {
+	byReal   map[string][]gitreader.Worktree
+	complete bool
+}
+
+// indexRealWorktrees 는 목록의 경로마다 resolve 를 한 번 부른다(빈 경로는 뺀다). 부르기 전마다 문맥을 잰다.
+func indexRealWorktrees(ctx context.Context, list []gitreader.Worktree, resolve func(string) string) realWorktrees {
+	ix := realWorktrees{byReal: make(map[string][]gitreader.Worktree, len(list))}
+	for _, w := range list {
+		if ctx.Err() != nil {
+			return ix
+		}
+		if strings.TrimSpace(w.Path) == "" {
+			continue
+		}
+		r := resolve(w.Path)
+		ix.byReal[r] = append(ix.byReal[r], w)
+	}
+	ix.complete = true
+	return ix
+}
+
+// lookup 은 실경로 real 로 풀리는 등록이 **정확히 하나**일 때 그것이다. 둘 이상이면(옛 등록이 남은 자리를 다른 워크트리 · 주 체크아웃이
+// 쓰는 꼴 - HEAD 가 같든 다르든) 어느 것이 그 세션의 것인지 모르니 못 찾음이다 - 첫 항목을 고르면 남의 HEAD 로 「랜딩 뒤」를 확정한다.
+// 접두 일치(품는 항목)는 쓰지 않는다 - 목록에서 사라진 저장소 안 워크트리가 주 체크아웃 HEAD 로 둔갑한다.
+func (ix realWorktrees) lookup(real string) (gitreader.Worktree, bool) {
+	if ws := ix.byReal[real]; ix.complete && len(ws) == 1 {
+		return ws[0], true
+	}
+	return gitreader.Worktree{}, false
+}
+
+// worktreeOf 는 세션 워크트리 wt 하나를 목록에서 찾는다(land · finish 꼬리 - pickHeads 와 같은 색인 · 같은 「하나뿐」 규칙).
+func worktreeOf(ctx context.Context, list []gitreader.Worktree, wt string) (gitreader.Worktree, bool) {
 	if strings.TrimSpace(wt) == "" {
 		return gitreader.Worktree{}, false
 	}
-	want := realPath(wt)
-	for _, w := range list {
-		if strings.TrimSpace(w.Path) != "" && realPath(w.Path) == want {
-			return w, true
-		}
-	}
-	return gitreader.Worktree{}, false
+	return indexRealWorktrees(ctx, list, realPath).lookup(realPath(wt))
 }
 
 // realPath 는 심볼릭 링크를 푼 절대 경로다(못 풀면 Clean). 읽기만 한다(lstat).
@@ -268,12 +327,16 @@ func (s *Service) driftMoves(ctx context.Context, g GitReader, mode readMode, re
 }
 
 // clipDrift 는 앞에서부터 n 건 · JSON maxBytes 바이트까지 싣고 자른 건수를 낸다. 첫 건도 상한을 잰다 - 넘으면 싣지 않고 수만 낸다
-// (최상위 이름 · 경로 하나가 상한을 혼자 넘을 수 있다). 수(Warn · Pending · Unknown)는 부르는 쪽이 자르기 전에 센다.
+// (최상위 이름 · 경로 하나가 상한을 혼자 넘을 수 있다). 바이트는 실린 목록의 json.Marshal 그대로 센다: 대괄호 둘 + 건 + 건 사이 쉼표.
+// 수(Warn · Pending · Unknown)는 부르는 쪽이 자르기 전에 센다.
 func clipDrift(items []judge.Drift, n int, maxBytes int) ([]judge.Drift, int) {
-	size := 0
+	size := len("[]")
 	for i, d := range items {
 		b, _ := json.Marshal(d)
-		size += len(b) + 1
+		size += len(b)
+		if i > 0 {
+			size += len(",")
+		}
 		if i >= n || size > maxBytes {
 			return append([]judge.Drift{}, items[:i]...), len(items) - i
 		}
@@ -442,7 +505,7 @@ var driftWhyTexts = map[string]string{
 	judge.DriftWhyHealthRead:  "건강 재료를 원장에서 못 읽었다",
 	judge.DriftWhyNoRepo:      "서버에 저장소 경로가 없다",
 	judge.DriftWhyTopTrunc:    "최상위 목록이 잘렸다",
-	judge.DriftWhyTopLossy:    "UTF-8 이 아닌 최상위 이름은 기준과 못 맞댄다",
+	judge.DriftWhyTopLossy:    "UTF-8 이 아니거나 치환 문자를 담은 최상위 이름은 기준과 못 맞댄다",
 	judge.DriftWhyPathRefused: "경로를 못 물었다",
 	judge.DriftWhyHeadsUnread: "기본 브랜치에 없다 · 선점 브랜치를 다 못 읽어 아직 없음인지 모른다",
 	judge.DriftWhyHeadsCapped: fmt.Sprintf("기본 브랜치에 없다 · 선점 브랜치 %d개 밖은 안 봤다", judge.DriftHeadsMax),

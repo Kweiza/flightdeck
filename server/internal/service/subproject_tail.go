@@ -27,8 +27,8 @@ import (
 // ★ 정의가 없으면 칸이 없다 - 정의 질의 하나 뒤 건강 질의 · git · 자리 기다림이 0 이다. 기한 안에 정의 유무조차 못 읽었으면(풀 대기 ·
 //   본체가 기한을 다 씀) 칸을 비운다 - 「모른다」를 말할 근거(정의 있음)를 모르면 침묵한다(서브 프로젝트를 안 쓰는 사람에게 미확인 소음을
 //   내지 않는다). 정의가 있음을 안 뒤의 실패 · 시간 초과만 미확인이다.
-// ★ 세션이 댄 워크트리 경로를 git 에 열지 않는다 - 서버 저장소의 워크트리 목록에서 찾고(worktreeOf), 못 찾으면 HEAD 미확인이다(저장소
-//   HEAD 로 대신하지 않는다).
+// ★ 세션이 댄 워크트리 경로를 git 에 열지 않는다 - 서버 저장소의 워크트리 목록에서 찾고(worktreeOf), 못 찾거나 같은 실경로의 등록이
+//   둘 이상이면 HEAD 미확인이다(저장소 HEAD · 첫 등록으로 대신하지 않는다 - 「랜딩 뒤」를 남의 HEAD 로 확정하지 않는다).
 
 // actionReplyBudget 은 land 차례 · finish 응답의 기한이다(서비스에 들어온 때부터). CLI 의 기본 시간 상한(5초) 안쪽이라 꼬리가 이미 된
 // 차례 · 마무리를 시간 초과로 보이게 하지 않는다.
@@ -152,7 +152,7 @@ func (s *Service) judgeTail(ctx context.Context, site driftSite, src healthSourc
 	}
 	// 목록은 파생 보관소의 읽기를 쓴다 - 그 함수가 자리를 스스로 잡으므로 자리 잡는 리더(gitIn)를 넘기지 않는다(한 자리를 두 번 잡지 않게).
 	ls := s.dc.driftWorktreeList(ctx, s.git(proj.Path), proj.Path, readNow, s.now)
-	w, found := worktreeOf(ls.wts, worktree)
+	w, found := worktreeOf(ctx, ls.wts, worktree)
 	switch {
 	case ls.err != nil:
 		in.Branch.Head.Err = model.TreeErrCode(ls.err)

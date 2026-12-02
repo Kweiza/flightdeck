@@ -1642,7 +1642,7 @@ read git at all. No separate warning row or event is written (it is measured on 
     `ack` ever, this axis is unknown (no baseline). A gitlink (submodule) seat counts as present but is not opened.
 - Unknown reasons: no baseline (`no_baseline`) · baseline / health material unreadable from the ledger (`base_unread` ·
   `health_unread`) · no repository path (`no_repo`) · no default branch (`no_ref`) · top-level list truncated / over the
-  limit (`top_truncated` · `too_large`) · a top-level name that is not UTF-8 (`top_lossy`) · a path that could not be asked
+  limit (`top_truncated` · `too_large`) · a top-level name that is not UTF-8 or contains the replacement character (`top_lossy`) · a path that could not be asked
   (`path_refused`) · claimed branches not all read / beyond 16 (`heads_unread` · `heads_capped`) · timeout (`timeout`) ·
   repository not safely readable (`repo_outside` · `lazy_fetch_unguarded`) · other git failures (`git_failed` and so on).
 - The command to run carries the target `--project` and the `--rev` at measurement time, so it is refused if another

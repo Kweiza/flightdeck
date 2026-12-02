@@ -10,9 +10,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -45,10 +47,10 @@ func (r *Reader) BranchTip(ctx context.Context, name string) (string, error) {
 	if err := validBranchName(name); err != nil {
 		return "", r.treeFail(ctx, "브랜치 끝", name, treeErr(model.TreeErrInvalid, err))
 	}
-	if _, err := r.boundary(ctx); err != nil {
+	ref := "refs/heads/" + name
+	if _, err := r.boundary(ctx, ref); err != nil {
 		return "", r.treeFail(ctx, "브랜치 끝", name, err)
 	}
-	ref := "refs/heads/" + name
 	out, _, err := r.runCapped(ctx, smallStdoutMax, "for-each-ref", "--format=%(refname)%00%(objectname)%00", ref)
 	if err != nil {
 		return "", r.treeFail(ctx, "브랜치 끝", name, treeErr(model.TreeErrGit, err))
@@ -143,7 +145,8 @@ func (r *Reader) lsTree(ctx context.Context, commit string, asked []string) ([]l
 //   - 옮김 탐지는 renameLimit 로 묶는다. git 이 탐지를 건너뛰었거나 경고를 냈으면(성공해도 stderr 가 있으면) renames_incomplete 다 -
 //     빠진 옮김이 있는 목록을 전부로 읽지 않는다.
 //   - 추가(A)를 숨기지 않고 blob OID 와 함께 읽는다(--raw --no-abbrev). 옮긴 쪽 blob 과 같은 blob 을 가진 목적지(추가 · 다른 옮김의
-//     목적지)가 그 쌍의 목적지 말고도 있으면 git 이 고른 짝은 여럿 가운데 하나라 그 쌍은 Ambiguous 다(model.Rename).
+//     목적지)가 그 쌍의 목적지 말고도 있으면 git 이 고른 짝은 여럿 가운데 하나라 그 쌍은 Ambiguous 다(model.Rename). 유사도 옮김
+//     (R100 아래)도 Ambiguous 다 - 내용이 바뀐 짝은 옛 OID 로 다른 후보를 셀 수 없다.
 //   - 서브모듈 자리(gitlink)의 지움 · 옮김을 숨기지 않는다(--ignore-submodules=none - 저장소 설정 diff.ignoreSubmodules 를 이긴다).
 //   - 옮김 · 지움 레코드가 renameRecordsMax 를 넘거나 출력이 treeStdoutMax 를 넘으면 too_large 다.
 //   - 바깥 diff · textconv · 색 · 상대 경로 설정을 끈다(저장소 설정이 출력 꼴을 바꾸지 못하게).
@@ -247,9 +250,9 @@ func (r *Reader) BoundedMergeBase(ctx context.Context, a, b string) (string, err
 }
 
 // boundary 는 이 저장소를 여는 새 읽기 입구가 ref · 개체 · 워크트리를 읽는 git 을 띄우기 **전에** 모두 지나는 하나의 신뢰 경계 검사다:
-// 저장소 배치(개체를 안 읽는 rev-parse) → gitdir · 공통 디렉토리 · 개체 저장소 · alternates 가 저장소 경로 안 → 원격 가져오기를 끌 수
-// 있나. 배치를 낸다(개체 형식의 OID 길이를 재는 데 쓴다).
-func (r *Reader) boundary(ctx context.Context) (repoLayout, error) {
+// 저장소 배치(개체를 안 읽는 rev-parse) → gitdir · 공통 디렉토리 · 개체 저장소 · alternates · ref 저장소(refsWithin - refs 에 그 입구가
+// 읽을 느슨한 ref 를 더한다)가 저장소 경로 안 → 원격 가져오기를 끌 수 있나. 배치를 낸다(개체 형식의 OID 길이를 재는 데 쓴다).
+func (r *Reader) boundary(ctx context.Context, refs ...string) (repoLayout, error) {
 	out, _, err := r.runCapped(ctx, smallStdoutMax, "rev-parse", "--git-dir", "--git-common-dir", "--git-path", "objects", "--show-object-format")
 	if err != nil {
 		return repoLayout{}, treeErr(model.TreeErrGit, err)
@@ -258,7 +261,7 @@ func (r *Reader) boundary(ctx context.Context) (repoLayout, error) {
 	if err != nil {
 		return repoLayout{}, treeErr(model.TreeErrGit, err)
 	}
-	if err := r.contained(lay); err != nil {
+	if err := r.contained(ctx, lay, refs); err != nil {
 		return repoLayout{}, treeErr(model.TreeErrOutside, err)
 	}
 	if err := r.lazyFetchGuard(ctx); err != nil {
@@ -309,25 +312,119 @@ func (r *Reader) isCommit(ctx context.Context, c string) error {
 	return nil
 }
 
-// contained 는 gitdir · 공통 디렉토리 · 개체 저장소와 alternates 가 가리키는 개체 저장소가 모두 저장소 경로 안인가다(심볼릭 링크를 푼
-// 실경로로 잰다). 상대 경로는 -C 자리(저장소 경로) 기준이고 git 과 같은 순서로 푼다(realUnder).
-func (r *Reader) contained(lay repoLayout) error {
+// contained 는 gitdir · 공통 디렉토리 · 개체 저장소와 alternates 가 가리키는 개체 저장소가 모두 저장소 경로 안이고, git 이 ref 를 읽는
+// 파일이 gitdir · 공통 디렉토리 안인가다(refsWithin, 심볼릭 링크를 푼 실경로로 잰다). 상대 경로는 -C 자리(저장소 경로) 기준이고 git 과
+// 같은 순서로 푼다(realUnder). 상한 · 취소로 못 다 잰 실패는 *model.TreeError(too_large · timeout)로 낸다 - 「밖」이 아니다.
+func (r *Reader) contained(ctx context.Context, lay repoLayout, refs []string) error {
 	root, err := realUnder("", r.repoPath)
 	if err != nil {
 		return fmt.Errorf("저장소 경로를 못 푼다: %w", err)
 	}
-	var objects string
-	for _, d := range []string{lay.GitDir, lay.CommonDir, lay.Objects} {
-		real, err := realUnder(r.repoPath, d)
-		if err != nil {
+	var real [3]string // gitdir · 공통 디렉토리 · 개체 저장소
+	for i, d := range []string{lay.GitDir, lay.CommonDir, lay.Objects} {
+		if real[i], err = realUnder(r.repoPath, d); err != nil {
 			return fmt.Errorf("git 디렉토리를 못 푼다: %w", err)
 		}
-		if !within(root, real) {
-			return fmt.Errorf("git 디렉토리 %s 가 저장소 경로 %s 밖이다", real, root)
+		if !within(root, real[i]) {
+			return fmt.Errorf("git 디렉토리 %s 가 저장소 경로 %s 밖이다", real[i], root)
 		}
-		objects = real // 마지막이 개체 저장소다
 	}
-	return alternatesWithin(root, objects, 0)
+	if err := refsWithin(real[0], real[1], refs); err != nil {
+		return err
+	}
+	w := altWalk{root: root, seen: map[string]bool{}}
+	return w.walk(ctx, real[2], 0)
+}
+
+// refsWithin 은 git 이 ref 를 읽는 자리(공통 디렉토리의 packed-refs · refs · refs/heads · reftable 과 그 파일들, 그리고 부르는 쪽이 읽을
+// 느슨한 ref refs - 예 refs/heads/<이름>)가 gitdir · 공통 디렉토리 안인가다. 없는 자리는 통과다(git 도 못 읽는다). 있으면 심볼릭 링크를
+// 푼 실경로가 둘 가운데 하나 안이고 종류가 맞아야 한다(디렉토리 자리는 디렉토리, 파일 자리는 일반 파일 - FIFO · 장치는 git 의 열기 ·
+// 읽기를 세운다).
+//
+// ★ 왜 디렉토리만으로 모자라나. 공통 디렉토리가 안이어도 그 안의 packed-refs 가 다른 저장소의 packed-refs 를 가리키는 심볼릭 링크면 git
+// 은 그 파일을 열어 읽고, BranchTip 이 거기서 읽은 OID 가 영속 기준(ack)이 된다. reftable 저장소(extensions.refstorage=reftable)는
+// reftable/ 의 tables.list 와 표 파일들이 같은 자리다.
+func refsWithin(gitDir, commonDir string, refs []string) error {
+	roots := []string{gitDir, commonDir}
+	at := func(p string) string { return filepath.Join(commonDir, filepath.FromSlash(p)) }
+	// reftable 저장소의 refs · refs/heads 는 옛 도구를 위한 자리표시 파일이다 - 파일도 받는다(밖을 가리키는 링크 · 특수 파일만 거절).
+	for _, d := range []string{"refs", "refs/heads"} {
+		if err := refPathWithin(roots, at(d), refDir|refFile); err != nil {
+			return err
+		}
+	}
+	if err := refPathWithin(roots, at("reftable"), refDir); err != nil {
+		return err
+	}
+	if err := refPathWithin(roots, at("packed-refs"), refFile); err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		// 느슨한 ref 자리는 디렉토리일 수도 있다(그 이름을 접두로 둔 다른 브랜치 - 이 ref 는 없다).
+		if err := refPathWithin(roots, at(ref), refFile|refDir); err != nil {
+			return err
+		}
+	}
+	return reftableWithin(roots, at("reftable"))
+}
+
+// reftableWithin 은 reftable/ 의 항목(tables.list · 표 파일)마다 refPathWithin 이다. 항목이 reftableEntriesMax 를 넘으면 too_large 다(다
+// 재지 못한 자리를 「안」이라 하지 않는다). 디렉토리가 없으면 통과다.
+func reftableWithin(roots []string, dir string) error {
+	f, err := os.Open(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reftable 을 못 읽는다: %w", err)
+	}
+	defer f.Close()
+	ents, err := f.ReadDir(reftableEntriesMax + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("reftable 을 못 읽는다: %w", err)
+	}
+	if len(ents) > reftableEntriesMax {
+		return treeErr(model.TreeErrTooLarge, fmt.Errorf("reftable 항목이 %d 개를 넘는다", reftableEntriesMax))
+	}
+	for _, e := range ents {
+		if err := refPathWithin(roots, filepath.Join(dir, e.Name()), refFile); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refKind 는 ref 자리에 받는 종류다(겹쳐 쓴다).
+type refKind int
+
+const (
+	refFile refKind = 1 << iota // 일반 파일
+	refDir                      // 디렉토리
+)
+
+// refPathWithin 은 ref 자리 p 가 없거나, 있으면 실경로가 roots 가운데 하나 안이고 종류가 kind 가운데 하나인가다. 중간 성분의 심볼릭
+// 링크도 실경로 풀이가 따라간다. 풀리지 않는 링크(가리키는 곳이 없다)는 거절이다.
+func refPathWithin(roots []string, p string, kind refKind) error {
+	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil // 없다 - 중간 성분이 파일(reftable 의 자리표시 refs/heads)이어도 그 아래는 없다
+	} else if err != nil {
+		return fmt.Errorf("ref 자리 %s 를 못 잰다: %w", p, err)
+	}
+	real, err := realUnder("", p)
+	if err != nil {
+		return fmt.Errorf("ref 자리 %s 를 못 푼다: %w", p, err)
+	}
+	if !slices.ContainsFunc(roots, func(root string) bool { return within(root, real) }) {
+		return fmt.Errorf("ref 자리 %s 가 git 디렉토리 밖(%s)이다", p, real)
+	}
+	fi, err := os.Stat(real)
+	switch {
+	case err != nil:
+		return fmt.Errorf("ref 자리 %s 를 못 잰다: %w", p, err)
+	case kind&refDir != 0 && fi.IsDir(), kind&refFile != 0 && fi.Mode().IsRegular():
+		return nil
+	}
+	return fmt.Errorf("ref 자리 %s 가 받는 종류(일반 파일 · 디렉토리)가 아니다(%s)", p, fi.Mode().Type())
 }
 
 // realUnder 는 경로 p 를 git 이 푸는 순서로 실경로로 만든다: 상대면 base 에 **성분 그대로 이은 뒤**(filepath.Join 은 `..` 를 글자로
@@ -344,12 +441,36 @@ func realUnder(base, p string) (string, error) {
 	return filepath.Abs(real)
 }
 
-// alternatesWithin 은 개체 저장소 objects(실경로)의 info/alternates 가 가리키는 곳(과 그곳의 alternates)이 root 안인가다. 파일이 없으면
-// 통과다.
-func alternatesWithin(root, objects string, depth int) error {
+// altWalk 는 alternates 순회 한 번이다: 개체 저장소(실경로)마다 한 번만 들르고(방문 집합 - 서로 가리키는 저장소 · 한 곳으로 모이는
+// 다이아몬드), 들르는 수(alternatesFilesMax)와 읽은 바이트 합(alternatesTotalMax)을 묶고, 들르기 전마다 ctx 를 잰다. 깊이 상한
+// (alternatesMaxDepth)은 git 과 같다. 넘치면 too_large, 취소 · 기한이면 timeout 이다 - 다 재지 못한 순회를 「안」이라 하지 않는다.
+//
+// ★ 파일당 상한과 깊이만으로는 총 작업량이 묶이지 않는다: 단마다 둘로 갈라져 같은 아래로 모이면 깊이 5 에서도 같은 목록을 수십 번 되읽고,
+// 취소를 안 보면 요청이 끝난 뒤에도 판정 자리를 쥔다.
+type altWalk struct {
+	root         string
+	seen         map[string]bool
+	files, bytes int
+}
+
+// walk 는 개체 저장소 objects(실경로)의 info/alternates 가 가리키는 곳(과 그곳의 alternates)이 root 안인가다. 파일이 없으면 통과다.
+func (w *altWalk) walk(ctx context.Context, objects string, depth int) error {
+	if w.seen[objects] {
+		return nil
+	}
+	w.seen[objects] = true
+	if err := ctx.Err(); err != nil {
+		return treeErr(model.TreeErrTimeout, err)
+	}
+	if w.files++; w.files > alternatesFilesMax {
+		return treeErr(model.TreeErrTooLarge, fmt.Errorf("alternates 순회가 개체 저장소 %d 곳을 넘는다", alternatesFilesMax))
+	}
 	b, err := readAlternates(filepath.Join(objects, "info", "alternates"))
 	if err != nil || b == nil {
 		return err
+	}
+	if w.bytes += len(b); w.bytes > alternatesTotalMax {
+		return treeErr(model.TreeErrTooLarge, fmt.Errorf("alternates 를 합쳐 %d 바이트를 넘게 읽는다", alternatesTotalMax))
 	}
 	alts, err := parseAlternates(b)
 	if err != nil {
@@ -363,10 +484,10 @@ func alternatesWithin(root, objects string, depth int) error {
 		if err != nil {
 			return fmt.Errorf("alternates 의 개체 저장소를 못 푼다: %w", err)
 		}
-		if !within(root, real) {
-			return fmt.Errorf("alternates 의 개체 저장소 %s 가 저장소 경로 %s 밖이다", real, root)
+		if !within(w.root, real) {
+			return fmt.Errorf("alternates 의 개체 저장소 %s 가 저장소 경로 %s 밖이다", real, w.root)
 		}
-		if err := alternatesWithin(root, real, depth+1); err != nil {
+		if err := w.walk(ctx, real, depth+1); err != nil {
 			return err
 		}
 	}

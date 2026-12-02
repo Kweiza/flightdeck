@@ -25,7 +25,7 @@ var catalog = [][2]string{
 	{"unconfirmed (건강 재료를 원장에서 못 읽었다)", "unconfirmed (could not read the health inputs from the ledger)"},
 	{"unconfirmed (서버에 저장소 경로가 없다)", "unconfirmed (the server has no repository path)"},
 	{"unconfirmed (최상위 목록이 잘렸다)", "unconfirmed (the top-level list was truncated)"},
-	{"unconfirmed (UTF-8 이 아닌 최상위 이름은 기준과 못 맞댄다)", "unconfirmed (top-level names that are not UTF-8 cannot be compared with the baseline)"},
+	{"unconfirmed (UTF-8 이 아니거나 치환 문자를 담은 최상위 이름은 기준과 못 맞댄다)", "unconfirmed (top-level names that are not UTF-8 or contain the replacement character cannot be compared with the baseline)"},
 	{"unconfirmed (경로를 못 물었다)", "unconfirmed (could not ask about the path)"},
 	{"unconfirmed (기본 브랜치에 없다 · 선점 브랜치를 다 못 읽어 아직 없음인지 모른다)", "unconfirmed (absent on the default branch · not every claimed branch was read, so it may still be pending)"},
 	{"unconfirmed (기본 브랜치에 없다 · 선점 브랜치 {n}개 밖은 안 봤다)", "unconfirmed (absent on the default branch · claimed branches beyond {1} were not checked)"},

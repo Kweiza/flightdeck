@@ -18,9 +18,11 @@ import (
 //   필수 자료 · 요청한 이력을 다 읽은 뒤 이것을 읽어야 그 실패가 건강 축(HealthRead.Err)에 갇힌다. 그 안에서도 단계 순서(프로젝트 →
 //   선점 → 옮김 기준 → ack 기준)대로 읽고 처음 실패한 단계를 남긴다 - 기준만 못 읽으면 범위 · 가려짐은 남는다.
 // ★ 정의가 없으면 부르지 않는다(평시 추가 질의 0).
-// ★ 건강 질의는 부르는 쪽 예산(by - 보드 · GET 이 스냅숏 **앞**에서 잰 기한)의 남은 몫으로 묶는다: 스냅숏 트랜잭션에 SET LOCAL
-//   statement_timeout · lock_timeout 을 그 남은 몫으로 걸고 묻는다. 넘기면(잠금 대기 포함) 그 단계의 실패로 건강 축에만 갇히고 앞 축(정의 ·
-//   이력 · 갈래 · 열린 항목)은 산다 - ctx 기한으로 끊지 않는다(드라이버가 연결을 닫아 스냅숏 전체가 실패한다).
+// ★ 건강 질의는 부르는 쪽 예산(by - 보드 · GET 이 스냅숏 **앞**에서 잰 기한)의 남은 몫으로 묶는다: 건강 전용 문장 **각각** 앞에서
+//   스냅숏 트랜잭션에 SET LOCAL statement_timeout · lock_timeout 을 **그때** 남은 몫으로 다시 걸고 묻는다(healthBudget). statement_timeout
+//   은 문장마다 새로 재는 상한이라 한 번만 걸면 합계 예산이 아니다 - 문장 둘이 각각 상한 안에서 끝나도 합이 넘는다. 남은 몫이 없으면 그
+//   문장을 안 부르고 timeout 이다. 넘기면(잠금 대기 포함) 그 단계의 실패로 건강 축에만 갇히고 앞 축(정의 · 이력 · 갈래 · 열린 항목)은
+//   산다 - ctx 기한으로 끊지 않는다(드라이버가 연결을 닫아 스냅숏 전체가 실패한다).
 
 // 건강 읽기의 단계다(HealthRead.Stage - 처음 실패한 단계).
 const (
@@ -75,32 +77,49 @@ type healthKnown struct {
 
 func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *healthKnown, moves bool, by time.Time) (HealthRead, error) {
 	var h HealthRead
+	// armed 는 건강 전용 문장 하나다: 그 앞에서 남은 몫을 다시 건다.
+	armed := func(stage string, run func() error) error {
+		if err := healthBudget(ctx, q, by); err != nil {
+			return err
+		}
+		if s.healthSlow != nil {
+			if d := s.healthSlow(stage); d > 0 {
+				// 시험의 끼움 자리 - 이 문장이 d 만큼 걸린 것처럼 같은 상한 아래에서 기다린다(운영은 nil).
+				if _, err := q.ExecContext(ctx, fmt.Sprintf(`SELECT pg_sleep(%.3f)`, d.Seconds())); err != nil {
+					return err
+				}
+			}
+		}
+		return run()
+	}
 	steps := []struct {
 		stage string
 		run   func() error
 	}{
 		{HealthStageProject, func() (err error) {
-			if err := healthBudget(ctx, q, by); err != nil {
-				return err
-			}
 			if known != nil {
+				// 문장이 없다 - 그래도 남은 몫부터 잰다(지난 기한이면 뒤 단계를 하나도 안 묻는다).
+				if err := healthBudget(ctx, q, by); err != nil {
+					return err
+				}
 				h.Project, h.Rev = known.project, known.rev
 				return nil
 			}
-			if h.Project, err = getProject(ctx, q, project); err != nil {
+			if err := armed(HealthStageProject, func() (err error) { h.Project, err = getProject(ctx, q, project); return err }); err != nil {
 				return err
 			}
-			h.Rev, err = subprojectHead(ctx, q, project)
-			return err
+			return armed("", func() (err error) { h.Rev, err = subprojectHead(ctx, q, project); return err })
 		}},
 		{HealthStageHeads, func() error {
-			return eachRow(ctx, q, healthHeadsSQL, []any{project}, "선점 워크트리", func(r *rowSet) error {
-				var hd HealthHead
-				if err := r.Scan(&hd.Worktree, &hd.Session); err != nil {
-					return err
-				}
-				h.Heads = append(h.Heads, hd)
-				return nil
+			return armed(HealthStageHeads, func() error {
+				return eachRow(ctx, q, healthHeadsSQL, []any{project}, "선점 워크트리", func(r *rowSet) error {
+					var hd HealthHead
+					if err := r.Scan(&hd.Worktree, &hd.Session); err != nil {
+						return err
+					}
+					h.Heads = append(h.Heads, hd)
+					return nil
+				})
 			})
 		}},
 		{HealthStageMoves, func() error {
@@ -108,21 +127,23 @@ func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *h
 				return nil
 			}
 			h.LastSet = map[string]string{}
-			return eachRow(ctx, q, healthLastSetSQL, []any{project}, "마지막 set 기준", func(r *rowSet) error {
-				var name, op string
-				var sha sql.NullString
-				if err := r.Scan(&name, &op, &sha); err != nil {
-					return err
-				}
-				if op == model.SubprojectSet { // 살아 있는 정의의 마지막 개정은 set 이다 - 손 원장이면 제안 재료를 안 싣는다
-					h.LastSet[name] = str(sha)
-				}
-				return nil
+			return armed(HealthStageMoves, func() error {
+				return eachRow(ctx, q, healthLastSetSQL, []any{project}, "마지막 set 기준", func(r *rowSet) error {
+					var name, op string
+					var sha sql.NullString
+					if err := r.Scan(&name, &op, &sha); err != nil {
+						return err
+					}
+					if op == model.SubprojectSet { // 살아 있는 정의의 마지막 개정은 set 이다 - 손 원장이면 제안 재료를 안 싣는다
+						h.LastSet[name] = str(sha)
+					}
+					return nil
+				})
 			})
 		}},
 		{HealthStageBase, func() error {
 			var top sql.NullString
-			err := q.QueryRowContext(ctx, healthBaseSQL, project).Scan(&h.BaseRev, &top)
+			err := armed(HealthStageBase, func() error { return q.QueryRowContext(ctx, healthBaseSQL, project).Scan(&h.BaseRev, &top) })
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 				return nil
@@ -155,15 +176,18 @@ func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *h
 	return h, nil
 }
 
-// healthBudget 은 이 트랜잭션의 남은 질의에 by 까지의 남은 몫을 statement_timeout · lock_timeout 으로 건다(by 가 0 이면 안 건다 - 꼬리는
-// 부르는 쪽 ctx 기한이 묶는다). 이미 지났으면 묻지 않고 실패다.
+// errHealthBudget 은 건강 문장 앞에서 남은 몫이 없어 그 문장을 안 불렀다는 뜻이다(시간 초과).
+var errHealthBudget = fmt.Errorf("건강 질의 예산이 지났다: %w", context.DeadlineExceeded)
+
+// healthBudget 은 이 트랜잭션의 **다음** 문장에 by 까지의 남은 몫을 statement_timeout · lock_timeout 으로 건다(by 가 0 이면 안 건다 - 꼬리는
+// 부르는 쪽 ctx 기한이 묶는다). 문장마다 앞에서 다시 부른다(readHealth 의 armed). 이미 지났으면 묻지 않고 errHealthBudget 이다.
 func healthBudget(ctx context.Context, q dbtx, by time.Time) error {
 	if by.IsZero() {
 		return nil
 	}
 	ms := time.Until(by).Milliseconds()
 	if ms < 1 {
-		return errors.New("건강 질의 예산이 이미 지났다")
+		return errHealthBudget
 	}
 	for _, knob := range []string{"statement_timeout", "lock_timeout"} {
 		if _, err := q.ExecContext(ctx, fmt.Sprintf(`SET LOCAL %s = %d`, knob, ms)); err != nil {

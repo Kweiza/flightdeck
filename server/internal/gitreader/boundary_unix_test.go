@@ -4,6 +4,7 @@ package gitreader
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -264,4 +265,233 @@ func TestNewEntriesNeverStartARemoteFetchOnAPartialClone(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil || !contacted() {
 		t.Fatalf("막지 않은 읽기가 원격에 닿지 않았다(고정물이 빠진 개체를 안 만든다): %v\n%s", err, out)
 	}
+}
+
+// wantBranchTipRefused 는 BranchTip 이 code 로 거절하고 그 전에 띄운 git 이 배치 rev-parse 뿐인지 잰다.
+func wantBranchTipRefused(t *testing.T, repo, branch, code string) {
+	t.Helper()
+	bin, logPath := fakeGit(t, nil)
+	_, err := New(repo, WithGitBinary(bin)).BranchTip(ctxT(t), branch)
+	wantTreeErr(t, err, code, "BranchTip "+branch)
+	for _, line := range strings.Split(strings.TrimSpace(readLog(t, logPath)), "\n") {
+		if !strings.Contains(line, "rev-parse --git-dir") {
+			t.Fatalf("거절 전에 다른 git 을 띄웠다: %q", line)
+		}
+	}
+}
+
+// git 이 ref 를 읽는 **파일**도 경계 안이어야 한다: 공통 디렉토리가 안이어도 packed-refs · 느슨한 ref · refs 디렉토리가 다른 저장소를
+// 가리키는 심볼릭 링크면 git 은 그 파일을 열어 읽고 BranchTip 이 남의 OID 를 낸다. 일반 파일이 아닌 자리(FIFO)는 열기 전에 거절한다.
+// 안을 가리키는 링크 · 이름을 접두로 둔 디렉토리 자리는 읽는다(전부 거절하는 검사가 아니다).
+func TestRefFilesMustStayInsideTheRepo(t *testing.T) {
+	other, _, oc := twoCommitRepo(t) // oc 는 다른 저장소 main 의 끝이다
+	runGit(t, other, "pack-refs", "--all")
+	otherPacked := filepath.Join(other, ".git", "packed-refs")
+	if _, err := os.Stat(otherPacked); err != nil {
+		t.Fatalf("고정물: 다른 저장소에 packed-refs 가 없다: %v", err)
+	}
+	fresh := func(t *testing.T) (repo, c, gitDir string) {
+		repo = newRepo(t)
+		write(t, repo, "a/b", "x\n")
+		c = commit(t, repo, "첫")
+		return repo, c, filepath.Join(repo, ".git")
+	}
+	symlink := func(t *testing.T, target, link string) {
+		t.Helper()
+		if err := os.RemoveAll(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("packed-refs 가 다른 저장소의 packed-refs", func(t *testing.T) {
+		repo, c, gd := fresh(t)
+		runGit(t, repo, "pack-refs", "--all")
+		symlink(t, otherPacked, filepath.Join(gd, "packed-refs"))
+		// 고정물이 닿는가: 막지 않은 git 은 그 링크로 남의 OID 를 읽는다.
+		if got := strings.TrimSpace(runGit(t, repo, "for-each-ref", "--format=%(objectname)", "refs/heads/main")); got != oc {
+			t.Fatalf("고정물: 링크한 packed-refs 를 git 이 안 읽는다(%q, 기대 %q)", got, oc)
+		}
+		wantBranchTipRefused(t, repo, "main", model.TreeErrOutside)
+		wantRefusedByEveryEntry(t, repo, c, model.TreeErrOutside)
+	})
+	t.Run("느슨한 ref 가 밖", func(t *testing.T) {
+		repo, c, gd := fresh(t)
+		outside := filepath.Join(realTemp(t), "main")
+		writeFile(t, outside, oc+"\n")
+		symlink(t, outside, filepath.Join(gd, "refs", "heads", "main"))
+		wantBranchTipRefused(t, repo, "main", model.TreeErrOutside)
+		// 다른 이름의 ref 를 읽는 입구는 그 파일을 안 연다 - 이 꼴만으로는 거절하지 않는다.
+		if _, err := New(repo).TreeFacts(ctxT(t), c, nil); err != nil {
+			t.Fatalf("ref 를 안 읽는 입구: %v", err)
+		}
+	})
+	t.Run("느슨한 ref 의 중간 디렉토리가 밖", func(t *testing.T) {
+		repo, _, gd := fresh(t)
+		outside := realTemp(t)
+		writeFile(t, filepath.Join(outside, "x"), oc+"\n")
+		symlink(t, outside, filepath.Join(gd, "refs", "heads", "feat"))
+		wantBranchTipRefused(t, repo, "feat/x", model.TreeErrOutside)
+	})
+	t.Run("refs 디렉토리가 밖", func(t *testing.T) {
+		repo, c, gd := fresh(t)
+		symlink(t, filepath.Join(other, ".git", "refs"), filepath.Join(gd, "refs"))
+		wantBranchTipRefused(t, repo, "main", model.TreeErrOutside)
+		wantRefusedByEveryEntry(t, repo, c, model.TreeErrOutside)
+	})
+	t.Run("refs/heads 가 밖", func(t *testing.T) {
+		repo, c, gd := fresh(t)
+		symlink(t, filepath.Join(other, ".git", "refs", "heads"), filepath.Join(gd, "refs", "heads"))
+		wantRefusedByEveryEntry(t, repo, c, model.TreeErrOutside)
+	})
+	t.Run("FIFO packed-refs", func(t *testing.T) {
+		repo, c, gd := fresh(t)
+		if err := syscall.Mkfifo(filepath.Join(gd, "packed-refs"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { _, err := New(repo).BranchTip(ctxT(t), "main"); done <- err }()
+		select {
+		case err := <-done:
+			wantTreeErr(t, err, model.TreeErrOutside, "FIFO packed-refs")
+		case <-time.After(10 * time.Second):
+			t.Fatal("FIFO packed-refs 에서 섰다")
+		}
+		wantRefusedByEveryEntry(t, repo, c, model.TreeErrOutside)
+	})
+	t.Run("안을 가리키는 링크 · 접두 디렉토리는 읽는다", func(t *testing.T) {
+		repo, c, gd := fresh(t)
+		runGit(t, repo, "branch", "feat/x", c)
+		runGit(t, repo, "pack-refs", "--all")
+		if err := os.Rename(filepath.Join(gd, "packed-refs"), filepath.Join(gd, "packed-refs.real")); err != nil {
+			t.Fatal(err)
+		}
+		symlink(t, "packed-refs.real", filepath.Join(gd, "packed-refs"))
+		if tip, err := New(repo).BranchTip(ctxT(t), "main"); err != nil || tip != c {
+			t.Fatalf("안을 가리키는 packed-refs: %q %v", tip, err)
+		}
+		mkdirs(t, filepath.Join(gd, "refs", "heads", "feat"))
+		_, err := New(repo).BranchTip(ctxT(t), "feat")
+		wantTreeErr(t, err, model.TreeErrNoRef, "이름을 접두로 둔 디렉토리 자리")
+	})
+	t.Run("reftable 표가 밖", func(t *testing.T) {
+		repo := filepath.Join(realTemp(t), "rt")
+		mkdirs(t, repo)
+		if out, err := exec.Command("git", "-C", repo, "init", "-q", "-b", "main", "--ref-format=reftable", ".").CombinedOutput(); err != nil {
+			t.Skipf("이 기계의 git 은 reftable 저장소를 못 만든다: %v %s", err, out)
+		}
+		write(t, repo, "a/b", "x\n")
+		c := commit(t, repo, "첫")
+		if tip, err := New(repo).BranchTip(ctxT(t), "main"); err != nil || tip != c {
+			t.Fatalf("보통 reftable 저장소: %q %v", tip, err)
+		}
+		rt := filepath.Join(repo, ".git", "reftable")
+		list, err := os.ReadFile(filepath.Join(rt, "tables.list"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(realTemp(t), "tables.list")
+		writeFile(t, outside, string(list))
+		symlink(t, outside, filepath.Join(rt, "tables.list"))
+		wantBranchTipRefused(t, repo, "main", model.TreeErrOutside)
+		wantRefusedByEveryEntry(t, repo, c, model.TreeErrOutside)
+	})
+}
+
+// alternates 순회의 총 작업량: 개체 저장소마다 한 번만 들르고(서로 가리키는 둘 · 한 곳으로 모이는 다이아몬드), 들르는 수 · 읽은 바이트
+// 합이 상한을 넘으면 too_large(밖이 아니다), 취소된 문맥이면 하나도 안 읽고 timeout 이다.
+func TestAlternatesWalkIsBounded(t *testing.T) {
+	setup := func(t *testing.T) (repo, c, objects string, dir func(name string) string) {
+		repo = newRepo(t)
+		write(t, repo, "a/b", "x\n")
+		c = commit(t, repo, "첫")
+		objects = filepath.Join(repo, ".git", "objects")
+		dir = func(name string) string {
+			d := filepath.Join(repo, ".git", name)
+			mkdirs(t, filepath.Join(d, "info"))
+			return d
+		}
+		return repo, c, objects, dir
+	}
+	alts := func(t *testing.T, objects string, to ...string) {
+		writeFile(t, filepath.Join(objects, "info", "alternates"), strings.Join(to, "\n")+"\n")
+	}
+	walk := func(ctx context.Context, repo, objects string) (altWalk, error) {
+		w := altWalk{root: repo, seen: map[string]bool{}}
+		err := w.walk(ctx, objects, 0)
+		return w, err
+	}
+
+	t.Run("서로 가리키는 두 저장소", func(t *testing.T) {
+		repo, c, objects, dir := setup(t)
+		a, b := dir("a-objects"), dir("b-objects")
+		alts(t, objects, a)
+		alts(t, a, b)
+		alts(t, b, a)
+		w, err := walk(ctxT(t), repo, objects)
+		if err != nil || w.files != 3 {
+			t.Fatalf("순환: 들름 %d %v - 3 곳을 한 번씩", w.files, err)
+		}
+		if _, err := New(repo).TreeFacts(ctxT(t), c, nil); err != nil {
+			t.Fatalf("순환하는 alternates 의 저장소를 못 읽었다: %v", err)
+		}
+	})
+	t.Run("다이아몬드", func(t *testing.T) {
+		// 단마다 둘로 갈라져 다음 단 둘을 모두 가리킨다(깊이 4) - 방문 집합이 없으면 2+4+8+16 번 들른다.
+		repo, _, objects, dir := setup(t)
+		var prev []string
+		for lvl := range 4 {
+			cur := []string{dir(fmt.Sprintf("l%d-a", lvl)), dir(fmt.Sprintf("l%d-b", lvl))}
+			if lvl == 0 {
+				alts(t, objects, cur...)
+			}
+			for _, p := range prev {
+				alts(t, p, cur...)
+			}
+			prev = cur
+		}
+		w, err := walk(ctxT(t), repo, objects)
+		if err != nil || w.files != 1+2*4 {
+			t.Fatalf("다이아몬드: 들름 %d %v - 9 곳을 한 번씩", w.files, err)
+		}
+	})
+	t.Run("들르는 수 상한", func(t *testing.T) {
+		repo, c, objects, dir := setup(t)
+		var many []string
+		for i := range alternatesFilesMax {
+			many = append(many, dir(fmt.Sprintf("o%03d", i)))
+		}
+		alts(t, objects, many...)
+		wantRefusedByEveryEntry(t, repo, c, model.TreeErrTooLarge)
+		alts(t, objects, many[:alternatesFilesMax-1]...)
+		if _, err := New(repo).TreeFacts(ctxT(t), c, nil); err != nil {
+			t.Fatalf("상한과 같은 수(%d 곳)를 못 읽었다: %v", alternatesFilesMax, err)
+		}
+	})
+	t.Run("바이트 합 상한", func(t *testing.T) {
+		repo, c, objects, dir := setup(t)
+		pad := "#" + strings.Repeat("p", alternatesMaxBytes-200) + "\n" // 파일 하나는 상한 안
+		var chain []string
+		for i := range alternatesTotalMax/alternatesMaxBytes + 1 {
+			chain = append(chain, dir(fmt.Sprintf("c%d", i)))
+		}
+		alts(t, objects, chain...)
+		for _, d := range chain {
+			writeFile(t, filepath.Join(d, "info", "alternates"), pad)
+		}
+		wantRefusedByEveryEntry(t, repo, c, model.TreeErrTooLarge)
+	})
+	t.Run("취소된 문맥", func(t *testing.T) {
+		repo, _, objects, dir := setup(t)
+		alts(t, objects, dir("a-objects"))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		w, err := walk(ctx, repo, objects)
+		wantTreeErr(t, err, model.TreeErrTimeout, "취소된 순회")
+		if w.files != 0 {
+			t.Fatalf("취소된 문맥에서 %d 곳을 들렀다", w.files)
+		}
+	})
 }

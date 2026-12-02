@@ -30,6 +30,11 @@ const (
 	// alternatesMaxBytes · alternatesMaxDepth 는 objects/info/alternates 를 읽는 상한이다(깊이는 git 과 같은 5).
 	alternatesMaxBytes = 64 << 10
 	alternatesMaxDepth = 5
+	// alternatesFilesMax · alternatesTotalMax 는 alternates 순회 한 번의 총량 상한이다(들르는 개체 저장소 수 · 읽은 바이트 합).
+	alternatesFilesMax = 64
+	alternatesTotalMax = 256 << 10
+	// reftableEntriesMax 는 경계 검사가 재는 reftable/ 항목 수 상한이다(정상 저장소는 압축으로 몇 개다).
+	reftableEntriesMax = 1024
 	// worktreeListMax 는 BoundedWorktrees 의 stdout 상한이다(워크트리 하나가 경로 · HEAD · 브랜치 몇백 바이트 - 수천 개가 들어간다).
 	worktreeListMax = 1 << 20
 )
@@ -243,6 +248,8 @@ func matchAsked(entries []lsTreeEntry, asked []string) (map[string]bool, error) 
 //
 // ★ 모호한 옮김: 옮긴 쪽(옛) blob 과 같은 blob 을 가진 목적지(추가된 경로 · 옮김의 새 경로)가 그 쌍의 목적지 말고도 하나라도 있으면,
 // git 이 고른 짝은 같은 내용의 후보 가운데 하나일 뿐이다 - 그 쌍에 Ambiguous 를 단다(old/a 가 사라지고 같은 내용의 x/a · y/a 가 생긴 꼴).
+// 유사도 옮김(R100 아래)도 Ambiguous 다: 조금 고친 같은 새 내용이 두 목적지에 생기면 git 은 하나를 유사도로 고르고, 다른 후보는 옛
+// OID 와 blob 이 달라 위 셈에 안 잡힌다.
 // 이름은 UTF-8 로 정규화하고 바꾼 쌍은 Lossy 를 단다.
 func parseRawRenamesZ(out []byte) (pairs []model.Rename, deleted []string, err error) {
 	toks := strings.Split(string(out), "\x00")
@@ -251,8 +258,8 @@ func parseRawRenamesZ(out []byte) (pairs []model.Rename, deleted []string, err e
 	}
 	toks = toks[:len(toks)-1]
 	type pairAt struct {
-		srcOID, dstOID string
-		rename         model.Rename
+		srcOID, dstOID, status string
+		rename                 model.Rename
 	}
 	var raw []pairAt
 	dests := map[string]int{} // 새 쪽 blob OID → 그 blob 을 가진 목적지(추가 · 옮김의 새 경로) 수
@@ -278,7 +285,8 @@ func parseRawRenamesZ(out []byte) (pairs []model.Rename, deleted []string, err e
 		case renameStatus(h.status):
 			from, lf := utf8Name(toks[i+1])
 			to, lt := utf8Name(toks[i+2])
-			raw = append(raw, pairAt{srcOID: h.srcOID, dstOID: h.dstOID, rename: model.Rename{From: from, To: to, Lossy: lf || lt}})
+			raw = append(raw, pairAt{srcOID: h.srcOID, dstOID: h.dstOID, status: h.status,
+				rename: model.Rename{From: from, To: to, Lossy: lf || lt}})
 			dests[h.dstOID]++
 		}
 		i += 1 + paths
@@ -289,7 +297,8 @@ func parseRawRenamesZ(out []byte) (pairs []model.Rename, deleted []string, err e
 		if p.dstOID == p.srcOID {
 			others-- // 그 쌍 자신의 목적지
 		}
-		p.rename.Ambiguous = others > 0
+		// 유사도 옮김(R100 아래)은 내용이 바뀐 짝이다 - 같은 새 내용이 여러 목적지에 생겨도 옛 OID 로는 그 후보들을 못 센다.
+		p.rename.Ambiguous = others > 0 || p.status != renameExact
 		pairs = append(pairs, p.rename)
 	}
 	return pairs, deleted, nil
@@ -324,6 +333,9 @@ func rawMode(m string) bool {
 	}
 	return true
 }
+
+// renameExact 는 내용이 같은 옮김의 상태 토큰이다(구체 옮김 제안은 이것만 증거로 쓴다).
+const renameExact = "R100"
 
 // renameStatus 는 상태 토큰이 `R<0~100>` 인가다.
 func renameStatus(st string) bool {

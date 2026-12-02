@@ -59,7 +59,7 @@ const (
 	DriftWhyBaseUnread  = "base_unread"   // 기준 행을 못 읽었다(원장 읽기 실패)
 	DriftWhyHealthRead  = "health_unread" // 건강 재료(프로젝트 · 선점)를 원장에서 못 읽었다
 	DriftWhyTopTrunc    = "top_truncated" // 최상위 목록이 잘렸다(관측 리더)
-	DriftWhyTopLossy    = "top_lossy"     // 최상위 이름이 UTF-8 이 아니라 기준과 맞댈 수 없다
+	DriftWhyTopLossy    = "top_lossy"     // 최상위 이름이 UTF-8 이 아니거나 치환 문자를 담아 기준과 맞댈 수 없다
 	DriftWhyPathRefused = "path_refused"  // 리더가 그 경로를 묻지 않았다(키 없음)
 	DriftWhyHeadsUnread = "heads_unread"  // 살아 있는 선점 브랜치의 HEAD 를 다 못 읽었다
 	DriftWhyHeadsCapped = "heads_capped"  // 선점 HEAD 가 상한(DriftHeadsMax)을 넘어 일부를 안 봤다
@@ -534,15 +534,16 @@ func (j *driftJudge) scopeWarn(share string, d model.Subproject, gone []string, 
 }
 
 // newTops 는 tree 의 최상위 가운데 had 가 아니고 어느 살아 있는 범위 · 멤버 자리도 덮지 않는 이름마다 한 건이다(gitlink 는 뺀다).
-// 옮김 제안이 덮는 이름은 그 건의 Also 로 간다. UTF-8 이 아닌 이름(Lossy)은 **정체성 비교 전에** 미확인 한 건으로 모은다 - 치환값은
-// 표시용이라 기준 · 정의 · fork 의 실제 `\uFFFD` 이름과 같아 보여도 같은 이름의 증거가 아니다.
+// 옮김 제안이 덮는 이름은 그 건의 Also 로 간다. 정체성 증거가 못 되는 이름(unsureName - UTF-8 이 아니거나 치환 문자를 담은 이름)은
+// **정체성 비교 전에** 미확인 한 건으로 모은다 - 치환값은 표시용이라 기준 · 정의 · fork 의 실제 `\uFFFD` 이름과 같아 보여도 같은 이름의
+// 증거가 아니고, 거꾸로 깨진 이름을 승인한 기준(ack 는 치환값을 그대로 남긴다)이 나중에 생긴 실제 `\uFFFD` 이름을 가리지도 못한다.
 func (j *driftJudge) newTops(share string, tree model.TreeFacts, had func(string) bool, afterLanding bool) {
 	var lossy []string
 	for _, t := range tree.Top {
 		if t.Gitlink {
 			continue
 		}
-		if t.Lossy {
+		if unsureName(t) {
 			lossy = append(lossy, t.Name)
 			continue
 		}
@@ -706,9 +707,15 @@ func moveReason(moves [][2]string) string {
 	return strings.Join(parts, " · ") + more(len(moves)-len(parts))
 }
 
-// topHas 는 나무 최상위에 이름 n 이 있나다(gitlink 포함). 치환값 이름(Lossy)은 n 과 글이 같아도 같은 이름의 증거가 아니라 안 센다.
+// topHas 는 나무 최상위에 이름 n 이 있나다(gitlink 포함). 정체성 증거가 못 되는 이름(unsureName)은 n 과 글이 같아도 안 센다.
 func topHas(f model.TreeFacts, n string) bool {
-	return slices.ContainsFunc(f.Top, func(t model.TreeName) bool { return !t.Lossy && t.Name == n })
+	return slices.ContainsFunc(f.Top, func(t model.TreeName) bool { return !unsureName(t) && t.Name == n })
+}
+
+// unsureName 은 최상위 이름 t 가 정체성(기준 · 정의 · fork · 끝과 같은 이름인가)의 증거가 못 되는가다: UTF-8 이 아니어서 치환했거나
+// (Lossy), 글에 치환 문자 U+FFFD 를 담았다. 후자는 실제 이름이어도 ack 기준 · 다른 쪽에 남은 치환값과 글로 구별되지 않는다.
+func unsureName(t model.TreeName) bool {
+	return t.Lossy || strings.ContainsRune(t.Name, utf8.RuneError)
 }
 
 func sortedCopy(s []string) []string {

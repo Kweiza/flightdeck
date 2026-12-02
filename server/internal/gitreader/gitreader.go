@@ -195,6 +195,8 @@ func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...strin
 
 	start := time.Now()
 	runErr := cmd.Run()
+	// 직접 자식이 스스로 끝나도 손자가 남을 수 있다 - 돌아온 뒤 그룹을 늘 한 번 거둔다(proc_unix.go).
+	reapGroup(cmd)
 	elapsed := time.Since(start)
 	if runErr == nil && !out.over && !errw.over {
 		return out.buf.Bytes(), errw.buf.Bytes(), nil

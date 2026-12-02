@@ -474,6 +474,17 @@ func TestRenamedPathsMarksAmbiguousMovesAndKeepsGitlinkDeletions(t *testing.T) {
 		t.Fatalf("하나뿐인 목적지: %+v %v", got, err)
 	}
 
+	// 원본을 조금 고친 같은 새 내용이 두 목적지에 생기면 git 은 하나를 유사도로 고른다 - 다른 후보는 옛 OID 와 blob 이 달라 목적지 셈에
+	// 안 잡히므로, 유사도 옮김(R100 아래)은 그 자체로 모호하다.
+	edited := body + "덧붙인 줄\n"
+	oids = fastImport(t, repo,
+		map[string]string{"old/a": body, "keep": "k\n"},
+		map[string]string{"x/a": edited, "y/a": edited, "keep": "k\n"},
+	)
+	if got, err = New(repo).RenamedPaths(ctxT(t), oids[0], oids[1]); err != nil || len(got.Pairs) != 1 || !got.Pairs[0].Ambiguous {
+		t.Fatalf("조금 고친 같은 새 내용 둘: %+v %v - 모호해야 한다", got, err)
+	}
+
 	// p/f 를 d/f 로 옮기고 서브모듈 자리 sub 는 지웠다.
 	f := blobOf(t, repo, body)
 	sub := gitStdin(t, repo, treeLine("100644", "blob", f, "f"), "mktree", "-z")

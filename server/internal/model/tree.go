@@ -96,8 +96,8 @@ type Rename struct {
 	// Lossy 는 From · To 가운데 하나라도 원래 바이트가 UTF-8 이 아니었다는 뜻이다. 이런 쌍은 옮김의 증거로 쓰지 않는다 - 다른 이름
 	// 둘이 같은 치환값이 되어 「같은 꼬리」로 읽힐 수 있다.
 	Lossy bool `json:"lossy,omitempty"`
-	// Ambiguous 는 옛 경로의 내용(blob)과 같은 내용의 목적지가 To 말고도 있다는 뜻이다 - git 이 고른 짝은 후보 가운데 하나일 뿐이라
-	// 이런 쌍도 옮김의 증거로 쓰지 않는다(구체 명령을 짓지 않는다).
+	// Ambiguous 는 옛 경로의 내용(blob)과 같은 내용의 목적지가 To 말고도 있거나, 내용이 같은 옮김(R100)이 아니라 유사도로 고른 짝이라는
+	// 뜻이다 - git 이 고른 짝은 후보 가운데 하나일 뿐이라 이런 쌍도 옮김의 증거로 쓰지 않는다(구체 명령을 짓지 않는다).
 	Ambiguous bool `json:"ambiguous,omitempty"`
 }
 

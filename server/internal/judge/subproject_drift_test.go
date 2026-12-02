@@ -482,6 +482,18 @@ func TestSubprojectDriftLossyNamesAreNotIdentity(t *testing.T) {
 		Tip:    TreeObs{Facts: tf([]string{"board"}, map[string]bool{"board": true})},
 		Branch: &BranchObs{Name: "mu-x", Fork: TreeObs{Facts: fork}, Head: TreeObs{Facts: head}}}
 	expectDrift(t, "fork 의 깨진 이름은 HEAD 의 정상 이름의 증거가 아니다", br, "branch new_top warn [web] ⇒ "+ackCmd+" [랜딩 뒤]")
+
+	// 저장된 쪽도 같다: 깨진 이름을 승인한 기준(ack 는 치환값 `x�` 를 그대로 남긴다) 뒤 그것을 실제 `�` 가 든 정상 이름으로 바꿔도, 그
+	// 이름은 기준과 글이 같다는 것만으로 「이미 있던 것」이 아니다 - 조용히 사라지지 않고 미확인이다.
+	acked := baseIn(board, []string{"board"}, map[string]bool{"board": true})
+	acked.Base.Top = []string{"board", "x\uFFFD"}
+	acked.Tip.Facts.Top = append(acked.Tip.Facts.Top, model.TreeName{Name: "x\uFFFD"})
+	expectDrift(t, "깨진 이름 ack 뒤 실제 \\uFFFD 이름", acked, "base top_unknown unknown [x\uFFFD] ?top_lossy")
+	// 브랜치 몫도: fork · 끝에 있던 실제 `�` 이름도 HEAD 의 같은 글 이름의 증거가 아니다.
+	fork = tf([]string{"board", "y\uFFFD"}, map[string]bool{"board": true})
+	br.Branch.Fork = TreeObs{Facts: fork}
+	br.Branch.Head = TreeObs{Facts: tf([]string{"board", "y\uFFFD"}, map[string]bool{"board": true})}
+	expectDrift(t, "fork 의 실제 \\uFFFD 이름", br, "branch top_unknown unknown [y\uFFFD] ?top_lossy")
 }
 
 // 모호한 옮김 짝(같은 내용의 목적지가 둘 이상 - git 이 고른 짝은 후보 하나)은 구체 명령의 증거가 아니다: 경고는 남고 명령은 틀이다.
