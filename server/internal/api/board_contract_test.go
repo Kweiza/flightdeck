@@ -126,11 +126,11 @@ func TestBoardReadsTheseFields(t *testing.T) {
 	link := obj("judgments[].Links[]", list("Links", j["Links"])[0])
 	has("judgments[].Links[]", link, "TargetKind", "TargetID")
 
-	// 상세의 표지(board.py 의 item_card · 화면의 seenTurn): view 의 다섯 칸. 옛 길의 고르기 노트도 고른 보기로 읽힌다.
+	// 상세의 표지(board.py 의 item_card · 화면의 seenTurn): view 의 여섯 칸. 옛 길의 고르기 노트도 고른 보기로 읽히고 그 차례를 닫는다.
 	view := obj("view", detail["view"])
-	has("view", view, "rev", "column", "human_state", "turn", "chosen")
-	if view["chosen"] != "A" || view["turn"] != j["ID"] {
-		t.Fatalf("view = %v: 옛 길의 고르기(제목 · 본문)가 고른 보기 A 와 세대여야 한다", view)
+	has("view", view, "rev", "column", "human_state", "turn", "acted", "chosen")
+	if view["chosen"] != "A" || view["acted"] != true {
+		t.Fatalf("view = %v: 옛 길의 고르기(제목 · 본문)가 고른 보기 A 이고 이 차례를 닫아야 한다", view)
 	}
 	// 사람 동작(board.py 의 act_server): 응답의 unchanged · view, 낡은 표지 409 의 error.code · message · current.
 	acted := e.okBody(t, e.write(http.MethodPost, "/api/v1/items/bd-open/act", map[string]any{
@@ -143,7 +143,7 @@ func TestBoardReadsTheseFields(t *testing.T) {
 	}
 	er := errorOf(t, stale)
 	has("act 409 error", er, "code", "message", "current")
-	has("act 409 current", obj("current", er["current"]), "rev", "column", "human_state", "turn", "chosen")
+	has("act 409 current", obj("current", er["current"]), "rev", "column", "human_state", "turn", "acted", "chosen")
 
 	found := e.okBody(t, e.do(http.MethodGet, "/api/v1/judgments?q=fdboard&limit=200&project="+testProject, nil), "judgments?q")
 	if len(list("judgments?q", found["judgments"])) == 0 {

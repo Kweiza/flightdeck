@@ -19,19 +19,21 @@ import (
 // 인가 · 차례)과 쓰기(꼬리표 · 노트)가 같은 쓰기 잠금 안이고, 거절은 모두 쓰기 앞이라 원장 변화가 0 이다(점검표 2).
 //
 // ★ 기대값: 화면은 상세(show 의 view) · 목록(board 의 open_marks)을 **한 스냅숏**으로 읽은 표지를 그대로 돌려보낸다. 서버는 같은
-// 함수(board.ViewOf)로 잠금 아래에서 다시 재 맞댄다 - 개정 번호(본문 · 보기), 열(꼬리표 · 선점), 차례 세대(board.Turn - 그사이의
-// 고르기 · 했어 · 옮기기). 세대는 원장의 사람 동작 노트에서 파생한다(스키마 칸 없음) - 사람 동작 밖에서 바뀐 차례(조정자 · CLI 의
-// 꼬리표)는 세대를 안 바꾸고 사람 상태 대조(not_human_turn)가 남는다.
+// 함수(board.ViewOf)로 잠금 아래에서 다시 재 맞댄다 - 개정 번호(본문 · 보기), 열(꼬리표 · 선점), 차례 세대, 사람 상태. 세대는
+// 사람 차례에 **들어간** 기록이다(store 의 EventItemHumanTurn - 어느 길의 꼬리표 쓰기든 그 Tx 안에 남는다). 마지막 사람 동작 노트로
+// 세대를 삼으면 다시 묻기(fd label 로 human → human-done → human)와 반쯤 쓴 옛 길(노트만 쓰고 꼬리표에서 실패)을 못 가른다. 「이
+// 차례의 고르기 · 했어가 이미 남았나」는 그 진입 뒤의 사람 동작 기록(EventItemHumanAct - 노트와 같은 Tx)으로 따로 잰다.
 
-// HumanActInput 은 사람 동작 하나다. Expected* 는 화면이 본 표지(board.View)이고, nil 은 「안 보냈다」다(빈 세대 ""는 보낸 값이다).
+// HumanActInput 은 사람 동작 하나다. Expected* 는 화면이 본 표지(board.View)이고, nil 은 「안 보냈다」다(세대 0 · 빈 사람 상태는 보낸 값이다).
 type HumanActInput struct {
 	Project string
 	ItemID  string
 	Action  string // board.ActChoose · ActDone · ActMove · ActNote
 
-	ExpectedRev    *int64
-	ExpectedColumn *string
-	ExpectedTurn   *string
+	ExpectedRev        *int64
+	ExpectedColumn     *string
+	ExpectedTurn       *int64
+	ExpectedHumanState *string
 
 	Choice string // choose: 본문의 선택 보기 하나
 	To     string // move: 옮길 열(board.ColumnWaiting · ColumnHuman · ColumnRunning)
@@ -72,7 +74,7 @@ type HumanActConflictError struct {
 
 func (e *HumanActConflictError) Error() string { return "사람 동작 거절: " + e.Reason }
 
-// 사람 동작의 거절 코드다. 낡은 표지(Stale*)는 화면이 다시 읽으면 풀리는 거절이라 멱등 기록에 남기지 않는다(api 의 KeepIdemResponse).
+// 사람 동작의 거절 코드다. 지금 표지(current)를 싣는 409(HumanActCurrentCodes)는 멱등 기록에 남기지 않는다(api 의 KeepIdemResponse).
 const (
 	CodeExpectedMissing   = "expected_missing"
 	CodeBadAction         = "bad_action"
@@ -86,24 +88,36 @@ const (
 	CodeTurnChanged       = "turn_changed"
 	CodeAlreadyChosen     = "already_chosen"
 	CodeNotHumanTurn      = "not_human_turn"
+	CodeHumanStateChanged = "human_state_mismatch"
 )
 
-// StaleHumanActCodes 는 낡은 표지의 409 코드다 - 지금 표지(current)를 실어 내고, 같은 키의 재시도가 옛 거절을 재생하지 않게 멱등
-// 기록에 남기지 않는다.
-var StaleHumanActCodes = []string{CodeRevMismatch, CodeColumnMismatch, CodeTurnChanged, CodeAlreadyChosen, CodeNotHumanTurn}
+// HumanActCurrentCodes 는 지금 표지(current)를 싣는 409 의 코드다 - 낡은 표지 넷 · 이미 끝난 차례 · 사람 차례 아님 · 닫힘. 멱등 기록에
+// 남기지 않는다(api 의 KeepIdemResponse): 남기면 (1) 다시 묻기처럼 그 요청 밖의 동작으로 선 같은 요청이 옛 거절을 재생하고, (2) 재생은
+// 2xx 가 아니면 카드 인가를 다시 재지 않으므로 그 사이 강등된 주체가 같은 키로 옛 current(고른 보기 · 세대)를 받는다. current 를 싣는
+// 거절은 모두 humanActConflict 하나로 만들고, 그 함수가 이 목록 밖의 코드를 거절한다(시험이 잰다).
+var HumanActCurrentCodes = []string{CodeRevMismatch, CodeColumnMismatch, CodeTurnChanged, CodeHumanStateChanged, CodeAlreadyChosen,
+	CodeNotHumanTurn, CodeItemClosed}
 
 const staleGuidance = "화면이 본 뒤에 카드가 바뀌었다 - 상세를 다시 읽고 다시 골라라."
+
+// normalized 는 요청 칸의 앞뒤 공백을 걷은 것이다. 순수 함수다. 처음 처리(HumanAct)와 멱등 재생의 재인가(AuthorizeHumanAct)가 같은
+// 함수로 같은 동작 이름을 읽는다 - 한쪽만 다듬으면 「 choose 」로 성공한 요청이 같은 키 재시도에서 모르는 동작(403)이 된다.
+func (in HumanActInput) normalized() HumanActInput {
+	in.Project, in.ItemID, in.Action = strings.TrimSpace(in.Project), strings.TrimSpace(in.ItemID), strings.TrimSpace(in.Action)
+	in.Choice, in.To = strings.TrimSpace(in.Choice), strings.TrimSpace(in.To)
+	return in
+}
 
 // checkHumanActInput 은 원장을 읽기 전에 잴 수 있는 요청 꼴이다. 순수 함수다.
 func checkHumanActInput(in HumanActInput) error {
 	switch in.Action {
 	case board.ActChoose, board.ActDone:
-		if in.ExpectedRev == nil || in.ExpectedColumn == nil || in.ExpectedTurn == nil {
+		if in.ExpectedRev == nil || in.ExpectedColumn == nil || in.ExpectedTurn == nil || in.ExpectedHumanState == nil {
 			return &HumanActBadRequestError{Code: CodeExpectedMissing,
-				Reason:   "고르기 · 했어는 화면이 본 표지(expected_rev · expected_column · expected_turn)를 함께 보낸다",
-				Guidance: "상세(GET /api/v1/items/{id})의 view 를 그대로 실어라."}
+				Reason:   "고르기 · 했어는 화면이 본 표지(expected_rev · expected_column · expected_turn · expected_human_state)를 함께 보낸다",
+				Guidance: "상세(GET /api/v1/items/{id})의 view 를 그대로 실어라 - 화면이 옛 판이면 새로 고친 뒤 다시 하라."}
 		}
-		if in.Action == board.ActChoose && strings.TrimSpace(in.Choice) == "" {
+		if in.Action == board.ActChoose && in.Choice == "" {
 			return &HumanActBadRequestError{Code: CodeBadChoice, Reason: "고를 보기가 비었다",
 				Guidance: "본문의 `선택:` 줄 보기 하나를 choice 에 실어라."}
 		}
@@ -111,7 +125,7 @@ func checkHumanActInput(in HumanActInput) error {
 		if in.ExpectedRev == nil || in.ExpectedColumn == nil {
 			return &HumanActBadRequestError{Code: CodeExpectedMissing,
 				Reason:   "옮기기는 화면이 본 표지(expected_rev · expected_column)를 함께 보낸다",
-				Guidance: "목록(board 의 open_marks)이나 상세의 view 를 그대로 실어라."}
+				Guidance: "목록(board 의 open_marks)이나 상세의 view 를 그대로 실어라 - 화면이 옛 판이면 새로 고친 뒤 다시 하라."}
 		}
 		if in.To == board.ColumnDone {
 			return &HumanActConflictError{Code: CodeDoneByCoordinator,
@@ -133,17 +147,24 @@ func checkHumanActInput(in HumanActInput) error {
 	return nil
 }
 
+// humanActConflict 는 지금 표지 now 를 싣는 409 다. current 를 싣는 거절은 모두 이 함수로 만든다 - 코드가 HumanActCurrentCodes 밖이면
+// 패닉한다(그 목록이 멱등 저장 제외의 근거라, 목록에 없는 코드로 current 를 실으면 재생이 재인가 없이 상태를 낸다).
+func humanActConflict(code, reason, guidance string, now board.View) *HumanActConflictError {
+	if !slices.Contains(HumanActCurrentCodes, code) {
+		panic(fmt.Sprintf("current 를 싣는 409 의 코드 %q 가 HumanActCurrentCodes 에 없다", code))
+	}
+	return &HumanActConflictError{Code: code, Reason: reason, Guidance: guidance, Current: &now}
+}
+
 // judgeHumanAct 는 잠금 아래에서 다시 읽은 지금 표지 now 와 화면이 본 표지(in.Expected*)를 맞댄다. 순수 함수다. 대조 순서는 개정
-// 번호(본문 · 보기) → 열(꼬리표 · 선점) → 차례 세대 → 사람 상태다. last 는 지금 세대의 노트(없으면 nil)다 - 세대가 바뀐 까닭이
-// 먼저 온 고르기면 already_chosen(이긴 보기는 current.chosen)이다.
-func judgeHumanAct(in HumanActInput, now board.View, last *model.Judgment) error {
+// 번호(본문 · 보기) → 열(꼬리표 · 선점) → 차례 세대(사람 차례에 다시 들어감) → 이 세대에 이미 남은 고르기 · 했어(acted) → 사람
+// 상태(본 값과 지금 값) → 사람 차례(todo)다. acted 는 이 세대의 가장 늦은 사람 동작 이름이다(model.HumanTurn.Acted) - 고르기면
+// already_chosen(이긴 보기는 current.chosen), 했어면 turn_changed 다.
+func judgeHumanAct(in HumanActInput, now board.View, acted string) error {
 	if in.Action == board.ActNote {
 		return nil
 	}
-	conflict := func(code, reason string) error {
-		cur := now
-		return &HumanActConflictError{Code: code, Reason: reason, Guidance: staleGuidance, Current: &cur}
-	}
+	conflict := func(code, reason string) error { return humanActConflict(code, reason, staleGuidance, now) }
 	if *in.ExpectedRev != now.Rev {
 		return conflict(CodeRevMismatch, fmt.Sprintf("카드 본문이 고쳐졌다(본 개정 %d, 지금 %d)", *in.ExpectedRev, now.Rev))
 	}
@@ -154,10 +175,18 @@ func judgeHumanAct(in HumanActInput, now board.View, last *model.Judgment) error
 		return nil
 	}
 	if *in.ExpectedTurn != now.Turn {
-		if in.Action == board.ActChoose && last != nil && board.HumanNoteAct(*last) == board.ActChoose {
-			return conflict(CodeAlreadyChosen, "그사이 다른 사람이 먼저 골랐다")
-		}
-		return conflict(CodeTurnChanged, "그사이 이 카드의 사람 차례가 바뀌었다")
+		return conflict(CodeTurnChanged, "그사이 이 카드가 사람 차례에 다시 들어갔다(다시 묻기 · 옮기기)")
+	}
+	switch acted {
+	case "":
+	case board.ActChoose:
+		return conflict(CodeAlreadyChosen, "이 차례에 이미 고른 보기가 있다")
+	default:
+		return conflict(CodeTurnChanged, "이 차례는 이미 「했어」로 끝났다")
+	}
+	if *in.ExpectedHumanState != now.HumanState {
+		return conflict(CodeHumanStateChanged, fmt.Sprintf("카드의 사람 상태가 바뀌었다(본 상태 %q, 지금 %q)",
+			clip(*in.ExpectedHumanState, 16), now.HumanState))
 	}
 	if now.HumanState != board.HumanTodo {
 		return conflict(CodeNotHumanTurn, "사람 차례(status:human) 카드가 아니다")
@@ -179,21 +208,26 @@ func humanActNote(in HumanActInput) (title, body string) {
 	return board.NoteTitle(board.CommentTitle), strings.TrimSpace(in.Text)
 }
 
-// humanActView 는 이 Tx 에서 읽은 항목의 지금 표지와 지금 세대의 노트다(ItemSnapshot 과 같은 축 · 같은 함수).
-func humanActView(t *store.Tx, it model.Item) (board.View, []model.Judgment, error) {
+// humanActView 는 이 Tx 에서 읽은 항목의 지금 표지와 그 세대다(ItemSnapshot 과 같은 축 · 같은 함수). 판단은 고른 보기를 재는 데
+// 필요한 노트(세션 없는 고르기 제목의 노트)만 읽는다 - 링크 · 다른 판단은 안 읽는다.
+func humanActView(t *store.Tx, it model.Item) (board.View, model.HumanTurn, error) {
 	rev, err := t.ItemRev(it.Project, it.ID)
 	if err != nil {
-		return board.View{}, nil, err
+		return board.View{}, model.HumanTurn{}, err
 	}
 	claimed, err := t.Claimed(it.Project, it.ID)
 	if err != nil {
-		return board.View{}, nil, err
+		return board.View{}, model.HumanTurn{}, err
 	}
-	js, err := t.JudgmentsForItem(it.Project, it.ID)
+	turn, err := t.HumanTurn(it.Project, it.ID)
 	if err != nil {
-		return board.View{}, nil, err
+		return board.View{}, model.HumanTurn{}, err
 	}
-	return board.ViewOf(it, claimed, rev, js), js, nil
+	js, err := t.SessionlessItemNotes(it.Project, it.ID, board.NoteTitle(board.ChoicePrefix))
+	if err != nil {
+		return board.View{}, model.HumanTurn{}, err
+	}
+	return board.ViewOf(it, claimed, rev, turn, js), turn, nil
 }
 
 // HumanAct 는 사람 동작 하나를 한 쓰기 Tx 에서 한다. 순서(모두 같은 잠금 아래, 거절은 쓰기 앞):
@@ -201,11 +235,11 @@ func humanActView(t *store.Tx, it model.Item) (board.View, []model.Judgment, err
 //  1. 요청 꼴(checkHumanActInput) - 잠금 밖, 원장을 안 읽는다.
 //  2. 지금 주체(RequireActor) · 항목(없으면 404) · 인가(authorizeHumanAct - 지금 주체 · 지금 담당자, 403).
 //  3. 닫힘(상태 동작 셋만 409 item_closed - 댓글은 닫힌 카드에도 남는다) · 표지 대조(judgeHumanAct) · 보기(본문의 선택 줄).
-//  4. 꼬리표(planLabelWrite - 이름 · 배타 · 담당자 기본값, add · label 과 같은 길) · 노트(addNoteTx, 세션 없음).
+//  4. 꼬리표(planLabelWrite - 이름 · 배타 · 담당자 기본값, add · label 과 같은 길) · 노트(addNoteTx, 세션 없음 - 고르기 · 했어면
+//     사람 동작 기록도 같은 Tx 에 남는다).
 //  5. 같은 Tx 에서 다시 읽은 항목 · 표지를 낸다.
 func (s *Service) HumanAct(ctx context.Context, in HumanActInput) (HumanActResult, error) {
-	in.Project, in.ItemID, in.Action = strings.TrimSpace(in.Project), strings.TrimSpace(in.ItemID), strings.TrimSpace(in.Action)
-	in.Choice, in.To = strings.TrimSpace(in.Choice), strings.TrimSpace(in.To)
+	in = in.normalized()
 	if in.Project == "" || in.ItemID == "" {
 		return HumanActResult{}, &RefusedError{What: "act", Reason: "프로젝트나 항목 id 가 비었다",
 			Guidance: "요청 본문의 project 와 경로의 항목 id 를 채워라."}
@@ -230,16 +264,16 @@ func (s *Service) HumanAct(ctx context.Context, in HumanActInput) (HumanActResul
 		if err := authorizeHumanAct(now, owner, cur.Assignee, in.Action); err != nil {
 			return err
 		}
-		view, js, err := humanActView(t, cur)
+		view, turn, err := humanActView(t, cur)
 		if err != nil {
 			return err
 		}
 		if in.Action != board.ActNote && (cur.State == model.ItemDone || cur.State == model.ItemDropped) {
-			return &HumanActConflictError{Code: CodeItemClosed, Current: &view,
-				Reason:   fmt.Sprintf("항목 %s 는 이미 %s 다 - 닫힌 카드의 차례 · 열은 안 바꾼다", clip(in.ItemID, 64), cur.State),
-				Guidance: "남길 것이 있으면 댓글을 달아라 - 댓글은 닫힌 카드에도 남는다."}
+			return humanActConflict(CodeItemClosed,
+				fmt.Sprintf("항목 %s 는 이미 %s 다 - 닫힌 카드의 차례 · 열은 안 바꾼다", clip(in.ItemID, 64), cur.State),
+				"남길 것이 있으면 댓글을 달아라 - 댓글은 닫힌 카드에도 남는다.", view)
 		}
-		if err := judgeHumanAct(in, view, board.TurnNote(js)); err != nil {
+		if err := judgeHumanAct(in, view, turn.Acted); err != nil {
 			return err
 		}
 		if in.Action == board.ActChoose && !slices.Contains(board.DirectivesOf(cur.Body, board.Bases{}).Choices, in.Choice) {

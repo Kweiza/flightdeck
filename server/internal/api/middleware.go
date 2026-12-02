@@ -347,6 +347,7 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 		fp := Fingerprint(r.Method, r.URL.EscapedPath(), body)
 		// 이 라우트가 재기동을 넘겨야 하는가. 판정은 순수 함수가 하고 사유를 함께 낸다.
 		pv := JudgePersistIdempotency(r.Method, r.URL.EscapedPath()) // 마디를 mux 와 같이 이스케이프된 꼴에서 자른다(pathSegments)
+		rule := s.routeRule(r)                                       // 라우트 종류 - 재생의 재인가와 저장 판정이 같은 값을 쓴다
 		entry, replay, m := s.idem.begin(r.Context(), key, fp, pv.Persist)
 		if m != nil && m.Conflict {
 			s.met.incConflict()
@@ -390,7 +391,7 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 				}
 			}
 			// 화면 밖의 관리자 쓰기와 기기 철회도 처음 처리와 같은 인가를 지금 주체로 다시 잰다(replayAuthorized).
-			if !s.replayAuthorized(w, r, d.Principal, body, entry.status, entry.body) {
+			if !s.replayAuthorized(w, r, rule, d.Principal, body, entry.status, entry.body) {
 				return
 			}
 			if sw, ok := ReplaySessionWrite(r.Method, r.URL.Path, body); ok {
@@ -422,7 +423,7 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 			//   그 컨텍스트가 죽는데, 그때 저장을 건너뛰면 **끊는 클라이언트일수록**
 			//   멱등 기억이 안 남는다 — 재시도하는 쪽이 정확히 그 클라이언트다.
 			ct, recorded := RecordedResponse(rec.status, rec.Header(), rec.body.Bytes())
-			s.idem.finish(context.WithoutCancel(r.Context()), key, entry, rec.status, ct, recorded, pv.Persist)
+			s.idem.finish(context.WithoutCancel(r.Context()), key, entry, rule, rec.status, ct, recorded, pv.Persist)
 		}()
 		next.ServeHTTP(rec, r)
 	})

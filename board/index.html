@@ -263,18 +263,28 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     if (!r.ok) throw new Error((body.error && body.error.message) || `HTTP ${r.status}`);
     return body;
   }
+  // unknownResult 는 보낸 동작의 결과를 모르는 오류다: 보드에 닿았는지 모르게 끊겼거나(fetch 실패), 성공 상태의 답을 끝까지 못
+  // 읽었다(본문 해석 실패). 성공으로 치지 않고 카드를 다시 읽는다 - 저장됐는지는 다시 읽은 카드가 말한다.
+  const unknownResult = (why) => { const x = new Error(`결과를 모릅니다(${why})`); x.code = "act_unknown"; x.reread = true; return x; };
   async function post(path, data) {
-    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ project: state.project, ...data }) });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      // 상태 · 코드 · current 를 오류에 싣는다: 409(화면이 본 뒤 카드가 바뀜) · 5xx · 결과 모름(act_unknown)은 상세를 다시 읽는다.
-      const e = body.error || {}, x = new Error(e.message || e.reason || body.message || `HTTP ${r.status}`);
-      x.status = r.status; x.code = e.code || ""; x.current = e.current || null;
-      x.reread = r.status === 409 || r.status >= 500 || !!e.reread;
-      throw x;
+    let r;
+    try {
+      r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project: state.project, ...data }) });
+    } catch (e) { throw unknownResult("보드의 답을 못 받음"); }
+    let body = null;
+    try { body = await r.json(); } catch (e) { body = null; }
+    if (r.ok) {
+      if (!body || typeof body !== "object") throw unknownResult("보드의 답을 끝까지 못 읽음");
+      return body;
     }
-    return body;
+    // 상태 · 코드 · current 를 오류에 싣는다: 409(화면이 본 뒤 카드가 바뀜) · 5xx · 결과 모름(act_unknown) · 화면이 옛 판(expected_missing -
+    // 이 화면이 보내야 할 표지를 모른다)은 상세를 다시 읽는다. 옛 판이면 페이지를 새로 고쳐야 새 표지를 보낸다.
+    const e = (body && body.error) || {}, x = new Error(e.message || e.reason || (body && body.message) || `HTTP ${r.status}`);
+    x.status = r.status; x.code = e.code || ""; x.current = e.current || null;
+    x.reread = r.status === 409 || r.status >= 500 || !!e.reread || x.code === "expected_missing";
+    if (x.code === "expected_missing") x.message += "\n\n이 화면이 옛 판입니다. 페이지를 새로 고친(⌘R · Ctrl+R) 뒤 다시 해 주세요.";
+    throw x;
   }
   // 동작이 거절되거나 결과를 모르면: 목록 · 상세를 다시 읽어 지금 카드를 보인 뒤 까닭을 알린다(다시 할지는 사람이 지금 카드를 보고 정한다).
   async function failed(e, what) {
@@ -283,10 +293,15 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
   }
   // 화면이 본 표지(README 「사람 동작」): 새 flightdeck 은 상세의 view · 목록의 mark 를 그대로 기대값으로 보낸다(클릭 뒤 새로 읽지
   // 않는다). 옛 flightdeck 은 표지가 없다 - 보드가 옛 길로 보낸다.
-  const seenTurn = (v) => v ? { expected_rev: v.rev, expected_column: v.column, expected_turn: v.turn } : {};
+  // 표지는 그 카드를 읽은 프로젝트와 함께 보낸다(from) - 읽은 뒤 프로젝트를 바꿨어도 그 카드의 프로젝트로 간다.
+  const from = (c) => c && c.project ? { project: c.project } : {};
+  const seenTurn = (c) => ({ ...from(c), ...(c.view ? { expected_rev: c.view.rev, expected_column: c.view.column,
+    expected_turn: c.view.turn, expected_human_state: c.view.human_state } : {}) });
   const seenMark = (m) => m ? { expected_rev: m.rev, expected_column: m.column } : {};
-  // 사람 차례(했어 · 고르기)인가: 새 flightdeck 은 view.human_state, 옛 것은 꼬리표. 선점 중인 카드도 사람 차례면 된다.
-  const humanTurn = (c, it) => it.State === "open" && (c.view ? c.view.human_state === "todo" : (c.status_labels || []).includes("status:human"));
+  // 사람 차례(했어 · 고르기)인가: 새 flightdeck 은 view.human_state 이고 이 차례에 아직 아무도 고르기 · 했어를 안 남겼다(view.acted 가
+  // 거짓 - 꼬리표가 아직 사람 차례여도 옛 길이 노트만 남긴 반쪽이면 닫혔다). 옛 것은 꼬리표. 선점 중인 카드도 사람 차례면 된다.
+  const humanTurn = (c, it) => it.State === "open" &&
+    (c.view ? c.view.human_state === "todo" && !c.view.acted : (c.status_labels || []).includes("status:human"));
   function setStatus(text, err) { const s = $("#status"); s.textContent = text; s.classList.toggle("err", !!err); }
   // 동작 뒤 세션 알림 결과(응답의 notify, README 「세션에 알림」). 못 보냈으면 확인 팝업: 동작은 저장됐고 세션이 다음에 inbox 로 읽는다.
   function toldStatus(r, okText, also) {
@@ -397,8 +412,12 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
 
   async function load(force) {
     if (!state.project) return;
+    const project = state.project;
     try {
-      const b = await getJSON(`/api/board?project=${encodeURIComponent(state.project)}&done=${state.done}`);
+      const b = await getJSON(`/api/board?project=${encodeURIComponent(project)}&done=${state.done}`);
+      // 읽는 사이 프로젝트를 바꿨으면(또는 다른 프로젝트의 답이면) 버린다 - 남의 프로젝트 카드 · 표지를 이 프로젝트 열에 그리지 않는다.
+      if (state.project !== project || (b.project && b.project !== project)) return;
+      b.cards = (b.cards || []).map((c) => ({ ...c, project }));  // 카드마다 읽은 프로젝트를 단다(옮기기 · 동작이 그것으로 보낸다)
       const sig = JSON.stringify([b.cards, b.counts]);
       setStatus(`새로 읽음 ${fmt(new Date().toISOString())}`);
       try { showUnread(b.unread); } catch (e) { console.warn("unread", e); }  // 경고는 덤: 카드 그리기를 막지 않는다
@@ -418,14 +437,15 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     sec.addEventListener("drop", (e) => {
       e.preventDefault(); sec.classList.remove("drop"); state.dragging = false;
       const id = e.dataTransfer.getData("text/plain"), c = state.cards.find((x) => x.id === id);
-      if (c && c.column !== sec.dataset.col) moveTo(id, sec.dataset.col, c.mark);
+      if (c && c.column !== sec.dataset.col) moveTo(id, sec.dataset.col, c.mark, c.project);
     });
   });
 
-  async function moveTo(id, to, mark) {
+  // project 는 그 카드 · 표지를 읽은 프로젝트다(표지는 그 프로젝트의 것이다).
+  async function moveTo(id, to, mark, project) {
     if (to === "done") return popup("끝남으로는 옮기지 않아요. 닫기는 조정자가 커밋과 함께 합니다. 끝났다면 「했어」나 댓글을 남겨 주세요.");
     try {
-      const r = await post("/api/move", { id, to, ...seenMark(mark) });
+      const r = await post("/api/move", { id, to, ...seenMark(mark), ...from({ project }) });
       const c = state.cards.find((x) => x.id === id);
       await load(true);
       if (state.open === id) openDetail(id);
@@ -482,14 +502,16 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     if (humanTurn(c, it)) {
       (c.owner || []).forEach((t) => out.push(el("div", "todo", t)));
       const done = el("button", "primary", "했어");
-      done.onclick = () => act("/api/done", { id: it.ID, ...seenTurn(c.view) }, "했어 남김");
+      done.onclick = () => act("/api/done", { id: it.ID, ...seenTurn(c) }, "했어 남김");
       const row = el("div", "row"); row.append(done);
       out.push(row);
-    } else if (labels.includes("status:human-done")) out.push(el("div", "back-note", "사람이 했음, 조정자 확인 대기"));
+    } else if (labels.includes("status:human-done") || (c.view && c.view.acted && it.State === "open")) {
+      out.push(el("div", "back-note", "사람이 했음, 조정자 확인 대기"));
+    }
     else if (labels.includes("status:human-ask")) out.push(el("div", "back-note", "사람이 조정자에게 맡긴 일"));
     if ((c.choices || []).length && it.State === "open" && !c.decision) {
       const row = el("div", "row");
-      c.choices.forEach((ch) => { const b = el("button", "choice", ch); b.disabled = !!c.view && !humanTurn(c, it); b.onclick = () => act("/api/choose", { id: it.ID, choice: ch, ...seenTurn(c.view) }, "선택 남김"); row.append(b); });
+      c.choices.forEach((ch) => { const b = el("button", "choice", ch); b.disabled = !!c.view && !humanTurn(c, it); b.onclick = () => act("/api/choose", { id: it.ID, choice: ch, ...seenTurn(c) }, "선택 남김"); row.append(b); });
       out.push(section("고르기", row));
     }
     return out;
@@ -527,7 +549,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
           const cf = el("div", "confirm"), ok = el("button", "primary small", "고르기 확정"), no = el("button", "small", "그만두기");
           cf.append(el("span", null, `「${o.name}」로 고를까요? 조정자에게 바로 넘어갑니다.`), ok, no);
           no.onclick = () => cf.remove();
-          ok.onclick = async () => { ok.disabled = no.disabled = true; await act("/api/choose", { id: it.ID, choice: o.choice, ...seenTurn(c.view) }, "선택 남김"); };
+          ok.onclick = async () => { ok.disabled = no.disabled = true; await act("/api/choose", { id: it.ID, choice: o.choice, ...seenTurn(c) }, "선택 남김"); };
           card.append(cf);
         };
         card.append(b);
@@ -558,7 +580,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     if (it.State !== "open") return null;
     const sel = el("select"); sel.setAttribute("aria-label", "상태 옮기기");
     COLS.forEach((k) => { const o = el("option", null, COL_NAME[k]); o.value = k; o.selected = k === c.column; sel.append(o); });
-    sel.onchange = () => { const to = sel.value; sel.value = c.column; if (to !== c.column) moveTo(it.ID, to, c.view || c.mark); };
+    sel.onchange = () => { const to = sel.value; sel.value = c.column; if (to !== c.column) moveTo(it.ID, to, c.view || c.mark, c.project); };
     const row = el("div", "row"); row.append(el("span", null, "상태"), sel);
     return row;
   }
@@ -608,10 +630,10 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     return out;
   }
 
-  function commentForm(it) {
+  function commentForm(it, c) {
     const ta = el("textarea"); ta.placeholder = "조정자에게 남길 말"; ta.rows = 3;
     const b = el("button", "primary", "댓글 남기기");
-    b.onclick = async () => { const text = ta.value.trim(); if (!text) return; b.disabled = true; await act("/api/note", { id: it.ID, text }, "댓글 남김"); b.disabled = false; };
+    b.onclick = async () => { const text = ta.value.trim(); if (!text) return; b.disabled = true; await act("/api/note", { id: it.ID, text, ...from(c) }, "댓글 남김"); b.disabled = false; };
     submitOnModEnter(ta, b);
     ta.placeholder += " (⌘/Ctrl+Enter 로 남기기)";
     const row = el("div", "row"); row.style.marginTop = "6px"; row.append(b);
@@ -636,13 +658,13 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     state.open = id;
     document.querySelectorAll(".card.sel").forEach((x) => x.classList.toggle("sel", x.dataset.id === id));
     document.querySelectorAll(`.card[data-id="${CSS.escape(id)}"]`).forEach((x) => x.classList.add("sel"));
-    const panel = $("#panel"), body = $("#p-body"), keep = body.scrollTop;
+    const panel = $("#panel"), body = $("#p-body"), keep = body.scrollTop, project = state.project;
     panel.hidden = false;
     if (first) { $("#p-title").textContent = (state.cards.find((c) => c.id === id) || {}).title || id; body.replaceChildren(el("div", "empty", "읽는 중")); body.scrollTop = 0; }
     try {
-      const d = await getJSON(`/api/item?project=${encodeURIComponent(state.project)}&id=${encodeURIComponent(id)}`);
-      if (state.open !== id) return;
-      const it = d.item || {}, c = { ...(state.cards.find((x) => x.id === id) || {}), ...d.card, view: d.view || null };
+      const d = await getJSON(`/api/item?project=${encodeURIComponent(project)}&id=${encodeURIComponent(id)}`);
+      if (state.open !== id || state.project !== project) return;  // 읽는 사이 다른 카드 · 프로젝트로 옮겼다
+      const it = d.item || {}, c = { ...(state.cards.find((x) => x.id === id) || {}), ...d.card, view: d.view || null, project };
       if (!d.view && !state.cards.find((x) => x.id === id)) c.column = it.State === "open" ? "waiting" : "done";  // 새 fd 는 view 의 열
       $("#p-title").textContent = it.Title || id;
       const head = el("div", "meta");
@@ -659,7 +681,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
       else parts.push(section("본문", el("pre", null, it.Body || "")));
       if (it.CloseReason) parts.push(section("닫은 까닭", el("pre", null, it.CloseReason)));
       if ((it.Paths || []).length) parts.push(section("경로", el("pre", "key", it.Paths.join("\n"))));
-      parts.push(commentForm(it));
+      parts.push(commentForm(it, c));
       const js = (d.judgments || []).slice().sort((a, b) => String(b.At).localeCompare(String(a.At)));
       const notes = js.map((j) => {
         const own = String(j.Title || "").startsWith(MARK);

@@ -132,7 +132,7 @@ func TestNoAssigneeAccountIsNotReplayed(t *testing.T) {
 		keep   bool
 	}{{409, "no_assignee_account", false}, {409, "assignee_disabled", false}, {409, "item_closed", true},
 		{200, "no_assignee_account", true}, {400, "", true}} {
-		if KeepIdemResponse(c.status, c.code) != c.keep {
+		if KeepIdemResponse(replayAsIs, c.status, c.code) != c.keep {
 			t.Errorf("KeepIdemResponse(%d, %q) = %v", c.status, c.code, !c.keep)
 		}
 	}

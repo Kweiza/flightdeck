@@ -267,6 +267,20 @@ type Item struct {
 	DispatchedBy string
 }
 
+// HumanTurn 은 항목 하나의 사람 차례 세대다(store 가 원장의 진입 · 사람 동작 기록에서 파생한다 - store 의 humanturn.go).
+type HumanTurn struct {
+	// Turn 은 가장 늦은 사람 차례 진입 기록의 id 다. 한 번도 안 들어갔으면(또는 그 기록 이전에 들어갔으면) 0 이다. 사람 차례에 다시
+	// 들어갈 때마다 커진다 - 했어 뒤 다시 묻기처럼 꼬리표 · 본문 · 노트가 모두 원래대로여도 갈린다.
+	Turn int64
+	// Acted 는 그 진입 뒤에 남은 가장 늦은 사람 동작 기록의 동작 이름이다(고르기 choose · 했어 done, 이름을 못 읽은 기록은
+	// HumanActCarried), 없으면 빈 글. 비지 않으면 이 차례의 고르기 · 했어가 이미 남았다(옛 보드가 노트만 쓰고 꼬리표에서 실패한
+	// 반쪽도 여기 걸린다).
+	Acted string
+}
+
+// HumanActCarried 는 이름을 모르는 사람 동작 기록의 동작 이름이다(옮긴 카드가 옛 프로젝트의 기록을 이을 때 그 이름을 못 읽은 경우).
+const HumanActCarried = "carried"
+
 // ItemRevision 은 항목 본문의 개정 이력 한 행이다(증분 016, 추가 전용).
 //
 // ★ 여기 든 Title·Body·Paths 는 **고치기 직전의 값**이지 새 값이 아니다

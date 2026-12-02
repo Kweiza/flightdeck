@@ -258,45 +258,77 @@ transaction**, so one never lands without the other, and when two screens choose
 titles and bodies and the resulting labels match the table above (the server writes `status:human-done` directly).
 
     {"project": "...", "action": "choose|done|move|note",
-     "expected_rev": 3, "expected_column": "owner", "expected_turn": "<judgment id or empty>",
+     "expected_rev": 3, "expected_column": "owner", "expected_turn": 41, "expected_human_state": "todo",
      "choice": "A", "to": "waiting|owner|running", "text": "comment"}
 
-- **The screen sends back what it saw.** The detail's `view` (`GET /api/v1/items/{id}`: rev · column · human_state · turn · chosen) and
-  the list's marks (`open_marks` in `dashboard.json`, rev · column per card) are read from one snapshot of item, revisions, judgments
-  and claims. The board does not re-read after the click - that would send what is there now, not what the person saw. Choose and done
-  need all three (rev · column · turn), move needs two (rev · column), or the answer is 400 `expected_missing`. A comment checks no marks.
-- **Turn generation (turn).** The id of the latest human-action note on the card (choose · done · move; by time, then the larger id).
-  It is derived - no new column, so the schema is unchanged. Comments do not change it, so a comment by someone who is not the assignee
-  never blocks someone else's choice. Choose, done and move notes are recognised by title **and** body (a comment whose body starts with
-  「소유자 선택: …」 is not a choice).
-- **Refusals come before any write.** Under the write lock the server re-reads the current marks and compares rev → column → turn →
-  human state. A 409 carries the current marks in `error.current`; the screen redraws the detail from it and asks the person again.
+- **The screen sends back what it saw.** The detail's `view` (`GET /api/v1/items/{id}`: rev · column · human_state · turn · acted ·
+  chosen) and the list's marks (`open_marks` in `dashboard.json`, rev · column per card) are read from one snapshot of item, revisions,
+  judgments, claims and turn records. The board does not re-read after the click - that would send what is there now, not what the
+  person saw. Choose and done need all four (rev · column · turn · human_state), move needs two (rev · column), or the answer is 400
+  `expected_missing`. A comment checks no marks.
+- **The turn generation (turn) is the record of entering the human turn.** Whenever any label write (fd label · an `/act` move · adding
+  the item · the convention migration) puts `status:human` (or the old spelling `status:owner`) on a card that was not in the human turn,
+  the **same transaction** writes a ledger event `item.human_turn`, and its id is the generation (0 = no record). Asking again, by any
+  path, changes the generation. A write that only respells the label, or touches other labels of a card already in the human turn, is
+  not an entry.
+- **acted says whether a human action already landed in this turn.** The transaction that writes a choose or 「했어」 note also writes
+  `item.human_act` (both the new `/act` path and the old `/judgments` path). If one exists after the entry, the turn is over - even when
+  the label is still `status:human` (the old path wrote the note and then failed on the label), it does not reopen. Comment and move notes
+  change neither the generation nor acted. Choose, done and move notes are recognised by title **and** body (a comment whose body starts
+  with 「소유자 선택: …」 is not a choice). There is no new column, so the schema is unchanged. A human-turn card moved to another project
+  gets a new generation there (marks read before the move go stale), and a turn that was already over stays over. Cards that entered the
+  human turn before this version have no entry record and show generation 0.
+- **Refusals come before any write.** Under the write lock the server re-reads the current marks and compares rev → column → generation →
+  this turn's action → human state → whether it is the human turn. A 409 carries the current marks in `error.current`; the screen redraws
+  the detail from it and asks the person again.
 
 | Code | Meaning |
 | --- | --- |
 | 409 `rev_mismatch` · `column_mismatch` | the body or options were edited after the screen read them / the column changed |
-| 409 `already_chosen` | another screen chose first (`current.chosen` is the winning option) |
-| 409 `turn_changed` | the turn changed in between (done · move · asked again). Also when a choice and a 「했어」 overlap and the 「했어」 lands first |
-| 409 `not_human_turn` | same turn, but the card is not `status:human` |
+| 409 `turn_changed` | the card entered the human turn again in between (asked again · moved), or this turn already ended with 「했어」 |
+| 409 `already_chosen` | this turn already has a choice (written on the new or the old path; `current.chosen` is that option). For choose and done alike |
+| 409 `human_state_mismatch` | same generation, but the human state differs from what the screen saw (the label changed without a note) |
+| 409 `not_human_turn` | the card the screen saw was already not `status:human` |
 | 409 `item_closed` · `done_by_coordinator` | a closed card's turn and column do not change (comments do) / nothing moves to done |
-| 400 `bad_choice` · `bad_column` · `empty` · `bad_action` · `expected_missing` | malformed request |
-| 403 `human_act_forbidden` | choose · done · move only for the admin, the owner account, or the card's current assignee (the `fd assign` rule). Anyone may comment |
+| 400 `bad_choice` · `bad_column` · `empty` · `bad_action` · `expected_missing` | malformed request. `expected_missing` means an old screen - the board tells the person to refresh and re-reads the card |
+
+There are three 403s. All of them come before any write.
+
+| Code | Where | When |
+| --- | --- | --- |
+| `human_act_forbidden` | fd `/act` | an account principal (device token · web session) that is not the card's current assignee, the server owner account or an admin sent choose · done · move (the `fd assign` rule). Anyone may comment |
+| `human_act_forbidden` | fd `/judgments` | the same principal left a human-action note on the old path (`[fdboard] 소유자 선택: …` · `[fdboard] 소유자: 했어`) linked to an item. The shared token and no-auth (transition phase) cannot be told apart and keep the old behaviour |
+| `cross_origin` · `access` | board | a write that did not come from this board's page / the board's access gate (identity · cookie · secret) was not passed |
 
 A claimed `status:human` card can still be chosen on (the claim only shows it as Running; it does not end the human turn - send the column
-the screen saw). Stale-mark 409s are not kept in the idempotency record - after the card is asked again, the same key is judged afresh.
-An idempotent replay is re-authorised against the current principal and the current assignee (an old answer is not replayed after a
+the screen saw).
+
+**Idempotency.** A 409 that carries the current marks (`current`; the table rows from `rev_mismatch` through `item_closed`) is not kept
+in `/act`'s idempotency record - after the card is asked again the same key is judged afresh, and a principal demoted in between does not
+get the old `current` (chosen option · generation) back with the same key. The exclusion is keyed by the (route kind, code) pair - a code
+of the same name on another route is still kept. A kept success is re-authorised against the current principal and the current assignee
+before it is replayed, and its fields are normalised by the same function as the first run (an old answer is not replayed after a
 reassignment).
 
 **Mixed versions.** The board reads `/healthz` before every action.
 
-- `"human_act": true` - one `/act` request. If no answer comes back (connection lost) the result is unknown: the board does not resend
-  on the old path; it answers 502 `act_unknown`, and the screen re-reads the list and detail before telling the person.
-- An old server (`ok: true`, no `human_act` field) - the old two-request path (`/label`, then `/judgments`). That path is frozen as of this version.
-- Anything else (health failure · malformed answer · `human_act` not true) - 502 `fd_health`, and no write request reaches fd.
+- `"ok": true` and `"human_act": true` - one `/act` request. If no answer comes back (connection lost) or the answer is cut off midway
+  (the body cannot be read in full), the result is unknown: the board does not resend on the old path; it answers 502 `act_unknown`, and
+  the screen re-reads the list and detail before telling the person. The screen does the same when its own request to the board fails, or
+  a 2xx body cannot be read as a JSON object - neither counts as success.
+- `"ok": true` with no `human_act` field (an old server) - the old two-request path. Choose writes `/judgments` (the note) first and then
+  `/label`; 「했어」 and move write `/label` first and then `/judgments`. That path is frozen as of this version.
+- Anything else (health failure · malformed answer · `ok` not true even on a 200 · `human_act` not true) - 502 `fd_health`, and no write
+  request reaches fd.
 
-**What is guaranteed.** One choice per card holds among actions written through `/act`. While the old path is open (an old board's
-`/label` · `/judgments`, or a hand-written `[fdboard]` note) **one choice across the whole ledger is not guaranteed** - the old path writes
-without looking at the turn. It closes in the version that retires the old board.
+**List marks are bound to a project.** The screen binds each list or detail answer to the project it started reading, and drops the answer
+if the project changed in between. A move (drag and drop · detail menu) is sent to the project the card came from.
+
+**What is guaranteed.** One choice per turn is held by `/act` - it also sees a choice or 「했어」 that landed earlier on the old path (old-path
+notes write the action record in the same transaction too). The old path itself writes without looking at the turn, so it does not stop
+two old-path choices, or an old-path choice after an `/act` one - **one choice across the whole ledger is guaranteed in the version that
+retires the old path.** The old path's authorisation bypass is closed: a human-action note an account principal writes on the old path goes
+through the same authorisation as `/act` (the 403 table above).
 
 ## Where the coordinator reads: `/api/inbox`
 

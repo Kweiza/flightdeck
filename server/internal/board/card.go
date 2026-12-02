@@ -98,7 +98,11 @@ func Chosen(judgments []model.Judgment, labels []string) string {
 	if canonSet(labels)[judge.StatusHuman] {
 		return ""
 	}
-	pick := LastChoiceNote(judgments)
+	return choiceOf(LastChoiceNote(judgments))
+}
+
+// choiceOf 는 고르기 노트가 고른 보기다(노트가 없으면 빈 글).
+func choiceOf(pick *model.Judgment) string {
 	if pick == nil {
 		return ""
 	}

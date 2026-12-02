@@ -161,6 +161,23 @@ func HasLabel(labels []string, want string) bool {
 	return false
 }
 
+// InHumanTurn 은 꼬리표가 사람 차례(status:human, 옛 철자 status:owner 도)인가다. 순수 함수다. 두 철자를 CanonStatus 한 자리에서 접는다.
+func InHumanTurn(labels []string) bool {
+	for _, l := range labels {
+		if CanonStatus(l) == StatusHuman {
+			return true
+		}
+	}
+	return false
+}
+
+// EntersHumanTurn 은 꼬리표가 before 에서 after 로 바뀌며 사람 차례에 들어가는가다(before 는 아니고 after 는 그렇다). 순수 함수다.
+// 철자만 바꾸는 쓰기(status:owner → status:human)와 이미 사람 차례인 카드의 다른 꼬리표 쓰기는 들어감이 아니다. 차례 세대(store 의
+// EventItemHumanTurn)가 이것으로 선다.
+func EntersHumanTurn(before, after []string) bool {
+	return !InHumanTurn(before) && InHumanTurn(after)
+}
+
 // NeedsAssignee 는 이 꼬리표 · 담당자로 쓰면 V3(사람 차례에는 담당자가 있다)를 깨는가다. 순수 함수다. 새 이름 status:human 만
 // 잰다 - 옛 이름 status:owner 는 쓰기에서 새 이름으로 바뀌므로 원장의 옛 철자는 이관 전의 행이다(스키마 트리거도 새 이름만 잰다).
 func NeedsAssignee(labels []string, assignee string) bool {

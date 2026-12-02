@@ -389,7 +389,7 @@ func TestForbiddenResponsesAreNotReplayed(t *testing.T) {
 		t.Fatalf("403 이 원장 멱등 표에 %d행을 남겼다", after-before)
 	}
 	for status, keep := range map[int]bool{200: true, 201: true, 400: true, 404: true, 409: true, 401: false, 403: false, 500: false, 503: false} {
-		if KeepIdemResponse(status, "") != keep {
+		if KeepIdemResponse(replayAsIs, status, "") != keep {
 			t.Errorf("KeepIdemResponse(%d) = %v", status, !keep)
 		}
 	}

@@ -528,17 +528,29 @@ func (s *server) handleAssignItem(w http.ResponseWriter, r *http.Request) {
 }
 
 // actRequest 는 사람 동작 하나다(POST /api/v1/items/{id}/act, service.HumanAct). 행위자 칸은 없다 - 행위자는 게이트가 실은
-// 주체다. expected_* 는 화면이 본 표지(GET 항목의 view · board 의 open_marks)를 그대로 싣는다 - 포인터라 「안 보냄」과 빈 세대("")를
-// 가른다. 칸반 보드(board/board.py 의 act_server)가 같은 이름으로 보낸다.
+// 주체다. expected_* 는 화면이 본 표지(GET 항목의 view · board 의 open_marks)를 그대로 싣는다 - 포인터라 「안 보냄」과 세대 0 · 빈
+// 사람 상태("")를 가른다. 칸반 보드(board/board.py 의 act_server)가 같은 이름으로 보낸다.
 type actRequest struct {
-	Project        string  `json:"project"`
-	Action         string  `json:"action"`
-	ExpectedRev    *int64  `json:"expected_rev"`
-	ExpectedColumn *string `json:"expected_column"`
-	ExpectedTurn   *string `json:"expected_turn"`
-	Choice         string  `json:"choice" nul:"text"`
-	To             string  `json:"to"`
-	Text           string  `json:"text" nul:"text"`
+	Project            string  `json:"project"`
+	Action             string  `json:"action"`
+	ExpectedRev        *int64  `json:"expected_rev"`
+	ExpectedColumn     *string `json:"expected_column"`
+	ExpectedTurn       *int64  `json:"expected_turn"`
+	ExpectedHumanState *string `json:"expected_human_state"`
+	Choice             string  `json:"choice" nul:"text"`
+	To                 string  `json:"to"`
+	Text               string  `json:"text" nul:"text"`
+}
+
+// input 은 경로의 항목 id 와 이 본문의 사람 동작이다. 처음 처리(handleHumanAct)와 멱등 재생의 재인가(replayAuthorized)가 이 한 함수로
+// 같은 입력을 짓는다 - 칸을 다듬는 것은 서비스의 한 함수다(service.HumanActInput 의 normalized).
+func (req actRequest) input(itemID string) service.HumanActInput {
+	return service.HumanActInput{
+		Project: req.Project, ItemID: itemID, Action: req.Action,
+		ExpectedRev: req.ExpectedRev, ExpectedColumn: req.ExpectedColumn, ExpectedTurn: req.ExpectedTurn,
+		ExpectedHumanState: req.ExpectedHumanState,
+		Choice:             req.Choice, To: req.To, Text: req.Text,
+	}
 }
 
 // itemActPattern 은 사람 동작 라우트다. 멱등 재생의 재판정(ReplayRule)이 같은 글자로 고른다.
@@ -549,11 +561,7 @@ func (s *server) handleHumanAct(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	res, err := s.svc.HumanAct(r.Context(), service.HumanActInput{
-		Project: req.Project, ItemID: r.PathValue("id"), Action: req.Action,
-		ExpectedRev: req.ExpectedRev, ExpectedColumn: req.ExpectedColumn, ExpectedTurn: req.ExpectedTurn,
-		Choice: req.Choice, To: req.To, Text: req.Text,
-	})
+	res, err := s.svc.HumanAct(r.Context(), req.input(r.PathValue("id")))
 	if err != nil {
 		s.fail(w, r, err)
 		return

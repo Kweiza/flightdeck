@@ -113,3 +113,27 @@ func TestWireName(t *testing.T) {
 		}
 	}
 }
+
+// TestEntersHumanTurn 은 사람 차례에 「들어감」이 두 철자를 접어 재고, 철자만 바꾸는 쓰기 · 이미 사람 차례인 카드의 다른 꼬리표 쓰기는
+// 들어감이 아닌지 잰다(차례 세대가 이것으로 선다).
+func TestEntersHumanTurn(t *testing.T) {
+	cases := []struct {
+		name          string
+		before, after []string
+		want          bool
+	}{
+		{"새로 붙음", nil, []string{StatusHuman}, true},
+		{"옛 철자로 붙음", []string{"x"}, []string{"status:owner", "x"}, true},
+		{"공백 섞인 철자", []string{StatusHumanDone}, []string{" status:human "}, true},
+		{"돌려보냄에서 다시 묻기", []string{StatusHumanDone}, []string{StatusHuman}, true},
+		{"철자만 바꿈", []string{"status:owner"}, []string{StatusHuman}, false},
+		{"이미 사람 차례에 다른 꼬리표", []string{StatusHuman}, []string{StatusHuman, "x"}, false},
+		{"빠짐", []string{StatusHuman}, []string{StatusHumanDone}, false},
+		{"사람 차례가 아닌 채", []string{"x"}, []string{StatusRunning}, false},
+	}
+	for _, c := range cases {
+		if got := EntersHumanTurn(c.before, c.after); got != c.want {
+			t.Errorf("%s: EntersHumanTurn(%v, %v) = %v", c.name, c.before, c.after, got)
+		}
+	}
+}

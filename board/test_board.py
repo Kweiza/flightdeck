@@ -3,6 +3,7 @@
 Go 시험(server/cmd/fd/board_py_test.go)이 이것을 돌리고 「OK」 줄을 단언한다.
 """
 import atexit
+import http.client
 import io
 import json
 import importlib
@@ -287,6 +288,52 @@ class Recorder:
 
 class Resp(io.BytesIO):
     status = 200
+
+
+class CutResp(Resp):
+    """상태 줄 뒤 본문을 읽다가 끊기는 응답(IncompleteRead)."""
+
+    def read(self, *a):
+        raise http.client.IncompleteRead(b'{"action": "cho', 40)
+
+
+class Opener:
+    """fd 로 나가는 연결 자리(FD_OPENER)에 끼우는 가짜. open 이 make() 의 값을 돌려주거나 그 예외를 던진다."""
+
+    def __init__(self, make):
+        self.make = make
+
+    def open(self, req, timeout=None):
+        out = self.make()
+        if isinstance(out, BaseException):
+            raise out
+        return out
+
+
+class FdCallCut(unittest.TestCase):
+    """결과 모름: 상태 줄을 받은 뒤 본문이 끊기거나(IncompleteRead) 깨지면 fd_response_cut, 응답 머리에서 끊기면(BadStatusLine 등
+    http.client 의 예외) fd_unreachable 이다 - 어느 쪽도 처리 안 된 예외로 보드 요청을 죽이지 않고, act_server 가 act_unknown 으로 접는다."""
+
+    def call(self, make):
+        keep = B.fd_config, B.FD_OPENER
+        B.fd_config, B.FD_OPENER = (lambda: ("http://127.0.0.1:1", "t")), Opener(make)
+        try:
+            return B.fd_call("POST", "/api/v1/items/c1/act", {"action": "done"})
+        finally:
+            B.fd_config, B.FD_OPENER = keep
+
+    def test_cut_and_broken_bodies(self):
+        for name, make, want in [("본문 끊김", lambda: CutResp(b""), "fd_response_cut"),
+                                 ("깨진 JSON", lambda: Resp(b'{"action": '), "fd_response_cut"),
+                                 ("머리 끊김", lambda: http.client.BadStatusLine("x"), "fd_unreachable"),
+                                 ("연결 끊김", lambda: http.client.RemoteDisconnected("x"), "fd_unreachable")]:
+            with self.subTest(name=name):
+                code, body = self.call(make)
+                self.assertEqual((code, body["error"]["code"]), (502, want))
+                self.assertEqual(B.fd_error_of(code, body), want)
+                self.assertIn(want, B.FD_RESULT_UNKNOWN)
+        code, body = self.call(lambda: Resp(b'{"action": "done"}'))
+        self.assertEqual((code, body), (200, {"action": "done"}))
 
 
 class FdTransport(unittest.TestCase):
@@ -867,7 +914,7 @@ class HumanActRoute(unittest.TestCase):
 
     NEW = (200, {"ok": True, "human_act": True})
     OLD = (200, {"ok": True})
-    SEEN = {"expected_rev": 3, "expected_column": "owner", "expected_turn": "j-01"}
+    SEEN = {"expected_rev": 3, "expected_column": "owner", "expected_turn": 7, "expected_human_state": "todo"}
 
     def setUp(self):
         self.keep = B.fd_get, B.fd_post
@@ -882,7 +929,8 @@ class HumanActRoute(unittest.TestCase):
     def test_route_table(self):
         cases = [
             (self.NEW, "act"),
-            ((200, {"ok": False, "human_act": True}), "act"),  # 새 서버가 답했다 - 거절은 /act 가 그대로 낸다
+            ((200, {"ok": False, "human_act": True}), ""),  # 새 서버가 스스로 아프다고 답했다 - 200 이어도 쓰기 0
+            ((200, {"human_act": True}), ""),  # ok 칸이 없다
             (self.OLD, "legacy"),
             ((200, {"ok": True, "auth_mode": "accounts"}), "legacy"),
             ((200, {"ok": False}), ""),  # 아픈 옛 서버: 옛 두 요청을 걸지 않는다
@@ -941,7 +989,7 @@ class HumanActRoute(unittest.TestCase):
                     self.assertEqual(fd.sent, [("GET", "/healthz")])  # 항목 GET 도 옛 POST 도 0
 
     def test_act_refusals_pass_through_and_send_no_old_request(self):
-        current = {"rev": 4, "column": "owner", "human_state": "back", "turn": "j-09", "chosen": "B"}
+        current = {"rev": 4, "column": "owner", "human_state": "back", "turn": 9, "acted": True, "chosen": "B"}
         for act in [(409, {"error": {"code": "already_chosen", "message": "먼저 골랐다", "current": current}}),
                     (409, {"error": {"code": "done_by_coordinator", "message": "x"}}),
                     (403, {"error": {"code": "human_act_forbidden", "message": "x"}}),
@@ -956,10 +1004,16 @@ class HumanActRoute(unittest.TestCase):
                 self.assertEqual(fd.posts(), ["/api/v1/items/c1/act"])
 
     def test_unknown_result_asks_to_reread_and_does_not_retry(self):
-        fd = FakeFd(self.NEW, (502, {"error": {"code": "fd_unreachable", "message": "timed out"}}))
+        for cut in ("fd_unreachable", "fd_response_cut"):
+            with self.subTest(cut=cut):
+                fd = FakeFd(self.NEW, (502, {"error": {"code": cut, "message": "timed out"}}))
+                code, body = self.run_with(fd, "/api/done", dict(self.SEEN, id="c1"))
+                self.assertEqual((code, body["error"]["code"], body["error"]["reread"]), (502, "act_unknown", True))
+                self.assertEqual(fd.posts(), ["/api/v1/items/c1/act"])
+        # 보내기 전에 막힌 갈래(설정 · 전송 거절)는 결과를 아는 실패다 - 그대로 낸다.
+        fd = FakeFd(self.NEW, (502, {"error": {"code": "fd_transport_refused", "message": "x"}}))
         code, body = self.run_with(fd, "/api/done", dict(self.SEEN, id="c1"))
-        self.assertEqual((code, body["error"]["code"], body["error"]["reread"]), (502, "act_unknown", True))
-        self.assertEqual(fd.posts(), ["/api/v1/items/c1/act"])
+        self.assertEqual((code, body["error"]["code"]), (502, "fd_transport_refused"))
 
     def test_tell_only_saved_changes(self):
         told = []
@@ -984,7 +1038,7 @@ class Marks(unittest.TestCase):
 
     def test_mark_of_view(self):
         for view, want in [({"rev": 0, "column": "waiting"}, {"rev": 0, "column": "waiting"}),
-                           ({"rev": 7, "column": "owner", "turn": "x"}, {"rev": 7, "column": "owner"}),
+                           ({"rev": 7, "column": "owner", "turn": 9, "acted": True}, {"rev": 7, "column": "owner"}),
                            ({"rev": True, "column": "owner"}, None), ({"rev": "7", "column": "owner"}, None),
                            ({"rev": 7, "column": ""}, None), ({"rev": 7}, None), (None, None), ([], None)]:
             with self.subTest(view=view):
@@ -1000,7 +1054,8 @@ class Marks(unittest.TestCase):
     def test_claimed_card_mark_comes_from_its_own_view(self):
         keep = B.fd_get
         B.fd_get = lambda path, **q: (200, {"item": {"ID": "c", "State": "open", "Labels": []},
-                                            "view": {"rev": 5, "column": "running", "turn": "", "human_state": "", "chosen": ""}})
+                                            "view": {"rev": 5, "column": "running", "turn": 0, "acted": False, "human_state": "",
+                                                     "chosen": ""}})
         try:
             dash = {"open_items": [], "open_marks": {}, "sessions": [{"view": {"Claims": ["c"]}}]}
             B.add_claimed_items(dash, "p")
@@ -1015,7 +1070,7 @@ class Marks(unittest.TestCase):
                   "SessionID": ""}]
         old = B.item_card({"item": item, "judgments": notes})
         self.assertEqual((old["mark"], old["decision"]["chosen"]), (None, "A"))  # 옛 서버: 보드가 판단에서 읽는다
-        view = {"rev": 1, "column": "owner", "human_state": "back", "turn": "j1", "chosen": "B"}
+        view = {"rev": 1, "column": "owner", "human_state": "back", "turn": 4, "acted": True, "chosen": "B"}
         new = B.item_card({"item": item, "judgments": notes, "view": view})
         self.assertEqual((new["mark"], new["column"], new["decision"]["chosen"]), ({"rev": 1, "column": "owner"}, "owner", "B"))
 

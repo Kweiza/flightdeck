@@ -46,8 +46,9 @@ func ChoiceTitle(choice string) string {
 //
 // ★ 제목과 본문을 **둘 다** 본다. 댓글 본문은 자유 입력이라 「소유자 선택: …」 으로 시작할 수 있다 - 본문만 보면 담당자 아닌 사람의
 // 인용 댓글이 고른 보기를 바꾸거나 차례를 넘긴다. 제목은 보드 · 서버가 동작마다 정해 쓰는 글이고(/act 는 제목을 받지 않는다), 댓글
-// 제목은 CommentTitle 하나다. 옛 길(/judgments 로 제목까지 손으로 쓴 노트)은 이것으로 못 막는다 - 그 길이 열려 있는 동안 「원장
-// 전체에 고르기 하나」는 보장이 아니다(README 「사람 동작」).
+// 제목은 CommentTitle 하나다. 옛 길(/judgments 로 제목까지 손으로 쓴 노트)도 이 꼴로 가린다 - 계정 주체면 새 길과 같은 인가를
+// 거치고(service.authorizeTurnNote), 남은 동작은 그 차례의 기록이 된다(store.EventItemHumanAct). 다만 옛 길은 세대를 안 보고 쓰므로
+// 그 길이 열려 있는 동안 「원장 전체에 고르기 하나」는 보장이 아니다(README 「사람 동작」).
 func HumanNoteAct(j model.Judgment) string {
 	if !IsHumanNote(j) {
 		return ""
@@ -62,6 +63,17 @@ func HumanNoteAct(j model.Judgment) string {
 		return ActMove
 	case t == NoteTitle(CommentTitle):
 		return ActNote
+	}
+	return ""
+}
+
+// TurnAct 는 노트가 사람 차례를 끝내는 동작(고르기 · 했어)의 자취면 그 이름(ActChoose · ActDone), 아니면 빈 글이다. 순수 함수다.
+// 서버가 이 꼴의 노트를 쓰는 자리(새 길 /act · 옛 길 /judgments)가 둘 다 이것으로 가린다 - 사람 동작 기록(store 의
+// EventItemHumanAct)을 남길지, 옛 길에서 사람 동작의 인가(CanHumanAct)를 잴지.
+func TurnAct(j model.Judgment) string {
+	switch a := HumanNoteAct(j); a {
+	case ActChoose, ActDone:
+		return a
 	}
 	return ""
 }
@@ -88,31 +100,6 @@ func lastNote(js []model.Judgment, match func(model.Judgment) bool) *model.Judgm
 // LastChoiceNote 는 가장 늦은 고르기 노트다(없으면 nil). 순수 함수다. Chosen 이 이 위에 선다.
 func LastChoiceNote(js []model.Judgment) *model.Judgment {
 	return lastNote(js, func(j model.Judgment) bool { return HumanNoteAct(j) == ActChoose })
-}
-
-// Turn 은 사람 차례의 세대다: 가장 늦은 사람 동작 노트(고르기 · 했어 · 옮기기)의 id, 없으면 빈 글. 순수 함수다.
-//
-// 화면이 본 세대와 지금 세대가 다르면 그 사이 사람 쪽 동작이 있었다(먼저 고름 · 했어 뒤 다시 묻기 · 옮김). HumanAct 는 이 셋을
-// 꼬리표와 **한 Tx 에서** 노트로 남기므로, 사람이 보드로 끝낸 차례는 늘 세대를 바꾼다. 원장에 새 칸이 없는 파생이라 사람 동작 밖에서
-// 바뀐 차례(조정자 · CLI 의 꼬리표 고침, 옛 보드의 두 요청 길)는 세대를 안 바꾼다 - 그 경우는 rev · 열 · 사람 상태 대조가 남는다.
-// 댓글은 차례가 아니다(담당자 아닌 사람의 댓글이 남의 고르기를 409 로 만들지 않게).
-func Turn(js []model.Judgment) string {
-	if j := TurnNote(js); j != nil {
-		return j.ID
-	}
-	return ""
-}
-
-// TurnNote 는 지금 세대의 노트다(Turn 이 id 를 내는 그 노트, 없으면 nil). 순수 함수다. 세대가 바뀐 까닭(먼저 온 고르기인가)을
-// 가르는 자리가 읽는다.
-func TurnNote(js []model.Judgment) *model.Judgment {
-	return lastNote(js, func(j model.Judgment) bool {
-		switch HumanNoteAct(j) {
-		case ActChoose, ActDone, ActMove:
-			return true
-		}
-		return false
-	})
 }
 
 // LabelMove 는 열 옮기기 하나의 꼬리표 계획이다(새 이름).
@@ -173,11 +160,27 @@ func MarkOf(it model.Item, claimed bool, rev int64) Mark {
 type View struct {
 	Mark
 	HumanState string `json:"human_state"`
-	Turn       string `json:"turn"`
-	Chosen     string `json:"chosen"`
+	// Turn 은 사람 차례의 세대다(model.HumanTurn.Turn - 사람 차례에 들어갈 때마다 바뀐다). 화면이 본 세대와 지금 세대가 다르면 그
+	// 사이 다시 묻기 · 옮기기가 있었다.
+	Turn int64 `json:"turn"`
+	// Acted 는 이 세대에 고르기 · 했어가 이미 남았다는 것이다(model.HumanTurn.Acted 가 비지 않음). 참이면 같은 세대의 고르기 · 했어는
+	// 받지 않는다 - 꼬리표가 아직 사람 차례여도(옛 길이 노트만 쓰고 꼬리표에서 실패한 반쪽).
+	Acted  bool   `json:"acted"`
+	Chosen string `json:"chosen"`
 }
 
-// ViewOf 는 항목 · 살아 있는 선점 · 개정 번호 · 걸린 판단(모두 한 스냅숏에서 읽은 것)의 표지다. 순수 함수다.
-func ViewOf(it model.Item, claimed bool, rev int64, js []model.Judgment) View {
-	return View{Mark: MarkOf(it, claimed, rev), HumanState: HumanState(it.Labels), Turn: Turn(js), Chosen: Chosen(js, it.Labels)}
+// ViewOf 는 항목 · 살아 있는 선점 · 개정 번호 · 사람 차례 세대 · 걸린 판단(모두 한 스냅숏에서 읽은 것)의 표지다. 순수 함수다. js 는
+// 고르기 노트를 빠짐없이 품으면 된다(전체든 고르기 노트만이든 같은 답이다).
+func ViewOf(it model.Item, claimed bool, rev int64, turn model.HumanTurn, js []model.Judgment) View {
+	return View{Mark: MarkOf(it, claimed, rev), HumanState: HumanState(it.Labels), Turn: turn.Turn, Acted: turn.Acted != "",
+		Chosen: viewChosen(js, it.Labels, turn.Acted)}
+}
+
+// viewChosen 은 표지의 고른 보기다. 이 세대에 남은 동작이 고르기면 꼬리표가 아직 사람 차례여도 그 고르기다(Chosen 은 사람 차례면
+// 빈 글이다 - 다시 묻는 중이라). 그 밖은 Chosen 과 같다.
+func viewChosen(js []model.Judgment, labels []string, acted string) string {
+	if acted == ActChoose {
+		return choiceOf(LastChoiceNote(js))
+	}
+	return Chosen(js, labels)
 }

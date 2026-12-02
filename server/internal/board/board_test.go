@@ -238,54 +238,55 @@ func note(id, title, body string, at time.Time) model.Judgment {
 	return model.Judgment{ID: id, Title: title, Body: body, At: at}
 }
 
-// TestTurnIsTheLatestHumanActNote 는 차례 세대가 가장 늦은 사람 동작 노트(고르기 · 했어 · 옮기기)의 id 인지 잰다. 댓글 · 세션
-// 노트 · 손으로 쓴 노트는 세대가 아니다. 때가 같으면 id 가 큰 것이다(원장 정렬 at DESC, id DESC 와 같다).
-func TestTurnIsTheLatestHumanActNote(t *testing.T) {
+// TestTurnActIsChooseOrDone 는 사람 차례를 끝내는 동작(고르기 · 했어)의 노트만 TurnAct 가 이름을 내는지 잰다 - 옮기기 · 댓글 · 세션
+// 노트 · 손으로 쓴 노트 · 본문만 흉내 낸 댓글은 빈 글이다(사람 동작 기록과 옛 길의 인가가 이것으로 가린다).
+func TestTurnActIsChooseOrDone(t *testing.T) {
 	t0 := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC)
-	choose := note("j-1", ChoiceTitle("가"), ChoicePrefix+"가", t0)
-	done := note("j-2", NoteTitle(DoneText), DoneText, t0.Add(time.Hour))
-	move := note("j-3", NoteTitle(MovePrefix+"대기"), MovePrefix+"대기", t0.Add(2*time.Hour))
-	comment := note("j-9", NoteTitle(CommentTitle), ChoicePrefix+"나", t0.Add(3*time.Hour))
-	session := note("j-8", ChoiceTitle("나"), ChoicePrefix+"나", t0.Add(3*time.Hour))
+	session := note("j-8", ChoiceTitle("나"), ChoicePrefix+"나", t0)
 	session.SessionID = "s-1"
-	hand := note("j-7", NoteMark+" 메모", ChoicePrefix+"나", t0.Add(3*time.Hour))
-	tieLow := note("j-4", NoteTitle(DoneText), DoneText, t0.Add(5*time.Hour))
-	tieHigh := note("j-5", ChoiceTitle("다"), ChoicePrefix+"다", t0.Add(5*time.Hour))
 	cases := []struct {
 		name string
-		js   []model.Judgment
+		j    model.Judgment
 		want string
 	}{
-		{"노트가 없으면 빈 세대", nil, ""},
-		{"고르기 하나", []model.Judgment{choose}, "j-1"},
-		{"했어가 고르기 뒤", []model.Judgment{done, choose}, "j-2"},
-		{"옮기기도 세대", []model.Judgment{choose, move, done}, "j-3"},
-		{"댓글 · 세션 노트 · 손으로 쓴 노트는 세대가 아니다", []model.Judgment{comment, session, hand, choose}, "j-1"},
-		{"댓글만 있으면 빈 세대", []model.Judgment{comment}, ""},
-		{"때가 같으면 id 가 큰 것", []model.Judgment{tieHigh, tieLow, choose}, "j-5"},
-		{"때가 같으면 id 가 큰 것(입력 순서 뒤집음)", []model.Judgment{tieLow, choose, tieHigh}, "j-5"},
+		{"고르기", note("j-1", ChoiceTitle("가"), ChoicePrefix+"가", t0), ActChoose},
+		{"했어", note("j-2", NoteTitle(DoneText), DoneText, t0), ActDone},
+		{"옮기기는 차례를 끝내지 않는다", note("j-3", NoteTitle(MovePrefix+"대기"), MovePrefix+"대기", t0), ""},
+		{"댓글(본문이 고르기를 흉내 내도)", note("j-9", NoteTitle(CommentTitle), ChoicePrefix+"나", t0), ""},
+		{"세션 노트", session, ""},
+		{"손으로 쓴 노트", note("j-7", NoteMark+" 메모", ChoicePrefix+"나", t0), ""},
+		{"했어 제목에 다른 본문", note("j-6", NoteTitle(DoneText), "했다", t0), ""},
 	}
 	for _, c := range cases {
-		if got := Turn(c.js); got != c.want {
-			t.Errorf("%s: Turn = %q, want %q", c.name, got, c.want)
+		if got := TurnAct(c.j); got != c.want {
+			t.Errorf("%s: TurnAct = %q, want %q", c.name, got, c.want)
 		}
 	}
 }
 
-// TestViewOfReadsOneSnapshot 는 상세 표지가 열 · 사람 상태 · 세대 · 고른 보기를 같은 입력에서 읽는지 잰다.
+// TestViewOfReadsOneSnapshot 는 상세 표지가 열 · 사람 상태 · 세대 · 이 세대의 동작 · 고른 보기를 같은 입력에서 읽는지 잰다.
 func TestViewOfReadsOneSnapshot(t *testing.T) {
 	t0 := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC)
 	js := []model.Judgment{note("j-1", ChoiceTitle("가"), ChoicePrefix+"가", t0)}
 	it := model.Item{ID: "a", State: model.ItemOpen, Labels: []string{"status:human-done"}}
-	got := ViewOf(it, false, 3, js)
-	want := View{Mark: Mark{Rev: 3, Column: ColumnHuman}, HumanState: HumanBack, Turn: "j-1", Chosen: "가"}
+	got := ViewOf(it, false, 3, model.HumanTurn{Turn: 7, Acted: ActChoose}, js)
+	want := View{Mark: Mark{Rev: 3, Column: ColumnHuman}, HumanState: HumanBack, Turn: 7, Acted: true, Chosen: "가"}
 	if got != want {
 		t.Errorf("ViewOf = %+v, want %+v", got, want)
 	}
-	// 다시 묻는 중이면 고른 보기는 비고 세대는 남는다(세대가 바뀌어야 옛 고르기가 막힌다).
+	// 다시 묻는 중(새 세대, 이 세대의 동작 없음)이면 고른 보기는 빈다.
 	it.Labels = []string{"status:owner"}
-	if got := ViewOf(it, false, 4, js); got.Chosen != "" || got.Turn != "j-1" || got.HumanState != HumanTodo || got.Rev != 4 {
+	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9}, js); got.Chosen != "" || got.Turn != 9 || got.Acted ||
+		got.HumanState != HumanTodo || got.Rev != 4 {
 		t.Errorf("다시 묻는 중의 ViewOf = %+v", got)
+	}
+	// 옛 길이 고르기 노트만 쓰고 꼬리표에서 실패한 반쪽: 꼬리표는 아직 사람 차례지만 이 세대의 고르기가 남았다 - 고른 보기를 보인다.
+	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9, Acted: ActChoose}, js); got.Chosen != "가" || !got.Acted {
+		t.Errorf("반쪽 고르기의 ViewOf = %+v", got)
+	}
+	// 이 세대의 동작이 했어면 고른 보기는 꼬리표 판정(Chosen)을 따른다.
+	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9, Acted: ActDone}, js); got.Chosen != "" || !got.Acted {
+		t.Errorf("반쪽 했어의 ViewOf = %+v", got)
 	}
 	// 선점이 사람 차례를 이긴다(Column 과 같은 판정).
 	if got := MarkOf(it, true, 5); got != (Mark{Rev: 5, Column: ColumnRunning}) {
@@ -295,7 +296,7 @@ func TestViewOfReadsOneSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != `{"rev":3,"column":"owner","human_state":"back","turn":"j-1","chosen":"가"}` {
+	if string(b) != `{"rev":3,"column":"owner","human_state":"back","turn":7,"acted":true,"chosen":"가"}` {
 		t.Errorf("View JSON = %s", b)
 	}
 }

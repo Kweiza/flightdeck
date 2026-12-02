@@ -277,7 +277,7 @@ func TestBoardHumanActRaceThroughPython(t *testing.T) {
 	start := func(py, who, id, choice string, v map[string]any) *pyAct {
 		t.Helper()
 		req, _ := json.Marshal(map[string]any{"path": "/api/choose", "project": h.project, "id": id, "choice": choice,
-			"expected_rev": v["rev"], "expected_column": v["column"], "expected_turn": v["turn"]})
+			"expected_rev": v["rev"], "expected_column": v["column"], "expected_turn": v["turn"], "expected_human_state": v["human_state"]})
 		p := &pyAct{who: who, choice: choice, cmd: exec.Command(py, "-I", "-B", "-c", boardActDriver, boardDir, string(req))}
 		p.cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + h.home, "FD_URL=" + h.srv.URL, "FD_TOKEN=" + tokens[who],
 			"FD_CONFIG=/nonexistent/config.json", "BOARD_WATCH=" + filepath.Join(watch, who+".json"), "BOARD_AUTH=/nonexistent/auth.json",
@@ -358,16 +358,17 @@ func TestBoardHumanActRaceThroughPython(t *testing.T) {
 		}
 		er, _ := lose.body["error"].(map[string]any)
 		cur, _ := er["current"].(map[string]any)
-		if lose.code != http.StatusConflict || er["code"] != "already_chosen" || cur["chosen"] != win.choice {
+		if lose.code != http.StatusConflict || er["code"] != "already_chosen" || cur["chosen"] != win.choice || cur["acted"] != true {
 			t.Fatalf("진 쪽(%s) = %d %v", lose.who, lose.code, lose.body)
 		}
 		var notes int
-		if err := h.st.DB().QueryRow(`SELECT count(*) FROM judgment j JOIN judgment_link l ON l.judgment_id = j.id
-			WHERE l.target_kind = 'item' AND l.target_id = $1 AND j.title LIKE '[fdboard] 소유자 선택%'`, id).Scan(&notes); err != nil {
+		var author string
+		if err := h.st.DB().QueryRow(`SELECT count(*), COALESCE(MIN(j.author), '') FROM judgment j JOIN judgment_link l ON l.judgment_id = j.id
+			WHERE l.target_kind = 'item' AND l.target_id = $1 AND j.title LIKE '[fdboard] 소유자 선택%'`, id).Scan(&notes, &author); err != nil {
 			t.Fatal(err)
 		}
-		if notes != 1 {
-			t.Fatalf("고르기 노트 · 링크가 %d 이다", notes)
+		if notes != 1 || author != win.who {
+			t.Fatalf("고르기 노트 · 링크가 %d 이고 행위자가 %q 다(이긴 쪽 %s)", notes, author, win.who)
 		}
 		if got := h.item(id).Labels; !slices.Equal(got, []string{judge.StatusHumanDone}) {
 			t.Fatalf("꼬리표 = %v", got)

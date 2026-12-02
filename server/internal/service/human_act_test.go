@@ -60,8 +60,9 @@ func (f humanFixture) seen(t *testing.T, id string) board.View {
 
 // actIn 은 표지 v 를 그대로 기대값으로 싣는 요청이다.
 func actIn(id, action string, v board.View) HumanActInput {
-	rev, col, turn := v.Rev, v.Column, v.Turn
-	return HumanActInput{Project: "p", ItemID: id, Action: action, ExpectedRev: &rev, ExpectedColumn: &col, ExpectedTurn: &turn}
+	rev, col, turn, hs := v.Rev, v.Column, v.Turn, v.HumanState
+	return HumanActInput{Project: "p", ItemID: id, Action: action, ExpectedRev: &rev, ExpectedColumn: &col, ExpectedTurn: &turn,
+		ExpectedHumanState: &hs}
 }
 
 func choose(id, choice string, v board.View) HumanActInput {
@@ -73,11 +74,21 @@ func choose(id, choice string, v board.View) HumanActInput {
 // ledger 는 원장의 업무 행 · 커밋된 이벤트를 한 줄로 찍는다. 거절 앞뒤가 같아야 한다(멱등 행은 api 시험이 잰다).
 func (f humanFixture) ledger(t *testing.T) string {
 	t.Helper()
+	return f.ledgerWith(t, `SELECT COUNT(*) FROM event WHERE payload NOT LIKE '%rolled_back%'`)
+}
+
+// noteLedger 는 ledger 에서 실패 계측(*.fail - Note 의 logFail 이 거절마다 남기는 이벤트)을 뺀 것이다. 옛 길(Note)의 거절을 잰다.
+func (f humanFixture) noteLedger(t *testing.T) string {
+	t.Helper()
+	return f.ledgerWith(t, `SELECT COUNT(*) FROM event WHERE payload NOT LIKE '%rolled_back%' AND kind NOT LIKE '%.fail'`)
+}
+
+func (f humanFixture) ledgerWith(t *testing.T, events string) string {
+	t.Helper()
 	var b strings.Builder
 	for _, q := range []string{
 		`SELECT COUNT(*) FROM judgment`, `SELECT COUNT(*) FROM judgment_link`, `SELECT COUNT(*) FROM item_revision`,
-		`SELECT COUNT(*) FROM claim`, `SELECT COUNT(*) FROM item`,
-		`SELECT COUNT(*) FROM event WHERE payload NOT LIKE '%rolled_back%'`,
+		`SELECT COUNT(*) FROM claim`, `SELECT COUNT(*) FROM item`, events,
 	} {
 		fmt.Fprintf(&b, "%d ", countRows(t, f.st, q))
 	}
@@ -117,7 +128,7 @@ func conflictCode(err error) (string, *board.View) {
 func TestHumanActChooseWritesLabelAndNoteInOneTx(t *testing.T) {
 	f := newActFixture(t)
 	v := f.seen(t, "d")
-	if v.Column != board.ColumnHuman || v.HumanState != board.HumanTodo || v.Turn != "" || v.Chosen != "" {
+	if v.Column != board.ColumnHuman || v.HumanState != board.HumanTodo || v.Turn == 0 || v.Acted || v.Chosen != "" {
 		t.Fatalf("처음 표지 = %+v", v)
 	}
 	res, err := f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "A", v))
@@ -132,7 +143,7 @@ func TestHumanActChooseWritesLabelAndNoteInOneTx(t *testing.T) {
 		!slices.Equal(res.Labels.Removed, []string{judge.StatusHuman}) {
 		t.Fatalf("꼬리표 = %+v", res.Labels)
 	}
-	if res.View.Chosen != "A" || res.View.Turn != res.Judgment.ID || res.View.HumanState != board.HumanBack || res.Assignee != "alice" {
+	if res.View.Chosen != "A" || res.View.Turn != v.Turn || !res.View.Acted || res.View.HumanState != board.HumanBack || res.Assignee != "alice" {
 		t.Fatalf("뒤 표지 = %+v 담당자 %q", res.View, res.Assignee)
 	}
 	if got := f.seen(t, "d"); got != res.View {
@@ -162,6 +173,11 @@ func TestHumanActRefusalsLeaveLedgerUnchanged(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	addActItem(t, f, "flipped")
+	flippedSeen := f.seen(t, "flipped") // 사람 차례(todo)를 본 뒤 꼬리표만 human-done 으로 - 세대 · 열 · 개정은 그대로
+	if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "flipped", Add: []string{judge.StatusHumanDone}}); err != nil {
+		t.Fatal(err)
+	}
 	addActItem(t, f, "grabbed")
 	grabbedSeen := f.seen(t, "grabbed")
 	if _, err := f.st.ClaimItem(ctx(), "p", "grabbed", f.sess, time.Now()); err != nil {
@@ -171,6 +187,8 @@ func TestHumanActRefusalsLeaveLedgerUnchanged(t *testing.T) {
 	alice := asAccount("alice", auth.RoleMember)
 	noTurn := actIn("d", board.ActChoose, v)
 	noTurn.Choice, noTurn.ExpectedTurn = "A", nil
+	noState := actIn("d", board.ActDone, v)
+	noState.ExpectedHumanState = nil
 	noCol := actIn("d", board.ActMove, v)
 	noCol.To, noCol.ExpectedColumn = board.ColumnRunning, nil
 	moveTo := func(to string) HumanActInput { in := actIn("d", board.ActMove, v); in.To = to; return in }
@@ -187,6 +205,7 @@ func TestHumanActRefusalsLeaveLedgerUnchanged(t *testing.T) {
 		hasCur bool
 	}{
 		{"고르기에 세대가 없다", alice, noTurn, CodeExpectedMissing, false},
+		{"했어에 사람 상태가 없다", alice, noState, CodeExpectedMissing, false},
 		{"옮기기에 열이 없다", alice, noCol, CodeExpectedMissing, false},
 		{"모르는 동작", alice, bad, CodeBadAction, false},
 		{"모르는 열", alice, moveTo("nowhere"), CodeBadColumn, false},
@@ -198,6 +217,7 @@ func TestHumanActRefusalsLeaveLedgerUnchanged(t *testing.T) {
 		{"본문이 고쳐졌다", alice, choose("edited", "A", editedSeen), CodeRevMismatch, true},
 		{"그사이 선점됐다", alice, choose("grabbed", "A", grabbedSeen), CodeColumnMismatch, true},
 		{"사람 차례가 아니다", alice, choose("back", "A", f.seen(t, "back")), CodeNotHumanTurn, true},
+		{"사람 상태가 바뀌었다", alice, choose("flipped", "A", flippedSeen), CodeHumanStateChanged, true},
 		{"남의 카드 고르기", asAccount("bob", auth.RoleMember), choose("d", "A", v), "human_act_forbidden", false},
 		{"부트스트랩 주체", auth.WithPrincipal(ctx(), auth.Principal{Kind: auth.KindBootstrap}), choose("d", "A", v),
 			"human_act_forbidden", false},
@@ -236,7 +256,7 @@ func TestHumanActRefusalsLeaveLedgerUnchanged(t *testing.T) {
 }
 
 // TestHumanActSameSeenTwiceOnlyFirstWins 는 같은 표지로 두 번 고르면(두 번 누름 · 낡은 탭) 첫 요청만 서고 둘째는 already_chosen 이며
-// current 에 이긴 보기가 실리는지 잰다. 옛 보드가 두 요청 길로 남긴 고르기 노트도 같은 세대다.
+// current 에 이긴 보기가 실리는지 잰다. 옛 보드가 두 요청 길(/judgments → /label)로 남긴 고르기도 같은 세대를 닫는다.
 func TestHumanActSameSeenTwiceOnlyFirstWins(t *testing.T) {
 	f := newActFixture(t)
 	v := f.seen(t, "d")
@@ -257,11 +277,7 @@ func TestHumanActSameSeenTwiceOnlyFirstWins(t *testing.T) {
 	// already_chosen 이고 current 에 옛 길이 고른 보기가 실린다.
 	addActItem(t, f, "legacy")
 	lv := f.seen(t, "legacy")
-	if _, err := f.st.AddJudgment(ctx(), model.Judgment{Project: "p", At: time.Now(), Kind: model.JudgmentDecision,
-		Title: board.ChoiceTitle("B"), Body: board.ChoicePrefix + "B",
-		Links: []model.JudgmentLink{{TargetKind: "item", TargetID: "legacy"}}}); err != nil {
-		t.Fatal(err)
-	}
+	oldBoardChoose(t, f, sharedCtx(), "legacy", "B")
 	if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "legacy", Add: []string{judge.StatusHumanDone}}); err != nil {
 		t.Fatal(err)
 	}
@@ -303,6 +319,250 @@ func TestHumanActDoneThenReaskRefusesTheOldSeen(t *testing.T) {
 	}
 }
 
+// oldBoardChoose 는 옛 보드의 고르기 첫 요청(POST /judgments - 세션 없는 고르기 꼴 노트)이다. 둘째 요청(/label)은 부른 쪽이 따로 한다.
+func oldBoardChoose(t *testing.T, f humanFixture, c context.Context, id, choice string) {
+	t.Helper()
+	if _, err := f.s.Note(c, oldChoiceNote(id, choice)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func oldChoiceNote(id, choice string) NoteInput {
+	return NoteInput{Project: "p", ItemID: id, Kind: model.JudgmentDecision, Title: board.ChoiceTitle(choice),
+		Body: board.ChoicePrefix + choice}
+}
+
+// TestHumanActTurnIsTheEntryNotTheLastNote 는 세대가 「사람 차례에 들어간 기록」이라 세 반쪽 길이 모두 갈리는지 잰다.
+//
+//	(a) 옛 보드가 고르기 노트만 쓰고 꼬리표(/label)에서 실패: 꼬리표는 아직 사람 차례지만 이 세대의 고르기가 남았다 - 본 표지가 그
+//	    앞이든 뒤든 새 길의 둘째 고르기는 already_chosen 이다(current 에 옛 길의 보기).
+//	(b) 했어 꼬리표만 쓰이고(노트 없음) 조정자가 fd label 로 다시 묻기: 그 앞에 본 표지는 turn_changed, 다시 읽으면 고른다.
+//	(c) 노트 없이 꼬리표로 차례를 끝내고(진행 중으로) 다시 묻기: (b) 와 같다.
+func TestHumanActTurnIsTheEntryNotTheLastNote(t *testing.T) {
+	alice := asAccount("alice", auth.RoleMember)
+	t.Run("(a) 노트만 남은 옛 고르기", func(t *testing.T) {
+		f := newActFixture(t)
+		v0 := f.seen(t, "d")
+		oldBoardChoose(t, f, sharedCtx(), "d", "B") // /label 은 실패했다 - 꼬리표는 status:human 그대로
+		v1 := f.seen(t, "d")
+		if v1.HumanState != board.HumanTodo || v1.Turn != v0.Turn || !v1.Acted || v1.Chosen != "B" {
+			t.Fatalf("반쪽 고르기 뒤 표지 = %+v (앞 %+v)", v1, v0)
+		}
+		for _, v := range []board.View{v0, v1} {
+			before := f.ledger(t)
+			_, err := f.s.HumanAct(alice, choose("d", "A", v))
+			if code, cur := conflictCode(err); code != CodeAlreadyChosen || cur == nil || cur.Chosen != "B" {
+				t.Fatalf("본 표지 %+v 로 둘째 고르기 = %q %+v: %v", v, code, cur, err)
+			}
+			if f.ledger(t) != before {
+				t.Fatal("거절인데 원장이 바뀌었다")
+			}
+		}
+		if _, err := f.s.HumanAct(alice, actIn("d", board.ActDone, v1)); conflictCodeOnly(err) != CodeAlreadyChosen {
+			t.Fatalf("반쪽 고르기 뒤 했어 = %v", err)
+		}
+		// 조정자가 다시 묻기(꼬리표를 human-done 으로 맞춘 뒤 다시 human)면 새 세대라 고른다.
+		reask(t, f, "d")
+		if _, err := f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d"))); err != nil {
+			t.Fatalf("다시 묻기 뒤 고르기 = %v", err)
+		}
+	})
+	t.Run("(b) 했어 꼬리표만 쓰이고 다시 묻기", func(t *testing.T) {
+		f := newActFixture(t)
+		v0 := f.seen(t, "d")
+		if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "d", Add: []string{judge.StatusHumanDone}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "d", Add: []string{judge.StatusHuman}}); err != nil {
+			t.Fatal(err)
+		}
+		staleThenFresh(t, f, v0)
+	})
+	t.Run("(c) 노트 없이 진행 중으로 끝내고 다시 묻기", func(t *testing.T) {
+		f := newActFixture(t)
+		v0 := f.seen(t, "d")
+		if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "d", Add: []string{judge.StatusRunning},
+			Rm: []string{judge.StatusHuman}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "d", Add: []string{"status:owner"},
+			Rm: []string{judge.StatusRunning}}); err != nil { // 옛 철자로 다시 묻기도 들어감이다
+			t.Fatal(err)
+		}
+		staleThenFresh(t, f, v0)
+	})
+}
+
+// staleThenFresh 는 다시 묻기 뒤 그 앞의 표지 v0 는 turn_changed(원장 변화 0)이고 다시 읽은 표지로는 고른다는 것이다.
+func staleThenFresh(t *testing.T, f humanFixture, v0 board.View) {
+	t.Helper()
+	alice := asAccount("alice", auth.RoleMember)
+	v1 := f.seen(t, "d")
+	if v1.Rev != v0.Rev || v1.Column != v0.Column || v1.HumanState != v0.HumanState || v1.Turn <= v0.Turn || v1.Acted {
+		t.Fatalf("다시 묻기 뒤 표지 %+v (앞 %+v) - 세대만 커져야 한다", v1, v0)
+	}
+	before := f.ledger(t)
+	if _, err := f.s.HumanAct(alice, choose("d", "A", v0)); conflictCodeOnly(err) != CodeTurnChanged {
+		t.Fatalf("낡은 표지 = %v", err)
+	}
+	if f.ledger(t) != before {
+		t.Fatal("거절인데 원장이 바뀌었다")
+	}
+	if _, err := f.s.HumanAct(alice, choose("d", "A", v1)); err != nil {
+		t.Fatalf("다시 읽은 표지로는 고른다: %v", err)
+	}
+}
+
+// reask 는 조정자의 다시 묻기다(fd label: human-done 으로 맞춘 뒤 human).
+func reask(t *testing.T, f humanFixture, id string) {
+	t.Helper()
+	for _, l := range []string{judge.StatusHumanDone, judge.StatusHuman} {
+		if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: id, Add: []string{l}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func conflictCodeOnly(err error) string {
+	code, _ := conflictCode(err)
+	return code
+}
+
+// TestHumanActMovedCardKeepsItsTurnClosed 는 프로젝트를 옮긴 사람 차례 카드가 새 세대로 잇되(옮기기 전에 본 표지는 turn_changed) 옛
+// 차례에 남은 고르기는 그대로 닫혀 있는지(already_chosen) 잰다.
+func TestHumanActMovedCardKeepsItsTurnClosed(t *testing.T) {
+	f := newActFixture(t)
+	if err := f.st.UpsertProject(ctx(), model.Project{ID: "q", Path: "/q", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	addActItem(t, f, "open")
+	oldBoardChoose(t, f, sharedCtx(), "d", "A") // d 는 고르기 노트만 남은 반쪽(꼬리표는 사람 차례 그대로), open 은 아직 아무도 안 골랐다
+	seenQ := func(id string) board.View {
+		r, err := f.s.ShowItem(ctx(), ShowInput{Project: "q", ItemID: id})
+		if err != nil || r.View == nil {
+			t.Fatalf("q/%s show = %v", id, err)
+		}
+		return *r.View
+	}
+	alice := asAccount("alice", auth.RoleMember)
+	for _, c := range []struct {
+		id    string
+		acted bool
+		code  string
+	}{{"d", true, CodeAlreadyChosen}, {"open", false, ""}} {
+		v0 := f.seen(t, c.id)
+		if _, err := f.st.MoveItem(ctx(), "p", c.id, "q", ""); err != nil {
+			t.Fatal(err)
+		}
+		v1 := seenQ(c.id)
+		if v1.Turn <= v0.Turn || v1.Acted != c.acted {
+			t.Fatalf("%s 옮긴 뒤 표지 %+v (앞 %+v)", c.id, v1, v0)
+		}
+		stale := choose(c.id, "A", v0)
+		stale.Project = "q"
+		if _, err := f.s.HumanAct(alice, stale); conflictCodeOnly(err) != CodeTurnChanged {
+			t.Fatalf("%s 옮기기 전 표지 = %v", c.id, err)
+		}
+		fresh := choose(c.id, "B", v1)
+		fresh.Project = "q"
+		if _, err := f.s.HumanAct(alice, fresh); conflictCodeOnly(err) != c.code {
+			t.Fatalf("%s 옮긴 뒤 표지 = %v, want %q", c.id, err, c.code)
+		}
+	}
+	// 옮겨 간 뒤 옛 프로젝트에 같은 id 로 새로 등록한 사람 차례 카드는 새 세대다(등록이 진입을 남긴다) - 옛 카드의 고르기 기록에 막히지 않는다.
+	if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: "d", Title: "d", Body: actBody, Labels: []string{judge.StatusHuman},
+		Assignee: "alice", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if v := f.seen(t, "d"); v.Acted || v.Turn == 0 {
+		t.Fatalf("같은 id 로 새로 등록한 카드의 표지 = %+v", v)
+	}
+	if _, err := f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d"))); err != nil {
+		t.Fatalf("새로 등록한 카드 고르기 = %v", err)
+	}
+}
+
+// TestOldPathTurnNoteIsAuthorized 는 옛 길(Note - /judgments)로 남기는 사람 차례 꼴 노트(고르기 · 했어)가 새 길과 같은 인가를 거치는지
+// 잰다: 계정 주체(화면 · 기기)는 관리자 · 소유자 · 그 카드의 지금 담당자만, 전환 단계 주체는 옛 동작 그대로. 거절은 원장 변화 0 이다.
+// 댓글 꼴 · 세션 노트 · 사람 동작 꼴이 아닌 노트는 이 판정을 안 탄다.
+func TestOldPathTurnNoteIsAuthorized(t *testing.T) {
+	doneNote := func(id string) NoteInput {
+		return NoteInput{Project: "p", ItemID: id, Kind: model.JudgmentDecision, Title: board.NoteTitle(board.DoneText), Body: board.DoneText}
+	}
+	other := func(id, title, body string) NoteInput {
+		return NoteInput{Project: "p", ItemID: id, Kind: model.JudgmentDecision, Title: title, Body: body}
+	}
+	bobDevice := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: "bob",
+		Role: auth.RoleMember, MachineID: "m-bob", DeviceToken: "th-b"})
+	cases := []struct {
+		name string
+		c    context.Context
+		in   NoteInput
+		ok   bool
+	}{
+		{"회원이 남의 카드에 옛 꼴 고르기", asAccount("bob", auth.RoleMember), oldChoiceNote("d", "A"), false},
+		{"회원 기기가 남의 카드에 옛 꼴 했어", bobDevice, doneNote("d"), false},
+		{"담당자의 옛 꼴 고르기", asAccount("alice", auth.RoleMember), oldChoiceNote("d", "A"), true},
+		{"담당자 기기의 옛 꼴 했어", aliceDevice(), doneNote("d"), true},
+		{"관리자 · 소유자의 옛 꼴 고르기", asAccount("owner", auth.RoleAdmin), oldChoiceNote("d", "B"), true},
+		{"공용 토큰(옛 보드)의 옛 꼴 고르기", sharedCtx(), oldChoiceNote("d", "A"), true},
+		{"무인증(옛 보드)의 옛 꼴 했어", auth.WithPrincipal(ctx(), auth.Principal{Kind: auth.KindAnonymous}), doneNote("d"), true},
+		{"회원이 남의 카드에 댓글 꼴", asAccount("bob", auth.RoleMember),
+			other("d", board.NoteTitle(board.CommentTitle), board.ChoicePrefix+"A"), true},
+		{"회원이 남의 카드에 손으로 쓴 노트", asAccount("bob", auth.RoleMember), other("d", "메모", board.ChoicePrefix+"A"), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newActFixture(t)
+			if err := f.st.UpsertMachine(ctx(), model.Machine{ID: "m-bob", Hostname: "h-bob"}); err != nil {
+				t.Fatal(err)
+			}
+			rawExec(t, f.st, `UPDATE machine SET account_id = 'bob', token_hash = 'th-b' WHERE id = 'm-bob'`)
+			before := f.noteLedger(t)
+			_, err := f.s.Note(c.c, c.in)
+			var fb *HumanActForbiddenError
+			switch {
+			case c.ok && err != nil:
+				t.Fatalf("서야 한다: %v", err)
+			case !c.ok && !errors.As(err, &fb):
+				t.Fatalf("403 human_act_forbidden 이어야 한다: %v", err)
+			case !c.ok && f.noteLedger(t) != before:
+				t.Fatal("거절인데 원장(실패 계측 말고)이 바뀌었다")
+			}
+			// 선 사람 차례 꼴 노트는 이 세대를 닫는다(옛 길도 같은 기록) - 아닌 노트는 안 닫는다.
+			if got, want := f.seen(t, "d").Acted, c.ok && board.TurnAct(model.Judgment{Title: c.in.Title, Body: c.in.Body}) != ""; got != want {
+				t.Fatalf("acted = %v, want %v", got, want)
+			}
+		})
+	}
+	// 세션 노트는 사람 노트가 아니다 - 같은 제목이어도 인가 · 차례 기록을 안 탄다(세션 쓰기의 인가는 actOnSession 이 따로 잰다).
+	f := newActFixture(t)
+	in := oldChoiceNote("d", "A")
+	in.SessionID = f.sess
+	if _, err := f.s.Note(sharedCtx(), in); err != nil {
+		t.Fatalf("세션 노트 = %v", err)
+	}
+	if f.seen(t, "d").Acted {
+		t.Fatal("세션 노트가 차례를 닫았다")
+	}
+}
+
+// TestHumanActConflictRefusesCodesOutsideTheList 는 current 를 싣는 409 를 HumanActCurrentCodes 밖의 코드로 만들면 패닉하는지 잰다 -
+// 그 목록이 멱등 저장 제외의 근거라 목록 밖 코드로 current 가 실리면 재생이 재인가 없이 상태를 낸다.
+func TestHumanActConflictRefusesCodesOutsideTheList(t *testing.T) {
+	for _, code := range HumanActCurrentCodes {
+		if c := humanActConflict(code, "r", "g", board.View{}); c.Current == nil || c.Code != code {
+			t.Fatalf("%s = %+v", code, c)
+		}
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("목록 밖 코드(done_by_coordinator)로 current 를 실었는데 패닉하지 않았다")
+		}
+	}()
+	humanActConflict(CodeDoneByCoordinator, "r", "g", board.View{})
+}
+
 // TestHumanActClaimedHumanCardCanChoose 는 세션이 선점한 사람 차례 카드(열은 진행 중)도 그 표지로 고를 수 있는지 잰다.
 func TestHumanActClaimedHumanCardCanChoose(t *testing.T) {
 	f := newActFixture(t)
@@ -342,13 +602,24 @@ func TestHumanActMove(t *testing.T) {
 	}
 	run := actIn("d", board.ActMove, f.seen(t, "d"))
 	run.To = board.ColumnRunning
+	before0 := f.seen(t, "d")
 	res, err = f.s.HumanAct(alice, run)
 	if err != nil || res.Unchanged || res.View.Column != board.ColumnRunning || res.Judgment == nil ||
-		board.HumanNoteAct(*res.Judgment) != board.ActMove || res.View.Turn != res.Judgment.ID {
+		board.HumanNoteAct(*res.Judgment) != board.ActMove || res.View.Turn != before0.Turn || res.View.Acted {
 		t.Fatalf("진행 중으로 = %+v %v", res, err)
 	}
 	if !slices.Equal(f.item(t, "d").Labels, []string{judge.StatusRunning}) {
 		t.Fatalf("꼬리표 = %v", f.item(t, "d").Labels)
+	}
+	// 사람 차례로 되돌려 옮기면 새로 들어감이라 세대가 커진다(그 앞에 본 표지의 고르기는 낡는다).
+	back := actIn("d", board.ActMove, res.View)
+	back.To = board.ColumnHuman
+	res, err = f.s.HumanAct(alice, back)
+	if err != nil || res.View.Column != board.ColumnHuman || res.View.Turn <= before0.Turn || res.View.HumanState != board.HumanTodo {
+		t.Fatalf("사람 차례로 = %+v %v", res, err)
+	}
+	if _, err := f.s.HumanAct(alice, choose("d", "A", before0)); conflictCodeOnly(err) != CodeTurnChanged {
+		t.Fatalf("되돌린 뒤 옛 표지 = %v", err)
 	}
 }
 
@@ -358,14 +629,14 @@ func TestHumanActCommentsNeverChoose(t *testing.T) {
 	f := newActFixture(t)
 	v := f.seen(t, "d")
 	note := actIn("d", board.ActNote, v)
-	note.ExpectedRev, note.ExpectedColumn, note.ExpectedTurn = nil, nil, nil
+	note.ExpectedRev, note.ExpectedColumn, note.ExpectedTurn, note.ExpectedHumanState = nil, nil, nil, nil
 	note.Text = board.ChoicePrefix + "B"
 	res, err := f.s.HumanAct(asAccount("bob", auth.RoleMember), note)
 	if err != nil || res.Judgment == nil || board.HumanNoteAct(*res.Judgment) != board.ActNote {
 		t.Fatalf("남의 댓글 = %+v %v", res, err)
 	}
 	after := f.seen(t, "d")
-	if after.Rev != v.Rev || after.Column != v.Column || after.Turn != v.Turn || after.Chosen != v.Chosen || after.HumanState != v.HumanState {
+	if after != v {
 		t.Fatalf("댓글이 표지를 바꿨다: %+v -> %+v", v, after)
 	}
 	if _, err := f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "A", v)); err != nil {
@@ -432,8 +703,9 @@ type raceResult struct {
 	err         error
 }
 
-// judgeRace 는 같은 표지로 고른 둘의 결과가 성공 하나 · already_chosen 하나 · 이긴 보기 · 고르기 노트와 링크 하나인지 잰다.
-func judgeRace(t *testing.T, f humanFixture, id string, rs []raceResult) raceResult {
+// judgeRace 는 같은 표지 v 로 고른 둘의 결과가 성공 하나 · already_chosen 하나 · 이긴 보기 · 고르기 노트와 링크 하나 · 노트의 행위자가
+// 이긴 계정인지 잰다.
+func judgeRace(t *testing.T, f humanFixture, id string, v board.View, rs []raceResult) raceResult {
 	t.Helper()
 	var win, lose []raceResult
 	for _, r := range rs {
@@ -447,15 +719,22 @@ func judgeRace(t *testing.T, f humanFixture, id string, rs []raceResult) raceRes
 		t.Fatalf("성공 %d · 실패 %d (%+v)", len(win), len(lose), rs)
 	}
 	w, l := win[0], lose[0]
-	if code, cur := conflictCode(l.err); code != CodeAlreadyChosen || cur == nil || cur.Chosen != w.choice || cur.Turn != w.res.Judgment.ID {
+	if code, cur := conflictCode(l.err); code != CodeAlreadyChosen || cur == nil || cur.Chosen != w.choice || cur.Turn != v.Turn || !cur.Acted {
 		t.Fatalf("진 쪽(%s) = %q %+v: %v", l.who, code, cur, l.err)
 	}
 	notes := f.choiceNotes(t, id)
 	if len(notes) != 1 || notes[0].ID != w.res.Judgment.ID || notes[0].Body != board.ChoicePrefix+w.choice || len(notes[0].Links) != 1 {
 		t.Fatalf("고르기 노트 = %+v, 이긴 쪽 %s(%s)", notes, w.who, w.choice)
 	}
-	if got := f.seen(t, id); got.Chosen != w.choice || got.Turn != w.res.Judgment.ID {
+	if got := f.seen(t, id); got.Chosen != w.choice || got.Turn != v.Turn || !got.Acted {
 		t.Fatalf("뒤 표지 = %+v", got)
+	}
+	var author string
+	if err := f.st.DB().QueryRow(`SELECT COALESCE(author, '') FROM judgment WHERE id = $1`, w.res.Judgment.ID).Scan(&author); err != nil {
+		t.Fatal(err)
+	}
+	if author != w.who {
+		t.Fatalf("고르기 노트의 행위자 %q, 이긴 쪽 %q", author, w.who)
 	}
 	return w
 }
@@ -482,7 +761,7 @@ func TestHumanActRaceTwentyTimes(t *testing.T) {
 		}
 		close(start)
 		wg.Wait()
-		wins[judgeRace(t, f, id, rs).who]++
+		wins[judgeRace(t, f, id, v, rs).who]++
 	}
 	t.Logf("이긴 쪽 %v", wins)
 }
@@ -543,11 +822,11 @@ func TestHumanActOrderedRace(t *testing.T) {
 			if rs[0].err != nil {
 				t.Fatalf("먼저 온 쪽 = %v", rs[0].err)
 			}
-			if code, cur := conflictCode(rs[1].err); code != c.code || cur == nil || cur.Turn != rs[0].res.Judgment.ID {
+			if code, cur := conflictCode(rs[1].err); code != c.code || cur == nil || cur.Turn != v.Turn || !cur.Acted {
 				t.Fatalf("뒤 요청 = %q %+v: %v", code, cur, rs[1].err)
 			}
 			if c.first.action == board.ActChoose {
-				judgeRace(t, f, id, rs)
+				judgeRace(t, f, id, v, rs)
 			} else if len(f.choiceNotes(t, id)) != 0 {
 				t.Fatal("진 고르기가 노트를 남겼다")
 			}

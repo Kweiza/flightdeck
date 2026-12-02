@@ -156,6 +156,7 @@ if [ "$code" != "200" ] || [ "$hzread" != "read" ]; then
     fd_unconfigured) hint="보드가 fd 설정(~/.flightdeck/config.json · servers.json)을 못 읽었다 - fd setup 으로 주소를 정한다" ;;
     fd_redirect) hint="fd 가 리다이렉트로 답했다 - 토큰을 실은 요청은 따라가지 않는다: fd 설정의 주소를 고친다" ;;
     fd_unreachable) hint="보드가 fd 에 닿지 않았다 - fd 서버가 떠 있는지 curl -s localhost:7420/healthz" ;;
+    fd_response_cut) hint="fd 의 답이 중간에 끊겼다 - fd 서버의 로그를 보고 다시 설치한다" ;;
     http_*) hint="fd /healthz 가 ${fderr#http_} 로 답했다 - fd 서버의 로그를 본다" ;;
     *) hint="보드 /healthz 를 못 읽었다(상태 $code) - 보드 로그를 본다" ;;
   esac

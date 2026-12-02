@@ -372,13 +372,17 @@ func authorizeHumanAct(p auth.Principal, owner, assignee, action string) error {
 // ★ AuthorizeAssign 과 달리 담당자는 원장의 **지금** 값이다. 사람 동작은 담당자를 바꾸지 않으므로 처음 처리가 본 담당자와 지금
 // 담당자가 갈리는 것은 그 사이 다른 쓰기(fd assign)가 넘긴 경우뿐이고, 그때는 넘겨받은 사람의 판정이 맞다 - 카드를 넘긴 사람이 옛
 // 키로 다시 보내 자기가 더는 못 하는 동작의 성공을 받지 않게. 주체는 쓰기 Tx 안에서 다시 읽는다(RequireActor - 꺼짐 · 철회 · 강등).
-func (s *Service) AuthorizeHumanAct(ctx context.Context, project, itemID, action string) error {
+//
+// ★ 요청 칸은 처음 처리와 **같은 함수**(HumanActInput.normalized)로 다듬는다 - 한쪽만 다듬으면 「 choose 」로 선 요청의 같은 키
+// 재시도가 모르는 동작으로 403 이 된다.
+func (s *Service) AuthorizeHumanAct(ctx context.Context, in HumanActInput) error {
+	in = in.normalized()
 	return s.st.Tx(ctx, func(t *store.Tx) error {
 		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
 		if err != nil {
 			return err
 		}
-		cur, err := t.GetItem(strings.TrimSpace(project), strings.TrimSpace(itemID))
+		cur, err := t.GetItem(in.Project, in.ItemID)
 		if err != nil {
 			return err
 		}
@@ -386,6 +390,6 @@ func (s *Service) AuthorizeHumanAct(ctx context.Context, project, itemID, action
 		if err != nil {
 			return err
 		}
-		return authorizeHumanAct(now, owner, cur.Assignee, action)
+		return authorizeHumanAct(now, owner, cur.Assignee, in.Action)
 	})
 }

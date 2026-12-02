@@ -207,6 +207,9 @@ func (t *Tx) AddItem(it model.Item) error {
 		}, "항목 등록 실패(project=%q id=%q)", clip(it.Project, 64), clip(it.ID, 64))
 	}
 
+	if err := t.logHumanTurnEntry(it.Project, it.ID, nil, it.Labels); err != nil {
+		return err
+	}
 	for i, a := range it.After {
 		if err := t.addAfter(it.Project, it.ID, a); err != nil {
 			return fmt.Errorf("항목 %s/%s 의 %d번째 선행 조건: %w",
@@ -961,6 +964,9 @@ func (t *Tx) SetLabels(project, itemID, sessionID string, w LabelWrite) error {
 			clip(project, 64), clip(itemID, 64), err)
 	}
 	if err := affectedOne(res, NFItem, project, itemID); err != nil {
+		return err
+	}
+	if err := t.logHumanTurnEntry(project, itemID, before.Labels, w.Labels); err != nil {
 		return err
 	}
 
@@ -1803,11 +1809,12 @@ type ItemSnapshot struct {
 	Item      model.Item
 	Revisions []model.ItemRevision
 	Judgments []model.Judgment
-	Rev       int64 // itemRev - Revisions 의 마지막 번호와 같은 술어
-	Claimed   bool  // liveClaimed
+	Rev       int64           // itemRev - Revisions 의 마지막 번호와 같은 술어
+	Claimed   bool            // liveClaimed
+	Turn      model.HumanTurn // humanTurnOf - 사람 동작(HumanAct)이 잠금 아래에서 같은 함수로 다시 잰다
 }
 
-// ItemSnapshot 은 항목 · 개정 이력 · 걸린 판단 · 개정 번호 · 살아 있는 선점을 한 읽기 트랜잭션에서 읽는다. 항목이 없으면
+// ItemSnapshot 은 항목 · 개정 이력 · 걸린 판단 · 개정 번호 · 살아 있는 선점 · 사람 차례 세대를 한 읽기 트랜잭션에서 읽는다. 항목이 없으면
 // NFItem 이다.
 func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemSnapshot, error) {
 	var out ItemSnapshot
@@ -1828,7 +1835,10 @@ func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemS
 		if out.Rev, err = itemRev(ctx, q, project, itemID); err != nil {
 			return err
 		}
-		out.Claimed, err = liveClaimed(ctx, q, project, itemID)
+		if out.Claimed, err = liveClaimed(ctx, q, project, itemID); err != nil {
+			return err
+		}
+		out.Turn, err = humanTurnOf(ctx, q, project, itemID)
 		return err
 	})
 	if err != nil {

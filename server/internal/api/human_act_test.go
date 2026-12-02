@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -56,7 +57,7 @@ func (a actEnv) view(t *testing.T, id string) map[string]any {
 // choose 는 표지 v 를 그대로 실은 고르기 본문이다.
 func choose(v map[string]any, choice string) map[string]any {
 	return map[string]any{"project": testProject, "action": "choose", "choice": choice,
-		"expected_rev": v["rev"], "expected_column": v["column"], "expected_turn": v["turn"]}
+		"expected_rev": v["rev"], "expected_column": v["column"], "expected_turn": v["turn"], "expected_human_state": v["human_state"]}
 }
 
 func actPath(id string) string { return "/api/v1/items/" + url.PathEscape(id) + "/act" }
@@ -72,7 +73,8 @@ func TestHumanActOverHTTP(t *testing.T) {
 	got := a.okBody(t, a.write(http.MethodPost, actPath("card"), choose(v, "A"), a.alice), "고르기")
 	after, _ := got["view"].(map[string]any)
 	j, _ := got["judgment"].(map[string]any)
-	if after["chosen"] != "A" || after["human_state"] != "back" || j == nil || after["turn"] != j["ID"] || got["unchanged"] != false {
+	if after["chosen"] != "A" || after["human_state"] != "back" || j == nil || after["turn"] != v["turn"] || after["acted"] != true ||
+		got["unchanged"] != false {
 		t.Fatalf("응답 = %v", got)
 	}
 	if lb := a.rawCell("SELECT labels FROM item WHERE id = 'card'"); lb != `["status:human-done"]` {
@@ -101,6 +103,8 @@ func TestHumanActRefusalsOverHTTP(t *testing.T) {
 	toDone := map[string]any{"project": testProject, "action": "move", "to": "done", "expected_rev": v["rev"], "expected_column": v["column"]}
 	noTurn := choose(v, "A")
 	delete(noTurn, "expected_turn")
+	noState := choose(v, "A")
+	delete(noState, "expected_human_state")
 
 	cases := []struct {
 		name    string
@@ -116,6 +120,7 @@ func TestHumanActRefusalsOverHTTP(t *testing.T) {
 		{"끝남으로", actPath("card"), toDone, []reqOpt{a.alice}, 409, service.CodeDoneByCoordinator, false},
 		{"없는 보기", actPath("card"), choose(v, "C"), []reqOpt{a.alice}, 400, service.CodeBadChoice, false},
 		{"세대 없음", actPath("card"), noTurn, []reqOpt{a.alice}, 400, service.CodeExpectedMissing, false},
+		{"사람 상태 없음", actPath("card"), noState, []reqOpt{a.alice}, 400, service.CodeExpectedMissing, false},
 		{"남의 카드", actPath("card"), choose(v, "A"), []reqOpt{a.bob}, 403, "human_act_forbidden", false},
 		{"없는 카드", actPath("ghost"), choose(v, "A"), []reqOpt{a.alice}, 404, "", false},
 		{"쿠키만", actPath("card"), choose(v, "A"), []reqOpt{a.webSession("alice")}, 401, "", false},
@@ -135,7 +140,7 @@ func TestHumanActRefusalsOverHTTP(t *testing.T) {
 				t.Fatalf("current 있음 = %v, want %v: %s", has, c.current, w.Body.String())
 			}
 			wantChanged := []string{}
-			if KeepIdemResponse(w.Code, RecordedErrorCode(w.Body.Bytes())) {
+			if KeepIdemResponse(replayNeedsHumanAct, w.Code, RecordedErrorCode(w.Body.Bytes())) {
 				wantChanged = []string{"idempotency"}
 			}
 			if ch := changedTables(before, a.ledgerPrint()); !slices.Equal(ch, wantChanged) && !(len(ch) == 0 && len(wantChanged) == 0) {
@@ -145,26 +150,30 @@ func TestHumanActRefusalsOverHTTP(t *testing.T) {
 	}
 }
 
-// TestHumanActStaleRefusalRecoversWithTheSameKey 는 낡은 표지의 409 가 멱등 기록에 안 남아, 원장이 풀린 뒤 같은 키 · 같은 본문의
-// 재시도가 새로 처리되어 서고, 그다음 같은 키는 재기동 너머에서도 그 성공을 재생하는지 잰다.
+// TestHumanActStaleRefusalRecoversWithTheSameKey 는 지금 표지를 싣는 409 가 멱등 기록에 안 남아, 원장이 풀린 뒤 같은 키 · 같은 본문의
+// 재시도가 새로 처리되어 서고, 그다음 같은 키는 재기동 너머에서도 그 성공을 재생하는지 잰다. 풀리는 길은 선점이다: 세션이 카드를 쥔
+// 동안 화면의 표지(사람 차례 열)는 column_mismatch 이고, 선점이 풀리면 같은 본문이 맞는 표지다. 다시 묻기는 풀림이 아니다 - 그 앞에 본
+// 표지는 새 세대에서 turn_changed 다(이것도 안 남긴다).
 func TestHumanActStaleRefusalRecoversWithTheSameKey(t *testing.T) {
 	a := newActEnv(t)
 	a.card(t, "card")
-	a.okBody(t, a.write(http.MethodPost, "/api/v1/items/card/label", map[string]any{
-		"project": testProject, "add": []string{"status:human-done"}}, a.adm), "돌려보냄")
 	v := a.view(t, "card")
+	sid := a.openSessionWith("cc-grab", nil, a.adm)
+	if _, err := a.st.ClaimItem(t.Context(), testProject, "card", sid, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	req := choose(v, "B")
 	idem := a.rawCount("idempotency")
 	w := a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:1"))
-	if w.Code != http.StatusConflict || errorOf(t, w)["code"] != service.CodeNotHumanTurn {
-		t.Fatalf("사람 차례 아님 = %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusConflict || errorOf(t, w)["code"] != service.CodeColumnMismatch {
+		t.Fatalf("선점 중 = %d %s", w.Code, w.Body.String())
 	}
 	if n := a.rawCount("idempotency"); n != idem {
-		t.Fatalf("낡은 표지 409 가 멱등 표에 %d행을 남겼다", n-idem)
+		t.Fatalf("지금 표지 409 가 멱등 표에 %d행을 남겼다", n-idem)
 	}
-	// 조정자가 다시 묻는다(꼬리표만 - 세대 · rev · 열은 그대로라 같은 본문이 이제 맞는 표지다)
-	a.okBody(t, a.write(http.MethodPost, "/api/v1/items/card/label", map[string]any{
-		"project": testProject, "add": []string{"status:human"}}, a.adm), "다시 묻기")
+	if err := a.st.ReleaseClaim(t.Context(), testProject, "card", sid); err != nil {
+		t.Fatal(err)
+	}
 	w = a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:1"))
 	if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "" {
 		t.Fatalf("풀린 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
@@ -176,6 +185,67 @@ func TestHumanActStaleRefusalRecoversWithTheSameKey(t *testing.T) {
 	}
 	if n := a.rawCell("SELECT count(*) FROM judgment WHERE title LIKE '[fdboard] 소유자 선택%'"); n != "1" {
 		t.Fatalf("고르기 노트 %s건 - 재생이 다시 썼다", n)
+	}
+
+	// 조정자가 다시 묻는다(fd label: human-done 은 이미다 - human 으로). 그 앞에 본 표지(v)는 새 세대에서 turn_changed 이고 안 남는다.
+	a.okBody(t, a.write(http.MethodPost, "/api/v1/items/card/label", map[string]any{
+		"project": testProject, "add": []string{"status:human"}}, a.adm), "다시 묻기")
+	idem = a.rawCount("idempotency")
+	w = a.do(http.MethodPost, actPath("card"), choose(v, "A"), a.alice, withKey("act:4"))
+	er := errorOf(t, w)
+	cur, _ := er["current"].(map[string]any)
+	if w.Code != http.StatusConflict || er["code"] != service.CodeTurnChanged || cur == nil || cur["turn"] == v["turn"] {
+		t.Fatalf("다시 묻기 뒤 옛 표지 = %d %s", w.Code, w.Body.String())
+	}
+	if n := a.rawCount("idempotency"); n != idem {
+		t.Fatalf("turn_changed 409 가 멱등 표에 %d행을 남겼다", n-idem)
+	}
+	a.okBody(t, a.write(http.MethodPost, actPath("card"), choose(a.view(t, "card"), "A"), a.alice), "다시 읽은 표지로 고르기")
+}
+
+// TestHumanActCurrentIsNotReplayedAfterDemotion 은 지금 표지(current)를 실은 409 를 받은 주체가 그 카드를 잃은 뒤 같은 키로 다시
+// 보내면, 옛 409 의 current(고른 보기 · 세대)를 재생으로 받지 않고 지금 판정(403, current 없음)을 받는지 잰다 - 그 409 는 멱등 기록에
+// 없다. 관리자에서 회원으로 강등된 주체(서버 소유자가 아닌 관리자)도 같다.
+func TestHumanActCurrentIsNotReplayedAfterDemotion(t *testing.T) {
+	a := newActEnv(t)
+	a.member("carol")
+	a.rawExec("UPDATE account SET role = 'admin' WHERE id = 'carol'")
+	carol := bearer(a.device("m-d", "carol"))
+	a.card(t, "card")
+	v := a.view(t, "card")
+	a.okBody(t, a.write(http.MethodPost, actPath("card"), choose(v, "A"), a.alice), "첫 고르기")
+	for _, c := range []struct {
+		name    string
+		who     reqOpt
+		key     string
+		demote  string
+		restore string
+	}{
+		{"담당자가 카드를 넘김", a.alice, "act:5", "UPDATE item SET assignee = 'bob' WHERE id = 'card'",
+			"UPDATE item SET assignee = 'alice' WHERE id = 'card'"},
+		{"관리자가 회원으로 강등", carol, "act:6", "UPDATE account SET role = 'member' WHERE id = 'carol'",
+			"UPDATE account SET role = 'admin' WHERE id = 'carol'"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := a.do(http.MethodPost, actPath("card"), choose(v, "B"), c.who, withKey(c.key))
+			er := errorOf(t, w)
+			if w.Code != http.StatusConflict || er["code"] != service.CodeAlreadyChosen || er["current"] == nil {
+				t.Fatalf("인가된 둘째 고르기 = %d %s", w.Code, w.Body.String())
+			}
+			a.rawExec(c.demote)
+			defer a.rawExec(c.restore)
+			for _, restart := range []bool{false, true} {
+				if restart {
+					a.restart()
+				}
+				w = a.do(http.MethodPost, actPath("card"), choose(v, "B"), c.who, withKey(c.key))
+				er = errorOf(t, w)
+				if _, has := er["current"]; w.Code != http.StatusForbidden || has || w.Header().Get("Idempotency-Replayed") != "" {
+					t.Fatalf("잃은 뒤 같은 키(재기동 %v) = %d replayed=%q %s", restart, w.Code,
+						w.Header().Get("Idempotency-Replayed"), w.Body.String())
+				}
+			}
+		})
 	}
 }
 
@@ -202,6 +272,24 @@ func TestHumanActReplayRechecksTheCurrentAssignee(t *testing.T) {
 	if w := a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:2")); w.Code != http.StatusOK ||
 		w.Header().Get("Idempotency-Replayed") != "true" {
 		t.Fatalf("다시 맡은 뒤 재생 = %d replayed=%q", w.Code, w.Header().Get("Idempotency-Replayed"))
+	}
+}
+
+// TestHumanActReplayTrimsLikeTheFirstRun 은 재생의 재인가가 처음 처리와 같은 함수로 요청 칸을 다듬는지 잰다: 앞뒤 공백이 붙은 동작
+// 이름(" done ")으로 선 요청의 같은 키는 재기동 뒤에도 그 성공을 재생한다(재인가가 다듬지 않으면 모르는 동작으로 403 이다).
+func TestHumanActReplayTrimsLikeTheFirstRun(t *testing.T) {
+	a := newActEnv(t)
+	a.card(t, "card")
+	v := a.view(t, "card")
+	req := map[string]any{"project": " " + testProject + " ", "action": " done ", "expected_rev": v["rev"], "expected_column": v["column"],
+		"expected_turn": v["turn"], "expected_human_state": v["human_state"]}
+	if w := a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:7")); w.Code != http.StatusOK {
+		t.Fatalf("공백 붙은 했어 = %d %s", w.Code, w.Body.String())
+	}
+	a.restart()
+	w := a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:7"))
+	if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("재기동 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
 	}
 }
 
@@ -263,17 +351,22 @@ func TestHumanActRouting(t *testing.T) {
 			t.Errorf("%s (패턴 %q) → %v, want %v", c.target, pattern, got, c.want)
 		}
 	}
-	for _, code := range service.StaleHumanActCodes {
-		if KeepIdemResponse(http.StatusConflict, code) {
-			t.Errorf("낡은 표지 409 %s 를 남긴다", code)
+	// 멱등 제외는 (라우트 종류, 코드) 짝이다: 사람 동작 라우트의 지금 표지 409 만 안 남기고, 같은 코드 글자라도 다른 라우트(꼬리표 ·
+	// 담당자)의 것이나 409 가 아닌 것은 남긴다.
+	for _, code := range service.HumanActCurrentCodes {
+		if KeepIdemResponse(replayNeedsHumanAct, http.StatusConflict, code) {
+			t.Errorf("사람 동작의 지금 표지 409 %s 를 남긴다", code)
+		}
+		for _, rule := range []replayRule{replayAsIs, replayNeedsAssign} {
+			if !KeepIdemResponse(rule, http.StatusConflict, code) {
+				t.Errorf("다른 라우트(%v)의 409 %s 는 남겨야 한다", rule, code)
+			}
+		}
+		if !KeepIdemResponse(replayNeedsHumanAct, http.StatusBadRequest, code) {
+			t.Errorf("지금 표지 코드 %s 라도 409 가 아니면 남긴다(코드만으로 가르지 않는다)", code)
 		}
 	}
-	for _, code := range []string{service.CodeItemClosed, service.CodeDoneByCoordinator} {
-		if !KeepIdemResponse(http.StatusConflict, code) {
-			t.Errorf("409 %s 는 남겨야 한다(같은 요청은 다시 보내도 같은 거절이다)", code)
-		}
-	}
-	if !KeepIdemResponse(http.StatusBadRequest, service.CodeRevMismatch) {
-		t.Error("낡은 표지 코드라도 409 가 아니면 남긴다(코드만으로 가르지 않는다)")
+	if !KeepIdemResponse(replayNeedsHumanAct, http.StatusConflict, service.CodeDoneByCoordinator) {
+		t.Error("409 done_by_coordinator 는 남겨야 한다(current 가 없고 같은 요청은 다시 보내도 같은 거절이다)")
 	}
 }

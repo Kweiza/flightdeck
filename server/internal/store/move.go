@@ -116,6 +116,9 @@ func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
 				tbl, clip(project, 64), clip(itemID, 64), err)
 		}
 	}
+	if err := t.carryHumanTurn(project, itemID, toProject); err != nil {
+		return err
+	}
 	// ★ 원장에 남긴다. publish(SSE)는 지금 보고 있는 사람에게만 가고 사라진다 —
 	// 이 명령이 존재하는 이유가 "왜 이 항목이 여기 있나"에 답할 자리가 없어서였는데,
 	// 옮긴 사실 자체를 안 남기면 같은 공백을 새로 만든다.

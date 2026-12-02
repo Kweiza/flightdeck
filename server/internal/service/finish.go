@@ -1,11 +1,15 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -920,14 +924,18 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 		links = append(links, model.JudgmentLink{TargetKind: "session", TargetID: in.SessionID})
 	}
 
+	draft := model.Judgment{
+		Project: in.Project, SessionID: in.SessionID, At: now,
+		Kind: in.Kind, Title: in.Title, Body: in.Body,
+		Supersedes: in.Supersedes, Links: links,
+	}
 	var j model.Judgment
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
+		if err := authorizeTurnNote(t, principalOf(ctx), now, draft); err != nil {
+			return err
+		}
 		var err error
-		j, err = addNoteTx(t, in.ItemID, model.Judgment{
-			Project: in.Project, SessionID: in.SessionID, At: now,
-			Kind: in.Kind, Title: in.Title, Body: in.Body,
-			Supersedes: in.Supersedes, Links: links,
-		})
+		j, err = addNoteTx(t, in.ItemID, draft)
 		if err != nil {
 			return err
 		}
@@ -991,13 +999,67 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 	}, nil
 }
 
-// addNoteTx 는 판단 하나를 이 Tx 에 남긴다: 계측 이벤트 judgment.note(종류 · 바이트 수 · 걸린 항목 itemID)와 판단 행. Note 와 사람
-// 동작(HumanAct)이 같은 길로 쓴다 - 판단을 쓰는 자리가 둘이면 이벤트 꼴이 갈린다.
+// addNoteTx 는 판단 하나를 이 Tx 에 남긴다: 계측 이벤트 judgment.note(종류 · 바이트 수 · 걸린 항목 itemID)와 판단 행, 그리고 사람
+// 차례를 끝내는 꼴(board.TurnAct - 고르기 · 했어)이면 걸린 항목마다 사람 동작 기록(store.RecordHumanAct). Note(옛 길)와 사람
+// 동작(HumanAct, 새 길)이 같은 길로 쓴다 - 판단을 쓰는 자리가 둘이면 이벤트 꼴이 갈리고, 한 길만 기록을 남기면 다른 길로 쓴 고르기가
+// 그 차례를 닫지 못한다.
 func addNoteTx(t *store.Tx, itemID string, j model.Judgment) (model.Judgment, error) {
 	t.LogEvent("judgment.note", j.Project, j.SessionID, map[string]any{
 		"mode": string(j.Kind), "bytes": len(j.Body), "item": clip(itemID, 64),
 	})
-	return t.AddJudgment(j)
+	saved, err := t.AddJudgment(j)
+	if err != nil {
+		return saved, err
+	}
+	act := board.TurnAct(saved)
+	if act == "" {
+		return saved, nil
+	}
+	for _, l := range saved.Links {
+		if l.TargetKind != "item" {
+			continue
+		}
+		if err := t.RecordHumanAct(cmp.Or(l.TargetProject, saved.Project), l.TargetID, saved.ID, act); err != nil {
+			return saved, err
+		}
+	}
+	return saved, nil
+}
+
+// authorizeTurnNote 는 옛 길(Note - /judgments)로 남기는 사람 차례 꼴 노트(board.TurnAct - 고르기 · 했어)의 인가다. 새 길(HumanAct)과
+// 같은 판정(CanHumanAct - 쓰기 Tx 안에서 다시 읽은 지금 주체 · 걸린 카드의 지금 담당자)을 걸린 항목마다 잰다. 이 판정이 없으면 회원이
+// 제목을 손으로 지은 노트로 남이 맡은 카드의 보기를 고르고 그 차례를 닫는다. 전환 단계 주체(공용 토큰 · 무인증)와 서버 안 호출은
+// CanHumanAct 가 통과시킨다(옛 동작). 그 꼴이 아닌 노트는 아무것도 안 읽는다. 걸린 항목이 원장에 없으면 담당자가 없는 카드로 잰다
+// (닫히는 쪽 - 소유자 · 관리자만).
+func authorizeTurnNote(t *store.Tx, p auth.Principal, at time.Time, j model.Judgment) error {
+	act := board.TurnAct(j)
+	if act == "" {
+		return nil
+	}
+	now, err := t.RequireActor(store.Actor{Principal: p}, at)
+	if err != nil {
+		return err
+	}
+	owner, err := t.OwnerAccount()
+	if err != nil {
+		return err
+	}
+	for _, l := range j.Links {
+		if l.TargetKind != "item" {
+			continue
+		}
+		assignee := ""
+		switch it, err := t.GetItem(cmp.Or(l.TargetProject, j.Project), l.TargetID); {
+		case err == nil:
+			assignee = it.Assignee
+		case !errors.Is(err, store.ErrNotFound):
+			return err
+		}
+		if err := authorizeHumanAct(now, owner, assignee, act); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Alloc 은 논리 카운터의 다음 번호를 발급한다.

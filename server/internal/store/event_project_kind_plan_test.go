@@ -57,6 +57,7 @@ var eventPlanStatements = []eventPlanStatement{
 	{"CloseDeclarationsByItem", closeDeclarationsSQL, "'p03', 5000", planProjectKindOrdered, false},
 	{"QueueReproduction 마무리 창", reproFinishesSQL, "'p03', 20", planProjectKindOrdered, false},
 	{"QueueReproduction 추가", reproAddsSQL, "'p03', 1", planProjectKindFromID, false},
+	{"사람 차례 기록(humanTurnOf)", humanTurnEventsSQL, "'p03', 'item.finish', 1", planProjectKind, false},
 	{"AckReach", ackReachSQL, "chr(31), 'p03'" + strings.Repeat(", "+planWindowStart, 4), planProjectKindOrWindow, false},
 	{"ConversationLifecycle 카드 하나", convFinishesSQL("?"), "'p03', 's3', " + planWindowStart, planWindow, true},
 	{"ConversationLifecycle 카드 셋", convFinishesSQL("?,?,?"), "'p03', 's3', 's23', 's43', " + planWindowStart, planWindow, true},

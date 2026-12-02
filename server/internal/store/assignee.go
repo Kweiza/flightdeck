@@ -97,6 +97,10 @@ func (t *Tx) OpenItemsAll() ([]model.Item, error) {
 
 // WriteConvention 은 규약 이관(또는 그 되돌리기) 한 건을 쓴다: 꼬리표 · 담당자를 바꾸고 같은 Tx 에 item.convention 을 넣는다.
 func (t *Tx) WriteConvention(project, itemID string, labels []string, assignee string, payload map[string]any) error {
+	before, err := t.GetItem(project, itemID)
+	if err != nil {
+		return err
+	}
 	labelsJSON, err := marshalStrings(labels)
 	if err != nil {
 		return fmt.Errorf("항목 labels 직렬화 실패(id=%q): %w", clip(itemID, 64), err)
@@ -107,6 +111,9 @@ func (t *Tx) WriteConvention(project, itemID string, labels []string, assignee s
 		return fmt.Errorf("규약 이관 쓰기 실패(project=%q id=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
 	if err := affectedOne(res, NFItem, project, itemID); err != nil {
+		return err
+	}
+	if err := t.logHumanTurnEntry(project, itemID, before.Labels, labels); err != nil {
 		return err
 	}
 	body, err := json.Marshal(markTxOutcome(payload, true)) // 같은 Tx 라 이 행이 남으면 커밋된 것이다

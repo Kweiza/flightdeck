@@ -252,7 +252,8 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 	}
 }
 
-// KeepIdemResponse 는 이 상태의 응답을 멱등 표(메모리 · 원장)에 남기는가다. 순수 함수다.
+// KeepIdemResponse 는 라우트 종류 rule(ReplayRule - mux 가 이 요청에 고른 라우트)의 이 상태 응답을 멱등 표(메모리 · 원장)에 남기는가다.
+// 순수 함수다.
 //
 //   - 5xx: 안 남긴다 — 일시 장애를 영구 응답으로 굳히면 하류가 복구된 뒤에도 같은 실패만 돌려주게 된다.
 //   - 401 · 403: 안 남긴다 — 인가 거절은 아무것도 쓰지 않은 응답이고(service.CanActOnSession · 관리자 판정), 그 판정의 축(토큰 철회 ·
@@ -260,14 +261,15 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //     행을 남긴다(「403 에 원장 변화 0」이 깨진다).
 //   - 「아직 준비 안 됨」 거절(notReadyCodes - 계정이 없어 담당자를 못 정한 409 · 담당자로 앉힐 계정이 꺼진 409): 안 남긴다 — 아무것도
 //     쓰지 않은 거절이고, 그 요청 밖의 한 동작(`fd admin bootstrap` · 계정 켜기)으로 풀린다. 남기면 그 뒤 같은 키의 재시도(훅의 고정
-//     키)가 옛 409 를 재생한다.
-//   - 낡은 표지의 사람 동작 거절(service.StaleHumanActCodes - rev · 열 · 세대 · 먼저 고름 · 사람 차례 아님의 409): 안 남긴다 — 아무것도
-//     쓰지 않은 거절이고, 다시 묻기 같은 그 요청 밖의 동작으로 같은 요청이 선다. 남기면 같은 키의 재시도가 옛 409 와 옛 current 를
-//     재생한다.
+//     키)가 옛 409 를 재생한다. 어느 라우트의 것이든 같은 뜻이다(꼬리표 · 등록 · 담당자 쓰기가 같은 판정으로 낸다).
+//   - 사람 동작 라우트(replayNeedsHumanAct)의 지금 표지를 싣는 409(service.HumanActCurrentCodes): 안 남긴다 — 아무것도 쓰지 않은
+//     거절이고, (1) 다시 묻기처럼 그 요청 밖의 동작으로 같은 요청이 서며, (2) 재생은 2xx 만 인가를 다시 재므로 남기면 그 사이 강등된
+//     주체가 같은 키로 옛 current(고른 보기 · 세대)를 받는다. 짝은 (라우트 종류, 코드)다 - 같은 코드 글자(item_closed 등)를 다른
+//     라우트가 current 없이 내면 그것은 남긴다.
 //   - 그 밖(2xx · 다른 4xx): 남긴다.
 //
 // code 는 오류 응답 본문의 code 다(RecordedErrorCode, 오류 본문이 아니면 빈 글).
-func KeepIdemResponse(status int, code string) bool {
+func KeepIdemResponse(rule replayRule, status int, code string) bool {
 	switch {
 	case status >= http.StatusInternalServerError:
 		return false
@@ -275,7 +277,7 @@ func KeepIdemResponse(status int, code string) bool {
 		return false
 	case status >= http.StatusBadRequest && notReadyCodes[code]:
 		return false
-	case status == http.StatusConflict && slices.Contains(service.StaleHumanActCodes, code):
+	case rule == replayNeedsHumanAct && status == http.StatusConflict && slices.Contains(service.HumanActCurrentCodes, code):
 		return false
 	}
 	return true
@@ -339,7 +341,7 @@ type idemEntry struct {
 	status int
 	body   []byte
 	ctype  string
-	cached bool // KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403 · 준비 안 됨)은 저장하지 않는다
+	cached bool // KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403 · 준비 안 됨 · 사람 동작의 지금 표지 409)은 저장하지 않는다
 }
 
 // idemStore 는 키 → 결과 표다. **두 층이다.**
@@ -473,15 +475,16 @@ func (s *idemStore) begin(ctx context.Context, key, fingerprint string, persist 
 	}
 }
 
-// finish 는 처리 결과를 저장하고 대기자를 깨운다.
+// finish 는 처리 결과를 저장하고 대기자를 깨운다. rule 은 이 요청의 라우트 종류다(ReplayRule).
 //
-// KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403 · 준비 안 됨)은 어느 층에도 저장하지 않는다 — 사유는 그 함수에 있다.
-func (s *idemStore) finish(ctx context.Context, key string, e *idemEntry,
+// KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403 · 준비 안 됨 · 사람 동작의 지금 표지 409)은 어느 층에도 저장하지 않는다 — 사유는 그
+// 함수에 있다.
+func (s *idemStore) finish(ctx context.Context, key string, e *idemEntry, rule replayRule,
 	status int, ctype string, body []byte, persist bool) {
 
 	s.mu.Lock()
 	e.status, e.ctype, e.body = status, ctype, body
-	e.cached = KeepIdemResponse(status, RecordedErrorCode(body))
+	e.cached = KeepIdemResponse(rule, status, RecordedErrorCode(body))
 	if !e.cached {
 		delete(s.entries, key) // 일시 장애 · 인가 거절은 다시 판정해야 한다
 	}

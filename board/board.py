@@ -17,6 +17,7 @@
 """
 import datetime
 import hmac
+import http.client
 import ipaddress
 import json
 import mimetypes
@@ -858,7 +859,13 @@ def fd_call(method, path, body=None, **query):
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with FD_OPENER.open(req, timeout=TIMEOUT) as r:
-            return r.status, json.load(r)
+            status = r.status
+            try:
+                return status, json.load(r)
+            except (http.client.HTTPException, OSError, ValueError) as e:
+                # 상태 줄은 받았는데 본문을 끝까지 못 읽었다(IncompleteRead · 연결 끊김 · 시간 초과 · 깨진 JSON). 보낸 쓰기는 섰는지 모른다.
+                return 502, {"error": {"code": "fd_response_cut",
+                                       "message": "flightdeck 의 답(HTTP %d)을 끝까지 못 읽음: %s" % (status, e.__class__.__name__)}}
     except urllib.error.HTTPError as e:
         if 300 <= e.code < 400:
             return 502, {"error": {"code": "fd_redirect",
@@ -868,7 +875,7 @@ def fd_call(method, path, body=None, **query):
         except Exception:
             out = {"error": {"code": "http_%d" % e.code, "message": e.reason}}
         return e.code, out
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
         return 502, {"error": {"code": "fd_unreachable", "message": "flightdeck 서버에 닿지 않음: %s" % e}}
 
 
@@ -925,7 +932,9 @@ def health_of():
     return (200 if ok else 502), out
 
 
-FD_CALL_ERRORS = ("fd_unconfigured", "fd_transport_refused", "fd_redirect", "fd_unreachable")  # fd_call 이 스스로 내는 갈래
+FD_CALL_ERRORS = ("fd_unconfigured", "fd_transport_refused", "fd_redirect", "fd_unreachable", "fd_response_cut")  # fd_call 이 스스로 내는 갈래
+# 보낸 쓰기의 결과를 모르는 갈래: 닿지 않음(보내기 전인지 뒤인지 모른다) · 답이 중간에 끊김. 이 둘이면 다시 보내지 않고 다시 읽게 한다.
+FD_RESULT_UNKNOWN = ("fd_unreachable", "fd_response_cut")
 
 
 def fd_error_of(code, body):
@@ -1110,19 +1119,20 @@ def act_add(project, req):
 
 ACTIONS = {"/api/note": act_note, "/api/done": act_done, "/api/choose": act_choose, "/api/move": act_move}
 ACT_NAMES = {"/api/note": "note", "/api/done": "done", "/api/choose": "choose", "/api/move": "move"}  # fd /act 의 action
-ACT_FIELDS = ("expected_rev", "expected_column", "expected_turn", "choice", "to", "text")  # 화면이 보낸 그대로 옮기는 칸
+ACT_FIELDS = ("expected_rev", "expected_column", "expected_turn", "expected_human_state", "choice", "to", "text")  # 화면이 보낸 그대로 옮기는 칸
 
 
 def act_route(code, body):
     """fd /healthz 의 답 -> 사람 동작의 길. 순수 함수.
     "act": 새 서버(human_act 참) - /act 한 요청. "legacy": 칸이 없는 정상 옛 서버 - 옛 두 요청 길(act_*).
-    "": 못 정함(health 실패 · 형식 오류 · human_act 가 참이 아닌 값) - 아무것도 보내지 않는다. 섞인 판에서 옛 길로 떨어지면 기대값
-    대조 · 한 Tx 가 조용히 빠지므로, 옛 길은 「옛 서버라고 확인된 경우」에만 간다."""
-    if code != 200 or not isinstance(body, dict):
+    "": 못 정함(health 실패 · 형식 오류 · ok 가 참이 아님 · human_act 가 참이 아닌 값) - 아무것도 보내지 않는다. 섞인 판에서 옛 길로
+    떨어지면 기대값 대조 · 한 Tx 가 조용히 빠지므로, 옛 길은 「옛 서버라고 확인된 경우」에만 간다. 200 이어도 ok 가 참이 아니면 fd 가
+    스스로 아프다고 답한 것이라 어느 길로도 보내지 않는다."""
+    if code != 200 or not isinstance(body, dict) or body.get("ok") is not True:
         return ""
     if "human_act" in body:
         return "act" if body["human_act"] is True else ""
-    return "legacy" if body.get("ok") is True else ""
+    return "legacy"
 
 
 def act_body(project, path, req):
@@ -1135,9 +1145,10 @@ def act_body(project, path, req):
 
 def act_server(project, path, req):
     """새 서버의 사람 동작 한 요청. 응답의 상태 · 코드 · current 를 그대로 돌려준다(화면이 409 의 current 로 다시 그린다). 보낸 뒤
-    답을 못 받았으면(fd_unreachable) 결과를 모른다 - 옛 길로 다시 보내지 않고, 화면이 상세를 다시 읽게 act_unknown 으로 낸다."""
+    답을 못 받았거나 중간에 끊겼으면(FD_RESULT_UNKNOWN) 결과를 모른다 - 옛 길로 다시 보내지 않고, 화면이 상세를 다시 읽게
+    act_unknown 으로 낸다."""
     code, body = fd_post(item_path(req["id"]) + "/act", act_body(project, path, req))
-    if fd_error_of(code, body) == "fd_unreachable":
+    if fd_error_of(code, body) in FD_RESULT_UNKNOWN:
         return 502, err("act_unknown", "flightdeck 의 답을 못 받아 결과를 모른다 - 상세를 다시 읽어 확인한 뒤 다시 하라",
                         reread=True)
     return code, body

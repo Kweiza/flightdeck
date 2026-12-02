@@ -63,12 +63,11 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 //
 // status · recorded 는 저장된 응답이다. assign 은 그 응답이 성공일 때만 재고(거절의 재생은 쓰기가 아니다), 처음 처리가 본 담당자(응답의
 // before)로 판정한다 - service.AuthorizeAssign.
-func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth.Principal, body []byte, status int, recorded []byte) bool {
-	pattern := ""
-	if s.mux != nil {
-		_, pattern = s.mux.Handler(r)
-	}
-	switch ReplayRule(r.Method, pattern, r.URL.Path) {
+//
+// rule 은 이 요청의 라우트 종류다(routeRule - 멱등 저장 판정 KeepIdemResponse 와 같은 값).
+func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule replayRule, p auth.Principal, body []byte, status int,
+	recorded []byte) bool {
+	switch rule {
 	case replayNeedsAdmin:
 		if err := auth.RequireAdmin(p); err != nil {
 			s.fail(w, r, err)
@@ -123,12 +122,22 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth
 			s.fail(w, r, &service.HumanActForbiddenError{Action: b.Action, Reason: "재생할 항목을 경로에서 못 읽었다"})
 			return false
 		}
-		if err := s.svc.AuthorizeHumanAct(r.Context(), b.Project, id, b.Action); err != nil {
+		if err := s.svc.AuthorizeHumanAct(r.Context(), b.input(id)); err != nil {
 			s.fail(w, r, err)
 			return false
 		}
 	}
 	return true
+}
+
+// routeRule 은 mux 가 이 요청에 실제로 고른 라우트의 종류다(ReplayRule). 멱등 미들웨어가 한 번 재서 재생의 재인가(replayAuthorized)와
+// 저장 판정(KeepIdemResponse)에 같은 값을 넘긴다.
+func (s *server) routeRule(r *http.Request) replayRule {
+	pattern := ""
+	if s.mux != nil {
+		_, pattern = s.mux.Handler(r)
+	}
+	return ReplayRule(r.Method, pattern, r.URL.Path)
 }
 
 // PatternValue 는 mux 가 pattern 으로 맞춘 경로에서 {name} 마디의 값이다. 순수 함수다. 재생은 라우팅 앞이라 r.PathValue 가 아직
