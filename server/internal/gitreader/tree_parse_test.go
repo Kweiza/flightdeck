@@ -219,22 +219,77 @@ func TestMatchAsked(t *testing.T) {
 	}
 }
 
-func TestParseRenamesZ(t *testing.T) {
-	out := "D\x00gone\x00R100\x00board/a\x00web/board/a\x00R050\x00x\xff\x00y\x00"
-	pairs, deleted, err := parseRenamesZ([]byte(out))
+func TestParseRawRenamesZ(t *testing.T) {
+	o := func(c byte) string { return strings.Repeat(string(c), 40) }
+	head := func(src, dst byte, st string) string {
+		return ":100644 100644 " + o(src) + " " + o(dst) + " " + st + "\x00"
+	}
+	zero := strings.Repeat("0", 40)
+	add := func(dst byte) string { return ":000000 100644 " + zero + " " + o(dst) + " A\x00" }
+	del := func(src byte) string { return ":100644 000000 " + o(src) + " " + zero + " D\x00" }
+	out := del('1') + "gone\x00" +
+		head('2', '2', "R100") + "board/a\x00web/board/a\x00" +
+		head('3', '4', "R050") + "x\xff\x00y\x00" +
+		head('5', '6', "M") + "keep\x00" +
+		add('7') + "new\x00" +
+		":160000 000000 " + o('8') + " " + zero + " D\x00sub\x00"
+	pairs, deleted, err := parseRawRenamesZ([]byte(out))
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantPairs := []model.Rename{{From: "board/a", To: "web/board/a"}, {From: "x�", To: "y", Lossy: true}}
-	if !slices.Equal(pairs, wantPairs) || !slices.Equal(deleted, []string{"gone"}) {
+	if !slices.Equal(pairs, wantPairs) || !slices.Equal(deleted, []string{"gone", "sub"}) {
 		t.Fatalf("쌍 %+v 지움 %q", pairs, deleted)
 	}
-	if pairs, deleted, err := parseRenamesZ(nil); err != nil || pairs == nil || deleted == nil || len(pairs)+len(deleted) != 0 {
+	if pairs, deleted, err := parseRawRenamesZ(nil); err != nil || pairs == nil || deleted == nil || len(pairs)+len(deleted) != 0 {
 		t.Fatalf("빈 출력: %v %v %v - 빈 목록(nil 아님)이어야 한다", pairs, deleted, err)
 	}
-	for _, bad := range []string{"D\x00", "D\x00a", "R100\x00a\x00", "R100\x00a\x00\x00", "M\x00a\x00", "R101\x00a\x00b\x00",
-		"Rx\x00a\x00b\x00", "R\x00a\x00b\x00", "A\x00a\x00", "D\x00\x00"} {
-		if _, _, err := parseRenamesZ([]byte(bad)); err == nil {
+
+	// 모호함: 옛 blob 과 같은 blob 의 목적지가 그 쌍 말고도 있으면(추가 · 다른 옮김의 새 경로) 그 쌍은 Ambiguous 다.
+	for _, c := range []struct {
+		name string
+		out  string
+		want []bool
+	}{
+		{"같은 내용의 추가가 하나 더", head('a', 'a', "R100") + "old/a\x00x/a\x00" + add('a') + "y/a\x00", []bool{true}},
+		{"정확하지 않은 옮김인데 옛 내용 그대로인 추가가 있다", head('a', 'b', "R090") + "old/a\x00x/a\x00" + add('a') + "y/a\x00", []bool{true}},
+		{"같은 내용 둘이 각각 옮겨졌다", head('a', 'a', "R100") + "old/a\x00x/a\x00" + head('a', 'a', "R100") + "old2/a\x00y/a\x00",
+			[]bool{true, true}},
+		{"다른 내용의 추가만 있다", head('a', 'a', "R100") + "old/a\x00x/a\x00" + add('b') + "y/a\x00", []bool{false}},
+		{"정확하지 않은 옮김 하나", head('a', 'b', "R090") + "old/a\x00x/a\x00", []bool{false}},
+		{"바뀐 파일의 새 내용이 옛 내용과 같아도 목적지가 아니다", head('a', 'a', "R100") + "old/a\x00x/a\x00" + head('c', 'a', "M") + "keep\x00",
+			[]bool{false}},
+	} {
+		pairs, _, err := parseRawRenamesZ([]byte(c.out))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		var got []bool
+		for _, p := range pairs {
+			got = append(got, p.Ambiguous)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: Ambiguous %v, 기대 %v", c.name, got, c.want)
+		}
+	}
+
+	for _, bad := range []string{
+		del('1') + "gone",                                             // NUL 로 안 끝난다
+		del('1'),                                                      // 경로가 없다
+		del('1') + "\x00",                                             // 빈 경로
+		head('2', '2', "R100") + "a\x00",                              // 옮김의 새 경로가 없다
+		head('2', '2', "R100") + "a\x00\x00",                          // 빈 새 경로
+		head('2', '2', "R101") + "a\x00b\x00",                         // 점수 밖
+		head('2', '2', "Rx") + "a\x00b\x00",                           // 점수 꼴
+		head('2', '2', "C100") + "a\x00b\x00",                         // 받지 않는 상태
+		head('2', '2', "U") + "a\x00",                                 // 받지 않는 상태
+		"D\x00a\x00",                                                  // --raw 머리가 아니다(옛 name-status 꼴)
+		":100644 100644 " + o('1') + " D\x00a\x00",                    // 칸이 모자라다
+		":10064x 100644 " + o('1') + " " + o('2') + " M\x00a\x00",     // 모드 꼴
+		":100644 100644 " + o('1')[:7] + " " + o('2') + " M\x00a\x00", // 짧은 OID
+		":100644 100644 " + o('1') + " " + strings.Repeat("2", 64) + " M\x00a\x00", // 길이가 다른 OID
+	} {
+		if _, _, err := parseRawRenamesZ([]byte(bad)); err == nil {
 			t.Errorf("꼴이 아닌 출력 %q 를 받았다", bad)
 		}
 	}
@@ -247,9 +302,11 @@ func TestParseGitVersionAndLazyFetchGuard(t *testing.T) {
 		ok, guarded  bool
 	}{
 		{"git version 2.54.0 (Apple Git-157)\n", 2, 54, true, true},
-		{"git version 2.44.0", 2, 44, true, true},
+		{"git version 2.45.0", 2, 45, true, true},
+		{"git version 2.44.0", 2, 44, true, false}, // 2.44 는 GIT_NO_LAZY_FETCH 를 안 읽는다(상류 v2.45.0 부터)
 		{"git version 2.43.7", 2, 43, true, false},
-		{"git version 2.44.0.windows.1", 2, 44, true, true},
+		{"git version 2.44.0.windows.1", 2, 44, true, false},
+		{"git version 2.45.2.windows.1", 2, 45, true, true},
 		{"git version 3.0.0", 3, 0, true, true},
 		{"git version 1.99.0", 1, 99, true, false},
 		{"git version", 0, 0, false, false},

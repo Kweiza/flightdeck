@@ -69,7 +69,7 @@ var strippedGitEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
 //
 // ★ 바꿈 개체(refs/replace)를 끈다. 켜 두면 같은 sha 의 나무 · 부모가 그 ref 에 따라 달라져, sha 를 키로 한 기억(커밋 쌍 · 나무
 // 사실)이 틀리고 읽기마다 다른 커밋을 본다. 읽기 전부에 건다 - 한 읽기만 끄면 같은 커밋을 두 판정이 다르게 본다.
-// ★ 부분 클론의 빠진 개체 가져오기(원격 접근)를 끈다. 이 패키지는 fetch 를 부르지 않는다(머리말 1). 이 변수는 git 2.44 부터 듣는다 -
+// ★ 부분 클론의 빠진 개체 가져오기(원격 접근)를 끈다. 이 패키지는 fetch 를 부르지 않는다(머리말 1). 이 변수는 git 2.45 부터 듣는다 -
 // 그 전 판에서 나무 사실은 부분 클론이면 원격 접근 전에 거절한다(lazyFetchGuard).
 var forcedGitEnv = []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1"}
 

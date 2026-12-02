@@ -46,6 +46,10 @@ func (g *countGit) Worktrees(ctx context.Context) ([]gitreader.Worktree, error) 
 	g.worktrees.Add(1)
 	return g.GitReader.Worktrees(ctx)
 }
+func (g *countGit) BoundedWorktrees(ctx context.Context) ([]gitreader.Worktree, error) {
+	g.worktrees.Add(1)
+	return g.GitReader.BoundedWorktrees(ctx)
+}
 func (g *countGit) Ref(ctx context.Context, r string) (model.RefState, error) {
 	g.ref.Add(1)
 	return g.GitReader.Ref(ctx, r)
@@ -355,7 +359,9 @@ type listGit struct {
 	err  error
 }
 
-func (g *listGit) Worktrees(context.Context) ([]gitreader.Worktree, error) { return g.list, g.err }
+func (g *listGit) BoundedWorktrees(context.Context) ([]gitreader.Worktree, error) {
+	return g.list, g.err
+}
 
 // 원장 재료를 못 읽은 단계마다 판정 입력: 프로젝트 · 선점이면 끝 축 미확인(가려짐은 남는다), 옮김 기준 · ack 기준이면 기준만 미확인.
 func TestDriftInputOfHealthStages(t *testing.T) {
@@ -421,5 +427,34 @@ func TestSubprojectHealthCountsBeforeClipThroughTheReader(t *testing.T) {
 	if h.Warn != 60 || h.Unknown != 1 || len(h.Items) != healthItemsMax || h.More != 11 ||
 		h.Line() != "서브 프로젝트 낡음 60건: 새 최상위 t00 · 새 최상위 t01 · 새 최상위 t02 외 57건 (미확인 1)" {
 		t.Fatalf("경고 %d · 미확인 %d · 실림 %d · 자름 %d · %q", h.Warn, h.Unknown, len(h.Items), h.More, h.Line())
+	}
+}
+
+// splitListGit 은 옛 목록(Worktrees)과 새 길 목록(BoundedWorktrees)이 다른 답을 내는 대역이다.
+type splitListGit struct {
+	GitReader
+	old []gitreader.Worktree
+	err error
+}
+
+func (g splitListGit) Worktrees(context.Context) ([]gitreader.Worktree, error) { return g.old, nil }
+func (g splitListGit) BoundedWorktrees(context.Context) ([]gitreader.Worktree, error) {
+	return nil, g.err
+}
+
+// 새 길의 워크트리 목록은 옛 목록과 보관 칸을 나눈다: 화면이 먼저 보관한 옛(경계 검사 · 상한 없는) 목록을 새 길이 받지 않고, 새 길의
+// 거절도 옛 목록 칸에 안 샌다.
+func TestDriftWorktreeListKeepsItsOwnCell(t *testing.T) {
+	g := splitListGit{old: []gitreader.Worktree{{Path: "/r", HEAD: c1}}, err: &model.TreeError{Code: model.TreeErrOutside}}
+	s := memoSvc(g)
+	s.dc.maxAge, s.dc.refreshAfter = time.Hour, time.Hour
+	if ls := s.dc.worktreeList(ctx(), g, "/r", readScreen, s.now); ls.err != nil || len(ls.wts) != 1 {
+		t.Fatalf("옛 목록: %+v", ls)
+	}
+	if ls := s.dc.driftWorktreeList(ctx(), g, "/r", readScreen, s.now); model.TreeErrCode(ls.err) != model.TreeErrOutside || ls.wts != nil {
+		t.Fatalf("새 길이 옛 목록 칸의 답을 받았다: %+v", ls)
+	}
+	if ls := s.dc.worktreeList(ctx(), g, "/r", readScreen, s.now); ls.err != nil || len(ls.wts) != 1 {
+		t.Fatalf("새 길의 거절이 옛 목록 칸에 샜다: %+v", ls)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -24,9 +25,13 @@ import (
 //   - 실행 자리는 Reader 의 저장소 경로 하나다(runCapped). 세션이 댄 워크트리 경로를 -C 로 열지 않는다.
 //   - 커밋은 저장소 개체 형식에 맞는 전체 OID 만 받고, 그 개체가 정말 커밋인지 잰다(태그 · 나무 OID 를 커밋으로 안 받는다).
 //     브랜치 끝은 refs/heads/<이름> 을 **정확히** 맞춘 ref 에서만 읽는다(BranchTip) - 짧은 이름은 같은 이름의 태그로 풀린다.
-//   - gitdir · 공통 디렉토리 · 개체 저장소(alternates 를 따라간 곳까지)가 저장소 경로 안인지 심볼릭 링크를 푼 실경로로 잰다.
-//     나무 안 심볼릭 링크를 안 따라가는 것(개체 DB 만 읽는다)과는 다른 축이다.
-//   - 바꿈 개체(refs/replace)와 부분 클론의 원격 가져오기는 끈다(gitEnv). 끌 줄 모르는 옛 git 이면 부분 클론에서 원격 접근 전에 거절한다.
+//   - 이 저장소를 여는 새 읽기 입구(BranchTip · TreeFacts · RenamedPaths · BoundedWorktrees · BoundedAncestry · BoundedMergeBase)는 모두
+//     읽기 git 을 띄우기 전에 같은 경계 검사(boundary)를 지난다: gitdir · 공통 디렉토리 · 개체 저장소(alternates 를 따라간 곳까지)가
+//     저장소 경로 안인지 심볼릭 링크를 푼 실경로로 잰다. 경로는 git 과 같은 순서로 푼다(성분을 이은 뒤 실경로 - 정리 먼저 금지).
+//     나무 안 심볼릭 링크를 안 따라가는 것(개체 DB 만 읽는다)과는 다른 축이다. 검사와 실행 사이 바꿔치기는 저장소 쓰기 권한이 전제라
+//     막지 않는다(DESIGN 한계).
+//   - 바꿈 개체(refs/replace)와 부분 클론의 원격 가져오기는 끈다(gitEnv). 끌 줄 모르는 옛 git(2.45 전)이면 부분 클론 설정이 하나라도
+//     있을 때 원격 접근 전에 거절한다.
 //   - 출력은 흐름마다 읽는 즉시 바이트로 묶고(runCapped), 이름 · 쌍 수도 묶는다. 넘치면 자르지 않고 거절한다.
 //   - 경로는 -z 로 읽고 --literal-pathspecs · -- 로 묻는다. 맞대기는 원바이트로 한다 - UTF-8 치환값(TreeName.Lossy)은 표시용만이다.
 //
@@ -39,6 +44,9 @@ import (
 func (r *Reader) BranchTip(ctx context.Context, name string) (string, error) {
 	if err := validBranchName(name); err != nil {
 		return "", r.treeFail(ctx, "브랜치 끝", name, treeErr(model.TreeErrInvalid, err))
+	}
+	if _, err := r.boundary(ctx); err != nil {
+		return "", r.treeFail(ctx, "브랜치 끝", name, err)
 	}
 	ref := "refs/heads/" + name
 	out, _, err := r.runCapped(ctx, smallStdoutMax, "for-each-ref", "--format=%(refname)%00%(objectname)%00", ref)
@@ -134,7 +142,10 @@ func (r *Reader) lsTree(ctx context.Context, commit string, asked []string) ([]l
 //
 //   - 옮김 탐지는 renameLimit 로 묶는다. git 이 탐지를 건너뛰었거나 경고를 냈으면(성공해도 stderr 가 있으면) renames_incomplete 다 -
 //     빠진 옮김이 있는 목록을 전부로 읽지 않는다.
-//   - 레코드가 renameRecordsMax 를 넘거나 출력이 treeStdoutMax 를 넘으면 too_large 다.
+//   - 추가(A)를 숨기지 않고 blob OID 와 함께 읽는다(--raw --no-abbrev). 옮긴 쪽 blob 과 같은 blob 을 가진 목적지(추가 · 다른 옮김의
+//     목적지)가 그 쌍의 목적지 말고도 있으면 git 이 고른 짝은 여럿 가운데 하나라 그 쌍은 Ambiguous 다(model.Rename).
+//   - 서브모듈 자리(gitlink)의 지움 · 옮김을 숨기지 않는다(--ignore-submodules=none - 저장소 설정 diff.ignoreSubmodules 를 이긴다).
+//   - 옮김 · 지움 레코드가 renameRecordsMax 를 넘거나 출력이 treeStdoutMax 를 넘으면 too_large 다.
 //   - 바깥 diff · textconv · 색 · 상대 경로 설정을 끈다(저장소 설정이 출력 꼴을 바꾸지 못하게).
 func (r *Reader) RenamedPaths(ctx context.Context, from, to string) (model.Renames, error) {
 	what := from + ".." + to
@@ -143,8 +154,8 @@ func (r *Reader) RenamedPaths(ctx context.Context, from, to string) (model.Renam
 	}
 	out, stderr, err := r.runCapped(ctx, treeStdoutMax,
 		"-c", "diff.renameLimit="+strconv.Itoa(renameLimit), "-c", "diff.renames=true",
-		"diff", "-z", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
-		"--name-status", "-M", "--diff-filter=DR", from, to, "--")
+		"diff", "-z", "--raw", "--no-abbrev", "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
+		"--ignore-submodules=none", "-M", from, to, "--")
 	if err != nil {
 		return model.Renames{}, r.treeFail(ctx, "옮김", what, treeErr(model.TreeErrGit, err))
 	}
@@ -152,7 +163,7 @@ func (r *Reader) RenamedPaths(ctx context.Context, from, to string) (model.Renam
 		return model.Renames{}, r.treeFail(ctx, "옮김", what, treeErr(model.TreeErrIncomplete,
 			fmt.Errorf("git 이 경고를 냈다(옮김 목록이 전부가 아닐 수 있다): %s", sanitizeExcerpt(stderr, stderrExcerptRunes))))
 	}
-	pairs, deleted, err := parseRenamesZ(out)
+	pairs, deleted, err := parseRawRenamesZ(out)
 	if err != nil {
 		return model.Renames{}, r.treeFail(ctx, "옮김", what, treeErr(model.TreeErrGit, err))
 	}
@@ -163,8 +174,100 @@ func (r *Reader) RenamedPaths(ctx context.Context, from, to string) (model.Renam
 	return model.Renames{From: from, To: to, Source: model.TreeSourceMount, Pairs: pairs, Deleted: deleted}, nil
 }
 
-// readable 은 커밋들의 개체를 읽기 전에 신뢰 경계를 이 순서로 잰다: 전체 OID 꼴 → 저장소 배치(개체를 안 읽는 rev-parse) → 개체 형식에
-// 맞는 길이 → gitdir · 공통 디렉토리 · 개체 저장소 · alternates 가 저장소 경로 안 → 원격 가져오기를 끌 수 있나 → 정말 커밋인가.
+// BoundedWorktrees 는 Worktrees 와 같은 목록을 신뢰 경계(boundary)를 지난 뒤 출력 상한(worktreeListMax) 안에서 읽는다. 넘치면 자른
+// 목록을 내지 않고 too_large 다 - 잘린 목록에서 「그 워크트리가 없다」를 읽으면 안 된다. 실패는 *model.TreeError 다.
+//
+// ★ Worktrees 와 따로 선 까닭: 그쪽은 카드 파생의 옛 길이라 상한 없이 다 읽는다. 서브 프로젝트 낡음(새 길)은 이것만 쓴다.
+func (r *Reader) BoundedWorktrees(ctx context.Context) ([]Worktree, error) {
+	if _, err := r.boundary(ctx); err != nil {
+		return nil, r.treeFail(ctx, "워크트리 목록", r.repoPath, err)
+	}
+	out, _, err := r.runCapped(ctx, worktreeListMax, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, r.treeFail(ctx, "워크트리 목록", r.repoPath, treeErr(model.TreeErrGit, err))
+	}
+	wts, err := parseWorktreeList(out)
+	if err != nil {
+		return nil, r.treeFail(ctx, "워크트리 목록", r.repoPath, treeErr(model.TreeErrGit, err))
+	}
+	return wts, nil
+}
+
+// BoundedAncestry 는 커밋 sha 가 커밋 tip 의 조상인가다(둘 다 전체 OID, 신뢰 경계 · 커밋 확인을 지난다). 값은 셋 가운데 하나다:
+// AncestryYes · AncestryNo(조상이 아니고 그것을 품은 브랜치가 있다) · AncestryOrphan(조상이 아니고 로컬 · 원격 어느 브랜치도 안 품는다 -
+// 재생 랜딩 뒤의 원래 sha). 그 밖은 오류(*model.TreeError)다 - 그런 커밋 없음은 not_commit, 브랜치 포함 조회 실패도 오류다(「아직」으로
+// 접지 않는다).
+//
+// ★ Ancestry 와 따로 선 까닭: 그쪽은 `branch -a --contains` 의 출력을 다 읽는다(품은 브랜치 수에 비례). 여기는 첫 하나만 묻는다
+// (for-each-ref --count=1) - 답이 「있다 · 없다」뿐이라 출력이 한 줄로 묶인다.
+func (r *Reader) BoundedAncestry(ctx context.Context, sha, tip string) (judge.AncestryResult, error) {
+	what := sha + " → " + tip
+	if err := r.readable(ctx, sha, tip); err != nil {
+		return judge.AncestryUnknown, r.treeFail(ctx, "조상 판정", what, err)
+	}
+	_, _, err := r.runCapped(ctx, smallStdoutMax, "merge-base", "--is-ancestor", sha, tip)
+	var ce *CommandError
+	switch {
+	case err == nil:
+		return judge.AncestryYes, nil
+	case !errors.As(err, &ce) || ce.ExitCode != 1 || ce.Err != nil:
+		return judge.AncestryUnknown, r.treeFail(ctx, "조상 판정", what, treeErr(model.TreeErrGit, err))
+	}
+	out, _, err := r.runCapped(ctx, smallStdoutMax, "for-each-ref", "--count=1", "--contains", sha, "--format=%(refname)",
+		"refs/heads/", "refs/remotes/")
+	if err != nil {
+		return judge.AncestryUnknown, r.treeFail(ctx, "조상 판정(품은 브랜치)", what, treeErr(model.TreeErrGit, err))
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return judge.AncestryOrphan, nil
+	}
+	return judge.AncestryNo, nil
+}
+
+// BoundedMergeBase 는 두 커밋(전체 OID)의 갈래 지점이다(신뢰 경계 · 커밋 확인을 지난다). 공통 조상이 없으면 no_merge_base 다(두 점으로
+// 되돌아가지 않는다 - MergeBase 주석). 그 밖의 실패는 *model.TreeError 다.
+func (r *Reader) BoundedMergeBase(ctx context.Context, a, b string) (string, error) {
+	what := a + " · " + b
+	if err := r.readable(ctx, a, b); err != nil {
+		return "", r.treeFail(ctx, "갈래 지점", what, err)
+	}
+	out, _, err := r.runCapped(ctx, smallStdoutMax, "merge-base", a, b, "--")
+	var ce *CommandError
+	switch {
+	case errors.As(err, &ce) && ce.ExitCode == 1 && ce.Err == nil && len(bytes.TrimSpace(out)) == 0:
+		return "", r.treeFail(ctx, "갈래 지점", what, treeErr(model.TreeErrNoMergeBase, fmt.Errorf("%s 와 %s 는 공통 조상이 없다", a, b)))
+	case err != nil:
+		return "", r.treeFail(ctx, "갈래 지점", what, treeErr(model.TreeErrGit, err))
+	}
+	sha := strings.TrimSpace(string(out))
+	if err := checkOIDShape(sha); err != nil {
+		return "", r.treeFail(ctx, "갈래 지점", what, treeErr(model.TreeErrGit, err))
+	}
+	return sha, nil
+}
+
+// boundary 는 이 저장소를 여는 새 읽기 입구가 ref · 개체 · 워크트리를 읽는 git 을 띄우기 **전에** 모두 지나는 하나의 신뢰 경계 검사다:
+// 저장소 배치(개체를 안 읽는 rev-parse) → gitdir · 공통 디렉토리 · 개체 저장소 · alternates 가 저장소 경로 안 → 원격 가져오기를 끌 수
+// 있나. 배치를 낸다(개체 형식의 OID 길이를 재는 데 쓴다).
+func (r *Reader) boundary(ctx context.Context) (repoLayout, error) {
+	out, _, err := r.runCapped(ctx, smallStdoutMax, "rev-parse", "--git-dir", "--git-common-dir", "--git-path", "objects", "--show-object-format")
+	if err != nil {
+		return repoLayout{}, treeErr(model.TreeErrGit, err)
+	}
+	lay, err := parseRepoLayout(out)
+	if err != nil {
+		return repoLayout{}, treeErr(model.TreeErrGit, err)
+	}
+	if err := r.contained(lay); err != nil {
+		return repoLayout{}, treeErr(model.TreeErrOutside, err)
+	}
+	if err := r.lazyFetchGuard(ctx); err != nil {
+		return repoLayout{}, err
+	}
+	return lay, nil
+}
+
+// readable 은 커밋들의 개체를 읽기 전에 이 순서로 잰다: 전체 OID 꼴 → 신뢰 경계(boundary) → 개체 형식에 맞는 길이 → 정말 커밋인가.
 // 원격 접근이 날 수 있는 첫 읽기(커밋 확인)가 가장 뒤다.
 func (r *Reader) readable(ctx context.Context, commits ...string) error {
 	for _, c := range commits {
@@ -172,25 +275,15 @@ func (r *Reader) readable(ctx context.Context, commits ...string) error {
 			return treeErr(model.TreeErrInvalid, err)
 		}
 	}
-	out, _, err := r.runCapped(ctx, smallStdoutMax, "rev-parse", "--git-dir", "--git-common-dir", "--git-path", "objects", "--show-object-format")
+	lay, err := r.boundary(ctx)
 	if err != nil {
-		return treeErr(model.TreeErrGit, err)
-	}
-	lay, err := parseRepoLayout(out)
-	if err != nil {
-		return treeErr(model.TreeErrGit, err)
+		return err
 	}
 	n, _ := oidLen(lay.Format)
 	for _, c := range commits {
 		if len(c) != n {
 			return treeErr(model.TreeErrInvalid, fmt.Errorf("커밋 %s 는 이 저장소의 개체 형식(%s, %d 자)과 길이가 다르다", c, lay.Format, n))
 		}
-	}
-	if err := r.contained(lay); err != nil {
-		return treeErr(model.TreeErrOutside, err)
-	}
-	if err := r.lazyFetchGuard(ctx); err != nil {
-		return err
 	}
 	for _, c := range commits {
 		if err := r.isCommit(ctx, c); err != nil {
@@ -217,21 +310,15 @@ func (r *Reader) isCommit(ctx context.Context, c string) error {
 }
 
 // contained 는 gitdir · 공통 디렉토리 · 개체 저장소와 alternates 가 가리키는 개체 저장소가 모두 저장소 경로 안인가다(심볼릭 링크를 푼
-// 실경로로 잰다). 상대 경로는 -C 자리(저장소 경로) 기준이다.
+// 실경로로 잰다). 상대 경로는 -C 자리(저장소 경로) 기준이고 git 과 같은 순서로 푼다(realUnder).
 func (r *Reader) contained(lay repoLayout) error {
-	root, err := filepath.EvalSymlinks(r.repoPath)
+	root, err := realUnder("", r.repoPath)
 	if err != nil {
 		return fmt.Errorf("저장소 경로를 못 푼다: %w", err)
 	}
-	if root, err = filepath.Abs(root); err != nil {
-		return err
-	}
 	var objects string
 	for _, d := range []string{lay.GitDir, lay.CommonDir, lay.Objects} {
-		if !filepath.IsAbs(d) {
-			d = filepath.Join(r.repoPath, d)
-		}
-		real, err := filepath.EvalSymlinks(d)
+		real, err := realUnder(r.repoPath, d)
 		if err != nil {
 			return fmt.Errorf("git 디렉토리를 못 푼다: %w", err)
 		}
@@ -243,22 +330,26 @@ func (r *Reader) contained(lay repoLayout) error {
 	return alternatesWithin(root, objects, 0)
 }
 
-// alternatesWithin 은 개체 저장소 objects 의 info/alternates 가 가리키는 곳(과 그곳의 alternates)이 root 안인가다. 파일이 없으면 통과다.
+// realUnder 는 경로 p 를 git 이 푸는 순서로 실경로로 만든다: 상대면 base 에 **성분 그대로 이은 뒤**(filepath.Join 은 `..` 를 글자로
+// 먼저 지운다 - 심볼릭 링크 뒤의 `..` 는 링크 대상의 부모다) 심볼릭 링크를 풀고(EvalSymlinks 는 `..` 를 앞서 푼 실경로 위에서 처리한다)
+// 절대경로로 만든다. git 의 alternates 풀이(link_alt_odb_entry: 「기준/항목」 을 잇고 strbuf_realpath)와 같다.
+func realUnder(base, p string) (string, error) {
+	if base != "" && !filepath.IsAbs(p) {
+		p = base + string(filepath.Separator) + p
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(real)
+}
+
+// alternatesWithin 은 개체 저장소 objects(실경로)의 info/alternates 가 가리키는 곳(과 그곳의 alternates)이 root 안인가다. 파일이 없으면
+// 통과다.
 func alternatesWithin(root, objects string, depth int) error {
-	f, err := os.Open(filepath.Join(objects, "info", "alternates"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("alternates 를 못 읽는다: %w", err)
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, alternatesMaxBytes+1))
-	if err != nil {
-		return fmt.Errorf("alternates 를 못 읽는다: %w", err)
-	}
-	if len(b) > alternatesMaxBytes {
-		return fmt.Errorf("alternates 가 %d 바이트를 넘는다", alternatesMaxBytes)
+	b, err := readAlternates(filepath.Join(objects, "info", "alternates"))
+	if err != nil || b == nil {
+		return err
 	}
 	alts, err := parseAlternates(b)
 	if err != nil {
@@ -268,10 +359,7 @@ func alternatesWithin(root, objects string, depth int) error {
 		return fmt.Errorf("alternates 가 %d 단을 넘게 이어진다", alternatesMaxDepth)
 	}
 	for _, a := range alts {
-		if !filepath.IsAbs(a) {
-			a = filepath.Join(objects, a)
-		}
-		real, err := filepath.EvalSymlinks(a)
+		real, err := realUnder(objects, a)
 		if err != nil {
 			return fmt.Errorf("alternates 의 개체 저장소를 못 푼다: %w", err)
 		}
@@ -285,6 +373,41 @@ func alternatesWithin(root, objects string, depth int) error {
 	return nil
 }
 
+// readAlternates 는 alternates 파일을 alternatesMaxBytes 까지 읽는다. 없으면 (nil, nil) 이다. 일반 파일만 받는다 - FIFO · 장치 ·
+// 심볼릭 링크는 열기 전에(Lstat) 거절하고, 열기는 막히지 않게(openNonBlocking) 한 뒤 연 것이 잰 그 파일인지 다시 잰다. 취소 경로가 없는
+// 열기 · 읽기가 FIFO 에서 서면 그 읽기를 부른 요청의 자리가 영영 안 풀린다.
+func readAlternates(p string) ([]byte, error) {
+	fi, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("alternates 를 못 읽는다: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("alternates 가 일반 파일이 아니다(%s)", fi.Mode().Type())
+	}
+	f, err := openNonBlocking(p)
+	if err != nil {
+		return nil, fmt.Errorf("alternates 를 못 읽는다: %w", err)
+	}
+	defer f.Close()
+	if got, err := f.Stat(); err != nil || !got.Mode().IsRegular() || !os.SameFile(fi, got) {
+		return nil, fmt.Errorf("alternates 가 잰 뒤에 바뀌었다")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, alternatesMaxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("alternates 를 못 읽는다: %w", err)
+	}
+	if len(b) > alternatesMaxBytes {
+		return nil, fmt.Errorf("alternates 가 %d 바이트를 넘는다", alternatesMaxBytes)
+	}
+	if b == nil {
+		b = []byte{}
+	}
+	return b, nil
+}
+
 // gitVersions 는 git 실행 파일마다 한 번 읽은 판이다(프로세스 수명 동안). 못 읽었으면 남기지 않는다.
 var gitVersions sync.Map // gitBin → gitVersion
 
@@ -293,9 +416,10 @@ type gitVersion struct {
 	ok           bool
 }
 
-// lazyFetchGuard 는 원격 가져오기를 끌 수 있는가다. git 이 GIT_NO_LAZY_FETCH 를 들으면 통과다. 못 들으면(2.44 전 · 판을 못 읽음)
-// 부분 클론 설정(extensions.partialclone · remote.*.promisor)이 하나라도 있으면 개체를 읽기 **전에** lazy_fetch_unguarded 로
-// 거절한다 - 시간 상한은 이미 시작한 원격 접근을 무르지 못한다.
+// lazyFetchGuard 는 원격 가져오기를 끌 수 있는가다. git 이 GIT_NO_LAZY_FETCH 를 들으면(2.45 부터 - 상류 promisor-remote.c 가 그 판에서
+// 처음 읽는다) 통과다. 못 들으면(2.45 전 · 판을 못 읽음) 부분 클론 설정(extensions.partialclone · remote.*.promisor ·
+// remote.*.partialclonefilter - git 은 셋 가운데 어느 것으로도 원격을 promisor 로 본다)이 설정 어느 층(시스템 · 전역 · 저장소 · 명령줄)에든
+// 하나라도 있으면 개체를 읽기 **전에** lazy_fetch_unguarded 로 거절한다 - 시간 상한은 이미 시작한 원격 접근을 무르지 못한다.
 func (r *Reader) lazyFetchGuard(ctx context.Context) error {
 	v, err := r.version(ctx)
 	if err != nil {
@@ -304,7 +428,7 @@ func (r *Reader) lazyFetchGuard(ctx context.Context) error {
 	if lazyFetchGuarded(v.major, v.minor, v.ok) {
 		return nil
 	}
-	_, _, err = r.runCapped(ctx, smallStdoutMax, "config", "--get-regexp", `^(extensions\.partialclone|remote\..*\.promisor)$`)
+	_, _, err = r.runCapped(ctx, smallStdoutMax, "config", "--get-regexp", `^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`)
 	var ce *CommandError
 	switch {
 	case err == nil:

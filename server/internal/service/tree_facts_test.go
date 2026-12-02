@@ -272,6 +272,77 @@ func TestImmutableMemoEvictsLeastRecentlyUsedByCountAndBytes(t *testing.T) {
 	})
 }
 
+// 건수 상한은 읽는 중인 칸까지 센다: 칸이 다 읽는 중이라 버릴 끝난 칸이 없으면 새 키는 칸 없이 읽고(기억 안 함 · 남이 못 올라탐),
+// 그 뒤 읽는 중이던 것들이 동시에 끝나도 칸 수가 상한을 넘지 않는다. 기다림은 시간이 아니라 읽기 안의 채널로 맞춘다.
+func TestImmutableMemoCountsReadsInFlightAgainstTheEntryCap(t *testing.T) {
+	m := newImmutableMemo[string](2, 1000)
+	started := make(chan string, 3)
+	release := make(chan struct{})
+	blocking := func(v string) memoRead[string] {
+		return memoRead[string]{
+			read: func(context.Context) (string, error) {
+				started <- v
+				<-release
+				return v, nil
+			},
+			keep:  func(string) (int64, bool) { return 10, true },
+			clone: func(s string) string { return s },
+		}
+	}
+	count := func() int {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return len(m.entries)
+	}
+	errs := make(chan error, 3)
+	for _, k := range []string{"a", "b"} {
+		go func() {
+			v, err := m.get(ctx(), k, readScreen, time.Unix(1, 0), blocking(k))
+			if err == nil && v != k {
+				err = errors.New("다른 값: " + v)
+			}
+			errs <- err
+		}()
+	}
+	<-started
+	<-started // a · b 가 칸을 열고 읽는 중이다
+	reads := 0
+	if v, err := m.get(ctx(), "c", readScreen, time.Unix(2, 0), strMemo("c", 10, &reads)); err != nil || v != "c" || reads != 1 {
+		t.Fatalf("자리 없는 새 키: %q %v 읽기 %d", v, err, reads)
+	}
+	if n := count(); n != 2 || m.entries["c"] != nil {
+		t.Fatalf("읽는 중인 칸 2 개로 찬 기억에 새 칸을 열었다: %d 칸", n)
+	}
+	// 같은 키 d 를 둘이 동시에 물어도 칸이 없으니 서로 올라타지 않고 각자 읽는다.
+	go func() {
+		v, err := m.get(ctx(), "d", readScreen, time.Unix(3, 0), blocking("d"))
+		if err == nil && v != "d" {
+			err = errors.New("다른 값: " + v)
+		}
+		errs <- err
+	}()
+	<-started
+	if n := count(); n != 2 {
+		t.Fatalf("칸 없이 읽는 중인 d 가 칸을 열었다: %d 칸", n)
+	}
+	close(release) // a · b · d 가 함께 끝난다
+	for range 3 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := count(); n > 2 || m.bytes != int64(10*n) {
+		t.Fatalf("동시 완료 뒤 %d 칸 · %d 바이트 - 건수 상한 2 를 넘었다", n, m.bytes)
+	}
+	if m.entries["c"] != nil || m.entries["d"] != nil {
+		t.Fatal("칸 없이 읽은 답을 기억했다")
+	}
+	// 끝난 칸이 생기면 다시 자리를 만든다(가장 오래 안 쓴 것부터 버린다).
+	if _, err := m.get(ctx(), "e", readScreen, time.Unix(4, 0), strMemo("e", 10, &reads)); err != nil || m.entries["e"] == nil || count() != 2 {
+		t.Fatalf("끝난 칸을 버리고 자리를 못 만들었다: %v · %d 칸", err, count())
+	}
+}
+
 // 보관소 정리(deriveCache.evict - 화면 읽기 끝마다 부른다)가 나무 사실 · 옮김 기억의 오래 안 쓴 칸도 버린다.
 func TestDeriveCacheEvictDropsIdleTreeMemos(t *testing.T) {
 	g := &treeGit{

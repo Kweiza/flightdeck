@@ -96,6 +96,9 @@ type Rename struct {
 	// Lossy 는 From · To 가운데 하나라도 원래 바이트가 UTF-8 이 아니었다는 뜻이다. 이런 쌍은 옮김의 증거로 쓰지 않는다 - 다른 이름
 	// 둘이 같은 치환값이 되어 「같은 꼬리」로 읽힐 수 있다.
 	Lossy bool `json:"lossy,omitempty"`
+	// Ambiguous 는 옛 경로의 내용(blob)과 같은 내용의 목적지가 To 말고도 있다는 뜻이다 - git 이 고른 짝은 후보 가운데 하나일 뿐이라
+	// 이런 쌍도 옮김의 증거로 쓰지 않는다(구체 명령을 짓지 않는다).
+	Ambiguous bool `json:"ambiguous,omitempty"`
 }
 
 // Renames 는 두 커밋 사이의 옮김과 지움이다(옮김 제안의 재료).
@@ -141,6 +144,7 @@ const (
 	TreeErrLazyFetch   = "lazy_fetch_unguarded" // 부분 클론인데 이 git 은 빠진 개체 가져오기(원격 접근)를 끌 줄 모른다
 	TreeErrIncomplete  = "renames_incomplete"   // git 이 옮김 탐지를 끝까지 하지 않았다(renameLimit 등) - 옮김 목록이 전부가 아니다
 	TreeErrBudget      = "diff_budget"          // 이 요청이 띄울 수 있는 diff 수를 다 썼다
+	TreeErrNoMergeBase = "no_merge_base"        // 두 커밋에 공통 조상이 없다(갈래 지점이 없다)
 	TreeErrTimeout     = "timeout"              // 시간 안에 못 읽었다(요청 예산 · git 한 번의 상한 · 자리 · 같은 읽기 기다림)
 	TreeErrNotObserved = "not_observed"         // 관측 리더가 그 커밋 · 경로를 관측하지 않았다
 	TreeErrGit         = "git_failed"           // 그 밖의 git 실패

@@ -169,7 +169,7 @@ func (s *Service) observeHeads(ctx context.Context, mode readMode, repo string, 
 		return out
 	}
 	// 목록은 파생 보관소의 읽기를 쓴다 - 그 함수가 자리를 스스로 잡으므로 자리 잡는 리더(gitIn)를 넘기지 않는다(한 자리를 두 번 잡지 않게).
-	ls := s.dc.worktreeList(ctx, s.git(repo), repo, mode, s.now)
+	ls := s.dc.driftWorktreeList(ctx, s.git(repo), repo, mode, s.now)
 	if ls.err != nil {
 		out.Err = model.TreeErrCode(ls.err)
 		return out

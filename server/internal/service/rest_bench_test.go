@@ -594,6 +594,18 @@ func (stillGit) TreeFacts(_ context.Context, commit string, _ []string) (model.T
 	return model.TreeFacts{Commit: commit, Source: model.TreeSourceMount, Top: []model.TreeName{}, Present: map[string]bool{}}, nil
 }
 
+func (g stillGit) BoundedWorktrees(ctx context.Context) ([]gitreader.Worktree, error) {
+	return g.Worktrees(ctx)
+}
+
+func (stillGit) BoundedAncestry(context.Context, string, string) (judge.AncestryResult, error) {
+	return judge.AncestryYes, nil
+}
+
+func (stillGit) BoundedMergeBase(context.Context, string, string) (string, error) {
+	return stillSHA, nil
+}
+
 func (stillGit) RenamedPaths(_ context.Context, from, to string) (model.Renames, error) {
 	return model.Renames{From: from, To: to, Source: model.TreeSourceMount, Pairs: []model.Rename{}, Deleted: []string{}}, nil
 }

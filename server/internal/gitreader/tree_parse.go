@@ -30,10 +30,12 @@ const (
 	// alternatesMaxBytes · alternatesMaxDepth 는 objects/info/alternates 를 읽는 상한이다(깊이는 git 과 같은 5).
 	alternatesMaxBytes = 64 << 10
 	alternatesMaxDepth = 5
+	// worktreeListMax 는 BoundedWorktrees 의 stdout 상한이다(워크트리 하나가 경로 · HEAD · 브랜치 몇백 바이트 - 수천 개가 들어간다).
+	worktreeListMax = 1 << 20
 )
 
-// lazyFetchSince 는 GIT_NO_LAZY_FETCH 를 듣는 첫 git 판이다.
-var lazyFetchSince = [2]int{2, 44}
+// lazyFetchSince 는 GIT_NO_LAZY_FETCH 를 듣는 첫 git 판이다(상류 v2.45.0 의 promisor-remote.c 가 처음 읽는다 - v2.44.0 에는 없다).
+var lazyFetchSince = [2]int{2, 45}
 
 // oidLen 은 저장소 개체 형식(rev-parse --show-object-format)의 전체 OID 길이다. 모르는 형식이면 false.
 func oidLen(format string) (int, bool) {
@@ -235,33 +237,92 @@ func matchAsked(entries []lsTreeEntry, asked []string) (map[string]bool, error) 
 	return got, nil
 }
 
-// parseRenamesZ 는 `diff -z --name-status -M --diff-filter=DR` 출력을 가른다. 레코드는 `D NUL 경로 NUL` 과
-// `R<점수> NUL 옛 경로 NUL 새 경로 NUL` 둘이다. 다른 상태 · 모자란 토큰 · 빈 경로는 오류다. 이름은 UTF-8 로 정규화하고 바꾼 쌍은
-// Lossy 를 단다.
-func parseRenamesZ(out []byte) (pairs []model.Rename, deleted []string, err error) {
+// parseRawRenamesZ 는 `diff -z --raw --no-abbrev -M` 출력을 가른다. 레코드는 `:<옛 모드> <새 모드> <옛 OID> <새 OID> <상태> NUL 경로 NUL`
+// 이고 옮김(`R<점수>`)만 `NUL 새 경로 NUL` 이 하나 더 붙는다. 상태는 A · D · M · T · R 만 받는다(다른 상태 · 모자란 토큰 · 빈 경로 · 꼴이
+// 다른 머리는 오류다). 지움(D)은 deleted 로, 옮김은 쌍으로 내고, 추가 · 바뀜은 내지 않되 추가의 blob 은 모호함 판정에 센다.
+//
+// ★ 모호한 옮김: 옮긴 쪽(옛) blob 과 같은 blob 을 가진 목적지(추가된 경로 · 옮김의 새 경로)가 그 쌍의 목적지 말고도 하나라도 있으면,
+// git 이 고른 짝은 같은 내용의 후보 가운데 하나일 뿐이다 - 그 쌍에 Ambiguous 를 단다(old/a 가 사라지고 같은 내용의 x/a · y/a 가 생긴 꼴).
+// 이름은 UTF-8 로 정규화하고 바꾼 쌍은 Lossy 를 단다.
+func parseRawRenamesZ(out []byte) (pairs []model.Rename, deleted []string, err error) {
 	toks := strings.Split(string(out), "\x00")
 	if last := len(toks) - 1; toks[last] != "" {
 		return nil, nil, fmt.Errorf("diff 출력이 NUL 로 안 끝난다: %q", sanitizeExcerpt([]byte(toks[last]), 80))
 	}
 	toks = toks[:len(toks)-1]
-	pairs, deleted = []model.Rename{}, []string{}
+	type pairAt struct {
+		srcOID, dstOID string
+		rename         model.Rename
+	}
+	var raw []pairAt
+	dests := map[string]int{} // 새 쪽 blob OID → 그 blob 을 가진 목적지(추가 · 옮김의 새 경로) 수
+	deleted = []string{}
 	for i := 0; i < len(toks); {
-		st := toks[i]
+		h, err := parseRawHead(toks[i])
+		if err != nil {
+			return nil, nil, err
+		}
+		paths := 1
+		if renameStatus(h.status) {
+			paths = 2
+		}
+		if i+paths >= len(toks) || toks[i+1] == "" || toks[i+paths] == "" {
+			return nil, nil, fmt.Errorf("diff 레코드의 경로가 모자라다(상태 %q)", sanitizeExcerpt([]byte(h.status), 20))
+		}
 		switch {
-		case st == "D" && i+1 < len(toks) && toks[i+1] != "":
+		case h.status == "D":
 			name, _ := utf8Name(toks[i+1])
 			deleted = append(deleted, name)
-			i += 2
-		case renameStatus(st) && i+2 < len(toks) && toks[i+1] != "" && toks[i+2] != "":
+		case h.status == "A":
+			dests[h.dstOID]++
+		case renameStatus(h.status):
 			from, lf := utf8Name(toks[i+1])
 			to, lt := utf8Name(toks[i+2])
-			pairs = append(pairs, model.Rename{From: from, To: to, Lossy: lf || lt})
-			i += 3
-		default:
-			return nil, nil, fmt.Errorf("diff 레코드 꼴이 아니다(상태 %q)", sanitizeExcerpt([]byte(st), 20))
+			raw = append(raw, pairAt{srcOID: h.srcOID, dstOID: h.dstOID, rename: model.Rename{From: from, To: to, Lossy: lf || lt}})
+			dests[h.dstOID]++
 		}
+		i += 1 + paths
+	}
+	pairs = make([]model.Rename, 0, len(raw))
+	for _, p := range raw {
+		others := dests[p.srcOID]
+		if p.dstOID == p.srcOID {
+			others-- // 그 쌍 자신의 목적지
+		}
+		p.rename.Ambiguous = others > 0
+		pairs = append(pairs, p.rename)
 	}
 	return pairs, deleted, nil
+}
+
+// rawHead 는 --raw 레코드 머리(`:<옛 모드> <새 모드> <옛 OID> <새 OID> <상태>`)다.
+type rawHead struct{ srcOID, dstOID, status string }
+
+// parseRawHead 는 --raw 레코드 머리를 가른다. 모드는 6 자리 8진수, OID 는 전체 OID 꼴, 상태는 A · D · M · T · R<점수> 만 받는다.
+func parseRawHead(tok string) (rawHead, error) {
+	f := strings.Split(strings.TrimPrefix(tok, ":"), " ")
+	if !strings.HasPrefix(tok, ":") || len(f) != 5 || !rawMode(f[0]) || !rawMode(f[1]) || checkOIDShape(f[2]) != nil ||
+		checkOIDShape(f[3]) != nil || len(f[2]) != len(f[3]) {
+		return rawHead{}, fmt.Errorf("diff --raw 레코드 머리 꼴이 아니다: %q", sanitizeExcerpt([]byte(tok), 120))
+	}
+	switch st := f[4]; {
+	case st == "A", st == "D", st == "M", st == "T", renameStatus(st):
+		return rawHead{srcOID: f[2], dstOID: f[3], status: st}, nil
+	}
+	return rawHead{}, fmt.Errorf("diff 레코드 상태 %q 를 받지 않는다", sanitizeExcerpt([]byte(f[4]), 20))
+}
+
+// rawMode 는 --raw 의 모드 칸(6 자리 8진수)인가다.
+func rawMode(m string) bool {
+	if len(m) != 6 {
+		return false
+	}
+	for i := 0; i < len(m); i++ {
+		if m[i] < '0' || m[i] > '7' {
+			return false
+		}
+	}
+	return true
 }
 
 // renameStatus 는 상태 토큰이 `R<0~100>` 인가다.

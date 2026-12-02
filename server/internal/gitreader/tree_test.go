@@ -448,3 +448,85 @@ func TestRenamedPathsRefusesIncompleteOrOversizedAnswers(t *testing.T) {
 		t.Fatalf("넘침이 stdout 상한에서 나지 않았다: %v", err)
 	}
 }
+
+// 같은 내용의 목적지가 둘 이상이면(old/a 가 사라지고 같은 내용의 x/a · y/a 가 생겼다) git 이 고른 짝은 Ambiguous 다. 다른 내용의
+// 추가만 있으면 아니다. 저장소 설정 diff.ignoreSubmodules=all 이 있어도 서브모듈 자리(gitlink)의 지움은 숨지 않는다.
+func TestRenamedPathsMarksAmbiguousMovesAndKeepsGitlinkDeletions(t *testing.T) {
+	repo := newRepo(t)
+	body := strings.Repeat("같은 내용\n", 20)
+	oids := fastImport(t, repo,
+		map[string]string{"old/a": body, "keep": "k\n"},
+		map[string]string{"x/a": body, "y/a": body, "keep": "k\n"},
+	)
+	got, err := New(repo).RenamedPaths(ctxT(t), oids[0], oids[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Pairs) != 1 || got.Pairs[0].From != "old/a" || !got.Pairs[0].Ambiguous || len(got.Deleted) != 0 || got.Source != model.TreeSourceMount {
+		t.Fatalf("모호한 옮김: %+v", got)
+	}
+	oids = fastImport(t, repo,
+		map[string]string{"old/a": body, "keep": "k\n"},
+		map[string]string{"x/a": body, "y/a": "다른 내용\n", "keep": "k\n"},
+	)
+	if got, err = New(repo).RenamedPaths(ctxT(t), oids[0], oids[1]); err != nil || len(got.Pairs) != 1 || got.Pairs[0].Ambiguous ||
+		got.Pairs[0].To != "x/a" {
+		t.Fatalf("하나뿐인 목적지: %+v %v", got, err)
+	}
+
+	// p/f 를 d/f 로 옮기고 서브모듈 자리 sub 는 지웠다.
+	f := blobOf(t, repo, body)
+	sub := gitStdin(t, repo, treeLine("100644", "blob", f, "f"), "mktree", "-z")
+	from := commitTree(t, repo, gitStdin(t, repo, treeLine("040000", "tree", sub, "p")+treeLine("160000", "commit", oids[0], "sub"), "mktree", "-z"))
+	to := commitTree(t, repo, gitStdin(t, repo, treeLine("040000", "tree", sub, "d"), "mktree", "-z"), from)
+	runGit(t, repo, "config", "diff.ignoreSubmodules", "all")
+	got, err = New(repo).RenamedPaths(ctxT(t), from, to)
+	if err != nil || !slices.Equal(got.Deleted, []string{"sub"}) || len(got.Pairs) != 1 || got.Pairs[0].To != "d/f" {
+		t.Fatalf("gitlink 지움: %+v %v - 지움 [sub] 여야 한다", got, err)
+	}
+}
+
+// BoundedAncestry 는 Yes · No(로컬이든 원격이든 품은 브랜치가 있다) · Orphan(어느 브랜치도 안 품는다) 셋이고, 없는 커밋은 not_commit
+// 오류다. BoundedMergeBase 는 갈래 지점을 내고 공통 조상이 없으면 no_merge_base 다.
+func TestBoundedAncestryAndMergeBaseOnARealRepo(t *testing.T) {
+	repo, first, second := twoCommitRepo(t)
+	runGit(t, repo, "checkout", "-q", "-b", "side", first)
+	write(t, repo, "s.txt", "s\n")
+	side := commit(t, repo, "곁")
+	runGit(t, repo, "checkout", "-q", "main")
+	tree := strings.TrimSpace(runGit(t, repo, "rev-parse", first+"^{tree}"))
+	orphan := commitTree(t, repo, tree, first) // 어느 ref 도 안 가리킨다
+	remote := commitTree(t, repo, tree, first) // 원격 추적 ref 만 가리킨다
+	if remote == orphan {
+		remote = gitStdin(t, repo, "", "commit-tree", tree, "-p", first, "-m", "원격")
+	}
+	runGit(t, repo, "update-ref", "refs/remotes/origin/x", remote)
+	root := commitTree(t, repo, tree) // 부모 없는 커밋 - main 과 공통 조상이 없다
+	r := New(repo)
+	for _, c := range []struct {
+		sha  string
+		want judge.AncestryResult
+	}{
+		{first, judge.AncestryYes}, {side, judge.AncestryNo}, {remote, judge.AncestryNo}, {orphan, judge.AncestryOrphan},
+	} {
+		if got, err := r.BoundedAncestry(ctxT(t), c.sha, second); err != nil || got != c.want {
+			t.Errorf("%s → main: %v %v, 기대 %v", c.sha[:7], got, err, c.want)
+		}
+	}
+	missing := strings.Repeat("e", 40)
+	got, err := r.BoundedAncestry(ctxT(t), missing, second)
+	wantTreeErr(t, err, model.TreeErrNotCommit, "없는 커밋")
+	if got != judge.AncestryUnknown {
+		t.Fatalf("없는 커밋이 %v 를 냈다", got)
+	}
+	_, err = r.BoundedAncestry(ctxT(t), "main", second)
+	wantTreeErr(t, err, model.TreeErrInvalid, "이름을 커밋으로")
+
+	if fork, err := r.BoundedMergeBase(ctxT(t), second, side); err != nil || fork != first {
+		t.Fatalf("갈래 지점: %q %v - %s 여야 한다", fork, err, first)
+	}
+	_, err = r.BoundedMergeBase(ctxT(t), second, root)
+	wantTreeErr(t, err, model.TreeErrNoMergeBase, "공통 조상 없음")
+	_, err = r.BoundedMergeBase(ctxT(t), second, missing)
+	wantTreeErr(t, err, model.TreeErrNotCommit, "없는 커밋")
+}

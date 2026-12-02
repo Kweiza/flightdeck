@@ -171,6 +171,13 @@ type GitReader interface {
 	TreeFacts(ctx context.Context, commit string, paths []string) (model.TreeFacts, error)
 	// RenamedPaths 는 두 커밋(전체 OID) 사이의 옮김 쌍과 지움이다(옮김 제안의 재료). 관측 리더는 model.ErrNotObserved 를 낸다.
 	RenamedPaths(ctx context.Context, from, to string) (model.Renames, error)
+	// Bounded* 는 서브 프로젝트 낡음(새 길)이 쓰는 워크트리 목록 · 조상 판정 · 갈래 지점이다. 옛 Worktrees · Ancestry · MergeBase 와
+	// 같은 답을 내되 신뢰 경계(gitdir · 개체 저장소가 저장소 경로 안, 원격 가져오기 끔)를 먼저 지나고 출력을 바이트로 묶는다(넘치면
+	// 자르지 않고 too_large). 실패는 *model.TreeError 다. BoundedAncestry 는 Yes · No · Orphan 만 내고(그런 커밋 없음은 not_commit
+	// 오류), BoundedMergeBase 는 공통 조상이 없으면 no_merge_base 다.
+	BoundedWorktrees(ctx context.Context) ([]gitreader.Worktree, error)
+	BoundedAncestry(ctx context.Context, sha, tip string) (judge.AncestryResult, error)
+	BoundedMergeBase(ctx context.Context, a, b string) (string, error)
 }
 
 // GitFactory 는 저장소 경로 하나를 읽는 리더를 만든다.

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,33 @@ type tailGit struct {
 	tipGate  chan struct{}         // 있으면 BranchTip 이 이것이 닫힐 때까지 ctx 를 안 듣고 선다(자식이 늦게 죽는 꼴)
 	ancestry *judge.AncestryResult // 있으면 조상 판정을 이 값으로 낸다
 	cg       *countGit
+	// unbounded 는 옛 무상한 읽기(Worktrees · Ancestry · MergeBase)를 부른 수, bounded 는 새 길의 Bounded* 를 부른 수다.
+	unbounded, bounded atomic.Int64
+}
+
+func (g *tailGit) Worktrees(ctx context.Context) ([]gitreader.Worktree, error) {
+	g.unbounded.Add(1)
+	return g.GitReader.Worktrees(ctx)
+}
+
+func (g *tailGit) Ancestry(ctx context.Context, sha, tip string) (judge.AncestryResult, error) {
+	g.unbounded.Add(1)
+	return g.GitReader.Ancestry(ctx, sha, tip)
+}
+
+func (g *tailGit) MergeBase(ctx context.Context, a, b string) (string, error) {
+	g.unbounded.Add(1)
+	return g.GitReader.MergeBase(ctx, a, b)
+}
+
+func (g *tailGit) BoundedWorktrees(ctx context.Context) ([]gitreader.Worktree, error) {
+	g.bounded.Add(1)
+	return g.GitReader.BoundedWorktrees(ctx)
+}
+
+func (g *tailGit) BoundedMergeBase(ctx context.Context, a, b string) (string, error) {
+	g.bounded.Add(1)
+	return g.GitReader.BoundedMergeBase(ctx, a, b)
 }
 
 func (g *tailGit) BranchTip(ctx context.Context, b string) (string, error) {
@@ -36,11 +64,12 @@ func (g *tailGit) BranchTip(ctx context.Context, b string) (string, error) {
 	return g.GitReader.BranchTip(ctx, b)
 }
 
-func (g *tailGit) Ancestry(ctx context.Context, sha, tip string) (judge.AncestryResult, error) {
+func (g *tailGit) BoundedAncestry(ctx context.Context, sha, tip string) (judge.AncestryResult, error) {
+	g.bounded.Add(1)
 	if g.ancestry != nil {
 		return *g.ancestry, nil
 	}
-	return g.GitReader.Ancestry(ctx, sha, tip)
+	return g.GitReader.BoundedAncestry(ctx, sha, tip)
 }
 
 type tailFixture struct {
@@ -284,9 +313,27 @@ func TestDriftTailNeedsOneSlotAtATime(t *testing.T) {
 	}
 }
 
-// 조상 판정이 「그런 ref 없음」이면 랜딩 전으로 접지 않는다 - 갈림점 미확인 한 건이고 범위 경고 · 옮김 diff 가 없다.
+// 꼬리(새 길)는 옛 무상한 읽기(Worktrees · Ancestry · MergeBase - 출력을 다 읽고 경계 검사가 없다)를 안 타고 Bounded* 만 쓴다. 랜딩 전
+// 브랜치 몫(목록 · 조상 판정 · 갈래 지점)과 랜딩 뒤 기본 브랜치 몫(목록) 둘 다.
+func TestDriftTailUsesOnlyBoundedReads(t *testing.T) {
+	f := newTailFixture(t)
+	f.moveBoard(t)
+	u0, b0 := f.tg.unbounded.Load(), f.tg.bounded.Load()
+	d := f.s.driftTail(ctx(), time.Now(), landSite, "p", f.sess)
+	if d == nil || d.Warn != 1 || f.tg.unbounded.Load() != u0 || f.tg.bounded.Load()-b0 != 3 {
+		t.Fatalf("랜딩 전: %+v · 옛 읽기 %d · 새 읽기 %d(목록 · 조상 · 갈래 지점 = 3)", d, f.tg.unbounded.Load()-u0, f.tg.bounded.Load()-b0)
+	}
+	runGit(t, f.repo, "merge", "-q", "--ff-only", "mu-x")
+	u0, b0 = f.tg.unbounded.Load(), f.tg.bounded.Load()
+	d = f.s.driftTail(ctx(), time.Now(), finishSite, "p", f.sess)
+	if d == nil || !d.Landed || f.tg.unbounded.Load() != u0 || f.tg.bounded.Load()-b0 < 2 {
+		t.Fatalf("랜딩 뒤: %+v · 옛 읽기 %d · 새 읽기 %d", d, f.tg.unbounded.Load()-u0, f.tg.bounded.Load()-b0)
+	}
+}
+
+// 조상 판정이 「어느 브랜치도 안 품는다」(Orphan)면 랜딩 전으로 접지 않는다 - 갈림점 미확인 한 건이고 범위 경고 · 옮김 diff 가 없다.
 func TestDriftTailDoesNotFoldUnknownAncestry(t *testing.T) {
-	bad := judge.AncestryBadRef
+	bad := judge.AncestryOrphan
 	f := newTailFixture(t)
 	f.tg.ancestry = &bad
 	f.moveBoard(t)

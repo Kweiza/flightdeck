@@ -137,7 +137,7 @@ func (s *Service) judgeTail(ctx context.Context, site driftSite, src healthSourc
 		return judge.SubprojectDrift(in)
 	}
 	// 목록은 파생 보관소의 읽기를 쓴다 - 그 함수가 자리를 스스로 잡으므로 자리 잡는 리더(gitIn)를 넘기지 않는다(한 자리를 두 번 잡지 않게).
-	ls := s.dc.worktreeList(ctx, s.git(proj.Path), proj.Path, readNow, s.now)
+	ls := s.dc.driftWorktreeList(ctx, s.git(proj.Path), proj.Path, readNow, s.now)
 	w, found := worktreeOf(ls.wts, worktree)
 	switch {
 	case ls.err != nil:
@@ -149,7 +149,7 @@ func (s *Service) judgeTail(ctx context.Context, site driftSite, src healthSourc
 	}
 	out.Branch, out.Head = w.ShortBranch(), w.HEAD
 	in.Branch.Name = out.Branch
-	switch anc, err := g.Ancestry(ctx, w.HEAD, out.Tip); {
+	switch anc, err := g.BoundedAncestry(ctx, w.HEAD, out.Tip); {
 	case err != nil:
 		in.Branch.Fork.Err = model.TreeErrCode(err)
 		return judge.SubprojectDrift(in)
@@ -163,10 +163,10 @@ func (s *Service) judgeTail(ctx context.Context, site driftSite, src healthSourc
 		s.observeGone(ctx, g, readNow, src, &in, out.Tip, tipFacts, live, false)
 		return judge.SubprojectDrift(in)
 	case anc != judge.AncestryNo:
-		in.Branch.Fork.Err = "ancestry_" + anc.String() // 그런 ref 없음 · 공통 조상 없음 - 갈림점이 없다
+		in.Branch.Fork.Err = "ancestry_" + anc.String() // 어느 브랜치도 안 품는 HEAD(Orphan) - 갈림점이 없다
 		return judge.SubprojectDrift(in)
 	}
-	fork, err := g.MergeBase(ctx, out.Tip, w.HEAD)
+	fork, err := g.BoundedMergeBase(ctx, out.Tip, w.HEAD)
 	if err != nil {
 		in.Branch.Fork.Err = model.TreeErrCode(err)
 		return judge.SubprojectDrift(in)

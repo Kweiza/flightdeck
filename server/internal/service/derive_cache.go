@@ -141,7 +141,10 @@ type deriveCache struct {
 	pure  map[pureKey]*pureEntry
 	wt    cells[wtSnap]   // 워크트리 경로(Clean) → 미커밋 관측
 	lists cells[listSnap] // 저장소 경로(Clean) → 워크트리 목록
-	refs  cells[refSnap]  // 저장소 경로 + ref → tip
+	// driftLists 는 서브 프로젝트 낡음(새 길)의 워크트리 목록이다(BoundedWorktrees - 경계 검사 · 출력 상한). 옛 목록과 칸을 나눈다:
+	// 같은 칸이면 새 길이 옛 무상한 읽기의 답을 받거나 옛 길이 경계에서 거절된 답을 받는다.
+	driftLists cells[listSnap]
+	refs       cells[refSnap] // 저장소 경로 + ref → tip
 
 	// 나무 사실 · 옮김의 기억(tree_facts.go). 커밋 쌍 기억(pure)과 같은 ① 의 성질이지만 답 하나가 커서 바이트로도 묶는다.
 	trees   *immutableMemo[model.TreeFacts]
@@ -163,6 +166,7 @@ func newDeriveCache() *deriveCache {
 		pure:       map[pureKey]*pureEntry{},
 		wt:         cells[wtSnap]{},
 		lists:      cells[listSnap]{},
+		driftLists: cells[listSnap]{},
 		refs:       cells[refSnap]{},
 		trees:      newImmutableMemo[model.TreeFacts](treeMemoMaxEntries, treeMemoMaxBytes),
 		renames:    newImmutableMemo[model.Renames](renameMemoMaxEntries, renameMemoMaxBytes),
@@ -218,6 +222,7 @@ func (c *deriveCache) evict(t time.Time) {
 	}
 	c.wt.evict(t)
 	c.lists.evict(t)
+	c.driftLists.evict(t)
 	c.refs.evict(t)
 	c.trees.evictIdle(t)
 	c.renames.evictIdle(t)
@@ -688,6 +693,28 @@ func (r slotGit) RenamedPaths(ctx context.Context, from, to string) (out model.R
 	return out, err
 }
 
+func (r slotGit) BoundedWorktrees(ctx context.Context) (out []gitreader.Worktree, err error) {
+	if e := r.do(ctx, func() { out, err = r.g.BoundedWorktrees(ctx) }); e != nil {
+		return nil, e
+	}
+	return out, err
+}
+
+// BoundedAncestry 는 자리를 못 잡으면 judge.AncestryUnknown 과 ctx 오류를 낸다(Ancestry 와 같다).
+func (r slotGit) BoundedAncestry(ctx context.Context, sha, tip string) (out judge.AncestryResult, err error) {
+	if e := r.do(ctx, func() { out, err = r.g.BoundedAncestry(ctx, sha, tip) }); e != nil {
+		return judge.AncestryUnknown, e
+	}
+	return out, err
+}
+
+func (r slotGit) BoundedMergeBase(ctx context.Context, a, b string) (out string, err error) {
+	if e := r.do(ctx, func() { out, err = r.g.BoundedMergeBase(ctx, a, b) }); e != nil {
+		return "", e
+	}
+	return out, err
+}
+
 // wtSnap 은 워크트리 하나의 미커밋 관측 한 번이다. 두 축의 실패가 따로 산다.
 type wtSnap struct {
 	paths    []string
@@ -730,10 +757,23 @@ func (l listSnap) ok() bool              { return l.err == nil }
 // 더해 그 디렉토리가 **지금** 없어야 한다(gone_worktree.go, lstat). 보관본보다 뒤에 생긴
 // 워크트리는 디렉토리가 있어 안 닫히고, 지워진 워크트리는 다음 새로 읽기 뒤에 닫힌다.
 func (c *deriveCache) worktreeList(ctx context.Context, g GitReader, repo string, mode readMode, now func() time.Time) listSnap {
-	return observe(c, c.lists, filepath.Clean(repo), ctx, mode, now, func(ctx context.Context) listSnap {
+	return c.listIn(ctx, c.lists, g.Worktrees, repo, mode, now)
+}
+
+// driftWorktreeList 는 서브 프로젝트 낡음(건강 · land/finish 꼬리)의 워크트리 목록이다 - worktreeList 와 같은 보관 규칙이되
+// BoundedWorktrees(경계 검사 · 출력 상한)로 읽고 칸을 따로 쓴다. 넘치면 목록 대신 too_large 다(선점 HEAD 미확인).
+func (c *deriveCache) driftWorktreeList(ctx context.Context, g GitReader, repo string, mode readMode, now func() time.Time) listSnap {
+	return c.listIn(ctx, c.driftLists, g.BoundedWorktrees, repo, mode, now)
+}
+
+// listIn 은 목록 칸 cs 에서 read 로 저장소의 워크트리 목록을 낸다(observe 의 규칙대로, 자리는 스스로 잡는다).
+func (c *deriveCache) listIn(ctx context.Context, cs cells[listSnap], read func(context.Context) ([]gitreader.Worktree, error), repo string,
+	mode readMode, now func() time.Time) listSnap {
+
+	return observe(c, cs, filepath.Clean(repo), ctx, mode, now, func(ctx context.Context) listSnap {
 		at := now()
 		return withSlot(c, ctx, mode, func(err error) listSnap { return listSnap{err: err, at: at} }, func() listSnap {
-			wts, err := g.Worktrees(ctx)
+			wts, err := read(ctx)
 			return listSnap{wts: wts, err: err, at: at}
 		})
 	})

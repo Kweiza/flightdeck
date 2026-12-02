@@ -112,8 +112,9 @@ func memoKey(repo string, parts ...string) string {
 // immutableMemo - 불변 답의 기억(건수 · 바이트 상한, 같은 읽기 묶기)
 // ─────────────────────────────────────────────────────────────────────────────
 
-// immutableMemo 는 같은 키면 영원히 같은 답을 기억한다. 건수(maxEntries)와 바이트(maxBytes)를 둘 다 묶고, 넘으면 가장 오래 안 쓴 끝난
-// 칸부터 버린다. 한 칸이 혼자 maxBytes 를 넘으면 기억하지 않는다. 같은 키를 누가 읽는 중이면 올라탄다.
+// immutableMemo 는 같은 키면 영원히 같은 답을 기억한다. 건수(maxEntries - 읽는 중인 칸까지 센다)와 바이트(maxBytes)를 둘 다 묶고,
+// 넘으면 가장 오래 안 쓴 끝난 칸부터 버린다. 끝난 칸이 없어 자리를 못 만들면 그 읽기는 칸 없이 지나간다(기억 안 함). 한 칸이 혼자
+// maxBytes 를 넘으면 기억하지 않는다. 같은 키를 누가 읽는 중이면 올라탄다.
 type immutableMemo[V any] struct {
 	maxEntries int
 	maxBytes   int64
@@ -194,7 +195,11 @@ func (m *immutableMemo[V]) get(ctx context.Context, key string, mode readMode, t
 			return zero, err
 		}
 	}
-	m.makeRoomLocked()
+	if !m.makeRoomLocked() {
+		// 칸이 다 읽는 중이라 버릴 끝난 칸이 없다 - 칸을 안 열고 읽는다(기억하지 않고, 남이 올라타지도 않는다). 열면 건수 상한을 넘는다.
+		m.mu.Unlock()
+		return rd.read(ctx)
+	}
 	e := &memoEntry[V]{done: make(chan struct{}), used: t, judge: mode == readNow}
 	m.entries[key] = e
 	m.mu.Unlock()
@@ -245,18 +250,16 @@ func (m *immutableMemo[V]) readAlone(ctx context.Context, rd memoRead[V]) (V, er
 	return rd.read(ctx)
 }
 
-// makeRoomLocked 는 새 칸 하나가 들어갈 자리를 건수 상한 안에 만든다(가장 오래 안 쓴 끝난 칸부터 버린다). 도는 칸은 못 버린다 - 그
-// 수는 겹친 요청 수로 묶인다. mu 를 쥐고 부른다.
-func (m *immutableMemo[V]) makeRoomLocked() {
-	if len(m.entries) < m.maxEntries {
-		return
-	}
+// makeRoomLocked 는 새 칸 하나가 들어갈 자리를 건수 상한 안에 만든다(가장 오래 안 쓴 끝난 칸부터 버린다). 읽는 중인 칸도 건수에 든다 -
+// 그 칸은 못 버리므로 끝난 칸을 다 버려도 자리가 없으면 false 다(부르는 쪽은 칸 없이 읽는다). mu 를 쥐고 부른다.
+func (m *immutableMemo[V]) makeRoomLocked() bool {
 	for _, k := range m.settledByAgeLocked(nil) {
 		if len(m.entries) < m.maxEntries {
-			return
+			break
 		}
 		m.dropLocked(k)
 	}
+	return len(m.entries) < m.maxEntries
 }
 
 // shrinkLocked 는 바이트 합이 상한 안으로 들 때까지 가장 오래 안 쓴 끝난 칸부터 버린다(방금 넣은 keep 은 남긴다 - 혼자서는 상한

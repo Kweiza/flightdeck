@@ -493,7 +493,8 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     는 뜻이 없는 상수 열이지만, `rev` 만으로 정렬하면 작은 표의 일반 계획이 PK 역방향 + 이름 사후 거르기를 골라 ack 없는 긴 이력을
     다 훑는다(EXPLAIN 시험). 정의가 없으면 건강 질의 · git · 판정 자리 기다림이 모두 0 이다.
   - git: 끝 `BranchTip` → 그 커밋의 `TreeFacts`(최상위 + 살아 있는 범위 경로의 있음), 끝에 없는 경로가 있을 때만 서버 저장소의
-    워크트리 목록(`Worktrees` - 자리를 스스로 잡으므로 자리 잡는 리더가 아니라 원 리더로 부른다)에서 선점 세션의 워크트리를 가장
+    워크트리 목록(`BoundedWorktrees` - 경계 검사 · 1 MiB 출력 상한, 넘치면 `too_large` 로 선점 HEAD 미확인. 옛 `Worktrees` 와 보관
+    칸을 나눈다. 자리를 스스로 잡으므로 자리 잡는 리더가 아니라 원 리더로 부른다)에서 선점 세션의 워크트리를 가장
     긴 조상 일치로 찾아 그 HEAD 의 `TreeFacts`(워크트리 경로 순 16 개, 넘으면 `heads_capped`, 못 찾으면 `heads_unread` - 저장소
     HEAD 로 대신하지 않는다), GET 이면 마지막 set 기준 → 끝의 `RenamedPaths`(요청 diff 예산 안).
   - 자리 · 예산: 보드 JSON · 배너는 화면 자리 2초(옮김 diff 없음 - 제안은 늘 틀), GET subprojects(ls · doctor · 쓰기 뒤 읽기)는
@@ -517,14 +518,26 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     같은 술어) 배너 첫 줄 꼬리(경고만, 캐시 보드면 안 붙인다). 새 라우트 · MCP 도구 · 스키마 변화가 없다.
   - 한계: 선점 HEAD 는 서버 저장소의 워크트리 목록에 있는 것만 읽는다(다른 기기의 워크트리는 미확인). ack 기준은 이름만이라 gitlink
     ↔ 같은 이름 디렉터리 바뀜은 새 최상위로 안 잡힌다(옛 기준 행을 고치지 않는다).
+  - 읽기 경계(`gitreader`): 새 입구(`BranchTip` · `TreeFacts` · `RenamedPaths` · `BoundedWorktrees` · `BoundedAncestry` ·
+    `BoundedMergeBase`)는 모두 읽기 git 앞에서 같은 검사(`boundary`)를 지난다 - gitdir · 공통 디렉토리 · 개체 저장소 · alternates
+    (중첩까지, git 과 같은 순서로 「기준/항목」을 이은 뒤 실경로)가 저장소 경로 안, alternates 파일은 일반 파일만(열기 전 Lstat ·
+    막히지 않는 열기 · 연 뒤 같은 파일인지), 원격 가져오기는 `GIT_NO_LAZY_FETCH`(git 2.45 부터)로 끄고 그 전 판은 부분 클론 설정
+    (`extensions.partialclone` · `remote.*.promisor` · `remote.*.partialclonefilter`)이 하나라도 있으면 `lazy_fetch_unguarded`.
+    git 은 유닉스에서 자기 프로세스 그룹으로 띄워 시간 상한 · 넘침 때 손자까지 죽인다(윈도우는 직접 자식만, WaitDelay 상한).
+    옮김은 `--raw` 로 추가까지 읽어 같은 내용의 목적지가 둘 이상인 쌍을 `ambiguous` 로 달고 gitlink 지움을 숨기지 않는다
+    (`--ignore-submodules=none`).
+  - 한계(경계): 검사와 git 실행 사이에 저장소 안 파일(`.git` · alternates · 심볼릭 링크)을 바꿔치기하는 경합은 막지 않는다 - 저장소
+    쓰기 권한이 전제라 위협 모형 밖이다.
 - **서브 프로젝트 낡음(land 차례 · finish 꼬리, 브랜치 몫)**: `LandResult.subproject_drift`(turn 에만) · `FinishResult.subproject_drift`
   (`omitempty` 포인터 - 칸 없음은 옛 서버 · 정의 0 · 다른 프로젝트 세션이다). 판정은 같은 `judge.SubprojectDrift`(`Branch` 입력),
   글은 `service.(*BranchDrift).Lines` 하나이고 `RenderLand` · `RenderFinish`(CLI · MCP · lane wait)가 그것을 부른다.
   - 재료: 별도 읽기 Tx 하나(`store.DriftSnapshot`) - 정의를 **먼저** 읽고 0 이면 끝(세션 · 건강 질의 · git · 자리 기다림 0), 있으면
     명부 → 세션 행 → 건강 질의(마지막, 옮김 기준 없음). git 은 판정 자리(`readNow`)에서 끝 `BranchTip` · 그 나무 → 서버 저장소
     워크트리 목록에서 세션 워크트리(가장 긴 조상 일치 - 세션이 댄 경로를 `-C` 로 열지 않고 저장소 HEAD 로 대신하지 않는다) →
-    `Ancestry(HEAD, 끝)`. 조상이면 랜딩 뒤, 아니면 `MergeBase` → fork · HEAD 의 `TreeFacts` → (land 만, 비운 경로가 있을 때만)
-    fork → HEAD `RenamedPaths`. `BadRef` · `Orphan` · 오류는 「미랜딩」으로 접지 않고 `fork_unread` 미확인이다.
+    `BoundedAncestry(HEAD, 끝)`(품은 브랜치는 `for-each-ref --count=1 --contains` 하나만). 조상이면 랜딩 뒤, 아니면
+    `BoundedMergeBase` → fork · HEAD 의 `TreeFacts` → (land 만, 비운 경로가 있을 때만) fork → HEAD `RenamedPaths`. `Orphan` ·
+    오류(없는 커밋 `not_commit` · 공통 조상 없음 `no_merge_base` · 포함 조회 실패 포함)는 「미랜딩」으로 접지 않고 `fork_unread`
+    미확인이다.
   - 랜딩 뒤: land 는 빈 꼬리, finish 는 기본 브랜치 몫(`observeGone` - 건강과 같은 함수, 옮김 없음)의 **수만**(`share: base`,
     `items: []`) - 남의 낡음을 그 세션의 고칠 명령으로 바꾸지 않는다. finish 는 랜딩 전에도 diff 를 새로 띄우지 않는다(제안은 틀).
   - 기한: 응답 기한 = 서비스에 들어온 때 + 3초(`actionReplyBudget`, CLI 기본 5초 안). 꼬리는 본체 커밋 뒤에 그 기한의 **남은 몫**

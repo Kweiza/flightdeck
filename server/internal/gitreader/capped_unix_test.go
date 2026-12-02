@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -168,10 +169,11 @@ func TestTreeFactsReportsATimeoutAsTimeout(t *testing.T) {
 	}
 }
 
-// GIT_NO_LAZY_FETCH 를 못 듣는 git(2.44 전)에서 부분 클론이면 **개체를 하나도 읽기 전에** 거절한다. 부분 클론이 아니면 옛 git 도
-// 읽는다. 그 변수를 듣는 git 은 설정을 묻지도 않는다.
+// GIT_NO_LAZY_FETCH 를 못 듣는 git(2.45 전 - 꾸민 판은 경계 바로 아래 2.44.0)에서 부분 클론이면 **개체를 하나도 읽기 전에** 거절한다.
+// 부분 클론 설정은 셋 가운데 어느 것 하나만 있어도 센다(partialclonefilter 만 있는 원격 포함). 부분 클론이 아니면 옛 git 도 읽는다.
+// 그 변수를 듣는 git 은 설정을 묻지도 않는다.
 func TestTreeFactsRefusesAPartialCloneOnAGitThatCannotStopLazyFetch(t *testing.T) {
-	oldGit := map[string]string{"version": "echo 'git version 2.40.0'; exit 0"}
+	oldGit := map[string]string{"version": "echo 'git version 2.44.0'; exit 0"}
 	for _, tc := range []struct {
 		name   string
 		config [][2]string
@@ -181,6 +183,8 @@ func TestTreeFactsRefusesAPartialCloneOnAGitThatCannotStopLazyFetch(t *testing.T
 	}{
 		{"옛 git + promisor 원격", [][2]string{{"remote.origin.promisor", "true"}}, oldGit, model.TreeErrLazyFetch, true},
 		{"옛 git + partialclone 확장", [][2]string{{"extensions.partialclone", "origin"}}, oldGit, model.TreeErrLazyFetch, true},
+		{"옛 git + partialclonefilter 만 있는 원격", [][2]string{{"remote.origin.partialclonefilter", "blob:none"}}, oldGit,
+			model.TreeErrLazyFetch, true},
 		{"옛 git + 보통 저장소", nil, oldGit, "", true},
 		{"새 git + promisor 원격", [][2]string{{"remote.origin.promisor", "true"}}, map[string]string{}, "", false},
 	} {
@@ -212,5 +216,119 @@ func TestTreeFactsRefusesAPartialCloneOnAGitThatCannotStopLazyFetch(t *testing.T
 				t.Fatalf("부분 클론 설정을 물었나 = %v, 기대 %v:\n%s", asked, tc.asks, log)
 			}
 		})
+	}
+}
+
+// 문맥이 끝나거나(요청 취소 · 시간 상한) 출력이 넘쳐 끊긴 git 은 그것이 띄운 손자까지 함께 죽는다(프로세스 그룹). 손자가 파이프를 쥔 채
+// 남으면 Wait 가 WaitDelay 까지 서고, 그 뒤에도 손자는 살아 자리 · 파이프를 쥔다. 끊긴 뒤 곧 돌아오고, 손자 pid 가 사라지고, 복사
+// 고루틴도 돌아온다. 끊는 때는 손자 pid 가 기록된 뒤다(시간으로 맞추지 않는다).
+func TestCutGitTakesItsGrandchildrenDown(t *testing.T) {
+	repo := newRepo(t)
+	for _, tc := range []struct {
+		name, tail string
+		cancel     bool // 손자 pid 가 기록되면 문맥을 끊는다
+		marker     error
+	}{
+		{"문맥 끝", "exec sleep 300", true, context.Canceled},
+		{"stdout 넘침", "exec yes flood", false, ErrStdoutOverflow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			// 손자(백그라운드 sleep)는 stdout · stderr 를 물려받아 쥔다. pid 는 임시 파일에 쓰고 옮겨 반쯤 쓴 파일을 읽지 않게 한다.
+			body := "sleep 300 & echo $! > '" + pidFile + ".tmp'; mv '" + pidFile + ".tmp' '" + pidFile + "'; " + tc.tail
+			bin, _ := fakeGit(t, map[string]string{"version": body})
+			before := runtime.NumGoroutine()
+			ctx, cancel := context.WithCancel(ctxT(t))
+			defer cancel()
+			type result struct {
+				err error
+				at  time.Time
+			}
+			done := make(chan result, 1)
+			start := time.Now()
+			go func() {
+				_, _, err := New(repo, WithGitBinary(bin), WithTimeout(30*time.Second)).runCapped(ctx, smallStdoutMax, "version")
+				done <- result{err, time.Now()}
+			}()
+			var pid int
+			deadline := time.Now().Add(20 * time.Second)
+			for pid == 0 && time.Now().Before(deadline) {
+				if b, err := os.ReadFile(pidFile); err == nil {
+					pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+				}
+				runtime.Gosched()
+			}
+			if pid == 0 {
+				t.Fatal("가짜 git 이 손자 pid 를 안 남겼다")
+			}
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) }) // 실패해도 손자를 남기지 않는다
+			cut := start                                                 // 넘침은 스스로 끊긴다 - 시작부터 잰다
+			if tc.cancel {
+				cut = time.Now()
+				cancel()
+			}
+			r := <-done
+			if !errors.Is(r.err, tc.marker) {
+				t.Fatalf("원인 %v 여야 한다: %v", tc.marker, r.err)
+			}
+			if d := r.at.Sub(cut); d >= waitDelay {
+				t.Fatalf("끊긴 뒤 %v 만에 돌아왔다 - 손자가 파이프를 쥐어 WaitDelay(%v)까지 섰다", d, waitDelay)
+			}
+			for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
+				runtime.Gosched()
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("손자(pid %d)가 남았다: %v", pid, err)
+			}
+			for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+				runtime.Gosched()
+			}
+			if n := runtime.NumGoroutine(); n > before {
+				t.Fatalf("고루틴이 %d → %d 로 남았다", before, n)
+			}
+		})
+	}
+}
+
+// BoundedWorktrees 는 출력 상한(worktreeListMax)에서 끊고 자른 목록 대신 too_large 다. 상한 안이면 Worktrees 와 같은 목록이다.
+func TestBoundedWorktreesCutsAnOversizedList(t *testing.T) {
+	repo, first, _ := twoCommitRepo(t)
+	wt := filepath.Join(filepath.Dir(repo), "wt")
+	runGit(t, repo, "worktree", "add", "-q", "-b", "side", wt, first)
+	want, err := New(repo).Worktrees(ctxT(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := New(repo).BoundedWorktrees(ctxT(t))
+	if err != nil || len(got) != 2 || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("상한 안: %+v %v - Worktrees %+v 와 같아야 한다", got, err, want)
+	}
+
+	bin, _ := fakeGit(t, map[string]string{"worktree": "cat '" + payload(t, worktreeListMax) + "'; exit 0"})
+	if _, err := New(repo, WithGitBinary(bin)).BoundedWorktrees(ctxT(t)); errors.Is(err, ErrStdoutOverflow) {
+		t.Fatalf("상한과 같은 크기를 넘침으로 읽었다: %v", err)
+	}
+	bin, _ = fakeGit(t, map[string]string{"worktree": "exec yes flood"})
+	_, err = New(repo, WithGitBinary(bin)).BoundedWorktrees(ctxT(t))
+	wantTreeErr(t, err, model.TreeErrTooLarge, "목록 폭주")
+	if !errors.Is(err, ErrStdoutOverflow) {
+		t.Fatalf("넘침이 stdout 상한에서 나지 않았다: %v", err)
+	}
+}
+
+// 브랜치 포함 조회가 실패하면 BoundedAncestry 는 오류다 - 「아직(No)」으로 접지 않는다(새 길은 그 축을 미확인으로 둔다).
+func TestBoundedAncestryDoesNotFoldAFailedContainsQuery(t *testing.T) {
+	repo, first, second := twoCommitRepo(t)
+	runGit(t, repo, "checkout", "-q", "-b", "side", first)
+	write(t, repo, "s.txt", "s\n")
+	side := commit(t, repo, "곁")
+	if got, err := New(repo).BoundedAncestry(ctxT(t), side, second); err != nil || got != judge.AncestryNo {
+		t.Fatalf("진짜 git: %v %v - No 여야 한다", got, err)
+	}
+	bin, _ := fakeGit(t, map[string]string{"--contains": "exit 2"})
+	got, err := New(repo, WithGitBinary(bin)).BoundedAncestry(ctxT(t), side, second)
+	wantTreeErr(t, err, model.TreeErrGit, "포함 조회 실패")
+	if got != judge.AncestryUnknown {
+		t.Fatalf("실패한 판정이 %v 를 냈다 - AncestryUnknown 이어야 한다", got)
 	}
 }
