@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -117,7 +118,7 @@ func TestReviseSubprojectsRecordsOneRevisionPerWrite(t *testing.T) {
 	in := subSet("board", "board/")
 	in.ExpectedRev = &zero
 	r := f.revise(t, aliceDevice(), in)
-	if r.Rev != 1 || r.HeadRev != 1 || r.Via != "cli" || r.Unchanged || r.Change == nil || r.Change.Before != nil ||
+	if r.Rev != 1 || r.Via != "cli" || r.Unchanged || r.Change == nil || r.Change.Before != nil ||
 		!slices.Equal(r.Change.After, []string{"board"}) || r.Base.SHA != head || r.Base.Top != nil || r.Replayed {
 		t.Fatalf("첫 set: %+v", r)
 	}
@@ -133,7 +134,7 @@ func TestReviseSubprojectsRecordsOneRevisionPerWrite(t *testing.T) {
 		t.Fatalf("rm: %+v", r)
 	}
 	if r = f.revise(t, aliceDevice(), subAck()); r.Rev != 5 || r.Change != nil || r.Base.SHA != head ||
-		!slices.Equal(r.Base.Top, []string{"README.md", "server"}) || len(r.Subprojects) != 1 {
+		!slices.Equal(r.Base.Top, []string{"README.md", "server"}) {
 		t.Fatalf("ack: %+v", r)
 	}
 
@@ -156,7 +157,7 @@ func TestReviseSubprojectsRecordsOneRevisionPerWrite(t *testing.T) {
 	}
 
 	before := f.ledger(t)
-	page, err := f.s.Subprojects(ctx(), "p", 200)
+	page, err := f.s.Subprojects(ctx(), "p", SubprojectsQuery{HistoryLimit: 200, BaseTop: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +171,7 @@ func TestReviseSubprojectsRecordsOneRevisionPerWrite(t *testing.T) {
 	if after := f.ledger(t); after != before {
 		t.Fatalf("읽기가 원장을 바꿨다: %s → %s", before, after)
 	}
-	if page, err := f.s.Subprojects(ctx(), "p", 0); err != nil || page.History != nil {
+	if page, err := f.s.Subprojects(ctx(), "p", SubprojectsQuery{}); err != nil || page.History != nil {
 		t.Fatalf("이력을 안 물으면 안 싣는다: %+v, %v", page.History, err)
 	}
 }
@@ -285,7 +286,7 @@ func TestReviseSubprojectsConcurrentWritesOneWins(t *testing.T) {
 		return codes
 	}
 	for i := 0; i < 20; i++ {
-		page, err := f.s.Subprojects(ctx(), "p", 0)
+		page, err := f.s.Subprojects(ctx(), "p", SubprojectsQuery{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,20 +408,43 @@ func TestReviseSubprojectsJudgesWhatTheLockSees(t *testing.T) {
 // edited 는 입력 하나를 고친 사본이다.
 func edited(in SubprojectInput, edit func(*SubprojectInput)) SubprojectInput { edit(&in); return in }
 
-// 멱등은 개정 행이 정본이다: 같은 키 · 같은 요청은 개정을 더 만들지 않고 처음 결과를 재생한다(Replayed) - 그 사이 정의가 바뀌어도
-// 「뒤」는 그 개정 직후 값이다. 미들웨어 기록(idempotency 표)은 0 행이다. 재생도 처음부터 지나므로 지금 주체의 인가를 다시 잰다.
+// 멱등은 개정 행이 정본이다: 같은 키 · 같은 요청은 개정을 더 만들지 않고 처음 성공 응답을 **그대로** 재생한다(Replayed) - 그 사이
+// 정의 · 머리 · 저장소 모양이 바뀌어도 본문이 바이트까지 같다(「뒤」는 그 개정 직후 값, 기준은 그 개정의 것). 미들웨어 기록
+// (idempotency 표)은 0 행이다. 재생도 처음부터 지나므로 지금 주체의 인가를 다시 잰다.
 func TestReviseSubprojectsReplaysFromTheRevisionRow(t *testing.T) {
 	f := newSubprojectFixture(t)
-	in := subSet("board", "board")
-	in.IdemKey, in.IdemFP = "k", "f"
+	keyed := func(in SubprojectInput, key string) SubprojectInput {
+		in.IdemKey, in.IdemFP = key, "f-"+key
+		return in
+	}
+	in := keyed(subSet("board", "board"), "k")
+	inRm := keyed(subRm("board"), "k-rm")
+	inAck := keyed(subAck(), "k-ack")
 	first := f.revise(t, aliceDevice(), in)
 	f.revise(t, aliceDevice(), subSet("board", "ui"))
-	again := f.revise(t, aliceDevice(), in)
-	if !again.Replayed || again.Rev != first.Rev || again.HeadRev != 2 || again.Change == nil ||
-		!slices.Equal(again.Change.After, []string{"board"}) || again.Unchanged || again.Via != first.Via {
-		t.Fatalf("재생: %+v (처음 %+v)", again, first)
+	firstAck := f.revise(t, aliceDevice(), inAck)
+	firstRm := f.revise(t, aliceDevice(), inRm)
+	writeFile(t, f.repo, "web/x.md", "x\n")
+	runGit(t, f.repo, "add", "-A")
+	runGit(t, f.repo, "commit", "-q", "-m", "web")
+	f.revise(t, aliceDevice(), subSet("board", "api"))
+	f.revise(t, aliceDevice(), subAck())
+	for _, c := range []struct {
+		in    SubprojectInput
+		first SubprojectResult
+	}{{in, first}, {inAck, firstAck}, {inRm, firstRm}} {
+		again := f.revise(t, aliceDevice(), c.in)
+		want, _ := json.Marshal(c.first)
+		got, _ := json.Marshal(again)
+		if !again.Replayed || c.first.Replayed || string(got) != string(want) {
+			t.Fatalf("%s 재생이 처음 성공 응답과 다르다(재생 %v):\n처음 %s\n재생 %s", c.in.Op, again.Replayed, want, got)
+		}
 	}
-	if n := countRows(t, f.st, `SELECT count(*) FROM project_subproject_revision`); n != 2 {
+	if first.Change == nil || !slices.Equal(first.Change.After, []string{"board"}) ||
+		!slices.Equal(firstAck.Base.Top, []string{"README.md", "server"}) || firstRm.Change == nil || firstRm.Change.After != nil {
+		t.Fatalf("전제가 깨졌다 - 처음 응답 set %+v · ack %+v · rm %+v", first, firstAck, firstRm)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM project_subproject_revision`); n != 6 {
 		t.Fatalf("재생이 개정을 더 만들었다: %d", n)
 	}
 	if n := countRows(t, f.st, `SELECT count(*) FROM idempotency`); n != 0 {
@@ -428,5 +452,24 @@ func TestReviseSubprojectsReplaysFromTheRevisionRow(t *testing.T) {
 	}
 	if _, err := f.s.ReviseSubprojects(sharedCtx(), in); subprojectCode(err) != "forbidden" {
 		t.Fatalf("재생이 지금 주체의 인가를 안 거쳤다: %v", err)
+	}
+}
+
+// ack 의 기준은 기본 브랜치(refs/heads/<기본 브랜치>)다 - 같은 이름의 태그가 다른 커밋을 가리켜도 그 태그를 읽지 않는다(git 은 짧은
+// 이름에서 태그를 브랜치보다 먼저 고른다).
+func TestSubprojectAckReadsTheBranchNotASameNamedTag(t *testing.T) {
+	f := newSubprojectFixture(t)
+	old := strings.TrimSpace(runGit(t, f.repo, "rev-parse", "HEAD~1"))
+	runGit(t, f.repo, "tag", "main", old)
+	head := strings.TrimSpace(runGit(t, f.repo, "rev-parse", "refs/heads/main"))
+	if head == old {
+		t.Fatal("전제가 깨졌다 - 태그와 브랜치가 같은 커밋이다")
+	}
+	r := f.revise(t, aliceDevice(), subAck())
+	if r.Base.SHA != head || !slices.Equal(r.Base.Top, []string{"README.md", "server"}) {
+		t.Fatalf("ack 기준 %s %q - 브랜치 머리 %s 와 그 최상위 이름이어야 한다(태그 %s 는 README.md 뿐이다)", r.Base.SHA, r.Base.Top, head, old)
+	}
+	if r = f.revise(t, aliceDevice(), subSet("board", "board")); r.Base.SHA != head {
+		t.Fatalf("set 기준 %s - 브랜치 머리 %s 여야 한다", r.Base.SHA, head)
 	}
 }

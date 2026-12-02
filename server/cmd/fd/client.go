@@ -9,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -39,8 +41,31 @@ type APIError struct {
 	Raw       string
 }
 
+// ErrOutcomeUnknown 은 요청이 서버 쪽으로 **나간 뒤** 응답을 잃었다는 표식이다(요청 머리를 쓴 뒤의 전송 실패 · 응답 본문 읽기
+// 실패 · 게이트웨이 상태). 서버가 이미 반영했을 수 있다 - 보내기 전 실패(연결 거절 · 이름 풀기 실패)와 다르다.
+//
+// ★ ErrUnreachable 이기도 하다(errors.Is) - 미도달 처방(JudgeOffline 의 아웃박스 · 캐시 · 버림)은 그대로 탄다. 거절 갈래만
+// 「안 됐다」 대신 「결과 모름」을 낸다(Client.Write · OutcomeUnknownReason).
+var ErrOutcomeUnknown error = outcomeUnknown{}
+
+type outcomeUnknown struct{}
+
+func (outcomeUnknown) Error() string {
+	return "결과 모름(요청은 나갔는데 응답을 잃었다)"
+}
+func (outcomeUnknown) Is(target error) bool { return target == ErrUnreachable }
+
+// OutcomeUnknownError 는 거절 처방 동사의 쓰기가 나간 뒤 응답을 잃은 것이다(Client.Write). 글은 동사와 사유(OutcomeUnknownReason)
+// 그대로이고, ErrOutcomeUnknown(그래서 ErrUnreachable)으로 풀린다.
+type OutcomeUnknownError struct{ Cmd, Reason string }
+
+func (e *OutcomeUnknownError) Error() string { return e.Cmd + ": " + e.Reason }
+func (e *OutcomeUnknownError) Unwrap() error { return ErrOutcomeUnknown }
+
 // UpstreamError 는 서버 · 그 앞단이 미도달로 읽히는 상태(Unreachable)를 돌려준 것이다. ErrUnreachable 로 풀린다(아웃박스 · 캐시
 // 판정이 그대로 탄다). 상태를 값으로 두어, 서버 글을 실을 수 없는 자리(초대를 실은 요청, deviceCodeFailure)도 상태는 보인다.
+//
+// 결과는 모른다(ErrOutcomeUnknown): 요청은 게이트웨이까지 나갔고, 상류가 처리한 뒤 응답만 잃었는지 이 상태로는 가를 수 없다.
 type UpstreamError struct {
 	Status int
 	Body   string // 가린 본문의 앞부분
@@ -50,7 +75,7 @@ func (e *UpstreamError) Error() string {
 	return fmt.Sprintf("%v: 상태 %d: %s", ErrUnreachable, e.Status, e.Body)
 }
 
-func (e *UpstreamError) Unwrap() error { return ErrUnreachable }
+func (e *UpstreamError) Unwrap() error { return ErrOutcomeUnknown }
 
 func (e *APIError) Error() string {
 	msg := e.Message
@@ -263,6 +288,10 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 	if idem != "" {
 		req.Header.Set("Idempotency-Key", idem)
 	}
+	// 요청 머리가 한 번이라도 망에 쓰였는가 - 쓰인 뒤의 실패는 「결과 모름」이다(ErrOutcomeUnknown). 전송이 같은 요청을 다른
+	// 연결로 다시 보내도(멱등 키가 있는 요청) 한 번 쓰였으면 참으로 남는다.
+	var wrote atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteHeaders: func() { wrote.Store(true) }}))
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		// 리다이렉트 거절(checkRedirect)은 *url.Error 에 싸여 오는데 그 꼴은 미도달로 읽힌다(Unreachable). 풀어서 낸다 -
@@ -271,12 +300,15 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 		if errors.As(err, &refused) {
 			return nil, false, refused
 		}
+		if wrote.Load() {
+			return nil, false, fmt.Errorf("%w: %s: %v", ErrOutcomeUnknown, clip(c.URL+path, 200), err)
+		}
 		return nil, false, fmt.Errorf("%w: %s: %v", ErrUnreachable, clip(c.URL+path, 200), err)
 	}
 	defer resp.Body.Close()
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if rerr != nil {
-		return nil, false, fmt.Errorf("%w: 응답 본문 읽기 실패: %v", ErrUnreachable, rerr)
+		return nil, false, fmt.Errorf("%w: 응답 본문 읽기 실패: %v", ErrOutcomeUnknown, rerr)
 	}
 	if resp.StatusCode >= 400 {
 		// ★ 서버(또는 그 앞의 프록시)가 받은 비밀을 오류 본문에 되비춰도 터미널 · 셸 기록에 원값을 남기지 않는다 - 표준 입력으로 받은
@@ -408,6 +440,11 @@ func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteRe
 		c.Log.Info("미도달 — 버렸다", "route", clip(path, 120), "reason", v.Reason)
 		return res, nil
 	default: // OfflineRefuse · OfflineCache(쓰기에는 캐시 처방이 없다)
+		// 보낸 뒤 응답을 잃었으면 「안 됐다」가 아니다 - 서버가 이미 반영했을 수 있다. 거절하는 동사 모두가 이 한 갈래를 탄다.
+		if errors.Is(err, ErrOutcomeUnknown) {
+			res.Reason = OutcomeUnknownReason(cmd)
+			return res, &OutcomeUnknownError{Cmd: cmd, Reason: res.Reason}
+		}
 		return res, fmt.Errorf("%w · %s: %s", ErrUnreachable, cmd, v.Reason)
 	}
 }

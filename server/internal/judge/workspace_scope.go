@@ -75,7 +75,7 @@ func (r Roster) MemberIDs() []string {
 // 없다 — 중첩 git 은 실재한다), 그때 `a/b/x.go` 의 집은 `a/b` 다. 짧은 쪽을 고르면
 // 안쪽 레포의 파일이 바깥 레포 좌표로 남아 두 좌표계가 다시 생긴다.
 func (r Roster) AttributePath(rel string) (project, memberRel string, ok bool) {
-	rel = strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")), "./")
+	rel = strings.TrimPrefix(slashClean(rel), "./")
 	if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "..") {
 		return "", "", false
 	}

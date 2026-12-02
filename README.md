@@ -1299,7 +1299,10 @@ switched the selection file on), go back to the old version with "Stopped before
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
   version knows". The two versions above the import version change no records - version 23 is one index, version 24 is the
   two new tables for subproject definitions and their revision history. Lower in this order: (1) stop this version's server
-  and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. (2) With a runner that knows
+  and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
+  writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
+  two tables can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the timeout, and
+  after the lowering that server fails looking for the two dropped tables. (2) With a runner that knows
   version 24 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 23 for an old version that
   knows 23, 22 for one that only knows 22. (3) Start the old version's server that matches. Lowering version 24 only works
   while both tables are empty - once a subproject was changed (even an ack with no definition) there are revision rows and it
@@ -1530,7 +1533,7 @@ Split one repository into named path scopes (for example `board` = `web/board`).
 ledger, and every change leaves one revision with who, when, why and what changed.
 
 ```bash
-fd project sub ls [--history] [--project <project>]          # definitions · revision head · workspace roster (· history)
+fd project sub ls [--history [--limit N]] [--project <project>]   # definitions · revision head · workspace roster (· history)
 fd project sub set board web/board --reason "look at the board screen on its own" [--rev N]
 fd project sub rm board --reason "merged back" [--rev N]
 fd project sub ack --reason "saw the new top-level folder, keep it as is"
@@ -1538,18 +1541,29 @@ fd project sub ack --reason "saw the new top-level folder, keep it as is"
 
 - Paths are relative to the repository root. Absolute paths, `..`, globs and backslashes are refused; `a/` and `a//./` read
   as `a`. Case matters. Two names whose scopes overlap (including one containing the other), or a scope that overlaps a member
-  repository's place at a workspace root, are refused.
+  repository's place at a workspace root, are refused. A path with leading or trailing spaces, tabs or newlines is refused
+  rather than trimmed, and the cleaned form goes through the same checks again (`./C:/src` cleans to a drive form and is
+  refused), so sending a stored value back as is always passes.
 - With `--rev N` a write is refused when another write came in between (the response carries the current revision and
   definitions). Setting the same scope again still leaves a revision (the reason and base are the record). `ack` changes no
   definition and records "saw the default branch head and top-level names, keep it as is".
 - Changes come from a device token with an account (`fd login`) or the screen. Called inside a session, the change is that
   session's (meaning the device attributed it to its own session). If session environment is present but the server cannot
-  find that session, nothing is written. It is refused while the server is unreachable.
+  find that session, nothing is written (not even the queued outbox). If the server cannot be reached before the request
+  goes out, it is refused. If the request went out and the response was lost, it prints "result unknown — check with
+  `fd project sub ls --history`, then retry" (in Korean) - the change may already be in (other write commands that need the
+  server take the same branch and say to check with `fd status`). Sending again with the same idempotency key returns the
+  first successful response as it was, and reusing that key for any other write is a 409, whichever came first.
+- `--history` lists revisions newest first. `--limit N` sets the number of rows (default and cap 200), and when the response
+  reaches a byte cap it stops there and adds "there are older revisions". The top-level names an ack saw are large, so they
+  are left out by default and included only when the API is given `base_top=1`.
 - The revision history is append-only (triggers block UPDATE, DELETE and TRUNCATE, and the app role has no TRUNCATE). In a
   deployment where the app login owns the tables (roles not split), DDL that disables or drops the triggers cannot be
   blocked - the same limit as the baseline's judgments and events.
 - `fd project rm` does not remove a project that has subproject revisions (or whose sessions another project's revisions
   point at).
+- The judgment export has no subproject definitions or revisions — restoring from it loses them (`fd export --judgments`
+  writes only the judgment closure tables). To keep them too, dump the whole database ("Daily dumps of a Postgres ledger").
 - This version guarantees the change shows on the next read (`ls` or GET). There is no live signal to an open board yet.
 
 ## When the server is down

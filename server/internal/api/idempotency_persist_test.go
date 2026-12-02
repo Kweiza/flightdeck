@@ -190,6 +190,9 @@ func (failingBacking) GetIdemRecord(context.Context, string) (store.IdemRecord, 
 func (failingBacking) PutIdemRecord(context.Context, store.IdemRecord, time.Duration, int) error {
 	return errors.New("저장소가 고장났다")
 }
+func (failingBacking) SubprojectIdemTaken(context.Context, string) (bool, error) {
+	return false, errors.New("저장소가 고장났다")
+}
 
 func TestBrokenBackingDoesNotFailTheRequestButIsLogged(t *testing.T) {
 	e := newEnv(t, nil)

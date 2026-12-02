@@ -286,6 +286,17 @@ func OutboxEligible(cmd, path string) (bool, string) {
 	return true, "판단은 원리적으로 파생 불가한 유일한 자산이다 — 쌓아 두고 멱등 재생한다"
 }
 
+// OutcomeUnknownReason 은 거절 처방(OfflineRefuse) 동사의 요청이 **나간 뒤** 응답을 잃었을 때(ErrOutcomeUnknown)의 사유다. 순수
+// 함수다. 확정 거절(JudgeOffline 의 사유 - 「안 됐다」)과 다르다: 서버가 이미 반영했을 수 있어, 그대로 다시 부르기 전에 볼 자리를
+// 말한다. 볼 자리가 따로 있는 동사만 고르고 나머지는 보드다.
+func OutcomeUnknownReason(cmd string) string {
+	check := "`fd status` 로"
+	if strings.TrimSpace(cmd) == CmdProjectSub {
+		check = "`fd project sub ls --history` 로"
+	}
+	return "결과 모름 — " + check + " 확인 뒤 다시(요청은 서버로 나갔는데 응답을 잃었다 - 이미 반영됐을 수 있다)"
+}
+
 // ErrUnreachable 은 서버에 **닿지 못했다**는 표식이다. 4xx·5xx 와 다른 축이다.
 var ErrUnreachable = errors.New("조정 서버 미도달")
 

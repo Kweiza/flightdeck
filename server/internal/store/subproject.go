@@ -105,30 +105,52 @@ func (t *Tx) SubprojectRevisionByIdem(key string) (project string, rev model.Sub
 	return project, revs[0], true, nil
 }
 
+// SubprojectIdemTaken 은 멱등 키 key(주체 범위 키의 sha256 hex)가 개정 원장에 남았는가다. 키 이름 공간을 공통 멱등 원장과 나눠
+// 쓰므로 다른 라우트가 같은 키를 받으면 이것으로 충돌을 잰다(api 의 idemStore.begin). 쓰기 잠금 밖의 읽기다 - 부르는 쪽이 키를
+// 이미 잡은 뒤라 그 사이 같은 키의 개정이 새로 생기지 않는다. 멱등 키 색인(project_subproject_revision_idem)을 탄다.
+func (s *Store) SubprojectIdemTaken(ctx context.Context, key string) (bool, error) {
+	if key == "" {
+		return false, nil
+	}
+	var taken bool
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM project_subproject_revision WHERE idem_key = ?)`, key).Scan(&taken); err != nil {
+		return false, fmt.Errorf("서브 프로젝트 개정의 멱등 키 조회 실패: %w", err)
+	}
+	return taken, nil
+}
+
 // SubprojectAfter 는 개정 rev 직후의 이름 name 범위다(없으면 nil). 그 뒤로 그 이름을 고친 첫 개정의 앞 값이고, 그런 개정이 없으면
 // 지금 정의다. 멱등 재생이 처음 응답의 「뒤」를 다시 내는 데 쓴다 - 개정 사슬 거꾸로 걷기(judge.SubprojectHistory)의 한 칸이다.
+//
+// 두 조회 모두 점 조회다: 다음 개정은 이름 색인(project_subproject_revision_by_name - (project, name, rev))의 한 칸, 지금 정의는 PK
+// (project, name)다. 전역 쓰기 잠금 아래에서 부르므로 개정 수 · 정의 수에 비례하는 훑기를 두지 않는다.
 func (t *Tx) SubprojectAfter(project string, rev int64, name string) ([]string, error) {
 	var before sql.NullString
-	err := t.tx.QueryRowContext(t.ctx, `
-		SELECT paths_before FROM project_subproject_revision
-		WHERE project = ? AND rev > ? AND name = ? ORDER BY rev LIMIT 1`, project, rev, name).Scan(&before)
+	err := t.tx.QueryRowContext(t.ctx, subprojectNextRevisionSQL, project, name, rev).Scan(&before)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		defs, err := t.Subprojects(project)
+		var now string
+		err := t.tx.QueryRowContext(t.ctx, subprojectDefPathsSQL, project, name).Scan(&now)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("서브 프로젝트 %q 의 지금 정의 조회 실패: %w", clip(name, 64), err)
 		}
-		for _, d := range defs {
-			if d.Name == name {
-				return d.Paths, nil
-			}
-		}
-		return nil, nil
+		return decodeOptionalPaths(sql.NullString{String: now, Valid: true}, "paths")
 	case err != nil:
 		return nil, fmt.Errorf("서브 프로젝트 %q 의 개정 %d 뒤 값 조회 실패: %w", clip(name, 64), rev, err)
 	}
 	return decodeOptionalPaths(before, "paths_before")
 }
+
+// subprojectNextRevisionSQL 은 개정 rev 뒤 이름 name 을 고친 첫 개정의 앞 값이다(SubprojectAfter). 시험이 이 글 그대로 계획을 잰다.
+const subprojectNextRevisionSQL = `SELECT paths_before FROM project_subproject_revision
+		WHERE project = ? AND name = ? AND rev > ? ORDER BY rev LIMIT 1`
+
+// subprojectDefPathsSQL 은 이름 하나의 지금 범위다(PK 점 조회).
+const subprojectDefPathsSQL = `SELECT paths FROM project_subproject WHERE project = ? AND name = ?`
 
 // ReviseSubproject 는 개정 r 하나를 쓴다: set 이면 정의를 after 로 맞추고(바뀐 것이 없으면 정의는 그대로), rm 이면 정의를 지우고,
 // ack 는 정의를 안 건드린다. 그리고 개정 행을 넣는다. 판정(이름 · 범위 충돌 · expected_rev)은 부르는 쪽이 같은 트랜잭션에서 끝낸

@@ -384,6 +384,27 @@ type idemStore struct {
 type idemBacking interface {
 	GetIdemRecord(ctx context.Context, key string) (store.IdemRecord, error)
 	PutIdemRecord(ctx context.Context, r store.IdemRecord, ttl time.Duration, max int) error
+	// SubprojectIdemTaken 은 서브 프로젝트 개정 원장에 그 키(idemKeyDigest)가 남았는가다 - 키 이름 공간을 나눠 쓰는 다른 원장이다.
+	SubprojectIdemTaken(ctx context.Context, keyDigest string) (bool, error)
+}
+
+// idemRoute 는 begin 이 이 요청의 키를 어느 원장과 맞대는가다. 키 이름 공간은 주체마다 **하나**다 - 같은 주체의 키 K 가 어느
+// 원장에서 쓰였든 다른 라우트의 K 는 충돌(409)이다.
+//
+//   - 공통 원장(메모리 · 영속 idempotency 표): 모든 라우트가 메모리를 본다. 영속 표는 거기 남기는 라우트(persist)와 개정 원장
+//     라우트(revision)가 본다 - 개정 원장 라우트는 거기 아무것도 안 남기지만, 재기동 뒤 메모리가 비면 다른 라우트의 K 를 영속
+//     표에서만 볼 수 있다.
+//   - 서브 프로젝트 개정 원장(revision 행의 idem_key): 그 밖의 라우트가 **키를 잡은 뒤** 본다(begin 의 주석).
+type idemRoute struct {
+	persist  bool // 응답을 영속 표에 남긴다(JudgePersistIdempotency)
+	revision bool // 멱등 정본이 서브 프로젝트 개정 행이다(replaySubprojectWrite)
+}
+
+// idemKeyDigest 는 주체 범위 키를 원장에 담는 꼴이다(sha256 hex - 키 원문은 남기지 않는다). 개정 행의 idem_key 와 그 조회가 같은
+// 함수를 쓴다.
+func idemKeyDigest(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
 }
 
 func newIdemStore(ttl time.Duration, max int, now func() time.Time) *idemStore {
@@ -436,11 +457,51 @@ func (s *idemStore) loadPersisted(ctx context.Context, key string) *idemEntry {
 // 돌려주는 것 셋 중 하나다 — 새로 처리하라(entry, false, nil) ·
 // 기존 결과를 재생하라(entry, true, nil) · 충돌이다(nil, false, err).
 //
-// persist 는 이 라우트가 재기동을 넘겨야 하는가다(JudgePersistIdempotency 의 판정).
-func (s *idemStore) begin(ctx context.Context, key, fingerprint string, persist bool) (*idemEntry, bool, *IdemMatch) {
+// route 는 이 키를 어느 원장과 맞대는가다(idemRoute).
+func (s *idemStore) begin(ctx context.Context, key, fingerprint string, route idemRoute) (*idemEntry, bool, *IdemMatch) {
+	e, replay, m := s.claim(ctx, key, fingerprint, route)
+	if e == nil || replay || route.revision {
+		return e, replay, m
+	}
+	// ★ 개정 원장은 키를 **잡은 뒤에** 본다. 잡기 전에 보면, 같은 키의 서브 프로젝트 쓰기가 그 사이 개정을 커밋하고 메모리 자리를
+	//   비울 때(그 라우트는 응답을 안 남긴다) 둘 다 성공한다. 잡은 뒤면 그 쓰기는 끝났고(개정이 보인다) 아직이면 메모리 자리에서
+	//   이미 충돌이다.
+	taken, err := s.subprojectIdemTaken(ctx, key)
+	if !taken {
+		if err != nil {
+			s.log.WarnContext(ctx, "서브 프로젝트 개정의 멱등 키 조회 실패 — 이 요청은 그 원장과 키를 맞대지 못했다",
+				"error", err.Error())
+		}
+		return e, false, nil
+	}
+	s.abandon(key, e)
+	return nil, false, &IdemMatch{Conflict: true,
+		Reason: "이 키는 서브 프로젝트 쓰기에 이미 쓰였다 — 다른 요청이 같은 키를 재사용했다"}
+}
+
+// subprojectIdemTaken 은 개정 원장에 그 키가 남았는가다. 영속 계층이 없으면 거짓이다.
+func (s *idemStore) subprojectIdemTaken(ctx context.Context, key string) (bool, error) {
+	if s.db == nil {
+		return false, nil
+	}
+	return s.db.SubprojectIdemTaken(ctx, idemKeyDigest(key))
+}
+
+// abandon 은 잡은 키를 결과 없이 놓는다 - 기다리던 같은 키의 요청은 저장 안 된 결과로 보고 다시 판정한다(그 판정도 충돌이다).
+func (s *idemStore) abandon(key string, e *idemEntry) {
+	s.mu.Lock()
+	if cur, ok := s.entries[key]; ok && cur == e {
+		delete(s.entries, key)
+	}
+	s.mu.Unlock()
+	e.closeOnce.Do(func() { close(e.done) })
+}
+
+// claim 은 공통 원장(영속 · 메모리)에서 키를 선점하거나 기존 결과를 돌려준다. begin 과 같은 셋 중 하나다.
+func (s *idemStore) claim(ctx context.Context, key, fingerprint string, route idemRoute) (*idemEntry, bool, *IdemMatch) {
 	// ★ DB 를 **먼저** 본다. 메모리가 비어 있는 유일한 이유가 재기동이고,
 	//   그 순간이 바로 이 층이 존재하는 이유다.
-	if persist {
+	if route.persist || route.revision {
 		if e := s.loadPersisted(ctx, key); e != nil {
 			m := JudgeIdemMatch(e.fingerprint, fingerprint)
 			if m.Conflict {

@@ -2,7 +2,6 @@ package judge
 
 import (
 	"fmt"
-	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -32,9 +31,11 @@ func ValidSubprojectName(name string) bool { return subprojectName.MatchString(n
 // CanonicalScope 는 범위 원문 raw 를 정리한다: 경로마다 성분으로 정리하고(`a/` · `a//./` 는 `a`) 정렬 · 중복 제거한다. 받을 수
 // 없으면 사유를 담은 오류다. 순수 함수다.
 //
-// ★ 거절은 **정리 전 원문**에서 한다: 좌표계(JudgePathCoordinate - 역슬래시 · Windows · NUL), 제어 문자, 절대경로(`/` 시작),
-// `..` 성분, 글롭 문자(`* ? [`), 바이트 상한. 정리한 뒤에 재면 `a/../b` 가 `b` 로 접혀 오류가 숨는다(components 의 원칙 - 조용한
-// 정규화는 입력 오류를 감춘다). 정리 뒤 성분이 0 인 경로(`.` · `./`)는 저장소 전체라 범위가 아니다.
+// ★ 검사는 두 번이다(canonicalScopePath). **정리 전 원문**을 다듬지 않고 잰다: 앞뒤 공백(끝 탭 · 개행 포함), 바이트 상한, 좌표계
+// (JudgePathCoordinate - 역슬래시 · Windows · NUL), 제어 문자, 절대경로(`/` 시작), `..` 성분, 글롭 문자(`* ? [`). 정리한 뒤에 재면
+// `a/../b` 가 `b` 로 접혀 오류가 숨는다(components 의 원칙 - 조용한 정규화는 입력 오류를 감춘다). 그리고 **정리된 값**을 같은
+// 검사로 다시 잰다: `./C:/src` 는 원문에선 드라이브 꼴이 아니지만 정리하면 `C:/src` 다 - 저장값은 늘 그대로 다시 받아지는 꼴이어야
+// 한다(저장값 재제출이 거절되면 rm · set 으로 고칠 길이 꼬인다). 정리 뒤 성분이 0 인 경로(`.` · `./`)는 저장소 전체라 범위가 아니다.
 // ★ 한 범위 안에서 서로 품는 경로(`a` 와 `a/b`)는 거절한다 - 「a 하나로 적어라」. 말없이 하나로 접으면 사람이 적은 것과 저장된
 // 것이 달라진다. 대소문자는 가린다(git 경로와 같다).
 func CanonicalScope(raw []string) ([]string, error) {
@@ -67,35 +68,47 @@ func CanonicalScope(raw []string) ([]string, error) {
 	return out, nil
 }
 
-// canonicalScopePath 는 경로 하나를 원문에서 재고 성분으로 정리한다.
+// canonicalScopePath 는 경로 하나를 원문에서 재고 성분으로 정리한 뒤, 정리된 값을 다시 잰다(CanonicalScope 의 ★).
 func canonicalScopePath(raw string) (string, error) {
-	p := strings.TrimSpace(raw)
+	if err := checkScopePathText(raw); err != nil {
+		return "", err
+	}
+	c := strings.Join(components(raw), "/")
+	if c == "" {
+		return "", fmt.Errorf("%s 는 저장소 전체다 - 범위는 그 안의 디렉토리 · 파일이다", clipPath(raw))
+	}
+	if err := checkScopePathText(c); err != nil {
+		return "", fmt.Errorf("%s 를 정리하면 %s 인데 그 꼴을 받을 수 없다: %w", clipPath(raw), clipPath(c), err)
+	}
+	return c, nil
+}
+
+// checkScopePathText 는 경로 글 하나를 **다듬지 않고** 잰다 - 원문과 정리된 값이 같은 검사를 지난다.
+func checkScopePathText(p string) error {
 	switch {
-	case p == "":
-		return "", fmt.Errorf("빈 경로가 있다 - 저장소 상대 경로를 적어라")
+	case strings.TrimSpace(p) == "":
+		return fmt.Errorf("빈 경로가 있다 - 저장소 상대 경로를 적어라")
 	case len(p) > SubprojectMaxPathBytes:
-		return "", fmt.Errorf("경로 %s 가 %d 바이트다 - 경로 하나는 %d 바이트까지다", clipPath(p), len(p), SubprojectMaxPathBytes)
+		return fmt.Errorf("경로 %s 가 %d 바이트다 - 경로 하나는 %d 바이트까지다", clipPath(p), len(p), SubprojectMaxPathBytes)
+	case strings.TrimSpace(p) != p:
+		return fmt.Errorf("경로 %q 앞뒤에 공백(탭 · 개행 포함)이 있다 - 다듬어 받지 않는다", clipPath(p))
 	}
 	if v := JudgePathCoordinate(p); !v.OK {
-		return "", fmt.Errorf("%s", v.Reason)
+		return fmt.Errorf("%s", v.Reason)
 	}
 	if strings.IndexFunc(p, unicode.IsControl) >= 0 {
-		return "", fmt.Errorf("경로 %s 에 제어 문자가 있다", clipPath(p))
+		return fmt.Errorf("경로 %q 에 제어 문자가 있다", clipPath(p))
 	}
 	if strings.HasPrefix(p, "/") {
-		return "", fmt.Errorf("%s 는 절대경로다 - 범위는 저장소 루트 상대 경로다", clipPath(p))
+		return fmt.Errorf("%s 는 절대경로다 - 범위는 저장소 루트 상대 경로다", clipPath(p))
 	}
 	if strings.ContainsAny(p, "*?[") {
-		return "", fmt.Errorf("%s 에 글롭 문자(* ? [)가 있다 - 범위는 디렉토리 · 파일 경로이지 패턴이 아니다", clipPath(p))
+		return fmt.Errorf("%s 에 글롭 문자(* ? [)가 있다 - 범위는 디렉토리 · 파일 경로이지 패턴이 아니다", clipPath(p))
 	}
 	if slices.Contains(strings.Split(p, "/"), "..") {
-		return "", fmt.Errorf("%s 에 `..` 성분이 있다 - 범위는 저장소 안 경로다", clipPath(p))
+		return fmt.Errorf("%s 에 `..` 성분이 있다 - 범위는 저장소 안 경로다", clipPath(p))
 	}
-	c := components(p)
-	if len(c) == 0 {
-		return "", fmt.Errorf("%s 는 저장소 전체다 - 범위는 그 안의 디렉토리 · 파일이다", clipPath(p))
-	}
-	return strings.Join(c, "/"), nil
+	return nil
 }
 
 // SubprojectRefusal 은 지금 정의 · 명부와 부딪혀 쓰기가 설 수 없다는 판정이다(CheckSubprojectWrite). Code 는 API 의 오류 코드다.
@@ -143,7 +156,7 @@ func CheckSubprojectWrite(op, name string, scope []string, project string, roste
 			if OutsideRoot(mp) {
 				continue
 			}
-			at := path.Clean(strings.ReplaceAll(strings.TrimSpace(mp), "\\", "/"))
+			at := slashClean(mp)
 			if pairs := OverlapPairs(scope, []string{at}); len(pairs) > 0 {
 				return &SubprojectRefusal{Code: SubprojectMemberOverlap,
 					Reason: fmt.Sprintf("범위 %s 가 워크스페이스 멤버 %q 의 자리(%s)와 겹친다 - 멤버 레포는 그 프로젝트의 것이다",
@@ -198,18 +211,19 @@ type SubprojectStep struct {
 	After []string
 }
 
-// SubprojectHistory 는 지금 정의 current 와 개정 rev 내림차순 revs(head 부터 빈칸 없이, 맨 아래가 1 이면 사슬 전부)로 이력을
-// 복원한다. open 은 사슬이 안 맞을 때의 사유다(맞으면 빈 글). 순수 함수다.
+// SubprojectHistory 는 지금 정의 current 와 개정 rev 내림차순 revs(head 부터 빈칸 없이)로 이력을 복원한다. complete 는 읽는 쪽이
+// 개정을 **끝까지** 읽었는가다(거짓이면 상한에서 잘린 위쪽 일부다). open 은 사슬이 안 맞을 때의 사유다(맞으면 빈 글). 순수 함수다.
 //
 // 거꾸로 간다: state_N = 지금 정의, 개정 k 의 뒤 값은 state_k[name_k], state_{k-1} 은 state_k 에서 name_k 를 Before_k 로 되돌린
 // 것(nil 이면 지운다). 잰다:
 //   - 맨 위가 head 이고 rev 가 하나씩 내려간다.
 //   - set 뒤에는 그 이름이 있고, rm 뒤에는 없고, rm 앞에는 있었다.
-//   - 맨 아래가 rev 1 이면 state_0 이 비었다.
+//   - 끝까지 읽었으면 맨 아래가 rev 1 이고(아니면 아래가 끊긴 것이다 - 맨 아래만 잃은 원장을 「위쪽 일부」로 읽어 넘기지 않는다)
+//     state_0 이 비었다. 잘린 읽기는 맨 아래를 안 잰다.
 //
 // ★ 손으로 고친 원장을 다 잡는다고 약속하지 않는다 - 위 조건이 맞아떨어지게 고친 것은 못 본다. 어긋남을 숨기지 않고 사유로 낼
 // 뿐이다(이력은 그대로 낸다).
-func SubprojectHistory(current []model.Subproject, head int64, revs []model.SubprojectRevision) ([]SubprojectStep, string) {
+func SubprojectHistory(current []model.Subproject, head int64, revs []model.SubprojectRevision, complete bool) ([]SubprojectStep, string) {
 	state := map[string][]string{}
 	for _, d := range current {
 		state[d.Name] = d.Paths
@@ -248,7 +262,13 @@ func SubprojectHistory(current []model.Subproject, head int64, revs []model.Subp
 			state[r.Name] = r.Before
 		}
 	}
-	if (len(revs) == 0 && head == 0) || (len(revs) > 0 && revs[len(revs)-1].Rev == 1) {
+	switch {
+	case !complete:
+	case len(revs) == 0 && head != 0:
+		open = append(open, fmt.Sprintf("머리가 개정 %d 인데 개정 행이 없다", head))
+	case len(revs) > 0 && revs[len(revs)-1].Rev != 1:
+		open = append(open, fmt.Sprintf("끝까지 읽었는데 개정 %d 아래가 없다(개정 1 까지 안 이어진다)", revs[len(revs)-1].Rev))
+	default:
 		if len(state) > 0 {
 			names := make([]string, 0, len(state))
 			for n := range state {

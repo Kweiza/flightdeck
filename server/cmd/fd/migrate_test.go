@@ -592,6 +592,79 @@ func TestImportJudgmentsRefusesSchemaVersionMismatch(t *testing.T) {
 	mustContain(t, "거절 문구", out, "되쓰기 거절", "스키마")
 }
 
+// 판 24(서브 프로젝트 정의 · 개정의 두 표)에서 뜬 판단 export 는 manifest 에 실제 판 24 를 싣고, 그 두 표를 담지 않으며, 판 23 을
+// 아는 바이너리의 되쓰기 관문(같은 JudgeRestoreSchema - 이 판이 바꾸지 않은 함수)은 그것을 실제 두 판(24 · 23)으로 거절한다. 위
+// 시험(SchemaVersion+1)은 일반 꼴이고 이것은 섞인 판 배포에서 실제로 마주치는 쌍이다. 판이 오르면 첫 단정이 먼저 깨진다 - 새 판의
+// export 와 바로 아래 판의 거절로 옮기라는 표지다.
+func TestJudgmentExportOfSchema24IsRefusedBySchema23(t *testing.T) {
+	const withSubprojects, below = 24, 23
+	if store.SchemaVersion != withSubprojects {
+		t.Fatalf("코드 판이 %d 다 - 이 시험은 판 %d 의 export 를 잰다(새 판의 export · 바로 아래 판의 거절로 옮겨라)",
+			store.SchemaVersion, withSubprojects)
+	}
+	h := newHarness(t)
+	if rc, out := h.run("", "note", "--kind", "decision", "--body", "판단"); rc != 0 {
+		t.Fatalf("판단 등록 실패: %s", out)
+	}
+	h.closeStore()
+	defer h.openStore()
+
+	db, err := sql.Open("pgx", h.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded int
+	if err := db.QueryRow(`SELECT max(version) FROM schema_version`).Scan(&recorded); err != nil {
+		t.Fatalf("원장 판 읽기: %v", err)
+	}
+	_ = db.Close()
+	if recorded != withSubprojects {
+		t.Fatalf("원본 원장의 기록된 판이 %d 다(%d 이어야 한다 - 서브 프로젝트 두 표가 있는 판)", recorded, withSubprojects)
+	}
+
+	outDir := filepath.Join(t.TempDir(), "ledger-out")
+	if rc, out := h.run("", "export", "--judgments", "--out", outDir, "--db", h.db); rc != 0 {
+		t.Fatalf("내보내기 실패: %s", out)
+	}
+	body, err := os.ReadFile(filepath.Join(outDir, ledger.ManifestName))
+	if err != nil {
+		t.Fatalf("manifest 읽기 실패: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("manifest 파싱 실패: %v", err)
+	}
+	if v, ok := raw["schema_version"].(float64); !ok || int(v) != withSubprojects {
+		t.Fatalf("manifest 의 schema_version = %v - 판 %d 이어야 한다:\n%s", raw["schema_version"], withSubprojects, body)
+	}
+	ents, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if strings.Contains(e.Name(), "subproject") {
+			t.Fatalf("판단 export 에 서브 프로젝트 파일 %s 가 있다 - 문서는 「없다(되살리면 잃는다)」고 약속한다", e.Name())
+		}
+	}
+
+	_, m, err := ledger.Read(outDir)
+	if err != nil {
+		t.Fatalf("export 되읽기: %v", err)
+	}
+	refuse := ledger.JudgeRestoreSchema(m.SchemaVersion, below)
+	if refuse == nil {
+		t.Fatalf("판 %d 바이너리의 관문이 판 %d export 를 받았다", below, m.SchemaVersion)
+	}
+	if msg := refuse.Error(); !strings.Contains(msg, "스키마 24 판에서 떴는데 이 바이너리는 23 를 안다") {
+		t.Fatalf("거절 사유가 실제 두 판을 대지 않는다: %s", msg)
+	}
+	// 대조: 같은 export 를 판 24 인 이 바이너리는 되쓴다 - 거절은 판 차이 때문이지 export 가 깨져서가 아니다.
+	fresh := storetest.NewBare(t, "")
+	if rc, out := h.run("", "import", "--judgments", "--from", outDir, "--db", fresh, "--apply"); rc != 0 {
+		t.Fatalf("같은 판의 되쓰기가 실패했다(rc=%d):\n%s", rc, out)
+	}
+}
+
 // 비어 있지 않은 DB 에는 안 넣는다 — 병합 복원은 다른 연산이다.
 func TestImportJudgmentsRefusesNonEmptyDB(t *testing.T) {
 	h := newHarness(t)

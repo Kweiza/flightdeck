@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -104,21 +105,23 @@ type SubprojectBase struct {
 	Top []string `json:"top"`
 }
 
-// SubprojectResult 는 쓰기 한 건의 결과이자 POST 응답의 꼴이다(api 가 내고 fd 가 같은 정의로 읽는다). 같은 키의 재시도면 Replayed
-// 가 참이고 Rev · Change · Base · Via 는 처음 개정의 것이다(Subprojects · HeadRev 는 지금 것이다). Via · SessionID 는 서버가 주체 ·
-// 세션에서 정한 값이다.
+// SubprojectResult 는 쓰기 한 건의 결과이자 POST 응답의 꼴이다(api 가 내고 fd 가 같은 정의로 읽는다). Via · SessionID 는 서버가
+// 주체 · 세션에서 정한 값이다.
+//
+// ★ 모든 칸이 그 요청의 개정 행과 「그 개정 직후 값」에서만 온다(subprojectResult) - 같은 키의 재시도(재생)가 처음 성공 응답과
+// 바이트까지 같다. 지금 정의 · 머리는 싣지 않는다: 재생 때 그것을 섞으면 「같은 결과」가 아니고, 그것은 GET 의 몫이다.
 type SubprojectResult struct {
-	Project     string            `json:"project"`
-	Op          string            `json:"op"`
-	Unchanged   bool              `json:"unchanged"` // set 인데 범위가 같았다(개정은 그래도 하나 남는다)
-	Rev         int64             `json:"rev"`       // 이 요청의 개정
-	HeadRev     int64             `json:"head_rev"`  // 지금 머리
-	Change      *SubprojectChange `json:"change"`    // ack 면 null
-	Subprojects []SubprojectView  `json:"subprojects"`
-	Base        SubprojectBase    `json:"base"`
-	Via         string            `json:"via"`
-	SessionID   string            `json:"session_id,omitempty"`
-	Replayed    bool              `json:"replayed,omitempty"`
+	Project   string            `json:"project"`
+	Op        string            `json:"op"`
+	Unchanged bool              `json:"unchanged"` // set 인데 범위가 같았다(개정은 그래도 하나 남는다)
+	Rev       int64             `json:"rev"`       // 이 요청의 개정
+	Change    *SubprojectChange `json:"change"`    // ack 면 null
+	Base      SubprojectBase    `json:"base"`
+	Via       string            `json:"via"`
+	SessionID string            `json:"session_id,omitempty"`
+	// Replayed 는 같은 키의 재시도를 처음 개정으로 접었는가다. 본문에는 안 싣는다(본문이 처음과 같아야 한다) - api 가
+	// Idempotency-Replayed 헤더로 낸다.
+	Replayed bool `json:"-"`
 }
 
 // ReviseSubprojects 는 서브 프로젝트 정의를 고친다(set · rm · ack). 개정 하나를 남긴다 - set 인데 범위가 같아도 남긴다(그 사유 ·
@@ -221,10 +224,7 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 		if err := t.ReviseSubproject(in.Project, rev, after); err != nil {
 			return err
 		}
-		if defs, err = t.Subprojects(in.Project); err != nil {
-			return err
-		}
-		res = subprojectResult(in.Project, rev, after, unchanged, rev.Rev, defs)
+		res = subprojectResult(in.Project, rev, after, unchanged)
 		return nil
 	})
 	if err != nil {
@@ -263,30 +263,24 @@ func (s *Service) replaySubprojectRevision(t *store.Tx, in SubprojectInput, res 
 			Reason:   fmt.Sprintf("이 멱등 키는 다른 요청(개정 %d)에 이미 쓰였다", rev.Rev),
 			Guidance: "키는 요청 1건에 하나다 - 새 키로 불러라."}
 	}
+	// 그 개정 직후 값은 사슬로 복원한다(SubprojectAfter): 그 뒤 같은 이름을 고친 첫 개정의 앞 값, 없으면 지금 정의. 개정은 추가
+	// 전용이고 앞 값은 쓸 때의 정의라, 이것이 처음 응답의 after 와 같다.
 	var after []string
 	if rev.Op != model.SubprojectAck {
 		if after, err = t.SubprojectAfter(project, rev.Rev, rev.Name); err != nil {
 			return true, err
 		}
 	}
-	defs, err := t.Subprojects(project)
-	if err != nil {
-		return true, err
-	}
-	head, err := t.SubprojectHead(project)
-	if err != nil {
-		return true, err
-	}
-	*res = subprojectResult(project, rev, after, judge.SubprojectUnchanged(rev.Op, rev.Before, after), head, defs)
+	*res = subprojectResult(project, rev, after, judge.SubprojectUnchanged(rev.Op, rev.Before, after))
 	res.Replayed = true
 	return true, nil
 }
 
-// subprojectResult 는 개정 rev 와 그 뒤 값 after 로 결과를 짓는다. 처음 응답과 재생이 이 하나를 지난다.
-func subprojectResult(project string, rev model.SubprojectRevision, after []string, unchanged bool, head int64,
-	defs []model.Subproject) SubprojectResult {
+// subprojectResult 는 개정 rev 와 그 직후 값 after 로 결과를 짓는다. 처음 응답과 재생이 이 하나를 지나고, 둘 다 개정 행에 남은
+// 값만 쓴다 - 그래서 재생이 처음 응답과 같다.
+func subprojectResult(project string, rev model.SubprojectRevision, after []string, unchanged bool) SubprojectResult {
 	res := SubprojectResult{
-		Project: project, Op: rev.Op, Unchanged: unchanged, Rev: rev.Rev, HeadRev: head, Subprojects: SubprojectViews(defs),
+		Project: project, Op: rev.Op, Unchanged: unchanged, Rev: rev.Rev,
 		Base: SubprojectBase{SHA: rev.BaseSHA, Top: rev.BaseTop}, Via: rev.Via, SessionID: rev.SessionID,
 	}
 	if rev.Op != model.SubprojectAck {
@@ -295,14 +289,15 @@ func subprojectResult(project string, rev model.SubprojectRevision, after []stri
 	return res
 }
 
-// subprojectBase 는 쓰기의 기준이다: 프로젝트 기본 브랜치의 머리, ack 면 그 커밋의 최상위 이름. 못 읽으면 빈 값이다(「모름」이지
+// subprojectBase 는 쓰기의 기준이다: 프로젝트 기본 브랜치(refs/heads/<기본 브랜치>)의 머리, ack 면 그 커밋의 최상위 이름. 못 읽으면 빈 값이다(「모름」이지
 // 오류가 아니다 - set · rm 은 기준 없이도 남고, ack 는 트랜잭션 안에서 409 로 거절한다). 전역 잠금 밖에서 부른다.
 func (s *Service) subprojectBase(ctx context.Context, proj model.Project, op string) (string, []string) {
 	if proj.Path == "" || proj.DefaultBranch == "" {
 		return "", nil
 	}
 	g := s.gitIn(proj.Path, readNow)
-	ref, err := g.Ref(ctx, proj.DefaultBranch)
+	// ★ refs/heads/ 를 명시한다 - 짧은 이름이면 git 이 같은 이름의 태그를 브랜치보다 먼저 고른다.
+	ref, err := g.Ref(ctx, "refs/heads/"+proj.DefaultBranch)
 	if err != nil || ref.SHA == "" {
 		s.log.WarnContext(ctx, "서브 프로젝트 기준(기본 브랜치 머리)을 못 읽었다", "project", clip(proj.ID, 64), "error", fmt.Sprint(err))
 		return "", nil
@@ -370,8 +365,9 @@ type SubprojectsPage struct {
 	Subprojects []SubprojectView   `json:"subprojects"`
 	Root        string             `json:"root,omitempty"` // 이 프로젝트가 속한 워크스페이스의 루트(단일 저장소면 없다)
 	Members     []SubprojectMember `json:"members"`        // 그 루트의 명부(단일 저장소면 빈 배열)
-	// History 는 개정(요청했을 때만, rev 내림차순 최근 것부터)이다. HistoryMore 는 그보다 오래된 개정이 더 있다는 것이고,
-	// HistoryOpen 은 사슬이 안 맞을 때의 사유다(judge.SubprojectHistory - 맞으면 없다).
+	// History 는 개정(요청했을 때만, rev 내림차순 최근 것부터)이다. HistoryMore 는 그보다 오래된 개정이 더 있다는 것이고(줄 수
+	// 상한 · 바이트 상한 SubprojectHistoryMaxBytes 어느 쪽으로 잘렸든), HistoryOpen 은 사슬이 안 맞을 때의 사유다
+	// (judge.SubprojectHistory - 맞으면 없다).
 	History     []SubprojectHistoryRow `json:"history,omitempty"`
 	HistoryMore bool                   `json:"history_more,omitempty"`
 	HistoryOpen string                 `json:"history_open,omitempty"`
@@ -392,7 +388,7 @@ type SubprojectHistoryRow struct {
 	Before      []string  `json:"before"`
 	After       []string  `json:"after"`
 	BaseSHA     string    `json:"base_sha,omitempty"`
-	BaseTop     []string  `json:"base_top,omitempty"`
+	BaseTop     []string  `json:"base_top,omitempty"` // 요청했을 때만(SubprojectsQuery.BaseTop) - ack 하나가 이름 수천 개일 수 있다
 	Author      string    `json:"author"`
 	AuthorLogin string    `json:"author_login,omitempty"`
 	Machine     string    `json:"machine,omitempty"`
@@ -401,10 +397,24 @@ type SubprojectHistoryRow struct {
 	Reason      string    `json:"reason"`
 }
 
-// Subprojects 는 프로젝트 project 의 서브 프로젝트 정의 · 개정 머리 · 명부 · (historyLimit > 0 이면) 최근 이력을 한 읽기 스냅숏에서
+// SubprojectsQuery 는 GET 한 장에 무엇을 싣는가다.
+type SubprojectsQuery struct {
+	HistoryLimit int  // 이력 줄 수(0 이면 이력을 안 읽는다)
+	BaseTop      bool // 이력의 ack 줄에 최상위 이름(base_top)을 싣는다 - 기본은 뺀다
+}
+
+// SubprojectHistoryMaxBytes 는 이력 줄들의 JSON 바이트 상한이다. 줄 수 상한(store.SubprojectHistoryMax)만으로는 크기가 묶이지
+// 않는다(범위 하나가 경로 32 개 × 512 바이트, ack 의 최상위 이름이 수천 개) - 넘기 전 줄까지 싣고 HistoryMore 를 켠다. 정의 · 명부를
+// 더해도 한 장이 클라이언트의 응답 상한(16 MiB)에 한참 못 미친다.
+const SubprojectHistoryMaxBytes = 4 << 20
+
+// Subprojects 는 프로젝트 project 의 서브 프로젝트 정의 · 개정 머리 · 명부 · (q.HistoryLimit > 0 이면) 최근 이력을 한 읽기 스냅숏에서
 // 읽는다. 쓰지 않는다(세션 · 이벤트도). 프로젝트가 없으면 404 다.
-func (s *Service) Subprojects(ctx context.Context, project string, historyLimit int) (SubprojectsPage, error) {
-	snap, err := s.st.SubprojectSnapshot(ctx, strings.TrimSpace(project), historyLimit)
+//
+// 사슬 판정(judge.SubprojectHistory)은 읽은 개정 전부로 한다 - 끝까지 읽었는가(complete)는 줄 수 상한에서 잘렸는가다. 바이트 상한은
+// 그 뒤 내보낼 줄만 자른다(판정을 바꾸지 않는다).
+func (s *Service) Subprojects(ctx context.Context, project string, q SubprojectsQuery) (SubprojectsPage, error) {
+	snap, err := s.st.SubprojectSnapshot(ctx, strings.TrimSpace(project), q.HistoryLimit)
 	if err != nil {
 		return SubprojectsPage{}, err
 	}
@@ -415,17 +425,30 @@ func (s *Service) Subprojects(ctx context.Context, project string, historyLimit 
 	for _, m := range snap.Members {
 		page.Members = append(page.Members, SubprojectMember{ID: m.Project, Path: m.Path})
 	}
-	if historyLimit <= 0 {
+	if q.HistoryLimit <= 0 {
 		return page, nil
 	}
-	steps, open := judge.SubprojectHistory(snap.Defs, snap.Rev, snap.History)
+	steps, open := judge.SubprojectHistory(snap.Defs, snap.Rev, snap.History, !snap.HistoryMore)
 	page.HistoryOpen = open
+	size := 0
 	for _, st := range steps {
-		page.History = append(page.History, SubprojectHistoryRow{
+		row := SubprojectHistoryRow{
 			Rev: st.Rev, At: st.At, Op: st.Op, Name: st.Name, Before: st.Before, After: st.After,
-			BaseSHA: st.BaseSHA, BaseTop: st.BaseTop, Author: st.Author, AuthorLogin: st.AuthorLogin,
+			BaseSHA: st.BaseSHA, Author: st.Author, AuthorLogin: st.AuthorLogin,
 			Machine: st.Machine, SessionID: st.SessionID, Via: st.Via, Reason: st.Reason,
-		})
+		}
+		if q.BaseTop {
+			row.BaseTop = st.BaseTop
+		}
+		b, err := json.Marshal(row)
+		if err != nil {
+			return SubprojectsPage{}, fmt.Errorf("서브 프로젝트 이력 개정 %d 직렬화 실패: %w", st.Rev, err)
+		}
+		if size += len(b); size > SubprojectHistoryMaxBytes && len(page.History) > 0 {
+			page.HistoryMore = true
+			break
+		}
+		page.History = append(page.History, row)
 	}
 	return page, nil
 }

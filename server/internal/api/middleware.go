@@ -3,8 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -350,7 +348,7 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 		// 이 라우트가 재기동을 넘겨야 하는가. 판정은 순수 함수가 하고 사유를 함께 낸다.
 		pv := JudgePersistIdempotency(r.Method, r.URL.EscapedPath()) // 마디를 mux 와 같이 이스케이프된 꼴에서 자른다(pathSegments)
 		rule := s.routeRule(r)                                       // 라우트 종류 - 재생의 재인가와 저장 판정이 같은 값을 쓴다
-		entry, replay, m := s.idem.begin(r.Context(), key, fp, pv.Persist)
+		entry, replay, m := s.idem.begin(r.Context(), key, fp, idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite})
 		if m != nil && m.Conflict {
 			s.met.incConflict()
 			s.writeError(w, r, Classified{
@@ -437,15 +435,13 @@ type idemCall struct{ key, fp string }
 
 const idemCallKey ctxKey = 2
 
-// idemCallOf 는 이 요청의 멱등 키를 원장에 담을 꼴(주체 범위 키의 sha256 hex - 키 원문은 남기지 않는다)과 지문이다. 미들웨어를 안
-// 지난 요청이면 둘 다 빈 글이다.
+// idemCallOf 는 이 요청의 멱등 키를 원장에 담을 꼴(idemKeyDigest)과 지문이다. 미들웨어를 안 지난 요청이면 둘 다 빈 글이다.
 func idemCallOf(ctx context.Context) (key, fp string) {
 	c, _ := ctx.Value(idemCallKey).(idemCall)
 	if c.key == "" {
 		return "", ""
 	}
-	sum := sha256.Sum256([]byte(c.key))
-	return hex.EncodeToString(sum[:]), c.fp
+	return idemKeyDigest(c.key), c.fp
 }
 
 // withRecover 는 핸들러 패닉을 500 으로 옮기고 스택을 남긴다.

@@ -43,6 +43,13 @@ func TestCanonicalScope(t *testing.T) {
 		{"한 범위 안 품음", []string{"a", "a/b"}, nil, "품는다"},
 		{"접은 뒤 품음", []string{"a/", "a/b/"}, nil, "품는다"},
 		{"바이트 상한", []string{long}, nil, "바이트"},
+		{"바이트 상한은 다듬기 전에 잰다", []string{strings.Repeat("a", SubprojectMaxPathBytes) + " "}, nil, "바이트"},
+		{"끝 탭", []string{"a\t"}, nil, "공백"},
+		{"끝 개행", []string{"web\n"}, nil, "공백"},
+		{"앞 공백", []string{" web"}, nil, "공백"},
+		{"드라이브 꼴", []string{"C:/src"}, nil, "Windows 드라이브"},
+		{"정리하면 드라이브 꼴", []string{"./C:/src"}, nil, "Windows 드라이브"},
+		{"정리하면 드라이브 꼴(빗금 겹침)", []string{".//c:/x/"}, nil, "Windows 드라이브"},
 		{"경로 수 상한", many, nil, "개다"},
 	}
 	for _, c := range cases {
@@ -65,6 +72,36 @@ func TestCanonicalScope(t *testing.T) {
 	}
 	if _, err := CanonicalScope([]string{strings.Repeat("a", SubprojectMaxPathBytes)}); err != nil {
 		t.Errorf("%d 바이트 경로는 받아야 한다: %v", SubprojectMaxPathBytes, err)
+	}
+}
+
+// 받은 범위의 정리된 값(저장값)은 그대로 다시 내도 늘 받아지고 같은 값으로 정리된다 - 작은 글자 모음으로 짧은 원문을 전부 만들어
+// 잰다(원문 검사만 하고 정리된 값을 안 재면 `./C:/src` 처럼 저장값이 재제출에서 거절된다).
+func TestCanonicalScopeRoundTrips(t *testing.T) {
+	alphabet := []string{"a", "C", ":", "/", ".", " ", "\t", "\\", "*"}
+	var walk func(prefix string, depth int)
+	accepted, total := 0, 0
+	walk = func(prefix string, depth int) {
+		if prefix != "" {
+			total++
+			if got, err := CanonicalScope([]string{prefix}); err == nil {
+				accepted++
+				again, err := CanonicalScope(got)
+				if err != nil || !slices.Equal(again, got) {
+					t.Fatalf("원문 %q → 저장값 %q 를 다시 내면 %q, %v - 같은 값으로 받아야 한다", prefix, got, again, err)
+				}
+			}
+		}
+		if depth == 0 {
+			return
+		}
+		for _, c := range alphabet {
+			walk(prefix+c, depth-1)
+		}
+	}
+	walk("", 6)
+	if accepted == 0 || accepted == total {
+		t.Fatalf("받은 원문 %d / %d - 받는 것과 거절하는 것이 둘 다 있어야 시험이 무언가를 잰다", accepted, total)
 	}
 }
 
@@ -198,7 +235,7 @@ func TestSubprojectHistoryRandomChains(t *testing.T) {
 		slices.Reverse(desc)
 		head := int64(len(revs))
 
-		steps, open := SubprojectHistory(current, head, desc)
+		steps, open := SubprojectHistory(current, head, desc, true)
 		if open != "" {
 			t.Fatalf("사슬 %d: 닫혀야 한다: %s", chain, open)
 		}
@@ -217,27 +254,31 @@ func TestSubprojectHistoryRandomChains(t *testing.T) {
 				t.Fatalf("사슬 %d 개정 %d: 뒤 값 %v 여야 한다, %v", chain, s.Rev, afters[k], s.After)
 			}
 		}
-		// 위쪽 일부만 읽은 페이지(맨 아래가 1 이 아님)는 state_0 을 안 잰다.
+		// 상한에서 잘린 위쪽 일부(complete 거짓)는 맨 아래를 안 잰다. 같은 일부를 「끝까지 읽었다」로 넘기면 아래가 끊긴 사슬이다 -
+		// 맨 아래 개정만 잃은 원장이 이 꼴이다.
 		if len(desc) > 1 {
-			if _, open := SubprojectHistory(current, head, desc[:len(desc)/2]); open != "" {
-				t.Fatalf("사슬 %d: 한 페이지만 읽어도 닫혀야 한다: %s", chain, open)
+			if _, open := SubprojectHistory(current, head, desc[:len(desc)/2], false); open != "" {
+				t.Fatalf("사슬 %d: 잘린 한 페이지는 닫혀야 한다: %s", chain, open)
+			}
+			if _, open := SubprojectHistory(current, head, desc[:len(desc)-1], true); !strings.Contains(open, "개정 1 까지 안 이어진다") {
+				t.Fatalf("사슬 %d: 끝까지 읽었는데 맨 아래를 잃은 사슬을 잡아야 한다, %q", chain, open)
 			}
 		}
 
 		// 망가뜨린 사슬은 사유를 낸다.
 		if len(desc) > 2 {
 			gap := slices.Delete(slices.Clone(desc), 1, 2)
-			if _, open := SubprojectHistory(current, head, gap); !strings.Contains(open, "빈칸") {
+			if _, open := SubprojectHistory(current, head, gap, true); !strings.Contains(open, "빈칸") {
 				t.Fatalf("사슬 %d: 빈칸을 잡아야 한다, %q", chain, open)
 			}
 		}
-		if _, open := SubprojectHistory(append(slices.Clone(current), model.Subproject{Name: "ghost", Paths: []string{"g"}}), head, desc); !strings.Contains(open, "ghost") {
+		if _, open := SubprojectHistory(append(slices.Clone(current), model.Subproject{Name: "ghost", Paths: []string{"g"}}), head, desc, true); !strings.Contains(open, "ghost") {
 			t.Fatalf("사슬 %d: 개정 없이 생긴 정의를 잡아야 한다, %q", chain, open)
 		}
 		if i := slices.IndexFunc(desc, func(r model.SubprojectRevision) bool { return r.Op == model.SubprojectRm }); i >= 0 {
 			bad := slices.Clone(desc)
 			bad[i].Before = nil
-			if _, open := SubprojectHistory(current, head, bad); !strings.Contains(open, "앞 값이 없다") {
+			if _, open := SubprojectHistory(current, head, bad, true); !strings.Contains(open, "앞 값이 없다") {
 				t.Fatalf("사슬 %d: rm 의 빈 앞 값을 잡아야 한다, %q", chain, open)
 			}
 		}
@@ -246,13 +287,16 @@ func TestSubprojectHistoryRandomChains(t *testing.T) {
 
 // 개정이 없는 원장(배포 전 데이터)은 rev 0 · 정의 없음이다. 그 상태에 정의만 있으면 손으로 넣은 것이다.
 func TestSubprojectHistoryEmptyLedger(t *testing.T) {
-	if steps, open := SubprojectHistory(nil, 0, nil); open != "" || len(steps) != 0 {
+	if steps, open := SubprojectHistory(nil, 0, nil, true); open != "" || len(steps) != 0 {
 		t.Fatalf("빈 원장은 닫힌 빈 이력이다: %v, %q", steps, open)
 	}
-	if _, open := SubprojectHistory([]model.Subproject{{Name: "a", Paths: []string{"a"}}}, 0, nil); !strings.Contains(open, "개정 1 앞") {
+	if _, open := SubprojectHistory([]model.Subproject{{Name: "a", Paths: []string{"a"}}}, 0, nil, true); !strings.Contains(open, "개정 1 앞") {
 		t.Fatalf("개정 없는 정의를 잡아야 한다: %q", open)
 	}
-	if _, open := SubprojectHistory(nil, 3, []model.SubprojectRevision{{Rev: 2, Op: model.SubprojectAck}}); !strings.Contains(open, "개정 3 자리에 2") {
+	if _, open := SubprojectHistory(nil, 3, []model.SubprojectRevision{{Rev: 2, Op: model.SubprojectAck}}, false); !strings.Contains(open, "개정 3 자리에 2") {
 		t.Fatalf("맨 위가 head 가 아니면 잡아야 한다: %q", open)
+	}
+	if _, open := SubprojectHistory(nil, 2, nil, true); !strings.Contains(open, "개정 행이 없다") {
+		t.Fatalf("머리가 있는데 끝까지 읽은 개정이 없으면 잡아야 한다: %q", open)
 	}
 }

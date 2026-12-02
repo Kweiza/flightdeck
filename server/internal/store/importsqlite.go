@@ -479,18 +479,26 @@ func targetVersion(ctx context.Context, q catalogReader) (int, error) {
 // ★ 왜 비어야 하나: SQLite 원본에는 그 표가 없으니 옮긴 원장의 그 표는 비어 있어야 같다. 행이 있으면 서버가 이미 쓴 원장이다 -
 // 이관은 빈 원장에만 쓰고, 대조는 그 행을 원본과 맞댈 길이 없다. 표가 없으면 그 판의 증분이 만든 것을 누가 지운 원장이다.
 // ★ 있는지는 to_regclass 로 먼저 잰다. 없는 표를 바로 읽으면 트랜잭션이 깨져 사유 대신 42P01 이 나간다.
+//
+// ★ 「있다」는 public 스키마의 **일반 표**(relkind 'r')다. 이름만 풀면(to_regclass) 같은 이름의 빈 뷰 · 다른 스키마의 표도 「있고
+// 비었다」가 되어, 증분이 만든 표가 없는 원장을 받는다. 세기도 public 으로 못 박는다.
 func pgOnlyEmpty(ctx context.Context, q Reader, v int) error {
 	for _, t := range pg.PGOnlyAt(v) {
-		var ok bool
-		if err := q.QueryRowContext(ctx, `SELECT to_regclass(?) IS NOT NULL`, t.Name).Scan(&ok); err != nil {
-			return fmt.Errorf("대상의 %s 가 있는지 재지 못했다: %w", t.Name, err)
-		}
-		if !ok {
+		var kind string
+		err := q.QueryRowContext(ctx, `SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'public' AND c.relname = ?`, t.Name).Scan(&kind)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("대상(판 %d)에 이관 밖 표 %s 가 없다 - 판 %d 의 증분이 만든 표를 누가 지운 원장이다. 이관 · 대조는 그 판의 "+
 				"모양이 온전한 원장만 받는다", v, t.Name, t.Since)
+		case err != nil:
+			return fmt.Errorf("대상의 %s 가 있는지 재지 못했다: %w", t.Name, err)
+		case kind != "r":
+			return fmt.Errorf("대상(판 %d)의 이관 밖 %s 가 일반 표가 아니다(relkind %q - 뷰 · 외부 표 · 분할 표 따위) - 판 %d 의 증분이 "+
+				"만든 표를 누가 바꾼 원장이다. 이관 · 대조는 그 판의 모양이 온전한 원장만 받는다", v, t.Name, kind, t.Since)
 		}
 		var n int64
-		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM `+t.Name).Scan(&n); err != nil {
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM public.`+t.Name).Scan(&n); err != nil {
 			return fmt.Errorf("대상의 %s 를 재지 못했다: %w", t.Name, err)
 		}
 		if n > 0 {

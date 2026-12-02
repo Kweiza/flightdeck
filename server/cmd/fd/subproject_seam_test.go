@@ -3,6 +3,7 @@ package main
 import (
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -65,7 +66,7 @@ func TestProjectSubSeam(t *testing.T) {
 
 	var mu sync.Mutex
 	hits := map[string]int{}
-	var noRoute atomic.Bool
+	var noRoute, cut atomic.Bool
 	h.down()
 	h.wrap = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +74,13 @@ func TestProjectSubSeam(t *testing.T) {
 			mu.Lock()
 			hits[key]++
 			mu.Unlock()
+			if cut.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/subprojects") {
+				next.ServeHTTP(httptest.NewRecorder(), r) // 서버는 처리했고 응답만 잃는다
+				if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+				return
+			}
 			if noRoute.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/subprojects") {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusNotFound)
@@ -138,9 +146,31 @@ func TestProjectSubSeam(t *testing.T) {
 	if code, out := h.runEnv(noSess, "", "project", "sub", "ls"); code != 0 || !strings.Contains(out, "개정 3") || !strings.Contains(out, "web") {
 		t.Fatalf("ls rc=%d:\n%s", code, out)
 	}
+	if code, out := h.runEnv(noSess, "", "project", "sub", "ls", "--history", "--limit", "1"); code != 0 ||
+		strings.Count(out, "\n  개정 ") != 1 || !strings.Contains(out, "  개정 3 · ") || !strings.Contains(out, "더 오래된 개정이 있다") {
+		t.Fatalf("ls --history --limit 1 rc=%d(최근 한 줄과 「더 있다」여야 한다):\n%s", code, out)
+	}
+	if code, out := h.runEnv(noSess, "", "project", "sub", "ls", "--limit", "1"); code != 2 {
+		t.Fatalf("--history 없는 --limit rc=%d:\n%s", code, out)
+	}
 	want := []string{"1 session " + sess, "2 cli -", "3 cli -"}
 	if got := h.subprojectRevisions(); !slices.Equal(got, want) {
 		t.Fatalf("개정 %q, %q 여야 한다", got, want)
+	}
+
+	// 빈 위치 인자는 지우고 앞당기지 않는다 - `set "" api src` 가 api 를 이름으로 삼으면 다른 정의를 고친다.
+	resetHits()
+	for _, args := range [][]string{{"set", "", "api", "src"}, {"set", "  ", "api"}, {"set", "api", "", "src"}, {"rm", ""}} {
+		code, out := h.runEnv(noSess, "", append(append([]string{"project", "sub"}, args...), "--reason", "빈칸")...)
+		if code != 2 || !strings.Contains(out, "비었다 - 고치지 않았다(쓰기 0)") {
+			t.Fatalf("빈 위치 인자 %q rc=%d(2 여야 한다):\n%s", args, code, out)
+		}
+	}
+	if w := hitsOf(write); w != 0 {
+		t.Fatalf("빈 위치 인자에 쓰기가 %d 번 나갔다", w)
+	}
+	if got := h.subprojectRevisions(); !slices.Equal(got, want) {
+		t.Fatalf("빈 위치 인자 뒤 개정 %q, %q 여야 한다", got, want)
 	}
 
 	resetHits()
@@ -160,17 +190,62 @@ func TestProjectSubSeam(t *testing.T) {
 		t.Fatalf("쓰기가 %d 번 나갔다(없는 세션 환경은 0, 공용 토큰은 1 이어야 한다)", w)
 	}
 
+	// 「쓰기 0」 관문(세션 확인)은 아웃박스 Flush 보다 먼저다: 쌓인 판단이 있어도 세션 확인이 실패하면 판단 POST 도 0 이다.
+	// 대조 - 같은 신원의 다음 쓰기(세션 밖)는 그 판단을 실제로 내보낸다(재생할 수 있는 항목이었다).
+	const judgments = "POST /api/v1/judgments"
+	ob := newOutbox(envOf(noSess), h.home)
+	h.down()
+	if code, out := h.runEnv(noSess, "", "note", "--kind", "decision", "--body", "쌓인 판단"); code != 0 || !strings.Contains(out, "아웃박스에 쌓았다") {
+		t.Fatalf("오프라인 note rc=%d:\n%s", code, out)
+	}
+	h.up()
+	if pend, err := ob.List(); err != nil || len(pend) != 1 {
+		t.Fatalf("전제가 깨졌다 - 아웃박스 %d 건(err=%v), 1 건이어야 한다", len(pend), err)
+	}
+	resetHits()
+	if code, out := h.runEnv(ghost, "", "project", "sub", "set", "api", "api", "--reason", "api"); code != 1 ||
+		!strings.Contains(out, "고치지 않았다(쓰기 0)") {
+		t.Fatalf("아웃박스가 찬 채 없는 세션 환경 rc=%d:\n%s", code, out)
+	}
+	if j, w := hitsOf(judgments), hitsOf(write); j != 0 || w != 0 {
+		t.Fatalf("세션 확인 실패인데 판단 POST %d 번 · 정의 POST %d 번이 나갔다(둘 다 0 이어야 한다)", j, w)
+	}
+	if pend, err := ob.List(); err != nil || len(pend) != 1 {
+		t.Fatalf("세션 확인 실패 뒤 아웃박스 %d 건(err=%v) - 그대로 1 건이어야 한다", len(pend), err)
+	}
+	if code, out := h.runEnv(noSess, "", "project", "sub", "set", "api", "api", "--reason", "api"); code != 0 {
+		t.Fatalf("대조 쓰기 rc=%d:\n%s", code, out)
+	}
+	if j, w := hitsOf(judgments), hitsOf(write); j != 1 || w != 1 {
+		t.Fatalf("대조 쓰기의 판단 POST %d 번 · 정의 POST %d 번(1 · 1 이어야 한다 - 0 이면 위 단정이 헛돈다)", j, w)
+	}
+
 	noRoute.Store(true)
 	resetHits()
-	if code, out := h.runEnv(noSess, "", "project", "sub", "set", "api", "api", "--reason", "api"); code != 1 ||
-		!strings.Contains(out, "서버가 이 판보다 낮다 - 서브 프로젝트가 없다(/fd-update 로 서버를 올려라)") {
-		t.Fatalf("라우트를 모르는 서버 rc=%d:\n%s", code, out)
+	withSess := maps.Clone(asOwner)
+	withSess["FD_SESSION"] = sess
+	for _, env := range []map[string]string{noSess, asOwner, withSess} {
+		if code, out := h.runEnv(env, "", "project", "sub", "set", "web", "api", "--reason", "api"); code != 1 ||
+			!strings.Contains(out, "서버가 이 판보다 낮다 - 서브 프로젝트가 없다(/fd-update 로 서버를 올려라)") {
+			t.Fatalf("라우트를 모르는 서버 rc=%d:\n%s", code, out)
+		}
 	}
-	if n := hitsOf(openSession); n != 0 {
-		t.Fatalf("라우트를 모르는 서버에 세션 열기가 %d 번 나갔다", n)
+	if n, w := hitsOf(openSession), hitsOf(write); n != 0 || w != 3 {
+		t.Fatalf("라우트를 모르는 서버에 세션 열기 %d 번 · 쓰기 %d 번(0 · 3 이어야 한다 - 세션 환경이 있어도 열지 않는다)", n, w)
 	}
-	if got := h.subprojectRevisions(); len(got) != 3 {
-		t.Fatalf("거절 뒤 개정이 %d 개다(3 이어야 한다): %q", len(got), got)
+	if got := h.subprojectRevisions(); len(got) != 4 {
+		t.Fatalf("거절 뒤 개정이 %d 개다(4 여야 한다): %q", len(got), got)
+	}
+
+	// 보낸 뒤 응답을 잃으면 「못 고쳤다」가 아니라 「결과 모름」이다 - 서버는 실제로 고쳤다.
+	noRoute.Store(false)
+	cut.Store(true)
+	if code, out := h.runEnv(noSess, "", "project", "sub", "set", "web", "web2", "--reason", "응답을 잃는다"); code != 1 ||
+		!strings.Contains(out, "결과 모름 — `fd project sub ls --history` 로 확인 뒤 다시") || strings.Contains(out, "고치지 못했다") {
+		t.Fatalf("응답을 잃은 쓰기 rc=%d:\n%s", code, out)
+	}
+	if got := h.subprojectRevisions(); len(got) != 5 {
+		t.Fatalf("응답을 잃은 쓰기 뒤 개정이 %d 개다(5 여야 한다 - 서버는 처리했다): %q", len(got), got)
 	}
 }
 

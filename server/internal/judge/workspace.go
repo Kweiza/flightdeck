@@ -89,7 +89,7 @@ func MemberProjectID(m WorkspaceMember) string {
 // 슬래시 구분이고, 서버가 어느 OS 에서 도는지와 무관하다. filepath 를 쓰면 윈도우에서
 // 도는 서버가 `a/b` 를 한 마디로 읽어 id 가 `a-b` 가 된다.
 func ProjectIDFromPath(p string) string {
-	base := path.Base(path.Clean(strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))))
+	base := path.Base(slashClean(p))
 	if base == "." || base == "/" || base == "" {
 		return ""
 	}
@@ -297,7 +297,7 @@ func memberPathOK(p string) error {
 	if strings.HasPrefix(p, "/") || strings.Contains(p, ":\\") {
 		return fmt.Errorf("멤버 path 가 절대경로다(%q) — 커밋되는 값이라 루트 상대여야 한다", clipWS(p, 80))
 	}
-	c := path.Clean(strings.ReplaceAll(p, "\\", "/"))
+	c := slashClean(p)
 	ups := 0
 	for c == ".." || strings.HasPrefix(c, "../") {
 		c = strings.TrimPrefix(strings.TrimPrefix(c, ".."), "/")
@@ -318,8 +318,17 @@ func memberPathOK(p string) error {
 // 그런 멤버는 루트 경로와 합쳐 읽히지만(service.MemberRepoPath) 루트 세션의 발자국 좌표
 // (루트 트리 안 상대 경로)로는 닿지 않는다 — 좌표 옮김과 doctor 의 마운트 안내가 이것을 본다.
 func OutsideRoot(memberPath string) bool {
-	c := path.Clean(strings.ReplaceAll(strings.TrimSpace(memberPath), "\\", "/"))
+	c := slashClean(memberPath)
 	return c == ".." || strings.HasPrefix(c, "../")
+}
+
+// slashClean 은 명부의 경로 한 줄(멤버 path · 루트 상대 경로)을 슬래시 좌표로 정리한다: 앞뒤 공백을 걷고, 역슬래시를 빗금으로
+// 바꾸고, path.Clean 으로 접는다. 순수 함수다.
+//
+// ★ 명부 경로를 읽는 자리(ProjectIDFromPath · memberPathOK · OutsideRoot · AttributePath · 서브 프로젝트의 멤버 자리
+// CheckSubprojectWrite)가 이 하나를 쓴다 - 자리마다 식을 따로 두면 한쪽만 바뀌어 같은 멤버를 자리마다 다른 경로로 읽는다.
+func slashClean(p string) string {
+	return path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
 }
 
 // AdoptRoster 는 파싱한 명부에서 **채택할 멤버**와 **뺀 줄**을 가른다. 순수 함수다.

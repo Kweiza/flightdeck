@@ -16,7 +16,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-const projectSubHelp = "fd project sub ls [--history] [--project <프로젝트>]  - 서브 프로젝트 정의 · 명부 · (개정 이력)을 낸다\n" +
+const projectSubHelp = "fd project sub ls [--history [--limit N]] [--project <프로젝트>]  - 서브 프로젝트 정의 · 명부 · (개정 이력)을 낸다\n" +
 	"  fd project sub set <이름> <경로>… --reason \"...\" [--rev N] [--project <프로젝트>]  - 이름 하나의 범위를 정한다\n" +
 	"  fd project sub rm <이름> --reason \"...\" [--rev N] [--project <프로젝트>]  - 이름 하나를 지운다\n" +
 	"  fd project sub ack --reason \"...\" [--project <프로젝트>]  - 지금 저장소 모양을 보고 정의를 그대로 둔다"
@@ -60,8 +60,14 @@ func (a *App) runProjectSub(ctx context.Context, args []string, out io.Writer) i
 func (a *App) runProjectSubLs(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("project sub ls")
 	history := fs.Bool("history", false, "개정 이력(최근 것부터)을 함께 낸다")
+	limit := fs.Int("limit", 0, "이력 줄 수(--history 와 함께 - 안 주면 서버 상한)")
 	project := fs.String("project", "", "볼 프로젝트(비면 이 저장소의 것)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	withLimit := flagsSet(fs)["limit"]
+	if withLimit && !*history {
+		fmt.Fprintln(out, "--limit 은 --history 와 함께 준다(이력 줄 수다).")
 		return 2
 	}
 	target := a.TargetProject(*project)
@@ -72,6 +78,9 @@ func (a *App) runProjectSubLs(ctx context.Context, args []string, out io.Writer)
 	path := subprojectsPath(target)
 	if *history {
 		path += "?history=1"
+		if withLimit {
+			path += "&limit=" + strconv.Itoa(*limit) // 범위(1 부터 상한까지)는 서버가 잰다 - 상한을 두 곳에 두지 않는다
+		}
 	}
 	rr, err := a.cli.Read(ctx, path)
 	if err != nil {
@@ -147,7 +156,7 @@ func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, 
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
-	pos = nonBlankPositionals(append(pos, fs.Args()...))
+	pos = append(pos, fs.Args()...)
 	req := subprojectReq{Op: op, Reason: *reason}
 	switch {
 	case op == model.SubprojectSet && len(pos) >= 2:
@@ -157,6 +166,10 @@ func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, 
 	case op == model.SubprojectAck && len(pos) == 0:
 	default:
 		fmt.Fprintf(out, "%s 의 인자가 맞지 않는다:\n  %s\n", op, projectSubHelp)
+		return 2
+	}
+	if blank := blankSubprojectArg(pos); blank != "" {
+		fmt.Fprintf(out, "%s 의 %s - 고치지 않았다(쓰기 0).\n", op, blank)
 		return 2
 	}
 	set := flagsSet(fs)
@@ -174,18 +187,23 @@ func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, 
 		return 2
 	}
 
-	a.cli.Flush(ctx)
+	// ★ 「쓰기 0」 관문(세션 확인)이 아웃박스 Flush 보다 먼저다 - 세션 확인이 실패하면 쌓인 판단 POST 도 내지 않는다.
 	sess, err := a.subprojectSession(ctx)
 	if err != nil {
 		fmt.Fprintf(out, "고치지 않았다(쓰기 0): %v\n", err)
 		return 1
 	}
+	a.cli.Flush(ctx)
 	req.SessionID = sess
 	if sess != "" {
 		a.cli.Session = sess
 	}
 	res, err := a.cli.Write(ctx, CmdProjectSub, subprojectsPath(target), req)
 	if err != nil {
+		if errors.Is(err, ErrOutcomeUnknown) { // 「못 고쳤다」가 아니다 - 이미 고쳤을 수 있다
+			fmt.Fprintln(out, res.Reason)
+			return 1
+		}
 		fmt.Fprintf(out, "고치지 못했다: %s\n", subprojectFailure(err))
 		return 1
 	}
@@ -198,12 +216,30 @@ func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, 
 		fmt.Fprintf(out, "고쳤으나 응답을 못 읽었다: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(out, subprojectDone(got))
+	fmt.Fprintln(out, subprojectDone(got, res.Replayed))
 	return 0
 }
 
-// subprojectDone 은 쓰기 결과 한 줄이다. 순수 함수다. 모두 응답(서버가 정한 값)에서 온다.
-func subprojectDone(r service.SubprojectResult) string {
+// blankSubprojectArg 는 위치 인자 중 빈 것(다듬으면 빈 글)을 그 자리 이름으로 낸다 - 없으면 빈 글이다. 순수 함수다.
+//
+// ★ 빈 인자를 지우고 앞당기지 않는다(nonBlankPositionals 를 안 쓴다): `set "" api src` 에서 빈 이름을 지우면 api 가 이름이 되어
+// 다른 정의를 고친다. 이름 · 경로는 받은 자리 그대로 검증하고, 하나라도 비면 아무것도 안 쓴다.
+func blankSubprojectArg(pos []string) string {
+	for i, p := range pos {
+		if strings.TrimSpace(p) != "" {
+			continue
+		}
+		if i == 0 {
+			return "이름이 비었다"
+		}
+		return fmt.Sprintf("경로 %d 번째가 비었다", i)
+	}
+	return ""
+}
+
+// subprojectDone 은 쓰기 결과 한 줄이다. 순수 함수다. 모두 응답(서버가 정한 값)에서 온다 - replayed 는 응답 헤더
+// (Idempotency-Replayed)다.
+func subprojectDone(r service.SubprojectResult, replayed bool) string {
 	var b strings.Builder
 	switch {
 	case r.Change == nil:
@@ -218,7 +254,7 @@ func subprojectDone(r service.SubprojectResult) string {
 		b.WriteString(" " + r.SessionID)
 	}
 	b.WriteString(")")
-	if r.Replayed {
+	if replayed {
 		b.WriteString(" - 같은 요청의 재시도라 처음 개정을 다시 냈다")
 	}
 	return b.String()

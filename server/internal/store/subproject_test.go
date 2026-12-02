@@ -2,11 +2,15 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store/pg"
@@ -216,8 +220,6 @@ func TestSubprojectQueriesUseKeys(t *testing.T) {
 				"project_subproject_revision_pkey"},
 			{"이력", `SELECT rev FROM project_subproject_revision r WHERE r.project = 'p' ORDER BY r.rev DESC LIMIT 201`,
 				"project_subproject_revision_pkey"},
-			{"뒤 값", `SELECT paths_before FROM project_subproject_revision WHERE project = 'p' AND rev > 3 AND name = 'a' ORDER BY rev LIMIT 1`,
-				"project_subproject_revision_pkey"},
 			{"멱등 키", `SELECT project FROM project_subproject_revision WHERE idem_key = 'k'`,
 				"project_subproject_revision_idem"},
 			{"남의 개정", `SELECT count(*) FROM project_subproject_revision r JOIN session s ON s.id = r.session_id
@@ -238,6 +240,49 @@ func TestSubprojectQueriesUseKeys(t *testing.T) {
 			rows.Close()
 			if !strings.Contains(plan.String(), q.key) {
 				t.Errorf("%s 질의가 %s 를 안 탄다:\n%s", q.name, q.key, plan.String())
+			}
+		}
+
+		// 멱등 재생의 「그 개정 직후 값」(SubprojectAfter)은 코드의 문장 그대로 일반 계획을 잰다: 다음 개정은 이름 색인의 (project,
+		// name, rev) 범위 한 칸(정렬 없이 LIMIT 1 에서 멈춘다), 지금 정의는 PK 점 조회다. PK (project, rev) 로 읽고 이름을 사후에
+		// 거르면 그 프로젝트의 rev 뒤 개정을 전역 잠금 아래에서 다 훑는다.
+		simple := pgx.QueryExecModeSimpleProtocol
+		if _, err := c.ExecContext(ctx, `SET plan_cache_mode = force_generic_plan`, simple); err != nil {
+			t.Fatal(err)
+		}
+		defer c.ExecContext(ctx, "RESET plan_cache_mode", simple)
+		for i, q := range []struct{ name, sql, args, key, cond string }{
+			{"뒤 값 - 다음 개정", subprojectNextRevisionSQL, "'p', 'a', 3", "project_subproject_revision_by_name", "rev > $3"},
+			{"뒤 값 - 지금 정의", subprojectDefPathsSQL, "'p', 'a'", "project_subproject_pkey", "name = $2"},
+		} {
+			bound, err := enginePG.bind(q.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := "sp" + strconv.Itoa(i)
+			if _, err := c.ExecContext(ctx, "PREPARE "+name+" AS "+bound, simple); err != nil {
+				t.Fatalf("%s PREPARE: %v", q.name, err)
+			}
+			var raw string
+			if err := c.QueryRowContext(ctx, "EXPLAIN (FORMAT JSON) EXECUTE "+name+"("+q.args+")", simple).Scan(&raw); err != nil {
+				t.Fatalf("%s EXPLAIN: %v", q.name, err)
+			}
+			var plans []struct {
+				Plan planNode `json:"Plan"`
+			}
+			if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
+				t.Fatalf("%s 계획을 못 읽었다(%v): %s", q.name, err, raw)
+			}
+			var used []string
+			sorted := false
+			plans[0].Plan.walk(func(n planNode) {
+				if n.Index != "" {
+					used = append(used, n.Index+" ["+n.IndexCond+"]")
+				}
+				sorted = sorted || n.Type == "Sort" || n.Type == "Incremental Sort"
+			})
+			if len(used) != 1 || !strings.HasPrefix(used[0], q.key+" [") || !strings.Contains(used[0], q.cond) || sorted {
+				t.Errorf("%s 의 일반 계획이 %s 범위(%s) 하나가 아니다(색인 %q · 정렬 %v):\n%s", q.name, q.key, q.cond, used, sorted, raw)
 			}
 		}
 	})
@@ -343,6 +388,10 @@ func TestImportTargetChecksPGOnlyTablesByItsVersion(t *testing.T) {
 		{"표가 없다", "project_subproject", "가 없다", func(t *testing.T, s *Store) {
 			pgExec(t, s, `DROP TABLE project_subproject`)
 		}},
+		{"같은 이름 빈 뷰", "project_subproject", "일반 표가 아니다", func(t *testing.T, s *Store) {
+			pgExec(t, s, `DROP TABLE project_subproject`)
+			pgExec(t, s, `CREATE VIEW project_subproject AS SELECT 'p'::text AS project WHERE false`)
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dsn, dst := importTargetAt(t, 24)
@@ -360,4 +409,23 @@ func TestImportTargetChecksPGOnlyTablesByItsVersion(t *testing.T) {
 			}
 		})
 	}
+
+	// 대조도 같은 판정이다: 옮긴 뒤 이관 밖 표가 같은 이름의 빈 뷰로 바뀌면 「있고 비었다」가 아니다.
+	t.Run("대조 - 같은 이름 빈 뷰", func(t *testing.T) {
+		dsn, dst := importTargetAt(t, 24)
+		src := importSource(t, importSeed)
+		if _, err := importLedger(t, ctx, src, dsn, TransferOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		settleLedger(t, dsn)
+		if _, err := VerifySQLite(ctx, src, dsn, quietLog()); err != nil {
+			t.Fatalf("전제가 깨졌다 - 온전한 대상의 대조: %v", err)
+		}
+		pgExec(t, dst, `ALTER TABLE project_subproject_revision RENAME TO project_subproject_revision_old`)
+		pgExec(t, dst, `CREATE VIEW project_subproject_revision AS SELECT 1::bigint AS rev WHERE false`)
+		settleLedger(t, dsn)
+		if _, err := VerifySQLite(ctx, src, dsn, quietLog()); err == nil || !strings.Contains(err.Error(), "project_subproject_revision 가 일반 표가 아니다") {
+			t.Fatalf("이관 밖 표 자리의 빈 뷰를 대조가 받았거나 사유가 다르다: %v", err)
+		}
+	})
 }

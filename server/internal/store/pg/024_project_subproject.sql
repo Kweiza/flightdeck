@@ -12,6 +12,8 @@
 --   ▸ CHECK 가 「ack 는 이름 · 앞 값 없음, 기준(base_sha · base_top) 필수 · rm 은 앞 값 있음 · 세션 ⇔ via=session · 화면 ⇔ 기기
 --     없음 · 멱등 키 ⇔ 지문」을 스키마로 못 박는다 - 코드가 틀려도 원장에 못 들어간다.
 --   ▸ session_id 색인은 프로젝트 지우기의 「남의 개정이 내 세션을 가리킨다」 셈(subproject_revision_foreign)이 탄다.
+--   ▸ (project, name, rev) 색인은 「개정 rev 뒤 그 이름을 고친 첫 개정」(store 의 SubprojectAfter - 멱등 재생)이 탄다. PK 만으로는
+--     그 프로젝트의 rev 뒤 개정을 훑는다 - 전역 쓰기 잠금 아래의 조회다.
 --
 -- ★ 이관 밖 새 표만 더한 증분이다(pg.NewTablesOnly - 이관 카탈로그 밖의 PGOnly 표). 그래서 판 범위의 위쪽(pg.ImportCeiling)이 이
 --   판까지 오른다: SQLite 원본에 없는 표라 옮기지 않고, 대조는 판 24 대상에서 두 표가 있고 비었는지를 잰다. 내림(store 의
@@ -55,6 +57,7 @@ CREATE TABLE project_subproject_revision (
 
 CREATE UNIQUE INDEX project_subproject_revision_idem ON project_subproject_revision(idem_key) WHERE idem_key IS NOT NULL;
 CREATE INDEX project_subproject_revision_by_session ON project_subproject_revision(session_id) WHERE session_id IS NOT NULL;
+CREATE INDEX project_subproject_revision_by_name ON project_subproject_revision(project, name, rev);
 
 CREATE TRIGGER project_subproject_revision_no_update BEFORE UPDATE ON project_subproject_revision
   FOR EACH ROW EXECUTE FUNCTION fd_append_only('project_subproject_revision 은 추가 전용이다 - 되돌리기는 새 개정으로 남겨라');

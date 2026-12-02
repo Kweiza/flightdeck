@@ -52,7 +52,8 @@ func (s *server) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListSubprojects 는 프로젝트 하나의 서브 프로젝트 정의 · 개정 머리 · 명부를 낸다. `history=1` 이면 최근 개정(`limit`, 기본 ·
-// 상한 store.SubprojectHistoryMax)과 복원한 이력을 싣는다. 읽기만 한다(세션 · 이벤트도 안 쓴다).
+// 상한 store.SubprojectHistoryMax)과 복원한 이력을 싣는다 - 이력 줄이 바이트 상한(service.SubprojectHistoryMaxBytes)에 닿으면 거기서
+// 끊고 history_more 를 켠다. ack 줄의 최상위 이름(base_top)은 `base_top=1` 일 때만 싣는다(크다). 읽기만 한다(세션 · 이벤트도 안 쓴다).
 func (s *server) handleListSubprojects(w http.ResponseWriter, r *http.Request) {
 	history, err := queryBool(r, "history", false)
 	if err != nil {
@@ -65,10 +66,15 @@ func (s *server) handleListSubprojects(w http.ResponseWriter, r *http.Request) {
 			"예: limit=50 (상한은 "+strconv.Itoa(store.SubprojectHistoryMax)+")"))
 		return
 	}
+	baseTop, err := queryBool(r, "base_top", false)
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_base_top", "base_top 이 참 · 거짓이 아니다", "예: base_top=1 (이력의 ack 줄에 최상위 이름을 싣는다)"))
+		return
+	}
 	if !history {
 		limit = 0
 	}
-	page, err := s.svc.Subprojects(r.Context(), r.PathValue("id"), limit)
+	page, err := s.svc.Subprojects(r.Context(), r.PathValue("id"), service.SubprojectsQuery{HistoryLimit: limit, BaseTop: baseTop})
 	if err != nil {
 		s.fail(w, r, err)
 		return
