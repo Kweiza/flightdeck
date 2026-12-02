@@ -4,8 +4,10 @@
 // ★ 이 패키지는 board/board.py 의 같은 이름 함수(directives_of · decision_of · chosen_of · column_of · owner_state_of ·
 // summary_of · card_of)와 **같은 답**을 낸다. 두 판을 잇는 것은 표 하나(testdata/cards.json)다: Go 시험(board_test.go)과
 // Python 시험(board/test_card_table.py)이 같은 파일을 읽어 같은 기대값과 맞댄다. 판정을 고치면 그 표를 고치고 두 판을 함께
-// 고친다. MCP show 가 사람 차례 묶음을 여기서 읽고, 서버 보드 · board 도 카드를 읽을 때 이 패키지를 쓴다(판정은 한 벌).
-// board.py 가 걷히면 표의 Python 쪽만 빠진다.
+// 고친다.
+//
+// ★ 지금 이 패키지를 쓰는 곳은 MCP show(사람 차례 줄 - Column · HumanState)와 store 의 판단 출처 판정(NoteMark)뿐이다. 보드
+// 화면은 아직 board.py 가 같은 판정의 Python 판으로 읽는다 - board.py 를 이 패키지로 갈아 끼우면 표의 Python 쪽만 빠진다.
 //
 // ★ 꼬리표 이름(사람 셋 · status:running, 옛 철자)은 judge 의 표(CanonStatus · HumanStatuses · StatusRunning)만 쓴다. 여기서
 // 이름을 다시 적지 않는다.
@@ -148,8 +150,9 @@ func shasOf(s string) []string {
 // PreviewURL 은 미리보기 줄 값을 전체 URL 로 만든다. 못 만들면 빈 글이다. 순수 함수다.
 // 주소 뒤 쿼리 · 경로 · 조각(? / # 로 시작)만 적었으면 base(그 프로젝트 미리보기 주소)에 붙인다.
 //
-// 붙이기는 net/url(RFC 3986)이다. 표의 꼴(쿼리 · 절대 경로 · 조각)에서는 Python urljoin 과 같고, 표 밖의 꼴(빈 `?` · 비
-// ASCII 경로 · 잘못된 `%` · 제어 문자)에서는 갈릴 수 있다 - 남는 판은 이쪽이다.
+// 붙이기는 net/url(RFC 3986)이다. 표의 꼴(쿼리 · 절대 경로 · 조각)에서는 Python urljoin 과 같고, 표 밖의 꼴에서는 갈릴 수
+// 있다: 경로 · 조각 안의 공백과 역슬래시(Go 는 %20 · %5C 로 바꾸고 Python 은 그대로 둔다), 빈 `?`, 비 ASCII 경로, 잘못된 `%`,
+// 제어 문자. 남는 판은 이쪽이다.
 func PreviewURL(val, base string) string {
 	if isHTTP(val) {
 		return val

@@ -1069,11 +1069,14 @@ AT_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$
 
 
 def parse_at(s):
-    """fd 의 RFC 3339 때(나노초까지) -> 유닉스 초, 못 읽으면 None."""
+    """fd 의 RFC 3339 때(나노초까지) -> 유닉스 초, 못 읽으면 None.
+
+    소수는 여섯 자리로 자르거나 0 으로 채운다: fd 는 끝의 0 을 떼어 0~9 자리로 내고, 보드가 도는 /usr/bin/python3(3.9)의
+    fromisoformat 은 3 · 6 자리만 읽는다(3.11 부터는 아무 자리나 읽어 새 판으로는 안 보인다). 마이크로초 아래는 버린다."""
     m = AT_RE.match(s or "") if isinstance(s, str) else None
     if not m:
         return None
-    frac = (m.group(2) or ".0")[:7]  # 파이썬은 마이크로초까지
+    frac = "." + (m.group(2) or ".")[1:7].ljust(6, "0")
     try:
         return datetime.datetime.fromisoformat(m.group(1) + frac + ("+00:00" if m.group(3) == "Z" else m.group(3))).timestamp()
     except ValueError:

@@ -184,7 +184,7 @@ func TestPythonTextRules(t *testing.T) {
 
 // TestPythonSuiteReadsTheSameTable 은 Python 판의 시험이 같은 표를 읽고 표의 종류를 다 돈다는 것을 그 소스에서 잰다. 이 시험만
 // 초록이고 Python 쪽이 표를 안 읽으면 「두 판이 같은 답」이 아무것도 안 잰다. Python 시험 자체는 cmd/fd 의 TestBoardPythonSuite 가
-// 같은 관문에서 돌린다.
+// 같은 관문에서 돌린다 - PATH 의 python3 와 보드가 실제로 도는 판(BOARD_PYTHON, 기본 /usr/bin/python3) 둘로.
 func TestPythonSuiteReadsTheSameTable(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join("..", "..", "..", "board", "test_card_table.py"))
 	if err != nil {

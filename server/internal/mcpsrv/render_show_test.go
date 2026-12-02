@@ -459,27 +459,39 @@ func TestRenderShowDoesNotClaimNothingChangedWhenItCannotKnow(t *testing.T) {
 }
 
 // TestRenderShowNamesTheHumanAxis 는 show 의 사람 축 줄(사람 차례 묶음 · 담당자 · 띄운 세션)을 잰다. 묶음은 보드와 같은 판정
-// (board.HumanState)이라 옛 철자도 같은 줄이고, 값이 없는 줄은 안 낸다. 줄은 꼬리표 줄 바로 아래 본문 앞이다.
+// (board.Column · board.HumanState)이라 옛 철자도 같은 줄이고, 보드가 사람 차례 열에 두지 않는 카드(닫힘 · 진행 중이 함께)에는
+// 사람 차례 줄이 없다. 값이 없는 줄은 안 낸다. 줄은 꼬리표 줄 바로 아래 본문 앞이다.
 func TestRenderShowNamesTheHumanAxis(t *testing.T) {
 	cases := []struct {
 		name               string
 		labels             []string
+		state              model.ItemState // 비면 열림(showRes 그대로)
 		assignee, dispatch string
 		want               []string // 꼬리표 줄과 본문 줄 사이에 나와야 하는 줄
 	}{
-		{"새 철자 할 일 · 담당자", []string{"status:human"}, "acct-1", "", []string{"사람 차례: 담당자가 할 일", "담당자: acct-1"}},
-		{"옛 철자 할 일", []string{"status:owner"}, "acct-1", "", []string{"사람 차례: 담당자가 할 일", "담당자: acct-1"}},
-		{"했어 - 돌아간 것", []string{"status:human-done"}, "acct-1", "",
+		{"새 철자 할 일 · 담당자", []string{"status:human"}, "", "acct-1", "", []string{"사람 차례: 담당자가 할 일", "담당자: acct-1"}},
+		{"옛 철자 할 일", []string{"status:owner"}, "", "acct-1", "", []string{"사람 차례: 담당자가 할 일", "담당자: acct-1"}},
+		{"했어 - 돌아간 것", []string{"status:human-done"}, "", "acct-1", "",
 			[]string{"사람 차례: 조정자에게 돌아간 것(사람이 했거나 새로 맡겼다)", "담당자: acct-1"}},
-		{"옛 철자 새로 맡김 - 돌아간 것", []string{"status:owner-ask"}, "", "",
+		{"옛 철자 새로 맡김 - 돌아간 것", []string{"status:owner-ask"}, "", "", "",
 			[]string{"사람 차례: 조정자에게 돌아간 것(사람이 했거나 새로 맡겼다)"}},
-		{"진행 중 · 띄운 세션", []string{"status:running"}, "", "sess-1", []string{"띄운 세션: sess-1"}},
-		{"사람 축 없음", []string{"area:x"}, "", "", nil},
+		{"진행 중 · 띄운 세션", []string{"status:running"}, "", "", "sess-1", []string{"띄운 세션: sess-1"}},
+		{"사람 축 없음", []string{"area:x"}, "", "", "", nil},
+		// 보드가 사람 차례 열에 안 두는 카드: 꼬리표가 남아도 사람 차례 줄이 없다(담당자 · 띄운 세션은 사실이라 그대로).
+		{"닫힌 카드의 사람 꼬리표", []string{"status:human"}, model.ItemDone, "acct-1", "", []string{"담당자: acct-1"}},
+		{"버린 카드의 옛 철자 사람 꼬리표", []string{"status:owner-done"}, model.ItemDropped, "", "", nil},
+		{"진행 중이 사람 차례를 이긴다", []string{"status:human", "status:running"}, "", "acct-1", "sess-1",
+			[]string{"담당자: acct-1", "띄운 세션: sess-1"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			res := showRes()
 			res.Item.Labels, res.Item.Assignee, res.Item.DispatchedBy = c.labels, c.assignee, c.dispatch
+			if c.state != "" {
+				res.Item.State = c.state
+				closed := t0.Add(-time.Hour)
+				res.Item.ClosedAt = &closed
+			}
 			out := RenderShow(res, ShowRenderOptions{Now: t0})
 			lines := strings.Split(out, "\n")
 			at := lineIndex(lines, "꼬리표: ")

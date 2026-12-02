@@ -1,9 +1,14 @@
 package store
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
 )
 
 // TestJudgmentViaFollowsTheSurface 는 judgment.via 의 순수 규칙이다: 출처는 주체에서 온다(화면 · 세션 · cli). 제목 머리
@@ -35,5 +40,19 @@ func TestJudgmentViaFollowsTheSurface(t *testing.T) {
 		if got := JudgmentVia(c.p, c.session, c.title); got != c.want {
 			t.Errorf("JudgmentVia(%+v, %q, %q) = %q, %q 여야 한다", c.p, c.session, c.title, got, c.want)
 		}
+	}
+}
+
+// TestJudgmentViaMarkIsTheMigrationMark 는 새 행의 출처 판정(JudgmentVia - board.NoteMark)과 증분 020 이 옛 행에 쓴 판정이 같은
+// 제목 머리를 보는지 잰다. 020 은 고정본이라 머리를 글자와 길이(substr)로 박아 두었다 - NoteMark 가 바뀌면 같은 원장의 옛 행과
+// 새 행이 다른 규칙으로 갈린다.
+func TestJudgmentViaMarkIsTheMigrationMark(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("pg", "020_accounts.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("substr(coalesce(title, ''), 1, %d) = '%s'", len(board.NoteMark), board.NoteMark)
+	if !strings.Contains(string(src), want) {
+		t.Fatalf("pg/020_accounts.sql 에 %s 가 없다 - 증분 020 의 옛 행 판정과 board.NoteMark 가 갈렸다", want)
 	}
 }

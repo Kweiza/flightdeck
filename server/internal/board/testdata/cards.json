@@ -62,7 +62,7 @@
   {
    "name": "상대 미리보기는 기본 주소에 붙는다",
    "body": [
-    "미리보기: ?run=s21&gate=22",
+    "미리보기: ?run=r1&step=2",
     "미리보기: /play/?x=1",
     "미리보기: #t"
    ],
@@ -72,7 +72,7 @@
    },
    "want": {
     "previews": [
-     "https://p.ts.net:9/game/?run=s21&gate=22",
+     "https://p.ts.net:9/game/?run=r1&step=2",
      "https://p.ts.net:9/play/?x=1",
      "https://p.ts.net:9/game/#t"
     ],
@@ -89,7 +89,7 @@
   {
    "name": "기본 주소가 없으면 상대 미리보기는 까닭 자리로",
    "body": [
-    "미리보기: ?run=s21&gate=22",
+    "미리보기: ?run=r1&step=2",
     "미리보기: /play/?x=1",
     "미리보기: #t"
    ],
@@ -100,7 +100,7 @@
    "want": {
     "previews": [],
     "preview_missing": [
-     "?run=s21&gate=22",
+     "?run=r1&step=2",
      "/play/?x=1",
      "#t"
     ],
@@ -404,6 +404,41 @@
     "owner": [],
     "choices": []
    }
+  },
+  {
+   "name": "정보 구분자 U+001F 도 앞뒤 공백으로 걷는다(링크 이름 · 주소, 선택 보기)",
+   "body": [
+    "링크: 이름 |\u001fhttps://x.example/",
+    "링크: 이름\u001f| https://y.example/",
+    "선택: A\u001f| \u001fB"
+   ],
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [
+     {
+      "name": "이름",
+      "url": "https://x.example/"
+     },
+     {
+      "name": "이름",
+      "url": "https://y.example/"
+     }
+    ],
+    "commits": [],
+    "owner": [],
+    "choices": [
+     "A",
+     "B"
+    ]
+   }
   }
  ],
  "decision": [
@@ -466,55 +501,55 @@
   {
    "name": "콜론 꼴과 보기 목록",
    "body": [
-    "질문: 청크를 어떤 크기로 자를까요? 측정에서 떨어졌습니다.",
+    "질문: 알림을 언제 보낼까요? 지금은 너무 잦습니다.",
     "",
     "배경:",
-    "- 1,500자는 500자보다 낮다: 0.917→0.817",
-    "- 원인은 하루 기록 하나",
+    "- 하루 알림은 지금 여러 번: 아침 · 점심 · 저녁",
+    "- 끄는 사람이 늘었다",
     "",
     "보기:",
-    "- 하루 기록만 500자 (추천): 날짜 노트만 500자로.",
-    "  합치기 전에 다시 채점한다.",
-    "- 1,500자 그대로 + qwen3: 원가 그대로.",
+    "- 하루 한 번 (추천): 저녁에 묶어 보낸다.",
+    "  급한 알림만 바로 보낸다.",
+    "- 지금 그대로 + 끄기 버튼: 손이 덜 간다.",
     "",
-    "추천: 하루 기록만 500자. 떨어진 곳만 고친다.",
-    "Fable: 하루 기록만 500자, 구현이 작다",
-    "astra: 1,500자 그대로 + qwen3, 원가가 먼저",
-    "선택: 하루 기록만 500자 (추천) | 1,500자 그대로 + qwen3",
+    "추천: 하루 한 번. 잦은 것만 고친다.",
+    "Fable: 하루 한 번, 구현이 작다",
+    "astra: 지금 그대로 + 끄기 버튼, 바꾸는 것이 적다",
+    "선택: 하루 한 번 (추천) | 지금 그대로 + 끄기 버튼",
     ""
    ],
    "want": {
-    "question": "청크를 어떤 크기로 자를까요? 측정에서 떨어졌습니다.",
-    "background": "- 1,500자는 500자보다 낮다: 0.917→0.817\n- 원인은 하루 기록 하나",
+    "question": "알림을 언제 보낼까요? 지금은 너무 잦습니다.",
+    "background": "- 하루 알림은 지금 여러 번: 아침 · 점심 · 저녁\n- 끄는 사람이 늘었다",
     "options": [
      {
-      "name": "하루 기록만 500자",
-      "body": "날짜 노트만 500자로.\n  합치기 전에 다시 채점한다.",
-      "choice": "하루 기록만 500자 (추천)",
+      "name": "하루 한 번",
+      "body": "저녁에 묶어 보낸다.\n  급한 알림만 바로 보낸다.",
+      "choice": "하루 한 번 (추천)",
       "recommended": true
      },
      {
-      "name": "1,500자 그대로 + qwen3",
-      "body": "원가 그대로.",
-      "choice": "1,500자 그대로 + qwen3",
+      "name": "지금 그대로 + 끄기 버튼",
+      "body": "손이 덜 간다.",
+      "choice": "지금 그대로 + 끄기 버튼",
       "recommended": false
      }
     ],
-    "recommendation": "하루 기록만 500자. 떨어진 곳만 고친다.",
+    "recommendation": "하루 한 번. 잦은 것만 고친다.",
     "judges": [
      {
       "who": "Fable",
-      "text": "하루 기록만 500자, 구현이 작다",
-      "pick": "하루 기록만 500자"
+      "text": "하루 한 번, 구현이 작다",
+      "pick": "하루 한 번"
      },
      {
       "who": "astra",
-      "text": "1,500자 그대로 + qwen3, 원가가 먼저",
-      "pick": "1,500자 그대로 + qwen3"
+      "text": "지금 그대로 + 끄기 버튼, 바꾸는 것이 적다",
+      "pick": "지금 그대로 + 끄기 버튼"
      }
     ],
     "split": true,
-    "recommended": "하루 기록만 500자",
+    "recommended": "하루 한 번",
     "chosen": ""
    }
   },
@@ -634,8 +669,8 @@
     "b",
     "### 추천",
     "둘 다 괜찮다.",
-    "- ASTRA (gpt): A안 확장이 낫다",
-    "opus xhigh: A안 확장",
+    "- ASTRA (둘째 의견): A안 확장이 낫다",
+    "opus 재검토: A안 확장",
     "Fable：A안",
     "* claude: 둘 다 아니다",
     "Codex:  ",
@@ -1001,6 +1036,366 @@
     "recommended": "",
     "chosen": ""
    }
+  },
+  {
+   "name": "추천 보기가 둘이면 첫째가 추천",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가 (추천)",
+    "x",
+    "### 보기: 나 (추천)",
+    "y",
+    "선택: 가 | 나"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": true
+     },
+     {
+      "name": "나",
+      "body": "y",
+      "choice": "나",
+      "recommended": true
+     }
+    ],
+    "recommendation": "",
+    "judges": [],
+    "split": false,
+    "recommended": "가",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "추천 표지가 머리에만 있어도 추천이다",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 보기: 나 (추천)",
+    "y",
+    "선택: 가 | 나"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     },
+     {
+      "name": "나",
+      "body": "y",
+      "choice": "나",
+      "recommended": true
+     }
+    ],
+    "recommendation": "",
+    "judges": [],
+    "split": false,
+    "recommended": "나",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "같은 이름의 선택 보기가 둘이면 뒤의 것",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "선택: 가 | 가 (추천)"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가 (추천)",
+      "recommended": true
+     }
+    ],
+    "recommendation": "",
+    "judges": [],
+    "split": false,
+    "recommended": "가",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "갈림 낱말이 판정자 줄 안에 있어도 갈림",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 추천",
+    "가",
+    "Claude: 가, 의견이 갈렸다",
+    "선택: 가"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     }
+    ],
+    "recommendation": "가",
+    "judges": [
+     {
+      "who": "Claude",
+      "text": "가, 의견이 갈렸다",
+      "pick": "가"
+     }
+    ],
+    "split": true,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "판정자 이름 뒤 30자까지는 판정자 줄, 31자는 아니다",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 보기: 나",
+    "y",
+    "### 추천",
+    "Claude말말말말말말말말말말말말말말말말말말말말말말말말말말말말말말: 가",
+    "Codex말말말말말말말말말말말말말말말말말말말말말말말말말말말말말말말: 나",
+    "선택: 가 | 나"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     },
+     {
+      "name": "나",
+      "body": "y",
+      "choice": "나",
+      "recommended": false
+     }
+    ],
+    "recommendation": "Codex말말말말말말말말말말말말말말말말말말말말말말말말말말말말말말말: 나",
+    "judges": [
+     {
+      "who": "Claude",
+      "text": "가",
+      "pick": "가"
+     }
+    ],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "목록 밖 이름은 판정자가 아니다",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 보기: 나",
+    "y",
+    "### 추천",
+    "Sonnet: 나",
+    "GPT: 나",
+    "Gemini: 나",
+    "검토자: 나",
+    "Claude 둘째 의견: 가",
+    "선택: 가 | 나"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     },
+     {
+      "name": "나",
+      "body": "y",
+      "choice": "나",
+      "recommended": false
+     }
+    ],
+    "recommendation": "Sonnet: 나\nGPT: 나\nGemini: 나\n검토자: 나",
+    "judges": [
+     {
+      "who": "Claude",
+      "text": "가",
+      "pick": "가"
+     }
+    ],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "보기: 목록이 거절하는 줄(붙은 대시 · 콜론 없음 · 붙은 콜론 · 번호)과 받는 줄(별표 · 전각 콜론)",
+   "body": [
+    "질문: q",
+    "보기:",
+    "-가: 붙은 대시",
+    "- 나 설명만",
+    "- 다:붙은 콜론",
+    "1. 라: 번호 목록",
+    "* 마： 별표와 전각 콜론",
+    "- 사:마 본문에 붙는다",
+    "- 바: 대시",
+    "선택: 마 | 바"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "마",
+      "body": "별표와 전각 콜론\n- 사:마 본문에 붙는다",
+      "choice": "마",
+      "recommended": false
+     },
+     {
+      "name": "바",
+      "body": "대시",
+      "choice": "바",
+      "recommended": false
+     }
+    ],
+    "recommendation": "",
+    "judges": [],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "보기: 목록에 받는 줄이 없으면 결정 카드가 아니다",
+   "body": [
+    "질문: q",
+    "보기:",
+    "-가: 붙은 대시",
+    "- 나 설명만",
+    "선택: 가 | 나"
+   ],
+   "want": null
+  },
+  {
+   "name": "배경 · 추천 절이 둘이면 첫째",
+   "body": [
+    "### 질문",
+    "q",
+    "### 배경",
+    "첫 배경",
+    "### 보기: 가",
+    "x",
+    "배경: 둘째 배경",
+    "### 추천",
+    "첫 추천",
+    "추천: 둘째 추천",
+    "선택: 가"
+   ],
+   "want": {
+    "question": "q",
+    "background": "첫 배경",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     }
+    ],
+    "recommendation": "첫 추천",
+    "judges": [],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "정보 구분자 U+001F 도 앞뒤 공백으로 걷는다(머리 · 절 글 · 꼴 밖 머리 · 추천 표지 · 판정자 줄 사이 추천 글)",
+   "body": [
+    "\u001f### 질문",
+    "\u001f고를까?\u001f",
+    "\u001f## 꼴 밖 절",
+    "안 들어간다",
+    "### 보기: 가",
+    "x",
+    "\u001f### 덧붙임",
+    "안 들어간다",
+    "### 보기: 나\u001f(추천)",
+    "y",
+    "### 추천",
+    "Claude: 가",
+    "\u001f추천 글\u001f",
+    "Codex: 가",
+    "선택: 가\u001f(추천) | 나"
+   ],
+   "want": {
+    "question": "고를까?",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가\u001f(추천)",
+      "recommended": true
+     },
+     {
+      "name": "나",
+      "body": "y",
+      "choice": "나",
+      "recommended": true
+     }
+    ],
+    "recommendation": "추천 글",
+    "judges": [
+     {
+      "who": "Claude",
+      "text": "가",
+      "pick": "가"
+     },
+     {
+      "who": "Codex",
+      "text": "가",
+      "pick": "가"
+     }
+    ],
+    "split": false,
+    "recommended": "가",
+    "chosen": ""
+   }
   }
  ],
  "chosen": [
@@ -1167,6 +1562,19 @@
     "status:human-done"
    ],
    "want": ""
+  },
+  {
+   "name": "고른 값의 정보 구분자 U+001F 도 걷는다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: 가",
+     "Body": "소유자 선택: 가\u001f",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [],
+   "want": "가"
   }
  ],
  "column": [
@@ -1453,6 +1861,14 @@
    "name": "빈 본문",
    "body": [],
    "want": ""
+  },
+  {
+   "name": "정보 구분자 U+001F 도 앞뒤 공백으로 걷는다",
+   "body": [
+    "\u001f",
+    "\u001f요약 줄\u001f"
+   ],
+   "want": "요약 줄"
   }
  ],
  "github_url": [
@@ -1487,6 +1903,10 @@
   {
    "remote": "",
    "want": ""
+  },
+  {
+   "remote": "\u001fhttps://github.com/team/game-x\u001f",
+   "want": "https://github.com/team/game-x"
   }
  ],
  "card": [

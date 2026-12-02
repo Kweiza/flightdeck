@@ -177,7 +177,10 @@ Coordinators and scripts read through the local port:
 
     python3 -I -B -m unittest discover -s board -p 'test_*.py'
 
-`TestBoardPythonSuite` in `go test ./cmd/fd` runs the same. `TestBoardReadsTheseFields` in `go test ./internal/api`
+`TestBoardPythonSuite` in `go test ./cmd/fd` runs the same with two Pythons: `python3` on PATH and the one the board
+actually runs on (`BOARD_PYTHON`, or `/usr/bin/python3` when it exists - the same default as install.sh). Relying on
+something only a newer release does (e.g. `fromisoformat` reading any number of fraction digits, from 3.11) turns red on
+the older one. `TestBoardReadsTheseFields` in `go test ./internal/api`
 locks the server response fields the board reads, rename one on the server and it turns red there.
 
 ## Columns and how to move a card

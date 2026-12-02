@@ -148,10 +148,14 @@ var showHumanState = map[string]string{
 
 // showPeopleLines 는 사람 축 줄이다: 사람 차례 묶음 · 담당자(계정 id) · 띄운 세션. 값이 있는 줄만 낸다 - 그 칸이 없는 옛 서버
 // 응답이면 담당자 · 띄운 세션 줄이 안 나온다(없는 것을 「없다」고 단정하지 않는다).
+//
+// ★ 사람 차례 줄은 보드가 그 카드를 사람 차례 열에 둘 때만이다 - 열 판정(board.Column)을 같이 거친다. 꼬리표만 보면 닫힌
+// 카드 · status:running 이 함께 붙은 카드에도 「사람 차례」라고 말해 보드와 갈린다(닫힘과 진행 중이 사람 차례를 이긴다).
+// 선점은 show 가 모른다(ShowResult 에 없다) - 선점만으로 진행 중인 카드는 보드와 달리 이 줄이 나온다.
 func showPeopleLines(it model.Item) string {
 	var b strings.Builder
-	if line, ok := showHumanState[board.HumanState(it.Labels)]; ok {
-		b.WriteString(line + "\n")
+	if board.Column(it, false) == board.ColumnHuman {
+		b.WriteString(showHumanState[board.HumanState(it.Labels)] + "\n")
 	}
 	if it.Assignee != "" {
 		fmt.Fprintf(&b, "담당자: %s\n", it.Assignee)

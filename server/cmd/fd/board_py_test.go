@@ -21,25 +21,98 @@ import (
 //
 // ★ 종료코드가 아니라 unittest 의 마지막 「OK」 줄과 돈 시험 수를 단언한다. 발견이 0건이면
 // unittest 도 「OK」로 끝나므로 수가 0 이 아닌지를 함께 본다.
+//
+// ★ 파이썬 둘로 돈다(boardPythons): PATH 의 python3 와 보드가 실제로 도는 판. 새 판으로만 재면 옛 판에 없는 동작
+// (3.9 의 fromisoformat 은 소수 3 · 6 자리만 읽는다)에 기대는 코드가 초록으로 지나간다.
 func TestBoardPythonSuite(t *testing.T) {
-	py, err := exec.LookPath("python3")
-	if err != nil {
+	pys := boardPythons(t)
+	if len(pys) == 0 {
 		t.Skip("python3 가 없다, 보드 시험을 못 돌린다(보드는 python3 로만 돈다)")
 	}
 	root := pluginRoot(t)
-	cmd := exec.Command(py, "-I", "-B", "-m", "unittest", "discover", "-s", filepath.Join(root, "board"), "-p", "test_*.py")
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
-	text := string(out)
+	for _, py := range pys {
+		t.Run(py, func(t *testing.T) {
+			t.Parallel() // 시험은 임시 폴더 · 빈 포트(0)만 써서 두 판이 함께 돌아도 안 부딪힌다
+			cmd := exec.Command(py, "-I", "-B", "-m", "unittest", "discover", "-s", filepath.Join(root, "board"), "-p", "test_*.py")
+			cmd.Dir = root
+			out, err := cmd.CombinedOutput()
+			text := string(out)
+			if err != nil {
+				t.Fatalf("보드 파이썬 시험이 실패했다(%v):\n%s", err, text)
+			}
+			m := regexp.MustCompile(`(?m)^Ran (\d+) tests? in`).FindStringSubmatch(text)
+			if m == nil || m[1] == "0" {
+				t.Fatalf("보드 시험이 하나도 안 돌았다:\n%s", text)
+			}
+			if !strings.Contains(text, "\nOK") {
+				t.Fatalf("보드 시험 출력에 OK 줄이 없다:\n%s", text)
+			}
+		})
+	}
+}
+
+// defaultBoardPython 은 보드가 도는 파이썬의 기본값이다 - board/install.sh 의 BOARD_PYTHON 기본과 같다(시험이 맞댄다).
+const defaultBoardPython = "/usr/bin/python3"
+
+// boardPythons 는 보드 시험을 돌릴 파이썬이다: PATH 의 python3, 그리고 보드가 실제로 도는 판(BOARD_PYTHON, 생략이면
+// /usr/bin/python3 가 있을 때). 실경로가 같으면 한 번만 돈다. BOARD_PYTHON 을 **명시했는데** 없으면 실패다 - 생략과 가른다
+// (잘못 적은 경로가 그 판의 시험을 조용히 건너뛰게 하지 않는다).
+func boardPythons(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			real = p
+		}
+		if !seen[real] {
+			seen[real] = true
+			out = append(out, p)
+		}
+	}
+	if p, err := exec.LookPath("python3"); err == nil {
+		add(p)
+	}
+	if p := os.Getenv("BOARD_PYTHON"); p != "" {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("BOARD_PYTHON=%s 를 못 찾았다(%v) - 보드가 도는 판으로 시험을 못 돌린다", p, err)
+		}
+		add(p)
+	} else if _, err := os.Stat(defaultBoardPython); err == nil {
+		add(defaultBoardPython)
+	}
+	return out
+}
+
+// TestBoardPythonsIncludeTheBoardRuntime 은 보드 시험이 보드가 실제로 도는 판을 꼭 돈다는 것을 잰다. 그 판이 목록에서 빠지면
+// TestBoardPythonSuite 는 PATH 의 새 판만으로 초록이 된다.
+func TestBoardPythonsIncludeTheBoardRuntime(t *testing.T) {
+	want := os.Getenv("BOARD_PYTHON")
+	if want == "" {
+		want = defaultBoardPython
+	}
+	wantReal, err := filepath.EvalSymlinks(want)
 	if err != nil {
-		t.Fatalf("보드 파이썬 시험이 실패했다(%v):\n%s", err, text)
+		t.Skipf("보드가 도는 파이썬 %s 이 이 기계에 없다: %v", want, err)
 	}
-	m := regexp.MustCompile(`(?m)^Ran (\d+) tests? in`).FindStringSubmatch(text)
-	if m == nil || m[1] == "0" {
-		t.Fatalf("보드 시험이 하나도 안 돌았다:\n%s", text)
+	for _, p := range boardPythons(t) {
+		if real, err := filepath.EvalSymlinks(p); err == nil && real == wantReal {
+			return
+		}
 	}
-	if !strings.Contains(text, "\nOK") {
-		t.Fatalf("보드 시험 출력에 OK 줄이 없다:\n%s", text)
+	t.Fatalf("보드 시험 목록 %v 에 보드가 도는 파이썬 %s 이 없다", boardPythons(t), want)
+}
+
+// TestBoardPythonDefaultMatchesInstall 은 시험이 고르는 보드 파이썬 기본값이 install.sh 가 보드를 띄우는 기본값과 같은지 본다.
+// 둘이 갈리면 시험은 보드가 실제로 안 쓰는 판을 잰다.
+func TestBoardPythonDefaultMatchesInstall(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(pluginRoot(t), "board", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `py="${BOARD_PYTHON:-` + defaultBoardPython + `}"`; !strings.Contains(string(src), want) {
+		t.Fatalf("board/install.sh 에 %s 가 없다 - 보드를 띄우는 파이썬 기본값이 시험의 기본값과 다르다", want)
 	}
 }
 

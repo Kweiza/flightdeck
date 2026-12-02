@@ -171,7 +171,9 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 
     python3 -I -B -m unittest discover -s board -p 'test_*.py'
 
-`go test ./cmd/fd` 의 `TestBoardPythonSuite` 가 같은 것을 돌린다. 보드가 읽는 서버 응답 꼴(dashboard.json 의
+`go test ./cmd/fd` 의 `TestBoardPythonSuite` 가 같은 것을 파이썬 둘로 돌린다: PATH 의 `python3` 와 보드가 실제로 도는 판
+(`BOARD_PYTHON`, 비면 `/usr/bin/python3` 가 있을 때 - install.sh 의 기본과 같다). 새 판에서만 되는 동작(예: 3.11 부터 아무
+자리 소수나 읽는 `fromisoformat`)에 기대면 옛 판에서 빨개진다. 보드가 읽는 서버 응답 꼴(dashboard.json 의
 `open_items` · `sessions[].view.Claims`, `items/{id}` 의 `item` · `judgments`, 닫힌 목록, projects)은
 `go test ./internal/api` 의 `TestBoardReadsTheseFields` 가 잠근다, 서버 쪽 이름을 바꾸면 거기서 빨개진다.
 
