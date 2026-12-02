@@ -33,7 +33,8 @@ func reviseSubproject(t *testing.T, s *Store, project string, r model.Subproject
 			return err
 		}
 		r.Rev, r.At = head+1, time.Now()
-		return x.ReviseSubproject(project, r, after)
+		_, err = x.ReviseSubproject(project, r, after)
+		return err
 	}); err != nil {
 		t.Fatalf("개정 쓰기: %v", err)
 	}
@@ -43,6 +44,14 @@ func reviseSubproject(t *testing.T, s *Store, project string, r model.Subproject
 func ackRevision() model.SubprojectRevision {
 	return model.SubprojectRevision{Op: model.SubprojectAck, Reason: "이대로 둔다", Author: "a1", Machine: "m1", Via: "cli",
 		BaseSHA: "abc", BaseTop: []string{"server"}}
+}
+
+// ackRowSQL 은 개정 표에 ack 한 줄을 SQL 로 넣는다(rev 1). 판 25 아래 원장의 준비다 - 이 바이너리의 개정 쓰기(ReviseSubproject)는
+// 판 25 의 고정 셈 칸까지 적어 그 아래 판 원장에는 못 쓴다(서버는 판이 같은 원장만 연다).
+func ackRowSQL(t *testing.T, s *Store, project string) {
+	t.Helper()
+	pgExec(t, s, `INSERT INTO project_subproject_revision(project, rev, at, op, reason, author, machine, via, base_sha, base_top)
+		VALUES (?, 1, ?, 'ack', 'r', 'a1', 'm1', 'cli', 'abc', '["server"]')`, project, fmtTime(time.Now()))
 }
 
 // catalogSnapshot 은 public 스키마의 칸 · 제약 · 인덱스 · 트리거 · 권한을 한 줄씩 낸다. 증분을 깔고 걷은 뒤 모양이 같은지 잰다.
@@ -107,7 +116,7 @@ func TestMigrateDownDropsOnlyEmptySubprojectTables(t *testing.T) {
 	t.Run("ack 개정 하나", func(t *testing.T) {
 		seed(t, s, "p")
 		subprojectAccount(t, s, "a1")
-		reviseSubproject(t, s, "p", ackRevision(), nil)
+		ackRowSQL(t, s, "p")
 		refusedDown(t, path, s, "project_subproject_revision")
 	})
 	t.Run("정의 하나", func(t *testing.T) {
@@ -245,7 +254,9 @@ func TestSubprojectQueriesUseKeys(t *testing.T) {
 
 		// 멱등 재생의 「그 개정 직후 값」(SubprojectAfter)은 코드의 문장 그대로 일반 계획을 잰다: 다음 개정은 이름 색인의 (project,
 		// name, rev) 범위 한 칸(정렬 없이 LIMIT 1 에서 멈춘다), 지금 정의는 PK 점 조회다. PK (project, rev) 로 읽고 이름을 사후에
-		// 거르면 그 프로젝트의 rev 뒤 개정을 전역 잠금 아래에서 다 훑는다.
+		// 거르면 그 프로젝트의 rev 뒤 개정을 전역 잠금 아래에서 다 훑는다. 정의 지우기(rm)의 고정 셈(SubprojectPinned)은 고정 있는
+		// 행만 담는 부분 색인(item_by_subproject_pin)의 (project, subproject_pin) 범위다 - 프로젝트 항목 색인으로 읽고 이름을 사후에
+		// 거르면 그 프로젝트의 항목 이력을 전역 잠금 아래에서 다 훑는다.
 		simple := pgx.QueryExecModeSimpleProtocol
 		if _, err := c.ExecContext(ctx, `SET plan_cache_mode = force_generic_plan`, simple); err != nil {
 			t.Fatal(err)
@@ -254,6 +265,8 @@ func TestSubprojectQueriesUseKeys(t *testing.T) {
 		for i, q := range []struct{ name, sql, args, key, cond string }{
 			{"뒤 값 - 다음 개정", subprojectNextRevisionSQL, "'p', 'a', 3", "project_subproject_revision_by_name", "rev > $3"},
 			{"뒤 값 - 지금 정의", subprojectDefPathsSQL, "'p', 'a'", "project_subproject_pkey", "name = $2"},
+			{"고정 셈", subprojectPinnedSQL, "'open', 'claimed', 'open', 'claimed', 'p', 'a'", "item_by_subproject_pin",
+				"subproject_pin = $6"},
 		} {
 			bound, err := enginePG.bind(q.sql)
 			if err != nil {
@@ -348,12 +361,12 @@ func importTargetAt(t *testing.T, v int) (string, *Store) {
 	return dsn, s
 }
 
-// 이관 · 대조는 대상의 **실제 판**으로 이관 밖 표를 고른다: 판 22 · 23 대상은 그 표를 묻지 않고(없다), 판 24 대상은 두 표가 있고
-// 비어야 한다. 없거나 행이 있으면 그 표 이름을 대고 거절하고(예행도) 아무것도 옮기지 않는다. 옮긴 뒤 그 표에 행이 생기면 대조가
-// 거절한다.
+// 이관 · 대조는 대상의 **실제 판**으로 이관 밖 표 · 칸을 고른다: 판 22 · 23 대상은 그 표를 묻지 않고(없다), 판 24 · 25 대상은 두 표가
+// 있고 비어야 하며, 판 25 대상은 더한 칸이 모두 NULL 이어야 한다(칸 모양은 subproject_pin_test.go). 없거나 행이 있으면 그 표 이름을
+// 대고 거절하고(예행도) 아무것도 옮기지 않는다. 옮긴 뒤 그 표에 행이 생기면 대조가 거절한다.
 func TestImportTargetChecksPGOnlyTablesByItsVersion(t *testing.T) {
 	ctx := context.Background()
-	for _, v := range []int{pg.ImportVersion, 23, 24} {
+	for _, v := range []int{pg.ImportVersion, 23, 24, 25} {
 		dsn, dst := importTargetAt(t, v)
 		src := importSource(t, importSeed)
 		if _, err := importLedger(t, ctx, src, dsn, TransferOptions{}); err != nil {
@@ -363,7 +376,7 @@ func TestImportTargetChecksPGOnlyTablesByItsVersion(t *testing.T) {
 		if _, err := VerifySQLite(ctx, src, dsn, quietLog()); err != nil {
 			t.Fatalf("판 %d 대상의 대조: %v", v, err)
 		}
-		if v == 24 {
+		if v >= 24 {
 			pgExec(t, dst, `INSERT INTO project_subproject VALUES ('p', 'board', '["board"]', ?, ?)`, fmtTime(time.Now()), fmtTime(time.Now()))
 			settleLedger(t, dsn)
 			if _, err := VerifySQLite(ctx, src, dsn, quietLog()); err == nil || !strings.Contains(err.Error(), "project_subproject 에 행이 있다") {
@@ -383,7 +396,7 @@ func TestImportTargetChecksPGOnlyTablesByItsVersion(t *testing.T) {
 		{"ack 개정", "project_subproject_revision", "행이 있다", func(t *testing.T, s *Store) {
 			seed(t, s, "x")
 			subprojectAccount(t, s, "a1")
-			reviseSubproject(t, s, "x", ackRevision(), nil)
+			ackRowSQL(t, s, "x")
 		}},
 		{"표가 없다", "project_subproject", "가 없다", func(t *testing.T, s *Store) {
 			pgExec(t, s, `DROP TABLE project_subproject`)

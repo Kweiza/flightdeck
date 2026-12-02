@@ -1019,9 +1019,9 @@ fdwhere
        the original differs from the fingerprint of step 3 - it stops), create and check the login accounts (db-roles), and connect as the server
        account to the ledger of the server: the moved tables must be readable and TEMPORARY must be gone. If the compare fails,
        the accounts and the place of the ledger stay as they are - the migrate that runs before db-roles would raise the
-       mismatched ledger to this version and change the accounts (above the import version it only adds indexes and empty
-       tables outside the import, so 7 still compares the raised ledger with the copy - the new tables are only checked to
-       exist and be empty), and without the marker in the place of the ledger that migrate sees the
+       mismatched ledger to this version and change the accounts (above the import version it only adds indexes, empty
+       tables outside the import and NULL columns on existing tables, so 7 still compares the raised ledger with the copy - the
+       new tables are only checked to exist and be empty, the new columns to keep their shape and be all NULL), and without the marker in the place of the ledger that migrate sees the
        fd.db left there as a ledger that was never moved and stops.'
     export FDC_ENV="$off"; [ -f "$FDC_ENV" ]
     fdc build
@@ -1297,14 +1297,21 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The two versions above the import version change no records - version 23 is one index, version 24 is the
-  two new tables for subproject definitions and their revision history. Lower in this order: (1) stop this version's server
+  version knows". The three versions above the import version change no existing records - version 23 is one index, version
+  24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
+  existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
+  index. Lower in this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
-  two tables can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the timeout, and
-  after the lowering that server fails looking for the two dropped tables. (2) With a runner that knows
-  version 24 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 23 for an old version that
-  knows 23, 22 for one that only knows 22. (3) Start the old version's server that matches. Lowering version 24 only works
+  tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
+  timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
+  version 25 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 24 for an old version that
+  knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 25 only works while
+  all three columns are empty - if a card is left pinned to a subproject, or a definition was ever removed (the removal
+  revision row keeps the pin counts of that moment, and it is append-only so it cannot be deleted), it stops without
+  changing anything. It also stops if an index, constraint or view this version did not create hangs on those columns
+  (dropping the column would make Postgres silently drop it too - remove it first). Lowering version 24 only works
   while both tables are empty - once a subproject was changed (even an ack with no definition) there are revision rows and it
   stops without changing anything. Then stay on this version, or `--rollback` to the pre-upgrade dump (losing the writes after
   that dump).
@@ -1314,10 +1321,12 @@ switched the selection file on), go back to the old version with "Stopped before
   (the same limit as the pre-checks in "Moving a SQLite ledger to Postgres" below). Do not fix those rows - it is an
   append-only audit ledger, and cutting a value makes it differ from the SQLite source and the dumps. Report the coordinates
   in an issue.
-- `fd migrate --to N` (N below the current version) only lowers steps that just add indexes or new tables outside the
-  import: it drops that index and the version row and keeps every record. New tables are dropped only when all of them are
-  empty (it locks them and counts again first) - with even one row it refuses and changes nothing. Below a step that changed
-  tables or columns it also refuses and changes nothing.
+- `fd migrate --to N` (N below the current version) only lowers steps that just add indexes, new tables outside the
+  import, or NULL columns on existing tables: it drops those and the version row and keeps every record. New tables are
+  dropped only when all of them are empty, new columns only when they are all NULL and nothing the step did not create hangs
+  on them (it locks the tables and measures again first) - if anything is in the way it gives the reason for each step,
+  refuses and changes nothing. Lowering several versions is one transaction, so a drop that fails leaves the starting version
+  as it was. Below a step that changed tables or columns it also refuses and changes nothing.
   `--rollback`, which overwrites with the pre-upgrade dump, loses the writes after that dump - do not use it just to lower
   the version.
 
@@ -1436,9 +1445,13 @@ fd migrate verify --from fd-copy.db --db <URL>
 - A source whose tables or columns differ from the import version (a hand-edited ledger) is refused.
 - A target with even one row in a business table is refused, as is one whose identity sequence has ever issued a number
   (even after the rows were deleted), one not at the import version (22), or one that fails the locale gate. When the target
-  is at a version with tables outside the import (24 - subproject definitions and revision history), those tables are not in
+  is at a version with tables outside the import (24 and up - subproject definitions and revision history), those tables are not in
   the SQLite source and are not moved - they are only checked to exist and be empty, and a missing or non-empty one is refused
-  with that table's name (a server already wrote that ledger). The compare does the same.
+  with that table's name (a server already wrote that ledger). When the target is at a version that added columns outside
+  the import to existing tables (25 - an item's subproject pin, the pin counts of a definition-removal revision), those
+  columns are not in the source either and are not moved - they are only checked to keep the shape the step created (type,
+  nullable, no default, that one CHECK) and to be all NULL, and otherwise the column and what differs are named and it is
+  refused. The compare does the same.
 - If any connection other than this run is attached to the target database (a server, psql, ...), the dry run and the real
   import both refuse and list each remaining connection's pid · role · application_name. Some writes of an attached server
   (observation records) do not take the migration lock and would interleave with the moving transaction.

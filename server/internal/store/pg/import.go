@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -31,10 +32,11 @@ import (
 // 그 위 Steps 가 같은 뜻으로 닿는 판). 빈 Postgres 원장은 `fd migrate --to ImportVersion` 이 이 판까지만 깐다. 받는 판은 이 하나가
 // 아니라 범위다(Transferable - 아래로 ImportFloor, 대상은 위로 ImportCeiling).
 //
-// ★ SQLite 판은 이 판에서 멈췄다. 그 위로 Postgres 에만 오른 증분은 인덱스만 더한 것이거나 이관 밖의 새 표만 더한 것이어야 한다 -
-// 그래야 판이 오른 Postgres 원장도 옮긴 모양이 같아 사본과 맞댄다(ImportCeiling, README 업그레이드 덩이 7 의 재대조). import_test.go 의
-// TestSchemaVersionAboveImportIsIndexOrNewTables 가 store.SchemaVersion 이 ImportCeiling 인지 잰다. 기존 표 · 칸을 바꾸는 증분을 더하면
-// 거기서 서고, 그때는 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이의 재대조 순서를 함께 고친다.
+// ★ SQLite 판은 이 판에서 멈췄다. 그 위로 Postgres 에만 오른 증분은 더하기만 한 것(AdditionOf - 인덱스만 · 이관 밖의 새 표만 ·
+// 기존 표에 NULL 칸만)이어야 한다 - 그래야 판이 오른 Postgres 원장도 옮긴 모양이 같아 사본과 맞댄다(ImportCeiling, README 업그레이드
+// 덩이 7 의 재대조). import_test.go 의 TestSchemaVersionAboveImportIsAdditive 가 store.SchemaVersion 이 ImportCeiling 인지 잰다. 기존
+// 표 · 칸 · 행을 바꾸는 증분을 더하면 거기서 서고, 그때는 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이의 재대조 순서를
+// 함께 고친다.
 const ImportVersion = 22
 
 // ImportFloor 는 이관 · 대조가 받는 가장 낮은 판이다. ImportVersion 에서 아래로 인덱스만 더한 증분(IndexOnly)을 거슬러
@@ -67,20 +69,23 @@ func floorOf(steps []Step, top, base int) int {
 	return v
 }
 
-// ImportCeiling 은 이관 · 대조가 받는 **대상**(Postgres 원장)의 가장 높은 판이다. ImportVersion 에서 위로 인덱스만 더한 증분
-// (IndexOnly)이나 이관 밖의 새 표만 더한 증분(NewTablesOnly)을 빈칸 없이 따라 닿는 판이다 - SQLite 판이 멈춘 뒤 Postgres 에만 오른
-// 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘)이 그것이다.
+// ImportCeiling 은 이관 · 대조가 받는 **대상**(Postgres 원장)의 가장 높은 판이다. ImportVersion 에서 위로 더하기만 한 증분
+// (AdditionOf - 인덱스만 · 이관 밖의 새 표만 · 기존 표에 NULL 칸만)을 빈칸 없이 따라 닿는 판이다 - SQLite 판이 멈춘 뒤 Postgres 에만
+// 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의
+// 지우기의 고정 셈 칸)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
-// 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables) - 이관 · 대조는 대상의
-// 실제 판에 있는 그 표가 비었는지만 따로 잰다(PGOnlyAt). 아래쪽(ImportFloor)은 새 표 증분을 건너지 않는다: 그 아래 판으로 내리려면
-// 표가 비어야 하므로 기록을 잃지 않는 내림이 늘 서는 것이 아니다.
+// 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables). 기본값 없는 NULL 칸만
+// 더한 증분도 기존 행을 안 바꾸고(모두 NULL), 그 칸은 SQLite 원본에 없어 옮기지 않는다(PGOnlyColumns). 이관 · 대조는 대상의 실제 판에
+// 있는 그 표가 비었는지(PGOnlyAt), 그 칸이 증분이 만든 모양 그대로 모두 NULL 인지(PGOnlyColumnsAt)만 따로 잰다. 아래쪽(ImportFloor)은
+// 새 표 · 새 칸 증분을 건너지 않는다: 그 아래 판으로 내리려면 표가 비고 칸이 모두 NULL 이어야 하므로 기록을 잃지 않는 내림이 늘 서는
+// 것이 아니다.
 // 그래서 업그레이드는 이관 판(22)까지만 깐 원장에 옮기고, 서버를 띄우기 전의 판올림(fd migrate)이 그 위 인덱스를 얹은 뒤에도
 // 같은 사본과 다시 맞댄다(README 업그레이드 덩이 7). 원본(SQLite)은 이 위로 오르지 않는다(Transferable 의 target).
 func ImportCeiling() int { return ceilingOf(Steps, ImportVersion) }
 
-// ceilingOf 는 증분 목록 steps 위에서 판 base 부터 위로 인덱스만 더한 증분이나 새 표만 더한 증분을 빈칸 없이 따라 닿는 판이다. 순수 함수다 - ImportCeiling
-// 의 규칙을 지금 증분 목록과 떼어 잰다(import_test.go).
+// ceilingOf 는 증분 목록 steps 위에서 판 base 부터 위로 더하기만 한 증분(AdditionOf)을 빈칸 없이 따라 닿는 판이다. 순수 함수다 -
+// ImportCeiling 의 규칙을 지금 증분 목록과 떼어 잰다(import_test.go).
 func ceilingOf(steps []Step, base int) int {
 	v := base
 	for _, st := range steps {
@@ -90,9 +95,7 @@ func ceilingOf(steps []Step, base int) int {
 		if st.To != v+1 {
 			break // 판 v+1 에 이르는 증분이 없다 - 빈칸 위로는 오르지 않는다
 		}
-		_, index := IndexOnly(st.SQL)
-		_, fresh := NewTablesOnly(st.SQL)
-		if !index && !fresh {
+		if _, ok := AdditionOf(st); !ok {
 			break
 		}
 		v++
@@ -263,17 +266,98 @@ func (t Table) Col(name string) *Column {
 	return nil
 }
 
-// TableOf 는 이름이 name 인 표다 - 옮기는 표(Tables)와 이관 밖 표(PGOnlyTables) 둘 다에서 찾는다. 카탈로그 밖이면 false 다. store 의
-// 원장 칸 관문이 쓰기 문장의 칸을 이것으로 찾는다(이관 밖 표의 칸도 같은 규칙으로 묶는다).
+// TableOf 는 이름이 name 인 표다 - 옮기는 표(Tables)와 이관 밖 표(PGOnlyTables) 둘 다에서 찾고, 이관 판 위 증분이 그 표에 더한 칸
+// (PGOnlyColumns)을 뒤에 잇는다. 카탈로그 밖이면 false 다. store 의 원장 칸 관문이 쓰기 문장의 칸을 이것으로 찾는다(이관 밖 표 ·
+// 더한 칸도 같은 규칙으로 묶는다 - 관문은 모르는 칸을 거절하므로 더한 칸을 빼면 그 칸의 첫 쓰기가 선다).
+//
+// ★ 돌려주는 표의 칸 목록은 새로 만든 것이다 - 카탈로그를 고치지 않는다. Tables · PGOnlyTables 는 더한 칸을 안 싣는다(옮기는 칸 ·
+// 그 표가 생긴 판의 칸만이다).
 func TableOf(name string) (Table, bool) {
 	for _, list := range [][]Table{tables, pgOnly} {
 		for _, t := range list {
-			if t.Name == name {
-				return t, true
+			if t.Name != name {
+				continue
 			}
+			for _, a := range pgOnlyColumns {
+				if a.Table == name {
+					t.Cols = append(slices.Clip(t.Cols), a.Col)
+				}
+			}
+			return t, true
 		}
 	}
 	return Table{}, false
+}
+
+// AddedColumn 은 이관 판 위의 증분이 기존 표(옮기는 표 · 그보다 먼저 생긴 이관 밖 표)에 더한 NULL 칸 하나다(NewColumnsOnly).
+// SQLite 원본에 없어 옮기지 않는다 - 옮긴 원장에서는 모두 NULL 이다.
+type AddedColumn struct {
+	Table string
+	// Col 은 칸 이름 · 종류와 칸 관문이 쓰는 표시다. NULL 을 받고(NotNull 거짓) 기본값이 없다.
+	Col Column
+	// Since 는 그 칸을 더한 판이다.
+	Since int
+	// Check 는 증분이 그 칸에 단 CHECK 제약의 이름이다(없으면 빈 글). CheckDef 는 Postgres 가 그 제약을 되읽는 꼴
+	// (pg_get_constraintdef)이다 - 이관 · 대조가 대상의 제약이 증분이 만든 그대로인지 이것과 맞댄다. 갓 깐 원장의 제약과 같은지는
+	// import_test.go 가 잰다.
+	Check, CheckDef string
+}
+
+// PGOnlyColumns 는 이관 판 위의 증분이 기존 표에 더한 칸 전부다(더한 판 Since 순, 적힌 순). 읽기만 한다.
+//
+// ★ 이 목록이 증분이 더한 칸과 같은지는 import_test.go 가 잰다(NewColumnsOnly 가 읽은 표 · 칸 · 종류 · 제약 이름 · Since, Postgres
+// 카탈로그의 칸 · 제약).
+func PGOnlyColumns() []AddedColumn { return pgOnlyColumns }
+
+// PGOnlyColumnsAt 은 판 v 의 Postgres 원장이 갖는 더한 칸이다(Since ≤ v). 순수 함수다.
+func PGOnlyColumnsAt(v int) []AddedColumn {
+	var out []AddedColumn
+	for _, c := range pgOnlyColumns {
+		if c.Since <= v {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// pgOnlyColumns 는 이관 판 위 증분이 더한 칸이다. 칸 뜻은 증분 SQL(025_item_subproject_pin.sql)이 정본이다. subproject_pin 은 정의
+// 이름을 가리키는 칸이라 식별자다(NUL 을 바꿔 넣지 않고 거절한다 - Column.Identifier).
+var pgOnlyColumns = []AddedColumn{
+	{Table: "item", Col: ref(txt("subproject_pin")), Since: 25, Check: "item_subproject_pin_name",
+		CheckDef: `CHECK (((subproject_pin IS NULL) OR (subproject_pin ~ '^[a-z0-9][a-z0-9-]{0,39}$'::text)))`},
+	{Table: "project_subproject_revision", Col: num("pinned_open"), Since: 25, Check: "project_subproject_revision_pinned_open",
+		CheckDef: `CHECK (((pinned_open IS NULL) OR (pinned_open >= 0)))`},
+	{Table: "project_subproject_revision", Col: num("pinned_closed"), Since: 25, Check: "project_subproject_revision_pinned_closed",
+		CheckDef: `CHECK (((pinned_closed IS NULL) OR (pinned_closed >= 0)))`},
+}
+
+// columnsBefore 는 판 to 바로 아래(to-1)의 카탈로그에서 표 table 의 칸 이름이다: 옮기는 표 · 그 판보다 먼저 생긴 이관 밖 표의 칸과
+// 그 판보다 먼저 더한 칸. 그 판에 없는 표면 false 다. NewColumnsOnly 가 「기존 표 · 새 칸」을 이것으로 잰다.
+func columnsBefore(table string, to int) (map[string]bool, bool) {
+	var base *Table
+	for i := range tables {
+		if tables[i].Name == table {
+			base = &tables[i]
+		}
+	}
+	for i := range pgOnly {
+		if pgOnly[i].Name == table && pgOnly[i].Since < to {
+			base = &pgOnly[i]
+		}
+	}
+	if base == nil {
+		return nil, false
+	}
+	have := map[string]bool{}
+	for _, c := range base.Cols {
+		have[c.Name] = true
+	}
+	for _, a := range pgOnlyColumns {
+		if a.Table == table && a.Since < to {
+			have[a.Col.Name] = true
+		}
+	}
+	return have, true
 }
 
 // PGOnlyTables 는 Postgres 에만 있는 표 전부다(생긴 판 Since 순, FK 순서). SQLite 원본에 없어 옮기지 않고, 이관 · 대조는 대상의 판이

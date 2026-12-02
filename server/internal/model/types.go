@@ -265,6 +265,10 @@ type Item struct {
 	// DispatchedBy 는 이 카드에 status:running 을 단 세션이다(item.dispatched_by, 증분 022). 요청 본문이 아니라 그 쓰기를 부른
 	// 세션(원장에 있을 때만)에서 서버가 채운다. 비면 띄운 세션을 모른다.
 	DispatchedBy string
+	// SubprojectPin 은 사람이 이 카드에 고른 서브 프로젝트 이름이다(item.subproject_pin, 증분 025). 비면 자동이다(읽을 때 경로로
+	// 계산한다 - 저장하지 않는다). 원장의 NULL 이 빈 글이다 - 이름 꼴(정의와 같다)이 빈 글을 안 받으므로 둘이 섞이지 않는다.
+	// ★ JSON 에서 비면 칸째 빠진다(omitempty) - 고정 없는 카드의 응답 바이트가 이 칸 전과 같다.
+	SubprojectPin string `json:",omitempty"`
 }
 
 // HumanTurn 은 항목 하나의 사람 차례 세대다(store 가 원장의 진입 · 사람 동작 기록에서 파생한다 - store 의 humanturn.go).
@@ -321,6 +325,16 @@ type SubprojectRevision struct {
 	BaseTop     []string // ack 가 읽은 저장소 최상위 이름(그 밖은 nil)
 	IdemKey     string   // 이 개정을 만든 요청의 멱등 키(주체 범위 키의 sha256 hex). 서버 안 호출이면 빈 글
 	IdemFP      string   // 그 요청의 지문(멱등 키가 있을 때만)
+	// Pinned 는 rm 개정이 정의를 지우기 직전에 센 그 이름의 카드 고정 수다(project_subproject_revision.pinned_open · pinned_closed,
+	// 증분 025). 저장 계층이 rm 의 지우기와 같은 트랜잭션에서 세어 채운다 - 부르는 쪽이 채운 값은 쓰지 않는다. set · ack 와 판 25
+	// 전에 남은 rm 은 nil 이다(세지 않았다). JSON 에서 nil 이면 칸째 빠진다.
+	Pinned *SubprojectPinned `json:",omitempty"`
+}
+
+// SubprojectPinned 는 서브 프로젝트 이름 하나에 고정된 카드 수다. Open 은 열린 카드(open · claimed), Closed 는 닫힌 카드(done ·
+// dropped)다.
+type SubprojectPinned struct {
+	Open, Closed int64
 }
 
 // ItemRevision 은 항목 본문의 개정 이력 한 행이다(증분 016, 추가 전용).

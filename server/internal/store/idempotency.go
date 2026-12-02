@@ -74,34 +74,111 @@ func (s *Store) PutIdemRecord(ctx context.Context, r IdemRecord, ttl time.Durati
 			ON CONFLICT(key) DO UPDATE SET
 			  fingerprint = excluded.fingerprint, status = excluded.status,
 			  ctype = excluded.ctype, body = excluded.body, at = excluded.at`,
-			r.Key, r.Fingerprint, r.Status, r.ContentType, r.Body, fmtTime(r.At)); err != nil {
+			r.Key, r.Fingerprint, r.Status, r.ContentType, idemBody(r.Body), fmtTime(r.At)); err != nil {
 			return writeErr(err, writeTarget{Target: TargetIdempotency, ID: r.Key},
 				"멱등 기록 저장 실패(key=%q status=%d)", clip(r.Key, 64), r.Status)
 		}
-		if ttl > 0 {
-			if _, err := t.tx.ExecContext(t.ctx,
-				`DELETE FROM idempotency WHERE at < ?`, fmtTime(r.At.Add(-ttl))); err != nil {
-				return fmt.Errorf("멱등 기록 만료 청소 실패(ttl=%s): %w", ttl, err)
-			}
-		}
-		if max > 0 {
-			// 최신 max 개(시각 내림차순, 같으면 키 내림차순) 밖을 지운다. ★ 「앞 max 개를 건너뛴 나머지」로 적지 않는다:
-			// SQLite 는 OFFSET 을 LIMIT 없이 못 쓰고(그래서 `LIMIT -1` 이 「상한 없음」이었다) Postgres 는 음수 LIMIT 을
-			// 거절한다. 남길 쪽을 LIMIT 으로 집으면 한 문장이 두 엔진에서 같은 뜻이다.
-			//
-			// ★ NULL 키. Postgres 의 기본키는 NOT NULL 이지만 SQLite 의 `key TEXT PRIMARY KEY` 는 옛 호환 때문에 NULL 을
-			// 받는다(손으로 만진 DB 에서만 생긴다 - 이 함수는 빈 키를 거절한다). 남길 목록에 NULL 이 하나라도 들면
-			// `NOT IN` 이 모든 행에서 NULL 이 되어 청소가 조용히 0건이 된다. 그래서 남길 목록은 NULL 아닌 키에서만 고르고,
-			// NULL 키 행은 같이 지운다 - `key = ?` 로는 어느 요청도 그 행을 못 읽으니(멱등 재생에 못 쓴다) 둘 까닭이 없다.
-			if _, err := t.tx.ExecContext(t.ctx, `
-				DELETE FROM idempotency WHERE key IS NULL OR key NOT IN (
-				  SELECT key FROM idempotency WHERE key IS NOT NULL ORDER BY at DESC, key DESC LIMIT ?)`,
-				max); err != nil {
-				return fmt.Errorf("멱등 기록 초과분 청소 실패(max=%d): %w", max, err)
-			}
-		}
-		return nil
+		return t.sweepIdemRecords(r.At, ttl, max)
 	})
+}
+
+// ErrIdemKeyTaken 은 업무 트랜잭션 안의 멱등 기록 저장(Tx.PutIdemRecordOnce)이 같은 키의 기록을 이미 만났다는 표식이다. 그 저장은
+// 덮지 않는다 - 부른 쪽은 그 트랜잭션을 되감는다(같은 키의 앞 요청이 먼저 커밋했다는 뜻이고, 그 결과는 다시 읽어 재생 · 충돌로
+// 가른다).
+var ErrIdemKeyTaken = errors.New("멱등 키의 기록이 이미 있다")
+
+// IdemRecord 는 업무 트랜잭션 안에서 키 하나의 기록을 읽는다. 없으면 (빈 값, false, nil) 이다. 조회 오류는 「없음」이 아니다 - 부른
+// 쪽은 쓰기 0 으로 닫는다.
+//
+// ★ 왜 트랜잭션 안에서 읽나: 멱등 기록을 업무 쓰기와 같은 Tx 에 남기는 길(PutIdemRecordOnce)은 같은 키의 기록을 같은 전역 쓰기
+// 잠금 아래에서 다시 읽어야 재생과 첫 실행을 가른다 - 잠금 밖에서 읽은 「없음」은 그 사이 커밋한 같은 키의 쓰기를 못 본다.
+func (t *Tx) IdemRecord(key string) (IdemRecord, bool, error) {
+	var r IdemRecord
+	var at string
+	err := t.tx.QueryRowContext(t.ctx, `
+		SELECT key, fingerprint, status, ctype, body, at FROM idempotency WHERE key = ?`, key).
+		Scan(&r.Key, &r.Fingerprint, &r.Status, &r.ContentType, &r.Body, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IdemRecord{}, false, nil
+	}
+	if err != nil {
+		return IdemRecord{}, false, fmt.Errorf("멱등 기록 조회 실패(key=%q): %w", clip(key, 64), err)
+	}
+	if r.At, err = parseTime(at); err != nil {
+		return IdemRecord{}, false, err
+	}
+	return r, true, nil
+}
+
+// PutIdemRecordOnce 는 업무 트랜잭션 안에서 기록 하나를 **처음으로만** 남기고, 같은 트랜잭션에서 낡은 것을 청소한다(PutIdemRecord 와
+// 같은 ttl · max 규칙). 같은 키의 기록이 이미 있으면 아무것도 안 바꾸고 ErrIdemKeyTaken 을 감싼 오류다.
+//
+// ★ 왜 덮지 않나: 이 길의 기록은 업무 쓰기(고정 바꾸기 · 이벤트)와 한 트랜잭션에 묶인 **최초 응답**이다. 같은 키의 재전송은 그 바이트를
+// 그대로 재생해야 하고(그 사이 남이 값을 바꿨어도 되돌리지 않는다), 덮으면 두 번째 실행의 응답이 첫 응답을 지운다. 미들웨어 길의
+// PutIdemRecord 는 업무 커밋 뒤에 따로 남기므로 덮어쓰기(ON CONFLICT DO UPDATE)로 되풀이를 흡수하지만, 이 길에서는 키가 이미 있다는 것
+// 자체가 「잠금 아래 다시 읽기(IdemRecord)를 건너뛰었다」는 결함이다 - 접지 않고 되감는다.
+// ★ 5xx · 빈 키 · 빈 지문은 PutIdemRecord 와 같이 거절한다(ValidateIdemRecord).
+func (t *Tx) PutIdemRecordOnce(r IdemRecord, ttl time.Duration, max int) error {
+	if err := ValidateIdemRecord(r); err != nil {
+		return fmt.Errorf("멱등 기록 저장 거절(key=%q): %w", clip(r.Key, 64), err)
+	}
+	if r.At.IsZero() {
+		r.At = nowStamp()
+	}
+	res, err := t.tx.ExecContext(t.ctx, `
+		INSERT INTO idempotency(key, fingerprint, status, ctype, body, at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(key) DO NOTHING`,
+		r.Key, r.Fingerprint, r.Status, r.ContentType, idemBody(r.Body), fmtTime(r.At))
+	if err != nil {
+		return writeErr(err, writeTarget{Target: TargetIdempotency, ID: r.Key},
+			"멱등 기록 저장 실패(key=%q status=%d)", clip(r.Key, 64), r.Status)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("멱등 기록 저장 결과를 못 읽었다(key=%q): %w", clip(r.Key, 64), err)
+	}
+	if n != 1 {
+		return fmt.Errorf("%w(key=%q) - 덮지 않는다", ErrIdemKeyTaken, clip(r.Key, 64))
+	}
+	return t.sweepIdemRecords(r.At, ttl, max)
+}
+
+// idemBody 는 저장할 본문이다. 본문 없는 응답(nil)은 빈 바이트로 남긴다 - body 칸은 NOT NULL 이고, nil 을 그대로 넘기면 드라이버가
+// NULL 로 보내 저장이 23502 로 실패한다(재생은 둘 다 빈 본문이다). 두 저장 길(PutIdemRecord · PutIdemRecordOnce)이 이 하나를 쓴다.
+func idemBody(b []byte) []byte {
+	if b == nil {
+		return []byte{}
+	}
+	return b
+}
+
+// sweepIdemRecords 는 기록을 남긴 트랜잭션에서 낡은 것을 청소한다: at 보다 ttl 넘게 오래된 것(ttl 이 0 이하면 안 한다)과 최신 max 개
+// 밖(max 가 0 이하면 안 한다). 두 저장 길(PutIdemRecord · PutIdemRecordOnce)이 이 하나를 쓴다.
+func (t *Tx) sweepIdemRecords(at time.Time, ttl time.Duration, max int) error {
+	if ttl > 0 {
+		if _, err := t.tx.ExecContext(t.ctx,
+			`DELETE FROM idempotency WHERE at < ?`, fmtTime(at.Add(-ttl))); err != nil {
+			return fmt.Errorf("멱등 기록 만료 청소 실패(ttl=%s): %w", ttl, err)
+		}
+	}
+	if max > 0 {
+		// 최신 max 개(시각 내림차순, 같으면 키 내림차순) 밖을 지운다. ★ 「앞 max 개를 건너뛴 나머지」로 적지 않는다:
+		// SQLite 는 OFFSET 을 LIMIT 없이 못 쓰고(그래서 `LIMIT -1` 이 「상한 없음」이었다) Postgres 는 음수 LIMIT 을
+		// 거절한다. 남길 쪽을 LIMIT 으로 집으면 한 문장이 두 엔진에서 같은 뜻이다.
+		//
+		// ★ NULL 키. Postgres 의 기본키는 NOT NULL 이지만 SQLite 의 `key TEXT PRIMARY KEY` 는 옛 호환 때문에 NULL 을
+		// 받는다(손으로 만진 DB 에서만 생긴다 - 이 함수는 빈 키를 거절한다). 남길 목록에 NULL 이 하나라도 들면
+		// `NOT IN` 이 모든 행에서 NULL 이 되어 청소가 조용히 0건이 된다. 그래서 남길 목록은 NULL 아닌 키에서만 고르고,
+		// NULL 키 행은 같이 지운다 - `key = ?` 로는 어느 요청도 그 행을 못 읽으니(멱등 재생에 못 쓴다) 둘 까닭이 없다.
+		if _, err := t.tx.ExecContext(t.ctx, `
+			DELETE FROM idempotency WHERE key IS NULL OR key NOT IN (
+			  SELECT key FROM idempotency WHERE key IS NOT NULL ORDER BY at DESC, key DESC LIMIT ?)`,
+			max); err != nil {
+			return fmt.Errorf("멱등 기록 초과분 청소 실패(max=%d): %w", max, err)
+		}
+	}
+	return nil
 }
 
 // GetIdemRecord 는 키 하나의 기록을 읽는다. 없으면 ErrNotFound 를 감싼 오류다.

@@ -746,8 +746,9 @@ func TestUpgradeStep6RefusesMixedVersions(t *testing.T) {
 
 // TestUpgradeStep7ComparesTheRaisedLedger 는 업그레이드 7 의 재대조 명령을 README(정본 · 번역본)에서 글자 그대로 떼어, 6 의 db-roles
 // 앞 migrate 가 이 판(store.SchemaVersion)까지 올린 진짜 Postgres 원장에 돌린다: 사본(이관 판 고정본)을 이관 판 원장에 옮기고
-// 이 판까지 올린 뒤에도 7 이 두 원장을 맞다고 해야 덩이가 켜고 띄운다. 이관 판 위의 증분은 인덱스만 · 이관 밖 새 표만 더하므로
-// (pg.ImportCeiling) 옮긴 것이 그대로이고, 새 표는 비어 있어 대조를 지난다(pg.PGOnlyAt).
+// 이 판까지 올린 뒤에도 7 이 두 원장을 맞다고 해야 덩이가 켜고 띄운다. 이관 판 위의 증분은 인덱스만 · 이관 밖 새 표만 · 기존 표에
+// NULL 칸만 더하므로(pg.ImportCeiling) 옮긴 것이 그대로이고, 새 표는 비어 있고 새 칸은 모두 NULL 이라 대조를 지난다(pg.PGOnlyAt ·
+// pg.PGOnlyColumnsAt).
 func TestUpgradeStep7ComparesTheRaisedLedger(t *testing.T) {
 	if store.SchemaVersion <= pg.ImportVersion {
 		t.Fatalf("이 판 %d 이 이관 판 %d 위가 아니다 - 오른 원장을 재는 이 시험의 전제를 다시 써라", store.SchemaVersion, pg.ImportVersion)

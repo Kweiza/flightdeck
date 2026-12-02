@@ -230,10 +230,11 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 		if via != "web" {
 			rev.Machine = p.MachineID
 		}
-		if err := t.ReviseSubproject(in.Project, rev, after); err != nil {
+		wrote, err := t.ReviseSubproject(in.Project, rev, after)
+		if err != nil {
 			return err
 		}
-		res = subprojectResult(in.Project, rev, after, unchanged)
+		res = subprojectResult(in.Project, wrote, after, unchanged)
 		return nil
 	})
 	if err != nil {

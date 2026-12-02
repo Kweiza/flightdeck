@@ -456,7 +456,7 @@ func openImportTarget(t Target, log *slog.Logger) (*Store, error) {
 }
 
 // targetVersion 은 대상 원장이 이관 판 범위(transferPlan)에 있는가와, 있으면 그 판이다. 이관 카탈로그(pg.Tables)가 그 범위의
-// 모양이고, 판이 이관 밖 표를 가지면(pg.PGOnlyAt) 그 표는 따로 잰다(pgOnlyEmpty).
+// 모양이고, 판이 이관 밖 표 · 칸을 가지면(pg.PGOnlyAt · pg.PGOnlyColumnsAt) 그것은 따로 잰다(pgOnlyPristine).
 func targetVersion(ctx context.Context, q catalogReader) (int, error) {
 	hasTable, v, objects, err := readMigrationState(ctx, q)
 	if err != nil {
@@ -473,16 +473,20 @@ func targetVersion(ctx context.Context, q catalogReader) (int, error) {
 	return 0, fmt.Errorf("대상이 이관 판 범위(%s)가 아니다: %s", transferRange(true), plan.Reason)
 }
 
-// pgOnlyEmpty 는 판 v 의 대상이 가져야 할 이관 밖 표(pg.PGOnlyAt)가 모두 있고 비었는가다. 아니면 그 표 이름을 대고 거절한다.
-// 이관의 빈 대상 검사(targetReady)와 대조(checkTarget)가 이 하나를 지난다 - 판 22 · 23 대상은 그 표를 묻지 않는다.
+// pgOnlyPristine 은 판 v 의 대상이 이관 밖에 더한 것이 처음 그대로인가다: 그 판이 가져야 할 이관 밖 표(pg.PGOnlyAt)가 모두 있고
+// 비었고, 더한 칸(pg.PGOnlyColumnsAt)이 모두 증분이 만든 모양 그대로이고 모두 NULL 이다. 아니면 그 표 · 칸 이름을 대고 거절한다.
+// 이관의 빈 대상 검사(targetReady - 예행과 본 실행)와 대조(checkTarget)가 이 하나를 지난다 - 판 22 · 23 대상은 그 표 · 칸을 묻지
+// 않는다.
 //
-// ★ 왜 비어야 하나: SQLite 원본에는 그 표가 없으니 옮긴 원장의 그 표는 비어 있어야 같다. 행이 있으면 서버가 이미 쓴 원장이다 -
-// 이관은 빈 원장에만 쓰고, 대조는 그 행을 원본과 맞댈 길이 없다. 표가 없으면 그 판의 증분이 만든 것을 누가 지운 원장이다.
-// ★ 있는지는 to_regclass 로 먼저 잰다. 없는 표를 바로 읽으면 트랜잭션이 깨져 사유 대신 42P01 이 나간다.
+// ★ 왜 비어야 하나: SQLite 원본에는 그 표 · 칸이 없으니 옮긴 원장의 그 표는 비고 그 칸은 모두 NULL 이어야 같다. 행 · 값이 있으면
+// 서버가 이미 쓴 원장이다 - 이관은 빈 원장에만 쓰고, 대조는 그것을 원본과 맞댈 길이 없다(행 비교는 옮기는 칸만 읽는다 - 이 검사가
+// 없으면 고정 하나를 넣은 원장이 「맞다」를 낸다). 표 · 칸이 없거나 모양이 다르면 그 판의 증분이 만든 것을 누가 지우거나 바꾼
+// 원장이다.
+// ★ 있는지는 카탈로그로 먼저 잰다. 없는 표 · 칸을 바로 읽으면 트랜잭션이 깨져 사유 대신 42P01 · 42703 이 나간다.
 //
 // ★ 「있다」는 public 스키마의 **일반 표**(relkind 'r')다. 이름만 풀면(to_regclass) 같은 이름의 빈 뷰 · 다른 스키마의 표도 「있고
 // 비었다」가 되어, 증분이 만든 표가 없는 원장을 받는다. 세기도 public 으로 못 박는다.
-func pgOnlyEmpty(ctx context.Context, q Reader, v int) error {
+func pgOnlyPristine(ctx context.Context, q Reader, v int) error {
 	for _, t := range pg.PGOnlyAt(v) {
 		var kind string
 		err := q.QueryRowContext(ctx, `SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -506,7 +510,89 @@ func pgOnlyEmpty(ctx context.Context, q Reader, v int) error {
 				"서버가 이미 쓴 원장이다", t.Name, n)
 		}
 	}
+	for _, c := range pg.PGOnlyColumnsAt(v) {
+		if err := addedColumnPristine(ctx, q, v, c); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// addedColumnPristine 은 판 v 의 대상에서 더한 칸 c 가 증분이 만든 모양 그대로이고 모두 NULL 인가다(pgOnlyPristine). 모양은 이렇다:
+// public 의 일반 표 c.Table 에 지워지지 않은 칸으로 있고, 형이 c.Col.Kind 이고, NULL 을 받고, 기본값 · identity · 생성식이 없고, 그
+// 칸에 걸린 제약이 증분의 CHECK(c.Check · c.CheckDef) 하나뿐이고 검증됐다(NOT VALID 가 아니다).
+//
+// ★ 제약까지 재는 까닭: CHECK 를 지우거나 NOT VALID 로 바꾼 원장은 「모두 NULL」이어도 그 판의 원장이 아니다 - 이관 · 대조는 그
+// 판의 모양이 온전한 원장만 받는다(표 갈래의 일반 표 검사와 같은 결).
+func addedColumnPristine(ctx context.Context, q Reader, v int, c pg.AddedColumn) error {
+	name := c.Table + "." + c.Col.Name
+	changed := func(what string) error {
+		return fmt.Errorf("대상(판 %d)의 이관 밖 칸 %s 가 %s - 판 %d 의 증분이 만든 칸을 누가 바꾼 원장이다. 이관 · 대조는 그 판의 모양이 "+
+			"온전한 원장만 받는다", v, name, what, c.Since)
+	}
+	var typ, identity, generated string
+	var notNull, hasDef bool
+	err := q.QueryRowContext(ctx, `SELECT format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef, a.attidentity::text,
+			a.attgenerated::text
+		FROM pg_attribute a JOIN pg_class t ON t.oid = a.attrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+		WHERE n.nspname = 'public' AND t.relname = ? AND t.relkind = 'r' AND a.attname = ? AND a.attnum > 0 AND NOT a.attisdropped`,
+		c.Table, c.Col.Name).Scan(&typ, &notNull, &hasDef, &identity, &generated)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("대상(판 %d)에 이관 밖 칸 %s 가 없다 - 판 %d 의 증분이 만든 칸을 누가 지운 원장이다. 이관 · 대조는 그 판의 "+
+			"모양이 온전한 원장만 받는다", v, name, c.Since)
+	case err != nil:
+		return fmt.Errorf("대상의 칸 %s 가 있는지 재지 못했다: %w", name, err)
+	case typ != c.Col.Kind.String():
+		return changed(fmt.Sprintf("%s 형이다(증분은 %s 로 만든다)", typ, c.Col.Kind))
+	case identity != "" || generated != "":
+		return changed("identity · 생성 칸이다") // 생성 칸도 atthasdef 가 참이라 기본값보다 먼저 가른다
+	case notNull:
+		return changed("NOT NULL 이다")
+	case hasDef:
+		return changed("기본값을 갖는다")
+	}
+	// 제약은 이름과 pg_get_constraintdef 꼴로 맞댄다 - 검사 안 한 제약(NOT VALID)은 그 꼴 끝에 「NOT VALID」가 붙어 다르게 나온다.
+	var cons []string
+	err = eachRow(ctx, q, `SELECT k.conname::text, pg_get_constraintdef(k.oid)
+		FROM pg_constraint k JOIN pg_class t ON t.oid = k.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+		JOIN pg_attribute a ON a.attrelid = t.oid AND a.attname = ?
+		WHERE n.nspname = 'public' AND t.relname = ? AND a.attnum = ANY(k.conkey)
+		ORDER BY 1`, []any{c.Col.Name, c.Table}, name+" 의 제약", func(r *rowSet) error {
+		var con, def string
+		if err := r.Scan(&con, &def); err != nil {
+			return err
+		}
+		cons = append(cons, con+" "+def)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var want []string
+	if c.Check != "" {
+		want = append(want, c.Check+" "+c.CheckDef)
+	}
+	if !slices.Equal(cons, want) {
+		return changed(fmt.Sprintf("다른 제약을 갖는다(%s - 증분은 %s)", listOrNone(cons), listOrNone(want)))
+	}
+	var n int64
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM public.`+c.Table+` WHERE `+c.Col.Name+` IS NOT NULL`).Scan(&n); err != nil {
+		return fmt.Errorf("대상의 칸 %s 를 재지 못했다: %w", name, err)
+	}
+	if n > 0 {
+		return fmt.Errorf("대상(판 %d)의 이관 밖 칸 %s 에 값이 있다(%d행) - SQLite 원본에는 그 칸이 없어, 옮긴 원장에서는 모두 NULL 이어야 "+
+			"한다. 서버가 이미 쓴 원장이다", v, name, n)
+	}
+	return nil
+}
+
+// listOrNone 은 목록을 「 · 」로 잇는다. 비면 「없음」이다.
+func listOrNone(xs []string) string {
+	if len(xs) == 0 {
+		return "없음"
+	}
+	return strings.Join(xs, " · ")
 }
 
 // prepareTarget 은 옮기기 트랜잭션 tx 를 대상에 맞춘다: 판을 재고, 붙은 다른 연결이 없는지 재고(soleClient), 소유 역할로
@@ -537,7 +623,7 @@ func prepareTarget(ctx context.Context, tx *txConn) (int, error) {
 }
 
 // targetReady 는 판 v 의 대상 원장이 옮기기를 받을 수 있는가다: 로케일 관문을 지나고, 업무 표가 전부 비었고, 순번이 번호를 낸
-// 적이 없고(issuedSequences), 그 판의 이관 밖 표가 있고 비었다(pgOnlyEmpty). q 는 소유 역할로 바꿔 탄 옮기기 트랜잭션이다(시퀀스를
+// 적이 없고(issuedSequences), 그 판의 이관 밖 표 · 칸이 처음 그대로다(pgOnlyPristine). q 는 소유 역할로 바꿔 탄 옮기기 트랜잭션이다(시퀀스를
 // 읽는 권한).
 //
 // ★ 빈 원장에만 쓴다. 행이 있는 원장에 얹으면 무엇이 원본의 것인지 가를 수 없고, 추가 전용 표(judgment · event ·
@@ -548,7 +634,7 @@ func targetReady(ctx context.Context, q dbtx, v int) error {
 	if err := localeGate(ctx, q); err != nil {
 		return err
 	}
-	if err := pgOnlyEmpty(ctx, q, v); err != nil {
+	if err := pgOnlyPristine(ctx, q, v); err != nil {
 		return err
 	}
 	busy, err := occupied(ctx, q, pg.Tables())
@@ -1142,13 +1228,13 @@ func copyTables(ctx context.Context, q Reader, tx *txConn) (int, error) {
 	return total, nil
 }
 
-// checkTarget 은 판 v 의 대상 r(to)을 원본 훑기 sc 와 맞대 rep 에 싣는다. 그 판의 이관 밖 표가 없거나 행이 있으면 대조 전에
-// 거절한다(pgOnlyEmpty) - v 는 부르는 쪽이 r 과 같은 트랜잭션에서 읽은 판이다. 맞대는 것: 표마다 행 지문의 다중집합(pg.Compare), identity 마다 다음
+// checkTarget 은 판 v 의 대상 r(to)을 원본 훑기 sc 와 맞대 rep 에 싣는다. 그 판의 이관 밖 표 · 칸이 처음 그대로가 아니면(표가
+// 없거나 행이 있다, 칸이 없거나 모양이 다르거나 값이 있다) 대조 전에 거절한다(pgOnlyPristine) - v 는 부르는 쪽이 r 과 같은 트랜잭션에서 읽은 판이다. 맞대는 것: 표마다 행 지문의 다중집합(pg.Compare), identity 마다 다음
 // 번호(identityNext), 그리고 읽은 대상 값이 값 검사(pg.SettledCell - 변환 없이, 글 칸의 NUL 이 없고 저장 갈래까지 칸 타입이어야
 // 한다)에 걸린 것(rep.TargetFaults). 원본 쪽 표지는 원본의 규칙을 지난 값이라, NUL 을 바꿔 넣은 행도 옮긴 값끼리 맞댄다. 판정은
 // rep.verdict 다. 이관의 커밋 전 대조와 `fd migrate verify` 가 이 하나를 쓴다.
 func checkTarget(ctx context.Context, r Reader, v int, sc *ledgerScan, rep *TransferReport) error {
-	if err := pgOnlyEmpty(ctx, r, v); err != nil {
+	if err := pgOnlyPristine(ctx, r, v); err != nil {
 		return err
 	}
 	next, err := identityNext(ctx, r)

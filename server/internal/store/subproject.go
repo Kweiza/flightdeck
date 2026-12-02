@@ -154,20 +154,46 @@ const subprojectNextRevisionSQL = `SELECT paths_before FROM project_subproject_r
 // subprojectDefPathsSQL 은 이름 하나의 지금 범위다(PK 점 조회).
 const subprojectDefPathsSQL = `SELECT paths FROM project_subproject WHERE project = ? AND name = ?`
 
-// ReviseSubproject 는 개정 r 하나를 쓴다: set 이면 정의를 after 로 맞추고(바뀐 것이 없으면 정의는 그대로), rm 이면 정의를 지우고,
-// ack 는 정의를 안 건드린다. 그리고 개정 행을 넣는다. 판정(이름 · 범위 충돌 · expected_rev)은 부르는 쪽이 같은 트랜잭션에서 끝낸
-// 뒤다 - 여기는 그 결과를 쓰기만 한다.
+// subprojectPinnedSQL 은 프로젝트 하나에서 이름 하나에 고정된 카드 수다(열림 · 닫힘). 고정 있는 행만 담는 부분 색인
+// (item_by_subproject_pin)의 (project, subproject_pin) 범위 한 칸을 탄다 - 프로젝트의 항목 이력을 훑지 않는다. 시험이 이 글 그대로
+// 계획을 잰다.
+const subprojectPinnedSQL = `SELECT count(*) FILTER (WHERE state IN (?, ?)), count(*) FILTER (WHERE state NOT IN (?, ?))
+		FROM item WHERE project = ? AND subproject_pin = ?`
+
+// SubprojectPinned 는 프로젝트 project 에서 이름 name 에 고정된 카드 수다(열림 = open · claimed, 닫힘 = done · dropped). 같은
+// 트랜잭션의 한 시점이다.
+func (t *Tx) SubprojectPinned(project, name string) (model.SubprojectPinned, error) {
+	return subprojectPinned(t.ctx, t.tx, project, name)
+}
+
+func subprojectPinned(ctx context.Context, q Reader, project, name string) (model.SubprojectPinned, error) {
+	var p model.SubprojectPinned
+	if err := q.QueryRowContext(ctx, subprojectPinnedSQL, model.ItemOpen, model.ItemClaimed, model.ItemOpen, model.ItemClaimed,
+		project, name).Scan(&p.Open, &p.Closed); err != nil {
+		return p, fmt.Errorf("서브 프로젝트 %q 의 고정 수 조회 실패(project=%q): %w", clip(name, 64), clip(project, 64), err)
+	}
+	return p, nil
+}
+
+// ReviseSubproject 는 개정 r 하나를 쓴다: set 이면 정의를 after 로 맞추고(바뀐 것이 없으면 정의는 그대로), rm 이면 그 이름의 고정
+// 수를 세고(r.Pinned) 정의를 지우고, ack 는 정의를 안 건드린다. 그리고 개정 행을 넣는다. 판정(이름 · 범위 충돌 · expected_rev)은
+// 부르는 쪽이 같은 트랜잭션에서 끝낸 뒤다 - 여기는 그 결과를 쓰기만 한다. 쓴 개정(rm 이면 센 고정 수가 든다)을 돌려준다 - 응답은
+// 그것으로 만든다.
 //
 // ★ 개정 PK (project, rev) 충돌은 전역 잠금 아래에서 날 수 없다(머리를 같은 트랜잭션에서 읽었다). 나면 불변식이 깨진 것이라
 // 중복(409)으로 접지 않는다 - 원인 그대로 500 이다(conflictOf 를 안 부른다).
-func (t *Tx) ReviseSubproject(project string, r model.SubprojectRevision, after []string) error {
+// ★ rm 의 고정 수는 **정의를 지우기 직전, 같은 트랜잭션에서** 센다(subprojectPinned). 뒤에 GET 으로 세면 그 사이 다른 고정 · 해제가
+// 섞이고, 같은 멱등 키의 재생은 개정 행에 남은 이 수를 그대로 낸다. 부르는 쪽이 r.Pinned 에 넣은 값은 버린다 - 세는 자리가 여기
+// 하나다(set · ack 는 늘 nil).
+func (t *Tx) ReviseSubproject(project string, r model.SubprojectRevision, after []string) (model.SubprojectRevision, error) {
 	stamp := fmtTime(r.At)
+	r.Pinned = nil
 	switch r.Op {
 	case model.SubprojectSet:
 		if !equalPaths(r.Before, after) {
 			paths, err := json.Marshal(after)
 			if err != nil {
-				return fmt.Errorf("서브 프로젝트 범위 직렬화 실패: %w", err)
+				return r, fmt.Errorf("서브 프로젝트 범위 직렬화 실패: %w", err)
 			}
 			if _, err := t.tx.ExecContext(t.ctx, `
 				INSERT INTO project_subproject(project, name, paths, created_at, updated_at)
@@ -176,40 +202,49 @@ func (t *Tx) ReviseSubproject(project string, r model.SubprojectRevision, after 
 				  paths      = excluded.paths,
 				  updated_at = excluded.updated_at`,
 				project, r.Name, string(paths), stamp, stamp); err != nil {
-				return fmt.Errorf("서브 프로젝트 %q 정의 쓰기 실패: %w", clip(r.Name, 64), err)
+				return r, fmt.Errorf("서브 프로젝트 %q 정의 쓰기 실패: %w", clip(r.Name, 64), err)
 			}
 		}
 	case model.SubprojectRm:
+		pinned, err := t.SubprojectPinned(project, r.Name)
+		if err != nil {
+			return r, err
+		}
+		r.Pinned = &pinned
 		res, err := t.tx.ExecContext(t.ctx,
 			`DELETE FROM project_subproject WHERE project = ? AND name = ?`, project, r.Name)
 		if err != nil {
-			return fmt.Errorf("서브 프로젝트 %q 정의 지우기 실패: %w", clip(r.Name, 64), err)
+			return r, fmt.Errorf("서브 프로젝트 %q 정의 지우기 실패: %w", clip(r.Name, 64), err)
 		}
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return errors.Join(err, fmt.Errorf("서브 프로젝트 %q 정의 지우기가 %d 행에 닿았다(1 이어야 한다 - 같은 트랜잭션에서 있는 것을 봤다)",
+			return r, errors.Join(err, fmt.Errorf("서브 프로젝트 %q 정의 지우기가 %d 행에 닿았다(1 이어야 한다 - 같은 트랜잭션에서 있는 것을 봤다)",
 				clip(r.Name, 64), n))
 		}
 	case model.SubprojectAck:
 	default:
-		return fmt.Errorf("서브 프로젝트 개정 종류 %q 를 모른다", clip(r.Op, 16))
+		return r, fmt.Errorf("서브 프로젝트 개정 종류 %q 를 모른다", clip(r.Op, 16))
 	}
 	before, err := encodeOptionalPaths(r.Before)
 	if err != nil {
-		return err
+		return r, err
 	}
 	top, err := encodeOptionalPaths(r.BaseTop)
 	if err != nil {
-		return err
+		return r, err
+	}
+	var pinnedOpen, pinnedClosed any
+	if r.Pinned != nil {
+		pinnedOpen, pinnedClosed = r.Pinned.Open, r.Pinned.Closed
 	}
 	if _, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO project_subproject_revision(project, rev, at, op, name, paths_before, reason, author, machine, session_id, via,
-		  base_sha, base_top, idem_key, idem_fp)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		  base_sha, base_top, idem_key, idem_fp, pinned_open, pinned_closed)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		project, r.Rev, stamp, r.Op, nullStr(r.Name), before, r.Reason, r.Author, nullStr(r.Machine), nullStr(r.SessionID), r.Via,
-		nullStr(r.BaseSHA), top, nullStr(r.IdemKey), nullStr(r.IdemFP)); err != nil {
-		return fmt.Errorf("서브 프로젝트 개정 %d 넣기 실패(불변식 - 머리를 같은 트랜잭션에서 읽었다): %w", r.Rev, err)
+		nullStr(r.BaseSHA), top, nullStr(r.IdemKey), nullStr(r.IdemFP), pinnedOpen, pinnedClosed); err != nil {
+		return r, fmt.Errorf("서브 프로젝트 개정 %d 넣기 실패(불변식 - 머리를 같은 트랜잭션에서 읽었다): %w", r.Rev, err)
 	}
-	return nil
+	return r, nil
 }
 
 func subprojectDefs(ctx context.Context, q Reader, project string) ([]model.Subproject, error) {
@@ -257,15 +292,23 @@ func subprojectRevisions(ctx context.Context, q Reader, baseTop bool, where stri
 	err := eachRow(ctx, q, `
 		SELECT r.rev, r.at, r.op, COALESCE(r.name, ''), r.paths_before, r.reason, r.author, COALESCE(a.login, ''),
 		  COALESCE(r.machine, ''), COALESCE(r.session_id, ''), r.via, COALESCE(r.base_sha, ''), `+topCol+`,
-		  COALESCE(r.idem_key, ''), COALESCE(r.idem_fp, '')
+		  COALESCE(r.idem_key, ''), COALESCE(r.idem_fp, ''), r.pinned_open, r.pinned_closed
 		FROM project_subproject_revision r LEFT JOIN account a ON a.id = r.author
 		WHERE `+where, args, "서브 프로젝트 개정", func(rs *rowSet) error {
 		var r model.SubprojectRevision
 		var at string
 		var before, top sql.NullString
+		var pinnedOpen, pinnedClosed sql.NullInt64
 		if err := rs.Scan(&r.Rev, &at, &r.Op, &r.Name, &before, &r.Reason, &r.Author, &r.AuthorLogin, &r.Machine, &r.SessionID,
-			&r.Via, &r.BaseSHA, &top, &r.IdemKey, &r.IdemFP); err != nil {
+			&r.Via, &r.BaseSHA, &top, &r.IdemKey, &r.IdemFP, &pinnedOpen, &pinnedClosed); err != nil {
 			return err
+		}
+		if pinnedOpen.Valid != pinnedClosed.Valid {
+			return fmt.Errorf("서브 프로젝트 개정 %d 의 고정 수가 반쪽이다(열림 %v · 닫힘 %v) - 둘은 함께 찬다", r.Rev, pinnedOpen.Valid,
+				pinnedClosed.Valid)
+		}
+		if pinnedOpen.Valid {
+			r.Pinned = &model.SubprojectPinned{Open: pinnedOpen.Int64, Closed: pinnedClosed.Int64}
 		}
 		var err error
 		if r.At, err = parseTime(at); err != nil {

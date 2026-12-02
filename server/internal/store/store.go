@@ -33,7 +33,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 24
+const SchemaVersion = 25
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -737,7 +737,7 @@ func (t *Tx) Ctx() context.Context { return t.ctx }
 //	   끝난 뒤에만 뜬다. 이 파일의 Open 은 **어떤 적용도 하지 않는다.**
 //	② 기동 전 DB 백업 — PlanMigration 이 판정하고 판올림 전 덤프(pg_dump -Fc)를 뜬다(backupPG).
 //	③ 롤백 명령 — `fd migrate --rollback` 이 판올림 전 덤프 중 최신으로 되돌린다(rollbackPG).
-//	   인덱스만 더한 판은 `fd migrate --to N` 이 기록을 잃지 않고 내린다(DownSteps).
+//	   더하기만 한 판(인덱스 · 빈 새 표 · 모두 NULL 인 새 칸)은 `fd migrate --to N` 이 기록을 잃지 않고 내린다(DownSteps).
 //
 // **적용을 기동에 남겼던 옛 판단과 그것이 뒤집힌 경위.** 근거는 한 문장이었다: "적용을 떼면
 // 모든 명령(fail-open 훅 4종 포함)이 '스키마가 아직 안 올라간 DB' 를 만나는 새 경로가 생기고,
@@ -1097,11 +1097,12 @@ func upgradePreflight(ctx context.Context, q dbtx, plan MigrationPlan, dbVersion
 // DownSteps 는 from 판에서 to 판으로 내릴 증분을 내리는 순서(위 판부터)로 고른다. 순수 함수다. `fd migrate --to N`(N 이 지금
 // 판보다 낮다)의 판정이다.
 //
-// ★ 인덱스만 더한 증분(pg.IndexOnly)과 이관 판 위의 새 표만 더한 증분(pg.NewTablesOnly, downShape)만 내린다. 인덱스를 지우고 판 행을 지우면
-// 표 · 칸 · 행이 그대로라 기록을 하나도 잃지 않는다 - 판올림 전 사본으로 덮는 `fd migrate --rollback` 이 그 사본 뒤의 기록을 잃는
-// 것과 다르다. 새 표는 **그 표가 모두 비었을 때만** 지운다 - 그 판정은 내림 트랜잭션 안에서 표를 잠근 뒤에 한다(downBody). 내림
-// SQL 은 따로 적지 않고 올림 SQL 에서 읽는다(pg.IndexOnly · pg.NewTablesOnly 의 ★). 하나라도 다른 증분이 끼거나 증분 목록에 없는
-// 판(기준선)에 닿으면 아무것도 안 바꾸고 사유를 담아 거절한다 - 일부만 내려 두는 일이 없다.
+// ★ 더하기만 한 증분(pg.AdditionOf - 인덱스만 · 이관 판 위의 새 표만 · 이관 판 위의 기존 표에 NULL 칸만)만 내린다. 인덱스를 지우고
+// 판 행을 지우면 표 · 칸 · 행이 그대로라 기록을 하나도 잃지 않는다 - 판올림 전 사본으로 덮는 `fd migrate --rollback` 이 그 사본 뒤의
+// 기록을 잃는 것과 다르다. 새 표는 **그 표가 모두 비었을 때만**, 새 칸은 **그 칸이 모두 NULL 이고 그 증분이 만들지 않은 것이 칸에
+// 걸려 있지 않을 때만** 지운다 - 그 판정은 내림 트랜잭션 안에서 표를 잠근 뒤에 한다(downBody). 내림 SQL 은 따로 적지 않고 올림
+// SQL 에서 읽는다(pg.AdditionOf). 하나라도 다른 증분이 끼거나 증분 목록에 없는 판(기준선)에 닿으면 아무것도 안 바꾸고 사유를 담아
+// 거절한다 - 일부만 내려 두는 일이 없다.
 func DownSteps(from, to int, avail []Migration) ([]Migration, error) {
 	if to >= from {
 		return nil, fmt.Errorf("내림은 더 낮은 판으로만 간다(%d→%d)", from, to)
@@ -1116,34 +1117,29 @@ func DownSteps(from, to int, avail []Migration) ([]Migration, error) {
 		if !ok {
 			return nil, fmt.Errorf("%d→%d 로 내릴 길이 없다 - 판 %d 은 증분이 아니다(기준선은 내리지 않는다)", from, to, v)
 		}
-		if _, _, ok := downShape(m); !ok {
-			return nil, fmt.Errorf("%d→%d 로 내리지 않는다 - 증분 %d(%s)는 인덱스나 이관 밖의 새 표만 더한 것이 아니라 내리면 기록이나 "+
-				"모양을 잃는다. 그 판은 판올림 전 사본으로만 되돌린다: `fd migrate --rollback`(그 사본 뒤에 쓴 기록을 잃는다)", from, to, v, m.Name)
+		if _, ok := downShape(m); !ok {
+			return nil, fmt.Errorf("%d→%d 로 내리지 않는다 - 증분 %d(%s)는 인덱스 · 이관 밖의 새 표 · 기존 표의 NULL 칸만 더한 것이 아니라 "+
+				"내리면 기록이나 모양을 잃는다. 그 판은 판올림 전 사본으로만 되돌린다: `fd migrate --rollback`(그 사본 뒤에 쓴 기록을 잃는다)",
+				from, to, v, m.Name)
 		}
 		out = append(out, m)
 	}
 	return out, nil
 }
 
-// downShape 는 증분 m 을 내릴 때 지울 것이다: 인덱스만 더한 증분이면 그 인덱스 이름, 이관 밖의 새 표만 더한 증분이면 그 표
-// 이름이다. 둘 다 아니면 ok 가 거짓이다. 순수 함수다 - 판정(DownSteps)과 실행(downBody)이 이 하나로 고른다.
-//
-// ★ 새 표는 **이관 판 위**의 증분만 받는다(pg.PGOnlyTables 의 표). 이관 판 아래의 새 표 증분(021 의 password_reset 같은)은 SQLite
-// 에도 있는 옮기는 표라, 그 판 아래로 내리면 이관 카탈로그와 모양이 어긋난다 - 판올림 전 사본으로만 되돌린다.
-func downShape(m Migration) (index, tables []string, ok bool) {
-	if names, ok := pg.IndexOnly(m.SQL); ok {
-		return names, nil, true
-	}
-	if names, ok := pg.NewTablesOnly(m.SQL); ok && m.To > pg.ImportVersion {
-		return nil, names, true
-	}
-	return nil, nil, false
+// downShape 는 증분 m 을 내릴 때 지울 것이다(pg.AdditionOf - 인덱스 · 새 표 · 새 칸과 그 위 부분 색인). 더하기만 한 증분이 아니면
+// ok 가 거짓이다. 순수 함수다 - 판정(DownSteps)과 실행(downBody)이 이 하나로 고른다.
+func downShape(m Migration) (pg.Addition, bool) {
+	return pg.AdditionOf(pg.Step{To: m.To, Name: m.Name, SQL: m.SQL})
 }
 
-// migrateDown 은 from 판의 원장을 run.target 판으로 내린다(DownSteps). 증분 하나가 트랜잭션 하나다 - 중간에 끊겨도 내린 단까지는
-// 판 기록과 인덱스가 맞고, 다시 돌리면 남은 단부터 내린다.
+// migrateDown 은 from 판의 원장을 run.target 판으로 내린다(DownSteps). **내릴 단 전부가 트랜잭션 하나다** - 단 하나라도 거절하거나
+// 실패하면(검사 · DROP · 판 행 지우기 어디서든) 통째로 되감겨 from 판 그대로 남는다.
 //
-// ★ 판올림 전 백업을 뜨지 않는다. 지우는 것이 인덱스와 빈 새 표뿐이라 잃을 것이 없고, 다시 올리면(판올림) 같은 것을 다시 만든다.
+// ★ 왜 단마다 나누지 않나: 단마다 커밋하면 25→22 에서 25 단(칸 지우기)이 커밋된 뒤 24 단이 거절해 판 24 에 선다 - 「거절하면 아무것도
+// 안 바꾼다」가 거짓이 되고, 미리 재 두어도 재기와 지우기 사이의 실패(DROP 이 종속 객체에 걸린다 등)는 못 막는다.
+// ★ 판올림 전 백업을 뜨지 않는다. 지우는 것이 인덱스 · 빈 새 표 · 모두 NULL 인 새 칸뿐이라 잃을 것이 없고, 다시 올리면(판올림) 같은
+// 것을 다시 만든다.
 func (s *Store) migrateDown(ctx context.Context, sess *migrateSession, from int, run migrateRun) error {
 	steps, err := DownSteps(from, run.target, run.steps)
 	if err != nil {
@@ -1151,82 +1147,178 @@ func (s *Store) migrateDown(ctx context.Context, sess *migrateSession, from int,
 			"path", s.path, "db_version", from, "target", run.target, "error", err.Error())
 		return fmt.Errorf("스키마 거절: %w", err)
 	}
-	s.log.Info("내림 시작(인덱스와 빈 새 표만 지운다)", "path", s.path, "from", from, "to", run.target)
+	s.log.Info("내림 시작(인덱스 · 빈 새 표 · 모두 NULL 인 새 칸만 지운다, 한 트랜잭션)", "path", s.path, "from", from, "to", run.target)
+	if err := s.sessionTx(ctx, sess, fmt.Sprintf("%d→%d 내림", from, run.target), func(ctx context.Context, tx *txConn) error {
+		return downBody(ctx, tx, from, steps)
+	}); err != nil {
+		return err
+	}
 	for _, m := range steps {
-		if err := s.sessionTx(ctx, sess, fmt.Sprintf("증분 %d 내림(%s)", m.To, m.Name), func(ctx context.Context, tx *txConn) error {
-			return downBody(ctx, tx, m)
-		}); err != nil {
-			return err
-		}
 		s.log.Info("증분 내림 완료", "path", s.path, "version", m.To-1, "reason", m.Name)
 	}
 	return nil
 }
 
-// downBody 는 내림 트랜잭션 안의 일이다: 판을 다시 재고 → (소유 역할로) 그 증분이 더한 인덱스를 거꾸로 지우거나, 새 표를 잠그고
-// 모두 비었는지 잰 뒤 거꾸로 지우고 → 판 행을 지운다.
+// downStep 은 내릴 증분 하나와 그 증분이 더한 것이다.
+type downStep struct {
+	m   Migration
+	add pg.Addition
+}
+
+// downBody 는 내림 트랜잭션 안의 일이다: 판을 다시 재고 → (소유 역할로) 지울 표 · 칸이 걸린 표를 이름 순서로 한 번에 잠그고 → 단
+// 전부를 위 판부터 재고(downRefusal) → 하나라도 거절이면 아무것도 안 바꾸고 단마다 사유를 대고 거절하고 → 아니면 단마다 위 판부터
+// 그 증분이 더한 것을 거꾸로 지우고 판 행을 지운다.
 //
-// ★ 새 표의 빈 검사는 ACCESS EXCLUSIVE 잠금 뒤다. 실행기 세션이 전역 잠금을 쥐어 업무 쓰기는 이미 서 있지만(applyStep 의 ★), 그
-// 잠금을 안 거치는 쓰기(옛 바이너리 · 손 SQL)가 끼어도 재고 지우는 사이에 행이 들어오지 못한다. 행이 하나라도 있으면 아무것도 안
-// 바꾸고 표마다 행 수를 대고 거절한다 - 추가 전용 개정을 지우는 내림은 없다. CASCADE 로 지우지 않는다: 그 표를 가리키는 다른
-// 것이 생겼다면 DROP 이 실패해 되감기는 편이 옳다.
-func downBody(ctx context.Context, tx *txConn, m Migration) error {
+// ★ 재기는 ACCESS EXCLUSIVE 잠금 뒤다. 실행기 세션이 전역 잠금을 쥐어 업무 쓰기는 이미 서 있지만(applyStep 의 ★), 그 잠금을 안
+// 거치는 쓰기(옛 바이너리 · 손 SQL)가 끼어도 재고 지우는 사이에 행 · 값이 들어오지 못한다. 잠그는 순서는 표 이름 순서 하나다.
+// ★ CASCADE 로 지우지 않는다: 새 표를 가리키는 다른 것이 생겼다면 DROP 이 실패해 되감기는 편이 옳다. 칸은 DROP COLUMN 이 그 칸의
+// 색인 · 표 제약을 말없이 함께 지우므로, 증분이 만들지 않은 것이 칸에 걸려 있으면 지우기 전에 거절한다(addedColumnDependents).
+func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) error {
 	_, v, _, err := readMigrationState(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if v != m.To {
-		return fmt.Errorf("이 증분은 판 %d 에서 내리는데 DB 가 %d판이다 - 판을 잰 뒤에 다른 실행기가 바꿨다. 다시 돌려라", m.To, v)
+	if v != from {
+		return fmt.Errorf("이 내림은 판 %d 에서 내리는데 DB 가 %d판이다 - 판을 잰 뒤에 다른 실행기가 바꿨다. 다시 돌려라", from, v)
 	}
 	if role := tx.dialect().stepRole(); role != "" {
 		if _, err := tx.ExecContext(ctx, role); err != nil {
 			return fmt.Errorf("소유 역할로 바꾸지 못했다: %w", err)
 		}
 	}
-	names, tables, ok := downShape(m)
-	if !ok {
-		return fmt.Errorf("증분 %d(%s)는 내릴 수 있는 꼴이 아니다", m.To, m.Name)
+	plan := make([]downStep, 0, len(steps))
+	var locks []string
+	for _, m := range steps {
+		add, ok := downShape(m)
+		if !ok {
+			return fmt.Errorf("증분 %d(%s)는 내릴 수 있는 꼴이 아니다", m.To, m.Name)
+		}
+		plan = append(plan, downStep{m: m, add: add})
+		locks = append(locks, add.Tables...)
+		for _, c := range add.Columns {
+			locks = append(locks, c.Table)
+		}
 	}
-	if len(tables) > 0 {
-		if err := dropEmptyTables(ctx, tx, m, tables); err != nil {
+	slices.Sort(locks)
+	if locks = slices.Compact(locks); len(locks) > 0 {
+		if _, err := tx.ExecContext(ctx, "LOCK TABLE "+strings.Join(locks, ", ")+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+			return fmt.Errorf("내릴 표(%s)를 잠그지 못했다: %w", strings.Join(locks, ", "), err)
+		}
+	}
+	var refused []string
+	for _, d := range plan {
+		why, err := downRefusal(ctx, tx, d)
+		if err != nil {
 			return err
 		}
-	} else {
-		for i := len(names) - 1; i >= 0; i-- {
-			if _, err := tx.ExecContext(ctx, "DROP INDEX "+names[i]); err != nil {
-				return fmt.Errorf("인덱스 %s 를 지우지 못했다: %w", names[i], err)
-			}
+		if why != "" {
+			refused = append(refused, why)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM schema_version WHERE version = ?`, m.To); err != nil {
-		return fmt.Errorf("판 기록을 지우지 못했다: %w", err)
+	if len(refused) > 0 {
+		return fmt.Errorf("%s - 아무것도 바꾸지 않았다. 이 판에 머물거나, 판올림 전 사본으로 `fd migrate --rollback`(그 사본 뒤에 쓴 기록을 "+
+			"잃는다)", strings.Join(refused, "; "))
+	}
+	for _, d := range plan {
+		if err := dropAddition(ctx, tx, d); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM schema_version WHERE version = ?`, d.m.To); err != nil {
+			return fmt.Errorf("판 %d 기록을 지우지 못했다: %w", d.m.To, err)
+		}
 	}
 	return nil
 }
 
-// dropEmptyTables 는 증분 m 이 만든 새 표 tables 를 잠그고, 모두 비었으면 거꾸로 지운다. 하나라도 행이 있으면 아무것도 안 지우고
-// 표마다 행 수를 대고 거절한다(downBody 의 ★).
-func dropEmptyTables(ctx context.Context, tx *txConn, m Migration, tables []string) error {
-	if _, err := tx.ExecContext(ctx, "LOCK TABLE "+strings.Join(tables, ", ")+" IN ACCESS EXCLUSIVE MODE"); err != nil {
-		return fmt.Errorf("증분 %d 의 표를 잠그지 못했다: %w", m.To, err)
-	}
+// downRefusal 은 잠근 뒤 증분 하나를 내리면 무엇을 잃는가다. 빈 글이면 잃을 것이 없다. 새 표 갈래는 행이 있는 표, 새 칸 갈래는
+// 값이 있는 칸과 그 증분이 만들지 않은 채 칸에 걸린 것을 댄다. 인덱스만 더한 증분은 늘 빈 글이다.
+func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 	var busy []string
-	for _, t := range tables {
+	for _, t := range d.add.Tables {
 		var n int64
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+t).Scan(&n); err != nil {
-			return fmt.Errorf("표 %s 의 행을 세지 못했다: %w", t, err)
+			return "", fmt.Errorf("표 %s 의 행을 세지 못했다: %w", t, err)
 		}
 		if n > 0 {
 			busy = append(busy, fmt.Sprintf("%s %d행", t, n))
 		}
 	}
 	if len(busy) > 0 {
-		return fmt.Errorf("증분 %d(%s)의 표에 행이 있다(%s) - 내리면 추가 전용 개정을 잃는다. 아무것도 바꾸지 않았다. 이 판에 머물거나, "+
-			"판올림 전 사본으로 `fd migrate --rollback`(그 사본 뒤에 쓴 기록을 잃는다)", m.To, m.Name, strings.Join(busy, " · "))
+		return fmt.Sprintf("증분 %d(%s)의 표에 행이 있다(%s) - 내리면 추가 전용 개정을 잃는다", d.m.To, d.m.Name, strings.Join(busy, " · ")), nil
 	}
-	for i := len(tables) - 1; i >= 0; i-- {
-		if _, err := tx.ExecContext(ctx, "DROP TABLE "+tables[i]); err != nil {
-			return fmt.Errorf("표 %s 를 지우지 못했다: %w", tables[i], err)
+	var filled, foreign []string
+	for _, c := range d.add.Columns {
+		var n int64
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+c.Table+" WHERE "+c.Col.Name+" IS NOT NULL").Scan(&n); err != nil {
+			return "", fmt.Errorf("칸 %s.%s 의 값을 세지 못했다: %w", c.Table, c.Col.Name, err)
+		}
+		if n > 0 {
+			filled = append(filled, fmt.Sprintf("%s.%s %d행", c.Table, c.Col.Name, n))
+		}
+		deps, err := addedColumnDependents(ctx, tx, c, d.add.Indexes)
+		if err != nil {
+			return "", err
+		}
+		foreign = append(foreign, deps...)
+	}
+	var why []string
+	if len(filled) > 0 {
+		why = append(why, fmt.Sprintf("증분 %d(%s)의 칸에 값이 있다(%s) - 내리면 그 값을 잃는다", d.m.To, d.m.Name, strings.Join(filled, " · ")))
+	}
+	if len(foreign) > 0 {
+		why = append(why, fmt.Sprintf("증분 %d(%s)의 칸에 그 증분이 만들지 않은 것이 걸려 있다(%s) - 칸을 지우면 Postgres 가 그것을 말없이 "+
+			"함께 지운다. 그것을 먼저 치워라", d.m.To, d.m.Name, strings.Join(foreign, " · ")))
+	}
+	return strings.Join(why, "; "), nil
+}
+
+// addedColumnDependents 는 더한 칸 c 에 걸린 것(pg_depend 가 그 칸을 가리키는 객체) 가운데 증분이 만들지 않은 것의 설명이다. 증분이
+// 만든 것은 그 칸의 CHECK 제약(c.Check)과 그 증분의 부분 색인(indexes)뿐이다.
+//
+// ★ 왜 재나: `ALTER TABLE … DROP COLUMN` 은 CASCADE 없이도 그 칸을 쓰는 색인 · 표 제약을 말없이 함께 지운다(뷰처럼 표 밖의 것만
+// 거절한다). 누가 그 칸에 색인 · 제약을 더했다면 내림이 그것을 잃는다 - 내림은 잃는 것이 없을 때만 선다.
+func addedColumnDependents(ctx context.Context, tx *txConn, c pg.AddedColumn, indexes []string) ([]string, error) {
+	var out []string
+	err := eachRow(ctx, tx, `
+		SELECT pg_describe_object(d.classid, d.objid, d.objsubid),
+		  COALESCE((SELECT k.conname::text FROM pg_constraint k WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid), ''),
+		  COALESCE((SELECT i.relname::text FROM pg_class i WHERE d.classid = 'pg_class'::regclass AND i.oid = d.objid AND i.relkind = 'i'), '')
+		FROM pg_depend d
+		JOIN pg_class t ON t.oid = d.refobjid
+		JOIN pg_namespace n ON n.oid = t.relnamespace
+		JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+		WHERE d.refclassid = 'pg_class'::regclass AND n.nspname = 'public' AND t.relname = ? AND a.attname = ?
+		ORDER BY 1`, []any{c.Table, c.Col.Name}, c.Table+"."+c.Col.Name+" 에 걸린 것", func(r *rowSet) error {
+		var desc, con, idx string
+		if err := r.Scan(&desc, &con, &idx); err != nil {
+			return err
+		}
+		if (con != "" && con == c.Check) || (idx != "" && slices.Contains(indexes, idx)) {
+			return nil
+		}
+		out = append(out, desc)
+		return nil
+	})
+	return out, err
+}
+
+// dropAddition 은 잰 뒤 증분 하나가 더한 것을 거꾸로 지운다: 새 표 갈래는 표를, 그 밖은 색인을 거꾸로 지우고 새 칸 갈래는 그 뒤에
+// 칸을 거꾸로 지운다(칸의 CHECK 제약은 칸과 함께 간다).
+func dropAddition(ctx context.Context, tx *txConn, d downStep) error {
+	for i := len(d.add.Tables) - 1; i >= 0; i-- {
+		if _, err := tx.ExecContext(ctx, "DROP TABLE "+d.add.Tables[i]); err != nil {
+			return fmt.Errorf("표 %s 를 지우지 못했다: %w", d.add.Tables[i], err)
+		}
+	}
+	for i := len(d.add.Indexes) - 1; i >= 0; i-- {
+		if _, err := tx.ExecContext(ctx, "DROP INDEX "+d.add.Indexes[i]); err != nil {
+			return fmt.Errorf("인덱스 %s 를 지우지 못했다: %w", d.add.Indexes[i], err)
+		}
+	}
+	for i := len(d.add.Columns) - 1; i >= 0; i-- {
+		c := d.add.Columns[i]
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE "+c.Table+" DROP COLUMN "+c.Col.Name); err != nil {
+			return fmt.Errorf("칸 %s.%s 를 지우지 못했다: %w", c.Table, c.Col.Name, err)
 		}
 	}
 	return nil

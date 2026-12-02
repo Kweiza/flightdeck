@@ -24,11 +24,12 @@ import (
 
 // 이관 판(ImportVersion)은 SQLite 가 멈춘 판(22)이고 import 대상 판이다(빈 Postgres 원장은 `fd migrate --to 22` 까지 깔고 옮긴다).
 // 이 바이너리의 판(store.SchemaVersion)은 그 위로 Postgres 에만 오른 증분을 더 갖는데, 그것들은 **옮길 것을 안 바꾸는** 증분이어야
-// 한다: 인덱스만 더하거나(IndexOnly) 이관 밖 새 표만 더하거나(NewTablesOnly - 그 표는 PGOnlyTables 이고 대조는 비었는지만 잰다).
-// 그래야 옮긴 뒤 fd migrate 로 오른 원장도 옮길 것(Tables)이 같아 README 업그레이드 덩이 7 의 재대조가 그 원장을 사본과 맞댄다
-// (ImportCeiling). 기존 표 · 칸을 바꾸는 증분을 그 위에 얹으면 여기서 선다 - 그때는 이관 카탈로그 · 판 범위 · SQLite 원본 고정본 ·
-// README 7 의 재대조 순서를 함께 고친다.
-func TestSchemaVersionAboveImportIsIndexOrNewTables(t *testing.T) {
+// 한다(AdditionOf): 인덱스만 더하거나(IndexOnly), 이관 밖 새 표만 더하거나(NewTablesOnly - 그 표는 PGOnlyTables 이고 대조는 비었는지만
+// 잰다), 기존 표에 NULL 칸만 더하거나(NewColumnsOnly - 그 칸은 PGOnlyColumns 이고 대조는 모양 그대로 모두 NULL 인지만 잰다). 그래야
+// 옮긴 뒤 fd migrate 로 오른 원장도 옮길 것(Tables)이 같아 README 업그레이드 덩이 7 의 재대조가 그 원장을 사본과 맞댄다
+// (ImportCeiling). 기존 표 · 칸 · 행을 바꾸는 증분을 그 위에 얹으면 여기서 선다 - 그때는 이관 카탈로그 · 판 범위 · SQLite 원본
+// 고정본 · README 7 의 재대조 순서를 함께 고친다.
+func TestSchemaVersionAboveImportIsAdditive(t *testing.T) {
 	if pg.ImportVersion != 22 {
 		t.Fatalf("이관 판 pg.ImportVersion 이 %d 다 - SQLite 판은 22 에서 멈췄다(원본 고정본 storetest.SQLiteV22)", pg.ImportVersion)
 	}
@@ -39,26 +40,24 @@ func TestSchemaVersionAboveImportIsIndexOrNewTables(t *testing.T) {
 		if st.To <= pg.ImportVersion {
 			continue
 		}
-		_, index := pg.IndexOnly(st.SQL)
-		_, fresh := pg.NewTablesOnly(st.SQL)
-		if !index && !fresh {
-			t.Errorf("이관 판 %d 위의 증분 %d(%s)이 인덱스만 · 새 표만 더한 것이 아니다 - 옮긴 원장이 이 판에서 사본과 모양이 달라진다",
-				pg.ImportVersion, st.To, st.Name)
+		if _, ok := pg.AdditionOf(st); !ok {
+			t.Errorf("이관 판 %d 위의 증분 %d(%s)이 인덱스만 · 새 표만 · NULL 칸만 더한 것이 아니다 - 옮긴 원장이 이 판에서 사본과 모양이 "+
+				"달라진다", pg.ImportVersion, st.To, st.Name)
 		}
 	}
 	if got := pg.ImportCeiling(); got != store.SchemaVersion {
-		t.Fatalf("ImportCeiling = %d(store.SchemaVersion %d) - 이관 판 위의 증분이 빈칸 없이 인덱스만 · 새 표만이어야 한다", got, store.SchemaVersion)
+		t.Fatalf("ImportCeiling = %d(store.SchemaVersion %d) - 이관 판 위의 증분이 빈칸 없이 더하기만 한 것이어야 한다", got, store.SchemaVersion)
 	}
 }
 
-// 이관 밖 표 목록(PGOnlyTables)은 이관 판 위의 증분이 만든 표와 같다: 그 증분마다 NewTablesOnly 가 읽은 표 이름이 그 판을 Since 로
+// 이관 밖 표 목록(PGOnlyTables)은 이관 판 위의 증분이 만든 표와 같다: 그 증분마다 AdditionOf 가 읽은 새 표 이름이 그 판을 Since 로
 // 가진 목록과 같은 순서로 같다(이관 판 아래의 새 표 증분 - 021 의 password_reset 같은 - 은 SQLite 에도 있어 옮기는 표다). 목록에 표를 빠뜨리면 이관 대상의 빈 검사 · 대조가 그 표를 못 보고, 판을 틀리게 적으면 낮은 판 대상에 없는
 // 표를 찾는다.
 func TestPGOnlyTablesAreTheNewTableSteps(t *testing.T) {
 	var fromSteps, fromCatalog []string
 	for _, st := range pg.Steps {
-		if names, ok := pg.NewTablesOnly(st.SQL); ok && st.To > pg.ImportVersion {
-			for _, n := range names {
+		if add, ok := pg.AdditionOf(st); ok {
+			for _, n := range add.Tables {
 				fromSteps = append(fromSteps, fmt.Sprintf("%s@%d", n, st.To))
 			}
 		}
@@ -80,10 +79,186 @@ func TestPGOnlyTablesAreTheNewTableSteps(t *testing.T) {
 	for _, c := range []struct {
 		v    int
 		want int
-	}{{pg.ImportVersion, 0}, {23, 0}, {24, 2}} {
+	}{{pg.ImportVersion, 0}, {23, 0}, {24, 2}, {25, 2}} {
 		if got := len(pg.PGOnlyAt(c.v)); got != c.want {
 			t.Errorf("PGOnlyAt(%d) 가 %d 개다(기대 %d)", c.v, got, c.want)
 		}
+	}
+}
+
+// 더한 칸 목록(PGOnlyColumns)은 이관 판 위의 증분이 더한 칸과 같다: 그 증분마다 AdditionOf 가 읽은 표 · 칸 · 종류 · CHECK 이름 · 판이
+// 목록과 같은 순서로 같다. 목록에 칸을 빠뜨리면 이관 대상의 깨끗함 검사 · 대조 · 칸 관문이 그 칸을 못 보고, 판을 틀리게 적으면 낮은
+// 판 대상에 없는 칸을 찾는다. 칸 관문의 표(TableOf)는 더한 칸을 뒤에 잇고, 옮기는 카탈로그(Tables · PGOnlyTables)는 그것을 안 싣는다.
+func TestPGOnlyColumnsAreTheNewColumnSteps(t *testing.T) {
+	label := func(c pg.AddedColumn) string {
+		return fmt.Sprintf("%s.%s %s %s@%d", c.Table, c.Col.Name, c.Col.Kind, c.Check, c.Since)
+	}
+	var fromSteps, fromCatalog []string
+	for _, st := range pg.Steps {
+		if add, ok := pg.AdditionOf(st); ok {
+			for _, c := range add.Columns {
+				fromSteps = append(fromSteps, label(c))
+			}
+		}
+	}
+	for _, c := range pg.PGOnlyColumns() {
+		fromCatalog = append(fromCatalog, label(c))
+		if c.Col.NotNull || c.Col.Key || c.Col.Identity || c.Col.Rowid {
+			t.Errorf("더한 칸 %s.%s 의 표시가 NULL 칸이 아니다: %+v", c.Table, c.Col.Name, c.Col)
+		}
+		if (c.Check == "") != (c.CheckDef == "") {
+			t.Errorf("더한 칸 %s.%s 의 제약 이름 %q 과 꼴 %q 이 짝이 아니다", c.Table, c.Col.Name, c.Check, c.CheckDef)
+		}
+	}
+	want := []string{
+		"item.subproject_pin text item_subproject_pin_name@25",
+		"project_subproject_revision.pinned_open bigint project_subproject_revision_pinned_open@25",
+		"project_subproject_revision.pinned_closed bigint project_subproject_revision_pinned_closed@25",
+	}
+	if !slices.Equal(fromSteps, fromCatalog) || !slices.Equal(fromCatalog, want) {
+		t.Fatalf("증분이 더한 칸 %v 와 PGOnlyColumns %v 가 다르거나 기대 %v 가 아니다", fromSteps, fromCatalog, want)
+	}
+	for _, c := range []struct{ v, want int }{{pg.ImportVersion, 0}, {24, 0}, {25, 3}} {
+		if got := len(pg.PGOnlyColumnsAt(c.v)); got != c.want {
+			t.Errorf("PGOnlyColumnsAt(%d) 가 %d 개다(기대 %d)", c.v, got, c.want)
+		}
+	}
+	for _, c := range pg.PGOnlyColumns() {
+		tb, ok := pg.TableOf(c.Table)
+		if !ok || tb.Col(c.Col.Name) == nil || tb.Col(c.Col.Name).Kind != c.Col.Kind {
+			t.Errorf("TableOf(%s) 가 더한 칸 %s 를 안 싣는다: %v", c.Table, c.Col.Name, ok)
+		}
+		for _, list := range [][]pg.Table{pg.Tables(), pg.PGOnlyTables()} {
+			for _, base := range list {
+				if base.Name == c.Table && base.Col(c.Col.Name) != nil {
+					t.Errorf("옮기는 카탈로그의 %s 에 더한 칸 %s 가 실렸다 - 옮기기 · 행 대조가 SQLite 에 없는 칸을 찾는다", c.Table, c.Col.Name)
+				}
+			}
+		}
+	}
+	// TableOf 는 카탈로그를 고치지 않는다(두 번 불러도 같고, 옮기는 표의 칸 수가 그대로다).
+	before := len(pg.Tables()[slices.IndexFunc(pg.Tables(), func(t pg.Table) bool { return t.Name == "item" })].Cols)
+	a, _ := pg.TableOf("item")
+	b, _ := pg.TableOf("item")
+	after := len(pg.Tables()[slices.IndexFunc(pg.Tables(), func(t pg.Table) bool { return t.Name == "item" })].Cols)
+	if len(a.Cols) != before+1 || len(b.Cols) != before+1 || after != before || a.Cols[len(a.Cols)-1].Name != "subproject_pin" {
+		t.Fatalf("TableOf(item) 칸 %d · %d, 옮기는 item 칸 %d → %d - 더한 칸 하나만 뒤에 이어야 한다", len(a.Cols), len(b.Cols), before, after)
+	}
+}
+
+// 「NULL 칸만 더한 증분」 판정(NewColumnsOnly)은 닫힌 문장 꼴만 받는다: 기존 표에 기본값 없는 NULL 칸(text · bigint, `<c> IS NULL OR`
+// 로 시작하는 이름 붙은 CHECK 하나까지)과 그 칸 위의 `WHERE <c> IS NOT NULL` 부분 색인. 행을 바꾸거나(DEFAULT · NOT NULL · GENERATED),
+// 다른 행에 매이거나(REFERENCES), 내림이 남의 칸을 지우게 되거나(IF NOT EXISTS · 이미 있는 칸), 모르는 표 · 그 판에 없는 이관 밖 표 ·
+// 섞인 문장 · 「NULL 이면 통과」가 글자로 안 서는 CHECK 는 「NULL 칸만」이 아니다. 이관 판 아래 증분은 받지 않는다.
+func TestNewColumnsOnly(t *testing.T) {
+	const pin = "ALTER TABLE item ADD COLUMN zz text CONSTRAINT item_zz CHECK (zz IS NULL OR zz ~ '^[a-z]+$');\n"
+	const num = "ALTER TABLE item ADD COLUMN yy bigint CONSTRAINT item_yy CHECK (yy IS NULL OR yy >= 0);\n"
+	const idx = "CREATE INDEX item_by_zz ON item(project, zz) WHERE zz IS NOT NULL;\n"
+	type col = string // 「표.칸 종류 제약」
+	for _, c := range []struct {
+		name string
+		sql  string
+		to   int
+		cols []col
+		idx  []string
+	}{
+		{"글 칸", "-- 머리말\n\n" + pin, 26, []col{"item.zz text item_zz"}, nil},
+		{"수 칸", num, 26, []col{"item.yy bigint item_yy"}, nil},
+		{"제약 없는 칸", "ALTER TABLE item ADD COLUMN zz text;", 26, []col{"item.zz text "}, nil},
+		{"칸 · 색인 · 칸", pin + idx + num, 26, []col{"item.zz text item_zz", "item.yy bigint item_yy"}, []string{"item_by_zz"}},
+		{"줄 바꾼 문장", "ALTER TABLE item\n  ADD COLUMN zz text\n  CONSTRAINT item_zz CHECK (zz IS NULL OR zz ~ 'a;b');", 26,
+			[]col{"item.zz text item_zz"}, nil},
+		{"그 판에 있는 이관 밖 표", "ALTER TABLE project_subproject ADD COLUMN zz text;", 25, []col{"project_subproject.zz text "}, nil},
+		{"증분 025", stepAt(t, 25).SQL, 25, []col{"item.subproject_pin text item_subproject_pin_name",
+			"project_subproject_revision.pinned_open bigint project_subproject_revision_pinned_open",
+			"project_subproject_revision.pinned_closed bigint project_subproject_revision_pinned_closed"},
+			[]string{"item_by_subproject_pin"}},
+
+		{"이관 판 아래", pin, pg.ImportVersion, nil, nil},
+		{"빈 증분", "-- 주석만\n", 26, nil, nil},
+		{"색인만", idx, 26, nil, nil},
+		{"색인이 칸보다 앞", idx + pin, 26, nil, nil},
+		{"DEFAULT", "ALTER TABLE item ADD COLUMN zz text DEFAULT 'a';", 26, nil, nil},
+		{"NOT NULL", "ALTER TABLE item ADD COLUMN zz text NOT NULL;", 26, nil, nil},
+		{"REFERENCES", "ALTER TABLE item ADD COLUMN zz text REFERENCES account(id);", 26, nil, nil},
+		{"GENERATED", "ALTER TABLE item ADD COLUMN zz text GENERATED ALWAYS AS (title) STORED;", 26, nil, nil},
+		{"IF NOT EXISTS", "ALTER TABLE item ADD COLUMN IF NOT EXISTS zz text;", 26, nil, nil},
+		{"소문자 if not exists", "ALTER TABLE item ADD COLUMN if not exists zz text;", 26, nil, nil},
+		{"한 문장에 ADD 둘", "ALTER TABLE item ADD COLUMN zz text, ADD COLUMN yy text;", 26, nil, nil},
+		{"CHECK 뒤 ADD", "ALTER TABLE item ADD COLUMN zz text CONSTRAINT item_zz CHECK (zz IS NULL OR zz ~ 'a'), ADD COLUMN yy text;", 26, nil, nil},
+		{"이름 없는 CHECK", "ALTER TABLE item ADD COLUMN zz text CHECK (zz IS NULL OR zz ~ 'a');", 26, nil, nil},
+		{"NULL 머리 없는 CHECK", "ALTER TABLE item ADD COLUMN zz text CONSTRAINT item_zz CHECK (zz ~ 'a');", 26, nil, nil},
+		{"다른 칸의 CHECK", "ALTER TABLE item ADD COLUMN zz text CONSTRAINT item_zz CHECK (title IS NULL OR zz ~ 'a');", 26, nil, nil},
+		{"OR 가 더 붙은 CHECK", "ALTER TABLE item ADD COLUMN zz text CONSTRAINT item_zz CHECK (zz IS NULL OR zz ~ 'a' OR true);", 26, nil, nil},
+		{"글 칸에 수 CHECK", "ALTER TABLE item ADD COLUMN zz text CONSTRAINT item_zz CHECK (zz IS NULL OR zz >= 0);", 26, nil, nil},
+		{"수 칸에 글 CHECK", "ALTER TABLE item ADD COLUMN yy bigint CONSTRAINT item_yy CHECK (yy IS NULL OR yy ~ 'a');", 26, nil, nil},
+		{"다른 형", "ALTER TABLE item ADD COLUMN zz jsonb;", 26, nil, nil},
+		{"모르는 표", "ALTER TABLE nope ADD COLUMN zz text;", 26, nil, nil},
+		{"그 판에 없는 이관 밖 표", "ALTER TABLE project_subproject ADD COLUMN zz text;", 24, nil, nil},
+		{"옮기는 칸", "ALTER TABLE item ADD COLUMN title text;", 26, nil, nil},
+		{"앞 판에 더한 칸", "ALTER TABLE item ADD COLUMN subproject_pin text;", 26, nil, nil},
+		{"같은 칸 두 번", pin + pin, 26, nil, nil},
+		{"UNIQUE 색인", pin + "CREATE UNIQUE INDEX item_by_zz ON item(project, zz) WHERE zz IS NOT NULL;", 26, nil, nil},
+		{"조건 없는 색인", pin + "CREATE INDEX item_by_zz ON item(project, zz);", 26, nil, nil},
+		{"더하지 않은 칸 조건", pin + "CREATE INDEX item_by_zz ON item(project, zz) WHERE title IS NOT NULL;", 26, nil, nil},
+		{"다른 표 색인", pin + "CREATE INDEX event_by_zz ON event(project) WHERE zz IS NOT NULL;", 26, nil, nil},
+		{"모르는 칸 색인", pin + "CREATE INDEX item_by_zz ON item(nope, zz) WHERE zz IS NOT NULL;", 26, nil, nil},
+		{"같은 색인 두 번", pin + idx + idx, 26, nil, nil},
+		{"섞인 문장", pin + "CREATE TABLE a (x text);", 26, nil, nil},
+		{"따옴표 이름", `ALTER TABLE item ADD COLUMN "Zz" text;`, 26, nil, nil},
+	} {
+		cols, idx, ok := pg.NewColumnsOnly(c.sql, c.to)
+		var got []col
+		for _, a := range cols {
+			got = append(got, fmt.Sprintf("%s.%s %s %s", a.Table, a.Col.Name, a.Col.Kind, a.Check))
+			if a.Since != c.to {
+				t.Errorf("%s: 칸 %s 의 판 %d(기대 %d)", c.name, a.Col.Name, a.Since, c.to)
+			}
+		}
+		if wantOK := c.cols != nil; ok != wantOK || !slices.Equal(got, c.cols) || !slices.Equal(idx, c.idx) {
+			t.Errorf("%s: NewColumnsOnly = %v %v, %v(기대 %v %v, %v)", c.name, got, idx, ok, c.cols, c.idx, wantOK)
+		}
+	}
+}
+
+// stepAt 은 판 to 로 오르는 증분이다.
+func stepAt(t *testing.T, to int) pg.Step {
+	t.Helper()
+	for _, st := range pg.Steps {
+		if st.To == to {
+			return st
+		}
+	}
+	t.Fatalf("판 %d 로 오르는 증분이 없다", to)
+	return pg.Step{}
+}
+
+// 갈래 판정(AdditionOf)은 셋 가운데 하나만 채운다: 인덱스만은 어느 판이든, 새 표 · NULL 칸은 이관 판 위만. 지금 증분 목록에서 더하기만
+// 한 증분과 그 갈래는 019 · 023(인덱스) · 024(새 표) · 025(칸과 부분 색인)이고 그것뿐이다.
+func TestAdditionOfPicksOneBranch(t *testing.T) {
+	var got []string
+	for _, st := range pg.Steps {
+		add, ok := pg.AdditionOf(st)
+		if !ok {
+			continue
+		}
+		branch := "인덱스"
+		switch {
+		case len(add.Tables) > 0 && len(add.Columns) == 0:
+			branch = "표"
+		case len(add.Columns) > 0 && len(add.Tables) == 0:
+			branch = "칸"
+		case len(add.Tables) > 0 || len(add.Indexes) == 0:
+			t.Errorf("증분 %d 의 갈래가 섞였다: %+v", st.To, add)
+		}
+		got = append(got, fmt.Sprintf("%d %s %d", st.To, branch, len(add.Indexes)))
+	}
+	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1"}; !slices.Equal(got, want) {
+		t.Fatalf("더하기만 한 증분 %v(기대 %v)", got, want)
+	}
+	low := pg.Step{To: 21, SQL: "CREATE TABLE n21 (x text);"}
+	if _, ok := pg.AdditionOf(low); ok {
+		t.Fatal("이관 판 아래의 새 표 증분을 받았다 - 그 표는 옮기는 표다")
 	}
 }
 
@@ -102,7 +277,7 @@ func TestNewTablesOnly(t *testing.T) {
 		{"표 하나", "-- 머리말\n\n" + tbl, []string{"a"}},
 		{"표 · 인덱스 · 트리거 · 권한", tbl + "CREATE UNIQUE INDEX a_by_x ON a(x) WHERE x <> '';\n" + trig + grant, []string{"a"}},
 		{"표 둘 · 권한 하나", tbl + "CREATE TABLE b (y text);\n" + "GRANT SELECT, INSERT, UPDATE, DELETE ON a, b TO " + pg.AppRole + ";", []string{"a", "b"}},
-		{"증분 024", pg.Steps[len(pg.Steps)-1].SQL, []string{"project_subproject", "project_subproject_revision"}},
+		{"증분 024", stepAt(t, 24).SQL, []string{"project_subproject", "project_subproject_revision"}},
 		{"표 없음", "-- 주석만\n", nil},
 		{"인덱스만", "CREATE INDEX a_by_x ON a(x);", nil},
 		{"기존 표 인덱스", tbl + "CREATE INDEX item_by_x ON item(x);", nil},
@@ -211,8 +386,10 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 		}
 		return k
 	}
-	// 이관 밖 표의 칸도 살아 있는 PG 카탈로그와 같다 - 이관 대상의 빈 검사와 store 의 칸 읽기가 이 카탈로그를 쓴다.
-	for _, tb := range pg.PGOnlyTables() {
+	// 이관 밖 표의 칸도 살아 있는 PG 카탈로그와 같다 - 이관 대상의 빈 검사와 store 의 칸 읽기가 이 카탈로그를 쓴다. PG 쪽은 그 표에
+	// 이관 판 위 증분이 더한 칸까지 맞댄다(TableOf - 칸 관문의 표).
+	for _, base := range pg.PGOnlyTables() {
+		tb, _ := pg.TableOf(base.Name)
 		cols := strs(t, pgdb, `SELECT column_name, data_type, is_nullable FROM information_schema.columns
 			WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position`, tb.Name)
 		if len(cols) != len(tb.Cols) {
@@ -224,6 +401,16 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 			if c[0] != w.Name || kindOf(tb.Name, c[0], c[1]) != w.Kind || (c[2] == "NO") != w.NotNull {
 				t.Errorf("%s.%s: PG (이름 %s 타입 %s nullable %s), 카탈로그 %+v", tb.Name, w.Name, c[0], c[1], c[2], w)
 			}
+		}
+	}
+	// 더한 칸의 CHECK 는 카탈로그가 적은 이름 · 꼴(CheckDef) 그대로 살아 있다 - 이관 대상의 깨끗함 검사가 이 글과 맞대므로, 꼴이
+	// 어긋나면 갓 올린 판 25 대상도 「다른 제약」으로 거절된다. 칸마다 걸린 제약은 그것 하나다.
+	for _, c := range pg.PGOnlyColumns() {
+		got := strs(t, pgdb, `SELECT conname, pg_get_constraintdef(c.oid) FROM pg_constraint c
+			JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+			WHERE c.conrelid = $1::regclass AND a.attname = $2 ORDER BY 1`, c.Table, c.Col.Name)
+		if len(got) != 1 || got[0][0] != c.Check || got[0][1] != c.CheckDef {
+			t.Errorf("더한 칸 %s.%s 의 제약: PG %v, 카탈로그 %s %q", c.Table, c.Col.Name, got, c.Check, c.CheckDef)
 		}
 	}
 	for _, tb := range pg.Tables() {
@@ -261,7 +448,8 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 			}
 		}
 
-		// PG: 생성 칸(지문)을 뺀 칸 전부.
+		// PG: 생성 칸(지문)을 뺀 칸 전부 - 이관 판 위 증분이 더한 NULL 칸까지(TableOf). 그 칸은 SQLite 에 없어 위 맞대기에는 없다.
+		full, _ := pg.TableOf(tb.Name)
 		var pgCols [][]string
 		for _, c := range strs(t, pgdb, `SELECT column_name, data_type, is_nullable, coalesce(identity_generation, ''),
 				coalesce(generation_expression, '') FROM information_schema.columns
@@ -274,12 +462,12 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 			}
 			pgCols = append(pgCols, c)
 		}
-		if len(pgCols) != len(tb.Cols) {
-			t.Errorf("%s 칸 수: PG %d %v, 카탈로그 %d", tb.Name, len(pgCols), pgCols, len(tb.Cols))
+		if len(pgCols) != len(full.Cols) {
+			t.Errorf("%s 칸 수: PG %d %v, 카탈로그 %d", tb.Name, len(pgCols), pgCols, len(full.Cols))
 			continue
 		}
 		for i, c := range pgCols {
-			w := tb.Cols[i]
+			w := full.Cols[i]
 			if c[0] != w.Name || kindOf(tb.Name, c[0], c[1]) != w.Kind || (c[2] == "NO") != w.NotNull || (c[3] == "ALWAYS") != w.Identity {
 				t.Errorf("%s.%s: PG (이름 %s 타입 %s nullable %s identity %s), 카탈로그 %+v", tb.Name, w.Name, c[0], c[1], c[2], c[3], w)
 			}
@@ -905,14 +1093,15 @@ func TestIndexOnly(t *testing.T) {
 	}
 }
 
-// 이관 판 범위는 ImportFloor · ImportCeiling 에서 온다: 이관 판에서 아래로(원본 · 대상), 위로(대상만) 인덱스만 더한 증분을 따라
-// 닿는 판이고 기준선 아래로는 안 간다. 지금 이관 판 22 의 증분이 표를 바꿨으므로 바닥은 이관 판이다 - 그 아래 021 · 020 도 표 ·
-// 칸을 더했고 019 만 인덱스를 더했다. 그 위 023 은 인덱스만(사람 차례 기록의 항목 인덱스), 024 는 이관 밖 새 표만(서브 프로젝트)
-// 더했으므로 대상의 꼭대기는 24 다. 아래쪽은 새 표 증분을 건너지 않는다.
+// 이관 판 범위는 ImportFloor · ImportCeiling 에서 온다: 이관 판에서 아래로(원본 · 대상) 인덱스만 더한 증분을, 위로(대상만) 더하기만
+// 한 증분(AdditionOf)을 따라 닿는 판이고 기준선 아래로는 안 간다. 지금 이관 판 22 의 증분이 표를 바꿨으므로 바닥은 이관 판이다 - 그
+// 아래 021 · 020 도 표 · 칸을 더했고 019 만 인덱스를 더했다. 그 위 023 은 인덱스만(사람 차례 기록의 항목 인덱스), 024 는 이관 밖 새
+// 표만(서브 프로젝트), 025 는 NULL 칸만(항목 고정 · 개정 행 고정 셈) 더했으므로 대상의 꼭대기는 25 다. 아래쪽은 새 표 증분을 건너지
+// 않는다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 24 || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 24 이어야 한다",
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 25 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 25 이어야 한다",
 			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {
@@ -940,6 +1129,10 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 		_, fresh := pg.NewTablesOnly(s.SQL)
 		if want := s.To == 21 || s.To == 24; fresh != want { // 021 은 이관 판 아래라 옮기는 표다(바닥은 그것을 안 건넌다)
 			t.Errorf("증분 %d(%s)의 「새 표만」 판정이 %v 다(기대 %v)", s.To, s.Name, fresh, want)
+		}
+		_, _, cols := pg.NewColumnsOnly(s.SQL, s.To)
+		if want := s.To == 25; cols != want { // 022 는 칸을 더했지만 이관 판(옮기는 칸)이고 채움 · 기본값이 있다
+			t.Errorf("증분 %d(%s)의 「NULL 칸만」 판정이 %v 다(기대 %v)", s.To, s.Name, cols, want)
 		}
 	}
 
@@ -969,23 +1162,36 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 		}
 	}
 
-	// 꼭대기 규칙도 떼어 잰다: 이관 판에서 위로 인덱스만 더한 증분만 따르고, 표를 바꾼 증분 · 빈칸에서 선다. 이관 판 아래 증분은
-	// 보지 않는다.
+	// 꼭대기 규칙도 떼어 잰다: 이관 판에서 위로 더하기만 한 증분만 따르고, 표를 바꾼 증분 · 빈칸에서 선다. 이관 판 아래 증분은
+	// 보지 않는다. 새 표 · NULL 칸 갈래는 이관 판 위의 증분만 받는다(그 아래의 새 표 · 칸은 SQLite 에도 있어 옮기는 것이다).
+	col := func(to int) pg.Step {
+		return pg.Step{To: to, SQL: "ALTER TABLE item ADD COLUMN z" + fmt.Sprint(to) + " text;"}
+	}
+	dflt := func(to int) pg.Step {
+		return pg.Step{To: to, SQL: "ALTER TABLE item ADD COLUMN z" + fmt.Sprint(to) + " text DEFAULT 'a';"}
+	}
+	iv := pg.ImportVersion
 	for _, c := range []struct {
 		name       string
 		steps      []pg.Step
 		base, want int
 	}{
-		{"위 증분 없음", []pg.Step{tbl(19), tbl(20)}, 20, 20},
-		{"인덱스 하나", []pg.Step{tbl(20), idx(21)}, 20, 21},
-		{"인덱스 둘", []pg.Step{tbl(20), idx(21), idx(22)}, 20, 22},
-		{"인덱스 위의 표", []pg.Step{tbl(20), idx(21), tbl(22)}, 20, 21},
-		{"표가 바로 위", []pg.Step{tbl(20), tbl(21), idx(22)}, 20, 20},
-		{"빈칸", []pg.Step{tbl(20), idx(22)}, 20, 20},
-		{"아래 인덱스는 안 본다", []pg.Step{idx(19), tbl(20)}, 20, 20},
-		{"새 표 하나", []pg.Step{tbl(20), fresh(21)}, 20, 21},
-		{"인덱스 위의 새 표", []pg.Step{tbl(20), idx(21), fresh(22)}, 20, 22},
-		{"새 표 위의 표", []pg.Step{tbl(20), fresh(21), tbl(22)}, 20, 21},
+		{"위 증분 없음", []pg.Step{tbl(iv - 1), tbl(iv)}, iv, iv},
+		{"인덱스 하나", []pg.Step{tbl(iv), idx(iv + 1)}, iv, iv + 1},
+		{"인덱스 둘", []pg.Step{tbl(iv), idx(iv + 1), idx(iv + 2)}, iv, iv + 2},
+		{"인덱스 위의 표", []pg.Step{tbl(iv), idx(iv + 1), tbl(iv + 2)}, iv, iv + 1},
+		{"표가 바로 위", []pg.Step{tbl(iv), tbl(iv + 1), idx(iv + 2)}, iv, iv},
+		{"빈칸", []pg.Step{tbl(iv), idx(iv + 2)}, iv, iv},
+		{"아래 인덱스는 안 본다", []pg.Step{idx(iv - 1), tbl(iv)}, iv, iv},
+		{"새 표 하나", []pg.Step{tbl(iv), fresh(iv + 1)}, iv, iv + 1},
+		{"인덱스 위의 새 표", []pg.Step{tbl(iv), idx(iv + 1), fresh(iv + 2)}, iv, iv + 2},
+		{"새 표 위의 표", []pg.Step{tbl(iv), fresh(iv + 1), tbl(iv + 2)}, iv, iv + 1},
+		{"NULL 칸 하나", []pg.Step{tbl(iv), col(iv + 1)}, iv, iv + 1},
+		{"새 표 위의 NULL 칸", []pg.Step{tbl(iv), fresh(iv + 1), col(iv + 2)}, iv, iv + 2},
+		{"기본값 칸에서 선다", []pg.Step{tbl(iv), dflt(iv + 1), idx(iv + 2)}, iv, iv},
+		{"이관 판 아래 인덱스는 따른다", []pg.Step{tbl(iv - 2), idx(iv - 1)}, iv - 2, iv - 1},
+		{"이관 판 아래 새 표는 안 따른다", []pg.Step{tbl(iv - 2), fresh(iv - 1)}, iv - 2, iv - 2},
+		{"이관 판 아래 NULL 칸은 안 따른다", []pg.Step{tbl(iv - 2), col(iv - 1)}, iv - 2, iv - 2},
 	} {
 		if got := pg.CeilingOf(c.steps, c.base); got != c.want {
 			t.Errorf("%s: 꼭대기 %d(기대 %d)", c.name, got, c.want)

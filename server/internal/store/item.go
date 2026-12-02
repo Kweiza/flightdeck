@@ -469,19 +469,22 @@ func (s *Store) DeleteItem(ctx context.Context, project, itemID string) error {
 	return s.Tx(ctx, func(t *Tx) error { return t.DeleteItem(project, itemID) })
 }
 
-const itemCols = `project, id, title, body, paths, labels, state, close_reason, landed_ref, created_at, closed_at, assignee, dispatched_by`
+// itemCols 는 model.Item 이 읽는 item 칸이다. scanItem 이 이 순서로 읽는다. subproject_pin 은 증분 025 의 칸이다(판 25 원장에만
+// 있다 - 서버는 이 바이너리의 판 원장에서만 뜬다).
+const itemCols = `project, id, title, body, paths, labels, state, close_reason, landed_ref, created_at, closed_at, assignee, dispatched_by, ` +
+	`subproject_pin`
 
 func scanItem(sc interface{ Scan(...any) error }) (model.Item, error) {
 	var it model.Item
 	var pathsRaw, labelsRaw, state, created string
-	var closeReason, landed, closed, assignee, dispatched sql.NullString
+	var closeReason, landed, closed, assignee, dispatched, pin sql.NullString
 	if err := sc.Scan(&it.Project, &it.ID, &it.Title, &it.Body, &pathsRaw, &labelsRaw,
-		&state, &closeReason, &landed, &created, &closed, &assignee, &dispatched); err != nil {
+		&state, &closeReason, &landed, &created, &closed, &assignee, &dispatched, &pin); err != nil {
 		return it, err
 	}
 	it.State = model.ItemState(state)
 	it.CloseReason, it.LandedRef = str(closeReason), str(landed)
-	it.Assignee, it.DispatchedBy = str(assignee), str(dispatched)
+	it.Assignee, it.DispatchedBy, it.SubprojectPin = str(assignee), str(dispatched), str(pin)
 	if err := json.Unmarshal([]byte(pathsRaw), &it.Paths); err != nil {
 		return it, fmt.Errorf("항목 paths 해석 실패(id=%q): %w", clip(it.ID, 64), err)
 	}

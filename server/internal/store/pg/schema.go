@@ -8,9 +8,11 @@
 //   - Steps(019_*.sql …): 기준선 위 증분. 소유 역할로 하나씩 돈다. SQLite 원장이 운영 원장인 동안은 SQLite 에 오르는
 //     증분을 같은 판 번호 · 같은 뜻으로 여기에도 싣는다(019 가 그 첫째, 020 이 계정 · 행위자 칸, 021 이 암호 재설정 링크
 //     표, 022 가 항목 담당자 칸이다) - 두 판이 갈리면 store 의 시험이 빨갛다. SQLite 판은 22 에서 멈췄고(이관 판), 그 위
-//     증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘)은 Postgres 에만 오른다.
+//     증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과
+//     정의 지우기의 고정 셈 칸)은 Postgres 에만 오른다.
 //     인덱스만 더한 증분(IndexOnly)은 이관 판 범위(ImportFloor · ImportCeiling)와 기록을 잃지 않는 내림의 바탕이다. 이관 밖의
-//     새 표만 더한 증분(NewTablesOnly)은 판 범위의 위쪽(ImportCeiling)과, 그 표가 비었을 때만의 내림을 받는다.
+//     새 표만 더한 증분(NewTablesOnly)과 기존 표에 NULL 칸만 더한 증분(NewColumnsOnly)은 판 범위의 위쪽(ImportCeiling)과, 그 표가
+//     비었을 때 · 그 칸이 모두 NULL 일 때만의 내림을 받는다. 세 갈래를 고르는 자리는 AdditionOf 하나다.
 //
 // ★ 판(schema_version 행)을 적는 것은 이 SQL 이 아니라 이전 실행기다 — SQLite 의 schema.sql 이 판 행을 안
 // 적고 실행기가 적는 것과 같다.
@@ -70,6 +72,9 @@ var stepEventHumanTurnByItem string
 //go:embed 024_project_subproject.sql
 var stepProjectSubproject string
 
+//go:embed 025_item_subproject_pin.sql
+var stepItemSubprojectPin string
+
 // Step 은 기준선 위 증분 하나다. 이전 실행기(store 의 pgMigrations)와 시험 원판(Latest)이 같은 목록을 싣는다.
 type Step struct {
 	To   int    // 적용 뒤의 판
@@ -85,10 +90,11 @@ var Steps = []Step{
 	{To: 22, Name: "항목 담당자 · 띄운 세션 칸, 사람 차례에는 담당자", SQL: stepItemAssignee},
 	{To: 23, Name: "사람 차례 기록을 항목으로 찾는다", SQL: stepEventHumanTurnByItem},
 	{To: 24, Name: "서브 프로젝트 정의 · 개정 이력", SQL: stepProjectSubproject},
+	{To: 25, Name: "항목 서브 프로젝트 고정 칸", SQL: stepItemSubprojectPin},
 }
 
-// IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. store 의 DownSteps 가
-// 이것으로 내릴 증분을 고른다.
+// IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. 판 범위의 아래쪽
+// (ImportFloor)이 이것만 보고, 위쪽과 store 의 DownSteps 는 AdditionOf 를 거쳐 본다.
 //
 // ★ 이것이 판 범위 규칙의 바탕이다. 인덱스만 더한 증분은 표 · 칸 · 행을 바꾸지 않으므로 (1) 그 아래 판의 원장도 이관 · 대조가
 // 같은 모양으로 받고(ImportFloor), (2) 그 인덱스를 지우고 판 행을 지우면 기록을 잃지 않고 아래 판으로 내린다(store 의
@@ -124,7 +130,7 @@ func IndexOnly(sql string) ([]string, bool) {
 var createIndex = regexp.MustCompile(`(?is)^CREATE\s+INDEX\s+([a-z_][a-z0-9_]*)\s+ON\s+\S`)
 
 // NewTablesOnly 는 증분 SQL 이 이관 밖의 새 표(PGOnlyTables)만 더하는가와, 그렇다면 만든 표의 이름(적힌 순서)이다. 순수 함수다.
-// 판 범위의 위쪽(ImportCeiling)과 store 의 DownSteps 가 이것으로 증분을 가른다.
+// 판 범위의 위쪽(ImportCeiling)과 store 의 DownSteps 가 AdditionOf 를 거쳐 이것으로 증분을 가른다.
 //
 // ★ 왜 위쪽이 이것을 받나: 새 표만 더한 증분은 기존 표 · 칸 · 행을 바꾸지 않는다. SQLite 원본에 없는 표라 옮기지 않고, 그 판의
 // 대상도 옮길 것(Tables)이 같다 - 대상의 새 표가 있고 비었는지만 따로 잰다(store 의 이관 · 대조가 대상의 실제 판으로 고른다).
@@ -188,6 +194,130 @@ var (
 	createAppendOnlyTrigger = regexp.MustCompile(`(?s)^CREATE\s+TRIGGER\s+[a-z_][a-z0-9_]*\s+BEFORE\s+(?:UPDATE|DELETE|TRUNCATE)\s+ON\s+([a-z_][a-z0-9_]*)\s+FOR\s+EACH\s+(?:ROW|STATEMENT)\s+EXECUTE\s+FUNCTION\s+fd_append_only\('[^']*'\)$`)
 	grantRowAccess          = regexp.MustCompile(`(?s)^GRANT\s+SELECT\s*,\s*INSERT\s*,\s*UPDATE\s*,\s*DELETE\s+ON\s+([a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*)\s+TO\s+` + AppRole + `$`)
 )
+
+// NewColumnsOnly 는 판 to 로 오르는 증분 SQL 이 기존 표에 NULL 칸만 더하는가와, 그렇다면 더한 칸(적힌 순서, Since = to)과 그 칸
+// 위에 만든 부분 색인의 이름(적힌 순서)이다. 순수 함수다 - 읽는 것은 SQL 글과 이 패키지의 카탈로그뿐이다. 판 범위의 위쪽
+// (ImportCeiling)과 store 의 DownSteps 가 AdditionOf 를 거쳐 이것으로 증분을 가른다.
+//
+// ★ 왜 위쪽이 이것을 받나: 기본값 없는 NULL 칸은 기존 행을 안 바꾼다(모두 NULL 이다). SQLite 원본에는 그 칸이 없어 옮긴 원장에서는
+// 모두 NULL 이고, 옮길 것(Tables)은 같다 - 이관 · 대조는 대상의 실제 판에 있는 그 칸이 증분이 만든 모양 그대로이고 모두 NULL
+// 인지만 따로 잰다(store 의 pgOnlyPristine, PGOnlyColumnsAt). 내림은 그 칸이 모두 NULL 일 때만 색인 · 칸을 지운다.
+// ★ 받는 문장은 닫힌 목록이다. 문장마다 아래 둘 가운데 하나여야 하고, 하나라도 다르면 「NULL 칸만」이 아니다:
+//   - `ALTER TABLE <t> ADD COLUMN <c> text|bigint [CONSTRAINT <n> CHECK (<c> IS NULL OR <식>)]` - <식> 은 text 면 `<c> ~ '<글>'`,
+//     bigint 면 `<c> >= 0` 하나다. CHECK 가 `<c> IS NULL OR` 로 시작해야 「NULL 행은 늘 통과한다」가 글자로 서고, 그래야 「모두
+//     NULL」이 그 판의 온전한 상태다. DEFAULT · NOT NULL · REFERENCES · GENERATED · IF NOT EXISTS · 한 문장에 둘 이상의 ADD 는
+//     안 받는다(타입 · 제약 자리 뒤에 아무것도 없어야 한다).
+//   - `CREATE INDEX <i> ON <t>(<칸>, …) WHERE <c> IS NOT NULL` - <c> 는 이 SQL 이 앞에서 <t> 에 더한 칸이다. 그 칸이 모두 NULL 이면
+//     비어 있는 색인이다. UNIQUE 는 안 받는다(앞으로의 쓰기를 거절하는 제약이 된다).
+//
+// ★ <t> 는 판 to 바로 아래의 카탈로그에 있는 표다: 옮기는 표(Tables)나 그 판보다 먼저 생긴 이관 밖 표(PGOnlyAt). <c> 는 그 표의
+// 카탈로그 칸(옮기는 칸 · 이관 밖 표의 칸 · 그 판보다 먼저 더한 칸)이 아니고, 이 SQL 안에서도 한 번만 더한다. 이관 판 위의
+// 증분만 받는다 - 카탈로그는 이관 판의 모양이다.
+// ★ 이름은 따옴표 없는 식별자만 받는다(splitStatements 의 ★). 카탈로그의 칸(pgOnlyColumns)이 이 판정의 합과 같은지는 import_test.go
+// 가 잰다.
+func NewColumnsOnly(sql string, to int) ([]AddedColumn, []string, bool) {
+	if to <= ImportVersion {
+		return nil, nil, false
+	}
+	stmts, ok := splitStatements(sql)
+	if !ok {
+		return nil, nil, false
+	}
+	added := map[string]map[string]bool{} // 표 → 이 SQL 이 더한 칸
+	indexes := map[string]bool{}
+	var cols []AddedColumn
+	var idx []string
+	for _, st := range stmts {
+		if m := addNullColumn.FindStringSubmatch(st); m != nil {
+			table, col, typ, con, check := m[1], m[2], m[3], m[4], m[5]
+			have, ok := columnsBefore(table, to)
+			if !ok || have[col] || added[table][col] {
+				return nil, nil, false
+			}
+			kind := Text
+			if typ == "bigint" {
+				kind = Int
+			}
+			if con != "" && !nullCheck(check, col, kind) {
+				return nil, nil, false
+			}
+			if added[table] == nil {
+				added[table] = map[string]bool{}
+			}
+			added[table][col] = true
+			cols = append(cols, AddedColumn{Table: table, Col: Column{Name: col, Kind: kind}, Since: to, Check: con})
+			continue
+		}
+		if m := createNullIndex.FindStringSubmatch(st); m != nil {
+			name, table, on, where := m[1], m[2], m[3], m[4]
+			have, _ := columnsBefore(table, to)
+			if indexes[name] || !added[table][where] {
+				return nil, nil, false
+			}
+			for _, c := range strings.Split(on, ",") {
+				if c = strings.TrimSpace(c); !have[c] && !added[table][c] {
+					return nil, nil, false
+				}
+			}
+			indexes[name] = true
+			idx = append(idx, name)
+			continue
+		}
+		return nil, nil, false
+	}
+	return cols, idx, len(cols) > 0
+}
+
+// nullCheck 는 CHECK 몸통 body 가 칸 col 의 닫힌 꼴(NewColumnsOnly 의 ★)인가다.
+func nullCheck(body, col string, kind Kind) bool {
+	m := nullCheckBody.FindStringSubmatch(body)
+	if m == nil || m[1] != col || m[2] != col {
+		return false
+	}
+	if kind == Int {
+		return m[3] == "" && m[4] != ""
+	}
+	return m[3] != "" && m[4] == ""
+}
+
+// NewColumnsOnly 가 받는 문장 꼴이다. addNullColumn 의 다섯째 묶음은 CHECK 의 여는 괄호 뒤부터 마지막 닫는 괄호 앞까지다 - 그
+// 몸통은 nullCheckBody 가 통째로 맞아야 한다(닫힌 괄호 뒤에 다른 ADD 가 붙은 꼴은 몸통이 어긋난다).
+var (
+	addNullColumn   = regexp.MustCompile(`(?s)^ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+ADD\s+COLUMN\s+([a-z_][a-z0-9_]*)\s+(text|bigint)(?:\s+CONSTRAINT\s+([a-z_][a-z0-9_]*)\s+CHECK\s*\((.*)\))?$`)
+	nullCheckBody   = regexp.MustCompile(`(?s)^\s*([a-z_][a-z0-9_]*)\s+IS\s+NULL\s+OR\s+([a-z_][a-z0-9_]*)\s*(?:~\s*('[^']*')|(>=\s*0))\s*$`)
+	createNullIndex = regexp.MustCompile(`(?s)^CREATE\s+INDEX\s+([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)\s*\(\s*([a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*)\s*\)\s+WHERE\s+([a-z_][a-z0-9_]*)\s+IS\s+NOT\s+NULL$`)
+)
+
+// Addition 은 증분 하나가 기존 표 · 칸 · 행을 바꾸지 않고 더하기만 한 것이다(AdditionOf). 갈래는 셋이다: 인덱스만(Indexes), 이관
+// 밖 새 표만(Tables), 기존 표에 NULL 칸만(Columns - 그 칸 위 부분 색인은 Indexes).
+type Addition struct {
+	Indexes []string      // 더한 인덱스(적힌 순서). 칸 갈래면 새 칸 위의 부분 색인이다
+	Tables  []string      // 더한 이관 밖 표(적힌 순서)
+	Columns []AddedColumn // 더한 NULL 칸(적힌 순서)
+}
+
+// AdditionOf 는 증분 st 가 더하기만 한 것인가와, 그렇다면 더한 것이다. 순수 함수다. 판 범위의 위쪽(ceilingOf)과 store 의 내림
+// (DownSteps · downBody)이 **이 하나로** 고른다 - 갈래를 고르는 자리가 둘이면 한쪽만 새 갈래를 알아 「범위에는 드는데 못 내리는」
+// 판이 생긴다.
+//
+// ★ 인덱스만 더한 증분은 어느 판이든 받는다(IndexOnly). 새 표 · 새 칸 갈래는 **이관 판 위**의 증분만 받는다: 그 표 · 칸은 SQLite
+// 원본에 없어 옮기지 않는 것인데, 이관 판 아래의 새 표 · 칸(021 의 password_reset, 022 의 담당자 칸)은 SQLite 에도 있는 옮기는
+// 것이라 그 판 아래로 내리면 이관 카탈로그와 모양이 어긋난다.
+func AdditionOf(st Step) (Addition, bool) {
+	if names, ok := IndexOnly(st.SQL); ok {
+		return Addition{Indexes: names}, true
+	}
+	if st.To <= ImportVersion {
+		return Addition{}, false
+	}
+	if names, ok := NewTablesOnly(st.SQL); ok {
+		return Addition{Tables: names}, true
+	}
+	if cols, idx, ok := NewColumnsOnly(st.SQL, st.To); ok {
+		return Addition{Columns: cols, Indexes: idx}, true
+	}
+	return Addition{}, false
+}
 
 // wrapped 는 표 몸통(여는 괄호 뒤 · 마지막 닫는 괄호 앞)에서 괄호가 따옴표 밖으로 짝이 맞고 0 아래로 안 내려가는가다.
 func wrapped(body string) bool {

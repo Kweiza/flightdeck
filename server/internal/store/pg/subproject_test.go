@@ -10,12 +10,12 @@ import (
 	"github.com/kweiza/flightdeck/internal/store/pg"
 )
 
-// subprojectRevisionRow 는 증분 024 의 개정 표에 들어가는 행 하나다(칸 → SQL 값). 기본은 CHECK 를 모두 지나는 set 행이다.
+// subprojectRevisionRow 는 증분 024 · 025 의 개정 표에 들어가는 행 하나다(칸 → SQL 값). 기본은 CHECK 를 모두 지나는 set 행이다.
 func subprojectRevisionRow(rev int, over map[string]string) string {
 	row := map[string]string{
 		"project": "'p'", "rev": fmt.Sprint(rev), "at": at, "op": "'set'", "name": "'board'", "paths_before": "NULL",
 		"reason": "'r'", "author": "'a1'", "machine": "'m'", "session_id": "NULL", "via": "'cli'", "base_sha": "NULL",
-		"base_top": "NULL", "idem_key": "NULL", "idem_fp": "NULL",
+		"base_top": "NULL", "idem_key": "NULL", "idem_fp": "NULL", "pinned_open": "NULL", "pinned_closed": "NULL",
 	}
 	for k, v := range over {
 		row[k] = v
@@ -79,6 +79,8 @@ func TestSubprojectChecksRefuseOneByOne(t *testing.T) {
 		{"via=cli 인데 기기 없음", with(nil, "machine", "NULL"), r + "web_no_machine"},
 		{"멱등 키만", with(nil, "idem_key", "'k'"), r + "idem_pair"},
 		{"멱등 지문만", with(nil, "idem_fp", "'f'"), r + "idem_pair"},
+		{"열린 고정 셈 음수", with(nil, "op", "'rm'", "paths_before", `'["a"]'`, "pinned_open", "-1", "pinned_closed", "0"), r + "pinned_open"},
+		{"닫힌 고정 셈 음수", with(nil, "op", "'rm'", "paths_before", `'["a"]'`, "pinned_open", "0", "pinned_closed", "-1"), r + "pinned_closed"},
 	} {
 		refused(t, app, subprojectRevisionRow(1, c.over), "23514", c.constraint, "")
 	}
@@ -100,6 +102,7 @@ func TestSubprojectChecksRefuseOneByOne(t *testing.T) {
 		ack,
 		with(nil, "via", "'session'", "session_id", "'s1'"),
 		with(nil, "via", "'web'", "machine", "NULL", "idem_key", "'k'", "idem_fp", "'f'"),
+		with(nil, "op", "'rm'", "paths_before", `'["a"]'`, "pinned_open", "0", "pinned_closed", "3"),
 	} {
 		mustExec(t, app, subprojectRevisionRow(i+1, over))
 	}
@@ -116,8 +119,8 @@ func TestSubprojectRevisionIsAppendOnly(t *testing.T) {
 	app, owner := as(t, db, pg.AppRole), as(t, db, pg.OwnerRole)
 	cols := strs(t, db, `SELECT column_name FROM information_schema.columns
 		WHERE table_schema = 'public' AND table_name = 'project_subproject_revision' ORDER BY ordinal_position`)
-	if len(cols) != 15 {
-		t.Fatalf("개정 표 칸이 %d 개다(15 여야 한다): %v", len(cols), cols)
+	if len(cols) != 17 {
+		t.Fatalf("개정 표 칸이 %d 개다(17 이어야 한다 - 024 의 15 와 025 의 고정 셈 둘): %v", len(cols), cols)
 	}
 	const tb = "project_subproject_revision"
 	for _, who := range []*sql.Conn{app, owner} {
@@ -136,4 +139,26 @@ func TestSubprojectRevisionIsAppendOnly(t *testing.T) {
 	mustExec(t, app, `UPDATE project_subproject SET paths = '["ui"]' WHERE project = 'p' AND name = 'board'`)
 	mustExec(t, app, `DELETE FROM project_subproject WHERE project = 'p' AND name = 'board'`)
 	refused(t, app, "TRUNCATE project_subproject", "42501", "", "")
+}
+
+// 증분 025 의 항목 고정 칸(item.subproject_pin)은 앱 역할이 표 권한 그대로 쓰고 지운다(따로 GRANT 가 없다). 값은 NULL(자동)이거나
+// 정의 이름 꼴이다 - 꼴 밖은 그 제약 이름으로 23514. FK 는 없어 정의가 없는 이름도 들어간다(정의가 지워져도 고정은 남는다).
+func TestItemSubprojectPinIsANameOrNull(t *testing.T) {
+	db := openPG(t)
+	app := as(t, db, pg.AppRole)
+	if n := count(t, db, `SELECT count(*) FROM item WHERE subproject_pin IS NOT NULL`); n != 0 {
+		t.Fatalf("증분 025 가 기존 항목에 고정을 채웠다(%d행) - NULL 이 자동이다", n)
+	}
+	for _, bad := range []string{"'Board'", "'a_b'", "''", "'-a'", "'" + strings.Repeat("a", 41) + "'"} {
+		refused(t, app, "UPDATE item SET subproject_pin = "+bad+" WHERE id = 'i1'", "23514", "item_subproject_pin_name", "")
+	}
+	mustExec(t, app, `UPDATE item SET subproject_pin = 'no-such-def' WHERE id = 'i1'`)
+	mustExec(t, app, `UPDATE item SET subproject_pin = '`+strings.Repeat("a", 40)+`' WHERE id = 'i2'`)
+	if n := count(t, db, `SELECT count(*) FROM item WHERE subproject_pin IS NOT NULL`); n != 2 {
+		t.Fatalf("고정 둘을 썼는데 %d행이다", n)
+	}
+	mustExec(t, app, `UPDATE item SET subproject_pin = NULL WHERE id = 'i1'`)
+	if n := count(t, db, `SELECT count(*) FROM item WHERE project = 'p' AND subproject_pin = 'no-such-def'`); n != 0 {
+		t.Fatalf("고정을 풀었는데 %d행이 남았다", n)
+	}
 }
