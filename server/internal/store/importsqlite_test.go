@@ -862,8 +862,8 @@ func TestTransferPlanFollowsTheRange(t *testing.T) {
 		}
 	}
 	// 증분 020 · 021 · 022 가 인덱스만 더한 것이 아니어서 바닥이 이관 판이다 - 원본은 한 판이면 그 판만 적는다("22-22" 가 아니라).
-	// 대상은 그 위 023(인덱스만) · 024(이관 밖 새 표만) · 025(NULL 칸만)까지라 범위다.
-	if pg.ImportFloor() != pg.ImportVersion || pg.ImportCeiling() != pg.ImportVersion+3 {
+	// 대상은 그 위 023(인덱스만) · 024(이관 밖 새 표만) · 025 · 026(NULL 칸만)까지라 범위다.
+	if pg.ImportFloor() != pg.ImportVersion || pg.ImportCeiling() != pg.ImportVersion+4 {
 		t.Fatalf("범위가 %d-%d(대상 %d)다 - 아래 기대를 다시 써라", pg.ImportFloor(), pg.ImportVersion, pg.ImportCeiling())
 	}
 	if got, want := transferRange(false), fmt.Sprint(pg.ImportVersion); got != want {

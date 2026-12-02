@@ -41,6 +41,11 @@ type OpenSessionInput struct {
 	// Harness 는 이 카드를 연 도구다(claude·codex). **선언에서만 온다.**
 	// 빈 값은 「미상」이고 저장층이 그것을 NULL 로 둔다 — claude 로 접지 않는다.
 	Harness string
+	// LaunchRel · Attended 는 띄운 자리 · 사람이 연 세션인가의 로컬 관측이다(증분 026, model.Session 의 같은 칸). nil 이 생략이고
+	// 생략은 있던 관측을 안 지운다. LaunchRel 은 정규형 검사(judge.CanonicalLaunchRel)에 걸리면 생략으로 친다(세션 열기는 거절하지
+	// 않는다 - launchObservation).
+	LaunchRel *string
+	Attended  *bool
 }
 
 // SessionResult 는 세션 하나를 연 결과다.
@@ -186,6 +191,7 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	if v := JudgeOpenSession(in); !v.OK {
 		return res, &RefusedError{What: "session open", Reason: v.Reason}
 	}
+	in.LaunchRel = s.launchObservation(ctx, in.LaunchRel)
 	now := s.now()
 	d := &derive{}
 
@@ -348,6 +354,13 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		if err != nil {
 			return err
 		}
+		// 띄운 자리 · 사람이 연 세션인가는 **실렸을 때만** 같은 Tx 에서 덮고, 응답은 덮은 뒤 다시 읽은 행이다(SetSessionLaunch).
+		// 실패는 저장층 오류뿐이라(값 검사는 위 launchObservation 이 쓰기 전에 생략으로 접었다) 등록과 함께 선다.
+		if in.LaunchRel != nil || in.Attended != nil {
+			if sess, err = t.SetSessionLaunch(sess.ID, in.LaunchRel, in.Attended); err != nil {
+				return err
+			}
+		}
 
 		// 같은 대화에 다른 machine·project 가 들어왔는지 **관측한다**(divergence.go).
 		//
@@ -438,6 +451,31 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		"project", proj.ID, "session_id", sess.ID, "created", created,
 		"branch", branch, "stale", res.Freshness.Stale)
 	return res, nil
+}
+
+// launchObservation 은 세션 열기에 실린 띄운 자리 rel 을 저장할 값으로 고른다: 생략(nil)은 생략, 정규형 검사를 지나면 그 값,
+// 걸리면 생략(nil)과 경고 로그 한 줄이다.
+//
+// ★ 거절하지 않는다. 세션 열기는 조정의 본체이고(파생 실패로 죽으면 안 된다 - OpenSession 의 ①), 이 칸은 라우팅 힌트이지 세션의
+// 정체가 아니다. 생략으로 치면 있던 관측이 그대로 남는다. 깨진 UTF-8 · 이름 자리의 NUL · 잘못된 JSON 형은 이 자리 전에 요청 풀기가
+// 400 으로 거절한다(경로 의미 검사만 여기서 접는다).
+// ★ 로그는 사유 코드와 바이트 수만 싣는다 - 원문은 그 기기의 경로다.
+func (s *Service) launchObservation(ctx context.Context, rel *string) *string {
+	if rel == nil {
+		return nil
+	}
+	c, err := judge.CanonicalLaunchRel(*rel)
+	if err != nil {
+		var why *judge.LaunchRelError
+		code, size := "", len(*rel)
+		if errors.As(err, &why) {
+			code = why.Code
+		}
+		s.log.WarnContext(ctx, "세션 열기에 실린 띄운 자리를 받지 않는다 — 생략으로 친다(있던 관측을 둔다)",
+			"reason", code, "bytes", size)
+		return nil
+	}
+	return &c
 }
 
 // alreadyLoggedProjectMismatch 는 이 세션이 이 요청 프로젝트에 대한

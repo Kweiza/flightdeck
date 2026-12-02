@@ -306,7 +306,8 @@ const (
 )
 
 // seedIncrementColumns 는 증분이 폐포 표에 더한 nullable 칸을 채운다: 계정 표와 증분 020 의 칸(기기 · 세션의 계정, 판단의
-// 작성자 · 갈래), 그리고 그 전 증분의 칸(project.pinned_at · archived_at, session.harness, judgment_link.target_project). 020 의
+// 작성자 · 갈래), 그리고 그 전 · 뒤 증분의 칸(project.pinned_at · archived_at, session.harness, judgment_link.target_project, 026 의 session.launch_rel ·
+// attended). 020 의
 // 칸을 쓰는 저장 계층이 아직 없어(store/account.go 머리말) 원장 파일에 SQL 로 바로 쓴다 - 옛 칸도 같은 자리에서 채워 이 관문의
 // 입력을 한 곳에 둔다. 판단은 추가 전용이라 칸을 채운 새 행을 넣는다. path 는 원장의 접속 URL 이다(openLedger).
 func seedIncrementColumns(t *testing.T, path string) {
@@ -330,6 +331,8 @@ func seedIncrementColumns(t *testing.T, path string) {
 		`INSERT INTO judgment_link(judgment_id, target_kind, target_id, target_project) VALUES ('01ZACCOUNT', 'item', 'i1', 'p')`,
 		`UPDATE project SET pinned_at = '` + at + `', archived_at = '` + at + `' WHERE id = 'p'`,
 		`UPDATE session SET harness = 'codex' WHERE cc_session_id = 'cc1'`,
+		// 026 의 칸은 빈 글 · 거짓으로 채운다 - 원장 줄이 NULL 만 키를 빼고(omitempty) "" · false 는 싣는지가 왕복에서 드러난다.
+		`UPDATE session SET launch_rel = '', attended = false WHERE cc_session_id = 'cc1'`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("계정 칸 심기 실패(%s): %v", q, err)

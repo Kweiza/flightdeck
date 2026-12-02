@@ -1297,17 +1297,21 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The three versions above the import version change no existing records - version 23 is one index, version
+  version knows". The four versions above the import version change no existing records - version 23 is one index, version
   24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
   existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
-  index. Lower in this order: (1) stop this version's server
+  index, version 26 is two NULL columns on sessions (the launch place, and whether a person opened the session). Lower in
+  this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
-  version 25 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 24 for an old version that
-  knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 25 only works while
+  version 26 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 25 for an old version that
+  knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 26 only works while both session columns are
+  empty - once a session was opened through this version's fd hook they hold values and it stops without changing anything
+  (a closed session's observation cannot be recovered, so they are not cleared automatically). Then stay on this version or
+  `--rollback` to the pre-upgrade dump. Lowering version 25 only works while
   all three columns are empty - if a card is left pinned to a subproject, or a definition removal ever actually released
   pins (that removal revision row keeps the count it released, and it is append-only so it cannot be deleted - removing a name
   nobody was pinned to keeps no count), it stops without changing anything. Unpin each card with
@@ -1451,9 +1455,10 @@ fd migrate verify --from fd-copy.db --db <URL>
   is at a version with tables outside the import (24 and up - subproject definitions and revision history), those tables are not in
   the SQLite source and are not moved - they are only checked to exist and be empty, and a missing or non-empty one is refused
   with that table's name (a server already wrote that ledger). When the target is at a version that added columns outside
-  the import to existing tables (25 - an item's subproject pin, the pin counts of a definition-removal revision), those
-  columns are not in the source either and are not moved - they are only checked to keep the shape the step created (type,
-  nullable, no default, that one CHECK) and to be all NULL, and otherwise the column and what differs are named and it is
+  the import to existing tables (25 - an item's subproject pin, the pin counts of a definition-removal revision; 26 - a
+  session's launch place `launch_rel` and whether a person opened it `attended`), those columns are not in the source either
+  and are not moved - they are only checked to keep the shape the step created (type, nullable, no default, that one CHECK,
+  none on `attended`) and to be all NULL, and otherwise the column and what differs are named and it is
   refused. The compare does the same.
 - If any connection other than this run is attached to the target database (a server, psql, ...), the dry run and the real
   import both refuse and list each remaining connection's pid · role · application_name. Some writes of an attached server

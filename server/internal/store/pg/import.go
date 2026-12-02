@@ -72,7 +72,7 @@ func floorOf(steps []Step, top, base int) int {
 // ImportCeiling 은 이관 · 대조가 받는 **대상**(Postgres 원장)의 가장 높은 판이다. ImportVersion 에서 위로 더하기만 한 증분
 // (AdditionOf - 인덱스만 · 이관 밖의 새 표만 · 기존 표에 NULL 칸만)을 빈칸 없이 따라 닿는 판이다 - SQLite 판이 멈춘 뒤 Postgres 에만
 // 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의
-// 지우기의 고정 셈 칸)이 그것이다.
+// 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
 // 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables). 기본값 없는 NULL 칸만
@@ -123,6 +123,9 @@ const (
 	Text  Kind = iota // text (SQLite TEXT)
 	Int               // bigint (SQLite INTEGER)
 	Bytes             // bytea (SQLite BLOB)
+	// Bool 은 boolean 이다. SQLite 에는 없는 종류라 옮기는 칸(Tables)에는 없고, 이관 판 위 증분이 더한 칸(PGOnlyColumns)에만
+	// 온다 - 그 칸은 옮기지 않으므로 이관의 변환(Cell)에는 닿지 않는다. 칸 관문 · 대조가 만나면 Go 의 bool 만 그 저장 갈래다.
+	Bool
 )
 
 func (k Kind) String() string {
@@ -131,6 +134,8 @@ func (k Kind) String() string {
 		return "bigint"
 	case Bytes:
 		return "bytea"
+	case Bool:
+		return "boolean"
 	}
 	return "text"
 }
@@ -331,8 +336,9 @@ func PGOnlyColumnsAt(v int) []AddedColumn {
 	return out
 }
 
-// pgOnlyColumns 는 이관 판 위 증분이 더한 칸이다. 칸 뜻은 증분 SQL(025_item_subproject_pin.sql)이 정본이다. subproject_pin 은 정의
-// 이름을 가리키는 칸이라 식별자다(NUL 을 바꿔 넣지 않고 거절한다 - Column.Identifier).
+// pgOnlyColumns 는 이관 판 위 증분이 더한 칸이다. 칸 뜻은 증분 SQL(025_item_subproject_pin.sql · 026_session_launch.sql)이 정본이다.
+// subproject_pin 은 정의 이름을, launch_rel 은 저장소 안 자리를 가리키는 칸이라 식별자다(NUL 을 바꿔 넣지 않고 거절한다 -
+// Column.Identifier). 바꿔 넣은 `\x00` 은 다른 경로와 같아진다.
 var pgOnlyColumns = []AddedColumn{
 	{Table: "item", Col: ref(txt("subproject_pin")), Since: 25, Check: "item_subproject_pin_name",
 		CheckDef: `CHECK (((subproject_pin IS NULL) OR (subproject_pin ~ '^[a-z0-9][a-z0-9-]{0,39}$'::text)))`},
@@ -340,6 +346,9 @@ var pgOnlyColumns = []AddedColumn{
 		CheckDef: `CHECK (((pinned_open IS NULL) OR (pinned_open >= 0)))`},
 	{Table: "project_subproject_revision", Col: num("pinned_closed"), Since: 25, Check: "project_subproject_revision_pinned_closed",
 		CheckDef: `CHECK (((pinned_closed IS NULL) OR (pinned_closed >= 0)))`},
+	{Table: "session", Col: ref(txt("launch_rel")), Since: 26, Check: "session_launch_rel_shape",
+		CheckDef: `CHECK (((launch_rel IS NULL) OR (launch_rel ~ '^([^/[:cntrl:]]+(/[^/[:cntrl:]]+)*)?$'::text)))`},
+	{Table: "session", Col: Column{Name: "attended", Kind: Bool}, Since: 26},
 }
 
 // AddedIndex 는 내릴 수 있는 증분(AdditionOf)이 더한 인덱스 하나다: 그 인덱스가 걸린 표와 Postgres 가 그것을 되읽는 꼴
@@ -618,9 +627,14 @@ func convert(c Column, v any, text func(Column, string) (string, Fault, Rewrite)
 			return x, FaultStorage, ""
 		}
 		return x, "", ""
+	case bool:
+		if c.Kind != Bool {
+			return x, FaultStorage, ""
+		}
+		return x, "", ""
 	case string:
 		switch c.Kind {
-		case Int:
+		case Int, Bool:
 			return x, FaultStorage, ""
 		case Bytes:
 			return []byte(x), "", ""
@@ -628,7 +642,7 @@ func convert(c Column, v any, text func(Column, string) (string, Fault, Rewrite)
 		return text(c, x)
 	case []byte:
 		switch c.Kind {
-		case Int:
+		case Int, Bool:
 			return x, FaultStorage, ""
 		case Bytes:
 			// ★ 길이 0 BLOB 은 빈 값이지 NULL 이 아니다. SQLite 드라이버는 그것을 nil 조각으로 주고, pgx 는 nil 조각을
@@ -691,6 +705,8 @@ func storedAs(k Kind, v any) bool {
 		return k == Text
 	case []byte:
 		return k == Bytes
+	case bool:
+		return k == Bool
 	}
 	return false
 }

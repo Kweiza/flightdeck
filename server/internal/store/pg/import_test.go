@@ -114,11 +114,13 @@ func TestPGOnlyColumnsAreTheNewColumnSteps(t *testing.T) {
 		"item.subproject_pin text item_subproject_pin_name@25",
 		"project_subproject_revision.pinned_open bigint project_subproject_revision_pinned_open@25",
 		"project_subproject_revision.pinned_closed bigint project_subproject_revision_pinned_closed@25",
+		"session.launch_rel text session_launch_rel_shape@26",
+		"session.attended boolean @26",
 	}
 	if !slices.Equal(fromSteps, fromCatalog) || !slices.Equal(fromCatalog, want) {
 		t.Fatalf("증분이 더한 칸 %v 와 PGOnlyColumns %v 가 다르거나 기대 %v 가 아니다", fromSteps, fromCatalog, want)
 	}
-	for _, c := range []struct{ v, want int }{{pg.ImportVersion, 0}, {24, 0}, {25, 3}} {
+	for _, c := range []struct{ v, want int }{{pg.ImportVersion, 0}, {24, 0}, {25, 3}, {26, 5}} {
 		if got := len(pg.PGOnlyColumnsAt(c.v)); got != c.want {
 			t.Errorf("PGOnlyColumnsAt(%d) 가 %d 개다(기대 %d)", c.v, got, c.want)
 		}
@@ -169,6 +171,9 @@ func TestNewColumnsOnly(t *testing.T) {
 		{"줄 바꾼 문장", "ALTER TABLE item\n  ADD COLUMN zz text\n  CONSTRAINT item_zz CHECK (zz IS NULL OR zz ~ 'a;b');", 26,
 			[]col{"item.zz text item_zz"}, nil},
 		{"그 판에 있는 이관 밖 표", "ALTER TABLE project_subproject ADD COLUMN zz text;", 25, []col{"project_subproject.zz text "}, nil},
+		{"불리언 칸", "ALTER TABLE item ADD COLUMN bb boolean;", 27, []col{"item.bb boolean "}, nil},
+		{"글 칸 · 불리언 칸", pin + "ALTER TABLE item ADD COLUMN bb boolean;", 27, []col{"item.zz text item_zz", "item.bb boolean "}, nil},
+		{"증분 026", stepAt(t, 26).SQL, 26, []col{"session.launch_rel text session_launch_rel_shape", "session.attended boolean "}, nil},
 		{"증분 025", stepAt(t, 25).SQL, 25, []col{"item.subproject_pin text item_subproject_pin_name",
 			"project_subproject_revision.pinned_open bigint project_subproject_revision_pinned_open",
 			"project_subproject_revision.pinned_closed bigint project_subproject_revision_pinned_closed"},
@@ -193,6 +198,12 @@ func TestNewColumnsOnly(t *testing.T) {
 		{"글 칸에 수 CHECK", "ALTER TABLE item ADD COLUMN zz text CONSTRAINT item_zz CHECK (zz IS NULL OR zz >= 0);", 26, nil, nil},
 		{"수 칸에 글 CHECK", "ALTER TABLE item ADD COLUMN yy bigint CONSTRAINT item_yy CHECK (yy IS NULL OR yy ~ 'a');", 26, nil, nil},
 		{"다른 형", "ALTER TABLE item ADD COLUMN zz jsonb;", 26, nil, nil},
+		{"불리언 칸의 CHECK", "ALTER TABLE item ADD COLUMN bb boolean CONSTRAINT item_bb CHECK (bb IS NULL OR bb ~ 'a');", 27, nil, nil},
+		{"불리언 칸의 수 CHECK", "ALTER TABLE item ADD COLUMN bb boolean CONSTRAINT item_bb CHECK (bb IS NULL OR bb >= 0);", 27, nil, nil},
+		{"불리언 칸의 DEFAULT", "ALTER TABLE item ADD COLUMN bb boolean DEFAULT false;", 27, nil, nil},
+		{"불리언 칸의 NOT NULL", "ALTER TABLE item ADD COLUMN bb boolean NOT NULL;", 27, nil, nil},
+		{"bool 줄임 이름", "ALTER TABLE item ADD COLUMN bb bool;", 27, nil, nil},
+		{"앞 판(026)에 더한 칸", "ALTER TABLE session ADD COLUMN attended boolean;", 27, nil, nil},
 		{"모르는 표", "ALTER TABLE nope ADD COLUMN zz text;", 26, nil, nil},
 		{"그 판에 없는 이관 밖 표", "ALTER TABLE project_subproject ADD COLUMN zz text;", 24, nil, nil},
 		{"옮기는 칸", "ALTER TABLE item ADD COLUMN title text;", 26, nil, nil},
@@ -234,7 +245,7 @@ func stepAt(t *testing.T, to int) pg.Step {
 }
 
 // 갈래 판정(AdditionOf)은 셋 가운데 하나만 채운다: 인덱스만은 어느 판이든, 새 표 · NULL 칸은 이관 판 위만. 지금 증분 목록에서 더하기만
-// 한 증분과 그 갈래는 019 · 023(인덱스) · 024(새 표) · 025(칸과 부분 색인)이고 그것뿐이다.
+// 한 증분과 그 갈래는 019 · 023(인덱스) · 024(새 표) · 025(칸과 부분 색인) · 026(칸만)이고 그것뿐이다.
 func TestAdditionOfPicksOneBranch(t *testing.T) {
 	var got []string
 	for _, st := range pg.Steps {
@@ -253,7 +264,7 @@ func TestAdditionOfPicksOneBranch(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%d %s %d", st.To, branch, len(add.Indexes)))
 	}
-	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1"}; !slices.Equal(got, want) {
+	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0"}; !slices.Equal(got, want) {
 		t.Fatalf("더하기만 한 증분 %v(기대 %v)", got, want)
 	}
 	low := pg.Step{To: 21, SQL: "CREATE TABLE n21 (x text);"}
@@ -376,7 +387,8 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 		}
 	}
 
-	known := map[string]pg.Kind{"INTEGER": pg.Int, "TEXT": pg.Text, "BLOB": pg.Bytes, "bigint": pg.Int, "text": pg.Text, "bytea": pg.Bytes}
+	known := map[string]pg.Kind{"INTEGER": pg.Int, "TEXT": pg.Text, "BLOB": pg.Bytes, "bigint": pg.Int, "text": pg.Text, "bytea": pg.Bytes,
+		"boolean": pg.Bool}
 	// 모르는 타입은 어느 Kind 와도 같지 않게 한다(맵의 0 값이 pg.Text 라 모르는 타입이 글 칸으로 지나가면 안 된다).
 	kindOf := func(table, col, typ string) pg.Kind {
 		k, ok := known[typ]
@@ -404,11 +416,18 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 		}
 	}
 	// 더한 칸의 CHECK 는 카탈로그가 적은 이름 · 꼴(CheckDef) 그대로 살아 있다 - 이관 대상의 깨끗함 검사가 이 글과 맞대므로, 꼴이
-	// 어긋나면 갓 올린 판 25 대상도 「다른 제약」으로 거절된다. 칸마다 걸린 제약은 그것 하나다.
+	// 어긋나면 갓 올린 판 대상도 「다른 제약」으로 거절된다. 칸마다 걸린 제약은 그것 하나고, CHECK 가 없는 칸(026 의 attended)에는
+	// 아무 제약도 없다.
 	for _, c := range pg.PGOnlyColumns() {
 		got := strs(t, pgdb, `SELECT conname, pg_get_constraintdef(c.oid) FROM pg_constraint c
 			JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
 			WHERE c.conrelid = $1::regclass AND a.attname = $2 ORDER BY 1`, c.Table, c.Col.Name)
+		if c.Check == "" {
+			if len(got) != 0 {
+				t.Errorf("CHECK 없는 더한 칸 %s.%s 에 제약이 있다: %v", c.Table, c.Col.Name, got)
+			}
+			continue
+		}
 		if len(got) != 1 || got[0][0] != c.Check || got[0][1] != c.CheckDef {
 			t.Errorf("더한 칸 %s.%s 의 제약: PG %v, 카탈로그 %s %q", c.Table, c.Col.Name, got, c.Check, c.CheckDef)
 		}
@@ -1096,12 +1115,12 @@ func TestIndexOnly(t *testing.T) {
 // 이관 판 범위는 ImportFloor · ImportCeiling 에서 온다: 이관 판에서 아래로(원본 · 대상) 인덱스만 더한 증분을, 위로(대상만) 더하기만
 // 한 증분(AdditionOf)을 따라 닿는 판이고 기준선 아래로는 안 간다. 지금 이관 판 22 의 증분이 표를 바꿨으므로 바닥은 이관 판이다 - 그
 // 아래 021 · 020 도 표 · 칸을 더했고 019 만 인덱스를 더했다. 그 위 023 은 인덱스만(사람 차례 기록의 항목 인덱스), 024 는 이관 밖 새
-// 표만(서브 프로젝트), 025 는 NULL 칸만(항목 고정 · 개정 행 고정 셈) 더했으므로 대상의 꼭대기는 25 다. 아래쪽은 새 표 증분을 건너지
-// 않는다.
+// 표만(서브 프로젝트), 025 · 026 은 NULL 칸만(항목 고정 · 개정 행 고정 셈, 세션의 띄운 자리 · 사람이 연 세션) 더했으므로 대상의
+// 꼭대기는 26 이다. 아래쪽은 새 표 증분을 건너지 않는다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 25 || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 25 이어야 한다",
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 26 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 26 이어야 한다",
 			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {
@@ -1131,7 +1150,7 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 			t.Errorf("증분 %d(%s)의 「새 표만」 판정이 %v 다(기대 %v)", s.To, s.Name, fresh, want)
 		}
 		_, _, cols := pg.NewColumnsOnly(s.SQL, s.To)
-		if want := s.To == 25; cols != want { // 022 는 칸을 더했지만 이관 판(옮기는 칸)이고 채움 · 기본값이 있다
+		if want := s.To == 25 || s.To == 26; cols != want { // 022 는 칸을 더했지만 이관 판(옮기는 칸)이고 채움 · 기본값이 있다
 			t.Errorf("증분 %d(%s)의 「NULL 칸만」 판정이 %v 다(기대 %v)", s.To, s.Name, cols, want)
 		}
 	}
@@ -1275,5 +1294,35 @@ func TestSecretColumnsRefuseNUL(t *testing.T) {
 				t.Errorf("web_session.user_agent 의 NUL 을 바꿔 넣지 않았다: 거절 %q · 바꿈 %q", fault, rw)
 			}
 		}
+	}
+}
+
+// 불리언 칸(Bool - 이관 판 위 증분이 더한 칸에만 온다)의 저장 갈래는 Go 의 bool 하나다: 글 · 정수 · 바이트는 FaultStorage 이고, bool 은
+// 다른 종류 칸에서 FaultStorage 다. NULL 은 NULL 칸이라 지나간다. 글 칸으로 새어 지나가면 칸 관문 · 대조가 「참」 글을 불리언으로 받는다.
+func TestBoolCellStorage(t *testing.T) {
+	b := pg.Column{Name: "bb", Kind: pg.Bool}
+	for _, c := range []struct {
+		name  string
+		col   pg.Column
+		v     any
+		fault pg.Fault
+	}{
+		{"참", b, true, ""},
+		{"거짓", b, false, ""},
+		{"NULL", b, nil, ""},
+		{"글", b, "true", pg.FaultStorage},
+		{"정수", b, int64(1), pg.FaultStorage},
+		{"바이트", b, []byte("t"), pg.FaultStorage},
+		{"글 칸의 bool", pg.Column{Name: "t", Kind: pg.Text}, true, pg.FaultStorage},
+		{"수 칸의 bool", pg.Column{Name: "n", Kind: pg.Int}, false, pg.FaultStorage},
+	} {
+		for name, f := range map[string]func(pg.Column, any) (any, pg.Fault, pg.Rewrite){"Cell": pg.Cell, "SettledCell": pg.SettledCell} {
+			if _, got, _ := f(c.col, c.v); got != c.fault {
+				t.Errorf("%s %s: 거절 %q(기대 %q)", name, c.name, got, c.fault)
+			}
+		}
+	}
+	if pg.Bool.String() != "boolean" {
+		t.Fatalf("Bool.String() = %q", pg.Bool.String())
 	}
 }

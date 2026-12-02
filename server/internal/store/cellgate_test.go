@@ -475,7 +475,11 @@ func TestDynamicWriteStatementsHaveReadableShapes(t *testing.T) {
 		}
 		tables[sh.table] = true
 		for k, sl := range sh.slots {
-			if sl.col != nil && tb.Col(sl.col.Name) != sl.col {
+			// 칸은 값으로 맞댄다 - 더한 칸이 있는 표(TableOf 가 칸 목록을 새로 짓는다)는 부를 때마다 다른 조각이다.
+			if sl.col == nil {
+				continue
+			}
+			if c := tb.Col(sl.col.Name); c == nil || *c != *sl.col {
 				t.Errorf("%s: 자리 %d 가 표 %s 의 칸이 아닌 %s 에 묶였다", b.what, k+1, sh.table, sl.col.Name)
 			}
 		}

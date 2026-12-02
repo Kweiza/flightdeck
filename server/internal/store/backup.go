@@ -127,6 +127,11 @@ type LedgerSession struct {
 	// Harness 는 013 이 더한 축이다. 포인터인 이유는 Label·BlockedWhy 와 같다 —
 	// NULL(「미상」)과 빈 문자열을 원장이 구별해야 한다.
 	Harness *string `json:"harness"`
+	// LaunchRel · Attended 는 026 이 더한 축(띄운 자리 · 사람이 연 세션인가)이다. NULL(「모른다」)과 "" · false 를 원장이 구별해야
+	// 한다. NULL 은 키를 안 쓴다(omitempty 는 nil 포인터만 뺀다 - "" · false 는 실린다): 그래서 값 없는 행의 원장 줄은 이 칸이 생기기
+	// 전 판(SQLite 판 포함)이 쓴 바이트 그대로이고, 옛 원장 줄(키 없음)은 nil 로 읽힌다.
+	LaunchRel *string `json:"launch_rel,omitempty"`
+	Attended  *bool   `json:"attended,omitempty"`
 	// AccountID 는 020 이 더한 축(세션을 연 계정)이다.
 	AccountID *string `json:"account_id"`
 }
@@ -473,12 +478,14 @@ func readLedgerSessions(ctx context.Context, q Reader) ([]LedgerSession, error) 
 	var out []LedgerSession
 	for rows.Next() {
 		var x LedgerSession
-		var label, blockedWhy, harness, account sql.NullString
+		var label, blockedWhy, harness, launch, account sql.NullString
+		var attended sql.NullBool
 		if err := rows.Scan(&x.ID, &x.Project, &x.MachineID, &x.Worktree, &x.CCSessionID,
-			&label, &x.State, &blockedWhy, &x.OpenedAt, &harness, &account); err != nil {
+			&label, &x.State, &blockedWhy, &x.OpenedAt, &harness, &launch, &attended, &account); err != nil {
 			return nil, fmt.Errorf("원장 세션 행 해석 실패: %w", err)
 		}
 		x.Label, x.BlockedWhy, x.Harness = ptrOf(label), ptrOf(blockedWhy), ptrOf(harness)
+		x.LaunchRel, x.Attended = ptrOf(launch), boolPtrOf(attended)
 		x.AccountID = ptrOf(account)
 		out = append(out, x)
 	}
@@ -603,7 +610,7 @@ func ledgerRows(d LedgerDump) []ledgerRow {
 	sessionStmt := ledgerInsert("session", sessionLedgerCols)
 	for _, x := range d.Sessions {
 		out = append(out, ledgerRow{sessionStmt, []any{x.ID, x.Project, x.MachineID, x.Worktree, x.CCSessionID,
-			x.Label, x.State, x.BlockedWhy, x.OpenedAt, x.Harness, x.AccountID},
+			x.Label, x.State, x.BlockedWhy, x.OpenedAt, x.Harness, x.LaunchRel, x.Attended, x.AccountID},
 			fmt.Sprintf("원장 세션 되쓰기 실패(id=%q project=%q)", clip(x.ID, 64), clip(x.Project, 64))})
 	}
 	judgmentStmt := ledgerInsert("judgment", judgmentLedgerCols)

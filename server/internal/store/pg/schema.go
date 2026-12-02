@@ -9,7 +9,7 @@
 //     증분을 같은 판 번호 · 같은 뜻으로 여기에도 싣는다(019 가 그 첫째, 020 이 계정 · 행위자 칸, 021 이 암호 재설정 링크
 //     표, 022 가 항목 담당자 칸이다) - 두 판이 갈리면 store 의 시험이 빨갛다. SQLite 판은 22 에서 멈췄고(이관 판), 그 위
 //     증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과
-//     정의 지우기의 고정 셈 칸)은 Postgres 에만 오른다.
+//     정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸)은 Postgres 에만 오른다.
 //     인덱스만 더한 증분(IndexOnly)은 이관 판 범위(ImportFloor · ImportCeiling)와 기록을 잃지 않는 내림의 바탕이다. 이관 밖의
 //     새 표만 더한 증분(NewTablesOnly)과 기존 표에 NULL 칸만 더한 증분(NewColumnsOnly)은 판 범위의 위쪽(ImportCeiling)과, 그 표가
 //     비었을 때 · 그 칸이 모두 NULL 일 때만의 내림을 받는다. 세 갈래를 고르는 자리는 AdditionOf 하나다.
@@ -75,6 +75,9 @@ var stepProjectSubproject string
 //go:embed 025_item_subproject_pin.sql
 var stepItemSubprojectPin string
 
+//go:embed 026_session_launch.sql
+var stepSessionLaunch string
+
 // Step 은 기준선 위 증분 하나다. 이전 실행기(store 의 pgMigrations)와 시험 원판(Latest)이 같은 목록을 싣는다.
 type Step struct {
 	To   int    // 적용 뒤의 판
@@ -91,6 +94,7 @@ var Steps = []Step{
 	{To: 23, Name: "사람 차례 기록을 항목으로 찾는다", SQL: stepEventHumanTurnByItem},
 	{To: 24, Name: "서브 프로젝트 정의 · 개정 이력", SQL: stepProjectSubproject},
 	{To: 25, Name: "항목 서브 프로젝트 고정 칸", SQL: stepItemSubprojectPin},
+	{To: 26, Name: "세션 띄운 자리 · 사람이 연 세션 칸", SQL: stepSessionLaunch},
 }
 
 // IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. 판 범위의 아래쪽
@@ -203,10 +207,11 @@ var (
 // 모두 NULL 이고, 옮길 것(Tables)은 같다 - 이관 · 대조는 대상의 실제 판에 있는 그 칸이 증분이 만든 모양 그대로이고 모두 NULL
 // 인지만 따로 잰다(store 의 pgOnlyPristine, PGOnlyColumnsAt). 내림은 그 칸이 모두 NULL 일 때만 색인 · 칸을 지운다.
 // ★ 받는 문장은 닫힌 목록이다. 문장마다 아래 둘 가운데 하나여야 하고, 하나라도 다르면 「NULL 칸만」이 아니다:
-//   - `ALTER TABLE <t> ADD COLUMN <c> text|bigint [CONSTRAINT <n> CHECK (<c> IS NULL OR <식>)]` - <식> 은 text 면 `<c> ~ '<글>'`,
-//     bigint 면 `<c> >= 0` 하나다. CHECK 가 `<c> IS NULL OR` 로 시작해야 「NULL 행은 늘 통과한다」가 글자로 서고, 그래야 「모두
-//     NULL」이 그 판의 온전한 상태다. DEFAULT · NOT NULL · REFERENCES · GENERATED · IF NOT EXISTS · 한 문장에 둘 이상의 ADD 는
-//     안 받는다(타입 · 제약 자리 뒤에 아무것도 없어야 한다).
+//   - `ALTER TABLE <t> ADD COLUMN <c> text|bigint|boolean [CONSTRAINT <n> CHECK (<c> IS NULL OR <식>)]` - <식> 은 text 면
+//     `<c> ~ '<글>'`, bigint 면 `<c> >= 0` 하나다. boolean 은 CHECK 를 안 받는다(참 · 거짓 · NULL 밖의 값이 없어 맬 꼴이 없다 -
+//     CHECK 가 붙으면 그것은 값을 거절하는 제약이다). CHECK 가 `<c> IS NULL OR` 로 시작해야 「NULL 행은 늘 통과한다」가 글자로 서고,
+//     그래야 「모두 NULL」이 그 판의 온전한 상태다. DEFAULT · NOT NULL · REFERENCES · GENERATED · IF NOT EXISTS · 한 문장에 둘 이상의
+//     ADD 는 안 받는다(타입 · 제약 자리 뒤에 아무것도 없어야 한다).
 //   - `CREATE INDEX <i> ON <t>(<칸>, …) WHERE <c> IS NOT NULL` - <c> 는 이 SQL 이 앞에서 <t> 에 더한 칸이다. 그 칸이 모두 NULL 이면
 //     비어 있는 색인이다. UNIQUE 는 안 받는다(앞으로의 쓰기를 거절하는 제약이 된다).
 //
@@ -235,8 +240,11 @@ func NewColumnsOnly(sql string, to int) ([]AddedColumn, []string, bool) {
 				return nil, nil, false
 			}
 			kind := Text
-			if typ == "bigint" {
+			switch typ {
+			case "bigint":
 				kind = Int
+			case "boolean":
+				kind = Bool
 			}
 			if con != "" && !nullCheck(check, col, kind) {
 				return nil, nil, false
@@ -268,22 +276,26 @@ func NewColumnsOnly(sql string, to int) ([]AddedColumn, []string, bool) {
 	return cols, idx, len(cols) > 0
 }
 
-// nullCheck 는 CHECK 몸통 body 가 칸 col 의 닫힌 꼴(NewColumnsOnly 의 ★)인가다.
+// nullCheck 는 CHECK 몸통 body 가 칸 col 의 닫힌 꼴(NewColumnsOnly 의 ★)인가다. 꼴은 종류마다 하나다: text 는 정규식, bigint 는
+// `>= 0`, boolean 은 없다(어떤 CHECK 도 닫힌 꼴이 아니다).
 func nullCheck(body, col string, kind Kind) bool {
 	m := nullCheckBody.FindStringSubmatch(body)
 	if m == nil || m[1] != col || m[2] != col {
 		return false
 	}
-	if kind == Int {
+	switch kind {
+	case Int:
 		return m[3] == "" && m[4] != ""
+	case Text:
+		return m[3] != "" && m[4] == ""
 	}
-	return m[3] != "" && m[4] == ""
+	return false
 }
 
 // NewColumnsOnly 가 받는 문장 꼴이다. addNullColumn 의 다섯째 묶음은 CHECK 의 여는 괄호 뒤부터 마지막 닫는 괄호 앞까지다 - 그
 // 몸통은 nullCheckBody 가 통째로 맞아야 한다(닫힌 괄호 뒤에 다른 ADD 가 붙은 꼴은 몸통이 어긋난다).
 var (
-	addNullColumn   = regexp.MustCompile(`(?s)^ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+ADD\s+COLUMN\s+([a-z_][a-z0-9_]*)\s+(text|bigint)(?:\s+CONSTRAINT\s+([a-z_][a-z0-9_]*)\s+CHECK\s*\((.*)\))?$`)
+	addNullColumn   = regexp.MustCompile(`(?s)^ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+ADD\s+COLUMN\s+([a-z_][a-z0-9_]*)\s+(text|bigint|boolean)(?:\s+CONSTRAINT\s+([a-z_][a-z0-9_]*)\s+CHECK\s*\((.*)\))?$`)
 	nullCheckBody   = regexp.MustCompile(`(?s)^\s*([a-z_][a-z0-9_]*)\s+IS\s+NULL\s+OR\s+([a-z_][a-z0-9_]*)\s*(?:~\s*('[^']*')|(>=\s*0))\s*$`)
 	createNullIndex = regexp.MustCompile(`(?s)^CREATE\s+INDEX\s+([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)\s*\(\s*([a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*)\s*\)\s+WHERE\s+([a-z_][a-z0-9_]*)\s+IS\s+NOT\s+NULL$`)
 )
