@@ -97,6 +97,9 @@ var knownProjectRefTables = map[string]string{
 	"item_after": "(project, item_id) 로 item(project, id) 를 ON DELETE CASCADE 로 " +
 		"참조한다 — item 삭제에 자동으로 딸려 사라진다. claim 과 달리 session 을 안 봐서 " +
 		"session 삭제 순서에도 안 걸린다(claim 은 그래서 이번에 목록에 들어왔다).",
+	"project_subproject": "서브 프로젝트 정의(증분 024)는 개정(project_subproject_revision) 없이 생기지 않는다 - 쓰는 길이 " +
+		"service.ReviseSubprojects 하나이고 정의 행과 개정 행을 같은 쓰기 Tx 에서 쓴다. 개정은 추가 전용이라 막는 셈이고, " +
+		"JudgeProjectRemoval 이 그것을 0건으로 볼 때만 이 루프가 돈다 - 그때 정의도 0건이라 지울 행이 원리적으로 없다.",
 	"item_revision": "(project, item_id) 로 item(project, id) 를 CASCADE 없이 참조하고, " +
 		"그 FK 가 NOT NULL 이라 이 표에 행이 있으려면 그 item 행이 **지금도** 있어야 한다. " +
 		"JudgeProjectRemoval 은 이 프로젝트에 item 이 한 건이라도(종료 포함) 있으면 이미 " +

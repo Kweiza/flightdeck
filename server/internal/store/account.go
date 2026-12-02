@@ -205,13 +205,20 @@ func (t *Tx) via(sessionID, title string) string {
 // 본다: 제목은 요청 본문이라 아무 쓰기나 `[fdboard]` 로 시작해 출처를 web 으로 영구히 적을 수 있다. 그래서 기기 토큰으로
 // 쓴 보드의 소유자 노트는 cli 다 - 서버는 그것이 보드인지 셸인지 모르고, 모르는 것을 본문에서 읽지 않는다.
 func JudgmentVia(p auth.Principal, sessionID, title string) string {
+	if v := WriteVia(p, sessionID); v != "cli" || p.AccountID != "" || !strings.HasPrefix(title, board.NoteMark) {
+		return v
+	}
+	return "web"
+}
+
+// WriteVia 는 쓰기가 어느 표면에서 왔는가(via)다. 순수 함수다: 화면 표면(auth.Principal.Screen)이면 web, 세션이 있으면 session,
+// 그 밖은 cli 다. 판단(JudgmentVia - 그 위에 옛 행의 제목 규칙만 더한다)과 서브 프로젝트 개정이 이 하나를 쓴다.
+func WriteVia(p auth.Principal, sessionID string) string {
 	switch {
 	case p.Screen:
 		return "web"
 	case sessionID != "":
 		return "session"
-	case p.AccountID == "" && strings.HasPrefix(title, board.NoteMark):
-		return "web"
 	}
 	return "cli"
 }

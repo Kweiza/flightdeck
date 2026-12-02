@@ -104,6 +104,9 @@ const (
 	// CmdAssign 은 항목의 담당자를 바꾸는 것이다(`fd assign`).
 	CmdAssign = "assign"
 
+	// CmdProjectSub 는 서브 프로젝트 정의를 고치는 것이다(`fd project sub set · rm · ack`).
+	CmdProjectSub = "project-sub"
+
 	// CmdShow 는 항목 하나의 이력을 읽는 것이다(`fd show`). **쓰기가 아니다** —
 	// 이 표의 다른 상수들과 달리 Client.Write 로 안 나가고 Client.Read 를 탄다.
 	//
@@ -198,6 +201,11 @@ func JudgeOffline(cmd string) OfflineVerdict {
 		return OfflineVerdict{OfflineRefuse,
 			"담당자 바꾸기는 지금 그 카드의 담당자를 보고 하는 사람의 판단이다 — 아웃박스에 쌓아 재생하면 그 사이 " +
 				"다른 사람이 맡았거나 카드가 닫혔어도 낡은 요청이 그대로 덮는다. 서버가 돌아오면 지금 담당자를 보고 다시 실행하라"}
+	case CmdProjectSub:
+		return OfflineVerdict{OfflineRefuse,
+			"서브 프로젝트 정의는 지금 정의 · 개정 머리 · 워크스페이스 명부를 보고 정하는 사람의 판단이다 - 아웃박스에 쌓아 재생하면 " +
+				"그 사이 남이 고친 정의를 낡은 요청이 덮고, 추가 전용 개정이라 되돌릴 수 없다. 서버가 돌아오면 `fd project sub ls` 로 " +
+				"지금 정의를 보고 다시 실행하라"}
 	case CmdPrescriptions:
 		// ★ 사람이 치는 명령이 아니라 Stop 훅(hook.go 의 hookStop)의 내부 호출이다. 이
 		//   거절은 훅을 안 막는다 — 훅은 fail-open 이라(hookStop 머리 주석) 경고 로그만

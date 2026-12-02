@@ -262,7 +262,7 @@ var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeR
 var sessionWriteRoots = []string{
 	"AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "Finish", "HumanAct", "Land", "LandLeave", "LandReport",
 	"LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "Prescriptions", "PutInbox", "ReclaimClaim", "Rekey", "ReleaseLaneRow",
-	"SetLabels", "SetState",
+	"ReviseSubprojects", "SetLabels", "SetState",
 }
 
 // guardNotFirst 는 인가가 첫 문장이 아닌 공개 메서드다: 이름 → 왜. 그래도 인가보다 앞선 원장 쓰기는 0 이어야 한다(UnguardedWrite).
@@ -270,6 +270,8 @@ var guardNotFirst = map[string]string{
 	"HumanAct":       "사람 동작이다 - 판정의 대상(지금 주체 · 항목의 지금 담당자)을 쓰기 잠금 안에서 읽은 뒤에 판정하고, 그 앞은 읽기뿐이다(노트는 세션 없이 쓴다)",
 	"ReclaimClaim":   "사람 동작이다 - 판정의 대상(관측한 점유자)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
 	"ReleaseLaneRow": "사람 동작이다 - 판정의 대상(관측한 줄 행의 세션)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
+	"ReviseSubprojects": "꼴(400)을 인가보다 먼저 잰다 - 화면 주체가 session_id 를 대면 세션 인가의 403 이 아니라 꼴 거절 400 이어야 " +
+		"하고(화면에는 세션이 없다), 그 앞은 본문만 보는 순수 판정이다(읽기 · 쓰기 0)",
 }
 
 // TestSessionWritesAuthorizeFirst 는 원칙의 잠금이다. 축은 인자 이름이 아니라 **원장 쓰기**다(authzaudit):

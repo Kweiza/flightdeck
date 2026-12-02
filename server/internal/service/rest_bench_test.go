@@ -587,3 +587,5 @@ func (stillGit) Ancestry(context.Context, string, string) (judge.AncestryResult,
 func (stillGit) FileAt(_ context.Context, ref, path string) ([]byte, error) {
 	return nil, fmt.Errorf("%s:%s: %w", ref, path, gitreader.ErrFileNotInRef)
 }
+
+func (stillGit) TopNames(context.Context, string) ([]string, error) { return nil, nil }

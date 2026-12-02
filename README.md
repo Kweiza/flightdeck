@@ -1019,8 +1019,9 @@ fdwhere
        the original differs from the fingerprint of step 3 - it stops), create and check the login accounts (db-roles), and connect as the server
        account to the ledger of the server: the moved tables must be readable and TEMPORARY must be gone. If the compare fails,
        the accounts and the place of the ledger stay as they are - the migrate that runs before db-roles would raise the
-       mismatched ledger to this version and change the accounts (above the import version it only adds indexes, so 7 still
-       compares the raised ledger with the copy), and without the marker in the place of the ledger that migrate sees the
+       mismatched ledger to this version and change the accounts (above the import version it only adds indexes and empty
+       tables outside the import, so 7 still compares the raised ledger with the copy - the new tables are only checked to
+       exist and be empty), and without the marker in the place of the ledger that migrate sees the
        fd.db left there as a ledger that was never moved and stops.'
     export FDC_ENV="$off"; [ -f "$FDC_ENV" ]
     fdc build
@@ -1296,16 +1297,24 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". Version 23, which this version adds, is a single index, so lower it first from this version's directory with
-  `fdc run --rm --no-deps migrate migrate --to 22` (no record changes) and an old version that knows version 22 opens it.
+  version knows". The two versions above the import version change no records - version 23 is one index, version 24 is the
+  two new tables for subproject definitions and their revision history. Lower in this order: (1) stop this version's server
+  and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. (2) With a runner that knows
+  version 24 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 23 for an old version that
+  knows 23, 22 for one that only knows 22. (3) Start the old version's server that matches. Lowering version 24 only works
+  while both tables are empty - once a subproject was changed (even an ack with no definition) there are revision rows and it
+  stops without changing anything. Then stay on this version, or `--rollback` to the pre-upgrade dump (losing the writes after
+  that dump).
 - **Upgrades run whenever the ledger was moved.** The rollback window of older versions (for 72 hours after the move, it held
   back every migration that did more than add indexes) and `--allow-in-rollback-window` are gone in this version. Before the
   dump, an upgrade looks for rows over the index key limit and, if there are any, stops with their coordinates and leaves the ledger at its current version
   (the same limit as the pre-checks in "Moving a SQLite ledger to Postgres" below). Do not fix those rows - it is an
   append-only audit ledger, and cutting a value makes it differ from the SQLite source and the dumps. Report the coordinates
   in an issue.
-- `fd migrate --to N` (N below the current version) only lowers steps that just add indexes: it drops that index and the
-  version row and keeps every record. Below a step that changed tables or columns it refuses and changes nothing.
+- `fd migrate --to N` (N below the current version) only lowers steps that just add indexes or new tables outside the
+  import: it drops that index and the version row and keeps every record. New tables are dropped only when all of them are
+  empty (it locks them and counts again first) - with even one row it refuses and changes nothing. Below a step that changed
+  tables or columns it also refuses and changes nothing.
   `--rollback`, which overwrites with the pre-upgrade dump, loses the writes after that dump - do not use it just to lower
   the version.
 
@@ -1423,7 +1432,10 @@ fd migrate verify --from fd-copy.db --db <URL>
   yet, so rows written after the upgrade leave them empty.
 - A source whose tables or columns differ from the import version (a hand-edited ledger) is refused.
 - A target with even one row in a business table is refused, as is one whose identity sequence has ever issued a number
-  (even after the rows were deleted), one not at the import version (22), or one that fails the locale gate.
+  (even after the rows were deleted), one not at the import version (22), or one that fails the locale gate. When the target
+  is at a version with tables outside the import (24 - subproject definitions and revision history), those tables are not in
+  the SQLite source and are not moved - they are only checked to exist and be empty, and a missing or non-empty one is refused
+  with that table's name (a server already wrote that ledger). The compare does the same.
 - If any connection other than this run is attached to the target database (a server, psql, ...), the dry run and the real
   import both refuse and list each remaining connection's pid · role · application_name. Some writes of an attached server
   (observation records) do not take the migration lock and would interleave with the moving transaction.
@@ -1511,6 +1523,34 @@ fd migrate verify --from fd-copy.db --db <URL>
 
 When one product spans several repositories, declare the members in a root `.flightdeck.yaml` and
 start once from the root to coordinate them all. See [Several repositories](docs/workspaces.md).
+
+### Subprojects
+
+Split one repository into named path scopes (for example `board` = `web/board`). Definitions live per project in the server
+ledger, and every change leaves one revision with who, when, why and what changed.
+
+```bash
+fd project sub ls [--history] [--project <project>]          # definitions · revision head · workspace roster (· history)
+fd project sub set board web/board --reason "look at the board screen on its own" [--rev N]
+fd project sub rm board --reason "merged back" [--rev N]
+fd project sub ack --reason "saw the new top-level folder, keep it as is"
+```
+
+- Paths are relative to the repository root. Absolute paths, `..`, globs and backslashes are refused; `a/` and `a//./` read
+  as `a`. Case matters. Two names whose scopes overlap (including one containing the other), or a scope that overlaps a member
+  repository's place at a workspace root, are refused.
+- With `--rev N` a write is refused when another write came in between (the response carries the current revision and
+  definitions). Setting the same scope again still leaves a revision (the reason and base are the record). `ack` changes no
+  definition and records "saw the default branch head and top-level names, keep it as is".
+- Changes come from a device token with an account (`fd login`) or the screen. Called inside a session, the change is that
+  session's (meaning the device attributed it to its own session). If session environment is present but the server cannot
+  find that session, nothing is written. It is refused while the server is unreachable.
+- The revision history is append-only (triggers block UPDATE, DELETE and TRUNCATE, and the app role has no TRUNCATE). In a
+  deployment where the app login owns the tables (roles not split), DDL that disables or drops the triggers cannot be
+  blocked - the same limit as the baseline's judgments and events.
+- `fd project rm` does not remove a project that has subproject revisions (or whose sessions another project's revisions
+  point at).
+- This version guarantees the change shows on the next read (`ls` or GET). There is no live signal to an open board yet.
 
 ## When the server is down
 

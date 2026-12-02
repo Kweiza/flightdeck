@@ -231,6 +231,9 @@ func (s *Store) SetProjectView(ctx context.Context, id string, pinned, archived 
 //
 // ★ 뒤의 것(pick_eval)은 FK 가 아니라 컬럼으로만 묶인다. FK 가 안 우니
 // 안 지워도 삭제는 성공하고, 그래서 더 위험하다 — 조용히 고아 행이 남는다.
+//
+// ★ project_subproject_revision(증분 024)은 셈에만 든다 - 추가 전용이라 지울 수 없어 막는 셈(removalBlockers)이고, 삭제 루프는
+// 막는 셈의 표를 건너뛴다. 정의 표(project_subproject)는 개정 없이 생기지 않으므로 이 목록 밖이다(knownProjectRefTables 의 사유).
 var projectRefTables = []string{
 	"session_workspace",
 	"landing_queue",
@@ -242,6 +245,7 @@ var projectRefTables = []string{
 	"change_set",
 	"item",
 	"judgment",
+	"project_subproject_revision",
 	"snapshot",
 	"counter",
 	"pick_eval",
@@ -292,11 +296,11 @@ func RefCountsOf(all map[string]map[string]int, id string) map[string]int {
 }
 
 func refCountsOf(all map[string]map[string]int, id string) map[string]int {
-	out := make(map[string]int, len(projectRefTables)+2)
+	out := make(map[string]int, len(projectRefTables)+3)
 	for _, tbl := range projectRefTables {
 		out[tbl] = 0
 	}
-	out["event"], out["judgment_foreign"] = 0, 0
+	out["event"], out["judgment_foreign"], out["subproject_revision_foreign"] = 0, 0, 0
 	for k, n := range all[id] {
 		out[k] = n
 	}
@@ -388,6 +392,18 @@ func projectRefCountsBy(ctx context.Context, q dbtx, only string) (map[string]ma
 	if err := add("judgment_foreign", foreign+` GROUP BY s.project`, args); err != nil {
 		return nil, fmt.Errorf("교차 프로젝트 판단 수 조회 실패(project=%q): %w", clip(only, 64), err)
 	}
+	// 서브 프로젝트 개정도 같은 모양이다(증분 024): session_id 는 session(id) 를 참조하고 project 와 독립이며 - 세션은 자기
+	// 워크스페이스 명부의 다른 프로젝트 정의를 고친다 - 추가 전용 트리거가 있어 이쪽에서 못 지운다. session_id 색인
+	// (project_subproject_revision_by_session)을 탄다.
+	subForeign := `
+		SELECT s.project, count(*) FROM project_subproject_revision r JOIN session s ON s.id = r.session_id
+		WHERE r.project <> s.project`
+	if only != "" {
+		subForeign += ` AND s.project = ?`
+	}
+	if err := add("subproject_revision_foreign", subForeign+` GROUP BY s.project`, args); err != nil {
+		return nil, fmt.Errorf("교차 프로젝트 서브 프로젝트 개정 수 조회 실패(project=%q): %w", clip(only, 64), err)
+	}
 	return out, nil
 }
 
@@ -448,7 +464,16 @@ func JudgeProjectRemoval(counts map[string]int) (bool, string) {
 			"걸려 있어 이쪽에서 지울 수 없고, 그대로 두면 이 프로젝트의 세션을 못 지운다(FK). "+
 			"줄에서만 빼려면 대시보드에서 보관하라", n)
 	}
-	return true, "지울 수 있다 — 항목도 판단도 없다"
+	if n := counts["project_subproject_revision"]; n > 0 {
+		return false, fmt.Sprintf("서브 프로젝트 개정이 %d건 있다 - 추가 전용 기록이라 지우지 않는다. "+
+			"줄에서만 빼려면 대시보드에서 보관하라", n)
+	}
+	if n := counts["subproject_revision_foreign"]; n > 0 {
+		return false, fmt.Sprintf("다른 프로젝트의 서브 프로젝트 개정이 %d건, 이 프로젝트의 세션을 가리키고 있다 - "+
+			"추가 전용이라 이쪽에서 지울 수 없고, 그대로 두면 이 프로젝트의 세션을 못 지운다(FK). "+
+			"줄에서만 빼려면 대시보드에서 보관하라", n)
+	}
+	return true, "지울 수 있다 — 항목도 판단도 서브 프로젝트 개정도 없다"
 }
 
 // RemovalPlan 은 ProjectRefCounts 의 셈을 지우기가 그 행에 하는 일로 나눈 것이다(0 인 셈은 안 싣는다). 셈 전체를 「함께 지워질
@@ -464,7 +489,10 @@ type RemovalPlan struct {
 
 // removalBlockers 는 JudgeProjectRemoval 이 거절하는 셈이다. 둘이 어긋나지 않는지는 시험이 잰다
 // (TestRemovalPlanAgreesWithTheJudgeAndTheDeleteLoop).
-var removalBlockers = map[string]bool{"item": true, "judgment": true, "judgment_foreign": true}
+var removalBlockers = map[string]bool{
+	"item": true, "judgment": true, "judgment_foreign": true,
+	"project_subproject_revision": true, "subproject_revision_foreign": true,
+}
 
 // PlanProjectRemoval 은 셈을 RemovalPlan 으로 나눈다. 순수 함수다. 막는 셈이 먼저고, 그다음 삭제 루프의 표(projectRefTables)면
 // 지우는 행, 그 밖(합성 키 event 등 루프가 안 보는 셈)은 남기는 기록이다 - 「지운다」는 루프의 목록에서만 나온다.
@@ -586,10 +614,9 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 		}
 
 		for _, tbl := range projectRefTables {
-			if tbl == "judgment" {
-				// 판단은 트리거가 막는다. 여기 오면 판정이 먼저 거절했어야 한다 —
-				// 0건이면 DELETE 가 무해하므로 그대로 두면 조용히 통과하고,
-				// 0건이 아니면 트리거가 정확한 말로 죽인다. 건너뛰지 않는 이유가 그것이다.
+			if removalBlockers[tbl] {
+				// 막는 셈의 표(항목 · 판단 · 서브 프로젝트 개정)다. 여기 오면 위 재-판정이 그 셈을 0건으로 봤다 - 지울 행이 없다.
+				// 판단 · 개정은 추가 전용 트리거가 있어 DELETE 를 던지지 않는다(0건이어도 문장 하나가 헛돈다).
 				continue
 			}
 			if tbl == "landing_queue" {

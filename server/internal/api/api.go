@@ -383,6 +383,9 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
 	// 잔해 삭제 — 이 계획에서 유일하게 되돌릴 수 없는 표면이다. 안전판은 service 가 쥔다.
 	mux.HandleFunc("POST /api/v1/projects/{id}/remove", s.handleRemoveProject)
+	// 서브 프로젝트 정의(프로젝트 안의 이름 붙은 경로 범위)와 그 개정 이력. 쓰기는 개정을 하나 남긴다(추가 전용).
+	mux.HandleFunc("GET /api/v1/projects/{id}/subprojects", s.handleListSubprojects)
+	mux.HandleFunc("POST /api/v1/projects/{id}/subprojects", s.handleReviseSubprojects)
 
 	// 화면·알림·진단.
 	mux.HandleFunc("GET /api/v1/dashboard.json", s.handleDashboard)

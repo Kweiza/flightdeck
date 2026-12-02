@@ -221,7 +221,7 @@ func TestPostgresLedgerRefusesBesideAnUnmovedSQLiteLedger(t *testing.T) {
 		}
 	}
 	// 관문은 판보다 먼저 선다(위는 이관 판 22 원장이다). 아래는 관문만 재려고 이 바이너리가 여는 판까지 올린다 - 이관 판 위로는
-	// 인덱스만 더한 증분이다(pg.ImportCeiling).
+	// 인덱스만 · 이관 밖 새 표만 더한 증분이다(pg.ImportCeiling).
 	if err := store.MigrateWith(context.Background(), dsn, store.MigrateOptions{BackupDir: fakeDumpOnPath(t, dsn)}, quietLogger()); err != nil {
 		t.Fatal(err)
 	}

@@ -249,7 +249,8 @@ func (s *Store) transferInto(ctx context.Context, src *Store, what string, dryRu
 		var copied int
 		err = s.sessionTx(ctx, sess, what, func(ctx context.Context, tx *txConn) error {
 			// 대상의 거절과 원본의 사전 검사를 함께 낸다 - 한 번 돌려 고칠 것을 다 본다.
-			if err := errors.Join(prepareTarget(ctx, tx), sc.refusal()); err != nil {
+			v, err := prepareTarget(ctx, tx)
+			if err := errors.Join(err, sc.refusal()); err != nil {
 				return err
 			}
 			n, err := copyTables(ctx, q, tx)
@@ -264,7 +265,7 @@ func (s *Store) transferInto(ctx context.Context, src *Store, what string, dryRu
 			if err := settleForeignKeys(ctx, tx); err != nil {
 				return err
 			}
-			if err := checkTarget(ctx, tx, sc, rep); err != nil {
+			if err := checkTarget(ctx, tx, v, sc, rep); err != nil {
 				return err
 			}
 			if err := rep.verdict(); err != nil {
@@ -312,7 +313,9 @@ func VerifySQLite(ctx context.Context, from, to string, log *slog.Logger) (Trans
 		return rep, err
 	}
 	defer tgt.Close()
-	if err := targetVersion(ctx, tgt.db); err != nil {
+	// 원본을 다 훑기 전에 대상의 판부터 잰다(범위 밖 대상이면 훑을 까닭이 없다). 대조가 고르는 표 집합의 판은 대조 스냅숏 안에서
+	// 다시 읽는다 - 그 사이 판올림이 끼면 이 값은 낡는다.
+	if _, err := targetVersion(ctx, tgt.db); err != nil {
 		return rep, err
 	}
 	// 대조는 원문에 이관의 바꿔 넣기만 걸어 맞댄다(pg.Cell) - 인덱스 키 상한(pg.ImportCell)은 옮겨 넣을 때만 잰다. 이미 두
@@ -323,7 +326,13 @@ func VerifySQLite(ctx context.Context, from, to string, log *slog.Logger) (Trans
 			return err
 		}
 		sc.report(&rep)
-		return tgt.ReadTx(ctx, func(r Reader) error { return checkTarget(ctx, r, sc, &rep) })
+		return tgt.readTx(ctx, func(tx *txConn) error {
+			v, err := targetVersion(ctx, tx)
+			if err != nil {
+				return err
+			}
+			return checkTarget(ctx, tx, v, sc, &rep)
+		})
 	})
 	if err != nil {
 		return rep, err
@@ -446,21 +455,50 @@ func openImportTarget(t Target, log *slog.Logger) (*Store, error) {
 	return openPG(t, log, lockTimeout)
 }
 
-// targetVersion 은 대상 원장이 이관 판 범위(transferPlan)에 있는가다. 이관 카탈로그(pg.Tables)가 그 범위의 모양이다.
-func targetVersion(ctx context.Context, q dbtx) error {
+// targetVersion 은 대상 원장이 이관 판 범위(transferPlan)에 있는가와, 있으면 그 판이다. 이관 카탈로그(pg.Tables)가 그 범위의
+// 모양이고, 판이 이관 밖 표를 가지면(pg.PGOnlyAt) 그 표는 따로 잰다(pgOnlyEmpty).
+func targetVersion(ctx context.Context, q catalogReader) (int, error) {
 	hasTable, v, objects, err := readMigrationState(ctx, q)
 	if err != nil {
-		return fmt.Errorf("대상의 판을 재지 못했다: %w", err)
+		return 0, fmt.Errorf("대상의 판을 재지 못했다: %w", err)
 	}
 	plan := transferPlan(hasTable, v, objects, true)
 	switch plan.Action {
 	case MigrateNone:
-		return nil
+		return v, nil
 	case MigrateApply:
-		return fmt.Errorf("대상이 빈 DB 다 - 먼저 이관 판까지 깔아라: 초사용자나 소유 역할(%s)로 `fd migrate --db <대상> --to %d --require-empty`",
+		return 0, fmt.Errorf("대상이 빈 DB 다 - 먼저 이관 판까지 깔아라: 초사용자나 소유 역할(%s)로 `fd migrate --db <대상> --to %d --require-empty`",
 			pg.OwnerRole, pg.ImportVersion)
 	}
-	return fmt.Errorf("대상이 이관 판 범위(%s)가 아니다: %s", transferRange(true), plan.Reason)
+	return 0, fmt.Errorf("대상이 이관 판 범위(%s)가 아니다: %s", transferRange(true), plan.Reason)
+}
+
+// pgOnlyEmpty 는 판 v 의 대상이 가져야 할 이관 밖 표(pg.PGOnlyAt)가 모두 있고 비었는가다. 아니면 그 표 이름을 대고 거절한다.
+// 이관의 빈 대상 검사(targetReady)와 대조(checkTarget)가 이 하나를 지난다 - 판 22 · 23 대상은 그 표를 묻지 않는다.
+//
+// ★ 왜 비어야 하나: SQLite 원본에는 그 표가 없으니 옮긴 원장의 그 표는 비어 있어야 같다. 행이 있으면 서버가 이미 쓴 원장이다 -
+// 이관은 빈 원장에만 쓰고, 대조는 그 행을 원본과 맞댈 길이 없다. 표가 없으면 그 판의 증분이 만든 것을 누가 지운 원장이다.
+// ★ 있는지는 to_regclass 로 먼저 잰다. 없는 표를 바로 읽으면 트랜잭션이 깨져 사유 대신 42P01 이 나간다.
+func pgOnlyEmpty(ctx context.Context, q Reader, v int) error {
+	for _, t := range pg.PGOnlyAt(v) {
+		var ok bool
+		if err := q.QueryRowContext(ctx, `SELECT to_regclass(?) IS NOT NULL`, t.Name).Scan(&ok); err != nil {
+			return fmt.Errorf("대상의 %s 가 있는지 재지 못했다: %w", t.Name, err)
+		}
+		if !ok {
+			return fmt.Errorf("대상(판 %d)에 이관 밖 표 %s 가 없다 - 판 %d 의 증분이 만든 표를 누가 지운 원장이다. 이관 · 대조는 그 판의 "+
+				"모양이 온전한 원장만 받는다", v, t.Name, t.Since)
+		}
+		var n int64
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM `+t.Name).Scan(&n); err != nil {
+			return fmt.Errorf("대상의 %s 를 재지 못했다: %w", t.Name, err)
+		}
+		if n > 0 {
+			return fmt.Errorf("대상의 이관 밖 표 %s 에 행이 있다(%d행) - SQLite 원본에는 그 표가 없어, 옮긴 원장의 그 표는 비어 있어야 한다. "+
+				"서버가 이미 쓴 원장이다", t.Name, n)
+		}
+	}
+	return nil
 }
 
 // prepareTarget 은 옮기기 트랜잭션 tx 를 대상에 맞춘다: 판을 재고, 붙은 다른 연결이 없는지 재고(soleClient), 소유 역할로
@@ -470,34 +508,39 @@ func targetVersion(ctx context.Context, q dbtx) error {
 // ★ 붙은 연결도 역할을 바꾸기 전에 잰다. 초사용자로 붙었으면 그때는 남의 연결의 종류까지 보인다(soleClient).
 // ★ 소유 역할이어야 하는 까닭: identity 시퀀스를 다시 시작하는 것(ALTER SEQUENCE)은 시퀀스의 주인만 하고, 순번을 읽는
 // 권한(SELECT)도 앱 역할에는 없다. 앱 역할로 붙으면 여기서 거절한다 - 예행도 같다.
-func prepareTarget(ctx context.Context, tx *txConn) error {
-	if err := targetVersion(ctx, tx); err != nil {
-		return err
+func prepareTarget(ctx context.Context, tx *txConn) (int, error) {
+	v, err := targetVersion(ctx, tx)
+	if err != nil {
+		return 0, err
 	}
 	if err := soleClient(ctx, tx, "대상"); err != nil {
-		return err
+		return 0, err
 	}
 	eng := tx.dialect()
 	if role := eng.stepRole(); role != "" {
 		if _, err := tx.ExecContext(ctx, role); err != nil {
-			return fmt.Errorf("소유 역할(%s)로 바꿔 타지 못했다 - 접속 계정이 초사용자나 그 역할의 멤버여야 한다: %w", pg.OwnerRole, err)
+			return 0, fmt.Errorf("소유 역할(%s)로 바꿔 타지 못했다 - 접속 계정이 초사용자나 그 역할의 멤버여야 한다: %w", pg.OwnerRole, err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, deferForeignKeys); err != nil {
-		return fmt.Errorf("FK 검사 미루기 실패: %w", err)
+		return 0, fmt.Errorf("FK 검사 미루기 실패: %w", err)
 	}
-	return targetReady(ctx, tx)
+	return v, targetReady(ctx, tx, v)
 }
 
-// targetReady 는 대상 원장이 옮기기를 받을 수 있는가다: 로케일 관문을 지나고, 업무 표가 전부 비었고, 순번이 번호를 낸
-// 적이 없다(issuedSequences). q 는 소유 역할로 바꿔 탄 옮기기 트랜잭션이다(시퀀스를 읽는 권한).
+// targetReady 는 판 v 의 대상 원장이 옮기기를 받을 수 있는가다: 로케일 관문을 지나고, 업무 표가 전부 비었고, 순번이 번호를 낸
+// 적이 없고(issuedSequences), 그 판의 이관 밖 표가 있고 비었다(pgOnlyEmpty). q 는 소유 역할로 바꿔 탄 옮기기 트랜잭션이다(시퀀스를
+// 읽는 권한).
 //
 // ★ 빈 원장에만 쓴다. 행이 있는 원장에 얹으면 무엇이 원본의 것인지 가를 수 없고, 추가 전용 표(judgment · event ·
 // item_revision)는 잘못 얹은 행을 지울 수도 없다.
 // ★ 행을 다 지운 원장도 시퀀스가 번호를 냈으면 빈 원장이 아니다. 이미 낸 번호는 원장 밖(받아 간 쪽)에 남아 있을 수
 // 있는데, 이관이 순번을 원본의 번호로 되감으면 그 번호를 다시 낸다.
-func targetReady(ctx context.Context, q dbtx) error {
+func targetReady(ctx context.Context, q dbtx, v int) error {
 	if err := localeGate(ctx, q); err != nil {
+		return err
+	}
+	if err := pgOnlyEmpty(ctx, q, v); err != nil {
 		return err
 	}
 	busy, err := occupied(ctx, q, pg.Tables())
@@ -518,7 +561,8 @@ func targetReady(ctx context.Context, q dbtx) error {
 // ★ 이관은 빈 원장에만 쓴다(targetReady). 그 검사가 이관에서야 서면 그 앞의 판올림이 이미 남의 원장(배포 이름 FD_PG_INSTANCE ·
 // DB 이름을 잘못 골랐다)을 올린 뒤다 - 판올림은 되돌릴 수 없다.
 // ★ 기준선만 깐 빈 원장(앞 실행이 판올림 뒤 · 이관 전에 섰다)은 받는다 - 다시 붙여 넣은 절차가 그 자리에서 잇는다.
-// ★ 판이 낮은 원장에는 그 판에 없는 표가 있다 - 있는 표만 잰다(to_regclass).
+// ★ 판이 낮은 원장에는 그 판에 없는 표가 있다 - 있는 표만 잰다(to_regclass). 이관 밖 표(pg.PGOnlyTables)도 있으면 함께 잰다 -
+// 이 판정은 판 target 이하의 원장만 받으므로 보통은 없다.
 //
 // ★ 판을 바꾸지 않는 재기(ProbeEmptyTarget - `fd migrate --require-empty --dry-run`)가 같은 함수를 잠금 없는 연결로, 같은 판 재기
 // 값으로 부른다(q). 객체 수를 버리면 판 기록 없이 행이 든 표가 남은 DB 를 재기만 받고 실행기는 거절한다.
@@ -536,7 +580,7 @@ func requireEmptyTarget(ctx context.Context, q Reader, hasTable bool, dbVersion,
 		return nil
 	}
 	var present []pg.Table
-	for _, t := range pg.Tables() {
+	for _, t := range append(append([]pg.Table(nil), pg.Tables()...), pg.PGOnlyTables()...) {
 		var ok bool
 		if err := q.QueryRowContext(ctx, `SELECT to_regclass(?) IS NOT NULL`, t.Name).Scan(&ok); err != nil {
 			return fmt.Errorf("대상의 %s 가 있는지 재지 못했다: %w", t.Name, err)
@@ -1090,11 +1134,15 @@ func copyTables(ctx context.Context, q Reader, tx *txConn) (int, error) {
 	return total, nil
 }
 
-// checkTarget 은 대상 r(to)을 원본 훑기 sc 와 맞대 rep 에 싣는다: 표마다 행 지문의 다중집합(pg.Compare), identity 마다 다음
+// checkTarget 은 판 v 의 대상 r(to)을 원본 훑기 sc 와 맞대 rep 에 싣는다. 그 판의 이관 밖 표가 없거나 행이 있으면 대조 전에
+// 거절한다(pgOnlyEmpty) - v 는 부르는 쪽이 r 과 같은 트랜잭션에서 읽은 판이다. 맞대는 것: 표마다 행 지문의 다중집합(pg.Compare), identity 마다 다음
 // 번호(identityNext), 그리고 읽은 대상 값이 값 검사(pg.SettledCell - 변환 없이, 글 칸의 NUL 이 없고 저장 갈래까지 칸 타입이어야
 // 한다)에 걸린 것(rep.TargetFaults). 원본 쪽 표지는 원본의 규칙을 지난 값이라, NUL 을 바꿔 넣은 행도 옮긴 값끼리 맞댄다. 판정은
 // rep.verdict 다. 이관의 커밋 전 대조와 `fd migrate verify` 가 이 하나를 쓴다.
-func checkTarget(ctx context.Context, r Reader, sc *ledgerScan, rep *TransferReport) error {
+func checkTarget(ctx context.Context, r Reader, v int, sc *ledgerScan, rep *TransferReport) error {
+	if err := pgOnlyEmpty(ctx, r, v); err != nil {
+		return err
+	}
 	next, err := identityNext(ctx, r)
 	if err != nil {
 		return err

@@ -320,6 +320,10 @@ func IdempotencyStable(cmd string) (bool, string) {
 		//   재생한다.
 		return false, "응답이 지금 상태다(그 순간의 before·after) — 고정하면 담당자가 그 사이 도로 바뀐 뒤 같은 본문으로 " +
 			"다시 불러도 실제 쓰기 없이 옛 성공 응답이 재생된다"
+	case CmdProjectSub:
+		// ★ 같은 정의라도 새 요청의 set 은 개정 하나다(사유 · 기준이 기록이다). 고정하면 같은 본문의 두 번째 set 이 새 개정 없이
+		//   첫 개정을 재생한다. 한 실행 안의 재시도는 그 실행이 지은 키 하나를 그대로 쓰므로 서버가 개정 행으로 접는다.
+		return false, "같은 본문이라도 새 요청은 새 개정이다 - 고정하면 두 번째 실행이 개정 없이 첫 개정을 재생한다"
 	case CmdAmend:
 		// ★ CmdLabel·CmdMove·CmdAfterCut 과 같은 위험이다. 제목을 고쳤다가 다른 경로로
 		//   도로 돌린 뒤 **같은 본문**으로 다시 부르면, 고정 키가 그때와 같은 값을 내

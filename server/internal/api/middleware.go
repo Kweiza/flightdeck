@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -425,8 +427,25 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 			ct, recorded := RecordedResponse(rec.status, rec.Header(), rec.body.Bytes())
 			s.idem.finish(context.WithoutCancel(r.Context()), key, entry, rule, rec.status, ct, recorded, pv.Persist)
 		}()
-		next.ServeHTTP(rec, r)
+		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), idemCallKey, idemCall{key: key, fp: fp})))
 	})
+}
+
+// idemCall 은 멱등 미들웨어가 처음 처리로 넘긴 이 요청의 키(주체 범위)와 지문이다. 멱등을 쓰기와 같은 트랜잭션에 싣는 라우트(서브
+// 프로젝트 쓰기 - 개정 행이 정본이다)가 읽는다(idemCallOf).
+type idemCall struct{ key, fp string }
+
+const idemCallKey ctxKey = 2
+
+// idemCallOf 는 이 요청의 멱등 키를 원장에 담을 꼴(주체 범위 키의 sha256 hex - 키 원문은 남기지 않는다)과 지문이다. 미들웨어를 안
+// 지난 요청이면 둘 다 빈 글이다.
+func idemCallOf(ctx context.Context) (key, fp string) {
+	c, _ := ctx.Value(idemCallKey).(idemCall)
+	if c.key == "" {
+		return "", ""
+	}
+	sum := sha256.Sum256([]byte(c.key))
+	return hex.EncodeToString(sum[:]), c.fp
 }
 
 // withRecover 는 핸들러 패닉을 500 으로 옮기고 스택을 남긴다.

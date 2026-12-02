@@ -11,26 +11,32 @@ import (
 	"github.com/kweiza/flightdeck/internal/store/pg"
 )
 
-// `fd migrate --to N`(N 이 지금 판보다 낮다)의 내림을 잠근다: 인덱스만 더한 증분만 내리고(DownSteps), 내리면 그 인덱스와 판 행만
-// 사라지고 행은 그대로이며, 다시 올리면 같은 인덱스가 선다. 그 아래로는 거절하고 아무것도 안 바꾼다.
+// `fd migrate --to N`(N 이 지금 판보다 낮다)의 내림을 잠근다: 인덱스만 더한 증분과 이관 판 위의 새 표만 더한 증분만 내리고
+// (DownSteps), 내리면 그 인덱스 · 빈 새 표와 판 행만 사라지고 행은 그대로이며, 다시 올리면 같은 것이 선다. 그 아래로는 거절하고
+// 아무것도 안 바꾼다.
 
-// 내릴 수 있는 증분은 인덱스만 더한 것뿐이다. 기준선(판 18) 위의 증분 가운데 지금은 019(event_by_project_kind)와
-// 023(event_human_turn_by_item)이다. 그 사이 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를
-// 더하고, 022(담당자 · 띄운 세션)는 칸을 더하므로 내리지 않는다 - 판 20 원장은 19 로, 판 21 원장은 20 으로, 판 22 원장은 21 로 못
-// 내린다. 판 23 원장은 22 까지만 내린다(그 아래는 증분 022 에서 선다). 기준선은 증분이 아니라 내리지 않는다.
-func TestDownStepsLowerOnlyIndexOnlySteps(t *testing.T) {
+// 내릴 수 있는 증분은 인덱스만 더한 것과 이관 판 위의 새 표만 더한 것뿐이다. 기준선(판 18) 위의 증분 가운데 지금은
+// 019(event_by_project_kind) · 023(event_human_turn_by_item) · 024(서브 프로젝트 표 둘)다. 그 사이 020(계정 · 귀속)은 표 · 칸을
+// 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를 더하지만 이관 판 아래라 옮기는 표이고, 022(담당자 · 띄운 세션)는 칸을
+// 더하므로 내리지 않는다 - 판 20 원장은 19 로, 판 21 원장은 20 으로, 판 22 원장은 21 로 못 내린다. 판 24 원장은 22 까지만
+// 내린다(그 아래는 증분 022 에서 선다). 기준선은 증분이 아니라 내리지 않는다.
+func TestDownStepsLowerOnlyIndexOrNewTableSteps(t *testing.T) {
 	var downable []int
-	var index []string
+	var index, tables []string
 	for _, m := range pgMigrations {
 		if idx, ok := pg.IndexOnly(m.SQL); ok {
 			downable = append(downable, m.To)
 			index = append(index, idx...)
+		} else if tbl, ok := pg.NewTablesOnly(m.SQL); ok && m.To > pg.ImportVersion {
+			downable = append(downable, m.To)
+			tables = append(tables, tbl...)
 		}
 	}
-	if want := []string{"event_by_project_kind", "event_human_turn_by_item"}; !slices.Equal(downable, []int{19, 23}) ||
-		!slices.Equal(index, want) || SchemaVersion != 23 {
-		t.Fatalf("인덱스만 더한 증분이 %v(인덱스 %v, 판 %d) 다(기대 [19 23] · %v) - 내림 · 이관 판 범위가 바뀐다", downable, index,
-			SchemaVersion, want)
+	if want := []string{"event_by_project_kind", "event_human_turn_by_item"}; !slices.Equal(downable, []int{19, 23, 24}) ||
+		!slices.Equal(index, want) || !slices.Equal(tables, []string{"project_subproject", "project_subproject_revision"}) ||
+		SchemaVersion != 24 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 판 %d) 다(기대 [19 23 24] · %v) - 내림 · 이관 판 범위가 바뀐다",
+			downable, index, tables, SchemaVersion, want)
 	}
 
 	for _, v := range downable {
@@ -49,6 +55,8 @@ func TestDownStepsLowerOnlyIndexOnlySteps(t *testing.T) {
 		{18, 19, "더 낮은 판으로만"},
 		{23, 21, "증분 22"},
 		{23, 18, "증분 22"},
+		{24, 21, "증분 22"},
+		{24, 18, "증분 22"},
 	}
 	for v := 20; v <= pg.ImportVersion; v++ {
 		refusals = append(refusals, refusal{v, v - 1, fmt.Sprintf("증분 %d", v)}, refusal{v, 18, fmt.Sprintf("증분 %d", v)})

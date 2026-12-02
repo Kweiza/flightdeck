@@ -23,11 +23,12 @@ import (
 )
 
 // 이관 판(ImportVersion)은 SQLite 가 멈춘 판(22)이고 import 대상 판이다(빈 Postgres 원장은 `fd migrate --to 22` 까지 깔고 옮긴다).
-// 이 바이너리의 판(store.SchemaVersion)은 그 위로 Postgres 에만 오른 증분을 더 갖는데, 그것들은 **데이터를 안 바꾸는 인덱스만**
-// 이어야 한다 - 그래야 옮긴 뒤 fd migrate 로 오른 원장도 옮길 것(Tables)이 같아 README 업그레이드 덩이 7 의 재대조가 그 원장을
-// 사본과 맞댄다(ImportCeiling). 표 · 칸을 바꾸는 증분을 그 위에 얹으면 여기서 선다 - 그때는 이관 카탈로그 · 판 범위 · SQLite 원본
-// 고정본 · README 7 의 재대조 순서를 함께 고친다.
-func TestSchemaVersionAboveImportIsIndexOnly(t *testing.T) {
+// 이 바이너리의 판(store.SchemaVersion)은 그 위로 Postgres 에만 오른 증분을 더 갖는데, 그것들은 **옮길 것을 안 바꾸는** 증분이어야
+// 한다: 인덱스만 더하거나(IndexOnly) 이관 밖 새 표만 더하거나(NewTablesOnly - 그 표는 PGOnlyTables 이고 대조는 비었는지만 잰다).
+// 그래야 옮긴 뒤 fd migrate 로 오른 원장도 옮길 것(Tables)이 같아 README 업그레이드 덩이 7 의 재대조가 그 원장을 사본과 맞댄다
+// (ImportCeiling). 기존 표 · 칸을 바꾸는 증분을 그 위에 얹으면 여기서 선다 - 그때는 이관 카탈로그 · 판 범위 · SQLite 원본 고정본 ·
+// README 7 의 재대조 순서를 함께 고친다.
+func TestSchemaVersionAboveImportIsIndexOrNewTables(t *testing.T) {
 	if pg.ImportVersion != 22 {
 		t.Fatalf("이관 판 pg.ImportVersion 이 %d 다 - SQLite 판은 22 에서 멈췄다(원본 고정본 storetest.SQLiteV22)", pg.ImportVersion)
 	}
@@ -38,13 +39,90 @@ func TestSchemaVersionAboveImportIsIndexOnly(t *testing.T) {
 		if st.To <= pg.ImportVersion {
 			continue
 		}
-		if _, ok := pg.IndexOnly(st.SQL); !ok {
-			t.Errorf("이관 판 %d 위의 증분 %d(%s)이 인덱스만 더한 것이 아니다 - 옮긴 원장이 이 판에서 사본과 모양이 달라진다",
+		_, index := pg.IndexOnly(st.SQL)
+		_, fresh := pg.NewTablesOnly(st.SQL)
+		if !index && !fresh {
+			t.Errorf("이관 판 %d 위의 증분 %d(%s)이 인덱스만 · 새 표만 더한 것이 아니다 - 옮긴 원장이 이 판에서 사본과 모양이 달라진다",
 				pg.ImportVersion, st.To, st.Name)
 		}
 	}
 	if got := pg.ImportCeiling(); got != store.SchemaVersion {
-		t.Fatalf("ImportCeiling = %d(store.SchemaVersion %d) - 이관 판 위의 증분이 빈칸 없이 인덱스만이어야 한다", got, store.SchemaVersion)
+		t.Fatalf("ImportCeiling = %d(store.SchemaVersion %d) - 이관 판 위의 증분이 빈칸 없이 인덱스만 · 새 표만이어야 한다", got, store.SchemaVersion)
+	}
+}
+
+// 이관 밖 표 목록(PGOnlyTables)은 이관 판 위의 증분이 만든 표와 같다: 그 증분마다 NewTablesOnly 가 읽은 표 이름이 그 판을 Since 로
+// 가진 목록과 같은 순서로 같다(이관 판 아래의 새 표 증분 - 021 의 password_reset 같은 - 은 SQLite 에도 있어 옮기는 표다). 목록에 표를 빠뜨리면 이관 대상의 빈 검사 · 대조가 그 표를 못 보고, 판을 틀리게 적으면 낮은 판 대상에 없는
+// 표를 찾는다.
+func TestPGOnlyTablesAreTheNewTableSteps(t *testing.T) {
+	var fromSteps, fromCatalog []string
+	for _, st := range pg.Steps {
+		if names, ok := pg.NewTablesOnly(st.SQL); ok && st.To > pg.ImportVersion {
+			for _, n := range names {
+				fromSteps = append(fromSteps, fmt.Sprintf("%s@%d", n, st.To))
+			}
+		}
+	}
+	for _, tb := range pg.PGOnlyTables() {
+		fromCatalog = append(fromCatalog, fmt.Sprintf("%s@%d", tb.Name, tb.Since))
+		if _, ok := pg.TableOf(tb.Name); !ok {
+			t.Errorf("TableOf(%s) 가 이관 밖 표를 못 찾는다", tb.Name)
+		}
+		for _, moved := range pg.Tables() {
+			if moved.Name == tb.Name {
+				t.Errorf("%s 가 옮기는 표와 이관 밖 표 둘 다에 있다", tb.Name)
+			}
+		}
+	}
+	if !slices.Equal(fromSteps, fromCatalog) {
+		t.Fatalf("증분이 만든 새 표 %v 와 PGOnlyTables %v 가 다르다", fromSteps, fromCatalog)
+	}
+	for _, c := range []struct {
+		v    int
+		want int
+	}{{pg.ImportVersion, 0}, {23, 0}, {24, 2}} {
+		if got := len(pg.PGOnlyAt(c.v)); got != c.want {
+			t.Errorf("PGOnlyAt(%d) 가 %d 개다(기대 %d)", c.v, got, c.want)
+		}
+	}
+}
+
+// 「새 표만 더한 증분」 판정(NewTablesOnly)은 닫힌 문장 꼴만 받는다: 새 표 · 그 표의 인덱스 · 그 표의 추가 전용 트리거 · 그 표만의
+// 행 권한. 기존 표를 건드리거나(ALTER · 인덱스 · 트리거 · 권한), 내림이 남의 표를 지우게 되거나(IF NOT EXISTS), 기존 표에 매이는
+// 꼴(INHERITS · PARTITION)은 「새 표만」이 아니다.
+func TestNewTablesOnly(t *testing.T) {
+	const tbl = "CREATE TABLE a (\n  x text NOT NULL CHECK (x <> ''),\n  PRIMARY KEY (x)\n);\n"
+	trig := "CREATE TRIGGER a_no_update BEFORE UPDATE ON a\n  FOR EACH ROW EXECUTE FUNCTION fd_append_only('a 는 추가 전용이다');\n"
+	grant := "GRANT SELECT, INSERT, UPDATE, DELETE ON a TO " + pg.AppRole + ";\n"
+	for _, c := range []struct {
+		name string
+		sql  string
+		want []string
+	}{
+		{"표 하나", "-- 머리말\n\n" + tbl, []string{"a"}},
+		{"표 · 인덱스 · 트리거 · 권한", tbl + "CREATE UNIQUE INDEX a_by_x ON a(x) WHERE x <> '';\n" + trig + grant, []string{"a"}},
+		{"표 둘 · 권한 하나", tbl + "CREATE TABLE b (y text);\n" + "GRANT SELECT, INSERT, UPDATE, DELETE ON a, b TO " + pg.AppRole + ";", []string{"a", "b"}},
+		{"증분 024", pg.Steps[len(pg.Steps)-1].SQL, []string{"project_subproject", "project_subproject_revision"}},
+		{"표 없음", "-- 주석만\n", nil},
+		{"인덱스만", "CREATE INDEX a_by_x ON a(x);", nil},
+		{"기존 표 인덱스", tbl + "CREATE INDEX item_by_x ON item(x);", nil},
+		{"기존 표 트리거", tbl + "CREATE TRIGGER item_no_update BEFORE UPDATE ON item FOR EACH ROW EXECUTE FUNCTION fd_append_only('x');", nil},
+		{"다른 함수의 트리거", tbl + "CREATE TRIGGER a_t BEFORE UPDATE ON a FOR EACH ROW EXECUTE FUNCTION other_fn();", nil},
+		{"기존 표 권한", tbl + "GRANT SELECT, INSERT, UPDATE, DELETE ON a, item TO " + pg.AppRole + ";", nil},
+		{"다른 역할 권한", tbl + "GRANT SELECT, INSERT, UPDATE, DELETE ON a TO someone;", nil},
+		{"TRUNCATE 권한", tbl + "GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON a TO " + pg.AppRole + ";", nil},
+		{"IF NOT EXISTS", "CREATE TABLE IF NOT EXISTS a (x text);", nil},
+		{"INHERITS", "CREATE TABLE a (x text) INHERITS (item);", nil},
+		{"PARTITION BY", "CREATE TABLE a (x text) PARTITION BY RANGE (x);", nil},
+		{"PARTITION OF", "CREATE TABLE a PARTITION OF item FOR VALUES IN ('x');", nil},
+		{"ALTER", tbl + "ALTER TABLE item ADD COLUMN z text;", nil},
+		{"같은 표 두 번", tbl + tbl, nil},
+		{"따옴표 이름", `CREATE TABLE "A" (x text);`, nil},
+	} {
+		got, ok := pg.NewTablesOnly(c.sql)
+		if wantOK := c.want != nil; ok != wantOK || !slices.Equal(got, c.want) {
+			t.Errorf("%s: NewTablesOnly = %v, %v(기대 %v, %v)", c.name, got, ok, c.want, wantOK)
+		}
 	}
 }
 
@@ -92,11 +170,24 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 			t.Errorf("옮기지 않는 표 %s 가 판 %d SQLite 원본에 없다 - 목록이 낡았다", n, pg.ImportVersion)
 		}
 	}
+	// PG 의 살아 있는 표 = 옮기는 표 ∪ 이관 밖 표(이 판까지 생긴 것). 이관 밖 표는 아래에서 칸을 따로 맞댄다.
+	pgOnly := map[string]pg.Table{}
+	for _, tb := range pg.PGOnlyAt(store.SchemaVersion) {
+		pgOnly[tb.Name] = tb
+	}
 	var pgTables []string
+	seenPGOnly := 0
 	for _, r := range strs(t, pgdb, `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`) {
+		if _, ok := pgOnly[r[0]]; ok {
+			seenPGOnly++
+			continue
+		}
 		if !pg.LeftBehind(r[0]) {
 			pgTables = append(pgTables, r[0])
 		}
+	}
+	if seenPGOnly != len(pgOnly) {
+		t.Errorf("PG 에 이관 밖 표가 %d 개다(카탈로그 %d 개)", seenPGOnly, len(pgOnly))
 	}
 	if len(liteTables) != len(cat) || len(pgTables) != len(cat) {
 		t.Fatalf("표 수: 카탈로그 %d, SQLite %d %v, PG %d %v", len(cat), len(liteTables), liteTables, len(pgTables), pgTables)
@@ -119,6 +210,21 @@ func TestImportCatalogMatchesBothEngines(t *testing.T) {
 			return pg.Kind(-1)
 		}
 		return k
+	}
+	// 이관 밖 표의 칸도 살아 있는 PG 카탈로그와 같다 - 이관 대상의 빈 검사와 store 의 칸 읽기가 이 카탈로그를 쓴다.
+	for _, tb := range pg.PGOnlyTables() {
+		cols := strs(t, pgdb, `SELECT column_name, data_type, is_nullable FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position`, tb.Name)
+		if len(cols) != len(tb.Cols) {
+			t.Errorf("이관 밖 표 %s 칸 수: PG %d %v, 카탈로그 %d", tb.Name, len(cols), cols, len(tb.Cols))
+			continue
+		}
+		for i, c := range cols {
+			w := tb.Cols[i]
+			if c[0] != w.Name || kindOf(tb.Name, c[0], c[1]) != w.Kind || (c[2] == "NO") != w.NotNull {
+				t.Errorf("%s.%s: PG (이름 %s 타입 %s nullable %s), 카탈로그 %+v", tb.Name, w.Name, c[0], c[1], c[2], w)
+			}
+		}
 	}
 	for _, tb := range pg.Tables() {
 		// SQLite: 선언된 칸(rowid 자리는 빼고).
@@ -801,11 +907,12 @@ func TestIndexOnly(t *testing.T) {
 
 // 이관 판 범위는 ImportFloor · ImportCeiling 에서 온다: 이관 판에서 아래로(원본 · 대상), 위로(대상만) 인덱스만 더한 증분을 따라
 // 닿는 판이고 기준선 아래로는 안 간다. 지금 이관 판 22 의 증분이 표를 바꿨으므로 바닥은 이관 판이다 - 그 아래 021 · 020 도 표 ·
-// 칸을 더했고 019 만 인덱스를 더했다. 그 위 023 은 인덱스만 더했으므로(사람 차례 기록의 항목 인덱스) 대상의 꼭대기는 23 이다.
+// 칸을 더했고 019 만 인덱스를 더했다. 그 위 023 은 인덱스만(사람 차례 기록의 항목 인덱스), 024 는 이관 밖 새 표만(서브 프로젝트)
+// 더했으므로 대상의 꼭대기는 24 다. 아래쪽은 새 표 증분을 건너지 않는다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 23 || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 23 이어야 한다",
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 24 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 24 이어야 한다",
 			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {
@@ -830,6 +937,10 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 		if want := s.To == 19 || s.To == 23; ok != want {
 			t.Errorf("증분 %d(%s)의 「인덱스만」 판정이 %v 다(기대 %v)", s.To, s.Name, ok, want)
 		}
+		_, fresh := pg.NewTablesOnly(s.SQL)
+		if want := s.To == 21 || s.To == 24; fresh != want { // 021 은 이관 판 아래라 옮기는 표다(바닥은 그것을 안 건넌다)
+			t.Errorf("증분 %d(%s)의 「새 표만」 판정이 %v 다(기대 %v)", s.To, s.Name, fresh, want)
+		}
 	}
 
 	// 규칙 자체는 지금 목록과 떼어 잰다: 꼭대기에서 아래로 인덱스만 더한 증분만 거스르고, 표를 바꾼 증분 · 빈칸 · 기준선에서 선다.
@@ -837,6 +948,7 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	tbl := func(to int) pg.Step {
 		return pg.Step{To: to, SQL: "ALTER TABLE a ADD COLUMN y" + fmt.Sprint(to) + " text;"}
 	}
+	fresh := func(to int) pg.Step { return pg.Step{To: to, SQL: "CREATE TABLE n" + fmt.Sprint(to) + " (x text);"} }
 	for _, c := range []struct {
 		name      string
 		steps     []pg.Step
@@ -847,6 +959,7 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 		{"인덱스 둘", []pg.Step{idx(19), idx(20)}, 20, 18},
 		{"인덱스 위의 표", []pg.Step{idx(19), tbl(20)}, 20, 20},
 		{"표 위의 인덱스", []pg.Step{tbl(19), idx(20)}, 20, 19},
+		{"새 표는 아래로 안 건넌다", []pg.Step{idx(19), fresh(20)}, 20, 20},
 		{"꼭대기가 목록보다 낮다", []pg.Step{idx(19), tbl(20)}, 19, 18},
 		{"빈칸", []pg.Step{idx(19), idx(21)}, 21, 20},
 		{"증분 없음", nil, 18, 18},
@@ -870,6 +983,9 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 		{"표가 바로 위", []pg.Step{tbl(20), tbl(21), idx(22)}, 20, 20},
 		{"빈칸", []pg.Step{tbl(20), idx(22)}, 20, 20},
 		{"아래 인덱스는 안 본다", []pg.Step{idx(19), tbl(20)}, 20, 20},
+		{"새 표 하나", []pg.Step{tbl(20), fresh(21)}, 20, 21},
+		{"인덱스 위의 새 표", []pg.Step{tbl(20), idx(21), fresh(22)}, 20, 22},
+		{"새 표 위의 표", []pg.Step{tbl(20), fresh(21), tbl(22)}, 20, 21},
 	} {
 		if got := pg.CeilingOf(c.steps, c.base); got != c.want {
 			t.Errorf("%s: 꼭대기 %d(기대 %d)", c.name, got, c.want)

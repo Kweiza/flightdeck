@@ -63,9 +63,9 @@ func TestMigrateToStopsAtTheRequestedVersion(t *testing.T) {
 
 // 지금보다 낮은 --to 는 인덱스만 더한 판을 내린다(기록을 잃지 않는다): 19→18 은 되고, 서버는 그 원장을 (판이 낮아) 거절하고, 다시
 // 올리면 연다. 기준선(18) 아래는 길이 없어 거절하고, 표를 바꾼 판(20→19, 21→20 …)을 지나는 내림은 거절하며 판올림 전 덤프로 되돌리는
-// 길을 말한다. 지금 판에서 23→22 는 된다(023 도 인덱스만 더했다).
+// 길을 말한다. 지금 판에서 24→22 는 된다(023 은 인덱스만, 024 는 이관 밖 새 표만 더했고 그 표가 비었다).
 //
-// ★ 내리는 판 번호가 리터럴이다(SchemaVersion-1 이 아니다). 내릴 수 있는 증분은 019 · 023 이고(store.TestDownStepsLowerOnlyIndexOnlySteps),
+// ★ 내리는 판 번호가 리터럴이다(SchemaVersion-1 이 아니다). 내릴 수 있는 증분은 019 · 023 · 024 이고(store.TestDownStepsLowerOnlyIndexOrNewTableSteps),
 // 그 사실은 뒤에 증분이 더 붙어도 안 변한다 - 22 아래로 내리는 길은 022→021 을 지나 거절이다(21 아래 19 까지 잰다).
 func TestMigrateToLowersAnIndexOnlyStep(t *testing.T) {
 	h := newHarness(t)
@@ -100,7 +100,7 @@ func TestMigrateToLowersAnIndexOnlyStep(t *testing.T) {
 		t.Fatalf("다시 올리기 실패(rc=%d): %s", rc, out)
 	}
 	for v := 21; v >= 19; v-- {
-		refused(itoa(int64(v)), "인덱스만 더한 것이 아니라", "fd migrate --rollback")
+		refused(itoa(int64(v)), "인덱스나 이관 밖의 새 표만 더한 것이 아니라", "fd migrate --rollback")
 	}
 	s, err := store.Open(dsn)
 	if err != nil {
@@ -108,7 +108,7 @@ func TestMigrateToLowersAnIndexOnlyStep(t *testing.T) {
 	}
 	s.Close()
 	if rc, out := h.runEnv(env, "", "migrate", "--db", dsn, "--to", "22"); rc != 0 || !strings.Contains(out, "맞췄다: 스키마 22판") {
-		t.Fatalf("23→22 내림이 rc=%d 로 끝났거나 판을 안 말한다: %s", rc, out)
+		t.Fatalf("24→22 내림이 rc=%d 로 끝났거나 판을 안 말한다: %s", rc, out)
 	}
 	if s, err := store.Open(dsn); err == nil {
 		s.Close()

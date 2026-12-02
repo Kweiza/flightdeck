@@ -2,8 +2,11 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // handleListProjects 는 프로젝트 요약 전부를 낸다.
@@ -44,6 +47,65 @@ func (s *server) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	s.writeJSON(w, r, http.StatusOK, res)
+}
+
+// handleListSubprojects 는 프로젝트 하나의 서브 프로젝트 정의 · 개정 머리 · 명부를 낸다. `history=1` 이면 최근 개정(`limit`, 기본 ·
+// 상한 store.SubprojectHistoryMax)과 복원한 이력을 싣는다. 읽기만 한다(세션 · 이벤트도 안 쓴다).
+func (s *server) handleListSubprojects(w http.ResponseWriter, r *http.Request) {
+	history, err := queryBool(r, "history", false)
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_history", "history 가 참 · 거짓이 아니다", "예: history=1"))
+		return
+	}
+	limit, err := queryInt(r, "limit", store.SubprojectHistoryMax)
+	if err != nil || limit <= 0 || limit > store.SubprojectHistoryMax {
+		s.writeError(w, r, badRequest("bad_limit", "limit 이 1 부터 상한까지의 정수가 아니다",
+			"예: limit=50 (상한은 "+strconv.Itoa(store.SubprojectHistoryMax)+")"))
+		return
+	}
+	if !history {
+		limit = 0
+	}
+	page, err := s.svc.Subprojects(r.Context(), r.PathValue("id"), limit)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, page)
+}
+
+// subprojectRequest 는 서브 프로젝트 쓰기의 본문이다. 작성자 · 기기 · via 는 받지 않는다 - 서버가 주체와 세션에서 정한다.
+// session_id 는 본문 최상위다(세션 쓰기 재인가 · 소유 감사가 그 자리를 읽는다).
+type subprojectRequest struct {
+	Op          string   `json:"op"`
+	Name        string   `json:"name"`
+	Paths       []string `json:"paths"`
+	Reason      string   `json:"reason" nul:"text"`
+	ExpectedRev *int64   `json:"expected_rev"`
+	SessionID   string   `json:"session_id"`
+}
+
+// handleReviseSubprojects 는 서브 프로젝트 정의를 고친다(set · rm · ack). 멱등은 개정 행이 정본이다 - 미들웨어가 넘긴 이 요청의
+// 키 · 지문(idemCallOf)을 개정과 같은 트랜잭션에 싣고, 같은 키의 재시도는 서비스가 그 개정을 찾아 같은 결과를 낸다.
+func (s *server) handleReviseSubprojects(w http.ResponseWriter, r *http.Request) {
+	var req subprojectRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	infoFrom(r.Context()).setSession(req.SessionID)
+	key, fp := idemCallOf(r.Context())
+	res, err := s.svc.ReviseSubprojects(r.Context(), service.SubprojectInput{
+		Project: r.PathValue("id"), Op: req.Op, Name: req.Name, Paths: req.Paths, Reason: req.Reason,
+		ExpectedRev: req.ExpectedRev, SessionID: req.SessionID, IdemKey: key, IdemFP: fp,
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if res.Replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
 	}
 	s.writeJSON(w, r, http.StatusOK, res)
 }

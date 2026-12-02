@@ -71,6 +71,10 @@ func sessionWriteCases() []sessionWriteCase {
 		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "leave", "detail": "남이 뺐다"})},
 		{"POST /api/v1/items/{id}/finish", http.MethodPost, fixed(item + "/finish"), withSess(map[string]any{
 			"outcome": "dropped", "title": "남의 마무리", "body": "b", "close_reason": "남이 닫았다"})},
+		{"POST /api/v1/projects/{id}/subprojects", http.MethodPost, fixed("/api/v1/projects/" + testProject + "/subprojects"),
+			func(s string) map[string]any {
+				return map[string]any{"op": "set", "name": "web", "paths": []string{"web"}, "reason": "남이 정했다", "session_id": s}
+			}},
 		// 원장에 쓰는 GET 이다(추천은 pick 평가를 남긴다) - 같은 판정을 지난다.
 		{"GET /api/v1/items/next", http.MethodGet, func(s string) string { return "/api/v1/items/next?project=" + testProject + "&session_id=" + s }, nil},
 	}

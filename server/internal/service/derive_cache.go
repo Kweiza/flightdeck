@@ -646,6 +646,13 @@ func (r slotGit) FileAt(ctx context.Context, ref, path string) (out []byte, err 
 	return out, err
 }
 
+func (r slotGit) TopNames(ctx context.Context, rev string) (out []string, err error) {
+	if e := r.do(ctx, func() { out, err = r.g.TopNames(ctx, rev) }); e != nil {
+		return nil, e
+	}
+	return out, err
+}
+
 // wtSnap 은 워크트리 하나의 미커밋 관측 한 번이다. 두 축의 실패가 따로 산다.
 type wtSnap struct {
 	paths    []string

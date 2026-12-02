@@ -1,0 +1,282 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/kweiza/flightdeck/internal/model"
+)
+
+// 서브 프로젝트 정의(project_subproject)와 그 개정 이력(project_subproject_revision) - 증분 024.
+//
+// ★ 현재값은 정의 표 하나에서만 읽는다(개정에서 다시 계산하지 않는다). 정의 행과 개정 행은 같은 쓰기 트랜잭션(전역 잠금)에서만
+// 생긴다(Tx.ReviseSubproject) - 판정 · 순서는 service.ReviseSubprojects 의 몫이고 여기는 읽기 · 쓰기만 한다.
+// ★ 읽기는 Reader 하나 위의 함수로 두고 Store(읽기 스냅숏) · Tx(잠금 아래 재읽기)가 같은 함수를 지난다 - 두 벌이면 화면과 판정이
+// 갈린다(WorkspaceRoster 와 같은 까닭).
+
+// SubprojectHistoryMax 는 이력 한 번에 읽는 개정 수의 상한이다(GET ?history). 그보다 많으면 HistoryMore 가 참이다.
+const SubprojectHistoryMax = 200
+
+// SubprojectSnapshot 은 서브 프로젝트 화면 한 장이다 - 한 읽기 트랜잭션(한 시점)에서 읽는다(Store.SubprojectSnapshot).
+type SubprojectSnapshot struct {
+	Project model.Project
+	Rev     int64 // 개정 머리(없으면 0)
+	Defs    []model.Subproject
+	Root    string                  // 프로젝트가 속한 워크스페이스의 루트(없으면 빈 글 - WorkspaceRoster)
+	Members []model.WorkspaceMember // 그 루트의 명부
+	// History 는 개정을 rev 내림차순으로 최근 것부터 HistoryLimit 개까지다(요청했을 때만).
+	History     []model.SubprojectRevision
+	HistoryMore bool // 그보다 오래된 개정이 더 있다
+}
+
+// SubprojectSnapshot 은 프로젝트 project 의 정의 · 개정 머리 · 명부 · (historyLimit > 0 이면) 최근 개정을 한 읽기 트랜잭션에서 읽는다.
+// 프로젝트가 없으면 NFProject 다. 쓰지 않는다.
+//
+// ★ 한 스냅숏이라 정의와 머리가 어긋나지 않는다 - 정의를 읽은 뒤 커밋된 쓰기는 머리에도 안 보인다(snapshotGap 시험).
+func (s *Store) SubprojectSnapshot(ctx context.Context, project string, historyLimit int) (SubprojectSnapshot, error) {
+	var out SubprojectSnapshot
+	err := s.readTx(ctx, func(tx *txConn) error {
+		var err error
+		if out.Project, err = getProject(ctx, tx, project); err != nil {
+			return err
+		}
+		if out.Defs, err = subprojectDefs(ctx, tx, project); err != nil {
+			return err
+		}
+		if s.snapshotGap != nil { // 시험의 끼움 자리(Store.snapshotGap) - 운영은 nil 이다
+			s.snapshotGap()
+		}
+		if out.Rev, err = subprojectHead(ctx, tx, project); err != nil {
+			return err
+		}
+		if out.Root, out.Members, err = workspaceRoster(ctx, tx, project); err != nil {
+			return err
+		}
+		if historyLimit <= 0 {
+			return nil
+		}
+		if historyLimit > SubprojectHistoryMax {
+			historyLimit = SubprojectHistoryMax
+		}
+		revs, err := subprojectRevisions(ctx, tx, `r.project = ? ORDER BY r.rev DESC LIMIT ?`, project, historyLimit+1)
+		if err != nil {
+			return err
+		}
+		if len(revs) > historyLimit {
+			revs, out.HistoryMore = revs[:historyLimit], true
+		}
+		out.History = revs
+		return nil
+	})
+	return out, err
+}
+
+// Subprojects 는 트랜잭션 안에서 읽는 프로젝트 project 의 정의(이름순)다.
+func (t *Tx) Subprojects(project string) ([]model.Subproject, error) {
+	return subprojectDefs(t.ctx, t.tx, project)
+}
+
+// SubprojectHead 는 트랜잭션 안에서 읽는 개정 머리(없으면 0)다.
+func (t *Tx) SubprojectHead(project string) (int64, error) {
+	return subprojectHead(t.ctx, t.tx, project)
+}
+
+// SubprojectRevisionByIdem 은 멱등 키 key(주체 범위 키의 sha256 hex)로 남은 개정과 그 프로젝트다. 없으면 found 가 거짓이다.
+// 멱등 키 색인(project_subproject_revision_idem)을 탄다.
+func (t *Tx) SubprojectRevisionByIdem(key string) (project string, rev model.SubprojectRevision, found bool, err error) {
+	if key == "" {
+		return "", model.SubprojectRevision{}, false, nil
+	}
+	if err := t.tx.QueryRowContext(t.ctx,
+		`SELECT project FROM project_subproject_revision WHERE idem_key = ?`, key).Scan(&project); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", model.SubprojectRevision{}, false, nil
+		}
+		return "", model.SubprojectRevision{}, false, fmt.Errorf("서브 프로젝트 개정의 멱등 키 조회 실패: %w", err)
+	}
+	revs, err := subprojectRevisions(t.ctx, t.tx, `r.idem_key = ?`, key)
+	if err != nil || len(revs) != 1 {
+		return "", model.SubprojectRevision{}, false, errors.Join(err, fmt.Errorf("멱등 키의 개정이 %d 건이다(1 이어야 한다)", len(revs)))
+	}
+	return project, revs[0], true, nil
+}
+
+// SubprojectAfter 는 개정 rev 직후의 이름 name 범위다(없으면 nil). 그 뒤로 그 이름을 고친 첫 개정의 앞 값이고, 그런 개정이 없으면
+// 지금 정의다. 멱등 재생이 처음 응답의 「뒤」를 다시 내는 데 쓴다 - 개정 사슬 거꾸로 걷기(judge.SubprojectHistory)의 한 칸이다.
+func (t *Tx) SubprojectAfter(project string, rev int64, name string) ([]string, error) {
+	var before sql.NullString
+	err := t.tx.QueryRowContext(t.ctx, `
+		SELECT paths_before FROM project_subproject_revision
+		WHERE project = ? AND rev > ? AND name = ? ORDER BY rev LIMIT 1`, project, rev, name).Scan(&before)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		defs, err := t.Subprojects(project)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range defs {
+			if d.Name == name {
+				return d.Paths, nil
+			}
+		}
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("서브 프로젝트 %q 의 개정 %d 뒤 값 조회 실패: %w", clip(name, 64), rev, err)
+	}
+	return decodeOptionalPaths(before, "paths_before")
+}
+
+// ReviseSubproject 는 개정 r 하나를 쓴다: set 이면 정의를 after 로 맞추고(바뀐 것이 없으면 정의는 그대로), rm 이면 정의를 지우고,
+// ack 는 정의를 안 건드린다. 그리고 개정 행을 넣는다. 판정(이름 · 범위 충돌 · expected_rev)은 부르는 쪽이 같은 트랜잭션에서 끝낸
+// 뒤다 - 여기는 그 결과를 쓰기만 한다.
+//
+// ★ 개정 PK (project, rev) 충돌은 전역 잠금 아래에서 날 수 없다(머리를 같은 트랜잭션에서 읽었다). 나면 불변식이 깨진 것이라
+// 중복(409)으로 접지 않는다 - 원인 그대로 500 이다(conflictOf 를 안 부른다).
+func (t *Tx) ReviseSubproject(project string, r model.SubprojectRevision, after []string) error {
+	stamp := fmtTime(r.At)
+	switch r.Op {
+	case model.SubprojectSet:
+		if !equalPaths(r.Before, after) {
+			paths, err := json.Marshal(after)
+			if err != nil {
+				return fmt.Errorf("서브 프로젝트 범위 직렬화 실패: %w", err)
+			}
+			if _, err := t.tx.ExecContext(t.ctx, `
+				INSERT INTO project_subproject(project, name, paths, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT(project, name) DO UPDATE SET
+				  paths      = excluded.paths,
+				  updated_at = excluded.updated_at`,
+				project, r.Name, string(paths), stamp, stamp); err != nil {
+				return fmt.Errorf("서브 프로젝트 %q 정의 쓰기 실패: %w", clip(r.Name, 64), err)
+			}
+		}
+	case model.SubprojectRm:
+		res, err := t.tx.ExecContext(t.ctx,
+			`DELETE FROM project_subproject WHERE project = ? AND name = ?`, project, r.Name)
+		if err != nil {
+			return fmt.Errorf("서브 프로젝트 %q 정의 지우기 실패: %w", clip(r.Name, 64), err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(err, fmt.Errorf("서브 프로젝트 %q 정의 지우기가 %d 행에 닿았다(1 이어야 한다 - 같은 트랜잭션에서 있는 것을 봤다)",
+				clip(r.Name, 64), n))
+		}
+	case model.SubprojectAck:
+	default:
+		return fmt.Errorf("서브 프로젝트 개정 종류 %q 를 모른다", clip(r.Op, 16))
+	}
+	before, err := encodeOptionalPaths(r.Before)
+	if err != nil {
+		return err
+	}
+	top, err := encodeOptionalPaths(r.BaseTop)
+	if err != nil {
+		return err
+	}
+	if _, err := t.tx.ExecContext(t.ctx, `
+		INSERT INTO project_subproject_revision(project, rev, at, op, name, paths_before, reason, author, machine, session_id, via,
+		  base_sha, base_top, idem_key, idem_fp)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		project, r.Rev, stamp, r.Op, nullStr(r.Name), before, r.Reason, r.Author, nullStr(r.Machine), nullStr(r.SessionID), r.Via,
+		nullStr(r.BaseSHA), top, nullStr(r.IdemKey), nullStr(r.IdemFP)); err != nil {
+		return fmt.Errorf("서브 프로젝트 개정 %d 넣기 실패(불변식 - 머리를 같은 트랜잭션에서 읽었다): %w", r.Rev, err)
+	}
+	return nil
+}
+
+func subprojectDefs(ctx context.Context, q Reader, project string) ([]model.Subproject, error) {
+	out := []model.Subproject{}
+	err := eachRow(ctx, q, `SELECT name, paths, created_at, updated_at FROM project_subproject WHERE project = ? ORDER BY name`,
+		[]any{project}, "서브 프로젝트 정의", func(r *rowSet) error {
+			var d model.Subproject
+			var paths, created, updated string
+			if err := r.Scan(&d.Name, &paths, &created, &updated); err != nil {
+				return err
+			}
+			if err := json.Unmarshal([]byte(paths), &d.Paths); err != nil {
+				return fmt.Errorf("서브 프로젝트 %q 범위 해석 실패: %w", clip(d.Name, 64), err)
+			}
+			var err error
+			if d.CreatedAt, err = parseTime(created); err != nil {
+				return err
+			}
+			if d.UpdatedAt, err = parseTime(updated); err != nil {
+				return err
+			}
+			out = append(out, d)
+			return nil
+		})
+	return out, err
+}
+
+func subprojectHead(ctx context.Context, q Reader, project string) (int64, error) {
+	var rev int64
+	if err := q.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(rev), 0) FROM project_subproject_revision WHERE project = ?`, project).Scan(&rev); err != nil {
+		return 0, fmt.Errorf("서브 프로젝트 개정 머리 조회 실패(project=%q): %w", clip(project, 64), err)
+	}
+	return rev, nil
+}
+
+// subprojectRevisions 는 개정 행을 where(별칭 r) 조건으로 읽는다. 작성자 login 은 account 에서 붙인다(없으면 빈 글).
+func subprojectRevisions(ctx context.Context, q Reader, where string, args ...any) ([]model.SubprojectRevision, error) {
+	var out []model.SubprojectRevision
+	err := eachRow(ctx, q, `
+		SELECT r.rev, r.at, r.op, COALESCE(r.name, ''), r.paths_before, r.reason, r.author, COALESCE(a.login, ''),
+		  COALESCE(r.machine, ''), COALESCE(r.session_id, ''), r.via, COALESCE(r.base_sha, ''), r.base_top,
+		  COALESCE(r.idem_key, ''), COALESCE(r.idem_fp, '')
+		FROM project_subproject_revision r LEFT JOIN account a ON a.id = r.author
+		WHERE `+where, args, "서브 프로젝트 개정", func(rs *rowSet) error {
+		var r model.SubprojectRevision
+		var at string
+		var before, top sql.NullString
+		if err := rs.Scan(&r.Rev, &at, &r.Op, &r.Name, &before, &r.Reason, &r.Author, &r.AuthorLogin, &r.Machine, &r.SessionID,
+			&r.Via, &r.BaseSHA, &top, &r.IdemKey, &r.IdemFP); err != nil {
+			return err
+		}
+		var err error
+		if r.At, err = parseTime(at); err != nil {
+			return err
+		}
+		if r.Before, err = decodeOptionalPaths(before, "paths_before"); err != nil {
+			return err
+		}
+		if r.BaseTop, err = decodeOptionalPaths(top, "base_top"); err != nil {
+			return err
+		}
+		out = append(out, r)
+		return nil
+	})
+	return out, err
+}
+
+// encodeOptionalPaths 는 nil 이면 NULL, 아니면 JSON 배열이다(개정의 paths_before · base_top).
+func encodeOptionalPaths(p []string) (any, error) {
+	if p == nil {
+		return nil, nil
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return nil, fmt.Errorf("경로 목록 직렬화 실패: %w", err)
+	}
+	return string(b), nil
+}
+
+// decodeOptionalPaths 는 encodeOptionalPaths 의 거꾸로다 - NULL 이면 nil, 아니면 비지 않은 슬라이스(빈 배열도 빈 슬라이스로).
+func decodeOptionalPaths(v sql.NullString, col string) ([]string, error) {
+	if !v.Valid {
+		return nil, nil
+	}
+	out := []string{}
+	if err := json.Unmarshal([]byte(v.String), &out); err != nil {
+		return nil, fmt.Errorf("서브 프로젝트 개정 %s 해석 실패: %w", col, err)
+	}
+	return out, nil
+}
+
+// equalPaths 는 두 범위가 같은가다(nil 과 빈 슬라이스는 다르다 - nil 은 「없다」).
+func equalPaths(a, b []string) bool { return (a == nil) == (b == nil) && slices.Equal(a, b) }

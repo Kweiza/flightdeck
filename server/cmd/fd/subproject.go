@@ -1,0 +1,331 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/service"
+)
+
+const projectSubHelp = "fd project sub ls [--history] [--project <프로젝트>]  - 서브 프로젝트 정의 · 명부 · (개정 이력)을 낸다\n" +
+	"  fd project sub set <이름> <경로>… --reason \"...\" [--rev N] [--project <프로젝트>]  - 이름 하나의 범위를 정한다\n" +
+	"  fd project sub rm <이름> --reason \"...\" [--rev N] [--project <프로젝트>]  - 이름 하나를 지운다\n" +
+	"  fd project sub ack --reason \"...\" [--project <프로젝트>]  - 지금 저장소 모양을 보고 정의를 그대로 둔다"
+
+// subprojectsPath 는 GET · POST /api/v1/projects/{id}/subprojects 의 경로다.
+func subprojectsPath(project string) string {
+	return "/api/v1/projects/" + urlPath(project) + "/subprojects"
+}
+
+// subprojectReq 는 서브 프로젝트 쓰기의 본문이다. 필드 이름이 internal/api 의 subprojectRequest 와 어긋나면 서버가 조용히 0값을
+// 받는다(subproject_cli_test.go 가 잠근다). 작성자 · 기기 · via 칸은 없다 - 서버가 토큰과 세션에서 정한다. expected_rev 는 --rev 를
+// 줬을 때만 싣는다.
+type subprojectReq struct {
+	Op          string   `json:"op"`
+	Name        string   `json:"name,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
+	Reason      string   `json:"reason"`
+	ExpectedRev *int64   `json:"expected_rev,omitempty"`
+	SessionID   string   `json:"session_id,omitempty"`
+}
+
+// runProjectSub 는 `fd project sub <ls|set|rm|ack>` 다.
+func (a *App) runProjectSub(ctx context.Context, args []string, out io.Writer) int {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		fmt.Fprintln(out, "project sub 하위 명령을 줘라:")
+		fmt.Fprintln(out, "  "+projectSubHelp)
+		return 2
+	}
+	switch args[0] {
+	case "ls":
+		return a.runProjectSubLs(ctx, args[1:], out)
+	case model.SubprojectSet, model.SubprojectRm, model.SubprojectAck:
+		return a.runProjectSubWrite(ctx, args[0], args[1:], out)
+	default:
+		fmt.Fprintf(out, "모르는 project sub 하위 명령: %s\n  %s\n", clip(args[0], 40), projectSubHelp)
+		return 2
+	}
+}
+
+// runProjectSubLs 는 `fd project sub ls` 다 - 읽기만 한다(세션을 열지 않는다).
+func (a *App) runProjectSubLs(ctx context.Context, args []string, out io.Writer) int {
+	fs := newFlagSet("project sub ls")
+	history := fs.Bool("history", false, "개정 이력(최근 것부터)을 함께 낸다")
+	project := fs.String("project", "", "볼 프로젝트(비면 이 저장소의 것)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	target := a.TargetProject(*project)
+	if strings.TrimSpace(target) == "" {
+		fmt.Fprintln(out, "볼 프로젝트를 정할 수 없다 - 프로젝트 저장소 안에서 부르거나 --project 를 줘라.")
+		return 2
+	}
+	path := subprojectsPath(target)
+	if *history {
+		path += "?history=1"
+	}
+	rr, err := a.cli.Read(ctx, path)
+	if err != nil {
+		if rr.Banner != "" {
+			fmt.Fprintln(out, rr.Banner)
+		}
+		fmt.Fprintf(out, "서브 프로젝트를 읽지 못했다: %s\n", subprojectFailure(err))
+		return 1
+	}
+	if !rr.Fresh {
+		fmt.Fprintln(out, rr.Banner)
+		fmt.Fprintln(out, "아래는 캐시된 정의다.")
+	}
+	var page service.SubprojectsPage
+	if err := json.Unmarshal(rr.Body, &page); err != nil {
+		fmt.Fprintf(out, "응답 해석 실패: %v\n", err)
+		return 1
+	}
+	renderSubprojects(out, page)
+	return 0
+}
+
+// renderSubprojects 는 GET 한 장을 그린다. 순수 출력이다.
+func renderSubprojects(out io.Writer, page service.SubprojectsPage) {
+	fmt.Fprintf(out, "프로젝트 %s · 개정 %d\n", page.Project, page.Rev)
+	if len(page.Subprojects) == 0 {
+		fmt.Fprintln(out, "  (서브 프로젝트 정의 없음)")
+	}
+	for _, d := range page.Subprojects {
+		fmt.Fprintf(out, "  %s %s\n", padDisplay(d.Name, 24), strings.Join(d.Paths, ", "))
+	}
+	if page.Root != "" {
+		members := make([]string, 0, len(page.Members))
+		for _, m := range page.Members {
+			members = append(members, m.ID+"("+m.Path+")")
+		}
+		fmt.Fprintf(out, "워크스페이스 루트 %s · 멤버 %s\n", page.Root, orNone(strings.Join(members, ", ")))
+	}
+	if page.HistoryOpen != "" {
+		fmt.Fprintf(out, "이력: %s\n", page.HistoryOpen)
+	}
+	for _, h := range page.History {
+		who := h.AuthorLogin
+		if who == "" {
+			who = h.Author
+		}
+		what := h.Op
+		if h.Op != model.SubprojectAck {
+			what += " " + h.Name + ": " + scopeText(h.Before) + " → " + scopeText(h.After)
+		} else if h.BaseSHA != "" {
+			what += " " + clip(h.BaseSHA, 12)
+		}
+		fmt.Fprintf(out, "  개정 %d · %s · %s · %s · %s · %s\n",
+			h.Rev, h.At.UTC().Format("2006-01-02 15:04Z"), what, who, h.Via, h.Reason)
+	}
+	if page.HistoryMore {
+		fmt.Fprintln(out, "  (더 오래된 개정이 있다 - 위는 최근 것만이다)")
+	}
+}
+
+// runProjectSubWrite 는 `fd project sub set · rm · ack` 다.
+//
+// ★ 세션 몫은 이 실행의 세션 환경에서만 온다(subprojectSession) - 세션을 열지 않는다. 오프라인이면 거절된다(JudgeOffline).
+func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, out io.Writer) int {
+	fs := newFlagSet("project sub " + op)
+	reason := fs.String("reason", "", "왜 고치나 - 필수. 개정에 남는다")
+	project := fs.String("project", "", "고칠 프로젝트(비면 이 저장소의 것)")
+	var rev *int
+	if op != model.SubprojectAck {
+		rev = fs.Int("rev", 0, "기대하는 지금 개정(fd project sub ls 의 「개정 N」). 주면 그 사이 다른 쓰기가 있을 때 거절된다")
+	}
+	pos, rest := TakeLeadingPositionals(args)
+	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+	pos = nonBlankPositionals(append(pos, fs.Args()...))
+	req := subprojectReq{Op: op, Reason: *reason}
+	switch {
+	case op == model.SubprojectSet && len(pos) >= 2:
+		req.Name, req.Paths = pos[0], pos[1:]
+	case op == model.SubprojectRm && len(pos) == 1:
+		req.Name = pos[0]
+	case op == model.SubprojectAck && len(pos) == 0:
+	default:
+		fmt.Fprintf(out, "%s 의 인자가 맞지 않는다:\n  %s\n", op, projectSubHelp)
+		return 2
+	}
+	set := flagsSet(fs)
+	if !set["reason"] || strings.TrimSpace(*reason) == "" {
+		fmt.Fprintln(out, "사유를 줘라(--reason) - 개정에 남는다.")
+		return 2
+	}
+	if rev != nil && set["rev"] {
+		n := int64(*rev)
+		req.ExpectedRev = &n
+	}
+	target := a.TargetProject(*project)
+	if strings.TrimSpace(target) == "" {
+		fmt.Fprintln(out, "고칠 프로젝트를 정할 수 없다 - 프로젝트 저장소 안에서 부르거나 --project 를 줘라.")
+		return 2
+	}
+
+	a.cli.Flush(ctx)
+	sess, err := a.subprojectSession(ctx)
+	if err != nil {
+		fmt.Fprintf(out, "고치지 않았다(쓰기 0): %v\n", err)
+		return 1
+	}
+	req.SessionID = sess
+	if sess != "" {
+		a.cli.Session = sess
+	}
+	res, err := a.cli.Write(ctx, CmdProjectSub, subprojectsPath(target), req)
+	if err != nil {
+		fmt.Fprintf(out, "고치지 못했다: %s\n", subprojectFailure(err))
+		return 1
+	}
+	if !res.Sent {
+		fmt.Fprintf(out, "%s: %s\n", res.Mode, res.Reason)
+		return 1
+	}
+	var got service.SubprojectResult
+	if err := json.Unmarshal(res.Body, &got); err != nil {
+		fmt.Fprintf(out, "고쳤으나 응답을 못 읽었다: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(out, subprojectDone(got))
+	return 0
+}
+
+// subprojectDone 은 쓰기 결과 한 줄이다. 순수 함수다. 모두 응답(서버가 정한 값)에서 온다.
+func subprojectDone(r service.SubprojectResult) string {
+	var b strings.Builder
+	switch {
+	case r.Change == nil:
+		fmt.Fprintf(&b, "ack: 기준 %s · 최상위 %d개를 보고 정의를 그대로 둔다", orNone(clip(r.Base.SHA, 12)), len(r.Base.Top))
+	case r.Unchanged:
+		fmt.Fprintf(&b, "%s %s: 바뀐 것 없음 %s", r.Op, r.Change.Name, scopeText(r.Change.After))
+	default:
+		fmt.Fprintf(&b, "%s %s: %s → %s", r.Op, r.Change.Name, scopeText(r.Change.Before), scopeText(r.Change.After))
+	}
+	fmt.Fprintf(&b, " (개정 %d · via %s", r.Rev, r.Via)
+	if r.SessionID != "" {
+		b.WriteString(" " + r.SessionID)
+	}
+	b.WriteString(")")
+	if r.Replayed {
+		b.WriteString(" - 같은 요청의 재시도라 처음 개정을 다시 냈다")
+	}
+	return b.String()
+}
+
+// scopeText 는 범위 하나의 표시다. nil 이면 그 이름이 없다.
+func scopeText(paths []string) string {
+	if paths == nil {
+		return "(없음)"
+	}
+	return "[" + strings.Join(paths, ", ") + "]"
+}
+
+func orNone(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "(없음)"
+	}
+	return s
+}
+
+// subprojectSession 은 서브 프로젝트 쓰기의 세션 몫이다. 순서:
+//
+//   - 세션 환경(FD_SESSION · 하네스의 세션 변수)이 하나도 없으면 빈 글이다 - 세션 밖의 사람 쓰기(via=cli)다.
+//   - 있으면 그 세션을 서버에서 **방금** 찾는다(readSession - 캐시 값은 안 쓴다). 못 찾거나 미도달 · 캐시뿐이거나, 둘 다 있는데
+//     서로 다른 세션이면 오류다 - 부르는 쪽은 아무것도 안 쓰고 멈춘다. 세션 환경이 있는데 cli 로 떨어지면 그 세션의 쓰기가 사람의
+//     쓰기로 남는다.
+//
+// ★ 세션을 열지 않는다(a.sessionID · OpenSession 을 안 쓴다) - 사람이 치는 명령이 세션 생성 쓰기를 내면 안 된다.
+func (a *App) subprojectSession(ctx context.Context) (string, error) {
+	fdSess := ""
+	if v, ok := a.env("FD_SESSION"); ok {
+		fdSess = strings.TrimSpace(v)
+	}
+	cc, why := a.sessionAxis("", "fd project sub")
+	if why != "" {
+		return "", errors.New(why)
+	}
+	if fdSess == "" && cc == "" {
+		return "", nil
+	}
+	find := func(q url.Values, what string) (string, error) {
+		sess, fresh, err := a.readSession(ctx, q)
+		switch {
+		case err != nil:
+			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 못 찾았다: %s", what, subprojectFailure(err))
+		case !fresh:
+			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", what)
+		case sess.ID == "":
+			return "", fmt.Errorf("세션 환경(%s)의 세션이 서버에 없다", what)
+		}
+		return sess.ID, nil
+	}
+	byID, byCC := "", ""
+	var err error
+	if fdSess != "" {
+		if byID, err = find(url.Values{"id": {fdSess}}, "FD_SESSION"); err != nil {
+			return "", err
+		}
+	}
+	if cc != "" {
+		if byCC, err = find(a.sessionCoord(cc), a.sessionEnvName()); err != nil {
+			return "", err
+		}
+	}
+	if byID != "" && byCC != "" && byID != byCC {
+		return "", fmt.Errorf("세션 환경 둘이 다른 세션을 가리킨다(FD_SESSION %s · %s %s) - 어느 세션의 쓰기인지 모른다",
+			clip(byID, 40), a.sessionEnvName(), clip(byCC, 40))
+	}
+	if byID != "" {
+		return byID, nil
+	}
+	return byCC, nil
+}
+
+// subprojectFailure 는 실패 한 줄이다. 라우트를 모르는 서버면 서버를 올리라고 말하고(routeFailure), 이 동사의 알려진 코드는 다듬고,
+// 그 밖은 상태와 코드를 받은 그대로 낸다(잘라 내지 않는다). 서버 본문 원문은 싣지 않는다 - 알려진 코드의 사유(서버가 지은 문장)만.
+func subprojectFailure(err error) string {
+	var ae *APIError
+	if !errors.As(err, &ae) {
+		return err.Error()
+	}
+	if s := routeFailure(ae, "서브 프로젝트가"); s != "" {
+		return s
+	}
+	head := strings.TrimSpace(strconv.Itoa(ae.Status) + " " + ae.Code)
+	switch ae.Code {
+	case "subproject_forbidden":
+		return head + " - 계정이 정해진 기기 토큰이나 화면에서만 고친다(공용 토큰이면 fd login)"
+	case service.CodeSubprojectRevMismatch:
+		var body struct {
+			Error struct {
+				Current *service.SubprojectCurrent `json:"current"`
+			} `json:"error"`
+		}
+		now := ""
+		if json.Unmarshal([]byte(ae.Raw), &body) == nil && body.Error.Current != nil {
+			now = fmt.Sprintf(" 지금은 개정 %d 다.", body.Error.Current.Rev)
+		}
+		return head + " - 그 사이 다른 쓰기가 있었다." + now + " fd project sub ls 로 보고 --rev 를 지금 개정으로 다시 불러라"
+	case judge.SubprojectNotFound, judge.SubprojectNameTaken, judge.SubprojectMemberOverlap, judge.SubprojectOverlap,
+		judge.SubprojectLimit, service.CodeSubprojectBaseMoved, service.CodeSubprojectBaseUnknown,
+		service.CodeSubprojectOp, service.CodeSubprojectName, service.CodeSubprojectPaths, service.CodeEmptyReason,
+		service.CodeSubprojectReason:
+		return head + " - " + ae.Message
+	}
+	if ae.Status == http.StatusNotFound && ae.Code == "not_found" {
+		return head + " - 그 프로젝트나 세션이 없다"
+	}
+	return head
+}

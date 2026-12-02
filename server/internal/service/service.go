@@ -163,6 +163,8 @@ type GitReader interface {
 	// 경로가 그 ref 에 없으면 gitreader.ErrFileNotInRef 로 감싼 오류를 낸다 —
 	// 그 부재는 정상 상태(단일 레포 프로젝트 전건)라 호출부가 조용히 지나간다.
 	FileAt(ctx context.Context, ref, path string) ([]byte, error)
+	// TopNames 는 커밋된 루트 트리의 이름이다(git ls-tree). 서브 프로젝트 정의의 ack 가 기준으로 남긴다.
+	TopNames(ctx context.Context, rev string) ([]string, error)
 }
 
 // GitFactory 는 저장소 경로 하나를 읽는 리더를 만든다.

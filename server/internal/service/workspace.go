@@ -49,27 +49,12 @@ func (s *Service) Roster(ctx context.Context, project string) (judge.Roster, err
 	if strings.TrimSpace(project) == "" {
 		return judge.Roster{}, nil
 	}
-	// ① 내가 루트인가
-	mine, err := s.st.WorkspaceMembers(ctx, project)
-	if err != nil {
+	// ① 내가 루트인가 ② 내가 멤버인가 - 두 방향 조립은 store 하나다(WorkspaceRoster).
+	root, members, err := s.st.WorkspaceRoster(ctx, project)
+	if err != nil || root == "" {
 		return judge.Roster{}, err
 	}
-	if len(mine) > 0 {
-		return rosterOf(project, mine), nil
-	}
-	// ② 내가 멤버인가
-	root, err := s.st.WorkspaceRootOf(ctx, project)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return judge.Roster{}, nil
-		}
-		return judge.Roster{}, err
-	}
-	siblings, err := s.st.WorkspaceMembers(ctx, root)
-	if err != nil {
-		return judge.Roster{}, err
-	}
-	return rosterOf(root, siblings), nil
+	return rosterOf(root, members), nil
 }
 
 // rosterOf 는 저장 표현을 판정 표현으로 옮긴다.
@@ -394,21 +379,31 @@ func (s *Service) ResolveWorkspaceProject(ctx context.Context, self, explicit st
 	if err != nil {
 		return "", err
 	}
-	if !r.Knows(explicit) {
-		reason := fmt.Sprintf("프로젝트 %q 는 이 워크스페이스의 것이 아니다", clip(explicit, 64))
-		guidance := "project 인자는 워크스페이스 멤버(또는 루트 자신)만 받는다. " +
-			"이름을 확인해라 — 없는 이름을 통과시키면 오타가 새 프로젝트를 만든다."
-		if !r.Active() {
-			reason = fmt.Sprintf("프로젝트 %q 를 지목했는데 %q 는 워크스페이스가 아니다",
-				clip(explicit, 64), clip(self, 64))
-			guidance = "project 인자는 워크스페이스 안에서만 쓴다. 루트 레포의 " +
-				WorkspaceConfigFile + " 에 workspace 블록이 있어야 하고, 그 명부는 커밋돼야 읽힌다."
-		} else {
-			guidance += " 이 워크스페이스의 이름: " + strings.Join(append([]string{r.Root}, r.MemberIDs()...), "·")
-		}
-		return "", &RefusedError{What: "project", Reason: reason, Guidance: guidance}
+	if err := workspaceTargetRefusal(self, explicit, r); err != nil {
+		return "", err
 	}
 	return explicit, nil
+}
+
+// workspaceTargetRefusal 은 프로젝트 self 의 세션이 명부 r(self 의 워크스페이스) 아래에서 프로젝트 target 을 지목할 수 있는가다.
+// 받으면 nil, 아니면 사유를 담은 RefusedError 다. 순수 함수다 - 명부를 어디서 읽었는지(잠금 밖 · 쓰기 트랜잭션 안)는 부르는 쪽의
+// 몫이다. ResolveWorkspaceProject 와 서브 프로젝트 정의 쓰기(잠금 아래 재읽은 명부)가 이 하나를 지난다.
+func workspaceTargetRefusal(self, target string, r judge.Roster) error {
+	if target == "" || target == self || r.Knows(target) {
+		return nil
+	}
+	reason := fmt.Sprintf("프로젝트 %q 는 이 워크스페이스의 것이 아니다", clip(target, 64))
+	guidance := "project 인자는 워크스페이스 멤버(또는 루트 자신)만 받는다. " +
+		"이름을 확인해라 — 없는 이름을 통과시키면 오타가 새 프로젝트를 만든다."
+	if !r.Active() {
+		reason = fmt.Sprintf("프로젝트 %q 를 지목했는데 %q 는 워크스페이스가 아니다",
+			clip(target, 64), clip(self, 64))
+		guidance = "project 인자는 워크스페이스 안에서만 쓴다. 루트 레포의 " +
+			WorkspaceConfigFile + " 에 workspace 블록이 있어야 하고, 그 명부는 커밋돼야 읽힌다."
+	} else {
+		guidance += " 이 워크스페이스의 이름: " + strings.Join(append([]string{r.Root}, r.MemberIDs()...), "·")
+	}
+	return &RefusedError{What: "project", Reason: reason, Guidance: guidance}
 }
 
 // GateTargetProject 는 **이 세션이 저 프로젝트에 쓸 수 있나**를 본다.

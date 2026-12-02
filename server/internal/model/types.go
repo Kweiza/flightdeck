@@ -284,6 +284,45 @@ type HumanTurn struct {
 // HumanActCarried 는 이름을 모르는 사람 동작 기록의 동작 이름이다(옮긴 카드가 옛 프로젝트의 기록을 이을 때 그 이름을 못 읽은 경우).
 const HumanActCarried = "carried"
 
+// Subproject 는 프로젝트 하나 안의 이름 붙은 경로 범위(서브 프로젝트 정의) 한 줄이다(project_subproject, 증분 024). 현재값의
+// 정본이다 - 개정 이력(SubprojectRevision)에서 다시 계산하지 않는다.
+type Subproject struct {
+	Name      string
+	Paths     []string // 정리된 범위(judge.CanonicalScope - 성분 정리 · 정렬 · 중복 없음, 서로 품는 경로 없음). 비지 않는다
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// 서브 프로젝트 개정의 종류(project_subproject_revision.op).
+const (
+	SubprojectSet = "set" // 이름 하나의 범위를 정하거나 바꾼다
+	SubprojectRm  = "rm"  // 이름 하나를 지운다
+	SubprojectAck = "ack" // 정의는 그대로 두고 「지금 저장소 모양을 보고 이대로 둔다」를 기준(base)과 함께 남긴다
+)
+
+// SubprojectRevision 은 서브 프로젝트 정의의 개정 한 줄이다(project_subproject_revision, 추가 전용). 프로젝트마다 Rev 가 1 부터
+// 빈칸 없이 오른다.
+//
+// ★ Before 는 **고치기 직전의 값**이다(ItemRevision 과 같은 결). nil 이면 그 이름이 없었다(set 의 새 이름). 고친 뒤 값은 다음
+// 개정의 Before(없으면 지금 정의)에서 읽는다 - judge.SubprojectHistory.
+type SubprojectRevision struct {
+	Rev         int64
+	At          time.Time
+	Op          string
+	Name        string   // ack 면 빈 글
+	Before      []string // nil 이면 그 이름이 없었다
+	Reason      string
+	Author      string   // 계정 id
+	AuthorLogin string   // 읽을 때 account 에서 붙인다(계정이 사라졌으면 빈 글)
+	Machine     string   // 화면(via=web)이면 빈 글
+	SessionID   string   // via=session 일 때만
+	Via         string   // session · web · cli
+	BaseSHA     string   // 쓸 때의 기본 브랜치 머리(못 읽었으면 빈 글, ack 는 늘 있다)
+	BaseTop     []string // ack 가 읽은 저장소 최상위 이름(그 밖은 nil)
+	IdemKey     string   // 이 개정을 만든 요청의 멱등 키(주체 범위 키의 sha256 hex). 서버 안 호출이면 빈 글
+	IdemFP      string   // 그 요청의 지문(멱등 키가 있을 때만)
+}
+
 // ItemRevision 은 항목 본문의 개정 이력 한 행이다(증분 016, 추가 전용).
 //
 // ★ 여기 든 Title·Body·Paths 는 **고치기 직전의 값**이지 새 값이 아니다

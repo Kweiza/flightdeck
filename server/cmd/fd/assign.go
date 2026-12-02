@@ -75,18 +75,29 @@ func assignFailure(err error) string {
 	if !errors.As(err, &ae) {
 		return err.Error()
 	}
+	if s := routeFailure(ae, "assign 이"); s != "" {
+		return s
+	}
 	switch {
-	case ae.Status == http.StatusNotFound && ae.Code == "no_route":
-		return "서버가 이 판보다 낮다 - assign 이 없다(/fd-update 로 서버를 올려라)"
 	case ae.Status == http.StatusForbidden && ae.Code == "assign_forbidden":
 		return "403 assign_forbidden - 담당자는 소유자 · 관리자, 또는 그 카드의 지금 담당자가 바꾼다(공용 토큰이면 fd login)"
-	case ae.Status == http.StatusNotFound && ae.Code == "":
-		// 코드 없는 404 는 이 서버의 구조화된 없음(항목 · 계정)이 아니다 - 라우트 표가 다른 서버(옛 판 · 앞단 프록시)의 평문 404 다
-		return "404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다(fd doctor 로 서버 판을 본다)"
 	case ae.Status == http.StatusNotFound:
 		return "404 " + clip(ae.Code, 40) + " - 그 항목이나 로그인 이름이 없다"
 	case ae.Status == http.StatusConflict && (ae.Code == "item_closed" || ae.Code == service.CodeAssigneeDisabled):
 		return "409 " + ae.Code
 	}
 	return fmt.Sprintf("%d %s", ae.Status, clip(ae.Code, 40))
+}
+
+// routeFailure 는 그 라우트를 모르는 서버의 실패 한 줄이다(아니면 빈 글). 새 동사의 실패 줄(assign · project sub)이 같은 판정을
+// 쓴다. what 은 그 동사의 이름과 조사다(「assign 이」). 라우트가 없다는 구조화된 404(no_route)는 서버를 올리라고, 코드 없는 404 는
+// 이 서버의 구조화된 없음이 아니라 라우트 표가 다른 서버(옛 판 · 앞단 프록시)의 평문 404 라 서버 판을 보라고 말한다.
+func routeFailure(ae *APIError, what string) string {
+	switch {
+	case ae.Status == http.StatusNotFound && ae.Code == "no_route":
+		return "서버가 이 판보다 낮다 - " + what + " 없다(/fd-update 로 서버를 올려라)"
+	case ae.Status == http.StatusNotFound && ae.Code == "":
+		return "404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다(fd doctor 로 서버 판을 본다)"
+	}
+	return ""
 }

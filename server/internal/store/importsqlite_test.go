@@ -842,7 +842,7 @@ func TestTransferAcceptsTheVersionRange(t *testing.T) {
 }
 
 // transferPlan 은 판 범위 규칙을 두 문에 건다: 범위 안이면 받고(MigrateNone), 아래면 올리라 하고, 위면 거절한다. 원본(SQLite)의
-// 맨 위는 이관 판이고, 대상(Postgres)은 그 위 인덱스만 더한 판(pg.ImportCeiling)까지 받는다.
+// 맨 위는 이관 판이고, 대상(Postgres)은 그 위 인덱스만 · 이관 밖 새 표만 더한 판(pg.ImportCeiling)까지 받는다.
 func TestTransferPlanFollowsTheRange(t *testing.T) {
 	for _, c := range []struct {
 		v              int
@@ -862,8 +862,8 @@ func TestTransferPlanFollowsTheRange(t *testing.T) {
 		}
 	}
 	// 증분 020 · 021 · 022 가 인덱스만 더한 것이 아니어서 바닥이 이관 판이다 - 원본은 한 판이면 그 판만 적는다("22-22" 가 아니라).
-	// 대상은 그 위 023(인덱스만)까지라 범위다.
-	if pg.ImportFloor() != pg.ImportVersion || pg.ImportCeiling() != pg.ImportVersion+1 {
+	// 대상은 그 위 023(인덱스만) · 024(이관 밖 새 표만)까지라 범위다.
+	if pg.ImportFloor() != pg.ImportVersion || pg.ImportCeiling() != pg.ImportVersion+2 {
 		t.Fatalf("범위가 %d-%d(대상 %d)다 - 아래 기대를 다시 써라", pg.ImportFloor(), pg.ImportVersion, pg.ImportCeiling())
 	}
 	if got, want := transferRange(false), fmt.Sprint(pg.ImportVersion); got != want {

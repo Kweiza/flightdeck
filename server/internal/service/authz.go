@@ -322,6 +322,34 @@ func CanAssign(p auth.Principal, owner, current string) SessionAuthz {
 	return SessionAuthz{Reason: "이 카드는 다른 계정이 맡았다 - 담당자는 소유자 · 관리자, 또는 지금 담당자만 바꾼다"}
 }
 
+// CanReviseSubprojects 는 주체 p 가 서브 프로젝트 정의를 고쳐도 되는가다(set · rm · ack). 순수 함수다. 서비스(ReviseSubprojects -
+// 같은 키의 재시도도 그 함수를 처음부터 다시 지난다)가 이 판정 하나만 거친다.
+//
+//   - 통과: **계정이 정해진** 기기 토큰(그 기기가 있다)이나 화면 세션. 역할은 묻지 않는다 - 정의는 구성원 누구나 고친다(관리자 전용이
+//     아니다). 개정의 작성자 · 기기가 이 주체에서 나온다.
+//   - 거절: 전환 단계 주체(공용 토큰 · 무인증) - 새 동사라 지킬 옛 동작이 없고, 누구인지 모르면 개정의 작성자가 빈다(CanAssign 과 같은
+//     까닭). 부트스트랩 · 게이트를 안 지난 영값 주체 · 모르는 갈래 · 화면 밖 경로의 화면 세션도 거절이다(닫히는 쪽).
+func CanReviseSubprojects(p auth.Principal) SessionAuthz {
+	if p.AccountID == "" {
+		return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 서브 프로젝트를 고칠 수 없다 - 계정이 정해진 주체(기기 토큰 · 화면 세션)만 한다",
+			clip(p.Label(), 32))}
+	}
+	switch {
+	case p.Kind == auth.KindDevice && p.MachineID != "":
+		return SessionAuthz{OK: true, Reason: "계정의 기기 토큰이다"}
+	case p.Kind == auth.KindWeb && p.Screen:
+		return SessionAuthz{OK: true, Reason: "계정의 화면 세션이다"}
+	}
+	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 서브 프로젝트를 고칠 수 없다 - 기기 토큰이나 화면에서만 한다", clip(p.Label(), 32))}
+}
+
+// SubprojectForbiddenError 는 CanReviseSubprojects 가 거절한 403 이다. 아무것도 쓰기 전이다.
+type SubprojectForbiddenError struct{ Reason string }
+
+func (e *SubprojectForbiddenError) Error() string {
+	return "서브 프로젝트 고치기 거절: " + e.Reason
+}
+
 // CanHumanAct 는 주체 p 가 담당자가 assignee 인 카드에 사람 동작 action(board.Act*)을 해도 되는가다. 순수 함수다. owner 는 서버 소유자
 // 계정이다. 사람 동작(HumanAct)과 그 멱등 재생(AuthorizeHumanAct)이 이 판정 하나만 거친다.
 //

@@ -424,22 +424,29 @@ func (a *App) CloseSession(ctx context.Context, sessionID, why string) (model.Se
 // ★ Client 에 새 메서드를 안 만든다 — 범용 Read 가 캐시·열화까지 이미 갖고 있고,
 // 같은 갈래를 둘로 만들면 한쪽만 고칠 때 조용히 어긋난다.
 func (a *App) FindSession(ctx context.Context, ccSession string) (model.Session, error) {
-	q := url.Values{
-		"machine":  {a.machine},
-		"worktree": {a.proj.Worktree},
-		"cc":       {ccSession},
-	}
+	sess, _, err := a.readSession(ctx, a.sessionCoord(ccSession))
+	return sess, err
+}
+
+// sessionCoord 는 이 실행의 세션 좌표(machine · worktree · cc)다 - `GET /sessions?` 의 찾기 인자.
+func (a *App) sessionCoord(ccSession string) url.Values {
+	return url.Values{"machine": {a.machine}, "worktree": {a.proj.Worktree}, "cc": {ccSession}}
+}
+
+// readSession 은 `GET /sessions?<q>` 한 번이다(찾기만 한다 - 만들지 않는다). fresh 는 서버에서 방금 읽은 값인가다(미도달이면 캐시라
+// 거짓). FindSession 과 서브 프로젝트 쓰기의 세션 탐지(subprojectSession - 신선한 값만 쓴다)가 이 하나를 지난다.
+func (a *App) readSession(ctx context.Context, q url.Values) (model.Session, bool, error) {
 	res, err := a.cli.Read(ctx, "/api/v1/sessions?"+q.Encode())
 	if err != nil {
-		return model.Session{}, err
+		return model.Session{}, false, err
 	}
 	var body struct {
 		Session model.Session `json:"session"`
 	}
 	if uerr := json.Unmarshal(res.Body, &body); uerr != nil {
-		return model.Session{}, fmt.Errorf("세션 조회 응답 해석 실패: %w", uerr)
+		return model.Session{}, false, fmt.Errorf("세션 조회 응답 해석 실패: %w", uerr)
 	}
-	return body.Session, nil
+	return body.Session, res.Fresh, nil
 }
 
 // SessionByID 는 카드 한 장을 **id 로** 읽는다. 3중키 좌표를 안 보낸다.

@@ -326,7 +326,16 @@ func TestRemoveProjectTranslatesForeignLandingQueueFKViolation(t *testing.T) {
 // TestRemovalPlanAgreesWithTheJudgeAndTheDeleteLoop 는 확인 화면의 나눔이 실제 지우기와 같은지 본다: 막는 셈은 정확히
 // JudgeProjectRemoval 이 거절하는 셈이고, 지우는 행은 삭제 루프의 표뿐이며, 루프가 안 보는 셈(event)은 남기는 기록이다.
 func TestRemovalPlanAgreesWithTheJudgeAndTheDeleteLoop(t *testing.T) {
-	keys := append(append([]string{}, projectRefTables...), "event", "judgment_foreign")
+	// 셈의 키 전부(표 + 합성 키) - 셈이 내는 꼴 그대로에서 뽑는다. 합성 키가 늘어도 손으로 적은 목록이 뒤처지지 않는다.
+	var keys []string
+	for k := range refCountsOf(nil, "x") {
+		keys = append(keys, k)
+	}
+	for _, want := range []string{"event", "judgment_foreign", "subproject_revision_foreign", "project_subproject_revision"} {
+		if !slices.Contains(keys, want) {
+			t.Fatalf("셈에 %s 가 없다: %v", want, keys)
+		}
+	}
 	for _, k := range keys {
 		ok, _ := JudgeProjectRemoval(map[string]int{k: 1})
 		if removalBlockers[k] == ok {

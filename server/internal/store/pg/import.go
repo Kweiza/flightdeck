@@ -31,10 +31,10 @@ import (
 // 그 위 Steps 가 같은 뜻으로 닿는 판). 빈 Postgres 원장은 `fd migrate --to ImportVersion` 이 이 판까지만 깐다. 받는 판은 이 하나가
 // 아니라 범위다(Transferable - 아래로 ImportFloor, 대상은 위로 ImportCeiling).
 //
-// ★ SQLite 판은 이 판에서 멈췄다. 그 위로 Postgres 에만 오른 증분은 인덱스만 더한 것이어야 한다 - 그래야 판이 오른 Postgres 원장도
-// 옮긴 모양이 같아 사본과 맞댄다(ImportCeiling, README 업그레이드 덩이 7 의 재대조). import_test.go 의
-// TestSchemaVersionAboveImportIsIndexOnly 가 store.SchemaVersion 이 ImportCeiling 인지 잰다. 표 · 칸을 바꾸는 증분을 더하면 거기서
-// 서고, 그때는 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이의 재대조 순서를 함께 고친다.
+// ★ SQLite 판은 이 판에서 멈췄다. 그 위로 Postgres 에만 오른 증분은 인덱스만 더한 것이거나 이관 밖의 새 표만 더한 것이어야 한다 -
+// 그래야 판이 오른 Postgres 원장도 옮긴 모양이 같아 사본과 맞댄다(ImportCeiling, README 업그레이드 덩이 7 의 재대조). import_test.go 의
+// TestSchemaVersionAboveImportIsIndexOrNewTables 가 store.SchemaVersion 이 ImportCeiling 인지 잰다. 기존 표 · 칸을 바꾸는 증분을 더하면
+// 거기서 서고, 그때는 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이의 재대조 순서를 함께 고친다.
 const ImportVersion = 22
 
 // ImportFloor 는 이관 · 대조가 받는 가장 낮은 판이다. ImportVersion 에서 아래로 인덱스만 더한 증분(IndexOnly)을 거슬러
@@ -68,14 +68,18 @@ func floorOf(steps []Step, top, base int) int {
 }
 
 // ImportCeiling 은 이관 · 대조가 받는 **대상**(Postgres 원장)의 가장 높은 판이다. ImportVersion 에서 위로 인덱스만 더한 증분
-// (IndexOnly)을 빈칸 없이 따라 닿는 판이다 - SQLite 판이 멈춘 뒤 Postgres 에만 오른 증분(023 - 사람 차례 기록의 인덱스)이 그것이다.
+// (IndexOnly)이나 이관 밖의 새 표만 더한 증분(NewTablesOnly)을 빈칸 없이 따라 닿는 판이다 - SQLite 판이 멈춘 뒤 Postgres 에만 오른
+// 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
+// 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables) - 이관 · 대조는 대상의
+// 실제 판에 있는 그 표가 비었는지만 따로 잰다(PGOnlyAt). 아래쪽(ImportFloor)은 새 표 증분을 건너지 않는다: 그 아래 판으로 내리려면
+// 표가 비어야 하므로 기록을 잃지 않는 내림이 늘 서는 것이 아니다.
 // 그래서 업그레이드는 이관 판(22)까지만 깐 원장에 옮기고, 서버를 띄우기 전의 판올림(fd migrate)이 그 위 인덱스를 얹은 뒤에도
 // 같은 사본과 다시 맞댄다(README 업그레이드 덩이 7). 원본(SQLite)은 이 위로 오르지 않는다(Transferable 의 target).
 func ImportCeiling() int { return ceilingOf(Steps, ImportVersion) }
 
-// ceilingOf 는 증분 목록 steps 위에서 판 base 부터 위로 인덱스만 더한 증분을 빈칸 없이 따라 닿는 판이다. 순수 함수다 - ImportCeiling
+// ceilingOf 는 증분 목록 steps 위에서 판 base 부터 위로 인덱스만 더한 증분이나 새 표만 더한 증분을 빈칸 없이 따라 닿는 판이다. 순수 함수다 - ImportCeiling
 // 의 규칙을 지금 증분 목록과 떼어 잰다(import_test.go).
 func ceilingOf(steps []Step, base int) int {
 	v := base
@@ -86,7 +90,9 @@ func ceilingOf(steps []Step, base int) int {
 		if st.To != v+1 {
 			break // 판 v+1 에 이르는 증분이 없다 - 빈칸 위로는 오르지 않는다
 		}
-		if _, ok := IndexOnly(st.SQL); !ok {
+		_, index := IndexOnly(st.SQL)
+		_, fresh := NewTablesOnly(st.SQL)
+		if !index && !fresh {
 			break
 		}
 		v++
@@ -182,6 +188,8 @@ type Table struct {
 	DigestKey string
 	// unique 는 기본키 밖에 기준선이 겹치지 못하게 하는 칸 묶음이다(UNIQUE 제약 · 부분 UNIQUE 인덱스). 기본키와 함께 Uniques 가 낸다.
 	unique []Unique
+	// Since 는 이관 밖 표(PGOnlyTables)가 생긴 판이다. 옮기는 표(Tables)는 0 이다.
+	Since int
 }
 
 // Unique 는 기준선이 두 행에 같은 값을 두지 못하게 하는 칸 묶음 하나다: 기본키, UNIQUE 제약, 부분 UNIQUE 인덱스. 이관의 사전
@@ -255,14 +263,43 @@ func (t Table) Col(name string) *Column {
 	return nil
 }
 
-// TableOf 는 이름이 name 인 옮기는 표다. 카탈로그 밖이면 false 다. store 의 원장 칸 관문이 쓰기 문장의 칸을 이것으로 찾는다.
+// TableOf 는 이름이 name 인 표다 - 옮기는 표(Tables)와 이관 밖 표(PGOnlyTables) 둘 다에서 찾는다. 카탈로그 밖이면 false 다. store 의
+// 원장 칸 관문이 쓰기 문장의 칸을 이것으로 찾는다(이관 밖 표의 칸도 같은 규칙으로 묶는다).
 func TableOf(name string) (Table, bool) {
-	for _, t := range tables {
-		if t.Name == name {
-			return t, true
+	for _, list := range [][]Table{tables, pgOnly} {
+		for _, t := range list {
+			if t.Name == name {
+				return t, true
+			}
 		}
 	}
 	return Table{}, false
+}
+
+// PGOnlyTables 는 Postgres 에만 있는 표 전부다(생긴 판 Since 순, FK 순서). SQLite 원본에 없어 옮기지 않고, 이관 · 대조는 대상의 판이
+// 그 표를 가질 때(PGOnlyAt) 그 표가 있고 비었는지만 잰다. 읽기만 한다.
+//
+// ★ 이 목록이 증분이 만든 표와 같은지는 import_test.go 가 잰다(NewTablesOnly 가 읽은 표 이름 · Since, Postgres 카탈로그의 칸).
+func PGOnlyTables() []Table { return pgOnly }
+
+// PGOnlyAt 은 판 v 의 Postgres 원장이 갖는 이관 밖 표다(Since ≤ v). 순수 함수다.
+func PGOnlyAt(v int) []Table {
+	var out []Table
+	for _, t := range pgOnly {
+		if t.Since <= v {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql)이 정본이다.
+var pgOnly = []Table{
+	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
+		nn(txt("created_at")), nn(txt("updated_at"))}},
+	{Name: "project_subproject_revision", Since: 24, Cols: []Column{key(txt("project")), key(num("rev")), nn(txt("at")),
+		nn(txt("op")), ref(txt("name")), doc(txt("paths_before")), nn(txt("reason")), ref(nn(txt("author"))), ref(txt("machine")),
+		ref(txt("session_id")), nn(txt("via")), txt("base_sha"), doc(txt("base_top")), ref(txt("idem_key")), txt("idem_fp")}},
 }
 
 // Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는

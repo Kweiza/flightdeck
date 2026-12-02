@@ -143,6 +143,13 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 			Reason: "사람 동작은 노트(판단)를 남긴다 — 판단은 추가 전용이라, 재기동 뒤의 재시도가 같은 고르기 · 댓글을 " +
 				"두 번 남기면 안 지워진다"}
 
+	// 서브 프로젝트 쓰기는 개정(추가 전용)을 남기지만 **일부러 안 남긴다** - 개정 행에 멱등 키 · 지문을 같은 트랜잭션으로 쓰므로 그
+	// 행이 재기동을 넘는 정본이다(KeepIdemResponse 도 이 라우트의 응답을 메모리 표에조차 안 남긴다).
+	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "projects" && seg[4] == "subprojects":
+		return PersistVerdict{
+			Reason: "개정 행이 멱등 기록이다 - 같은 트랜잭션에 키 · 지문을 써서 커밋 직후 재기동이 끼어도 같은 키의 재시도가 " +
+				"두 번째 개정을 못 만든다. 미들웨어 기록은 커밋 뒤라 그 틈을 못 막는다"}
+
 	case post && len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "judgments":
 		return PersistVerdict{Persist: true,
 			Reason: "판단은 추가 전용이다(UPDATE·DELETE 를 트리거가 막는다) — 중복이 들어가면 되돌릴 방법이 없다"}
@@ -266,11 +273,16 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //     거절이고, (1) 다시 묻기처럼 그 요청 밖의 동작으로 같은 요청이 서며, (2) 재생은 2xx 만 인가를 다시 재므로 남기면 그 사이 강등된
 //     주체가 같은 키로 옛 current(고른 보기 · 세대)를 받는다. 짝은 (라우트 종류, 코드)다 - 같은 코드 글자(item_closed 등)를 다른
 //     라우트가 current 없이 내면 그것은 남긴다.
+//   - 서브 프로젝트 쓰기 라우트(replaySubprojectWrite): 어느 응답도 안 남긴다 - 멱등은 개정 행이 정본이다(개정과 같은 트랜잭션에
+//     키 · 지문을 쓴다). 미들웨어의 기록은 커밋 뒤라 그 사이 재기동이 끼면 없고, 있으면 옛 거절(지금 상태에 기댄 409 · 404 · 꼴
+//     400)이나 옛 current 를 강등 뒤에도 재생한다. 같은 키의 재시도는 핸들러가 처음부터 다시 지나 개정을 찾는다.
 //   - 그 밖(2xx · 다른 4xx): 남긴다.
 //
 // code 는 오류 응답 본문의 code 다(RecordedErrorCode, 오류 본문이 아니면 빈 글).
 func KeepIdemResponse(rule replayRule, status int, code string) bool {
 	switch {
+	case rule == replaySubprojectWrite:
+		return false
 	case status >= http.StatusInternalServerError:
 		return false
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:

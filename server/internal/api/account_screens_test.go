@@ -823,6 +823,9 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/sessions", replayAsIs},
 		{http.MethodPost, "/api/v1/items/x/assign", replayNeedsAssign},
 		{http.MethodPost, "/api/v1/items/x/label", replayAsIs},
+		{http.MethodPost, "/api/v1/projects/p1/subprojects", replaySubprojectWrite},
+		{http.MethodPost, "/api/v1/projects/a%2Fb/subprojects", replaySubprojectWrite},
+		{http.MethodGet, "/api/v1/projects/p1/subprojects", replayAsIs},
 	} {
 		r := httptest.NewRequest(c.method, c.target, nil)
 		_, pattern := e.srv.mux.Handler(r)

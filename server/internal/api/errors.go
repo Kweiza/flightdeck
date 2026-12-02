@@ -166,6 +166,32 @@ func ClassifyError(err error) Classified {
 		return c
 	}
 
+	// 서브 프로젝트 쓰기(service.ReviseSubprojects)의 거절 셋. 모두 아무것도 쓰기 전이다. 코드는 서비스가 정한 것 그대로다.
+	var subBad *service.SubprojectBadRequestError
+	if errors.As(err, &subBad) {
+		return Classified{Status: http.StatusBadRequest, Code: subBad.Code, Message: subBad.Error(), Guidance: subBad.Guidance}
+	}
+	var subForbidden *service.SubprojectForbiddenError
+	if errors.As(err, &subForbidden) {
+		return Classified{
+			Status:   http.StatusForbidden,
+			Code:     "subproject_forbidden",
+			Message:  subForbidden.Error(),
+			Guidance: "fd login 으로 기기 토큰을 받아라.",
+		}
+	}
+	var subConflict *service.SubprojectConflictError
+	if errors.As(err, &subConflict) {
+		c := Classified{Status: http.StatusConflict, Code: subConflict.Code, Message: subConflict.Error(), Guidance: subConflict.Guidance}
+		if subConflict.NotFound {
+			c.Status = http.StatusNotFound
+		}
+		if subConflict.Current != nil { // nil 포인터를 any 에 담으면 omitempty 가 못 거른다
+			c.Current = subConflict.Current
+		}
+		return c
+	}
+
 	// 등록 단계 전에 소유자 계정 밖 기기가 세션을 열려 했다(service.JudgeOpenBeforeRegistration).
 	var ownerOnly *service.OwnerDevicesOnlyError
 	if errors.As(err, &ownerOnly) {

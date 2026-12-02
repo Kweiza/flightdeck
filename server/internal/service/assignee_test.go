@@ -25,9 +25,9 @@ type humanFixture struct {
 	sess string
 }
 
-func newHumanFixture(t *testing.T, withAccounts bool) humanFixture {
+func newHumanFixture(t *testing.T, withAccounts bool, opts ...Option) humanFixture {
 	t.Helper()
-	s, st := newSvc(t)
+	s, st := newSvc(t, opts...)
 	ctx := context.Background()
 	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/p", DefaultBranch: "main"}); err != nil {
 		t.Fatal(err)

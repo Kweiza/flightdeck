@@ -29,6 +29,12 @@ type ProjectSummary struct {
 	// `fd project rm` 이 그 자리에서야 알려주면 "쳐 보기 전에 안다"는 ls 의 존재 이유가
 	// 정확히 이 축에서만 성립하지 않는다(최종 리뷰 Important-2).
 	ForeignJudgments int `json:"foreign_judgments"`
+
+	// SubprojectRevisions 는 이 프로젝트의 서브 프로젝트 개정 수, ForeignSubprojectRevisions 는 다른 프로젝트의 개정이 이 프로젝트의
+	// 세션을 가리키는 수다(store.ProjectRefCounts 의 "project_subproject_revision" · "subproject_revision_foreign"). 둘 다 추가 전용
+	// 기록이라 하나라도 있으면 못 지운다.
+	SubprojectRevisions        int `json:"subproject_revisions"`
+	ForeignSubprojectRevisions int `json:"foreign_subproject_revisions"`
 }
 
 // ListProjectSummaries 는 전 프로젝트의 요약이다.
@@ -58,8 +64,10 @@ func (s *Service) ListProjectSummaries(ctx context.Context) ([]ProjectSummary, e
 			Pinned: !p.PinnedAt.IsZero(), Archived: !p.ArchivedAt.IsZero(),
 			Items: counts["item"], Sessions: counts["session"],
 			Judgments: counts["judgment"], Events: counts["event"],
-			ForeignJudgments: counts["judgment_foreign"],
-			LastSessionAt:    last,
+			ForeignJudgments:           counts["judgment_foreign"],
+			SubprojectRevisions:        counts["project_subproject_revision"],
+			ForeignSubprojectRevisions: counts["subproject_revision_foreign"],
+			LastSessionAt:              last,
 		})
 	}
 	return out, nil

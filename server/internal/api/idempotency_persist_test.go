@@ -246,6 +246,10 @@ func TestJudgePersistIdempotency(t *testing.T) {
 		{http.MethodPost, "/api/v1/landing/rows/12/release", false, "중복이 원리적으로 안 생긴다"},
 		// 선점 회수 — 레인 회수와 같은 사유(두 번째 호출은 살아 있는 선점이 없어 거절).
 		{http.MethodPost, "/api/v1/items/t9-a/claim/release", false, "중복이 원리적으로 안 생긴다"},
+		// 서브 프로젝트 쓰기: 개정을 남기지만 개정 행이 멱등 기록이라 미들웨어 기록은 안 남긴다.
+		{http.MethodPost, "/api/v1/projects/p1/subprojects", false, "개정 행이 멱등 기록"},
+		{http.MethodPost, "/api/v1/projects/a%2Fb/subprojects", false, "개정 행이 멱등 기록"},
+		{http.MethodPost, "/api/v1/projects/p1/subprojectsX", false, "메모리 표로 충분"},
 		// 표 밖: 경계는 구조로 잡는다(접두 문자열이면 아래가 통과한다).
 		{http.MethodPost, "/api/v1/landingX", false, "메모리 표로 충분"},
 		{http.MethodPost, "/api/v1/landing/rows/12", false, "메모리 표로 충분"},

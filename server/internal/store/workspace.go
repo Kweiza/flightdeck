@@ -76,10 +76,14 @@ func (s *Store) ReplaceWorkspaceMembers(ctx context.Context, root string,
 // 이 조회 자체가 호출마다 같은 답을 내야 하기 때문이다. 정렬 없는 목록이 화면에 그대로
 // 실리면 보드 한 줄이 새로고침마다 뒤바뀐다.
 func (s *Store) WorkspaceMembers(ctx context.Context, root string) ([]model.WorkspaceMember, error) {
+	return workspaceMembers(ctx, s.db, root)
+}
+
+func workspaceMembers(ctx context.Context, q Reader, root string) ([]model.WorkspaceMember, error) {
 	if root == "" {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		SELECT member_project, path FROM project_member
 		WHERE root_project = ? ORDER BY member_project`, root)
 	if err != nil {
@@ -110,11 +114,15 @@ func (s *Store) WorkspaceMembers(ctx context.Context, root string) ([]model.Work
 // 거절해야 할 것 같지만, 거절하면 그 프로젝트의 세션이 통째로 못 열린다 — 명부는 남의
 // 레포에 커밋된 파일이라 이쪽에서 고칠 수단이 없다. 대신 **doctor 가 그 중복을 말한다**.
 func (s *Store) WorkspaceRootOf(ctx context.Context, member string) (string, error) {
+	return workspaceRootOf(ctx, s.db, member)
+}
+
+func workspaceRootOf(ctx context.Context, q Reader, member string) (string, error) {
 	if member == "" {
 		return "", notFound(NFProject, "", member)
 	}
 	var root string
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT root_project FROM project_member
 		WHERE member_project = ? ORDER BY root_project LIMIT 1`, member).Scan(&root)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -124,6 +132,46 @@ func (s *Store) WorkspaceRootOf(ctx context.Context, member string) (string, err
 		return "", fmt.Errorf("워크스페이스 역조회 실패(member=%q): %w", clip(member, 64), err)
 	}
 	return root, nil
+}
+
+// WorkspaceRoster 는 project 가 속한 워크스페이스의 루트와 그 멤버 명부다. 두 방향을 다 본다: ① project 가 루트인가(자기 명부가
+// 비지 않았나) ② project 가 멤버인가(WorkspaceRootOf 가 답하나 - 그 루트의 명부를 낸다). 둘 다 아니면 루트가 빈 글이다(단일 레포
+// 프로젝트 - 오류가 아니다). project 가 비면 빈 답이다.
+//
+// ★ 두 방향 조립은 여기 하나다. 서비스의 Roster(잠금 밖 읽기)와 쓰기 트랜잭션 안의 재읽기(Tx.WorkspaceRoster - 서브 프로젝트 정의의
+// 판정이 전역 잠금 아래에서 명부를 다시 읽는다)가 같은 조립을 지난다 - 두 벌이면 한쪽만 고쳐져 판정과 화면이 갈린다.
+func (s *Store) WorkspaceRoster(ctx context.Context, project string) (string, []model.WorkspaceMember, error) {
+	return workspaceRoster(ctx, s.db, project)
+}
+
+// WorkspaceRoster 는 트랜잭션 안에서 읽는 Store.WorkspaceRoster 다.
+func (t *Tx) WorkspaceRoster(project string) (string, []model.WorkspaceMember, error) {
+	return workspaceRoster(t.ctx, t.tx, project)
+}
+
+func workspaceRoster(ctx context.Context, q Reader, project string) (string, []model.WorkspaceMember, error) {
+	if project == "" {
+		return "", nil, nil
+	}
+	mine, err := workspaceMembers(ctx, q, project)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(mine) > 0 {
+		return project, mine, nil
+	}
+	root, err := workspaceRootOf(ctx, q, project)
+	if errors.Is(err, ErrNotFound) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	siblings, err := workspaceMembers(ctx, q, root)
+	if err != nil {
+		return "", nil, err
+	}
+	return root, siblings, nil
 }
 
 // WorkspaceRootsOf 는 이 프로젝트를 멤버로 담은 루트 **전부**다.

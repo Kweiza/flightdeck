@@ -103,3 +103,32 @@ func pathUnseenInRef(stderr string) bool {
 	}
 	return false
 }
+
+// maxTopNames 는 TopNames 가 내는 최상위 이름 수의 상한이다. 저장소 루트에 이보다 많은 이름이 있으면 자르지 않고 오류다 - 자른
+// 목록을 기준으로 남기면 그 뒤 이름이 「새로 생긴 것」으로 읽힌다.
+const maxTopNames = 4096
+
+// TopNames 는 커밋 rev 의 루트 트리에 있는 이름(파일 · 디렉토리 · 서브모듈)을 git 이 내는 순서(이름순)로 낸다. **커밋된** 트리를
+// 읽는다(FileAt 과 같은 결 - 작업 트리가 아니다). 서브 프로젝트 정의의 ack 가 「이때 저장소 최상위가 이랬다」를 기준으로 남긴다.
+//
+// ★ -z 로 읽는다. 이름에 개행 · 따옴표가 있으면 기본 출력은 C 인용으로 바꿔 내 원래 이름과 달라진다.
+func (r *Reader) TopNames(ctx context.Context, rev string) ([]string, error) {
+	if err := validateRev("rev", rev); err != nil {
+		return nil, err
+	}
+	out, err := r.run(ctx, "", "ls-tree", "-z", "--name-only", rev)
+	if err != nil {
+		r.log.WarnContext(ctx, "최상위 이름 읽기 실패", "rev", rev, "error", err.Error())
+		return nil, fmt.Errorf("%s 의 최상위 이름 읽기 실패: %w", rev, err)
+	}
+	names := []string{}
+	for _, n := range strings.Split(string(out), "\x00") {
+		if n != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) > maxTopNames {
+		return nil, fmt.Errorf("%s 의 최상위 이름이 %d 개다 - 상한 %d 개(자르면 뒤쪽 이름이 기준에서 빠진다)", rev, len(names), maxTopNames)
+	}
+	return names, nil
+}

@@ -8,8 +8,9 @@
 //   - Steps(019_*.sql …): 기준선 위 증분. 소유 역할로 하나씩 돈다. SQLite 원장이 운영 원장인 동안은 SQLite 에 오르는
 //     증분을 같은 판 번호 · 같은 뜻으로 여기에도 싣는다(019 가 그 첫째, 020 이 계정 · 행위자 칸, 021 이 암호 재설정 링크
 //     표, 022 가 항목 담당자 칸이다) - 두 판이 갈리면 store 의 시험이 빨갛다. SQLite 판은 22 에서 멈췄고(이관 판), 그 위
-//     증분(023 - 사람 차례 기록의 인덱스)은 Postgres 에만 오른다.
-//     인덱스만 더한 증분(IndexOnly)은 이관 판 범위(ImportFloor · ImportCeiling)와 기록을 잃지 않는 내림의 바탕이다.
+//     증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘)은 Postgres 에만 오른다.
+//     인덱스만 더한 증분(IndexOnly)은 이관 판 범위(ImportFloor · ImportCeiling)와 기록을 잃지 않는 내림의 바탕이다. 이관 밖의
+//     새 표만 더한 증분(NewTablesOnly)은 판 범위의 위쪽(ImportCeiling)과, 그 표가 비었을 때만의 내림을 받는다.
 //
 // ★ 판(schema_version 행)을 적는 것은 이 SQL 이 아니라 이전 실행기다 — SQLite 의 schema.sql 이 판 행을 안
 // 적고 실행기가 적는 것과 같다.
@@ -66,6 +67,9 @@ var stepItemAssignee string
 //go:embed 023_event_human_turn_by_item.sql
 var stepEventHumanTurnByItem string
 
+//go:embed 024_project_subproject.sql
+var stepProjectSubproject string
+
 // Step 은 기준선 위 증분 하나다. 이전 실행기(store 의 pgMigrations)와 시험 원판(Latest)이 같은 목록을 싣는다.
 type Step struct {
 	To   int    // 적용 뒤의 판
@@ -80,6 +84,7 @@ var Steps = []Step{
 	{To: 21, Name: "암호 재설정 링크 표", SQL: stepPasswordReset},
 	{To: 22, Name: "항목 담당자 · 띄운 세션 칸, 사람 차례에는 담당자", SQL: stepItemAssignee},
 	{To: 23, Name: "사람 차례 기록을 항목으로 찾는다", SQL: stepEventHumanTurnByItem},
+	{To: 24, Name: "서브 프로젝트 정의 · 개정 이력", SQL: stepProjectSubproject},
 }
 
 // IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. store 의 DownSteps 가
@@ -117,6 +122,137 @@ func IndexOnly(sql string) ([]string, bool) {
 // createIndex 는 IndexOnly 가 받는 문장 하나의 꼴이다. 이름 뒤에 곧바로 ON 이 와야 한다 - CONCURRENTLY · IF NOT EXISTS 는 그
 // 자리에서 어긋난다.
 var createIndex = regexp.MustCompile(`(?is)^CREATE\s+INDEX\s+([a-z_][a-z0-9_]*)\s+ON\s+\S`)
+
+// NewTablesOnly 는 증분 SQL 이 이관 밖의 새 표(PGOnlyTables)만 더하는가와, 그렇다면 만든 표의 이름(적힌 순서)이다. 순수 함수다.
+// 판 범위의 위쪽(ImportCeiling)과 store 의 DownSteps 가 이것으로 증분을 가른다.
+//
+// ★ 왜 위쪽이 이것을 받나: 새 표만 더한 증분은 기존 표 · 칸 · 행을 바꾸지 않는다. SQLite 원본에 없는 표라 옮기지 않고, 그 판의
+// 대상도 옮길 것(Tables)이 같다 - 대상의 새 표가 있고 비었는지만 따로 잰다(store 의 이관 · 대조가 대상의 실제 판으로 고른다).
+// 내림은 그 표가 모두 비었을 때만 표를 지우고 판 행을 지운다 - 행이 있으면 내림이 기록을 잃으므로 거절한다(store 의 downBody).
+// ★ 받는 문장은 닫힌 목록이다. 문장마다 아래 넷 가운데 하나여야 하고, 하나라도 다르면 「새 표만」이 아니다:
+//   - `CREATE TABLE <새 이름> ( … )` - 괄호 뒤에 아무것도 없다(INHERITS · PARTITION · WITH · TABLESPACE · AS 를 안 받는다).
+//     IF NOT EXISTS · TEMP · UNLOGGED 는 안 받는다(이름 뒤에 곧바로 괄호가 와야 한다). 같은 이름을 두 번 만들지 않는다.
+//   - `CREATE [UNIQUE] INDEX <이름> ON <이 SQL 이 앞에서 만든 표> ( … ) …`
+//   - `CREATE TRIGGER <이름> BEFORE UPDATE|DELETE|TRUNCATE ON <이 SQL 이 앞에서 만든 표> FOR EACH ROW|STATEMENT EXECUTE FUNCTION
+//     fd_append_only('<글>')` - 기준선의 추가 전용 트리거 꼴 그대로다.
+//   - `GRANT SELECT, INSERT, UPDATE, DELETE ON <이 SQL 이 앞에서 만든 표들> TO fd_app` - 앱 역할에 TRUNCATE 를 안 준다.
+//
+// ★ 이름은 따옴표 없는 식별자만 받는다. 따옴표 밖의 `"` · `$` · `/*` 가 있으면 안 받는다(따옴표 식별자 · 달러 인용 · 블록 주석).
+// `--` 주석은 따옴표 밖에서만 주석이고, `;` 도 따옴표 밖에서만 문장을 가른다.
+func NewTablesOnly(sql string) ([]string, bool) {
+	stmts, ok := splitStatements(sql)
+	if !ok {
+		return nil, false
+	}
+	made := map[string]bool{}
+	var tables []string
+	for _, st := range stmts {
+		if m := createTable.FindStringSubmatch(st); m != nil {
+			if made[m[1]] || !wrapped(m[2]) {
+				return nil, false
+			}
+			made[m[1]] = true
+			tables = append(tables, m[1])
+			continue
+		}
+		if m := createNewIndex.FindStringSubmatch(st); m != nil {
+			if !made[m[1]] {
+				return nil, false
+			}
+			continue
+		}
+		if m := createAppendOnlyTrigger.FindStringSubmatch(st); m != nil {
+			if !made[m[1]] {
+				return nil, false
+			}
+			continue
+		}
+		if m := grantRowAccess.FindStringSubmatch(st); m != nil {
+			for _, n := range strings.Split(m[1], ",") {
+				if !made[strings.TrimSpace(n)] {
+					return nil, false
+				}
+			}
+			continue
+		}
+		return nil, false
+	}
+	return tables, len(tables) > 0
+}
+
+// NewTablesOnly 가 받는 문장 꼴이다. createTable 의 둘째 묶음은 여는 괄호 뒤부터 마지막 닫는 괄호 앞까지다 - 그 사이에서
+// 괄호가 닫혀 버리면(괄호 뒤에 무언가가 더 붙은 꼴) wrapped 가 거절한다.
+var (
+	createTable             = regexp.MustCompile(`(?s)^CREATE\s+TABLE\s+([a-z_][a-z0-9_]*)\s*\((.*)\)$`)
+	createNewIndex          = regexp.MustCompile(`(?s)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+[a-z_][a-z0-9_]*\s+ON\s+([a-z_][a-z0-9_]*)\s*\(`)
+	createAppendOnlyTrigger = regexp.MustCompile(`(?s)^CREATE\s+TRIGGER\s+[a-z_][a-z0-9_]*\s+BEFORE\s+(?:UPDATE|DELETE|TRUNCATE)\s+ON\s+([a-z_][a-z0-9_]*)\s+FOR\s+EACH\s+(?:ROW|STATEMENT)\s+EXECUTE\s+FUNCTION\s+fd_append_only\('[^']*'\)$`)
+	grantRowAccess          = regexp.MustCompile(`(?s)^GRANT\s+SELECT\s*,\s*INSERT\s*,\s*UPDATE\s*,\s*DELETE\s+ON\s+([a-z_][a-z0-9_]*(?:\s*,\s*[a-z_][a-z0-9_]*)*)\s+TO\s+` + AppRole + `$`)
+)
+
+// wrapped 는 표 몸통(여는 괄호 뒤 · 마지막 닫는 괄호 앞)에서 괄호가 따옴표 밖으로 짝이 맞고 0 아래로 안 내려가는가다.
+func wrapped(body string) bool {
+	depth, quoted := 0, false
+	for _, r := range body {
+		switch {
+		case r == '\'':
+			quoted = !quoted
+		case quoted:
+		case r == '(':
+			depth++
+		case r == ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0 && !quoted
+}
+
+// splitStatements 는 SQL 을 따옴표 밖의 `;` 로 가른 문장들이다(앞뒤 공백을 걷고 빈 문장은 뺀다). 따옴표 밖의 `--` 는 줄 끝까지
+// 주석으로 걷는다. 따옴표 밖의 `"` · `$` · `/*` 나 닫히지 않은 따옴표는 거짓이다 - 모르는 꼴이다.
+func splitStatements(sql string) ([]string, bool) {
+	var out []string
+	var cur strings.Builder
+	quoted := false
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			out = append(out, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(sql); i++ {
+		c := sql[i]
+		if quoted {
+			cur.WriteByte(c)
+			if c == '\'' {
+				quoted = false
+			}
+			continue
+		}
+		switch {
+		case c == '\'':
+			quoted = true
+			cur.WriteByte(c)
+		case c == '-' && i+1 < len(sql) && sql[i+1] == '-':
+			for i < len(sql) && sql[i] != '\n' {
+				i++
+			}
+			cur.WriteByte('\n')
+		case c == '"' || c == '$' || (c == '/' && i+1 < len(sql) && sql[i+1] == '*'):
+			return nil, false
+		case c == ';':
+			flush()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	if quoted {
+		return nil, false
+	}
+	flush()
+	return out, true
+}
 
 // 역할 이름. SQL 파일이 이 이름을 그대로 쓴다.
 const (

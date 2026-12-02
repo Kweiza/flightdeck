@@ -20,6 +20,7 @@ import (
 func (a *App) runProject(ctx context.Context, args []string, out io.Writer) int {
 	const help = "fd project ls  — 등록된 프로젝트와 그 실적을 낸다\n" +
 		"  fd project rm --project <id> --reason \"...\" [--yes]  — 잔해를 지운다\n" +
+		"  fd project sub <ls|set|rm|ack> …  - 서브 프로젝트(프로젝트 안의 이름 붙은 경로 범위)를 보고 고친다\n" +
 		"  fd project register [--server <서버>] [--as <이름>]  — 이 저장소를 설정의 서버 항목에 묶는다\n" +
 		"  fd project unregister  — 이 저장소의 묶기를 지운다"
 	// 선두가 플래그면 하위 명령을 빼먹은 것이다(runClaim 과 같은 갈래) — 그대로 두면
@@ -34,6 +35,8 @@ func (a *App) runProject(ctx context.Context, args []string, out io.Writer) int 
 		return a.runProjectLs(ctx, args[1:], out)
 	case "rm":
 		return a.runProjectRm(ctx, args[1:], out)
+	case "sub":
+		return a.runProjectSub(ctx, args[1:], out)
 	case "register":
 		return a.runProjectRegister(args[1:], out)
 	case "unregister":
@@ -86,7 +89,7 @@ func (a *App) runProjectLs(ctx context.Context, args []string, out io.Writer) in
 	fmt.Fprintln(out, strings.Join([]string{
 		padDisplay("프로젝트", 34), padDisplay("상태", 6),
 		padDisplayRight("항목", 6), padDisplayRight("세션", 8), padDisplayRight("판단", 8),
-		padDisplayRight("교차판단", 10),
+		padDisplayRight("교차판단", 10), padDisplayRight("서브개정", 10),
 		"마지막 세션",
 	}, " "))
 	for _, p := range resp.Projects {
@@ -108,22 +111,32 @@ func (a *App) runProjectLs(ctx context.Context, args []string, out io.Writer) in
 		if p.ForeignJudgments > 0 {
 			foreign = strconv.Itoa(p.ForeignJudgments)
 		}
+		// 서브 프로젝트 개정은 「이 프로젝트의 것」, 남의 개정이 이 프로젝트의 세션을 가리키면 「+그 수」를 붙인다. 둘 다 0 이면 빈 칸.
+		subRevs := ""
+		if p.SubprojectRevisions > 0 || p.ForeignSubprojectRevisions > 0 {
+			subRevs = strconv.Itoa(p.SubprojectRevisions)
+			if p.ForeignSubprojectRevisions > 0 {
+				subRevs += "+" + strconv.Itoa(p.ForeignSubprojectRevisions)
+			}
+		}
 		fmt.Fprintln(out, strings.Join([]string{
 			padDisplay(clip(p.ID, 34), 34), padDisplay(state, 6),
 			padDisplayRight(strconv.Itoa(p.Items), 6),
 			padDisplayRight(strconv.Itoa(p.Sessions), 8),
 			padDisplayRight(strconv.Itoa(p.Judgments), 8),
 			padDisplayRight(foreign, 10),
+			padDisplayRight(subRevs, 10),
 			last,
 		}, " "))
 	}
 	// ★ 지울 수 있는지를 여기서 말한다 — 사람이 rm 을 쳐 보고서야 알게 두지 않는다.
-	// DESIGN §6 이 못박은 한계 셋을 글자 그대로 다 말한다 — 항목(정책) · 판단(원장) ·
-	// 교차판단(원장, 위 표의 그 열)이다. 예전엔 앞의 둘만 말했다 — 셋째가 태스크 5(rm)에서
+	// DESIGN §6 이 못박은 한계를 글자 그대로 다 말한다 — 항목(정책) · 판단(원장) ·
+	// 교차판단(원장, 위 표의 그 열) · 서브 프로젝트 개정(추가 전용, 증분 024)이다. 예전엔 앞의 둘만 말했다 — 셋째가 태스크 5(rm)에서
 	// 발견됐는데 태스크 4(ls)가 이미 랜딩한 뒤라 이 꼬리 문장에 안 되먹여졌다(최종 리뷰
 	// Important-2).
-	fmt.Fprintln(out, "\n다음 셋 중 하나라도 있으면 지울 수 없다: ① 항목(정책) · ② 판단(원장·삭제 금지 트리거) · "+
-		"③ 다른 프로젝트의 판단이 이 프로젝트의 세션을 가리킴(원장, 위 표의 교차판단 열).")
+	fmt.Fprintln(out, "\n다음 넷 중 하나라도 있으면 지울 수 없다: ① 항목(정책) · ② 판단(원장·삭제 금지 트리거) · "+
+		"③ 다른 프로젝트의 판단이 이 프로젝트의 세션을 가리킴(원장, 위 표의 교차판단 열) · "+
+		"④ 서브 프로젝트 개정(추가 전용, 위 표의 서브개정 열 - 「+N」은 이 프로젝트의 세션을 가리키는 다른 프로젝트의 개정).")
 	fmt.Fprintln(out, "줄에서만 빼려면 대시보드에서 보관하라 — 되돌릴 수 있다.")
 	return 0
 }
