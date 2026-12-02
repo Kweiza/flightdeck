@@ -58,7 +58,7 @@ func TestHealthIsOneMomentWithDefinitions(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false)
+		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false, time.Time{})
 		s.snapshotGap = nil
 		if err != nil || !fired || snap.Health == nil {
 			t.Fatalf("스냅숏 = %v (끼움 %v) %+v", err, fired, snap.Health)
@@ -68,7 +68,7 @@ func TestHealthIsOneMomentWithDefinitions(t *testing.T) {
 			len(h.Heads) != 1 || h.Heads[0].Session != sess.ID || h.Heads[0].Worktree != "/w/cc-a" || h.LastSet["board"] != "c1" {
 			t.Fatalf("끼움 뒤 커밋이 건강 재료에 섞였다: %+v", h)
 		}
-		next, err := s.SubprojectSnapshot(ctx, "p", 0, false)
+		next, err := s.SubprojectSnapshot(ctx, "p", 0, false, time.Time{})
 		if err != nil || next.Health.Rev != 4 || next.Health.BaseRev != 4 || len(next.Health.Heads) != 2 || next.Health.LastSet["board"] != "c3" {
 			t.Fatalf("다음 읽기가 끼움을 못 봤다: %+v %v", next.Health, err)
 		}
@@ -83,7 +83,7 @@ func TestHealthFaultStaysOnHealthAxis(t *testing.T) {
 		healthLedger(t, s)
 		for _, stage := range []string{HealthStageProject, HealthStageHeads, HealthStageMoves, HealthStageBase} {
 			s.healthFault = func(st string) bool { return st == stage }
-			snap, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true)
+			snap, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true, time.Time{})
 			if err != nil || snap.Health == nil || len(snap.Defs) != 1 || len(snap.History) != 2 || snap.Rev != 2 {
 				t.Fatalf("%s: 앞 축이 죽었다: %v %+v", stage, err, snap)
 			}
@@ -101,7 +101,7 @@ func TestHealthFaultStaysOnHealthAxis(t *testing.T) {
 				t.Errorf("옮김 기준 실패: 선점이 남아야 한다: %+v", h)
 			}
 
-			open, err := s.OpenSnapshot(ctx, "p")
+			open, err := s.OpenSnapshot(ctx, "p", time.Time{})
 			if err != nil || len(open.Branch.Cards) != 1 || open.Branch.Err != nil || len(open.Branch.Source.Defs) != 1 || open.Health == nil {
 				t.Fatalf("%s: 보드 스냅숏 앞 축이 죽었다: %v %+v", stage, err, open)
 			}
@@ -117,8 +117,8 @@ func TestHealthFaultStaysOnHealthAxis(t *testing.T) {
 		pgExec(t, s, `DELETE FROM project_subproject`)
 		var asked []string
 		s.healthFault = func(st string) bool { asked = append(asked, st); return false }
-		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false)
-		open, err2 := s.OpenSnapshot(ctx, "p")
+		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false, time.Time{})
+		open, err2 := s.OpenSnapshot(ctx, "p", time.Time{})
 		s.healthFault = nil
 		if err != nil || err2 != nil || snap.Health != nil || open.Health != nil || len(asked) != 0 {
 			t.Fatalf("정의 0 인데 건강 질의를 했다: %v %v %+v %+v %v", err, err2, snap.Health, open.Health, asked)
@@ -135,7 +135,7 @@ func TestHealthBaseKnownOnlyWithAck(t *testing.T) {
 		r := ackRevision()
 		r.Op, r.Name, r.BaseSHA, r.BaseTop = model.SubprojectSet, "board", "", nil
 		reviseSubproject(t, s, "p", r, []string{"board"})
-		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false)
+		snap, err := s.SubprojectSnapshot(ctx, "p", 0, false, time.Time{})
 		if err != nil || snap.Health == nil || snap.Health.Err != nil || snap.Health.BaseKnown || snap.Health.LastSet["board"] != "" {
 			t.Fatalf("ack 없음: %v %+v", err, snap.Health)
 		}
@@ -145,7 +145,7 @@ func TestHealthBaseKnownOnlyWithAck(t *testing.T) {
 		a := ackRevision()
 		a.BaseTop = []string{}
 		reviseSubproject(t, s, "p", a, nil)
-		snap, err = s.SubprojectSnapshot(ctx, "p", 0, false)
+		snap, err = s.SubprojectSnapshot(ctx, "p", 0, false, time.Time{})
 		if err != nil || !snap.Health.BaseKnown || snap.Health.BaseRev != 2 || snap.Health.BaseTop == nil || len(snap.Health.BaseTop) != 0 {
 			t.Fatalf("빈 기준: %v %+v", err, snap.Health)
 		}
@@ -209,28 +209,77 @@ func TestDriftSnapshotReadsDefinitionsFirst(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		sess := healthLedger(t, s)
-		d, err := s.DriftSnapshot(ctx, "p", sess.ID)
+		d, err := s.DriftSnapshot(ctx, "p", sess.ID, nil)
 		if err != nil || d.Health == nil || d.Health.Stage != "" || d.Session.ID != sess.ID || d.Session.Worktree != "/w/cc-a" ||
 			len(d.Branch.Defs) != 1 || d.Health.LastSet != nil || d.Health.Rev != 2 || !d.Health.BaseKnown || len(d.Health.Heads) != 1 {
 			t.Fatalf("정의 있음: %v %+v", err, d)
 		}
 		s.healthFault = func(st string) bool { return st == HealthStageHeads }
-		d, err = s.DriftSnapshot(ctx, "p", sess.ID)
+		d, err = s.DriftSnapshot(ctx, "p", sess.ID, nil)
 		s.healthFault = nil
 		if err != nil || d.Health == nil || d.Health.Stage != HealthStageHeads || d.Session.ID != sess.ID {
 			t.Fatalf("건강 질의 실패는 그 축만: %v %+v", err, d)
 		}
-		if _, err := s.DriftSnapshot(ctx, "p", "no-such"); err == nil {
+		if _, err := s.DriftSnapshot(ctx, "p", "no-such", nil); err == nil {
 			t.Fatal("정의가 있으면 세션을 읽는다 - 없는 세션은 오류다")
 		}
 
 		pgExec(t, s, `DELETE FROM project_subproject`)
 		var asked []string
 		s.healthFault = func(st string) bool { asked = append(asked, st); return false }
-		d, err = s.DriftSnapshot(ctx, "p", "no-such")
+		d, err = s.DriftSnapshot(ctx, "p", "no-such", nil)
 		s.healthFault = nil
 		if err != nil || d.Health != nil || d.Session.ID != "" || len(asked) != 0 {
 			t.Fatalf("정의 0 인데 더 물었다: %v %+v %v", err, d, asked)
+		}
+	})
+}
+
+// 건강 질의는 부르는 쪽 예산(스냅숏 앞에서 잰 기한)의 남은 몫으로 묶인다: 다른 연결이 선점 축의 표(session)를 잠그고 있어도 스냅숏은
+// 연결의 lock_timeout(5초)이 아니라 그 남은 몫에 서고, 앞 축(정의 · 이력 · 갈래 · 열린 항목)은 살며 건강 축만 그 단계의 실패다. 기한이
+// 이미 지났으면 건강 질의를 하지 않는다. 기한이 없으면(꼬리 - ctx 가 묶는다) 묶지 않는다.
+func TestHealthWaitsOnlyWithinTheBudget(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		healthLedger(t, s)
+		c, err := s.DB().Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		lock, err := c.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback()
+		if _, err := lock.ExecContext(ctx, `LOCK TABLE session IN ACCESS EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		snap, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true, time.Now().Add(300*time.Millisecond))
+		if el := time.Since(start); err != nil || el > 2*time.Second || len(snap.Defs) != 1 || len(snap.History) != 2 || snap.Health == nil ||
+			snap.Health.Stage != HealthStageHeads || snap.Health.Err == nil {
+			t.Fatalf("GET 스냅숏(%v): %v %+v", el, err, snap.Health)
+		}
+		start = time.Now()
+		open, err := s.OpenSnapshot(ctx, "p", time.Now().Add(300*time.Millisecond))
+		if el := time.Since(start); err != nil || el > 2*time.Second || len(open.Branch.Cards) != 1 || open.Health == nil ||
+			open.Health.Stage != HealthStageHeads {
+			t.Fatalf("보드 스냅숏(%v): %v %+v", el, err, open.Health)
+		}
+		if err := lock.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+
+		var asked []string
+		s.healthFault = func(st string) bool { asked = append(asked, st); return false }
+		snap, err = s.SubprojectSnapshot(ctx, "p", 0, false, time.Now().Add(-time.Second))
+		s.healthFault = nil
+		if err != nil || len(snap.Defs) != 1 || snap.Health == nil || snap.Health.Stage != HealthStageProject || len(asked) != 0 {
+			t.Fatalf("지난 기한: %v %+v · 물은 단계 %v", err, snap.Health, asked)
+		}
+		if snap, err = s.SubprojectSnapshot(ctx, "p", 0, false, time.Time{}); err != nil || snap.Health == nil || snap.Health.Err != nil {
+			t.Fatalf("기한 없음: %v %+v", err, snap.Health)
 		}
 	})
 }

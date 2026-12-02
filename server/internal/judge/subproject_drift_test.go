@@ -95,7 +95,7 @@ func expectDrift(t *testing.T, name string, in DriftInput, want ...string) {
 }
 
 const (
-	tmplSet = "fd project sub set board <새 경로…> --project p --rev 7 --reason '<사유>' [틀] | fd project sub rm board --project p --rev 7 --reason '<사유>'"
+	tmplSet = "fd project sub set board '<새 경로…>' --project p --rev 7 --reason '<사유>' [틀] | fd project sub rm board --project p --rev 7 --reason '<사유>'"
 	ackCmd  = "fd project sub ack --project p --reason '현재 최상위 전체를 기준으로 채택'"
 )
 
@@ -110,7 +110,7 @@ func TestSubprojectDriftBaseShare(t *testing.T) {
 		"base scope_empty warn board [board] ⇒ "+tmplSet)
 	expectDrift(t, "4 일부 없음", baseIn([]model.Subproject{def("board", "board", "docs/board")}, top,
 		map[string]bool{"board": true, "docs/board": false}),
-		"base scope_missing warn board [docs/board] ⇒ fd project sub set board <새 경로…> --project p --rev 7 --reason '<사유>' [틀] | fd project sub rm board --project p --rev 7 --reason '<사유>'")
+		"base scope_missing warn board [docs/board] ⇒ fd project sub set board '<새 경로…>' --project p --rev 7 --reason '<사유>' [틀] | fd project sub rm board --project p --rev 7 --reason '<사유>'")
 
 	heads := func(hs ...HeadObs) HeadsObs { return HeadsObs{Seen: hs} }
 	head := func(br string, present map[string]bool) HeadObs {
@@ -189,7 +189,8 @@ func TestSubprojectDriftBaseShare(t *testing.T) {
 
 	in = newTop(board, map[string]bool{"board": true})
 	in.Base = DriftBase{}
-	expectDrift(t, "23 기준 없음", in, "base top_unknown unknown ?no_baseline")
+	expectDrift(t, "23 기준 없음 - ack 도 대상 프로젝트를 싣는 틀", in,
+		"base top_unknown unknown ?no_baseline ⇒ fd project sub ack --project p --reason '<사유>' [틀]")
 	in.Base = DriftBase{Why: DriftWhyBaseUnread}
 	expectDrift(t, "23b 기준 행을 못 읽음(범위 축은 그대로)", in, "base top_unknown unknown ?base_unread")
 	in = newTop(board, map[string]bool{"board": true})
@@ -443,7 +444,7 @@ func TestDriftFixCommand(t *testing.T) {
 			`fd project sub set board web/board 'a b' 'it'\''s' ':(top)x' '한글' --project p --rev 3 --reason 'board 를 a b 로 옮김'`},
 		{DriftFix{Op: "rm", Project: "멤버", Name: "x", Rev: 0, Reason: "r"}, `fd project sub rm x --project '멤버' --rev 0 --reason 'r'`},
 		{DriftFix{Op: "ack", Project: "p", Reason: DriftAckReason}, ackCmd},
-		{DriftFix{Op: "set", Project: "p", Name: "b", Rev: 2, Template: true}, `fd project sub set b <새 경로…> --project p --rev 2 --reason '<사유>'`},
+		{DriftFix{Op: "set", Project: "p", Name: "b", Rev: 2, Template: true}, `fd project sub set b '<새 경로…>' --project p --rev 2 --reason '<사유>'`},
 	} {
 		if got := c.f.Command(); got != c.want {
 			t.Errorf("%+v:\n got  %s\n want %s", c.f, got, c.want)
@@ -462,5 +463,91 @@ func TestScopeLivePaths(t *testing.T) {
 		[]model.Subproject{def("b", "z", "a"), def("c", "libs/x"), def("d", "m1")})
 	if got := s.LivePaths(); !slices.Equal(got, []string{"a", "m1", "z"}) {
 		t.Fatalf("%v", got)
+	}
+}
+
+// 치환값 이름(Lossy)은 정체성 비교 전에 미확인이다: 끝의 깨진 이름의 치환값이 기준의 실제 `�` 이름과 같아도 「이미 있던 것」이
+// 아니고, fork 의 깨진 이름이 HEAD 의 정상 이름을 「이미 있던 것」으로 만들지 않는다.
+func TestSubprojectDriftLossyNamesAreNotIdentity(t *testing.T) {
+	board := []model.Subproject{def("board", "board")}
+	in := baseIn(board, []string{"board"}, map[string]bool{"board": true})
+	in.Base.Top = []string{"board", "x�"} // 기준에 실제로 `�` 가 든 이름이 있었다
+	in.Tip.Facts.Top = append(in.Tip.Facts.Top, model.TreeName{Name: "x�", Lossy: true})
+	expectDrift(t, "기준의 실제 \\uFFFD 이름과 같은 치환값", in, "base top_unknown unknown [x�] ?top_lossy")
+
+	fork := tf([]string{"board"}, map[string]bool{"board": true})
+	fork.Top = append(fork.Top, model.TreeName{Name: "web", Lossy: true})
+	head := tf([]string{"board", "web"}, map[string]bool{"board": true})
+	br := DriftInput{Project: "p", Defs: board, Rev: 7, Base: DriftBase{Known: true, Top: []string{"board"}},
+		Tip:    TreeObs{Facts: tf([]string{"board"}, map[string]bool{"board": true})},
+		Branch: &BranchObs{Name: "mu-x", Fork: TreeObs{Facts: fork}, Head: TreeObs{Facts: head}}}
+	expectDrift(t, "fork 의 깨진 이름은 HEAD 의 정상 이름의 증거가 아니다", br, "branch new_top warn [web] ⇒ "+ackCmd+" [랜딩 뒤]")
+}
+
+// 모호한 옮김 짝(같은 내용의 목적지가 둘 이상 - git 이 고른 짝은 후보 하나)은 구체 명령의 증거가 아니다: 경고는 남고 명령은 틀이다.
+func TestSubprojectDriftAmbiguousRenameIsTemplate(t *testing.T) {
+	in := baseIn([]model.Subproject{def("board", "board")}, []string{"x", "y"}, map[string]bool{"board": false})
+	in.Base.Top = []string{"board"}
+	in.Moves = map[string]RenameObs{"board": {Renames: model.Renames{Pairs: []model.Rename{{From: "board/a", To: "x/board/a", Ambiguous: true}}}}}
+	expectDrift(t, "모호한 짝", in, "base scope_empty warn board [board] ⇒ "+tmplSet,
+		"base new_top warn [x] ⇒ "+ackCmd, "base new_top warn [y] ⇒ "+ackCmd)
+	in.Moves["board"].Renames.Pairs[0].Ambiguous = false
+	expectDrift(t, "같은 짝이 모호하지 않으면 구체", in,
+		"base scope_empty warn board [board] ⇒ fd project sub set board x/board --project p --rev 7 --reason 'board 를 x/board 로 옮김' also[x]",
+		"base new_top warn [y] ⇒ "+ackCmd)
+}
+
+// 구체 set 의 사유는 서버 상한(SubprojectReasonMax rune) 안이다: 긴 경로 여럿을 옮기면 앞에서부터 들어가는 만큼만 싣고 나머지는 수로
+// 센다(경로 열 전체를 이으면 서버가 거절한다). 하나도 안 들어가면 수만 적는다.
+func TestSubprojectDriftMoveReasonFitsTheServer(t *testing.T) {
+	var paths []string
+	present := map[string]bool{}
+	var pairs []model.Rename
+	for i := range 12 {
+		p := fmt.Sprintf("%s%02d", strings.Repeat("가", 160), i) // 경로 하나 482 바이트 · 162 자
+		paths = append(paths, p)
+		present[p] = false
+		pairs = append(pairs, model.Rename{From: p + "/f", To: "n/" + p + "/f"})
+	}
+	in := baseIn([]model.Subproject{def("big", paths...)}, []string{"n"}, present)
+	in.Base.Top = []string{}
+	in.Moves = map[string]RenameObs{"big": {Renames: model.Renames{Pairs: pairs}}}
+	got := SubprojectDrift(in)
+	if len(got) != 1 || got[0].Fix == nil || got[0].Fix.Template {
+		t.Fatalf("구체 명령이 아니다: %q", lines(got))
+	}
+	r := got[0].Fix.Reason
+	if n := len([]rune(r)); n > SubprojectReasonMax || !strings.HasSuffix(r, "곳") || !strings.Contains(r, " 외 ") {
+		t.Fatalf("사유 %d 자: %q", n, r)
+	}
+	long := [][2]string{{strings.Repeat("a", 1500), strings.Repeat("b", 1500)}}
+	if r := moveReason(long); r != "범위 경로 1개를 옮김" {
+		t.Fatalf("하나도 안 들어감: %q", r)
+	}
+	edge := [][2]string{{"a", "b"}}
+	if r := moveReason(edge); r != "a 를 b 로 옮김" {
+		t.Fatalf("짧은 것: %q", r)
+	}
+}
+
+// 틀은 그대로 붙여 넣어도 서지 않는다: 사람이 채울 값(set 의 경로 · 모든 틀의 사유)은 자리표시이고 자리표시는 DriftHole 이다 - 틀에
+// 구체 사유가 들어 있어도(가려짐 rm 틀 등) 사유 자리에는 자리표시가 온다. 구체 값에 자리표시 꼴이 있으면 구체 명령이 아니다.
+func TestDriftTemplatesCarryOnlyHoles(t *testing.T) {
+	for _, f := range []DriftFix{
+		{Op: model.SubprojectSet, Project: "p", Name: "b", Rev: 2, Template: true},
+		{Op: model.SubprojectRm, Project: "p", Name: "b", Rev: 2, Template: true, Reason: "멤버 m 자리와 겹쳐 지움"},
+		{Op: model.SubprojectAck, Project: "p", Template: true},
+		{Op: model.SubprojectAck, Project: "p", Template: true, Reason: DriftAckReason},
+	} {
+		_, paths, reason := f.Values()
+		if !DriftHole(reason) || (f.Op == model.SubprojectSet && (len(paths) != 1 || !DriftHole(paths[0]))) {
+			t.Errorf("%+v: 채울 자리가 자리표시가 아니다: %q %q", f, paths, reason)
+		}
+	}
+	if DriftHole("<") || DriftHole("a<b>") || !DriftHole(" <x> ") {
+		t.Fatal("자리표시 꼴")
+	}
+	if commandSafe("p", "b", []string{"<web>"}, "r") || commandSafe("p", "b", nil, "<r>") {
+		t.Fatal("자리표시 꼴 값은 구체 명령이 아니다")
 	}
 }

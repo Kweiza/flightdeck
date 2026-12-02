@@ -1623,16 +1623,19 @@ branch tip with the definitions, roster and last `ack` baseline read at the same
 read git at all. No separate warning row or event is written (it is measured on every read).
 
 ```
-낡음(기본 브랜치 1a2b3c4d5e6f · 개정 7 · 기준 개정 5): 1건
+낡음(기본 브랜치 1a2b3c4d5e6f · 개정 7 · 기준 개정 5): 낡음 1건 · 아직 없음 1 · 미확인 1
   ⚠ board 범위 비움. 칠 명령: fd project sub set board web/board --project p --rev 7 --reason 'board 를 web/board 로 옮김' (새 최상위 web 도 함께 풀린다)
   · api, 브랜치 mu-api 에 있음
-  ? 새 최상위: 미확인(기준 없음, fd project sub ack). 기준을 남기려면: fd project sub ack --reason '<사유>'
+  ? 새 최상위: 미확인(기준 없음, fd project sub ack). 칠 명령(채워라): fd project sub ack --project p --reason '<사유>'
 ```
 
 - Marks: `⚠` warning, `·` not yet there, `?` unknown.
   - Scope empty / scope path missing: the scope's paths are (all / some) absent at the tip. If they exist at the HEAD of a
-    branch held by a live claim, it is "not yet there" (`· …, 브랜치 B 에 있음`), not a warning. If the claimed branches
-    could not all be read, emptiness is not concluded - it is unknown.
+    branch held by a live claim, it is "not yet there" (`· …, 브랜치 B 에 있음`, a short sha for a detached HEAD), not a
+    warning. If the claimed branches could not all be read, emptiness is not concluded - it is unknown. A claiming
+    session's worktree is read only when its real path is **exactly** an entry of the server repository's worktree list
+    (a session opened in a subdirectory, or a worktree gone from the list, is unknown). The board and banner do not use
+    HEADs from a worktree-list snapshot older than 5 seconds.
   - Shadowed: a definition whose name equals the project or a member id, or which overlaps a member repository's seat, so
     it is never read as a branch (reported even when the tree cannot be read).
   - New top-level: a top-level name that appeared after the last `ack` and is covered by no scope or member seat. With no
@@ -1644,8 +1647,12 @@ read git at all. No separate warning row or event is written (it is measured on 
   repository not safely readable (`repo_outside` · `lazy_fetch_unguarded`) · other git failures (`git_failed` and so on).
 - The command to run carries the target `--project` and the `--rev` at measurement time, so it is refused if another
   write landed in between. Paths are filled in only when a folder move is proven (every path of the scope moved under one
-  prefix); otherwise it is a template (`fd project sub set board <새 경로…> …`) plus the `rm` alternative. Paths starting
-  with `-` (read as a flag even when quoted), control characters and non-UTF-8 names also yield a template. Only `ls`
+  prefix); otherwise it is a template (`fd project sub set board '<새 경로…>' …`) plus the `rm` alternative. Paths starting
+  with `-` (read as a flag even when quoted), control characters, non-UTF-8 names and ambiguous moves (more than one
+  destination with the same content - git's pick is just one candidate) also yield a template. Every value a person must
+  fill in (paths, reason) is a `<…>` placeholder, so pasting a template unchanged is refused by both the CLI and the
+  server (nothing is written). A concrete command's reason fits the server limit (2000 characters): the first few pairs
+  and "외 n곳" (n more). Only `ls`
   measures moves - the board JSON and the banner do not start a diff, so theirs are always templates.
 - Where it shows: `fd project sub ls` (the block above), the "서브 프로젝트 낡음" line in the server section of `fd doctor`,
   `subproject_health` in the board JSON, and - only when there are warnings - ` · 서브 프로젝트 낡음 N건(fd project sub ls)`

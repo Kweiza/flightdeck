@@ -296,6 +296,16 @@ func WithGitTimeout(d time.Duration) Option {
 	}
 }
 
+// WithReplyBudget 은 land 차례 · finish 의 응답 기한(actionReplyBudget)을 바꾼다 - 기한을 넘긴 꼬리를 바깥 패키지(api) 시험이 재게 한다.
+// 0 이하는 무시한다.
+func WithReplyBudget(d time.Duration) Option {
+	return func(s *Service) {
+		if d > 0 {
+			s.replyBudget = d
+		}
+	}
+}
+
 // WithEnv 는 플랫폼 축 관측의 환경 조회를 바꾼다(Doctor 시험용). nil 은 무시한다.
 func WithEnv(get func(string) (string, bool)) Option {
 	return func(s *Service) {

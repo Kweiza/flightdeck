@@ -357,7 +357,8 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	if opt.IncludeQueue {
 		// ★ 열린 항목과 그 표지(개정 번호 · 열)를 한 스냅숏으로 읽는다(store.OpenSnapshot) - 칸반 목록의 끌어 옮기기가 표지를 그대로
 		//   기대값으로 보내므로, 목록과 표지 사이에 개정 · 꼬리표가 끼면 본 적 없는 조합이 된다.
-		snap, err := s.st.OpenSnapshot(ctx, project)
+		healthBy := time.Now().Add(healthScreenBudget) // 예산은 스냅숏 앞에서 센다 - 건강 SQL 의 잠금 대기도 그 안이다(실시계)
+		snap, err := s.st.OpenSnapshot(ctx, project, healthBy)
 		if err != nil {
 			return BoardView{}, err
 		}
@@ -375,7 +376,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		}
 		// ★ 프로젝트 경로 · 기본 브랜치도 그 스냅숏(T0)의 값이다 - 위에서 따로 읽은 proj 를 쓰지 않는다.
 		if snap.Health != nil {
-			view.SubprojectHealth = s.subprojectHealth(ctx, readScreen, healthScreenBudget, healthSource{
+			view.SubprojectHealth = s.subprojectHealth(ctx, readScreen, healthBy, healthSource{
 				Project: project, Branch: snap.Branch.Source, Read: *snap.Health}, false)
 		}
 	}

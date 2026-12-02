@@ -439,7 +439,7 @@ func TestReviseSubprojectRmCountsPinsBeforeDeleting(t *testing.T) {
 			t.Fatalf("쓴 rm 개정 %+v(셈 %v) - 기대 rev 2 · 셈 %+v", wrote, wrote.Pinned, want)
 		}
 
-		snap, err := s.SubprojectSnapshot(ctx, "p", 10, false)
+		snap, err := s.SubprojectSnapshot(ctx, "p", 10, false, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -493,7 +493,7 @@ func TestSubprojectHistoryRefusesAHalfPinnedPair(t *testing.T) {
 		subprojectAccount(t, s, "a1")
 		pgExec(t, s, `INSERT INTO project_subproject_revision(project, rev, at, op, name, paths_before, reason, author, machine, via,
 			pinned_open) VALUES ('p', 1, ?, 'rm', 'board', '["board"]', 'r', 'a1', 'm1', 'cli', 1)`, fmtTime(time.Now()))
-		if _, err := s.SubprojectSnapshot(ctx, "p", 10, false); err == nil || !strings.Contains(err.Error(), "고정 수가 반쪽이다") {
+		if _, err := s.SubprojectSnapshot(ctx, "p", 10, false, time.Time{}); err == nil || !strings.Contains(err.Error(), "고정 수가 반쪽이다") {
 			t.Fatalf("반쪽 셈을 읽었다: %v", err)
 		}
 	})
@@ -657,7 +657,7 @@ func TestOpenSnapshotBranchCardsAndAxisFailure(t *testing.T) {
 		pgExec(t, s, `UPDATE item SET state = 'claimed' WHERE id = 'c'`)
 		pgExec(t, s, `UPDATE item SET state = 'done' WHERE id = 'd'`)
 		pgExec(t, s, `UPDATE item SET subproject_pin = 'board' WHERE id = 'c'`)
-		snap, err := s.OpenSnapshot(ctx, "p")
+		snap, err := s.OpenSnapshot(ctx, "p", time.Time{})
 		if err != nil || snap.Branch.Err != nil {
 			t.Fatal(err, snap.Branch.Err)
 		}
@@ -670,7 +670,7 @@ func TestOpenSnapshotBranchCardsAndAxisFailure(t *testing.T) {
 		}
 
 		pgExec(t, s, `ALTER TABLE project_subproject RENAME TO project_subproject_gone`)
-		broken, err := s.OpenSnapshot(ctx, "p")
+		broken, err := s.OpenSnapshot(ctx, "p", time.Time{})
 		if err != nil || broken.Branch.Err == nil || len(broken.Items) != 1 {
 			t.Fatalf("정의를 못 읽는 보드 = %v, 갈래 %v, 큐 %d - 그 축만 실패여야 한다", err, broken.Branch.Err, len(broken.Items))
 		}

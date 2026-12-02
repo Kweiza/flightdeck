@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -50,6 +51,12 @@ func parseSubWrite(op string, args []string) (subWrite, string, bool) {
 	if blank := blankSubprojectArg(pos); blank != "" {
 		return subWrite{}, fmt.Sprintf("%s 의 %s - 고치지 않았다(쓰기 0).", op, blank), false
 	}
+	// 칠 명령 틀의 자리표시(`<사유>` · `<새 경로…>`)를 채우지 않고 쳤다 - 그대로 보내면 원장에 자리표시가 남는다.
+	for _, v := range append([]string{*reason, *project}, pos...) {
+		if judge.DriftHole(v) {
+			return subWrite{}, fmt.Sprintf("%s 의 %s 는 칠 명령 틀의 자리표시다 - 채워서 다시 쳐라. 고치지 않았다(쓰기 0).", op, v), false
+		}
+	}
 	set := flagsSet(fs)
 	if !set["reason"] || strings.TrimSpace(*reason) == "" {
 		return subWrite{}, "사유를 줘라(--reason) - 개정에 남는다.", false
@@ -79,7 +86,7 @@ func renderSubprojectHealth(out io.Writer, page service.SubprojectsPage, fresh b
 		fmt.Fprintf(out, "낡음 없음(%s)%s\n", h.Stamp(), stale)
 		return
 	}
-	fmt.Fprintf(out, "낡음(%s): %d건%s\n", h.Stamp(), h.Warn, stale)
+	fmt.Fprintf(out, "낡음(%s): %s%s\n", h.Stamp(), h.Counts(), stale)
 	for _, d := range h.Items {
 		fmt.Fprintf(out, "  %s\n", service.DriftLine(d))
 	}

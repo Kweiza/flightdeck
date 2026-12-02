@@ -20,8 +20,8 @@ import (
 // ★ 이벤트 행을 쓰지 않는다. 개정 행이 곧 누가 · 언제 · 무엇을의 기록이다. 이 길이 보장하는 것은 다음 GET 이 새 정의를 본다는
 // 것까지다 - 열린 보드에 갱신 신호를 보내는 것은 화면 쪽 몫이다.
 
-// SubprojectReasonMax 는 개정 사유의 글자 수 상한이다.
-const SubprojectReasonMax = 2000
+// SubprojectReasonMax 는 개정 사유의 글자 수 상한이다(낡음의 구체 명령도 이 안에서 사유를 짓는다 - 한 값이다).
+const SubprojectReasonMax = judge.SubprojectReasonMax
 
 // 서브 프로젝트 쓰기의 꼴 거절 코드(400)다. 같은 본문이면 늘 같은 답이다.
 const (
@@ -29,7 +29,7 @@ const (
 	CodeSubprojectName    = "subproject_name"    // 이름 꼴이 아니다(또는 ack 에 이름이 왔다)
 	CodeSubprojectPaths   = "subproject_paths"   // 범위를 못 받는다(judge.CanonicalScope, 또는 rm · ack 에 경로가 왔다)
 	CodeEmptyReason       = "empty_reason"       // 사유가 비었다
-	CodeSubprojectReason  = "subproject_reason"  // 사유가 상한보다 길다
+	CodeSubprojectReason  = "subproject_reason"  // 사유가 상한보다 길거나 칠 명령 틀의 자리표시(`<…>`)다
 	CodeSubprojectSession = "subproject_session" // 화면 주체가 세션을 댔다(화면에는 세션이 없다)
 )
 
@@ -343,6 +343,9 @@ type SubprojectPinnedView struct {
 // (TreeFacts 의 TopNames - gitlink 를 포함한 이름 전부, git 의 나무 순서, 빈 나무면 빈 목록). 낡음 판정과 같은 열거 하나로 읽는다. 못
 // 읽으면 빈 값이다(「모름」이지 오류가 아니다 - set · rm 은 기준 없이도 남고, ack 는 트랜잭션 안에서 409 로 거절한다). 전역 잠금 밖에서
 // 부른다.
+//
+// ★ ack 의 기준은 완전한 불변 답(TreeFacts.Immutable - 마운트 리더 · 안 잘림)만이다. 관측 리더의 답 · 잘린 목록을 기준으로 남기면 잘린
+// 뒤 이름이 다음 읽기에서 모두 「새 최상위」가 된다 - 그런 답이면 최상위를 모름(nil)으로 내어 409 subproject_base_unknown 이다.
 func (s *Service) subprojectBase(ctx context.Context, proj model.Project, op string) (string, []string) {
 	if proj.Path == "" || proj.DefaultBranch == "" {
 		return "", nil
@@ -361,6 +364,11 @@ func (s *Service) subprojectBase(ctx context.Context, proj model.Project, op str
 	if err != nil {
 		s.log.WarnContext(ctx, "서브 프로젝트 기준(최상위 이름)을 못 읽었다", "project", clip(proj.ID, 64),
 			"code", model.TreeErrCode(err), "error", err.Error())
+		return sha, nil
+	}
+	if !f.Immutable() {
+		s.log.WarnContext(ctx, "서브 프로젝트 기준(최상위 이름)이 완전한 불변 답이 아니다 - ack 기준으로 안 쓴다", "project", clip(proj.ID, 64),
+			"source", f.Source, "top_truncated", f.TopTruncated)
 		return sha, nil
 	}
 	return sha, f.TopNames()
@@ -389,6 +397,12 @@ func shapeSubprojectInput(in *SubprojectInput) ([]string, error) {
 			}
 			break
 		}
+		for _, p := range in.Paths {
+			if judge.DriftHole(p) {
+				return nil, bad(CodeSubprojectPaths, fmt.Sprintf("경로 %q 는 칠 명령 틀의 자리표시다 - 채우지 않았다", clip(p, 64)),
+					"자리표시를 실제 경로로 바꿔라(예: web/board).")
+			}
+		}
 		var err error
 		if scope, err = judge.CanonicalScope(in.Paths); err != nil {
 			return nil, bad(CodeSubprojectPaths, err.Error(), "저장소 루트 상대의 디렉토리 · 파일 경로를 적어라(예: web/board).")
@@ -403,6 +417,8 @@ func shapeSubprojectInput(in *SubprojectInput) ([]string, error) {
 	switch {
 	case in.Reason == "":
 		return nil, bad(CodeEmptyReason, "사유가 비었다 - 개정은 왜 바꿨는지와 함께 남는다", "--reason <사유> 를 실어라.")
+	case judge.DriftHole(in.Reason):
+		return nil, bad(CodeSubprojectReason, "사유가 칠 명령 틀의 자리표시다 - 채우지 않았다", "자리표시를 왜 고치나로 바꿔라.")
 	case utf8.RuneCountInString(in.Reason) > SubprojectReasonMax:
 		return nil, bad(CodeSubprojectReason, fmt.Sprintf("사유가 %d 자다 - %d 자까지다", utf8.RuneCountInString(in.Reason), SubprojectReasonMax),
 			"사유는 줄이고 자세한 것은 note 로 남겨라.")
@@ -474,7 +490,8 @@ const SubprojectHistoryMaxBytes = 4 << 20
 // 사슬 판정(judge.SubprojectHistory)은 읽은 개정 전부로 한다 - 끝까지 읽었는가(complete)는 줄 수 상한에서 잘렸는가다. 바이트 상한은
 // 그 뒤 내보낼 줄만 자른다(판정을 바꾸지 않는다).
 func (s *Service) Subprojects(ctx context.Context, project string, q SubprojectsQuery) (SubprojectsPage, error) {
-	snap, err := s.st.SubprojectSnapshot(ctx, strings.TrimSpace(project), q.HistoryLimit, q.BaseTop)
+	healthBy := time.Now().Add(healthReadBudget) // 예산은 스냅숏 앞에서 센다 - 건강 SQL 의 잠금 대기도 그 안이다(실시계 - ctx 기한과 같은 시계)
+	snap, err := s.st.SubprojectSnapshot(ctx, strings.TrimSpace(project), q.HistoryLimit, q.BaseTop, healthBy)
 	if err != nil {
 		return SubprojectsPage{}, err
 	}
@@ -488,7 +505,7 @@ func (s *Service) Subprojects(ctx context.Context, project string, q Subprojects
 	src := store.BranchSource{Defs: snap.Defs, Root: snap.Root, Members: snap.Members}
 	page.SubprojectBranches, _ = tallyBranches(branchScope(snap.Project.ID, src), snap.Cards)
 	if snap.Health != nil {
-		page.Health = s.subprojectHealth(ctx, readSession, healthReadBudget,
+		page.Health = s.subprojectHealth(ctx, readSession, healthBy,
 			healthSource{Project: snap.Project.ID, Branch: src, Read: *snap.Health}, true)
 	}
 	if q.HistoryLimit <= 0 {

@@ -100,7 +100,7 @@ func TestSubprojectHealthMoveScenario(t *testing.T) {
 
 	p := f.page(t)
 	if p.Health == nil || p.Health.Warn != 0 || p.Health.Unknown != 1 || p.Health.BaseRev != 0 ||
-		!slices.Equal(healthLines(p.Health), []string{"? 새 최상위: 미확인(기준 없음, fd project sub ack). 기준을 남기려면: fd project sub ack --reason '<사유>'"}) {
+		!slices.Equal(healthLines(p.Health), []string{"? 새 최상위: 미확인(기준 없음, fd project sub ack). 칠 명령(채워라): fd project sub ack --project p --reason '<사유>'"}) {
 		t.Fatalf("기준 없음: %+v %q", p.Health, healthLines(p.Health))
 	}
 	f.revise(t, aliceScreen(), subAck())
@@ -155,7 +155,7 @@ func TestSubprojectHealthPendingOnClaimedBranch(t *testing.T) {
 	f.revise(t, aliceScreen(), subSet("board", "board"))
 	f.revise(t, aliceScreen(), subAck())
 
-	sess, _, err := f.st.OpenSession(ctx(), "p", "m", filepath.Join(wt, "server"), "cc-x", "x", time.Time{}) // 하위 디렉토리를 쥔 카드
+	sess, _, err := f.st.OpenSession(ctx(), "p", "m", wt, "cc-x", "x", time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestSubprojectHealthBudgetIsAxisOnly(t *testing.T) {
 			Root: "p", Members: []model.WorkspaceMember{{Project: "lib", Path: "lib"}}},
 		Read: store.HealthRead{Project: model.Project{ID: "p", Path: "/r", DefaultBranch: "main"}, Rev: 3, BaseKnown: true, BaseTop: []string{}}}
 	start := time.Now()
-	h := s.subprojectHealth(ctx(), readScreen, 50*time.Millisecond, src, false)
+	h := s.subprojectHealth(ctx(), readScreen, time.Now().Add(50*time.Millisecond), src, false)
 	if time.Since(start) > 5*time.Second {
 		t.Fatalf("예산을 안 지켰다")
 	}
@@ -321,8 +321,8 @@ type tipGit struct {
 
 func (g *tipGit) BranchTip(context.Context, string) (string, error) { return g.tip, nil }
 
-// 선점 HEAD: 같은 워크트리는 한 번, 워크트리 경로 순으로 16 개까지 읽고 넘은 수는 Capped, 목록에 없는 세션 워크트리 · HEAD 없는
-// 항목은 Unread 다.
+// 선점 HEAD: 같은 워크트리는 한 번, 워크트리 경로 순으로 16 개까지 읽고 넘은 수는 Capped, 목록에 없는 세션 워크트리(하위 디렉토리
+// 포함) · HEAD 없는 항목은 Unread 다.
 func TestObserveHeadsCapsAndCountsUnseen(t *testing.T) {
 	var list []gitreader.Worktree
 	var heads []store.HealthHead
@@ -342,7 +342,8 @@ func TestObserveHeadsCapsAndCountsUnseen(t *testing.T) {
 	}}}
 	s := memoSvc(g)
 	h := s.observeHeads(ctx(), readSession, "/r", heads, []string{"board"})
-	if len(h.Seen) != judge.DriftHeadsMax || h.Capped != 1 || h.Unread != 3 || h.Err != "" || h.Seen[0].Branch != "b00" ||
+	// 워크트리 하위 디렉토리를 쥔 세션(…/sub)은 못 찾음이다 - 품는 항목으로 대응하지 않는다(정확 일치).
+	if len(h.Seen) != judge.DriftHeadsMax || h.Capped != 1 || h.Unread != judge.DriftHeadsMax+1+3 || h.Err != "" || h.Seen[0].Branch != "b00" ||
 		h.Seen[judge.DriftHeadsMax-1].Branch != "b15" {
 		t.Fatalf("%+v", h)
 	}
@@ -398,7 +399,7 @@ func TestClipDriftAndDisplayName(t *testing.T) {
 	for i := range 3 {
 		big = append(big, judge.Drift{Kind: judge.DriftNewTop, Paths: []string{strings.Repeat(fmt.Sprint(i), 200<<10)}})
 	}
-	if got, more := clipDrift(big, healthItemsMax, healthMaxBytes); len(got) != 1 || more != 2 {
+	if got, more := clipDrift(big, healthItemsMax, healthMaxBytes); len(got) != 1 || more != 2 { // 둘째에서 넘는다
 		t.Fatalf("바이트 상한: %d %d", len(got), more)
 	}
 	if n := DriftName("a\nb\x1b" + strings.Repeat("가", 70)); n != `a\x0ab\x1b`+strings.Repeat("가", 60)+"…" {
@@ -423,7 +424,7 @@ func TestSubprojectHealthCountsBeforeClipThroughTheReader(t *testing.T) {
 	src := healthSource{Project: "p", Branch: store.BranchSource{Defs: []model.Subproject{{Name: "board", Paths: []string{"board"}}}},
 		Read: store.HealthRead{Project: model.Project{ID: "p", Path: "/r", DefaultBranch: "main"}, Rev: 3, BaseKnown: true, BaseRev: 2,
 			BaseTop: []string{"board"}}}
-	h := s.subprojectHealth(ctx(), readSession, time.Second, src, false)
+	h := s.subprojectHealth(ctx(), readSession, time.Now().Add(time.Second), src, false)
 	if h.Warn != 60 || h.Unknown != 1 || len(h.Items) != healthItemsMax || h.More != 11 ||
 		h.Line() != "서브 프로젝트 낡음 60건: 새 최상위 t00 · 새 최상위 t01 · 새 최상위 t02 외 57건 (미확인 1)" {
 		t.Fatalf("경고 %d · 미확인 %d · 실림 %d · 자름 %d · %q", h.Warn, h.Unknown, len(h.Items), h.More, h.Line())

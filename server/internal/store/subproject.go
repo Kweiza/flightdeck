@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
 )
@@ -43,7 +44,8 @@ type SubprojectSnapshot struct {
 // 그 바이트를 원장에서 끌어오지 않는다. 프로젝트가 없으면 NFProject 다. 쓰지 않는다.
 //
 // ★ 한 스냅숏이라 정의와 머리가 어긋나지 않는다 - 정의를 읽은 뒤 커밋된 쓰기는 머리에도 안 보인다(snapshotGap 시험).
-func (s *Store) SubprojectSnapshot(ctx context.Context, project string, historyLimit int, baseTop bool) (SubprojectSnapshot, error) {
+// healthBy 는 건강 질의의 기한이다(readHealth - 0 이면 안 묶는다).
+func (s *Store) SubprojectSnapshot(ctx context.Context, project string, historyLimit int, baseTop bool, healthBy time.Time) (SubprojectSnapshot, error) {
 	var out SubprojectSnapshot
 	err := s.readTx(ctx, func(tx *txConn) error {
 		var err error
@@ -71,7 +73,7 @@ func (s *Store) SubprojectSnapshot(ctx context.Context, project string, historyL
 		if len(out.Defs) == 0 {
 			return nil
 		}
-		h, err := s.readHealth(ctx, tx, project, &healthKnown{project: out.Project, rev: out.Rev}, true) // 마지막 질의들이다(HealthRead)
+		h, err := s.readHealth(ctx, tx, project, &healthKnown{project: out.Project, rev: out.Rev}, true, healthBy) // 마지막 질의들이다(HealthRead)
 		out.Health = &h
 		return err
 	})

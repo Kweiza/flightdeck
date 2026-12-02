@@ -172,7 +172,7 @@ func TestDriftTailBranchShareThenLanded(t *testing.T) {
 	d = fr.SubprojectDrift
 	lines := d.Lines()
 	if d == nil || d.Share != judge.DriftShareBranch || d.Warn != 2 || f.cg.renames.Load() != r1 || len(lines) != 3 ||
-		!strings.Contains(lines[1]+lines[2], "board 범위 비움. 칠 명령(채워라): fd project sub set board <새 경로…>") ||
+		!strings.Contains(lines[1]+lines[2], "board 범위 비움. 칠 명령(채워라): fd project sub set board '<새 경로…>'") ||
 		!strings.Contains(lines[1]+lines[2], "새 최상위 web. 프로젝트 몫이면 랜딩 뒤: fd project sub ack --project p") {
 		t.Fatalf("랜딩 전 finish(옮김 %d→%d):\n%q\n%+v", r1, f.cg.renames.Load(), lines, d)
 	}
@@ -272,7 +272,7 @@ func TestDriftTailKeepsTheReplyDeadline(t *testing.T) {
 	}
 }
 
-// 기한이 이미 지났으면 꼬리는 원장도 git 도 안 묻고 미확인이다. 리더가 ctx 를 늦게 들어도(자식이 늦게 죽는 꼴) 응답은 기한에 나간다.
+// 정의를 읽은 뒤 기한을 넘기면 꼬리만 미확인이다 - 리더가 ctx 를 늦게 들어도(자식이 늦게 죽는 꼴) 응답은 기한에 나간다.
 func TestDriftTailCutsAtTheDeadline(t *testing.T) {
 	gate := make(chan struct{})
 	f := newTailFixture(t)
@@ -285,10 +285,10 @@ func TestDriftTailCutsAtTheDeadline(t *testing.T) {
 	if el := time.Since(start); el > 1500*time.Millisecond || !slices.Equal(tailWhy(d), []string{"tree_unknown:timeout"}) {
 		t.Fatalf("ctx 를 안 듣는 리더 · 남은 몫: %v %q", el, tailWhy(d))
 	}
+	// 기한이 이미 지났으면 정의가 있는지조차 못 읽었다 - 「모른다」를 말할 근거가 없어 칸이 없다(침묵). git 도 안 묻는다.
 	before := f.cg.total()
-	if d := f.s.driftTail(ctx(), time.Now().Add(-time.Hour), landSite, "p", f.sess); !slices.Equal(tailWhy(d), []string{"tree_unknown:timeout"}) ||
-		f.cg.total() != before {
-		t.Fatalf("지난 기한: %q · git %d→%d", tailWhy(d), before, f.cg.total())
+	if d := f.s.driftTail(ctx(), time.Now().Add(-time.Hour), landSite, "p", f.sess); d != nil || f.cg.total() != before {
+		t.Fatalf("지난 기한: %+v · git %d→%d", d, before, f.cg.total())
 	}
 }
 

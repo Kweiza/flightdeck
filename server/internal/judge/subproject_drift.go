@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/shellq"
@@ -177,44 +178,67 @@ type DriftFix struct {
 	Template     bool     `json:"template,omitempty"`      // 자리표시가 있어 그대로 못 친다
 }
 
-// 칠 명령의 자리표시다(Template).
+// 칠 명령의 자리표시다(Template). 자리표시 꼴(`<…>`)은 CLI 파서와 서버 검증이 둘 다 거절한다(DriftHole) - 틀을 그대로 붙여 넣어도
+// 원장 변화가 0 이다.
 const (
 	driftPathsHole  = "<새 경로…>"
 	driftReasonHole = "<사유>"
 )
 
-// Command 는 칠 명령 글이다: `fd project sub <op> [이름] [경로…] --project <프로젝트> [--rev N] --reason <사유>`. 인자마다
-// shellq.Word 로 감싼다. Template 이면 경로 · 사유 자리에 자리표시를 그대로 낸다(그대로 치면 셸이 거절한다 - 채우라는 뜻이 보인다).
-// 렌더(CLI · MCP · 웹)는 이 글만 쓴다.
-func (f DriftFix) Command() string {
-	args := []string{"fd", "project", "sub", f.Op}
+// SubprojectReasonMax 는 개정 사유의 글자 수(rune) 상한이다(서버 검증 - service.SubprojectReasonMax 가 이 값이다). 구체 명령의 사유도
+// 이 안에서 짓는다.
+const SubprojectReasonMax = 2000
+
+// DriftHole 은 s 가 칠 명령 틀의 자리표시 꼴(앞뒤 공백을 걷고 `<` 로 시작해 `>` 로 끝난다)인가다. CLI 파서(사유 · 이름 · 경로 ·
+// 프로젝트)와 서버 검증(사유 · 경로)이 이것으로 거절한다 - 틀을 채우지 않고 친 쓰기가 원장에 「<사유>」를 남기지 않게.
+func DriftHole(s string) bool {
+	s = strings.TrimSpace(s)
+	return len(s) >= 2 && strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">")
+}
+
+// Values 는 명령이 싣는 값이다(이름 · 경로 · 사유 - 셸 따옴표 전). Template 이면 경로(set) · 사유 자리에 자리표시가 온다 - 사유는
+// 무엇이 들었든 자리표시다(틀은 그대로 치면 안 서야 한다). Command 와 틀 거절 시험이 이 하나를 쓴다.
+func (f DriftFix) Values() (name string, paths []string, reason string) {
 	if f.Op != model.SubprojectAck {
-		args = append(args, shellq.Word(f.Name))
+		name = f.Name
 	}
 	if f.Op == model.SubprojectSet {
+		paths = f.Paths
 		if f.Template {
-			args = append(args, driftPathsHole)
-		} else {
-			for _, p := range f.Paths {
-				args = append(args, shellq.Word(p))
-			}
+			paths = []string{driftPathsHole}
 		}
+	}
+	reason = f.Reason
+	if f.Template || reason == "" {
+		reason = driftReasonHole
+	}
+	return name, paths, reason
+}
+
+// Command 는 칠 명령 글이다: `fd project sub <op> [이름] [경로…] --project <프로젝트> [--rev N] --reason <사유>`. 값은 Values 그대로이고
+// 인자마다 shellq.Word(사유는 shellq.Quote)로 감싼다 - 자리표시도 따옴표 안이라 셸이 리다이렉트로 읽지 않고 파서까지 가서 거절된다.
+// 렌더(CLI · MCP · 웹)는 이 글만 쓴다.
+func (f DriftFix) Command() string {
+	name, paths, reason := f.Values()
+	args := []string{"fd", "project", "sub", f.Op}
+	if f.Op != model.SubprojectAck {
+		args = append(args, shellq.Word(name))
+	}
+	for _, p := range paths {
+		args = append(args, shellq.Word(p))
 	}
 	args = append(args, "--project", shellq.Word(f.Project))
 	if f.Op != model.SubprojectAck {
 		args = append(args, "--rev", strconv.FormatInt(f.Rev, 10))
 	}
-	reason := shellq.Quote(f.Reason)
-	if f.Template && f.Op == model.SubprojectSet || f.Reason == "" {
-		reason = "'" + driftReasonHole + "'"
-	}
-	return strings.Join(append(args, "--reason", reason), " ")
+	return strings.Join(append(args, "--reason", shellq.Quote(reason)), " ")
 }
 
 // commandSafe 는 구체 명령의 인자가 CLI 파서에 그대로 서는가다: 위치 인자(이름 · 경로)가 `-` 로 시작하지 않고(옵션으로 읽힌다 -
-// 따옴표로 못 막는다), 어느 인자에도 제어 문자가 없다(한 줄 명령이 여러 줄로 보인다). 프로젝트도 `-` 로 시작하지 않는다.
+// 따옴표로 못 막는다), 어느 인자에도 제어 문자가 없고(한 줄 명령이 여러 줄로 보인다), 자리표시 꼴(DriftHole - 파서 · 서버가
+// 거절한다)이 아니다. 프로젝트도 `-` 로 시작하지 않는다.
 func commandSafe(project, name string, paths []string, reason string) bool {
-	bad := func(s string) bool { return strings.IndexFunc(s, unicode.IsControl) >= 0 }
+	bad := func(s string) bool { return strings.IndexFunc(s, unicode.IsControl) >= 0 || DriftHole(s) }
 	if project == "" || strings.HasPrefix(project, "-") || bad(project) || bad(reason) || strings.HasPrefix(name, "-") || bad(name) {
 		return false
 	}
@@ -372,6 +396,11 @@ func (j *driftJudge) baseShare() {
 			why = DriftWhyNoBaseline
 		}
 		j.unknown(DriftShareBase, DriftTopUnknown, "", nil, why)
+		if why == DriftWhyNoBaseline {
+			// 기준을 남기는 명령도 대상 프로젝트를 싣는다(다른 프로젝트 화면에서 본 명령이 이 저장소의 기준을 바꾸지 않게). 사유는 사람이
+			// 채운다 - 틀이다.
+			j.out[len(j.out)-1].Fix = &DriftFix{Op: model.SubprojectAck, Project: in.Project, Template: true}
+		}
 		return
 	}
 	if tip.TopTruncated {
@@ -505,15 +534,19 @@ func (j *driftJudge) scopeWarn(share string, d model.Subproject, gone []string, 
 }
 
 // newTops 는 tree 의 최상위 가운데 had 가 아니고 어느 살아 있는 범위 · 멤버 자리도 덮지 않는 이름마다 한 건이다(gitlink 는 뺀다).
-// 옮김 제안이 덮는 이름은 그 건의 Also 로 간다. UTF-8 이 아닌 이름은 기준과 맞댈 수 없어 미확인 한 건으로 모은다.
+// 옮김 제안이 덮는 이름은 그 건의 Also 로 간다. UTF-8 이 아닌 이름(Lossy)은 **정체성 비교 전에** 미확인 한 건으로 모은다 - 치환값은
+// 표시용이라 기준 · 정의 · fork 의 실제 `\uFFFD` 이름과 같아 보여도 같은 이름의 증거가 아니다.
 func (j *driftJudge) newTops(share string, tree model.TreeFacts, had func(string) bool, afterLanding bool) {
 	var lossy []string
 	for _, t := range tree.Top {
-		if t.Gitlink || had(t.Name) || j.scope.coversTop(t.Name) {
+		if t.Gitlink {
 			continue
 		}
 		if t.Lossy {
 			lossy = append(lossy, t.Name)
+			continue
+		}
+		if had(t.Name) || j.scope.coversTop(t.Name) {
 			continue
 		}
 		if i, ok := j.covered[t.Name]; ok {
@@ -582,19 +615,19 @@ func (j *driftJudge) outsideSeats(name string) []string {
 // proposeMove 는 정의 d 의 비운 경로 gone 을 옮김 재료 mv 로 옮겨 적은 새 범위를 짓는다. 순수 함수다. 서는 조건(하나라도 어긋나면
 // ok 거짓 - 부르는 쪽은 틀로 내린다):
 //   - 재료를 읽었다(mv.Err 없음).
-//   - 비운 경로 p 마다 그 아래(자신 포함)의 옮김 쌍이 하나 이상이고, 치환값 이름(Lossy)이 끼지 않았고, 짝 없이 지워진 경로가 없다
-//     (부분 옮김은 폴더 이동의 증명이 아니다).
+//   - 비운 경로 p 마다 그 아래(자신 포함)의 옮김 쌍이 하나 이상이고, 치환값 이름(Lossy) · 모호한 짝(Ambiguous - 같은 내용의 목적지가
+//     둘 이상이라 git 이 고른 짝이 후보 하나일 뿐)이 끼지 않았고, 짝 없이 지워진 경로가 없다(부분 옮김은 폴더 이동의 증명이 아니다).
 //   - 쌍마다 목적지 접두(src = p/rest → dst = d/rest 의 d, src = p → dst)가 정확히 하나다(동률을 고르지 않는다).
 //   - 새 범위가 원문 그대로 CanonicalScope 를 지나고(정리해 달라지면 안 된다), 같은 T0 의 정의 전부 · 명부로 CheckSubprojectWrite
 //     를 지나며, CLI 파서가 그대로 받는 인자다(commandSafe).
 //
-// 사유는 「p 를 d 로 옮김」을 ` · ` 로 잇는다. dests 는 새 목적지들이다(덮는 새 최상위를 Also 로 돌리는 데 쓴다).
+// 사유는 moveReason 이 서버 상한(SubprojectReasonMax) 안에서 짓는다. dests 는 새 목적지들이다(덮는 새 최상위를 Also 로 돌리는 데 쓴다).
 func proposeMove(d model.Subproject, gone []string, mv RenameObs, in DriftInput) (scope []string, reason string, dests []string, ok bool) {
 	if mv.Err != "" {
 		return nil, "", nil, false
 	}
 	to := map[string]string{}
-	var reasons []string
+	var moves [][2]string
 	for _, p := range sortedCopy(gone) {
 		under := func(x string) bool { return x == p || strings.HasPrefix(x, p+"/") }
 		for _, del := range mv.Renames.Deleted {
@@ -607,7 +640,7 @@ func proposeMove(d model.Subproject, gone []string, mv RenameObs, in DriftInput)
 			if !under(r.From) {
 				continue
 			}
-			if r.Lossy {
+			if r.Lossy || r.Ambiguous {
 				return nil, "", nil, false
 			}
 			cand := r.To
@@ -628,7 +661,7 @@ func proposeMove(d model.Subproject, gone []string, mv RenameObs, in DriftInput)
 		}
 		to[p] = dst
 		dests = append(dests, dst)
-		reasons = append(reasons, p+" 를 "+dst+" 로 옮김")
+		moves = append(moves, [2]string{p, dst})
 	}
 	raw := make([]string, 0, len(d.Paths))
 	for _, p := range d.Paths {
@@ -639,7 +672,7 @@ func proposeMove(d model.Subproject, gone []string, mv RenameObs, in DriftInput)
 	}
 	slices.Sort(raw)
 	canon, err := CanonicalScope(raw)
-	reason = strings.Join(reasons, " · ")
+	reason = moveReason(moves)
 	if err != nil || !slices.Equal(canon, raw) ||
 		CheckSubprojectWrite(model.SubprojectSet, d.Name, canon, in.Project, in.Roster, in.Defs) != nil ||
 		!commandSafe(in.Project, d.Name, canon, reason) {
@@ -648,9 +681,34 @@ func proposeMove(d model.Subproject, gone []string, mv RenameObs, in DriftInput)
 	return canon, reason, dests, true
 }
 
-// topHas 는 나무 최상위에 이름 n 이 있나다(gitlink 포함).
+// moveReason 은 옮김 제안의 사유다: 「p 를 d 로 옮김」을 ` · ` 로 잇되 서버 상한(SubprojectReasonMax rune) 안에서 앞에서부터 들어가는
+// 만큼만 싣고 나머지는 「외 n곳」으로 센다. 하나도 안 들어가면(경로 둘이 상한에 가깝다) 경로 없이 수만 적는다 - 경로 열 전체를 이으면
+// 서버가 구체 명령을 거절한다.
+func moveReason(moves [][2]string) string {
+	more := func(n int) string {
+		if n == 0 {
+			return ""
+		}
+		return " 외 " + strconv.Itoa(n) + "곳"
+	}
+	fits := func(s string) bool { return utf8.RuneCountInString(s) <= SubprojectReasonMax }
+	var parts []string
+	for i, m := range moves {
+		next := append(slices.Clone(parts), m[0]+" 를 "+m[1]+" 로 옮김")
+		if !fits(strings.Join(next, " · ") + more(len(moves)-i-1)) {
+			break
+		}
+		parts = next
+	}
+	if len(parts) == 0 {
+		return "범위 경로 " + strconv.Itoa(len(moves)) + "개를 옮김"
+	}
+	return strings.Join(parts, " · ") + more(len(moves)-len(parts))
+}
+
+// topHas 는 나무 최상위에 이름 n 이 있나다(gitlink 포함). 치환값 이름(Lossy)은 n 과 글이 같아도 같은 이름의 증거가 아니라 안 센다.
 func topHas(f model.TreeFacts, n string) bool {
-	return slices.ContainsFunc(f.Top, func(t model.TreeName) bool { return t.Name == n })
+	return slices.ContainsFunc(f.Top, func(t model.TreeName) bool { return !t.Lossy && t.Name == n })
 }
 
 func sortedCopy(s []string) []string {

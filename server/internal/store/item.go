@@ -1867,7 +1867,8 @@ type OpenSnapshot struct {
 
 // OpenSnapshot 은 열린 항목 · 개정 번호 · 살아 있는 선점 · 갈래 축을 한 읽기 트랜잭션에서 읽는다(칸반 목록의 끌어 옮기기 표지).
 // 개정 번호와 선점은 itemRev · liveClaimed 와 같은 술어를 프로젝트 전체로 묶어 읽는다.
-func (s *Store) OpenSnapshot(ctx context.Context, project string) (OpenSnapshot, error) {
+// healthBy 는 건강 질의의 기한이다(readHealth - 0 이면 안 묶는다).
+func (s *Store) OpenSnapshot(ctx context.Context, project string, healthBy time.Time) (OpenSnapshot, error) {
 	out := OpenSnapshot{Revs: map[string]int64{}, Claimed: map[string]bool{}}
 	err := s.readTx(ctx, func(q *txConn) error {
 		var err error
@@ -1901,7 +1902,7 @@ func (s *Store) OpenSnapshot(ctx context.Context, project string) (OpenSnapshot,
 		if out.Branch, err = readBranch(ctx, q, project, true); err != nil || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
 			return err // 갈래 축 다음이 건강 축이다 - 정의가 없거나 갈래 재료를 못 읽었으면 더 묻지 않는다
 		}
-		h, err := s.readHealth(ctx, q, project, nil, false) // 마지막 질의들이다(HealthRead)
+		h, err := s.readHealth(ctx, q, project, nil, false, healthBy) // 마지막 질의들이다(HealthRead)
 		out.Health = &h
 		return err
 	})

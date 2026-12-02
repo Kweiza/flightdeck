@@ -494,29 +494,39 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     다 훑는다(EXPLAIN 시험). 정의가 없으면 건강 질의 · git · 판정 자리 기다림이 모두 0 이다.
   - git: 끝 `BranchTip` → 그 커밋의 `TreeFacts`(최상위 + 살아 있는 범위 경로의 있음), 끝에 없는 경로가 있을 때만 서버 저장소의
     워크트리 목록(`BoundedWorktrees` - 경계 검사 · 1 MiB 출력 상한, 넘치면 `too_large` 로 선점 HEAD 미확인. 옛 `Worktrees` 와 보관
-    칸을 나눈다. 자리를 스스로 잡으므로 자리 잡는 리더가 아니라 원 리더로 부른다)에서 선점 세션의 워크트리를 가장
-    긴 조상 일치로 찾아 그 HEAD 의 `TreeFacts`(워크트리 경로 순 16 개, 넘으면 `heads_capped`, 못 찾으면 `heads_unread` - 저장소
-    HEAD 로 대신하지 않는다), GET 이면 마지막 set 기준 → 끝의 `RenamedPaths`(요청 diff 예산 안).
+    칸을 나눈다. 자리를 스스로 잡으므로 자리 잡는 리더가 아니라 원 리더로 부른다)에서 선점 세션의 워크트리를 실경로 **정확
+    일치**로 찾아(접두 일치 금지 - 목록에서 사라진 저장소 안 워크트리가 주 체크아웃으로 둔갑한다) 그 HEAD 의 `TreeFacts`(워크트리
+    경로 순 16 개, 넘으면 `heads_capped`, 못 찾으면 `heads_unread` - 저장소 HEAD 로 대신하지 않는다), GET 이면 마지막 set 기준 →
+    끝의 `RenamedPaths`(요청 diff 예산 안). 화면 자리는 목록 보관본이 `ScreenRefreshAfter`(5초)보다 묵었으면 그 HEAD 들을 증거로 안
+    쓰고 모두 `heads_unread` 다(워크트리 → HEAD 대응은 관측이라 시각이 붙는다).
   - 자리 · 예산: 보드 JSON · 배너는 화면 자리 2초(옮김 diff 없음 - 제안은 늘 틀), GET subprojects(ls · doctor · 쓰기 뒤 읽기)는
-    세션 자리 5초. 둘 다 판정 자리(`readNow`)를 안 잡는다 - land · finish(③)가 그 자리를 쓴다. 넘기면 그 축만 `tree_unknown`
-    (`timeout`)이고 가려짐 · 기준 축은 남는다.
+    세션 자리 4초(CLI 의 HTTP 기한 5초보다 작다 - CLI 가 요청 전체 실패가 아니라 미확인 축을 받는다). 둘 다 판정 자리(`readNow`)를
+    안 잡는다 - land · finish(③)가 그 자리를 쓴다. 예산은 원장 스냅숏 **앞**에서 센다: 건강 질의는 스냅숏 Tx 에 `SET LOCAL
+    statement_timeout` · `lock_timeout` 을 남은 몫으로 걸고 묻는다(ctx 기한으로 끊으면 드라이버가 연결을 닫아 스냅숏 전체가 죽는다) -
+    잠금 대기로 넘기면 그 단계의 실패로 건강 축(`Stage`)에만 갇히고 앞 축은 산다. git 축이 넘기면 그 축만 `tree_unknown`
+    (`timeout`)이고 가려짐 · 기준 축은 남는다. 건 목록은 첫 건도 256 KiB 상한을 잰다(넘으면 싣지 않고 수만).
   - 판정: 안 보임 ≠ 없음 - 「없음」은 `Present` 에 키가 있고 거짓일 때뿐이다(키 없음은 `path_refused`). `scope_empty` · `scope_missing`
     은 관련 선점 HEAD 를 상한 안에서 다 읽고 거기에도 없을 때만 경고이고, 어느 HEAD 에 있으면 `scope_pending`(정보)이다. `shadowed`
     는 같은 T0 정의 · 명부만으로 정해 나무를 못 읽어도 낸다. `new_top` 은 마지막 ack 기준에 없고 어느 범위 · 멤버 자리(성분 경계)도
-    안 덮는 최상위 이름이다 - 기준이 없으면 `top_unknown`(`no_baseline`), 잘린 목록(`top_truncated`) · UTF-8 이 아닌 이름(`top_lossy`)은
-    새 이름으로 확정하지 않는다. gitlink 는 자리로 있음이고 안을 열지 않는다. 순서는 종류(scope_empty · shadowed · scope_missing ·
+    안 덮는 최상위 이름이다 - 기준이 없으면 `top_unknown`(`no_baseline`, 칠 명령은 `--project` 를 실은 ack 틀), 잘린 목록
+    (`top_truncated`) · UTF-8 이 아닌 이름(`top_lossy`)은 새 이름으로 확정하지 않는다. 치환값 이름(`Lossy`)은 정체성 비교(기준 · fork ·
+    끝에 있었나, 범위가 덮나) **전에** 미확인으로 뺀다 - 치환값이 기준의 실제 `\uFFFD` 이름과 같아도, fork 의 깨진 이름이 HEAD 의 정상
+    이름과 글이 같아도 같은 이름의 증거가 아니다. gitlink 는 자리로 있음이고 안을 열지 않는다. 순서는 종류(scope_empty · shadowed · scope_missing ·
     new_top · scope_pending · top_unknown · tree_unknown) → 이름 → 전체 경로열 → 브랜치 → 사유이고, 경고 · 아직 없음 · 미확인 수는
     50 건 · 256 KiB 로 자르기 **전에** 센다(`Line` 이 잘린 미확인을 0 으로 읽지 않는다). 경로는 줄마다 8 개 + `more`.
   - 칠 명령(`judge.DriftFix.Command` 하나): set · rm 에 대상 `--project` 와 잰 때의 `--rev`, ack 는 `--rev` 없이 「현재 최상위 전체를
-    기준으로 채택」. 범위의 모든 경로가 마지막 set 기준 → 끝 사이에 지워졌고(Deleted) 옮김 증거가 완전하며(Lossy 아님) 새 경로가
+    기준으로 채택」. 범위의 모든 경로가 마지막 set 기준 → 끝 사이에 지워졌고(Deleted) 옮김 증거가 완전하며(Lossy · Ambiguous 아님) 새 경로가
     한 접두로 모이고, 정리값 = 원문이며 쓰기 검사(`CheckSubprojectWrite`)를 지나고 셸 · 파서에 그대로 서는(`-` 로 시작 · 제어 문자 없음)
     때만 구체 경로다 - 그 밖은 틀(`<새 경로…>` · `<사유>`)과 rm 대안이다. 구체 명령은 진짜 셸로 나눠 진짜 쓰기 파서(`parseSubWrite`)
-    에 넣는 왕복 시험을 지난다. 그 명령이 덮는 새 최상위는 `also` 로 붙이고 따로 줄을 안 낸다.
+    에 넣는 왕복 시험을 지나고, 사유는 서버 상한(`judge.SubprojectReasonMax`, 2000자) 안에서 앞 몇 쌍 + 「외 n곳」으로 짓는다. 틀은
+    사람이 채울 모든 값(set 의 경로 · 모든 틀의 사유 - 구체 사유가 있어도)이 따옴표 안 자리표시(`judge.DriftHole` 꼴 `<…>`)이고,
+    CLI 파서(사유 · 프로젝트 · 위치 인자)와 서버 꼴 검사(사유 · 경로)가 그 꼴을 거절한다 - 그대로 붙여 넣어도 원장 변화 0 이다. 그 명령이 덮는 새 최상위는 `also` 로 붙이고 따로 줄을 안 낸다.
   - 표면: `SubprojectsPage.health` · `BoardView.subproject_health`(`omitempty` - 칸 없음은 옛 서버나 정의 0 이지 「낡음 0」이 아니다),
     CLI `fd project sub ls` 블록 · set/rm/ack 뒤 `ReadFresh` 로 다시 읽은 「남은 낡음(쓰기 개정 N · 지금 개정 M)」(읽기 실패는 쓰기
     실패가 아니다 - 종료 0) · doctor 서버 절 줄(상태와 알려진 코드만 - 서버 본문 금지) · 조정 세션(`coordinatorSkip` - 받는 곳 적기와
     같은 술어) 배너 첫 줄 꼬리(경고만, 캐시 보드면 안 붙인다). 새 라우트 · MCP 도구 · 스키마 변화가 없다.
-  - 한계: 선점 HEAD 는 서버 저장소의 워크트리 목록에 있는 것만 읽는다(다른 기기의 워크트리는 미확인). ack 기준은 이름만이라 gitlink
+  - 한계: 선점 HEAD 는 서버 저장소의 워크트리 목록에 있는 것만 읽는다(다른 기기의 워크트리 · 워크트리 하위 디렉토리에서 연 세션은
+    미확인). ack 기준은 이름만이라 gitlink
     ↔ 같은 이름 디렉터리 바뀜은 새 최상위로 안 잡힌다(옛 기준 행을 고치지 않는다).
   - 읽기 경계(`gitreader`): 새 입구(`BranchTip` · `TreeFacts` · `RenamedPaths` · `BoundedWorktrees` · `BoundedAncestry` ·
     `BoundedMergeBase`)는 모두 읽기 git 앞에서 같은 검사(`boundary`)를 지난다 - gitdir · 공통 디렉토리 · 개체 저장소 · alternates
@@ -533,7 +543,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   글은 `service.(*BranchDrift).Lines` 하나이고 `RenderLand` · `RenderFinish`(CLI · MCP · lane wait)가 그것을 부른다.
   - 재료: 별도 읽기 Tx 하나(`store.DriftSnapshot`) - 정의를 **먼저** 읽고 0 이면 끝(세션 · 건강 질의 · git · 자리 기다림 0), 있으면
     명부 → 세션 행 → 건강 질의(마지막, 옮김 기준 없음). git 은 판정 자리(`readNow`)에서 끝 `BranchTip` · 그 나무 → 서버 저장소
-    워크트리 목록에서 세션 워크트리(가장 긴 조상 일치 - 세션이 댄 경로를 `-C` 로 열지 않고 저장소 HEAD 로 대신하지 않는다) →
+    워크트리 목록에서 세션 워크트리(실경로 정확 일치 - 세션이 댄 경로를 `-C` 로 열지 않고 저장소 HEAD 로 대신하지 않는다) →
     `BoundedAncestry(HEAD, 끝)`(품은 브랜치는 `for-each-ref --count=1 --contains` 하나만). 조상이면 랜딩 뒤, 아니면
     `BoundedMergeBase` → fork · HEAD 의 `TreeFacts` → (land 만, 비운 경로가 있을 때만) fork → HEAD `RenamedPaths`. `Orphan` ·
     오류(없는 커밋 `not_commit` · 공통 조상 없음 `no_merge_base` · 포함 조회 실패 포함)는 「미랜딩」으로 접지 않고 `fork_unread`
@@ -542,9 +552,11 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     `items: []`) - 남의 낡음을 그 세션의 고칠 명령으로 바꾸지 않는다. finish 는 랜딩 전에도 diff 를 새로 띄우지 않는다(제안은 틀).
   - 기한: 응답 기한 = 서비스에 들어온 때 + 3초(`actionReplyBudget`, CLI 기본 5초 안). 꼬리는 본체 커밋 뒤에 그 기한의 **남은 몫**
     (`context.WithDeadline`)만 쓴다 - 고정 예산을 덧붙이지 않는다. 꼬리를 고루틴에서 돌리고 기한에서 `select` 로 끊으므로 DB 풀
-    대기 · 판정 자리 기다림 · 같은 조회에 올라탄 기다림 · git 자식 종료(WaitDelay)까지 기한 안이다. 기한이 이미 지났으면 질의 없이
-    `tree_unknown(timeout)` 이고 본체는 성공이다. 시험은 판정 자리를 다 채운 뒤 `deriveCache.slotWait`(자리 기다림 시작) 신호에 맞춰
-    본체가 이미 커밋됐는지(레인 보유 · 항목 종료) 보고 기한 안 응답을 잰다(잠으로 맞추지 않는다). 감싼 리더는 메서드마다 자리
+    대기 · 판정 자리 기다림 · 같은 조회에 올라탄 기다림 · git 자식 종료(WaitDelay)까지 기한 안이다. 정의를 읽은 뒤 기한을 넘기면
+    `tree_unknown(timeout)` 이고 본체는 성공이다(기한이 이미 지났으면 질의 없이 칸이 없다 - 아래). 시험은 판정 자리를 다 채운 뒤 `deriveCache.slotWait`(자리 기다림 시작) 신호에 맞춰
+    본체가 이미 커밋됐는지(레인 보유 · 항목 종료) 보고 기한 안 응답을 잰다(잠으로 맞추지 않는다). 다만 「미확인」은 정의가 있음을
+    안 뒤에만 낸다(`DriftSnapshot` 의 `sawDefs` 신호): 기한 안에 정의 유무조차 못 읽었으면(풀 대기 · 본체가 기한을 다 씀) 꼬리 칸이
+    없다 - 서브 프로젝트를 안 쓰는 프로젝트에 미확인 소음을 내지 않고, finish 재생 바이트에도 안 남는다. 감싼 리더는 메서드마다 자리
     하나를 잡고 놓으며 목록 읽기는 원 리더로 부른다 - 자리 하나만 남겨도 꼬리가 선다(재진입 교착 없음).
   - 재생: finish 는 미들웨어 영속 멱등이라 꼬리가 첫 응답 바이트에 남고 같은 키 재전송(재기동 뒤 포함)이 그 바이트를 낸다. 별도 경고
     행 · 이벤트는 없다. land 는 메모리 멱등뿐이라(지금 차례가 응답이다) 재진입마다 새로 잰다.

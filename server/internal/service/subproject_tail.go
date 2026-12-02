@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -23,7 +24,9 @@ import (
 //   예산을 기한 위에 덧붙이지 않는다. DB 풀 대기 · 판정 자리 기다림 · 같은 조회에 올라탄 기다림 · git 자식 종료까지 그 몫 안이다(꼬리를
 //   고루틴에서 돌리고 기한에서 끊는다 - 리더가 ctx 를 늦게 들어도 응답은 기한에 나간다). 넘기면 꼬리만 미확인(timeout)이고 본체는 성공이다.
 // ★ 쓰지 않는다: 경고 행 · 이벤트를 만들지 않는다. finish 꼬리는 첫 응답 바이트에 실려 멱등 재생이 같은 바이트를 낸다.
-// ★ 정의가 없으면 칸이 없다 - 정의 질의 하나 뒤 건강 질의 · git · 자리 기다림이 0 이다.
+// ★ 정의가 없으면 칸이 없다 - 정의 질의 하나 뒤 건강 질의 · git · 자리 기다림이 0 이다. 기한 안에 정의 유무조차 못 읽었으면(풀 대기 ·
+//   본체가 기한을 다 씀) 칸을 비운다 - 「모른다」를 말할 근거(정의 있음)를 모르면 침묵한다(서브 프로젝트를 안 쓰는 사람에게 미확인 소음을
+//   내지 않는다). 정의가 있음을 안 뒤의 실패 · 시간 초과만 미확인이다.
 // ★ 세션이 댄 워크트리 경로를 git 에 열지 않는다 - 서버 저장소의 워크트리 목록에서 찾고(worktreeOf), 못 찾으면 HEAD 미확인이다(저장소
 //   HEAD 로 대신하지 않는다).
 
@@ -66,17 +69,23 @@ var (
 // driftTail 은 꼬리를 응답 기한 안에서 짓는다. begin 은 요청이 서비스에 들어온 때다. 기한을 넘기면 꼬리만 미확인(timeout)이다.
 func (s *Service) driftTail(ctx context.Context, begin time.Time, site driftSite, project, sessionID string) *BranchDrift {
 	tctx, cancel := context.WithDeadline(ctx, begin.Add(s.replyBudget))
-	defer cancel() // 기한에서 끊고 나가면 도는 읽기도 이 취소로 멈춘다(본체가 기한을 다 썼으면 끝난 ctx 라 질의 · git 이 바로 선다)
+	// 기한에서 끊고 나가면 도는 읽기도 이 취소로 멈춘다(본체가 기한을 다 썼으면 끝난 ctx 라 질의 · git 이 바로 선다).
+	defer cancel()
+	// defs 는 정의가 있음을 알았다는 표지다(스냅숏이 정의를 읽은 순간) - 그 전에 끊기면 침묵한다.
+	var defs atomic.Bool
 	done := make(chan *BranchDrift, 1)
 	s.dc.bg.Add(1)
 	go func() {
 		defer s.dc.bg.Done()
-		done <- s.branchDrift(tctx, site, project, sessionID)
+		done <- s.branchDrift(tctx, site, project, sessionID, &defs)
 	}()
 	select {
 	case d := <-done:
 		return d
 	case <-tctx.Done():
+		if !defs.Load() {
+			return nil
+		}
 		return s.driftTimedOut(ctx, site, project)
 	}
 }
@@ -93,10 +102,15 @@ func driftUnknown(why string) *BranchDrift {
 }
 
 // branchDrift 는 꼬리 하나를 잰다(ctx 가 기한이다). 정의가 없거나 세션이 다른 프로젝트 것이면(그 HEAD 는 이 저장소의 것이 아니다)
-// nil 이다.
-func (s *Service) branchDrift(ctx context.Context, site driftSite, project, sessionID string) *BranchDrift {
-	rd, err := s.st.DriftSnapshot(ctx, project, sessionID)
+// nil 이다. defs 는 정의가 있음을 안 순간 켠다 - 그 전에 실패했으면(정의 유무를 모른다) nil 이다.
+func (s *Service) branchDrift(ctx context.Context, site driftSite, project, sessionID string, defs *atomic.Bool) *BranchDrift {
+	rd, err := s.st.DriftSnapshot(ctx, project, sessionID, func() { defs.Store(true) })
 	if err != nil {
+		if !defs.Load() {
+			s.log.WarnContext(ctx, "서브 프로젝트 낡음 꼬리: 정의 유무를 못 읽어 칸을 비운다", "site", site.name, "project", clip(project, 64),
+				"error", err.Error())
+			return nil
+		}
 		if ctx.Err() != nil {
 			return driftUnknown(model.TreeErrTimeout)
 		}

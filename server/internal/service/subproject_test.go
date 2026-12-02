@@ -482,7 +482,7 @@ type topNamesGit struct {
 }
 
 func (g topNamesGit) TreeFacts(_ context.Context, commit string, _ []string) (model.TreeFacts, error) {
-	f := model.TreeFacts{Commit: commit, Top: []model.TreeName{}, Present: map[string]bool{}}
+	f := model.TreeFacts{Commit: commit, Source: model.TreeSourceMount, Top: []model.TreeName{}, Present: map[string]bool{}}
 	for _, n := range *g.top {
 		f.Top = append(f.Top, model.TreeName{Name: n})
 	}
@@ -537,6 +537,10 @@ func TestSubprojectAckRefusesABaseTopOverTheWriteCap(t *testing.T) {
 		t.Fatalf("set 은 기준 이름과 무관하게 남아야 한다: 개정 %d", r.Rev)
 	}
 
+	// 마운트 답은 커밋마다 기억된다(불변 답) - 다른 이름 목록은 다른 커밋에서 잰다.
+	writeFile(t, f.repo, "next.txt", "x\n")
+	runGit(t, f.repo, "add", "-A")
+	runGit(t, f.repo, "commit", "-q", "-m", "next")
 	top = namesOfJSONSize(t, SubprojectBaseTopMaxBytes)
 	if r := f.revise(t, aliceDevice(), subAck()); r.Rev != 2 || len(r.Base.Top) != len(top) {
 		t.Fatalf("꼭 상한인 ack 는 남아야 한다: 개정 %d · 이름 %d 개", r.Rev, len(r.Base.Top))
@@ -551,4 +555,45 @@ func subprojectCurrentOf(err error) (*SubprojectCurrent, bool) {
 	}
 	cur, ok := con.Current.(*SubprojectCurrent)
 	return cur, ok
+}
+
+// obsFactsGit 은 끝의 나무 사실을 주어진 출처 · 잘림으로 내는 대역이다(관측 리더의 답 꼴).
+type obsFactsGit struct {
+	GitReader
+	source    string
+	truncated bool
+}
+
+func (g obsFactsGit) TreeFacts(ctx context.Context, commit string, paths []string) (model.TreeFacts, error) {
+	f, err := g.GitReader.TreeFacts(ctx, commit, paths)
+	f.Source, f.TopTruncated = g.source, g.truncated
+	return f, err
+}
+
+// ack 의 기준은 완전한 불변 답(마운트 · 안 잘림)만이다: 관측 리더의 답 · 잘린 목록 · 출처 모름이면 409 subproject_base_unknown 으로
+// 원장 변화 0 이다(잘린 목록을 기준으로 남기면 잘린 뒤 이름이 다음 읽기에서 모두 새 최상위가 된다). 마운트 답이면 남는다.
+func TestSubprojectAckNeedsAnImmutableBase(t *testing.T) {
+	g := &obsFactsGit{}
+	f := newSubprojectFixture(t, WithGitFactory(func(repo string) GitReader {
+		g.GitReader = gitreader.New(repo)
+		return g
+	}))
+	for _, c := range []struct {
+		source    string
+		truncated bool
+	}{{model.TreeSourceObserved, false}, {model.TreeSourceMount, true}, {"", false}} {
+		g.source, g.truncated = c.source, c.truncated
+		before := f.ledger(t)
+		_, err := f.s.ReviseSubprojects(aliceDevice(), subAck())
+		if code := subprojectCode(err); code != CodeSubprojectBaseUnknown {
+			t.Fatalf("%+v: %s (%v) - 409 subproject_base_unknown 이어야 한다", c, code, err)
+		}
+		if after := f.ledger(t); after != before {
+			t.Fatalf("%+v: 거절이 원장을 바꿨다: %s → %s", c, before, after)
+		}
+	}
+	g.source, g.truncated = model.TreeSourceMount, false
+	if r := f.revise(t, aliceDevice(), subAck()); r.Rev != 1 {
+		t.Fatalf("마운트 답의 ack: 개정 %d", r.Rev)
+	}
 }

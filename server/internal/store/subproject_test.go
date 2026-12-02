@@ -144,7 +144,7 @@ func TestSubprojectSnapshotIsOneMoment(t *testing.T) {
 			r.Op, r.Name, r.BaseSHA, r.BaseTop = model.SubprojectSet, "board", "", nil
 			reviseSubproject(t, s, "p", r, []string{"board"})
 		}
-		snap, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true)
+		snap, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true, time.Time{})
 		s.snapshotGap = nil
 		if err != nil || !fired {
 			t.Fatalf("스냅숏 = %v (끼움 %v)", err, fired)
@@ -152,11 +152,11 @@ func TestSubprojectSnapshotIsOneMoment(t *testing.T) {
 		if snap.Rev != 0 || len(snap.Defs) != 0 || len(snap.History) != 0 {
 			t.Fatalf("끼움 뒤 커밋이 스냅숏에 섞였다: 머리 %d · 정의 %v · 이력 %d", snap.Rev, snap.Defs, len(snap.History))
 		}
-		next, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true)
+		next, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true, time.Time{})
 		if err != nil || next.Rev != 1 || len(next.Defs) != 1 || len(next.History) != 1 {
 			t.Fatalf("다음 읽기가 끼운 개정을 못 봤다: %+v, %v", next, err)
 		}
-		if _, err := s.SubprojectSnapshot(ctx, "nope", 0, true); !errors.Is(err, ErrNotFound) {
+		if _, err := s.SubprojectSnapshot(ctx, "nope", 0, true, time.Time{}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("없는 프로젝트: %v", err)
 		}
 	})
@@ -191,7 +191,7 @@ func TestSubprojectSnapshotPagesHistory(t *testing.T) {
 			{SubprojectHistoryMax, SubprojectHistoryMax, top, true},
 			{SubprojectHistoryMax + 50, SubprojectHistoryMax, top, true},
 		} {
-			snap, err := s.SubprojectSnapshot(ctx, "p", c.limit, true)
+			snap, err := s.SubprojectSnapshot(ctx, "p", c.limit, true, time.Time{})
 			if err != nil {
 				t.Fatalf("한도 %d: %v", c.limit, err)
 			}
@@ -202,7 +202,7 @@ func TestSubprojectSnapshotPagesHistory(t *testing.T) {
 		}
 		seed(t, s, "q")
 		reviseSubproject(t, s, "q", ackRevision(), nil)
-		if snap, err := s.SubprojectSnapshot(ctx, "q", 5, true); err != nil || len(snap.History) != 1 || snap.HistoryMore {
+		if snap, err := s.SubprojectSnapshot(ctx, "q", 5, true, time.Time{}); err != nil || len(snap.History) != 1 || snap.HistoryMore {
 			t.Fatalf("한도보다 적은 이력: %d 개 · 더 %v (%v)", len(snap.History), snap.HistoryMore, err)
 		}
 	})
@@ -469,11 +469,11 @@ func TestSubprojectHistorySelectsBaseTopOnlyWhenAsked(t *testing.T) {
 		pgExec(t, s, `INSERT INTO project_subproject_revision(project, rev, at, op, reason, author, machine, via, base_sha, base_top)
 			VALUES ('p', 1, ?, 'ack', 'r', 'a1', 'm1', 'cli', 'abc', 'not json')`, fmtTime(time.Now()))
 
-		snap, err := s.SubprojectSnapshot(ctx, "p", 5, false)
+		snap, err := s.SubprojectSnapshot(ctx, "p", 5, false, time.Time{})
 		if err != nil || len(snap.History) != 1 || snap.History[0].BaseSHA != "abc" || snap.History[0].BaseTop != nil {
 			t.Fatalf("base_top 을 안 물은 이력: %+v, %v - 그 칸 없이 읽혀야 한다", snap.History, err)
 		}
-		if _, err := s.SubprojectSnapshot(ctx, "p", 5, true); err == nil || !strings.Contains(err.Error(), "base_top") {
+		if _, err := s.SubprojectSnapshot(ctx, "p", 5, true, time.Time{}); err == nil || !strings.Contains(err.Error(), "base_top") {
 			t.Fatalf("base_top 을 물은 이력이 그 칸을 안 읽었다: %v", err)
 		}
 		for _, asked := range []bool{false, true} {

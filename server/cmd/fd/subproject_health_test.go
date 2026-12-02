@@ -69,6 +69,35 @@ func TestDriftFixCommandRoundTripsThroughTheParser(t *testing.T) {
 	}
 }
 
+// 틀 명령(DriftFix.Template)은 셸로 나눠 실제 쓰기 파서에 넣으면 거절된다 - 채우지 않은 자리표시(`<사유>` · `<새 경로…>`)가 원장에
+// 남지 않는다(서버 쪽 거절은 service 시험). 셸이 자리표시를 리다이렉트로 읽지 않게 따옴표 안에 있다.
+func TestDriftTemplateCommandsAreRefusedByTheParser(t *testing.T) {
+	for _, f := range []judge.DriftFix{
+		{Op: model.SubprojectSet, Project: "p", Name: "board", Rev: 7, Template: true},
+		{Op: model.SubprojectRm, Project: "p", Name: "board", Rev: 7, Template: true, Reason: "멤버 m 자리와 겹쳐 지움"},
+		{Op: model.SubprojectAck, Project: "p", Template: true},
+	} {
+		cmd := f.Command()
+		w := shellWords(t, cmd)
+		if _, why, ok := parseSubWrite(f.Op, w[3:]); ok || !strings.Contains(why, "자리표시") {
+			t.Fatalf("틀이 파서를 지났다(%q): %s", why, cmd)
+		}
+	}
+	// 자리표시 하나만 남겨도(나머지는 채움) 거절이다 - 경로 · 사유 · 프로젝트 각각.
+	for _, args := range [][]string{
+		{"board", "<새 경로…>", "--project", "p", "--reason", "옮김"},
+		{"board", "web", "--project", "p", "--reason", "<사유>"},
+		{"board", "web", "--project", "<프로젝트>", "--reason", "옮김"},
+	} {
+		if _, _, ok := parseSubWrite(model.SubprojectSet, args); ok {
+			t.Fatalf("자리표시가 지났다: %q", args)
+		}
+	}
+	if _, why, ok := parseSubWrite(model.SubprojectSet, []string{"board", "web", "--project", "p", "--reason", "옮김 <x>"}); !ok {
+		t.Fatalf("자리표시 꼴이 아닌 사유를 거절했다: %s", why)
+	}
+}
+
 // ls 블록: 정의가 없으면 아무 줄도 없고, 칸이 없으면(옛 서버) 「재지 않았다」, 캐시면 지금 경고가 아니라고 적고, 자른 건수를 낸다.
 func TestRenderSubprojectHealth(t *testing.T) {
 	defs := []service.SubprojectView{{Name: "board", Paths: []string{"board"}}}
@@ -92,11 +121,17 @@ func TestRenderSubprojectHealth(t *testing.T) {
 		{Kind: judge.DriftScopeEmpty, Level: judge.DriftWarn, Subproject: "board", Paths: []string{"board"}},
 		{Kind: judge.DriftTopUnknown, Level: judge.DriftUnknown, Why: judge.DriftWhyNoBaseline},
 	}}
-	want := "낡음(기본 브랜치 ? · 개정 3 · 기준 없음): 1건\n  ⚠ board 범위 비움\n" +
-		"  ? 새 최상위: 미확인(기준 없음, fd project sub ack). 기준을 남기려면: fd project sub ack --reason '<사유>'\n" +
+	want := "낡음(기본 브랜치 ? · 개정 3 · 기준 없음): 낡음 1건 · 미확인 1\n  ⚠ board 범위 비움\n" +
+		"  ? 새 최상위: 미확인(기준 없음, fd project sub ack)\n" +
 		"  외 4건(응답 상한에서 잘렸다 - 위 건수는 자르기 전 수다)\n"
 	if s := render(service.SubprojectsPage{Subprojects: defs, Health: warn}, true); s != want {
 		t.Fatalf("경고:\n%s\n---\n%s", s, want)
+	}
+	pend := &service.SubprojectHealth{Rev: 3, Pending: 2, Items: []judge.Drift{
+		{Kind: judge.DriftScopePending, Level: judge.DriftInfo, Subproject: "board", Paths: []string{"board"}, Branch: "mu-x"}}}
+	if s := render(service.SubprojectsPage{Subprojects: defs, Health: pend}, true); s !=
+		"낡음(기본 브랜치 ? · 개정 3 · 기준 없음): 낡음 0건 · 아직 없음 2\n  · board, 브랜치 mu-x 에 있음\n" {
+		t.Fatalf("아직 없음만: %q", s)
 	}
 	if subprojectBannerTail(nil) != "" || subprojectBannerTail(clean) != "" ||
 		subprojectBannerTail(&service.SubprojectHealth{Pending: 2, Unknown: 1}) != "" ||

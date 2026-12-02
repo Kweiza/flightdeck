@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
 )
@@ -17,6 +18,9 @@ import (
 //   필수 자료 · 요청한 이력을 다 읽은 뒤 이것을 읽어야 그 실패가 건강 축(HealthRead.Err)에 갇힌다. 그 안에서도 단계 순서(프로젝트 →
 //   선점 → 옮김 기준 → ack 기준)대로 읽고 처음 실패한 단계를 남긴다 - 기준만 못 읽으면 범위 · 가려짐은 남는다.
 // ★ 정의가 없으면 부르지 않는다(평시 추가 질의 0).
+// ★ 건강 질의는 부르는 쪽 예산(by - 보드 · GET 이 스냅숏 **앞**에서 잰 기한)의 남은 몫으로 묶는다: 스냅숏 트랜잭션에 SET LOCAL
+//   statement_timeout · lock_timeout 을 그 남은 몫으로 걸고 묻는다. 넘기면(잠금 대기 포함) 그 단계의 실패로 건강 축에만 갇히고 앞 축(정의 ·
+//   이력 · 갈래 · 열린 항목)은 산다 - ctx 기한으로 끊지 않는다(드라이버가 연결을 닫아 스냅숏 전체가 실패한다).
 
 // 건강 읽기의 단계다(HealthRead.Stage - 처음 실패한 단계).
 const (
@@ -69,13 +73,16 @@ type healthKnown struct {
 	rev     int64
 }
 
-func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *healthKnown, moves bool) (HealthRead, error) {
+func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *healthKnown, moves bool, by time.Time) (HealthRead, error) {
 	var h HealthRead
 	steps := []struct {
 		stage string
 		run   func() error
 	}{
 		{HealthStageProject, func() (err error) {
+			if err := healthBudget(ctx, q, by); err != nil {
+				return err
+			}
 			if known != nil {
 				h.Project, h.Rev = known.project, known.rev
 				return nil
@@ -148,6 +155,24 @@ func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *h
 	return h, nil
 }
 
+// healthBudget 은 이 트랜잭션의 남은 질의에 by 까지의 남은 몫을 statement_timeout · lock_timeout 으로 건다(by 가 0 이면 안 건다 - 꼬리는
+// 부르는 쪽 ctx 기한이 묶는다). 이미 지났으면 묻지 않고 실패다.
+func healthBudget(ctx context.Context, q dbtx, by time.Time) error {
+	if by.IsZero() {
+		return nil
+	}
+	ms := time.Until(by).Milliseconds()
+	if ms < 1 {
+		return errors.New("건강 질의 예산이 이미 지났다")
+	}
+	for _, knob := range []string{"statement_timeout", "lock_timeout"} {
+		if _, err := q.ExecContext(ctx, fmt.Sprintf(`SET LOCAL %s = %d`, knob, ms)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DriftRead 는 land 차례 · finish 꼬리(브랜치 몫 낡음)의 원장 재료다. 한 읽기 스냅숏(T0)에서 읽는다(Store.DriftSnapshot).
 type DriftRead struct {
 	Branch BranchSource
@@ -160,12 +185,17 @@ type DriftRead struct {
 
 // DriftSnapshot 은 프로젝트 project 의 정의 → 명부 → 세션 sessionID → 건강 재료(마지막 질의들)를 한 읽기 트랜잭션에서 읽는다. 정의를
 // **먼저** 읽고 없으면 끝낸다 - 서브 프로젝트가 없는 프로젝트의 land · finish 는 정의 질의 하나 말고 더 묻지 않는다. 쓰지 않는다.
-func (s *Store) DriftSnapshot(ctx context.Context, project, sessionID string) (DriftRead, error) {
+// sawDefs 는 정의가 있음을 안 순간 한 번 불린다(nil 이면 안 부른다) - 꼬리가 기한에 끊길 때 「모른다」를 말할 근거(정의 있음)를
+// 스냅숏이 끝나기 전에 알게 한다.
+func (s *Store) DriftSnapshot(ctx context.Context, project, sessionID string, sawDefs func()) (DriftRead, error) {
 	var out DriftRead
 	err := s.readTx(ctx, func(q *txConn) error {
 		var err error
 		if out.Branch.Defs, err = subprojectDefs(ctx, q, project); err != nil || len(out.Branch.Defs) == 0 {
 			return err
+		}
+		if sawDefs != nil {
+			sawDefs()
 		}
 		if out.Branch.Root, out.Branch.Members, err = workspaceRoster(ctx, q, project); err != nil {
 			return err
@@ -173,7 +203,7 @@ func (s *Store) DriftSnapshot(ctx context.Context, project, sessionID string) (D
 		if out.Session, err = getSession(ctx, q, sessionID); err != nil {
 			return err
 		}
-		h, err := s.readHealth(ctx, q, project, nil, false) // 마지막 질의들이다(HealthRead)
+		h, err := s.readHealth(ctx, q, project, nil, false, time.Time{}) // 마지막 질의들이다(HealthRead) - 예산은 꼬리 ctx 기한이다
 		out.Health = &h
 		return err
 	})
