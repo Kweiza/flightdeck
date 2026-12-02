@@ -383,6 +383,9 @@ type idemStore struct {
 	// db 가 nil 이면 메모리 전용으로 돈다(시험이 그 축을 대조로 쓴다).
 	db  idemBacking
 	log *slog.Logger
+
+	// beforeClaim 은 시험의 끼움 자리다(begin 이 메모리 키를 잡기 직전). 운영에서는 nil 이다.
+	beforeClaim func()
 }
 
 // idemBacking 은 멱등 기록의 영속 계층이다.
@@ -400,11 +403,8 @@ type idemBacking interface {
 // idemRoute 는 begin 이 이 요청의 키를 어느 원장과 맞대는가다. 키 이름 공간은 주체마다 **하나**다 - 같은 주체의 키 K 가 어느
 // 원장에서 쓰였든 다른 라우트의 K 는 충돌(409)이다.
 //
-//   - 공통 원장(메모리 · 영속 idempotency 표): 모든 라우트가 메모리를 본다. 영속 표는 거기 남기는 라우트(persist)가 메모리보다
-//     먼저 보고(재생의 원천이다), 개정 원장 라우트(revision)는 메모리 키를 **잡은 뒤** 본다 - 개정 원장 라우트는 거기 아무것도 안
-//     남기지만, 재기동 · 밀어내기 뒤 메모리가 비면 다른 라우트의 K 를 영속 표에서만 볼 수 있다.
-//     카드 고정 라우트(txLedger)는 영속 표에 업무 트랜잭션에서 남기므로, 메모리에만 남기는 라우트도 키를 **잡은 뒤** 영속 표를
-//     본다 - 안 보면 고정에 쓴 K 를 메모리 전용 라우트가 못 본다(고정 라우트의 메모리 자리는 끝나면 비운다).
+//   - 공통 원장(메모리 · 영속 idempotency 표): 모든 라우트가 메모리 키를 **잡은 뒤** 둘 다 본다. 영속 표에는 미들웨어가 커밋 뒤에
+//     남기는 라우트(persist)의 응답과 카드 고정 라우트(txLedger)가 업무 트랜잭션에서 남긴 첫 응답이 함께 산다.
 //   - 서브 프로젝트 개정 원장(revision 행의 idem_key): 그 밖의 라우트가 **키를 잡은 뒤** 본다.
 //
 // ★ 다른 원장은 양쪽 모두 키를 잡은 **뒤에** 본다(begin 의 주석). 거절용 조회의 오류는 「없음」이 아니다 - 쓰기 0 으로 거절한다
@@ -412,8 +412,9 @@ type idemBacking interface {
 type idemRoute struct {
 	persist  bool // 응답을 영속 표에 남긴다(JudgePersistIdempotency)
 	revision bool // 멱등 정본이 서브 프로젝트 개정 행이다(replaySubprojectWrite)
-	// txLedger 는 멱등 기록을 서비스가 업무 트랜잭션에서 영속 공통 표에 남기고 읽는 라우트다(replaySubprojectPin). begin 은 그 표를
-	// 안 본다 - 같은 지문의 기록을 여기서 재생하면 서비스의 세션 · 명부 관문을 건너뛴다. 다른 지문은 서비스가 Tx 안에서 충돌로 낸다.
+	// txLedger 는 멱등 기록을 서비스가 업무 트랜잭션에서 영속 공통 표에 남기고 읽는 라우트다(replaySubprojectPin). begin 은 이
+	// 라우트의 같은 지문 기록을 **재생하지 않고** 핸들러로 넘긴다 - 여기서 재생하면 서비스의 세션 · 명부 관문을 건너뛴다. 다른 지문은
+	// 여기서도 충돌이다(재생이 아니라 거절이라 관문과 무관하다).
 	txLedger bool
 }
 
@@ -502,30 +503,33 @@ func (s *idemStore) persistedMatch(ctx context.Context, key, fingerprint string)
 // 기다리다 취소되면 (nil, false, 판정, nil) 이고 판정은 충돌이 아니다.
 //
 // route 는 이 키를 어느 원장과 맞대는가다(idemRoute).
+//
+// ★ 원장은 모두 메모리 키를 **잡은 뒤에** 본다 - 라우트마다 같은 순서다. 잡기 전에 보면, 같은 키의 다른 라우트 쓰기가 그 사이
+// 커밋하고 메모리 자리를 비울 때(고정 · 개정 라우트는 메모리에 응답을 안 남기고, 다른 라우트의 자리도 밀려날 수 있다) 둘 다
+// 성공하고, 뒤의 저장이 앞의 첫 응답을 덮는다. 잡은 뒤면 그 쓰기는 끝났고(그 원장에 보인다) 아직이면 메모리 자리에서 이미 충돌이다.
+// 재기동 뒤 메모리가 비었을 때 영속 표가 재생의 원천인 것도 같은 조회다.
+// 남은 틈: 커밋 뒤에 남기는 라우트(persist)가 업무를 커밋한 뒤 그 영속 기록을 쓰기 전(finish)에 메모리에서 밀려나면 영속 표에도 아직
+// 없다 - 업무와 멱등 기록이 다른 트랜잭션인 한 닫히지 않는다. 그 틈에 들어온 다른 지문의 쓰기는 저장에서 덮지 못하고 드러난다
+// (store.PutIdemRecord).
 func (s *idemStore) begin(ctx context.Context, key, fingerprint string, route idemRoute) (*idemEntry, bool, *IdemMatch, error) {
-	if route.persist {
-		// ★ 거기 남기는 라우트는 DB 를 **먼저** 본다. 메모리가 비어 있는 유일한 이유가 재기동이고, 그 순간이 바로 이 층이
-		//   존재하는 이유다.
-		if e, m, err := s.persistedMatch(ctx, key, fingerprint); err != nil || m != nil {
-			return e, e != nil, m, err
-		}
+	if s.beforeClaim != nil {
+		s.beforeClaim()
 	}
 	e, replay, m := s.claim(ctx, key, fingerprint)
 	if e == nil || replay {
 		return e, replay, m, nil
 	}
-	// ★ 다른 원장은 키를 **잡은 뒤에** 본다 - 두 방향 모두 같은 순서다. 잡기 전에 보면, 같은 키의 다른 라우트 쓰기가 그 사이
-	//   커밋하고 메모리 자리를 비울 때(개정 원장 라우트는 응답을 안 남기고, 다른 라우트의 자리도 밀려날 수 있다) 둘 다 성공한다.
-	//   잡은 뒤면 그 쓰기는 끝났고(그 원장에 보인다) 아직이면 메모리 자리에서 이미 충돌이다.
-	//   남은 틈: 공통 원장 라우트가 커밋한 뒤 그 영속 기록을 쓰기 전(finish)에 메모리에서 밀려나면 영속 표에도 아직 없다 - 업무와
-	//   멱등 기록이 다른 트랜잭션인 한 닫히지 않는다.
-	//   메모리 전용 라우트(persist · revision · txLedger 아님)도 영속 표를 본다 - 고정 라우트가 거기 남긴 K 는 메모리에 없다.
-	if !route.persist && !route.txLedger {
-		pe, pm, err := s.persistedMatch(ctx, key, fingerprint)
-		if err != nil || pm != nil {
-			s.abandon(key, e)
-			return pe, pe != nil, pm, err
-		}
+	pe, pm, err := s.persistedMatch(ctx, key, fingerprint)
+	switch {
+	case err != nil, pm != nil && pm.Conflict:
+		s.abandon(key, e)
+		return nil, false, pm, err
+	case pe != nil && route.txLedger:
+		// 고정 라우트의 같은 요청이다 - 재생은 서비스가 지금 관문을 지난 뒤 같은 기록으로 한다(idemRoute.txLedger).
+		return e, false, nil, nil
+	case pe != nil:
+		s.abandon(key, e)
+		return pe, true, pm, nil
 	}
 	if route.revision {
 		return e, false, nil, nil

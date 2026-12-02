@@ -155,5 +155,5 @@ func (s *server) handleSubprojectPin(w http.ResponseWriter, r *http.Request) {
 			"item": clip(out.Result.Item, 100), "before": out.Result.Before, "after": out.Result.After,
 		})
 	}
-	s.writeBody(w, r, http.StatusOK, out.ContentType, out.Body)
+	s.writeBody(w, r, out.Status, out.ContentType, out.Body) // 재생이면 기록의 상태 그대로다
 }

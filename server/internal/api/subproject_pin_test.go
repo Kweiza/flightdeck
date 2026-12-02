@@ -1,12 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
@@ -247,6 +252,83 @@ func TestMemoryOnlyRouteFailsClosedOnTheCommonLedger(t *testing.T) {
 	e.srv.idem.db = real
 	if w := e.do(http.MethodPost, "/api/v1/sessions", open, withKey("cc-1:fc"), e.dev); w.Code != http.StatusOK && w.Code != http.StatusCreated {
 		t.Fatalf("고친 뒤 같은 키 %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// 고정 라우트의 기록은 미들웨어가 재생하지 않는다 - 서비스가 지금 세션 · 명부 관문을 지난 뒤에만 낸다: 세션 몫으로 명부 멤버
+// 프로젝트의 카드를 K 로 풀고(커밋) → 그 멤버가 명부에서 빠진다 → 같은 K 는 400 refused 이고 고정 · 멱등 기록 · 고정 기록이 그대로다.
+// 미들웨어가 같은 지문의 영속 기록을 바로 재생하면(idemRoute.txLedger 를 안 보면) 옛 성공 200 이 나간다.
+func TestSubprojectPinRouteReplayPassesTheRosterGate(t *testing.T) {
+	e := newPinEnv(t)
+	c := context.Background()
+	if err := e.st.UpsertProject(c, model.Project{ID: "mem", Path: "/nope/mem", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.ReplaceWorkspaceMembers(c, testProject, []model.WorkspaceMember{{Project: "mem", Path: "mem"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.AddItem(c, model.Item{Project: "mem", ID: "mc", Title: "t", Body: "b", Paths: []string{"x.go"}, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	e.rawExec("UPDATE item SET subproject_pin = 'old' WHERE id = 'mc'")
+	rows := func() [3]string {
+		return [3]string{e.rawCell("SELECT COALESCE(subproject_pin, '-') FROM item WHERE id = 'mc'"),
+			e.rawCell("SELECT count(*) FROM idempotency"), e.rawCell("SELECT count(*) FROM event WHERE kind = 'item.subproject_pin'")}
+	}
+	path := "/api/v1/items/mc/subproject"
+	body := map[string]any{"project": "mem", "auto": true, "session_id": e.sess}
+	if w := e.do(http.MethodPost, path, body, withKey("cc-1:R"), e.dev); w.Code != http.StatusOK || pinResultOf(t, w.Body).Via != "session" {
+		t.Fatalf("명부 안 멤버 카드 풀기 %d: %s", w.Code, w.Body.String())
+	}
+	if err := e.st.ReplaceWorkspaceMembers(c, testProject, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, restart := range []bool{false, true} {
+		if restart {
+			e.restart()
+		}
+		before := rows()
+		w := e.do(http.MethodPost, path, body, withKey("cc-1:R"), e.dev)
+		if w.Code != http.StatusBadRequest || errorOf(t, w)["code"] != "refused" || w.Header().Get("Idempotency-Replayed") != "" {
+			t.Fatalf("명부에서 빠진 뒤 같은 키(재기동 %v) %d replayed=%q: %s - 400 refused 여야 한다", restart, w.Code,
+				w.Header().Get("Idempotency-Replayed"), w.Body.String())
+		}
+		if now := rows(); now != before || now[0] != "-" {
+			t.Fatalf("거절된 재생이 원장을 바꿨다 %v → %v", before, now)
+		}
+	}
+}
+
+// 공통 멱등 표는 메모리 키를 잡은 **뒤에** 본다: 판단 쓰기가 키 K 를 잡기 직전(시험 끼움 자리)에 고정이 같은 K 로 커밋하고 메모리
+// 자리를 비우면, 판단은 409 이고(판단 0) 고정의 첫 응답 바이트는 공통 표에 그대로 남아 고정의 재전송이 그것을 재생받는다. 잡기 전에만
+// 보면 판단이 서고 그 저장이 고정의 첫 응답을 덮는다.
+func TestCommonLedgerIsReadAfterTheMemoryClaim(t *testing.T) {
+	e := newPinEnv(t)
+	note := map[string]any{"project": testProject, "session_id": e.sess, "kind": "decision", "body": "본문"}
+	pin := map[string]any{"project": testProject, "name": "hooks"}
+	var pinned *httptest.ResponseRecorder
+	var fired atomic.Bool // 끼운 고정 요청도 begin 을 지나 이 후크에 다시 닿는다 - 한 번만 끼운다(sync.Once 는 안에서 다시 부르면 멈춘다)
+	e.srv.idem.beforeClaim = func() {
+		if fired.CompareAndSwap(false, true) {
+			pinned = e.do(http.MethodPost, pinPath, pin, withKey("cc-1:X"), e.dev)
+		}
+	}
+	judgments := func() string { return e.rawCell("SELECT count(*) FROM judgment") }
+	before := judgments()
+	w := e.do(http.MethodPost, "/api/v1/judgments", note, withKey("cc-1:X"), e.dev)
+	e.srv.idem.beforeClaim = nil
+	if pinned == nil || pinned.Code != http.StatusOK {
+		t.Fatalf("끼움 자리의 고정이 안 섰다: %v", pinned)
+	}
+	if w.Code != http.StatusConflict || errorOf(t, w)["code"] != "idempotency_conflict" || judgments() != before {
+		t.Fatalf("고정이 먼저 커밋한 키로 판단 %d %s · 판단 %s → %s - 409 · 판단 0 이어야 한다", w.Code, w.Body.String(), before, judgments())
+	}
+	if got := e.rawCell("SELECT body FROM idempotency WHERE key LIKE '%cc-1:X'"); got != pinned.Body.String() {
+		t.Fatalf("고정의 첫 응답이 바뀌었다:\n처음 %s\n지금 %s", pinned.Body.String(), got)
+	}
+	again := e.do(http.MethodPost, pinPath, pin, withKey("cc-1:X"), e.dev)
+	if again.Code != http.StatusOK || again.Header().Get("Idempotency-Replayed") != "true" || again.Body.String() != pinned.Body.String() {
+		t.Fatalf("고정의 재전송 %d replayed=%q: %s", again.Code, again.Header().Get("Idempotency-Replayed"), again.Body.String())
 	}
 }
 

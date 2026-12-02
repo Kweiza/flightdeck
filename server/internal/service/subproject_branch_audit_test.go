@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,6 +13,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 갈래(서브 프로젝트 붙이기)는 **읽는 화면의 축**이다: show · 보드 · 서브 프로젝트 목록 · 고정 쓰기 응답만 그것을 계산하고, 겹침 ·
@@ -162,4 +168,51 @@ func TestSubprojectPinFieldStaysInItsFiles(t *testing.T) {
 	if len(got) != len(pinReaders) {
 		t.Errorf("고정 칸을 만지는 파일 %v - 허용 목록 %v 가 낡았다", slices.Sorted(maps.Keys(got)), pinReaders)
 	}
+}
+
+// 큰 명부: 루트 프로젝트에 멤버 200 자리 · 정의 50 × 범위 32 · 열린 카드 1000 장 × 경로 100 개(멤버 자리 · 범위 · 밖이 섞인다). 스냅숏
+// 한 번 색인(judge.SubprojectScopeOf)하고 보드와 같은 집계(tallyBranches)로 보드 응답의 갈래 축(BoardSubprojects)을 지어 JSON 바이트를
+// 잰다 - 경로마다 멤버 자리를 다시 훑지 않는다(성분 나무 한 번).
+func BenchmarkBoardSubprojectsLargeRoster(b *testing.B) {
+	var defs []model.Subproject
+	for i := range 50 {
+		var ps []string
+		for j := range judge.SubprojectMaxPaths {
+			ps = append(ps, fmt.Sprintf("area%02d/mod%02d", i, j))
+		}
+		defs = append(defs, model.Subproject{Name: fmt.Sprintf("s%02d", i), Paths: ps})
+	}
+	var members []model.WorkspaceMember
+	for i := range 200 {
+		members = append(members, model.WorkspaceMember{Project: fmt.Sprintf("m%03d", i), Path: fmt.Sprintf("members/g%02d/m%03d", i%20, i)})
+	}
+	cards := make([]store.BranchCard, 1000)
+	for c := range cards {
+		cards[c].ID = fmt.Sprintf("card-%04d", c)
+		for k := range 100 {
+			var p string
+			switch (c + k) % 3 {
+			case 0:
+				p = fmt.Sprintf("members/g%02d/m%03d/f%03d.go", (c+k)%200%20, (c+k)%200, k)
+			case 1:
+				p = fmt.Sprintf("area%02d/mod%02d/f%03d.go", (c+k)%60, k%40, k)
+			default:
+				p = fmt.Sprintf("docs/d%03d.md", k)
+			}
+			cards[c].Paths = append(cards[c].Paths, p)
+		}
+	}
+	src := store.BranchSource{Defs: defs, Root: "p", Members: members}
+	b.ReportAllocs()
+	b.ResetTimer()
+	var size int
+	for range b.N {
+		counts, attached := tallyBranches(branchScope("p", src), cards)
+		raw, err := json.Marshal(BoardSubprojects{Cards: attached, SubprojectBranches: counts})
+		if err != nil {
+			b.Fatal(err)
+		}
+		size = len(raw)
+	}
+	b.ReportMetric(float64(size), "json-bytes/op")
 }

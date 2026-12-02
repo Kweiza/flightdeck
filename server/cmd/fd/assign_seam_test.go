@@ -63,7 +63,7 @@ func TestAssignFailureSplitsCodelessNotFound(t *testing.T) {
 		err  *APIError
 		want string
 	}{
-		{&APIError{Status: 404, Message: "404 page not found"}, "404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다(fd doctor 로 서버 판을 본다)"},
+		{&APIError{Status: 404, Message: "404 page not found"}, "404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다(fd doctor 로 서버 판을 보고, 낮으면 /fd-update 로 서버를 올려라)"},
 		{&APIError{Status: 404, Code: "not_found", Message: "m"}, "404 not_found - 그 항목이나 로그인 이름이 없다"},
 		{&APIError{Status: 404, Code: "no_route"}, "서버가 이 판보다 낮다 - assign 이 없다(/fd-update 로 서버를 올려라)"},
 	} {

@@ -89,17 +89,20 @@ type SubprojectScope struct {
 	Live     []model.Subproject // 가려지지 않은 정의, 이름순
 	Shadowed []SubprojectShadow // 명부와 겹쳐 가려진 정의, 이름순
 	seats    []memberSeat       // 멤버 자리(루트 프로젝트일 때만, memberSeats - 자리마다 주인 하나)
-	tree     *scopeNode         // 살아 있는 범위의 성분 나무
+	tree     *scopeNode         // 살아 있는 범위와 멤버 자리의 성분 나무 - 경로 하나를 한 번 걸어 내린다
 	live     map[string]bool
 	shadow   map[string]bool
 }
 
-// scopeNode 는 범위 성분 나무의 마디다. at 은 이 마디에서 끝나는 범위의 정의 이름(손으로 고친 원장이면 둘 이상일 수 있다),
-// below 는 이 마디 **아래**(자신 제외)에서 끝나는 정의 이름(정렬 · 중복 없음)이다 - 「이 경로보다 좁은 범위」를 한 번에 낸다.
+// scopeNode 는 범위 · 자리 성분 나무의 마디다. at 은 이 마디에서 끝나는 범위의 정의 이름(손으로 고친 원장이면 둘 이상일 수 있다),
+// below 는 이 마디 **아래**(자신 제외)에서 끝나는 정의 이름(정렬 · 중복 없음)이다 - 「이 경로보다 좁은 범위」를 한 번에 낸다. seat 은
+// 이 마디가 멤버 자리면 그 멤버 id(자리마다 하나 - memberSeats), seatsBelow 는 이 마디 아래(자신 제외)의 멤버 자리 id(정렬)다.
 type scopeNode struct {
-	kids  map[string]*scopeNode
-	at    []string
-	below []string
+	kids       map[string]*scopeNode
+	at         []string
+	below      []string
+	seat       string
+	seatsBelow []string
 }
 
 // Branches 는 살아 있는 갈래(서브 프로젝트 · 멤버 자리) 수다. 0 이면 이 프로젝트에는 갈래가 없다(why none).
@@ -136,10 +139,13 @@ func SubprojectScopeOf(project string, roster Roster, defs []model.Subproject) S
 			s.tree.insert(components(p), d.Name)
 		}
 	}
-	s.tree.seal()
 	if roster.Root == project {
 		s.seats = roster.memberSeats()
+		for _, m := range s.seats {
+			s.tree.node(m.comps).seat = m.id // 자리마다 주인 하나라 덮을 일이 없다(memberSeats)
+		}
 	}
+	s.tree.seal()
 	return s
 }
 
@@ -147,6 +153,13 @@ func (n *scopeNode) insert(comps []string, name string) {
 	if len(comps) == 0 {
 		return // 저장소 전체는 범위가 아니다(CanonicalScope 가 막는다) - 손 원장의 빈 경로는 아무 데도 안 닿는다
 	}
+	if n = n.node(comps); !slices.Contains(n.at, name) {
+		n.at = append(n.at, name)
+	}
+}
+
+// node 는 성분 comps 의 마디다(없으면 만든다).
+func (n *scopeNode) node(comps []string) *scopeNode {
 	for _, c := range comps {
 		if n.kids == nil {
 			n.kids = map[string]*scopeNode{}
@@ -158,23 +171,28 @@ func (n *scopeNode) insert(comps []string, name string) {
 		}
 		n = k
 	}
-	if !slices.Contains(n.at, name) {
-		n.at = append(n.at, name)
-	}
+	return n
 }
 
-// seal 은 마디마다 below(아래에서 끝나는 정의 이름)를 채우고 이 마디와 아래의 이름 전부를 낸다.
-func (n *scopeNode) seal() []string {
-	var below []string
+// seal 은 마디마다 below(아래에서 끝나는 정의 이름) · seatsBelow(아래의 멤버 자리)를 채우고 이 마디와 아래의 정의 이름 · 자리 전부를
+// 낸다.
+func (n *scopeNode) seal() (names, seats []string) {
 	for _, k := range n.kids {
-		below = append(below, k.seal()...)
+		kn, ks := k.seal()
+		n.below = append(n.below, kn...)
+		n.seatsBelow = append(n.seatsBelow, ks...)
 	}
-	slices.Sort(below)
-	n.below = slices.Compact(below)
+	slices.Sort(n.below)
+	n.below = slices.Compact(n.below)
+	slices.Sort(n.seatsBelow)
 	slices.Sort(n.at)
-	all := append(slices.Clone(n.below), n.at...)
-	slices.Sort(all)
-	return slices.Compact(all)
+	names = append(slices.Clone(n.below), n.at...)
+	slices.Sort(names)
+	seats = slices.Clone(n.seatsBelow)
+	if n.seat != "" {
+		seats = append(seats, n.seat)
+	}
+	return slices.Compact(names), seats
 }
 
 // pathFall 은 경로 하나가 갈래들과 어떤 관계인가다.
@@ -187,9 +205,13 @@ type pathFall struct {
 // fall 은 경로 p(항목 paths 의 원소, 저장된 글 그대로) 하나의 귀속이다. 빈 글이면 ok 가 거짓이다(세지 않는다).
 //
 // 순서: ① 원문의 절대경로(`/` 시작) · `..` 성분은 범위 밖이다 - 멤버 검사 **앞**이다(`other/../services/api/x` 가 정리돼 멤버로
-// 들어가지 않게). ② 루트면 멤버 자리: 가장 긴 멤버가 그 경로를 품으면 그 멤버 하나다(자리 자신 포함). ③ 정의 범위: 경로를 품는
-// 범위(같은 자리 포함)의 정의가 「안」이고, 경로가 품는 범위 · 멤버 자리가 「넓음」이다(성분 0 인 `.` 은 모든 갈래보다 넓다).
-// ④ 아무것과도 안 닿으면 범위 밖이다. 비교는 성분 단위 · 대소문자를 가린다(pathRelated 와 같다). 글롭 글자는 글자 그대로다.
+// 들어가지 않게). ② 성분 나무를 한 번 걸어 내린다. 경로를 품는(같은 자리 포함) 멤버 자리 가운데 가장 긴 것이 있으면 「안」은 그
+// 멤버 하나다(중첩 멤버는 안쪽 자리가 이긴다 - 발자국 귀속 AttributePath 와 같은 고르기). 없으면 경로를 품는 범위(같은 자리 포함)의
+// 정의가 「안」이다. ③ 경로가 품는(더 좁은, 자신 제외) 범위 · 멤버 자리는 「넓음」이다 - 정의끼리와 멤버끼리가 같은 규칙이다(멤버
+// a · a/b 에서 경로 `a` 는 a 안이면서 a/b 보다 넓어 프로젝트 몫 wider 다). 성분 0 인 `.` 은 모든 갈래보다 넓다. ④ 아무것과도 안 닿으면
+// 범위 밖이다. 비교는 성분 단위 · 대소문자를 가린다(pathRelated 와 같다). 글롭 글자는 글자 그대로다.
+// ★ 살아 있는 정의는 멤버 자리와 겹치지 않는다(겹치면 가려진다 - member_overlap) - 그래서 한 경로가 멤버 「안」이면서 정의 「안」일
+// 수 없다.
 func (s SubprojectScope) fall(p string) (pathFall, bool) {
 	t := strings.TrimSpace(p)
 	if t == "" {
@@ -199,18 +221,22 @@ func (s SubprojectScope) fall(p string) (pathFall, bool) {
 		return pathFall{outside: true}, true
 	}
 	comps := components(t)
-	if m, ok := longestSeat(s.seats, comps); ok {
-		return pathFall{inside: []BranchRef{{Kind: BranchMember, Name: m.id}}}, true
-	}
 	var f pathFall
+	seat := ""
 	n := s.tree
 	for _, c := range comps {
 		if n = n.kids[c]; n == nil {
 			break
 		}
+		if n.seat != "" {
+			seat = n.seat
+		}
 		for _, name := range n.at {
 			f.inside = append(f.inside, BranchRef{Kind: BranchSubproject, Name: name})
 		}
+	}
+	if seat != "" {
+		f.inside = []BranchRef{{Kind: BranchMember, Name: seat}}
 	}
 	if n != nil {
 		for _, name := range n.below {
@@ -221,10 +247,8 @@ func (s SubprojectScope) fall(p string) (pathFall, bool) {
 				f.wider = append(f.wider, BranchRef{Kind: BranchSubproject, Name: name})
 			}
 		}
-	}
-	for _, m := range s.seats {
-		if len(comps) < len(m.comps) && slices.Equal(comps, m.comps[:len(comps)]) {
-			f.wider = append(f.wider, BranchRef{Kind: BranchMember, Name: m.id})
+		for _, id := range n.seatsBelow {
+			f.wider = append(f.wider, BranchRef{Kind: BranchMember, Name: id})
 		}
 	}
 	f.outside = len(f.inside) == 0 && len(f.wider) == 0

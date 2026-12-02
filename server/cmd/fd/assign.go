@@ -97,7 +97,7 @@ func routeFailure(ae *APIError, what string) string {
 	case ae.Status == http.StatusNotFound && ae.Code == "no_route":
 		return "서버가 이 판보다 낮다 - " + what + " 없다(/fd-update 로 서버를 올려라)"
 	case ae.Status == http.StatusNotFound && ae.Code == "":
-		return "404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다(fd doctor 로 서버 판을 본다)"
+		return "404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다(fd doctor 로 서버 판을 보고, 낮으면 /fd-update 로 서버를 올려라)"
 	}
 	return ""
 }

@@ -309,6 +309,17 @@ type AddedColumn struct {
 // 카탈로그의 칸 · 제약).
 func PGOnlyColumns() []AddedColumn { return pgOnlyColumns }
 
+// PGOnlyColumnOf 는 표 table 의 더한 칸 col 의 카탈로그 한 줄이다(CheckDef 포함 - 증분 SQL 을 읽은 NewColumnsOnly 는 꼴을 모른다).
+// 순수 함수다.
+func PGOnlyColumnOf(table, col string) (AddedColumn, bool) {
+	for _, c := range pgOnlyColumns {
+		if c.Table == table && c.Col.Name == col {
+			return c, true
+		}
+	}
+	return AddedColumn{}, false
+}
+
 // PGOnlyColumnsAt 은 판 v 의 Postgres 원장이 갖는 더한 칸이다(Since ≤ v). 순수 함수다.
 func PGOnlyColumnsAt(v int) []AddedColumn {
 	var out []AddedColumn
@@ -329,6 +340,32 @@ var pgOnlyColumns = []AddedColumn{
 		CheckDef: `CHECK (((pinned_open IS NULL) OR (pinned_open >= 0)))`},
 	{Table: "project_subproject_revision", Col: num("pinned_closed"), Since: 25, Check: "project_subproject_revision_pinned_closed",
 		CheckDef: `CHECK (((pinned_closed IS NULL) OR (pinned_closed >= 0)))`},
+}
+
+// AddedIndex 는 내릴 수 있는 증분(AdditionOf)이 더한 인덱스 하나다: 그 인덱스가 걸린 표와 Postgres 가 그것을 되읽는 꼴
+// (pg_get_indexdef - 표 · 칸 · 부분 WHERE 를 모두 담는 정규형).
+type AddedIndex struct {
+	Table, Def string
+}
+
+// AddedIndexOf 는 내릴 수 있는 증분이 더한 인덱스 name 의 표 · 정규형이다. 순수 함수다. store 의 내림은 인덱스를 지우기 전에 대상의
+// 그 이름 인덱스가 이 꼴과 같은지 잰다 - 이름만 보면 운영자가 같은 이름으로 다시 만든 다른 인덱스를 지운다.
+//
+// ★ 이 목록이 내릴 수 있는 증분의 인덱스 전부와 같고, 갓 깐 원장의 꼴과 같은지는 store 의 시험이 잰다(손으로 쓴 꼴에 기대지 않는다).
+func AddedIndexOf(name string) (AddedIndex, bool) {
+	ix, ok := addedIndexes[name]
+	return ix, ok
+}
+
+// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023, NULL 칸 025)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
+var addedIndexes = map[string]AddedIndex{
+	"event_by_project_kind": {Table: "event",
+		Def: `CREATE INDEX event_by_project_kind ON public.event USING btree (project, kind, id)`},
+	"event_human_turn_by_item": {Table: "event",
+		Def: `CREATE INDEX event_human_turn_by_item ON public.event USING btree (project, kind, (((payload)::json ->> 'item'::text)), id) ` +
+			`WHERE (kind = ANY (ARRAY['item.human_turn'::text, 'item.human_act'::text]))`},
+	"item_by_subproject_pin": {Table: "item",
+		Def: `CREATE INDEX item_by_subproject_pin ON public.item USING btree (project, subproject_pin) WHERE (subproject_pin IS NOT NULL)`},
 }
 
 // columnsBefore 는 판 to 바로 아래(to-1)의 카탈로그에서 표 table 의 칸 이름이다: 옮기는 표 · 그 판보다 먼저 생긴 이관 밖 표의 칸과

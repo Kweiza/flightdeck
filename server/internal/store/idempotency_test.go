@@ -87,3 +87,30 @@ func TestTxIdemRecordIsWrittenOnceWithTheBusinessWrite(t *testing.T) {
 		t.Fatalf("미들웨어 길의 본문 없는 기록: %v", err)
 	}
 }
+
+// 미들웨어 길의 저장(PutIdemRecord)은 같은 지문의 되풀이만 새 응답으로 갈아 끼우고, 지문이 다른 기존 기록(다른 라우트가 업무
+// 트랜잭션에서 남긴 첫 응답 포함)은 덮지 않고 ErrIdemKeyTaken 으로 드러낸다 - 그 기록은 그대로다.
+func TestPutIdemRecordDoesNotOverwriteAnotherRequest(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
+	pin := IdemRecord{Key: "d k", Fingerprint: "fp-pin", Status: http.StatusOK, ContentType: "application/json", Body: []byte(`{"pin":1}`), At: now}
+	if err := s.Tx(ctx, func(x *Tx) error { return x.PutIdemRecordOnce(pin, 24*time.Hour, 0) }); err != nil {
+		t.Fatal(err)
+	}
+	other := IdemRecord{Key: pin.Key, Fingerprint: "fp-note", Status: http.StatusCreated, Body: []byte(`{"note":1}`), At: now.Add(time.Minute)}
+	if err := s.PutIdemRecord(ctx, other, 24*time.Hour, 0); !errors.Is(err, ErrIdemKeyTaken) {
+		t.Fatalf("지문이 다른 기존 기록 위의 저장이 %v 다(ErrIdemKeyTaken 이어야 한다)", err)
+	}
+	if got, err := s.GetIdemRecord(ctx, pin.Key); err != nil || got.Fingerprint != "fp-pin" || string(got.Body) != `{"pin":1}` || got.Status != 200 {
+		t.Fatalf("다른 요청의 저장이 첫 기록을 바꿨다: %+v %v", got, err)
+	}
+	same := pin
+	same.Body, same.At = []byte(`{"pin":2}`), now.Add(2*time.Minute)
+	if err := s.PutIdemRecord(ctx, same, 24*time.Hour, 0); err != nil {
+		t.Fatalf("같은 지문의 되풀이: %v", err)
+	}
+	if got, err := s.GetIdemRecord(ctx, pin.Key); err != nil || string(got.Body) != `{"pin":2}` || !got.At.Equal(same.At) {
+		t.Fatalf("같은 지문의 되풀이가 갈아 끼워지지 않았다: %+v %v", got, err)
+	}
+}

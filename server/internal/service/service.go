@@ -192,6 +192,11 @@ type Service struct {
 	// 고정이 바뀌는 경합은 실물로 고를 수 없다(outsideSummarizer 와 같은 이유). nil 이면 아무것도 안 한다.
 	afterGate func()
 
+	// beforeIdemPut 은 시험 전용 후크다: 카드 고정(PinSubproject)이 쓰기 Tx 안에서 같은 키의 기록이 없음을 본 뒤(replayPin) 첫 응답을
+	// 남기기(PutIdemRecordOnce) 직전에, 시도마다 한 번 부른다(인자는 몇 번째 시도인가 - 0 부터). 전역 잠금을 안 거친 기록이 그 틈에
+	// 들어오는 경합은 실물로 고를 수 없다. nil 이면 아무것도 안 한다.
+	beforeIdemPut func(attempt int)
+
 	// humanActGap 은 시험 전용 후크다: 사람 동작(HumanAct)이 꼬리표를 쓴 뒤 노트를 쓰기 전, 쓰기 잠금을 쥔 채로 부른다. 오류를 내면
 	// 그 Tx 가 통째로 되돌아간다(꼬리표 뒤 판단 실패의 롤백). 잠금을 쥔 채 기다리면 다른 요청의 순서를 고정한다(순서 고정 경합).
 	// nil 이면 아무것도 안 한다.

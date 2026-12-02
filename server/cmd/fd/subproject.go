@@ -196,20 +196,9 @@ func renderSubprojectBranches(out io.Writer, b service.SubprojectBranches) {
 	if b.Branches == nil {
 		return
 	}
-	parts := make([]string, 0, len(b.Branches)+1)
-	for _, c := range b.Branches {
-		name := c.Name
-		if c.Kind == judge.BranchMember {
-			name = "멤버 " + c.Name
-		}
-		part := fmt.Sprintf("%s %d", name, c.Open)
-		if c.Pinned > 0 {
-			part += fmt.Sprintf("(고정 %d)", c.Pinned)
-		}
-		parts = append(parts, part)
+	if len(b.Branches) > 0 {
+		renderBranchCounts(out, b)
 	}
-	parts = append(parts, fmt.Sprintf("프로젝트 몫 %d", b.ProjectShareOpen))
-	fmt.Fprintf(out, "열린 카드(진행 중 포함): %s\n", strings.Join(parts, " · "))
 	for _, sh := range b.Shadowed {
 		why := "멤버 id 와 이름이 같다"
 		if sh.Code == judge.SubprojectMemberOverlap {
@@ -225,6 +214,25 @@ func renderSubprojectBranches(out io.Writer, b service.SubprojectBranches) {
 		fmt.Fprintf(out, "고정한 이름 %s 가 정의에 없다(%s) - 열린 카드 %d 장을 자동으로 읽는다(fd project sub pin <항목> --auto 로 푼다)\n",
 			l.Name, why, l.Open)
 	}
+}
+
+// renderBranchCounts 는 갈래마다 열린 카드(진행 중 포함) 수 · 프로젝트 몫 한 줄이다. 살아 있는 갈래가 하나라도 있을 때만 부른다 -
+// 갈래가 없는 프로젝트(서브 프로젝트도 멤버 자리도 없다)의 카드는 모두 프로젝트 몫이라 그 줄이 말할 것이 없다.
+func renderBranchCounts(out io.Writer, b service.SubprojectBranches) {
+	parts := make([]string, 0, len(b.Branches)+1)
+	for _, c := range b.Branches {
+		name := c.Name
+		if c.Kind == judge.BranchMember {
+			name = "멤버 " + c.Name
+		}
+		part := fmt.Sprintf("%s %d", name, c.Open)
+		if c.Pinned > 0 {
+			part += fmt.Sprintf("(고정 %d)", c.Pinned)
+		}
+		parts = append(parts, part)
+	}
+	parts = append(parts, fmt.Sprintf("프로젝트 몫 %d", b.ProjectShareOpen))
+	fmt.Fprintf(out, "열린 카드(진행 중 포함): %s\n", strings.Join(parts, " · "))
 }
 
 // runProjectSubWrite 는 `fd project sub set · rm · ack` 다.
@@ -397,7 +405,8 @@ func (a *App) runProjectSubPin(ctx context.Context, args []string, out io.Writer
 	return 0
 }
 
-// pinDone 은 고정 쓰기 결과 한 줄이다. 순수 함수다. 모두 응답(서버가 정한 실제 앞 → 뒤 · 지금 갈래)에서 온다.
+// pinDone 은 고정 쓰기 결과 한 줄이다. 순수 함수다. 모두 응답(서버가 정한 실제 앞 → 뒤 · 그 처리의 갈래)에서 온다. 재생이면 응답이
+// 첫 처리 때의 바이트라 갈래도 그때의 것이다 - 「지금」이라고 쓰지 않는다(그 사이 남이 고정을 바꿨을 수 있다).
 func pinDone(r service.PinResult, replayed bool) string {
 	var b strings.Builder
 	after := pinWord(r.After)
@@ -410,7 +419,11 @@ func pinDone(r service.PinResult, replayed bool) string {
 	if branch == "" {
 		branch = "없음(서브 프로젝트 정의 · 멤버가 없다)"
 	}
-	fmt.Fprintf(&b, " · 지금 갈래: %s (via %s", branch, r.Via)
+	when := "지금"
+	if replayed {
+		when = "첫 처리 당시"
+	}
+	fmt.Fprintf(&b, " · %s 갈래: %s (via %s", when, branch, r.Via)
 	if r.SessionID != "" {
 		b.WriteString(" " + r.SessionID)
 	}
@@ -449,8 +462,11 @@ func subprojectDone(r service.SubprojectResult, replayed bool) string {
 		b.WriteString(" " + r.SessionID)
 	}
 	b.WriteString(")")
-	if p := r.Pinned; p != nil && p.Open+p.Closed > 0 {
+	switch p := r.Pinned; {
+	case p != nil && p.Open+p.Closed > 0:
 		fmt.Fprintf(&b, " - 이 이름에 고정돼 있던 카드 열림 %d · 닫힘 %d 장은 이제 자동으로 읽힌다", p.Open, p.Closed)
+	case r.Op == model.SubprojectRm:
+		b.WriteString(" - 풀린 고정 0") // 셈 칸이 없다 = 이 rm 이 푼 유효 고정이 없다(가려진 정의의 고정은 이미 자동이다)
 	}
 	if replayed {
 		b.WriteString(" - 같은 요청의 재시도라 처음 개정을 다시 냈다")

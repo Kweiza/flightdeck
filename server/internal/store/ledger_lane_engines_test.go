@@ -271,14 +271,14 @@ func TestLedgerLaneSQLRuns(t *testing.T) {
 		blob := []byte{0x00, 0x01, 0x7f, 0x80, 0xff, 0x00}
 		for _, r := range []IdemRecord{
 			{Key: "k1", Fingerprint: "f0", Status: 200, ContentType: "text/plain", Body: []byte("옛"), At: at(0)},
-			{Key: "k1", Fingerprint: "f1", Status: 201, ContentType: "application/octet-stream", Body: blob, At: at(1)},
+			{Key: "k1", Fingerprint: "f0", Status: 201, ContentType: "application/octet-stream", Body: blob, At: at(1)}, // 같은 지문의 되풀이만 갈아 끼운다
 			{Key: "k2", Fingerprint: "f2", Status: 204, ContentType: "text/plain", Body: []byte{}, At: at(2)},
 		} {
 			if err := s.PutIdemRecord(ctx, r, 0, 0); err != nil {
 				t.Fatalf("PutIdemRecord(%s): %v", r.Key, err)
 			}
 		}
-		if r, err := s.GetIdemRecord(ctx, "k1"); err != nil || r.Fingerprint != "f1" || r.Status != 201 ||
+		if r, err := s.GetIdemRecord(ctx, "k1"); err != nil || r.Fingerprint != "f0" || r.Status != 201 ||
 			r.ContentType != "application/octet-stream" || !bytes.Equal(r.Body, blob) || !r.At.Equal(at(1)) {
 			t.Fatalf("GetIdemRecord(덮인 값 · 바이트 그대로): %+v %v", r, err)
 		}

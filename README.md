@@ -1308,10 +1308,13 @@ switched the selection file on), go back to the old version with "Stopped before
   version 25 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 24 for an old version that
   knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
   version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 25 only works while
-  all three columns are empty - if a card is left pinned to a subproject, or a definition was ever removed (the removal
-  revision row keeps the pin counts of that moment, and it is append-only so it cannot be deleted), it stops without
-  changing anything. Unpin each card with `fd project sub pin <item> --auto` (closed cards too). It also stops if an index, constraint or view this version did not create hangs on those columns
-  (dropping the column would make Postgres silently drop it too - remove it first). Lowering version 24 only works
+  all three columns are empty - if a card is left pinned to a subproject, or a definition removal ever actually released
+  pins (that removal revision row keeps the count it released, and it is append-only so it cannot be deleted - removing a name
+  nobody was pinned to keeps no count), it stops without changing anything. Unpin each card with
+  `fd project sub pin <item> --auto` (closed cards too). It also stops if an index, constraint or view this version did not
+  create hangs on those columns (dropping the column would make Postgres silently drop it too - remove it first), and if an
+  index or constraint has this version's name but a different shape (table, columns, condition) - it is not dropped by name
+  alone. Lowering version 24 only works
   while both tables are empty - once a subproject was changed (even an ack with no definition) there are revision rows and it
   stops without changing anything. Then stay on this version, or `--rollback` to the pre-upgrade dump (losing the writes after
   that dump).
@@ -1592,21 +1595,25 @@ A card's branch (which subproject it belongs to) is not stored; it is decided fr
   repository `.`), paths across two or more branches, or a path outside every scope (absolute or with `..`) belongs to the
   project share, shown with the reason and the branches it touched (up to 8, then "and N more").
 - `fd show <item>` gets a "branch: …" line in its head, and `fd project sub ls` an "open cards (in progress included)" line
-  with each branch's open cards (pinned count) and the project share (both in Korean). A project with no subprojects and no
-  workspace roster shows neither line. If show or the board cannot read the definitions or roster, only that axis is left
+  with each branch's open cards (pinned count) and the project share (both in Korean). A project with no live subproject and no
+  workspace member place shows neither line (all its cards are the project share). If show or the board cannot read the definitions or roster, only that axis is left
   out (show says the branch could not be read, with the cause) and the rest is shown as usual.
 - `pin` pins a human-chosen subproject to the card - it wins over the path reading. A card in progress can be pinned; a
   closed card refuses a new pin but accepts `--auto` to unpin. A missing name, or one shadowed by the workspace roster, is
   refused. A pin does not change the card's revision number or its human-turn mark. The API takes `expected_pin` (empty
-  means "was automatic") and `expected_def_rev` to refuse when another write came in between.
+  means "was automatic") and `expected_def_rev` to refuse when another write came in between. `expected_def_rev` is the definitions' revision
+  number, and an ack raises it too - after an ack it no longer matches even though the definitions did not change.
 - If the pinned name's definition is removed or becomes shadowed, the card is read from its paths and show and ls say the
-  pinned subproject is not in the definitions. The `rm` result line gives how many open and closed cards were pinned to that
-  name. Moving a card to another project unpins it (the move record keeps the previous pin).
+  pinned subproject is not in the definitions. The `rm` result line gives how many open and closed pins that removal released
+  (pins on a name that was live - pins on an already shadowed definition were already read automatically and are not
+  counted), or "released pins 0" (in Korean) when there were none. Moving a card to another project unpins it (the move record keeps the previous pin).
 - The pin, its record and its idempotency record are one transaction. A retry with the same idempotency key passes the
   current session and roster checks again and then returns the first response as it was (it does not undo a pin changed
-  since). Refusals are not stored, so the same key is judged again. Sessions and "result unknown" work as for definition
+  since - the branch in the result line is "the branch at first processing"). Refusals are not stored, so the same key is judged again. Sessions and "result unknown" work as for definition
   writes; the check command for an unknown result is `fd show <item> --project <project>`. An old server that does not know
-  this verb gets nothing written (not even the queued outbox) and the CLI says to upgrade the server.
+  this verb (that version answers an unknown path with the dashboard's plain-text 404) gets nothing written (not even the
+  queued outbox), and the CLI prints "404 (no code) - the server may be older than this version" with "check the server
+  version with fd doctor and, if it is older, upgrade the server with /fd-update" (in Korean).
 - Branches take no part in overlap, claim, lane or recommendation judgments. No MCP tool takes a branch argument (the `show`
   branch line only reads it).
 

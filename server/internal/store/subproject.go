@@ -185,12 +185,17 @@ func subprojectPinned(ctx context.Context, q Reader, project, name string) (mode
 // 부르는 쪽이 같은 트랜잭션에서 끝낸 뒤다 - 여기는 그 결과를 쓰기만 한다. 쓴 개정(rm 이면 센 고정 수가 든다)을 돌려준다 - 응답은
 // 그것으로 만든다.
 //
+// live 는 rm 일 때 지우는 정의가 지금 명부 아래 **살아 있는가**(가려지지 않음 - 부르는 쪽이 같은 트랜잭션의 정의 · 명부로 판정한
+// 값)다. 가려진 정의에 고정된 카드는 이미 자동으로 읽히므로 이 rm 이 푸는 고정이 없다 - 세지 않는다(0). 센 수가 열림 · 닫힘 모두
+// 0 이면 셈을 남기지 않는다(r.Pinned = nil, 칸 둘 NULL) - 실제로 고정을 푼 rm 만 개정 행에 셈을 남기고, 그래야 고정 없는 원장의
+// 25→24 내림이 rm 이력 때문에 막히지 않는다.
+//
 // ★ 개정 PK (project, rev) 충돌은 전역 잠금 아래에서 날 수 없다(머리를 같은 트랜잭션에서 읽었다). 나면 불변식이 깨진 것이라
 // 중복(409)으로 접지 않는다 - 원인 그대로 500 이다(conflictOf 를 안 부른다).
 // ★ rm 의 고정 수는 **정의를 지우기 직전, 같은 트랜잭션에서** 센다(subprojectPinned). 뒤에 GET 으로 세면 그 사이 다른 고정 · 해제가
-// 섞이고, 같은 멱등 키의 재생은 개정 행에 남은 이 수를 그대로 낸다. 부르는 쪽이 r.Pinned 에 넣은 값은 버린다 - 세는 자리가 여기
-// 하나다(set · ack 는 늘 nil).
-func (t *Tx) ReviseSubproject(project string, r model.SubprojectRevision, after []string) (model.SubprojectRevision, error) {
+// 섞이고, 같은 멱등 키의 재생은 개정 행에 남은 이 수를 그대로 낸다(없으면 0 이다). 부르는 쪽이 r.Pinned 에 넣은 값은 버린다 - 세는
+// 자리가 여기 하나다(set · ack 는 늘 nil).
+func (t *Tx) ReviseSubproject(project string, r model.SubprojectRevision, after []string, live bool) (model.SubprojectRevision, error) {
 	stamp := fmtTime(r.At)
 	r.Pinned = nil
 	switch r.Op {
@@ -211,11 +216,15 @@ func (t *Tx) ReviseSubproject(project string, r model.SubprojectRevision, after 
 			}
 		}
 	case model.SubprojectRm:
-		pinned, err := t.SubprojectPinned(project, r.Name)
-		if err != nil {
-			return r, err
+		if live {
+			pinned, err := t.SubprojectPinned(project, r.Name)
+			if err != nil {
+				return r, err
+			}
+			if pinned.Open+pinned.Closed > 0 {
+				r.Pinned = &pinned
+			}
 		}
-		r.Pinned = &pinned
 		res, err := t.tx.ExecContext(t.ctx,
 			`DELETE FROM project_subproject WHERE project = ? AND name = ?`, project, r.Name)
 		if err != nil {

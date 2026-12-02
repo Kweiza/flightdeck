@@ -544,3 +544,69 @@ func TestSubprojectRmReportsPinnedCards(t *testing.T) {
 		t.Fatalf("set 응답에 고정 셈이 붙었다: %+v", set.Pinned)
 	}
 }
+
+// 「풀린 고정」은 그 rm 직전에 **유효했던** 고정만이다: 명부와 겹쳐 가려진 정의(api)에 고정된 카드는 이미 자동으로 읽히므로 그 rm 이
+// 푸는 것이 없다 - 셈 없음. 고정이 하나도 없던 이름의 rm 도 셈 없음이다. 셈 없음은 응답의 pinned 칸이 없고 개정 행의 두 칸이 NULL 이다
+// (0 을 남기지 않는다 - 그래야 고정 없는 원장의 내림을 rm 이력이 막지 않는다). 재생도 같다.
+func TestSubprojectRmCountsOnlyLivePins(t *testing.T) {
+	f := newPinFixture(t)
+	rawExec(t, f.st, `UPDATE item SET subproject_pin = 'api' WHERE id IN ('b1', 'fin')`)
+	nulls := func(name string) string {
+		t.Helper()
+		return fmt.Sprint(countRows(t, f.st, `SELECT count(*) FROM project_subproject_revision WHERE op = 'rm' AND name = '`+name+
+			`' AND pinned_open IS NULL AND pinned_closed IS NULL`), "/", countRows(t, f.st,
+			`SELECT count(*) FROM project_subproject_revision WHERE op = 'rm' AND name = '`+name+`'`))
+	}
+	for _, c := range []struct{ name, why string }{{"api", "가려진 정의(고정 두 장)"}, {"hooks", "고정 없는 정의"}} {
+		rm := subRm(c.name)
+		rm.IdemKey, rm.IdemFP = "k-"+c.name, "f-"+c.name
+		first := f.revise(t, aliceDevice(), rm)
+		again := f.revise(t, aliceDevice(), rm)
+		raw, _ := json.Marshal(first)
+		if first.Pinned != nil || !again.Replayed || again.Pinned != nil || strings.Contains(string(raw), `"pinned"`) {
+			t.Fatalf("%s 의 rm 셈: 처음 %+v · 재생 %+v(%v) · %s - 셈이 없어야 한다", c.why, first.Pinned, again.Pinned, again.Replayed, raw)
+		}
+		if got := nulls(c.name); got != "1/1" {
+			t.Fatalf("%s 의 rm 개정 행: 두 칸 NULL 인 행/rm 행 = %s(1/1 이어야 한다)", c.why, got)
+		}
+	}
+}
+
+// 잠금을 안 거친 같은 키의 기록이 「기록 없음」을 본 뒤 · 첫 응답을 남기기 전에 들어오면(store.ErrIdemKeyTaken) 그 시도는 통째로
+// 되감기고(고정 · 기록 0), 같은 판정을 한 번 더 지나 승자 기록으로 가른다: 같은 지문이면 그 바이트의 재생, 다르면 409 다 - 500 이 아니다.
+func TestPinIdemKeyTakenRereadsTheWinner(t *testing.T) {
+	for _, c := range []struct {
+		name, fp, code string
+	}{{"같은 지문", "fp-K", ""}, {"다른 지문", "fp-other", CodeIdempotencyConflict}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newPinFixture(t)
+			winner := `{"winner":true}`
+			attempts := 0
+			f.s.beforeIdemPut = func(attempt int) {
+				attempts++
+				if attempt == 0 {
+					rawExec(t, f.st, `INSERT INTO idempotency(key, fingerprint, status, ctype, body, at)
+						VALUES ('K', '`+c.fp+`', 201, 'application/json', '`+winner+`', '`+time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")+`')`)
+				}
+			}
+			before := f.pinLedger(t)
+			out, err := f.s.PinSubproject(aliceDevice(), keyedPin(pinTo("b1", "hooks"), "K"))
+			switch {
+			case c.code == "" && (err != nil || !out.Replayed || string(out.Body) != winner || out.Status != 201): // 상태도 기록 그대로
+				t.Fatalf("승자 기록의 재생이어야 한다: %+v %s %v", out, out.Body, err)
+			case c.code != "" && subprojectCode(err) != c.code:
+				t.Fatalf("다른 지문의 승자: %v - %s 여야 한다", err, c.code)
+			}
+			if attempts != 1 {
+				t.Fatalf("첫 응답 남기기 직전 후크가 %d 번 불렸다(1 - 둘째 시도는 승자를 재생 · 거절해 저장까지 안 간다)", attempts)
+			}
+			if !strings.HasSuffix(before, " · 멱등 0") {
+				t.Fatalf("전제가 깨졌다 - 시작 원장에 멱등 기록이 있다: %s", before)
+			}
+			want := strings.TrimSuffix(before, "0") + "1" // 승자 기록 하나만 늘었다
+			if after := f.pinLedger(t); after != want || pinOf(f, t, "b1") != "" {
+				t.Fatalf("되감긴 시도가 원장을 남겼다\n  %s\n→ %s(기대 %s)", before, after, want)
+			}
+		})
+	}
+}

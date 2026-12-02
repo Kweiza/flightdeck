@@ -82,17 +82,19 @@ func TestMigrateDownDropsOnlyNullPinColumns(t *testing.T) {
 	seed(t, s, "p")
 	subprojectAccount(t, s, "a1")
 	mustItem(t, s, "p", "i1")
-	reviseSubproject(t, s, "p", setRevision("board"), []string{"board"}) // set 개정의 고정 셈은 NULL 이다
+	reviseSubproject(t, s, "p", setRevision("board"), []string{"board"})     // set 개정의 고정 셈은 NULL 이다
+	reviseSubproject(t, s, "p", rmRevision("board", []string{"board"}), nil) // 고정 없는 이름의 rm 도 셈을 안 남긴다(NULL)
+	reviseSubproject(t, s, "p", setRevision("board"), []string{"board"})
 	if err := MigrateTo(ctx, path, 24, quietLog()); err != nil {
-		t.Fatalf("고정 없는 25→24 내림: %v", err)
+		t.Fatalf("고정 없는 25→24 내림(고정 0 인 rm 이력이 있다): %v", err)
 	}
 	if got := catalogSnapshot(t, s); !slices.Equal(got, want24) {
 		added, removed := catalogDiff(want24, got)
 		t.Fatalf("25→24 내린 원장이 갓 깐 판 24 와 다르다: 더함 %q 지움 %q", added, removed)
 	}
 	if v, items, revs := pgCount(t, s, `SELECT max(version) FROM schema_version`), pgCount(t, s, `SELECT count(*) FROM item`),
-		pgCount(t, s, `SELECT count(*) FROM project_subproject_revision`); v != 24 || items != 1 || revs != 1 {
-		t.Fatalf("내린 뒤 판 %d · 항목 %d · 개정 %d(기대 24 · 1 · 1)", v, items, revs)
+		pgCount(t, s, `SELECT count(*) FROM project_subproject_revision`); v != 24 || items != 1 || revs != 3 {
+		t.Fatalf("내린 뒤 판 %d · 항목 %d · 개정 %d(기대 24 · 1 · 3)", v, items, revs)
 	}
 	if err := raiseLedger(t, path, 25, nil); err != nil {
 		t.Fatalf("24→25 다시 올리기: %v", err)
@@ -121,12 +123,28 @@ func TestMigrateDownDropsOnlyNullPinColumns(t *testing.T) {
 			mustItem(t, s, "p", "i1")
 			pgExec(t, s, `UPDATE item SET subproject_pin = 'board' WHERE project = 'p' AND id = 'i1'`)
 		}, []string{"증분 25", "item.subproject_pin 1행", "그 값을 잃는다"}},
-		{"rm 개정의 고정 셈", func(t *testing.T, s *Store) {
+		{"고정을 푼 rm 개정의 셈", func(t *testing.T, s *Store) {
 			seed(t, s, "p")
 			subprojectAccount(t, s, "a1")
+			mustItem(t, s, "p", "i1")
 			reviseSubproject(t, s, "p", setRevision("board"), []string{"board"})
+			pgExec(t, s, `UPDATE item SET subproject_pin = 'board' WHERE project = 'p' AND id = 'i1'`)
 			reviseSubproject(t, s, "p", rmRevision("board", []string{"board"}), nil)
+			pgExec(t, s, `UPDATE item SET subproject_pin = NULL WHERE project = 'p' AND id = 'i1'`) // 카드 고정은 풀어도 개정 행의 셈은 남는다
 		}, []string{"project_subproject_revision.pinned_open 1행", "project_subproject_revision.pinned_closed 1행"}},
+		{"같은 이름 · 다른 정의의 색인", func(t *testing.T, s *Store) {
+			pgExec(t, s, `DROP INDEX item_by_subproject_pin`)
+			pgExec(t, s, `CREATE INDEX item_by_subproject_pin ON item(subproject_pin) WHERE subproject_pin IS NOT NULL`)
+		}, []string{"item_by_subproject_pin(지금", "남의 인덱스를 지우지 않는다"}},
+		{"같은 이름 · 다른 표의 색인", func(t *testing.T, s *Store) {
+			pgExec(t, s, `DROP INDEX item_by_subproject_pin`)
+			pgExec(t, s, `CREATE INDEX item_by_subproject_pin ON item_after(project)`)
+		}, []string{"item_by_subproject_pin(지금", "ON public.item_after"}},
+		{"같은 이름 · 다른 정의의 제약", func(t *testing.T, s *Store) {
+			pgExec(t, s, `ALTER TABLE project_subproject_revision DROP CONSTRAINT project_subproject_revision_pinned_open`)
+			pgExec(t, s, `ALTER TABLE project_subproject_revision ADD CONSTRAINT project_subproject_revision_pinned_open
+				CHECK (pinned_open IS NULL OR rev > 0)`)
+		}, []string{"project_subproject_revision_pinned_open", "말없이"}},
 		{"남이 건 색인", func(t *testing.T, s *Store) {
 			pgExec(t, s, `CREATE INDEX item_pin_foreign ON item(subproject_pin)`)
 		}, []string{"item_pin_foreign", "말없이"}},
@@ -162,6 +180,36 @@ func TestMigrateDownDropsOnlyNullPinColumns(t *testing.T) {
 				t.Fatalf("거절했는데 원장이 바뀌었다(값 %d → %d, 더함 %q 지움 %q)", pins, after, added, removed)
 			}
 		})
+	}
+}
+
+// 내릴 수 있는 증분이 더한 인덱스는 모두 그 꼴(pg.AddedIndexOf)이 있고, 그 꼴은 갓 깐 판 25 원장의 pg_get_indexdef 그대로다 - 내림의
+// 정의 대조가 손으로 쓴 꼴에 기대지 않는다. 목록은 소스(증분 SQL 의 AdditionOf)에서 찾는다.
+func TestAddedIndexDefsMatchAFreshLedger(t *testing.T) {
+	_, s := ledgerAtVersion(t, 25)
+	var names []string
+	for _, m := range pgMigrations {
+		if add, ok := downShape(m); ok {
+			names = append(names, add.Indexes...)
+		}
+	}
+	if len(names) < 3 {
+		t.Fatalf("내릴 수 있는 증분의 인덱스가 %d 개다(%q) - 019 · 023 · 025 의 셋은 있어야 한다", len(names), names)
+	}
+	for _, name := range names {
+		want, ok := pg.AddedIndexOf(name)
+		if !ok {
+			t.Errorf("인덱스 %s 의 꼴이 pg.AddedIndexOf 에 없다", name)
+			continue
+		}
+		var got, table string
+		if err := s.db.QueryRow(`SELECT pg_get_indexdef(i.oid), t.relname FROM pg_class i JOIN pg_index x ON x.indexrelid = i.oid
+			JOIN pg_class t ON t.oid = x.indrelid WHERE i.relname = $1`, name).Scan(&got, &table); err != nil {
+			t.Fatalf("인덱스 %s: %v", name, err)
+		}
+		if got != want.Def || table != want.Table {
+			t.Errorf("인덱스 %s 의 꼴이 다르다:\n원장 %s (%s)\n목록 %s (%s)", name, got, table, want.Def, want.Table)
+		}
 	}
 }
 
@@ -303,7 +351,7 @@ func TestReviseSubprojectRmCountsPinsBeforeDeleting(t *testing.T) {
 			}
 			r := rmRevision("board", []string{"board"})
 			r.Rev, r.At = head+1, time.Now()
-			wrote, err = x.ReviseSubproject("p", r, nil)
+			wrote, err = x.ReviseSubproject("p", r, nil, true)
 			return err
 		}); err != nil {
 			t.Fatalf("rm 개정: %v", err)
@@ -322,6 +370,31 @@ func TestReviseSubprojectRmCountsPinsBeforeDeleting(t *testing.T) {
 		}
 		if n := pgCount(t, s, `SELECT count(*) FROM item WHERE subproject_pin = 'board'`); n != 6 {
 			t.Fatalf("rm 뒤 고정이 %d 개다(6 - rm 은 고정을 안 푼다)", n)
+		}
+
+		// 가려진 정의(live 거짓)의 rm 은 고정이 있어도 세지 않고, 살아 있어도 고정이 없으면 셈을 안 남긴다 - 두 칸 NULL.
+		for _, c := range []struct {
+			name string
+			live bool
+		}{{"other", false}, {"quiet", true}} {
+			reviseSubproject(t, s, "p", setRevision(c.name), []string{c.name})
+			var got model.SubprojectRevision
+			if err := s.Tx(ctx, func(x *Tx) error {
+				head, err := x.SubprojectHead("p")
+				if err != nil {
+					return err
+				}
+				r := rmRevision(c.name, []string{c.name})
+				r.Rev, r.At = head+1, time.Now()
+				got, err = x.ReviseSubproject("p", r, nil, c.live)
+				return err
+			}); err != nil {
+				t.Fatalf("rm %s: %v", c.name, err)
+			}
+			if n := pgCount(t, s, `SELECT count(*) FROM project_subproject_revision WHERE op = 'rm' AND name = ?
+				AND pinned_open IS NULL AND pinned_closed IS NULL`, c.name); got.Pinned != nil || n != 1 {
+				t.Fatalf("rm %s(live %v) 의 셈 %v · 두 칸 NULL 인 행 %d - 셈 없음 · 1 이어야 한다", c.name, c.live, got.Pinned, n)
+			}
 		}
 
 		// 영속 응답 꼴: 셈은 rm 개정에만 {"Open","Closed"} 로 붙고, 없으면 칸이 없다.

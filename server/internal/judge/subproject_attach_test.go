@@ -99,6 +99,8 @@ func TestAttachOfTable(t *testing.T) {
 		{"28 중첩 멤버", nil, Roster{Root: "p", Members: map[string]string{"a": "a", "ab": "a/b"}}, []string{"a/b/x"}, "", "member:ab inside"},
 		{"28b 중첩 멤버 자리 자신", nil, Roster{Root: "p", Members: map[string]string{"a": "a", "ab": "a/b"}}, []string{"a/b"}, "", "member:ab inside"},
 		{"28c 바깥 멤버 안 · 안쪽 자리 밖", nil, Roster{Root: "p", Members: map[string]string{"a": "a", "ab": "a/b"}}, []string{"a/c"}, "", "member:a inside"},
+		// 바깥 멤버 자리 자신은 안쪽 자리보다 넓다 - 손으로 겹친 정의(30b)와 같은 규칙이다.
+		{"28d 중첩 멤버의 바깥 자리 자신", nil, Roster{Root: "p", Members: map[string]string{"a": "a", "ab": "a/b"}}, []string{"a"}, "", "몫 wider [member:a,member:ab]"},
 		{"29 정의 없음", nil, Roster{}, []string{"x"}, "", "몫 none"},
 		{"29b 정의 없음 + 빈 paths", nil, Roster{}, nil, "", "몫 none"},
 		{"29c 멤버만 있고 루트 파일", nil, root, []string{"README.md"}, "", "몫 none"},

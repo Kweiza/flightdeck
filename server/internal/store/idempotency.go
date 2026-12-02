@@ -60,6 +60,10 @@ func ValidateIdemRecord(r IdemRecord) error {
 //
 //   - ttl 이하는 남긴다. 0 이하면 청소하지 않는다.
 //   - max 를 넘으면 오래된 것부터 걷어낸다. 0 이하면 개수 제한이 없다.
+//
+// ★ 같은 키의 기록이 이미 있으면 **지문이 같을 때만** 새 응답으로 갈아 끼운다(같은 요청의 되풀이를 흡수한다). 지문이 다른 기존 행은
+// 덮지 않고 ErrIdemKeyTaken 을 감싼 오류로 낸다 - 다른 요청(다른 라우트가 업무 트랜잭션에서 남긴 첫 응답 포함)이 이미 그 키를 썼다는
+// 뜻이고, 덮으면 그 요청의 재전송이 재생 대신 충돌을 받는다. 말없이 성공하지 않는다(부른 쪽이 로그에 남긴다).
 func (s *Store) PutIdemRecord(ctx context.Context, r IdemRecord, ttl time.Duration, max int) error {
 	if err := ValidateIdemRecord(r); err != nil {
 		return fmt.Errorf("멱등 기록 저장 거절(key=%q): %w", clip(r.Key, 64), err)
@@ -68,23 +72,40 @@ func (s *Store) PutIdemRecord(ctx context.Context, r IdemRecord, ttl time.Durati
 		r.At = nowStamp()
 	}
 	return s.Tx(ctx, func(t *Tx) error {
-		if _, err := t.tx.ExecContext(t.ctx, `
+		res, err := t.tx.ExecContext(t.ctx, `
 			INSERT INTO idempotency(key, fingerprint, status, ctype, body, at)
 			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(key) DO UPDATE SET
-			  fingerprint = excluded.fingerprint, status = excluded.status,
-			  ctype = excluded.ctype, body = excluded.body, at = excluded.at`,
-			r.Key, r.Fingerprint, r.Status, r.ContentType, idemBody(r.Body), fmtTime(r.At)); err != nil {
+			  status = excluded.status, ctype = excluded.ctype, body = excluded.body, at = excluded.at
+			WHERE idempotency.fingerprint = excluded.fingerprint`,
+			r.Key, r.Fingerprint, r.Status, r.ContentType, idemBody(r.Body), fmtTime(r.At))
+		if err != nil {
 			return writeErr(err, writeTarget{Target: TargetIdempotency, ID: r.Key},
 				"멱등 기록 저장 실패(key=%q status=%d)", clip(r.Key, 64), r.Status)
+		}
+		if err := idemStored(res, r.Key, "지문이 다른 기존 기록을 덮지 않는다"); err != nil {
+			return err
 		}
 		return t.sweepIdemRecords(r.At, ttl, max)
 	})
 }
 
-// ErrIdemKeyTaken 은 업무 트랜잭션 안의 멱등 기록 저장(Tx.PutIdemRecordOnce)이 같은 키의 기록을 이미 만났다는 표식이다. 그 저장은
-// 덮지 않는다 - 부른 쪽은 그 트랜잭션을 되감는다(같은 키의 앞 요청이 먼저 커밋했다는 뜻이고, 그 결과는 다시 읽어 재생 · 충돌로
-// 가른다).
+// idemStored 는 멱등 기록 INSERT 가 한 행에 닿았는가다. 0 행이면 같은 키의 기록이 이미 있어 그 문장이 아무것도 안 바꿨다는 뜻이다
+// (ErrIdemKeyTaken). 두 저장 길(PutIdemRecord · PutIdemRecordOnce)이 이 하나를 쓴다.
+func idemStored(res sql.Result, key, why string) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("멱등 기록 저장 결과를 못 읽었다(key=%q): %w", clip(key, 64), err)
+	}
+	if n != 1 {
+		return fmt.Errorf("%w(key=%q) - %s", ErrIdemKeyTaken, clip(key, 64), why)
+	}
+	return nil
+}
+
+// ErrIdemKeyTaken 은 멱등 기록 저장이 같은 키의 기록을 이미 만났다는 표식이다 - 업무 트랜잭션 안의 저장(Tx.PutIdemRecordOnce)은
+// 어느 기록이든, 미들웨어의 저장(PutIdemRecord)은 지문이 다른 기록이면 덮지 않는다. 업무 트랜잭션의 쪽은 그 트랜잭션을 되감고 승자
+// 기록을 다시 읽어 재생 · 충돌로 가른다(같은 키의 앞 요청이 먼저 커밋했다는 뜻이다).
 var ErrIdemKeyTaken = errors.New("멱등 키의 기록이 이미 있다")
 
 // IdemRecord 는 업무 트랜잭션 안에서 키 하나의 기록을 읽는다. 없으면 (빈 값, false, nil) 이다. 조회 오류는 「없음」이 아니다 - 부른
@@ -115,7 +136,7 @@ func (t *Tx) IdemRecord(key string) (IdemRecord, bool, error) {
 //
 // ★ 왜 덮지 않나: 이 길의 기록은 업무 쓰기(고정 바꾸기 · 이벤트)와 한 트랜잭션에 묶인 **최초 응답**이다. 같은 키의 재전송은 그 바이트를
 // 그대로 재생해야 하고(그 사이 남이 값을 바꿨어도 되돌리지 않는다), 덮으면 두 번째 실행의 응답이 첫 응답을 지운다. 미들웨어 길의
-// PutIdemRecord 는 업무 커밋 뒤에 따로 남기므로 덮어쓰기(ON CONFLICT DO UPDATE)로 되풀이를 흡수하지만, 이 길에서는 키가 이미 있다는 것
+// PutIdemRecord 는 업무 커밋 뒤에 따로 남기므로 같은 지문의 되풀이를 갈아 끼워 흡수하지만, 이 길에서는 키가 이미 있다는 것
 // 자체가 「잠금 아래 다시 읽기(IdemRecord)를 건너뛰었다」는 결함이다 - 접지 않고 되감는다.
 // ★ 5xx · 빈 키 · 빈 지문은 PutIdemRecord 와 같이 거절한다(ValidateIdemRecord).
 func (t *Tx) PutIdemRecordOnce(r IdemRecord, ttl time.Duration, max int) error {
@@ -134,12 +155,8 @@ func (t *Tx) PutIdemRecordOnce(r IdemRecord, ttl time.Duration, max int) error {
 		return writeErr(err, writeTarget{Target: TargetIdempotency, ID: r.Key},
 			"멱등 기록 저장 실패(key=%q status=%d)", clip(r.Key, 64), r.Status)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("멱등 기록 저장 결과를 못 읽었다(key=%q): %w", clip(r.Key, 64), err)
-	}
-	if n != 1 {
-		return fmt.Errorf("%w(key=%q) - 덮지 않는다", ErrIdemKeyTaken, clip(r.Key, 64))
+	if err := idemStored(res, r.Key, "덮지 않는다"); err != nil {
+		return err
 	}
 	return t.sweepIdemRecords(r.At, ttl, max)
 }

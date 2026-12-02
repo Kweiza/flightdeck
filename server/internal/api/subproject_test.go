@@ -373,7 +373,7 @@ func TestSubprojectHistoryStaysUnderTheResponseCap(t *testing.T) {
 	if err := e.st.Tx(context.Background(), func(x *store.Tx) error {
 		for rev := int64(1); rev <= store.SubprojectHistoryMax; rev++ {
 			if _, err := x.ReviseSubproject(testProject, model.SubprojectRevision{Rev: rev, At: time.Now(), Op: model.SubprojectAck,
-				Reason: "이대로 둔다", Author: acct, Machine: "m-sp", Via: "cli", BaseSHA: "abc", BaseTop: top}, nil); err != nil {
+				Reason: "이대로 둔다", Author: acct, Machine: "m-sp", Via: "cli", BaseSHA: "abc", BaseTop: top}, nil, false); err != nil {
 				return err
 			}
 		}
@@ -487,11 +487,11 @@ func TestSubprojectHistoryBaseTopOfAnEmptyTreeIsAnEmptyArray(t *testing.T) {
 	e.openSessionWith("cc-1", nil, dev) // 프로젝트를 등록한다
 	if err := e.st.Tx(context.Background(), func(x *store.Tx) error {
 		if _, err := x.ReviseSubproject(testProject, model.SubprojectRevision{Rev: 1, At: time.Now(), Op: model.SubprojectAck,
-			Reason: "빈 저장소", Author: acct, Machine: "m-sp", Via: "cli", BaseSHA: "abc", BaseTop: []string{}}, nil); err != nil {
+			Reason: "빈 저장소", Author: acct, Machine: "m-sp", Via: "cli", BaseSHA: "abc", BaseTop: []string{}}, nil, false); err != nil {
 			return err
 		}
 		_, err := x.ReviseSubproject(testProject, model.SubprojectRevision{Rev: 2, At: time.Now(), Op: model.SubprojectSet, Name: "board",
-			Reason: "나눈다", Author: acct, Machine: "m-sp", Via: "cli", BaseSHA: "abc"}, []string{"board"})
+			Reason: "나눈다", Author: acct, Machine: "m-sp", Via: "cli", BaseSHA: "abc"}, []string{"board"}, false)
 		return err
 	}); err != nil {
 		t.Fatal(err)

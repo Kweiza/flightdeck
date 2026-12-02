@@ -33,7 +33,7 @@ func reviseSubproject(t *testing.T, s *Store, project string, r model.Subproject
 			return err
 		}
 		r.Rev, r.At = head+1, time.Now()
-		_, err = x.ReviseSubproject(project, r, after)
+		_, err = x.ReviseSubproject(project, r, after, true)
 		return err
 	}); err != nil {
 		t.Fatalf("개정 쓰기: %v", err)

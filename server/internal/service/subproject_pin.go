@@ -3,10 +3,13 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -67,10 +70,12 @@ type PinResult struct {
 	SessionID  string                 `json:"session_id,omitempty"`
 }
 
-// PinOutcome 은 PinSubproject 의 반환이다. Body 는 응답 바이트 그대로(첫 처리는 Result 를 직렬화한 것, 재생은 첫 처리 때 같은
-// 트랜잭션에 남긴 바이트) - api 는 이것을 손대지 않고 낸다. Replayed 면 같은 키의 재시도를 첫 응답으로 접었다.
+// PinOutcome 은 PinSubproject 의 반환이다. Status · Body · ContentType 은 응답 그대로(첫 처리는 200 과 Result 를 직렬화한 것, 재생은
+// 첫 처리 때 같은 트랜잭션에 남긴 기록의 상태 · 바이트) - api 는 이것을 손대지 않고 낸다. Replayed 면 같은 키의 재시도를 첫 응답으로
+// 접었다(그때 Result 의 갈래는 첫 처리 당시의 것이다).
 type PinOutcome struct {
 	Result      PinResult
+	Status      int
 	Body        []byte
 	ContentType string
 	Replayed    bool
@@ -97,6 +102,9 @@ func pinName(pin string) *string {
 // ★ 멱등 기록은 고정 · 이벤트와 한 트랜잭션이다 - 커밋 뒤 응답을 잃은 재전송은 (그 사이 남이 고정을 바꿨어도) 첫 응답 바이트를 그대로
 // 받고 값을 되돌리지 않는다. 거절은 아무것도 안 남긴다(트랜잭션이 되감긴다) - 상태에 기댄 거절이 같은 키에 굳지 않는다.
 // ★ 이미 원하는 값이면 기대값 검사보다 먼저 unchanged 다 - 원하는 끝 상태가 원장에 있으면 그 요청은 이룬 것이다.
+// ★ 첫 응답을 남기는 자리에서 같은 키의 기록을 만나면(잠금을 안 거친 기록이 replayPin 과 저장 사이에 들어왔다 - store.ErrIdemKeyTaken)
+// 그 트랜잭션은 되감기고, 같은 판정을 처음부터 **한 번 더** 지난다: 관문을 다시 지나 승자 기록을 읽고 같은 지문이면 재생, 다르면 409
+// 다. 500 으로 끝내지 않는다 - 승자가 그 키의 결과다.
 func (s *Service) PinSubproject(ctx context.Context, in PinInput) (PinOutcome, error) {
 	if err := shapePinInput(&in); err != nil {
 		return PinOutcome{}, err
@@ -108,9 +116,20 @@ func (s *Service) PinSubproject(ctx context.Context, in PinInput) (PinOutcome, e
 	if s.afterGate != nil {
 		s.afterGate()
 	}
+	out, err := s.pinOnce(ctx, p, in, 0)
+	if errors.Is(err, store.ErrIdemKeyTaken) {
+		out, err = s.pinOnce(ctx, p, in, 1)
+	}
+	if err != nil {
+		return PinOutcome{}, err
+	}
+	return out, nil
+}
 
+// pinOnce 는 PinSubproject 의 쓰기 트랜잭션 한 번이다(판정 순서는 PinSubproject 의 주석). attempt 는 몇 번째 시도인가다(시험 후크만 읽는다).
+func (s *Service) pinOnce(ctx context.Context, p auth.Principal, in PinInput, attempt int) (PinOutcome, error) {
 	var out PinOutcome
-	err = s.st.Tx(ctx, func(t *store.Tx) error {
+	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		p, err := s.subprojectActor(t, p)
 		if err != nil {
 			return err
@@ -162,13 +181,16 @@ func (s *Service) PinSubproject(ctx context.Context, in PinInput) (PinOutcome, e
 		if out.Body, err = json.Marshal(out.Result); err != nil {
 			return fmt.Errorf("고정 응답 직렬화 실패: %w", err)
 		}
-		out.ContentType = in.Idem.ContentType
+		out.Status, out.ContentType = http.StatusOK, in.Idem.ContentType
 		if in.Idem.Key == "" {
 			return nil
 		}
-		// ★ 같은 트랜잭션의 첫 응답이다 - 고정이 커밋되면 이 기록도 커밋된다. 위 replayPin 이 잠금 아래에서 「없음」을 봤으니 키가
-		//   이미 있으면 불변식이 깨진 것이다(ErrIdemKeyTaken) - 덮지 않고 되감는다.
-		return t.PutIdemRecordOnce(store.IdemRecord{Key: in.Idem.Key, Fingerprint: in.Idem.FP, Status: 200,
+		if s.beforeIdemPut != nil {
+			s.beforeIdemPut(attempt)
+		}
+		// ★ 같은 트랜잭션의 첫 응답이다 - 고정이 커밋되면 이 기록도 커밋된다. 위 replayPin 이 잠금 아래에서 「없음」을 봤는데 키가
+		//   있으면 잠금 밖 기록이 끼었다(ErrIdemKeyTaken) - 덮지 않고 되감는다(PinSubproject 가 다시 판정한다).
+		return t.PutIdemRecordOnce(store.IdemRecord{Key: in.Idem.Key, Fingerprint: in.Idem.FP, Status: out.Status,
 			ContentType: in.Idem.ContentType, Body: out.Body}, in.Idem.TTL, in.Idem.Max)
 	})
 	if err != nil {
@@ -219,7 +241,7 @@ func replayPin(t *store.Tx, in PinInput, out *PinOutcome) (bool, error) {
 	if err := json.Unmarshal(rec.Body, &out.Result); err != nil {
 		return true, fmt.Errorf("고정 쓰기의 멱등 기록을 못 읽었다: %w", err)
 	}
-	out.Body, out.ContentType, out.Replayed = rec.Body, rec.ContentType, true
+	out.Status, out.Body, out.ContentType, out.Replayed = rec.Status, rec.Body, rec.ContentType, true
 	return true, nil
 }
 

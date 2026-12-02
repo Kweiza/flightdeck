@@ -1198,6 +1198,11 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 		for _, c := range add.Columns {
 			locks = append(locks, c.Table)
 		}
+		for _, name := range add.Indexes {
+			if ix, ok := pg.AddedIndexOf(name); ok {
+				locks = append(locks, ix.Table) // 그 인덱스의 정의를 잰 뒤 지울 때까지 남이 바꾸지 못하게
+			}
+		}
 	}
 	slices.Sort(locks)
 	if locks = slices.Compact(locks); len(locks) > 0 {
@@ -1237,8 +1242,17 @@ var downColumnRelease = map[string]string{
 }
 
 // downRefusal 은 잠근 뒤 증분 하나를 내리면 무엇을 잃는가다. 빈 글이면 잃을 것이 없다. 새 표 갈래는 행이 있는 표, 새 칸 갈래는
-// 값이 있는 칸과 그 증분이 만들지 않은 채 칸에 걸린 것을 댄다. 인덱스만 더한 증분은 늘 빈 글이다.
+// 값이 있는 칸과 그 증분이 만들지 않은 채 칸에 걸린 것을 댄다. 어느 갈래든 지울 인덱스가 그 증분이 만든 꼴이 아니면(없거나 · 다른
+// 표 · 다른 칸 · 다른 부분 WHERE) 댄다 - 이름만 보고 지우면 같은 이름으로 다시 만든 남의 인덱스를 지운다.
 func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
+	var why []string
+	w, err := addedIndexRefusal(ctx, tx, d)
+	if err != nil {
+		return "", err
+	}
+	if w != "" {
+		why = append(why, w)
+	}
 	var busy []string
 	for _, t := range d.add.Tables {
 		var n int64
@@ -1250,7 +1264,8 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 		}
 	}
 	if len(busy) > 0 {
-		return fmt.Sprintf("증분 %d(%s)의 표에 행이 있다(%s) - 내리면 추가 전용 개정을 잃는다", d.m.To, d.m.Name, strings.Join(busy, " · ")), nil
+		why = append(why, fmt.Sprintf("증분 %d(%s)의 표에 행이 있다(%s) - 내리면 추가 전용 개정을 잃는다", d.m.To, d.m.Name, strings.Join(busy, " · ")))
+		return strings.Join(why, "; "), nil
 	}
 	var filled, foreign, release []string
 	for _, c := range d.add.Columns {
@@ -1270,7 +1285,6 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 		}
 		foreign = append(foreign, deps...)
 	}
-	var why []string
 	if len(filled) > 0 {
 		w := fmt.Sprintf("증분 %d(%s)의 칸에 값이 있다(%s) - 내리면 그 값을 잃는다", d.m.To, d.m.Name, strings.Join(filled, " · "))
 		if len(release) > 0 {
@@ -1285,8 +1299,38 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 	return strings.Join(why, "; "), nil
 }
 
+// addedIndexRefusal 은 증분 d 가 더한 인덱스 가운데 대상에 그 증분이 만든 꼴(pg.AddedIndexOf - 표 · 칸 · 부분 WHERE 를 담은
+// pg_get_indexdef 정규형)로 있지 않은 것의 사유다(없으면 빈 글). 잠근 뒤에 잰다 - 표 잠금이 그 사이의 다시 만들기를 막는다.
+func addedIndexRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
+	var bad []string
+	for _, name := range d.add.Indexes {
+		want, ok := pg.AddedIndexOf(name)
+		if !ok {
+			bad = append(bad, name+"(증분이 만든 꼴을 이 판이 모른다)")
+			continue
+		}
+		var got string
+		err := tx.QueryRowContext(ctx, `SELECT pg_get_indexdef(i.oid) FROM pg_class i JOIN pg_namespace n ON n.oid = i.relnamespace
+			WHERE n.nspname = 'public' AND i.relname = ? AND i.relkind = 'i'`, name).Scan(&got)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			bad = append(bad, name+"(없다)")
+		case err != nil:
+			return "", fmt.Errorf("인덱스 %s 의 정의를 읽지 못했다: %w", name, err)
+		case got != want.Def:
+			bad = append(bad, fmt.Sprintf("%s(지금 %q - 증분은 %q)", name, got, want.Def))
+		}
+	}
+	if len(bad) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("증분 %d(%s)가 만든 인덱스가 그 꼴로 있지 않다(%s) - 같은 이름의 남의 인덱스를 지우지 않는다. 그 이름을 비우거나 "+
+		"증분이 만든 꼴로 되돌려라", d.m.To, d.m.Name, strings.Join(bad, " · ")), nil
+}
+
 // addedColumnDependents 는 더한 칸 c 에 걸린 것(pg_depend 가 그 칸을 가리키는 객체) 가운데 증분이 만들지 않은 것의 설명이다. 증분이
-// 만든 것은 그 칸의 CHECK 제약(c.Check)과 그 증분의 부분 색인(indexes)뿐이다.
+// 만든 것은 그 칸의 CHECK 제약(c.Check 이름 · 카탈로그의 CheckDef 꼴)과 그 증분의 부분 색인(indexes - 꼴은 addedIndexRefusal 이
+// 잰다)뿐이다 - 이름이 같아도 꼴이 다르면 남의 것이다(칸을 지우면 Postgres 가 그것을 말없이 함께 지운다).
 //
 // ★ 왜 재나: `ALTER TABLE … DROP COLUMN` 은 CASCADE 없이도 그 칸을 쓰는 색인 · 표 제약을 말없이 함께 지운다(뷰처럼 표 밖의 것만
 // 거절한다). 누가 그 칸에 색인 · 제약을 더했다면 내림이 그것을 잃는다 - 내림은 잃는 것이 없을 때만 선다.
@@ -1294,8 +1338,10 @@ func addedColumnDependents(ctx context.Context, tx *txConn, c pg.AddedColumn, in
 	var out []string
 	err := eachRow(ctx, tx, `
 		SELECT pg_describe_object(d.classid, d.objid, d.objsubid),
-		  COALESCE((SELECT k.conname::text FROM pg_constraint k WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid), ''),
-		  COALESCE((SELECT i.relname::text FROM pg_class i WHERE d.classid = 'pg_class'::regclass AND i.oid = d.objid AND i.relkind = 'i'), '')
+		  COALESCE((SELECT k.conname::text || ' ' || pg_get_constraintdef(k.oid) FROM pg_constraint k
+		    WHERE d.classid = 'pg_constraint'::regclass AND k.oid = d.objid), ''),
+		  COALESCE((SELECT i.relname::text FROM pg_class i
+		    WHERE d.classid = 'pg_class'::regclass AND i.oid = d.objid AND i.relkind = 'i'), '')
 		FROM pg_depend d
 		JOIN pg_class t ON t.oid = d.refobjid
 		JOIN pg_namespace n ON n.oid = t.relnamespace
@@ -1306,13 +1352,21 @@ func addedColumnDependents(ctx context.Context, tx *txConn, c pg.AddedColumn, in
 		if err := r.Scan(&desc, &con, &idx); err != nil {
 			return err
 		}
-		if (con != "" && con == c.Check) || (idx != "" && slices.Contains(indexes, idx)) {
+		// 인덱스는 이름으로 빼도 된다 - 같은 이름의 꼴은 같은 재기(downRefusal 의 addedIndexRefusal)가 따로 잰다.
+		if ownCheck(c, con) || (idx != "" && slices.Contains(indexes, idx)) {
 			return nil
 		}
 		out = append(out, desc)
 		return nil
 	})
 	return out, err
+}
+
+// ownCheck 는 「이름 정의」 꼴의 제약 desc 가 더한 칸 c 에 증분이 단 CHECK 와 이름 · 꼴(카탈로그의 CheckDef - pg.PGOnlyColumnOf)이 모두
+// 같은가다. 소속 표는 꼴이 가린다 - 칸의 CHECK 는 그 칸의 표에만 걸리고, 다른 표의 제약(FK 따위)은 꼴이 다르다.
+func ownCheck(c pg.AddedColumn, desc string) bool {
+	want, ok := pg.PGOnlyColumnOf(c.Table, c.Col.Name)
+	return ok && c.Check != "" && want.Check == c.Check && desc == want.Check+" "+want.CheckDef
 }
 
 // dropAddition 은 잰 뒤 증분 하나가 더한 것을 거꾸로 지운다: 새 표 갈래는 표를, 그 밖은 색인을 거꾸로 지우고 새 칸 갈래는 그 뒤에

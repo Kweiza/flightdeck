@@ -226,7 +226,10 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 		if via != "web" {
 			rev.Machine = p.MachineID
 		}
-		wrote, err := t.ReviseSubproject(in.Project, rev, after)
+		// rm 은 지우는 정의가 지금 명부 아래 살아 있을 때만 고정을 센다 - 가려진 정의의 고정은 이미 자동으로 읽혀 이 rm 이 푸는 것이
+		// 없다(같은 트랜잭션의 정의 · 명부로 짓는 판정 색인 - 읽기의 갈래와 같은 술어다).
+		_, live := branchScope(in.Project, store.BranchSource{Defs: defs, Root: root, Members: members}).PinTarget(in.Name)
+		wrote, err := t.ReviseSubproject(in.Project, rev, after, live)
 		if err != nil {
 			return err
 		}
