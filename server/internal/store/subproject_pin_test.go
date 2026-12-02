@@ -145,6 +145,10 @@ func TestMigrateDownDropsOnlyNullPinColumns(t *testing.T) {
 			pgExec(t, s, `ALTER TABLE project_subproject_revision ADD CONSTRAINT project_subproject_revision_pinned_open
 				CHECK (pinned_open IS NULL OR rev > 0)`)
 		}, []string{"project_subproject_revision_pinned_open", "말없이"}},
+		{"같은 이름 · 칸을 안 보는 제약", func(t *testing.T, s *Store) { // 칸 의존 재기에 안 걸린다 - 표 + 이름으로 찾아야 잡힌다
+			pgExec(t, s, `ALTER TABLE project_subproject_revision DROP CONSTRAINT project_subproject_revision_pinned_open`)
+			pgExec(t, s, `ALTER TABLE project_subproject_revision ADD CONSTRAINT project_subproject_revision_pinned_open CHECK (rev > 0)`)
+		}, []string{"project_subproject_revision.project_subproject_revision_pinned_open(지금", "CHECK ((rev > 0))", "부딪힌다"}},
 		{"남이 건 색인", func(t *testing.T, s *Store) {
 			pgExec(t, s, `CREATE INDEX item_pin_foreign ON item(subproject_pin)`)
 		}, []string{"item_pin_foreign", "말없이"}},
@@ -180,6 +184,80 @@ func TestMigrateDownDropsOnlyNullPinColumns(t *testing.T) {
 				t.Fatalf("거절했는데 원장이 바뀌었다(값 %d → %d, 더함 %q 지움 %q)", pins, after, added, removed)
 			}
 		})
+	}
+}
+
+// 내림의 재기 · 잠금 · 지우기는 원장 스키마(public)의 객체만 가리킨다 - search_path 에서 public 보다 앞선 스키마(shadow, 내림 역할이
+// 지울 수 있다)에 동명 표 · 칸 · 색인과 값 · 행을 두고, 시험 연결이 그 표들을 잡은 채로 25→23 을 내리면 public 쪽 판정대로 선다(public
+// 은 비었다 - 판 23, 모양이 갓 깐 판 23 과 같다). shadow 의 표 · 칸 · 색인 · 행은 그대로다. 이름만 쓰면 재기는 shadow 의 값 · 행에
+// 거절하고, 잠금은 시험 연결의 잠금 앞에서 서며, 지우기는 shadow 의 색인 · 칸 · 표를 지운다.
+func TestMigrateDownStaysInTheLedgerSchema(t *testing.T) {
+	ctx := context.Background()
+	_, fresh23 := ledgerAtVersion(t, 23)
+	want23 := catalogSnapshot(t, fresh23)
+
+	path, s := ledgerAtVersion(t, 25)
+	for _, q := range []string{
+		`CREATE SCHEMA shadow AUTHORIZATION ` + pg.OwnerRole,
+		`CREATE TABLE shadow.item (project text, subproject_pin text)`,
+		`CREATE INDEX item_by_subproject_pin ON shadow.item (project, subproject_pin) WHERE subproject_pin IS NOT NULL`,
+		`INSERT INTO shadow.item VALUES ('p', 'board')`,
+		`CREATE TABLE shadow.project_subproject (name text)`,
+		`INSERT INTO shadow.project_subproject VALUES ('board')`,
+		`ALTER TABLE shadow.item OWNER TO ` + pg.OwnerRole,
+		`ALTER TABLE shadow.project_subproject OWNER TO ` + pg.OwnerRole,
+		`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = shadow, public', current_database()); END $$`,
+	} {
+		pgExec(t, s, q)
+	}
+	shadow := func() []string {
+		return catalogNames(t, s, "shadow 카탈로그", `
+			SELECT 'rel ' || c.relname || ' ' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			  WHERE n.nspname = 'shadow'
+			UNION ALL SELECT 'col ' || table_name || '.' || column_name FROM information_schema.columns WHERE table_schema = 'shadow'
+			ORDER BY 1`)
+	}
+	before := shadow()
+	if !slices.Contains(before, "rel item_by_subproject_pin i") || !slices.Contains(before, "col item.subproject_pin") {
+		t.Fatalf("전제가 깨졌다 - shadow 에 동명 색인 · 칸이 없다: %q", before)
+	}
+
+	holder, err := s.DB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	htx, err := holder.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = htx.Rollback() }()
+	if _, err := htx.ExecContext(ctx, `LOCK TABLE shadow.item, shadow.project_subproject IN ACCESS SHARE MODE`); err != nil {
+		t.Fatalf("shadow 표 잡기: %v", err)
+	}
+
+	if err := MigrateTo(ctx, path, 23, quietLog()); err != nil {
+		t.Fatalf("search_path 앞에 동명 객체가 있는 25→23 내림: %v - public 은 비어 내려가야 한다", err)
+	}
+	if got := shadow(); !slices.Equal(got, before) {
+		added, removed := catalogDiff(before, got)
+		t.Fatalf("내림이 shadow 의 객체를 바꿨다: 더함 %q 지움 %q", added, removed)
+	}
+	if n := pgCount(t, s, `SELECT (SELECT count(*) FROM shadow.item WHERE subproject_pin IS NOT NULL) * 10 +
+		(SELECT count(*) FROM shadow.project_subproject)`); n != 11 {
+		t.Fatalf("shadow 의 행이 바뀌었다(%d - 11 이어야 한다)", n)
+	}
+	if err := htx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	pgExec(t, s, `DROP SCHEMA shadow CASCADE`)
+	pgExec(t, s, `DO $$ BEGIN EXECUTE format('ALTER DATABASE %I RESET search_path', current_database()); END $$`)
+	if v := pgCount(t, s, `SELECT max(version) FROM public.schema_version`); v != 23 {
+		t.Fatalf("내린 판이 %d 다(23 이어야 한다)", v)
+	}
+	if got := catalogSnapshot(t, s); !slices.Equal(got, want23) {
+		added, removed := catalogDiff(want23, got)
+		t.Fatalf("25→23 내린 public 이 갓 깐 판 23 과 다르다: 더함 %q 지움 %q", added, removed)
 	}
 }
 

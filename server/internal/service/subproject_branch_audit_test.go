@@ -171,8 +171,8 @@ func TestSubprojectPinFieldStaysInItsFiles(t *testing.T) {
 }
 
 // 큰 명부: 루트 프로젝트에 멤버 200 자리 · 정의 50 × 범위 32 · 열린 카드 1000 장 × 경로 100 개(멤버 자리 · 범위 · 밖이 섞인다). 스냅숏
-// 한 번 색인(judge.SubprojectScopeOf)하고 보드와 같은 집계(tallyBranches)로 보드 응답의 갈래 축(BoardSubprojects)을 지어 JSON 바이트를
-// 잰다 - 경로마다 멤버 자리를 다시 훑지 않는다(성분 나무 한 번).
+// 한 번 색인(judge.SubprojectScopeOf)하고 보드와 같은 집계(tallyBranches)로 보드 응답의 갈래 필드(BoardSubprojects)를 지어 그 JSON
+// 바이트를 잰다 - 경로마다 멤버 자리를 다시 훑지 않는다(성분 나무 한 번). 보고하는 수는 갈래 필드 크기다(보드 응답 전체가 아니다).
 func BenchmarkBoardSubprojectsLargeRoster(b *testing.B) {
 	var defs []model.Subproject
 	for i := range 50 {
@@ -214,5 +214,5 @@ func BenchmarkBoardSubprojectsLargeRoster(b *testing.B) {
 		}
 		size = len(raw)
 	}
-	b.ReportMetric(float64(size), "json-bytes/op")
+	b.ReportMetric(float64(size), "subprojects-field-bytes/op")
 }

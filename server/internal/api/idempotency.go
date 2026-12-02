@@ -353,9 +353,13 @@ func ReplaySessionWrite(method, path string, body []byte) (service.SessionWrite,
 //
 // done 채널이 있는 이유: 같은 키의 요청이 **동시에** 오면 뒤엣것이 앞엣것의
 // 결과를 기다려야 한다. 안 기다리면 둘 다 처리로 들어가 멱등이 깨진다.
+//
+// settled 는 이 자리를 잡은 요청이 원장 조회(begin 의 ledgerVerdict)를 마치고 키의 임자로 섰다는 표식이다 - 닫히기 전의 자리는 임시
+// 선점이라, 지문이 다른 뒤 요청은 그것만으로 충돌을 확정하지 않고 기다린다(claim 의 ★). 임자가 못 되면(abandon) done 이 닫힌다.
 type idemEntry struct {
 	fingerprint string
 	done        chan struct{}
+	settled     chan struct{}
 	closeOnce   sync.Once // 결과 확정은 한 번뿐이다. 두 번 닫으면 그 자리에서 서버가 죽는다
 	at          time.Time
 
@@ -384,8 +388,24 @@ type idemStore struct {
 	db  idemBacking
 	log *slog.Logger
 
-	// beforeClaim 은 시험의 끼움 자리다(begin 이 메모리 키를 잡기 직전). 운영에서는 nil 이다.
-	beforeClaim func()
+	// seam 은 시험의 끼움 자리다(idemSeam 의 자리마다 부른다). 운영에서는 nil 이다.
+	seam func(idemSeam)
+}
+
+// idemSeam 은 시험이 경합을 끼우는 자리다(idemStore.seam).
+type idemSeam int
+
+const (
+	seamBeforeClaim   idemSeam = iota // begin 이 메모리 키를 잡기 직전
+	seamClaimed                       // begin 이 메모리 키를 잡은 뒤 · 원장 조회 전(임시 선점)
+	seamAwaitHolder                   // claim 이 원장 조회를 마치지 않은 다른 지문의 자리를 기다리기 직전
+	seamBeforePersist                 // finish 가 영속 기록을 남기기 직전(업무는 커밋됐고 자리는 아직 쥐고 있다)
+)
+
+func (s *idemStore) at(p idemSeam) {
+	if s.seam != nil {
+		s.seam(p)
+	}
 }
 
 // idemBacking 은 멱등 기록의 영속 계층이다.
@@ -508,43 +528,53 @@ func (s *idemStore) persistedMatch(ctx context.Context, key, fingerprint string)
 // 커밋하고 메모리 자리를 비울 때(고정 · 개정 라우트는 메모리에 응답을 안 남기고, 다른 라우트의 자리도 밀려날 수 있다) 둘 다
 // 성공하고, 뒤의 저장이 앞의 첫 응답을 덮는다. 잡은 뒤면 그 쓰기는 끝났고(그 원장에 보인다) 아직이면 메모리 자리에서 이미 충돌이다.
 // 재기동 뒤 메모리가 비었을 때 영속 표가 재생의 원천인 것도 같은 조회다.
-// 남은 틈: 커밋 뒤에 남기는 라우트(persist)가 업무를 커밋한 뒤 그 영속 기록을 쓰기 전(finish)에 메모리에서 밀려나면 영속 표에도 아직
-// 없다 - 업무와 멱등 기록이 다른 트랜잭션인 한 닫히지 않는다. 그 틈에 들어온 다른 지문의 쓰기는 저장에서 덮지 못하고 드러난다
-// (store.PutIdemRecord).
+// ★ 커밋 뒤에 남기는 라우트(persist)는 영속 기록을 다 남길 때까지 자리를 쥔다(finish) - 그 전에 놓으면 메모리에서 밀려난 틈에
+// 영속 표에도 아직 없는 키로 다른 지문의 쓰기가 선다.
+// ★ 원장 조회를 마치기 전의 자리는 임시 선점이다(idemEntry.settled) - 조회가 끝나면 임자로 서고(settle), 임자가 못 되면 놓는다(abandon).
 func (s *idemStore) begin(ctx context.Context, key, fingerprint string, route idemRoute) (*idemEntry, bool, *IdemMatch, error) {
-	if s.beforeClaim != nil {
-		s.beforeClaim()
-	}
+	s.at(seamBeforeClaim)
 	e, replay, m := s.claim(ctx, key, fingerprint)
 	if e == nil || replay {
 		return e, replay, m, nil
 	}
-	pe, pm, err := s.persistedMatch(ctx, key, fingerprint)
+	s.at(seamClaimed)
+	pe, pm, err := s.ledgerVerdict(ctx, key, fingerprint, route)
 	switch {
 	case err != nil, pm != nil && pm.Conflict:
 		s.abandon(key, e)
 		return nil, false, pm, err
-	case pe != nil && route.txLedger:
-		// 고정 라우트의 같은 요청이다 - 재생은 서비스가 지금 관문을 지난 뒤 같은 기록으로 한다(idemRoute.txLedger).
-		return e, false, nil, nil
 	case pe != nil:
 		s.abandon(key, e)
 		return pe, true, pm, nil
 	}
+	close(e.settled)
+	return e, false, nil, nil
+}
+
+// ledgerVerdict 는 잡은 키를 원장(영속 공통 표 · 서브 프로젝트 개정 원장)과 맞댄 판정이다: 새로 처리하라 (nil, nil, nil) · 영속 기록을
+// 재생하라 (기록, 판정, nil) · 충돌 (nil, 판정, nil) · 조회 실패 (nil, nil, errIdemLookup). 고정 라우트의 같은 지문 기록은 새로 처리로
+// 넘긴다(idemRoute.txLedger - 재생은 서비스가 관문 뒤에 한다).
+func (s *idemStore) ledgerVerdict(ctx context.Context, key, fingerprint string, route idemRoute) (*idemEntry, *IdemMatch, error) {
+	pe, pm, err := s.persistedMatch(ctx, key, fingerprint)
+	switch {
+	case err != nil, pm != nil && pm.Conflict:
+		return nil, pm, err
+	case pe != nil && route.txLedger:
+		return nil, nil, nil
+	case pe != nil:
+		return pe, pm, nil
+	}
 	if route.revision {
-		return e, false, nil, nil
+		return nil, nil, nil
 	}
 	taken, err := s.subprojectIdemTaken(ctx, key)
 	switch {
 	case err != nil:
-		s.abandon(key, e)
-		return nil, false, nil, &errIdemLookup{ledger: "서브 프로젝트 개정 원장", err: err}
+		return nil, nil, &errIdemLookup{ledger: "서브 프로젝트 개정 원장", err: err}
 	case taken:
-		s.abandon(key, e)
-		return nil, false, &IdemMatch{Conflict: true,
-			Reason: "이 키는 서브 프로젝트 쓰기에 이미 쓰였다 — 다른 요청이 같은 키를 재사용했다"}, nil
+		return nil, &IdemMatch{Conflict: true, Reason: "이 키는 서브 프로젝트 쓰기에 이미 쓰였다 — 다른 요청이 같은 키를 재사용했다"}, nil
 	}
-	return e, false, nil, nil
+	return nil, nil, nil
 }
 
 // subprojectIdemTaken 은 개정 원장에 그 키가 남았는가다. 영속 계층이 없으면 거짓이다. 오류는 「없음」이 아니다(begin 이 거절한다).
@@ -567,13 +597,18 @@ func (s *idemStore) abandon(key string, e *idemEntry) {
 
 // claim 은 메모리 표에서 키를 선점하거나 기존 결과를 돌려준다. 새로 처리하라(entry, false, nil) · 재생하라(entry, true, 판정) ·
 // 충돌 · 취소(nil, false, 판정) 셋 중 하나다. 영속 원장은 begin 이 본다.
+//
+// ★ 지문이 다른 자리는 그 자리가 임자로 섰을 때만(settled) 충돌이다. 원장 조회를 마치기 전의 임시 선점으로 409 를 확정하면, 재기동
+// 뒤 공통 표에 K/A 가 있는데 잘못된 K/B 가 먼저 자리를 잡은 틈에 온 원래 요청 K/A 의 정당한 재전송이 409 를 받는다(곧 K/B 도 원장에서
+// 409 라 둘 다 거절이다). 그 자리의 결정(조회 끝 · 놓음)을 기다린 뒤 처음부터 다시 판정한다.
 func (s *idemStore) claim(ctx context.Context, key, fingerprint string) (*idemEntry, bool, *IdemMatch) {
+	canceled := &IdemMatch{Reason: "앞선 같은 키의 요청을 기다리다 취소됐다"}
 	for {
 		s.mu.Lock()
 		s.evictLocked()
 		e, ok := s.entries[key]
 		if !ok {
-			e = &idemEntry{fingerprint: fingerprint, done: make(chan struct{}), at: s.now()}
+			e = &idemEntry{fingerprint: fingerprint, done: make(chan struct{}), settled: make(chan struct{}), at: s.now()}
 			s.entries[key] = e
 			s.mu.Unlock()
 			return e, false, nil
@@ -585,13 +620,25 @@ func (s *idemStore) claim(ctx context.Context, key, fingerprint string) (*idemEn
 
 		m := JudgeIdemMatch(stored, fingerprint)
 		if m.Conflict {
-			return nil, false, &m
+			select {
+			case <-e.settled:
+				return nil, false, &m
+			default:
+			}
+			s.at(seamAwaitHolder)
+			select {
+			case <-e.settled:
+			case <-done:
+			case <-ctx.Done():
+				return nil, false, canceled
+			}
+			continue
 		}
 
 		select {
 		case <-done:
 		case <-ctx.Done():
-			return nil, false, &IdemMatch{Reason: "앞선 같은 키의 요청을 기다리다 취소됐다"}
+			return nil, false, canceled
 		}
 		if !cached {
 			// 앞 요청이 저장하지 않는 응답(KeepIdemResponse)으로 끝났다. 이 키를 비우고 다시 처리한다.
@@ -610,6 +657,11 @@ func (s *idemStore) claim(ctx context.Context, key, fingerprint string) (*idemEn
 //
 // KeepIdemResponse 가 거짓인 응답(5xx · 401 · 403 · 준비 안 됨 · 사람 동작의 지금 표지 409)은 어느 층에도 저장하지 않는다 — 사유는 그
 // 함수에 있다.
+//
+// ★ 영속 기록을 남기는 응답은 그 저장이 **끝난 뒤에** 자리를 닫는다(done). 업무는 이미 커밋됐는데 자리를 먼저 닫으면, 닫힌 자리는
+// 메모리에서 밀려날 수 있고(evictLocked) 영속 표에는 아직 없어, 같은 키의 다른 지문 쓰기(고정 등)가 두 원장 모두에서 「없음」을 보고
+// 커밋한다. 닫히기 전의 자리는 밀려나지 않으므로 그 틈의 같은 키는 메모리에서 기다리거나(같은 지문) 충돌이다(다른 지문).
+// 저장이 실패해도 닫는다 - 사유는 로그에 남긴다.
 func (s *idemStore) finish(ctx context.Context, key string, e *idemEntry, rule replayRule,
 	status int, ctype string, body []byte, persist bool) {
 
@@ -620,11 +672,12 @@ func (s *idemStore) finish(ctx context.Context, key string, e *idemEntry, rule r
 		delete(s.entries, key) // 일시 장애 · 인가 거절은 다시 판정해야 한다
 	}
 	s.mu.Unlock()
-	e.closeOnce.Do(func() { close(e.done) })
+	defer e.closeOnce.Do(func() { close(e.done) })
 
 	if !persist || s.db == nil || !e.cached {
 		return
 	}
+	s.at(seamBeforePersist)
 	// ★ 저장 실패로 요청을 죽이지 않는다 — 처리는 이미 끝났고 응답도 나갔다.
 	//   다만 삼키지도 않는다: 이 줄이 없으면 "재기동을 넘는 보장이 꺼졌다"는 사실이
 	//   중복 판단이 실제로 들어갈 때까지 아무 데도 안 남는다.

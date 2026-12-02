@@ -129,6 +129,14 @@ func TestSubprojectPinRouteReplaysTheFirstBytes(t *testing.T) {
 	if now := e.pinRows(); now != before {
 		t.Fatalf("멱등 충돌이 원장을 바꿨다 %v → %v", before, now)
 	}
+
+	// 재생의 상태는 기록 그대로다 - 핸들러가 200 을 박지 않는다: 기록의 상태를 201 로 바꿔 두면 같은 키의 재생도 201 이다.
+	e.rawExec("UPDATE idempotency SET status = 201 WHERE key LIKE '%cc-1:K'")
+	if w := e.do(http.MethodPost, pinPath, body, withKey("cc-1:K"), e.dev); w.Code != http.StatusCreated ||
+		w.Header().Get("Idempotency-Replayed") != "true" || w.Body.String() != first.Body.String() {
+		t.Fatalf("기록의 상태 201 인 재생 %d replayed=%q: %s - 201 · 첫 바이트여야 한다", w.Code, w.Header().Get("Idempotency-Replayed"),
+			w.Body.String())
+	}
 }
 
 // 거절(400 꼴 · 404 없는 정의 · 409 끝난 카드 · 403 공용 토큰)은 어느 층에도 안 남는다: 같은 키로 고친 요청은 재생이 아니라 처음부터
@@ -308,15 +316,15 @@ func TestCommonLedgerIsReadAfterTheMemoryClaim(t *testing.T) {
 	pin := map[string]any{"project": testProject, "name": "hooks"}
 	var pinned *httptest.ResponseRecorder
 	var fired atomic.Bool // 끼운 고정 요청도 begin 을 지나 이 후크에 다시 닿는다 - 한 번만 끼운다(sync.Once 는 안에서 다시 부르면 멈춘다)
-	e.srv.idem.beforeClaim = func() {
-		if fired.CompareAndSwap(false, true) {
+	e.srv.idem.seam = func(at idemSeam) {
+		if at == seamBeforeClaim && fired.CompareAndSwap(false, true) {
 			pinned = e.do(http.MethodPost, pinPath, pin, withKey("cc-1:X"), e.dev)
 		}
 	}
 	judgments := func() string { return e.rawCell("SELECT count(*) FROM judgment") }
 	before := judgments()
 	w := e.do(http.MethodPost, "/api/v1/judgments", note, withKey("cc-1:X"), e.dev)
-	e.srv.idem.beforeClaim = nil
+	e.srv.idem.seam = nil
 	if pinned == nil || pinned.Code != http.StatusOK {
 		t.Fatalf("끼움 자리의 고정이 안 섰다: %v", pinned)
 	}
@@ -329,6 +337,117 @@ func TestCommonLedgerIsReadAfterTheMemoryClaim(t *testing.T) {
 	again := e.do(http.MethodPost, pinPath, pin, withKey("cc-1:X"), e.dev)
 	if again.Code != http.StatusOK || again.Header().Get("Idempotency-Replayed") != "true" || again.Body.String() != pinned.Body.String() {
 		t.Fatalf("고정의 재전송 %d replayed=%q: %s", again.Code, again.Header().Get("Idempotency-Replayed"), again.Body.String())
+	}
+}
+
+// 커밋 뒤에 남기는 라우트(판단)는 영속 기록을 다 남길 때까지 메모리 자리를 쥔다: 판단이 커밋된 뒤 · 그 기록을 남기기 직전(끼움
+// 자리)에 캐시를 밀어내고(상한 0 - 닫힌 자리는 모두 나간다) 같은 K 로 고정하면, 고정은 409 이고 쓰기는 판단 하나뿐이다(고정 · 고정
+// 기록 0, 멱등 기록은 판단의 것). 재기동 뒤에도 K 는 판단의 재생이고 고정은 409 다. 자리를 저장 전에 닫으면 밀려난 틈에 두 원장 모두
+// 「없음」이라 고정이 선다.
+func TestPersistedClaimIsHeldUntilTheRecordIsSaved(t *testing.T) {
+	e := newPinEnv(t)
+	note := map[string]any{"project": testProject, "session_id": e.sess, "kind": "decision", "body": "본문"}
+	pin := map[string]any{"project": testProject, "name": "hooks"}
+	var pinned *httptest.ResponseRecorder
+	var fired atomic.Bool
+	e.srv.idem.seam = func(at idemSeam) {
+		if at != seamBeforePersist || !fired.CompareAndSwap(false, true) {
+			return
+		}
+		idem := e.srv.idem
+		idem.mu.Lock()
+		keep := idem.max
+		idem.max = 0
+		idem.mu.Unlock()
+		pinned = e.do(http.MethodPost, pinPath, pin, withKey("cc-1:X"), e.dev)
+		idem.mu.Lock()
+		idem.max = keep
+		idem.mu.Unlock()
+	}
+	judgments := func() int { return atoi(t, e.rawCell("SELECT count(*) FROM judgment")) }
+	beforeJ, before := judgments(), e.pinRows()
+	w := e.do(http.MethodPost, "/api/v1/judgments", note, withKey("cc-1:X"), e.dev)
+	e.srv.idem.seam = nil
+	if w.Code != http.StatusCreated || !fired.Load() {
+		t.Fatalf("판단 %d(끼움 %v): %s", w.Code, fired.Load(), w.Body.String())
+	}
+	if pinned == nil {
+		t.Fatal("끼움 자리의 고정이 안 불렸다")
+	}
+	if pinned.Code != http.StatusConflict || errorOf(t, pinned)["code"] != "idempotency_conflict" {
+		t.Fatalf("판단의 기록 저장 전 같은 K 고정 %d: %s - 409 idempotency_conflict 여야 한다", pinned.Code, pinned.Body.String())
+	}
+	if now := e.pinRows(); judgments() != beforeJ+1 || now[0] != before[0] || now[2] != before[2] ||
+		atoi(t, now[1]) != atoi(t, before[1])+1 {
+		t.Fatalf("쓰기가 판단 하나가 아니다: 판단 %d → %d · (고정, 멱등 기록, 고정 기록) %v → %v", beforeJ, judgments(), before, now)
+	}
+	if got := e.rawCell("SELECT body FROM idempotency WHERE key LIKE '%cc-1:X'"); got != w.Body.String() {
+		t.Fatalf("K 의 멱등 기록이 판단의 첫 응답이 아니다:\n판단 %s\n기록 %s", w.Body.String(), got)
+	}
+	e.restart()
+	if p := e.do(http.MethodPost, pinPath, pin, withKey("cc-1:X"), e.dev); p.Code != http.StatusConflict {
+		t.Fatalf("재기동 뒤 같은 K 고정 %d: %s", p.Code, p.Body.String())
+	}
+	again := e.do(http.MethodPost, "/api/v1/judgments", note, withKey("cc-1:X"), e.dev)
+	if again.Code != http.StatusCreated || again.Header().Get("Idempotency-Replayed") != "true" || again.Body.String() != w.Body.String() ||
+		judgments() != beforeJ+1 || e.pinCol() != before[0] {
+		t.Fatalf("재기동 뒤 판단 재전송 %d replayed=%q · 판단 %d · 고정 %s", again.Code, again.Header().Get("Idempotency-Replayed"),
+			judgments(), e.pinCol())
+	}
+}
+
+// 원장 조회를 마치지 않은 임시 선점으로 충돌을 확정하지 않는다: 공통 표에 K/A(판단)가 있는 채 재기동 → 잘못된 K/B 가 메모리 자리를
+// 잡고 원장 조회 전(끼움 자리)에 원래 요청 K/A 가 온다 → K/A 는 K/B 의 결정을 기다린 뒤 다시 판정해 첫 응답의 재생이고, K/B 는
+// 원장에서 409 다. 판단은 처음 하나뿐이다. 임시 선점의 지문만 보고 409 를 내면 정당한 재전송까지 거절된다.
+func TestUnsettledClaimDoesNotDecideAConflict(t *testing.T) {
+	e := newPinEnv(t)
+	noteA := map[string]any{"project": testProject, "session_id": e.sess, "kind": "decision", "body": "A"}
+	noteB := map[string]any{"project": testProject, "session_id": e.sess, "kind": "decision", "body": "B"}
+	first := e.do(http.MethodPost, "/api/v1/judgments", noteA, withKey("cc-1:K"), e.dev)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("K/A 판단 %d: %s", first.Code, first.Body.String())
+	}
+	e.restart()
+	judgments := func() string { return e.rawCell("SELECT count(*) FROM judgment") }
+	before := judgments()
+
+	var a *httptest.ResponseRecorder
+	aDone := make(chan struct{})
+	awaiting := make(chan struct{}, 1)
+	var fired atomic.Bool
+	e.srv.idem.seam = func(at idemSeam) {
+		switch {
+		case at == seamAwaitHolder:
+			select {
+			case awaiting <- struct{}{}:
+			default:
+			}
+		case at == seamClaimed && fired.CompareAndSwap(false, true): // K/B 가 자리를 잡았고 원장 조회 전이다
+			go func() {
+				defer close(aDone)
+				a = e.do(http.MethodPost, "/api/v1/judgments", noteA, withKey("cc-1:K"), e.dev)
+			}()
+			select { // K/A 가 K/B 의 자리를 기다리기 시작했거나(고친 길) 그 자리에서 이미 판정을 냈다
+			case <-awaiting:
+			case <-aDone:
+			}
+		}
+	}
+	b := e.do(http.MethodPost, "/api/v1/judgments", noteB, withKey("cc-1:K"), e.dev)
+	<-aDone
+	e.srv.idem.seam = nil
+	if !fired.Load() {
+		t.Fatal("전제가 깨졌다 - K/B 의 잡은 뒤 끼움 자리에 안 닿았다")
+	}
+	if b.Code != http.StatusConflict || errorOf(t, b)["code"] != "idempotency_conflict" {
+		t.Fatalf("K/B %d: %s - 원장의 K/A 로 409 여야 한다", b.Code, b.Body.String())
+	}
+	if a.Code != http.StatusCreated || a.Header().Get("Idempotency-Replayed") != "true" || a.Body.String() != first.Body.String() {
+		t.Fatalf("K/B 의 임시 선점 옆 K/A 재전송 %d replayed=%q: %s - 첫 응답의 재생이어야 한다", a.Code,
+			a.Header().Get("Idempotency-Replayed"), a.Body.String())
+	}
+	if now := judgments(); now != before {
+		t.Fatalf("판단이 %s → %s - 처음 하나뿐이어야 한다", before, now)
 	}
 }
 

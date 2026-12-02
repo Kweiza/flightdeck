@@ -1173,6 +1173,8 @@ type downStep struct {
 // 거치는 쓰기(옛 바이너리 · 손 SQL)가 끼어도 재고 지우는 사이에 행 · 값이 들어오지 못한다. 잠그는 순서는 표 이름 순서 하나다.
 // ★ CASCADE 로 지우지 않는다: 새 표를 가리키는 다른 것이 생겼다면 DROP 이 실패해 되감기는 편이 옳다. 칸은 DROP COLUMN 이 그 칸의
 // 색인 · 표 제약을 말없이 함께 지우므로, 증분이 만들지 않은 것이 칸에 걸려 있으면 지우기 전에 거절한다(addedColumnDependents).
+// ★ 재기 · 잠금 · 지우기는 모두 원장 스키마로 한정한 같은 객체를 가리킨다(inLedger · ledgerSchema) - 이름만 쓰면 search_path 에서 원장보다
+// 앞선 스키마의 동명 객체를 잠그고 지운다(재기는 원장 것을 보고 지우기는 남의 것을 지운다).
 func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) error {
 	_, v, _, err := readMigrationState(ctx, tx)
 	if err != nil {
@@ -1206,7 +1208,11 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 	}
 	slices.Sort(locks)
 	if locks = slices.Compact(locks); len(locks) > 0 {
-		if _, err := tx.ExecContext(ctx, "LOCK TABLE "+strings.Join(locks, ", ")+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+		qualified := make([]string, len(locks))
+		for i, t := range locks {
+			qualified[i] = inLedger(t)
+		}
+		if _, err := tx.ExecContext(ctx, "LOCK TABLE "+strings.Join(qualified, ", ")+" IN ACCESS EXCLUSIVE MODE"); err != nil {
 			return fmt.Errorf("내릴 표(%s)를 잠그지 못했다: %w", strings.Join(locks, ", "), err)
 		}
 	}
@@ -1243,20 +1249,23 @@ var downColumnRelease = map[string]string{
 
 // downRefusal 은 잠근 뒤 증분 하나를 내리면 무엇을 잃는가다. 빈 글이면 잃을 것이 없다. 새 표 갈래는 행이 있는 표, 새 칸 갈래는
 // 값이 있는 칸과 그 증분이 만들지 않은 채 칸에 걸린 것을 댄다. 어느 갈래든 지울 인덱스가 그 증분이 만든 꼴이 아니면(없거나 · 다른
-// 표 · 다른 칸 · 다른 부분 WHERE) 댄다 - 이름만 보고 지우면 같은 이름으로 다시 만든 남의 인덱스를 지운다.
+// 표 · 다른 칸 · 다른 부분 WHERE) 댄다 - 이름만 보고 지우면 같은 이름으로 다시 만든 남의 인덱스를 지운다. 칸 갈래는 그 증분이 단 CHECK
+// 이름이 칸의 표에 다른 꼴로 있어도 댄다(addedCheckRefusal).
 func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 	var why []string
-	w, err := addedIndexRefusal(ctx, tx, d)
-	if err != nil {
-		return "", err
-	}
-	if w != "" {
-		why = append(why, w)
+	for _, shape := range []func(context.Context, *txConn, downStep) (string, error){addedIndexRefusal, addedCheckRefusal} {
+		w, err := shape(ctx, tx, d)
+		if err != nil {
+			return "", err
+		}
+		if w != "" {
+			why = append(why, w)
+		}
 	}
 	var busy []string
 	for _, t := range d.add.Tables {
 		var n int64
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+t).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+inLedger(t)).Scan(&n); err != nil {
 			return "", fmt.Errorf("표 %s 의 행을 세지 못했다: %w", t, err)
 		}
 		if n > 0 {
@@ -1270,7 +1279,7 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 	var filled, foreign, release []string
 	for _, c := range d.add.Columns {
 		var n int64
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+c.Table+" WHERE "+c.Col.Name+" IS NOT NULL").Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+inLedger(c.Table)+" WHERE "+c.Col.Name+" IS NOT NULL").Scan(&n); err != nil {
 			return "", fmt.Errorf("칸 %s.%s 의 값을 세지 못했다: %w", c.Table, c.Col.Name, err)
 		}
 		if n > 0 {
@@ -1311,7 +1320,7 @@ func addedIndexRefusal(ctx context.Context, tx *txConn, d downStep) (string, err
 		}
 		var got string
 		err := tx.QueryRowContext(ctx, `SELECT pg_get_indexdef(i.oid) FROM pg_class i JOIN pg_namespace n ON n.oid = i.relnamespace
-			WHERE n.nspname = 'public' AND i.relname = ? AND i.relkind = 'i'`, name).Scan(&got)
+			WHERE n.nspname = ? AND i.relname = ? AND i.relkind = 'i'`, ledgerSchema, name).Scan(&got)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			bad = append(bad, name+"(없다)")
@@ -1327,6 +1336,47 @@ func addedIndexRefusal(ctx context.Context, tx *txConn, d downStep) (string, err
 	return fmt.Sprintf("증분 %d(%s)가 만든 인덱스가 그 꼴로 있지 않다(%s) - 같은 이름의 남의 인덱스를 지우지 않는다. 그 이름을 비우거나 "+
 		"증분이 만든 꼴로 되돌려라", d.m.To, d.m.Name, strings.Join(bad, " · ")), nil
 }
+
+// addedCheckRefusal 은 증분 d 가 더한 칸의 CHECK 가운데, 그 이름의 제약이 칸의 표(원장 스키마)에 증분이 만든 꼴(pg.PGOnlyColumnOf 의
+// CheckDef)과 다르게 있는 것의 사유다(없으면 빈 글). 없는 것은 잃을 것이 없어 지나간다 - 다시 올리면 증분이 다시 단다.
+//
+// ★ 왜 칸 의존(addedColumnDependents)과 따로 재나: 그 재기는 칸에 걸린 것만 본다. 같은 이름의 제약이 칸을 안 보는 꼴(`CHECK (rev > 0)`)로
+// 바뀌어 있으면 거기 안 잡히고, 칸을 지워도 그 제약은 남아 판 24 로 내려간 뒤 다음 24→25 가 그 이름에 부딪힌다. 표 + 이름으로 찾는다.
+func addedCheckRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
+	var bad []string
+	for _, c := range d.add.Columns {
+		if c.Check == "" {
+			continue
+		}
+		want, ok := pg.PGOnlyColumnOf(c.Table, c.Col.Name)
+		if !ok || want.Check != c.Check {
+			bad = append(bad, c.Check+"(증분이 만든 꼴을 이 판이 모른다)")
+			continue
+		}
+		var got string
+		err := tx.QueryRowContext(ctx, `SELECT pg_get_constraintdef(k.oid) FROM pg_constraint k JOIN pg_class t ON t.oid = k.conrelid
+			JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = ? AND t.relname = ? AND k.conname = ?`,
+			ledgerSchema, c.Table, c.Check).Scan(&got)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return "", fmt.Errorf("제약 %s.%s 의 정의를 읽지 못했다: %w", c.Table, c.Check, err)
+		case got != want.CheckDef:
+			bad = append(bad, fmt.Sprintf("%s.%s(지금 %q - 증분은 %q)", c.Table, c.Check, got, want.CheckDef))
+		}
+	}
+	if len(bad) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("증분 %d(%s)가 단 CHECK 이름의 제약이 그 꼴로 있지 않다(%s) - 칸만 지우면 그 제약이 남아 다시 올릴 때 그 이름에 "+
+		"부딪힌다. 그 이름을 비우거나 증분이 만든 꼴로 되돌려라", d.m.To, d.m.Name, strings.Join(bad, " · ")), nil
+}
+
+// ledgerSchema 는 원장 객체가 사는 스키마다. 내림의 재기 · 잠금 · 지우기가 이 하나로 같은 객체를 가리킨다(inLedger).
+const ledgerSchema = "public"
+
+// inLedger 는 원장 스키마로 한정한 객체 이름이다. name 은 증분 SQL 에서 읽은 식별자(pg.AdditionOf - `[a-z_][a-z0-9_]*`)다.
+func inLedger(name string) string { return ledgerSchema + "." + name }
 
 // addedColumnDependents 는 더한 칸 c 에 걸린 것(pg_depend 가 그 칸을 가리키는 객체) 가운데 증분이 만들지 않은 것의 설명이다. 증분이
 // 만든 것은 그 칸의 CHECK 제약(c.Check 이름 · 카탈로그의 CheckDef 꼴)과 그 증분의 부분 색인(indexes - 꼴은 addedIndexRefusal 이
@@ -1346,8 +1396,8 @@ func addedColumnDependents(ctx context.Context, tx *txConn, c pg.AddedColumn, in
 		JOIN pg_class t ON t.oid = d.refobjid
 		JOIN pg_namespace n ON n.oid = t.relnamespace
 		JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
-		WHERE d.refclassid = 'pg_class'::regclass AND n.nspname = 'public' AND t.relname = ? AND a.attname = ?
-		ORDER BY 1`, []any{c.Table, c.Col.Name}, c.Table+"."+c.Col.Name+" 에 걸린 것", func(r *rowSet) error {
+		WHERE d.refclassid = 'pg_class'::regclass AND n.nspname = ? AND t.relname = ? AND a.attname = ?
+		ORDER BY 1`, []any{ledgerSchema, c.Table, c.Col.Name}, c.Table+"."+c.Col.Name+" 에 걸린 것", func(r *rowSet) error {
 		var desc, con, idx string
 		if err := r.Scan(&desc, &con, &idx); err != nil {
 			return err
@@ -1370,21 +1420,22 @@ func ownCheck(c pg.AddedColumn, desc string) bool {
 }
 
 // dropAddition 은 잰 뒤 증분 하나가 더한 것을 거꾸로 지운다: 새 표 갈래는 표를, 그 밖은 색인을 거꾸로 지우고 새 칸 갈래는 그 뒤에
-// 칸을 거꾸로 지운다(칸의 CHECK 제약은 칸과 함께 간다).
+// 칸을 거꾸로 지운다(칸의 CHECK 제약은 칸과 함께 간다 - 그 이름 · 꼴은 addedCheckRefusal 이 같은 표에서 쟀다). 이름은 모두 원장
+// 스키마로 한정한다(inLedger).
 func dropAddition(ctx context.Context, tx *txConn, d downStep) error {
 	for i := len(d.add.Tables) - 1; i >= 0; i-- {
-		if _, err := tx.ExecContext(ctx, "DROP TABLE "+d.add.Tables[i]); err != nil {
+		if _, err := tx.ExecContext(ctx, "DROP TABLE "+inLedger(d.add.Tables[i])); err != nil {
 			return fmt.Errorf("표 %s 를 지우지 못했다: %w", d.add.Tables[i], err)
 		}
 	}
 	for i := len(d.add.Indexes) - 1; i >= 0; i-- {
-		if _, err := tx.ExecContext(ctx, "DROP INDEX "+d.add.Indexes[i]); err != nil {
+		if _, err := tx.ExecContext(ctx, "DROP INDEX "+inLedger(d.add.Indexes[i])); err != nil {
 			return fmt.Errorf("인덱스 %s 를 지우지 못했다: %w", d.add.Indexes[i], err)
 		}
 	}
 	for i := len(d.add.Columns) - 1; i >= 0; i-- {
 		c := d.add.Columns[i]
-		if _, err := tx.ExecContext(ctx, "ALTER TABLE "+c.Table+" DROP COLUMN "+c.Col.Name); err != nil {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE "+inLedger(c.Table)+" DROP COLUMN "+c.Col.Name); err != nil {
 			return fmt.Errorf("칸 %s.%s 를 지우지 못했다: %w", c.Table, c.Col.Name, err)
 		}
 	}
