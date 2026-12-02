@@ -1,0 +1,21 @@
+-- 023 · 사람 차례 기록(item.human_turn · item.human_act)을 항목으로 바로 찾는다 (schema_version 22 → 23). 인덱스 하나만 더한다 - 표 ·
+--   칸 · 행은 그대로다(데이터 변화 0).
+--
+-- ★ 왜: 사람 동작(store 의 humanTurnOf)은 전역 쓰기 잠금 아래에서 그 항목의 마지막 진입 기록과 그 뒤의 마지막 동작 기록을 읽는다.
+--   event 에는 항목 칸이 없어(항목 id 는 payload 의 item 이다) (project, kind) 범위(event_by_project_kind)를 늦은 것부터 훑으며
+--   거르면, 사람 차례였던 적도 동작 기록도 없는 카드 하나가 그 프로젝트의 진입 · 동작 이력을 끝까지 읽는다 - 잠금을 쥐는 시간이
+--   프로젝트 이력에 비례하고 뒤의 업무 쓰기는 lock_timeout 만 기다린다. 임의의 LIMIT 은 오래된 진입을 놓친다. 이 인덱스는
+--   (project, kind, payload 의 item, id) 라 항목 키 하나의 마지막 행을 범위 끝에서 바로 읽는다.
+--
+-- ★ 부분 인덱스다(그 두 종류만). 식(payload::json ->> 'item')은 그 행의 payload 를 JSON 으로 읽는다 - 모든 event 에 걸면 JSON 이
+--   아닌 payload · 글 안의 \u0000 하나로 그 행을 쓰는 업무 트랜잭션이 선다. 두 종류의 payload 는 서버가 지은 JSON 객체뿐이다
+--   (store 의 humanTurnPayload - 항목 id 는 원장의 item 행에서 오고 Postgres 의 text 는 NUL 을 못 담는다).
+--   ★ 그래서 이 인덱스를 타는 문장은 kind 를 **글자 그대로** 적는다(매개변수가 아니라). 일반 계획(generic plan)은 매개변수 값을
+--   모르니 kind = $n 으로는 부분 인덱스의 조건을 증명하지 못해 이 인덱스를 못 탄다(시험이 force_generic_plan 으로 잠근다).
+--   ★ jsonb 가 아니라 json 이다: jsonb 는 문서 어디의 \u0000 이든 거절하고, 두 종류의 payload 에는 jsonb 로 얻을 것이 없다.
+--
+-- ★ 인덱스만 더한 증분이다(pg.IndexOnly). 그래서 내림(store 의 DownSteps)은 이 인덱스와 판 23 행만 지워 22 로 돌아가고 기록을 잃지
+--   않는다. 이관 · 대조는 이 판의 원장도 판 22 와 같은 모양으로 받는다(pg.ImportCeiling) - 이관 판(pg.ImportVersion)은 22 그대로다.
+-- ★ 트랜잭션 안에서 돈다(이전 실행기의 단 하나가 한 트랜잭션이다). 그래서 CONCURRENTLY 가 아니다(019 와 같다). 소유 역할로 돈다.
+
+CREATE INDEX event_human_turn_by_item ON event(project, kind, (payload::json ->> 'item'), id) WHERE kind IN ('item.human_turn', 'item.human_act');

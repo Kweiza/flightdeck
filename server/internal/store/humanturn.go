@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
@@ -70,63 +73,91 @@ func (t *Tx) HumanTurn(project, itemID string) (model.HumanTurn, error) {
 	return humanTurnOf(t.ctx, t.tx, project, itemID)
 }
 
-// humanTurnOf 는 HumanTurn 의 몸이다(읽는 면 q - ReadTx 스냅숏도 같은 판정으로 읽는다).
+// humanTurnOf 는 HumanTurn 의 몸이다(읽는 면 q - ReadTx 스냅숏도 같은 판정으로 읽는다). 그 항목의 마지막 진입 기록, 그 뒤의 마지막
+// 동작 기록, 그 기록이 가리키는 노트(고른 보기 - model.HumanTurn.Note)를 읽는다.
 //
-// ★ 항목은 payload 의 item 으로 가린다. SQL 이 아니라 Go 가 읽는다(payloadTopString - ClaimHolderAt 의 ★: Postgres 의 JSON
-// 해석은 남의 행에 든 \u0000 하나로 질의 전체를 죽인다). SQL 은 (project, kind, id) 인덱스로 이 프로젝트의 그 종류만 늦은 것부터
-// 읽고, 진입은 그 항목의 첫 행에서 멈춘다. 동작은 그 진입 id 뒤만 읽는다. 원장의 판단 · 링크는 읽지 않는다.
+// ★ 항목 키로 바로 찾는다(증분 023 의 event_human_turn_by_item - (project, kind, payload 의 item, id)). 문장마다 그 항목의 행 범위
+// 끝 하나만 읽는다 - 프로젝트의 진입 · 동작 이력이 길어도 쓰기 잠금을 쥐는 시간이 그것에 비례하지 않는다.
+//
+// ★ 배포 전 카드(세대 0 - 진입 기록이 없다)에 동작 기록도 없으면 「기록 없음」을 「안 골랐다」로 확정하지 않는다: 세션 없는 고르기
+// 노트가 하나라도 걸려 있으면 그 노트로 「이미 골랐다」고 본다(legacyChoiceNote). 그 노트가 이 차례의 것인지 지난 차례의 것인지
+// 가를 기록이 없어서다 - 옛 보드가 노트만 쓰고 꼬리표에서 실패한 채 배포되면 같은 차례에 두 번째 고르기가 들어간다. 명시적으로
+// 다시 물으면(진입 기록이 생긴다) 세대가 0 이 아니게 돼 고를 수 있다.
 func humanTurnOf(ctx context.Context, q Reader, project, itemID string) (model.HumanTurn, error) {
 	var out model.HumanTurn
-	turn, _, err := lastEventFor(ctx, q, project, EventItemHumanTurn, itemID, 0)
-	if err != nil {
-		return out, err
+	fail := func(what string, err error) (model.HumanTurn, error) {
+		return model.HumanTurn{}, fmt.Errorf("사람 차례 %s 조회 실패(project=%q item=%q): %w", what, clip(project, 64), clip(itemID, 64), err)
 	}
-	out.Turn = turn
-	acted, payload, err := lastEventFor(ctx, q, project, EventItemHumanAct, itemID, turn)
-	if err != nil || acted == 0 {
-		return out, err
+	if err := q.QueryRowContext(ctx, humanTurnEntrySQL, project, itemID).Scan(&out.Turn); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fail("진입 기록", err)
+	}
+	var payload string
+	switch err := q.QueryRowContext(ctx, humanTurnActSQL, project, itemID, out.Turn).Scan(&payload); {
+	case errors.Is(err, sql.ErrNoRows):
+		if out.Turn != 0 {
+			return out, nil
+		}
+		note, err := legacyChoiceNote(ctx, q, project, itemID)
+		if err != nil || note == nil {
+			return out, err
+		}
+		out.Acted, out.Note = board.ActChoose, note
+		return out, nil
+	case err != nil:
+		return fail("동작 기록", err)
 	}
 	out.Acted = model.HumanActCarried // 동작 이름을 못 읽은 기록도 「남았다」다 - 차례를 다시 열지 않는 쪽으로 접는다
 	if mode, ok, _ := payloadTopString(payload, "mode"); ok && mode != "" {
 		out.Acted = mode
 	}
+	id, ok, _ := payloadTopString(payload, "judgment")
+	if !ok || id == "" {
+		return out, nil // 노트 없이 이어 남긴 기록이다 - 고른 보기를 모른다
+	}
+	j, err := scanJudgment(q.QueryRowContext(ctx, `SELECT `+judgmentCols+` FROM judgment WHERE id = ?`, id))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return out, nil
+	case err != nil:
+		return fail("동작 노트", err)
+	}
+	out.Note = &j
 	return out, nil
 }
 
-// humanTurnEventsSQL 은 이 프로젝트의 그 종류 사람 차례 기록 가운데 id 가 하한 이상인 것을 늦은 것부터 읽는다. event_by_project_kind
-// 의 (project, kind) 범위 하나만 읽는다 - 다른 프로젝트 · 다른 종류의 행은 안 읽는다(TestEventPlanStatementsHoldTheirPlan 이 일반
-// 계획으로 잰다).
+// humanTurnEntrySQL · humanTurnActSQL 은 그 항목의 마지막 진입 기록(id)과, 진입 id 뒤의 마지막 동작 기록(payload)이다.
+// event_human_turn_by_item 의 범위 끝 한 행을 읽는다(TestEventPlanStatementsHoldTheirPlan 이 일반 계획으로 잰다).
 //
-// ★ LIMIT 을 걸지 않는다. 걸면 일반 계획(project 값을 모른다)이 기본키를 거꾸로 훑으며 거르는 쪽을 고른다 - 그 프로젝트의 그 종류가
-// 드물면 원장 전체를 읽는다(쓰기 잠금 아래에서). 이 범위는 그 프로젝트가 사람 차례에 들어간 횟수(동작은 그 진입 뒤의 횟수)라 작다.
-const humanTurnEventsSQL = `SELECT id, payload FROM event WHERE project = ? AND kind = ? AND id >= ? ORDER BY id DESC`
+// ★ kind 는 글자 그대로 적는다 - 부분 인덱스(그 두 종류만)라 kind = $n 이면 일반 계획이 인덱스의 조건을 증명하지 못한다(023 의 ★).
+// 항목 식(payload::json ->> 'item')도 인덱스의 식과 글자까지 같아야 그 인덱스를 탄다.
+const (
+	humanTurnEntrySQL = `SELECT id FROM event
+		WHERE project = ? AND kind = 'item.human_turn' AND (payload::json ->> 'item') = ?
+		ORDER BY id DESC LIMIT 1`
+	humanTurnActSQL = `SELECT payload FROM event
+		WHERE project = ? AND kind = 'item.human_act' AND (payload::json ->> 'item') = ? AND id > ?
+		ORDER BY id DESC LIMIT 1`
+)
 
-// lastEventFor 는 이 프로젝트의 kind 이벤트 가운데 id 가 after 보다 크고 payload 의 item 이 itemID 인 것의 가장 큰 id 와 그
-// payload 다(없으면 0). 늦은 것부터 읽어 그 항목의 첫 행에서 멈춘다.
-func lastEventFor(ctx context.Context, q Reader, project, kind, itemID string, after int64) (int64, string, error) {
-	rows, err := q.QueryContext(ctx, humanTurnEventsSQL, project, kind, after+1)
-	if err != nil {
-		return 0, "", fmt.Errorf("사람 차례 기록 조회 실패(project=%q item=%q kind=%s): %w", clip(project, 64), clip(itemID, 64), kind, err)
+// legacyChoiceNote 는 항목에 걸린 세션 없는 고르기 노트 가운데 가장 늦은 것이다(없으면 nil). 배포 전 카드의 접기(humanTurnOf)만
+// 부른다. 꼴은 board.HumanNoteAct 의 고르기와 같다(제목 · 본문 머리 둘 다, 세션 없음). 항목 링크(judgment_link_by_target)로
+// 그 항목의 판단만 읽는다.
+func legacyChoiceNote(ctx context.Context, q Reader, project, itemID string) (*model.Judgment, error) {
+	j, err := scanJudgment(q.QueryRowContext(ctx,
+		`SELECT `+judgmentCols+`
+		   FROM judgment j JOIN judgment_link jl ON jl.judgment_id = j.id
+		  WHERE COALESCE(jl.target_project, j.project) = ?
+		    AND jl.target_kind = 'item' AND jl.target_id = ?
+		    AND j.session_id IS NULL AND starts_with(j.title, ?) AND starts_with(j.body, ?)
+		  ORDER BY j.at DESC, j.id DESC LIMIT 1`,
+		project, itemID, board.NoteTitle(board.ChoicePrefix), board.ChoicePrefix))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("배포 전 고르기 노트 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		var payload string
-		if err := rows.Scan(&id, &payload); err != nil {
-			return 0, "", fmt.Errorf("사람 차례 기록 행 해석 실패: %w", err)
-		}
-		item, ok, err := payloadTopString(payload, "item")
-		if err != nil {
-			return 0, "", fmt.Errorf("사람 차례 기록 payload 해석 실패(id=%d): %w", id, err)
-		}
-		if ok && item == itemID {
-			return id, payload, nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return 0, "", fmt.Errorf("사람 차례 기록 순회 실패: %w", err)
-	}
-	return 0, "", nil
+	return &j, nil
 }
 
 // carryHumanTurn 은 프로젝트를 옮긴 항목(이미 toProject 에 있다)의 사람 차례 세대를 새 프로젝트로 잇는다. 세대 기록은 이벤트의
@@ -151,5 +182,9 @@ func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 	if old.Acted == "" {
 		return nil
 	}
-	return t.RecordHumanAct(toProject, itemID, "", old.Acted)
+	note := ""
+	if old.Note != nil {
+		note = old.Note.ID // 이긴 노트를 그대로 가리킨다 - 옮긴 뒤에도 고른 보기가 같다
+	}
+	return t.RecordHumanAct(toProject, itemID, note, old.Acted)
 }

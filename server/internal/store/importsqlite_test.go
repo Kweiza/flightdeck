@@ -841,24 +841,36 @@ func TestTransferAcceptsTheVersionRange(t *testing.T) {
 	})
 }
 
-// transferPlan 은 판 범위 규칙을 세 문에 똑같이 건다: 범위 안이면 받고(MigrateNone), 아래면 올리라 하고, 위면 거절한다.
+// transferPlan 은 판 범위 규칙을 두 문에 건다: 범위 안이면 받고(MigrateNone), 아래면 올리라 하고, 위면 거절한다. 원본(SQLite)의
+// 맨 위는 이관 판이고, 대상(Postgres)은 그 위 인덱스만 더한 판(pg.ImportCeiling)까지 받는다.
 func TestTransferPlanFollowsTheRange(t *testing.T) {
-	for v, want := range map[int]MigrationAction{
-		pg.ImportFloor() - 1: MigrateUpgrade,
-		pg.ImportFloor():     MigrateNone,
-		pg.ImportVersion:     MigrateNone,
-		pg.ImportVersion + 1: MigrateReject,
+	for _, c := range []struct {
+		v              int
+		source, target MigrationAction
+	}{
+		{pg.ImportFloor() - 1, MigrateUpgrade, MigrateUpgrade},
+		{pg.ImportFloor(), MigrateNone, MigrateNone},
+		{pg.ImportVersion, MigrateNone, MigrateNone},
+		{pg.ImportVersion + 1, MigrateReject, MigrateNone},
+		{pg.ImportCeiling() + 1, MigrateReject, MigrateReject},
 	} {
-		if got := transferPlan(true, v, 30).Action; got != want {
-			t.Errorf("판 %d: %s(기대 %s)", v, got, want)
+		if got := transferPlan(true, c.v, 30, false).Action; got != c.source {
+			t.Errorf("원본 판 %d: %s(기대 %s)", c.v, got, c.source)
+		}
+		if got := transferPlan(true, c.v, 30, true).Action; got != c.target {
+			t.Errorf("대상 판 %d: %s(기대 %s)", c.v, got, c.target)
 		}
 	}
-	// 증분 020 · 021 이 인덱스만 더한 것이 아니어서 범위가 한 판(이관 판)이 됐다 - 한 판이면 그 판만 적는다("21-21" 이 아니라).
-	if pg.ImportFloor() != pg.ImportVersion {
-		t.Fatalf("범위가 %d-%d 다 - 한 판이라는 아래 기대를 다시 써라", pg.ImportFloor(), pg.ImportVersion)
+	// 증분 020 · 021 · 022 가 인덱스만 더한 것이 아니어서 바닥이 이관 판이다 - 원본은 한 판이면 그 판만 적는다("22-22" 가 아니라).
+	// 대상은 그 위 023(인덱스만)까지라 범위다.
+	if pg.ImportFloor() != pg.ImportVersion || pg.ImportCeiling() != pg.ImportVersion+1 {
+		t.Fatalf("범위가 %d-%d(대상 %d)다 - 아래 기대를 다시 써라", pg.ImportFloor(), pg.ImportVersion, pg.ImportCeiling())
 	}
-	if got := transferRange(); got != fmt.Sprint(pg.ImportVersion) {
-		t.Errorf("범위 표기가 %q 다(기대 %q)", got, fmt.Sprint(pg.ImportVersion))
+	if got, want := transferRange(false), fmt.Sprint(pg.ImportVersion); got != want {
+		t.Errorf("원본 범위 표기가 %q 다(기대 %q)", got, want)
+	}
+	if got, want := transferRange(true), fmt.Sprintf("%d-%d", pg.ImportVersion, pg.ImportCeiling()); got != want {
+		t.Errorf("대상 범위 표기가 %q 다(기대 %q)", got, want)
 	}
 }
 

@@ -159,11 +159,8 @@ func humanActConflict(code, reason, guidance string, now board.View) *HumanActCo
 // judgeHumanAct 는 잠금 아래에서 다시 읽은 지금 표지 now 와 화면이 본 표지(in.Expected*)를 맞댄다. 순수 함수다. 대조 순서는 개정
 // 번호(본문 · 보기) → 열(꼬리표 · 선점) → 차례 세대(사람 차례에 다시 들어감) → 이 세대에 이미 남은 고르기 · 했어(acted) → 사람
 // 상태(본 값과 지금 값) → 사람 차례(todo)다. acted 는 이 세대의 가장 늦은 사람 동작 이름이다(model.HumanTurn.Acted) - 고르기면
-// already_chosen(이긴 보기는 current.chosen), 했어면 turn_changed 다.
+// already_chosen(이긴 보기는 current.chosen), 했어면 turn_changed 다. 댓글은 표지를 맞대지 않으므로 부르지 않는다(HumanAct).
 func judgeHumanAct(in HumanActInput, now board.View, acted string) error {
-	if in.Action == board.ActNote {
-		return nil
-	}
 	conflict := func(code, reason string) error { return humanActConflict(code, reason, staleGuidance, now) }
 	if *in.ExpectedRev != now.Rev {
 		return conflict(CodeRevMismatch, fmt.Sprintf("카드 본문이 고쳐졌다(본 개정 %d, 지금 %d)", *in.ExpectedRev, now.Rev))
@@ -208,8 +205,8 @@ func humanActNote(in HumanActInput) (title, body string) {
 	return board.NoteTitle(board.CommentTitle), strings.TrimSpace(in.Text)
 }
 
-// humanActView 는 이 Tx 에서 읽은 항목의 지금 표지와 그 세대다(ItemSnapshot 과 같은 축 · 같은 함수). 판단은 고른 보기를 재는 데
-// 필요한 노트(세션 없는 고르기 제목의 노트)만 읽는다 - 링크 · 다른 판단은 안 읽는다.
+// humanActView 는 이 Tx 에서 읽은 항목의 지금 표지와 그 세대다(ItemSnapshot 과 같은 축 · 같은 함수). 판단은 이 세대의 동작
+// 기록이 가리키는 노트 하나만 읽는다(store 의 humanTurnOf) - 지난 고르기 노트 · 링크 · 다른 판단은 안 읽는다.
 func humanActView(t *store.Tx, it model.Item) (board.View, model.HumanTurn, error) {
 	rev, err := t.ItemRev(it.Project, it.ID)
 	if err != nil {
@@ -223,11 +220,7 @@ func humanActView(t *store.Tx, it model.Item) (board.View, model.HumanTurn, erro
 	if err != nil {
 		return board.View{}, model.HumanTurn{}, err
 	}
-	js, err := t.SessionlessItemNotes(it.Project, it.ID, board.NoteTitle(board.ChoicePrefix))
-	if err != nil {
-		return board.View{}, model.HumanTurn{}, err
-	}
-	return board.ViewOf(it, claimed, rev, turn, js), turn, nil
+	return board.ViewOf(it, claimed, rev, turn), turn, nil
 }
 
 // HumanAct 는 사람 동작 하나를 한 쓰기 Tx 에서 한다. 순서(모두 같은 잠금 아래, 거절은 쓰기 앞):
@@ -264,17 +257,21 @@ func (s *Service) HumanAct(ctx context.Context, in HumanActInput) (HumanActResul
 		if err := authorizeHumanAct(now, owner, cur.Assignee, in.Action); err != nil {
 			return err
 		}
-		view, turn, err := humanActView(t, cur)
-		if err != nil {
-			return err
-		}
-		if in.Action != board.ActNote && (cur.State == model.ItemDone || cur.State == model.ItemDropped) {
-			return humanActConflict(CodeItemClosed,
-				fmt.Sprintf("항목 %s 는 이미 %s 다 - 닫힌 카드의 차례 · 열은 안 바꾼다", clip(in.ItemID, 64), cur.State),
-				"남길 것이 있으면 댓글을 달아라 - 댓글은 닫힌 카드에도 남는다.", view)
-		}
-		if err := judgeHumanAct(in, view, turn.Acted); err != nil {
-			return err
+		// 댓글은 표지를 맞대지 않는다(닫힌 카드에도 남는다) - 쓰기 전 표지를 안 읽고, 쓴 뒤 한 번만 읽는다.
+		var view board.View
+		if in.Action != board.ActNote {
+			var turn model.HumanTurn
+			if view, turn, err = humanActView(t, cur); err != nil {
+				return err
+			}
+			if cur.State == model.ItemDone || cur.State == model.ItemDropped {
+				return humanActConflict(CodeItemClosed,
+					fmt.Sprintf("항목 %s 는 이미 %s 다 - 닫힌 카드의 차례 · 열은 안 바꾼다", clip(in.ItemID, 64), cur.State),
+					"남길 것이 있으면 댓글을 달아라 - 댓글은 닫힌 카드에도 남는다.", view)
+			}
+			if err := judgeHumanAct(in, view, turn.Acted); err != nil {
+				return err
+			}
 		}
 		if in.Action == board.ActChoose && !slices.Contains(board.DirectivesOf(cur.Body, board.Bases{}).Choices, in.Choice) {
 			return &HumanActBadRequestError{Code: CodeBadChoice, Reason: fmt.Sprintf("본문의 선택 보기에 없는 값 %q 다", clip(in.Choice, 80)),

@@ -171,7 +171,7 @@ func TestMigration020RollsBackWhenACountDisagrees(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), why) {
 		t.Fatalf("한 행을 건너뛴 귀속이 섰어야 한다(기대 %q): %v", why, err)
 	}
-	if v, _, _, _ := downFacts(t, s); v != 19 {
+	if v, _, _, _ := downFacts(t, s, 19, "event_by_project_kind"); v != 19 {
 		t.Fatalf("되감기지 않았다: 판 %d", v)
 	}
 	cat := `SELECT count(*) FROM pg_class WHERE relname = 'account'`

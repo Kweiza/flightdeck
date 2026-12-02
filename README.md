@@ -1018,9 +1018,10 @@ fdwhere
        the import version (22) and match. Only after they match, leave the move marker in the place of the ledger (not if
        the original differs from the fingerprint of step 3 - it stops), create and check the login accounts (db-roles), and connect as the server
        account to the ledger of the server: the moved tables must be readable and TEMPORARY must be gone. If the compare fails,
-       the accounts and the place of the ledger stay as they are - once the migrate that runs before db-roles raises the
-       Postgres ledger and the accounts change, 7 cannot compare it with the copy, and without the marker in the place of the
-       ledger that migrate sees the fd.db left there as a ledger that was never moved and stops.'
+       the accounts and the place of the ledger stay as they are - the migrate that runs before db-roles would raise the
+       mismatched ledger to this version and change the accounts (above the import version it only adds indexes, so 7 still
+       compares the raised ledger with the copy), and without the marker in the place of the ledger that migrate sees the
+       fd.db left there as a ledger that was never moved and stops.'
     export FDC_ENV="$off"; [ -f "$FDC_ENV" ]
     fdc build
     if ! fdc run --rm migrate migrate verify --from /data/fd-move.db; then
@@ -1290,12 +1291,13 @@ switched the selection file on), go back to the old version with "Stopped before
   migrate --rollback` picks the pre-upgrade dump (`fd-<ledger>-from<version>-<time>.dump`) and prints a restore script (it
   does not overwrite the live database - stop the server, and a person runs it). For any other accident, restore the whole
   database from a daily dump (the restore in "Daily dumps of a Postgres ledger").
-- **Going back to the old plugin version** opens the same Postgres ledger (version 22) as it is: in the old version's directory
+- **Going back to the old plugin version** opens the same Postgres ledger: in the old version's directory
   (the installed plugin), `fdc up -d --build` with the same selection file. The selection file's
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows".
+  version knows". Version 23, which this version adds, is a single index, so lower it first from this version's directory with
+  `fdc run --rm --no-deps migrate migrate --to 22` (no record changes) and an old version that knows version 22 opens it.
 - **Upgrades run whenever the ledger was moved.** The rollback window of older versions (for 72 hours after the move, it held
   back every migration that did more than add indexes) and `--allow-in-rollback-window` are gone in this version. Before the
   dump, an upgrade looks for rows over the index key limit and, if there are any, stops with their coordinates and leaves the ledger at its current version

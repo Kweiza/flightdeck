@@ -14,26 +14,30 @@ import (
 // `fd migrate --to N`(N 이 지금 판보다 낮다)의 내림을 잠근다: 인덱스만 더한 증분만 내리고(DownSteps), 내리면 그 인덱스와 판 행만
 // 사라지고 행은 그대로이며, 다시 올리면 같은 인덱스가 선다. 그 아래로는 거절하고 아무것도 안 바꾼다.
 
-// 내릴 수 있는 증분은 인덱스만 더한 것뿐이다. 기준선(판 18) 위의 증분 가운데 지금은 019 하나다(event_by_project_kind). 그 위의
-// 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를 더하므로 내리지 않는다 - 판 20 원장은 19 로,
-// 판 21 원장은 20 으로 못 내린다. 19 위의 판마다 그 판의 증분에서 선다(위에서부터 처음 만나는 인덱스만이 아닌 증분). 기준선은
-// 증분이 아니라 내리지 않는다.
+// 내릴 수 있는 증분은 인덱스만 더한 것뿐이다. 기준선(판 18) 위의 증분 가운데 지금은 019(event_by_project_kind)와
+// 023(event_human_turn_by_item)이다. 그 사이 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를
+// 더하고, 022(담당자 · 띄운 세션)는 칸을 더하므로 내리지 않는다 - 판 20 원장은 19 로, 판 21 원장은 20 으로, 판 22 원장은 21 로 못
+// 내린다. 판 23 원장은 22 까지만 내린다(그 아래는 증분 022 에서 선다). 기준선은 증분이 아니라 내리지 않는다.
 func TestDownStepsLowerOnlyIndexOnlySteps(t *testing.T) {
 	var downable []int
 	var index []string
 	for _, m := range pgMigrations {
 		if idx, ok := pg.IndexOnly(m.SQL); ok {
 			downable = append(downable, m.To)
-			index = idx
+			index = append(index, idx...)
 		}
 	}
-	if !slices.Equal(downable, []int{19}) || !slices.Equal(index, []string{"event_by_project_kind"}) {
-		t.Fatalf("인덱스만 더한 증분이 %v(인덱스 %v) 다(기대 [19] · [event_by_project_kind]) - 내림 · 이관 판 범위가 바뀐다", downable, index)
+	if want := []string{"event_by_project_kind", "event_human_turn_by_item"}; !slices.Equal(downable, []int{19, 23}) ||
+		!slices.Equal(index, want) || SchemaVersion != 23 {
+		t.Fatalf("인덱스만 더한 증분이 %v(인덱스 %v, 판 %d) 다(기대 [19 23] · %v) - 내림 · 이관 판 범위가 바뀐다", downable, index,
+			SchemaVersion, want)
 	}
 
-	got, err := DownSteps(19, 18, pgMigrations)
-	if err != nil || len(got) != 1 || got[0].To != 19 {
-		t.Fatalf("19→18: %v, %v", got, err)
+	for _, v := range downable {
+		got, err := DownSteps(v, v-1, pgMigrations)
+		if err != nil || len(got) != 1 || got[0].To != v {
+			t.Fatalf("%d→%d: %v, %v", v, v-1, got, err)
+		}
 	}
 	type refusal struct {
 		from, to int
@@ -43,8 +47,10 @@ func TestDownStepsLowerOnlyIndexOnlySteps(t *testing.T) {
 		{19, 17, "기준선은 내리지 않는다"},
 		{19, 19, "더 낮은 판으로만"},
 		{18, 19, "더 낮은 판으로만"},
+		{23, 21, "증분 22"},
+		{23, 18, "증분 22"},
 	}
-	for v := 20; v <= SchemaVersion; v++ {
+	for v := 20; v <= pg.ImportVersion; v++ {
 		refusals = append(refusals, refusal{v, v - 1, fmt.Sprintf("증분 %d", v)}, refusal{v, 18, fmt.Sprintf("증분 %d", v)})
 	}
 	for _, c := range refusals {
@@ -57,24 +63,25 @@ func TestDownStepsLowerOnlyIndexOnlySteps(t *testing.T) {
 	}
 }
 
-// downFacts 는 원장의 판 · 판 19 행 수 · event_by_project_kind 의 있음 · event 행 수다.
-func downFacts(t *testing.T, s *Store) (version int, row19 int, index bool, events int) {
+// downFacts 는 원장의 판 · 판 step 행 수 · 인덱스 index 의 있음 · event 행 수다.
+func downFacts(t *testing.T, s *Store, step int, index string) (version int, row int, has bool, events int) {
 	t.Helper()
 	ctx := context.Background()
-	q := `SELECT max(version), (SELECT count(*) FROM schema_version WHERE version = 19), (SELECT count(*) FROM event) FROM schema_version`
-	if err := s.db.QueryRowContext(ctx, q).Scan(&version, &row19, &events); err != nil {
+	q := `SELECT max(version), (SELECT count(*) FROM schema_version WHERE version = ?), (SELECT count(*) FROM event) FROM schema_version`
+	if err := s.db.QueryRowContext(ctx, q, step).Scan(&version, &row, &events); err != nil {
 		t.Fatal(err)
 	}
-	cat := `SELECT count(*) FROM pg_class WHERE relkind = 'i' AND relname = 'event_by_project_kind'`
+	cat := `SELECT count(*) FROM pg_class WHERE relkind = 'i' AND relname = ?`
 	var n int
-	if err := s.db.QueryRowContext(ctx, cat).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, cat, index).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	return version, row19, n == 1, events
+	return version, row, n == 1, events
 }
 
 // 판 19 원장을 18 로 내리면 그 인덱스와 판 19 행만 사라지고 행은 그대로다. 더 내리기(17 - 기준선 아래)는 거절하고 아무것도 안
-// 바꾼다. 다시 올리면 같은 인덱스가 선다. 19 위로 올린 원장은 한 판도 못 내린다(증분 020 · 021 은 인덱스만 더한 것이 아니다).
+// 바꾼다. 다시 올리면 같은 인덱스가 선다. 19 위 이관 판까지 올린 원장은 한 판도 못 내린다(증분 020 · 021 · 022 는 인덱스만 더한
+// 것이 아니다). 판 23 원장은 22 로 내리면 그 인덱스와 판 23 행만 사라지고, 22 아래로는 거절한다.
 func TestMigrateDownIsLossless(t *testing.T) {
 	ctx := context.Background()
 	path, s := ledgerAtVersion(t, 19)
@@ -82,21 +89,22 @@ func TestMigrateDownIsLossless(t *testing.T) {
 		fmtTime(time.Now())); err != nil {
 		t.Fatal(err)
 	}
-	if v, r, idx, n := downFacts(t, s); v != 19 || r != 1 || !idx || n != 1 {
+	facts19 := func() (int, int, bool, int) { return downFacts(t, s, 19, "event_by_project_kind") }
+	if v, r, idx, n := facts19(); v != 19 || r != 1 || !idx || n != 1 {
 		t.Fatalf("전제가 깨졌다: 판 %d · 판 19 행 %d · 인덱스 %v · 이벤트 %d", v, r, idx, n)
 	}
 
 	if err := MigrateTo(ctx, path, 18, quietLog()); err != nil {
 		t.Fatalf("19→18 내림: %v", err)
 	}
-	if v, r, idx, n := downFacts(t, s); v != 18 || r != 0 || idx || n != 1 {
+	if v, r, idx, n := facts19(); v != 18 || r != 0 || idx || n != 1 {
 		t.Fatalf("내린 뒤: 판 %d · 판 19 행 %d · 인덱스 %v · 이벤트 %d(기대 18 · 0 · false · 1)", v, r, idx, n)
 	}
 	why := "기준선은 내리지 않는다"
 	if err := MigrateTo(ctx, path, 17, quietLog()); err == nil || !strings.Contains(err.Error(), why) {
 		t.Fatalf("18→17 을 받았거나 사유가 다르다(기대 %q): %v", why, err)
 	}
-	if v, _, _, n := downFacts(t, s); v != 18 || n != 1 {
+	if v, _, _, n := facts19(); v != 18 || n != 1 {
 		t.Fatalf("거절했는데 원장이 바뀌었다: 판 %d · 이벤트 %d", v, n)
 	}
 
@@ -108,18 +116,43 @@ func TestMigrateDownIsLossless(t *testing.T) {
 		}
 	}
 	up(19)
-	if v, r, idx, n := downFacts(t, s); v != 19 || r != 1 || !idx || n != 1 {
+	if v, r, idx, n := facts19(); v != 19 || r != 1 || !idx || n != 1 {
 		t.Fatalf("다시 올린 뒤: 판 %d · 판 19 행 %d · 인덱스 %v · 이벤트 %d", v, r, idx, n)
 	}
 
-	// 19 위의 판은 내리지 않는다 - 판마다 한 판 내리기를 거절하고 아무것도 안 바꾼다(인덱스 · 판 19 행 · 행 그대로).
-	for v := 20; v <= SchemaVersion; v++ {
+	// 19 위 이관 판까지는 내리지 않는다 - 판마다 한 판 내리기를 거절하고 아무것도 안 바꾼다(인덱스 · 판 19 행 · 행 그대로).
+	for v := 20; v <= pg.ImportVersion; v++ {
 		up(v)
 		if err := MigrateTo(ctx, path, v-1, quietLog()); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("증분 %d", v)) {
 			t.Fatalf("%d→%d 를 받았거나 사유가 다르다: %v", v, v-1, err)
 		}
-		if got, r, idx, n := downFacts(t, s); got != v || r != 1 || !idx || n != 1 {
+		if got, r, idx, n := facts19(); got != v || r != 1 || !idx || n != 1 {
 			t.Fatalf("%d→%d 를 거절했는데 원장이 바뀌었다: 판 %d · 판 19 행 %d · 인덱스 %v · 이벤트 %d", v, v-1, got, r, idx, n)
 		}
+	}
+
+	// 판 23(사람 차례 기록의 항목 인덱스)은 22 로 내린다: 그 인덱스와 판 23 행만 사라지고 사람 차례 기록은 그대로다. 22 아래로는
+	// 여전히 거절한다. 다시 올리면 같은 인덱스가 선다.
+	up(23)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO event(at, project, kind, payload) VALUES (?, 'p', 'item.human_turn', '{"item":"x"}')`,
+		fmtTime(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	facts23 := func() (int, int, bool, int) { return downFacts(t, s, 23, "event_human_turn_by_item") }
+	if v, r, idx, n := facts23(); v != 23 || r != 1 || !idx || n != 2 {
+		t.Fatalf("판 23 전제가 깨졌다: 판 %d · 판 23 행 %d · 인덱스 %v · 이벤트 %d", v, r, idx, n)
+	}
+	if err := MigrateTo(ctx, path, 22, quietLog()); err != nil {
+		t.Fatalf("23→22 내림: %v", err)
+	}
+	if v, r, idx, n := facts23(); v != 22 || r != 0 || idx || n != 2 {
+		t.Fatalf("23→22 내린 뒤: 판 %d · 판 23 행 %d · 인덱스 %v · 이벤트 %d(기대 22 · 0 · false · 2)", v, r, idx, n)
+	}
+	if err := MigrateTo(ctx, path, 21, quietLog()); err == nil || !strings.Contains(err.Error(), "증분 22") {
+		t.Fatalf("22→21 을 받았거나 사유가 다르다: %v", err)
+	}
+	up(23)
+	if v, r, idx, n := facts23(); v != 23 || r != 1 || !idx || n != 2 {
+		t.Fatalf("23 으로 다시 올린 뒤: 판 %d · 판 23 행 %d · 인덱스 %v · 이벤트 %d", v, r, idx, n)
 	}
 }

@@ -547,6 +547,155 @@ func TestOldPathTurnNoteIsAuthorized(t *testing.T) {
 	}
 }
 
+// TestOldPathTurnNoteAuthorizesAfterTheLock 는 옛 길 노트의 인가 시각이 쓰기 잠금을 얻은 뒤의 시각인지 잰다: 화면 세션이 잠금을
+// 기다리는 사이에 끝나면 옛 꼴 고르기는 서지 않는다(새 길 /act 와 같다). 노트 작성 시각(잠금 밖)으로 인가하면 끝난 세션이 고른다.
+func TestOldPathTurnNoteAuthorizesAfterTheLock(t *testing.T) {
+	f := newActFixture(t)
+	t0 := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(t0.UnixNano())
+	f.s.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	rawExec(t, f.st, `INSERT INTO web_session(id_hash, account_id, created_at, expires_at, last_seen_at)
+		VALUES ('ws-a', 'alice', '2026-11-30T08:00:00.000000Z', '2026-11-30T09:01:00.000000Z', '2026-11-30T08:00:00.000000Z')`)
+	alice := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindWeb, AccountID: "alice", Role: auth.RoleMember,
+		WebSession: "ws-a"})
+	before := f.noteLedger(t)
+
+	held, release := make(chan struct{}), make(chan struct{})
+	holder := make(chan error, 1)
+	go func() {
+		holder <- f.st.Tx(context.Background(), func(*store.Tx) error { close(held); <-release; return nil })
+	}()
+	<-held
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.s.Note(alice, oldChoiceNote("d", "A"))
+		done <- err
+	}()
+	// 노트가 잠금을 기다리기 시작하면(쓰기 잠금 대기 하나) 세션이 끝난 뒤로 시계를 옮기고 잠금을 놓는다.
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		if countRows(t, f.st, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'`) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatal("노트가 쓰기 잠금을 기다리지 않는다")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	clock.Store(t0.Add(2 * time.Minute).UnixNano())
+	close(release)
+	if err := <-holder; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, auth.ErrActorGone) {
+		t.Fatalf("잠금을 기다리는 사이 끝난 세션의 옛 꼴 고르기 = %v, want auth.ErrActorGone", err)
+	}
+	if f.noteLedger(t) != before || len(f.choiceNotes(t, "d")) != 0 {
+		t.Fatal("거절인데 원장(실패 계측 말고)이 바뀌었다")
+	}
+}
+
+// TestHumanActCommentReadsTheTurnOnce 는 댓글이 사람 차례 기록을 쓰기 뒤에 한 번만 읽는지 잰다(쓰기 전 표지를 안 읽는다 - 댓글은
+// 표지를 맞대지 않는다). 쓰기 전에만 읽히지 않는 기록(가리키는 노트의 때가 깨진 동작 기록)을 심고, 쓰는 사이(humanActGap)에 그 뒤로
+// 새 동작 기록을 더한다 - 쓰기 전에 읽으면 깨진 기록에서 서고, 쓴 뒤 한 번만 읽으면 새 기록을 읽어 선다.
+func TestHumanActCommentReadsTheTurnOnce(t *testing.T) {
+	f := newActFixture(t)
+	rawExec(t, f.st,
+		`INSERT INTO judgment(id, project, at, kind, title, body) VALUES ('j-bad', 'p', '때가 아니다', 'decision', 't', 'b')`,
+		`INSERT INTO event(at, project, kind, payload)
+		 VALUES ('2026-11-30T09:00:00.000000Z', 'p', 'item.human_act', '{"item":"d","judgment":"j-bad","mode":"choose","tx":"committed"}')`)
+	alice := asAccount("alice", auth.RoleMember)
+	// 심은 기록이 닿는가: 표지를 맞대는 동작(쓰기 전에 읽는다)은 거기서 선다.
+	if _, err := f.s.HumanAct(alice, choose("d", "A", board.View{})); err == nil || !strings.Contains(err.Error(), "동작 노트") {
+		t.Fatalf("깨진 동작 기록 위의 고르기 = %v, want 동작 노트 조회 실패", err)
+	}
+	f.s.humanActGap = func() error {
+		rawExec(t, f.st, `INSERT INTO event(at, project, kind, payload)
+			VALUES ('2026-11-30T09:00:01.000000Z', 'p', 'item.human_act', '{"item":"d","mode":"done","tx":"committed"}')`)
+		return nil
+	}
+	defer func() { f.s.humanActGap = nil }()
+	r, err := f.s.HumanAct(alice, HumanActInput{Project: "p", ItemID: "d", Action: board.ActNote, Text: "메모"})
+	if err != nil {
+		t.Fatalf("댓글 = %v - 쓰기 전에 차례 기록을 읽었다", err)
+	}
+	if r.Judgment == nil || !r.View.Acted {
+		t.Fatalf("댓글의 결과 = %+v, want 노트 · 쓴 뒤의 표지", r)
+	}
+}
+
+// TestHumanActPreDeployChoiceNoteClosesTheTurn 는 배포 전 카드(진입 기록이 없는 세대 0)에 옛 보드가 남긴 고르기 노트만 있을 때 - 옛
+// 꼴로 원장에 바로 넣은 것이다(새 서버 길은 동작 기록을 같이 남긴다) - 새 길의 고르기를 already_chosen 으로 거절하고 current 에 그
+// 노트의 보기를 싣는지 잰다. 노트가 이 차례 것인지 지난 차례 것인지 가를 기록이 없어서다. 명시적으로 다시 물으면(진입 기록이 생긴다)
+// 고른다.
+func TestHumanActPreDeployChoiceNoteClosesTheTurn(t *testing.T) {
+	f := newHumanFixture(t, true)
+	// 배포 전 카드: 사람 차례 꼬리표 · 담당자는 있고 진입 · 동작 기록은 없다(그 판의 서버는 기록을 안 남겼다).
+	rawExec(t, f.st,
+		`INSERT INTO item(project, id, title, body, state, labels, assignee, created_at)
+		 VALUES ('p', 'old', 'old', '`+actBody+`', 'open', '["status:human"]', 'alice', '2026-11-01T00:00:00.000000Z')`,
+		`INSERT INTO judgment(id, project, session_id, at, kind, title, body)
+		 VALUES ('j-old', 'p', NULL, '2026-11-02T00:00:00.000000Z', 'decision', '`+board.ChoiceTitle("A")+`', '`+board.ChoicePrefix+`A')`,
+		`INSERT INTO judgment_link(judgment_id, target_kind, target_id, target_project) VALUES ('j-old', 'item', 'old', 'p')`)
+	if n := countRows(t, f.st, `SELECT count(*) FROM event WHERE kind IN ('item.human_turn', 'item.human_act')`); n != 0 {
+		t.Fatalf("배포 전 카드에 사람 차례 기록이 %d 개다", n)
+	}
+	v := f.seen(t, "old")
+	if v.Turn != 0 || !v.Acted || v.Chosen != "A" || v.HumanState != board.HumanTodo {
+		t.Fatalf("배포 전 카드의 표지 = %+v, want 세대 0 · acted · chosen A · todo", v)
+	}
+	alice := asAccount("alice", auth.RoleMember)
+	before := f.ledger(t)
+	_, err := f.s.HumanAct(alice, choose("old", "B", v))
+	if code, cur := conflictCode(err); code != CodeAlreadyChosen || cur == nil || cur.Chosen != "A" {
+		t.Fatalf("배포 전 노트가 있는 카드의 고르기 = %v(current %+v), want already_chosen · A", err, cur)
+	}
+	if f.ledger(t) != before {
+		t.Fatal("거절인데 원장이 바뀌었다")
+	}
+	// 명시적 다시 묻기(진입 기록이 생긴다) 뒤에는 고른다.
+	reask(t, f, "old")
+	v = f.seen(t, "old")
+	if v.Turn == 0 || v.Acted || v.Chosen != "" {
+		t.Fatalf("다시 물은 뒤의 표지 = %+v", v)
+	}
+	if _, err := f.s.HumanAct(alice, choose("old", "B", v)); err != nil {
+		t.Fatalf("다시 물은 뒤 고르기 = %v", err)
+	}
+	if got := f.seen(t, "old"); got.Chosen != "B" || !got.Acted {
+		t.Fatalf("다시 물은 뒤 고른 표지 = %+v", got)
+	}
+}
+
+// TestHumanActChosenIsThisTurnsWinner 는 current.chosen 이 이 세대의 동작 기록이 가리키는 노트의 보기인지 잰다: 지난 세대에 A 를
+// 고른 뒤 시계가 되돌아가 이 세대에 B 가 이겼으면(노트의 때는 A 가 더 늦다) 둘째 고르기의 already_chosen 은 B 를 싣는다.
+func TestHumanActChosenIsThisTurnsWinner(t *testing.T) {
+	f := newActFixture(t)
+	t0 := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(t0.UnixNano())
+	f.s.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	alice := asAccount("alice", auth.RoleMember)
+	if _, err := f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d"))); err != nil {
+		t.Fatal(err)
+	}
+	reask(t, f, "d")
+	clock.Store(t0.Add(-time.Hour).UnixNano()) // 시계가 되돌아갔다 - 이 세대의 노트가 지난 세대의 노트보다 이르다
+	v := f.seen(t, "d")
+	if _, err := f.s.HumanAct(alice, choose("d", "B", v)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.seen(t, "d").Chosen; got != "B" {
+		t.Fatalf("이 세대에 이긴 보기 = %q, want B", got)
+	}
+	_, err := f.s.HumanAct(alice, choose("d", "A", v))
+	if code, cur := conflictCode(err); code != CodeAlreadyChosen || cur == nil || cur.Chosen != "B" {
+		t.Fatalf("둘째 고르기 = %v(current %+v), want already_chosen · B", err, cur)
+	}
+}
+
 // TestHumanActConflictRefusesCodesOutsideTheList 는 current 를 싣는 409 를 HumanActCurrentCodes 밖의 코드로 만들면 패닉하는지 잰다 -
 // 그 목록이 멱등 저장 제외의 근거라 목록 밖 코드로 current 가 실리면 재생이 재인가 없이 상태를 낸다.
 func TestHumanActConflictRefusesCodesOutsideTheList(t *testing.T) {

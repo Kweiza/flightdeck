@@ -9,6 +9,7 @@ import json
 import importlib
 import shutil
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1073,6 +1074,273 @@ class Marks(unittest.TestCase):
         view = {"rev": 1, "column": "owner", "human_state": "back", "turn": 4, "acted": True, "chosen": "B"}
         new = B.item_card({"item": item, "judgments": notes, "view": view})
         self.assertEqual((new["mark"], new["column"], new["decision"]["chosen"]), ({"rev": 1, "column": "owner"}, "owner", "B"))
+
+
+NODE = shutil.which("node")
+
+
+def js_piece(src, head):
+    """src(index.html)에서 head 로 시작하는 선언 하나를 괄호를 맞춰 떼어 낸다: 함수 선언은 본문의 닫는 } 까지, 그 밖(const · let · 식 문장)은
+    깊이 0 의 ; 까지. 따옴표 · 템플릿 글 · 줄 주석 안의 괄호는 세지 않는다(떼는 조각에 정규식 글자는 없다)."""
+    if src.count(head) != 1:
+        raise AssertionError("index.html 에 %r 가 %d 번 있다(한 번이어야 뗀다)" % (head, src.count(head)))
+    i = j = src.index(head)
+    fn, depth = "function " in head, 0
+    while j < len(src):
+        ch = src[j]
+        if ch in "\"'`":
+            j += 1
+            while src[j] != ch:
+                j += 2 if src[j] == "\\" else 1
+        elif src.startswith("//", j):
+            j = src.index("\n", j)
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if fn and ch == "}" and depth == 0:
+                return src[i:j + 1]
+        elif ch == ";" and depth == 0 and not fn:
+            return src[i:j + 1]
+        j += 1
+    raise AssertionError("%r 의 끝을 못 찾았다" % head)
+
+
+# 상세 판 장면의 가짜 전역: openDetail 이 쓰는 것만. getJSON · decisionBlock 은 장면이 푸는 약속을 돌려준다. 화면을 바꾼 일은
+# t.log 에 차례대로 남는다(["title", 글] · ["body", 그린 것의 JSON]).
+DETAIL_HARNESS = r"""
+const defer = () => { let res, rej; const p = new Promise((a, b) => { res = a; rej = b; }); return { p, res, rej }; };
+const flush = () => new Promise((r) => setImmediate(r));
+function stage() {
+  const t = { log: [], pend: [], decs: [], dec: [] };
+  const node = (tag, cls, text) => ({ tag, cls: cls || "", text: text == null ? "" : String(text), kids: [], append(...k) { this.kids.push(...k); } });
+  const els = {
+    "#panel": { hidden: true },
+    "#p-title": { set textContent(v) { t.log.push(["title", String(v)]); } },
+    "#p-body": { scrollTop: 0, replaceChildren(...k) { t.log.push(["body", JSON.stringify(k)]); } },
+  };
+  t.open = build({
+    state: { open: null, project: "P", cards: [] }, $: (s) => els[s], el: node,
+    getJSON: () => { const d = defer(); t.pend.push(d); return d.p; },
+    decisionBlock: (dc, it) => { const d = defer(); t.dec.push(it.ID); t.decs.push(d); return d.p; },
+    ownerBlock: () => [], statusMenu: () => null, mediaSections: () => [], commentForm: () => node("div", "comment"),
+    section: (name, ...kids) => ({ section: name, kids }), fmt: () => "", COL_NAME: {}, MARK: "[fdboard]",
+    document: { querySelectorAll: () => [] }, CSS: { escape: (s) => s },
+  });
+  t.node = node;
+  t.answer = (id, tag, decision) => ({ item: { ID: id, Title: "제목-" + tag, Body: "본문-" + tag, State: "open", Labels: [] },
+    card: decision ? { decision: { question: "질문-" + tag, options: [] } } : {}, view: null, judgments: [], revisions: [] });
+  t.last = (kind) => (t.log.filter((x) => x[0] === kind).pop() || [kind, ""])[1];
+  return t;
+}
+const scenes = {
+  // A 의 결정 카드를 그리는(마크다운을 기다리는) 사이 B 를 연다. A 가 끝나도 화면은 B 의 것이고, B 를 풀면 B 가 그린다.
+  async late_success() {
+    const t = stage();
+    const a = t.open("A");
+    t.pend[0].res(t.answer("A", "A", true)); await flush();
+    const b = t.open("B"), mark = t.log.length;
+    t.decs[0].res(t.node("div", "decision", "결정-A")); await flush();
+    const afterA = t.log.slice(mark);
+    t.pend[1].res(t.answer("B", "B", true)); await flush();
+    t.decs[1].res(t.node("div", "decision", "결정-B")); await flush();
+    await Promise.all([a, b]);
+    return { after_a: afterA, last_title: t.last("title"), last_body: t.last("body") };
+  },
+  // A 를 읽는 사이 B 를 열고 B 를 다 그린 뒤 A 의 읽기가 실패한다. A 의 「못 읽음」이 B 화면에 붙지 않는다.
+  async late_failure() {
+    const t = stage();
+    const a = t.open("A"), b = t.open("B");
+    t.pend[1].res(t.answer("B", "B", false)); await flush();
+    const mark = t.log.length;
+    t.pend[0].rej(new Error("실패-A")); await flush();
+    await Promise.all([a, b]);
+    return { after_fail: t.log.slice(mark), last_body: t.last("body") };
+  },
+  // 같은 카드를 두 번 연다(동작 뒤 다시 읽기와 겹침). 둘째 답이 먼저 오고 첫 답이 늦게 와도 첫 답이 둘째를 덮지 않는다.
+  async same_card() {
+    const t = stage();
+    const one = t.open("A"), two = t.open("A");
+    t.pend[1].res(t.answer("A", "A2", false)); await flush();
+    const mark = t.log.length, drawn = t.last("body");
+    t.pend[0].res(t.answer("A", "A1", false)); await flush();
+    await Promise.all([one, two]);
+    return { drawn, after_old: t.log.slice(mark) };
+  },
+  // A 를 읽는 사이 B 를 열었다. 늦게 온 A 의 답으로는 그리기(결정 카드 마크다운)를 시작하지 않는다.
+  async stale_start() {
+    const t = stage();
+    const a = t.open("A"), b = t.open("B");
+    t.pend[0].res(t.answer("A", "A", true)); await flush();
+    const dec = t.dec.slice();
+    t.decs.forEach((d) => d.res(t.node("div", "decision", "결정-A")));  // 시작했다면 끝내 준다(장면이 멈추지 않게)
+    t.pend[1].res(t.answer("B", "B", false)); await flush();
+    await Promise.all([a, b]);
+    return { dec, last_body: t.last("body") };
+  },
+};
+scenes[process.argv[2]]().then((r) => console.log(JSON.stringify(r)), (e) => { console.error((e && e.stack) || e); process.exit(1); });
+"""
+
+
+# 끌어 놓기 장면의 가짜 전역: cardEl · 열의 drop 듣개가 쓰는 것만. 「진행 중」 열 하나에 놓고, moveTo · popup 부름을 남긴다.
+# 놓은 창의 목록에는 같은 id 카드가 다른 표지(rev 9 · waiting)로 있다 - 판정이 이것을 다시 찾으면 답이 달라진다.
+DRAG_HARNESS = r"""
+const state = { project: "A", open: null, dragging: false,
+  cards: [{ id: "x1", project: "A", mark: { rev: 9, column: "waiting" }, column: "waiting" }] };
+const node = (tag, cls, text) => ({ tag, cls, text, kids: [], dataset: {}, on: {}, append(...k) { this.kids.push(...k); },
+  setAttribute() {}, addEventListener(t, f) { this.on[t] = f; } });
+const sec = { dataset: { col: "running" }, on: {}, addEventListener(t, f) { this.on[t] = f; }, classList: { add() {}, remove() {} } };
+const calls = [];
+const { DRAG_TYPE, cardEl, dropOf } = build({ state, el: node, quickActions: () => null, fmt: () => "", base: (p) => p,
+  fileURL: (p) => p, openDetail: () => {}, document: { querySelectorAll: () => [sec] },
+  popup: (text) => { calls.push(["popup", text]); }, moveTo: (...a) => { calls.push(["moveTo", ...a]); } });
+const safe = (raw, project) => { try { return dropOf(raw, project); } catch (e) { return { error: String(e) }; } };
+const dt = { data: {}, effectAllowed: "", setData(t, v) { this.data[t] = String(v); } };
+cardEl({ id: "x1", project: "A", mark: { rev: 3, column: "owner" }, column: "owner", title: "카드" }).on.dragstart({ dataTransfer: dt });
+const raw = dt.data[DRAG_TYPE];
+// 놓기: data 를 실은 끌기를 project 창의 「진행 중」 열에 놓고 그때 부른 것을 돌려준다
+const drop = (data, project) => {
+  state.project = project; calls.length = 0;
+  sec.on.drop({ preventDefault() {}, dataTransfer: { getData: (t) => data[t] || "" } });
+  return calls.slice();
+};
+console.log(JSON.stringify({ type: DRAG_TYPE, data: dt.data, effect: dt.effectAllowed, dragging: state.dragging,
+  same: safe(raw, "A"), other: safe(raw, "B"), table: JSON.parse(process.argv[2]).map((r) => safe(r, "A")),
+  drop_same: drop(dt.data, "A"), drop_other: drop(dt.data, "B"), drop_plain: drop({ "text/plain": "x1" }, "A"),
+  drop_here: drop({ [DRAG_TYPE]: JSON.stringify({ project: "A", id: "x1", mark: null, column: "running" }) }, "A") }));
+"""
+
+
+class BoardScript(unittest.TestCase):
+    """index.html 스크립트의 조각(함수 · 상수)을 소스에서 떼어, 쓰는 전역만 가짜로 주고 node 로 돌린다 - 화면 전체를 띄우지 않는다.
+    끌어 놓기 묶음(cardEl 의 dragstart · dropOf · 열의 drop 듣개), 상세 판의 늦은 답(openDetail), 동작 답의 2xx 판정(post)."""
+
+    BUNDLE = "application/x-fdboard-card"
+
+    @classmethod
+    def setUpClass(cls):
+        if not NODE:
+            raise unittest.SkipTest("node 가 없다: 보드 화면 스크립트 조각을 node 로 돌려 재는 시험이라 건너뛴다")
+        with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
+            cls.html = f.read()
+
+    def build(self, names, heads, returns):
+        """names 를 env 에서 꺼내 쓰는 build(env) 안에 heads 조각을 넣고 returns 를 돌려주는 JS 글."""
+        return ("function build(env) {\n  const { %s } = env;\n%s\n  return %s;\n}\n"
+                % (", ".join(names), "\n".join(js_piece(self.html, h) for h in heads), returns))
+
+    def node(self, code, *args):
+        """code 를 임시 파일로 써 node 로 돌리고(제한 30초) 마지막 줄의 JSON 을 돌려준다."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "piece.js")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(code)
+            p = subprocess.run([NODE, path] + list(args), cwd=d, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(p.returncode, 0, "node 가 실패했다:\n" + p.stderr)
+        self.assertTrue(p.stdout.strip(), "node 가 답 없이 끝났다(장면의 약속이 풀리지 않음)")
+        return json.loads(p.stdout.strip().splitlines()[-1])
+
+    # ---- 끌어 놓기 ----
+
+    def drag(self, table=()):
+        code = (self.build(["state", "el", "quickActions", "fmt", "base", "fileURL", "openDetail", "document", "popup", "moveTo"],
+                           ["const DRAG_TYPE =", "function putDrag(", "function dropOf(", "function cardEl(",
+                            'document.querySelectorAll(".column").forEach('],
+                           "{ DRAG_TYPE, cardEl, dropOf }") + DRAG_HARNESS)
+        return self.node(code, json.dumps(list(table)))
+
+    def test_drag_start_puts_one_bundle(self):
+        r = self.drag()
+        self.assertEqual(r["type"], self.BUNDLE)
+        # 묶음 하나만 싣는다 - text/plain id 는 옛 판 화면이 자기 목록에서 같은 id 를 찾아 다른 프로젝트 카드를 옮긴다
+        self.assertEqual(sorted(r["data"]), [self.BUNDLE])
+        self.assertEqual(json.loads(r["data"][self.BUNDLE]),
+                         {"project": "A", "id": "x1", "mark": {"rev": 3, "column": "owner"}, "column": "owner"})
+        self.assertEqual((r["effect"], r["dragging"]), ("move", True))
+
+    def test_drop_reads_only_the_bundle(self):
+        r = self.drag()
+        # 같은 프로젝트: 끌기 시작 때의 표지 · 열 그대로(놓은 창 목록의 rev 9 · waiting 이 아니라)
+        self.assertEqual(r["same"], {"id": "x1", "mark": {"rev": 3, "column": "owner"}, "column": "owner", "project": "A"})
+        # 다른 프로젝트 창에 놓았다: 거절(까닭 하나, 옮길 id 는 내지 않는다)
+        self.assertEqual(sorted(r["other"]), ["refuse"])
+        self.assertTrue(r["other"]["refuse"])
+
+    def test_drop_handler_sends_only_the_bundle(self):
+        r = self.drag()
+        # 같은 프로젝트 창: 묶음의 id · 표지 · 프로젝트로 옮긴다
+        self.assertEqual(r["drop_same"], [["moveTo", "x1", "running", {"rev": 3, "column": "owner"}, "A"]])
+        # 다른 프로젝트 창: 까닭만 알리고 요청 0
+        self.assertEqual([c[0] for c in r["drop_other"]], ["popup"])
+        # 묶음 없는 끌기(옛 판 화면의 text/plain id 등) · 이미 그 열인 카드: 아무것도 안 한다
+        self.assertEqual((r["drop_plain"], r["drop_here"]), ([], []))
+
+    def test_drop_table(self):
+        bundle = {"project": "A", "id": "x1", "mark": None, "column": "waiting"}
+        table = [(json.dumps(bundle), {"id": "x1", "mark": None, "column": "waiting", "project": "A"}),
+                 (json.dumps({k: v for k, v in bundle.items() if k != "mark"}), {"id": "x1", "mark": None, "column": "waiting", "project": "A"})]
+        broken = ["", "{", "x1", '"x1"', "3", "null", "[]", "{}", json.dumps([bundle]),
+                  json.dumps(dict(bundle, id="")), json.dumps(dict(bundle, id=7)),
+                  json.dumps({k: v for k, v in bundle.items() if k != "id"}),
+                  json.dumps({k: v for k, v in bundle.items() if k != "project"}),
+                  json.dumps({k: v for k, v in bundle.items() if k != "column"})]
+        table += [(raw, None) for raw in broken]  # 보드 카드가 아니거나 깨진 묶음: 아무것도 안 한다
+        got = self.drag([raw for raw, _ in table])["table"]
+        for (raw, want), g in zip(table, got):
+            with self.subTest(raw=raw):
+                self.assertEqual(g, want)
+
+    # ---- 상세 판 ----
+
+    def detail(self, scene):
+        code = (self.build(["state", "$", "el", "getJSON", "decisionBlock", "ownerBlock", "statusMenu", "mediaSections", "section",
+                            "commentForm", "fmt", "COL_NAME", "MARK", "document", "CSS"],
+                           ["let detailSeq =", "async function openDetail("], "openDetail") + DETAIL_HARNESS)
+        return self.node(code, scene)
+
+    def test_detail_late_success_does_not_draw(self):
+        r = self.detail("late_success")
+        self.assertEqual(r["after_a"], [], "A 의 결정 카드를 그리는 사이 B 를 열었는데 A 가 제목 · 본문을 바꿨다")
+        self.assertEqual(r["last_title"], "제목-B")
+        self.assertIn("본문-B", r["last_body"])
+        self.assertIn("결정-B", r["last_body"])
+
+    def test_detail_late_failure_does_not_draw(self):
+        r = self.detail("late_failure")
+        self.assertEqual(r["after_fail"], [], "B 를 그린 뒤 A 의 읽기 실패가 B 화면을 바꿨다")
+        self.assertIn("본문-B", r["last_body"])
+
+    def test_detail_same_card_older_answer_loses(self):
+        r = self.detail("same_card")
+        self.assertIn("본문-A2", r["drawn"])
+        self.assertEqual(r["after_old"], [], "같은 카드의 첫 요청 답이 늦게 와서 둘째 답을 덮었다")
+
+    def test_detail_stale_answer_does_not_start(self):
+        r = self.detail("stale_start")
+        self.assertEqual(r["dec"], [], "B 를 연 뒤 온 A 의 답으로 결정 카드를 그리기 시작했다")
+        self.assertIn("본문-B", r["last_body"])
+
+    # ---- 동작 답 ----
+
+    def test_post_2xx_needs_a_json_object(self):
+        cases = [("array", 200, "[]"), ("number", 200, "3"), ("text", 200, '"x"'), ("null", 200, "null"), ("broken", 200, "{"),
+                 ("empty", 204, ""), ("object", 200, "{}"), ("fields", 200, '{"ok": true}')]
+        code = (self.build(["state", "fetch"], ["const unknownResult =", "async function post("], "post") +
+                "(async () => {\n  const out = {};\n"
+                "  for (const [name, status, text] of %s) {\n" % json.dumps(cases) +
+                "    const post = build({ state: { project: 'P' },\n"
+                "      fetch: async () => ({ ok: status >= 200 && status < 300, status, json: async () => JSON.parse(text) }) });\n"
+                "    try { out[name] = { value: await post('/api/act', { id: 'x' }) }; }\n"
+                "    catch (e) { out[name] = { code: e.code || '', reread: !!e.reread }; }\n"
+                "  }\n  console.log(JSON.stringify(out));\n"
+                "})().catch((e) => { console.error((e && e.stack) || e); process.exit(1); });\n")
+        r = self.node(code)
+        for name in ("array", "number", "text", "null", "broken", "empty"):
+            with self.subTest(name=name):  # 2xx 여도 JSON 객체가 아니면 결과를 모른다: 다시 읽는다
+                self.assertEqual(r[name], {"code": "act_unknown", "reread": True})
+        self.assertEqual(r["object"], {"value": {}})
+        self.assertEqual(r["fields"], {"value": {"ok": True}})
 
 
 if __name__ == "__main__":

@@ -603,27 +603,6 @@ func (s *Store) JudgmentsForItem(ctx context.Context, project, itemID string) ([
 	return judgmentsForItem(ctx, s.db, project, itemID)
 }
 
-// SessionlessItemNotes 는 트랜잭션 안에서 읽은, 항목에 걸린 세션 없는 판단 가운데 제목이 titlePrefix 로 시작하는 것이다(최신 먼저,
-// 동점이면 id 역순 - board.Chosen 의 동률 규칙과 같은 순서). 링크는 안 읽는다(Links 가 빈다).
-//
-// ★ 사람 동작(service.HumanAct)이 전역 쓰기 잠금 아래에서 고른 보기를 다시 잴 때 읽는다 - 그 판정에 필요한 노트(보드가 세션 없이
-// 남긴 고르기 노트)만 골라 읽어, 판단 이력이 긴 카드 하나가 판단 전체 · 판단마다의 링크 조회로 잠금을 오래 쥐지 않게 한다. 노트
-// 꼴의 마지막 판정(제목과 본문 둘 다)은 부른 쪽이 한다(board.HumanNoteAct).
-func (t *Tx) SessionlessItemNotes(project, itemID, titlePrefix string) ([]model.Judgment, error) {
-	rows, err := t.tx.QueryContext(t.ctx,
-		`SELECT `+judgmentCols+`
-		   FROM judgment j JOIN judgment_link jl ON jl.judgment_id = j.id
-		  WHERE COALESCE(jl.target_project, j.project) = ?
-		    AND jl.target_kind = 'item' AND jl.target_id = ?
-		    AND j.session_id IS NULL AND starts_with(j.title, ?)
-		  ORDER BY j.at DESC, j.id DESC`,
-		project, itemID, titlePrefix)
-	if err != nil {
-		return nil, fmt.Errorf("항목의 사람 노트 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
-	}
-	return collectJudgments(rows)
-}
-
 // judgmentsForItem 은 JudgmentsForItem 의 몸이다(읽는 면 q). 정렬 at DESC, id DESC 는 board.Chosen 의 동률 규칙과 같은 순서다.
 func judgmentsForItem(ctx context.Context, q Reader, project, itemID string) ([]model.Judgment, error) {
 	rows, err := q.QueryContext(ctx,

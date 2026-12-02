@@ -263,8 +263,8 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     if (!r.ok) throw new Error((body.error && body.error.message) || `HTTP ${r.status}`);
     return body;
   }
-  // unknownResult 는 보낸 동작의 결과를 모르는 오류다: 보드에 닿았는지 모르게 끊겼거나(fetch 실패), 성공 상태의 답을 끝까지 못
-  // 읽었다(본문 해석 실패). 성공으로 치지 않고 카드를 다시 읽는다 - 저장됐는지는 다시 읽은 카드가 말한다.
+  // unknownResult 는 보낸 동작의 결과를 모르는 오류다: 보드에 닿았는지 모르게 끊겼거나(fetch 실패), 성공 상태의 답이 JSON 객체가
+  // 아니다(해석 실패 · null · 배열 · 숫자 · 글). 성공으로 치지 않고 카드를 다시 읽는다 - 저장됐는지는 다시 읽은 카드가 말한다.
   const unknownResult = (why) => { const x = new Error(`결과를 모릅니다(${why})`); x.code = "act_unknown"; x.reread = true; return x; };
   async function post(path, data) {
     let r;
@@ -275,7 +275,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     let body = null;
     try { body = await r.json(); } catch (e) { body = null; }
     if (r.ok) {
-      if (!body || typeof body !== "object") throw unknownResult("보드의 답을 끝까지 못 읽음");
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw unknownResult("보드의 답을 끝까지 못 읽음");
       return body;
     }
     // 상태 · 코드 · current 를 오류에 싣는다: 409(화면이 본 뒤 카드가 바뀜) · 5xx · 결과 모름(act_unknown) · 화면이 옛 판(expected_missing -
@@ -335,7 +335,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     b.tabIndex = 0; b.setAttribute("role", "button"); b.dataset.id = c.id;
     if (c.column !== "done") {
       b.draggable = true;
-      b.addEventListener("dragstart", (e) => { state.dragging = true; e.dataTransfer.setData("text/plain", c.id); e.dataTransfer.effectAllowed = "move"; });
+      b.addEventListener("dragstart", (e) => { state.dragging = true; putDrag(e.dataTransfer, c); });
       b.addEventListener("dragend", () => { state.dragging = false; });
     }
     if (c.owner_state === "back") b.append(el("div", "back-note", (c.status_labels || []).includes("status:human-ask") ? "사람이 맡긴 일" : "사람이 했음, 조정자 확인 대기"));
@@ -431,13 +431,33 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
   }
 
   // ---- 끌어 놓기 ----
+  // 끌기 묶음: 끌기 시작 때 카드의 프로젝트 · id · 표지(mark) · 열을 한 묶음으로 싣고, 놓은 창은 이 묶음만 읽는다 - 놓은 창의 목록에서
+  // id 를 다시 찾으면 다른 프로젝트 창에 놓았을 때 그 창의 같은 id 카드와 그 표지가 실린다.
+  // text/plain 에 id 는 싣지 않는다 - 옛 판 화면은 그 id 로 자기 목록을 찾아 같은 일을 낸다(안 실으면 옛 판은 아무것도 안 한다).
+  const DRAG_TYPE = "application/x-fdboard-card";
+  function putDrag(dt, c) {
+    dt.setData(DRAG_TYPE, JSON.stringify({ project: c.project, id: c.id, mark: c.mark || null, column: c.column }));
+    dt.effectAllowed = "move";
+  }
+  // 놓인 묶음 판정: 보드 카드가 아니거나 깨졌으면 null(아무것도 안 함), 다른 프로젝트 카드면 { refuse: 까닭 }(요청 0),
+  // 아니면 끌기 시작 때의 { id, mark, column, project }.
+  function dropOf(raw, project) {
+    let d;
+    try { d = JSON.parse(raw); } catch (e) { return null; }
+    if (!d || typeof d !== "object" || typeof d.id !== "string" || !d.id || typeof d.project !== "string" || !d.project ||
+      typeof d.column !== "string") return null;
+    if (d.project !== project) return { refuse: `다른 프로젝트(${d.project})의 카드라 이 창(${project})으로 옮기지 않아요. 그 카드의 프로젝트 창에서 옮겨 주세요.` };
+    return { id: d.id, mark: d.mark || null, column: d.column, project: d.project };
+  }
   document.querySelectorAll(".column").forEach((sec) => {
     sec.addEventListener("dragover", (e) => { e.preventDefault(); sec.classList.add("drop"); });
     sec.addEventListener("dragleave", (e) => { if (!sec.contains(e.relatedTarget)) sec.classList.remove("drop"); });
     sec.addEventListener("drop", (e) => {
       e.preventDefault(); sec.classList.remove("drop"); state.dragging = false;
-      const id = e.dataTransfer.getData("text/plain"), c = state.cards.find((x) => x.id === id);
-      if (c && c.column !== sec.dataset.col) moveTo(id, sec.dataset.col, c.mark, c.project);
+      const d = dropOf(e.dataTransfer.getData(DRAG_TYPE), state.project);
+      if (!d) return;
+      if (d.refuse) return popup(d.refuse);
+      if (d.column !== sec.dataset.col) moveTo(d.id, sec.dataset.col, d.mark, d.project);
     });
   });
 
@@ -652,21 +672,25 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     });
   }
 
+  // 상세 요청 순번: openDetail 을 부를 때마다 하나 오른다. 늦게 온 옛 요청의 답(같은 카드를 다시 연 경우 포함)이 새 화면을 덮지 않게 한다.
+  let detailSeq = 0;
   async function openDetail(id) {
     if (!id) return;
+    const seq = ++detailSeq;
     const first = state.open !== id;
     state.open = id;
     document.querySelectorAll(".card.sel").forEach((x) => x.classList.toggle("sel", x.dataset.id === id));
     document.querySelectorAll(`.card[data-id="${CSS.escape(id)}"]`).forEach((x) => x.classList.add("sel"));
     const panel = $("#panel"), body = $("#p-body"), keep = body.scrollTop, project = state.project;
+    // 이 요청이 아직 지금 것인가 - 그 사이 다른 카드 · 프로젝트를 열었거나 닫았거나 같은 카드를 다시 열었으면 이 답은 그리지 않는다.
+    const current = () => seq === detailSeq && state.open === id && state.project === project;
     panel.hidden = false;
     if (first) { $("#p-title").textContent = (state.cards.find((c) => c.id === id) || {}).title || id; body.replaceChildren(el("div", "empty", "읽는 중")); body.scrollTop = 0; }
     try {
       const d = await getJSON(`/api/item?project=${encodeURIComponent(project)}&id=${encodeURIComponent(id)}`);
-      if (state.open !== id || state.project !== project) return;  // 읽는 사이 다른 카드 · 프로젝트로 옮겼다
+      if (!current()) return;  // 옛 답으로는 그리기를 시작하지도 않는다
       const it = d.item || {}, c = { ...(state.cards.find((x) => x.id === id) || {}), ...d.card, view: d.view || null, project };
       if (!d.view && !state.cards.find((x) => x.id === id)) c.column = it.State === "open" ? "waiting" : "done";  // 새 fd 는 view 의 열
-      $("#p-title").textContent = it.Title || id;
       const head = el("div", "meta");
       head.append(el("span", "key", it.ID), el("span", "chip", COL_NAME[c.column] || c.column));
       (it.Labels || []).forEach((l) => head.append(el("span", "chip", l)));
@@ -693,9 +717,12 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
       });
       parts.push(section(`판단 노트 · 댓글 ${js.length}`, ...(notes.length ? notes : [el("div", "empty", "없음")])));
       if ((d.revisions || []).length) parts.push(section(`고친 이력 ${d.revisions.length}`, ...d.revisions.map((v) => el("div", "empty", `${v.Rev} · ${fmt(v.At)} · ${v.Reason || ""}`))));
+      if (!current()) return;  // 그리는 사이(결정 카드의 마크다운) 다른 요청이 왔다 - 화면을 바꾸는 일은 모두 이 확인 뒤에
+      $("#p-title").textContent = it.Title || id;
       body.replaceChildren(...parts);
       body.scrollTop = first ? 0 : keep;
     } catch (e) {
+      if (!current()) return;  // 옛 요청의 실패를 지금 화면에 붙이지 않는다
       body.replaceChildren(el("div", "empty", `못 읽음: ${e.message}`));
     }
   }

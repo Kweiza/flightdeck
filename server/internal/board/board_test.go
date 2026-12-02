@@ -264,29 +264,35 @@ func TestTurnActIsChooseOrDone(t *testing.T) {
 	}
 }
 
-// TestViewOfReadsOneSnapshot 는 상세 표지가 열 · 사람 상태 · 세대 · 이 세대의 동작 · 고른 보기를 같은 입력에서 읽는지 잰다.
+// TestViewOfReadsOneSnapshot 는 상세 표지가 열 · 사람 상태 · 세대 · 이 세대의 동작 · 고른 보기를 같은 입력에서 읽는지 잰다. 고른
+// 보기는 이 세대의 동작이 남긴 노트(HumanTurn.Note)에서만 읽는다.
 func TestViewOfReadsOneSnapshot(t *testing.T) {
 	t0 := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC)
-	js := []model.Judgment{note("j-1", ChoiceTitle("가"), ChoicePrefix+"가", t0)}
+	won := note("j-1", ChoiceTitle("가"), ChoicePrefix+"가", t0)
 	it := model.Item{ID: "a", State: model.ItemOpen, Labels: []string{"status:human-done"}}
-	got := ViewOf(it, false, 3, model.HumanTurn{Turn: 7, Acted: ActChoose}, js)
+	got := ViewOf(it, false, 3, model.HumanTurn{Turn: 7, Acted: ActChoose, Note: &won})
 	want := View{Mark: Mark{Rev: 3, Column: ColumnHuman}, HumanState: HumanBack, Turn: 7, Acted: true, Chosen: "가"}
 	if got != want {
 		t.Errorf("ViewOf = %+v, want %+v", got, want)
 	}
 	// 다시 묻는 중(새 세대, 이 세대의 동작 없음)이면 고른 보기는 빈다.
 	it.Labels = []string{"status:owner"}
-	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9}, js); got.Chosen != "" || got.Turn != 9 || got.Acted ||
+	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9}); got.Chosen != "" || got.Turn != 9 || got.Acted ||
 		got.HumanState != HumanTodo || got.Rev != 4 {
 		t.Errorf("다시 묻는 중의 ViewOf = %+v", got)
 	}
 	// 옛 길이 고르기 노트만 쓰고 꼬리표에서 실패한 반쪽: 꼬리표는 아직 사람 차례지만 이 세대의 고르기가 남았다 - 고른 보기를 보인다.
-	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9, Acted: ActChoose}, js); got.Chosen != "가" || !got.Acted {
+	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9, Acted: ActChoose, Note: &won}); got.Chosen != "가" || !got.Acted {
 		t.Errorf("반쪽 고르기의 ViewOf = %+v", got)
 	}
-	// 이 세대의 동작이 했어면 고른 보기는 꼬리표 판정(Chosen)을 따른다.
-	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9, Acted: ActDone}, js); got.Chosen != "" || !got.Acted {
+	// 이 세대의 동작이 했어면 고른 보기는 빈다(노트가 고르기 꼴이 아니다).
+	done := note("j-2", NoteTitle(DoneText), DoneText, t0)
+	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9, Acted: ActDone, Note: &done}); got.Chosen != "" || !got.Acted {
 		t.Errorf("반쪽 했어의 ViewOf = %+v", got)
+	}
+	// 고르기 기록인데 노트를 모르면(노트 없이 이어 남긴 기록) 고른 보기는 빈다 - 지난 노트로 메우지 않는다.
+	if got := ViewOf(it, false, 4, model.HumanTurn{Turn: 9, Acted: ActChoose}); got.Chosen != "" || !got.Acted {
+		t.Errorf("노트 없는 고르기 기록의 ViewOf = %+v", got)
 	}
 	// 선점이 사람 차례를 이긴다(Column 과 같은 판정).
 	if got := MarkOf(it, true, 5); got != (Mark{Rev: 5, Column: ColumnRunning}) {

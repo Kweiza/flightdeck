@@ -169,18 +169,18 @@ type View struct {
 	Chosen string `json:"chosen"`
 }
 
-// ViewOf 는 항목 · 살아 있는 선점 · 개정 번호 · 사람 차례 세대 · 걸린 판단(모두 한 스냅숏에서 읽은 것)의 표지다. 순수 함수다. js 는
-// 고르기 노트를 빠짐없이 품으면 된다(전체든 고르기 노트만이든 같은 답이다).
-func ViewOf(it model.Item, claimed bool, rev int64, turn model.HumanTurn, js []model.Judgment) View {
+// ViewOf 는 항목 · 살아 있는 선점 · 개정 번호 · 사람 차례 세대(모두 한 스냅숏에서 읽은 것)의 표지다. 순수 함수다.
+func ViewOf(it model.Item, claimed bool, rev int64, turn model.HumanTurn) View {
 	return View{Mark: MarkOf(it, claimed, rev), HumanState: HumanState(it.Labels), Turn: turn.Turn, Acted: turn.Acted != "",
-		Chosen: viewChosen(js, it.Labels, turn.Acted)}
+		Chosen: turnChoice(turn)}
 }
 
-// viewChosen 은 표지의 고른 보기다. 이 세대에 남은 동작이 고르기면 꼬리표가 아직 사람 차례여도 그 고르기다(Chosen 은 사람 차례면
-// 빈 글이다 - 다시 묻는 중이라). 그 밖은 Chosen 과 같다.
-func viewChosen(js []model.Judgment, labels []string, acted string) string {
-	if acted == ActChoose {
-		return choiceOf(LastChoiceNote(js))
+// turnChoice 는 이 세대의 고른 보기다: 이 세대에 남은 동작이 고르기면 그 동작이 남긴 노트(turn.Note)의 보기, 아니면 빈 글이다.
+// 지난 세대의 고르기 노트는 보지 않는다 - 노트의 때(at)는 잠금 밖에서 잰 값이라 시계가 되돌아가면 지난 세대의 노트가 더 늦을 수
+// 있고, 그러면 이 세대의 이긴 보기와 어긋난다.
+func turnChoice(turn model.HumanTurn) string {
+	if turn.Acted != ActChoose || turn.Note == nil || HumanNoteAct(*turn.Note) != ActChoose {
+		return ""
 	}
-	return Chosen(js, labels)
+	return choiceOf(turn.Note)
 }

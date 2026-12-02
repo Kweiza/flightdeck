@@ -220,6 +220,11 @@ func TestPostgresLedgerRefusesBesideAnUnmovedSQLiteLedger(t *testing.T) {
 			t.Fatalf("fd %v: 이관 안 된 SQLite 원장 옆에서 rc=%d, %q 가 없다:\n%s", args, code, unmoved, clip(out, 1200))
 		}
 	}
+	// 관문은 판보다 먼저 선다(위는 이관 판 22 원장이다). 아래는 관문만 재려고 이 바이너리가 여는 판까지 올린다 - 이관 판 위로는
+	// 인덱스만 더한 증분이다(pg.ImportCeiling).
+	if err := store.MigrateWith(context.Background(), dsn, store.MigrateOptions{BackupDir: fakeDumpOnPath(t, dsn)}, quietLogger()); err != nil {
+		t.Fatal(err)
+	}
 	// --db 로 준 원장은 이 환경의 원장인지 모르므로 재지 않는다.
 	if code, out := runGate(t, env, []string{"selfcheck", "--db", dsn}); code != 0 {
 		t.Fatalf("selfcheck --db: rc=%d:\n%s", code, clip(out, 800))

@@ -125,7 +125,7 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	switch {
 	case serr == nil:
 		store.MarkItemRevisionChanges(snap.Revisions, snap.Item)
-		v := board.ViewOf(snap.Item, snap.Claimed, snap.Rev, snap.Turn, snap.Judgments)
+		v := board.ViewOf(snap.Item, snap.Claimed, snap.Rev, snap.Turn)
 		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v}
 		res.Derived = d.result(now)
 		return res, nil

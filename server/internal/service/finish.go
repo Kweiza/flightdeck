@@ -931,7 +931,9 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 	}
 	var j model.Judgment
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
-		if err := authorizeTurnNote(t, principalOf(ctx), now, draft); err != nil {
+		// 인가 시각은 쓰기 잠금을 얻은 뒤에 잰다(새 길 HumanAct 와 같다) - 노트의 때(now)는 잠금 밖에서 잰 값이라, 그것으로 재면 잠금을
+		// 기다리는 사이 끝난 화면 세션이 노트를 남긴다.
+		if err := authorizeTurnNote(t, principalOf(ctx), s.now(), draft); err != nil {
 			return err
 		}
 		var err error

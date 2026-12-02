@@ -62,10 +62,11 @@ func TestMigrateToStopsAtTheRequestedVersion(t *testing.T) {
 }
 
 // 지금보다 낮은 --to 는 인덱스만 더한 판을 내린다(기록을 잃지 않는다): 19→18 은 되고, 서버는 그 원장을 (판이 낮아) 거절하고, 다시
-// 올리면 연다. 기준선(18) 아래는 길이 없어 거절하고, 표를 바꾼 판(20→19, 21→20 …)은 거절하며 판올림 전 덤프로 되돌리는 길을 말한다.
+// 올리면 연다. 기준선(18) 아래는 길이 없어 거절하고, 표를 바꾼 판(20→19, 21→20 …)을 지나는 내림은 거절하며 판올림 전 덤프로 되돌리는
+// 길을 말한다. 지금 판에서 23→22 는 된다(023 도 인덱스만 더했다).
 //
-// ★ 내리는 판 번호가 리터럴이다(SchemaVersion-1 이 아니다). 내릴 수 있는 증분은 019 하나이고(store.TestDownStepsLowerOnlyIndexOnlySteps),
-// 그 사실은 뒤에 증분이 더 붙어도 안 변한다 - 020 이 붙은 뒤로 지금 판에서 어느 판으로 내리기든 거절이다(지금 판 아래 19 까지 잰다).
+// ★ 내리는 판 번호가 리터럴이다(SchemaVersion-1 이 아니다). 내릴 수 있는 증분은 019 · 023 이고(store.TestDownStepsLowerOnlyIndexOnlySteps),
+// 그 사실은 뒤에 증분이 더 붙어도 안 변한다 - 22 아래로 내리는 길은 022→021 을 지나 거절이다(21 아래 19 까지 잰다).
 func TestMigrateToLowersAnIndexOnlyStep(t *testing.T) {
 	h := newHarness(t)
 	dsn := storetest.NewBare(t, "")
@@ -98,12 +99,26 @@ func TestMigrateToLowersAnIndexOnlyStep(t *testing.T) {
 	if rc, out := h.runEnv(env, "", "migrate", "--db", dsn); rc != 0 {
 		t.Fatalf("다시 올리기 실패(rc=%d): %s", rc, out)
 	}
-	for v := store.SchemaVersion - 1; v >= 19; v-- {
+	for v := 21; v >= 19; v-- {
 		refused(itoa(int64(v)), "인덱스만 더한 것이 아니라", "fd migrate --rollback")
 	}
 	s, err := store.Open(dsn)
 	if err != nil {
 		t.Fatalf("다시 올린 원장을 못 연다(거절한 내림이 원장을 바꿨나): %v", err)
+	}
+	s.Close()
+	if rc, out := h.runEnv(env, "", "migrate", "--db", dsn, "--to", "22"); rc != 0 || !strings.Contains(out, "맞췄다: 스키마 22판") {
+		t.Fatalf("23→22 내림이 rc=%d 로 끝났거나 판을 안 말한다: %s", rc, out)
+	}
+	if s, err := store.Open(dsn); err == nil {
+		s.Close()
+		t.Fatal("22 로 내렸다는데 서버가 그대로 연다")
+	}
+	if rc, out := h.runEnv(env, "", "migrate", "--db", dsn); rc != 0 {
+		t.Fatalf("22 에서 다시 올리기 실패(rc=%d): %s", rc, out)
+	}
+	if s, err = store.Open(dsn); err != nil {
+		t.Fatalf("22 에서 다시 올린 원장을 못 연다: %v", err)
 	}
 	s.Close()
 }
@@ -393,6 +408,7 @@ func TestMigratePostgresRefusesBesideAnUnmovedSQLiteLedger(t *testing.T) {
 	}
 	env := maps.Clone(h.env)
 	env[dbEnv] = dsn
+	env[backupDirEnv] = fakeDumpOnPath(t, dsn) // --db 로 준 원장은 이관 판 위로 올린다 - 판이 든 원장의 판올림은 덤프부터 뜬다
 	lite := filepath.Join(h.home, ".flightdeck", "fd.db")
 	if got := sqliteLedgerPath(envOf(env)); got != lite {
 		t.Fatalf("이 환경의 SQLite 원장 자리가 %q 다 - 가짜 홈의 %q 여야 한다", got, lite)
@@ -423,9 +439,9 @@ func TestMigratePostgresRefusesBesideAnUnmovedSQLiteLedger(t *testing.T) {
 	if got := plan(); got != store.MigrateApply {
 		t.Fatalf("거절했는데 빈 클러스터에 무엇을 깔았다: %s", got)
 	}
-	step(0, fmt.Sprintf("올렸다: 스키마 %d판", pg.ImportVersion), "--to", fmt.Sprint(pg.ImportVersion))
-	step(1, "이관을 거치지 않은 새 원장")    // 기준선을 깐 뒤 이관 전에 띄운 up
-	step(0, "이미 맞다", "--db", dsn) // --db 로 준 원장은 재지 않는다
+	step(0, fmt.Sprintf("맞췄다: 스키마 %d판", pg.ImportVersion), "--to", fmt.Sprint(pg.ImportVersion))
+	step(1, "이관을 거치지 않은 새 원장")                                             // 기준선을 깐 뒤 이관 전에 띄운 up
+	step(0, fmt.Sprintf("올렸다: 스키마 %d판", store.SchemaVersion), "--db", dsn) // --db 로 준 원장은 재지 않는다
 
 	if err := os.WriteFile(store.MovedMarker(lite), nil, 0o644); err != nil {
 		t.Fatal(err)

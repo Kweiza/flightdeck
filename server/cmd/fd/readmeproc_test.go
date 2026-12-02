@@ -665,13 +665,30 @@ func TestREADMEProceduresStopWhole(t *testing.T) {
 // fd 다). 사본 자리 /data/fd-move.db 는 from 으로 바꾼다. 6 의 그 자리에 fd 명령이 하나가 아니면 시험이 선다.
 func step6Check(t *testing.T, upgrade, from string) []string {
 	t.Helper()
-	i, j := strings.Index(upgrade, ": '6."), strings.Index(upgrade, "fdc up -d --build db-roles")
-	if i < 0 || j < i {
-		t.Fatalf("업그레이드 덩이에서 6 의 db-roles 앞 자리를 못 찾았다")
+	return upgradeCheck(t, upgrade, ": '6.", "fdc up -d --build db-roles", from)
+}
+
+// step7Check 는 업그레이드 덩이의 7 이 켜기 전에 migrate 컨테이너로 돌리는 재대조 fd 명령의 인자다(step6Check 와 같다).
+func step7Check(t *testing.T, upgrade, from string) []string {
+	t.Helper()
+	return upgradeCheck(t, upgrade, ": '7.", "if ! grep -qs '^COMPOSE_FILE", from)
+}
+
+// upgradeCheck 는 업그레이드 덩이에서 head 부터 tail 앞까지에 migrate 컨테이너로 도는 fd 명령 하나의 인자다. 사본 자리
+// /data/fd-move.db 는 from 으로 바꾼다. 그 자리에 fd 명령이 하나가 아니면 시험이 선다.
+func upgradeCheck(t *testing.T, upgrade, head, tail, from string) []string {
+	t.Helper()
+	i := strings.Index(upgrade, head)
+	j := -1
+	if i >= 0 {
+		j = strings.Index(upgrade[i:], tail)
 	}
-	m := regexp.MustCompile(`fdc run --rm migrate (migrate [^;\n]*)`).FindAllStringSubmatch(upgrade[i:j], -1)
+	if i < 0 || j < 0 {
+		t.Fatalf("업그레이드 덩이에서 %q 뒤 %q 앞 자리를 못 찾았다", head, tail)
+	}
+	m := regexp.MustCompile(`fdc run --rm migrate (migrate [^;\n]*)`).FindAllStringSubmatch(upgrade[i:i+j], -1)
 	if len(m) != 1 {
-		t.Fatalf("6 의 db-roles 앞에 migrate 컨테이너로 도는 fd 명령이 %d 개다 - 두 원장을 맞대는 하나여야 한다: %q", len(m), m)
+		t.Fatalf("%q 의 자리에 migrate 컨테이너로 도는 fd 명령이 %d 개다 - 두 원장을 맞대는 하나여야 한다: %q", head, len(m), m)
 	}
 	args := strings.Fields(m[0][1])
 	for k, a := range args {
@@ -724,6 +741,44 @@ func TestUpgradeStep6RefusesMixedVersions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUpgradeStep7ComparesTheRaisedLedger 는 업그레이드 7 의 재대조 명령을 README(정본 · 번역본)에서 글자 그대로 떼어, 6 의 db-roles
+// 앞 migrate 가 이 판(store.SchemaVersion)까지 올린 진짜 Postgres 원장에 돌린다: 사본(이관 판 고정본)을 이관 판 원장에 옮기고
+// 이 판까지 올린 뒤에도 7 이 두 원장을 맞다고 해야 덩이가 켜고 띄운다. 이관 판 위의 증분은 인덱스만 더하므로(pg.ImportCeiling)
+// 옮긴 것이 그대로다.
+func TestUpgradeStep7ComparesTheRaisedLedger(t *testing.T) {
+	if store.SchemaVersion <= pg.ImportVersion {
+		t.Fatalf("이 판 %d 이 이관 판 %d 위가 아니다 - 오른 원장을 재는 이 시험의 전제를 다시 써라", store.SchemaVersion, pg.ImportVersion)
+	}
+	ctx := context.Background()
+	h := newHarness(t)
+	src := storetest.SQLiteV22(t)
+	dsn := storetest.NewBare(t, "")
+	if err := store.MigrateTo(ctx, dsn, pg.ImportVersion, quietLogger()); err != nil {
+		t.Fatalf("Postgres 원장을 이관 판 %d 로: %v", pg.ImportVersion, err)
+	}
+	storetest.SettleClients(t, dsn, 0) // 이관은 대상에 붙은 다른 연결을 거절한다
+	if _, err := store.ImportSQLite(ctx, src, dsn, store.TransferOptions{}, quietLogger()); err != nil {
+		t.Fatalf("사본을 옮기지 못했다: %v", err)
+	}
+	// db-roles 앞 migrate 컨테이너의 판올림이다(판을 올리기 전에 덤프를 뜬다 - compose 의 FD_BACKUP_DIR, 덤프는 가짜다).
+	if err := store.MigrateWith(ctx, dsn, store.MigrateOptions{BackupDir: fakeDumpOnPath(t, dsn)}, quietLogger()); err != nil {
+		t.Fatalf("옮긴 원장을 이 판 %d 로: %v", store.SchemaVersion, err)
+	}
+	env := maps.Clone(h.env)
+	env[dbEnv] = dsn
+	var ran [][]string
+	for _, readme := range []string{"README.ko.md", "README.md"} {
+		args := step7Check(t, loadReadmeProcs(t, readme).upgrade, src)
+		if len(ran) > 0 && !slices.Equal(ran[0], args) {
+			t.Fatalf("두 README 의 7 명령이 다르다: %q · %q", ran[0], args)
+		}
+		ran = append(ran, args)
+		if rc, out := h.runEnv(env, "", args...); rc != 0 || !strings.Contains(out, "두 원장이 맞다") {
+			t.Fatalf("%s 의 7 명령 fd %q 가 판 %d 원장을 맞대지 못했다: rc=%d\n%s", readme, args, store.SchemaVersion, rc, out)
+		}
 	}
 }
 

@@ -22,13 +22,29 @@ import (
 	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
-// 이관 판은 이 바이너리의 판이다. 판이 오르면 이관 카탈로그(Tables) · 판 범위(ImportFloor) · SQLite 원본 고정본, 그리고 README
-// 업그레이드 덩이 7 의 재대조(켜기 전에 Postgres 원장을 사본과 다시 맞대는 것 - 판이 오른 원장은 사본과 맞댈 수 없다) 순서가
-// 그 판에 맞지 않게 된다. 그것들을 고치지 않고 판만 올리면 여기서 선다.
-func TestImportVersionIsTheSchemaVersion(t *testing.T) {
-	if pg.ImportVersion != store.SchemaVersion {
-		t.Fatalf("이관 판 pg.ImportVersion %d 이 store.SchemaVersion %d 과 다르다 - SchemaVersion 을 올리면 import 대상 판 · README 7 의 재대조 순서를 함께 고쳐라",
-			pg.ImportVersion, store.SchemaVersion)
+// 이관 판(ImportVersion)은 SQLite 가 멈춘 판(22)이고 import 대상 판이다(빈 Postgres 원장은 `fd migrate --to 22` 까지 깔고 옮긴다).
+// 이 바이너리의 판(store.SchemaVersion)은 그 위로 Postgres 에만 오른 증분을 더 갖는데, 그것들은 **데이터를 안 바꾸는 인덱스만**
+// 이어야 한다 - 그래야 옮긴 뒤 fd migrate 로 오른 원장도 옮길 것(Tables)이 같아 README 업그레이드 덩이 7 의 재대조가 그 원장을
+// 사본과 맞댄다(ImportCeiling). 표 · 칸을 바꾸는 증분을 그 위에 얹으면 여기서 선다 - 그때는 이관 카탈로그 · 판 범위 · SQLite 원본
+// 고정본 · README 7 의 재대조 순서를 함께 고친다.
+func TestSchemaVersionAboveImportIsIndexOnly(t *testing.T) {
+	if pg.ImportVersion != 22 {
+		t.Fatalf("이관 판 pg.ImportVersion 이 %d 다 - SQLite 판은 22 에서 멈췄다(원본 고정본 storetest.SQLiteV22)", pg.ImportVersion)
+	}
+	if store.SchemaVersion <= pg.ImportVersion {
+		t.Fatalf("store.SchemaVersion %d 이 이관 판 %d 위가 아니다 - 이 단정의 기대를 다시 써라", store.SchemaVersion, pg.ImportVersion)
+	}
+	for _, st := range pg.Steps {
+		if st.To <= pg.ImportVersion {
+			continue
+		}
+		if _, ok := pg.IndexOnly(st.SQL); !ok {
+			t.Errorf("이관 판 %d 위의 증분 %d(%s)이 인덱스만 더한 것이 아니다 - 옮긴 원장이 이 판에서 사본과 모양이 달라진다",
+				pg.ImportVersion, st.To, st.Name)
+		}
+	}
+	if got := pg.ImportCeiling(); got != store.SchemaVersion {
+		t.Fatalf("ImportCeiling = %d(store.SchemaVersion %d) - 이관 판 위의 증분이 빈칸 없이 인덱스만이어야 한다", got, store.SchemaVersion)
 	}
 }
 
@@ -783,26 +799,35 @@ func TestIndexOnly(t *testing.T) {
 	}
 }
 
-// 이관 판 범위는 ImportFloor 하나에서 온다: 이관 판에서 아래로 인덱스만 더한 증분을 거슬러 닿는 판이고 기준선 아래로는 안 간다. 지금
-// 꼭대기 증분 021 이 표를 더했으므로(암호 재설정 링크 표) 범위는 이관 판 하나다 - 그 아래 020 도 표 · 칸을 더했고(계정 표 넷 ·
-// 행위자 칸) 019 만 인덱스를 더했다.
+// 이관 판 범위는 ImportFloor · ImportCeiling 에서 온다: 이관 판에서 아래로(원본 · 대상), 위로(대상만) 인덱스만 더한 증분을 따라
+// 닿는 판이고 기준선 아래로는 안 간다. 지금 이관 판 22 의 증분이 표를 바꿨으므로 바닥은 이관 판이다 - 그 아래 021 · 020 도 표 ·
+// 칸을 더했고 019 만 인덱스를 더했다. 그 위 023 은 인덱스만 더했으므로(사람 차례 기록의 항목 인덱스) 대상의 꼭대기는 23 이다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportVersion != top || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 꼭대기 판 하나여야 한다",
-			got, pg.BaselineVersion, pg.ImportVersion, top)
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 23 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 23 이어야 한다",
+			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {
-		v    int
-		want bool
-	}{{pg.BaselineVersion, false}, {pg.ImportVersion - 1, false}, {pg.ImportVersion, true}, {pg.ImportVersion + 1, false}} {
-		if got := pg.Transferable(c.v); got != c.want {
-			t.Errorf("Transferable(%d) = %v(기대 %v)", c.v, got, c.want)
+		v              int
+		source, target bool
+	}{
+		{pg.BaselineVersion, false, false},
+		{pg.ImportVersion - 1, false, false},
+		{pg.ImportVersion, true, true},
+		{pg.ImportVersion + 1, false, true}, // SQLite 에는 이 판이 없다 - Postgres 원장만 인덱스를 얹고 받는다
+		{pg.ImportCeiling() + 1, false, false},
+	} {
+		if got := pg.Transferable(c.v, false); got != c.source {
+			t.Errorf("Transferable(%d, 원본) = %v(기대 %v)", c.v, got, c.source)
+		}
+		if got := pg.Transferable(c.v, true); got != c.target {
+			t.Errorf("Transferable(%d, 대상) = %v(기대 %v)", c.v, got, c.target)
 		}
 	}
 	for _, s := range pg.Steps {
 		_, ok := pg.IndexOnly(s.SQL)
-		if want := s.To == 19; ok != want {
+		if want := s.To == 19 || s.To == 23; ok != want {
 			t.Errorf("증분 %d(%s)의 「인덱스만」 판정이 %v 다(기대 %v)", s.To, s.Name, ok, want)
 		}
 	}
@@ -828,6 +853,26 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	} {
 		if got := pg.FloorOf(c.steps, c.top, 18); got != c.want {
 			t.Errorf("%s: 바닥 %d(기대 %d)", c.name, got, c.want)
+		}
+	}
+
+	// 꼭대기 규칙도 떼어 잰다: 이관 판에서 위로 인덱스만 더한 증분만 따르고, 표를 바꾼 증분 · 빈칸에서 선다. 이관 판 아래 증분은
+	// 보지 않는다.
+	for _, c := range []struct {
+		name       string
+		steps      []pg.Step
+		base, want int
+	}{
+		{"위 증분 없음", []pg.Step{tbl(19), tbl(20)}, 20, 20},
+		{"인덱스 하나", []pg.Step{tbl(20), idx(21)}, 20, 21},
+		{"인덱스 둘", []pg.Step{tbl(20), idx(21), idx(22)}, 20, 22},
+		{"인덱스 위의 표", []pg.Step{tbl(20), idx(21), tbl(22)}, 20, 21},
+		{"표가 바로 위", []pg.Step{tbl(20), tbl(21), idx(22)}, 20, 20},
+		{"빈칸", []pg.Step{tbl(20), idx(22)}, 20, 20},
+		{"아래 인덱스는 안 본다", []pg.Step{idx(19), tbl(20)}, 20, 20},
+	} {
+		if got := pg.CeilingOf(c.steps, c.base); got != c.want {
+			t.Errorf("%s: 꼭대기 %d(기대 %d)", c.name, got, c.want)
 		}
 	}
 }

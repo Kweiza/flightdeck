@@ -274,8 +274,11 @@ type HumanTurn struct {
 	Turn int64
 	// Acted 는 그 진입 뒤에 남은 가장 늦은 사람 동작 기록의 동작 이름이다(고르기 choose · 했어 done, 이름을 못 읽은 기록은
 	// HumanActCarried), 없으면 빈 글. 비지 않으면 이 차례의 고르기 · 했어가 이미 남았다(옛 보드가 노트만 쓰고 꼬리표에서 실패한
-	// 반쪽도 여기 걸린다).
+	// 반쪽도 여기 걸린다). 배포 전 카드(Turn 0, 동작 기록 없음)에 세션 없는 고르기 노트가 있으면 고르기다(store 의 humanTurnOf).
 	Acted string
+	// Note 는 그 동작이 남긴 노트다(동작 기록이 저장한 판단 id 로 읽는다 - 배포 전 카드는 그 고르기 노트). 고른 보기는 이 노트에서
+	// 읽는다(board.ViewOf). 동작이 없거나 기록에 노트가 없으면 nil 이다.
+	Note *Judgment
 }
 
 // HumanActCarried 는 이름을 모르는 사람 동작 기록의 동작 이름이다(옮긴 카드가 옛 프로젝트의 기록을 이을 때 그 이름을 못 읽은 경우).

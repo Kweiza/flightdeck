@@ -29,11 +29,12 @@ import (
 
 // ImportVersion 은 이관 · 대조가 아는 가장 높은 판이다. 두 엔진이 함께 오른 마지막 판이다(SQLite 의 마지막 판 = 기준선과
 // 그 위 Steps 가 같은 뜻으로 닿는 판). 빈 Postgres 원장은 `fd migrate --to ImportVersion` 이 이 판까지만 깐다. 받는 판은 이 하나가
-// 아니라 범위다(Transferable).
+// 아니라 범위다(Transferable - 아래로 ImportFloor, 대상은 위로 ImportCeiling).
 //
-// ★ 이 수는 store.SchemaVersion 과 같아야 한다 - import_test.go 의 TestImportVersionIsTheSchemaVersion 이 잰다. SchemaVersion 을
-// 올리면 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이 7 의 재대조 순서를 함께 고친다(판이 오른 Postgres 원장은 사본과
-// 맞대지 못한다).
+// ★ SQLite 판은 이 판에서 멈췄다. 그 위로 Postgres 에만 오른 증분은 인덱스만 더한 것이어야 한다 - 그래야 판이 오른 Postgres 원장도
+// 옮긴 모양이 같아 사본과 맞댄다(ImportCeiling, README 업그레이드 덩이 7 의 재대조). import_test.go 의
+// TestSchemaVersionAboveImportIsIndexOnly 가 store.SchemaVersion 이 ImportCeiling 인지 잰다. 표 · 칸을 바꾸는 증분을 더하면 거기서
+// 서고, 그때는 이 판 · 카탈로그(Tables) · 판 범위 · README 업그레이드 덩이의 재대조 순서를 함께 고친다.
 const ImportVersion = 22
 
 // ImportFloor 는 이관 · 대조가 받는 가장 낮은 판이다. ImportVersion 에서 아래로 인덱스만 더한 증분(IndexOnly)을 거슬러
@@ -66,8 +67,44 @@ func floorOf(steps []Step, top, base int) int {
 	return v
 }
 
-// Transferable 은 판 v 의 원장을 이관 · 대조가 받는가다(ImportFloor 이상 ImportVersion 이하). 순수 함수다.
-func Transferable(v int) bool { return v >= ImportFloor() && v <= ImportVersion }
+// ImportCeiling 은 이관 · 대조가 받는 **대상**(Postgres 원장)의 가장 높은 판이다. ImportVersion 에서 위로 인덱스만 더한 증분
+// (IndexOnly)을 빈칸 없이 따라 닿는 판이다 - SQLite 판이 멈춘 뒤 Postgres 에만 오른 증분(023 - 사람 차례 기록의 인덱스)이 그것이다.
+//
+// ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
+// 그래서 업그레이드는 이관 판(22)까지만 깐 원장에 옮기고, 서버를 띄우기 전의 판올림(fd migrate)이 그 위 인덱스를 얹은 뒤에도
+// 같은 사본과 다시 맞댄다(README 업그레이드 덩이 7). 원본(SQLite)은 이 위로 오르지 않는다(Transferable 의 target).
+func ImportCeiling() int { return ceilingOf(Steps, ImportVersion) }
+
+// ceilingOf 는 증분 목록 steps 위에서 판 base 부터 위로 인덱스만 더한 증분을 빈칸 없이 따라 닿는 판이다. 순수 함수다 - ImportCeiling
+// 의 규칙을 지금 증분 목록과 떼어 잰다(import_test.go).
+func ceilingOf(steps []Step, base int) int {
+	v := base
+	for _, st := range steps {
+		if st.To <= v {
+			continue
+		}
+		if st.To != v+1 {
+			break // 판 v+1 에 이르는 증분이 없다 - 빈칸 위로는 오르지 않는다
+		}
+		if _, ok := IndexOnly(st.SQL); !ok {
+			break
+		}
+		v++
+	}
+	return v
+}
+
+// Transferable 은 판 v 의 원장을 이관 · 대조가 받는가다. 순수 함수다. 원본(SQLite, target 거짓)은 ImportFloor 이상 ImportVersion
+// 이하, 대상(Postgres, target 참)은 ImportFloor 이상 ImportCeiling 이하다 - SQLite 에는 이관 판 위의 판이 없다.
+func Transferable(v int, target bool) bool { return v >= ImportFloor() && v <= TransferTop(target) }
+
+// TransferTop 은 Transferable 이 받는 가장 높은 판이다(원본은 ImportVersion, 대상은 ImportCeiling).
+func TransferTop(target bool) int {
+	if target {
+		return ImportCeiling()
+	}
+	return ImportVersion
+}
 
 // Kind 는 칸이 기준선에서 갖는 타입이다. SQLite 는 칸 타입을 강제하지 않으므로 읽은 값이 이 타입으로 옮겨지는지를
 // 사전 검사가 잰다(Cell).

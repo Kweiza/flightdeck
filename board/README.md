@@ -275,9 +275,16 @@ titles and bodies and the resulting labels match the table above (the server wri
   `item.human_act` (both the new `/act` path and the old `/judgments` path). If one exists after the entry, the turn is over - even when
   the label is still `status:human` (the old path wrote the note and then failed on the label), it does not reopen. Comment and move notes
   change neither the generation nor acted. Choose, done and move notes are recognised by title **and** body (a comment whose body starts
-  with 「소유자 선택: …」 is not a choice). There is no new column, so the schema is unchanged. A human-turn card moved to another project
-  gets a new generation there (marks read before the move go stale), and a turn that was already over stays over. Cards that entered the
-  human turn before this version have no entry record and show generation 0.
+  with 「소유자 선택: …」 is not a choice). There is no new column; one index (`event_human_turn_by_item`) finds both records by item
+  (schema 22→23, no data change), so the lookup under the write lock does not grow with the project's history. A human-turn card moved
+  to another project gets a new generation there (marks read before the move go stale), and a turn that was already over stays over.
+- **chosen is this turn's choice.** It is the option of the note that this turn's `item.human_act` points to, and empty when this turn
+  has no choice - notes from earlier turns are not read (a note's time is taken outside the lock, so after a clock step back an earlier
+  turn's note can be later).
+- **Cards from before this version are generation 0.** They have no entry record. When there is no action record either but at least
+  one session-less choice note (left by the old board) hangs on the card, it counts as already chosen (acted, with that note's option as
+  chosen) - nothing tells whether the note belongs to this turn or an earlier one, so 「no record」 is not taken as 「not chosen」. To let
+  the person choose again, the coordinator asks again explicitly (that writes an entry record).
 - **Refusals come before any write.** Under the write lock the server re-reads the current marks and compares rev → column → generation →
   this turn's action → human state → whether it is the human turn. A 409 carries the current marks in `error.current`; the screen redraws
   the detail from it and asks the person again.
@@ -315,14 +322,18 @@ reassignment).
 - `"ok": true` and `"human_act": true` - one `/act` request. If no answer comes back (connection lost) or the answer is cut off midway
   (the body cannot be read in full), the result is unknown: the board does not resend on the old path; it answers 502 `act_unknown`, and
   the screen re-reads the list and detail before telling the person. The screen does the same when its own request to the board fails, or
-  a 2xx body cannot be read as a JSON object - neither counts as success.
+  a 2xx body is not a JSON object (unreadable · null · an array · a number · a string) - neither counts as success.
 - `"ok": true` with no `human_act` field (an old server) - the old two-request path. Choose writes `/judgments` (the note) first and then
   `/label`; 「했어」 and move write `/label` first and then `/judgments`. That path is frozen as of this version.
 - Anything else (health failure · malformed answer · `ok` not true even on a 200 · `human_act` not true) - 502 `fd_health`, and no write
   request reaches fd.
 
 **List marks are bound to a project.** The screen binds each list or detail answer to the project it started reading, and drops the answer
-if the project changed in between. A move (drag and drop · detail menu) is sent to the project the card came from.
+if the project changed in between. Each detail request carries a sequence number, and right before changing the screen (on success and on
+failure) the screen checks again that the request is still the current one (project · id · sequence) - when another detail opens while a
+decision card is being drawn, the late answer is dropped. A move (drag and drop · detail menu) is sent to the project the card came from.
+Drag and drop puts the project · id · marks in one bundle when the drag starts, and the column it lands on reads only that bundle - a drop
+on another project's window is refused without a request.
 
 **What is guaranteed.** One choice per turn is held by `/act` - it also sees a choice or 「했어」 that landed earlier on the old path (old-path
 notes write the action record in the same transaction too). The old path itself writes without looking at the turn, so it does not stop

@@ -37,6 +37,9 @@ const (
 	// planProjectKindOrWindow: event 를 읽는 범위마다 event_by_project_kind 의 (project, kind) 범위이거나 시각 창 범위다. 「전체」
 	// 셈과 창 셈을 한 문장에 둔 집계(AckReach)다.
 	planProjectKindOrWindow
+	// planHumanTurnByItem: event 를 event_human_turn_by_item(증분 023)의 (project, kind, 항목) 범위로만 읽고 id 순서를 인덱스에서
+	// 받는다(정렬 단계가 없다 - LIMIT 1 이 범위 끝 한 행에서 멈춘다). 사람 차례 기록(humanTurnOf)이다.
+	planHumanTurnByItem
 )
 
 // eventPlanStatement 는 잴 문장 하나다. pgArgs 는 EXECUTE 에 넣는 SQL 상수 목록이다. built 는 실행 중에 잇는 문장이다 - 소스에
@@ -57,7 +60,8 @@ var eventPlanStatements = []eventPlanStatement{
 	{"CloseDeclarationsByItem", closeDeclarationsSQL, "'p03', 5000", planProjectKindOrdered, false},
 	{"QueueReproduction 마무리 창", reproFinishesSQL, "'p03', 20", planProjectKindOrdered, false},
 	{"QueueReproduction 추가", reproAddsSQL, "'p03', 1", planProjectKindFromID, false},
-	{"사람 차례 기록(humanTurnOf)", humanTurnEventsSQL, "'p03', 'item.finish', 1", planProjectKind, false},
+	{"사람 차례 진입(humanTurnOf)", humanTurnEntrySQL, "'p03', 'i63'", planHumanTurnByItem, false},
+	{"사람 차례 동작(humanTurnOf)", humanTurnActSQL, "'p03', 'i63', 1", planHumanTurnByItem, false},
 	{"AckReach", ackReachSQL, "chr(31), 'p03'" + strings.Repeat(", "+planWindowStart, 4), planProjectKindOrWindow, false},
 	{"ConversationLifecycle 카드 하나", convFinishesSQL("?"), "'p03', 's3', " + planWindowStart, planWindow, true},
 	{"ConversationLifecycle 카드 셋", convFinishesSQL("?,?,?"), "'p03', 's3', 's23', 's43', " + planWindowStart, planWindow, true},
@@ -74,6 +78,14 @@ const seedProjectKindEventsPG = `
 	            WHEN i % 7 = 0 THEN 'prescribe' ELSE 'session.beat' END,
 	       '{"item":"i' || i || '","mode":"done"}'
 	FROM generate_series(1, 60000) AS i;
+	INSERT INTO event(at, project, kind, payload)
+	SELECT to_char(timestamp '2026-01-01' + i * interval '10 second', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+	       'p' || lpad((i % 20)::text, 2, '0'), CASE WHEN i % 3 = 0 THEN 'item.human_act' ELSE 'item.human_turn' END,
+	       '{"item":"i' || (i % 400) || '","mode":"choose"}'
+	FROM generate_series(1, 20000) AS i;
+	INSERT INTO event(at, project, kind, payload) VALUES
+	       ('2026-01-01T00:00:00.000000Z', 'p03', 'session.beat', 'JSON 이 아니다'),
+	       ('2026-01-01T00:00:00.000000Z', 'p03', 'session.beat', '{"item":"\u0000"}');
 	ANALYZE event;`
 
 // planNode 는 EXPLAIN (FORMAT JSON) 의 계획 마디 하나다(쓰는 칸만).
@@ -143,6 +155,18 @@ func pgPlanFault(root planNode, want eventPlan) string {
 		}
 		if !windowed {
 			bad = append(bad, "at 하한으로 자른 인덱스 범위가 없다 - 그 프로젝트의 그 종류 이력을 다 읽고 거른다")
+		}
+	case planHumanTurnByItem:
+		for _, n := range idx {
+			if n.Index != "event_human_turn_by_item" {
+				bad = append(bad, n.Type+" "+n.Index+" 로도 읽는다")
+			} else if !strings.Contains(n.IndexCond, "(project = $") || !strings.Contains(n.IndexCond, "(kind = 'item.human_") ||
+				!strings.Contains(n.IndexCond, "->> 'item'::text) = $") {
+				bad = append(bad, "범위 조건이 project · kind · 항목 셋 다가 아니다: "+n.IndexCond)
+			}
+		}
+		if sorted {
+			bad = append(bad, "id 순서를 인덱스에서 안 받고 다시 정렬한다 - LIMIT 에서 못 멈춘다")
 		}
 	case planProjectKindOrWindow:
 		for _, n := range idx {
@@ -215,6 +239,8 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 	}
 	good := map[eventPlan]planNode{
 		planProjectKindFromID: heap(pk("((project = $1) AND (kind = 'item.add'::text) AND (id >= $2))")),
+		planHumanTurnByItem: {Type: "Limit", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
+			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2) AND (id > $3))"}}},
 		planWindow: {Type: "Sort", Plans: []planNode{heap(planNode{Type: "BitmapAnd", Plans: []planNode{
 			pk("((project = $1) AND (kind = 'item.finish'::text))"),
 			{Type: "Bitmap Index Scan", Index: "event_by_session", IndexCond: "((session_id = $2) AND (at >= $3))"},
@@ -238,6 +264,12 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 			planProjectKindOrWindow},
 		{"다시 정렬", planNode{Type: "Sort", Plans: []planNode{heap(pk("((project = $1) AND (kind = 'x'::text))"))}}, planProjectKindOrdered},
 		{"맞춤 계획", heap(pk("((project = 'p03'::text) AND (kind = 'item.add'::text) AND (id >= '1'::bigint))")), planProjectKindFromID},
+		{"항목 없는 (project, kind) 범위", heap(pk("((project = $1) AND (kind = 'item.human_turn'::text))")), planHumanTurnByItem},
+		{"항목을 사후 거름", planNode{Type: "Index Scan", Index: "event_human_turn_by_item",
+			IndexCond: "((project = $1) AND (kind = 'item.human_turn'::text))"}, planHumanTurnByItem},
+		{"항목 범위를 다시 정렬", planNode{Type: "Sort", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
+			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2))"}}},
+			planHumanTurnByItem},
 	} {
 		if pgPlanFault(c.plan, c.want) == "" {
 			t.Errorf("Postgres 판정이 %s 계획을 통과시켰다", c.name)

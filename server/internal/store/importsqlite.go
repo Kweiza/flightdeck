@@ -353,7 +353,7 @@ func openImportSource(ctx context.Context, path string, log *slog.Logger) (*Stor
 	}
 	hasTable, v, objects, err := readMigrationState(ctx, s.db)
 	if err == nil {
-		err = sourceRefusal(transferPlan(hasTable, v, objects), v)
+		err = sourceRefusal(transferPlan(hasTable, v, objects, false), v)
 	}
 	if err != nil {
 		s.Close()
@@ -363,25 +363,29 @@ func openImportSource(ctx context.Context, path string, log *slog.Logger) (*Stor
 }
 
 // transferPlan 은 이관 · 대조가 원장의 판 상태(판 v)를 어떻게 보는가다. 순수 함수다. 판 범위(pg.Transferable)의 판이면 그
-// 판을 기대 판으로 재고(받는다), 아니면 이관 판(pg.ImportVersion)으로 잰다 - 더 낮으면 MigrateUpgrade, 더 높으면 MigrateReject 다.
+// 판을 기대 판으로 재고(받는다), 아니면 그 범위의 맨 위 판(pg.TransferTop)으로 잰다 - 더 낮으면 MigrateUpgrade, 더 높으면
+// MigrateReject 다. target 은 대상(Postgres 원장)인가다 - 원본(SQLite)의 맨 위는 이관 판이고, 대상은 그 위 인덱스만 더한 판까지
+// 받는다(pg.ImportCeiling).
 //
-// ★ 판 범위 규칙은 pg.ImportFloor 하나이고, 이 함수가 그것을 두 문(이관 · 대조의 원본 openImportSource, 대상 targetVersion)에
-// 똑같이 건다. 범위 안이면 원본과 대상의 판이 서로 달라도 받는다 - 범위 안 판끼리는 인덱스만 다르고
+// ★ 판 범위 규칙은 pg.ImportFloor · pg.ImportCeiling 이고, 이 함수가 그것을 두 문(이관 · 대조의 원본 openImportSource, 대상
+// targetVersion)에 건다. 범위 안이면 원본과 대상의 판이 서로 달라도 받는다 - 범위 안 판끼리는 인덱스만 다르고
 // 옮길 것(pg.Tables)이 같다. 모양은 판과 따로 잰다(checkShape).
-func transferPlan(hasTable bool, v, objects int) MigrationPlan {
-	want := pg.ImportVersion
-	if pg.Transferable(v) {
+func transferPlan(hasTable bool, v, objects int, target bool) MigrationPlan {
+	want := pg.TransferTop(target)
+	if pg.Transferable(v, target) {
 		want = v
 	}
 	return PlanMigration(hasTable, v, objects, want)
 }
 
-// transferRange 는 이관 판 범위를 사람에게 적는 꼴이다(「18-19」 꼴, 범위가 한 판이면 「20」 처럼 그 판만).
-func transferRange() string {
-	if f := pg.ImportFloor(); f < pg.ImportVersion {
-		return fmt.Sprintf("%d-%d", f, pg.ImportVersion)
+// transferRange 는 이관 판 범위를 사람에게 적는 꼴이다(「18-19」 꼴, 범위가 한 판이면 「20」 처럼 그 판만). target 은
+// transferPlan 과 같다.
+func transferRange(target bool) string {
+	f, top := pg.ImportFloor(), pg.TransferTop(target)
+	if f < top {
+		return fmt.Sprintf("%d-%d", f, top)
 	}
-	return fmt.Sprint(pg.ImportVersion)
+	return fmt.Sprint(top)
 }
 
 // sourceRefusal 은 원본의 판 plan(판 v)을 이관이 받지 않는 사유다. 받으면 nil 이다. 순수 함수다.
@@ -392,7 +396,7 @@ func sourceRefusal(plan MigrationPlan, v int) error {
 	case MigrateUpgrade:
 		return fmt.Errorf("원본이 SQLite 판 %d 이다 - 이관은 SQLite 판 %s 의 원장만 읽고, 이 판의 fd 는 SQLite 원장을 올리지 "+
 			"않는다. 마지막 SQLite 판(태그 sqlite-last)의 fd 로 원본 사본만 판올림한 뒤 다시 이관한다: "+
-			"`git checkout sqlite-last && cd server && go run ./cmd/fd migrate --db <사본>`", v, transferRange())
+			"`git checkout sqlite-last && cd server && go run ./cmd/fd migrate --db <사본>`", v, transferRange(false))
 	case MigrateApply:
 		return fmt.Errorf("원본에 flightdeck 원장이 없다(빈 DB 다) - 옮길 것이 없다: %s", plan.Reason)
 	}
@@ -448,7 +452,7 @@ func targetVersion(ctx context.Context, q dbtx) error {
 	if err != nil {
 		return fmt.Errorf("대상의 판을 재지 못했다: %w", err)
 	}
-	plan := transferPlan(hasTable, v, objects)
+	plan := transferPlan(hasTable, v, objects, true)
 	switch plan.Action {
 	case MigrateNone:
 		return nil
@@ -456,7 +460,7 @@ func targetVersion(ctx context.Context, q dbtx) error {
 		return fmt.Errorf("대상이 빈 DB 다 - 먼저 이관 판까지 깔아라: 초사용자나 소유 역할(%s)로 `fd migrate --db <대상> --to %d --require-empty`",
 			pg.OwnerRole, pg.ImportVersion)
 	}
-	return fmt.Errorf("대상이 이관 판 범위(%s)가 아니다: %s", transferRange(), plan.Reason)
+	return fmt.Errorf("대상이 이관 판 범위(%s)가 아니다: %s", transferRange(true), plan.Reason)
 }
 
 // prepareTarget 은 옮기기 트랜잭션 tx 를 대상에 맞춘다: 판을 재고, 붙은 다른 연결이 없는지 재고(soleClient), 소유 역할로
@@ -926,7 +930,7 @@ func checkShape(ctx context.Context, q Reader, eng engine) error {
 	}
 	if len(bad) > 0 {
 		return fmt.Errorf("원본의 모양이 판 %s 과 다르다(%s) - 손으로 고친 원장은 옮기지 않는다",
-			transferRange(), strings.Join(bad, "; "))
+			transferRange(eng != engineSQLite), strings.Join(bad, "; "))
 	}
 	return nil
 }
