@@ -360,6 +360,28 @@ func envelopeCases() []envelopeCase {
 			return ""
 		},
 	}, {
+		// 카드 고정은 서브 프로젝트 쓰기와 같은 인가(계정의 기기 토큰)다. 세션 없이 부르면 세션 좌표가 없다. 고정을 푸는 쓰기라 정의가
+		// 없어도 선다(바뀐 것이 있어야 발행한다 - 칸을 먼저 채운다).
+		name: "item.subproject_pin",
+		kind: "item.subproject_pin",
+		prepare: func(t *testing.T, e *env, project, sess string) {
+			e.addItemIn(t, project, sess, itemID("env-pin", project), nil)
+			e.rawExec("UPDATE item SET subproject_pin = 'board' WHERE project = " + sqlLit(project) +
+				" AND id = " + sqlLit(itemID("env-pin", project)))
+			if e.rawCell("SELECT count(*) FROM account WHERE id = 'env-adm'") == "0" {
+				e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
+					sqlLit("env-adm", "env-adm", "env-adm", "admin", "2026-01-01T00:00:00.000000Z") + ")")
+			}
+		},
+		fire: func(t *testing.T, e *env, project, sess string) string {
+			tok := e.device("m-env-pin-"+project, "env-adm")
+			e.okBody(t, e.write(http.MethodPost,
+				"/api/v1/items/"+itemID("env-pin", project)+"/subproject", map[string]any{
+					"project": project, "auto": true,
+				}, bearer(tok)), "고정 풀기")
+			return ""
+		},
+	}, {
 		// 사람 동작의 옮기기는 꼬리표(item.label)와 노트(judgment.note)를 한 Tx 에 써 두 건을 낸다. 세션 좌표는 없다(행위자는 주체).
 		name: "act.move",
 		kind: "item.label",

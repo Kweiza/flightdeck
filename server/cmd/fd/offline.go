@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -110,6 +111,9 @@ const (
 	// CmdProjectSub 는 서브 프로젝트 정의를 고치는 것이다(`fd project sub set · rm · ack`).
 	CmdProjectSub = "project-sub"
 
+	// CmdProjectSubPin 은 카드의 서브 프로젝트 고정을 바꾸는 것이다(`fd project sub pin`).
+	CmdProjectSubPin = "project-sub-pin"
+
 	// CmdShow 는 항목 하나의 이력을 읽는 것이다(`fd show`). **쓰기가 아니다** —
 	// 이 표의 다른 상수들과 달리 Client.Write 로 안 나가고 Client.Read 를 탄다.
 	//
@@ -209,6 +213,10 @@ func JudgeOffline(cmd string) OfflineVerdict {
 			"서브 프로젝트 정의는 지금 정의 · 개정 머리 · 워크스페이스 명부를 보고 정하는 사람의 판단이다 - 아웃박스에 쌓아 재생하면 " +
 				"그 사이 남이 고친 정의를 낡은 요청이 덮고, 추가 전용 개정이라 되돌릴 수 없다. 서버가 돌아오면 `fd project sub ls` 로 " +
 				"지금 정의를 보고 다시 실행하라"}
+	case CmdProjectSubPin:
+		return OfflineVerdict{OfflineRefuse,
+			"카드 고정은 지금 그 카드의 고정 · 서브 프로젝트 정의를 보고 하는 사람의 판단이다 - 아웃박스에 쌓아 몇 시간 뒤 재생하면 " +
+				"그 사이 남이 고른 고정을 낡은 뜻으로 덮는다. 서버가 돌아오면 `fd show <항목>` 으로 지금 갈래를 보고 다시 실행하라"}
 	case CmdPrescriptions:
 		// ★ 사람이 치는 명령이 아니라 Stop 훅(hook.go 의 hookStop)의 내부 호출이다. 이
 		//   거절은 훅을 안 막는다 — 훅은 fail-open 이라(hookStop 머리 주석) 경고 로그만
@@ -291,14 +299,29 @@ func OutboxEligible(cmd, path string) (bool, string) {
 
 // OutcomeUnknownReason 은 거절 처방(OfflineRefuse) 동사의 요청이 **나간 뒤** 응답을 잃었을 때(ErrOutcomeUnknown)의 사유다. 순수
 // 함수다. 확정 거절(JudgeOffline 의 사유 - 「안 됐다」)과 다르다: 서버가 이미 반영했을 수 있어, 그대로 다시 부르기 전에 볼 자리를
-// 말한다. 볼 자리가 따로 있는 동사만 고르고 나머지는 보드다. 서브 프로젝트는 쓰기 경로(path)의 프로젝트를 --project 로 집는다 -
-// 다른 저장소에서 부른 쓰기(--project)를 이 저장소의 정의로 확인하게 두지 않는다.
-func OutcomeUnknownReason(cmd, path string) string {
+// 말한다. 볼 자리가 따로 있는 동사만 고르고 나머지는 보드다. 서브 프로젝트는 쓰기 대상 프로젝트를 --project 로 집는다(정의
+// 쓰기는 경로 path 에서, 카드 고정은 본문 body 의 project 에서) - 다른 저장소에서 부른 쓰기(--project)를 이 저장소의 것으로 확인하게
+// 두지 않는다.
+func OutcomeUnknownReason(cmd, path string, body []byte) string {
 	check := "`fd status` 로"
-	if strings.TrimSpace(cmd) == CmdProjectSub {
+	switch strings.TrimSpace(cmd) {
+	case CmdProjectSub:
 		check = "`fd project sub ls --history` 로"
 		if id := subprojectsTarget(path); id != "" {
 			check = "`fd project sub ls --history --project " + setupShellQuote(id) + "` 로"
+		}
+	case CmdProjectSubPin:
+		// 확인은 그 카드의 show 다 - 항목은 경로에서, 대상 프로젝트는 본문에서 집는다(이 실행의 저장소가 아닐 수 있다).
+		check = "`fd show <항목>` 으로"
+		var req struct {
+			Project string `json:"project"`
+		}
+		if item := subprojectPinTarget(path); item != "" {
+			check = "`fd show " + setupShellQuote(item)
+			if json.Unmarshal(body, &req) == nil && strings.TrimSpace(req.Project) != "" {
+				check += " --project " + setupShellQuote(req.Project)
+			}
+			check += "` 으로"
 		}
 	}
 	return "결과 모름 — " + check + " 확인 뒤 다시(요청은 서버로 나갔는데 응답을 잃었다 - 이미 반영됐을 수 있다)"

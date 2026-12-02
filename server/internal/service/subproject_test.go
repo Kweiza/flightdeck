@@ -259,10 +259,9 @@ func TestReviseSubprojectsRefusalsLeaveTheLedger(t *testing.T) {
 		if after := f.ledger(t); after != before {
 			t.Errorf("%s: 거절했는데 원장이 바뀌었다 %s → %s", cs.name, before, after)
 		}
-		var con *SubprojectConflictError
-		if cs.code == CodeSubprojectRevMismatch && (!errors.As(err, &con) || con.Current == nil || con.Current.Rev != 1 ||
-			len(con.Current.Subprojects) != 1) {
-			t.Errorf("%s: current(지금 머리 1 · 정의 하나)를 실어야 한다: %+v", cs.name, con)
+		if cur, _ := subprojectCurrentOf(err); cs.code == CodeSubprojectRevMismatch && (cur == nil || cur.Rev != 1 ||
+			len(cur.Subprojects) != 1) {
+			t.Errorf("%s: current(지금 머리 1 · 정의 하나)를 실어야 한다: %+v", cs.name, err)
 		}
 	}
 }
@@ -536,4 +535,14 @@ func TestSubprojectAckRefusesABaseTopOverTheWriteCap(t *testing.T) {
 	if r := f.revise(t, aliceDevice(), subAck()); r.Rev != 2 || len(r.Base.Top) != len(top) {
 		t.Fatalf("꼭 상한인 ack 는 남아야 한다: 개정 %d · 이름 %d 개", r.Rev, len(r.Base.Top))
 	}
+}
+
+// subprojectCurrentOf 는 거절 err 가 싣는 지금 정의(expected_rev 거절의 current)다. 없으면 nil 이다.
+func subprojectCurrentOf(err error) (*SubprojectCurrent, bool) {
+	var con *SubprojectConflictError
+	if !errors.As(err, &con) {
+		return nil, false
+	}
+	cur, ok := con.Current.(*SubprojectCurrent)
+	return cur, ok
 }

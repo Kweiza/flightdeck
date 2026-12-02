@@ -31,6 +31,10 @@ const (
 	// replaySubprojectWrite 는 서브 프로젝트 쓰기다. 미들웨어의 멱등 표는 이 라우트의 응답을 아무것도 남기지 않는다(KeepIdemResponse) -
 	// 멱등은 개정 행이 정본이고, 같은 키의 재시도는 서비스가 처음부터 다시 지나 지금 주체로 인가를 다시 잰 뒤 그 개정을 재생한다.
 	replaySubprojectWrite
+	// replaySubprojectPin 은 카드의 서브 프로젝트 고정이다. 미들웨어의 멱등 표는 이 라우트의 응답을 아무것도 남기지 않는다
+	// (KeepIdemResponse) - 첫 응답 바이트는 서비스가 고정과 같은 트랜잭션에서 공통 표에 남기고, 같은 키의 재시도는 서비스가 지금 인가 ·
+	// 세션 · 명부 관문을 지난 뒤 그 바이트를 낸다.
+	replaySubprojectPin
 )
 
 // 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
@@ -40,6 +44,8 @@ const (
 	deviceRevokePattern  = "POST /api/v1/devices/{id}/revoke"
 	// subprojectWritePattern 은 서브 프로젝트 쓰기 라우트다(replaySubprojectWrite).
 	subprojectWritePattern = "POST /api/v1/projects/{id}/subprojects"
+	// subprojectPinPattern 은 카드 고정 라우트다(replaySubprojectPin).
+	subprojectPinPattern = "POST /api/v1/items/{id}/subproject"
 )
 
 // ReplayRule 은 재생할 쓰기가 처음 처리에서 지난 인가가 무엇인가다. 순수 함수다. pattern 은 mux 가 이 요청에 실제로 고른 라우트
@@ -57,6 +63,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayNeedsHumanAct
 	case subprojectWritePattern:
 		return replaySubprojectWrite
+	case subprojectPinPattern:
+		return replaySubprojectPin
 	case "/":
 		if method == http.MethodPost && urlPath == screen.ProjectViewPath {
 			return replayNeedsAdmin
@@ -133,7 +141,7 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 			s.fail(w, r, err)
 			return false
 		}
-	case replaySubprojectWrite:
+	case replaySubprojectWrite, replaySubprojectPin:
 		// 이 라우트의 응답은 멱등 표에 안 남아(KeepIdemResponse) 여기 닿지 않는다. 닿으면(판정이 바뀐 판) 처음 처리와 같은 인가를 지금
 		// 주체로 다시 잰다 - 닫히는 쪽이다.
 		if v := service.CanReviseSubprojects(p); !v.OK {

@@ -1230,6 +1230,12 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 	return nil
 }
 
+// downColumnRelease 는 더한 칸 가운데 사람이 값을 비울 길이 있는 칸과 그 명령이다(내림 거절 문구가 댄다). 개정 행의 칸(추가 전용)은
+// 비울 길이 없어 없다.
+var downColumnRelease = map[string]string{
+	"item.subproject_pin": "카드마다 `fd project sub pin <항목> --auto` - 닫힌 카드의 고정도 푼다",
+}
+
 // downRefusal 은 잠근 뒤 증분 하나를 내리면 무엇을 잃는가다. 빈 글이면 잃을 것이 없다. 새 표 갈래는 행이 있는 표, 새 칸 갈래는
 // 값이 있는 칸과 그 증분이 만들지 않은 채 칸에 걸린 것을 댄다. 인덱스만 더한 증분은 늘 빈 글이다.
 func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
@@ -1246,7 +1252,7 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 	if len(busy) > 0 {
 		return fmt.Sprintf("증분 %d(%s)의 표에 행이 있다(%s) - 내리면 추가 전용 개정을 잃는다", d.m.To, d.m.Name, strings.Join(busy, " · ")), nil
 	}
-	var filled, foreign []string
+	var filled, foreign, release []string
 	for _, c := range d.add.Columns {
 		var n int64
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+c.Table+" WHERE "+c.Col.Name+" IS NOT NULL").Scan(&n); err != nil {
@@ -1254,6 +1260,9 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 		}
 		if n > 0 {
 			filled = append(filled, fmt.Sprintf("%s.%s %d행", c.Table, c.Col.Name, n))
+			if r, ok := downColumnRelease[c.Table+"."+c.Col.Name]; ok {
+				release = append(release, r)
+			}
 		}
 		deps, err := addedColumnDependents(ctx, tx, c, d.add.Indexes)
 		if err != nil {
@@ -1263,7 +1272,11 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 	}
 	var why []string
 	if len(filled) > 0 {
-		why = append(why, fmt.Sprintf("증분 %d(%s)의 칸에 값이 있다(%s) - 내리면 그 값을 잃는다", d.m.To, d.m.Name, strings.Join(filled, " · ")))
+		w := fmt.Sprintf("증분 %d(%s)의 칸에 값이 있다(%s) - 내리면 그 값을 잃는다", d.m.To, d.m.Name, strings.Join(filled, " · "))
+		if len(release) > 0 {
+			w += "(값을 비우는 길: " + strings.Join(release, " · ") + ")"
+		}
+		why = append(why, w)
 	}
 	if len(foreign) > 0 {
 		why = append(why, fmt.Sprintf("증분 %d(%s)의 칸에 그 증분이 만들지 않은 것이 걸려 있다(%s) - 칸을 지우면 Postgres 가 그것을 말없이 "+

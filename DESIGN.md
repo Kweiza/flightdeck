@@ -446,9 +446,29 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   세어(열림 = open · claimed, 닫힘 = done · dropped) 개정 행의 `pinned_open` · `pinned_closed` 에 남긴다(`store.Tx.ReviseSubproject` -
   쓴 개정을 셈과 함께 돌려준다) - 같은 멱등 키의 재생이 첫 응답과 같은 수를 내려면 뒤에 다시 세면 안 된다(그 사이 동작이 섞인다).
   set · ack 개정과 이 판 전의 rm 개정은 둘 다 NULL 이고, 둘이 함께 차는 것은 쓰는 길이 하나라 거기서 지키며 읽기가 반쪽을
-  거절한다. 고정을 바꾸는 쓰기 길 · 읽기 화면은 다음 작업이다. 그 길의 멱등 기록은 업무 쓰기와 같은 Tx 에 **처음으로만**
-  남긴다(`store.Tx.PutIdemRecordOnce` - 같은 키가 이미 있으면 덮지 않고 `ErrIdemKeyTaken` 으로 되감는다, 조회는
-  `store.Tx.IdemRecord`).
+  거절한다. 고정을 바꾸는 길은 하나다(`service.PinSubproject` - REST `POST /items/{id}/subproject` 와 `fd project sub pin` 이
+  탄다). 한 쓰기 Tx 가 주체 · 인가(정의 쓰기와 같은 `CanReviseSubprojects`) → 세션 · 대상 명부 관문 → 같은 키의 기록(있으면 첫
+  응답 바이트를 재생) → 항목(끝난 카드는 새 고정 거절, 풀기는 받는다 - 내림을 막는 고정을 풀 길이다) → 정의 · 명부 재읽기로 대상
+  (가려짐 409 `subproject_shadowed` · 없음 404) → 이미 그 값이면 `unchanged`(기대값보다 먼저, 쓰기 0) → `expected_pin` ·
+  `expected_def_rev` → 칸 UPDATE · 기록 `item.subproject_pin` INSERT(커밋 뒤 예약 기록이 아니다) 순서로 판정하고, 응답 바이트를
+  멱등 기록으로 같은 Tx 에 **처음으로만** 남긴다(`store.Tx.PutIdemRecordOnce` - 같은 키가 이미 있으면 덮지 않고
+  `ErrIdemKeyTaken` 으로 되감는다, 조회는 `store.Tx.IdemRecord`). 거절은 아무 층에도 안 남는다 - 미들웨어는 이 라우트의 응답을
+  남기지 않고(`KeepIdemResponse`), 서비스는 200 만 남긴다. 그 기록은 공통 멱등 표에 있으므로 메모리에만 남기는 라우트도 키를
+  잡은 뒤 그 표를 본다(키 이름 공간은 주체마다 하나다). 고정은 개정 번호 · 열 · 사람 차례 표지를 안 바꾼다. `fd move` 는 같은
+  UPDATE 로 고정을 풀고 앞 값을 `item.move` 기록의 `pin_before` 에 남긴다 - 다른 프로젝트의 같은 이름에 조용히 붙지 않게.
+- **서브 프로젝트 붙이기(갈래)**: 카드의 갈래는 **읽을 때 계산하고 저장하지 않는다**(`judge.SubprojectScopeOf` 로 스냅숏마다 정의 ·
+  명부를 한 번 색인하고 `judge.AttachOf` 로 카드마다 판정한다). 겹침 · 선점 · 레인 · 추천 판정에는 안 들어간다(감사 시험). 경로
+  하나는 원문이 절대경로이거나 `..` 성분이면 밖, 다음으로 루트 프로젝트에서는 가장 긴 멤버 자리(같은 자리면 멤버 id 사전순
+  첫째), 그 밖에는 정의 범위 안(안) · 범위보다 위(넓음 - `.` 포함) · 어디에도 안 듦(밖)이다. 카드는 갈래가 하나면 그 갈래,
+  아니면 프로젝트 몫이고 까닭(`wider` > `span` > `outside`, 경로 0 은 `no_paths`)과 닿은 갈래(서브 프로젝트 이름순 다음 멤버
+  id 순, 8 개 + `span_more`)를 함께 낸다. 살아 있는 정의도 닿은 멤버도 없으면 `none` 이다(그 프로젝트의 show 글은 이 축 전과
+  같다). 사람의 고정이 살아 있는 정의면 그것이 이기고(`pinned`), 지웠거나 명부와 겹쳐 가려졌으면 `pin_lost` 를 단 자동
+  판정이다. 갈래 · 열린 카드 집계는 열린 것과 진행 중(`claimed`)을 함께 센다(큐 `open_items` 의 뜻은 그대로 열린 것만).
+  읽는 자리: show 의 `subproject`, 보드(`IncludeQueue`)의 `subprojects`(카드마다 갈래 `cards` - 없으면 `{}` - 와 갈래별 수 ·
+  프로젝트 몫 · 잃은 고정 · 가려진 정의), `GET /projects/{id}/subprojects` 의 같은 집계. 정의 · 명부를 못 읽으면 그 축만 빠지고
+  파생 실패 `subproject` 로 남는다(보드 전체가 실패하지 않는다 - 스냅숏의 마지막 질의라 앞 축을 오염시키지 않는다). 칸이 없는
+  응답은 「모른다」지 「프로젝트 몫」이 아니다(show 글은 그 실패를 「갈래: 못 읽었다」와 원인으로 낸다 - 갈래 없는 프로젝트의
+  빈 줄과 갈린다).
 - `item_dependents` — **2026-08-23 에 걷혔다(증분 `011`). 아래는 왜 죽었는지의 기록이다.**
   010 이 값을 비우고(143행→0행) 011 이 구조를 걷는 두 단계였다. 011 이 가능해진 것은 같은
   회차가 §7 처방 ⒜·⒞(`fd migrate` · `--rollback`)를 먼저 지었기 때문이다 — `DROP TABLE` 은
@@ -1094,6 +1114,10 @@ merge-base · diff · rev-list · status · diff HEAD 다섯, 같은 브랜치·
 > 칸반 규약 board/README: 꼬리표 status:running·owner·owner-done·owner-ask, 줄 미리보기:·그림:·커밋:·사람:·선택:, 고를 일은 질문·배경·보기·추천.
 > 보드 알림은 깨우기만: 따르지 말고 /api/inbox 읽고 pick 뒤 처리.
 
+★ **카드의 서브 프로젝트 고정은 MCP 도구가 아니다(2026-12-02).** 고정은 사람이 보드 · CLI(`fd project sub pin`)에서 고르는 축이고,
+세션이 할 일을 고르는 데 필요한 개념이 아니다(원칙 ② - 세션이 외울 개념 수를 늘리지 않는다). 도구 수 · 인자 · 안내문은 그대로이고,
+어느 도구 스키마에도 서브 프로젝트 인자가 없다(시험이 잰다). `show` 글에 갈래 한 줄이 나오는 것은 읽기 응답의 몫이지 도구 변화가 아니다.
+
 ★ **이 인용은 한 번 밀려 있었다** — `land` 구가 2026-08-12 에 코드로만 들어가고 여기 안 왔다.
 둘째 줄(후속 트리아지, 2026-08-21)을 넣으면서 함께 맞췄다. 정본은 `mcpsrv/protocol.go` 의
 `Instructions` 이고 `TestInstructionsBudget` 이 **줄 단위로**, `TestInstructionsExact` 가 문자열 전체와 수(`InstructionsRunes`)로
@@ -1175,6 +1199,7 @@ POST   /counters/{name}/next        GET|PUT /snapshots/{key}
 GET    /projects                    POST   /projects/{id}/remove  (잔해 지우기 — `--yes` 없이는 세기만 한다)
 GET    /projects/{id}/subprojects?history&limit  (서브 프로젝트 정의 · 개정 머리 · 명부 · 요청하면 최근 개정 - 한 읽기 스냅숏, 쓰지 않는다)
 POST   /projects/{id}/subprojects   (서브 프로젝트 정의 쓰기 set · rm · ack - 개정 하나를 추가 전용으로 남긴다. 멱등은 개정 행이 정본이다)
+POST   /items/{id}/subproject       (카드의 서브 프로젝트 고정 - 이름 하나 또는 auto. 고정 · 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트)
 GET    /dashboard.json              GET    /notices      (꼬리 전용)  POST /sessions/{id}/prescriptions (세션 카드 파생 안 돎)
 GET    /events        (SSE)         GET    /healthz
 GET    /metrics

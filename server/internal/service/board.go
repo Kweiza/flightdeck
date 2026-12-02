@@ -156,6 +156,13 @@ type AckCounts struct {
 	Acked     int `json:"acked"`
 }
 
+// BoardSubprojects 는 보드의 갈래 축이다: 열린 · 진행 중 카드마다의 갈래(Cards - 진행 중 카드는 open_items 에 없어도 여기 있다)와
+// 갈래 집계(서브 프로젝트 한 장과 같은 함수 tallyBranches).
+type BoardSubprojects struct {
+	Cards map[string]judge.SubprojectAttach `json:"cards"`
+	SubprojectBranches
+}
+
 // BoardView 는 보드 한 장이다.
 type BoardView struct {
 	Project  model.Project `json:"project"`
@@ -176,9 +183,12 @@ type BoardView struct {
 	// OpenMarks 는 OpenItems 의 표지다(항목 id → 개정 번호 · 열, 같은 스냅숏). 칸반 목록의 끌어 옮기기가 사람 동작(/act)의 기대값으로
 	// 그대로 보낸다 - 클릭 뒤 새로 읽은 표지로 대신 채우지 않는다(그러면 사람이 본 것과 다른 카드를 옮긴다).
 	OpenMarks map[string]board.Mark `json:"open_marks,omitempty"`
-	Blocked   []model.Judgment      `json:"blocked,omitempty"`
-	Asks      []model.Judgment      `json:"asks,omitempty"`
-	Held      []model.ResourceHold  `json:"held,omitempty"`
+	// Subprojects 는 갈래 축이다(IncludeQueue 일 때만, OpenItems 와 같은 스냅숏). nil 이면 안 물었거나 그 축을 못 읽었다(Failures 의
+	// subproject) - 「모른다」지 「갈래 없음」이 아니다. 있으면 cards 가 비어도 `{}` 다.
+	Subprojects *BoardSubprojects    `json:"subprojects,omitempty"`
+	Blocked     []model.Judgment     `json:"blocked,omitempty"`
+	Asks        []model.Judgment     `json:"asks,omitempty"`
+	Held        []model.ResourceHold `json:"held,omitempty"`
 	// Lane 은 랜딩 줄이다. **nil 과 빈 값을 구분한다** — nil 은 이 조회가 레인을 안 읽었다는
 	// 뜻이고, Entries 가 빈 슬라이스인 것은 질의는 돌았는데 아무도 안 섰다는 뜻이다(LaneView 주석).
 	Lane *LaneView `json:"lane,omitempty"`
@@ -352,6 +362,13 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		view.OpenMarks = make(map[string]board.Mark, len(snap.Items))
 		for _, it := range snap.Items {
 			view.OpenMarks[it.ID] = board.MarkOf(it, snap.Claimed[it.ID], snap.Revs[it.ID])
+		}
+		// ★ 정의 · 명부를 못 읽은 것은 이 축만의 실패다 - 보드 전체를 500 으로 만들지 않는다.
+		if snap.Branch.Err != nil {
+			d.fail("subproject", snap.Branch.Err)
+		} else {
+			counts, cards := tallyBranches(branchScope(project, snap.Branch.Source), snap.Branch.Cards)
+			view.Subprojects = &BoardSubprojects{Cards: cards, SubprojectBranches: counts}
 		}
 	}
 	if opt.IncludeNotes {

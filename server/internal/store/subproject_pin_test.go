@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -372,5 +373,160 @@ func TestItemReadsCarryTheSubprojectPin(t *testing.T) {
 		if !strings.Contains(string(a), `"SubprojectPin":"board"`) || strings.Contains(string(b), "SubprojectPin") {
 			t.Fatalf("항목 JSON 꼴이 다르다:\n고정 %s\n자동 %s", a, b)
 		}
+	})
+}
+
+// 고정 쓰기(Tx.SetSubprojectPin)는 칸 UPDATE 와 기록(item.subproject_pin) INSERT 를 한 트랜잭션에 한다: 기록이 못 들어가면 고정도 안
+// 남고(트리거로 INSERT 를 막는다), 없는 항목은 NFItem 이다. 고정은 개정 번호 · 열을 바꾸지 않는다.
+func TestSetSubprojectPinWritesPinAndEventTogether(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		mustItem(t, s, "p", "it")
+		pin := func(v string) error {
+			return s.Tx(ctx, func(x *Tx) error {
+				return x.SetSubprojectPin("p", "it", v, "", map[string]any{"item": "it", "after": v})
+			})
+		}
+		if err := pin("board"); err != nil {
+			t.Fatal(err)
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM item WHERE id = 'it' AND subproject_pin = 'board'`); n != 1 {
+			t.Fatalf("고정이 안 남았다(%d)", n)
+		}
+		var payload string
+		if err := s.DB().QueryRow(`SELECT payload FROM event WHERE kind = $1`, EventItemSubprojectPin).Scan(&payload); err != nil {
+			t.Fatalf("기록이 없다: %v", err)
+		}
+		if !strings.Contains(payload, `"after":"board"`) || !strings.Contains(payload, TxOutcomeKey) {
+			t.Fatalf("기록 꼴: %s", payload)
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM item_revision WHERE item_id = 'it'`); n != 0 {
+			t.Fatalf("고정이 항목 개정을 %d 개 남겼다", n)
+		}
+
+		pgExec(t, s, `CREATE FUNCTION no_pin_event() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN IF NEW.kind = 'item.subproject_pin' THEN RAISE EXCEPTION 'no pin event'; END IF; RETURN NEW; END $$`)
+		pgExec(t, s, `CREATE TRIGGER no_pin_event BEFORE INSERT ON event FOR EACH ROW EXECUTE FUNCTION no_pin_event()`)
+		if err := pin(""); err == nil {
+			t.Fatal("기록 INSERT 가 막혔는데 고정 쓰기가 섰다")
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM item WHERE id = 'it' AND subproject_pin = 'board'`); n != 1 {
+			t.Fatal("기록이 못 들어갔는데 고정이 바뀌었다 - 한 트랜잭션이 아니다")
+		}
+		pgExec(t, s, `DROP TRIGGER no_pin_event ON event`)
+		if err := pin(""); err != nil {
+			t.Fatal(err)
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM item WHERE id = 'it' AND subproject_pin IS NULL`); n != 1 {
+			t.Fatal("풀기가 칸을 NULL 로 안 돌렸다")
+		}
+		if err := s.Tx(ctx, func(x *Tx) error { return x.SetSubprojectPin("p", "nope", "board", "", nil) }); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("없는 항목: %v", err)
+		}
+	})
+}
+
+// 옮기기는 고정을 같은 UPDATE 로 푼다(다른 프로젝트의 정의에 같은 이름이 있으면 엉뚱한 범위에 붙는다) - 앞 값은 item.move 기록의
+// pin_before 에 남는다. 고정이 없던 카드의 기록에는 그 칸이 없다.
+func TestMoveItemClearsThePinAndRecordsIt(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		seed(t, s, "q")
+		mustItem(t, s, "p", "pinned")
+		mustItem(t, s, "p", "plain")
+		pgExec(t, s, `UPDATE item SET subproject_pin = 'board' WHERE id = 'pinned'`)
+		for _, id := range []string{"pinned", "plain"} {
+			if _, err := s.MoveItem(ctx, "p", id, "q", ""); err != nil {
+				t.Fatalf("%s 옮기기: %v", id, err)
+			}
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM item WHERE project = 'q' AND subproject_pin IS NULL`); n != 2 {
+			t.Fatalf("옮긴 뒤 고정 없는 카드 %d 개(2)", n)
+		}
+		rows, err := s.DB().Query(`SELECT payload FROM event WHERE kind = 'item.move' ORDER BY id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var got []string
+		for rows.Next() {
+			var p string
+			if err := rows.Scan(&p); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, p)
+		}
+		if len(got) != 2 || !strings.Contains(got[0], `"pin_before":"board"`) || strings.Contains(got[1], "pin_before") {
+			t.Fatalf("옮기기 기록: %q", got)
+		}
+	})
+}
+
+// 상세(ItemSnapshot)의 갈래 재료는 항목과 한 시점이다: 항목을 읽은 뒤 다른 연결이 정의를 커밋해도 이 스냅숏의 정의에 안 섞인다.
+// 다음 읽기는 본다.
+func TestItemSnapshotBranchIsTheSameMoment(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		subprojectAccount(t, s, "a1")
+		mustItem(t, s, "p", "it")
+		fired := false
+		s.snapshotGap = func() {
+			if !fired {
+				fired = true
+				reviseSubproject(t, s, "p", setRevision("board"), []string{"board"})
+			}
+		}
+		snap, err := s.ItemSnapshot(ctx, "p", "it")
+		s.snapshotGap = nil
+		if err != nil || !fired || snap.Branch.Err != nil {
+			t.Fatalf("스냅숏 = %v (끼움 %v, 갈래 %v)", err, fired, snap.Branch.Err)
+		}
+		if len(snap.Branch.Source.Defs) != 0 || snap.Branch.Cards != nil {
+			t.Fatalf("끼움 뒤 정의가 스냅숏에 섞였다(또는 상세가 집계 카드를 읽었다): %+v", snap.Branch)
+		}
+		next, err := s.ItemSnapshot(ctx, "p", "it")
+		if err != nil || len(next.Branch.Source.Defs) != 1 {
+			t.Fatalf("다음 읽기가 정의를 못 봤다: %+v, %v", next.Branch, err)
+		}
+	})
+}
+
+// 보드 스냅숏(OpenSnapshot)의 갈래 집계 카드는 열린 · 진행 중이다(큐 Items 는 열린 것만 - 술어가 다르다). 닫힌 카드는 안 들어간다.
+// 갈래 재료를 못 읽으면(정의 표가 안 읽힌다) 그 축만 Err 이고 나머지 축은 그대로다 - 보드 전체가 실패하지 않는다.
+func TestOpenSnapshotBranchCardsAndAxisFailure(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		for _, id := range []string{"o", "c", "d"} {
+			mustItem(t, s, "p", id)
+		}
+		pgExec(t, s, `UPDATE item SET state = 'claimed' WHERE id = 'c'`)
+		pgExec(t, s, `UPDATE item SET state = 'done' WHERE id = 'd'`)
+		pgExec(t, s, `UPDATE item SET subproject_pin = 'board' WHERE id = 'c'`)
+		snap, err := s.OpenSnapshot(ctx, "p")
+		if err != nil || snap.Branch.Err != nil {
+			t.Fatal(err, snap.Branch.Err)
+		}
+		var ids []string
+		for _, c := range snap.Branch.Cards {
+			ids = append(ids, c.ID+":"+string(c.State)+":"+c.Pin)
+		}
+		if !slices.Equal(ids, []string{"o:open:", "c:claimed:board"}) || len(snap.Items) != 1 {
+			t.Fatalf("집계 카드 %v · 큐 %d(o · c 와 큐 1 이어야 한다)", ids, len(snap.Items))
+		}
+
+		pgExec(t, s, `ALTER TABLE project_subproject RENAME TO project_subproject_gone`)
+		broken, err := s.OpenSnapshot(ctx, "p")
+		if err != nil || broken.Branch.Err == nil || len(broken.Items) != 1 {
+			t.Fatalf("정의를 못 읽는 보드 = %v, 갈래 %v, 큐 %d - 그 축만 실패여야 한다", err, broken.Branch.Err, len(broken.Items))
+		}
+		item, err := s.ItemSnapshot(ctx, "p", "o")
+		if err != nil || item.Branch.Err == nil || item.Item.ID != "o" {
+			t.Fatalf("정의를 못 읽는 상세 = %v, 갈래 %v", err, item.Branch.Err)
+		}
+		pgExec(t, s, `ALTER TABLE project_subproject_gone RENAME TO project_subproject`)
 	})
 }

@@ -28,13 +28,15 @@ type SubprojectSnapshot struct {
 	Defs    []model.Subproject
 	Root    string                  // 프로젝트가 속한 워크스페이스의 루트(없으면 빈 글 - WorkspaceRoster)
 	Members []model.WorkspaceMember // 그 루트의 명부
+	Cards   []BranchCard            // 갈래 집계 카드(열린 · 진행 중 - branchCards)
 	// History 는 개정을 rev 내림차순으로 최근 것부터 HistoryLimit 개까지다(요청했을 때만). ack 의 BaseTop 은 baseTop 을 물었을
 	// 때만 찬다(아니면 nil).
 	History     []model.SubprojectRevision
 	HistoryMore bool // 그보다 오래된 개정이 더 있다
 }
 
-// SubprojectSnapshot 은 프로젝트 project 의 정의 · 개정 머리 · 명부 · (historyLimit > 0 이면) 최근 개정을 한 읽기 트랜잭션에서 읽는다.
+// SubprojectSnapshot 은 프로젝트 project 의 정의 · 개정 머리 · 명부 · 갈래 집계 카드 · (historyLimit > 0 이면) 최근 개정을 한 읽기
+// 트랜잭션에서 읽는다.
 // baseTop 이 거짓이면 개정의 base_top 칸을 SELECT 하지 않는다 - ack 하나가 이름 수천 개(쓰기 상한 1 MiB)일 수 있어, 안 물은 읽기가
 // 그 바이트를 원장에서 끌어오지 않는다. 프로젝트가 없으면 NFProject 다. 쓰지 않는다.
 //
@@ -56,6 +58,9 @@ func (s *Store) SubprojectSnapshot(ctx context.Context, project string, historyL
 			return err
 		}
 		if out.Root, out.Members, err = workspaceRoster(ctx, tx, project); err != nil {
+			return err
+		}
+		if out.Cards, err = branchCards(ctx, tx, project); err != nil {
 			return err
 		}
 		if historyLimit <= 0 {

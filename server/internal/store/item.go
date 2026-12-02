@@ -1815,9 +1815,10 @@ type ItemSnapshot struct {
 	Rev       int64           // itemRev - Revisions 의 마지막 번호와 같은 술어
 	Claimed   bool            // liveClaimed
 	Turn      model.HumanTurn // humanTurnOf - 사람 동작(HumanAct)이 잠금 아래에서 같은 함수로 다시 잰다
+	Branch    BranchRead      // 갈래 판정 재료(정의 · 명부, 카드 없음) - 못 읽으면 Branch.Err 만 찬다(그 축만 실패)
 }
 
-// ItemSnapshot 은 항목 · 개정 이력 · 걸린 판단 · 개정 번호 · 살아 있는 선점 · 사람 차례 세대를 한 읽기 트랜잭션에서 읽는다. 항목이 없으면
+// ItemSnapshot 은 항목 · 개정 이력 · 걸린 판단 · 개정 번호 · 살아 있는 선점 · 사람 차례 세대 · 갈래 재료를 한 읽기 트랜잭션에서 읽는다. 항목이 없으면
 // NFItem 이다.
 func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemSnapshot, error) {
 	var out ItemSnapshot
@@ -1841,7 +1842,10 @@ func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemS
 		if out.Claimed, err = liveClaimed(ctx, q, project, itemID); err != nil {
 			return err
 		}
-		out.Turn, err = humanTurnOf(ctx, q, project, itemID)
+		if out.Turn, err = humanTurnOf(ctx, q, project, itemID); err != nil {
+			return err
+		}
+		out.Branch, err = readBranch(ctx, q, project, false) // 마지막 질의다(BranchRead)
 		return err
 	})
 	if err != nil {
@@ -1855,9 +1859,11 @@ type OpenSnapshot struct {
 	Items   []model.Item     // listOpen 과 같은 술어 · 정렬
 	Revs    map[string]int64 // 항목 id -> itemRev(한 번도 안 고친 항목은 없다 = 0)
 	Claimed map[string]bool  // 항목 id -> 살아 있는 선점이 있다(없으면 없다 = 거짓)
+	// Branch 는 갈래 판정 재료와 갈래 집계 카드(열린 · 진행 중 - Items 와 술어가 다르다)다. 못 읽으면 Branch.Err 만 찬다.
+	Branch BranchRead
 }
 
-// OpenSnapshot 은 열린 항목 · 개정 번호 · 살아 있는 선점을 한 읽기 트랜잭션에서 읽는다(칸반 목록의 끌어 옮기기 표지).
+// OpenSnapshot 은 열린 항목 · 개정 번호 · 살아 있는 선점 · 갈래 축을 한 읽기 트랜잭션에서 읽는다(칸반 목록의 끌어 옮기기 표지).
 // 개정 번호와 선점은 itemRev · liveClaimed 와 같은 술어를 프로젝트 전체로 묶어 읽는다.
 func (s *Store) OpenSnapshot(ctx context.Context, project string) (OpenSnapshot, error) {
 	out := OpenSnapshot{Revs: map[string]int64{}, Claimed: map[string]bool{}}
@@ -1890,7 +1896,8 @@ func (s *Store) OpenSnapshot(ctx context.Context, project string) (OpenSnapshot,
 			}); err != nil {
 			return err
 		}
-		return nil
+		out.Branch, err = readBranch(ctx, q, project, true) // 마지막 질의다(BranchRead)
+		return err
 	})
 	if err != nil {
 		return OpenSnapshot{}, err

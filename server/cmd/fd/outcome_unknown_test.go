@@ -96,7 +96,7 @@ func TestWriteSplitsSentFromNotSent(t *testing.T) {
 			cli, _ := client(c.url)
 			res, err := cli.Write(ctx, cmd, path, body)
 			if !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, ErrUnreachable) || res.Sent || res.Mode != OfflineUnknown ||
-				res.Reason != OutcomeUnknownReason(cmd, path) || !strings.Contains(err.Error(), "결과 모름 — ") {
+				res.Reason != OutcomeUnknownReason(cmd, path, nil) || !strings.Contains(err.Error(), "결과 모름 — ") {
 				t.Fatalf("%s · %s: 결과 모름이어야 한다 - err=%v res=%+v", cmd, c.name, err, res)
 			}
 		}
@@ -137,15 +137,15 @@ func TestOutcomeUnknownSaysOnlyThatTheOutcomeIsUnknown(t *testing.T) {
 	if got, want := subprojectsTarget(path), "my proj's"; got != want {
 		t.Fatalf("subprojectsTarget(%q)=%q, want %q", path, got, want)
 	}
-	reason := OutcomeUnknownReason(CmdProjectSub, path)
+	reason := OutcomeUnknownReason(CmdProjectSub, path, nil)
 	if !strings.Contains(reason, "결과 모름 — `fd project sub ls --history --project 'my proj'\\''s'` 로 확인 뒤 다시") {
 		t.Fatalf("서브 프로젝트 쓰기의 결과 모름 사유 %q - 대상 프로젝트를 --project 로 집어야 한다", reason)
 	}
-	if got := OutcomeUnknownReason("pick", "/api/v1/items/x/claim"); !strings.Contains(got, "결과 모름 — `fd status` 로 확인 뒤 다시") {
+	if got := OutcomeUnknownReason("pick", "/api/v1/items/x/claim", nil); !strings.Contains(got, "결과 모름 — `fd status` 로 확인 뒤 다시") {
 		t.Fatalf("선점의 결과 모름 사유 %q", got)
 	}
 
-	unknown := &OutcomeUnknownError{Cmd: "pick", Reason: OutcomeUnknownReason("pick", "/api/v1/items/x/claim")}
+	unknown := &OutcomeUnknownError{Cmd: "pick", Reason: OutcomeUnknownReason("pick", "/api/v1/items/x/claim", nil)}
 	line := FailureLine("선점하지 못했다", fmt.Errorf("감쌈: %w", unknown), nil)
 	if line != mcpsrv.OutcomeUnknownLine("pick", unknown.Reason) {
 		t.Fatalf("CLI 결과 모름 줄 %q - MCP 와 같은 한 자리의 글이어야 한다", line)

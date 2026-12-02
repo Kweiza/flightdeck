@@ -150,6 +150,13 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 			Reason: "개정 행이 멱등 기록이다 - 같은 트랜잭션에 키 · 지문을 써서 커밋 직후 재기동이 끼어도 같은 키의 재시도가 " +
 				"두 번째 개정을 못 만든다. 미들웨어 기록은 커밋 뒤라 그 틈을 못 막는다"}
 
+	// 카드 고정도 미들웨어는 **안 남긴다** - 서비스가 고정 · 이벤트와 같은 업무 트랜잭션에서 첫 응답 바이트를 공통 표에 남기고, 같은
+	// 키의 재시도는 지금 관문(세션 · 명부)을 지난 뒤 그 바이트를 낸다.
+	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "subproject":
+		return PersistVerdict{
+			Reason: "고정과 멱등 기록을 한 트랜잭션에 쓴다 - 커밋 직후 재기동이 끼어도 같은 키의 재시도가 첫 응답을 받는다. " +
+				"미들웨어 기록은 커밋 뒤라 그 틈을 못 막고, 재생 앞의 세션 · 명부 관문을 못 지난다"}
+
 	case post && len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "judgments":
 		return PersistVerdict{Persist: true,
 			Reason: "판단은 추가 전용이다(UPDATE·DELETE 를 트리거가 막는다) — 중복이 들어가면 되돌릴 방법이 없다"}
@@ -276,12 +283,14 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //   - 서브 프로젝트 쓰기 라우트(replaySubprojectWrite): 어느 응답도 안 남긴다 - 멱등은 개정 행이 정본이다(개정과 같은 트랜잭션에
 //     키 · 지문을 쓴다). 미들웨어의 기록은 커밋 뒤라 그 사이 재기동이 끼면 없고, 있으면 옛 거절(지금 상태에 기댄 409 · 404 · 꼴
 //     400)이나 옛 current 를 강등 뒤에도 재생한다. 같은 키의 재시도는 핸들러가 처음부터 다시 지나 개정을 찾는다.
+//   - 카드 고정 라우트(replaySubprojectPin): 어느 응답도 안 남긴다 - 서비스가 고정과 같은 트랜잭션에서 200 의 바이트만 공통 표에
+//     남긴다(거절은 저장 0). 같은 키의 재시도는 핸들러가 지금 관문을 지난 뒤 그 기록을 찾는다.
 //   - 그 밖(2xx · 다른 4xx): 남긴다.
 //
 // code 는 오류 응답 본문의 code 다(RecordedErrorCode, 오류 본문이 아니면 빈 글).
 func KeepIdemResponse(rule replayRule, status int, code string) bool {
 	switch {
-	case rule == replaySubprojectWrite:
+	case rule == replaySubprojectWrite, rule == replaySubprojectPin:
 		return false
 	case status >= http.StatusInternalServerError:
 		return false
@@ -394,6 +403,8 @@ type idemBacking interface {
 //   - 공통 원장(메모리 · 영속 idempotency 표): 모든 라우트가 메모리를 본다. 영속 표는 거기 남기는 라우트(persist)가 메모리보다
 //     먼저 보고(재생의 원천이다), 개정 원장 라우트(revision)는 메모리 키를 **잡은 뒤** 본다 - 개정 원장 라우트는 거기 아무것도 안
 //     남기지만, 재기동 · 밀어내기 뒤 메모리가 비면 다른 라우트의 K 를 영속 표에서만 볼 수 있다.
+//     카드 고정 라우트(txLedger)는 영속 표에 업무 트랜잭션에서 남기므로, 메모리에만 남기는 라우트도 키를 **잡은 뒤** 영속 표를
+//     본다 - 안 보면 고정에 쓴 K 를 메모리 전용 라우트가 못 본다(고정 라우트의 메모리 자리는 끝나면 비운다).
 //   - 서브 프로젝트 개정 원장(revision 행의 idem_key): 그 밖의 라우트가 **키를 잡은 뒤** 본다.
 //
 // ★ 다른 원장은 양쪽 모두 키를 잡은 **뒤에** 본다(begin 의 주석). 거절용 조회의 오류는 「없음」이 아니다 - 쓰기 0 으로 거절한다
@@ -401,6 +412,14 @@ type idemBacking interface {
 type idemRoute struct {
 	persist  bool // 응답을 영속 표에 남긴다(JudgePersistIdempotency)
 	revision bool // 멱등 정본이 서브 프로젝트 개정 행이다(replaySubprojectWrite)
+	// txLedger 는 멱등 기록을 서비스가 업무 트랜잭션에서 영속 공통 표에 남기고 읽는 라우트다(replaySubprojectPin). begin 은 그 표를
+	// 안 본다 - 같은 지문의 기록을 여기서 재생하면 서비스의 세션 · 명부 관문을 건너뛴다. 다른 지문은 서비스가 Tx 안에서 충돌로 낸다.
+	txLedger bool
+}
+
+// idemRouteOf 는 미들웨어가 고른 라우트 종류와 영속 판정에서 idemRoute 를 짓는다(begin 의 입력).
+func idemRouteOf(pv PersistVerdict, rule replayRule) idemRoute {
+	return idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite, txLedger: rule == replaySubprojectPin}
 }
 
 // errIdemLookup 은 키 이름 공간의 조회(영속 공통 원장 · 개정 원장)가 실패했다는 표식이다. 「키 없음」과 다른 반환이다 - 없음으로
@@ -500,12 +519,15 @@ func (s *idemStore) begin(ctx context.Context, key, fingerprint string, route id
 	//   잡은 뒤면 그 쓰기는 끝났고(그 원장에 보인다) 아직이면 메모리 자리에서 이미 충돌이다.
 	//   남은 틈: 공통 원장 라우트가 커밋한 뒤 그 영속 기록을 쓰기 전(finish)에 메모리에서 밀려나면 영속 표에도 아직 없다 - 업무와
 	//   멱등 기록이 다른 트랜잭션인 한 닫히지 않는다.
-	if route.revision {
+	//   메모리 전용 라우트(persist · revision · txLedger 아님)도 영속 표를 본다 - 고정 라우트가 거기 남긴 K 는 메모리에 없다.
+	if !route.persist && !route.txLedger {
 		pe, pm, err := s.persistedMatch(ctx, key, fingerprint)
 		if err != nil || pm != nil {
 			s.abandon(key, e)
 			return pe, pe != nil, pm, err
 		}
+	}
+	if route.revision {
 		return e, false, nil, nil
 	}
 	taken, err := s.subprojectIdemTaken(ctx, key)

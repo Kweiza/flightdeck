@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -67,6 +68,11 @@ type ShowResult struct {
 	//   채워 넣지 않는다 - 사람이 본 적 없는 표지가 기대값이 된다).
 	View *board.View `json:"view,omitempty"`
 
+	// Subproject 는 이 카드의 갈래다(사람 고정이 살아 있으면 그것, 아니면 경로로 읽은 자동 판정). 항목 · 정의 · 명부를 **한 스냅숏**으로
+	// 읽었을 때만 싣는다 - 못 읽었으면 없고(nil) 그 까닭은 subproject 축의 파생 실패로 남는다. 없는 것은 「모른다」지 「프로젝트 몫」이
+	// 아니다(몫은 branch 칸이 없는 값이다).
+	Subproject *judge.SubprojectAttach `json:"subproject,omitempty"`
+
 	// Derived 는 두 파생 축(revisions·judgments)의 신선도다.
 	//
 	// ★ **0 과 못 잼을 가르는 유일한 자리다.** 개정이 0건인 것과 개정 이력을 못 읽은
@@ -126,7 +132,11 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	case serr == nil:
 		store.MarkItemRevisionChanges(snap.Revisions, snap.Item)
 		v := board.ViewOf(snap.Item, snap.Claimed, snap.Rev, snap.Turn)
-		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v}
+		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v,
+			Subproject: branchOfItem(snap.Item, snap.Branch)}
+		if snap.Branch.Err != nil {
+			d.fail("subproject", snap.Branch.Err)
+		}
 		res.Derived = d.result(now)
 		return res, nil
 	case errors.Is(serr, store.ErrNotFound):
@@ -136,6 +146,7 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	s.log.WarnContext(ctx, "항목 스냅숏을 못 읽었다 — 축마다 따로 읽고 표지는 안 낸다",
 		"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", serr.Error())
 	d.fail("view", serr)
+	d.fail("subproject", serr) // 갈래는 스냅숏의 정의 · 명부로만 짓는다 - 축마다 따로 읽은 값으로 짓지 않는다
 
 	// ★ 항목 먼저다. 없는 항목은 여기서 store.ErrNotFound 를 단 채로 그대로 올라가
 	//   표준 not-found 가 된다(errors.Is(err, store.ErrNotFound) 가 성립한다) — 이

@@ -343,6 +343,20 @@ func CanReviseSubprojects(p auth.Principal) SessionAuthz {
 	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 서브 프로젝트를 고칠 수 없다 - 기기 토큰이나 화면에서만 한다", clip(p.Label(), 32))}
 }
 
+// subprojectWriteGate 는 서브 프로젝트 쓰기(정의 · 고정)의 잠금 밖 관문이다(쓰기 0): 화면 주체는 세션을 못 대고(400), 인가
+// (CanReviseSubprojects, 403 - 세션 조회 전에 계정 없는 주체를 거른다), 세션이 그 기기의 것인가(actOnSession). 그 주체를 돌려준다.
+func (s *Service) subprojectWriteGate(ctx context.Context, sessionID, what string) (auth.Principal, error) {
+	p := principalOf(ctx)
+	if p.Screen && sessionID != "" {
+		return p, &SubprojectBadRequestError{Code: CodeSubprojectSession,
+			Reason: "화면 주체가 세션을 댔다 - 화면의 쓰기는 세션 몫이 아니다", Guidance: "session_id 를 빼라."}
+	}
+	if v := CanReviseSubprojects(p); !v.OK {
+		return p, &SubprojectForbiddenError{Reason: v.Reason}
+	}
+	return p, s.actOnSession(ctx, sessionID, what)
+}
+
 // SubprojectForbiddenError 는 CanReviseSubprojects 가 거절한 403 이다. 아무것도 쓰기 전이다.
 type SubprojectForbiddenError struct{ Reason string }
 

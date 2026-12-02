@@ -115,3 +115,45 @@ func (s *server) handleReviseSubprojects(w http.ResponseWriter, r *http.Request)
 	}
 	s.writeJSON(w, r, http.StatusOK, res)
 }
+
+// subprojectPinRequest 는 카드 고정 쓰기의 본문이다(POST /api/v1/items/{id}/subproject). 행위자 칸은 없다 - 서버가 주체와 세션에서
+// 정한다. name 과 auto 는 둘 중 하나다. expected_* 는 포인터라 「안 보냄」과 빈 글(자동) · 0 을 가른다. session_id 는 본문 최상위다
+// (세션 쓰기 재인가 · 소유 감사가 그 자리를 읽는다).
+type subprojectPinRequest struct {
+	Project        string  `json:"project"`
+	Name           string  `json:"name"`
+	Auto           bool    `json:"auto"`
+	ExpectedPin    *string `json:"expected_pin"`
+	ExpectedDefRev *int64  `json:"expected_def_rev"`
+	SessionID      string  `json:"session_id"`
+}
+
+// handleSubprojectPin 은 카드의 서브 프로젝트 고정을 바꾼다. 멱등은 업무 트랜잭션이 정본이다 - 미들웨어가 넘긴 키 · 지문
+// (idemTxCallOf)으로 서비스가 같은 트랜잭션에서 기록을 읽어 재생하거나 첫 응답 바이트를 남긴다. 응답은 서비스가 지은 바이트 그대로다.
+func (s *server) handleSubprojectPin(w http.ResponseWriter, r *http.Request) {
+	var req subprojectPinRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	infoFrom(r.Context()).setSession(req.SessionID)
+	key, fp := idemTxCallOf(r.Context())
+	out, err := s.svc.PinSubproject(r.Context(), service.PinInput{
+		Project: req.Project, ItemID: r.PathValue("id"), Name: req.Name, Auto: req.Auto,
+		ExpectedPin: req.ExpectedPin, ExpectedDefRev: req.ExpectedDefRev, SessionID: req.SessionID,
+		Idem: service.PinIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max},
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	switch {
+	case out.Replayed:
+		w.Header().Set("Idempotency-Replayed", "true")
+	case !out.Result.Unchanged:
+		// SSE 알림용이다(커밋 뒤). 원장 행(item.subproject_pin)은 store 가 고정과 같은 트랜잭션에서 남겼다.
+		s.publish(r, store.EventItemSubprojectPin, out.Result.Project, out.Result.SessionID, map[string]any{
+			"item": clip(out.Result.Item, 100), "before": out.Result.Before, "after": out.Result.After,
+		})
+	}
+	s.writeBody(w, r, http.StatusOK, out.ContentType, out.Body)
+}

@@ -75,6 +75,7 @@ func sessionWriteCases() []sessionWriteCase {
 			func(s string) map[string]any {
 				return map[string]any{"op": "set", "name": "web", "paths": []string{"web"}, "reason": "남이 정했다", "session_id": s}
 			}},
+		{"POST /api/v1/items/{id}/subproject", http.MethodPost, fixed(item + "/subproject"), withSess(map[string]any{"auto": true})},
 		// 원장에 쓰는 GET 이다(추천은 pick 평가를 남긴다) - 같은 판정을 지난다.
 		{"GET /api/v1/items/next", http.MethodGet, func(s string) string { return "/api/v1/items/next?project=" + testProject + "&session_id=" + s }, nil},
 	}

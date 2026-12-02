@@ -123,6 +123,7 @@ func RenderShow(res service.ShowResult, opt ShowRenderOptions) string {
 	if len(it.Labels) > 0 {
 		fmt.Fprintf(&head, "꼬리표: %s\n", strings.Join(it.Labels, ", "))
 	}
+	head.WriteString(showBranchLines(res.Subproject, res.Derived))
 	head.WriteString(showPeopleLines(it))
 	if strings.TrimSpace(it.Body) != "" {
 		head.WriteString("본문:\n" + indent(clipBody(it.Body), "  ") + "\n")

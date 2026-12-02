@@ -1,0 +1,96 @@
+package service
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 갈래 읽기 - 카드의 갈래는 저장하지 않고 읽을 때 판정한다. 판정 색인(branchScope)과 집계(tallyBranches)를 여기 하나로 둔다: show ·
+// board · 서브 프로젝트 한 장 · 고정 쓰기가 같은 함수를 지나야 화면마다 갈래가 갈리지 않는다.
+//
+// ★ 갈래는 겹침 · 선점 · 레인 · 추천 판정에 안 들어간다(그 판정은 이 파일의 어느 것도 부르지 않는다 - 감사 시험).
+
+// branchScope 는 갈래 판정 재료를 프로젝트 project 의 판정 색인으로 짓는다(명부 조립 rosterOf 와 judge.SubprojectScopeOf 를 잇는 자리
+// 하나). 스냅숏마다 한 번 짓고 카드마다 judge.AttachOf 로 쓴다.
+func branchScope(project string, src store.BranchSource) judge.SubprojectScope {
+	return judge.SubprojectScopeOf(project, rosterOf(src.Root, src.Members), src.Defs)
+}
+
+// SubprojectBranchCount 는 갈래 하나의 열린 카드(open · claimed) 수다. Pinned 는 그 가운데 사람이 고정해 붙은 카드 수다.
+type SubprojectBranchCount struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Open   int    `json:"open"`
+	Pinned int    `json:"pinned"`
+}
+
+// SubprojectPinLostCount 는 정의에 없는(지웠거나 가려진) 이름에 고정된 열린 카드 수다 - 그 카드들은 자동으로 읽힌다.
+type SubprojectPinLostCount struct {
+	Name string `json:"name"`
+	Why  string `json:"why"` // judge.PinGone · PinShadowed
+	Open int    `json:"open"`
+}
+
+// SubprojectBranches 는 한 스냅숏의 갈래 집계다(서브 프로젝트 한 장 · 보드가 같은 함수로 짓는다). 목록은 비어도 빈 배열이다 - 「집계했는데
+// 0」과 「안 실었다(칸 없음)」를 가른다.
+type SubprojectBranches struct {
+	// Branches 는 살아 있는 갈래마다 한 줄이다(0 장인 갈래도) - 서브 프로젝트(이름순) 먼저, 멤버(id 순) 뒤.
+	Branches         []SubprojectBranchCount  `json:"branches"`
+	ProjectShareOpen int                      `json:"project_share_open"` // 어느 갈래에도 안 붙은 열린 카드 수
+	PinsLost         []SubprojectPinLostCount `json:"pins_lost"`          // 이름순
+	Shadowed         []judge.SubprojectShadow `json:"shadowed"`           // 명부와 겹쳐 가려진 정의(이름순)
+}
+
+// tallyBranches 는 카드 cards(열린 · 진행 중)를 판정 색인 scope 로 갈래마다 센다. 카드마다의 갈래도 함께 낸다(보드가 싣는다).
+// 순수 함수다.
+func tallyBranches(scope judge.SubprojectScope, cards []store.BranchCard) (SubprojectBranches, map[string]judge.SubprojectAttach) {
+	out := SubprojectBranches{Branches: []SubprojectBranchCount{}, PinsLost: []SubprojectPinLostCount{},
+		Shadowed: append([]judge.SubprojectShadow{}, scope.Shadowed...)}
+	at := map[judge.BranchRef]int{}
+	for _, d := range scope.Live {
+		at[judge.BranchRef{Kind: judge.BranchSubproject, Name: d.Name}] = len(out.Branches)
+		out.Branches = append(out.Branches, SubprojectBranchCount{Kind: judge.BranchSubproject, Name: d.Name})
+	}
+	for _, id := range scope.Members() {
+		at[judge.BranchRef{Kind: judge.BranchMember, Name: id}] = len(out.Branches)
+		out.Branches = append(out.Branches, SubprojectBranchCount{Kind: judge.BranchMember, Name: id})
+	}
+	lost := map[judge.PinLost]int{}
+	attached := make(map[string]judge.SubprojectAttach, len(cards))
+	for _, c := range cards {
+		a := judge.AttachOf(c.Paths, c.Pin, scope)
+		attached[c.ID] = a
+		if a.Branch == nil {
+			out.ProjectShareOpen++
+		} else if i, ok := at[*a.Branch]; ok {
+			out.Branches[i].Open++
+			if a.Pinned {
+				out.Branches[i].Pinned++
+			}
+		}
+		if a.PinLost != nil {
+			lost[*a.PinLost]++
+		}
+	}
+	for l, n := range lost {
+		out.PinsLost = append(out.PinsLost, SubprojectPinLostCount{Name: l.Name, Why: l.Why, Open: n})
+	}
+	slices.SortFunc(out.PinsLost, func(a, b SubprojectPinLostCount) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Why, b.Why))
+	})
+	return out, attached
+}
+
+// branchOfItem 은 항목 하나의 갈래다(show). 재료를 못 읽었으면 nil 이다 - 소비자는 없는 것을 「프로젝트 몫」으로 접지 않는다.
+func branchOfItem(it model.Item, b store.BranchRead) *judge.SubprojectAttach {
+	if b.Err != nil {
+		return nil
+	}
+	a := judge.AttachOf(it.Paths, it.SubprojectPin, branchScope(it.Project, b.Source))
+	return &a
+}

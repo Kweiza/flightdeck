@@ -2,6 +2,7 @@ package judge
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -74,37 +75,66 @@ func (r Roster) MemberIDs() []string {
 // ★ **가장 긴 멤버가 이긴다.** 명부가 `a` 와 `a/b` 를 둘 다 담을 수 있고(막을 이유가
 // 없다 — 중첩 git 은 실재한다), 그때 `a/b/x.go` 의 집은 `a/b` 다. 짧은 쪽을 고르면
 // 안쪽 레포의 파일이 바깥 레포 좌표로 남아 두 좌표계가 다시 생긴다.
+//
+// ★ 같은 자리에 id 가 둘이면(명부가 막지 않는다) **id 사전순 첫째**가 그 자리의 주인이다(memberSeats) - map 순회로 고르면
+// 같은 입력이 호출마다 다른 멤버로 간다. 서브 프로젝트 붙이기(SubprojectScope)가 같은 자리 목록 · 같은 고르기(longestSeat)를 쓴다.
 func (r Roster) AttributePath(rel string) (project, memberRel string, ok bool) {
 	rel = strings.TrimPrefix(slashClean(rel), "./")
 	if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "..") {
 		return "", "", false
 	}
-	best := -1
-	for id, mp := range r.Members {
-		mp = strings.Trim(path.Clean(mp), "/")
-		if mp == "" || mp == "." {
-			continue
-		}
-		if rel != mp && !strings.HasPrefix(rel, mp+"/") {
-			continue
-		}
-		if len(mp) <= best {
-			continue
-		}
-		best = len(mp)
-		project = id
-		memberRel = strings.TrimPrefix(strings.TrimPrefix(rel, mp), "/")
-	}
-	if best < 0 {
+	comps := components(rel)
+	seat, ok := longestSeat(r.memberSeats(), comps)
+	if !ok {
 		return "", "", false
 	}
 	// ★ 멤버 루트 자신을 가리키는 발자국(`cp-search-api` 딱 그것)은 상대 경로가 빈
 	//   문자열이 된다. 그 값을 그대로 저장하면 «경로가 없는 발자국»이 되어 겹침 판정이
 	//   전부와 맞거나 아무와도 안 맞는다 — 어느 쪽인지도 화면에 안 뜬다. 안 접는다.
-	if memberRel == "" {
+	//   (붙이기는 자리 자신도 그 멤버로 친다 - 발자국 규칙이 아니라서다. 몸통은 같고 이 한 줄만 다르다.)
+	if len(comps) == len(seat.comps) {
 		return "", "", false
 	}
-	return project, memberRel, true
+	return seat.id, strings.Join(comps[len(seat.comps):], "/"), true
+}
+
+// memberSeat 은 루트 트리 안 멤버 하나의 자리다(루트 상대 경로의 성분).
+type memberSeat struct {
+	id    string
+	comps []string
+}
+
+// memberSeats 는 명부의 멤버 자리를 id 순으로 낸다. 자리가 루트 자신(`.`)이거나 루트 밖(`../x`)이면 뺀다(루트 트리에 없다). 같은
+// 자리를 가리키는 id 가 둘 이상이면 id 사전순 첫째만 남긴다 - 그 자리의 주인을 하나로 정한다(map 순회 금지). 순수 함수다.
+func (r Roster) memberSeats() []memberSeat {
+	var out []memberSeat
+	for _, id := range r.MemberIDs() {
+		mp := slashClean(r.Members[id])
+		if OutsideRoot(mp) {
+			continue
+		}
+		c := components(mp)
+		if len(c) == 0 || slices.ContainsFunc(out, func(s memberSeat) bool { return slices.Equal(s.comps, c) }) {
+			continue
+		}
+		out = append(out, memberSeat{id: id, comps: c})
+	}
+	return out
+}
+
+// longestSeat 은 성분 comps 의 경로를 품는(같은 자리 포함) 멤버 자리 가운데 가장 긴 것이다. 마디 경계로만 자른다(`cp-search` 는
+// `cp-search-api/x` 를 안 품는다). seats 는 memberSeats 의 꼴(자리마다 하나)이라 길이가 같은 둘이 같이 걸릴 수 없다. 순수 함수다.
+func longestSeat(seats []memberSeat, comps []string) (memberSeat, bool) {
+	best, found := memberSeat{}, false
+	for _, s := range seats {
+		if len(s.comps) > len(comps) || !slices.Equal(s.comps, comps[:len(s.comps)]) {
+			continue
+		}
+		if !found || len(s.comps) > len(best.comps) {
+			best, found = s, true
+		}
+	}
+	return best, found
 }
 
 // PathAsSeenFrom 은 src 프로젝트 세션의 상대 경로를 dst 프로젝트의 좌표로 옮긴다.

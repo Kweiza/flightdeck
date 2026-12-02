@@ -115,6 +115,7 @@ func checkScopePathText(p string) error {
 type SubprojectRefusal struct {
 	Code   string
 	Reason string
+	Member string // member_overlap 이면 겹친 멤버 id(그 밖은 빈 글)
 }
 
 // 지금 상태에 기대는 거절의 코드다(CheckSubprojectWrite).
@@ -146,23 +147,8 @@ func CheckSubprojectWrite(op, name string, scope []string, project string, roste
 	case model.SubprojectAck:
 		return nil
 	}
-	if name == project || roster.Knows(name) {
-		return &SubprojectRefusal{Code: SubprojectNameTaken,
-			Reason: fmt.Sprintf("이름 %q 가 프로젝트(또는 워크스페이스 멤버) 이름과 같다 - 다른 이름을 골라라", name)}
-	}
-	if roster.Root == project {
-		for _, id := range roster.MemberIDs() {
-			mp := roster.Members[id]
-			if OutsideRoot(mp) {
-				continue
-			}
-			at := slashClean(mp)
-			if pairs := OverlapPairs(scope, []string{at}); len(pairs) > 0 {
-				return &SubprojectRefusal{Code: SubprojectMemberOverlap,
-					Reason: fmt.Sprintf("범위 %s 가 워크스페이스 멤버 %q 의 자리(%s)와 겹친다 - 멤버 레포는 그 프로젝트의 것이다",
-						pairs[0][0], id, at)}
-			}
-		}
+	if r := subprojectRosterClash(name, scope, project, roster); r != nil {
+		return r
 	}
 	for _, d := range defs {
 		if d.Name == name {
@@ -178,6 +164,35 @@ func CheckSubprojectWrite(op, name string, scope []string, project string, roste
 		return &SubprojectRefusal{Code: SubprojectLimit,
 			Reason: fmt.Sprintf("서브 프로젝트가 이미 %d 개다 - 새 이름은 %d 개까지다(있는 이름은 고치거나 지울 수 있다)",
 				len(defs), SubprojectMaxDefs)}
+	}
+	return nil
+}
+
+// subprojectRosterClash 는 이름 name · 범위 scope 의 정의가 프로젝트 키 project · 그 명부 roster 와 부딪히는가다(받으면 nil). 순수
+// 함수다. 이름이 프로젝트 키나 명부의 루트 · 멤버 id 와 같으면 name_taken, 이 프로젝트가 명부의 루트일 때만 범위가 루트 안 멤버 자리와
+// 같거나 · 그 안이거나 · 그것을 품으면 member_overlap(Member 에 그 멤버 id - 멤버는 id 순으로 잰다).
+//
+// ★ 쓸 때 거절(CheckSubprojectWrite 의 set)과 이미 있는 정의가 나중에 가려지는 것(SubprojectScopeOf)이 **이 하나**를 부른다 - 두 벌로
+// 두면 명부가 바뀐 뒤 「쓰기는 막혔을 정의」가 갈래로 살아 있거나 그 반대가 된다.
+func subprojectRosterClash(name string, scope []string, project string, roster Roster) *SubprojectRefusal {
+	if name == project || roster.Knows(name) {
+		return &SubprojectRefusal{Code: SubprojectNameTaken,
+			Reason: fmt.Sprintf("이름 %q 가 프로젝트(또는 워크스페이스 멤버) 이름과 같다 - 다른 이름을 골라라", name)}
+	}
+	if roster.Root != project {
+		return nil
+	}
+	for _, id := range roster.MemberIDs() {
+		mp := roster.Members[id]
+		if OutsideRoot(mp) {
+			continue
+		}
+		at := slashClean(mp)
+		if pairs := OverlapPairs(scope, []string{at}); len(pairs) > 0 {
+			return &SubprojectRefusal{Code: SubprojectMemberOverlap, Member: id,
+				Reason: fmt.Sprintf("범위 %s 가 워크스페이스 멤버 %q 의 자리(%s)와 겹친다 - 멤버 레포는 그 프로젝트의 것이다",
+					pairs[0][0], id, at)}
+		}
 	}
 	return nil
 }

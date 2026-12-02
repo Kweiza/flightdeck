@@ -486,7 +486,7 @@ func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteRe
 		// 보낸 뒤 응답을 잃었으면 「안 됐다」가 아니다 - 서버가 이미 반영했을 수 있다. 거절하는 동사 모두가 이 한 갈래를 타고, 처방도
 		// 「거절」이 아니라 「결과 모름」이다(MCP 가 「하지 않았다」를 붙이지 않는다).
 		if errors.Is(err, ErrOutcomeUnknown) {
-			res.Mode, res.Reason = OfflineUnknown, OutcomeUnknownReason(cmd, path)
+			res.Mode, res.Reason = OfflineUnknown, OutcomeUnknownReason(cmd, path, buf)
 			return res, &OutcomeUnknownError{Cmd: cmd, Reason: res.Reason}
 		}
 		return res, fmt.Errorf("%w · %s: %s", ErrUnreachable, cmd, v.Reason)

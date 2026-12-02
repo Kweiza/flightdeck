@@ -1310,7 +1310,7 @@ switched the selection file on), go back to the old version with "Stopped before
   version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 25 only works while
   all three columns are empty - if a card is left pinned to a subproject, or a definition was ever removed (the removal
   revision row keeps the pin counts of that moment, and it is append-only so it cannot be deleted), it stops without
-  changing anything. It also stops if an index, constraint or view this version did not create hangs on those columns
+  changing anything. Unpin each card with `fd project sub pin <item> --auto` (closed cards too). It also stops if an index, constraint or view this version did not create hangs on those columns
   (dropping the column would make Postgres silently drop it too - remove it first). Lowering version 24 only works
   while both tables are empty - once a subproject was changed (even an ack with no definition) there are revision rows and it
   stops without changing anything. Then stay on this version, or `--rollback` to the pre-upgrade dump (losing the writes after
@@ -1550,6 +1550,8 @@ fd project sub ls [--history [--limit N]] [--project <project>]   # definitions 
 fd project sub set board web/board --reason "look at the board screen on its own" [--rev N]
 fd project sub rm board --reason "merged back" [--rev N]
 fd project sub ack --reason "saw the new top-level folder, keep it as is"
+fd project sub pin <item> board [--project <project>]   # pin the card to the subproject board
+fd project sub pin <item> --auto                        # unpin, read it from its paths
 ```
 
 - Paths are relative to the repository root. Absolute paths, `..`, globs and backslashes are refused; `a/` and `a//./` read
@@ -1582,6 +1584,31 @@ fd project sub ack --reason "saw the new top-level folder, keep it as is"
 - The judgment export has no subproject definitions or revisions — restoring from it loses them (`fd export --judgments`
   writes only the judgment closure tables). To keep them too, dump the whole database ("Daily dumps of a Postgres ledger").
 - This version guarantees the change shows on the next read (`ls` or GET). There is no live signal to an open board yet.
+
+A card's branch (which subproject it belongs to) is not stored; it is decided from the card's paths when read.
+
+- If every path is inside one subproject's scope, that is the branch. At a workspace root, a member repository's place is
+  a branch too (subprojects first, members after). A card with no paths, a path wider than any scope (including the whole
+  repository `.`), paths across two or more branches, or a path outside every scope (absolute or with `..`) belongs to the
+  project share, shown with the reason and the branches it touched (up to 8, then "and N more").
+- `fd show <item>` gets a "branch: …" line in its head, and `fd project sub ls` an "open cards (in progress included)" line
+  with each branch's open cards (pinned count) and the project share (both in Korean). A project with no subprojects and no
+  workspace roster shows neither line. If show or the board cannot read the definitions or roster, only that axis is left
+  out (show says the branch could not be read, with the cause) and the rest is shown as usual.
+- `pin` pins a human-chosen subproject to the card - it wins over the path reading. A card in progress can be pinned; a
+  closed card refuses a new pin but accepts `--auto` to unpin. A missing name, or one shadowed by the workspace roster, is
+  refused. A pin does not change the card's revision number or its human-turn mark. The API takes `expected_pin` (empty
+  means "was automatic") and `expected_def_rev` to refuse when another write came in between.
+- If the pinned name's definition is removed or becomes shadowed, the card is read from its paths and show and ls say the
+  pinned subproject is not in the definitions. The `rm` result line gives how many open and closed cards were pinned to that
+  name. Moving a card to another project unpins it (the move record keeps the previous pin).
+- The pin, its record and its idempotency record are one transaction. A retry with the same idempotency key passes the
+  current session and roster checks again and then returns the first response as it was (it does not undo a pin changed
+  since). Refusals are not stored, so the same key is judged again. Sessions and "result unknown" work as for definition
+  writes; the check command for an unknown result is `fd show <item> --project <project>`. An old server that does not know
+  this verb gets nothing written (not even the queued outbox) and the CLI says to upgrade the server.
+- Branches take no part in overlap, claim, lane or recommendation judgments. No MCP tool takes a branch argument (the `show`
+  branch line only reads it).
 
 ## When the server is down
 

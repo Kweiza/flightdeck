@@ -33,7 +33,13 @@ func (s *server) writeJSON(w http.ResponseWriter, r *http.Request, status int, v
 		})
 		return
 	}
-	w.Header().Set("Content-Type", contentTypeJSON)
+	s.writeBody(w, r, status, contentTypeJSON, body)
+}
+
+// writeBody 는 이미 지은 응답 바이트를 그대로 낸다. writeJSON 과 「응답 바이트를 서비스가 지어 멱등 기록과 같은 트랜잭션에 남기는」
+// 라우트(서브 프로젝트 고정 - 재생이 첫 응답 바이트 그대로다)가 이 하나를 쓴다.
+func (s *server) writeBody(w http.ResponseWriter, r *http.Request, status int, ctype string, body []byte) {
+	w.Header().Set("Content-Type", ctype)
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
 		s.log.WarnContext(r.Context(), "응답 쓰기 실패", "error", err.Error())

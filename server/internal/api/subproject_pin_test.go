@@ -1,0 +1,260 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"testing"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/service"
+)
+
+// 카드 고정 라우트(POST /api/v1/items/{id}/subproject)의 조립을 잰다: 응답은 서비스가 지은 바이트 그대로, 미들웨어는 아무것도 안
+// 남기고 첫 응답은 고정과 같은 트랜잭션에서 공통 멱등 표에 남으며, 같은 키의 재전송(재기동 뒤도)은 첫 바이트를 받고 값을 되돌리지
+// 않는다. 거절은 어디에도 안 남아 같은 키가 다시 판정받는다. 키 이름 공간은 주체마다 하나다.
+
+// pinEnv 는 계정 기기 토큰 · 그 세션 · 정의(board · hooks) · 카드 하나(board 안 경로)다.
+type pinEnv struct {
+	*env
+	dev  reqOpt
+	sess string
+}
+
+func newPinEnv(t *testing.T) pinEnv {
+	t.Helper()
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	dev := bearer(e.device("m-sp", e.bootstrapOn("admin").AccountID))
+	sess := e.openSessionWith("cc-1", nil, dev)
+	for i, name := range []string{"board", "hooks"} {
+		w := e.do(http.MethodPost, "/api/v1/projects/"+testProject+"/subprojects",
+			map[string]any{"op": "set", "name": name, "paths": []string{name}, "reason": "나눈다"}, withKey("cc-1:def-"+name), dev)
+		if w.Code != http.StatusOK {
+			t.Fatalf("정의 %d %d: %s", i, w.Code, w.Body.String())
+		}
+	}
+	w := e.do(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "session_id": sess, "id": "card",
+		"title": "t", "body": "b", "paths": []string{"board/a.go"}}, withKey("cc-1:add"), dev)
+	if w.Code != http.StatusCreated && w.Code != http.StatusOK {
+		t.Fatalf("카드 %d: %s", w.Code, w.Body.String())
+	}
+	return pinEnv{env: e, dev: dev, sess: sess}
+}
+
+const pinPath = "/api/v1/items/card/subproject"
+
+func (e pinEnv) pinCol() string {
+	return e.rawCell("SELECT COALESCE(subproject_pin, '-') FROM item WHERE id = 'card'")
+}
+
+func (e pinEnv) pinRows() [3]string {
+	return [3]string{e.pinCol(), e.rawCell("SELECT count(*) FROM idempotency"),
+		e.rawCell("SELECT count(*) FROM event WHERE kind = 'item.subproject_pin'")}
+}
+
+func pinResultOf(t *testing.T, w interface{ Bytes() []byte }) service.PinResult {
+	t.Helper()
+	var r service.PinResult
+	if err := json.Unmarshal(w.Bytes(), &r); err != nil {
+		t.Fatalf("고정 응답을 못 읽었다: %v\n%s", err, w.Bytes())
+	}
+	return r
+}
+
+// 순서 1(라우트): K 로 고정(커밋 - 응답은 잃었다 치자) → 다른 키로 푼다 → 재기동 → K 재전송은 첫 응답 바이트 그대로 · 재생 표식이고
+// 고정은 풀린 채다. 미들웨어의 메모리 표에는 이 라우트의 자리가 안 남는다. K 에 다른 본문은 409 다.
+func TestSubprojectPinRouteReplaysTheFirstBytes(t *testing.T) {
+	e := newPinEnv(t)
+	e.srv.idem.mu.Lock()
+	mem := len(e.srv.idem.entries)
+	e.srv.idem.mu.Unlock()
+
+	base := e.pinRows()
+	body := map[string]any{"project": testProject, "name": "hooks", "session_id": e.sess}
+	first := e.do(http.MethodPost, pinPath, body, withKey("cc-1:K"), e.dev)
+	if first.Code != http.StatusOK || first.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("첫 고정 %d: %s", first.Code, first.Body.String())
+	}
+	r := pinResultOf(t, first.Body)
+	if r.After == nil || *r.After != "hooks" || r.Before != nil || r.Via != "session" || r.Subproject.Why != judge.AttachPinned {
+		t.Fatalf("첫 고정 결과: %+v", r)
+	}
+	e.srv.idem.mu.Lock()
+	memAfter := len(e.srv.idem.entries)
+	e.srv.idem.mu.Unlock()
+	if memAfter != mem {
+		t.Fatalf("이 라우트의 응답이 메모리 멱등 표에 남았다(%d → %d)", mem, memAfter)
+	}
+	if got := e.pinRows(); got[0] != "hooks" || atoi(t, got[1]) != atoi(t, base[1])+1 || got[2] != "1" || base[2] != "0" {
+		t.Fatalf("첫 고정 뒤 (고정, 멱등 기록, 고정 기록) = %v (앞 %v) - 고정 · 멱등 기록 · 고정 기록이 하나씩 늘어야 한다", got, base)
+	}
+	if n := e.rawCell("SELECT count(*) FROM idempotency WHERE fingerprint IS NOT NULL AND status = 200 AND body = '" +
+		first.Body.String() + "'"); n != "1" {
+		t.Fatalf("첫 응답 바이트가 멱등 기록으로 안 남았다(%s)", n)
+	}
+
+	// 보드(dashboard.json - service.Board 하나)가 같은 판정으로 그 고정을 싣는다: 카드마다 갈래 · 갈래마다 셈.
+	dash := e.okBody(t, e.do(http.MethodGet, "/api/v1/dashboard.json?project="+testProject, nil, e.dev), "dashboard.json")
+	raw, _ := json.Marshal(dash["subprojects"])
+	var sp service.BoardSubprojects
+	if err := json.Unmarshal(raw, &sp); err != nil || sp.Cards["card"].Branch == nil || sp.Cards["card"].Branch.Name != "hooks" ||
+		!sp.Cards["card"].Pinned || len(sp.Branches) != 2 || sp.Branches[1].Name != "hooks" || sp.Branches[1].Pinned != 1 {
+		t.Fatalf("dashboard.json 의 갈래 축(err=%v): %s", err, raw)
+	}
+
+	if w := e.do(http.MethodPost, pinPath, map[string]any{"project": testProject, "auto": true}, withKey("cc-1:K2"), e.dev); w.Code != http.StatusOK {
+		t.Fatalf("풀기 %d: %s", w.Code, w.Body.String())
+	}
+	e.restart()
+	before := e.pinRows()
+	again := e.do(http.MethodPost, pinPath, body, withKey("cc-1:K"), e.dev)
+	if again.Code != http.StatusOK || again.Header().Get("Idempotency-Replayed") != "true" || again.Body.String() != first.Body.String() ||
+		again.Header().Get("Content-Type") != first.Header().Get("Content-Type") {
+		t.Fatalf("재기동 뒤 같은 키 %d replayed=%q:\n처음 %s\n재생 %s", again.Code, again.Header().Get("Idempotency-Replayed"),
+			first.Body.String(), again.Body.String())
+	}
+	if now := e.pinRows(); now != before || now[0] != "-" {
+		t.Fatalf("재생이 원장을 바꿨다(값을 되돌렸다) %v → %v", before, now)
+	}
+	other := map[string]any{"project": testProject, "name": "board", "session_id": e.sess}
+	if w := e.do(http.MethodPost, pinPath, other, withKey("cc-1:K"), e.dev); w.Code != http.StatusConflict ||
+		errorOf(t, w)["code"] != service.CodeIdempotencyConflict {
+		t.Fatalf("같은 키에 다른 본문 %d: %s", w.Code, w.Body.String())
+	}
+	if now := e.pinRows(); now != before {
+		t.Fatalf("멱등 충돌이 원장을 바꿨다 %v → %v", before, now)
+	}
+}
+
+// 거절(400 꼴 · 404 없는 정의 · 409 끝난 카드 · 403 공용 토큰)은 어느 층에도 안 남는다: 같은 키로 고친 요청은 재생이 아니라 처음부터
+// 판정받아 선다. 거절 사이 고정 · 멱등 기록 · 고정 기록은 그대로다.
+func TestSubprojectPinRefusalIsRejudgedUnderTheSameKey(t *testing.T) {
+	e := newPinEnv(t)
+	for _, c := range []struct {
+		name   string
+		body   map[string]any
+		opt    reqOpt
+		status int
+		code   string
+	}{
+		{"이름과 auto 둘 다", map[string]any{"project": testProject, "name": "board", "auto": true}, e.dev, http.StatusBadRequest,
+			service.CodeSubprojectPinTarget},
+		{"없는 정의", map[string]any{"project": testProject, "name": "web"}, e.dev, http.StatusNotFound, judge.SubprojectNotFound},
+		{"공용 토큰", map[string]any{"project": testProject, "name": "board"}, bearer(sharedToken), http.StatusForbidden, "subproject_forbidden"},
+		{"없는 항목", map[string]any{"project": "nope", "name": "board"}, e.dev, http.StatusNotFound, "not_found"},
+	} {
+		before := e.pinRows()
+		w := e.do(http.MethodPost, pinPath, c.body, withKey("cc-1:R"), c.opt)
+		if w.Code != c.status || errorOf(t, w)["code"] != c.code {
+			t.Errorf("%s: %d %s - %d %s 여야 한다", c.name, w.Code, w.Body.String(), c.status, c.code)
+		}
+		if now := e.pinRows(); now != before {
+			t.Errorf("%s: 거절이 원장을 바꿨다 %v → %v", c.name, before, now)
+		}
+	}
+	e.rawExec("UPDATE item SET state = 'done' WHERE id = 'card'")
+	if w := e.do(http.MethodPost, pinPath, map[string]any{"project": testProject, "name": "board"}, withKey("cc-1:R"), e.dev); w.Code != http.StatusConflict ||
+		errorOf(t, w)["code"] != "item_closed" {
+		t.Fatalf("끝난 카드 %d: %s", w.Code, w.Body.String())
+	}
+	e.rawExec("UPDATE item SET state = 'open' WHERE id = 'card'")
+	w := e.do(http.MethodPost, pinPath, map[string]any{"project": testProject, "name": "board"}, withKey("cc-1:R"), e.dev)
+	if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "" || e.pinCol() != "board" {
+		t.Fatalf("거절 뒤 같은 키의 고친 요청 %d replayed=%q: %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
+	}
+}
+
+// 키 이름 공간은 주체마다 하나다: 고정에 쓴 K 는 공통 영속 표에 있으므로 영속 라우트(판단) · 메모리 전용 라우트(세션 열기) · 개정
+// 라우트(서브 프로젝트 쓰기) 모두 409 이고 재기동 뒤에도 그렇다. 거꾸로 다른 라우트의 K 로 고정하면 409 다 - 메모리 자리, 개정 원장,
+// 재기동 뒤의 영속 표(서비스가 트랜잭션 안에서 본다) 어느 길로든.
+func TestSubprojectPinKeySharesOneNamespace(t *testing.T) {
+	e := newPinEnv(t)
+	note := map[string]any{"project": testProject, "session_id": e.sess, "kind": "decision", "body": "본문"}
+	open := map[string]any{"project": testProject, "project_path": e.repo, "machine_id": "m1", "hostname": "host1",
+		"worktree": e.repo, "cc_session_id": "cc-2", "label": "둘째"}
+	sub := map[string]any{"op": "set", "name": "web", "paths": []string{"web"}, "reason": "나눈다"}
+	subPath := "/api/v1/projects/" + testProject + "/subprojects"
+	pin := map[string]any{"project": testProject, "name": "board"}
+	conflict := func(what string, w interface{ Bytes() []byte }, code int) {
+		t.Helper()
+		var body struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(w.Bytes(), &body)
+		if code != http.StatusConflict || body.Error.Code != "idempotency_conflict" {
+			t.Fatalf("%s: %d %q - 409 idempotency_conflict 여야 한다", what, code, body.Error.Code)
+		}
+	}
+	try := func(what, method, path string, body map[string]any, key string) {
+		t.Helper()
+		w := e.do(method, path, body, withKey(key), e.dev)
+		conflict(what, w.Body, w.Code)
+	}
+
+	// ① 고정의 K → 다른 라우트 409, 재기동 뒤에도(메모리 전용 라우트는 영속 표를 키를 잡은 뒤 본다).
+	if w := e.do(http.MethodPost, pinPath, pin, withKey("cc-1:P"), e.dev); w.Code != http.StatusOK {
+		t.Fatalf("고정 %d: %s", w.Code, w.Body.String())
+	}
+	for range 2 {
+		try("고정의 키로 판단 쓰기", http.MethodPost, "/api/v1/judgments", note, "cc-1:P")
+		try("고정의 키로 세션 열기", http.MethodPost, "/api/v1/sessions", open, "cc-1:P")
+		try("고정의 키로 서브 프로젝트 쓰기", http.MethodPost, subPath, sub, "cc-1:P")
+		e.restart()
+	}
+
+	// ② 다른 라우트의 K → 고정 409.
+	unpin := map[string]any{"project": testProject, "auto": true}
+	if w := e.do(http.MethodPost, "/api/v1/judgments", note, withKey("cc-1:J"), e.dev); w.Code != http.StatusCreated {
+		t.Fatalf("판단 %d: %s", w.Code, w.Body.String())
+	}
+	try("판단의 키로 고정(메모리 자리)", http.MethodPost, pinPath, unpin, "cc-1:J")
+	e.restart()
+	try("판단의 키로 고정(재기동 뒤 - 영속 표)", http.MethodPost, pinPath, unpin, "cc-1:J")
+	if w := e.do(http.MethodPost, subPath, sub, withKey("cc-1:S"), e.dev); w.Code != http.StatusOK {
+		t.Fatalf("서브 프로젝트 쓰기 %d: %s", w.Code, w.Body.String())
+	}
+	e.restart()
+	try("개정 원장의 키로 고정", http.MethodPost, pinPath, unpin, "cc-1:S")
+	if w := e.do(http.MethodPost, "/api/v1/sessions", open, withKey("cc-1:M"), e.dev); w.Code != http.StatusOK && w.Code != http.StatusCreated {
+		t.Fatalf("세션 열기 %d: %s", w.Code, w.Body.String())
+	}
+	try("메모리 원장의 키로 고정", http.MethodPost, pinPath, unpin, "cc-1:M")
+	if e.pinCol() != "board" {
+		t.Fatalf("충돌이 고정을 바꿨다: %s", e.pinCol())
+	}
+
+	// 대조: 새 키는 선다.
+	if w := e.do(http.MethodPost, pinPath, unpin, withKey("cc-1:new"), e.dev); w.Code != http.StatusOK || e.pinCol() != "-" {
+		t.Fatalf("새 키의 풀기 %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// 메모리 전용 라우트가 공통 영속 표를 못 읽으면 쓰기 0 의 503 이다 - 「키 없음」으로 접으면 고정에 쓴 키로 두 번째 쓰기가 선다.
+func TestMemoryOnlyRouteFailsClosedOnTheCommonLedger(t *testing.T) {
+	e := newPinEnv(t)
+	open := map[string]any{"project": testProject, "project_path": e.repo, "machine_id": "m1", "hostname": "host1",
+		"worktree": e.repo, "cc_session_id": "cc-2", "label": "둘째"}
+	sessions := func() string { return e.rawCell("SELECT count(*) FROM session") }
+	before := sessions()
+	real := e.srv.idem.db
+	e.srv.idem.db = faultyBacking{inner: real, get: errBrokenBacking}
+	w := e.do(http.MethodPost, "/api/v1/sessions", open, withKey("cc-1:fc"), e.dev)
+	if w.Code != http.StatusServiceUnavailable || errorOf(t, w)["code"] != CodeIdempotencyUnavailable || sessions() != before {
+		t.Fatalf("공통 원장 조회 실패 뒤 세션 열기 %d %s · 세션 %s → %s", w.Code, w.Body.String(), before, sessions())
+	}
+	e.srv.idem.db = real
+	if w := e.do(http.MethodPost, "/api/v1/sessions", open, withKey("cc-1:fc"), e.dev); w.Code != http.StatusOK && w.Code != http.StatusCreated {
+		t.Fatalf("고친 뒤 같은 키 %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func atoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatalf("수가 아니다: %q", s)
+	}
+	return n
+}

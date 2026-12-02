@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -52,11 +53,13 @@ type SubprojectBadRequestError struct{ Code, Reason, Guidance string }
 func (e *SubprojectBadRequestError) Error() string { return "서브 프로젝트 거절: " + e.Reason }
 
 // SubprojectConflictError 는 지금 원장 · 저장소 상태 때문에 쓰기가 설 수 없다는 거절이다. 아무것도 쓰기 전이다. NotFound 면 404
-// (rm 할 이름이 지금 없다), 아니면 409 다. Current 는 expected_rev 가 어긋났을 때의 지금 정의다(인가를 지난 뒤에만 싣는다).
+// (rm 할 · 고정할 이름이 지금 없다), 아니면 409 다. Current 는 기대값이 어긋났을 때의 지금 값이다(인가를 지난 뒤에만 싣는다):
+// expected_rev 면 *SubprojectCurrent(지금 정의), expected_pin 이면 *SubprojectPinCurrent(지금 고정). 없으면 nil 이다 - 형 있는 nil
+// 포인터를 담지 않는다(응답에 "current": null 이 나간다).
 type SubprojectConflictError struct {
 	Code, Reason, Guidance string
 	NotFound               bool
-	Current                *SubprojectCurrent
+	Current                any
 }
 
 func (e *SubprojectConflictError) Error() string { return "서브 프로젝트 거절: " + e.Reason }
@@ -125,6 +128,9 @@ type SubprojectResult struct {
 	Base      SubprojectBase    `json:"base"`
 	Via       string            `json:"via"`
 	SessionID string            `json:"session_id,omitempty"`
+	// Pinned 는 rm 일 때만 싣는 「지운 이름에 고정돼 있던 카드 수」다(지우기 직전, 같은 트랜잭션 - 개정 행에 남아 재생도 같은 값이다).
+	// 고정은 지우지 않는다 - 그 카드들은 이제 자동으로 읽히고 show 가 「고정한 서브 프로젝트가 정의에 없다」를 낸다.
+	Pinned *SubprojectPinnedView `json:"pinned,omitempty"`
 	// Replayed 는 같은 키의 재시도를 처음 개정으로 접었는가다. 본문에는 안 싣는다(본문이 처음과 같아야 한다) - api 가
 	// Idempotency-Replayed 헤더로 낸다.
 	Replayed bool `json:"-"`
@@ -148,15 +154,8 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 	if err != nil {
 		return SubprojectResult{}, err
 	}
-	p := principalOf(ctx)
-	if p.Screen && in.SessionID != "" {
-		return SubprojectResult{}, &SubprojectBadRequestError{Code: CodeSubprojectSession,
-			Reason: "화면 주체가 세션을 댔다 - 화면의 쓰기는 세션 몫이 아니다", Guidance: "session_id 를 빼라."}
-	}
-	if v := CanReviseSubprojects(p); !v.OK {
-		return SubprojectResult{}, &SubprojectForbiddenError{Reason: v.Reason}
-	}
-	if err := s.actOnSession(ctx, in.SessionID, "subproject"); err != nil {
+	p, err := s.subprojectWriteGate(ctx, in.SessionID, "subproject")
+	if err != nil {
 		return SubprojectResult{}, err
 	}
 	proj, err := s.st.GetProject(ctx, in.Project)
@@ -168,12 +167,9 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 	var res SubprojectResult
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		at := s.now()
-		p, err := t.RequireActor(store.Actor{Principal: p}, at)
+		p, err := s.subprojectActor(t, p)
 		if err != nil {
 			return err
-		}
-		if v := CanReviseSubprojects(p); !v.OK { // 잠금 아래에서 다시 읽은 주체로 다시 잰다
-			return &SubprojectForbiddenError{Reason: v.Reason}
 		}
 		cur, err := t.GetProject(in.Project)
 		if err != nil {
@@ -241,6 +237,19 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 		return SubprojectResult{}, err
 	}
 	return res, nil
+}
+
+// subprojectActor 는 쓰기 트랜잭션 안에서 주체를 다시 읽고(사라졌으면 401) 그 주체로 인가를 다시 잰다(403) - 잠금 밖 주체로 판정하면
+// 그 사이의 철회 · 끄기를 못 본다.
+func (s *Service) subprojectActor(t *store.Tx, p auth.Principal) (auth.Principal, error) {
+	p, err := t.RequireActor(store.Actor{Principal: p}, s.now())
+	if err != nil {
+		return p, err
+	}
+	if v := CanReviseSubprojects(p); !v.OK {
+		return p, &SubprojectForbiddenError{Reason: v.Reason}
+	}
+	return p, nil
 }
 
 // subprojectBaseTopSize 는 ack 의 기준 최상위 이름이 저장 꼴(JSON 배열)로 SubprojectBaseTopMaxBytes 안인가다(넘으면 409). 순수
@@ -315,7 +324,16 @@ func subprojectResult(project string, rev model.SubprojectRevision, after []stri
 	if rev.Op != model.SubprojectAck {
 		res.Change = &SubprojectChange{Name: rev.Name, Before: rev.Before, After: after}
 	}
+	if rev.Pinned != nil {
+		res.Pinned = &SubprojectPinnedView{Open: rev.Pinned.Open, Closed: rev.Pinned.Closed}
+	}
 	return res
+}
+
+// SubprojectPinnedView 는 이름 하나에 고정된 카드 수의 응답 꼴이다(열림 = open · claimed, 닫힘 = done · dropped).
+type SubprojectPinnedView struct {
+	Open   int64 `json:"open"`
+	Closed int64 `json:"closed"`
 }
 
 // subprojectBase 는 쓰기의 기준이다: 프로젝트 기본 브랜치(refs/heads/<기본 브랜치>)의 머리, ack 면 그 커밋의 최상위 이름. 못 읽으면 빈 값이다(「모름」이지
@@ -400,6 +418,8 @@ type SubprojectsPage struct {
 	History     []SubprojectHistoryRow `json:"history,omitempty"`
 	HistoryMore bool                   `json:"history_more,omitempty"`
 	HistoryOpen string                 `json:"history_open,omitempty"`
+	// 갈래 집계(열린 · 진행 중 카드를 같은 스냅숏의 정의 · 명부로 판정한 지금 수) - branches · project_share_open · pins_lost · shadowed.
+	SubprojectBranches
 }
 
 // SubprojectMember 는 명부 한 줄이다(멤버 저장소의 프로젝트 id 와 루트 기준 경로).
@@ -439,8 +459,8 @@ type SubprojectsQuery struct {
 // 더해도 한 장이 클라이언트의 응답 상한(16 MiB)에 한참 못 미친다.
 const SubprojectHistoryMaxBytes = 4 << 20
 
-// Subprojects 는 프로젝트 project 의 서브 프로젝트 정의 · 개정 머리 · 명부 · (q.HistoryLimit > 0 이면) 최근 이력을 한 읽기 스냅숏에서
-// 읽는다. 쓰지 않는다(세션 · 이벤트도). 프로젝트가 없으면 404 다.
+// Subprojects 는 프로젝트 project 의 서브 프로젝트 정의 · 개정 머리 · 명부 · 갈래 집계 · (q.HistoryLimit > 0 이면) 최근 이력을 한 읽기
+// 스냅숏에서 읽는다. 쓰지 않는다(세션 · 이벤트도). 프로젝트가 없으면 404 다.
 //
 // 사슬 판정(judge.SubprojectHistory)은 읽은 개정 전부로 한다 - 끝까지 읽었는가(complete)는 줄 수 상한에서 잘렸는가다. 바이트 상한은
 // 그 뒤 내보낼 줄만 자른다(판정을 바꾸지 않는다).
@@ -456,6 +476,8 @@ func (s *Service) Subprojects(ctx context.Context, project string, q Subprojects
 	for _, m := range snap.Members {
 		page.Members = append(page.Members, SubprojectMember{ID: m.Project, Path: m.Path})
 	}
+	page.SubprojectBranches, _ = tallyBranches(branchScope(snap.Project.ID,
+		store.BranchSource{Defs: snap.Defs, Root: snap.Root, Members: snap.Members}), snap.Cards)
 	if q.HistoryLimit <= 0 {
 		return page, nil
 	}

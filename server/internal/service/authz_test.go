@@ -254,14 +254,17 @@ func TestActOnSessionRefusesBeforeAnyWrite(t *testing.T) {
 }
 
 // authzGuards 는 인가 호출의 이름이다(authz.go). 감사는 원장 쓰기까지 가는 길이 이 중 하나를 앞서 지났는지 본다.
+//
+// subprojectWriteGate 는 서브 프로젝트 쓰기(정의 · 고정)가 함께 지나는 잠금 밖 관문이다 - CanReviseSubprojects 와 actOnSession 을 그
+// 순서로 부르고 그 밖의 일을 안 한다(authz.go).
 var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeRegistration", "AuthorizeReclaim", "CanActOnSession",
-	"authorizeHumanAct"}
+	"authorizeHumanAct", "subprojectWriteGate"}
 
 // sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근
 // 것이다(TestSessionWritesAuthorizeFirst). 늘거나 줄면 빨개진다: 새 메서드면 인가가 앞서는지와 api 의 ownership_test.go 표를 함께 본다.
 var sessionWriteRoots = []string{
 	"AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "Finish", "HumanAct", "Land", "LandLeave", "LandReport",
-	"LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "Prescriptions", "PutInbox", "ReclaimClaim", "Rekey", "ReleaseLaneRow",
+	"LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "PinSubproject", "Prescriptions", "PutInbox", "ReclaimClaim", "Rekey", "ReleaseLaneRow",
 	"ReviseSubprojects", "SetLabels", "SetState",
 }
 
@@ -270,6 +273,8 @@ var guardNotFirst = map[string]string{
 	"HumanAct":       "사람 동작이다 - 판정의 대상(지금 주체 · 항목의 지금 담당자)을 쓰기 잠금 안에서 읽은 뒤에 판정하고, 그 앞은 읽기뿐이다(노트는 세션 없이 쓴다)",
 	"ReclaimClaim":   "사람 동작이다 - 판정의 대상(관측한 점유자)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
 	"ReleaseLaneRow": "사람 동작이다 - 판정의 대상(관측한 줄 행의 세션)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
+	"PinSubproject": "꼴(400)을 인가보다 먼저 잰다 - 정의 쓰기(ReviseSubprojects)와 같은 까닭이고 같은 관문(subprojectWriteGate)을 " +
+		"지난다. 그 앞은 본문만 보는 순수 판정이다(읽기 · 쓰기 0)",
 	"ReviseSubprojects": "꼴(400)을 인가보다 먼저 잰다 - 화면 주체가 session_id 를 대면 세션 인가의 403 이 아니라 꼴 거절 400 이어야 " +
 		"하고(화면에는 세션이 없다), 그 앞은 본문만 보는 순수 판정이다(읽기 · 쓰기 0)",
 }

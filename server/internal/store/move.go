@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 )
@@ -101,8 +102,15 @@ func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
 	if _, err := t.tx.ExecContext(t.ctx, deferForeignKeys); err != nil {
 		return fmt.Errorf("FK 검사 지연 설정 실패: %w", err)
 	}
+	// ★ 서브 프로젝트 고정은 옮기며 푼다(같은 UPDATE) - 고정 이름은 떠난 프로젝트의 정의를 가리키고, 대상에 같은 이름이 있으면
+	//   엉뚱한 범위에 조용히 붙는다. 앞 값은 기록(pin_before)에 남긴다 - 되돌릴 사람이 무엇이 풀렸는지 본다.
+	var pinBefore sql.NullString
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT subproject_pin FROM item WHERE project = ? AND id = ?`, project, itemID).
+		Scan(&pinBefore); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("항목 고정 조회 실패(project=%q id=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
 	res, err := t.tx.ExecContext(t.ctx,
-		`UPDATE item SET project = ? WHERE project = ? AND id = ?`, toProject, project, itemID)
+		`UPDATE item SET project = ?, subproject_pin = NULL WHERE project = ? AND id = ?`, toProject, project, itemID)
 	if err != nil {
 		return fmt.Errorf("항목 이동 실패(project=%q id=%q to=%q): %w",
 			clip(project, 64), clip(itemID, 64), clip(toProject, 64), err)
@@ -125,9 +133,11 @@ func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
 	//
 	// **대상 프로젝트에 적는다.** 그 질문은 항목이 지금 있는 자리에서 나오기 때문이다.
 	// 떠난 쪽의 사정은 payload 의 from 이 답한다.
-	t.LogEvent("item.move", toProject, sessionID, map[string]any{
-		"item": clip(itemID, 100), "from": clip(project, 64), "to": clip(toProject, 64),
-	})
+	payload := map[string]any{"item": clip(itemID, 100), "from": clip(project, 64), "to": clip(toProject, 64)}
+	if pinBefore.Valid {
+		payload["pin_before"] = pinBefore.String
+	}
+	t.LogEvent("item.move", toProject, sessionID, payload)
 
 	return nil
 }

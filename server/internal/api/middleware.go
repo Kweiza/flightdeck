@@ -348,7 +348,7 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 		// 이 라우트가 재기동을 넘겨야 하는가. 판정은 순수 함수가 하고 사유를 함께 낸다.
 		pv := JudgePersistIdempotency(r.Method, r.URL.EscapedPath()) // 마디를 mux 와 같이 이스케이프된 꼴에서 자른다(pathSegments)
 		rule := s.routeRule(r)                                       // 라우트 종류 - 재생의 재인가와 저장 판정이 같은 값을 쓴다
-		entry, replay, m, lerr := s.idem.begin(r.Context(), key, fp, idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite})
+		entry, replay, m, lerr := s.idem.begin(r.Context(), key, fp, idemRouteOf(pv, rule))
 		if lerr != nil {
 			// ★ 키 이름 공간을 못 읽었다 - 「키 없음」으로 접지 않고 쓰기 0 으로 거절한다(errIdemLookup). 핸들러 앞이라 아무것도
 			//   안 썼고 멱등 표에도 안 남는다 - 같은 키의 재시도가 다시 판정받는다. 조회 오류 글은 로그에만 싣는다.
@@ -445,18 +445,25 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 const CodeIdempotencyUnavailable = "idempotency_unavailable"
 
 // idemCall 은 멱등 미들웨어가 처음 처리로 넘긴 이 요청의 키(주체 범위)와 지문이다. 멱등을 쓰기와 같은 트랜잭션에 싣는 라우트(서브
-// 프로젝트 쓰기 - 개정 행이 정본이다)가 읽는다(idemCallOf).
+// 프로젝트 쓰기 - 개정 행이 정본이다(idemCallOf), 카드 고정 - 공통 표의 기록을 업무 트랜잭션에서 쓴다(idemTxCallOf))가 읽는다.
 type idemCall struct{ key, fp string }
 
 const idemCallKey ctxKey = 2
 
-// idemCallOf 는 이 요청의 멱등 키를 원장에 담을 꼴(idemKeyDigest)과 지문이다. 미들웨어를 안 지난 요청이면 둘 다 빈 글이다.
+// idemCallOf 는 이 요청의 멱등 키를 개정 원장에 담을 꼴(idemKeyDigest)과 지문이다. 미들웨어를 안 지난 요청이면 둘 다 빈 글이다.
 func idemCallOf(ctx context.Context) (key, fp string) {
-	c, _ := ctx.Value(idemCallKey).(idemCall)
-	if c.key == "" {
+	key, fp = idemTxCallOf(ctx)
+	if key == "" {
 		return "", ""
 	}
-	return idemKeyDigest(c.key), c.fp
+	return idemKeyDigest(key), fp
+}
+
+// idemTxCallOf 는 이 요청의 멱등 키(주체 범위 키 그대로 - 공통 멱등 표의 키)와 지문이다. 멱등 기록을 업무 트랜잭션에서 공통 표에
+// 남기는 라우트(카드 고정)가 읽는다. 미들웨어를 안 지난 요청이면 둘 다 빈 글이다.
+func idemTxCallOf(ctx context.Context) (key, fp string) {
+	c, _ := ctx.Value(idemCallKey).(idemCall)
+	return c.key, c.fp
 }
 
 // withRecover 는 핸들러 패닉을 500 으로 옮기고 스택을 남긴다.
