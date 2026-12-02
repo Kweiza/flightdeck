@@ -120,6 +120,16 @@ func TestGitEnv(t *testing.T) {
 		"GIT_WORK_TREEX=/keepme", // 표 밖: 접두가 같을 뿐인 남의 변수는 살아야 한다
 		"MY_GIT_DIR=/keepme",     // 표 밖: 이름이 포함만 되는 것도 살아야 한다
 		"git_dir=/keepme",        // 표 밖: 유닉스 환경변수는 대소문자를 가른다
+		"GIT_OBJECT_DIRECTORY=/elsewhere/objects",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=/elsewhere/objects",
+		"GIT_COMMON_DIR=/elsewhere/.git",
+		"GIT_NAMESPACE=ns",
+		"GIT_REPLACE_REF_BASE=refs/other-replace/",
+		"GIT_NO_REPLACE_OBJECTS=0", // 우리 값으로 덮여야 한다
+		"GIT_NO_LAZY_FETCH=0",      // 우리 값으로 덮여야 한다
+		"GIT_CONFIG_COUNT=1",       // 표 밖: 배포 이미지가 safe.directory 를 이 길로 건다
+		"GIT_CONFIG_KEY_0=safe.directory",
+		"GIT_CONFIG_VALUE_0=*",
 	}
 	got := gitEnv(in)
 
@@ -131,12 +141,14 @@ func TestGitEnv(t *testing.T) {
 		count[name]++
 	}
 
-	for _, gone := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
+	for _, gone := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE"} {
 		if _, ok := index[gone]; ok {
 			t.Errorf("%s 가 안 지워졌다 — 부모의 저장소를 읽게 된다", gone)
 		}
 	}
-	for _, kept := range []string{"PATH", "GIT_WORK_TREEX", "MY_GIT_DIR", "git_dir"} {
+	for _, kept := range []string{"PATH", "GIT_WORK_TREEX", "MY_GIT_DIR", "git_dir",
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"} {
 		if _, ok := index[kept]; !ok {
 			t.Errorf("%s 가 사라졌다 — 이름이 정확히 일치할 때만 지워야 한다", kept)
 		}
@@ -147,9 +159,15 @@ func TestGitEnv(t *testing.T) {
 	if index["GIT_OPTIONAL_LOCKS"] != "0" {
 		t.Errorf("GIT_OPTIONAL_LOCKS=%q, want 0", index["GIT_OPTIONAL_LOCKS"])
 	}
+	// 바꿈 개체와 빠진 개체 가져오기는 읽기 전부에서 꺼져 있어야 한다(sha 를 키로 한 기억의 전제).
+	for _, k := range []string{"GIT_NO_REPLACE_OBJECTS", "GIT_NO_LAZY_FETCH"} {
+		if index[k] != "1" {
+			t.Errorf("%s=%q, want 1", k, index[k])
+		}
+	}
 	// 같은 이름이 두 번 있으면 어느 값이 이기는지 판·플랫폼마다 다르다.
 	// "우리 값이 뒤에 있으니 이긴다"에 기대지 않는다.
-	for _, k := range []string{"GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS"} {
+	for _, k := range []string{"GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_NO_REPLACE_OBJECTS", "GIT_NO_LAZY_FETCH"} {
 		if count[k] != 1 {
 			t.Errorf("%s 가 %d번 있다 — 정확히 1번이어야 한다", k, count[k])
 		}

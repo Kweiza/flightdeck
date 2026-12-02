@@ -339,28 +339,31 @@ type SubprojectPinnedView struct {
 	Closed int64 `json:"closed"`
 }
 
-// subprojectBase 는 쓰기의 기준이다: 프로젝트 기본 브랜치(refs/heads/<기본 브랜치>)의 머리, ack 면 그 커밋의 최상위 이름. 못 읽으면 빈 값이다(「모름」이지
-// 오류가 아니다 - set · rm 은 기준 없이도 남고, ack 는 트랜잭션 안에서 409 로 거절한다). 전역 잠금 밖에서 부른다.
+// subprojectBase 는 쓰기의 기준이다: 프로젝트 기본 브랜치(refs/heads/<기본 브랜치>, defaultTip)의 머리, ack 면 그 커밋의 최상위 이름
+// (TreeFacts 의 TopNames - gitlink 를 포함한 이름 전부, git 의 나무 순서, 빈 나무면 빈 목록). 낡음 판정과 같은 열거 하나로 읽는다. 못
+// 읽으면 빈 값이다(「모름」이지 오류가 아니다 - set · rm 은 기준 없이도 남고, ack 는 트랜잭션 안에서 409 로 거절한다). 전역 잠금 밖에서
+// 부른다.
 func (s *Service) subprojectBase(ctx context.Context, proj model.Project, op string) (string, []string) {
 	if proj.Path == "" || proj.DefaultBranch == "" {
 		return "", nil
 	}
 	g := s.gitIn(proj.Path, readNow)
-	// ★ refs/heads/ 를 명시한다 - 짧은 이름이면 git 이 같은 이름의 태그를 브랜치보다 먼저 고른다.
-	ref, err := g.Ref(ctx, "refs/heads/"+proj.DefaultBranch)
-	if err != nil || ref.SHA == "" {
-		s.log.WarnContext(ctx, "서브 프로젝트 기준(기본 브랜치 머리)을 못 읽었다", "project", clip(proj.ID, 64), "error", fmt.Sprint(err))
+	sha, err := defaultTip(ctx, g, proj)
+	if err != nil {
+		s.log.WarnContext(ctx, "서브 프로젝트 기준(기본 브랜치 머리)을 못 읽었다", "project", clip(proj.ID, 64),
+			"code", model.TreeErrCode(err), "error", err.Error())
 		return "", nil
 	}
 	if op != model.SubprojectAck {
-		return ref.SHA, nil
+		return sha, nil
 	}
-	top, err := g.TopNames(ctx, ref.SHA)
+	f, err := s.treeFacts(ctx, g, readNow, proj.Path, sha, nil)
 	if err != nil {
-		s.log.WarnContext(ctx, "서브 프로젝트 기준(최상위 이름)을 못 읽었다", "project", clip(proj.ID, 64), "error", err.Error())
-		return ref.SHA, nil
+		s.log.WarnContext(ctx, "서브 프로젝트 기준(최상위 이름)을 못 읽었다", "project", clip(proj.ID, 64),
+			"code", model.TreeErrCode(err), "error", err.Error())
+		return sha, nil
 	}
-	return ref.SHA, top
+	return sha, f.TopNames()
 }
 
 // shapeSubprojectInput 은 꼴을 잰다(400): op, 이름, 범위(set 만 - judge.CanonicalScope), 사유. 사유와 프로젝트는 앞뒤 공백을 걷어

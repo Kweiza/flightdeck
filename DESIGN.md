@@ -422,7 +422,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   닫히는지 잰다). CHECK 가 「ack 는 이름 · 앞 값 없음, 기준(base_sha · base_top) 필수 · rm 은 앞 값 있음 · 세션 ⇔ via=session ·
   화면 ⇔ 기기 없음 · 멱등 키 ⇔ 지문」을 못 박는다. ack 의 `base_top` 은 JSON 1 MiB 를 넘으면 남기지 않는다(쓰기 0, 409
   `subproject_base_too_large`) - 그래서 행 하나가 이력 바이트 상한을 혼자 넘지 못하고, 이력 읽기는 `base_top=1` 일 때만 그 칸을
-  SELECT 한다. 최상위 이름의 UTF-8 이 아닌 바이트는 읽는 자리(`TopNames`)에서 U+FFFD 로 바꿔 첫 응답 · 저장 · 재생이 같은 바이트다. 쓰는 길은 `service.ReviseSubprojects` 하나다(정의 행과 개정 행이 같은 쓰기 Tx).
+  SELECT 한다. 기준 최상위 이름은 낡음 판정과 같은 열거(`GitReader.TreeFacts` 의 `TopNames` - gitlink 를 포함한 이름 전부, git 의 나무 순서, 빈 나무면 `[]`)로 읽고, UTF-8 이 아닌 바이트는 그 읽는 자리에서 U+FFFD 로 바꿔 첫 응답 · 저장 · 재생이 같은 바이트다(치환값은 표시용이라 `Lossy` 를 달고 경로 정체성으로 쓰지 않는다). 기준 머리는 `refs/heads/<기본 브랜치>` 를 정확히 맞춘 ref 에서만 읽는다(`BranchTip` - 같은 이름의 태그 · 다른 ref 로 안 풀린다). 쓰는 길은 `service.ReviseSubprojects` 하나다(정의 행과 개정 행이 같은 쓰기 Tx).
   **멱등은 개정 행이 정본이다** - 요청의 멱등 키(주체 범위 키의 sha256)와 지문을 개정과 같은 Tx 에 쓰므로, 커밋 직후 재기동이 끼어도
   같은 키의 재시도가 두 번째 개정을 못 만든다. 그래서 이 라우트는 미들웨어 멱등 표에 아무 응답도 남기지 않는다(`KeepIdemResponse`).
   **키 이름 공간은 하나다** - 다른 라우트가 개정 원장에 있는 키를 쓰면(미들웨어가 키를 잡은 뒤 개정 행을 잰다) 409

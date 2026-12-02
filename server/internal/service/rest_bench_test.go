@@ -588,4 +588,12 @@ func (stillGit) FileAt(_ context.Context, ref, path string) ([]byte, error) {
 	return nil, fmt.Errorf("%s:%s: %w", ref, path, gitreader.ErrFileNotInRef)
 }
 
-func (stillGit) TopNames(context.Context, string) ([]string, error) { return nil, nil }
+func (stillGit) BranchTip(context.Context, string) (string, error) { return stillSHA, nil }
+
+func (stillGit) TreeFacts(_ context.Context, commit string, _ []string) (model.TreeFacts, error) {
+	return model.TreeFacts{Commit: commit, Source: model.TreeSourceMount, Top: []model.TreeName{}, Present: map[string]bool{}}, nil
+}
+
+func (stillGit) RenamedPaths(_ context.Context, from, to string) (model.Renames, error) {
+	return model.Renames{From: from, To: to, Source: model.TreeSourceMount, Pairs: []model.Rename{}, Deleted: []string{}}, nil
+}

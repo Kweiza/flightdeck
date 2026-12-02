@@ -21,7 +21,6 @@
 package gitreader
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -157,52 +156,74 @@ func pathUnseen(stderr string) bool {
 
 func (e *CommandError) Unwrap() error { return e.Err }
 
-// run 은 git 을 한 번 부른다. dir 이 비면 Reader 의 저장소 경로를 쓴다.
+// run 은 git 을 한 번 부른다. dir 이 비면 Reader 의 저장소 경로를 쓴다. 출력 상한이 없다(stdout · stderr 를 다 읽는다) - 상한을
+// 거는 새 읽기는 runCapped 다(capped.go).
 //
 // 종료코드가 0이 아니면 stdout 을 그대로 돌려주면서 *CommandError 를 함께 낸다 —
 // 실패한 명령의 부분 출력이 진단에 필요한 경우가 있고, 무엇보다 stderr 를 버리지 않기 위해서다.
 func (r *Reader) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	out, _, err := r.exec(ctx, dir, limits{}, args...)
+	return out, err
+}
+
+// exec 은 git 을 한 번 부르는 유일한 자리다(run · runCapped 가 같이 쓴다). lim 의 흐름별 상한을 넘으면 읽는 즉시 자르고 프로세스를
+// 죽인 뒤 그 흐름의 넘침 오류(ErrStdoutOverflow · ErrStderrOverflow)를 실은 *CommandError 를 낸다 - 그때는 stdout 을 하나도 안
+// 낸다(일부만 내지 않는다). 상한이 0 인 흐름은 다 읽는다.
+func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...string) (stdout, stderr []byte, err error) {
 	if dir == "" {
 		dir = r.repoPath
 	}
 	if strings.TrimSpace(dir) == "" {
-		return nil, errors.New("저장소 경로가 비었다 — Reader 를 빈 경로로 만들었다")
+		return nil, nil, errors.New("저장소 경로가 비었다 — Reader 를 빈 경로로 만들었다")
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
+	// 넘침은 이 문맥을 끊어 프로세스를 죽인다. 바깥 ctx 와 따로 두어 넘침이 「시간 초과」로 읽히지 않게 한다.
+	killCtx, kill := context.WithCancel(ctx)
+	defer kill()
 
 	full := append([]string{"-C", dir}, args...)
-	cmd := exec.CommandContext(ctx, r.gitBin, full...)
+	cmd := exec.CommandContext(killCtx, r.gitBin, full...)
 	cmd.Env = gitEnv(os.Environ())
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	// 죽인 뒤 파이프를 쥔 손자 프로세스가 있어도 Wait 가 이만큼만 기다리고 돌아온다.
+	cmd.WaitDelay = waitDelay
+	out := &capWriter{limit: lim.stdout, kill: kill}
+	errw := &capWriter{limit: lim.stderr, kill: kill}
+	cmd.Stdout, cmd.Stderr = out, errw
 
 	start := time.Now()
-	err := cmd.Run()
+	runErr := cmd.Run()
 	elapsed := time.Since(start)
-	if err == nil {
-		return stdout.Bytes(), nil
+	if runErr == nil && !out.over && !errw.over {
+		return out.buf.Bytes(), errw.buf.Bytes(), nil
 	}
 
 	ce := &CommandError{
 		Args:     full,
 		ExitCode: -1,
-		Stderr:   sanitizeExcerpt(stderr.Bytes(), stderrExcerptRunes),
+		Stderr:   sanitizeExcerpt(errw.buf.Bytes(), stderrExcerptRunes),
 		Duration: elapsed,
 	}
+	switch {
+	case out.over:
+		ce.Err = fmt.Errorf("%w(%d 바이트)", ErrStdoutOverflow, lim.stdout)
+		return nil, nil, ce
+	case errw.over:
+		ce.Err = fmt.Errorf("%w(%d 바이트)", ErrStderrOverflow, lim.stderr)
+		return nil, nil, ce
+	}
 	var ee *exec.ExitError
-	if errors.As(err, &ee) {
+	if errors.As(runErr, &ee) {
 		ce.ExitCode = ee.ExitCode() // 시그널로 죽었으면 -1 이 그대로 남는다
 	} else {
-		ce.Err = err // 실행 자체를 못 했다(git 이 없다 등)
+		ce.Err = runErr // 실행 자체를 못 했다(git 이 없다 등)
 	}
 	if cerr := ctx.Err(); cerr != nil {
 		// 타임아웃·취소는 종료코드로 구분되지 않는다. 원인을 체인에 남겨야
 		// "느린 저장소"와 "고장난 저장소"가 로그에서 갈린다.
 		ce.Err = errors.Join(ce.Err, cerr)
 	}
-	return stdout.Bytes(), ce
+	return out.buf.Bytes(), errw.buf.Bytes(), ce
 }
 
 // stderrOf 는 오류 체인에서 stderr 발췌를 꺼낸다. 없으면 빈 문자열이다.

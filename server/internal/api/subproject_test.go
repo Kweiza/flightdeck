@@ -436,7 +436,7 @@ func gitPlumb(t *testing.T, dir, in string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// ack 의 기준 최상위 이름에 UTF-8 이 아닌 바이트가 있어도 첫 응답과 같은 키의 재생은 바이트까지 같다 - 이름은 읽는 자리(TopNames)에서
+// ack 의 기준 최상위 이름에 UTF-8 이 아닌 바이트가 있어도 첫 응답과 같은 키의 재생은 바이트까지 같다 - 이름은 읽는 자리(TreeFacts)에서
 // U+FFFD 로 정규화돼 저장 · 응답 · 재생이 같은 문자열을 쓴다. 정규화가 빠지면 첫 응답은 그 자리를 이스케이프(\ufffd)로 내고 재생은
 // 저장에서 풀린 U+FFFD 를 날 바이트로 내 갈린다. 파일 시스템이 그런 이름을 거부할 수 있어 트리는 git 배관으로 짓는다.
 func TestSubprojectAckReplayIsByteIdenticalForNonUTF8TopNames(t *testing.T) {

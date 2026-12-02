@@ -68,9 +68,19 @@ func (g peakGit) FileAt(ctx context.Context, ref, path string) ([]byte, error) {
 	return g.GitReader.FileAt(ctx, ref, path)
 }
 
-func (g peakGit) TopNames(ctx context.Context, rev string) ([]string, error) {
+func (g peakGit) BranchTip(ctx context.Context, branch string) (string, error) {
 	defer g.p.enter()()
-	return g.GitReader.TopNames(ctx, rev)
+	return g.GitReader.BranchTip(ctx, branch)
+}
+
+func (g peakGit) TreeFacts(ctx context.Context, commit string, paths []string) (model.TreeFacts, error) {
+	defer g.p.enter()()
+	return g.GitReader.TreeFacts(ctx, commit, paths)
+}
+
+func (g peakGit) RenamedPaths(ctx context.Context, from, to string) (model.Renames, error) {
+	defer g.p.enter()()
+	return g.GitReader.RenamedPaths(ctx, from, to)
 }
 
 // fillSlots 는 sem 을 다 쥔다. 돌려준 함수가 놓는다(정리 때도 놓는다).

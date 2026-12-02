@@ -58,11 +58,20 @@ func sanitizeExcerpt(b []byte, maxRunes int) string {
 
 // 부모가 워크트리 안에서 훅으로 떠 있으면 GIT_DIR·GIT_WORK_TREE·GIT_INDEX_FILE 이 이미 걸려 있다.
 // 그대로 물려받으면 `-C <repo>` 를 줘도 **엉뚱한 저장소를 읽고**, 그 사실이 출력 어디에도 안 나온다.
-var strippedGitEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
+// 개체 저장소 · 공통 디렉토리 · ref 이름 공간 · 바꿈 개체 자리도 같은 결이다 - 저장소 경로 밖의 개체나 다른 ref 를 읽게 만든다(나무
+// 사실의 신뢰 경계, tree.go).
+// ★ GIT_CONFIG_COUNT/KEY/VALUE 는 지우지 않는다. 서버 이미지가 그것으로 safe.directory · 인덱스 stat 설정을 건다(server/Dockerfile).
+var strippedGitEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE"}
 
 // 반드시 우리 값으로 덮는 것. 프롬프트가 뜨면 타임아웃까지 매달리고,
 // optional lock 은 읽기 명령이 저장소에 쓰는 유일한 경로다(이 패키지는 읽기 전용이다).
-var forcedGitEnv = []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"}
+//
+// ★ 바꿈 개체(refs/replace)를 끈다. 켜 두면 같은 sha 의 나무 · 부모가 그 ref 에 따라 달라져, sha 를 키로 한 기억(커밋 쌍 · 나무
+// 사실)이 틀리고 읽기마다 다른 커밋을 본다. 읽기 전부에 건다 - 한 읽기만 끄면 같은 커밋을 두 판정이 다르게 본다.
+// ★ 부분 클론의 빠진 개체 가져오기(원격 접근)를 끈다. 이 패키지는 fetch 를 부르지 않는다(머리말 1). 이 변수는 git 2.44 부터 듣는다 -
+// 그 전 판에서 나무 사실은 부분 클론이면 원격 접근 전에 거절한다(lazyFetchGuard).
+var forcedGitEnv = []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1"}
 
 // gitEnv 는 부모 환경에서 위험한 GIT_* 를 지우고 우리 값을 건 환경을 만든다.
 //

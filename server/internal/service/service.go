@@ -163,8 +163,14 @@ type GitReader interface {
 	// 경로가 그 ref 에 없으면 gitreader.ErrFileNotInRef 로 감싼 오류를 낸다 —
 	// 그 부재는 정상 상태(단일 레포 프로젝트 전건)라 호출부가 조용히 지나간다.
 	FileAt(ctx context.Context, ref, path string) ([]byte, error)
-	// TopNames 는 커밋된 루트 트리의 이름이다(git ls-tree). 서브 프로젝트 정의의 ack 가 기준으로 남긴다.
-	TopNames(ctx context.Context, rev string) ([]string, error)
+	// BranchTip 은 브랜치 refs/heads/<branch> 가 가리키는 커밋의 전체 OID 다 - 정확히 그 ref 만 읽는다(같은 이름의 태그 · 다른 ref 로
+	// 안 풀린다). 출력이 짧게 묶인 읽기라 커밋 제목까지 읽는 Ref 와 따로 선다.
+	BranchTip(ctx context.Context, branch string) (string, error)
+	// TreeFacts 는 커밋 하나(전체 OID)의 최상위 항목과 물은 경로마다 그 자리에 항목이 있는가다(model.TreeFacts - 키 없음은 미확인).
+	// 서브 프로젝트 정의의 ack 기준(최상위 이름)과 낡음 판정이 이 하나로 읽는다. 실패는 *model.TreeError(사유 코드)다.
+	TreeFacts(ctx context.Context, commit string, paths []string) (model.TreeFacts, error)
+	// RenamedPaths 는 두 커밋(전체 OID) 사이의 옮김 쌍과 지움이다(옮김 제안의 재료). 관측 리더는 model.ErrNotObserved 를 낸다.
+	RenamedPaths(ctx context.Context, from, to string) (model.Renames, error)
 }
 
 // GitFactory 는 저장소 경로 하나를 읽는 리더를 만든다.

@@ -143,6 +143,10 @@ type deriveCache struct {
 	lists cells[listSnap] // 저장소 경로(Clean) → 워크트리 목록
 	refs  cells[refSnap]  // 저장소 경로 + ref → tip
 
+	// 나무 사실 · 옮김의 기억(tree_facts.go). 커밋 쌍 기억(pure)과 같은 ① 의 성질이지만 답 하나가 커서 바이트로도 묶는다.
+	trees   *immutableMemo[model.TreeFacts]
+	renames *immutableMemo[model.Renames]
+
 	// bg 는 뒤에서 도는 읽기의 수다. 시험이 그것이 끝나기를 기다릴 때만 쓴다.
 	bg sync.WaitGroup
 }
@@ -156,6 +160,8 @@ func newDeriveCache() *deriveCache {
 		wt:         cells[wtSnap]{},
 		lists:      cells[listSnap]{},
 		refs:       cells[refSnap]{},
+		trees:      newImmutableMemo[model.TreeFacts](treeMemoMaxEntries, treeMemoMaxBytes),
+		renames:    newImmutableMemo[model.Renames](renameMemoMaxEntries, renameMemoMaxBytes),
 	}
 }
 
@@ -201,6 +207,8 @@ func (c *deriveCache) evict(t time.Time) {
 	c.wt.evict(t)
 	c.lists.evict(t)
 	c.refs.evict(t)
+	c.trees.evictIdle(t)
+	c.renames.evictIdle(t)
 }
 
 func settled(done chan struct{}) bool {
@@ -646,9 +654,24 @@ func (r slotGit) FileAt(ctx context.Context, ref, path string) (out []byte, err 
 	return out, err
 }
 
-func (r slotGit) TopNames(ctx context.Context, rev string) (out []string, err error) {
-	if e := r.do(ctx, func() { out, err = r.g.TopNames(ctx, rev) }); e != nil {
-		return nil, e
+func (r slotGit) BranchTip(ctx context.Context, branch string) (out string, err error) {
+	if e := r.do(ctx, func() { out, err = r.g.BranchTip(ctx, branch) }); e != nil {
+		return "", e
+	}
+	return out, err
+}
+
+// TreeFacts 는 git 을 차례로 여럿(배치 확인 · 커밋 확인 · ls-tree 묶음) 띄우지만 자리는 한 번만 잡는다(Ancestry 와 같다).
+func (r slotGit) TreeFacts(ctx context.Context, commit string, paths []string) (out model.TreeFacts, err error) {
+	if e := r.do(ctx, func() { out, err = r.g.TreeFacts(ctx, commit, paths) }); e != nil {
+		return model.TreeFacts{}, e
+	}
+	return out, err
+}
+
+func (r slotGit) RenamedPaths(ctx context.Context, from, to string) (out model.Renames, err error) {
+	if e := r.do(ctx, func() { out, err = r.g.RenamedPaths(ctx, from, to) }); e != nil {
+		return model.Renames{}, e
 	}
 	return out, err
 }

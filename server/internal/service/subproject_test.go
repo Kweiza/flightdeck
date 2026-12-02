@@ -306,18 +306,18 @@ func TestReviseSubprojectsConcurrentWritesOneWins(t *testing.T) {
 	}
 }
 
-// hookGit 은 기준 읽기(Ref - 전역 잠금 밖) 직전에 before 를 부른다. 잠금 밖 읽기와 쓰기 트랜잭션 사이에 남의 커밋을 결정론적으로
+// hookGit 은 기준 읽기(BranchTip - 전역 잠금 밖) 직전에 before 를 부른다. 잠금 밖 읽기와 쓰기 트랜잭션 사이에 남의 커밋을 결정론적으로
 // 끼우는 자리다.
 type hookGit struct {
 	GitReader
 	before func()
 }
 
-func (g hookGit) Ref(c context.Context, ref string) (model.RefState, error) {
+func (g hookGit) BranchTip(c context.Context, branch string) (string, error) {
 	if g.before != nil {
 		g.before()
 	}
-	return g.GitReader.Ref(c, ref)
+	return g.GitReader.BranchTip(c, branch)
 }
 
 // 판정은 잠금 아래에서 다시 읽은 값으로 한다: 잠금 밖 읽기 뒤 · 쓰기 트랜잭션 앞에 커밋된 명부 교체 · 세션 쪽 명부 교체 · 세션
@@ -475,13 +475,19 @@ func TestSubprojectAckReadsTheBranchNotASameNamedTag(t *testing.T) {
 }
 
 // topNamesGit 은 진짜 저장소 위에서 최상위 이름만 *top 으로 바꿔 낸다 - 상한을 넘는 트리를 파일 시스템에 짓지 않고 ack 의 기준
-// 크기를 정한다.
+// 크기를 정한다. 같은 커밋에 다른 답을 내므로 출처를 마운트로 달지 않는다(메모가 기억하지 않는다).
 type topNamesGit struct {
 	GitReader
 	top *[]string
 }
 
-func (g topNamesGit) TopNames(context.Context, string) ([]string, error) { return *g.top, nil }
+func (g topNamesGit) TreeFacts(_ context.Context, commit string, _ []string) (model.TreeFacts, error) {
+	f := model.TreeFacts{Commit: commit, Top: []model.TreeName{}, Present: map[string]bool{}}
+	for _, n := range *g.top {
+		f.Top = append(f.Top, model.TreeName{Name: n})
+	}
+	return f, nil
+}
 
 // namesOfJSONSize 는 JSON 배열로 꼭 size 바이트가 되는 이름 목록이다(마지막 이름을 채워 맞춘다).
 func namesOfJSONSize(t *testing.T, size int) []string {
