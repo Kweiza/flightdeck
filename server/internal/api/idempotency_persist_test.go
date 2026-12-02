@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,61 +162,154 @@ func TestNonPersistedRouteIsNotReplayedAfterRestart(t *testing.T) {
 // 5xx 는 어느 층에도 저장되지 않는다 — 일시 장애를 영구 응답으로 굳히면 안 된다.
 func TestServerErrorIsNotPersisted(t *testing.T) {
 	e := newEnv(t, nil)
-	// 판단 대상 프로젝트를 아예 안 만든 채 저장 계층을 닫아 500 을 만든다.
+	// 멱등 조회는 「없음」을 내는 영속 계층으로 바꿔 요청이 핸들러까지 닿게 하고(닫힌 DB 의 조회 실패는 핸들러 앞 503 이다 -
+	// TestBrokenIdemLookupRefusesWithZeroWrites), 판단 대상 프로젝트를 아예 안 만든 채 저장 계층을 닫아 핸들러가 5xx 를 내게 한다.
+	mem := newMemBacking()
+	e.srv.idem.db = mem
 	if err := e.st.Close(); err != nil {
 		t.Fatalf("DB 닫기 실패: %v", err)
 	}
 	w := e.do(http.MethodPost, "/api/v1/judgments", map[string]any{
 		"project": testProject, "session_id": "s", "kind": "decision", "body": "본문",
 	}, withKey("cc-1:5xx"))
-	// ── 대조 전제: 정말 5xx 인가 ──
-	if w.Code < 500 {
-		t.Skipf("전제가 성립하지 않았다 — 닫힌 DB 가 %d 를 냈다(이 시험은 5xx 를 만들어야 한다)", w.Code)
+	// ── 대조 전제: 정말 핸들러가 낸 5xx 인가 ──
+	if w.Code < 500 || errorOf(t, w)["code"] == CodeIdempotencyUnavailable {
+		t.Fatalf("전제가 성립하지 않았다 — 핸들러의 5xx 여야 한다: %d %s", w.Code, w.Body.String())
 	}
-	// 저장 계층이 닫혔으니 조회도 실패한다. 여기서 볼 것은 "저장이 시도되지 않았다"이므로
-	// 경고 로그가 아니라 **기록 저장 실패 로그가 없다**로 본다.
-	for _, r := range e.logs.records(t) {
-		if msg, _ := r["msg"].(string); strings.Contains(msg, "멱등 기록 저장 실패") {
-			t.Fatalf("5xx 를 저장하려 했다: %v", r)
+	if n := mem.size(); n != 0 {
+		t.Fatalf("5xx 를 영속 표에 %d 건 저장했다", n)
+	}
+	e.srv.idem.mu.Lock()
+	defer e.srv.idem.mu.Unlock()
+	for k := range e.srv.idem.entries {
+		if strings.HasSuffix(k, "cc-1:5xx") {
+			t.Fatalf("5xx 를 메모리 표에 남겼다(%q)", k)
 		}
 	}
 }
 
-// 영속 계층이 고장 나도 요청은 죽지 않는다. 다만 **삼키지도 않는다.**
-type failingBacking struct{}
-
-func (failingBacking) GetIdemRecord(context.Context, string) (store.IdemRecord, error) {
-	return store.IdemRecord{}, errors.New("저장소가 고장났다")
-}
-func (failingBacking) PutIdemRecord(context.Context, store.IdemRecord, time.Duration, int) error {
-	return errors.New("저장소가 고장났다")
-}
-func (failingBacking) SubprojectIdemTaken(context.Context, string) (bool, error) {
-	return false, errors.New("저장소가 고장났다")
+// memBacking 은 메모리 위의 영속 계층이다: 조회는 남은 기록 아니면 「없음」, 저장은 그대로 남긴다. onGet 은 조회 결과를 정한
+// **뒤** 부른다 - 「조회와 키 잡기 사이」에 남의 커밋을 결정론적으로 끼우는 자리다.
+type memBacking struct {
+	mu    sync.Mutex
+	recs  map[string]store.IdemRecord
+	onGet func(key string)
 }
 
-func TestBrokenBackingDoesNotFailTheRequestButIsLogged(t *testing.T) {
+func newMemBacking() *memBacking { return &memBacking{recs: map[string]store.IdemRecord{}} }
+
+func (b *memBacking) GetIdemRecord(_ context.Context, key string) (store.IdemRecord, error) {
+	b.mu.Lock()
+	r, ok := b.recs[key]
+	hook := b.onGet
+	b.mu.Unlock()
+	if hook != nil {
+		hook(key)
+	}
+	if !ok {
+		return store.IdemRecord{}, store.ErrNotFound
+	}
+	return r, nil
+}
+
+func (b *memBacking) PutIdemRecord(_ context.Context, r store.IdemRecord, _ time.Duration, _ int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.recs[r.Key] = r
+	return nil
+}
+
+func (b *memBacking) SubprojectIdemTaken(context.Context, string) (bool, error) { return false, nil }
+
+func (b *memBacking) size() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.recs)
+}
+
+// faultyBacking 은 진짜 영속 계층(inner) 앞에서 조회 · 저장을 골라 고장 낸다. 고장 내지 않은 갈래는 inner 로 간다.
+type faultyBacking struct {
+	inner           idemBacking
+	get, put, taken error
+}
+
+func (f faultyBacking) GetIdemRecord(ctx context.Context, key string) (store.IdemRecord, error) {
+	if f.get != nil {
+		return store.IdemRecord{}, f.get
+	}
+	return f.inner.GetIdemRecord(ctx, key)
+}
+func (f faultyBacking) PutIdemRecord(ctx context.Context, r store.IdemRecord, ttl time.Duration, max int) error {
+	if f.put != nil {
+		return f.put
+	}
+	return f.inner.PutIdemRecord(ctx, r, ttl, max)
+}
+func (f faultyBacking) SubprojectIdemTaken(ctx context.Context, keyDigest string) (bool, error) {
+	if f.taken != nil {
+		return false, f.taken
+	}
+	return f.inner.SubprojectIdemTaken(ctx, keyDigest)
+}
+
+var errBrokenBacking = errors.New("저장소가 고장났다")
+
+// warnedWithError 는 msg 를 품은 WARN 줄 가운데 원인(error 칸)을 실은 것의 수다.
+func (e *env) warnedWithError(msg string) int {
+	e.t.Helper()
+	n := 0
+	for _, r := range e.logs.records(e.t) {
+		if m, _ := r["msg"].(string); strings.Contains(m, msg) && r["level"] == "WARN" {
+			if _, ok := r["error"]; !ok {
+				e.t.Errorf("경고에 원인 전문이 없다: %v", r)
+			}
+			n++
+		}
+	}
+	return n
+}
+
+// 공통 원장 조회가 실패하면 「기록 없음」이 아니다 - 쓰기 0 의 503 idempotency_unavailable 이다. 없음으로 접으면 재기동 뒤 같은 키의
+// 재시도가 판단을 두 번 남긴다. 거절은 어디에도 안 남아 같은 키가 고친 뒤 그대로 선다. 조회 실패는 원인과 함께 로그에 남는다.
+func TestBrokenIdemLookupRefusesWithZeroWrites(t *testing.T) {
 	e := newEnv(t, nil)
-	e.srv.idem.db = failingBacking{}
+	sess := e.openSession("cc-1")
+	real := e.srv.idem.db
+	e.srv.idem.db = faultyBacking{inner: real, get: errBrokenBacking}
+	note := map[string]any{"project": testProject, "session_id": sess, "kind": "decision", "body": "본문"}
+
+	w := e.do(http.MethodPost, "/api/v1/judgments", note, withKey("cc-1:broken"))
+	if w.Code != http.StatusServiceUnavailable || errorOf(t, w)["code"] != CodeIdempotencyUnavailable {
+		t.Fatalf("공통 원장 조회 실패가 %d 다 - 503 %s 여야 한다: %s", w.Code, CodeIdempotencyUnavailable, w.Body.String())
+	}
+	if got := e.judgmentCount(model.JudgmentDecision); got != 0 {
+		t.Fatalf("조회 실패로 거절했는데 판단이 %d 건 들어갔다", got)
+	}
+	if e.warnedWithError("멱등 키 조회 실패") == 0 {
+		t.Error("조회가 고장났는데 아무 줄도 안 남았다")
+	}
+
+	e.srv.idem.db = real
+	if w := e.do(http.MethodPost, "/api/v1/judgments", note, withKey("cc-1:broken")); w.Code != http.StatusCreated ||
+		w.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("고친 뒤 같은 키가 %d replayed=%q - 새로 처리돼야 한다(거절은 안 남는다): %s", w.Code,
+			w.Header().Get("Idempotency-Replayed"), w.Body.String())
+	}
+}
+
+// 저장(Put)의 실패는 요청을 죽이지 않는다 - 업무는 이미 커밋됐고 응답도 나갔다. 다만 삼키지도 않는다.
+func TestBrokenIdemSaveDoesNotFailTheRequestButIsLogged(t *testing.T) {
+	e := newEnv(t, nil)
+	e.srv.idem.db = faultyBacking{inner: e.srv.idem.db, put: errBrokenBacking}
 	sess := e.openSession("cc-1")
 
 	w := e.do(http.MethodPost, "/api/v1/judgments", map[string]any{
 		"project": testProject, "session_id": sess, "kind": "decision", "body": "본문",
-	}, withKey("cc-1:broken"))
+	}, withKey("cc-1:broken-put"))
 	if w.Code != http.StatusCreated {
-		t.Fatalf("영속 계층 고장이 요청을 죽였다: %d %s", w.Code, w.Body.String())
+		t.Fatalf("멱등 기록 저장 고장이 요청을 죽였다: %d %s", w.Code, w.Body.String())
 	}
-	warned := 0
-	for _, r := range e.logs.records(t) {
-		msg, _ := r["msg"].(string)
-		if strings.Contains(msg, "멱등 기록") && r["level"] == "WARN" {
-			warned++
-			if _, ok := r["error"]; !ok {
-				t.Errorf("경고에 원인 전문이 없다: %v", r)
-			}
-		}
-	}
-	if warned == 0 {
+	if e.warnedWithError("멱등 기록 저장 실패") == 0 {
 		t.Error("영속 계층이 고장났는데 아무 줄도 안 남았다 — 보장이 꺼진 사실이 어디에도 없다")
 	}
 }

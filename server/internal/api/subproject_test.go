@@ -1,14 +1,23 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
@@ -182,6 +191,119 @@ func TestSubprojectIdemKeySharesOneNamespace(t *testing.T) {
 	}
 }
 
+// 키 이름 공간의 조회는 닫힌 쪽으로 실패한다: 개정 원장 조회가 실패하면 다른 라우트(영속 · 메모리 전용)가, 공통 영속 원장 조회가
+// 실패하면 서브 프로젝트 쓰기가 503 idempotency_unavailable 이고 원장 변화 0 이다 - 「키 없음」으로 접으면 다른 라우트에 이미 쓰인
+// 키로 두 번째 쓰기가 선다. 고친 뒤 같은 키는 그대로 선다(거절은 어디에도 안 남고 잡은 메모리 자리도 놓았다).
+func TestIdemNamespaceLookupFailsClosed(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	dev := bearer(e.device("m-sp", e.bootstrapOn("admin").AccountID))
+	sess := e.openSessionWith("cc-1", nil, dev)
+	path := "/api/v1/projects/" + testProject + "/subprojects"
+	sub := map[string]any{"op": "set", "name": "board", "paths": []string{"board"}, "reason": "나눈다", "session_id": sess}
+	note := map[string]any{"project": testProject, "session_id": sess, "kind": "decision", "body": "본문"}
+	open := map[string]any{"project": testProject, "project_path": e.repo, "machine_id": "m1", "hostname": "host1",
+		"worktree": e.repo, "cc_session_id": "cc-2", "label": "둘째"}
+	counts := func() [3]int {
+		var c [3]int
+		if err := e.st.DB().QueryRow(`SELECT (SELECT count(*) FROM judgment), (SELECT count(*) FROM session),
+			(SELECT count(*) FROM project_subproject_revision)`).Scan(&c[0], &c[1], &c[2]); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	unavailable := func(what string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != http.StatusServiceUnavailable || errorOf(t, w)["code"] != CodeIdempotencyUnavailable {
+			t.Fatalf("%s: %d %s - 503 %s 여야 한다", what, w.Code, w.Body.String(), CodeIdempotencyUnavailable)
+		}
+	}
+	real := e.srv.idem.db
+	before := counts()
+
+	// ① 개정 원장을 못 읽는다 → 판단(영속) · 세션 열기(메모리 전용) 거절.
+	e.srv.idem.db = faultyBacking{inner: real, taken: errBrokenBacking}
+	unavailable("개정 원장 조회 실패 뒤 판단 쓰기", e.do(http.MethodPost, "/api/v1/judgments", note, withKey("cc-1:fc-note"), dev))
+	unavailable("개정 원장 조회 실패 뒤 세션 열기", e.do(http.MethodPost, "/api/v1/sessions", open, withKey("cc-1:fc-open"), dev))
+	// ② 공통 영속 원장을 못 읽는다 → 서브 프로젝트 쓰기 거절.
+	e.srv.idem.db = faultyBacking{inner: real, get: errBrokenBacking}
+	unavailable("공통 원장 조회 실패 뒤 서브 프로젝트 쓰기", e.do(http.MethodPost, path, sub, withKey("cc-1:fc-sub"), dev))
+	if now := counts(); now != before {
+		t.Fatalf("조회 실패로 거절했는데 원장이 바뀌었다(판단 · 세션 · 개정) %v → %v", before, now)
+	}
+
+	// 대조: 고친 뒤 같은 키는 그대로 선다 - 위 503 이 라우트 고장이 아니고, 거절이 키를 붙들지 않았다.
+	e.srv.idem.db = real
+	if w := e.do(http.MethodPost, "/api/v1/judgments", note, withKey("cc-1:fc-note"), dev); w.Code != http.StatusCreated {
+		t.Fatalf("고친 뒤 판단 쓰기 %d: %s", w.Code, w.Body.String())
+	}
+	if w := e.do(http.MethodPost, "/api/v1/sessions", open, withKey("cc-1:fc-open"), dev); w.Code != http.StatusOK && w.Code != http.StatusCreated {
+		t.Fatalf("고친 뒤 세션 열기 %d: %s", w.Code, w.Body.String())
+	}
+	if w := e.do(http.MethodPost, path, sub, withKey("cc-1:fc-sub"), dev); w.Code != http.StatusOK {
+		t.Fatalf("고친 뒤 서브 프로젝트 쓰기 %d: %s", w.Code, w.Body.String())
+	}
+	if now := counts(); now != [3]int{before[0] + 1, before[1] + 1, before[2] + 1} {
+		t.Fatalf("고친 뒤 원장 %v - %v 에서 하나씩 늘어야 한다", now, before)
+	}
+}
+
+// 개정 라우트도 메모리 키를 **잡은 뒤** 공통 영속 원장을 본다 - 다른 라우트가 키를 잡은 뒤 개정 원장을 보는 순서와 같다.
+//
+// 결정론적 순서: 판단 K 가 메모리 자리를 쥔 채 진행 중일 때 개정 K 가 오면 메모리 자리에서 409 다. 영속 원장을 먼저 보면, 그 조회와
+// 키 잡기 사이에 판단 K 가 커밋되고 메모리에서 밀려날 때(끼움 onGet 이 그 틈을 만든다) 영속 표에 판단 K 가 있는데도 개정 K 가 선다.
+// 이어 판단 K 커밋 → 메모리에서 K 밀어내기 → 개정 K 는 영속 원장으로 409 이고, 잡았던 메모리 자리를 놓는다.
+func TestRevisionRouteClaimsTheKeyBeforeTheCommonLedger(t *testing.T) {
+	s := newIdemStore(time.Hour, 16, time.Now)
+	s.log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	b := newMemBacking()
+	s.db = b
+	ctx := context.Background()
+	const key = `d "acct" "m1" K`
+	inMemory := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_, ok := s.entries[key]
+		return ok
+	}
+	commitAndEvict := func(e *idemEntry) {
+		s.finish(ctx, key, e, replayAsIs, http.StatusCreated, "application/json; charset=utf-8", []byte(`{"id":"j1"}`), true)
+		s.mu.Lock()
+		delete(s.entries, key) // 다른 요청들이 표를 채워 밀어낸 꼴이다
+		s.mu.Unlock()
+	}
+
+	note, replay, m, err := s.begin(ctx, key, "fp-note", idemRoute{persist: true})
+	if note == nil || replay || m != nil || err != nil {
+		t.Fatalf("전제가 깨졌다 - 판단 K 가 키를 못 잡았다: %v %v %+v %v", note, replay, m, err)
+	}
+	fired := false
+	b.onGet = func(string) {
+		if !fired {
+			fired = true
+			commitAndEvict(note)
+		}
+	}
+	e, replay, m, err := s.begin(ctx, key, "fp-sub", idemRoute{revision: true})
+	if e != nil || replay || err != nil || m == nil || !m.Conflict {
+		t.Fatalf("진행 중인 판단 K 옆의 개정 K: entry=%v replay=%v 판정=%+v err=%v (끼움 %v) - 메모리 자리에서 409 여야 한다",
+			e != nil, replay, m, err, fired)
+	}
+	b.onGet = nil
+	if !fired {
+		commitAndEvict(note)
+	}
+	if b.size() != 1 || inMemory() {
+		t.Fatalf("전제가 깨졌다 - 판단 K 가 영속 표에 %d 건 · 메모리에 %v(1 · 거짓이어야 한다)", b.size(), inMemory())
+	}
+	e, replay, m, err = s.begin(ctx, key, "fp-sub", idemRoute{revision: true})
+	if e != nil || replay || err != nil || m == nil || !m.Conflict {
+		t.Fatalf("커밋 · 밀어내기 뒤 개정 K: entry=%v replay=%v 판정=%+v err=%v - 영속 원장으로 409 여야 한다", e != nil, replay, m, err)
+	}
+	if inMemory() {
+		t.Fatal("충돌인데 개정 K 가 잡았던 메모리 자리를 안 놓았다 - 같은 키의 다음 요청이 그 자리를 기다리다 선다")
+	}
+}
+
 // 거절(400 꼴 · 404 없는 프로젝트 · 409 상태)은 어디에도 저장되지 않는다: 같은 키로 고친 요청을 다시 보내면 재생이 아니라 처음부터
 // 다시 판정해 새 개정을 남긴다. 거절 사이 원장(개정 · 정의 · 멱등 표)과 메모리 멱등 표는 그대로다.
 func TestSubprojectRefusalIsRejudgedUnderTheSameKey(t *testing.T) {
@@ -290,11 +412,109 @@ func TestSubprojectHistoryStaysUnderTheResponseCap(t *testing.T) {
 		t.Fatalf("base_top 이력 %d 바이트 · %d 줄 · 더 %v · 사슬 %q - 바이트 상한에서 잘리고 더 있다고 말해야 한다", n,
 			len(withTop.History), withTop.HistoryMore, withTop.HistoryOpen)
 	}
-	if h := withTop.History[0]; h.Rev != store.SubprojectHistoryMax || len(h.BaseTop) != len(top) {
-		t.Fatalf("base_top 이력의 첫 줄 개정 %d · 이름 %d 개", h.Rev, len(h.BaseTop))
+	if h := withTop.History[0]; h.Rev != store.SubprojectHistoryMax || h.BaseTop == nil || len(*h.BaseTop) != len(top) {
+		t.Fatalf("base_top 이력의 첫 줄 개정 %d · 이름 %v", h.Rev, h.BaseTop != nil)
 	}
 	// 줄 수 상한에서 잘린 읽기는 맨 아래(개정 1)를 안 잰다 - 「끝까지 읽음」으로 넘기면 닫힌 사슬이 열렸다고 나온다.
 	if cut, _ := read("&limit=5"); len(cut.History) != 5 || !cut.HistoryMore || cut.HistoryOpen != "" {
 		t.Fatalf("limit=5 이력 %d 줄 · 더 %v · 사슬 %q", len(cut.History), cut.HistoryMore, cut.HistoryOpen)
+	}
+}
+
+// gitPlumb 는 dir 에서 git 을 돌려 표준 출력을 낸다(stdin 은 in). 전역 · 시스템 설정을 안 읽는다.
+func gitPlumb(t *testing.T, dir, in string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(in)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %q: %v", args, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// ack 의 기준 최상위 이름에 UTF-8 이 아닌 바이트가 있어도 첫 응답과 같은 키의 재생은 바이트까지 같다 - 이름은 읽는 자리(TopNames)에서
+// U+FFFD 로 정규화돼 저장 · 응답 · 재생이 같은 문자열을 쓴다. 정규화가 빠지면 첫 응답은 그 자리를 이스케이프(\ufffd)로 내고 재생은
+// 저장에서 풀린 U+FFFD 를 날 바이트로 내 갈린다. 파일 시스템이 그런 이름을 거부할 수 있어 트리는 git 배관으로 짓는다.
+func TestSubprojectAckReplayIsByteIdenticalForNonUTF8TopNames(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	dev := bearer(e.device("m-sp", e.bootstrapOn("admin").AccountID))
+	e.openSessionWith("cc-1", nil, dev) // 프로젝트를 등록한다
+	repo := filepath.Join(t.TempDir(), "raw")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitPlumb(t, repo, "", "init", "-q")
+	blob := gitPlumb(t, repo, "x\n", "hash-object", "-w", "--stdin")
+	tree := gitPlumb(t, repo, "100644 blob "+blob+"\ta\xffb\x00"+"100644 blob "+blob+"\tok\x00", "mktree", "-z")
+	gitPlumb(t, repo, "", "update-ref", "refs/heads/main", gitPlumb(t, repo, "", "commit-tree", tree, "-m", "raw"))
+	if raw := gitPlumb(t, repo, "", "ls-tree", "-z", "--name-only", "refs/heads/main"); !strings.Contains(raw, "a\xffb") {
+		t.Fatalf("전제가 깨졌다 - 트리에 UTF-8 이 아닌 이름이 없다: %q", raw)
+	}
+	e.rawExec(fmt.Sprintf(`UPDATE project SET path = '%s', default_branch = 'main' WHERE id = '%s'`, repo, testProject))
+
+	path := "/api/v1/projects/" + testProject + "/subprojects"
+	ack := map[string]any{"op": "ack", "reason": "이대로 둔다"}
+	first := e.do(http.MethodPost, path, ack, withKey("cc-1:ack-raw"), dev)
+	if first.Code != http.StatusOK || first.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("첫 ack %d replayed=%q: %s", first.Code, first.Header().Get("Idempotency-Replayed"), first.Body.String())
+	}
+	firstBody := append([]byte(nil), first.Body.Bytes()...)
+	if got := subprojectResultOf(t, first.Body); !slices.Equal(got.Base.Top, []string{"a\uFFFDb", "ok"}) {
+		t.Fatalf("ack 기준 최상위 이름 %q - UTF-8 이 아닌 바이트는 U+FFFD 여야 한다", got.Base.Top)
+	}
+	if !utf8.Valid(firstBody) || bytes.Contains(firstBody, []byte(`\ufffd`)) {
+		t.Fatalf("첫 응답이 이름을 이스케이프로 냈다(정규화 전 바이트가 응답에 닿았다): %s", firstBody)
+	}
+	again := e.do(http.MethodPost, path, ack, withKey("cc-1:ack-raw"), dev)
+	if again.Code != http.StatusOK || again.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("같은 키 재전송 %d replayed=%q: %s", again.Code, again.Header().Get("Idempotency-Replayed"), again.Body.String())
+	}
+	if !bytes.Equal(again.Body.Bytes(), firstBody) {
+		t.Fatalf("재생 본문이 첫 응답과 바이트가 다르다:\n처음 %q\n재생 %q", firstBody, again.Body.Bytes())
+	}
+}
+
+// base_top 을 물은 이력에서 빈 트리의 ack 는 `"base_top":[]` 로 칸이 있다(「이름 없음」과 「안 실음」을 가른다). 안 물었으면 칸이 없고,
+// set 줄은 물어도 칸이 없다(기준 이름을 안 남긴다).
+func TestSubprojectHistoryBaseTopOfAnEmptyTreeIsAnEmptyArray(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	acct := e.bootstrapOn("admin").AccountID
+	dev := bearer(e.device("m-sp", acct))
+	e.openSessionWith("cc-1", nil, dev) // 프로젝트를 등록한다
+	if err := e.st.Tx(context.Background(), func(x *store.Tx) error {
+		if err := x.ReviseSubproject(testProject, model.SubprojectRevision{Rev: 1, At: time.Now(), Op: model.SubprojectAck,
+			Reason: "빈 저장소", Author: acct, Machine: "m-sp", Via: "cli", BaseSHA: "abc", BaseTop: []string{}}, nil); err != nil {
+			return err
+		}
+		return x.ReviseSubproject(testProject, model.SubprojectRevision{Rev: 2, At: time.Now(), Op: model.SubprojectSet, Name: "board",
+			Reason: "나눈다", Author: acct, Machine: "m-sp", Via: "cli", BaseSHA: "abc"}, []string{"board"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows := func(q string) (string, []map[string]json.RawMessage) {
+		t.Helper()
+		w := e.do(http.MethodGet, "/api/v1/projects/"+testProject+"/subprojects?history=1"+q, nil, dev)
+		var page struct {
+			History []map[string]json.RawMessage `json:"history"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.History) != 2 {
+			t.Fatalf("이력 읽기%s %d: %s", q, w.Code, w.Body.String())
+		}
+		return w.Body.String(), page.History
+	}
+
+	_, asked := rows("&base_top=1")
+	if top, ok := asked[1]["base_top"]; !ok || string(top) != "[]" {
+		t.Fatalf("base_top 을 물은 이력의 빈 트리 ack 줄 base_top=%s (칸 %v) - `[]` 여야 한다", top, ok)
+	}
+	if _, ok := asked[0]["base_top"]; ok {
+		t.Fatalf("set 줄에 base_top 칸이 실렸다: %s", asked[0]["base_top"])
+	}
+	if body, _ := rows(""); strings.Contains(body, "base_top") {
+		t.Fatalf("base_top 을 안 물은 이력에 그 칸이 있다: %s", body)
 	}
 }

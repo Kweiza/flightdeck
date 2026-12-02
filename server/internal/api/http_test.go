@@ -178,6 +178,9 @@ func TestWriteWithoutIdempotencyKeyIsRejected(t *testing.T) {
 // 오류 응답에 내부 좌표가 새면 안 된다 — 원인 전문은 **로그로만** 간다.
 func TestInternalErrorDoesNotLeakInternalNames(t *testing.T) {
 	e := newEnv(t, nil)
+	// 멱등 원장은 조회가 되는 메모리 원장으로 둔다 - 닫힌 DB 의 멱등 조회는 핸들러 앞에서 503 idempotency_unavailable 로 닫혀
+	// (TestBrokenIdemLookupRefusesWithZeroWrites) 이 시험이 재는 핸들러의 500 에 닿지 못한다.
+	e.srv.idem.db = newMemBacking()
 	if err := e.st.Close(); err != nil {
 		t.Fatalf("DB 닫기 실패: %v", err)
 	}

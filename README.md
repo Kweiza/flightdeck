@@ -1550,13 +1550,17 @@ fd project sub ack --reason "saw the new top-level folder, keep it as is"
 - Changes come from a device token with an account (`fd login`) or the screen. Called inside a session, the change is that
   session's (meaning the device attributed it to its own session). If session environment is present but the server cannot
   find that session, nothing is written (not even the queued outbox). If the server cannot be reached before the request
-  goes out, it is refused. If the request went out and the response was lost, it prints "result unknown — check with
-  `fd project sub ls --history`, then retry" (in Korean) - the change may already be in (other write commands that need the
-  server take the same branch and say to check with `fd status`). Sending again with the same idempotency key returns the
+  goes out, it is refused. If the request went out and the response was lost (the connection dropped with no response, or a
+  gateway 502 · 503 · 504 whose body is not an fd error), it prints only "result unknown — check with
+  `fd project sub ls --history --project <project>`, then retry" (in Korean), without "could not change" - the change may
+  already be in (other write commands that need the server take the same branch and say to check with `fd status`). A
+  refusal whose status arrived (4xx, or a 503 carrying an fd error body) is a definite refusal even if the body was cut. Sending again with the same idempotency key returns the
   first successful response as it was, and reusing that key for any other write is a 409, whichever came first.
 - `--history` lists revisions newest first. `--limit N` sets the number of rows (default and cap 200), and when the response
   reaches a byte cap it stops there and adds "there are older revisions". The top-level names an ack saw are large, so they
-  are left out by default and included only when the API is given `base_top=1`.
+  are left out by default (the server does not even read that column) and included only when the API is given `base_top=1`
+  (an empty tree is `[]`). If that list is over 1 MiB as JSON the ack is not recorded (409 `subproject_base_too_large`, the
+  reason gives the size). Name bytes that are not UTF-8 are stored as U+FFFD.
 - The revision history is append-only (triggers block UPDATE, DELETE and TRUNCATE, and the app role has no TRUNCATE). In a
   deployment where the app login owns the tables (roles not split), DDL that disables or drops the triggers cannot be
   blocked - the same limit as the baseline's judgments and events.

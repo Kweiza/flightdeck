@@ -28,16 +28,18 @@ type SubprojectSnapshot struct {
 	Defs    []model.Subproject
 	Root    string                  // 프로젝트가 속한 워크스페이스의 루트(없으면 빈 글 - WorkspaceRoster)
 	Members []model.WorkspaceMember // 그 루트의 명부
-	// History 는 개정을 rev 내림차순으로 최근 것부터 HistoryLimit 개까지다(요청했을 때만).
+	// History 는 개정을 rev 내림차순으로 최근 것부터 HistoryLimit 개까지다(요청했을 때만). ack 의 BaseTop 은 baseTop 을 물었을
+	// 때만 찬다(아니면 nil).
 	History     []model.SubprojectRevision
 	HistoryMore bool // 그보다 오래된 개정이 더 있다
 }
 
 // SubprojectSnapshot 은 프로젝트 project 의 정의 · 개정 머리 · 명부 · (historyLimit > 0 이면) 최근 개정을 한 읽기 트랜잭션에서 읽는다.
-// 프로젝트가 없으면 NFProject 다. 쓰지 않는다.
+// baseTop 이 거짓이면 개정의 base_top 칸을 SELECT 하지 않는다 - ack 하나가 이름 수천 개(쓰기 상한 1 MiB)일 수 있어, 안 물은 읽기가
+// 그 바이트를 원장에서 끌어오지 않는다. 프로젝트가 없으면 NFProject 다. 쓰지 않는다.
 //
 // ★ 한 스냅숏이라 정의와 머리가 어긋나지 않는다 - 정의를 읽은 뒤 커밋된 쓰기는 머리에도 안 보인다(snapshotGap 시험).
-func (s *Store) SubprojectSnapshot(ctx context.Context, project string, historyLimit int) (SubprojectSnapshot, error) {
+func (s *Store) SubprojectSnapshot(ctx context.Context, project string, historyLimit int, baseTop bool) (SubprojectSnapshot, error) {
 	var out SubprojectSnapshot
 	err := s.readTx(ctx, func(tx *txConn) error {
 		var err error
@@ -62,7 +64,7 @@ func (s *Store) SubprojectSnapshot(ctx context.Context, project string, historyL
 		if historyLimit > SubprojectHistoryMax {
 			historyLimit = SubprojectHistoryMax
 		}
-		revs, err := subprojectRevisions(ctx, tx, `r.project = ? ORDER BY r.rev DESC LIMIT ?`, project, historyLimit+1)
+		revs, err := subprojectRevisions(ctx, tx, baseTop, `r.project = ? ORDER BY r.rev DESC LIMIT ?`, project, historyLimit+1)
 		if err != nil {
 			return err
 		}
@@ -98,7 +100,7 @@ func (t *Tx) SubprojectRevisionByIdem(key string) (project string, rev model.Sub
 		}
 		return "", model.SubprojectRevision{}, false, fmt.Errorf("서브 프로젝트 개정의 멱등 키 조회 실패: %w", err)
 	}
-	revs, err := subprojectRevisions(t.ctx, t.tx, `r.idem_key = ?`, key)
+	revs, err := subprojectRevisions(t.ctx, t.tx, true, `r.idem_key = ?`, key) // 재생은 처음 응답의 base.top 을 다시 낸다
 	if err != nil || len(revs) != 1 {
 		return "", model.SubprojectRevision{}, false, errors.Join(err, fmt.Errorf("멱등 키의 개정이 %d 건이다(1 이어야 한다)", len(revs)))
 	}
@@ -244,12 +246,17 @@ func subprojectHead(ctx context.Context, q Reader, project string) (int64, error
 	return rev, nil
 }
 
-// subprojectRevisions 는 개정 행을 where(별칭 r) 조건으로 읽는다. 작성자 login 은 account 에서 붙인다(없으면 빈 글).
-func subprojectRevisions(ctx context.Context, q Reader, where string, args ...any) ([]model.SubprojectRevision, error) {
+// subprojectRevisions 는 개정 행을 where(별칭 r) 조건으로 읽는다. 작성자 login 은 account 에서 붙인다(없으면 빈 글). baseTop 이
+// 거짓이면 base_top 칸 대신 NULL 을 SELECT 한다(BaseTop 은 nil).
+func subprojectRevisions(ctx context.Context, q Reader, baseTop bool, where string, args ...any) ([]model.SubprojectRevision, error) {
+	topCol := "NULL"
+	if baseTop {
+		topCol = "r.base_top"
+	}
 	var out []model.SubprojectRevision
 	err := eachRow(ctx, q, `
 		SELECT r.rev, r.at, r.op, COALESCE(r.name, ''), r.paths_before, r.reason, r.author, COALESCE(a.login, ''),
-		  COALESCE(r.machine, ''), COALESCE(r.session_id, ''), r.via, COALESCE(r.base_sha, ''), r.base_top,
+		  COALESCE(r.machine, ''), COALESCE(r.session_id, ''), r.via, COALESCE(r.base_sha, ''), `+topCol+`,
 		  COALESCE(r.idem_key, ''), COALESCE(r.idem_fp, '')
 		FROM project_subproject_revision r LEFT JOIN account a ON a.id = r.author
 		WHERE `+where, args, "서브 프로젝트 개정", func(rs *rowSet) error {

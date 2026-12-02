@@ -23,6 +23,7 @@ func TestDegradedIsErrorSeparatesDoneFromNotDone(t *testing.T) {
 		{DegradedOutbox, false},
 		{DegradedDrop, false},
 		{DegradedRefuse, true},
+		{DegradedUnknown, true},             // 됐는지 모른다 - 성공으로 접지 않는다
 		{DegradedMode("무엇인지 모르는 처방"), true}, // ★ 모르는 것은 성공으로 접지 않는다
 		{DegradedMode(""), true},
 	} {
@@ -38,7 +39,7 @@ func TestDegradedUsableIsOnlyCache(t *testing.T) {
 	if !DegradedUsable(DegradedCache) {
 		t.Error("cache 가 쓸 수 없는 값으로 판정됐다 — 캐시된 보드는 낡았지만 쓸 수 있는 값이다")
 	}
-	for _, m := range []DegradedMode{DegradedOutbox, DegradedDrop, DegradedRefuse, "새 처방"} {
+	for _, m := range []DegradedMode{DegradedOutbox, DegradedDrop, DegradedRefuse, DegradedUnknown, "새 처방"} {
 		if DegradedUsable(m) {
 			t.Errorf("%q 가 값을 써도 되는 것으로 판정됐다", m)
 		}
@@ -66,6 +67,13 @@ func TestRenderDegradedSaysWhatItDidAndWhy(t *testing.T) {
 	bare := RenderDegraded(&Degraded{What: "pick", Mode: DegradedRefuse, Reason: "배타는 서버만 보장한다"})
 	if !strings.Contains(bare, "하지 않았다") || !strings.Contains(bare, "배타는 서버만 보장한다") {
 		t.Errorf("배너 없는 열화 응답이 반쪽이다:\n%s", bare)
+	}
+
+	// 결과 모름은 「미도달 — 하지 않았다」 머리 · 배너 없이 결과 모름 줄 하나다(요청은 나갔고 이미 반영됐을 수 있다).
+	why := "결과 모름 — `fd status` 로 확인 뒤 다시"
+	lost := &Degraded{What: "pick", Mode: DegradedUnknown, Reason: why, Banner: "⚠ 조정 서버 미도달(x)"}
+	if got := RenderDegraded(lost); got != OutcomeUnknownLine("pick", why) || got != "pick · "+why || lost.Error() != got {
+		t.Errorf("결과 모름 렌더 %q · 오류 %q - 결과 모름 줄 하나여야 한다", got, lost.Error())
 	}
 
 	// 모르는 처방을 조용히 그럴듯한 말로 덮지 않는다.

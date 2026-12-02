@@ -34,11 +34,17 @@ const (
 
 // 서브 프로젝트 쓰기의 상태 거절 코드(409) 가운데 judge 밖의 것이다. 판정 코드는 judge.Subproject* 다.
 const (
-	CodeSubprojectRevMismatch = "subproject_rev_mismatch" // expected_rev 가 지금 머리와 다르다(current 를 싣는다)
-	CodeSubprojectBaseMoved   = "subproject_base_moved"   // 기준을 읽은 뒤 프로젝트 경로 · 기본 브랜치가 바뀌었다
-	CodeSubprojectBaseUnknown = "subproject_base_unknown" // ack 인데 기본 브랜치 머리 · 최상위 이름을 못 읽었다
-	CodeIdempotencyConflict   = "idempotency_conflict"    // 같은 멱등 키가 다른 요청의 개정에 쓰였다
+	CodeSubprojectRevMismatch  = "subproject_rev_mismatch"   // expected_rev 가 지금 머리와 다르다(current 를 싣는다)
+	CodeSubprojectBaseMoved    = "subproject_base_moved"     // 기준을 읽은 뒤 프로젝트 경로 · 기본 브랜치가 바뀌었다
+	CodeSubprojectBaseUnknown  = "subproject_base_unknown"   // ack 인데 기본 브랜치 머리 · 최상위 이름을 못 읽었다
+	CodeSubprojectBaseTooLarge = "subproject_base_too_large" // ack 의 최상위 이름이 JSON 으로 SubprojectBaseTopMaxBytes 를 넘는다
+	CodeIdempotencyConflict    = "idempotency_conflict"      // 같은 멱등 키가 다른 요청의 개정에 쓰였다
 )
+
+// SubprojectBaseTopMaxBytes 는 ack 기준 최상위 이름(base_top)의 JSON 바이트 상한이다. 넘으면 쓰기 0 으로 거절한다
+// (CodeSubprojectBaseTooLarge). 그래서 개정 행 하나가 이력의 바이트 상한(SubprojectHistoryMaxBytes)을 혼자 넘지 못한다 - 상한은
+// 첫 줄을 늘 싣기 때문이다. 이름 수 상한(gitreader 의 4096 개)만으로는 이름 길이 · JSON 이스케이프가 묶이지 않는다.
+const SubprojectBaseTopMaxBytes = 1 << 20
 
 // SubprojectBadRequestError 는 꼴 거절(400)이다. 아무것도 쓰기 전이다.
 type SubprojectBadRequestError struct{ Code, Reason, Guidance string }
@@ -189,6 +195,9 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 				Reason:   fmt.Sprintf("프로젝트 %s 의 기본 브랜치(%s) 머리나 최상위 이름을 못 읽었다 - ack 는 기준이 있어야 남긴다", clip(cur.ID, 64), clip(cur.DefaultBranch, 64)),
 				Guidance: "서버가 그 저장소를 읽는지 `fd doctor` 로 보고 다시 불러라."}
 		}
+		if err := subprojectBaseTopSize(in.Op, baseTop); err != nil {
+			return err
+		}
 		root, members, err := t.WorkspaceRoster(in.Project)
 		if err != nil {
 			return err
@@ -231,6 +240,25 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 		return SubprojectResult{}, err
 	}
 	return res, nil
+}
+
+// subprojectBaseTopSize 는 ack 의 기준 최상위 이름이 저장 꼴(JSON 배열)로 SubprojectBaseTopMaxBytes 안인가다(넘으면 409). 순수
+// 함수다. set · rm 은 base_top 을 안 남겨 늘 통과다.
+func subprojectBaseTopSize(op string, top []string) error {
+	if op != model.SubprojectAck {
+		return nil
+	}
+	b, err := json.Marshal(top)
+	if err != nil {
+		return fmt.Errorf("ack 기준 최상위 이름 직렬화 실패: %w", err)
+	}
+	if len(b) <= SubprojectBaseTopMaxBytes {
+		return nil
+	}
+	return &SubprojectConflictError{Code: CodeSubprojectBaseTooLarge,
+		Reason: fmt.Sprintf("기본 브랜치의 최상위 이름 %d 개가 JSON 으로 %d 바이트다 - ack 기준 상한 %d 바이트를 넘어 남기지 않는다",
+			len(top), len(b), SubprojectBaseTopMaxBytes),
+		Guidance: "저장소 최상위의 이름을 줄여(디렉토리로 묶어) 커밋한 뒤 다시 불러라."}
 }
 
 // subprojectSessionGate 는 세션 몫의 쓰기가 쓰기 트랜잭션 안에서도 서는가다: 세션이 아직 있고(지워졌으면 404 - FK 오류로 죽지
@@ -381,14 +409,16 @@ type SubprojectMember struct {
 
 // SubprojectHistoryRow 는 이력 한 줄이다: 개정 행과 그 개정 뒤의 그 이름 범위(after - null 이면 그 이름이 없다).
 type SubprojectHistoryRow struct {
-	Rev         int64     `json:"rev"`
-	At          time.Time `json:"at"`
-	Op          string    `json:"op"`
-	Name        string    `json:"name,omitempty"`
-	Before      []string  `json:"before"`
-	After       []string  `json:"after"`
-	BaseSHA     string    `json:"base_sha,omitempty"`
-	BaseTop     []string  `json:"base_top,omitempty"` // 요청했을 때만(SubprojectsQuery.BaseTop) - ack 하나가 이름 수천 개일 수 있다
+	Rev     int64     `json:"rev"`
+	At      time.Time `json:"at"`
+	Op      string    `json:"op"`
+	Name    string    `json:"name,omitempty"`
+	Before  []string  `json:"before"`
+	After   []string  `json:"after"`
+	BaseSHA string    `json:"base_sha,omitempty"`
+	// BaseTop 은 요청했을 때만(SubprojectsQuery.BaseTop) ack 줄에 싣는다 - ack 하나가 이름 수천 개일 수 있다. 가리키는 꼴이라
+	// 요청한 응답의 빈 트리는 `[]`(칸 있음)이고, 요청 안 했으면 칸이 없다.
+	BaseTop     *[]string `json:"base_top,omitempty"`
 	Author      string    `json:"author"`
 	AuthorLogin string    `json:"author_login,omitempty"`
 	Machine     string    `json:"machine,omitempty"`
@@ -414,7 +444,7 @@ const SubprojectHistoryMaxBytes = 4 << 20
 // 사슬 판정(judge.SubprojectHistory)은 읽은 개정 전부로 한다 - 끝까지 읽었는가(complete)는 줄 수 상한에서 잘렸는가다. 바이트 상한은
 // 그 뒤 내보낼 줄만 자른다(판정을 바꾸지 않는다).
 func (s *Service) Subprojects(ctx context.Context, project string, q SubprojectsQuery) (SubprojectsPage, error) {
-	snap, err := s.st.SubprojectSnapshot(ctx, strings.TrimSpace(project), q.HistoryLimit)
+	snap, err := s.st.SubprojectSnapshot(ctx, strings.TrimSpace(project), q.HistoryLimit, q.BaseTop)
 	if err != nil {
 		return SubprojectsPage{}, err
 	}
@@ -437,8 +467,9 @@ func (s *Service) Subprojects(ctx context.Context, project string, q Subprojects
 			BaseSHA: st.BaseSHA, Author: st.Author, AuthorLogin: st.AuthorLogin,
 			Machine: st.Machine, SessionID: st.SessionID, Via: st.Via, Reason: st.Reason,
 		}
-		if q.BaseTop {
-			row.BaseTop = st.BaseTop
+		if q.BaseTop && st.BaseTop != nil { // ack 만 기준 이름이 있다 - 빈 트리는 빈 배열로 실린다
+			top := st.BaseTop
+			row.BaseTop = &top
 		}
 		b, err := json.Marshal(row)
 		if err != nil {

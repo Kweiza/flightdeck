@@ -52,7 +52,7 @@ func (a *App) runAssign(ctx context.Context, args []string, out io.Writer) int {
 	}
 	res, err := a.cli.Write(ctx, CmdAssign, assignPath(itemID), assignReq{Project: a.TargetProject(*project), Login: login})
 	if err != nil {
-		fmt.Fprintf(out, "담당자를 못 바꿨다: %s\n", assignFailure(err))
+		fmt.Fprintln(out, FailureLine("담당자를 못 바꿨다", err, assignFailure))
 		return 1
 	}
 	var got service.AssignResult

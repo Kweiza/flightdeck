@@ -348,7 +348,18 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 		// 이 라우트가 재기동을 넘겨야 하는가. 판정은 순수 함수가 하고 사유를 함께 낸다.
 		pv := JudgePersistIdempotency(r.Method, r.URL.EscapedPath()) // 마디를 mux 와 같이 이스케이프된 꼴에서 자른다(pathSegments)
 		rule := s.routeRule(r)                                       // 라우트 종류 - 재생의 재인가와 저장 판정이 같은 값을 쓴다
-		entry, replay, m := s.idem.begin(r.Context(), key, fp, idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite})
+		entry, replay, m, lerr := s.idem.begin(r.Context(), key, fp, idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite})
+		if lerr != nil {
+			// ★ 키 이름 공간을 못 읽었다 - 「키 없음」으로 접지 않고 쓰기 0 으로 거절한다(errIdemLookup). 핸들러 앞이라 아무것도
+			//   안 썼고 멱등 표에도 안 남는다 - 같은 키의 재시도가 다시 판정받는다. 조회 오류 글은 로그에만 싣는다.
+			s.log.WarnContext(r.Context(), "멱등 키 조회 실패 — 쓰기 0 으로 거절한다", "error", lerr.Error())
+			s.writeError(w, r, Classified{
+				Status: http.StatusServiceUnavailable, Code: CodeIdempotencyUnavailable,
+				Message:  "멱등 키를 원장과 맞대지 못했다 — 아무것도 쓰지 않았다",
+				Guidance: "잠시 뒤 같은 키로 다시 불러라 - 원장 상태는 /healthz 의 db_ok 가 낸다.",
+			})
+			return
+		}
 		if m != nil && m.Conflict {
 			s.met.incConflict()
 			s.writeError(w, r, Classified{
@@ -428,6 +439,10 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 		next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), idemCallKey, idemCall{key: key, fp: fp})))
 	})
 }
+
+// CodeIdempotencyUnavailable 은 키 이름 공간(영속 공통 원장 · 서브 프로젝트 개정 원장)을 못 읽어 쓰기 0 으로 거절한 503 의 코드다.
+// 결과가 확정된 거절이다(핸들러 앞) - 클라이언트는 「결과 모름」이 아니라 「안 됐다」로 읽는다.
+const CodeIdempotencyUnavailable = "idempotency_unavailable"
 
 // idemCall 은 멱등 미들웨어가 처음 처리로 넘긴 이 요청의 키(주체 범위)와 지문이다. 멱등을 쓰기와 같은 트랜잭션에 싣는 라우트(서브
 // 프로젝트 쓰기 - 개정 행이 정본이다)가 읽는다(idemCallOf).

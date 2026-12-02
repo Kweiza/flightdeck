@@ -218,13 +218,13 @@ func (a *App) runBeat(ctx context.Context, args []string, out io.Writer) int {
 	}
 	sess, err := a.sessionID(ctx, *session)
 	if err != nil {
-		fmt.Fprintf(out, "신호를 못 보냈다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("신호를 못 보냈다", err, nil))
 		return 1
 	}
 	res, err := a.cli.Write(ctx, "beat",
 		"/api/v1/sessions/"+urlPath(sess)+"/signals", beatReq{Kind: *kind, Paths: paths})
 	if err != nil {
-		fmt.Fprintf(out, "신호를 못 보냈다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("신호를 못 보냈다", err, nil))
 		return 1
 	}
 	if !res.Sent {
@@ -269,7 +269,7 @@ func (a *App) runNote(ctx context.Context, args []string, out io.Writer) int {
 		Supersedes: strings.TrimSpace(*supersedes),
 	})
 	if err != nil {
-		fmt.Fprintf(out, "판단을 못 남겼다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("판단을 못 남겼다", err, nil))
 		return 1
 	}
 	if !res.Sent {
@@ -386,7 +386,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 	a.cli.Flush(ctx)
 	sess, err := a.sessionID(ctx, *session)
 	if err != nil {
-		fmt.Fprintf(out, "선점하지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("선점하지 못했다", err, nil))
 		return 1
 	}
 	a.cli.Session = sess
@@ -396,7 +396,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 	}
 	res, err := a.cli.Write(ctx, "pick", "/api/v1/items/"+urlPath(itemIDs[0])+"/claim", req)
 	if err != nil {
-		fmt.Fprintf(out, "선점하지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("선점하지 못했다", err, nil))
 		return 1
 	}
 	var pr service.PickResult
@@ -455,7 +455,7 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 		Paths: paths, Labels: labels, After: after,
 	})
 	if err != nil {
-		fmt.Fprintf(out, "항목을 못 만들었다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("항목을 못 만들었다", err, nil))
 		return 1
 	}
 	// 응답은 항목을 `{"item": …}` 로 감싼다(internal/api). 감싸지 않은 것으로 읽으면
@@ -533,7 +533,7 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 	}
 	sess, err := a.sessionID(ctx, *session)
 	if err != nil {
-		fmt.Fprintf(out, "마무리하지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("마무리하지 못했다", err, nil))
 		return 1
 	}
 	a.cli.Session = sess
@@ -542,7 +542,7 @@ func (a *App) runFinish(ctx context.Context, args []string, out io.Writer) int {
 		Title: *title, Body: text, CloseReason: *closeReason, Followups: ups,
 	})
 	if err != nil {
-		fmt.Fprintf(out, "마무리하지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("마무리하지 못했다", err, nil))
 		return 1
 	}
 	var fr service.FinishResult
@@ -692,7 +692,7 @@ func (a *App) closeCard(ctx context.Context, sessionID string, claims []string, 
 	}
 	sess, err := a.CloseSession(ctx, sessionID, why)
 	if err != nil {
-		fmt.Fprintf(out, "닫지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("닫지 못했다", err, nil))
 		return 1
 	}
 	fmt.Fprintf(out, "close · 세션 %s 를 닫았다 [%s]\n", sess.ID, sess.State)
@@ -804,7 +804,7 @@ func (a *App) runLand(ctx context.Context, args []string, out io.Writer) int {
 	a.cli.Flush(ctx)
 	sess, err := a.sessionID(ctx, *session)
 	if err != nil {
-		fmt.Fprintf(out, "%s 하지 못했다: %v\n", cmd, err)
+		fmt.Fprintln(out, FailureLine(cmd+" 하지 못했다", err, nil))
 		return 1
 	}
 	a.cli.Session = sess
@@ -812,7 +812,7 @@ func (a *App) runLand(ctx context.Context, args []string, out io.Writer) int {
 
 	res, err := a.cli.Write(ctx, cmd, landingPath, req)
 	if err != nil {
-		fmt.Fprintf(out, "%s 하지 못했다: %v\n", cmd, err)
+		fmt.Fprintln(out, FailureLine(cmd+" 하지 못했다", err, nil))
 		return 1
 	}
 	if !res.Sent {
@@ -927,7 +927,7 @@ func (a *App) runLaneRelease(ctx context.Context, args []string, out io.Writer) 
 		Reason:  *reason,
 	})
 	if err != nil {
-		fmt.Fprintf(out, "회수하지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("회수하지 못했다", err, nil))
 		return 1
 	}
 	if !res.Sent {
@@ -1007,7 +1007,7 @@ func (a *App) runLaneWaitWith(ctx context.Context, args []string, out io.Writer,
 		})
 		if err != nil || !res.Sent {
 			if err != nil {
-				fmt.Fprintf(out, "land 하지 못했다: %v\n", err)
+				fmt.Fprintln(out, FailureLine("land 하지 못했다", err, nil))
 			} else {
 				fmt.Fprintf(out, "%s: %s\n", res.Mode, res.Reason)
 			}
@@ -1332,7 +1332,7 @@ func (a *App) runClaimRelease(ctx context.Context, args []string, out io.Writer)
 		Reason:  *reason,
 	})
 	if err != nil {
-		fmt.Fprintf(out, "회수하지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("회수하지 못했다", err, nil))
 		return 1
 	}
 	if !res.Sent {
@@ -1369,7 +1369,7 @@ func (a *App) runAlloc(ctx context.Context, args []string, out io.Writer) int {
 	res, err := a.cli.Write(ctx, "alloc",
 		"/api/v1/counters/"+urlPath(name)+"/next", counterReq{Project: a.proj.ID})
 	if err != nil {
-		fmt.Fprintf(out, "발번하지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("발번하지 못했다", err, nil))
 		return 1
 	}
 	var ar allocResp
@@ -1842,7 +1842,7 @@ func (a *App) leaveClaim(ctx context.Context, fromFlag string, itemIDs []string,
 	a.cli.Flush(ctx)
 	sess, err := a.sessionID(ctx, fromFlag)
 	if err != nil {
-		fmt.Fprintf(out, "반납하지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("반납하지 못했다", err, nil))
 		return 1
 	}
 	a.cli.Session = sess
@@ -1854,7 +1854,7 @@ func (a *App) leaveClaim(ctx context.Context, fromFlag string, itemIDs []string,
 		Project: a.proj.ID, SessionID: sess, ItemID: item, Reason: reason,
 	})
 	if err != nil {
-		fmt.Fprintf(out, "반납하지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("반납하지 못했다", err, nil))
 		return 1
 	}
 	var lr service.ClaimLeaveResult
@@ -1983,7 +1983,7 @@ func (a *App) runAfterCut(ctx context.Context, args []string, out io.Writer) int
 		Project: a.proj.ID, SessionID: sess, Dep: dep,
 	})
 	if err != nil {
-		fmt.Fprintf(out, "선행을 못 끊었다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("선행을 못 끊었다", err, nil))
 		return 1
 	}
 	var got struct {
@@ -2064,7 +2064,7 @@ func (a *App) runMove(ctx context.Context, args []string, out io.Writer) int {
 		Project: a.proj.ID, SessionID: sess, To: *to,
 	})
 	if err != nil {
-		fmt.Fprintf(out, "항목을 못 옮겼다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("항목을 못 옮겼다", err, nil))
 		return 1
 	}
 	var got struct {
@@ -2136,7 +2136,7 @@ func (a *App) runLabel(ctx context.Context, args []string, out io.Writer) int {
 		Project: a.TargetProject(*project), SessionID: sess, Add: add, Rm: rm,
 	})
 	if err != nil {
-		fmt.Fprintf(out, "꼬리표를 못 고쳤다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("꼬리표를 못 고쳤다", err, nil))
 		return 1
 	}
 	// ★ mcpsrv.RenderLabel 로 낸다 — mcpbackend.go 의 SetLabels 가 같은 응답을 같은
@@ -2232,7 +2232,7 @@ func (a *App) runAmend(ctx context.Context, args []string, out io.Writer) int {
 
 	res, err := a.cli.Write(ctx, CmdAmend, amendPath(itemID), req)
 	if err != nil {
-		fmt.Fprintf(out, "못 고쳤다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("못 고쳤다", err, nil))
 		return 1
 	}
 	// ★ mcpsrv.RenderAmend 로 낸다 — 손으로 다시 짜면 겹침 파급 문구를 CLI 사용자만

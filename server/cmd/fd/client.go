@@ -16,6 +16,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/buildinfo"
+	"github.com/kweiza/flightdeck/internal/mcpsrv"
 )
 
 // REST 클라이언트 — **모든 서브명령이 이것만 쓴다.**
@@ -41,8 +42,9 @@ type APIError struct {
 	Raw       string
 }
 
-// ErrOutcomeUnknown 은 요청이 서버 쪽으로 **나간 뒤** 응답을 잃었다는 표식이다(요청 머리를 쓴 뒤의 전송 실패 · 응답 본문 읽기
-// 실패 · 게이트웨이 상태). 서버가 이미 반영했을 수 있다 - 보내기 전 실패(연결 거절 · 이름 풀기 실패)와 다르다.
+// ErrOutcomeUnknown 은 요청이 서버 쪽으로 **나간 뒤** 응답을 잃었다는 표식이다(요청 머리를 쓴 뒤의 전송 실패 · 성공 상태의 본문
+// 읽기 실패 · fd 오류 꼴이 아닌 게이트웨이 상태). 서버가 이미 반영했을 수 있다 - 보내기 전 실패(연결 거절 · 이름 풀기 실패)와
+// 다르고, 상태를 받은 거절(4xx · fd 오류 꼴의 502 · 503 · 504)과도 다르다(client.do).
 //
 // ★ ErrUnreachable 이기도 하다(errors.Is) - 미도달 처방(JudgeOffline 의 아웃박스 · 캐시 · 버림)은 그대로 탄다. 거절 갈래만
 // 「안 됐다」 대신 「결과 모름」을 낸다(Client.Write · OutcomeUnknownReason).
@@ -62,20 +64,58 @@ type OutcomeUnknownError struct{ Cmd, Reason string }
 func (e *OutcomeUnknownError) Error() string { return e.Cmd + ": " + e.Reason }
 func (e *OutcomeUnknownError) Unwrap() error { return ErrOutcomeUnknown }
 
-// UpstreamError 는 서버 · 그 앞단이 미도달로 읽히는 상태(Unreachable)를 돌려준 것이다. ErrUnreachable 로 풀린다(아웃박스 · 캐시
-// 판정이 그대로 탄다). 상태를 값으로 두어, 서버 글을 실을 수 없는 자리(초대를 실은 요청, deviceCodeFailure)도 상태는 보인다.
+// FailureLine 은 쓰기 실패 한 줄이다. 순수 함수다. 결과 모름이면 head(「선점하지 못했다」 류)를 붙이지 않는다 - 요청은 나갔고
+// 서버가 이미 반영했을 수 있어 「못 했다」가 거짓일 수 있다. Client.Write 의 결과 모름(OutcomeUnknownError)은 결과 모름 줄
+// (mcpsrv.OutcomeUnknownLine - MCP 와 같은 글) 하나, 쓰기 길 밖(do 를 바로 부른 쓰기)의 결과 모름은 그 오류 글 하나다. 그 밖은
+// 「head: 상세」이고, 상세는 detail 이 있으면 그것이 편 글, 없으면 오류 글이다.
+func FailureLine(head string, err error, detail func(error) string) string {
+	var ou *OutcomeUnknownError
+	switch {
+	case errors.As(err, &ou):
+		return mcpsrv.OutcomeUnknownLine(ou.Cmd, ou.Reason)
+	case errors.Is(err, ErrOutcomeUnknown):
+		return err.Error()
+	}
+	if detail != nil {
+		return head + ": " + detail(err)
+	}
+	return head + ": " + err.Error()
+}
+
+// UpstreamError 는 서버 · 그 앞단이 미도달로 읽히는 상태(Unreachable - 502 · 503 · 504)를 돌려준 것이다. ErrUnreachable 로
+// 풀린다(아웃박스 · 캐시 판정이 그대로 탄다). 상태를 값으로 두어, 서버 글을 실을 수 없는 자리(초대를 실은 요청,
+// deviceCodeFailure)도 상태는 보인다.
 //
-// 결과는 모른다(ErrOutcomeUnknown): 요청은 게이트웨이까지 나갔고, 상류가 처리한 뒤 응답만 잃었는지 이 상태로는 가를 수 없다.
+// 결과는 본문 꼴로 가른다(upstreamError): fd 오류 꼴(code 있음)이면 fd 서버가 쓰기 전에 낸 거절(auth_unavailable ·
+// idempotency_unavailable 류)이라 확정이고, 아니면(게이트웨이 HTML · 빈 본문 · 끊긴 본문) 상류가 처리한 뒤 응답만 잃었는지 가를 수
+// 없어 결과 모름(ErrOutcomeUnknown)이다.
 type UpstreamError struct {
 	Status int
+	Code   string // fd 오류 꼴 본문의 code - 비면 fd 서버의 거절인지 모른다
 	Body   string // 가린 본문의 앞부분
+}
+
+// upstreamError 는 502 · 503 · 504 응답(본문은 가린 것)을 UpstreamError 로 옮긴다. 본문이 끊겼으면(읽기 실패) 해석이 실패해 결과
+// 모름으로 남는다.
+func upstreamError(status int, raw []byte) *UpstreamError {
+	e := &UpstreamError{Status: status, Body: clip(string(raw), 300)}
+	var body errBody
+	if json.Unmarshal(raw, &body) == nil {
+		e.Code = body.Error.Code
+	}
+	return e
 }
 
 func (e *UpstreamError) Error() string {
 	return fmt.Sprintf("%v: 상태 %d: %s", ErrUnreachable, e.Status, e.Body)
 }
 
-func (e *UpstreamError) Unwrap() error { return ErrOutcomeUnknown }
+func (e *UpstreamError) Unwrap() error {
+	if e.Code != "" {
+		return ErrUnreachable
+	}
+	return ErrOutcomeUnknown
+}
 
 func (e *APIError) Error() string {
 	msg := e.Message
@@ -307,18 +347,21 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 	}
 	defer resp.Body.Close()
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if rerr != nil {
-		return nil, false, fmt.Errorf("%w: 응답 본문 읽기 실패: %v", ErrOutcomeUnknown, rerr)
-	}
+	// ★ 상태를 받았으면 상태로 판정한다 - 본문 읽기가 끊겨도(rerr) 4xx · 그 밖 5xx 는 서버가 내린 거절이라 확정이다(읽은 만큼의
+	// 본문을 싣는다). 502 · 503 · 504 는 본문 꼴로 가른다(upstreamError - 끊긴 본문은 결과 모름). 결과 모름은 성공 상태인데 본문을
+	// 잃은 것뿐이다.
 	if resp.StatusCode >= 400 {
 		// ★ 서버(또는 그 앞의 프록시)가 받은 비밀을 오류 본문에 되비춰도 터미널 · 셸 기록에 원값을 남기지 않는다 - 표준 입력으로 받은
 		// 초대 링크가 여기서 새면 `--invite -` 가 소용없다. 서버 글이 오류로 들어오는 자리는 여기 하나라 여기서 한 번 가린다(접두로
 		// 알아보는 토큰 전부: 기기 · 세션 · 로그인 코드 · 초대 · 재설정).
 		raw = []byte(auth.RedactTokens(string(raw)))
 		if Unreachable(nil, resp.StatusCode) {
-			return nil, false, &UpstreamError{Status: resp.StatusCode, Body: clip(string(raw), 300)}
+			return nil, false, upstreamError(resp.StatusCode, raw)
 		}
 		return nil, false, parseAPIError(resp.StatusCode, path, raw)
+	}
+	if rerr != nil {
+		return nil, false, fmt.Errorf("%w: 응답 본문 읽기 실패: %v", ErrOutcomeUnknown, rerr)
 	}
 	return raw, resp.Header.Get("Idempotency-Replayed") == "true", nil
 }
@@ -440,9 +483,10 @@ func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteRe
 		c.Log.Info("미도달 — 버렸다", "route", clip(path, 120), "reason", v.Reason)
 		return res, nil
 	default: // OfflineRefuse · OfflineCache(쓰기에는 캐시 처방이 없다)
-		// 보낸 뒤 응답을 잃었으면 「안 됐다」가 아니다 - 서버가 이미 반영했을 수 있다. 거절하는 동사 모두가 이 한 갈래를 탄다.
+		// 보낸 뒤 응답을 잃었으면 「안 됐다」가 아니다 - 서버가 이미 반영했을 수 있다. 거절하는 동사 모두가 이 한 갈래를 타고, 처방도
+		// 「거절」이 아니라 「결과 모름」이다(MCP 가 「하지 않았다」를 붙이지 않는다).
 		if errors.Is(err, ErrOutcomeUnknown) {
-			res.Reason = OutcomeUnknownReason(cmd)
+			res.Mode, res.Reason = OfflineUnknown, OutcomeUnknownReason(cmd, path)
 			return res, &OutcomeUnknownError{Cmd: cmd, Reason: res.Reason}
 		}
 		return res, fmt.Errorf("%w · %s: %s", ErrUnreachable, cmd, v.Reason)

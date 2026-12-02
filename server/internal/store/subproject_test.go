@@ -135,7 +135,7 @@ func TestSubprojectSnapshotIsOneMoment(t *testing.T) {
 			r.Op, r.Name, r.BaseSHA, r.BaseTop = model.SubprojectSet, "board", "", nil
 			reviseSubproject(t, s, "p", r, []string{"board"})
 		}
-		snap, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax)
+		snap, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true)
 		s.snapshotGap = nil
 		if err != nil || !fired {
 			t.Fatalf("스냅숏 = %v (끼움 %v)", err, fired)
@@ -143,11 +143,11 @@ func TestSubprojectSnapshotIsOneMoment(t *testing.T) {
 		if snap.Rev != 0 || len(snap.Defs) != 0 || len(snap.History) != 0 {
 			t.Fatalf("끼움 뒤 커밋이 스냅숏에 섞였다: 머리 %d · 정의 %v · 이력 %d", snap.Rev, snap.Defs, len(snap.History))
 		}
-		next, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax)
+		next, err := s.SubprojectSnapshot(ctx, "p", SubprojectHistoryMax, true)
 		if err != nil || next.Rev != 1 || len(next.Defs) != 1 || len(next.History) != 1 {
 			t.Fatalf("다음 읽기가 끼운 개정을 못 봤다: %+v, %v", next, err)
 		}
-		if _, err := s.SubprojectSnapshot(ctx, "nope", 0); !errors.Is(err, ErrNotFound) {
+		if _, err := s.SubprojectSnapshot(ctx, "nope", 0, true); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("없는 프로젝트: %v", err)
 		}
 	})
@@ -182,7 +182,7 @@ func TestSubprojectSnapshotPagesHistory(t *testing.T) {
 			{SubprojectHistoryMax, SubprojectHistoryMax, top, true},
 			{SubprojectHistoryMax + 50, SubprojectHistoryMax, top, true},
 		} {
-			snap, err := s.SubprojectSnapshot(ctx, "p", c.limit)
+			snap, err := s.SubprojectSnapshot(ctx, "p", c.limit, true)
 			if err != nil {
 				t.Fatalf("한도 %d: %v", c.limit, err)
 			}
@@ -193,7 +193,7 @@ func TestSubprojectSnapshotPagesHistory(t *testing.T) {
 		}
 		seed(t, s, "q")
 		reviseSubproject(t, s, "q", ackRevision(), nil)
-		if snap, err := s.SubprojectSnapshot(ctx, "q", 5); err != nil || len(snap.History) != 1 || snap.HistoryMore {
+		if snap, err := s.SubprojectSnapshot(ctx, "q", 5, true); err != nil || len(snap.History) != 1 || snap.HistoryMore {
 			t.Fatalf("한도보다 적은 이력: %d 개 · 더 %v (%v)", len(snap.History), snap.HistoryMore, err)
 		}
 	})
@@ -426,6 +426,55 @@ func TestImportTargetChecksPGOnlyTablesByItsVersion(t *testing.T) {
 		settleLedger(t, dsn)
 		if _, err := VerifySQLite(ctx, src, dsn, quietLog()); err == nil || !strings.Contains(err.Error(), "project_subproject_revision 가 일반 표가 아니다") {
 			t.Fatalf("이관 밖 표 자리의 빈 뷰를 대조가 받았거나 사유가 다르다: %v", err)
+		}
+	})
+}
+
+// captureReader 는 받은 질의 글을 모으고 inner 에 넘긴다.
+type captureReader struct {
+	inner   Reader
+	queries []string
+}
+
+func (c *captureReader) QueryContext(ctx context.Context, q string, args ...any) (*rowSet, error) {
+	c.queries = append(c.queries, q)
+	return c.inner.QueryContext(ctx, q, args...)
+}
+
+func (c *captureReader) QueryRowContext(ctx context.Context, q string, args ...any) *row {
+	c.queries = append(c.queries, q)
+	return c.inner.QueryRowContext(ctx, q, args...)
+}
+
+// 이력은 base_top 을 물었을 때만 그 칸을 SELECT 한다: 안 물은 읽기는 질의 글에 그 칸이 없고(원장에서 그 바이트를 끌어오지 않는다)
+// 그 칸이 해석할 수 없는 값이어도 읽힌다. 물은 읽기는 그 칸을 읽고 해석한다 - 그래서 깨진 값이면 실패한다.
+func TestSubprojectHistorySelectsBaseTopOnlyWhenAsked(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		subprojectAccount(t, s, "a1")
+		pgExec(t, s, `INSERT INTO project_subproject_revision(project, rev, at, op, reason, author, machine, via, base_sha, base_top)
+			VALUES ('p', 1, ?, 'ack', 'r', 'a1', 'm1', 'cli', 'abc', 'not json')`, fmtTime(time.Now()))
+
+		snap, err := s.SubprojectSnapshot(ctx, "p", 5, false)
+		if err != nil || len(snap.History) != 1 || snap.History[0].BaseSHA != "abc" || snap.History[0].BaseTop != nil {
+			t.Fatalf("base_top 을 안 물은 이력: %+v, %v - 그 칸 없이 읽혀야 한다", snap.History, err)
+		}
+		if _, err := s.SubprojectSnapshot(ctx, "p", 5, true); err == nil || !strings.Contains(err.Error(), "base_top") {
+			t.Fatalf("base_top 을 물은 이력이 그 칸을 안 읽었다: %v", err)
+		}
+		for _, asked := range []bool{false, true} {
+			cr := &captureReader{}
+			if err := s.readTx(ctx, func(tx *txConn) error {
+				cr.inner = tx
+				_, _ = subprojectRevisions(ctx, cr, asked, `r.project = ?`, "p") // 물으면 깨진 칸에서 실패한다 - 질의 글만 잰다
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(cr.queries) != 1 || strings.Contains(cr.queries[0], "base_top") != asked {
+				t.Fatalf("base_top 물음 %v 인데 질의 %q", asked, cr.queries)
+			}
 		}
 	})
 }

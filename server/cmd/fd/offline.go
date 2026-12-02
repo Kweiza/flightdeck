@@ -30,6 +30,9 @@ const (
 	OfflineDrop OfflineMode = "drop"
 	// OfflineRefuse — 거절한다. 배타는 서버만 보장할 수 있다.
 	OfflineRefuse OfflineMode = "refuse"
+	// OfflineUnknown — 결과 모름. 거절 처방 동사의 요청이 나간 뒤 응답을 잃었다(ErrOutcomeUnknown) - 서버가 이미 반영했을 수 있다.
+	// JudgeOffline 이 고르는 처방이 아니다: Client.Write 가 그 결과에 붙인다.
+	OfflineUnknown OfflineMode = "unknown"
 )
 
 // OfflineVerdict 는 명령 하나의 열화 판정이다.
@@ -288,11 +291,15 @@ func OutboxEligible(cmd, path string) (bool, string) {
 
 // OutcomeUnknownReason 은 거절 처방(OfflineRefuse) 동사의 요청이 **나간 뒤** 응답을 잃었을 때(ErrOutcomeUnknown)의 사유다. 순수
 // 함수다. 확정 거절(JudgeOffline 의 사유 - 「안 됐다」)과 다르다: 서버가 이미 반영했을 수 있어, 그대로 다시 부르기 전에 볼 자리를
-// 말한다. 볼 자리가 따로 있는 동사만 고르고 나머지는 보드다.
-func OutcomeUnknownReason(cmd string) string {
+// 말한다. 볼 자리가 따로 있는 동사만 고르고 나머지는 보드다. 서브 프로젝트는 쓰기 경로(path)의 프로젝트를 --project 로 집는다 -
+// 다른 저장소에서 부른 쓰기(--project)를 이 저장소의 정의로 확인하게 두지 않는다.
+func OutcomeUnknownReason(cmd, path string) string {
 	check := "`fd status` 로"
 	if strings.TrimSpace(cmd) == CmdProjectSub {
 		check = "`fd project sub ls --history` 로"
+		if id := subprojectsTarget(path); id != "" {
+			check = "`fd project sub ls --history --project " + setupShellQuote(id) + "` 로"
+		}
 	}
 	return "결과 모름 — " + check + " 확인 뒤 다시(요청은 서버로 나갔는데 응답을 잃었다 - 이미 반영됐을 수 있다)"
 }

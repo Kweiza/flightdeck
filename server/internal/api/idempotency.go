@@ -379,8 +379,8 @@ type idemStore struct {
 // idemBacking 은 멱등 기록의 영속 계층이다.
 //
 // 인터페이스로 둔 이유는 시험이 **실패하는 저장소**를 끼울 수 있어야 하기 때문이다 —
-// 저장이 실패했을 때 요청을 죽이지 않고 사유를 남기는지가 이 계층의 규율이고,
-// 실물 DB 로는 그 축을 만들 수 없다.
+// 저장이 실패했을 때 요청을 죽이지 않고 사유를 남기는지, 조회가 실패했을 때 쓰기 0 으로 거절하는지가
+// 이 계층의 규율이고, 실물 DB 로는 그 축을 만들 수 없다.
 type idemBacking interface {
 	GetIdemRecord(ctx context.Context, key string) (store.IdemRecord, error)
 	PutIdemRecord(ctx context.Context, r store.IdemRecord, ttl time.Duration, max int) error
@@ -391,14 +391,27 @@ type idemBacking interface {
 // idemRoute 는 begin 이 이 요청의 키를 어느 원장과 맞대는가다. 키 이름 공간은 주체마다 **하나**다 - 같은 주체의 키 K 가 어느
 // 원장에서 쓰였든 다른 라우트의 K 는 충돌(409)이다.
 //
-//   - 공통 원장(메모리 · 영속 idempotency 표): 모든 라우트가 메모리를 본다. 영속 표는 거기 남기는 라우트(persist)와 개정 원장
-//     라우트(revision)가 본다 - 개정 원장 라우트는 거기 아무것도 안 남기지만, 재기동 뒤 메모리가 비면 다른 라우트의 K 를 영속
-//     표에서만 볼 수 있다.
-//   - 서브 프로젝트 개정 원장(revision 행의 idem_key): 그 밖의 라우트가 **키를 잡은 뒤** 본다(begin 의 주석).
+//   - 공통 원장(메모리 · 영속 idempotency 표): 모든 라우트가 메모리를 본다. 영속 표는 거기 남기는 라우트(persist)가 메모리보다
+//     먼저 보고(재생의 원천이다), 개정 원장 라우트(revision)는 메모리 키를 **잡은 뒤** 본다 - 개정 원장 라우트는 거기 아무것도 안
+//     남기지만, 재기동 · 밀어내기 뒤 메모리가 비면 다른 라우트의 K 를 영속 표에서만 볼 수 있다.
+//   - 서브 프로젝트 개정 원장(revision 행의 idem_key): 그 밖의 라우트가 **키를 잡은 뒤** 본다.
+//
+// ★ 다른 원장은 양쪽 모두 키를 잡은 **뒤에** 본다(begin 의 주석). 거절용 조회의 오류는 「없음」이 아니다 - 쓰기 0 으로 거절한다
+// (errIdemLookup).
 type idemRoute struct {
 	persist  bool // 응답을 영속 표에 남긴다(JudgePersistIdempotency)
 	revision bool // 멱등 정본이 서브 프로젝트 개정 행이다(replaySubprojectWrite)
 }
+
+// errIdemLookup 은 키 이름 공간의 조회(영속 공통 원장 · 개정 원장)가 실패했다는 표식이다. 「키 없음」과 다른 반환이다 - 없음으로
+// 접으면 다른 라우트에 이미 쓰인 키로 두 번째 쓰기가 선다. 미들웨어는 이것을 쓰기 0 의 503 idempotency_unavailable 로 낸다.
+type errIdemLookup struct {
+	ledger string // 어느 원장을 못 읽었나(로그에만)
+	err    error
+}
+
+func (e *errIdemLookup) Error() string { return e.ledger + " 조회 실패: " + e.err.Error() }
+func (e *errIdemLookup) Unwrap() error { return e.err }
 
 // idemKeyDigest 는 주체 범위 키를 원장에 담는 꼴이다(sha256 hex - 키 원문은 남기지 않는다). 개정 행의 idem_key 와 그 조회가 같은
 // 함수를 쓴다.
@@ -420,24 +433,21 @@ func newIdemStore(ttl time.Duration, max int, now func() time.Time) *idemStore {
 	}
 }
 
-// loadPersisted 는 DB 에 남은 기록을 찾는다. 없으면 (nil, nil).
+// loadPersisted 는 DB 에 남은 기록을 찾는다. 기록이 없으면 (nil, nil), 조회가 실패하면 (nil, errIdemLookup) 이다.
 //
-// ★ 조회 실패는 **삼키지 않되 요청을 죽이지도 않는다.** 영속 계층이 고장 나도
-// 메모리 층은 여전히 같은 프로세스 안의 재시도를 막으므로 진행이 옳고,
-// 다만 그 사이 "재기동을 넘는 보장"이 꺼져 있다는 사실은 로그에 남아야 한다.
-func (s *idemStore) loadPersisted(ctx context.Context, key string) *idemEntry {
+// ★ 조회 실패는 「기록 없음」이 아니다 - **닫힌 쪽으로 실패한다**(쓰기 0). 없음으로 접으면 재기동 뒤 그 키의 재시도가 판단을 두 번
+// 남기고, 다른 라우트(개정 원장 라우트)는 이미 쓰인 키로 개정을 하나 더 만든다. 원장이 안 읽히면 업무 쓰기도 서지 않으므로 거절이
+// 잃는 것은 없다(재시도가 같은 키로 다시 판정받는다).
+func (s *idemStore) loadPersisted(ctx context.Context, key string) (*idemEntry, error) {
 	if s.db == nil {
-		return nil
+		return nil, nil
 	}
 	rec, err := s.db.GetIdemRecord(ctx, key)
 	switch {
-	case err == nil:
 	case errors.Is(err, store.ErrNotFound):
-		return nil
-	default:
-		s.log.WarnContext(ctx, "멱등 기록 조회 실패 — 재기동을 넘는 멱등 보장이 이 요청에는 없다",
-			"error", err.Error())
-		return nil
+		return nil, nil
+	case err != nil:
+		return nil, &errIdemLookup{ledger: "공통 멱등 원장", err: err}
 	}
 	e := &idemEntry{
 		fingerprint: rec.Fingerprint,
@@ -449,37 +459,69 @@ func (s *idemStore) loadPersisted(ctx context.Context, key string) *idemEntry {
 		cached:      true,
 	}
 	close(e.done)
-	return e
+	return e, nil
+}
+
+// persistedMatch 는 영속 공통 원장에 남은 기록과 이번 지문을 맞댄다: 기록 없음 (nil, nil, nil) · 같은 요청이라 재생 (기록, 판정, nil)
+// · 충돌 (nil, 판정, nil) · 조회 실패 (nil, nil, errIdemLookup).
+func (s *idemStore) persistedMatch(ctx context.Context, key, fingerprint string) (*idemEntry, *IdemMatch, error) {
+	e, err := s.loadPersisted(ctx, key)
+	if err != nil || e == nil {
+		return nil, nil, err
+	}
+	m := JudgeIdemMatch(e.fingerprint, fingerprint)
+	if m.Conflict {
+		return nil, &m, nil
+	}
+	return e, &m, nil
 }
 
 // begin 은 키를 선점하거나 기존 결과를 돌려준다.
 //
-// 돌려주는 것 셋 중 하나다 — 새로 처리하라(entry, false, nil) ·
-// 기존 결과를 재생하라(entry, true, nil) · 충돌이다(nil, false, err).
+// 돌려주는 것 넷 중 하나다 — 새로 처리하라(entry, false, nil, nil) · 기존 결과를 재생하라(entry, true, 판정, nil) ·
+// 충돌이다(nil, false, 판정, nil) · 키 이름 공간을 못 읽었다(nil, false, nil, errIdemLookup - 쓰기 0 으로 거절한다).
+// 기다리다 취소되면 (nil, false, 판정, nil) 이고 판정은 충돌이 아니다.
 //
 // route 는 이 키를 어느 원장과 맞대는가다(idemRoute).
-func (s *idemStore) begin(ctx context.Context, key, fingerprint string, route idemRoute) (*idemEntry, bool, *IdemMatch) {
-	e, replay, m := s.claim(ctx, key, fingerprint, route)
-	if e == nil || replay || route.revision {
-		return e, replay, m
-	}
-	// ★ 개정 원장은 키를 **잡은 뒤에** 본다. 잡기 전에 보면, 같은 키의 서브 프로젝트 쓰기가 그 사이 개정을 커밋하고 메모리 자리를
-	//   비울 때(그 라우트는 응답을 안 남긴다) 둘 다 성공한다. 잡은 뒤면 그 쓰기는 끝났고(개정이 보인다) 아직이면 메모리 자리에서
-	//   이미 충돌이다.
-	taken, err := s.subprojectIdemTaken(ctx, key)
-	if !taken {
-		if err != nil {
-			s.log.WarnContext(ctx, "서브 프로젝트 개정의 멱등 키 조회 실패 — 이 요청은 그 원장과 키를 맞대지 못했다",
-				"error", err.Error())
+func (s *idemStore) begin(ctx context.Context, key, fingerprint string, route idemRoute) (*idemEntry, bool, *IdemMatch, error) {
+	if route.persist {
+		// ★ 거기 남기는 라우트는 DB 를 **먼저** 본다. 메모리가 비어 있는 유일한 이유가 재기동이고, 그 순간이 바로 이 층이
+		//   존재하는 이유다.
+		if e, m, err := s.persistedMatch(ctx, key, fingerprint); err != nil || m != nil {
+			return e, e != nil, m, err
 		}
-		return e, false, nil
 	}
-	s.abandon(key, e)
-	return nil, false, &IdemMatch{Conflict: true,
-		Reason: "이 키는 서브 프로젝트 쓰기에 이미 쓰였다 — 다른 요청이 같은 키를 재사용했다"}
+	e, replay, m := s.claim(ctx, key, fingerprint)
+	if e == nil || replay {
+		return e, replay, m, nil
+	}
+	// ★ 다른 원장은 키를 **잡은 뒤에** 본다 - 두 방향 모두 같은 순서다. 잡기 전에 보면, 같은 키의 다른 라우트 쓰기가 그 사이
+	//   커밋하고 메모리 자리를 비울 때(개정 원장 라우트는 응답을 안 남기고, 다른 라우트의 자리도 밀려날 수 있다) 둘 다 성공한다.
+	//   잡은 뒤면 그 쓰기는 끝났고(그 원장에 보인다) 아직이면 메모리 자리에서 이미 충돌이다.
+	//   남은 틈: 공통 원장 라우트가 커밋한 뒤 그 영속 기록을 쓰기 전(finish)에 메모리에서 밀려나면 영속 표에도 아직 없다 - 업무와
+	//   멱등 기록이 다른 트랜잭션인 한 닫히지 않는다.
+	if route.revision {
+		pe, pm, err := s.persistedMatch(ctx, key, fingerprint)
+		if err != nil || pm != nil {
+			s.abandon(key, e)
+			return pe, pe != nil, pm, err
+		}
+		return e, false, nil, nil
+	}
+	taken, err := s.subprojectIdemTaken(ctx, key)
+	switch {
+	case err != nil:
+		s.abandon(key, e)
+		return nil, false, nil, &errIdemLookup{ledger: "서브 프로젝트 개정 원장", err: err}
+	case taken:
+		s.abandon(key, e)
+		return nil, false, &IdemMatch{Conflict: true,
+			Reason: "이 키는 서브 프로젝트 쓰기에 이미 쓰였다 — 다른 요청이 같은 키를 재사용했다"}, nil
+	}
+	return e, false, nil, nil
 }
 
-// subprojectIdemTaken 은 개정 원장에 그 키가 남았는가다. 영속 계층이 없으면 거짓이다.
+// subprojectIdemTaken 은 개정 원장에 그 키가 남았는가다. 영속 계층이 없으면 거짓이다. 오류는 「없음」이 아니다(begin 이 거절한다).
 func (s *idemStore) subprojectIdemTaken(ctx context.Context, key string) (bool, error) {
 	if s.db == nil {
 		return false, nil
@@ -497,19 +539,9 @@ func (s *idemStore) abandon(key string, e *idemEntry) {
 	e.closeOnce.Do(func() { close(e.done) })
 }
 
-// claim 은 공통 원장(영속 · 메모리)에서 키를 선점하거나 기존 결과를 돌려준다. begin 과 같은 셋 중 하나다.
-func (s *idemStore) claim(ctx context.Context, key, fingerprint string, route idemRoute) (*idemEntry, bool, *IdemMatch) {
-	// ★ DB 를 **먼저** 본다. 메모리가 비어 있는 유일한 이유가 재기동이고,
-	//   그 순간이 바로 이 층이 존재하는 이유다.
-	if route.persist || route.revision {
-		if e := s.loadPersisted(ctx, key); e != nil {
-			m := JudgeIdemMatch(e.fingerprint, fingerprint)
-			if m.Conflict {
-				return nil, false, &m
-			}
-			return e, true, &m
-		}
-	}
+// claim 은 메모리 표에서 키를 선점하거나 기존 결과를 돌려준다. 새로 처리하라(entry, false, nil) · 재생하라(entry, true, 판정) ·
+// 충돌 · 취소(nil, false, 판정) 셋 중 하나다. 영속 원장은 begin 이 본다.
+func (s *idemStore) claim(ctx context.Context, key, fingerprint string) (*idemEntry, bool, *IdemMatch) {
 	for {
 		s.mu.Lock()
 		s.evictLocked()

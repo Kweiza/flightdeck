@@ -26,6 +26,24 @@ func subprojectsPath(project string) string {
 	return "/api/v1/projects/" + urlPath(project) + "/subprojects"
 }
 
+// subprojectsTarget 은 subprojectsPath 의 거꿀이다 - 그 경로가 가리키는 프로젝트 id(그 꼴이 아니거나 풀리지 않으면 빈 글). 순수
+// 함수다. urlPath 의 이스케이프는 경로 풀기(url.PathUnescape)로 되돌아간다.
+func subprojectsTarget(path string) string {
+	rest, ok := strings.CutPrefix(path, "/api/v1/projects/")
+	if !ok {
+		return ""
+	}
+	esc, ok := strings.CutSuffix(rest, "/subprojects")
+	if !ok || esc == "" || strings.Contains(esc, "/") {
+		return ""
+	}
+	id, err := url.PathUnescape(esc)
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
 // subprojectReq 는 서브 프로젝트 쓰기의 본문이다. 필드 이름이 internal/api 의 subprojectRequest 와 어긋나면 서버가 조용히 0값을
 // 받는다(subproject_cli_test.go 가 잠근다). 작성자 · 기기 · via 칸은 없다 - 서버가 토큰과 세션에서 정한다. expected_rev 는 --rev 를
 // 줬을 때만 싣는다.
@@ -200,11 +218,7 @@ func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, 
 	}
 	res, err := a.cli.Write(ctx, CmdProjectSub, subprojectsPath(target), req)
 	if err != nil {
-		if errors.Is(err, ErrOutcomeUnknown) { // 「못 고쳤다」가 아니다 - 이미 고쳤을 수 있다
-			fmt.Fprintln(out, res.Reason)
-			return 1
-		}
-		fmt.Fprintf(out, "고치지 못했다: %s\n", subprojectFailure(err))
+		fmt.Fprintln(out, FailureLine("고치지 못했다", err, subprojectFailure))
 		return 1
 	}
 	if !res.Sent {
@@ -355,7 +369,7 @@ func subprojectFailure(err error) string {
 		}
 		return head + " - 그 사이 다른 쓰기가 있었다." + now + " fd project sub ls 로 보고 --rev 를 지금 개정으로 다시 불러라"
 	case judge.SubprojectNotFound, judge.SubprojectNameTaken, judge.SubprojectMemberOverlap, judge.SubprojectOverlap,
-		judge.SubprojectLimit, service.CodeSubprojectBaseMoved, service.CodeSubprojectBaseUnknown,
+		judge.SubprojectLimit, service.CodeSubprojectBaseMoved, service.CodeSubprojectBaseUnknown, service.CodeSubprojectBaseTooLarge,
 		service.CodeSubprojectOp, service.CodeSubprojectName, service.CodeSubprojectPaths, service.CodeEmptyReason,
 		service.CodeSubprojectReason:
 		return head + " - " + ae.Message

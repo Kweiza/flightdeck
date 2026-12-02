@@ -118,6 +118,9 @@ const (
 	DegradedDrop DegradedMode = "drop"
 	// DegradedRefuse — 하지 않았다. 배타는 서버만 보장할 수 있다.
 	DegradedRefuse DegradedMode = "refuse"
+	// DegradedUnknown — 결과 모름. 요청은 나갔는데 응답을 잃었다 - 서버가 이미 반영했을 수 있어 「하지 않았다」가 아니다.
+	// 렌더는 결과 모름 줄(OutcomeUnknownLine) 하나다.
+	DegradedUnknown DegradedMode = "unknown"
 	// DegradedReplay — 서버가 **이미 갖고 있던 요청**이라 첫 응답을 그대로 돌려줬다.
 	//
 	// 미도달이 아니다. 서버는 멀쩡했고 호출도 성공했는데 **새로 만들어진 것이 없다.**
@@ -144,7 +147,17 @@ type Degraded struct {
 }
 
 func (d *Degraded) Error() string {
+	if d.Mode == DegradedUnknown {
+		return OutcomeUnknownLine(d.What, d.Reason)
+	}
 	return fmt.Sprintf("%s: 조정 서버 미도달(%s) — %s", d.What, d.Mode, d.Reason)
+}
+
+// OutcomeUnknownLine 은 결과 모름 한 줄이다. 순수 함수다. 「미도달 — 하지 않았다」 · 「못 했다」 머리를 붙이지 않는다 - 요청은
+// 나갔고 서버가 이미 반영했을 수 있다. 사유(reason)가 결과 모름과 확인할 자리를 말한다. MCP 렌더(RenderDegraded)와 CLI 의 실패 줄이
+// 이 한 자리를 쓴다.
+func OutcomeUnknownLine(what, reason string) string {
+	return what + " · " + clip(reason, 600)
 }
 
 func (d *Degraded) Unwrap() error { return d.Cause }
@@ -188,6 +201,8 @@ func DegradedDid(m DegradedMode) string {
 		return "버렸다 — 다음 신호가 다시 만든다"
 	case DegradedRefuse:
 		return "**하지 않았다**"
+	case DegradedUnknown:
+		return "결과 모름(이미 반영됐을 수 있다)"
 	default:
 		return fmt.Sprintf("열화 처방 %q 를 이 계층이 모른다 — 무엇을 했는지 말할 수 없다", clip(string(m), 40))
 	}
@@ -200,6 +215,9 @@ func DegradedDid(m DegradedMode) string {
 func RenderDegraded(d *Degraded) string {
 	if d == nil {
 		return ""
+	}
+	if d.Mode == DegradedUnknown {
+		return OutcomeUnknownLine(d.What, d.Reason)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s · 조정 서버 미도달 — %s\n", d.What, DegradedDid(d.Mode))

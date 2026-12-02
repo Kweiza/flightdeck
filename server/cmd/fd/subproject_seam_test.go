@@ -241,7 +241,8 @@ func TestProjectSubSeam(t *testing.T) {
 	noRoute.Store(false)
 	cut.Store(true)
 	if code, out := h.runEnv(noSess, "", "project", "sub", "set", "web", "web2", "--reason", "응답을 잃는다"); code != 1 ||
-		!strings.Contains(out, "결과 모름 — `fd project sub ls --history` 로 확인 뒤 다시") || strings.Contains(out, "고치지 못했다") {
+		!strings.Contains(out, "결과 모름 — `fd project sub ls --history --project "+setupShellQuote(h.project)+"` 로 확인 뒤 다시") ||
+		strings.Contains(out, "고치지 못했다") {
 		t.Fatalf("응답을 잃은 쓰기 rc=%d:\n%s", code, out)
 	}
 	if got := h.subprojectRevisions(); len(got) != 5 {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -471,5 +472,68 @@ func TestSubprojectAckReadsTheBranchNotASameNamedTag(t *testing.T) {
 	}
 	if r = f.revise(t, aliceDevice(), subSet("board", "board")); r.Base.SHA != head {
 		t.Fatalf("set 기준 %s - 브랜치 머리 %s 여야 한다", r.Base.SHA, head)
+	}
+}
+
+// topNamesGit 은 진짜 저장소 위에서 최상위 이름만 *top 으로 바꿔 낸다 - 상한을 넘는 트리를 파일 시스템에 짓지 않고 ack 의 기준
+// 크기를 정한다.
+type topNamesGit struct {
+	GitReader
+	top *[]string
+}
+
+func (g topNamesGit) TopNames(context.Context, string) ([]string, error) { return *g.top, nil }
+
+// namesOfJSONSize 는 JSON 배열로 꼭 size 바이트가 되는 이름 목록이다(마지막 이름을 채워 맞춘다).
+func namesOfJSONSize(t *testing.T, size int) []string {
+	t.Helper()
+	names, n := []string{}, 2 // []
+	for {
+		name := fmt.Sprintf("%04d-%s", len(names), strings.Repeat("n", 250))
+		add := len(name) + 2 // 따옴표
+		if len(names) > 0 {
+			add++ // 쉼표
+		}
+		if n+add > size {
+			break
+		}
+		names, n = append(names, name), n+add
+	}
+	names[len(names)-1] += strings.Repeat("p", size-n)
+	if b, err := json.Marshal(names); err != nil || len(b) != size {
+		t.Fatalf("전제가 깨졌다 - 이름 목록이 JSON 으로 %d 바이트다(%d 여야 한다, %v)", len(b), size, err)
+	}
+	return names
+}
+
+// ack 의 기준 최상위 이름은 저장 꼴(JSON 배열)로 SubprojectBaseTopMaxBytes 안이어야 남는다: 꼭 상한이면 남고, 한 바이트라도 넘으면
+// 409 subproject_base_too_large 로 원장 변화 0 이며 사유에 그 크기와 상한을 댄다. 그래서 개정 행 하나가 이력의 바이트 상한을
+// 혼자 넘지 못한다. set 은 base_top 을 안 남겨 상한과 무관하다.
+func TestSubprojectAckRefusesABaseTopOverTheWriteCap(t *testing.T) {
+	var top []string
+	f := newSubprojectFixture(t, WithGitFactory(func(repo string) GitReader {
+		return topNamesGit{GitReader: gitreader.New(repo), top: &top}
+	}))
+	if SubprojectBaseTopMaxBytes >= SubprojectHistoryMaxBytes {
+		t.Fatalf("전제가 깨졌다 - ack 상한 %d 가 이력 상한 %d 보다 작지 않다", SubprojectBaseTopMaxBytes, SubprojectHistoryMaxBytes)
+	}
+
+	top = namesOfJSONSize(t, SubprojectBaseTopMaxBytes+1)
+	before := f.ledger(t)
+	_, err := f.s.ReviseSubprojects(aliceDevice(), subAck())
+	if code := subprojectCode(err); code != CodeSubprojectBaseTooLarge ||
+		!strings.Contains(err.Error(), strconv.Itoa(SubprojectBaseTopMaxBytes+1)) || !strings.Contains(err.Error(), strconv.Itoa(SubprojectBaseTopMaxBytes)) {
+		t.Fatalf("상한을 한 바이트 넘는 ack: %s (%v) - 크기와 상한을 댄 409 여야 한다", code, err)
+	}
+	if after := f.ledger(t); after != before {
+		t.Fatalf("상한 거절이 원장을 바꿨다: %s → %s", before, after)
+	}
+	if r := f.revise(t, aliceDevice(), subSet("board", "board")); r.Rev != 1 {
+		t.Fatalf("set 은 기준 이름과 무관하게 남아야 한다: 개정 %d", r.Rev)
+	}
+
+	top = namesOfJSONSize(t, SubprojectBaseTopMaxBytes)
+	if r := f.revise(t, aliceDevice(), subAck()); r.Rev != 2 || len(r.Base.Top) != len(top) {
+		t.Fatalf("꼭 상한인 ack 는 남아야 한다: 개정 %d · 이름 %d 개", r.Rev, len(r.Base.Top))
 	}
 }

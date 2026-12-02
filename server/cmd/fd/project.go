@@ -177,7 +177,7 @@ func (a *App) runProjectRm(ctx context.Context, args []string, out io.Writer) in
 			Actor: user, Reason: *reason, Confirm: *yes,
 		})
 	if err != nil {
-		fmt.Fprintf(out, "지우지 못했다: %v\n", err)
+		fmt.Fprintln(out, FailureLine("지우지 못했다", err, nil))
 		return 1
 	}
 	if !res.Sent {
