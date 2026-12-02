@@ -1618,7 +1618,7 @@ A card's branch (which subproject it belongs to) is not stored; it is decided fr
   branch line only reads it).
 
 When the definitions fall behind the repository's shape (a folder was moved, a new top-level folder appeared), flightdeck
-reports it as "stale" (낡음). For now this is the default branch's share: the server compares the tree at the default
+reports it as "stale" (낡음). `ls`, doctor, the board and the banner show the default branch's share: the server compares the tree at the default
 branch tip with the definitions, roster and last `ack` baseline read at the same moment. With no definitions it does not
 read git at all. No separate warning row or event is written (it is measured on every read).
 
@@ -1656,6 +1656,30 @@ read git at all. No separate warning row or event is written (it is measured on 
 - Not received is not clean: against an old server without this field, `ls` says "낡음: 이 서버는 안 낸다(재지 않았다)" (not
   measured) and doctor says the server does not report it. When the server is unreachable and a cache is shown, the block
   adds "캐시된 응답이라 지금 경고가 아니다" (cached, not a current warning) and the banner gets no tail.
+- The end of a `land` turn and of a `finish` reply carries this branch's share (CLI, MCP and `fd lane wait` print the same
+  text). While the session worktree's HEAD is not yet an ancestor of the default branch tip, the fork point (merge-base),
+  HEAD and tip trees tell what this branch emptied and which top-level names it added:
+
+  ```
+  서브 프로젝트 낡음(이 브랜치 몫) 1건:
+    ⚠ board 범위 비움. 칠 명령: fd project sub set board web/board --project p --rev 2 --reason 'board 를 web/board 로 옮김' (새 최상위 web 도 함께 풀린다)
+  ```
+
+  - Only the first 3 come with commands; the rest are counted as "외 n건(이 브랜치 몫이라 fd project sub ls 에는 없다)"
+    (n more - `ls` shows only the default branch's share). An `ack` for a top-level name this branch added only takes
+    effect after landing ("프로젝트 몫이면 랜딩 뒤: …").
+  - `land` starts one rename diff, only when a scope was emptied, to fill in the command. `finish` starts no new diff, so
+    its command is a template.
+  - After landing, `land` says nothing and `finish` prints one line only when the default branch's share has warnings:
+    "서브 프로젝트 낡음 N건(기본 브랜치, 이 브랜치 탓인지는 안 쟀다): fd project sub ls" (N stale on the default branch, not
+    checked whether this branch caused them).
+  - If the ancestry check fails (no such ref, no common ancestor) it is not folded into "not landed yet" - it is unknown.
+    The session worktree is looked up in the server repository's worktree list (not found means HEAD unknown).
+  - The tail is measured only **after** the turn or the finish has committed, within what is left of the reply deadline
+    (3 seconds from when the request came in). Past it the tail reads "서브 프로젝트 낡음(이 브랜치 몫): 미확인(시간 초과)"
+    (unknown, timed out) and the turn or finish still succeeds. The `finish` tail is part of the first reply, so resending
+    with the same idempotency key returns that tail as is instead of measuring again. With no definitions there is no
+    tail, and an old server has none either (it is never shown as "0").
 - Time limits are 2 seconds for the board and the banner, 5 seconds for `ls` and doctor. Past them only that axis is
   unknown (timeout); everything else is shown as usual.
 - Limits:

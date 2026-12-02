@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -262,4 +263,83 @@ func TestSessionStartSubprojectBannerTail(t *testing.T) {
 		t.Fatalf("오프라인 캐시 보드: %q", l)
 	}
 	h.up()
+}
+
+// 섞인 판: land 차례 · finish 응답의 낡음 꼬리(subproject_drift)는 새 서버면 렌더에 한 줄로 나오고, 옛 서버(진짜 응답에서 그 칸을 지운
+// 것)면 CLI 가 깨지지 않고 같은 종료 코드로 아무 말도 안 한다(「0건」이라고 지어내지 않는다).
+func TestDriftTailOldServerFixture(t *testing.T) {
+	h := newHarness(t)
+	var old atomic.Bool
+	sawField := map[string]bool{}
+	h.down()
+	h.wrap = func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			what := ""
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/landing":
+				what = "land"
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/finish"):
+				what = "finish"
+			}
+			if what == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			rec := httptest.NewRecorder()
+			next.ServeHTTP(rec, r)
+			var m map[string]any
+			if json.Unmarshal(rec.Body.Bytes(), &m) == nil {
+				if _, ok := m["subproject_drift"]; ok {
+					sawField[what] = true
+				}
+				if old.Load() {
+					delete(m, "subproject_drift")
+				}
+			}
+			maps.Copy(w.Header(), rec.Header())
+			w.WriteHeader(rec.Code)
+			if m != nil {
+				_ = json.NewEncoder(w).Encode(m)
+			} else {
+				_, _ = w.Write(rec.Body.Bytes())
+			}
+		})
+	}
+	h.up()
+	for _, id := range []string{"t-new", "t-old"} {
+		if code, out := h.runEnv(h.env, "", "add", "--id", id, "--title", "제목", "--body", "본문"); code != 0 {
+			t.Fatalf("add rc=%d:\n%s", code, out)
+		}
+	}
+	at := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	if _, err := h.st.DB().Exec(`INSERT INTO project_subproject(project, name, paths, created_at, updated_at) VALUES ($1, 'board', '["board"]', $2, $2)`,
+		h.project, at); err != nil {
+		t.Fatal(err)
+	}
+	// 이 하네스의 프로젝트 경로는 시험이 도는 저장소다 - 기본 브랜치를 없는 이름으로 두어 꼬리가 늘 한 줄(미확인)을 내게 한다.
+	if _, err := h.st.DB().Exec(`UPDATE project SET default_branch = 'no-such-branch' WHERE id = $1`, h.project); err != nil {
+		t.Fatal(err)
+	}
+	const tail = "서브 프로젝트 낡음(이 브랜치 몫): 미확인(기본 브랜치가 없다)"
+	for _, round := range []struct {
+		item string
+		old  bool
+	}{{"t-new", false}, {"t-old", true}} {
+		old.Store(round.old)
+		sawField = map[string]bool{}
+		code, out := h.runEnv(h.env, "", "land")
+		if code != 0 || !strings.Contains(out, "land · 네 차례다") || strings.Contains(out, tail) == round.old {
+			t.Fatalf("land(옛 서버 %v) rc=%d:\n%s", round.old, code, out)
+		}
+		if code, out := h.runEnv(h.env, "", "pick", round.item); code != 0 {
+			t.Fatalf("pick rc=%d:\n%s", code, out)
+		}
+		code, out = h.runEnv(h.env, "", "finish", round.item, "--outcome", "done", "--title", "끝", "--body", "본문")
+		if code != 0 || !strings.Contains(out, "finish · "+round.item) || strings.Contains(out, tail) == round.old || strings.Contains(out, "0건(이 브랜치") {
+			t.Fatalf("finish(옛 서버 %v) rc=%d:\n%s", round.old, code, out)
+		}
+		if !sawField["land"] || !sawField["finish"] {
+			t.Fatalf("고정물의 전제: 진짜 응답에 칸이 있어야 한다: %v", sawField)
+		}
+	}
 }

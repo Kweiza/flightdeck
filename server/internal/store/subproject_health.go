@@ -147,3 +147,38 @@ func (s *Store) readHealth(ctx context.Context, q dbtx, project string, known *h
 	}
 	return h, nil
 }
+
+// DriftRead 는 land 차례 · finish 꼬리(브랜치 몫 낡음)의 원장 재료다. 한 읽기 스냅숏(T0)에서 읽는다(Store.DriftSnapshot).
+type DriftRead struct {
+	Branch BranchSource
+	// Session 은 꼬리를 물은 세션 행이다(그 세션의 프로젝트 · 워크트리로 HEAD 를 찾는다). 정의가 없으면 안 읽는다.
+	Session model.Session
+	// Health 는 건강 재료다(정의가 있을 때만 - 없으면 nil 이고 그 뒤 질의를 안 한다). 옮김 기준은 안 읽는다 - 꼬리는 기본 브랜치
+	// 몫의 옮김 제안을 짓지 않는다.
+	Health *HealthRead
+}
+
+// DriftSnapshot 은 프로젝트 project 의 정의 → 명부 → 세션 sessionID → 건강 재료(마지막 질의들)를 한 읽기 트랜잭션에서 읽는다. 정의를
+// **먼저** 읽고 없으면 끝낸다 - 서브 프로젝트가 없는 프로젝트의 land · finish 는 정의 질의 하나 말고 더 묻지 않는다. 쓰지 않는다.
+func (s *Store) DriftSnapshot(ctx context.Context, project, sessionID string) (DriftRead, error) {
+	var out DriftRead
+	err := s.readTx(ctx, func(q *txConn) error {
+		var err error
+		if out.Branch.Defs, err = subprojectDefs(ctx, q, project); err != nil || len(out.Branch.Defs) == 0 {
+			return err
+		}
+		if out.Branch.Root, out.Branch.Members, err = workspaceRoster(ctx, q, project); err != nil {
+			return err
+		}
+		if out.Session, err = getSession(ctx, q, sessionID); err != nil {
+			return err
+		}
+		h, err := s.readHealth(ctx, q, project, nil, false) // 마지막 질의들이다(HealthRead)
+		out.Health = &h
+		return err
+	})
+	if err != nil {
+		return DriftRead{}, err
+	}
+	return out, nil
+}

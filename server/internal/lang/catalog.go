@@ -11,6 +11,12 @@ var catalog = [][2]string{
 	{"  서브 프로젝트 낡음  이 서버는 서브 프로젝트 낡음을 안 낸다(재지 않았다)", "  subproject staleness  this server does not report it (not measured)"},
 	{"  서브 프로젝트 낡음  못 읽었다(응답 해석 실패)", "  subproject staleness  could not read (response not parsed)"},
 	{"  서브 프로젝트 낡음  못 읽었다({$})", "  subproject staleness  could not read ({1})"},
+	// land 차례 · finish 의 낡음 꼬리(service.(*BranchDrift).Lines) - 건 줄(DriftLine)은 사유 · 명령 글이 섞여 옮기지 않는다.
+	{"서브 프로젝트 낡음(이 브랜치 몫) {n}건(미확인 {n}):", "Subproject staleness (this branch): {1} ({2} unconfirmed):"},
+	{"서브 프로젝트 낡음(이 브랜치 몫) {n}건:", "Subproject staleness (this branch): {1}:"},
+	{"  외 {n}건(이 브랜치 몫이라 fd project sub ls 에는 없다)", "  {1} more (this branch's share - fd project sub ls does not list them)"},
+	{"서브 프로젝트 낡음 {n}건(기본 브랜치, 이 브랜치 탓인지는 안 쟀다): fd project sub ls", "{1} stale subproject definition(s) on the default branch (not checked whether this branch caused them): fd project sub ls"},
+	{"서브 프로젝트 낡음(이 브랜치 몫): 미확인(시간 초과)", "Subproject staleness (this branch): unconfirmed (timed out)"},
 	{"서브 프로젝트 낡음 없음(기본 브랜치 {w} · 개정 {n})", "no subproject staleness (default branch {1} · revision {2})"},
 	{"  서브 프로젝트 낡음  ", "  subproject staleness  "},
 	{"보드 · ", "board · "},

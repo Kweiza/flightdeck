@@ -215,6 +215,9 @@ type Service struct {
 
 	// dc 는 카드 파생의 보관소다, 커밋 쌍의 순수 결과와 워크트리 미커밋 관측(derive_cache.go).
 	dc *deriveCache
+
+	// replyBudget 은 land 차례 · finish 의 응답 기한이다(서비스에 들어온 때부터, subproject_tail.go). 시험만 줄인다.
+	replyBudget time.Duration
 }
 
 // DeriveStats 는 세션 카드 파생의 누적 비용이다.
@@ -313,7 +316,8 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Service {
 		git: func(repo string) GitReader {
 			return gitreader.New(repo, gitreader.WithLogger(log))
 		},
-		dc: newDeriveCache(),
+		dc:          newDeriveCache(),
+		replyBudget: actionReplyBudget,
 	}
 	for _, o := range opts {
 		o(s)

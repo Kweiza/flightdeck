@@ -69,16 +69,11 @@ func (s *Service) subprojectHealth(ctx context.Context, mode readMode, budget ti
 		defer cancel()
 		proj := src.Read.Project
 		g := s.gitIn(proj.Path, mode)
-		live := judge.SubprojectScopeOf(src.Project, in.Roster, in.Defs).LivePaths()
+		live := livePaths(src.Project, in)
 		var tipFacts model.TreeFacts
 		h.Tip, in.Tip, tipFacts, h.At = s.observeTip(ctx, g, mode, proj, live)
 		if in.Tip.Err == "" {
-			if gone := absentPaths(tipFacts, live); len(gone) > 0 {
-				in.Heads = s.observeHeads(ctx, mode, proj.Path, src.Read.Heads, gone)
-				if moves && src.Read.Stage == "" {
-					in.Moves = s.driftMoves(ctx, g, mode, proj.Path, src, h.Tip, tipFacts)
-				}
-			}
+			s.observeGone(ctx, g, mode, src, &in, h.Tip, tipFacts, live, moves)
 		}
 	}
 	h.Items = judge.SubprojectDrift(in)
@@ -113,6 +108,11 @@ func driftInputOf(src healthSource) judge.DriftInput {
 	return in
 }
 
+// livePaths 는 판정 입력의 살아 있는 범위 경로다(나무 사실에 물을 경로 - 건강 · land/finish 꼬리가 같은 것을 묻는다).
+func livePaths(project string, in judge.DriftInput) []string {
+	return judge.SubprojectScopeOf(project, in.Roster, in.Defs).LivePaths()
+}
+
 // observeTip 은 기본 브랜치 끝(BranchTip)과 그 나무 사실(살아 있는 범위 경로 paths)을 읽는다. 못 읽으면 obs.Err 가 사유 코드다. at 은
 // 끝을 git 에서 읽은 때다(보관본을 쓰지 않으니 이것이 실제 관측 시각이다). land · finish 의 브랜치 몫도 같은 끝을 이 함수로 읽는다.
 func (s *Service) observeTip(ctx context.Context, g GitReader, mode readMode, proj model.Project, paths []string) (
@@ -130,6 +130,22 @@ func (s *Service) observeTip(ctx context.Context, g GitReader, mode readMode, pr
 		return tip, judge.TreeObs{Err: model.TreeErrCode(err)}, model.TreeFacts{}, at
 	}
 	return tip, judge.TreeObs{Facts: facts}, facts, at
+}
+
+// observeGone 은 기본 브랜치 몫의 둘째 단계다: 끝에 없는 범위 경로가 있을 때만 선점 HEAD 들(그리고 moves 면 정의마다 옮김 재료)을
+// 읽어 in 에 채운다. 건강(보드 · GET)과 랜딩 뒤 finish 꼬리가 같은 이 함수를 지난다.
+func (s *Service) observeGone(ctx context.Context, g GitReader, mode readMode, src healthSource, in *judge.DriftInput, tip string,
+	tipFacts model.TreeFacts, live []string, moves bool) {
+
+	gone := absentPaths(tipFacts, live)
+	if len(gone) == 0 {
+		return
+	}
+	repo := src.Read.Project.Path
+	in.Heads = s.observeHeads(ctx, mode, repo, src.Read.Heads, gone)
+	if moves && src.Read.Stage == "" {
+		in.Moves = s.driftMoves(ctx, g, mode, repo, src, tip, tipFacts)
+	}
 }
 
 // absentPaths 는 paths 가운데 나무에서 없음 확정(키가 있고 false)인 것이다.

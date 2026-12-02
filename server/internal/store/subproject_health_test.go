@@ -202,3 +202,35 @@ func TestHealthQueriesUseKeys(t *testing.T) {
 		}
 	})
 }
+
+// land · finish 꼬리의 재료(DriftSnapshot): 정의를 먼저 읽고 없으면 끝낸다(세션 · 건강 질의 0 - 없는 세션 id 도 묻지 않는다). 있으면 같은
+// 스냅숏에서 세션과 건강 재료(옮김 기준은 안 읽는다)를 싣고, 건강 질의가 실패해도 그 축(Stage)만이다.
+func TestDriftSnapshotReadsDefinitionsFirst(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		sess := healthLedger(t, s)
+		d, err := s.DriftSnapshot(ctx, "p", sess.ID)
+		if err != nil || d.Health == nil || d.Health.Stage != "" || d.Session.ID != sess.ID || d.Session.Worktree != "/w/cc-a" ||
+			len(d.Branch.Defs) != 1 || d.Health.LastSet != nil || d.Health.Rev != 2 || !d.Health.BaseKnown || len(d.Health.Heads) != 1 {
+			t.Fatalf("정의 있음: %v %+v", err, d)
+		}
+		s.healthFault = func(st string) bool { return st == HealthStageHeads }
+		d, err = s.DriftSnapshot(ctx, "p", sess.ID)
+		s.healthFault = nil
+		if err != nil || d.Health == nil || d.Health.Stage != HealthStageHeads || d.Session.ID != sess.ID {
+			t.Fatalf("건강 질의 실패는 그 축만: %v %+v", err, d)
+		}
+		if _, err := s.DriftSnapshot(ctx, "p", "no-such"); err == nil {
+			t.Fatal("정의가 있으면 세션을 읽는다 - 없는 세션은 오류다")
+		}
+
+		pgExec(t, s, `DELETE FROM project_subproject`)
+		var asked []string
+		s.healthFault = func(st string) bool { asked = append(asked, st); return false }
+		d, err = s.DriftSnapshot(ctx, "p", "no-such")
+		s.healthFault = nil
+		if err != nil || d.Health != nil || d.Session.ID != "" || len(asked) != 0 {
+			t.Fatalf("정의 0 인데 더 물었다: %v %+v %v", err, d, asked)
+		}
+	})
+}

@@ -516,7 +516,25 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     실패가 아니다 - 종료 0) · doctor 서버 절 줄(상태와 알려진 코드만 - 서버 본문 금지) · 조정 세션(`coordinatorSkip` - 받는 곳 적기와
     같은 술어) 배너 첫 줄 꼬리(경고만, 캐시 보드면 안 붙인다). 새 라우트 · MCP 도구 · 스키마 변화가 없다.
   - 한계: 선점 HEAD 는 서버 저장소의 워크트리 목록에 있는 것만 읽는다(다른 기기의 워크트리는 미확인). ack 기준은 이름만이라 gitlink
-    ↔ 같은 이름 디렉터리 바뀜은 새 최상위로 안 잡힌다(옛 기준 행을 고치지 않는다). 브랜치 몫(land · finish 응답)은 셋째 단계다.
+    ↔ 같은 이름 디렉터리 바뀜은 새 최상위로 안 잡힌다(옛 기준 행을 고치지 않는다).
+- **서브 프로젝트 낡음(land 차례 · finish 꼬리, 브랜치 몫)**: `LandResult.subproject_drift`(turn 에만) · `FinishResult.subproject_drift`
+  (`omitempty` 포인터 - 칸 없음은 옛 서버 · 정의 0 · 다른 프로젝트 세션이다). 판정은 같은 `judge.SubprojectDrift`(`Branch` 입력),
+  글은 `service.(*BranchDrift).Lines` 하나이고 `RenderLand` · `RenderFinish`(CLI · MCP · lane wait)가 그것을 부른다.
+  - 재료: 별도 읽기 Tx 하나(`store.DriftSnapshot`) - 정의를 **먼저** 읽고 0 이면 끝(세션 · 건강 질의 · git · 자리 기다림 0), 있으면
+    명부 → 세션 행 → 건강 질의(마지막, 옮김 기준 없음). git 은 판정 자리(`readNow`)에서 끝 `BranchTip` · 그 나무 → 서버 저장소
+    워크트리 목록에서 세션 워크트리(가장 긴 조상 일치 - 세션이 댄 경로를 `-C` 로 열지 않고 저장소 HEAD 로 대신하지 않는다) →
+    `Ancestry(HEAD, 끝)`. 조상이면 랜딩 뒤, 아니면 `MergeBase` → fork · HEAD 의 `TreeFacts` → (land 만, 비운 경로가 있을 때만)
+    fork → HEAD `RenamedPaths`. `BadRef` · `Orphan` · 오류는 「미랜딩」으로 접지 않고 `fork_unread` 미확인이다.
+  - 랜딩 뒤: land 는 빈 꼬리, finish 는 기본 브랜치 몫(`observeGone` - 건강과 같은 함수, 옮김 없음)의 **수만**(`share: base`,
+    `items: []`) - 남의 낡음을 그 세션의 고칠 명령으로 바꾸지 않는다. finish 는 랜딩 전에도 diff 를 새로 띄우지 않는다(제안은 틀).
+  - 기한: 응답 기한 = 서비스에 들어온 때 + 3초(`actionReplyBudget`, CLI 기본 5초 안). 꼬리는 본체 커밋 뒤에 그 기한의 **남은 몫**
+    (`context.WithDeadline`)만 쓴다 - 고정 예산을 덧붙이지 않는다. 꼬리를 고루틴에서 돌리고 기한에서 `select` 로 끊으므로 DB 풀
+    대기 · 판정 자리 기다림 · 같은 조회에 올라탄 기다림 · git 자식 종료(WaitDelay)까지 기한 안이다. 기한이 이미 지났으면 질의 없이
+    `tree_unknown(timeout)` 이고 본체는 성공이다. 시험은 판정 자리를 다 채운 뒤 `deriveCache.slotWait`(자리 기다림 시작) 신호에 맞춰
+    본체가 이미 커밋됐는지(레인 보유 · 항목 종료) 보고 기한 안 응답을 잰다(잠으로 맞추지 않는다). 감싼 리더는 메서드마다 자리
+    하나를 잡고 놓으며 목록 읽기는 원 리더로 부른다 - 자리 하나만 남겨도 꼬리가 선다(재진입 교착 없음).
+  - 재생: finish 는 미들웨어 영속 멱등이라 꼬리가 첫 응답 바이트에 남고 같은 키 재전송(재기동 뒤 포함)이 그 바이트를 낸다. 별도 경고
+    행 · 이벤트는 없다. land 는 메모리 멱등뿐이라(지금 차례가 응답이다) 재진입마다 새로 잰다.
 - `item_dependents` — **2026-08-23 에 걷혔다(증분 `011`). 아래는 왜 죽었는지의 기록이다.**
   010 이 값을 비우고(143행→0행) 011 이 구조를 걷는 두 단계였다. 011 이 가능해진 것은 같은
   회차가 §7 처방 ⒜·⒞(`fd migrate` · `--rollback`)를 먼저 지었기 때문이다 — `DROP TABLE` 은

@@ -66,6 +66,7 @@ const (
 	DriftWhyHeadUnread  = "head_unread"   // 브랜치 HEAD 나무를 못 읽었다
 	DriftWhyNoRepo      = "no_repo"       // 서버에 그 프로젝트의 저장소 경로가 없다
 	DriftWhyNoBaseSHA   = "no_base_sha"   // (옮김 재료) 그 정의를 지금 범위로 만든 set 이 기준 커밋을 못 남겼다
+	DriftWhyNoDiff      = "no_diff"       // (옮김 재료) 이 자리는 옮김 diff 를 새로 띄우지 않는다(finish 꼬리) - 제안은 틀이다
 )
 
 // 낡음 결과의 상한이다.

@@ -139,6 +139,10 @@ type FinishResult struct {
 	// 아닌가). 후속을 안 만든 호출에서는 아예 계산하지 않는다 — 아래 afterCandidate 참조.
 	AfterCandidate string `json:"after_candidate,omitempty"`
 
+	// SubprojectDrift 는 서브 프로젝트 낡음 꼬리다(subproject_tail.go) - 랜딩 전이면 이 브랜치 몫, 랜딩 뒤면 기본 브랜치 몫의 경고 수.
+	// 첫 응답 바이트에 실리므로 같은 키의 재생은 지금 상태를 다시 재지 않고 같은 꼬리를 낸다. 정의가 없으면 칸이 없다.
+	SubprojectDrift *BranchDrift `json:"subproject_drift,omitempty"`
+
 	Derived
 }
 
@@ -190,6 +194,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 	if err := s.actOnSession(ctx, in.SessionID, "finish"); err != nil {
 		return FinishResult{}, err
 	}
+	begin := time.Now() // 응답 기한의 시작(driftTail) - 실시계다
 	// 세션의 있음은 처음 볼 때 한 번 잰다(labelwrite.go 의 probeWriter, add · label 과 같은 자리) - 후속을 만들 때만 쓰기 Tx 안에서
 	// 다시 잰다(requireWriter). 관문 뒤에 재면 그 사이에 지워진 세션을 「처음부터 미등록」으로 오인한다.
 	pr, err := s.probeWriter(ctx, in.SessionID)
@@ -739,6 +744,8 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 	}
 	// ★ 후속을 만들었을 때만 선행 후보를 잰다. 후속이 0건이면 git 을 한 번도 안 부른다.
 	out.AfterCandidate = s.afterCandidate(ctx, in.Project, in.SessionID, len(out.Followups), d)
+	// ★ 낡음 꼬리는 마지막이다 - 앞의 되읽기까지 쓴 뒤 남은 응답 기한 몫만 쓰고, 넘기면 꼬리만 미확인이다(마무리는 이미 커밋됐다).
+	out.SubprojectDrift = s.driftTail(ctx, begin, finishSite, in.Project, in.SessionID)
 
 	// ★ 마무리는 **git reads 를 0으로 유지한 채** 신선도를 낸다 — afterCandidate 가 git 을
 	// 부를 때도 사유만 옮기고 reads 는 안 올린다. 그 축이 내는 것은 부가 한 줄이고 화면의

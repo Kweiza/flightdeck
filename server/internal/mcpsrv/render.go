@@ -2237,6 +2237,7 @@ func RenderFinish(r service.FinishResult) string {
 		b.WriteString("판단 저장·후속 등록·종료·자원 반납이 한 트랜잭션이었다 — 검산할 순서가 없다.\n")
 	}
 	b.WriteString(finishBalanceLines(r.QueueBalance))
+	writeDriftTail(&b, r.SubprojectDrift)
 	// ★ 파생 실패를 낸다 — 예컨대 커밋 뒤 항목 되읽기가 실패하면 첫 줄의 id·상태는
 	//   트랜잭션이 아는 사실이지만 전문(제목·본문·경로)은 이 응답이 못 읽은 것이다.
 	//   그 사실이 여기 없으면 JSON 에만 남아 MCP·CLI 세션은 결손을 모른 채 지나간다.
@@ -2579,6 +2580,7 @@ func RenderLand(r service.LandResult, now time.Time) string {
 			fmt.Fprintf(&b, "land · 네 차례다 — 레인을 쥐었다 (줄 행 %d)\n", r.RowID)
 		}
 		b.WriteString("다 쓰면 result 로 보고하고 반납해라. 줄 서 놓고 그만두려면 leave 를 써라.\n")
+		writeDriftTail(&b, r.SubprojectDrift)
 
 	case "waiting":
 		fmt.Fprintf(&b, "land · 너는 %d번째다 (줄 행 %d · 자원 %s)\n",
@@ -2662,6 +2664,14 @@ func RenderLand(r service.LandResult, now time.Time) string {
 		fmt.Fprintf(&b, "land · 이 서버가 모르는 상태 %q 다 — 서버 결함이다 (줄 행 %d)\n", r.State, r.RowID)
 	}
 	return b.String()
+}
+
+// writeDriftTail 은 서브 프로젝트 낡음 꼬리(land 차례 · finish)를 붙인다. 글은 service.(*BranchDrift).Lines 하나다 - 칸이 없으면(옛
+// 서버 · 정의 없음) 아무 말도 안 한다.
+func writeDriftTail(b *strings.Builder, d *service.BranchDrift) {
+	for _, line := range d.Lines() {
+		b.WriteString(line + "\n")
+	}
 }
 
 // goneOnServerCards 는 워크트리가 서버에서 안 보인다고 표시된 카드의 짧은 id 다. 순수 함수다.
