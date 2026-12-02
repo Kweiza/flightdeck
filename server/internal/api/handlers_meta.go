@@ -62,6 +62,10 @@ type HealthzBody struct {
 	SelfUpdate SelfUpdateStatus `json:"self_update"`
 	// LedgerBackup 은 매시간 판단 원장 백업이 실제로 돌고 있는가다.
 	LedgerBackup LedgerBackupStatus `json:"ledger_backup"`
+	// HumanAct 는 이 서버가 사람 동작 한 요청(POST /api/v1/items/{id}/act)을 받는가다 - 능력 표지라 늘 참이다. 칸반 보드가 이 칸으로
+	// 길을 고른다: 참이면 /act 하나, 칸이 없는(옛 서버) 정상 응답일 때만 옛 두 요청 길(/label · /judgments). 상태가 아니라 판의
+	// 능력이라 무인증 응답에 실어도 원장의 무엇도 알리지 않는다.
+	HumanAct bool `json:"human_act"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -181,7 +185,8 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		SelfUpdate: su, LedgerBackup: lb,
 		DiskFreePct: h.DiskFreePct, DiskKnown: h.DiskKnown, At: h.At,
 		AuthMode: string(mode), TLS: string(tls),
-		Auth: AuthStatus{TokenSet: tokenSet, Notice: AuthNotice(tokenSet, mode, tls)},
+		Auth:     AuthStatus{TokenSet: tokenSet, Notice: AuthNotice(tokenSet, mode, tls)},
+		HumanAct: true,
 	}
 	// ★ Postgres 면 서버 로그에도 원인 전문이 없다 - store 가 드라이버 문구(접속 문자열의 조각 · 원격 주소를 품는다)를
 	//   걷고 종류 · SQLSTATE 만 남긴다. 「전문은 로그에」라고 하면 없는 것을 찾으러 간다.

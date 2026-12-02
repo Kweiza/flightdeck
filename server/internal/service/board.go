@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
@@ -170,11 +171,14 @@ type BoardView struct {
 	//   침묵과 "갈림 없음"을 구분해야 한다.
 	Splits []judge.SplitReport `json:"splits,omitempty"`
 	// AckReach 는 detail 꼬리 전용이다. nil 이면 이 조회가 안 돌았다는 뜻이다.
-	AckReach  *AckReach            `json:"ack_reach,omitempty"`
-	OpenItems []model.Item         `json:"open_items,omitempty"`
-	Blocked   []model.Judgment     `json:"blocked,omitempty"`
-	Asks      []model.Judgment     `json:"asks,omitempty"`
-	Held      []model.ResourceHold `json:"held,omitempty"`
+	AckReach  *AckReach    `json:"ack_reach,omitempty"`
+	OpenItems []model.Item `json:"open_items,omitempty"`
+	// OpenMarks 는 OpenItems 의 표지다(항목 id → 개정 번호 · 열, 같은 스냅숏). 칸반 목록의 끌어 옮기기가 사람 동작(/act)의 기대값으로
+	// 그대로 보낸다 - 클릭 뒤 새로 읽은 표지로 대신 채우지 않는다(그러면 사람이 본 것과 다른 카드를 옮긴다).
+	OpenMarks map[string]board.Mark `json:"open_marks,omitempty"`
+	Blocked   []model.Judgment      `json:"blocked,omitempty"`
+	Asks      []model.Judgment      `json:"asks,omitempty"`
+	Held      []model.ResourceHold  `json:"held,omitempty"`
 	// Lane 은 랜딩 줄이다. **nil 과 빈 값을 구분한다** — nil 은 이 조회가 레인을 안 읽었다는
 	// 뜻이고, Entries 가 빈 슬라이스인 것은 질의는 돌았는데 아무도 안 섰다는 뜻이다(LaneView 주석).
 	Lane *LaneView `json:"lane,omitempty"`
@@ -338,11 +342,17 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	}
 
 	if opt.IncludeQueue {
-		items, err := s.st.ListOpen(ctx, project)
+		// ★ 열린 항목과 그 표지(개정 번호 · 열)를 한 스냅숏으로 읽는다(store.OpenSnapshot) - 칸반 목록의 끌어 옮기기가 표지를 그대로
+		//   기대값으로 보내므로, 목록과 표지 사이에 개정 · 꼬리표가 끼면 본 적 없는 조합이 된다.
+		snap, err := s.st.OpenSnapshot(ctx, project)
 		if err != nil {
 			return BoardView{}, err
 		}
-		view.OpenItems = items
+		view.OpenItems = snap.Items
+		view.OpenMarks = make(map[string]board.Mark, len(snap.Items))
+		for _, it := range snap.Items {
+			view.OpenMarks[it.ID] = board.MarkOf(it, snap.Claimed[it.ID], snap.Revs[it.ID])
+		}
 	}
 	if opt.IncludeNotes {
 		limit := opt.NoteLimit

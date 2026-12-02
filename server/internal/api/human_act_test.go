@@ -1,0 +1,279 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"testing"
+
+	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 사람 동작 라우트(POST /api/v1/items/{id}/act)의 HTTP 표면: 인증 · 인가 · 거절 본문(current) · 멱등(코드별 남김, 재기동 너머 재생과 그
+// 재인가) · `/` 를 품은 카드 id. 판정 자체(표지 대조 · 경합 · 롤백)는 service 의 human_act_test.go 가 잰다.
+
+// actCardBody 는 보기 둘(A · B)의 결정 카드 본문이다.
+const actCardBody = "### 질문\n무엇으로 할까?\n### 보기: A\n가\n### 보기: B\n나\n선택: A | B"
+
+// actEnv 는 계정 셋(관리자 · alice · bob)의 기기 토큰과, 담당자가 alice 인 사람 차례 결정 카드를 만드는 함수다.
+type actEnv struct {
+	*env
+	adm, alice, bob reqOpt
+}
+
+func newActEnv(t *testing.T) actEnv {
+	t.Helper()
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	admin := e.bootstrapOn("admin").AccountID
+	e.member("alice")
+	e.member("bob")
+	a := actEnv{env: e, adm: bearer(e.device("m-a", admin)), alice: bearer(e.device("m-b", "alice")), bob: bearer(e.device("m-c", "bob"))}
+	e.openSessionWith("cc-a", nil, a.adm) // 프로젝트를 등록한다
+	return a
+}
+
+// card 는 alice 가 맡은 사람 차례 결정 카드 id 를 만든다.
+func (a actEnv) card(t *testing.T, id string) {
+	t.Helper()
+	a.okBody(t, a.write(http.MethodPost, "/api/v1/items", map[string]any{
+		"project": testProject, "id": id, "title": id, "body": actCardBody, "labels": []string{"status:human"}}, a.adm), "항목")
+	a.rawExec("UPDATE item SET assignee = 'alice' WHERE id = " + sqlLit(id))
+}
+
+// view 는 상세(GET /api/v1/items/{id})의 view 다 - 화면이 본 표지.
+func (a actEnv) view(t *testing.T, id string) map[string]any {
+	t.Helper()
+	d := a.okBody(t, a.do(http.MethodGet, "/api/v1/items/"+url.PathEscape(id)+"?project="+testProject, nil, a.adm), "상세")
+	v, ok := d["view"].(map[string]any)
+	if !ok {
+		t.Fatalf("상세에 view 가 없다: %v", d)
+	}
+	return v
+}
+
+// choose 는 표지 v 를 그대로 실은 고르기 본문이다.
+func choose(v map[string]any, choice string) map[string]any {
+	return map[string]any{"project": testProject, "action": "choose", "choice": choice,
+		"expected_rev": v["rev"], "expected_column": v["column"], "expected_turn": v["turn"]}
+}
+
+func actPath(id string) string { return "/api/v1/items/" + url.PathEscape(id) + "/act" }
+
+func TestHumanActOverHTTP(t *testing.T) {
+	a := newActEnv(t)
+	a.card(t, "card")
+	hz := a.okBody(t, a.do(http.MethodGet, "/healthz", nil), "healthz")
+	if hz["human_act"] != true {
+		t.Fatalf("/healthz 의 human_act = %v - 보드가 새 길을 못 고른다", hz["human_act"])
+	}
+	v := a.view(t, "card")
+	got := a.okBody(t, a.write(http.MethodPost, actPath("card"), choose(v, "A"), a.alice), "고르기")
+	after, _ := got["view"].(map[string]any)
+	j, _ := got["judgment"].(map[string]any)
+	if after["chosen"] != "A" || after["human_state"] != "back" || j == nil || after["turn"] != j["ID"] || got["unchanged"] != false {
+		t.Fatalf("응답 = %v", got)
+	}
+	if lb := a.rawCell("SELECT labels FROM item WHERE id = 'card'"); lb != `["status:human-done"]` {
+		t.Fatalf("꼬리표 = %s", lb)
+	}
+}
+
+// TestHumanActRefusalsOverHTTP 는 거절마다 업무 표가 그대로이고 멱등 표에는 KeepIdemResponse 가 남기는 코드만 한 행이 느는지,
+// 409 의 current 가 인가를 지난 거절에만 실리는지 잰다.
+func TestHumanActRefusalsOverHTTP(t *testing.T) {
+	a := newActEnv(t)
+	a.card(t, "card")
+	v := a.view(t, "card")
+	a.card(t, "edited")
+	ev := a.view(t, "edited")
+	body := actCardBody + "\n덧붙임"
+	if err := a.st.Tx(t.Context(), func(x *store.Tx) error {
+		_, err := x.AmendItem(testProject, "edited", store.AmendPatch{Body: &body, Reason: "고침"}, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.card(t, "shut")
+	sv := a.view(t, "shut")
+	a.rawExec("UPDATE item SET state = 'done', closed_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'shut'")
+	toDone := map[string]any{"project": testProject, "action": "move", "to": "done", "expected_rev": v["rev"], "expected_column": v["column"]}
+	noTurn := choose(v, "A")
+	delete(noTurn, "expected_turn")
+
+	cases := []struct {
+		name    string
+		path    string
+		body    map[string]any
+		who     []reqOpt
+		status  int
+		code    string
+		current bool
+	}{
+		{"낡은 개정", actPath("edited"), choose(ev, "A"), []reqOpt{a.alice}, 409, service.CodeRevMismatch, true},
+		{"닫힌 카드", actPath("shut"), choose(sv, "A"), []reqOpt{a.alice}, 409, service.CodeItemClosed, true},
+		{"끝남으로", actPath("card"), toDone, []reqOpt{a.alice}, 409, service.CodeDoneByCoordinator, false},
+		{"없는 보기", actPath("card"), choose(v, "C"), []reqOpt{a.alice}, 400, service.CodeBadChoice, false},
+		{"세대 없음", actPath("card"), noTurn, []reqOpt{a.alice}, 400, service.CodeExpectedMissing, false},
+		{"남의 카드", actPath("card"), choose(v, "A"), []reqOpt{a.bob}, 403, "human_act_forbidden", false},
+		{"없는 카드", actPath("ghost"), choose(v, "A"), []reqOpt{a.alice}, 404, "", false},
+		{"쿠키만", actPath("card"), choose(v, "A"), []reqOpt{a.webSession("alice")}, 401, "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			before := a.ledgerPrint()
+			w := a.write(http.MethodPost, c.path, c.body, c.who...)
+			if w.Code != c.status {
+				t.Fatalf("%d %s, want %d", w.Code, w.Body.String(), c.status)
+			}
+			er := errorOf(t, w)
+			if c.code != "" && er["code"] != c.code {
+				t.Fatalf("code = %v, want %s", er["code"], c.code)
+			}
+			if _, has := er["current"]; has != c.current {
+				t.Fatalf("current 있음 = %v, want %v: %s", has, c.current, w.Body.String())
+			}
+			wantChanged := []string{}
+			if KeepIdemResponse(w.Code, RecordedErrorCode(w.Body.Bytes())) {
+				wantChanged = []string{"idempotency"}
+			}
+			if ch := changedTables(before, a.ledgerPrint()); !slices.Equal(ch, wantChanged) && !(len(ch) == 0 && len(wantChanged) == 0) {
+				t.Fatalf("바뀐 표 = %v, want %v", ch, wantChanged)
+			}
+		})
+	}
+}
+
+// TestHumanActStaleRefusalRecoversWithTheSameKey 는 낡은 표지의 409 가 멱등 기록에 안 남아, 원장이 풀린 뒤 같은 키 · 같은 본문의
+// 재시도가 새로 처리되어 서고, 그다음 같은 키는 재기동 너머에서도 그 성공을 재생하는지 잰다.
+func TestHumanActStaleRefusalRecoversWithTheSameKey(t *testing.T) {
+	a := newActEnv(t)
+	a.card(t, "card")
+	a.okBody(t, a.write(http.MethodPost, "/api/v1/items/card/label", map[string]any{
+		"project": testProject, "add": []string{"status:human-done"}}, a.adm), "돌려보냄")
+	v := a.view(t, "card")
+	req := choose(v, "B")
+	idem := a.rawCount("idempotency")
+	w := a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:1"))
+	if w.Code != http.StatusConflict || errorOf(t, w)["code"] != service.CodeNotHumanTurn {
+		t.Fatalf("사람 차례 아님 = %d %s", w.Code, w.Body.String())
+	}
+	if n := a.rawCount("idempotency"); n != idem {
+		t.Fatalf("낡은 표지 409 가 멱등 표에 %d행을 남겼다", n-idem)
+	}
+	// 조정자가 다시 묻는다(꼬리표만 - 세대 · rev · 열은 그대로라 같은 본문이 이제 맞는 표지다)
+	a.okBody(t, a.write(http.MethodPost, "/api/v1/items/card/label", map[string]any{
+		"project": testProject, "add": []string{"status:human"}}, a.adm), "다시 묻기")
+	w = a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:1"))
+	if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("풀린 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
+	}
+	a.restart()
+	w = a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:1"))
+	if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("재기동 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
+	}
+	if n := a.rawCell("SELECT count(*) FROM judgment WHERE title LIKE '[fdboard] 소유자 선택%'"); n != "1" {
+		t.Fatalf("고르기 노트 %s건 - 재생이 다시 썼다", n)
+	}
+}
+
+// TestHumanActReplayRechecksTheCurrentAssignee 는 성공의 재생이 지금 주체 · 지금 담당자로 다시 인가되는지 잰다: 고른 뒤 카드가 남에게
+// 넘어가면 고른 사람의 같은 키는 403 이고(옛 성공을 못 받는다), 아무것도 안 쓴다.
+func TestHumanActReplayRechecksTheCurrentAssignee(t *testing.T) {
+	a := newActEnv(t)
+	a.card(t, "card")
+	req := choose(a.view(t, "card"), "A")
+	if w := a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:2")); w.Code != http.StatusOK {
+		t.Fatalf("고르기 = %d %s", w.Code, w.Body.String())
+	}
+	a.rawExec("UPDATE item SET assignee = 'bob' WHERE id = 'card'")
+	a.restart()
+	before := a.ledgerPrint()
+	w := a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:2"))
+	if w.Code != http.StatusForbidden || errorOf(t, w)["code"] != "human_act_forbidden" {
+		t.Fatalf("넘어간 뒤 재생 = %d %s", w.Code, w.Body.String())
+	}
+	if ch := changedTables(before, a.ledgerPrint()); len(ch) != 0 {
+		t.Fatalf("재생 거절이 표 %v 를 바꿨다", ch)
+	}
+	a.rawExec("UPDATE item SET assignee = 'alice' WHERE id = 'card'")
+	if w := a.do(http.MethodPost, actPath("card"), req, a.alice, withKey("act:2")); w.Code != http.StatusOK ||
+		w.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("다시 맡은 뒤 재생 = %d replayed=%q", w.Code, w.Header().Get("Idempotency-Replayed"))
+	}
+}
+
+// TestHumanActSlashIDPersistsAcrossRestart 는 `/` 를 품은 카드 id(`a%2Fb`)의 사람 동작도 원장 멱등 대상이라, 재기동 뒤 같은 키가
+// 댓글을 두 번 남기지 않고 재생되는지 잰다.
+func TestHumanActSlashIDPersistsAcrossRestart(t *testing.T) {
+	a := newActEnv(t)
+	a.card(t, "a/b")
+	note := map[string]any{"project": testProject, "action": "note", "text": "한마디"}
+	path := actPath("a/b")
+	if path != "/api/v1/items/a%2Fb/act" {
+		t.Fatalf("경로 = %s", path)
+	}
+	if w := a.do(http.MethodPost, path, note, a.bob, withKey("act:3")); w.Code != http.StatusOK {
+		t.Fatalf("댓글 = %d %s", w.Code, w.Body.String())
+	}
+	a.restart()
+	w := a.do(http.MethodPost, path, note, a.bob, withKey("act:3"))
+	if w.Code != http.StatusOK || w.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("재기동 뒤 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
+	}
+	if n := a.rawCell("SELECT count(*) FROM judgment WHERE title = '[fdboard] 소유자 댓글'"); n != "1" {
+		t.Fatalf("댓글 %s건 - 재기동 뒤 재시도가 다시 썼다", n)
+	}
+}
+
+// TestHumanActRouting 은 판정 셋(원장 멱등 대상 · 재생 인가 갈래 · 남김)이 /act 를 경로 마디로 가르는지 잰다.
+func TestHumanActRouting(t *testing.T) {
+	for _, c := range []struct {
+		path string
+		want bool
+	}{
+		{"/api/v1/items/x/act", true},
+		{"/api/v1/items/a%2Fb/act", true},
+		{"/api/v1/items/a/b/act", false}, // 마디가 여섯이다 - 라우터도 /act 로 안 고른다
+		{"/api/v1/items/x/acts", false},
+		{"/api/v1/items/x/act/y", false},
+	} {
+		if got := JudgePersistIdempotency(http.MethodPost, c.path); got.Persist != c.want || got.Reason == "" {
+			t.Errorf("JudgePersistIdempotency(%s) = %+v, want %v", c.path, got, c.want)
+		}
+	}
+	if JudgePersistIdempotency(http.MethodGet, "/api/v1/items/x/act").Persist {
+		t.Error("읽기가 원장 멱등 대상이다")
+	}
+	e := newEnv(t, nil)
+	for _, c := range []struct {
+		target string
+		want   replayRule
+	}{
+		{"/api/v1/items/x/act", replayNeedsHumanAct},
+		{"/api/v1/items/a%2Fb/act", replayNeedsHumanAct},
+		{"/api/v1/items/x/assign", replayNeedsAssign},
+		{"/api/v1/items/x/label", replayAsIs},
+	} {
+		r := httptest.NewRequest(http.MethodPost, c.target, nil)
+		_, pattern := e.srv.mux.Handler(r)
+		if got := ReplayRule(r.Method, pattern, r.URL.Path); got != c.want {
+			t.Errorf("%s (패턴 %q) → %v, want %v", c.target, pattern, got, c.want)
+		}
+	}
+	for _, code := range service.StaleHumanActCodes {
+		if KeepIdemResponse(http.StatusConflict, code) {
+			t.Errorf("낡은 표지 409 %s 를 남긴다", code)
+		}
+	}
+	for _, code := range []string{service.CodeItemClosed, service.CodeDoneByCoordinator} {
+		if !KeepIdemResponse(http.StatusConflict, code) {
+			t.Errorf("409 %s 는 남겨야 한다(같은 요청은 다시 보내도 같은 거절이다)", code)
+		}
+	}
+	if !KeepIdemResponse(http.StatusBadRequest, service.CodeRevMismatch) {
+		t.Error("낡은 표지 코드라도 409 가 아니면 남긴다(코드만으로 가르지 않는다)")
+	}
+}

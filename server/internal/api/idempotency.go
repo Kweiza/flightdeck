@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -136,6 +138,11 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 		return PersistVerdict{Persist: true,
 			Reason: "종료는 판단 저장과 후속 항목 등록을 함께 한다 — 판단은 추가 전용이라 중복이 안 지워진다"}
 
+	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "act":
+		return PersistVerdict{Persist: true,
+			Reason: "사람 동작은 노트(판단)를 남긴다 — 판단은 추가 전용이라, 재기동 뒤의 재시도가 같은 고르기 · 댓글을 " +
+				"두 번 남기면 안 지워진다"}
+
 	case post && len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "judgments":
 		return PersistVerdict{Persist: true,
 			Reason: "판단은 추가 전용이다(UPDATE·DELETE 를 트리거가 막는다) — 중복이 들어가면 되돌릴 방법이 없다"}
@@ -176,16 +183,23 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 			"메모리 표로 충분하고, 남기면 이득 없이 표만 큰다"}
 }
 
-// pathSegments 는 경로를 빈 조각 없이 자른다. 순수 함수다.
+// pathSegments 는 이스케이프된 경로를 빈 조각 없이 자르고 조각마다 푼다. 순수 함수다.
 //
 // 문자열 접두 검사(strings.HasPrefix)를 쓰지 않는 이유: `/api/v1/itemsXYZ` 가
 // `/api/v1/items` 로 읽히는 것을 원리적으로 막지 못한다. 경계는 구조로 잡는다.
-func pathSegments(path string) []string {
+//
+// ★ 자르기가 풀기보다 먼저다(mux 와 같은 순서). 푼 경로를 자르면 `/` 를 품은 항목 id(`a%2Fb`)가 마디 둘이 되어 그 카드의 쓰기만
+// 판정 밖(메모리 표)으로 떨어진다 - 재기동 뒤의 재시도가 판단을 두 번 남긴다. 못 푸는 조각은 받은 글자 그대로다.
+func pathSegments(escaped string) []string {
 	var out []string
-	for _, s := range strings.Split(path, "/") {
-		if s != "" {
-			out = append(out, s)
+	for _, s := range strings.Split(escaped, "/") {
+		if s == "" {
+			continue
 		}
+		if u, err := url.PathUnescape(s); err == nil {
+			s = u
+		}
+		out = append(out, s)
 	}
 	return out
 }
@@ -247,6 +261,9 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //   - 「아직 준비 안 됨」 거절(notReadyCodes - 계정이 없어 담당자를 못 정한 409 · 담당자로 앉힐 계정이 꺼진 409): 안 남긴다 — 아무것도
 //     쓰지 않은 거절이고, 그 요청 밖의 한 동작(`fd admin bootstrap` · 계정 켜기)으로 풀린다. 남기면 그 뒤 같은 키의 재시도(훅의 고정
 //     키)가 옛 409 를 재생한다.
+//   - 낡은 표지의 사람 동작 거절(service.StaleHumanActCodes - rev · 열 · 세대 · 먼저 고름 · 사람 차례 아님의 409): 안 남긴다 — 아무것도
+//     쓰지 않은 거절이고, 다시 묻기 같은 그 요청 밖의 동작으로 같은 요청이 선다. 남기면 같은 키의 재시도가 옛 409 와 옛 current 를
+//     재생한다.
 //   - 그 밖(2xx · 다른 4xx): 남긴다.
 //
 // code 는 오류 응답 본문의 code 다(RecordedErrorCode, 오류 본문이 아니면 빈 글).
@@ -257,6 +274,8 @@ func KeepIdemResponse(status int, code string) bool {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return false
 	case status >= http.StatusBadRequest && notReadyCodes[code]:
+		return false
+	case status == http.StatusConflict && slices.Contains(service.StaleHumanActCodes, code):
 		return false
 	}
 	return true

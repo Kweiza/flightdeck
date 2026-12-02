@@ -922,11 +922,8 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 
 	var j model.Judgment
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
-		t.LogEvent("judgment.note", in.Project, in.SessionID, map[string]any{
-			"mode": string(in.Kind), "bytes": len(in.Body), "item": clip(in.ItemID, 64),
-		})
 		var err error
-		j, err = t.AddJudgment(model.Judgment{
+		j, err = addNoteTx(t, in.ItemID, model.Judgment{
 			Project: in.Project, SessionID: in.SessionID, At: now,
 			Kind: in.Kind, Title: in.Title, Body: in.Body,
 			Supersedes: in.Supersedes, Links: links,
@@ -992,6 +989,15 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 		Judgment: j, Recipients: recipients,
 		CrossProject: crossProject, Derived: d.result(now),
 	}, nil
+}
+
+// addNoteTx 는 판단 하나를 이 Tx 에 남긴다: 계측 이벤트 judgment.note(종류 · 바이트 수 · 걸린 항목 itemID)와 판단 행. Note 와 사람
+// 동작(HumanAct)이 같은 길로 쓴다 - 판단을 쓰는 자리가 둘이면 이벤트 꼴이 갈린다.
+func addNoteTx(t *store.Tx, itemID string, j model.Judgment) (model.Judgment, error) {
+	t.LogEvent("judgment.note", j.Project, j.SessionID, map[string]any{
+		"mode": string(j.Kind), "bytes": len(j.Body), "item": clip(itemID, 64),
+	})
+	return t.AddJudgment(j)
 }
 
 // Alloc 은 논리 카운터의 다음 번호를 발급한다.

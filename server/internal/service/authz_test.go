@@ -12,6 +12,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/authzaudit"
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -128,6 +129,48 @@ func TestCanReclaim(t *testing.T) {
 	}
 }
 
+// TestCanHumanAct 는 사람 동작의 인가 표다: 상태 동작(고르기 · 했어 · 옮기기)은 CanAssign 과 같은 축, 댓글은 계정 주체면 누구나,
+// 전환 단계 주체 · 서버 안 호출은 옛 동작대로 통과, 부트스트랩 · 모르는 동작은 거절이다.
+func TestCanHumanAct(t *testing.T) {
+	member := func(kind auth.Kind, acct string) auth.Principal {
+		return auth.Principal{Kind: kind, AccountID: acct, Role: auth.RoleMember}
+	}
+	states := []string{board.ActChoose, board.ActDone, board.ActMove}
+	cases := []struct {
+		name            string
+		p               auth.Principal
+		owner, assignee string
+		state, note     bool // 상태 동작 셋 · 댓글
+	}{
+		{"관리자 화면", auth.Principal{Kind: auth.KindWeb, AccountID: "adm", Role: auth.RoleAdmin}, "owner", "kim", true, true},
+		{"소유자 계정 기기", member(auth.KindDevice, "owner"), "owner", "kim", true, true},
+		{"담당자 화면", member(auth.KindWeb, "kim"), "owner", "kim", true, true},
+		{"담당자 기기", member(auth.KindDevice, "kim"), "owner", "kim", true, true},
+		{"남 화면", member(auth.KindWeb, "lee"), "owner", "kim", false, true},
+		{"남 기기", member(auth.KindDevice, "lee"), "owner", "kim", false, true},
+		{"담당자 없는 카드의 회원", member(auth.KindWeb, "lee"), "owner", "", false, true},
+		{"계정 없는 기기", auth.Principal{Kind: auth.KindDevice}, "owner", "", false, true},
+		{"공용 토큰", auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}, "owner", "kim", true, true},
+		{"무인증", auth.Principal{Kind: auth.KindAnonymous, Role: auth.RoleAdmin}, "", "kim", true, true},
+		{"서버 안 호출", auth.Principal{}, "", "kim", true, true},
+		{"부트스트랩", auth.Principal{Kind: auth.KindBootstrap}, "owner", "kim", false, false},
+		{"모르는 갈래", auth.Principal{Kind: "robot", AccountID: "kim"}, "owner", "kim", false, false},
+	}
+	for _, c := range cases {
+		for _, a := range states {
+			if v := CanHumanAct(c.p, c.owner, c.assignee, a); v.OK != c.state || v.Reason == "" {
+				t.Errorf("%s · %s: %+v - %v 여야 한다", c.name, a, v, c.state)
+			}
+		}
+		if v := CanHumanAct(c.p, c.owner, c.assignee, board.ActNote); v.OK != c.note || v.Reason == "" {
+			t.Errorf("%s · note: %+v - %v 여야 한다", c.name, v, c.note)
+		}
+		if v := CanHumanAct(c.p, c.owner, c.assignee, "close"); v.OK {
+			t.Errorf("%s · 모르는 동작이 통과했다", c.name)
+		}
+	}
+}
+
 // TestOpenSessionRefusesNonDevicePrincipalsBeforeRegistration 은 중요 6 이다: 서비스를 직접 불러도(HTTP 게이트 없이) 소유자 계정의
 // 화면 세션 · 부트스트랩 주체는 세션을 못 연다 - 계정 id 만 견주던 판에서는 둘 다 본문의 기기값으로 카드를 열거나 재개했다. 원장
 // 변화는 0 이다.
@@ -211,18 +254,20 @@ func TestActOnSessionRefusesBeforeAnyWrite(t *testing.T) {
 }
 
 // authzGuards 는 인가 호출의 이름이다(authz.go). 감사는 원장 쓰기까지 가는 길이 이 중 하나를 앞서 지났는지 본다.
-var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeRegistration", "AuthorizeReclaim", "CanActOnSession"}
+var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeRegistration", "AuthorizeReclaim", "CanActOnSession",
+	"authorizeHumanAct"}
 
 // sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근
 // 것이다(TestSessionWritesAuthorizeFirst). 늘거나 줄면 빨개진다: 새 메서드면 인가가 앞서는지와 api 의 ownership_test.go 표를 함께 본다.
 var sessionWriteRoots = []string{
-	"AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "Finish", "Land", "LandLeave", "LandReport",
+	"AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "Finish", "HumanAct", "Land", "LandLeave", "LandReport",
 	"LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "Prescriptions", "PutInbox", "ReclaimClaim", "Rekey", "ReleaseLaneRow",
 	"SetLabels", "SetState",
 }
 
 // guardNotFirst 는 인가가 첫 문장이 아닌 공개 메서드다: 이름 → 왜. 그래도 인가보다 앞선 원장 쓰기는 0 이어야 한다(UnguardedWrite).
 var guardNotFirst = map[string]string{
+	"HumanAct":       "사람 동작이다 - 판정의 대상(지금 주체 · 항목의 지금 담당자)을 쓰기 잠금 안에서 읽은 뒤에 판정하고, 그 앞은 읽기뿐이다(노트는 세션 없이 쓴다)",
 	"ReclaimClaim":   "사람 동작이다 - 판정의 대상(관측한 점유자)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
 	"ReleaseLaneRow": "사람 동작이다 - 판정의 대상(관측한 줄 행의 세션)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
 }

@@ -117,6 +117,9 @@ type Store struct {
 	// nil 이다. 쓰기가 한 줄로 서는 동안은 그 틈에 남이 못 끼므로, 0행 경로(claimTakenMeanwhile)를 ClaimItem 호출로
 	// 재현할 길이 이것뿐이다.
 	claimGap func(*Tx) error
+	// snapshotGap 은 시험의 끼움 자리다: ItemSnapshot 이 항목을 읽은 뒤 나머지 축을 읽기 전에 불린다(운영은 nil). 그 틈에 다른
+	// 연결이 커밋한 개정 · 판단 · 선점이 이 스냅숏에 안 섞이는지(한 시점) 재는 길이 이것뿐이다.
+	snapshotGap func()
 }
 
 // Tx 는 진행 중인 쓰기 트랜잭션이다.

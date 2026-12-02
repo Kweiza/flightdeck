@@ -92,19 +92,13 @@ func IsHumanNote(j model.Judgment) bool {
 	return strings.HasPrefix(j.Title, NoteMark) && j.SessionID == ""
 }
 
-// Chosen 은 사람이 보드에서 고른 보기다(가장 늦은 고르기 노트, 때가 같으면 뒤의 것). 조정자가 다시 묻는 중(status:human)이면
-// 빈 글이다. 순수 함수다.
+// Chosen 은 사람이 보드에서 고른 보기다(LastChoiceNote - 가장 늦은 고르기 노트, 때가 같으면 id 가 큰 것). 조정자가 다시 묻는
+// 중(status:human)이면 빈 글이다. 순수 함수다. 고르기 노트는 제목과 본문 둘 다로 가린다(HumanNoteAct) - 댓글은 본문이 흉내 내도 아니다.
 func Chosen(judgments []model.Judgment, labels []string) string {
 	if canonSet(labels)[judge.StatusHuman] {
 		return ""
 	}
-	var pick *model.Judgment
-	for i := range judgments {
-		j := &judgments[i]
-		if IsHumanNote(*j) && strings.HasPrefix(j.Body, ChoicePrefix) && (pick == nil || !j.At.Before(pick.At)) {
-			pick = j
-		}
-	}
+	pick := LastChoiceNote(judgments)
 	if pick == nil {
 		return ""
 	}

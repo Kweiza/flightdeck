@@ -174,8 +174,10 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 `go test ./cmd/fd` 의 `TestBoardPythonSuite` 가 같은 것을 파이썬 둘로 돌린다: PATH 의 `python3` 와 보드가 실제로 도는 판
 (`BOARD_PYTHON`, 비면 `/usr/bin/python3` 가 있을 때 - install.sh 의 기본과 같다). 새 판에서만 되는 동작(예: 3.11 부터 아무
 자리 소수나 읽는 `fromisoformat`)에 기대면 옛 판에서 빨개진다. 보드가 읽는 서버 응답 꼴(dashboard.json 의
-`open_items` · `sessions[].view.Claims`, `items/{id}` 의 `item` · `judgments`, 닫힌 목록, projects)은
-`go test ./internal/api` 의 `TestBoardReadsTheseFields` 가 잠근다, 서버 쪽 이름을 바꾸면 거기서 빨개진다.
+`open_items` · `open_marks` · `sessions[].view.Claims`, `items/{id}` 의 `item` · `judgments` · `view`, `/act` 의 답과 409 본문,
+`/healthz` 의 `human_act`, 닫힌 목록, projects)은 `go test ./internal/api` 의 `TestBoardReadsTheseFields` 가 잠근다, 서버 쪽
+이름을 바꾸면 거기서 빨개진다. 두 화면이 같은 카드를 고르는 경합은 `go test ./cmd/fd` 의 `TestBoardHumanActRaceThroughPython` 이
+실제 서버 위에서 보드(`board.perform`)를 파이썬 둘로 띄워 잰다.
 
 ## 열과 상태를 바꾸는 법
 
@@ -241,6 +243,52 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 | 새 카드 | 새 항목 id `owner-<YYYYMMDD-HHMMSS>-<4자>`, `+status:owner-ask` | 없음(본문 끝에 「(소유자가 보드에서 맡긴 일)」) |
 
 선점된 카드는 꼬리표를 바꿔도 진행 중에 남는다(선점이 열을 이긴다). 닫힌 항목은 꼬리표를 바꾸지 않는다(댓글은 됨).
+
+## 사람 동작
+
+새 flightdeck(`/healthz` 에 `"human_act": true`)에서는 보드의 네 동작(댓글 · 「했어」 · 선택 · 옮기기)이 fd 한 요청이다:
+`POST /api/v1/items/{id}/act`(id 는 경로 조각으로 이스케이프한다). 꼬리표와 판단 노트를 **한 쓰기 Tx** 에서 쓰므로 둘 중 하나만
+남는 일이 없고, 같은 카드를 두 화면이 동시에 골라도 이기는 쪽은 하나다. 남는 노트 제목 · 본문과 꼬리표 결과는 위 표와 같다
+(서버가 `status:human-done` 으로 바로 적는다).
+
+    {"project": "...", "action": "choose|done|move|note",
+     "expected_rev": 3, "expected_column": "owner", "expected_turn": "<판단 id 또는 빈 글>",
+     "choice": "A", "to": "waiting|owner|running", "text": "댓글"}
+
+- **화면이 본 표지를 그대로 보낸다.** 상세(`GET /api/v1/items/{id}`)의 `view`(rev · column · human_state · turn · chosen)와 목록
+  (`dashboard.json` 의 `open_marks`, 카드마다 rev · column)은 항목 · 개정 · 판단 · 선점을 한 스냅숏으로 읽은 값이다. 보드는 클릭 뒤
+  새로 읽어 채우지 않는다 - 그러면 사람이 본 것이 아니라 지금 것을 기대값으로 보낸다. 고르기 · 했어는 셋(rev · column · turn),
+  옮기기는 둘(rev · column)이 없으면 400 `expected_missing` 이다. 댓글은 표지를 안 본다.
+- **차례 세대(turn).** 카드에 걸린 가장 늦은 사람 동작 노트(고르기 · 했어 · 옮기기)의 id 다(때, 같으면 id 가 큰 쪽). 원장에 새
+  칸이 없는 파생이라 스키마는 그대로다. 댓글은 세대를 안 바꾼다 - 담당자 아닌 사람의 댓글이 남의 고르기를 막지 않는다.
+  고르기 · 했어 · 옮기기 노트는 제목과 본문을 **둘 다** 보고 가른다(댓글 본문이 「소유자 선택: …」 으로 시작해도 고르기가 아니다).
+- **거절은 쓰기 앞이다.** 쓰기 잠금 아래에서 다시 읽은 지금 표지와 맞대는 순서는 rev → 열 → 세대 → 사람 상태다. 409 본문의
+  `error.current` 가 지금 표지이고, 화면은 그것으로 상세를 다시 그린 뒤 사람에게 다시 묻는다.
+
+| 코드 | 뜻 |
+| --- | --- |
+| 409 `rev_mismatch` · `column_mismatch` | 본 뒤에 본문 · 보기가 고쳐졌다 / 열이 바뀌었다 |
+| 409 `already_chosen` | 그사이 다른 화면이 먼저 골랐다(`current.chosen` 이 이긴 보기) |
+| 409 `turn_changed` | 그사이 차례가 바뀌었다(했어 · 옮김 · 다시 묻기). 고르기와 「했어」가 겹쳐 「했어」가 먼저 서도 이것이다 |
+| 409 `not_human_turn` | 세대는 같은데 `status:human` 카드가 아니다 |
+| 409 `item_closed` · `done_by_coordinator` | 닫힌 카드의 차례 · 열은 안 바꾼다(댓글은 된다) / 끝남으로는 안 옮긴다 |
+| 400 `bad_choice` · `bad_column` · `empty` · `bad_action` · `expected_missing` | 요청 꼴이 틀렸다 |
+| 403 `human_act_forbidden` | 고르기 · 했어 · 옮기기는 관리자 · 소유자 계정 · 그 카드의 지금 담당자만(`fd assign` 과 같은 축). 댓글은 누구나 |
+
+선점된 `status:human` 카드에도 고를 수 있다(선점은 열을 진행 중으로 보일 뿐 사람 차례를 막지 않는다 - 화면이 본 열 그대로 보내면 된다).
+낡은 표지의 409 는 멱등 기록에 남기지 않는다 - 다시 묻기 뒤 같은 키로 다시 보내면 새로 판정한다. 멱등 재생도 지금 주체 · 지금
+담당자로 다시 인가한다(담당자가 바뀐 뒤 옛 응답이 재생되지 않는다).
+
+**섞인 판.** 보드는 동작마다 `/healthz` 를 먼저 읽는다.
+
+- `"human_act": true` - `/act` 한 요청. 답을 못 받으면(연결 끊김) 결과를 모른다: 옛 길로 다시 보내지 않고 502 `act_unknown` 을
+  내며, 화면은 목록 · 상세를 다시 읽은 뒤 알린다.
+- `human_act` 칸이 없고 `ok: true` 인 옛 서버 - 옛 두 요청 길(`/label` 뒤 `/judgments`)로 보낸다. 이 길은 이 판에서 얼린다.
+- 그 밖(health 실패 · 형식 오류 · `human_act` 가 참이 아님) - 502 `fd_health`, fd 에 쓰기 요청 0.
+
+**보장 범위.** 한 카드에 고르기 하나는 `/act` 로 쓴 동작끼리의 보장이다. 옛 길(옛 보드의 `/label` · `/judgments`, 손으로 쓴
+`[fdboard]` 노트)이 열려 있는 동안은 **원장 전체에서 선택 하나가 보장되지 않는다** - 옛 길은 세대를 안 보고 쓴다. 옛 길은 옛 보드가
+걷히는 판에서 닫는다.
 
 ## 조정자가 읽는 곳: `/api/inbox`
 

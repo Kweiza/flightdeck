@@ -109,9 +109,12 @@ CONVENTION = "human"  # /healthz 의 convention: 이 보드가 새 이름(과 �
 # 보드가 남기는 판단 노트의 제목 머리. 검색 낱말이기도 하다(/api/inbox 가 이 낱말로 찾는다).
 NOTE_MARK = "[fdboard]"
 NOTE_KIND = "decision"
-CHOICE_PREFIX = "소유자 선택: "
+# 사람 노트의 글 머리. 정본은 fd 의 board 꾸러미(view.go)다 - 새 서버는 /act 로 같은 꼴을 스스로 쓰고, 옛 서버에는 이 보드가 쓴다.
+CHOICE_PREFIX = "소유자 선택: "  # 고르기 노트 본문 머리(chosen_of 가 다시 읽는다)
+DONE_TEXT = "소유자: 했어"  # 「했어」 노트의 제목(머리 뒤) · 본문
 MOVE_PREFIX = "소유자: 옮김 -> "  # 상태 옮기기가 남기는 노트 머리(제목 · 본문)
-COLUMN_NAMES = {"waiting": "대기", "owner": "사람 차례", "running": "진행 중"}  # 선택 버튼이 남기는 노트 본문 머리(chosen_of 가 다시 읽는다)
+COMMENT_TITLE = "소유자 댓글"  # 댓글 노트의 제목(머리 뒤)
+COLUMN_NAMES = {"waiting": "대기", "owner": "사람 차례", "running": "진행 중"}  # 옮기기 노트가 적는 열 이름
 
 DIRECTIVE_RE = re.compile(r"^\s*(미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택)\s*:\s*(.+?)\s*$", re.M)  # 소유자: 는 사람: 의 옛 이름
 SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -294,13 +297,41 @@ def decision_of(body, choices):
             "recommended": rec, "chosen": ""}
 
 
+def note_title(rest):
+    """사람 노트의 제목: NOTE_MARK 와 빈칸 하나 뒤의 글. 순수 함수."""
+    return "%s %s" % (NOTE_MARK, rest)
+
+
+def human_note_act(j):
+    """사람 노트가 무슨 동작의 자취인가: choose · done · move · note, 사람 노트가 아니거나 모르는 꼴이면 ''. 순수 함수.
+    제목과 본문을 둘 다 본다 - 댓글 본문은 자유 입력이라 「소유자 선택: …」 으로 시작할 수 있다(Go 의 board.HumanNoteAct 와 같은
+    규칙, 표 cards.json 의 human_note_act 가 맞댄다)."""
+    if not is_owner_note(j):
+        return ""
+    t, b = j.get("Title") or "", j.get("Body") or ""
+    if t.startswith(note_title(CHOICE_PREFIX)) and b.startswith(CHOICE_PREFIX):
+        return "choose"
+    if t == note_title(DONE_TEXT) and b == DONE_TEXT:
+        return "done"
+    if t.startswith(note_title(MOVE_PREFIX)) and b.startswith(MOVE_PREFIX):
+        return "move"
+    if t == note_title(COMMENT_TITLE):
+        return "note"
+    return ""
+
+
+def note_order(j):
+    """노트를 늦은 순으로 놓는 열쇠: 때, 때가 같으면 id(원장 정렬 at DESC, id DESC 와 같다). 순수 함수."""
+    return at_key(j), j.get("ID") or ""
+
+
 def chosen_of(judgments, labels):
-    """사람이 보드에서 고른 보기(가장 늦은 「소유자 선택:」 노트). 조정자가 다시 묻는 중(status:human)이면 ''."""
+    """사람이 보드에서 고른 보기(가장 늦은 고르기 노트, 때가 같으면 id 가 큰 것). 조정자가 다시 묻는 중(status:human)이면 ''.
+    고르기 노트는 human_note_act 로 가린다(제목과 본문 둘 다)."""
     if HUMAN_TODO in canon_labels(labels):
         return ""
-    picks = sorted((j for j in judgments or [] if is_owner_note(j)
-                    and (j.get("Body") or "").startswith(CHOICE_PREFIX)), key=at_key)
-    return picks[-1]["Body"][len(CHOICE_PREFIX):].strip() if picks else ""
+    picks = [j for j in judgments or [] if human_note_act(j) == "choose"]
+    return max(picks, key=note_order)["Body"][len(CHOICE_PREFIX):].strip() if picks else ""
 
 
 def summary_of(body):
@@ -352,20 +383,59 @@ def claimed_ids(dash):
 
 
 def add_claimed_items(dash, project):
-    """새 flightdeck 은 선점된 항목을 open_items 에서 뺀다. 진행 중 열에 보이도록 하나씩 읽어 붙인다."""
+    """새 flightdeck 은 선점된 항목을 open_items 에서 뺀다. 진행 중 열에 보이도록 하나씩 읽어 붙인다. 그 카드의 표지(끌어 옮기기의
+    기대값)는 같은 응답의 view 다(한 스냅숏) - 목록의 open_marks 에는 없다."""
     items = dash.setdefault("open_items", []) or []
     dash["open_items"] = items
+    marks = dash.get("open_marks") if isinstance(dash.get("open_marks"), dict) else {}
+    dash["open_marks"] = marks
     have = {i.get("ID") for i in items}
     for iid in sorted(claimed_ids(dash) - have):
         code, body = fd_get(item_path(iid), project=project)
         if code == 200 and isinstance(body.get("item"), dict):
             items.append(body["item"])
+            mark = mark_of_view(body.get("view"))
+            if mark:
+                marks[iid] = mark
+
+
+def mark_of_view(view):
+    """fd 의 view(또는 open_marks 의 한 값) -> 카드 표지 {"rev", "column"}, 못 읽으면 None. 순수 함수."""
+    if not isinstance(view, dict):
+        return None
+    rev, col = view.get("rev"), view.get("column")
+    if isinstance(rev, int) and not isinstance(rev, bool) and isinstance(col, str) and col:
+        return {"rev": rev, "column": col}
+    return None
+
+
+def with_mark(card, mark):
+    """카드에 표지를 싣는다. 표지가 있으면 보이는 열이 표지의 열이다 - 끌어 옮기기가 그 열을 기대값으로 보내므로, 사람이 본 열과
+    보내는 열이 같아야 한다(카드의 열은 대시보드의 세션 선점에서 따로 읽어 시점이 다를 수 있다). 옛 서버는 표지가 없다(None)."""
+    card["mark"] = mark
+    if mark:
+        card["column"] = mark["column"]
+    return card
+
+
+def item_card(body, bases=None):
+    """fd 항목 응답(GET /api/v1/items/{id}) -> 상세 카드. 순수 함수. 새 서버는 같은 스냅숏의 view 가 열 · 고른 보기를 준다. 옛
+    서버(view 없음)는 보드가 판단에서 읽는다(같은 규칙 - cards.json 이 Go 와 맞댄다)."""
+    view = body.get("view") if isinstance(body.get("view"), dict) else None
+    card = with_mark(card_of(body["item"], set(), bases), mark_of_view(view))
+    if card["decision"]:
+        chosen = view.get("chosen") if view else None
+        card["decision"]["chosen"] = chosen if isinstance(chosen, str) else \
+            chosen_of(body.get("judgments"), body["item"].get("Labels"))
+    return card
 
 
 def board_of(project, dash, closed, bases=None):
     claimed = claimed_ids(dash)
-    cards = [card_of(i, claimed, bases) for i in dash.get("open_items") or []]
-    cards += [card_of(i, claimed, bases) for i in closed.get("items") or []]
+    marks = dash.get("open_marks") if isinstance(dash.get("open_marks"), dict) else {}
+    cards = [with_mark(card_of(i, claimed, bases), mark_of_view(marks.get(i.get("ID"))))
+             for i in dash.get("open_items") or []]
+    cards += [with_mark(card_of(i, claimed, bases), None) for i in closed.get("items") or []]
     counts = {k: 0 for k in ("owner", "running", "waiting", "done")}
     for c in cards:
         counts[c["column"]] += 1
@@ -376,11 +446,12 @@ def board_of(project, dash, closed, bases=None):
 
 
 def move_labels(target):
-    """열 이름 -> (더할 꼬리표, 뺄 꼬리표), 둘 다 새 이름. 끝남은 여기서 다루지 않는다(닫기는 조정자가 커밋과 함께)."""
+    """열 이름 -> (더할 꼬리표, 뺄 꼬리표), 둘 다 새 이름. 끝남은 여기서 다루지 않는다(닫기는 조정자가 커밋과 함께).
+    Go 의 board.MoveLabels 와 같은 답(뺄 것은 STATUS_LABELS 순서), 표 cards.json 의 move_labels 가 맞댄다."""
     if target == "running":
         return [RUNNING], [HUMAN_TODO, HUMAN_DONE, HUMAN_ASK]
     if target == "owner":
-        return [HUMAN_TODO], [RUNNING, HUMAN_DONE, HUMAN_ASK]
+        return [HUMAN_TODO], [HUMAN_DONE, HUMAN_ASK, RUNNING]
     if target == "waiting":
         return [], list(STATUS_LABELS)
     return None
@@ -878,7 +949,7 @@ def item_path(iid):
 
 def owner_note(project, iid, title, body):
     return fd_post("/api/v1/judgments", {"project": project, "kind": NOTE_KIND, "item_id": iid,
-                                         "title": "%s %s" % (NOTE_MARK, title), "body": body})
+                                         "title": note_title(title), "body": body})
 
 
 def set_labels(project, iid, add, rm):
@@ -981,7 +1052,7 @@ def act_note(project, req):
     text = (req.get("text") or "").strip()
     if not text:
         return 400, err("empty", "댓글이 비었음")
-    return owner_note(project, req["id"], "소유자 댓글", text)
+    return owner_note(project, req["id"], COMMENT_TITLE, text)
 
 
 def act_done(project, req, item):
@@ -991,7 +1062,7 @@ def act_done(project, req, item):
     code, body = set_labels(project, req["id"], [HUMAN_DONE], spelled(labels, {HUMAN_TODO}))
     if code != 200:
         return code, body
-    return owner_note(project, req["id"], "소유자: 했어", "소유자: 했어")
+    return owner_note(project, req["id"], DONE_TEXT, DONE_TEXT)
 
 
 def act_choose(project, req, item):
@@ -1038,6 +1109,38 @@ def act_add(project, req):
 
 
 ACTIONS = {"/api/note": act_note, "/api/done": act_done, "/api/choose": act_choose, "/api/move": act_move}
+ACT_NAMES = {"/api/note": "note", "/api/done": "done", "/api/choose": "choose", "/api/move": "move"}  # fd /act 의 action
+ACT_FIELDS = ("expected_rev", "expected_column", "expected_turn", "choice", "to", "text")  # 화면이 보낸 그대로 옮기는 칸
+
+
+def act_route(code, body):
+    """fd /healthz 의 답 -> 사람 동작의 길. 순수 함수.
+    "act": 새 서버(human_act 참) - /act 한 요청. "legacy": 칸이 없는 정상 옛 서버 - 옛 두 요청 길(act_*).
+    "": 못 정함(health 실패 · 형식 오류 · human_act 가 참이 아닌 값) - 아무것도 보내지 않는다. 섞인 판에서 옛 길로 떨어지면 기대값
+    대조 · 한 Tx 가 조용히 빠지므로, 옛 길은 「옛 서버라고 확인된 경우」에만 간다."""
+    if code != 200 or not isinstance(body, dict):
+        return ""
+    if "human_act" in body:
+        return "act" if body["human_act"] is True else ""
+    return "legacy" if body.get("ok") is True else ""
+
+
+def act_body(project, path, req):
+    """보드 동작 요청 -> fd POST /api/v1/items/{id}/act 본문. 순수 함수. 화면이 본 표지(expected_*)는 받은 그대로 싣는다 - 보드가 따로
+    읽어 채우지 않는다(그러면 사람이 본 것이 아니라 지금 것을 기대값으로 보낸다)."""
+    out = {"project": project, "action": ACT_NAMES[path]}
+    out.update({k: req[k] for k in ACT_FIELDS if k in req})
+    return out
+
+
+def act_server(project, path, req):
+    """새 서버의 사람 동작 한 요청. 응답의 상태 · 코드 · current 를 그대로 돌려준다(화면이 409 의 current 로 다시 그린다). 보낸 뒤
+    답을 못 받았으면(fd_unreachable) 결과를 모른다 - 옛 길로 다시 보내지 않고, 화면이 상세를 다시 읽게 act_unknown 으로 낸다."""
+    code, body = fd_post(item_path(req["id"]) + "/act", act_body(project, path, req))
+    if fd_error_of(code, body) == "fd_unreachable":
+        return 502, err("act_unknown", "flightdeck 의 답을 못 받아 결과를 모른다 - 상세를 다시 읽어 확인한 뒤 다시 하라",
+                        reread=True)
+    return code, body
 
 # 세션 알림(README 「세션에 알림」): 동작마다 초인종에 실을 동작 이름의 열쇠(session_inbox.ACTION_NAMES).
 # 소유자 글 · 카드 제목 · 요약은 싣지 않는다. 받는 세션이 /api/inbox 와 fd 에서 읽는다.
@@ -1151,7 +1254,14 @@ def perform(path, project, req, tell):
             return 404, err("not_found", path)
         if not req.get("id"):
             return 400, err("missing_id", "id 가 없음")
-        if act is act_note:
+        hcode, hbody = fd_get("/healthz")
+        route = act_route(hcode, hbody)
+        if route == "act":
+            code, body = act_server(project, path, req)
+        elif route != "legacy":
+            return 502, err("fd_health", "flightdeck 서버의 능력(/healthz)을 못 읽어 아무것도 보내지 않았다 - 잠시 뒤 다시 하라",
+                            fd=fd_error_of(hcode, hbody) if hcode != 200 else "bad_health")
+        elif act is act_note:  # 옛 서버(human_act 칸 없음): 옛 두 요청 길 - 이 판에서 얼린다
             code, body = act(project, req)
         else:
             code, detail = fd_get(item_path(req["id"]), project=project)
@@ -1294,10 +1404,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, err("missing_id", "id 가 없음"))
             code, body = fd_get(item_path(iid), project=project)
             if code == 200 and body.get("item"):
-                card = card_of(body["item"], set(), bases_of(project))
-                if card["decision"]:
-                    card["decision"]["chosen"] = chosen_of(body.get("judgments"), body["item"].get("Labels"))
-                body["card"] = card
+                body["card"] = item_card(body, bases_of(project))
             return self.send(code, body)
         if path == "/api/embed":
             ok, why = same_origin(self.headers, self.hosts)

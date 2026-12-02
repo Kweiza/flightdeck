@@ -316,7 +316,14 @@ class Edges(Base):
         self.assertFalse(hasattr(S, "register"))  # 등록은 fd 훅이 한다
 
 
+def old_fd(get):
+    """옛 flightdeck(/healthz 에 human_act 칸이 없다)의 가짜 fd_get: 보드가 옛 두 요청 길(/label · /judgments)로 간다. 그 밖의 길은 get."""
+    return lambda path, **q: (200, {"ok": True}) if path == "/healthz" else get(path, **q)
+
+
 class BoardWiring(unittest.TestCase):
+    """세션 알림 배선. 사람 동작의 길(옛 두 요청 · 새 /act)과 무관하게 저장된 동작만 알린다 - 옛 길은 old_fd, 새 길은 맨 끝 시험."""
+
     def setUp(self):
         self.calls = []
         self.keep = (B.fd_get, B.fd_post, B.session_inbox.notify, B.project_of, B.WATCH)
@@ -324,8 +331,8 @@ class BoardWiring(unittest.TestCase):
         self.now = [1000.0]
         B.WATCH = W.Watch(os.path.join(self.tmp, "w.json"), 15, clock=lambda: self.now[0])
         B.SETTLE_ASKED.clear()
-        B.fd_get = lambda path, **q: (200, {"item": {"ID": "c1", "Title": "카드", "State": "open",
-                                                     "Labels": ["status:owner"], "Body": "선택: A | B"}})
+        B.fd_get = old_fd(lambda path, **q: (200, {"item": {"ID": "c1", "Title": "카드", "State": "open",
+                                                            "Labels": ["status:owner"], "Body": "선택: A | B"}}))
         B.fd_post = lambda path, body: (200, {"ok": True, "item": {"ID": "owner-x"}})
         B.project_of = lambda project: {"path": "/repo", "repo": ""}
         B.session_inbox.notify = lambda *a, **k: self.calls.append(a) or {"ok": True, "sent": 1, "failed": []}
@@ -357,7 +364,7 @@ class BoardWiring(unittest.TestCase):
         def get(path, **q):
             seen.append(path)
             return 200, {"item": {"ID": "c1"}, "judgments": [{"At": "1970-01-01T00:20:00Z", "SessionID": "s1", "Title": "고침"}]}
-        B.fd_get = get
+        B.fd_get = old_fd(get)
         u = B.unread_or_empty("p", {"sessions": []})
         self.assertEqual((u["count"], u["late"]), (0, 0))
         self.assertEqual(seen, ["/api/v1/items/c1"])
@@ -412,8 +419,8 @@ class BoardWiring(unittest.TestCase):
         import http.client
         keep = B.AUTH, B.Handler.log_message
         B.AUTH, B.Handler.log_message = AUTH, (lambda *a: None)
-        B.fd_get = lambda path, **q: (200, {"open_items": [], "judgments": [], "at": "t"}) if "dashboard" in path or \
-            "judgments" in path else (200, {"item": {"ID": "c1", "State": "open", "Labels": []}})
+        B.fd_get = old_fd(lambda path, **q: (200, {"open_items": [], "judgments": [], "at": "t"}) if "dashboard" in path or
+                          "judgments" in path else (200, {"item": {"ID": "c1", "State": "open", "Labels": []}}))
         pub = B.ThreadingHTTPServer(("127.0.0.1", 0), B.Handler)
         loc = B.ThreadingHTTPServer(("127.0.0.1", 0), B.LocalHandler)
         for srv in (pub, loc):
@@ -513,7 +520,7 @@ class BoardWiring(unittest.TestCase):
                                        {"session_id": "fd-d", "cc_session_id": "cc-d", "mode": "",
                                         "socket": os.path.join(self.tmp, "dead.sock")}], "legacy": []}
             return 200, item
-        B.fd_get = fd_get
+        B.fd_get = old_fd(fd_get)
         keep_call, keep_env = B.fd_call, os.environ.get("FD_STATE_DIR")
         B.fd_call = lambda method, path, body=None, **q: deleted.append((method, path, body)) or (200, {"dropped": 1})
         os.environ["FD_STATE_DIR"] = state

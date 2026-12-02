@@ -527,6 +527,51 @@ func (s *server) handleAssignItem(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, res)
 }
 
+// actRequest 는 사람 동작 하나다(POST /api/v1/items/{id}/act, service.HumanAct). 행위자 칸은 없다 - 행위자는 게이트가 실은
+// 주체다. expected_* 는 화면이 본 표지(GET 항목의 view · board 의 open_marks)를 그대로 싣는다 - 포인터라 「안 보냄」과 빈 세대("")를
+// 가른다. 칸반 보드(board/board.py 의 act_server)가 같은 이름으로 보낸다.
+type actRequest struct {
+	Project        string  `json:"project"`
+	Action         string  `json:"action"`
+	ExpectedRev    *int64  `json:"expected_rev"`
+	ExpectedColumn *string `json:"expected_column"`
+	ExpectedTurn   *string `json:"expected_turn"`
+	Choice         string  `json:"choice" nul:"text"`
+	To             string  `json:"to"`
+	Text           string  `json:"text" nul:"text"`
+}
+
+// itemActPattern 은 사람 동작 라우트다. 멱등 재생의 재판정(ReplayRule)이 같은 글자로 고른다.
+const itemActPattern = "POST /api/v1/items/{id}/act"
+
+func (s *server) handleHumanAct(w http.ResponseWriter, r *http.Request) {
+	var req actRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	res, err := s.svc.HumanAct(r.Context(), service.HumanActInput{
+		Project: req.Project, ItemID: r.PathValue("id"), Action: req.Action,
+		ExpectedRev: req.ExpectedRev, ExpectedColumn: req.ExpectedColumn, ExpectedTurn: req.ExpectedTurn,
+		Choice: req.Choice, To: req.To, Text: req.Text,
+	})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	// SSE 알림용이다. 원장 행(item.label · judgment.note)은 store 가 트랜잭션 안에서 남긴다.
+	if len(res.Labels.Added)+len(res.Labels.Removed) > 0 {
+		s.publish(r, "item.label", req.Project, "", map[string]any{
+			"item": clip(res.Item.ID, 100), "added": res.Labels.Added, "removed": res.Labels.Removed,
+		})
+	}
+	if res.Judgment != nil {
+		s.publish(r, "judgment.note", req.Project, "", map[string]any{
+			"mode": string(res.Judgment.Kind), "count": 0, "bytes": len(res.Judgment.Body),
+		})
+	}
+	s.writeJSON(w, r, http.StatusOK, res)
+}
+
 // amendRequest 는 항목 본문을 고치는 요청이다.
 //
 // label·move·after/cut 과 같은 규율로 **전용 동사**다 — 일반 PATCH 를 열면 "무엇까지

@@ -161,14 +161,29 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 // 두 세션의 동시 amend 사이를 닫는다. 잠금 뒤에 읽으므로 앞 amend 의 커밋된 rev 가 보인다.
 // 그래도 새면 PK 가 제약 위반으로 터진다(조용한 덮어쓰기가 아니다).
 func (t *Tx) nextItemRev(project, itemID string) (int, error) {
-	var n int
-	if err := t.tx.QueryRowContext(t.ctx,
+	n, err := itemRev(t.ctx, t.tx, project, itemID)
+	if err != nil {
+		return 0, err
+	}
+	return int(n) + 1, nil
+}
+
+// itemRev 는 항목의 지금 개정 번호다: 가장 큰 rev, 한 번도 안 고쳤으면 0. 다음 번호(nextItemRev) · 칸반 표지(ItemRev ·
+// ItemSnapshot · OpenSnapshot)가 이 한 정의를 쓴다 - 화면이 본 번호와 쓰기 잠금 아래에서 다시 잰 번호가 같은 술어여야 한다.
+func itemRev(ctx context.Context, q Reader, project, itemID string) (int64, error) {
+	var n int64
+	if err := q.QueryRowContext(ctx,
 		`SELECT COALESCE(MAX(rev), 0) FROM item_revision WHERE project = ? AND item_id = ?`,
 		project, itemID).Scan(&n); err != nil {
 		return 0, fmt.Errorf("개정 번호 조회 실패(project=%q id=%q): %w",
 			clip(project, 64), clip(itemID, 64), err)
 	}
-	return n + 1, nil
+	return n, nil
+}
+
+// ItemRev 는 트랜잭션 안에서 읽은 항목의 지금 개정 번호다(itemRev).
+func (t *Tx) ItemRev(project, itemID string) (int64, error) {
+	return itemRev(t.ctx, t.tx, project, itemID)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -188,7 +203,12 @@ func (t *Tx) nextItemRev(project, itemID string) (int, error) {
 // ★ Changed 는 여기서 안 채운다. 그 값은 **지금 값**을 함께 봐야 정해지는데, 이 함수가
 // 지금 값을 또 읽으면 호출부가 이미 읽은 것과 두 벌이 된다 — MarkItemRevisionChanges 가 채운다.
 func (s *Store) ItemRevisions(ctx context.Context, project, itemID string) ([]model.ItemRevision, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return itemRevisions(ctx, s.db, project, itemID)
+}
+
+// itemRevisions 는 ItemRevisions 의 몸이다(읽는 면 q 를 받아 ReadTx 스냅숏도 같은 질의로 읽는다).
+func itemRevisions(ctx context.Context, q Reader, project, itemID string) ([]model.ItemRevision, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT rev, at, COALESCE(session_id, ''), title, body, paths, reason
 		   FROM item_revision WHERE project = ? AND item_id = ? ORDER BY rev`,
 		project, itemID)

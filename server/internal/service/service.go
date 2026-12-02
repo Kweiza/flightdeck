@@ -189,6 +189,11 @@ type Service struct {
 	// 부른다. 그 창에서 세션이 지워지는 경합은 실물로 고를 수 없다(outsideSummarizer 와 같은 이유). nil 이면 아무것도 안 한다.
 	afterGate func()
 
+	// humanActGap 은 시험 전용 후크다: 사람 동작(HumanAct)이 꼬리표를 쓴 뒤 노트를 쓰기 전, 쓰기 잠금을 쥔 채로 부른다. 오류를 내면
+	// 그 Tx 가 통째로 되돌아간다(꼬리표 뒤 판단 실패의 롤백). 잠금을 쥔 채 기다리면 다른 요청의 순서를 고정한다(순서 고정 경합).
+	// nil 이면 아무것도 안 한다.
+	humanActGap func() error
+
 	// derives 는 **세션 카드 파생을 실제로 돌린 횟수**의 누산기다. DeriveStats 참조.
 	derives      atomic.Uint64
 	deriveCards  atomic.Uint64

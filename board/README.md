@@ -181,7 +181,9 @@ Coordinators and scripts read through the local port:
 actually runs on (`BOARD_PYTHON`, or `/usr/bin/python3` when it exists - the same default as install.sh). Relying on
 something only a newer release does (e.g. `fromisoformat` reading any number of fraction digits, from 3.11) turns red on
 the older one. `TestBoardReadsTheseFields` in `go test ./internal/api`
-locks the server response fields the board reads, rename one on the server and it turns red there.
+locks the server response fields the board reads (including `open_marks`, the detail `view`, the `/act` answer and its 409 body,
+and `human_act` in `/healthz`), rename one on the server and it turns red there. `TestBoardHumanActRaceThroughPython` in
+`go test ./cmd/fd` races two boards (`board.perform`, on both Pythons) choosing on the same card against a real server.
 
 ## Columns and how to move a card
 
@@ -247,6 +249,54 @@ Every note is kind `decision`, titled with the `[fdboard]` prefix, linked to the
 | New card | id `owner-<YYYYMMDD-HHMMSS>-<4 chars>`, `+status:owner-ask` | none |
 
 A claimed card stays in Running whatever its labels. Closed items do not change labels (comments still work).
+
+## Human actions
+
+On a new flightdeck (`"human_act": true` in `/healthz`) each of the board's four actions (comment · 「했어」 · choose · move) is one fd
+request: `POST /api/v1/items/{id}/act` (the id is escaped as a path segment). The labels and the judgment note are written in **one write
+transaction**, so one never lands without the other, and when two screens choose on the same card at once exactly one wins. The note
+titles and bodies and the resulting labels match the table above (the server writes `status:human-done` directly).
+
+    {"project": "...", "action": "choose|done|move|note",
+     "expected_rev": 3, "expected_column": "owner", "expected_turn": "<judgment id or empty>",
+     "choice": "A", "to": "waiting|owner|running", "text": "comment"}
+
+- **The screen sends back what it saw.** The detail's `view` (`GET /api/v1/items/{id}`: rev · column · human_state · turn · chosen) and
+  the list's marks (`open_marks` in `dashboard.json`, rev · column per card) are read from one snapshot of item, revisions, judgments
+  and claims. The board does not re-read after the click - that would send what is there now, not what the person saw. Choose and done
+  need all three (rev · column · turn), move needs two (rev · column), or the answer is 400 `expected_missing`. A comment checks no marks.
+- **Turn generation (turn).** The id of the latest human-action note on the card (choose · done · move; by time, then the larger id).
+  It is derived - no new column, so the schema is unchanged. Comments do not change it, so a comment by someone who is not the assignee
+  never blocks someone else's choice. Choose, done and move notes are recognised by title **and** body (a comment whose body starts with
+  「소유자 선택: …」 is not a choice).
+- **Refusals come before any write.** Under the write lock the server re-reads the current marks and compares rev → column → turn →
+  human state. A 409 carries the current marks in `error.current`; the screen redraws the detail from it and asks the person again.
+
+| Code | Meaning |
+| --- | --- |
+| 409 `rev_mismatch` · `column_mismatch` | the body or options were edited after the screen read them / the column changed |
+| 409 `already_chosen` | another screen chose first (`current.chosen` is the winning option) |
+| 409 `turn_changed` | the turn changed in between (done · move · asked again). Also when a choice and a 「했어」 overlap and the 「했어」 lands first |
+| 409 `not_human_turn` | same turn, but the card is not `status:human` |
+| 409 `item_closed` · `done_by_coordinator` | a closed card's turn and column do not change (comments do) / nothing moves to done |
+| 400 `bad_choice` · `bad_column` · `empty` · `bad_action` · `expected_missing` | malformed request |
+| 403 `human_act_forbidden` | choose · done · move only for the admin, the owner account, or the card's current assignee (the `fd assign` rule). Anyone may comment |
+
+A claimed `status:human` card can still be chosen on (the claim only shows it as Running; it does not end the human turn - send the column
+the screen saw). Stale-mark 409s are not kept in the idempotency record - after the card is asked again, the same key is judged afresh.
+An idempotent replay is re-authorised against the current principal and the current assignee (an old answer is not replayed after a
+reassignment).
+
+**Mixed versions.** The board reads `/healthz` before every action.
+
+- `"human_act": true` - one `/act` request. If no answer comes back (connection lost) the result is unknown: the board does not resend
+  on the old path; it answers 502 `act_unknown`, and the screen re-reads the list and detail before telling the person.
+- An old server (`ok: true`, no `human_act` field) - the old two-request path (`/label`, then `/judgments`). That path is frozen as of this version.
+- Anything else (health failure · malformed answer · `human_act` not true) - 502 `fd_health`, and no write request reaches fd.
+
+**What is guaranteed.** One choice per card holds among actions written through `/act`. While the old path is open (an old board's
+`/label` · `/judgments`, or a hand-written `[fdboard]` note) **one choice across the whole ledger is not guaranteed** - the old path writes
+without looking at the turn. It closes in the version that retires the old board.
 
 ## Where the coordinator reads: `/api/inbox`
 

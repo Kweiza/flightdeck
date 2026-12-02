@@ -26,6 +26,8 @@ const (
 	replayNeedsDeviceOwner
 	// replayNeedsAssign 은 담당자 바꾸기다 - 소유자 · 관리자 · 지금 담당자만(service.CanAssign).
 	replayNeedsAssign
+	// replayNeedsHumanAct 는 사람 동작이다 - 지금 주체 · 지금 담당자로(service.CanHumanAct).
+	replayNeedsHumanAct
 )
 
 // 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
@@ -46,6 +48,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayNeedsDeviceOwner
 	case itemAssignPattern:
 		return replayNeedsAssign
+	case itemActPattern:
+		return replayNeedsHumanAct
 	case "/":
 		if method == http.MethodPost && urlPath == screen.ProjectViewPath {
 			return replayNeedsAdmin
@@ -105,6 +109,21 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, p auth
 		}
 		_ = json.Unmarshal(recorded, &done) // 못 읽으면 before 가 비어 넘기기 갈래가 닫힌다(관리자 · 소유자만 통과)
 		if err := s.svc.AuthorizeAssign(r.Context(), b.Project, id, done.Before); err != nil {
+			s.fail(w, r, err)
+			return false
+		}
+	case replayNeedsHumanAct:
+		if status < 200 || status >= 300 {
+			return true // 거절의 재생은 쓰기가 아니다
+		}
+		id, ok := PatternValue(itemActPattern, r.URL.EscapedPath(), "id")
+		var b actRequest
+		_ = json.Unmarshal(body, &b) // 못 읽는 본문은 처음 처리 때 400 이었다 - 모르는 동작은 판정이 거절한다
+		if !ok {
+			s.fail(w, r, &service.HumanActForbiddenError{Action: b.Action, Reason: "재생할 항목을 경로에서 못 읽었다"})
+			return false
+		}
+		if err := s.svc.AuthorizeHumanAct(r.Context(), b.Project, id, b.Action); err != nil {
 			s.fail(w, r, err)
 			return false
 		}

@@ -495,7 +495,7 @@ func scanItem(sc interface{ Scan(...any) error }) (model.Item, error) {
 	return it, nil
 }
 
-func afterOf(ctx context.Context, q dbtx, project, itemID string) ([]model.After, error) {
+func afterOf(ctx context.Context, q Reader, project, itemID string) ([]model.After, error) {
 	// 삽입 순서(seq identity - 이관이 옛 SQLite 판의 rowid 값을 그대로 옮겼다)로 정렬한다. 정렬을 안 걸면 엔진이
 	// 우연히 그 순서를 내주는 것에 기대게 되고, 그러면 되쓰기 산출물의 줄 순서가 판 바뀔 때 조용히 흔들린다 —
 	// 원본과 diff 로 대조하는 것이 그 산출물의 존재 이유라 순서가 곧 계약이다.
@@ -526,7 +526,7 @@ func afterOf(ctx context.Context, q dbtx, project, itemID string) ([]model.After
 	return out, nil
 }
 
-func getItem(ctx context.Context, q dbtx, project, itemID string) (model.Item, error) {
+func getItem(ctx context.Context, q Reader, project, itemID string) (model.Item, error) {
 	row := q.QueryRowContext(ctx,
 		`SELECT `+itemCols+` FROM item WHERE project = ? AND id = ?`, project, itemID)
 	it, err := scanItem(row)
@@ -592,7 +592,12 @@ func (s *Store) ItemProjects(ctx context.Context, itemID string) ([]string, erro
 // 낸다. 술어가 갈리면 두 화면이 같은 이름으로 다른 수를 내고, 그 어긋남은
 // 두 화면을 나란히 놓기 전에는 안 보인다.
 func (s *Store) ListOpen(ctx context.Context, project string) ([]model.Item, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return listOpen(ctx, s.db, project)
+}
+
+// listOpen 은 ListOpen 의 몸이다. 읽는 면(q)을 받아 ReadTx 스냅숏(OpenSnapshot)도 같은 술어 · 같은 정렬로 읽는다.
+func listOpen(ctx context.Context, q Reader, project string) ([]model.Item, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+itemCols+` FROM item WHERE project = ? AND state = 'open' ORDER BY created_at, id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("열린 항목 조회 실패(project=%q): %w", clip(project, 64), err)
@@ -613,7 +618,7 @@ func (s *Store) ListOpen(ctx context.Context, project string) ([]model.Item, err
 	// 선행 조건은 행 순회가 끝난 뒤에 채운다 — 같은 커넥션에서 rows 를 열어 둔 채
 	// 다른 질의를 던지면 드라이버에 따라 막힌다.
 	for i := range out {
-		if out[i].After, err = afterOf(ctx, s.db, out[i].Project, out[i].ID); err != nil {
+		if out[i].After, err = afterOf(ctx, q, out[i].Project, out[i].ID); err != nil {
 			return nil, err
 		}
 	}
@@ -1197,7 +1202,7 @@ func scanClaim(sc interface{ Scan(...any) error }) (model.Claim, error) {
 	return c, nil
 }
 
-func claimRow(ctx context.Context, q dbtx, project, itemID string) (model.Claim, error) {
+func claimRow(ctx context.Context, q Reader, project, itemID string) (model.Claim, error) {
 	c, err := scanClaim(q.QueryRowContext(ctx, `
 		SELECT `+claimCols+`
 		FROM claim WHERE project = ? AND item_id = ?`, project, itemID))
@@ -1253,7 +1258,12 @@ func (s *Store) GetClaim(ctx context.Context, project, itemID string) (model.Cla
 // 낡을 수 있고, 그 낡은 정체로 회수하면 산 세션의 선점을 끊으면서 원장에는 옛
 // 점유자가 영구히 남는다.
 func (t *Tx) LiveClaim(project, itemID string) (model.Claim, error) {
-	c, err := t.claimRow(project, itemID)
+	return liveClaim(t.ctx, t.tx, project, itemID)
+}
+
+// liveClaim 은 LiveClaim 의 몸이다(읽는 면 q 를 받아 ReadTx 스냅숏도 같은 판정으로 읽는다).
+func liveClaim(ctx context.Context, q Reader, project, itemID string) (model.Claim, error) {
+	c, err := claimRow(ctx, q, project, itemID)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return model.Claim{}, notFound(NFLiveClaim, project, itemID)
@@ -1264,6 +1274,21 @@ func (t *Tx) LiveClaim(project, itemID string) (model.Claim, error) {
 		return model.Claim{}, notFound(NFLiveClaim, project, itemID)
 	}
 	return c, nil
+}
+
+// liveClaimed 는 지금 살아 있는 선점이 있는가다(칸반 열의 선점 축, board.Column 의 claimed). 선점 행이 없거나 반납됐으면
+// 거짓이고, 그 밖의 읽기 실패는 오류다 - 못 읽은 것을 「선점 없음」으로 접으면 열 판정이 조용히 틀린다.
+func liveClaimed(ctx context.Context, q Reader, project, itemID string) (bool, error) {
+	_, err := liveClaim(ctx, q, project, itemID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Claimed 는 트랜잭션 안에서 읽은 살아 있는 선점 유무다(liveClaimed).
+func (t *Tx) Claimed(project, itemID string) (bool, error) {
+	return liveClaimed(t.ctx, t.tx, project, itemID)
 }
 
 // ReleaseClaim 은 자기 선점을 반납한다.
@@ -1763,4 +1788,99 @@ func nullTimePtr(t *time.Time) any {
 		return nil
 	}
 	return fmtTime(*t)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 칸반 표지의 스냅숏 읽기
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// ★ 화면이 사람 동작(/act)에 돌려보내는 기대값(개정 번호 · 열 · 차례 세대)은 **한 시점의** 값이어야 한다. 축마다 따로 읽으면
+// 그 사이 개정 · 꼬리표 · 고르기가 끼어 「본 적 없는 조합」을 기대값으로 보내게 되고, 서버는 그것을 지금 값과 맞대 통과시킬
+// 수 있다. 그래서 둘 다 ReadTx 하나(REPEATABLE READ READ ONLY)로 읽는다. 쓰지 않는다.
+
+// ItemSnapshot 은 항목 하나를 한 스냅숏에서 읽은 것이다.
+type ItemSnapshot struct {
+	Item      model.Item
+	Revisions []model.ItemRevision
+	Judgments []model.Judgment
+	Rev       int64 // itemRev - Revisions 의 마지막 번호와 같은 술어
+	Claimed   bool  // liveClaimed
+}
+
+// ItemSnapshot 은 항목 · 개정 이력 · 걸린 판단 · 개정 번호 · 살아 있는 선점을 한 읽기 트랜잭션에서 읽는다. 항목이 없으면
+// NFItem 이다.
+func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemSnapshot, error) {
+	var out ItemSnapshot
+	err := s.ReadTx(ctx, func(q Reader) error {
+		var err error
+		if out.Item, err = getItem(ctx, q, project, itemID); err != nil {
+			return err
+		}
+		if s.snapshotGap != nil { // 시험의 끼움 자리(Store.snapshotGap) - 운영은 nil 이다
+			s.snapshotGap()
+		}
+		if out.Revisions, err = itemRevisions(ctx, q, project, itemID); err != nil {
+			return err
+		}
+		if out.Judgments, err = judgmentsForItem(ctx, q, project, itemID); err != nil {
+			return err
+		}
+		if out.Rev, err = itemRev(ctx, q, project, itemID); err != nil {
+			return err
+		}
+		out.Claimed, err = liveClaimed(ctx, q, project, itemID)
+		return err
+	})
+	if err != nil {
+		return ItemSnapshot{}, err
+	}
+	return out, nil
+}
+
+// OpenSnapshot 은 열린 항목 목록과 그 표지 재료를 한 스냅숏에서 읽은 것이다.
+type OpenSnapshot struct {
+	Items   []model.Item     // listOpen 과 같은 술어 · 정렬
+	Revs    map[string]int64 // 항목 id -> itemRev(한 번도 안 고친 항목은 없다 = 0)
+	Claimed map[string]bool  // 항목 id -> 살아 있는 선점이 있다(없으면 없다 = 거짓)
+}
+
+// OpenSnapshot 은 열린 항목 · 개정 번호 · 살아 있는 선점을 한 읽기 트랜잭션에서 읽는다(칸반 목록의 끌어 옮기기 표지).
+// 개정 번호와 선점은 itemRev · liveClaimed 와 같은 술어를 프로젝트 전체로 묶어 읽는다.
+func (s *Store) OpenSnapshot(ctx context.Context, project string) (OpenSnapshot, error) {
+	out := OpenSnapshot{Revs: map[string]int64{}, Claimed: map[string]bool{}}
+	err := s.ReadTx(ctx, func(q Reader) error {
+		var err error
+		if out.Items, err = listOpen(ctx, q, project); err != nil {
+			return err
+		}
+		args := []any{project}
+		if err := eachRow(ctx, q, `SELECT item_id, MAX(rev) FROM item_revision WHERE project = ? GROUP BY item_id`, args,
+			"개정 번호 묶음", func(r *rowSet) error {
+				var id string
+				var rev int64
+				if err := r.Scan(&id, &rev); err != nil {
+					return err
+				}
+				out.Revs[id] = rev
+				return nil
+			}); err != nil {
+			return err
+		}
+		if err := eachRow(ctx, q, `SELECT item_id FROM claim WHERE project = ? AND released_at IS NULL`, args,
+			"살아 있는 선점 묶음", func(r *rowSet) error {
+				var id string
+				if err := r.Scan(&id); err != nil {
+					return err
+				}
+				out.Claimed[id] = true
+				return nil
+			}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return OpenSnapshot{}, err
+	}
+	return out, nil
 }

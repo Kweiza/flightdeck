@@ -38,11 +38,15 @@ const (
 // prepare 는 구독 **전에** 그 좌표의 상태를 만들고, fire 는 구독 **후에** 정확히
 // 이벤트 한 건을 낸다. fire 가 돌려주는 것은 그 이벤트가 실어야 할 세션 좌표다 —
 // 대부분 부른 세션이지만, session.open 은 방금 연 세션이고 발번·스냅숏은 빈 값이다.
+//
+// trailing 은 같은 fire 가 잰 이벤트 **뒤에** 이어 내는 발행의 kind 다(차례대로). 사람 동작(/act)은 꼬리표와 노트를 한 Tx 에 써
+// 두 건을 낸다 - 뒤의 것도 kind · project · 세션 좌표를 같은 단정으로 잰다.
 type envelopeCase struct {
-	name    string
-	kind    string
-	prepare func(t *testing.T, e *env, project, sess string)
-	fire    func(t *testing.T, e *env, project, sess string) string
+	name     string
+	kind     string
+	prepare  func(t *testing.T, e *env, project, sess string)
+	fire     func(t *testing.T, e *env, project, sess string) string
+	trailing []string
 }
 
 // TestPublishEnvelopeCarriesKindProjectAndSession 는 라우트마다 봉투 세 축을 잰다.
@@ -61,8 +65,23 @@ func TestPublishEnvelopeCarriesKindProjectAndSession(t *testing.T) {
 
 			wantSessA := c.fire(t, e, envProjectA, sessA)
 			ev1 := nextEvent(t, sub)
+			tail1 := nextEvents(t, sub, len(c.trailing))
 			wantSessB := c.fire(t, e, envProjectB, sessB)
 			ev2 := nextEvent(t, sub)
+			tail2 := nextEvents(t, sub, len(c.trailing))
+			for i, kind := range c.trailing {
+				if tail1[i].Kind != kind || tail2[i].Kind != kind {
+					t.Errorf("[kind] 뒤따르는 %d번째 이벤트가 %q·%q 로 발행됐다(기대 %q)", i+1, tail1[i].Kind, tail2[i].Kind, kind)
+				}
+				if tail1[i].Project != envProjectA || tail2[i].Project != envProjectB {
+					t.Errorf("[project] 뒤따르는 %d번째 이벤트가 %q·%q 를 실었다(기대 %q·%q)", i+1,
+						tail1[i].Project, tail2[i].Project, envProjectA, envProjectB)
+				}
+				if tail1[i].SessionID != wantSessA || tail2[i].SessionID != wantSessB {
+					t.Errorf("[session] 뒤따르는 %d번째 이벤트가 %q·%q 를 실었다(기대 %q·%q)", i+1,
+						tail1[i].SessionID, tail2[i].SessionID, wantSessA, wantSessB)
+				}
+			}
 
 			// ① kind — 라우트의 이름이다. 두 호출 다 같은 이름이어야 한다.
 			for i, ev := range []Event{ev1, ev2} {
@@ -104,6 +123,27 @@ func TestPublishEnvelopeCarriesKindProjectAndSession(t *testing.T) {
 
 // noPrepare 는 준비가 필요 없는 라우트의 자리다.
 func noPrepare(*testing.T, *env, string, string) {}
+
+// nextEvents 는 이어 오는 이벤트 n 건이다.
+func nextEvents(t *testing.T, sub *Sub, n int) []Event {
+	t.Helper()
+	out := make([]Event, 0, n)
+	for range n {
+		out = append(out, nextEvent(t, sub))
+	}
+	return out
+}
+
+// actMarks 는 상세의 view 에서 옮기기에 실을 표지(rev · column)를 읽는다 - 화면이 본 그대로.
+func actMarks(t *testing.T, e *env, project, id string) map[string]any {
+	t.Helper()
+	d := e.okBody(t, e.do(http.MethodGet, "/api/v1/items/"+id+"?project="+project, nil), "상세")
+	v, ok := d["view"].(map[string]any)
+	if !ok {
+		t.Fatalf("상세에 view 가 없다: %v", d)
+	}
+	return v
+}
 
 // envelopeCases 는 publish 하는 라우트 전부다.
 //
@@ -317,6 +357,35 @@ func envelopeCases() []envelopeCase {
 				"/api/v1/items/"+itemID("env-assign", project)+"/assign", map[string]any{
 					"project": project, "login": "env-adm",
 				}, bearer(tok)), "담당자")
+			return ""
+		},
+	}, {
+		// 사람 동작의 옮기기는 꼬리표(item.label)와 노트(judgment.note)를 한 Tx 에 써 두 건을 낸다. 세션 좌표는 없다(행위자는 주체).
+		name: "act.move",
+		kind: "item.label",
+		prepare: func(t *testing.T, e *env, project, sess string) {
+			e.addItemIn(t, project, sess, itemID("env-act-move", project), nil)
+		},
+		fire: func(t *testing.T, e *env, project, sess string) string {
+			id := itemID("env-act-move", project)
+			v := actMarks(t, e, project, id)
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/"+id+"/act", map[string]any{
+				"project": project, "action": "move", "to": "running", "expected_rev": v["rev"], "expected_column": v["column"],
+			}), "옮기기")
+			return ""
+		},
+		trailing: []string{"judgment.note"},
+	}, {
+		// 댓글은 꼬리표를 안 바꿔 노트 한 건만 낸다.
+		name: "act.note",
+		kind: "judgment.note",
+		prepare: func(t *testing.T, e *env, project, sess string) {
+			e.addItemIn(t, project, sess, itemID("env-act-note", project), nil)
+		},
+		fire: func(t *testing.T, e *env, project, sess string) string {
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items/"+itemID("env-act-note", project)+"/act", map[string]any{
+				"project": project, "action": "note", "text": "확인했다",
+			}), "댓글")
 			return ""
 		},
 	}, {

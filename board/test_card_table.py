@@ -29,6 +29,11 @@ def plain(value):
     return json.loads(json.dumps(value))
 
 
+def move_plan(plan):
+    """board.py 의 (더할 것, 뺄 것) 을 Go 의 LabelMove JSON 꼴로."""
+    return None if plan is None else {"add": plan[0], "rm": plan[1]}
+
+
 # 종류마다 사례의 칸과 board.py 를 부르는 법. Go 판(board_test.go 의 cardTable)과 같은 종류 · 같은 칸이다.
 RUNNERS = {
     "directives": ({"name", "body", "bases", "want"}, lambda c: B.directives_of(body(c["body"]), c["bases"])),
@@ -40,6 +45,8 @@ RUNNERS = {
     "summary": ({"name", "body", "want"}, lambda c: B.summary_of(body(c["body"]))),
     "github_url": ({"remote", "want"}, lambda c: B.github_url(c["remote"])),
     "card": ({"name", "item", "claimed", "bases", "want"}, lambda c: B.card_of(c["item"], claimed(c), c["bases"])),
+    "human_note_act": ({"name", "judgment", "want"}, lambda c: B.human_note_act(c["judgment"])),
+    "move_labels": ({"name", "to", "want"}, lambda c: move_plan(B.move_labels(c["to"]))),
 }
 # 글자 규칙 셋(Go 의 pytext.go 가 옮긴 것). 공백 · 줄 끝은 유니코드 전 범위를 표와 맞대고, 낱말 글자는 표본이다.
 CHAR_KINDS = ("py_space", "py_line_break", "py_word")

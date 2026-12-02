@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kweiza/flightdeck/internal/model"
@@ -68,6 +69,16 @@ type cardTable struct {
 		Bases   Bases           `json:"bases"`
 		Want    json.RawMessage `json:"want"`
 	} `json:"card"`
+	HumanNoteAct []struct {
+		Name     string          `json:"name"`
+		Judgment model.Judgment  `json:"judgment"`
+		Want     json.RawMessage `json:"want"`
+	} `json:"human_note_act"`
+	MoveLabels []struct {
+		Name string          `json:"name"`
+		To   string          `json:"to"`
+		Want json.RawMessage `json:"want"`
+	} `json:"move_labels"`
 	PySpace     []rune `json:"py_space"`
 	PyLineBreak []rune `json:"py_line_break"`
 	PyWord      []struct {
@@ -146,6 +157,12 @@ func TestCardTableMatchesGo(t *testing.T) {
 	for _, c := range tb.Card {
 		t.Run("card/"+c.Name, func(t *testing.T) { sameJSON(t, CardOf(c.Item, c.Claimed, c.Bases), c.Want) })
 	}
+	for _, c := range tb.HumanNoteAct {
+		t.Run("human_note_act/"+c.Name, func(t *testing.T) { sameJSON(t, HumanNoteAct(c.Judgment), c.Want) })
+	}
+	for _, c := range tb.MoveLabels {
+		t.Run("move_labels/"+c.Name, func(t *testing.T) { sameJSON(t, MoveLabels(c.To), c.Want) })
+	}
 }
 
 // TestPythonTextRules 는 Python 글자 규칙 셋(공백 · 줄 끝 · 낱말 글자)을 옮긴 도움 함수가 표의 집합과 같은지 잰다. 공백과 줄 끝은
@@ -214,4 +231,107 @@ func tableKinds(tb cardTable) map[string]int {
 		}
 	}
 	return out
+}
+
+// note 는 시험용 사람 노트 하나다(세션 없음).
+func note(id, title, body string, at time.Time) model.Judgment {
+	return model.Judgment{ID: id, Title: title, Body: body, At: at}
+}
+
+// TestTurnIsTheLatestHumanActNote 는 차례 세대가 가장 늦은 사람 동작 노트(고르기 · 했어 · 옮기기)의 id 인지 잰다. 댓글 · 세션
+// 노트 · 손으로 쓴 노트는 세대가 아니다. 때가 같으면 id 가 큰 것이다(원장 정렬 at DESC, id DESC 와 같다).
+func TestTurnIsTheLatestHumanActNote(t *testing.T) {
+	t0 := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC)
+	choose := note("j-1", ChoiceTitle("가"), ChoicePrefix+"가", t0)
+	done := note("j-2", NoteTitle(DoneText), DoneText, t0.Add(time.Hour))
+	move := note("j-3", NoteTitle(MovePrefix+"대기"), MovePrefix+"대기", t0.Add(2*time.Hour))
+	comment := note("j-9", NoteTitle(CommentTitle), ChoicePrefix+"나", t0.Add(3*time.Hour))
+	session := note("j-8", ChoiceTitle("나"), ChoicePrefix+"나", t0.Add(3*time.Hour))
+	session.SessionID = "s-1"
+	hand := note("j-7", NoteMark+" 메모", ChoicePrefix+"나", t0.Add(3*time.Hour))
+	tieLow := note("j-4", NoteTitle(DoneText), DoneText, t0.Add(5*time.Hour))
+	tieHigh := note("j-5", ChoiceTitle("다"), ChoicePrefix+"다", t0.Add(5*time.Hour))
+	cases := []struct {
+		name string
+		js   []model.Judgment
+		want string
+	}{
+		{"노트가 없으면 빈 세대", nil, ""},
+		{"고르기 하나", []model.Judgment{choose}, "j-1"},
+		{"했어가 고르기 뒤", []model.Judgment{done, choose}, "j-2"},
+		{"옮기기도 세대", []model.Judgment{choose, move, done}, "j-3"},
+		{"댓글 · 세션 노트 · 손으로 쓴 노트는 세대가 아니다", []model.Judgment{comment, session, hand, choose}, "j-1"},
+		{"댓글만 있으면 빈 세대", []model.Judgment{comment}, ""},
+		{"때가 같으면 id 가 큰 것", []model.Judgment{tieHigh, tieLow, choose}, "j-5"},
+		{"때가 같으면 id 가 큰 것(입력 순서 뒤집음)", []model.Judgment{tieLow, choose, tieHigh}, "j-5"},
+	}
+	for _, c := range cases {
+		if got := Turn(c.js); got != c.want {
+			t.Errorf("%s: Turn = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestViewOfReadsOneSnapshot 는 상세 표지가 열 · 사람 상태 · 세대 · 고른 보기를 같은 입력에서 읽는지 잰다.
+func TestViewOfReadsOneSnapshot(t *testing.T) {
+	t0 := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC)
+	js := []model.Judgment{note("j-1", ChoiceTitle("가"), ChoicePrefix+"가", t0)}
+	it := model.Item{ID: "a", State: model.ItemOpen, Labels: []string{"status:human-done"}}
+	got := ViewOf(it, false, 3, js)
+	want := View{Mark: Mark{Rev: 3, Column: ColumnHuman}, HumanState: HumanBack, Turn: "j-1", Chosen: "가"}
+	if got != want {
+		t.Errorf("ViewOf = %+v, want %+v", got, want)
+	}
+	// 다시 묻는 중이면 고른 보기는 비고 세대는 남는다(세대가 바뀌어야 옛 고르기가 막힌다).
+	it.Labels = []string{"status:owner"}
+	if got := ViewOf(it, false, 4, js); got.Chosen != "" || got.Turn != "j-1" || got.HumanState != HumanTodo || got.Rev != 4 {
+		t.Errorf("다시 묻는 중의 ViewOf = %+v", got)
+	}
+	// 선점이 사람 차례를 이긴다(Column 과 같은 판정).
+	if got := MarkOf(it, true, 5); got != (Mark{Rev: 5, Column: ColumnRunning}) {
+		t.Errorf("선점된 카드의 MarkOf = %+v", got)
+	}
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"rev":3,"column":"owner","human_state":"back","turn":"j-1","chosen":"가"}` {
+		t.Errorf("View JSON = %s", b)
+	}
+}
+
+// TestChoiceTitleClipsCodePoints 는 고르기 노트 제목이 보기를 80 코드 포인트에서 자르는지 잰다(board.py 의 choice[:80]).
+func TestChoiceTitleClipsCodePoints(t *testing.T) {
+	long := strings.Repeat("가", 81)
+	if got, want := ChoiceTitle(long), NoteMark+" "+ChoicePrefix+strings.Repeat("가", 80); got != want {
+		t.Errorf("ChoiceTitle(81자) = %q", got)
+	} else if HumanNoteAct(note("j", got, ChoicePrefix+long, time.Time{})) != ActChoose {
+		t.Errorf("자른 제목의 고르기 노트를 고르기로 못 읽는다")
+	}
+	if got := ChoiceTitle("나"); got != "[fdboard] 소유자 선택: 나" {
+		t.Errorf("ChoiceTitle = %q", got)
+	}
+}
+
+// TestMoveDeltaIgnoresSpelling 은 옮기기의 실제 몫이 붙은 꼬리표를 철자와 무관하게 「있다」로 재는지 본다(같은 열로 옮기면 쓰기 0).
+func TestMoveDeltaIgnoresSpelling(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels []string
+		to     string
+		add    []string
+		rm     []string
+	}{
+		{"옛 철자 사람 차례로 같은 열", []string{"status:owner", "x"}, ColumnHuman, []string{}, []string{}},
+		{"새 철자 사람 차례로 같은 열", []string{"status:human"}, ColumnHuman, []string{}, []string{}},
+		{"사람 차례에서 진행 중으로", []string{"status:owner-done"}, ColumnRunning, []string{"status:running"}, []string{"status:human-done"}},
+		{"대기로: 붙은 것만 뺀다", []string{"status:running", "status:owner-ask"}, ColumnWaiting, []string{}, []string{"status:human-ask", "status:running"}},
+		{"대기에서 대기로", []string{"x"}, ColumnWaiting, []string{}, []string{}},
+	}
+	for _, c := range cases {
+		got := MoveLabels(c.to).Delta(c.labels)
+		if !slices.Equal(got.Add, c.add) || !slices.Equal(got.Rm, c.rm) {
+			t.Errorf("%s: Delta = %+v, want add %v rm %v", c.name, got, c.add, c.rm)
+		}
+	}
 }

@@ -267,9 +267,26 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ project: state.project, ...data }) });
     const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error((body.error && (body.error.message || body.error.reason)) || body.message || `HTTP ${r.status}`);
+    if (!r.ok) {
+      // 상태 · 코드 · current 를 오류에 싣는다: 409(화면이 본 뒤 카드가 바뀜) · 5xx · 결과 모름(act_unknown)은 상세를 다시 읽는다.
+      const e = body.error || {}, x = new Error(e.message || e.reason || body.message || `HTTP ${r.status}`);
+      x.status = r.status; x.code = e.code || ""; x.current = e.current || null;
+      x.reread = r.status === 409 || r.status >= 500 || !!e.reread;
+      throw x;
+    }
     return body;
   }
+  // 동작이 거절되거나 결과를 모르면: 목록 · 상세를 다시 읽어 지금 카드를 보인 뒤 까닭을 알린다(다시 할지는 사람이 지금 카드를 보고 정한다).
+  async function failed(e, what) {
+    if (e.reread) { await load(true); if (state.open) await openDetail(state.open); }
+    popup(`${what}: ${e.message}` + (e.reread ? "\n\n카드를 다시 읽었습니다. 바뀐 내용을 보고 다시 해 주세요." : ""));
+  }
+  // 화면이 본 표지(README 「사람 동작」): 새 flightdeck 은 상세의 view · 목록의 mark 를 그대로 기대값으로 보낸다(클릭 뒤 새로 읽지
+  // 않는다). 옛 flightdeck 은 표지가 없다 - 보드가 옛 길로 보낸다.
+  const seenTurn = (v) => v ? { expected_rev: v.rev, expected_column: v.column, expected_turn: v.turn } : {};
+  const seenMark = (m) => m ? { expected_rev: m.rev, expected_column: m.column } : {};
+  // 사람 차례(했어 · 고르기)인가: 새 flightdeck 은 view.human_state, 옛 것은 꼬리표. 선점 중인 카드도 사람 차례면 된다.
+  const humanTurn = (c, it) => it.State === "open" && (c.view ? c.view.human_state === "todo" : (c.status_labels || []).includes("status:human"));
   function setStatus(text, err) { const s = $("#status"); s.textContent = text; s.classList.toggle("err", !!err); }
   // 동작 뒤 세션 알림 결과(응답의 notify, README 「세션에 알림」). 못 보냈으면 확인 팝업: 동작은 저장됐고 세션이 다음에 inbox 로 읽는다.
   function toldStatus(r, okText, also) {
@@ -401,19 +418,19 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     sec.addEventListener("drop", (e) => {
       e.preventDefault(); sec.classList.remove("drop"); state.dragging = false;
       const id = e.dataTransfer.getData("text/plain"), c = state.cards.find((x) => x.id === id);
-      if (c && c.column !== sec.dataset.col) moveTo(id, sec.dataset.col);
+      if (c && c.column !== sec.dataset.col) moveTo(id, sec.dataset.col, c.mark);
     });
   });
 
-  async function moveTo(id, to) {
+  async function moveTo(id, to, mark) {
     if (to === "done") return popup("끝남으로는 옮기지 않아요. 닫기는 조정자가 커밋과 함께 합니다. 끝났다면 「했어」나 댓글을 남겨 주세요.");
     try {
-      const r = await post("/api/move", { id, to });
+      const r = await post("/api/move", { id, to, ...seenMark(mark) });
       const c = state.cards.find((x) => x.id === id);
       await load(true);
       if (state.open === id) openDetail(id);
       toldStatus(r, "옮김", c && c.claimed && to !== "running" ? "어느 세션이 이 카드를 선점 중이라 꼬리표를 바꿔도 진행 중에 남습니다." : "");
-    } catch (e) { popup(`옮기지 못함: ${e.message}`); }
+    } catch (e) { await failed(e, "옮기지 못함"); }
   }
 
   // ---- 상세 판 ----
@@ -455,24 +472,24 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
 
   async function act(path, data, okText) {
     try { const r = await post(path, data); await load(true); await openDetail(state.open); toldStatus(r, okText); }
-    catch (e) { popup(`하지 못함: ${e.message}`); }
+    catch (e) { await failed(e, "하지 못함"); }
   }
 
   // 사람 차례 묶음. 꼬리표는 보드가 새 이름으로 접은 c.status_labels 로 읽는다(옛 이름 status:owner* 도 같은 뜻, board.py canon_labels).
   function ownerBlock(c, it) {
     const out = [];
     const labels = c.status_labels || [];
-    if (labels.includes("status:human") && it.State === "open") {
+    if (humanTurn(c, it)) {
       (c.owner || []).forEach((t) => out.push(el("div", "todo", t)));
       const done = el("button", "primary", "했어");
-      done.onclick = () => act("/api/done", { id: it.ID }, "했어 남김");
+      done.onclick = () => act("/api/done", { id: it.ID, ...seenTurn(c.view) }, "했어 남김");
       const row = el("div", "row"); row.append(done);
       out.push(row);
     } else if (labels.includes("status:human-done")) out.push(el("div", "back-note", "사람이 했음, 조정자 확인 대기"));
     else if (labels.includes("status:human-ask")) out.push(el("div", "back-note", "사람이 조정자에게 맡긴 일"));
     if ((c.choices || []).length && it.State === "open" && !c.decision) {
       const row = el("div", "row");
-      c.choices.forEach((ch) => { const b = el("button", "choice", ch); b.onclick = () => act("/api/choose", { id: it.ID, choice: ch }, "선택 남김"); row.append(b); });
+      c.choices.forEach((ch) => { const b = el("button", "choice", ch); b.disabled = !!c.view && !humanTurn(c, it); b.onclick = () => act("/api/choose", { id: it.ID, choice: ch, ...seenTurn(c.view) }, "선택 남김"); row.append(b); });
       out.push(section("고르기", row));
     }
     return out;
@@ -485,9 +502,9 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
   }
 
   // 결정 꼴 카드(README 「사람에게 고르게 할 때」): 질문 · 배경 · 보기 카드 · 추천. 고르기는 /api/choose 그대로.
-  async function decisionBlock(dc, it) {
+  async function decisionBlock(dc, it, c) {
     const box = el("div", "decision");
-    const open = it.State === "open", chosen = dc.chosen || "";
+    const open = it.State === "open", chosen = dc.chosen || "", wait = !!c.view && !humanTurn(c, it);
     const q = el("div", "dq"); q.append(el("div", "lbl", "질문"), await mdOrText(dc.question));
     box.append(q);
     if (dc.background) {
@@ -503,14 +520,14 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
       else if (o.recommended) card.append(el("span", "band rec", "추천"));
       card.append(el("div", "on", o.name), await mdOrText(o.body));
       if (open && o.choice) {
-        const b = el("button", "pick" + (o.recommended ? " primary" : ""), picked ? "고른 보기" : chosen ? "이미 고름" : "이 보기로 고르기");
-        b.disabled = !!chosen;
+        const b = el("button", "pick" + (o.recommended ? " primary" : ""), picked ? "고른 보기" : chosen ? "이미 고름" : wait ? "사람 차례 아님" : "이 보기로 고르기");
+        b.disabled = !!chosen || wait;
         b.onclick = () => {
           grid.querySelectorAll(".confirm").forEach((x) => x.remove());
           const cf = el("div", "confirm"), ok = el("button", "primary small", "고르기 확정"), no = el("button", "small", "그만두기");
           cf.append(el("span", null, `「${o.name}」로 고를까요? 조정자에게 바로 넘어갑니다.`), ok, no);
           no.onclick = () => cf.remove();
-          ok.onclick = async () => { ok.disabled = no.disabled = true; await act("/api/choose", { id: it.ID, choice: o.choice }, "선택 남김"); };
+          ok.onclick = async () => { ok.disabled = no.disabled = true; await act("/api/choose", { id: it.ID, choice: o.choice, ...seenTurn(c.view) }, "선택 남김"); };
           card.append(cf);
         };
         card.append(b);
@@ -541,7 +558,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     if (it.State !== "open") return null;
     const sel = el("select"); sel.setAttribute("aria-label", "상태 옮기기");
     COLS.forEach((k) => { const o = el("option", null, COL_NAME[k]); o.value = k; o.selected = k === c.column; sel.append(o); });
-    sel.onchange = () => { const to = sel.value; sel.value = c.column; if (to !== c.column) moveTo(it.ID, to); };
+    sel.onchange = () => { const to = sel.value; sel.value = c.column; if (to !== c.column) moveTo(it.ID, to, c.view || c.mark); };
     const row = el("div", "row"); row.append(el("span", null, "상태"), sel);
     return row;
   }
@@ -625,8 +642,8 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     try {
       const d = await getJSON(`/api/item?project=${encodeURIComponent(state.project)}&id=${encodeURIComponent(id)}`);
       if (state.open !== id) return;
-      const it = d.item || {}, c = { ...(state.cards.find((x) => x.id === id) || {}), ...d.card };
-      if (!state.cards.find((x) => x.id === id)) c.column = it.State === "open" ? "waiting" : "done";
+      const it = d.item || {}, c = { ...(state.cards.find((x) => x.id === id) || {}), ...d.card, view: d.view || null };
+      if (!d.view && !state.cards.find((x) => x.id === id)) c.column = it.State === "open" ? "waiting" : "done";  // 새 fd 는 view 의 열
       $("#p-title").textContent = it.Title || id;
       const head = el("div", "meta");
       head.append(el("span", "key", it.ID), el("span", "chip", COL_NAME[c.column] || c.column));
@@ -634,7 +651,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
       head.append(el("span", null, `만듦 ${fmt(it.CreatedAt)}`));
       if (it.ClosedAt) head.append(el("span", null, `닫힘 ${fmt(it.ClosedAt)}`));
       const parts = [head];
-      if (c.decision) parts.push(await decisionBlock(c.decision, it));
+      if (c.decision) parts.push(await decisionBlock(c.decision, it, c));
       parts.push(...ownerBlock(c, it));
       const sm = statusMenu(c, it); if (sm) parts.push(section("상태 옮기기", sm));
       parts.push(...mediaSections(c));

@@ -358,6 +358,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/items/{id}/label", s.handleLabelItem)
 	// 담당자. 해도 되는지는 service.CanAssign(소유자 · 관리자 · 지금 담당자)이다.
 	mux.HandleFunc("POST /api/v1/items/{id}/assign", s.handleAssignItem)
+	// 사람 동작(칸반의 고르기 · 했어 · 옮기기 · 댓글) - 꼬리표와 노트를 한 Tx 에서, 화면이 본 표지와 맞대고. handlers_items.go 의 actRequest.
+	mux.HandleFunc("POST /api/v1/items/{id}/act", s.handleHumanAct)
 	// 본문 제자리 수정. 축은 title·body·paths 셋뿐이다 — handlers_items.go 의 amendRequest 참고.
 	mux.HandleFunc("POST /api/v1/items/{id}/amend", s.handleAmendItem)
 	// 선행 절단. DELETE 가 아니라 POST 인 이유는 handlers_items.go 의 cutAfterRequest 에 있다.

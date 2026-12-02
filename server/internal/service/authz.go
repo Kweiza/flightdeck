@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -319,4 +320,72 @@ func CanAssign(p auth.Principal, owner, current string) SessionAuthz {
 		return SessionAuthz{OK: true, Reason: "이 카드의 지금 담당자다(넘기기)"}
 	}
 	return SessionAuthz{Reason: "이 카드는 다른 계정이 맡았다 - 담당자는 소유자 · 관리자, 또는 지금 담당자만 바꾼다"}
+}
+
+// CanHumanAct 는 주체 p 가 담당자가 assignee 인 카드에 사람 동작 action(board.Act*)을 해도 되는가다. 순수 함수다. owner 는 서버 소유자
+// 계정이다. 사람 동작(HumanAct)과 그 멱등 재생(AuthorizeHumanAct)이 이 판정 하나만 거친다.
+//
+//   - 전환 단계 주체(공용 토큰 · 무인증) · 서버 안 호출: 통과(옛 동작 - 보드가 /label · /judgments 로 하던 것과 같다, 누구인지 몰라 가를
+//     축이 없다).
+//   - 기기 토큰 · 화면 세션: 댓글은 통과(조정자에게 말을 거는 것이라 남의 카드에도 남긴다 - 고른 보기 · 차례는 안 바꾼다,
+//     board.HumanNoteAct). 고르기 · 했어 · 옮기기는 CanAssign 과 같은 축이다 - 관리자 · 소유자 계정 · 그 카드의 지금 담당자만.
+//     담당자를 정하는 사람과 그 차례를 끝내는 사람이 같은 규칙이어야 남이 맡은 결정을 다른 회원이 대신 고르지 못한다.
+//   - 부트스트랩 · 모르는 갈래 · 모르는 동작: 거절(닫히는 쪽).
+func CanHumanAct(p auth.Principal, owner, assignee, action string) SessionAuthz {
+	switch action {
+	case board.ActChoose, board.ActDone, board.ActMove, board.ActNote:
+	default:
+		return SessionAuthz{Reason: fmt.Sprintf("모르는 사람 동작 %q 다", clip(action, 32))}
+	}
+	switch p.Kind {
+	case auth.KindShared, auth.KindAnonymous:
+		return SessionAuthz{OK: true, Reason: "전환 단계 주체는 누구인지 몰라 가르지 않는다(옛 동작)"}
+	case "":
+		return SessionAuthz{OK: true, Reason: "게이트를 안 지난 서버 안 호출이다"}
+	case auth.KindDevice, auth.KindWeb:
+		if action == board.ActNote {
+			return SessionAuthz{OK: true, Reason: "댓글은 누구나 남긴다 - 고른 보기 · 차례를 안 바꾼다"}
+		}
+		return CanAssign(p, owner, assignee)
+	}
+	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 사람 동작을 할 수 없다", clip(string(p.Kind), 32))}
+}
+
+// HumanActForbiddenError 는 CanHumanAct 의 거절이다(403 human_act_forbidden). 아무것도 쓰기 전에 난다.
+type HumanActForbiddenError struct{ Action, Reason string }
+
+func (e *HumanActForbiddenError) Error() string {
+	return fmt.Sprintf("사람 동작(%s) 거절: %s", clip(e.Action, 32), e.Reason)
+}
+
+// authorizeHumanAct 는 쓰기 Tx 안에서 다시 잰 지금 주체 p · 이 Tx 스냅숏의 소유자 owner · 지금 담당자 assignee 로 CanHumanAct 를 잰다.
+func authorizeHumanAct(p auth.Principal, owner, assignee, action string) error {
+	if v := CanHumanAct(p, owner, assignee, action); !v.OK {
+		return &HumanActForbiddenError{Action: action, Reason: v.Reason}
+	}
+	return nil
+}
+
+// AuthorizeHumanAct 는 멱등 재생 전에 저장된 사람 동작의 성공을 **지금** 주체에게 내줘도 되는가다. 아무것도 쓰지 않는다. 항목이
+// 없으면 그 없음을 그대로 낸다.
+//
+// ★ AuthorizeAssign 과 달리 담당자는 원장의 **지금** 값이다. 사람 동작은 담당자를 바꾸지 않으므로 처음 처리가 본 담당자와 지금
+// 담당자가 갈리는 것은 그 사이 다른 쓰기(fd assign)가 넘긴 경우뿐이고, 그때는 넘겨받은 사람의 판정이 맞다 - 카드를 넘긴 사람이 옛
+// 키로 다시 보내 자기가 더는 못 하는 동작의 성공을 받지 않게. 주체는 쓰기 Tx 안에서 다시 읽는다(RequireActor - 꺼짐 · 철회 · 강등).
+func (s *Service) AuthorizeHumanAct(ctx context.Context, project, itemID, action string) error {
+	return s.st.Tx(ctx, func(t *store.Tx) error {
+		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
+		if err != nil {
+			return err
+		}
+		cur, err := t.GetItem(strings.TrimSpace(project), strings.TrimSpace(itemID))
+		if err != nil {
+			return err
+		}
+		owner, err := t.OwnerAccount()
+		if err != nil {
+			return err
+		}
+		return authorizeHumanAct(now, owner, cur.Assignee, action)
+	})
 }

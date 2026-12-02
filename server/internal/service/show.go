@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -57,6 +59,14 @@ type ShowResult struct {
 	// (store.JudgmentsForItem 의 정렬 그대로).
 	Judgments []model.Judgment `json:"judgments"`
 
+	// View 는 칸반 상세의 표지다(개정 번호 · 열 · 사람 상태 · 차례 세대 · 고른 보기). 사람 동작(/act)이 기대값으로 그대로 돌려보낸다.
+	//
+	// ★ 항목 · 개정 · 판단 · 선점을 **한 스냅숏**(store.ItemSnapshot)으로 읽었을 때만 싣는다. 축마다 따로 읽은 값으로 지으면 그 사이의
+	//   개정 · 고르기가 섞인 「본 적 없는 조합」이 기대값이 된다 - 스냅숏을 못 읽었으면 view 는 없고(nil), 그 까닭은 view 축의 파생
+	//   실패로 남는다. 그때 화면은 기대값 없이 보내고, 고르기 · 했어는 /act 가 400 expected_missing 으로 거절한다(지금 값으로
+	//   채워 넣지 않는다 - 사람이 본 적 없는 표지가 기대값이 된다).
+	View *board.View `json:"view,omitempty"`
+
 	// Derived 는 두 파생 축(revisions·judgments)의 신선도다.
 	//
 	// ★ **0 과 못 잼을 가르는 유일한 자리다.** 개정이 0건인 것과 개정 이력을 못 읽은
@@ -107,6 +117,26 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 		}
 	}
 
+	now := s.now()
+	d := &derive{}
+
+	// ★ 한 스냅숏으로 먼저 읽는다(View 머리말). 없는 항목은 store.ErrNotFound 를 단 채로 그대로 올라가 표준 not-found 가 된다.
+	snap, serr := s.st.ItemSnapshot(ctx, in.Project, in.ItemID)
+	switch {
+	case serr == nil:
+		store.MarkItemRevisionChanges(snap.Revisions, snap.Item)
+		v := board.ViewOf(snap.Item, snap.Claimed, snap.Rev, snap.Judgments)
+		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v}
+		res.Derived = d.result(now)
+		return res, nil
+	case errors.Is(serr, store.ErrNotFound):
+		return res, serr
+	}
+	// 스냅숏을 못 읽었다 - 축마다 따로 읽는 길로 물러나 본문 · 이력은 내고, 쓰기용 표지는 안 낸다(못 읽은 축으로 고백한다).
+	s.log.WarnContext(ctx, "항목 스냅숏을 못 읽었다 — 축마다 따로 읽고 표지는 안 낸다",
+		"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", serr.Error())
+	d.fail("view", serr)
+
 	// ★ 항목 먼저다. 없는 항목은 여기서 store.ErrNotFound 를 단 채로 그대로 올라가
 	//   표준 not-found 가 된다(errors.Is(err, store.ErrNotFound) 가 성립한다) — 이
 	//   계층이 문구를 새로 지으면 좌표(NFItem + project/id)가 사라지고 404 처방표가
@@ -116,9 +146,6 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 		return res, err
 	}
 	res.Item = it
-
-	now := s.now()
-	d := &derive{}
 
 	// ★ 개정 이력. 실패해도 결과를 안 죽인다 — 항목 본문은 이미 참이다.
 	if revs, rerr := s.st.ItemRevisions(ctx, in.Project, in.ItemID); rerr != nil {

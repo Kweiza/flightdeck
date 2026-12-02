@@ -1,17 +1,23 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 보드(board/board.py)는 Go 가 아니라 파이썬 한 파일이라 go test 가 안 본다. 그래서 그 시험
@@ -187,5 +193,201 @@ func TestBoardKnowsHumanLabels(t *testing.T) {
 	}
 	if !maps.Equal(legacy, judge.LegacyHumanStatus) {
 		t.Fatalf("board.py LEGACY_HUMAN %v 가 judge.LegacyHumanStatus %v 와 다르다", legacy, judge.LegacyHumanStatus)
+	}
+}
+
+// boardActDriver 는 보드의 사람 동작 한 번(board.perform - 소유자 화면이 POST 하는 그 함수)을 부르는 파이썬이다. 인자는 보드 폴더와
+// 요청 JSON(path · project · 나머지는 화면이 보낸 본문) 이고, 결과 {code, body} 를 한 줄로 낸다.
+const boardActDriver = `import json, sys
+sys.path.insert(0, sys.argv[1])
+import board
+req = json.loads(sys.argv[2])
+code, body = board.perform(req.pop("path"), req.pop("project"), req, False)
+print(json.dumps({"code": code, "body": body}, ensure_ascii=False))
+`
+
+// pyAct 는 파이썬 하나가 보드로 보낸 사람 동작과 그 결과다.
+type pyAct struct {
+	who, choice string
+	cmd         *exec.Cmd
+	out         strings.Builder
+	code        int
+	body        map[string]any
+}
+
+// TestBoardHumanActRaceThroughPython 은 실제 서버 조립 위에서 파이썬 보드(board.perform → /healthz → POST /act) 둘이 같은 표지로 다른
+// 보기를 고르는 경합을 잰다. 인가된 두 계정(관리자 · 담당자)의 기기 토큰을 쓴다. 테스트가 전역 쓰기 잠금을 쥔 채 두 요청이 잠금에서
+// 기다리는 것을 원장(pg_locks)으로 확인한 뒤 놓는다 - 겹침이 보장된다. 순서 고정판은 한 쪽이 기다리는 것을 본 뒤에 다른 쪽을 띄워
+// 잠금 줄의 순서(먼저 온 쪽이 먼저)로 이긴 쪽을 정한다. 결과는 늘 성공 하나 · 409 already_chosen 하나(current 에 이긴 보기) ·
+// 고르기 노트 하나다. 파이썬 둘(boardPythons)로 돈다.
+func TestBoardHumanActRaceThroughPython(t *testing.T) {
+	pys := boardPythons(t)
+	if len(pys) == 0 {
+		t.Skip("python3 가 없다, 보드 경합 시험을 못 돌린다")
+	}
+	const shared = "harness-shared-token"
+	h := newHarnessAuth(t, shared)
+	h.env["FD_TOKEN"] = shared
+	at := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	tokens := map[string]string{}
+	for _, a := range []struct{ id, role string }{{"owner", "admin"}, {"alice", "member"}} {
+		tok, err := auth.NewToken(auth.DeviceToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens[a.id] = tok
+		for _, q := range []string{
+			`INSERT INTO account(id, login, display_name, role, created_at) VALUES ('` + a.id + `', '` + a.id + `', '` + a.id + `', '` + a.role + `', '` + at + `')`,
+			`INSERT INTO machine(id, hostname, first_seen, last_seen, account_id, name, token_hash, token_prefix)
+			 VALUES ('m-` + a.id + `', 'm', '` + at + `', '` + at + `', '` + a.id + `', 'm', '` + auth.Hash(tok) + `', '` + auth.Prefix(tok) + `')`,
+		} {
+			if _, err := h.st.DB().Exec(q); err != nil {
+				t.Fatalf("준비 실패: %v", err)
+			}
+		}
+	}
+	boardDir := filepath.Join(pluginRoot(t), "board")
+	watch := t.TempDir()
+	const body = "### 질문\n무엇으로 할까?\n### 보기: A\n가\n### 보기: B\n나\n선택: A | B"
+	n := 0
+	card := func() (string, map[string]any) {
+		t.Helper()
+		n++
+		id := "race-" + strconv.Itoa(n)
+		h.addItem(id)
+		if _, err := h.st.DB().Exec(`UPDATE item SET body = $1, labels = '["status:human"]', assignee = 'alice' WHERE project = $2 AND id = $3`,
+			body, h.project, id); err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/api/v1/items/"+id+"?project="+h.project, nil)
+		req.Header.Set("Authorization", "Bearer "+tokens["owner"])
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var d struct {
+			View map[string]any `json:"view"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&d); err != nil || d.View == nil {
+			t.Fatalf("상세의 view 를 못 읽었다: %v", err)
+		}
+		return id, d.View
+	}
+	start := func(py, who, id, choice string, v map[string]any) *pyAct {
+		t.Helper()
+		req, _ := json.Marshal(map[string]any{"path": "/api/choose", "project": h.project, "id": id, "choice": choice,
+			"expected_rev": v["rev"], "expected_column": v["column"], "expected_turn": v["turn"]})
+		p := &pyAct{who: who, choice: choice, cmd: exec.Command(py, "-I", "-B", "-c", boardActDriver, boardDir, string(req))}
+		p.cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + h.home, "FD_URL=" + h.srv.URL, "FD_TOKEN=" + tokens[who],
+			"FD_CONFIG=/nonexistent/config.json", "BOARD_WATCH=" + filepath.Join(watch, who+".json"), "BOARD_AUTH=/nonexistent/auth.json",
+			"BOARD_LINKS=/nonexistent/links.json", "BOARD_FILE_ROOTS=/nonexistent-root", "BOARD_PROJECT=", "BOARD_HOSTS=board.example:1"}
+		p.cmd.Stdout = &p.out
+		if err := p.cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	finish := func(p *pyAct) {
+		t.Helper()
+		if err := p.cmd.Wait(); err != nil {
+			t.Fatalf("%s 의 파이썬이 실패했다: %v (%s)", p.who, err, p.out.String())
+		}
+		var r struct {
+			Code int            `json:"code"`
+			Body map[string]any `json:"body"`
+		}
+		if err := json.Unmarshal([]byte(p.out.String()), &r); err != nil {
+			t.Fatalf("%s 의 결과를 못 읽었다: %v (%s)", p.who, err, p.out.String())
+		}
+		p.code, p.body = r.Code, r.Body
+	}
+	waiters := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second) // 잠금 대기의 상한(lock_timeout 5초) 안
+		for {
+			var got int
+			if err := h.st.DB().QueryRow(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+				AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got >= want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("잠금에서 기다리는 요청이 %d 이다(기대 %d)", got, want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	// race 는 전역 쓰기 잠금을 쥔 채 두 파이썬을 띄우고(ordered 면 첫째가 기다리는 것을 본 뒤 둘째), 둘 다 기다리면 놓는다.
+	race := func(py string, ordered bool, first, second [2]string) (string, []*pyAct) {
+		t.Helper()
+		id, v := card()
+		held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go func() {
+			done <- h.st.Tx(context.Background(), func(*store.Tx) error { close(held); <-release; return nil })
+		}()
+		<-held
+		a := start(py, first[0], id, first[1], v)
+		if ordered {
+			waiters(1)
+		}
+		b := start(py, second[0], id, second[1], v)
+		waiters(2)
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		finish(a)
+		finish(b)
+		return id, []*pyAct{a, b}
+	}
+	judge := func(id string, ps []*pyAct) *pyAct {
+		t.Helper()
+		var win, lose *pyAct
+		for _, p := range ps {
+			if p.code == http.StatusOK {
+				win = p
+			} else {
+				lose = p
+			}
+		}
+		if win == nil || lose == nil {
+			t.Fatalf("성공 하나 · 거절 하나가 아니다: %d %v / %d %v", ps[0].code, ps[0].body, ps[1].code, ps[1].body)
+		}
+		er, _ := lose.body["error"].(map[string]any)
+		cur, _ := er["current"].(map[string]any)
+		if lose.code != http.StatusConflict || er["code"] != "already_chosen" || cur["chosen"] != win.choice {
+			t.Fatalf("진 쪽(%s) = %d %v", lose.who, lose.code, lose.body)
+		}
+		var notes int
+		if err := h.st.DB().QueryRow(`SELECT count(*) FROM judgment j JOIN judgment_link l ON l.judgment_id = j.id
+			WHERE l.target_kind = 'item' AND l.target_id = $1 AND j.title LIKE '[fdboard] 소유자 선택%'`, id).Scan(&notes); err != nil {
+			t.Fatal(err)
+		}
+		if notes != 1 {
+			t.Fatalf("고르기 노트 · 링크가 %d 이다", notes)
+		}
+		if got := h.item(id).Labels; !slices.Equal(got, []string{judge.StatusHumanDone}) {
+			t.Fatalf("꼬리표 = %v", got)
+		}
+		return win
+	}
+	for _, py := range pys {
+		t.Run(filepath.Base(py)+"@"+filepath.Dir(py), func(t *testing.T) {
+			admin, alice := [2]string{"owner", "A"}, [2]string{"alice", "B"}
+			if w := judge(race(py, true, admin, alice)); w.who != "owner" {
+				t.Fatalf("관리자가 먼저 줄 섰는데 %s 가 이겼다", w.who)
+			}
+			if w := judge(race(py, true, alice, admin)); w.who != "alice" {
+				t.Fatalf("담당자가 먼저 줄 섰는데 %s 가 이겼다", w.who)
+			}
+			wins := map[string]int{}
+			for i := 0; i < 20; i++ {
+				wins[judge(race(py, false, admin, alice)).who]++
+			}
+			t.Logf("이긴 쪽 %v", wins)
+		})
 	}
 }

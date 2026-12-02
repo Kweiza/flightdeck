@@ -66,7 +66,9 @@ func TestBoardReadsTheseFields(t *testing.T) {
 	finishOne("bd-closed")
 
 	dash := e.okBody(t, e.do(http.MethodGet, "/api/v1/dashboard.json?project="+testProject, nil), "dashboard.json")
-	has("dashboard.json", dash, "at", "open_items", "sessions")
+	has("dashboard.json", dash, "at", "open_items", "open_marks", "sessions")
+	// 끌어 옮기기의 표지(board.py 의 mark_of_view · board_of): open_marks[항목 id] 의 rev · column.
+	has("open_marks[bd-open]", obj("open_marks[bd-open]", obj("open_marks", dash["open_marks"])["bd-open"]), "rev", "column")
 	var openIDs []string
 	for _, x := range list("open_items", dash["open_items"]) {
 		it := obj("open_items[]", x)
@@ -123,6 +125,25 @@ func TestBoardReadsTheseFields(t *testing.T) {
 	has("judgments[]", j, "Title", "Body", "At", "Links")
 	link := obj("judgments[].Links[]", list("Links", j["Links"])[0])
 	has("judgments[].Links[]", link, "TargetKind", "TargetID")
+
+	// 상세의 표지(board.py 의 item_card · 화면의 seenTurn): view 의 다섯 칸. 옛 길의 고르기 노트도 고른 보기로 읽힌다.
+	view := obj("view", detail["view"])
+	has("view", view, "rev", "column", "human_state", "turn", "chosen")
+	if view["chosen"] != "A" || view["turn"] != j["ID"] {
+		t.Fatalf("view = %v: 옛 길의 고르기(제목 · 본문)가 고른 보기 A 와 세대여야 한다", view)
+	}
+	// 사람 동작(board.py 의 act_server): 응답의 unchanged · view, 낡은 표지 409 의 error.code · message · current.
+	acted := e.okBody(t, e.write(http.MethodPost, "/api/v1/items/bd-open/act", map[string]any{
+		"project": testProject, "action": "note", "text": "보드 댓글"}), "act")
+	has("act", acted, "unchanged", "view", "item", "judgment")
+	stale := e.write(http.MethodPost, "/api/v1/items/bd-open/act", map[string]any{
+		"project": testProject, "action": "move", "to": "running", "expected_rev": 99, "expected_column": view["column"]})
+	if stale.Code != http.StatusConflict {
+		t.Fatalf("낡은 표지의 옮기기가 %d 다: %s", stale.Code, stale.Body.String())
+	}
+	er := errorOf(t, stale)
+	has("act 409 error", er, "code", "message", "current")
+	has("act 409 current", obj("current", er["current"]), "rev", "column", "human_state", "turn", "chosen")
 
 	found := e.okBody(t, e.do(http.MethodGet, "/api/v1/judgments?q=fdboard&limit=200&project="+testProject, nil), "judgments?q")
 	if len(list("judgments?q", found["judgments"])) == 0 {
@@ -182,7 +203,10 @@ func TestBoardReadsTheseFields(t *testing.T) {
 		t.Fatalf("토큰 없는 transition 서버에 물은 whoami 의 kind 가 %v 다: anonymous 여야 한다", who["kind"])
 	}
 	hz := e.okBody(t, e.do(http.MethodGet, "/healthz", nil), "healthz")
-	has("healthz", hz, "auth_mode")
+	has("healthz", hz, "auth_mode", "human_act")
+	if hz["human_act"] != true {
+		t.Fatalf("/healthz 의 human_act 가 %v 다: 참이어야 보드가 /act 로 간다(board.py act_route)", hz["human_act"])
+	}
 	if hz["auth_mode"] != "transition" {
 		t.Fatalf("/healthz 의 auth_mode 가 %v 다: transition 이어야 한다", hz["auth_mode"])
 	}

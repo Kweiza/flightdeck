@@ -346,7 +346,7 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 		// (재생의 인가 재판정 ReplayRule 은 재시도가 맞춘 라우트로 고르므로 관리자 쓰기의 옛 성공이 강등 뒤에 나간다).
 		fp := Fingerprint(r.Method, r.URL.EscapedPath(), body)
 		// 이 라우트가 재기동을 넘겨야 하는가. 판정은 순수 함수가 하고 사유를 함께 낸다.
-		pv := JudgePersistIdempotency(r.Method, r.URL.Path)
+		pv := JudgePersistIdempotency(r.Method, r.URL.EscapedPath()) // 마디를 mux 와 같이 이스케이프된 꼴에서 자른다(pathSegments)
 		entry, replay, m := s.idem.begin(r.Context(), key, fp, pv.Persist)
 		if m != nil && m.Conflict {
 			s.met.incConflict()

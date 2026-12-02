@@ -35,6 +35,9 @@ type ErrorDetail struct {
 	Message   string `json:"message"`
 	Guidance  string `json:"guidance,omitempty"`
 	RequestID string `json:"request_id"`
+	// Current 는 낡은 기대값 거절(사람 동작의 409)이 싣는 지금 표지다. 화면이 그것으로 다시 그린 뒤 사람에게 다시 묻는다.
+	// 인가를 지난 거절에만 실린다(service.HumanActConflictError).
+	Current any `json:"current,omitempty"`
 }
 
 // Classified 는 오류 하나의 분류 결과다.
@@ -48,6 +51,8 @@ type Classified struct {
 	Message  string
 	Guidance string
 	Internal bool
+	// Current 는 응답 본문의 current 다(ErrorDetail.Current). nil 이면 안 싣는다.
+	Current any
 }
 
 // SessionNotYoursGuidance 는 403 session_not_yours 의 처방이다. 세 갈래가 다른 표면이다 - 세션 몫의 쓰기는 그 기기에서, 남의 카드
@@ -136,6 +141,29 @@ func ClassifyError(err error) Classified {
 			Message:  assignRefused.Error(),
 			Guidance: assignRefused.Guidance,
 		}
+	}
+
+	// 사람 동작(service.HumanAct)의 거절 셋. 모두 아무것도 쓰기 전이다. 코드는 서비스가 정한 것 그대로다(service.Code*).
+	var actBad *service.HumanActBadRequestError
+	if errors.As(err, &actBad) {
+		return Classified{Status: http.StatusBadRequest, Code: actBad.Code, Message: actBad.Error(), Guidance: actBad.Guidance}
+	}
+	var actForbidden *service.HumanActForbiddenError
+	if errors.As(err, &actForbidden) {
+		return Classified{
+			Status:   http.StatusForbidden,
+			Code:     "human_act_forbidden",
+			Message:  actForbidden.Error(),
+			Guidance: "고르기 · 했어 · 옮기기는 그 카드의 담당자 · 서버 소유자 · 관리자가 한다. 댓글은 누구나 남긴다.",
+		}
+	}
+	var actConflict *service.HumanActConflictError
+	if errors.As(err, &actConflict) {
+		c := Classified{Status: http.StatusConflict, Code: actConflict.Code, Message: actConflict.Error(), Guidance: actConflict.Guidance}
+		if actConflict.Current != nil { // nil 포인터를 any 에 담으면 omitempty 가 못 거른다(「current": null)
+			c.Current = actConflict.Current
+		}
+		return c
 	}
 
 	// 등록 단계 전에 소유자 계정 밖 기기가 세션을 열려 했다(service.JudgeOpenBeforeRegistration).

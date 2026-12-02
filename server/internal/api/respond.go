@@ -44,7 +44,7 @@ func (s *server) writeJSON(w http.ResponseWriter, r *http.Request, status int, v
 func (s *server) writeError(w http.ResponseWriter, r *http.Request, c Classified) {
 	id := infoFrom(r.Context()).id()
 	body, err := json.Marshal(ErrorBody{Error: ErrorDetail{
-		Code: c.Code, Message: c.Message, Guidance: c.Guidance, RequestID: id,
+		Code: c.Code, Message: c.Message, Guidance: c.Guidance, RequestID: id, Current: c.Current,
 	}})
 	if err != nil {
 		// 오류 본문조차 못 만들면 상태코드만이라도 정확히 낸다.

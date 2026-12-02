@@ -1537,17 +1537,19 @@
    "want": "늦은 것"
   },
   {
-   "name": "때가 같으면 뒤의 것, 값의 앞뒤 공백은 걷는다",
+   "name": "때가 같으면 id 가 큰 것(입력 순서와 무관), 값의 앞뒤 공백은 걷는다",
    "judgments": [
     {
-     "Title": "[fdboard] 소유자 선택: A",
-     "Body": "소유자 선택: A",
+     "ID": "j-02",
+     "Title": "[fdboard] 소유자 선택: B",
+     "Body": "소유자 선택:  B안 (추천)  ",
      "At": "2026-11-23T01:00:00Z",
      "SessionID": ""
     },
     {
-     "Title": "[fdboard] 소유자 선택: B",
-     "Body": "소유자 선택:  B안 (추천)  ",
+     "ID": "j-01",
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
      "At": "2026-11-23T01:00:00Z",
      "SessionID": ""
     }
@@ -1575,6 +1577,65 @@
    ],
    "labels": [],
    "want": "가"
+  },
+  {
+   "name": "댓글 제목이면 본문이 고르기를 흉내 내도 아니다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "[fdboard] 소유자 댓글",
+     "Body": "소유자 선택: Z",
+     "At": "2026-11-23T02:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [
+    "status:human-done"
+   ],
+   "want": "A"
+  },
+  {
+   "name": "손으로 쓴 다른 제목이면 본문만으로는 고르기가 아니다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "[fdboard] 메모",
+     "Body": "소유자 선택: Z",
+     "At": "2026-11-23T02:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [],
+   "want": "A"
+  },
+  {
+   "name": "고르기 제목이어도 본문 머리가 고르기가 아니면 아니다",
+   "judgments": [
+    {
+     "Title": "[fdboard] 소유자 선택: A",
+     "Body": "소유자 선택: A",
+     "At": "2026-11-23T01:00:00Z",
+     "SessionID": ""
+    },
+    {
+     "Title": "[fdboard] 소유자 선택: Z",
+     "Body": "Z",
+     "At": "2026-11-23T02:00:00Z",
+     "SessionID": ""
+    }
+   ],
+   "labels": [],
+   "want": "A"
   }
  ],
  "column": [
@@ -2416,6 +2477,196 @@
   {
    "rune": 128512,
    "want": false
+  }
+ ],
+ "human_note_act": [
+  {
+   "name": "고르기",
+   "judgment": {
+    "Title": "[fdboard] 소유자 선택: 가",
+    "Body": "소유자 선택: 가",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": "choose"
+  },
+  {
+   "name": "했어",
+   "judgment": {
+    "Title": "[fdboard] 소유자: 했어",
+    "Body": "소유자: 했어",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": "done"
+  },
+  {
+   "name": "옮기기",
+   "judgment": {
+    "Title": "[fdboard] 소유자: 옮김 -> 대기",
+    "Body": "소유자: 옮김 -> 대기",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": "move"
+  },
+  {
+   "name": "댓글",
+   "judgment": {
+    "Title": "[fdboard] 소유자 댓글",
+    "Body": "아무 글",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": "note"
+  },
+  {
+   "name": "댓글 본문이 고르기를 흉내 내도 댓글",
+   "judgment": {
+    "Title": "[fdboard] 소유자 댓글",
+    "Body": "소유자 선택: 가",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": "note"
+  },
+  {
+   "name": "댓글 본문이 했어를 흉내 내도 댓글",
+   "judgment": {
+    "Title": "[fdboard] 소유자 댓글",
+    "Body": "소유자: 했어",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": "note"
+  },
+  {
+   "name": "세션이 쓴 노트는 사람 동작이 아니다",
+   "judgment": {
+    "Title": "[fdboard] 소유자 선택: 가",
+    "Body": "소유자 선택: 가",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": "s-1"
+   },
+   "want": ""
+  },
+  {
+   "name": "제목 머리가 없으면 아니다",
+   "judgment": {
+    "Title": "소유자 선택: 가",
+    "Body": "소유자 선택: 가",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": ""
+  },
+  {
+   "name": "고르기 제목에 본문 머리가 없으면 모르는 꼴",
+   "judgment": {
+    "Title": "[fdboard] 소유자 선택: 가",
+    "Body": "가",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": ""
+  },
+  {
+   "name": "했어 제목에 다른 본문이면 모르는 꼴",
+   "judgment": {
+    "Title": "[fdboard] 소유자: 했어",
+    "Body": "소유자: 했어요",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": ""
+  },
+  {
+   "name": "옮기기 제목에 본문 머리가 없으면 모르는 꼴",
+   "judgment": {
+    "Title": "[fdboard] 소유자: 옮김 -> 대기",
+    "Body": "대기",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": ""
+  },
+  {
+   "name": "손으로 쓴 다른 제목은 모르는 꼴",
+   "judgment": {
+    "Title": "[fdboard] 메모",
+    "Body": "소유자 선택: 가",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": ""
+  },
+  {
+   "name": "제목 머리 뒤 빈칸이 없으면 모르는 꼴",
+   "judgment": {
+    "Title": "[fdboard]소유자 댓글",
+    "Body": "글",
+    "At": "2026-11-23T01:00:00Z",
+    "SessionID": ""
+   },
+   "want": ""
+  }
+ ],
+ "move_labels": [
+  {
+   "name": "진행 중",
+   "to": "running",
+   "want": {
+    "add": [
+     "status:running"
+    ],
+    "rm": [
+     "status:human",
+     "status:human-done",
+     "status:human-ask"
+    ]
+   }
+  },
+  {
+   "name": "사람 차례",
+   "to": "owner",
+   "want": {
+    "add": [
+     "status:human"
+    ],
+    "rm": [
+     "status:human-done",
+     "status:human-ask",
+     "status:running"
+    ]
+   }
+  },
+  {
+   "name": "대기",
+   "to": "waiting",
+   "want": {
+    "add": [],
+    "rm": [
+     "status:human",
+     "status:human-done",
+     "status:human-ask",
+     "status:running"
+    ]
+   }
+  },
+  {
+   "name": "끝남은 사람이 옮기지 않는다",
+   "to": "done",
+   "want": null
+  },
+  {
+   "name": "모르는 열",
+   "to": "human",
+   "want": null
+  },
+  {
+   "name": "빈 열",
+   "to": "",
+   "want": null
   }
  ]
 }

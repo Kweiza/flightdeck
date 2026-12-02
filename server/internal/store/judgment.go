@@ -135,7 +135,7 @@ func scanJudgment(sc interface{ Scan(...any) error }) (model.Judgment, error) {
 	return j, nil
 }
 
-func linksOf(ctx context.Context, q dbtx, judgmentID string) ([]model.JudgmentLink, error) {
+func linksOf(ctx context.Context, q Reader, judgmentID string) ([]model.JudgmentLink, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT target_kind, target_id, target_project FROM judgment_link
 		  WHERE judgment_id = ? ORDER BY target_kind, target_id`,
@@ -265,8 +265,13 @@ func collectJudgments(rows *rowSet) ([]model.Judgment, error) {
 }
 
 func (s *Store) fillLinks(ctx context.Context, js []model.Judgment) ([]model.Judgment, error) {
+	return fillLinks(ctx, s.db, js)
+}
+
+// fillLinks 는 판단마다 링크를 채운다(읽는 면 q - 트랜잭션 · 스냅숏 안에서도 같은 면으로 읽는다).
+func fillLinks(ctx context.Context, q Reader, js []model.Judgment) ([]model.Judgment, error) {
 	for i := range js {
-		l, err := linksOf(ctx, s.db, js[i].ID)
+		l, err := linksOf(ctx, q, js[i].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -595,7 +600,18 @@ func (s *Store) JudgmentLinksForItems(ctx context.Context, project string, itemI
 //
 // service/pick.go 의 linkedJudgments 가 종류 9개를 훑던 자리를 대신한다.
 func (s *Store) JudgmentsForItem(ctx context.Context, project, itemID string) ([]model.Judgment, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return judgmentsForItem(ctx, s.db, project, itemID)
+}
+
+// JudgmentsForItem 은 트랜잭션 안에서 읽은 항목의 판단이다(사람 동작이 쓰기 잠금 아래에서 차례 세대를 다시 잰다).
+func (t *Tx) JudgmentsForItem(project, itemID string) ([]model.Judgment, error) {
+	return judgmentsForItem(t.ctx, t.tx, project, itemID)
+}
+
+// judgmentsForItem 은 JudgmentsForItem 의 몸이다(읽는 면 q). 정렬 at DESC, id DESC 는 board.Turn · board.Chosen 의 동률 규칙과
+// 같은 순서다.
+func judgmentsForItem(ctx context.Context, q Reader, project, itemID string) ([]model.Judgment, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT `+judgmentCols+`
 		   FROM judgment j JOIN judgment_link jl ON jl.judgment_id = j.id
 		  WHERE COALESCE(jl.target_project, j.project) = ?
@@ -610,7 +626,7 @@ func (s *Store) JudgmentsForItem(ctx context.Context, project, itemID string) ([
 	if err != nil {
 		return nil, err
 	}
-	return s.fillLinks(ctx, js)
+	return fillLinks(ctx, q, js)
 }
 
 // GetSnapshot 은 스냅숏 하나를 읽는다.
