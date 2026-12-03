@@ -220,8 +220,12 @@ func (a *App) sessionEnvName() string {
 //
 // 렌더는 mcpsrv.RenderTail 을 **그대로** 쓴다. 사본을 만들면 두 화면이 같은 사실을
 // 다르게 말하게 되고, 그 어긋남은 아무 시험도 안 깬다.
-func (a *App) tail(ctx context.Context) string {
+//
+// ov 는 겹침 몫이다 - 경로 축을 실제로 읽은 명령(pick · next · amend)은 MCP 도구와 같은 함수(mcpsrv.PickOverlapTail ·
+// AmendOverlapTail)로 지어 넘기고, 나머지는 0값(「이 도구는 경로 축을 안 읽었다」)이다.
+func (a *App) tail(ctx context.Context, ov mcpsrv.OverlapTail) string {
 	in := mcpsrv.TailInput{Banner: a.notice, Now: a.now()}
+	ov.Apply(&in)
 	notes, err := a.recentNotes(ctx)
 	if err != nil {
 		// 못 읽었으면 **못 읽었다고 한다.** 조용히 비우면 "알림 없음"과 구별되지 않는다.
@@ -234,8 +238,14 @@ func (a *App) tail(ctx context.Context) string {
 
 // printTail 은 본문 뒤에 꼬리를 잇는다. 꼬리가 비면 아무것도 안 찍는다.
 func (a *App) printTail(ctx context.Context, out io.Writer) {
-	if t := strings.TrimSpace(a.tail(ctx)); t != "" {
-		fmt.Fprintln(out, "\n── 꼬리 ──")
+	a.printTailWith(ctx, out, mcpsrv.OverlapTail{})
+}
+
+// printTailWith 는 겹침 몫(ov)을 실은 꼬리를 본문 뒤에 잇는다.
+func (a *App) printTailWith(ctx context.Context, out io.Writer, ov mcpsrv.OverlapTail) {
+	// 머리줄(「── 꼬리 ──」)은 RenderTail 이 이미 낸다 - 여기서 또 찍으면 두 줄이 된다.
+	if t := strings.TrimSpace(a.tail(ctx, ov)); t != "" {
+		fmt.Fprintln(out)
 		fmt.Fprintln(out, t)
 	}
 }

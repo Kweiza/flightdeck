@@ -299,17 +299,15 @@ func (s *Service) Prescriptions(ctx context.Context, sessionID string) (Prescrib
 	if err != nil {
 		return PrescribeResult{}, err
 	}
+	// 변환은 board · pick 과 같은 LiveSessionsOf 하나다(대화 id 를 함께 옮긴다 - 없으면 형제 카드를 남으로 보고 **자기 자신과
+	// 조율하라**는 처방을 낸다). 같은 일의 갈래 표지 재료는 안 싣는다 - 처방은 표지를 안 달고, 겹침은 표지와 무관하게 같다.
+	cards := make([]SessionCard, 0, len(live))
 	for _, v := range live {
-		if v.Session.ID == sessionID {
-			continue
+		if v.Session.ID != sessionID {
+			cards = append(cards, SessionCard{View: v})
 		}
-		in.Others = append(in.Others, judge.LiveSession{
-			ID: v.Session.ID, Label: v.Session.Label, Paths: v.Paths,
-			// ★ 대화 id 를 함께 넘긴다. 카드 id 만으로는 형제 카드(같은 대화, 다른 카드)를
-			// 남으로 보고 **자기 자신과 조율하라**는 처방을 낸다.
-			CCSessionID: v.Session.CCSessionID,
-		})
 	}
+	in.Others = LiveSessionsOf(cards, nil)
 
 	// ★ **형제 프로젝트의 세션도 «남»이다.** 워크스페이스에서는 같은 파일을 두 레포
 	//   좌표에서 만지는 것이 가장 흔한 사고인데, 자기 프로젝트만 보면 그 겹침이

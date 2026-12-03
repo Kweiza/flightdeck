@@ -322,7 +322,7 @@ func (a *App) runNext(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(out, mcpsrv.RenderPick(res, a.now()))
-	a.printTail(ctx, out)
+	a.printTailWith(ctx, out, mcpsrv.PickOverlapTail(res))
 	return 0
 }
 
@@ -428,7 +428,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 	}
 	pr.ServerCaveat = pickServerCaveat(pr, req.Project) // 섞인 판: 응답에 서버의 판정 표지가 없으면 경고 · 반납 명령(pickcaveat.go)
 	fmt.Fprintln(out, mcpsrv.RenderPick(pr, a.now()))
-	defer a.printTail(ctx, out)
+	defer a.printTailWith(ctx, out, mcpsrv.PickOverlapTail(pr)) // 겹침 · 같은 일의 갈래 표지 줄은 MCP pick 과 같은 함수 · 렌더다
 	// ★ **보낸 것과 돌아온 것을 대조한다.** 여기까지 오면 HTTP 는 200 이었지만
 	// 그것은 "요청한 id 를 전부 다뤘다"를 뜻하지 않는다 — item_ids 를 모르는 구서버는
 	// 그 필드를 조용히 버리고 경로의 선두 하나만 집는다(양쪽 api_version 이 "1" 이라
@@ -2312,6 +2312,8 @@ func (a *App) runAmend(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	fmt.Fprint(out, mcpsrv.RenderAmend(got))
+	// 본문의 겹침 줄이 가리키는 쌍 · 같은 일의 갈래 표지는 꼬리에 있다 - MCP amend 와 같은 함수 · 렌더다.
+	a.printTailWith(ctx, out, mcpsrv.AmendOverlapTail(got))
 	return 0
 }
 

@@ -751,22 +751,25 @@ func (s *Server) toolBoard(ctx context.Context, sessionID string, raw json.RawMe
 	}
 
 	notes := append(append([]model.Judgment(nil), view.Asks...), view.Blocked...)
+	// 겹침은 pick · amend 와 같은 판정(judge.OverlapsWithLive)이고, 같은 일의 갈래 표지의 재료는 서버가 카드에 실어 보낸 ClaimRefs 다
+	// (열람 범위를 건 뒤, 변환은 service.LiveSessionsOf 하나). 옛 서버 응답이면 재료가 없어 표지만 빠지고 겹침은 같다.
 	tail := s.tail(ctx, tailOpts{
 		// self 는 위에서 이미 구한 openedIdentity 다 — 이 프로세스가 **실제로 연 카드**의
 		// 좌표라, 표류 배너가 쓰는 것과 같은 기준점이다. 둘이 갈리면 배너는 "갈렸다"고
 		// 하는데 겹침은 형제를 못 빼는 상태가 된다.
-		overlaps:       judge.OverlapsWithLive(mine, liveOf(view), sessionID, self.CCSessionID),
-		observed:       true,
-		overlapsUnread: cardPathsUnread(view.Failures),
-		notes:          notes,
-		haveNote:       true,
+		overlap: OverlapTail{
+			Overlaps: judge.OverlapsWithLive(mine, service.LiveSessionsOf(view.Sessions, view.SiblingLive), sessionID, self.CCSessionID, nil),
+			Observed: true,
+			Unread:   cardPathsUnread(view.Failures),
+		},
+		notes:    notes,
+		haveNote: true,
 	})
 	if sessionID == "" {
 		tail = s.tail(ctx, tailOpts{
-			observed:     false,
-			overlapsNote: "내 세션이 없어 '내 경로'가 없다 — 겹침을 계산할 좌표가 없다",
-			notes:        notes,
-			haveNote:     true,
+			overlap:  OverlapTail{Note: "내 세션이 없어 '내 경로'가 없다 — 겹침을 계산할 좌표가 없다"},
+			notes:    notes,
+			haveNote: true,
 		})
 	}
 	return textResult(RenderBoard(view, BoardRenderOptions{
@@ -806,33 +809,6 @@ func liveIdentitiesOf(cards []service.SessionCard) []LiveIdentity {
 			CCSessionID: c.View.Session.CCSessionID,
 		})
 	}
-	return out
-}
-
-// liveOf 는 겹침 판정에 넘길 살아 있는 세션 목록이다.
-//
-// ★ **형제 프로젝트의 세션을 함께 낸다**(view.SiblingLive). 워크스페이스에서는 같은
-// 파일을 두 레포 좌표에서 만지는 것이 가장 흔한 사고이고, 자기 프로젝트만 보면 그
-// 겹침이 **원리적으로** 안 보인다 — 좌표계가 다르기 때문이지 겹치지 않아서가 아니다.
-// 형제 쪽 경로는 서버가 이미 이 프로젝트의 좌표로 옮겨 실었다.
-func liveOf(view service.BoardView) []judge.LiveSession {
-	cards := view.Sessions
-	out := make([]judge.LiveSession, 0, len(cards)+len(view.SiblingLive))
-	for _, c := range cards {
-		out = append(out, judge.LiveSession{
-			ID: c.View.Session.ID, Label: c.View.Session.Label, Paths: c.View.Paths,
-			// 규모도 함께 넘긴다. 이 변환이 두 자리(service.liveFor · 여기)에 있는데,
-			// 한쪽만 고치면 board 와 pick 중 한쪽에서만 규모가 뜬다.
-			Delta: c.View.PathDelta,
-			// ★ 대화 id 를 함께 넘긴다 — 없으면 형제 카드가 남으로 보여 자기 자신과
-			// 겹친다고 알린다. 판정은 judge.OverlapsWithLive 한 자리에만 있다.
-			CCSessionID: c.View.Session.CCSessionID,
-		})
-	}
-	// ★ 뒤에 붙인다 — 앞에 두면 같은 규모의 겹침에서 형제가 먼저 뜬다. 자기 레포의
-	//   겹침이 먼저 보여야 한다: 그쪽이 지금 손대는 파일이다(정렬 자체는
-	//   SortOverlapsBySize 가 규모로 다시 세우므로 이 순서는 동점일 때만 산다).
-	out = append(out, view.SiblingLive...)
 	return out
 }
 
@@ -907,15 +883,8 @@ func (s *Server) toolPick(ctx context.Context, sessionID string, raw json.RawMes
 		}
 		return textResult(s.withTail(ctx, s.errText("pick", err), tailOpts{}), true)
 	}
-	// ★ liveOverlapSessions(board.go)를 AmendItem 과 공유한다 — 명부(workspace 축)
-	// 조회가 실패하면 이 프로젝트 것만 세고 형제는 놓친다(**덜 쟀다**). res.Overlaps 는
-	// 그 좁은 범위의 진짜 값이라 observed:true 로 그대로 내고, overlapsPartial 로
-	// 범위가 좁았다는 사실만 얹는다 — toolAmend 의 같은 갈래와 같은 이유다.
-	pickTail := tailOpts{overlaps: res.Overlaps, observed: true, overlapsUnread: cardPathsUnread(res.Derived.Failures)}
-	if hasFailureAxis(res.Derived, "workspace") {
-		pickTail.overlapsPartial = true
-	}
-	tail := s.tail(ctx, pickTail)
+	// 겹침 몫은 PickOverlapTail 이 짓는다(CLI fd pick 과 같은 함수).
+	tail := s.tail(ctx, tailOpts{overlap: PickOverlapTail(res)})
 	// ★ **보낸 것과 돌아온 것을 대조한다.** 이 자리가 요청(a.ItemIDs)과 응답(res)을
 	// 둘 다 보는 유일한 지점이다 — 백엔드가 in-process 서비스든 원격 서버를 치는
 	// cmd/fd 프록시든 똑같이 지난다.
@@ -1158,43 +1127,8 @@ func (s *Server) toolAmend(ctx context.Context, sessionID string, raw json.RawMe
 		}
 		return textResult(s.withTail(ctx, s.errText("amend", err), tailOpts{}), true)
 	}
-	// ★ 꼬리는 본문과 **같은 사실**을 말해야 한다(리뷰 I-1). 다섯 상태를 가른다:
-	//
-	//  1. paths 를 안 고쳤다 — 이 도구는 정말 경로 축을 안 읽었다. tailOpts{}
-	//     (observed:false) 그대로.
-	//  2. paths 를 고쳤고 새 경로가 **비었다** — service.AmendItem 이 이 상태에서는
-	//     겹침 계산 자체를 안 돌린다(재리뷰 4번째 상태, amend.go 의 가드 주석 참고).
-	//     그래서 hasFailureAxis 는 거짓이고 res.Overlaps 는 nil 이라 아래 default 로
-	//     떨어진다 — 그것이 옳다: 경로가 없으면 "읽었고 0건"이 맞는 말이다(읽을 게
-	//     없으니 0이다). 꼬리가 "겹침: 없음"을 내면 본문의 "경로가 없으면 겹침 축에
-	//     안 잡힌다"와 결론이 일치한다(부딪히지 않는다).
-	//  3. paths 를 고쳤고 새 경로가 있는데 겹침 계산이 실패했다(overlaps 축 파생
-	//     실패) — res.Overlaps 는 비어 있을 뿐 "0 건"이 아니다. observed:true 로
-	//     넘기면 꼬리가 "겹침: 없음"을 내 본문(RenderAmend)의 "못 셌다"와 정면으로
-	//     부딪힌다. 그래서 observed:false 로 두되 이유를 밝힌다 — mcpsrv.go 의 board
-	//     무세션 갈래(overlapsNote: "내 세션이 없어…")와 같은 관용구다.
-	//  4. paths 를 고쳤고 새 경로가 있고 계산도 성공했다 — 있는 그대로 낸다.
-	//  5. paths 를 고쳤고 새 경로가 있고 이 프로젝트 계산은 성공했는데, 형제 프로젝트
-	//     명부(workspace 축) 조회가 실패했다 — **덜 쟀다**(2026-09-17 재리뷰). 3 과
-	//     다른 사실이다: res.Overlaps 는 진짜 값이지 빈 자리표가 아니다. observed:true
-	//     로 그 값을 그대로 내고, overlapsPartial 로 범위가 좁았다는 사실만 얹는다.
-	tail := tailOpts{}
-	switch {
-	case !containsAxis(res.Changed, "paths"):
-		// ① 안 고쳤다 — tailOpts{} 그대로.
-	case hasFailureAxis(res.Derived, "overlaps"):
-		// ③ 새 경로가 있는데 못 셌다.
-		tail = tailOpts{observed: false,
-			overlapsNote: "이 수정으로 겹치게 된 세션을 못 셌다(overlaps 축 파생 실패) — 0 이라는 뜻이 아니다"}
-	case hasFailureAxis(res.Derived, "workspace"):
-		// ⑤ 이 프로젝트 것은 셌는데 형제 프로젝트를 못 봤다 — 덜 쟀다.
-		tail = tailOpts{overlaps: res.Overlaps, observed: true, overlapsPartial: true,
-			overlapsUnread: cardPathsUnread(res.Derived.Failures)}
-	default:
-		// ② 새 경로가 비어 계산을 안 돌린 경우(res.Overlaps == nil)와
-		// ④ 계산이 성공한 경우 둘 다 여기로 온다 — 둘 다 "읽었다"가 참이기 때문이다.
-		tail = tailOpts{overlaps: res.Overlaps, observed: true, overlapsUnread: cardPathsUnread(res.Derived.Failures)}
-	}
+	// 겹침 몫(다섯 상태)은 AmendOverlapTail 이 가른다(CLI fd amend 와 같은 함수).
+	tail := tailOpts{overlap: AmendOverlapTail(res)}
 	return textResult(s.withTail(ctx, RenderAmend(res), tail), false)
 }
 
@@ -1318,18 +1252,8 @@ func (s *Server) errText(tool string, err error) string {
 // ─────────────────────────────────────────────────────────────────────────────
 
 type tailOpts struct {
-	overlaps     []judge.Overlap
-	observed     bool   // 이 도구가 경로 축을 **실제로** 읽었나
-	overlapsNote string // 안 읽었으면 왜
-
-	// overlapsPartial 은 **덜 쟀다** — observed 는 참이지만(이 프로젝트 것은 실제로
-	// 읽었다) 명부(workspace 축) 조회가 실패해 형제 프로젝트 세션이 빠졌다. board·
-	// AmendItem·Pick 이 공유하는 TailInput.OverlapsPartial 로 그대로 넘어간다.
-	overlapsPartial bool
-
-	// overlapsUnread 는 판정에 넣은 카드 중 경로 축을 못 읽은 카드가 있다는 것이다(cardPathsUnread). TailInput.OverlapsUnread 로
-	// 그대로 넘어간다 - 겹침을 실제로 잰 셋(board · pick · amend)이 같은 판정 함수로 채운다.
-	overlapsUnread bool
+	// overlap 은 꼬리의 겹침 몫이다(OverlapTail - 0값이면 이 도구가 경로 축을 안 읽었다).
+	overlap OverlapTail
 
 	// notes·haveNote — 이 도구가 알림 축을 **이미 읽어 왔다면** 그 값이다.
 	// board 가 그렇다: 같은 보드 응답에 실려 오므로 다시 부르면 조정 서버가
@@ -1364,15 +1288,8 @@ func (s *Server) withTail(ctx context.Context, body string, o tailOpts) string {
 
 // tail 은 모든 응답에 붙는 꼬리다 — 미확인 알림 · 겹침 · 정체 배너.
 func (s *Server) tail(ctx context.Context, o tailOpts) string {
-	in := TailInput{
-		Banner:           s.id.Banner(),
-		Now:              s.now(),
-		Overlaps:         o.overlaps,
-		OverlapsObserved: o.observed,
-		OverlapsNote:     o.overlapsNote,
-		OverlapsPartial:  o.overlapsPartial,
-		OverlapsUnread:   o.overlapsUnread,
-	}
+	in := TailInput{Banner: s.id.Banner(), Now: s.now()}
+	o.overlap.Apply(&in)
 	if o.haveNote {
 		// 이 도구가 이미 읽어 온 것이다. 같은 값을 다시 부르지 않는다.
 		in.Notes, in.NotesObserved = FilterNotes(o.notes, s.currentSession(), TailNoteLimit), true

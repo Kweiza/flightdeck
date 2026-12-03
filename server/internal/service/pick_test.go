@@ -197,7 +197,7 @@ func TestPickReportsOverlapWithoutFilteringIt(t *testing.T) {
 // TestPickDoesNotReportSiblingCardAsOverlap 은 **배선**을 잠근다.
 //
 // judge 쪽 판정(sameConversation)은 eligible_test 가 본다. 이 시험은 그 판정이
-// 실제 진입점으로 들어오는지를 본다 — `liveFor` 가 cc 를 안 채우거나 `selfCCOf` 가
+// 실제 진입점으로 들어오는지를 본다 — `LiveSessionsOf` 가 cc 를 안 채우거나 `selfCCOf` 가
 // 안 불리면 판정은 멀쩡한데 화면은 그대로 거짓말을 한다. 머신 축이 남긴 교훈이다:
 // 시험이 구조체를 직접 조립하면 "호출부가 정말 채우는가"를 원리적으로 못 본다.
 //

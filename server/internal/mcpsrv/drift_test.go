@@ -212,7 +212,7 @@ func TestRenderDriftIsWellFormedWithoutAReason(t *testing.T) {
 // TestBoardTailDoesNotAccuseSiblingCardOfOverlap 은 **세 번째 호출부**를 잠근다.
 //
 // 형제 판정은 judge 가 하고(eligible_test), board.go·pick.go 배선은 service 가 본다
-// (pick_test). 여기 mcpsrv 의 liveOf 는 그 둘 어느 쪽도 안 지나는 별개 호출부다 —
+// (pick_test). 여기 mcpsrv 의 toolBoard 는 그 둘 어느 쪽도 안 지나는 별개 호출부다(변환은 service.LiveSessionsOf 하나다) —
 // 그 한 줄이 빠지면 판정도 멀쩡하고 다른 시험도 전부 초록인데 **이 화면만** 거짓말한다.
 // 같은 모양을 이 패키지가 머신 축에서 이미 겪었다.
 func TestBoardTailDoesNotAccuseSiblingCardOfOverlap(t *testing.T) {

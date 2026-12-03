@@ -220,6 +220,12 @@ that session closes it. A parent in a project you cannot read appears only as a 
 board card shows a "children n/n closed · turn to close" chip. If the same finish created a follow-up under the same parent, it is not the
 turn yet. There is no notice to the parent's session yet (it goes to the notification ledger once that exists).
 
+The session holding a parent (the coordinator) and the session holding one of its children (a worker) share one piece of work. So an
+overlap between them carries a "same work: parent P, child C" note (pick · amend · board tail, and the CLI `fd pick` · `fd amend` tails
+show the same line). It is only a note and the overlap is not removed: editing the same file is still a conflict to coordinate even
+within one piece of work, so the overlap count and the end-of-turn "coordinate" prescription stay as they are. Cards in a project you
+cannot read never appear in the note. Mixed with an old server or an old MCP, only the note is missing.
+
 A person changes the parent of an existing card (there is no MCP tool for it):
 
 ```bash

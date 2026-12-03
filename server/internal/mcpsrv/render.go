@@ -2616,8 +2616,11 @@ func RenderTail(in TailInput) string {
 	case len(in.Overlaps) == 0:
 		lines = append(lines, "겹침: 없음 — 살아 있는 세션 어느 것과도 경로가 안 겹친다.")
 	default:
-		lines = append(lines, fmt.Sprintf(
-			"겹침 %d건 (거르지 않고 알린다 · 상대 규모 큰 순):", len(in.Overlaps)))
+		head := fmt.Sprintf("겹침 %d건 (거르지 않고 알린다 · 상대 규모 큰 순)", len(in.Overlaps))
+		if m := countSameWork(in.Overlaps); m > 0 {
+			head += fmt.Sprintf(" - 그중 같은 일의 갈래 %d건(%s)", m, sameWorkGloss)
+		}
+		lines = append(lines, head+":")
 
 		// ★ 정렬(judge.SortOverlapsBySize)이 못 읽은 것을 맨 위로 올리므로, 잘리는 쪽
 		// (in.Overlaps[tailOverlapLimit:])에도 못 읽은 것이 섞일 수 있다 — git 파생이
@@ -2643,20 +2646,7 @@ func RenderTail(in TailInput) string {
 					len(in.Overlaps)-tailOverlapLimit, cutReason))
 				break
 			}
-			pairs := make([]string, 0, len(o.Pairs))
-			for i, p := range o.Pairs {
-				if i >= 4 {
-					pairs = append(pairs, fmt.Sprintf("+%d", len(o.Pairs)-4))
-					break
-				}
-				pairs = append(pairs, fmt.Sprintf("%s↔%s%s", p[0], p[1], renderDelta(o.TheirDelta, p[1])))
-			}
-			label := o.Label
-			if label == "" {
-				label = "(꼬리표 없음)"
-			}
-			lines = append(lines, fmt.Sprintf("  · %s %s: %s",
-				ShortID(o.SessionID), label, strings.Join(pairs, ", ")))
+			lines = append(lines, renderOverlapLine(o))
 		}
 	}
 	// ★ 셋째 상태는 위 switch 의 **바깥**에 있다 — "없음"이든 "N건"이든 둘 다
@@ -2673,6 +2663,54 @@ func RenderTail(in TailInput) string {
 		lines = append(lines, in.Banner)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// renderOverlapLine 은 겹침 상대 한 건의 줄이다(쌍은 앞 4개, 같은 일의 갈래 표지가 있으면 줄 끝에). 순수 함수다.
+func renderOverlapLine(o judge.Overlap) string {
+	pairs := make([]string, 0, len(o.Pairs))
+	for i, p := range o.Pairs {
+		if i >= 4 {
+			pairs = append(pairs, fmt.Sprintf("+%d", len(o.Pairs)-4))
+			break
+		}
+		pairs = append(pairs, fmt.Sprintf("%s↔%s%s", p[0], p[1], renderDelta(o.TheirDelta, p[1])))
+	}
+	label := o.Label
+	if label == "" {
+		label = "(꼬리표 없음)"
+	}
+	line := fmt.Sprintf("  · %s %s: %s", ShortID(o.SessionID), label, strings.Join(pairs, ", "))
+	if len(o.SameWork) > 0 {
+		line += " [같은 일의 갈래: " + sameWorkLinkText(o.SameWork[0])
+		if n := len(o.SameWork) - 1; n > 0 {
+			line += fmt.Sprintf(" 외 %d", n)
+		}
+		line += "]"
+	}
+	return line
+}
+
+// sameWorkGloss 는 같은 일의 갈래 표지가 무엇인지(그리고 무엇이 아닌지) 한 구절로 말한다. 꼬리 머리줄과 amend 본문이 같은 문구를 쓴다.
+const sameWorkGloss = "부모 카드와 그 자식을 나눠 쥔 상대다. 겹침은 그대로 센다 - 같은 파일이면 조율한다"
+
+// countSameWork 는 같은 일의 갈래 표지가 달린 겹침 상대 수다.
+func countSameWork(os []judge.Overlap) int {
+	n := 0
+	for _, o := range os {
+		if len(o.SameWork) > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// sameWorkLinkText 는 표지 하나다: 「부모 P 의 자식 C」, 프로젝트가 갈리면 좌표마다 프로젝트를 붙인다.
+func sameWorkLinkText(l judge.SameWorkLink) string {
+	if l.Parent.Project == l.Child.Project {
+		return fmt.Sprintf("부모 %s 의 자식 %s", clip(l.Parent.Item, 80), clip(l.Child.Item, 80))
+	}
+	return fmt.Sprintf("부모 %s(프로젝트 %s) 의 자식 %s(프로젝트 %s)",
+		clip(l.Parent.Item, 80), clip(l.Parent.Project, 64), clip(l.Child.Item, 80), clip(l.Child.Project, 64))
 }
 
 // SortJudgmentsNewest 는 판단을 최신순으로 정렬한 사본을 낸다. 순수 함수다.

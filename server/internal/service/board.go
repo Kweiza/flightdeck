@@ -64,6 +64,11 @@ type SessionCard struct {
 	// gone_worktree.go). 서버는 이것으로 카드를 닫지 않는다 - 서버의 관측이지 그 기기의 관측이 아니다. 끝났으면 그 세션이 fd close
 	// 로 닫는다. 이 표시가 있으면 미커밋 두 축을 안 읽는다(반드시 실패하고 원인이 이 문장이다).
 	WorktreeGoneOnServer string `json:"worktree_gone_on_server,omitempty"`
+	// ClaimRefs 는 이 카드가 지금 쥔 선점의 항목 · 부모 좌표다 - 같은 일의 갈래 **표지**(judge.SameWorkNote)의 재료이고 겹침에는 안
+	// 쓴다. 겹침을 재는 쪽(pick · amend 는 서버, board 꼬리는 MCP)이 judge.LiveSession.Claims 로 넘긴다. ★ 좌표는 **직렬화 전에** 요청
+	// 세션의 열람 범위(readScope)를 건다 - 범위 밖이거나 범위를 못 잰 선점은 싣지 않고, 세션 없는 요청에는 칸이 없다. 옛 서버 응답에도
+	// 없다 - 그때 표지만 빠지고 겹침은 같다.
+	ClaimRefs []model.ClaimRef `json:"claim_refs,omitempty"`
 }
 
 // splitCardsOf 는 카드에서 갈림 탐지 입력을 뽑는다.
@@ -304,6 +309,8 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	if err != nil {
 		return BoardView{}, err
 	}
+	// 같은 일의 갈래 표지 재료 - board 꼬리(MCP)가 겹침 옆에 표지를 단다. 겹침을 재는 두 자리(여기 · liveOverlapSessions)만 싣는다.
+	s.attachClaimRefs(ctx, opt.Self, cards, d)
 
 	view := BoardView{Project: proj, At: now, Window: window, Sessions: cards}
 	// ★ 침묵하지 않는다. 루트를 못 읽었거나 어느 트리에도 못 붙인 카드가 있으면
@@ -820,24 +827,26 @@ func (s *Service) rememberChangeSet(ctx context.Context, project, baseSHA, headS
 	return err
 }
 
-// liveFor 는 겹침 판정에 쓸 살아 있는 세션 목록이다.
-// judge 의 좌표계(LiveSession)로 옮긴다 — 판정 함수가 보드 타입을 알 필요가 없다.
-func liveFor(cards []SessionCard) []judge.LiveSession {
-	out := make([]judge.LiveSession, 0, len(cards))
+// LiveSessionsOf 는 겹침 판정에 쓸 살아 있는 세션 목록이다: 카드를 judge 의 좌표계(LiveSession)로 옮기고 형제 프로젝트 세션(sibling -
+// 이미 이 프로젝트 좌표)을 뒤에 붙인다. pick · amend(liveOverlapSessions) · board 꼬리(mcpsrv) · 턴 끝 처방이 모두 이 하나를 쓴다 - 옮기는
+// 칸(규모 · 대화 id · 표지 재료)이 표면마다 갈리지 않게.
+//
+// ★ 형제를 **뒤에** 붙인다 - 같은 규모의 겹침에서 자기 레포의 겹침이 먼저 보여야 한다(정렬은 SortOverlapsBySize 가 규모로 다시
+// 세우므로 이 순서는 동점일 때만 산다).
+func LiveSessionsOf(cards []SessionCard, sibling []judge.LiveSession) []judge.LiveSession {
+	out := make([]judge.LiveSession, 0, len(cards)+len(sibling))
 	for _, c := range cards {
 		out = append(out, judge.LiveSession{
 			ID: c.View.Session.ID, Label: c.View.Session.Label, Paths: c.View.Paths,
-			// 규모도 함께 넘긴다. 이 변환이 두 자리(여기(pick) · mcpsrv.liveOf(board))에
-			// 있는데, 한쪽만 고치면 board 와 pick 중 한쪽에서만 규모가 뜬다.
-			// 안 넘기면 꼬리 겹침이 규모를 원리적으로 못 낸다.
+			// 규모도 함께 넘긴다. 안 넘기면 꼬리 겹침이 규모를 원리적으로 못 낸다.
 			Delta: c.View.PathDelta,
 			// ★ 대화 id 를 함께 넘긴다. 카드 id 만으로는 형제 카드(같은 대화, 다른 카드)를
-			// 남으로 보고 **자기 자신과 겹친다**고 알린다. prescribe 쪽이 먼저 같은 사고를
-			// 겪고 같은 한 줄로 고쳤다(service/prescribe.go 의 Others 조립부).
+			// 남으로 보고 **자기 자신과 겹친다**고 알린다.
 			CCSessionID: c.View.Session.CCSessionID,
+			Claims:      c.ClaimRefs,
 		})
 	}
-	return out
+	return append(out, sibling...)
 }
 
 // selfCCOf 는 카드 목록에서 **내 카드의 대화 id** 를 찾는다.
@@ -855,7 +864,7 @@ func selfCCOf(cards []SessionCard, self string) string {
 
 // liveOverlapSessions 는 겹침 판정에 넣을 살아 있는 세션 목록과, 그 중 self 가
 // 속한 대화(cc) id 를 낸다. **`Pick`(pick.go) 과 `AmendItem`(amend.go) 이 공유하는
-// 단일 지점**이다 — 세션 카드를 뽑아(sessionCards) judge 좌표계로 옮기고(liveFor),
+// 단일 지점**이다 — 세션 카드를 뽑아(sessionCards) judge 좌표계로 옮기고(LiveSessionsOf),
 // 명부(Roster) 위에서 형제 프로젝트의 세션을 합류시킨다(siblingLive). 이 조합을
 // 호출부마다 다시 지으면 두 자리가 조용히 어긋난다(siblingLive 의 머리말이 같은
 // 것을 경고한다) — 그래서 여기 하나로 묶는다.
@@ -876,11 +885,12 @@ func (s *Service) liveOverlapSessions(ctx context.Context, proj model.Project, s
 	if err != nil {
 		return nil, "", err
 	}
-	live := liveFor(cards)
+	s.attachClaimRefs(ctx, self, cards, d)
+	var sib []judge.LiveSession
 	if r, rerr := s.Roster(ctx, proj.ID); rerr != nil {
 		d.fail("workspace", rerr)
 	} else {
-		live = append(live, s.siblingLive(ctx, r, proj.ID, s.cut(now, 0), d)...)
+		sib = s.siblingLive(ctx, r, proj.ID, s.cut(now, 0), d)
 	}
-	return live, selfCCOf(cards, self), nil
+	return LiveSessionsOf(cards, sib), selfCCOf(cards, self), nil
 }

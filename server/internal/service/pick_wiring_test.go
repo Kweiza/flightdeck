@@ -64,7 +64,7 @@ func TestPickRecommendDoesNotReportSiblingCardAsOverlap(t *testing.T) {
 //
 // ★ 여기 안 쓴 이유를 남긴다. 그 인자(in.SessionID)를 "" 로 바꿔도 전 스위트가 초록이라
 // 공백처럼 보이지만, service 계층에서는 **도달할 수 없는 상태**다. selfCC 와 live 가
-// 같은 cards 슬라이스에서 나오기 때문이다(selfCCOf · liveFor, board.go): 내 카드가
+// 같은 cards 슬라이스에서 나오기 때문이다(selfCCOf · LiveSessionsOf, board.go): 내 카드가
 // 살아 있으면 selfCC 는 반드시 내 cc 이고, 그러면 형제 규칙 하나로 이미 걸러진다.
 // 내 카드가 살아 있지 않으면 애초에 live 에 없어 거를 것이 없다.
 //

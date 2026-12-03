@@ -79,6 +79,10 @@ type Overlap struct {
 	// (overlapPrescriptions)도 쓰는데 그 경로는 턴마다 돌아 git 을 안 탄다(설계 §6) —
 	// 즉 이 값을 **원리적으로** 못 채운다. 합쳤다면 그쪽에 영원히 빈 필드가 생긴다.
 	TheirDelta map[string]model.LineDelta
+
+	// SameWork 는 이 상대와 **같은 일의 갈래**라는 표지다(SameWorkNote - 한쪽이 쥔 부모와 다른 쪽이 쥔 그 자식). 표지일 뿐이다: 이
+	// 겹침은 표지가 있어도 그대로 세고 알린다. 표지 재료(선점 좌표)를 모르면 비어 있다.
+	SameWork []SameWorkLink `json:",omitempty"`
 }
 
 // LiveSession 은 지금 살아 있는 세션의 경로 발자국이다.
@@ -104,6 +108,9 @@ type LiveSession struct {
 	// 비어 있을 수 있다(관측이 실패한 카드). 빈 값끼리는 **같다고 보지 않는다** —
 	// 못 읽은 둘을 같은 대화로 접으면 진짜 겹침이 조용히 사라진다.
 	CCSessionID string
+	// Claims 는 이 카드가 지금 쥔 선점의 항목 · 부모 좌표다 - 같은 일의 갈래 **표지**(SameWorkNote)의 재료이고 겹침 판정에는 안 쓴다.
+	// 채우는 자리는 service.LiveSessionsOf 하나다(카드의 ClaimRefs, 열람 범위 안 좌표만). 형제 프로젝트 세션은 채우지 않는다.
+	Claims []model.ClaimRef `json:",omitempty"`
 }
 
 type EligibleInput struct {
@@ -259,7 +266,12 @@ func lessCandidate(a, b Candidate) bool {
 //
 // 빈 cc 둘은 형제가 아니다(sameConversation 이 그렇게 정의돼 있다). 관측이 깨진 순간
 // 겹침 축이 통째로 꺼지는 것보다 오탐 쪽이 싸다.
-func OverlapsWithLive(paths []string, live []LiveSession, self, selfCC string) []Overlap {
+//
+// ★ 같은 일의 갈래는 **표지만** 단다(SameWorkNote): 겹침을 다 지은 뒤 Overlap.SameWork 칸 하나를 채울 뿐 겹침의 있고 없음 · 쌍 ·
+// 규모 · 정렬은 표지를 안 본다. 요청자 쪽 재료는 live 의 요청자 · 같은 대화 카드가 쥔 선점에 이번 호출이 집는 항목(inCall - pick 의
+// 선두 · 구성원, 추천의 묶음. 없으면 nil)을 더한 것이다(mineClaims).
+func OverlapsWithLive(paths []string, live []LiveSession, self, selfCC string, inCall []model.Item) []Overlap {
+	mine := mineClaims(live, self, selfCC, inCall)
 	var out []Overlap
 	for _, s := range live {
 		if s.ID == self || sameConversation(selfCC, s.CCSessionID) {
@@ -284,6 +296,7 @@ func OverlapsWithLive(paths []string, live []LiveSession, self, selfCC string) [
 		// ★ 쌍도 여기서 세운다 — 호출부가 따로 부르게 두면 그 호출을 빠뜨린 표면이 생기고,
 		//   그것이 곧 "판정이 두 자리"다(이 패키지가 워크트리·머신·프로젝트 축에서 세 번 겪었다).
 		SortPairsBySize(&o)
+		o.SameWork = SameWorkNote(mine, s.Claims)
 		out = append(out, o)
 	}
 	SortOverlapsBySize(out)

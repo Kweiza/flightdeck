@@ -73,7 +73,7 @@ func TestOverlapsWithLiveReturnsPairsAlreadySorted(t *testing.T) {
 		Paths: []string{"a.go", "z.go"},
 		Delta: map[string]model.LineDelta{"a.go": {Added: 1}, "z.go": {Added: 99}},
 	}}
-	got := OverlapsWithLive([]string{"a.go", "z.go"}, live, "me", "cc-me")
+	got := OverlapsWithLive([]string{"a.go", "z.go"}, live, "me", "cc-me", nil)
 	if len(got) != 1 {
 		t.Fatalf("겹침 1건을 기대했는데 %d건이다", len(got))
 	}

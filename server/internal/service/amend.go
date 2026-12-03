@@ -194,7 +194,9 @@ func (s *Service) AmendItem(ctx context.Context, in AmendInput) (AmendResult, er
 				"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", lerr.Error())
 			d.fail("overlaps", lerr)
 		} else {
-			res.Overlaps = judge.OverlapsWithLive(res.Item.Paths, live, in.SessionID, selfCC)
+			// 고친 항목은 표지의 내 쪽 재료(inCall)로 넣지 않는다 - 요청자가 안 쥔 채 고칠 수 있다(가상 선점은 표지를 세우지 않는다). 쥐었으면
+			// 이미 내 카드의 선점이다.
+			res.Overlaps = judge.OverlapsWithLive(res.Item.Paths, live, in.SessionID, selfCC, nil)
 		}
 	}
 

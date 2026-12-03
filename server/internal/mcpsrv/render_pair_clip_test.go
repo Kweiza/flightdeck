@@ -26,7 +26,7 @@ func TestTailShowsTheBiggestPairEvenWhenItSortsLateByName(t *testing.T) {
 	}}
 	overlaps := judge.OverlapsWithLive(
 		[]string{"a.go", "b.go", "c.go", "d.go", "zzz-big.go", "f.go"},
-		live, "me", "cc-me")
+		live, "me", "cc-me", nil)
 
 	out := RenderTail(TailInput{NotesObserved: true, OverlapsObserved: true, Overlaps: overlaps})
 
@@ -54,7 +54,7 @@ func TestTailKeepsUnknownSizedPairFromBeingClippedAway(t *testing.T) {
 	}}
 	overlaps := judge.OverlapsWithLive(
 		[]string{"a.go", "b.go", "c.go", "d.go", "e.go", "zz-unknown.go"},
-		live, "me", "cc-me")
+		live, "me", "cc-me", nil)
 
 	out := RenderTail(TailInput{NotesObserved: true, OverlapsObserved: true, Overlaps: overlaps})
 

@@ -301,6 +301,12 @@ type ItemRef struct {
 	Item    string `json:"item"`
 }
 
+// ClaimRef 는 세션이 지금 쥔 선점 하나의 항목 좌표와 그 항목의 원장 부모 좌표다(같은 일의 갈래 표지 - judge.SameWorkNote 의 재료).
+type ClaimRef struct {
+	Item   ItemRef  `json:"item"`
+	Parent *ItemRef `json:"parent,omitempty"`
+}
+
 // OpenChildren 은 부모 하나의 열린(닫히지 않은 - ClosedItemStates 밖) 자식이다. 부모 pick 판정(judge.OpenChildrenRejection)의 재료다.
 // Total 은 읽기 범위와 무관하게 센 수다(범위 밖 열린 자식도 부모를 막는다). Hidden 은 그중 읽기 범위 밖 수이고 좌표를 싣지 않는다.
 // Listed 는 범위 안 열린 자식의 앞 몇 개(만든 시각 · 프로젝트 · id 순)다 - 범위 밖을 가린 **뒤**에 고른다.

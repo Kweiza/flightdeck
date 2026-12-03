@@ -59,6 +59,9 @@ func RenderAmend(res service.AmendResult) string {
 				fmt.Fprintf(&b, "겹침: 이 수정으로 **세션 %d개와 경로가 겹친다** — "+
 					"경로는 겹침 판정의 입력이라 남의 화면도 함께 움직였다\n", len(res.Overlaps))
 			}
+			if m := countSameWork(res.Overlaps); m > 0 {
+				fmt.Fprintf(&b, "겹침 중 같은 일의 갈래 %d건(%s) - 쌍과 표지는 꼬리에 있다\n", m, sameWorkGloss)
+			}
 		}
 	}
 

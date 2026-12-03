@@ -487,7 +487,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		Scope: "이웃 후보를 아예 안 봤다 — 방사형 판정(judge.EligibleBundle)은 추천 경로에서만 돈다. " +
 			"함께 집으려면 item_ids 에 선두부터 순서대로 줘라",
 	}
-	res.Overlaps = judge.OverlapsWithLive(item.Paths, live, in.SessionID, selfCC)
+	res.Overlaps = judge.OverlapsWithLive(item.Paths, live, in.SessionID, selfCC, []model.Item{item})
 	res.Setup = SetupCommands(proj.Path, proj.DefaultBranch, item.ID)
 	res.PathCheck = s.checkItemPaths(ctx, proj, item.Paths)
 	// ★ 선행 판정을 **집기 전에** 낸다. 이 경로에는 이 판정이 아예 없었다(after 는 추천
@@ -782,6 +782,7 @@ func (s *Service) pickBundle(ctx context.Context, proj model.Project, in PickInp
 	// 아무 쓰기도 없었던 호출이 원장에 없는 사건을 말하게 된다.
 	heldMembers, newMembers := 0, 0
 	allPaths := append([]string(nil), res.Item.Paths...)
+	heldItems := []model.Item{*res.Item} // 이 호출이 쥔 항목(선두 · 집은 구성원) - 같은 일의 갈래 표지의 내 쪽 재료
 	for _, id := range rest {
 		m := BundleMember{Link: judge.Link{Item: id, Detail: "세션이 함께 지정했다"}}
 		sub, serr := s.pickExplicit(ctx, proj,
@@ -845,13 +846,14 @@ func (s *Service) pickBundle(ctx context.Context, proj model.Project, in PickInp
 			newMembers++
 		}
 		allPaths = append(allPaths, sub.Item.Paths...)
+		heldItems = append(heldItems, *sub.Item)
 		res.Bundle.Members = append(res.Bundle.Members, m)
 	}
 
 	// ③ 겹침은 묶음 전체 경로의 합집합으로 다시 본다 — "남과 부딪히는가"는 항목
 	// 단위가 아니라 묶음 단위 질문이다(이 세션이 그 경로들을 한 브랜치에서 함께
 	// 건드리기 때문이다). 선두만 보고 넘기면 뒤늦게 집은 구성원의 겹침이 안 보인다.
-	res.Overlaps = judge.OverlapsWithLive(allPaths, live, in.SessionID, selfCC)
+	res.Overlaps = judge.OverlapsWithLive(allPaths, live, in.SessionID, selfCC, heldItems)
 
 	// ★ 파생 신선도도 묶음 전체를 반영해 다시 낸다. 선두 단독 호출 시점의 스냅샷을
 	// 그대로 두면 구성원 처리 중에 d 에 쌓인 실패(예: 안전하지 않은 id 라 워크트리

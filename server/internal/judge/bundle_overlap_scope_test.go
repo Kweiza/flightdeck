@@ -39,7 +39,7 @@ func TestEligibleBundleOverlapsCoverEveryMemberPath(t *testing.T) {
 	}
 	// ── 전제 확인: 선두 경로 단독으로는 정말 안 겹치는가 ──
 	// 이게 성립 안 하면 아래 단정이 합집합을 증명하지 못한다(선두만 봐도 통과한다).
-	if solo := OverlapsWithLive(b.Lead.Item.Paths, in.Live, in.Self, ""); len(solo) != 0 {
+	if solo := OverlapsWithLive(b.Lead.Item.Paths, in.Live, in.Self, "", nil); len(solo) != 0 {
 		t.Fatalf("전제가 깨졌다 — 선두 경로만으로 이미 겹친다(%+v). "+
 			"이 상태로는 합집합을 봤는지 안 봤는지 못 가른다", solo)
 	}

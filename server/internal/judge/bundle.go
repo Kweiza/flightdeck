@@ -364,7 +364,7 @@ func EligibleBundle(in EligibleInput, sib SiblingIndex) (*Bundle, []model.Reject
 	sort.SliceStable(bundles, func(i, j int) bool { return lessBundle(bundles[i], bundles[j]) })
 
 	best := bundles[0]
-	best.Lead.Overlaps = OverlapsWithLive(bundlePaths(best), in.Live, in.Self, in.SelfCC)
+	best.Lead.Overlaps = OverlapsWithLive(bundlePaths(best), in.Live, in.Self, in.SelfCC, bundleItems(best))
 
 	// 적격이었으나 이 묶음에 못 든 것도 원장에 남긴다. 안 남기면
 	// pick_eval 어디에도 없어 "왜 저것이 아니라 이것인가"에 답할 수 없다.
@@ -662,6 +662,15 @@ func lessBundle(a, b Bundle) bool {
 		return a.Oldest.Before(b.Oldest)
 	}
 	return a.Lead.Item.ID < b.Lead.Item.ID
+}
+
+// bundleItems 는 묶음의 항목(선두 · 구성원 순)이다 - 이 추천을 통째로 집었을 때 쥘 항목이라 같은 일의 갈래 표지의 내 쪽 재료가 된다.
+func bundleItems(b Bundle) []model.Item {
+	out := []model.Item{b.Lead.Item}
+	for _, m := range b.Members {
+		out = append(out, m.Item)
+	}
+	return out
 }
 
 // bundlePaths 는 묶음 전체가 만지는 경로다.
