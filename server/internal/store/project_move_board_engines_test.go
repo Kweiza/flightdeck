@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -189,7 +190,8 @@ func TestMoveItemDefersForeignKeys(t *testing.T) {
 			t.Fatalf("판단 저장 실패: %v", err)
 		}
 
-		if _, err := s.MoveItem(ctx, "from", "it", "to", a.ID); err != nil {
+		if _, err := s.MoveItem(ctx, MoveWrite{Project: "from", ItemID: "it", To: "to", SessionID: a.ID,
+			SessionPermit: func(auth.Principal, model.Session) error { return nil }}); err != nil {
 			t.Fatalf("딸린 행이 있는 항목을 못 옮겼다: %v", err)
 		}
 

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // MoveInput 은 항목 하나를 다른 프로젝트로 옮기는 요청이다.
@@ -79,7 +80,12 @@ func (s *Service) MoveItem(ctx context.Context, in MoveInput) (MoveResult, error
 		}
 	}
 
-	cross, err := s.st.MoveItem(ctx, in.Project, in.ItemID, in.To, in.SessionID)
+	// ★ 앞의 actOnSession 은 잠금 밖 검사다. 저장 계층이 잠금을 쥔 뒤 같은 관문(주체 · 세션 몫 · 부모 칸을 다시 쓸 자식의 세션 범위)을
+	//   다시 잰다 - 그 사이 철회 · 꺼짐이 먼저 커밋되면 이동은 서지 않는다.
+	cross, err := s.st.MoveItem(ctx, store.MoveWrite{
+		Project: in.Project, ItemID: in.ItemID, To: in.To, SessionID: in.SessionID,
+		Actor: store.Actor{Principal: principalOf(ctx)}, SessionPermit: sessionPermit("move"), At: s.now(),
+	})
 	if err != nil {
 		return res, err
 	}

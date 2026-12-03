@@ -451,7 +451,7 @@ func TestHumanActMovedCardKeepsItsTurnClosed(t *testing.T) {
 		code  string
 	}{{"d", true, CodeAlreadyChosen}, {"open", false, ""}} {
 		v0 := f.seen(t, c.id)
-		if _, err := f.st.MoveItem(ctx(), "p", c.id, "q", ""); err != nil {
+		if _, err := f.st.MoveItem(ctx(), store.MoveWrite{Project: "p", ItemID: c.id, To: "q"}); err != nil {
 			t.Fatal(err)
 		}
 		v1 := seenQ(c.id)

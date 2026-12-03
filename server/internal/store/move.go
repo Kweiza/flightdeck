@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // MoveVerdict 는 항목을 다른 프로젝트로 옮길 수 있는지의 판정이다.
@@ -24,10 +27,11 @@ type MoveVerdict struct {
 //   - from, to:    현재 프로젝트 · 대상 프로젝트
 //   - holder:      현재 점유자의 session_id. 빈 문자열이면 미선점
 //   - targetFound: 대상 프로젝트가 원장에 있는가
+//   - targetTaken: 대상 프로젝트에 같은 id 항목이 이미 있는가(항목 키가 (project, id) 라 옮길 자리가 없다)
 //
 // ★ 종료 상태(done·dropped)는 **막지 않는다.** 끝난 항목도 어느 프로젝트의 이력인지가
 // 맞아야 하고, 오히려 그것이 이 명령이 필요한 이유의 절반이다(잘못 등록된 채 끝난 항목).
-func JudgeMove(itemFound bool, from, to string, holder string, targetFound bool) MoveVerdict {
+func JudgeMove(itemFound bool, from, to string, holder string, targetFound, targetTaken bool) MoveVerdict {
 	switch {
 	case to == "":
 		return MoveVerdict{Reason: "대상 프로젝트가 비었다"}
@@ -46,6 +50,13 @@ func JudgeMove(itemFound bool, from, to string, holder string, targetFound bool)
 		// 여기서 만들어 주면 오타 하나가 새 프로젝트를 낳고, 그 항목은 다시 실종된다.
 		return MoveVerdict{Reason: fmt.Sprintf(
 			"대상 프로젝트 %s 가 원장에 없다 — 자동으로 만들지 않는다(오타 하나가 유령 프로젝트를 낳는다)",
+			clip(to, 64))}
+
+	case targetTaken:
+		// ★ 부모 판정보다 먼저다. 대상 좌표 (to, id) 를 가리키는 행은 그 자리에 항목이 있으면 남의 진짜 자식이라, 부모 판정에 넘기면
+		//   그 관계를 낡은 참조로 읽어 엉뚱한 사유(move_depth)를 낸다.
+		return MoveVerdict{Reason: fmt.Sprintf(
+			"대상 프로젝트 %s 에 같은 id 의 항목이 이미 있다 — 항목 id 는 프로젝트 안에서 하나다(id 충돌)",
 			clip(to, 64))}
 
 	case holder != "":
@@ -102,11 +113,18 @@ func itemKeyedMove(tbl string) string {
 // 그 행이 아직 없는 새 좌표를 가리킨다.
 //
 // ★ **부모 관계를 함께 옮긴다**(증분 027). 부모 칸의 NULL 은 「자식과 같은 프로젝트」라 항목 행만 옮기면 같은 저장값이 새 프로젝트의
-// 동명 항목을 가리키게 된다. 그래서 UPDATE **전에** 전체 좌표(이 카드의 부모 · 이 카드를 가리키는 모든 자식 - 어느 프로젝트든, 닫힌
-// 것도 · 대상 좌표를 이미 가리키는 낡은 참조)를 잡고 judge.PlanMoveParents 로 양방향을 재판정한다 - 범위를 벗어나거나 깊이 2 가 되면
-// 이동 거절(*judge.ParentRefusal, 원장 변화 0 - 조용히 떼지 않는다), 받으면 옮긴 뒤 같은 좌표를 새 자리의 정규 표기로 다시 쓴다.
-func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
+// 동명 항목을 가리키게 된다. 그래서 UPDATE **전에** 전체 좌표(이 카드의 부모 · 선행, 이 카드를 가리키는 모든 자식 - 어느 프로젝트든,
+// 닫힌 것도 · 대상 좌표를 이미 가리키는 낡은 참조, 그 자식들의 선행)를 잡는다. 그 다음 쓰는 쪽 관문(parentWriteGate - SetParent 와
+// 같은 함수: 주체 · 세션 소유, 부모 칸을 다시 쓸 자식마다 세션 범위)을 다시 재고, judge.PlanMoveParents 로 이동 뒤 좌표를 양방향
+// 재판정한다 - 범위를 벗어나거나 깊이 2 가 되거나 자식이 부모를 선행으로 걸게 되면 이동 거절(*judge.ParentRefusal, 원장 변화 0 -
+// 조용히 떼지 않는다), 받으면 옮긴 뒤 같은 좌표를 새 자리의 정규 표기로 다시 쓰고 자식마다 item.parent 를 같은 Tx 에 남긴다.
+func (t *Tx) MoveItem(w MoveWrite) error {
+	project, itemID, toProject, sessionID := w.Project, w.ItemID, w.To, w.SessionID
 	pf, err := t.moveParentFacts(project, itemID, toProject)
+	if err != nil {
+		return err
+	}
+	now, err := t.parentWriteGate(w.Actor, w.At, sessionID, w.SessionPermit, moveChildRefs(pf))
 	if err != nil {
 		return err
 	}
@@ -142,7 +160,7 @@ func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
 	if err := t.carryHumanTurn(project, itemID, toProject); err != nil {
 		return err
 	}
-	if err := t.rewriteMovedParents(itemID, toProject, parents); err != nil {
+	if err := t.rewriteMovedParents(itemID, toProject, parents, sessionID, now, w.Claimed); err != nil {
 		return err
 	}
 	// ★ 원장에 남긴다. publish(SSE)는 지금 보고 있는 사람에게만 가고 사라진다 —
@@ -155,15 +173,24 @@ func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
 	if pinBefore.Valid {
 		payload["pin_before"] = pinBefore.String
 	}
-	// 부모 칸은 전체 좌표가 그대로라 item.parent 를 안 남긴다 - 다시 쓴 수만 싣는다(부모가 있었나 · 따라온 자식 · 붙은 낡은 참조).
+	// 부모 관계의 정본 기록은 자식마다의 item.parent(via move, 위 rewriteMovedParents - 같은 Tx)다. 여기는 수만 싣는다(부모가
+	// 있었나 · 따라온 자식 · 붙은 낡은 참조).
 	if parents.Parent != nil {
 		payload["parent"] = parents.Parent
 	}
-	if n := len(parents.Children); n > 0 {
-		payload["children_rewritten"] = n
+	followed, adopted := 0, 0
+	for _, c := range parents.Children {
+		if c.Adopted {
+			adopted++
+		} else {
+			followed++
+		}
 	}
-	if n := len(pf.Adopted); n > 0 {
-		payload["children_adopted"] = n
+	if followed > 0 {
+		payload["children_rewritten"] = followed
+	}
+	if adopted > 0 {
+		payload["children_adopted"] = adopted
 	}
 	t.LogEvent("item.move", toProject, sessionID, payload)
 
@@ -205,11 +232,27 @@ func (t *Tx) RewriteDepProject(fromProject, itemID, toProject string) (int, erro
 // 세기만 하는 함수를 남겨 두면 다음 사람이 그 수를 "끊긴 건수"로 읽고, 실제로는
 // 아무것도 안 끊긴 이동에 경고를 붙인다 — 그 오독이 이 축의 유일한 위험이다.
 
+// MoveWrite 는 항목 하나를 다른 프로젝트로 옮기는 요청이다. 관문 재료(Actor · Claimed · SessionID · SessionPermit · At)는 부모
+// 쓰기(ParentWrite)와 같은 뜻이고 같은 관문 함수(parentWriteGate)가 쓰기 트랜잭션 안에서 다시 잰다 - 서비스의 앞 검사(actOnSession)
+// 뒤 잠금을 기다리는 동안 철회 · 꺼짐이 먼저 커밋되면 이동은 서지 않는다.
+type MoveWrite struct {
+	Project   string // 지금 있는 프로젝트
+	ItemID    string
+	To        string // 대상 프로젝트
+	SessionID string // 누가 옮겼는지(비면 세션 없는 쓰기). 있으면 원장에 있어야 한다(NFSession 404)
+	Actor     Actor
+	Claimed   string
+	// SessionPermit 은 세션 몫 인가다(service 는 CanActOnSession 을 꽂는다). SessionID 가 있는데 nil 이면 거절한다(닫힌 쪽).
+	SessionPermit func(now auth.Principal, sess model.Session) error
+	At            time.Time // 주체 판정 시각(비면 지금)
+}
+
 // MoveItem 은 판정 → 이동을 한 트랜잭션으로 감싼 것이다.
 //
-// 판정에 필요한 상태(항목 존재·점유자·대상 프로젝트 존재)를 **같은 트랜잭션 안에서** 읽는다.
+// 판정에 필요한 상태(항목 존재·점유자·대상 프로젝트 존재·대상 자리의 같은 id)를 **같은 트랜잭션 안에서** 읽는다.
 // 밖에서 읽어 넘기면 그 사이 남이 선점해도 이 이동이 통과한다.
-func (s *Store) MoveItem(ctx context.Context, project, itemID, toProject, sessionID string) (crossRefs int, err error) {
+func (s *Store) MoveItem(ctx context.Context, w MoveWrite) (crossRefs int, err error) {
+	project, itemID, toProject := w.Project, w.ItemID, w.To
 	err = s.Tx(ctx, func(t *Tx) error {
 		_, gerr := t.GetItem(project, itemID)
 		found := gerr == nil
@@ -233,10 +276,18 @@ func (s *Store) MoveItem(ctx context.Context, project, itemID, toProject, sessio
 		if terr != nil {
 			return terr
 		}
-		if v := JudgeMove(found, project, toProject, holder, targetFound); !v.OK {
+		taken := false
+		if targetFound && toProject != project {
+			_, terr := t.GetItem(toProject, itemID)
+			if terr != nil && !errors.Is(terr, ErrNotFound) {
+				return terr
+			}
+			taken = terr == nil
+		}
+		if v := JudgeMove(found, project, toProject, holder, targetFound, taken); !v.OK {
 			return &MoveRefusedError{Project: project, ItemID: itemID, To: toProject, Reason: v.Reason}
 		}
-		if err := t.MoveItem(project, itemID, toProject, sessionID); err != nil {
+		if err := t.MoveItem(w); err != nil {
 			return err
 		}
 		// ★ **이동 뒤에 다시 쓴다.** 순서가 뒤바뀌면 아직 옛 프로젝트에 있는 항목을

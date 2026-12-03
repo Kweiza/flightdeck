@@ -200,32 +200,63 @@ func outsideRefusal(childProject string, p model.ItemRef, r Roster) *ParentRefus
 		"부모 %s/%s 는 프로젝트 %s 쪽 워크스페이스 밖이다", clipWS(p.Project, 64), clipWS(p.Item, 64), clipWS(childProject, 64))
 }
 
-// MoveFacts 는 항목 하나를 다른 프로젝트로 옮길 때의 부모 판정 재료다(옮기기 **전**에 같은 트랜잭션에서 읽은 전체 좌표).
+// MoveFacts 는 항목 하나를 다른 프로젝트로 옮길 때의 부모 판정 재료다(옮기기 **전**에 같은 트랜잭션에서 읽은 전체 좌표 · 원장 꼴 선행).
 type MoveFacts struct {
-	Item     model.ItemRef   // 옮기기 전 좌표
-	To       string          // 대상 프로젝트
-	Parent   *model.ItemRef  // 이 카드의 부모(전체 좌표), 없으면 nil
-	Children []model.ItemRef // 이 카드를 부모로 가리키는 항목(상태 무관, 정렬됨)
-	Adopted  []model.ItemRef // 대상 좌표(To, Item)를 이미 가리키는 낡은 참조 - 옮기면 이 카드의 자식이 된다
-	// AdoptedWithKids 는 Adopted 가운데 자식이 있는 것이다(붙으면 깊이 2).
-	AdoptedWithKids []model.ItemRef
-	// Rosters 는 프로젝트 → 그 쪽 워크스페이스 명부다(To 와 자식 프로젝트마다).
+	Item   model.ItemRef  // 옮기기 전 좌표
+	To     string         // 대상 프로젝트
+	Parent *model.ItemRef // 이 카드의 부모(전체 좌표), 없으면 nil
+	// ItemAfter 는 이 카드의 선행이다(원장 꼴 - 행은 이동과 함께 대상 프로젝트로 따라가 Project 가 비면 To 로 읽힌다).
+	ItemAfter []model.After
+	// Children 은 이동 뒤 (To, Item) 을 부모로 가리킬 항목 전부다: 이 카드를 가리키던 자식(따라옴 - 상태 무관)과 대상 좌표를 이미
+	// 가리키던 낡은 참조(붙음). 둘은 범위 · 깊이 · 선행 판정을 똑같이 받는다. 정렬은 따라옴 먼저, 각각 프로젝트 · id 순이다.
+	Children []MoveChild
+	// Rosters 는 프로젝트 → 그 쪽 워크스페이스 명부다(To 와 Children 의 프로젝트마다).
 	Rosters map[string]Roster
 }
 
-// MovePlan 은 옮긴 뒤 다시 적을 부모 칸이다. 전체 좌표는 그대로고 원장 표기(같은 프로젝트면 NULL)만 새 자리에 맞게 다시 쓴다.
-type MovePlan struct {
-	Parent   *model.ItemRef  // 옮긴 카드의 부모(같은 좌표), 없으면 nil
-	Children []model.ItemRef // 부모를 (To, Item) 으로 다시 적을 자식
+// MoveChild 는 이동 뒤 (To, Item) 을 부모로 가리킬 항목 하나의 재료다.
+type MoveChild struct {
+	Ref     model.ItemRef
+	Adopted bool          // 대상 좌표를 가리키던 낡은 참조(붙음)인가 - 아니면 옮길 카드를 가리키던 자식(따라옴)
+	Kids    int           // 이 항목을 부모로 가리키는 항목 수(붙는 참조만 잰다 - 붙으면 깊이 2)
+	After   []model.After // 이 항목의 선행(원장 꼴, 이동 전)
 }
 
-// PlanMoveParents 는 이동이 부모 관계를 깨지 않는지 판정한다. 양방향이다:
+// MoveRewrite 는 이동 뒤 부모 칸을 (To, Item) 으로 다시 적을 자식 하나다. Before 는 이동 전 그 칸이 가리키던 전체 좌표다(따라온
+// 자식은 옛 좌표, 붙은 참조는 대상 좌표 그대로 - item.parent 의 before).
+type MoveRewrite struct {
+	Child   model.ItemRef
+	Before  model.ItemRef
+	Adopted bool
+}
+
+// MovePlan 은 옮긴 뒤 다시 적을 부모 칸이다. 옮긴 카드의 부모는 전체 좌표가 그대로고 원장 표기(같은 프로젝트면 NULL)만 새 자리에
+// 맞게 다시 쓴다.
+type MovePlan struct {
+	Parent   *model.ItemRef // 옮긴 카드의 부모(같은 좌표), 없으면 nil
+	Children []MoveRewrite  // 부모를 (To, Item) 으로 다시 적을 자식(따라옴 · 붙음)
+}
+
+// AfterOnMove 는 항목 moved 를 프로젝트 to 로 옮긴 **뒤** 프로젝트 owner 의 항목(옮긴 카드 아님)에 걸린 선행 a 를 원장 꼴로 낸다.
+// 이동은 옛 프로젝트에서 그 카드를 같은 프로젝트(dep_project NULL)로 가리키던 선행을 새 프로젝트로 다시 쓴다(store.RewriteDepProject
+// 와 같은 규칙) - 그 밖의 선행은 저장값 그대로다. 옮긴 카드 자신의 선행은 행이 따라가 Project 가 비면 to 로 읽히므로 이 함수가
+// 필요 없다(AfterHitsParent 에 owner = to 로 넣는다).
+func AfterOnMove(owner string, a model.After, moved model.ItemRef, to string) model.After {
+	if a.Project == "" && owner == moved.Project && a.Item == moved.Item {
+		a.Project = to
+	}
+	return a
+}
+
+// PlanMoveParents 는 이동이 부모 관계를 깨지 않는지 판정한다. 양방향이고, 모두 이동 **뒤**의 전체 좌표로 잰다:
 //
 //   - 이 카드의 부모: 옮긴 뒤에도 같은 전체 좌표를 가리킨다. 그 좌표가 옮긴 자리 자신이면 move_depth(자기 참조), 대상 프로젝트 쪽
 //     워크스페이스 밖이면 move_parent_outside - 조용히 떼지 않는다(떼기는 사람이 fd parent --none 으로).
-//   - 이 카드를 가리키는 자식(어느 프로젝트든, 닫힌 것도): 새 좌표 (To, Item) 이 그 자식 쪽 워크스페이스 밖이면 move_child_outside.
-//   - 깊이: 대상 좌표를 이미 가리키던 낡은 참조(Adopted)는 옮기면 이 카드의 자식이 된다. 이 카드에게 부모가 있으면서 자식(옮겨 오는
-//     자식 · 붙을 참조)이 생기거나, 붙을 참조에게 자식이 있으면 move_depth.
+//   - 이동 뒤 (To, Item) 을 가리킬 항목(따라오는 자식 · 붙는 낡은 참조 - 어느 프로젝트든, 닫힌 것도): 새 좌표가 그 항목 쪽
+//     워크스페이스 밖이면 move_child_outside.
+//   - 깊이: 이 카드에게 부모가 있으면서 자식이 생기거나, 붙는 참조에게 자식이 있으면 move_depth.
+//   - 선행(결정 3): 이 카드의 선행을 이동 뒤 해석(Project 가 비면 To)한 것이 이 카드의 부모를, 또는 자식의 선행을 이동 뒤
+//     해석(AfterOnMove)한 것이 (To, Item) 을 가리키면 child_after_parent - 판정 술어는 AfterHitsParent 하나다.
 func PlanMoveParents(f MoveFacts) (MovePlan, *ParentRefusal) {
 	at := model.ItemRef{Project: f.To, Item: f.Item.Item}
 	if f.Parent != nil {
@@ -240,25 +271,61 @@ func PlanMoveParents(f MoveFacts) (MovePlan, *ParentRefusal) {
 				clipWS(f.Parent.Project, 64), clipWS(f.Parent.Item, 64))
 		}
 	}
+	followed, adopted := 0, 0
 	for _, c := range f.Children {
-		if !InWorkspace(c.Project, f.To, f.Rosters[c.Project]) {
+		if c.Adopted {
+			adopted++
+		} else {
+			followed++
+		}
+		if !InWorkspace(c.Ref.Project, f.To, f.Rosters[c.Ref.Project]) {
 			return MovePlan{}, refuseParent(CodeMoveChildScope, "그 자식의 부모를 먼저 떼라(fd parent <자식> --none).",
 				"항목 %s 를 %s 로 옮기면 자식 %s/%s 의 부모가 그 자식 쪽 워크스페이스 밖이 된다", clipWS(f.Item.Item, 64),
-				clipWS(f.To, 64), clipWS(c.Project, 64), clipWS(c.Item, 64))
+				clipWS(f.To, 64), clipWS(c.Ref.Project, 64), clipWS(c.Ref.Item, 64))
 		}
 	}
-	if f.Parent != nil && len(f.Children)+len(f.Adopted) > 0 {
+	if f.Parent != nil && len(f.Children) > 0 {
 		return MovePlan{}, refuseParent(CodeMoveDepth, "부모를 먼저 떼거나 자식 · 낡은 참조를 먼저 떼라(fd parent <항목> --none).",
 			"항목 %s 를 %s 로 옮기면 부모가 있는 채로 자식 %d 건(옮겨 오는 %d · 대상 쪽 낡은 참조 %d)을 갖는다 - 한 단계를 넘는다",
-			clipWS(f.Item.Item, 64), clipWS(f.To, 64), len(f.Children)+len(f.Adopted), len(f.Children), len(f.Adopted))
+			clipWS(f.Item.Item, 64), clipWS(f.To, 64), len(f.Children), followed, adopted)
 	}
-	if len(f.AdoptedWithKids) > 0 {
-		a := f.AdoptedWithKids[0]
-		return MovePlan{}, refuseParent(CodeMoveDepth, "그 낡은 참조를 먼저 떼라(fd parent <항목> --none).",
-			"항목 %s 를 %s 로 옮기면 그 좌표를 가리키던 %s/%s(자식 있음)가 자식으로 붙어 한 단계를 넘는다", clipWS(f.Item.Item, 64),
-			clipWS(f.To, 64), clipWS(a.Project, 64), clipWS(a.Item, 64))
+	for _, c := range f.Children {
+		if c.Adopted && c.Kids > 0 {
+			return MovePlan{}, refuseParent(CodeMoveDepth, "그 낡은 참조를 먼저 떼라(fd parent <항목> --none).",
+				"항목 %s 를 %s 로 옮기면 그 좌표를 가리키던 %s/%s(자식 있음)가 자식으로 붙어 한 단계를 넘는다", clipWS(f.Item.Item, 64),
+				clipWS(f.To, 64), clipWS(c.Ref.Project, 64), clipWS(c.Ref.Item, 64))
+		}
 	}
-	return MovePlan{Parent: f.Parent, Children: f.Children}, nil
+	if f.Parent != nil {
+		for _, a := range f.ItemAfter {
+			if AfterHitsParent(f.To, a, *f.Parent) {
+				return MovePlan{}, moveAfterRefusal(f, at, *f.Parent)
+			}
+		}
+	}
+	plan := MovePlan{Parent: f.Parent, Children: make([]MoveRewrite, 0, len(f.Children))}
+	for _, c := range f.Children {
+		for _, a := range c.After {
+			if AfterHitsParent(c.Ref.Project, AfterOnMove(c.Ref.Project, a, f.Item, f.To), at) {
+				return MovePlan{}, moveAfterRefusal(f, c.Ref, at)
+			}
+		}
+		before := f.Item
+		if c.Adopted {
+			before = at
+		}
+		plan.Children = append(plan.Children, MoveRewrite{Child: c.Ref, Before: before, Adopted: c.Adopted})
+	}
+	return plan, nil
+}
+
+// moveAfterRefusal 은 이동 뒤 자식 child 의 선행이 그 부모 parent 를 가리키게 되는 거절이다(child_after_parent - 부모 쓰기 · 선행
+// 추가와 같은 코드).
+func moveAfterRefusal(f MoveFacts, child, parent model.ItemRef) *ParentRefusal {
+	return refuseParent(CodeChildAfterParent, "그 선행을 끊거나(fd cut) 부모를 먼저 떼라(fd parent <항목> --none) - 부모는 자식이 다 끝나야 끝난다.",
+		"항목 %s/%s 를 %s 로 옮기면 %s/%s 의 선행이 그 부모 %s/%s 를 가리킨다 - 자식이 부모를 기다리면 둘 다 영영 못 끝난다",
+		clipWS(f.Item.Project, 64), clipWS(f.Item.Item, 64), clipWS(f.To, 64), clipWS(child.Project, 64), clipWS(child.Item, 64),
+		clipWS(parent.Project, 64), clipWS(parent.Item, 64))
 }
 
 // RosterOf 는 저장 표현(루트 · 멤버 명부, store 의 WorkspaceRoster)을 판정 표현으로 옮긴다. 판정 재료를 짓는 자리(service · store 의

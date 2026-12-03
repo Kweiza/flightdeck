@@ -196,24 +196,17 @@ func (e *ParentGateError) Status() int { return http.StatusForbidden }
 
 // SetParent 는 자식 항목의 부모를 쓰는 유일한 판정 길이다. 같은 쓰기 트랜잭션 안에서 차례로:
 //
-//  1. 주체를 다시 잰다(RequireActor) - 철회 · 꺼짐 · DB 오류는 그대로 올린다(업무 거절로 바꾸지 않는다).
-//  2. 세션이 있으면: 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(SessionPermit) · 자식 프로젝트가 그 세션 쪽 워크스페이스 안인가
-//     (ParentGateError). 「자식과 부모가 같은 명부」(판정 3 · 5)와 「이 세션이 그 자식에 쓸 수 있음」은 다른 판정이다.
-//  3. 판정 재료를 다시 읽고 judge.PlanParent - 거절이면 *judge.ParentRefusal(원장 변화 0).
-//  4. unchanged 면 쓰지 않는다(이벤트 0). 아니면 칸 쓰기 + item.parent 이벤트(같은 Tx) 뒤 행을 다시 읽어 낸다.
+//  1. 쓰는 쪽 관문(parentWriteGate - 이동과 같은 함수): 주체를 다시 잰다(RequireActor - 철회 · 꺼짐 · DB 오류는 그대로 올린다, 업무
+//     거절로 바꾸지 않는다). 세션이 있으면 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(SessionPermit) · 자식 프로젝트가 그 세션
+//     쪽 워크스페이스 안인가(ParentGateError). 「자식과 부모가 같은 명부」(판정 3 · 5)와 「이 세션이 그 자식에 쓸 수 있음」은 다른 판정이다.
+//  2. 판정 재료를 다시 읽고 judge.PlanParent - 거절이면 *judge.ParentRefusal(원장 변화 0).
+//  3. unchanged 면 쓰지 않는다(이벤트 0). 아니면 칸 쓰기 + item.parent 이벤트(같은 Tx) 뒤 행을 다시 읽어 낸다.
 func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	if w.Via == "" {
 		return ParentResult{}, errors.New("부모 쓰기의 via 가 비었다")
 	}
-	at := w.At
-	if at.IsZero() {
-		at = time.Now()
-	}
-	now, err := t.RequireActor(w.Actor, at)
+	now, err := t.parentWriteGate(w.Actor, w.At, w.SessionID, w.SessionPermit, []model.ItemRef{w.Child})
 	if err != nil {
-		return ParentResult{}, err
-	}
-	if err := t.parentSessionGate(now, w); err != nil {
 		return ParentResult{}, err
 	}
 	f, err := t.parentFacts(w.Child, w.Parent)
@@ -244,32 +237,48 @@ func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	return res, nil
 }
 
-// parentSessionGate 는 SetParent 의 2 단계다(세션이 없으면 통과).
-func (t *Tx) parentSessionGate(now auth.Principal, w ParentWrite) error {
-	if w.SessionID == "" {
-		return nil
+// parentWriteGate 는 부모 칸을 쓰는 쓰기(SetParent · 이동)의 **쓰는 쪽** 관문 하나다. 전역 잠금을 쥔 같은 쓰기 트랜잭션에서 부른다:
+// 주체를 다시 재고(RequireActor, at 이 비면 지금), 세션이 있으면 원장에 있나(NFSession 404) · SessionPermit(nil 이면 닫힌 쪽 오류) ·
+// 부모 칸을 다시 쓸 항목 targets 의 프로젝트마다 그 세션 쪽 워크스페이스 안인가(ParentGateError)를 잰다. targets 가 비면(부모 칸을
+// 안 쓰는 이동) 범위는 잴 것이 없다. 통과한 지금 주체를 낸다(이벤트의 행위자).
+func (t *Tx) parentWriteGate(a Actor, at time.Time, sessionID string, permit func(auth.Principal, model.Session) error,
+	targets []model.ItemRef) (auth.Principal, error) {
+	if at.IsZero() {
+		at = time.Now()
 	}
-	if w.SessionPermit == nil {
-		return errors.New("세션 몫 인가(SessionPermit)가 없는 세션 부모 쓰기다")
-	}
-	sess, err := t.GetSession(w.SessionID)
+	now, err := t.RequireActor(a, at)
 	if err != nil {
-		return err
+		return auth.Principal{}, err
 	}
-	if err := w.SessionPermit(now, sess); err != nil {
-		return err
+	if sessionID == "" {
+		return now, nil
+	}
+	if permit == nil {
+		return auth.Principal{}, errors.New("세션 몫 인가(SessionPermit)가 없는 세션 부모 쓰기다")
+	}
+	sess, err := t.GetSession(sessionID)
+	if err != nil {
+		return auth.Principal{}, err
+	}
+	if err := permit(now, sess); err != nil {
+		return auth.Principal{}, err
+	}
+	if len(targets) == 0 {
+		return now, nil
 	}
 	r, err := t.rosterIn(sess.Project)
 	if err != nil {
-		return err
+		return auth.Principal{}, err
 	}
-	if !judge.InWorkspace(sess.Project, w.Child.Project, r) {
-		return &ParentGateError{Code: CodeSessionScope,
-			Reason: fmt.Sprintf("세션 %s(프로젝트 %s)는 항목 %s/%s 의 프로젝트에 닿지 않는다", clip(sess.ID, 64), clip(sess.Project, 64),
-				clip(w.Child.Project, 64), clip(w.Child.Item, 64)),
-			Guidance: "그 프로젝트(또는 같은 워크스페이스)의 세션에서 부르거나 세션 없이 사람 명령으로 해라."}
+	for _, c := range targets {
+		if !judge.InWorkspace(sess.Project, c.Project, r) {
+			return auth.Principal{}, &ParentGateError{Code: CodeSessionScope,
+				Reason: fmt.Sprintf("세션 %s(프로젝트 %s)는 항목 %s/%s 의 프로젝트에 닿지 않는다", clip(sess.ID, 64), clip(sess.Project, 64),
+					clip(c.Project, 64), clip(c.Item, 64)),
+				Guidance: "그 프로젝트(또는 같은 워크스페이스)의 세션에서 부르거나 세션 없이 사람 명령으로 해라."}
+		}
 	}
-	return nil
+	return now, nil
 }
 
 // parentFacts 는 judge.PlanParent 의 재료를 이 트랜잭션에서 다시 읽는다. 자식이 없거나 떼기면 더 읽지 않는다(판정이 거기서 끝난다).
@@ -321,7 +330,9 @@ func (t *Tx) afterParentRefusal(project, itemID string, a model.After) error {
 		Guidance: "부모를 먼저 떼거나(fd parent <항목> --none) 그 선행을 빼라."}
 }
 
-// moveParentFacts 는 이동의 부모 판정 재료를 옮기기 **전**에 읽는다(전체 좌표 - 옮긴 뒤에는 NULL 표기의 뜻이 바뀐다).
+// moveParentFacts 는 이동의 부모 판정 재료를 옮기기 **전**에 읽는다(전체 좌표 · 원장 꼴 선행 - 옮긴 뒤에는 NULL 표기의 뜻이 바뀐다).
+// 대상 좌표 (to, itemID) 에 항목이 이미 있으면 이동은 그 앞(JudgeMove 의 id 충돌)에서 거절되므로, 그 좌표를 가리키는 행은 여기서 늘
+// 낡은 참조(붙음)다.
 func (t *Tx) moveParentFacts(project, itemID, to string) (judge.MoveFacts, error) {
 	f := judge.MoveFacts{Item: model.ItemRef{Project: project, Item: itemID}, To: to, Rosters: map[string]judge.Roster{}}
 	r, err := t.parentRowOf(f.Item)
@@ -329,22 +340,35 @@ func (t *Tx) moveParentFacts(project, itemID, to string) (judge.MoveFacts, error
 		return f, err
 	}
 	f.Parent = r.Parent
-	if f.Children, err = t.childrenOf(f.Item); err != nil {
+	if f.ItemAfter, err = afterOf(t.ctx, t.tx, project, itemID); err != nil {
 		return f, err
 	}
-	if f.Adopted, err = t.childrenOf(model.ItemRef{Project: to, Item: itemID}); err != nil {
-		return f, err
-	}
-	for _, a := range f.Adopted {
-		n, err := t.childCount(a)
+	for _, src := range []struct {
+		at      model.ItemRef
+		adopted bool
+	}{{f.Item, false}, {model.ItemRef{Project: to, Item: itemID}, true}} {
+		refs, err := t.childrenOf(src.at)
 		if err != nil {
 			return f, err
 		}
-		if n > 0 {
-			f.AdoptedWithKids = append(f.AdoptedWithKids, a)
+		for _, ref := range refs {
+			c := judge.MoveChild{Ref: ref, Adopted: src.adopted}
+			if c.After, err = afterOf(t.ctx, t.tx, ref.Project, ref.Item); err != nil {
+				return f, err
+			}
+			if src.adopted {
+				if c.Kids, err = t.childCount(ref); err != nil {
+					return f, err
+				}
+			}
+			f.Children = append(f.Children, c)
 		}
 	}
-	for _, p := range append([]string{to}, refProjects(f.Children)...) {
+	projects := []string{to}
+	for _, c := range f.Children {
+		projects = append(projects, c.Ref.Project)
+	}
+	for _, p := range projects {
 		if _, ok := f.Rosters[p]; ok {
 			continue
 		}
@@ -355,17 +379,19 @@ func (t *Tx) moveParentFacts(project, itemID, to string) (judge.MoveFacts, error
 	return f, nil
 }
 
-func refProjects(refs []model.ItemRef) []string {
-	out := make([]string, 0, len(refs))
-	for _, r := range refs {
-		out = append(out, r.Project)
+// moveChildRefs 는 이동 뒤 부모 칸을 다시 쓸 항목(따라오는 자식 · 붙는 참조)이다 - 쓰는 쪽 관문의 범위 대상.
+func moveChildRefs(f judge.MoveFacts) []model.ItemRef {
+	out := make([]model.ItemRef, 0, len(f.Children))
+	for _, c := range f.Children {
+		out = append(out, c.Ref)
 	}
 	return out
 }
 
-// rewriteMovedParents 는 이동 뒤 부모 칸을 새 자리의 정규 표기로 다시 쓴다(전체 좌표는 그대로 - 이벤트 없음, item.move 의 payload 가
-// 수를 싣는다). 옮긴 카드의 부모 · 옮긴 카드를 가리키던 자식(어느 프로젝트든 - 옛 프로젝트의 NULL 표기만 고치지 않는다) 모두.
-func (t *Tx) rewriteMovedParents(itemID, to string, plan judge.MovePlan) error {
+// rewriteMovedParents 는 이동 뒤 부모 칸을 새 자리의 정규 표기로 다시 쓴다. 옮긴 카드의 부모는 전체 좌표가 그대로라 칸만 다시
+// 쓴다(이벤트 없음). 자식(따라옴 - 어느 프로젝트든, 옛 프로젝트의 NULL 표기만 고치지 않는다 · 붙음)은 부모가 (to, itemID) 로 바뀌거나
+// 살아나므로 자식마다 item.parent(via move, before = 이동 전 전체 좌표)를 칸 쓰기와 같은 Tx 에 남긴다(writeParent).
+func (t *Tx) rewriteMovedParents(itemID, to string, plan judge.MovePlan, sessionID string, now auth.Principal, claimed string) error {
 	if plan.Parent != nil {
 		if err := t.putParent(model.ItemRef{Project: to, Item: itemID}, plan.Parent); err != nil {
 			return err
@@ -373,7 +399,8 @@ func (t *Tx) rewriteMovedParents(itemID, to string, plan judge.MovePlan) error {
 	}
 	at := &model.ItemRef{Project: to, Item: itemID}
 	for _, c := range plan.Children {
-		if err := t.putParent(c, at); err != nil {
+		before := c.Before
+		if err := t.writeParent(c.Child, &before, at, sessionID, ActorPayload(now, claimed, map[string]any{"via": "move"})); err != nil {
 			return err
 		}
 	}

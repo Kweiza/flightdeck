@@ -102,6 +102,17 @@ func (s *Service) actOnSession(ctx context.Context, sessionID, what string) erro
 	return nil
 }
 
+// sessionPermit 은 저장 계층의 쓰기 트랜잭션이 다시 읽은 지금 주체 · 세션으로 세션 몫 인가(CanActOnSession)를 재는 함수다 - 부모 칸을
+// 쓰는 쓰기(store.ParentWrite · store.MoveWrite)의 SessionPermit 에 꽂는다. 거절은 actOnSession 과 같은 *SessionForbiddenError 다.
+func sessionPermit(what string) func(auth.Principal, model.Session) error {
+	return func(p auth.Principal, sess model.Session) error {
+		if v := CanActOnSession(p, sess); !v.OK {
+			return &SessionForbiddenError{What: what, SessionID: sess.ID, Reason: v.Reason}
+		}
+		return nil
+	}
+}
+
 // CanCloseCard 는 주체 p 가 세션 sess(계정 account) 의 카드를 닫아도 되는가다. 순수 함수다.
 //
 // 카드 닫기는 두 갈래다. 그 세션을 연 기기(또는 전환 단계 주체)의 닫기는 세션 몫이라 CanActOnSession 그대로다. 남의 카드 닫기는

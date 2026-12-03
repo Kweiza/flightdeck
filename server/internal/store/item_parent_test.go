@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -323,7 +324,7 @@ func TestAddAfterRefusesParentEdge(t *testing.T) {
 }
 
 func moveItem(s *Store, project, id, to string) error {
-	_, err := s.MoveItem(context.Background(), project, id, to, "")
+	_, err := s.MoveItem(context.Background(), MoveWrite{Project: project, ItemID: id, To: to})
 	return err
 }
 
@@ -389,6 +390,194 @@ func TestMoveItemRefusesBrokenParents(t *testing.T) {
 	if n := pgCount(t, s, `SELECT count(*) FROM item WHERE project = 'a' AND id IN ('x', 'w', 'v')`); n != 3 {
 		t.Fatalf("거절된 항목이 옮겨졌다: a 에 %d", n)
 	}
+}
+
+// moveLedger 는 이동 거절의 「원장 변화 0」을 재는 자리다: 항목 위치 · 부모 칸, 선행 행(dep_project 까지), 이벤트 수(item.parent ·
+// item.move).
+func moveLedger(t *testing.T, s *Store) []string {
+	t.Helper()
+	out := parentCells(t, s)
+	rows, err := s.db.Query(`SELECT project || '/' || item_id || ' after ' || COALESCE(dep_project, '<null>') || '/' || COALESCE(dep_item, '')
+		FROM item_after ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	n := pgCount(t, s, `SELECT count(*) FROM event WHERE kind IN ('item.parent', 'item.move')`)
+	return append(out, fmt.Sprintf("events %d", n))
+}
+
+func moveAs(s *Store, w MoveWrite) error {
+	_, err := s.MoveItem(context.Background(), w)
+	return err
+}
+
+// 결정 3 을 이동 뒤 전체 좌표로 다시 잰다(동명 id 와 매달린 선행): 꼴 ① 옮길 카드의 같은 프로젝트 선행이 이동 뒤 부모가 된다,
+// 꼴 ② 따라올 자식의 같은 프로젝트(아직 없는) 선행이 이동 뒤 새 부모 좌표가 된다. 둘 다 child_after_parent 409, 원장 변화 0.
+func TestMoveItemRefusesChildWaitingOnParentAfterMove(t *testing.T) {
+	s := parentLedger(t)
+	for _, at := range [][2]string{{"a", "x"}, {"a", "r"}, {"b", "r"}, {"a", "y"}, {"b", "c"}} {
+		mustItem(t, s, at[0], at[1])
+	}
+	// ① a/x 의 부모 b/r, 선행 r(같은 프로젝트 - a/r): 지금은 형제가 아닌 남이라 받는다.
+	mustParent(t, s, iref("a", "x"), iref("b", "r"))
+	if err := s.Tx(context.Background(), func(t *Tx) error { return t.AddAfter("a", "x", model.After{Item: "r"}) }); err != nil {
+		t.Fatal(err)
+	}
+	// ② b/c 의 부모 a/y, 선행 y(같은 프로젝트 - 아직 없는 b/y, 매달린 선행).
+	pgExec(t, s, `INSERT INTO item_after(project, item_id, dep_item) VALUES ('b', 'c', 'y')`)
+	mustParent(t, s, iref("b", "c"), iref("a", "y"))
+	before := moveLedger(t, s)
+	if err := moveItem(s, "a", "x", "b"); !isParentCode(err, judge.CodeChildAfterParent) {
+		t.Errorf("꼴 ①(옮길 카드의 선행): %v", err)
+	}
+	if err := moveItem(s, "a", "y", "b"); !isParentCode(err, judge.CodeChildAfterParent) {
+		t.Errorf("꼴 ②(따라올 자식의 선행): %v", err)
+	}
+	if got := moveLedger(t, s); !slices.Equal(got, before) {
+		t.Fatalf("이동 거절이 원장을 바꿨다: %q → %q", before, got)
+	}
+	noFaults(t, s)
+}
+
+// 대상 좌표: 이미 있으면 부모 판정 전에 id 충돌(이동 거절 꼴, 부모 거절 아님), 없으면 그 좌표를 가리키던 낡은 참조가 따라오는 자식과
+// 똑같이 범위를 받는다(워크스페이스 밖 z/k → b/x 이면 a/x 를 b 로 옮기지 않는다). 모두 원장 변화 0.
+func TestMoveItemTargetCoordinate(t *testing.T) {
+	s := parentLedger(t)
+	mustItem(t, s, "a", "x")
+	mustItem(t, s, "z", "k")
+	pgExec(t, s, `UPDATE item SET parent_project = 'b', parent_id = 'x' WHERE project = 'z' AND id = 'k'`)
+	before := moveLedger(t, s)
+	if err := moveItem(s, "a", "x", "b"); !isParentCode(err, judge.CodeMoveChildScope) {
+		t.Errorf("밖의 낡은 참조가 붙음: %v", err)
+	}
+	if got := moveLedger(t, s); !slices.Equal(got, before) {
+		t.Fatalf("이동 거절이 원장을 바꿨다: %q → %q", before, got)
+	}
+	mustItem(t, s, "b", "x")
+	before = moveLedger(t, s)
+	err := moveItem(s, "a", "x", "b")
+	var refused *MoveRefusedError
+	var pr *judge.ParentRefusal
+	if !errors.As(err, &refused) || errors.As(err, &pr) || !strings.Contains(refused.Reason, "id 충돌") {
+		t.Errorf("대상에 같은 id: %v", err)
+	}
+	if got := moveLedger(t, s); !slices.Equal(got, before) {
+		t.Fatalf("id 충돌 거절이 원장을 바꿨다: %q → %q", before, got)
+	}
+}
+
+// 이동이 자식의 부모 좌표를 다시 쓰면 자식마다 item.parent(via move, 전체 좌표 before · after)를 같은 Tx 에 하나씩 남긴다 - 따라온
+// 자식(옛 좌표 → 새 좌표)과 붙은 낡은 참조(대상 좌표 그대로, 살아난 관계). item.move 의 셈은 그대로다.
+func TestMoveItemLogsParentEventPerChild(t *testing.T) {
+	s := parentLedger(t)
+	for _, at := range [][2]string{{"a", "x"}, {"c", "k"}, {"b", "o"}} {
+		mustItem(t, s, at[0], at[1])
+	}
+	mustParent(t, s, iref("c", "k"), iref("a", "x"))
+	pgExec(t, s, `UPDATE item SET parent_id = 'x' WHERE project = 'b' AND id = 'o'`) // b/x 를 가리키던 낡은 참조
+	events := parentEvents(t, s)
+	if err := moveItem(s, "a", "x", "b"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ project, item, before string }{
+		{"c", "k", `"before":{"project":"a","item":"x"}`},
+		{"b", "o", `"before":{"project":"b","item":"x"}`},
+	} {
+		n := pgCount(t, s, `SELECT count(*) FROM event WHERE kind = 'item.parent' AND project = ? AND payload LIKE ? AND payload LIKE ?
+			AND payload LIKE '%"via":"move"%' AND payload LIKE '%"after":{"project":"b","item":"x"}%'`,
+			c.project, `%"item":"`+c.item+`"%`, "%"+c.before+"%")
+		if n != 1 {
+			t.Errorf("%s/%s 의 이동 부모 기록 %d", c.project, c.item, n)
+		}
+	}
+	if got := parentEvents(t, s) - events; got != 2 {
+		t.Errorf("이동이 남긴 부모 기록 %d(2 기대)", got)
+	}
+	if n := pgCount(t, s, `SELECT count(*) FROM event WHERE kind = 'item.move'
+		AND payload LIKE '%"children_rewritten":1%' AND payload LIKE '%"children_adopted":1%'`); n != 1 {
+		t.Errorf("이동 기록의 셈 %d", n)
+	}
+	got := parentCells(t, s)
+	for _, want := range []string{"c/k b x", "b/o <null> x"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("이동 뒤 칸에 %s 가 없다: %q", want, got)
+		}
+	}
+	noFaults(t, s)
+}
+
+// 이동의 쓰는 쪽 관문은 SetParent 와 같은 함수(parentWriteGate)로 잠금 안에서 다시 잰다: 앞 검사 뒤 주체가 꺼지면(실제 두 Tx - 끄기가
+// 잠금을 쥔 동안 이동이 기다린다) ErrActorGone, 세션 몫 인가 거절은 그 오류 그대로, 세션이 부모 칸을 다시 쓸 자식의 프로젝트에 안
+// 닿으면 session_scope. 모두 원장 변화 0(항목 위치 · 부모 칸 · 선행 · 이벤트).
+func TestMoveItemRechecksWriterGateInTx(t *testing.T) {
+	s := parentLedger(t)
+	addAccount(t, s, "kim", auth.RoleMember)
+	mustItem(t, s, "a", "x")
+	mustItem(t, s, "c", "k")
+	mustParent(t, s, iref("c", "k"), iref("a", "x"))
+	allow := func(auth.Principal, model.Session) error { return nil }
+	deny := errors.New("세션 몫 아님")
+	inWS, outWS := mustSession(t, s, "a", "cc1"), mustSession(t, s, "z", "cc2")
+	w := MoveWrite{Project: "a", ItemID: "x", To: "b"}
+	before := moveLedger(t, s)
+
+	h := hold(t, s.Tx, func(x *Tx) error {
+		_, err := x.tx.ExecContext(x.ctx, `UPDATE account SET disabled_at = ? WHERE id = 'kim'`, fmtTime(time.Now()))
+		return err
+	})
+	done := make(chan error, 1)
+	go func() {
+		gone := w
+		gone.Actor = AccountActor("kim")
+		done <- moveAs(s, gone)
+	}()
+	if finished, err := finishedOrWaiting(t, "이동이 잠금을 기다림", s, done); finished {
+		t.Fatalf("끄기가 잠금을 쥔 동안 끝났다: %v", err)
+	}
+	h.finish(t)
+	if err := <-done; !errors.Is(err, auth.ErrActorGone) {
+		t.Errorf("앞 검사 뒤 꺼진 주체: %v", err)
+	}
+	notYours := w
+	notYours.SessionID, notYours.SessionPermit = inWS.ID, func(auth.Principal, model.Session) error { return deny }
+	if err := moveAs(s, notYours); !errors.Is(err, deny) {
+		t.Errorf("남의 세션: %v", err)
+	}
+	scope := w
+	scope.SessionID, scope.SessionPermit = outWS.ID, allow
+	var gate *ParentGateError
+	if err := moveAs(s, scope); !errors.As(err, &gate) || gate.Code != CodeSessionScope || !strings.Contains(gate.Reason, "c/k") {
+		t.Errorf("범위 밖 자식: %v", err)
+	}
+	missing := w
+	missing.SessionID, missing.SessionPermit = "no-such", allow
+	if err := moveAs(s, missing); !errors.Is(err, ErrNotFound) {
+		t.Errorf("없는 세션: %v", err)
+	}
+	if got := moveLedger(t, s); !slices.Equal(got, before) {
+		t.Fatalf("관문 거절이 원장을 바꿨다: %q → %q", before, got)
+	}
+	ok := w
+	ok.SessionID, ok.SessionPermit = inWS.ID, allow
+	if err := moveAs(s, ok); err != nil {
+		t.Fatalf("같은 워크스페이스 세션: %v", err)
+	}
+	if n := pgCount(t, s, `SELECT count(*) FROM event WHERE kind = 'item.parent' AND session_id = ? AND payload LIKE '%"via":"move"%'`,
+		inWS.ID); n != 1 {
+		t.Fatalf("세션 이동 부모 기록 %d", n)
+	}
+	noFaults(t, s)
 }
 
 // 자식이 있는 항목(닫힌 자식뿐이어도)은 지우지 않는다. 자식을 떼면 지운다.

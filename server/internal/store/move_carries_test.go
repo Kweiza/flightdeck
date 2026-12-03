@@ -59,7 +59,7 @@ func TestMoveItemCarriesRevisionsAndJudgmentLinks(t *testing.T) {
 		t.Fatalf("대조 전제가 깨졌다 — 옛 자리에서 판단이 %d건 보인다(1건이어야 한다)", len(js))
 	}
 
-	if _, err := s.MoveItem(ctx, "from-proj", "it-1", "to-proj", "sess-x"); err != nil {
+	if _, err := s.MoveItem(ctx, MoveWrite{Project: "from-proj", ItemID: "it-1", To: "to-proj"}); err != nil {
 		t.Fatalf("개정 이력이 있는 항목을 못 옮겼다: %v", err)
 	}
 

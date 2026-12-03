@@ -20,18 +20,20 @@ func TestJudgeMoveGivesADistinctReasonPerAxis(t *testing.T) {
 		from, to    string
 		holder      string
 		targetFound bool
+		taken       bool
 		wantOK      bool
 		wantWord    string
 	}{
-		{"대상이 비었다", true, "a", "", "", true, false, "대상 프로젝트가 비었다"},
-		{"항목이 없다", false, "a", "b", "", true, false, "그런 항목이 없다"},
-		{"이미 그 프로젝트", true, "a", "a", "", true, false, "이미 프로젝트"},
-		{"대상 프로젝트 부재", true, "a", "b", "", false, false, "원장에 없다"},
-		{"선점 중", true, "a", "b", "sess-9", true, false, "sess-9"},
-		{"옮길 수 있다", true, "a", "b", "", true, true, "옮길 수 있다"},
+		{"대상이 비었다", true, "a", "", "", true, false, false, "대상 프로젝트가 비었다"},
+		{"항목이 없다", false, "a", "b", "", true, false, false, "그런 항목이 없다"},
+		{"이미 그 프로젝트", true, "a", "a", "", true, false, false, "이미 프로젝트"},
+		{"대상 프로젝트 부재", true, "a", "b", "", false, false, false, "원장에 없다"},
+		{"대상에 같은 id", true, "a", "b", "sess-9", true, true, false, "id 충돌"},
+		{"선점 중", true, "a", "b", "sess-9", true, false, false, "sess-9"},
+		{"옮길 수 있다", true, "a", "b", "", true, false, true, "옮길 수 있다"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			v := JudgeMove(c.found, c.from, c.to, c.holder, c.targetFound)
+			v := JudgeMove(c.found, c.from, c.to, c.holder, c.targetFound, c.taken)
 			if v.OK != c.wantOK {
 				t.Fatalf("OK=%v 기대 %v (사유: %s)", v.OK, c.wantOK, v.Reason)
 			}
@@ -47,7 +49,7 @@ func TestJudgeMoveGivesADistinctReasonPerAxis(t *testing.T) {
 // 뒤집히면 "그런 항목이 없다"가 나가고, 사람은 id 를 고치러 간다 — 실제로 틀린 것은
 // 명령줄의 --project 인데. 순서가 곧 처방이라 여기서 못박는다.
 func TestJudgeMoveAnswersTheEmptyTargetBeforeTheMissingItem(t *testing.T) {
-	v := JudgeMove(false, "a", "", "", false)
+	v := JudgeMove(false, "a", "", "", false, false)
 	if v.OK {
 		t.Fatal("빈 대상이 통과했다")
 	}
@@ -92,7 +94,7 @@ func TestMoveItemCarriesEveryRowKeyedByProject(t *testing.T) {
 		}
 	}
 
-	cross, err := s.MoveItem(ctx, "from-proj", "it-1", "to-proj", "sess-x")
+	cross, err := s.MoveItem(ctx, MoveWrite{Project: "from-proj", ItemID: "it-1", To: "to-proj"})
 	if err != nil {
 		t.Fatalf("이동 실패: %v", err)
 	}
@@ -148,7 +150,7 @@ func TestMoveItemRefusesWhileClaimedAndNamesTheHolder(t *testing.T) {
 		t.Fatalf("선점 실패: %v", err)
 	}
 
-	_, err := s.MoveItem(ctx, "from-proj", "it-1", "to-proj", "sess-x")
+	_, err := s.MoveItem(ctx, MoveWrite{Project: "from-proj", ItemID: "it-1", To: "to-proj"})
 	if err == nil {
 		t.Fatal("선점 중인데 이동이 통과했다")
 	}
@@ -168,7 +170,7 @@ func TestMoveItemRefusesUnknownTargetInsteadOfCreatingIt(t *testing.T) {
 	seed(t, s, "from-proj")
 	mustItem(t, s, "from-proj", "it-1")
 
-	if _, err := s.MoveItem(ctx, "from-proj", "it-1", "오타-프로젝트", "sess-x"); err == nil {
+	if _, err := s.MoveItem(ctx, MoveWrite{Project: "from-proj", ItemID: "it-1", To: "오타-프로젝트"}); err == nil {
 		t.Fatal("없는 프로젝트로 이동이 통과했다")
 	}
 	var n int

@@ -589,7 +589,7 @@ func TestMoveItemClearsThePinAndRecordsIt(t *testing.T) {
 		mustItem(t, s, "p", "plain")
 		pgExec(t, s, `UPDATE item SET subproject_pin = 'board' WHERE id = 'pinned'`)
 		for _, id := range []string{"pinned", "plain"} {
-			if _, err := s.MoveItem(ctx, "p", id, "q", ""); err != nil {
+			if _, err := s.MoveItem(ctx, MoveWrite{Project: "p", ItemID: id, To: "q"}); err != nil {
 				t.Fatalf("%s 옮기기: %v", id, err)
 			}
 		}
