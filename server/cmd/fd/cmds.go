@@ -338,7 +338,16 @@ func (a *App) runNext(ctx context.Context, args []string, out io.Writer) int {
 // 오늘까지의 단독 선점·재개 경로와 문자 그대로 같은 요청을 보내야 하기 때문이다 —
 // service.PickInput.ItemIDs 가 1개짜리로 차 있어도 pickBundle 이 pickExplicit 과
 // 같은 결과를 내긴 하지만(태스크 8), 요청 자체를 다르게 만들 이유가 없다.
-func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
+// pickArgs 는 `fd pick` 의 인자다(parsePickArgs).
+type pickArgs struct {
+	ids                     []string
+	session, project, leave string
+	leaving                 bool // --leave 를 줬다(빈 사유도 - 사유 판정은 서버 몫이다)
+}
+
+// parsePickArgs 는 `fd pick` 의 인자를 읽는다: 읽었으면 (값, "", 0), 아니면 (_, 사유 한 줄, 종료 코드)다. runPick 과 칠 명령의 왕복 시험이
+// 이 하나를 지난다(서버 · 렌더가 내는 `fd pick …` 명령이 사람이 붙여 넣었을 때 그 글자 그대로 읽히는가).
+func parsePickArgs(args []string) (pickArgs, string, int) {
 	fs := newFlagSet("pick")
 	session := fs.String("cc-session", "", "Claude Code 세션 id")
 	project := fs.String("project", "", "워크스페이스 멤버 프로젝트에 건다(비면 이 세션의 것). 명부 밖 이름은 서버가 거절한다")
@@ -348,7 +357,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 	leave := fs.String("leave", "", "내 선점을 놓는 사유(필수). 항목 id 를 함께 주면 그 하나만, 안 주면 쥔 전부를 놓는다")
 	itemIDs, rest := TakeLeadingPositionals(args)
 	if err := fs.Parse(rest); err != nil {
-		return 2
+		return pickArgs{}, "", 2
 	}
 	// ★ **뒤에 남은 위치 인자도 합친다** — 비었을 때만 대신 쓰지 않는다. flag.Parse 는
 	// 첫 비플래그 인자에서 멈추므로, `fd pick w1 --cc-session x w2` 처럼 id 사이에
@@ -364,21 +373,33 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 	tailIDs, leftover := TakeLeadingPositionals(fs.Args())
 	itemIDs = append(itemIDs, tailIDs...)
 	if len(leftover) > 0 {
-		fmt.Fprintf(out, "플래그처럼 보이는 인자를 항목 id 자리로 못 읽었다: %s\n"+
-			"플래그는 id 들 앞이나(맨 뒤 한 무더기로) 모아 써라 — id 사이에 있으면 그 뒤는 이 명령이 못 본다.\n",
-			clip(leftover[0], 80))
-		return 2
+		return pickArgs{}, fmt.Sprintf("플래그처럼 보이는 인자를 항목 id 자리로 못 읽었다: %s\n"+
+			"플래그는 id 들 앞이나(맨 뒤 한 무더기로) 모아 써라 — id 사이에 있으면 그 뒤는 이 명령이 못 본다.",
+			clip(leftover[0], 80)), 2
 	}
 	// ★ 길이만 보면 안 된다(리뷰 라운드 1 finding 1 — CRITICAL). `fd pick "   "` 는
 	// len(itemIDs)==1 이라 통과했었고, 그 공백이 그대로 URL 에 실려 서버가
 	// **추천 경로**로 떨어졌다 — 아무것도 안 집었는데 종료코드 0·"브랜치: …"·
 	// 워크트리 명령이 나오는, 이 태스크가 닫으려던 바로 그 모양이다. 길이를 재기
 	// 전에 반드시 다듬어 걸러낸다.
-	itemIDs = nonBlankPositionals(itemIDs)
+	return pickArgs{ids: nonBlankPositionals(itemIDs), session: *session, project: *project, leave: *leave,
+		leaving: flagsSet(fs)["leave"]}, "", 0
+}
+
+func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
+	pa, msg, code := parsePickArgs(args)
+	if code != 0 {
+		if msg != "" {
+			fmt.Fprintln(out, msg)
+		}
+		return code
+	}
+	itemIDs, session, project := pa.ids, &pa.session, &pa.project
 	// ★ 반납 갈래는 항목 id 검사보다 **앞**이다 — id 없이 부르는 것이 정상 용법이기 때문이다
 	// (쥔 전부를 놓는다). 뒤에 두면 `fd pick --leave "사유"` 가 "집을 항목을 줘라"로 거절된다.
-	if flagsSet(fs)["leave"] {
-		return a.leaveClaim(ctx, *session, itemIDs, *leave, out)
+	// 대상 프로젝트는 --project(비면 이 세션의 것)다 - 집기와 같은 좌표로 놓는다.
+	if pa.leaving {
+		return a.leaveClaim(ctx, *session, a.TargetProject(*project), itemIDs, pa.leave, out)
 	}
 	if len(itemIDs) == 0 {
 		fmt.Fprintln(out, "집을 항목 id 를 줘라: fd pick <item-id> [<item-id>…] — 여럿이면 첫째가 선두(브랜치)다")
@@ -405,7 +426,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "선점 응답 해석 실패: %v\n", err)
 		return 1
 	}
-	pr.ServerCaveat = a.pickServerCaveat(ctx, pr) // 섞인 판: 서버가 열린 자식 판정을 모르면 한 줄(pickcaveat.go)
+	pr.ServerCaveat = pickServerCaveat(pr, req.Project) // 섞인 판: 응답에 서버의 판정 표지가 없으면 경고 · 반납 명령(pickcaveat.go)
 	fmt.Fprintln(out, mcpsrv.RenderPick(pr, a.now()))
 	defer a.printTail(ctx, out)
 	// ★ **보낸 것과 돌아온 것을 대조한다.** 여기까지 오면 HTTP 는 200 이었지만
@@ -1886,7 +1907,7 @@ func parseFollowups(raw string) ([]followupReq, error) {
 //
 // 사유가 비었는지는 **서버가 판정한다.** 사본을 여기 두면 두 벌이 표류한다
 // (claim release 가 같은 규율을 적어 뒀다).
-func (a *App) leaveClaim(ctx context.Context, fromFlag string, itemIDs []string, reason string, out io.Writer) int {
+func (a *App) leaveClaim(ctx context.Context, fromFlag, project string, itemIDs []string, reason string, out io.Writer) int {
 	a.cli.Flush(ctx)
 	sess, err := a.sessionID(ctx, fromFlag)
 	if err != nil {
@@ -1899,7 +1920,7 @@ func (a *App) leaveClaim(ctx context.Context, fromFlag string, itemIDs []string,
 		item = itemIDs[0]
 	}
 	res, err := a.cli.Write(ctx, CmdClaimLeave, claimLeavePath(), claimLeaveReq{
-		Project: a.proj.ID, SessionID: sess, ItemID: item, Reason: reason,
+		Project: project, SessionID: sess, ItemID: item, Reason: reason,
 	})
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("반납하지 못했다", err, nil))

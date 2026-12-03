@@ -37,13 +37,14 @@ func newAddParentRig(t *testing.T) *addParentRig {
 			r.mu.Unlock()
 			m := r.mode.Load().(string)
 			switch {
-			case q.URL.Path == "/healthz" && (m == "oldhealth" || m == "oldpick"):
-				// 옛 서버: 같은 healthz 에 item_parent(oldpick 이면 pick_open_children) 칸만 없다.
+			case (q.URL.Path == "/healthz" && (m == "oldhealth" || m == "oldpick")) ||
+				(q.Method == http.MethodPost && strings.HasSuffix(q.URL.Path, "/claim") && m == "oldpick"):
+				// 옛 서버: 같은 healthz 에 item_parent(oldpick 이면 pick_open_children) 칸만 없다. oldpick 은 선점 응답의 같은 표지도 없다.
 				rec := httptest.NewRecorder()
 				next.ServeHTTP(rec, q)
 				var body map[string]any
 				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-					t.Errorf("healthz 해석: %v", err)
+					t.Errorf("%s 해석: %v", q.URL.Path, err)
 				}
 				delete(body, map[string]string{"oldhealth": "item_parent", "oldpick": "pick_open_children"}[m])
 				raw, _ := json.Marshal(body)

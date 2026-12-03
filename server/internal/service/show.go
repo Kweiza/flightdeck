@@ -133,13 +133,15 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	d := &derive{}
 
 	// ★ 한 스냅숏으로 먼저 읽는다(View 머리말). 없는 항목은 store.ErrNotFound 를 단 채로 그대로 올라가 표준 not-found 가 된다.
-	snap, serr := s.st.ItemSnapshot(ctx, in.Project, in.ItemID, showFamilyScope(in.SessionID))
+	snap, serr := s.st.ItemSnapshot(ctx, in.Project, in.ItemID, s.scoped(showFamilyScope(in.SessionID)))
 	switch {
 	case serr == nil:
 		store.MarkItemRevisionChanges(snap.Revisions, snap.Item)
 		v := board.ViewOf(snap.Item, snap.Claimed, snap.Rev, snap.Turn)
+		fam := snap.Family
+		fam.Err = s.scopeSafe(ctx, "show 가족", fam.Err) // 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만
 		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v,
-			Subproject: branchOfItem(snap.Item, snap.Branch), Family: familyOf(snap.Family, d)}
+			Subproject: branchOfItem(snap.Item, snap.Branch), Family: familyOf(fam, d)}
 		if snap.Branch.Err != nil {
 			d.fail(store.AxisSubproject, snap.Branch.Err)
 		}
@@ -148,6 +150,7 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	case errors.Is(serr, store.ErrNotFound):
 		return res, serr
 	}
+	serr = s.scopeSafe(ctx, "show 스냅숏", serr)
 	// 스냅숏을 못 읽었다 - 축마다 따로 읽는 길로 물러나 본문 · 이력은 내고, 쓰기용 표지는 안 낸다(못 읽은 축으로 고백한다).
 	s.log.WarnContext(ctx, "항목 스냅숏을 못 읽었다 — 축마다 따로 읽고 표지는 안 낸다",
 		"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", serr.Error())
@@ -190,45 +193,111 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	return res, nil
 }
 
-// showFamilyScope 는 show 의 가족 좌표(부모 · 자식의 프로젝트)에 거는 읽기 범위다: 요청 카드에 건 워크스페이스 관문(gateTarget - 같은
-// 함수)을 그 좌표의 프로젝트에 스냅숏 안에서 다시 건다. 관문이 거절(RefusedError)하면 범위 밖이고(좌표 · 제목 · 상태를 안 싣는다), 그 밖의
-// 오류는 판정을 못 한 것이라 가족 축의 실패가 된다. 관문을 돌아가는 길이 되지 않게 한다 - 명부에서 빠진 프로젝트의 카드는 직접 show
-// 로 못 읽는데, 그 카드가 이 카드의 부모 · 자식이면 가족 줄로 읽힌다.
-func showFamilyScope(sessionID string) store.FamilyScope {
-	return func(ctx context.Context, r store.ScopeReader, project string) (bool, error) {
-		return scopeVerdict(gateTarget(ctx, r, sessionID, project))
-	}
-}
-
-// readScope 는 다른 카드의 좌표 · 제목 · 상태를 응답에 싣기 **전에**(직렬화 전) 거는 열람 범위다: 워크스페이스 관문의 세션 있는 갈래
-// (gateSession - show 의 가족과 같은 관문)를 그 좌표의 프로젝트에 r(같은 스냅숏 · 같은 트랜잭션)에서 건다. showFamilyScope 와 달리
-// 세션이 없거나 원장이 그 세션을 모르면 **범위 밖**이다 - 쓰기 관문의 「세션 없음은 통과」를 열람 확인으로 쓰지 않는다. 그 밖의 오류는
-// 판정을 못 한 것이다(범위 안 · 밖 어느 쪽으로도 접지 않는다).
+// 열람 범위 - 다른 카드의 좌표 · 제목 · 상태를 응답에 싣기 **전에**(직렬화 전) 그 좌표의 프로젝트마다 거는 판정이다(store.FamilyScope).
 //
-// 쓰는 자리: 부모 pick 거절의 열린 자식(pick.go). 다음 꼬리 줄(마지막 자식의 닫을 차례 · 같은 일의 갈래)과 보드 선점 칸도 이것을 쓴다.
+// ★ 판정 본체는 쓰기 관문과 같은 targetReach(workspace.go) 하나다. 다만 쓰기 관문(gateSession)이 그 위에 얹는 두 가지 - 이름 다듬기와
+//   「원장에 없는 이름은 통과(하위 계층의 404 를 지킨다)」 - 를 열람에는 얹지 않는다. 원장은 프로젝트 id 를 받은 그대로 담으므로, 다듬은
+//   이름으로 재면 앞뒤 공백 붙은 다른 프로젝트(명부 밖)의 좌표가 명부 안 이름 · 없는 이름으로 판정돼 범위 안에 든다. 그래서 열람은 받은
+//   글자 그대로, 원장에 있고(exists) 지목할 수 있을 때(자기 자신 · 명부 안)만 안이다 - 빈 이름 · 다듬어 달라지는 이름은 밖이다.
+// ★ 한 판정기(scopeJudge)는 한 스냅숏 · 한 트랜잭션 안에서만 쓴다: 세션 · 명부를 처음 한 번 읽고 프로젝트마다의 답을 둔다(전역 쓰기
+//   잠금 안의 명시 선점 · 후보 묶음의 추천이 자식 프로젝트마다 세션 · 명부를 다시 읽지 않게). 판정 실패는 두지 않는다(부른 쪽이 끝난다).
+
+// readScope 는 요청 세션의 열람 범위다: 세션이 없거나 원장이 그 세션을 모르면 **범위 밖**이다 - 쓰기 관문의 「세션 없음은 통과」를 열람
+// 확인으로 쓰지 않는다. 그 밖의 오류는 판정을 못 한 것이다(범위 안 · 밖 어느 쪽으로도 접지 않는다).
+//
+// 쓰는 자리: 부모 pick 거절 · 추천의 열린 자식(pick.go), 마무리의 닫을 차례 꼬리(finish_parent_turn.go). 서비스 안에서는
+// Service.scoped 를 지나 쓴다(시험의 끼움 자리).
 func readScope(sessionID string) store.FamilyScope {
-	return func(ctx context.Context, r store.ScopeReader, project string) (bool, error) {
-		if strings.TrimSpace(sessionID) == "" {
-			return false, nil
-		}
-		sess, err := r.GetSession(ctx, sessionID)
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		return scopeVerdict(gateSession(ctx, r, sess, project))
-	}
+	return (&scopeJudge{sessionID: sessionID, judged: map[string]bool{}}).inScope
 }
 
-// scopeVerdict 는 워크스페이스 관문의 답을 열람 범위로 옮긴다: 거절(RefusedError)은 범위 밖, nil 은 범위 안, 그 밖의 오류는 판정 실패다.
-func scopeVerdict(err error) (bool, error) {
-	var refused *RefusedError
-	if errors.As(err, &refused) {
+// showFamilyScope 는 show 의 가족 좌표(부모 · 자식의 프로젝트)에 거는 읽기 범위다: 세션이 있으면 readScope 와 같은 판정이고, 세션이
+// 없거나 원장이 그 세션을 모르면 요청 카드에 건 워크스페이스 관문(gateTarget)이 그 요청을 통과시키는 것과 같이 범위 안이다(세션 없는
+// show - REST 셸). 관문을 돌아가는 길이 되지 않게 한다 - 명부에서 빠진 프로젝트의 카드는 직접 show 로 못 읽는데, 그 카드가 이 카드의
+// 부모 · 자식이면 가족 줄로 읽힌다.
+func showFamilyScope(sessionID string) store.FamilyScope {
+	return (&scopeJudge{sessionID: sessionID, sessionless: true, judged: map[string]bool{}}).inScope
+}
+
+// scopeJudge 는 열람 범위 판정기 하나다(위 머리말). sessionless 는 세션이 없거나 원장이 모를 때의 답이다.
+type scopeJudge struct {
+	sessionID   string
+	sessionless bool
+
+	loaded bool           // 세션을 읽었다(있든 없든)
+	sess   *model.Session // nil 이면 판정할 세션이 없다(sessionless 가 답이다)
+	roster *judge.Roster  // 세션 프로젝트의 명부(필요할 때 한 번)
+	judged map[string]bool
+}
+
+func (j *scopeJudge) inScope(ctx context.Context, r store.ScopeReader, project string) (bool, error) {
+	if in, ok := j.judged[project]; ok {
+		return in, nil
+	}
+	in, err := j.judge(ctx, r, project)
+	if err != nil {
+		return false, err
+	}
+	j.judged[project] = in
+	return in, nil
+}
+
+func (j *scopeJudge) judge(ctx context.Context, r store.ScopeReader, project string) (bool, error) {
+	if !j.loaded {
+		if strings.TrimSpace(j.sessionID) != "" {
+			sess, err := r.GetSession(ctx, j.sessionID)
+			switch {
+			case err == nil:
+				j.sess = &sess
+			case !errors.Is(err, store.ErrNotFound):
+				return false, err
+			}
+		}
+		j.loaded = true
+	}
+	if j.sess == nil {
+		return j.sessionless, nil
+	}
+	if project == "" || strings.TrimSpace(project) != project {
 		return false, nil
 	}
-	return err == nil, err
+	exists, refusal, err := targetReach(ctx, r, j.sess.Project, project, func() (judge.Roster, error) {
+		if j.roster == nil {
+			rs, err := rosterFrom(ctx, r, j.sess.Project)
+			if err != nil {
+				return judge.Roster{}, err
+			}
+			j.roster = &rs
+		}
+		return *j.roster, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return exists && refusal == nil, nil
+}
+
+// scoped 는 서비스 안의 열람 범위 sc 에 시험의 끼움 자리(scopeHook)를 건다. 운영은 sc 그대로다.
+func (s *Service) scoped(sc store.FamilyScope) store.FamilyScope {
+	if s.scopeHook != nil {
+		return s.scopeHook(sc)
+	}
+	return sc
+}
+
+// errScopeUnread 는 읽기 범위 판정의 실패(store.ScopeError)를 응답 · 원장에 싣는 겉말이다. 원문은 아직 열람을 확인하지 못한 프로젝트의
+// 이름(과 그 조회의 내부 문구)을 품으므로 서버 로그에만 남긴다(scopeSafe).
+var errScopeUnread = errors.New("읽기 범위를 확인하지 못했다")
+
+// scopeSafe 는 err 가 읽기 범위 판정의 실패를 품었으면 원문을 서버 로그에 남기고 겉말(errScopeUnread)을 낸다. 아니면 err 그대로다. 응답
+// (파생 실패 · 거절 사유)이나 원장(실패 계측)에 싣기 전에 지난다.
+func (s *Service) scopeSafe(ctx context.Context, what string, err error) error {
+	var se *store.ScopeError
+	if !errors.As(err, &se) {
+		return err
+	}
+	s.log.WarnContext(ctx, what+": 읽기 범위를 확인하지 못했다 - 응답에는 겉말만 싣는다", "error", err.Error())
+	return errScopeUnread
 }
 
 // familyOf 는 스냅숏의 가족 축을 show 의 칸으로 옮긴다: 읽었으면 그 값, 못 읽었으면 nil 과 family 축의 파생 실패.

@@ -223,6 +223,12 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			"item", clip(in.ItemID, 64), "reason", v.Reason)
 		return FinishResult{}, &RefusedError{What: "finish", Reason: v.Reason, Guidance: v.Guidance}
 	}
+	// ★ 이미 닫힌 항목은 여기서 끊는다 - 쓰기 · 이벤트 0(거절 계측도 안 남긴다). 트랜잭션 안의 종료 술어까지 가면 판단 · 후속을 다 지은 뒤
+	//   되감고, 그 사이 예약한 시도 이벤트(item.finish · 후속 …)와 실패 계측이 원장에 남는다 - 첫 종료가 정본이라는 약속(결정 5)은
+	//   「이벤트도 그대로」다. 이 읽기와 잠금 사이에 닫히는 경합은 트랜잭션 머리의 ★ 가 같은 결말로 맞춘다.
+	if err := s.refuseClosedFinish(ctx, in); err != nil {
+		return FinishResult{}, err
+	}
 	// 종속을 남긴 채 폐기하면 **한 번** 붙잡는다 — 판정과 사유는 finish_dropped_deps.go 에 있다.
 	// 후속 관문보다 먼저 본다: 이쪽은 **되돌릴 수 없는 손실**(기대던 항목들이 영구 미충족이 된다)이고
 	// 저쪽은 큐에 남는 항목이라, 둘 다 걸릴 때 먼저 보여야 할 사유는 이쪽이다.
@@ -345,14 +351,18 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 	}
 
 	now := s.now()
+	if s.afterGate != nil {
+		s.afterGate() // 시험의 끼움 자리 - 잠금 밖 관문(닫힌 항목 포함)을 지난 뒤 · 쓰기 Tx 앞
+	}
 
 	var out FinishResult
 	err = s.st.Tx(ctx, func(t *store.Tx) (err error) {
 		// ★ 쓰기 전의 거절(잠금 안 재인가 · 부모 쓰기의 쓰는 쪽 관문)로 서면 원장 변화가 종류 불문 0 이다 - 아래 예약 이벤트(item.finish ·
 		//   건너뛰기 …)도 버리고, 트랜잭션 뒤 item.finish.fail 도 안 남긴다(add 의 거절과 같은 결말). 부모 쓰기의 관문은 후속을 돌다
-		//   예약 뒤에야 날 수 있어 순서만으로는 못 맞춘다.
+		//   예약 뒤에야 날 수 있어 순서만으로는 못 맞춘다. 앞 관문(refuseClosedFinish)을 지난 뒤 잠금 전에 닫힌 항목의 다시 닫기(종료 술어의
+		//   ItemClosedError)도 같은 결말이다 - 앞 관문과 같은 「쓰기 · 이벤트 0」이다(finishLeavesNoTrace).
 		defer func() {
-			if finishWriterRefused(err) {
+			if finishLeavesNoTrace(err) {
 				t.DiscardReserved()
 			}
 		}()
@@ -741,8 +751,8 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		return nil
 	})
 	if err != nil {
-		if finishWriterRefused(err) {
-			return FinishResult{}, err // 쓰기 전의 거절 - 실패 이벤트도 안 남긴다(위 Tx 머리의 ★)
+		if finishLeavesNoTrace(err) {
+			return FinishResult{}, err // 쓰기 전의 거절 · 다시 닫기 - 실패 이벤트도 안 남긴다(위 Tx 머리의 ★)
 		}
 		s.logFail(ctx, "item.finish", in.Project, in.SessionID, err, finishAbout(in))
 		s.log.ErrorContext(ctx, "마무리 실패",

@@ -1073,20 +1073,39 @@ func affectedOne(res sql.Result, what NotFoundKind, project, id string) error {
 //
 // 읽기를 한 번 더 하는 비용은 0행일 때만 든다 — 정상 갈래는 이 함수에 안 온다.
 func (t *Tx) closedOrMissing(project, itemID string, want model.ItemState) error {
+	cur, err := currentItemState(t.ctx, t.tx, project, itemID)
+	if err != nil {
+		return err
+	}
+	return itemClosed(project, itemID, cur, want)
+}
+
+// ClosedItemRefusal 은 항목 project/itemID 가 이미 닫혔으면 want 로 다시 닫기의 거절(ItemClosedError)을, 열려 있으면 nil 을 낸다. 상태 칸
+// 하나만 읽는다(잠금 밖 - 마무리가 쓰기 트랜잭션 앞에서 끊는 관문이다. 닫힘의 정본은 CloseItem 의 직전 상태 술어다). 없는 항목은 NFItem 이다.
+func (s *Store) ClosedItemRefusal(ctx context.Context, project, itemID string, want model.ItemState) error {
+	cur, err := currentItemState(ctx, s.db, project, itemID)
+	if err != nil || !cur.Closed() {
+		return err
+	}
+	return itemClosed(project, itemID, cur, want)
+}
+
+// currentItemState 는 항목의 지금 상태 칸 하나다(없으면 NFItem).
+func currentItemState(ctx context.Context, q dbtx, project, itemID string) (model.ItemState, error) {
 	var cur string
-	switch err := t.tx.QueryRowContext(t.ctx,
-		`SELECT state FROM item WHERE project = ? AND id = ?`, project, itemID).Scan(&cur); {
+	switch err := q.QueryRowContext(ctx, `SELECT state FROM item WHERE project = ? AND id = ?`, project, itemID).Scan(&cur); {
 	case errors.Is(err, sql.ErrNoRows):
-		return notFound(NFItem, project, itemID)
+		return "", notFound(NFItem, project, itemID)
 	case err != nil:
-		return fmt.Errorf("항목 상태 재확인 실패(project=%q id=%q): %w",
-			clip(project, 64), clip(itemID, 64), err)
+		return "", fmt.Errorf("항목 상태 재확인 실패(project=%q id=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
-	// 좌표는 응답에 실린다(api.ClassifyError). notFound 와 같은 규율로 원천에서 자른다.
-	return &ItemClosedError{
-		Project: clip(project, 64), ItemID: clip(itemID, 200),
-		State: model.ItemState(cur), Want: want,
-	}
+	return model.ItemState(cur), nil
+}
+
+// itemClosed 는 닫힌(cur) 항목을 want 로 바꾸려 한 거절이다. 좌표는 응답에 실린다(api.ClassifyError) - notFound 와 같은 규율로 원천에서
+// 자른다.
+func itemClosed(project, itemID string, cur, want model.ItemState) error {
+	return &ItemClosedError{Project: clip(project, 64), ItemID: clip(itemID, 200), State: cur, Want: want}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

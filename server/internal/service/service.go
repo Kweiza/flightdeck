@@ -201,7 +201,7 @@ type Service struct {
 	outsideSummarizer func(ctx context.Context, project string, since time.Time) (store.OutsideSummary, error)
 
 	// afterGate 는 시험 전용 후크다: add · label 이 세션을 처음 본 뒤(probeWriter) 워크스페이스 관문을 지나고, 카드 고정
-	// (PinSubproject)이 잠금 밖 관문(꼴 · 인가 · 세션)을 지나고 쓰기 Tx 에 들기 전에 한 번 부른다. 그 창에서 세션이 지워지거나 정의 ·
+	// (PinSubproject) · finish 가 잠금 밖 관문(꼴 · 인가 · 세션 · 닫힌 항목)을 지나고 쓰기 Tx 에 들기 전에 한 번 부른다. 그 창에서 세션이 지워지거나 정의 ·
 	// 고정이 바뀌는 경합은 실물로 고를 수 없다(outsideSummarizer 와 같은 이유). nil 이면 아무것도 안 한다.
 	afterGate func()
 	// afterAddCommit 은 시험 전용 후크다: add 의 쓰기 Tx 가 커밋된 뒤 · 응답용 되읽기 앞(남이 그 틈에 부모를 바꾸는 경합을 재는 자리).
@@ -225,9 +225,10 @@ type Service struct {
 	// 실제 새 선점으로 가른 뒤 열린 자식을 다시 읽기 앞(pickGapInTx)에서 부른다. 그 두 틈에 다른 요청(부모를 단 add)이 끼는 경합은 실물로
 	// 고를 수 없다. nil 이면 아무것도 안 한다.
 	pickGap func(stage string)
-	// turnScope 는 시험 전용 후크다: 마무리 꼬리(parentTurnTail)의 읽기 범위를 readScope 대신 이것으로 건다(운영은 nil). 꼬리 읽기가
-	// 저장점 안에서 실패해도 판단 · 종료 · 닫을 차례 기록이 커밋되는지 재는 길이다.
-	turnScope store.FamilyScope
+	// scopeHook 은 시험 전용 후크다: 서비스가 거는 열람 범위(Service.scoped - pick 의 열린 자식 · 추천 · 마무리 꼬리 · show 가족)를 감싼다
+	// (운영은 nil). 범위 판정이 특정 프로젝트에서 실패하거나 밖으로 접히는 갈래(꼬리 읽기 실패 뒤의 커밋 · 실패 원문이 응답에 안 새는가)를
+	// 재는 길이다.
+	scopeHook func(store.FamilyScope) store.FamilyScope
 
 	// derives 는 **세션 카드 파생을 실제로 돌린 횟수**의 누산기다. DeriveStats 참조.
 	derives      atomic.Uint64

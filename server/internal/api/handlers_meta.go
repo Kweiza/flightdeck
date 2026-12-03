@@ -71,8 +71,8 @@ type HealthzBody struct {
 	// 없거나 못 읽었으면 보내지 않는다(human_act 와 같은 꼴 - 판의 능력이라 무인증 응답에 실어도 원장의 무엇도 알리지 않는다).
 	ItemParent bool `json:"item_parent"`
 	// PickOpenChildren 은 이 서버가 열린 자식이 있는 부모의 새 선점을 거절하는가다(409 open_children) - 능력 표지라 늘 참이다. 옛 서버는
-	// 그 판정 없이 선점을 승인한다. 그래서 집는 fd(CLI · MCP 백엔드)는 선점 뒤 이 칸을 읽고, 칸이 없거나 못 읽었으면 「자식이 열린 부모가
-	// 집혔을 수 있다」 한 줄을 붙인다(쓰기는 막지 않는다 - 배포 순서가 서버 먼저다).
+	// 그 판정 없이 선점을 승인한다. 집는 fd(CLI · MCP 백엔드)의 경고는 이 칸이 아니라 선점 응답 자신의 같은 이름 표지로 판정한다
+	// (service.PickResult.OpenChildrenJudged - 선점 뒤 따로 읽으면 그 사이 배포로 다른 서버를 잰다). 이 칸은 진단용으로 남긴다.
 	PickOpenChildren bool `json:"pick_open_children"`
 }
 

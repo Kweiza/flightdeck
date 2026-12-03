@@ -33,6 +33,26 @@ func TestOpenChildrenRejection(t *testing.T) {
 	}
 }
 
+// 명령에 끼울 값이 파서가 위치 인자 · 그 값으로 못 읽는 꼴이면(`-` 로 시작 · 앞뒤 공백 · 빈 값 · 제어 문자) 명령 줄을 내지 않는다 -
+// 인용과 별개다(`'-x'` 도 셸을 지나면 -x 라 파서가 깃발로 읽는다). 열린 자식 거절 · 닫을 차례 꼬리가 같은 함수(PickCommand)를 쓴다.
+func TestPickCommandRefusesValuesTheParserCannotReadBack(t *testing.T) {
+	for _, bad := range []model.ItemRef{
+		{Project: "p", Item: "-x"}, {Project: "p", Item: "--leave"}, {Project: "p", Item: " x"}, {Project: "p", Item: "x "},
+		{Project: "p", Item: ""}, {Project: "p", Item: "a\tb"}, {Project: "-p", Item: "x"}, {Project: " p", Item: "x"}, {Project: "", Item: "x"},
+	} {
+		if cmd, ok := PickCommand(bad); ok || cmd != "" {
+			t.Fatalf("%q 에 명령 %q", bad, cmd)
+		}
+		r, ok := OpenChildrenRejection(Candidate{Item: model.Item{ID: "P"}, OpenChildren: model.OpenChildren{Total: 1, Listed: []model.ItemRef{bad}}})
+		if !ok || len(r.Commands) != 0 || !strings.Contains(r.Detail, "명령 없는 범위 안 1건") {
+			t.Fatalf("%q 의 거절 = %+v", bad, r)
+		}
+	}
+	if cmd, ok := PickCommand(model.ItemRef{Project: "동 명", Item: "x-1"}, "--leave", "'r'"); !ok || cmd != "fd pick x-1 --project '동 명' --leave 'r'" {
+		t.Fatalf("허용 값 = %q %v", cmd, ok)
+	}
+}
+
 // 추천 축의 순서(④ 선행 → ④b 열린 자식)는 고정이고, 종료 · 선점 축이 먼저 끝내면 열린 자식 축에 안 닿는다. 열린 자식으로 탈락한 부모는
 // 묶음에 흡수되지 않는다(흡수는 사유가 전부 after-unmet-item 일 때만).
 func TestOpenChildrenAxisOrderAndNoAbsorb(t *testing.T) {

@@ -80,6 +80,9 @@ const (
 	CauseOther FailCause = "other"
 	// CauseOpenChildren 은 열린 자식이 있는 부모를 새로 집으려다 끊긴 것이다(OpenChildrenError). 고칠 자리는 자식을 먼저 닫는 것이다.
 	CauseOpenChildren FailCause = "open-children"
+	// CauseItemClosed 는 이미 닫힌 항목을 다시 닫거나 되돌리려다 끊긴 것이다(store.ItemClosedError). 고칠 자리는 없다 - 첫 종료가 정본이다.
+	// finish 의 다시 닫기는 자국 0 이라(finishLeavesNoTrace) 이 갈래로 안 남는다. 다른 닫는 길이 「분류 안 됨」으로 접지 않게 둔다.
+	CauseItemClosed FailCause = "item-closed"
 )
 
 // followupWriteError 는 **후속 등록 단계에서** 난 실패다. 나르는 것은 오류가 아니라 단계다.
@@ -122,11 +125,14 @@ func failCause(err error) FailCause {
 	var held *store.ClaimHeldError
 	var missing *store.NotFoundError
 	var children *OpenChildrenError
+	var closed *store.ItemClosedError
 	switch {
 	case err == nil:
 		return ""
 	case errors.As(err, &children):
 		return CauseOpenChildren
+	case errors.As(err, &closed):
+		return CauseItemClosed
 	case errors.As(err, &write):
 		return CauseFollowupWrite
 	case errors.As(err, &held):
@@ -149,8 +155,13 @@ func (s *Service) logFail(ctx context.Context, kind, project, sessionID string, 
 	if err == nil {
 		return
 	}
+	msg := err.Error()
+	var scope *store.ScopeError
+	if errors.As(err, &scope) {
+		msg = errScopeUnread.Error() // 원문(열람을 확인 못 한 프로젝트 이름)은 원장에 안 싣는다 - 응답 계층의 내부 오류 로그에만 간다
+	}
 	s.st.LogEvent(ctx, kind+".fail", project, sessionID, aboutPayload(map[string]any{
-		"error": clip(err.Error(), 400),
+		"error": clip(msg, 400),
 		"cause": string(failCause(err)),
 	}, about))
 }

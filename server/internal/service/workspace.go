@@ -420,7 +420,8 @@ func workspaceTargetRefusal(self, target string, r judge.Roster) error {
 // 읽는 것 자체가 경계를 넘는 일이다. 그리고 읽기만 열어 두면 「board 는 되는데 pick 은
 // 안 된다」가 되어, 규칙이 도구마다 다른 것으로 읽힌다.
 //
-// ★ 판정 본체는 gateTarget 하나다 - show 의 가족 좌표(부모 · 자식의 프로젝트)도 같은 함수를 스냅숏 안에서 지난다(showFamilyScope).
+// ★ 판정 본체는 targetReach 하나다 - 열람 범위(show 의 가족 좌표 · pick 의 열린 자식 · 마무리 꼬리 - show.go 의 scopeJudge)도 같은 함수를
+// 스냅숏 안에서 지나되, 이 쓰기 관문의 다듬기 · 404 보존 예외는 얹지 않는다.
 func (s *Service) GateTargetProject(ctx context.Context, sessionID, target string) error {
 	return gateTarget(ctx, s.st, sessionID, target)
 }
@@ -444,36 +445,55 @@ func gateTarget(ctx context.Context, r store.ScopeReader, sessionID, target stri
 	return gateSession(ctx, r, sess, target)
 }
 
-// gateSession 은 워크스페이스 관문의 **세션 있는 갈래**다: 세션 sess 가 프로젝트 target 을 지목할 수 있는가(재료는 r). 열람 판정
-// (readScope)은 이 갈래만 쓴다 - gateTarget 의 「세션 없음 · 모르는 세션은 통과」는 쓰기 관문의 전환 규칙이지 열람 확인이 아니다.
+// gateSession 은 워크스페이스 관문의 **세션 있는 갈래**다: 세션 sess 가 프로젝트 target(다듬어서)을 지목할 수 있는가(재료는 r).
+// 핵심 판정은 targetReach 하나이고, 이 쓰기 관문은 그 위에 「다듬기 · 원장에 없는 이름은 통과(하위의 404)」를 얹는다. 열람 범위
+// (readScope)는 그 둘을 얹지 않는다 - 쓰기의 404 보존 예외를 열람 허가로 쓰지 않는다(show.go 의 scopeJudge).
 func gateSession(ctx context.Context, r store.ScopeReader, sess model.Session, target string) error {
 	target = strings.TrimSpace(target)
-	if target == "" || sess.Project == target {
+	if target == "" {
 		return nil
 	}
-	// ★★ **원장에 없는 이름은 여기서 안 막는다 — 하위 계층의 404 가 나가게 둔다.**
-	//
-	// 막았더니 회귀가 났다(시험 TestNotFoundCarriesWhatWasMissing): 없는 프로젝트를
-	// 물으면 지금까지 404 「그런 프로젝트가 없다」였는데 이 관문이 400 「워크스페이스가
-	// 아니다」로 덮었다. 두 문장은 사람이 할 일이 다르다 — 앞은 이름을 고치는 것이고
-	// 뒤는 명부를 고치는 것이다.
-	//
-	// 그리고 이 관문이 실제로 지키는 것은 **존재하는 남의 프로젝트에 쓰는 것**이다.
-	// 없는 이름은 이미 하위가 막는다: 항목·선점·자원은 전부 project 를 FK 로 가리키고,
-	// 자동 등록을 하는 문은 세션 열기 하나뿐이다(그 문은 이 인자를 안 받는다).
-	// 즉 「오타가 조용히 새 프로젝트를 만든다」는 이 인자에 대해서는 성립하지 않는다 —
-	// fd move 가 대상 프로젝트의 **존재**를 검증하는 것과 같은 자리, 같은 이유다.
-	if _, gerr := r.GetProject(ctx, target); gerr != nil {
-		if errors.Is(gerr, store.ErrNotFound) {
-			return nil
-		}
-		return gerr
-	}
-	roster, err := rosterFrom(ctx, r, sess.Project)
-	if err != nil {
+	exists, refusal, err := targetReach(ctx, r, sess.Project, target, func() (judge.Roster, error) {
+		return rosterFrom(ctx, r, sess.Project)
+	})
+	if err != nil || !exists {
+		// ★★ **원장에 없는 이름은 여기서 안 막는다 — 하위 계층의 404 가 나가게 둔다.**
+		//
+		// 막았더니 회귀가 났다(시험 TestNotFoundCarriesWhatWasMissing): 없는 프로젝트를
+		// 물으면 지금까지 404 「그런 프로젝트가 없다」였는데 이 관문이 400 「워크스페이스가
+		// 아니다」로 덮었다. 두 문장은 사람이 할 일이 다르다 — 앞은 이름을 고치는 것이고
+		// 뒤는 명부를 고치는 것이다.
+		//
+		// 그리고 이 관문이 실제로 지키는 것은 **존재하는 남의 프로젝트에 쓰는 것**이다.
+		// 없는 이름은 이미 하위가 막는다: 항목·선점·자원은 전부 project 를 FK 로 가리키고,
+		// 자동 등록을 하는 문은 세션 열기 하나뿐이다(그 문은 이 인자를 안 받는다).
+		// 즉 「오타가 조용히 새 프로젝트를 만든다」는 이 인자에 대해서는 성립하지 않는다 —
+		// fd move 가 대상 프로젝트의 **존재**를 검증하는 것과 같은 자리, 같은 이유다.
 		return err
 	}
-	return workspaceTargetRefusal(sess.Project, target, roster)
+	return refusal
+}
+
+// targetReach 는 워크스페이스 관문의 핵심이다: 프로젝트 self(세션의 프로젝트)의 명부 아래에서 프로젝트 target(**받은 글자 그대로** -
+// 다듬기는 부르는 쪽의 몫이다)이 원장에 있는가(exists)와 지목할 수 있는가(refusal - nil 이면 self 자신이거나 명부 안)다. 쓰기 관문
+// (gateSession)과 열람 범위(scopeJudge)가 이 하나를 지난다. self 는 세션 행의 외래 키라 원장에 있다. 명부는 roster 로 필요할 때만 읽는다
+// (열람 범위는 한 스냅숏에서 한 번 읽어 둔 것을 준다). 조회 오류는 판정 실패다(있음 · 없음 어느 쪽으로도 접지 않는다).
+func targetReach(ctx context.Context, r store.ScopeReader, self, target string, roster func() (judge.Roster, error)) (
+	exists bool, refusal error, err error) {
+	if target == self {
+		return true, nil, nil
+	}
+	if _, gerr := r.GetProject(ctx, target); gerr != nil {
+		if errors.Is(gerr, store.ErrNotFound) {
+			return false, nil, nil
+		}
+		return false, nil, gerr
+	}
+	rs, err := roster()
+	if err != nil {
+		return true, nil, err
+	}
+	return true, workspaceTargetRefusal(self, target, rs), nil
 }
 
 // WorkspaceQueue 는 형제 프로젝트 하나의 큐 미리보기다.

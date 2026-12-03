@@ -184,3 +184,27 @@ func finishWriterRefused(err error) bool {
 	return errors.Is(err, auth.ErrActorGone) || errors.As(err, &forbidden) || errors.As(err, &gate) ||
 		(errors.As(err, &nf) && nf.Kind == store.NFSession)
 }
+
+// finishLeavesNoTrace 는 마무리 트랜잭션의 실패 err 가 원장에 아무 자국도 안 남길 거절인가다: 쓰기 전의 거절(finishWriterRefused)과 이미
+// 닫힌 항목의 다시 닫기(store.ItemClosedError.Reclose - 앞 관문 뒤 · 잠금 전에 닫힌 경합)다. 예약 이벤트를 버리고 실패 계측도 안 남긴다.
+func finishLeavesNoTrace(err error) bool {
+	var closed *store.ItemClosedError
+	return finishWriterRefused(err) || (errors.As(err, &closed) && closed.Reclose())
+}
+
+// refuseClosedFinish 는 이미 닫힌 항목 in.ItemID 의 마무리를 트랜잭션 앞에서 끊는다(409 item_closed - 쓰기 · 이벤트 0). 상태 칸 하나만
+// 읽는다(store.ClosedItemRefusal). 이 관문은 판단 · 후속을 짓기 전에 끊는 앞당김이고 정본은 트랜잭션 안 종료 술어다 - 그래서 없는 항목과
+// 조회 실패는 여기서 막지 않고 트랜잭션에 맡긴다(없음은 종료가 NFItem 을, 못 읽음은 같은 표를 잠금 안에서 다시 읽는 쪽이 낸다). 조회
+// 실패를 「열림」으로 접어도 닫힌 항목을 다시 닫지 못한다 - 술어가 막고, 그 갈래도 자국 0 이다(finishLeavesNoTrace).
+func (s *Service) refuseClosedFinish(ctx context.Context, in FinishInput) error {
+	err := s.st.ClosedItemRefusal(ctx, in.Project, in.ItemID, in.Outcome)
+	var closed *store.ItemClosedError
+	switch {
+	case errors.As(err, &closed):
+		return err
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		s.log.WarnContext(ctx, "마무리 앞 관문: 항목 상태를 못 읽었다 - 트랜잭션 안 종료 술어에 맡긴다",
+			"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", err.Error())
+	}
+	return nil
+}

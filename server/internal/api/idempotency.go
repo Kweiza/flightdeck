@@ -321,7 +321,8 @@ var notReadyCodes = map[string]bool{
 	service.CodeAssigneeDisabled:  true,
 	service.CodeNotCoordinator:    true,
 	// 열린 자식이 있는 부모의 새 선점 거절(단독 · 묶음 선두의 409)도 같다: 아무것도 안 쓴 거절이고 자식이 다 닫히면 같은 요청이 선다.
-	// 이미 일부를 집은 묶음의 200(본문에 거절 구성원)은 이 코드가 아니라 2xx 라 남긴다 - 같은 키는 첫 부분 성공을 재생한다.
+	// 이미 일부를 집은 묶음의 200(본문에 거절 구성원)은 이 코드가 아니라 2xx 라 남긴다 - 같은 키는 첫 부분 성공을 재생한다(재기동 너머로는
+	// 서비스가 같은 바이트를 영속 공통 표에 남긴다 - service.sealPartialClaim).
 	service.CodeOpenChildren: true,
 }
 

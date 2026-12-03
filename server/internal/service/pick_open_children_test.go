@@ -352,17 +352,28 @@ func TestFinishDoesNotRecloseAClosedItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := closedRow("C")
+	events := func() int { return countRows(t, st, `SELECT count(*) FROM event`) }
 	for _, o := range []struct {
 		state  model.ItemState
 		reason string
 	}{{model.ItemDone, ""}, {model.ItemDropped, "다시 접는다"}} {
+		before := events()
+		reached := false
+		s.afterGate = func() { reached = true } // 쓰기 Tx 바로 앞 - 앞 관문이 끊으면 안 닿는다
 		err := finish("C", o.state, o.reason)
+		s.afterGate = nil
+		if reached {
+			t.Fatalf("닫힌 C 의 %s finish 가 쓰기 Tx 앞까지 갔다 - 판단 · 후속을 짓기 전 앞 관문이 끊어야 한다", o.state)
+		}
 		var closed *store.ItemClosedError
 		if !errors.As(err, &closed) || !closed.Reclose() || closed.State != model.ItemDone {
 			t.Fatalf("닫힌 C 의 %s finish = %T %v", o.state, err, err)
 		}
 		if got := closedRow("C"); got != first {
 			t.Fatalf("다시 닫기가 첫 종료를 바꿨다\n  %s\n→ %s", first, got)
+		}
+		if got := events(); got != before {
+			t.Fatalf("닫힌 C 의 %s finish 가 이벤트를 남겼다: %d → %d (쓰기 · 이벤트 0 이어야 한다)", o.state, before, got)
 		}
 	}
 
@@ -380,6 +391,7 @@ func TestFinishDoesNotRecloseAClosedItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	dropped := closedRow("W")
+	before := events()
 	err := finish("W", model.ItemDone, "")
 	var closed *store.ItemClosedError
 	if !errors.As(err, &closed) || closed.State != model.ItemDropped || closed.Want != model.ItemDone {
@@ -387,5 +399,45 @@ func TestFinishDoesNotRecloseAClosedItem(t *testing.T) {
 	}
 	if got := closedRow("W"); got != dropped || !strings.Contains(got, "dropped · 사람이 접었다") {
 		t.Fatalf("폐기 뒤 finish 가 종료를 바꿨다\n  %s\n→ %s", dropped, got)
+	}
+	if got := events(); got != before {
+		t.Fatalf("폐기 뒤 finish 가 이벤트를 남겼다: %d → %d", before, got)
+	}
+}
+
+// 다시 닫기의 경합 갈래: 앞 관문(닫힌 항목)을 지난 뒤 · 쓰기 잠금 전에 항목이 닫히면, 트랜잭션 안의 종료 술어가 다시 닫기(ItemClosedError)를
+// 내고 그 사이 예약한 시도 이벤트(item.finish …)를 버리며 item.finish.fail 도 안 남긴다 - 끼운 닫기 뒤 이벤트 수 그대로다.
+func TestFinishRecloseRaceLeavesNoTrace(t *testing.T) {
+	s, st, me, _ := ocFixture(t)
+	if _, err := s.Pick(ctx(), PickInput{Project: "p", SessionID: me, ItemID: "C"}); err != nil {
+		t.Fatal(err)
+	}
+	after := -1
+	s.afterGate = func() {
+		s.afterGate = nil
+		if err := st.Tx(ctx(), func(x *store.Tx) error {
+			if err := x.ForceReleaseClaim("p", "C", "사람이 접었다"); err != nil {
+				return err
+			}
+			return x.SetItemState("p", "C", model.ItemDropped, "사람이 접었다")
+		}); err != nil {
+			t.Error(err)
+		}
+		after = countRows(t, st, `SELECT count(*) FROM event`)
+	}
+	_, err := s.Finish(ctx(), FinishInput{Project: "p", SessionID: me, ItemID: "C", Outcome: model.ItemDone,
+		Title: "끝", Body: "한 일과 안 한 일"})
+	var closed *store.ItemClosedError
+	if after < 0 || !errors.As(err, &closed) || !closed.Reclose() || closed.State != model.ItemDropped {
+		t.Fatalf("경합 = %T %v (끼움 %d)", err, err, after)
+	}
+	if got := countRows(t, st, `SELECT count(*) FROM event`); got != after {
+		t.Fatalf("경합 갈래가 이벤트를 남겼다: %d → %d", after, got)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM event WHERE kind IN ('item.finish', 'item.finish.fail')`); n != 0 {
+		t.Fatalf("item.finish · item.finish.fail %d 건", n)
+	}
+	if failCause(err) != CauseItemClosed {
+		t.Fatalf("원인 갈래 = %q", failCause(err))
 	}
 }

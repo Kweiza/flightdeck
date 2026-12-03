@@ -21,12 +21,14 @@ import (
 // 항목을 닫는(done · dropped) UPDATE 는 CloseItem(SetItemState 의 종료 갈래가 부른다) **하나**이고, 그 문장에 직전 상태 술어(open|claimed)가 있다. 닫힘
 // 전이를 판정하는 쪽(finish · 웹 폐기 · 다음 커밋의 마지막 자식 판정)이 그 하나를 믿는다 - 술어 없는 다른 종료 쓰기가 생기면 이미 닫힌
 // 항목의 첫 종료 사유 · 시각이 덮이고 전이가 두 번 선다. 개수는 소스에서 찾는다(손으로 쓴 표 없음): 살아 있는 .go 의 문자열 리터럴과
-// .sql 문장을 하나씩 보고, SET 이 closed_at 을 NULL 아닌 값으로 쓰거나 state 를 'done' · 'dropped' 로 쓰는 것을 센다.
+// .sql 문장을 하나씩 보고, SET 이 closed_at 을 NULL 아닌 값으로 쓰거나 state 를 'done' · 'dropped' 로 쓰는 것을 센다. state 를 자리표시
+// (`?` · `$n` · `:이름` · `@이름`)로 쓰는 문장도 값이 실행 때 정해져 닫는 쓰기일 수 있으니 같이 지켜본다 - 그런 문장도 술어를 실어야 한다.
 
 var (
 	itemUpdateStmtRe = regexp.MustCompile(`(?is)UPDATE\s+item\s+SET\s+(.*?)\s+WHERE\s+(.*)`)
 	closedAtSetRe    = regexp.MustCompile(`(?i)\bclosed_at\s*=\s*(\S+)`)
 	stateClosedSetRe = regexp.MustCompile(`(?i)\bstate\s*=\s*'(done|dropped)'`)
+	stateParamSetRe  = regexp.MustCompile(`(?i)\bstate\s*=\s*(\?|\$\d+|[:@][A-Za-z_]\w*)`)
 	closePredicateRe = regexp.MustCompile(`(?i)\bstate\s+IN\s*\(\s*'open'\s*,\s*'claimed'\s*\)`)
 )
 
@@ -57,7 +59,7 @@ func executableStatements(t *testing.T, path, rel string, src []byte) []string {
 
 func TestItemCloseHasSingleGuardedWriter(t *testing.T) {
 	root := itemBodyGuardRoot(t)
-	var closers, unguarded []string
+	var closers, watched, unguarded []string
 	scanned := 0
 	werr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -87,10 +89,13 @@ func TestItemCloseHasSingleGuardedWriter(t *testing.T) {
 				if c := closedAtSetRe.FindStringSubmatch(set); c != nil && !strings.EqualFold(strings.TrimRight(c[1], ","), "NULL") {
 					closing = true
 				}
-				if !closing {
+				if closing {
+					closers = append(closers, rels)
+				}
+				if !closing && !stateParamSetRe.MatchString(set) {
 					continue
 				}
-				closers = append(closers, rels)
+				watched = append(watched, rels)
 				if !closePredicateRe.MatchString(where) {
 					unguarded = append(unguarded, rels+": "+strings.Join(strings.Fields(stmt), " "))
 				}
@@ -106,6 +111,11 @@ func TestItemCloseHasSingleGuardedWriter(t *testing.T) {
 	}
 	if len(closers) != 1 || closers[0] != "server/internal/store/item.go" || len(unguarded) != 0 {
 		t.Fatalf("항목을 닫는 UPDATE = %q (기대: store/item.go 의 CloseItem 하나), 직전 상태 술어 없음 = %q", closers, unguarded)
+	}
+	// 지켜본 문장(닫는 쓰기 + state 자리표시 쓰기)은 store/item.go 의 둘이다: CloseItem 과 SetItemState 의 여는 갈래(open · claimed).
+	// 셋째가 생기면 그 문장이 술어를 실었는지와 함께 여기서 드러난다 - 술어 없는 자리표시 쓰기는 위 unguarded 로 이미 빨갛다.
+	if fmt.Sprint(watched) != fmt.Sprint([]string{"server/internal/store/item.go", "server/internal/store/item.go"}) {
+		t.Fatalf("state 를 닫힘 · 자리표시로 쓰는 UPDATE = %q (기대: store/item.go 의 둘)", watched)
 	}
 }
 

@@ -23,6 +23,9 @@ func TestParentTurnCommands(t *testing.T) {
 		"못 읽음":       {Parent: base.Parent, Unread: true, Holder: model.ParentHolderNone},
 		"제어 문자":      {Parent: model.ItemRef{Project: "p", Item: "a\nb"}, Holder: model.ParentHolderNone},
 		"제어 문자 프로젝트": {Parent: model.ItemRef{Project: "p\x1b", Item: "P"}, Holder: model.ParentHolderNone},
+		"- 로 시작":     {Parent: model.ItemRef{Project: "p", Item: "-P"}, Holder: model.ParentHolderNone},
+		"- 프로젝트":     {Parent: model.ItemRef{Project: "-p", Item: "P"}, Holder: model.ParentHolderNone},
+		"앞 공백":       {Parent: model.ItemRef{Project: "p", Item: " P"}, Holder: model.ParentHolderNone},
 	} {
 		if got := ParentTurnCommands(pt); len(got) != 0 {
 			t.Fatalf("%s: 명령 %q, 원하는 것 0", name, got)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -66,6 +67,95 @@ func TestClaimRefusesAParentWithOpenChildren(t *testing.T) {
 
 	if v, ok := decodeBody(t, e.do(http.MethodGet, "/healthz", nil))["pick_open_children"].(bool); !ok || !v {
 		t.Fatal("healthz 에 pick_open_children 표지가 없다")
+	}
+}
+
+// 거절 구성원이 있는 묶음 선점의 200 은 영속 멱등 기록으로 남아 **서버 재기동**(새 Service · 새 메모리 표 · 같은 원장) 너머로도 같은 키가
+// 첫 바이트를 재생한다 - 그 사이 부모의 자식이 닫혀도 부모를 새로 집지 않는다. 전부 성공한 묶음 · 단독 선점은 지금처럼 영속 기록이 없다.
+// 선점 응답은 서버의 판정 표지(pick_open_children)를 싣는다(집는 fd 의 섞인 판 경고가 이것을 읽는다).
+func TestPartialBundleClaimReplaysAcrossRestart(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-oc-restart")
+	for _, b := range []map[string]any{
+		{"id": "P"}, {"id": "C", "parent": map[string]any{"item": "P"}}, {"id": "X"}, {"id": "Y"}, {"id": "Z"},
+	} {
+		b["project"], b["session_id"], b["title"], b["body"] = testProject, sess, "t", "b"
+		if w := e.write(http.MethodPost, "/api/v1/items", b); w.Code != http.StatusCreated {
+			t.Fatalf("등록 %v: %d %s", b["id"], w.Code, w.Body.String())
+		}
+	}
+	idem := func() int { return countRowsAPI(t, e, `SELECT count(*) FROM idempotency`) }
+	state := func(id string) string {
+		var st string
+		if err := e.st.DB().QueryRow(`SELECT state FROM item WHERE project = $1 AND id = $2`, testProject, id).Scan(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	// 대조: 전부 성공한 묶음 · 단독은 영속 기록 0.
+	before := idem()
+	if w := e.write(http.MethodPost, "/api/v1/items/Y/claim",
+		map[string]any{"project": testProject, "session_id": sess, "item_ids": []string{"Y", "Z"}}, withKey("K-YZ")); w.Code != http.StatusOK ||
+		decodeBody(t, w)["pick_open_children"] != true {
+		t.Fatalf("전부 성공 묶음 = %d %s", w.Code, w.Body.String())
+	}
+	if idem() != before {
+		t.Fatal("전부 성공한 묶음이 영속 멱등 기록을 남겼다")
+	}
+
+	bundle := map[string]any{"project": testProject, "session_id": sess, "item_ids": []string{"X", "P"}}
+	first := e.write(http.MethodPost, "/api/v1/items/X/claim", bundle, withKey("K-XP-R"))
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"reason_code":"open-children"`) ||
+		!strings.Contains(first.Body.String(), `"pick_open_children":true`) {
+		t.Fatalf("묶음 [X, P] = %d %s", first.Code, first.Body.String())
+	}
+	if idem() != before+1 {
+		t.Fatalf("부분 성공 200 의 영속 기록 = %d, 원하는 것 %d", idem(), before+1)
+	}
+
+	e.svc = service.New(e.st, slog.New(slog.NewJSONHandler(e.logs, nil)))
+	e.restart()
+	if err := e.st.SetItemState(t.Context(), testProject, "C", model.ItemDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	again := e.write(http.MethodPost, "/api/v1/items/X/claim", bundle, withKey("K-XP-R"))
+	if again.Code != http.StatusOK || again.Body.String() != first.Body.String() {
+		t.Fatalf("재기동 뒤 같은 키 = %d, 첫 바이트와 다르다:\n%s\n---\n%s", again.Code, again.Body.String(), first.Body.String())
+	}
+	if st := state("P"); st != string(model.ItemOpen) {
+		t.Fatalf("재기동 뒤 같은 키가 P 를 집었다(%s)", st)
+	}
+}
+
+// 마지막 자식의 마무리를 같은 키로 다시 보내면 첫 응답(닫을 차례 꼬리 포함)의 재생이고 이벤트 0 이다. 다른 키로 다시 보내면 409
+// item_closed 이고 역시 이벤트 0 이다(쓰기 Tx 앞 관문 - 시도 · 실패 이벤트도 안 남긴다).
+func TestFinishAgainReplaysTheTailOrRefusesWithoutEvents(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-oc-again")
+	for _, b := range []map[string]any{{"id": "P"}, {"id": "C", "parent": map[string]any{"item": "P"}}} {
+		b["project"], b["session_id"], b["title"], b["body"] = testProject, sess, "t", "b"
+		if w := e.write(http.MethodPost, "/api/v1/items", b); w.Code != http.StatusCreated {
+			t.Fatalf("등록 %v: %d %s", b["id"], w.Code, w.Body.String())
+		}
+	}
+	if w := e.write(http.MethodPost, "/api/v1/items/C/claim", map[string]any{"project": testProject, "session_id": sess}); w.Code != http.StatusOK {
+		t.Fatalf("선점: %d %s", w.Code, w.Body.String())
+	}
+	body := map[string]any{"project": testProject, "session_id": sess, "outcome": "done", "title": "끝", "body": "판단 본문"}
+	first := e.do(http.MethodPost, "/api/v1/items/C/finish", body, withKey("fin-C"))
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"parent_turn"`) {
+		t.Fatalf("마지막 자식 마무리 = %d %s", first.Code, first.Body.String())
+	}
+	events := func() int { return countRowsAPI(t, e, `SELECT count(*) FROM event`) }
+	before := events()
+	again := e.do(http.MethodPost, "/api/v1/items/C/finish", body, withKey("fin-C"))
+	if again.Code != http.StatusOK || again.Body.String() != first.Body.String() || events() != before {
+		t.Fatalf("같은 키 = %d (이벤트 %d → %d):\n%s", again.Code, before, events(), again.Body.String())
+	}
+	other := e.do(http.MethodPost, "/api/v1/items/C/finish", body, withKey("fin-C-2"))
+	if other.Code != http.StatusConflict || errorOf(t, other)["code"] != "item_closed" || events() != before {
+		t.Fatalf("다른 키 = %d (이벤트 %d → %d) %s", other.Code, before, events(), other.Body.String())
 	}
 }
 

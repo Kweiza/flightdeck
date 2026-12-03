@@ -12,10 +12,7 @@ import (
 // 요청 세션의 읽기 범위(readScope - 세션 없음은 범위 밖)로 거른다. 그 읽기는 표시용이라 저장점에 가둔다: 흡수할 수 있는 실패면 전이 ·
 // 판단은 그대로 두고 꼬리를 「못 읽었다」(Unread)로 낸다. 저장층 실패(store.Unabsorbable)는 마무리 전체와 함께 올린다.
 func (s *Service) parentTurnTail(ctx context.Context, t *store.Tx, turn store.CloseTurn, sessionID string) (*model.ParentTurn, error) {
-	scope := readScope(sessionID)
-	if s.turnScope != nil {
-		scope = s.turnScope // 시험의 끼움 자리 - 꼬리 읽기 실패
-	}
+	scope := s.scoped(readScope(sessionID))
 	pt, err := store.SavepointValue(t, func(sp *store.Tx) (model.ParentTurn, error) {
 		return sp.ParentTurnOf(turn, scope, sessionID)
 	})

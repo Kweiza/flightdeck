@@ -266,7 +266,7 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 		if uerr := json.Unmarshal(raw, &r); uerr != nil {
 			return r, fmt.Errorf("묶음 선점 응답 해석 실패: %w", uerr)
 		}
-		r.ServerCaveat = b.app.pickServerCaveat(ctx, r) // 섞인 판(pickcaveat.go)
+		r.ServerCaveat = pickServerCaveat(r, b.app.TargetProject(in.Project)) // 섞인 판(pickcaveat.go)
 		return r, nil
 	}
 	// 인자 없는 pick 은 **추천**이라 읽기다(GET /items/next 는 선점하지 않는다).
@@ -296,7 +296,7 @@ func (b *mcpBackend) Pick(ctx context.Context, in service.PickInput) (service.Pi
 	if uerr := json.Unmarshal(raw, &r); uerr != nil {
 		return r, fmt.Errorf("선점 응답 해석 실패: %w", uerr)
 	}
-	r.ServerCaveat = b.app.pickServerCaveat(ctx, r) // 섞인 판(pickcaveat.go)
+	r.ServerCaveat = pickServerCaveat(r, b.app.TargetProject(in.Project)) // 섞인 판(pickcaveat.go)
 	return r, nil
 }
 

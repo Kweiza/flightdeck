@@ -272,6 +272,10 @@ func (s *server) handleClaimItem(w http.ResponseWriter, r *http.Request) {
 	if len(req.ItemIDs) > 0 {
 		in = service.PickInput{Project: req.Project, SessionID: req.SessionID, ItemIDs: req.ItemIDs}
 	}
+	// 거절 구성원이 있는 묶음의 200 은 서비스가 이 키 · 지문으로 영속 공통 표에 남긴다(service.sealPartialClaim) - 미들웨어는 이 라우트를
+	// 메모리 표에만 남기므로(JudgePersistIdempotency), 재기동 뒤 같은 키는 그 기록을 영속 조회로 찾아 재생한다.
+	key, fp := idemTxCallOf(r.Context())
+	in.Idem = service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max}
 	res, err := s.svc.Pick(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)

@@ -115,8 +115,8 @@ func TestFinishParentTurnOutOfScopeCarriesNoHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	addChild(t, s, "p", "C1", "P")
-	s.turnScope = func(context.Context, store.ScopeReader, string) (bool, error) { return false, nil }
-	defer func() { s.turnScope = nil }()
+	s.scopeHook = replaceScope(func(context.Context, store.ScopeReader, string) (bool, error) { return false, nil })
+	defer func() { s.scopeHook = nil }()
 	res := pickFinish(t, s, me, "C1")
 	pt := res.ParentTurn
 	if pt == nil || !pt.OutOfScope || pt.Holder != "" || pt.HolderSession != "" || len(pt.Commands) != 0 {
@@ -137,10 +137,10 @@ func TestFinishParentTurnOutOfScopeCarriesNoHolder(t *testing.T) {
 // C-8(결정 6): 꼬리 읽기(범위 · 쥔 세션)가 실패해도 마무리 · 판단 · 기록은 커밋되고 꼬리는 「못 읽었다」다.
 func TestFinishParentTurnReadFailureKeepsTheFinish(t *testing.T) {
 	s, st, me, _ := turnFixture(t, "C1")
-	s.turnScope = func(context.Context, store.ScopeReader, string) (bool, error) {
+	s.scopeHook = replaceScope(func(context.Context, store.ScopeReader, string) (bool, error) {
 		return false, errors.New("끼운 범위 판정 실패")
-	}
-	defer func() { s.turnScope = nil }()
+	})
+	defer func() { s.scopeHook = nil }()
 	res := pickFinish(t, s, me, "C1")
 	if pt := res.ParentTurn; pt == nil || !pt.Unread || pt.Holder != "" || len(pt.Commands) != 0 || pt.Total != 1 {
 		t.Fatalf("꼬리 = %+v", pt)
@@ -188,4 +188,9 @@ func TestBoardCarriesOpenFamilies(t *testing.T) {
 	if got := view.OpenFamilies["P"]; got != (model.ChildCount{Open: 0, Total: 2}) {
 		t.Fatalf("다 닫힌 뒤 = %+v", got)
 	}
+}
+
+// replaceScope 는 서비스의 열람 범위를 통째로 f 로 바꾸는 끼움(Service.scopeHook)이다.
+func replaceScope(f store.FamilyScope) func(store.FamilyScope) store.FamilyScope {
+	return func(store.FamilyScope) store.FamilyScope { return f }
 }

@@ -45,6 +45,9 @@ type PickInput struct {
 	// 못박음이 브랜치·워크트리 경로를 정한다 — 「워크스페이스에서 아무거나 집는다」는
 	// 그 좌표를 서버가 임의로 고른다는 뜻이 된다.
 	Workspace bool
+	// Idem 은 HTTP 선점의 멱등 몫이다(api 가 미들웨어에서 받은 키 · 지문). 거절 구성원이 있는 묶음의 200(부분 성공)만 이것으로 영속 공통
+	// 표에 첫 응답 바이트를 남긴다(sealPartialClaim) - 전부 성공 · 단독은 미들웨어의 메모리 표 그대로다. 키가 비면(서버 안 호출) 안 남긴다.
+	Idem TxIdem
 }
 
 // PickResult 는 pick 한 번의 결과다.
@@ -64,9 +67,13 @@ type AfterVerdict struct {
 }
 
 type PickResult struct {
-	// ServerCaveat 은 서버 응답이 아니라 **집은 fd 가** 붙이는 한 줄이다(직렬화하지 않는다): 서버가 열린 자식 판정을 아는지(/healthz 의
-	// pick_open_children 표지) 확인하지 못했거나 모르는 판이면 「자식이 열린 부모가 집혔을 수 있다」를 싣는다. 렌더가 맨 앞에 낸다.
+	// ServerCaveat 은 서버 응답이 아니라 **집은 fd 가** 붙이는 한 줄이다(직렬화하지 않는다): 응답에 서버의 판정 표지(OpenChildrenJudged)가
+	// 없으면 「자식이 열린 부모가 집혔을 수 있다」와 반납 명령을 싣는다. 렌더가 맨 앞에 낸다.
 	ServerCaveat string `json:"-"`
+	// OpenChildrenJudged 는 이 응답을 낸 서버가 열린 자식이 있는 부모의 새 선점을 거절하는 판인가다(능력 표지 - 이 판의 선점 응답은 늘
+	// 참). 옛 서버의 응답에는 칸이 없다 - 집은 fd 가 그때 경고 · 반납 명령을 붙인다(cmd/fd 의 pickcaveat.go). 따로 /healthz 를 읽지 않고
+	// 선점 응답 자신에 싣는다: 두 요청 사이에 배포되면 다른 서버를 잰다.
+	OpenChildrenJudged bool `json:"pick_open_children"`
 
 	Mode     PickMode        `json:"mode"`
 	Reason   string          `json:"reason"` // 왜 이것인가 · 왜 못 골랐나. **항상 채운다**
@@ -374,6 +381,7 @@ func (s *Service) Pick(ctx context.Context, in PickInput) (PickResult, error) {
 	if err != nil {
 		return PickResult{}, err
 	}
+	res.OpenChildrenJudged = true
 	// ★ 큐 규모는 **선점 쓰기가 끝난 뒤에** 센다.
 	//
 	// 먼저 세면 claimed 응답의 수에 방금 집은 항목이 들어간다(ClaimItem 이 open→claimed
@@ -384,7 +392,40 @@ func (s *Service) Pick(ctx context.Context, in PickInput) (PickResult, error) {
 	// 각주로는 못 덮는다: JudgeClaim 의 "상태가 claimed 인데 점유자가 없다" 갈래로 들어온
 	// 선점은 항목이 애초에 open 이 아니라 오프셋이 0 이다. 고정 각주는 그 절반에서 거짓말이 된다.
 	s.fillQueueOpen(ctx, proj.ID, &res)
+	s.sealPartialClaim(ctx, in.Idem, res) // 응답 바이트가 다 정해진 뒤 · 응답이 나가기 전
 	return res, nil
+}
+
+// sealPartialClaim 은 거절 구성원이 있는 묶음 선점의 200(부분 성공 - 결정 2 의 「저장 · 재생」)을 영속 공통 멱등 표에 남긴다: 같은 키의
+// 재시도는 재기동 뒤에도 그 첫 바이트를 받고(미들웨어의 영속 조회 - 재생 앞에 지금 자격 · 세션 쓰기 인가를 다시 잰다), 그 사이 자식이 닫힌
+// 부모를 새로 집지 않는다. 전부 성공 · 단독은 남기지 않는다(옛 동작 - 응답이 지금 상태라 메모리 표로 족하다).
+//
+// ★ 묶음은 구성원마다 자기 트랜잭션이라(pickBundle) 응답은 마지막 선점 트랜잭션 **뒤에** 정해진다 - 기록은 그 바이트로 따로 한 번의 쓰기
+// 트랜잭션에서 남기고(sealTxIdem - 고정 · 부모와 같은 몫, 덮지 않는다), 응답을 내기 **전**이다. 그 사이 재기동이 끼면 클라이언트는 이
+// 200 을 못 받았으므로 같은 키의 재시도가 새로 판정되는 것은 받은 응답과 어긋나지 않는다. 기록 실패는 선점을 실패시키지 않는다(선점은
+// 이미 커밋됐다) - 로그에 남긴다.
+func (s *Service) sealPartialClaim(ctx context.Context, idem TxIdem, res PickResult) {
+	if idem.Key == "" || !partialClaim(res) {
+		return
+	}
+	var out TxOutcome[PickResult]
+	if err := s.st.Tx(ctx, func(t *store.Tx) error { return sealTxIdem(s, t, idem, 0, res, &out) }); err != nil {
+		s.log.WarnContext(ctx, "부분 성공 선점의 멱등 기록을 못 남겼다 — 재기동하면 같은 키의 재시도가 다시 판정된다",
+			"error", err.Error())
+	}
+}
+
+// partialClaim 은 선점 응답이 거절 구성원이 있는 묶음(부분 성공)인가다. 순수 함수다.
+func partialClaim(res PickResult) bool {
+	if res.Bundle == nil {
+		return false
+	}
+	for _, m := range res.Bundle.Members {
+		if m.Rejection != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // fillQueueOpen 은 응답에 남은 큐 열림 수를 싣는다.
@@ -519,7 +560,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			if s.pickGap != nil {
 				s.pickGap(pickGapInTx) // 시험의 끼움 자리 - 쓰기 잠금을 쥔 채, 열린 자식을 다시 읽기 직전
 			}
-			if err := refuseOpenChildren(t, fresh, in.SessionID); err != nil {
+			if err := s.refuseOpenChildren(ctx, t, fresh, in.SessionID); err != nil {
 				return err
 			}
 		}
@@ -670,18 +711,34 @@ func claimVerdictUnderLock(t *store.Tx, project, itemID, sessionID string) (stor
 	return store.JudgeClaim(found, it.State, holder, sessionID), cur, it, nil
 }
 
-// refuseOpenChildren 은 실제 새 선점 앞의 열린 자식 판정이다: 쓰기 잠금 안에서 부모 it 의 열린 자식을 요청 세션의 열람 범위(readScope)로
-// 다시 읽어 judge.OpenChildrenRejection(추천 축과 같은 함수)에 넣는다. 거절이면 OpenChildrenError, 읽기 실패는 그 오류다(선점 실패 -
-// 안 보임은 없음이 아니다).
-func refuseOpenChildren(t *store.Tx, it model.Item, sessionID string) error {
-	oc, err := t.OpenChildren(model.ItemRef{Project: it.Project, Item: it.ID}, readScope(sessionID), model.OpenChildListLimit)
+// refuseOpenChildren 은 실제 새 선점 앞의 열린 자식 판정이다: 쓰기 잠금 안에서 부모 it 의 열린 자식을 요청 세션의 열람 범위(readScope -
+// 이 트랜잭션 하나의 판정기라 세션 · 명부는 한 번, 프로젝트마다 한 번 잰다)로 다시 읽어 judge.OpenChildrenRejection(추천 축과 같은 함수)에
+// 넣는다. 거절이면 OpenChildrenError, 읽기 실패는 OpenChildrenUnreadError 다(선점 실패 - 안 보임은 없음이 아니다).
+func (s *Service) refuseOpenChildren(ctx context.Context, t *store.Tx, it model.Item, sessionID string) error {
+	oc, err := t.OpenChildren(model.ItemRef{Project: it.Project, Item: it.ID}, s.scoped(readScope(sessionID)), model.OpenChildListLimit)
 	if err != nil {
-		return err
+		return s.openChildrenUnread(ctx, it.Project, it.ID, err)
 	}
 	if r, ok := judge.OpenChildrenRejection(judge.Candidate{Item: it, OpenChildren: oc}); ok {
-		return &OpenChildrenError{Project: it.Project, Rejection: r}
+		return &OpenChildrenError{Project: it.Project, Rejection: r, Total: oc.Total, Hidden: oc.Hidden}
 	}
 	return nil
+}
+
+// OpenChildrenUnreadError 는 열린 자식(셈 · 범위)을 못 읽어 부모 선점 판정을 못 한 것이다(선점 실패 - 안 보임은 없음이 아니다). 원문은
+// 아직 열람을 확인하지 못한 자식 프로젝트의 이름을 품을 수 있어 서버 로그에만 남기고(openChildrenUnread), 이 오류의 글 - 거절 사유 ·
+// 묶음 rejection.detail · 실패 계측 - 은 고정 문구다. 원문을 풀어 주지 않는다(Unwrap 없음): 표면의 분류가 원문 타입의 문구를 싣지 않게.
+type OpenChildrenUnreadError struct{ Item string }
+
+func (e *OpenChildrenUnreadError) Error() string {
+	return "열린 자식 범위를 확인하지 못했다"
+}
+
+// openChildrenUnread 는 열린 자식 읽기의 실패 err 를 서버 로그에 원문으로 남기고 겉말(OpenChildrenUnreadError)을 낸다.
+func (s *Service) openChildrenUnread(ctx context.Context, project, item string, err error) error {
+	s.log.WarnContext(ctx, "열린 자식을 못 읽었다 - 응답 · 원장에는 고정 문구만 싣는다",
+		"project", clip(project, 64), "item", clip(item, 64), "error", err.Error())
+	return &OpenChildrenUnreadError{Item: item}
 }
 
 // pickBundle 은 세션이 지정한 묶음을 선점한다.
@@ -920,6 +977,8 @@ const CodeOpenChildren = "open_children"
 type OpenChildrenError struct {
 	Project   string
 	Rejection model.Rejection
+	// Total · Hidden 은 판정의 수다(열린 자식 전부 · 그중 요청 세션의 열람 범위 밖) - 처방(Guidance)이 범위 밖 몫을 따로 말한다.
+	Total, Hidden int
 }
 
 func (e *OpenChildrenError) Error() string {
@@ -932,12 +991,20 @@ func (e *OpenChildrenError) Message() string {
 }
 
 // Guidance 는 처방이다: 자식을 먼저 닫으라는 말과 판정이 낸 자식 pick 명령을 줄마다 통째로(범위 밖 자식은 판정이 이미 수로만 남겼다).
+//
+// 범위 밖 자식(판정이 수 Hidden 으로만 남겼다)은 이 세션이 집지 못한다 - 그 수와 할 수 있는 일(담당에게 묻기 · 사람의 fd parent 떼기)을
+// 따로 한 줄 낸다. 범위 밖만 남은 부모는 그 줄이 처방이다.
 func (e *OpenChildrenError) Guidance() string {
-	g := "자식을 먼저 집어 끝낸 뒤 부모를 집어라(이미 쥔 부모는 그대로 이어 쥔다)."
-	for _, c := range e.Rejection.Commands {
-		g += "\n" + c
+	var lines []string
+	if e.Hidden < e.Total {
+		lines = append(lines, "자식을 먼저 집어 끝낸 뒤 부모를 집어라(이미 쥔 부모는 그대로 이어 쥔다).")
+		lines = append(lines, e.Rejection.Commands...)
 	}
-	return g
+	if e.Hidden > 0 {
+		lines = append(lines, fmt.Sprintf("범위 밖 자식 %d건 - 이 세션은 못 집는다: 그 프로젝트의 담당에게 묻거나 사람이 fd parent 로 뗀다.",
+			e.Hidden))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // rejectionOf 는 구성원 선점 실패를 탈락 사유 한 줄로 바꾼다. 순수 함수다.
@@ -955,11 +1022,15 @@ func rejectionOf(id string, err error) *model.Rejection {
 	var held *store.ClaimHeldError
 	var refused *store.ClaimRefusedError
 	var children *OpenChildrenError
+	var unread *OpenChildrenUnreadError
 	switch {
 	case errors.As(err, &children):
 		// 열린 자식 거절은 판정이 낸 줄 그대로다(코드 · 상세 · 명령) - 추천 경로의 탈락 줄과 같은 꼴이다.
 		r := children.Rejection
 		return &r
+	case errors.As(err, &unread):
+		// 못 읽음은 고정 문구다 - 원문(확인 못 한 자식 프로젝트의 이름)은 로그에만 있다. 이 200 은 저장 · 재생된다.
+		return &model.Rejection{Item: id, Reason: RejectClaimFailed, Detail: unread.Error()}
 	case errors.Is(err, store.ErrNotFound):
 		code = RejectClaimNotFound
 	case errors.As(err, &held):
@@ -1306,6 +1377,12 @@ func (s *Service) candidates(ctx context.Context, proj model.Project, sessionID 
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 
+	// ★ 열린 자식은 후보 묶음 전체를 읽기 스냅숏 하나 · 질의 둘로 읽는다(부모마다 따로 읽으면 후보 수만큼 트랜잭션이 는다). 범위 판정은
+	//   한 판정기라 세션 · 명부를 한 번 읽는다(readScope). 못 읽으면 pick 실패다(안 보임은 없음이 아니다) - 원문은 로그에만.
+	kids, err := s.st.OpenChildrenOfProject(ctx, proj.ID, s.scoped(readScope(sessionID)), model.OpenChildListLimit)
+	if err != nil {
+		return nil, "", 0, s.openChildrenUnread(ctx, proj.ID, "", err)
+	}
 	cands := make([]judge.Candidate, 0, len(items))
 	for _, it := range items {
 		c := judge.Candidate{Item: it}
@@ -1317,9 +1394,8 @@ func (s *Service) candidates(ctx context.Context, proj model.Project, sessionID 
 		if c.Dependents, err = s.st.Dependents(ctx, proj.ID, it.ID); err != nil {
 			return nil, "", 0, err
 		}
-		if c.OpenChildren, err = s.st.OpenChildren(ctx, model.ItemRef{Project: proj.ID, Item: it.ID}, readScope(sessionID),
-			model.OpenChildListLimit); err != nil {
-			return nil, "", 0, err
+		if it.Project == proj.ID {
+			c.OpenChildren = kids[it.ID] // 후보는 이 프로젝트의 카드다(다른 프로젝트의 선점은 위에서 걸렀다)
 		}
 		// Needs 는 .flightdeck.yaml 의 resources 에서 온다. Tier A 에는 그 파일을 읽는
 		// 코드가 없으므로 **비어 있다** — 지어내지 않는다. 자원 축은 그때 살아난다.

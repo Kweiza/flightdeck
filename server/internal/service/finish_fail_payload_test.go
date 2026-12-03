@@ -140,6 +140,7 @@ func TestFailCauseSeparatesTheStageFromTheLeaf(t *testing.T) {
 		{"선점 표류", &store.ClaimHeldError{Project: "p", ItemID: "x", Holder: "s2"}, CauseClaimDrift},
 		{"그 밖의 없음", fmt.Errorf("바깥: %w", store.ErrNotFound), CauseNotFound},
 		{"평범한 오류", errors.New("무슨 이유든"), CauseOther},
+		{"이미 닫힘", fmt.Errorf("바깥: %w", &store.ItemClosedError{State: model.ItemDone, Want: model.ItemDropped}), CauseItemClosed},
 		{"오류 없음", nil, ""},
 	} {
 		if got := failCause(c.err); got != c.want {
@@ -240,5 +241,16 @@ func TestLogFailMarksAnUnclassifiedCauseAsOther(t *testing.T) {
 	}
 	if p["mode"] != string(model.JudgmentDecision) {
 		t.Fatalf("무엇을 하려 했는지가 없다: %v", p)
+	}
+}
+
+// 범위 판정 실패(store.ScopeError)를 품은 실패의 원장 글은 겉말이다 - 원문의 프로젝트 이름 · 내부 문구는 원장에 안 실린다(갈래는 원문으로 고른다).
+func TestLogFailHidesTheScopeErrorText(t *testing.T) {
+	s, st := newSvc(t)
+	err := fmt.Errorf("바깥: %w", &store.ScopeError{Project: "hushproj", Err: errors.New("끼운-원문 실패")})
+	s.logFail(ctx(), "item.finish", "p", "", err, failAbout{Item: "x"})
+	p := readEventPayload(t, st, "item.finish.fail")
+	if p["error"] != errScopeUnread.Error() || p["cause"] != "other" {
+		t.Fatalf("범위 판정 실패의 원장 글 = %v", p)
 	}
 }

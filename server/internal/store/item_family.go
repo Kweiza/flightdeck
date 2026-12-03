@@ -51,6 +51,32 @@ func (r snapScope) WorkspaceRoster(ctx context.Context, project string) (string,
 	return workspaceRoster(ctx, r.q, project)
 }
 
+// ScopeError 는 읽기 범위(FamilyScope) 판정의 실패다. Project 는 아직 열람을 확인하지 못한 좌표라 이 오류의 글은 서버 로그에만 싣는다
+// - 응답 · 원장에는 service 가 겉말을 낸다(scopeSafe). 판정 실패는 범위 안 · 밖 어느 쪽으로도 접지 않는다.
+type ScopeError struct {
+	Project string
+	Err     error
+}
+
+func (e *ScopeError) Error() string {
+	return fmt.Sprintf("읽기 범위 판정 실패(project=%q): %v", clip(e.Project, 64), e.Err)
+}
+
+func (e *ScopeError) Unwrap() error { return e.Err }
+
+// judgeScope 는 좌표 프로젝트 project 에 scope 를 q(같은 스냅숏 · 같은 트랜잭션) 위에서 건다 - 가족 · 열린 자식이 이 하나를 지난다.
+// scope 가 nil 이면 범위 안이다. 실패는 *ScopeError 다.
+func judgeScope(ctx context.Context, q dbtx, scope FamilyScope, project string) (bool, error) {
+	if scope == nil {
+		return true, nil
+	}
+	in, err := scope(ctx, snapScope{q}, project)
+	if err != nil {
+		return false, &ScopeError{Project: project, Err: err}
+	}
+	return in, nil
+}
+
 // familyClosedIn 은 자식 셈의 닫힘 거름이다(model.ClosedItemStates 의 자리표시 - 상태 집합을 문장에 따로 적지 않는다).
 var familyClosedIn = "(" + strings.TrimSuffix(strings.Repeat("?, ", len(model.ClosedItemStates)), ", ") + ")"
 
@@ -80,21 +106,7 @@ func familyTitle(s string) (string, bool) {
 // readFamily 는 항목 it 의 가족을 스냅숏 q 에서 읽는다. 셈과 목록 · 범위 판정이 같은 스냅숏이라 목록의 상태와 셈이 어긋나지 않는다.
 // 범위 밖 좌표(scope)는 제목 · 상태를 읽지도 않는다.
 func readFamily(ctx context.Context, q dbtx, it model.Item, scope FamilyScope) (model.ItemFamily, error) {
-	judged := map[string]bool{}
-	inScope := func(project string) (bool, error) {
-		if scope == nil {
-			return true, nil
-		}
-		if in, ok := judged[project]; ok {
-			return in, nil
-		}
-		in, err := scope(ctx, snapScope{q}, project)
-		if err != nil {
-			return false, fmt.Errorf("읽기 범위 판정 실패(project=%q): %w", clip(project, 64), err)
-		}
-		judged[project] = in
-		return in, nil
-	}
+	inScope := func(project string) (bool, error) { return judgeScope(ctx, q, scope, project) }
 
 	var f model.ItemFamily
 	if it.Parent != nil {
@@ -207,99 +219,120 @@ func (s *Store) readAside(t *Tx, axis string, fn func() error) (axisErr, err err
 	return ferr, nil
 }
 
-// openChildCountSQL 은 부모 좌표 하나의 열린 자식 수를 프로젝트마다 낸다(itemChildrenWhere - item_by_parent 의 parent_id 범위). 상한이
-// 없다 - 판정은 범위와 무관하게 전부 센다. 프로젝트로 묶는 것은 읽기 범위를 프로젝트마다 재기 위해서다(범위 밖은 수로만 남긴다).
-var openChildCountSQL = `SELECT project, count(*) FROM item WHERE ` + itemChildrenWhere + ` AND state NOT IN ` + familyClosedIn +
-	` GROUP BY project ORDER BY project`
+// projectChildrenWhere 는 프로젝트 하나의 카드들을 부모로 가리키는 자식의 거름이다(부모가 있는 행만 담는 색인 item_by_parent 의 조건
+// parent_id IS NOT NULL 을 그대로 싣는다). 읽기 스냅숏의 묶음 조회(보드의 자식 셈 · 추천 후보의 열린 자식)가 쓴다 - 쓰기 잠금 안에서는
+// 부모 하나의 itemChildrenWhere 다(프로젝트 이력에 비례하지 않게).
+const projectChildrenWhere = `parent_id IS NOT NULL AND COALESCE(parent_project, project) = ?`
 
-// openChildListSQL 은 범위 안 프로젝트(뒤에 붙는 IN 목록)의 열린 자식 앞 몇 개다. 정렬은 가족 목록과 같다(created_at · project · id).
-// 범위 밖 프로젝트를 IN 목록에서 뺀 **뒤** LIMIT 을 건다 - 앞 몇 개를 고른 뒤 가리면 보이는 자식의 명령까지 사라진다.
-func openChildListSQL(projects int) string {
-	return `SELECT project, id FROM item WHERE ` + itemChildrenWhere + ` AND state NOT IN ` + familyClosedIn + ` AND project IN (` +
-		strings.TrimSuffix(strings.Repeat("?, ", projects), ", ") + `) ORDER BY created_at, project, id LIMIT ?`
+// openChildCountSQL 은 거름 where 에 걸린 부모마다 · 자식 프로젝트마다의 열린 자식 수다. 상한이 없다 - 판정은 범위와 무관하게 전부
+// 센다. 프로젝트로 묶는 것은 읽기 범위를 프로젝트마다 재기 위해서다(범위 밖은 수로만 남긴다).
+func openChildCountSQL(where string) string {
+	return `SELECT parent_id, project, count(*) FROM item WHERE ` + where + ` AND state NOT IN ` + familyClosedIn +
+		` GROUP BY parent_id, project ORDER BY parent_id, project`
 }
 
-// readOpenChildren 은 부모 좌표 parent 의 열린 자식을 q 에서 읽는다(셈과 목록 · 범위 판정이 같은 스냅숏 · 같은 트랜잭션). 범위 밖
-// 프로젝트의 자식은 좌표를 읽지 않고 수(Hidden)로만 낸다. scope 가 nil 이면 전부 범위 안이다. 읽기 · 범위 판정의 실패는 오류다 -
+// openChildListSQL 은 범위 안 프로젝트(IN 목록)의 열린 자식을 부모마다 앞 몇 개(마지막 자리표시)씩 낸다. 정렬은 가족 목록과 같다
+// (created_at · project · id). 범위 밖 프로젝트를 IN 목록에서 뺀 **뒤** 부모마다 자른다 - 앞 몇 개를 고른 뒤 가리면 보이는 자식의
+// 명령까지 사라진다.
+func openChildListSQL(where string, projects int) string {
+	return `SELECT parent_id, project, id FROM (SELECT parent_id, project, id, row_number() OVER (PARTITION BY parent_id ` +
+		`ORDER BY created_at, project, id) AS rn FROM item WHERE ` + where + ` AND state NOT IN ` + familyClosedIn + ` AND project IN (` +
+		strings.TrimSuffix(strings.Repeat("?, ", projects), ", ") + `)) c WHERE rn <= ? ORDER BY parent_id, rn`
+}
+
+// readOpenChildren 은 거름 where(자리표시 값 whereArgs)에 걸린 부모들의 열린 자식을 q 에서 읽는다(부모 id → 셈 · 범위 안 앞 limit 개).
+// 셈과 목록 · 범위 판정이 같은 스냅숏 · 같은 트랜잭션이고, 질의는 부모 수와 무관하게 둘이다(셈 하나 · 목록 하나). 범위 밖 프로젝트의
+// 자식은 좌표를 읽지 않고 수(Hidden)로만 낸다. 열린 자식이 없는 부모는 키가 없다(빈 값이 답이다). 읽기 · 범위 판정의 실패는 오류다 -
 // 「열린 자식 없음」으로 접지 않는다(안 보임은 없음이 아니다).
-func readOpenChildren(ctx context.Context, q dbtx, parent model.ItemRef, scope FamilyScope, limit int) (model.OpenChildren, error) {
-	var out model.OpenChildren
-	args := []any{parent.Item, parent.Project}
+func readOpenChildren(ctx context.Context, q dbtx, where string, whereArgs []any, scope FamilyScope, limit int) (
+	map[string]model.OpenChildren, error) {
+	args := append([]any(nil), whereArgs...)
 	for _, st := range model.ClosedItemStates {
 		args = append(args, string(st))
 	}
-	type projectCount struct {
-		project string
-		open    int
+	type parentCount struct {
+		parent, project string
+		open            int
 	}
-	var counts []projectCount
-	if err := eachRow(ctx, q, openChildCountSQL, args, "열린 자식 셈", func(r *rowSet) error {
-		var c projectCount
-		if err := r.Scan(&c.project, &c.open); err != nil {
+	var counts []parentCount
+	if err := eachRow(ctx, q, openChildCountSQL(where), args, "열린 자식 셈", func(r *rowSet) error {
+		var c parentCount
+		if err := r.Scan(&c.parent, &c.project, &c.open); err != nil {
 			return err
 		}
 		counts = append(counts, c)
 		return nil
 	}); err != nil {
-		return model.OpenChildren{}, err
+		return nil, err
 	}
+	out := map[string]model.OpenChildren{}
+	judged := map[string]bool{}
 	listArgs := append([]any(nil), args...)
 	listable := 0
 	for _, c := range counts {
-		out.Total += c.open
-		in := true
-		if scope != nil {
+		in, seen := judged[c.project]
+		if !seen {
 			var err error
-			if in, err = scope(ctx, snapScope{q}, c.project); err != nil {
-				return model.OpenChildren{}, fmt.Errorf("열린 자식의 읽기 범위 판정 실패(project=%q): %w", clip(c.project, 64), err)
+			if in, err = judgeScope(ctx, q, scope, c.project); err != nil {
+				return nil, err
+			}
+			judged[c.project] = in
+			if in {
+				listArgs = append(listArgs, c.project)
+				listable++
 			}
 		}
+		oc := out[c.parent]
+		oc.Total += c.open
 		if !in {
-			out.Hidden += c.open
-			continue
+			oc.Hidden += c.open
 		}
-		listArgs = append(listArgs, c.project)
-		listable++
+		out[c.parent] = oc
 	}
 	if listable == 0 || limit <= 0 {
 		return out, nil
 	}
 	listArgs = append(listArgs, limit)
-	if err := eachRow(ctx, q, openChildListSQL(listable), listArgs, "열린 자식 목록", func(r *rowSet) error {
+	if err := eachRow(ctx, q, openChildListSQL(where, listable), listArgs, "열린 자식 목록", func(r *rowSet) error {
+		var parent string
 		var c model.ItemRef
-		if err := r.Scan(&c.Project, &c.Item); err != nil {
+		if err := r.Scan(&parent, &c.Project, &c.Item); err != nil {
 			return err
 		}
-		out.Listed = append(out.Listed, c)
+		oc := out[parent]
+		oc.Listed = append(oc.Listed, c)
+		out[parent] = oc
 		return nil
 	}); err != nil {
-		return model.OpenChildren{}, err
+		return nil, err
 	}
 	return out, nil
 }
 
-// OpenChildren 은 부모 parent 의 열린 자식을 한 읽기 스냅숏에서 읽는다(추천 후보의 재료 - 쓰기 잠금 밖). limit 은 범위 안 목록의 수다.
-func (s *Store) OpenChildren(ctx context.Context, parent model.ItemRef, scope FamilyScope, limit int) (model.OpenChildren, error) {
-	var out model.OpenChildren
+// OpenChildrenOfProject 는 프로젝트 project 의 카드마다(부모 id → 값) 열린 자식을 한 읽기 스냅숏에서 읽는다(추천 후보 묶음의 재료 - 쓰기
+// 잠금 밖). limit 은 부모마다 범위 안 목록의 수다.
+func (s *Store) OpenChildrenOfProject(ctx context.Context, project string, scope FamilyScope, limit int) (map[string]model.OpenChildren, error) {
+	var out map[string]model.OpenChildren
 	err := s.readTx(ctx, func(q *txConn) error {
 		var err error
-		out, err = readOpenChildren(ctx, q, parent, scope, limit)
+		out, err = readOpenChildren(ctx, q, projectChildrenWhere, []any{project}, scope, limit)
 		return err
 	})
 	return out, err
 }
 
-// OpenChildren 은 쓰기 트랜잭션 안에서 부모 parent 의 열린 자식을 다시 읽는다(명시 선점의 잠금 안 재판정 - 범위 판정도 같은
-// 트랜잭션 위에서 잰다).
+// OpenChildren 은 쓰기 트랜잭션 안에서 부모 parent 하나의 열린 자식을 다시 읽는다(명시 선점의 잠금 안 재판정 - 부모 좌표의 색인 범위
+// 하나로 읽고, 범위 판정도 같은 트랜잭션 위에서 잰다).
 func (t *Tx) OpenChildren(parent model.ItemRef, scope FamilyScope, limit int) (model.OpenChildren, error) {
-	return readOpenChildren(t.ctx, t.tx, parent, scope, limit)
+	m, err := readOpenChildren(t.ctx, t.tx, itemChildrenWhere, []any{parent.Item, parent.Project}, scope, limit)
+	return m[parent.Item], err
 }
 
 // projectChildCountSQL 은 프로젝트 하나의 카드들을 부모로 가리키는 자식 셈을 부모 id 마다 낸다(전체 · 닫히지 않은 수 - familyCountSQL 과
 // 같은 뜻). 부모가 있는 행만 담는 색인(item_by_parent)의 조건(parent_id IS NOT NULL)을 그대로 실어 그 색인 안에서 읽는다. 읽기
 // 스냅숏의 조회다(쓰기 잠금 밖).
 var projectChildCountSQL = `SELECT parent_id, count(*), count(CASE WHEN state IN ` + familyClosedIn + ` THEN NULL ELSE 1 END) FROM item ` +
-	`WHERE parent_id IS NOT NULL AND COALESCE(parent_project, project) = ? GROUP BY parent_id ORDER BY parent_id`
+	`WHERE ` + projectChildrenWhere + ` GROUP BY parent_id ORDER BY parent_id`
 
 // readChildCounts 는 프로젝트 project 의 카드 중 자식이 있는 것의 자식 셈이다(카드 id → 셈). 자식의 프로젝트 · 읽기 범위와 무관하게 센다
 // - 수만 내고 자식 좌표 · 제목은 싣지 않는다(show 가족의 셈과 같다).

@@ -402,7 +402,7 @@ func TestItemChildrenWhereReadsOnlyThatParentID(t *testing.T) {
 
 	// 부모 pick 의 열린 자식 셈 · 목록(readOpenChildren - 쓰기 잠금 안에서도 돈다)도 같은 범위 하나로 읽는다.
 	args := "'P', 'p07', 'done', 'dropped'"
-	for name, q := range map[string]string{"opencount": openChildCountSQL, "openlist": openChildListSQL(2)} {
+	for name, q := range map[string]string{"opencount": openChildCountSQL(itemChildrenWhere), "openlist": openChildListSQL(itemChildrenWhere, 2)} {
 		bound, err := enginePG.bind(q)
 		if err != nil {
 			t.Fatal(err)
