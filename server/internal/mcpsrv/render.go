@@ -2109,8 +2109,9 @@ func ShowItemCommand(home, project, id string) string {
 }
 
 // followupParentLines 는 마무리가 후속에 건 기본 부모의 줄이다. 순수 함수다. 칸이 없으면(후속 0 · 부모를 모르는 옛 서버) 아무 줄도 안
-// 낸다. 붙인 것 · 그대로 둔 것 · 건너뛴 것을 갈라 말한다 - 그대로 둔 것을 붙인 것으로 세면 세션이 카드 구조를 틀리게 안다.
-func followupParentLines(home string, p *service.FollowupParents) string {
+// 낸다. 붙인 것 · 그대로 둔 것 · 건너뛴 것을 갈라 말한다 - 그대로 둔 것을 붙인 것으로 세면 세션이 카드 구조를 틀리게 안다. 건너뛴
+// 후속마다 나중에 손으로 붙이는 명령(fd parent)을 함께 낸다 - 부모는 마무리한 카드 finished 다(그 카드가 자식이면 서버가 뿌리로 편다).
+func followupParentLines(home string, finished model.ItemRef, p *service.FollowupParents) string {
 	if p == nil {
 		return ""
 	}
@@ -2143,11 +2144,26 @@ func followupParentLines(home string, p *service.FollowupParents) string {
 		if sk.Code == service.FollowupParentAfterIsParent {
 			fmt.Fprintf(&b, "후속 %s 는 부모 없이 뒀다(%s) - 그 후속이 부모가 될 카드를 선행(after)으로 걸어 명시한 선행이 이겼다\n",
 				label(sk.Item), sk.Code)
+			fmt.Fprintf(&b, "  그 선행을 끊은 뒤 붙이려면: %s\n", parentFixCommand(home, sk.Item, finished))
 			continue
 		}
 		fmt.Fprintf(&b, "후속 %s 는 부모 없이 뒀다(%s): %s\n", label(sk.Item), sk.Code, clip(sk.Reason, 300))
+		fmt.Fprintf(&b, "  붙이려면: %s\n", parentFixCommand(home, sk.Item, finished))
 	}
 	return b.String()
+}
+
+// parentFixCommand 는 child 를 parent 밑에 붙이는 명령 한 줄이다: `fd parent <후속> <부모> [--parent-project p] [--project p]`.
+// --project 는 후속이 이 마무리의 프로젝트(home) 밖일 때, --parent-project 는 부모가 후속과 다른 프로젝트일 때만 싣는다.
+func parentFixCommand(home string, child, parent model.ItemRef) string {
+	cmd := "fd parent " + child.Item + " " + parent.Item
+	if parent.Project != child.Project {
+		cmd += " --parent-project " + parent.Project
+	}
+	if child.Project != home {
+		cmd += " --project " + child.Project
+	}
+	return cmd
 }
 
 // RenderFinish 는 마무리 결과다. 순수 함수다.
@@ -2247,7 +2263,7 @@ func RenderFinish(r service.FinishResult) string {
 		b.WriteString("  함께 실어 보낸 제목·본문은 **안 썼다** — 그 항목의 것을 안 덮는다" +
 			"(다른 세션이 그 본문을 근거로 계획을 세운다). 내용이 다르면 다른 id 로 add 해라.\n")
 	}
-	b.WriteString(followupParentLines(r.Item.Project, r.FollowupParents))
+	b.WriteString(followupParentLines(r.Item.Project, model.ItemRef{Project: r.Item.Project, Item: r.Item.ID}, r.FollowupParents))
 	// ★ 0건 문구는 **등록과 잇기가 둘 다 0**일 때만 뜬다. 등록만 보면 잇기만 한 마무리에서
 	// "지금 add 로 넣어라"가 떠서 방금 이은 것을 부정한다.
 	// ★ "있다면 지금 add 로 넣어라"를 지웠다 — 규율 전체에 항목화를 미는 문장만 10곳이고

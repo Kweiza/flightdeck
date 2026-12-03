@@ -116,6 +116,11 @@ func (s *Service) probeWriter(ctx context.Context, sessionID string) (writeProbe
 //   - 세션(전환 단계 주체 · 서버 안 호출): 처음부터 원장에 없던 세션 id 는 옛 동작 그대로 출처 · 띄운 세션 칸이 비는 것뿐이다(옛
 //     클라이언트가 아직 원장에 없는 세션 id 로 쓴다, store 의 AddItem). 잠금 앞에서 있던(pr.seen) 세션이 지금 없으면 404 다.
 func (s *Service) requireWriter(ctx context.Context, t *store.Tx, pr writeProbe) (writer, error) {
+	return s.requireWriterAs(ctx, t, pr, "label")
+}
+
+// requireWriterAs 는 requireWriter 와 같되 세션 몫 거절 문구의 동사(what)를 부른 쪽이 정한다(finish 는 "finish").
+func (s *Service) requireWriterAs(ctx context.Context, t *store.Tx, pr writeProbe, what string) (writer, error) {
 	sessionID := pr.sessionID
 	now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
 	if err != nil {
@@ -131,7 +136,7 @@ func (s *Service) requireWriter(ctx context.Context, t *store.Tx, pr writeProbe)
 			return writer{}, err // 없음은 store 의 NotFound(404) 그대로다
 		}
 		if v := CanActOnSession(now, sess); !v.OK {
-			return writer{}, &SessionForbiddenError{What: "label", SessionID: sessionID, Reason: v.Reason}
+			return writer{}, &SessionForbiddenError{What: what, SessionID: sessionID, Reason: v.Reason}
 		}
 		w.session = sessionID
 		return w, nil

@@ -192,6 +192,12 @@ func (t *Tx) LogEvent(kind, project, sessionID string, payload any) {
 	t.deferred = append(t.deferred, pendingEvent{kind, project, sessionID, payload})
 }
 
+// DiscardReserved 는 지금까지 예약한 계측 이벤트(LogEvent)를 버린다 - 이 트랜잭션이 **쓰기 전의 거절**(잠금 안 재인가 · 쓰는 쪽 관문)로
+// 끝날 때만 부른다. 거절은 시도가 아니라 「아무것도 안 했다」이므로 원장 변화가 종류 불문 0 이어야 한다(add 가 거절을 예약 앞에서 끝내는
+// 것과 같은 결말). 예약 뒤에야 날 수 있는 거절(묶음 중간의 부모 쓰기 관문)이 있는 쓰기가 이것으로 그 결말을 맞춘다. 같은 트랜잭션의
+// INSERT(insertEvent)는 롤백이 지운다.
+func (t *Tx) DiscardReserved() { t.deferred = nil }
+
 // Savepoint 는 fn 을 이 트랜잭션 안의 저장점에서 돌린다. fn 이 오류를 내면 저장점까지 되돌리고 그 오류를 그대로
 // 낸다 - 트랜잭션은 살아 있어 뒤 문장과 커밋이 그대로 돈다. fn 이 성공하면 저장점을 풀고 쓴 것은 남긴다.
 //

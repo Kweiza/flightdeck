@@ -616,14 +616,21 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
 - **finish followups 의 기본 부모**(2026-12-03): 파라미터 없이 후속의 요청 부모는 늘 마무리 항목이고, 그 항목이 자식이면 판정이 뿌리로
   편다(「자식의 followups 는 원래 부모의 자식」이 따로 코드 없이 나온다). 새로 만드는 후속은 후속 저장점 안에서 INSERT **전에**
   `Tx.PlanNewChildParent`(쓰는 쪽 관문 포함)로 판정하고 INSERT 뒤 `SetParent`(via `followup`)로 쓴다. 이은 후속(LinkedFollowups)은
-  `ParentWrite.KeepParent` 로 같은 트랜잭션에서 읽은 지금 부모가 없을 때만 붙이고(via `followup_link`), 있으면 덮지 않고 그대로 둔다 - 그래서
-  후속을 새로 만들지 않는 마무리도 이은 후속이 있으면 잠금 안에서 주체 · 세션을 다시 잰다(`requireWriter`). 그 후속 하나만 건너뛰는 것은
-  부모 판정의 업무 거절(`judge.ParentRefusal`)뿐이다: 부모만 빼고 후속 · 판단 · 종료는 그대로이며 `item.followup_parent_skipped`(code · why)를
-  남긴다. 그중 `child_after_parent` 는 `after_is_parent` 다 - 후속이 명시한 선행이 펴진 부모의 전체 좌표를 가리키면 **명시 선행이 이기고**
-  기본 부모를 건너뛴다(형제 선행은 받는다). 주체 철회 · 세션 관문 · DB 오류는 삼키지 않고 묶음 전체를 올린다. 응답 `followup_parents` 는
+  `ParentWrite.KeepParent` 로 같은 트랜잭션에서 읽은 지금 부모가 없을 때만 붙이고(via `followup_link`), 있으면 덮지 않고 그대로 둔다. 그래서
+  **요청에** 후속(만들 것이든 이을 것이든)이 하나라도 있으면 쓰기 트랜잭션 머리에서 - 재조회 · 거르기와 시도 예약보다 먼저 - 주체 · 세션을
+  다시 잰다(`requireWriter`, 거절 동사는 finish). 거른 뒤 남은 것으로 정하면 이을 후속이 분류 뒤 닫히고 같은 사이 기기가 철회됐을 때 철회된
+  주체의 판단 · 종료가 커밋된다. 이은 후속의 카드가 분류 때 본 카드가 아니면(만든 시각이 다르다 - 옮겨지고 같은 좌표에 새 카드) 부모를 쓰지
+  않고 건너뛴다(`link_target_changed`). 그 후속 하나만 건너뛰는 것은 그것과 부모 판정의 업무 거절(`judge.ParentRefusal`)뿐이다: 부모만 빼고
+  후속 · 판단 · 종료는 그대로이며 `item.followup_parent_skipped`(code · why)를 그 후속과 **같은 트랜잭션**에 넣는다(새 후속은 그 저장점
+  안 - 되감기면 함께 사라지고 커밋되면 반드시 있다). 그중 `child_after_parent` 는 `after_is_parent` 다 - 후속이 명시한 선행이 펴진 부모의
+  전체 좌표를 가리키면 **명시 선행이 이기고** 기본 부모를 건너뛴다(형제 선행은 받는다). 주체 철회 · 세션 관문 · DB 오류는 삼키지 않고 묶음
+  전체를 올린다. 그중 쓰기 전의 거절(재인가 - `ErrActorGone` · 세션 몫 · 지워진 세션, 부모 쓰기의 쓰는 쪽 관문 `ParentGateError`)로 선
+  마무리는 원장 변화가 종류 불문 0 이다 - 시도 예약(`item.finish` …)을 버리고 `item.finish.fail` 도 안 남긴다(add 의 거절과 같은 결말,
+  다른 실패의 계측은 그대로). 응답 `followup_parents` 는
   실제로 바꾼 수(`changed` · `attached`) · 최종 부모(펴진 뿌리, `parent` · 펴졌으면 `flattened_from`) · 그대로 둔 것(`kept`, 그 부모와) · 건너뛴
   것(`skipped`, 코드 · 사유)을 가르고(그대로 둔 것은 붙인 것으로 세지 않는다), 후속이 없으면 칸이 없다. MCP · CLI 는 같은 `RenderFinish` 가
-  그 줄을 내고, 칸이 없는 옛 서버 응답에서는 아무 줄도 안 낸다. 같은 키의 재전송은 첫 응답 바이트의 재생이다(부모 기록 0).
+  그 줄을 내고(건너뛴 후속마다 복구 명령 `fd parent <후속> <부모> [--parent-project p] [--project p]`), 칸이 없는 옛 서버 응답에서는 아무 줄도
+  안 낸다 - 판 26 서버에서는 기본 부모가 붙지 않는다. 같은 키의 재전송은 첫 응답 바이트의 재생이다(부모 기록 0).
 - **show 의 가족**(2026-12-03): `ShowResult.family`(`model.ItemFamily` - 부모 요약 `parent`{project, item, title, state} · 원장에 없는 부모
   `parent_missing` · 열린 자식 `open` · 전체 `total` · 자식 목록 `children`)는 항목 · 개정 · 판단 · 표지와 **같은 스냅숏**(`store.ItemSnapshot`
   의 읽기 트랜잭션)에서 읽는다 - 셈과 목록이 다른 시점이면 n/m 과 목록 상태가 어긋난다. 자식은 `itemChildrenWhere`(부모 id · 부모

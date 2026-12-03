@@ -342,7 +342,24 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 	now := s.now()
 
 	var out FinishResult
-	err = s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) (err error) {
+		// ★ 쓰기 전의 거절(잠금 안 재인가 · 부모 쓰기의 쓰는 쪽 관문)로 서면 원장 변화가 종류 불문 0 이다 - 아래 예약 이벤트(item.finish ·
+		//   건너뛰기 …)도 버리고, 트랜잭션 뒤 item.finish.fail 도 안 남긴다(add 의 거절과 같은 결말). 부모 쓰기의 관문은 후속을 돌다
+		//   예약 뒤에야 날 수 있어 순서만으로는 못 맞춘다.
+		defer func() {
+			if finishWriterRefused(err) {
+				t.DiscardReserved()
+			}
+		}()
+		// ★ 주체 · 세션 재인가는 **요청에** 후속(만들 것이든 이을 것이든)이 하나라도 있으면 한다 - 아래 재조회 · 거르기 **전에**, 예약
+		//   이벤트보다도 먼저. 거른 뒤 남은 것으로 정하면 이을 후속이 분류 뒤 닫히고 같은 사이 기기가 철회됐을 때 재인가를 건너뛰어,
+		//   철회된 주체의 판단 · 종료가 커밋된다. 후속의 꼬리표 · 담당자 · 띄운 세션과 기본 부모 쓰기가 이 쓰는 쪽(fw)을 쓴다.
+		var fw writer
+		if len(plan.Create) > 0 || len(plan.Link) > 0 {
+			if fw, err = s.requireWriterAs(ctx, t, pr, "finish"); err != nil {
+				return err
+			}
+		}
 		// ★ 시도를 **먼저** 예약한다. Tx.LogEvent 는 롤백된 뒤에도 흘러가므로
 		//   "무엇을 시도했다 실패했나"가 원장에 남는다 — 끝에 두면 성공한 것만 세게 되고,
 		//   그러면 §10 의 "세션당 쓰기 호출 수"가 실패를 못 본다.
@@ -405,7 +422,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			})
 		}
 		linked := make([]string, 0, len(plan.Link))
-		for _, id := range plan.Link {
+		swapped := map[string]bool{} // 분류 때 본 카드가 아닌 이은 후속(같은 좌표에 다른 카드) - 부모를 안 쓴다(finish_parent.go)
+		for _, l := range plan.Link {
+			id := l.ID
 			it, err := store.SavepointValue(t, func(sp *store.Tx) (model.Item, error) {
 				return sp.GetItem(in.Project, id)
 			})
@@ -439,6 +458,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 				})
 				continue
 			}
+			if !it.CreatedAt.Equal(l.CreatedAt) {
+				swapped[id] = true
+			}
 			linked = append(linked, id)
 		}
 
@@ -465,16 +487,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		//   쓰므로, 대상을 안 보면 선행 행의 키 충돌까지 「같은 id 의 항목이 이미 있다」로 접어 거짓 사유를 원장에
 		//   굳히고 커밋한다. 다른 표의 중복은 이 후속을 만들다 서버가 불변식을 깬 것이라 올린다.
 		// ★ 후속의 꼬리표 · 담당자 · 띄운 세션은 add · label 과 같은 길이다(labelwrite.go) - 후속에 옛 이름 status:owner 가 오면 새
-		//   이름으로, 사람 차례면 담당자를 채운다. 주체 · 세션도 그 길처럼 이 잠금 안에서 다시 잰다(후속을 만들 때만).
-		//   이은 후속도 같다(생성 후속이 0 이어도) - 이은 후속에 기본 부모를 쓸 수 있어서다(finish_parent.go). 잠금 밖 관문 뒤에 주체가
-		//   철회됐으면 여기서 묶음 전체가 선다.
-		var fw writer
-		if len(creates) > 0 || len(linked) > 0 {
-			var werr error
-			if fw, werr = s.requireWriter(ctx, t, pr); werr != nil {
-				return werr
-			}
-		}
+		//   이름으로, 사람 차례면 담당자를 채운다. 그 쓰는 쪽(fw)은 이 Tx 머리에서 다시 쟀다.
 		// ★ 꼬리표 판정이 그 후속만의 거절(담당자로 정할 계정이 없다 · 사람 상태가 둘이다)이면 그 후속만 건너뛰고 판단은 남긴다 -
 		//   위 중복 갈래와 같은 규율이다. 그 밖의 오류(저장층 실패)는 판단과 함께 올린다.
 		labeled := creates[:0]
@@ -514,10 +527,10 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			child := model.ItemRef{Project: it.Project, Item: it.ID}
 			pw := followupParentWrite(ctx, in, fw, child, viaFollowup, now)
 			var pres *store.ParentResult
-			var prefused *judge.ParentRefusal
+			var pskip *FollowupParentSkip
 			if err := t.Savepoint(func(sp *store.Tx) error {
 				var err error
-				pres, prefused, err = addFollowupWithParent(sp, it, pw)
+				pres, pskip, err = addFollowupWithParent(sp, it, pw, in.SessionID)
 				return err
 			}); err != nil {
 				var perr *followupParentError
@@ -558,26 +571,40 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 				"item": it.ID,
 				"why":  "이 마무리의 followups 로 만들었다 — 다음 마무리에서 이을 수 있다",
 			})
-			parents.record(t, in.SessionID, child, pres, prefused)
+			parents.record(child, pres, pskip)
 			if pres != nil {
 				it.Parent = pres.After // 응답 항목의 부모는 같은 Tx 에서 다시 읽은 행의 것이다
 			}
 			out.Followups = append(out.Followups, it)
 		}
 		// ★ 이은 후속은 지금 부모가 없을 때만 붙인다(KeepParent - 이미 있는 부모를 덮지 않는다). 쓰는 쪽 관문은 붙이든 그대로 두든
-		//   SetParent 가 먼저 다시 잰다.
+		//   SetParent 가 먼저 다시 잰다. 분류 때 본 카드가 아니면(swapped) 부모를 쓰지 않고 건너뛴다.
 		for _, id := range linked {
 			child := model.ItemRef{Project: in.Project, Item: id}
-			res, err := t.SetParent(followupParentWrite(ctx, in, fw, child, viaFollowupLink, now))
-			refusal, err := parentRefusalOf(err)
-			if err != nil {
-				return err
+			var res store.ParentResult
+			var skip *FollowupParentSkip
+			if swapped[id] {
+				sk := linkTargetChangedSkip(child)
+				skip = &sk
+			} else {
+				var refusal *judge.ParentRefusal
+				res, err = t.SetParent(followupParentWrite(ctx, in, fw, child, viaFollowupLink, now))
+				if refusal, err = parentRefusalOf(err); err != nil {
+					return err
+				}
+				if refusal != nil {
+					sk := skipOfRefusal(child, refusal)
+					skip = &sk
+				}
 			}
-			if refusal != nil {
-				parents.record(t, in.SessionID, child, nil, refusal)
+			if skip != nil {
+				if err := recordFollowupParentSkip(t, in.SessionID, *skip); err != nil {
+					return err
+				}
+				parents.record(child, nil, skip)
 				continue
 			}
-			parents.record(t, in.SessionID, child, &res, nil)
+			parents.record(child, &res, nil)
 		}
 		out.FollowupParents = parents.result()
 		finishEv["count"] = len(out.Followups) // 실제로 만든 수(위 finishEv 의 ★)
@@ -701,6 +728,9 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		return nil
 	})
 	if err != nil {
+		if finishWriterRefused(err) {
+			return FinishResult{}, err // 쓰기 전의 거절 - 실패 이벤트도 안 남긴다(위 Tx 머리의 ★)
+		}
 		s.logFail(ctx, "item.finish", in.Project, in.SessionID, err, finishAbout(in))
 		s.log.ErrorContext(ctx, "마무리 실패",
 			"project", clip(in.Project, 64), "session_id", clip(in.SessionID, 64),

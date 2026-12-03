@@ -185,7 +185,8 @@ with the `fd show` command printed in the reply.
 under its parent (as siblings). Existing cards linked by id get the parent only when they have none; a card that already has a parent
 is left alone. If a followup names the card it would be parented to (after flattening) in `after`, the explicit `after` wins and the
 followup is created without a parent (`after_is_parent`). The response separates how many were attached, the parent, the ones left
-alone, and the ones skipped.
+alone, and the ones skipped, and each skipped followup comes with the command to attach it later (`fd parent <followup> <parent>`). A
+version-26 server does not attach the default parent (the response has no parent lines — upgrade the server).
 
 `fd show` (MCP `show`) also prints the family. A child card gets one line "부모: <id> (프로젝트 <p>) — state · title" (or "not in
 the ledger" when the parent row is gone); a parent card gets "자식 n/m 열림 · 닫힘 k" (n open children (open · claimed), m in total,

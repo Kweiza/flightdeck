@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -21,13 +22,17 @@ import (
 // ★ 건너뛰는 것은 부모 관계 판정의 업무 거절(*judge.ParentRefusal)뿐이다 - 그 후속의 부모만 빼고 후속 · 판단 · 종료는 그대로 간다(부수
 //   쓰기의 거절이 본체를 되감지 않는다). 그중 child_after_parent 는 after_is_parent 다: 후속이 명시한 선행(after)이 부모가 될 카드를
 //   가리키면 **명시한 선행이 이기고** 기본 부모를 건너뛴다. 주체 철회(auth.ErrActorGone) · 세션 관문 · DB 오류는 삼키지 않고 묶음
-//   전체를 올린다 - 쓰는 쪽이 틀렸다는 뜻이라 후속 하나의 사정이 아니다.
+//   전체를 올린다 - 쓰는 쪽이 틀렸다는 뜻이라 후속 하나의 사정이 아니다. 그 거절(finishWriterRefused)로 선 마무리는 원장 변화가
+//   종류 불문 0 이다(예약 이벤트도 버린다 - finish.go).
+// ★ 이은 후속이 분류 때 본 카드가 아니면(옮겨지고 같은 좌표에 새 카드 - created_at 이 다르다) 부모를 쓰지 않고 건너뛴다
+//   (link_target_changed). 남이 만든 부모 없는 카드에 이 마무리의 부모를 쓰지 않는다.
+// ★ 건너뛰기 기록(item.followup_parent_skipped)은 같은 트랜잭션의 INSERT 다(새 후속은 그 저장점 안) - 되감기면 함께 사라진다.
 
 // FollowupParentAfterIsParent 는 후속의 명시 선행이 기본 부모(마무리 항목, 또는 그 뿌리)를 가리켜 부모를 건너뛴 사유 코드다.
 const FollowupParentAfterIsParent = "after_is_parent"
 
-// eventFollowupParentSkipped 는 후속의 부모를 건너뛴 기록이다(item · project · code · why). 후속 자체는 만들었다 · 이었다.
-const eventFollowupParentSkipped = "item.followup_parent_skipped"
+// FollowupParentLinkTargetChanged 는 이은 후속의 카드가 분류 때 본 카드가 아니라(같은 좌표에 다른 카드) 부모를 건너뛴 사유 코드다.
+const FollowupParentLinkTargetChanged = "link_target_changed"
 
 // FollowupParents 는 이 마무리가 후속에 건 부모의 결과다. 만든 후속도 이은 후속도 없으면 FinishResult 에 칸이 없다(nil).
 type FollowupParents struct {
@@ -87,8 +92,10 @@ const (
 )
 
 // addFollowupWithParent 는 저장점 sp 안에서 후속 하나를 만들고 기본 부모를 건다. 부모 판정은 INSERT 전에 한다(쓰는 쪽 관문 거절이
-// 후속을 반쯤 남기지 않게). 업무 거절이면 부모 없이 만들고 그 거절을 낸다. 부모 쪽 그 밖의 오류는 followupParentError 로 감싼다.
-func addFollowupWithParent(sp *store.Tx, it model.Item, pw store.ParentWrite) (*store.ParentResult, *judge.ParentRefusal, error) {
+// 후속을 반쯤 남기지 않게). 업무 거절이면 부모 없이 만들고 건너뛰기 기록을 **같은 저장점 안에** 넣는다(저장점이 되감기면 함께 사라진다).
+// 부모 쪽 그 밖의 오류(건너뛰기 기록 실패 포함)는 followupParentError 로 감싼다.
+// sessionID 는 기록의 세션이다(요청 세션 - 다른 후속 기록과 같다).
+func addFollowupWithParent(sp *store.Tx, it model.Item, pw store.ParentWrite, sessionID string) (*store.ParentResult, *FollowupParentSkip, error) {
 	_, err := sp.PlanNewChildParent(pw, it.After)
 	refusal, err := parentRefusalOf(err)
 	if err != nil {
@@ -97,17 +104,41 @@ func addFollowupWithParent(sp *store.Tx, it model.Item, pw store.ParentWrite) (*
 	if err := sp.AddItem(it); err != nil {
 		return nil, nil, err
 	}
-	if refusal != nil {
-		return nil, refusal, nil
+	var res store.ParentResult
+	if refusal == nil {
+		res, err = sp.SetParent(pw)
+		if refusal, err = parentRefusalOf(err); err != nil {
+			return nil, nil, &followupParentError{Err: err}
+		}
 	}
-	res, err := sp.SetParent(pw)
-	if refusal, err = parentRefusalOf(err); err != nil {
-		return nil, nil, &followupParentError{Err: err}
-	}
 	if refusal != nil {
-		return nil, refusal, nil
+		skip := skipOfRefusal(pw.Child, refusal)
+		if err := recordFollowupParentSkip(sp, sessionID, skip); err != nil {
+			return nil, nil, &followupParentError{Err: err}
+		}
+		return nil, &skip, nil
 	}
 	return &res, nil, nil
+}
+
+// skipOfRefusal 은 부모 판정의 업무 거절을 응답 · 기록의 건너뛰기로 바꾼다(child_after_parent 만 after_is_parent 로).
+func skipOfRefusal(child model.ItemRef, r *judge.ParentRefusal) FollowupParentSkip {
+	code := r.Code
+	if code == judge.CodeChildAfterParent {
+		code = FollowupParentAfterIsParent
+	}
+	return FollowupParentSkip{Item: child, Code: code, Reason: r.Reason}
+}
+
+// linkTargetChangedSkip 은 이은 후속의 카드가 분류 때 본 카드가 아닌 건너뛰기다.
+func linkTargetChangedSkip(child model.ItemRef) FollowupParentSkip {
+	return FollowupParentSkip{Item: child, Code: FollowupParentLinkTargetChanged,
+		Reason: "이을 카드가 분류 뒤 바뀌었다(같은 좌표에 다른 카드 - 만든 시각이 다르다) - 남의 카드에 부모를 쓰지 않는다"}
+}
+
+// recordFollowupParentSkip 은 건너뛰기 하나를 같은 트랜잭션(t 가 저장점이면 그 안)에 기록한다.
+func recordFollowupParentSkip(t *store.Tx, sessionID string, sk FollowupParentSkip) error {
+	return t.RecordFollowupParentSkipped(sk.Item, sessionID, sk.Code, clip(sk.Reason, 300)+" — 후속은 그대로 두고 부모만 건너뛴다")
 }
 
 // followupParentTally 는 한 마무리의 후속 부모 결과를 모은다.
@@ -116,20 +147,13 @@ type followupParentTally struct {
 	touched bool // 만든 후속이나 이은 후속이 하나라도 있었다
 }
 
-// record 는 후속 child 하나의 결과를 싣는다(res 와 refusal 중 하나). 건너뛰면 원장에 사유를 남긴다.
-func (p *followupParentTally) record(t *store.Tx, sessionID string, child model.ItemRef, res *store.ParentResult, refusal *judge.ParentRefusal) {
+// record 는 후속 child 하나의 결과를 싣는다(res 와 skip 중 하나). 순수하다 - 건너뛰기의 원장 기록은 그것을 정한 자리가 같은
+// 트랜잭션에 이미 넣었다(recordFollowupParentSkip).
+func (p *followupParentTally) record(child model.ItemRef, res *store.ParentResult, skip *FollowupParentSkip) {
 	p.touched = true
 	switch {
-	case refusal != nil:
-		code := refusal.Code
-		if code == judge.CodeChildAfterParent {
-			code = FollowupParentAfterIsParent
-		}
-		p.out.Skipped = append(p.out.Skipped, FollowupParentSkip{Item: child, Code: code, Reason: refusal.Reason})
-		t.LogEvent(eventFollowupParentSkipped, child.Project, sessionID, map[string]any{
-			"item": child.Item, "code": code,
-			"why": clip(refusal.Reason, 300) + " — 후속은 그대로 두고 부모만 건너뛴다",
-		})
+	case skip != nil:
+		p.out.Skipped = append(p.out.Skipped, *skip)
 	case res == nil:
 	case res.Unchanged && res.Before != nil:
 		p.out.Kept = append(p.out.Kept, FollowupParentKept{Item: child, Parent: *res.Before})
@@ -147,4 +171,16 @@ func (p *followupParentTally) result() *FollowupParents {
 	}
 	out := p.out
 	return &out
+}
+
+// finishWriterRefused 는 마무리를 세운 오류가 **쓰기 전의 거절**인가다: 잠금 안 재인가(주체 철회 · 꺼짐 auth.ErrActorGone, 세션 몫
+// *SessionForbiddenError, 잠금을 기다리는 동안 지워진 세션 NFSession)와 부모 쓰기의 쓰는 쪽 관문(*store.ParentGateError). 이것이면
+// 마무리의 원장 변화는 종류 불문 0 이다(예약 이벤트 · 실패 이벤트도 없다 - finish.go). 그 밖의 실패(DB · 선점 · 저장점)는 시도 기록과
+// item.finish.fail 을 그대로 남긴다.
+func finishWriterRefused(err error) bool {
+	var forbidden *SessionForbiddenError
+	var gate *store.ParentGateError
+	var nf *store.NotFoundError
+	return errors.Is(err, auth.ErrActorGone) || errors.As(err, &forbidden) || errors.As(err, &gate) ||
+		(errors.As(err, &nf) && nf.Kind == store.NFSession)
 }

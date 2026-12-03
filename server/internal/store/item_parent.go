@@ -36,6 +36,24 @@ const itemChildrenWhere = `parent_id = ? AND COALESCE(parent_project, project) =
 // 그 값으로 되쓴다). 이벤트 프로젝트는 자식 프로젝트다.
 const EventItemParent = "item.parent"
 
+// EventItemFollowupParentSkipped 는 finish 가 후속 하나의 기본 부모를 건너뛴 기록이다(item · code · why). 후속 자체는 만들었다 · 이었다.
+// 그 후속을 만든 · 이은 것과 **같은 트랜잭션**의 INSERT 다(RecordFollowupParentSkipped) - 되감기면 함께 사라지고 커밋되면 반드시 있다.
+// 예약 이벤트(Tx.LogEvent)로 두면 묶음이 롤백돼도 「건너뛰었다」만 원장에 남고, 커밋 뒤 따로 넣다 실패하면 성공한 마무리의 건너뛰기가 없다.
+const EventItemFollowupParentSkipped = "item.followup_parent_skipped"
+
+// RecordFollowupParentSkipped 는 후속 child 의 기본 부모를 건너뛴 기록을 같은 트랜잭션에 넣는다(EventItemFollowupParentSkipped). 이벤트
+// 프로젝트는 후속의 프로젝트다.
+func (t *Tx) RecordFollowupParentSkipped(child model.ItemRef, sessionID, code, why string) error {
+	body, err := json.Marshal(markTxOutcome(map[string]any{"item": child.Item, "code": code, "why": why}, true))
+	if err != nil {
+		return fmt.Errorf("부모 건너뛰기 기록 직렬화 실패: %w", err)
+	}
+	if err := t.insertEvent(time.Now(), child.Project, sessionID, EventItemFollowupParentSkipped, string(body)); err != nil {
+		return fmt.Errorf("부모 건너뛰기 기록 넣기 실패(project=%q id=%q): %w", clip(child.Project, 64), clip(child.Item, 64), err)
+	}
+	return nil
+}
+
 // putParentSQL 은 부모 칸 두 개를 함께 쓰는 유일한 문장이다(인자: 부모 프로젝트 · 부모 id · 자식 프로젝트 · 자식 id - encodeParent 의
 // 두 값을 그대로 싣는다).
 const putParentSQL = `UPDATE item SET parent_project = ?, parent_id = ? WHERE project = ? AND id = ?`

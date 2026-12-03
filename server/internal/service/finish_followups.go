@@ -144,6 +144,20 @@ func (s *Service) judgeMissingFollowups(ctx context.Context, in FinishInput) *Re
 // 가 막는다.** 그 함수가 술어를 갈라 "아직 어느 판단에도 안 매달린 것"만 관문에 넘긴다.
 // 이 함수는 **자격의 정의**이고, 자격은 넓은 것이 맞다.
 func (s *Service) sessionSpawnedOpen(ctx context.Context, in FinishInput) ([]string, bool) {
+	items, observed := s.sessionSpawnedOpenItems(ctx, in)
+	if !observed {
+		return nil, false
+	}
+	var out []string
+	for _, it := range items {
+		out = append(out, it.ID)
+	}
+	return out, true
+}
+
+// sessionSpawnedOpenItems 는 sessionSpawnedOpen 의 항목 행이다(id 순). 잇기(classifyFollowups)는 그 행의 정체(만든 시각)를 함께
+// 가져가 트랜잭션 안 재조회와 맞댄다 - 같은 좌표에 다른 카드가 들어선 것을 가른다.
+func (s *Service) sessionSpawnedOpenItems(ctx context.Context, in FinishInput) ([]model.Item, bool) {
 	claim, err := s.st.GetClaim(ctx, in.Project, in.ItemID)
 	if err != nil || claim.At.IsZero() {
 		return nil, false // 언제부터 쥐었는지 모르면 자를 지점이 없다
@@ -161,7 +175,7 @@ func (s *Service) sessionSpawnedOpen(ctx context.Context, in FinishInput) ([]str
 		evs = append(evs, part...)
 	}
 	seen := map[string]bool{}
-	var out []string
+	var out []model.Item
 	for _, e := range evs {
 		id := eventItemID(e)
 		// ★ **커밋이 확인된 생성만 만든 것이다.** 두 kind 다 Tx.LogEvent 로 예약돼 롤백 뒤에도 원장에 남고, 결말은
@@ -183,11 +197,11 @@ func (s *Service) sessionSpawnedOpen(ctx context.Context, in FinishInput) ([]str
 		if err != nil || it.State != model.ItemOpen {
 			continue // 못 읽었거나 이미 닫혔다
 		}
-		out = append(out, id)
+		out = append(out, it)
 	}
 	// 두 질의를 이어 붙였으므로 시각 순서가 깨져 있다. 정렬해 둔다 — 이 목록이 거절
 	// 문구와 안내에 그대로 실리고, 순서가 흔들리면 같은 상태에 다른 응답이 나간다.
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, true
 }
 
@@ -348,8 +362,15 @@ type followupCreate struct {
 // "이으려던 것이 없다"는 진짜 사유를 낼 자리가 finish.go 의 ③ 밖에 없다.
 type followupPlan struct {
 	Create   []followupCreate
-	Link     []string
+	Link     []followupLink
 	Eligible []string
+}
+
+// followupLink 는 이을 후속 하나다. CreatedAt 은 분류 때 읽은 카드의 만든 시각이다 - 트랜잭션 안 재조회가 같은 카드인지 이것으로
+// 맞댄다(옮겨지고 같은 좌표에 새 카드가 들어서면 id 는 같아도 다르다).
+type followupLink struct {
+	ID        string
+	CreatedAt time.Time
 }
 
 // followupProject 는 후속 하나가 만들어질 프로젝트다.
@@ -377,12 +398,14 @@ func (s *Service) classifyFollowups(ctx context.Context, in FinishInput) (follow
 	if len(in.Followups) == 0 {
 		return plan, nil
 	}
-	eligible, observed := s.sessionSpawnedOpen(ctx, in)
-	plan.Eligible = eligible // 거절 문구가 이름을 내는 데 쓴다 — 위 followupPlan 주석
-	canLink := make(map[string]bool, len(eligible))
-	for _, id := range eligible {
-		canLink[id] = true
+	spawned, observed := s.sessionSpawnedOpenItems(ctx, in)
+	var eligible []string
+	canLink := make(map[string]model.Item, len(spawned))
+	for _, it := range spawned {
+		eligible = append(eligible, it.ID)
+		canLink[it.ID] = it
 	}
+	plan.Eligible = eligible // 거절 문구가 이름을 내는 데 쓴다 — 위 followupPlan 주석
 	for i, f := range in.Followups {
 		fp := followupProject(in, f)
 		// ★ **잇기는 자기 프로젝트만이다.** 잇기의 자격은 「이 세션이 이 선점 뒤에 만든
@@ -390,8 +413,8 @@ func (s *Service) classifyFollowups(ctx context.Context, in FinishInput) (follow
 		//   교차 프로젝트로 넓히려면 그 술어부터 넓혀야 하고, 그것은 이 항목의 축이 아니다
 		//   — 여기서 그냥 통과시키면 **남의 프로젝트의 같은 id 가 내 판단에 이어진다**.
 		//   그래서 대상 프로젝트가 다르면 잇기 후보에서 아예 뺀다(아래 거절이 이름을 댄다).
-		if fp == in.Project && canLink[f.ID] {
-			plan.Link = append(plan.Link, f.ID)
+		if it, ok := canLink[f.ID]; ok && fp == in.Project {
+			plan.Link = append(plan.Link, followupLink{ID: f.ID, CreatedAt: it.CreatedAt})
 			continue
 		}
 		// ★ 워크스페이스 관문 — 명부 밖 프로젝트를 지목한 후속은 여기서 끊긴다.
