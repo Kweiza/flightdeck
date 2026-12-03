@@ -441,6 +441,13 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	// ★ 남은 인자는 어떤 쓰기 · 표지 조회보다 먼저 거절한다. 플래그 파서는 첫 비플래그 인자에서 멈추므로(`--path a b --parent root`)
+	//   그 뒤 플래그가 통째로 버려진다 - 그대로 보내면 부모(뒤에 준 --parent)를 잃은 카드가 표지 확인 없이 생긴다.
+	if fs.NArg() > 0 {
+		fmt.Fprintf(out, "알 수 없는 인자 %q - 만들지 않았다(쓰기 0). 값이 여럿인 플래그는 플래그마다 다시 준다(--path a --path b)\n",
+			clip(fs.Arg(0), 80))
+		return 2
+	}
 	parent, why := parentFlags(fs, *parentID, *parentProject)
 	if why != "" {
 		fmt.Fprintln(out, why)
@@ -456,17 +463,25 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	// ★ add 도 셋 중 하나다. 앞서 여기만 안 읽어서 `-` 한 글자가 본문으로 저장됐다.
 	text := a.resolveBody(*body)
 
-	// ★ 부모를 실은 등록은 서버의 능력 표지부터 - 세션 열기(POST)보다도 먼저다(거절이면 이 실행의 쓰기 0, addparent.go).
+	// ★ 부모를 실은 등록은 서버의 능력 표지부터 - CLI 에서는 세션 열기(POST)보다도 먼저다(거절이면 이 실행의 쓰기 0, addparent.go).
 	if parent != nil {
 		if err := a.requireItemParent(ctx); err != nil {
 			fmt.Fprintln(out, "항목을 만들지 않았다: "+err.Error())
 			return 1
 		}
 	}
-	sess, _ := a.sessionID(ctx, *session)
+	sess, serr := a.sessionID(ctx, *session)
+	// ★ 부모를 실은 등록이 --cc-session 으로 댄 세션을 못 열었으면(거절 · 오류) 등록을 보내지 않는다. 빈 세션으로 보내면 「댄 세션」이
+	//   「세션 없는 쓰기」로 바뀌어 세션 몫 관문(세션 범위 · 기기)을 건너뛴다. 부모 없는 등록은 옛 동작 그대로다. 까닭은 상태 · 알려진
+	//   코드만 싣는다(diagOf - 앞단이 되비친 본문을 옮기지 않는다).
+	if serr != nil && parent != nil && strings.TrimSpace(*session) != "" {
+		fmt.Fprintln(out, "항목을 만들지 않았다(등록 POST 0): --cc-session 의 세션을 열지 못했다("+diagOf(serr)+") - fd doctor 로 본 뒤 다시 불러라")
+		return 1
+	}
 	a.cli.Session = sess
+	target := a.TargetProject(*project)
 	res, err := a.cli.Write(ctx, "add", "/api/v1/items", addReq{
-		Project: a.TargetProject(*project), SessionID: sess, ID: *id, Title: *title, Body: text,
+		Project: target, SessionID: sess, ID: *id, Title: *title, Body: text,
 		Paths: paths, Labels: labels, After: after, Parent: toParentWire(parent),
 	})
 	if err != nil {
@@ -475,7 +490,7 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	}
 	r, err := decodeAddResponse(res.Body)
 	if err != nil {
-		fmt.Fprintln(out, undecodedAddLine(err, parent, *id))
+		fmt.Fprintln(out, undecodedAddLine(err, parent, a.TargetProject(""), target, *id))
 		if parent == nil && errors.Is(err, errAddUndecodable) {
 			return 0 // 옛 동작 그대로 - 부모 없는 등록은 응답만 못 읽었을 뿐 만들어졌다
 		}
@@ -493,7 +508,7 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	// 같은 결함이 label 에도 있었다(2026-08-12 최종 전수 리뷰가 잡았다). 이 갈림을
 	// 기계로 막는 것이 cmd/fd/renderer_pairing_test.go 다.
 	fmt.Fprint(out, mcpsrv.RenderAdd(r))
-	if line := mcpsrv.ParentUnconfirmedLine(parent, r.Item); line != "" {
+	if line := mcpsrv.ParentUnconfirmedLine(a.TargetProject(""), parent, r.Item); line != "" {
 		fmt.Fprint(out, line)
 		return 1
 	}

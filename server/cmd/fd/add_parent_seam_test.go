@@ -147,7 +147,7 @@ func TestAddParentSeam(t *testing.T) {
 	// 능력 표지를 못 읽음 · 표지 없음: POST 0 · 세션 열기 0 · 항목 0.
 	before := items()
 	for _, c := range []struct{ mode, want string }{
-		{"plain404", "(/healthz 404 (코드 없음))"},
+		{"plain404", "(/healthz 404 (알려진 코드 없음))"},
 		{"noroute", "(/healthz 404 no_route)"},
 		{"oldhealth", "item_parent 표지가 없다"},
 	} {

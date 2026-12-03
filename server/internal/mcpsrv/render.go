@@ -2087,14 +2087,25 @@ func RenderAdd(r service.AddItemResult) string {
 }
 
 // ParentUnconfirmedLine 은 부모를 실어 보낸 등록(requested 가 nil 아님)의 응답 카드에 부모가 없을 때의 한 줄이다(아니면 빈 글). 순수
-// 함수다. 카드는 생겼다 - 「못 만들었다」가 아니다(다시 부르면 중복 거절이다). 부모만 모른다: 응답을 낸 서버가 부모를 모르는 판이었을
-// 수 있다(표지를 본 뒤 서버가 바뀌었다). CLI(fd add)와 MCP(add)가 같은 줄을 낸다.
-func ParentUnconfirmedLine(requested *model.ItemRef, it model.Item) string {
+// 함수다. 카드는 생겼다 - 「못 만들었다」가 아니다(다시 부르면 중복 거절이다 - 줄이 그것을 먼저 말한다). 부모만 모른다: 응답을 낸 서버가
+// 부모를 모르는 판이었을 수 있다(표지를 본 뒤 서버가 바뀌었다). CLI(fd add)와 MCP(add)가 같은 줄을 낸다. home 은 부른 쪽의 지금
+// 프로젝트다 - 카드가 다른 프로젝트에 생겼으면 재조회 명령이 --project 를 싣는다(ShowItemCommand).
+func ParentUnconfirmedLine(home string, requested *model.ItemRef, it model.Item) string {
 	if requested == nil || it.Parent != nil {
 		return ""
 	}
-	return fmt.Sprintf("카드 %s 는 만들어졌다 - 부모(%s)는 확인하지 못했다(응답에 부모가 없다 - 서버가 부모를 모르는 판일 수 있다). "+
-		"`fd show %s` 로 다시 읽어 부모를 확인해라\n", it.ID, requested.Item, it.ID)
+	return fmt.Sprintf("부모 미확인: 카드 %s 는 만들어졌다 - 다시 부르지 마라(중복 거절이다). 부모(%s)는 확인하지 못했다(응답에 부모가 "+
+		"없다 - 서버가 부모를 모르는 판일 수 있다). %s 로 다시 읽어 부모를 확인해라\n", it.ID, requested.Item,
+		ShowItemCommand(home, it.Project, it.ID))
+}
+
+// ShowItemCommand 는 카드 하나를 다시 읽는 명령(`fd show <id>`)이다. 순수 함수다. 카드의 프로젝트가 지금 프로젝트(home)와 다르면
+// --project 를 싣는다 - 빼면 지금 프로젝트를 읽어 404 나 같은 id 의 남의 카드를 본다.
+func ShowItemCommand(home, project, id string) string {
+	if project != "" && project != home {
+		return fmt.Sprintf("`fd show %s --project %s`", id, project)
+	}
+	return fmt.Sprintf("`fd show %s`", id)
 }
 
 // followupParentLines 는 마무리가 후속에 건 기본 부모의 줄이다. 순수 함수다. 칸이 없으면(후속 0 · 부모를 모르는 옛 서버) 아무 줄도 안

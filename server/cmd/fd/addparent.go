@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -38,8 +39,9 @@ type ParentUnsupportedError struct {
 
 func (e *ParentUnsupportedError) Error() string { return e.Reason }
 
-// requireItemParent 는 부모를 실은 등록 앞의 관문이다(쓰기 0 - 세션 열기보다도 먼저 부른다). 서버 오류 본문은 싣지 않는다(상태 ·
-// 알려진 코드만 - 앞단 프록시가 되비춘 임의 글을 화면에 옮기지 않는다).
+// requireItemParent 는 부모를 실은 등록 앞의 관문이다(등록 POST 0). CLI(fd add)는 세션 열기 **전**에 부른다 - 거절이면 그 실행의 쓰기가
+// 0 이다. MCP 백엔드는 등록 POST **전**에 부른다 - MCP 는 어느 도구든 첫 호출에서 프로세스 공통 세션을 이미 열었다(부모와 무관하게
+// 프로세스당 한 번). 서버 오류 본문은 싣지 않는다(상태 · 알려진 코드만 - 앞단 프록시가 되비춘 임의 글을 화면에 옮기지 않는다).
 func (a *App) requireItemParent(ctx context.Context) error {
 	h, err := a.cli.Healthz(ctx)
 	if err != nil {
@@ -53,14 +55,15 @@ func (a *App) requireItemParent(ctx context.Context) error {
 	return nil
 }
 
-// healthzFailure 는 능력 표지를 못 읽은 까닭 한 토막이다: 상태 · 알려진 코드만(평문 404 와 JSON no_route 를 가른다).
+// healthzFailure 는 능력 표지를 못 읽은 까닭 한 토막이다: 상태 · 알려진 코드만(평문 404 와 JSON no_route 를 가른다). 코드는 진단
+// 출력의 허용 목록 한 자리(diagCode)를 지난다 - 목록 밖 code 는 앞단이 지은 글(되비친 자격증명)일 수 있어 싣지 않고 상태만 낸다.
 func healthzFailure(err error) string {
 	var ae *APIError
 	switch {
-	case errors.As(err, &ae) && ae.Code == "":
-		return fmt.Sprintf("/healthz %d (코드 없음)", ae.Status)
+	case errors.As(err, &ae) && diagCode(ae.Code) != "":
+		return fmt.Sprintf("/healthz %d %s", ae.Status, diagCode(ae.Code))
 	case errors.As(err, &ae):
-		return fmt.Sprintf("/healthz %d %s", ae.Status, clip(ae.Code, 40))
+		return fmt.Sprintf("/healthz %d (알려진 코드 없음)", ae.Status)
 	case Unreachable(err, 0):
 		return "서버에 못 닿았다"
 	}
@@ -91,11 +94,12 @@ func decodeAddResponse(raw []byte) (service.AddItemResult, error) {
 }
 
 // undecodedAddLine 은 201 뒤 응답을 못 읽은 등록의 한 줄이다(CLI · MCP 가 같은 줄을 낸다). 등록은 됐다. 부모를 실었으면 그것을 확인할
-// 길이 응답뿐이라 모른다고 말하고 재조회를 안내한다(성공으로 접지 않는다).
-func undecodedAddLine(err error, parent *model.ItemRef, id string) string {
+// 길이 응답뿐이라 모른다고 말하고 재조회를 안내한다(성공으로 접지 않는다). 재조회 명령은 카드의 프로젝트(project - 보낸 대상)가 지금
+// 프로젝트(home)와 다르면 --project 를 싣는다(mcpsrv.ShowItemCommand).
+func undecodedAddLine(err error, parent *model.ItemRef, home, project, id string) string {
 	line := "등록은 됐으나 " + err.Error()
 	if parent != nil {
-		line += fmt.Sprintf(" - 부모(%s)는 확인하지 못했다(`fd show %s` 로 다시 읽어라)", parent.Item, id)
+		line += fmt.Sprintf(" - 부모(%s)는 확인하지 못했다(%s 로 다시 읽어라)", parent.Item, mcpsrv.ShowItemCommand(home, project, id))
 	}
 	return line
 }

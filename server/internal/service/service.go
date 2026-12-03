@@ -204,6 +204,8 @@ type Service struct {
 	// (PinSubproject)이 잠금 밖 관문(꼴 · 인가 · 세션)을 지나고 쓰기 Tx 에 들기 전에 한 번 부른다. 그 창에서 세션이 지워지거나 정의 ·
 	// 고정이 바뀌는 경합은 실물로 고를 수 없다(outsideSummarizer 와 같은 이유). nil 이면 아무것도 안 한다.
 	afterGate func()
+	// afterAddCommit 은 시험 전용 후크다: add 의 쓰기 Tx 가 커밋된 뒤 · 응답용 되읽기 앞(남이 그 틈에 부모를 바꾸는 경합을 재는 자리).
+	afterAddCommit func()
 
 	// beforeIdemPut 은 시험 전용 후크다: 카드 고정(PinSubproject)이 쓰기 Tx 안에서 같은 키의 기록이 없음을 본 뒤(replayPin) 첫 응답을
 	// 남기기(PutIdemRecordOnce) 직전에, 시도마다 한 번 부른다(인자는 몇 번째 시도인가 - 0 부터). 전역 잠금을 안 거친 기록이 그 틈에

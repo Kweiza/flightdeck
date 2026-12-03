@@ -1582,8 +1582,12 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput) (model.Item, *mo
 		// ★ 부모 판정도 예약 이벤트 **앞**이다 - item.add 예약(LogEvent)은 되감겨도 남으므로, 부모 거절 뒤에 예약하면 「거절한 add」가
 		//   원장에 등록 기록을 남긴다. 받으면 INSERT 뒤 SetParent 가 같은 Tx 에서 같은 판정을 다시 지나 쓴다.
 		//   부모 없는 등록은 이 길을 안 탄다(옛 동작 그대로).
+		//   ★ 세션은 원장에서 찾은 것(w.session)이 아니라 **요청이 댄 것**(in.SessionID)이다. 전환 단계 주체는 원장에 없는 세션 id 로도
+		//   쓰고(requireWriter 가 w.session 을 비운다) 그 빈 값을 넘기면 「명시했지만 없음」이 「생략」이 되어 쓰는 쪽 관문(세션 소유 · 범위)을
+		//   건너뛴다. 댄 id 를 넘기면 관문이 원장에서 다시 찾아 없으면 404(NFSession)다 - 이동과 같은 규칙. 생략(빈 id)은 세션 없는 쓰기다.
+		//   부모 없는 등록은 이 값을 안 쓴다(옛 동작 그대로).
 		pw := store.ParentWrite{Child: model.ItemRef{Project: in.Project, Item: in.ID}, Parent: parent, Via: "add",
-			Actor: store.Actor{Principal: principalOf(ctx)}, SessionID: w.session, SessionPermit: sessionPermit("add"), At: s.now()}
+			Actor: store.Actor{Principal: principalOf(ctx)}, SessionID: in.SessionID, SessionPermit: sessionPermit("add"), At: s.now()}
 		var plan judge.ParentPlan
 		if parent != nil {
 			var perr error
@@ -1618,6 +1622,9 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput) (model.Item, *mo
 			"project", clip(in.Project, 64), "item", clip(in.ID, 64), "error", err.Error())
 		return model.Item{}, nil, err
 	}
+	if s.afterAddCommit != nil {
+		s.afterAddCommit()
+	}
 	// ★ **못 읽어도 등록 확인을 낸다**(DESIGN §5「쓰기 뒤 조회가 실패하면」). 항목은 위
 	// 트랜잭션에서 이미 큐에 들어갔다 — 여기서 오류를 올리면 세션은 "못 만들었다"고 믿는데
 	// 큐에는 있고, 재시도하면 store 가 중복으로 거절한다. 만들지도 다시 만들지도 못하는
@@ -1633,8 +1640,11 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput) (model.Item, *mo
 		s.log.WarnContext(ctx, "항목 등록 뒤 되읽기 실패 — 등록은 커밋됐다",
 			"project", clip(in.Project, 64), "item", clip(in.ID, 64), "error", err.Error())
 		saved = it
-		saved.Parent = written // 부모는 요청이 아니라 SetParent 가 같은 Tx 에서 다시 읽은 행의 것이다
 	}
+	// ★ 부모는 되읽기가 아니라 SetParent 가 같은 쓰기 Tx 에서 다시 읽은 행의 것(written)이다 - parent_flattened_from 과 같은 시점이다.
+	//   커밋 뒤 되읽기의 Parent 로 덮으면 그 사이 남이 부모를 바꾼 값과 이 Tx 의 펴짐이 한 201 에 섞이고, 그 바이트가 멱등 응답으로
+	//   남는다. 다른 칸은 되읽기 그대로다.
+	saved.Parent = written
 	s.log.InfoContext(ctx, "항목 등록",
 		"project", in.Project, "session_id", in.SessionID, "item", it.ID, "count", len(it.After))
 	return saved, flattened, nil

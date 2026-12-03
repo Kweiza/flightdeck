@@ -76,18 +76,23 @@ func TestAddParentOverMCPFlattensAndRefuses(t *testing.T) {
 	}
 }
 
-// 부모를 실어 보냈는데 응답 카드에 부모가 없으면(옛 서버가 칸을 버렸다) 「카드는 생겼다 · 부모 미확인 · 재조회」다. 부모를 안 실었거나
-// 부모가 실렸으면 빈 글이다.
+// 부모를 실어 보냈는데 응답 카드에 부모가 없으면(옛 서버가 칸을 버렸다) 「부모 미확인 · 카드는 생겼다 · 다시 부르지 마라 · 재조회」다.
+// 재조회 명령은 카드가 지금 프로젝트(home)와 다른 프로젝트에 생겼을 때만 --project 를 싣는다. 부모를 안 실었거나 부모가 실렸으면 빈 글이다.
 func TestParentUnconfirmedLine(t *testing.T) {
 	req := &model.ItemRef{Project: "p", Item: "mom"}
-	if got := ParentUnconfirmedLine(req, model.Item{ID: "kid"}); !strings.Contains(got, "카드 kid 는 만들어졌다") ||
-		!strings.Contains(got, "부모(mom)는 확인하지 못했다") || !strings.Contains(got, "`fd show kid`") {
-		t.Fatalf("미확인 줄: %q", got)
+	got := ParentUnconfirmedLine("p", req, model.Item{Project: "p", ID: "kid"})
+	for _, want := range []string{"부모 미확인", "카드 kid 는 만들어졌다", "다시 부르지 마라", "부모(mom)는 확인하지 못했다", "`fd show kid`"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("미확인 줄에 %q 가 없다: %q", want, got)
+		}
 	}
-	if got := ParentUnconfirmedLine(nil, model.Item{ID: "kid"}); got != "" {
+	if got := ParentUnconfirmedLine("p", req, model.Item{Project: "q", ID: "kid"}); !strings.Contains(got, "`fd show kid --project q`") {
+		t.Fatalf("다른 프로젝트 카드의 재조회 명령: %q", got)
+	}
+	if got := ParentUnconfirmedLine("p", nil, model.Item{ID: "kid"}); got != "" {
 		t.Fatalf("부모 없는 등록: %q", got)
 	}
-	if got := ParentUnconfirmedLine(req, model.Item{ID: "kid", Parent: req}); got != "" {
+	if got := ParentUnconfirmedLine("p", req, model.Item{ID: "kid", Parent: req}); got != "" {
 		t.Fatalf("부모 실린 응답: %q", got)
 	}
 }

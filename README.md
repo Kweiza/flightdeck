@@ -177,7 +177,9 @@ Over MCP it is `add(parent: {item: "ui", project?: "web"})`. The parent must be 
 same workspace. If you pick a child as the parent, the card goes under that child's parent (the reply says it was flattened). A card
 that has children cannot become a child, and a child cannot list its own parent in `after`. A refused add creates nothing — create the
 parent card and run the same command again. If the server is an older build that does not know parents, fd stops before sending
-(`/healthz` has no `item_parent` — upgrade the server).
+(`/healthz` has no `item_parent` — upgrade the server). It also does not send when the session named by `--cc-session` cannot be
+opened. If the reply carries no parent ("parent unconfirmed"), the card already exists — do not create it again; check the parent
+with the `fd show` command printed in the reply.
 
 `finish` followups become children of the card being finished without any extra argument. If that card is itself a child, they go
 under its parent (as siblings). Existing cards linked by id get the parent only when they have none; a card that already has a parent

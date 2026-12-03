@@ -286,7 +286,7 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //     400)이나 옛 current 를 강등 뒤에도 재생한다. 같은 키의 재시도는 핸들러가 처음부터 다시 지나 개정을 찾는다.
 //   - 카드 고정 라우트(replaySubprojectPin): 어느 응답도 안 남긴다 - 서비스가 고정과 같은 트랜잭션에서 200 의 바이트만 공통 표에
 //     남긴다(거절은 저장 0). 같은 키의 재시도는 핸들러가 지금 관문을 지난 뒤 그 기록을 찾는다.
-//   - 부모 판정 거절(parentStateCodes - judge.ParentCodes 전부: 부모 없음 · 워크스페이스 밖 · 자식 있음 · 부모를 선행으로 …): 안 남긴다 -
+//   - 부모 판정 거절(judge.IsParentCode - 판정 표의 코드 전부: 부모 없음 · 워크스페이스 밖 · 자식 있음 · 부모를 선행으로 …): 안 남긴다 -
 //     아무것도 쓰지 않은 거절이고 원장 상태에 기댄다. 남기면 부모 카드를 만든 뒤(또는 선행을 끊은 뒤) 같은 키의 재시도(CLI 의 add 는
 //     본문으로 키를 고정한다)가 옛 404 · 409 를 재생한다. 어느 라우트의 것이든 같은 판정 표의 코드다.
 //   - 그 밖(2xx · 다른 4xx): 남긴다.
@@ -300,7 +300,7 @@ func KeepIdemResponse(rule replayRule, status int, code string) bool {
 		return false
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return false
-	case status >= http.StatusBadRequest && (notReadyCodes[code] || parentStateCodes[code]):
+	case status >= http.StatusBadRequest && (notReadyCodes[code] || judge.IsParentCode(code)):
 		return false
 	case rule == replayNeedsHumanAct && status == http.StatusConflict && slices.Contains(service.HumanActCurrentCodes, code):
 		return false
@@ -315,15 +315,6 @@ var notReadyCodes = map[string]bool{
 	service.CodeAssigneeDisabled:  true,
 	service.CodeNotCoordinator:    true,
 }
-
-// parentStateCodes 는 부모 판정 표의 거절 코드 전부다(judge.ParentCodes - 표에서 뽑는다, 손 목록이 아니다).
-var parentStateCodes = func() map[string]bool {
-	m := map[string]bool{}
-	for _, c := range judge.ParentCodes() {
-		m[c] = true
-	}
-	return m
-}()
 
 // RecordedErrorCode 는 응답 본문이 오류 본문(ErrorBody)이면 그 code, 아니면 빈 글이다. 순수 함수다.
 func RecordedErrorCode(body []byte) string {

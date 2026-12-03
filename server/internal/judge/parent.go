@@ -57,6 +57,12 @@ func ParentCodes() []string {
 	return out
 }
 
+// IsParentCode 는 code 가 부모 판정 표의 거절 코드인가다. 순수 함수다(멱등 저장 제외 · REST 거절을 판정 거절로 되옮기기가 이 하나를 쓴다).
+func IsParentCode(code string) bool {
+	_, ok := parentStatus[code]
+	return ok
+}
+
 // ParentStatus 는 거절 코드의 HTTP 상태다. 모르는 코드는 500 이다(새 코드를 표에 안 넣으면 시험이 빨갛다).
 func ParentStatus(code string) int {
 	if s, ok := parentStatus[code]; ok {

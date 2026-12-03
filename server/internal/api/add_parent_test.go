@@ -165,3 +165,46 @@ func TestHealthzAdvertisesItemParent(t *testing.T) {
 		t.Fatalf("healthz item_parent: %s", w.Body.String())
 	}
 }
+
+// 부모를 실은 add 가 세션 id 를 **명시했는데 원장에 없으면** 404 이고 원장 변화가 0 이다(항목 · 선행 · 이벤트). 전환 단계 주체(공용
+// 토큰 · 무인증)도 같다 - 그 주체는 없는 세션 id 로 부모 없는 add 를 하던 옛 클라이언트가 있어 세션 칸만 비우고 받았는데, 그 빈 값을
+// 부모 쓰기에 넘기면 「명시했지만 없음」이 「생략」이 되어 세션 소유 · 범위 관문을 건너뛴다. 부모 없는 add 는 옛 동작 그대로 201 이고,
+// 세션을 생략한 부모 add 도 201 이다(세션 없는 쓰기).
+func TestAddParentWithNamedButMissingSessionIsNotFound(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		tune func(*Options)
+		auth []reqOpt
+	}{
+		{"무인증", nil, nil},
+		{"공용 토큰", func(o *Options) { o.Token = sharedToken }, []reqOpt{bearer(sharedToken)}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			e := newEnv(t, mode.tune)
+			e.openSessionWith("cc-1", nil, mode.auth...)
+			e.okBody(t, e.write(http.MethodPost, "/api/v1/items", addBody("mom", nil), mode.auth...), "부모")
+			const ghost = "no-such-session"
+			withSession := func(b map[string]any, sess string) map[string]any {
+				b["session_id"] = sess
+				return b
+			}
+			before := e.addParentCounts()
+			w := e.write(http.MethodPost, "/api/v1/items", withSession(addBody("kid", map[string]any{"item": "mom"},
+				map[string]any{"item": "mom2"}), ghost), mode.auth...)
+			if w.Code != http.StatusNotFound || errorOf(t, w)["code"] != "not_found" || !strings.Contains(w.Body.String(), ghost) {
+				t.Fatalf("없는 세션 + parent: %d %s", w.Code, w.Body.String())
+			}
+			if after := e.addParentCounts(); after[0] != before[0] || after[1] != before[1] || after[2] != before[2] {
+				t.Fatalf("거절한 add 가 원장을 바꿨다(항목 · 선행 · 이벤트): %v → %v", before, after)
+			}
+			// 대조: 부모가 없으면 같은 없는 세션으로도 옛 동작 그대로 201(세션 칸만 빈다).
+			if w := e.write(http.MethodPost, "/api/v1/items", withSession(addBody("plain", nil), ghost), mode.auth...); w.Code != http.StatusCreated {
+				t.Fatalf("없는 세션 + 부모 없음(옛 동작): %d %s", w.Code, w.Body.String())
+			}
+			// 대조: 세션을 생략한 부모 add 는 세션 없는 쓰기로 선다.
+			if w := e.write(http.MethodPost, "/api/v1/items", addBody("kid", map[string]any{"item": "mom"}), mode.auth...); w.Code != http.StatusCreated {
+				t.Fatalf("세션 생략 + parent: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

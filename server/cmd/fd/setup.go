@@ -996,6 +996,7 @@ var diagKnownCodes = map[string]bool{
 	auth.CodeAccountDisabled: true, auth.CodeCredentialRevoked: true, auth.CodeCredentialUnknown: true,
 	auth.CodeAccountLoginRequired: true, auth.CodeAccountScreenOnly: true, auth.CodeAdminOnly: true,
 	"unauthorized": true, "transport_refused": true, "rate_limited": true, "internal": true,
+	"no_route": true, // 서버가 모르는 경로(api.handleUnmatched) - 옛 서버의 표면 없음을 가른다(능력 표지 조회 등)
 }
 
 // diagCode 는 서버가 낸 기계 갈래(code)를 진단 출력에 실어도 되면 그대로, 아니면 빈 글을 낸다. 순수 함수다. 진단 출력의 code 는

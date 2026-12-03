@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/api"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
@@ -163,6 +164,11 @@ func (b *mcpBackend) apiError(what string, err error) error {
 	var ae *APIError
 	if !errors.As(err, &ae) {
 		return err
+	}
+	// 부모 판정 표의 코드(parent_missing · child_has_children …)는 같은 프로세스 백엔드와 같은 거절(*judge.ParentRefusal)로 되옮긴다 -
+	// 문구만 남기면 직접 연결은 코드를 싣고 운영 MCP(REST)는 버려, 같은 거절이 두 표면에서 다르게 보인다. 404 갈래보다 먼저다.
+	if judge.IsParentCode(ae.Code) {
+		return &judge.ParentRefusal{Code: ae.Code, Reason: ae.Message, Guidance: ae.Guidance}
 	}
 	switch {
 	case ae.Status == http.StatusNotFound:
@@ -323,14 +329,16 @@ func (b *mcpBackend) AddItem(ctx context.Context, in service.AddItemInput) (serv
 		Title: in.Title, Body: in.Body, Paths: in.Paths, Labels: in.Labels,
 		After: toAfterWire(in.After), Parent: toParentWire(in.Parent),
 	})
-	if err != nil {
+	// ★ 값이 없는 실패만 여기서 끝난다. 같은 키의 201 재생(DegradedReplay)은 첫 응답 본문과 표식이 **함께** 온다(b.write) - 본문을
+	//   버리면 부모 확인 · parent_flattened_from 이 재생에서 사라진다(첫 201 에 부모가 없었어도 확인 없이 성공으로 접힌다).
+	if raw == nil {
 		return service.AddItemResult{}, err
 	}
-	r, err := decodeAddResponse(raw)
-	if err != nil {
-		return r, errors.New(undecodedAddLine(err, in.Parent, in.ID))
+	r, derr := decodeAddResponse(raw)
+	if derr != nil {
+		return r, errors.New(undecodedAddLine(derr, in.Parent, b.app.TargetProject(""), in.Project, in.ID))
 	}
-	return r, nil
+	return r, err // err 는 nil 또는 재생 표식이다
 }
 
 func (b *mcpBackend) Finish(ctx context.Context, in service.FinishInput) (service.FinishResult, error) {
