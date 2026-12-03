@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -733,6 +734,19 @@ func TestPGDumpAndRestoreRehearsal(t *testing.T) {
 	ctx := context.Background()
 	dsn, s := pgMigrated(t)
 	pgExec(t, s, `INSERT INTO machine(id, hostname, first_seen, last_seen) VALUES ('m-before', 'h', 't', 't')`)
+	// 이관 밖 칸(증분 027 의 부모 칸)에 값이 찬 원장도 전체 덤프가 그 값과 부분 색인까지 되살린다 - 그 칸은 원장 일곱 표 백업에도 SQLite
+	// 이관에도 없어, 값이 찬 판을 물리는 길은 이 덤프 복원(또는 값을 비운 뒤의 내림)뿐이다.
+	seed(t, s, "p")
+	seed(t, s, "q")
+	mustItem(t, s, "p", "root")
+	mustItem(t, s, "p", "kid")
+	mustItem(t, s, "q", "far")
+	pgExec(t, s, `UPDATE item SET parent_id = 'root' WHERE project = 'p' AND id = 'kid'`)
+	pgExec(t, s, `UPDATE item SET parent_project = 'p', parent_id = 'root' WHERE project = 'q' AND id = 'far'`)
+	if n := pgCount(t, s, `SELECT count(*) FROM item WHERE parent_id IS NOT NULL`); n != 2 {
+		t.Fatalf("전제가 깨졌다 - 부모가 찬 항목이 %d 개다(기대 2)", n)
+	}
+	parentsBefore := parentCells(t, s)
 	undecodableDB(t)
 	// 덤프 자리를 상대 경로로 준다. 스크립트는 다른 디렉토리에서 돈다(runScript) - 절대 경로가 실려야 덤프를 찾는다.
 	base := t.TempDir()
@@ -791,6 +805,15 @@ func TestPGDumpAndRestoreRehearsal(t *testing.T) {
 	}
 	if n := pgCount(t, r, `SELECT count(*) FROM machine WHERE id = 'm-before'`); n != 1 {
 		t.Fatalf("판올림 전 행이 없다(%d)", n)
+	}
+	if got := parentCells(t, r); !slices.Equal(got, parentsBefore) {
+		t.Fatalf("되살린 부모 칸이 %q 다(기대 %q)", got, parentsBefore)
+	}
+	var ixDef string
+	wantIx, _ := pg.AddedIndexOf("item_by_parent")
+	if err := r.db.QueryRowContext(ctx, `SELECT pg_get_indexdef('public.item_by_parent'::regclass)`).Scan(&ixDef); err != nil ||
+		ixDef != wantIx.Def {
+		t.Fatalf("되살린 부모 색인이 %q 다(%v) - 내림의 꼴 대조가 그 원장을 거절한다", ixDef, err)
 	}
 	if n := notOwnedTables(t, r); n != 0 {
 		t.Fatalf("되살린 표 %d개의 주인이 소유 역할이 아니다", n)

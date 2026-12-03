@@ -261,18 +261,18 @@ func TestMigrateDownStaysInTheLedgerSchema(t *testing.T) {
 	}
 }
 
-// 내릴 수 있는 증분이 더한 인덱스는 모두 그 꼴(pg.AddedIndexOf)이 있고, 그 꼴은 갓 깐 판 25 원장의 pg_get_indexdef 그대로다 - 내림의
+// 내릴 수 있는 증분이 더한 인덱스는 모두 그 꼴(pg.AddedIndexOf)이 있고, 그 꼴은 갓 깐 지금 판 원장의 pg_get_indexdef 그대로다 - 내림의
 // 정의 대조가 손으로 쓴 꼴에 기대지 않는다. 목록은 소스(증분 SQL 의 AdditionOf)에서 찾는다.
 func TestAddedIndexDefsMatchAFreshLedger(t *testing.T) {
-	_, s := ledgerAtVersion(t, 25)
+	_, s := ledgerAtVersion(t, SchemaVersion)
 	var names []string
 	for _, m := range pgMigrations {
 		if add, ok := downShape(m); ok {
 			names = append(names, add.Indexes...)
 		}
 	}
-	if len(names) < 3 {
-		t.Fatalf("내릴 수 있는 증분의 인덱스가 %d 개다(%q) - 019 · 023 · 025 의 셋은 있어야 한다", len(names), names)
+	if len(names) < 4 {
+		t.Fatalf("내릴 수 있는 증분의 인덱스가 %d 개다(%q) - 019 · 023 · 025 · 027 의 넷은 있어야 한다", len(names), names)
 	}
 	for _, name := range names {
 		want, ok := pg.AddedIndexOf(name)

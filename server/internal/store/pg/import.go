@@ -72,7 +72,7 @@ func floorOf(steps []Step, top, base int) int {
 // ImportCeiling 은 이관 · 대조가 받는 **대상**(Postgres 원장)의 가장 높은 판이다. ImportVersion 에서 위로 더하기만 한 증분
 // (AdditionOf - 인덱스만 · 이관 밖의 새 표만 · 기존 표에 NULL 칸만)을 빈칸 없이 따라 닿는 판이다 - SQLite 판이 멈춘 뒤 Postgres 에만
 // 오른 증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과 정의
-// 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸)이 그것이다.
+// 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸, 027 - 항목의 부모 칸)이 그것이다.
 //
 // ★ ImportFloor 와 같은 규칙의 위쪽이다: 인덱스만 더한 증분은 표 · 칸 · 행을 안 바꾸므로 그 판의 원장도 옮길 것(Tables)이 같다.
 // 새 표만 더한 증분도 기존 표 · 칸 · 행을 안 바꾸고, 그 표는 SQLite 원본에 없어 옮기지 않는다(PGOnlyTables). 기본값 없는 NULL 칸만
@@ -336,9 +336,12 @@ func PGOnlyColumnsAt(v int) []AddedColumn {
 	return out
 }
 
-// pgOnlyColumns 는 이관 판 위 증분이 더한 칸이다. 칸 뜻은 증분 SQL(025_item_subproject_pin.sql · 026_session_launch.sql)이 정본이다.
-// subproject_pin 은 정의 이름을, launch_rel 은 저장소 안 자리를 가리키는 칸이라 식별자다(NUL 을 바꿔 넣지 않고 거절한다 -
-// Column.Identifier). 바꿔 넣은 `\x00` 은 다른 경로와 같아진다.
+// pgOnlyColumns 는 이관 판 위 증분이 더한 칸이다. 칸 뜻은 증분 SQL(025_item_subproject_pin.sql · 026_session_launch.sql ·
+// 027_item_parent.sql)이 정본이다. subproject_pin 은 정의 이름을, launch_rel 은 저장소 안 자리를, parent_project · parent_id 는 부모
+// 항목 좌표를 가리키는 칸이라 식별자다(NUL 을 바꿔 넣지 않고 거절한다 - Column.Identifier). 바꿔 넣은 `\x00` 은 다른 경로 · 다른
+// 항목과 같아진다.
+// ★ 이 목록은 칸 관문(TableOf) · 이관 · 대조의 「이관 밖 칸」 판정만 쓴다. SQLite 이관이 옮기는 item 칸 목록(tables)에는 넣지 않는다 -
+// SQLite 원본에는 그 칸이 없다.
 var pgOnlyColumns = []AddedColumn{
 	{Table: "item", Col: ref(txt("subproject_pin")), Since: 25, Check: "item_subproject_pin_name",
 		CheckDef: `CHECK (((subproject_pin IS NULL) OR (subproject_pin ~ '^[a-z0-9][a-z0-9-]{0,39}$'::text)))`},
@@ -349,6 +352,8 @@ var pgOnlyColumns = []AddedColumn{
 	{Table: "session", Col: ref(txt("launch_rel")), Since: 26, Check: "session_launch_rel_shape",
 		CheckDef: `CHECK (((launch_rel IS NULL) OR (launch_rel ~ '^([^/[:cntrl:]]+(/[^/[:cntrl:]]+)*)?$'::text)))`},
 	{Table: "session", Col: Column{Name: "attended", Kind: Bool}, Since: 26},
+	{Table: "item", Col: ref(txt("parent_project")), Since: 27},
+	{Table: "item", Col: ref(txt("parent_id")), Since: 27},
 }
 
 // AddedIndex 는 내릴 수 있는 증분(AdditionOf)이 더한 인덱스 하나다: 그 인덱스가 걸린 표와 Postgres 가 그것을 되읽는 꼴
@@ -366,7 +371,7 @@ func AddedIndexOf(name string) (AddedIndex, bool) {
 	return ix, ok
 }
 
-// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023, NULL 칸 025)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
+// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023, NULL 칸 025 · 027)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
 var addedIndexes = map[string]AddedIndex{
 	"event_by_project_kind": {Table: "event",
 		Def: `CREATE INDEX event_by_project_kind ON public.event USING btree (project, kind, id)`},
@@ -375,6 +380,8 @@ var addedIndexes = map[string]AddedIndex{
 			`WHERE (kind = ANY (ARRAY['item.human_turn'::text, 'item.human_act'::text]))`},
 	"item_by_subproject_pin": {Table: "item",
 		Def: `CREATE INDEX item_by_subproject_pin ON public.item USING btree (project, subproject_pin) WHERE (subproject_pin IS NOT NULL)`},
+	"item_by_parent": {Table: "item",
+		Def: `CREATE INDEX item_by_parent ON public.item USING btree (parent_id, parent_project) WHERE (parent_id IS NOT NULL)`},
 }
 
 // columnsBefore 는 판 to 바로 아래(to-1)의 카탈로그에서 표 table 의 칸 이름이다: 옮기는 표 · 그 판보다 먼저 생긴 이관 밖 표의 칸과

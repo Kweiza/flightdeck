@@ -34,7 +34,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 26
+const SchemaVersion = 27
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -1255,6 +1255,9 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 // 비울 길이 없어 없다.
 var downColumnRelease = map[string]string{
 	"item.subproject_pin": "카드마다 `fd project sub pin <항목> --auto` - 닫힌 카드의 고정도 푼다",
+	// 부모 칸 둘은 한 짝이라 같은 길이다(부모 id 를 비우는 쓰기가 부모 프로젝트도 함께 비운다).
+	"item.parent_project": "자식 카드마다 `fd parent <항목> --none` - 닫힌 카드의 부모도 뗀다",
+	"item.parent_id":      "자식 카드마다 `fd parent <항목> --none` - 닫힌 카드의 부모도 뗀다",
 }
 
 // downRefusal 은 잠근 뒤 증분 하나를 내리면 무엇을 잃는가다. 빈 글이면 잃을 것이 없다. 새 표 갈래는 행이 있는 표, 새 칸 갈래는
@@ -1294,7 +1297,7 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 		}
 		if n > 0 {
 			filled = append(filled, fmt.Sprintf("%s.%s %d행", c.Table, c.Col.Name, n))
-			if r, ok := downColumnRelease[c.Table+"."+c.Col.Name]; ok {
+			if r, ok := downColumnRelease[c.Table+"."+c.Col.Name]; ok && !slices.Contains(release, r) {
 				release = append(release, r)
 			}
 		}
