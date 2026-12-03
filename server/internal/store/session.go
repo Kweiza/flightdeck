@@ -185,7 +185,11 @@ func (s *Store) OpenSessionAs(ctx context.Context, project, machineID, worktree,
 
 // sessionCols 는 세션 행의 업무 칸 목록이다. 원장(backup.go 의 sessionLedgerCols)이 이 뒤에 계정 칸을 잇는다 - 칸을 더하면 Scan ·
 // 원장 DTO · 되쓰기 인자가 같이 바뀐다(TestLedgerColumnListsMatchTheSchema 가 스키마와 맞댄다).
-const sessionCols = `id, project, machine_id, worktree, cc_session_id, label, state, blocked_why, opened_at, harness, launch_rel, attended`
+var sessionCols = strings.Join(sessionColList, ", ")
+
+// sessionColList 는 sessionCols 의 칸 이름 하나하나다(정본) - 별칭을 붙여 이을 자리(sessionColsOf)가 글을 쪼개지 않고 이 목록을 쓴다.
+var sessionColList = []string{"id", "project", "machine_id", "worktree", "cc_session_id", "label", "state", "blocked_why", "opened_at",
+	"harness", "launch_rel", "attended"}
 
 func scanSession(sc interface{ Scan(...any) error }) (model.Session, error) {
 	var s model.Session

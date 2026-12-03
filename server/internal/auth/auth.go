@@ -313,6 +313,9 @@ type Principal struct {
 	// Screen 은 이 요청이 화면 표면(쿠키를 인정하는 경로 - Request.ScreenPath)으로 왔는가다. 누구인지가 아니라 어느 표면인지다:
 	// 판단의 via(web) 와 회수 판단의 「대시보드(사람)」 문장이 이것을 본다. 게이트가 판정마다 채운다 - 요청 본문이 정하지 않는다.
 	Screen bool
+	// Mode 는 이 주체를 통과시킨 게이트의 인증 단계(FD_AUTH)다. 게이트가 판정마다 채운다(Screen 과 같다). 영값은 모름이다(게이트를 안
+	// 지난 ctx) - 단계에 따라 갈리는 판정(service.CanReadDoorbellRoute)은 모름을 좁은 쪽(accounts)으로 읽는다.
+	Mode Mode
 }
 
 // Admin 은 관리자 일을 해도 되는가다.
@@ -516,6 +519,7 @@ func (g *Gate) Authenticate(ctx context.Context, req Request) Decision {
 	d := g.authenticate(ctx, req)
 	if d.OK {
 		d.Principal.Screen = req.ScreenPath
+		d.Principal.Mode = g.mode
 	}
 	return d
 }

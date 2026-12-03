@@ -14,13 +14,15 @@ import (
 // 어느 조정 세션부터 울릴지를 서버가 한 스냅숏에서 고른다(judge.DoorbellLadder). 쓰지 않는다 - 이벤트 · 세션 접촉 0.
 //
 // ★ 받을 주체는 셋이고 따로 잰다: 프로젝트를 열람할 주체 · 그 알림을 받을 계정 · 소켓을 돌려받을 기계. 알림 원장(U-NOTIFY)이 오기
-// 전까지 카드별 조회는 **원장 소유자 계정의 기기**만 한다(CanReadDoorbellRoute) - 회원이 보드에서 모든 프로젝트를 보는 것과 모든 회원이
-// 남의 알림 수신자가 되는 것은 다르다. 기계는 machineOf(기기 토큰이면 토큰의 기기)이고 후보는 그 기계의 받는 곳만이다.
+// 전까지 accounts 단계의 카드별 조회는 **원장 소유자 계정의 기기**만 한다(CanReadDoorbellRoute) - 회원이 보드에서 모든 프로젝트를 보는
+// 것과 모든 회원이 남의 알림 수신자가 되는 것은 다르다. 전환 단계는 item 없는 읽기와 같은 규칙이다(기기 토큰은 토큰의 기계 - 공용
+// 토큰보다 좁아지지 않는다). 기계는 machineOf(기기 토큰이면 토큰의 기기)이고 후보는 그 기계의 받는 곳만이다.
 // ★ 거절은 카드를 읽기 **전**이다: 카드가 있든 없든 같은 403 이라 카드 존재 · 갈래를 알려 주지 않는다. 거절 · 숨긴 404 를 받은 쪽은
 // item 을 빼고 전체로 다시 묻지 않는다(보드 계약).
 // ★ 한 스냅숏(ReadTx, PG 는 REPEATABLE READ READ ONLY): 소유자 → 카드 → 카드 세션 열쇠 → 후보 → 옛 등록 → 갈래 재료(P · 루트). 갈래
 // 재료가 맨 뒤인 까닭: 그것만 실패를 사다리 안에 가둔다(①+⑤, degraded). PG 는 트랜잭션 안 질의가 실패하면 뒤 질의가 모두 실패하는데,
-// 실패한 선택 읽기 뒤에 질의를 더 하지 않으므로 저장점이 필요 없다. 필수 읽기 · 인가 · 요청 기한 만료는 ⑤ 로 접지 않고 오류다.
+// 실패한 선택 읽기 뒤에 질의를 더 하지 않으므로 저장점이 필요 없다. 필수 읽기 · 인가 · 요청 기한 만료는 ⑤ 로 접지 않고 오류다 - 기한은
+// 마지막 질의 뒤 반환 직전에도 본다(마지막 읽기가 기한 직전에 끝나면 그 뒤에 기한을 볼 질의가 없다).
 
 // DoorbellDegradedBranches 는 갈래 재료(서브 프로젝트 정의 · 명부)를 못 읽어 ②③④ 를 판정하지 않았다는 표지다(Route.Degraded).
 const DoorbellDegradedBranches = "branches_unread"
@@ -30,6 +32,9 @@ const DoorbellAttachUnread = "unread"
 
 // CodeRouteForbidden 은 카드별 받는 세션 조회 거절(403)의 코드다.
 const CodeRouteForbidden = "route_forbidden"
+
+// CodeTooManyCandidates 는 받는 세션 후보가 상한(store.DoorbellCandidateMax)을 넘은 읽기 실패(500)의 코드다.
+const CodeTooManyCandidates = "too_many_candidates"
 
 // DoorbellQuery 는 사다리 물음이다. Machine 은 요청이 적은 기계(machineOf 가 기기 토큰이면 버린다), Legacy 는 옛 등록 물음이다.
 type DoorbellQuery struct {
@@ -59,10 +64,11 @@ type InboxRoute struct {
 	Route  DoorbellRoute        `json:"route"`
 }
 
-// CanReadDoorbellRoute 는 주체 p 가 카드별 받는 세션을 읽어도 되는가다. 순수 함수다. owner 는 원장 소유자 계정이다(기기 토큰일 때만
-// 부른 쪽이 읽는다 - 비면 소유자를 확정한 기록이 없다).
+// CanReadDoorbellRoute 는 주체 p 가 카드별 받는 세션을 읽어도 되는가다. 순수 함수다. owner 는 원장 소유자 계정이다(소유자를 견주는
+// 갈래 - doorbellNeedsOwner - 일 때만 부른 쪽이 읽는다. 비면 소유자를 확정한 기록이 없다). 단계는 p.Mode(게이트가 채움)다.
 //
-//   - 기기 토큰: 소유자 계정의 기기일 때만(알림을 받을 계정이 소유자 하나다 - U-NOTIFY 전).
+//   - 기기 토큰 · accounts 단계(또는 단계 모름): 소유자 계정의 기기일 때만(알림을 받을 계정이 소유자 하나다 - U-NOTIFY 전).
+//   - 기기 토큰 · 전환 단계: item 없는 읽기와 같은 규칙(기계는 토큰의 것) - 전환 서버의 회원 기기가 공용 토큰보다 좁아지지 않는다.
 //   - 전환 단계 주체(공용 토큰 · 허용된 무인증): 지금 규칙(쿼리 machine) 그대로 통과.
 //   - 게이트를 안 지난 서버 안 호출: 통과.
 //   - 화면 세션 · 부트스트랩 · 모르는 갈래: 거절 - 기기가 없는 주체는 소켓을 돌려받을 기계가 아니다.
@@ -73,12 +79,20 @@ func CanReadDoorbellRoute(p auth.Principal, owner string) SessionAuthz {
 	case "":
 		return SessionAuthz{OK: true, Reason: "게이트를 안 지난 서버 안 호출이다"}
 	case auth.KindDevice:
+		if !doorbellNeedsOwner(p) {
+			return SessionAuthz{OK: true, Reason: "전환 단계의 기기다 - item 없는 읽기와 같은 규칙(기계는 토큰의 것)"}
+		}
 		if owner != "" && p.AccountID == owner {
 			return SessionAuthz{OK: true, Reason: "원장 소유자 계정의 기기다"}
 		}
-		return SessionAuthz{Reason: "카드별 받는 세션은 원장 소유자 계정의 기기만 읽는다(알림 받을 계정이 정해지기 전)"}
+		return SessionAuthz{Reason: "accounts 단계의 카드별 받는 세션은 원장 소유자 계정의 기기만 읽는다(알림 받을 계정이 정해지기 전)"}
 	}
 	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 받는 세션을 읽을 수 없다 - 소켓을 돌려받을 기계가 없다", clip(string(p.Kind), 32))}
+}
+
+// doorbellNeedsOwner 는 이 주체의 카드별 조회 판정이 원장 소유자를 견주는가다: accounts 단계(또는 단계 모름)의 기기 토큰만.
+func doorbellNeedsOwner(p auth.Principal) bool {
+	return p.Kind == auth.KindDevice && p.Mode != auth.ModeTransition
 }
 
 // RouteForbiddenError 는 CanReadDoorbellRoute 의 거절이다(403 route_forbidden). 카드를 읽기 전에 나고 카드 좌표를 싣지 않는다.
@@ -99,7 +113,7 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 	var out InboxRoute
 	err := s.st.ReadTx(ctx, func(r store.Reader) error {
 		owner := ""
-		if p.Kind == auth.KindDevice { // 소유자를 견주는 갈래만 원장을 읽는다
+		if doorbellNeedsOwner(p) { // 소유자를 견주는 갈래만 원장을 읽는다
 			var err error
 			if owner, err = store.OwnerAccountIn(ctx, r); err != nil {
 				return err
@@ -117,11 +131,17 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 			return err
 		}
 		s.doorbellStep("card")
-		keys, err := store.SessionKeysIn(ctx, r, []string{card.Sessions.Dispatched, card.Sessions.Created, card.Sessions.Claimer})
+		keys, err := store.CardSessionKeysIn(ctx, r, []string{card.Sessions.Dispatched, card.Sessions.Created, card.Sessions.Claimer})
 		if err != nil {
 			return err
 		}
-		cands, err := store.DoorbellCandidatesIn(ctx, r, machine)
+		var ccs []string // ① 의 보조 키 - 후보는 이 기계의 것뿐이라 이 기계 열쇠의 cc 만 좁힘에 쓴다
+		for _, k := range keys {
+			if k.Machine == machine && k.CC != "" {
+				ccs = append(ccs, k.CC)
+			}
+		}
+		cands, err := store.DoorbellCandidatesIn(ctx, r, machine, q.Project, ccs)
 		if err != nil {
 			return err
 		}
@@ -131,7 +151,7 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 			return err
 		}
 		s.doorbellStep("legacy")
-		in := judge.LadderInput{Project: q.Project, CardKeys: keys, Candidates: make([]judge.LadderCandidate, 0, len(cands))}
+		in := judge.LadderInput{Project: q.Project, CardSessions: keys, Candidates: make([]judge.LadderCandidate, 0, len(cands))}
 		for _, c := range cands {
 			in.Candidates = append(in.Candidates, judge.LadderCandidate{Inbox: c.Inbox, Project: c.Session.Project,
 				Machine: c.Session.MachineID, CC: c.Session.CCSessionID, Harness: c.Session.Harness,
@@ -152,7 +172,8 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 		if len(route.Rungs) > 0 {
 			out.Inbox = route.Rungs[0].Sessions
 		}
-		return nil
+		// 마지막 질의 뒤에 기한이 끝났을 수 있다(그 뒤에는 기한을 볼 질의가 없다) - 만료된 요청의 사다리를 성공으로 내지 않는다.
+		return ctx.Err()
 	})
 	if err != nil {
 		return InboxRoute{}, err

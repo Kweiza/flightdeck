@@ -214,6 +214,18 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 카드 하나의 받는 세션 후보가 상한을 넘었다(store.DoorbellCandidatesIn). 잘린 사다리는 「안 보임」을 「없음」으로 접으므로 내지 않는다.
+	// 서버 쪽 상태(닫히지 않은 받는 곳이 쌓임)라 500 이되 코드를 실어 일반 내부 오류와 가른다 - 보드는 읽기 실패로 다룬다.
+	var overflow *store.DoorbellCandidatesOverflowError
+	if errors.As(err, &overflow) {
+		return Classified{
+			Status:   http.StatusInternalServerError,
+			Code:     service.CodeTooManyCandidates,
+			Message:  overflow.Error(),
+			Guidance: "이 기계에서 끝난 세션이 닫히지 않아 받는 곳이 쌓였다 - 끝난 세션을 닫아라. 이 거절을 item 없는 전체 읽기로 바꿔 보내지 마라.",
+		}
+	}
+
 	var refused *service.RefusedError
 	if errors.As(err, &refused) {
 		return Classified{

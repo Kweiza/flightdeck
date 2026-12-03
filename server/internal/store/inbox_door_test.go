@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -226,20 +227,28 @@ func TestPutInboxPairsTheSocketWithItsOwnObservation(t *testing.T) {
 	want("(d) 다른 소켓의 생략은 앞 짝을 판정에도 안 쓴다", [3]string{"NULL", "NULL", "/s/E"})
 }
 
-// 카드의 세션 재료: 카드 없음은 NFItem, 선점 없음 · 반납은 오류가 아니다(ErrNotFound 를 나눠 쓰지 않는다).
-func TestCardSessionsSeparatesMissingCardFromMissingClaim(t *testing.T) {
+// 카드의 세션 재료: 카드 없음은 NFItem, 선점 없음 · 반납은 오류가 아니다(ErrNotFound 를 나눠 쓰지 않는다). paths 를 못 풀면 오류가
+// 아니라 PathsErr 다(갈래 재료 실패 - 세션 몫은 그대로 읽힌다).
+func TestDoorbellCardSeparatesMissingCardFromMissingClaim(t *testing.T) {
 	s := newStore(t)
 	seed(t, s, "p")
 	ctx := context.Background()
 	sess := mustSession(t, s, "p", "cc-1")
-	read := func(item string) (CardSessions, error) {
-		var out CardSessions
+	card := func(item string) (DoorbellCard, error) {
+		var out DoorbellCard
 		err := s.ReadTx(ctx, func(q Reader) error {
 			var e error
-			out, e = CardSessionsIn(ctx, q, "p", item)
+			out, e = DoorbellCardIn(ctx, q, "p", item)
 			return e
 		})
 		return out, err
+	}
+	read := func(item string) (CardSessions, error) {
+		c, err := card(item)
+		if err == nil && c.PathsErr != nil {
+			t.Fatalf("paths 해석 실패: %v", c.PathsErr)
+		}
+		return c.Sessions, err
 	}
 	_, err := read("nope")
 	var nf *NotFoundError
@@ -263,5 +272,119 @@ func TestCardSessionsSeparatesMissingCardFromMissingClaim(t *testing.T) {
 	}
 	if got, err := read("it"); err != nil || got.Claimer != "" {
 		t.Fatalf("반납한 카드 = %+v, %v - 선점이 비어야 한다", got, err)
+	}
+	pgExec(t, s, `UPDATE item SET paths = 'not json' WHERE project = 'p' AND id = 'it'`)
+	if got, err := card("it"); err != nil || got.PathsErr == nil || got.Paths != nil || got.Sessions.Dispatched != sess.ID {
+		t.Fatalf("깨진 paths = %+v, %v - 오류 없이 PathsErr 와 세션 몫이어야 한다", got, err)
+	}
+}
+
+// queryCounter 는 읽는 면 하나의 질의 수를 센다(비용이 입력 크기에 비례하지 않는지 재는 자리).
+type queryCounter struct {
+	Reader
+	n int
+}
+
+func (c *queryCounter) QueryContext(ctx context.Context, q string, args ...any) (*rowSet, error) {
+	c.n++
+	return c.Reader.QueryContext(ctx, q, args...)
+}
+
+func (c *queryCounter) QueryRowContext(ctx context.Context, q string, args ...any) *row {
+	c.n++
+	return c.Reader.QueryRowContext(ctx, q, args...)
+}
+
+// 받는 세션 후보는 카드 프로젝트 · 그 루트 · 카드 세션 cc 로 좁힌다: 같은 기계의 무관한 프로젝트에 받는 곳이 1000개 쌓여도 읽는 행 ·
+// 질의 수가 그대로다. 상한을 넘으면 잘린 목록이 아니라 오류다.
+func TestDoorbellCandidatesAreNarrowedAndBounded(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	for _, p := range []string{"p", "r", "q", "noise"} {
+		seed(t, s, p)
+	}
+	pgExec(t, s, `INSERT INTO project_member(root_project, member_project, path, declared_at) VALUES ('r', 'p', 'apps/p', '2026-01-01T00:00:00.000000Z')`)
+	at := "'2026-01-01T00:00:00.000000Z'"
+	put := func(id, project, cc string) {
+		pgExec(t, s, `INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at) VALUES ('`+id+`', '`+project+
+			`', 'm1', '/w/`+id+`', '`+cc+`', 'active', `+at+`)`)
+		pgExec(t, s, `INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at) VALUES ('`+id+`', 'm1', '/s/`+id+`', 'default', `+at+`)`)
+	}
+	put("s-p", "p", "cc-p")
+	put("s-r", "r", "cc-r")
+	put("s-q", "q", "cc-card") // 다른 프로젝트지만 카드 세션의 cc(①)
+	put("s-q2", "q", "cc-other")
+	read := func(ccs []string) ([]string, int, error) {
+		var ids []string
+		qc := &queryCounter{}
+		err := s.ReadTx(ctx, func(q Reader) error {
+			qc.Reader = q
+			got, e := DoorbellCandidatesIn(ctx, qc, "m1", "p", ccs)
+			for _, c := range got {
+				ids = append(ids, c.Inbox.SessionID)
+			}
+			return e
+		})
+		return ids, qc.n, err
+	}
+	want := "[s-p s-q s-r]"
+	if got, n, err := read([]string{"cc-card"}); err != nil || fmt.Sprint(got) != want || n != 1 {
+		t.Fatalf("후보 = %v (질의 %d), %v - %s 를 한 질의로", got, n, err, want)
+	}
+	pgExec(t, s, `INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at)
+		SELECT 'n-' || lpad(g::text, 4, '0'), 'noise', 'm1', '/w/n' || g, 'cc-n' || g, 'active', `+at+` FROM generate_series(1, 1000) g`)
+	pgExec(t, s, `INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at)
+		SELECT id, 'm1', '/s/' || id, 'default', `+at+` FROM session WHERE project = 'noise'`)
+	if got, n, err := read([]string{"cc-card"}); err != nil || fmt.Sprint(got) != want || n != 1 {
+		t.Fatalf("무관한 받는 곳 1000개 뒤 후보 = %d개 (질의 %d), %v - 그대로 %s 여야 한다", len(got), n, err, want)
+	}
+	// 상한: 카드 프로젝트의 받는 곳이 DoorbellCandidateMax 를 넘으면 빈 · 잘린 사다리가 아니라 오류다.
+	pgExec(t, s, `UPDATE session SET project = 'p' WHERE id IN (SELECT id FROM session WHERE project = 'noise' ORDER BY id LIMIT `+
+		fmt.Sprint(DoorbellCandidateMax)+`)`)
+	var over *DoorbellCandidatesOverflowError
+	if got, _, err := read(nil); !errors.As(err, &over) || got != nil {
+		t.Fatalf("상한 넘은 후보 = %d개, %v - 오류여야 한다", len(got), err)
+	}
+	pgExec(t, s, `UPDATE session SET state = 'done' WHERE id = 's-p'`) // 딱 상한이면 선다(r 하나 + p 255)
+	pgExec(t, s, `UPDATE session SET state = 'done' WHERE id = (SELECT min(id) FROM session WHERE project = 'p' AND state = 'active')`)
+	if got, _, err := read(nil); err != nil || len(got) != DoorbellCandidateMax {
+		t.Fatalf("상한 안 후보 = %d개, %v", len(got), err)
+	}
+}
+
+// 소유자 읽기는 확정 기록이 쌓여도(계정 행이 사라진 앞 기록들) 질의 수가 고정이다 - 기록마다 계정을 묻지 않는다.
+func TestOwnerAccountQueriesDoNotGrowWithRecords(t *testing.T) {
+	ctx := context.Background()
+	owner := func(gone int) (string, int) {
+		t.Helper()
+		s := newStore(t)
+		for i := 0; i <= gone; i++ {
+			acc := fmt.Sprintf("gone-%d", i)
+			if i == gone {
+				acc = "later"
+				if _, err := s.db.ExecContext(ctx, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('later', 'later', 'later', 'admin', '2026-01-01T00:00:00.000000Z')`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.TryLogEvent(ctx, EventAccountBootstrap, "", "", map[string]any{"account_id": acc, TxOutcomeKey: TxCommitted}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var id string
+		qc := &queryCounter{}
+		if err := s.ReadTx(ctx, func(q Reader) error {
+			qc.Reader = q
+			var e error
+			id, e = OwnerAccountIn(ctx, qc)
+			return e
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id, qc.n
+	}
+	id1, n1 := owner(1)
+	id2, n2 := owner(40)
+	if id1 != "later" || id2 != "later" || n1 != n2 || n2 > 3 {
+		t.Fatalf("소유자 %q · %q, 질의 %d → %d - 같은 소유자 · 같은 질의 수(≤3)여야 한다", id1, id2, n1, n2)
 	}
 }

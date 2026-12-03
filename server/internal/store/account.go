@@ -72,12 +72,32 @@ func ownerAccount(ctx context.Context, q Reader) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("부트스트랩 기록 순회 실패: %w", err)
 	}
+	if len(cands) == 0 {
+		return "", nil
+	}
+	// 기록마다 계정을 따로 묻지 않는다 - 계정 행이 사라진 기록이 쌓여도 질의 수는 셋으로 고정이다. 남은 계정 가운데 가장 앞선 기록의 것.
+	var args []any
+	seen := map[string]bool{}
 	for _, id := range cands {
-		var n int
-		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM account WHERE id = ?`, id).Scan(&n); err != nil {
-			return "", fmt.Errorf("소유자 계정 조회 실패: %w", err)
+		if !seen[id] {
+			seen[id] = true
+			args = append(args, id)
 		}
-		if n > 0 {
+	}
+	live := map[string]bool{}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
+	if err := eachRow(ctx, q, `SELECT id FROM account WHERE id IN (`+marks+`)`, args, "소유자 계정", func(r *rowSet) error {
+		var id string
+		if err := r.Scan(&id); err != nil {
+			return err
+		}
+		live[id] = true
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	for _, id := range cands {
+		if live[id] {
 			return id, nil
 		}
 	}

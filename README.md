@@ -1669,7 +1669,7 @@ read git at all. No separate warning row or event is written (it is measured on 
   unconfirmed - the request went out but the reply was lost, so it may have been written). When the start
   folder could not be measured, or against an old server, no role is shown. For a single card the server answers which
   coordinator sessions to notify first (the doorbell ladder: ① the card's own sessions ② the card's sub-project ③ the project
-  ④ the workspace root ⑤ the whole project) at `GET /api/v1/inbox?project&item` (ledger owner's devices only). After `set` ·
+  ④ the workspace root ⑤ the whole project) at `GET /api/v1/inbox?project&item` (in the accounts stage, ledger owner's devices only). After `set` ·
   `rm` · `ack` the CLI reads again from the server and prints "남은 낡음(쓰기 개정 N · 지금 개정 M): …" (remaining staleness,
   write revision N · current revision M) - if the two differ, someone else's write came in between. If that read fails, the
   write is still done ("쓰기는 끝났다(개정 N). 남은 낡음은 못 읽었다(…)") and the exit code is 0.

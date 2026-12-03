@@ -254,16 +254,14 @@ type CardSessions struct {
 	Claimer    string
 }
 
-// CardSessionsIn 은 읽는 면 q(ReadTx 스냅숏 · 쓰기 Tx)에서 카드 (project, item) 의 CardSessions 를 읽는다(DoorbellCardIn 의 세션 몫).
-func CardSessionsIn(ctx context.Context, q Reader, project, itemID string) (CardSessions, error) {
-	c, err := DoorbellCardIn(ctx, q, project, itemID)
-	return c.Sessions, err
-}
-
 // DoorbellCard 는 받는 세션 사다리가 카드 하나에서 읽는 재료다: 직접 묶인 세션(①)과 갈래 판정 재료(경로 · 고정, ②).
+//
+// ★ PathsErr 는 paths 칸을 해석하지 못했다는 것이다. 경로는 ② 의 갈래 재료라 그 실패는 갈래 재료 실패로 접힌다(① · ⑤ 만, degraded) -
+// 손으로 고친 원장 한 행이 그 카드의 알림을 모두 막지 않게. 그때 Paths 는 nil 이고 판정에 쓰지 않는다.
 type DoorbellCard struct {
 	Sessions CardSessions
 	Paths    []string
+	PathsErr error
 	Pin      string
 }
 
@@ -286,7 +284,7 @@ func DoorbellCardIn(ctx context.Context, q Reader, project, itemID string) (Door
 		return out, fmt.Errorf("카드 세션 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
 	if err := json.Unmarshal([]byte(paths), &out.Paths); err != nil {
-		return DoorbellCard{}, fmt.Errorf("항목 paths 해석 실패(id=%q): %w", clip(itemID, 64), err)
+		out.Paths, out.PathsErr = nil, fmt.Errorf("항목 paths 해석 실패(id=%q): %w", clip(itemID, 64), err)
 	}
 	out.Sessions.Dispatched, out.Sessions.Created, out.Pin = str(disp), str(created), str(pin)
 	c, err := liveClaim(ctx, q, project, itemID)
@@ -299,9 +297,9 @@ func DoorbellCardIn(ctx context.Context, q Reader, project, itemID string) (Door
 	return out, nil
 }
 
-// SessionKeysIn 은 세션 id 들의 (기계, cc) 다(세션 행의 상태 무관 - 닫힌 세션이 띄운 카드라도 같은 cc 의 지금 받는 곳은 ① 이다). 빈
-// id 는 건너뛰고, 원장에 없는 id 는 열쇠가 없다(오류가 아니다). 결과는 id 순이다.
-func SessionKeysIn(ctx context.Context, q Reader, ids []string) ([]judge.SessionKey, error) {
+// CardSessionKeysIn 은 카드 세션 id 들의 원장 행 열쇠(id · 기계 · cc)다(세션 행의 상태 무관 - 닫힌 세션이 띄운 카드라도 같은 cc 의
+// 지금 받는 곳은 ① 의 보조 키다). 빈 id 는 건너뛰고, 원장에 없는 id 는 결과에 없다(오류가 아니다). 결과는 id 순이다.
+func CardSessionKeysIn(ctx context.Context, q Reader, ids []string) ([]judge.CardSession, error) {
 	var args []any
 	seen := map[string]bool{}
 	for _, id := range ids {
@@ -310,15 +308,15 @@ func SessionKeysIn(ctx context.Context, q Reader, ids []string) ([]judge.Session
 			args = append(args, id)
 		}
 	}
-	out := []judge.SessionKey{}
+	out := []judge.CardSession{}
 	if len(args) == 0 {
 		return out, nil
 	}
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
-	err := eachRow(ctx, q, `SELECT machine_id, cc_session_id FROM session WHERE id IN (`+marks+`) ORDER BY id`, args, "카드 세션 열쇠",
+	err := eachRow(ctx, q, `SELECT id, machine_id, cc_session_id FROM session WHERE id IN (`+marks+`) ORDER BY id`, args, "카드 세션 열쇠",
 		func(r *rowSet) error {
-			var k judge.SessionKey
-			if err := r.Scan(&k.Machine, &k.CC); err != nil {
+			var k judge.CardSession
+			if err := r.Scan(&k.ID, &k.Machine, &k.CC); err != nil {
 				return err
 			}
 			out = append(out, k)
@@ -327,9 +325,13 @@ func SessionKeysIn(ctx context.Context, q Reader, ids []string) ([]judge.Session
 	return out, err
 }
 
-// sessionColsOf 는 sessionCols 에 표 별칭을 붙인 목록이다(받는 곳 표와 이을 때 machine_id 가 겹친다).
+// sessionColsOf 는 세션 칸 목록(sessionColList)의 칸마다 표 별칭을 붙여 이은 목록이다(받는 곳 표와 이을 때 machine_id 가 겹친다).
 func sessionColsOf(alias string) string {
-	return alias + "." + strings.ReplaceAll(sessionCols, ", ", ", "+alias+".")
+	cols := make([]string, len(sessionColList))
+	for i, c := range sessionColList {
+		cols[i] = alias + "." + c
+	}
+	return strings.Join(cols, ", ")
 }
 
 // DoorbellCandidate 는 받는 세션 사다리의 후보 하나다: 받는 곳 행과 그 세션 행(지금 값).
@@ -338,15 +340,39 @@ type DoorbellCandidate struct {
 	Session model.Session
 }
 
-// DoorbellCandidatesIn 은 기계 machineID 에서 받는 곳이 적힌 닫히지 않은(done 아님) 세션 전부다(프로젝트 무관 - ① 은 다른 프로젝트의
-// 조정 세션일 수 있다). 소켓마다 한 행이라 작다. 세션 id 순이다. 조정 세션 거르기는 판정(judge.DoorbellLadder)이 한다.
-func DoorbellCandidatesIn(ctx context.Context, q Reader, machineID string) ([]DoorbellCandidate, error) {
+// DoorbellCandidateMax 는 받는 세션 후보 읽기 한 번의 행 상한이다. 후보는 한 기계 · 프로젝트 둘(P · 루트) · 카드 세션 cc 몇 개로 좁힌
+// 범위라 소켓 수 만큼이고, 이 상한을 넘는 것은 정리 안 된 받는 곳이 쌓였다는 뜻이다.
+const DoorbellCandidateMax = 256
+
+// DoorbellCandidatesOverflowError 는 받는 세션 후보가 DoorbellCandidateMax 를 넘었다는 오류다. 잘라서 낸 사다리는 「안 보임」을
+// 「없음」으로 접는 것이라(뒤 칸 후보가 잘려 빈 칸이 확정처럼 보인다) 빈 사다리 대신 이 오류를 낸다(API 500 too_many_candidates).
+type DoorbellCandidatesOverflowError struct{ Max int }
+
+func (e *DoorbellCandidatesOverflowError) Error() string {
+	return fmt.Sprintf("받는 세션 후보가 %d 개를 넘는다 - 닫히지 않은 받는 곳이 쌓였다", e.Max)
+}
+
+// DoorbellCandidatesIn 은 기계 machineID 에서 받는 곳이 적힌 닫히지 않은(done 아님) 세션 가운데 사다리가 볼 수 있는 것만이다: 카드
+// 프로젝트 project 의 것(②③⑤), project 가 멤버인 워크스페이스 루트의 것(④), 카드 세션의 cc(ccs, ① - 다른 프로젝트일 수 있다).
+// 무관한 프로젝트의 받는 곳은 읽지 않는다 - 카드 하나를 읽는 비용이 그 기계에 쌓인 받는 곳 전체에 비례하지 않게. 세션 id 순이다.
+// 조정 세션 거르기는 판정(judge.DoorbellLadder)이 한다. DoorbellCandidateMax 를 넘으면 *DoorbellCandidatesOverflowError 다.
+func DoorbellCandidatesIn(ctx context.Context, q Reader, machineID, project string, ccs []string) ([]DoorbellCandidate, error) {
+	args := []any{machineID, string(model.SessionDone), project, project}
+	scope := `s.project = ? OR s.project IN (SELECT root_project FROM project_member WHERE member_project = ?)`
+	if len(ccs) > 0 {
+		scope += ` OR s.cc_session_id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(ccs)), ",") + `)`
+		for _, c := range ccs {
+			args = append(args, c)
+		}
+	}
+	args = append(args, DoorbellCandidateMax+1)
 	out := []DoorbellCandidate{}
 	err := eachRow(ctx, q, `
 		SELECT i.socket, i.mode, i.seen_at, `+sessionColsOf("s")+`
 		  FROM session_inbox i JOIN session s ON s.id = i.session_id
-		 WHERE s.machine_id = ? AND s.state <> ?
-		 ORDER BY i.session_id`, []any{machineID, string(model.SessionDone)}, "받는 세션 후보",
+		 WHERE s.machine_id = ? AND s.state <> ? AND (`+scope+`)
+		 ORDER BY i.session_id
+		 LIMIT ?`, args, "받는 세션 후보",
 		func(r *rowSet) error {
 			var c DoorbellCandidate
 			var seen string
@@ -362,7 +388,13 @@ func DoorbellCandidatesIn(ctx context.Context, q Reader, machineID string) ([]Do
 			out = append(out, c)
 			return nil
 		})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > DoorbellCandidateMax {
+		return nil, &DoorbellCandidatesOverflowError{Max: DoorbellCandidateMax}
+	}
+	return out, nil
 }
 
 // prefixScan 은 앞 칸 몇 개를 먼저 받고 나머지를 scanSession 에 넘기는 Scan 이음매다.

@@ -58,8 +58,11 @@ func (s *Service) launchPlace(ctx context.Context, project string, rel *string) 
 	return &LaunchPlace{Subproject: name}
 }
 
-// doorbellBranches 는 받는 세션 사다리(doorbell.go)의 갈래 이음매다 - 갈래 재료(P · P 가 멤버면 루트)를 스냅숏의 맨 끝에서 읽어 in 에 채운다. 못 읽었으면 known 이 거짓이고 오류는
-// 없다(로그만) - 단 요청 기한이 끝났으면 그것은 스냅숏 전체의 오류다.
+// doorbellBranches 는 받는 세션 사다리(doorbell.go)의 갈래 이음매다 - 갈래 재료(카드 paths · P · P 가 멤버면 루트)를 스냅숏의 맨 끝에서
+// 읽어 in 에 채운다. 못 읽었으면 known 이 거짓이고 오류는 없다(로그만) - 단 요청 기한이 끝났으면 그것은 스냅숏 전체의 오류다.
+//
+// ★ in 의 갈래 칸(Attach · ScopeP · Root · ScopeR · BranchesKnown)은 재료를 **다** 읽은 뒤에 한 번에 채운다. P 는 읽고 루트에서 실패한
+// 반쯤 찬 재료가 in 에 남으면, 판정이 BranchesKnown 아닌 다른 칸으로 ②③ 을 가르게 바뀌는 순간 반쪽 재료로 칸이 선다.
 func (s *Service) doorbellBranches(ctx context.Context, r store.Reader, card store.DoorbellCard, in *judge.LadderInput) (bool, error) {
 	unread := func(err error) (bool, error) {
 		if cerr := ctx.Err(); cerr != nil {
@@ -68,20 +71,24 @@ func (s *Service) doorbellBranches(ctx context.Context, r store.Reader, card sto
 		s.log.WarnContext(ctx, "받는 세션 사다리의 갈래 재료를 못 읽었다 — ① · ⑤ 만 낸다", "project", clip(in.Project, 64), "error", err.Error())
 		return false, nil
 	}
+	if card.PathsErr != nil { // 카드 경로도 갈래 재료다
+		return unread(card.PathsErr)
+	}
 	src, err := store.BranchSourceIn(ctx, r, in.Project)
 	if err != nil {
 		return unread(err)
 	}
 	s.doorbellStep("branches")
-	in.ScopeP = branchScope(in.Project, src)
-	in.Attach = judge.AttachOf(card.Paths, card.Pin, in.ScopeP)
+	scopeP := branchScope(in.Project, src)
+	root, scopeR := "", judge.SubprojectScope{}
 	if src.Root != "" && src.Root != in.Project {
 		rsrc, err := store.BranchSourceIn(ctx, r, src.Root)
 		if err != nil {
 			return unread(err)
 		}
-		in.Root, in.ScopeR = src.Root, branchScope(src.Root, rsrc)
+		root, scopeR = src.Root, branchScope(src.Root, rsrc)
 	}
+	in.ScopeP, in.Attach, in.Root, in.ScopeR = scopeP, judge.AttachOf(card.Paths, card.Pin, scopeP), root, scopeR
 	in.BranchesKnown = true
 	return true, nil
 }

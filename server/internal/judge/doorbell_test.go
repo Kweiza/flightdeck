@@ -33,9 +33,15 @@ func rcand(id, project, cc, rel string) LadderCandidate {
 	return c
 }
 
-func ladderIn(paths []string, pin string, keys []SessionKey, cands ...LadderCandidate) LadderInput {
+// nosock 은 소켓이 빈 후보다(조정 판정에서 떨어진다).
+func nosock(c LadderCandidate) LadderCandidate {
+	c.Inbox.Socket = ""
+	return c
+}
+
+func ladderIn(paths []string, pin string, keys []CardSession, cands ...LadderCandidate) LadderInput {
 	sp, sr := ladderScopes()
-	return LadderInput{Project: "p", CardKeys: keys, BranchesKnown: true, Attach: AttachOf(paths, pin, sp), ScopeP: sp,
+	return LadderInput{Project: "p", CardSessions: keys, BranchesKnown: true, Attach: AttachOf(paths, pin, sp), ScopeP: sp,
 		Root: "r", ScopeR: sr, Candidates: cands}
 }
 
@@ -57,7 +63,7 @@ func ladderString(rs []Rung) string {
 }
 
 func TestDoorbellLadderTable(t *testing.T) {
-	key := func(cc string) []SessionKey { return []SessionKey{{Machine: "m", CC: cc}} }
+	key := func(cc string) []CardSession { return []CardSession{{Machine: "m", CC: cc}} }
 	board := []string{"board/a.go"}
 	codex := rcand("s-codex", "p", "cc-x", "board")
 	codex.Harness = "codex"
@@ -100,7 +106,20 @@ func TestDoorbellLadderTable(t *testing.T) {
 		{"17 codex · attended=false 행은 어느 칸에도 없다", ladderIn(board, "", key("cc-x"), codex, worker), ""},
 		{"17b 옛 행(미상)은 ① · ⑤ 에 호환으로 선다", ladderIn(board, "", key("cc-l"), legacy), "1[card]:s-legacy"},
 		{"17c 옛 행은 ⑤ 에도", ladderIn(board, "", nil, legacy), "5[project_all]:s-legacy"},
-		{"cc 빈 카드 세션 열쇠는 아무것도 안 맞춘다", ladderIn(board, "", []SessionKey{{Machine: "m"}}, rcand("se", "p", "", "x")),
+		{"18 직접 키가 살아 있으면 ① 은 그것만(같은 cc 로 다른 프로젝트에서 다시 연 세션은 아니다)",
+			ladderIn([]string{"x.go"}, "", []CardSession{{ID: "sA", Machine: "m", CC: "cc-1"}}, rcand("sA", "p", "cc-1", ""), rcand("sB", "q", "cc-1", "")),
+			"1[card]:sA"},
+		{"18b 직접 키의 받는 곳이 없을 때만 보조 키",
+			ladderIn([]string{"x.go"}, "", []CardSession{{ID: "sGone", Machine: "m", CC: "cc-1"}}, rcand("sA", "p", "cc-1", ""), rcand("sB", "q", "cc-1", "")),
+			"1[card]:sA,sB"},
+		{"18c 직접 키가 조정 판정에서 떨어지면(소켓 없음) 보조 키",
+			ladderIn([]string{"x.go"}, "", []CardSession{{ID: "sA", Machine: "m", CC: "cc-1"}}, nosock(rcand("sA", "p", "cc-1", "")), rcand("sB", "q", "cc-1", "")),
+			"1[card]:sB"},
+		{"18d 카드 세션마다 따로: 하나는 직접, 하나는 보조",
+			ladderIn([]string{"x.go"}, "", []CardSession{{ID: "sA", Machine: "m", CC: "cc-1"}, {ID: "sGone", Machine: "m", CC: "cc-2"}},
+				rcand("sA", "p", "cc-1", ""), rcand("sB", "q", "cc-1", ""), rcand("sC", "q", "cc-2", "")),
+			"1[card]:sA,sC"},
+		{"cc 빈 카드 세션 열쇠는 아무것도 안 맞춘다", ladderIn(board, "", []CardSession{{Machine: "m"}}, rcand("se", "p", "", "x")),
 			"3[project]:se"},
 	}
 	for _, c := range cases {
@@ -138,7 +157,7 @@ func splitRungs(s string) []string {
 
 // 갈래 재료를 못 읽었으면 ② · ③ · ④ 를 판정하지 않는다: ① 과 ⑤ 만(확정한 ① → 프로젝트 한정 ⑤).
 func TestDoorbellLadderUnknownBranchesKeepsCardAndProject(t *testing.T) {
-	in := ladderIn([]string{"board/a.go"}, "", []SessionKey{{Machine: "m", CC: "cc-1"}},
+	in := ladderIn([]string{"board/a.go"}, "", []CardSession{{Machine: "m", CC: "cc-1"}},
 		rcand("s1", "r", "cc-1", ""), rcand("s2", "p", "cc-2", "board"), rcand("s3", "p", "cc-3", ""), rcand("sr", "r", "cc-r", ""))
 	in.BranchesKnown = false
 	if got := ladderString(DoorbellLadder(in)); got != "1[card]:s1 5[project_all]:s2,s3" {
@@ -167,7 +186,7 @@ func TestDoorbellLadderSkipsWorkspaceRootOutsideAMember(t *testing.T) {
 func TestDoorbellLadderIsOrderFreeAndProjectAllCoversBeforeDedup(t *testing.T) {
 	cands := []LadderCandidate{rcand("s5", "p", "cc-5", ""), rcand("s1", "p", "cc-1", "board"), rcand("s4", "p", "cc-4", "hooks"),
 		rcand("s2", "p", "cc-2", "board/x"), rcand("s3", "p", "cc-3", "-"), rcand("s0", "r", "cc-0", "")}
-	base := ladderString(DoorbellLadder(ladderIn([]string{"board/a"}, "", []SessionKey{{Machine: "m", CC: "cc-4"}}, cands...)))
+	base := ladderString(DoorbellLadder(ladderIn([]string{"board/a"}, "", []CardSession{{Machine: "m", CC: "cc-4"}}, cands...)))
 	if base != "1[card]:s4 2[subproject board]:s1,s2 3[project]:s5 4[workspace_root]:s0 5[project_all]:s3" {
 		t.Fatalf("기준 사다리 = %q", base)
 	}
@@ -175,25 +194,41 @@ func TestDoorbellLadderIsOrderFreeAndProjectAllCoversBeforeDedup(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		sh := slices.Clone(cands)
 		r.Shuffle(len(sh), func(a, b int) { sh[a], sh[b] = sh[b], sh[a] })
-		if got := ladderString(DoorbellLadder(ladderIn([]string{"board/a"}, "", []SessionKey{{Machine: "m", CC: "cc-4"}}, sh...))); got != base {
+		if got := ladderString(DoorbellLadder(ladderIn([]string{"board/a"}, "", []CardSession{{Machine: "m", CC: "cc-4"}}, sh...))); got != base {
 			t.Fatalf("섞은 입력 %d: %q ≠ %q", i, got, base)
 		}
 	}
-	// 중복 제거 전: 칸마다 따로 재면 ⑤ ⊇ ② ∪ ③.
-	in := ladderIn([]string{"board/a"}, "", nil, cands...)
-	all := map[string]bool{}
-	for _, c := range cands {
-		if c.Project == "p" {
-			all[c.Inbox.SessionID] = true
-		}
+	// 중복 제거 전: ⑤ ⊇ ② ∪ ③. 기대는 손으로 적은 독립 표다(판정 결과로 짓지 않는다). 후보마다 혼자 넣어 ② · ③ 은 갈래를 아는
+	// 사다리에서, ⑤ 는 위 칸을 끈 사다리(갈래 모름 · 카드 세션 없음 - ⑤ 판정만 남는다)에서 잰다.
+	type want struct{ upper, all bool } // upper: ② 나 ③ 에 선다, all: ⑤ 에 선다
+	table := map[string]want{
+		"s5": {upper: true, all: true},   // ③ 뿌리
+		"s1": {upper: true, all: true},   // ② board
+		"s4": {upper: false, all: true},  // 다른 갈래 hooks
+		"s2": {upper: true, all: true},   // ② board 아래
+		"s3": {upper: false, all: true},  // 띄운 자리 모름
+		"s0": {upper: false, all: false}, // 다른 프로젝트(루트)
 	}
+	in := ladderIn([]string{"board/a"}, "", nil, cands...)
 	for _, c := range cands {
+		w, ok := table[c.Inbox.SessionID]
+		if !ok {
+			t.Fatalf("%s 의 기대가 표에 없다", c.Inbox.SessionID)
+		}
 		alone := in
 		alone.Candidates = []LadderCandidate{c}
+		upper := false
 		for _, rg := range DoorbellLadder(alone) {
-			if (rg.Rung == RungSubproject || rg.Rung == RungProject) && !all[c.Inbox.SessionID] {
-				t.Fatalf("%s 는 %d 칸인데 ⑤ 에 안 든다", c.Inbox.SessionID, rg.Rung)
-			}
+			upper = upper || rg.Rung == RungSubproject || rg.Rung == RungProject
+		}
+		only5 := alone
+		only5.BranchesKnown = false
+		all := ladderString(DoorbellLadder(only5)) == "5[project_all]:"+c.Inbox.SessionID
+		if upper != w.upper || all != w.all {
+			t.Fatalf("%s: ②③ %v · ⑤ %v, 표는 ②③ %v · ⑤ %v", c.Inbox.SessionID, upper, all, w.upper, w.all)
+		}
+		if upper && !all {
+			t.Fatalf("%s 는 ② · ③ 인데 ⑤ 에 안 든다", c.Inbox.SessionID)
 		}
 	}
 }

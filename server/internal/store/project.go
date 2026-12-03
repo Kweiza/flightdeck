@@ -21,7 +21,7 @@ import (
 // ─────────────────────────────────────────────────────────────────────────────
 
 // projectCols 는 프로젝트 조회의 컬럼 목록이다.
-// judgmentCols·sessionCols 와 같은 이유로 상수다 — 목록을 손으로 다시 적으면
+// judgmentCols·sessionCols 와 같은 이유로 한 자리에 둔다 — 목록을 손으로 다시 적으면
 // 순서가 어긋나는 순간 Scan 이 조용히 엉뚱한 값을 채운다(전부 문자열이라 타입 오류도 안 난다).
 const projectCols = `id, path, remote_url, default_branch, config, config_from_sha, created_at, pinned_at, archived_at`
 

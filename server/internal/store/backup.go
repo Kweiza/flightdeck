@@ -159,9 +159,11 @@ const linkCols = `judgment_id, target_kind, target_id, target_project`
 const (
 	accountLedgerCols  = `id, login, display_name, email, role, created_at, disabled_at`
 	machineLedgerCols  = machineCols + `, account_id, name, token_prefix, token_origin, issued_at, revoked_at, revoked_by`
-	sessionLedgerCols  = sessionCols + `, account_id`
 	judgmentLedgerCols = judgmentCols + `, author, via`
 )
+
+// sessionLedgerCols 는 위 넷과 같은 원장 칸 목록이다(세션 칸 목록이 정본 슬라이스에서 지어져 상수가 아니다).
+var sessionLedgerCols = sessionCols + `, account_id`
 
 // ledgerSecretCols 는 원장이 일부러 안 담는 비밀 칸이다(표 → 칸). 원장은 매시간 기록 저장소(journal.git)에 쌓이고 그 이력은
 // 지우지 않으므로, 여기 실린 비밀은 바꾼 뒤에도 영구히 남는다 - 암호 지문(argon2id)은 약한 암호면 오프라인으로 풀린다. 되쓴

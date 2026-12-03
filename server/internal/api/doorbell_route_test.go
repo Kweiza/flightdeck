@@ -217,3 +217,73 @@ func TestInboxItemTransitionPrincipals(t *testing.T) {
 		})
 	}
 }
+
+// 해석 못 한 쿼리는 어느 키든 400 bad_query 다 - r.URL.Query() 처럼 깨진 쌍을 버리면 item 만 깨진 요청이 route 없는 옛 200 이 된다.
+// 카드별 길은 project 를 다듬지 않는다(`P ` 의 카드는 P 의 카드가 아니다) - 앞뒤 공백 · 두 번은 400 bad_project. item 없는 옛 길의
+// project 는 지금처럼 다듬는다.
+func TestInboxItemRefusesUnparsedQueryAndUntrimmedProject(t *testing.T) {
+	e := newEnv(t, nil)
+	a := e.coordOn(t, "cc-a", "m1", "", "/tmp/fd-test/a.sock")
+	e.cardIn(t, testProject, "card", a)
+	before := e.ledgerPrint()
+	for _, raw := range []string{
+		"project=" + testProject + "&machine=m1&item=%zz",
+		"project=" + testProject + "&machine=%zz&item=card",
+		"project=" + testProject + "&machine=m1&legacy=%zz",
+		"project=" + testProject + "&machine=m1&legacy=%zz&nothing=1", // item 없는 요청도 해석이 되어야 옛 길이다
+		"project=" + testProject + ";machine=m1&item=card",
+	} {
+		w := e.do(http.MethodGet, "/api/v1/inbox?"+raw, nil)
+		if w.Code != http.StatusBadRequest || errorOf(t, w)["code"] != "bad_query" || strings.Contains(w.Body.String(), `"route"`) {
+			t.Fatalf("%s = %d %s, 400 bad_query 여야 한다", raw, w.Code, w.Body.String())
+		}
+	}
+	for _, q := range []url.Values{
+		{"project": {testProject + " "}, "machine": {"m1"}, "item": {"card"}},
+		{"project": {" " + testProject}, "machine": {"m1"}, "item": {"card"}},
+		{"project": {testProject, testProject}, "machine": {"m1"}, "item": {"card"}},
+	} {
+		w := e.do(http.MethodGet, inboxPath(q), nil)
+		if w.Code != http.StatusBadRequest || errorOf(t, w)["code"] != "bad_project" {
+			t.Fatalf("%v = %d %s, 400 bad_project 여야 한다", q, w.Code, w.Body.String())
+		}
+	}
+	w := e.do(http.MethodGet, inboxPath(url.Values{"project": {testProject + " "}, "machine": {"m1"}}), nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"session_id":"`+a) {
+		t.Fatalf("item 없는 옛 길은 project 를 다듬는다: %d %s", w.Code, w.Body.String())
+	}
+	if ch := changedTables(before, e.ledgerPrint()); len(ch) != 0 {
+		t.Fatalf("거절이 원장을 바꿨다: %v", ch)
+	}
+}
+
+// 후보가 상한을 넘으면 500 too_many_candidates(코드 있는 읽기 실패)이지 빈 사다리 200 이 아니다.
+func TestInboxItemTooManyCandidates(t *testing.T) {
+	e := newEnv(t, nil)
+	a := e.coordOn(t, "cc-a", "m1", "", "/tmp/fd-test/a.sock")
+	e.cardIn(t, testProject, "card", a)
+	at := "'2026-01-01T00:00:00.000000Z'"
+	e.rawExec(`INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at, harness, attended)
+		SELECT 'n-' || lpad(g::text, 4, '0'), ` + sqlLit(testProject) + `, 'm1', '/w/n' || g, 'cc-n' || g, 'active', ` + at + `, 'claude', true
+		  FROM generate_series(1, 256) g`)
+	e.rawExec(`INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at)
+		SELECT id, 'm1', '/s/' || id, 'default', ` + at + ` FROM session WHERE id LIKE 'n-%'`)
+	w := e.do(http.MethodGet, inboxPath(url.Values{"project": {testProject}, "machine": {"m1"}, "item": {"card"}}), nil)
+	if w.Code != http.StatusInternalServerError || errorOf(t, w)["code"] != "too_many_candidates" {
+		t.Fatalf("상한 넘은 후보 = %d %s, 500 too_many_candidates 여야 한다", w.Code, w.Body.String())
+	}
+}
+
+// 전환 단계의 회원 기기는 item 없는 읽기와 같은 규칙(토큰의 기계)으로 카드별 사다리를 읽는다 - 공용 토큰보다 좁아지지 않는다.
+func TestInboxItemTransitionMemberDevice(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	e.member("kim")
+	kim := bearer(e.device("m-kim", "kim"))
+	// 회원 기기는 등록 단계 전에 세션을 못 연다 - 그 기계의 세션은 공용 토큰으로 연다(전환 단계의 다른 클라이언트).
+	s := e.coordOn(t, "cc-k", "m-kim", "", "/tmp/fd-test/k.sock", bearer(sharedToken))
+	e.cardIn(t, testProject, "card", s)
+	w := e.do(http.MethodGet, inboxPath(url.Values{"project": {testProject}, "item": {"card"}, "machine": {"m-other"}}), nil, kim)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"rung":1,"name":"card","sessions":[{"session_id":"`+s) {
+		t.Fatalf("전환 단계 회원 기기 = %d %s, 토큰의 기계 사다리 200 이어야 한다", w.Code, w.Body.String())
+	}
+}

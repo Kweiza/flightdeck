@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/service"
@@ -61,8 +62,17 @@ func (s *server) handleDropInbox(w http.ResponseWriter, r *http.Request) {
 // handleInbox 는 한 프로젝트 · 한 기계의 받는 곳을 읽는다. legacy 는 옛 등록 하나마다 「cc:띄운 폴더」 값 하나(되풀이,
 // 옮겨 가는 동안만). item 이 실렸으면 그 카드의 받는 세션 사다리다(handleInboxRoute).
 //
+// ★ 쿼리는 먼저 원문(RawQuery)을 해석한다. r.URL.Query() 는 해석 못 한 쌍(깨진 퍼센트 인코딩 · ';')을 조용히 버리므로, item 값만
+// 깨진 요청이 「item 생략」으로 읽혀 카드별 인가 · 검증 대신 옛 전체 응답(route 없는 200 - 새 보드가 옛 서버로 읽는 꼴)을 받는다.
+// 해석 실패는 어느 키든 400 bad_query 이고, 해석이 되고 item 키가 없을 때만 옛 길이다.
 // ★ item 이 **없으면** 이 함수의 옛 길 그대로다 - 응답 꼴(InboxListing)과 바이트가 item 을 모르던 판과 같다(옛 보드).
 func (s *server) handleInbox(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_query", "질의 문자열을 해석할 수 없다(깨진 퍼센트 인코딩 · ';' 등)",
+			"값을 퍼센트 인코딩해 다시 보내라. 해석 못 한 인자를 빼고 읽지 않는다 - item 이 빠진 전체 읽기로 바뀐다."))
+		return
+	}
 	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 세션인지 적어라.")
 	if !ok {
 		return
@@ -70,10 +80,10 @@ func (s *server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	// ★ machine 은 여기서 요구하지 않는다. 기기 토큰이면 기기는 토큰의 것이라 쿼리가 없어도 정해지고(service 의 machineOf), 쿼리가
 	//   있어도 자기 신고로 버린다. 기기를 모르는 주체(공용 토큰 · 무인증)만 쿼리가 필요하고, 그 판정은 서비스 한 자리가 한다 -
 	//   여기서 먼저 400 을 내면 기기 토큰이 쿼리 없이는 자기 수신함을 못 읽는다.
-	machine := strings.TrimSpace(r.URL.Query().Get("machine"))
+	machine := strings.TrimSpace(r.URL.Query().Get("machine")) // 해석이 된 쿼리라 query 와 같다(자기 신고 감사가 이 꼴을 읽는다)
 	legacy := legacyAsks(r)
-	if r.URL.Query().Has("item") {
-		s.handleInboxRoute(w, r, project, machine, legacy)
+	if query.Has("item") {
+		s.handleInboxRoute(w, r, query, machine, legacy)
 		return
 	}
 	out, err := s.svc.Inbox(r.Context(), project, machine, legacy)
@@ -97,16 +107,23 @@ func legacyAsks(r *http.Request) []store.LegacyAsk {
 	return legacy
 }
 
-// handleInboxRoute 는 카드 하나의 받는 세션 사다리를 읽는다(service.Doorbell). item 은 다듬지 않고 정확히 그 값으로 찾는다. 빈 값 ·
-// 공백뿐 · 두 번 이상은 400 이다(생략과 같게 보지 않는다 - 생략은 옛 길이다).
-func (s *server) handleInboxRoute(w http.ResponseWriter, r *http.Request, project, machine string, legacy []store.LegacyAsk) {
-	items := r.URL.Query()["item"]
+// handleInboxRoute 는 카드 하나의 받는 세션 사다리를 읽는다(service.Doorbell). project · item 은 다듬지 않고 정확히 그 값으로 찾는다 -
+// (project, item) 정확 일치라, 다듬으면 `P ` 의 카드 X 를 물었는데 `P` 의 X 가 나간다. project 가 한 번 · 앞뒤 공백 없는 값이 아니면
+// 400 bad_project, item 이 빈 값 · 공백뿐 · 두 번 이상이면 400 bad_item 이다(생략과 같게 보지 않는다 - 생략은 옛 길이다).
+func (s *server) handleInboxRoute(w http.ResponseWriter, r *http.Request, query url.Values, machine string, legacy []store.LegacyAsk) {
+	projects := query["project"]
+	if len(projects) != 1 || projects[0] == "" || strings.TrimSpace(projects[0]) != projects[0] {
+		s.writeError(w, r, badRequest("bad_project", "카드별 읽기의 질의 인자 project 는 앞뒤 공백 없는 값 하나여야 한다",
+			"프로젝트 id 를 그대로 한 번 적어라. 카드별 읽기는 값을 다듬지 않는다 - 다듬으면 다른 프로젝트의 같은 이름 카드를 읽는다."))
+		return
+	}
+	items := query["item"]
 	if len(items) != 1 || strings.TrimSpace(items[0]) == "" {
 		s.writeError(w, r, badRequest("bad_item", "질의 인자 item 은 비지 않은 값 하나여야 한다",
 			"카드 하나의 id 를 item 에 한 번 적어라. 카드 없이 그 프로젝트의 받는 곳 전부를 읽으려면 item 을 빼라."))
 		return
 	}
-	out, err := s.svc.Doorbell(r.Context(), service.DoorbellQuery{Project: project, Item: items[0], Machine: machine, Legacy: legacy})
+	out, err := s.svc.Doorbell(r.Context(), service.DoorbellQuery{Project: projects[0], Item: items[0], Machine: machine, Legacy: legacy})
 	if err != nil {
 		s.fail(w, r, err)
 		return

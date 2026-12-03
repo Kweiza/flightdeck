@@ -11,7 +11,8 @@ import (
 // 순수 함수 하나(DoorbellLadder)이고, 재료는 service.DoorbellRoute 가 읽기 스냅숏 하나에서 모은다. 서버는 사다리 전체를 한 번에 내고,
 // 걷는 것(한 칸에 하나도 못 넣으면 다음 칸)은 받는 쪽이다.
 //
-// 칸은 위에서부터 ① 카드(그 카드를 띄웠거나 만들었거나 지금 쥔 세션과 같은 Claude Code 세션 - 기계 · cc 로 맞춘다) ② 카드 서브
+// 칸은 위에서부터 ① 카드(그 카드를 띄웠거나 만들었거나 지금 쥔 세션 - 카드 세션마다 그 원장 세션 id 의 받는 곳이 살아 있으면 그것만,
+// 없을 때만 같은 기계 · cc 의 받는 곳) ② 카드 서브
 // 프로젝트(그 범위 안에서 띄운 세션) ③ 프로젝트(어느 서브 프로젝트 범위에도 안 드는 자리에서 띄운 세션) ④ 워크스페이스 루트(카드
 // 프로젝트가 명부 멤버면 루트 프로젝트의 ③ 몫) ⑤ 프로젝트 전체(그 프로젝트의 조정 세션 전부 - 예전 규칙)다.
 //
@@ -41,9 +42,13 @@ var RungNames = map[int]string{
 	RungProjectAll:    "project_all",
 }
 
-// SessionKey 는 Claude Code 세션 하나의 열쇠다(기계 · cc). 받는 곳은 프롬프트를 친 cwd 의 세션 행으로 옮겨 다니고 --resume 은 같은
-// cc 의 새 프로세스라, ① 은 세션 행 id 가 아니라 이 열쇠로 맞춘다.
-type SessionKey struct {
+// CardSession 은 카드에 직접 묶인 세션 하나다(띄운 · 만든 · 지금 선점): 원장 세션 id 와 그 행의 열쇠(기계 · cc).
+//
+// ★ ① 은 세션마다 **직접 키(ID) 먼저**다. 그 id 의 받는 곳이 유효(닫히지 않음 · 조정 판정 통과 · 소켓 있음)하면 그것만 ① 이고, 없을
+// 때만 보조 키(Machine, CC)로 옮겨 간 받는 곳을 찾는다 - 받는 곳은 프롬프트를 친 cwd 의 세션 행으로 옮겨 다니고 --resume 은 같은 cc 의
+// 새 프로세스다. 직접 키가 살아 있는데 보조 키로 넓히면 같은 기계의 다른 프로젝트에서 같은 cc 로 다시 연 세션까지 카드 알림을 받는다.
+type CardSession struct {
+	ID      string
 	Machine string
 	CC      string
 }
@@ -60,13 +65,13 @@ type LadderCandidate struct {
 }
 
 // LadderInput 은 사다리 재료다.
-//   - Project: 카드의 프로젝트 P. CardKeys: 카드에 직접 묶인 세션들의 열쇠(띄운 · 만든 · 지금 선점, 세션 행의 상태 무관).
+//   - Project: 카드의 프로젝트 P. CardSessions: 카드에 직접 묶인 세션들(띄운 · 만든 · 지금 선점, 세션 행의 상태 무관).
 //   - BranchesKnown: 갈래 재료를 읽었는가. 거짓이면 Attach · ScopeP · Root · ScopeR 를 안 본다.
 //   - Attach: 카드의 갈래(AttachOf - 사라지거나 가려진 고정은 현재 paths 로 다시 분류된 결과다). ScopeP: P 의 판정 색인.
 //   - Root: P 가 속한 워크스페이스의 루트(비거나 P 자신이면 ④ 없음). ScopeR: 루트의 판정 색인.
 type LadderInput struct {
 	Project       string
-	CardKeys      []SessionKey
+	CardSessions  []CardSession
 	BranchesKnown bool
 	Attach        SubprojectAttach
 	ScopeP        SubprojectScope
@@ -94,12 +99,7 @@ func DoorbellLadder(in LadderInput) []Rung {
 	}
 	slices.SortFunc(cands, func(a, b LadderCandidate) int { return strings.Compare(a.Inbox.SessionID, b.Inbox.SessionID) })
 
-	keys := map[SessionKey]bool{}
-	for _, k := range in.CardKeys {
-		if k.Machine != "" && k.CC != "" { // cc 가 빈 세션(CLI)은 Claude Code 세션 열쇠가 아니다
-			keys[k] = true
-		}
-	}
+	card := cardRung(in.CardSessions, cands)
 	sub := ""
 	if in.BranchesKnown && in.Attach.Branch != nil && in.Attach.Branch.Kind == BranchSubproject {
 		sub = in.Attach.Branch.Name
@@ -110,7 +110,7 @@ func DoorbellLadder(in LadderInput) []Rung {
 	at := func(r int, c LadderCandidate) bool {
 		switch r {
 		case RungCard:
-			return keys[SessionKey{Machine: c.Machine, CC: c.CC}]
+			return card[c.Inbox.SessionID]
 		case RungSubproject:
 			if sub == "" || c.Project != in.Project {
 				return false
@@ -151,6 +151,31 @@ func DoorbellLadder(in LadderInput) []Rung {
 		}
 		if len(rung.Sessions) > 0 {
 			out = append(out, rung)
+		}
+	}
+	return out
+}
+
+// cardRung 은 ① 에 서는 후보 세션 id 다(cands 는 이미 조정 판정을 통과한 유효 후보). 카드 세션마다 따로 고른다: 직접 키(원장 세션 id)의
+// 후보가 있으면 그것만, 없으면 보조 키(기계 · cc)가 같은 후보 전부. cc 가 빈 세션(CLI)은 보조 키가 없다.
+func cardRung(sessions []CardSession, cands []LadderCandidate) map[string]bool {
+	live := make(map[string]bool, len(cands))
+	for _, c := range cands {
+		live[c.Inbox.SessionID] = true
+	}
+	out := map[string]bool{}
+	for _, cs := range sessions {
+		if cs.ID != "" && live[cs.ID] {
+			out[cs.ID] = true
+			continue
+		}
+		if cs.Machine == "" || cs.CC == "" {
+			continue
+		}
+		for _, c := range cands {
+			if c.Machine == cs.Machine && c.CC == cs.CC {
+				out[c.Inbox.SessionID] = true
+			}
 		}
 	}
 	return out

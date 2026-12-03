@@ -236,26 +236,102 @@ func TestDoorbellRouteAuthorization(t *testing.T) {
 	}
 }
 
+// 조합 표: 단계 둘 × 주체. 소유자 한정은 accounts 단계(와 단계 모름)의 기기 토큰에만 - 전환 단계의 기기는 item 없는 읽기와 같은
+// 규칙(토큰의 기계)이고, 공용 토큰 · 무인증은 지금 규칙, 화면 · 부트스트랩 · 모르는 갈래는 단계와 무관하게 거절이다.
 func TestCanReadDoorbellRouteTable(t *testing.T) {
-	cases := []struct {
+	type row struct {
 		p     auth.Principal
 		owner string
-		ok    bool
-	}{
-		{auth.Principal{Kind: auth.KindDevice, AccountID: "owner"}, "owner", true},
-		{auth.Principal{Kind: auth.KindDevice, AccountID: "alice"}, "owner", false},
-		{auth.Principal{Kind: auth.KindDevice, AccountID: ""}, "", false}, // 소유자를 확정한 기록이 없다
-		{auth.Principal{Kind: auth.KindShared}, "", true},
-		{auth.Principal{Kind: auth.KindAnonymous}, "", true},
-		{auth.Principal{}, "", true},
-		{auth.Principal{Kind: auth.KindWeb, AccountID: "owner"}, "owner", false},
-		{auth.Principal{Kind: auth.KindBootstrap}, "owner", false},
-		{auth.Principal{Kind: "future"}, "owner", false},
+		ok    map[auth.Mode]bool // 단계별 기대("" = 단계 모름)
 	}
-	for _, c := range cases {
-		if v := CanReadDoorbellRoute(c.p, c.owner); v.OK != c.ok || v.Reason == "" {
-			t.Errorf("%+v owner=%q = %+v, ok=%v 여야 한다", c.p, c.owner, v, c.ok)
+	all := func(v bool) map[auth.Mode]bool {
+		return map[auth.Mode]bool{auth.ModeTransition: v, auth.ModeAccounts: v, "": v}
+	}
+	strict := func(v bool) map[auth.Mode]bool { // 전환 단계만 통과, 나머지는 v
+		return map[auth.Mode]bool{auth.ModeTransition: true, auth.ModeAccounts: v, "": v}
+	}
+	rows := []row{
+		{auth.Principal{Kind: auth.KindDevice, AccountID: "owner"}, "owner", all(true)},     // 소유자 기기
+		{auth.Principal{Kind: auth.KindDevice, AccountID: "alice"}, "owner", strict(false)}, // 회원 기기
+		{auth.Principal{Kind: auth.KindDevice, AccountID: ""}, "", strict(false)},           // 소유자를 확정한 기록이 없다
+		{auth.Principal{Kind: auth.KindShared}, "", all(true)},                              // 공용 토큰
+		{auth.Principal{Kind: auth.KindAnonymous}, "", all(true)},                           // 허용된 무인증
+		{auth.Principal{}, "", all(true)},                                                   // 서버 안 호출
+		{auth.Principal{Kind: auth.KindWeb, AccountID: "owner"}, "owner", all(false)},       // 화면 쿠키
+		{auth.Principal{Kind: auth.KindBootstrap}, "owner", all(false)},                     // 부트스트랩
+		{auth.Principal{Kind: "future"}, "owner", all(false)},                               // 모르는 갈래
+	}
+	for _, c := range rows {
+		for mode, want := range c.ok {
+			p := c.p
+			if p.Kind != "" {
+				p.Mode = mode
+			}
+			if v := CanReadDoorbellRoute(p, c.owner); v.OK != want || v.Reason == "" {
+				t.Errorf("%+v owner=%q = %+v, ok=%v 여야 한다", p, c.owner, v, want)
+			}
+			if doorbellNeedsOwner(p) != (p.Kind == auth.KindDevice && mode != auth.ModeTransition) {
+				t.Errorf("%+v: 소유자를 견주는 갈래 판정이 틀렸다", p)
+			}
 		}
+	}
+}
+
+// 전환 단계의 회원 기기는 토큰의 기계로 읽는다(쿼리 machine 은 버린다) - 소유자 기록을 읽지 않는다(account 표를 가려도 선다).
+func TestDoorbellRouteTransitionDeviceUsesTheTokenMachine(t *testing.T) {
+	f := newBellFixture(t)
+	kim := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: "alice", MachineID: "m2",
+		DeviceToken: "th-k", Mode: auth.ModeTransition})
+	rawExec(t, f.st, `ALTER TABLE account RENAME TO account_hidden`)
+	got, err := f.s.Doorbell(kim, DoorbellQuery{Project: "p", Item: "card", Machine: "m"})
+	rawExec(t, f.st, `ALTER TABLE account_hidden RENAME TO account`)
+	if err != nil || f.ladder(got) != "3:far" {
+		t.Fatalf("전환 단계 회원 기기 = %q, %v - 토큰의 기계 m2 의 사다리여야 한다", f.ladder(got), err)
+	}
+	acc := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: "alice", MachineID: "m2",
+		DeviceToken: "th-k", Mode: auth.ModeAccounts})
+	var rf *RouteForbiddenError
+	if _, err := f.s.Doorbell(acc, DoorbellQuery{Project: "p", Item: "card"}); !errors.As(err, &rf) {
+		t.Fatalf("accounts 단계 회원 기기 = %v, 거절이어야 한다", err)
+	}
+}
+
+// ① 은 카드 세션의 직접 키가 먼저다: 카드를 띄운 세션의 받는 곳이 살아 있으면, 같은 기계 다른 프로젝트에서 같은 cc 로 다시 연 세션은
+// ① 이 아니다(제 칸으로 간다). 직접 키의 받는 곳이 없을 때만 보조 키로 옮겨 간 받는 곳을 찾는다.
+func TestDoorbellRouteCardRungPrefersTheDirectSession(t *testing.T) {
+	f := newBellFixture(t)
+	c := context.Background()
+	var origin string
+	if err := f.st.DB().QueryRow(`SELECT dispatched_by FROM item WHERE project = 'p' AND id = 'card'`).Scan(&origin); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	if _, err := f.st.PutInbox(c, origin, "/s/origin", "default", store.LaunchObs{Observed: true, Rel: strp(""), Attended: &yes}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.id["origin"] = origin
+	got, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"})
+	if err != nil || f.ladder(got) != "1:origin 2:sub 3:proj 4:disp,root 5:null" {
+		t.Fatalf("직접 키가 살아 있을 때 = %q, %v - ① 은 origin 만이어야 한다", f.ladder(got), err)
+	}
+	rawExec(t, f.st, `DELETE FROM session_inbox WHERE session_id = '`+origin+`'`)
+	if got, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"}); err != nil || !strings.HasPrefix(f.ladder(got), "1:disp ") {
+		t.Fatalf("직접 키의 받는 곳이 없을 때 = %q, %v - 보조 키(같은 cc)의 disp 가 ① 이어야 한다", f.ladder(got), err)
+	}
+}
+
+// 후보가 상한을 넘으면 잘린 사다리가 아니라 오류다.
+func TestDoorbellRouteRefusesTooManyCandidates(t *testing.T) {
+	f := newBellFixture(t)
+	at := "'2026-01-01T00:00:00.000000Z'"
+	rawExec(t, f.st,
+		`INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at, harness, attended)
+		 SELECT 'n-' || lpad(g::text, 4, '0'), 'p', 'm', '/w/n' || g, 'cc-n' || g, 'active', `+at+`, 'claude', true FROM generate_series(1, `+
+			fmt.Sprint(store.DoorbellCandidateMax)+`) g`,
+		`INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at) SELECT id, 'm', '/s/' || id, 'default', `+at+` FROM session WHERE id LIKE 'n-%'`)
+	var over *store.DoorbellCandidatesOverflowError
+	if got, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"}); !errors.As(err, &over) {
+		t.Fatalf("후보 상한을 넘었는데 %q, %v", f.ladder(got), err)
 	}
 }
 
@@ -284,6 +360,24 @@ func TestDoorbellRouteUnreadMaterials(t *testing.T) {
 		}
 	}
 
+	// 카드 paths 를 못 풀면 갈래 재료 실패다: ① · ⑤ 만(500 이 아니다).
+	rawExec(t, f.st, `UPDATE item SET paths = 'not json' WHERE project = 'p' AND id = 'card'`)
+	got, err = f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"})
+	if err != nil || f.ladder(got) != "1:disp 5:sub,proj,null" || got.Route.Degraded != DoorbellDegradedBranches ||
+		got.Route.Attach != DoorbellAttachUnread {
+		t.Fatalf("깨진 paths 의 사다리 = %q · %+v, %v", f.ladder(got), got.Route, err)
+	}
+	rawExec(t, f.st, `UPDATE item SET paths = '["board/a.go"]' WHERE project = 'p' AND id = 'card'`)
+
+	// 루트 재료만 못 읽어도(P 는 읽음) 반쪽 재료로 ②③ 을 세우지 않는다: ① · ⑤ 만.
+	rawExec(t, f.st, `UPDATE project_subproject SET paths = 'not json' WHERE project = 'r'`)
+	got, err = f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"})
+	if err != nil || f.ladder(got) != "1:disp 5:sub,proj,null" || got.Route.Degraded != DoorbellDegradedBranches ||
+		got.Route.Attach != DoorbellAttachUnread {
+		t.Fatalf("루트 재료만 못 읽은 사다리 = %q · %+v, %v", f.ladder(got), got.Route, err)
+	}
+	rawExec(t, f.st, `UPDATE project_subproject SET paths = '["docs"]' WHERE project = 'r'`)
+
 	// 요청 기한이 갈래 재료 읽기 앞에서 끝나면 degraded 가 아니라 오류다.
 	c, cancel := context.WithCancel(ownerDevice())
 	f.s.doorbellGap = func(step string) {
@@ -295,16 +389,27 @@ func TestDoorbellRouteUnreadMaterials(t *testing.T) {
 	if got, err := f.s.Doorbell(c, DoorbellQuery{Project: "p", Item: "card"}); err == nil {
 		t.Fatalf("기한이 끝났는데 응답 %+v", got.Route)
 	}
+	// 마지막 질의 뒤에 기한이 끝나도 오류다: 워크스페이스 밖 q 는 P 갈래 재료(branches)가 마지막 질의다.
+	c2, cancel2 := context.WithCancel(ownerDevice())
+	f.s.doorbellGap = func(step string) {
+		if step == "branches" {
+			cancel2()
+		}
+	}
+	if got, err := f.s.Doorbell(c2, DoorbellQuery{Project: "q", Item: "card"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("마지막 질의 뒤 기한이 끝났는데 %q, %v", f.ladder(got), err)
+	}
 }
 
 // 한 응답은 한 시점이다: 단계 사이에 다른 연결이 받는 곳 · 선점 · 정의 · 카드를 바꿔 커밋해도 응답은 첫 질의의 스냅숏이다.
 func TestDoorbellRouteIsOneSnapshot(t *testing.T) {
-	for _, step := range []string{"card", "candidates", "legacy"} {
+	for _, step := range []string{"card", "candidates", "legacy", "branches"} {
 		t.Run(step, func(t *testing.T) {
 			f := newBellFixture(t)
-			want, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"})
-			if err != nil {
-				t.Fatal(err)
+			ask := DoorbellQuery{Project: "p", Item: "card", Legacy: []store.LegacyAsk{{CC: "cc-p", Dir: "/w/proj"}}}
+			want, err := f.s.Doorbell(ownerDevice(), ask)
+			if err != nil || fmt.Sprint(want.Legacy) != "[cc-p]" {
+				t.Fatalf("기준 = %v, %v", want.Legacy, err)
 			}
 			fired := false
 			f.s.doorbellGap = func(s string) {
@@ -316,20 +421,24 @@ func TestDoorbellRouteIsOneSnapshot(t *testing.T) {
 					`DELETE FROM session_inbox WHERE session_id = '`+f.id["disp"]+`'`,
 					`UPDATE item SET dispatched_by = NULL, paths = '["hooks/x"]' WHERE project = 'p' AND id = 'card'`,
 					`UPDATE project_subproject SET paths = '["elsewhere"]' WHERE project = 'p' AND name = 'board'`,
-					`DELETE FROM project_member`,
-					`UPDATE session SET launch_rel = 'hooks' WHERE id = '`+f.id["proj"]+`'`)
+					`UPDATE project_member SET path = 'apps/moved'`,
+					`UPDATE session SET launch_rel = 'hooks', worktree = '/w/moved' WHERE id = '`+f.id["proj"]+`'`,
+					`UPDATE project_subproject SET paths = 'not json' WHERE project = 'r'`) // 루트 정의 - 보이면 degraded 다
 			}
-			got, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"})
+			snap := func(r InboxRoute) string {
+				return fmt.Sprintf("%s · %s · %s · %v", f.ladder(r), r.Route.Attach, r.Route.Degraded, r.Legacy)
+			}
+			got, err := f.s.Doorbell(ownerDevice(), ask)
 			if err != nil || !fired {
 				t.Fatalf("끼운 읽기 = %v (끼움 %v)", err, fired)
 			}
-			if f.ladder(got) != f.ladder(want) || got.Route.Attach != want.Route.Attach {
-				t.Fatalf("끼운 변경이 응답에 섞였다: %q ≠ %q", f.ladder(got), f.ladder(want))
+			if snap(got) != snap(want) {
+				t.Fatalf("끼운 변경이 응답에 섞였다: %q ≠ %q", snap(got), snap(want))
 			}
 			f.s.doorbellGap = nil
-			after, err := f.s.Doorbell(ownerDevice(), DoorbellQuery{Project: "p", Item: "card"})
-			if err != nil || f.ladder(after) == f.ladder(want) {
-				t.Fatalf("변경 뒤 새 읽기는 달라야 한다(끼움이 닿았는지): %q, %v", f.ladder(after), err)
+			after, err := f.s.Doorbell(ownerDevice(), ask)
+			if err != nil || f.ladder(after) == f.ladder(want) || fmt.Sprint(after.Legacy) != "[]" || after.Route.Degraded == "" {
+				t.Fatalf("변경 뒤 새 읽기는 사다리 · 옛 등록 · 루트 정의 모두 달라야 한다(끼움이 닿았는지): %q, %v", snap(after), err)
 			}
 		})
 	}
