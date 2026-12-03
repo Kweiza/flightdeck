@@ -874,50 +874,61 @@ func (t *Tx) SetItemState(project, itemID string, state model.ItemState, closeRe
 		}
 		return nil
 	case model.ItemDone, model.ItemDropped:
-		if err := ValidateFinish(state, closeReason); err != nil {
-			return err
-		}
-		now := fmtTime(time.Now())
-		// ★ 닫힘 전이는 open|claimed → done|dropped 하나다(직전 상태 술어). 술어가 없으면 이미 닫힌 항목을 다른 키의 finish · 웹 폐기
-		//   뒤 finish 가 다시 닫아 첫 종료 사유 · 닫힌 시각을 덮고, 「마지막 자식이 닫혔다」 같은 전이 판정이 같은 자식에서 두 번 선다.
-		//   0행은 없음과 이미 닫힘(ItemClosedError)으로 가른다(closedOrMissing - 여는 갈래와 같은 자리). 항목 종료를 쓰는 UPDATE 는 이것
-		//   하나다(item_close_single_writer_test.go 가 소스에서 잰다).
-		res, err := t.tx.ExecContext(t.ctx,
-			`UPDATE item SET state = ?, close_reason = ?, closed_at = ?
-			 WHERE project = ? AND id = ? AND state IN ('open', 'claimed')`,
-			string(state), nullStr(closeReason), now, project, itemID)
-		if err != nil {
-			return fmt.Errorf("항목 종료 실패(project=%q id=%q state=%q): %w",
-				clip(project, 64), clip(itemID, 64), state, err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("항목 종료 결과 확인 실패(project=%q id=%q): %w",
-				clip(project, 64), clip(itemID, 64), err)
-		}
-		if n == 0 {
-			return t.closedOrMissing(project, itemID, state)
-		}
-		// ★ 종료하면 선점도 함께 반납한다.
-		//
-		// 앞선 판은 이 자리를 비워 뒀고, 그래서 끝난 항목의 선점이 영구히 살아남았다.
-		// 증상이 셋으로 갈라졌다 — board 가 끝난 항목을 "이 세션이 쥐고 있다"로 계속 표시하고
-		// (게시판의 신호 대 소음이 단조 악화하던 기존 결함의 재현이다),
-		// pick 이 거절 대신 "맥락을 다시 낸다"를 실행하며,
-		// 적격 판정이 그 항목을 claimed-by-self 로 분류해 **탈락 사유 분포가 거짓이 된다**.
-		//
-		// 반납은 여기 한 자리에 둔다. FinishItem 이 먼저 반납해도 아래는 멱등이다
-		// (released_at IS NULL 조건이 이미 반납된 행을 건너뛴다).
-		if _, err := t.tx.ExecContext(t.ctx,
-			`UPDATE claim SET released_at = ? WHERE project = ? AND item_id = ? AND released_at IS NULL`,
-			now, project, itemID); err != nil {
-			return fmt.Errorf("종료 시 선점 반납 실패(project=%q id=%q): %w",
-				clip(project, 64), clip(itemID, 64), err)
-		}
-		return nil
+		// 운영 입구(finish · 웹 폐기)는 CloseItem 에 자기 입구 · 주체를 싣는다 - 이 갈래는 store 를 직접 부르는 자리(시험 · 도구)다.
+		_, err := t.CloseItem(model.ItemRef{Project: project, Item: itemID}, state, closeReason, Closer{Via: CloseViaDirect})
+		return err
 	default:
 		return fmt.Errorf("알 수 없는 항목 상태 %q", clip(string(state), 32))
 	}
+}
+
+// CloseItem 은 항목을 닫는(open|claimed → done|dropped) 유일한 쓰기다: 종료 UPDATE · 선점 반납 · 마지막 자식 판정(closeTurn - 부모의
+// 자식이 이 쓰기로 다 닫혔으면 item.children_closed 를 같은 트랜잭션에 넣는다)이 한 몸이다. 닫은 쓰기가 부모의 「닫을 차례」를 열었으면
+// 그 전이(*CloseTurn)를 낸다 - 아니면 nil. 전이 판정 · 이벤트 INSERT 의 실패는 오류다(닫힘과 함께 롤백 - 저장점에 가두지 않는다:
+// 닫힘만 커밋되면 그 전이는 다시 오지 않는다). by 는 닫는 입구 · 주체 · 세션이다(이벤트에 실린다).
+func (t *Tx) CloseItem(ref model.ItemRef, state model.ItemState, closeReason string, by Closer) (*CloseTurn, error) {
+	project, itemID := ref.Project, ref.Item
+	if err := ValidateFinish(state, closeReason); err != nil {
+		return nil, err
+	}
+	now := fmtTime(time.Now())
+	// ★ 닫힘 전이는 open|claimed → done|dropped 하나다(직전 상태 술어). 술어가 없으면 이미 닫힌 항목을 다른 키의 finish · 웹 폐기
+	//   뒤 finish 가 다시 닫아 첫 종료 사유 · 닫힌 시각을 덮고, 「마지막 자식이 닫혔다」 같은 전이 판정이 같은 자식에서 두 번 선다.
+	//   0행은 없음과 이미 닫힘(ItemClosedError)으로 가른다(closedOrMissing - 여는 갈래와 같은 자리). 항목 종료를 쓰는 UPDATE 는 이것
+	//   하나다(item_close_single_writer_test.go 가 소스에서 잰다).
+	res, err := t.tx.ExecContext(t.ctx,
+		`UPDATE item SET state = ?, close_reason = ?, closed_at = ?
+		 WHERE project = ? AND id = ? AND state IN ('open', 'claimed')`,
+		string(state), nullStr(closeReason), now, project, itemID)
+	if err != nil {
+		return nil, fmt.Errorf("항목 종료 실패(project=%q id=%q state=%q): %w",
+			clip(project, 64), clip(itemID, 64), state, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("항목 종료 결과 확인 실패(project=%q id=%q): %w",
+			clip(project, 64), clip(itemID, 64), err)
+	}
+	if n == 0 {
+		return nil, t.closedOrMissing(project, itemID, state)
+	}
+	// ★ 종료하면 선점도 함께 반납한다.
+	//
+	// 앞선 판은 이 자리를 비워 뒀고, 그래서 끝난 항목의 선점이 영구히 살아남았다.
+	// 증상이 셋으로 갈라졌다 — board 가 끝난 항목을 "이 세션이 쥐고 있다"로 계속 표시하고
+	// (게시판의 신호 대 소음이 단조 악화하던 기존 결함의 재현이다),
+	// pick 이 거절 대신 "맥락을 다시 낸다"를 실행하며,
+	// 적격 판정이 그 항목을 claimed-by-self 로 분류해 **탈락 사유 분포가 거짓이 된다**.
+	//
+	// 반납은 여기 한 자리에 둔다. FinishItem 이 먼저 반납해도 아래는 멱등이다
+	// (released_at IS NULL 조건이 이미 반납된 행을 건너뛴다).
+	if _, err := t.tx.ExecContext(t.ctx,
+		`UPDATE claim SET released_at = ? WHERE project = ? AND item_id = ? AND released_at IS NULL`,
+		now, project, itemID); err != nil {
+		return nil, fmt.Errorf("종료 시 선점 반납 실패(project=%q id=%q): %w",
+			clip(project, 64), clip(itemID, 64), err)
+	}
+	return t.closeTurn(ref, by)
 }
 
 // SetItemState 는 단발 트랜잭션으로 감싼 것이다.
@@ -1417,27 +1428,39 @@ func (s *Store) ForceReleaseClaim(ctx context.Context, project, itemID, reason s
 //
 // 기존 규율은 이 순서를 산문으로 강제했고(문서 → done → add → unregister),
 // 순서를 어긴 세션이 실제로 있었다. 원자화하면 검산할 순서 자체가 사라진다.
+//
+// 이 꼴은 store 를 직접 부르는 자리(시험 · 도구)의 것이다(입구 CloseViaDirect). 운영 입구(service 의 finish)는 FinishItemAs 로 자기
+// 입구 · 주체를 싣고 마지막 자식 전이를 받는다.
 func (t *Tx) FinishItem(project, itemID, sessionID string, outcome model.ItemState, closeReason string) error {
+	_, err := t.FinishItemAs(model.ItemRef{Project: project, Item: itemID}, outcome, closeReason,
+		Closer{Via: CloseViaDirect, SessionID: sessionID})
+	return err
+}
+
+// FinishItemAs 는 by.SessionID 세션이 항목 ref 를 끝낸다(FinishItem 과 같은 판정): 남의 살아 있는 선점이면 ClaimHeldError, 제 선점은
+// 반납하고 CloseItem 으로 닫는다. 닫은 쓰기가 부모의 「닫을 차례」를 열었으면 그 전이를 낸다(CloseItem).
+func (t *Tx) FinishItemAs(ref model.ItemRef, outcome model.ItemState, closeReason string, by Closer) (*CloseTurn, error) {
+	project, itemID, sessionID := ref.Project, ref.Item, by.SessionID
 	if err := ValidateFinish(outcome, closeReason); err != nil {
-		return err
+		return nil, err
 	}
 	cur, err := t.claimRow(project, itemID)
 	switch {
 	case err == nil && cur.ReleasedAt == nil && cur.SessionID != sessionID:
-		return &ClaimHeldError{
+		return nil, &ClaimHeldError{
 			Project: project, ItemID: itemID, Holder: cur.SessionID, At: cur.At,
 			Reason: fmt.Sprintf("세션 %s 의 선점이라 세션 %s 가 끝낼 수 없다", cur.SessionID, sessionID)}
 	case err == nil && cur.ReleasedAt == nil:
 		if _, err := t.tx.ExecContext(t.ctx,
 			`UPDATE claim SET released_at = ? WHERE project = ? AND item_id = ?`,
 			fmtTime(time.Now()), project, itemID); err != nil {
-			return fmt.Errorf("종료 시 선점 반납 실패(project=%q item=%q): %w",
+			return nil, fmt.Errorf("종료 시 선점 반납 실패(project=%q item=%q): %w",
 				clip(project, 64), clip(itemID, 64), err)
 		}
 	case err != nil && !errors.Is(err, ErrNotFound):
-		return err
+		return nil, err
 	}
-	return t.SetItemState(project, itemID, outcome, closeReason)
+	return t.CloseItem(ref, outcome, closeReason, by)
 }
 
 // FinishItem 은 단발 트랜잭션으로 감싼 것이다.
@@ -1914,6 +1937,8 @@ type OpenSnapshot struct {
 	Items   []model.Item     // listOpen 과 같은 술어 · 정렬
 	Revs    map[string]int64 // 항목 id -> itemRev(한 번도 안 고친 항목은 없다 = 0)
 	Claimed map[string]bool  // 항목 id -> 살아 있는 선점이 있다(없으면 없다 = 거짓)
+	// Families 는 Items 중 자식이 있는 카드의 자식 셈이다(항목 id -> 셈, 자식 없는 카드는 없다). 보드의 「닫을 차례」 칩 재료다.
+	Families map[string]model.ChildCount
 	// Branch 는 갈래 판정 재료와 갈래 집계 카드(열린 · 진행 중 - Items 와 술어가 다르다)다. 못 읽으면 Branch.Err 만 찬다.
 	Branch BranchRead
 	// Health 는 서브 프로젝트 낡음의 원장 재료다(정의가 있을 때만 - 스냅숏의 마지막 질의들, 못 읽으면 Health.Stage · Err 만).
@@ -1953,6 +1978,16 @@ func (s *Store) OpenSnapshot(ctx context.Context, project string, healthBy time.
 				return nil
 			}); err != nil {
 			return err
+		}
+		counts, err := readChildCounts(ctx, q, project)
+		if err != nil {
+			return err
+		}
+		out.Families = map[string]model.ChildCount{}
+		for _, it := range out.Items {
+			if c, ok := counts[it.ID]; ok {
+				out.Families[it.ID] = c
+			}
 		}
 		if out.Branch, err = readBranch(ctx, q, project, true); err != nil || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
 			return err // 갈래 축 다음이 건강 축이다 - 정의가 없거나 갈래 재료를 못 읽었으면 더 묻지 않는다

@@ -337,7 +337,10 @@ func (h *handler) drop(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 
-		if err := t.SetItemState(in.Project, in.Item, model.ItemDropped, in.Reason); err != nil {
+		// 닫는 쓰기는 CloseItem 하나다 - 이것이 마지막 자식이었으면 부모의 닫을 차례(item.children_closed)를 같은 트랜잭션에 넣는다.
+		// 화면 폐기에는 세션 꼬리가 없으니 그 이벤트와 보드 칩이 부모 몫을 알린다(입구 web · 행위자가 이벤트에 실린다).
+		if _, err := t.CloseItem(model.ItemRef{Project: in.Project, Item: in.Item}, model.ItemDropped, in.Reason,
+			store.Closer{Via: store.CloseViaWeb, Actor: principal}); err != nil {
 			return err
 		}
 

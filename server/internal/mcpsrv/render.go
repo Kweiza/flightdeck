@@ -2204,6 +2204,40 @@ func parentFixCommand(home string, child, parent model.ItemRef) string {
 	return cmd
 }
 
+// parentTurnLines 는 마무리가 부모의 마지막 열린 자식을 닫았을 때의 「닫을 차례」 꼬리다(service.FinishResult.ParentTurn). 순수 함수다.
+// 칸이 없으면(전이 없음 · 옛 서버) 아무 줄도 안 낸다 - 「자식이 안 닫혔다」고 단정하지 않는다. 부모는 자동으로 닫히지 않는다는 것과,
+// 쥔 쪽에 따라 누가 무엇으로 닫는지를 말한다. 범위 밖 부모는 좌표 · 쥔 쪽 없이 수만 말한다(서버가 이미 걸렀다). 명령은 서버가 인용해
+// 실은 것을 줄마다 통째로 낸다(renderRejectionCommands 와 같은 꼴).
+func parentTurnLines(t *model.ParentTurn) string {
+	if t == nil {
+		return ""
+	}
+	var b strings.Builder
+	if t.OutOfScope {
+		fmt.Fprintf(&b, "★ 이 카드의 부모(이 세션의 읽기 범위 밖)는 자식 %d개가 다 닫혀 닫을 차례다 — 부모는 자동으로 닫히지 않는다. "+
+			"그 프로젝트를 읽는 세션이 판단 본문과 함께 finish 로 닫는다.\n", t.Total)
+		return b.String()
+	}
+	fmt.Fprintf(&b, "★ 부모 %s (project %s) 의 자식 %d개가 다 닫혀 닫을 차례다 — 부모는 자동으로 닫히지 않는다.\n",
+		clip(t.Parent.Item, 64), clip(t.Parent.Project, 64), t.Total)
+	switch {
+	case t.Unread:
+		b.WriteString("  누가 부모를 쥐었는지는 이 응답이 못 읽었다 — 그 카드를 show 로 보고, 쥔 세션이 없으면 집은 뒤 " +
+			"판단 본문(무엇을 왜 닫는가)과 함께 finish 로 닫아라.\n")
+	case t.Holder == model.ParentHolderSelf:
+		b.WriteString("  이 세션이 부모를 쥐고 있다 — 판단 본문(무엇을 왜 닫는가)과 함께 finish 로 닫아라.\n")
+	case t.Holder == model.ParentHolderOther:
+		fmt.Fprintf(&b, "  세션 %s 가 부모를 쥐고 있다 — 그 세션이 판단 본문과 함께 finish 로 닫는다"+
+			"(그 세션에 가는 알림은 아직 없다 - 원장 기록과 보드 칩이 알린다).\n", clip(t.HolderSession, 64))
+	default:
+		b.WriteString("  아무도 부모를 안 쥐었다 — 집은 뒤 판단 본문(무엇을 왜 닫는가)과 함께 finish 로 닫아라.\n")
+	}
+	for _, c := range t.Commands {
+		b.WriteString("  칠 명령: `" + c + "`\n")
+	}
+	return b.String()
+}
+
 // RenderFinish 는 마무리 결과다. 순수 함수다.
 func RenderFinish(r service.FinishResult) string {
 	var b strings.Builder
@@ -2365,6 +2399,7 @@ func RenderFinish(r service.FinishResult) string {
 		b.WriteString("판단 저장·후속 등록·종료·자원 반납이 한 트랜잭션이었다 — 검산할 순서가 없다.\n")
 	}
 	b.WriteString(finishBalanceLines(r.QueueBalance))
+	b.WriteString(parentTurnLines(r.ParentTurn))
 	writeDriftTail(&b, r.SubprojectDrift)
 	// ★ 파생 실패를 낸다 — 예컨대 커밋 뒤 항목 되읽기가 실패하면 첫 줄의 id·상태는
 	//   트랜잭션이 아는 사실이지만 전문(제목·본문·경로)은 이 응답이 못 읽은 것이다.

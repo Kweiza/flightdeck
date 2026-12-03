@@ -18,7 +18,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 항목을 닫는(done · dropped) UPDATE 는 SetItemState 의 종료 갈래 **하나**이고, 그 문장에 직전 상태 술어(open|claimed)가 있다. 닫힘
+// 항목을 닫는(done · dropped) UPDATE 는 CloseItem(SetItemState 의 종료 갈래가 부른다) **하나**이고, 그 문장에 직전 상태 술어(open|claimed)가 있다. 닫힘
 // 전이를 판정하는 쪽(finish · 웹 폐기 · 다음 커밋의 마지막 자식 판정)이 그 하나를 믿는다 - 술어 없는 다른 종료 쓰기가 생기면 이미 닫힌
 // 항목의 첫 종료 사유 · 시각이 덮이고 전이가 두 번 선다. 개수는 소스에서 찾는다(손으로 쓴 표 없음): 살아 있는 .go 의 문자열 리터럴과
 // .sql 문장을 하나씩 보고, SET 이 closed_at 을 NULL 아닌 값으로 쓰거나 state 를 'done' · 'dropped' 로 쓰는 것을 센다.
@@ -105,7 +105,7 @@ func TestItemCloseHasSingleGuardedWriter(t *testing.T) {
 		t.Fatalf("훑은 파일이 %d 개뿐이다 - 좌표가 틀렸다", scanned)
 	}
 	if len(closers) != 1 || closers[0] != "server/internal/store/item.go" || len(unguarded) != 0 {
-		t.Fatalf("항목을 닫는 UPDATE = %q (기대: store/item.go 의 SetItemState 하나), 직전 상태 술어 없음 = %q", closers, unguarded)
+		t.Fatalf("항목을 닫는 UPDATE = %q (기대: store/item.go 의 CloseItem 하나), 직전 상태 술어 없음 = %q", closers, unguarded)
 	}
 }
 
@@ -146,4 +146,68 @@ func TestSetItemStateDoesNotRecloseAClosedItem(t *testing.T) {
 			t.Fatalf("없는 항목 = %v", err)
 		}
 	})
+}
+
+// 운영 코드(store 밖의 시험 아닌 .go)는 항목을 store 직접 입구(SetItemState 의 종료 · FinishItem - 입구 CloseViaDirect)로 닫지 않는다:
+// 닫는 쪽이 자기 입구 · 주체를 싣는 CloseItem · FinishItemAs 만 부른다(마지막 자식 이벤트의 via · 행위자가 그것으로 갈린다). 그 호출은
+// 화면 폐기(web) 하나 · 세션 마무리(service) 하나다. 개수는 소스의 호출 그래프(AST 의 호출식)에서 센다.
+func TestProductionClosersDeclareTheirEntrance(t *testing.T) {
+	root := itemBodyGuardRoot(t)
+	var direct, declared []string
+	scanned := 0
+	werr := filepath.WalkDir(filepath.Join(root, "server"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == "testdata" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		rel, _ := filepath.Rel(root, p)
+		rel = filepath.ToSlash(rel)
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") || strings.HasPrefix(rel, "server/internal/store/") {
+			return nil
+		}
+		f, perr := parser.ParseFile(token.NewFileSet(), p, nil, 0)
+		if perr != nil {
+			return perr
+		}
+		scanned++
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			switch sel.Sel.Name {
+			case "FinishItem":
+				direct = append(direct, rel+": FinishItem")
+			case "SetItemState":
+				for _, a := range call.Args {
+					if as, ok := a.(*ast.SelectorExpr); ok && (as.Sel.Name == "ItemDone" || as.Sel.Name == "ItemDropped") {
+						direct = append(direct, rel+": SetItemState("+as.Sel.Name+")")
+					}
+				}
+			case "CloseItem", "FinishItemAs":
+				declared = append(declared, rel+": "+sel.Sel.Name)
+			}
+			return true
+		})
+		return nil
+	})
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	if scanned < 50 {
+		t.Fatalf("훑은 파일이 %d 개뿐이다 - 좌표가 틀렸다", scanned)
+	}
+	want := []string{"server/internal/service/finish.go: FinishItemAs", "server/internal/web/actions.go: CloseItem"}
+	if len(direct) != 0 || fmt.Sprint(declared) != fmt.Sprint(want) {
+		t.Fatalf("직접 입구로 닫는 운영 호출 = %q (원하는 것 0), 입구를 싣는 호출 = %q (원하는 것 %q)", direct, declared, want)
+	}
 }

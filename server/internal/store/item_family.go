@@ -294,3 +294,30 @@ func (s *Store) OpenChildren(ctx context.Context, parent model.ItemRef, scope Fa
 func (t *Tx) OpenChildren(parent model.ItemRef, scope FamilyScope, limit int) (model.OpenChildren, error) {
 	return readOpenChildren(t.ctx, t.tx, parent, scope, limit)
 }
+
+// projectChildCountSQL 은 프로젝트 하나의 카드들을 부모로 가리키는 자식 셈을 부모 id 마다 낸다(전체 · 닫히지 않은 수 - familyCountSQL 과
+// 같은 뜻). 부모가 있는 행만 담는 색인(item_by_parent)의 조건(parent_id IS NOT NULL)을 그대로 실어 그 색인 안에서 읽는다. 읽기
+// 스냅숏의 조회다(쓰기 잠금 밖).
+var projectChildCountSQL = `SELECT parent_id, count(*), count(CASE WHEN state IN ` + familyClosedIn + ` THEN NULL ELSE 1 END) FROM item ` +
+	`WHERE parent_id IS NOT NULL AND COALESCE(parent_project, project) = ? GROUP BY parent_id ORDER BY parent_id`
+
+// readChildCounts 는 프로젝트 project 의 카드 중 자식이 있는 것의 자식 셈이다(카드 id → 셈). 자식의 프로젝트 · 읽기 범위와 무관하게 센다
+// - 수만 내고 자식 좌표 · 제목은 싣지 않는다(show 가족의 셈과 같다).
+func readChildCounts(ctx context.Context, q dbtx, project string) (map[string]model.ChildCount, error) {
+	args := make([]any, 0, len(model.ClosedItemStates)+1)
+	for _, st := range model.ClosedItemStates {
+		args = append(args, string(st))
+	}
+	args = append(args, project)
+	out := map[string]model.ChildCount{}
+	err := eachRow(ctx, q, projectChildCountSQL, args, "프로젝트 자식 셈", func(r *rowSet) error {
+		var id string
+		var c model.ChildCount
+		if err := r.Scan(&id, &c.Total, &c.Open); err != nil {
+			return err
+		}
+		out[id] = c
+		return nil
+	})
+	return out, err
+}

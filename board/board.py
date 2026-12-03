@@ -385,11 +385,13 @@ def claimed_ids(dash):
 
 def add_claimed_items(dash, project):
     """새 flightdeck 은 선점된 항목을 open_items 에서 뺀다. 진행 중 열에 보이도록 하나씩 읽어 붙인다. 그 카드의 표지(끌어 옮기기의
-    기대값)는 같은 응답의 view 다(한 스냅숏) - 목록의 open_marks 에는 없다."""
+    기대값)와 자식 셈은 같은 응답의 view · family 다(한 스냅숏) - 목록의 open_marks · open_families 에는 없다."""
     items = dash.setdefault("open_items", []) or []
     dash["open_items"] = items
     marks = dash.get("open_marks") if isinstance(dash.get("open_marks"), dict) else {}
     dash["open_marks"] = marks
+    fams = dash.get("open_families") if isinstance(dash.get("open_families"), dict) else {}
+    dash["open_families"] = fams
     have = {i.get("ID") for i in items}
     for iid in sorted(claimed_ids(dash) - have):
         code, body = fd_get(item_path(iid), project=project)
@@ -398,6 +400,8 @@ def add_claimed_items(dash, project):
             mark = mark_of_view(body.get("view"))
             if mark:
                 marks[iid] = mark
+            if isinstance(body.get("family"), dict):
+                fams[iid] = body["family"]  # 선점된 부모의 셈은 같은 응답(한 스냅숏)의 가족 칸에서
 
 
 def mark_of_view(view):
@@ -419,11 +423,31 @@ def with_mark(card, mark):
     return card
 
 
+def children_closed(state, fam):
+    """열린 부모의 「닫을 차례」 칩 판정. 순수 함수. fam 은 fd 의 자식 셈({"open", "total"} - dashboard.json 의 open_families 한 값,
+    또는 GET 항목의 family)이다. 부모가 열려 있고 자식이 있고(total > 0) 다 닫혔으면(open == 0) 참이다. 자식을 뗀 0/0 · 셈을 못 읽음
+    (칸 없음 · 꼴이 다름 - 옛 서버)은 거짓이다 - 안 보임은 「다 닫힘」이 아니다. 부모는 자동으로 닫히지 않는다: 이 칩이 그 차례를 보인다."""
+    if state in ("done", "dropped") or not isinstance(fam, dict):
+        return False
+    total, opened = fam.get("total"), fam.get("open")
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (total, opened)):
+        return False
+    return total > 0 and opened == 0
+
+
+def with_family(card, fam):
+    """카드에 자식 셈과 「닫을 차례」 칩 판정을 싣는다(children_closed). 셈이 없으면 children 은 None 이다."""
+    ok = isinstance(fam, dict) and all(isinstance(fam.get(k), int) and not isinstance(fam.get(k), bool) for k in ("open", "total"))
+    card["children"] = {"open": fam["open"], "total": fam["total"]} if ok else None
+    card["children_closed"] = children_closed(card.get("state"), fam)
+    return card
+
+
 def item_card(body, bases=None):
     """fd 항목 응답(GET /api/v1/items/{id}) -> 상세 카드. 순수 함수. 새 서버는 같은 스냅숏의 view 가 열 · 고른 보기를 준다. 옛
     서버(view 없음)는 보드가 판단에서 읽는다(같은 규칙 - cards.json 이 Go 와 맞댄다)."""
     view = body.get("view") if isinstance(body.get("view"), dict) else None
-    card = with_mark(card_of(body["item"], set(), bases), mark_of_view(view))
+    card = with_family(with_mark(card_of(body["item"], set(), bases), mark_of_view(view)), body.get("family"))
     if card["decision"]:
         chosen = view.get("chosen") if view else None
         card["decision"]["chosen"] = chosen if isinstance(chosen, str) else \
@@ -434,9 +458,10 @@ def item_card(body, bases=None):
 def board_of(project, dash, closed, bases=None):
     claimed = claimed_ids(dash)
     marks = dash.get("open_marks") if isinstance(dash.get("open_marks"), dict) else {}
-    cards = [with_mark(card_of(i, claimed, bases), mark_of_view(marks.get(i.get("ID"))))
+    fams = dash.get("open_families") if isinstance(dash.get("open_families"), dict) else {}
+    cards = [with_family(with_mark(card_of(i, claimed, bases), mark_of_view(marks.get(i.get("ID")))), fams.get(i.get("ID")))
              for i in dash.get("open_items") or []]
-    cards += [with_mark(card_of(i, claimed, bases), None) for i in closed.get("items") or []]
+    cards += [with_family(with_mark(card_of(i, claimed, bases), None), None) for i in closed.get("items") or []]
     counts = {k: 0 for k in ("owner", "running", "waiting", "done")}
     for c in cards:
         counts[c["column"]] += 1

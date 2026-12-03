@@ -148,6 +148,11 @@ type FinishResult struct {
 	// 첫 응답 바이트에 실리므로 같은 키의 재생은 지금 상태를 다시 재지 않고 같은 꼬리를 낸다. 정의가 없으면 칸이 없다.
 	SubprojectDrift *BranchDrift `json:"subproject_drift,omitempty"`
 
+	// ParentTurn 은 이 마무리가 부모의 마지막 열린 자식을 닫았을 때의 「닫을 차례」 꼬리다(finish_parent_turn.go). 없으면 이 마무리가
+	// 그 전이를 안 열었다(부모 없음 · 열린 형제 있음 · 부모 이미 닫힘) 또는 옛 서버다. 첫 응답 바이트에 실리므로 같은 키의 재생은 같은
+	// 꼬리를 낸다(지금 상태를 다시 재지 않는다).
+	ParentTurn *model.ParentTurn `json:"parent_turn,omitempty"`
+
 	Derived
 }
 
@@ -648,9 +653,17 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		}
 		out.LinkedFollowups = linked
 
-		// ③ 항목 종료(선점 반납을 포함한다).
-		if err := t.FinishItem(in.Project, in.ItemID, in.SessionID, in.Outcome, in.CloseReason); err != nil {
+		// ③ 항목 종료(선점 반납을 포함한다). 이것이 부모의 마지막 열린 자식이었으면 같은 트랜잭션에 item.children_closed 가 들어가고
+		//   (전이 판정 · 기록의 실패는 이 마무리 전체를 되감는다 - store 의 closeTurn), 꼬리 칸만 저장점에서 읽는다(parentTurnTail).
+		turn, err := t.FinishItemAs(model.ItemRef{Project: in.Project, Item: in.ItemID}, in.Outcome, in.CloseReason,
+			store.Closer{Via: store.CloseViaFinish, Actor: principalOf(ctx), SessionID: in.SessionID})
+		if err != nil {
 			return err
+		}
+		if turn != nil {
+			if out.ParentTurn, err = s.parentTurnTail(ctx, t, *turn, in.SessionID); err != nil {
+				return err
+			}
 		}
 
 		// ④ 이 세션이 쥔 자원 반납. 규율 산문이 강제하던 마지막 단계다.

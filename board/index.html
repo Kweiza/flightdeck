@@ -386,6 +386,7 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
     if (c.decision && c.decision.recommended) m.append(el("span", "chip rec", `추천: ${c.decision.recommended}`));
     if (c.state === "dropped") m.append(el("span", "chip", "버림"));
     if (c.claimed) m.append(el("span", "chip", "선점됨"));
+    if (c.children_closed) m.append(el("span", "chip rec", `자식 ${c.children.total}/${c.children.total} 닫힘 · 닫을 차례`));
     (c.labels || []).forEach((l) => m.append(el("span", "chip", l)));
     const when = fmt(c.updated_at); if (when) m.append(el("span", null, when));
     b.append(m);

@@ -225,6 +225,9 @@ type Service struct {
 	// 실제 새 선점으로 가른 뒤 열린 자식을 다시 읽기 앞(pickGapInTx)에서 부른다. 그 두 틈에 다른 요청(부모를 단 add)이 끼는 경합은 실물로
 	// 고를 수 없다. nil 이면 아무것도 안 한다.
 	pickGap func(stage string)
+	// turnScope 는 시험 전용 후크다: 마무리 꼬리(parentTurnTail)의 읽기 범위를 readScope 대신 이것으로 건다(운영은 nil). 꼬리 읽기가
+	// 저장점 안에서 실패해도 판단 · 종료 · 닫을 차례 기록이 커밋되는지 재는 길이다.
+	turnScope store.FamilyScope
 
 	// derives 는 **세션 카드 파생을 실제로 돌린 횟수**의 누산기다. DeriveStats 참조.
 	derives      atomic.Uint64

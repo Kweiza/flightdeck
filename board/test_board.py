@@ -1076,6 +1076,47 @@ class Marks(unittest.TestCase):
         self.assertEqual((new["mark"], new["column"], new["decision"]["chosen"]), ({"rev": 1, "column": "owner"}, "owner", "B"))
 
 
+class ChildrenClosed(unittest.TestCase):
+    """열린 부모의 「닫을 차례」 칩: open_families(목록) · 선점 카드의 family(같은 응답) · 상세의 family."""
+
+    def test_rule(self):
+        for state, fam, want in [("open", {"open": 0, "total": 2}, True), ("claimed", {"open": 0, "total": 1}, True),
+                                 ("open", {"open": 1, "total": 2}, False),  # 열린 자식이 남았다
+                                 ("open", {"open": 0, "total": 0}, False),  # 자식을 뗀 0/0 은 차례가 아니다
+                                 ("done", {"open": 0, "total": 2}, False), ("dropped", {"open": 0, "total": 2}, False),
+                                 ("open", None, False), ("open", {"total": 2}, False),  # 셈 없음 · 반쪽 = 옛 서버, 다 닫힘이 아니다
+                                 ("open", {"open": False, "total": 2}, False), ("open", {"open": "0", "total": 2}, False)]:
+            with self.subTest(state=state, fam=fam):
+                self.assertEqual(B.children_closed(state, fam), want)
+
+    def test_board_cards_carry_the_chip(self):
+        dash = {"open_items": [{"ID": "p", "State": "open", "Labels": []}, {"ID": "q", "State": "open", "Labels": []},
+                               {"ID": "r", "State": "open", "Labels": []}],
+                "open_families": {"p": {"open": 0, "total": 3}, "q": {"open": 1, "total": 3}}}
+        closed = {"items": [{"ID": "d", "State": "done", "Labels": []}]}
+        cards = {c["id"]: c for c in B.board_of("x", dash, closed)["cards"]}
+        self.assertEqual((cards["p"]["children"], cards["p"]["children_closed"]), ({"open": 0, "total": 3}, True))
+        self.assertEqual((cards["q"]["children"], cards["q"]["children_closed"]), ({"open": 1, "total": 3}, False))
+        self.assertEqual((cards["r"]["children"], cards["r"]["children_closed"]), (None, False))
+        self.assertEqual((cards["d"]["children"], cards["d"]["children_closed"]), (None, False))
+        old = {c["id"]: c for c in B.board_of("x", {"open_items": dash["open_items"]}, closed)["cards"]}  # 옛 서버: 칸 없음
+        self.assertFalse(any(c["children_closed"] for c in old.values()))
+
+    def test_claimed_parent_family_comes_from_its_own_response(self):
+        keep = B.fd_get
+        B.fd_get = lambda path, **q: (200, {"item": {"ID": "c", "State": "claimed", "Labels": []},
+                                            "family": {"open": 0, "total": 2, "truncated": False}})
+        try:
+            dash = {"open_items": [], "sessions": [{"view": {"Claims": ["c"]}}]}
+            B.add_claimed_items(dash, "x")
+        finally:
+            B.fd_get = keep
+        cards = {c["id"]: c for c in B.board_of("x", dash, {"items": []})["cards"]}
+        self.assertTrue(cards["c"]["children_closed"])
+        self.assertTrue(B.item_card({"item": {"ID": "c", "State": "open", "Labels": []},
+                                     "family": {"open": 0, "total": 2}})["children_closed"])
+
+
 NODE = shutil.which("node")
 
 

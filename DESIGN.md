@@ -666,11 +666,36 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   따로 실어 화면이 상세를 줄 예산에서 잘라도 명령은 줄째로 남는다. 섞인 판: `/healthz` 의 `pick_open_children` 표지 - 집는 fd(CLI ·
   MCP 백엔드)는 무엇이든 쥔 응답 뒤 이 표지를 읽어 없거나 못 읽었으면 「자식이 열린 부모가 집혔을 수 있다」 한 줄을 맨 앞에 붙인다(쓰기는
   막지 않는다 - 배포 순서가 서버 먼저다). 이미 쥔 부모에 자식을 붙이는 것은 그대로 된다(붙이는 쪽은 부모 선점을 보지 않는다).
-- **닫힘 전이**(같은 커밋): 항목을 닫는 UPDATE 는 `store.Tx.SetItemState` 의 종료 갈래 하나이고 직전 상태 술어(`open | claimed → done |
-  dropped`)가 붙는다. finish(`Tx.FinishItem`)와 웹 폐기가 이 길을 지난다. 0행은 없음(`NFItem`)과 이미 닫힘(`ItemClosedError` 의 다시 닫기 -
+- **닫힘 전이**(같은 커밋): 항목을 닫는 UPDATE 는 `store.Tx.CloseItem` 하나이고(`SetItemState` 의 종료 갈래도 이것을 부른다) 직전 상태
+  술어(`open | claimed → done | dropped`)가 붙는다. finish(`Tx.FinishItemAs`)와 웹 폐기가 이 길을 지난다. 0행은 없음(`NFItem`)과 이미 닫힘(`ItemClosedError` 의 다시 닫기 -
   409 `item_closed`)으로 가른다. 그래서 같은 항목을 다른 키로 다시 finish 하거나 웹 폐기 뒤 finish 해도 첫 종료(상태 · 사유 · 닫힌 시각 ·
   판단)가 그대로다 - 마지막 자식의 닫힘 같은 전이 판정이 한 항목에서 두 번 서지 않는다. 다른 종료 UPDATE 가 0 인지는 소스 감사
   (`item_close_single_writer_test.go`)가 잰다.
+- **마지막 자식의 닫을 차례(Q7)**(2026-12-03): 부모는 자동으로 닫히지 않는다 - 마지막 열린 자식이 닫히면 부모가 닫을 차례가 됐다는 사실을
+  남기고 알린다. 판정은 항목을 닫는 유일한 쓰기(`Tx.CloseItem`)의 끝 `closeTurn` 이다: 닫은 항목의 부모 좌표 → 부모가 원장에 있고 열렸나
+  (open · claimed) → 부모의 자식 셈(`familyCountSQL` - `item_by_parent`, 전역 쓰기 잠금 아래)에서 열린 수가 0 이면 전이다. 전이면
+  `item.children_closed`(payload `parent` · `last` · `total` · `via` · `actor` · 있으면 `actor_account`, 이벤트 프로젝트는 부모 프로젝트, 세션
+  칸은 닫은 세션)를 **같은 트랜잭션**에 넣는다. 부모 식별 · 전이 판정 · INSERT 의 실패는 닫힘과 함께 롤백한다(저장점 격리 금지 - 닫힘만
+  커밋되면 같은 키는 첫 응답을 재생하고 새 키는 이미 닫힌 자식(`item_closed`)을 봐 그 전이가 다시 오지 않는다). 종료 UPDATE 의 직전 상태
+  술어 때문에 전이는 직전에 열린 자식이 닫힌 쓰기에서만 돌고, 두 자식의 동시 마무리는 전역 잠금으로 줄 서 뒤의 것만 0 을 본다. 같은
+  finish 가 만든 형제 후속(기본 부모 = 같은 부모)은 종료보다 먼저 들어가 셈에 든다 - 그 마무리는 전이가 아니다. 다 닫힌 뒤 새 자식이 붙고
+  다시 다 닫히면 새 전이다. 떼기 · 이동으로 열린 자식이 빠져 다 닫힌 것은 전이가 아니다(닫는 쓰기가 없다). 닫는 쪽(`store.Closer` - 입구
+  `finish` · `web` · `direct`(store 직접 호출: 시험 · 도구), 주체, 세션)을 이벤트에 실어 웹 폐기와 세션의 마무리, 닫은 계정을 가른다 - 운영
+  코드가 `direct` 로 닫지 않는지(입구를 싣는 호출은 web 하나 · service 하나)는 소스 감사(`item_close_single_writer_test.go`)가 잰다.
+  - **finish 꼬리** `parent_turn`: 전이를 연 finish 응답에 `{parent, total, holder: self | other | none, holder_session, out_of_scope,
+    unread, commands}` 가 실린다. 쥔 쪽 · 명령은 직렬화 **전에** 요청 세션의 열람 범위(`readScope` - 세션 없음은 범위 밖)로 거르고, 범위
+    밖이면 `out_of_scope` 와 셈만 싣는다(좌표 `parent` 는 그 항목 자기 행의 부모 칸과 같은 값이라 show 와 같이 싣는다). 범위 · 쥔 세션 읽기는
+    표시용이라 `Tx.ParentTurnOf` 가 저장점에 가두고, 흡수할 수 있는 실패면 꼬리는 `unread` 이고 판단 · 종료 · 이벤트는 커밋된다(저장층
+    실패는 마무리 전체와 함께 올린다). 명령은 쥔 쪽이 없을 때만 `fd pick <부모> --project <프로젝트>` 하나다(늘 대상 프로젝트, `shellq`,
+    제어 문자 값이면 없음) - 뒤의 finish 는 판단 본문이 있어야 해서 틀 명령으로 내지 않고 「판단 본문과 함께 finish 로 닫아라」로 말한다.
+    첫 응답 바이트로 멱등 저장되므로 같은 키의 재생은 같은 꼬리다. 웹 폐기에는 꼬리가 없다 - 이벤트와 보드 칩이 그 몫이다.
+  - **보드 칩**: `dashboard.json` 의 `open_families`(열린 카드 중 자식이 있는 것의 `{open, total}`, 열린 목록과 같은 스냅숏 -
+    `store.OpenSnapshot.Families`)와 선점된 카드의 GET `family` 셈으로, board.py 의 `children_closed` 가 「부모 열림 && total > 0 && open ==
+    0」이면 「자식 n/n 닫힘 · 닫을 차례」 칩을 단다(마지막 자식을 뗀 0/0 은 아니다, 칸이 없는 옛 서버는 칩 없음). 판정은 board.py 한 자리다.
+  - **알림(M4 `mu-notify-ledger` 가 꽂을 자리)**: 이 카드는 실제 전달을 하지 않는다(꼬리 · 칩 · 원장 기록까지). M4 는 `closeTurn` 의 이벤트
+    INSERT 바로 뒤, 같은 트랜잭션에 `notification`(kind `children_closed`) 한 줄을 더한다. 받는 계정: 부모를 쥔 세션의 계정, 없으면 부모를 만든
+    계정 - 그 계정이 닫은 사람 자신(`actor_account`)이면 뺀다(자기 finish 꼬리가 이미 말했다). 받는 세션은 **부모 카드**로 사다리를 탄다
+    (`Service.Doorbell` 의 진입 - 부모의 띄운 · 만든 · 쥔 세션 → 그다음 단). 그 사다리 전달과 합격 시험은 M4 몫이다.
 - **이동 · 프로젝트 지우기의 부모 규칙**(같은 커밋): 「NULL = 같은 프로젝트」는 이동에서 뜻이 바뀌므로 `fd move` 는 UPDATE **전에** 전체 좌표 -
   옮길 카드의 부모 · 선행, 그 카드를 가리키는 모든 자식(어느 프로젝트든 · 닫힌 것도 - 옛 프로젝트의 NULL 만 보는 선행 다시 쓰기와 다르다),
   대상 좌표를 이미 가리키던 낡은 참조, 그 자식 · 참조들의 선행 - 를 잡는다. 대상 좌표에 같은 id 항목이 이미 있으면 그 앞에서 id 충돌로

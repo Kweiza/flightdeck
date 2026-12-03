@@ -313,6 +313,39 @@ type OpenChildren struct {
 // OpenChildListLimit 은 부모 pick 거절이 명령과 함께 싣는 열린 자식의 수다(나머지는 수로만).
 const OpenChildListLimit = 3
 
+// ParentTurn 은 마지막 자식을 닫은 마무리(finish)가 응답 꼬리에 싣는 부모의 「닫을 차례」다: 이 마무리로 부모 Parent 의 자식 Total 개가
+// 다 닫혔다(store 의 item.children_closed 와 같은 전이 - 같은 트랜잭션에서 읽었다). 부모는 자동으로 닫히지 않는다.
+//
+// ★ 읽기 범위: 부모 프로젝트가 요청 세션의 읽기 범위 밖이면 OutOfScope 이고 Holder · HolderSession · Commands 가 없다(좌표 Parent 는
+// 마무리한 항목 자기 행의 부모 칸과 같은 값이라 싣는다 - show 와 같은 규칙). Unread 면 범위 · 쥔 세션을 못 읽었다(전이 자체는 섰다).
+type ParentTurn struct {
+	Parent     ItemRef `json:"parent"`
+	Total      int     `json:"total"`
+	OutOfScope bool    `json:"out_of_scope,omitempty"`
+	Unread     bool    `json:"unread,omitempty"`
+	// Holder 는 부모를 지금 쥔 쪽이다: ParentHolderSelf(이 마무리의 세션) · ParentHolderOther(다른 세션 - HolderSession) ·
+	// ParentHolderNone(아무도). 범위 밖이거나 못 읽었으면 빈 글이다.
+	Holder        string `json:"holder,omitempty"`
+	HolderSession string `json:"holder_session,omitempty"`
+	// Commands 는 이 세션이 칠 명령이다(쥔 쪽이 없을 때 부모 pick - 끼운 값은 인용됐다). 그 뒤의 finish 는 판단 본문이 있어야 해서
+	// 틀 명령으로 내지 않는다.
+	Commands []string `json:"commands,omitempty"`
+}
+
+// ParentTurn.Holder 의 값.
+const (
+	ParentHolderSelf  = "self"
+	ParentHolderOther = "other"
+	ParentHolderNone  = "none"
+)
+
+// ChildCount 는 항목 하나를 가리키는 자식 셈이다(Open 은 닫히지 않은 수, Total 은 상태 무관 전부 - ItemFamily 의 셈과 같은 뜻). 보드의
+// 「닫을 차례」 칩(열린 부모 && Total > 0 && Open == 0)의 재료다 - 칩 판정은 보드(board.py 의 children_closed) 한 자리다.
+type ChildCount struct {
+	Open  int `json:"open"`
+	Total int `json:"total"`
+}
+
 // FamilyChildLimit 은 show 가족 칸이 싣는 자식 목록의 상한이다. 셈(Open · Total)은 상한 없이 전부 센다 - 목록만 자른다.
 const FamilyChildLimit = 50
 

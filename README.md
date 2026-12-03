@@ -210,6 +210,13 @@ among the members is the only one not picked. A parent you already hold is resum
 not judge this (`pick_open_children` on `/healthz`), the pick goes through and the reply starts with "a parent with open children may have
 been picked". Finishing an already closed card again is 409 `item_closed`, and the first close (judgment · reason) stays.
 
+Closing the last open child (finish or a board drop) does not close the parent; it makes it the parent's turn to close. That finish reply
+ends with "the parent's n children are all closed - its turn to close", and what to do depends on who holds the parent: nobody holds it ->
+`fd pick <parent> --project <project>`, then finish with a judgment body; this session holds it -> finish it; another session holds it ->
+that session closes it. A parent in a project you cannot read appears only as a count. The ledger gets one `item.children_closed`, and the
+board card shows a "children n/n closed · turn to close" chip. If the same finish created a follow-up under the same parent, it is not the
+turn yet. There is no notice to the parent's session yet (it goes to the notification ledger once that exists).
+
 A person changes the parent of an existing card (there is no MCP tool for it):
 
 ```bash

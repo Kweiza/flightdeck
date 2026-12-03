@@ -183,6 +183,9 @@ type BoardView struct {
 	// OpenMarks 는 OpenItems 의 표지다(항목 id → 개정 번호 · 열, 같은 스냅숏). 칸반 목록의 끌어 옮기기가 사람 동작(/act)의 기대값으로
 	// 그대로 보낸다 - 클릭 뒤 새로 읽은 표지로 대신 채우지 않는다(그러면 사람이 본 것과 다른 카드를 옮긴다).
 	OpenMarks map[string]board.Mark `json:"open_marks,omitempty"`
+	// OpenFamilies 는 OpenItems 중 자식이 있는 카드의 자식 셈이다(항목 id → 열린 수 · 전체, 같은 스냅숏). 보드가 「닫을 차례」 칩(열린
+	// 부모 && 전체 > 0 && 열린 0)을 그린다. 자식 없는 카드는 없다 - 칸째 없으면 옛 서버다.
+	OpenFamilies map[string]model.ChildCount `json:"open_families,omitempty"`
 	// Subprojects 는 갈래 축이다(IncludeQueue 일 때만, OpenItems 와 같은 스냅숏). nil 이면 안 물었거나 그 축을 못 읽었다(Failures 의
 	// subproject) - 「모른다」지 「갈래 없음」이 아니다. 있으면 cards 가 비어도 `{}` 다.
 	Subprojects *BoardSubprojects `json:"subprojects,omitempty"`
@@ -363,6 +366,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 			return BoardView{}, err
 		}
 		view.OpenItems = snap.Items
+		view.OpenFamilies = snap.Families
 		view.OpenMarks = make(map[string]board.Mark, len(snap.Items))
 		for _, it := range snap.Items {
 			view.OpenMarks[it.ID] = board.MarkOf(it, snap.Claimed[it.ID], snap.Revs[it.ID])
