@@ -221,6 +221,11 @@ type Service struct {
 	// 읽은 뒤마다 부른다. 그 틈에 다른 연결이 커밋하는 경합(한 응답이 두 시점을 섞는가)은 실물로 고를 수 없다. nil 이면 아무것도 안 한다.
 	doorbellGap func(step string)
 
+	// pickGap 은 시험 전용 후크다: 명시 · 묶음 선점(pickExplicit)이 잠금 밖 사전 읽기 뒤 쓰기 Tx 앞(pickGapBeforeTx)과, 쓰기 잠금을 쥔 채
+	// 실제 새 선점으로 가른 뒤 열린 자식을 다시 읽기 앞(pickGapInTx)에서 부른다. 그 두 틈에 다른 요청(부모를 단 add)이 끼는 경합은 실물로
+	// 고를 수 없다. nil 이면 아무것도 안 한다.
+	pickGap func(stage string)
+
 	// derives 는 **세션 카드 파생을 실제로 돌린 횟수**의 누산기다. DeriveStats 참조.
 	derives      atomic.Uint64
 	deriveCards  atomic.Uint64

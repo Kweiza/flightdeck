@@ -18,6 +18,8 @@ const (
 	RejectClaimedBySelf = "claimed-by-self" // 내가 이미 선점했다 — 새로 집을 것이 아니라 재개 경로다
 	RejectResourceHeld  = "resource-held"   // 필요한 자원을 남이 쥐고 있다
 	RejectClosed        = "closed"          // open 이 아니다
+	// RejectOpenChildren 은 열린 자식이 있는 부모다 - 자식이 다 닫혀야 부모(마무리 일)를 새로 집는다(OpenChildrenRejection).
+	RejectOpenChildren = "open-children"
 
 	// RejectNotTop 은 **거르는 축이 아니다.** 적격이었으나 추천 1건에 못 든 항목이다.
 	// 원장을 완결시키기 위해 둔다 — 이것이 없으면 적격 후보가 여럿일 때
@@ -40,6 +42,10 @@ type Candidate struct {
 	// labels 는 표시 전용이고 **어떤 배제 판정에도 안 쓴다**(설계 §5).
 	// 유일한 예외는 굶김 축의 티클러(tickler.go)다 — 그것도 배제가 아니라 승격의 부재다.
 	Needs []string
+
+	// OpenChildren 은 이 항목의 열린 자식이다(store.OpenChildren - 범위 밖은 수로만). 0값은 「열린 자식 없음」이다 - 못 읽었으면
+	// 후보를 세우지 않는다(읽기 실패는 pick 실패다, service.candidates).
+	OpenChildren model.OpenChildren
 
 	// Overlaps 는 **탈락 사유가 아니다.** 이 항목의 경로가 살아 있는 다른 세션과 겹친다는
 	// 사실을 알리기만 한다(설계 §5: "거르지 않고 알린다").
@@ -148,7 +154,7 @@ type EligibleInput struct {
 
 // rejectionsFor 은 후보 하나가 걸리는 축을 전부 낸다. 빈 슬라이스면 적격이다.
 //
-// 축의 순서는 고정이다(종료 → 선점 → 선행 → 자원). 같은 입력에 같은 사유 순서여야
+// 축의 순서는 고정이다(종료 → 선점 → 선행 → 열린 자식 → 자원). 같은 입력에 같은 사유 순서여야
 // pick_eval 로 쌓인 분포를 시점 간에 비교할 수 있다.
 func rejectionsFor(c Candidate, in EligibleInput) []model.Rejection {
 	id := c.Item.ID
@@ -190,6 +196,11 @@ func rejectionsFor(c Candidate, in EligibleInput) []model.Rejection {
 			code, detail := SplitReason(r)
 			out = append(out, model.Rejection{Item: id, Reason: code, Detail: detail})
 		}
+	}
+
+	// ④b 열린 자식. 명시 선점(service.pickExplicit)도 잠금 안에서 같은 함수를 부른다 - 판정 사본이 없다.
+	if r, ok := OpenChildrenRejection(c); ok {
+		out = append(out, r)
 	}
 
 	// ⑤ 자원. Needs 순서대로 본다 — 맵을 순회하면 같은 입력에 사유 순서가 흔들린다.

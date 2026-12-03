@@ -301,6 +301,18 @@ type ItemRef struct {
 	Item    string `json:"item"`
 }
 
+// OpenChildren 은 부모 하나의 열린(닫히지 않은 - ClosedItemStates 밖) 자식이다. 부모 pick 판정(judge.OpenChildrenRejection)의 재료다.
+// Total 은 읽기 범위와 무관하게 센 수다(범위 밖 열린 자식도 부모를 막는다). Hidden 은 그중 읽기 범위 밖 수이고 좌표를 싣지 않는다.
+// Listed 는 범위 안 열린 자식의 앞 몇 개(만든 시각 · 프로젝트 · id 순)다 - 범위 밖을 가린 **뒤**에 고른다.
+type OpenChildren struct {
+	Total  int       `json:"total"`
+	Hidden int       `json:"hidden"`
+	Listed []ItemRef `json:"listed,omitempty"`
+}
+
+// OpenChildListLimit 은 부모 pick 거절이 명령과 함께 싣는 열린 자식의 수다(나머지는 수로만).
+const OpenChildListLimit = 3
+
 // FamilyChildLimit 은 show 가족 칸이 싣는 자식 목록의 상한이다. 셈(Open · Total)은 상한 없이 전부 센다 - 목록만 자른다.
 const FamilyChildLimit = 50
 
@@ -486,6 +498,9 @@ type Rejection struct {
 	Item   string `json:"item"`
 	Reason string `json:"reason_code"`
 	Detail string `json:"detail"`
+	// Commands 는 이 탈락을 풀려고 칠 명령이다(열린 자식 거절의 자식 pick 명령 - judge.OpenChildrenRejection). Detail 과 따로 싣는다:
+	// 화면은 Detail 을 줄 예산(추천 120 · 묶음 160 룬)에서 자르는데, 명령이 그 안에 섞이면 잘린 명령이 남는다. 명령은 줄마다 통째로 낸다.
+	Commands []string `json:"commands,omitempty"`
 }
 
 type Judgment struct {

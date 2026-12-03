@@ -78,6 +78,8 @@ const (
 	// CauseOther 는 위 어디에도 안 걸린 것이다. **"원인 없음"이 아니라 "분류 안 됨"이다** —
 	// 이 값이 늘면 갈래를 늘릴 자리가 있다는 뜻이고, 그 판정은 여기가 아니라 원장이 낸다.
 	CauseOther FailCause = "other"
+	// CauseOpenChildren 은 열린 자식이 있는 부모를 새로 집으려다 끊긴 것이다(OpenChildrenError). 고칠 자리는 자식을 먼저 닫는 것이다.
+	CauseOpenChildren FailCause = "open-children"
 )
 
 // followupWriteError 는 **후속 등록 단계에서** 난 실패다. 나르는 것은 오류가 아니라 단계다.
@@ -119,9 +121,12 @@ func failCause(err error) FailCause {
 	var write *followupWriteError
 	var held *store.ClaimHeldError
 	var missing *store.NotFoundError
+	var children *OpenChildrenError
 	switch {
 	case err == nil:
 		return ""
+	case errors.As(err, &children):
+		return CauseOpenChildren
 	case errors.As(err, &write):
 		return CauseFollowupWrite
 	case errors.As(err, &held):

@@ -1291,6 +1291,11 @@ func (s *Server) errText(tool string, err error) string {
 	if errors.As(err, &ref) {
 		return RenderRefusal(ref.What, ref.Reason, ref.Guidance)
 	}
+	// 열린 자식이 있는 부모의 선점 거절(같은 프로세스 백엔드 - REST 백엔드는 409 open_children 의 message · guidance 로 온다).
+	var children *service.OpenChildrenError
+	if errors.As(err, &children) {
+		return RenderRefusal(tool, children.Message(), children.Guidance())
+	}
 	// 부모 판정의 업무 거절(같은 프로세스 백엔드 - REST 백엔드는 상태 코드로 위의 두 갈래에 온다). 코드를 사유 앞에 싣는다.
 	var parent *judge.ParentRefusal
 	if errors.As(err, &parent) {

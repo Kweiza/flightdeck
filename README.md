@@ -202,6 +202,14 @@ cause (it does not mean "no parent or children"). The REST `GET /api/v1/items/{i
 characters (`title_truncated` when it did). A card with neither parent nor children gets no line. A response from an older server
 without that field prints no family lines.
 
+A parent with open (open · claimed) children is not picked anew - the children close first, then the parent (the wrap-up work).
+Recommendation drops it with reason `open-children`, and `fd pick <parent>` (MCP `pick(item_id)`) is refused with 409 `open_children`
+(nothing is written). The refusal carries the open-child count and commands for the first three (`fd pick <child> --project <project>`);
+children in projects you cannot read appear only as a count. In a bundle pick, a parent in the lead refuses the whole bundle, and a parent
+among the members is the only one not picked. A parent you already hold is resumed as before. If the server is an older build that does
+not judge this (`pick_open_children` on `/healthz`), the pick goes through and the reply starts with "a parent with open children may have
+been picked". Finishing an already closed card again is 409 `item_closed`, and the first close (judgment · reason) stays.
+
 A person changes the parent of an existing card (there is no MCP tool for it):
 
 ```bash

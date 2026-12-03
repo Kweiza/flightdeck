@@ -441,7 +441,14 @@ func gateTarget(ctx context.Context, r store.ScopeReader, sessionID, target stri
 		}
 		return err
 	}
-	if sess.Project == target {
+	return gateSession(ctx, r, sess, target)
+}
+
+// gateSession 은 워크스페이스 관문의 **세션 있는 갈래**다: 세션 sess 가 프로젝트 target 을 지목할 수 있는가(재료는 r). 열람 판정
+// (readScope)은 이 갈래만 쓴다 - gateTarget 의 「세션 없음 · 모르는 세션은 통과」는 쓰기 관문의 전환 규칙이지 열람 확인이 아니다.
+func gateSession(ctx context.Context, r store.ScopeReader, sess model.Session, target string) error {
+	target = strings.TrimSpace(target)
+	if target == "" || sess.Project == target {
 		return nil
 	}
 	// ★★ **원장에 없는 이름은 여기서 안 막는다 — 하위 계층의 404 가 나가게 둔다.**

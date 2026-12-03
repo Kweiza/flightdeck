@@ -70,6 +70,10 @@ type HealthzBody struct {
 	// 조용히 버려 부모 없는 카드를 성공으로 만든다. 그래서 parent 를 싣는 fd(CLI · MCP 백엔드)는 보내기 **전에** 이 칸을 읽고, 칸이
 	// 없거나 못 읽었으면 보내지 않는다(human_act 와 같은 꼴 - 판의 능력이라 무인증 응답에 실어도 원장의 무엇도 알리지 않는다).
 	ItemParent bool `json:"item_parent"`
+	// PickOpenChildren 은 이 서버가 열린 자식이 있는 부모의 새 선점을 거절하는가다(409 open_children) - 능력 표지라 늘 참이다. 옛 서버는
+	// 그 판정 없이 선점을 승인한다. 그래서 집는 fd(CLI · MCP 백엔드)는 선점 뒤 이 칸을 읽고, 칸이 없거나 못 읽었으면 「자식이 열린 부모가
+	// 집혔을 수 있다」 한 줄을 붙인다(쓰기는 막지 않는다 - 배포 순서가 서버 먼저다).
+	PickOpenChildren bool `json:"pick_open_children"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -189,9 +193,10 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		SelfUpdate: su, LedgerBackup: lb,
 		DiskFreePct: h.DiskFreePct, DiskKnown: h.DiskKnown, At: h.At,
 		AuthMode: string(mode), TLS: string(tls),
-		Auth:       AuthStatus{TokenSet: tokenSet, Notice: AuthNotice(tokenSet, mode, tls)},
-		HumanAct:   true,
-		ItemParent: true,
+		Auth:             AuthStatus{TokenSet: tokenSet, Notice: AuthNotice(tokenSet, mode, tls)},
+		HumanAct:         true,
+		ItemParent:       true,
+		PickOpenChildren: true,
 	}
 	// ★ Postgres 면 서버 로그에도 원인 전문이 없다 - store 가 드라이버 문구(접속 문자열의 조각 · 원격 주소를 품는다)를
 	//   걷고 종류 · SQLSTATE 만 남긴다. 「전문은 로그에」라고 하면 없는 것을 찾으러 간다.

@@ -64,6 +64,10 @@ type AfterVerdict struct {
 }
 
 type PickResult struct {
+	// ServerCaveat 은 서버 응답이 아니라 **집은 fd 가** 붙이는 한 줄이다(직렬화하지 않는다): 서버가 열린 자식 판정을 아는지(/healthz 의
+	// pick_open_children 표지) 확인하지 못했거나 모르는 판이면 「자식이 열린 부모가 집혔을 수 있다」를 싣는다. 렌더가 맨 앞에 낸다.
+	ServerCaveat string `json:"-"`
+
 	Mode     PickMode        `json:"mode"`
 	Reason   string          `json:"reason"` // 왜 이것인가 · 왜 못 골랐나. **항상 채운다**
 	Item     *model.Item     `json:"item,omitempty"`
@@ -461,37 +465,30 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			"항목 id 가 브랜치·디렉토리 이름으로 안전하지 않아 워크트리 준비 명령을 만들지 않았다")
 	}
 
-	// 재개인지 먼저 본다. 재개면 아무것도 쓰지 않는다 — 선점 시각을 덮으면
-	// "언제부터 쥐고 있나"가 사라지고, 그 값이 회수 판단의 다섯 축 중 하나다.
-	cur, cerr := s.st.GetClaim(ctx, proj.ID, item.ID)
-	resume := cerr == nil && cur.ReleasedAt == nil && cur.SessionID == in.SessionID &&
-		item.State != model.ItemDone && item.State != model.ItemDropped
-	if cerr != nil && !errors.Is(cerr, store.ErrNotFound) {
-		return PickResult{}, cerr
-	}
-
-	if resume {
-		res.Mode, res.Claim = PickResumed, &cur
-		res.Reason = fmt.Sprintf("이미 이 세션(%s)의 선점이다 — 맥락을 다시 낸다", in.SessionID)
-		// 판단을 못 읽어도 **재개 자체를 실패시키지 않는다.** 이 갈래에 도달했다는 것은
-		// 원장이 이미 "이 세션이 쥐고 있다"고 말했다는 뜻이다. 여기서 오류를 올리면
-		// 묶음 경로의 구성원 루프가 그것을 "못 집었다(claim-failed)"로 받아 적고
-		// (rejectionOf), 세션은 **자기가 쥔 항목을 안 쥔 줄 알게 된다** — 만료도
-		// 세션 종료 반납도 없는 판이라 그 항목은 그대로 아무도 못 집는 상태가 된다.
-		s.notesOrNote(ctx, proj.ID, item.ID, &res, d)
-		s.st.LogEvent(ctx, "item.resume", proj.ID, in.SessionID, map[string]any{"item": item.ID})
-		res.Derived = d.result(now)
-		s.log.InfoContext(ctx, "선점 재개", "project", proj.ID, "session_id", in.SessionID, "item", item.ID)
-		return res, nil
+	// ★ 재개 · 새 선점 · 거절을 **쓰기 잠금 안에서** 가른다(store.JudgeClaim - ClaimItem 이 쓰기 직전에 부르는 바로 그 판정). 잠금 밖
+	//   읽기로 재개를 답하면 그 사이 반납 · 회수된 선점을 「아직 쥐고 있다」로 내고, 반대로 점유자 없는 claimed(복구 선점)를 추천 축의
+	//   closed 로 보면 열린 자식 판정을 건너뛴 새 선점이 선다. 재개면 아무것도 쓰지 않는다 - 선점 시각을 덮으면 "언제부터 쥐고 있나"가
+	//   사라지고, 그 값이 회수 판단의 다섯 축 중 하나다.
+	if s.pickGap != nil {
+		s.pickGap(pickGapBeforeTx) // 시험의 끼움 자리 - 앞의 잠금 밖 읽기(카드 · 겹침 · 선행) 뒤, 쓰기 잠금 앞
 	}
 
 	// 새 선점. 판정은 store.JudgeClaim 이 하고 여기서 흉내 내지 않는다 —
 	// 흉내 내면 조회와 삽입 사이에 남이 잡는 창이 생긴다.
 	var claim model.Claim
+	var resumed *model.Claim
 	// 포함 축이 버린 경로. Tx 안에서 세션의 워크트리를 읽어야 나오므로 여기 담아
 	// Tx 뒤의 경고 로그가 읽는다(Beat 와 같은 모양).
 	var outside []string
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
+		v, cur, fresh, err := claimVerdictUnderLock(t, proj.ID, item.ID, in.SessionID)
+		if err != nil {
+			return err
+		}
+		if v.Resume {
+			resumed = &cur
+			return nil
+		}
 		// ★ 포함 축 — item.Paths 는 상류(AddItem·AddFollowup)의 좌표계 관문만 지나왔다.
 		// 그 관문이 쓰는 judge.JudgePathCoordinate 는 자기 주석에 "포함 축은 여기 없다"고
 		// 적어 놨고, POSIX 절대경로는 흠이 없어 통과한다. 그래서 `fd add --path
@@ -514,6 +511,17 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		if sess.State == model.SessionDone {
 			return &store.ClaimRefusedError{Project: proj.ID, ItemID: item.ID,
 				Reason: fmt.Sprintf("세션 %s 는 닫힌 카드다 - 닫힌 카드는 선점을 쥐지 않는다(카드를 다시 연 뒤 집어라)", clip(in.SessionID, 64))}
+		}
+		// ★ 실제 새 선점(점유자 없는 claimed 의 복구 선점 포함)에만 열린 자식 판정을 건다 - 추천 축과 같은 함수(judge.OpenChildrenRejection)
+		//   에 이 잠금 안에서 다시 읽은 항목 · 열린 자식을 넣는다. 거절은 시도 이벤트 예약 앞이라 쓰기 0 이다(item.claim.fail 만 남는다).
+		//   종료 · 남의 선점(!v.OK)은 아래 ClaimItem 이 같은 판정으로 그 사유를 낸다.
+		if v.OK {
+			if s.pickGap != nil {
+				s.pickGap(pickGapInTx) // 시험의 끼움 자리 - 쓰기 잠금을 쥔 채, 열린 자식을 다시 읽기 직전
+			}
+			if err := refuseOpenChildren(t, fresh, in.SessionID); err != nil {
+				return err
+			}
 		}
 		inside := make([]string, 0, len(item.Paths))
 		outside = outside[:0]
@@ -567,6 +575,20 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		}
 		return nil
 	})
+	if err == nil && resumed != nil {
+		res.Mode, res.Claim = PickResumed, resumed
+		res.Reason = fmt.Sprintf("이미 이 세션(%s)의 선점이다 — 맥락을 다시 낸다", in.SessionID)
+		// 판단을 못 읽어도 **재개 자체를 실패시키지 않는다.** 이 갈래에 도달했다는 것은
+		// 원장이 이미 "이 세션이 쥐고 있다"고 말했다는 뜻이다. 여기서 오류를 올리면
+		// 묶음 경로의 구성원 루프가 그것을 "못 집었다(claim-failed)"로 받아 적고
+		// (rejectionOf), 세션은 **자기가 쥔 항목을 안 쥔 줄 알게 된다** — 만료도
+		// 세션 종료 반납도 없는 판이라 그 항목은 그대로 아무도 못 집는 상태가 된다.
+		s.notesOrNote(ctx, proj.ID, item.ID, &res, d)
+		s.st.LogEvent(ctx, "item.resume", proj.ID, in.SessionID, map[string]any{"item": item.ID})
+		res.Derived = d.result(now)
+		s.log.InfoContext(ctx, "선점 재개", "project", proj.ID, "session_id", in.SessionID, "item", item.ID)
+		return res, nil
+	}
 	if len(outside) > 0 {
 		s.log.WarnContext(ctx, "항목이 선언한 경로 일부가 카드의 워크트리 밖이다 — 발자국으로 안 남긴다",
 			"project", proj.ID, "session_id", clip(in.SessionID, 64), "item", clip(item.ID, 64),
@@ -617,6 +639,49 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 	s.log.InfoContext(ctx, "선점",
 		"project", proj.ID, "session_id", in.SessionID, "item", item.ID, "overlaps", len(res.Overlaps))
 	return res, nil
+}
+
+// pickGap 의 자리 이름이다(시험의 끼움 자리 - Service.pickGap).
+const (
+	pickGapBeforeTx = "before-tx" // 잠금 밖 사전 읽기 뒤 · 쓰기 트랜잭션 앞
+	pickGapInTx     = "in-tx"     // 쓰기 잠금 안 · 실제 새 선점으로 가른 뒤 · 열린 자식을 다시 읽기 앞
+)
+
+// claimVerdictUnderLock 은 쓰기 잠금 안에서 항목 · 살아 있는 점유자를 다시 읽어 선점 판정(store.JudgeClaim - ClaimItem 과 같은 함수)을
+// 낸다: Resume 이면 cur 가 그 선점이고, OK 면 실제 새 선점(점유자 없는 claimed 의 복구 선점 포함), 아니면 거절이다(사유는 ClaimItem 이
+// 같은 판정으로 타입을 붙여 낸다). 항목이 없으면 found=false 판정이다.
+func claimVerdictUnderLock(t *store.Tx, project, itemID, sessionID string) (store.ClaimVerdict, model.Claim, model.Item, error) {
+	found := true
+	it, err := t.GetItem(project, itemID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		found = false
+	case err != nil:
+		return store.ClaimVerdict{}, model.Claim{}, model.Item{}, err
+	}
+	cur, err := t.LiveClaim(project, itemID)
+	holder := ""
+	switch {
+	case err == nil:
+		holder = cur.SessionID
+	case !errors.Is(err, store.ErrNotFound):
+		return store.ClaimVerdict{}, model.Claim{}, model.Item{}, err
+	}
+	return store.JudgeClaim(found, it.State, holder, sessionID), cur, it, nil
+}
+
+// refuseOpenChildren 은 실제 새 선점 앞의 열린 자식 판정이다: 쓰기 잠금 안에서 부모 it 의 열린 자식을 요청 세션의 열람 범위(readScope)로
+// 다시 읽어 judge.OpenChildrenRejection(추천 축과 같은 함수)에 넣는다. 거절이면 OpenChildrenError, 읽기 실패는 그 오류다(선점 실패 -
+// 안 보임은 없음이 아니다).
+func refuseOpenChildren(t *store.Tx, it model.Item, sessionID string) error {
+	oc, err := t.OpenChildren(model.ItemRef{Project: it.Project, Item: it.ID}, readScope(sessionID), model.OpenChildListLimit)
+	if err != nil {
+		return err
+	}
+	if r, ok := judge.OpenChildrenRejection(judge.Candidate{Item: it, OpenChildren: oc}); ok {
+		return &OpenChildrenError{Project: it.Project, Rejection: r}
+	}
+	return nil
 }
 
 // pickBundle 은 세션이 지정한 묶음을 선점한다.
@@ -845,6 +910,36 @@ const (
 	RejectClaimFailed = "claim-failed"
 )
 
+// CodeOpenChildren 은 열린 자식이 있는 부모의 새 선점 거절 코드다(409). 아무것도 안 쓴 거절이고 자식이 다 닫히면 같은 요청이 선다 -
+// 멱등 표에 안 남긴다(api 의 notReadyCodes).
+const CodeOpenChildren = "open_children"
+
+// OpenChildrenError 는 열린 자식이 있는 부모를 새로 집으려 한 것이다. 판정(judge.OpenChildrenRejection)이 쓰기 잠금 안에서 다시 읽은
+// 재료로 낸 줄을 그대로 나른다 - 쓰기 0(시도 이벤트 예약 앞)이다. ClaimRefusedError 로 접지 않는다: 그 타입은 묶음 구성원에서 closed
+// 로 접히고(rejectionOf), 처방(자식을 먼저 닫는다)이 다르다.
+type OpenChildrenError struct {
+	Project   string
+	Rejection model.Rejection
+}
+
+func (e *OpenChildrenError) Error() string {
+	return fmt.Sprintf("항목 %s/%s 선점 거절: %s", clip(e.Project, 64), clip(e.Rejection.Item, 200), e.Rejection.Detail)
+}
+
+// Message 는 거절 한 줄이다(표면의 409 message · MCP 거절 머리).
+func (e *OpenChildrenError) Message() string {
+	return fmt.Sprintf("항목 %s 를 새로 집을 수 없다: %s", e.Rejection.Item, e.Rejection.Detail)
+}
+
+// Guidance 는 처방이다: 자식을 먼저 닫으라는 말과 판정이 낸 자식 pick 명령을 줄마다 통째로(범위 밖 자식은 판정이 이미 수로만 남겼다).
+func (e *OpenChildrenError) Guidance() string {
+	g := "자식을 먼저 집어 끝낸 뒤 부모를 집어라(이미 쥔 부모는 그대로 이어 쥔다)."
+	for _, c := range e.Rejection.Commands {
+		g += "\n" + c
+	}
+	return g
+}
+
 // rejectionOf 는 구성원 선점 실패를 탈락 사유 한 줄로 바꾼다. 순수 함수다.
 //
 // ★ 실물 오류 타입은 store.ClaimHeldError(남이 쥐고 있다)·store.ClaimRefusedError
@@ -859,7 +954,12 @@ func rejectionOf(id string, err error) *model.Rejection {
 	code := RejectClaimFailed
 	var held *store.ClaimHeldError
 	var refused *store.ClaimRefusedError
+	var children *OpenChildrenError
 	switch {
+	case errors.As(err, &children):
+		// 열린 자식 거절은 판정이 낸 줄 그대로다(코드 · 상세 · 명령) - 추천 경로의 탈락 줄과 같은 꼴이다.
+		r := children.Rejection
+		return &r
 	case errors.Is(err, store.ErrNotFound):
 		code = RejectClaimNotFound
 	case errors.As(err, &held):
@@ -1006,7 +1106,7 @@ func bundleScope(total int, sibRead, closeRead bool) string {
 func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in PickInput,
 	live []judge.LiveSession, selfCC string, d *derive, now time.Time) (PickResult, error) {
 
-	cands, scope, openCount, err := s.candidates(ctx, proj, live)
+	cands, scope, openCount, err := s.candidates(ctx, proj, in.SessionID, live)
 	if err != nil {
 		return PickResult{}, err
 	}
@@ -1167,7 +1267,10 @@ func (s *Service) pickRecommend(ctx context.Context, proj model.Project, in Pick
 // ★ 살아 있지 않은 세션이 쥔 항목은 여기 안 들어온다(저장 계층에 전 항목 열거가 없다).
 // 그 사실을 Scope 문장으로 낸다 — 안 본 것을 침묵하면 "겹침 없음"과 "이 축을 안 본다"가
 // 구분되지 않는 것과 똑같은 실패가 후보 집합에서 재현된다.
-func (s *Service) candidates(ctx context.Context, proj model.Project, live []judge.LiveSession) ([]judge.Candidate, string, int, error) {
+//
+// ★ 열린 자식(judge.Candidate.OpenChildren)도 여기서 읽는다 - 좌표는 요청 세션의 열람 범위(readScope) 안만, 범위 밖은 수로만. 못 읽으면
+// pick 실패다(Dependents 와 같은 결말 - 안 보임은 없음이 아니다).
+func (s *Service) candidates(ctx context.Context, proj model.Project, sessionID string, live []judge.LiveSession) ([]judge.Candidate, string, int, error) {
 	open, err := s.st.ListOpen(ctx, proj.ID)
 	if err != nil {
 		return nil, "", 0, err
@@ -1212,6 +1315,10 @@ func (s *Service) candidates(ctx context.Context, proj model.Project, live []jud
 			return nil, "", 0, err
 		}
 		if c.Dependents, err = s.st.Dependents(ctx, proj.ID, it.ID); err != nil {
+			return nil, "", 0, err
+		}
+		if c.OpenChildren, err = s.st.OpenChildren(ctx, model.ItemRef{Project: proj.ID, Item: it.ID}, readScope(sessionID),
+			model.OpenChildListLimit); err != nil {
 			return nil, "", 0, err
 		}
 		// Needs 는 .flightdeck.yaml 의 resources 에서 온다. Tier A 에는 그 파일을 읽는

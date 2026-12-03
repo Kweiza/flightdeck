@@ -196,13 +196,39 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 // 로 못 읽는데, 그 카드가 이 카드의 부모 · 자식이면 가족 줄로 읽힌다.
 func showFamilyScope(sessionID string) store.FamilyScope {
 	return func(ctx context.Context, r store.ScopeReader, project string) (bool, error) {
-		err := gateTarget(ctx, r, sessionID, project)
-		var refused *RefusedError
-		if errors.As(err, &refused) {
+		return scopeVerdict(gateTarget(ctx, r, sessionID, project))
+	}
+}
+
+// readScope 는 다른 카드의 좌표 · 제목 · 상태를 응답에 싣기 **전에**(직렬화 전) 거는 열람 범위다: 워크스페이스 관문의 세션 있는 갈래
+// (gateSession - show 의 가족과 같은 관문)를 그 좌표의 프로젝트에 r(같은 스냅숏 · 같은 트랜잭션)에서 건다. showFamilyScope 와 달리
+// 세션이 없거나 원장이 그 세션을 모르면 **범위 밖**이다 - 쓰기 관문의 「세션 없음은 통과」를 열람 확인으로 쓰지 않는다. 그 밖의 오류는
+// 판정을 못 한 것이다(범위 안 · 밖 어느 쪽으로도 접지 않는다).
+//
+// 쓰는 자리: 부모 pick 거절의 열린 자식(pick.go). 다음 꼬리 줄(마지막 자식의 닫을 차례 · 같은 일의 갈래)과 보드 선점 칸도 이것을 쓴다.
+func readScope(sessionID string) store.FamilyScope {
+	return func(ctx context.Context, r store.ScopeReader, project string) (bool, error) {
+		if strings.TrimSpace(sessionID) == "" {
 			return false, nil
 		}
-		return err == nil, err
+		sess, err := r.GetSession(ctx, sessionID)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return scopeVerdict(gateSession(ctx, r, sess, project))
 	}
+}
+
+// scopeVerdict 는 워크스페이스 관문의 답을 열람 범위로 옮긴다: 거절(RefusedError)은 범위 밖, nil 은 범위 안, 그 밖의 오류는 판정 실패다.
+func scopeVerdict(err error) (bool, error) {
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // familyOf 는 스냅숏의 가족 축을 show 의 칸으로 옮긴다: 읽었으면 그 값, 못 읽었으면 nil 과 family 축의 파생 실패.

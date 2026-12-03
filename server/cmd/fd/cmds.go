@@ -405,6 +405,7 @@ func (a *App) runPick(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "선점 응답 해석 실패: %v\n", err)
 		return 1
 	}
+	pr.ServerCaveat = a.pickServerCaveat(ctx, pr) // 섞인 판: 서버가 열린 자식 판정을 모르면 한 줄(pickcaveat.go)
 	fmt.Fprintln(out, mcpsrv.RenderPick(pr, a.now()))
 	defer a.printTail(ctx, out)
 	// ★ **보낸 것과 돌아온 것을 대조한다.** 여기까지 오면 HTTP 는 200 이었지만

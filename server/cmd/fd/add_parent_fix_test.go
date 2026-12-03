@@ -37,15 +37,15 @@ func newAddParentRig(t *testing.T) *addParentRig {
 			r.mu.Unlock()
 			m := r.mode.Load().(string)
 			switch {
-			case q.URL.Path == "/healthz" && m == "oldhealth":
-				// 옛 서버: 같은 healthz 에 item_parent 칸만 없다.
+			case q.URL.Path == "/healthz" && (m == "oldhealth" || m == "oldpick"):
+				// 옛 서버: 같은 healthz 에 item_parent(oldpick 이면 pick_open_children) 칸만 없다.
 				rec := httptest.NewRecorder()
 				next.ServeHTTP(rec, q)
 				var body map[string]any
 				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 					t.Errorf("healthz 해석: %v", err)
 				}
-				delete(body, "item_parent")
+				delete(body, map[string]string{"oldhealth": "item_parent", "oldpick": "pick_open_children"}[m])
 				raw, _ := json.Marshal(body)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(rec.Code)

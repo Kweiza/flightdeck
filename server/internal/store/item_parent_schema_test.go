@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -397,8 +398,34 @@ func TestItemChildrenWhereReadsOnlyThatParentID(t *testing.T) {
 		t.Fatalf("p07/P 의 자식이 %q 다(기대 %q)", got, want)
 	}
 
+	assertReadsOnlyThatParentID(t, c, "children('P', 'p07')", sameID, ixPages)
+
+	// 부모 pick 의 열린 자식 셈 · 목록(readOpenChildren - 쓰기 잠금 안에서도 돈다)도 같은 범위 하나로 읽는다.
+	args := "'P', 'p07', 'done', 'dropped'"
+	for name, q := range map[string]string{"opencount": openChildCountSQL, "openlist": openChildListSQL(2)} {
+		bound, err := enginePG.bind(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.ExecContext(ctx, "PREPARE "+name+" AS "+bound, simple); err != nil {
+			t.Fatalf("PREPARE %s: %v", name, err)
+		}
+		exec := name + "(" + args + ")"
+		if name == "openlist" {
+			exec = name + "(" + args + ", 'p07', 'p08', 3)"
+		}
+		assertReadsOnlyThatParentID(t, c, exec, sameID, ixPages)
+	}
+}
+
+// assertReadsOnlyThatParentID 는 준비된 문 exec 의 일반 계획이 item_by_parent 의 parent_id 범위 하나로, 같은 id 를 가리키는 행 수
+// (sameID)를 넘지 않게 · 색인 쪽(ixPages)의 4분의 1 안에서 읽는지 잰다.
+func assertReadsOnlyThatParentID(t *testing.T, c *sql.Conn, exec string, sameID, ixPages int64) {
+	t.Helper()
+	ctx := context.Background()
+	simple := pgx.QueryExecModeSimpleProtocol
 	var raw string
-	if err := c.QueryRowContext(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE children('P', 'p07')", simple).Scan(&raw); err != nil {
+	if err := c.QueryRowContext(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE "+exec, simple).Scan(&raw); err != nil {
 		t.Fatalf("EXPLAIN: %v", err)
 	}
 	var plans []struct {
@@ -440,7 +467,7 @@ func TestItemChildrenWhereReadsOnlyThatParentID(t *testing.T) {
 		bad = append(bad, fmt.Sprintf("item_by_parent 로 %.0f 쪽을 읽는다(색인 %d 쪽)", ixBlocks, ixPages))
 	}
 	if len(bad) > 0 {
-		t.Fatalf("자식 찾기의 일반 계획이 어긋났다(같은 id 를 가리키는 행 %d) - %s:\n%s", sameID, strings.Join(bad, "; "), raw)
+		t.Fatalf("%s 의 일반 계획이 어긋났다(같은 id 를 가리키는 행 %d) - %s:\n%s", exec, sameID, strings.Join(bad, "; "), raw)
 	}
 }
 

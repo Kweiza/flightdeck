@@ -668,6 +668,9 @@ type healthzResponse struct {
 	Build buildinfo.Coord `json:"build"`
 	// ItemParent 는 서버가 등록의 parent 를 아는가다(능력 표지). 옛 서버는 칸이 없어 거짓으로 온다 - addparent.go 가 그때 보내지 않는다.
 	ItemParent bool `json:"item_parent"`
+	// PickOpenChildren 은 서버가 열린 자식이 있는 부모의 새 선점을 거절하는가다(능력 표지). 옛 서버는 칸이 없어 거짓으로 온다 - 그때
+	// 집은 응답에 「자식이 열린 부모가 집혔을 수 있다」 한 줄을 붙인다(pickcaveat.go).
+	PickOpenChildren bool `json:"pick_open_children"`
 	// SelfUpdate 는 서버의 자동 갱신 축이다(internal/api.SelfUpdateStatus 와 같은 모양).
 	// 이 축을 안 내는 옛 서버면 전부 제로값이다 — Watching=false·Reason="" 이 되고,
 	// 그 침묵은 "안 보고 있다"가 아니라 "이 축을 아직 모른다"다. 옛 서버 대조는

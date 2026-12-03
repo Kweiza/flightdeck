@@ -1431,6 +1431,9 @@ func firstLine(title, body string) string {
 // 명령을 못 만들었으면 그 사실과 사유를 낸다 — 침묵하면 "명령이 없는 도구"로 읽힌다.
 func RenderPick(r service.PickResult, now time.Time) string {
 	var b strings.Builder
+	if r.ServerCaveat != "" {
+		b.WriteString("★ " + r.ServerCaveat + "\n\n")
+	}
 
 	// 묶음 수를 **둘** 센다. 하나로 뭉개면 응답이 안 한 일을 셈에 넣는다.
 	//
@@ -1643,6 +1646,7 @@ func RenderPick(r service.PickResult, now time.Time) string {
 		fmt.Fprintf(&b, "\n탈락 사유 %d줄 (사유 코드 그대로):\n", len(r.Rejected))
 		for _, rj := range r.Rejected {
 			fmt.Fprintf(&b, "  %-20s %-24s %s\n", rj.Reason, clip(rj.Item, 24), clip(rj.Detail, 120))
+			b.WriteString(renderRejectionCommands(rj, "    "))
 		}
 	}
 
@@ -1650,6 +1654,16 @@ func RenderPick(r service.PickResult, now time.Time) string {
 		b.WriteString("\n" + strings.Join(lines, "\n") + "\n")
 	}
 	fmt.Fprintf(&b, "\n%s", FormatFreshness(r.Derived))
+	return b.String()
+}
+
+// renderRejectionCommands 는 탈락 한 줄의 칠 명령을 줄마다 통째로 낸다(model.Rejection.Commands). Detail 은 줄 예산에서 자르지만 명령은
+// 자르지 않는다 - 잘린 명령은 붙여 넣으면 다른 인자가 된다. 명령은 판정(judge.OpenChildrenRejection)이 인용 · 제어 문자 거름을 마쳤다.
+func renderRejectionCommands(r model.Rejection, pad string) string {
+	var b strings.Builder
+	for _, c := range r.Commands {
+		b.WriteString(pad + "칠 명령: `" + c + "`\n")
+	}
 	return b.String()
 }
 
@@ -1771,6 +1785,7 @@ func renderBundle(bi *service.BundleInfo, bundleAt time.Time) string {
 		if m.Rejection != nil {
 			fmt.Fprintf(&b, "    못 집었다: %-16s %s\n",
 				m.Rejection.Reason, clip(m.Rejection.Detail, 160))
+			b.WriteString(renderRejectionCommands(*m.Rejection, "      "))
 			b.WriteString("    이 항목 없이 나머지를 진행한다. " +
 				"필요하면 그 세션에게 note(kind:\"ask\") 로 알려라\n")
 			continue

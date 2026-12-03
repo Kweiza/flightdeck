@@ -289,6 +289,18 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 열린 자식이 있는 부모를 새로 집으려 했다(service.pickExplicit 의 잠금 안 판정). 아무것도 안 쓴 거절이고 자식이 다 닫히면 같은 요청이
+	// 선다 - 멱등 표에 안 남긴다(notReadyCodes). 자식 명령은 Guidance 에 줄마다 통째로 싣는다(범위 밖 자식은 수로만 - 판정이 이미 가렸다).
+	var children *service.OpenChildrenError
+	if errors.As(err, &children) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     service.CodeOpenChildren,
+			Message:  children.Message(),
+			Guidance: children.Guidance(),
+		}
+	}
+
 	var claimRefused *store.ClaimRefusedError
 	if errors.As(err, &claimRefused) {
 		return Classified{
@@ -303,6 +315,17 @@ func ClassifyError(err error) Classified {
 	// 정확히 그 회귀가 일어난 날 아무것도 안 보인다.
 	// 실리는 값은 호출자가 보낸 항목 id 와 스키마 열거값 둘뿐이라 내부가 새지 않는다.
 	var closed *store.ItemClosedError
+	if errors.As(err, &closed) && closed.Reclose() {
+		// 이미 닫힌 항목을 다시 닫으려 했다(다른 키의 finish · 웹 폐기 뒤 finish). 첫 종료(판단 · 사유 · 닫힌 시각)가 정본이라 덮지
+		// 않는다 - 이 요청은 아무것도 안 썼다.
+		return Classified{
+			Status: http.StatusConflict,
+			Code:   "item_closed",
+			Message: fmt.Sprintf("항목 %s 는 이미 %s 다 — %s 로 다시 닫지 않는다",
+				closed.ItemID, closed.State, closed.Want),
+			Guidance: "첫 종료가 정본이다(판단 · 종료 사유가 그대로 남는다). 덧붙일 것이 있으면 note 로 남기거나 후속 항목을 새로 만들어라.",
+		}
+	}
 	if errors.As(err, &closed) {
 		return Classified{
 			Status: http.StatusConflict,

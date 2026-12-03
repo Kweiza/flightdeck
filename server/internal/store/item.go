@@ -117,7 +117,7 @@ func (e *ClaimRefusedError) Error() string {
 	return fmt.Sprintf("항목 %s/%s 선점 거절: %s", e.Project, e.ItemID, e.Reason)
 }
 
-// ItemClosedError 는 이미 종료된 항목을 다시 열려 했을 때의 오류다.
+// ItemClosedError 는 이미 종료된 항목을 다시 열거나 다시 닫으려 했을 때의 오류다(SetItemState 의 두 갈래가 직전 상태 술어로 낸다).
 //
 // NotFound 로 접지 않는다. 그 항목은 **있다** — 없다고 말하면 조사하는 쪽이 항목 id 오타를
 // 먼저 의심하고, 실제로 일어난 일(누군가 종료를 되돌리려 했다)은 어디에도 안 남는다.
@@ -134,9 +134,16 @@ type ItemClosedError struct {
 }
 
 func (e *ItemClosedError) Error() string {
+	if e.Reclose() {
+		return fmt.Sprintf("항목 %s/%s 는 이미 %s 다 — %s 로 다시 닫지 않는다(첫 종료가 정본이다)",
+			e.Project, e.ItemID, e.State, e.Want)
+	}
 	return fmt.Sprintf("항목 %s/%s 는 이미 %s 다 — %s 로 되돌리지 않는다(종료는 되돌리지 않는다)",
 		e.Project, e.ItemID, e.State, e.Want)
 }
+
+// Reclose 는 이미 닫힌 항목을 다시 닫으려 한 것인가다(되돌리기가 아니라 두 번째 종료 - 다른 키의 finish · 웹 폐기 뒤 finish).
+func (e *ItemClosedError) Reclose() bool { return e.Want.Closed() }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // item
@@ -871,15 +878,25 @@ func (t *Tx) SetItemState(project, itemID string, state model.ItemState, closeRe
 			return err
 		}
 		now := fmtTime(time.Now())
+		// ★ 닫힘 전이는 open|claimed → done|dropped 하나다(직전 상태 술어). 술어가 없으면 이미 닫힌 항목을 다른 키의 finish · 웹 폐기
+		//   뒤 finish 가 다시 닫아 첫 종료 사유 · 닫힌 시각을 덮고, 「마지막 자식이 닫혔다」 같은 전이 판정이 같은 자식에서 두 번 선다.
+		//   0행은 없음과 이미 닫힘(ItemClosedError)으로 가른다(closedOrMissing - 여는 갈래와 같은 자리). 항목 종료를 쓰는 UPDATE 는 이것
+		//   하나다(item_close_single_writer_test.go 가 소스에서 잰다).
 		res, err := t.tx.ExecContext(t.ctx,
-			`UPDATE item SET state = ?, close_reason = ?, closed_at = ? WHERE project = ? AND id = ?`,
+			`UPDATE item SET state = ?, close_reason = ?, closed_at = ?
+			 WHERE project = ? AND id = ? AND state IN ('open', 'claimed')`,
 			string(state), nullStr(closeReason), now, project, itemID)
 		if err != nil {
 			return fmt.Errorf("항목 종료 실패(project=%q id=%q state=%q): %w",
 				clip(project, 64), clip(itemID, 64), state, err)
 		}
-		if err := affectedOne(res, NFItem, project, itemID); err != nil {
-			return err
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("항목 종료 결과 확인 실패(project=%q id=%q): %w",
+				clip(project, 64), clip(itemID, 64), err)
+		}
+		if n == 0 {
+			return t.closedOrMissing(project, itemID, state)
 		}
 		// ★ 종료하면 선점도 함께 반납한다.
 		//
