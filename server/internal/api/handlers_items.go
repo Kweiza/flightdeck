@@ -7,6 +7,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 큐 표면 — Q 계층.
@@ -289,7 +290,7 @@ func (s *server) handleReclaimClaim(w http.ResponseWriter, r *http.Request) {
 	// 회수당한 세션을 액세스 로그의 좌표로 삼는다 — 요청 본문에는 그 세션이 없고,
 	// "누구의 선점이 끊겼나"가 이 한 줄에서 답해져야 한다.
 	infoFrom(r.Context()).setSession(res.Holder)
-	s.publish(r, "claim.reclaim", req.Project, res.Holder, service.ActorPayload(principal(r), req.Actor, map[string]any{
+	s.publish(r, "claim.reclaim", req.Project, res.Holder, store.ActorPayload(principal(r), req.Actor, map[string]any{
 		"item": clip(res.Item, 100),
 	}))
 	s.writeJSON(w, r, http.StatusOK, res)

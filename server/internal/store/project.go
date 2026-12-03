@@ -301,6 +301,7 @@ func refCountsOf(all map[string]map[string]int, id string) map[string]int {
 		out[tbl] = 0
 	}
 	out["event"], out["judgment_foreign"], out["subproject_revision_foreign"] = 0, 0, 0
+	out[parentForeignKey] = 0
 	for k, n := range all[id] {
 		out[k] = n
 	}
@@ -404,8 +405,21 @@ func projectRefCountsBy(ctx context.Context, q dbtx, only string) (map[string]ma
 	if err := add("subproject_revision_foreign", subForeign+` GROUP BY s.project`, args); err != nil {
 		return nil, fmt.Errorf("교차 프로젝트 서브 프로젝트 개정 수 조회 실패(project=%q): %w", clip(only, 64), err)
 	}
+	// 이 프로젝트를 부모 프로젝트로 명시한 다른 프로젝트의 자식 행이다(증분 027). 지우기를 막지 않는다 - 이 프로젝트에 항목이 없을
+	// 때만 지우므로 그 행들은 이미 고아이고, 지우기가 같은 Tx 에서 그 부모 칸을 뗀다(clearOrphanParents - 같은 거름
+	// orphanParentRefsSQL). 묶는 키가 parent_project 라 부분 색인 item_by_parent 안에서 센다.
+	parentWhere, parentArgs := ` WHERE parent_id IS NOT NULL AND parent_project IS NOT NULL`, []any(nil)
+	if only != "" {
+		parentWhere, parentArgs = ` WHERE parent_id IS NOT NULL AND parent_project = ?`, args
+	}
+	if err := add(parentForeignKey, `SELECT parent_project, count(*) FROM item`+parentWhere+` GROUP BY parent_project`, parentArgs); err != nil {
+		return nil, fmt.Errorf("지울 프로젝트를 가리키는 부모 칸 수 조회 실패(project=%q): %w", clip(only, 64), err)
+	}
 	return out, nil
 }
+
+// parentForeignKey 는 다른 프로젝트의 항목이 이 프로젝트를 부모 프로젝트로 명시한 행 수의 셈 키다(지우기가 비운다 - removalClears).
+const parentForeignKey = "item_parent_foreign"
 
 // JudgeProjectRemoval 은 프로젝트를 지워도 되는지 판정한다. 순수 함수다.
 //
@@ -485,7 +499,12 @@ type RemovalPlan struct {
 	Kept map[string]int
 	// Blocking 은 하나라도 있으면 지우기를 막는 셈이다(JudgeProjectRemoval 이 거절한다).
 	Blocking map[string]int
+	// Cleared 는 지우지 않고 칸만 비우는 남의 행이다(item_parent_foreign - 다른 프로젝트 자식의 낡은 부모 칸).
+	Cleared map[string]int
 }
+
+// removalClears 는 지우기가 남의 행에서 칸만 비우는 셈이다(RemoveProject 가 같은 Tx 에서 비우고, 비운 수가 그 Tx 의 재셈과 같아야 한다).
+var removalClears = map[string]bool{parentForeignKey: true}
 
 // removalBlockers 는 JudgeProjectRemoval 이 거절하는 셈이다. 둘이 어긋나지 않는지는 시험이 잰다
 // (TestRemovalPlanAgreesWithTheJudgeAndTheDeleteLoop).
@@ -497,12 +516,14 @@ var removalBlockers = map[string]bool{
 // PlanProjectRemoval 은 셈을 RemovalPlan 으로 나눈다. 순수 함수다. 막는 셈이 먼저고, 그다음 삭제 루프의 표(projectRefTables)면
 // 지우는 행, 그 밖(합성 키 event 등 루프가 안 보는 셈)은 남기는 기록이다 - 「지운다」는 루프의 목록에서만 나온다.
 func PlanProjectRemoval(counts map[string]int) RemovalPlan {
-	p := RemovalPlan{Deleted: map[string]int{}, Kept: map[string]int{}, Blocking: map[string]int{}}
+	p := RemovalPlan{Deleted: map[string]int{}, Kept: map[string]int{}, Blocking: map[string]int{}, Cleared: map[string]int{}}
 	for k, n := range counts {
 		switch {
 		case n <= 0:
 		case removalBlockers[k]:
 			p.Blocking[k] = n
+		case removalClears[k]:
+			p.Cleared[k] = n
 		case slices.Contains(projectRefTables, k):
 			p.Deleted[k] = n
 		default:
@@ -580,7 +601,8 @@ func (e *RemovalBlockedError) Unwrap() error { return e.Err }
 // 커밋됐으면 아무것도 안 지운다.
 func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Clock) error {
 	return s.Tx(ctx, func(t *Tx) error {
-		if _, err := t.RequireActor(by, atStamp(clock())); err != nil {
+		now, err := t.RequireActor(by, atStamp(clock()))
+		if err != nil {
 			return err
 		}
 		// 지운다는 사실을 **먼저** 예약한다. 예약 이벤트는 롤백 뒤에도 흘러서
@@ -605,6 +627,15 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 			UPDATE item SET created_session = NULL
 			WHERE created_session IN (SELECT id FROM session WHERE project = ?)`, id); err != nil {
 			return fmt.Errorf("지울 세션을 가리키는 항목 출처 비우기 실패(project=%q): %w", clip(id, 64), err)
+		}
+		// ★ 이 프로젝트를 부모로 명시한 다른 프로젝트 자식의 부모 칸을 뗀다(이미 고아다 - 이 프로젝트에 항목이 0건). 행마다 item.parent
+		//   하나, 뗀 수는 이 Tx 의 재셈과 같아야 한다 - 다르면 셈과 비우기의 거름이 갈린 것이라 아무것도 안 지운다.
+		cleared, err := t.clearOrphanParents(id, now)
+		if err != nil {
+			return err
+		}
+		if cleared != counts[parentForeignKey] {
+			return fmt.Errorf("부모 칸 비우기 수 %d 가 셈 %d 와 다르다(project=%q)", cleared, counts[parentForeignKey], clip(id, 64))
 		}
 		// item.dispatched_by(증분 022)도 같은 까닭 · 같은 뜻이다 - 띄운 세션이 다른 프로젝트로 옮겨 간 항목을 가리켜도 세션 삭제를 막지 않게.
 		if _, err := t.tx.ExecContext(t.ctx, `

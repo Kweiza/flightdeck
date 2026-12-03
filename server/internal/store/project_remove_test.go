@@ -331,7 +331,7 @@ func TestRemovalPlanAgreesWithTheJudgeAndTheDeleteLoop(t *testing.T) {
 	for k := range refCountsOf(nil, "x") {
 		keys = append(keys, k)
 	}
-	for _, want := range []string{"event", "judgment_foreign", "subproject_revision_foreign", "project_subproject_revision"} {
+	for _, want := range []string{"event", "judgment_foreign", "subproject_revision_foreign", "project_subproject_revision", parentForeignKey} {
 		if !slices.Contains(keys, want) {
 			t.Fatalf("셈에 %s 가 없다: %v", want, keys)
 		}
@@ -345,12 +345,13 @@ func TestRemovalPlanAgreesWithTheJudgeAndTheDeleteLoop(t *testing.T) {
 		_, del := p.Deleted[k]
 		_, kept := p.Kept[k]
 		_, blk := p.Blocking[k]
+		_, clr := p.Cleared[k]
 		inLoop := slices.Contains(projectRefTables, k)
-		if blk != removalBlockers[k] || del != (inLoop && !blk) || kept != (!inLoop && !blk) {
-			t.Errorf("%s 한 건의 나눔: 지움 %v · 남김 %v · 막음 %v (루프 %v)", k, del, kept, blk, inLoop)
+		if blk != removalBlockers[k] || clr != removalClears[k] || del != (inLoop && !blk) || kept != (!inLoop && !blk && !clr) {
+			t.Errorf("%s 한 건의 나눔: 지움 %v · 남김 %v · 막음 %v · 비움 %v (루프 %v)", k, del, kept, blk, clr, inLoop)
 		}
 	}
-	if p := PlanProjectRemoval(map[string]int{"session": 0, "event": 0}); len(p.Deleted)+len(p.Kept)+len(p.Blocking) != 0 {
+	if p := PlanProjectRemoval(map[string]int{"session": 0, "event": 0}); len(p.Deleted)+len(p.Kept)+len(p.Blocking)+len(p.Cleared) != 0 {
 		t.Errorf("0 인 셈을 실었다: %+v", p)
 	}
 }

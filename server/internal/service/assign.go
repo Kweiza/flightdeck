@@ -82,7 +82,7 @@ func (s *Service) Assign(ctx context.Context, in AssignInput) (AssignResult, err
 		if cur.Assignee == target.ID {
 			return nil // 이미 그 담당자다 - 원장을 늘리지 않는다
 		}
-		return t.SetAssignee(in.Project, in.ItemID, target.ID, ActorPayload(now, "", map[string]any{
+		return t.SetAssignee(in.Project, in.ItemID, target.ID, store.ActorPayload(now, "", map[string]any{
 			"item": clip(in.ItemID, 100), "before": cur.Assignee, "after": target.ID,
 		}))
 	})

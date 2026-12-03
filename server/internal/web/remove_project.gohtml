@@ -1,6 +1,6 @@
 {{/* 프로젝트 지우기의 확인 단계(screen.RemoveProject). 틀은 screen_base.gohtml 이다.
 
-     ★ 셈을 지우기가 하는 일로 나눠 보인다(store.PlanProjectRemoval): 막는 셈 · 지울 행 · 남기는 기록. 하나로 보이면 남는 event
+     ★ 셈을 지우기가 하는 일로 나눠 보인다(store.PlanProjectRemoval): 막는 셈 · 지울 행 · 남기는 기록 · 칸만 비우는 남의 행. 하나로 보이면 남는 event
        와 남의 판단까지 지워진다고 읽힌다. Refusal 이 있으면 그 문장과 돌아가기만 있고 확인 폼은 없다 - 거절된 지우기에 단추가 있으면
        「눌러 보면 되겠지」가 된다.
      ★ 확인 폼은 관리 화면에서 적은 사유를 그대로 싣는다(hidden) - 사유를 두 번 적게 하지 않고, 센 것과 지우는 것이 같은 요청이다. */}}
@@ -34,6 +34,15 @@
     {{end}}
   </table>
   <p class="hint">event 는 지우지 않는다 - 지웠다는 사실 자체가 거기 남는다.</p>
+  {{end}}
+  {{with .Cleared}}
+  <h2>지우지 않고 칸만 비우는 남의 행</h2>
+  <table>
+    <tr><th>셈</th><th>행</th></tr>
+    {{range $table, $n := .}}<tr><td class="mono">{{$table}}</td><td>{{$n}}</td></tr>
+    {{end}}
+  </table>
+  <p class="hint">item_parent_foreign 은 다른 프로젝트의 카드가 이 프로젝트를 부모로 가리키는 칸이다 - 이 프로젝트에 항목이 없어 이미 고아라 부모를 뗀다(카드마다 item.parent 기록).</p>
   {{end}}
   {{if .Refusal}}
   <p class="err">{{.Refusal}}</p>

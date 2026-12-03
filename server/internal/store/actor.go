@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -110,4 +111,15 @@ func readActorFact(ctx context.Context, q Reader, p auth.Principal) (auth.ActorF
 // 없거나 꺼졌으면 auth.ErrActorGone 이다.
 func AccountActor(accountID string) Actor {
 	return Actor{Principal: auth.Principal{AccountID: accountID}}
+}
+
+// ActorPayload 는 이벤트 payload 에 행위자를 싣는다. 순수 함수다. 원장 이벤트(서비스 · 저장 계층의 쓰기 - 부모 쓰기는 저장 계층이 그
+// 트랜잭션에서 다시 잰 주체로 싣는다)와 SSE 알림(api 의 publish)이 이 한 함수를 쓴다. actor 는 언제나 주체이고, 자기 신고는 비지
+// 않았을 때만 claimed_actor 로 따로 싣는다 - 한 칸에 섞으면 감사 기록이 아무나 적은 이름을 계정 행위처럼 말한다.
+func ActorPayload(p auth.Principal, claimed string, payload map[string]any) map[string]any {
+	payload["actor"] = clip(p.Label(), 120)
+	if strings.TrimSpace(claimed) != "" {
+		payload["claimed_actor"] = clip(claimed, 120)
+	}
+	return payload
 }

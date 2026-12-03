@@ -279,6 +279,26 @@ type Item struct {
 	// 계산한다 - 저장하지 않는다). 원장의 NULL 이 빈 글이다 - 이름 꼴(정의와 같다)이 빈 글을 안 받으므로 둘이 섞이지 않는다.
 	// ★ JSON 에서 비면 칸째 빠진다(omitempty) - 고정 없는 카드의 응답 바이트가 이 칸 전과 같다.
 	SubprojectPin string `json:",omitempty"`
+	// Parent 는 이 카드의 부모 좌표다(item.parent_project · item.parent_id, 증분 027). nil 이면 부모가 없다. 원장의 「NULL = 같은
+	// 프로젝트」 관례를 읽는 쪽이 몰라도 되게 늘 채운 좌표({project, item})로 낸다(store 의 scanItem). 가리키는 항목이 원장에 없을
+	// 수 있다(지워진 프로젝트 · 옛 판의 이동) - 읽기는 그 좌표를 그대로 낸다.
+	// ★ JSON 에서 비면 칸째 빠진다(omitempty) - 부모 없는 카드의 응답 바이트가 이 칸 전과 같다.
+	Parent *ItemRef `json:",omitempty"`
+}
+
+// ItemRef 는 항목 하나의 전체 좌표다(프로젝트 · id). 부모 칸 · item.parent 이벤트 · API 가 이 한 꼴({project, item})로 싣는다 -
+// 항목 id 에 `/` 가 들어갈 수 있어 「프로젝트/id」 한 글로는 못 가른다.
+type ItemRef struct {
+	Project string `json:"project"`
+	Item    string `json:"item"`
+}
+
+// SameRef 는 두 좌표가 같은 항목을 가리키는가다(둘 다 nil 이면 참 - 「부모 없음」끼리).
+func SameRef(a, b *ItemRef) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // HumanTurn 은 항목 하나의 사람 차례 세대다(store 가 원장의 진입 · 사람 동작 기록에서 파생한다 - store 의 humanturn.go).

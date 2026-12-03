@@ -302,7 +302,7 @@ func (h *handler) drop(w http.ResponseWriter, r *http.Request) {
 		// ★ 시도를 **먼저** 예약한다 — 예약 이벤트는 롤백 뒤에도 흘러서(store/store.go:346-352)
 		//   아래가 통째로 죽어도 "누가 무엇을 폐기하려 했나"가 원장에 남는다.
 		//   그래서 이 payload 에는 아래에서야 알게 되는 것(선점을 실제로 닫았는지)을 안 싣는다.
-		t.LogEvent("web.item.drop", in.Project, "", service.ActorPayload(principal, "", map[string]any{
+		t.LogEvent("web.item.drop", in.Project, "", store.ActorPayload(principal, "", map[string]any{
 			"item": in.Item, "state": string(it.State),
 		}))
 
@@ -654,9 +654,9 @@ func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "표시 축을 바꾸지 못했다.", http.StatusInternalServerError)
 		return
 	}
-	// ★ 누가 바꿨는지를 싣는다(service.ActorPayload - 다른 쓰기 이벤트와 같은 칸). 관리자가 여럿이면 축만으로는 누가 보관했는지
+	// ★ 누가 바꿨는지를 싣는다(store.ActorPayload - 다른 쓰기 이벤트와 같은 칸). 관리자가 여럿이면 축만으로는 누가 보관했는지
 	//   원장이 말하지 못한다.
-	st.LogEvent(ctx, "web.project.view", in.Target, "", service.ActorPayload(principal, "", map[string]any{"axis": in.Axis}))
+	st.LogEvent(ctx, "web.project.view", in.Target, "", store.ActorPayload(principal, "", map[string]any{"axis": in.Axis}))
 	h.log.InfoContext(ctx, "프로젝트 표시 축", "route", "POST /actions/project-view",
 		"project", Clip(in.Target, 64), "axis", in.Axis)
 

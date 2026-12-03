@@ -93,7 +93,7 @@ func (s *Service) subprojectHealth(ctx context.Context, mode readMode, by time.T
 // driftInputOf 는 원장 재료로 판정 입력의 원장 몫(정의 · 명부 · 개정 · 기준)을 짓는다. 순수 함수다. 프로젝트 · 선점을 못 읽었으면
 // 끝 축이 미확인(health_unread), 옮김 기준 · ack 기준을 못 읽었으면 기준이 미확인(base_unread)이다 - 가려짐은 그대로 낸다.
 func driftInputOf(src healthSource) judge.DriftInput {
-	in := judge.DriftInput{Project: src.Project, Roster: rosterOf(src.Branch.Root, src.Branch.Members), Defs: src.Branch.Defs, Rev: src.Read.Rev}
+	in := judge.DriftInput{Project: src.Project, Roster: judge.RosterOf(src.Branch.Root, src.Branch.Members), Defs: src.Branch.Defs, Rev: src.Read.Rev}
 	hr := src.Read
 	switch hr.Stage {
 	case store.HealthStageProject, store.HealthStageHeads:
@@ -331,7 +331,7 @@ func (s *Service) driftMoves(ctx context.Context, g GitReader, mode readMode, re
 
 	out := map[string]judge.RenameObs{}
 	budget := newDiffBudget()
-	scope := judge.SubprojectScopeOf(src.Project, rosterOf(src.Branch.Root, src.Branch.Members), src.Branch.Defs)
+	scope := judge.SubprojectScopeOf(src.Project, judge.RosterOf(src.Branch.Root, src.Branch.Members), src.Branch.Defs)
 	for _, d := range scope.Live {
 		if len(absentPaths(tipFacts, d.Paths)) == 0 {
 			continue

@@ -212,7 +212,7 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 				Guidance: "current 의 정의를 보고 다시 정해 --rev 를 지금 개정으로 불러라.",
 				Current:  &SubprojectCurrent{Rev: head, Subprojects: SubprojectViews(defs)}}
 		}
-		if r := judge.CheckSubprojectWrite(in.Op, in.Name, scope, in.Project, rosterOf(root, members), defs); r != nil {
+		if r := judge.CheckSubprojectWrite(in.Op, in.Name, scope, in.Project, judge.RosterOf(root, members), defs); r != nil {
 			return &SubprojectConflictError{Code: r.Code, Reason: r.Reason, NotFound: r.Code == judge.SubprojectNotFound,
 				Guidance: "`fd project sub ls` 로 지금 정의를 보고 다시 정해라."}
 		}
@@ -289,7 +289,7 @@ func subprojectSessionGate(t *store.Tx, sessionID, project string) error {
 	if err != nil {
 		return err
 	}
-	return workspaceTargetRefusal(sess.Project, project, rosterOf(root, members))
+	return workspaceTargetRefusal(sess.Project, project, judge.RosterOf(root, members))
 }
 
 // replaySubprojectRevision 은 같은 멱등 키로 남은 개정이 있으면 그 결과를 res 에 채우고 참이다. 키는 같은데 요청(지문 · 프로젝트)이

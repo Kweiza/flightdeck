@@ -738,7 +738,7 @@ func (s *server) handleAdminProjectRemove(w http.ResponseWriter, r *http.Request
 		return
 	}
 	plan := store.PlanProjectRemoval(res.Counts)
-	v := screen.RemoveProject{Project: id, Deleted: plan.Deleted, Kept: plan.Kept, Blocking: plan.Blocking, Reason: reason,
+	v := screen.RemoveProject{Project: id, Deleted: plan.Deleted, Kept: plan.Kept, Blocking: plan.Blocking, Cleared: plan.Cleared, Reason: reason,
 		Action: rel(r, adminProjectRemovePath), Key: s.adminKey() + "-remove-" + id, Back: rel(r, AdminPath)}
 	if ok, why := store.JudgeProjectRemoval(res.Counts); !ok {
 		v.Refusal = why

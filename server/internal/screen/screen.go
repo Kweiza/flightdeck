@@ -169,11 +169,13 @@ type RemoveProject struct {
 	Deleted  map[string]int
 	Kept     map[string]int
 	Blocking map[string]int
-	Refusal  string
-	Reason   string
-	Action   string
-	Key      string
-	Back     string
+	// Cleared 는 지우지 않고 칸만 비우는 남의 행이다(다른 프로젝트 자식의 낡은 부모 칸).
+	Cleared map[string]int
+	Refusal string
+	Reason  string
+	Action  string
+	Key     string
+	Back    string
 }
 
 func (Login) screenView()         {}

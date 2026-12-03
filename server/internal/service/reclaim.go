@@ -125,7 +125,7 @@ func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, claimed, re
 		// 아무도 모른다"가 다음 조사에서 안 보인다). holder 는 트랜잭션 안 정체다:
 		// 살아 있는 선점이 없으면 **빈 값** — 반납된 옛 점유자를 실으면 실패 시도가
 		// 옛 세션의 것으로 읽힌다.
-		t.LogEvent("claim.reclaim", project, "", ActorPayload(who, claimed, map[string]any{
+		t.LogEvent("claim.reclaim", project, "", store.ActorPayload(who, claimed, map[string]any{
 			"item": itemID, "holder": clip(holder, 64), "bytes": len(reason),
 		}))
 		if lerr != nil {

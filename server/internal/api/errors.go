@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -224,6 +225,17 @@ func ClassifyError(err error) Classified {
 			Message:  overflow.Error(),
 			Guidance: "이 기계에서 끝난 세션이 닫히지 않아 받는 곳이 쌓였다 - 끝난 세션을 닫아라. 이 거절을 item 없는 전체 읽기로 바꿔 보내지 마라.",
 		}
+	}
+
+	// 부모 관계 판정의 업무 거절(judge.PlanParent · PlanMoveParents · 자식 있는 항목 지우기 · 부모를 선행으로 거는 추가)과 부모 쓰기의
+	// 쓰는 쪽 관문 거절(store.ParentGateError). 둘 다 아무것도 쓰기 전이다. 코드 · 상태는 판정 표 그대로다(judge.ParentStatus).
+	var parentRefused *judge.ParentRefusal
+	if errors.As(err, &parentRefused) {
+		return Classified{Status: parentRefused.Status(), Code: parentRefused.Code, Message: parentRefused.Reason, Guidance: parentRefused.Guidance}
+	}
+	var parentGate *store.ParentGateError
+	if errors.As(err, &parentGate) {
+		return Classified{Status: parentGate.Status(), Code: parentGate.Code, Message: parentGate.Reason, Guidance: parentGate.Guidance}
 	}
 
 	var refused *service.RefusedError

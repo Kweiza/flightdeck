@@ -7,6 +7,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 랜딩 레인 표면 — 순서(landing_queue)와 배타(resource_hold).
@@ -175,7 +176,7 @@ func (s *server) handleReleaseLaneRow(w http.ResponseWriter, r *http.Request) {
 	//	같은 키가 두 가지 타입을 뜻하고, str("state") 로 읽는 이 레포의 관용적 소비자는
 	//	조용히 빈 문자열을 받는다. → "held_release"
 	//	"mode" 는 형제에서 acquire|report|leave 다. 사람 이름의 자리가 아니다. → "actor"
-	s.publish(r, "lane.release", req.Project, res.SessionID, service.ActorPayload(principal(r), req.Actor, map[string]any{
+	s.publish(r, "lane.release", req.Project, res.SessionID, store.ActorPayload(principal(r), req.Actor, map[string]any{
 		"row": res.RowID, "held_release": res.HeldRelease,
 	}))
 	s.writeJSON(w, r, http.StatusOK, res)

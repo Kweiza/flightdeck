@@ -1,9 +1,26 @@
 package store
 
-// 항목의 부모 칸(증분 027 - item.parent_project · item.parent_id)을 읽는 자리의 공통 조각이다.
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+)
+
+// 항목의 부모 칸(증분 027 - item.parent_project · item.parent_id)을 읽고 쓰는 자리다.
 //
 // ★ 칸의 뜻은 증분 SQL(pg/027_item_parent.sql)이 정본이다: 부모 id 가 NULL 이면 부모가 없고, 부모 프로젝트가 NULL 이면 자식과 같은
 // 프로젝트다. 부모 좌표는 늘 COALESCE(parent_project, project) · parent_id 로 읽는다.
+//
+// ★ 두 칸에 걸친 짝 규칙(부모 프로젝트만 찬 행 없음 · 자기 프로젝트를 명시하지 않음)은 CHECK 가 없어 **쓰는 문장 하나**(putParentSQL)와
+// 짝 인코더 하나(encodeParent)가 지킨다. 부모 쓰기(SetParent) · 이동(MoveItem) · 프로젝트 지우기의 낡은 참조 비우기가 모두 이 둘을
+// 지난다 - 소스에서 부모 칸을 쓰는 문장이 이 파일 밖에 없는지는 시험이 잰다.
 
 // itemChildrenWhere 는 부모 좌표 하나를 가리키는 자식 행(item)의 거름이다. 자리표시는 둘이고 순서는 **부모 id, 부모 프로젝트**다.
 // 자식 있음 · 자식 셈 · 자식 목록 · 이동의 역조회가 모두 이 꼴로 찾는다.
@@ -13,3 +30,383 @@ package store
 // 아래의 조회다). `parent_id = ?` 는 부분 색인의 조건(parent_id IS NOT NULL)을 함의하므로 일반 계획에서도 그 색인을 탈 수 있다.
 // 그 계획과 실제로 읽은 행 수는 item_parent_schema_test.go 가 잰다 - 거름을 바꾸면 그 시험을 같은 꼴로 옮겨라.
 const itemChildrenWhere = `parent_id = ? AND COALESCE(parent_project, project) = ?`
+
+// EventItemParent 는 항목의 부모를 바꾼 기록이다(item · before · after · via · 있으면 flattened_from · 행위자). 부모 칸 쓰기와 **같은
+// 트랜잭션**의 INSERT 다 - 바뀐 경우에만 하나, unchanged 는 0. 좌표는 {project, item} 꼴이고 before 는 자르지 않는다(되돌리는 쪽이
+// 그 값으로 되쓴다). 이벤트 프로젝트는 자식 프로젝트다.
+const EventItemParent = "item.parent"
+
+// putParentSQL 은 부모 칸 두 개를 함께 쓰는 유일한 문장이다(인자: 부모 프로젝트 · 부모 id · 자식 프로젝트 · 자식 id - encodeParent 의
+// 두 값을 그대로 싣는다).
+const putParentSQL = `UPDATE item SET parent_project = ?, parent_id = ? WHERE project = ? AND id = ?`
+
+// encodeParent 는 자식 프로젝트 childProject 의 부모 좌표 p 를 두 칸 값으로 접는 짝 인코더다: 부모가 없으면 둘 다 NULL, 같은 프로젝트면
+// 부모 프로젝트 NULL(item_after.dep_project 와 같은 관례 - 같은 사실을 두 표기로 안 적는다), 그 밖은 둘 다 찬다.
+func encodeParent(childProject string, p *model.ItemRef) (project, id sql.NullString) {
+	if p == nil {
+		return sql.NullString{}, sql.NullString{}
+	}
+	id = sql.NullString{String: p.Item, Valid: true}
+	if p.Project != childProject {
+		project = sql.NullString{String: p.Project, Valid: true}
+	}
+	return project, id
+}
+
+// decodeParent 는 두 칸 값을 부모 좌표로 편다(부모 프로젝트가 NULL 이면 자식 프로젝트). 부모 id 가 NULL 이면 부모가 없다 - 부모
+// 프로젝트만 찬 반쪽 행도 부모 없음으로 읽는다(그 행은 parentCellsCanonical 이 거짓이라 떼기가 두 칸을 비운다).
+func decodeParent(childProject string, project, id sql.NullString) *model.ItemRef {
+	if !id.Valid {
+		return nil
+	}
+	p := &model.ItemRef{Project: childProject, Item: id.String}
+	if project.Valid {
+		p.Project = project.String
+	}
+	return p
+}
+
+// putParent 는 자식 child 의 부모 칸을 p 의 정규 표기로 쓴다(nil 이면 두 칸을 함께 비운다). 판정은 부른 쪽이 이미 했다.
+func (t *Tx) putParent(child model.ItemRef, p *model.ItemRef) error {
+	pp, pid := encodeParent(child.Project, p)
+	res, err := t.tx.ExecContext(t.ctx, putParentSQL, pp, pid, child.Project, child.Item)
+	if err != nil {
+		return writeErr(err, writeTarget{Target: TargetItem, Project: child.Project, ID: child.Item},
+			"항목 부모 갱신 실패(project=%q id=%q)", clip(child.Project, 64), clip(child.Item, 64))
+	}
+	return affectedOne(res, NFItem, child.Project, child.Item)
+}
+
+// parentRow 는 항목 하나의 부모 칸 읽기다: 있나 · 부모 좌표 · 저장 표기가 정규형인가(encodeParent 와 같은가).
+type parentRow struct {
+	Found     bool
+	Parent    *model.ItemRef
+	Canonical bool
+}
+
+func (t *Tx) parentRowOf(ref model.ItemRef) (parentRow, error) {
+	var pp, pid sql.NullString
+	err := t.tx.QueryRowContext(t.ctx, `SELECT parent_project, parent_id FROM item WHERE project = ? AND id = ?`,
+		ref.Project, ref.Item).Scan(&pp, &pid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return parentRow{}, nil
+	}
+	if err != nil {
+		return parentRow{}, fmt.Errorf("항목 부모 조회 실패(project=%q id=%q): %w", clip(ref.Project, 64), clip(ref.Item, 64), err)
+	}
+	r := parentRow{Found: true, Parent: decodeParent(ref.Project, pp, pid)}
+	wp, wid := encodeParent(ref.Project, r.Parent)
+	r.Canonical = wp == pp && wid == pid
+	return r, nil
+}
+
+// childrenOf 는 부모 좌표 p 를 가리키는 항목(상태 무관)이다. 정렬은 프로젝트 · id 다(거절 문구 · 다시 쓰기 순서가 같은 입력에 같다).
+func (t *Tx) childrenOf(p model.ItemRef) ([]model.ItemRef, error) {
+	out := []model.ItemRef{}
+	err := eachRow(t.ctx, t.tx, `SELECT project, id FROM item WHERE `+itemChildrenWhere+` ORDER BY project, id`,
+		[]any{p.Item, p.Project}, "자식 항목", func(r *rowSet) error {
+			var c model.ItemRef
+			if err := r.Scan(&c.Project, &c.Item); err != nil {
+				return err
+			}
+			out = append(out, c)
+			return nil
+		})
+	return out, err
+}
+
+// childCount 는 부모 좌표 p 를 가리키는 항목 수다(상태 무관 - 닫힌 자식도 한 단계 규칙에 든다).
+func (t *Tx) childCount(p model.ItemRef) (int, error) {
+	var n int
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM item WHERE `+itemChildrenWhere, p.Item, p.Project).Scan(&n); err != nil {
+		return 0, fmt.Errorf("자식 수 조회 실패(project=%q id=%q): %w", clip(p.Project, 64), clip(p.Item, 64), err)
+	}
+	return n, nil
+}
+
+// rosterIn 은 프로젝트 쪽 워크스페이스 명부를 이 트랜잭션에서 다시 읽은 판정 표현이다.
+func (t *Tx) rosterIn(project string) (judge.Roster, error) {
+	root, members, err := t.WorkspaceRoster(project)
+	if err != nil {
+		return judge.Roster{}, err
+	}
+	return judge.RosterOf(root, members), nil
+}
+
+// writeParent 는 판정을 지난 부모 쓰기 하나다: 칸 쓰기와 item.parent 이벤트를 같은 트랜잭션에 넣는다. payload 에는 부른 쪽의 칸(via ·
+// 행위자 …)이 있고 item · before · after 는 여기서 채운다.
+func (t *Tx) writeParent(child model.ItemRef, before, after *model.ItemRef, sessionID string, payload map[string]any) error {
+	if err := t.putParent(child, after); err != nil {
+		return err
+	}
+	payload["item"], payload["before"], payload["after"] = child.Item, before, after
+	body, err := json.Marshal(markTxOutcome(payload, true))
+	if err != nil {
+		return fmt.Errorf("부모 기록 직렬화 실패: %w", err)
+	}
+	if err := t.insertEvent(time.Now(), child.Project, sessionID, EventItemParent, string(body)); err != nil {
+		return fmt.Errorf("부모 기록 넣기 실패(project=%q id=%q): %w", clip(child.Project, 64), clip(child.Item, 64), err)
+	}
+	return nil
+}
+
+// ParentWrite 는 부모 쓰기 한 번의 요청이다(입구 - add · finish 후속 · 사람 라우트 · backfill - 이 모두 이것으로 Tx.SetParent 를 부른다).
+type ParentWrite struct {
+	Child  model.ItemRef
+	Parent *model.ItemRef // nil 이면 떼기
+	// Via 는 어느 입구인가다(add · followup · followup_link · session · cli · web · backfill). 비면 거절한다.
+	Via string
+	// Actor 는 쓰기 주체다 - 이 트랜잭션에서 RequireActor 로 다시 잰다(철회 · 꺼짐이면 auth.ErrActorGone 그대로, Permit 의 거절도 그대로).
+	Actor   Actor
+	Claimed string // 요청 본문이 적은 자기 신고 이름(claimed_actor 로만 남는다)
+	// SessionID 는 이 쓰기를 부른 세션이다(비면 세션 없는 쓰기). 있으면 원장에 있어야 하고(없으면 NFSession 404), SessionPermit 이 지금
+	// 주체가 그 세션 몫을 쓸 수 있다고 해야 하며, 자식 프로젝트가 그 세션 쪽 워크스페이스 안이어야 한다(ParentGateError).
+	SessionID string
+	// SessionPermit 은 세션 몫 인가다(service 는 CanActOnSession 을 꽂는다). SessionID 가 있는데 nil 이면 거절한다(닫힌 쪽).
+	SessionPermit func(now auth.Principal, sess model.Session) error
+	At            time.Time // 주체 판정 시각(비면 지금)
+}
+
+// ParentResult 는 부모 쓰기의 결과다. After 는 쓴 뒤 같은 트랜잭션에서 다시 읽은 행의 부모다(unchanged 면 지금 부모).
+type ParentResult struct {
+	Child         model.ItemRef  `json:"child"`
+	Before        *model.ItemRef `json:"before"`
+	After         *model.ItemRef `json:"after"`
+	FlattenedFrom *model.ItemRef `json:"flattened_from,omitempty"`
+	Unchanged     bool           `json:"unchanged"`
+	Via           string         `json:"via"`
+}
+
+// ParentGateError 는 부모 쓰기의 **쓰는 쪽** 관문 거절이다(세션이 자식 프로젝트에 닿지 않는다). 아무것도 쓰기 전에 난다. 부모 관계
+// 판정의 업무 거절(*judge.ParentRefusal)이 아니다 - finish 의 후속처럼 묶음 안의 부수 쓰기도 이것을 그 후속 하나의 건너뛰기로 삼키지
+// 않는다(쓰는 쪽이 틀렸다는 뜻이라 묶음 전체의 문제다).
+type ParentGateError struct {
+	Code     string // session_scope
+	Reason   string
+	Guidance string
+}
+
+// CodeSessionScope 는 세션이 쓰기 대상 항목의 프로젝트에 닿지 않는다는 ParentGateError 코드다(403).
+const CodeSessionScope = "session_scope"
+
+func (e *ParentGateError) Error() string { return e.Code + ": " + e.Reason }
+
+// Status 는 이 거절의 HTTP 상태다.
+func (e *ParentGateError) Status() int { return http.StatusForbidden }
+
+// SetParent 는 자식 항목의 부모를 쓰는 유일한 판정 길이다. 같은 쓰기 트랜잭션 안에서 차례로:
+//
+//  1. 주체를 다시 잰다(RequireActor) - 철회 · 꺼짐 · DB 오류는 그대로 올린다(업무 거절로 바꾸지 않는다).
+//  2. 세션이 있으면: 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(SessionPermit) · 자식 프로젝트가 그 세션 쪽 워크스페이스 안인가
+//     (ParentGateError). 「자식과 부모가 같은 명부」(판정 3 · 5)와 「이 세션이 그 자식에 쓸 수 있음」은 다른 판정이다.
+//  3. 판정 재료를 다시 읽고 judge.PlanParent - 거절이면 *judge.ParentRefusal(원장 변화 0).
+//  4. unchanged 면 쓰지 않는다(이벤트 0). 아니면 칸 쓰기 + item.parent 이벤트(같은 Tx) 뒤 행을 다시 읽어 낸다.
+func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
+	if w.Via == "" {
+		return ParentResult{}, errors.New("부모 쓰기의 via 가 비었다")
+	}
+	at := w.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	now, err := t.RequireActor(w.Actor, at)
+	if err != nil {
+		return ParentResult{}, err
+	}
+	if err := t.parentSessionGate(now, w); err != nil {
+		return ParentResult{}, err
+	}
+	f, err := t.parentFacts(w.Child, w.Parent)
+	if err != nil {
+		return ParentResult{}, err
+	}
+	plan, refusal := judge.PlanParent(f)
+	if refusal != nil {
+		return ParentResult{}, refusal
+	}
+	res := ParentResult{Child: w.Child, Before: f.Current, After: plan.Target, FlattenedFrom: plan.FlattenedFrom,
+		Unchanged: plan.Unchanged, Via: w.Via}
+	if plan.Unchanged {
+		return res, nil
+	}
+	payload := ActorPayload(now, w.Claimed, map[string]any{"via": w.Via})
+	if plan.FlattenedFrom != nil {
+		payload["flattened_from"] = plan.FlattenedFrom
+	}
+	if err := t.writeParent(w.Child, f.Current, plan.Target, w.SessionID, payload); err != nil {
+		return ParentResult{}, err
+	}
+	row, err := t.parentRowOf(w.Child)
+	if err != nil {
+		return ParentResult{}, err
+	}
+	res.After = row.Parent
+	return res, nil
+}
+
+// parentSessionGate 는 SetParent 의 2 단계다(세션이 없으면 통과).
+func (t *Tx) parentSessionGate(now auth.Principal, w ParentWrite) error {
+	if w.SessionID == "" {
+		return nil
+	}
+	if w.SessionPermit == nil {
+		return errors.New("세션 몫 인가(SessionPermit)가 없는 세션 부모 쓰기다")
+	}
+	sess, err := t.GetSession(w.SessionID)
+	if err != nil {
+		return err
+	}
+	if err := w.SessionPermit(now, sess); err != nil {
+		return err
+	}
+	r, err := t.rosterIn(sess.Project)
+	if err != nil {
+		return err
+	}
+	if !judge.InWorkspace(sess.Project, w.Child.Project, r) {
+		return &ParentGateError{Code: CodeSessionScope,
+			Reason: fmt.Sprintf("세션 %s(프로젝트 %s)는 항목 %s/%s 의 프로젝트에 닿지 않는다", clip(sess.ID, 64), clip(sess.Project, 64),
+				clip(w.Child.Project, 64), clip(w.Child.Item, 64)),
+			Guidance: "그 프로젝트(또는 같은 워크스페이스)의 세션에서 부르거나 세션 없이 사람 명령으로 해라."}
+	}
+	return nil
+}
+
+// parentFacts 는 judge.PlanParent 의 재료를 이 트랜잭션에서 다시 읽는다. 자식이 없거나 떼기면 더 읽지 않는다(판정이 거기서 끝난다).
+func (t *Tx) parentFacts(child model.ItemRef, want *model.ItemRef) (judge.ParentFacts, error) {
+	f := judge.ParentFacts{Child: child, Want: want}
+	cr, err := t.parentRowOf(child)
+	if err != nil {
+		return f, err
+	}
+	f.ChildFound, f.Current, f.Canonical = cr.Found, cr.Parent, cr.Canonical
+	if !f.ChildFound || want == nil {
+		return f, nil
+	}
+	if f.ChildKids, err = t.childCount(child); err != nil {
+		return f, err
+	}
+	if f.ChildAfter, err = afterOf(t.ctx, t.tx, child.Project, child.Item); err != nil {
+		return f, err
+	}
+	wr, err := t.parentRowOf(*want)
+	if err != nil {
+		return f, err
+	}
+	f.WantFound, f.WantParent = wr.Found, wr.Parent
+	if f.WantParent != nil {
+		rr, err := t.parentRowOf(*f.WantParent)
+		if err != nil {
+			return f, err
+		}
+		f.RootFound, f.RootParent = rr.Found, rr.Parent
+	}
+	f.Roster, err = t.rosterIn(child.Project)
+	return f, err
+}
+
+// afterParentRefusal 은 선행 추가(addAfter - 원장의 선행 INSERT 자리 하나)의 부모 판정이다: 항목에 부모가 있고 새 선행이 그 부모의 전체
+// 좌표를 가리키면 거절한다(PlanParent 8 과 같은 술어 judge.AfterHitsParent - 부모를 정한 뒤 선행으로 우회하지 못하게).
+func (t *Tx) afterParentRefusal(project, itemID string, a model.After) error {
+	if a.Item == "" {
+		return nil
+	}
+	r, err := t.parentRowOf(model.ItemRef{Project: project, Item: itemID})
+	if err != nil || r.Parent == nil || !judge.AfterHitsParent(project, a, *r.Parent) {
+		return err
+	}
+	return &judge.ParentRefusal{Code: judge.CodeChildAfterParent,
+		Reason: fmt.Sprintf("항목 %s/%s 의 부모 %s/%s 를 선행으로 걸 수 없다 - 자식이 부모를 기다리면 둘 다 영영 못 끝난다",
+			clip(project, 64), clip(itemID, 64), clip(r.Parent.Project, 64), clip(r.Parent.Item, 64)),
+		Guidance: "부모를 먼저 떼거나(fd parent <항목> --none) 그 선행을 빼라."}
+}
+
+// moveParentFacts 는 이동의 부모 판정 재료를 옮기기 **전**에 읽는다(전체 좌표 - 옮긴 뒤에는 NULL 표기의 뜻이 바뀐다).
+func (t *Tx) moveParentFacts(project, itemID, to string) (judge.MoveFacts, error) {
+	f := judge.MoveFacts{Item: model.ItemRef{Project: project, Item: itemID}, To: to, Rosters: map[string]judge.Roster{}}
+	r, err := t.parentRowOf(f.Item)
+	if err != nil {
+		return f, err
+	}
+	f.Parent = r.Parent
+	if f.Children, err = t.childrenOf(f.Item); err != nil {
+		return f, err
+	}
+	if f.Adopted, err = t.childrenOf(model.ItemRef{Project: to, Item: itemID}); err != nil {
+		return f, err
+	}
+	for _, a := range f.Adopted {
+		n, err := t.childCount(a)
+		if err != nil {
+			return f, err
+		}
+		if n > 0 {
+			f.AdoptedWithKids = append(f.AdoptedWithKids, a)
+		}
+	}
+	for _, p := range append([]string{to}, refProjects(f.Children)...) {
+		if _, ok := f.Rosters[p]; ok {
+			continue
+		}
+		if f.Rosters[p], err = t.rosterIn(p); err != nil {
+			return f, err
+		}
+	}
+	return f, nil
+}
+
+func refProjects(refs []model.ItemRef) []string {
+	out := make([]string, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, r.Project)
+	}
+	return out
+}
+
+// rewriteMovedParents 는 이동 뒤 부모 칸을 새 자리의 정규 표기로 다시 쓴다(전체 좌표는 그대로 - 이벤트 없음, item.move 의 payload 가
+// 수를 싣는다). 옮긴 카드의 부모 · 옮긴 카드를 가리키던 자식(어느 프로젝트든 - 옛 프로젝트의 NULL 표기만 고치지 않는다) 모두.
+func (t *Tx) rewriteMovedParents(itemID, to string, plan judge.MovePlan) error {
+	if plan.Parent != nil {
+		if err := t.putParent(model.ItemRef{Project: to, Item: itemID}, plan.Parent); err != nil {
+			return err
+		}
+	}
+	at := &model.ItemRef{Project: to, Item: itemID}
+	for _, c := range plan.Children {
+		if err := t.putParent(c, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clearOrphanParents 는 지울 프로젝트 project 를 부모 프로젝트로 명시한 행(다른 프로젝트의 자식 - 그 프로젝트에 항목이 없을 때만
+// 지우므로 모두 이미 고아다)의 부모를 뗀다. 행마다 item.parent(via project_remove)를 하나씩 남기고 뗀 수를 낸다.
+func (t *Tx) clearOrphanParents(project string, now auth.Principal) (int, error) {
+	var kids []model.ItemRef
+	var ids []string
+	err := eachRow(t.ctx, t.tx, orphanParentRefsSQL+` ORDER BY project, id`, []any{project}, "지울 프로젝트를 가리키는 부모 칸",
+		func(r *rowSet) error {
+			var c model.ItemRef
+			var pid string
+			if err := r.Scan(&c.Project, &c.Item, &pid); err != nil {
+				return err
+			}
+			kids, ids = append(kids, c), append(ids, pid)
+			return nil
+		})
+	if err != nil {
+		return 0, err
+	}
+	for i, c := range kids {
+		before := &model.ItemRef{Project: project, Item: ids[i]}
+		if err := t.writeParent(c, before, nil, "", ActorPayload(now, "", map[string]any{"via": "project_remove"})); err != nil {
+			return i, err
+		}
+	}
+	return len(kids), nil
+}
+
+// orphanParentRefsSQL 은 프로젝트를 부모 프로젝트로 명시한 행이다(인자: 프로젝트). 부분 색인 item_by_parent 의 조건을 실어 그 색인
+// 안에서 찾는다(항목 이력 전체를 훑지 않는다). 셈(projectRefCountsBy 의 item_parent_foreign)과 비우기가 이 거름 하나를 쓴다.
+const orphanParentRefsSQL = `SELECT project, id, parent_id FROM item WHERE parent_id IS NOT NULL AND parent_project = ?`

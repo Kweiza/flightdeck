@@ -54,16 +54,7 @@ func (s *Service) Roster(ctx context.Context, project string) (judge.Roster, err
 	if err != nil || root == "" {
 		return judge.Roster{}, err
 	}
-	return rosterOf(root, members), nil
-}
-
-// rosterOf 는 저장 표현을 판정 표현으로 옮긴다.
-func rosterOf(root string, members []model.WorkspaceMember) judge.Roster {
-	r := judge.Roster{Root: root, Members: make(map[string]string, len(members))}
-	for _, m := range members {
-		r.Members[m.Project] = m.Path
-	}
-	return r
+	return judge.RosterOf(root, members), nil
 }
 
 // MemberRepoPath 는 멤버 프로젝트의 **절대경로**다.

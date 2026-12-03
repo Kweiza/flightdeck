@@ -137,7 +137,7 @@ func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason 
 		}
 		return ProjectRemoval{}, err
 	}
-	s.st.LogEvent(ctx, "project.removed", id, "", ActorPayload(principalOf(ctx), claimed,
+	s.st.LogEvent(ctx, "project.removed", id, "", store.ActorPayload(principalOf(ctx), claimed,
 		map[string]any{"reason": clip(reason, 400), "counts": counts}))
 	out.Removed = true
 	return out, nil

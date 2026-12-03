@@ -804,7 +804,7 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 		// acquire|report|leave 를 뜻하는 자리라, 거기에 사람 이름을 넣으면 같은 키가
 		// 이벤트마다 다른 것을 뜻하게 되고 소비자가 조용히 엉뚱한 값을 읽는다.
 		// event 는 추가 전용이라 잘못 쌓인 행은 영구히 남는다 — 미루는 것 자체가 비용이다.
-		t.LogEvent("lane.release", project, "", ActorPayload(who, claimed, map[string]any{
+		t.LogEvent("lane.release", project, "", store.ActorPayload(who, claimed, map[string]any{
 			"row": rowID, "bytes": len(reason),
 		}))
 

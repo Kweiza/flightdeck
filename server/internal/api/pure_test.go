@@ -12,6 +12,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/buildinfo"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/nulesc"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -142,6 +143,12 @@ func TestClassifyError(t *testing.T) {
 			http.StatusConflict, "item_closed", "dropped", false},
 		{"자원 점유", &store.ResourceHeldError{Resource: "staging", Holder: store.Holder{SessionID: "S2"}, AcquiredAt: at},
 			http.StatusConflict, "resource_held", "staging", false},
+		{"부모 판정 거절(감싼 채)", fmt.Errorf("이동: %w", &judge.ParentRefusal{Code: judge.CodeMoveChildScope, Reason: "자식이 밖이 된다"}),
+			http.StatusConflict, "move_child_outside", "자식이 밖이 된다", false},
+		{"부모 없음", &judge.ParentRefusal{Code: judge.CodeParentMissing, Reason: "부모가 없다"},
+			http.StatusNotFound, "parent_missing", "부모가 없다", false},
+		{"부모 쓰기 세션 범위", &store.ParentGateError{Code: store.CodeSessionScope, Reason: "세션이 닿지 않는다"},
+			http.StatusForbidden, "session_scope", "세션이 닿지 않는다", false},
 		{"없다", fmt.Errorf("항목 조회: %w", store.ErrNotFound),
 			http.StatusNotFound, "not_found", "없다", false},
 		{"모르는 오류", errors.New("SQL logic error near \"SELECT\": /data/fd.db"),

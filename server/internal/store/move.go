@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/kweiza/flightdeck/internal/judge"
 )
 
 // MoveVerdict 는 항목을 다른 프로젝트로 옮길 수 있는지의 판정이다.
@@ -98,7 +100,20 @@ func itemKeyedMove(tbl string) string {
 // ★ FK 검사를 커밋까지 미룬다(deferForeignKeys). 항목 행을 먼저 옮기는 순간 딸린 행이 옛 좌표를 가리키므로, 문장마다
 // 검사하면 첫 UPDATE 가 막힌다. 커밋 때는 모두 새 좌표라 맞는다. 미루지 않아도 되는 순서는 없다 - 딸린 행을 먼저 옮기면
 // 그 행이 아직 없는 새 좌표를 가리킨다.
+//
+// ★ **부모 관계를 함께 옮긴다**(증분 027). 부모 칸의 NULL 은 「자식과 같은 프로젝트」라 항목 행만 옮기면 같은 저장값이 새 프로젝트의
+// 동명 항목을 가리키게 된다. 그래서 UPDATE **전에** 전체 좌표(이 카드의 부모 · 이 카드를 가리키는 모든 자식 - 어느 프로젝트든, 닫힌
+// 것도 · 대상 좌표를 이미 가리키는 낡은 참조)를 잡고 judge.PlanMoveParents 로 양방향을 재판정한다 - 범위를 벗어나거나 깊이 2 가 되면
+// 이동 거절(*judge.ParentRefusal, 원장 변화 0 - 조용히 떼지 않는다), 받으면 옮긴 뒤 같은 좌표를 새 자리의 정규 표기로 다시 쓴다.
 func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
+	pf, err := t.moveParentFacts(project, itemID, toProject)
+	if err != nil {
+		return err
+	}
+	parents, refusal := judge.PlanMoveParents(pf)
+	if refusal != nil {
+		return refusal
+	}
 	if _, err := t.tx.ExecContext(t.ctx, deferForeignKeys); err != nil {
 		return fmt.Errorf("FK 검사 지연 설정 실패: %w", err)
 	}
@@ -127,6 +142,9 @@ func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
 	if err := t.carryHumanTurn(project, itemID, toProject); err != nil {
 		return err
 	}
+	if err := t.rewriteMovedParents(itemID, toProject, parents); err != nil {
+		return err
+	}
 	// ★ 원장에 남긴다. publish(SSE)는 지금 보고 있는 사람에게만 가고 사라진다 —
 	// 이 명령이 존재하는 이유가 "왜 이 항목이 여기 있나"에 답할 자리가 없어서였는데,
 	// 옮긴 사실 자체를 안 남기면 같은 공백을 새로 만든다.
@@ -136,6 +154,16 @@ func (t *Tx) MoveItem(project, itemID, toProject, sessionID string) error {
 	payload := map[string]any{"item": clip(itemID, 100), "from": clip(project, 64), "to": clip(toProject, 64)}
 	if pinBefore.Valid {
 		payload["pin_before"] = pinBefore.String
+	}
+	// 부모 칸은 전체 좌표가 그대로라 item.parent 를 안 남긴다 - 다시 쓴 수만 싣는다(부모가 있었나 · 따라온 자식 · 붙은 낡은 참조).
+	if parents.Parent != nil {
+		payload["parent"] = parents.Parent
+	}
+	if n := len(parents.Children); n > 0 {
+		payload["children_rewritten"] = n
+	}
+	if n := len(pf.Adopted); n > 0 {
+		payload["children_adopted"] = n
 	}
 	t.LogEvent("item.move", toProject, sessionID, payload)
 

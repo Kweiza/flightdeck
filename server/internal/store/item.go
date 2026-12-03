@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -250,6 +251,10 @@ func (t *Tx) addAfter(project, itemID string, a model.After) error {
 	if err := ValidateAfter(a); err != nil {
 		return err
 	}
+	// ★ 선행 INSERT 자리 하나라 부모 판정도 여기서 한다 - 자식이 자기 부모(전체 좌표)를 선행으로 걸면 거절(judge.AfterHitsParent).
+	if err := t.afterParentRefusal(project, itemID, a); err != nil {
+		return err
+	}
 	// ★ dep_project 는 **자기 프로젝트면 NULL 이다**(증분 015). 값을 채워도 되지만
 	//   그러면 같은 사실이 두 표현(NULL·자기이름)을 갖고, 읽는 쪽의 COALESCE 가 둘 다
 	//   통과시켜서 어긋남이 안 드러난다 — 009(judgment_link.target_project)와 같은 관례다.
@@ -443,7 +448,18 @@ func (s *Store) DependentItems(ctx context.Context, project, itemID string) ([]s
 // 이것은 `judgment_no_delete` + `judgment.project` FK 가 판단 있는 프로젝트의 삭제를 막는
 // 것과 **같은 규율**이고, DESIGN §6 이 그 선례를 「② 판단이 있으면 원장이 거절한다」로
 // 명문화했다. 여기 안 적으면 다음 사람이 FK 위반 원문을 보고 원인을 처음부터 찾는다.
+//
+// ★ **자식이 있는 항목은 지우지 않는다**(정책, 증분 027 - 닫힌 자식 포함). 부모 칸에는 FK 가 없어 지우면 자식이 원장에 없는 부모를
+// 가리키는 고아가 된다. 자식의 부모를 먼저 떼거나 옮긴 뒤 지운다(judge.CodeItemHasChildren, 409).
 func (t *Tx) DeleteItem(project, itemID string) error {
+	if n, err := t.childCount(model.ItemRef{Project: project, Item: itemID}); err != nil {
+		return err
+	} else if n > 0 {
+		return &judge.ParentRefusal{Code: judge.CodeItemHasChildren,
+			Reason: fmt.Sprintf("항목 %s/%s 에게 자식이 %d 건 있다(닫힌 것 포함) - 지우면 자식이 고아가 된다",
+				clip(project, 64), clip(itemID, 64), n),
+			Guidance: "자식의 부모를 먼저 떼라(fd parent <자식> --none)."}
+	}
 	res, err := t.tx.ExecContext(t.ctx,
 		`DELETE FROM item WHERE project = ? AND id = ?`, project, itemID)
 	if err != nil {
@@ -469,22 +485,23 @@ func (s *Store) DeleteItem(ctx context.Context, project, itemID string) error {
 	return s.Tx(ctx, func(t *Tx) error { return t.DeleteItem(project, itemID) })
 }
 
-// itemCols 는 model.Item 이 읽는 item 칸이다. scanItem 이 이 순서로 읽는다. subproject_pin 은 증분 025 의 칸이다(판 25 원장에만
-// 있다 - 서버는 이 바이너리의 판 원장에서만 뜬다).
+// itemCols 는 model.Item 이 읽는 item 칸이다. scanItem 이 이 순서로 읽는다. subproject_pin 은 증분 025, parent_project · parent_id 는
+// 증분 027 의 칸이다(서버는 이 바이너리의 판 원장에서만 뜬다).
 const itemCols = `project, id, title, body, paths, labels, state, close_reason, landed_ref, created_at, closed_at, assignee, dispatched_by, ` +
-	`subproject_pin`
+	`subproject_pin, parent_project, parent_id`
 
 func scanItem(sc interface{ Scan(...any) error }) (model.Item, error) {
 	var it model.Item
 	var pathsRaw, labelsRaw, state, created string
-	var closeReason, landed, closed, assignee, dispatched, pin sql.NullString
+	var closeReason, landed, closed, assignee, dispatched, pin, parentProject, parentID sql.NullString
 	if err := sc.Scan(&it.Project, &it.ID, &it.Title, &it.Body, &pathsRaw, &labelsRaw,
-		&state, &closeReason, &landed, &created, &closed, &assignee, &dispatched, &pin); err != nil {
+		&state, &closeReason, &landed, &created, &closed, &assignee, &dispatched, &pin, &parentProject, &parentID); err != nil {
 		return it, err
 	}
 	it.State = model.ItemState(state)
 	it.CloseReason, it.LandedRef = str(closeReason), str(landed)
 	it.Assignee, it.DispatchedBy, it.SubprojectPin = str(assignee), str(dispatched), str(pin)
+	it.Parent = decodeParent(it.Project, parentProject, parentID)
 	if err := json.Unmarshal([]byte(pathsRaw), &it.Paths); err != nil {
 		return it, fmt.Errorf("항목 paths 해석 실패(id=%q): %w", clip(it.ID, 64), err)
 	}

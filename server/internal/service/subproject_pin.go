@@ -167,7 +167,7 @@ func (s *Service) pinOnce(ctx context.Context, p auth.Principal, in PinInput, at
 			if err := pinExpectRefusal(in, cur, head, it.Paths, scope, src.Defs); err != nil {
 				return err
 			}
-			payload := ActorPayload(p, "", map[string]any{"item": clip(in.ItemID, 100), "before": pinName(cur),
+			payload := store.ActorPayload(p, "", map[string]any{"item": clip(in.ItemID, 100), "before": pinName(cur),
 				"after": pinName(target), "via": via})
 			if err := t.SetSubprojectPin(in.Project, in.ItemID, target, in.SessionID, payload); err != nil {
 				return err

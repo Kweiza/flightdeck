@@ -17,10 +17,10 @@ import (
 //
 // ★ 갈래는 겹침 · 선점 · 레인 · 추천 판정에 안 들어간다(그 판정은 이 파일의 어느 것도 부르지 않는다 - 감사 시험).
 
-// branchScope 는 갈래 판정 재료를 프로젝트 project 의 판정 색인으로 짓는다(명부 조립 rosterOf 와 judge.SubprojectScopeOf 를 잇는 자리
+// branchScope 는 갈래 판정 재료를 프로젝트 project 의 판정 색인으로 짓는다(명부 조립 judge.RosterOf 와 judge.SubprojectScopeOf 를 잇는 자리
 // 하나). 스냅숏마다 한 번 짓고 카드마다 judge.AttachOf 로 쓴다.
 func branchScope(project string, src store.BranchSource) judge.SubprojectScope {
-	return judge.SubprojectScopeOf(project, rosterOf(src.Root, src.Members), src.Defs)
+	return judge.SubprojectScopeOf(project, judge.RosterOf(src.Root, src.Members), src.Defs)
 }
 
 // launchPlaceBudget 은 세션 열기 응답의 배너 갈래 읽기(launchPlace) 하나의 상한이다. 요청 기한 · 클라이언트 기한이 있으면 각각
