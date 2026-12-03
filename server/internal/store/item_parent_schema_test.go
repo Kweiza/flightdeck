@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kweiza/flightdeck/internal/store/pg"
+	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
 
 // 증분 027(항목의 부모 칸 parent_project · parent_id 와 부분 색인 item_by_parent)을 잠근다: 더하는 것이 칸 둘 · 색인 하나뿐이고,
@@ -438,5 +439,82 @@ func TestItemChildrenWhereReadsOnlyThatParentID(t *testing.T) {
 	}
 	if len(bad) > 0 {
 		t.Fatalf("자식 찾기의 일반 계획이 어긋났다(같은 id 를 가리키는 행 %d) - %s:\n%s", sameID, strings.Join(bad, "; "), raw)
+	}
+}
+
+// 판올림 실행기는 이름 찾기를 원장 스키마(public)에 묶는다(engine.ledgerPin): search_path 에서 public 보다 앞선 스키마(shadow, 소유 역할이
+// 쓸 수 있다)에 동명 표 item 과 행을 두고 26→27 을 올리면, 칸 둘 · 색인은 public.item 에만 생기고 shadow 의 표 · 칸 · 행은 그대로다.
+// 판 행은 public.schema_version 에 하나(27)만 더해진다. 묶지 않으면 증분 SQL 의 `ALTER TABLE item` 이 shadow.item 을 바꾸고 판만 오른다.
+func TestMigrateUpStaysInTheLedgerSchema(t *testing.T) {
+	_, fresh27 := ledgerAtVersion(t, 27)
+	want27 := catalogSnapshot(t, fresh27)
+
+	path, s := ledgerAtVersion(t, 26)
+	for _, q := range []string{
+		`CREATE SCHEMA shadow AUTHORIZATION ` + pg.OwnerRole,
+		`CREATE TABLE shadow.item (project text, id text)`,
+		`INSERT INTO shadow.item VALUES ('p', 'a')`,
+		`ALTER TABLE shadow.item OWNER TO ` + pg.OwnerRole,
+		`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = shadow, public', current_database()); END $$`,
+	} {
+		pgExec(t, s, q)
+	}
+	shadow := func() []string {
+		return catalogNames(t, s, "shadow 카탈로그", `
+			SELECT 'rel ' || c.relname || ' ' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			  WHERE n.nspname = 'shadow'
+			UNION ALL SELECT 'col ' || table_name || '.' || column_name FROM information_schema.columns WHERE table_schema = 'shadow'
+			ORDER BY 1`)
+	}
+	before := shadow()
+	if !slices.Contains(before, "rel item r") {
+		t.Fatalf("전제가 깨졌다 - shadow 에 동명 표가 없다: %q", before)
+	}
+
+	if err := raiseLedger(t, path, 27, nil); err != nil {
+		t.Fatalf("search_path 앞에 동명 표가 있는 26→27 판올림: %v", err)
+	}
+	if got := shadow(); !slices.Equal(got, before) {
+		added, removed := catalogDiff(before, got)
+		t.Fatalf("판올림이 shadow 의 객체를 바꿨다: 더함 %q 지움 %q", added, removed)
+	}
+	if n := pgCount(t, s, `SELECT count(*) FROM shadow.item WHERE project = 'p' AND id = 'a'`); n != 1 {
+		t.Fatalf("shadow 의 행이 바뀌었다(%d - 1 이어야 한다)", n)
+	}
+	pgExec(t, s, `DROP SCHEMA shadow CASCADE`)
+	pgExec(t, s, `DO $$ BEGIN EXECUTE format('ALTER DATABASE %I RESET search_path', current_database()); END $$`)
+	if v := pgCount(t, s, `SELECT max(version) FROM public.schema_version`); v != 27 {
+		t.Fatalf("올린 판이 %d 다(27 이어야 한다)", v)
+	}
+	if n := pgCount(t, s, `SELECT count(*) FROM public.schema_version WHERE version = 27`); n != 1 {
+		t.Fatalf("판 27 행이 %d 개다(1 이어야 한다)", n)
+	}
+	if got := catalogSnapshot(t, s); !slices.Equal(got, want27) {
+		added, removed := catalogDiff(want27, got)
+		t.Fatalf("26→27 올린 public 이 갓 깐 판 27 과 다르다: 더함 %q 지움 %q", added, removed)
+	}
+}
+
+// 기준선 단은 이름 찾기를 묶지 않지만(준비가 스스로 정한다) 판 행은 원장 스키마로 한정해 적는다(engine.versionTable): search_path 맨 앞에
+// 빈 스키마(shadow)가 있어 기준선이 그쪽에 깔리면 판 행을 public 에 못 적어 통째로 되감긴다 - 원장 스키마 밖에 깔린 원장에 기준선 판을 적지 않는다.
+func TestBaselineVersionRowStaysInTheLedgerSchema(t *testing.T) {
+	dsn := storetest.NewBare(t, "")
+	s := pgOpen(t, dsn)
+	pgExec(t, s, `CREATE EXTENSION pg_trgm SCHEMA public`) // 준비의 IF NOT EXISTS 가 건너뛰게 - 확장이 shadow 에 깔려 다른 자리에서 서지 않게
+	pgExec(t, s, `CREATE SCHEMA shadow`)
+	pgExec(t, s, `GRANT USAGE, CREATE ON SCHEMA shadow TO PUBLIC`) // 기준선은 소유 역할로 표를 만든다 - 쓸 수 없는 스키마는 search_path 에서 빠진다
+	pgExec(t, s, `DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET search_path = shadow, public', current_database()); END $$`)
+	s.db.raw.SetMaxIdleConns(0)
+
+	err := MigrateTo(context.Background(), dsn, pg.BaselineVersion, quietLog())
+	if err == nil {
+		t.Fatal("기준선이 원장 스키마 밖에 깔렸는데 판 행을 적고 성공했다")
+	}
+	if !strings.Contains(err.Error(), "버전 기록 실패") {
+		t.Fatalf("판 행을 적는 자리가 아닌 데서 멈췄다(이 시험이 재는 것이 아니다): %v", err)
+	}
+	if n := pgCount(t, s, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname IN ('shadow', 'public') AND c.relkind = 'r'`); n != 0 {
+		t.Fatalf("되감기지 않았다 - 표 %d 개가 남았다", n)
 	}
 }

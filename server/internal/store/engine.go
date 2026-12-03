@@ -497,6 +497,26 @@ func (e engine) stepRole() string {
 	return ""
 }
 
+// ledgerPin 은 증분 트랜잭션의 이름 찾기를 원장 스키마(ledgerSchema)에 묶는 문장이다. 빈 문자열이면 안 묶는다(SQLite 는 스키마가 없다).
+//
+// ★ 증분 SQL(pg/0NN_*.sql)은 객체를 이름만으로 적는다(`ALTER TABLE item …`). 묶지 않으면 그 이름은 접속의 search_path 를 따라,
+// 원장보다 앞선 스키마에 소유 역할이 쓸 수 있는 동명 표가 있으면 칸 · 색인이 그 표에 생기고 판 행은 원장에 적힌다 - 판은 올랐는데
+// 원장 표는 그대로다. pg_temp 는 목록에 없으면 맨 앞에서 찾으므로 맨 뒤로 적어 둔다. LOCAL 이라 커밋 · 롤백과 함께 풀린다.
+func (e engine) ledgerPin() string {
+	if e == enginePG {
+		return "SET LOCAL search_path TO " + pgx.Identifier{ledgerSchema}.Sanitize() + ", pg_temp"
+	}
+	return ""
+}
+
+// versionTable 은 판 행을 적고 지우는 표 이름이다 - Postgres 는 원장 스키마로 한정한다(search_path 를 안 탄다).
+func (e engine) versionTable() string {
+	if e == enginePG {
+		return inLedger("schema_version")
+	}
+	return "schema_version"
+}
+
 // migrateLockKey 는 이전 실행기 자기 잠금의 키다("fd:migr8"). 전역 업무 잠금(globalLockKey)과 다른 키다.
 const migrateLockKey int64 = 0x6664_3a6d_6967_7238
 

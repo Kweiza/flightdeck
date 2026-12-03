@@ -1244,7 +1244,7 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 		if err := dropAddition(ctx, tx, d); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM schema_version WHERE version = ?`, d.m.To); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+tx.dialect().versionTable()+` WHERE version = ?`, d.m.To); err != nil {
 			return fmt.Errorf("판 %d 기록을 지우지 못했다: %w", d.m.To, err)
 		}
 	}
@@ -1533,11 +1533,21 @@ func (s *Store) sessionTx(ctx context.Context, sess *migrateSession, what string
 // ★ 기준선 단(m.base)은 역할을 SQL 이 스스로 바꿔 탄다 - 준비(pg/bootstrap.sql)는 역할을 만들고 스키마 권한을 주므로
 // 접속한 초사용자로 돌아야 한다. 판 행은 두 갈래 모두 소유 역할로 적는다(앱 역할은 그 표를 읽기만 한다).
 // 기준선 단은 판을 적기 전에 로케일을 잰다. 거절이면 준비 · 표가 함께 되감겨 빈 DB 로 남는다.
+//
+// ★ 증분 단은 첫 문장으로 이름 찾기를 원장 스키마에 묶는다(engine.ledgerPin) - 판 재기 · 증분 SQL · 판 행이 모두 원장의 것을
+// 가리킨다. 기준선 단은 준비가 스스로 정하므로 묶지 않되, 판 행만은 원장 스키마로 한정해 적는다(engine.versionTable) - 기준선이
+// 다른 스키마에 깔렸으면 판 행을 못 적어 통째로 되감긴다.
 func stepBody(ctx context.Context, tx *txConn, m Migration) error {
+	eng := tx.dialect()
+	if pin := eng.ledgerPin(); pin != "" && !m.base {
+		if _, err := tx.ExecContext(ctx, pin); err != nil {
+			return fmt.Errorf("이름 찾기를 원장 스키마에 묶지 못했다: %w", err)
+		}
+	}
 	if err := stepReady(ctx, tx, m); err != nil {
 		return err
 	}
-	role := tx.dialect().stepRole()
+	role := eng.stepRole()
 	if role != "" && !m.base {
 		if _, err := tx.ExecContext(ctx, role); err != nil {
 			return fmt.Errorf("소유 역할로 바꾸지 못했다: %w", err)
@@ -1557,7 +1567,7 @@ func stepBody(ctx context.Context, tx *txConn, m Migration) error {
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO schema_version(version, applied_at) VALUES (?, ?)`, m.To, fmtTime(time.Now())); err != nil {
+		`INSERT INTO `+eng.versionTable()+`(version, applied_at) VALUES (?, ?)`, m.To, fmtTime(time.Now())); err != nil {
 		return fmt.Errorf("버전 기록 실패: %w", err)
 	}
 	return nil

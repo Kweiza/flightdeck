@@ -1312,9 +1312,15 @@ switched the selection file on), go back to the old version with "Stopped before
   version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 27 only works while both parent columns are
   empty - if any card still has a parent it stops without changing anything. A version 26 binary does **not open** a version
   27 ledger ("the database version is higher than this version knows"), so there is no way to start the old server without
-  lowering. There are only two ways back: with this version's binary detach each child card with `fd parent <item> --none`
-  (closed cards too), lower 27→26 and start the old server, or restore a dump taken at version 26 (the pre-upgrade dump or a
-  daily dump) - losing the writes after that dump. It also stops if an index or constraint this version did not create hangs
+  lowering. There are only two ways back. One is lowering, with one step in front of (1)-(3) above: (i) **while the
+  version 27 server is still running**, detach each child card with `fd parent <item> --none` (closed cards too - the server
+  takes this command, so do it before stopping the server; it assumes an fd version that has this command) (ii) stop that
+  server ((1) above) (iii) lower 27→26 ((2) above, N is 26) (iv) start the old server ((3) above). The other is restoring a
+  version 26 dump taken **before** the upgrade (the pre-upgrade dump, or a daily dump taken before the upgrade) - losing the
+  writes after that dump. A version 27 dump of the same database also passes the restore's checks (database name, rows,
+  privileges), so measure the restored copy's version **before** starting the old server:
+  `sql -d "<DB>" -Atc 'SELECT MAX(version) FROM public.schema_version'` must print `26` - otherwise do not start the old
+  server. It also stops if an index or constraint this version did not create hangs
   on the parent columns, or if the index `item_by_parent` is not the shape this version created (column order, partial
   condition). Lowering version 26 only works while both session columns are
   empty - once a session was opened through this version's fd hook they hold values and it stops without changing anything
