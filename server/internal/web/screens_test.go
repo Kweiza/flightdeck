@@ -627,6 +627,17 @@ func TestRemoveProjectRefusalHasNoForm(t *testing.T) {
 			t.Errorf("거절 화면에 %q 가 없다", want)
 		}
 	}
+	// 칸만 비우는 남의 행: 거절 화면은 「관계 보존」, 「이미 고아」는 지울 수 있는 확인 화면에만.
+	cleared := map[string]int{"item_parent_foreign": 2}
+	refusedDoc := body(t, screen.RemoveProject{Project: "alpha", Blocking: map[string]int{"item": 1}, Cleared: cleared, Refusal: "항목이 있다",
+		Back: "../admin"})
+	if !strings.Contains(refusedDoc, "보존") || strings.Contains(refusedDoc, "고아") {
+		t.Errorf("거절 화면의 칸 비우기 설명:\n%s", refusedDoc)
+	}
+	confirmDoc := body(t, screen.RemoveProject{Project: "alpha", Cleared: cleared, Action: "project-remove", Key: "k", Back: "../admin"})
+	if !strings.Contains(confirmDoc, "이미 고아") || strings.Contains(confirmDoc, "보존") {
+		t.Errorf("확인 화면의 칸 비우기 설명:\n%s", confirmDoc)
+	}
 	mustNotLeak(t, body(t, screen.RemoveProject{Project: evil, Deleted: map[string]int{evil: 1}, Kept: map[string]int{evil: 1},
 		Blocking: map[string]int{evil: 1}, Reason: evil,
 		Action: evil, Key: evil, Back: evil}))

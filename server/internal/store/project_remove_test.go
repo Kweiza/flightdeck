@@ -106,7 +106,7 @@ func TestRemoveProjectDeletesChildrenAndKeepsEvents(t *testing.T) {
 	}
 	s.LogEvent(ctx, "project.test", "junk", "", map[string]any{"why": "삭제 뒤에도 남아야 한다"})
 
-	if err := s.RemoveProject(ctx, "junk", Actor{}, At(time.Now())); err != nil {
+	if _, err := s.RemoveProject(ctx, "junk", Actor{}, At(time.Now())); err != nil {
 		t.Fatalf("삭제 실패: %v", err)
 	}
 	if _, err := s.GetProject(ctx, "junk"); err == nil {
@@ -185,7 +185,7 @@ func TestRemoveProjectRejudgesInsideTransactionCatchesLateItem(t *testing.T) {
 	}
 
 	// ③ confirm=true 로 실제 삭제를 부른다 — 트랜잭션 안의 재-판정이 새 항목을 봐야 한다.
-	err = s.RemoveProject(ctx, "junk", Actor{}, At(time.Now()))
+	_, err = s.RemoveProject(ctx, "junk", Actor{}, At(time.Now()))
 	var raced *RemovalRefusedError
 	if !errors.As(err, &raced) {
 		t.Fatalf("RemovalRefusedError 를 기대했는데 %v(타입 %T) 다", err, err)
@@ -258,7 +258,7 @@ func TestRemoveProjectRefusesRaceViaInternalRejudge(t *testing.T) {
 			"못 본 채 통과시킨다", counts["judgment_foreign"])
 	}
 
-	err = s.RemoveProject(ctx, "junk", Actor{}, At(time.Now())) // 사전 판정을 거치지 않고 직접 부른다
+	_, err = s.RemoveProject(ctx, "junk", Actor{}, At(time.Now())) // 사전 판정을 거치지 않고 직접 부른다
 	var raced *RemovalRefusedError
 	if !errors.As(err, &raced) {
 		t.Fatalf("RemovalRefusedError 를 기대했는데 %v(타입 %T) 다", err, err)
@@ -305,7 +305,7 @@ func TestRemoveProjectTranslatesForeignLandingQueueFKViolation(t *testing.T) {
 		t.Fatalf("랜딩 줄 등록 실패: %v", err)
 	}
 
-	err = s.RemoveProject(ctx, "junk", Actor{}, At(time.Now()))
+	_, err = s.RemoveProject(ctx, "junk", Actor{}, At(time.Now()))
 	var blocked *RemovalBlockedError
 	if !errors.As(err, &blocked) {
 		t.Fatalf("RemovalBlockedError 를 기대했는데 %v(타입 %T) 다", err, err)

@@ -3,6 +3,7 @@ package judge
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/model"
@@ -108,7 +109,7 @@ func statusOf(r *ParentRefusal) int {
 // 코드 표는 코드마다 상태가 정해져 있고(500 으로 떨어지는 코드 없음), 404 · 400 · 409 만 쓴다.
 func TestParentCodesHaveStatus(t *testing.T) {
 	codes := ParentCodes()
-	if len(codes) != 11 {
+	if len(codes) != 12 {
 		t.Fatalf("코드 수 %d: %v", len(codes), codes)
 	}
 	for _, c := range codes {
@@ -208,5 +209,33 @@ func TestPlanMoveParentsTable(t *testing.T) {
 		if !seen[code] {
 			t.Errorf("이동 표에 코드 %s 를 도는 사례가 없다", code)
 		}
+	}
+}
+
+// 프로젝트 지우기 뒤의 명부로 잰 부모 관계: 범위 밖이 하나라도 있으면 project_remove_parent_scope(409)이고 문구는 앞 셋과 나머지 수를
+// 싣는다. 같은 프로젝트 · 명부 안 관계는 받는다. 자식 프로젝트의 명부를 모르면(지운 뒤 단일 프로젝트) 다른 프로젝트 부모는 밖이다.
+func TestPlanProjectRemovalParents(t *testing.T) {
+	ws := Roster{Root: "r", Members: map[string]string{"m": "m", "n": "n"}}
+	link := func(cp, ci, pp, pi string) ParentLink { return ParentLink{Child: *ref(cp, ci), Parent: *ref(pp, pi)} }
+	if r := PlanProjectRemovalParents("w", []ParentLink{link("m", "c", "n", "p"), link("m", "d", "m", "r")},
+		map[string]Roster{"m": ws}); r != nil {
+		t.Fatalf("범위 안 관계가 거절됐다: %v", r)
+	}
+	if r := PlanProjectRemovalParents("w", nil, nil); r != nil {
+		t.Fatalf("관계 없음이 거절됐다: %v", r)
+	}
+	links := []ParentLink{link("m", "same", "m", "r"), link("m", "c1", "n", "p"), link("m", "c2", "n", "p"), link("m", "c3", "n", "p"),
+		link("m", "c4", "n", "p"), link("m", "c5", "n", "p")}
+	r := PlanProjectRemovalParents("w", links, map[string]Roster{"m": {}})
+	if r == nil || r.Code != CodeProjectRemoveScope || r.Status() != http.StatusConflict {
+		t.Fatalf("범위 밖 관계: %v", r)
+	}
+	for _, want := range []string{"5 건", "m/c1 → n/p", "m/c3 → n/p", "외 2 건"} {
+		if !strings.Contains(r.Reason, want) {
+			t.Errorf("문구 %q 에 %q 가 없다", r.Reason, want)
+		}
+	}
+	if strings.Contains(r.Reason, "m/c4") || strings.Contains(r.Reason, "m/same") {
+		t.Errorf("문구 %q 가 앞 셋 밖 · 범위 안 관계를 싣는다", r.Reason)
 	}
 }

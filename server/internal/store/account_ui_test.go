@@ -513,7 +513,7 @@ func TestAdminWritesAfterDemotionWriteNothing(t *testing.T) {
 				_, err := s.RevokeMachine(ctx, "m-kim", a.Principal, func(now auth.Principal, _ string) error { return a.Permit(now) }, At(authT0))
 				return err
 			},
-			"프로젝트": func(a Actor) error { return s.RemoveProject(ctx, "nope", a, At(authT0)) },
+			"프로젝트": func(a Actor) error { _, err := s.RemoveProject(ctx, "nope", a, At(authT0)); return err },
 		}
 		// 강등이 먼저 커밋됐다.
 		if _, err := s.SetAccountRole(ctx, "boss", auth.RoleMember, webActor(t, s, "deputy", auth.NeedAdmin), At(authT0)); err != nil {

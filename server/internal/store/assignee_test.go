@@ -244,7 +244,7 @@ func TestRemoveProjectClearsDispatchedBy(t *testing.T) {
 		if _, err := s.db.ExecContext(ctx, `UPDATE item SET dispatched_by = '`+sess.ID+`' WHERE id = 'x'`); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.RemoveProject(ctx, "junk", Actor{}, At(time.Now())); err != nil {
+		if _, err := s.RemoveProject(ctx, "junk", Actor{}, At(time.Now())); err != nil {
 			t.Fatalf("삭제 실패: %v", err)
 		}
 		if got := scanStrings(t, s, `SELECT COALESCE(dispatched_by, '-') FROM item WHERE id = 'x'`); !slices.Equal(got, []string{"-"}) {

@@ -73,14 +73,14 @@ func TestProjectWorkspaceInboxDeploySQLRuns(t *testing.T) {
 		if err := s.UpsertProject(ctx, model.Project{ID: "gone", Path: "/repo/gone"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.RemoveProject(ctx, "gone", Actor{}, At(time.Now())); err != nil {
+		if _, err := s.RemoveProject(ctx, "gone", Actor{}, At(time.Now())); err != nil {
 			t.Fatalf("참조 없는 프로젝트를 못 지웠다: %v", err)
 		}
 		if _, err := s.GetProject(ctx, "gone"); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("지운 프로젝트가 아직 읽힌다: %v", err)
 		}
 		var refused *RemovalRefusedError
-		if err := s.RemoveProject(ctx, "p", Actor{}, At(time.Now())); !errors.As(err, &refused) || refused.Counts["item"] != 1 {
+		if _, err := s.RemoveProject(ctx, "p", Actor{}, At(time.Now())); !errors.As(err, &refused) || refused.Counts["item"] != 1 {
 			t.Fatalf("항목이 있는 프로젝트 지우기가 거절되지 않았다: %v", err)
 		}
 

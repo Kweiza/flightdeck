@@ -126,7 +126,10 @@ func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason 
 		out.Refusal = "확인이 없다 — 무엇이 함께 지워질지 위에 있다. 지우려면 --yes 를 붙여라"
 		return out, nil
 	}
-	if err := s.st.RemoveProject(ctx, id, store.Actor{Principal: principalOf(ctx), Permit: permit}, s.now); err != nil {
+	// ★ 성공 응답 · project.removed 의 셈은 지우기 Tx 가 낸 수다(그 Tx 안에서 다시 센 수 · 실제로 뗀 부모 칸 수). 위 counts 는 Tx 앞의
+	//   수라 그 사이 다른 쓰기가 끼면 이번 지우기가 한 일과 다르다.
+	removed, err := s.st.RemoveProject(ctx, id, store.Actor{Principal: principalOf(ctx), Permit: permit}, s.now)
+	if err != nil {
 		var raced *store.RemovalRefusedError
 		if errors.As(err, &raced) {
 			// ★ Counts 도 재-판정 시점의 새 값으로 바꾼다 — 호출 밖의 낡은 Counts 를
@@ -138,7 +141,7 @@ func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason 
 		return ProjectRemoval{}, err
 	}
 	s.st.LogEvent(ctx, "project.removed", id, "", store.ActorPayload(principalOf(ctx), claimed,
-		map[string]any{"reason": clip(reason, 400), "counts": counts}))
-	out.Removed = true
+		map[string]any{"reason": clip(reason, 400), "counts": removed}))
+	out.Counts, out.Removed = removed, true
 	return out, nil
 }

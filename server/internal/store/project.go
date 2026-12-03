@@ -405,12 +405,12 @@ func projectRefCountsBy(ctx context.Context, q dbtx, only string) (map[string]ma
 	if err := add("subproject_revision_foreign", subForeign+` GROUP BY s.project`, args); err != nil {
 		return nil, fmt.Errorf("교차 프로젝트 서브 프로젝트 개정 수 조회 실패(project=%q): %w", clip(only, 64), err)
 	}
-	// 이 프로젝트를 부모 프로젝트로 명시한 다른 프로젝트의 자식 행이다(증분 027). 지우기를 막지 않는다 - 이 프로젝트에 항목이 없을
-	// 때만 지우므로 그 행들은 이미 고아이고, 지우기가 같은 Tx 에서 그 부모 칸을 뗀다(clearOrphanParents - 같은 거름
-	// orphanParentRefsSQL). 묶는 키가 parent_project 라 부분 색인 item_by_parent 안에서 센다.
-	parentWhere, parentArgs := ` WHERE parent_id IS NOT NULL AND parent_project IS NOT NULL`, []any(nil)
+	// 이 프로젝트를 부모 프로젝트로 명시한 다른 프로젝트의 자식 행이다(증분 027 - 부모 id 가 NULL 인 반쪽 행 포함). 지우기를 막지
+	// 않는다 - 이 프로젝트에 항목이 없을 때만 지우므로 그 행들은 이미 고아이고, 지우기가 같은 Tx 에서 그 두 칸을 뗀다
+	// (clearOrphanParents - 같은 거름 orphanParentWhere).
+	parentWhere, parentArgs := ` WHERE parent_project IS NOT NULL`, []any(nil)
 	if only != "" {
-		parentWhere, parentArgs = ` WHERE parent_id IS NOT NULL AND parent_project = ?`, args
+		parentWhere, parentArgs = ` WHERE `+orphanParentWhere, args
 	}
 	if err := add(parentForeignKey, `SELECT parent_project, count(*) FROM item`+parentWhere+` GROUP BY parent_project`, parentArgs); err != nil {
 		return nil, fmt.Errorf("지울 프로젝트를 가리키는 부모 칸 수 조회 실패(project=%q): %w", clip(only, 64), err)
@@ -599,8 +599,15 @@ func (e *RemovalBlockedError) Unwrap() error { return e.Err }
 //
 // by 는 지우는 주체다 - 쓰기 Tx 안에서 그 세션 · 역할을 다시 읽어 판정한다(RequireActor). 요청을 받은 뒤 강등 · 로그아웃이 먼저
 // 커밋됐으면 아무것도 안 지운다.
-func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Clock) error {
-	return s.Tx(ctx, func(t *Tx) error {
+//
+// ★ 지운 셈을 낸다: 이 Tx 안에서 다시 센 수이고 item_parent_foreign 은 실제로 뗀 수다. 성공 응답 · project.removed 기록은 이 값을
+// 쓴다 - 부르는 쪽이 Tx 앞에서 센 수는 그 사이 다른 쓰기(부모 떼기 등)가 끼면 이번 지우기가 한 일과 다르다.
+//
+// ★ 지울 프로젝트가 워크스페이스 루트(명부를 준다)면, 지운 뒤 같은 Tx 에서 그 멤버들의 살아 있는 프로젝트 간 부모 관계를 지운 뒤의
+// 명부로 다시 재고 하나라도 범위 밖이면 *judge.ParentRefusal(project_remove_parent_scope 409)로 아무것도 안 지운다(removalParentScope).
+func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Clock) (map[string]int, error) {
+	var removed map[string]int
+	err := s.Tx(ctx, func(t *Tx) error {
 		now, err := t.RequireActor(by, atStamp(clock()))
 		if err != nil {
 			return err
@@ -636,6 +643,11 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 		}
 		if cleared != counts[parentForeignKey] {
 			return fmt.Errorf("부모 칸 비우기 수 %d 가 셈 %d 와 다르다(project=%q)", cleared, counts[parentForeignKey], clip(id, 64))
+		}
+		// 명부는 지우기 전에 읽는다 - project 행을 지우면 FK CASCADE 로 그 명부 행이 사라진다(removalParentScope 가 지운 뒤 다시 잰다).
+		members, err := workspaceMembers(t.ctx, t.tx, id)
+		if err != nil {
+			return err
 		}
 		// item.dispatched_by(증분 022)도 같은 까닭 · 같은 뜻이다 - 띄운 세션이 다른 프로젝트로 옮겨 간 항목을 가리켜도 세션 삭제를 막지 않게.
 		if _, err := t.tx.ExecContext(t.ctx, `
@@ -690,8 +702,19 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 			// 가 좌표·처방을 붙일 수 있다.
 			return notFound(NFProject, "", id)
 		}
+		if err := t.removalParentScope(id, members); err != nil {
+			return err
+		}
+		removed = counts
+		if cleared > 0 {
+			removed[parentForeignKey] = cleared
+		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 // removalFKMessage 는 RemoveProject 의 **2차 방어**다. 삭제 도중 FK 위반이 나면 드라이버

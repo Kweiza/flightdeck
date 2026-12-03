@@ -177,11 +177,11 @@ type ParentResult struct {
 	Via           string         `json:"via"`
 }
 
-// ParentGateError 는 부모 쓰기의 **쓰는 쪽** 관문 거절이다(세션이 자식 프로젝트에 닿지 않는다). 아무것도 쓰기 전에 난다. 부모 관계
-// 판정의 업무 거절(*judge.ParentRefusal)이 아니다 - finish 의 후속처럼 묶음 안의 부수 쓰기도 이것을 그 후속 하나의 건너뛰기로 삼키지
-// 않는다(쓰는 쪽이 틀렸다는 뜻이라 묶음 전체의 문제다).
+// ParentGateError 는 부모 쓰기의 **쓰는 쪽** 관문 거절이다(세션이 자식 프로젝트에 닿지 않는다 · 부른 쪽이 전체 좌표를 안 넘겼다).
+// 아무것도 쓰기 전에 난다. 부모 관계 판정의 업무 거절(*judge.ParentRefusal)이 아니다 - finish 의 후속처럼 묶음 안의 부수 쓰기도 이것을
+// 그 후속 하나의 건너뛰기로 삼키지 않는다(쓰는 쪽이 틀렸다는 뜻이라 묶음 전체의 문제다).
 type ParentGateError struct {
-	Code     string // session_scope
+	Code     string // session_scope · parent_bad_ref
 	Reason   string
 	Guidance string
 }
@@ -189,13 +189,33 @@ type ParentGateError struct {
 // CodeSessionScope 는 세션이 쓰기 대상 항목의 프로젝트에 닿지 않는다는 ParentGateError 코드다(403).
 const CodeSessionScope = "session_scope"
 
+// CodeParentBadRef 는 부른 쪽이 자식 · 부모 좌표의 프로젝트나 항목 id 를 비워 넘겼다는 ParentGateError 코드다(400 - 배선 실수다. 상대
+// 좌표가 「부모 없음」 404 로 숨지 않게 판정 앞에서 막는다).
+const CodeParentBadRef = "parent_bad_ref"
+
 func (e *ParentGateError) Error() string { return e.Code + ": " + e.Reason }
 
-// Status 는 이 거절의 HTTP 상태다.
-func (e *ParentGateError) Status() int { return http.StatusForbidden }
+// Status 는 이 거절의 HTTP 상태다(parent_bad_ref 400, 그 밖 403).
+func (e *ParentGateError) Status() int {
+	if e.Code == CodeParentBadRef {
+		return http.StatusBadRequest
+	}
+	return http.StatusForbidden
+}
+
+// badParentRef 는 부모 쓰기 좌표 하나가 전체 좌표가 아니면(프로젝트나 항목 id 가 빔) parent_bad_ref 거절을 낸다.
+func badParentRef(what string, r *model.ItemRef) error {
+	if r == nil || r.Project != "" && r.Item != "" {
+		return nil
+	}
+	return &ParentGateError{Code: CodeParentBadRef,
+		Reason:   fmt.Sprintf("%s 좌표가 전체 좌표가 아니다(project=%q item=%q)", what, clip(r.Project, 64), clip(r.Item, 64)),
+		Guidance: "부모 쓰기는 자식 · 부모 모두 {project, item} 을 채운 전체 좌표로 부른다 - 상대 좌표는 입구에서 풀어라."}
+}
 
 // SetParent 는 자식 항목의 부모를 쓰는 유일한 판정 길이다. 같은 쓰기 트랜잭션 안에서 차례로:
 //
+//  0. 자식 · 부모 좌표가 전체 좌표가 아니면(프로젝트나 항목 id 가 빔) parent_bad_ref(ParentGateError 400 - 원장을 읽기 전이다).
 //  1. 쓰는 쪽 관문(parentWriteGate - 이동과 같은 함수): 주체를 다시 잰다(RequireActor - 철회 · 꺼짐 · DB 오류는 그대로 올린다, 업무
 //     거절로 바꾸지 않는다). 세션이 있으면 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(SessionPermit) · 자식 프로젝트가 그 세션
 //     쪽 워크스페이스 안인가(ParentGateError). 「자식과 부모가 같은 명부」(판정 3 · 5)와 「이 세션이 그 자식에 쓸 수 있음」은 다른 판정이다.
@@ -204,6 +224,14 @@ func (e *ParentGateError) Status() int { return http.StatusForbidden }
 func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	if w.Via == "" {
 		return ParentResult{}, errors.New("부모 쓰기의 via 가 비었다")
+	}
+	for _, r := range []struct {
+		what string
+		ref  *model.ItemRef
+	}{{"자식", &w.Child}, {"부모", w.Parent}} {
+		if err := badParentRef(r.what, r.ref); err != nil {
+			return ParentResult{}, err
+		}
 	}
 	now, err := t.parentWriteGate(w.Actor, w.At, w.SessionID, w.SessionPermit, []model.ItemRef{w.Child})
 	if err != nil {
@@ -408,32 +436,73 @@ func (t *Tx) rewriteMovedParents(itemID, to string, plan judge.MovePlan, session
 }
 
 // clearOrphanParents 는 지울 프로젝트 project 를 부모 프로젝트로 명시한 행(다른 프로젝트의 자식 - 그 프로젝트에 항목이 없을 때만
-// 지우므로 모두 이미 고아다)의 부모를 뗀다. 행마다 item.parent(via project_remove)를 하나씩 남기고 뗀 수를 낸다.
+// 지우므로 모두 이미 고아다)의 부모 칸을 뗀다. 부모 id 가 NULL 인 반쪽 행도 든다 - 두 칸을 짝 인코더로 함께 비워야 지운 프로젝트 이름이
+// 칸에 남지 않는다(남으면 27→26 내림도 계속 선다). 행마다 item.parent(via project_remove, before 는 저장 칸을 짝 디코더로 읽은 좌표 -
+// 반쪽 행은 nil)를 하나씩 남기고 **실제로 뗀 수**를 낸다.
 func (t *Tx) clearOrphanParents(project string, now auth.Principal) (int, error) {
 	var kids []model.ItemRef
-	var ids []string
+	var befores []*model.ItemRef
 	err := eachRow(t.ctx, t.tx, orphanParentRefsSQL+` ORDER BY project, id`, []any{project}, "지울 프로젝트를 가리키는 부모 칸",
 		func(r *rowSet) error {
 			var c model.ItemRef
-			var pid string
-			if err := r.Scan(&c.Project, &c.Item, &pid); err != nil {
+			var pp, pid sql.NullString
+			if err := r.Scan(&c.Project, &c.Item, &pp, &pid); err != nil {
 				return err
 			}
-			kids, ids = append(kids, c), append(ids, pid)
+			kids, befores = append(kids, c), append(befores, decodeParent(c.Project, pp, pid))
 			return nil
 		})
 	if err != nil {
 		return 0, err
 	}
 	for i, c := range kids {
-		before := &model.ItemRef{Project: project, Item: ids[i]}
-		if err := t.writeParent(c, before, nil, "", ActorPayload(now, "", map[string]any{"via": "project_remove"})); err != nil {
+		if err := t.writeParent(c, befores[i], nil, "", ActorPayload(now, "", map[string]any{"via": "project_remove"})); err != nil {
 			return i, err
 		}
 	}
 	return len(kids), nil
 }
 
-// orphanParentRefsSQL 은 프로젝트를 부모 프로젝트로 명시한 행이다(인자: 프로젝트). 부분 색인 item_by_parent 의 조건을 실어 그 색인
-// 안에서 찾는다(항목 이력 전체를 훑지 않는다). 셈(projectRefCountsBy 의 item_parent_foreign)과 비우기가 이 거름 하나를 쓴다.
-const orphanParentRefsSQL = `SELECT project, id, parent_id FROM item WHERE parent_id IS NOT NULL AND parent_project = ?`
+// orphanParentWhere 는 프로젝트(인자 하나)를 부모 프로젝트로 명시한 행의 거름이다 - 부모 id 가 NULL 인 반쪽 행도 든다. 셈
+// (projectRefCountsBy 의 item_parent_foreign)과 비우기(orphanParentRefsSQL)가 이 거름 하나를 쓴다.
+//
+// ★ 반쪽 행은 부분 색인 item_by_parent(parent_id IS NOT NULL) 밖이라 이 거름은 색인 범위로 좁혀지지 않는다 - 프로젝트 지우기(드문 관리
+// 동작)만 이 거름을 쓴다.
+const orphanParentWhere = `parent_project = ?`
+
+// orphanParentRefsSQL 은 지울 프로젝트를 부모 프로젝트로 명시한 행과 그 두 칸이다(인자: 프로젝트).
+const orphanParentRefsSQL = `SELECT project, id, parent_project, parent_id FROM item WHERE ` + orphanParentWhere
+
+// removalParentScope 는 프로젝트 project 를 지운 **뒤**(같은 Tx - 명부 행은 project 의 FK CASCADE 로 이미 사라졌다) 그 프로젝트가
+// 명부를 주던 멤버(members - 지우기 전에 읽은 project 의 명부)의 살아 있는 프로젝트 간 부모 관계를 지운 뒤의 명부로 다시 잰다
+// (judge.PlanProjectRemovalParents - 하나라도 범위 밖이면 *judge.ParentRefusal, 부른 쪽이 Tx 를 되감는다). 같은 프로젝트 부모
+// (부모 프로젝트 NULL)는 늘 범위 안이고, 지운 프로젝트를 가리키던 행은 이미 비웠다 - 그 밖의 프로젝트는 명부가 바뀌지 않는다(멤버로
+// 담긴 루트의 명부에서 project 한 줄이 빠질 뿐이고 그 줄을 가리키던 부모는 위에서 비웠다).
+func (t *Tx) removalParentScope(project string, members []model.WorkspaceMember) error {
+	var links []judge.ParentLink
+	rosters := map[string]judge.Roster{}
+	for _, m := range members {
+		err := eachRow(t.ctx, t.tx, `
+			SELECT i.id, i.parent_project, i.parent_id FROM item i
+			JOIN item p ON p.project = i.parent_project AND p.id = i.parent_id
+			WHERE i.project = ? AND i.parent_id IS NOT NULL AND i.parent_project IS NOT NULL
+			ORDER BY i.id`, []any{m.Project}, "멤버의 프로젝트 간 부모 관계", func(r *rowSet) error {
+			l := judge.ParentLink{Child: model.ItemRef{Project: m.Project}}
+			if err := r.Scan(&l.Child.Item, &l.Parent.Project, &l.Parent.Item); err != nil {
+				return err
+			}
+			links = append(links, l)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if rosters[m.Project], err = t.rosterIn(m.Project); err != nil {
+			return err
+		}
+	}
+	if r := judge.PlanProjectRemovalParents(project, links, rosters); r != nil {
+		return r
+	}
+	return nil
+}

@@ -3,6 +3,7 @@ package judge
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/kweiza/flightdeck/internal/model"
 )
@@ -27,20 +28,23 @@ const (
 	CodeMoveParentScope  = "move_parent_outside"      // 409 옮기면 이 카드의 부모가 대상 프로젝트 쪽 워크스페이스 밖이 된다
 	CodeMoveChildScope   = "move_child_outside"       // 409 옮기면 자식이 가리킬 새 좌표가 그 자식 쪽 워크스페이스 밖이 된다
 	CodeMoveDepth        = "move_depth"               // 409 옮기면 깊이 2 · 자기 참조가 된다(대상 쪽 낡은 참조가 이 카드에 붙는다)
+	// 409 프로젝트를 지우면(명부를 주던 워크스페이스 루트) 남은 부모 관계가 자식 쪽 워크스페이스 밖이 된다
+	CodeProjectRemoveScope = "project_remove_parent_scope"
 )
 
 var parentStatus = map[string]int{
-	CodeItemMissing:      http.StatusNotFound,
-	CodeParentMissing:    http.StatusNotFound,
-	CodeParentOutside:    http.StatusBadRequest,
-	CodeParentNotRoot:    http.StatusConflict,
-	CodeParentSelf:       http.StatusConflict,
-	CodeChildHasChildren: http.StatusConflict,
-	CodeChildAfterParent: http.StatusConflict,
-	CodeItemHasChildren:  http.StatusConflict,
-	CodeMoveParentScope:  http.StatusConflict,
-	CodeMoveChildScope:   http.StatusConflict,
-	CodeMoveDepth:        http.StatusConflict,
+	CodeItemMissing:        http.StatusNotFound,
+	CodeParentMissing:      http.StatusNotFound,
+	CodeParentOutside:      http.StatusBadRequest,
+	CodeParentNotRoot:      http.StatusConflict,
+	CodeParentSelf:         http.StatusConflict,
+	CodeChildHasChildren:   http.StatusConflict,
+	CodeChildAfterParent:   http.StatusConflict,
+	CodeItemHasChildren:    http.StatusConflict,
+	CodeMoveParentScope:    http.StatusConflict,
+	CodeMoveChildScope:     http.StatusConflict,
+	CodeMoveDepth:          http.StatusConflict,
+	CodeProjectRemoveScope: http.StatusConflict,
 }
 
 // ParentCodes 는 거절 코드 전부다(정렬 없음 - 시험이 표와 맞댄다).
@@ -326,6 +330,44 @@ func moveAfterRefusal(f MoveFacts, child, parent model.ItemRef) *ParentRefusal {
 		"항목 %s/%s 를 %s 로 옮기면 %s/%s 의 선행이 그 부모 %s/%s 를 가리킨다 - 자식이 부모를 기다리면 둘 다 영영 못 끝난다",
 		clipWS(f.Item.Project, 64), clipWS(f.Item.Item, 64), clipWS(f.To, 64), clipWS(child.Project, 64), clipWS(child.Item, 64),
 		clipWS(parent.Project, 64), clipWS(parent.Item, 64))
+}
+
+// ParentLink 는 원장의 부모 관계 하나다(자식 · 부모의 전체 좌표).
+type ParentLink struct {
+	Child  model.ItemRef
+	Parent model.ItemRef
+}
+
+// removeScopeShown 은 project_remove_parent_scope 거절이 문구에 싣는 관계 수의 상한이다(나머지는 수로만).
+const removeScopeShown = 3
+
+// PlanProjectRemovalParents 는 프로젝트 project 를 지운 **뒤**의 명부(rosters - 자식 프로젝트 → 지운 뒤 다시 읽은 그 쪽 워크스페이스
+// 명부)로 살아 있는 부모 관계 links 를 다시 잰다. 하나라도 자식 쪽 워크스페이스 밖이 되면 project_remove_parent_scope 로 거절한다 -
+// 지울 프로젝트가 명부를 주던 루트면(항목이 없어도) 그 멤버 사이의 정상 관계가 범위 밖으로 남는다. 범위 술어는 InWorkspace 하나다
+// (부모 쓰기 · 이동과 같다). 문구에는 앞 removeScopeShown 개를 싣는다(links 의 순서 그대로).
+func PlanProjectRemovalParents(project string, links []ParentLink, rosters map[string]Roster) *ParentRefusal {
+	var out []string
+	for _, l := range links {
+		if InWorkspace(l.Child.Project, l.Parent.Project, rosters[l.Child.Project]) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s/%s → %s/%s", clipWS(l.Child.Project, 64), clipWS(l.Child.Item, 64),
+			clipWS(l.Parent.Project, 64), clipWS(l.Parent.Item, 64)))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	shown := out
+	if len(shown) > removeScopeShown {
+		shown = shown[:removeScopeShown]
+	}
+	more := ""
+	if n := len(out) - len(shown); n > 0 {
+		more = fmt.Sprintf(" 외 %d 건", n)
+	}
+	return refuseParent(CodeProjectRemoveScope, "그 관계를 먼저 떼거나(fd parent <자식> --none) 명부를 옮긴 뒤 지워라 - 프로젝트 지우기는 관계를 조용히 떼지 않는다.",
+		"프로젝트 %s 를 지우면 부모 관계 %d 건이 자식 쪽 워크스페이스 밖이 된다(%s%s) - 그 프로젝트가 명부를 주던 루트다",
+		clipWS(project, 64), len(out), strings.Join(shown, ", "), more)
 }
 
 // RosterOf 는 저장 표현(루트 · 멤버 명부, store 의 WorkspaceRoster)을 판정 표현으로 옮긴다. 판정 재료를 짓는 자리(service · store 의

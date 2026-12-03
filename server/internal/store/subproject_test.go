@@ -336,7 +336,7 @@ func TestRemoveProjectRefusesWithSubprojectRevisions(t *testing.T) {
 				t.Fatalf("%s: 판정 ok=%v 사유 %q", c.project, ok, why)
 			}
 			var refused *RemovalRefusedError
-			if err := s.RemoveProject(ctx, c.project, Actor{}, At(time.Now())); !errors.As(err, &refused) {
+			if _, err := s.RemoveProject(ctx, c.project, Actor{}, At(time.Now())); !errors.As(err, &refused) {
 				t.Fatalf("%s 를 지웠거나 다른 오류다: %v", c.project, err)
 			}
 		}

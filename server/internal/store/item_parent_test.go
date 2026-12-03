@@ -173,6 +173,12 @@ func isParentCode(err error, code string) bool {
 	return errors.As(err, &r) && r.Code == code
 }
 
+// isParentRefusal 은 err 사슬에 *judge.ParentRefusal 이 하나라도 있나다(코드 무관 - 「업무 거절이 아니다」를 단정하는 자리가 쓴다).
+func isParentRefusal(err error) bool {
+	var r *judge.ParentRefusal
+	return errors.As(err, &r)
+}
+
 // 순환 시도: A→B 뒤 B→A 는 parent_self(B 의 요청 부모 A 가 B 로 펴진다). 펴기는 flattened_from 을 결과 · 이벤트에 싣고, 형제 선행은 받는다.
 func TestSetParentCycleAndFlatten(t *testing.T) {
 	s := parentLedger(t)
@@ -232,7 +238,7 @@ func TestSetParentWriterGate(t *testing.T) {
 
 	gone := w
 	gone.Actor = Actor{Principal: auth.Principal{Kind: auth.KindDevice, AccountID: "ghost", MachineID: "m1"}}
-	if _, err := setParent(s, gone); !errors.Is(err, auth.ErrActorGone) || isParentCode(err, "") {
+	if _, err := setParent(s, gone); !errors.Is(err, auth.ErrActorGone) || isParentRefusal(err) {
 		t.Errorf("철회된 주체: %v", err)
 	}
 	missing := w
@@ -617,34 +623,138 @@ func TestRemoveProjectClearsOnlyOrphanParentRefs(t *testing.T) {
 	mustItem(t, s, "c", "keep")
 	mustParent(t, s, iref("a", "k1"), iref("q", "root"))
 	var refused *RemovalRefusedError
-	if err := s.RemoveProject(ctx, "q", Actor{}, At(time.Now())); !errors.As(err, &refused) {
+	if _, err := s.RemoveProject(ctx, "q", Actor{}, At(time.Now())); !errors.As(err, &refused) {
 		t.Fatalf("항목 있는 프로젝트 지우기: %v", err)
 	}
 	if !slices.Contains(parentCells(t, s), "a/k1 q root") {
 		t.Fatal("거절된 지우기가 관계를 바꿨다")
 	}
-	// 고아 둘을 만든다: q 의 항목을 지울 수 있게 손으로(자식 있는 지우기 거절을 지나지 않는 배포 전 꼴).
+	// 고아 셋을 만든다: q 의 항목을 지울 수 있게 손으로(자식 있는 지우기 거절을 지나지 않는 배포 전 꼴). c/half 는 부모 id 가 NULL 인
+	// 반쪽 행이다 - 셈 · 비우기에 함께 든다(두 칸을 짝 인코더로 함께 비운다).
+	mustItem(t, s, "c", "half")
 	pgExec(t, s, `UPDATE item SET parent_project = 'q', parent_id = 'gone' WHERE project = 'b' AND id = 'k2'`)
+	pgExec(t, s, `UPDATE item SET parent_project = 'q' WHERE project = 'c' AND id = 'half'`)
 	pgExec(t, s, `DELETE FROM item WHERE project = 'q'`)
 	counts, err := s.ProjectRefCounts(ctx, "q")
-	if err != nil || counts[parentForeignKey] != 2 {
+	if err != nil || counts[parentForeignKey] != 3 {
 		t.Fatalf("셈 %v %v", counts, err)
 	}
-	if p := PlanProjectRemoval(counts); p.Cleared[parentForeignKey] != 2 || len(p.Kept) != 0 && p.Kept[parentForeignKey] != 0 {
+	if all, err := s.ProjectRefCountsAll(ctx); err != nil || all["q"][parentForeignKey] != 3 {
+		t.Fatalf("전체 셈 %v %v", all["q"], err)
+	}
+	if p := PlanProjectRemoval(counts); p.Cleared[parentForeignKey] != 3 || len(p.Kept) != 0 && p.Kept[parentForeignKey] != 0 {
 		t.Fatalf("나눔 %+v", p)
 	}
 	events := parentEvents(t, s)
-	if err := s.RemoveProject(ctx, "q", Actor{}, At(time.Now())); err != nil {
+	removed, err := s.RemoveProject(ctx, "q", Actor{}, At(time.Now()))
+	if err != nil {
 		t.Fatal(err)
 	}
-	got := parentCells(t, s)
-	if !slices.Contains(got, "a/k1 <null> <null>") || !slices.Contains(got, "b/k2 <null> <null>") {
-		t.Fatalf("비운 뒤 칸 %q", got)
+	if removed[parentForeignKey] != 3 {
+		t.Fatalf("지우기가 낸 셈 %v", removed)
 	}
-	if n := pgCount(t, s, `SELECT count(*) FROM event WHERE kind = 'item.parent' AND payload LIKE '%"via":"project_remove"%'`); n != 2 || parentEvents(t, s)-events != 2 {
+	got := parentCells(t, s)
+	for _, want := range []string{"a/k1 <null> <null>", "b/k2 <null> <null>", "c/half <null> <null>", "c/keep <null> <null>"} {
+		if !slices.Contains(got, want) {
+			t.Fatalf("비운 뒤 칸 %q 에 %s 가 없다", got, want)
+		}
+	}
+	if n := pgCount(t, s, `SELECT count(*) FROM event WHERE kind = 'item.parent' AND payload LIKE '%"via":"project_remove"%'`); n != 3 || parentEvents(t, s)-events != 3 {
 		t.Fatalf("비우기 이벤트 %d", n)
 	}
+	if n := pgCount(t, s, `SELECT count(*) FROM event WHERE kind = 'item.parent' AND project = 'c'
+		AND payload LIKE '%"item":"half"%' AND payload LIKE '%"before":null%'`); n != 1 {
+		t.Fatalf("반쪽 행의 비우기 기록 %d", n)
+	}
 	noFaults(t, s)
+}
+
+// 워크스페이스 루트(명부를 준다) 지우기: 항목 없는 루트 w 의 멤버 사이 관계 m/C → n/P 는 w 를 지우면 범위 밖이 되므로 지우기를
+// project_remove_parent_scope(409)로 거절하고 관계 · 명부 · 프로젝트를 그대로 둔다. 같은 프로젝트 관계와 원장에 없는 부모를 가리키는
+// 낡은 참조는 막지 않는다(살아 있는 프로젝트 간 관계만). 관계를 떼면 지운다.
+func TestRemoveProjectRefusesRootWhoseRosterHoldsParents(t *testing.T) {
+	s := parentLedger(t)
+	ctx := context.Background()
+	for _, p := range []string{"w", "m", "n"} {
+		seed(t, s, p)
+	}
+	if err := s.ReplaceWorkspaceMembers(ctx, "w",
+		[]model.WorkspaceMember{{Project: "m", Path: "m"}, {Project: "n", Path: "n"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range [][2]string{{"m", "C"}, {"n", "P"}, {"m", "D"}, {"m", "R"}, {"m", "S"}} {
+		mustItem(t, s, at[0], at[1])
+	}
+	mustParent(t, s, iref("m", "C"), iref("n", "P"))
+	mustParent(t, s, iref("m", "D"), iref("m", "R"))
+	pgExec(t, s, `UPDATE item SET parent_project = 'n', parent_id = 'gone' WHERE project = 'm' AND id = 'S'`)
+	cells, events := parentCells(t, s), parentEvents(t, s)
+	_, err := s.RemoveProject(ctx, "w", Actor{}, At(time.Now()))
+	var r *judge.ParentRefusal
+	if !errors.As(err, &r) || r.Code != judge.CodeProjectRemoveScope || r.Status() != 409 || !strings.Contains(r.Reason, "m/C → n/P") ||
+		strings.Contains(r.Reason, "m/D") || strings.Contains(r.Reason, "m/S") {
+		t.Fatalf("명부를 주는 루트 지우기: %v", err)
+	}
+	if _, err := s.GetProject(ctx, "w"); err != nil {
+		t.Fatalf("거절된 지우기가 프로젝트를 지웠다: %v", err)
+	}
+	if root, members, err := s.WorkspaceRoster(ctx, "m"); err != nil || root != "w" || len(members) != 2 {
+		t.Fatalf("거절된 지우기가 명부를 바꿨다: %q %v %v", root, members, err)
+	}
+	if got := parentCells(t, s); !slices.Equal(got, cells) || parentEvents(t, s) != events {
+		t.Fatalf("거절된 지우기가 관계를 바꿨다: %q → %q", cells, got)
+	}
+	mustParent(t, s, iref("m", "C"), nil)
+	if _, err := s.RemoveProject(ctx, "w", Actor{}, At(time.Now())); err != nil {
+		t.Fatalf("관계를 뗀 뒤 지우기: %v", err)
+	}
+	if got := parentCells(t, s); !slices.Contains(got, "m/D <null> R") {
+		t.Fatalf("같은 프로젝트 관계가 바뀌었다: %q", got)
+	}
+}
+
+// 부모 칸 쓰기와 item.parent 는 한 Tx 다: 이벤트 INSERT 가 실패하면(시험 원장에 그 종류만 막는 CHECK) 부모 칸도 되감기고 오류가
+// 그대로 올라온다(업무 거절로 바뀌지 않는다).
+func TestSetParentRollsBackCellsWhenEventFails(t *testing.T) {
+	s := parentLedger(t)
+	mustItem(t, s, "a", "kid")
+	mustItem(t, s, "a", "root")
+	pgExec(t, s, `ALTER TABLE event ADD CONSTRAINT test_no_item_parent CHECK (kind <> 'item.parent')`)
+	cells := parentCells(t, s)
+	_, err := setParent(s, ParentWrite{Child: *iref("a", "kid"), Parent: iref("a", "root")})
+	if err == nil || isParentRefusal(err) || !strings.Contains(err.Error(), "부모 기록 넣기 실패") {
+		t.Fatalf("이벤트 실패: %v", err)
+	}
+	if got := parentCells(t, s); !slices.Equal(got, cells) {
+		t.Fatalf("이벤트 실패가 부모 칸을 남겼다: %q → %q", cells, got)
+	}
+	pgExec(t, s, `ALTER TABLE event DROP CONSTRAINT test_no_item_parent`)
+	mustParent(t, s, iref("a", "kid"), iref("a", "root"))
+	noFaults(t, s)
+}
+
+// 전체 좌표가 아닌 자식 · 부모(프로젝트나 id 가 빔)는 판정 앞에서 parent_bad_ref(400, 쓰는 쪽 거절 - 업무 거절 아님)다. 부모 없음
+// 404 로 숨지 않는다. 원장 변화 0.
+func TestSetParentRefusesPartialCoordinates(t *testing.T) {
+	s := parentLedger(t)
+	mustItem(t, s, "a", "kid")
+	mustItem(t, s, "a", "root")
+	cells := parentCells(t, s)
+	for name, w := range map[string]ParentWrite{
+		"부모 프로젝트 빔":  {Child: *iref("a", "kid"), Parent: iref("", "root")},
+		"부모 id 빔":    {Child: *iref("a", "kid"), Parent: iref("a", "")},
+		"자식 프로젝트 빔":  {Child: *iref("", "kid"), Parent: iref("a", "root")},
+		"자식 떼기 빈 id": {Child: *iref("a", "")},
+	} {
+		_, err := setParent(s, w)
+		var gate *ParentGateError
+		if !errors.As(err, &gate) || gate.Code != CodeParentBadRef || gate.Status() != 400 || isParentRefusal(err) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if got := parentCells(t, s); !slices.Equal(got, cells) || parentEvents(t, s) != 0 {
+		t.Fatalf("좌표 거절이 원장을 바꿨다: %q", got)
+	}
 }
 
 // 부모 칸을 쓰는 문장 · item.parent 리터럴은 store 소스에서 item_parent.go 하나뿐이다(짝 인코더를 우회하는 쓰기가 없다). 개수는 소스에서 센다.
