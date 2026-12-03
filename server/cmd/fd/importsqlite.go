@@ -18,12 +18,6 @@ import (
 //
 // 종료 코드: 0 옮겼다(대조가 맞았다) · 1 거절 · 어긋남 · 실패 · 2 사용법.
 
-// migrateSubcommands 는 `fd migrate` 아래 하위 동사다. 첫 인자가 이 이름이면 판올림 대신 그 동사를 돈다.
-var migrateSubcommands = map[string]func(a *App, ctx context.Context, args []string, out io.Writer) int{
-	"import-sqlite": (*App).runImportSQLite,
-	"verify":        (*App).runVerifySQLite,
-}
-
 // importFlags 는 두 동사가 같이 받는 플래그다. 대상의 기본값은 판올림과 같은 규칙(resolveDBPath)이다.
 type importFlags struct {
 	from, to string

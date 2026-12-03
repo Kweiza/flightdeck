@@ -229,6 +229,31 @@ fd parent kid --none --expect ui       # 지금 부모가 ui 일 때만 뗀다
 - 서버가 부모를 모르는 옛 판이면 보내기 전에 멈추고(`/healthz` 의 `item_parent`), 라우트를 모르는 서버(평문 404 · `no_route`)와
   없는 카드 · 없는 부모(404 `item_missing` · `parent_missing`)를 다른 줄로 말한다.
 
+부모 칸이 생기기 전(판 27 전) finish 의 followups 로 만든 카드는 부모가 비어 있다. `fd migrate backfill-parents` 가 원장 기록에서 그
+마무리 카드를 찾아 부모로 채운다. 후속 기록(`item.followup_created`)의 짝은 같은 세션의 바로 앞 마무리 기록(`item.finish`)이고, 그
+마무리의 후속 수(count)가 짝지은 기록 수와 맞고 커밋된 기록일 때만 쓴다. 쓰기는 `fd parent` 와 같은 판정(같은 워크스페이스 · 뿌리로
+펴기 · 자식이 있는 카드 · 자식의 선행)을 지나고, 이미 부모가 있는 카드는 그대로 둔다 - 다시 돌리면 쓰기 0 이다. `import-sqlite` 처럼
+원장을 직접 여는 명령이라 compose 배포는 `migrate` 서비스로 돌린다(`FD_DB` 가 원장이라 `--db` 를 뺀다 - 아래 「Postgres 로 띄우기」의
+`fdc`). 전역 쓰기 잠금 아래 한 트랜잭션이라 서버를 내리지 않아도 되고, 그동안 서버의 쓰기가 기다린다.
+
+```bash
+: '1. 미리 보기: 셈 · 사슬 깊이 · 비운 카드 전부(코드 · 사유)와 지문을 낸다. 아무것도 안 바꾼다.'
+fdc run --rm --no-deps migrate migrate backfill-parents --dry-run
+: '2. 적용: 1 이 낸 지문을 --expect 로 넘긴다. 그 사이 원장이 바뀌었으면 되감고 지금 목록과 새 지문을 낸다.'
+fdc run --rm --no-deps migrate migrate backfill-parents --expect <지문>
+: '되돌리기도 같은 왕복이다(--restore --dry-run 뒤 --restore --expect <지문>).'
+fdc run --rm --no-deps migrate migrate backfill-parents --restore --dry-run
+```
+
+- 셈은 「후속 기록이 가리킨 항목 N = 채움 + 그대로 + 비움」이다. 비움 코드는 짝 쪽의 `pair_missing`(앞 마무리 기록이 없다) ·
+  `pair_mismatch`(count · 결말이 안 맞거나 못 읽었다) · `parent_ambiguous`(커밋된 기록이 부모를 둘 이상 댄다) · `uncommitted`(롤백된
+  시도뿐이다) · `card_changed`(그 좌표의 카드가 기록 뒤에 새로 만들어졌다)와, 위 `fd parent` 와 같은 부모 판정의 거절 코드다.
+- 원장에는 `item.parent`(via `backfill`, 되돌리기는 `backfill_restore`)가 카드마다 하나 남는다. 원장을 직접 열어 쓰므로 세션이 없고
+  행위자는 `unknown` 이다.
+- 되돌리기는 그 카드의 마지막 부모 기록이 소급이고 지금 부모가 그 소급 부모일 때만 뗀다. 그 뒤 사람이 바꾼 카드는 `changed_since` 로
+  건너뛴다.
+- 판이 이 fd 와 다른 원장은 열지 않는다. 종료 코드는 0 = 미리 보기 · 적용, 1 = 거절(판 · 지문 · 원장) · 실패, 2 = 사용법이다.
+
 ### 스킬 4개
 
 | 스킬 | 언제 |

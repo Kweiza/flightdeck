@@ -170,39 +170,45 @@ func payloadTxOutcome(payload string) string {
 //   - 최상위가 객체가 아니거나 · 키가 없거나 · 첫 값이 문자열이 아니면(null · 수 · 불리언 · 배열 · 객체) 「없음」이다.
 //     json_extract 가 NULL 이나 글 아닌 값을 내던 자리라 어느 글 id 와도 안 맞았다.
 func payloadTopString(payload, key string) (string, bool, error) {
+	raw, ok, err := payloadTopRaw(payload, key)
+	if err != nil || !ok || len(raw) == 0 || raw[0] != '"' {
+		return "", false, err
+	}
+	var v string
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "", false, err
+	}
+	return v, true, nil
+}
+
+// payloadTopRaw 는 원장 payload 최상위 객체에서 key 의 **첫** 값 원문이다(payloadTopString 과 같은 계약 - 표준 JSON 만, 중복 키는 첫 값,
+// 키는 글자 그대로, 최상위가 객체가 아니거나 키가 없으면 「없음」). 값의 꼴(문자열 · 수 …)은 부른 쪽이 잰다.
+func payloadTopRaw(payload, key string) (json.RawMessage, bool, error) {
 	// 문서 전체가 맞는지 먼저 본다 - 찾는 키 뒤가 깨져 있어도 오류여야 json_extract 와 같다.
 	var whole json.RawMessage
 	if err := json.Unmarshal([]byte(payload), &whole); err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	dec := json.NewDecoder(strings.NewReader(payload))
 	// 최상위가 1e309 같은 수여도 표준 JSON 이고 「없음」이다. UseNumber 가 없으면 Token 이 float64 로 바꾸다 오류를 낸다.
 	dec.UseNumber()
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return "", false, err
+		return nil, false, err
 	}
 	for dec.More() {
 		k, err := dec.Token()
 		if err != nil {
-			return "", false, err
+			return nil, false, err
 		}
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			return "", false, err
+			return nil, false, err
 		}
-		if k != key {
-			continue
+		if k == key {
+			return raw, true, nil
 		}
-		if len(raw) == 0 || raw[0] != '"' {
-			return "", false, nil
-		}
-		var v string
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return "", false, err
-		}
-		return v, true, nil
 	}
-	return "", false, nil
+	return nil, false, nil
 }
 
 // ListEvents 는 종류로 걸러 최신순으로 낸다. kind 가 비면 전 종류다.

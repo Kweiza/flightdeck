@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +60,13 @@ func resolveDumpTimeout(env func(string) (string, bool)) (time.Duration, error) 
 	return d, nil
 }
 
+// migrateSubcommands 는 `fd migrate` 아래 하위 동사다. 첫 인자가 이 이름이면 판올림 대신 그 동사를 돈다.
+var migrateSubcommands = map[string]func(a *App, ctx context.Context, args []string, out io.Writer) int{
+	"import-sqlite":    (*App).runImportSQLite,
+	"verify":           (*App).runVerifySQLite,
+	"backfill-parents": (*App).runBackfillParents,
+}
+
 // `fd migrate` — 설계 §7 처방 ①·③(적용을 기동에서 분리 · 롤백 명령).
 //
 // ★ 이 명령이 생기기 전까지 §7 의 처방 셋 중 ②(기동 전 백업)만 구현돼 있었다. 적용이
@@ -68,7 +77,9 @@ func resolveDumpTimeout(env func(string) (string, bool)) (time.Duration, error) 
 // 이 파일이 더하는 것은 "누가 언제 부르는가" 와 그 결과를 사람에게 말하는 것뿐이다 —
 // 판정을 여기 복제하면 두 벌이 되고, 두 벌은 반드시 표류한다.
 //
-// 첫 인자가 하위 동사(migrateSubcommands - import-sqlite · verify)면 판올림 대신 그 동사를 돈다.
+// 첫 인자가 하위 동사(migrateSubcommands - import-sqlite · verify · backfill-parents)면 판올림 대신 그 동사를 돈다. 플래그 뒤에 남은 위치
+// 인자(모르는 동사 · 오타)는 판을 재기 전에 종료 2 로 거절한다 - 남은 인자를 안 보면 `fd migrate backfil-parents` 같은 오타가 판올림을
+// 돈다(이 동사를 모르는 옛 판이 그렇게 받는다).
 func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int {
 	if len(args) > 0 {
 		if sub, ok := migrateSubcommands[args[0]]; ok {
@@ -84,6 +95,11 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 	dryRun := fs.Bool("dry-run", false, "--require-empty 와 함께: 빈 원장인지만 같은 판정으로 재고 판을 바꾸지 않는다(잠금도 잡지 않는다) - "+
 		"이관이 켜기 전에 섰을 때 앞 실행이 커밋했는지 사본 없이 잰다")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(out, "모르는 migrate 하위 동사나 남은 인자: %q - 아무것도 하지 않는다(하위 동사: %s)\n", clip(fs.Arg(0), 40),
+			strings.Join(migrateSubcommandNames(), " · "))
 		return 2
 	}
 	if *dryRun && !*requireEmpty {
@@ -175,4 +191,9 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 	}
 	fmt.Fprintf(out, "fd migrate · %s\n\n  %s: 스키마 %d판\n", shown, verb, target)
 	return 0
+}
+
+// migrateSubcommandNames 는 하위 동사 이름을 정렬해 낸다(거절 문구).
+func migrateSubcommandNames() []string {
+	return slices.Sorted(maps.Keys(migrateSubcommands))
 }

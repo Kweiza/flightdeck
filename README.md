@@ -254,6 +254,35 @@ fd parent kid --none --expect ui       # detach only while the parent is still u
   not know the route (plain 404 or `no_route`) gets a different line from a missing card or parent (404 `item_missing` ·
   `parent_missing`).
 
+Cards created from finish followups before the parent columns existed (before version 27) have no parent.
+`fd migrate backfill-parents` finds the finishing card in the ledger records and fills it in as the parent. A followup record
+(`item.followup_created`) pairs with the nearest earlier finish record (`item.finish`) of the same session, and the parent is written
+only when that finish's followup count matches the records paired with it and the record committed. The write goes through the same
+judgement as `fd parent` (same workspace · flattening to the root · a card with children · the child's `after`), and a card that already
+has a parent is left alone - running it again writes nothing. Like `import-sqlite` it opens the ledger directly, so a compose deployment
+runs it through the `migrate` service (`FD_DB` is the ledger, so drop `--db` - `fdc` is the one from "Running on Postgres" below). It is
+one transaction under the global write lock, so the server can stay up; its writes wait meanwhile.
+
+```bash
+: '1. Preview: counts · chain depths · every emptied card (code · reason) and a fingerprint. Changes nothing.'
+fdc run --rm --no-deps migrate migrate backfill-parents --dry-run
+: '2. Apply: pass the fingerprint 1 printed to --expect. If the ledger moved meanwhile it rolls back and prints the current list and a new fingerprint.'
+fdc run --rm --no-deps migrate migrate backfill-parents --expect <fingerprint>
+: 'Undoing takes the same round trip (--restore --dry-run, then --restore --expect <fingerprint>).'
+fdc run --rm --no-deps migrate migrate backfill-parents --restore --dry-run
+```
+
+- The count reads "items named by followup records N = filled + kept + emptied". Emptied codes are, on the pairing side,
+  `pair_missing` (no earlier finish record) · `pair_mismatch` (count or outcome disagree, or a record could not be read) ·
+  `parent_ambiguous` (committed records name two or more parents) · `uncommitted` (only rolled-back attempts) · `card_changed` (the
+  card at that coordinate was created after the record), plus the refusal codes of the parent judgement, the same as `fd parent` above.
+- The ledger gets one `item.parent` per card (via `backfill`, undoing is `backfill_restore`). It writes the ledger directly, so there is
+  no session and the actor is `unknown`.
+- Undoing detaches a card only while its last parent record is the backfill and its current parent is still the backfilled one. A card a
+  person changed afterwards is skipped as `changed_since`.
+- A ledger at a different version than this fd is not opened. Exit codes: 0 = preview · applied, 1 = refused (version · fingerprint ·
+  ledger) or failed, 2 = usage.
+
 ### 4 skills
 
 | Skill | When |
