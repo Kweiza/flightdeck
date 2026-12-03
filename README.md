@@ -1666,7 +1666,9 @@ read git at all. No separate warning row or event is written (it is measured on 
   notifications) or ` · 이 세션: 프로젝트 조정(이 기계에 보드 없음)` (coordinates the project, no board on this machine). The role is which
   sub-project scope of its repository the folder the session was started in (`CLAUDE_PROJECT_DIR`) lies inside; the parenthesis says
   whether the board on this machine can notify the session (receives · no board on this machine · could not register). When the start
-  folder could not be measured, or against an old server, no role is shown. After `set` ·
+  folder could not be measured, or against an old server, no role is shown. For a single card the server answers which
+  coordinator sessions to notify first (the doorbell ladder: ① the card's own sessions ② the card's sub-project ③ the project
+  ④ the workspace root ⑤ the whole project) at `GET /api/v1/inbox?project&item` (ledger owner's devices only). After `set` ·
   `rm` · `ack` the CLI reads again from the server and prints "남은 낡음(쓰기 개정 N · 지금 개정 M): …" (remaining staleness,
   write revision N · current revision M) - if the two differ, someone else's write came in between. If that read fails, the
   write is still done ("쓰기는 끝났다(개정 N). 남은 낡음은 못 읽었다(…)") and the exit code is 0.

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -54,7 +55,9 @@ func (s *server) handleDropInbox(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleInbox 는 한 프로젝트 · 한 기계의 받는 곳을 읽는다. legacy 는 옛 등록 하나마다 「cc:띄운 폴더」 값 하나(되풀이,
-// 옮겨 가는 동안만).
+// 옮겨 가는 동안만). item 이 실렸으면 그 카드의 받는 세션 사다리다(handleInboxRoute).
+//
+// ★ item 이 **없으면** 이 함수의 옛 길 그대로다 - 응답 꼴(InboxListing)과 바이트가 item 을 모르던 판과 같다(옛 보드).
 func (s *server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 세션인지 적어라.")
 	if !ok {
@@ -64,6 +67,21 @@ func (s *server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	//   있어도 자기 신고로 버린다. 기기를 모르는 주체(공용 토큰 · 무인증)만 쿼리가 필요하고, 그 판정은 서비스 한 자리가 한다 -
 	//   여기서 먼저 400 을 내면 기기 토큰이 쿼리 없이는 자기 수신함을 못 읽는다.
 	machine := strings.TrimSpace(r.URL.Query().Get("machine"))
+	legacy := legacyAsks(r)
+	if r.URL.Query().Has("item") {
+		s.handleInboxRoute(w, r, project, machine, legacy)
+		return
+	}
+	out, err := s.svc.Inbox(r.Context(), project, machine, legacy)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+}
+
+// legacyAsks 는 쿼리의 옛 등록 물음이다.
+func legacyAsks(r *http.Request) []store.LegacyAsk {
 	var legacy []store.LegacyAsk
 	for _, v := range r.URL.Query()["legacy"] {
 		// cc 에는 ':' 가 없다(보드가 꼴을 검사한 cc). 폴더가 없는 값(0.46.0 보드의 cc 만 이은 꼴)은 버린다:
@@ -72,7 +90,19 @@ func (s *server) handleInbox(w http.ResponseWriter, r *http.Request) {
 			legacy = append(legacy, store.LegacyAsk{CC: cc, Dir: dir})
 		}
 	}
-	out, err := s.svc.Inbox(r.Context(), project, machine, legacy)
+	return legacy
+}
+
+// handleInboxRoute 는 카드 하나의 받는 세션 사다리를 읽는다(service.Doorbell). item 은 다듬지 않고 정확히 그 값으로 찾는다. 빈 값 ·
+// 공백뿐 · 두 번 이상은 400 이다(생략과 같게 보지 않는다 - 생략은 옛 길이다).
+func (s *server) handleInboxRoute(w http.ResponseWriter, r *http.Request, project, machine string, legacy []store.LegacyAsk) {
+	items := r.URL.Query()["item"]
+	if len(items) != 1 || strings.TrimSpace(items[0]) == "" {
+		s.writeError(w, r, badRequest("bad_item", "질의 인자 item 은 비지 않은 값 하나여야 한다",
+			"카드 하나의 id 를 item 에 한 번 적어라. 카드 없이 그 프로젝트의 받는 곳 전부를 읽으려면 item 을 빼라."))
+		return
+	}
+	out, err := s.svc.Doorbell(r.Context(), service.DoorbellQuery{Project: project, Item: items[0], Machine: machine, Legacy: legacy})
 	if err != nil {
 		s.fail(w, r, err)
 		return

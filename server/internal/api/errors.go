@@ -203,6 +203,17 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 카드별 받는 세션 조회를 이 주체가 못 한다(service.CanReadDoorbellRoute). 카드를 읽기 전의 거절이라 카드 좌표 · 존재를 안 싣는다.
+	var routeForbidden *service.RouteForbiddenError
+	if errors.As(err, &routeForbidden) {
+		return Classified{
+			Status:   http.StatusForbidden,
+			Code:     service.CodeRouteForbidden,
+			Message:  routeForbidden.Error(),
+			Guidance: "카드별 받는 세션(GET /api/v1/inbox?item=)은 원장 소유자 계정의 기기 토큰으로 읽는다. 이 거절을 item 없는 전체 읽기로 바꿔 보내지 마라.",
+		}
+	}
+
 	var refused *service.RefusedError
 	if errors.As(err, &refused) {
 		return Classified{

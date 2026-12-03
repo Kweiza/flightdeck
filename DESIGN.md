@@ -367,6 +367,17 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   attended NULL - 옛 플러그인)은 인증이 아니라 이름 붙은 호환 예외(`legacy_first_put` · `legacy_row`)로만 서고, 알려진 비-Claude ·
   attended=false 는 예외로 살리지 않는다. 문은 인가(`CanActOnSession`)를 대신하지 않는다 - 인가가 먼저다(남의 기기는 그 세션이 무엇이든
   403). 꼴 거절은 지금처럼 400 `refused`. 지우기(`DELETE`)는 문을 안 탄다(해제 길).
+  **받는 세션 사다리**(2026-12-03, `service.Doorbell` · 순수 `judge.DoorbellLadder`): `GET /inbox?project&item` 은 카드 하나에 대해 ① 카드
+  (띄운 · 만든 · 지금 선점 세션과 같은 기계 · cc - 세션 행의 상태 · 프로젝트 무관) ② 카드 서브 프로젝트(카드 갈래가 `AttachOf` 로
+  서브 프로젝트 S - 사라지거나 가려진 고정은 현재 paths 로 다시 분류한 결과 - 이고 `LaunchBranch(launch_rel)` 이 S) ③ 프로젝트(확인된
+  프로젝트 몫) ④ 워크스페이스 루트(카드 프로젝트가 멤버면 루트의 ③ 몫) ⑤ 프로젝트 전체 순으로 후보가 선 칸만 낸다. 후보는 그 기계의
+  닫히지 않은 받는 곳 중 조정 세션(`CoordinatorWhy`, 기존 등록 행)이고, 한 세션은 처음 든 칸에만 선다(칸 안은 세션 id 순).
+  `launch_rel` NULL 은 위치 증거가 아니라 ① · ⑤ 에만 선다. 재료는 읽기 스냅숏 하나(소유자 → 카드 → 열쇠 → 후보 → 옛 등록 → 갈래
+  재료)이고, 갈래 재료(정의 · 명부)를 못 읽으면 ① · ⑤ 만에 `degraded: branches_unread` · `attach: unread` 다(맨 뒤 읽기라 PG 의
+  실패한 트랜잭션 뒤 질의가 없어 저장점이 필요 없다). 인가 · 필수 읽기 실패 · 요청 기한 만료는 ⑤ 로 접지 않고 오류다. 받을 주체는
+  셋(프로젝트 열람 · 알림 받을 계정 · 소켓을 돌려받을 기계)이라, 알림 원장 전에는 카드별 조회를 **원장 소유자 계정의 기기**만 한다
+  (`CanReadDoorbellRoute` - 전환 단계 공용 토큰 · 허용된 무인증은 쿼리 machine 의 지금 규칙, 화면 세션 · 부트스트랩은 거절). 거절은
+  카드를 읽기 전이라 카드 유무와 무관하게 같은 403 `route_forbidden` 이다. item 이 없으면 옛 핸들러 · 응답 바이트 그대로다.
 - `signal` — 생존 "사실"이지 판정이 아니다. `kind ∈ {prompt, tool, mcp, commit, push}`.
   **PK 가 `(session_id, kind)` 라 종류별 한 행이고 갱신된다 — 횟수·간격·이력이라는 값이 없다.**
   그것들의 재료는 `event` 표뿐이다(§10). 이 문장이 여기 있는 이유는 §4 아래에 있다.
@@ -1319,6 +1330,7 @@ POST   /sessions/{id}/rekey         (훅 전용 — /clear·compact 로 갈린 �
 PUT    /sessions/{id}/inbox         (훅 전용: 사람이 연 세션의 받는 곳(소켓 · 권한 모드 · 그 프로세스의 launch_rel · attended), 보드 초인종의 배달 주소. 토큰은 칸이 없다. 조정 세션이 아니면 409 not_coordinator)
 DELETE /sessions/{id}/inbox         (보드 전용: 연결이 안 되는 소켓의 받는 곳을 지운다, 소켓이 같을 때만)
 GET    /inbox?project&machine&legacy  (보드 전용: 그 프로젝트 · 그 기계의 받는 곳. legacy 는 옮겨 가는 동안 옛 등록 파일의 「cc:띄운 폴더」를 묻는다)
+GET    /inbox?project&item&machine&legacy  (보드 전용: 카드 하나의 받는 세션 사다리 route{project,item,attach,rungs[{rung,name,subproject?,sessions}],degraded?} 와 첫 칸 inbox. item 없으면 위 응답 바이트 그대로, item 빈 값 · 두 번은 400 bad_item, 카드 없음 404 not_found, 소유자 기기가 아니면 카드 조회 전 403 route_forbidden)
 GET    /items/next                  POST   /items
 GET    /items/{id}?project&session_id  (항목 하나를 **읽는다** — 지금 본문 + 개정 이력 + 걸린 판단. 닫힌 항목도 준다, 자르지 않는다. session_id 는 선택 — 워크스페이스 관문에만 쓴다)
 GET    /items?project&state&limit  (닫힌 항목을 최근에 닫힌 순으로 **읽는다** — state 는 closed·done·dropped, 열린 항목은 dashboard.json 의 open_items 가 정본이라 안 받는다)

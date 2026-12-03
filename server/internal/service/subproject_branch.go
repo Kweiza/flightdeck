@@ -41,6 +41,34 @@ func (s *Service) launchPlace(ctx context.Context, project string, rel *string) 
 	return &LaunchPlace{Subproject: name}
 }
 
+// doorbellBranches 는 받는 세션 사다리(doorbell.go)의 갈래 이음매다 - 갈래 재료(P · P 가 멤버면 루트)를 스냅숏의 맨 끝에서 읽어 in 에 채운다. 못 읽었으면 known 이 거짓이고 오류는
+// 없다(로그만) - 단 요청 기한이 끝났으면 그것은 스냅숏 전체의 오류다.
+func (s *Service) doorbellBranches(ctx context.Context, r store.Reader, card store.DoorbellCard, in *judge.LadderInput) (bool, error) {
+	unread := func(err error) (bool, error) {
+		if cerr := ctx.Err(); cerr != nil {
+			return false, cerr
+		}
+		s.log.WarnContext(ctx, "받는 세션 사다리의 갈래 재료를 못 읽었다 — ① · ⑤ 만 낸다", "project", clip(in.Project, 64), "error", err.Error())
+		return false, nil
+	}
+	src, err := store.BranchSourceIn(ctx, r, in.Project)
+	if err != nil {
+		return unread(err)
+	}
+	s.doorbellStep("branches")
+	in.ScopeP = branchScope(in.Project, src)
+	in.Attach = judge.AttachOf(card.Paths, card.Pin, in.ScopeP)
+	if src.Root != "" && src.Root != in.Project {
+		rsrc, err := store.BranchSourceIn(ctx, r, src.Root)
+		if err != nil {
+			return unread(err)
+		}
+		in.Root, in.ScopeR = src.Root, branchScope(src.Root, rsrc)
+	}
+	in.BranchesKnown = true
+	return true, nil
+}
+
 // SubprojectBranchCount 는 갈래 하나의 열린 카드(open · claimed) 수다. Pinned 는 그 가운데 사람이 고정해 붙은 카드 수다.
 type SubprojectBranchCount struct {
 	Kind   string `json:"kind"`

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -175,6 +176,10 @@ type LegacyAsk struct {
 // 프로젝트의 초인종을 받는다: 한 조정 세션이 남의 프로젝트 알림을 받고, 그 프로젝트 세션은 못 받았다.
 // 소켓은 프로세스 하나의 것이고 그 프로세스가 뜬 폴더가 그 세션의 프로젝트다.
 func (s *Store) LiveSessionsOf(ctx context.Context, project, machineID string, asks []LegacyAsk) ([]string, error) {
+	return liveSessionsOf(ctx, s.db, project, machineID, asks)
+}
+
+func liveSessionsOf(ctx context.Context, q Reader, project, machineID string, asks []LegacyAsk) ([]string, error) {
 	out := []string{}
 	dirs := map[string][]string{}
 	for _, a := range asks {
@@ -190,7 +195,7 @@ func (s *Store) LiveSessionsOf(ctx context.Context, project, machineID string, a
 		args = append(args, c)
 	}
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(dirs)), ",")
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		SELECT DISTINCT cc_session_id, worktree FROM session
 		 WHERE project = ? AND machine_id = ? AND state <> ? AND cc_session_id IN (`+marks+`)`, args...)
 	if err != nil {
@@ -236,29 +241,129 @@ type CardSessions struct {
 	Claimer    string
 }
 
-// CardSessionsIn 은 읽는 면 q(ReadTx 스냅숏 · 쓰기 Tx)에서 카드 (project, item) 의 CardSessions 를 읽는다.
+// CardSessionsIn 은 읽는 면 q(ReadTx 스냅숏 · 쓰기 Tx)에서 카드 (project, item) 의 CardSessions 를 읽는다(DoorbellCardIn 의 세션 몫).
+func CardSessionsIn(ctx context.Context, q Reader, project, itemID string) (CardSessions, error) {
+	c, err := DoorbellCardIn(ctx, q, project, itemID)
+	return c.Sessions, err
+}
+
+// DoorbellCard 는 받는 세션 사다리가 카드 하나에서 읽는 재료다: 직접 묶인 세션(①)과 갈래 판정 재료(경로 · 고정, ②).
+type DoorbellCard struct {
+	Sessions CardSessions
+	Paths    []string
+	Pin      string
+}
+
+// DoorbellCardIn 은 읽는 면 q 에서 카드 (project, item) 의 DoorbellCard 를 읽는다. (project, item) 정확 일치다 - 다른 프로젝트의 같은
+// 이름 카드는 다른 카드다.
 //
 // ★ 없음 두 가지를 가른다: 카드가 없으면 NotFoundError{NFItem}(공통 not_found 404 - 「항목 p/x 가 없다」), 선점이 없거나 반납됐으면
 // 오류가 아니라 Claimer 가 빈 글이다. 선점 없음의 NFLiveClaim 을 그대로 올리면 같은 ErrNotFound 라 「카드 없음」 404 로 읽힌다.
 // 그 밖의 읽기 실패는 오류다(못 읽은 것을 「없음」으로 접지 않는다).
-func CardSessionsIn(ctx context.Context, q Reader, project, itemID string) (CardSessions, error) {
-	var out CardSessions
-	var disp, created sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT dispatched_by, created_session FROM item WHERE project = ? AND id = ?`,
-		project, itemID).Scan(&disp, &created)
+func DoorbellCardIn(ctx context.Context, q Reader, project, itemID string) (DoorbellCard, error) {
+	var out DoorbellCard
+	var disp, created, pin sql.NullString
+	var paths string
+	err := q.QueryRowContext(ctx, `SELECT dispatched_by, created_session, paths, subproject_pin FROM item WHERE project = ? AND id = ?`,
+		project, itemID).Scan(&disp, &created, &paths, &pin)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return out, notFound(NFItem, project, itemID)
 	case err != nil:
 		return out, fmt.Errorf("카드 세션 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
-	out.Dispatched, out.Created = str(disp), str(created)
+	if err := json.Unmarshal([]byte(paths), &out.Paths); err != nil {
+		return DoorbellCard{}, fmt.Errorf("항목 paths 해석 실패(id=%q): %w", clip(itemID, 64), err)
+	}
+	out.Sessions.Dispatched, out.Sessions.Created, out.Pin = str(disp), str(created), str(pin)
 	c, err := liveClaim(ctx, q, project, itemID)
 	switch {
 	case err == nil:
-		out.Claimer = c.SessionID
+		out.Sessions.Claimer = c.SessionID
 	case !errors.Is(err, ErrNotFound): // 선점 없음 · 반납됨은 NFClaim · NFLiveClaim - 카드 없음이 아니다
-		return CardSessions{}, err
+		return DoorbellCard{}, err
 	}
 	return out, nil
 }
+
+// SessionKeysIn 은 세션 id 들의 (기계, cc) 다(세션 행의 상태 무관 - 닫힌 세션이 띄운 카드라도 같은 cc 의 지금 받는 곳은 ① 이다). 빈
+// id 는 건너뛰고, 원장에 없는 id 는 열쇠가 없다(오류가 아니다). 결과는 id 순이다.
+func SessionKeysIn(ctx context.Context, q Reader, ids []string) ([]judge.SessionKey, error) {
+	var args []any
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			args = append(args, id)
+		}
+	}
+	out := []judge.SessionKey{}
+	if len(args) == 0 {
+		return out, nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
+	err := eachRow(ctx, q, `SELECT machine_id, cc_session_id FROM session WHERE id IN (`+marks+`) ORDER BY id`, args, "카드 세션 열쇠",
+		func(r *rowSet) error {
+			var k judge.SessionKey
+			if err := r.Scan(&k.Machine, &k.CC); err != nil {
+				return err
+			}
+			out = append(out, k)
+			return nil
+		})
+	return out, err
+}
+
+// sessionColsOf 는 sessionCols 에 표 별칭을 붙인 목록이다(받는 곳 표와 이을 때 machine_id 가 겹친다).
+func sessionColsOf(alias string) string {
+	return alias + "." + strings.ReplaceAll(sessionCols, ", ", ", "+alias+".")
+}
+
+// DoorbellCandidate 는 받는 세션 사다리의 후보 하나다: 받는 곳 행과 그 세션 행(지금 값).
+type DoorbellCandidate struct {
+	Inbox   model.SessionInbox
+	Session model.Session
+}
+
+// DoorbellCandidatesIn 은 기계 machineID 에서 받는 곳이 적힌 닫히지 않은(done 아님) 세션 전부다(프로젝트 무관 - ① 은 다른 프로젝트의
+// 조정 세션일 수 있다). 소켓마다 한 행이라 작다. 세션 id 순이다. 조정 세션 거르기는 판정(judge.DoorbellLadder)이 한다.
+func DoorbellCandidatesIn(ctx context.Context, q Reader, machineID string) ([]DoorbellCandidate, error) {
+	out := []DoorbellCandidate{}
+	err := eachRow(ctx, q, `
+		SELECT i.socket, i.mode, i.seen_at, `+sessionColsOf("s")+`
+		  FROM session_inbox i JOIN session s ON s.id = i.session_id
+		 WHERE s.machine_id = ? AND s.state <> ?
+		 ORDER BY i.session_id`, []any{machineID, string(model.SessionDone)}, "받는 세션 후보",
+		func(r *rowSet) error {
+			var c DoorbellCandidate
+			var seen string
+			sess, err := scanSession(prefixScan{r, []any{&c.Inbox.Socket, &c.Inbox.Mode, &seen}})
+			if err != nil {
+				return err
+			}
+			if c.Inbox.SeenAt, err = parseTime(seen); err != nil {
+				return err
+			}
+			c.Session = sess
+			c.Inbox.SessionID, c.Inbox.CCSessionID = sess.ID, sess.CCSessionID
+			out = append(out, c)
+			return nil
+		})
+	return out, err
+}
+
+// prefixScan 은 앞 칸 몇 개를 먼저 받고 나머지를 scanSession 에 넘기는 Scan 이음매다.
+type prefixScan struct {
+	r    *rowSet
+	head []any
+}
+
+func (p prefixScan) Scan(dest ...any) error { return p.r.Scan(append(p.head, dest...)...) }
+
+// LiveSessionsIn 은 읽는 면 q(ReadTx 스냅숏)에서 읽는 LiveSessionsOf 다 - 받는 세션 사다리가 옛 등록 답을 같은 스냅숏으로 낸다.
+func LiveSessionsIn(ctx context.Context, q Reader, project, machineID string, asks []LegacyAsk) ([]string, error) {
+	return liveSessionsOf(ctx, q, project, machineID, asks)
+}
+
+// OwnerAccountIn 은 읽는 면 q 에서 읽은 소유자 계정이다(OwnerAccount 의 스냅숏 판).
+func OwnerAccountIn(ctx context.Context, q Reader) (string, error) { return ownerAccount(ctx, q) }
