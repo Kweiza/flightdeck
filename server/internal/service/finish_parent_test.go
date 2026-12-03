@@ -422,3 +422,45 @@ func TestFinishLinkedOnlySessionForbiddenSaysFinish(t *testing.T) {
 		t.Fatalf("세션 몫 거절된 마무리가 원장을 바꿨다: %v → %v", before, after)
 	}
 }
+
+// 판 27 뒤 finish 의 후속은 부모 소급(store.BackfillParents)의 대상 밖이다: 기본 부모를 걸었든(item.parent via followup) 건너뛰었든
+// (item.followup_parent_skipped) 같은 트랜잭션에 부모를 정한 기록이 있다. 그 뒤 사람이 부모를 떼도 소급은 되살리지 않는다(쓰기 0).
+func TestFinishFollowupsAreOutsideTheParentBackfill(t *testing.T) {
+	s, st := newSvc(t)
+	repo, wt := newRepoWithWorktree(t, "feat")
+	me := openSession(t, s, "p", repo, wt, "cc-1", "트랙")
+	addItem(t, s, "p", "root", nil, nil)
+	claimed(t, s, "p", me.Session.ID, "root")
+	if _, err := finishWith(s, me.Session.ID, "root", newFollowup("waits-root", model.After{Item: "root"}), newFollowup("plain")); err != nil {
+		t.Fatalf("마무리: %v", err)
+	}
+	if err := st.Tx(ctx(), func(tx *store.Tx) error { // 사람이 plain 의 부모를 뗀다
+		_, err := tx.SetParent(store.ParentWrite{Child: ref("plain"), Via: "cli"})
+		return err
+	}); err != nil {
+		t.Fatalf("떼기: %v", err)
+	}
+	before := countRows(t, st, `SELECT count(*) FROM event`)
+	dry, err := st.BackfillParents(ctx(), store.BackfillOptions{DryRun: true})
+	if err != nil {
+		t.Fatalf("소급 마른 실행: %v", err)
+	}
+	if dry.Total() != 2 || len(dry.Filled) != 0 || len(dry.Kept) != 2 {
+		t.Fatalf("소급 마른 실행 %+v", dry)
+	}
+	for _, e := range dry.Kept {
+		if e.Code != store.BackfillHasParentHistory || e.Parent != nil {
+			t.Fatalf("판 27 뒤 후속의 소급 결과 %+v", e)
+		}
+	}
+	rep, err := st.BackfillParents(ctx(), store.BackfillOptions{Expect: dry.Fingerprint})
+	if err != nil || !rep.Committed || len(rep.Filled) != 0 {
+		t.Fatalf("소급 본 실행: %v %+v", err, rep)
+	}
+	if p := parentOf(t, st, "plain"); p != nil {
+		t.Fatalf("사람이 뗀 부모를 소급이 되살렸다: %+v", p)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM event`); n != before {
+		t.Fatalf("소급이 이벤트를 %d → %d 로 바꿨다", before, n)
+	}
+}

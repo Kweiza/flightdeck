@@ -98,8 +98,9 @@ func (a *App) runMigrate(ctx context.Context, args []string, out io.Writer) int 
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(out, "모르는 migrate 하위 동사나 남은 인자: %q - 아무것도 하지 않는다(하위 동사: %s)\n", clip(fs.Arg(0), 40),
-			strings.Join(migrateSubcommandNames(), " · "))
+		// ★ 원문을 싣지 않는다 - 그 자리에 접속 URL 을 붙여 넣으면 비밀번호가 출력된다. 수와 길이만 낸다.
+		fmt.Fprintf(out, "모르는 migrate 하위 동사나 남은 인자(%d 개, 첫 것 %d 바이트) - 아무것도 하지 않는다(하위 동사: %s)\n", fs.NArg(),
+			len(fs.Arg(0)), strings.Join(migrateSubcommandNames(), " · "))
 		return 2
 	}
 	if *dryRun && !*requireEmpty {

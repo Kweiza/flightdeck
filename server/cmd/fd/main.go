@@ -138,7 +138,9 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		fmt.Fprint(stdout, usage)
 		return 0
 	case "version":
-		fmt.Fprintf(stdout, "fd api=%s\n", service.APIVersion)
+		// migrate 의 하위 동사 목록을 함께 낸다 - 그 동사를 모르는 옛 바이너리는 남은 인자를 버리고 판 맞추기로 가므로(README 「부모 카드(서브태스크)」),
+		// 원장에 치기 전에 이 줄로 판을 본다. 옛 판은 `fd api=` 뒤에 아무것도 없다.
+		fmt.Fprintf(stdout, "fd api=%s migrate=%s\n", service.APIVersion, strings.Join(migrateSubcommandNames(), ","))
 		return 0
 	}
 

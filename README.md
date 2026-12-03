@@ -255,33 +255,65 @@ fd parent kid --none --expect ui       # detach only while the parent is still u
   `parent_missing`).
 
 Cards created from finish followups before the parent columns existed (before version 27) have no parent.
-`fd migrate backfill-parents` finds the finishing card in the ledger records and fills it in as the parent. A followup record
-(`item.followup_created`) pairs with the nearest earlier finish record (`item.finish`) of the same session, and the parent is written
-only when that finish's followup count matches the records paired with it and the record committed. The write goes through the same
-judgement as `fd parent` (same workspace · flattening to the root · a card with children · the child's `after`), and a card that already
-has a parent is left alone - running it again writes nothing. Like `import-sqlite` it opens the ledger directly, so a compose deployment
-runs it through the `migrate` service (`FD_DB` is the ledger, so drop `--db` - `fdc` is the one from "Running on Postgres" below). It is
-one transaction under the global write lock, so the server can stay up; its writes wait meanwhile.
+`fd migrate backfill-parents` finds the finishing card in the ledger records and fills it in as the parent. It writes "this card is a
+followup of that finish" only when two independent pieces of evidence point at the same card; if either disagrees, or it cannot prove the
+card at that coordinate is still the card from back then, it leaves the parent empty and lists the card with a reason (an empty parent beats
+a wrong one).
+
+- The primary evidence is what finish wrote in one transaction: the finishing judgment and its links. Exactly one judgment must link the
+  followup card created at the judgment's time, and among that judgment's links exactly one card must not have been created then (the
+  finishing card).
+- The cross-check is the ledger records flushed separately after commit: a followup record (`item.followup_created`) pairs with the
+  nearest earlier finish record (`item.finish`) of the same session, and that finish's followup count must match the records paired with
+  it. If the two name a different finishing card or session, or only one exists, the parent stays empty.
+- If a move (`fd move`) came into or left the followup's coordinate or the parent's coordinate after the record, the parent stays empty.
+- A card with any parent record (`item.parent`), whatever its via (a person · finish's default parent · the backfill), is skipped. Followups
+  of a finish from version 27 on carry that record from the start and are out of scope, a parent a person removed (`fd parent --none`) is
+  never revived, and running it again writes nothing.
+- The write goes through the same judgement as `fd parent` (same workspace · flattening to the root · a card with children · the child's
+  `after`).
+
+Like `import-sqlite` it opens the ledger directly, so a compose deployment runs it through the `migrate` service (`FD_DB` is the ledger,
+so drop `--db` - `fdc` is the one from "Running on Postgres" below). It is one transaction under the global write lock, so the server's
+writes wait meanwhile. Server writes wait for the lock only a few seconds, so on a large ledger whose "time inside the lock" in the output
+goes past a few seconds, stop the server first (the preview holds the lock just as long).
 
 ```bash
-: '1. Preview: counts · chain depths · every emptied card (code · reason) and a fingerprint. Changes nothing.'
+: '1. Before running, check with fd version that this build has the verb: backfill-parents must be in the migrate= list. An older build
+   prints nothing after fd api=, and its migrate drops the unknown subcommand and flags and goes on to bring the schema up to date - a ledger older than that build
+   really gets upgraded, an equal one ends in "already current" (either way it looks like success without any backfill).'
+fdc run --rm --no-deps migrate version
+: '2. Preview: counts · chain depths · cards to fill (up to 200) · every emptied card (code · reason) · time inside the lock, the
+   fingerprint and the apply command. It runs the same transaction to the end and rolls it back - no row changes (event numbers may
+   still skip).'
 fdc run --rm --no-deps migrate migrate backfill-parents --dry-run
-: '2. Apply: pass the fingerprint 1 printed to --expect. If the ledger moved meanwhile it rolls back and prints the current list and a new fingerprint.'
+: '3. Apply: pass the fingerprint to --expect as the command 2 printed. If the ledger moved meanwhile it rolls back and prints the current list and a new command.'
 fdc run --rm --no-deps migrate migrate backfill-parents --expect <fingerprint>
 : 'Undoing takes the same round trip (--restore --dry-run, then --restore --expect <fingerprint>).'
 fdc run --rm --no-deps migrate migrate backfill-parents --restore --dry-run
 ```
 
-- The count reads "items named by followup records N = filled + kept + emptied". Emptied codes are, on the pairing side,
-  `pair_missing` (no earlier finish record) · `pair_mismatch` (count or outcome disagree, or a record could not be read) ·
-  `parent_ambiguous` (committed records name two or more parents) · `uncommitted` (only rolled-back attempts) · `card_changed` (the
-  card at that coordinate was created after the record), plus the refusal codes of the parent judgement, the same as `fd parent` above.
+- The count reads "items named by followup records N = filled + kept + emptied". Kept are cards that already have a parent record
+  (`has_parent_history`), counted separately by whether they have a parent now or not (a person removed it, or finish skipped it).
+- Emptied codes are, on the pairing side, `pair_missing` (no earlier finish record) · `pair_mismatch` (count or outcome disagree, or a
+  record could not be read) · `parent_ambiguous` (committed records name two or more parents) · `uncommitted` (only rolled-back attempts);
+  on the cross-check side `evidence_missing` (no judgment-side evidence) · `evidence_mismatch` (the two name different cards or sessions,
+  or the judgment side has two or more candidates); on the identity side `moved_identity` (a move came into or left that coordinate after
+  the record) · `card_changed` (the card at the parent's coordinate was created after the judgment); plus the refusal codes of the parent
+  judgement, the same as `fd parent` above.
+- The fingerprint binds the ledger's identity (a hash of the DB system identifier · database oid · name - not a secret) · the via, and per
+  card the bucket · child · final parent · parent before flattening · code, in order. A fingerprint taken on a copy is refused on another
+  ledger. If `--db` was given, the printed command carries the placeholder `--db <같은-대상>` there (the target URL is never printed) -
+  replace it with the same value. Passing the placeholder as is is a usage error.
 - The ledger gets one `item.parent` per card (via `backfill`, undoing is `backfill_restore`). It writes the ledger directly, so there is
   no session and the actor is `unknown`.
-- Undoing detaches a card only while its last parent record is the backfill and its current parent is still the backfilled one. A card a
-  person changed afterwards is skipped as `changed_since`.
+- Undoing detaches a card only while its last parent record is the backfill, its current parent is still the backfilled one, and no move
+  came into or left its coordinate since the backfill. Otherwise it is skipped as `restore_skipped` and listed. A card moved after the
+  backfill keeps the parent at its new coordinate - detach it with `fd parent --none`. A card that was undone now has parent records, so
+  it is not backfilled again.
 - A ledger at a different version than this fd is not opened. Exit codes: 0 = preview · applied, 1 = refused (version · fingerprint ·
-  ledger) or failed, 2 = usage.
+  ledger) or failed (nothing was committed, or the server refused the commit - no row changes), 2 = usage, 3 = commit outcome unknown (no
+  commit reply arrived - it claims neither committed nor not; run `--dry-run` again to check the ledger).
 
 ### 4 skills
 
