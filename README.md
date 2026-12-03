@@ -208,8 +208,10 @@ fd parent kid --none --expect ui       # detach only while the parent is still u
 
 - Over REST it is `POST /api/v1/items/{id}/parent` with `{"project", "parent": {item, project?} | null, "expected_parent"?}`.
   Leave `expected_parent` out to skip the check; `null` means "had no parent", a coordinate means "had that parent". It is compared
-  with the final parent after flattening.
-- Writers are account-bound device tokens (`fd login`) or the web screen (the same rule as subproject pins). The shared token and
+  with the **current parent before the write** (to move a card from A to B, send A). If the flattened final parent already is the
+  current parent there is no comparison and the result is "unchanged". The check comes after a missing card (404 `item_missing`)
+  and before every other refusal of the judgement.
+- Writers are account-bound device tokens (`fd login`) (the same rule as subproject pins). The shared token and
   anonymous requests get 403 `parent_forbidden`. Inside a session the write is attributed to that session.
 - The result line is the actual before → after the server decided. If the card already has that parent it says "unchanged" and
   writes no ledger record and no board event. A retry with the same idempotency key is re-authorized and then gets the first
@@ -1368,7 +1370,9 @@ switched the selection file on), go back to the old version with "Stopped before
   27 ledger ("the database version is higher than this version knows"), so there is no way to start the old server without
   lowering. There are only two ways back. One is lowering, with one step in front of (1)-(3) above: (i) **while the
   version 27 server is still running**, detach each child card with `fd parent <item> --none` (closed cards too - the server
-  takes this command, so do it before stopping the server; it assumes an fd version that has this command) (ii) stop that
+  takes this command, so do it before stopping the server; it assumes an fd version that has this command and an account device
+  token (`fd login`) - on a ledger run with the shared token or without auth, set up an account device first; for a card of
+  another project add `--project <p>`) (ii) stop that
   server ((1) above) (iii) lower 27→26 ((2) above, N is 26) (iv) start the old server ((3) above). The other is restoring a
   version 26 dump taken **before** the upgrade (the pre-upgrade dump, or a daily dump taken before the upgrade) - losing the
   writes after that dump. A version 27 dump of the same database also passes the restore's checks (database name, rows,

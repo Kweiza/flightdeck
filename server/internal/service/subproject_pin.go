@@ -107,7 +107,7 @@ func (s *Service) pinOnce(ctx context.Context, p auth.Principal, in PinInput, at
 		if err := subprojectSessionGate(t, in.SessionID, in.Project); err != nil {
 			return err
 		}
-		if done, err := replayTxIdem(t, in.Idem, pinIdemConflict, &out); done || err != nil {
+		if done, err := replayTxIdem(t, in.Idem, pinIdemConflict(), &out); done || err != nil {
 			return err
 		}
 		it, err := t.GetItem(in.Project, in.ItemID)
@@ -179,10 +179,13 @@ func shapePinInput(in *PinInput) error {
 	return nil
 }
 
-// pinIdemConflict 는 고정 쓰기의 같은 키 · 다른 요청 거절(409)이다 - 키는 요청 하나에 하나다.
-var pinIdemConflict = &SubprojectConflictError{Code: CodeIdempotencyConflict,
-	Reason:   "이 멱등 키는 다른 요청에 이미 쓰였다",
-	Guidance: "키는 요청 1건에 하나다 - 새 키로 불러라."}
+// pinIdemConflict 는 고정 쓰기의 같은 키 · 다른 요청 거절(409)이다 - 키는 요청 하나에 하나다. 부를 때마다 새 값이다
+// (parentIdemConflict 와 같은 까닭).
+func pinIdemConflict() error {
+	return &SubprojectConflictError{Code: CodeIdempotencyConflict,
+		Reason:   "이 멱등 키는 다른 요청에 이미 쓰였다",
+		Guidance: "키는 요청 1건에 하나다 - 새 키로 불러라."}
+}
 
 // pinTargetRefusal 은 고정할 이름이 지금 갈래로 살아 있는가다(풀기는 늘 받는다 - 복구 동작이다). 가려졌으면 409, 없으면 404 다.
 func pinTargetRefusal(scope judge.SubprojectScope, in PinInput) error {

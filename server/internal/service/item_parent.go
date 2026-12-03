@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -52,8 +53,9 @@ type ItemParentResult struct {
 //
 // 잠금 밖(쓰기 0): 꼴(400) → 인가(setParentGate - 화면 주체의 세션 400 · 계정 주체 403 · 세션이 그 기기의 것인가).
 // 쓰기 트랜잭션 안(전역 잠금): 쓰는 쪽 관문(store.Tx.ParentWriter - 주체 재판정 401 · 계정 주체 403 · 세션 404 · 세션 몫 403 · 세션
-// 범위 403) → 같은 키의 기록이면 재생(첫 응답 바이트) · 다른 요청이면 409 → SetParent(판정 표 - 없는 카드 item_missing 404 …, 이미
-// 원하는 끝 상태면 unchanged, 바꿀 때만 expected_parent 409) → 응답 바이트를 멱등 기록으로(같은 트랜잭션).
+// 범위 403) → 같은 키의 기록이면 재생(첫 응답 바이트) · 다른 요청이면 409 → SetParent(없는 카드 item_missing 404 → 이미 원하는 끝
+// 상태면 unchanged, 아니면 expected_parent 를 쓰기 전 지금 부모와 맞대 409 → 판정 표의 나머지 거절) → 응답 바이트를 멱등 기록으로
+// (같은 트랜잭션).
 //
 // ★ 판정은 모두 트랜잭션 안에서 다시 읽은 값으로 한다. 재생도 지금 주체 · 세션 관문을 먼저 지난다 - 강등 · 명부 교체 뒤의 같은 키가
 // 옛 성공을 받지 못한다. 거절은 아무것도 안 남긴다(트랜잭션이 되감긴다) - 상태에 기댄 거절이 같은 키에 굳지 않는다.
@@ -82,7 +84,7 @@ func (s *Service) itemParentOnce(ctx context.Context, p auth.Principal, in ItemP
 		if _, err := t.ParentWriter(w); err != nil {
 			return err
 		}
-		if done, err := replayTxIdem(t, in.Idem, parentIdemConflict, &out); done || err != nil {
+		if done, err := replayTxIdem(t, in.Idem, parentIdemConflict(), &out); done || err != nil {
 			return err
 		}
 		res, err := t.SetParent(w)
@@ -115,12 +117,16 @@ func permitItemParent(p auth.Principal) error {
 	return nil
 }
 
-// parentIdemConflict 는 카드 부모 쓰기의 같은 키 · 다른 요청 거절(409)이다 - 키는 요청 하나에 하나다.
-var parentIdemConflict = &HumanActConflictError{Code: CodeIdempotencyConflict,
-	Reason:   "이 멱등 키는 다른 요청에 이미 쓰였다",
-	Guidance: "키는 요청 1건에 하나다 - 새 키로 불러라."}
+// parentIdemConflict 는 카드 부모 쓰기의 같은 키 · 다른 요청 거절(409)이다 - 키는 요청 하나에 하나다. 부를 때마다 새 값이다 - 패키지
+// 변수 포인터 하나를 모든 요청이 같이 쓰면 나중에 칸(current 등)을 채울 때 요청 사이에 값이 샌다.
+func parentIdemConflict() error {
+	return &HumanActConflictError{Code: CodeIdempotencyConflict,
+		Reason:   "이 멱등 키는 다른 요청에 이미 쓰였다",
+		Guidance: "키는 요청 1건에 하나다 - 새 키로 불러라."}
+}
 
-// expectParent 는 expected_parent 의 맞대기다(store.ParentWrite.Expect - 바꿀 때만 · 지금 부모로 부른다). 생략이면 nil 이다.
+// expectParent 는 expected_parent 의 맞대기다(store.ParentWrite.Expect - 바꿀 때만 · 판정 거절보다 먼저 · 쓰기 전 지금 부모로 부른다).
+// 생략이면 nil 이다.
 func expectParent(e *ParentExpect) func(*model.ItemRef) error {
 	if e == nil {
 		return nil
@@ -144,18 +150,24 @@ func refText(r *model.ItemRef) string {
 	return clip(r.Project, 64) + "/" + clip(r.Item, 64)
 }
 
-// shapeItemParent 는 카드 부모 쓰기의 꼴이다(400, 쓰기 0). 좌표는 다듬지 않는다(정규형 하나 - add 의 parent 와 같은 parentRefOf).
+// shapeItemParent 는 카드 부모 쓰기의 꼴이다(400, 쓰기 0). 자식 id 와 좌표는 다듬지 않는다 - 부모 · 기대 부모와 같은 원문 검사
+// (ValidateItemID - 빈 값 · 앞뒤 공백은 400)다. 다듬으면 ' kid ' 가 입력 오류가 아니라 실제 kid 의 부모 쓰기가 된다. 좌표의 정규형은
+// add 의 parent 와 같은 parentRefOf 하나다.
 func shapeItemParent(in *ItemParentInput) error {
-	in.Project, in.ItemID = strings.TrimSpace(in.Project), strings.TrimSpace(in.ItemID)
+	in.Project = strings.TrimSpace(in.Project)
 	refuse := func(reason, guidance string) error {
 		return &RefusedError{What: "parent", Reason: reason, Guidance: guidance}
 	}
 	switch {
 	case in.Project == "":
 		return refuse("프로젝트가 비었다", "요청 본문의 project 를 채워라.")
-	case in.ItemID == "":
+	case strings.TrimSpace(in.ItemID) == "":
 		return refuse("부모를 바꿀 항목 id 가 비었다", "fd parent <항목> <부모> | <항목> --none")
-	case (in.Parent == nil) == !in.Detach:
+	}
+	if err := ValidateItemID(in.ItemID); err != nil {
+		return refuse("부모를 바꿀 항목: "+err.Error(), "원장에 있는 카드의 id 를 그대로 준다(앞뒤 공백 없이).")
+	}
+	if (in.Parent == nil) == !in.Detach {
 		return refuse("부모 좌표와 떼기 가운데 정확히 하나를 실어라",
 			"붙이기는 parent: {item, project?}(fd parent <항목> <부모>), 떼기는 parent: null(fd parent <항목> --none)이다.")
 	}
@@ -174,7 +186,7 @@ func shapeItemParent(in *ItemParentInput) error {
 }
 
 // parentRefOf 는 부모 좌표 요청 p 를 전체 좌표로 편다(꼴 거절은 쓰기 앞 - 400 refused). nil 이면 nil 이다. item 은 필수이고 다듬지
-// 않으며, project 가 비면 카드의 프로젝트 project 다. what 은 거절의 동사, field 는 그 칸의 이름, emptyGuide 는 item 이 빈 때의 처방이다.
+// 않으며, project 는 주면 원문 꼴(projectShape)이어야 하고 비면 카드의 프로젝트 project 다. what 은 거절의 동사, field 는 그 칸의 이름, emptyGuide 는 item 이 빈 때의 처방이다.
 // add 의 parent(parentOfAdd)와 사람 라우트의 parent · expected_parent 가 이것 하나를 지난다.
 func parentRefOf(what, field, project string, p *model.ItemRef, emptyGuide string) (*model.ItemRef, error) {
 	if p == nil {
@@ -187,9 +199,28 @@ func parentRefOf(what, field, project string, p *model.ItemRef, emptyGuide strin
 		return nil, &RefusedError{What: what, Reason: field + ": " + err.Error(),
 			Guidance: "부모는 원장에 있는 카드의 id 를 그대로 준다(앞뒤 공백 없이)."}
 	}
+	if p.Project != "" && !projectShape(p.Project) {
+		return nil, &RefusedError{What: what, Reason: fmt.Sprintf("%s의 project %q 가 프로젝트 id 꼴이 아니다(공백뿐 · 앞뒤 공백 · 제어 문자)",
+			field, clip(p.Project, 64)), Guidance: "같은 프로젝트면 project 를 빼고, 다른 프로젝트면 그 id 를 그대로 준다(앞뒤 공백 없이)."}
+	}
 	r := *p
 	if r.Project == "" {
 		r.Project = project
 	}
 	return &r, nil
+}
+
+// projectShape 는 좌표의 project 원문이 프로젝트 id 꼴인가다: 비지 않고 · 앞뒤 공백이 없고 · 제어 문자가 없다. 프로젝트 id 는 명부의
+// 선언 · 경로 마디라 글자 집합을 더 좁히지 않는다 - 다듬으면 꼴 거절(400)이 「부모 없음」 404 · parent_mismatch 409 같은 상태 거절로
+// 숨는다.
+func projectShape(p string) bool {
+	if strings.TrimSpace(p) == "" || p != strings.TrimSpace(p) {
+		return false
+	}
+	for _, r := range p {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }

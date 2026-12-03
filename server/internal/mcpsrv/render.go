@@ -9,6 +9,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/shellq"
 )
 
 // 표시 — 응답은 **사람이 읽는 텍스트**다.
@@ -2102,10 +2103,26 @@ func ParentUnconfirmedLine(home string, requested *model.ItemRef, it model.Item)
 // ShowItemCommand 는 카드 하나를 다시 읽는 명령(`fd show <id>`)이다. 순수 함수다. 카드의 프로젝트가 지금 프로젝트(home)와 다르면
 // --project 를 싣는다 - 빼면 지금 프로젝트를 읽어 404 나 같은 id 의 남의 카드를 본다.
 func ShowItemCommand(home, project, id string) string {
-	if project != "" && project != home {
-		return fmt.Sprintf("`fd show %s --project %s`", id, project)
+	if project == home {
+		project = ""
 	}
-	return fmt.Sprintf("`fd show %s`", id)
+	return ShowCommand(id, project)
+}
+
+// ShowCommand 는 카드 id 를 다시 읽는 명령 글(백틱으로 감싼 한 줄)이다. 순수 함수다. project 가 비면 --project 를 싣지 않는다. 카드를
+// 다시 읽으라는 안내(add 의 부모 미확인 · 결과 모름 - fd 의 cardShowCheck)가 모두 이것 하나를 지난다.
+//
+// ★ 끼운 값은 모두 shellq.Quote 다 - 공백 · 따옴표 · `;` 가 든 프로젝트 이름이 셸에서 다른 인자나 다른 명령이 되지 않는다. 제어 문자가
+// 든 값이면(shellq.Plain 거짓) 명령 줄을 내지 않고 틀과 까닭만 낸다 - 화면의 한 줄이 갈리거나 터미널 제어열이 실리지 않게.
+func ShowCommand(id, project string) string {
+	if !shellq.Plain(id) || !shellq.Plain(project) {
+		return "`fd show <항목> --project <프로젝트>`(항목 id · 프로젝트에 제어 문자가 있어 명령 줄을 그대로 싣지 않는다)"
+	}
+	cmd := "`fd show " + shellq.Quote(id)
+	if project != "" {
+		cmd += " --project " + shellq.Quote(project)
+	}
+	return cmd + "`"
 }
 
 // followupParentLines 는 마무리가 후속에 건 기본 부모의 줄이다. 순수 함수다. 칸이 없으면(후속 0 · 부모를 모르는 옛 서버) 아무 줄도 안
@@ -2154,14 +2171,20 @@ func followupParentLines(home string, finished model.ItemRef, p *service.Followu
 }
 
 // parentFixCommand 는 child 를 parent 밑에 붙이는 명령 한 줄이다: `fd parent <후속> <부모> [--parent-project p] [--project p]`.
-// --project 는 후속이 이 마무리의 프로젝트(home) 밖일 때, --parent-project 는 부모가 후속과 다른 프로젝트일 때만 싣는다.
+// --project 는 후속이 이 마무리의 프로젝트(home) 밖일 때, --parent-project 는 부모가 후속과 다른 프로젝트일 때만 싣는다. 끼운 값은
+// 모두 shellq.Quote 이고, 제어 문자가 든 값이 하나라도 있으면 명령 줄을 내지 않는다(ShowCommand 와 같은 규칙).
 func parentFixCommand(home string, child, parent model.ItemRef) string {
-	cmd := "fd parent " + child.Item + " " + parent.Item
+	for _, v := range []string{child.Item, child.Project, parent.Item, parent.Project} {
+		if !shellq.Plain(v) {
+			return "(후속 · 부모의 id · 프로젝트에 제어 문자가 있어 명령 줄을 내지 않는다 - fd parent 로 직접 붙여라)"
+		}
+	}
+	cmd := "fd parent " + shellq.Quote(child.Item) + " " + shellq.Quote(parent.Item)
 	if parent.Project != child.Project {
-		cmd += " --parent-project " + parent.Project
+		cmd += " --parent-project " + shellq.Quote(parent.Project)
 	}
 	if child.Project != home {
-		cmd += " --project " + child.Project
+		cmd += " --project " + shellq.Quote(child.Project)
 	}
 	return cmd
 }

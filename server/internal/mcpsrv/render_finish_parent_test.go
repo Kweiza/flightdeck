@@ -31,9 +31,9 @@ func TestRenderFinishFollowupParents(t *testing.T) {
 		"마무리한 i1 는 root 의 자식이라",
 		"이은 후속 1건은 이미 부모가 있어 그대로 뒀다: l(부모 other)",
 		"후속 w 는 부모 없이 뒀다(after_is_parent) - 그 후속이 부모가 될 카드를 선행(after)으로 걸어 명시한 선행이 이겼다",
-		"후속 z 는 부모 없이 뒀다(parent_outside_workspace): 밖이다\n  붙이려면: fd parent z i1\n",
-		"  그 선행을 끊은 뒤 붙이려면: fd parent w i1\n",
-		"후속 web/m 는 부모 없이 뒀다(link_target_changed): 바뀌었다\n  붙이려면: fd parent m i1 --parent-project p --project web\n",
+		"후속 z 는 부모 없이 뒀다(parent_outside_workspace): 밖이다\n  붙이려면: fd parent 'z' 'i1'\n",
+		"  그 선행을 끊은 뒤 붙이려면: fd parent 'w' 'i1'\n",
+		"후속 web/m 는 부모 없이 뒀다(link_target_changed): 바뀌었다\n  붙이려면: fd parent 'm' 'i1' --parent-project 'p' --project 'web'\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("화면에 %q 가 없다:\n%s", want, got)

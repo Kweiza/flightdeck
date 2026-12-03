@@ -181,6 +181,13 @@ func TestItemParentRouteRefusals(t *testing.T) {
 			http.StatusBadRequest, "refused"},
 		{"기대가 글", parentPath("kid"), map[string]any{"project": testProject, "parent": nil, "expected_parent": "x"}, e.dev,
 			http.StatusBadRequest, "refused"},
+		// project 칸을 빈 글로 보낸 것은 생략이 아니다 - 400(같은 프로젝트로 접지 않는다).
+		{"빈 부모 project", parentPath("kid"), map[string]any{"project": testProject, "parent": map[string]any{"item": "root", "project": ""}},
+			e.dev, http.StatusBadRequest, "refused"},
+		{"빈 기대 project", parentPath("kid"), map[string]any{"project": testProject, "parent": nil,
+			"expected_parent": map[string]any{"item": "root", "project": ""}}, e.dev, http.StatusBadRequest, "refused"},
+		{"공백 품은 자식 id", parentPath("%20kid%20"), map[string]any{"project": testProject, "parent": nil}, e.dev,
+			http.StatusBadRequest, "refused"},
 		{"없는 카드", parentPath("nope"), attach, e.dev, http.StatusNotFound, "item_missing"},
 		{"없는 부모", parentPath("kid"), map[string]any{"project": testProject, "parent": map[string]any{"item": "ghost"}}, e.dev,
 			http.StatusNotFound, "parent_missing"},

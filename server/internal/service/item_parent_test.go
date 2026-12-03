@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"testing"
 	"time"
@@ -219,6 +222,15 @@ func TestSetItemParentAuthzTableAndRefusals(t *testing.T) {
 		{"공백 품은 부모", aliceDevice(), attach("kid", " root"), "refused"},
 		{"공백 품은 기대", aliceDevice(), expecting(detach("kid"), pref("root ")), "refused"},
 		{"빈 항목", aliceDevice(), attach(" ", "root"), "refused"},
+		// 자식 id 도 원문 검사다 - 다듬으면 ' mid ' 가 실제 mid 의 부모를 뗀다(mid 는 root 의 자식이다).
+		{"앞뒤 공백 품은 항목 떼기", aliceDevice(), detach(" mid "), "refused"},
+		{"공백 품은 항목 붙이기", aliceDevice(), attach("kid ", "root"), "refused"},
+		// 좌표의 project 도 원문 꼴이다 - 공백 · 제어 문자는 「부모 없음」 404 · parent_mismatch 409 가 아니라 400 이다.
+		{"공백 품은 부모 프로젝트", aliceDevice(), ItemParentInput{Project: "p", ItemID: "kid", Parent: &model.ItemRef{Project: " p", Item: "root"}},
+			"refused"},
+		{"공백뿐인 부모 프로젝트", aliceDevice(), ItemParentInput{Project: "p", ItemID: "kid", Parent: &model.ItemRef{Project: "  ", Item: "root"}},
+			"refused"},
+		{"제어 문자 품은 기대 프로젝트", aliceDevice(), expecting(detach("mid"), &model.ItemRef{Project: "p\x1bq", Item: "root"}), "refused"},
 		{"없는 카드", aliceDevice(), attach("nope", "root"), judge.CodeItemMissing},
 		{"없는 부모", aliceDevice(), attach("kid", "ghost"), judge.CodeParentMissing},
 		{"워크스페이스 밖 부모", aliceDevice(), ItemParentInput{Project: "p", ItemID: "kid", Parent: &model.ItemRef{Project: "q", Item: "q1"}},
@@ -335,5 +347,82 @@ func TestSetItemParentIdemKeyTakenReplaysTheWinner(t *testing.T) {
 	}
 	if f.parentOf(t, "kid") != "-" || countRows(t, f.st, `SELECT count(*) FROM event WHERE kind = 'item.parent'`) != 0 {
 		t.Fatal("되감긴 시도가 부모 · 기록을 남겼다")
+	}
+}
+
+// expected_parent 맞대기는 없는 카드(404) 다음 · 다른 판정 거절 앞이다(설계 순서). 그 사이 남이 부모를 붙였는데 고른 부모가 없거나
+// 막히면, 판정 거절(parent_missing)이 아니라 원인(parent_mismatch)을 낸다. 없는 카드는 여전히 item_missing 이고, 이미 원하는 끝 상태면
+// 기대가 어긋나도 unchanged 다. 모두 원장 변화 0 이다.
+func TestSetItemParentExpectComesBeforeJudgement(t *testing.T) {
+	f := newParentFixture(t)
+	for _, c := range []struct {
+		name string
+		in   ItemParentInput
+		code string
+	}{
+		{"지금 부모 root · 부모 없음 기대 · 없는 부모", expecting(attach("mid", "ghost"), nil), CodeParentMismatch},
+		{"지금 부모 root · other 기대 · 자기 자신", expecting(attach("mid", "mid"), pref("other")), CodeParentMismatch},
+		{"없는 카드는 그대로 404", expecting(attach("nope", "root"), pref("other")), judge.CodeItemMissing},
+		{"맞는 기대면 판정 거절", expecting(attach("mid", "ghost"), pref("root")), judge.CodeParentMissing},
+		{"이미 그 부모면 기대가 어긋나도 unchanged", expecting(attach("mid", "root"), nil), ""},
+	} {
+		before := f.ledger(t)
+		_, err := f.s.SetItemParent(aliceDevice(), c.in)
+		if got := parentCode(err); got != c.code {
+			t.Errorf("%s: %q(%v) - %q 여야 한다", c.name, got, err, c.code)
+		}
+		if after := f.ledger(t); after != before {
+			t.Errorf("%s: 원장이 바뀌었다\n  %s\n→ %s", c.name, before, after)
+		}
+	}
+}
+
+// 서비스의 쓰기 트랜잭션은 store 의 주체 재판정에 permitItemParent 를 꽂는다(소스 감사). 밖 관문을 지난 주체의 칸은 잠금 안에서
+// 바뀌지 않아 공개 입구로는 이 겹을 못 세운다(TestSetItemParentAuthzTableAndRefusals 의 안 겹은 store 를 직접 부른다) - 배선이 빠진
+// 회귀는 이 감사가 잡는다. 같은 키 · 다른 요청 거절 값은 부를 때마다 새 값이다(요청 사이에 칸이 새지 않게).
+func TestSetItemParentWiresTheTxPermit(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "item_parent.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found, wired int
+	ast.Inspect(file, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "itemParentOnce" {
+			return true
+		}
+		found++
+		ast.Inspect(fn.Body, func(m ast.Node) bool {
+			lit, ok := m.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			if sel, ok := lit.Type.(*ast.SelectorExpr); !ok || sel.Sel.Name != "Actor" {
+				return true
+			}
+			for _, e := range lit.Elts {
+				kv, ok := e.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				if k, _ := kv.Key.(*ast.Ident); k != nil && k.Name == "Permit" {
+					if v, _ := kv.Value.(*ast.Ident); v != nil && v.Name == "permitItemParent" {
+						wired++
+					}
+				}
+			}
+			return true
+		})
+		return false
+	})
+	if found != 1 || wired != 1 {
+		t.Fatalf("itemParentOnce %d개 · store.Actor{Permit: permitItemParent} %d개 - 둘 다 1 이어야 한다", found, wired)
+	}
+	if a, b := parentIdemConflict(), parentIdemConflict(); a == b {
+		t.Fatal("부모 쓰기의 멱등 충돌 값을 요청끼리 같이 쓴다")
+	}
+	if a, b := pinIdemConflict(), pinIdemConflict(); a == b {
+		t.Fatal("고정 쓰기의 멱등 충돌 값을 요청끼리 같이 쓴다")
 	}
 }

@@ -81,12 +81,12 @@ func TestAddParentOverMCPFlattensAndRefuses(t *testing.T) {
 func TestParentUnconfirmedLine(t *testing.T) {
 	req := &model.ItemRef{Project: "p", Item: "mom"}
 	got := ParentUnconfirmedLine("p", req, model.Item{Project: "p", ID: "kid"})
-	for _, want := range []string{"부모 미확인", "카드 kid 는 만들어졌다", "다시 부르지 마라", "부모(mom)는 확인하지 못했다", "`fd show kid`"} {
+	for _, want := range []string{"부모 미확인", "카드 kid 는 만들어졌다", "다시 부르지 마라", "부모(mom)는 확인하지 못했다", "`fd show 'kid'`"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("미확인 줄에 %q 가 없다: %q", want, got)
 		}
 	}
-	if got := ParentUnconfirmedLine("p", req, model.Item{Project: "q", ID: "kid"}); !strings.Contains(got, "`fd show kid --project q`") {
+	if got := ParentUnconfirmedLine("p", req, model.Item{Project: "q", ID: "kid"}); !strings.Contains(got, "`fd show 'kid' --project 'q'`") {
 		t.Fatalf("다른 프로젝트 카드의 재조회 명령: %q", got)
 	}
 	if got := ParentUnconfirmedLine("p", nil, model.Item{ID: "kid"}); got != "" {

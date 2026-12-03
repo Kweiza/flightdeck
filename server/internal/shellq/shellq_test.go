@@ -28,3 +28,12 @@ func TestQuoteAndWordRoundTripThroughTheShell(t *testing.T) {
 		t.Errorf("Quote = %s", q)
 	}
 }
+
+func TestPlainRefusesControlCharacters(t *testing.T) {
+	for s, want := range map[string]bool{"": true, "a b": true, "it's;$(x)": true, "한글": true,
+		"a\nb": false, "a\tb": false, "\x1b[2J": false, "a\x7f": false, "\u0085": false, "\xff": false} {
+		if got := Plain(s); got != want {
+			t.Errorf("Plain(%q) = %v, want %v", s, got, want)
+		}
+	}
+}

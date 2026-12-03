@@ -81,6 +81,12 @@ func TestParentSeam(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"error":{"code":"no_route","message":"그런 표면이 없다","guidance":"정본 표면은 /api/v1/ 아래에 있다."}}`)
 				return
+			case strings.HasPrefix(m, "body:") && isParent(r):
+				// 결과가 아닌 2xx(앞단이 지은 응답 · 꼴이 바뀐 서버): 원장에는 아무것도 안 쓴다.
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, strings.TrimPrefix(m, "body:"))
+				return
 			case m == "oldhealth" && r.URL.Path == "/healthz":
 				rec := httptest.NewRecorder()
 				next.ServeHTTP(rec, r)
@@ -206,7 +212,7 @@ func TestParentSeam(t *testing.T) {
 	for _, c := range []struct{ mode, want string }{
 		{"plain404", "부모를 바꾸지 못했다: 404 (코드 없음) - 서버 판이 이 판보다 낮을 수 있다"},
 		{"noroute", "부모를 바꾸지 못했다: 서버가 이 판보다 낮다 - 카드 부모 바꾸기가 없다"},
-		{"", "부모를 바꾸지 못했다: 404 parent_missing - 부모 " + h.project + "/ghost 가 원장에 없다"},
+		{"", "부모를 바꾸지 못했다: 404 parent_missing - " + parentCodeWords["parent_missing"]},
 	} {
 		mode.Store(c.mode)
 		reset()
@@ -219,6 +225,18 @@ func TestParentSeam(t *testing.T) {
 			t.Fatalf("%q rc=%d post=%d:\n%s", c.mode, code, posts(), out)
 		}
 	}
+	// 2xx 인데 이 요청의 결과가 아니면(빈 객체 · null · 다른 카드) 성공 줄 · 종료 0 이 아니라 「결과 미확인」과 그 카드의 show 다.
+	for _, body := range []string{`{}`, `null`,
+		`{"project":"` + h.project + `","item":"other","before":null,"after":null,"unchanged":false,"via":"cli"}`} {
+		mode.Store("body:" + body)
+		reset()
+		code, out := fdp("kid", "root")
+		if code != 1 || !strings.Contains(out, "부모 쓰기 결과 미확인") || strings.Contains(out, "parent kid:") ||
+			!strings.Contains(out, "`fd show 'kid' --project '"+h.project+"'`") || posts() != 1 || parentCell("kid") != "-:-" {
+			t.Fatalf("결과 아닌 2xx %s rc=%d post=%d:\n%s", body, code, posts(), out)
+		}
+	}
+	mode.Store("")
 	mu.Lock()
 	shape := plainShape
 	mu.Unlock()
@@ -237,7 +255,8 @@ func TestParentSeam(t *testing.T) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h.down()
 	err = store.MigrateTo(context.Background(), h.db, 26, quiet)
-	if err == nil || !strings.Contains(err.Error(), "item.parent_project 1행") || !strings.Contains(err.Error(), "`fd parent <항목> --none`") {
+	if err == nil || !strings.Contains(err.Error(), "item.parent_project 1행") || !strings.Contains(err.Error(), "`fd parent <항목> --none`") ||
+		!strings.Contains(err.Error(), "계정 기기 토큰(fd login)이 필요하다") {
 		t.Fatalf("반쪽 행의 27→26 내림: %v", err)
 	}
 	h.up()

@@ -1265,9 +1265,14 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 var downColumnRelease = map[string]string{
 	"item.subproject_pin": "카드마다 `fd project sub pin <항목> --auto` - 닫힌 카드의 고정도 푼다",
 	// 부모 칸 둘은 한 짝이라 같은 길이다(부모 id 를 비우는 쓰기가 부모 프로젝트도 함께 비운다).
-	"item.parent_project": "자식 카드마다 `fd parent <항목> --none` - 닫힌 카드의 부모도 뗀다",
-	"item.parent_id":      "자식 카드마다 `fd parent <항목> --none` - 닫힌 카드의 부모도 뗀다",
+	"item.parent_project": parentRelease,
+	"item.parent_id":      parentRelease,
 }
+
+// parentRelease 는 부모 칸 둘을 비우는 길이다. 그 명령은 계정 주체만 받는다(pin 과 같은 판정 - 공용 토큰 · 무인증은 403
+// parent_forbidden) - 공용 토큰 · 무인증 원장도 add 의 parent 로 부모를 만들 수 있으므로, 뗄 주체를 먼저 갖추라고 같이 말한다.
+const parentRelease = "자식 카드마다 `fd parent <항목> --none` - 닫힌 카드의 부모도 뗀다. 계정 기기 토큰(fd login)이 필요하다 - " +
+	"공용 토큰 · 무인증 원장은 먼저 계정 기기를 만든다, 다른 프로젝트 카드면 --project <p>"
 
 // downRefusal 은 잠근 뒤 증분 하나를 내리면 무엇을 잃는가다. 빈 글이면 잃을 것이 없다. 새 표 갈래는 행이 있는 표, 새 칸 갈래는
 // 값이 있는 칸과 그 증분이 만들지 않은 채 칸에 걸린 것을 댄다. 어느 갈래든 지울 인덱스가 그 증분이 만든 꼴이 아니면(없거나 · 다른

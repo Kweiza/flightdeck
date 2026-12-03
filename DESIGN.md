@@ -565,7 +565,8 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   부분 색인까지 되살린다(시험). 판 27 → 26 내림은 두 칸이 모두 NULL 이고 색인이 증분이 만든 꼴(칸 순서 · 부분 조건)일 때만이다 -
   값이 있으면 거절하고 자동으로 비우지 않는다. **판 26 바이너리는 판 27 원장을 열지 않는다**(DB 판이 아는 것보다 높으면 거절) - 「옛
   판이 모르는 칸을 무시한다」는 복구 근거가 아니다. 되돌리는 길은 둘뿐이다: ① 판 27 서버가 떠 있는 동안 부모를 뗌(`fd parent <항목>
-  --none` - 서버가 받는 명령이라 정지보다 먼저, 이 명령이 있는 판이 전제) → ② 서버 정지 → ③ 27→26 내림 → ④ 옛 서버 기동, 또는
+  --none` - 서버가 받는 명령이라 정지보다 먼저, 이 명령이 있는 판과 계정 기기 토큰(`fd login`)이 전제다. 공용 토큰 · 무인증 원장은
+  먼저 계정 기기를 만든다, 다른 프로젝트 카드면 `--project <p>`) → ② 서버 정지 → ③ 27→26 내림 → ④ 옛 서버 기동, 또는
   판올림 **전에** 뜬 판 26 덤프 복원(그 뒤의 쓰기를 잃는다 - 같은 DB 의 판 27 덤프도 되살리기 확인을 지나므로 옛 서버 기동 전에
   복원본 `public.schema_version` 의 MAX(version) = 26 을 잰다).
 - **부모 판정 표**(2026-12-03 - 서브태스크): 부모를 쓰는 길은 `store.Tx.SetParent` 하나이고 판정은 순수 함수 `judge.PlanParent` 하나다(입구 -
@@ -1519,7 +1520,7 @@ GET    /projects                    POST   /projects/{id}/remove  (잔해 지우
 GET    /projects/{id}/subprojects?history&limit  (서브 프로젝트 정의 · 개정 머리 · 명부 · 요청하면 최근 개정 - 한 읽기 스냅숏, 쓰지 않는다)
 POST   /projects/{id}/subprojects   (서브 프로젝트 정의 쓰기 set · rm · ack - 개정 하나를 추가 전용으로 남긴다. 멱등은 개정 행이 정본이다)
 POST   /items/{id}/subproject       (카드의 서브 프로젝트 고정 - 이름 하나 또는 auto. 고정 · 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트)
-POST   /items/{id}/parent           (카드의 부모 바꾸기 · 떼기 - `fd parent`. 계정 주체만(고정과 같은 판정, 공용 · 무인증 403 parent_forbidden). expected_parent 는 안 보냄 · null · 좌표 셋이고 편 뒤의 최종 부모와 맞댄다(어긋나면 409 parent_mismatch, 쓰기 0). 판정 · 쓰기는 store.Tx.SetParent 하나, 부모 칸 · item.parent 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트이고 재생 · unchanged 는 기록 · SSE 0)
+POST   /items/{id}/parent           (카드의 부모 바꾸기 · 떼기 - `fd parent`. 계정 주체만(고정과 같은 판정, 공용 · 무인증 403 parent_forbidden). expected_parent 는 안 보냄 · null · 좌표 셋이고 쓰기 전 지금 부모와 맞댄다(어긋나면 409 parent_mismatch, 쓰기 0 - 없는 카드 404 다음 · 다른 판정 거절 앞, 요청을 편 최종 부모가 이미 지금 부모면 맞대지 않고 unchanged). 판정 · 쓰기는 store.Tx.SetParent 하나, 부모 칸 · item.parent 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트이고 재생 · unchanged 는 기록 · SSE 0)
 GET    /dashboard.json              GET    /notices      (꼬리 전용)  POST /sessions/{id}/prescriptions (세션 카드 파생 안 돎)
 GET    /events        (SSE)         GET    /healthz
 GET    /metrics

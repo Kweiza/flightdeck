@@ -15,6 +15,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/shellq"
 )
 
 // pinOfCard 는 원장의 카드 고정이다(NULL 이면 "-").
@@ -235,7 +236,7 @@ func TestProjectSubPinSeam(t *testing.T) {
 	// 보낸 뒤 응답을 잃으면 「못 고쳤다」가 아니라 「결과 모름」이다 - 서버는 실제로 고쳤다.
 	cut.Store(true)
 	if code, out := h.runEnv(noSess, "", "project", "sub", "pin", "card", "--auto"); code != 1 ||
-		!strings.Contains(out, "결과 모름 — `fd show 'card' --project "+setupShellQuote(h.project)+"` 으로 확인 뒤 다시") ||
+		!strings.Contains(out, "결과 모름 — `fd show 'card' --project "+shellq.Quote(h.project)+"` 으로 확인 뒤 다시") ||
 		strings.Contains(out, "바꾸지 못했다") {
 		t.Fatalf("응답을 잃은 고정 rc=%d:\n%s", code, out)
 	}

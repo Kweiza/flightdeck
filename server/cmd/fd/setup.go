@@ -17,6 +17,10 @@ import (
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/shellq"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 셋업 판정 — **관측과 판정을 가른다.**
@@ -543,7 +547,7 @@ func serverStartSteps(s SetupState) []SetupStep {
 			Why:     why,
 		}
 		if s.PluginRoot != "" {
-			start.What, start.Command = "서버 기동(지원되는 상시 실행 경로)", "cd "+setupShellQuote(s.PluginRoot)+" && "+up
+			start.What, start.Command = "서버 기동(지원되는 상시 실행 경로)", "cd "+shellq.Quote(s.PluginRoot)+" && "+up
 		}
 		// ★ 이 기기가 이미 그 서버에 로그인해 있으면(기기 토큰 파일) 공용 토큰 넣기 단계를 뺀다 - 그 단계는 기기 토큰 파일을 공용 토큰으로
 		//   덮어 서버에서 철회되지 않은 기기 토큰을 버린다(JudgeSetupToken 이 어차피 거절한다).
@@ -930,11 +934,6 @@ func composeRoot(get func(string) (string, bool)) string {
 	return root
 }
 
-// setupShellQuote 는 POSIX 셸의 작은따옴표 인용이다(service/pick.go 의 shellQuote 와 같은 규칙).
-func setupShellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // observeSetup 은 판정에 필요한 값을 **실제로 잰다.** 판정은 안 한다(PlanSetup 이 한다).
 func (a *App) observeSetup(ctx context.Context) SetupState {
 	st := SetupState{
@@ -990,14 +989,23 @@ func probeWho(me whoAmIReply, err error) WhoProbe {
 	return WhoProbe{State: whoFailed, Detail: diagOf(err)}
 }
 
-// diagKnownCodes 는 진단 출력(diagOf)에 그대로 싣는 서버의 기계 갈래다. 서버가 짓는 이름만이다 - 목록 밖의 code 는 앞단이 지은
-// 것일 수 있어 안 싣는다.
-var diagKnownCodes = map[string]bool{
-	auth.CodeAccountDisabled: true, auth.CodeCredentialRevoked: true, auth.CodeCredentialUnknown: true,
-	auth.CodeAccountLoginRequired: true, auth.CodeAccountScreenOnly: true, auth.CodeAdminOnly: true,
-	"unauthorized": true, "transport_refused": true, "rate_limited": true, "internal": true,
-	"no_route": true, // 서버가 모르는 경로(api.handleUnmatched) - 옛 서버의 표면 없음을 가른다(능력 표지 조회 등)
-}
+// diagKnownCodes 는 진단 출력(diagOf)과 사람 쓰기 명령의 실패 줄(fd parent 의 parentFailure)에 그대로 싣는 서버의 기계 갈래다. 서버가
+// 짓는 이름만이다 - 목록 밖의 code 는 앞단이 지은 것일 수 있어 안 싣는다. 허용 목록은 이 하나다(명령마다 따로 두지 않는다).
+var diagKnownCodes = func() map[string]bool {
+	m := map[string]bool{
+		auth.CodeAccountDisabled: true, auth.CodeCredentialRevoked: true, auth.CodeCredentialUnknown: true,
+		auth.CodeAccountLoginRequired: true, auth.CodeAccountScreenOnly: true, auth.CodeAdminOnly: true,
+		"unauthorized": true, "transport_refused": true, "rate_limited": true, "internal": true,
+		"no_route": true, // 서버가 모르는 경로(api.handleUnmatched) - 옛 서버의 표면 없음을 가른다(능력 표지 조회 등)
+		// 부모 쓰기(fd parent)의 거절 갈래. 부모 판정 표의 코드는 표에서 뽑는다(손 목록이 아니다).
+		service.CodeParentMismatch: true, store.CodeParentForbidden: true, store.CodeSessionScope: true,
+		service.CodeIdempotencyConflict: true, "refused": true, "session_not_yours": true, "not_found": true,
+	}
+	for _, c := range judge.ParentCodes() {
+		m[c] = true
+	}
+	return m
+}()
 
 // diagCode 는 서버가 낸 기계 갈래(code)를 진단 출력에 실어도 되면 그대로, 아니면 빈 글을 낸다. 순수 함수다. 진단 출력의 code 는
 // 상태 숫자마다(401 의 거절 갈래 포함) 이 한 자리만 지난다.

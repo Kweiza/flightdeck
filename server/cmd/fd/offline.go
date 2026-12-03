@@ -9,6 +9,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/mcpsrv"
+	"github.com/kweiza/flightdeck/internal/shellq"
 )
 
 // 열화(L1) — 서버 미도달일 때 명령마다 무엇을 하는가.
@@ -314,8 +317,10 @@ func OutcomeUnknownReason(cmd, path string, body []byte) string {
 	switch strings.TrimSpace(cmd) {
 	case CmdProjectSub:
 		check = "`fd project sub ls --history` 로"
-		if id := subprojectsTarget(path); id != "" {
-			check = "`fd project sub ls --history --project " + setupShellQuote(id) + "` 로"
+		if id := subprojectsTarget(path); id != "" && shellq.Plain(id) {
+			check = "`fd project sub ls --history --project " + shellq.Quote(id) + "` 로"
+		} else if id != "" {
+			check = "`fd project sub ls --history --project <프로젝트>`(프로젝트에 제어 문자가 있어 명령 줄을 그대로 싣지 않는다) 로"
 		}
 	case CmdProjectSubPin:
 		check = cardShowCheck(subprojectPinTarget(path), body)
@@ -327,19 +332,19 @@ func OutcomeUnknownReason(cmd, path string, body []byte) string {
 
 // cardShowCheck 는 카드 하나를 고치는 쓰기(고정 · 부모)의 결과 모름 확인 명령이다 - 그 카드의 show. 항목은 경로에서(item - 못 집었으면
 // 빈 글), 대상 프로젝트는 본문 body 의 project 에서 집는다(이 실행의 저장소가 아닐 수 있다 - --project 로 부른 쓰기를 이 저장소의
-// show 로 확인하게 두지 않는다). 순수 함수다.
+// show 로 확인하게 두지 않는다). 명령 글은 mcpsrv.ShowCommand 하나다(인용 · 제어 문자 규칙). 순수 함수다.
 func cardShowCheck(item string, body []byte) string {
 	if item == "" {
 		return "`fd show <항목>` 으로"
 	}
-	check := "`fd show " + setupShellQuote(item)
 	var req struct {
 		Project string `json:"project"`
 	}
+	project := ""
 	if json.Unmarshal(body, &req) == nil && strings.TrimSpace(req.Project) != "" {
-		check += " --project " + setupShellQuote(req.Project)
+		project = req.Project
 	}
-	return check + "` 으로"
+	return mcpsrv.ShowCommand(item, project) + " 으로"
 }
 
 // ErrUnreachable 은 서버에 **닿지 못했다**는 표식이다. 4xx·5xx 와 다른 축이다.

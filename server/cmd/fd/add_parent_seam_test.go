@@ -192,7 +192,7 @@ func TestAddParentSeam(t *testing.T) {
 	mode.Store("dropparent")
 	code, out = add("--id", "lost", "--parent", "root")
 	if code != 1 || !strings.Contains(out, "카드 lost 는 만들어졌다") || !strings.Contains(out, "부모(root)는 확인하지 못했다") ||
-		!strings.Contains(out, "`fd show lost`") {
+		!strings.Contains(out, "`fd show 'lost'`") {
 		t.Fatalf("부모를 버린 201 rc=%d:\n%s", code, out)
 	}
 	var pid *string

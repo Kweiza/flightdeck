@@ -198,7 +198,7 @@ func TestAddParentOverMCPRestBackend(t *testing.T) {
 	r.set("dropparent")
 	for i := range 2 {
 		body, isErr := call(addArgs("lost", "root"))
-		if isErr || !strings.Contains(body, "부모 미확인") || !strings.Contains(body, "다시 부르지 마라") || !strings.Contains(body, "`fd show lost`") {
+		if isErr || !strings.Contains(body, "부모 미확인") || !strings.Contains(body, "다시 부르지 마라") || !strings.Contains(body, "`fd show 'lost'`") {
 			t.Fatalf("lost #%d: isErr=%v\n%s", i, isErr, body)
 		}
 		if i == 1 && !strings.Contains(body, "replay") {

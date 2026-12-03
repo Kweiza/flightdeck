@@ -187,9 +187,9 @@ type ParentWrite struct {
 	// 부모). 기존 부모를 덮지 않는 입구(finish 가 이은 후속, via followup_link)가 쓴다. 「지금 부모가 없음」은 쓰기와 같은 트랜잭션에서
 	// 읽은 값이다 - 잠금 밖에서 본 값으로 고르면 그사이 남이 붙인 부모를 덮는다. 쓰는 쪽 관문(주체 · 세션)은 그대로 먼저 지난다.
 	KeepParent bool
-	// Expect 는 있을 때만 판정이 「바꾼다」로 끝난 뒤 · 쓰기 전에 지금 부모(같은 트랜잭션에서 다시 읽은 전체 좌표, 없으면 nil)로
-	// 부른다 - 거절이면 그 오류 그대로(원장 변화 0). 부른 쪽이 본 부모와 지금 부모를 맞대는 조건부 쓰기(사람 라우트의 expected_parent)다.
-	// 이미 원하는 끝 상태면(unchanged - 펴진 최종 부모로 잰다) 부르지 않는다: 원장이 이미 그 요청을 이뤘다.
+	// Expect 는 있을 때만 자식이 원장에 있고 unchanged 가 아니면 판정 거절보다 먼저 · 쓰기 전에 지금 부모(같은 트랜잭션에서 다시 읽은
+	// 전체 좌표, 없으면 nil)로 부른다 - 거절이면 그 오류 그대로(원장 변화 0). 부른 쪽이 본 부모와 지금 부모를 맞대는 조건부 쓰기(사람
+	// 라우트의 expected_parent)다. 이미 원하는 끝 상태면(unchanged - 펴진 최종 부모로 잰다) 부르지 않는다: 원장이 이미 그 요청을 이뤘다.
 	Expect func(current *model.ItemRef) error
 }
 
@@ -249,9 +249,10 @@ func badParentRef(what string, r *model.ItemRef) error {
 //  1. 쓰는 쪽 관문(parentWriteGate - 이동과 같은 함수): 주체를 다시 잰다(RequireActor - 철회 · 꺼짐 · DB 오류는 그대로 올린다, 업무
 //     거절로 바꾸지 않는다). 세션이 있으면 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(SessionPermit) · 자식 프로젝트가 그 세션
 //     쪽 워크스페이스 안인가(ParentGateError). 「자식과 부모가 같은 명부」(판정 3 · 5)와 「이 세션이 그 자식에 쓸 수 있음」은 다른 판정이다.
-//  2. 판정 재료를 다시 읽고(KeepParent 인데 지금 부모가 있으면 여기서 그대로 둔다) judge.PlanParent - 거절이면 *judge.ParentRefusal(원장 변화 0).
-//  3. unchanged 면 쓰지 않는다(이벤트 0). 아니면 Expect(있으면 - 지금 부모로 맞대기, 거절이면 원장 변화 0) 뒤 칸 쓰기 +
-//     item.parent 이벤트(같은 Tx) 뒤 행을 다시 읽어 낸다.
+//  2. 판정 재료를 다시 읽고(KeepParent 인데 지금 부모가 있으면 여기서 그대로 둔다) judge.PlanParent. 자식이 있고 unchanged 가 아니면
+//     판정 거절보다 먼저 Expect(있으면 - 쓰기 전 지금 부모로 맞대기, 거절이면 원장 변화 0). 그다음 판정 거절이면
+//     *judge.ParentRefusal(원장 변화 0).
+//  3. unchanged 면 쓰지 않는다(이벤트 0). 아니면 칸 쓰기 + item.parent 이벤트(같은 Tx) 뒤 행을 다시 읽어 낸다.
 func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	now, err := t.ParentWriter(w)
 	if err != nil {
@@ -264,14 +265,17 @@ func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	if w.KeepParent && f.Current != nil {
 		return ParentResult{Child: w.Child, Before: f.Current, After: f.Current, Unchanged: true, Via: w.Via}, nil
 	}
+	// ★ 맞대기(Expect)는 자식 있음 다음 · 다른 판정 거절 앞이다(설계 순서: 항목 404 → expected_parent → 판정). 그 사이 남이 부모를
+	//   바꿨다는 원인이 그 바뀐 상태로 잰 판정 거절(parent_not_root · child_after_parent …)에 가리지 않는다. 이미 원하는 끝 상태(unchanged
+	//   - 펴진 최종 부모로 잰다)면 맞대지 않는다. 판정이 거절이면 plan 은 영값이라 맞댄다.
 	plan, refusal := judge.PlanParent(f)
-	if refusal != nil {
-		return ParentResult{}, refusal
-	}
-	if !plan.Unchanged && w.Expect != nil {
+	if w.Expect != nil && f.ChildFound && !plan.Unchanged {
 		if err := w.Expect(f.Current); err != nil {
 			return ParentResult{}, err
 		}
+	}
+	if refusal != nil {
+		return ParentResult{}, refusal
 	}
 	res := ParentResult{Child: w.Child, Before: f.Current, After: plan.Target, FlattenedFrom: plan.FlattenedFrom,
 		Unchanged: plan.Unchanged, Via: w.Via}

@@ -101,6 +101,8 @@ func TestMigrateDownRefusesFilledParentColumns(t *testing.T) {
 	}
 
 	const release = "`fd parent <항목> --none`"
+	// 그 명령은 계정 주체만 받는다 - 공용 토큰 · 무인증 원장이 막힌 길을 안내받지 않게 자격 전제와 다른 프로젝트 깃발을 같이 댄다.
+	const creds, other = "계정 기기 토큰(fd login)이 필요하다", "다른 프로젝트 카드면 --project <p>"
 	for _, c := range []struct {
 		name string
 		to   int
@@ -109,13 +111,13 @@ func TestMigrateDownRefusesFilledParentColumns(t *testing.T) {
 		miss []string // 사유에 없어야 할 것
 	}{
 		{"같은 프로젝트 부모", 26, []string{`UPDATE item SET parent_id = 'i2' WHERE project = 'p' AND id = 'i1'`},
-			[]string{"증분 27", "item.parent_id 1행", "그 값을 잃는다", release}, []string{"item.parent_project"}},
+			[]string{"증분 27", "item.parent_id 1행", "그 값을 잃는다", release, creds, other}, []string{"item.parent_project"}},
 		{"다른 프로젝트 부모", 26, []string{`UPDATE item SET parent_project = 'p', parent_id = 'i2' WHERE project = 'q' AND id = 'j1'`},
 			[]string{"item.parent_project 1행", "item.parent_id 1행", release}, nil},
 		{"닫힌 자식의 부모", 26, []string{`UPDATE item SET state = 'done', closed_at = 't', parent_id = 'i2' WHERE project = 'p' AND id = 'i1'`},
 			[]string{"item.parent_id 1행"}, nil},
 		{"부모 프로젝트만 찬 반쪽 행", 26, []string{`UPDATE item SET parent_project = 'q' WHERE project = 'p' AND id = 'i1'`},
-			[]string{"item.parent_project 1행", release}, []string{"item.parent_id"}},
+			[]string{"item.parent_project 1행", release, creds, other}, []string{"item.parent_id"}},
 		{"칸 순서를 바꾼 같은 이름 색인", 26, []string{`DROP INDEX item_by_parent`,
 			`CREATE INDEX item_by_parent ON item(parent_project, parent_id) WHERE parent_id IS NOT NULL`},
 			[]string{"item_by_parent(지금", "(parent_project, parent_id)", "남의 인덱스를 지우지 않는다"}, []string{"그 값을 잃는다"}},

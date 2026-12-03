@@ -1,6 +1,9 @@
 package service
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/model"
@@ -42,5 +45,28 @@ func TestAddResponseParentComesFromTheWriteTx(t *testing.T) {
 	}
 	if res.ID != "kid" || res.Title != "t" {
 		t.Fatalf("다른 칸은 되읽기 그대로여야 한다: %+v", res.Item)
+	}
+}
+
+// 잠금 밖 관문을 지난 뒤 세션이 다른 기기의 것이 되면(같은 창 - afterGate) add 의 Tx 안 재인가가 세션 몫 거절로 세우고, 그 문구의
+// 동사는 add 다(label 이 아니다 - finish 의 TestFinishLinkedOnlySessionForbiddenSaysFinish 와 같은 규칙). 카드는 생기지 않는다.
+func TestAddSessionForbiddenInTheTxSaysAdd(t *testing.T) {
+	f := newHumanFixture(t, true)
+	if err := f.st.UpsertMachine(context.Background(), model.Machine{ID: "m2", Hostname: "h2"}); err != nil {
+		t.Fatal(err)
+	}
+	fired := false
+	f.s.afterGate = func() {
+		fired = true
+		rawExec(t, f.st, `UPDATE session SET machine_id = 'm2' WHERE id = '`+f.sess+`'`)
+	}
+	_, err := f.s.AddItem(aliceDevice(), AddItemInput{Project: "p", SessionID: f.sess, ID: "spun", Title: "t", Body: "b"})
+	f.s.afterGate = nil
+	var forbidden *SessionForbiddenError
+	if !fired || !errors.As(err, &forbidden) || forbidden.What != "add" || !strings.HasPrefix(err.Error(), "add 거절: ") {
+		t.Fatalf("끼움 %v · err = %v, want add 의 세션 몫 거절", fired, err)
+	}
+	if _, err := f.st.GetItem(context.Background(), "p", "spun"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("거절된 add 가 항목을 만들었다: %v", err)
 	}
 }

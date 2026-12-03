@@ -81,5 +81,14 @@ func parentWire(raw json.RawMessage, field string) (sent bool, ref *model.ItemRe
 		return true, nil, &service.RefusedError{What: "parent", Reason: field + " 는 {item, project?} 객체나 null 이어야 한다",
 			Guidance: "붙이기는 {\"item\": \"<부모 id>\"}(다른 프로젝트면 project 도), 떼기 · 부모 없음은 null 이다."}
 	}
+	// project 칸을 빈 글로 보낸 것은 생략(카드의 프로젝트)이 아니다 - 꼴 거절이다. 나머지 꼴(공백 · 제어 문자)은 서비스의 parentRefOf
+	// 하나가 잰다(빈 글과 생략은 거기서 구별되지 않아 원문을 가진 여기서만 가른다).
+	var named struct {
+		Project *string `json:"project"`
+	}
+	if json.Unmarshal(v, &named) == nil && named.Project != nil && *named.Project == "" {
+		return true, nil, &service.RefusedError{What: "parent", Reason: field + " 의 project 가 빈 글이다",
+			Guidance: "같은 프로젝트면 project 칸을 빼고, 다른 프로젝트면 그 id 를 준다."}
+	}
 	return true, p.ref(), nil
 }
