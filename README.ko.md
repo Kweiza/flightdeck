@@ -180,6 +180,25 @@ MCP 는 `add(parent: {item: "ui", project?: "web"})` 다. 부모는 원장에 **
 칸(`parent` · `parent_missing` · `open` · `total` · `children`, 좌표는 `{project, item}`)이 그 값이고, 부모도 자식도 없으면 줄이 없다.
 이 칸을 모르는 옛 서버의 응답이면 가족 줄도 없다.
 
+이미 있는 카드의 부모는 사람이 바꾼다(MCP 도구는 없다):
+
+```bash
+fd parent kid ui                       # kid 를 ui 밑으로(ui 가 자식이면 그 부모 밑으로 편다)
+fd parent kid ui --parent-project web  # 같은 워크스페이스의 다른 프로젝트 카드 밑으로
+fd parent kid --none                   # 부모를 뗀다(닫힌 카드도)
+fd parent kid ui --expect-none         # 그 사이 남이 붙였으면 거절한다(409 parent_mismatch, 쓰기 0)
+fd parent kid --none --expect ui       # 지금 부모가 ui 일 때만 뗀다
+```
+
+- REST 는 `POST /api/v1/items/{id}/parent` 에 `{"project", "parent": {item, project?} | null, "expected_parent"?}` 다.
+  `expected_parent` 는 안 보내면 맞대지 않고, `null` 이면 「부모가 없었다」, 좌표면 「그 부모였다」이며, 편 뒤의 최종 부모와 맞댄다.
+- 바꾸는 것은 계정이 정해진 기기 토큰(`fd login`)이나 화면이다(서브 프로젝트 고정과 같은 판정). 공용 토큰 · 무인증은 403
+  `parent_forbidden` 이다. 세션 안에서 부르면 그 세션의 몫으로 남는다.
+- 결과 줄은 서버가 정한 실제 앞 → 뒤다. 이미 그 부모면 「바뀐 것 없음」이고 원장 기록도 보드 알림도 없다. 같은 멱등 키의 재시도는
+  지금 인가를 다시 거친 뒤 처음 응답을 그대로 돌려준다(기록 · 알림 없음).
+- 서버가 부모를 모르는 옛 판이면 보내기 전에 멈추고(`/healthz` 의 `item_parent`), 라우트를 모르는 서버(평문 404 · `no_route`)와
+  없는 카드 · 없는 부모(404 `item_missing` · `parent_missing`)를 다른 줄로 말한다.
+
 ### 스킬 4개
 
 | 스킬 | 언제 |

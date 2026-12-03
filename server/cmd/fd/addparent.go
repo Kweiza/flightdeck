@@ -41,16 +41,23 @@ func (e *ParentUnsupportedError) Error() string { return e.Reason }
 
 // requireItemParent 는 부모를 실은 등록 앞의 관문이다(등록 POST 0). CLI(fd add)는 세션 열기 **전**에 부른다 - 거절이면 그 실행의 쓰기가
 // 0 이다. MCP 백엔드는 등록 POST **전**에 부른다 - MCP 는 어느 도구든 첫 호출에서 프로세스 공통 세션을 이미 열었다(부모와 무관하게
-// 프로세스당 한 번). 서버 오류 본문은 싣지 않는다(상태 · 알려진 코드만 - 앞단 프록시가 되비춘 임의 글을 화면에 옮기지 않는다).
+// 프로세스당 한 번). 판정은 itemParentGate 하나다.
 func (a *App) requireItemParent(ctx context.Context) error {
+	return a.itemParentGate(ctx, "카드를 보내지 않았다",
+		"보내면 부모 없는 카드가 생기므로 보내지 않았다(쓰기 0). /fd-update 로 서버를 올리거나 parent 없이 다시 불러라")
+}
+
+// itemParentGate 는 부모를 싣는 쓰기(add 의 parent · fd parent) 앞의 관문 하나다: 서버의 능력 표지(/healthz 의 item_parent)를 읽어,
+// 못 읽었으면 unsent(무엇을 안 보냈나), 표지가 없으면 oldServer(옛 서버일 때의 말 - 쓰기 0 과 처방)를 사유로 거절한다. 서버 오류
+// 본문은 싣지 않는다(상태 · 알려진 코드만 - 앞단 프록시가 되비춘 임의 글을 화면에 옮기지 않는다).
+func (a *App) itemParentGate(ctx context.Context, unsent, oldServer string) error {
 	h, err := a.cli.Healthz(ctx)
 	if err != nil {
 		return &ParentUnsupportedError{Reason: "서버가 부모(parent)를 아는지 확인하지 못했다(" + healthzFailure(err) +
-			") - 카드를 보내지 않았다(쓰기 0). 서버에 닿는지 fd doctor 로 본 뒤 다시 불러라"}
+			") - " + unsent + "(쓰기 0). 서버에 닿는지 fd doctor 로 본 뒤 다시 불러라"}
 	}
 	if !h.ItemParent {
-		return &ParentUnsupportedError{Reason: "서버가 부모(parent)를 모르는 판이다(/healthz 에 item_parent 표지가 없다) - " +
-			"보내면 부모 없는 카드가 생기므로 보내지 않았다(쓰기 0). /fd-update 로 서버를 올리거나 parent 없이 다시 불러라"}
+		return &ParentUnsupportedError{Reason: "서버가 부모(parent)를 모르는 판이다(/healthz 에 item_parent 표지가 없다) - " + oldServer}
 	}
 	return nil
 }

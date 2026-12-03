@@ -9,6 +9,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 멱등 재생의 두 몫 - 내주기 전에 인가를 지금 주체로 다시 재는 것(ReplayRule · replayAuthorized)과, 기록에 담고 되살리는 응답의 꼴
@@ -35,6 +36,9 @@ const (
 	// (KeepIdemResponse) - 첫 응답 바이트는 서비스가 고정과 같은 트랜잭션에서 공통 표에 남기고, 같은 키의 재시도는 서비스가 지금 인가 ·
 	// 세션 · 명부 관문을 지난 뒤 그 바이트를 낸다.
 	replaySubprojectPin
+	// replayItemParent 는 카드의 부모 바꾸기다. 고정과 같은 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의 재시도는 서비스가 지금
+	// 계정 · 세션 관문을 지난 뒤 첫 응답 바이트를 낸다.
+	replayItemParent
 )
 
 // 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
@@ -46,6 +50,8 @@ const (
 	subprojectWritePattern = "POST /api/v1/projects/{id}/subprojects"
 	// subprojectPinPattern 은 카드 고정 라우트다(replaySubprojectPin).
 	subprojectPinPattern = "POST /api/v1/items/{id}/subproject"
+	// itemParentPattern 은 카드 부모 라우트다(replayItemParent).
+	itemParentPattern = "POST /api/v1/items/{id}/parent"
 )
 
 // ReplayRule 은 재생할 쓰기가 처음 처리에서 지난 인가가 무엇인가다. 순수 함수다. pattern 은 mux 가 이 요청에 실제로 고른 라우트
@@ -65,6 +71,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replaySubprojectWrite
 	case subprojectPinPattern:
 		return replaySubprojectPin
+	case itemParentPattern:
+		return replayItemParent
 	case "/":
 		if method == http.MethodPost && urlPath == screen.ProjectViewPath {
 			return replayNeedsAdmin
@@ -146,6 +154,12 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 		// 주체로 다시 잰다 - 닫히는 쪽이다.
 		if v := service.CanReviseSubprojects(p); !v.OK {
 			s.fail(w, r, &service.SubprojectForbiddenError{Reason: v.Reason})
+			return false
+		}
+	case replayItemParent:
+		// 고정과 같다 - 닿지 않는 갈래이고, 닿으면 처음 처리와 같은 계정 주체 판정을 지금 주체로 다시 잰다(닫히는 쪽).
+		if v := service.CanSetItemParent(p); !v.OK {
+			s.fail(w, r, &store.ParentGateError{Code: store.CodeParentForbidden, Reason: v.Reason})
 			return false
 		}
 	}

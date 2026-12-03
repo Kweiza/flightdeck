@@ -187,6 +187,10 @@ type ParentWrite struct {
 	// 부모). 기존 부모를 덮지 않는 입구(finish 가 이은 후속, via followup_link)가 쓴다. 「지금 부모가 없음」은 쓰기와 같은 트랜잭션에서
 	// 읽은 값이다 - 잠금 밖에서 본 값으로 고르면 그사이 남이 붙인 부모를 덮는다. 쓰는 쪽 관문(주체 · 세션)은 그대로 먼저 지난다.
 	KeepParent bool
+	// Expect 는 있을 때만 판정이 「바꾼다」로 끝난 뒤 · 쓰기 전에 지금 부모(같은 트랜잭션에서 다시 읽은 전체 좌표, 없으면 nil)로
+	// 부른다 - 거절이면 그 오류 그대로(원장 변화 0). 부른 쪽이 본 부모와 지금 부모를 맞대는 조건부 쓰기(사람 라우트의 expected_parent)다.
+	// 이미 원하는 끝 상태면(unchanged - 펴진 최종 부모로 잰다) 부르지 않는다: 원장이 이미 그 요청을 이뤘다.
+	Expect func(current *model.ItemRef) error
 }
 
 // ParentResult 는 부모 쓰기의 결과다. After 는 쓴 뒤 같은 트랜잭션에서 다시 읽은 행의 부모다(unchanged 면 지금 부모).
@@ -208,12 +212,16 @@ type ParentGateError struct {
 	Guidance string
 }
 
-// CodeSessionScope 는 세션이 쓰기 대상 항목의 프로젝트에 닿지 않는다는 ParentGateError 코드다(403).
-const CodeSessionScope = "session_scope"
-
-// CodeParentBadRef 는 부른 쪽이 자식 · 부모 좌표의 프로젝트나 항목 id 를 비워 넘겼다는 ParentGateError 코드다(400 - 배선 실수다. 상대
-// 좌표가 「부모 없음」 404 로 숨지 않게 판정 앞에서 막는다).
-const CodeParentBadRef = "parent_bad_ref"
+// ParentGateError 의 코드다(parent_bad_ref 만 400, 그 밖 403 - Status).
+const (
+	// CodeSessionScope 는 세션이 쓰기 대상 항목의 프로젝트에 닿지 않는다는 코드다.
+	CodeSessionScope = "session_scope"
+	// CodeParentForbidden 은 이 주체가 기존 카드의 부모를 바꾸지 못한다는 코드다(사람 라우트의 계정 주체 판정 - service.CanSetItemParent).
+	CodeParentForbidden = "parent_forbidden"
+	// CodeParentBadRef 는 부른 쪽이 자식 · 부모 좌표의 프로젝트나 항목 id 를 비워 넘겼다는 코드다(400 - 배선 실수다. 상대 좌표가
+	// 「부모 없음」 404 로 숨지 않게 판정 앞에서 막는다).
+	CodeParentBadRef = "parent_bad_ref"
+)
 
 func (e *ParentGateError) Error() string { return e.Code + ": " + e.Reason }
 
@@ -242,9 +250,10 @@ func badParentRef(what string, r *model.ItemRef) error {
 //     거절로 바꾸지 않는다). 세션이 있으면 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(SessionPermit) · 자식 프로젝트가 그 세션
 //     쪽 워크스페이스 안인가(ParentGateError). 「자식과 부모가 같은 명부」(판정 3 · 5)와 「이 세션이 그 자식에 쓸 수 있음」은 다른 판정이다.
 //  2. 판정 재료를 다시 읽고(KeepParent 인데 지금 부모가 있으면 여기서 그대로 둔다) judge.PlanParent - 거절이면 *judge.ParentRefusal(원장 변화 0).
-//  3. unchanged 면 쓰지 않는다(이벤트 0). 아니면 칸 쓰기 + item.parent 이벤트(같은 Tx) 뒤 행을 다시 읽어 낸다.
+//  3. unchanged 면 쓰지 않는다(이벤트 0). 아니면 Expect(있으면 - 지금 부모로 맞대기, 거절이면 원장 변화 0) 뒤 칸 쓰기 +
+//     item.parent 이벤트(같은 Tx) 뒤 행을 다시 읽어 낸다.
 func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
-	now, err := t.parentWriter(w)
+	now, err := t.ParentWriter(w)
 	if err != nil {
 		return ParentResult{}, err
 	}
@@ -258,6 +267,11 @@ func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	plan, refusal := judge.PlanParent(f)
 	if refusal != nil {
 		return ParentResult{}, refusal
+	}
+	if !plan.Unchanged && w.Expect != nil {
+		if err := w.Expect(f.Current); err != nil {
+			return ParentResult{}, err
+		}
 	}
 	res := ParentResult{Child: w.Child, Before: f.Current, After: plan.Target, FlattenedFrom: plan.FlattenedFrom,
 		Unchanged: plan.Unchanged, Via: w.Via}
@@ -279,9 +293,10 @@ func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	return res, nil
 }
 
-// parentWriter 는 SetParent 의 0 · 1 단계(쓰는 쪽)다: via · 전체 좌표 · 쓰는 쪽 관문(parentWriteGate - 이동과 같은 함수). 새 항목의 부모
-// 미리 판정(PlanNewChildParent)도 같은 길을 지난다.
-func (t *Tx) parentWriter(w ParentWrite) (auth.Principal, error) {
+// ParentWriter 는 SetParent 의 0 · 1 단계(쓰는 쪽)다: via · 전체 좌표 · 쓰는 쪽 관문(parentWriteGate - 이동과 같은 함수). 지금 주체를
+// 돌려준다. 새 항목의 부모 미리 판정(PlanNewChildParent)도 같은 길을 지나고, 멱등 기록을 재생하는 입구(사람 라우트)는 재생 **앞에서**
+// 이것만 따로 부른다 - 재생도 지금 주체 · 세션 관문을 지난 뒤에만 낸다(그 뒤 SetParent 가 같은 트랜잭션에서 한 번 더 지난다).
+func (t *Tx) ParentWriter(w ParentWrite) (auth.Principal, error) {
 	if w.Via == "" {
 		return auth.Principal{}, errors.New("부모 쓰기의 via 가 비었다")
 	}
@@ -305,7 +320,7 @@ func (t *Tx) parentWriter(w ParentWrite) (auth.Principal, error) {
 // 자식이 생긴다). 같은 좌표의 항목이 이미 있으면 판정하지 않는다 - 그 등록은 INSERT 의 중복 거절이 맡는다.
 // 떼기(w.Parent nil)는 판정할 것이 없다(unchanged).
 func (t *Tx) PlanNewChildParent(w ParentWrite, after []model.After) (judge.ParentPlan, error) {
-	if _, err := t.parentWriter(w); err != nil {
+	if _, err := t.ParentWriter(w); err != nil {
 		return judge.ParentPlan{}, err
 	}
 	if w.Parent == nil {

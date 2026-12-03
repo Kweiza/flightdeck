@@ -238,7 +238,7 @@ func renderBranchCounts(out io.Writer, b service.SubprojectBranches) {
 
 // runProjectSubWrite 는 `fd project sub set · rm · ack` 다.
 //
-// ★ 세션 몫은 이 실행의 세션 환경에서만 온다(subprojectSession) - 세션을 열지 않는다. 오프라인이면 거절된다(JudgeOffline).
+// ★ 세션 몫은 이 실행의 세션 환경에서만 온다(humanWriteSession) - 세션을 열지 않는다. 오프라인이면 거절된다(JudgeOffline).
 func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, out io.Writer) int {
 	w, why, ok := parseSubWrite(op, args)
 	if !ok {
@@ -255,7 +255,7 @@ func (a *App) runProjectSubWrite(ctx context.Context, op string, args []string, 
 	}
 
 	// ★ 「쓰기 0」 관문(세션 확인)이 아웃박스 Flush 보다 먼저다 - 세션 확인이 실패하면 쌓인 판단 POST 도 내지 않는다.
-	sess, err := a.subprojectSession(ctx)
+	sess, err := a.humanWriteSession(ctx, "fd project sub", subprojectFailure)
 	if err != nil {
 		fmt.Fprintf(out, "고치지 않았다(쓰기 0): %v\n", err)
 		return 1
@@ -353,7 +353,7 @@ func (a *App) runProjectSubPin(ctx context.Context, args []string, out io.Writer
 		fmt.Fprintln(out, "카드의 프로젝트를 정할 수 없다 - 프로젝트 저장소 안에서 부르거나 --project 를 줘라.")
 		return 2
 	}
-	sess, err := a.subprojectSession(ctx)
+	sess, err := a.humanWriteSession(ctx, "fd project sub", subprojectFailure)
 	if err != nil {
 		fmt.Fprintf(out, "고치지 않았다(쓰기 0): %v\n", err)
 		return 1
@@ -465,7 +465,8 @@ func orNone(s string) string {
 	return s
 }
 
-// subprojectSession 은 서브 프로젝트 쓰기의 세션 몫이다. 순서:
+// humanWriteSession 은 사람이 치는 계정 쓰기(서브 프로젝트 정의 · 고정 · 카드 부모)의 세션 몫이다. cmd 는 그 명령(세션 환경이
+// 부딪힐 때의 말), fail 은 세션을 서버에서 못 찾은 실패 한 줄이다. 순서:
 //
 //   - 세션 환경(FD_SESSION · 하네스의 세션 변수)이 하나도 없으면 빈 글이다 - 세션 밖의 사람 쓰기(via=cli)다.
 //   - 있으면 그 세션을 서버에서 **방금** 찾는다(readSession - 캐시 값은 안 쓴다). 못 찾거나 미도달 · 캐시뿐이거나, 둘 다 있는데
@@ -473,12 +474,12 @@ func orNone(s string) string {
 //     쓰기로 남는다.
 //
 // ★ 세션을 열지 않는다(a.sessionID · OpenSession 을 안 쓴다) - 사람이 치는 명령이 세션 생성 쓰기를 내면 안 된다.
-func (a *App) subprojectSession(ctx context.Context) (string, error) {
+func (a *App) humanWriteSession(ctx context.Context, cmd string, fail func(error) string) (string, error) {
 	fdSess := ""
 	if v, ok := a.env("FD_SESSION"); ok {
 		fdSess = strings.TrimSpace(v)
 	}
-	cc, why := a.sessionAxis("", "fd project sub")
+	cc, why := a.sessionAxis("", cmd)
 	if why != "" {
 		return "", errors.New(why)
 	}
@@ -489,7 +490,7 @@ func (a *App) subprojectSession(ctx context.Context) (string, error) {
 		sess, fresh, err := a.readSession(ctx, q)
 		switch {
 		case err != nil:
-			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 못 찾았다: %s", what, subprojectFailure(err))
+			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 못 찾았다: %s", what, fail(err))
 		case !fresh:
 			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", what)
 		case sess.ID == "":

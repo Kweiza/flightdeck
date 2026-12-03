@@ -350,6 +350,9 @@ func TestJudgePersistIdempotency(t *testing.T) {
 		// 카드 고정: 서비스가 고정과 같은 트랜잭션에서 공통 표에 남긴다 - 미들웨어는 안 남긴다.
 		{http.MethodPost, "/api/v1/items/t9-a/subproject", false, "한 트랜잭션에 쓴다"},
 		{http.MethodPost, "/api/v1/items/t9-a/subprojectX", false, "메모리 표로 충분"},
+		// 카드 부모: 고정과 같다(부모 칸 · 기록과 같은 트랜잭션).
+		{http.MethodPost, "/api/v1/items/t9-a/parent", false, "한 트랜잭션에 쓴다"},
+		{http.MethodPost, "/api/v1/items/t9-a/parentX", false, "메모리 표로 충분"},
 		// 표 밖: 경계는 구조로 잡는다(접두 문자열이면 아래가 통과한다).
 		{http.MethodPost, "/api/v1/landingX", false, "메모리 표로 충분"},
 		{http.MethodPost, "/api/v1/landing/rows/12", false, "메모리 표로 충분"},

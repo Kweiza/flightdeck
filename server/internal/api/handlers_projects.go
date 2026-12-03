@@ -140,7 +140,7 @@ func (s *server) handleSubprojectPin(w http.ResponseWriter, r *http.Request) {
 	out, err := s.svc.PinSubproject(r.Context(), service.PinInput{
 		Project: req.Project, ItemID: r.PathValue("id"), Name: req.Name, Auto: req.Auto,
 		ExpectedPin: req.ExpectedPin, ExpectedDefRev: req.ExpectedDefRev, SessionID: req.SessionID,
-		Idem: service.PinIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max},
+		Idem: service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max},
 	})
 	if err != nil {
 		s.fail(w, r, err)

@@ -93,7 +93,7 @@ func pinAuto(id string) PinInput     { return PinInput{Project: "p", ItemID: id,
 func ptr[T any](v T) *T              { return &v }
 
 func keyedPin(in PinInput, key string) PinInput {
-	in.Idem = PinIdem{Key: key, FP: "fp-" + key, ContentType: "application/json; charset=utf-8", TTL: time.Hour, Max: 64}
+	in.Idem = TxIdem{Key: key, FP: "fp-" + key, ContentType: "application/json; charset=utf-8", TTL: time.Hour, Max: 64}
 	return in
 }
 

@@ -443,7 +443,7 @@ func (a *App) sessionCoord(ccSession string) url.Values {
 }
 
 // readSession 은 `GET /sessions?<q>` 한 번이다(찾기만 한다 - 만들지 않는다). fresh 는 서버에서 방금 읽은 값인가다(미도달이면 캐시라
-// 거짓). FindSession 과 서브 프로젝트 쓰기의 세션 탐지(subprojectSession - 신선한 값만 쓴다)가 이 하나를 지난다.
+// 거짓). FindSession 과 사람 계정 쓰기의 세션 탐지(humanWriteSession - 신선한 값만 쓴다)가 이 하나를 지난다.
 func (a *App) readSession(ctx context.Context, q url.Values) (model.Session, bool, error) {
 	res, err := a.cli.Read(ctx, "/api/v1/sessions?"+q.Encode())
 	if err != nil {

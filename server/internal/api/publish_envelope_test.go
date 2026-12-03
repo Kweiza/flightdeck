@@ -382,6 +382,26 @@ func envelopeCases() []envelopeCase {
 			return ""
 		},
 	}, {
+		// 카드 부모도 계정 주체의 쓰기다(고정과 같다). 세션 없이 부르면 세션 좌표가 없다. 바뀐 것이 있어야 발행한다(빈 부모에 붙인다).
+		name: "item.parent",
+		kind: "item.parent",
+		prepare: func(t *testing.T, e *env, project, sess string) {
+			e.addItemIn(t, project, sess, itemID("env-mom", project), nil)
+			e.addItemIn(t, project, sess, itemID("env-kid", project), nil)
+			if e.rawCell("SELECT count(*) FROM account WHERE id = 'env-adm'") == "0" {
+				e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
+					sqlLit("env-adm", "env-adm", "env-adm", "admin", "2026-01-01T00:00:00.000000Z") + ")")
+			}
+		},
+		fire: func(t *testing.T, e *env, project, sess string) string {
+			tok := e.device("m-env-parent-"+project, "env-adm")
+			e.okBody(t, e.write(http.MethodPost,
+				"/api/v1/items/"+itemID("env-kid", project)+"/parent", map[string]any{
+					"project": project, "parent": map[string]any{"item": itemID("env-mom", project)},
+				}, bearer(tok)), "부모 붙이기")
+			return ""
+		},
+	}, {
 		// 사람 동작의 옮기기는 꼬리표(item.label)와 노트(judgment.note)를 한 Tx 에 써 두 건을 낸다. 세션 좌표는 없다(행위자는 주체).
 		name: "act.move",
 		kind: "item.label",

@@ -2,12 +2,8 @@ package service
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"net/http"
 	"strings"
-	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -35,14 +31,6 @@ type SubprojectPinCurrent struct {
 	Subproject judge.SubprojectAttach `json:"subproject"`
 }
 
-// PinIdem 은 고정 쓰기의 멱등 몫이다(api 가 미들웨어에서 받은 것을 넘긴다). Key 는 주체 범위 키 그대로(공통 멱등 표의 키), FP 는
-// 요청 지문, ContentType 은 응답 꼴, TTL · Max 는 공통 표의 보존 규칙이다. Key 가 비면(서버 안 호출) 멱등 기록을 안 읽고 안 쓴다.
-type PinIdem struct {
-	Key, FP, ContentType string
-	TTL                  time.Duration
-	Max                  int
-}
-
 // PinInput 은 고정 쓰기 한 건이다. 주체는 인자가 아니라 ctx 에서 읽는다.
 type PinInput struct {
 	Project, ItemID string
@@ -53,7 +41,7 @@ type PinInput struct {
 	// ExpectedDefRev 는 있을 때만 지금 서브 프로젝트 개정 머리와 맞댄다 - 화면이 본 정의(이름의 뜻)가 그 사이 바뀌었으면 409 다.
 	ExpectedDefRev *int64
 	SessionID      string
-	Idem           PinIdem
+	Idem           TxIdem
 }
 
 // PinResult 는 고정 쓰기 한 건의 결과이자 POST 응답의 꼴이다(api 가 내고 fd 가 같은 정의로 읽는다). Before · After 가 null 이면
@@ -68,17 +56,6 @@ type PinResult struct {
 	DefRev     int64                  `json:"def_rev"`
 	Via        string                 `json:"via"`
 	SessionID  string                 `json:"session_id,omitempty"`
-}
-
-// PinOutcome 은 PinSubproject 의 반환이다. Status · Body · ContentType 은 응답 그대로(첫 처리는 200 과 Result 를 직렬화한 것, 재생은
-// 첫 처리 때 같은 트랜잭션에 남긴 기록의 상태 · 바이트) - api 는 이것을 손대지 않고 낸다. Replayed 면 같은 키의 재시도를 첫 응답으로
-// 접었다(그때 Result 의 갈래는 첫 처리 당시의 것이다).
-type PinOutcome struct {
-	Result      PinResult
-	Status      int
-	Body        []byte
-	ContentType string
-	Replayed    bool
 }
 
 // pinName 은 고정 값(빈 글 = 자동)의 응답 꼴이다(null = 자동).
@@ -102,33 +79,26 @@ func pinName(pin string) *string {
 // ★ 멱등 기록은 고정 · 이벤트와 한 트랜잭션이다 - 커밋 뒤 응답을 잃은 재전송은 (그 사이 남이 고정을 바꿨어도) 첫 응답 바이트를 그대로
 // 받고 값을 되돌리지 않는다. 거절은 아무것도 안 남긴다(트랜잭션이 되감긴다) - 상태에 기댄 거절이 같은 키에 굳지 않는다.
 // ★ 이미 원하는 값이면 기대값 검사보다 먼저 unchanged 다 - 원하는 끝 상태가 원장에 있으면 그 요청은 이룬 것이다.
-// ★ 첫 응답을 남기는 자리에서 같은 키의 기록을 만나면(잠금을 안 거친 기록이 replayPin 과 저장 사이에 들어왔다 - store.ErrIdemKeyTaken)
+// ★ 첫 응답을 남기는 자리에서 같은 키의 기록을 만나면(잠금을 안 거친 기록이 replayTxIdem 과 저장 사이에 들어왔다 - store.ErrIdemKeyTaken)
 // 그 트랜잭션은 되감기고, 같은 판정을 처음부터 **한 번 더** 지난다: 관문을 다시 지나 승자 기록을 읽고 같은 지문이면 재생, 다르면 409
 // 다. 500 으로 끝내지 않는다 - 승자가 그 키의 결과다.
-func (s *Service) PinSubproject(ctx context.Context, in PinInput) (PinOutcome, error) {
+func (s *Service) PinSubproject(ctx context.Context, in PinInput) (TxOutcome[PinResult], error) {
 	if err := shapePinInput(&in); err != nil {
-		return PinOutcome{}, err
+		return TxOutcome[PinResult]{}, err
 	}
 	p, err := s.subprojectWriteGate(ctx, in.SessionID, "subproject-pin")
 	if err != nil {
-		return PinOutcome{}, err
+		return TxOutcome[PinResult]{}, err
 	}
 	if s.afterGate != nil {
 		s.afterGate()
 	}
-	out, err := s.pinOnce(ctx, p, in, 0)
-	if errors.Is(err, store.ErrIdemKeyTaken) {
-		out, err = s.pinOnce(ctx, p, in, 1)
-	}
-	if err != nil {
-		return PinOutcome{}, err
-	}
-	return out, nil
+	return retakeTxIdem(func(attempt int) (TxOutcome[PinResult], error) { return s.pinOnce(ctx, p, in, attempt) })
 }
 
 // pinOnce 는 PinSubproject 의 쓰기 트랜잭션 한 번이다(판정 순서는 PinSubproject 의 주석). attempt 는 몇 번째 시도인가다(시험 후크만 읽는다).
-func (s *Service) pinOnce(ctx context.Context, p auth.Principal, in PinInput, attempt int) (PinOutcome, error) {
-	var out PinOutcome
+func (s *Service) pinOnce(ctx context.Context, p auth.Principal, in PinInput, attempt int) (TxOutcome[PinResult], error) {
+	var out TxOutcome[PinResult]
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		p, err := s.subprojectActor(t, p)
 		if err != nil {
@@ -137,7 +107,7 @@ func (s *Service) pinOnce(ctx context.Context, p auth.Principal, in PinInput, at
 		if err := subprojectSessionGate(t, in.SessionID, in.Project); err != nil {
 			return err
 		}
-		if done, err := replayPin(t, in, &out); done || err != nil {
+		if done, err := replayTxIdem(t, in.Idem, pinIdemConflict, &out); done || err != nil {
 			return err
 		}
 		it, err := t.GetItem(in.Project, in.ItemID)
@@ -173,28 +143,14 @@ func (s *Service) pinOnce(ctx context.Context, p auth.Principal, in PinInput, at
 				return err
 			}
 		}
-		out.Result = PinResult{
+		return sealTxIdem(s, t, in.Idem, attempt, PinResult{
 			Project: in.Project, Item: in.ItemID, Before: pinName(cur), After: pinName(target), Unchanged: unchanged,
 			Subproject: judge.AttachOf(it.Paths, target, scope), DefRev: head, Via: via,
 			SessionID: in.SessionID,
-		}
-		if out.Body, err = json.Marshal(out.Result); err != nil {
-			return fmt.Errorf("고정 응답 직렬화 실패: %w", err)
-		}
-		out.Status, out.ContentType = http.StatusOK, in.Idem.ContentType
-		if in.Idem.Key == "" {
-			return nil
-		}
-		if s.beforeIdemPut != nil {
-			s.beforeIdemPut(attempt)
-		}
-		// ★ 같은 트랜잭션의 첫 응답이다 - 고정이 커밋되면 이 기록도 커밋된다. 위 replayPin 이 잠금 아래에서 「없음」을 봤는데 키가
-		//   있으면 잠금 밖 기록이 끼었다(ErrIdemKeyTaken) - 덮지 않고 되감는다(PinSubproject 가 다시 판정한다).
-		return t.PutIdemRecordOnce(store.IdemRecord{Key: in.Idem.Key, Fingerprint: in.Idem.FP, Status: out.Status,
-			ContentType: in.Idem.ContentType, Body: out.Body}, in.Idem.TTL, in.Idem.Max)
+		}, &out)
 	})
 	if err != nil {
-		return PinOutcome{}, err
+		return TxOutcome[PinResult]{}, err
 	}
 	return out, nil
 }
@@ -223,27 +179,10 @@ func shapePinInput(in *PinInput) error {
 	return nil
 }
 
-// replayPin 은 같은 키의 기록이 있으면 그 첫 응답을 out 에 채우고 참이다. 키는 같은데 요청(지문)이 다르면 409 다 - 키는 요청 하나에
-// 하나다. 쓰기 트랜잭션 안에서 인가 · 세션 관문을 지난 뒤에만 부른다(재생도 지금 관문을 지난다).
-func replayPin(t *store.Tx, in PinInput, out *PinOutcome) (bool, error) {
-	if in.Idem.Key == "" {
-		return false, nil
-	}
-	rec, found, err := t.IdemRecord(in.Idem.Key)
-	if err != nil || !found {
-		return false, err
-	}
-	if rec.Fingerprint != in.Idem.FP {
-		return true, &SubprojectConflictError{Code: CodeIdempotencyConflict,
-			Reason:   "이 멱등 키는 다른 요청에 이미 쓰였다",
-			Guidance: "키는 요청 1건에 하나다 - 새 키로 불러라."}
-	}
-	if err := json.Unmarshal(rec.Body, &out.Result); err != nil {
-		return true, fmt.Errorf("고정 쓰기의 멱등 기록을 못 읽었다: %w", err)
-	}
-	out.Status, out.Body, out.ContentType, out.Replayed = rec.Status, rec.Body, rec.ContentType, true
-	return true, nil
-}
+// pinIdemConflict 는 고정 쓰기의 같은 키 · 다른 요청 거절(409)이다 - 키는 요청 하나에 하나다.
+var pinIdemConflict = &SubprojectConflictError{Code: CodeIdempotencyConflict,
+	Reason:   "이 멱등 키는 다른 요청에 이미 쓰였다",
+	Guidance: "키는 요청 1건에 하나다 - 새 키로 불러라."}
 
 // pinTargetRefusal 은 고정할 이름이 지금 갈래로 살아 있는가다(풀기는 늘 받는다 - 복구 동작이다). 가려졌으면 409, 없으면 404 다.
 func pinTargetRefusal(scope judge.SubprojectScope, in PinInput) error {

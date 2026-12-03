@@ -1479,22 +1479,8 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (AddItemResult, 
 
 // parentOfAdd 는 add 의 부모 요청을 전체 좌표로 편다(꼴 거절은 쓰기 앞 - 400). nil 이면 부모 없음이다.
 func parentOfAdd(in AddItemInput) (*model.ItemRef, error) {
-	if in.Parent == nil {
-		return nil, nil
-	}
-	if in.Parent.Item == "" {
-		return nil, &RefusedError{What: "add", Reason: "부모(parent)의 item 이 비었다",
-			Guidance: "부모를 안 걸려면 parent 를 빼라 - 걸려면 부모 카드의 id 를 item 에, 다른 프로젝트면 그 이름을 project 에 줘라."}
-	}
-	if err := ValidateItemID(in.Parent.Item); err != nil {
-		return nil, &RefusedError{What: "add", Reason: "부모(parent): " + err.Error(),
-			Guidance: "부모는 원장에 있는 카드의 id 를 그대로 준다(앞뒤 공백 없이)."}
-	}
-	p := *in.Parent
-	if p.Project == "" {
-		p.Project = in.Project
-	}
-	return &p, nil
+	return parentRefOf("add", "부모(parent)", in.Project, in.Parent,
+		"부모를 안 걸려면 parent 를 빼라 - 걸려면 부모 카드의 id 를 item 에, 다른 프로젝트면 그 이름을 project 에 줘라.")
 }
 
 // addItem 은 AddItem 의 본체다(세션 인가 actOnSession 은 공개 메서드의 첫 문장이 한다 - authz_test 의 감사).

@@ -1519,6 +1519,7 @@ GET    /projects                    POST   /projects/{id}/remove  (잔해 지우
 GET    /projects/{id}/subprojects?history&limit  (서브 프로젝트 정의 · 개정 머리 · 명부 · 요청하면 최근 개정 - 한 읽기 스냅숏, 쓰지 않는다)
 POST   /projects/{id}/subprojects   (서브 프로젝트 정의 쓰기 set · rm · ack - 개정 하나를 추가 전용으로 남긴다. 멱등은 개정 행이 정본이다)
 POST   /items/{id}/subproject       (카드의 서브 프로젝트 고정 - 이름 하나 또는 auto. 고정 · 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트)
+POST   /items/{id}/parent           (카드의 부모 바꾸기 · 떼기 - `fd parent`. 계정 주체만(고정과 같은 판정, 공용 · 무인증 403 parent_forbidden). expected_parent 는 안 보냄 · null · 좌표 셋이고 편 뒤의 최종 부모와 맞댄다(어긋나면 409 parent_mismatch, 쓰기 0). 판정 · 쓰기는 store.Tx.SetParent 하나, 부모 칸 · item.parent 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트이고 재생 · unchanged 는 기록 · SSE 0)
 GET    /dashboard.json              GET    /notices      (꼬리 전용)  POST /sessions/{id}/prescriptions (세션 카드 파생 안 돎)
 GET    /events        (SSE)         GET    /healthz
 GET    /metrics
@@ -2181,7 +2182,7 @@ flightdeck 안쪽(이벤트 여섯의 async·이름·SessionEnd 의 폭)을 계�
 
 ### CLI `bin/fd`
 
-`status open beat note next pick add finish close move label assign amend show after land lane claim project alloc setup login logout whoami doctor admin migrate import export`
+`status open beat note next pick add finish close move label assign parent amend show after land lane claim project alloc setup login logout whoami doctor admin migrate import export`
 
 **`serve`·`mcp`·`hook` 처럼 사람이 직접 안 부르는 서브명령이 이 목록 밖에 있다.**
 `selfcheck` 가 그중 하나다 — 자동 갱신 축이 새 바이너리를 **자식으로 돌려 검증**할 때만 쓴다(§7).

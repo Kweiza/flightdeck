@@ -114,6 +114,9 @@ const (
 	// CmdProjectSubPin 은 카드의 서브 프로젝트 고정을 바꾸는 것이다(`fd project sub pin`).
 	CmdProjectSubPin = "project-sub-pin"
 
+	// CmdParent 는 이미 있는 카드의 부모를 바꾸거나 떼는 것이다(`fd parent`).
+	CmdParent = "parent"
+
 	// CmdShow 는 항목 하나의 이력을 읽는 것이다(`fd show`). **쓰기가 아니다** —
 	// 이 표의 다른 상수들과 달리 Client.Write 로 안 나가고 Client.Read 를 탄다.
 	//
@@ -217,6 +220,10 @@ func JudgeOffline(cmd string) OfflineVerdict {
 		return OfflineVerdict{OfflineRefuse,
 			"카드 고정은 지금 그 카드의 고정 · 서브 프로젝트 정의를 보고 하는 사람의 판단이다 - 아웃박스에 쌓아 몇 시간 뒤 재생하면 " +
 				"그 사이 남이 고른 고정을 낡은 뜻으로 덮는다. 서버가 돌아오면 `fd show <항목>` 으로 지금 갈래를 보고 다시 실행하라"}
+	case CmdParent:
+		return OfflineVerdict{OfflineRefuse,
+			"카드의 부모는 지금 그 카드의 부모 · 자식 · 선행을 보고 하는 사람의 판단이다 - 아웃박스에 쌓아 재생하면 그 사이 남이 바꾼 " +
+				"부모를 낡은 요청이 덮는다. 서버가 돌아오면 `fd show <항목>` 으로 지금 부모를 보고 다시 실행하라"}
 	case CmdPrescriptions:
 		// ★ 사람이 치는 명령이 아니라 Stop 훅(hook.go 의 hookStop)의 내부 호출이다. 이
 		//   거절은 훅을 안 막는다 — 훅은 fail-open 이라(hookStop 머리 주석) 경고 로그만
@@ -311,20 +318,28 @@ func OutcomeUnknownReason(cmd, path string, body []byte) string {
 			check = "`fd project sub ls --history --project " + setupShellQuote(id) + "` 로"
 		}
 	case CmdProjectSubPin:
-		// 확인은 그 카드의 show 다 - 항목은 경로에서, 대상 프로젝트는 본문에서 집는다(이 실행의 저장소가 아닐 수 있다).
-		check = "`fd show <항목>` 으로"
-		var req struct {
-			Project string `json:"project"`
-		}
-		if item := subprojectPinTarget(path); item != "" {
-			check = "`fd show " + setupShellQuote(item)
-			if json.Unmarshal(body, &req) == nil && strings.TrimSpace(req.Project) != "" {
-				check += " --project " + setupShellQuote(req.Project)
-			}
-			check += "` 으로"
-		}
+		check = cardShowCheck(subprojectPinTarget(path), body)
+	case CmdParent:
+		check = cardShowCheck(itemParentTarget(path), body)
 	}
 	return "결과 모름 — " + check + " 확인 뒤 다시(요청은 서버로 나갔는데 응답을 잃었다 - 이미 반영됐을 수 있다)"
+}
+
+// cardShowCheck 는 카드 하나를 고치는 쓰기(고정 · 부모)의 결과 모름 확인 명령이다 - 그 카드의 show. 항목은 경로에서(item - 못 집었으면
+// 빈 글), 대상 프로젝트는 본문 body 의 project 에서 집는다(이 실행의 저장소가 아닐 수 있다 - --project 로 부른 쓰기를 이 저장소의
+// show 로 확인하게 두지 않는다). 순수 함수다.
+func cardShowCheck(item string, body []byte) string {
+	if item == "" {
+		return "`fd show <항목>` 으로"
+	}
+	check := "`fd show " + setupShellQuote(item)
+	var req struct {
+		Project string `json:"project"`
+	}
+	if json.Unmarshal(body, &req) == nil && strings.TrimSpace(req.Project) != "" {
+		check += " --project " + setupShellQuote(req.Project)
+	}
+	return check + "` 으로"
 }
 
 // ErrUnreachable 은 서버에 **닿지 못했다**는 표식이다. 4xx·5xx 와 다른 축이다.

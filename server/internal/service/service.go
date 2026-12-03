@@ -207,7 +207,7 @@ type Service struct {
 	// afterAddCommit 은 시험 전용 후크다: add 의 쓰기 Tx 가 커밋된 뒤 · 응답용 되읽기 앞(남이 그 틈에 부모를 바꾸는 경합을 재는 자리).
 	afterAddCommit func()
 
-	// beforeIdemPut 은 시험 전용 후크다: 카드 고정(PinSubproject)이 쓰기 Tx 안에서 같은 키의 기록이 없음을 본 뒤(replayPin) 첫 응답을
+	// beforeIdemPut 은 시험 전용 후크다: 카드 고정(PinSubproject)이 쓰기 Tx 안에서 같은 키의 기록이 없음을 본 뒤(replayTxIdem) 첫 응답을
 	// 남기기(PutIdemRecordOnce) 직전에, 시도마다 한 번 부른다(인자는 몇 번째 시도인가 - 0 부터). 전역 잠금을 안 거친 기록이 그 틈에
 	// 들어오는 경합은 실물로 고를 수 없다. nil 이면 아무것도 안 한다.
 	beforeIdemPut func(attempt int)

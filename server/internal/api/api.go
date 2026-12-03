@@ -387,6 +387,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/projects/{id}/subprojects", s.handleListSubprojects)
 	mux.HandleFunc("POST /api/v1/projects/{id}/subprojects", s.handleReviseSubprojects)
 	mux.HandleFunc("POST /api/v1/items/{id}/subproject", s.handleSubprojectPin)
+	// 카드의 부모를 바꾸거나 뗀다(사람 전용 - MCP 도구 없음). 계정 주체만(service.CanSetItemParent), 멱등은 업무 트랜잭션.
+	mux.HandleFunc("POST /api/v1/items/{id}/parent", s.handleItemParent)
 
 	// 화면·알림·진단.
 	mux.HandleFunc("GET /api/v1/dashboard.json", s.handleDashboard)

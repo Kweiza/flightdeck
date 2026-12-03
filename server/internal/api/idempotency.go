@@ -158,6 +158,12 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 			Reason: "고정과 멱등 기록을 한 트랜잭션에 쓴다 - 커밋 직후 재기동이 끼어도 같은 키의 재시도가 첫 응답을 받는다. " +
 				"미들웨어 기록은 커밋 뒤라 그 틈을 못 막고, 재생 앞의 세션 · 명부 관문을 못 지난다"}
 
+	// 카드 부모도 같다(업무 트랜잭션이 멱등 정본 - service.SetItemParent).
+	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "parent":
+		return PersistVerdict{
+			Reason: "부모 칸 · 기록과 멱등 기록을 한 트랜잭션에 쓴다 - 커밋 직후 재기동이 끼어도 같은 키의 재시도가 첫 응답을 받는다. " +
+				"미들웨어 기록은 커밋 뒤라 그 틈을 못 막고, 재생 앞의 계정 · 세션 관문을 못 지난다"}
+
 	case post && len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "judgments":
 		return PersistVerdict{Persist: true,
 			Reason: "판단은 추가 전용이다(UPDATE·DELETE 를 트리거가 막는다) — 중복이 들어가면 되돌릴 방법이 없다"}
@@ -284,8 +290,8 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //   - 서브 프로젝트 쓰기 라우트(replaySubprojectWrite): 어느 응답도 안 남긴다 - 멱등은 개정 행이 정본이다(개정과 같은 트랜잭션에
 //     키 · 지문을 쓴다). 미들웨어의 기록은 커밋 뒤라 그 사이 재기동이 끼면 없고, 있으면 옛 거절(지금 상태에 기댄 409 · 404 · 꼴
 //     400)이나 옛 current 를 강등 뒤에도 재생한다. 같은 키의 재시도는 핸들러가 처음부터 다시 지나 개정을 찾는다.
-//   - 카드 고정 라우트(replaySubprojectPin): 어느 응답도 안 남긴다 - 서비스가 고정과 같은 트랜잭션에서 200 의 바이트만 공통 표에
-//     남긴다(거절은 저장 0). 같은 키의 재시도는 핸들러가 지금 관문을 지난 뒤 그 기록을 찾는다.
+//   - 업무 트랜잭션 멱등 라우트(txLedgerRule - 카드 고정 · 카드 부모): 어느 응답도 안 남긴다 - 서비스가 쓰기와 같은 트랜잭션에서 200
+//     의 바이트만 공통 표에 남긴다(거절은 저장 0). 같은 키의 재시도는 핸들러가 지금 관문을 지난 뒤 그 기록을 찾는다.
 //   - 부모 판정 거절(judge.IsParentCode - 판정 표의 코드 전부: 부모 없음 · 워크스페이스 밖 · 자식 있음 · 부모를 선행으로 …): 안 남긴다 -
 //     아무것도 쓰지 않은 거절이고 원장 상태에 기댄다. 남기면 부모 카드를 만든 뒤(또는 선행을 끊은 뒤) 같은 키의 재시도(CLI 의 add 는
 //     본문으로 키를 고정한다)가 옛 404 · 409 를 재생한다. 어느 라우트의 것이든 같은 판정 표의 코드다.
@@ -294,7 +300,7 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 // code 는 오류 응답 본문의 code 다(RecordedErrorCode, 오류 본문이 아니면 빈 글).
 func KeepIdemResponse(rule replayRule, status int, code string) bool {
 	switch {
-	case rule == replaySubprojectWrite, rule == replaySubprojectPin:
+	case rule == replaySubprojectWrite, txLedgerRule(rule):
 		return false
 	case status >= http.StatusInternalServerError:
 		return false
@@ -438,7 +444,7 @@ type idemBacking interface {
 type idemRoute struct {
 	persist  bool // 응답을 영속 표에 남긴다(JudgePersistIdempotency)
 	revision bool // 멱등 정본이 서브 프로젝트 개정 행이다(replaySubprojectWrite)
-	// txLedger 는 멱등 기록을 서비스가 업무 트랜잭션에서 영속 공통 표에 남기고 읽는 라우트다(replaySubprojectPin). begin 은 이
+	// txLedger 는 멱등 기록을 서비스가 업무 트랜잭션에서 영속 공통 표에 남기고 읽는 라우트다(txLedgerRule). begin 은 이
 	// 라우트의 같은 지문 기록을 **재생하지 않고** 핸들러로 넘긴다 - 여기서 재생하면 서비스의 세션 · 명부 관문을 건너뛴다. 다른 지문은
 	// 여기서도 충돌이다(재생이 아니라 거절이라 관문과 무관하다).
 	txLedger bool
@@ -446,7 +452,13 @@ type idemRoute struct {
 
 // idemRouteOf 는 미들웨어가 고른 라우트 종류와 영속 판정에서 idemRoute 를 짓는다(begin 의 입력).
 func idemRouteOf(pv PersistVerdict, rule replayRule) idemRoute {
-	return idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite, txLedger: rule == replaySubprojectPin}
+	return idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite, txLedger: txLedgerRule(rule)}
+}
+
+// txLedgerRule 은 라우트 종류 rule 이 업무 트랜잭션 멱등 라우트인가다(서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 -
+// service.TxIdem). 미들웨어의 저장 판정(KeepIdemResponse)과 begin 의 재생 넘김(idemRouteOf)이 이 하나를 본다.
+func txLedgerRule(rule replayRule) bool {
+	return rule == replaySubprojectPin || rule == replayItemParent
 }
 
 // errIdemLookup 은 키 이름 공간의 조회(영속 공통 원장 · 개정 원장)가 실패했다는 표식이다. 「키 없음」과 다른 반환이다 - 없음으로

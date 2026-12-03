@@ -196,6 +196,28 @@ says "가족: 미확인" with the cause (it does not mean "no parent or children
 as `family` (`parent` · `parent_missing` · `open` · `total` · `children`, coordinates as `{project, item}`); a card with neither
 parent nor children gets no line. A response from an older server without that field prints no family lines.
 
+A person changes the parent of an existing card (there is no MCP tool for it):
+
+```bash
+fd parent kid ui                       # put kid under ui (if ui is a child, under ui's parent)
+fd parent kid ui --parent-project web  # under a card of another project in the same workspace
+fd parent kid --none                   # detach the parent (closed cards too)
+fd parent kid ui --expect-none         # refuse if someone attached a parent meanwhile (409 parent_mismatch, nothing written)
+fd parent kid --none --expect ui       # detach only while the parent is still ui
+```
+
+- Over REST it is `POST /api/v1/items/{id}/parent` with `{"project", "parent": {item, project?} | null, "expected_parent"?}`.
+  Leave `expected_parent` out to skip the check; `null` means "had no parent", a coordinate means "had that parent". It is compared
+  with the final parent after flattening.
+- Writers are account-bound device tokens (`fd login`) or the web screen (the same rule as subproject pins). The shared token and
+  anonymous requests get 403 `parent_forbidden`. Inside a session the write is attributed to that session.
+- The result line is the actual before → after the server decided. If the card already has that parent it says "unchanged" and
+  writes no ledger record and no board event. A retry with the same idempotency key is re-authorized and then gets the first
+  response back (no record, no event).
+- If the server is an older build that does not know parents, fd stops before sending (`/healthz` `item_parent`). A server that does
+  not know the route (plain 404 or `no_route`) gets a different line from a missing card or parent (404 `item_missing` ·
+  `parent_missing`).
+
 ### 4 skills
 
 | Skill | When |

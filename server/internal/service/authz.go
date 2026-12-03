@@ -334,16 +334,29 @@ func CanAssign(p auth.Principal, owner, current string) SessionAuthz {
 }
 
 // CanReviseSubprojects 는 주체 p 가 서브 프로젝트 정의를 고쳐도 되는가다(set · rm · ack). 순수 함수다. 서비스(ReviseSubprojects -
-// 같은 키의 재시도도 그 함수를 처음부터 다시 지난다)가 이 판정 하나만 거친다.
-//
-//   - 통과: **계정이 정해진** 기기 토큰(그 기기가 있다)이나 화면 세션. 역할은 묻지 않는다 - 정의는 구성원 누구나 고친다(관리자 전용이
-//     아니다). 개정의 작성자 · 기기가 이 주체에서 나온다.
-//   - 거절: 전환 단계 주체(공용 토큰 · 무인증) - 새 동사라 지킬 옛 동작이 없고, 누구인지 모르면 개정의 작성자가 빈다(CanAssign 과 같은
-//     까닭). 부트스트랩 · 게이트를 안 지난 영값 주체 · 모르는 갈래 · 화면 밖 경로의 화면 세션도 거절이다(닫히는 쪽).
+// 같은 키의 재시도도 그 함수를 처음부터 다시 지난다)가 이 판정 하나만 거친다. 규칙은 canWriteAsAccount 다 - 정의는 구성원 누구나
+// 고친다(관리자 전용이 아니다). 개정의 작성자 · 기기가 이 주체에서 나온다.
 func CanReviseSubprojects(p auth.Principal) SessionAuthz {
+	return canWriteAsAccount(p, "서브 프로젝트를 고칠")
+}
+
+// CanSetItemParent 는 주체 p 가 이미 있는 카드의 부모를 바꾸거나 떼도 되는가다(사람 라우트 POST /api/v1/items/{id}/parent). 순수
+// 함수다. 카드 고정과 같은 규칙(canWriteAsAccount)이다 - 새 동사라 지킬 옛 동작이 없고, 누구인지 모르는 주체(공용 토큰 · 무인증)에게
+// 새 권한을 주지 않는다. add 의 부모 · finish 후속의 기본 부모는 기존 부모를 덮지 않으므로(새 카드 · 빈 칸만) 이 판정의 우회로가 아니다.
+func CanSetItemParent(p auth.Principal) SessionAuthz {
+	return canWriteAsAccount(p, "카드의 부모를 바꿀")
+}
+
+// canWriteAsAccount 는 계정 주체만 하는 쓰기(서브 프로젝트 정의 · 카드 고정 · 카드 부모)의 판정 하나다. 순수 함수다. what 은 거절
+// 문구의 동사구(「…할 수 없다」 앞)다.
+//
+//   - 통과: **계정이 정해진** 기기 토큰(그 기기가 있다)이나 화면 세션. 역할은 묻지 않는다.
+//   - 거절: 전환 단계 주체(공용 토큰 · 무인증) - 새 동사라 지킬 옛 동작이 없고, 누구인지 모르면 기록의 작성자가 빈다(CanAssign 과 같은
+//     까닭). 부트스트랩 · 게이트를 안 지난 영값 주체 · 모르는 갈래 · 화면 밖 경로의 화면 세션도 거절이다(닫히는 쪽).
+func canWriteAsAccount(p auth.Principal, what string) SessionAuthz {
 	if p.AccountID == "" {
-		return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 서브 프로젝트를 고칠 수 없다 - 계정이 정해진 주체(기기 토큰 · 화면 세션)만 한다",
-			clip(p.Label(), 32))}
+		return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 %s 수 없다 - 계정이 정해진 주체(기기 토큰 · 화면 세션)만 한다",
+			clip(p.Label(), 32), what)}
 	}
 	switch {
 	case p.Kind == auth.KindDevice && p.MachineID != "":
@@ -351,21 +364,34 @@ func CanReviseSubprojects(p auth.Principal) SessionAuthz {
 	case p.Kind == auth.KindWeb && p.Screen:
 		return SessionAuthz{OK: true, Reason: "계정의 화면 세션이다"}
 	}
-	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 서브 프로젝트를 고칠 수 없다 - 기기 토큰이나 화면에서만 한다", clip(p.Label(), 32))}
+	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 %s 수 없다 - 기기 토큰이나 화면에서만 한다", clip(p.Label(), 32), what)}
 }
 
-// subprojectWriteGate 는 서브 프로젝트 쓰기(정의 · 고정)의 잠금 밖 관문이다(쓰기 0): 화면 주체는 세션을 못 대고(400), 인가
-// (CanReviseSubprojects, 403 - 세션 조회 전에 계정 없는 주체를 거른다), 세션이 그 기기의 것인가(actOnSession). 그 주체를 돌려준다.
-func (s *Service) subprojectWriteGate(ctx context.Context, sessionID, what string) (auth.Principal, error) {
+// accountWriteGate 는 사람이 치는 계정 쓰기(서브 프로젝트 정의 · 카드 고정 · 카드 부모)의 잠금 밖 관문 하나다(쓰기 0): 화면 주체는
+// 세션을 못 대고(screenSession - 400), 인가(permit, 403 - 세션 조회 전에 계정 없는 주체를 거른다), 세션이 그 기기의 것인가
+// (actOnSession). 그 주체를 돌려준다. 입구마다 다른 것은 거절의 꼴(screenSession · permit)과 동사(what)뿐이다.
+func (s *Service) accountWriteGate(ctx context.Context, sessionID, what string, screenSession error,
+	permit func(auth.Principal) error) (auth.Principal, error) {
 	p := principalOf(ctx)
 	if p.Screen && sessionID != "" {
-		return p, &SubprojectBadRequestError{Code: CodeSubprojectSession,
-			Reason: "화면 주체가 세션을 댔다 - 화면의 쓰기는 세션 몫이 아니다", Guidance: "session_id 를 빼라."}
+		return p, screenSession
 	}
-	if v := CanReviseSubprojects(p); !v.OK {
-		return p, &SubprojectForbiddenError{Reason: v.Reason}
+	if err := permit(p); err != nil {
+		return p, err
 	}
 	return p, s.actOnSession(ctx, sessionID, what)
+}
+
+// subprojectWriteGate 는 서브 프로젝트 쓰기(정의 · 고정)의 accountWriteGate 다(CanReviseSubprojects 403 · 화면 세션 400 subproject_session).
+func (s *Service) subprojectWriteGate(ctx context.Context, sessionID, what string) (auth.Principal, error) {
+	return s.accountWriteGate(ctx, sessionID, what, &SubprojectBadRequestError{Code: CodeSubprojectSession,
+		Reason: "화면 주체가 세션을 댔다 - 화면의 쓰기는 세션 몫이 아니다", Guidance: "session_id 를 빼라."},
+		func(p auth.Principal) error {
+			if v := CanReviseSubprojects(p); !v.OK {
+				return &SubprojectForbiddenError{Reason: v.Reason}
+			}
+			return nil
+		})
 }
 
 // SubprojectForbiddenError 는 CanReviseSubprojects 가 거절한 403 이다. 아무것도 쓰기 전이다.
