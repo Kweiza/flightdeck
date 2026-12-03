@@ -75,8 +75,8 @@ func (t *Tx) PutInbox(sessionID, socket, mode string, obs LaunchObs, at time.Tim
 	if strings.TrimSpace(socket) == "" {
 		return model.SessionInbox{}, fmt.Errorf("세션 받는 곳의 소켓이 비었다(session_id=%q)", clip(sessionID, 64))
 	}
-	var cur sql.NullString // 이 세션의 받는 곳 소켓(행이 없으면 NULL - session_id 가 키라 많아야 하나)
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT socket FROM session_inbox WHERE session_id = ?`, sess.ID).Scan(&cur); err != nil &&
+	var cur, prev sql.NullString // 이 세션의 받는 곳 소켓 · 관측 세대(행이 없으면 NULL - session_id 가 키라 많아야 하나)
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT socket, seen_at FROM session_inbox WHERE session_id = ?`, sess.ID).Scan(&cur, &prev); err != nil &&
 		!errors.Is(err, sql.ErrNoRows) {
 		return model.SessionInbox{}, fmt.Errorf("세션 받는 곳 조회 실패(session_id=%q): %w", clip(sess.ID, 64), err)
 	}
@@ -99,7 +99,10 @@ func (t *Tx) PutInbox(sessionID, socket, mode string, obs LaunchObs, at time.Tim
 		sess.MachineID, socket, sess.ID); err != nil {
 		return model.SessionInbox{}, fmt.Errorf("같은 소켓의 옛 받는 곳 지우기 실패(session_id=%q): %w", clip(sess.ID, 64), err)
 	}
-	seen := atStamp(at)
+	seen, err := nextGeneration(atStamp(at), prev)
+	if err != nil {
+		return model.SessionInbox{}, err
+	}
 	if _, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO session_inbox(session_id, machine_id, socket, mode, seen_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET machine_id = excluded.machine_id, socket = excluded.socket,
@@ -114,6 +117,32 @@ func (t *Tx) PutInbox(sessionID, socket, mode string, obs LaunchObs, at time.Tim
 		return model.SessionInbox{}, err
 	}
 	return model.SessionInbox{SessionID: sess.ID, CCSessionID: sess.CCSessionID, Socket: socket, Mode: mode, SeenAt: seen}, nil
+}
+
+// nextGeneration 은 다시 적는 받는 곳의 관측 세대다: GREATEST(at, 이전 세대 + 1µs). 같은 세션의 두 등록이 같은 마이크로초로 잘려도
+// 세대가 갈려야 옛 세대로 읽은 지우기(DropInbox)가 새 등록을 못 지운다 - 시계가 뒤로 가도 세대는 커진다. 이전 행이 없으면 at 그대로다.
+// 같은 Tx(전역 쓰기 잠금) 안에서 읽은 이전 값이라 두 쓰기가 같은 세대를 못 잡는다.
+func nextGeneration(at time.Time, prev sql.NullString) (time.Time, error) {
+	if !prev.Valid {
+		return at, nil
+	}
+	p, err := parseTime(prev.String)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if floor := p.UTC().Truncate(time.Microsecond).Add(time.Microsecond); at.Before(floor) {
+		return floor, nil
+	}
+	return at, nil
+}
+
+// ParseStamp 는 원장이 낸 시각 표기(model.StampLayout - 마이크로초 6자리 고정)를 정확히 그 꼴일 때만 읽는다. 고정 자리 레이아웃이라
+// time.Parse 가 소수부가 정확히 6자리가 아니거나(더 길면 남은 글, 짧으면 자리 부족) 시간대가 Z 가 아니면 거절한다 - RFC3339Nano 로
+// 읽으면 7자리 넘는 소수부를 받아 나노초로 들고, 저장 표기로 찍을 때 잘려 다른 세대를 지운다. 세대를 맞대는 지우기가 받은 값을 바꾸지
+// 않고 쓰게 한다.
+func ParseStamp(s string) (time.Time, bool) {
+	t, err := time.Parse(timeLayout, s)
+	return t, err == nil
 }
 
 // PutInbox 는 단발 트랜잭션이다.
@@ -132,7 +161,8 @@ func (s *Store) PutInbox(ctx context.Context, sessionID, socket, mode string, ob
 //
 // seenAt 이 nil 이 아니면 **관측 세대**도 같을 때만 지운다(seen_at - 받는 곳을 적을 때마다 새로 찍힌다). 소켓 경로는 프로세스 id 로
 // 지어져 다시 쓰이므로, 보드가 읽은 뒤 같은 세션이 같은 경로로 다시 적었으면(새 프로세스) 소켓만 맞대서는 그 새 등록을 지운다.
-// 세대는 정확 일치다: 저장 해상도(마이크로초) 밖의 자리가 있는 값은 어느 행과도 같지 않다(0 행). nil 은 옛 보드(소켓만)다.
+// 세대는 정확 일치다: 저장 해상도(마이크로초) 밖의 자리가 있는 값은 어느 행과도 같지 않다(0 행 - 받은 글의 꼴은 service 가 ParseStamp
+// 로 먼저 거른다). nil 은 옛 보드(소켓만)다.
 //
 // ★ 단발 트랜잭션(전역 잠금)으로 지운다. 트랜잭션 밖에서 곧장 지우면, 같은 세션의 받는 곳을 적는 쓰기가
 // 전역 잠금을 쥐고 아직 그 행을 안 만진 사이에 삭제가 먼저 커밋된다 - 쓰기를 한 줄로 세운 규칙의 구멍이다.

@@ -360,7 +360,7 @@ class FdTransport(unittest.TestCase):
         keep = self.with_fd("http://fd.example.internal:7420", rec)
         try:
             got = [B.fd_get("/api/v1/projects"), B.fd_get("/healthz"), B.fd_get("/api/v1/whoami"),
-                   B.fd_post("/api/v1/judgments", {"title": "t"}), B.drop_inbox("s1", "/tmp/x.sock")]
+                   B.fd_post("/api/v1/judgments", {"title": "t"}), B.drop_inbox("s1", "/tmp/x.sock", "2026-11-24T00:00:00.500000Z")]
             health = B.health_of()
         finally:
             B.fd_config, B.FD_OPENER = keep
@@ -1341,13 +1341,37 @@ class BoardScript(unittest.TestCase):
             ({"result": "unread"}, "알림: 받는 곳을 못 읽음"),
             ({"result": "constructor"}, ""), ({"result": "rm -rf"}, ""), ({}, ""), (None, ""), ("written", ""),
             ({"ok": True, "sent": 1, "failed": []}, ""),  # 옛 보드 서버의 notify(result 없음): 지어내지 않는다
+            ({"result": "bad_card_id", "why": "bad_card_id"}, "알림: 카드 id 꼴이 어긋나 안 보냄"),
+        ]
+        warned = [  # 같은 칸에서 쓴 곳과 미확인 곳이 함께: 두 수를 다 싣고 경고 꼴
+            ({"result": "written", "sent": 1, "unknown": 1, "rung": 1, "climbed": 0},
+             "알림: ① 카드 1곳 소켓에 씀(받았는지는 모름), 1곳 전송 여부 미확인(다시 안 보냄)"),
+            ({"result": "written", "sent": 2, "unknown": 3, "rung": 5, "climbed": 1, "untried": 1, "untried_why": "deadline"},
+             "알림: ⑤ 프로젝트 전체로 올림, 2곳 소켓에 씀(받았는지는 모름), 3곳 전송 여부 미확인(다시 안 보냄) · 미시도 1곳(시간 예산 넘음)"),
         ]
         code = (self.build([], ["const RUNG_LABEL =", "const UNTRIED_WHY =", "function toldLine("], "toldLine") +
-                "const toldLine = build({});\nconsole.log(JSON.stringify(%s.map((c) => toldLine(c[0]))));\n" % json.dumps(cases))
+                "const toldLine = build({});\nconsole.log(JSON.stringify(%s.map((c) => toldLine(c[0]))));\n"
+                % json.dumps(cases + warned))
         got = self.node(code)
         for (n, want), g in zip(cases, got):
             with self.subTest(n=n):
-                self.assertEqual(g, want)
+                self.assertEqual(g, {"text": want, "warn": False})
+        for (n, want), g in zip(warned, got[len(cases):]):
+            with self.subTest(n=n):
+                self.assertEqual(g, {"text": want, "warn": True})
+
+    def test_told_status_marks_partial_unknown_as_warning(self):
+        """상태 줄은 쓴 곳 · 미확인 곳이 함께일 때 경고 꼴(setStatus 의 err)로 보인다. 그 밖의 알림 결과는 보통 꼴이다."""
+        code = (self.build(["setStatus", "popup"], ["const RUNG_LABEL =", "const UNTRIED_WHY =", "function toldLine(",
+                                                     "function toldStatus("], "toldStatus") +
+                "const out = [];\n"
+                "const toldStatus = build({ setStatus: (t, e) => out.push([t, !!e]), popup: () => {} });\n"
+                "toldStatus({ notify: { result: 'written', sent: 1, unknown: 1, rung: 1, climbed: 0 } }, '저장함');\n"
+                "toldStatus({ notify: { result: 'written', sent: 1, unknown: 0, rung: 1, climbed: 0 } }, '저장함');\n"
+                "console.log(JSON.stringify(out));\n")
+        got = self.node(code)
+        self.assertEqual(got, [["저장함 · 알림: ① 카드 1곳 소켓에 씀(받았는지는 모름), 1곳 전송 여부 미확인(다시 안 보냄)", True],
+                               ["저장함 · 알림: ① 카드 1곳 소켓에 씀(받았는지는 모름)", False]])
 
     # ---- 동작 답 ----
 

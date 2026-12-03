@@ -35,7 +35,9 @@ CLAUDE_CODE_MESSAGING_TOKEN 은 어디에도 없다: 훅이 읽지도 보내지�
 남의 세션에 잘못 가지 않게: 소켓 경로는 pid 로 지어져 다시 쓰일 수 있다. 메시지에 그 카드의 **지금** session_id(cc)를
 싣는다, 받는 세션은 자기 id 와 다르면 버린다. 원장은 한 기계 · 한 소켓에 한 세션만 남기고(같은 소켓의 옛 행은 쓰기 때
 지움), 연결이 안 되는 소켓(확정된 죽은 주소)의 받는 곳은 보드가 지운다(DELETE, 소켓과 읽은 관측 세대 seen_at 이 같을 때만 - 그
-사이 같은 경로로 다시 적은 등록은 산다).
+사이 같은 경로로 다시 적은 등록은 산다). 지우기는 서버가 세대 조건 지우기를 안다는 표지(route.delete_generation)가 있고 그 줄에
+seen_at 이 있을 때만 한다: 옛 서버는 모르는 seen_at 을 조용히 버리고 소켓만으로 지워, 그 사이 다시 적은 등록을 지운다. 표지가
+없거나(옛 서버 · item 없는 옛 길) seen_at 이 빠지면 안 지운다 - 죽은 주소가 남는 쪽이 안전하다(다음 알림이 다시 본다).
 
 옮겨 가는 동안(옛 등록 파일): 0.45.x 플러그인으로 뜬 세션은 받는 곳을 원장이 아니라 BOARD_SESSIONS/<session_id>.json
 에 적는다. 그 파일의 cc 와 그 세션을 띄운 폴더(project_dir)를 같은 GET 의 legacy 로 물어, 원장이 이 프로젝트 · 이
@@ -68,7 +70,7 @@ ACTION_NAMES = {"note": "댓글", "done": "했어", "choose": "선택", "move": 
 # route 를 모르는 옛 서버 · 카드 없는 알림).
 RUNG_NAMES = {1: "card", 2: "subproject", 3: "project", 4: "workspace_root", 5: "project_all"}
 SUBPROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")  # 결과에 싣는 서브 프로젝트 이름의 꼴(정의의 꼴 검사와 같다)
-SENT, FAILED, UNKNOWN = "sent", "failed", "unknown"  # 전송 결과 셋(post)
+SENT, FAILED, UNKNOWN, UNTRIED = "sent", "failed", "unknown", "untried"  # 전송 결과 넷(post)
 BYPASS_MODES = ("bypassPermissions", "plan")  # 문서: bypass 를 쓸 수 있는 터미널 세션의 plan 은 bypass 갈래로 센다
 
 
@@ -139,8 +141,9 @@ def error_code(body):
     return err.get("code") if isinstance(err, dict) and isinstance(err.get("code"), str) else ""
 
 
-def ledger_entry(e):
-    """원장 받는 곳 한 줄 -> 보낼 곳, 꼴이 어긋나면 None. seen_at 은 읽은 관측 세대(지우기 조건, 문자열 그대로)."""
+def ledger_entry(e, generation=False):
+    """원장 받는 곳 한 줄 -> 보낼 곳, 꼴이 어긋나면 None. seen_at 은 읽은 관측 세대(지우기 조건, 문자열 그대로)이고, 서버가 세대 조건
+    지우기를 안다고 밝혔을 때(generation - route.delete_generation)만 싣는다. 없으면 None - 그 받는 곳은 지우지 않는다(forget)."""
     if not isinstance(e, dict):
         return None
     cc, sock, sid, mode = e.get("cc_session_id"), e.get("socket"), e.get("session_id"), e.get("mode", "")
@@ -149,15 +152,17 @@ def ledger_entry(e):
         return None
     seen = e.get("seen_at")
     return {"session_id": cc, "fd_session": sid, "socket": sock, "mode": mode or "", "source": "ledger",
-            "seen_at": seen if isinstance(seen, str) and seen else None}
+            "seen_at": seen if generation and isinstance(seen, str) and seen else None}
 
 
 def ladder_of(route, project, item):
     """응답의 route -> 칸 목록 [{rung, name, subproject, entries}], 망가졌으면 None. 순수 함수.
-    칸 번호 · 이름이 계약과 다르거나, 오름차순이 아니거나, (project, item) 이 물은 것과 다르거나, 세션 한 줄이라도 꼴이 어긋나면
-    통째 망가진 것이다 - 한 줄을 버리고 걸으면 그 칸이 비어 아래 칸(남의 세션)으로 올라간다."""
-    if not isinstance(route, dict) or route.get("project", project) != project or route.get("item") != item:
+    칸 번호 · 이름이 계약과 다르거나, 오름차순이 아니거나, (project, item) 이 없거나 물은 것과 정확히 같지 않거나, 세션 한 줄이라도
+    꼴이 어긋나면 통째 망가진 것이다 - 한 줄을 버리고 걸으면 그 칸이 비어 아래 칸(남의 세션)으로 올라간다. project 칸이 없는 route 를
+    물은 프로젝트로 치지 않는다(남의 프로젝트 동명 카드의 사다리를 못 거른다)."""
+    if not isinstance(route, dict) or route.get("project") != project or route.get("item") != item:
         return None
+    generation = route.get("delete_generation") is True  # 세대 조건 지우기를 아는 서버(아니면 지우지 않는다)
     rungs = route.get("rungs")
     if not isinstance(rungs, list):
         return None
@@ -168,7 +173,7 @@ def ladder_of(route, project, item):
         n, sessions = r.get("rung"), r.get("sessions")
         if type(n) is not int or n not in RUNG_NAMES or n <= last or r.get("name") != RUNG_NAMES[n] or not isinstance(sessions, list):
             return None
-        entries = [ledger_entry(e) for e in sessions]
+        entries = [ledger_entry(e, generation) for e in sessions]
         if None in entries:
             return None
         sub = r.get("subproject") if n == 2 else ""
@@ -184,12 +189,13 @@ def targets(project, fetch, registry=None, environ=None, item="", budget=None):
     cc, fd_session 은 원장의 카드 id(옛 등록이면 없음).
 
     item 이 있으면 그 카드의 사다리를 묻는다. 섞인 판(README 「세션에 알림」):
-      - 200 + route 없음(item 을 모르는 옛 서버): 예전 규칙 - 칸 0 하나에 그 프로젝트 전부.
+      - 200 + route 없음(item 을 모르는 옛 서버): 예전 규칙 - 칸 0 하나에 그 프로젝트 전부. 세대 조건 지우기를 모르는 서버라
+        받는 곳을 지우지 않는다(seen_at 을 싣지 않는다).
       - route.rungs [] : 확정된 빈 사다리(원장 후보 없음). 망가진 route: 읽기 실패(보내지 않는다).
       - 404 fd 오류(not_found - 카드 없음) · 403 · 400 · 5xx: 읽기 실패. item 을 빼고 전체로 다시 묻지 않는다(카드별 수신 권한을
         재구성할 수 없고, 숨긴 카드를 전체 발송으로 바꾸게 된다).
       - fd 오류 꼴이 아닌 404 · 405(받는 곳 경로가 없는 018 이전 서버): 읽기 실패.
-    item 이 없으면(카드 없는 알림) 예전 규칙이다.
+    item 이 없으면(카드 없는 알림) 예전 규칙이다(지우지 않는다 - 표지를 실을 route 가 없다).
     옛 등록(0.45.x)은 원장이 이 프로젝트 · 기계의 것이라 답한 것만, 사다리 **모든** 칸의 cc · 소켓과 겹치지 않는 것만 ⑤ 에 합친다
     (⑤ 가 없으면 ⑤ 를 새로 둔다, 예전 규칙이면 칸 0 에)."""
     registry = registry or REGISTRY
@@ -281,19 +287,24 @@ def wire_line(entry, body):
 AFTER_CONNECT = None
 
 
-def post(entry, body, timeout=SEND_TIMEOUT):
-    """한 세션에 한 줄. (결과, 까닭) - 결과는 셋이다.
+def post(entry, body, budget):
+    """한 세션에 한 줄. (결과, 까닭) - 결과는 넷이다. 기한은 블로킹 연산(connect · sendall)마다 예산의 남은 몫(SEND_TIMEOUT 상한)으로
+    다시 건다 - connect 가 남은 몫을 다 쓴 뒤 sendall 이 새 타임아웃으로 시작하지 않게.
+      UNTRIED: 쓰기 직전에 예산이 다했다(까닭 deadline) - 연결은 섰지만 한 바이트도 안 썼다. 미시도로 센다.
       FAILED: 보내기 전 확정 실패(연결이 안 섰다 - 한 바이트도 안 갔다). 까닭이 dead_* 면 확정된 죽은 주소(받는 곳을 지울 것).
       SENT: 줄 전부를 소켓에 썼다. 받는 쪽이 읽었거나 붙들었는지는 모른다(수신 확인이 아니다). 쓴 뒤의 shutdown 실패는 결과를
             바꾸지 않는다 - 줄은 이미 갔다.
       UNKNOWN: 연결 뒤 쓰기가 끊겼다(시간 초과 · 끊긴 파이프) - 일부 또는 전부 갔을 수 있다. 다른 곳에 다시 울리지 않는다."""
     line = wire_line(entry, body)
+    wait = budget.wait(SEND_TIMEOUT)
+    if wait is None:
+        return UNTRIED, "deadline"
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     except OSError as e:
         return FAILED, "error_%s" % (e.__class__.__name__,)
     try:
-        s.settimeout(timeout)
+        s.settimeout(wait)
         try:
             s.connect(entry["socket"])
         except FileNotFoundError:
@@ -306,7 +317,11 @@ def post(entry, body, timeout=SEND_TIMEOUT):
             return FAILED, "error_%s" % (e.__class__.__name__,)
         if AFTER_CONNECT:
             AFTER_CONNECT(entry)
+        wait = budget.wait(SEND_TIMEOUT)  # connect 가 쓴 만큼 줄어든 남은 몫
+        if wait is None:
+            return UNTRIED, "deadline"
         try:
+            s.settimeout(wait)
             s.sendall(line)
         except socket.timeout:
             return UNKNOWN, "unknown_timeout"
@@ -323,9 +338,13 @@ def post(entry, body, timeout=SEND_TIMEOUT):
 
 def forget(entry, registry, drop, budget=None):
     """확정된 죽은 주소의 받는 곳을 지운다. 원장이면 drop(카드 id, 소켓, 읽은 seen_at, timeout) - 서버는 소켓과 관측 세대가 같을
-    때만 지운다(그 사이 같은 경로로 다시 적은 등록은 산다). 옛 등록이면 그 파일. 남은 예산이 없으면 안 지운다(다음 알림이 다시 본다)."""
+    때만 지운다(그 사이 같은 경로로 다시 적은 등록은 산다). 세대를 모르면(seen_at 없음 - 표지 없는 서버 · 옛 길 · 칸 빠진 줄) 안
+    지운다. 옛 등록이면 그 파일. 남은 예산이 없으면 안 지운다(다음 알림이 다시 본다)."""
     try:
         if entry.get("source") == "ledger":
+            if not entry.get("seen_at"):
+                sys.stderr.write("BOARD_NOTIFY_FORGET_SKIPPED no_generation\n")
+                return
             wait = budget.wait() if budget else None
             if wait is None:
                 sys.stderr.write("BOARD_NOTIFY_FORGET_SKIPPED deadline\n")
@@ -343,12 +362,21 @@ UNTRIED_WHY = {"cap": "붙어 볼 곳 %d곳 상한" % WALK_CAP, "deadline": "시
 
 
 def walk(rungs, body, registry, drop, budget):
-    """칸을 위에서부터 걷는다. 한 칸에서 하나라도 썼거나 미확인이면 멈추고, 확정 실패뿐이면 다음 칸. 이미 붙어 본 카드 id · 소켓은
-    아래 칸에서 다시 안 붙는다. 예산(budget)을 넘으면 남은 곳을 미시도로 센다(그 칸의 남은 곳 + 멈추지 않았다면 아래 칸 전부)."""
+    """칸을 위에서부터 걷는다. 한 칸에서 하나라도 썼거나 미확인이면 멈추고, 확정 실패뿐이면 다음 칸. 시도 목록을 지을 때 소켓 ·
+    원장 카드 id 를 하나로 모은다 - 같은 칸에 두 번 온 것도, 위 칸에 이미 실린 것도 다시 안 붙는다(같은 소켓에 두 번 쓰면 중복이다).
+    예산(budget)을 넘으면 남은 곳을 미시도로 센다(그 칸의 남은 곳 + 멈추지 않았다면 아래 칸 전부)."""
     out = {"sent": 0, "unknown": 0, "failed": [], "untried": 0, "untried_why": "", "rung": None, "climbed": 0}
-    socks, sids = set(), set()  # 이미 붙어 본 소켓 · 원장 카드 id
+    socks, sids = set(), set()  # 이미 시도 목록에 실은 소켓 · 원장 카드 id
     for r in rungs:
-        todo = [e for e in r["entries"] if e["socket"] not in socks and e.get("fd_session") not in sids]
+        todo = []
+        for e in r["entries"]:
+            sid = e.get("fd_session")
+            if e["socket"] in socks or (sid and sid in sids):
+                continue
+            socks.add(e["socket"])
+            if sid:
+                sids.add(sid)
+            todo.append(e)
         if not todo:
             continue
         if out["untried_why"]:
@@ -358,16 +386,16 @@ def walk(rungs, body, registry, drop, budget):
             out["climbed"] += 1
         out["rung"] = r
         for i, e in enumerate(todo):
-            wait = budget.wait(SEND_TIMEOUT)
-            if budget.tries <= 0 or wait is None:
+            if budget.tries <= 0 or budget.wait(SEND_TIMEOUT) is None:
                 out["untried_why"] = "cap" if budget.tries <= 0 else "deadline"
                 out["untried"] += len(todo) - i
                 break
+            got, why = post(e, body, budget)
+            if got == UNTRIED:  # 연결 뒤 쓰기 직전에 예산이 다했다: 이 곳부터 미시도
+                out["untried_why"] = why
+                out["untried"] += len(todo) - i
+                break
             budget.tries -= 1
-            socks.add(e["socket"])
-            if e.get("fd_session"):
-                sids.add(e["fd_session"])
-            got, why = post(e, body, wait)
             if got == SENT:
                 out["sent"] += 1
                 continue
@@ -386,14 +414,23 @@ def notify(project, item_id, action, fetch, drop, registry=None, log=None, envir
     받는 곳 지우기 (카드 id, 소켓, seen_at, timeout). 돌려주는 값은 보드 응답의 notify 칸(토큰 · 소켓 경로 없음):
       ok · sent(소켓에 쓴 곳) · failed([{session, why}] - 확정 실패와 미확인) · unknown(전송 여부 미확인 곳) · untried(미시도 곳) ·
       untried_why(cap · deadline) · rung(멈춘 칸 번호, 0 = 예전 규칙) · rung_name · subproject(② 의 꼴 검사를 지난 이름) ·
-      climbed(올라간 칸 수) · result(written · unknown · failed · untried · none · unread - 화면 상태 줄이 고른다) · warning(있으면 팝업).
+      climbed(올라간 칸 수) · result(written · unknown · failed · untried · none · unread · bad_card_id - 화면 상태 줄이 고른다) ·
+      why(bad_card_id 일 때 그 사유) · warning(있으면 팝업). 썼는데 미확인도 있으면(같은 칸) 둘 다 세고 경고를 싣는다.
     sent 는 소켓에 썼다는 뜻이다: 받는 쪽이 붙들거나 버렸는지(session_id 불일치 · 반복 제한)는 보드가 모른다.
     도착은 수신함 읽기로 따로 잰다(inbox_watch)."""
     log = log or (lambda line: sys.stderr.write(line + "\n"))
     registry = registry or REGISTRY  # 부를 때 읽는다(시험 · 설정이 바꾼 값)
     budget = budget or Budget()
-    # 사다리는 카드 id 그대로 묻는다(서버가 정확 일치로 찾는다). 앞뒤 공백 · 빈 값은 카드가 아니다 - 카드 없는 알림(예전 규칙).
-    route_item = item_id if isinstance(item_id, str) and item_id and item_id.strip() == item_id else ""
+    # 사다리는 카드 id 를 다듬지 않고 그대로 묻는다(서버가 정확 일치로 찾는다). 카드가 없는 알림(None · 빈 값)만 예전 규칙이다. 카드
+    # id 가 있는데 정규형이 아니면(앞뒤 공백 · 문자열 아님) 보내지 않는다 - item 을 빼고 묻으면 카드별 알림이 프로젝트 전체 발송이 된다.
+    if item_id is None or item_id == "":
+        route_item = ""
+    elif isinstance(item_id, str) and item_id.strip() == item_id:
+        route_item = item_id
+    else:
+        log("BOARD_NOTIFY item=- action=%s sent=0 why=bad_card_id" % (action if action in ACTION_NAMES else "-"))
+        return {"ok": False, "sent": 0, "failed": [], "unknown": 0, "untried": 0, "result": "bad_card_id", "why": "bad_card_id",
+                "warning": "알림 못 보냄: 카드 id 가 정규형이 아님(앞뒤 공백 등) - 프로젝트 전체로 보내지 않음"}
     item_id = safe_id(item_id) or "-"
     action = action if action in ACTION_NAMES else "-"
     rungs, why = targets(project, fetch, registry, environ, route_item, budget)
@@ -417,6 +454,8 @@ def notify(project, item_id, action, fetch, drop, registry=None, log=None, envir
             "unknown": "%d곳은 쓰다 끊겨 전송 여부를 모름(다시 보내지 않음)" % unknown,
             "failed": "시도한 %d곳 모두 연결 안 됨(%s)" % (len(failed), ", ".join(sorted({f["why"] for f in failed}))),
             "untried": "한 곳도 못 붙어 봄", "none": "받을 세션 없음"}[out["result"]])
+    elif unknown:
+        notes.append("%d곳은 쓰다 끊겨 전송 여부를 모름(다시 보내지 않음)" % unknown)
     if untried:
         notes.append("미시도 %d곳(%s)" % (untried, UNTRIED_WHY[w["untried_why"]]))
     if notes:

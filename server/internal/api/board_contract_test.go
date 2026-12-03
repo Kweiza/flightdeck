@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -189,15 +190,22 @@ func TestBoardReadsTheseFields(t *testing.T) {
 		t.Fatalf("다른 기계로 물었는데 받는 곳이 %d건 나왔다", n)
 	}
 	// 관측 세대(seen_at): 보드는 읽은 행의 seen_at 을 그대로 실어, 그 사이 다시 적힌 받는 곳(같은 경로의 새 등록)을 안 지운다.
-	// 못 읽는 seen_at 은 400 이다(소켓만 맞대는 옛 길로 접지 않는다).
+	// seen_at 은 서버가 낸 꼴 그대로(마이크로초 6자리 고정)만 받는다: 명시적 null · 빈 글 · 글이 아닌 값 · 다른 자리 수 · 못 읽는 값은
+	// 400 이다(소켓만 맞대는 옛 길로 접지 않는다, 파싱 중 잘라 다른 세대를 지우지 않는다). 칸 생략만 옛 보드(소켓만)다.
 	seen, _ := row["seen_at"].(string)
-	if w := e.write(http.MethodDelete, "/api/v1/sessions/"+sess+"/inbox", map[string]any{
-		"socket": "/tmp/fd-test/inbox.sock", "seen_at": "어제",
-	}); w.Code != http.StatusBadRequest {
-		t.Fatalf("못 읽는 seen_at 의 지우기가 %d 다: 400 이어야 한다(%s)", w.Code, w.Body.String())
+	if len(seen) != len("2006-01-02T15:04:05.000000Z") || !strings.HasSuffix(seen, "Z") {
+		t.Fatalf("응답의 seen_at %q 이 저장 표기(마이크로초 6자리 고정) 꼴이 아니다", seen)
+	}
+	for _, bad := range []any{"어제", nil, "", 7, strings.TrimSuffix(seen, "Z") + "0001Z", seen[:len(seen)-2] + "Z",
+		strings.Replace(seen, "Z", "+00:00", 1)} {
+		if w := e.write(http.MethodDelete, "/api/v1/sessions/"+sess+"/inbox", map[string]any{
+			"socket": "/tmp/fd-test/inbox.sock", "seen_at": bad,
+		}); w.Code != http.StatusBadRequest {
+			t.Fatalf("seen_at %#v 의 지우기가 %d 다: 400 이어야 한다(%s)", bad, w.Code, w.Body.String())
+		}
 	}
 	oldGen := e.okBody(t, e.write(http.MethodDelete, "/api/v1/sessions/"+sess+"/inbox", map[string]any{
-		"socket": "/tmp/fd-test/inbox.sock", "seen_at": "2000-01-01T00:00:00Z",
+		"socket": "/tmp/fd-test/inbox.sock", "seen_at": "2000-01-01T00:00:00.000000Z",
 	}), "옛 세대로 지우기")
 	if oldGen["dropped"] != float64(0) {
 		t.Fatalf("다른 세대로 지운 행이 %v 다: 0 이어야 한다", oldGen["dropped"])

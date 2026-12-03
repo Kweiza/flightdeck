@@ -82,8 +82,9 @@ func (s *Service) PutInbox(ctx context.Context, sessionID, socket, mode string, 
 }
 
 // DropInbox 는 소켓이 같을 때만 받는 곳을 지운다(보드가 죽은 소켓을 봤을 때). 지운 행 수를 낸다. seenAt 이 nil 이 아니면 보드가 읽은
-// 그 행의 seen_at(RFC 3339) 이고, 관측 세대까지 같을 때만 지운다(store.DropInbox). 실렸는데 못 읽는 값은 거절이다 - 소켓만으로 지우는
-// 옛 길로 접지 않는다(그 사이 같은 경로로 다시 적은 등록을 지운다).
+// 그 행의 seen_at 이고, 관측 세대까지 같을 때만 지운다(store.DropInbox). seen_at 은 서버가 낸 꼴 그대로(model.StampLayout - 마이크로초
+// 6자리 고정)여야 하고 파싱 중 자르지 않는다(store.ParseStamp): 빈 글 · 명시적 null(api 가 빈 글로 넘긴다) · 자리 수가 다른 소수부 ·
+// 못 읽는 값은 거절이다 - 소켓만으로 지우는 옛 길로 접지 않는다(그 사이 같은 경로로 다시 적은 등록을 지운다). 생략(nil)만 옛 보드다.
 func (s *Service) DropInbox(ctx context.Context, sessionID, socket string, seenAt *string) (int64, error) {
 	if err := s.actOnSession(ctx, sessionID, "session inbox"); err != nil {
 		return 0, err
@@ -93,9 +94,9 @@ func (s *Service) DropInbox(ctx context.Context, sessionID, socket string, seenA
 	}
 	var gen *time.Time
 	if seenAt != nil {
-		at, err := time.Parse(time.RFC3339Nano, *seenAt)
-		if err != nil {
-			return 0, inboxRefused("seen_at 은 읽은 받는 곳의 seen_at 그대로(RFC 3339)여야 한다")
+		at, ok := store.ParseStamp(*seenAt)
+		if !ok {
+			return 0, inboxRefused("seen_at 은 읽은 받는 곳의 seen_at 그대로(" + model.StampLayout + " 꼴)여야 한다 - null · 빈 값 · 다른 자리 수 거절")
 		}
 		gen = &at
 	}

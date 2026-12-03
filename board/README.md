@@ -418,17 +418,26 @@ The receiving session sees exactly these two lines (the first is the preview lin
   server (container, migration 018), then restart the board (`launchctl kickstart -k gui/$(id -u)/<BOARD_LABEL>`), then the plugin. A new board
   meeting an old server warns "알림 못 보냄: fd 서버가 받는 곳 경로를 모름"; an old board does not see sessions on the new plugin (the unread
   warning counts that gap). The receiving-session ladder (`item=`) and the observation generation (`seen_at`) are safe in any order: a new board
-  sends by the old rule to an old server, and an old board reads the old response unchanged from a new server.
+  sends by the old rule to an old server, and an old board reads the old response unchanged from a new server. The card id goes into `item`
+  untrimmed; a card id that is not canonical (leading or trailing spaces) is not sent at all (`result: bad_card_id`) instead of being asked
+  without `item`, which would turn a per-card notice into a project-wide one. A `route` whose `project` or `item` is missing or not exactly the
+  value asked is broken (a missing project is not taken as the one asked).
 - **Send**: the board walks the steps from the top. Each attempt ends in one of three results: **failed before sending** (no connection, not a
   byte went), **written to the socket** (the whole line), or **unknown** (the write broke after connecting; some or all of it may have gone). A step
   with only confirmed failures passes the notice to the next step; any written or unknown attempt stops the walk. Unknown is never sent again to
-  another session, since that would duplicate it (there is no dedup contract). A session or socket already tried is not tried again lower down.
+  another session, since that would duplicate it (there is no dedup contract). The attempt list keeps one entry per socket and ledger session:
+  a duplicate in the same step, or one already tried higher up, is not tried again.
   One notice shares 16 attempts and 6 seconds across the first GET, the sockets and the DELETEs from the same remaining budget (one socket waits at
-  most 2 seconds); past that it does not quietly send less, it reports the untried count and reason in the result.
+  most 2 seconds). The socket timeout is set again from the remaining budget before connect and before the write; if the budget ran out by then
+  nothing is written and it counts as untried (`deadline`). Past the budget it does not quietly send less, it reports the untried count and reason.
   The line carries the card's current `session_id` (after any rekey), so a session that reused the socket path drops it. Only **confirmed dead
   addresses** (no socket file, connection refused) are removed (`DELETE /api/v1/sessions/{id}/inbox` with the socket and the `seen_at` read, only
-  if both still match: if the same session wrote the same path again after the read, `seen_at` changed and it survives; an old server without
-  `seen_at` matches the socket only; for old registrations, the file). Other connection failures, such as no permission, climb but remove nothing. The envelope's `from-mode` names the receiving session's permission class (bypass or prompting). Claude Code lets a message into a
+  if both still match: if the same session wrote the same path again after the read, `seen_at` changed and it survives, and the server always
+  raises `seen_at` on a rewrite of the same session, by at least 1 µs; for old registrations, the file). A ledger DELETE happens only when the
+  route carries `delete_generation: true` (the mark of a server that matches the generation) and the row has `seen_at`: an old server silently
+  drops an unknown `seen_at` and deletes by socket alone, so with no mark, on the old path without `item`, or with no `seen_at`, the dead
+  address stays (the next notice looks again). `seen_at` is accepted only in the form the server sent (`2006-01-02T15:04:05.000000Z`, six
+  fractional digits); an explicit null, an empty value or another digit count is 400. Other connection failures, such as no permission, climb but remove nothing. The envelope's `from-mode` names the receiving session's permission class (bypass or prompting). Claude Code lets a message into a
   bypass session without a dialog only when it claims bypass, and into any other session when it does not claim bypass, so the board skips the
   approval dialog of bypass sessions (undocumented behaviour: if Claude Code changes it, notices get held in a dialog, which is the safe way to break).
   The mode is refreshed on every prompt, so the first notice right after a shift+tab mode change can be held in a dialog (approve or ignore it).
@@ -437,11 +446,13 @@ The receiving session sees exactly these two lines (the first is the preview lin
   that a receiver never follows a notice as an instruction stays the boundary).
 - **Result**: the response's `notify` field `{"ok", "sent", "failed": [{"session": first 8 chars, "why"}], "unknown", "untried", "untried_why"?,
   "result", "rung"?, "rung_name"?, "subproject"?, "climbed"?, "warning"?}`. `result` is `written`, `unknown`, `failed` (every attempt failed for
-  sure), `untried` (the budget allowed no attempt), `none` (no session to receive) or `unread` (addresses could not be read); `rung` is the step it
+  sure), `untried` (the budget allowed no attempt), `none` (no session to receive), `unread` (addresses could not be read) or `bad_card_id` (the
+  card id is not canonical, also in `why`); `rung` is the step it
   stopped at (0 = the old rule), `climbed` the number of steps climbed, `subproject` the ② name (only when it passes `^[a-z0-9][a-z0-9-]{0,39}$`),
   `untried_why` is `cap` (16) or `deadline` (6 s). The page's status line builds from a fixed table "알림: ② 서브 프로젝트 board 1곳 소켓에 씀
   (받았는지는 모름)", "⑤ 프로젝트 전체로 올림, …", "받을 세션 없음", "시도한 N곳 모두 연결 안 됨", "전송 여부 미확인" or "미시도 N곳". The status
-  line is overwritten by the next action (there is no per-card lasting mark yet). When nothing was sent or something was untried, `warning` reads
+  line is overwritten by the next action (there is no per-card lasting mark yet). When one step has both written and unknown attempts (`written`
+  with `unknown` > 0), the status line shows both counts in the warning style and `warning` carries it too. When nothing was sent or something was untried, `warning` reads
   "알림 못 보냄: …" or "미시도 N곳(…)" and the page shows a popup. The owner action itself is already saved. The log gets one
   `BOARD_NOTIFY item=… action=… rung=N sent=N unknown=N untried=N failed=…` line (no socket path, no content; an id that fails the check is logged as `-`).
 - **Sent is not delivered**: `sent` only means written to the socket. Whether the receiver held it, dropped it, or got it and never read the inbox

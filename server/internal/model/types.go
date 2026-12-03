@@ -8,6 +8,7 @@
 package model
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -590,4 +591,17 @@ type SessionInbox struct {
 	Socket      string    `json:"socket"`
 	Mode        string    `json:"mode"`
 	SeenAt      time.Time `json:"seen_at"`
+}
+
+// StampLayout 은 원장이 시각을 저장하는 표기다(UTC · 마이크로초 6자리 고정, store 의 timeLayout 이 이 값이다).
+const StampLayout = "2006-01-02T15:04:05.000000Z"
+
+// MarshalJSON 은 SeenAt 을 저장 표기 그대로(StampLayout) 낸다. seen_at 은 관측 세대이고 보드가 받은 꼴 그대로 DELETE 에 되실어 정확
+// 일치로 맞댄다(service.DropInbox) - time.Time 기본 꼴(RFC3339Nano)은 소수부 뒤 0 을 잘라 자리 수가 흔들린다.
+func (e SessionInbox) MarshalJSON() ([]byte, error) {
+	type plain SessionInbox
+	return json.Marshal(struct {
+		plain
+		SeenAt string `json:"seen_at"`
+	}{plain(e), e.SeenAt.UTC().Format(StampLayout)})
 }

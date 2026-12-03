@@ -65,7 +65,7 @@ class FakeSession:
         self.srv.close()
 
 
-SEEN = "2026-11-24T00:00:00.5Z"  # 원장이 낸 관측 세대(seen_at) 꼴
+SEEN = "2026-11-24T00:00:00.500000Z"  # 원장이 낸 관측 세대(seen_at) 꼴(마이크로초 6자리 고정)
 
 
 class FakeFd:
@@ -73,14 +73,18 @@ class FakeFd:
     rows 는 (project, machine, fd 카드 id, cc, socket, mode), live 는 cc -> 그 cc 의 닫히지 않은 카드 (project, machine,
     그 카드가 품은 폴더) 들. 옛 등록 물음은 「cc:띄운 폴더」 이고 그 폴더의 카드가 그 프로젝트 · 기계에 있을 때만 답한다.
     ladder 가 None 이면 item 을 모르는 옛 서버(0.69 - route 칸 없음)이고, 칸 목록 [(번호, [fd 카드 id], 서브 프로젝트)] 이면 새 서버다.
-    seen 은 fd 카드 id -> 관측 세대(없으면 SEEN), 지우기는 소켓과(실렸으면) 세대가 같을 때만이다. after_get 은 GET 답을 지은 뒤 ·
-    돌려주기 전에 부르는 끼움 자리, waits 는 fetch · drop 이 받은 기한."""
+    seen 은 fd 카드 id -> 관측 세대(없으면 SEEN), 지우기는 소켓과(실렸으면) 세대가 같을 때만이다. gen 은 route 의 세대 조건 지우기
+    표지(delete_generation - 새 서버 참, None 이면 칸 없음). after_get 은 GET 답을 지은 뒤 · 돌려주기 전에 부르는 끼움 자리, waits 는
+    fetch · drop 이 받은 기한."""
     def __init__(self):
         self.rows, self.live, self.asked, self.dropped, self.code = [], {}, [], [], 200
-        self.ladder, self.seen, self.waits, self.after_get, self.reply = None, {}, [], None, None
+        self.ladder, self.seen, self.waits, self.after_get, self.reply, self.gen = None, {}, [], None, None, True
 
     def session(self, r):
-        return {"session_id": r[2], "cc_session_id": r[3], "socket": r[4], "mode": r[5], "seen_at": self.seen.get(r[2], SEEN)}
+        out = {"session_id": r[2], "cc_session_id": r[3], "socket": r[4], "mode": r[5], "seen_at": self.seen.get(r[2], SEEN)}
+        if out["seen_at"] is None:  # seen 에 None 을 두면 그 줄에 seen_at 칸이 없다
+            del out["seen_at"]
+        return out
 
     def fetch(self, path, timeout=None, **q):
         self.asked.append((path, dict(q)))
@@ -98,12 +102,13 @@ class FakeFd:
             rungs = [dict({"rung": n, "name": S.RUNG_NAMES[n], "sessions": [self.session(by[i]) for i in ids]},
                           **({"subproject": sub} if sub else {})) for n, ids, sub in self.ladder]
             out = {"inbox": rungs[0]["sessions"] if rungs else [], "legacy": out["legacy"],
-                   "route": {"project": q["project"], "item": q["item"], "attach": "inside", "rungs": rungs}}
+                   "route": dict({"project": q["project"], "item": q["item"], "attach": "inside", "rungs": rungs},
+                                 **({} if self.gen is None else {"delete_generation": self.gen}))}
         if self.after_get:
             self.after_get()
         return 200, out
 
-    def drop(self, sid, sock, seen_at=None, timeout=None):
+    def drop(self, sid, sock, seen_at, timeout=None):
         self.dropped.append((sid, sock, seen_at))
         self.waits.append(timeout)
         keep = [r for r in self.rows if not (r[2] == sid and r[4] == sock and seen_at in (None, self.seen.get(sid, SEEN)))]
@@ -182,17 +187,21 @@ class Send(Base):
         self.assertEqual(len(logs), 1)
         self.assertIn("sent=2", logs[0])
 
-    def test_dead_session_is_dropped_from_the_ledger_and_warned(self):
+    def test_dead_session_is_warned_and_kept_on_the_old_route(self):
+        """옛 서버(route 없음 - 세대 조건 지우기 표지가 없다)에서는 죽은 주소도 안 지운다: 옛 서버는 seen_at 을 버리고 소켓만으로
+        지워, 그 사이 같은 경로로 다시 적은 등록을 지운다. 경고는 낸다. 카드 없는 알림(item 없는 옛 길)도 같다."""
         f = self.fake()
         self.row("sid-dead", f.path)
         f.close()
         os.remove(f.path)
-        out, logs = self.notify()
-        self.assertEqual((out["ok"], out["sent"]), (False, 0))
-        self.assertEqual(out["failed"], [{"session": "sid-dead", "why": "dead_no_socket"}])
-        self.assertEqual((out["result"], out["warning"]), ("failed", "알림 못 보냄: 시도한 1곳 모두 연결 안 됨(dead_no_socket)"))
-        self.assertEqual(self.fd.dropped, [("fd-sid-dead", f.path, SEEN)])  # 그 카드 · 그 소켓 · 읽은 세대만 지운다
-        self.assertIn("failed=sid-dead:dead_no_socket", logs[0])
+        for item in ("card-1", None):
+            with self.subTest(item=item):
+                out, logs = self.notify(item=item)
+                self.assertEqual((out["ok"], out["sent"]), (False, 0))
+                self.assertEqual(out["failed"], [{"session": "sid-dead", "why": "dead_no_socket"}])
+                self.assertEqual((out["result"], out["warning"]), ("failed", "알림 못 보냄: 시도한 1곳 모두 연결 안 됨(dead_no_socket)"))
+                self.assertIn("failed=sid-dead:dead_no_socket", logs[0])
+        self.assertEqual(self.fd.dropped, [])
 
     def test_refused_socket(self):
         path = os.path.join(self.tmp, "r.sock")
@@ -536,6 +545,114 @@ class Ladder(Base):
         self.assertIn("fd-sid-a", [r[2] for r in self.fd.rows])  # 다시 적힌 받는 곳은 남았다
         self.assertEqual((out["rung"], out["sent"]), (5, 1))
 
+    def test_no_delete_without_the_generation_mark_or_the_row_generation(self):
+        """세대 조건 지우기는 서버 표지(route.delete_generation: true)와 그 줄의 seen_at 이 둘 다 있을 때만 한다. 옛 서버(표지 없음 ·
+        거짓 · 참이 아닌 값)나 seen_at 이 빠진 줄은 확정된 죽은 주소여도 DELETE 0 - 옛 서버는 seen_at 을 버리고 소켓만으로 지운다."""
+        for gen, seen, want in ((None, SEEN, 0), (False, SEEN, 0), ("true", SEEN, 0), (1, SEEN, 0), (True, None, 0), (True, "", 0),
+                                (True, SEEN, 1)):
+            with self.subTest(gen=gen, seen=seen):
+                self.fd.rows, self.fd.dropped, self.fd.gen = [], [], gen
+                self.fd.seen = {"fd-sid-d": seen}
+                live = self.fake()
+                self.rung_rows((1, [("sid-d", self.gone("d"))], ""), (5, [("sid-l", live)], ""))
+                out, _ = self.notify()
+                live.wait(1)
+                self.assertEqual((out["result"], out["rung"], out["failed"]), ("written", 5, [{"session": "sid-d", "why": "dead_no_socket"}]))
+                self.assertEqual(len(self.fd.dropped), want, self.fd.dropped)
+                if want:
+                    self.assertEqual(self.fd.dropped, [("fd-sid-d", self.gone("d"), SEEN)])
+
+    def test_same_socket_twice_in_one_rung_is_written_once(self):
+        """한 칸에 같은 소켓(또는 같은 원장 세션)이 두 번 와도(망가진 사다리) 시도 목록을 지을 때 하나로 모아 한 번만 쓴다."""
+        f = self.fake()
+        self.row("sid-a", f.path)
+        self.row("sid-b", f.path)  # 같은 소켓, 다른 세션
+        self.fd.ladder = [(1, ["fd-sid-a", "fd-sid-b", "fd-sid-a"], "")]
+        out, _ = self.notify()
+        f.wait(1)
+        time.sleep(0.1)
+        self.assertEqual((out["sent"], len(f.lines)), (1, 1))
+        self.assertEqual(f.lines[0]["session_id"], "sid-a")
+        g, h = self.fake(), self.fake()  # 같은 원장 세션 id 가 한 칸에 두 줄(다른 소켓)
+        x = {"session_id": "fd-x", "cc_session_id": "sid-x", "socket": g.path, "mode": "", "seen_at": SEEN}
+        self.fd.reply = (200, {"inbox": [], "legacy": [], "route": {"project": "proj", "item": "card-1", "delete_generation": True,
+                                                                     "rungs": [{"rung": 1, "name": "card", "sessions": [x, dict(x, socket=h.path)]}]}})
+        out, _ = self.notify()
+        g.wait(1)
+        time.sleep(0.1)
+        self.assertEqual((out["sent"], len(g.lines), len(h.lines)), (1, 1, 0))
+
+    def test_budget_spent_by_connect_writes_nothing(self):
+        """connect 가 남은 예산을 다 쓰면(끼움 자리에서 시계를 민다) sendall 하지 않는다: 한 바이트도 안 쓰고 그 곳부터 미시도(deadline)."""
+        clock = Clock()
+        a, b = self.fake(), self.fake()
+        self.rung_rows((1, [("sid-a", a), ("sid-b", b)], ""))
+        hit = []
+
+        def after_connect(entry):
+            hit.append(entry["session_id"])
+            clock.t += S.WALK_SECONDS
+        keep, S.AFTER_CONNECT = S.AFTER_CONNECT, after_connect
+        try:
+            out, logs = self.notify(budget=S.Budget(clock=clock))
+        finally:
+            S.AFTER_CONNECT = keep
+        time.sleep(0.1)
+        self.assertEqual(hit, ["sid-a"])  # 끼움 자리가 닿았다(연결은 섰다)
+        self.assertEqual((a.lines, b.lines), ([], []))
+        self.assertEqual((out["result"], out["sent"], out["unknown"], out["failed"], out["untried"], out["untried_why"]),
+                         ("untried", 0, 0, [], 2, "deadline"))
+        self.assertIn("untried=2:deadline", logs[0])
+
+    def test_send_timeout_is_set_again_from_what_connect_left(self):
+        """소켓 기한은 블로킹 연산마다 남은 몫으로 다시 건다: connect 는 min(SEND_TIMEOUT, 남은 몫), sendall 은 connect 가 쓴 뒤의 남은 몫."""
+        import types
+        clock, waits = Clock(), []
+        a = self.fake()
+        self.rung_rows((1, [("sid-a", a)], ""))
+
+        class Rec(socket.socket):
+            def settimeout(self, v):
+                waits.append(v)
+                return super().settimeout(v)
+        fake_mod = types.SimpleNamespace(socket=Rec, AF_UNIX=socket.AF_UNIX, SOCK_STREAM=socket.SOCK_STREAM, SHUT_WR=socket.SHUT_WR,
+                                         timeout=socket.timeout)
+        keep = (S.socket, S.AFTER_CONNECT)
+        S.socket, S.AFTER_CONNECT = fake_mod, lambda entry: setattr(clock, "t", clock.t + S.WALK_SECONDS - 0.3)
+        try:
+            out, _ = self.notify(budget=S.Budget(clock=clock))
+        finally:
+            S.socket, S.AFTER_CONNECT = keep
+        a.wait(1)
+        self.assertEqual(out["sent"], 1)
+        self.assertEqual(len(waits), 2, waits)
+        self.assertEqual(waits[0], S.SEND_TIMEOUT)
+        self.assertAlmostEqual(waits[1], 0.3)
+
+    def test_written_and_unknown_in_one_rung_are_both_reported(self):
+        """같은 칸에서 한 곳은 썼고 한 곳은 쓰다 끊겼다: 결과는 written 이지만 미확인 수와 경고를 함께 싣는다."""
+        path = os.path.join(self.tmp, "cut.sock")
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        srv.listen(1)
+        srv.settimeout(3)
+        live = self.fake()
+        self.rung_rows((1, [("sid-cut", path), ("sid-live", live)], ""))
+
+        def after_connect(entry):
+            if entry["session_id"] == "sid-cut":
+                c, _ = srv.accept()
+                c.close()
+        keep, S.AFTER_CONNECT = S.AFTER_CONNECT, after_connect
+        try:
+            out, _ = self.notify()
+        finally:
+            S.AFTER_CONNECT = keep
+            srv.close()
+        live.wait(1)
+        self.assertEqual((out["result"], out["sent"], out["unknown"]), ("written", 1, 1))
+        self.assertEqual(out["warning"], "1곳은 쓰다 끊겨 전송 여부를 모름(다시 보내지 않음)")
+
     def test_card_done_after_get_still_counts_as_written_not_received(self):
         """GET 뒤 카드가 done 이 되어도 프로세스 · 소켓은 산다: 보드는 소켓에 썼다고만 하고 멈춘다(수신 확인이 아니다)."""
         a, b = self.fake(), self.fake()
@@ -581,7 +698,11 @@ class Mixed(Base):
                       {"project": "proj", "item": "card-1", "rungs": [dict(good, sessions=None)]},
                       {"project": "proj", "item": "card-1", "rungs": [bad_row]},
                       {"project": "proj", "item": "other", "rungs": [good]},
-                      {"project": "proj-x", "item": "card-1", "rungs": [good]}):
+                      {"project": "proj-x", "item": "card-1", "rungs": [good]},
+                      {"item": "card-1", "rungs": [good]},  # project 칸 없음: 물은 프로젝트로 치지 않는다
+                      {"project": "proj", "rungs": [good]},
+                      {"project": None, "item": "card-1", "rungs": [good]},
+                      {"project": "proj ", "item": "card-1", "rungs": [good]}):
             with self.subTest(route=route):
                 self.fd.reply = (200, {"inbox": [good["sessions"][0]], "legacy": [], "route": route})
                 out, _ = self.notify()
@@ -614,12 +735,31 @@ class Mixed(Base):
         a = self.fake()
         self.row("sid-a", a.path)
         self.fd.ladder = []
-        for item in ("", " card-1", None):
+        for item in ("", None):
             with self.subTest(item=item):
                 out, _ = self.notify(item=item, action="add")
                 self.assertNotIn("item", self.fd.asked[-1][1])
                 self.assertEqual((out["rung"], out["sent"]), (0, 1))
-        a.wait(3)
+        a.wait(2)
+
+    def test_card_id_that_is_not_canonical_is_not_sent_at_all(self):
+        """카드 id 가 있는데 정규형이 아니면(앞뒤 공백 · 공백뿐 · 문자열 아님) 알림을 안 보낸다 - item 을 빼고 묻으면 카드별 알림이
+        프로젝트 전체 발송이 된다(서버는 다듬은 카드에 동작을 저장했을 수 있다). fd 에 묻지도 않고 결과에 사유를 싣는다."""
+        a = self.fake()
+        self.row("sid-a", a.path)
+        self.fd.ladder = []
+        for item in (" card-1", "card-1 ", "card-1\n", " ", 7):
+            with self.subTest(item=item):
+                self.fd.asked = []
+                out, logs = self.notify(item=item, action="note")
+                self.assertEqual(self.fd.asked, [])
+                self.assertEqual((out["ok"], out["sent"], out["result"], out["why"]), (False, 0, "bad_card_id", "bad_card_id"))
+                self.assertIn("프로젝트 전체로 보내지 않음", out["warning"])
+                self.assertIn("why=bad_card_id", logs[0])
+        time.sleep(0.05)
+        self.assertEqual(a.lines, [])
+        out, _ = self.notify(item="card-1")  # 정규형 카드 id 는 다듬지 않고 그대로 묻는다
+        self.assertEqual(self.fd.asked[-1][1]["item"], "card-1")
 
     def test_legacy_joins_rung_five_and_dedups_against_the_whole_ladder(self):
         """옛 등록(0.45.x)은 ⑤ 에 합친다. 중복 검사는 ⑤ 가 아니라 사다리 전체(① 의 cc · 소켓)에 대고 한다."""
@@ -713,8 +853,10 @@ class RealHttp(unittest.TestCase):
         code, body = B.drop_inbox("fd-a", "/tmp/x.sock", SEEN, 1.0)
         self.assertEqual((code, body), (200, {"dropped": 0}))
         self.assertEqual(self.seen, [("DELETE", "/api/v1/sessions/fd-a/inbox", {"socket": "/tmp/x.sock", "seen_at": SEEN})])
-        B.drop_inbox("fd-a", "/tmp/x.sock")  # 세대를 모르면(옛 서버 행) 소켓만
-        self.assertEqual(self.seen[-1][2], {"socket": "/tmp/x.sock"})
+        for seen in (None, ""):  # 세대를 모르면 요청을 안 보낸다(소켓만 맞대는 지우기는 그 사이 다시 적은 등록을 지운다)
+            code, _ = B.drop_inbox("fd-a", "/tmp/x.sock", seen)
+            self.assertEqual(code, 0)
+        self.assertEqual(len(self.seen), 1)
 
 
 def old_fd(get):
@@ -927,7 +1069,7 @@ class BoardWiring(unittest.TestCase):
                 one = {"session_id": "fd-d", "cc_session_id": "cc-d", "mode": "", "socket": dead, "seen_at": SEEN}
                 five = {"session_id": "fd-a", "cc_session_id": "cc-a", "socket": live.path, "mode": "", "seen_at": SEEN}
                 return 200, {"inbox": [one], "legacy": ["cc-old", "cc-d"],
-                             "route": {"project": "p", "item": "c1", "attach": "inside",
+                             "route": {"project": "p", "item": "c1", "attach": "inside", "delete_generation": True,
                                        "rungs": [{"rung": 1, "name": "card", "sessions": [one]},
                                                  {"rung": 5, "name": "project_all", "sessions": [five]}]}}
             return 200, item

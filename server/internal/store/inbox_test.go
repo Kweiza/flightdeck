@@ -144,6 +144,58 @@ func TestInboxSkipsDoneAndDropsOnlyTheSameSocket(t *testing.T) {
 	}
 }
 
+// 같은 세션 · 같은 소켓을 같은 마이크로초(고정 시계)에 두 번 적어도 세대는 갈린다: GREATEST(지금, 이전 + 1µs). 첫 등록의 세대로 읽은
+// 지우기는 새 등록을 못 지운다. 시계가 뒤로 가도(이전보다 이른 at) 세대는 커진다.
+func TestInboxReRegistrationAlwaysGetsANewerGeneration(t *testing.T) {
+	s := newStore(t)
+	seed(t, s, "p1")
+	ctx := context.Background()
+	a := mustSession(t, s, "p1", "cc-a")
+	at := inboxAt.Add(123456789 * time.Nanosecond) // 같은 마이크로초로 잘리는 고정 시각
+	first, err := s.PutInbox(ctx, a.ID, "/s/a", "", LaunchObs{}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.PutInbox(ctx, a.ID, "/s/a", "", LaunchObs{}, at.Add(100*time.Nanosecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.SeenAt.After(first.SeenAt) {
+		t.Fatalf("같은 마이크로초의 다시 적기 세대 %v 가 앞 세대 %v 보다 크지 않다", second.SeenAt, first.SeenAt)
+	}
+	if got, want := second.SeenAt, first.SeenAt.Add(time.Microsecond); !got.Equal(want) {
+		t.Fatalf("다시 적기 세대 = %v, 기대 %v(이전 + 1µs)", got, want)
+	}
+	back, err := s.PutInbox(ctx, a.ID, "/s/a", "", LaunchObs{}, inboxAt.Add(-time.Hour)) // 시계가 뒤로 갔다
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !back.SeenAt.After(second.SeenAt) {
+		t.Fatalf("시계가 뒤로 간 다시 적기 세대 %v 가 앞 세대 %v 보다 크지 않다", back.SeenAt, second.SeenAt)
+	}
+	for _, old := range []time.Time{first.SeenAt, second.SeenAt} {
+		if n, err := s.DropInbox(ctx, a.ID, "/s/a", &old); err != nil || n != 0 {
+			t.Fatalf("옛 세대 %v 로 지우기 = (%d, %v), 0 행이어야 한다(새 등록을 지운다)", old, n, err)
+		}
+	}
+	listed := inboxRows(t, s, "p1", "m1")
+	if len(listed) != 1 || !listed[0].SeenAt.Equal(back.SeenAt) {
+		t.Fatalf("다시 읽은 세대 = %v, 적기 응답 %v 와 같아야 한다", listed, back.SeenAt)
+	}
+	if n, err := s.DropInbox(ctx, a.ID, "/s/a", &back.SeenAt); err != nil || n != 1 {
+		t.Fatalf("지금 세대로 지우기 = (%d, %v), 1 행이어야 한다", n, err)
+	}
+}
+
+func inboxRows(t *testing.T, s *Store, project, machine string) []model.SessionInbox {
+	t.Helper()
+	rows, err := s.ListInbox(context.Background(), project, machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
 // 없는 세션에는 못 적는다(받는 곳만 있는 고아 행이 생기지 않게).
 func TestInboxRefusesUnknownSession(t *testing.T) {
 	s := newStore(t)

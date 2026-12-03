@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,10 +28,23 @@ type inboxRequest struct {
 }
 
 // dropInboxRequest 는 지우기 요청이다. SeenAt 은 보드가 읽은 그 행의 seen_at(관측 세대)이고, 실리면 세대까지 같을 때만 지운다
-// (store.DropInbox). 생략(옛 보드)은 소켓만 맞댄다.
+// (store.DropInbox). 생략(옛 보드)만 소켓만 맞댄다 - 원문으로 받아 「칸 없음」과 명시적 null 을 가른다(*string 은 둘 다 nil 이 된다).
 type dropInboxRequest struct {
-	Socket string  `json:"socket"`
-	SeenAt *string `json:"seen_at"`
+	Socket string          `json:"socket"`
+	SeenAt json.RawMessage `json:"seen_at"`
+}
+
+// seenAt 은 실린 seen_at 이다. 칸이 없으면 nil(옛 보드). 실렸는데 JSON 글이 아니면(null · 수 · 객체) 빈 글로 넘겨 서비스가 거절한다
+// (service.DropInbox - 거절 판정은 그 한 자리다).
+func (r dropInboxRequest) seenAt() *string {
+	if r.SeenAt == nil {
+		return nil
+	}
+	var v string
+	if json.Unmarshal(r.SeenAt, &v) != nil {
+		v = ""
+	}
+	return &v
 }
 
 // handlePutInbox 는 세션의 받는 곳을 적는다(있으면 고친다).
@@ -58,7 +72,7 @@ func (s *server) handleDropInbox(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	n, err := s.svc.DropInbox(r.Context(), id, req.Socket, req.SeenAt)
+	n, err := s.svc.DropInbox(r.Context(), id, req.Socket, req.seenAt())
 	if err != nil {
 		s.fail(w, r, err)
 		return

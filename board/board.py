@@ -948,13 +948,14 @@ def fd_error_of(code, body):
     return "http_%d" % code if isinstance(code, int) and 100 <= code <= 599 else "unknown"
 
 
-def drop_inbox(session_id, sock, seen_at=None, timeout=None):
-    """연결이 안 되는 소켓의 받는 곳을 fd 원장에서 지운다(소켓과, 실렸으면 읽은 관측 세대 seen_at 이 같을 때만 - README 「세션에 알림」).
-    seen_at 을 모르는 옛 서버는 그 칸을 버리고 소켓만 맞댄다."""
-    body = {"socket": sock}
-    if isinstance(seen_at, str) and seen_at:
-        body["seen_at"] = seen_at
-    return fd_call("DELETE", "/api/v1/sessions/" + urllib.parse.quote(session_id, safe="") + "/inbox", body, timeout=timeout)
+def drop_inbox(session_id, sock, seen_at, timeout=None):
+    """연결이 안 되는 소켓의 받는 곳을 fd 원장에서 지운다(소켓과 읽은 관측 세대 seen_at 이 같을 때만 - README 「세션에 알림」).
+    세대 없이는 지우지 않는다: 부르는 쪽(session_inbox.forget)은 세대 조건 지우기를 아는 서버(route.delete_generation)가 낸 seen_at 이
+    있을 때만 부르고, 여기서도 빈 세대면 요청을 안 보낸다(소켓만 맞대면 그 사이 같은 경로로 다시 적은 등록을 지운다)."""
+    if not isinstance(seen_at, str) or not seen_at:
+        return 0, {"error": {"code": "no_generation"}}
+    return fd_call("DELETE", "/api/v1/sessions/" + urllib.parse.quote(session_id, safe="") + "/inbox",
+                   {"socket": sock, "seen_at": seen_at}, timeout=timeout)
 
 
 def item_path(iid):

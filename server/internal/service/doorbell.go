@@ -48,12 +48,16 @@ type DoorbellQuery struct {
 //   - Attach: 카드 갈래의 까닭(judge.Attach* · 고정이면 pinned), 갈래 재료를 못 읽었으면 unread.
 //   - Rungs: 후보가 선 칸만 번호 순. 빈 배열은 「후보 없음」을 확정한 것이다.
 //   - Degraded: 비지 않으면 ②③④ 를 판정하지 않았다(Rungs 는 ① · ⑤ 만).
+//   - DeleteGeneration: 늘 참인 능력 표지다 - 이 서버의 DELETE 받는 곳은 seen_at 을 서버가 낸 꼴 그대로 정확히 맞대고(DropInbox), 같은
+//     세션의 다시 적기는 세대를 늘 키운다(store.PutInbox). 보드는 이 표지와 줄의 seen_at 이 둘 다 있을 때만 죽은 주소를 지운다 - 옛 서버는
+//     모르는 seen_at 을 조용히 버리고 소켓만으로 지운다.
 type DoorbellRoute struct {
-	Project  string       `json:"project"`
-	Item     string       `json:"item"`
-	Attach   string       `json:"attach"`
-	Rungs    []judge.Rung `json:"rungs"`
-	Degraded string       `json:"degraded,omitempty"`
+	Project          string       `json:"project"`
+	Item             string       `json:"item"`
+	Attach           string       `json:"attach"`
+	Rungs            []judge.Rung `json:"rungs"`
+	Degraded         string       `json:"degraded,omitempty"`
+	DeleteGeneration bool         `json:"delete_generation"`
 }
 
 // InboxRoute 는 item 을 실은 수신함 읽기의 응답이다. Inbox 는 첫 칸의 세션(없으면 빈 배열), Legacy 는 item 없는 읽기와 같은 옛 등록
@@ -157,7 +161,7 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 				Machine: c.Session.MachineID, CC: c.Session.CCSessionID, Harness: c.Session.Harness,
 				Attended: c.Session.Attended, LaunchRel: c.Session.LaunchRel})
 		}
-		route := DoorbellRoute{Project: q.Project, Item: q.Item, Attach: DoorbellAttachUnread}
+		route := DoorbellRoute{Project: q.Project, Item: q.Item, Attach: DoorbellAttachUnread, DeleteGeneration: true}
 		known, err := s.doorbellBranches(ctx, r, card, &in)
 		if err != nil {
 			return err

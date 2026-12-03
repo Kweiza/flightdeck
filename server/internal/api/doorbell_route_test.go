@@ -75,7 +75,7 @@ func TestInboxWithoutItemKeepsTheOldBytes(t *testing.T) {
 		cc := map[string]string{a: "cc-a", b: "cc-b"}[x.SessionID]
 		sock := map[string]string{a: "/tmp/fd-test/a.sock", b: "/tmp/fd-test/b.sock"}[x.SessionID]
 		want = append(want, fmt.Sprintf(`{"session_id":%q,"cc_session_id":%q,"socket":%q,"mode":"default","seen_at":%q}`,
-			x.SessionID, cc, sock, x.SeenAt.Format(time.RFC3339Nano)))
+			x.SessionID, cc, sock, x.SeenAt.UTC().Format(model.StampLayout))) // 관측 세대는 저장 표기 그대로(6자리 고정)
 	}
 	if entries[0].SessionID != b || !(b < a) { // 먼저 연 b 가 앞 - 응답 순서는 세션 id 순(받는 곳을 적은 순서가 아니다)
 		t.Fatalf("세션 id 순이 아니다: %v", entries)
@@ -127,6 +127,7 @@ func TestInboxItemShapeAndNotFound(t *testing.T) {
 		Legacy []string         `json:"legacy"`
 		Route  struct {
 			Project, Item, Attach string
+			DeleteGeneration      *bool `json:"delete_generation"`
 			Rungs                 []struct {
 				Rung     int              `json:"rung"`
 				Name     string           `json:"name"`
@@ -141,6 +142,13 @@ func TestInboxItemShapeAndNotFound(t *testing.T) {
 		got.Route.Rungs[0].Rung != 1 || got.Route.Rungs[0].Name != "card" || len(got.Inbox) != 1 || got.Inbox[0]["session_id"] != a ||
 		got.Legacy == nil {
 		t.Fatalf("응답 = %s", w.Body.String())
+	}
+	// 세대 조건 지우기의 능력 표지: 보드는 이 표지가 있을 때만 죽은 주소를 지운다(옛 서버는 seen_at 을 버리고 소켓만으로 지운다).
+	if got.Route.DeleteGeneration == nil || !*got.Route.DeleteGeneration {
+		t.Fatalf("route 에 delete_generation: true 가 없다: %s", w.Body.String())
+	}
+	if seen, _ := got.Inbox[0]["seen_at"].(string); len(seen) != len(model.StampLayout) {
+		t.Fatalf("seen_at %q 이 저장 표기(%s) 꼴이 아니다", seen, model.StampLayout)
 	}
 	if strings.Contains(w.Body.String(), `"degraded"`) {
 		t.Fatalf("재료를 읽었는데 degraded 가 있다: %s", w.Body.String())

@@ -28,6 +28,7 @@ import (
 
 	_ "modernc.org/sqlite" // 순수 Go 드라이버. CGO_ENABLED=0 에서 돌아야 한다
 
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store/pg"
 )
 
@@ -67,8 +68,8 @@ func pgStepMigrations(steps []pg.Step) []Migration {
 //
 // time.RFC3339Nano 를 쓰면 안 된다 — 소수부의 뒤 0을 잘라 내므로 **길이가 흔들리고**,
 // 그러면 사전순 정렬이 시간순과 어긋난다("…:05Z" 의 'Z'(0x5A) 가 "…:05.5Z" 의 '.'(0x2E)보다 크다).
-// 스키마 주석이 "정렬이 사전순과 일치한다"를 전제하므로 폭 고정이 필수다.
-const timeLayout = "2006-01-02T15:04:05.000000Z"
+// 스키마 주석이 "정렬이 사전순과 일치한다"를 전제하므로 폭 고정이 필수다. 받는 곳의 seen_at 은 응답에도 이 꼴로 나간다(model.StampLayout).
+const timeLayout = model.StampLayout
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 오류
