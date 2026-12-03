@@ -212,21 +212,28 @@ func TestPlanMoveParentsTable(t *testing.T) {
 	}
 }
 
-// 프로젝트 지우기 뒤의 명부로 잰 부모 관계: 범위 밖이 하나라도 있으면 project_remove_parent_scope(409)이고 문구는 앞 셋과 나머지 수를
-// 싣는다. 같은 프로젝트 · 명부 안 관계는 받는다. 자식 프로젝트의 명부를 모르면(지운 뒤 단일 프로젝트) 다른 프로젝트 부모는 밖이다.
+// 프로젝트 지우기 전 · 뒤의 명부로 잰 부모 관계: 지우기 전에는 안이던 관계가 밖이 되면 project_remove_parent_scope(409)이고 문구는 앞
+// 셋과 나머지 수를 싣는다. 지우기 전부터 밖이던 관계는 막지 않는다. 같은 프로젝트 · 명부 안 관계는 받는다. 자식 프로젝트의 명부를
+// 모르면(지운 뒤 단일 프로젝트) 다른 프로젝트 부모는 밖이다.
 func TestPlanProjectRemovalParents(t *testing.T) {
 	ws := Roster{Root: "r", Members: map[string]string{"m": "m", "n": "n"}}
 	link := func(cp, ci, pp, pi string) ParentLink { return ParentLink{Child: *ref(cp, ci), Parent: *ref(pp, pi)} }
+	before := map[string]Roster{"m": ws}
 	if r := PlanProjectRemovalParents("w", []ParentLink{link("m", "c", "n", "p"), link("m", "d", "m", "r")},
-		map[string]Roster{"m": ws}); r != nil {
+		before, map[string]Roster{"m": ws}); r != nil {
 		t.Fatalf("범위 안 관계가 거절됐다: %v", r)
 	}
-	if r := PlanProjectRemovalParents("w", nil, nil); r != nil {
+	if r := PlanProjectRemovalParents("w", nil, nil, nil); r != nil {
 		t.Fatalf("관계 없음이 거절됐다: %v", r)
 	}
 	links := []ParentLink{link("m", "same", "m", "r"), link("m", "c1", "n", "p"), link("m", "c2", "n", "p"), link("m", "c3", "n", "p"),
 		link("m", "c4", "n", "p"), link("m", "c5", "n", "p")}
-	r := PlanProjectRemovalParents("w", links, map[string]Roster{"m": {}})
+	// 지우기 전부터 밖이던 관계(명부에서 n 이 먼저 빠졌다)는 이 지우기가 바꾸지 않는다 - 막지 않는다.
+	if r := PlanProjectRemovalParents("w", links, map[string]Roster{"m": {Root: "r", Members: map[string]string{"m": "m"}}},
+		map[string]Roster{"m": {}}); r != nil {
+		t.Fatalf("지우기 전부터 밖이던 관계가 거절됐다: %v", r)
+	}
+	r := PlanProjectRemovalParents("w", links, before, map[string]Roster{"m": {}})
 	if r == nil || r.Code != CodeProjectRemoveScope || r.Status() != http.StatusConflict {
 		t.Fatalf("범위 밖 관계: %v", r)
 	}

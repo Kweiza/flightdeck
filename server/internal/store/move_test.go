@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 // 불리언만 보면 다섯 거절이 한 덩어리가 되고, 그러면 "왜 못 옮기나"에 답할 자리가 없다.
 // 각 케이스가 자기 축의 단어를 담는지까지 본다 — 안 그러면 사유가 통째로 뒤바뀌어도 초록이다.
 func TestJudgeMoveGivesADistinctReasonPerAxis(t *testing.T) {
+	seen := map[string]bool{}
 	for _, c := range []struct {
 		name        string
 		found       bool
@@ -23,14 +25,16 @@ func TestJudgeMoveGivesADistinctReasonPerAxis(t *testing.T) {
 		taken       bool
 		wantOK      bool
 		wantWord    string
+		code        string
+		status      int
 	}{
-		{"대상이 비었다", true, "a", "", "", true, false, false, "대상 프로젝트가 비었다"},
-		{"항목이 없다", false, "a", "b", "", true, false, false, "그런 항목이 없다"},
-		{"이미 그 프로젝트", true, "a", "a", "", true, false, false, "이미 프로젝트"},
-		{"대상 프로젝트 부재", true, "a", "b", "", false, false, false, "원장에 없다"},
-		{"대상에 같은 id", true, "a", "b", "sess-9", true, true, false, "id 충돌"},
-		{"선점 중", true, "a", "b", "sess-9", true, false, false, "sess-9"},
-		{"옮길 수 있다", true, "a", "b", "", true, false, true, "옮길 수 있다"},
+		{"대상이 비었다", true, "a", "", "", true, false, false, "대상 프로젝트가 비었다", MoveCodeTargetEmpty, http.StatusBadRequest},
+		{"항목이 없다", false, "a", "b", "", true, false, false, "그런 항목이 없다", MoveCodeItemMissing, http.StatusNotFound},
+		{"이미 그 프로젝트", true, "a", "a", "", true, false, false, "이미 프로젝트", MoveCodeSameProject, http.StatusConflict},
+		{"대상 프로젝트 부재", true, "a", "b", "", false, false, false, "원장에 없다", MoveCodeTargetMissing, http.StatusNotFound},
+		{"대상에 같은 id", true, "a", "b", "sess-9", true, true, false, "id 충돌", MoveCodeIDTaken, http.StatusConflict},
+		{"선점 중", true, "a", "b", "sess-9", true, false, false, "sess-9", MoveCodeClaimed, http.StatusConflict},
+		{"옮길 수 있다", true, "a", "b", "", true, false, true, "옮길 수 있다", "", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := JudgeMove(c.found, c.from, c.to, c.holder, c.targetFound, c.taken)
@@ -40,7 +44,25 @@ func TestJudgeMoveGivesADistinctReasonPerAxis(t *testing.T) {
 			if !strings.Contains(v.Reason, c.wantWord) {
 				t.Errorf("사유에 %q 가 없다: %s", c.wantWord, v.Reason)
 			}
+			if v.Code != c.code {
+				t.Errorf("코드 %q, 기대 %q", v.Code, c.code)
+			}
+			if !v.OK {
+				seen[v.Code] = true
+				if got := (&MoveRefusedError{Code: v.Code}).Status(); got != c.status {
+					t.Errorf("상태 %d, 기대 %d", got, c.status)
+				}
+			}
 		})
+	}
+	// 거절 표의 코드마다 그 갈래를 도는 사례가 있다 - 코드를 늘리고 사례를 안 더하면 빨갛다.
+	for code := range moveStatus {
+		if !seen[code] {
+			t.Errorf("이동 거절 코드 %s 를 도는 사례가 없다", code)
+		}
+	}
+	if got := (&MoveRefusedError{Code: "nope"}).Status(); got != http.StatusInternalServerError {
+		t.Errorf("모르는 코드의 상태 %d", got)
 	}
 }
 

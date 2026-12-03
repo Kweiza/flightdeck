@@ -407,28 +407,19 @@ func (t *Tx) moveParentFacts(project, itemID, to string) (judge.MoveFacts, error
 	return f, nil
 }
 
-// moveChildRefs 는 이동 뒤 부모 칸을 다시 쓸 항목(따라오는 자식 · 붙는 참조)이다 - 쓰는 쪽 관문의 범위 대상.
-func moveChildRefs(f judge.MoveFacts) []model.ItemRef {
-	out := make([]model.ItemRef, 0, len(f.Children))
-	for _, c := range f.Children {
-		out = append(out, c.Ref)
-	}
-	return out
-}
-
 // rewriteMovedParents 는 이동 뒤 부모 칸을 새 자리의 정규 표기로 다시 쓴다. 옮긴 카드의 부모는 전체 좌표가 그대로라 칸만 다시
 // 쓴다(이벤트 없음). 자식(따라옴 - 어느 프로젝트든, 옛 프로젝트의 NULL 표기만 고치지 않는다 · 붙음)은 부모가 (to, itemID) 로 바뀌거나
 // 살아나므로 자식마다 item.parent(via move, before = 이동 전 전체 좌표)를 칸 쓰기와 같은 Tx 에 남긴다(writeParent).
-func (t *Tx) rewriteMovedParents(itemID, to string, plan judge.MovePlan, sessionID string, now auth.Principal, claimed string) error {
+func (t *Tx) rewriteMovedParents(plan judge.MovePlan, sessionID string, now auth.Principal, claimed string) error {
 	if plan.Parent != nil {
-		if err := t.putParent(model.ItemRef{Project: to, Item: itemID}, plan.Parent); err != nil {
+		if err := t.putParent(plan.At, plan.Parent); err != nil {
 			return err
 		}
 	}
-	at := &model.ItemRef{Project: to, Item: itemID}
+	at := plan.At
 	for _, c := range plan.Children {
 		before := c.Before
-		if err := t.writeParent(c.Child, &before, at, sessionID, ActorPayload(now, claimed, map[string]any{"via": "move"})); err != nil {
+		if err := t.writeParent(c.Child, &before, &at, sessionID, ActorPayload(now, claimed, map[string]any{"via": "move"})); err != nil {
 			return err
 		}
 	}
@@ -473,14 +464,12 @@ const orphanParentWhere = `parent_project = ?`
 // orphanParentRefsSQL 은 지울 프로젝트를 부모 프로젝트로 명시한 행과 그 두 칸이다(인자: 프로젝트).
 const orphanParentRefsSQL = `SELECT project, id, parent_project, parent_id FROM item WHERE ` + orphanParentWhere
 
-// removalParentScope 는 프로젝트 project 를 지운 **뒤**(같은 Tx - 명부 행은 project 의 FK CASCADE 로 이미 사라졌다) 그 프로젝트가
-// 명부를 주던 멤버(members - 지우기 전에 읽은 project 의 명부)의 살아 있는 프로젝트 간 부모 관계를 지운 뒤의 명부로 다시 잰다
-// (judge.PlanProjectRemovalParents - 하나라도 범위 밖이면 *judge.ParentRefusal, 부른 쪽이 Tx 를 되감는다). 같은 프로젝트 부모
-// (부모 프로젝트 NULL)는 늘 범위 안이고, 지운 프로젝트를 가리키던 행은 이미 비웠다 - 그 밖의 프로젝트는 명부가 바뀌지 않는다(멤버로
-// 담긴 루트의 명부에서 project 한 줄이 빠질 뿐이고 그 줄을 가리키던 부모는 위에서 비웠다).
-func (t *Tx) removalParentScope(project string, members []model.WorkspaceMember) error {
+// removalParentFacts 는 프로젝트를 지우기 **전**(같은 Tx, 명부 행이 아직 있다)에 그 프로젝트가 명부를 주던 멤버(members - 지우기 전에
+// 읽은 project 의 명부)의 살아 있는 프로젝트 간 부모 관계(부모 항목이 원장에 있는 것)와 멤버마다 지우기 전 명부를 읽는다. 같은 프로젝트
+// 부모(부모 프로젝트 NULL)는 늘 범위 안이라 읽지 않고, 지울 프로젝트를 가리키던 행은 앞에서 비웠다.
+func (t *Tx) removalParentFacts(members []model.WorkspaceMember) ([]judge.ParentLink, map[string]judge.Roster, error) {
 	var links []judge.ParentLink
-	rosters := map[string]judge.Roster{}
+	before := map[string]judge.Roster{}
 	for _, m := range members {
 		err := eachRow(t.ctx, t.tx, `
 			SELECT i.id, i.parent_project, i.parent_id FROM item i
@@ -495,13 +484,29 @@ func (t *Tx) removalParentScope(project string, members []model.WorkspaceMember)
 			return nil
 		})
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		if rosters[m.Project], err = t.rosterIn(m.Project); err != nil {
-			return err
+		if before[m.Project], err = t.rosterIn(m.Project); err != nil {
+			return nil, nil, err
 		}
 	}
-	if r := judge.PlanProjectRemovalParents(project, links, rosters); r != nil {
+	return links, before, nil
+}
+
+// removalParentScope 는 프로젝트 project 를 지운 **뒤**(같은 Tx - 명부 행은 project 의 FK CASCADE 로 이미 사라졌다) 지우기 전에 읽은
+// 관계 links 를 멤버마다 지운 뒤 명부로 다시 재(judge.PlanProjectRemovalParents) 지우기 전에는 범위 안이던 관계가 하나라도 밖이 되면
+// *judge.ParentRefusal 을 낸다(부른 쪽이 Tx 를 되감는다). 지우기 전부터 밖이던 관계는 이 지우기가 바꾸지 않으므로 막지 않는다. 그 밖의
+// 프로젝트는 명부가 바뀌지 않는다(멤버로 담긴 루트의 명부에서 project 한 줄이 빠질 뿐이고 그 줄을 가리키던 부모는 앞에서 비웠다).
+func (t *Tx) removalParentScope(project string, links []judge.ParentLink, before map[string]judge.Roster) error {
+	after := make(map[string]judge.Roster, len(before))
+	for p := range before {
+		r, err := t.rosterIn(p)
+		if err != nil {
+			return err
+		}
+		after[p] = r
+	}
+	if r := judge.PlanProjectRemovalParents(project, links, before, after); r != nil {
 		return r
 	}
 	return nil

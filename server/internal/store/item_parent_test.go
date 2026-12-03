@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -475,7 +476,7 @@ func TestMoveItemTargetCoordinate(t *testing.T) {
 	err := moveItem(s, "a", "x", "b")
 	var refused *MoveRefusedError
 	var pr *judge.ParentRefusal
-	if !errors.As(err, &refused) || errors.As(err, &pr) || !strings.Contains(refused.Reason, "id 충돌") {
+	if !errors.As(err, &refused) || errors.As(err, &pr) || refused.Code != MoveCodeIDTaken || !strings.Contains(refused.Reason, "id 충돌") {
 		t.Errorf("대상에 같은 id: %v", err)
 	}
 	if got := moveLedger(t, s); !slices.Equal(got, before) {
@@ -582,6 +583,34 @@ func TestMoveItemRechecksWriterGateInTx(t *testing.T) {
 	if n := pgCount(t, s, `SELECT count(*) FROM event WHERE kind = 'item.parent' AND session_id = ? AND payload LIKE '%"via":"move"%'`,
 		inWS.ID); n != 1 {
 		t.Fatalf("세션 이동 부모 기록 %d", n)
+	}
+	noFaults(t, s)
+}
+
+// 쓰는 쪽 관문의 범위 대상은 이번 이동이 부모 칸을 다시 쓸 행 **전부**다 - 옮길 카드 자신도: 자식 없는 a/C(부모 a/P)를 b 로
+// 옮기면 b/C 의 parent_project 가 NULL 에서 a 로 쓰이므로, a · b 워크스페이스 밖 z 의 세션은 session_scope(403)이고 원장 변화 0
+// (항목 위치 · 부모 칸 · 선행 · 이벤트). 같은 워크스페이스 세션은 옮긴다.
+func TestMoveItemGateCoversMovedCardParentCells(t *testing.T) {
+	s := parentLedger(t)
+	mustItem(t, s, "a", "C")
+	mustItem(t, s, "a", "P")
+	mustParent(t, s, iref("a", "C"), iref("a", "P"))
+	allow := func(auth.Principal, model.Session) error { return nil }
+	inWS, outWS := mustSession(t, s, "a", "cc1"), mustSession(t, s, "z", "cc2")
+	before := moveLedger(t, s)
+	var gate *ParentGateError
+	err := moveAs(s, MoveWrite{Project: "a", ItemID: "C", To: "b", SessionID: outWS.ID, SessionPermit: allow})
+	if !errors.As(err, &gate) || gate.Code != CodeSessionScope || gate.Status() != http.StatusForbidden || !strings.Contains(gate.Reason, "b/C") {
+		t.Fatalf("밖 세션이 옮길 카드의 부모 칸을 다시 씀: %v", err)
+	}
+	if got := moveLedger(t, s); !slices.Equal(got, before) {
+		t.Fatalf("관문 거절이 원장을 바꿨다: %q → %q", before, got)
+	}
+	if err := moveAs(s, MoveWrite{Project: "a", ItemID: "C", To: "b", SessionID: inWS.ID, SessionPermit: allow}); err != nil {
+		t.Fatalf("같은 워크스페이스 세션: %v", err)
+	}
+	if got := parentCells(t, s); !slices.Contains(got, "b/C a P") {
+		t.Fatalf("옮긴 카드의 부모 칸: %q", got)
 	}
 	noFaults(t, s)
 }
@@ -710,6 +739,39 @@ func TestRemoveProjectRefusesRootWhoseRosterHoldsParents(t *testing.T) {
 	}
 	if got := parentCells(t, s); !slices.Contains(got, "m/D <null> R") {
 		t.Fatalf("같은 프로젝트 관계가 바뀌었다: %q", got)
+	}
+}
+
+// 지우기 전부터 범위 밖이던 관계는 루트 지우기를 막지 않는다: w 명부에서 n 이 먼저 빠져 m/C → n/P 가 이미 밖이면 빈 w 지우기는
+// 서고 그 관계는 그대로 남는다(이 지우기가 잃게 하는 관계가 없다).
+func TestRemoveProjectIgnoresRelationsAlreadyOutside(t *testing.T) {
+	s := parentLedger(t)
+	ctx := context.Background()
+	for _, p := range []string{"w", "m", "n"} {
+		seed(t, s, p)
+	}
+	if err := s.ReplaceWorkspaceMembers(ctx, "w",
+		[]model.WorkspaceMember{{Project: "m", Path: "m"}, {Project: "n", Path: "n"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	mustItem(t, s, "m", "C")
+	mustItem(t, s, "n", "P")
+	mustParent(t, s, iref("m", "C"), iref("n", "P"))
+	if err := s.ReplaceWorkspaceMembers(ctx, "w", []model.WorkspaceMember{{Project: "m", Path: "m"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	cells := parentCells(t, s)
+	if !slices.Contains(cells, "m/C n P") {
+		t.Fatalf("전제: 관계가 없다 %q", cells)
+	}
+	if _, err := s.RemoveProject(ctx, "w", Actor{}, At(time.Now())); err != nil {
+		t.Fatalf("이미 밖이던 관계가 지우기를 막았다: %v", err)
+	}
+	if _, err := s.GetProject(ctx, "w"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("w 가 안 지워졌다: %v", err)
+	}
+	if got := parentCells(t, s); !slices.Equal(got, cells) {
+		t.Fatalf("지우기가 관계를 바꿨다: %q → %q", cells, got)
 	}
 }
 

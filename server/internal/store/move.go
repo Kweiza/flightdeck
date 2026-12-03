@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -18,7 +19,29 @@ import (
 // 호출자가 무엇을 고쳐야 하는지 모르고, 그러면 우회하거나 포기한다.
 type MoveVerdict struct {
 	OK     bool
+	Code   string // 거절 코드(MoveCode*), 받으면 빈 글
 	Reason string
+}
+
+// 이동 거절(JudgeMove)의 코드다. 코드 하나에 HTTP 상태 하나(MoveRefusedError.Status)이고, DESIGN 「이동 · 프로젝트 지우기의 부모 규칙」
+// 의 이동 거절 표와 시험(TestJudgeMoveCodes)이 이 목록을 돈다. 부모 판정의 이동 거절(judge.CodeMove*)과 다른 층이다 - 이것은 부모를
+// 보기 전의 자리 판정이다.
+const (
+	MoveCodeTargetEmpty   = "move_target_empty"   // 400 대상 프로젝트가 비었다
+	MoveCodeItemMissing   = "move_item_missing"   // 404 옮길 항목이 원장에 없다
+	MoveCodeSameProject   = "move_same_project"   // 409 이미 그 프로젝트다
+	MoveCodeTargetMissing = "move_target_missing" // 404 대상 프로젝트가 원장에 없다(자동으로 만들지 않는다)
+	MoveCodeIDTaken       = "move_id_taken"       // 409 대상 프로젝트에 같은 id 항목이 이미 있다(id 충돌)
+	MoveCodeClaimed       = "move_claimed"        // 409 살아 있는 선점이 있다
+)
+
+var moveStatus = map[string]int{
+	MoveCodeTargetEmpty:   http.StatusBadRequest,
+	MoveCodeItemMissing:   http.StatusNotFound,
+	MoveCodeSameProject:   http.StatusConflict,
+	MoveCodeTargetMissing: http.StatusNotFound,
+	MoveCodeIDTaken:       http.StatusConflict,
+	MoveCodeClaimed:       http.StatusConflict,
 }
 
 // JudgeMove 는 이동 가능 여부를 판정한다. 순수 함수다.
@@ -34,35 +57,35 @@ type MoveVerdict struct {
 func JudgeMove(itemFound bool, from, to string, holder string, targetFound, targetTaken bool) MoveVerdict {
 	switch {
 	case to == "":
-		return MoveVerdict{Reason: "대상 프로젝트가 비었다"}
+		return MoveVerdict{Code: MoveCodeTargetEmpty, Reason: "대상 프로젝트가 비었다"}
 
 	case !itemFound:
-		return MoveVerdict{Reason: "그런 항목이 없다"}
+		return MoveVerdict{Code: MoveCodeItemMissing, Reason: "그런 항목이 없다"}
 
 	case from == to:
 		// 실패로 두는 이유: 성공으로 접으면 "옮겼다"는 출력이 나가는데 아무 일도 안 일어난다.
 		// 오타로 같은 이름을 준 사람은 그 출력을 보고 옮겨졌다고 믿는다.
-		return MoveVerdict{Reason: fmt.Sprintf("이미 프로젝트 %s 다", clip(to, 64))}
+		return MoveVerdict{Code: MoveCodeSameProject, Reason: fmt.Sprintf("이미 프로젝트 %s 다", clip(to, 64))}
 
 	case !targetFound:
 		// ★ 없는 프로젝트를 **만들지 않는다.** 자동 생성이 정확히 유령 프로젝트를 만든 경로다
 		// (워크트리 이름이 프로젝트가 되어 워크트리마다 프로젝트가 생겼다 — 실물로 재현됐다).
 		// 여기서 만들어 주면 오타 하나가 새 프로젝트를 낳고, 그 항목은 다시 실종된다.
-		return MoveVerdict{Reason: fmt.Sprintf(
+		return MoveVerdict{Code: MoveCodeTargetMissing, Reason: fmt.Sprintf(
 			"대상 프로젝트 %s 가 원장에 없다 — 자동으로 만들지 않는다(오타 하나가 유령 프로젝트를 낳는다)",
 			clip(to, 64))}
 
 	case targetTaken:
 		// ★ 부모 판정보다 먼저다. 대상 좌표 (to, id) 를 가리키는 행은 그 자리에 항목이 있으면 남의 진짜 자식이라, 부모 판정에 넘기면
 		//   그 관계를 낡은 참조로 읽어 엉뚱한 사유(move_depth)를 낸다.
-		return MoveVerdict{Reason: fmt.Sprintf(
+		return MoveVerdict{Code: MoveCodeIDTaken, Reason: fmt.Sprintf(
 			"대상 프로젝트 %s 에 같은 id 의 항목이 이미 있다 — 항목 id 는 프로젝트 안에서 하나다(id 충돌)",
 			clip(to, 64))}
 
 	case holder != "":
 		// 선점은 세션에 걸리고 세션은 프로젝트에 걸린다. 쥔 채로 옮기면
 		// 그 선점이 **남의 프로젝트를 가리키는 세션**의 것이 된다.
-		return MoveVerdict{Reason: fmt.Sprintf(
+		return MoveVerdict{Code: MoveCodeClaimed, Reason: fmt.Sprintf(
 			"세션 %s 가 선점하고 있다 — 먼저 반납해라(release 또는 finish)", clip(holder, 40))}
 
 	default:
@@ -70,12 +93,21 @@ func JudgeMove(itemFound bool, from, to string, holder string, targetFound, targ
 	}
 }
 
-// MoveRefusedError 는 판정이 거절했을 때의 오류다. 사유 전문을 담는다.
+// MoveRefusedError 는 판정이 거절했을 때의 오류다. 사유 전문과 거절 코드(MoveCode*)를 담는다 - API 는 코드로 상태를 고른다(Status).
 type MoveRefusedError struct {
 	Project string
 	ItemID  string
 	To      string
+	Code    string
 	Reason  string
+}
+
+// Status 는 거절 코드의 HTTP 상태다. 모르는 코드는 500 이다(새 코드를 표에 안 넣으면 시험이 빨갛다).
+func (e *MoveRefusedError) Status() int {
+	if s, ok := moveStatus[e.Code]; ok {
+		return s
+	}
+	return http.StatusInternalServerError
 }
 
 func (e *MoveRefusedError) Error() string {
@@ -115,7 +147,7 @@ func itemKeyedMove(tbl string) string {
 // ★ **부모 관계를 함께 옮긴다**(증분 027). 부모 칸의 NULL 은 「자식과 같은 프로젝트」라 항목 행만 옮기면 같은 저장값이 새 프로젝트의
 // 동명 항목을 가리키게 된다. 그래서 UPDATE **전에** 전체 좌표(이 카드의 부모 · 선행, 이 카드를 가리키는 모든 자식 - 어느 프로젝트든,
 // 닫힌 것도 · 대상 좌표를 이미 가리키는 낡은 참조, 그 자식들의 선행)를 잡는다. 그 다음 쓰는 쪽 관문(parentWriteGate - SetParent 와
-// 같은 함수: 주체 · 세션 소유, 부모 칸을 다시 쓸 자식마다 세션 범위)을 다시 재고, judge.PlanMoveParents 로 이동 뒤 좌표를 양방향
+// 같은 함수: 주체 · 세션 소유, 부모 칸을 다시 쓸 행 - 옮길 카드 자신 포함 - 의 이동 뒤 프로젝트마다 세션 범위)을 다시 재고, judge.PlanMoveParents 로 이동 뒤 좌표를 양방향
 // 재판정한다 - 범위를 벗어나거나 깊이 2 가 되거나 자식이 부모를 선행으로 걸게 되면 이동 거절(*judge.ParentRefusal, 원장 변화 0 -
 // 조용히 떼지 않는다), 받으면 옮긴 뒤 같은 좌표를 새 자리의 정규 표기로 다시 쓰고 자식마다 item.parent 를 같은 Tx 에 남긴다.
 func (t *Tx) MoveItem(w MoveWrite) error {
@@ -124,7 +156,8 @@ func (t *Tx) MoveItem(w MoveWrite) error {
 	if err != nil {
 		return err
 	}
-	now, err := t.parentWriteGate(w.Actor, w.At, sessionID, w.SessionPermit, moveChildRefs(pf))
+	// 범위 대상은 이번 이동이 부모 칸을 다시 쓸 행 전부(옮길 카드 자신 포함)의 이동 뒤 좌표다 - 받은 뒤 쓰는 계획과 같은 자리에서 뽑는다.
+	now, err := t.parentWriteGate(w.Actor, w.At, sessionID, w.SessionPermit, judge.MoveRewrites(pf).Rows())
 	if err != nil {
 		return err
 	}
@@ -160,7 +193,7 @@ func (t *Tx) MoveItem(w MoveWrite) error {
 	if err := t.carryHumanTurn(project, itemID, toProject); err != nil {
 		return err
 	}
-	if err := t.rewriteMovedParents(itemID, toProject, parents, sessionID, now, w.Claimed); err != nil {
+	if err := t.rewriteMovedParents(parents, sessionID, now, w.Claimed); err != nil {
 		return err
 	}
 	// ★ 원장에 남긴다. publish(SSE)는 지금 보고 있는 사람에게만 가고 사라진다 —
@@ -285,7 +318,7 @@ func (s *Store) MoveItem(ctx context.Context, w MoveWrite) (crossRefs int, err e
 			taken = terr == nil
 		}
 		if v := JudgeMove(found, project, toProject, holder, targetFound, taken); !v.OK {
-			return &MoveRefusedError{Project: project, ItemID: itemID, To: toProject, Reason: v.Reason}
+			return &MoveRefusedError{Project: project, ItemID: itemID, To: toProject, Code: v.Code, Reason: v.Reason}
 		}
 		if err := t.MoveItem(w); err != nil {
 			return err

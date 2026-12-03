@@ -238,6 +238,13 @@ func ClassifyError(err error) Classified {
 		return Classified{Status: parentGate.Status(), Code: parentGate.Code, Message: parentGate.Reason, Guidance: parentGate.Guidance}
 	}
 
+	// 이동의 자리 판정 거절(store.JudgeMove - 대상 비었음 · 항목 없음 · 이미 그 프로젝트 · 대상 없음 · id 충돌 · 선점 중). 아무것도 쓰기
+	// 전이다. 코드 · 상태는 거절 표 그대로다(store.MoveRefusedError.Status). 문구는 호출자가 보낸 좌표와 판정 사유뿐이다.
+	var moveRefused *store.MoveRefusedError
+	if errors.As(err, &moveRefused) {
+		return Classified{Status: moveRefused.Status(), Code: moveRefused.Code, Message: moveRefused.Error()}
+	}
+
 	var refused *service.RefusedError
 	if errors.As(err, &refused) {
 		return Classified{

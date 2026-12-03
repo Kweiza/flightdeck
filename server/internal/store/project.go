@@ -604,7 +604,8 @@ func (e *RemovalBlockedError) Unwrap() error { return e.Err }
 // 쓴다 - 부르는 쪽이 Tx 앞에서 센 수는 그 사이 다른 쓰기(부모 떼기 등)가 끼면 이번 지우기가 한 일과 다르다.
 //
 // ★ 지울 프로젝트가 워크스페이스 루트(명부를 준다)면, 지운 뒤 같은 Tx 에서 그 멤버들의 살아 있는 프로젝트 간 부모 관계를 지운 뒤의
-// 명부로 다시 재고 하나라도 범위 밖이면 *judge.ParentRefusal(project_remove_parent_scope 409)로 아무것도 안 지운다(removalParentScope).
+// 명부로 다시 재고 지우기 전에는 범위 안이던 관계가 하나라도 밖이 되면 *judge.ParentRefusal(project_remove_parent_scope 409)로 아무것도
+// 안 지운다(removalParentScope). 지우기 전부터 밖이던 관계는 막지 않는다(그대로 남는다).
 func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Clock) (map[string]int, error) {
 	var removed map[string]int
 	err := s.Tx(ctx, func(t *Tx) error {
@@ -644,8 +645,13 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 		if cleared != counts[parentForeignKey] {
 			return fmt.Errorf("부모 칸 비우기 수 %d 가 셈 %d 와 다르다(project=%q)", cleared, counts[parentForeignKey], clip(id, 64))
 		}
-		// 명부는 지우기 전에 읽는다 - project 행을 지우면 FK CASCADE 로 그 명부 행이 사라진다(removalParentScope 가 지운 뒤 다시 잰다).
+		// 명부 · 관계 · 멤버마다의 명부는 지우기 전에 읽는다 - project 행을 지우면 FK CASCADE 로 그 명부 행이 사라진다(removalParentScope
+		// 가 지운 뒤 명부로 다시 재고, 지우기 전에 범위 안이던 관계만 잃었는지 본다).
 		members, err := workspaceMembers(t.ctx, t.tx, id)
+		if err != nil {
+			return err
+		}
+		links, rostersBefore, err := t.removalParentFacts(members)
 		if err != nil {
 			return err
 		}
@@ -702,7 +708,7 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 			// 가 좌표·처방을 붙일 수 있다.
 			return notFound(NFProject, "", id)
 		}
-		if err := t.removalParentScope(id, members); err != nil {
+		if err := t.removalParentScope(id, links, rostersBefore); err != nil {
 			return err
 		}
 		removed = counts

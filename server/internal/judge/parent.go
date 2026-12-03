@@ -237,8 +237,38 @@ type MoveRewrite struct {
 // MovePlan 은 옮긴 뒤 다시 적을 부모 칸이다. 옮긴 카드의 부모는 전체 좌표가 그대로고 원장 표기(같은 프로젝트면 NULL)만 새 자리에
 // 맞게 다시 쓴다.
 type MovePlan struct {
+	At       model.ItemRef  // 옮긴 카드의 이동 뒤 좌표 (To, Item)
 	Parent   *model.ItemRef // 옮긴 카드의 부모(같은 좌표), 없으면 nil
 	Children []MoveRewrite  // 부모를 (To, Item) 으로 다시 적을 자식(따라옴 · 붙음)
+}
+
+// Rows 는 이 계획이 부모 칸(parent_project · parent_id)을 다시 쓸 행 **전부**의 이동 뒤 좌표다: 옮긴 카드 자신(부모가 있으면 - 같은
+// 전체 좌표를 새 자리의 표기로 다시 쓴다, 예: a/C 의 부모 a/P 면 b/C 의 parent_project 가 NULL 에서 a 가 된다)과 자식 전부. 쓰는 쪽
+// 관문의 세션 범위 대상이 이것이다 - 다시 쓸 행을 짓는 자리(MoveRewrites)에서 뽑고 따로 세지 않는다.
+func (p MovePlan) Rows() []model.ItemRef {
+	out := make([]model.ItemRef, 0, len(p.Children)+1)
+	if p.Parent != nil {
+		out = append(out, p.At)
+	}
+	for _, c := range p.Children {
+		out = append(out, c.Child)
+	}
+	return out
+}
+
+// MoveRewrites 는 이동이 다시 쓸 부모 칸을 재료에서 짓는다(판정 없음). 판정(PlanMoveParents)이 받으면 이 계획 그대로 쓰고, 판정
+// 앞의 쓰는 쪽 관문은 이 계획의 Rows 로 범위를 잰다 - 두 자리가 같은 목록을 본다.
+func MoveRewrites(f MoveFacts) MovePlan {
+	at := model.ItemRef{Project: f.To, Item: f.Item.Item}
+	plan := MovePlan{At: at, Parent: f.Parent, Children: make([]MoveRewrite, 0, len(f.Children))}
+	for _, c := range f.Children {
+		before := f.Item
+		if c.Adopted {
+			before = at
+		}
+		plan.Children = append(plan.Children, MoveRewrite{Child: c.Ref, Before: before, Adopted: c.Adopted})
+	}
+	return plan
 }
 
 // AfterOnMove 는 항목 moved 를 프로젝트 to 로 옮긴 **뒤** 프로젝트 owner 의 항목(옮긴 카드 아님)에 걸린 선행 a 를 원장 꼴로 낸다.
@@ -307,20 +337,14 @@ func PlanMoveParents(f MoveFacts) (MovePlan, *ParentRefusal) {
 			}
 		}
 	}
-	plan := MovePlan{Parent: f.Parent, Children: make([]MoveRewrite, 0, len(f.Children))}
 	for _, c := range f.Children {
 		for _, a := range c.After {
 			if AfterHitsParent(c.Ref.Project, AfterOnMove(c.Ref.Project, a, f.Item, f.To), at) {
 				return MovePlan{}, moveAfterRefusal(f, c.Ref, at)
 			}
 		}
-		before := f.Item
-		if c.Adopted {
-			before = at
-		}
-		plan.Children = append(plan.Children, MoveRewrite{Child: c.Ref, Before: before, Adopted: c.Adopted})
 	}
-	return plan, nil
+	return MoveRewrites(f), nil
 }
 
 // moveAfterRefusal 은 이동 뒤 자식 child 의 선행이 그 부모 parent 를 가리키게 되는 거절이다(child_after_parent - 부모 쓰기 · 선행
@@ -341,14 +365,16 @@ type ParentLink struct {
 // removeScopeShown 은 project_remove_parent_scope 거절이 문구에 싣는 관계 수의 상한이다(나머지는 수로만).
 const removeScopeShown = 3
 
-// PlanProjectRemovalParents 는 프로젝트 project 를 지운 **뒤**의 명부(rosters - 자식 프로젝트 → 지운 뒤 다시 읽은 그 쪽 워크스페이스
-// 명부)로 살아 있는 부모 관계 links 를 다시 잰다. 하나라도 자식 쪽 워크스페이스 밖이 되면 project_remove_parent_scope 로 거절한다 -
-// 지울 프로젝트가 명부를 주던 루트면(항목이 없어도) 그 멤버 사이의 정상 관계가 범위 밖으로 남는다. 범위 술어는 InWorkspace 하나다
-// (부모 쓰기 · 이동과 같다). 문구에는 앞 removeScopeShown 개를 싣는다(links 의 순서 그대로).
-func PlanProjectRemovalParents(project string, links []ParentLink, rosters map[string]Roster) *ParentRefusal {
+// PlanProjectRemovalParents 는 프로젝트 project 를 지우기 **전**의 명부(before)와 지운 **뒤**의 명부(after - 자식 프로젝트 → 지운 뒤
+// 다시 읽은 그 쪽 워크스페이스 명부)로 살아 있는 부모 관계 links 를 다시 잰다. 지우기 전에는 자식 쪽 워크스페이스 안이던 관계가 하나라도
+// 밖이 되면 project_remove_parent_scope 로 거절한다 - 지울 프로젝트가 명부를 주던 루트면(항목이 없어도) 그 멤버 사이의 정상 관계가
+// 범위 밖으로 남는다. 지우기 전부터 밖이던 관계(명부에서 먼저 빠진 멤버를 가리키는 등)는 이 지우기가 바꾸지 않으므로 막지 않는다.
+// 범위 술어는 InWorkspace 하나다(부모 쓰기 · 이동과 같다). 문구에는 앞 removeScopeShown 개를 싣는다(links 의 순서 그대로).
+func PlanProjectRemovalParents(project string, links []ParentLink, before, after map[string]Roster) *ParentRefusal {
 	var out []string
 	for _, l := range links {
-		if InWorkspace(l.Child.Project, l.Parent.Project, rosters[l.Child.Project]) {
+		if !InWorkspace(l.Child.Project, l.Parent.Project, before[l.Child.Project]) ||
+			InWorkspace(l.Child.Project, l.Parent.Project, after[l.Child.Project]) {
 			continue
 		}
 		out = append(out, fmt.Sprintf("%s/%s → %s/%s", clipWS(l.Child.Project, 64), clipWS(l.Child.Item, 64),
