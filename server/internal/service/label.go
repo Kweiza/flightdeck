@@ -75,9 +75,11 @@ func (s *Service) SetLabels(ctx context.Context, in LabelInput) (LabelResult, er
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
-	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
 		return res, err
 	}
+	in.Project = project // 그 뒤의 조회 · 쓰기는 관문이 판정한 값으로만 한다
 	if s.afterGate != nil {
 		s.afterGate()
 	}

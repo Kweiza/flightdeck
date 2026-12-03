@@ -277,6 +277,10 @@ type MemberSummary struct {
 	Detail    string   `json:"detail,omitempty"`
 }
 
+// boardFamiliesUnreadDetail 은 보드의 자식 셈(칩 재료)을 못 읽었을 때의 파생 실패 상세다 - 고정 문구다(같은 일의 갈래 표지의 상세와 같은
+// 규율: 질의 오류의 원문은 응답에 싣지 않고 서버 기록에만 남긴다).
+const boardFamiliesUnreadDetail = "자식 셈을 못 읽어 닫을 차례 칩 칸을 뺐다 - 목록 · 표지는 그대로다"
+
 // Board 는 살아 있는 세션과 그들이 만지는 경로를 낸다.
 //
 // git 파생이 통째로 실패해도 **응답은 낸다**. 조정(누가 살아 있나·누가 무엇을 선점했나)은
@@ -289,7 +293,8 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 	// ★ 워크스페이스 관문 — 남의 프로젝트 보드를 읽는 것도 경계를 넘는 일이다.
 	//   읽기만 열어 두면 「board 는 되는데 pick 은 안 된다」가 되어 규칙이 도구마다
 	//   다른 것으로 읽힌다(service/workspace.go 의 GateTargetProject).
-	if err := s.GateTargetProject(ctx, opt.Self, project); err != nil {
+	project, err := s.GateTargetProject(ctx, opt.Self, project) // 그 뒤의 조회는 관문이 판정한 값으로만 한다
+	if err != nil {
 		return BoardView{}, err
 	}
 
@@ -375,9 +380,12 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		}
 		view.OpenItems = snap.Items
 		// ★ 자식 셈을 못 읽은 것은 칩 축만의 실패다 - 칸을 비우고(「자식 없음」이 아니라 칸째 없음 - 칩 없음) 파생 실패로 남긴다.
+		//   파생 실패에는 고정 문구만 싣는다 - 원문(드라이버 글)은 대시보드 JSON 으로 나가지 않고 서버 로그에만 남는다.
 		view.OpenFamilies = snap.Families
 		if snap.FamiliesErr != nil {
-			d.fail(store.AxisFamily, snap.FamiliesErr)
+			s.log.WarnContext(ctx, "보드: 자식 셈을 못 읽었다 - 칩 칸만 빠진다", "project", clip(project, 64),
+				"error", snap.FamiliesErr.Error())
+			d.note(store.AxisFamily, boardFamiliesUnreadDetail)
 		}
 		view.OpenMarks = make(map[string]board.Mark, len(snap.Items))
 		for _, it := range snap.Items {

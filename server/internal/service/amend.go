@@ -71,9 +71,11 @@ func (s *Service) AmendItem(ctx context.Context, in AmendInput) (AmendResult, er
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
-	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
 		return res, err
 	}
+	in.Project = project // 그 뒤의 조회 · 쓰기는 관문이 판정한 값으로만 한다
 	if in.ItemID == "" {
 		return res, &RefusedError{
 			What:     "amend",
@@ -132,7 +134,7 @@ func (s *Service) AmendItem(ctx context.Context, in AmendInput) (AmendResult, er
 	}
 
 	var rec store.AmendRecord
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		var e error
 		// ★ Reason 은 in.Reason(원문)을 그대로 넘긴다 — reason(다듬은 값)이 아니다.
 		//   store.AmendItem 이 원문을 저장하기로 이미 결정했다(store/amend.go:64-65).

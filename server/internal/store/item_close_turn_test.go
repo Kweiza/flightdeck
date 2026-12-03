@@ -85,7 +85,7 @@ func closeAs(t *testing.T, s *Store, id string, state model.ItemState, by Closer
 	return turn, err
 }
 
-// C-1 · C-2: 첫 자식 done 은 전이가 아니고, 마지막 자식을 dropped 로 닫으면 전이 하나(total 2 · via · 행위자 · 세션 · 부모 프로젝트).
+// 첫 자식 done 은 전이가 아니고, 마지막 자식을 dropped 로 닫으면 전이 하나(total 2 · via · 행위자 · 세션 · 부모 프로젝트).
 // 부모는 그대로 열려 있다(자동 닫기 0).
 func TestCloseTurnFiresOnceOnTheLastChild(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
@@ -121,7 +121,7 @@ func TestCloseTurnFiresOnceOnTheLastChild(t *testing.T) {
 	})
 }
 
-// C-4: 이미 닫힌 부모는 차례가 없다. 부모 없는 항목 · 원장에 없는 부모도 전이가 아니다.
+// 이미 닫힌 부모는 차례가 없다. 부모 없는 항목 · 원장에 없는 부모도 전이가 아니다.
 func TestCloseTurnSkipsClosedOrMissingParent(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		family(t, s, "C1")
@@ -140,7 +140,7 @@ func TestCloseTurnSkipsClosedOrMissingParent(t *testing.T) {
 	})
 }
 
-// C-12: 다 닫힌 뒤 새 자식이 붙고 다시 다 닫히면 새 전이다(이벤트 2). 다른 프로젝트의 자식도 셈에 든다.
+// 다 닫힌 뒤 새 자식이 붙고 다시 다 닫히면 새 전이다(이벤트 2). 다른 프로젝트의 자식도 셈에 든다.
 func TestCloseTurnFiresAgainAfterANewChild(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		family(t, s, "C1")
@@ -189,7 +189,7 @@ func TestCloseTurnDoesNotRefireOnReclose(t *testing.T) {
 	})
 }
 
-// C-13: 떼기로 열린 자식이 빠져 「다 닫힘」이 되는 것은 전이가 아니다.
+// 떼기로 열린 자식이 빠져 「다 닫힘」이 되는 것은 전이가 아니다.
 func TestCloseTurnNotOnDetach(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		family(t, s, "C1", "C2")
@@ -206,7 +206,7 @@ func TestCloseTurnNotOnDetach(t *testing.T) {
 	})
 }
 
-// C-7: 닫은 트랜잭션이 뒤에서 되감기면 이벤트도 함께 사라진다(같은 트랜잭션의 INSERT - 예약 이벤트가 아니다).
+// 닫은 트랜잭션이 뒤에서 되감기면 이벤트도 함께 사라진다(같은 트랜잭션의 INSERT - 예약 이벤트가 아니다).
 func TestCloseTurnRollsBackWithTheClose(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		family(t, s, "C1")
@@ -324,7 +324,7 @@ func TestParentTurnOfReadsScopeAndHolder(t *testing.T) {
 	})
 }
 
-// C-5: 두 마지막 자식을 두 트랜잭션이 함께 닫아도 전이는 하나다(전역 쓰기 잠금으로 줄 서 뒤의 것만 열린 0 을 본다). 첫 트랜잭션이
+// 두 마지막 자식을 두 트랜잭션이 함께 닫아도 전이는 하나다(전역 쓰기 잠금으로 줄 서 뒤의 것만 열린 0 을 본다). 첫 트랜잭션이
 // C1 을 닫고 잠금을 쥔 채 서 있는 동안 둘째(C2 닫기)를 별도 고루틴으로 띄우고, 둘째가 그 잠금을 **기다리기 시작한 것**(pg_locks 의
 // 권고 잠금 대기자)을 본 뒤에야 첫째를 놓는다 - 둘째의 BEGIN 이 첫째의 커밋 뒤로 밀린 순차 실행으로 접히지 않게.
 func TestCloseTurnConcurrentLastChildrenFireOnce(t *testing.T) {
@@ -336,9 +336,11 @@ func TestCloseTurnConcurrentLastChildrenFireOnce(t *testing.T) {
 		defer rel() // 아래 단정이 실패해도 쥔 트랜잭션을 놓는다(놓지 않으면 정리가 그 연결을 영영 기다린다)
 		var wg sync.WaitGroup
 		errs := make([]error, 2)
+		firstDone := make(chan struct{}) // 첫 고루틴이 끝났다(잠금을 쥐기 전에 실패했으면 entered 없이 여기로 온다)
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
+			defer close(firstDone)
 			errs[0] = s.Tx(context.Background(), func(tx *Tx) error {
 				if _, err := tx.CloseItem(model.ItemRef{Project: "p", Item: "C1"}, model.ItemDone, "", Closer{Via: CloseViaFinish}); err != nil {
 					return err
@@ -348,7 +350,14 @@ func TestCloseTurnConcurrentLastChildrenFireOnce(t *testing.T) {
 				return nil
 			})
 		}()
-		<-entered
+		// 첫 닫기 자체가 회귀하면 entered 는 영영 안 닫힌다 - 무기한 기다리지 않고 원인(첫 트랜잭션의 오류 · 시간 초과)을 보고한다.
+		select {
+		case <-entered:
+		case <-firstDone:
+			t.Fatalf("첫 트랜잭션이 C1 을 닫고 잠금을 쥐기 전에 끝났다: %v", errs[0])
+		case <-time.After(30 * time.Second):
+			t.Fatal("첫 트랜잭션이 30초 안에 C1 을 닫지 못했다(잠금 · 질의 대기)")
+		}
 		if n := lockWaiters(t, s); n != 0 {
 			t.Fatalf("둘째를 띄우기 전에 잠금 대기자 %d", n)
 		}

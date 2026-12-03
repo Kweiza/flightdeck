@@ -289,6 +289,19 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 부분 성공 묶음 선점의 응답을 멱등 기록에 남기지 못해 내보내지 않았다(service.sealPartialClaim). 구성원 선점은 이미 커밋됐을 수 있다 -
+	// 5xx 라 멱등 표(메모리 · 영속)에 안 남고, 같은 키의 재시도는 지금 상태로 다시 판정된다(이미 쥔 구성원은 재개). 원문은 로그에만.
+	var unsealed *service.PartialClaimUnsealedError
+	if errors.As(err, &unsealed) {
+		return Classified{
+			Status:   http.StatusInternalServerError,
+			Code:     service.CodePartialClaimUnsealed,
+			Message:  "묶음 선점의 응답을 멱등 기록에 남기지 못해 내보내지 않았다 — 일부 구성원은 이미 선점됐을 수 있다",
+			Guidance: "같은 요청을 같은 키로 다시 불러라 - 지금 상태로 다시 판정한다(이미 쥔 구성원은 재개로 나온다). 원인은 request_id 로 서버 로그에서 찾아라.",
+			Internal: true,
+		}
+	}
+
 	// 열린 자식이 있는 부모를 새로 집으려 했다(service.pickExplicit 의 잠금 안 판정). 아무것도 안 쓴 거절이고 자식이 다 닫히면 같은 요청이
 	// 선다 - 멱등 표에 안 남긴다(notReadyCodes). 자식 명령은 Guidance 에 줄마다 통째로 싣는다(범위 밖 자식은 수로만 - 판정이 이미 가렸다).
 	var children *service.OpenChildrenError

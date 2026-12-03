@@ -15,7 +15,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
-// 열린 자식이 있는 부모의 새 선점 거절(Q8)을 잰다: 추천 축(rejectionsFor 의 ④b)과 명시 · 묶음 선점(쓰기 잠금 안 재판정)이 같은 판정
+// 열린 자식이 있는 부모의 새 선점 거절을 잰다: 추천 축(rejectionsFor 의 ④b)과 명시 · 묶음 선점(쓰기 잠금 안 재판정)이 같은 판정
 // (judge.OpenChildrenRejection)을 지나고, 재개 · 종료 · 남의 선점은 그 축에 안 닿으며, 실제 새 선점(점유자 없는 claimed 의 복구 선점
 // 포함)만 막는다. 거절은 쓰기 0(선점 · item.claim 0, item.claim.fail 하나)이다.
 
@@ -63,7 +63,7 @@ func claimLedger(t *testing.T, st *store.Store, item string) [3]int {
 	}
 }
 
-// Q8-1 · Q8-2 · Q8-3: 열린(open · 남이 쥔 claimed) 자식이 있으면 추천에서 탈락하고 명시 선점도 거절한다(쓰기 0, 실패 계측 하나).
+// 열린(open · 남이 쥔 claimed) 자식이 있으면 추천에서 탈락하고 명시 선점도 거절한다(쓰기 0, 실패 계측 하나).
 // 자식이 다 닫히면 같은 선점이 선다.
 func TestPickRefusesAParentWithOpenChildren(t *testing.T) {
 	s, st, me, other := ocFixture(t)
@@ -111,7 +111,7 @@ func TestPickRefusesAParentWithOpenChildren(t *testing.T) {
 	}
 }
 
-// Q8-4 · Q8-5 · Q8-6 과 복구 선점: 판정은 실제 새 선점에만 선다 - 이미 쥔 부모는 재개, 남이 쥔 부모는 claim_held, 닫힌 부모는 closed 로
+// 재개 · 남의 선점 · 닫힌 부모와 복구 선점: 판정은 실제 새 선점에만 선다 - 이미 쥔 부모는 재개, 남이 쥔 부모는 claim_held, 닫힌 부모는 closed 로
 // 끝나고(열린 자식 축에 안 닿는다), 점유자 없이 claimed 로 남은 부모의 복구 선점은 열린 자식 판정을 받는다.
 func TestPickOpenChildrenOnlyBlocksANewClaim(t *testing.T) {
 	s, st, me, other := ocFixture(t)
@@ -158,7 +158,7 @@ func TestPickOpenChildrenOnlyBlocksANewClaim(t *testing.T) {
 	}
 }
 
-// Q8-7 · Q8-8 · Q8-12: 명령은 요청 세션의 열람 범위 안 자식만, 범위 밖을 가린 **뒤** 만든 순서로 앞 3개를 고른다(범위 밖은 수로만 -
+// 명령은 요청 세션의 열람 범위 안 자식만, 범위 밖을 가린 **뒤** 만든 순서로 앞 3개를 고른다(범위 밖은 수로만 -
 // 응답 JSON 에 좌표 0). 판정은 범위와 무관하게 센다. 다른 프로젝트의 같은 이름 부모는 자식이 없으면 막히지 않는다.
 func TestPickOpenChildrenCommandsHonorTheReadScope(t *testing.T) {
 	s, st, me, _ := ocFixture(t)
@@ -229,7 +229,7 @@ func TestPickOpenChildrenCommandsHonorTheReadScope(t *testing.T) {
 	}
 }
 
-// Q8-9: 묶음 선두가 열린 자식을 가진 부모면 전체 거절(쓰기 0), 뒤 구성원이면 그 부모만 open-children 으로 못 집고 나머지는 집는다
+// 묶음 선두가 열린 자식을 가진 부모면 전체 거절(쓰기 0), 뒤 구성원이면 그 부모만 open-children 으로 못 집고 나머지는 집는다
 // (부모를 흡수하지 않는다).
 func TestPickBundleWithAParentWithOpenChildren(t *testing.T) {
 	s, st, me, _ := ocFixture(t)
@@ -255,7 +255,7 @@ func TestPickBundleWithAParentWithOpenChildren(t *testing.T) {
 	}
 }
 
-// 경합(결정 10) ①: 잠금 밖 사전 읽기 뒤 · 쓰기 Tx 앞에 다른 요청이 자식(add parent)을 먼저 커밋하면, 잠금 안 재판정이 거절한다 - 앞의
+// 경합 ①: 잠금 밖 사전 읽기 뒤 · 쓰기 Tx 앞에 다른 요청이 자식(add parent)을 먼저 커밋하면, 잠금 안 재판정이 거절한다 - 앞의
 // 읽기는 힌트일 뿐이다.
 func TestPickRefusesAChildCommittedBeforeTheLock(t *testing.T) {
 	s, st, me, _ := ocFixture(t)
@@ -282,7 +282,7 @@ func TestPickRefusesAChildCommittedBeforeTheLock(t *testing.T) {
 	}
 }
 
-// 경합(결정 10) ②: 선점이 쓰기 잠금을 먼저 쥐고 자식 add 가 뒤따르면(잠금을 기다린다), 선점은 그 자식을 못 본 채 서고 add 는 선점
+// 경합 ②: 선점이 쓰기 잠금을 먼저 쥐고 자식 add 가 뒤따르면(잠금을 기다린다), 선점은 그 자식을 못 본 채 서고 add 는 선점
 // 커밋 뒤에 쥔 부모 밑으로 붙는다(이미 쥔 부모는 그대로). 같은 부모의 다음 pick 은 재개다.
 func TestPickTakesTheLockBeforeAChild(t *testing.T) {
 	s, st, me, _ := ocFixture(t)
@@ -326,7 +326,7 @@ func TestPickTakesTheLockBeforeAChild(t *testing.T) {
 	}
 }
 
-// 결정 5: 닫힘 전이는 open|claimed → done|dropped 하나다. 이미 닫힌 항목을 다시 finish 하거나(다른 키) 웹 폐기 뒤 finish 하면 409
+// 닫힘 전이는 open|claimed → done|dropped 하나다. 이미 닫힌 항목을 다시 finish 하거나(다른 키) 웹 폐기 뒤 finish 하면 409
 // item_closed(다시 닫기)이고 첫 종료(상태 · 사유 · 닫힌 시각 · 판단 수)가 그대로다.
 func TestFinishDoesNotRecloseAClosedItem(t *testing.T) {
 	s, st, me, _ := ocFixture(t)

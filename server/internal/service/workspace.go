@@ -422,8 +422,16 @@ func workspaceTargetRefusal(self, target string, r judge.Roster) error {
 //
 // ★ 판정 본체는 targetReach 하나다 - 열람 범위(show 의 가족 좌표 · pick 의 열린 자식 · 마무리 꼬리 - show.go 의 scopeJudge)도 같은 함수를
 // 스냅숏 안에서 지나되, 이 쓰기 관문의 다듬기 · 404 보존 예외는 얹지 않는다.
-func (s *Service) GateTargetProject(ctx context.Context, sessionID, target string) error {
-	return gateTarget(ctx, s.st, sessionID, target)
+//
+// ★ 돌려주는 값이 **관문이 판정한 프로젝트**다(받은 이름을 다듬은 것). 부르는 쪽은 그 뒤의 조회 · 쓰기 · 기록을 전부 이 값으로 한다 -
+// 요청 원문으로 다시 조회하면, 원장에 앞뒤 공백으로만 갈리는 별개 프로젝트가 있을 때 다듬은 이름(자기 · 명부 안)으로 관문을 지난 뒤
+// 원문 이름의 남의 카드를 읽고 쓴다(판정한 값 ≠ 쓰는 값).
+func (s *Service) GateTargetProject(ctx context.Context, sessionID, target string) (string, error) {
+	target = strings.TrimSpace(target)
+	if err := gateTarget(ctx, s.st, sessionID, target); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 // gateTarget 은 GateTargetProject 의 본체다: 재료(세션 · 프로젝트 · 명부)를 r 에서 읽는다 - 단발(*store.Store)이든 읽기 스냅숏이든.

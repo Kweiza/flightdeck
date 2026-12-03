@@ -48,7 +48,7 @@ func closedEventCount(t *testing.T, st *store.Store) int {
 	return countRows(t, st, `SELECT count(*) FROM event WHERE kind = $1`, store.EventItemChildrenClosed)
 }
 
-// C-1 · C-14: 첫 자식은 꼬리가 없고, 마지막 자식의 마무리는 꼬리(쥔 쪽 없음 · 부모 pick 명령)와 기록 하나를 낸다. 부모는 열린 채이고
+// 첫 자식은 꼬리가 없고, 마지막 자식의 마무리는 꼬리(쥔 쪽 없음 · 부모 pick 명령)와 기록 하나를 낸다. 부모는 열린 채이고
 // 그 pick 명령이 그대로 선다(자식이 다 닫혔다).
 func TestFinishLastChildCarriesTheParentTurn(t *testing.T) {
 	s, st, me, _ := turnFixture(t, "C1", "C2")
@@ -76,7 +76,7 @@ func TestFinishLastChildCarriesTheParentTurn(t *testing.T) {
 	}
 }
 
-// C-3: 마지막 자식의 마무리가 형제 후속(기본 부모 = 같은 부모)을 만들면 다 닫힌 것이 아니다 - 꼬리 · 기록 0.
+// 마지막 자식의 마무리가 형제 후속(기본 부모 = 같은 부모)을 만들면 다 닫힌 것이 아니다 - 꼬리 · 기록 0.
 func TestFinishWithASiblingFollowupIsNotTheTurn(t *testing.T) {
 	s, st, me, _ := turnFixture(t, "C1")
 	res := pickFinish(t, s, me, "C1", FollowupInput{ID: "C3", Title: "남은 일", Body: "자식으로 남는다"})
@@ -88,7 +88,7 @@ func TestFinishWithASiblingFollowupIsNotTheTurn(t *testing.T) {
 	}
 }
 
-// C-10: 부모를 남이 쥐었으면 그 세션 · 명령 0, 이 세션이 쥐었으면 self · 명령 0.
+// 부모를 남이 쥐었으면 그 세션 · 명령 0, 이 세션이 쥐었으면 self · 명령 0.
 func TestFinishParentTurnNamesTheHolder(t *testing.T) {
 	s, st, me, other := turnFixture(t)
 	if _, err := s.Pick(ctx(), PickInput{Project: "p", SessionID: other, ItemID: "P"}); err != nil {
@@ -135,7 +135,7 @@ func TestFinishParentTurnHolderIsAClosedCard(t *testing.T) {
 	}
 }
 
-// C-11: 부모가 읽기 범위 밖이면 최초 JSON 에 쥔 세션 · 명령이 0 이다(직렬화 전에 거른다). 기록은 그대로 하나다. 범위는 끼움 없이 실제
+// 부모가 읽기 범위 밖이면 최초 JSON 에 쥔 세션 · 명령이 0 이다(직렬화 전에 거른다). 기록은 그대로 하나다. 범위는 끼움 없이 실제
 // 판정(readScope - 세션 · 원장 · 명부)으로 잰다: 부모 Q 는 이 세션의 명부 밖 프로젝트 q 에 있고 q 의 세션이 쥐었다. 같은 부모를 명부에
 // 넣으면 쥔 세션이 실리고(판정이 실제로 돈다), 세션 없이 닫으면 같은 프로젝트의 부모라도 범위 밖이다(세션 없음은 열람 확인이 아니다).
 func TestFinishParentTurnOutOfScopeCarriesNoHolder(t *testing.T) {
@@ -186,7 +186,7 @@ func TestFinishParentTurnOutOfScopeCarriesNoHolder(t *testing.T) {
 	}
 }
 
-// C-8(결정 6): 꼬리 읽기(범위 · 쥔 세션)가 흡수할 수 있는 실패(드라이버 오류가 아닌 범위 판정 오류)면 마무리 · 판단 · 기록은 커밋되고
+// 꼬리 읽기(범위 · 쥔 세션)가 흡수할 수 있는 실패(드라이버 오류가 아닌 범위 판정 오류)면 마무리 · 판단 · 기록은 커밋되고
 // 꼬리는 「못 읽었다」다. 드라이버 오류는 흡수하지 않는다(parentTurnTail - 마무리 전체가 되감긴다).
 func TestFinishParentTurnReadFailureKeepsTheFinish(t *testing.T) {
 	s, st, me, _ := turnFixture(t, "C1")
@@ -204,6 +204,49 @@ func TestFinishParentTurnReadFailureKeepsTheFinish(t *testing.T) {
 	if n := countRows(t, st, `SELECT count(*) FROM judgment j JOIN judgment_link l ON l.judgment_id = j.id
 		WHERE l.target_kind = 'item' AND l.target_id = 'C1'`); n != 1 {
 		t.Fatalf("판단 %d, 원하는 것 1", n)
+	}
+}
+
+// 꼬리의 범위 판정이 드라이버 오류(진짜 질의 실패 - 명부 표를 치웠다)로 실패하면 흡수하지 않는다: 마무리 전체(판단 · 종료 · 닫을 차례
+// 기록)가 되감기고, 실패 원장(item.finish.fail)에는 겉말만 실린다 - 확인 못 한 부모 프로젝트 이름과 드라이버 원문은 서버 로그에만 간다.
+func TestFinishParentTurnScopeDriverFailureRollsBackWithoutRawText(t *testing.T) {
+	s, st, me, _ := turnFixture(t)
+	const hidden = "scope-hidden-proj"
+	projectRow(t, st, hidden)
+	rawItem(t, st, hidden, "Q")
+	rawChild(t, st, "p", "C1", hidden, "Q") // 명부 밖 프로젝트의 부모 - 범위 판정이 명부를 읽는다
+	if _, err := s.Pick(ctx(), PickInput{Project: "p", SessionID: me, ItemID: "C1"}); err != nil {
+		t.Fatal(err)
+	}
+	rawExec(t, st, `ALTER TABLE project_member RENAME TO project_member_gone`)
+	_, err := s.Finish(ctx(), FinishInput{Project: "p", SessionID: me, ItemID: "C1", Outcome: model.ItemDone,
+		Title: "C1 마무리", Body: "무엇을 왜 했나"})
+	var se *store.ScopeError
+	if !errors.As(err, &se) || !store.Unabsorbable(err) {
+		t.Fatalf("마무리 = %T %v, 원하는 것 드라이버 오류를 품은 범위 판정 실패(*store.ScopeError)", err, err)
+	}
+	rawExec(t, st, `ALTER TABLE project_member_gone RENAME TO project_member`)
+	if it, gerr := st.GetItem(ctx(), "p", "C1"); gerr != nil || it.State != model.ItemClaimed {
+		t.Fatalf("되감긴 뒤 C1 = %v %v, 원하는 것 claimed", it.State, gerr)
+	}
+	if n := closedEventCount(t, st); n != 0 {
+		t.Fatalf("닫을 차례 기록 %d - 되감겨야 한다", n)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM judgment j JOIN judgment_link l ON l.judgment_id = j.id
+		WHERE l.target_kind = 'item' AND l.target_id = 'C1'`); n != 0 {
+		t.Fatalf("판단 %d - 되감겨야 한다", n)
+	}
+	var payload string
+	if qerr := st.DB().QueryRow(`SELECT payload FROM event WHERE kind = 'item.finish.fail'`).Scan(&payload); qerr != nil {
+		t.Fatalf("실패 기록: %v", qerr)
+	}
+	var fail map[string]any
+	if jerr := json.Unmarshal([]byte(payload), &fail); jerr != nil {
+		t.Fatal(jerr)
+	}
+	if fail["error"] != errScopeUnread.Error() || strings.Contains(payload, hidden) || strings.Contains(payload, "project_member") ||
+		strings.Contains(payload, "42P01") {
+		t.Fatalf("실패 기록에 원문이 실렸다: %s", payload)
 	}
 }
 
@@ -244,7 +287,8 @@ func TestBoardCarriesOpenFamilies(t *testing.T) {
 }
 
 // 보드의 자식 셈을 못 읽으면(진짜 질의 실패 - 부모 칸을 묶을 수 없는 꼴로 바꿨다) 보드는 그대로 나오고 open_families 칸만 빠지며 family
-// 축 실패(부분 표지)가 남는다 - 칩은 부가 표시다. 「칸 없음」이지 빈 셈이 아니다(빈 셈이면 「자식 없음」으로 읽힌다).
+// 축 실패(부분 표지 - 고정 문구, 원문은 서버 로그에만)가 남는다 - 칩은 부가 표시다. 「칸 없음」이지 빈 셈이 아니다(빈 셈이면 「자식
+// 없음」으로 읽힌다).
 func TestBoardFamilyCountFailureDropsOnlyTheChip(t *testing.T) {
 	s, st, _, _ := turnFixture(t, "C1")
 	rawExec(t, st, `DROP INDEX item_by_parent`, `ALTER TABLE item ALTER COLUMN parent_id TYPE xml USING parent_id::xml`)
@@ -262,6 +306,15 @@ func TestBoardFamilyCountFailureDropsOnlyTheChip(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "open_families") {
 		t.Fatalf("못 읽은 셈이 칸으로 나갔다: %s", raw)
+	}
+	// 실패 상세는 고정 문구다 - 질의 실패의 원문(드라이버 글 · SQLSTATE · 칸 이름)은 대시보드 JSON 에 안 실린다.
+	for _, leak := range []string{"xml", "parent_id", "SQLSTATE", "ERROR"} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("자식 셈 실패의 원문 %q 가 보드 JSON 에 실렸다: %s", leak, raw)
+		}
+	}
+	if !strings.Contains(string(raw), boardFamiliesUnreadDetail) {
+		t.Fatalf("자식 셈 실패의 고정 문구가 없다: %s", raw)
 	}
 }
 

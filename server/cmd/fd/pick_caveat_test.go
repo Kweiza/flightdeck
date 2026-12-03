@@ -10,9 +10,10 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// 섞인 판의 부모 선점(결정 3): 판정은 **그 선점 응답**의 pick_open_children 표지로 한다(따로 /healthz 를 읽지 않는다). 표지를 낸 응답에는
-// 경고가 없고, 표지가 없으면(옛 판) 선점은 그대로 서되 맨 앞에 「자식이 열린 부모가 집혔을 수 있다」와 쥔 항목마다 그 하나만 놓는 명령이
-// 붙는다. 그 명령을 셸로 나눠 그대로 치면 그 항목만 놓이고, 같은 세션이 쥔 다른 항목은 그대로다.
+// 섞인 판의 부모 선점: 판정은 **그 선점 응답**의 pick_open_children 표지로 한다(따로 /healthz 를 읽지 않는다). 표지를 낸 응답에는
+// 경고가 없고, 표지가 없으면(옛 판) 선점은 그대로 서되 맨 앞에 「자식이 열린 부모가 집혔을 수 있다」와 새로 집은 선두의 그 하나만 놓는
+// 명령이 붙는다. 옛 서버의 묶음 구성원은 새로 집었는지 가를 칸이 없어 명령 대신 안내 한 줄이다. 그 명령을 셸로 나눠 그대로 치면 그
+// 항목만 놓이고, 같은 세션이 쥔 다른 항목은 그대로다.
 func TestPickCLICaveatsWhenTheClaimReplyLacksTheMarker(t *testing.T) {
 	r := newAddParentRig(t)
 	for _, id := range []string{"a", "b", "x"} {
@@ -40,9 +41,9 @@ func TestPickCLICaveatsWhenTheClaimReplyLacksTheMarker(t *testing.T) {
 			leaves = append(leaves, l)
 		}
 	}
-	if len(leaves) != 2 || !strings.HasPrefix(leaves[0], "fd pick b --project "+r.h.project+" ") ||
-		!strings.HasPrefix(leaves[1], "fd pick x --project "+r.h.project+" ") {
-		t.Fatalf("반납 명령 = %q:\n%s", leaves, out)
+	if len(leaves) != 1 || !strings.HasPrefix(leaves[0], "fd pick b --project "+r.h.project+" ") ||
+		!strings.Contains(out, "묶음 구성원 1건은 이 응답이 새로 집었는지 이미 쥐고 있었는지 가르지 않는다") {
+		t.Fatalf("반납 명령 = %q (새로 집은 선두 b 하나 · 가를 수 없는 구성원 x 는 안내만):\n%s", leaves, out)
 	}
 	w := shellWords(t, leaves[0])
 	pa, why, rc := parsePickArgs(w[1:])
@@ -84,6 +85,32 @@ func TestPickLeaveCommandRoundTripsThroughTheParser(t *testing.T) {
 		if got := pickServerCaveat(pickClaimedOf(ref), ref.Project); strings.Contains(got, "fd pick") || !strings.Contains(got, pickCaveatLine) {
 			t.Fatalf("%q 의 경고 = %q", ref, got)
 		}
+	}
+}
+
+// 반납 명령은 새로 집은 것에만 선다: 이미 쥐던 선두(재개) · 재개 구성원(mode resumed)에는 명령도 안내도 없고, 새로 집은 구성원(mode
+// claimed)에는 명령, mode 칸이 없는 구성원에는 명령 없이 안내 한 줄이다. 아무것도 새로 집지 않은 재개만인 응답에는 경고 자체가 없다.
+func TestPickCaveatLeavesOnlyWhatThisCallClaimed(t *testing.T) {
+	member := func(id string, mode service.PickMode) service.BundleMember {
+		return service.BundleMember{Item: model.Item{Project: "p", ID: id}, Claimed: true, Mode: mode}
+	}
+	res := service.PickResult{Mode: service.PickResumed, Item: &model.Item{Project: "p", ID: "lead"},
+		Bundle: &service.BundleInfo{Members: []service.BundleMember{member("held", service.PickResumed), member("new", service.PickClaimed),
+			member("old", ""), {Item: model.Item{Project: "p", ID: "refused"}, Rejection: &model.Rejection{Item: "refused"}}}}}
+	got := pickServerCaveat(res, "p")
+	var leaves []string
+	for _, l := range strings.Split(got, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "fd pick ") {
+			leaves = append(leaves, l)
+		}
+	}
+	if len(leaves) != 1 || !strings.HasPrefix(leaves[0], "fd pick new --project p ") || !strings.Contains(got, "묶음 구성원 1건은") {
+		t.Fatalf("경고 = %q - 새로 집은 구성원 new 하나만 명령, 칸 없는 old 는 안내", got)
+	}
+	resumedOnly := service.PickResult{Mode: service.PickResumed, Item: &model.Item{Project: "p", ID: "lead"},
+		Bundle: &service.BundleInfo{Members: []service.BundleMember{member("held", service.PickResumed)}}}
+	if got := pickServerCaveat(resumedOnly, "p"); got != "" {
+		t.Fatalf("재개만인 응답의 경고 = %q - 새로 집은 것이 없으면 없다", got)
 	}
 }
 

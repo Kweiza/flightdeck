@@ -261,6 +261,10 @@ type BundleMember struct {
 	// 그 의무를 진다) — 하나라도 빠뜨리면 그 실패가 "안 봤다"로 오독된다.
 	Claimed   bool             `json:"claimed"`
 	Rejection *model.Rejection `json:"rejection,omitempty"` // 못 집었으면 사유(코드+상세). Claimed=false 인데 이게 nil 이면 "이 축을 안 봤다"는 뜻이다
+	// Mode 는 쥔 구성원(Claimed=true)이 이 호출로 새로 집혔는가(claimed) · 이미 이 세션의 선점이라 다시 냈는가(resumed)다. 못 집었거나
+	// 추천이면 비었다. Claimed 는 둘 다 참이라 이 칸이 가른다 - 섞인 판의 반납 안내(fd 의 pickServerCaveat)는 새로 집은 것에만 명령을
+	// 낸다. 이 칸이 없는 옛 서버 응답은 가를 수 없다(빈 글 - 반납 명령을 단정하지 않는다).
+	Mode PickMode `json:"mode,omitempty"`
 }
 
 // ValidateItemID 는 항목 id 가 브랜치 이름·디렉토리 이름으로 쓰여도 안전한지 본다. 순수 함수다.
@@ -354,10 +358,12 @@ func (s *Service) Pick(ctx context.Context, in PickInput) (PickResult, error) {
 			Reason: "item_ids 에 쓸 수 있는 항목 id 가 없다"}
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
-	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
-	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
+	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다. 그 뒤의 조회 · 선점은 관문이 판정한 값으로만 한다.
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
 		return PickResult{}, err
 	}
+	in.Project = project
 	proj, err := s.st.GetProject(ctx, in.Project)
 	if err != nil {
 		return PickResult{}, err
@@ -392,27 +398,47 @@ func (s *Service) Pick(ctx context.Context, in PickInput) (PickResult, error) {
 	// 각주로는 못 덮는다: JudgeClaim 의 "상태가 claimed 인데 점유자가 없다" 갈래로 들어온
 	// 선점은 항목이 애초에 open 이 아니라 오프셋이 0 이다. 고정 각주는 그 절반에서 거짓말이 된다.
 	s.fillQueueOpen(ctx, proj.ID, &res)
-	s.sealPartialClaim(ctx, in.Idem, res) // 응답 바이트가 다 정해진 뒤 · 응답이 나가기 전
+	// 응답 바이트가 다 정해진 뒤 · 응답이 나가기 전. 남기지 못한 부분 성공은 내보내지 않는다(sealPartialClaim).
+	if err := s.sealPartialClaim(ctx, in.Idem, res); err != nil {
+		return PickResult{}, err
+	}
 	return res, nil
 }
 
-// sealPartialClaim 은 거절 구성원이 있는 묶음 선점의 200(부분 성공 - 결정 2 의 「저장 · 재생」)을 영속 공통 멱등 표에 남긴다: 같은 키의
-// 재시도는 재기동 뒤에도 그 첫 바이트를 받고(미들웨어의 영속 조회 - 재생 앞에 지금 자격 · 세션 쓰기 인가를 다시 잰다), 그 사이 자식이 닫힌
-// 부모를 새로 집지 않는다. 전부 성공 · 단독은 남기지 않는다(옛 동작 - 응답이 지금 상태라 메모리 표로 족하다).
+// sealPartialClaim 은 거절 구성원이 있는 묶음 선점의 200(부분 성공 - 같은 키는 첫 부분 성공을 저장해 재생한다)을 영속 공통 멱등 표에
+// 남긴다: 같은 키의 재시도는 재기동 뒤에도 그 첫 바이트를 받고(미들웨어의 영속 조회 - 재생 앞에 지금 자격 · 세션 쓰기 인가를 다시 잰다),
+// 그 사이 자식이 닫힌 부모를 새로 집지 않는다. 전부 성공 · 단독은 남기지 않는다(옛 동작 - 응답이 지금 상태라 메모리 표로 족하다).
 //
 // ★ 묶음은 구성원마다 자기 트랜잭션이라(pickBundle) 응답은 마지막 선점 트랜잭션 **뒤에** 정해진다 - 기록은 그 바이트로 따로 한 번의 쓰기
 // 트랜잭션에서 남기고(sealTxIdem - 고정 · 부모와 같은 몫, 덮지 않는다), 응답을 내기 **전**이다. 그 사이 재기동이 끼면 클라이언트는 이
-// 200 을 못 받았으므로 같은 키의 재시도가 새로 판정되는 것은 받은 응답과 어긋나지 않는다. 기록 실패는 선점을 실패시키지 않는다(선점은
-// 이미 커밋됐다) - 로그에 남긴다.
-func (s *Service) sealPartialClaim(ctx context.Context, idem TxIdem, res PickResult) {
+// 200 을 못 받았으므로 같은 키의 재시도가 새로 판정되는 것은 받은 응답과 어긋나지 않는다.
+//
+// ★ 기록에 실패하면 그 200 을 **내보내지 않는다**(PartialClaimUnsealedError - 표면은 멱등 표에 안 남는 5xx 다). 재생할 수 없는 성공을
+// 내보내면, 받은 클라이언트의 같은 키 재시도가 다른 결과(그 사이 자식이 닫힌 부모의 새 선점)를 받는다 - 전달된 응답이 바뀐다. 아직
+// 아무 응답도 안 나갔으므로 같은 키의 재시도가 지금 상태로 다시 판정되는 것이 맞다(이미 쥔 구성원은 재개로 나온다).
+func (s *Service) sealPartialClaim(ctx context.Context, idem TxIdem, res PickResult) error {
 	if idem.Key == "" || !partialClaim(res) {
-		return
+		return nil
 	}
 	var out TxOutcome[PickResult]
 	if err := s.st.Tx(ctx, func(t *store.Tx) error { return sealTxIdem(s, t, idem, 0, res, &out) }); err != nil {
-		s.log.WarnContext(ctx, "부분 성공 선점의 멱등 기록을 못 남겼다 — 재기동하면 같은 키의 재시도가 다시 판정된다",
-			"error", err.Error())
+		return &PartialClaimUnsealedError{Err: err}
 	}
+	return nil
+}
+
+// CodePartialClaimUnsealed 는 부분 성공 묶음 선점의 응답을 멱등 기록에 남기지 못해 내보내지 않은 실패의 코드다(5xx - 멱등 표에 안 남아
+// 같은 키의 재시도가 다시 판정된다).
+const CodePartialClaimUnsealed = "claim_unrecorded"
+
+// PartialClaimUnsealedError 는 거절 구성원이 있는 묶음 선점(부분 성공)의 응답을 영속 멱등 기록에 남기지 못한 것이다(sealPartialClaim).
+// 구성원의 선점은 이미 커밋됐을 수 있다 - 표면은 그 사실과 「같은 키로 다시 부르면 지금 상태로 다시 판정한다」만 고정 문구로 낸다. Err
+// (기록 쓰기의 원문)는 서버 로그에만 간다. 일부러 Unwrap 하지 않는다 - 원문 오류의 타입(없음 · 충돌 …)이 표면 분류를 가로채 이 실패를
+// 「아무것도 안 쓴 거절」로 읽히게 하지 않는다.
+type PartialClaimUnsealedError struct{ Err error }
+
+func (e *PartialClaimUnsealedError) Error() string {
+	return "부분 성공 선점의 멱등 기록을 못 남겨 응답을 내보내지 않았다: " + e.Err.Error()
 }
 
 // partialClaim 은 선점 응답이 거절 구성원이 있는 묶음(부분 성공)인가다. 순수 함수다.
@@ -456,54 +482,11 @@ func (s *Service) fillQueueOpen(ctx context.Context, project string, res *PickRe
 func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickInput,
 	live []judge.LiveSession, selfCC string, d *derive, now time.Time, inCall []string) (PickResult, error) {
 
-	item, err := s.st.GetItem(ctx, proj.ID, in.ItemID)
+	// 잠금 밖 읽기는 항목이 있는지(없으면 쓰기 잠금 · 시도 기록 없이 404)와 그 좌표만 쓴다. 발자국 · 상태 · 응답은 전부 아래 쓰기 잠금
+	// 안에서 다시 읽은 항목(locked)으로 짓는다 - 이 읽기와 잠금 사이에 경로 개정 · 같은 세션의 선점이 끼면 잠금 전 값은 낡았다.
+	pre, err := s.st.GetItem(ctx, proj.ID, in.ItemID)
 	if err != nil {
 		return PickResult{}, err
-	}
-
-	res := PickResult{Item: &item, Branch: item.ID, Scope: "지정된 항목 1건"}
-	// ★ 묶음 축을 **이 경로에서도 낸다.** 이것이 이 브랜치가 세운 포인터 계약이다:
-	//
-	//	nil        = 이 응답은 그 축을 **안 읽었다** (구서버 · 이 필드 이전에 굳은 캐시)
-	//	구성원 0건  = 읽었고, 이 응답이 함께 낸 항목이 없다(단독이다)
-	//
-	// 안 채우면 무엇이 깨지나: 렌더가 nil 을 "낡은 캐시이거나 서버가 이 축을 모르는
-	// 판이다"로 찍는다. 그런데 pick 다섯 갈래 중 **셋**(item_id 지정 선점 · 재개 ·
-	// 묶음 선두)이 이 자리를 지나므로, 현행 서버의 **신선한 온라인 응답**에 그 문장이
-	// 붙는다 — 두 원인 다 거짓이고, 그걸 읽은 세션은 있지도 않은 서버 스큐를 고치러
-	// 간다. 이건 이 저장소가 다른 모든 자리에서 금지하는 "관측 안 함을 값으로 접는"
-	// 실패 그 자체다(QueueOpen·PathCheck 이 포인터인 이유와 같다).
-	//
-	// 구성원 0건이 "묶을 게 없다"로 읽히지 않도록 Scope 에 **왜 0건인지**를 적는다.
-	// 두 갈래의 0건이 말하는 사실이 다르기 때문이다:
-	//	추천 경로   — 이웃을 찾았고 직접 이어진 것이 없었다
-	//	이 경로     — 이웃을 애초에 안 찾았다(방사형 판정을 안 돌린다)
-	// 같은 값(빈 목록)으로 접히면 세션은 이 항목에 형제가 없다고 잘못 결론짓는다.
-	//
-	// pickBundle 은 선두로 이 함수를 태운 뒤 자기 BundleInfo 로 덮어쓴다 — 여기 값은
-	// item_id 단독 호출(선점·재개)에서만 살아남는다.
-	res.Bundle = &BundleInfo{
-		Reason: "item_id 하나를 지정한 호출이라 이웃을 찾지 않았다",
-		Scope: "이웃 후보를 아예 안 봤다 — 방사형 판정(judge.EligibleBundle)은 추천 경로에서만 돈다. " +
-			"함께 집으려면 item_ids 에 선두부터 순서대로 줘라",
-	}
-	res.Overlaps = judge.OverlapsWithLive(item.Paths, live, in.SessionID, selfCC, []model.Item{item})
-	res.Setup = SetupCommands(proj.Path, proj.DefaultBranch, item.ID)
-	res.PathCheck = s.checkItemPaths(ctx, proj, item.Paths)
-	// ★ 선행 판정을 **집기 전에** 낸다. 이 경로에는 이 판정이 아예 없었다(after 는 추천
-	// 경로 전용 관문이었다). 막지는 않는다 — 근거는 PickResult.AfterCheck 의 머리말이다.
-	res.AfterCheck = s.afterVerdict(ctx, proj, item, inCall, d)
-	// ★ 종료 선언 축 — 위 Bundle 주석이 이미 적어 둔 그 실패를 여기서도 반복하지
-	// 않는다. closeDeclarations 는 후보 슬라이스를 받아 앵커(생성 시각 이후·동시각
-	// 제외 — pick.go:805 부근의 그 함수 자신의 doc)를 건다. 그 규칙을 여기서
-	// 다시 적으면 규칙이 두 벌이 되므로, 항목 하나짜리 후보 슬라이스를 만들어
-	// **같은 함수를 재사용**한다(closeDeclarations 자체는 항목 수에 무관하게
-	// 원장 전체를 한 번 읽고 여기서 거르므로, 후보가 하나뿐이어도 안전하다).
-	closed, closeRead := s.closeDeclarations(ctx, proj.ID, []judge.Candidate{{Item: item}})
-	res.CloseDeclared = closeDeclaredOf(closed, item.ID, closeRead)
-	if res.Setup == nil {
-		d.note("setup:"+clip(item.ID, 64),
-			"항목 id 가 브랜치·디렉토리 이름으로 안전하지 않아 워크트리 준비 명령을 만들지 않았다")
 	}
 
 	// ★ 재개 · 새 선점 · 거절을 **쓰기 잠금 안에서** 가른다(store.JudgeClaim - ClaimItem 이 쓰기 직전에 부르는 바로 그 판정). 잠금 밖
@@ -511,26 +494,32 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 	//   closed 로 보면 열린 자식 판정을 건너뛴 새 선점이 선다. 재개면 아무것도 쓰지 않는다 - 선점 시각을 덮으면 "언제부터 쥐고 있나"가
 	//   사라지고, 그 값이 회수 판단의 다섯 축 중 하나다.
 	if s.pickGap != nil {
-		s.pickGap(pickGapBeforeTx) // 시험의 끼움 자리 - 앞의 잠금 밖 읽기(카드 · 겹침 · 선행) 뒤, 쓰기 잠금 앞
+		s.pickGap(pickGapBeforeTx) // 시험의 끼움 자리 - 앞의 잠금 밖 읽기(항목 있음) 뒤, 쓰기 잠금 앞
 	}
 
 	// 새 선점. 판정은 store.JudgeClaim 이 하고 여기서 흉내 내지 않는다 —
 	// 흉내 내면 조회와 삽입 사이에 남이 잡는 창이 생긴다.
 	var claim model.Claim
 	var resumed *model.Claim
+	// locked 는 쓰기 잠금 안에서 다시 읽은 항목이다(새 선점이면 선점 뒤 상태까지 같은 잠금 안에서 다시 읽은 것). overlaps 는 그 경로로 잰
+	// 겹침이다(살아 있는 세션 목록은 잠금 밖 관측 그대로 - 순수 함수라 잠금 안에서 I/O 가 없다).
+	var locked model.Item
+	var overlaps []judge.Overlap
 	// 포함 축이 버린 경로. Tx 안에서 세션의 워크트리를 읽어야 나오므로 여기 담아
 	// Tx 뒤의 경고 로그가 읽는다(Beat 와 같은 모양).
 	var outside []string
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
-		v, cur, fresh, err := claimVerdictUnderLock(t, proj.ID, item.ID, in.SessionID)
+		v, cur, fresh, err := claimVerdictUnderLock(t, proj.ID, pre.ID, in.SessionID)
 		if err != nil {
 			return err
 		}
+		locked = fresh
+		overlaps = judge.OverlapsWithLive(fresh.Paths, live, in.SessionID, selfCC, []model.Item{fresh})
 		if v.Resume {
 			resumed = &cur
 			return nil
 		}
-		// ★ 포함 축 — item.Paths 는 상류(AddItem·AddFollowup)의 좌표계 관문만 지나왔다.
+		// ★ 포함 축 — 항목의 Paths 는 상류(AddItem·AddFollowup)의 좌표계 관문만 지나왔다.
 		// 그 관문이 쓰는 judge.JudgePathCoordinate 는 자기 주석에 "포함 축은 여기 없다"고
 		// 적어 놨고, POSIX 절대경로는 흠이 없어 통과한다. 그래서 `fd add --path
 		// /tmp/남의레포/x.go` 가 선점하는 순간 claimed 발자국이 됐다.
@@ -550,7 +539,7 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		//   집는데 누가 잡았는지도 안 보인다 - SetState 가 선점 든 카드 닫기를 같은 잠금 안에서 거절하는 것(SessionHoldsClaimsError)의
 		//   반대 방향이다. 거절은 아무것도 안 쓴다(시도 이벤트보다 앞이다). 처방은 카드를 다시 여는 것이다(훅 · fd 명령이 열면 살아난다).
 		if sess.State.Closed() {
-			return &store.ClaimRefusedError{Project: proj.ID, ItemID: item.ID,
+			return &store.ClaimRefusedError{Project: proj.ID, ItemID: fresh.ID,
 				Reason: fmt.Sprintf("세션 %s 는 닫힌 카드다 - 닫힌 카드는 선점을 쥐지 않는다(카드를 다시 연 뒤 집어라)", clip(in.SessionID, 64))}
 		}
 		// ★ 실제 새 선점(점유자 없는 claimed 의 복구 선점 포함)에만 열린 자식 판정을 건다 - 추천 축과 같은 함수(judge.OpenChildrenRejection)
@@ -564,9 +553,10 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 				return err
 			}
 		}
-		inside := make([]string, 0, len(item.Paths))
+		// 발자국은 잠금 안에서 다시 읽은 경로(fresh)로 남긴다 - 잠금 전 읽기 뒤에 개정된 경로를 옛 값으로 남기면 실제 겹침을 놓친다.
+		inside := make([]string, 0, len(fresh.Paths))
 		outside = outside[:0]
-		for _, p := range item.Paths {
+		for _, p := range fresh.Paths {
 			rel, within := RelPathWithin(sess.Worktree, p)
 			if rel == "" {
 				continue
@@ -599,10 +589,10 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 		// 걸치게 된 전례가 바로 옆에 있다(session.go 의 그 주석). 대신 outside 를
 		// 더해서 paths - outside 로 Touch 수를 복원하게 둔다.
 		t.LogEvent("item.claim", proj.ID, in.SessionID, map[string]any{
-			"item": item.ID, "paths": len(item.Paths), "overlaps": len(res.Overlaps),
+			"item": fresh.ID, "paths": len(fresh.Paths), "overlaps": len(overlaps),
 			"outside": len(outside), "dropped_paths": clipDroppedPaths(outside),
 		})
-		c, err := t.ClaimItem(proj.ID, item.ID, in.SessionID, now)
+		c, err := t.ClaimItem(proj.ID, fresh.ID, in.SessionID, now)
 		if err != nil {
 			return err
 		}
@@ -614,31 +604,24 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 				return err
 			}
 		}
+		// 선점 뒤 상태(ClaimItem 이 claimed 로 바꾼다)를 같은 잠금 안에서 다시 읽어 응답에 싣는다 - 커밋 뒤 따로 읽으면 그 사이 남의
+		// 쓰기가 섞이고, 못 읽으면 선점 **직전** 값을 내야 한다. 여기서 못 읽으면 선점째 되감긴다(쓰기 0).
+		after, err := t.GetItem(proj.ID, fresh.ID)
+		if err != nil {
+			return err
+		}
+		locked = after
 		return nil
 	})
-	if err == nil && resumed != nil {
-		res.Mode, res.Claim = PickResumed, resumed
-		res.Reason = fmt.Sprintf("이미 이 세션(%s)의 선점이다 — 맥락을 다시 낸다", in.SessionID)
-		// 판단을 못 읽어도 **재개 자체를 실패시키지 않는다.** 이 갈래에 도달했다는 것은
-		// 원장이 이미 "이 세션이 쥐고 있다"고 말했다는 뜻이다. 여기서 오류를 올리면
-		// 묶음 경로의 구성원 루프가 그것을 "못 집었다(claim-failed)"로 받아 적고
-		// (rejectionOf), 세션은 **자기가 쥔 항목을 안 쥔 줄 알게 된다** — 만료도
-		// 세션 종료 반납도 없는 판이라 그 항목은 그대로 아무도 못 집는 상태가 된다.
-		s.notesOrNote(ctx, proj.ID, item.ID, &res, d)
-		s.st.LogEvent(ctx, "item.resume", proj.ID, in.SessionID, map[string]any{"item": item.ID})
-		res.Derived = d.result(now)
-		s.log.InfoContext(ctx, "선점 재개", "project", proj.ID, "session_id", in.SessionID, "item", item.ID)
-		return res, nil
-	}
 	if len(outside) > 0 {
 		s.log.WarnContext(ctx, "항목이 선언한 경로 일부가 카드의 워크트리 밖이다 — 발자국으로 안 남긴다",
-			"project", proj.ID, "session_id", clip(in.SessionID, 64), "item", clip(item.ID, 64),
+			"project", proj.ID, "session_id", clip(in.SessionID, 64), "item", clip(pre.ID, 64),
 			"dropped", len(outside), "first_path", clip(outside[0], 200))
 	}
 	if err != nil {
-		s.logFail(ctx, "item.claim", proj.ID, in.SessionID, err, failAbout{Item: item.ID})
+		s.logFail(ctx, "item.claim", proj.ID, in.SessionID, err, failAbout{Item: pre.ID})
 		s.log.ErrorContext(ctx, "선점 실패",
-			"project", proj.ID, "session_id", clip(in.SessionID, 64), "item", clip(item.ID, 64),
+			"project", proj.ID, "session_id", clip(in.SessionID, 64), "item", clip(pre.ID, 64),
 			"error", err.Error())
 		return PickResult{}, err
 	}
@@ -664,14 +647,66 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 	// 이 이 표식 아래의 소스를 실제로 훑어서 강제한다.
 	// ─────────────────────────────────────────────────────────────────────────
 
-	// 선점 뒤 상태를 다시 읽는다 — ClaimItem 이 항목 상태를 claimed 로 바꾼다.
-	if fresh, ferr := s.st.GetItem(ctx, proj.ID, item.ID); ferr == nil {
-		item = fresh
-		res.Item = &item
-	} else {
-		d.note("item-refresh:"+clip(item.ID, 64),
-			"선점은 커밋됐는데 항목을 다시 못 읽었다 — 위에 찍힌 상태는 선점 **직전**의 값이다: "+
-				clip(ferr.Error(), 300))
+	// 응답은 잠금 안에서 다시 읽은 항목(locked)으로 짓는다 - 재개도 새 선점도 같다. 아래 파생(준비 명령 · 경로 검사 · 선행 · 종료
+	// 선언)은 잠금 밖이고(git · 원장 읽기), 실패는 d 에 이름을 남길 뿐 선점을 실패시키지 않는다.
+	item := locked
+	res := PickResult{Item: &item, Branch: item.ID, Scope: "지정된 항목 1건", Overlaps: overlaps}
+	// ★ 묶음 축을 **이 경로에서도 낸다.** 이것이 이 브랜치가 세운 포인터 계약이다:
+	//
+	//	nil        = 이 응답은 그 축을 **안 읽었다** (구서버 · 이 필드 이전에 굳은 캐시)
+	//	구성원 0건  = 읽었고, 이 응답이 함께 낸 항목이 없다(단독이다)
+	//
+	// 안 채우면 무엇이 깨지나: 렌더가 nil 을 "낡은 캐시이거나 서버가 이 축을 모르는
+	// 판이다"로 찍는다. 그런데 pick 다섯 갈래 중 **셋**(item_id 지정 선점 · 재개 ·
+	// 묶음 선두)이 이 자리를 지나므로, 현행 서버의 **신선한 온라인 응답**에 그 문장이
+	// 붙는다 — 두 원인 다 거짓이고, 그걸 읽은 세션은 있지도 않은 서버 스큐를 고치러
+	// 간다. 이건 이 저장소가 다른 모든 자리에서 금지하는 "관측 안 함을 값으로 접는"
+	// 실패 그 자체다(QueueOpen·PathCheck 이 포인터인 이유와 같다).
+	//
+	// 구성원 0건이 "묶을 게 없다"로 읽히지 않도록 Scope 에 **왜 0건인지**를 적는다.
+	// 두 갈래의 0건이 말하는 사실이 다르기 때문이다:
+	//	추천 경로   — 이웃을 찾았고 직접 이어진 것이 없었다
+	//	이 경로     — 이웃을 애초에 안 찾았다(방사형 판정을 안 돌린다)
+	// 같은 값(빈 목록)으로 접히면 세션은 이 항목에 형제가 없다고 잘못 결론짓는다.
+	//
+	// pickBundle 은 선두로 이 함수를 태운 뒤 자기 BundleInfo 로 덮어쓴다 — 여기 값은
+	// item_id 단독 호출(선점·재개)에서만 살아남는다.
+	res.Bundle = &BundleInfo{
+		Reason: "item_id 하나를 지정한 호출이라 이웃을 찾지 않았다",
+		Scope: "이웃 후보를 아예 안 봤다 — 방사형 판정(judge.EligibleBundle)은 추천 경로에서만 돈다. " +
+			"함께 집으려면 item_ids 에 선두부터 순서대로 줘라",
+	}
+	res.Setup = SetupCommands(proj.Path, proj.DefaultBranch, item.ID)
+	res.PathCheck = s.checkItemPaths(ctx, proj, item.Paths)
+	// ★ 선행 판정도 낸다. 이 경로에는 이 판정이 아예 없었다(after 는 추천 경로 전용
+	// 관문이었다). 막지는 않는다 — 근거는 PickResult.AfterCheck 의 머리말이다.
+	res.AfterCheck = s.afterVerdict(ctx, proj, item, inCall, d)
+	// ★ 종료 선언 축 — 위 Bundle 주석이 이미 적어 둔 그 실패를 여기서도 반복하지
+	// 않는다. closeDeclarations 는 후보 슬라이스를 받아 앵커(생성 시각 이후·동시각
+	// 제외 — pick.go:805 부근의 그 함수 자신의 doc)를 건다. 그 규칙을 여기서
+	// 다시 적으면 규칙이 두 벌이 되므로, 항목 하나짜리 후보 슬라이스를 만들어
+	// **같은 함수를 재사용**한다(closeDeclarations 자체는 항목 수에 무관하게
+	// 원장 전체를 한 번 읽고 여기서 거르므로, 후보가 하나뿐이어도 안전하다).
+	closed, closeRead := s.closeDeclarations(ctx, proj.ID, []judge.Candidate{{Item: item}})
+	res.CloseDeclared = closeDeclaredOf(closed, item.ID, closeRead)
+	if res.Setup == nil {
+		d.note("setup:"+clip(item.ID, 64),
+			"항목 id 가 브랜치·디렉토리 이름으로 안전하지 않아 워크트리 준비 명령을 만들지 않았다")
+	}
+
+	if resumed != nil {
+		res.Mode, res.Claim = PickResumed, resumed
+		res.Reason = fmt.Sprintf("이미 이 세션(%s)의 선점이다 — 맥락을 다시 낸다", in.SessionID)
+		// 판단을 못 읽어도 **재개 자체를 실패시키지 않는다.** 이 갈래에 도달했다는 것은
+		// 원장이 이미 "이 세션이 쥐고 있다"고 말했다는 뜻이다. 여기서 오류를 올리면
+		// 묶음 경로의 구성원 루프가 그것을 "못 집었다(claim-failed)"로 받아 적고
+		// (rejectionOf), 세션은 **자기가 쥔 항목을 안 쥔 줄 알게 된다** — 만료도
+		// 세션 종료 반납도 없는 판이라 그 항목은 그대로 아무도 못 집는 상태가 된다.
+		s.notesOrNote(ctx, proj.ID, item.ID, &res, d)
+		s.st.LogEvent(ctx, "item.resume", proj.ID, in.SessionID, map[string]any{"item": item.ID})
+		res.Derived = d.result(now)
+		s.log.InfoContext(ctx, "선점 재개", "project", proj.ID, "session_id", in.SessionID, "item", item.ID)
+		return res, nil
 	}
 	res.Mode, res.Claim = PickClaimed, &claim
 	res.Reason = fmt.Sprintf("항목 %s 를 선점했다", item.ID)
@@ -834,7 +869,7 @@ func (s *Service) pickBundle(ctx context.Context, proj model.Project, in PickInp
 		// ★ Claimed=true 는 재개(PickResumed)에도 준다 — 원장이 "이 세션이 쥐고 있다"고
 		// 말하는 상태가 맞기 때문이다. 대신 **새로 쓴 것**은 따로 센다: 아래 사유 문장이
 		// "집었다"는 동사를 쓰려면 실제로 쓰기가 일어났어야 한다.
-		m.Item, m.Claimed = *sub.Item, true
+		m.Item, m.Claimed, m.Mode = *sub.Item, true, sub.Mode
 		m.Notes, m.PathCheck = sub.Notes, sub.PathCheck
 		// ★ 형제 축(PathCheck)과 같은 모양이다 — sub 는 pickExplicit 이 이미 이
 		// 구성원 자기 것으로 채워 왔다. 여기서 안 나르면 PathCheck 은 실리는데
@@ -1379,9 +1414,17 @@ func (s *Service) candidates(ctx context.Context, proj model.Project, sessionID 
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 
-	// ★ 열린 자식은 후보 묶음 전체를 읽기 스냅숏 하나 · 질의 둘로 읽는다(부모마다 따로 읽으면 후보 수만큼 트랜잭션이 는다). 범위 판정은
-	//   한 판정기라 세션 · 명부를 한 번 읽는다(readScope). 못 읽으면 pick 실패다(안 보임은 없음이 아니다) - 원문은 로그에만.
-	kids, err := s.st.OpenChildrenOfProject(ctx, proj.ID, s.scoped(readScope(sessionID)), model.OpenChildListLimit)
+	// ★ 열린 자식은 후보 묶음 전체를 읽기 스냅숏 하나 · 질의 둘로 읽는다(부모마다 따로 읽으면 후보 수만큼 트랜잭션이 는다). 거름은 후보
+	//   id 뿐이다 - 후보가 아닌 부모(이미 닫힌 부모 등)의 자식까지 읽으면 그 범위 판정 하나의 실패가 무관한 후보의 추천을 깨고, 후보가
+	//   0 이면 조회하지 않는다. 범위 판정은 한 판정기라 세션 · 명부를 한 번 읽는다(readScope). 못 읽으면 pick 실패다(안 보임은 없음이
+	//   아니다) - 원문은 로그에만.
+	parents := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.Project == proj.ID {
+			parents = append(parents, it.ID)
+		}
+	}
+	kids, err := s.st.OpenChildrenOfParents(ctx, proj.ID, parents, s.scoped(readScope(sessionID)), model.OpenChildListLimit)
 	if err != nil {
 		return nil, "", 0, s.openChildrenUnread(ctx, proj.ID, "", err)
 	}
@@ -1674,10 +1717,6 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput) (model.Item, *mo
 		return model.Item{}, nil, &RefusedError{What: "add", Reason: err.Error(),
 			Guidance: "항목 id 는 브랜치 이름과 워크트리 디렉토리 이름으로 그대로 쓰인다."}
 	}
-	parent, err := parentOfAdd(in)
-	if err != nil {
-		return model.Item{}, nil, err
-	}
 	// ★ 세션의 있음은 처음 볼 때 한 번 재서 쓰기 Tx 까지 넘긴다(SetLabels 와 같은 자리 · 같은 이유 - 관문 뒤에 재면 그 사이에 지워진
 	//   세션을 「처음부터 미등록」으로 오인한다).
 	pr, err := s.probeWriter(ctx, in.SessionID)
@@ -1685,8 +1724,15 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput) (model.Item, *mo
 		return model.Item{}, nil, err
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
-	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
-	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
+	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다. 그 뒤의 쓰기 · 부모의 기본 프로젝트는 관문이 판정한
+	//   값으로만 한다.
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
+		return model.Item{}, nil, err
+	}
+	in.Project = project
+	parent, err := parentOfAdd(in)
+	if err != nil {
 		return model.Item{}, nil, err
 	}
 	if s.afterGate != nil {

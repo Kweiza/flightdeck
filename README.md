@@ -207,10 +207,12 @@ Recommendation drops it with reason `open-children`, and `fd pick <parent>` (MCP
 (nothing is written). The refusal carries the open-child count and commands for the first three (`fd pick <child> --project <project>`);
 children in projects you cannot read appear only as a count (if only those remain, ask that project's owner, or a person detaches them
 with `fd parent`). In a bundle pick, a parent in the lead refuses the whole bundle, and a parent among the members is the only one not
-picked; a retry with the same key gets the first reply back even across a server restart. A parent you already hold is resumed as before.
-If the server is an older build that does not judge this (the pick reply has no `pick_open_children`), the pick goes through and the reply
-starts with "a parent with open children may have been picked" plus `fd pick <item> --project <project> --leave "<reason>"` that releases
-just that held item. Finishing an already closed card again is 409 `item_closed` and writes nothing - the first close (judgment · reason)
+picked; a retry with the same key gets the first reply back even across a server restart (if the server could not record that reply, it
+sends 500 `claim_unrecorded` instead, and calling again with the same key judges anew from the current state - members already held come
+back as resumed). A parent you already hold is resumed as before. If the server is an older build that does not judge this (the pick reply
+has no `pick_open_children`), the pick goes through and the reply starts with "a parent with open children may have been picked" plus
+`fd pick <item> --project <project> --leave "<reason>"` that releases just an item this call newly picked (nothing for items already held;
+bundle members whose reply cannot tell new from resumed get a note to check with `fd show` instead of a command). Finishing an already closed card again is 409 `item_closed` and writes nothing - the first close (judgment · reason)
 stays.
 
 Closing the last open child (finish or a board drop) does not close the parent; it makes it the parent's turn to close. That finish reply

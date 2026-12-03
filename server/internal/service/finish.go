@@ -213,9 +213,11 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
-	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
 		return FinishResult{}, err
 	}
+	in.Project = project // 그 뒤의 조회 · 쓰기 · 기록은 관문이 판정한 값으로만 한다
 	if v := JudgeFinish(in.Outcome, in.ItemID, in.Body, in.CloseReason); !v.OK {
 		s.logFinishRefused(ctx, in, GateJudge)
 		s.log.WarnContext(ctx, "마무리 거절",
@@ -224,7 +226,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		return FinishResult{}, &RefusedError{What: "finish", Reason: v.Reason, Guidance: v.Guidance}
 	}
 	// ★ 이미 닫힌 항목은 여기서 끊는다 - 쓰기 · 이벤트 0(거절 계측도 안 남긴다). 트랜잭션 안의 종료 술어까지 가면 판단 · 후속을 다 지은 뒤
-	//   되감고, 그 사이 예약한 시도 이벤트(item.finish · 후속 …)와 실패 계측이 원장에 남는다 - 첫 종료가 정본이라는 약속(결정 5)은
+	//   되감고, 그 사이 예약한 시도 이벤트(item.finish · 후속 …)와 실패 계측이 원장에 남는다 - 첫 종료가 정본이라는 약속은
 	//   「이벤트도 그대로」다. 이 읽기와 잠금 사이에 닫히는 경합은 트랜잭션 머리의 ★ 가 같은 결말로 맞춘다.
 	if err := s.refuseClosedFinish(ctx, in); err != nil {
 		return FinishResult{}, err

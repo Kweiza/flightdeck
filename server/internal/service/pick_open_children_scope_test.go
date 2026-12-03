@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -220,7 +221,7 @@ func TestOpenChildrenBatchReadMatchesTheSingleRead(t *testing.T) {
 	}
 	rawExec(t, st, `UPDATE item SET state = 'done', closed_at = '2026-01-01T00:00:00.000000Z' WHERE project = 'p' AND id = 'k4'`)
 
-	batch, err := st.OpenChildrenOfProject(ctx(), "p", readScope(me), model.OpenChildListLimit)
+	batch, err := st.OpenChildrenOfParents(ctx(), "p", []string{"P", "P2", "P3", "P"}, readScope(me), model.OpenChildListLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,6 +241,15 @@ func TestOpenChildrenBatchReadMatchesTheSingleRead(t *testing.T) {
 	if got := batch["P"]; got.Total != 5 || got.Hidden != 1 || len(got.Listed) != 3 {
 		t.Fatalf("P = %+v (열림 C · k1 · k2 · k3 · k5, 범위 밖 k3)", got)
 	}
+	// 후보가 한 문장의 상한을 넘으면 잘라 같은 스냅숏에서 이어 묻는다 - 상한 뒤의 부모도 같은 값이다.
+	many := make([]string, 0, 1001)
+	for i := range 1000 {
+		many = append(many, "none-"+strconv.Itoa(i))
+	}
+	big, err := st.OpenChildrenOfParents(ctx(), "p", append(many, "P2"), readScope(me), model.OpenChildListLimit)
+	if err != nil || len(big) != 1 || !reflect.DeepEqual(big["P2"], batch["P2"]) {
+		t.Fatalf("상한을 넘는 후보 = %+v %v, 원하는 것 P2 하나 %+v", big, err, batch["P2"])
+	}
 
 	c := &countingScope{ScopeReader: st}
 	in := readScope(me)
@@ -255,7 +265,7 @@ func TestOpenChildrenBatchReadMatchesTheSingleRead(t *testing.T) {
 	}
 }
 
-// 결정 1 경합: 잠금 밖 사전 읽기가 「내 선점 → 재개」로 본 뒤 · 잠금 전에 내 선점이 반납되고 자식이 붙으면, 재개가 아니라 실제 새 선점이고
+// 재개 경합: 잠금 밖 사전 읽기가 「내 선점 → 재개」로 본 뒤 · 잠금 전에 내 선점이 반납되고 자식이 붙으면, 재개가 아니라 실제 새 선점이고
 // 열린 자식 판정을 받는다(409) - 재개도 쓰기 잠금 안에서 다시 읽는다.
 func TestPickResumeRejudgesUnderTheLock(t *testing.T) {
 	s, st, me, _ := ocFixture(t)
@@ -285,6 +295,92 @@ func TestPickResumeRejudgesUnderTheLock(t *testing.T) {
 	}
 	if n := countRows(t, st, `SELECT count(*) FROM claim WHERE project = 'p' AND item_id = 'P' AND released_at IS NULL`); n != 0 {
 		t.Fatalf("P 의 살아 있는 선점 행 %d - 재개로 답했거나 새로 집었다", n)
+	}
+}
+
+// 잠금 안에서 다시 읽은 항목이 발자국 · 상태 · 응답의 정본이다: 잠금 밖 사전 읽기 뒤 · 쓰기 잠금 앞에 경로가 개정되면 원장 발자국과
+// 응답 · 시도 기록이 새 경로다(옛 경로는 발자국에 없다). 같은 틈에 같은 세션이 그 항목을 먼저 집었으면 재개이고, 응답의 항목 상태는
+// 잠금 안에서 본 claimed 다(잠금 전 open 과 재개가 한 응답에 섞이지 않는다).
+func TestPickBuildsFromTheItemReadUnderTheLock(t *testing.T) {
+	s, st, me, _ := ocFixture(t)
+	addItem(t, s, "p", "W", []string{"old/a.go"}, nil)
+	footprints := func(path string) int {
+		return countRows(t, st, `SELECT count(*) FROM footprint WHERE session_id = $1 AND path = $2 AND origin = 'claimed'`, me, path)
+	}
+
+	fired := false
+	s.pickGap = func(stage string) {
+		if stage == pickGapBeforeTx && !fired {
+			fired = true
+			rawExec(t, st, `UPDATE item SET paths = '["new/b.go"]' WHERE project = 'p' AND id = 'W'`)
+		}
+	}
+	res, err := s.Pick(ctx(), PickInput{Project: "p", SessionID: me, ItemID: "W"})
+	s.pickGap = nil
+	if err != nil || !fired || res.Mode != PickClaimed {
+		t.Fatalf("선점 = %+v %v (끼움 %v)", res.Mode, err, fired)
+	}
+	if footprints("new/b.go") != 1 || footprints("old/a.go") != 0 {
+		t.Fatalf("발자국 새 경로 %d · 옛 경로 %d - 잠금 안에서 다시 읽은 경로로 남겨야 한다", footprints("new/b.go"), footprints("old/a.go"))
+	}
+	if !slices.Equal(res.Item.Paths, []string{"new/b.go"}) || res.Item.State != model.ItemClaimed {
+		t.Fatalf("응답 항목 = %v %s, 원하는 것 새 경로 · claimed", res.Item.Paths, res.Item.State)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM event WHERE kind = 'item.claim' AND payload::jsonb->>'item' = 'W'
+		AND (payload::jsonb->>'paths')::int = 1`); n != 1 {
+		t.Fatalf("시도 기록 %d", n)
+	}
+
+	// 같은 세션이 틈에 먼저 집었다: 재개 · 응답 상태 claimed(잠금 전 읽기는 open 이었다) · 쓰기 0.
+	addItem(t, s, "p", "R", []string{"r.go"}, nil)
+	fired = false
+	s.pickGap = func(stage string) {
+		if stage == pickGapBeforeTx && !fired {
+			fired = true
+			if err := st.Tx(ctx(), func(x *store.Tx) error {
+				_, cerr := x.ClaimItem("p", "R", me, time.Now())
+				return cerr
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	res, err = s.Pick(ctx(), PickInput{Project: "p", SessionID: me, ItemID: "R"})
+	s.pickGap = nil
+	if err != nil || !fired || res.Mode != PickResumed || res.Item.State != model.ItemClaimed {
+		t.Fatalf("틈에 같은 세션이 집은 항목 = %s 상태 %s %v - 재개이고 잠금 안 상태(claimed)여야 한다", res.Mode, res.Item.State, err)
+	}
+}
+
+// 추천의 열린 자식 묶음 조회는 후보 id 만 넘긴다: 이미 닫힌 부모(후보 아님) 밑에 남은 다른 프로젝트 열린 자식의 범위 판정이 실패해도
+// 그 판정은 아예 돌지 않아 추천이 선다. 후보가 0 이면 조회 · 범위 판정을 하지 않는다.
+func TestRecommendReadsOpenChildrenOfCandidatesOnly(t *testing.T) {
+	s, st, me, _ := ocFixture(t)
+	projectRow(t, st, "far")
+	rawChild(t, st, "far", "F1", "p", "P")
+	rawExec(t, st, `UPDATE item SET state = 'done', closed_at = '2026-01-01T00:00:00.000000Z' WHERE project = 'p' AND id = 'P'`)
+	judged := 0
+	s.scopeHook = replaceScope(func(_ context.Context, _ store.ScopeReader, project string) (bool, error) {
+		judged++
+		if project == "far" {
+			return false, errors.New("끼운 범위 판정 실패")
+		}
+		return true, nil
+	})
+	defer func() { s.scopeHook = nil }()
+
+	rec, err := s.Pick(ctx(), PickInput{Project: "p", SessionID: me})
+	if err != nil || rec.Mode != PickRecommended || rec.Item == nil || rec.Item.ID != "C" {
+		t.Fatalf("추천 = %+v %v - 후보 밖(닫힌 부모 P) 자식의 범위 판정이 추천을 깼다", rec.Item, err)
+	}
+	if judged != 0 {
+		t.Fatalf("범위 판정 %d 번 - 후보 C 는 자식이 없으니 0 이어야 한다", judged)
+	}
+
+	rawExec(t, st, `UPDATE item SET state = 'done', closed_at = '2026-01-01T00:00:00.000000Z' WHERE project = 'p' AND id = 'C'`)
+	rec, err = s.Pick(ctx(), PickInput{Project: "p", SessionID: me})
+	if err != nil || rec.Mode != PickNone || judged != 0 {
+		t.Fatalf("후보 0 = %s %v (범위 판정 %d)", rec.Mode, err, judged)
 	}
 }
 

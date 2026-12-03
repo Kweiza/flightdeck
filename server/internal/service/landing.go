@@ -188,9 +188,11 @@ func (s *Service) Land(ctx context.Context, in LandInput) (LandResult, error) {
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
-	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
 		return LandResult{}, err
 	}
+	in.Project = project // 그 뒤의 조회 · 쓰기는 관문이 판정한 값으로만 한다
 	// ★ 정정(2026-08-12, 리뷰 Important #2) — 빈 값 판정은 **정규화 전** 원본으로 한다.
 	// normalizeResources 뒤엔 빈 입력도 항상 {LaneResource} 가 되어 판정 자체가 불가능해진다.
 	// 이 값은 아래 재진입 대조에서 쓴다: 호출자가 자원을 아예 안 준 재진입(맨몸 `fd lane
@@ -227,7 +229,7 @@ func (s *Service) Land(ctx context.Context, in LandInput) (LandResult, error) {
 	//      미세하게 짧아진다. 같은 순간에 일어난 일이므로 같은 값이어야 한다.
 	now := s.now()
 	var out LandResult
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// 시도를 **먼저** 예약한다 — 롤백돼도 남는다. 끝에 두면 성공한 것만 세게 되고,
 		// 그러면 §10 의 "세션당 쓰기 호출 수"가 대기 폴링의 비용을 못 본다.
 		t.LogEvent("lane.land", in.Project, in.SessionID,
@@ -397,9 +399,11 @@ func (s *Service) LandReport(ctx context.Context, in LandReportInput) (LandResul
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
-	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
 		return LandResult{}, err
 	}
+	in.Project = project // 그 뒤의 조회 · 쓰기는 관문이 판정한 값으로만 한다
 	if in.Kind != model.LandingLeftOK && in.Kind != model.LandingLeftFail {
 		return LandResult{}, &RefusedError{What: "land report",
 			Reason: fmt.Sprintf("보고 종류는 ok 또는 fail 이어야 한다(받은 값 %q)", clip(string(in.Kind), 32)),
@@ -418,7 +422,7 @@ func (s *Service) LandReport(ctx context.Context, in LandReportInput) (LandResul
 	//   정상적으로 보이는 문장으로 나온다(laneScopes 의 머리말).
 	scope, others := s.pickLaneScope(ctx, in.Project, in.SessionID)
 	var out LandResult
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		t.LogEvent("lane.report", scope, in.SessionID, map[string]any{
 			"mode": string(in.Kind), "bytes": len(in.Detail),
 		})
@@ -526,9 +530,11 @@ func (s *Service) LandLeave(ctx context.Context, in LandLeaveInput) (LandResult,
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
-	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
 		return LandResult{}, err
 	}
+	in.Project = project // 그 뒤의 조회 · 쓰기는 관문이 판정한 값으로만 한다
 	if err := store.ValidateLandingLeave(model.LandingLeftLeave, in.Detail); err != nil {
 		return LandResult{}, &RefusedError{What: "land leave", Reason: err.Error(),
 			Guidance: "왜 줄에서 빠지는지 한 줄이면 된다 — 사유 없는 이탈은 나중에 되짚을 수 없다."}
@@ -537,7 +543,7 @@ func (s *Service) LandLeave(ctx context.Context, in LandLeaveInput) (LandResult,
 	// LandReport 와 같은 판정이다 — 내 줄이 자기 프로젝트에 있을 수도 루트에 있을 수도 있다.
 	scope, others := s.pickLaneScope(ctx, in.Project, in.SessionID)
 	var out LandResult
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		t.LogEvent("lane.leave", scope, in.SessionID, map[string]any{"bytes": len(in.Detail)})
 
 		row, rerr := t.LiveLandingRow(scope, in.SessionID)

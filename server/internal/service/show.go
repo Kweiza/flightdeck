@@ -118,9 +118,11 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	// ★ 워크스페이스 관문 — 남의 프로젝트 항목은 `--project`(멤버 지정)로 간다.
 	//   `item_project` 축은 안 만든다: amend 가 그렇게 정했고(tools.go 의 projectArg 주석),
 	//   「어디에 걸까」와 「어디 있나 찾아줘」는 못 찾았을 때의 행동이 정반대다.
-	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
+	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
+	if err != nil {
 		return res, err
 	}
+	in.Project = project // 그 뒤의 조회는 관문이 판정한 값으로만 한다
 	if in.ItemID == "" {
 		return res, &RefusedError{
 			What:     "show",

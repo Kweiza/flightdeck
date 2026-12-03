@@ -2,10 +2,15 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // wsRepo 는 루트 레포 하나와 그 안의 멤버 레포들을 만든다.
@@ -235,5 +240,67 @@ func TestMemberRepoPathJoinsFromTheRoot(t *testing.T) {
 	// 명부 밖은 거절이다 — 오타가 조용히 새 프로젝트를 만드는 것을 막는 자리다.
 	if _, err := svc.MemberRepoPath(context.Background(), res.Workspace, "남의-레포"); err == nil {
 		t.Fatal("명부 밖 프로젝트를 통과시켰다")
+	}
+}
+
+// 워크스페이스 관문이 판정한 값(다듬은 이름)이 그 뒤의 조회 · 쓰기 값이다: 원장에 앞뒤 공백으로만 갈리는 별개 프로젝트(" p" - 명부
+// 밖)가 있어도, 대상을 " p" 로 보낸 세션(프로젝트 p)은 관문을 p 로 지나므로 조회도 p 에서 한다 - " p" 의 카드 본문이 응답에 실리거나
+// 선점 · 꼬리표 · 등록이 " p" 에 서지 않는다. pick(명시 · 추천) · show · board · add · label · amend 가 같은 함수(GateTargetProject)의
+// 반환값을 쓴다.
+func TestGatedProjectIsTheProjectEveryEntryReads(t *testing.T) {
+	s, st, me, _ := ocFixture(t)
+	const secret = "SECRET-BODY-MARK"
+	projectRow(t, st, " p")
+	if err := st.AddItem(ctx(), model.Item{Project: " p", ID: "S", Title: "남의 카드", Body: secret}); err != nil {
+		t.Fatal(err)
+	}
+	ledger := func() [3]int {
+		return [3]int{
+			countRows(t, st, `SELECT count(*) FROM claim WHERE project = ' p'`),
+			countRows(t, st, `SELECT count(*) FROM item WHERE project = ' p'`),
+			countRows(t, st, `SELECT count(*) FROM item WHERE project = ' p' AND labels <> '[]'`),
+		}
+	}
+	before := ledger()
+	leak := func(what string, v any) {
+		t.Helper()
+		raw, _ := json.Marshal(v)
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("%s 응답에 명부 밖 카드 본문이 실렸다: %s", what, raw)
+		}
+	}
+
+	res, err := s.Pick(ctx(), PickInput{Project: " p", SessionID: me, ItemID: "S"})
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("명시 선점 = %v %+v, 원하는 것 p 에서 찾은 없음(404)", err, res.Item)
+	}
+	rec, err := s.Pick(ctx(), PickInput{Project: " p", SessionID: me})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leak("추천", rec)
+	if _, err := s.ShowItem(ctx(), ShowInput{Project: " p", SessionID: me, ItemID: "S"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("show = %v, 원하는 것 없음", err)
+	}
+	view, err := s.Board(ctx(), " p", BoardOptions{Self: me, IncludeQueue: true})
+	if err != nil || view.Project.ID != "p" {
+		t.Fatalf("board = %v %q", err, view.Project.ID)
+	}
+	leak("board", view)
+	if _, err := s.SetLabels(ctx(), LabelInput{Project: " p", SessionID: me, ItemID: "S", Add: []string{"x"}}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("label = %v, 원하는 것 없음", err)
+	}
+	body := "고침"
+	if _, err := s.AmendItem(ctx(), AmendInput{Project: " p", SessionID: me, ItemID: "S", Body: &body, Reason: "r"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("amend = %v, 원하는 것 없음", err)
+	}
+	if _, err := s.AddItem(ctx(), AddItemInput{Project: " p", SessionID: me, ID: "N", Title: "새 카드", Body: "본문"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetItem(ctx(), "p", "N"); err != nil {
+		t.Fatalf("add 가 관문이 판정한 p 에 서지 않았다: %v", err)
+	}
+	if after := ledger(); after != before {
+		t.Fatalf("명부 밖 \" p\" 원장이 바뀌었다(선점 · 카드 · 꼬리표) %v → %v", before, after)
 	}
 }

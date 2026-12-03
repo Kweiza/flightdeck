@@ -10,7 +10,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// 열린 자식이 있는 부모의 선점 거절(Q8)의 HTTP 몫: 409 open_children(message 에 상세, guidance 에 자식 명령), 멱등 표에 안 남아 자식이
+// 열린 자식이 있는 부모의 선점 거절의 HTTP 몫: 409 open_children(message 에 상세, guidance 에 자식 명령), 멱등 표에 안 남아 자식이
 // 닫힌 뒤 같은 키의 재시도는 선다(200). 이미 일부를 집은 묶음의 200(본문에 거절 구성원)은 남아 같은 키가 첫 응답을 그대로 재생한다.
 // /healthz 는 능력 표지 pick_open_children 을 늘 참으로 낸다.
 func TestClaimRefusesAParentWithOpenChildren(t *testing.T) {
@@ -125,6 +125,79 @@ func TestPartialBundleClaimReplaysAcrossRestart(t *testing.T) {
 	}
 	if st := state("P"); st != string(model.ItemOpen) {
 		t.Fatalf("재기동 뒤 같은 키가 P 를 집었다(%s)", st)
+	}
+}
+
+// 거절 구성원이 있는 묶음 선점의 200 을 영속 멱등 기록에 남기지 못하면 그 200 을 내보내지 않는다: 응답은 멱등 표에 안 남는 5xx
+// (claim_unrecorded - 원문 없이 고정 문구)이고, 구성원 선점은 이미 커밋됐다. 아직 아무 응답도 안 나갔으므로 같은 키의 재시도는 재생이
+// 아니라 지금 상태로 다시 판정된다 - 그 사이 자식이 닫혔으면 부모도 집고, 이미 쥔 선두는 재개다.
+func TestPartialBundleClaimIsNotSentWhenItCannotBeRecorded(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-oc-unsealed")
+	for _, b := range []map[string]any{{"id": "P"}, {"id": "C", "parent": map[string]any{"item": "P"}}, {"id": "X"}} {
+		b["project"], b["session_id"], b["title"], b["body"] = testProject, sess, "t", "b"
+		if w := e.write(http.MethodPost, "/api/v1/items", b); w.Code != http.StatusCreated {
+			t.Fatalf("등록 %v: %d %s", b["id"], w.Code, w.Body.String())
+		}
+	}
+	state := func(id string) string {
+		var st string
+		if err := e.st.DB().QueryRow(`SELECT state FROM item WHERE project = $1 AND id = $2`, testProject, id).Scan(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	const marker = "fd-test-idem-refused"
+	for _, q := range []string{
+		`CREATE FUNCTION no_idem_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '` + marker + `'; END $$`,
+		`CREATE TRIGGER no_idem_record BEFORE INSERT ON idempotency FOR EACH ROW EXECUTE FUNCTION no_idem_record()`,
+	} {
+		if _, err := e.st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idem := countRowsAPI(t, e, `SELECT count(*) FROM idempotency`)
+
+	bundle := map[string]any{"project": testProject, "session_id": sess, "item_ids": []string{"X", "P"}}
+	first := e.do(http.MethodPost, "/api/v1/items/X/claim", bundle, withKey("K-XP-U"))
+	if first.Code != http.StatusInternalServerError || errorOf(t, first)["code"] != service.CodePartialClaimUnsealed {
+		t.Fatalf("기록 못 한 부분 성공 = %d %s - 200 이 나가면 안 된다", first.Code, first.Body.String())
+	}
+	if strings.Contains(first.Body.String(), marker) || strings.Contains(first.Body.String(), "idempotency") {
+		t.Fatalf("기록 실패의 원문이 응답에 실렸다: %s", first.Body.String())
+	}
+	if !strings.Contains(e.logs.String(), marker) {
+		t.Fatal("기록 실패의 원문이 서버 로그에도 없다")
+	}
+	if st := state("X"); st != string(model.ItemClaimed) || state("P") != string(model.ItemOpen) ||
+		countRowsAPI(t, e, `SELECT count(*) FROM idempotency`) != idem {
+		t.Fatalf("X = %s P = %s 멱등 기록 %d → %d - 선점은 커밋되고 기록은 0 이어야 한다", st, state("P"), idem,
+			countRowsAPI(t, e, `SELECT count(*) FROM idempotency`))
+	}
+
+	if _, err := e.st.DB().Exec(`DROP TRIGGER no_idem_record ON idempotency`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetItemState(t.Context(), testProject, "C", model.ItemDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	again := e.do(http.MethodPost, "/api/v1/items/X/claim", bundle, withKey("K-XP-U"))
+	body := decodeBody(t, again)
+	if again.Code != http.StatusOK || again.Header().Get("Idempotency-Replayed") == "true" || body["mode"] != string(service.PickResumed) ||
+		state("P") != string(model.ItemClaimed) {
+		t.Fatalf("같은 키의 재시도 = %d (재생 %q, P = %s) %s - 재생이 아니라 지금 상태로 다시 판정해야 한다", again.Code,
+			again.Header().Get("Idempotency-Replayed"), state("P"), again.Body.String())
+	}
+	// 구성원 칸 mode 가 새 선점과 재개를 가른다(섞인 판의 반납 안내가 새로 집은 것에만 명령을 낸다): P 는 이번에 새로 집혔다.
+	members, _ := body["bundle"].(map[string]any)["members"].([]any)
+	if len(members) != 1 || members[0].(map[string]any)["mode"] != string(service.PickClaimed) {
+		t.Fatalf("구성원 = %v, 원하는 것 P 하나 · mode claimed", members)
+	}
+	// 같은 묶음을 다시 집으면 구성원도 재개다(mode resumed - 이미 쥐던 것에 반납 명령을 내지 않게).
+	third := decodeBody(t, e.write(http.MethodPost, "/api/v1/items/X/claim", bundle))
+	members, _ = third["bundle"].(map[string]any)["members"].([]any)
+	if len(members) != 1 || members[0].(map[string]any)["mode"] != string(service.PickResumed) {
+		t.Fatalf("다시 집은 묶음의 구성원 = %v, 원하는 것 mode resumed", members)
 	}
 }
 

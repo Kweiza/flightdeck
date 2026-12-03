@@ -230,7 +230,8 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 	//   반납은 «내 선점»에만 걸리므로 아래 LiveClaim 이 이미 남의 것을 막는다. 그래도 여기서
 	//   보는 이유는 **명부 밖 이름의 거절 문면이 달라야** 해서다: 「그런 선점이 없다」와
 	//   「그 프로젝트가 이 워크스페이스의 것이 아니다」는 사람이 할 일이 다르다.
-	if err := s.GateTargetProject(ctx, sessionID, project); err != nil {
+	project, err := s.GateTargetProject(ctx, sessionID, project) // 그 뒤의 조회 · 쓰기는 관문이 판정한 값으로만 한다
+	if err != nil {
 		return ClaimLeaveResult{}, err
 	}
 
@@ -253,7 +254,7 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 
 	now := s.now()
 	var out ClaimLeaveResult
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
+	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// 시도를 반납보다 먼저 예약한다 — 롤백돼도 남는다(회수와 같은 결선).
 		t.LogEvent("claim.leave", project, sessionID, map[string]any{
 			"items": targets, "bytes": len(reason),

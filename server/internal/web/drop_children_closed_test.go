@@ -11,7 +11,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
-// C-9: 화면 폐기로 부모의 마지막 열린 자식을 닫으면 닫을 차례 기록(item.children_closed)이 하나, 입구는 web, 세션 칸은 비고, 폐기 판단도
+// 화면 폐기로 부모의 마지막 열린 자식을 닫으면 닫을 차례 기록(item.children_closed)이 하나, 입구는 web, 세션 칸은 비고, 폐기 판단도
 // 하나다. 부모는 열린 채다(화면 폐기에는 세션 꼬리가 없다 - 기록과 보드 칩이 알린다).
 func TestDropOfTheLastChildRecordsTheParentTurn(t *testing.T) {
 	f := newFixture(t).withRepo("feat")

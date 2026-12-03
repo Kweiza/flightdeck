@@ -419,8 +419,10 @@ func (s *Service) classifyFollowups(ctx context.Context, in FinishInput) (follow
 		}
 		// ★ 워크스페이스 관문 — 명부 밖 프로젝트를 지목한 후속은 여기서 끊긴다.
 		//   통과시키면 오타 하나가 프로젝트를 만들고, 그 프로젝트에 후속이 한 건 앉는다.
+		//   그 뒤의 있음 조회 · 만들기는 관문이 판정한 값으로만 한다.
 		if fp != in.Project {
-			if err := s.GateTargetProject(ctx, in.SessionID, fp); err != nil {
+			gated, err := s.GateTargetProject(ctx, in.SessionID, fp)
+			if err != nil {
 				var ref *RefusedError
 				if errors.As(err, &ref) {
 					return followupPlan{}, &RefusedError{What: "finish",
@@ -431,6 +433,7 @@ func (s *Service) classifyFollowups(ctx context.Context, in FinishInput) (follow
 					Reason: fmt.Sprintf("%d번째 후속(%s)의 프로젝트를 판정하지 못했다: %s",
 						i+1, clip(f.ID, 64), clip(err.Error(), 160))}
 			}
+			fp = gated
 		}
 		exists, itemObserved := s.itemExists(ctx, fp, f.ID)
 		switch {

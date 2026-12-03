@@ -39,7 +39,8 @@ func newAddParentRig(t *testing.T) *addParentRig {
 			switch {
 			case (q.URL.Path == "/healthz" && (m == "oldhealth" || m == "oldpick")) ||
 				(q.Method == http.MethodPost && strings.HasSuffix(q.URL.Path, "/claim") && m == "oldpick"):
-				// 옛 서버: 같은 healthz 에 item_parent(oldpick 이면 pick_open_children) 칸만 없다. oldpick 은 선점 응답의 같은 표지도 없다.
+				// 옛 서버: 같은 healthz 에 item_parent(oldpick 이면 pick_open_children) 칸만 없다. oldpick 은 선점 응답의 같은 표지도,
+				// 묶음 구성원의 mode 칸도 없다.
 				rec := httptest.NewRecorder()
 				next.ServeHTTP(rec, q)
 				var body map[string]any
@@ -47,6 +48,15 @@ func newAddParentRig(t *testing.T) *addParentRig {
 					t.Errorf("%s 해석: %v", q.URL.Path, err)
 				}
 				delete(body, map[string]string{"oldhealth": "item_parent", "oldpick": "pick_open_children"}[m])
+				if b, ok := body["bundle"].(map[string]any); ok && m == "oldpick" {
+					// 옛 서버의 묶음 구성원에는 새 선점 · 재개를 가르는 칸(mode)도 없다.
+					ms, _ := b["members"].([]any)
+					for _, x := range ms {
+						if mm, ok := x.(map[string]any); ok {
+							delete(mm, "mode")
+						}
+					}
+				}
 				raw, _ := json.Marshal(body)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(rec.Code)

@@ -11,7 +11,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 마지막 자식이 닫힐 때 부모의 「닫을 차례」(Q7)를 판정하고 기록하는 자리다. 판정은 항목을 닫는 유일한 쓰기(CloseItem)의 끝에서 같은
+// 마지막 자식이 닫힐 때 부모의 「닫을 차례」를 판정하고 기록하는 자리다. 판정은 항목을 닫는 유일한 쓰기(CloseItem)의 끝에서 같은
 // 트랜잭션으로 돈다 - finish 와 웹 폐기가 모두 그 쓰기를 지나므로 입구마다 따로 두지 않는다.
 //
 // ★ 전이 판정(부모 식별 · 부모 열림 · 열린 자식 0)과 이벤트 INSERT 는 닫힘과 함께 성공하거나 롤백한다(저장점에 가두지 않는다). 셈을
@@ -127,12 +127,11 @@ func (t *Tx) childTally(p model.ItemRef) (total, open int, err error) {
 // 잡는다.
 func (t *Tx) ParentTurnOf(turn CloseTurn, scope FamilyScope, sessionID string) (model.ParentTurn, error) {
 	out := model.ParentTurn{Parent: turn.Parent, Total: turn.Total}
-	in := true
-	if scope != nil {
-		var err error
-		if in, err = scope(t.ctx, snapScope{t.tx}, turn.Parent.Project); err != nil {
-			return model.ParentTurn{}, fmt.Errorf("읽기 범위 판정 실패(project=%q): %w", clip(turn.Parent.Project, 64), err)
-		}
+	// 범위 판정은 가족 · 열린 자식과 같은 judgeScope 하나다 - 실패는 *ScopeError 라, 마무리가 되감길 때 실패 원장(service 의 logFail)이
+	// 원문(확인 못 한 프로젝트 이름 · 드라이버 글) 대신 겉말을 싣는다.
+	in, err := judgeScope(t.ctx, t.tx, scope, turn.Parent.Project)
+	if err != nil {
+		return model.ParentTurn{}, err
 	}
 	if !in {
 		out.OutOfScope = true

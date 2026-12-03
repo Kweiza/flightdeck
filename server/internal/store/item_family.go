@@ -220,8 +220,8 @@ func (s *Store) readAside(t *Tx, axis string, fn func() error) (axisErr, err err
 }
 
 // projectChildrenWhere 는 프로젝트 하나의 카드들을 부모로 가리키는 자식의 거름이다(부모가 있는 행만 담는 색인 item_by_parent 의 조건
-// parent_id IS NOT NULL 을 그대로 싣는다). 읽기 스냅숏의 묶음 조회(보드의 자식 셈 · 추천 후보의 열린 자식)가 쓴다 - 쓰기 잠금 안에서는
-// 부모 하나의 itemChildrenWhere 다(프로젝트 이력에 비례하지 않게).
+// parent_id IS NOT NULL 을 그대로 싣는다). 읽기 스냅숏의 묶음 조회(보드의 자식 셈)가 쓴다 - 추천 후보의 열린 자식은 후보 id 로 좁힌
+// parentsChildrenWhere, 쓰기 잠금 안에서는 부모 하나의 itemChildrenWhere 다(프로젝트 이력에 비례하지 않게).
 const projectChildrenWhere = `parent_id IS NOT NULL AND COALESCE(parent_project, project) = ?`
 
 // openChildCountSQL 은 거름 where 에 걸린 부모마다 · 자식 프로젝트마다의 열린 자식 수다. 상한이 없다 - 판정은 범위와 무관하게 전부
@@ -309,16 +309,57 @@ func readOpenChildren(ctx context.Context, q dbtx, where string, whereArgs []any
 	return out, nil
 }
 
-// OpenChildrenOfProject 는 프로젝트 project 의 카드마다(부모 id → 값) 열린 자식을 한 읽기 스냅숏에서 읽는다(추천 후보 묶음의 재료 - 쓰기
-// 잠금 밖). limit 은 부모마다 범위 안 목록의 수다.
-func (s *Store) OpenChildrenOfProject(ctx context.Context, project string, scope FamilyScope, limit int) (map[string]model.OpenChildren, error) {
-	var out map[string]model.OpenChildren
+// openChildrenBatch 는 OpenChildrenOfParents 가 한 문장에 싣는 부모 id 수다. 넘으면 잘라 같은 읽기 스냅숏에서 여러 번 묻는다(자리표시 수를
+// 묶는다 - 넘침을 빈 결과로 접지 않는다).
+const openChildrenBatch = 500
+
+// parentsChildrenWhere 는 프로젝트 하나(마지막 자리표시)의 부모 id n 개(IN 목록)를 가리키는 자식의 거름이다. `parent_id IN (…)` 은
+// 부분 색인 item_by_parent 의 조건(parent_id IS NOT NULL)을 함의해 그 색인의 parent_id 범위로 읽는다(쓰기 잠금 안의 부모 하나 거름
+// itemChildrenWhere 와 같은 꼴).
+func parentsChildrenWhere(n int) string {
+	return `parent_id IN (` + strings.TrimSuffix(strings.Repeat("?, ", n), ", ") + `) AND COALESCE(parent_project, project) = ?`
+}
+
+// OpenChildrenOfParents 는 프로젝트 project 의 부모 카드 parents(추천 후보 id)마다(부모 id → 값) 열린 자식을 한 읽기 스냅숏에서 읽는다
+// (추천 후보 묶음의 재료 - 쓰기 잠금 밖). limit 은 부모마다 범위 안 목록의 수다. 후보가 아닌 부모(이미 닫힌 부모 등)의 자식은 읽지도
+// 범위를 재지도 않는다 - 그 범위 판정 하나의 실패가 무관한 후보의 추천을 깨지 않게. 후보가 없으면 조회하지 않는다(빈 값).
+func (s *Store) OpenChildrenOfParents(ctx context.Context, project string, parents []string, scope FamilyScope, limit int) (
+	map[string]model.OpenChildren, error) {
+	out := map[string]model.OpenChildren{}
+	seen := make(map[string]bool, len(parents))
+	ids := make([]string, 0, len(parents))
+	for _, id := range parents {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
 	err := s.readTx(ctx, func(q *txConn) error {
-		var err error
-		out, err = readOpenChildren(ctx, q, projectChildrenWhere, []any{project}, scope, limit)
-		return err
+		for rest := ids; len(rest) > 0; {
+			n := min(len(rest), openChildrenBatch)
+			args := make([]any, 0, n+1)
+			for _, id := range rest[:n] {
+				args = append(args, id)
+			}
+			args = append(args, project)
+			rest = rest[n:]
+			m, err := readOpenChildren(ctx, q, parentsChildrenWhere(n), args, scope, limit)
+			if err != nil {
+				return err
+			}
+			for k, v := range m {
+				out[k] = v
+			}
+		}
+		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // OpenChildren 은 쓰기 트랜잭션 안에서 부모 parent 하나의 열린 자식을 다시 읽는다(명시 선점의 잠금 안 재판정 - 부모 좌표의 색인 범위
