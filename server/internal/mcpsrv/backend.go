@@ -35,7 +35,7 @@ type Backend interface {
 	Board(ctx context.Context, project string, opt service.BoardOptions) (service.BoardView, error)
 	Pick(ctx context.Context, in service.PickInput) (service.PickResult, error)
 	Note(ctx context.Context, in service.NoteInput) (service.NoteResult, error)
-	AddItem(ctx context.Context, in service.AddItemInput) (model.Item, error)
+	AddItem(ctx context.Context, in service.AddItemInput) (service.AddItemResult, error)
 	Finish(ctx context.Context, in service.FinishInput) (service.FinishResult, error)
 	Alloc(ctx context.Context, project, counter string) (int64, error)
 

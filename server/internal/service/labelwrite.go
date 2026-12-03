@@ -237,12 +237,17 @@ func labelRefusal(err error) (string, bool) {
 	return "", false
 }
 
-// refusedBeforeWrite 는 그 오류가 쓰기 전의 거절(주체 · 세션 재판정 · 담당자 판정)인가다 - 거절이면 실패 이벤트도 남기지 않는다(원장 변화 0).
+// refusedBeforeWrite 는 그 오류가 쓰기 전의 거절(주체 · 세션 재판정 · 담당자 판정 · 부모 판정과 그 쓰는 쪽 관문)인가다 - 거절이면 실패
+// 이벤트도 남기지 않는다(원장 변화 0). 부모 판정 거절은 원장 상태(부모가 아직 없음 · 이미 자식 있음 …)에 기댄 것이라 실패로 세면
+// 부모를 만든 뒤 같은 요청이 서는 정상 흐름이 실패 계측에 쌓인다.
 func refusedBeforeWrite(err error) bool {
 	var forbidden *SessionForbiddenError
 	var refused *AssignRefusedError
 	var conflict *RefusedError
 	var nf *store.NotFoundError
+	var parent *judge.ParentRefusal
+	var gate *store.ParentGateError
 	return errors.Is(err, auth.ErrActorGone) || errors.As(err, &forbidden) || errors.As(err, &refused) ||
-		errors.As(err, &conflict) || (errors.As(err, &nf) && nf.Kind == store.NFSession)
+		errors.As(err, &conflict) || (errors.As(err, &nf) && nf.Kind == store.NFSession) ||
+		errors.As(err, &parent) || errors.As(err, &gate)
 }

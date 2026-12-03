@@ -139,7 +139,7 @@ func (f *fixture) addItem(id, title string, paths []string, after []model.After)
 	if err != nil {
 		f.t.Fatalf("항목 등록 실패(%s): %v", id, err)
 	}
-	return it
+	return it.Item
 }
 
 // get 은 대시보드 한 장을 받아 온다.

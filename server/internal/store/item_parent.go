@@ -222,18 +222,7 @@ func badParentRef(what string, r *model.ItemRef) error {
 //  2. 판정 재료를 다시 읽고 judge.PlanParent - 거절이면 *judge.ParentRefusal(원장 변화 0).
 //  3. unchanged 면 쓰지 않는다(이벤트 0). 아니면 칸 쓰기 + item.parent 이벤트(같은 Tx) 뒤 행을 다시 읽어 낸다.
 func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
-	if w.Via == "" {
-		return ParentResult{}, errors.New("부모 쓰기의 via 가 비었다")
-	}
-	for _, r := range []struct {
-		what string
-		ref  *model.ItemRef
-	}{{"자식", &w.Child}, {"부모", w.Parent}} {
-		if err := badParentRef(r.what, r.ref); err != nil {
-			return ParentResult{}, err
-		}
-	}
-	now, err := t.parentWriteGate(w.Actor, w.At, w.SessionID, w.SessionPermit, []model.ItemRef{w.Child})
+	now, err := t.parentWriter(w)
 	if err != nil {
 		return ParentResult{}, err
 	}
@@ -263,6 +252,53 @@ func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	}
 	res.After = row.Parent
 	return res, nil
+}
+
+// parentWriter 는 SetParent 의 0 · 1 단계(쓰는 쪽)다: via · 전체 좌표 · 쓰는 쪽 관문(parentWriteGate - 이동과 같은 함수). 새 항목의 부모
+// 미리 판정(PlanNewChildParent)도 같은 길을 지난다.
+func (t *Tx) parentWriter(w ParentWrite) (auth.Principal, error) {
+	if w.Via == "" {
+		return auth.Principal{}, errors.New("부모 쓰기의 via 가 비었다")
+	}
+	for _, r := range []struct {
+		what string
+		ref  *model.ItemRef
+	}{{"자식", &w.Child}, {"부모", w.Parent}} {
+		if err := badParentRef(r.what, r.ref); err != nil {
+			return auth.Principal{}, err
+		}
+	}
+	return t.parentWriteGate(w.Actor, w.At, w.SessionID, w.SessionPermit, []model.ItemRef{w.Child})
+}
+
+// PlanNewChildParent 는 **아직 만들지 않은** 항목 w.Child 의 부모 판정을 미리 한다(add 의 부모 - 결정: 거절한 add 는 원장 변화 0).
+// add 는 같은 쓰기 트랜잭션에서 이것을 item.add 예약(LogEvent - 되감겨도 남는다) · INSERT **전에** 부르고, 받으면 INSERT 뒤
+// SetParent 로 같은 판정을 다시 지나 쓴다(같은 Tx 라 답이 같다 - 판정의 정본은 SetParent 하나다).
+//
+// 재료는 SetParent 와 같은 자리에서 읽는다. 다른 것은 자식 쪽뿐이다: 자식 행이 아직 없으므로 있음 · 정규형은 참, 지금 부모는 없음,
+// 선행은 이 요청의 after(INSERT 뒤 원장이 갖게 될 것), 자식 수는 원장에서 센다(이 좌표를 가리키던 낡은 참조가 있으면 INSERT 순간
+// 자식이 생긴다). 같은 좌표의 항목이 이미 있으면 판정하지 않는다 - 그 등록은 INSERT 의 중복 거절이 맡는다.
+// 떼기(w.Parent nil)는 판정할 것이 없다(unchanged).
+func (t *Tx) PlanNewChildParent(w ParentWrite, after []model.After) (judge.ParentPlan, error) {
+	if _, err := t.parentWriter(w); err != nil {
+		return judge.ParentPlan{}, err
+	}
+	if w.Parent == nil {
+		return judge.ParentPlan{Unchanged: true}, nil
+	}
+	cr, err := t.parentRowOf(w.Child)
+	if err != nil || cr.Found {
+		return judge.ParentPlan{}, err
+	}
+	f := judge.ParentFacts{Child: w.Child, ChildFound: true, Canonical: true, ChildAfter: after, Want: w.Parent}
+	if err := t.wantFacts(&f); err != nil {
+		return judge.ParentPlan{}, err
+	}
+	plan, refusal := judge.PlanParent(f)
+	if refusal != nil {
+		return judge.ParentPlan{}, refusal
+	}
+	return plan, nil
 }
 
 // parentWriteGate 는 부모 칸을 쓰는 쓰기(SetParent · 이동)의 **쓰는 쪽** 관문 하나다. 전역 잠금을 쥔 같은 쓰기 트랜잭션에서 부른다:
@@ -320,26 +356,33 @@ func (t *Tx) parentFacts(child model.ItemRef, want *model.ItemRef) (judge.Parent
 	if !f.ChildFound || want == nil {
 		return f, nil
 	}
-	if f.ChildKids, err = t.childCount(child); err != nil {
-		return f, err
-	}
 	if f.ChildAfter, err = afterOf(t.ctx, t.tx, child.Project, child.Item); err != nil {
 		return f, err
 	}
-	wr, err := t.parentRowOf(*want)
+	return f, t.wantFacts(&f)
+}
+
+// wantFacts 는 판정 재료 가운데 자식 행 밖의 것(자식 수 · 요청 부모 · 펴진 뿌리 · 자식 쪽 명부)을 이 트랜잭션에서 읽어 f 에 채운다.
+// f.Child · f.Want 가 차 있어야 한다. 있는 자식의 부모 쓰기(parentFacts)와 새 항목의 미리 판정(PlanNewChildParent)이 이 하나를 쓴다.
+func (t *Tx) wantFacts(f *judge.ParentFacts) error {
+	var err error
+	if f.ChildKids, err = t.childCount(f.Child); err != nil {
+		return err
+	}
+	wr, err := t.parentRowOf(*f.Want)
 	if err != nil {
-		return f, err
+		return err
 	}
 	f.WantFound, f.WantParent = wr.Found, wr.Parent
 	if f.WantParent != nil {
 		rr, err := t.parentRowOf(*f.WantParent)
 		if err != nil {
-			return f, err
+			return err
 		}
 		f.RootFound, f.RootParent = rr.Found, rr.Parent
 	}
-	f.Roster, err = t.rosterIn(child.Project)
-	return f, err
+	f.Roster, err = t.rosterIn(f.Child.Project)
+	return err
 }
 
 // afterParentRefusal 은 선행 추가(addAfter - 원장의 선행 INSERT 자리 하나)의 부모 판정이다: 항목에 부모가 있고 새 선행이 그 부모의 전체

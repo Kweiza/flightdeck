@@ -121,7 +121,7 @@ func addItem(t *testing.T, s *Service, project, id string, paths []string, after
 	if err != nil {
 		t.Fatalf("항목 등록 실패(%s): %v", id, err)
 	}
-	return it
+	return it.Item
 }
 
 // countRows 는 시험이 원장을 직접 볼 때 쓴다(pick_eval 의 소비자는 SQL 질의다).

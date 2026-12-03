@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -430,12 +431,19 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	title := fs.String("title", "", "제목")
 	body := fs.String("body", "", bodyFlagHelp)
 	session := fs.String("cc-session", "", "Claude Code 세션 id")
+	parentID := fs.String("parent", "", "부모 카드 id(원장에 있어야 한다 - 그 카드에 부모가 있으면 그 뿌리 밑으로 편다)")
+	parentProject := fs.String("parent-project", "", "부모가 다른 프로젝트(워크스페이스 멤버)의 것일 때만. 비면 이 항목과 같은 프로젝트")
 	var paths, labels, afterItems, afterSHAs stringList
 	fs.Var(&paths, "path", "이 항목이 만질 경로")
 	fs.Var(&labels, "label", "표시용 라벨")
 	fs.Var(&afterItems, "after-item", "선행 항목 id")
 	fs.Var(&afterSHAs, "after-sha", "랜딩된 선행 sha")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	parent, why := parentFlags(fs, *parentID, *parentProject)
+	if why != "" {
+		fmt.Fprintln(out, why)
 		return 2
 	}
 	var after []afterWire
@@ -448,29 +456,29 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	// ★ add 도 셋 중 하나다. 앞서 여기만 안 읽어서 `-` 한 글자가 본문으로 저장됐다.
 	text := a.resolveBody(*body)
 
+	// ★ 부모를 실은 등록은 서버의 능력 표지부터 - 세션 열기(POST)보다도 먼저다(거절이면 이 실행의 쓰기 0, addparent.go).
+	if parent != nil {
+		if err := a.requireItemParent(ctx); err != nil {
+			fmt.Fprintln(out, "항목을 만들지 않았다: "+err.Error())
+			return 1
+		}
+	}
 	sess, _ := a.sessionID(ctx, *session)
 	a.cli.Session = sess
 	res, err := a.cli.Write(ctx, "add", "/api/v1/items", addReq{
 		Project: a.TargetProject(*project), SessionID: sess, ID: *id, Title: *title, Body: text,
-		Paths: paths, Labels: labels, After: after,
+		Paths: paths, Labels: labels, After: after, Parent: toParentWire(parent),
 	})
 	if err != nil {
 		fmt.Fprintln(out, FailureLine("항목을 못 만들었다", err, nil))
 		return 1
 	}
-	// 응답은 항목을 `{"item": …}` 로 감싼다(internal/api). 감싸지 않은 것으로 읽으면
-	// 필드가 전부 0값이 되고 **등록은 됐는데 화면이 빈 줄을 내는** 모양이 된다.
-	var wrap struct {
-		Item model.Item `json:"item"`
-	}
-	if err := json.Unmarshal(res.Body, &wrap); err != nil {
-		fmt.Fprintf(out, "등록은 됐으나 응답 해석 실패: %v\n", err)
-		return 0
-	}
-	it := wrap.Item
-	if strings.TrimSpace(it.ID) == "" {
-		fmt.Fprintf(out, "등록은 됐으나 응답에서 항목을 못 찾았다 — 응답 형식이 바뀌었다: %s\n",
-			clip(string(res.Body), 300))
+	r, err := decodeAddResponse(res.Body)
+	if err != nil {
+		fmt.Fprintln(out, undecodedAddLine(err, parent, *id))
+		if parent == nil && errors.Is(err, errAddUndecodable) {
+			return 0 // 옛 동작 그대로 - 부모 없는 등록은 응답만 못 읽었을 뿐 만들어졌다
+		}
 		return 1
 	}
 	// ★ mcpsrv.RenderAdd 로 낸다 — MCP 도구 뒤에 있는 CLI 명령은 **같은 렌더러**를 쓴다.
@@ -484,8 +492,31 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 	//
 	// 같은 결함이 label 에도 있었다(2026-08-12 최종 전수 리뷰가 잡았다). 이 갈림을
 	// 기계로 막는 것이 cmd/fd/renderer_pairing_test.go 다.
-	fmt.Fprint(out, mcpsrv.RenderAdd(it))
+	fmt.Fprint(out, mcpsrv.RenderAdd(r))
+	if line := mcpsrv.ParentUnconfirmedLine(parent, r.Item); line != "" {
+		fmt.Fprint(out, line)
+		return 1
+	}
 	return 0
+}
+
+// parentFlags 는 `--parent` · `--parent-project` 를 부모 좌표로 읽는다(아니면 사유 - 쓰기 0, 종료 2). 준 칸은 다듬지 않는다:
+// 빈 `--parent ""` 를 「부모 없음」으로 접지 않고(명시했지만 비었다), `--parent-project` 만 준 것도 거절한다. 프로젝트가 비면 서버가
+// 이 항목의 프로젝트로 읽는다.
+func parentFlags(fs *flag.FlagSet, item, project string) (*model.ItemRef, string) {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	switch {
+	case !set["parent"] && !set["parent-project"]:
+		return nil, ""
+	case !set["parent"]:
+		return nil, "--parent-project 는 --parent 와 함께만 쓴다 - 만들지 않았다(쓰기 0)"
+	case strings.TrimSpace(item) == "":
+		return nil, "--parent 가 비었다 - 만들지 않았다(쓰기 0). 부모 없이 만들려면 --parent 를 빼라"
+	case set["parent-project"] && strings.TrimSpace(project) == "":
+		return nil, "--parent-project 가 비었다 - 만들지 않았다(쓰기 0). 같은 프로젝트의 부모면 --parent-project 를 빼라"
+	}
+	return &model.ItemRef{Project: project, Item: item}, ""
 }
 
 // runFinish 는 `fd finish <id>` 다.

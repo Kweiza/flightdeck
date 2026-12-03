@@ -2011,7 +2011,8 @@ func RenderNote(r service.NoteResult) string {
 }
 
 // RenderAdd 는 항목 등록 확인이다. 순수 함수다.
-func RenderAdd(it model.Item) string {
+func RenderAdd(r service.AddItemResult) string {
+	it := r.Item
 	var b strings.Builder
 	// ★ **어느 프로젝트에 들어갔는지를 여기서 말한다.**
 	//
@@ -2029,6 +2030,14 @@ func RenderAdd(it model.Item) string {
 	// **"규율은 응답에 싣는다 — 필요할 때만, 그 자리에서."**
 	fmt.Fprintf(&b, "add · %s 를 **프로젝트 %s** 의 큐에 넣었다 [%s]\n", it.ID, it.Project, it.State)
 	fmt.Fprintf(&b, "제목: %s\n", it.Title)
+	// ★ 부모는 요청이 아니라 쓴 뒤 다시 읽은 행의 것이다. 펴졌으면 그 사실을 같은 자리에서 말한다 - 안 말하면 고른 카드와 다른 카드에
+	//   붙은 것을 모른다(한 단계만 쓰므로 자식을 고르면 그 부모 밑으로 간다).
+	if it.Parent != nil {
+		fmt.Fprintf(&b, "부모: %s (프로젝트 %s)\n", it.Parent.Item, it.Parent.Project)
+	}
+	if f := r.ParentFlattenedFrom; f != nil {
+		fmt.Fprintf(&b, "고른 부모 %s (프로젝트 %s) 는 다른 카드의 자식이라 그 부모 밑으로 폈다 - 카드는 한 단계만 쓴다\n", f.Item, f.Project)
+	}
 	if len(it.Paths) > 0 {
 		fmt.Fprintf(&b, "경로 %d: %s\n", len(it.Paths), strings.Join(it.Paths, ", "))
 	} else {
@@ -2075,6 +2084,17 @@ func RenderAdd(it model.Item) string {
 		"(옛 값은 개정 이력에 남는다 — 항목이 닫힌 뒤에도 된다, 급하지 않다).\n", it.ID)
 	fmt.Fprintf(&b, "판단만 남기려면 `note(item_id: \"%s\")` 를 써라(집을 때 전문으로 온다).\n", it.ID)
 	return b.String()
+}
+
+// ParentUnconfirmedLine 은 부모를 실어 보낸 등록(requested 가 nil 아님)의 응답 카드에 부모가 없을 때의 한 줄이다(아니면 빈 글). 순수
+// 함수다. 카드는 생겼다 - 「못 만들었다」가 아니다(다시 부르면 중복 거절이다). 부모만 모른다: 응답을 낸 서버가 부모를 모르는 판이었을
+// 수 있다(표지를 본 뒤 서버가 바뀌었다). CLI(fd add)와 MCP(add)가 같은 줄을 낸다.
+func ParentUnconfirmedLine(requested *model.ItemRef, it model.Item) string {
+	if requested == nil || it.Parent != nil {
+		return ""
+	}
+	return fmt.Sprintf("카드 %s 는 만들어졌다 - 부모(%s)는 확인하지 못했다(응답에 부모가 없다 - 서버가 부모를 모르는 판일 수 있다). "+
+		"`fd show %s` 로 다시 읽어 부모를 확인해라\n", it.ID, requested.Item, it.ID)
 }
 
 // RenderFinish 는 마무리 결과다. 순수 함수다.

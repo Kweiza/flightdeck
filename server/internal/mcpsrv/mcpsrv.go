@@ -962,10 +962,11 @@ func (s *Server) toolAdd(ctx context.Context, sessionID string, raw json.RawMess
 	if err := decodeArgs(raw, &a); err != nil {
 		return textResult(s.withTail(ctx, s.errText("add", err), tailOpts{}), true)
 	}
+	parent := toParent(a.Parent)
 	it, err := s.be.AddItem(ctx, service.AddItemInput{
 		Project: s.target(a.Project), SessionID: sessionID,
 		ID: strings.TrimSpace(a.ID), Title: a.Title, Body: a.Body,
-		Paths: a.Paths, Labels: a.Labels, After: toAfter(a.After),
+		Paths: a.Paths, Labels: a.Labels, After: toAfter(a.After), Parent: parent,
 	})
 	if err != nil {
 		if r, ok := s.degradedResult(ctx, "add", err); ok {
@@ -973,7 +974,8 @@ func (s *Server) toolAdd(ctx context.Context, sessionID string, raw json.RawMess
 		}
 		return textResult(s.withTail(ctx, s.errText("add", err), tailOpts{}), true)
 	}
-	return textResult(s.withTail(ctx, RenderAdd(it), tailOpts{}), false)
+	unconfirmed := ParentUnconfirmedLine(parent, it.Item)
+	return textResult(s.withTail(ctx, RenderAdd(it)+unconfirmed, tailOpts{}), unconfirmed != "")
 }
 
 func (s *Server) toolFinish(ctx context.Context, sessionID string, raw json.RawMessage) toolResult {
@@ -1192,6 +1194,15 @@ func (s *Server) toolAmend(ctx context.Context, sessionID string, raw json.RawMe
 
 // toAfter 는 인자의 선행 조건을 도메인 타입으로 옮긴다.
 // 셋 중 정확히 하나인지의 판정은 store.ValidateAfter 가 한다 — 여기서 흉내 내지 않는다.
+// toParent 는 add 의 parent 를 좌표로 옮긴다(nil 이면 부모 없음). 다듬지 않는다 - toAfter 와 달리 공백 품은 id 를 서버가 꼴로 거절하게
+// 둔다(다듬으면 같은 원문이 표면마다 다른 카드를 가리킨다).
+func toParent(p *parentArgs) *model.ItemRef {
+	if p == nil {
+		return nil
+	}
+	return &model.ItemRef{Project: p.Project, Item: p.Item}
+}
+
 func toAfter(in []afterArgs) []model.After {
 	if len(in) == 0 {
 		return nil
@@ -1273,6 +1284,11 @@ func (s *Server) errText(tool string, err error) string {
 	var ref *service.RefusedError
 	if errors.As(err, &ref) {
 		return RenderRefusal(ref.What, ref.Reason, ref.Guidance)
+	}
+	// 부모 판정의 업무 거절(같은 프로세스 백엔드 - REST 백엔드는 상태 코드로 위의 두 갈래에 온다). 코드를 사유 앞에 싣는다.
+	var parent *judge.ParentRefusal
+	if errors.As(err, &parent) {
+		return RenderRefusal(tool, parent.Error(), parent.Guidance)
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		// err.Error() 에 **무엇이 없었는지**가 들어 있다(store.NotFoundError 가 좌표를 나른다).

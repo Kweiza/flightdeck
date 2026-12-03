@@ -964,7 +964,7 @@ func TestRenderFinishAndNoteAndAdd(t *testing.T) {
 		t.Fatalf("받을 세션 0건이 명시되지 않는다:\n%s", got)
 	}
 
-	add := RenderAdd(model.Item{ID: "t7-x", Title: "제목", State: model.ItemOpen})
+	add := RenderAdd(service.AddItemResult{Item: model.Item{ID: "t7-x", Title: "제목", State: model.ItemOpen}})
 	if !strings.Contains(add, "브랜치 이름이 된다: t7-x") {
 		t.Fatalf("add 응답이 브랜치 이름을 안 알린다:\n%s", add)
 	}
@@ -1781,9 +1781,9 @@ func TestRenderPickCarriesBundleScopeWhenMembersExist(t *testing.T) {
 // 없어 리터럴이 유일한 표현인 예외)와 처지가 다르다. 그리고 "지금 고쳐라" 같은 급함도
 // 안 써야 한다 — amend 는 move 와 달리 기한이 없다(닫힌 항목에도 열린다).
 func TestRenderAddSaysHowToFixTheBody(t *testing.T) {
-	got := RenderAdd(model.Item{
+	got := RenderAdd(service.AddItemResult{Item: model.Item{
 		Project: "proj", ID: "fd-x", Title: "제목", State: model.ItemOpen,
-	})
+	}})
 
 	// ★ 회귀 방지의 본체 — 거짓이 된 옛 문장이 다시는 안 나와야 한다.
 	if strings.Contains(got, "본문은 나중에 못 고친다") {
@@ -1823,9 +1823,9 @@ func TestRenderAddSaysHowToFixTheBody(t *testing.T) {
 	}
 
 	// id 가 하드코딩이 아닌지: 다른 항목은 다른 id 를 달고 나와야 한다.
-	other := RenderAdd(model.Item{
+	other := RenderAdd(service.AddItemResult{Item: model.Item{
 		Project: "proj", ID: "fd-y", Title: "제목", State: model.ItemOpen,
-	})
+	}})
 	if !strings.Contains(other, `amend(item_id: "fd-y"`) {
 		t.Errorf("amend 수단의 id 가 항목을 안 따라간다 — 남의 항목을 가리키는 지시가 된다:\n%s", other)
 	}

@@ -133,7 +133,7 @@ curl -s localhost:7420/healthz
 | `board` | 지금 누가 무엇을 쥐고 있나 |
 | `pick` | 인자 없으면 추천만 한다. `item_id` 를 주면 선점, `leave` 를 주면 반납 |
 | `note` | 판단을 남긴다 — `decision` `handoff` `blocked` `ask` `rejected` `not-done` `verified` `draft` |
-| `add` | 큐 항목을 만든다. id 가 그대로 브랜치 이름이 된다 |
+| `add` | 큐 항목을 만든다. id 가 그대로 브랜치 이름이 된다. `parent` 로 부모 카드 밑에 만든다 |
 | `finish` | 판단 + 후속 등록 + 종료 + 반납을 한 트랜잭션으로 |
 | `land` | 랜딩 레인(또는 이름 붙인 자원)의 줄에 선다 / 보고하고 반납한다 |
 | `alloc` | 원자 발번 — 개정 차수 같은 논리 카운터 |
@@ -151,6 +151,20 @@ fd finish <item-id> --outcome done --body "왜 · 기각한 것 · 안 한 것 �
 fd land && git merge --ff-only "$BRANCH"
 fd doctor                         # 이 머신과 서버의 상태를 실제로 잰다
 ```
+
+### 부모 카드(서브태스크)
+
+카드는 한 단계까지 부모 · 자식으로 묶는다. 만들 때 부모를 준다:
+
+```bash
+fd add --id ui-login --title "로그인 화면" --body "…" --parent ui           # 같은 프로젝트의 카드 ui 밑
+fd add --id api-login --title "…" --body "…" --parent ui --parent-project web  # 같은 워크스페이스의 다른 프로젝트
+```
+
+MCP 는 `add(parent: {item: "ui", project?: "web"})` 다. 부모는 원장에 **있는** 카드여야 하고 같은 워크스페이스 안이어야 한다. 자식을
+부모로 고르면 그 부모 밑으로 편다(응답이 「폈다」를 말한다). 자식이 있는 카드는 자식이 되지 않고, 자식은 자기 부모를 선행(after)으로
+걸 수 없다. 거절하면 아무것도 만들지 않는다 - 부모 카드를 만든 뒤 같은 명령을 다시 치면 된다. 서버가 부모를 모르는 옛 판이면 fd 가
+보내기 전에 멈춘다(`/healthz` 의 `item_parent` 가 없다 - 서버를 올려라).
 
 ### 스킬 4개
 

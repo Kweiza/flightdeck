@@ -65,6 +65,8 @@ type addReq struct {
 	Paths     []string    `json:"paths,omitempty"`
 	Labels    []string    `json:"labels,omitempty"`
 	After     []afterWire `json:"after,omitempty"`
+	// Parent 는 부모다(addparent.go). 비면 키째 빠진다 - 부모 없는 등록의 본문(곧 멱등 키)이 이 칸 전과 같다.
+	Parent *parentWire `json:"parent,omitempty"`
 }
 
 type claimReq struct {

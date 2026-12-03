@@ -60,6 +60,15 @@ func afterSchema() map[string]any {
 	}
 }
 
+// parentSchema 는 add 의 부모 하나다 - after 원소와 같은 낱말(item · project). 문자열 하나(「프로젝트/id」)로 두지 않는다: 항목 id 에
+// `/` 가 들어간다. 규율(펴기 · 거절 사유)은 응답(RenderAdd)이 낸다.
+func parentSchema() map[string]any {
+	return obj(map[string]any{
+		"item":    str("부모 카드 id(원장에 있어야 한다). 그 카드에 부모가 있으면 그 뿌리 밑으로 편다"),
+		"project": str("부모가 **다른 프로젝트**의 것일 때만 쓴다(워크스페이스 멤버). 비면 이 항목과 같은 프로젝트다"),
+	}, "item")
+}
+
 // projectArg 는 «다른 프로젝트에 쓴다»는 선택 인자다.
 //
 // ★ **여섯 도구가 같은 문장을 쓴다.** 도구마다 다르게 적으면 세션이 그 차이를 뜻으로
@@ -156,6 +165,7 @@ var tools = []Tool{
 			"labels":  strArr("표시 전용 꼬리표. 배제 판정에 안 쓴다 — 'tickler' 하나만 굶김 축(집계·기아 가중)에서 빠진다"),
 			"after":   afterSchema(),
 			"project": projectArg(),
+			"parent":  parentSchema(),
 		}, "id", "title", "body"),
 	},
 	{
@@ -296,6 +306,13 @@ type addArgs struct {
 	Labels  []string    `json:"labels"`
 	After   []afterArgs `json:"after"`
 	Project string      `json:"project"`
+	Parent  *parentArgs `json:"parent"`
+}
+
+// parentArgs 는 add 의 parent 다. 원문 그대로 넘긴다(다듬지 않는다 - 공백 품은 id 는 서버가 꼴로 거절한다).
+type parentArgs struct {
+	Item    string `json:"item"`
+	Project string `json:"project"`
 }
 
 type followupArgs struct {

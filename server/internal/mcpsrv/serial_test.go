@@ -117,7 +117,7 @@ func (p *serialProbe) Note(ctx context.Context, in service.NoteInput) (service.N
 	return p.Backend.Note(ctx, in)
 }
 
-func (p *serialProbe) AddItem(ctx context.Context, in service.AddItemInput) (model.Item, error) {
+func (p *serialProbe) AddItem(ctx context.Context, in service.AddItemInput) (service.AddItemResult, error) {
 	defer p.enter("AddItem")()
 	return p.Backend.AddItem(ctx, in)
 }

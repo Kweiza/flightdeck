@@ -174,6 +174,29 @@ type addItemRequest struct {
 	Paths     []string     `json:"paths"`
 	Labels    []string     `json:"labels" nul:"text"`
 	After     []afterInput `json:"after"`
+	// Parent 는 이 항목의 부모다(생략 · null 이면 부모 없음). after 원소와 같은 낱말이다 - item 필수, project 는 다른 프로젝트일 때만.
+	Parent *parentInput `json:"parent"`
+}
+
+// parentInput 은 부모 좌표 하나다(after 원소의 item · project 와 같은 낱말). 문자열 하나(「프로젝트/id」)로 받지 않는다 - 항목 id 에
+// `/` 가 들어간다.
+type parentInput struct {
+	Item    string `json:"item"`
+	Project string `json:"project"`
+}
+
+func (p *parentInput) ref() *model.ItemRef {
+	if p == nil {
+		return nil
+	}
+	return &model.ItemRef{Project: p.Project, Item: p.Item}
+}
+
+// addItemResponse 는 등록 응답이다. 항목은 쓴 뒤 다시 읽은 행(Parent 실림)이고, 요청한 부모를 그 뿌리 밑으로 폈으면 요청한 부모를
+// parent_flattened_from 에 싣는다(펴지 않았으면 칸째 빠진다 - 부모 없는 등록의 응답 바이트가 이 칸 전과 같다).
+type addItemResponse struct {
+	Item                model.Item     `json:"item"`
+	ParentFlattenedFrom *model.ItemRef `json:"parent_flattened_from,omitempty"`
 }
 
 // handleAddItem 은 큐 항목을 만든다.
@@ -186,14 +209,14 @@ func (s *server) handleAddItem(w http.ResponseWriter, r *http.Request) {
 	it, err := s.svc.AddItem(r.Context(), service.AddItemInput{
 		Project: req.Project, SessionID: req.SessionID, ID: req.ID,
 		Title: req.Title, Body: req.Body, Paths: req.Paths, Labels: req.Labels,
-		After: toAfter(req.After),
+		After: toAfter(req.After), Parent: req.Parent.ref(),
 	})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	s.publish(r, "item.add", req.Project, req.SessionID, map[string]any{"item": clip(it.ID, 100)})
-	s.writeJSON(w, r, http.StatusCreated, map[string]any{"item": it})
+	s.writeJSON(w, r, http.StatusCreated, addItemResponse{Item: it.Item, ParentFlattenedFrom: it.ParentFlattenedFrom})
 }
 
 type claimRequest struct {

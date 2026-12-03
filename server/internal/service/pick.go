@@ -1430,6 +1430,18 @@ type AddItemInput struct {
 	Paths     []string
 	Labels    []string // 표시 전용. 어떤 배제 판정에도 안 쓴다
 	After     []model.After
+	// Parent 는 이 항목의 부모다(nil 이면 부모 없음). After 와 같은 낱말이다: Item 은 필수, Project 가 비면 이 항목의 프로젝트(다른
+	// 프로젝트면 같은 워크스페이스 명부 안 이름). 원문 그대로 받는다(다듬지 않는다 - 공백 품은 id 는 꼴 거절). 판정 · 펴기는 쓰기
+	// 트랜잭션 안 store.Tx.SetParent 하나다.
+	Parent *model.ItemRef
+}
+
+// AddItemResult 는 등록 결과다. 항목(쓴 뒤 다시 읽은 행 - Parent 가 실린다)에 더해, 요청한 부모가 다른 카드의 자식이라 그 뿌리 밑으로
+// 폈으면 요청한 부모를 ParentFlattenedFrom 에 싣는다(응답 · 화면이 「폈다」를 말한다 - 안 말하면 고른 부모와 다른 카드에 붙은 것을
+// 모른다).
+type AddItemResult struct {
+	model.Item
+	ParentFlattenedFrom *model.ItemRef
 }
 
 // judgeItemPathsCoordinate 는 경로 목록에 좌표계 관문(judge.JudgePathCoordinate)을
@@ -1457,40 +1469,70 @@ func judgeItemPathsCoordinate(paths []string) error {
 }
 
 // AddItem 은 큐 항목을 만든다.
-func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, error) {
+func (s *Service) AddItem(ctx context.Context, in AddItemInput) (AddItemResult, error) {
 	if err := s.actOnSession(ctx, in.SessionID, "add"); err != nil {
-		return model.Item{}, err
+		return AddItemResult{}, err
 	}
+	it, from, err := s.addItem(ctx, in)
+	return AddItemResult{Item: it, ParentFlattenedFrom: from}, err
+}
+
+// parentOfAdd 는 add 의 부모 요청을 전체 좌표로 편다(꼴 거절은 쓰기 앞 - 400). nil 이면 부모 없음이다.
+func parentOfAdd(in AddItemInput) (*model.ItemRef, error) {
+	if in.Parent == nil {
+		return nil, nil
+	}
+	if in.Parent.Item == "" {
+		return nil, &RefusedError{What: "add", Reason: "부모(parent)의 item 이 비었다",
+			Guidance: "부모를 안 걸려면 parent 를 빼라 - 걸려면 부모 카드의 id 를 item 에, 다른 프로젝트면 그 이름을 project 에 줘라."}
+	}
+	if err := ValidateItemID(in.Parent.Item); err != nil {
+		return nil, &RefusedError{What: "add", Reason: "부모(parent): " + err.Error(),
+			Guidance: "부모는 원장에 있는 카드의 id 를 그대로 준다(앞뒤 공백 없이)."}
+	}
+	p := *in.Parent
+	if p.Project == "" {
+		p.Project = in.Project
+	}
+	return &p, nil
+}
+
+// addItem 은 AddItem 의 본체다(세션 인가 actOnSession 은 공개 메서드의 첫 문장이 한다 - authz_test 의 감사).
+func (s *Service) addItem(ctx context.Context, in AddItemInput) (model.Item, *model.ItemRef, error) {
 	if err := ValidateItemID(in.ID); err != nil {
-		return model.Item{}, &RefusedError{What: "add", Reason: err.Error(),
+		return model.Item{}, nil, &RefusedError{What: "add", Reason: err.Error(),
 			Guidance: "항목 id 는 브랜치 이름과 워크트리 디렉토리 이름으로 그대로 쓰인다."}
+	}
+	parent, err := parentOfAdd(in)
+	if err != nil {
+		return model.Item{}, nil, err
 	}
 	// ★ 세션의 있음은 처음 볼 때 한 번 재서 쓰기 Tx 까지 넘긴다(SetLabels 와 같은 자리 · 같은 이유 - 관문 뒤에 재면 그 사이에 지워진
 	//   세션을 「처음부터 미등록」으로 오인한다).
 	pr, err := s.probeWriter(ctx, in.SessionID)
 	if err != nil {
-		return model.Item{}, err
+		return model.Item{}, nil, err
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다.
 	if err := s.GateTargetProject(ctx, in.SessionID, in.Project); err != nil {
-		return model.Item{}, err
+		return model.Item{}, nil, err
 	}
 	if s.afterGate != nil {
 		s.afterGate()
 	}
 	if strings.TrimSpace(in.Title) == "" {
-		return model.Item{}, &RefusedError{What: "add", Reason: "제목이 비었다"}
+		return model.Item{}, nil, &RefusedError{What: "add", Reason: "제목이 비었다"}
 	}
 	if strings.TrimSpace(in.Body) == "" {
-		return model.Item{}, &RefusedError{What: "add",
+		return model.Item{}, nil, &RefusedError{What: "add",
 			Reason: "본문이 비었다",
 			Guidance: "무엇을 해야 하는지가 없으면 다음 세션이 이 항목을 집을 수 없다 — " +
 				"제목은 좌표이고 본문이 내용이다."}
 	}
 	for i, a := range in.After {
 		if err := store.ValidateAfter(a); err != nil {
-			return model.Item{}, &RefusedError{What: "add",
+			return model.Item{}, nil, &RefusedError{What: "add",
 				Reason: fmt.Sprintf("%d번째 선행 조건: %v", i+1, err),
 				Guidance: "미랜딩 선행은 항목 id 로, 랜딩된 것은 sha 로 가리켜라 — " +
 					"브랜치 이름을 담을 자리가 없다(랜딩이 끝나면 브랜치가 지워져 그 순간 해석 불가가 된다)."}
@@ -1515,7 +1557,7 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 	// 규율도 다르다 — add·finish·amend 는 **거절**하고 이관은 **그 경로만 버리고 남긴다.**
 	// 갈린 이유는 고칠 사람이 그 자리에 있느냐다(legacy/plan.go 의 그 주석을 보라).
 	if err := judgeItemPathsCoordinate(in.Paths); err != nil {
-		return model.Item{}, &RefusedError{What: "add",
+		return model.Item{}, nil, &RefusedError{What: "add",
 			Reason: err.Error(),
 			Guidance: "경로는 저장소 상대(internal/api/x.go) 또는 POSIX 절대경로여야 한다 — " +
 				"좌표계가 다르면 이 항목의 겹침 축이 조용히 죽는다."}
@@ -1526,6 +1568,7 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 		Paths: in.Paths, Labels: in.Labels, State: model.ItemOpen, After: in.After,
 		CreatedSession: in.SessionID,
 	}
+	var flattened, written *model.ItemRef
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 주체 · 세션 재판정과 꼬리표 · 담당자 · 띄운 세션은 SetLabels 와 같은 길이다(labelwrite.go). 예약 이벤트보다 먼저다 -
 		//   거절이면 행 · 이벤트 변화가 0 이다.
@@ -1536,6 +1579,18 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 		if err := labelItem(t, w, &it); err != nil {
 			return err
 		}
+		// ★ 부모 판정도 예약 이벤트 **앞**이다 - item.add 예약(LogEvent)은 되감겨도 남으므로, 부모 거절 뒤에 예약하면 「거절한 add」가
+		//   원장에 등록 기록을 남긴다. 받으면 INSERT 뒤 SetParent 가 같은 Tx 에서 같은 판정을 다시 지나 쓴다.
+		//   부모 없는 등록은 이 길을 안 탄다(옛 동작 그대로).
+		pw := store.ParentWrite{Child: model.ItemRef{Project: in.Project, Item: in.ID}, Parent: parent, Via: "add",
+			Actor: store.Actor{Principal: principalOf(ctx)}, SessionID: w.session, SessionPermit: sessionPermit("add"), At: s.now()}
+		var plan judge.ParentPlan
+		if parent != nil {
+			var perr error
+			if plan, perr = t.PlanNewChildParent(pw, it.After); perr != nil {
+				return perr
+			}
+		}
 		payload := map[string]any{"item": it.ID, "paths": len(it.Paths), "after": len(it.After)}
 		if it.Assignee != "" {
 			payload["assignee_default"] = it.Assignee
@@ -1543,17 +1598,25 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 		if it.DispatchedBy != "" {
 			payload["dispatched_by"] = it.DispatchedBy
 		}
+		if plan.Target != nil {
+			payload["parent"] = plan.Target
+		}
 		t.LogEvent("item.add", in.Project, in.SessionID, payload)
-		return t.AddItem(it)
+		if err := t.AddItem(it); err != nil || parent == nil {
+			return err
+		}
+		res, err := t.SetParent(pw)
+		flattened, written = res.FlattenedFrom, res.After
+		return err
 	})
 	if err != nil {
 		if refusedBeforeWrite(err) {
-			return model.Item{}, err
+			return model.Item{}, nil, err
 		}
 		s.logFail(ctx, "item.add", in.Project, in.SessionID, err, failAbout{Item: in.ID})
 		s.log.ErrorContext(ctx, "항목 등록 실패",
 			"project", clip(in.Project, 64), "item", clip(in.ID, 64), "error", err.Error())
-		return model.Item{}, err
+		return model.Item{}, nil, err
 	}
 	// ★ **못 읽어도 등록 확인을 낸다**(DESIGN §5「쓰기 뒤 조회가 실패하면」). 항목은 위
 	// 트랜잭션에서 이미 큐에 들어갔다 — 여기서 오류를 올리면 세션은 "못 만들었다"고 믿는데
@@ -1570,8 +1633,9 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (model.Item, err
 		s.log.WarnContext(ctx, "항목 등록 뒤 되읽기 실패 — 등록은 커밋됐다",
 			"project", clip(in.Project, 64), "item", clip(in.ID, 64), "error", err.Error())
 		saved = it
+		saved.Parent = written // 부모는 요청이 아니라 SetParent 가 같은 Tx 에서 다시 읽은 행의 것이다
 	}
 	s.log.InfoContext(ctx, "항목 등록",
 		"project", in.Project, "session_id", in.SessionID, "item", it.ID, "count", len(it.After))
-	return saved, nil
+	return saved, flattened, nil
 }

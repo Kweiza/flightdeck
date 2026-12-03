@@ -310,30 +310,27 @@ func (b *mcpBackend) Note(ctx context.Context, in service.NoteInput) (service.No
 	return r, nil
 }
 
-func (b *mcpBackend) AddItem(ctx context.Context, in service.AddItemInput) (model.Item, error) {
+func (b *mcpBackend) AddItem(ctx context.Context, in service.AddItemInput) (service.AddItemResult, error) {
+	if in.Parent != nil {
+		if err := b.app.requireItemParent(ctx); err != nil {
+			return service.AddItemResult{}, &service.RefusedError{What: "add", Reason: err.Error()}
+		}
+	}
 	// ★ 공유 상태를 갈아 쓴다 — 이 파일 머리의 "순차 전제" 절을 보라.
 	b.app.cli.Session = in.SessionID
 	raw, err := b.write(ctx, "add", "/api/v1/items", addReq{
 		Project: in.Project, SessionID: in.SessionID, ID: in.ID,
 		Title: in.Title, Body: in.Body, Paths: in.Paths, Labels: in.Labels,
-		After: toAfterWire(in.After),
+		After: toAfterWire(in.After), Parent: toParentWire(in.Parent),
 	})
 	if err != nil {
-		return model.Item{}, err
+		return service.AddItemResult{}, err
 	}
-	// 응답은 항목을 `{"item": …}` 로 감싼다(internal/api). 감싸지 않은 것으로 읽으면
-	// 필드가 전부 0값이 되고 **등록은 됐는데 화면이 빈 줄을 내는** 모양이 된다.
-	var wrap struct {
-		Item model.Item `json:"item"`
+	r, err := decodeAddResponse(raw)
+	if err != nil {
+		return r, errors.New(undecodedAddLine(err, in.Parent, in.ID))
 	}
-	if uerr := json.Unmarshal(raw, &wrap); uerr != nil {
-		return model.Item{}, fmt.Errorf("항목 응답 해석 실패: %w", uerr)
-	}
-	if strings.TrimSpace(wrap.Item.ID) == "" {
-		return model.Item{}, fmt.Errorf("등록은 됐으나 응답에서 항목을 못 찾았다 — 응답 형식이 바뀌었다: %s",
-			clip(string(raw), 300))
-	}
-	return wrap.Item, nil
+	return r, nil
 }
 
 func (b *mcpBackend) Finish(ctx context.Context, in service.FinishInput) (service.FinishResult, error) {

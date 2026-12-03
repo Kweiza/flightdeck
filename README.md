@@ -145,7 +145,7 @@ There are four to remember: claim (`pick`) · record (`note`) · close (`finish`
 | `board` | Who holds what right now |
 | `pick` | No arguments: recommend only. `item_id`: claim. `leave`: release |
 | `note` | Record a judgment — `decision` `handoff` `blocked` `ask` `rejected` `not-done` `verified` `draft` |
-| `add` | Create a queue item. The id becomes the branch name |
+| `add` | Create a queue item. The id becomes the branch name. `parent` creates it under a parent card |
 | `finish` | Judgment + followups + close + release, in one transaction |
 | `land` | Queue for the landing lane (or a named resource) / report and release |
 | `alloc` | Atomic counter — for logical sequence numbers such as revision counts |
@@ -163,6 +163,21 @@ fd finish <item-id> --outcome done --body "why · rejected · not done · verifi
 fd land && git merge --ff-only "$BRANCH"
 fd doctor                         # actually measure this machine and the server
 ```
+
+### Parent cards (subtasks)
+
+Cards nest one level deep. Give the parent when you create the card:
+
+```bash
+fd add --id ui-login --title "Login screen" --body "…" --parent ui           # under card ui in the same project
+fd add --id api-login --title "…" --body "…" --parent ui --parent-project web  # another project in the same workspace
+```
+
+Over MCP it is `add(parent: {item: "ui", project?: "web"})`. The parent must be a card that **exists** in the ledger and lives in the
+same workspace. If you pick a child as the parent, the card goes under that child's parent (the reply says it was flattened). A card
+that has children cannot become a child, and a child cannot list its own parent in `after`. A refused add creates nothing — create the
+parent card and run the same command again. If the server is an older build that does not know parents, fd stops before sending
+(`/healthz` has no `item_parent` — upgrade the server).
 
 ### 4 skills
 
