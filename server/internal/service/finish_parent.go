@@ -1,0 +1,150 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// finish 가 후속에 거는 부모다(서브태스크). 파라미터는 없다: 후속의 부모는 늘 마무리하는 항목이고, 그 항목이 자식이면 판정
+// (judge.PlanParent)이 그 뿌리로 편다 - 「자식의 followups 는 원래 부모의 자식」이 따로 코드 없이 나온다.
+//
+//   - 새로 만든 후속(via followup): 후속 저장점 안에서 INSERT **전에** Tx.PlanNewChildParent 로 판정하고, 받으면 INSERT 뒤
+//     Tx.SetParent 로 쓴다(add 와 같은 두 걸음 - 판정의 정본은 SetParent 하나다).
+//   - 이은 후속(via followup_link): 지금 부모가 없을 때만 붙인다(KeepParent - 같은 트랜잭션에서 읽은 값). 이미 부모가 있으면 덮지 않고
+//     그대로 둔다 - 그대로 둔 것은 붙인 것으로 세지 않는다.
+//
+// ★ 건너뛰는 것은 부모 관계 판정의 업무 거절(*judge.ParentRefusal)뿐이다 - 그 후속의 부모만 빼고 후속 · 판단 · 종료는 그대로 간다(부수
+//   쓰기의 거절이 본체를 되감지 않는다). 그중 child_after_parent 는 after_is_parent 다: 후속이 명시한 선행(after)이 부모가 될 카드를
+//   가리키면 **명시한 선행이 이기고** 기본 부모를 건너뛴다. 주체 철회(auth.ErrActorGone) · 세션 관문 · DB 오류는 삼키지 않고 묶음
+//   전체를 올린다 - 쓰는 쪽이 틀렸다는 뜻이라 후속 하나의 사정이 아니다.
+
+// FollowupParentAfterIsParent 는 후속의 명시 선행이 기본 부모(마무리 항목, 또는 그 뿌리)를 가리켜 부모를 건너뛴 사유 코드다.
+const FollowupParentAfterIsParent = "after_is_parent"
+
+// eventFollowupParentSkipped 는 후속의 부모를 건너뛴 기록이다(item · project · code · why). 후속 자체는 만들었다 · 이었다.
+const eventFollowupParentSkipped = "item.followup_parent_skipped"
+
+// FollowupParents 는 이 마무리가 후속에 건 부모의 결과다. 만든 후속도 이은 후속도 없으면 FinishResult 에 칸이 없다(nil).
+type FollowupParents struct {
+	// Parent 는 실제로 붙인 최종 부모다 - 마무리 항목, 그 항목이 자식이면 그 뿌리(펴짐). 하나도 안 붙였으면 nil.
+	Parent *model.ItemRef `json:"parent,omitempty"`
+	// FlattenedFrom 은 펴졌으면 마무리 항목이다(고른 부모와 다른 카드에 붙었다는 것을 응답이 말한다).
+	FlattenedFrom *model.ItemRef `json:"flattened_from,omitempty"`
+	// Changed 는 이번에 부모 칸을 실제로 바꾼 후속 수다(= len(Attached)). 그대로 둔 것 · 건너뛴 것은 안 센다.
+	Changed  int             `json:"changed"`
+	Attached []model.ItemRef `json:"attached,omitempty"`
+	// Kept 는 이은 후속 가운데 이미 부모가 있어 그대로 둔 것이다(그 부모와 함께 - 붙인 것과 갈라 말한다).
+	Kept []FollowupParentKept `json:"kept,omitempty"`
+	// Skipped 는 부모 판정이 거절해 부모 없이 둔 후속이다(코드 · 사유).
+	Skipped []FollowupParentSkip `json:"skipped,omitempty"`
+}
+
+// FollowupParentKept 는 이미 부모가 있어 그대로 둔 이은 후속이다.
+type FollowupParentKept struct {
+	Item   model.ItemRef `json:"item"`
+	Parent model.ItemRef `json:"parent"`
+}
+
+// FollowupParentSkip 은 부모를 건너뛴 후속이다. Code 는 판정 표의 코드이고, child_after_parent 만 after_is_parent 로 바꿔 싣는다.
+type FollowupParentSkip struct {
+	Item   model.ItemRef `json:"item"`
+	Code   string        `json:"code"`
+	Reason string        `json:"reason"`
+}
+
+// followupParentError 는 후속 저장점 안에서 난 부모 쪽 오류(업무 거절이 아닌 것)다 - 저장점 밖에서 중복 흡수 갈래와 가르려고 감싼다.
+type followupParentError struct{ Err error }
+
+func (e *followupParentError) Error() string { return e.Err.Error() }
+func (e *followupParentError) Unwrap() error { return e.Err }
+
+// parentRefusalOf 는 부모 쓰기의 오류를 업무 거절과 그 밖으로 가른다(거절이면 (거절, nil), 그 밖은 (nil, 오류)).
+func parentRefusalOf(err error) (*judge.ParentRefusal, error) {
+	var r *judge.ParentRefusal
+	if errors.As(err, &r) {
+		return r, nil
+	}
+	return nil, err
+}
+
+// followupParentWrite 는 후속 child 의 기본 부모(마무리 항목) 쓰기 요청이다. 세션은 이 잠금 안에서 다시 잰 쓰는 쪽(requireWriter)의
+// 것이다(원장에 없는 세션이면 비어 세션 관문을 안 탄다 - add 와 같다). at 은 마무리가 이미 읽은 시각이다 - 시계를 새로 읽지 않는다
+// (Finish 가 시계를 읽는 자리는 분류와 트랜잭션 사이 하나이고, 시험이 그 자리를 경합 창으로 쓴다).
+func followupParentWrite(ctx context.Context, in FinishInput, w writer, child model.ItemRef, via string, at time.Time) store.ParentWrite {
+	return store.ParentWrite{Child: child, Parent: &model.ItemRef{Project: in.Project, Item: in.ItemID}, Via: via,
+		Actor: store.Actor{Principal: principalOf(ctx)}, SessionID: w.session, SessionPermit: sessionPermit("finish"), At: at,
+		KeepParent: via == viaFollowupLink}
+}
+
+const (
+	viaFollowup     = "followup"
+	viaFollowupLink = "followup_link"
+)
+
+// addFollowupWithParent 는 저장점 sp 안에서 후속 하나를 만들고 기본 부모를 건다. 부모 판정은 INSERT 전에 한다(쓰는 쪽 관문 거절이
+// 후속을 반쯤 남기지 않게). 업무 거절이면 부모 없이 만들고 그 거절을 낸다. 부모 쪽 그 밖의 오류는 followupParentError 로 감싼다.
+func addFollowupWithParent(sp *store.Tx, it model.Item, pw store.ParentWrite) (*store.ParentResult, *judge.ParentRefusal, error) {
+	_, err := sp.PlanNewChildParent(pw, it.After)
+	refusal, err := parentRefusalOf(err)
+	if err != nil {
+		return nil, nil, &followupParentError{Err: err}
+	}
+	if err := sp.AddItem(it); err != nil {
+		return nil, nil, err
+	}
+	if refusal != nil {
+		return nil, refusal, nil
+	}
+	res, err := sp.SetParent(pw)
+	if refusal, err = parentRefusalOf(err); err != nil {
+		return nil, nil, &followupParentError{Err: err}
+	}
+	if refusal != nil {
+		return nil, refusal, nil
+	}
+	return &res, nil, nil
+}
+
+// followupParentTally 는 한 마무리의 후속 부모 결과를 모은다.
+type followupParentTally struct {
+	out     FollowupParents
+	touched bool // 만든 후속이나 이은 후속이 하나라도 있었다
+}
+
+// record 는 후속 child 하나의 결과를 싣는다(res 와 refusal 중 하나). 건너뛰면 원장에 사유를 남긴다.
+func (p *followupParentTally) record(t *store.Tx, sessionID string, child model.ItemRef, res *store.ParentResult, refusal *judge.ParentRefusal) {
+	p.touched = true
+	switch {
+	case refusal != nil:
+		code := refusal.Code
+		if code == judge.CodeChildAfterParent {
+			code = FollowupParentAfterIsParent
+		}
+		p.out.Skipped = append(p.out.Skipped, FollowupParentSkip{Item: child, Code: code, Reason: refusal.Reason})
+		t.LogEvent(eventFollowupParentSkipped, child.Project, sessionID, map[string]any{
+			"item": child.Item, "code": code,
+			"why": clip(refusal.Reason, 300) + " — 후속은 그대로 두고 부모만 건너뛴다",
+		})
+	case res == nil:
+	case res.Unchanged && res.Before != nil:
+		p.out.Kept = append(p.out.Kept, FollowupParentKept{Item: child, Parent: *res.Before})
+	case !res.Unchanged && res.After != nil:
+		p.out.Attached = append(p.out.Attached, child)
+		p.out.Changed = len(p.out.Attached)
+		p.out.Parent, p.out.FlattenedFrom = res.After, res.FlattenedFrom
+	}
+}
+
+// result 는 응답 칸이다 - 후속이 하나도 없던 마무리면 nil.
+func (p *followupParentTally) result() *FollowupParents {
+	if !p.touched {
+		return nil
+	}
+	out := p.out
+	return &out
+}

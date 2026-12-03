@@ -10,6 +10,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -88,6 +89,10 @@ type FinishResult struct {
 	//   ② 화면: 세션은 "만들었다"와 "이었다"를 구분해서 봐야 한다. 같은 칸에 담으면
 	//     응답이 "후속 2건 등록"이라고 말하는데 큐에는 1건만 는다.
 	LinkedFollowups []string `json:"linked_followups,omitempty"`
+
+	// FollowupParents 는 이 마무리가 후속(만든 것 · 이은 것)에 건 기본 부모의 결과다 - 실제로 바꾼 수 · 최종 부모(펴진 뿌리) · 그대로
+	// 둔 것 · 건너뛴 것(finish_parent.go). 후속이 하나도 없으면 칸이 없다(옛 서버도 칸이 없다 - 화면은 아무 줄도 안 낸다).
+	FollowupParents *FollowupParents `json:"followup_parents,omitempty"`
 
 	// StillHeld 는 이 finish 뒤에도 **이 세션이 여전히 쥐고 있는** 항목 id 다
 	// (방금 닫은 항목은 뺀다).
@@ -461,8 +466,10 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		//   굳히고 커밋한다. 다른 표의 중복은 이 후속을 만들다 서버가 불변식을 깬 것이라 올린다.
 		// ★ 후속의 꼬리표 · 담당자 · 띄운 세션은 add · label 과 같은 길이다(labelwrite.go) - 후속에 옛 이름 status:owner 가 오면 새
 		//   이름으로, 사람 차례면 담당자를 채운다. 주체 · 세션도 그 길처럼 이 잠금 안에서 다시 잰다(후속을 만들 때만).
+		//   이은 후속도 같다(생성 후속이 0 이어도) - 이은 후속에 기본 부모를 쓸 수 있어서다(finish_parent.go). 잠금 밖 관문 뒤에 주체가
+		//   철회됐으면 여기서 묶음 전체가 선다.
 		var fw writer
-		if len(creates) > 0 {
+		if len(creates) > 0 || len(linked) > 0 {
 			var werr error
 			if fw, werr = s.requireWriter(ctx, t, pr); werr != nil {
 				return werr
@@ -500,8 +507,23 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 			})
 		}
 		creates = kept
+		var parents followupParentTally
 		for _, it := range creates {
-			if err := t.Savepoint(func(sp *store.Tx) error { return sp.AddItem(it) }); err != nil {
+			// ★ 기본 부모(마무리 항목)는 같은 저장점 안에서 판정 → INSERT → 쓰기다(finish_parent.go). 부모의 업무 거절은 부모만 빼고,
+			//   그 밖의 부모 쪽 오류는 중복 흡수로 접지 않고 묶음 전체를 올린다.
+			child := model.ItemRef{Project: it.Project, Item: it.ID}
+			pw := followupParentWrite(ctx, in, fw, child, viaFollowup, now)
+			var pres *store.ParentResult
+			var prefused *judge.ParentRefusal
+			if err := t.Savepoint(func(sp *store.Tx) error {
+				var err error
+				pres, prefused, err = addFollowupWithParent(sp, it, pw)
+				return err
+			}); err != nil {
+				var perr *followupParentError
+				if errors.As(err, &perr) {
+					return perr.Err
+				}
 				var conflict *store.ConflictError
 				if errors.As(err, &conflict) && conflict.Kind == store.ConflictDuplicate && conflict.Target == store.TargetItem {
 					out.SkippedFollowups = append(out.SkippedFollowups, it.ID)
@@ -536,8 +558,28 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 				"item": it.ID,
 				"why":  "이 마무리의 followups 로 만들었다 — 다음 마무리에서 이을 수 있다",
 			})
+			parents.record(t, in.SessionID, child, pres, prefused)
+			if pres != nil {
+				it.Parent = pres.After // 응답 항목의 부모는 같은 Tx 에서 다시 읽은 행의 것이다
+			}
 			out.Followups = append(out.Followups, it)
 		}
+		// ★ 이은 후속은 지금 부모가 없을 때만 붙인다(KeepParent - 이미 있는 부모를 덮지 않는다). 쓰는 쪽 관문은 붙이든 그대로 두든
+		//   SetParent 가 먼저 다시 잰다.
+		for _, id := range linked {
+			child := model.ItemRef{Project: in.Project, Item: id}
+			res, err := t.SetParent(followupParentWrite(ctx, in, fw, child, viaFollowupLink, now))
+			refusal, err := parentRefusalOf(err)
+			if err != nil {
+				return err
+			}
+			if refusal != nil {
+				parents.record(t, in.SessionID, child, nil, refusal)
+				continue
+			}
+			parents.record(t, in.SessionID, child, &res, nil)
+		}
+		out.FollowupParents = parents.result()
 		finishEv["count"] = len(out.Followups) // 실제로 만든 수(위 finishEv 의 ★)
 
 		// ① 판단 — 이것이 원리적으로 파생 불가한 유일한 자산이다. 실행은 ② 뒤다(② 머리의 ★).

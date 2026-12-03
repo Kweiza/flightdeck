@@ -179,6 +179,12 @@ that has children cannot become a child, and a child cannot list its own parent 
 parent card and run the same command again. If the server is an older build that does not know parents, fd stops before sending
 (`/healthz` has no `item_parent` — upgrade the server).
 
+`finish` followups become children of the card being finished without any extra argument. If that card is itself a child, they go
+under its parent (as siblings). Existing cards linked by id get the parent only when they have none; a card that already has a parent
+is left alone. If a followup names the card it would be parented to (after flattening) in `after`, the explicit `after` wins and the
+followup is created without a parent (`after_is_parent`). The response separates how many were attached, the parent, the ones left
+alone, and the ones skipped.
+
 ### 4 skills
 
 | Skill | When |

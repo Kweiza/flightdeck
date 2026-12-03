@@ -165,6 +165,10 @@ type ParentWrite struct {
 	// SessionPermit 은 세션 몫 인가다(service 는 CanActOnSession 을 꽂는다). SessionID 가 있는데 nil 이면 거절한다(닫힌 쪽).
 	SessionPermit func(now auth.Principal, sess model.Session) error
 	At            time.Time // 주체 판정 시각(비면 지금)
+	// KeepParent 면 자식에게 이미 부모(부모 id)가 있을 때 쓰지 않고 그대로 둔다 - 판정도 하지 않는다(Unchanged, Before = After = 지금
+	// 부모). 기존 부모를 덮지 않는 입구(finish 가 이은 후속, via followup_link)가 쓴다. 「지금 부모가 없음」은 쓰기와 같은 트랜잭션에서
+	// 읽은 값이다 - 잠금 밖에서 본 값으로 고르면 그사이 남이 붙인 부모를 덮는다. 쓰는 쪽 관문(주체 · 세션)은 그대로 먼저 지난다.
+	KeepParent bool
 }
 
 // ParentResult 는 부모 쓰기의 결과다. After 는 쓴 뒤 같은 트랜잭션에서 다시 읽은 행의 부모다(unchanged 면 지금 부모).
@@ -219,7 +223,7 @@ func badParentRef(what string, r *model.ItemRef) error {
 //  1. 쓰는 쪽 관문(parentWriteGate - 이동과 같은 함수): 주체를 다시 잰다(RequireActor - 철회 · 꺼짐 · DB 오류는 그대로 올린다, 업무
 //     거절로 바꾸지 않는다). 세션이 있으면 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(SessionPermit) · 자식 프로젝트가 그 세션
 //     쪽 워크스페이스 안인가(ParentGateError). 「자식과 부모가 같은 명부」(판정 3 · 5)와 「이 세션이 그 자식에 쓸 수 있음」은 다른 판정이다.
-//  2. 판정 재료를 다시 읽고 judge.PlanParent - 거절이면 *judge.ParentRefusal(원장 변화 0).
+//  2. 판정 재료를 다시 읽고(KeepParent 인데 지금 부모가 있으면 여기서 그대로 둔다) judge.PlanParent - 거절이면 *judge.ParentRefusal(원장 변화 0).
 //  3. unchanged 면 쓰지 않는다(이벤트 0). 아니면 칸 쓰기 + item.parent 이벤트(같은 Tx) 뒤 행을 다시 읽어 낸다.
 func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	now, err := t.parentWriter(w)
@@ -229,6 +233,9 @@ func (t *Tx) SetParent(w ParentWrite) (ParentResult, error) {
 	f, err := t.parentFacts(w.Child, w.Parent)
 	if err != nil {
 		return ParentResult{}, err
+	}
+	if w.KeepParent && f.Current != nil {
+		return ParentResult{Child: w.Child, Before: f.Current, After: f.Current, Unchanged: true, Via: w.Via}, nil
 	}
 	plan, refusal := judge.PlanParent(f)
 	if refusal != nil {

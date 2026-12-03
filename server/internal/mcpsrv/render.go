@@ -2097,6 +2097,48 @@ func ParentUnconfirmedLine(requested *model.ItemRef, it model.Item) string {
 		"`fd show %s` 로 다시 읽어 부모를 확인해라\n", it.ID, requested.Item, it.ID)
 }
 
+// followupParentLines 는 마무리가 후속에 건 기본 부모의 줄이다. 순수 함수다. 칸이 없으면(후속 0 · 부모를 모르는 옛 서버) 아무 줄도 안
+// 낸다. 붙인 것 · 그대로 둔 것 · 건너뛴 것을 갈라 말한다 - 그대로 둔 것을 붙인 것으로 세면 세션이 카드 구조를 틀리게 안다.
+func followupParentLines(home string, p *service.FollowupParents) string {
+	if p == nil {
+		return ""
+	}
+	label := func(r model.ItemRef) string {
+		if r.Project == home {
+			return r.Item
+		}
+		return r.Project + "/" + r.Item
+	}
+	var b strings.Builder
+	if p.Changed > 0 && p.Parent != nil {
+		ids := make([]string, 0, len(p.Attached))
+		for _, a := range p.Attached {
+			ids = append(ids, label(a))
+		}
+		fmt.Fprintf(&b, "후속 %d건을 %s (프로젝트 %s) 의 자식으로 붙였다: %s\n", p.Changed, p.Parent.Item, p.Parent.Project,
+			strings.Join(ids, ", "))
+		if f := p.FlattenedFrom; f != nil {
+			fmt.Fprintf(&b, "  마무리한 %s 는 %s 의 자식이라 후속을 그 부모 밑으로 폈다 - 카드는 한 단계만 쓴다\n", label(*f), p.Parent.Item)
+		}
+	}
+	if len(p.Kept) > 0 {
+		ks := make([]string, 0, len(p.Kept))
+		for _, k := range p.Kept {
+			ks = append(ks, fmt.Sprintf("%s(부모 %s)", label(k.Item), label(k.Parent)))
+		}
+		fmt.Fprintf(&b, "이은 후속 %d건은 이미 부모가 있어 그대로 뒀다: %s\n", len(ks), strings.Join(ks, ", "))
+	}
+	for _, sk := range p.Skipped {
+		if sk.Code == service.FollowupParentAfterIsParent {
+			fmt.Fprintf(&b, "후속 %s 는 부모 없이 뒀다(%s) - 그 후속이 부모가 될 카드를 선행(after)으로 걸어 명시한 선행이 이겼다\n",
+				label(sk.Item), sk.Code)
+			continue
+		}
+		fmt.Fprintf(&b, "후속 %s 는 부모 없이 뒀다(%s): %s\n", label(sk.Item), sk.Code, clip(sk.Reason, 300))
+	}
+	return b.String()
+}
+
 // RenderFinish 는 마무리 결과다. 순수 함수다.
 func RenderFinish(r service.FinishResult) string {
 	var b strings.Builder
@@ -2194,6 +2236,7 @@ func RenderFinish(r service.FinishResult) string {
 		b.WriteString("  함께 실어 보낸 제목·본문은 **안 썼다** — 그 항목의 것을 안 덮는다" +
 			"(다른 세션이 그 본문을 근거로 계획을 세운다). 내용이 다르면 다른 id 로 add 해라.\n")
 	}
+	b.WriteString(followupParentLines(r.Item.Project, r.FollowupParents))
 	// ★ 0건 문구는 **등록과 잇기가 둘 다 0**일 때만 뜬다. 등록만 보면 잇기만 한 마무리에서
 	// "지금 add 로 넣어라"가 떠서 방금 이은 것을 부정한다.
 	// ★ "있다면 지금 add 로 넣어라"를 지웠다 — 규율 전체에 항목화를 미는 문장만 10곳이고
