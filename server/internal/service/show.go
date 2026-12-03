@@ -73,7 +73,8 @@ type ShowResult struct {
 	// 아니다(몫은 branch 칸이 없는 값이다).
 	Subproject *judge.SubprojectAttach `json:"subproject,omitempty"`
 
-	// Family 는 이 카드의 가족이다(부모 요약 · 자식 n/m · 자식 목록 앞 model.FamilyChildLimit 개). 항목과 **한 스냅숏**으로 읽었을 때만
+	// Family 는 이 카드의 가족이다(부모 요약 · 자식 n/m · 자식 목록 앞 model.FamilyChildLimit 개). 부모 · 자식 좌표에도 요청 카드와 같은
+	// 워크스페이스 관문을 같은 스냅숏에서 걸어 범위 밖은 수로만 낸다(showFamilyScope). 항목과 **한 스냅숏**으로 읽었을 때만
 	// 싣는다 - 못 읽었으면(그 축의 질의 실패 · 스냅숏 전체 실패로 물러난 길) 없고(nil) 그 까닭은 family 축의 파생 실패로 남는다. 없는
 	// 것은 「부모 · 자식이 없다」가 아니다(그것은 빈 값이다). 옛 서버 응답에도 이 칸이 없다.
 	Family *model.ItemFamily `json:"family,omitempty"`
@@ -132,7 +133,7 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	d := &derive{}
 
 	// ★ 한 스냅숏으로 먼저 읽는다(View 머리말). 없는 항목은 store.ErrNotFound 를 단 채로 그대로 올라가 표준 not-found 가 된다.
-	snap, serr := s.st.ItemSnapshot(ctx, in.Project, in.ItemID)
+	snap, serr := s.st.ItemSnapshot(ctx, in.Project, in.ItemID, showFamilyScope(in.SessionID))
 	switch {
 	case serr == nil:
 		store.MarkItemRevisionChanges(snap.Revisions, snap.Item)
@@ -187,6 +188,21 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 
 	res.Derived = d.result(now)
 	return res, nil
+}
+
+// showFamilyScope 는 show 의 가족 좌표(부모 · 자식의 프로젝트)에 거는 읽기 범위다: 요청 카드에 건 워크스페이스 관문(gateTarget - 같은
+// 함수)을 그 좌표의 프로젝트에 스냅숏 안에서 다시 건다. 관문이 거절(RefusedError)하면 범위 밖이고(좌표 · 제목 · 상태를 안 싣는다), 그 밖의
+// 오류는 판정을 못 한 것이라 가족 축의 실패가 된다. 관문을 돌아가는 길이 되지 않게 한다 - 명부에서 빠진 프로젝트의 카드는 직접 show
+// 로 못 읽는데, 그 카드가 이 카드의 부모 · 자식이면 가족 줄로 읽힌다.
+func showFamilyScope(sessionID string) store.FamilyScope {
+	return func(ctx context.Context, r store.ScopeReader, project string) (bool, error) {
+		err := gateTarget(ctx, r, sessionID, project)
+		var refused *RefusedError
+		if errors.As(err, &refused) {
+			return false, nil
+		}
+		return err == nil, err
+	}
 }
 
 // familyOf 는 스냅숏의 가족 축을 show 의 칸으로 옮긴다: 읽었으면 그 값, 못 읽었으면 nil 과 family 축의 파생 실패.

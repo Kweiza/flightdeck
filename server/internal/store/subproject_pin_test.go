@@ -630,7 +630,7 @@ func TestItemSnapshotBranchIsTheSameMoment(t *testing.T) {
 				reviseSubproject(t, s, "p", setRevision("board"), []string{"board"})
 			}
 		}
-		snap, err := s.ItemSnapshot(ctx, "p", "it")
+		snap, err := s.ItemSnapshot(ctx, "p", "it", nil)
 		s.snapshotGap = nil
 		if err != nil || !fired || snap.Branch.Err != nil {
 			t.Fatalf("스냅숏 = %v (끼움 %v, 갈래 %v)", err, fired, snap.Branch.Err)
@@ -638,7 +638,7 @@ func TestItemSnapshotBranchIsTheSameMoment(t *testing.T) {
 		if len(snap.Branch.Source.Defs) != 0 || snap.Branch.Cards != nil {
 			t.Fatalf("끼움 뒤 정의가 스냅숏에 섞였다(또는 상세가 집계 카드를 읽었다): %+v", snap.Branch)
 		}
-		next, err := s.ItemSnapshot(ctx, "p", "it")
+		next, err := s.ItemSnapshot(ctx, "p", "it", nil)
 		if err != nil || len(next.Branch.Source.Defs) != 1 {
 			t.Fatalf("다음 읽기가 정의를 못 봤다: %+v, %v", next.Branch, err)
 		}
@@ -674,7 +674,7 @@ func TestOpenSnapshotBranchCardsAndAxisFailure(t *testing.T) {
 		if err != nil || broken.Branch.Err == nil || len(broken.Items) != 1 {
 			t.Fatalf("정의를 못 읽는 보드 = %v, 갈래 %v, 큐 %d - 그 축만 실패여야 한다", err, broken.Branch.Err, len(broken.Items))
 		}
-		item, err := s.ItemSnapshot(ctx, "p", "o")
+		item, err := s.ItemSnapshot(ctx, "p", "o", nil)
 		if err != nil || item.Branch.Err == nil || item.Item.ID != "o" {
 			t.Fatalf("정의를 못 읽는 상세 = %v, 갈래 %v", err, item.Branch.Err)
 		}

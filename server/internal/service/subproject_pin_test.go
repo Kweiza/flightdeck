@@ -407,14 +407,14 @@ func TestPinConcurrentWritesOneWins(t *testing.T) {
 func TestPinDoesNotMoveTheItemMark(t *testing.T) {
 	f := newPinFixture(t)
 	c := context.Background()
-	before, err := f.st.ItemSnapshot(c, "p", "b1")
+	before, err := f.st.ItemSnapshot(c, "p", "b1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.PinSubproject(aliceDevice(), pinTo("b1", "board")); err != nil {
 		t.Fatal(err)
 	}
-	after, err := f.st.ItemSnapshot(c, "p", "b1")
+	after, err := f.st.ItemSnapshot(c, "p", "b1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

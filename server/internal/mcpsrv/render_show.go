@@ -110,7 +110,8 @@ func RenderShow(res service.ShowResult, opt ShowRenderOptions) string {
 	rest := ShowRESTPath(it.Project, it.ID)
 
 	// ── ① 지금 본문 ──────────────────────────────────────────────────────────
-	var head strings.Builder
+	// 머리는 둘로 짓는다: 가족의 자식 줄은 그 사이에 들어가는데, 고정분이 아니라 판단 절 다음 차례로 남은 예산만큼만 싣는다(아래 ③).
+	var head, tail strings.Builder
 	fmt.Fprintf(&head, "show · %s — %s\n", it.ID, showStateLine(it, now))
 	if strings.TrimSpace(it.Title) != "" {
 		fmt.Fprintf(&head, "제목: %s\n", it.Title)
@@ -125,60 +126,103 @@ func RenderShow(res service.ShowResult, opt ShowRenderOptions) string {
 		fmt.Fprintf(&head, "꼬리표: %s\n", strings.Join(it.Labels, ", "))
 	}
 	head.WriteString(showBranchLines(res.Subproject, res.Derived))
-	head.WriteString(showFamilyLines(it, res.Family, res.Derived))
-	head.WriteString(showPeopleLines(it))
+	fam := showFamilyOf(it, res.Family, res.Derived)
+	head.WriteString(fam.head)
+	tail.WriteString(showPeopleLines(it))
 	if strings.TrimSpace(it.Body) != "" {
-		head.WriteString("본문:\n" + indent(clipBody(it.Body), "  ") + "\n")
+		tail.WriteString("본문:\n" + indent(clipBody(it.Body), "  ") + "\n")
 	} else {
-		head.WriteString("본문: 비었다.\n")
+		tail.WriteString("본문: 비었다.\n")
 	}
 
 	// ── ② 개정 이력 ─────────────────────────────────────────────────────────
-	head.WriteString("\n" + renderRevisions(res, now, rest))
+	tail.WriteString("\n" + renderRevisions(res, now, rest))
+	tail.WriteString("\n")
 
-	// ── ③ 걸린 판단 ─────────────────────────────────────────────────────────
-	fixed := head.String() + "\n"
-	section, tally := renderShowJudgments(res, now, EstimateTokens(fixed), budget)
-	return fixed + section + renderShowBudgetNotes(tally, budget, rest)
+	// ── ③ 걸린 판단 · 자식 줄 ───────────────────────────────────────────────
+	// 판단 절이 먼저 예산을 쓰고(가족 때문에 판단이 접히지 않게) 자식 줄은 남은 몫만큼이다. 「외 N」 줄의 몫은 미리 뗀다.
+	reserve := EstimateTokens(fam.moreLine(len(fam.children), rest))
+	section, tally := renderShowJudgments(res, now, EstimateTokens(head.String()+tail.String())+reserve, budget)
+	shown := 0
+	for _, line := range fam.children {
+		cost := EstimateTokens(line)
+		if tally.spent+cost > budget {
+			break
+		}
+		tally.spent += cost
+		shown++
+	}
+	more := fam.moreLine(len(fam.children)-shown, rest)
+	tally.spent += EstimateTokens(more) - reserve
+	tally.fixed -= reserve
+	return head.String() + strings.Join(fam.children[:shown], "") + more + tail.String() + section +
+		renderShowBudgetNotes(tally, budget, rest)
 }
 
-// showFamilyLines 는 show 머리의 가족 줄이다: 부모 한 줄 · 자식 n/m 한 줄 · 자식 목록(서버가 보낸 앞 model.FamilyChildLimit 개와 「외 N」).
+// showFamily 는 show 머리의 가족 줄이다. head 는 늘 찍히는 부모 줄 · 셈 줄이고, children 은 자식 줄(서버가 보낸 목록)이라 예산이 모자라면
+// 뒤에서부터 접는다 - 접힌 줄 수는 서버가 목록에 안 실은 수(unlisted)와 함께 「외 N」 줄에 든다.
+type showFamily struct {
+	head     string
+	children []string
+	unlisted int
+	listed   bool // 셈 줄이 있다(자식이 하나라도 있다) - 「외 N」 줄은 그때만 난다
+}
+
+// moreLine 은 「외 N」 줄이다: 서버가 안 실은 수와 예산으로 접은 수(folded)를 더한다. 둘 다 0 이면 빈 문자열이다.
+func (f showFamily) moreLine(folded int, rest string) string {
+	if !f.listed || f.unlisted+folded == 0 {
+		return ""
+	}
+	if folded == 0 {
+		return fmt.Sprintf("  … 외 %d(목록은 앞 %d개 - 셈은 전부다)\n", f.unlisted, len(f.children))
+	}
+	return fmt.Sprintf("  … 외 %d(줄은 앞 %d개 - 출력 예산 때문에 %d줄을 접었다, 셈은 전부다. 목록은 `GET %s` 의 family 가 낸다)\n",
+		f.unlisted+folded, len(f.children)-folded, folded, rest)
+}
+
+// showFamilyOf 는 가족 칸을 줄로 짓는다: 부모 한 줄 · 자식 n/m 한 줄 · 자식 목록(서버가 보낸 앞 model.FamilyChildLimit 개)과 「외 N」.
 // 가족 축을 못 읽었으면(family 축의 파생 실패) 「미확인」과 원인이다 - 빈 줄로 접으면 부모 · 자식 없는 카드와 갈리지 않는다(항목 행에
 // 부모 좌표가 있으면 그 좌표는 낸다 - 항목 행은 읽었다). 응답에 가족 칸도 실패도 없으면(옛 서버) 줄이 없다. 부모도 자식도 없는 카드도
 // 줄이 없다(이 칸이 생기기 전과 바이트가 같다).
 //
 // ★ n/m 의 n 은 열린 자식(open · claimed), m 은 전체(상태 무관)이고 닫힘은 m-n 이다 - 셈은 서버가 같은 스냅숏에서 상한 없이 센 값이라
-// 목록 줄 수와 다를 수 있다(목록만 자른다).
-func showFamilyLines(it model.Item, f *model.ItemFamily, d service.Derived) string {
+// 목록 줄 수와 다를 수 있다(목록만 자른다). 읽기 범위 밖(이 세션의 워크스페이스 밖) 자식 · 부모는 서버가 좌표 · 제목을 안 싣고 수 ·
+// 표지로만 보낸다 - 그 수는 셈 줄 옆에 따로 말한다.
+func showFamilyOf(it model.Item, f *model.ItemFamily, d service.Derived) showFamily {
 	if f == nil {
 		if !hasFailureAxis(d, store.AxisFamily) {
-			return ""
+			return showFamily{}
 		}
 		var b strings.Builder
 		if it.Parent != nil {
 			fmt.Fprintf(&b, "부모: %s — 제목 · 상태 미확인\n", showRefText(*it.Parent))
 		}
 		b.WriteString("가족: **미확인** — 부모 · 자식이 없다는 뜻이 아니다. " + failureDetail(d, store.AxisFamily) + "\n")
-		return b.String()
+		return showFamily{head: b.String()}
 	}
 	var b strings.Builder
-	if p := f.Parent; p != nil {
-		if f.ParentMissing {
-			fmt.Fprintf(&b, "부모: %s — 원장에 없다(지워졌거나 옮겨졌다)\n", showRefText(p.ItemRef))
-		} else {
-			fmt.Fprintf(&b, "부모: %s — %s\n", showRefText(p.ItemRef), showBriefText(*p))
-		}
+	switch p := f.Parent; {
+	case f.ParentOutOfScope:
+		b.WriteString("부모: 범위 밖 — 이 세션의 워크스페이스 밖 프로젝트라 좌표 · 제목 · 상태를 내지 않는다\n")
+	case p == nil:
+	case f.ParentMissing:
+		fmt.Fprintf(&b, "부모: %s — 원장에 없다(지워졌거나 옮겨졌다)\n", showRefText(p.ItemRef))
+	default:
+		fmt.Fprintf(&b, "부모: %s — %s\n", showRefText(p.ItemRef), showBriefText(*p))
 	}
+	out := showFamily{unlisted: f.Unlisted(), listed: f.Total > 0}
 	if f.Total > 0 {
-		fmt.Fprintf(&b, "자식 %d/%d 열림 · 닫힘 %d\n", f.Open, f.Total, f.Closed())
-		for _, c := range f.Children {
-			fmt.Fprintf(&b, "  - %s — %s\n", showRefText(c.ItemRef), showBriefText(c))
+		fmt.Fprintf(&b, "자식 %d/%d 열림 · 닫힘 %d", f.Open, f.Total, f.Closed())
+		if f.OutOfScope > 0 {
+			fmt.Fprintf(&b, " · 범위 밖 %d(이 세션의 워크스페이스 밖 - 좌표 · 제목을 내지 않는다)", f.OutOfScope)
 		}
-		if n := f.Unlisted(); n > 0 {
-			fmt.Fprintf(&b, "  … 외 %d(목록은 앞 %d개 - 셈은 전부다)\n", n, len(f.Children))
+		b.WriteString("\n")
+		for _, c := range f.Children {
+			out.children = append(out.children, fmt.Sprintf("  - %s — %s\n", showRefText(c.ItemRef), showBriefText(c)))
 		}
 	}
-	return b.String()
+	out.head = b.String()
+	return out
 }
 
 // showRefText 는 항목 좌표 한 글이다: id 와 프로젝트(id 에 `/` 가 들어갈 수 있어 「프로젝트/id」 한 글로 잇지 않는다).

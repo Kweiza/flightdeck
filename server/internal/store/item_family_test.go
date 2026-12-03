@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/model"
@@ -61,7 +63,7 @@ func TestItemSnapshotFamilyCountsAllListsFifty(t *testing.T) {
 			}
 			want = append(want, "p/"+id+":"+state)
 		}
-		snap, err := s.ItemSnapshot(ctx, "p", "par")
+		snap, err := s.ItemSnapshot(ctx, "p", "par", nil)
 		if err != nil || snap.Family.Err != nil {
 			t.Fatal(err, snap.Family.Err)
 		}
@@ -72,19 +74,22 @@ func TestItemSnapshotFamilyCountsAllListsFifty(t *testing.T) {
 		if got := briefIDs(f.Children); !slices.Equal(got, want[:model.FamilyChildLimit]) || f.Unlisted() != 1 {
 			t.Fatalf("목록(앞 50, created_at 순) = %v (밖 %d)\n원하는 것 %v", got, f.Unlisted(), want[:50])
 		}
+		if !f.Truncated {
+			t.Fatalf("51 자식의 목록(50)에 잘림 표지가 없다: %+v", f)
+		}
 		if f.Children[0].Title != "c50" {
 			t.Fatalf("목록에 제목이 안 실렸다: %+v", f.Children[0])
 		}
 
 		// 자식이 50 이하면 다 싣는다(상한 = 50 - 49 개로 잘리지 않는다).
 		pgExec(t, s, `UPDATE item SET parent_id = NULL WHERE project = 'p' AND id = 'c00'`)
-		snap, err = s.ItemSnapshot(ctx, "p", "par")
-		if err != nil || snap.Family.Family.Total != 50 || len(snap.Family.Family.Children) != 50 || snap.Family.Family.Unlisted() != 0 {
-			t.Fatalf("자식 50 = %v 전체 %d 목록 %d", err, snap.Family.Family.Total, len(snap.Family.Family.Children))
+		snap, err = s.ItemSnapshot(ctx, "p", "par", nil)
+		if err != nil || snap.Family.Family.Total != 50 || len(snap.Family.Family.Children) != 50 || snap.Family.Family.Unlisted() != 0 || snap.Family.Family.Truncated {
+			t.Fatalf("자식 50 = %v 전체 %d 목록 %d 잘림 %v", err, snap.Family.Family.Total, len(snap.Family.Family.Children), snap.Family.Family.Truncated)
 		}
 
 		// 부모도 자식도 없는 카드는 빈 가족이다(못 읽음이 아니다).
-		lone, err := s.ItemSnapshot(ctx, "p", "c00")
+		lone, err := s.ItemSnapshot(ctx, "p", "c00", nil)
 		if err != nil || lone.Family.Err != nil || lone.Family.Family.Total != 0 || lone.Family.Family.Parent != nil ||
 			lone.Family.Family.Children != nil {
 			t.Fatalf("외톨이 카드 = %v %+v", err, lone.Family)
@@ -111,7 +116,7 @@ func TestItemSnapshotFamilyTieOrder(t *testing.T) {
 		mustItem(t, s, "a", "early")
 		childOf(t, s, "a", "early", "p", "par")
 		pgExec(t, s, `UPDATE item SET created_at = '2025-12-31T00:00:00Z' WHERE project = 'a' AND id = 'early'`)
-		snap, err := s.ItemSnapshot(ctx, "p", "par")
+		snap, err := s.ItemSnapshot(ctx, "p", "par", nil)
 		if err != nil || snap.Family.Err != nil {
 			t.Fatal(err, snap.Family.Err)
 		}
@@ -142,7 +147,7 @@ func TestItemSnapshotFamilyIsOneMoment(t *testing.T) {
 			pgExec(t, s, `UPDATE item SET state = 'done', close_reason = '끝' WHERE project = 'p' AND id = 'k1'`)
 			childOf(t, s, "p", "late", "", "par")
 		}
-		snap, err := s.ItemSnapshot(ctx, "p", "par")
+		snap, err := s.ItemSnapshot(ctx, "p", "par", nil)
 		s.snapshotGap = nil
 		if err != nil || !fired || snap.Family.Err != nil {
 			t.Fatalf("스냅숏 = %v (끼움 %v, 가족 %v)", err, fired, snap.Family.Err)
@@ -151,7 +156,7 @@ func TestItemSnapshotFamilyIsOneMoment(t *testing.T) {
 		if f.Total != 2 || f.Open != 2 || !slices.Equal(briefIDs(f.Children), []string{"p/k1:open", "p/k2:open"}) {
 			t.Fatalf("끼움 뒤 커밋이 섞였다: 전체 %d 열림 %d 목록 %v", f.Total, f.Open, briefIDs(f.Children))
 		}
-		next, err := s.ItemSnapshot(ctx, "p", "par")
+		next, err := s.ItemSnapshot(ctx, "p", "par", nil)
 		f = next.Family.Family
 		if err != nil || f.Total != 3 || f.Open != 2 || f.Closed() != 1 || len(f.Children) != 3 {
 			t.Fatalf("다음 읽기가 끼움을 못 봤다: %v 전체 %d 열림 %d 목록 %v", err, f.Total, f.Open, briefIDs(f.Children))
@@ -170,7 +175,7 @@ func TestItemSnapshotAsideAxesFailAlone(t *testing.T) {
 		childOf(t, s, "p", "k", "", "par")
 
 		s.asideFault = func(axis string) bool { return axis == AxisFamily }
-		snap, err := s.ItemSnapshot(ctx, "p", "par")
+		snap, err := s.ItemSnapshot(ctx, "p", "par", nil)
 		s.asideFault = nil
 		if err != nil || snap.Item.ID != "par" {
 			t.Fatalf("가족 실패가 스냅숏을 죽였다: %v", err)
@@ -183,7 +188,7 @@ func TestItemSnapshotAsideAxesFailAlone(t *testing.T) {
 		}
 
 		s.asideFault = func(axis string) bool { return axis == AxisSubproject }
-		snap, err = s.ItemSnapshot(ctx, "p", "par")
+		snap, err = s.ItemSnapshot(ctx, "p", "par", nil)
 		s.asideFault = nil
 		if err != nil || snap.Branch.Err == nil || snap.Family.Err != nil || snap.Family.Family.Total != 1 {
 			t.Fatalf("갈래 실패 = %v, 갈래 %v, 가족 %+v - 갈래만 실패여야 한다", err, snap.Branch.Err, snap.Family)
@@ -191,14 +196,14 @@ func TestItemSnapshotAsideAxesFailAlone(t *testing.T) {
 
 		// 진짜 정의 표가 없을 때(갈래 SQL 실패)도 같다.
 		pgExec(t, s, `ALTER TABLE project_subproject RENAME TO project_subproject_gone`)
-		snap, err = s.ItemSnapshot(ctx, "p", "par")
+		snap, err = s.ItemSnapshot(ctx, "p", "par", nil)
 		pgExec(t, s, `ALTER TABLE project_subproject_gone RENAME TO project_subproject`)
 		if err != nil || snap.Branch.Err == nil || snap.Family.Err != nil || snap.Family.Family.Total != 1 {
 			t.Fatalf("정의 표 없음 = %v, 갈래 %v, 가족 %+v", err, snap.Branch.Err, snap.Family)
 		}
 
 		s.asideFault = func(string) bool { return true }
-		snap, err = s.ItemSnapshot(ctx, "p", "par")
+		snap, err = s.ItemSnapshot(ctx, "p", "par", nil)
 		s.asideFault = nil
 		if err != nil || snap.Branch.Err == nil || snap.Family.Err == nil || snap.Item.ID != "par" {
 			t.Fatalf("두 축 실패 = %v, 갈래 %v, 가족 %v", err, snap.Branch.Err, snap.Family.Err)
@@ -207,12 +212,15 @@ func TestItemSnapshotAsideAxesFailAlone(t *testing.T) {
 }
 
 // readAside 는 저장점까지 되돌린다: 실패한 보조 조회 뒤에도 같은 읽기 트랜잭션의 질의가 선다(축 하나의 배선과 무관하게 거름 자체를 잰다).
+// 저장점 정리에 실패하면 Tx.Savepoint 와 같은 꼴이다 - 축 오류가 아니라 스냅숏 전체의 오류(*SavepointError)이고 트랜잭션은 망가진 것으로
+// 표시돼 뒤 질의를 받지 않는다(저장점 규칙은 Tx.Savepoint 하나다).
 func TestReadAsideKeepsTheSnapshotAlive(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
 		err := s.readTx(ctx, func(q *txConn) error {
-			axisErr, err := s.readAside(ctx, q, "x", func() error {
+			aside := &Tx{tx: q, ctx: ctx, s: s}
+			axisErr, err := s.readAside(aside, "x", func() error {
 				_, err := q.ExecContext(ctx, `SELECT 1/0`)
 				return err
 			})
@@ -223,7 +231,7 @@ func TestReadAsideKeepsTheSnapshotAlive(t *testing.T) {
 			if err := q.QueryRowContext(ctx, `SELECT count(*) FROM project`).Scan(&n); err != nil || n != 1 {
 				return fmt.Errorf("저장점 뒤 질의 = %d, %v", n, err)
 			}
-			axisErr, err = s.readAside(ctx, q, "y", func() error { return nil })
+			axisErr, err = s.readAside(aside, "y", func() error { return nil })
 			if err != nil || axisErr != nil {
 				return fmt.Errorf("성공한 보조 조회 = 축 %v, 전체 %v", axisErr, err)
 			}
@@ -231,6 +239,28 @@ func TestReadAsideKeepsTheSnapshotAlive(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+
+		var axisErr, wholeErr, afterErr error
+		_ = s.readTx(ctx, func(q *txConn) error {
+			aside := &Tx{tx: q, ctx: ctx, s: s}
+			axisErr, wholeErr = s.readAside(aside, "z", func() error {
+				// 저장점을 먼저 풀어 뒤의 ROLLBACK TO 가 실패하게 한다(정리 실패).
+				if _, err := q.raw.ExecContext(ctx, "RELEASE SAVEPOINT fd_sp_1"); err != nil {
+					return fmt.Errorf("시험 준비(저장점 풀기) 실패: %w", err)
+				}
+				return ErrNotFound
+			})
+			var n int
+			afterErr = q.QueryRowContext(ctx, `SELECT count(*) FROM project`).Scan(&n)
+			return nil
+		})
+		var se *SavepointError
+		if axisErr != nil || !errors.As(wholeErr, &se) || se.Step != "되돌리기" || errors.Is(wholeErr, ErrNotFound) {
+			t.Fatalf("저장점 정리 실패 = 축 %v, 전체 %v - 전체 오류 *SavepointError(되돌리기)여야 하고 fn 의 오류를 품지 않는다", axisErr, wholeErr)
+		}
+		if !errors.Is(afterErr, se) {
+			t.Fatalf("망가진 읽기 트랜잭션이 뒤 질의를 받았다: %v", afterErr)
 		}
 	})
 }
@@ -258,7 +288,7 @@ func TestItemSnapshotFamilySameNameParents(t *testing.T) {
 			project string
 			want    []string
 		}{{"p", []string{"p/c1:open", "q/c3:open", "r/c5:open"}}, {"q", []string{"p/c4:open", "q/c2:open"}}} {
-			snap, err := s.ItemSnapshot(ctx, c.project, "par")
+			snap, err := s.ItemSnapshot(ctx, c.project, "par", nil)
 			if err != nil || snap.Family.Err != nil {
 				t.Fatal(err, snap.Family.Err)
 			}
@@ -269,7 +299,7 @@ func TestItemSnapshotFamilySameNameParents(t *testing.T) {
 			}
 		}
 
-		snap, err := s.ItemSnapshot(ctx, "p", "c4")
+		snap, err := s.ItemSnapshot(ctx, "p", "c4", nil)
 		if err != nil || snap.Family.Err != nil {
 			t.Fatal(err, snap.Family.Err)
 		}
@@ -282,17 +312,122 @@ func TestItemSnapshotFamilySameNameParents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := `{"parent":{"project":"q","item":"par","title":"큐의 부모","state":"claimed"},"open":0,"total":0}`; string(raw) != want {
+		if want := `{"parent":{"project":"q","item":"par","title":"큐의 부모","state":"claimed"},"open":0,"total":0,"truncated":false}`; string(raw) != want {
 			t.Fatalf("가족 JSON = %s\n원하는 것 %s", raw, want)
 		}
 
-		gone, err := s.ItemSnapshot(ctx, "p", "orphan")
+		gone, err := s.ItemSnapshot(ctx, "p", "orphan", nil)
 		if err != nil || gone.Family.Err != nil {
 			t.Fatal(err, gone.Family.Err)
 		}
 		gp := gone.Family.Family.Parent
 		if !gone.Family.Family.ParentMissing || gp == nil || gp.ItemRef != (model.ItemRef{Project: "p", Item: "gone"}) || gp.Title != "" || gp.State != "" {
 			t.Fatalf("원장에 없는 부모 = %+v (없음 %v)", gp, gone.Family.Family.ParentMissing)
+		}
+	})
+}
+
+// 읽기 범위(FamilyScope)는 같은 스냅숏에서 좌표의 프로젝트마다 잰다: 범위 밖 자식은 셈(열림 · 전체)에는 들고 범위 밖 수로만 드러나며
+// 좌표 · 제목 · 상태가 목록에 없다. 범위 밖 부모는 요약 없이 표지만이다(원장에 없음이 아니다). 판정 오류는 가족 축의 실패다(다른 축은
+// 산다). 잘림 표지는 범위 안 자식이 목록에 다 실렸는지다(범위 밖 수는 잘림이 아니다).
+func TestItemSnapshotFamilyScope(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "a")
+		seed(t, s, "b")
+		for _, c := range [][2]string{{"a", "par"}, {"a", "k1"}, {"b", "k2"}, {"b", "bpar"}, {"a", "akid"}} {
+			mustItem(t, s, c[0], c[1])
+		}
+		pgExec(t, s, `UPDATE item SET title = '비밀 제목' WHERE project = 'b'`)
+		pgExec(t, s, `UPDATE item SET state = 'done', close_reason = '끝' WHERE project = 'b' AND id = 'k2'`)
+		childOf(t, s, "a", "k1", "", "par")
+		childOf(t, s, "b", "k2", "a", "par")
+		childOf(t, s, "a", "akid", "b", "bpar")
+
+		var asked []string
+		onlyA := func(_ context.Context, r ScopeReader, project string) (bool, error) {
+			asked = append(asked, project)
+			if _, err := r.GetProject(ctx, project); err != nil { // 재료를 같은 스냅숏에서 읽는다
+				return false, err
+			}
+			return project == "a", nil
+		}
+		snap, err := s.ItemSnapshot(ctx, "a", "par", onlyA)
+		if err != nil || snap.Family.Err != nil {
+			t.Fatal(err, snap.Family.Err)
+		}
+		f := snap.Family.Family
+		if f.Total != 2 || f.Open != 1 || f.OutOfScope != 1 || briefIDs(f.Children)[0] != "a/k1:open" || len(f.Children) != 1 ||
+			f.Truncated || f.Unlisted() != 0 {
+			t.Fatalf("범위 밖 자식 = %+v - 셈 2 · 열림 1 · 범위 밖 1, 목록은 a/k1 하나, 잘림 아님", f)
+		}
+		raw, _ := json.Marshal(f)
+		if strings.Contains(string(raw), "k2") || strings.Contains(string(raw), "비밀") || strings.Contains(string(raw), `"b"`) {
+			t.Fatalf("범위 밖 자식의 좌표 · 제목이 실렸다: %s", raw)
+		}
+		if slices.Sort(asked); !slices.Equal(asked, []string{"a", "b"}) {
+			t.Fatalf("범위 판정은 프로젝트마다 한 번이어야 한다: %v", asked)
+		}
+
+		snap, err = s.ItemSnapshot(ctx, "a", "akid", onlyA)
+		if err != nil || snap.Family.Err != nil {
+			t.Fatal(err, snap.Family.Err)
+		}
+		f = snap.Family.Family
+		if !f.ParentOutOfScope || f.Parent != nil || f.ParentMissing {
+			t.Fatalf("범위 밖 부모 = %+v - 요약 없이 범위 밖 표지(원장에 없음 아님)", f)
+		}
+		if raw, _ := json.Marshal(f); strings.Contains(string(raw), "bpar") || strings.Contains(string(raw), "비밀") {
+			t.Fatalf("범위 밖 부모의 좌표 · 제목이 실렸다: %s", raw)
+		}
+
+		// 판정 오류는 가족 축의 실패다 - 범위 안 · 밖으로 접지 않고, 갈래 축과 스냅숏은 산다.
+		boom := func(context.Context, ScopeReader, string) (bool, error) {
+			return false, errors.New("명부 못 읽음")
+		}
+		snap, err = s.ItemSnapshot(ctx, "a", "par", boom)
+		if err != nil || snap.Family.Err == nil || snap.Branch.Err != nil || snap.Family.Family.Total != 0 {
+			t.Fatalf("판정 오류 = %v 가족 %+v 갈래 %v", err, snap.Family, snap.Branch.Err)
+		}
+	})
+}
+
+// 가족 칸의 제목은 서버가 model.FamilyTitleLimit 룬에서 자르고 표지를 단다(부모 · 자식 둘 다) - 상한 이하는 그대로다.
+func TestItemSnapshotFamilyClipsTitles(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		for _, id := range []string{"par", "long", "edge"} {
+			mustItem(t, s, "p", id)
+		}
+		long := strings.Repeat("가", model.FamilyTitleLimit+1)
+		edge := strings.Repeat("나", model.FamilyTitleLimit)
+		pgExec(t, s, `UPDATE item SET title = ? WHERE project = 'p' AND id = 'long'`, long)
+		pgExec(t, s, `UPDATE item SET title = ? WHERE project = 'p' AND id = 'par'`, long)
+		pgExec(t, s, `UPDATE item SET title = ? WHERE project = 'p' AND id = 'edge'`, edge)
+		childOf(t, s, "p", "long", "", "par")
+		childOf(t, s, "p", "edge", "", "par")
+
+		snap, err := s.ItemSnapshot(ctx, "p", "par", nil)
+		if err != nil || snap.Family.Err != nil {
+			t.Fatal(err, snap.Family.Err)
+		}
+		got := map[string]model.ItemBrief{}
+		for _, c := range snap.Family.Family.Children {
+			got[c.Item] = c
+		}
+		if c := got["long"]; c.Title != strings.Repeat("가", model.FamilyTitleLimit) || !c.TitleTruncated {
+			t.Fatalf("긴 제목 = %d 룬 잘림 %v", len([]rune(c.Title)), c.TitleTruncated)
+		}
+		if c := got["edge"]; c.Title != edge || c.TitleTruncated {
+			t.Fatalf("상한 제목 = %d 룬 잘림 %v", len([]rune(c.Title)), c.TitleTruncated)
+		}
+		kid, err := s.ItemSnapshot(ctx, "p", "long", nil)
+		if err != nil || kid.Family.Err != nil {
+			t.Fatal(err, kid.Family.Err)
+		}
+		if p := kid.Family.Family.Parent; p == nil || len([]rune(p.Title)) != model.FamilyTitleLimit || !p.TitleTruncated {
+			t.Fatalf("긴 부모 제목 = %+v", p)
 		}
 	})
 }

@@ -304,11 +304,17 @@ type ItemRef struct {
 // FamilyChildLimit 은 show 가족 칸이 싣는 자식 목록의 상한이다. 셈(Open · Total)은 상한 없이 전부 센다 - 목록만 자른다.
 const FamilyChildLimit = 50
 
+// FamilyTitleLimit 은 가족 칸의 부모 · 자식 제목을 서버가 자르는 룬 수다. 목록 상한(FamilyChildLimit)과 짝이라 가족 칸의 응답 크기가
+// 목록 수 × 이 상한으로 묶인다 - 제목 전문을 실으면 긴 제목 자식 몇 개로 클라이언트의 응답 읽기 상한을 넘겨 본문까지 못 읽는다.
+const FamilyTitleLimit = 200
+
 // ItemBrief 는 가족 칸의 항목 요약이다: 좌표({project, item})와 제목 · 상태. 원장에 없는 부모는 좌표만 찬다(ItemFamily.ParentMissing).
+// 제목은 FamilyTitleLimit 룬까지이고, 잘렸으면 TitleTruncated 다(전문은 그 카드의 show).
 type ItemBrief struct {
 	ItemRef
-	Title string    `json:"title,omitempty"`
-	State ItemState `json:"state,omitempty"`
+	Title          string    `json:"title,omitempty"`
+	TitleTruncated bool      `json:"title_truncated,omitempty"`
+	State          ItemState `json:"state,omitempty"`
 }
 
 // ItemFamily 는 항목 하나의 가족이다(show - 같은 스냅숏에서 읽는다): 부모 요약과 자식 셈 · 자식 목록.
@@ -316,21 +322,32 @@ type ItemBrief struct {
 // ★ 셈과 목록은 별개다: Total 은 이 항목을 가리키는 자식 전부(상태 무관)이고 Open 은 그중 닫히지 않은 것(open · claimed)이다. 닫힘은
 // Total-Open(Closed)이다. Children 은 created_at · project · id 순 앞 FamilyChildLimit 개뿐이라 Total 보다 적을 수 있다(Unlisted).
 // 부모도 자식도 없으면 빈 값이다 - 「가족을 못 읽었다」는 이 값이 아니라 칸이 없는 것(nil)과 파생 실패로 말한다.
+//
+// ★ 읽기 범위: 부모 · 자식 좌표의 프로젝트가 호출자의 읽기 범위 밖이면(show 가 요청 카드에 쓰는 워크스페이스 관문과 같은 판정) 좌표 ·
+// 제목 · 상태를 싣지 않는다. 범위 밖 자식은 Open · Total 에는 들고 OutOfScope 한 수로만 드러나며 목록에 없다. 범위 밖 부모는
+// ParentOutOfScope 이고 Parent 가 없다(ParentMissing 이 아니다 - 원장에 없다고 말하지 않는다).
 type ItemFamily struct {
-	// Parent 는 이 항목의 부모 요약이다(부모가 없으면 nil). 좌표는 항목의 Parent 그대로다.
+	// Parent 는 이 항목의 부모 요약이다(부모가 없거나 범위 밖이면 nil). 좌표는 항목의 Parent 그대로다.
 	Parent *ItemBrief `json:"parent,omitempty"`
 	// ParentMissing 은 부모 좌표가 원장의 어느 항목도 가리키지 않는다는 뜻이다(지워진 프로젝트 · 옛 판의 이동) - 그때 Parent 는 좌표만 찬다.
-	ParentMissing bool        `json:"parent_missing,omitempty"`
-	Open          int         `json:"open"`
-	Total         int         `json:"total"`
-	Children      []ItemBrief `json:"children,omitempty"`
+	ParentMissing bool `json:"parent_missing,omitempty"`
+	// ParentOutOfScope 는 부모가 호출자의 읽기 범위 밖 프로젝트라 요약을 싣지 않았다는 뜻이다.
+	ParentOutOfScope bool `json:"parent_out_of_scope,omitempty"`
+	Open             int  `json:"open"`
+	Total            int  `json:"total"`
+	// OutOfScope 는 Total 중 읽기 범위 밖 프로젝트의 자식 수다(목록에 없다).
+	OutOfScope int         `json:"out_of_scope,omitempty"`
+	Children   []ItemBrief `json:"children,omitempty"`
+	// Truncated 는 목록이 범위 안 자식을 다 싣지 못했다는 뜻이다(상한 FamilyChildLimit) - Unlisted() > 0 과 같다. JSON 소비자는 이것으로
+	// 목록의 끝을 판단한다(셈과 목록 길이를 맞대지 않아도 된다).
+	Truncated bool `json:"truncated"`
 }
 
 // Closed 는 닫힌 자식 수다(Total-Open).
 func (f ItemFamily) Closed() int { return f.Total - f.Open }
 
-// Unlisted 는 목록 상한 밖이라 Children 에 안 실린 자식 수다.
-func (f ItemFamily) Unlisted() int { return f.Total - len(f.Children) }
+// Unlisted 는 범위 안인데 목록 상한 밖이라 Children 에 안 실린 자식 수다(범위 밖 수 OutOfScope 는 따로다).
+func (f ItemFamily) Unlisted() int { return f.Total - f.OutOfScope - len(f.Children) }
 
 // SameRef 는 두 좌표가 같은 항목을 가리키는가다(둘 다 nil 이면 참 - 「부모 없음」끼리).
 func SameRef(a, b *ItemRef) bool {

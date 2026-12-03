@@ -49,8 +49,13 @@ func (s *Service) Roster(ctx context.Context, project string) (judge.Roster, err
 	if strings.TrimSpace(project) == "" {
 		return judge.Roster{}, nil
 	}
+	return rosterFrom(ctx, s.st, project)
+}
+
+// rosterFrom 은 프로젝트 project 의 워크스페이스 명부를 r 에서 읽는다(단발 *store.Store · 스냅숏의 ScopeReader 가 같은 조립을 지난다).
+func rosterFrom(ctx context.Context, r store.ScopeReader, project string) (judge.Roster, error) {
 	// ① 내가 루트인가 ② 내가 멤버인가 - 두 방향 조립은 store 하나다(WorkspaceRoster).
-	root, members, err := s.st.WorkspaceRoster(ctx, project)
+	root, members, err := r.WorkspaceRoster(ctx, project)
 	if err != nil || root == "" {
 		return judge.Roster{}, err
 	}
@@ -378,7 +383,7 @@ func (s *Service) ResolveWorkspaceProject(ctx context.Context, self, explicit st
 
 // workspaceTargetRefusal 은 프로젝트 self 의 세션이 명부 r(self 의 워크스페이스) 아래에서 프로젝트 target 을 지목할 수 있는가다.
 // 받으면 nil, 아니면 사유를 담은 RefusedError 다. 순수 함수다 - 명부를 어디서 읽었는지(잠금 밖 · 쓰기 트랜잭션 안)는 부르는 쪽의
-// 몫이다. ResolveWorkspaceProject 와 서브 프로젝트 정의 쓰기(잠금 아래 재읽은 명부)가 이 하나를 지난다.
+// 몫이다. ResolveWorkspaceProject · 워크스페이스 관문(gateTarget)과 서브 프로젝트 정의 쓰기(잠금 아래 재읽은 명부)가 이 하나를 지난다.
 func workspaceTargetRefusal(self, target string, r judge.Roster) error {
 	if target == "" || target == self || r.Knows(target) {
 		return nil
@@ -414,12 +419,19 @@ func workspaceTargetRefusal(self, target string, r judge.Roster) error {
 // ★ **읽기에도 건다.** 오타가 프로젝트를 만드는 것은 쓰기뿐이지만, 남의 프로젝트 보드를
 // 읽는 것 자체가 경계를 넘는 일이다. 그리고 읽기만 열어 두면 「board 는 되는데 pick 은
 // 안 된다」가 되어, 규칙이 도구마다 다른 것으로 읽힌다.
+//
+// ★ 판정 본체는 gateTarget 하나다 - show 의 가족 좌표(부모 · 자식의 프로젝트)도 같은 함수를 스냅숏 안에서 지난다(showFamilyScope).
 func (s *Service) GateTargetProject(ctx context.Context, sessionID, target string) error {
+	return gateTarget(ctx, s.st, sessionID, target)
+}
+
+// gateTarget 은 GateTargetProject 의 본체다: 재료(세션 · 프로젝트 · 명부)를 r 에서 읽는다 - 단발(*store.Store)이든 읽기 스냅숏이든.
+func gateTarget(ctx context.Context, r store.ScopeReader, sessionID, target string) error {
 	target = strings.TrimSpace(target)
 	if sessionID == "" || target == "" {
 		return nil
 	}
-	sess, _, err := s.SessionByID(ctx, sessionID)
+	sess, err := r.GetSession(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			// 세션을 모르면 이 축을 판정할 근거가 없다. 막지 않는다 — 근거 없이 막는 것은
@@ -444,14 +456,17 @@ func (s *Service) GateTargetProject(ctx context.Context, sessionID, target strin
 	// 자동 등록을 하는 문은 세션 열기 하나뿐이다(그 문은 이 인자를 안 받는다).
 	// 즉 「오타가 조용히 새 프로젝트를 만든다」는 이 인자에 대해서는 성립하지 않는다 —
 	// fd move 가 대상 프로젝트의 **존재**를 검증하는 것과 같은 자리, 같은 이유다.
-	if _, gerr := s.st.GetProject(ctx, target); gerr != nil {
+	if _, gerr := r.GetProject(ctx, target); gerr != nil {
 		if errors.Is(gerr, store.ErrNotFound) {
 			return nil
 		}
 		return gerr
 	}
-	_, err = s.ResolveWorkspaceProject(ctx, sess.Project, target)
-	return err
+	roster, err := rosterFrom(ctx, r, sess.Project)
+	if err != nil {
+		return err
+	}
+	return workspaceTargetRefusal(sess.Project, target, roster)
 }
 
 // WorkspaceQueue 는 형제 프로젝트 하나의 큐 미리보기다.

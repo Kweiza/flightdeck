@@ -38,7 +38,7 @@ func TestItemSnapshotIsOneMoment(t *testing.T) {
 				t.Errorf("끼움 선점 실패: %v", err)
 			}
 		}
-		snap, err := s.ItemSnapshot(ctx, "p", "it")
+		snap, err := s.ItemSnapshot(ctx, "p", "it", nil)
 		s.snapshotGap = nil
 		if err != nil || !fired {
 			t.Fatalf("스냅숏 = %v (끼움 %v)", err, fired)
@@ -47,7 +47,7 @@ func TestItemSnapshotIsOneMoment(t *testing.T) {
 			t.Fatalf("끼움 뒤 커밋이 스냅숏에 섞였다: body %q rev %d 개정 %d 판단 %d 선점 %v",
 				snap.Item.Body, snap.Rev, len(snap.Revisions), len(snap.Judgments), snap.Claimed)
 		}
-		next, err := s.ItemSnapshot(ctx, "p", "it")
+		next, err := s.ItemSnapshot(ctx, "p", "it", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

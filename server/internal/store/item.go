@@ -1840,7 +1840,8 @@ type ItemSnapshot struct {
 // NFItem 이다.
 //
 // ★ 가족 · 갈래는 보조 축이다: 각각 저장점(readAside)에 가둬 읽어, 한 축의 질의 실패가 다른 축과 앞 축을 버리지 않는다(그 축만 Err).
-func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemSnapshot, error) {
+// scope 는 가족 좌표의 읽기 범위 판정이다(FamilyScope - 같은 스냅숏에서 잰다, nil 이면 전부 범위 안).
+func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string, scope FamilyScope) (ItemSnapshot, error) {
 	var out ItemSnapshot
 	err := s.readTx(ctx, func(q *txConn) error {
 		var err error
@@ -1865,8 +1866,9 @@ func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemS
 		if out.Turn, err = humanTurnOf(ctx, q, project, itemID); err != nil {
 			return err
 		}
-		if out.Family.Err, err = s.readAside(ctx, q, AxisFamily, func() (ferr error) {
-			out.Family.Family, ferr = readFamily(ctx, q, out.Item)
+		aside := &Tx{tx: q, ctx: ctx, s: s} // 보조 축의 저장점(Tx.Savepoint)을 이 읽기 트랜잭션에 건다
+		if out.Family.Err, err = s.readAside(aside, AxisFamily, func() (ferr error) {
+			out.Family.Family, ferr = readFamily(ctx, q, out.Item, scope)
 			return ferr
 		}); err != nil {
 			return err
@@ -1874,7 +1876,7 @@ func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemS
 		if out.Family.Err != nil {
 			out.Family = FamilyRead{Err: fmt.Errorf("가족(부모 · 자식) 읽기 실패: %w", out.Family.Err)}
 		}
-		berr, err := s.readAside(ctx, q, AxisSubproject, func() (ferr error) {
+		berr, err := s.readAside(aside, AxisSubproject, func() (ferr error) {
 			out.Branch, ferr = branchRead(ctx, q, project, false)
 			return ferr
 		})

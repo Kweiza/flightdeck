@@ -191,10 +191,16 @@ version-26 server does not attach the default parent (the response has no parent
 `fd show` (MCP `show`) also prints the family. A child card gets one line "부모: <id> (프로젝트 <p>) — state · title" (or "not in
 the ledger" when the parent row is gone); a parent card gets "자식 n/m 열림 · 닫힘 k" (n open children (open · claimed), m in total,
 closed = m-n) and the child list. The list carries the first 50 by creation time (ties by project, then id) and says "외 N" for the
-rest - the counts always cover every child. Counts, list and body are read at one moment. If the family could not be read the line
-says "가족: 미확인" with the cause (it does not mean "no parent or children"). The REST `GET /api/v1/items/{id}` response carries it
-as `family` (`parent` · `parent_missing` · `open` · `total` · `children`, coordinates as `{project, item}`); a card with neither
-parent nor children gets no line. A response from an older server without that field prints no family lines.
+rest - the counts always cover every child. Counts, list and body are read at one moment. On screen the child lines come after the
+judgments within the output budget, and lines folded for the budget are added to "외 N" (the count line always stays). The family
+coordinates go through the same workspace gate show applies to the requested card: children in a project outside this session's
+workspace appear only as a "범위 밖 N" count, without coordinates or titles (they still count toward open and total), and such a
+parent reads "부모: 범위 밖" (it does not mean the parent is gone). If the family could not be read the line says "가족: 미확인" with the
+cause (it does not mean "no parent or children"). The REST `GET /api/v1/items/{id}` response carries it as `family` (`parent` ·
+`parent_missing` · `parent_out_of_scope` · `open` · `total` · `out_of_scope` · `children` · `truncated`, coordinates as
+`{project, item}`). `truncated` says the list did not carry every in-scope child, and the server clips parent and child titles at 200
+characters (`title_truncated` when it did). A card with neither parent nor children gets no line. A response from an older server
+without that field prints no family lines.
 
 A person changes the parent of an existing card (there is no MCP tool for it):
 
