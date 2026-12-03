@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
@@ -35,24 +37,50 @@ type openSessionRequest struct {
 	Attended  *bool   `json:"attended"`
 }
 
+// ClientTimeoutHeader 는 클라이언트가 이 요청에 건 HTTP 기한(밀리초 정수)을 싣는 요청 머리다. fd CLI 가 모든 요청에 싣고, 서버는
+// 세션 열기의 부가 표시(배너 갈래) 하위 기한에만 쓴다(ParseClientTimeout) - 본 응답이 클라이언트 기한 안에 돌아가게.
+const ClientTimeoutHeader = "FD-Client-Timeout-Ms"
+
+// clientTimeoutMax 는 ClientTimeoutHeader 로 받는 값의 상한이다. 넘으면 꼴이 틀린 값으로 친다.
+const clientTimeoutMax = time.Hour
+
+// ParseClientTimeout 은 ClientTimeoutHeader 값을 기한으로 읽는다. 순수 함수다. 10진 숫자만(부호 · 공백 · 단위 없음), 1 이상
+// clientTimeoutMax 이하일 때만 ok 다 - 없거나 꼴이 틀리면 ok 가 거짓이고, 부르는 자리는 지금 규칙(하위 기한 1초)으로 간다.
+func ParseClientTimeout(v string) (time.Duration, bool) {
+	if v == "" || len(v) > 10 || strings.Trim(v, "0123456789") != "" {
+		return 0, false
+	}
+	ms, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || ms < 1 || time.Duration(ms)*time.Millisecond > clientTimeoutMax {
+		return 0, false
+	}
+	return time.Duration(ms) * time.Millisecond, true
+}
+
 // handleOpenSession 은 세션을 열거나(신규) 그대로 돌려준다(재개).
 func (s *server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
+	// 클라이언트 기한은 요청이 핸들러에 닿은 때부터 잰다(본문 풀기 · 세션 열기에 쓴 시간도 그 기한을 먹는다).
+	var clientDeadline time.Time
+	if d, ok := ParseClientTimeout(r.Header.Get(ClientTimeoutHeader)); ok {
+		clientDeadline = time.Now().Add(d)
+	}
 	var req openSessionRequest
 	if !s.decode(w, r, &req) {
 		return
 	}
 	res, err := s.svc.OpenSession(r.Context(), service.OpenSessionInput{
-		Project:       req.Project,
-		ProjectPath:   req.ProjectPath,
-		DefaultBranch: req.DefaultBranch,
-		MachineID:     req.MachineID,
-		Hostname:      req.Hostname,
-		Worktree:      req.Worktree,
-		CCSessionID:   req.CCSessionID,
-		Label:         req.Label,
-		Harness:       req.Harness,
-		LaunchRel:     req.LaunchRel,
-		Attended:      req.Attended,
+		Project:        req.Project,
+		ProjectPath:    req.ProjectPath,
+		DefaultBranch:  req.DefaultBranch,
+		MachineID:      req.MachineID,
+		Hostname:       req.Hostname,
+		Worktree:       req.Worktree,
+		CCSessionID:    req.CCSessionID,
+		Label:          req.Label,
+		Harness:        req.Harness,
+		LaunchRel:      req.LaunchRel,
+		Attended:       req.Attended,
+		ClientDeadline: clientDeadline,
 	})
 	if err != nil {
 		s.fail(w, r, err)

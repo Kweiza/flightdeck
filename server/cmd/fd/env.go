@@ -541,11 +541,7 @@ type ProjectCoord struct {
 	// CommonDir 는 git 공통 디렉토리 절대경로다(git 이 못 답하면 빈 글). 설정의 저장소 묶기(repos[])가 이 값으로 짝짓는다 - 워크트리가
 	// 여럿이어도 한 저장소는 한 묶기다.
 	CommonDir string
-	// CommonDirRaw 는 git 이 낸 공통 디렉토리 줄 **원문**이다(RawCommonDir - 끝 줄바꿈 하나만 뗀, 다듬지 않은 값. 못 가르면 빈 글).
-	// 띄운 자리 재기(launchRelOf)의 「같은 저장소인가」 정확 비교 전용이다 - CommonDir 는 TrimSpace · Clean 을 거쳐 끝 공백만 다른 두
-	// git 디렉토리를 하나로 접는다.
-	CommonDirRaw string
-	Detail       string // 어떻게 알아냈나 · 무엇을 못 알아냈나. 항상 채운다
+	Detail    string // 어떻게 알아냈나 · 무엇을 못 알아냈나. 항상 채운다
 }
 
 // RevParseCoords 는 `git rev-parse --git-common-dir --show-toplevel` 출력을 가른다. 순수 함수다.
@@ -570,21 +566,6 @@ func RevParseCoords(out string) (commonDir, topLevel string) {
 		topLevel = lines[1]
 	}
 	return commonDir, topLevel
-}
-
-// RawCommonDir 는 `git rev-parse --path-format=absolute --git-common-dir --show-toplevel` 출력 원문에서 공통 디렉토리 줄을 다듬지
-// 않고 낸다. 순수 함수다. 끝 줄바꿈 하나만 떼고, 줄이 정확히 둘이 아니면(이름의 개행 · bare) 빈 글이다 - 원문을 못 가르면 비교
-// 재료가 없다(launchRelOf 가 관측 실패로 친다). RevParseCoords 와 달리 TrimSpace · Clean 을 하지 않는다.
-func RawCommonDir(out string) string {
-	body, ok := strings.CutSuffix(out, "\n")
-	if !ok {
-		return ""
-	}
-	lines := strings.Split(body, "\n")
-	if len(lines) != 2 {
-		return ""
-	}
-	return lines[0]
 }
 
 // MainRepoRoot 는 `git rev-parse --git-common-dir` 결과에서 주 저장소 경로를 낸다. 순수 함수다.
@@ -676,10 +657,10 @@ func resolveProject(get func(string) (string, bool), cwd string) ProjectCoord {
 	//   내면 c.Path 는 여전히 날 cwd 이고, 그 이름은 지어낸 것이다. 판정 기준은 호출의
 	//   성공이 아니라 **c.Path 가 git 이 답한 주 저장소인가**다.
 	repoResolved := false
-	if out, err := gitOutRaw(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"); err == nil {
+	if out, err := gitOut(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"); err == nil {
 		common, top := RevParseCoords(out)
 		if root := MainRepoRoot(common); root != "" {
-			c.Path, c.CommonDir, c.CommonDirRaw = root, filepath.Clean(common), RawCommonDir(out)
+			c.Path, c.CommonDir = root, filepath.Clean(common)
 			c.Detail = "git rev-parse --git-common-dir 로 주 저장소를 찾았다"
 			repoResolved = true
 		}
@@ -718,14 +699,8 @@ func resolveProject(get func(string) (string, bool), cwd string) ProjectCoord {
 	return c
 }
 
-// gitOut 은 git 한 줄을 읽는다. 이 클라이언트가 git 을 부르는 유일한 자리다.
+// gitOut 은 git 한 줄을 읽는다. 이 클라이언트가 git 을 부르는 유일한 자리다(띄운 자리 재기는 저장소 환경을 지운 launchGitOut).
 func gitOut(dir string, args ...string) (string, error) {
-	out, err := gitOutRaw(dir, args...)
-	return strings.TrimSpace(out), err
-}
-
-// gitOutRaw 는 gitOut 의 다듬지 않은 출력이다(공백 · 끝 줄바꿈 그대로) - 경로를 정확히 맞대야 하는 자리(RawCommonDir)가 쓴다.
-func gitOutRaw(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	var errb strings.Builder
@@ -734,7 +709,7 @@ func gitOutRaw(dir string, args ...string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, clip(errb.String(), 200))
 	}
-	return string(out), nil
+	return strings.TrimSpace(string(out)), nil
 }
 
 // clip 은 외부에서 온 문자열을 자르고 제어문자를 걷어낸다(로그 주입 방지).

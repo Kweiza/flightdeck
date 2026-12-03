@@ -68,3 +68,28 @@ func TestReadFreshNeverTouchesTheCache(t *testing.T) {
 		t.Fatalf("Read 캐시 재생 본문이 %q 다", res.Body)
 	}
 }
+
+func TestRequestTimeout(t *testing.T) {
+	now := time.Now()
+	bg := context.Background()
+	short, cancel := context.WithDeadline(bg, now.Add(200*time.Millisecond))
+	defer cancel()
+	long, cancel2 := context.WithDeadline(bg, now.Add(time.Minute))
+	defer cancel2()
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		http time.Duration
+		want time.Duration
+	}{
+		{"HTTP 제한만", bg, 500 * time.Millisecond, 500 * time.Millisecond},
+		{"ctx 가 더 짧다", short, 500 * time.Millisecond, 200 * time.Millisecond},
+		{"HTTP 제한이 더 짧다", long, 500 * time.Millisecond, 500 * time.Millisecond},
+		{"HTTP 제한 없음 · ctx 기한", short, 0, 200 * time.Millisecond},
+		{"둘 다 없음", bg, 0, 0},
+	} {
+		if got := requestTimeout(c.ctx, c.http, now); got != c.want {
+			t.Errorf("%s: requestTimeout = %v, 기대 %v", c.name, got, c.want)
+		}
+	}
+}

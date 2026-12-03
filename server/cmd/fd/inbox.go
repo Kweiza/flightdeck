@@ -165,14 +165,15 @@ type launchObs struct {
 	Attended *bool
 }
 
-// launchGitBudget 은 띄운 자리를 재는 git 호출 하나의 상한이다(훅 예산 안 - user-prompt 4초 · session-start 10초).
+// launchGitBudget 은 띄운 자리 재기 한 번(세션 워크트리 · 띄운 폴더의 git 두 번)의 합계 상한이다(훅 예산 안 - user-prompt 4초 ·
+// session-start 10초).
 const launchGitBudget = 2 * time.Second
 
 // launchGitWaitDelay 는 그 git 이 끝나거나 죽은 뒤 출력 파이프가 닫히기를 기다리는 상한이다(exec.Cmd.WaitDelay). git 래퍼의 자손이
 // 파이프를 쥐고 있으면 Run 이 기한 뒤에도 안 돌아온다 - 이만큼만 더 기다리고 관측 실패로 친다.
 const launchGitWaitDelay = 200 * time.Millisecond
 
-// launchGitOutMax 는 그 git 출력의 바이트 상한이다(두 줄 - 공통 디렉토리와 prefix). 넘으면 관측 실패다.
+// launchGitOutMax 는 그 git 출력 하나의 바이트 상한이다(두 줄 - 공통 디렉토리와 prefix). 넘으면 관측 실패다.
 const launchGitOutMax = 4 << 10
 
 // launchObservation 은 이 프로세스의 로컬 관측을 한 번 재어 둔다(훅 하나 안에서 세션 열기와 받는 곳 적기가 같은 값을 쓴다).
@@ -196,20 +197,29 @@ func (a *App) launchObservation(ctx context.Context) launchObs {
 	return o
 }
 
-// launchRel 은 CLAUDE_PROJECT_DIR(이 Claude Code 를 띄운 폴더)에서 git 을 한 번 불러 띄운 자리를 잰다(launchRelOf). 못 재면 nil 이고
-// (관측 실패) 사유는 Debug 로만 남긴다 - 원문 경로는 로그에 싣지 않는다.
-//
-// ★ git 은 훅 환경의 저장소 지정(GIT_DIR · GIT_WORK_TREE · GIT_COMMON_DIR · 개체 자리 · 탐색 천장 등)을 지운 환경으로 부른다
-// (gitreader.Env) - 물려받으면 CLAUDE_PROJECT_DIR 와 무관한 저장소를 재어 「확인된 다른 저장소」로 잘못 확정한다. 기한 뒤 파이프
-// 대기는 launchGitWaitDelay 까지다.
+// launchRel 은 CLAUDE_PROJECT_DIR(이 Claude Code 를 띄운 폴더)의 띄운 자리를 잰다(measureLaunchRel - 세션 워크트리와 띄운 폴더를 같은
+// git 실행기 launchGitOut 으로). 못 재면 nil 이고(관측 실패) 사유는 Debug 로만 남긴다 - 원문 경로는 로그에 싣지 않는다.
 func (a *App) launchRel(ctx context.Context) *string {
 	dir, _ := a.env("CLAUDE_PROJECT_DIR")
-	if strings.TrimSpace(dir) == "" || a.proj.CommonDirRaw == "" {
-		a.log.Debug("띄운 자리를 못 쟀다", "why", "no_launch_dir_or_session_repo")
+	if strings.TrimSpace(dir) == "" || strings.TrimSpace(a.proj.Worktree) == "" {
+		a.log.Debug("띄운 자리를 못 쟀다", "why", "no_launch_dir_or_session_worktree")
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, launchGitBudget)
 	defer cancel()
+	rel, why := measureLaunchRel(ctx, launchGitOut, a.proj.Worktree, dir, filepath.EvalSymlinks)
+	if why != "" {
+		a.log.Debug("띄운 자리를 못 쟀다", "why", why)
+	}
+	return rel
+}
+
+// launchGitOut 은 띄운 자리 재기의 git 한 번이다: dir 에서 `git rev-parse --path-format=absolute --git-common-dir --show-prefix` 의
+// 다듬지 않은 출력. 실패 · 상한 넘김이면 ok 가 거짓이다.
+//
+// ★ git 은 훅 환경의 저장소 지정(GIT_DIR · GIT_WORK_TREE · GIT_COMMON_DIR · 개체 자리 · 탐색 천장 등)을 지운 환경으로 부른다
+// (gitreader.Env) - 물려받으면 dir 과 무관한 저장소를 잰다. 기한 뒤 파이프 대기는 launchGitWaitDelay 까지다.
+func launchGitOut(ctx context.Context, dir string) (string, bool) {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix")
 	cmd.Dir = dir
 	cmd.Env = gitreader.Env(os.Environ())
@@ -217,48 +227,74 @@ func (a *App) launchRel(ctx context.Context) *string {
 	out := &capWriter{max: launchGitOutMax}
 	cmd.Stdout, cmd.Stderr = out, io.Discard
 	if err := cmd.Run(); err != nil || out.over {
-		a.log.Debug("띄운 자리를 못 쟀다", "why", "git")
-		return nil
+		return "", false
 	}
-	rel, why := launchRelOf(out.b.String(), a.proj.CommonDirRaw, filepath.EvalSymlinks)
-	if why != "" {
-		a.log.Debug("띄운 자리를 못 쟀다", "why", why)
-	}
-	return rel
+	return out.b.String(), true
 }
 
-// launchRelOf 는 `git rev-parse --path-format=absolute --git-common-dir --show-prefix`(띄운 폴더에서 부른 것)의 출력 out 과 이 세션
-// 워크트리의 공통 디렉토리 원문 sessionCommon(ProjectCoord.CommonDirRaw - 다듬지 않은 값)으로 띄운 자리를 낸다. 순수 함수다(실경로 풀기 real 은 시험이 바꾼다). 셋을 가른다:
+// measureLaunchRel 은 세션 워크트리 sessionDir 와 띄운 폴더 launchDir 를 **같은 git 실행기 git 하나로** 재어 launchRelOf 로 맞댄다.
 //
-// - 두 공통 디렉토리의 실경로가 **정확히** 같다(같은 저장소의 어느 워크트리든) → prefix 에서 끝 `/` 하나를 뗀 값(뿌리면 "").
+// ★ 두 쪽의 공통 디렉토리는 반드시 같은 실행기 · 같은 환경에서 온다. 세션 쪽을 세션 좌표(resolveProject - 훅 환경을 물려받는 git)
+// 에서 꺼내 쓰면 훅 환경의 GIT_COMMON_DIR 이 세션 쪽에만 먹어, 같은 워크트리의 board/ 에서 띄워도 「확인된 다른 저장소」("")로
+// 확정된다 - 서브 프로젝트 받는 곳이 프로젝트 받는 곳으로 잘못 분류된다. 실행기를 인자 하나로 받아 한쪽만 다른 환경을 쓸 길을 없앤다.
+func measureLaunchRel(ctx context.Context, git func(context.Context, string) (string, bool), sessionDir, launchDir string,
+	real func(string) (string, error)) (*string, string) {
+	session, ok := git(ctx, sessionDir)
+	if !ok {
+		return nil, "git"
+	}
+	launched, ok := git(ctx, launchDir)
+	if !ok {
+		return nil, "git"
+	}
+	return launchRelOf(launched, session, real)
+}
+
+// launchGitLines 는 launchGitOut 출력 하나를 공통 디렉토리 줄과 prefix 줄로 가른다. 순수 함수다. 끝 줄바꿈 하나만 떼고 줄을
+// TrimSpace 하지 않으며 경로를 Clean 하지 않는다. 끝 줄바꿈이 없거나 줄이 정확히 둘이 아니거나(이름의 개행) 공통 디렉토리가 비면
+// ok 가 거짓이다.
+func launchGitLines(out string) (common, prefix string, ok bool) {
+	body, ok := strings.CutSuffix(out, "\n")
+	if !ok {
+		return "", "", false
+	}
+	lines := strings.Split(body, "\n")
+	if len(lines) != 2 || lines[0] == "" {
+		return "", "", false
+	}
+	return lines[0], lines[1], true
+}
+
+// launchRelOf 는 띄운 폴더 · 세션 워크트리에서 **같은 명령**(launchGitOut)으로 낸 두 출력 out · sessionOut 으로 띄운 자리를 낸다.
+// 순수 함수다(실경로 풀기 real 은 시험이 바꾼다). 두 출력은 같은 규칙(launchGitLines)으로 가른다. 셋을 가른다:
+//
+// - 두 공통 디렉토리의 실경로가 **정확히** 같다(같은 저장소의 어느 워크트리든) → 띄운 쪽 prefix 에서 끝 `/` 하나를 뗀 값(뿌리면 "").
 // - 둘 다 풀렸는데 다르다(확인된 다른 저장소) → ""(그 세션의 프로젝트에서는 뿌리, 트리 밖은 뿌리).
 // - 출력 꼴이 어긋남 · 실경로를 못 풂 · 정규형 검사(judge.CanonicalLaunchRel)에 걸림 → nil(관측 실패, why 에 사유 코드).
 //
-// ★ 다듬지 않는다: 양쪽 다 git 출력의 끝 줄바꿈 하나만 떼고 줄을 TrimSpace 하지 않고, 경로를 Clean 하지 않는다(git 이 낸 그대로
-// 실경로를 풀어 맞댄다) - 공백 · 개행이 든 이름이 다른 경로로 접히지 않게. 줄이 정확히 둘이 아니면(이름에 개행) 실패다.
-func launchRelOf(out, sessionCommon string, real func(string) (string, error)) (rel *string, why string) {
-	body, ok := strings.CutSuffix(out, "\n")
+// ★ 다듬지 않는다: 공백 · 개행이 든 이름이 다른 경로로 접히지 않게 git 이 낸 그대로 실경로를 풀어 맞댄다(끝 공백만 다른 두 git
+// 디렉토리는 다른 저장소다).
+func launchRelOf(out, sessionOut string, real func(string) (string, error)) (rel *string, why string) {
+	launched, prefix, ok := launchGitLines(out)
 	if !ok {
 		return nil, "shape"
 	}
-	lines := strings.Split(body, "\n")
-	if len(lines) != 2 || lines[0] == "" || sessionCommon == "" {
+	session, _, ok := launchGitLines(sessionOut)
+	if !ok {
 		return nil, "shape"
 	}
-	mine, err := real(lines[0])
+	mine, err := real(launched)
 	if err != nil {
 		return nil, "realpath"
 	}
-	theirs, err := real(sessionCommon)
+	theirs, err := real(session)
 	if err != nil {
 		return nil, "realpath"
 	}
 	v := ""
-	if mine == theirs {
-		if p := lines[1]; p != "" {
-			if v, ok = strings.CutSuffix(p, "/"); !ok {
-				return nil, "shape"
-			}
+	if mine == theirs && prefix != "" {
+		if v, ok = strings.CutSuffix(prefix, "/"); !ok {
+			return nil, "shape"
 		}
 	}
 	if _, err := judge.CanonicalLaunchRel(v); err != nil {

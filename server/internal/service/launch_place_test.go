@@ -99,3 +99,52 @@ func TestLaunchPlaceGivesUpBeforeTheReplyBudget(t *testing.T) {
 		t.Fatalf("잠금 뒤 대조 = %+v, %v - board 여야 한다", res.Launch, err)
 	}
 }
+
+func TestLaunchReadBudget(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	at := func(d time.Duration) time.Time { return now.Add(d) }
+	for _, c := range []struct {
+		name string
+		dls  []time.Time
+		want time.Duration
+	}{
+		{"없음", nil, time.Second},
+		{"모름(제로값)", []time.Time{{}, {}}, time.Second},
+		{"먼 기한", []time.Time{at(10 * time.Second)}, time.Second},
+		{"클라이언트 500ms", []time.Time{{}, at(500 * time.Millisecond)}, 250 * time.Millisecond},
+		{"요청 ctx 가 더 짧다", []time.Time{at(300 * time.Millisecond), at(500 * time.Millisecond)}, 150 * time.Millisecond},
+		{"클라이언트가 더 짧다", []time.Time{at(800 * time.Millisecond), at(200 * time.Millisecond)}, 100 * time.Millisecond},
+		{"지난 기한", []time.Time{{}, at(-time.Second)}, -500 * time.Millisecond},
+	} {
+		if got := launchReadBudget(time.Second, now, c.dls...); got != c.want {
+			t.Errorf("%s: launchReadBudget = %v, 기대 %v", c.name, got, c.want)
+		}
+	}
+}
+
+// 클라이언트 기한(요청 머리로 받은 것)이 1초보다 짧으면 배너 갈래 읽기는 그 남은 몫의 절반 안에서 끊긴다 - 세션 열기는 성공이다.
+func TestLaunchPlaceRespectsTheClientDeadline(t *testing.T) {
+	s, repo := launchProjects(t)
+	c := context.Background()
+	lock, err := s.st.DB().BeginTx(c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback() }()
+	if _, err := lock.ExecContext(c, `LOCK TABLE project_subproject IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	const client = 600 * time.Millisecond
+	start := time.Now()
+	res, err := s.OpenSession(c, OpenSessionInput{Project: "p", ProjectPath: repo + "/p", MachineID: "m", Hostname: "m",
+		Worktree: "/w/cd", CCSessionID: "cc-cd", Harness: "claude", LaunchRel: strp("board"), ClientDeadline: start.Add(client)})
+	if err != nil {
+		t.Fatalf("갈래 읽기가 막혀도 세션 열기는 성공이어야 한다: %v", err)
+	}
+	if took := time.Since(start); took >= client {
+		t.Fatalf("세션 열기가 %v 걸렸다 - 클라이언트 기한(%v) 안에 돌아와야 한다(하위 기한 1초 그대로면 넘는다)", took, client)
+	}
+	if res.Launch != nil || res.Session.ID == "" {
+		t.Fatalf("응답 = launch %+v session %q - 배너 생략 · 세션 있음이어야 한다", res.Launch, res.Session.ID)
+	}
+}

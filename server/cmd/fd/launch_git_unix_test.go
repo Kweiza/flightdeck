@@ -42,12 +42,12 @@ func launchFakeGit(t *testing.T, common string, hold bool) (envOut, pidOut strin
 	return envOut, pidOut
 }
 
-func launchApp(common string) *App {
+func launchApp() *App {
 	env := map[string]string{"CLAUDE_PROJECT_DIR": "/"}
 	return &App{
 		env:  func(k string) (string, bool) { v, ok := env[k]; return v, ok },
 		log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-		proj: ProjectCoord{CommonDirRaw: common},
+		proj: ProjectCoord{Worktree: "/"},
 	}
 }
 
@@ -60,7 +60,7 @@ func TestLaunchRelGitDropsRepoEnvironment(t *testing.T) {
 	for _, k := range scrubbed {
 		t.Setenv(k, "/elsewhere")
 	}
-	rel := launchApp(common).launchRel(context.Background())
+	rel := launchApp().launchRel(context.Background())
 	if rel == nil || *rel != "board" {
 		t.Fatalf("가짜 git 으로 잰 띄운 자리 = %v, board 여야 한다", rel)
 	}
@@ -88,7 +88,7 @@ func TestLaunchRelGitDoesNotWaitForAPipeHolder(t *testing.T) {
 	common := t.TempDir()
 	launchFakeGit(t, common, true)
 	start := time.Now()
-	rel := launchApp(common).launchRel(context.Background())
+	rel := launchApp().launchRel(context.Background())
 	if took := time.Since(start); took > launchGitBudget {
 		t.Fatalf("파이프를 쥔 손자를 %v 기다렸다 - WaitDelay(%v) 안에 돌아와야 한다", took, launchGitWaitDelay)
 	}

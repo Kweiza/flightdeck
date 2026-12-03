@@ -247,18 +247,74 @@ func TestLaunchRelKeepsTrailingSpaceInGitDir(t *testing.T) {
 	}
 }
 
-func TestRawCommonDir(t *testing.T) {
-	for _, c := range []struct{ out, want string }{
-		{"/r/gd \n/r/w\n", "/r/gd "},
-		{" /r/gd\n/r/w\n", " /r/gd"},
-		{"/r/gd\n/r/w", ""},          // 끝 줄바꿈 없음
-		{"/r/g\nd\n/r/w\n", ""},      // 이름의 개행
-		{"/r/gd\n", ""},              // 줄 하나
-		{"/r/gd\n/r/w\n\n", ""},      // 줄 셋
-		{"/r/gd/\n/r/w\n", "/r/gd/"}, // Clean 하지 않는다
+func TestLaunchGitLines(t *testing.T) {
+	for _, c := range []struct{ out, common, prefix string }{
+		{"/r/gd \nboard/\n", "/r/gd ", "board/"},
+		{" /r/gd\n\n", " /r/gd", ""},
+		{"/r/gd/\n x /\n", "/r/gd/", " x /"}, // Clean · TrimSpace 하지 않는다
+		{"/r/gd\nboard/", "", ""},            // 끝 줄바꿈 없음
+		{"/r/g\nd\n\n", "", ""},              // 이름의 개행
+		{"/r/gd\n", "", ""},                  // 줄 하나
+		{"/r/gd\nboard/\n\n", "", ""},        // 줄 셋
+		{"\nboard/\n", "", ""},               // 빈 공통 디렉토리
 	} {
-		if got := RawCommonDir(c.out); got != c.want {
-			t.Errorf("RawCommonDir(%q) = %q, 기대 %q", c.out, got, c.want)
+		common, prefix, ok := launchGitLines(c.out)
+		if ok != (c.common != "") || common != c.common || prefix != c.prefix {
+			t.Errorf("launchGitLines(%q) = (%q, %q, %v), 기대 (%q, %q)", c.out, common, prefix, ok, c.common, c.prefix)
 		}
+	}
+}
+
+// 훅 환경의 GIT_COMMON_DIR 이 다른 저장소를 가리켜도 board/ 에서 띄운 세션의 띄운 자리는 board 다 - 세션 쪽과 띄운 쪽 공통
+// 디렉토리를 같은 실행기(저장소 환경을 지운 git)로 잰다. 세션 쪽만 그 환경을 물려받으면 「확인된 다른 저장소」("")로 잘못 확정된다.
+func TestLaunchRelIgnoresInheritedGitCommonDirOnBothSides(t *testing.T) {
+	h := newHarness(t)
+	r := newLaunchRepo(t, "repo")
+	other := newLaunchRepo(t, "other")
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(other.root, ".git"))
+	env := inboxEnv(h, map[string]string{"CLAUDE_PROJECT_DIR": filepath.Join(r.root, "board")})
+	if code, out := h.runEnv(env, hookPayload("SessionStart", "cc-gcd", r.root), "hook", "session-start", "--harness", "claude"); code != 0 {
+		t.Fatalf("session-start %d: %s", code, out)
+	}
+	if row, s := h.sessionAt(t, r.root, "cc-gcd"); relOf(row) != `"board"` || s == "" {
+		t.Fatalf("다른 저장소의 GIT_COMMON_DIR 을 물려받은 훅의 행 = rel %s sock %q (board 여야 한다)", relOf(row), s)
+	}
+}
+
+// 짧은 클라이언트 기한(FD_TIMEOUT=500ms)에 정의 표가 잠겨 있어도 세션 열기 성공 응답이 그 기한 안에 와서 받는 곳 적기(소켓 등록)까지
+// 이어진다 - CLI 가 자기 기한을 요청 머리에 싣고 서버가 배너 갈래 읽기를 그 절반 안에서 끊는다. 고정 1초면 훅이 먼저 만료된다.
+func TestShortClientTimeoutStillRegistersTheSocketWhileDefinitionsAreLocked(t *testing.T) {
+	h := newHarness(t)
+	px := newHookProxy(t, h)
+	r, _ := launchWithBoard(t, h, px.srv.URL)
+	var opened atomic.Int32
+	px.set(func(req *http.Request) string {
+		if isSessionOpen(req) && req.Header.Get("FD-Client-Timeout-Ms") != "" {
+			opened.Add(1)
+		}
+		return proxyPass
+	})
+
+	// 끼움 자리: 다른 연결이 정의 표를 ACCESS EXCLUSIVE 로 쥔다 - 배너 갈래 읽기는 그 잠금을 기다린다.
+	lock, err := h.st.DB().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback() }()
+	if _, err := lock.Exec(`LOCK TABLE project_subproject IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	env := inboxEnv(h, map[string]string{"CLAUDE_PROJECT_DIR": filepath.Join(r.root, "board"), "FD_URL": px.srv.URL,
+		"FD_TIMEOUT": "500ms", EnvMessagingSocket: "/tmp/fd-launch-test/short.sock"})
+	code, out := h.runEnv(env, hookPayload("SessionStart", "cc-short", r.root), "hook", "session-start", "--harness", "claude")
+	_ = lock.Rollback()
+	if code != 0 {
+		t.Fatalf("session-start %d: %s", code, out)
+	}
+	if _, s := h.sessionAt(t, r.root, "cc-short"); s != "/tmp/fd-launch-test/short.sock" {
+		t.Fatalf("짧은 클라이언트 기한 · 정의 표 잠금에서 받는 곳 = %q (short.sock 이어야 한다)\n%s", s, out)
+	}
+	if opened.Load() == 0 {
+		t.Fatal("세션 열기가 클라이언트 기한 머리를 싣지 않았다")
 	}
 }

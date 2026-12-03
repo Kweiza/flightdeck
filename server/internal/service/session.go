@@ -46,6 +46,9 @@ type OpenSessionInput struct {
 	// 갈래) 계산에만 쓴다. 정규형 검사(judge.CanonicalLaunchRel)에 걸리면 생략으로 친다(세션 열기는 거절하지 않는다 - launchObservation).
 	LaunchRel *string
 	Attended  *bool
+	// ClientDeadline 은 요청한 클라이언트의 HTTP 기한이 끝나는 때다(api 가 요청 머리 FD-Client-Timeout-Ms 로 짓는다). 제로값은
+	// 모름이다. 배너 갈래 읽기(launchPlace)의 하위 기한만 이 값을 본다 - 세션 열기 본체는 이 기한으로 끊지 않는다.
+	ClientDeadline time.Time
 }
 
 // SessionResult 는 세션 하나를 연 결과다.
@@ -454,7 +457,7 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 	// 세션 행의 프로젝트(sess.Project) 정의로 잰다: 3중키 재개는 요청 프로젝트와 다른 프로젝트 행을 이을 수 있고, 받는 곳은 그 행의
 	// 프로젝트에서 조회된다.
 	if in.LaunchRel != nil {
-		res.Launch = s.launchPlace(ctx, sess.Project, in.LaunchRel)
+		res.Launch = s.launchPlace(ctx, sess.Project, in.LaunchRel, in.ClientDeadline)
 	}
 	s.log.InfoContext(ctx, "세션 열림",
 		"project", proj.ID, "session_id", sess.ID, "created", created,

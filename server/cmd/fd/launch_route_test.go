@@ -241,20 +241,25 @@ func TestLaunchRelOf(t *testing.T) {
 		real               func(string) (string, error)
 		want, why          string
 	}{
-		{"root", "/r/.git\n\n", "/r/.git", same, `""`, ""},
-		{"sub", "/r/.git\nboard/src/\n", "/r/.git", same, `"board/src"`, ""},
-		{"space kept", "/r/.git\n my dir /\n", "/r/.git", same, `" my dir "`, ""},
-		{"other repo", "/q/.git\nboard/\n", "/r/.git", same, `""`, ""},
-		{"same repo through a link", "/link/.git\nboard/\n", "/r/.git", link, `"board"`, ""},
-		{"no trailing newline", "/r/.git\nboard/", "/r/.git", same, "<nil>", "shape"},
-		{"newline in name", "/r/.git\na\nb/\n", "/r/.git", same, "<nil>", "shape"},
-		{"newline in name after slash", "/r/.git\na/\nb/\n", "/r/.git", same, "<nil>", "shape"},
-		{"prefix without slash", "/r/.git\nboard\n", "/r/.git", same, "<nil>", "shape"},
-		{"empty common", "\nboard/\n", "/r/.git", same, "<nil>", "shape"},
+		{"root", "/r/.git\n\n", "/r/.git\n\n", same, `""`, ""},
+		{"sub", "/r/.git\nboard/src/\n", "/r/.git\n\n", same, `"board/src"`, ""},
+		{"session prefix ignored", "/r/.git\nboard/\n", "/r/.git\nx/\n", same, `"board"`, ""},
+		{"space kept", "/r/.git\n my dir /\n", "/r/.git\n\n", same, `" my dir "`, ""},
+		{"other repo", "/q/.git\nboard/\n", "/r/.git\n\n", same, `""`, ""},
+		{"trailing space is another repo", "/r/gd\nboard/\n", "/r/gd \n\n", same, `""`, ""},
+		{"same repo through a link", "/link/.git\nboard/\n", "/r/.git\n\n", link, `"board"`, ""},
+		{"no trailing newline", "/r/.git\nboard/", "/r/.git\n\n", same, "<nil>", "shape"},
+		{"newline in name", "/r/.git\na\nb/\n", "/r/.git\n\n", same, "<nil>", "shape"},
+		{"newline in name after slash", "/r/.git\na/\nb/\n", "/r/.git\n\n", same, "<nil>", "shape"},
+		{"prefix without slash", "/r/.git\nboard\n", "/r/.git\n\n", same, "<nil>", "shape"},
+		{"empty common", "\nboard/\n", "/r/.git\n\n", same, "<nil>", "shape"},
 		{"no session repo", "/r/.git\nboard/\n", "", same, "<nil>", "shape"},
-		{"realpath fails", "/r/.git\nboard/\n", "/r/.git", fail, "<nil>", "realpath"},
-		{"bad utf8", "/r/.git\n\xff/\n", "/r/.git", same, "<nil>", "utf8"},
-		{"dotdot", "/r/.git\n../x/\n", "/r/.git", same, "<nil>", "dot_part"},
+		{"session one line", "/r/.git\nboard/\n", "/r/.git\n", same, "<nil>", "shape"},
+		{"session newline in name", "/r/.git\nboard/\n", "/r/g\nd\n\n", same, "<nil>", "shape"},
+		{"session no trailing newline", "/r/.git\nboard/\n", "/r/.git\n", same, "<nil>", "shape"},
+		{"realpath fails", "/r/.git\nboard/\n", "/r/.git\n\n", fail, "<nil>", "realpath"},
+		{"bad utf8", "/r/.git\n\xff/\n", "/r/.git\n\n", same, "<nil>", "utf8"},
+		{"dotdot", "/r/.git\n../x/\n", "/r/.git\n\n", same, "<nil>", "dot_part"},
 	}
 	for _, c := range cases {
 		rel, why := launchRelOf(c.out, c.session, c.real)

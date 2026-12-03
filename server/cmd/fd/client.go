@@ -10,10 +10,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/buildinfo"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
@@ -294,6 +296,18 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 	}
 }
 
+// requestTimeout 은 이 요청이 실제로 갖는 기한이다. 순수 함수다: HTTP 클라이언트 제한 httpTimeout(0 은 없음)과 ctx 기한의 남은 몫 중
+// 짧은 것. 둘 다 없으면 0 이다.
+func requestTimeout(ctx context.Context, httpTimeout time.Duration, now time.Time) time.Duration {
+	d := httpTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		if left := dl.Sub(now); d <= 0 || left < d {
+			d = left
+		}
+	}
+	return d
+}
+
 // do 는 요청 하나를 보낸다. 미도달은 ErrUnreachable 로, 상태코드 거절은 APIError 로 가른다.
 // do 는 요청 하나를 보낸다. 세 번째 반환값은 **서버가 이 요청을 재생으로 접었는가**다.
 //
@@ -327,6 +341,10 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 	}
 	if idem != "" {
 		req.Header.Set("Idempotency-Key", idem)
+	}
+	if d := requestTimeout(ctx, c.HTTP.Timeout, time.Now()); d >= time.Millisecond {
+		// 서버가 부가 표시의 하위 기한을 이 기한 안으로 줄인다(세션 열기의 배너 갈래 - api.ClientTimeoutHeader).
+		req.Header.Set(api.ClientTimeoutHeader, strconv.FormatInt(d.Milliseconds(), 10))
 	}
 	// 요청 머리가 한 번이라도 망에 쓰였는가 - 쓰인 뒤의 실패는 「결과 모름」이다(ErrOutcomeUnknown). 전송이 같은 요청을 다른
 	// 연결로 다시 보내도(멱등 키가 있는 요청) 한 번 쓰였으면 참으로 남는다.

@@ -528,9 +528,11 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   그대로다).
   **채우는 자리**(2026-12-03): fd 훅이 선언 하네스가 claude 일 때만 잰다(codex 훅은 부모 환경을 물려받는다 - 생략). `attended` 는 환경
   (`CLAUDE_CODE_SESSION_ATTENDED`, 없으면 entrypoint), `launch_rel` 은 `CLAUDE_PROJECT_DIR` 에서 `git rev-parse --path-format=absolute
-  --git-common-dir --show-prefix` 한 번(2초 · 4 KiB · 출력 파이프 대기 200ms, 훅 환경의 GIT_DIR · GIT_WORK_TREE · GIT_COMMON_DIR ·
-  GIT_INDEX_FILE · 개체 자리 · GIT_CEILING_DIRECTORIES 를 지운 환경 - `gitreader.Env`): 그 공통 디렉토리와 세션 워크트리의 공통
-  디렉토리(세션 쪽도 `git rev-parse` 출력 원문 - 끝 줄바꿈 하나만 떼고 TrimSpace · Clean 없이, `RawCommonDir`)가 실경로로 **정확히** 같으면
+  --git-common-dir --show-prefix`, 그리고 **세션 워크트리에서 같은 명령을 같은 실행기로** 한 번 더(합계 2초 · 출력마다 4 KiB · 출력
+  파이프 대기 200ms, 두 번 모두 훅 환경의 GIT_DIR · GIT_WORK_TREE · GIT_COMMON_DIR · GIT_INDEX_FILE · 개체 자리 ·
+  GIT_CEILING_DIRECTORIES 를 지운 환경 - `gitreader.Env`, `measureLaunchRel`이 실행기 하나로 두 자리를 잰다 - 세션 쪽만 훅 환경을
+  물려받으면 다른 저장소를 가리키는 GIT_COMMON_DIR 이 같은 워크트리의 board/ 를 「다른 저장소」로 만든다): 두 공통 디렉토리(출력 원문 -
+  끝 줄바꿈 하나만 떼고 TrimSpace · Clean 없이, `launchGitLines`)가 실경로로 **정확히** 같으면
   prefix 에서 끝 `/` 하나를 뗀 값, 둘 다 풀렸는데 다르면(확인된 다른 저장소) `""`, 출력 꼴 어긋남(줄이 정확히 둘이 아님 - 이름의
   개행) · 실경로 못 풂 · 정규형 거절 · git 실패면 생략(NULL). 줄 · 경로를 다듬지 않는다(공백 · 빈 prefix 그대로). SessionStart 의 세션
   열기가 싣고(배너 갈래용 - 저장 안 함), **받는 곳 적기(`PUT /sessions/{id}/inbox`)가 같은 관측을 소켓과 함께 싣는다**(관측 실패는
@@ -541,7 +543,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   응답의 `launch`(`{subproject?}`)는 이번 요청이 실은 띄운 자리가 **실제로 연 세션 행의 프로젝트**(3중키 재개는 요청과 다른 프로젝트
   행을 이을 수 있다)의 어느 갈래에 드는가(`judge.LaunchBranch` - 살아 있는
   정의 하나 안이면 그 이름, 뿌리 · 넓음 · 범위 밖 · 멤버 자리 · 다른 저장소는 프로젝트 몫, NULL 은 모름)이고 커밋 뒤 읽기 스냅숏에서
-  짓는다(못 읽거나 짧은 하위 기한 - 1초, 요청 기한이 있으면 남은 몫의 절반 이하 - 을 넘기면 칸 없음, 본 응답은 그대로). 역할이 아니라 자리다: 조정 세션인가는 훅이 자기 로컬 관측으로 정하고, 배너 첫 줄에 「이 세션: 서브
+  짓는다(못 읽거나 짧은 하위 기한 - 1초, 요청 기한 · 클라이언트 기한이 있으면 각각 남은 몫의 절반 이하 - 을 넘기면 칸 없음, 본 응답은 그대로. 클라이언트 기한은 fd 가 모든 요청에 싣는 머리 `FD-Client-Timeout-Ms`(HTTP 제한과 ctx 기한 중 짧은 것, 밀리초 정수 1 ~ 3600000 - 없거나 꼴이 틀리면 1초 규칙)를 핸들러에 닿은 때부터 잰다 - 짧은 FD_TIMEOUT 에서 정의 표가 잠겨도 훅이 성공 응답을 받아 받는 곳 적기까지 간다). 역할이 아니라 자리다: 조정 세션인가는 훅이 자기 로컬 관측으로 정하고, 배너 첫 줄에 「이 세션: 서브
   프로젝트 X 조정」 · 「이 세션: 프로젝트 조정」과 받는 곳 적기의 결과(보드 알림 받음 · 이 기계에 보드 없음 · 등록 못 함 - 서버 거절 · 보내기 전 미도달, 등록 미확인 - 요청은 나갔는데
   응답을 잃음)를 따로 붙인다.
 - **서브 프로젝트 붙이기(갈래)**: 카드의 갈래는 **읽을 때 계산하고 저장하지 않는다**(`judge.SubprojectScopeOf` 로 스냅숏마다 정의 ·
