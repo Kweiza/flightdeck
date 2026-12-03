@@ -393,6 +393,12 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   거절은 카드를 읽기 전이라 카드 유무와 무관하게 같은 403 `route_forbidden` 이다. 쿼리는 원문을 먼저 해석해 실패하면 어느 키든 400
   `bad_query` 다(`URL.Query()` 는 깨진 쌍을 버려 item 만 깨진 요청이 옛 전체 응답이 된다). 카드별 길은 project 를 다듬지 않는다 -
   앞뒤 공백 · 두 번은 400 `bad_project`. item 이 없으면(해석 성공) 옛 핸들러 · 응답 바이트 그대로다.
+  **걷는 쪽**(보드 `session_inbox.py`): 사다리를 다시 묻지 않고 받은 한 벌을 첫 칸부터 걷는다. 전송 결과는 셋 - 보내기 전 확정 실패
+  (연결 안 섬) · 소켓에 씀 · 미확인(연결 뒤 쓰기 끊김) - 이고 확정 실패뿐인 칸만 다음 칸으로 올린다(미확인을 다른 세션에 울리면 중복,
+  「소켓에 씀」은 수신 확인이 아니다). 한 알림은 16곳 · 6초를 첫 GET · 소켓 · DELETE 가 같은 남은 몫으로 쓰고 넘으면 미시도 수 · 사유를
+  싣는다. 확정된 죽은 주소만 읽은 `seen_at`(관측 세대 - 받는 곳을 적을 때마다 새로 찍힌다)을 실어 지운다. 섞인 판: `route` 없는 200 은
+  예전 규칙, `rungs: []` 는 확정 빈, 망가진 `route` · 404 `not_found` · 403 · 400 · 5xx 는 읽기 실패이고 item 을 빼고 전체로 다시 묻지
+  않는다. 옛 등록 파일(0.45.x)은 ⑤ 에 합치고 중복은 사다리 전체에 견준다.
 - `signal` — 생존 "사실"이지 판정이 아니다. `kind ∈ {prompt, tool, mcp, commit, push}`.
   **PK 가 `(session_id, kind)` 라 종류별 한 행이고 갱신된다 — 횟수·간격·이력이라는 값이 없다.**
   그것들의 재료는 `event` 표뿐이다(§10). 이 문장이 여기 있는 이유는 §4 아래에 있다.
@@ -1355,7 +1361,7 @@ GET    /sessions?id=<카드>             (카드 id 로 지목 — 좌표 해석
 POST   /sessions/{id}/signals       POST   /sessions/{id}/workspaces  ← 클라이언트 0건(아래)
 POST   /sessions/{id}/rekey         (훅 전용 — /clear·compact 로 갈린 대화의 새 cc 를 카드에 반영)
 PUT    /sessions/{id}/inbox         (훅 전용: 사람이 연 세션의 받는 곳(소켓 · 권한 모드 · 그 프로세스의 launch_rel · attended · launch_observed - 관측을 쓰는 유일한 자리), 보드 초인종의 배달 주소. 토큰은 칸이 없다. 조정 세션이 아니면 409 not_coordinator)
-DELETE /sessions/{id}/inbox         (보드 전용: 연결이 안 되는 소켓의 받는 곳을 지운다, 소켓이 같을 때만)
+DELETE /sessions/{id}/inbox         (보드 전용: 확정된 죽은 소켓의 받는 곳을 지운다, 소켓이 같을 때만 - seen_at 이 실리면 그 관측 세대까지 같을 때만, 못 읽는 seen_at 은 400)
 GET    /inbox?project&machine&legacy  (보드 전용: 그 프로젝트 · 그 기계의 받는 곳. legacy 는 옮겨 가는 동안 옛 등록 파일의 「cc:띄운 폴더」를 묻는다)
 GET    /inbox?project&item&machine&legacy  (보드 전용: 카드 하나의 받는 세션 사다리 route{project,item,attach,rungs[{rung,name,subproject?,sessions}],degraded?} 와 첫 칸 inbox. item 없으면 위 응답 바이트 그대로, 해석 못 한 쿼리 400 bad_query, item 빈 값 · 두 번은 400 bad_item, project 앞뒤 공백 · 두 번은 400 bad_project, 카드 없음 404 not_found, accounts 단계에서 소유자 기기가 아니면 카드 조회 전 403 route_forbidden, 후보 256 초과 500 too_many_candidates)
 GET    /items/next                  POST   /items

@@ -840,7 +840,8 @@ def transport_refusal(url):
     return "모르는 주소 체계(%s) - fd 주소는 http(루프백) · https 만" % scheme[:20]
 
 
-def fd_call(method, path, body=None, **query):
+def fd_call(method, path, body=None, timeout=None, **query):
+    """fd 에 한 요청 -> (코드, 본문). timeout 은 이 요청의 기한(초, 생략이면 TIMEOUT) - 세션 알림은 한 알림의 남은 예산을 넘긴다."""
     try:
         base, token = fd_config()
     except (OSError, ValueError) as e:
@@ -858,7 +859,7 @@ def fd_call(method, path, body=None, **query):
         headers["Idempotency-Key"] = "fdboard:" + uuid.uuid4().hex
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with FD_OPENER.open(req, timeout=TIMEOUT) as r:
+        with FD_OPENER.open(req, timeout=timeout or TIMEOUT) as r:
             status = r.status
             try:
                 return status, json.load(r)
@@ -879,8 +880,8 @@ def fd_call(method, path, body=None, **query):
         return 502, {"error": {"code": "fd_unreachable", "message": "flightdeck 서버에 닿지 않음: %s" % e}}
 
 
-def fd_get(path, **query):
-    return fd_call("GET", path, **query)
+def fd_get(path, timeout=None, **query):
+    return fd_call("GET", path, timeout=timeout, **query)
 
 
 def fd_post(path, body):
@@ -947,9 +948,13 @@ def fd_error_of(code, body):
     return "http_%d" % code if isinstance(code, int) and 100 <= code <= 599 else "unknown"
 
 
-def drop_inbox(session_id, sock):
-    """연결이 안 되는 소켓의 받는 곳을 fd 원장에서 지운다(소켓이 같을 때만, README 「세션에 알림」)."""
-    return fd_call("DELETE", "/api/v1/sessions/" + urllib.parse.quote(session_id, safe="") + "/inbox", {"socket": sock})
+def drop_inbox(session_id, sock, seen_at=None, timeout=None):
+    """연결이 안 되는 소켓의 받는 곳을 fd 원장에서 지운다(소켓과, 실렸으면 읽은 관측 세대 seen_at 이 같을 때만 - README 「세션에 알림」).
+    seen_at 을 모르는 옛 서버는 그 칸을 버리고 소켓만 맞댄다."""
+    body = {"socket": sock}
+    if isinstance(seen_at, str) and seen_at:
+        body["seen_at"] = seen_at
+    return fd_call("DELETE", "/api/v1/sessions/" + urllib.parse.quote(session_id, safe="") + "/inbox", body, timeout=timeout)
 
 
 def item_path(iid):

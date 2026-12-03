@@ -130,12 +130,23 @@ func (s *Store) PutInbox(ctx context.Context, sessionID, socket, mode string, ob
 // DropInbox 는 세션의 받는 곳을 지운다. **소켓이 같을 때만** 지운다: 보드가 죽은 소켓을 본 사이에
 // 훅이 새 소켓을 적었으면 그 새 값은 산다. 지운 행 수(0 또는 1)를 낸다.
 //
+// seenAt 이 nil 이 아니면 **관측 세대**도 같을 때만 지운다(seen_at - 받는 곳을 적을 때마다 새로 찍힌다). 소켓 경로는 프로세스 id 로
+// 지어져 다시 쓰이므로, 보드가 읽은 뒤 같은 세션이 같은 경로로 다시 적었으면(새 프로세스) 소켓만 맞대서는 그 새 등록을 지운다.
+// 세대는 정확 일치다: 저장 해상도(마이크로초) 밖의 자리가 있는 값은 어느 행과도 같지 않다(0 행). nil 은 옛 보드(소켓만)다.
+//
 // ★ 단발 트랜잭션(전역 잠금)으로 지운다. 트랜잭션 밖에서 곧장 지우면, 같은 세션의 받는 곳을 적는 쓰기가
 // 전역 잠금을 쥐고 아직 그 행을 안 만진 사이에 삭제가 먼저 커밋된다 - 쓰기를 한 줄로 세운 규칙의 구멍이다.
-func (s *Store) DropInbox(ctx context.Context, sessionID, socket string) (int64, error) {
+func (s *Store) DropInbox(ctx context.Context, sessionID, socket string, seenAt *time.Time) (int64, error) {
+	q, args := `DELETE FROM session_inbox WHERE session_id = ? AND socket = ?`, []any{sessionID, socket}
+	if seenAt != nil {
+		if !seenAt.Equal(seenAt.Truncate(time.Microsecond)) {
+			return 0, nil
+		}
+		q, args = q+` AND seen_at = ?`, append(args, fmtTime(*seenAt))
+	}
 	var n int64
 	err := s.Tx(ctx, func(t *Tx) error {
-		res, err := t.tx.ExecContext(t.ctx, `DELETE FROM session_inbox WHERE session_id = ? AND socket = ?`, sessionID, socket)
+		res, err := t.tx.ExecContext(t.ctx, q, args...)
 		if err != nil {
 			return fmt.Errorf("세션 받는 곳 지우기 실패(session_id=%q): %w", clip(sessionID, 64), err)
 		}

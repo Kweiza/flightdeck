@@ -426,7 +426,7 @@ func TestPGDropInboxWaitsForTheGlobalLock(t *testing.T) {
 	a := hold(t, s.Tx, nil)
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.DropInbox(ctx, "s1", "/s/1")
+		_, err := s.DropInbox(ctx, "s1", "/s/1", nil)
 		done <- err
 	}()
 	if finished, err := finishedOrWaiting(t, "지우기가 끝나거나 잠금을 기다린다", s, done); finished {

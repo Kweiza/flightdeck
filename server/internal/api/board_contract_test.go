@@ -177,7 +177,7 @@ func TestBoardReadsTheseFields(t *testing.T) {
 		t.Fatalf("inbox 가 %d건이다: 적은 하나여야 한다", len(rows))
 	}
 	row := obj("inbox[]", rows[0])
-	has("inbox[]", row, "session_id", "cc_session_id", "socket", "mode")
+	has("inbox[]", row, "session_id", "cc_session_id", "socket", "mode", "seen_at")
 	if row["cc_session_id"] != "cc-board" || row["socket"] != "/tmp/fd-test/inbox.sock" || row["mode"] != "bypassPermissions" {
 		t.Fatalf("inbox[] 값이 어긋났다: %v", row)
 	}
@@ -188,8 +188,22 @@ func TestBoardReadsTheseFields(t *testing.T) {
 	if n := len(list("다른 기계 inbox", other["inbox"])); n != 0 {
 		t.Fatalf("다른 기계로 물었는데 받는 곳이 %d건 나왔다", n)
 	}
+	// 관측 세대(seen_at): 보드는 읽은 행의 seen_at 을 그대로 실어, 그 사이 다시 적힌 받는 곳(같은 경로의 새 등록)을 안 지운다.
+	// 못 읽는 seen_at 은 400 이다(소켓만 맞대는 옛 길로 접지 않는다).
+	seen, _ := row["seen_at"].(string)
+	if w := e.write(http.MethodDelete, "/api/v1/sessions/"+sess+"/inbox", map[string]any{
+		"socket": "/tmp/fd-test/inbox.sock", "seen_at": "어제",
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("못 읽는 seen_at 의 지우기가 %d 다: 400 이어야 한다(%s)", w.Code, w.Body.String())
+	}
+	oldGen := e.okBody(t, e.write(http.MethodDelete, "/api/v1/sessions/"+sess+"/inbox", map[string]any{
+		"socket": "/tmp/fd-test/inbox.sock", "seen_at": "2000-01-01T00:00:00Z",
+	}), "옛 세대로 지우기")
+	if oldGen["dropped"] != float64(0) {
+		t.Fatalf("다른 세대로 지운 행이 %v 다: 0 이어야 한다", oldGen["dropped"])
+	}
 	gone := e.okBody(t, e.write(http.MethodDelete, "/api/v1/sessions/"+sess+"/inbox", map[string]any{
-		"socket": "/tmp/fd-test/inbox.sock",
+		"socket": "/tmp/fd-test/inbox.sock", "seen_at": seen,
 	}), "받는 곳 지우기")
 	if gone["dropped"] != float64(1) {
 		t.Fatalf("지운 행이 %v 다: 1 이어야 한다", gone["dropped"])

@@ -1321,6 +1321,34 @@ class BoardScript(unittest.TestCase):
         self.assertEqual(r["dec"], [], "B 를 연 뒤 온 A 의 답으로 결정 카드를 그리기 시작했다")
         self.assertIn("본문-B", r["last_body"])
 
+    # ---- 세션 알림 상태 줄 ----
+
+    def test_told_line_separates_written_none_failed_unknown_untried(self):
+        """상태 줄(README 「세션에 알림」): 소켓에 씀 · 받을 세션 없음 · 시도 실패 · 미확인 · 미시도를 가르고, 서브 프로젝트 이름은 꼴
+        검사를 지난 것만 싣는다. 모르는 결과 · 꼴이 이상한 응답은 아무 글도 짓지 않는다(지어내지 않는다)."""
+        cases = [
+            ({"result": "written", "sent": 1, "rung": 2, "subproject": "board", "climbed": 0}, "알림: ② 서브 프로젝트 board 1곳 소켓에 씀(받았는지는 모름)"),
+            ({"result": "written", "sent": 2, "rung": 5, "climbed": 1}, "알림: ⑤ 프로젝트 전체로 올림, 2곳 소켓에 씀(받았는지는 모름)"),
+            ({"result": "written", "sent": 1, "rung": 2, "subproject": "<b>x</b>", "climbed": 0}, "알림: ② 서브 프로젝트 1곳 소켓에 씀(받았는지는 모름)"),
+            ({"result": "written", "sent": 1, "rung": 0, "climbed": 0}, "알림: 예전 규칙(프로젝트 전부) 1곳 소켓에 씀(받았는지는 모름)"),
+            ({"result": "written", "sent": 1, "rung": 9, "climbed": 2}, "알림: 1곳 소켓에 씀(받았는지는 모름)"),
+            ({"result": "written", "sent": 1, "rung": 1, "climbed": 0, "untried": 3, "untried_why": "cap"},
+             "알림: ① 카드 1곳 소켓에 씀(받았는지는 모름) · 미시도 3곳(16곳 상한)"),
+            ({"result": "unknown", "unknown": 1, "rung": 1, "climbed": 0}, "알림: ① 카드 1곳 전송 여부 미확인(다시 안 보냄)"),
+            ({"result": "failed", "failed": [{}, {}], "untried": 1, "untried_why": "deadline"}, "알림: 시도한 2곳 모두 연결 안 됨 · 미시도 1곳(시간 예산 넘음)"),
+            ({"result": "untried", "untried": 2, "untried_why": "zzz"}, "알림: 한 곳도 못 붙어 봄 · 미시도 2곳(사유 모름)"),
+            ({"result": "none"}, "알림: 받을 세션 없음"),
+            ({"result": "unread"}, "알림: 받는 곳을 못 읽음"),
+            ({"result": "constructor"}, ""), ({"result": "rm -rf"}, ""), ({}, ""), (None, ""), ("written", ""),
+            ({"ok": True, "sent": 1, "failed": []}, ""),  # 옛 보드 서버의 notify(result 없음): 지어내지 않는다
+        ]
+        code = (self.build([], ["const RUNG_LABEL =", "const UNTRIED_WHY =", "function toldLine("], "toldLine") +
+                "const toldLine = build({});\nconsole.log(JSON.stringify(%s.map((c) => toldLine(c[0]))));\n" % json.dumps(cases))
+        got = self.node(code)
+        for (n, want), g in zip(cases, got):
+            with self.subTest(n=n):
+                self.assertEqual(g, want)
+
     # ---- 동작 답 ----
 
     def test_post_2xx_needs_a_json_object(self):

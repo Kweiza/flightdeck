@@ -303,10 +303,35 @@ dialog .d-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 
   const humanTurn = (c, it) => it.State === "open" &&
     (c.view ? c.view.human_state === "todo" && !c.view.acted : (c.status_labels || []).includes("status:human"));
   function setStatus(text, err) { const s = $("#status"); s.textContent = text; s.classList.toggle("err", !!err); }
-  // 동작 뒤 세션 알림 결과(응답의 notify, README 「세션에 알림」). 못 보냈으면 확인 팝업: 동작은 저장됐고 세션이 다음에 inbox 로 읽는다.
+  // 세션 알림 결과의 상태 줄(README 「세션에 알림」): 소켓에 씀 · 받을 세션 없음 · 시도 실패 · 미확인 · 미시도를 가른다. 「소켓에 씀」은
+  // 수신 확인이 아니다. 글은 이 고정 표에서만 짓고 textContent 로 넣는다 - 서브 프로젝트 이름은 꼴 검사를 지난 것만 싣는다. 상태 줄은
+  // 다음 동작에 덮이는 표시다(카드마다 남는 표시가 아니다).
+  const RUNG_LABEL = { 0: "예전 규칙(프로젝트 전부)", 1: "① 카드", 2: "② 서브 프로젝트", 3: "③ 프로젝트", 4: "④ 워크스페이스 루트",
+    5: "⑤ 프로젝트 전체" };
+  const UNTRIED_WHY = { cap: "16곳 상한", deadline: "시간 예산 넘음" };
+  function toldLine(n) {
+    if (!n || typeof n !== "object") return "";
+    const num = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+    const named = n.rung === 2 && typeof n.subproject === "string" && new RegExp("^[a-z0-9][a-z0-9-]{0,39}$").test(n.subproject);
+    const at = Object.prototype.hasOwnProperty.call(RUNG_LABEL, n.rung) ? RUNG_LABEL[n.rung] + (named ? " " + n.subproject : "") : "";
+    const up = at && num(n.climbed) > 0 ? "로 올림," : "";
+    const lines = {
+      written: `${at}${up} ${num(n.sent)}곳 소켓에 씀(받았는지는 모름)`,
+      unknown: `${at}${up} ${num(n.unknown)}곳 전송 여부 미확인(다시 안 보냄)`,
+      failed: `시도한 ${Array.isArray(n.failed) ? n.failed.length : 0}곳 모두 연결 안 됨`,
+      untried: "한 곳도 못 붙어 봄",
+      none: "받을 세션 없음",
+      unread: "받는 곳을 못 읽음",
+    };
+    if (!Object.prototype.hasOwnProperty.call(lines, n.result)) return "";
+    const rest = num(n.untried) > 0 ? ` · 미시도 ${num(n.untried)}곳(${UNTRIED_WHY[n.untried_why] || "사유 모름"})` : "";
+    return "알림: " + lines[n.result].trim() + rest;
+  }
+  // 동작 뒤 세션 알림 결과(응답의 notify). 못 보냈으면 확인 팝업: 동작은 저장됐고 세션이 다음에 inbox 로 읽는다.
   function toldStatus(r, okText, also) {
     const w = r && r.notify && r.notify.warning;
-    if (okText) setStatus(okText);
+    const told = toldLine(r && r.notify);
+    if (okText || told) setStatus([okText, told].filter(Boolean).join(" · "));
     const lines = [also, w && `${okText || "저장함"}. ${w}. 조정 세션이 다음에 카드를 읽을 때 봅니다.`].filter(Boolean);
     if (lines.length) popup(lines.join("\n\n"), w ? "세션 알림" : "알림");
   }

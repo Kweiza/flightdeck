@@ -114,10 +114,29 @@ func TestInboxSkipsDoneAndDropsOnlyTheSameSocket(t *testing.T) {
 	if got := inboxSockets(t, s, "p1", "m1"); len(got) != 1 || got["cc-a"] == "" {
 		t.Fatalf("닫힌 카드가 읽혔다: %v", got)
 	}
-	if n, err := s.DropInbox(ctx, a.ID, "/s/other"); err != nil || n != 0 {
+	if n, err := s.DropInbox(ctx, a.ID, "/s/other", nil); err != nil || n != 0 {
 		t.Fatalf("다른 소켓으로 지우기 = (%d, %v), 0 행이어야 한다(그 사이 훅이 새 소켓을 적었을 수 있다)", n, err)
 	}
-	if n, err := s.DropInbox(ctx, a.ID, "/s/"+a.ID); err != nil || n != 1 {
+	// 관측 세대: 보드가 읽은 뒤 같은 세션이 같은 경로로 다시 적었으면(새 프로세스 - seen_at 이 새로 찍힌다) 읽은 세대로는 못 지운다.
+	read := inboxAt.UTC().Truncate(time.Microsecond)
+	if _, err := s.PutInbox(ctx, a.ID, "/s/"+a.ID, "", LaunchObs{}, inboxAt.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DropInbox(ctx, a.ID, "/s/"+a.ID, &read); err != nil || n != 0 {
+		t.Fatalf("다시 적힌 받는 곳을 옛 세대로 지우기 = (%d, %v), 0 행이어야 한다", n, err)
+	}
+	now := inboxAt.Add(time.Second).UTC().Truncate(time.Microsecond)
+	sub := now.Add(time.Nanosecond)
+	if n, err := s.DropInbox(ctx, a.ID, "/s/"+a.ID, &sub); err != nil || n != 0 {
+		t.Fatalf("저장 해상도 밖 자리가 있는 세대로 지우기 = (%d, %v), 0 행이어야 한다(정확 일치)", n, err)
+	}
+	if n, err := s.DropInbox(ctx, a.ID, "/s/"+a.ID, &now); err != nil || n != 1 {
+		t.Fatalf("지금 세대로 지우기 = (%d, %v), 1 행이어야 한다", n, err)
+	}
+	if _, err := s.PutInbox(ctx, a.ID, "/s/"+a.ID, "", LaunchObs{}, inboxAt); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DropInbox(ctx, a.ID, "/s/"+a.ID, nil); err != nil || n != 1 {
 		t.Fatalf("같은 소켓으로 지우기 = (%d, %v), 1 행이어야 한다", n, err)
 	}
 	if got := inboxSockets(t, s, "p1", "m1"); len(got) != 0 {

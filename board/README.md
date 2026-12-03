@@ -355,10 +355,16 @@ After handling, tidy the labels: close with `finish` when confirmed; `--rm statu
 
 ## Telling sessions
 
-After an owner action on the board (comment, done, choice, move, new card) is saved, the board posts one **doorbell** line into the inbox of every live,
-**human-opened** Claude Code session **on this Mac** among that card project's fd sessions (its worktrees included). Which project a session
-belongs to is what the fd ledger already decided (git-common-dir); the board does not judge it again by folder (nested repositories such as
-`~/a` and `~/a/repos/b` are each their own project). It uses Claude Code's
+After an owner action on the board (comment, done, choice, move, new card) is saved, the board posts one **doorbell** line **on this Mac** into the
+inbox of the sessions on the first step of that card's **receiving-session ladder** only. Receiving sessions are coordinating sessions, i.e.
+**human-opened** Claude Code sessions (see Registration). From the top the steps are ① the card's coordinating session (the same Claude Code session
+that dispatched, created or claims the card) ② the coordinating session of the card's sub-project (started inside that scope) ③ the project's
+coordinating session (started outside every sub-project scope) ④ when the card's project is a workspace member, the root's project coordinating
+session ⑤ every coordinating session of the project (the old rule). The server leaves out steps with no live session. The start place is what the fd
+hook records with the address: `CLAUDE_PROJECT_DIR` relative to its repository root (unknown for another repository or when it cannot be decided;
+an unknown session stands only on ① and ⑤). The fd server chooses (`GET /api/v1/inbox?project&item`), and which project a session belongs to is
+what the fd ledger already decided (git-common-dir); the board does not judge it again by folder (nested repositories such as `~/a` and
+`~/a/repos/b` are each their own project). It uses Claude Code's
 [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging). Registration is the fd hook (`server/cmd/fd/inbox.go`),
 sending is `session_inbox.py`, the unread warning is `inbox_watch.py`.
 
@@ -389,27 +395,55 @@ The receiving session sees exactly these two lines (the first is the preview lin
 - **Reading**: the board reads `GET /api/v1/inbox?project=<card project>&machine=<this Mac's fd machine-id>` (the machine-id lives where the fd client
   keeps it, `FD_STATE_DIR/machine-id` or `~/.flightdeck/machine-id`). Socket paths from another machine mean nothing here and may belong to someone
   else's session, hence the machine filter. Closed (done) cards are left out.
+  With the card id as `item=` (sent as is; the server finds `(project, item)` by exact match) the response's `route.rungs` carries the sessions per
+  step (`inbox` is the first step). With mixed server versions the board reads it like this:
+  - 200 without `route` (an old server that ignores item): the old rule, every address of the project (step number 0 in the result).
+  - `route.rungs: []`: an empty ladder the server confirmed. No ledger candidate is sent to (only old registrations below go, as ⑤).
+  - A broken `route` (step number or name off the contract, not ascending, not the card or project asked, any session line malformed): a read
+    failure, nothing is sent (dropping one line and walking on would empty that step and climb to the next).
+  - An fd-shaped 404 `not_found` (no such card), 403 `route_forbidden`, 400 (`bad_item`, `bad_query`, `bad_project`, `refused`) or 5xx
+    (`too_many_candidates` and the like): a read failure. **The board does not ask again without item for the whole project**: it cannot rebuild
+    per-card receiving rights, and it would turn a hidden card into a broadcast.
+  - A 404 or 405 not shaped like an fd error (a server before 018, without the inbox route): "fd 서버가 받는 곳 경로를 모름".
+  - A notice with no card id (a new card whose id fd did not return) asks without item, the old rule.
 - **While moving over (old registry files)**: sessions already running on a 0.45.x plugin write their address only to `BOARD_SESSIONS/<session_id>.json`.
   For each file the board sends the id and the folder the session was started in (`project_dir`, else `cwd`) as `legacy=<cc>:<folder>` (repeated) in
   the same GET, and sends only to the ones the ledger answers have an open card of this project on this machine containing that folder. Not by id
-  alone: one coordinating session opens cards in several projects, and by id alone other projects' doorbells reach it. Files without a folder are not asked. A session or socket that has a ledger address wins over a file. Files whose socket is dead, and files of
+  alone: one coordinating session opens cards in several projects, and by id alone other projects' doorbells reach it. Files without a folder are not asked.
+  A session or socket that has a ledger address wins over a file (checked against **every** step of the ladder). Old registrations rank with ⑤
+  and are sent together with ⑤ (a ⑤ step is added when there is none). Files whose socket is dead, and files of
   sessions or sockets that moved to the ledger, are removed. Those
   sessions move to the ledger when they reload the plugin (restart); once all have, this path and `BOARD_SESSIONS` go away.
 - **Rollout order**: the board runs this checkout's `board.py` under launchd, so a code change takes effect only after a restart. Roll out the
   server (container, migration 018), then restart the board (`launchctl kickstart -k gui/$(id -u)/<BOARD_LABEL>`), then the plugin. A new board
   meeting an old server warns "알림 못 보냄: fd 서버가 받는 곳 경로를 모름"; an old board does not see sessions on the new plugin (the unread
-  warning counts that gap).
-- **Send**: the line carries the card's current `session_id` (after any rekey), so a session that reused the socket path drops it. Addresses whose
-  socket refuses are removed (`DELETE /api/v1/sessions/{id}/inbox`, only if the socket still matches; for old registrations, the file). The envelope's `from-mode` names the receiving session's permission class (bypass or prompting). Claude Code lets a message into a
+  warning counts that gap). The receiving-session ladder (`item=`) and the observation generation (`seen_at`) are safe in any order: a new board
+  sends by the old rule to an old server, and an old board reads the old response unchanged from a new server.
+- **Send**: the board walks the steps from the top. Each attempt ends in one of three results: **failed before sending** (no connection, not a
+  byte went), **written to the socket** (the whole line), or **unknown** (the write broke after connecting; some or all of it may have gone). A step
+  with only confirmed failures passes the notice to the next step; any written or unknown attempt stops the walk. Unknown is never sent again to
+  another session, since that would duplicate it (there is no dedup contract). A session or socket already tried is not tried again lower down.
+  One notice shares 16 attempts and 6 seconds across the first GET, the sockets and the DELETEs from the same remaining budget (one socket waits at
+  most 2 seconds); past that it does not quietly send less, it reports the untried count and reason in the result.
+  The line carries the card's current `session_id` (after any rekey), so a session that reused the socket path drops it. Only **confirmed dead
+  addresses** (no socket file, connection refused) are removed (`DELETE /api/v1/sessions/{id}/inbox` with the socket and the `seen_at` read, only
+  if both still match: if the same session wrote the same path again after the read, `seen_at` changed and it survives; an old server without
+  `seen_at` matches the socket only; for old registrations, the file). Other connection failures, such as no permission, climb but remove nothing. The envelope's `from-mode` names the receiving session's permission class (bypass or prompting). Claude Code lets a message into a
   bypass session without a dialog only when it claims bypass, and into any other session when it does not claim bypass, so the board skips the
   approval dialog of bypass sessions (undocumented behaviour: if Claude Code changes it, notices get held in a dialog, which is the safe way to break).
   The mode is refreshed on every prompt, so the first notice right after a shift+tab mode change can be held in a dialog (approve or ignore it).
   A resumed session (`--continue`) or text injected mid-turn is not a prompt and does not refresh it. Setting Claude Code `/config`
   "Messages from your other sessions" to always deliver stops the holding across classes (it accepts every session on that Mac, so the rule
   that a receiver never follows a notice as an instruction stays the boundary).
-- **Result**: the response's `notify` field `{"ok", "sent", "failed": [{"session": first 8 chars, "why"}], "warning"?}`. When nothing was sent,
-  `warning` reads "알림 못 보냄: …" and the page shows a popup. The owner action itself is already saved. The log gets one
-  `BOARD_NOTIFY item=… action=… sent=N failed=…` line (no socket path, no content; an id that fails the check is logged as `-`).
+- **Result**: the response's `notify` field `{"ok", "sent", "failed": [{"session": first 8 chars, "why"}], "unknown", "untried", "untried_why"?,
+  "result", "rung"?, "rung_name"?, "subproject"?, "climbed"?, "warning"?}`. `result` is `written`, `unknown`, `failed` (every attempt failed for
+  sure), `untried` (the budget allowed no attempt), `none` (no session to receive) or `unread` (addresses could not be read); `rung` is the step it
+  stopped at (0 = the old rule), `climbed` the number of steps climbed, `subproject` the ② name (only when it passes `^[a-z0-9][a-z0-9-]{0,39}$`),
+  `untried_why` is `cap` (16) or `deadline` (6 s). The page's status line builds from a fixed table "알림: ② 서브 프로젝트 board 1곳 소켓에 씀
+  (받았는지는 모름)", "⑤ 프로젝트 전체로 올림, …", "받을 세션 없음", "시도한 N곳 모두 연결 안 됨", "전송 여부 미확인" or "미시도 N곳". The status
+  line is overwritten by the next action (there is no per-card lasting mark yet). When nothing was sent or something was untried, `warning` reads
+  "알림 못 보냄: …" or "미시도 N곳(…)" and the page shows a popup. The owner action itself is already saved. The log gets one
+  `BOARD_NOTIFY item=… action=… rung=N sent=N unknown=N untried=N failed=…` line (no socket path, no content; an id that fails the check is logged as `-`).
 - **Sent is not delivered**: `sent` only means written to the socket. Whether the receiver held it, dropped it, or got it and never read the inbox
   is unknown to the board. So the board records owner actions (saved writes on the public port) and `/api/inbox` reads on the local port in
   `BOARD_WATCH`, and when an action newer than the project's last read stays unread for more than `BOARD_UNREAD_MINUTES` (default 15) the page

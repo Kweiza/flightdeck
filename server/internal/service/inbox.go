@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -80,15 +81,25 @@ func (s *Service) PutInbox(ctx context.Context, sessionID, socket, mode string, 
 	return out, nil
 }
 
-// DropInbox 는 소켓이 같을 때만 받는 곳을 지운다(보드가 죽은 소켓을 봤을 때). 지운 행 수를 낸다.
-func (s *Service) DropInbox(ctx context.Context, sessionID, socket string) (int64, error) {
+// DropInbox 는 소켓이 같을 때만 받는 곳을 지운다(보드가 죽은 소켓을 봤을 때). 지운 행 수를 낸다. seenAt 이 nil 이 아니면 보드가 읽은
+// 그 행의 seen_at(RFC 3339) 이고, 관측 세대까지 같을 때만 지운다(store.DropInbox). 실렸는데 못 읽는 값은 거절이다 - 소켓만으로 지우는
+// 옛 길로 접지 않는다(그 사이 같은 경로로 다시 적은 등록을 지운다).
+func (s *Service) DropInbox(ctx context.Context, sessionID, socket string, seenAt *string) (int64, error) {
 	if err := s.actOnSession(ctx, sessionID, "session inbox"); err != nil {
 		return 0, err
 	}
 	if socket == "" {
 		return 0, inboxRefused("socket 이 비었다: 지울 받는 곳을 소켓으로 지목한다")
 	}
-	return s.st.DropInbox(ctx, sessionID, socket)
+	var gen *time.Time
+	if seenAt != nil {
+		at, err := time.Parse(time.RFC3339Nano, *seenAt)
+		if err != nil {
+			return 0, inboxRefused("seen_at 은 읽은 받는 곳의 seen_at 그대로(RFC 3339)여야 한다")
+		}
+		gen = &at
+	}
+	return s.st.DropInbox(ctx, sessionID, socket, gen)
 }
 
 // Inbox 는 한 프로젝트 · 한 기계의 받는 곳과, 물은 옛 등록 중 그 프로젝트 · 기계의 것이다.

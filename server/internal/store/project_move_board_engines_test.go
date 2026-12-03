@@ -118,7 +118,7 @@ func TestProjectWorkspaceInboxDeploySQLRuns(t *testing.T) {
 		if err != nil || !slices.Equal(live, []string{"cc-a"}) {
 			t.Fatalf("옛 등록 판정 = %v %v ([cc-a])", live, err)
 		}
-		if n, err := s.DropInbox(ctx, a.ID, "/run/a.sock"); err != nil || n != 1 {
+		if n, err := s.DropInbox(ctx, a.ID, "/run/a.sock", nil); err != nil || n != 1 {
 			t.Fatalf("받은편지함 지우기 = %d %v (1)", n, err)
 		}
 

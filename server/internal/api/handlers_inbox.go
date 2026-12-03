@@ -26,6 +26,13 @@ type inboxRequest struct {
 	Attended       *bool   `json:"attended"`
 }
 
+// dropInboxRequest 는 지우기 요청이다. SeenAt 은 보드가 읽은 그 행의 seen_at(관측 세대)이고, 실리면 세대까지 같을 때만 지운다
+// (store.DropInbox). 생략(옛 보드)은 소켓만 맞댄다.
+type dropInboxRequest struct {
+	Socket string  `json:"socket"`
+	SeenAt *string `json:"seen_at"`
+}
+
 // handlePutInbox 는 세션의 받는 곳을 적는다(있으면 고친다).
 func (s *server) handlePutInbox(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -43,15 +50,15 @@ func (s *server) handlePutInbox(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"inbox": out})
 }
 
-// handleDropInbox 는 소켓이 같을 때만 받는 곳을 지운다(보드가 연결이 안 되는 소켓을 봤을 때).
+// handleDropInbox 는 소켓(실렸으면 관측 세대까지)이 같을 때만 받는 곳을 지운다(보드가 연결이 안 되는 소켓을 봤을 때).
 func (s *server) handleDropInbox(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	infoFrom(r.Context()).setSession(id)
-	var req inboxRequest
+	var req dropInboxRequest
 	if !s.decode(w, r, &req) {
 		return
 	}
-	n, err := s.svc.DropInbox(r.Context(), id, req.Socket)
+	n, err := s.svc.DropInbox(r.Context(), id, req.Socket, req.SeenAt)
 	if err != nil {
 		s.fail(w, r, err)
 		return
