@@ -226,8 +226,8 @@ type Service struct {
 	// 고를 수 없다. nil 이면 아무것도 안 한다.
 	pickGap func(stage string)
 	// scopeHook 은 시험 전용 후크다: 서비스가 거는 열람 범위(Service.scoped - pick 의 열린 자식 · 추천 · 마무리 꼬리 · show 가족)를 감싼다
-	// (운영은 nil). 범위 판정이 특정 프로젝트에서 실패하거나 밖으로 접히는 갈래(꼬리 읽기 실패 뒤의 커밋 · 실패 원문이 응답에 안 새는가)를
-	// 재는 길이다.
+	// (운영은 nil). 범위 판정이 특정 프로젝트에서 실패하는 갈래(흡수할 수 있는 꼬리 읽기 실패 뒤의 커밋 · 실패 원문이 응답에 안 새는가)를
+	// 재는 길이다. 범위 밖 갈래는 끼움 없이 실제 판정(세션 · 원장 · 명부)으로 잰다.
 	scopeHook func(store.FamilyScope) store.FamilyScope
 
 	// derives 는 **세션 카드 파생을 실제로 돌린 횟수**의 누산기다. DeriveStats 참조.

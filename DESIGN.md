@@ -693,20 +693,27 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   다시 다 닫히면 새 전이다. 떼기 · 이동으로 열린 자식이 빠져 다 닫힌 것은 전이가 아니다(닫는 쓰기가 없다). 닫는 쪽(`store.Closer` - 입구
   `finish` · `web` · `direct`(store 직접 호출: 시험 · 도구), 주체, 세션)을 이벤트에 실어 웹 폐기와 세션의 마무리, 닫은 계정을 가른다 - 운영
   코드가 `direct` 로 닫지 않는지(입구를 싣는 호출은 web 하나 · service 하나)는 소스 감사(`item_close_single_writer_test.go`)가 잰다.
-  - **finish 꼬리** `parent_turn`: 전이를 연 finish 응답에 `{parent, total, holder: self | other | none, holder_session, out_of_scope,
-    unread, commands}` 가 실린다. 쥔 쪽 · 명령은 직렬화 **전에** 요청 세션의 열람 범위(`readScope` - 세션 없음은 범위 밖)로 거르고, 범위
-    밖이면 `out_of_scope` 와 셈만 싣는다(좌표 `parent` 는 그 항목 자기 행의 부모 칸과 같은 값이라 show 와 같이 싣는다). 범위 · 쥔 세션 읽기는
-    표시용이라 `Tx.ParentTurnOf` 가 저장점에 가두고, 흡수할 수 있는 실패면 꼬리는 `unread` 이고 판단 · 종료 · 이벤트는 커밋된다(저장층
-    실패는 마무리 전체와 함께 올린다). 명령은 쥔 쪽이 없을 때만 `fd pick <부모> --project <프로젝트>` 하나다(늘 대상 프로젝트, `shellq`,
-    제어 문자 값이면 없음) - 뒤의 finish 는 판단 본문이 있어야 해서 틀 명령으로 내지 않고 「판단 본문과 함께 finish 로 닫아라」로 말한다.
+  - **finish 꼬리** `parent_turn`: 전이를 연 finish 응답에 `{parent, total, holder: self | other | none, holder_session, holder_ended,
+    out_of_scope, unread, commands}` 가 실린다. 쥔 쪽 · 명령은 직렬화 **전에** 요청 세션의 열람 범위(`readScope` - 세션 없음은 범위 밖)로
+    거르고, 범위 밖이면 `out_of_scope` 와 셈만 싣는다(좌표 `parent` 는 그 항목 자기 행의 부모 칸과 같은 값이라 show 와 같이 싣는다). 범위 ·
+    쥔 세션 읽기는 표시용이라 부른 쪽(`parentTurnTail`)이 `Tx.ParentTurnOf` 를 저장점에 가둔다: 흡수할 수 있는 실패(범위 판정의 오류처럼
+    드라이버 오류가 아닌 것)면 꼬리는 `unread` 이고 판단 · 종료 · 이벤트는 커밋된다. 드라이버 오류(`store.Unabsorbable` - SQLSTATE 가 있는
+    질의 실패 · 문장 시한 · 연결 · 트랜잭션 실패)는 흡수하지 않아 마무리 전체(판단 · 종료 · 이벤트)가 되감긴다. 쥔 다른 세션이 닫힌 카드
+    (`done` - pick 이 닫힌 카드의 새 선점을 거절하는 것과 같은 판정이고, 나이 · 무응답에서 추론하지 않는다)면 `holder_ended` 를 단다: 그
+    세션은 닫으러 오지 않는데 선점이 살아 있어 누구의 pick 도 `claim_held` 로 거절되므로, 쥔 쪽을 `none` 으로 접지 않고 명령도 내지 않는다 -
+    꼬리는 사람의 회수(`fd claim release`)가 먼저라고 말한다(카드 닫기는 선점 든 카드를 거절하므로 이것은 옛 원장 · 이관의 흔적이다). 명령은
+    쥔 쪽이 없을 때만 `fd pick <부모> --project <프로젝트>` 하나다(늘 대상 프로젝트, `shellq`, 제어 문자 값이면 없음) - 뒤의 finish 는 판단
+    본문이 있어야 해서 틀 명령으로 내지 않고 「판단 본문과 함께 finish 로 닫아라」로 말한다.
     첫 응답 바이트로 멱등 저장되므로 같은 키의 재생은 같은 꼬리다. 웹 폐기에는 꼬리가 없다 - 이벤트와 보드 칩이 그 몫이다.
   - **보드 칩**: `dashboard.json` 의 `open_families`(열린 카드 중 자식이 있는 것의 `{open, total}`, 열린 목록과 같은 스냅숏 -
     `store.OpenSnapshot.Families`)와 선점된 카드의 GET `family` 셈으로, board.py 의 `children_closed` 가 「부모 열림 && total > 0 && open ==
     0」이면 「자식 n/n 닫힘 · 닫을 차례」 칩을 단다(마지막 자식을 뗀 0/0 은 아니다, 칸이 없는 옛 서버는 칩 없음). 판정은 board.py 한 자리다.
-  - **알림(M4 `mu-notify-ledger` 가 꽂을 자리)**: 이 카드는 실제 전달을 하지 않는다(꼬리 · 칩 · 원장 기록까지). M4 는 `closeTurn` 의 이벤트
-    INSERT 바로 뒤, 같은 트랜잭션에 `notification`(kind `children_closed`) 한 줄을 더한다. 받는 계정: 부모를 쥔 세션의 계정, 없으면 부모를 만든
-    계정 - 그 계정이 닫은 사람 자신(`actor_account`)이면 뺀다(자기 finish 꼬리가 이미 말했다). 받는 세션은 **부모 카드**로 사다리를 탄다
-    (`Service.Doorbell` 의 진입 - 부모의 띄운 · 만든 · 쥔 세션 → 그다음 단). 그 사다리 전달과 합격 시험은 M4 몫이다.
+    칩은 부가 표시라 셈은 스냅숏의 보조 축 저장점에서 읽는다 - 못 읽으면 `open_families` 칸째 빠지고(빈 셈이 아니다 - 「자식 없음」으로
+    읽히지 않게) `family` 축 파생 실패가 남을 뿐, 목록 · 표지 · 갈래 · 건강 축과 보드 나머지는 그대로 나간다.
+  - **알림(알림 원장 - 후속 작업 - 이 꽂을 자리)**: 지금은 실제 전달을 하지 않는다(꼬리 · 칩 · 원장 기록까지). 알림 원장은 `closeTurn` 의
+    이벤트 INSERT 바로 뒤, 같은 트랜잭션에 `notification`(kind `children_closed`) 한 줄을 더한다. 받는 계정: 부모를 쥔 세션의 계정, 없으면
+    부모를 만든 계정 - 그 계정이 닫은 사람 자신(`actor_account`)이면 뺀다(자기 finish 꼬리가 이미 말했다). 받는 세션은 **부모 카드**로 사다리를
+    탄다(`Service.Doorbell` 의 진입 - 부모의 띄운 · 만든 · 쥔 세션 → 그다음 단). 그 사다리 전달과 합격 시험은 알림 원장 작업의 몫이다.
 - **같은 일의 갈래 표지**(2026-12-03): 부모 카드를 쥔 세션과 그 자식을 쥔 세션 사이의 겹침에는 「같은 일의 갈래: 부모 P 의 자식 C」
   **표지**만 붙는다. 겹침에서 빼지 않는다 - 겹침의 있고 없음 · 수 · 쌍 · 정렬 · 턴 끝 「조율하라」 처방 · `item.claim` 이벤트는 표지가
   없던 때와 같다. 까닭: 부모 · 자식을 나눠 쥔 사이라도 같은 파일을 함께 고치면 충돌이고(형제의 선언 · 부모 쪽 실제 편집 · 무관한 선점이

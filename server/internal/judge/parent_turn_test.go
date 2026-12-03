@@ -19,6 +19,7 @@ func TestParentTurnCommands(t *testing.T) {
 	for name, pt := range map[string]model.ParentTurn{
 		"자기":         {Parent: base.Parent, Holder: model.ParentHolderSelf},
 		"남":          {Parent: base.Parent, Holder: model.ParentHolderOther, HolderSession: "s"},
+		"남(닫힌 카드)":   {Parent: base.Parent, Holder: model.ParentHolderOther, HolderSession: "s", HolderEnded: true},
 		"범위 밖":       {Parent: base.Parent, OutOfScope: true},
 		"못 읽음":       {Parent: base.Parent, Unread: true, Holder: model.ParentHolderNone},
 		"제어 문자":      {Parent: model.ItemRef{Project: "p", Item: "a\nb"}, Holder: model.ParentHolderNone},

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -14,7 +15,7 @@ import (
 
 // 마지막 자식을 닫은 마무리의 「닫을 차례」 꼬리(FinishResult.ParentTurn)와 그 원장 기록(item.children_closed)을 제품 경로(add · pick ·
 // finish)로 잰다: 마지막 자식에서만 · 같은 finish 가 만든 형제 후속이 있으면 아니다 · 쥔 쪽(없음 · 자기 · 남) · 범위 밖은 쥔 쪽 ·
-// 명령 0 · 꼬리 읽기 실패는 마무리 · 기록을 안 죽인다.
+// 명령 0 · 흡수할 수 있는(드라이버 오류가 아닌) 꼬리 읽기 실패는 마무리 · 기록을 안 죽인다.
 
 func turnFixture(t *testing.T, kids ...string) (*Service, *store.Store, string, string) {
 	t.Helper()
@@ -108,33 +109,85 @@ func TestFinishParentTurnNamesTheHolder(t *testing.T) {
 	}
 }
 
-// C-11: 부모가 읽기 범위 밖이면 최초 JSON 에 쥔 세션 · 명령이 0 이다(직렬화 전에 거른다). 기록은 그대로 하나다.
-func TestFinishParentTurnOutOfScopeCarriesNoHolder(t *testing.T) {
+// 부모를 쥔 세션이 닫힌 카드면(옛 원장의 흔적 - 제품 길의 카드 닫기는 선점 든 카드를 거절한다) 꼬리는 쥔 쪽 other 에 표지(holder_ended)를
+// 달고 명령 0 이다: 그 선점이 살아 있어 이 세션의 부모 pick 은 claim_held 로 거절된다(칠 명령을 내면 막다른 명령이다). 회수 뒤에는 선다.
+func TestFinishParentTurnHolderIsAClosedCard(t *testing.T) {
 	s, st, me, other := turnFixture(t)
 	if _, err := s.Pick(ctx(), PickInput{Project: "p", SessionID: other, ItemID: "P"}); err != nil {
 		t.Fatal(err)
 	}
 	addChild(t, s, "p", "C1", "P")
-	s.scopeHook = replaceScope(func(context.Context, store.ScopeReader, string) (bool, error) { return false, nil })
-	defer func() { s.scopeHook = nil }()
+	rawExec(t, st, `UPDATE session SET state = 'done' WHERE id = '`+other+`'`)
+	pt := pickFinish(t, s, me, "C1").ParentTurn
+	if pt == nil || pt.Holder != model.ParentHolderOther || pt.HolderSession != other || !pt.HolderEnded || len(pt.Commands) != 0 {
+		t.Fatalf("닫힌 카드가 쥔 부모의 꼬리 = %+v", pt)
+	}
+	_, err := s.Pick(ctx(), PickInput{Project: "p", SessionID: me, ItemID: "P"})
+	var held *store.ClaimHeldError
+	if !errors.As(err, &held) || held.Holder != other {
+		t.Fatalf("닫힌 카드가 쥔 부모의 pick = %v, 원하는 것 ClaimHeldError(그래서 명령을 내지 않는다)", err)
+	}
+	if _, err := s.ReclaimClaim(ctx(), "p", "P", "", "쥔 세션이 닫힌 카드다"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pick(ctx(), PickInput{Project: "p", SessionID: me, ItemID: "P"}); err != nil {
+		t.Fatalf("회수 뒤 부모 pick: %v", err)
+	}
+}
+
+// C-11: 부모가 읽기 범위 밖이면 최초 JSON 에 쥔 세션 · 명령이 0 이다(직렬화 전에 거른다). 기록은 그대로 하나다. 범위는 끼움 없이 실제
+// 판정(readScope - 세션 · 원장 · 명부)으로 잰다: 부모 Q 는 이 세션의 명부 밖 프로젝트 q 에 있고 q 의 세션이 쥐었다. 같은 부모를 명부에
+// 넣으면 쥔 세션이 실리고(판정이 실제로 돈다), 세션 없이 닫으면 같은 프로젝트의 부모라도 범위 밖이다(세션 없음은 열람 확인이 아니다).
+func TestFinishParentTurnOutOfScopeCarriesNoHolder(t *testing.T) {
+	s, st, me, _ := turnFixture(t)
+	repoQ := newRepo(t)
+	qs := openSession(t, s, "q", repoQ, repoQ, "cc-q", "q쪽").Session.ID
+	addItem(t, s, "q", "Q", nil, nil)
+	if _, err := s.Pick(ctx(), PickInput{Project: "q", SessionID: qs, ItemID: "Q"}); err != nil {
+		t.Fatal(err)
+	}
+	rawChild(t, st, "p", "C1", "q", "Q") // 명부 밖 프로젝트의 부모는 제품 길(add)이 막는다 - 부모 칸을 원장에 직접 쓴다
 	res := pickFinish(t, s, me, "C1")
 	pt := res.ParentTurn
-	if pt == nil || !pt.OutOfScope || pt.Holder != "" || pt.HolderSession != "" || len(pt.Commands) != 0 {
+	if pt == nil || !pt.OutOfScope || pt.Holder != "" || pt.HolderSession != "" || pt.HolderEnded || len(pt.Commands) != 0 || pt.Total != 1 {
 		t.Fatalf("범위 밖 꼬리 = %+v", pt)
 	}
 	b, err := json.Marshal(res)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), `"holder`) || strings.Contains(string(b), other) || strings.Contains(string(b), "fd pick") {
-		t.Fatalf("범위 밖 쥔 쪽 · 명령이 JSON 에 실렸다: %s", b)
+	if !strings.Contains(string(b), `"out_of_scope":true`) || strings.Contains(string(b), `"holder`) || strings.Contains(string(b), qs) ||
+		strings.Contains(string(b), "fd pick") {
+		t.Fatalf("범위 밖 쥔 쪽 · 명령이 JSON 에 실렸거나 범위 밖 표지가 없다: %s", b)
 	}
 	if n := closedEventCount(t, st); n != 1 {
 		t.Fatalf("기록 %d, 원하는 것 1", n)
 	}
+
+	// 대조: q 를 명부에 넣으면 같은 판정이 범위 안을 내고 쥔 세션이 실린다(명령 0 - 남이 쥐었다).
+	if err := st.ReplaceWorkspaceMembers(ctx(), "p", []model.WorkspaceMember{{Project: "q", Path: "q"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rawChild(t, st, "p", "C2", "q", "Q")
+	if pt := pickFinish(t, s, me, "C2").ParentTurn; pt == nil || pt.OutOfScope || pt.Holder != model.ParentHolderOther ||
+		pt.HolderSession != qs || len(pt.Commands) != 0 {
+		t.Fatalf("명부 안 꼬리 = %+v", pt)
+	}
+
+	// 세션 없는 마무리: 같은 프로젝트의 아무도 안 쥔 부모라도 범위 밖이다(쥔 쪽 · 명령 0).
+	addItem(t, s, "p", "P2", nil, nil)
+	addChild(t, s, "p", "K", "P2")
+	res, err = s.Finish(ctx(), FinishInput{Project: "p", ItemID: "K", Outcome: model.ItemDone, Title: "K 마무리", Body: "무엇을 왜 했나"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pt := res.ParentTurn; pt == nil || !pt.OutOfScope || pt.Holder != "" || len(pt.Commands) != 0 {
+		t.Fatalf("세션 없는 마무리의 꼬리 = %+v", pt)
+	}
 }
 
-// C-8(결정 6): 꼬리 읽기(범위 · 쥔 세션)가 실패해도 마무리 · 판단 · 기록은 커밋되고 꼬리는 「못 읽었다」다.
+// C-8(결정 6): 꼬리 읽기(범위 · 쥔 세션)가 흡수할 수 있는 실패(드라이버 오류가 아닌 범위 판정 오류)면 마무리 · 판단 · 기록은 커밋되고
+// 꼬리는 「못 읽었다」다. 드라이버 오류는 흡수하지 않는다(parentTurnTail - 마무리 전체가 되감긴다).
 func TestFinishParentTurnReadFailureKeepsTheFinish(t *testing.T) {
 	s, st, me, _ := turnFixture(t, "C1")
 	s.scopeHook = replaceScope(func(context.Context, store.ScopeReader, string) (bool, error) {
@@ -187,6 +240,28 @@ func TestBoardCarriesOpenFamilies(t *testing.T) {
 	}
 	if got := view.OpenFamilies["P"]; got != (model.ChildCount{Open: 0, Total: 2}) {
 		t.Fatalf("다 닫힌 뒤 = %+v", got)
+	}
+}
+
+// 보드의 자식 셈을 못 읽으면(진짜 질의 실패 - 부모 칸을 묶을 수 없는 꼴로 바꿨다) 보드는 그대로 나오고 open_families 칸만 빠지며 family
+// 축 실패(부분 표지)가 남는다 - 칩은 부가 표시다. 「칸 없음」이지 빈 셈이 아니다(빈 셈이면 「자식 없음」으로 읽힌다).
+func TestBoardFamilyCountFailureDropsOnlyTheChip(t *testing.T) {
+	s, st, _, _ := turnFixture(t, "C1")
+	rawExec(t, st, `DROP INDEX item_by_parent`, `ALTER TABLE item ALTER COLUMN parent_id TYPE xml USING parent_id::xml`)
+	view, err := s.Board(ctx(), "p", BoardOptions{IncludeQueue: true})
+	if err != nil {
+		t.Fatalf("자식 셈 실패가 보드 전체를 죽였다: %v", err)
+	}
+	if view.OpenFamilies != nil || !hasAxis(view.Derived.Failures, store.AxisFamily) || len(view.OpenItems) != 2 {
+		t.Fatalf("셈 실패 뒤 보드 = 셈 %+v 실패 %+v 열린 항목 %d - 셈 칸만 빠지고 family 축 실패, 목록은 그대로", view.OpenFamilies,
+			view.Derived.Failures, len(view.OpenItems))
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "open_families") {
+		t.Fatalf("못 읽은 셈이 칸으로 나갔다: %s", raw)
 	}
 }
 

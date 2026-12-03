@@ -2206,8 +2206,9 @@ func parentFixCommand(home string, child, parent model.ItemRef) string {
 
 // parentTurnLines 는 마무리가 부모의 마지막 열린 자식을 닫았을 때의 「닫을 차례」 꼬리다(service.FinishResult.ParentTurn). 순수 함수다.
 // 칸이 없으면(전이 없음 · 옛 서버) 아무 줄도 안 낸다 - 「자식이 안 닫혔다」고 단정하지 않는다. 부모는 자동으로 닫히지 않는다는 것과,
-// 쥔 쪽에 따라 누가 무엇으로 닫는지를 말한다. 범위 밖 부모는 좌표 · 쥔 쪽 없이 수만 말한다(서버가 이미 걸렀다). 명령은 서버가 인용해
-// 실은 것을 줄마다 통째로 낸다(renderRejectionCommands 와 같은 꼴).
+// 쥔 쪽에 따라 누가 무엇으로 닫는지를 말한다(쥔 세션이 닫힌 카드면 회수가 먼저다 - model.ParentTurn.HolderEnded, 그 칸을 모르는 옛
+// 서버면 「그 세션이 닫는다」로 나간다). 범위 밖 부모는 좌표 · 쥔 쪽 없이 수만 말한다(서버가 이미 걸렀다). 명령은 서버가 인용해 실은
+// 것을 줄마다 통째로 낸다(renderRejectionCommands 와 같은 꼴).
 func parentTurnLines(t *model.ParentTurn) string {
 	if t == nil {
 		return ""
@@ -2226,6 +2227,9 @@ func parentTurnLines(t *model.ParentTurn) string {
 			"판단 본문(무엇을 왜 닫는가)과 함께 finish 로 닫아라.\n")
 	case t.Holder == model.ParentHolderSelf:
 		b.WriteString("  이 세션이 부모를 쥐고 있다 — 판단 본문(무엇을 왜 닫는가)과 함께 finish 로 닫아라.\n")
+	case t.Holder == model.ParentHolderOther && t.HolderEnded:
+		fmt.Fprintf(&b, "  세션 %s 가 부모를 쥔 채 닫힌 카드다 — 그 세션은 닫으러 오지 않고, 선점이 남아 다른 세션은 집지 못한다. "+
+			"사람이 사유를 달아 그 선점을 회수(fd claim release)한 뒤 집어 판단 본문과 함께 finish 로 닫는다.\n", clip(t.HolderSession, 64))
 	case t.Holder == model.ParentHolderOther:
 		fmt.Fprintf(&b, "  세션 %s 가 부모를 쥐고 있다 — 그 세션이 판단 본문과 함께 finish 로 닫는다"+
 			"(그 세션에 가는 알림은 아직 없다 - 원장 기록과 보드 칩이 알린다).\n", clip(t.HolderSession, 64))

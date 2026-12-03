@@ -16,18 +16,19 @@ import (
 //
 // ★ 전이 판정(부모 식별 · 부모 열림 · 열린 자식 0)과 이벤트 INSERT 는 닫힘과 함께 성공하거나 롤백한다(저장점에 가두지 않는다). 셈을
 //   못 읽었는데 닫힘만 커밋하면, 같은 키는 첫 응답을 재생하고 새 키는 이미 닫힌 자식을 본다(ItemClosedError) - 그 전이는 다시 오지
-//   않는다. 꼬리 표시용 읽기(범위 · 쥔 세션 - ParentTurnOf)만 부른 쪽이 저장점에 가둔다.
+//   않는다. 꼬리 표시용 읽기(범위 · 쥔 세션 - ParentTurnOf)만 부른 쪽이 저장점에 가둔다(그 실패를 흡수할지는 부른 쪽이 정한다).
 // ★ 전이는 한 번이다: 종료 UPDATE 가 open|claimed 행만 닫으므로(CloseItem 의 술어) 이 판정은 직전에 열린 자식이 닫힌 쓰기에서만 돌고,
 //   두 자식의 동시 마무리는 전역 쓰기 잠금으로 줄 서 뒤의 것만 열린 수 0 을 본다. 다 닫힌 뒤 새 자식이 붙고 다시 다 닫히면 새 전이다.
 // ★ 떼기 · 이동으로 열린 자식이 빠져 「다 닫힘」이 되는 것은 전이가 아니다(자식을 닫은 쓰기가 없다) - 보드 칩은 셈에서 파생해 그대로 보인다.
-// ★ 알림(M4 의 notification · kind children_closed)은 이 이벤트 INSERT 바로 뒤, 같은 트랜잭션에 한 줄을 더해 꽂는다. 받는 사람 규칙과
-//   사다리 입구(Service.Doorbell 을 부모 카드로)는 DESIGN 「마지막 자식의 닫을 차례」가 정본이다.
+// ★ 알림(알림 원장 - 후속 작업 - 의 notification · kind children_closed)은 이 이벤트 INSERT 바로 뒤, 같은 트랜잭션에 한 줄을 더해
+//   꽂는다. 받는 사람 규칙과 사다리 입구(Service.Doorbell 을 부모 카드로)는 DESIGN 「마지막 자식의 닫을 차례」가 정본이다.
 
 // EventItemChildrenClosed 는 마지막 자식이 닫혀 부모의 자식이 다 닫힌 전이 기록이다(parent · last · total · via · 행위자). 닫는 쓰기와
 // **같은 트랜잭션**의 INSERT 다. 이벤트 프로젝트는 부모 프로젝트, 세션 칸은 닫은 세션(없으면 NULL)이다.
 const EventItemChildrenClosed = "item.children_closed"
 
-// 닫는 입구(Closer.Via). 이벤트에 실려 웹 폐기 · 세션의 마무리 · store 직접 호출을 가른다(M4 의 자기 알림 빼기가 이것과 행위자를 본다).
+// 닫는 입구(Closer.Via). 이벤트에 실려 웹 폐기 · 세션의 마무리 · store 직접 호출을 가른다(알림 원장의 자기 알림 빼기가 이것과 행위자를
+// 본다).
 const (
 	CloseViaFinish = "finish" // 세션의 마무리(service 의 Finish)
 	CloseViaWeb    = "web"    // 화면의 항목 폐기
@@ -118,9 +119,12 @@ func (t *Tx) childTally(p model.ItemRef) (total, open int, err error) {
 }
 
 // ParentTurnOf 는 전이 turn 의 꼬리 칸을 이 트랜잭션에서 읽는다: 부모 프로젝트가 세션 sessionID 의 읽기 범위(scope) 안인가, 안이면
-// 부모를 지금 쥔 쪽(이 세션 · 다른 세션 · 없음). 범위 밖이면 쥔 쪽을 읽지 않는다. 표시용 읽기라 부른 쪽이 저장점(Tx.Savepoint ·
-// SavepointValue)에 가둔다 - 질의가 실패해도 저장점까지만 되돌려 전이 · 이벤트 · 판단은 그대로다(model.ParentTurn.Unread). 저장점 밖에서
-// 받고 이어 가는 자리는 소스 감사(savepoint_guard_test.go)가 잡는다.
+// 부모를 지금 쥔 쪽(이 세션 · 다른 세션 · 없음)과 쥔 다른 세션이 닫힌 카드인가. 범위 밖이면 쥔 쪽을 읽지 않는다. 표시용 읽기라 부른
+// 쪽이 저장점(Tx.Savepoint · SavepointValue)에 가둔다 - 실패하면 저장점까지만 되돌리고, 부른 쪽이 그 실패를 흡수할지 정한다. 마무리
+// (service 의 parentTurnTail)는 흡수할 수 있는 실패(범위 판정의 오류처럼 드라이버 오류가 아닌 것)만 꼬리 「못 읽었다」
+// (model.ParentTurn.Unread)로 접고 전이 · 이벤트 · 판단을 커밋한다. 드라이버 오류(Unabsorbable - SQLSTATE 가 있는 질의 실패 · 문장
+// 시한 · 연결 · 트랜잭션 실패)는 마무리 전체와 함께 되감긴다. 저장점 밖에서 받고 이어 가는 자리는 소스 감사(savepoint_guard_test.go)가
+// 잡는다.
 func (t *Tx) ParentTurnOf(turn CloseTurn, scope FamilyScope, sessionID string) (model.ParentTurn, error) {
 	out := model.ParentTurn{Parent: turn.Parent, Total: turn.Total}
 	in := true
@@ -147,6 +151,13 @@ func (t *Tx) ParentTurnOf(turn CloseTurn, scope FamilyScope, sessionID string) (
 		out.Holder = model.ParentHolderSelf
 	default:
 		out.Holder, out.HolderSession = model.ParentHolderOther, live.SessionID
+		// 쥔 세션이 닫힌 카드면(pick 이 닫힌 카드의 새 선점을 거절하는 것과 같은 판정 - SessionState.Closed) 그 세션은 부모를 닫으러
+		// 오지 않는다. 선점은 살아 있으므로 쥔 쪽은 그대로 other 이고 표지만 단다(model.ParentTurn.HolderEnded).
+		holder, err := t.GetSession(live.SessionID)
+		if err != nil {
+			return model.ParentTurn{}, err
+		}
+		out.HolderEnded = holder.State.Closed()
 	}
 	return out, nil
 }

@@ -47,7 +47,7 @@ func rawChild(t *testing.T, st *store.Store, project, id, parentProject, parent 
 // 있고 명부 안일 때만 안이다. 명부 안 이름(b)에 공백을 붙인 별개 프로젝트(" b") · 다듬으면 원장에 없는 이름("ghost ")의 자식은 pick ·
 // 추천 · show 어디서도 좌표 · 명령이 안 실리고 수로만 남는다. 마무리 꼬리(닫을 차례)의 부모도 같은 판정을 받는다.
 func TestOpenChildrenReadScopeUsesTheRawName(t *testing.T) {
-	s, st, me, _ := ocFixture(t)
+	s, st, me, other := ocFixture(t)
 	for _, id := range []string{"b", " b", "ghost "} {
 		projectRow(t, st, id)
 	}
@@ -95,6 +95,24 @@ func TestOpenChildrenReadScopeUsesTheRawName(t *testing.T) {
 			t.Fatalf("readScope(%q) = %v %v, 원하는 것 %v", project, got, err, want)
 		}
 	}
+
+	// 같은 일의 갈래 표지 재료(보드 카드의 claim_refs)도 같은 엄격한 판정이다: 남이 쥔 " b" 의 S1 은 안 실리고 명부 안 b 의 B1 은 실린다.
+	rawExec(t, st, `INSERT INTO claim(project, item_id, session_id, at) VALUES (' b', 'S1', '`+other+`', '2026-01-01T00:00:00.000000Z')`,
+		`INSERT INTO claim(project, item_id, session_id, at) VALUES ('b', 'B1', '`+other+`', '2026-01-01T00:00:00.000000Z')`)
+	view, err := s.Board(ctx(), "p", BoardOptions{Self: me})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refs []model.ClaimRef
+	for _, c := range view.Sessions {
+		if c.View.Session.ID == other {
+			refs = c.ClaimRefs
+		}
+	}
+	if want := []model.ClaimRef{{Item: model.ItemRef{Project: "b", Item: "B1"}, Parent: &model.ItemRef{Project: "p", Item: "P"}}}; !reflect.DeepEqual(refs, want) {
+		t.Fatalf("남의 카드 claim_refs = %+v, 원하는 것 %+v(공백 붙은 \" b\" 의 선점은 범위 밖)", refs, want)
+	}
+	rawExec(t, st, `DELETE FROM claim WHERE session_id = '`+other+`'`)
 
 	// 마무리 꼬리도 같은 엄격한 판정이다: 부모가 명부 안 이름(b)에 공백을 붙인 별개 프로젝트(" b")에 있으면 범위 밖이다(쥔 쪽 · 명령 0).
 	rawItem(t, st, " b", "GP")

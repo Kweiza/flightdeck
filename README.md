@@ -216,7 +216,9 @@ stays.
 Closing the last open child (finish or a board drop) does not close the parent; it makes it the parent's turn to close. That finish reply
 ends with "the parent's n children are all closed - its turn to close", and what to do depends on who holds the parent: nobody holds it ->
 `fd pick <parent> --project <project>`, then finish with a judgment body; this session holds it -> finish it; another session holds it ->
-that session closes it. A parent in a project you cannot read appears only as a count. The ledger gets one `item.children_closed`, and the
+that session closes it. If that session is an already closed card that still holds the claim, nobody can pick the parent, so the reply says
+a human should reclaim it with a reason (`fd claim release`) before it is picked. A parent in a project you cannot read appears only as a
+count. The ledger gets one `item.children_closed`, and the
 board card shows a "children n/n closed · turn to close" chip. If the same finish created a follow-up under the same parent, it is not the
 turn yet. There is no notice to the parent's session yet (it goes to the notification ledger once that exists).
 

@@ -1957,7 +1957,10 @@ type OpenSnapshot struct {
 	Revs    map[string]int64 // 항목 id -> itemRev(한 번도 안 고친 항목은 없다 = 0)
 	Claimed map[string]bool  // 항목 id -> 살아 있는 선점이 있다(없으면 없다 = 거짓)
 	// Families 는 Items 중 자식이 있는 카드의 자식 셈이다(항목 id -> 셈, 자식 없는 카드는 없다). 보드의 「닫을 차례」 칩 재료다.
-	Families map[string]model.ChildCount
+	// FamiliesErr 는 그 셈을 못 읽은 것이다(Families 는 nil - 「자식 없음」이 아니라 「모른다」). 칩은 부가 표시라 셈 실패가 목록 · 표지 ·
+	// 갈래 · 건강 축을 죽이지 않는다(보조 축 저장점 - readAside).
+	Families    map[string]model.ChildCount
+	FamiliesErr error
 	// Branch 는 갈래 판정 재료와 갈래 집계 카드(열린 · 진행 중 - Items 와 술어가 다르다)다. 못 읽으면 Branch.Err 만 찬다.
 	Branch BranchRead
 	// Health 는 서브 프로젝트 낡음의 원장 재료다(정의가 있을 때만 - 스냅숏의 마지막 질의들, 못 읽으면 Health.Stage · Err 만).
@@ -1998,14 +2001,22 @@ func (s *Store) OpenSnapshot(ctx context.Context, project string, healthBy time.
 			}); err != nil {
 			return err
 		}
-		counts, err := readChildCounts(ctx, q, project)
-		if err != nil {
+		var counts map[string]model.ChildCount
+		aside := &Tx{tx: q, ctx: ctx, s: s} // 보조 축의 저장점(Tx.Savepoint)을 이 읽기 트랜잭션에 건다 - 실패해도 뒤 축이 이어 읽는다
+		if out.FamiliesErr, err = s.readAside(aside, AxisFamily, func() (ferr error) {
+			counts, ferr = readChildCounts(ctx, q, project)
+			return ferr
+		}); err != nil {
 			return err
 		}
-		out.Families = map[string]model.ChildCount{}
-		for _, it := range out.Items {
-			if c, ok := counts[it.ID]; ok {
-				out.Families[it.ID] = c
+		if out.FamiliesErr != nil {
+			out.FamiliesErr = fmt.Errorf("자식 셈 읽기 실패: %w", out.FamiliesErr)
+		} else {
+			out.Families = map[string]model.ChildCount{}
+			for _, it := range out.Items {
+				if c, ok := counts[it.ID]; ok {
+					out.Families[it.ID] = c
+				}
 			}
 		}
 		if out.Branch, err = readBranch(ctx, q, project, true); err != nil || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {

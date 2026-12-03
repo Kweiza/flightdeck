@@ -13,7 +13,7 @@ import (
 )
 
 // 마지막 자식의 닫을 차례(item.children_closed)의 시험이다: 전이는 한 번 · 닫힘과 같은 트랜잭션 · 부모 열림 · 열린 자식 0, 다시 닫기 ·
-// 떼기는 전이가 아니다, 셈 실패는 닫힘까지 되감고 꼬리 읽기 실패는 저장점 밖을 안 죽인다.
+// 떼기는 전이가 아니다, 셈 실패는 닫힘까지 되감고 저장점에 가둔 꼬리 읽기의 실패는 부른 쪽이 흡수하면 저장점 밖을 안 죽인다.
 
 type closedEvent struct {
 	Parent       model.ItemRef `json:"parent"`
@@ -245,7 +245,8 @@ func TestCloseTurnTallyFailureRollsBackTheClose(t *testing.T) {
 	})
 }
 
-// 꼬리 읽기(ParentTurnOf)는 저장점에 가두면 질의가 실패해도 닫힘 · 이벤트가 커밋된다. 범위 · 쥔 세션 갈래.
+// 꼬리 읽기(ParentTurnOf)의 범위 · 쥔 세션 갈래. 저장점에 가둔 질의 실패를 부른 쪽이 흡수하면(이 시험은 받기만 한다) 닫힘 · 이벤트가
+// 커밋된다 - 마무리는 드라이버 오류를 흡수하지 않으므로(service 의 parentTurnTail) 그 경우는 마무리 전체가 되감긴다.
 func TestParentTurnOfReadsScopeAndHolder(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
@@ -272,9 +273,18 @@ func TestParentTurnOfReadsScopeAndHolder(t *testing.T) {
 		if _, err := s.ClaimItem(ctx, "p", "P", other.ID, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
-		if pt := view(in, me.ID); pt.Holder != model.ParentHolderOther || pt.HolderSession != other.ID {
+		if pt := view(in, me.ID); pt.Holder != model.ParentHolderOther || pt.HolderSession != other.ID || pt.HolderEnded {
 			t.Fatalf("다른 세션: %+v", pt)
 		}
+		// 쥔 세션이 닫힌 카드면(옛 원장의 흔적 - 제품 길은 선점 든 카드 닫기를 거절한다) 쥔 쪽은 그대로 other 이고 표지만 선다.
+		pgExec(t, s, `UPDATE session SET state = 'done' WHERE id = ?`, other.ID)
+		if pt := view(in, me.ID); pt.Holder != model.ParentHolderOther || pt.HolderSession != other.ID || !pt.HolderEnded {
+			t.Fatalf("닫힌 카드가 쥠: %+v", pt)
+		}
+		if pt := view(out, me.ID); pt.HolderEnded || pt.HolderSession != "" {
+			t.Fatalf("범위 밖에 쥔 세션 · 표지가 실렸다: %+v", pt)
+		}
+		pgExec(t, s, `UPDATE session SET state = 'active' WHERE id = ?`, other.ID)
 		if pt := view(out, me.ID); pt.HolderSession != "" {
 			t.Fatalf("범위 밖에 쥔 세션이 실렸다: %+v", pt)
 		}
@@ -314,11 +324,16 @@ func TestParentTurnOfReadsScopeAndHolder(t *testing.T) {
 	})
 }
 
-// C-5: 두 마지막 자식을 두 트랜잭션이 함께 닫아도 전이는 하나다(전역 쓰기 잠금으로 줄 서 뒤의 것만 열린 0 을 본다).
+// C-5: 두 마지막 자식을 두 트랜잭션이 함께 닫아도 전이는 하나다(전역 쓰기 잠금으로 줄 서 뒤의 것만 열린 0 을 본다). 첫 트랜잭션이
+// C1 을 닫고 잠금을 쥔 채 서 있는 동안 둘째(C2 닫기)를 별도 고루틴으로 띄우고, 둘째가 그 잠금을 **기다리기 시작한 것**(pg_locks 의
+// 권고 잠금 대기자)을 본 뒤에야 첫째를 놓는다 - 둘째의 BEGIN 이 첫째의 커밋 뒤로 밀린 순차 실행으로 접히지 않게.
 func TestCloseTurnConcurrentLastChildrenFireOnce(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		family(t, s, "C1", "C2")
 		entered, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		rel := func() { once.Do(func() { close(release) }) }
+		defer rel() // 아래 단정이 실패해도 쥔 트랜잭션을 놓는다(놓지 않으면 정리가 그 연결을 영영 기다린다)
 		var wg sync.WaitGroup
 		errs := make([]error, 2)
 		wg.Add(2)
@@ -334,17 +349,21 @@ func TestCloseTurnConcurrentLastChildrenFireOnce(t *testing.T) {
 			})
 		}()
 		<-entered
+		if n := lockWaiters(t, s); n != 0 {
+			t.Fatalf("둘째를 띄우기 전에 잠금 대기자 %d", n)
+		}
 		go func() {
 			defer wg.Done()
 			_, errs[1] = closeAs(t, s, "C2", model.ItemDone, Closer{Via: CloseViaFinish})
 		}()
-		close(release)
+		waitUntil(t, "C2 닫기가 쓰기 잠금을 기다리기 시작한다(직렬화 안 됨이면 대기자가 0 으로 남는다)", func() bool { return lockWaiters(t, s) == 1 })
+		rel()
 		wg.Wait()
 		if errs[0] != nil || errs[1] != nil {
 			t.Fatal(errs)
 		}
-		if evs := childrenClosedEvents(t, s); len(evs) != 1 || evs[0].Total != 2 {
-			t.Fatalf("이벤트 = %+v, 원하는 것 하나(total 2)", evs)
+		if evs := childrenClosedEvents(t, s); len(evs) != 1 || evs[0].Total != 2 || evs[0].Last != (model.ItemRef{Project: "p", Item: "C2"}) {
+			t.Fatalf("이벤트 = %+v, 원하는 것 하나(total 2 · 마지막 C2 - 잠금을 기다린 쪽이 열린 0 을 본다)", evs)
 		}
 	})
 }
@@ -368,8 +387,20 @@ func TestOpenSnapshotFamilies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := snap.Families; len(got) != 1 || got["P"] != (model.ChildCount{Open: 1, Total: 3}) {
-			t.Fatalf("셈 = %+v, 원하는 것 P: 열린 1 / 전체 3", got)
+		if got := snap.Families; len(got) != 1 || got["P"] != (model.ChildCount{Open: 1, Total: 3}) || snap.FamiliesErr != nil {
+			t.Fatalf("셈 = %+v (%v), 원하는 것 P: 열린 1 / 전체 3", got, snap.FamiliesErr)
+		}
+
+		// 셈의 진짜 질의 실패(보조 축 저장점 안)는 그 칸만 비우고 오류로 남긴다 - 목록 · 표지와 뒤의 갈래 축은 그대로 읽힌다.
+		s.asideFault = func(axis string) bool { return axis == AxisFamily }
+		bad, err := s.OpenSnapshot(context.Background(), "p", time.Time{})
+		s.asideFault = nil
+		if err != nil {
+			t.Fatalf("자식 셈 실패가 스냅숏 전체를 죽였다: %v", err)
+		}
+		if bad.Families != nil || bad.FamiliesErr == nil || len(bad.Items) != len(snap.Items) || bad.Branch.Err != nil {
+			t.Fatalf("셈 실패 뒤 = 셈 %+v 오류 %v 항목 %d(원래 %d) 갈래 %v - 셈만 비고 나머지는 그대로여야 한다", bad.Families, bad.FamiliesErr,
+				len(bad.Items), len(snap.Items), bad.Branch.Err)
 		}
 	})
 }

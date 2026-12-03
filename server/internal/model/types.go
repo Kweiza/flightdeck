@@ -32,6 +32,10 @@ const (
 	SessionDone    SessionState = "done"
 )
 
+// Closed 는 닫힌 카드인가다(done - 사람 · /clear 훅이 「끝났다」고 적은 관측이다, 나이 · 무응답에서 추론하지 않는다). 닫힌 카드는 선점을
+// 새로 쥐지 않는다(pick) - 그 전에 쥔 선점이 남은 것은 옛 원장의 흔적이고, 그 세션이 그것을 놓으러 오지 않는다(마무리 꼬리의 HolderEnded).
+func (s SessionState) Closed() bool { return s == SessionDone }
+
 // SignalKind 는 생존 '사실'의 종류다. 판정이 아니다.
 //
 // 넷을 나란히 두고 합치지 않는다. 하나만 보면 반드시 오판한다 —
@@ -333,6 +337,10 @@ type ParentTurn struct {
 	// ParentHolderNone(아무도). 범위 밖이거나 못 읽었으면 빈 글이다.
 	Holder        string `json:"holder,omitempty"`
 	HolderSession string `json:"holder_session,omitempty"`
+	// HolderEnded 는 부모를 쥔 다른 세션(ParentHolderOther)이 닫힌 카드라는 것이다(SessionState.Closed): 그 세션은 부모를 닫으러 오지
+	// 않는데 선점은 남아 있어, 누구의 pick 도 서지 않는다(남의 살아 있는 선점 - store.JudgeClaim). 사람이 사유를 달아 회수해야 다음
+	// 세션이 집는다 - 그래서 쥔 쪽을 「없음」으로 접지 않고 pick 명령도 내지 않는다(그 명령은 claim_held 로 거절된다).
+	HolderEnded bool `json:"holder_ended,omitempty"`
 	// Commands 는 이 세션이 칠 명령이다(쥔 쪽이 없을 때 부모 pick - 끼운 값은 인용됐다). 그 뒤의 finish 는 판단 본문이 있어야 해서
 	// 틀 명령으로 내지 않는다.
 	Commands []string `json:"commands,omitempty"`

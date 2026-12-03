@@ -160,7 +160,11 @@ func TestSetItemStateDoesNotRecloseAClosedItem(t *testing.T) {
 
 // 운영 코드(store 밖의 시험 아닌 .go)는 항목을 store 직접 입구(SetItemState 의 종료 · FinishItem - 입구 CloseViaDirect)로 닫지 않는다:
 // 닫는 쪽이 자기 입구 · 주체를 싣는 CloseItem · FinishItemAs 만 부른다(마지막 자식 이벤트의 via · 행위자가 그것으로 갈린다). 그 호출은
-// 화면 폐기(web) 하나 · 세션 마무리(service) 하나다. 개수는 소스의 호출 그래프(AST 의 호출식)에서 센다.
+// 화면 폐기(web) 하나 · 세션 마무리(service) 하나다. 개수는 소스의 호출 그래프(AST)에서 센다.
+//
+// ★ 직접 입구는 **인자 꼴과 무관하게** 전부 센다: SetItemState 의 상태 인자가 변수 · 함수 결과면 닫는 쓰기인지 소스로는 못 가른다. 그래서
+// store 밖에서 SetItemState · FinishItem 을 이름으로 가리키는 자리(호출 · 메서드 값)는 하나도 없어야 한다 - 여는 상태(open · claimed)
+// 쓰기가 store 밖에 필요해지면 그때 이 감사와 함께 입구를 연다.
 func TestProductionClosersDeclareTheirEntrance(t *testing.T) {
 	root := itemBodyGuardRoot(t)
 	var direct, declared []string
@@ -186,24 +190,14 @@ func TestProductionClosersDeclareTheirEntrance(t *testing.T) {
 		}
 		scanned++
 		ast.Inspect(f, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "FinishItem" || sel.Sel.Name == "SetItemState") {
+				direct = append(direct, rel+": "+sel.Sel.Name) // 호출이든 메서드 값이든, 인자가 무엇이든
+			}
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			switch sel.Sel.Name {
-			case "FinishItem":
-				direct = append(direct, rel+": FinishItem")
-			case "SetItemState":
-				for _, a := range call.Args {
-					if as, ok := a.(*ast.SelectorExpr); ok && (as.Sel.Name == "ItemDone" || as.Sel.Name == "ItemDropped") {
-						direct = append(direct, rel+": SetItemState("+as.Sel.Name+")")
-					}
-				}
-			case "CloseItem", "FinishItemAs":
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "CloseItem" || sel.Sel.Name == "FinishItemAs") {
 				declared = append(declared, rel+": "+sel.Sel.Name)
 			}
 			return true

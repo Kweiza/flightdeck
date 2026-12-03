@@ -32,7 +32,7 @@ func TestCheckOIDShape(t *testing.T) {
 }
 
 func TestValidBranchName(t *testing.T) {
-	for _, ok := range []string{"main", "feat/x", "mu-board-subproject-drift", "한글", "a.b", "v1.2"} {
+	for _, ok := range []string{"main", "feat/x", "topic-sub-branch", "한글", "a.b", "v1.2"} {
 		if err := validBranchName(ok); err != nil {
 			t.Errorf("%q 를 거절했다: %v", ok, err)
 		}
