@@ -73,6 +73,11 @@ type ShowResult struct {
 	// 아니다(몫은 branch 칸이 없는 값이다).
 	Subproject *judge.SubprojectAttach `json:"subproject,omitempty"`
 
+	// Family 는 이 카드의 가족이다(부모 요약 · 자식 n/m · 자식 목록 앞 model.FamilyChildLimit 개). 항목과 **한 스냅숏**으로 읽었을 때만
+	// 싣는다 - 못 읽었으면(그 축의 질의 실패 · 스냅숏 전체 실패로 물러난 길) 없고(nil) 그 까닭은 family 축의 파생 실패로 남는다. 없는
+	// 것은 「부모 · 자식이 없다」가 아니다(그것은 빈 값이다). 옛 서버 응답에도 이 칸이 없다.
+	Family *model.ItemFamily `json:"family,omitempty"`
+
 	// Derived 는 두 파생 축(revisions·judgments)의 신선도다.
 	//
 	// ★ **0 과 못 잼을 가르는 유일한 자리다.** 개정이 0건인 것과 개정 이력을 못 읽은
@@ -133,9 +138,9 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 		store.MarkItemRevisionChanges(snap.Revisions, snap.Item)
 		v := board.ViewOf(snap.Item, snap.Claimed, snap.Rev, snap.Turn)
 		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v,
-			Subproject: branchOfItem(snap.Item, snap.Branch)}
+			Subproject: branchOfItem(snap.Item, snap.Branch), Family: familyOf(snap.Family, d)}
 		if snap.Branch.Err != nil {
-			d.fail("subproject", snap.Branch.Err)
+			d.fail(store.AxisSubproject, snap.Branch.Err)
 		}
 		res.Derived = d.result(now)
 		return res, nil
@@ -146,7 +151,8 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	s.log.WarnContext(ctx, "항목 스냅숏을 못 읽었다 — 축마다 따로 읽고 표지는 안 낸다",
 		"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", serr.Error())
 	d.fail("view", serr)
-	d.fail("subproject", serr) // 갈래는 스냅숏의 정의 · 명부로만 짓는다 - 축마다 따로 읽은 값으로 짓지 않는다
+	d.fail(store.AxisSubproject, serr) // 갈래는 스냅숏의 정의 · 명부로만 짓는다 - 축마다 따로 읽은 값으로 짓지 않는다
+	d.fail(store.AxisFamily, serr)     // 가족도 스냅숏으로만 - 자식 셈과 목록이 다른 시점이면 n/m 과 목록이 어긋난다(가족 미확인)
 
 	// ★ 항목 먼저다. 없는 항목은 여기서 store.ErrNotFound 를 단 채로 그대로 올라가
 	//   표준 not-found 가 된다(errors.Is(err, store.ErrNotFound) 가 성립한다) — 이
@@ -181,4 +187,14 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 
 	res.Derived = d.result(now)
 	return res, nil
+}
+
+// familyOf 는 스냅숏의 가족 축을 show 의 칸으로 옮긴다: 읽었으면 그 값, 못 읽었으면 nil 과 family 축의 파생 실패.
+func familyOf(f store.FamilyRead, d *derive) *model.ItemFamily {
+	if f.Err != nil {
+		d.fail(store.AxisFamily, f.Err)
+		return nil
+	}
+	fam := f.Family
+	return &fam
 }

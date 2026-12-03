@@ -124,6 +124,9 @@ type Store struct {
 	// healthFault 는 시험의 끼움 자리다: 건강 재료 읽기(readHealth)의 단계가 끝날 때 불려 참이면 그 자리에서 진짜 질의 실패를 낸다
 	// (운영은 nil). 건강 전용 질의의 실패가 스냅숏의 앞 축을 안 죽이는지 재는 길이 이것뿐이다.
 	healthFault func(stage string) bool
+	// asideFault 는 시험의 끼움 자리다: 보조 축 읽기(readAside - ItemSnapshot 의 가족 · 갈래)가 끝날 때 축 이름으로 불려 참이면 그
+	// 저장점 안에서 진짜 질의 실패를 낸다(운영은 nil). 한 축의 질의 실패가 다른 축과 앞 축을 안 죽이는지 재는 길이 이것뿐이다.
+	asideFault func(axis string) bool
 	// healthSlow 는 시험의 끼움 자리다: 건강 재료 읽기의 단계 문장이 그 단계가 돌려준 만큼 걸린 것처럼, 그 문장 앞에서 건 상한 아래에
 	// pg_sleep 을 끼운다(운영은 nil). 문장마다 남은 몫을 다시 걸지 않으면 합계가 예산을 넘는 것을 재는 길이 이것뿐이다.
 	healthSlow func(stage string) time.Duration

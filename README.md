@@ -151,7 +151,7 @@ There are four to remember: claim (`pick`) · record (`note`) · close (`finish`
 | `alloc` | Atomic counter — for logical sequence numbers such as revision counts |
 | `label` | Display-only tags |
 | `amend` | Fix an item's title, body or paths. Old values stay in the revision history |
-| `show` | Read one item — closed ones too |
+| `show` | Read one item — closed ones too. Also shows parent and child n/m |
 
 ### From the terminal — `fd`
 
@@ -186,6 +186,14 @@ under its parent (as siblings). Existing cards linked by id get the parent only 
 is left alone. If a followup names the card it would be parented to (after flattening) in `after`, the explicit `after` wins and the
 followup is created without a parent (`after_is_parent`). The response separates how many were attached, the parent, the ones left
 alone, and the ones skipped.
+
+`fd show` (MCP `show`) also prints the family. A child card gets one line "부모: <id> (프로젝트 <p>) — state · title" (or "not in
+the ledger" when the parent row is gone); a parent card gets "자식 n/m 열림 · 닫힘 k" (n open children (open · claimed), m in total,
+closed = m-n) and the child list. The list carries the first 50 by creation time (ties by project, then id) and says "외 N" for the
+rest - the counts always cover every child. Counts, list and body are read at one moment. If the family could not be read the line
+says "가족: 미확인" with the cause (it does not mean "no parent or children"). The REST `GET /api/v1/items/{id}` response carries it
+as `family` (`parent` · `parent_missing` · `open` · `total` · `children`, coordinates as `{project, item}`); a card with neither
+parent nor children gets no line. A response from an older server without that field prints no family lines.
 
 ### 4 skills
 

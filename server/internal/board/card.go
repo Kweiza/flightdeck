@@ -49,7 +49,7 @@ func canonSet(labels []string) map[string]bool {
 
 // Column 은 카드의 열이다. 순수 함수다. 닫힘이 먼저, 그다음 진행 중(꼬리표나 선점 - 선점이 사람 차례를 이긴다), 사람 차례, 대기.
 func Column(it model.Item, claimed bool) string {
-	if it.State == model.ItemDone || it.State == model.ItemDropped {
+	if it.State.Closed() {
 		return ColumnDone
 	}
 	set := canonSet(it.Labels)

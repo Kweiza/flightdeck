@@ -1833,13 +1833,16 @@ type ItemSnapshot struct {
 	Claimed   bool            // liveClaimed
 	Turn      model.HumanTurn // humanTurnOf - 사람 동작(HumanAct)이 잠금 아래에서 같은 함수로 다시 잰다
 	Branch    BranchRead      // 갈래 판정 재료(정의 · 명부, 카드 없음) - 못 읽으면 Branch.Err 만 찬다(그 축만 실패)
+	Family    FamilyRead      // 가족 칸(부모 요약 · 자식 셈 · 자식 목록) - 못 읽으면 Family.Err 만 찬다(그 축만 실패)
 }
 
-// ItemSnapshot 은 항목 · 개정 이력 · 걸린 판단 · 개정 번호 · 살아 있는 선점 · 사람 차례 세대 · 갈래 재료를 한 읽기 트랜잭션에서 읽는다. 항목이 없으면
+// ItemSnapshot 은 항목 · 개정 이력 · 걸린 판단 · 개정 번호 · 살아 있는 선점 · 사람 차례 세대 · 가족 · 갈래 재료를 한 읽기 트랜잭션에서 읽는다. 항목이 없으면
 // NFItem 이다.
+//
+// ★ 가족 · 갈래는 보조 축이다: 각각 저장점(readAside)에 가둬 읽어, 한 축의 질의 실패가 다른 축과 앞 축을 버리지 않는다(그 축만 Err).
 func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemSnapshot, error) {
 	var out ItemSnapshot
-	err := s.ReadTx(ctx, func(q Reader) error {
+	err := s.readTx(ctx, func(q *txConn) error {
 		var err error
 		if out.Item, err = getItem(ctx, q, project, itemID); err != nil {
 			return err
@@ -1862,8 +1865,24 @@ func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string) (ItemS
 		if out.Turn, err = humanTurnOf(ctx, q, project, itemID); err != nil {
 			return err
 		}
-		out.Branch, err = readBranch(ctx, q, project, false) // 마지막 질의다(BranchRead)
-		return err
+		if out.Family.Err, err = s.readAside(ctx, q, AxisFamily, func() (ferr error) {
+			out.Family.Family, ferr = readFamily(ctx, q, out.Item)
+			return ferr
+		}); err != nil {
+			return err
+		}
+		if out.Family.Err != nil {
+			out.Family = FamilyRead{Err: fmt.Errorf("가족(부모 · 자식) 읽기 실패: %w", out.Family.Err)}
+		}
+		berr, err := s.readAside(ctx, q, AxisSubproject, func() (ferr error) {
+			out.Branch, ferr = branchRead(ctx, q, project, false)
+			return ferr
+		})
+		if err != nil {
+			return err
+		}
+		out.Branch = branchAxis(out.Branch, berr)
+		return nil
 	})
 	if err != nil {
 		return ItemSnapshot{}, err

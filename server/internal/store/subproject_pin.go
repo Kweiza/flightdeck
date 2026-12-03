@@ -124,17 +124,33 @@ type BranchRead struct {
 // readBranch 는 BranchRead 를 읽는다. 오류는 반환하지 않고 Err 에 싣는다(그 축만 실패). ctx 가 끝났으면 그것은 스냅숏 전체의
 // 오류라 그대로 낸다.
 func readBranch(ctx context.Context, q Reader, project string, cards bool) (BranchRead, error) {
+	b, err := branchRead(ctx, q, project, cards)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return BranchRead{}, cerr
+		}
+	}
+	return branchAxis(b, err), nil
+}
+
+// branchRead 는 갈래 재료를 읽는다(오류를 그대로 낸다 - 저장점에 가둬 읽는 쪽(ItemSnapshot)이 받는다).
+func branchRead(ctx context.Context, q Reader, project string, cards bool) (BranchRead, error) {
 	var b BranchRead
 	src, err := branchSource(ctx, q, project)
 	if err == nil && cards {
 		b.Cards, err = branchCards(ctx, q, project)
 	}
 	if err != nil {
-		if cerr := ctx.Err(); cerr != nil {
-			return BranchRead{}, cerr
-		}
-		return BranchRead{Err: fmt.Errorf("갈래 재료(서브 프로젝트 정의 · 명부) 읽기 실패: %w", err)}, nil
+		return BranchRead{}, err
 	}
 	b.Source = src
 	return b, nil
+}
+
+// branchAxis 는 갈래 읽기 결과를 축 하나로 접는다: 오류면 Err 만 찬 BranchRead(그 축만 실패).
+func branchAxis(b BranchRead, err error) BranchRead {
+	if err != nil {
+		return BranchRead{Err: fmt.Errorf("갈래 재료(서브 프로젝트 정의 · 명부) 읽기 실패: %w", err)}
+	}
+	return b
 }

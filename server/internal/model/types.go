@@ -9,6 +9,7 @@ package model
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -84,6 +85,13 @@ const (
 	ItemDone    ItemState = "done"
 	ItemDropped ItemState = "dropped" // close_reason 필수 (스키마 CHECK)
 )
+
+// ClosedItemStates 는 닫힌 상태 집합이다(done · dropped). 보드의 닫힘 열(board.Column)과 show 가족 셈의 닫힘이 이 한 집합을 쓴다 -
+// 원장 문장(store 의 자식 셈)도 이 목록을 인자로 싣는다.
+var ClosedItemStates = []ItemState{ItemDone, ItemDropped}
+
+// Closed 는 닫힌 상태인가다(ClosedItemStates).
+func (s ItemState) Closed() bool { return slices.Contains(ClosedItemStates, s) }
 
 // JudgmentKind 는 사람이 남기는 판단의 종류다. 이것만이 원리적으로 파생 불가한 자산이다.
 type JudgmentKind string
@@ -292,6 +300,37 @@ type ItemRef struct {
 	Project string `json:"project"`
 	Item    string `json:"item"`
 }
+
+// FamilyChildLimit 은 show 가족 칸이 싣는 자식 목록의 상한이다. 셈(Open · Total)은 상한 없이 전부 센다 - 목록만 자른다.
+const FamilyChildLimit = 50
+
+// ItemBrief 는 가족 칸의 항목 요약이다: 좌표({project, item})와 제목 · 상태. 원장에 없는 부모는 좌표만 찬다(ItemFamily.ParentMissing).
+type ItemBrief struct {
+	ItemRef
+	Title string    `json:"title,omitempty"`
+	State ItemState `json:"state,omitempty"`
+}
+
+// ItemFamily 는 항목 하나의 가족이다(show - 같은 스냅숏에서 읽는다): 부모 요약과 자식 셈 · 자식 목록.
+//
+// ★ 셈과 목록은 별개다: Total 은 이 항목을 가리키는 자식 전부(상태 무관)이고 Open 은 그중 닫히지 않은 것(open · claimed)이다. 닫힘은
+// Total-Open(Closed)이다. Children 은 created_at · project · id 순 앞 FamilyChildLimit 개뿐이라 Total 보다 적을 수 있다(Unlisted).
+// 부모도 자식도 없으면 빈 값이다 - 「가족을 못 읽었다」는 이 값이 아니라 칸이 없는 것(nil)과 파생 실패로 말한다.
+type ItemFamily struct {
+	// Parent 는 이 항목의 부모 요약이다(부모가 없으면 nil). 좌표는 항목의 Parent 그대로다.
+	Parent *ItemBrief `json:"parent,omitempty"`
+	// ParentMissing 은 부모 좌표가 원장의 어느 항목도 가리키지 않는다는 뜻이다(지워진 프로젝트 · 옛 판의 이동) - 그때 Parent 는 좌표만 찬다.
+	ParentMissing bool        `json:"parent_missing,omitempty"`
+	Open          int         `json:"open"`
+	Total         int         `json:"total"`
+	Children      []ItemBrief `json:"children,omitempty"`
+}
+
+// Closed 는 닫힌 자식 수다(Total-Open).
+func (f ItemFamily) Closed() int { return f.Total - f.Open }
+
+// Unlisted 는 목록 상한 밖이라 Children 에 안 실린 자식 수다.
+func (f ItemFamily) Unlisted() int { return f.Total - len(f.Children) }
 
 // SameRef 는 두 좌표가 같은 항목을 가리키는가다(둘 다 nil 이면 참 - 「부모 없음」끼리).
 func SameRef(a, b *ItemRef) bool {

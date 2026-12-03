@@ -9,6 +9,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // RenderShow 는 항목 하나의 이력이다. 순수 함수다.
@@ -124,6 +125,7 @@ func RenderShow(res service.ShowResult, opt ShowRenderOptions) string {
 		fmt.Fprintf(&head, "꼬리표: %s\n", strings.Join(it.Labels, ", "))
 	}
 	head.WriteString(showBranchLines(res.Subproject, res.Derived))
+	head.WriteString(showFamilyLines(it, res.Family, res.Derived))
 	head.WriteString(showPeopleLines(it))
 	if strings.TrimSpace(it.Body) != "" {
 		head.WriteString("본문:\n" + indent(clipBody(it.Body), "  ") + "\n")
@@ -138,6 +140,58 @@ func RenderShow(res service.ShowResult, opt ShowRenderOptions) string {
 	fixed := head.String() + "\n"
 	section, tally := renderShowJudgments(res, now, EstimateTokens(fixed), budget)
 	return fixed + section + renderShowBudgetNotes(tally, budget, rest)
+}
+
+// showFamilyLines 는 show 머리의 가족 줄이다: 부모 한 줄 · 자식 n/m 한 줄 · 자식 목록(서버가 보낸 앞 model.FamilyChildLimit 개와 「외 N」).
+// 가족 축을 못 읽었으면(family 축의 파생 실패) 「미확인」과 원인이다 - 빈 줄로 접으면 부모 · 자식 없는 카드와 갈리지 않는다(항목 행에
+// 부모 좌표가 있으면 그 좌표는 낸다 - 항목 행은 읽었다). 응답에 가족 칸도 실패도 없으면(옛 서버) 줄이 없다. 부모도 자식도 없는 카드도
+// 줄이 없다(이 칸이 생기기 전과 바이트가 같다).
+//
+// ★ n/m 의 n 은 열린 자식(open · claimed), m 은 전체(상태 무관)이고 닫힘은 m-n 이다 - 셈은 서버가 같은 스냅숏에서 상한 없이 센 값이라
+// 목록 줄 수와 다를 수 있다(목록만 자른다).
+func showFamilyLines(it model.Item, f *model.ItemFamily, d service.Derived) string {
+	if f == nil {
+		if !hasFailureAxis(d, store.AxisFamily) {
+			return ""
+		}
+		var b strings.Builder
+		if it.Parent != nil {
+			fmt.Fprintf(&b, "부모: %s — 제목 · 상태 미확인\n", showRefText(*it.Parent))
+		}
+		b.WriteString("가족: **미확인** — 부모 · 자식이 없다는 뜻이 아니다. " + failureDetail(d, store.AxisFamily) + "\n")
+		return b.String()
+	}
+	var b strings.Builder
+	if p := f.Parent; p != nil {
+		if f.ParentMissing {
+			fmt.Fprintf(&b, "부모: %s — 원장에 없다(지워졌거나 옮겨졌다)\n", showRefText(p.ItemRef))
+		} else {
+			fmt.Fprintf(&b, "부모: %s — %s\n", showRefText(p.ItemRef), showBriefText(*p))
+		}
+	}
+	if f.Total > 0 {
+		fmt.Fprintf(&b, "자식 %d/%d 열림 · 닫힘 %d\n", f.Open, f.Total, f.Closed())
+		for _, c := range f.Children {
+			fmt.Fprintf(&b, "  - %s — %s\n", showRefText(c.ItemRef), showBriefText(c))
+		}
+		if n := f.Unlisted(); n > 0 {
+			fmt.Fprintf(&b, "  … 외 %d(목록은 앞 %d개 - 셈은 전부다)\n", n, len(f.Children))
+		}
+	}
+	return b.String()
+}
+
+// showRefText 는 항목 좌표 한 글이다: id 와 프로젝트(id 에 `/` 가 들어갈 수 있어 「프로젝트/id」 한 글로 잇지 않는다).
+func showRefText(r model.ItemRef) string {
+	return fmt.Sprintf("%s (프로젝트 %s)", r.Item, r.Project)
+}
+
+// showBriefText 는 항목 요약의 상태 · 제목이다.
+func showBriefText(c model.ItemBrief) string {
+	if strings.TrimSpace(c.Title) == "" {
+		return string(c.State)
+	}
+	return fmt.Sprintf("%s · %s", c.State, clip(c.Title, 120))
 }
 
 // showHumanState 는 사람 차례 묶음을 show 가 말하는 문장이다. 묶음 판정은 보드 화면과 같은 함수(board.HumanState - 옛 철자
