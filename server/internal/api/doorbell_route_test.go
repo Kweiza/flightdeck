@@ -26,8 +26,10 @@ func inboxPath(q url.Values) string { return "/api/v1/inbox?" + q.Encode() }
 // coordOn 은 사람이 연 claude 세션을 열고(opts 의 주체로) 받는 곳을 적는다. 세션 id 를 낸다.
 func (e *env) coordOn(t *testing.T, cc, machine, rel, sock string, opts ...reqOpt) string {
 	t.Helper()
-	sess := e.openSessionWith(cc, map[string]any{"harness": "claude", "attended": true, "launch_rel": rel, "machine_id": machine}, opts...)
-	if w := e.write(http.MethodPut, "/api/v1/sessions/"+sess+"/inbox", map[string]any{"socket": sock, "mode": "default"}, opts...); w.Code != http.StatusOK {
+	sess := e.openSessionWith(cc, map[string]any{"harness": "claude", "machine_id": machine}, opts...)
+	// 관측은 받는 곳 적기가 소켓과 함께 싣는다(세션 열기는 저장하지 않는다).
+	body := map[string]any{"socket": sock, "mode": "default", "launch_observed": true, "attended": true, "launch_rel": rel}
+	if w := e.write(http.MethodPut, "/api/v1/sessions/"+sess+"/inbox", body, opts...); w.Code != http.StatusOK {
 		t.Fatalf("받는 곳 적기 %d %s", w.Code, w.Body.String())
 	}
 	return sess

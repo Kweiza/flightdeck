@@ -125,6 +125,7 @@ func TestGitEnv(t *testing.T) {
 		"GIT_COMMON_DIR=/elsewhere/.git",
 		"GIT_NAMESPACE=ns",
 		"GIT_REPLACE_REF_BASE=refs/other-replace/",
+		"GIT_CEILING_DIRECTORIES=/",
 		"GIT_NO_REPLACE_OBJECTS=0", // 우리 값으로 덮여야 한다
 		"GIT_NO_LAZY_FETCH=0",      // 우리 값으로 덮여야 한다
 		"GIT_CONFIG_COUNT=1",       // 표 밖: 배포 이미지가 safe.directory 를 이 길로 건다
@@ -142,7 +143,7 @@ func TestGitEnv(t *testing.T) {
 	}
 
 	for _, gone := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE"} {
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE", "GIT_CEILING_DIRECTORIES"} {
 		if _, ok := index[gone]; ok {
 			t.Errorf("%s 가 안 지워졌다 — 부모의 저장소를 읽게 된다", gone)
 		}

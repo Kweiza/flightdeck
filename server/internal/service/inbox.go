@@ -55,7 +55,7 @@ func checkInbox(socket, mode string) error {
 const CodeNotCoordinator = "not_coordinator"
 
 // PutInbox 는 세션의 받는 곳을 적는다. 같은 기계 · 같은 소켓의 다른 세션 행은 지워진다(store.PutInbox). obs 는 받는 곳을 적는
-// 프로세스의 로컬 관측(띄운 자리 · 사람이 연 세션인가)이고 소켓과 한 Tx 에 덮인다 - 생략은 있던 관측을 안 지운다.
+// 프로세스의 로컬 관측(띄운 자리 · 사람이 연 세션인가)이고 소켓과 한 Tx 에 적힌다 - 관측 · 관측 실패 · 생략의 규칙은 store.LaunchObs.
 //
 // ★ 순서: 인가(actOnSession - 그 세션을 연 기기인가) → 꼴 → 저장층의 조정 세션 문. 문은 인가를 대신하지 않는다.
 // ★ 문의 거절(store.NotCoordinatorError, 409)은 **예상된 거절**이라 실패 이벤트를 남기지 않는다 - 원장 변화 0 이다. 사람이 연 Claude
@@ -67,7 +67,7 @@ func (s *Service) PutInbox(ctx context.Context, sessionID, socket, mode string, 
 	if err := checkInbox(socket, mode); err != nil {
 		return model.SessionInbox{}, err
 	}
-	obs.Rel = s.launchObservation(ctx, obs.Rel)
+	obs.Rel = s.launchObservation(ctx, launchAtInbox, obs.Rel)
 	out, err := s.st.PutInbox(ctx, sessionID, socket, mode, obs, s.now())
 	var refused *store.NotCoordinatorError
 	switch {

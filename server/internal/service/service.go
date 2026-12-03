@@ -229,6 +229,9 @@ type Service struct {
 
 	// replyBudget 은 land 차례 · finish 의 응답 기한이다(서비스에 들어온 때부터, subproject_tail.go). 시험만 줄인다.
 	replyBudget time.Duration
+
+	// launchBudget 은 세션 열기 응답의 배너 갈래 읽기 상한이다(launchPlaceBudget, subproject_branch.go). 시험만 줄인다.
+	launchBudget time.Duration
 }
 
 // DeriveStats 는 세션 카드 파생의 누적 비용이다.
@@ -337,8 +340,9 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Service {
 		git: func(repo string) GitReader {
 			return gitreader.New(repo, gitreader.WithLogger(log))
 		},
-		dc:          newDeriveCache(),
-		replyBudget: actionReplyBudget,
+		dc:           newDeriveCache(),
+		replyBudget:  actionReplyBudget,
+		launchBudget: launchPlaceBudget,
 	}
 	for _, o := range opts {
 		o(s)

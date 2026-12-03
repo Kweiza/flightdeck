@@ -28,9 +28,9 @@ type openSessionRequest struct {
 	// ★ 옛 클라이언트는 이 필드를 안 싣는다 — 그때 빈 문자열이고 「미상」이다.
 	// 없는 것을 claude 로 접지 않는 규율이 여기서도 그대로다.
 	Harness string `json:"harness"`
-	// LaunchRel · Attended 는 띄운 자리 · 사람이 연 세션인가의 로컬 관측이다(증분 026). JSON null 과 칸 없음은 같은 생략이고, 생략은
-	// 있던 관측을 안 지운다(옛 클라이언트 · 프롬프트 훅 · MCP · CLI 는 싣지 않는다). LaunchRel 은 경로 좌표라 자유 글 표지가 없다 -
-	// NUL · 깨진 UTF-8 은 풀기가 400 으로 거절하고, 경로 의미 검사에 걸리면 서비스가 생략으로 접는다.
+	// LaunchRel · Attended 는 띄운 자리 · 사람이 연 세션인가의 로컬 관측이다(증분 026). 세션 열기는 **저장하지 않는다**(호환으로 받는다)
+	// - 쓰는 자리는 받는 곳 적기 하나다(store.PutInbox). LaunchRel 은 응답의 launch(배너 갈래) 계산에만 쓴다. 경로 좌표라 자유 글 표지가
+	// 없다 - NUL · 깨진 UTF-8 은 풀기가 400 으로 거절하고, 경로 의미 검사에 걸리면 서비스가 생략으로 접는다.
 	LaunchRel *string `json:"launch_rel"`
 	Attended  *bool   `json:"attended"`
 }

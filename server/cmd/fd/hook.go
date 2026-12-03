@@ -436,7 +436,8 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	// 이 프로세스의 후속 쓰기가 정상 프로젝트로 간다). 그 채택이 일어났는지는 여기서
 	// **호출 전 값을 남겨 뒀다가** 비교해야만 안다 — a.proj.ID 는 그 함수가 직접 고친다.
 	requestedProject := a.proj.ID
-	// 이 프로세스의 띄운 자리 · attended 관측을 싣는다(SessionStart 만 - launchObservation). 아래 받는 곳 적기도 같은 관측을 싣는다.
+	// 이 프로세스의 띄운 자리 · attended 관측을 싣는다(SessionStart 만 - launchObservation). 서버는 저장하지 않고 응답의 배너 갈래만
+	// 짓는다 - 관측을 원장에 적는 것은 아래 받는 곳 적기(소켓과 한 Tx)다.
 	req := a.sessionReq(cc, "")
 	obs := a.launchObservation(ctx)
 	req.LaunchRel, req.Attended = obs.Rel, obs.Attended
@@ -615,13 +616,17 @@ const userPromptBudget = 4 * time.Second
 func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) {
 	ctx, cancel := context.WithTimeout(ctx, userPromptBudget)
 	defer cancel()
-	sess := a.beatFromHook(ctx, p, model.SignalPrompt, nil)
+	sess, fresh := a.beatFromHook(ctx, p, model.SignalPrompt, nil)
 	if sess == "" {
 		return
 	}
 	// 권한 모드는 프롬프트마다 고쳐 적는다(shift+tab 으로 바꾼 것, 이미 떠 있던 세션의 첫 등록도 여기서).
 	// ★ 미확인 조회 **뒤에** 둔다: 같은 예산을 쓰므로 서버가 느리면 이 훅의 본래 일(미확인 주입)이 먼저다.
-	defer a.tellInbox(ctx, sess, p)
+	// ★ 이번 호출에서 서버가 새로 확인한 세션 행에만 적는다(SessionStart 와 같다). 캐시에서 꺼낸 행은 cc 하나로만 찾은 것이라 다른
+	//   워크트리의 행일 수 있다 - 그 행에 이 cwd 기준 관측과 소켓을 적으면 짝이 어긋난다. 다음 프롬프트가 다시 적는다.
+	if fresh {
+		defer a.tellInbox(ctx, sess, p)
+	}
 	notes, err := a.recentNotes(ctx)
 	if err != nil {
 		a.log.Warn("프롬프트 훅에서 미확인 조회 실패", "error", err.Error())
@@ -645,7 +650,7 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 // 여기서 거르는 이유는 좌표계다 — 무시 여부는 그 경로가 든 트리만 답할 수 있고,
 // 그 트리를 아는 것은 서버가 아니라 이 프로세스다.
 func (a *App) hookPostTool(ctx context.Context, p HookPayload) {
-	a.beatFromHook(ctx, p, model.SignalTool, DropIgnoredPaths(a.log, EditedPaths(p.ToolInput, p.CWD)))
+	_, _ = a.beatFromHook(ctx, p, model.SignalTool, DropIgnoredPaths(a.log, EditedPaths(p.ToolInput, p.CWD)))
 }
 
 // hookPreCompact 는 압축 직전에 초안 판단을 남긴다.
@@ -836,20 +841,21 @@ func liveWorkName(p HookPayload) string {
 	return ""
 }
 
-// beatFromHook 은 신호 하나를 남기고 세션 id 를 돌려준다. 실패하면 빈 문자열이다.
-func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.SignalKind, paths []string) string {
+// beatFromHook 은 신호 하나를 남기고 세션 id 를 돌려준다. 실패하면 빈 문자열이다. fresh 는 그 세션 행을 이번 호출에서 서버가 새로
+// 확인했는가다(거짓이면 미도달이라 캐시에서 꺼낸 행 - cc 하나로 찾은 것이라 지금 cwd 의 행이 아닐 수 있다).
+func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.SignalKind, paths []string) (id string, fresh bool) {
 	if strings.TrimSpace(p.CWD) != "" {
 		a.bindProject(resolveProject(a.env, p.CWD))
 	}
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
 		a.log.Warn("훅에 세션 id 가 없다", "mode", string(kind))
-		return ""
+		return "", false
 	}
-	res, _, err := a.OpenSession(ctx, cc, "")
+	res, stale, err := a.OpenSession(ctx, cc, "")
 	if err != nil {
 		a.log.Warn("훅에서 세션 좌표를 못 얻었다", "mode", string(kind), "error", err.Error())
-		return ""
+		return "", false
 	}
 	a.cli.Session = res.Session.ID
 	// ★ I-1: beatReq 에도 프로젝트 필드가 없다(wire.go) — 신호는 세션 id 경로 하나로
@@ -860,7 +866,7 @@ func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.Signal
 		beatReq{Kind: string(kind), Paths: paths}); werr != nil {
 		a.log.Warn("신호 기록 실패", "mode", string(kind), "error", werr.Error())
 	}
-	return res.Session.ID
+	return res.Session.ID, !stale
 }
 
 // hookSessionEnd 는 /clear 로 떠나는 대화의 카드를 닫는다.

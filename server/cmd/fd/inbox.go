@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/gitreader"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
@@ -155,15 +156,21 @@ func coordinatorSkip(env func(string) (string, bool), harness string) (socket, w
 }
 
 // launchObs 는 이 프로세스(훅을 쏜 Claude Code)의 로컬 관측이다: 띄운 자리(그 폴더의 저장소 뿌리 기준 상대 경로) · 사람이 연
-// 세션인가. 세션 열기(SessionStart)와 받는 곳 적기(SessionStart · UserPromptSubmit)가 같은 값을 싣는다. nil 은 생략이다 - 서버가
-// 있던 관측을 안 지운다.
+// 세션인가. 세션 열기(SessionStart - 배너 갈래 계산에만)와 받는 곳 적기(SessionStart · UserPromptSubmit - 소켓과 함께 저장)가 같은
+// 값을 싣는다. Observed 는 이 프로세스가 쟀다는 것이다(선언 claude): 그때 nil 칸은 관측 실패이고 받는 곳 적기가 그것을 명시적
+// 「모른다」로 실어 서버가 NULL 로 적는다 - 생략(옛 훅)과 가르지 않으면 앞 프로세스의 값이 이 소켓에 붙는다(store.LaunchObs).
 type launchObs struct {
+	Observed bool
 	Rel      *string
 	Attended *bool
 }
 
 // launchGitBudget 은 띄운 자리를 재는 git 호출 하나의 상한이다(훅 예산 안 - user-prompt 4초 · session-start 10초).
 const launchGitBudget = 2 * time.Second
+
+// launchGitWaitDelay 는 그 git 이 끝나거나 죽은 뒤 출력 파이프가 닫히기를 기다리는 상한이다(exec.Cmd.WaitDelay). git 래퍼의 자손이
+// 파이프를 쥐고 있으면 Run 이 기한 뒤에도 안 돌아온다 - 이만큼만 더 기다리고 관측 실패로 친다.
+const launchGitWaitDelay = 200 * time.Millisecond
 
 // launchGitOutMax 는 그 git 출력의 바이트 상한이다(두 줄 - 공통 디렉토리와 prefix). 넘으면 관측 실패다.
 const launchGitOutMax = 4 << 10
@@ -182,7 +189,7 @@ func (a *App) launchObservation(ctx context.Context) launchObs {
 	var o launchObs
 	if a.harness == model.HarnessClaude {
 		attended := sessionAttended(a.env)
-		o.Attended = &attended
+		o.Observed, o.Attended = true, &attended
 		o.Rel = a.launchRel(ctx)
 	}
 	a.launch = &o
@@ -190,10 +197,14 @@ func (a *App) launchObservation(ctx context.Context) launchObs {
 }
 
 // launchRel 은 CLAUDE_PROJECT_DIR(이 Claude Code 를 띄운 폴더)에서 git 을 한 번 불러 띄운 자리를 잰다(launchRelOf). 못 재면 nil 이고
-// 사유는 Debug 로만 남긴다 - 원문 경로는 로그에 싣지 않는다.
+// (관측 실패) 사유는 Debug 로만 남긴다 - 원문 경로는 로그에 싣지 않는다.
+//
+// ★ git 은 훅 환경의 저장소 지정(GIT_DIR · GIT_WORK_TREE · GIT_COMMON_DIR · 개체 자리 · 탐색 천장 등)을 지운 환경으로 부른다
+// (gitreader.Env) - 물려받으면 CLAUDE_PROJECT_DIR 와 무관한 저장소를 재어 「확인된 다른 저장소」로 잘못 확정한다. 기한 뒤 파이프
+// 대기는 launchGitWaitDelay 까지다.
 func (a *App) launchRel(ctx context.Context) *string {
 	dir, _ := a.env("CLAUDE_PROJECT_DIR")
-	if strings.TrimSpace(dir) == "" || a.proj.CommonDir == "" {
+	if strings.TrimSpace(dir) == "" || a.proj.CommonDirRaw == "" {
 		a.log.Debug("띄운 자리를 못 쟀다", "why", "no_launch_dir_or_session_repo")
 		return nil
 	}
@@ -201,13 +212,15 @@ func (a *App) launchRel(ctx context.Context) *string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix")
 	cmd.Dir = dir
+	cmd.Env = gitreader.Env(os.Environ())
+	cmd.WaitDelay = launchGitWaitDelay
 	out := &capWriter{max: launchGitOutMax}
 	cmd.Stdout, cmd.Stderr = out, io.Discard
 	if err := cmd.Run(); err != nil || out.over {
 		a.log.Debug("띄운 자리를 못 쟀다", "why", "git")
 		return nil
 	}
-	rel, why := launchRelOf(out.b.String(), a.proj.CommonDir, filepath.EvalSymlinks)
+	rel, why := launchRelOf(out.b.String(), a.proj.CommonDirRaw, filepath.EvalSymlinks)
 	if why != "" {
 		a.log.Debug("띄운 자리를 못 쟀다", "why", why)
 	}
@@ -215,14 +228,14 @@ func (a *App) launchRel(ctx context.Context) *string {
 }
 
 // launchRelOf 는 `git rev-parse --path-format=absolute --git-common-dir --show-prefix`(띄운 폴더에서 부른 것)의 출력 out 과 이 세션
-// 워크트리의 공통 디렉토리 sessionCommon 으로 띄운 자리를 낸다. 순수 함수다(실경로 풀기 real 은 시험이 바꾼다). 셋을 가른다:
+// 워크트리의 공통 디렉토리 원문 sessionCommon(ProjectCoord.CommonDirRaw - 다듬지 않은 값)으로 띄운 자리를 낸다. 순수 함수다(실경로 풀기 real 은 시험이 바꾼다). 셋을 가른다:
 //
 // - 두 공통 디렉토리의 실경로가 **정확히** 같다(같은 저장소의 어느 워크트리든) → prefix 에서 끝 `/` 하나를 뗀 값(뿌리면 "").
 // - 둘 다 풀렸는데 다르다(확인된 다른 저장소) → ""(그 세션의 프로젝트에서는 뿌리, 트리 밖은 뿌리).
 // - 출력 꼴이 어긋남 · 실경로를 못 풂 · 정규형 검사(judge.CanonicalLaunchRel)에 걸림 → nil(관측 실패, why 에 사유 코드).
 //
-// ★ 다듬지 않는다: 줄을 TrimSpace 하지 않고, 경로를 Clean 하지 않는다(git 이 낸 상대 경로 그대로) - 공백 · 개행이 든 폴더 이름이
-// 다른 경로로 접히지 않게. 줄이 정확히 둘이 아니면(이름에 개행) 실패다.
+// ★ 다듬지 않는다: 양쪽 다 git 출력의 끝 줄바꿈 하나만 떼고 줄을 TrimSpace 하지 않고, 경로를 Clean 하지 않는다(git 이 낸 그대로
+// 실경로를 풀어 맞댄다) - 공백 · 개행이 든 이름이 다른 경로로 접히지 않게. 줄이 정확히 둘이 아니면(이름에 개행) 실패다.
 func launchRelOf(out, sessionCommon string, real func(string) (string, error)) (rel *string, why string) {
 	body, ok := strings.CutSuffix(out, "\n")
 	if !ok {
@@ -277,18 +290,21 @@ func (w *capWriter) Write(p []byte) (int, error) {
 type inboxReq struct {
 	Socket string `json:"socket"`
 	Mode   string `json:"mode"`
-	// LaunchRel · Attended 는 이 프로세스의 로컬 관측이다(launchObservation). 옛 서버는 모르는 칸을 버린다.
-	LaunchRel *string `json:"launch_rel,omitempty"`
-	Attended  *bool   `json:"attended,omitempty"`
+	// LaunchObserved · LaunchRel · Attended 는 이 프로세스의 로컬 관측이다(launchObservation). LaunchObserved 가 참이면 빈 칸은 관측
+	// 실패(서버가 NULL 로 적는다)다. 옛 서버는 모르는 칸을 버린다.
+	LaunchObserved bool    `json:"launch_observed,omitempty"`
+	LaunchRel      *string `json:"launch_rel,omitempty"`
+	Attended       *bool   `json:"attended,omitempty"`
 }
 
 // 받는 곳 적기의 결과(tellInbox)다. 배너가 「조정 역할」과 「이 보드에서 지금 받음」을 가르는 데 쓴다.
 const (
-	inboxRegistered = "registered" // 원장에 적었다(서버가 받았다 - 수신 확인은 아니다)
-	inboxNoBoard    = "no_board"   // 이 기계에 보드 설정 폴더(또는 홈)가 없어 적지 않았다
-	inboxSkipped    = "skipped"    // 조정 세션이 아니거나 세션이 없어 적지 않았다
-	inboxRefused    = "refused"    // 서버의 조정 세션 문이 거절했다(409 not_coordinator)
-	inboxFailed     = "failed"     // 그 밖의 실패(미도달 · 옛 서버 · 오류)
+	inboxRegistered  = "registered"  // 원장에 적었다(서버가 받았다 - 수신 확인은 아니다)
+	inboxNoBoard     = "no_board"    // 이 기계에 보드 설정 폴더(또는 홈)가 없어 적지 않았다
+	inboxSkipped     = "skipped"     // 조정 세션이 아니거나 세션이 없어 적지 않았다
+	inboxRefused     = "refused"     // 서버의 조정 세션 문이 거절했다(409 not_coordinator)
+	inboxFailed      = "failed"      // 안 적힌 것이 확정인 실패(서버가 상태로 거절 · 옛 서버 · 보내기 전 미도달)
+	inboxUnconfirmed = "unconfirmed" // 요청은 나갔는데 응답을 잃었다(전송 오류 · 시간 초과 - ErrOutcomeUnknown): 적혔을 수 있다
 )
 
 // tellInbox 는 그 카드의 받는 곳을 원장에 적고 결과를 낸다. 실패는 로그로만 남긴다(훅을 막지 않는다).
@@ -310,12 +326,17 @@ func (a *App) tellInbox(ctx context.Context, sessionID string, p HookPayload) st
 	}
 	obs := a.launchObservation(ctx)
 	_, _, err := a.cli.do(ctx, http.MethodPut, "/api/v1/sessions/"+urlPath(sessionID)+"/inbox",
-		inboxReq{Socket: sock, Mode: a.inboxMode(ctx, p), LaunchRel: obs.Rel, Attended: obs.Attended}, FreshKey(a.cli.Session))
+		inboxReq{Socket: sock, Mode: a.inboxMode(ctx, p), LaunchObserved: obs.Observed, LaunchRel: obs.Rel, Attended: obs.Attended},
+		FreshKey(a.cli.Session))
 	if err == nil {
 		return inboxRegistered
 	}
 	var ae *APIError
 	switch {
+	case errors.Is(err, ErrOutcomeUnknown):
+		// 결과 모름은 「못 함」이 아니다 - 서버가 이미 적었을 수 있다. 다시 보내지 않는다(다음 프롬프트가 지금 값을 다시 적는다).
+		a.log.Warn("받는 곳 적기: 요청은 나갔는데 응답을 잃었다(적혔는지 모른다)", "error", err.Error())
+		return inboxUnconfirmed
 	case errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == service.CodeNotCoordinator:
 		a.log.Info("받는 곳 적기: 서버가 조정 세션이 아니라고 거절했다", "status", ae.Status)
 		return inboxRefused
@@ -351,6 +372,8 @@ func coordinatorBannerTail(place *service.LaunchPlace, told string) string {
 	switch told {
 	case inboxRegistered:
 		recv = "보드 알림 받음"
+	case inboxUnconfirmed:
+		recv = "보드 알림 등록 미확인"
 	case inboxNoBoard:
 		recv = "이 기계에 보드 없음"
 	}

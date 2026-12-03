@@ -89,7 +89,7 @@ func (f bellFixture) coord(t *testing.T, name, project, machine, cc string, rel 
 		t.Fatal(err)
 	}
 	yes := true
-	if _, err := f.st.PutInbox(c, sess.ID, "/s/"+name, "default", store.LaunchObs{Rel: rel, Attended: &yes}, time.Now()); err != nil {
+	if _, err := f.st.PutInbox(c, sess.ID, "/s/"+name, "default", store.LaunchObs{Observed: true, Rel: rel, Attended: &yes}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	f.id[name] = sess.ID

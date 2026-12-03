@@ -272,8 +272,8 @@ func (a *App) OpenSession(ctx context.Context, ccSession, label string) (res ser
 	return a.openSession(ctx, a.sessionReq(ccSession, label))
 }
 
-// sessionReq 는 이 App 의 좌표로 지은 세션 열기 요청이다. 띄운 자리 · attended 는 싣지 않는다(생략 - 서버가 있던 관측을 둔다):
-// 그 관측을 싣는 자리는 SessionStart 훅 하나다(hookSessionStart).
+// sessionReq 는 이 App 의 좌표로 지은 세션 열기 요청이다. 띄운 자리 · attended 는 싣지 않는다: 세션 열기에 그 관측을 싣는 자리는
+// SessionStart 훅 하나이고(hookSessionStart - 배너 갈래용), 원장에 적는 자리는 받는 곳 적기다(tellInbox).
 func (a *App) sessionReq(ccSession, label string) openReq {
 	return openReq{
 		Project: a.proj.ID, ProjectPath: a.proj.Path, MachineID: a.machine,

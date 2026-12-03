@@ -60,9 +60,11 @@ func sanitizeExcerpt(b []byte, maxRunes int) string {
 // 그대로 물려받으면 `-C <repo>` 를 줘도 **엉뚱한 저장소를 읽고**, 그 사실이 출력 어디에도 안 나온다.
 // 개체 저장소 · 공통 디렉토리 · ref 이름 공간 · 바꿈 개체 자리도 같은 결이다 - 저장소 경로 밖의 개체나 다른 ref 를 읽게 만든다(나무
 // 사실의 신뢰 경계, tree.go).
+// 탐색 천장(GIT_CEILING_DIRECTORIES)도 지운다 - 부모의 값이 그 자리의 저장소 찾기를 막으면 「저장소 아님」이 관측처럼 읽힌다.
 // ★ GIT_CONFIG_COUNT/KEY/VALUE 는 지우지 않는다. 서버 이미지가 그것으로 safe.directory · 인덱스 stat 설정을 건다(server/Dockerfile).
 var strippedGitEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
-	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE"}
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_REPLACE_REF_BASE",
+	"GIT_CEILING_DIRECTORIES"}
 
 // 반드시 우리 값으로 덮는 것. 프롬프트가 뜨면 타임아웃까지 매달리고,
 // optional lock 은 읽기 명령이 저장소에 쓰는 유일한 경로다(이 패키지는 읽기 전용이다).
@@ -72,6 +74,9 @@ var strippedGitEnv = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
 // ★ 부분 클론의 빠진 개체 가져오기(원격 접근)를 끈다. 이 패키지는 fetch 를 부르지 않는다(머리말 1). 이 변수는 git 2.45 부터 듣는다 -
 // 그 전 판에서 나무 사실은 부분 클론이면 원격 접근 전에 거절한다(lazyFetchGuard).
 var forcedGitEnv = []string{"GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1"}
+
+// Env 는 gitEnv 의 바깥 이름이다 - 이 패키지 밖에서 git 을 한 번 부르는 자리(cmd/fd 의 띄운 자리 재기)가 같은 환경 규율을 쓴다.
+func Env(parent []string) []string { return gitEnv(parent) }
 
 // gitEnv 는 부모 환경에서 위험한 GIT_* 를 지우고 우리 값을 건 환경을 만든다.
 //

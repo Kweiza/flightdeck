@@ -34,6 +34,7 @@ var notEnvAxes = map[string]string{
 	"GIT_COMMON_DIR":                   "gitreader 가 자식 git 의 환경에서 **걷어 내는** 키다(strippedGitEnv) — 읽지 않는다",
 	"GIT_NAMESPACE":                    "gitreader 가 자식 git 의 환경에서 **걷어 내는** 키다(strippedGitEnv) — 읽지 않는다",
 	"GIT_REPLACE_REF_BASE":             "gitreader 가 자식 git 의 환경에서 **걷어 내는** 키다(strippedGitEnv) — 읽지 않는다",
+	"GIT_CEILING_DIRECTORIES":          "gitreader 가 자식 git 의 환경에서 **걷어 내는** 키다(strippedGitEnv) — 읽지 않는다",
 	"FD_FINISH":                        "작업자 지시 · 마지막 말 안의 닫는 줄 표식이다(hook_worker.go) — 환경 키가 아니다",
 	"POSTGRES_DB":                      "deploy-diff 가 도는 db 컨테이너(inspect)와 compose 렌더에서 맞대는 컨테이너의 환경 키다(deployLedgerEnv) - 이 프로세스가 읽지 않는다",
 	"FD_DB_BACKUP_DIR":                 "deploy-diff 가 도는 db-backup 컨테이너(inspect)와 compose 렌더에서 맞대는 컨테이너의 환경 키다(deployLedgerEnv) - 이 프로세스가 읽지 않는다",

@@ -24,9 +24,15 @@ import (
 // ★ 판정 축이 아니다. 「살아 있나」는 보드가 소켓에 붙어 보고 안다: 여기서 나이로 거르지 않는다
 //   (signal 표 머리말의 규율과 같다: 나이를 불리언으로 만들지 않는다).
 
-// LaunchObs 는 받는 곳을 적는 훅이 함께 싣는 그 프로세스의 로컬 관측이다(띄운 자리 · 사람이 연 세션인가, 증분 026). nil 은 생략이다 -
-// 있던 관측을 안 지운다(옛 플러그인은 싣지 않는다). Rel 은 부르는 쪽이 정규형 검사(judge.CanonicalLaunchRel)를 지난 값만 넘긴다.
+// LaunchObs 는 받는 곳을 적는 요청이 싣는 그 프로세스의 로컬 관측이다(띄운 자리 · 사람이 연 세션인가, 증분 026). 세 상태를 가른다:
+//
+//   - Observed 이고 칸에 값: 관측함.
+//   - Observed 인데 칸이 nil: 관측 실패(명시적 「모른다」) - 그 칸은 NULL 로 적힌다.
+//   - Observed 가 아님: 생략(옛 플러그인) - 같은 소켓 다시 적기면 있던 값을 두고, 소켓이 바뀌면 NULL 이다(PutInbox).
+//
+// Rel 은 부르는 쪽이 정규형 검사(judge.CanonicalLaunchRel)를 지난 값만 넘긴다(걸린 값은 관측 실패로 nil).
 type LaunchObs struct {
+	Observed bool
 	Rel      *string
 	Attended *bool
 }
@@ -50,13 +56,17 @@ func (e *NotCoordinatorError) Error() string {
 // 낡았다(소켓 경로는 프로세스 id 로 지어져 다시 쓰이고, rekey 가 실패한 /clear 는 새 카드를 연다).
 // 그래서 같은 트랜잭션에서 지운다: 남겨 두면 보드가 한 소켓에 두 세션 id 로 두 번 보낸다.
 //
-// ★ 조정 세션 문: 같은 Tx 에서 읽은 세션 행과 이 요청으로 judge.CoordinatorWhy 를 재고, 아니면 *NotCoordinatorError 로 **쓰기 전에**
-// 거절한다. 출처는 그 세션에 받는 곳 행이 이미 있으면 기존 등록 행, 없으면 첫 등록 요청이다. attended 는 요청이 실었으면 그 값(같은
-// Tx 에서 그대로 덮는다), 아니면 행 값이다. 이 문은 인가(service.CanActOnSession)를 대신하지 않는다 - 부르는 쪽이 먼저 잰다.
+// ★ 조정 세션 문: 같은 Tx 에서 읽은 세션 행과 **이 요청의 관측**으로 judge.CoordinatorWhy 를 재고, 아니면 *NotCoordinatorError 로
+// **쓰기 전에** 거절한다. 출처는 그 세션에 받는 곳 행이 이미 있으면 기존 등록 행, 없으면 첫 등록 요청이다. attended 는 요청이 관측을
+// 실었으면 그 값(관측 실패면 nil)이고, 생략이면 같은 소켓 다시 적기일 때만 행 값이다(소켓이 바뀌면 그 값은 다른 프로세스의 것이라
+// nil). 갈음한 뒤의 값으로 재지 않는다 - 판정이 곧 이 요청을 받을지다. 이 문은 인가(service.CanActOnSession)를 대신하지 않는다 -
+// 부르는 쪽이 먼저 잰다.
 //
-// ★ 관측(obs)은 소켓과 함께 옮긴다: 받는 곳은 프롬프트를 친 cwd 의 세션 행을 따라가는데(3중키), 그 행에 띄운 자리가 없으면 받는
-// 곳만 옮겨 가고 띄운 자리는 남는다. 훅은 적을 때마다 같은 프로세스의 관측을 다시 재어 싣고(cmd/fd launchObservation), 여기서 소켓과 한
-// 트랜잭션에 덮는다 - 같은 cc 의 다른 프로세스가 끼어도 행의 소켓과 관측이 한 프로세스의 것으로 짝이 맞다.
+// ★ 관측(launch_rel · attended)을 **쓰는 자리는 여기 하나**다(세션 열기는 받아도 저장하지 않는다). 두 칸은 그 행의 소켓을 분류하는
+// 관측이라 짝으로만 뜻이 있다: 소켓이 바뀌는 등록(받는 곳 행이 없거나 다른 소켓)이면 두 칸을 요청 것으로 통째 갈음하고(관측 실패 ·
+// 생략은 NULL), 같은 소켓 다시 적기면 생략만 있던 값을 두고 관측 실패는 NULL 로 적는다. 그래서 같은 cc 의 다른 --resume 프로세스가
+// 관측에 실패해도 앞 프로세스의 값이 새 소켓에 붙지 않고, 받는 곳을 안 적는 프로세스(무인 세션 · 열기만 한 세션)는 남의 짝을 못
+// 건드린다 - 행의 소켓과 관측은 늘 한 요청(한 프로세스)이 한 Tx 에 같이 쓴 것이다.
 func (t *Tx) PutInbox(sessionID, socket, mode string, obs LaunchObs, at time.Time) (model.SessionInbox, error) {
 	sess, err := t.GetSession(sessionID)
 	if err != nil {
@@ -65,16 +75,21 @@ func (t *Tx) PutInbox(sessionID, socket, mode string, obs LaunchObs, at time.Tim
 	if strings.TrimSpace(socket) == "" {
 		return model.SessionInbox{}, fmt.Errorf("세션 받는 곳의 소켓이 비었다(session_id=%q)", clip(sessionID, 64))
 	}
-	var have int
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT COUNT(*) FROM session_inbox WHERE session_id = ?`, sess.ID).Scan(&have); err != nil {
+	var cur sql.NullString // 이 세션의 받는 곳 소켓(행이 없으면 NULL - session_id 가 키라 많아야 하나)
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT socket FROM session_inbox WHERE session_id = ?`, sess.ID).Scan(&cur); err != nil &&
+		!errors.Is(err, sql.ErrNoRows) {
 		return model.SessionInbox{}, fmt.Errorf("세션 받는 곳 조회 실패(session_id=%q): %w", clip(sess.ID, 64), err)
 	}
-	in := judge.CoordinatorInput{Source: judge.CoordFirstPut, Harness: sess.Harness, Attended: sess.Attended, HasSocket: true}
-	if have > 0 {
-		in.Source = judge.CoordRegistered
+	rel, attended := obs.Rel, obs.Attended
+	if !obs.Observed {
+		rel, attended = nil, nil
+		if cur.Valid && cur.String == socket { // 같은 소켓 다시 적기의 생략만 있던 짝을 둔다
+			rel, attended = sess.LaunchRel, sess.Attended
+		}
 	}
-	if obs.Attended != nil {
-		in.Attended = obs.Attended
+	in := judge.CoordinatorInput{Source: judge.CoordFirstPut, Harness: sess.Harness, Attended: attended, HasSocket: true}
+	if cur.Valid {
+		in.Source = judge.CoordRegistered
 	}
 	if v := judge.CoordinatorWhy(in); !v.OK() {
 		return model.SessionInbox{}, &NotCoordinatorError{SessionID: sess.ID, Why: v.Why}
@@ -95,10 +110,8 @@ func (t *Tx) PutInbox(sessionID, socket, mode string, obs LaunchObs, at time.Tim
 			RefHint: fmt.Sprintf("프로젝트 %s · 머신 %s", clip(sess.Project, 64), clip(sess.MachineID, 64)),
 		}, "세션 받는 곳 적기 실패(session_id=%q)", clip(sess.ID, 64))
 	}
-	if obs.Rel != nil || obs.Attended != nil {
-		if _, err := t.SetSessionLaunch(sess.ID, obs.Rel, obs.Attended); err != nil {
-			return model.SessionInbox{}, err
-		}
+	if _, err := t.setSessionLaunch(sess.ID, rel, attended); err != nil {
+		return model.SessionInbox{}, err
 	}
 	return model.SessionInbox{SessionID: sess.ID, CCSessionID: sess.CCSessionID, Socket: socket, Mode: mode, SeenAt: seen}, nil
 }

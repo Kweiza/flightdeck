@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -134,32 +135,23 @@ func (t *Tx) OpenSessionAs(project, machineID, worktree, ccSessionID, label, har
 	return s, true, nil
 }
 
-// SetSessionLaunch 는 세션 id 의 띄운 자리(launch_rel)와 사람이 연 세션인가(attended)를 **실린 칸만** 덮고, 같은 트랜잭션에서 다시
-// 읽은 세션 행을 돌려준다. nil 은 생략이다 - 있던 관측을 안 지운다(OpenSessionAs 의 하네스 병합과 같은 규율: 관측이 없는 것으로 있던
-// 관측을 지우지 않는다). 값이 지금과 같은 칸은 쓰지 않는다. 둘 다 생략이면 쓰기 없이 지금 행이다. 없는 세션은 ErrNotFound 다.
+// setSessionLaunch 는 세션 id 의 띄운 자리(launch_rel)와 사람이 연 세션인가(attended)를 **두 칸 통째로** 갈음하고(nil 은 NULL), 같은
+// 트랜잭션에서 다시 읽은 세션 행을 돌려준다. 값이 지금과 같으면 쓰지 않는다. 없는 세션은 ErrNotFound 다.
 //
+// ★ 부르는 자리는 받는 곳 적기(PutInbox) 하나다 - 두 칸은 그 행의 소켓을 분류하는 관측이라 소켓과 한 Tx 에서만 쓴다(세션 열기는
+// 받아도 저장하지 않는다). 생략 · 관측 실패를 어떤 값으로 갈음할지는 PutInbox 가 정해 넘긴다.
 // ★ rel 은 부르는 쪽이 정규형 검사(judge.CanonicalLaunchRel)를 지난 값만 넘긴다. 증분 026 의 CHECK 가 마지막 방어다 - 그것에 걸리면
-// 저장층 오류로 트랜잭션이 선다(쓰기 전 생략으로 접는 것은 부르는 쪽의 몫이다).
-// ★ 돌려주는 행은 갱신 **뒤** 같은 Tx 에서 읽은 것이다 - 세션 열기 응답이 방금 덮은 값을 싣는다(갱신 전 구조체를 내면 첫 응답이
-// 원장과 갈린다).
-func (t *Tx) SetSessionLaunch(id string, rel *string, attended *bool) (model.Session, error) {
+// 저장층 오류로 트랜잭션이 선다.
+func (t *Tx) setSessionLaunch(id string, rel *string, attended *bool) (model.Session, error) {
 	cur, err := getSession(t.ctx, t.tx, id)
 	if err != nil {
 		return model.Session{}, err
 	}
-	var sets []string
-	var args []any
-	if rel != nil && (cur.LaunchRel == nil || *cur.LaunchRel != *rel) {
-		sets, args = append(sets, "launch_rel = ?"), append(args, *rel)
-	}
-	if attended != nil && (cur.Attended == nil || *cur.Attended != *attended) {
-		sets, args = append(sets, "attended = ?"), append(args, *attended)
-	}
-	if len(sets) == 0 {
+	if reflect.DeepEqual(cur.LaunchRel, rel) && reflect.DeepEqual(cur.Attended, attended) {
 		return cur, nil
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `UPDATE session SET `+strings.Join(sets, ", ")+` WHERE id = ?`,
-		append(args, id)...); err != nil {
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE session SET launch_rel = ?, attended = ? WHERE id = ?`,
+		rel, attended, id); err != nil { // nil 포인터는 NULL 이다(원장 복원의 되쓰기와 같다)
 		return model.Session{}, fmt.Errorf("세션 띄운 자리 갱신 실패(id=%q): %w", clip(id, 64), err)
 	}
 	return getSession(t.ctx, t.tx, id)

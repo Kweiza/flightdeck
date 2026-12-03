@@ -16,10 +16,13 @@ import (
 type inboxRequest struct {
 	Socket string `json:"socket"`
 	Mode   string `json:"mode"`
-	// LaunchRel · Attended 는 받는 곳을 적는 프로세스의 로컬 관측이다(세션 열기의 같은 칸과 같은 꼴 · 같은 생략 규칙). 소켓과 한 Tx 에
-	// 덮여 수신처가 다른 세션 행으로 옮겨 갈 때 관측이 함께 간다(store.PutInbox). DELETE 는 안 읽는다. 옛 훅은 안 싣는다.
-	LaunchRel *string `json:"launch_rel"`
-	Attended  *bool   `json:"attended"`
+	// LaunchRel · Attended 는 받는 곳을 적는 프로세스의 로컬 관측이고 소켓과 한 Tx 에 적힌다(store.PutInbox - 관측을 쓰는 유일한
+	// 자리). LaunchObserved 는 「이 요청이 관측을 실었다」이다: 참이면 빈 칸(칸 없음 · null)은 관측 실패(NULL 로 적힘)이고, 아니면
+	// 생략(옛 훅 - 같은 소켓 다시 적기만 있던 값을 둔다)이다. 표지 없이 값만 실은 요청도 관측으로 친다(값이 곧 관측이다). DELETE 는 안
+	// 읽는다.
+	LaunchObserved bool    `json:"launch_observed"`
+	LaunchRel      *string `json:"launch_rel"`
+	Attended       *bool   `json:"attended"`
 }
 
 // handlePutInbox 는 세션의 받는 곳을 적는다(있으면 고친다).
@@ -30,7 +33,8 @@ func (s *server) handlePutInbox(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	out, err := s.svc.PutInbox(r.Context(), id, req.Socket, req.Mode, store.LaunchObs{Rel: req.LaunchRel, Attended: req.Attended})
+	obs := store.LaunchObs{Observed: req.LaunchObserved || req.LaunchRel != nil || req.Attended != nil, Rel: req.LaunchRel, Attended: req.Attended}
+	out, err := s.svc.PutInbox(r.Context(), id, req.Socket, req.Mode, obs)
 	if err != nil {
 		s.fail(w, r, err)
 		return

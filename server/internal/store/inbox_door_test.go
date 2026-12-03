@@ -24,7 +24,7 @@ func doorSession(t *testing.T, s *Store, cc, harness string, attended *bool) mod
 		t.Fatal(err)
 	}
 	if attended != nil {
-		if err := s.Tx(ctx, func(tx *Tx) error { _, e := tx.SetSessionLaunch(sess.ID, nil, attended); return e }); err != nil {
+		if err := s.Tx(ctx, func(tx *Tx) error { _, e := tx.setSessionLaunch(sess.ID, nil, attended); return e }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -65,9 +65,9 @@ func TestPutInboxDoorRefusesNonCoordinatorsWithoutWriting(t *testing.T) {
 		why  string
 	}{
 		{"codex 첫 PUT", codex.ID, LaunchObs{}, judge.CoordNotClaude},
-		{"attended=false 행", worker.ID, LaunchObs{}, judge.CoordUnattended},
-		{"요청이 실은 attended=false", claudeOld.ID, LaunchObs{Attended: doorBool(false), Rel: doorStr("x")}, judge.CoordUnattended},
-		{"codex 가 attended=true 를 실어도", codex.ID, LaunchObs{Attended: doorBool(true)}, judge.CoordNotClaude},
+		{"작업자가 실은 attended=false", worker.ID, LaunchObs{Observed: true, Attended: doorBool(false)}, judge.CoordUnattended},
+		{"요청이 실은 attended=false", claudeOld.ID, LaunchObs{Observed: true, Attended: doorBool(false), Rel: doorStr("x")}, judge.CoordUnattended},
+		{"codex 가 attended=true 를 실어도", codex.ID, LaunchObs{Observed: true, Attended: doorBool(true)}, judge.CoordNotClaude},
 	} {
 		before := doorCounts(t, s)
 		_, err := s.PutInbox(ctx, c.id, "/s/shared", "plan", c.obs, inboxAt.Add(time.Hour))
@@ -88,8 +88,8 @@ func TestPutInboxDoorRefusesNonCoordinatorsWithoutWriting(t *testing.T) {
 		t.Fatalf("거절된 요청의 관측이 적혔다: %+v", sess)
 	}
 
-	// 기존 등록 행의 판정: 그 행이 뒤에 attended=false 로 관측되면 다시 적기도 거절이고, 있던 받는 곳은 지우지 않는다.
-	if err := s.Tx(ctx, func(tx *Tx) error { _, e := tx.SetSessionLaunch(claudeOld.ID, nil, doorBool(false)); return e }); err != nil {
+	// 기존 등록 행의 판정: 같은 소켓 다시 적기의 생략은 행 값으로 잰다 - 그 행이 attended=false 면 거절이고, 있던 받는 곳은 지우지 않는다.
+	if err := s.Tx(ctx, func(tx *Tx) error { _, e := tx.setSessionLaunch(claudeOld.ID, nil, doorBool(false)); return e }); err != nil {
 		t.Fatal(err)
 	}
 	var nc *NotCoordinatorError
@@ -101,7 +101,7 @@ func TestPutInboxDoorRefusesNonCoordinatorsWithoutWriting(t *testing.T) {
 	}
 }
 
-// 관측은 소켓과 한 Tx 에 덮이고, 받는 곳이 다른 행으로 옮기면 그 행이 관측을 갖는다. 생략은 있던 관측을 안 지운다.
+// 관측은 소켓과 한 Tx 에 덮이고, 받는 곳이 다른 행으로 옮기면 그 행이 관측을 갖는다. 같은 소켓 다시 적기의 생략은 있던 관측을 안 지운다.
 func TestPutInboxCarriesTheObservationWithTheSocket(t *testing.T) {
 	s := newStore(t)
 	seed(t, s, "p")
@@ -111,10 +111,10 @@ func TestPutInboxCarriesTheObservationWithTheSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutInbox(ctx, a.ID, "/s/1", "default", LaunchObs{Rel: doorStr("board"), Attended: doorBool(true)}, inboxAt); err != nil {
+	if _, err := s.PutInbox(ctx, a.ID, "/s/1", "default", LaunchObs{Observed: true, Rel: doorStr("board"), Attended: doorBool(true)}, inboxAt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PutInbox(ctx, b.ID, "/s/1", "", LaunchObs{Rel: doorStr("board"), Attended: doorBool(true)}, inboxAt); err != nil {
+	if _, err := s.PutInbox(ctx, b.ID, "/s/1", "", LaunchObs{Observed: true, Rel: doorStr("board"), Attended: doorBool(true)}, inboxAt); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.ListInbox(ctx, "p", "m1")
@@ -132,6 +132,98 @@ func TestPutInboxCarriesTheObservationWithTheSocket(t *testing.T) {
 	if gb, _ = s.GetSession(ctx, b.ID); gb.LaunchRel == nil || *gb.LaunchRel != "board" || gb.Attended == nil {
 		t.Fatalf("생략이 관측을 지웠다: %+v", gb)
 	}
+}
+
+// launchCell 은 세션 행의 (launch_rel, attended, 받는 곳 소켓)이다 - 단정의 좌표계는 원장 행이다.
+func launchCell(t *testing.T, s *Store, id string) [3]string {
+	t.Helper()
+	sess, err := s.GetSession(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := [3]string{"NULL", "NULL", ""}
+	if sess.LaunchRel != nil {
+		out[0] = `"` + *sess.LaunchRel + `"`
+	}
+	if sess.Attended != nil {
+		out[1] = "false"
+		if *sess.Attended {
+			out[1] = "true"
+		}
+	}
+	for _, r := range inboxSocketsByID(t, s, sess) {
+		out[2] = r
+	}
+	return out
+}
+
+func inboxSocketsByID(t *testing.T, s *Store, sess model.Session) []string {
+	t.Helper()
+	rows, err := s.ListInbox(context.Background(), sess.Project, sess.MachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, r := range rows {
+		if r.SessionID == sess.ID {
+			out = append(out, r.Socket)
+		}
+	}
+	return out
+}
+
+// 행의 소켓과 그 소켓을 분류하는 관측은 늘 한 요청이 같이 쓴 것이다(관측 · 관측 실패 · 생략의 세 상태):
+// (a) 앞 프로세스가 적은 뒤 같은 cc 의 다른 프로세스가 관측 실패로 다른 소켓을 적으면 launch_rel 은 NULL 이다 - 앞 값이 안 남는다.
+// 같은 소켓 다시 적기의 관측 실패도 NULL 이다.
+// (c) attended=false 가 적힌 행에 늦게 온 true PUT 은 그 PUT 의 관측과 소켓이 짝이다(판정은 요청 값).
+// (d) 옛 플러그인(생략)의 같은 소켓 다시 적기는 값을 두고, 다른 소켓 적기는 두 칸을 NULL 로 갈음한다(앞 값을 판정에도 안 쓴다).
+func TestPutInboxPairsTheSocketWithItsOwnObservation(t *testing.T) {
+	s := newStore(t)
+	seed(t, s, "p")
+	ctx := context.Background()
+	a := doorSession(t, s, "cc-a", model.HarnessClaude, nil)
+	put := func(sock string, obs LaunchObs) {
+		t.Helper()
+		if _, err := s.PutInbox(ctx, a.ID, sock, "default", obs, inboxAt); err != nil {
+			t.Fatalf("PUT %s %+v: %v", sock, obs, err)
+		}
+	}
+	want := func(label string, w [3]string) {
+		t.Helper()
+		if got := launchCell(t, s, a.ID); got != w {
+			t.Fatalf("%s: (launch_rel, attended, 소켓) = %v, 기대 %v", label, got, w)
+		}
+	}
+	seen := func(rel string) LaunchObs {
+		return LaunchObs{Observed: true, Rel: doorStr(rel), Attended: doorBool(true)}
+	}
+	unknownRel := LaunchObs{Observed: true, Attended: doorBool(true)}
+
+	put("/s/A", seen("board"))
+	want("A 등록", [3]string{`"board"`, "true", "/s/A"})
+	put("/s/B", unknownRel)
+	want("(a) B 의 관측 실패 등록", [3]string{"NULL", "true", "/s/B"})
+	put("/s/B", seen("docs"))
+	put("/s/B", unknownRel)
+	want("(a) 같은 소켓 다시 적기의 관측 실패", [3]string{"NULL", "true", "/s/B"})
+
+	put("/s/B", seen("board"))
+	put("/s/B", LaunchObs{})
+	want("(d) 옛 플러그인의 같은 소켓 다시 적기", [3]string{`"board"`, "true", "/s/B"})
+	put("/s/C", LaunchObs{})
+	want("(d) 옛 플러그인의 다른 소켓 적기", [3]string{"NULL", "NULL", "/s/C"})
+
+	if err := s.Tx(ctx, func(tx *Tx) error { _, e := tx.setSessionLaunch(a.ID, doorStr("old"), doorBool(false)); return e }); err != nil {
+		t.Fatal(err)
+	}
+	put("/s/D", seen("board"))
+	want("(c) false 뒤 늦은 true PUT", [3]string{`"board"`, "true", "/s/D"})
+
+	if err := s.Tx(ctx, func(tx *Tx) error { _, e := tx.setSessionLaunch(a.ID, doorStr("old"), doorBool(false)); return e }); err != nil {
+		t.Fatal(err)
+	}
+	put("/s/E", LaunchObs{}) // 행의 false 는 소켓 D 의 짝이다 - 소켓 E 의 판정 재료가 아니다(호환 예외로 선다)
+	want("(d) 다른 소켓의 생략은 앞 짝을 판정에도 안 쓴다", [3]string{"NULL", "NULL", "/s/E"})
 }
 
 // 카드의 세션 재료: 카드 없음은 NFItem, 선점 없음 · 반납은 오류가 아니다(ErrNotFound 를 나눠 쓰지 않는다).

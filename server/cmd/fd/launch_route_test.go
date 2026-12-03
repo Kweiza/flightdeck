@@ -174,9 +174,9 @@ func TestLaunchObservationTravelsWithTheSocket(t *testing.T) {
 	}
 }
 
-// 사람이 안 연 세션(-p 작업자)은 attended=false 로 남고 받는 곳을 안 적으며 배너에 역할이 없다. 그 행에 옛 플러그인이 첫 PUT 을
-// 해도 서버 문이 409 로 거절하고 원장의 받는 곳이 그대로다.
-func TestUnattendedSessionIsRecordedAndTheOldFirstPutIsRefused(t *testing.T) {
+// 사람이 안 연 세션(-p 작업자)은 받는 곳을 안 적으니 관측도 안 남고(세션 열기는 저장하지 않는다) 배너에 역할이 없다. 새 꼴로
+// attended=false 를 실은 적기는 서버 문이 409 로 거절하고 원장의 받는 곳이 그대로다.
+func TestUnattendedSessionLeavesNoObservationAndIsRefused(t *testing.T) {
 	h := newHarness(t)
 	r := newLaunchRepo(t, "repo")
 	env := inboxEnv(h, map[string]string{"CLAUDE_PROJECT_DIR": r.root, "CLAUDE_CODE_SESSION_ATTENDED": "0"})
@@ -185,20 +185,20 @@ func TestUnattendedSessionIsRecordedAndTheOldFirstPutIsRefused(t *testing.T) {
 		t.Fatalf("작업자 session-start %d(역할이 없어야 한다): %s", code, out)
 	}
 	row, s := h.sessionAt(t, r.root, "cc-w")
-	if attOf(row) != "false" || relOf(row) != `""` || s != "" {
-		t.Fatalf("작업자 행 = rel %s att %s sock %q", relOf(row), attOf(row), s)
+	if attOf(row) != "<nil>" || relOf(row) != "<nil>" || s != "" {
+		t.Fatalf("작업자 행 = rel %s att %s sock %q (관측 · 받는 곳 없음이어야 한다)", relOf(row), attOf(row), s)
 	}
-	body := strings.NewReader(`{"socket":"/tmp/fd-launch-test/old.sock","mode":"default"}`)
+	body := strings.NewReader(`{"socket":"/tmp/fd-launch-test/w.sock","mode":"default","launch_observed":true,"attended":false}`)
 	req, _ := http.NewRequest(http.MethodPut, h.srv.URL+"/api/v1/sessions/"+row.ID+"/inbox", body)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", "old-plugin-put")
+	req.Header.Set("Idempotency-Key", "worker-put")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("옛 플러그인의 첫 PUT = %d, 409 여야 한다", resp.StatusCode)
+		t.Fatalf("attended=false 를 실은 적기 = %d, 409 여야 한다", resp.StatusCode)
 	}
 	if rows := h.inboxRows(); len(rows) != 0 {
 		t.Fatalf("거절 뒤 받는 곳 = %+v", rows)
@@ -227,8 +227,8 @@ func TestCoordinatorBannerWithoutBoard(t *testing.T) {
 		t.Fatalf("%d: %s", code, out)
 	}
 	mustContain(t, "배너", out, "이 세션: 프로젝트 조정(이 기계에 보드 없음)")
-	if row, _ := h.sessionAt(t, r.root, "cc-nb"); relOf(row) != `""` || attOf(row) != "true" {
-		t.Fatalf("보드 없는 기계의 행 = rel %s att %s (관측은 세션 열기가 싣는다)", relOf(row), attOf(row))
+	if row, _ := h.sessionAt(t, r.root, "cc-nb"); relOf(row) != "<nil>" || attOf(row) != "<nil>" {
+		t.Fatalf("보드 없는 기계의 행 = rel %s att %s (받는 곳을 안 적었으니 관측도 없다)", relOf(row), attOf(row))
 	}
 }
 
@@ -281,6 +281,7 @@ func TestCoordinatorBannerTail(t *testing.T) {
 		{proj, inboxNoBoard, " · 이 세션: 프로젝트 조정(이 기계에 보드 없음)"},
 		{proj, inboxRefused, " · 이 세션: 프로젝트 조정(보드 알림 등록 못 함)"},
 		{proj, inboxFailed, " · 이 세션: 프로젝트 조정(보드 알림 등록 못 함)"},
+		{proj, inboxUnconfirmed, " · 이 세션: 프로젝트 조정(보드 알림 등록 미확인)"},
 		{&service.LaunchPlace{Subproject: "Bad Name\n"}, inboxRegistered, ""},
 	}
 	for _, c := range cases {

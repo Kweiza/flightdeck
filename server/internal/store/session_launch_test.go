@@ -17,7 +17,7 @@ import (
 
 // 증분 026(세션의 띄운 자리 launch_rel · 사람이 연 세션 attended)을 잠근다: 더하는 것이 칸 둘 · launch_rel 의 CHECK 하나뿐이고, 내림은
 // 두 칸이 모두 NULL 일 때만(자동으로 비우지 않는다) 한 트랜잭션으로 지우며, 이관 · 대조는 판 26 대상의 칸이 증분이 만든 모양 그대로
-// 모두 NULL 인지를 잰다. 쓰는 길(SetSessionLaunch)은 실린 칸만 덮고 다시 읽은 행을 돌려주며, 원장 백업 · 복원은 NULL · "" · false 를
+// 모두 NULL 인지를 잰다. 쓰는 길(setSessionLaunch - 받는 곳 적기 안)은 두 칸을 통째 갈음하고 다시 읽은 행을 돌려주며, 원장 백업 · 복원은 NULL · "" · false 를
 // 가른다.
 
 func boolp(b bool) *bool { return &b }
@@ -212,10 +212,10 @@ func TestImportAndVerifyCheckLaunchColumns(t *testing.T) {
 	}
 }
 
-// SetSessionLaunch 는 실린 칸만 덮고 같은 Tx 에서 다시 읽은 행을 돌려준다: 생략(nil)은 있던 관측을 안 지우고, "" · false 는 값이며
+// setSessionLaunch 는 두 칸을 통째 갈음하고 같은 Tx 에서 다시 읽은 행을 돌려준다: nil 은 NULL 로 적고, "" · false 는 값이며
 // (NULL 과 다르다), 다시 읽은 세션 · 세션 목록 · 3중키 조회가 같은 값을 낸다. 없는 세션은 ErrNotFound 이고 원장이 안 바뀐다. 증분
 // 026 의 CHECK 가 마지막 방어다 - 정규형 검사를 건너뛴 값은 23514 로 트랜잭션째 선다.
-func TestSetSessionLaunchOverwritesOnlyDeclared(t *testing.T) {
+func TestSetSessionLaunchReplacesBoth(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
 		seed(t, s, "p")
@@ -228,10 +228,10 @@ func TestSetSessionLaunchOverwritesOnlyDeclared(t *testing.T) {
 			var out model.Session
 			if err := s.Tx(ctx, func(tx *Tx) error {
 				var err error
-				out, err = tx.SetSessionLaunch(sess.ID, rel, att)
+				out, err = tx.setSessionLaunch(sess.ID, rel, att)
 				return err
 			}); err != nil {
-				t.Fatalf("SetSessionLaunch(%v, %v): %v", rel, att, err)
+				t.Fatalf("setSessionLaunch(%v, %v): %v", rel, att, err)
 			}
 			return out
 		}
@@ -254,11 +254,11 @@ func TestSetSessionLaunchOverwritesOnlyDeclared(t *testing.T) {
 				}
 			}
 		}
-		same("둘 다 생략", set(nil, nil), nil, nil)
+		same("둘 다 NULL", set(nil, nil), nil, nil)
 		same("뿌리 · 거짓", set(strp(""), boolp(false)), strp(""), boolp(false))
-		same("생략은 안 지운다", set(nil, nil), strp(""), boolp(false))
-		same("하위 경로만", set(strp("board/src"), nil), strp("board/src"), boolp(false))
-		same("참만", set(nil, boolp(true)), strp("board/src"), boolp(true))
+		same("nil 은 NULL 로 갈음한다", set(nil, nil), nil, nil)
+		same("하위 경로만 - attended 는 NULL", set(strp("board/src"), nil), strp("board/src"), nil)
+		same("참만 - launch_rel 은 NULL", set(nil, boolp(true)), nil, boolp(true))
 		same("같은 값", set(strp("board/src"), boolp(true)), strp("board/src"), boolp(true))
 		// OpenSessionAs 의 재개는 두 칸을 안 건드린다(선언 칸이 아니다).
 		again, created, err := s.OpenSessionAs(ctx, "p", "m1", "/w/cc-1", "cc-1", "새 라벨", "claude", sess.OpenedAt)
@@ -269,7 +269,7 @@ func TestSetSessionLaunchOverwritesOnlyDeclared(t *testing.T) {
 
 		before := launchCells(t, s)
 		err = s.Tx(ctx, func(tx *Tx) error {
-			_, err := tx.SetSessionLaunch("없는-세션", strp("a"), boolp(true))
+			_, err := tx.setSessionLaunch("없는-세션", strp("a"), boolp(true))
 			return err
 		})
 		if !errors.Is(err, ErrNotFound) {
@@ -277,7 +277,7 @@ func TestSetSessionLaunchOverwritesOnlyDeclared(t *testing.T) {
 		}
 		for _, bad := range []string{"a//b", "/abs", "a/", "a\nb"} {
 			err = s.Tx(ctx, func(tx *Tx) error {
-				_, err := tx.SetSessionLaunch(sess.ID, strp(bad), boolp(false))
+				_, err := tx.setSessionLaunch(sess.ID, strp(bad), boolp(false))
 				return err
 			})
 			var pgErr *pgconn.PgError

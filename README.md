@@ -1665,7 +1665,8 @@ read git at all. No separate warning row or event is written (it is measured on 
   coordinator role: ` · 이 세션: 서브 프로젝트 board 조정(보드 알림 받음)` (this session: coordinates sub-project board, receives board
   notifications) or ` · 이 세션: 프로젝트 조정(이 기계에 보드 없음)` (coordinates the project, no board on this machine). The role is which
   sub-project scope of its repository the folder the session was started in (`CLAUDE_PROJECT_DIR`) lies inside; the parenthesis says
-  whether the board on this machine can notify the session (receives · no board on this machine · could not register). When the start
+  whether the board on this machine can notify the session (receives · no board on this machine · could not register · registration
+  unconfirmed - the request went out but the reply was lost, so it may have been written). When the start
   folder could not be measured, or against an old server, no role is shown. For a single card the server answers which
   coordinator sessions to notify first (the doorbell ladder: ① the card's own sessions ② the card's sub-project ③ the project
   ④ the workspace root ⑤ the whole project) at `GET /api/v1/inbox?project&item` (ledger owner's devices only). After `set` ·
