@@ -11,18 +11,18 @@ import (
 	"github.com/kweiza/flightdeck/internal/lang"
 )
 
-// 서버 보드(GET /)의 페이지다. 문서는 정적이다 - 데이터는 스크립트가 화면 데이터 경로(ui/projects.json · ui/board.json · ui/item.json,
-// api 의 handlers_ui.go)에서 읽고, 화면 SSE(events?project=)는 「다시 읽어라」는 신호로만 쓴다.
+// 서버 보드(GET /)의 페이지다. 문서는 정적이다 - 데이터는 스크립트가 화면 데이터 경로(ui/projects.json · ui/board.json · ui/item.json ·
+// ui/progress.json · ui/judgments.json, api 의 handlers_ui.go)에서 읽고, 화면 SSE(events?project=)는 「다시 읽어라」는 신호로만 쓴다.
 //
 // ★ 스크립트는 index.html 한 파일 안에 있다(빌드 도구 없음). 경로는 전부 상대 경로다 - 리버스 프록시의 경로 접두 뒤에서도 맞는 자리를
-//   가리킨다(대시보드의 defaultSSEPath 와 같은 규율).
+//   가리킨다(계정 화면 폼의 상대 action 과 같은 규율).
 // ★ CSP 는 렌더가 끝난 문서에서 잰 인라인 스크립트 · 스타일의 해시만 허용한다. 문서가 요청마다 같으므로 처리기를 지을 때 한 번 잰다 -
 //   손으로 적은 해시는 스크립트를 고친 날 조용히 그것을 막는다.
 
 // BoardFile 은 보드 페이지 원본의 자리다(files 안).
 const BoardFile = "assets/board/index.html"
 
-// boardTpl 은 보드 페이지다. 색 토큰(palette)을 계정 화면 · 대시보드와 함께 쓰려고 템플릿으로 읽는다 - 데이터 칸은 없다.
+// boardTpl 은 보드 페이지다. 색 토큰(palette)을 계정 화면과 함께 쓰려고 템플릿으로 읽는다 - 데이터 칸은 없다.
 var boardTpl = template.Must(template.New("index.html").ParseFS(files, BoardFile, "palette.gohtml"))
 
 // boardDoc 은 처리기 하나가 내는 보드 문서와 그 CSP 다.

@@ -210,7 +210,7 @@ func TestProductionClosersDeclareTheirEntrance(t *testing.T) {
 	if scanned < 50 {
 		t.Fatalf("훑은 파일이 %d 개뿐이다 - 좌표가 틀렸다", scanned)
 	}
-	want := []string{"server/internal/service/finish.go: FinishItemAs", "server/internal/web/actions.go: CloseItem"}
+	want := []string{"server/internal/service/finish.go: FinishItemAs", "server/internal/service/recover.go: CloseItem"} // 화면 폐기(DropItem)
 	if len(direct) != 0 || fmt.Sprint(declared) != fmt.Sprint(want) {
 		t.Fatalf("직접 입구로 닫는 운영 호출 = %q (원하는 것 0), 입구를 싣는 호출 = %q (원하는 것 %q)", direct, declared, want)
 	}

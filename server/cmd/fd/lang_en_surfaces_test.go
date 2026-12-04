@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/lang"
-	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/web"
 )
 
@@ -82,17 +81,11 @@ func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
 			}
 		}
 	}
-	// 대시보드 한 장. 서버 쪽 언어는 서버 프로세스의 FD_LANG 이다(web.WithLang). 서버 보드(GET /)는 아직 한국어 표면이라 여기 없다 -
-	// 문서의 글 대부분을 스크립트가 지어 이 표(텍스트 노드 옮기기)로는 못 옮긴다. 보드 영어는 뒤 카드의 몫이다.
-	rec := httptest.NewRecorder()
-	web.New(h.svc, web.WithLang(lang.English)).ServeHTTP(rec, httptest.NewRequest("GET", screen.DashboardPath+"?project="+h.project, nil))
-	for _, line := range visibleLines(rec.Body.String()) {
-		if lang.HasHangul(line) {
-			left = append(left, "dashboard: "+line)
-		}
-	}
-	// 토큰 로그인 화면. 대시보드와 같은 언어 옵션(web.WithLang)을 받는다 — 운영 배선은 serve.go 의
-	// serveAPIOptions 가 대시보드와 같은 옵션 한 벌을 넘긴다(TestServeAPIOptionsLoginScreenFollowsLang).
+	// 서버 쪽 언어는 서버 프로세스의 FD_LANG 이다(web.WithLang). 서버 보드(GET / - 칸반 · 진행, 옛 대시보드 한 장을 흡수했다)는 아직
+	// 한국어 표면이라 여기 없다 - 문서의 글 대부분을 스크립트가 지어 이 표(텍스트 노드 옮기기)로는 못 옮긴다. 보드 영어는 뒤 카드의 몫이다.
+	//
+	// 토큰 로그인 화면. 보드와 같은 언어 옵션(web.WithLang)을 받는다 — 운영 배선은 serve.go 의
+	// serveAPIOptions 가 보드와 같은 옵션 한 벌을 넘긴다(TestServeAPIOptionsLoginScreenFollowsLang).
 	// 사유는 api 가 거절할 때 싣는 문장 전부다(api/login.go · api/auth.go).
 	var loginBodies []string
 	screens := web.Screens(web.WithLang(lang.English))
@@ -119,9 +112,6 @@ func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
 		if !strings.Contains(all, want) {
 			t.Errorf("영어 출력에 %q 가 없다 — 번역이 안 돌았거나 명령이 실패했다:\n%s", want, all)
 		}
-	}
-	if body := rec.Body.String(); !strings.Contains(body, `<html lang="en">`) || !strings.Contains(body, "Now — claimed work") {
-		t.Errorf("대시보드가 영어로 안 나왔다(상태 %d)", rec.Code)
 	}
 	if !strings.Contains(all, "■ this machine") {
 		t.Errorf("doctor 가 영어로 안 나왔다:\n%s", all)

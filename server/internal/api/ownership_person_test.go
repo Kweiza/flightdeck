@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -209,8 +208,9 @@ func TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount(t *testing.T) {
 	claim(s1, "rc-1")
 	claim(s2, "drop-1")
 	claim(s3, "rc-2")
-	row := itoa(intOf(t, e.okBody(t, e.write(http.MethodPost, "/api/v1/landing", map[string]any{
-		"project": testProject, "session_id": s1, "mode": LandModeAcquire}, od), "land acquire"), "row_id"))
+	rowID := intOf(t, e.okBody(t, e.write(http.MethodPost, "/api/v1/landing", map[string]any{
+		"project": testProject, "session_id": s1, "mode": LandModeAcquire}, od), "land acquire"), "row_id")
+	row := itoa(rowID)
 	reason := "회수 판정을 재는 시험 사유다"
 	rest := func(path string) func(string) *httpResult {
 		return func(who string) *httpResult {
@@ -218,10 +218,20 @@ func TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount(t *testing.T) {
 			return resultOf(w)
 		}
 	}
-	screen := func(path, item string) func(string) *httpResult {
+	// 화면(서버 보드)은 본 상태를 싣는다 - 진행 화면이 낸 선점 시각 그대로.
+	prog := e.okBody(t, e.do(http.MethodGet, "/ui/progress.json?project="+testProject, nil, webAs["owner"]), "진행")
+	since := map[string]any{}
+	for _, c := range prog["claims"].([]any) {
+		m := c.(map[string]any)
+		since[m["item"].(string)] = m["since"]
+	}
+	screen := func(path string, body map[string]any) func(string) *httpResult {
 		return func(who string) *httpResult {
-			w := e.screenForm(path, url.Values{"project": {testProject}, "item": {item}, "reason": {reason}}, webAs[who])
-			return resultOf(w)
+			b := map[string]any{"project": testProject, "reason": reason}
+			for k, v := range body {
+				b[k] = v
+			}
+			return resultOf(e.write(http.MethodPost, path, b, screenOrigin(), webAs[who]))
 		}
 	}
 	surfaces := []struct {
@@ -232,15 +242,17 @@ func TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount(t *testing.T) {
 	}{
 		{"REST 선점 회수", "reclaim_forbidden", rest("/api/v1/items/rc-2/claim/release"), http.StatusOK},
 		{"REST 줄 행 회수", "reclaim_forbidden", rest("/api/v1/landing/rows/" + row + "/release"), http.StatusOK},
-		{"화면 선점 회수", "", screen("/actions/reclaim", "rc-1"), http.StatusSeeOther},
-		{"화면 폐기", "", screen("/actions/drop", "drop-1"), http.StatusSeeOther},
+		{"화면 선점 회수", "reclaim_forbidden", screen("/ui/reclaim", map[string]any{"id": "rc-1", "expected_holder": s1,
+			"expected_since": since["rc-1"]}), http.StatusOK},
+		{"화면 폐기", "reclaim_forbidden", screen("/ui/drop", map[string]any{"id": "drop-1", "expected_state": "claimed",
+			"expected_holder": s2}), http.StatusOK},
 	}
 	for _, c := range surfaces {
 		e.assertRefusedUnchanged(t, "다른 계정 회원의 "+c.what, http.StatusForbidden, c.code, func() *httpResult { return c.send("lee") })
 	}
 	// 화면 줄 행 회수도 같은 판정이다(REST 와 같은 행이라 회수 전에 잰다).
-	e.assertRefusedUnchanged(t, "다른 계정 회원의 화면 줄 행 회수", http.StatusForbidden, "", func() *httpResult {
-		return screen("/actions/lane-release", row)("lee")
+	e.assertRefusedUnchanged(t, "다른 계정 회원의 화면 줄 행 회수", http.StatusForbidden, "reclaim_forbidden", func() *httpResult {
+		return screen("/ui/lane-release", map[string]any{"row": rowID, "expected_session": s1, "expected_held": true})("lee")
 	})
 	// 같은 계정(kim 의 다른 기기 · kim 의 화면 세션) · 관리자(소유자)는 지난다.
 	who := []string{"owner", "kim", "kim", "kim"}

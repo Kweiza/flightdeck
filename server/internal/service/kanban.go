@@ -153,6 +153,8 @@ type KanbanItemView struct {
 	Judgments []KanbanJudgment `json:"judgments"`
 	Revisions []KanbanRevision `json:"revisions"`
 	Viewer    KanbanViewer     `json:"viewer"`
+	// Claim 은 살아 있는 선점이다(없으면 null) - 상세의 [폐기]가 본 상태(expected_holder)로 그대로 싣는다.
+	Claim *ClaimNow `json:"claim"`
 	Derived
 }
 
@@ -196,6 +198,10 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer,
 		Card:      KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID)},
 		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions))}
+	if ppl.Claim != nil {
+		at := ppl.Claim.At
+		out.Claim = &ClaimNow{Holder: ppl.Claim.SessionID, Since: &at}
+	}
 	for _, j := range res.Judgments {
 		a := ppl.JudgmentAuthors[j.ID]
 		out.Judgments = append(out.Judgments, KanbanJudgment{Judgment: j, Author: board.PersonOf(accounts, a.Author), Via: a.Via,

@@ -38,7 +38,7 @@ func TestDashboard404DoesNotReflectTheRequestPath(t *testing.T) {
 				t.Errorf("요청 경로가 본문에 되비쳤다: %q\n%s", req.URL.Path, body)
 			}
 			// 왜 없는지는 여전히 말해야 한다 — 경로를 빼는 것과 침묵하는 것은 다르다.
-			if !strings.Contains(body, "보드는 / , 진행 · 레인 대시보드는 /dashboard 다") {
+			if !strings.Contains(body, "보드는 / 다") {
 				t.Errorf("왜 없는지를 안 말했다: %s", body)
 			}
 			// 형식 방어는 그대로 살아 있어야 한다.

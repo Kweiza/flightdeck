@@ -1,10 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -12,149 +13,170 @@ import (
 	"github.com/kweiza/flightdeck/internal/screen"
 )
 
-// 대시보드 쓰기가 **조립된 서버에서** 실제로 통하는가.
+// 서버 보드의 회수 셋(선점 회수 · 줄 행 회수 · 항목 폐기)이 **조립된 서버에서** 실제로 통하는가.
 //
-// ★ 이 시험이 없어서 버튼 둘이 죽은 채로 전 스위트가 초록이었다.
-// internal/web/actions_test.go 는 게이트 사슬 **밖**의 web.New 핸들러를 직접 눌러서
-// 원리적으로 이 축을 못 본다. cmd/fd/auth_gate_test.go 는 조립 서버를 누르지만
-// 무인증 401 만 보므로, 인증을 통과한 뒤의 사슬(withIdempotency)에는 도달하지 않는다.
-//
-// 여기서만 보이는 것: api.go 가 화면을 mux **안**에 넣어 게이트를 전부 타게 했는데
-// (그 자체는 인가 우회를 닫은 의도된 수정이다), 그 사슬의 withIdempotency 가
-// 모든 쓰기에 Idempotency-Key 헤더를 요구하고 **평범한 <form> 은 헤더를 못 싣는다.**
+// ★ 화면 쓰기 시험이 게이트 사슬 밖의 처리기를 직접 누르면 사슬(인증 · 출처 · 멱등 키 요구 · 재생)이 버튼을 죽여도 초록이다 - 옛
+// 대시보드의 폼 버튼 둘이 그렇게 죽은 채로 전 스위트가 초록이었다. 여기서는 조립 서버가 화면 데이터로 낸 값으로 **브라우저가 짓는
+// 본문 그대로**(보드 스크립트 순수 덩이의 claimTarget · laneTarget · dropTarget 과 같은 칸) 보내고, 브라우저가 싣는 머리만 싣는다.
 
-// formBlock 은 렌더된 한 장에서 action 이 주어진 폼 블록을 떼어낸다.
-//
-// 손으로 만든 요청이 아니라 **화면이 실제로 그린 폼**을 눌러야 한다 —
-// 미들웨어만 고치고 폼에 키를 안 실으면 손요청 시험은 초록인데 브라우저는 계속 400 이다.
-func formBlock(t *testing.T, html, actionSuffix string) (action string, fields url.Values) {
+// boardGet 은 화면 데이터 하나를 읽어 v 로 푼다(화면의 getJSON 과 같은 요청 - 쿠키 · 같은 출처 fetch).
+func boardGet(t *testing.T, h *harness, path string, v any) {
 	t.Helper()
-	re := regexp.MustCompile(`(?s)<form[^>]*method="post"[^>]*>.*?</form>`)
-	for _, blk := range re.FindAllString(html, -1) {
-		m := regexp.MustCompile(`action="([^"]*)"`).FindStringSubmatch(blk)
-		if m == nil || !strings.Contains(m[1], actionSuffix) {
-			continue
-		}
-		vals := url.Values{}
-		for _, in := range regexp.MustCompile(`<input[^>]*>`).FindAllString(blk, -1) {
-			name := regexp.MustCompile(`name="([^"]*)"`).FindStringSubmatch(in)
-			if name == nil {
-				continue
-			}
-			val := regexp.MustCompile(`value="([^"]*)"`).FindStringSubmatch(in)
-			if val != nil {
-				vals.Set(name[1], val[1])
-			}
-		}
-		return m[1], vals
+	res, err := h.srv.Client().Get(h.srv.URL + "/" + path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("action 에 %q 를 담은 POST 폼이 화면에 없다:\n%s", actionSuffix, clipHTML(html))
-	return "", nil
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d: %s", path, res.StatusCode, clip(string(body), 3000))
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		t.Fatalf("GET %s 를 못 풀었다: %v\n%s", path, err, clip(string(body), 3000))
+	}
 }
 
-func clipHTML(s string) string {
-	if len(s) > 3000 {
-		return s[:3000] + "\n…(잘림)"
+// boardWrite 는 화면의 write() 가 보내는 요청 하나다 - JSON 본문 · ui- 멱등 키 · 같은 출처 머리. headers 가 있으면 출처 머리를 그것으로 바꾼다.
+func boardWrite(t *testing.T, h *harness, path string, body any, key string, headers map[string]string) (int, string) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return s
+	req, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/"+path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key)
+	if headers == nil {
+		headers = map[string]string{"Origin": h.srv.URL, "Sec-Fetch-Site": "same-origin"}
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	res, err := h.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	got, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(got)
 }
 
-// TestDashboardWriteFormsGoThroughTheAssembledServer 는 화면이 그린 폼을
-// 브라우저가 보내는 그대로 보내고, 조립된 서버가 그것을 **받아들이는지** 본다.
-func TestDashboardWriteFormsGoThroughTheAssembledServer(t *testing.T) {
+// progressSeen 은 진행 화면이 회수 대상을 묶는 데 쓰는 칸만이다.
+type progressSeen struct {
+	Claims []struct {
+		Item   string `json:"item"`
+		Holder string `json:"holder"`
+		Since  string `json:"since"`
+	} `json:"claims"`
+	Lane *struct {
+		Resources []struct {
+			Holder *struct {
+				SessionID string `json:"session_id"`
+			} `json:"holder"`
+			Entries []struct {
+				RowID     int64  `json:"row_id"`
+				SessionID string `json:"session_id"`
+			} `json:"entries"`
+		} `json:"resources"`
+	} `json:"lane"`
+}
+
+// TestBoardRecoverWritesGoThroughTheAssembledServer - 진행 화면이 그린 값으로 보낸 회수 셋을 조립 서버가 받아들이고(200) 원장이 그만큼
+// 바뀐다. 옛 대시보드 주소는 보드의 진행 화면으로 넘어가고, 지운 폼 경로는 더는 없다.
+func TestBoardRecoverWritesGoThroughTheAssembledServer(t *testing.T) {
 	h := newHarness(t)
 
 	const item = "victim-item"
-	if code, out := h.run("", "add", "--id", item, "--title", "회수 대상",
-		"--body", "조립 서버 쓰기 시험의 대상이다"); code != 0 {
+	if code, out := h.run("", "add", "--id", item, "--title", "회수 대상", "--body", "조립 서버 쓰기 시험의 대상이다"); code != 0 {
 		t.Fatalf("항목 추가 실패(code=%d): %s", code, out)
 	}
 	if code, out := h.run("", "pick", item); code != 0 {
 		t.Fatalf("선점 실패(code=%d): %s", code, out)
 	}
-
-	// 리다이렉트를 따라가면 303 과 200 이 구분되지 않는다. 여기서 멈춘다.
-	cli := h.srv.Client()
-	cli.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-
-	pageURL := h.srv.URL + screen.DashboardPath + "?project=" + url.QueryEscape(h.project)
-	res, err := cli.Get(pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(res.Body)
-	res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("전제가 깨졌다 — 화면이 %d 다", res.StatusCode)
-	}
-	html := string(body)
-
-	base, err := url.Parse(pageURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// 레인에 한 명 세워 회수 폼이 실제 대상을 갖게 한다.
+	// 레인에 한 명 세워 줄 회수가 실제 대상을 갖게 한다.
 	if code, out := h.run("", "land"); code != 0 {
 		t.Fatalf("줄 서기 실패(code=%d): %s", code, out)
 	}
 
-	for _, c := range []struct{ name, suffix, item string }{
-		{"선점 회수", "actions/reclaim", item},
-		{"항목 폐기", "actions/drop", item},
-		// ★ 새 버튼이 **태어나자마자 죽지 않는지**를 여기서만 볼 수 있다.
-		// 이 축이 없으면 web/actions_test.go 는 초록인데 브라우저는 400 이다 —
-		// 정확히 위 두 버튼이 그렇게 죽어 있었다.
-		{"랜딩 줄 행 회수", "actions/lane-release", "1"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			action, fields := formBlock(t, html, c.suffix)
+	q := "?project=" + url.QueryEscape(h.project)
+	var v progressSeen
+	boardGet(t, h, "ui/progress.json"+q, &v)
+	if len(v.Claims) != 1 || v.Claims[0].Item != item || v.Lane == nil || len(v.Lane.Resources) != 1 || len(v.Lane.Resources[0].Entries) != 1 {
+		t.Fatalf("전제가 깨졌다 - 진행 화면에 선점 하나 · 줄 행 하나가 아니다: %+v", v)
+	}
+	lane := v.Lane.Resources[0]
+	row := lane.Entries[0]
+	held := lane.Holder != nil && lane.Holder.SessionID == row.SessionID
+	c := v.Claims[0]
 
-			// select 는 <input> 이 아니라서 위에서 안 잡힌다. 브라우저가 고른 값을 넣는다.
-			fields.Set("item", c.item)
-			fields.Set("reason", "조립 서버 쓰기 경로를 재는 시험이다")
-			if fields.Get("project") == "" {
-				t.Fatalf("폼에 project 히든이 없다 — 브라우저가 보낼 수 없는 폼이다:\n%s", action)
-			}
+	const reason = "조립 서버 쓰기 경로를 재는 시험이다"
+	steps := []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"줄 행 회수", "ui/lane-release", map[string]any{"project": h.project, "row": row.RowID, "reason": reason,
+			"expected_session": row.SessionID, "expected_held": held}},
+		{"선점 회수", "ui/reclaim", map[string]any{"project": h.project, "id": c.Item, "reason": reason,
+			"expected_holder": c.Holder, "expected_since": c.Since}},
+	}
+	for i, s := range steps {
+		if code, got := boardWrite(t, h, s.path, s.body, "ui-0000000000000000000000000000000"+string(rune('a'+i)), nil); code != http.StatusOK {
+			t.Fatalf("%s: 화면이 짓는 본문 그대로 보냈는데 %d 다 - 200 이어야 한다.\n응답: %s", s.name, code, clip(got, 3000))
+		}
+	}
 
-			ref, err := url.Parse(action)
-			if err != nil {
-				t.Fatal(err)
-			}
-			target := base.ResolveReference(ref).String()
+	// 폐기는 상세(item.json)의 본 상태를 묶는다 - 회수 뒤라 점유자가 없다.
+	var d struct {
+		Project string `json:"project"`
+		Item    struct {
+			State string
+		} `json:"item"`
+		Claim *struct {
+			Holder string `json:"holder"`
+		} `json:"claim"`
+	}
+	boardGet(t, h, "ui/item.json"+q+"&id="+url.QueryEscape(item), &d)
+	if d.Item.State != string(model.ItemOpen) || d.Claim != nil {
+		t.Fatalf("회수 뒤 상세 = %+v - 열려 있고 점유자가 없어야 한다(선점 회수가 실제로 안 들어갔다)", d)
+	}
+	if code, got := boardWrite(t, h, "ui/drop", map[string]any{"project": h.project, "id": item, "reason": reason,
+		"expected_state": d.Item.State, "expected_holder": ""}, "ui-0000000000000000000000000000000z", nil); code != http.StatusOK {
+		t.Fatalf("항목 폐기: %d - 200 이어야 한다.\n응답: %s", code, clip(got, 3000))
+	}
+	if it := h.item(item); it.State != model.ItemDropped {
+		t.Fatalf("폐기 뒤 항목 상태가 %q 다 - dropped 여야 한다", it.State)
+	}
 
-			req, _ := http.NewRequest(http.MethodPost, target, strings.NewReader(fields.Encode()))
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			// 브라우저가 같은 출처 폼 전송에 싣는 것 전부. 그 이상은 안 싣는다 —
-			// Idempotency-Key 를 손으로 실으면 이 결함이 원리적으로 안 보인다.
-			req.Header.Set("Origin", h.srv.URL)
-			req.Header.Set("Sec-Fetch-Site", "same-origin")
-			req.Header.Set("Referer", pageURL)
-
-			res, err := cli.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, _ := io.ReadAll(res.Body)
-			res.Body.Close()
-
-			if res.StatusCode != http.StatusSeeOther {
-				t.Fatalf("화면이 그린 폼을 그대로 보냈는데 %d 다 — 303 이어야 한다.\n응답: %s",
-					res.StatusCode, clipHTML(string(got)))
-			}
-		})
+	// 옛 주소: /dashboard 는 진행 화면으로 넘기고, 지운 폼 경로는 없다(게이트를 지난 뒤의 404 - 쓰기 0).
+	cli := h.srv.Client()
+	cli.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := cli.Get(h.srv.URL + screen.DashboardPath + q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if loc := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || !strings.Contains(loc, "page=progress") {
+		t.Errorf("옛 대시보드 주소 = %d %q - 진행 화면으로 303 이어야 한다", res.StatusCode, loc)
+	}
+	for _, gone := range []string{"/actions/reclaim", "/actions/drop", "/actions/lane-release"} {
+		req, _ := http.NewRequest(http.MethodPost, h.srv.URL+gone+"?key=web"+strings.ReplaceAll(gone, "/", ":")+":1", strings.NewReader("project="+url.QueryEscape(h.project)))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", h.srv.URL)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		res, err := cli.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusNotFound {
+			t.Errorf("지운 폼 경로 %s = %d - 404 여야 한다", gone, res.StatusCode)
+		}
 	}
 }
 
-// TestScreenWriteFromAnotherSiteIsRefused 는 위 수정이 **없앤 것의 대체물**을 지킨다.
-//
-// ★ 이 레포에는 CSRF 토큰·SameSite·Origin 검사가 하나도 없다. 지금까지 그 역할을
-// 우연히 대신한 것이 "쓰기에 Idempotency-Key 헤더가 필요하다"였다 — 외부 사이트의
-// <form> 은 헤더를 못 싣기 때문이다. 키를 쿼리로 받는 순간 그 우연한 방어가 사라진다:
-// 키는 web:<종류>:<unix> 라 **추측이 자명하고**, 폼 action 의 쿼리는 누구나 쓸 수 있다.
-//
-// 즉 이 시험이 없으면 위 수정은 결함 하나를 고치면서 더 나쁜 것을 연다 —
-// 아무 웹사이트나 사람이 열어 둔 대시보드에 항목 폐기를 낼 수 있다.
+// TestScreenWriteFromAnotherSiteIsRefused - 화면 쓰기의 출처 대조. 공격자는 경로 · 칸 이름 · 키 모양을 다 안다(공개돼 있다) - 막는 것은
+// 출처 머리 대조 하나다. 단정의 좌표계는 상태코드가 아니라 **서버가 실제로 갖게 된 것**이다(403 인데 폐기가 들어갔으면 위 단정은 아무것도
+// 안 지킨 것이다).
 func TestScreenWriteFromAnotherSiteIsRefused(t *testing.T) {
 	h := newHarness(t)
 
@@ -163,55 +185,23 @@ func TestScreenWriteFromAnotherSiteIsRefused(t *testing.T) {
 		"--body", "이 항목이 외부 사이트에서 폐기되면 안 된다"); code != 0 {
 		t.Fatalf("항목 추가 실패(code=%d): %s", code, out)
 	}
+	body := map[string]any{"project": h.project, "id": item, "reason": "외부 사이트가 낸 폐기다", "expected_state": "open", "expected_holder": ""}
 
-	cli := h.srv.Client()
-	cli.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-
-	// 공격자가 쓸 수 있는 것 전부: 경로·필드 이름·키 모양. 전부 공개돼 있다.
-	target := h.srv.URL + "/actions/drop?key=web:drop:1"
-	form := url.Values{
-		"project": {h.project},
-		"item":    {item},
-		"reason":  {"외부 사이트가 낸 폐기다"},
-	}
-
-	for _, c := range []struct {
+	for i, c := range []struct {
 		name    string
 		headers map[string]string
 	}{
-		{"다른 출처가 밝혀진 경우", map[string]string{
-			"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}},
-		{"Origin 만 다른 경우", map[string]string{
-			"Origin": "https://evil.example"}},
-		{"출처를 아예 안 밝힌 경우", nil},
+		{"다른 출처가 밝혀진 경우", map[string]string{"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}},
+		{"Origin 만 다른 경우", map[string]string{"Origin": "https://evil.example"}},
+		{"출처를 아예 안 밝힌 경우", map[string]string{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			req, _ := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			for k, v := range c.headers {
-				req.Header.Set(k, v)
-			}
-			res, err := cli.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, _ := io.ReadAll(res.Body)
-			res.Body.Close()
-
-			if res.StatusCode != http.StatusForbidden {
-				t.Errorf("외부 출처 쓰기가 %d 다 — 403 이어야 한다.\n응답: %s",
-					res.StatusCode, clipHTML(string(got)))
+			if code, got := boardWrite(t, h, "ui/drop", body, "ui-0000000000000000000000000000000"+string(rune('a'+i)), c.headers); code != http.StatusForbidden {
+				t.Errorf("외부 출처 쓰기가 %d 다 - 403 이어야 한다.\n응답: %s", code, clip(got, 3000))
 			}
 		})
 	}
-
-	// ★ 단정의 좌표계는 상태코드가 아니라 **서버가 실제로 갖게 된 것**이다.
-	// 403 을 내면서 폐기가 들어갔으면 위 단정 셋은 아무것도 안 지킨 것이다.
-	it, err := h.st.GetItem(t.Context(), h.project, item)
-	if err != nil {
-		t.Fatalf("대상 항목 조회 실패: %v", err)
-	}
-	if it.State != model.ItemOpen {
-		t.Fatalf("외부 출처 요청 뒤 항목 상태가 %q 다 — open 이어야 한다. 폐기가 실제로 들어갔다", it.State)
+	if it := h.item(item); it.State != model.ItemOpen {
+		t.Fatalf("외부 출처 요청 뒤 항목 상태가 %q 다 - open 이어야 한다. 폐기가 실제로 들어갔다", it.State)
 	}
 }

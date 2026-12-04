@@ -73,7 +73,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.seeOther(w, r, "/")
 		return
 	}
-	if s.refusedCrossSite(w, r, "로그인", "대시보드 화면의 폼에서 제출해라.") {
+	if s.refusedCrossSite(w, r, "로그인", "로그인 화면의 폼에서 제출해라.") {
 		return
 	}
 	// ★ 시도 한도의 요청자 겹이 본문 읽기 앞이다 - 잘못된 본문(파싱 실패 · 상한 초과)을 쏟는 쪽도 한도에 걸린다. 대상(로그인 이름)은
@@ -246,7 +246,7 @@ func (s *server) putCookie(w http.ResponseWriter, r *http.Request, name, value s
 // ★ 세션 쿠키면 원장의 행을 지우고(다음 요청부터 401), 커밋 뒤 그 세션의 열린 스트림(/events)을 끊는다. 옛 쿠키(FD_TOKEN)는
 // 이 브라우저의 쿠키만 지운다 - FD_TOKEN 자체는 유효한 채로 남는다(바꾸는 길은 FD_TOKEN 을 바꾸고 서버를 다시 띄우는 것).
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if s.refusedCrossSite(w, r, "로그아웃", "대시보드 화면의 버튼을 눌러라.") {
+	if s.refusedCrossSite(w, r, "로그아웃", "서버 보드 머리의 로그아웃 단추를 눌러라.") {
 		return
 	}
 	if v := cookieValue(r, SessionCookieName); v != "" && s.st != nil {

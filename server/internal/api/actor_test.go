@@ -196,7 +196,8 @@ func unmatched(w *httptest.ResponseRecorder) bool {
 // screenOrigin 은 화면 쓰기의 출처 대조(withScreenWrite)를 지나는 머리다 - httptest 의 요청 호스트가 example.com 이다.
 func screenOrigin() reqOpt { return withHeader("Origin", "http://example.com") }
 
-// screenWriteRoutes 는 등록된 화면 쓰기(/actions/* 의 쓰기 - internal/api 의 계정 화면과 internal/web 의 대시보드)를 전부 모은다.
+// screenWriteRoutes 는 등록된 화면 쓰기(/actions/* · /ui/* 의 쓰기 - internal/api 의 계정 화면 · 서버 보드와 internal/web 의 표시 축 폼)를
+// 전부 모은다.
 func screenWriteRoutes(t *testing.T) []string {
 	t.Helper()
 	var out []string
@@ -363,7 +364,8 @@ func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 	t.Logf("감사한 쓰기 %d개: REST %d · 원장에 쓰는 GET %d · 화면 %d · 세션 이전 면제 %d", len(targets), rest, sideGETs, screen, exempt)
 	// 면제 여섯: 화면 로그인 · 로그아웃, 기기 코드 흐름의 둘(코드 내기 · 교환 - 아직 토큰이 없는 기기가 부른다), 초대 가입 · 암호
 	// 정하기(경로의 토큰이 자격증명이다 - 아직 세션이 없는 사람이 부른다, JudgePreSessionPath).
-	if rest < 26 || sideGETs != 1 || screen != 4 || exempt != 6 {
+	// 화면(web 라우터)의 쓰기는 관리 화면의 표시 축 폼 하나다 - 서버 보드의 쓰기(/ui/*)는 api 라우트라 REST 쪽에 센다.
+	if rest < 26 || sideGETs != 1 || screen != 1 || exempt != 6 {
 		t.Fatalf("REST %d · GET %d · 화면 %d · 면제 %d - 등록 훑기가 무너졌거나 면제가 늘었다", rest, sideGETs, screen, exempt)
 	}
 

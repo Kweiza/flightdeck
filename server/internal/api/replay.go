@@ -43,6 +43,9 @@ const (
 	// replayUIAdd 는 서버 보드의 새 카드다(/ui/add). 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의 재시도는 서비스가 지금 주체 관문
 	// (requireWriterAs)을 지난 뒤 첫 응답 바이트를 낸다.
 	replayUIAdd
+	// replayUIRecover 는 서버 보드의 회수 셋이다(/ui/reclaim · /ui/lane-release · /ui/drop). 업무 트랜잭션 멱등이다(txLedgerRule) - 같은
+	// 키의 재시도는 서비스가 첫 응답의 대상 세션으로 회수 판정(AuthorizeReclaim)을 지금 주체로 다시 잰 뒤 첫 응답 바이트를 낸다.
+	replayUIRecover
 )
 
 // 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
@@ -73,6 +76,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayNeedsHumanAct
 	case uiAddPattern:
 		return replayUIAdd
+	case uiReclaimPattern, uiLaneReleasePattern, uiDropPattern:
+		return replayUIRecover
 	case uiProjectViewPattern:
 		return replayNeedsAdmin // 옛 대시보드의 같은 쓰기(screen.ProjectViewPath)와 같은 판정 - service.SetProjectView 의 RequireAdmin
 	case subprojectWritePattern:

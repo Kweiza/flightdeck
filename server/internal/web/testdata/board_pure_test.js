@@ -500,12 +500,14 @@ test("쓰기 답의 표지: 개정이 같고 열려 있을 때만 표지를 갈�
 test("상세의 쓰기 자리: 다시 읽는 중이면 표지를 싣는 단추를 막고, 닫힌 카드는 댓글만", () => {
   const d = (state, view, stale) => ({ card: { state }, view, stale });
   const todo = { rev: 1, column: "owner", human_state: "todo", acted: false };
-  assert.deepEqual(J(P.slotsOf(d("open", todo, false))), { move: true, assignee: true, act: true, choose: true, comment: true, stale: false });
-  assert.deepEqual(J(P.slotsOf(d("claimed", todo, true))), { move: false, assignee: true, act: false, choose: false, comment: true, stale: true });
-  assert.deepEqual(J(P.slotsOf(d("done", todo, false))), { move: false, assignee: false, act: false, choose: false, comment: true, stale: false });
-  assert.deepEqual(J(P.slotsOf(d("dropped", todo, true))), { move: false, assignee: false, act: false, choose: false, comment: true, stale: false });
-  assert.deepEqual(J(P.slotsOf(d("open", null, false))), { move: false, assignee: true, act: false, choose: false, comment: true, stale: false });
-  assert.deepEqual(J(P.slotsOf(d("open", { ...todo, acted: true }, false))), { move: true, assignee: true, act: false, choose: false, comment: true, stale: false });
+  const w = (o) => ({ move: false, assignee: false, act: false, choose: false, comment: true, stale: false, drop: false, ...o });
+  assert.deepEqual(J(P.slotsOf(d("open", todo, false))), w({ move: true, assignee: true, act: true, choose: true, drop: true }));
+  // 다시 읽는 중에는 폐기도 막는다 - 폐기는 그린 상세의 상태 · 점유자를 본 상태로 싣는다.
+  assert.deepEqual(J(P.slotsOf(d("claimed", todo, true))), w({ assignee: true, stale: true }));
+  assert.deepEqual(J(P.slotsOf(d("done", todo, false))), w({}));
+  assert.deepEqual(J(P.slotsOf(d("dropped", todo, true))), w({}));
+  assert.deepEqual(J(P.slotsOf(d("open", null, false))), w({ assignee: true, drop: true }));
+  assert.deepEqual(J(P.slotsOf(d("open", { ...todo, acted: true }, false))), w({ move: true, assignee: true, drop: true }));
 });
 
 test("고르기 단추: 결정 묶음은 선택: 짝이 있는 보기만, 묶음이 없으면 선택: 줄의 보기 그대로", () => {
@@ -529,10 +531,12 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
   assert.equal(P.canDrop(drag, "a", "done"), false); // 끝남은 놓는 자리가 아니다
   assert.equal(P.canDrop(null, "a", "running"), false);
   const S = { project: "a", board: {}, done: 90, drag, boardStale: true, item: "x", detail: {}, confirm: {}, commentBox: {},
-              drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 4, seqI: 7 };
+              drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 4, seqI: 7, progress: {}, judgments: {}, recover: {}, seqP: 2,
+              page: "progress", jq: "검색" };
   P.resetForProject(S, "b");
   assert.deepEqual(J(S), { project: "b", board: null, done: P.DONE_STEP, drag: null, boardStale: false, item: "", detail: null, confirm: null,
-                           commentBox: null, drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 5, seqI: 8 });
+                           commentBox: null, drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 5, seqI: 8,
+                           progress: null, judgments: null, recover: null, seqP: 3, page: "progress", jq: "검색" });
 });
 
 test("카드마다 붙드는 것(초안 · 고른 값)은 프로젝트와 id 로 갈리고, 다시 그린 칸은 사람이 고른 값을 되살린다", () => {
@@ -560,6 +564,108 @@ test("댓글 보내기 키는 ⌘/Ctrl+Enter 이고 한글 조합 중에는 아�
   assert.equal(P.isSubmitKey({ key: "Enter" }), false);
   assert.equal(P.isSubmitKey({ key: "Enter", metaKey: true, isComposing: true }), false);
   assert.equal(P.isSubmitKey({ key: "a", ctrlKey: true }), false);
+});
+
+// ---- 진행 화면 ----
+test("화면 이름은 progress 만 진행이고 나머지는 칸반이다", () => {
+  assert.equal(P.pageOf("progress"), "progress");
+  for (const v of [null, "", "kanban", "Progress", "dashboard"]) assert.equal(P.pageOf(v), "kanban", String(v));
+});
+
+test("회수 사유는 앞뒤 공백을 걷은 룬으로 4~2000 이다(서버와 같은 수)", () => {
+  assert.equal(P.REASON_MIN, 4);
+  assert.equal(P.REASON_MAX, 2000);
+  assert.match(P.reasonCheck(""), /비었다/);
+  assert.match(P.reasonCheck("   "), /비었다/);
+  assert.match(P.reasonCheck("짧다"), /짧다/);
+  assert.equal(P.reasonCheck(" 세 글자 "), "");
+  assert.equal(P.reasonCheck("😀😀😀😀"), ""); // 서로게이트 쌍은 룬 하나다 - UTF-16 길이로 세면 8
+  assert.equal(P.reasonCheck("가".repeat(2000)), "");
+  assert.match(P.reasonCheck("가".repeat(2001)), /길다/);
+});
+
+test("회수 대상은 그린 줄의 본 상태를 묶고, 본문은 묶은 그대로 싣는다", () => {
+  const claim = { item: "x-1", holder: "ses-a", since: "2026-12-04T01:02:03.456789Z" };
+  const t = P.claimTarget("p", claim);
+  claim.holder = "ses-b"; // 묶은 뒤 다시 그려져도 묶은 값 그대로
+  assert.deepEqual(J(P.recoverBody(t, "무신호 20시간")),
+    { project: "p", reason: "무신호 20시간", id: "x-1", expected_holder: "ses-a", expected_since: "2026-12-04T01:02:03.456789Z" });
+  assert.equal(t.path, "ui/reclaim");
+  const lt = P.laneTarget("p", { row_id: 7, session_id: "ses-c", held: true });
+  assert.deepEqual(J(P.recoverBody(lt, "레인이 안 풀린다")),
+    { project: "p", reason: "레인이 안 풀린다", row: 7, expected_session: "ses-c", expected_held: true });
+  assert.equal(lt.path, "ui/lane-release");
+  const v = { project: "p", card: { id: "x-2" }, item: { State: "claimed" }, claim: { holder: "ses-d", since: "t" } };
+  assert.deepEqual(J(P.recoverBody(P.dropTarget(v), "필요 없어졌다")),
+    { project: "p", reason: "필요 없어졌다", id: "x-2", expected_state: "claimed", expected_holder: "ses-d" });
+  // 선점 없는 카드는 「선점 없음을 봤다」(빈 글)를 싣는다 - 칸을 빼지 않는다.
+  assert.equal(P.dropTarget({ ...v, item: { State: "open" }, claim: null }).expected.expected_holder, "");
+  // 대상 키는 프로젝트 · 대상으로 갈린다(초안 좌표) - 본 상태가 바뀌어도 같은 대상이면 같은 키다.
+  assert.notEqual(P.claimTarget("p", { item: "x" }).key, P.claimTarget("q", { item: "x" }).key);
+  assert.equal(P.claimTarget("p", { item: "x", holder: "a" }).key, P.claimTarget("p", { item: "x", holder: "b" }).key);
+  assert.notEqual(P.claimTarget("p", { item: "x" }).key, P.dropTarget({ project: "p", card: { id: "x" }, item: {}, claim: null }).key);
+});
+
+test("레인 줄 행: 점유는 줄 행 단위(자원 하나라도)이고, 점유자가 줄에 없으면 어긋남이다", () => {
+  assert.equal(P.laneRows(null), null);
+  assert.deepEqual(J(P.laneRows({ resources: [] })), []);
+  const lane = { resources: [
+    { resource: "main", holder: { session_id: "a", acquired_at: "t0" },
+      entries: [{ row_id: 1, session_id: "a", enqueued_at: "t0" }, { row_id: 2, session_id: "b", enqueued_at: "t1", last_signal_at: "t2" }] },
+    // 줄 행 1 은 env:db 에서는 기다리지만 main 을 쥐었다 - 서버의 본 상태(held)는 행 단위다.
+    { resource: "env:db", holder: { session_id: "c", acquired_at: "t0" }, entries: [{ row_id: 1, session_id: "a", enqueued_at: "t0" }] }
+  ] };
+  const rows = J(P.laneRows(lane));
+  assert.deepEqual(rows[0].rows, [
+    { row_id: 1, session_id: "a", pos: 1, enqueued_at: "t0", last_signal_at: null, held: true, holding: true },
+    { row_id: 2, session_id: "b", pos: 2, enqueued_at: "t1", last_signal_at: "t2", held: false, holding: false }]);
+  assert.equal(rows[0].astray, false);
+  assert.deepEqual(rows[1].rows, [{ row_id: 1, session_id: "a", pos: 1, enqueued_at: "t0", last_signal_at: null, held: true, holding: false }]);
+  assert.equal(rows[1].astray, true); // c 가 쥐었는데 줄에 없다
+});
+
+test("조정 세션 줄: 칸 번호대로 말하고, 못 읽음 · 갈래 미확인 · 전달 대기를 가른다", () => {
+  assert.equal(P.coordText(null), null);
+  assert.equal(P.coordText({ rung: 3, name: "project" }), "프로젝트 조정 세션");
+  assert.match(P.coordText({ rung: 4, name: "workspace_root" }), /워크스페이스 뿌리/);
+  assert.match(P.coordText({ rung: 5, name: "project_all" }), /세션 전부/);
+  assert.match(P.coordText({ rung: 0, name: "" }), /전달 대기/);
+  assert.match(P.coordText({ rung: 5, name: "project_all", degraded: true }), /갈래 미확인/);
+  assert.match(P.coordText({ rung: 9, name: "new" }), /받는 칸 9\(new\)/); // 모르는 칸은 이름째로
+});
+
+test("세션 관측: 창 밖은 안 읽음, 첫 읽기는 관측 중, 못 읽은 브랜치는 미확인이다", () => {
+  const T = (f) => J(P.observeText(f)).map((o) => (o.bad ? "!" : "") + o.t);
+  assert.deepEqual(T({ found: false }), ["!세션 행 없음(지워졌다)"]);
+  assert.deepEqual(T({ found: true, in_span: false }), ["안 읽음(창 밖)"]);
+  assert.deepEqual(T({ found: true, in_span: true, derive: null }), ["!못 읽음"]);
+  assert.deepEqual(T({ found: true, in_span: true, derive: { error: "git 실패" } }), ["!못 읽음: git 실패"]);
+  assert.deepEqual(T({ found: true, in_span: true, derive: { observing: true } }), ["관측 중"]);
+  assert.deepEqual(T({ found: true, in_span: true, derive: { branch: "feat", ahead: 2, paths: 3, has_footprint: true } }), ["feat", "앞섬 2", "발자국 3"]);
+  assert.deepEqual(T({ found: true, in_span: true, derive: { branch: null, ahead: null, paths: 0, has_footprint: false } }), ["!브랜치 " + P.UNKNOWN, "!발자국 없음"]);
+  assert.deepEqual(T({ found: true, in_span: true, derive: { branch: "", ahead: 0, paths: 0, has_footprint: false } }), ["(브랜치 없음)", "앞섬 0", "!발자국 없음"]);
+});
+
+test("세션 신호: 종류를 접지 않고, 활동은 prompt · tool · commit 만이다(mcp · push 는 활동이 아니다)", () => {
+  const now = "2026-12-04T01:10:00Z";
+  // 읽기 전용 MCP 호출 · push 만 한 세션은 방금 신호가 있어도 활동 없음이다.
+  assert.deepEqual(J(P.signalText({ mcp: "2026-12-04T01:09:59Z", push: "2026-12-04T01:09:00Z" }, now)),
+    { active: false, activity: "활동 없음", kinds: "mcp 1초 전 · push 1분 전" });
+  // 활동은 셋 가운데 가장 늦은 것, 종류는 고정 순서(prompt · tool · mcp · commit · push)로 나란히.
+  assert.deepEqual(J(P.signalText({ commit: "2026-12-04T01:00:00Z", mcp: "2026-12-04T01:09:59Z", prompt: "2026-12-04T01:07:00Z", tool: "2026-12-04T00:10:00Z" }, now)),
+    { active: true, activity: "활동 3분 전", kinds: "prompt 3분 전 · tool 1시간 전 · mcp 1초 전 · commit 10분 전" });
+  assert.deepEqual(J(P.signalText({}, now)), { active: false, activity: "활동 없음", kinds: "신호 없음" });
+  assert.deepEqual(J(P.signalText(undefined, now)), { active: false, activity: "활동 없음", kinds: "신호 없음" });
+});
+
+test("종료 선언: 못 읽음과 0건을 가르고, 수는 하한으로 말한다", () => {
+  const now = "2026-12-04T01:10:00Z";
+  assert.match(P.closeDeclText(null, now), /못 읽음/);
+  assert.equal(P.closeDeclText({ Done: 0, Dropped: 0 }, now), "");
+  const t = P.closeDeclText({ Done: 2, Dropped: 1, Last: "2026-12-04T01:07:00Z", LastSession: "ses-a", LastMode: "done" }, now);
+  assert.match(t, /3번 이상/);
+  assert.match(t, /3분 전/);
+  assert.match(t, /ses-a/);
 });
 
 (async () => {

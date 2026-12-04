@@ -264,16 +264,19 @@ var authzGuards = []string{"actOnSession", "authorizeSessionState", "openBeforeR
 // sessionWriteRoots 는 세션을 받는 store 쓰기에 닿는 서비스 공개 메서드 전부다 - 손으로 고른 것이 아니라 소스에서 낸 목록을 잠근
 // 것이다(TestSessionWritesAuthorizeFirst). 늘거나 줄면 빨개진다: 새 메서드면 인가가 앞서는지와 api 의 ownership_test.go 표를 함께 본다.
 var sessionWriteRoots = []string{
-	"AddAsk", "AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "Finish", "HumanAct", "Land", "LandLeave", "LandReport",
-	"LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "PinSubproject", "Prescriptions", "PutInbox", "ReclaimClaim", "Rekey", "ReleaseLaneRow",
-	"ReviseSubprojects", "SetItemParent", "SetLabels", "SetState",
+	"AddAsk", "AddItem", "AddWorkspace", "AmendItem", "Beat", "CutAfter", "DropInbox", "DropItem", "Finish", "HumanAct", "Land", "LandLeave",
+	"LandReport", "LeaveClaim", "MoveItem", "Note", "OpenSession", "Pick", "PinSubproject", "Prescriptions", "PutInbox", "Reclaim", "ReclaimClaim",
+	"Rekey", "ReleaseLane", "ReleaseLaneRow", "ReviseSubprojects", "SetItemParent", "SetLabels", "SetState",
 }
 
 // guardNotFirst 는 인가가 첫 문장이 아닌 공개 메서드다: 이름 → 왜. 그래도 인가보다 앞선 원장 쓰기는 0 이어야 한다(UnguardedWrite).
 var guardNotFirst = map[string]string{
 	"HumanAct":       "사람 동작이다 - 판정의 대상(지금 주체 · 항목의 지금 담당자)을 쓰기 잠금 안에서 읽은 뒤에 판정하고, 그 앞은 읽기뿐이다(노트는 세션 없이 쓴다)",
-	"ReclaimClaim":   "사람 동작이다 - 판정의 대상(관측한 점유자)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
-	"ReleaseLaneRow": "사람 동작이다 - 판정의 대상(관측한 줄 행의 세션)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
+	"ReclaimClaim":   "REST · CLI 입구다 - 본체 Reclaim 을 기대값 · 키 없이 부르는 한 줄이고, 판정은 그 안에 있다",
+	"ReleaseLaneRow": "REST · CLI 입구다 - 본체 ReleaseLane 을 기대값 · 키 없이 부르는 한 줄이고, 판정은 그 안에 있다",
+	"Reclaim":        "사람 동작이다 - 판정의 대상(관측한 점유자)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
+	"ReleaseLane":    "사람 동작이다 - 판정의 대상(관측한 줄 행의 세션)을 읽은 뒤에 판정하고, 그 앞은 검증 · 읽기뿐이다",
+	"DropItem":       "사람 동작이다 - 판정의 대상(화면이 본 점유자)으로 판정하고, 그 앞은 꼴 검증(사유 · 본 상태)뿐이다",
 	"PinSubproject": "꼴(400)을 인가보다 먼저 잰다 - 정의 쓰기(ReviseSubprojects)와 같은 까닭이고 같은 관문(subprojectWriteGate)을 " +
 		"지난다. 그 앞은 본문만 보는 순수 판정이다(읽기 · 쓰기 0)",
 	"SetItemParent": "꼴(400)을 인가보다 먼저 잰다 - 카드 고정(PinSubproject)과 같은 뼈대이고 그 관문과 같은 accountWriteGate 를 감싼 setParentGate 를 " +

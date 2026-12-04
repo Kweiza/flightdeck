@@ -155,12 +155,7 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 			return err
 		}
 		s.doorbellStep("legacy")
-		in := judge.LadderInput{Project: q.Project, CardSessions: keys, Candidates: make([]judge.LadderCandidate, 0, len(cands))}
-		for _, c := range cands {
-			in.Candidates = append(in.Candidates, judge.LadderCandidate{Inbox: c.Inbox, Project: c.Session.Project,
-				Machine: c.Session.MachineID, CC: c.Session.CCSessionID, Harness: c.Session.Harness,
-				Attended: c.Session.Attended, LaunchRel: c.Session.LaunchRel})
-		}
+		in := judge.LadderInput{Project: q.Project, CardSessions: keys, Candidates: ladderCandidates(cands)}
 		route := DoorbellRoute{Project: q.Project, Item: q.Item, Attach: DoorbellAttachUnread, DeleteGeneration: true}
 		known, err := s.doorbellBranches(ctx, r, card, &in)
 		if err != nil {

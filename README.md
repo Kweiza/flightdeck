@@ -24,13 +24,13 @@ Open a new session and the board appears before you type anything:
 랜딩 레인 0건(질의는 돌았다)
 ```
 
-The same board is also served as a read-only dashboard at <http://localhost:7420/dashboard>; the root <http://localhost:7420> is the server board (kanban):
+The same board is also served at the server address <http://localhost:7420> as the server board (kanban · progress):
 
 ![flightdeck dashboard](docs/images/dashboard.png)
 
-<sub>Captured from a demo server loaded with synthetic data (`my-app`).</sub>
+<sub>The old dashboard page, captured from a demo server loaded with synthetic data (`my-app`). The server board's 「진행」 (progress) page now shows the same sections (claimed work · lanes · blocks · judgments).</sub>
 
-> **flightdeck speaks Korean by default. Set `FD_LANG=en` for English.** The board, the dashboard,
+> **flightdeck speaks Korean by default. Set `FD_LANG=en` for English.** The board (`fd status`),
 > pick/land replies and overlap prescriptions then come out in English; lines the translation table
 > does not cover yet (`fd doctor`, the login page, rarer diagnostics) stay in Korean, whole. The docs
 > below quote the default Korean output and explain it in English. In the board above: no items are
@@ -58,7 +58,7 @@ The same board is also served as a read-only dashboard at <http://localhost:7420
 2. **Hooks** — register the session, send activity signals and edit footprints, and inject
    prescriptions such as overlaps when a turn ends.
 3. **Tools** — agents call MCP tools; people call the `fd` command. Same operations either way.
-4. **Screens** — the server board (kanban) at <http://localhost:7420>, and one read-only dashboard page at `/dashboard`.
+4. **Screens** — the server board (kanban · progress · lanes · reclaim) at <http://localhost:7420>.
 
 One session's day looks like this:
 
@@ -346,7 +346,16 @@ device token or the server token in the Authorization header are refused. If the
 the screen redraws the current state; if its body was edited or it was closed, pick · done · move stay blocked until the detail is
 read again. A write whose answer never arrived (dropped connection, timeout, 5xx) goes out as the same request when you press the same
 button again, so it is not written twice (even across a server restart). A redraw keeps the field you were choosing and the comment you
-were typing. Progress · lanes · reclaim live at `/dashboard`. The board screen is Korean only for now (even with `FD_LANG=en`).
+were typing.
+
+「진행」 (progress, `?page=progress`) in the header shows who is doing what: this project's coordinating session (the session that
+receives cards), people → sessions → the cards each session holds · the worker cards it dispatched (state · device · activity ·
+age of each signal kind · branch · latest judgment), every live claim (outside the window too - with finish declarations that rolled back), the lane queues,
+blocked · ask judgments and server health, and judgment search · rejection-reason distribution · snapshots. Reclaiming a claim ·
+releasing a lane row, and dropping an item from the card detail, take a reason (4-2000 characters) and send the state you saw when you
+pressed the button (holding session · time, the row's session, the card's state) - if it changed in the meantime nothing happens and the
+screen redraws the current state. A reclaim whose answer never arrived is not done twice when you press the same button again. The old
+address `/dashboard` forwards to this page. The board screen is Korean only for now (even with `FD_LANG=en`).
 
 ## codex
 
@@ -385,7 +394,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_URL` | session | Server address (default `http://127.0.0.1:7420`; with `FD_ADDR` · `FD_TLS` in the same environment it targets that server) |
 | `FD_INSECURE_HTTP` | session | `1` sends the token to a non-loopback plain `http` address too (by default it is refused before sending) |
 | `FD_STATE_DIR` | session | Put the state files (outbox, caches, machine id) in one place |
-| `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the dashboard; the session side covers the CLI, hooks and MCP replies |
+| `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the login page (the board is still Korean); the session side covers the CLI, hooks and MCP replies |
 
 The traps behind each one are in [Running the server](docs/server.md).
 
@@ -435,7 +444,7 @@ server matches the stored server down to the base path - another path on the sam
 know invite logins is reported and fd stops - open the link in a browser, sign up, then
 run `fd login <server>`.
 
-**Account pages (web).** On a server with accounts, people do the following in a browser. The board and dashboard headers link to
+**Account pages (web).** On a server with accounts, people do the following in a browser. The board header links to
 「기기 승인」 (approve a device) and, for admins, 「관리」 (admin).
 
 - `/login` - sign in with a login name and password, or with a login code (issued by bootstrap or `fd admin recover`).
@@ -454,7 +463,7 @@ also ends the unused invite and reset links that admin issued. Sign-in, sign-up,
 rate limited - 10 a minute per address and per account (or link), with a server-wide cap as well. If you hit it, try again in about
 a minute.
 
-`FD_LANG=en` translates **at the output boundary**: the board, the dashboard, add · next · pick · note ·
+`FD_LANG=en` translates **at the output boundary**: the board (`fd status`), add · next · pick · note ·
 finish · show, land, the tail and Stop prescriptions are covered first. A line the table
 (`server/internal/lang/catalog.go`) does not cover stays in Korean as a whole — no half-translated
 lines. The login page translates only its heading, guidance and field names. `fd doctor`, the account pages (sign-up, setting a password,
@@ -1705,7 +1714,7 @@ fd migrate verify --from fd-copy.db --db <URL>
 - **Text the server writes after the switch follows the same rule.** On both engines, a NUL in free text bound for the
   ledger (titles, bodies, reasons, labels: text people write; for text the server joins, such as a judgment body made of the
   actor and the reason, the whole joined text) becomes `\x00` just before it is stored, byte for byte what moving a SQLite
-  ledger holding the same text produces. It does not matter where the write comes from (MCP · CLI · hooks · dashboard
+  ledger holding the same text produces. It does not matter where the write comes from (MCP · CLI · hooks · screen
   forms, and `fd import --apply` · `--judgments`, which do not go through REST). A NUL in a name place (ids, kinds, states,
   paths, JSON keys, the URL, the `Idempotency-Key` header), a lone surrogate and broken UTF-8 are refused with 400
   (`nul_refused` · `lone_surrogate` · `bad_utf8`) and nothing is written. From the dry run on, `fd import` lists such

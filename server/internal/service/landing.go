@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -751,18 +752,48 @@ func holdWithoutRow(holds []model.ResourceHold, rows []model.LandingRow) bool {
 // 거기에 서버가 관측한 것(점유 경과·마지막 신호 나이·그때 줄에 있던 사람)을 더한 넓은
 // 기록이다. 담는 것이 다르므로 "어느 쪽이 정본인가"가 생기지 않는다.
 func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int64, claimed, reason string) (LaneReleaseResult, error) {
+	out, err := s.ReleaseLane(ctx, LaneReleaseInput{Project: project, RowID: rowID, Claimed: claimed, Reason: reason})
+	return out.Result, err
+}
+
+// LaneReleaseInput 은 줄 행 회수 하나다. ExpectedSession · ExpectedHeld 는 화면이 본 그 행의 세션과 그 세션이 자원을 쥐고 있었나다 -
+// nil 은 「안 보냈다」(REST · CLI). 대기 중이던 행이 그 사이 점유로 바뀌었으면 사람은 「죽은 대기자」를 판정했지 「돌던 랜딩」을 끊기로
+// 한 것이 아니다 - 그래서 점유 여부까지 맞댄다. Idem 은 업무 트랜잭션 멱등 몫이다.
+type LaneReleaseInput struct {
+	Project         string
+	RowID           int64
+	Claimed, Reason string
+	ExpectedSession *string
+	ExpectedHeld    *bool
+	Idem            TxIdem
+}
+
+// LaneRowNow 는 줄 행 회수 409 의 지금 그 행이다(Live 가 거짓이면 행이 줄에서 빠졌다).
+type LaneRowNow struct {
+	Live    bool   `json:"live"`
+	Session string `json:"session"`
+	Held    bool   `json:"held"`
+}
+
+// ReleaseLane 은 ReleaseLaneRow 의 본체다(본 상태 · 멱등 규칙은 recover.go 머리말).
+func (s *Service) ReleaseLane(ctx context.Context, in LaneReleaseInput) (TxOutcome[LaneReleaseResult], error) {
+	project, rowID, claimed, reason := in.Project, in.RowID, in.Claimed, in.Reason
 	if strings.TrimSpace(project) == "" {
-		return LaneReleaseResult{}, &RefusedError{What: "lane release", Reason: "project 가 비었다"}
+		return TxOutcome[LaneReleaseResult]{}, &RefusedError{What: "lane release", Reason: "project 가 비었다"}
 	}
 	if rowID <= 0 {
-		return LaneReleaseResult{}, &RefusedError{What: "lane release",
+		return TxOutcome[LaneReleaseResult]{}, &RefusedError{What: "lane release",
 			Reason:   fmt.Sprintf("줄 행 번호가 %d 다 — 회수 대상은 줄 행 하나다", rowID),
 			Guidance: "번호는 보드의 레인 절과 fd lane 목록이 낸다."}
 	}
 	if strings.TrimSpace(reason) == "" {
-		return LaneReleaseResult{}, &RefusedError{What: "lane release",
+		return TxOutcome[LaneReleaseResult]{}, &RefusedError{What: "lane release",
 			Reason:   "회수 사유가 비었다",
 			Guidance: "사유가 원장에 안 남는 회수는 나중에 \"왜 남의 실행이 깨졌나\"에 답할 수 없다."}
+	}
+	if (in.ExpectedSession == nil) != (in.ExpectedHeld == nil) {
+		return TxOutcome[LaneReleaseResult]{}, &RecoverBadRequestError{Code: CodeExpectedMissing,
+			Reason: "본 줄 행은 세션(expected_session)과 점유 여부(expected_held)를 함께 싣는다"}
 	}
 	now := s.now()
 	who := principalOf(ctx)
@@ -773,7 +804,7 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 	//   "이 행이 지금도 살아 있나"라는 권위 있는 판정은 아래 트랜잭션이 다시 한다.
 	pre, err := s.st.ListLandingQueue(ctx, project)
 	if err != nil {
-		return LaneReleaseResult{}, err
+		return TxOutcome[LaneReleaseResult]{}, err
 	}
 	// ★ 셋을 **다른 문장으로** 적는다. 판단은 불변으로 남는 기록이라, 못 읽은 것을
 	//   "없다"로 적으면 그 자리에 거짓 사실이 영구히 박힌다(이 기능이 금지하는 부류다).
@@ -801,98 +832,131 @@ func (s *Service) ReleaseLaneRow(ctx context.Context, project string, rowID int6
 	// ★ 회수는 사람 동작이다 - 판정(CanReclaim)은 관측한 줄 행의 세션으로 쓰기 전에 한다. 트랜잭션 안의 행이 그 관측과 다르면
 	//   아래에서 거절한다(판정한 세션과 회수하는 세션이 갈릴 수 없다). 거절은 원장 변화 0 이다.
 	if err := s.AuthorizeReclaim(ctx, preSession, "lane release"); err != nil {
-		return LaneReleaseResult{}, err
+		return TxOutcome[LaneReleaseResult]{}, err
 	}
 
-	var out LaneReleaseResult
-	err = s.st.Tx(ctx, func(t *store.Tx) error {
-		// ★ 사람은 **"actor"** 에 싣는다. "mode" 는 형제 이벤트(lane.land)에서
-		// acquire|report|leave 를 뜻하는 자리라, 거기에 사람 이름을 넣으면 같은 키가
-		// 이벤트마다 다른 것을 뜻하게 되고 소비자가 조용히 엉뚱한 값을 읽는다.
-		// event 는 추가 전용이라 잘못 쌓인 행은 영구히 남는다 — 미루는 것 자체가 비용이다.
-		t.LogEvent("lane.release", project, "", store.ActorPayload(who, claimed, map[string]any{
-			"row": rowID, "bytes": len(reason),
-		}))
-
-		// 줄 전체를 **닫기 전에** 읽는다. 판단에 "그때 줄에 있던 사람"을 적어야 하고,
-		// 대상 행의 세션도 여기서 나온다.
-		queue, err := t.ListLandingQueue(project)
-		if err != nil {
-			return err
-		}
-		var target model.LandingRow
-		for _, r := range queue {
-			if r.ID == rowID {
-				target = r
-				break
+	out, err := retakeTxIdem(func(attempt int) (TxOutcome[LaneReleaseResult], error) {
+		var rel LaneReleaseResult
+		var out TxOutcome[LaneReleaseResult]
+		err := s.st.Tx(ctx, func(t *store.Tx) error {
+			// 같은 키의 첫 응답이 있으면 그것이다 - 시도 예약보다 앞이라 재생은 원장 변화 0 이다.
+			if done, err := replayTxIdem(t, in.Idem, txIdemConflict(), &out); done || err != nil {
+				return err
 			}
-		}
-		if target.ID == 0 {
-			return &RefusedError{What: "lane release",
-				Reason: fmt.Sprintf("줄 행 %d 는 프로젝트 %s 의 줄에 살아 있지 않다",
-					rowID, clip(project, 64)),
-				Guidance: "이미 빠졌거나 다른 프로젝트의 번호다 — 지금 번호는 보드의 레인 절이 낸다."}
-		}
-		if target.SessionID != preSession {
-			// 판정(AuthorizeReclaim)은 관측한 행의 세션으로 했다 - 관측에 없던 행을 판정 없이 풀지 않는다.
-			return &RefusedError{What: "lane release",
-				Reason:   fmt.Sprintf("줄 행 %d 가 회수 직전 관측과 다르다(관측 %q, 지금 %q)", rowID, clip(preSession, 64), clip(target.SessionID, 64)),
-				Guidance: "보드의 레인 절을 다시 보고 판정해라 - 같은 판정이면 재실행이 통과한다."}
-		}
-		out.RowID, out.SessionID = target.ID, target.SessionID
-
-		// 대상 행의 자원 집합 전부를 훑는다 — "landing" 하나만 보면 회수 대상이 다른
-		// 자원(r1·r2 …)일 때 그 점유를 아예 안 건드리고 행만 force 로 닫아,
-		// "대응하는 줄 행이 없는 살아 있는 점유"를 새로 만든다(파일 위쪽 불변식 위반).
-		var holdLines []string
-		for _, res := range target.Resources {
-			held, herr := t.HeldBy(project, res)
-			if herr != nil && !errors.Is(herr, store.ErrNotFound) {
-				return herr
+			// 줄 전체를 **닫기 전에** 읽는다. 판단에 "그때 줄에 있던 사람"을 적어야 하고,
+			// 대상 행의 세션도 여기서 나온다.
+			queue, err := t.ListLandingQueue(project)
+			if err != nil {
+				return err
 			}
-			switch {
-			case herr == nil && held.SessionID == target.SessionID:
-				if err := t.ForceReleaseResource(project, res, reason); err != nil {
-					return err
+			var target model.LandingRow
+			for _, r := range queue {
+				if r.ID == rowID {
+					target = r
+					break
 				}
-				out.HeldRelease = true
-				holdLines = append(holdLines, fmt.Sprintf("점유(%s): 회수함(획득 %s · 경과 %s)",
-					res, held.AcquiredAt.Format(time.RFC3339), now.Sub(held.AcquiredAt).Round(time.Second)))
-			case herr == nil:
-				holdLines = append(holdLines, fmt.Sprintf("점유(%s): 다른 세션 %s 가 쥐고 있어 건드리지 않았다",
-					res, held.SessionID))
-			default:
-				holdLines = append(holdLines, fmt.Sprintf("점유(%s): 없음(대기 중이라 반납할 것이 없다)", res))
 			}
-		}
-		holdLine := strings.Join(holdLines, "\n")
+			// 화면이 본 행과 지금이 다르면(빠짐 · 세션 바뀜 · 대기→점유) 예약 앞에서 409 - 본 것으로 판정한 회수를 지금 것에 걸지 않는다.
+			if in.ExpectedSession != nil {
+				cur := LaneRowNow{Live: target.ID != 0, Session: target.SessionID}
+				for _, res := range target.Resources {
+					held, herr := t.HeldBy(project, res)
+					switch {
+					case herr == nil && held.SessionID == target.SessionID:
+						cur.Held = true
+					case herr != nil && !errors.Is(herr, store.ErrNotFound):
+						return herr
+					}
+				}
+				if !cur.Live || cur.Session != *in.ExpectedSession || cur.Held != *in.ExpectedHeld {
+					return &RecoverConflictError{Code: CodeLaneRowChanged,
+						Reason:   fmt.Sprintf("줄 행 %d 가 회수 직전에 바뀌었다(본 세션 %q · 점유 %t)", rowID, clip(*in.ExpectedSession, 64), *in.ExpectedHeld),
+						Guidance: "보드의 레인 절을 다시 보고 판정해라 - 같은 판정이면 다시 누르면 된다.", Current: cur}
+				}
+			}
+			// ★ 사람은 **"actor"** 에 싣는다. "mode" 는 형제 이벤트(lane.land)에서
+			// acquire|report|leave 를 뜻하는 자리라, 거기에 사람 이름을 넣으면 같은 키가
+			// 이벤트마다 다른 것을 뜻하게 되고 소비자가 조용히 엉뚱한 값을 읽는다.
+			// event 는 추가 전용이라 잘못 쌓인 행은 영구히 남는다 — 미루는 것 자체가 비용이다.
+			t.LogEvent("lane.release", project, "", store.ActorPayload(who, claimed, map[string]any{
+				"row": rowID, "bytes": len(reason),
+			}))
 
-		if err := t.CloseLandingRow(project, rowID, model.LandingLeftForce, reason); err != nil {
-			return err
-		}
+			if target.ID == 0 {
+				return &RefusedError{What: "lane release",
+					Reason: fmt.Sprintf("줄 행 %d 는 프로젝트 %s 의 줄에 살아 있지 않다",
+						rowID, clip(project, 64)),
+					Guidance: "이미 빠졌거나 다른 프로젝트의 번호다 — 지금 번호는 보드의 레인 절이 낸다."}
+			}
+			if target.SessionID != preSession {
+				// 판정(AuthorizeReclaim)은 관측한 행의 세션으로 했다 - 관측에 없던 행을 판정 없이 풀지 않는다.
+				return &RefusedError{What: "lane release",
+					Reason:   fmt.Sprintf("줄 행 %d 가 회수 직전 관측과 다르다(관측 %q, 지금 %q)", rowID, clip(preSession, 64), clip(target.SessionID, 64)),
+					Guidance: "보드의 레인 절을 다시 보고 판정해라 - 같은 판정이면 재실행이 통과한다."}
+			}
+			rel.RowID, rel.SessionID = target.ID, target.SessionID
 
-		j, err := t.AddJudgment(model.Judgment{
-			Project: project, At: now, Kind: model.JudgmentDecision,
-			Title: fmt.Sprintf("랜딩 줄 행 회수: %s", clip(target.SessionID, 64)),
-			Body:  laneReleaseBody(now, target, queue, holdLine, signalLine, ActorLine(who, claimed), reason),
-			// 세션에 건다 — 항목이 아니라 세션이 이 회수의 좌표다.
-			Links: []model.JudgmentLink{{TargetKind: "session", TargetID: target.SessionID}},
+			// 대상 행의 자원 집합 전부를 훑는다 — "landing" 하나만 보면 회수 대상이 다른
+			// 자원(r1·r2 …)일 때 그 점유를 아예 안 건드리고 행만 force 로 닫아,
+			// "대응하는 줄 행이 없는 살아 있는 점유"를 새로 만든다(파일 위쪽 불변식 위반).
+			var holdLines []string
+			for _, res := range target.Resources {
+				held, herr := t.HeldBy(project, res)
+				if herr != nil && !errors.Is(herr, store.ErrNotFound) {
+					return herr
+				}
+				switch {
+				case herr == nil && held.SessionID == target.SessionID:
+					if err := t.ForceReleaseResource(project, res, reason); err != nil {
+						return err
+					}
+					rel.HeldRelease = true
+					holdLines = append(holdLines, fmt.Sprintf("점유(%s): 회수함(획득 %s · 경과 %s)",
+						res, held.AcquiredAt.Format(time.RFC3339), now.Sub(held.AcquiredAt).Round(time.Second)))
+				case herr == nil:
+					holdLines = append(holdLines, fmt.Sprintf("점유(%s): 다른 세션 %s 가 쥐고 있어 건드리지 않았다",
+						res, held.SessionID))
+				default:
+					holdLines = append(holdLines, fmt.Sprintf("점유(%s): 없음(대기 중이라 반납할 것이 없다)", res))
+				}
+			}
+			holdLine := strings.Join(holdLines, "\n")
+
+			if err := t.CloseLandingRow(project, rowID, model.LandingLeftForce, reason); err != nil {
+				return err
+			}
+
+			j, err := t.AddJudgment(model.Judgment{
+				Project: project, At: now, Kind: model.JudgmentDecision,
+				Title: fmt.Sprintf("랜딩 줄 행 회수: %s", clip(target.SessionID, 64)),
+				Body:  laneReleaseBody(now, target, queue, holdLine, signalLine, ActorLine(who, claimed), reason),
+				// 세션에 건다 — 항목이 아니라 세션이 이 회수의 좌표다.
+				Links: []model.JudgmentLink{{TargetKind: "session", TargetID: target.SessionID}},
+			})
+			if err != nil {
+				return err
+			}
+			rel.JudgmentID = j.ID
+			return sealTxIdem(s, t, in.Idem, attempt, http.StatusOK, rel, &out)
 		})
-		if err != nil {
-			return err
-		}
-		out.JudgmentID = j.ID
-		return nil
+		return out, err
 	})
 	if err != nil {
-		s.logFail(ctx, "lane.release", project, "", err, failAbout{})
-		s.log.ErrorContext(ctx, "랜딩 줄 행 회수 실패",
-			"project", clip(project, 64), "count", rowID, "error", err.Error())
-		return LaneReleaseResult{}, err
+		if !quietRecoverRefusal(err) { // 낡은 화면 · 키 충돌 · 판정 거절은 아무것도 쓰기 전이다
+			s.logFail(ctx, "lane.release", project, "", err, failAbout{})
+			s.log.ErrorContext(ctx, "랜딩 줄 행 회수 실패",
+				"project", clip(project, 64), "count", rowID, "error", err.Error())
+		}
+		return TxOutcome[LaneReleaseResult]{}, err
+	}
+	if out.Replayed { // 재생도 지금 판정을 지난다 - 첫 처리가 회수한 행의 세션으로
+		if err := s.AuthorizeReclaim(ctx, out.Result.SessionID, "lane release"); err != nil {
+			return TxOutcome[LaneReleaseResult]{}, err
+		}
 	}
 	s.log.InfoContext(ctx, "랜딩 줄 행 회수",
-		"project", project, "session_id", out.SessionID, "count", out.RowID,
-		"actor", clip(who.Label(), 120), "state", out.HeldRelease)
+		"project", project, "session_id", out.Result.SessionID, "count", out.Result.RowID,
+		"actor", clip(who.Label(), 120), "state", out.Result.HeldRelease, "replayed", out.Replayed)
 	return out, nil
 }
 

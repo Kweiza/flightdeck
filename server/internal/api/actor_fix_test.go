@@ -123,8 +123,8 @@ func TestScreenWritesRecordThePrincipal(t *testing.T) {
 	}, a1), "항목")
 
 	// ① 항목 폐기.
-	if w := e.screenForm("/actions/drop", url.Values{"project": {testProject}, "item": {"drop-1"},
-		"reason": {"화면에서 폐기하는 시험 사유다"}}, w1); w.Code != http.StatusSeeOther {
+	if w := e.write(http.MethodPost, "/ui/drop", map[string]any{"project": testProject, "id": "drop-1",
+		"reason": "화면에서 폐기하는 시험 사유다", "expected_state": "open", "expected_holder": ""}, screenOrigin(), w1); w.Code != http.StatusOK {
 		t.Fatalf("폐기 %d %s", w.Code, w.Body.String())
 	}
 	who := "account:" + first
@@ -166,14 +166,20 @@ func TestScreenWritesRecordThePrincipal(t *testing.T) {
 	row := e.okBody(t, e.write(http.MethodPost, "/api/v1/landing", map[string]any{
 		"project": testProject, "session_id": sess, "mode": LandModeAcquire,
 	}, a1), "land acquire")
+	// 화면이 본 것(진행 화면)을 그대로 싣는다 - 선점의 점유자 · 시각, 줄 행의 세션 · 점유.
+	prog := e.okBody(t, e.do(http.MethodGet, "/ui/progress.json?project="+testProject, nil, w2), "진행")
+	claim := prog["claims"].([]any)[0].(map[string]any)
 	for _, c := range []struct {
-		path, item, title, kind string
+		path, title, kind string
+		body              map[string]any
 	}{
-		{"/actions/reclaim", "rc-1", "선점 회수: rc-1", "claim.reclaim"},
-		{"/actions/lane-release", itoa(intOf(t, row, "row_id")), "랜딩 줄 행 회수: " + sess, "lane.release"},
+		{"/ui/reclaim", "선점 회수: rc-1", "claim.reclaim", map[string]any{"id": "rc-1", "expected_holder": claim["holder"],
+			"expected_since": claim["since"]}},
+		{"/ui/lane-release", "랜딩 줄 행 회수: " + sess, "lane.release", map[string]any{"row": intOf(t, row, "row_id"),
+			"expected_session": sess, "expected_held": true}},
 	} {
-		if w := e.screenForm(c.path, url.Values{"project": {testProject}, "item": {c.item},
-			"reason": {"화면에서 회수하는 시험 사유다"}}, w2); w.Code != http.StatusSeeOther {
+		c.body["project"], c.body["reason"] = testProject, "화면에서 회수하는 시험 사유다"
+		if w := e.write(http.MethodPost, c.path, c.body, screenOrigin(), w2); w.Code != http.StatusOK {
 			t.Fatalf("%s %d %s", c.path, w.Code, w.Body.String())
 		}
 		who2 := "account:admin2"

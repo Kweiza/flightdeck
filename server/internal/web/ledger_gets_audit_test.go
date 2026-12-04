@@ -11,10 +11,9 @@ import (
 // webLedgerWritingGets 는 화면 라우터(New)에서 원장에 쓰는 GET 이다: 경로 → 왜 괜찮은가. **손으로 고르지 않는다** - 아래 감사가
 // New() 의 GET 처리기에서 store 쓰기까지 가는 길(web · service 의 호출 그래프, authzaudit)을 찾아 이 표와 맞댄다. api 의 같은 감사
 // (TestLedgerWritingGetsAreFoundFromSource)와 한 함수(authzaudit.Graph.GetsReachingWrite)다.
-var webLedgerWritingGets = map[string]string{
-	"GET /dashboard": "보드 파생이 관측(ref_state · 변경집합)을 기억한다(rememberRef · rememberChangeSet) - 세션 상태는 안 바꾼다" +
-		"(워크트리가 서버에서 사라진 카드는 표시만 한다, service/gone_worktree.go)",
-}
+// 지금은 비었다 - 보드 페이지(GET /)는 정적 문서이고 옛 대시보드 주소(GET /dashboard)는 넘기기만 한다. 보드 데이터 읽기(진행 화면의
+// 파생 관측 기억 포함)는 api 의 /ui/*.json 이고 그쪽 감사(api 의 GET 원장 쓰기 표)에 든다.
+var webLedgerWritingGets = map[string]string{}
 
 // TestWebLedgerWritingGetsAreFoundFromSource 는 고침 2 의 항목 8 의 웹 쪽이다: 화면 라우터의 GET 도 원장 쓰기 감사에 든다. 새로
 // 원장에 쓰는 화면 GET 이 생기거나(빨강) 표의 GET 이 더는 안 쓰면(빨강) 표를 고친다.
@@ -38,9 +37,9 @@ func TestWebLedgerWritingGetsAreFoundFromSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 훑기가 닿는지 먼저 잰다 - 화면의 쓰기 표면(drop)이 원장 쓰기로 잡히지 않으면 이 감사는 아무것도 안 잰다.
-	if g.ReachesWrite("s.drop") == nil {
-		t.Fatal("훑기가 무너졌다 - 화면의 drop 이 원장 쓰기에 안 닿는다고 나온다")
+	// 훑기가 닿는지 먼저 잰다 - 화면의 쓰기 표면(표시 축)이 원장 쓰기로 잡히지 않으면 이 감사는 아무것도 안 잰다.
+	if g.ReachesWrite("s.projectView") == nil {
+		t.Fatal("훑기가 무너졌다 - 화면의 표시 축 쓰기가 원장 쓰기에 안 닿는다고 나온다")
 	}
 	gets, found, err := g.GetsReachingWrite("New")
 	if err != nil {

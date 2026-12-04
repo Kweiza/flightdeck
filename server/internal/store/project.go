@@ -465,27 +465,27 @@ func JudgeProjectRemoval(counts map[string]int) (bool, string) {
 		//   사실이고 지우면 이력이 사라진다. 틀린 것은 문구였다: 닫힌 항목 20건짜리
 		//   죽은 프로젝트에서 "큐 항목이 20건 있다"는 **살아 있는 큐를 시사한다.**
 		return false, fmt.Sprintf("항목이 %d건 있다(종료된 것 포함) — 항목이 있는 프로젝트는 지우지 않는다. "+
-			"줄에서만 빼려면 대시보드에서 보관하라", n)
+			"줄에서만 빼려면 서버 보드 머리의 「보관」(관리자)으로 보관하라", n)
 	}
 	if n := counts["judgment"]; n > 0 {
 		return false, fmt.Sprintf("판단이 %d건 있다 — 판단은 원장이라 삭제 금지 트리거가 있고, "+
-			"그것이 이 프로젝트 행을 붙잡는다(FK). 줄에서만 빼려면 대시보드에서 보관하라", n)
+			"그것이 이 프로젝트 행을 붙잡는다(FK). 줄에서만 빼려면 서버 보드 머리의 「보관」(관리자)으로 보관하라", n)
 	}
 	if n := counts["judgment_foreign"]; n > 0 {
 		return false, fmt.Sprintf("다른 프로젝트의 판단이 %d건, 이 프로젝트의 세션을 가리키고 "+
 			"있다 — judgment.session_id 는 session(id) 를 FK 로 참조하고 judgment.project 와는 "+
 			"독립이라 이 프로젝트의 판단 수만으로는 안 잡힌다. 그 판단도 삭제 금지 트리거가 "+
 			"걸려 있어 이쪽에서 지울 수 없고, 그대로 두면 이 프로젝트의 세션을 못 지운다(FK). "+
-			"줄에서만 빼려면 대시보드에서 보관하라", n)
+			"줄에서만 빼려면 서버 보드 머리의 「보관」(관리자)으로 보관하라", n)
 	}
 	if n := counts["project_subproject_revision"]; n > 0 {
 		return false, fmt.Sprintf("서브 프로젝트 개정이 %d건 있다 - 추가 전용 기록이라 지우지 않는다. "+
-			"줄에서만 빼려면 대시보드에서 보관하라", n)
+			"줄에서만 빼려면 서버 보드 머리의 「보관」(관리자)으로 보관하라", n)
 	}
 	if n := counts["subproject_revision_foreign"]; n > 0 {
 		return false, fmt.Sprintf("다른 프로젝트의 서브 프로젝트 개정이 %d건, 이 프로젝트의 세션을 가리키고 있다 - "+
 			"추가 전용이라 이쪽에서 지울 수 없고, 그대로 두면 이 프로젝트의 세션을 못 지운다(FK). "+
-			"줄에서만 빼려면 대시보드에서 보관하라", n)
+			"줄에서만 빼려면 서버 보드 머리의 「보관」(관리자)으로 보관하라", n)
 	}
 	return true, "지울 수 있다 — 항목도 판단도 서브 프로젝트 개정도 없다"
 }

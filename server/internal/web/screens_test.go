@@ -553,7 +553,7 @@ func TestAdminShowsTablesAndNotice(t *testing.T) {
 	for _, want := range []string{
 		`<p class="notice">초대를 거뒀다</p>`, "(나)", "kim@example.invalid", "꺼짐", "fdd_abcd", "철회됨",
 		"살아 있음", "쓰임", "거둠", "만료", "FD_AUTH", "accounts", "계정 단계", "보관됨", "핀",
-		`<a href="../">대시보드로</a>`,
+		`<a href="../">보드로</a>`,
 	} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("관리 화면에 %q 가 없다", want)

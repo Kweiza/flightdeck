@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -64,28 +66,53 @@ func signalObservation(at *time.Time, observed bool, now time.Time) string {
 	}
 }
 
-// ReclaimClaim 은 남의 선점을 회수한다. **사유가 필수고, 회수 행위 자체가
-// judgment(kind='decision') 으로 남는다** — 사유가 원장에 안 남는 회수는
-// 나중에 "왜 그 세션의 작업이 사라졌나"에 답할 수 없다.
-//
-// 세션을 요구하지 않는다(레인 회수와 같은 판정) — 회수하는 사람은 대개 그 세션이
-// 아니고, 그 세션은 이미 죽었다. MCP 의 pick 이 steal_reason 을 거절하는 것과 한 쌍이다:
-// 회수는 세션의 도구가 아니라 사람의 표면이다.
-//
-// 행위자는 ctx 의 주체다(principalOf). claimed 는 요청 본문이 적은 이름(CLI 의 --actor)이고 자기 신고로만 남는다.
+// ReclaimInput 은 선점 회수 하나다. ExpectedHolder · ExpectedSince 는 화면이 본 선점(점유 세션 · 선점 시각)이고 nil 은 「안 보냈다」
+// (REST · CLI - 관측은 서버가 한다)다. Idem 은 업무 트랜잭션 멱등 몫이다(키가 비면 안 읽고 안 쓴다).
+type ReclaimInput struct {
+	Project, ItemID, Claimed, Reason string
+	ExpectedHolder                   *string
+	ExpectedSince                    *time.Time
+	Idem                             TxIdem
+}
+
+// ClaimNow 는 선점 회수 409 의 지금 선점이다(살아 있는 선점이 없으면 Holder 가 비고 Since 가 nil).
+type ClaimNow struct {
+	Holder string     `json:"holder"`
+	Since  *time.Time `json:"since"`
+}
+
+// ReclaimClaim 은 남의 선점을 회수한다(REST · CLI - 본 상태 · 멱등 키 없이 Reclaim 그대로).
 func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, claimed, reason string) (ClaimReclaimResult, error) {
+	out, err := s.Reclaim(ctx, ReclaimInput{Project: project, ItemID: itemID, Claimed: claimed, Reason: reason})
+	return out.Result, err
+}
+
+// Reclaim 은 남의 선점을 회수한다. **사유가 필수고, 회수 행위 자체가 judgment(kind='decision') 으로 남는다** — 사유가 원장에 안 남는
+// 회수는 나중에 "왜 그 세션의 작업이 사라졌나"에 답할 수 없다.
+//
+// 세션을 요구하지 않는다(레인 회수와 같은 판정) — 회수하는 사람은 대개 그 세션이 아니고, 그 세션은 이미 죽었다. MCP 의 pick 이
+// steal_reason 을 거절하는 것과 한 쌍이다: 회수는 세션의 도구가 아니라 사람의 표면이다.
+//
+// 행위자는 ctx 의 주체다(principalOf). Claimed 는 요청 본문이 적은 이름(CLI 의 --actor)이고 자기 신고로만 남는다. 본 상태 · 멱등은
+// recover.go 머리말의 규칙이다(어긋나면 예약 앞 409, 재생은 Tx 뒤 첫 응답의 점유자로 다시 판정).
+func (s *Service) Reclaim(ctx context.Context, in ReclaimInput) (TxOutcome[ClaimReclaimResult], error) {
+	project, itemID, claimed, reason := in.Project, in.ItemID, in.Claimed, in.Reason
 	if strings.TrimSpace(project) == "" {
-		return ClaimReclaimResult{}, &RefusedError{What: "claim release", Reason: "project 가 비었다"}
+		return TxOutcome[ClaimReclaimResult]{}, &RefusedError{What: "claim release", Reason: "project 가 비었다"}
 	}
 	if strings.TrimSpace(itemID) == "" {
-		return ClaimReclaimResult{}, &RefusedError{What: "claim release",
+		return TxOutcome[ClaimReclaimResult]{}, &RefusedError{What: "claim release",
 			Reason:   "회수할 항목 id 가 비었다",
-			Guidance: "잡힌 항목은 보드의 세션 카드와 창 밖 선점 줄이 낸다."}
+			Guidance: "잡힌 항목은 보드의 진행 화면(선점 · 회수 절)이 낸다."}
 	}
 	if strings.TrimSpace(reason) == "" {
-		return ClaimReclaimResult{}, &RefusedError{What: "claim release",
+		return TxOutcome[ClaimReclaimResult]{}, &RefusedError{What: "claim release",
 			Reason:   "회수 사유가 비었다",
 			Guidance: "사유가 원장에 안 남는 회수는 나중에 되짚을 수 없다 — 신호 나이·발자국 등 무엇을 보고 회수하는지를 적어라."}
+	}
+	if (in.ExpectedHolder == nil) != (in.ExpectedSince == nil) {
+		return TxOutcome[ClaimReclaimResult]{}, &RecoverBadRequestError{Code: CodeExpectedMissing,
+			Reason: "본 선점은 점유 세션(expected_holder)과 선점 시각(expected_since)을 함께 싣는다"}
 	}
 	now := s.now()
 	who := principalOf(ctx)
@@ -108,65 +135,88 @@ func (s *Service) ReclaimClaim(ctx context.Context, project, itemID, claimed, re
 	// ★ 회수는 사람 동작이다 - 판정(CanReclaim)은 관측한 점유자로 쓰기 전에 한다. 트랜잭션 안 점유자가 그와 다르면 아래
 	//   judgeReclaimIdentity 가 거절하므로, 판정한 세션과 회수하는 세션이 갈릴 수 없다. 거절은 원장 변화 0 이다(실패 이벤트도 없다).
 	if err := s.AuthorizeReclaim(ctx, obsHolder, "claim release"); err != nil {
-		return ClaimReclaimResult{}, err
+		return TxOutcome[ClaimReclaimResult]{}, err
 	}
 
-	var out ClaimReclaimResult
-	err := s.st.Tx(ctx, func(t *store.Tx) error {
-		// 정체는 **트랜잭션 안에서** 확정한다. BEGIN IMMEDIATE 라 이 읽기와 아래
-		// 회수 사이에 다른 쓰기가 끼어들 수 없다 — 밖에서 읽은 점유자는 커밋까지
-		// busy_timeout 만큼 낡을 수 있어 정체의 근거가 못 된다.
-		live, lerr := t.LiveClaim(project, itemID)
-		holder := ""
-		if lerr == nil {
-			holder = live.SessionID
-		}
-		// 시도를 회수보다 먼저 예약한다 — 롤백돼도 남는다(성공만 세면 "회수가 안 되는데
-		// 아무도 모른다"가 다음 조사에서 안 보인다). holder 는 트랜잭션 안 정체다:
-		// 살아 있는 선점이 없으면 **빈 값** — 반납된 옛 점유자를 실으면 실패 시도가
-		// 옛 세션의 것으로 읽힌다.
-		t.LogEvent("claim.reclaim", project, "", store.ActorPayload(who, claimed, map[string]any{
-			"item": itemID, "holder": clip(holder, 64), "bytes": len(reason),
-		}))
-		if lerr != nil {
-			return lerr
-		}
-		if refuse := judgeReclaimIdentity(obsHolder, holder); refuse != nil {
-			return refuse
-		}
-		if err := t.ForceReleaseClaim(project, itemID, reason); err != nil {
-			return err
-		}
+	out, err := retakeTxIdem(func(attempt int) (TxOutcome[ClaimReclaimResult], error) {
+		var out TxOutcome[ClaimReclaimResult]
+		err := s.st.Tx(ctx, func(t *store.Tx) error {
+			// 같은 키의 첫 응답이 있으면 그것이다 - 시도 예약보다 앞이라 재생은 원장 변화 0 이다.
+			if done, err := replayTxIdem(t, in.Idem, txIdemConflict(), &out); done || err != nil {
+				return err
+			}
+			// 정체는 **트랜잭션 안에서** 확정한다 - 쓰기 잠금 아래라 이 읽기와 아래 회수 사이에 다른 쓰기가 끼어들 수 없다.
+			live, lerr := t.LiveClaim(project, itemID)
+			holder := ""
+			switch {
+			case lerr == nil:
+				holder = live.SessionID
+			case !errors.Is(lerr, store.ErrNotFound):
+				return lerr
+			}
+			// 화면이 본 선점과 지금이 다르면(그 사이 반납 · 재선점 · finish) 예약 앞에서 409 - 본 것으로 판정한 회수를 지금 것에 걸지 않는다.
+			if in.ExpectedHolder != nil && (holder != *in.ExpectedHolder || (lerr == nil && !live.At.Equal(*in.ExpectedSince))) {
+				cur := ClaimNow{Holder: holder}
+				if lerr == nil {
+					at := live.At
+					cur.Since = &at
+				}
+				return &RecoverConflictError{Code: CodeClaimChanged,
+					Reason:   fmt.Sprintf("선점이 회수 직전에 바뀌었다(본 점유자 %q, 지금 %q)", clip(*in.ExpectedHolder, 64), clip(holder, 64)),
+					Guidance: "보드를 다시 보고 판정해라 - 같은 판정이면 다시 누르면 된다.", Current: cur}
+			}
+			// 시도를 회수보다 먼저 예약한다 — 롤백돼도 남는다(성공만 세면 "회수가 안 되는데 아무도 모른다"가 다음 조사에서 안 보인다).
+			// holder 는 트랜잭션 안 정체다: 살아 있는 선점이 없으면 **빈 값** — 반납된 옛 점유자를 실으면 실패 시도가 옛 세션의 것으로 읽힌다.
+			t.LogEvent("claim.reclaim", project, "", store.ActorPayload(who, claimed, map[string]any{
+				"item": itemID, "holder": clip(holder, 64), "bytes": len(reason),
+			}))
+			if lerr != nil {
+				return lerr
+			}
+			if refuse := judgeReclaimIdentity(obsHolder, holder); refuse != nil {
+				return refuse
+			}
+			if err := t.ForceReleaseClaim(project, itemID, reason); err != nil {
+				return err
+			}
 
-		// 정체(점유자·선점 시각)는 트랜잭션 안 값으로 적는다 — 위 대조를 지나
-		// obsSignal 의 신호 관측도 같은 세션의 것임이 확정된 상태다.
-		body := fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s (나이 %s)\n%s\n사유: %s\n%s\n"+
-			"★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.",
-			itemID, holder, live.At.Format(time.RFC3339), now.Sub(live.At).Round(time.Second),
-			obsSignal, reason, ActorLine(who, claimed))
+			// 정체(점유자·선점 시각)는 트랜잭션 안 값으로 적는다 — 위 대조를 지나
+			// obsSignal 의 신호 관측도 같은 세션의 것임이 확정된 상태다.
+			body := fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s (나이 %s)\n%s\n사유: %s\n%s\n"+
+				"★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.",
+				itemID, holder, live.At.Format(time.RFC3339), now.Sub(live.At).Round(time.Second),
+				obsSignal, reason, ActorLine(who, claimed))
 
-		j, err := t.AddJudgment(model.Judgment{
-			Project: project, Kind: model.JudgmentDecision, At: now,
-			Title: "선점 회수: " + itemID, Body: body,
-			Links: []model.JudgmentLink{{TargetKind: "item", TargetID: itemID}},
+			j, err := t.AddJudgment(model.Judgment{
+				Project: project, Kind: model.JudgmentDecision, At: now,
+				Title: "선점 회수: " + itemID, Body: body,
+				Links: []model.JudgmentLink{{TargetKind: "item", TargetID: itemID}},
+			})
+			if err != nil {
+				return err
+			}
+			return sealTxIdem(s, t, in.Idem, attempt, http.StatusOK, ClaimReclaimResult{Item: itemID, Holder: holder, JudgmentID: j.ID}, &out)
 		})
-		if err != nil {
-			return err
-		}
-		out = ClaimReclaimResult{Item: itemID, Holder: holder, JudgmentID: j.ID}
-		return nil
+		return out, err
 	})
 	if err != nil {
-		// 실패도 원장에 남긴다(레인 회수와 같은 결선) — claim.reclaim 시도 이벤트만으로는
-		// "왜 안 됐나"가 원장에 없다.
-		s.logFail(ctx, "claim.reclaim", project, "", err, failAbout{Item: itemID})
-		s.log.ErrorContext(ctx, "선점 회수 실패",
-			"project", clip(project, 64), "item", clip(itemID, 64), "error", err.Error())
-		return ClaimReclaimResult{}, err
+		// 실패도 원장에 남긴다(레인 회수와 같은 결선) — claim.reclaim 시도 이벤트만으로는 "왜 안 됐나"가 원장에 없다. 낡은 화면 · 키
+		// 충돌은 아무것도 쓰기 전의 거절이라 남기지 않는다(quietRecoverRefusal).
+		if !quietRecoverRefusal(err) {
+			s.logFail(ctx, "claim.reclaim", project, "", err, failAbout{Item: itemID})
+			s.log.ErrorContext(ctx, "선점 회수 실패",
+				"project", clip(project, 64), "item", clip(itemID, 64), "error", err.Error())
+		}
+		return TxOutcome[ClaimReclaimResult]{}, err
+	}
+	if out.Replayed { // 재생도 지금 판정을 지난다 - 첫 처리가 회수한 점유자로(강등 뒤 같은 키가 옛 성공을 못 받게)
+		if err := s.AuthorizeReclaim(ctx, out.Result.Holder, "claim release"); err != nil {
+			return TxOutcome[ClaimReclaimResult]{}, err
+		}
 	}
 	s.log.InfoContext(ctx, "선점 회수",
 		"project", clip(project, 64), "item", clip(itemID, 64),
-		"holder", clip(out.Holder, 64), "actor", clip(who.Label(), 120))
+		"holder", clip(out.Result.Holder, 64), "actor", clip(who.Label(), 120), "replayed", out.Replayed)
 	return out, nil
 }
 

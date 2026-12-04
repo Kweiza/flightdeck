@@ -168,6 +168,17 @@ func ClassifyError(err error) Classified {
 		return c
 	}
 
+	// 회수 셋(service.Reclaim · ReleaseLane · DropItem)의 꼴 거절 · 낡은 화면 거절. 둘 다 아무것도 쓰기 전이다.
+	var recoverBad *service.RecoverBadRequestError
+	if errors.As(err, &recoverBad) {
+		return Classified{Status: http.StatusBadRequest, Code: recoverBad.Code, Message: recoverBad.Error(), Guidance: recoverBad.Guidance}
+	}
+	var recoverConflict *service.RecoverConflictError
+	if errors.As(err, &recoverConflict) {
+		return Classified{Status: http.StatusConflict, Code: recoverConflict.Code, Message: recoverConflict.Error(),
+			Guidance: recoverConflict.Guidance, Current: recoverConflict.Current}
+	}
+
 	// 프로젝트 표시 축(service.SetProjectView)의 모르는 축 - 원장을 읽기 전이다.
 	var viewAxis *service.ProjectViewAxisError
 	if errors.As(err, &viewAxis) {

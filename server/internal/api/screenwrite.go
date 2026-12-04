@@ -133,7 +133,7 @@ func (s *server) withScreenWrite(next http.Handler) http.Handler {
 			s.writeError(w, r, Classified{
 				Status: http.StatusForbidden, Code: "cross_site_write_refused",
 				Message: "화면 쓰기의 출처가 이 화면이 아니다 — " + v.Reason,
-				Guidance: "대시보드 화면에서 버튼을 눌러라. 자동화가 필요하면 " +
+				Guidance: "서버 보드 화면에서 버튼을 눌러라. 자동화가 필요하면 " +
 					"화면 액션이 아니라 REST 쓰기(/api/v1/...)를 토큰과 함께 써라.",
 			})
 			return
@@ -143,7 +143,7 @@ func (s *server) withScreenWrite(next http.Handler) http.Handler {
 		if v := auth.JudgeScreenWriter(principal(r)); !v.OK {
 			s.writeError(w, r, Classified{
 				Status: http.StatusForbidden, Code: v.Code, Message: v.Reason,
-				Guidance: "대시보드 화면에서 버튼을 눌러라. 자동화가 필요하면 화면 액션이 아니라 REST 쓰기(/api/v1/...)를 토큰과 함께 써라.",
+				Guidance: "서버 보드 화면에서 버튼을 눌러라. 자동화가 필요하면 화면 액션이 아니라 REST 쓰기(/api/v1/...)를 토큰과 함께 써라.",
 			})
 			return
 		}

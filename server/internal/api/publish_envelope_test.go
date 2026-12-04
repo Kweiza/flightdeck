@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // publish 의 **봉투** 세 인자(kind·project·session_id)를 라우트마다 못박는다.
@@ -279,6 +280,22 @@ func envelopeCases() []envelopeCase {
 			return sess
 		},
 	}, {
+		name: "item.drop",
+		kind: "item.drop",
+		prepare: func(t *testing.T, e *env, project, sess string) {
+			e.addItemIn(t, project, sess, itemID("env-dp", project), nil)
+			claimItem(t, e, project, sess, itemID("env-dp", project))
+		},
+		// ★ 회수와 같이 세션 좌표가 요청 본문에 없다 - 함께 닫은 선점의 세션을 서버가 결과에서 꺼내 싣는다(res.Holder). 화면 쓰기라
+		// 웹 세션 · 같은 출처로 낸다.
+		fire: func(t *testing.T, e *env, project, sess string) string {
+			e.okBody(t, e.write(http.MethodPost, "/ui/drop", map[string]any{
+				"project": project, "id": itemID("env-dp", project), "reason": "필요 없어졌다",
+				"expected_state": "claimed", "expected_holder": sess,
+			}, screenOrigin(), envWebAdmin(e)), "폐기")
+			return sess
+		},
+	}, {
 		name: "claim.leave",
 		kind: "claim.leave",
 		prepare: func(t *testing.T, e *env, project, sess string) {
@@ -543,4 +560,12 @@ func TestEveryPublishSiteIsInTheEnvelopeTable(t *testing.T) {
 		t.Fatalf("표가 %d 자리(못 밟는 갈래 %d 포함)를 다루는데 소스에는 publish 가 %d 자리다 — "+
 			"새로 생긴 발행 자리가 표에 없으면 그 자리는 안 재진 것이다", got, unreachable, want)
 	}
+}
+
+// envWebAdmin 은 관리자 계정의 화면 세션이다(계정 행은 한 번만 만든다) - 화면 쓰기(/ui/*)의 발행 자리를 잴 때 쓴다.
+func envWebAdmin(e *env) reqOpt {
+	e.t.Helper()
+	e.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
+		sqlLit("env-admin", "env-admin", "env-admin", "admin", time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")) + ") ON CONFLICT DO NOTHING")
+	return e.webSession("env-admin")
 }

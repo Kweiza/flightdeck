@@ -1,0 +1,474 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 서버 보드의 진행 화면(스펙 「서버 보드」 화면 4 · 5 - 옛 대시보드의 여섯 절을 흡수했다) 읽기 데이터다. 화면 경로 /ui/progress.json ·
+// /ui/judgments.json 이 그대로 낸다. 쓰지 않는다(GET - 업무 표 쓰기 0).
+//
+// ★ 열람: 세션 없는 화면 요청이라 GateTargetProject(세션 없음) - 칸반 · dashboard.json 과 같은 문턱이고, 질의는 관문이 돌려준 프로젝트만
+//   읽는다.
+// ★ 재료는 있는 읽기 그대로다: 세션 카드 · 창 밖 선점 · 막힘 · 레인(Board), 열린 · 선점 카드 · 선점 시각 · 세션 칸 · 계정(BoardSnapshot -
+//   한 읽기 Tx), 창 안 세션의 칸(BoardSessions - 같은 readBoardSessions · sessionAccountSQL 한 벌), 조정 세션(받는 세션 사다리 그대로).
+// ★ 안 보임 ≠ 없음: 부가 축(조정 세션 · 잡 · 판정 기록 · 스냅숏 · 종료 선언)은 못 읽으면 null 과 Failures 한 줄이고, 읽었는데 0 이면 [] 다.
+
+// 옛 화면의 상한 그대로다.
+const (
+	progressNoteLimit   = 20  // 막힘 · 요청 판단
+	progressJobLimit    = 50  // 미확인 결과(잡)
+	progressEvalLimit   = 200 // 탈락 사유 분포의 판정 기록
+	judgmentRecentLimit = 10  // 검색어 없는 판단 목록(handoff · decision 최근)
+	judgmentSearchLimit = 30
+)
+
+// ProgressHealth 는 진행 화면 머리의 건강 줄이다.
+type ProgressHealth struct {
+	APIVersion string        `json:"api_version"`
+	DBOK       bool          `json:"db_ok"`
+	DBError    string        `json:"db_error,omitempty"`
+	Disk       ResourceAlert `json:"disk"`
+}
+
+// ProgressCoordSession 은 조정 세션 줄의 세션 하나다.
+type ProgressCoordSession struct {
+	board.ProgressSessionFacts
+	Project   string  `json:"project"`    // ④ 칸이면 워크스페이스 루트 프로젝트다
+	LaunchRel *string `json:"launch_rel"` // 띄운 자리(저장소 뿌리 기준, "" = 뿌리, null = 모른다)
+}
+
+// ProgressCoordinator 는 「프로젝트 몫 카드의 알림이 가는 칸」이다(judge.DoorbellLadder - 카드 세션 없음 · 갈래 없음인 카드). Rung 이 0 이면
+// 조정 세션이 한 곳도 없다(전달 대기). Degraded 면 갈래 재료를 못 읽어 ③ · ④ 를 판정하지 않았다(① · ⑤ 만). 후보는 모든 기계다 -
+// 초인종은 U-NOTIFY 전까지 보드가 도는 기계의 후보만 본다.
+type ProgressCoordinator struct {
+	Rung     int                    `json:"rung"`
+	Name     string                 `json:"name"`
+	Degraded bool                   `json:"degraded"`
+	Sessions []ProgressCoordSession `json:"sessions"`
+}
+
+// ProgressClaim 은 살아 있는 선점 하나(회수 대상)다. Since 와 Holder 가 화면의 본 선점(회수 기대값)이다. CloseDeclared 가 nil 이면 종료
+// 선언 축을 못 읽었다(읽었고 0 이면 빈 값).
+type ProgressClaim struct {
+	Item          string                     `json:"item"`
+	Title         string                     `json:"title"`
+	Holder        string                     `json:"holder"`
+	Since         time.Time                  `json:"since"`
+	Session       board.ProgressSessionFacts `json:"session"`
+	CloseDeclared *model.CloseDeclaration    `json:"close_declared"`
+}
+
+// ProgressJob 은 미확인 결과(끝난 잡 중 확인 안 된 것) 한 줄이다 - Tier B(러너가 아직 없다).
+type ProgressJob struct {
+	ID       string     `json:"id"`
+	Kind     string     `json:"kind"`
+	ItemID   string     `json:"item_id"`
+	State    string     `json:"state"`
+	FailKind string     `json:"fail_kind"`
+	EndedAt  *time.Time `json:"ended_at"`
+	LogTail  string     `json:"log_tail"`
+}
+
+// ProgressSnapshot 은 보관된 수치 하나와 그 낡음 판정이다.
+type ProgressSnapshot struct {
+	Key        string          `json:"key"`
+	Value      string          `json:"value"`
+	Method     string          `json:"method"`
+	Evidence   string          `json:"evidence"`
+	ComputedAt time.Time       `json:"computed_at"`
+	Verdict    SnapshotVerdict `json:"verdict"`
+}
+
+// ProgressSnapshots 는 스냅숏 절이다. Current 는 대조한 현재 입력(기본 브랜치 관측 sha - 비면 관측이 없다)이다.
+type ProgressSnapshots struct {
+	Branch  string             `json:"branch"`
+	Current string             `json:"current"`
+	At      *time.Time         `json:"at"`
+	Rows    []ProgressSnapshot `json:"rows"`
+}
+
+// ProgressView 는 진행 화면 한 장이다.
+type ProgressView struct {
+	Project     string                 `json:"project"`
+	At          time.Time              `json:"at"`
+	Viewer      KanbanViewer           `json:"viewer"`
+	Health      ProgressHealth         `json:"health"`
+	Coordinator *ProgressCoordinator   `json:"coordinator"`
+	People      []board.ProgressPerson `json:"people"`
+	// WindowSec 는 세션 창이다(초). 창 밖 세션은 선점을 쥐었거나 작업자를 띄웠을 때만 줄에 나온다(OutOfWindow 는 그 밖의 창 밖 수).
+	WindowSec     int64                `json:"window_sec"`
+	OutOfWindow   int                  `json:"out_of_window"`
+	OldestOutside *time.Time           `json:"oldest_outside"`
+	Claims        []ProgressClaim      `json:"claims"`
+	Lane          *LaneView            `json:"lane"`
+	Held          []model.ResourceHold `json:"held"`
+	Footless      []string             `json:"footless"` // 창 안인데 발자국이 없는 세션 id(경로 축에서 아무도 안 막는다)
+	Blocked       []model.Judgment     `json:"blocked"`
+	Asks          []model.Judgment     `json:"asks"`
+	Jobs          []ProgressJob        `json:"jobs"`
+	Rejections    *RejectionStats      `json:"rejections"`
+	Snapshots     *ProgressSnapshots   `json:"snapshots"`
+	Derived
+}
+
+// Progress 는 프로젝트 하나의 진행 화면을 낸다.
+func (s *Service) Progress(ctx context.Context, project string) (ProgressView, error) {
+	project, err := s.GateTargetProject(ctx, "", project)
+	if err != nil {
+		return ProgressView{}, err
+	}
+	bv, err := s.Board(ctx, project, BoardOptions{IncludeQueue: true, IncludeNotes: true, NoteLimit: progressNoteLimit})
+	if err != nil {
+		return ProgressView{}, err
+	}
+	snap, err := s.st.BoardSnapshot(ctx, project, 1)
+	if err != nil {
+		return ProgressView{}, err
+	}
+	now := s.now()
+	d := &derive{failures: append([]DerivedFailure{}, bv.Failures...)}
+	accounts := boardPersons(snap.Accounts)
+	_, viewer := kanbanViewer(ctx, accounts)
+	hz := s.Health(ctx)
+	view := ProgressView{Project: project, At: now, Viewer: viewer, WindowSec: int64(bv.Window / time.Second),
+		Health:      ProgressHealth{APIVersion: hz.APIVersion, DBOK: hz.DBOK, DBError: hz.DBError, Disk: JudgeDisk(hz.DiskKnown, hz.DiskFreePct)},
+		OutOfWindow: bv.OutOfWindow, Lane: bv.Lane, Held: orEmpty(bv.Held), Blocked: orEmpty(bv.Blocked), Asks: orEmpty(bv.Asks),
+		Footless: []string{}}
+	if !bv.OldestOutside.IsZero() {
+		o := bv.OldestOutside
+		view.OldestOutside = &o
+	}
+
+	coord, coordIDs := s.progressCoordinator(ctx, project, d)
+	rows, err := s.progressRows(ctx, bv, snap, coordIDs)
+	if err != nil {
+		return ProgressView{}, err
+	}
+	list, facts, cards, footless := progressFacts(bv, snap, rows)
+	view.Footless = footless
+	view.People = board.ProgressTree(list, cards, accounts)
+	view.Claims = s.progressClaims(ctx, project, snap, facts)
+	if coord != nil {
+		// 조정 세션 줄의 사실은 진행 묶음과 한 벌이다(창 안이면 그 줄의 파생 · 최근 판단까지) - 따로 지으면 창 안 세션이 여기서만
+		// 「안 읽음(창 밖)」이 된다. 묶음에 없는 세션(창 밖 · 선점 없음)만 칸에서 짓는다.
+		for i := range coord.Sessions {
+			id := coord.Sessions[i].ID
+			f, ok := facts[id]
+			if !ok {
+				f = sessionFacts(rows[id], id)
+			}
+			coord.Sessions[i].ProgressSessionFacts = f
+		}
+	}
+	view.Coordinator = coord
+	s.progressRecords(ctx, project, &view, d)
+	view.Derived = d.result(now)
+	view.Derived.Freshness = bv.Freshness // 세션 줄의 git 파생 관측 시각 - 화면의 「관측 N초 전」
+	return view, nil
+}
+
+// progressRows 는 진행 줄에 필요한 세션 칸(기기 · 계정 · 신호 · 상태)이다: 스냅숏에 든 것(선점 · 띄운 세션)에 창 안 세션 · 조정 세션을
+// 더한다(같은 readBoardSessions - sessionAccountSQL 한 벌).
+func (s *Service) progressRows(ctx context.Context, bv BoardView, snap store.BoardSnapshot, coordIDs []string) (map[string]store.BoardSession, error) {
+	rows := snap.Sessions
+	var missing []string
+	for _, c := range bv.Sessions {
+		if _, ok := rows[c.View.Session.ID]; !ok {
+			missing = append(missing, c.View.Session.ID)
+		}
+	}
+	for _, id := range coordIDs {
+		if _, ok := rows[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return rows, nil
+	}
+	more, err := s.st.BoardSessions(ctx, missing)
+	if err != nil {
+		return nil, err
+	}
+	for id, r := range more {
+		rows[id] = r
+	}
+	return rows, nil
+}
+
+// progressFacts 는 진행 묶음(board.ProgressTree)의 입력이다: 세션 줄(창 안 → 창 밖 선점 → 선점 · 띄운 세션 순으로 처음 본 것), 그 표,
+// 열린 · 선점 카드, 창 안인데 발자국이 없는 세션 id. 순수 함수다.
+func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store.BoardSession) (
+	[]board.ProgressSessionFacts, map[string]board.ProgressSessionFacts, []board.ProgressCardFacts, []string) {
+	facts := map[string]board.ProgressSessionFacts{}
+	order := []string{}
+	footless := []string{}
+	put := func(f board.ProgressSessionFacts) {
+		if _, ok := facts[f.ID]; !ok {
+			order = append(order, f.ID)
+		}
+		facts[f.ID] = f
+	}
+	for _, c := range bv.Sessions {
+		f := sessionFacts(rows[c.View.Session.ID], c.View.Session.ID)
+		f.Label, f.State, f.BlockedWhy = c.View.Session.Label, string(c.View.Session.State), c.View.Session.BlockedWhy
+		f.Window, f.Derive, f.Note = true, deriveOf(c), noteOf(c.View.LastNote)
+		put(f)
+		if !c.View.HasFootprint && !c.Observing {
+			footless = append(footless, c.View.Session.ID)
+		}
+	}
+	for _, v := range bv.OutsideClaims {
+		if _, ok := facts[v.Session.ID]; ok {
+			continue
+		}
+		f := sessionFacts(rows[v.Session.ID], v.Session.ID)
+		f.Label, f.State, f.BlockedWhy = v.Session.Label, string(v.Session.State), v.Session.BlockedWhy
+		put(f)
+	}
+	cards := make([]board.ProgressCardFacts, 0, len(snap.Items))
+	for _, it := range snap.Items {
+		cl, claimed := snap.Claims[it.ID]
+		c := board.ProgressCardFacts{ID: it.ID, Title: it.Title, Column: board.CardOf(it, claimed, board.Bases{}).Column, DispatchedBy: it.DispatchedBy}
+		if claimed {
+			at := cl.At
+			c.Holder, c.ClaimedAt = cl.SessionID, &at
+		}
+		for _, sid := range []string{c.Holder, c.DispatchedBy} { // 창 밖 · 끝난 세션도 줄을 갖는다(선점 · 띄움이 있으니까)
+			if _, ok := facts[sid]; sid != "" && !ok {
+				put(sessionFacts(rows[sid], sid))
+			}
+		}
+		cards = append(cards, c)
+	}
+	list := make([]board.ProgressSessionFacts, 0, len(order))
+	for _, id := range order {
+		list = append(list, facts[id])
+	}
+	return list, facts, cards, footless
+}
+
+// sessionFacts 는 세션 칸(BoardSession) 하나를 진행 줄로 옮긴다. 원장에 없으면 Found 거짓 · 나머지 빈 값이다(지어 내지 않는다).
+func sessionFacts(r store.BoardSession, id string) board.ProgressSessionFacts {
+	sig := make(map[string]time.Time, len(r.Signals)) // 행이 없어도 {} 다(null 과 「신호 0」을 화면이 따로 다루지 않게)
+	for k, at := range r.Signals {
+		sig[string(k)] = at
+	}
+	return board.ProgressSessionFacts{ID: id, Found: r.Found, Label: r.Label, State: r.State, AccountID: r.AccountID,
+		MachineName: r.MachineName, Hostname: r.Hostname, LastSignal: r.LastSignal, Signals: sig}
+}
+
+// deriveOf 는 창 안 세션 카드의 git 파생 축이다.
+func deriveOf(c SessionCard) *board.ProgressDerive {
+	d := &board.ProgressDerive{Paths: len(c.View.Paths), HasFootprint: c.View.HasFootprint, Observing: c.Observing, Error: c.DeriveError}
+	if c.BranchKnown {
+		b := c.View.Branch
+		d.Branch = &b
+	}
+	if c.AheadKnown {
+		a := c.View.AheadMain
+		d.Ahead = &a
+	}
+	return d
+}
+
+func noteOf(j *model.Judgment) *board.ProgressNote {
+	if j == nil {
+		return nil
+	}
+	return &board.ProgressNote{ID: j.ID, Kind: string(j.Kind), Title: clip(j.Title, 200), At: j.At}
+}
+
+func orEmpty[T any](xs []T) []T {
+	if xs == nil {
+		return []T{}
+	}
+	return xs
+}
+
+// progressClaims 는 살아 있는 선점 전부(창 밖 포함)를 선점 시각 순으로 낸다 - 회수 대상이다. 종료 선언은 pick 과 같은 closeDeclarations
+// (항목 생성 앞의 선언은 버린다)이고 못 읽으면 줄마다 nil 이다.
+func (s *Service) progressClaims(ctx context.Context, project string, snap store.BoardSnapshot,
+	facts map[string]board.ProgressSessionFacts) []ProgressClaim {
+	cands := []judge.Candidate{}
+	for _, it := range snap.Items {
+		if _, ok := snap.Claims[it.ID]; ok {
+			cands = append(cands, judge.Candidate{Item: it})
+		}
+	}
+	decls, read := s.closeDeclarations(ctx, project, cands)
+	out := make([]ProgressClaim, 0, len(cands))
+	for _, c := range cands {
+		cl := snap.Claims[c.Item.ID]
+		out = append(out, ProgressClaim{Item: c.Item.ID, Title: c.Item.Title, Holder: cl.SessionID, Since: cl.At,
+			Session: facts[cl.SessionID], CloseDeclared: closeDeclaredOf(decls, c.Item.ID, read)})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Since.Equal(out[j].Since) {
+			return out[i].Since.Before(out[j].Since)
+		}
+		return out[i].Item < out[j].Item
+	})
+	return out
+}
+
+// progressCoordinator 는 프로젝트 몫 카드의 받는 세션 첫 칸이다(Doorbell 과 같은 갈래 재료 · 사다리, 후보만 모든 기계). 못 읽으면 nil 과
+// 실패 한 줄이다. 둘째 반환은 그 칸 세션 id 들이다(세션 칸을 함께 읽는다).
+func (s *Service) progressCoordinator(ctx context.Context, project string, d *derive) (*ProgressCoordinator, []string) {
+	var out *ProgressCoordinator
+	var ids []string
+	err := s.st.ReadTx(ctx, func(r store.Reader) error {
+		in := judge.LadderInput{Project: project}
+		known, err := s.doorbellBranches(ctx, r, store.DoorbellCard{}, &in)
+		if err != nil {
+			return err
+		}
+		cands, err := store.CoordinatorCandidatesIn(ctx, r, project)
+		if err != nil {
+			return err
+		}
+		in.Candidates = ladderCandidates(cands)
+		bySession := map[string]model.Session{}
+		for _, c := range cands {
+			bySession[c.Session.ID] = c.Session
+		}
+		out = &ProgressCoordinator{Degraded: !known, Sessions: []ProgressCoordSession{}}
+		if rungs := judge.DoorbellLadder(in); len(rungs) > 0 {
+			out.Rung, out.Name = rungs[0].Rung, rungs[0].Name
+			for _, inbox := range rungs[0].Sessions {
+				sess := bySession[inbox.SessionID]
+				out.Sessions = append(out.Sessions, ProgressCoordSession{ProgressSessionFacts: board.ProgressSessionFacts{ID: inbox.SessionID},
+					Project: sess.Project, LaunchRel: sess.LaunchRel})
+				ids = append(ids, inbox.SessionID)
+			}
+		}
+		return ctx.Err()
+	})
+	if err != nil {
+		d.fail("coordinator", err)
+		return nil, nil
+	}
+	return out, ids
+}
+
+// ladderCandidates 는 받는 곳 후보를 사다리 입력으로 옮긴다(초인종 · 진행 화면이 같이 쓴다).
+func ladderCandidates(cands []store.DoorbellCandidate) []judge.LadderCandidate {
+	out := make([]judge.LadderCandidate, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, judge.LadderCandidate{Inbox: c.Inbox, Project: c.Session.Project,
+			Machine: c.Session.MachineID, CC: c.Session.CCSessionID, Harness: c.Session.Harness,
+			Attended: c.Session.Attended, LaunchRel: c.Session.LaunchRel})
+	}
+	return out
+}
+
+// progressRecords 는 기록 절(잡 · 탈락 사유 분포 · 스냅숏)을 채운다. 축마다 못 읽으면 nil 과 실패 한 줄이다.
+func (s *Service) progressRecords(ctx context.Context, project string, view *ProgressView, d *derive) {
+	if jobs, err := s.st.UnackedJobs(ctx, project, progressJobLimit); err != nil {
+		d.fail("jobs", err)
+	} else {
+		view.Jobs = make([]ProgressJob, 0, len(jobs))
+		for _, j := range jobs {
+			row := ProgressJob{ID: j.ID, Kind: j.Kind, ItemID: j.ItemID, State: j.State, FailKind: j.FailKind, LogTail: clip(j.LogTail, 400)}
+			if !j.EndedAt.IsZero() {
+				at := j.EndedAt
+				row.EndedAt = &at
+			}
+			view.Jobs = append(view.Jobs, row)
+		}
+	}
+	if evals, err := s.st.ListPickEvals(ctx, project, progressEvalLimit); err != nil {
+		d.fail("pick-evals", err)
+	} else {
+		st := RejectionDistribution(evals)
+		view.Rejections = &st
+	}
+	proj, err := s.st.GetProject(ctx, project)
+	if err != nil {
+		d.fail("snapshots", err)
+		return
+	}
+	sn := &ProgressSnapshots{Branch: proj.DefaultBranch, Rows: []ProgressSnapshot{}}
+	switch ref, err := s.st.GetRefState(ctx, project, proj.DefaultBranch); {
+	case err == nil:
+		sn.Current = ref.SHA
+		at := ref.At
+		sn.At = &at
+	case !errors.Is(err, store.ErrNotFound):
+		d.fail("snapshot-ref", err) // 못 읽은 현재 입력은 지어 내지 않는다 - 판정이 unknown 으로 떨어진다
+	}
+	list, err := s.st.ListSnapshots(ctx, project)
+	if err != nil {
+		d.fail("snapshots", err)
+		return
+	}
+	for _, x := range list {
+		sn.Rows = append(sn.Rows, ProgressSnapshot{Key: x.Key, Value: x.Value, Method: string(x.Method), Evidence: clip(x.Evidence, 300),
+			ComputedAt: x.ComputedAt, Verdict: JudgeSnapshot(x.InputDigest, sn.Current)})
+	}
+	view.Snapshots = sn
+}
+
+// JudgmentRow 는 판단 목록 한 줄이다. SupersededBy 는 이 판단을 정정한 새 판단 id 다(없으면 빈 글 - 역참조를 못 읽었으면 Failures 한 줄).
+type JudgmentRow struct {
+	model.Judgment
+	SupersededBy string `json:"superseded_by,omitempty"`
+}
+
+// JudgmentsView 는 판단 목록이다. Query 가 비면 최근 handoff · decision, 있으면 검색 결과다.
+type JudgmentsView struct {
+	Project string        `json:"project"`
+	Query   string        `json:"query"`
+	Results []JudgmentRow `json:"results"`
+	Derived
+}
+
+// Judgments 는 판단 최근 목록 · 검색이다(옛 대시보드 「판단 검색」 절 그대로 - 결정 화면이 이 위에 선다). 정정된 판단을 거르지 않고 표식만
+// 붙인다(이력 축이라 전수가 맞다).
+func (s *Service) Judgments(ctx context.Context, project, q string) (JudgmentsView, error) {
+	project, err := s.GateTargetProject(ctx, "", project)
+	if err != nil {
+		return JudgmentsView{}, err
+	}
+	// 없는 프로젝트는 빈 목록이 아니라 404 다(진행 화면과 같다) - 오타 난 좌표가 「판단 0건」으로 읽히지 않게.
+	if _, err := s.st.GetProject(ctx, project); err != nil {
+		return JudgmentsView{}, err
+	}
+	now := s.now()
+	d := &derive{}
+	out := JudgmentsView{Project: project, Query: q, Results: []JudgmentRow{}}
+	var js []model.Judgment
+	if q == "" {
+		for _, kind := range []model.JudgmentKind{model.JudgmentHandoff, model.JudgmentDecision} {
+			part, err := s.st.ListJudgmentsByKind(ctx, project, kind, judgmentRecentLimit)
+			if err != nil {
+				return JudgmentsView{}, err
+			}
+			js = append(js, part...)
+		}
+		sort.SliceStable(js, func(i, j int) bool { return js[i].At.After(js[j].At) })
+		if len(js) > judgmentRecentLimit {
+			js = js[:judgmentRecentLimit]
+		}
+	} else if js, err = s.st.SearchJudgments(ctx, project, q, judgmentSearchLimit); err != nil {
+		return JudgmentsView{}, err
+	}
+	var by map[string]string
+	if len(js) > 0 {
+		if by, err = s.st.SupersededBy(ctx, project); err != nil {
+			d.fail("superseded", err) // 표식 없는 목록이 목록 없는 것보다 낫다 - 다만 침묵하지 않는다
+		}
+	}
+	for _, j := range js {
+		out.Results = append(out.Results, JudgmentRow{Judgment: j, SupersededBy: by[j.ID]})
+	}
+	out.Derived = d.result(now)
+	return out, nil
+}

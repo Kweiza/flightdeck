@@ -398,7 +398,23 @@ func (e *DoorbellCandidatesOverflowError) Error() string {
 // 무관한 프로젝트의 받는 곳은 읽지 않는다 - 카드 하나를 읽는 비용이 그 기계에 쌓인 받는 곳 전체에 비례하지 않게. 세션 id 순이다.
 // 조정 세션 거르기는 판정(judge.DoorbellLadder)이 한다. DoorbellCandidateMax 를 넘으면 *DoorbellCandidatesOverflowError 다.
 func DoorbellCandidatesIn(ctx context.Context, q Reader, machineID, project string, ccs []string) ([]DoorbellCandidate, error) {
-	args := []any{machineID, string(model.SessionDone), project, project}
+	return inboxCandidates(ctx, q, &machineID, project, ccs)
+}
+
+// CoordinatorCandidatesIn 은 DoorbellCandidatesIn 과 같은 후보를 **모든 기계**에서 읽는다(카드 세션 cc 없음 - 프로젝트 몫 카드의
+// ③④⑤). 서버 보드의 진행 화면이 「프로젝트 조정 세션」 줄을 그릴 때만 쓴다 - 초인종(받는 세션 사다리)은 U-NOTIFY 전까지 보드가 도는
+// 기계의 후보만 본다(DoorbellCandidatesIn). 상한 · 순서 · 넘침 오류는 같다.
+func CoordinatorCandidatesIn(ctx context.Context, q Reader, project string) ([]DoorbellCandidate, error) {
+	return inboxCandidates(ctx, q, nil, project, nil)
+}
+
+// inboxCandidates 는 두 후보 읽기의 한 질의다. machineID 가 nil 이면 기계로 거르지 않는다(부르는 자리 둘이 이름으로 가른다).
+func inboxCandidates(ctx context.Context, q Reader, machineID *string, project string, ccs []string) ([]DoorbellCandidate, error) {
+	where, args := `s.state <> ?`, []any{string(model.SessionDone)}
+	if machineID != nil {
+		where, args = `s.machine_id = ? AND `+where, append([]any{*machineID}, args...)
+	}
+	args = append(args, project, project)
 	scope := `s.project = ? OR s.project IN (SELECT root_project FROM project_member WHERE member_project = ?)`
 	if len(ccs) > 0 {
 		scope += ` OR s.cc_session_id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(ccs)), ",") + `)`
@@ -411,7 +427,7 @@ func DoorbellCandidatesIn(ctx context.Context, q Reader, machineID, project stri
 	err := eachRow(ctx, q, `
 		SELECT i.socket, i.mode, i.seen_at, `+sessionColsOf("s")+`
 		  FROM session_inbox i JOIN session s ON s.id = i.session_id
-		 WHERE s.machine_id = ? AND s.state <> ? AND (`+scope+`)
+		 WHERE `+where+` AND (`+scope+`)
 		 ORDER BY i.session_id
 		 LIMIT ?`, args, "받는 세션 후보",
 		func(r *rowSet) error {

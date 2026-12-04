@@ -162,22 +162,35 @@ func (s *server) handleReleaseLaneRow(w http.ResponseWriter, r *http.Request) {
 			"회수 대상은 줄 행 하나다 — 번호는 보드의 레인 절이 낸다."))
 		return
 	}
-	res, err := s.svc.ReleaseLaneRow(r.Context(), req.Project, rowID, req.Actor, req.Reason)
+	// REST 는 본 상태 · 업무 Tx 키 없이 부른다(멱등은 미들웨어 메모리 표).
+	s.serveLaneRelease(w, r, service.LaneReleaseInput{Project: req.Project, RowID: rowID, Claimed: req.Actor, Reason: req.Reason})
+}
+
+// serveLaneRelease 는 줄 행 회수 하나를 하고 낸다 - REST(handleReleaseLaneRow)와 화면(handleUILaneRelease)이 같이 쓴다. 응답은 서비스가
+// 지은 바이트 그대로이고 SSE 알림은 첫 처리만 한다.
+func (s *server) serveLaneRelease(w http.ResponseWriter, r *http.Request, in service.LaneReleaseInput) {
+	out, err := s.svc.ReleaseLane(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	res := out.Result
 	// 회수당한 세션을 액세스 로그의 좌표로 삼는다 — 요청 본문에는 그 세션이 없고,
 	// "누구의 레인이 끊겼나"가 이 한 줄에서 답해져야 한다.
 	infoFrom(r.Context()).setSession(res.SessionID)
+	if out.Replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+		s.writeBody(w, r, out.Status, out.ContentType, out.Body)
+		return
+	}
 	// ★ 키 둘을 형제 이벤트와 같은 어휘로 맞춘다.
 	//
 	//	"state" 는 형제(lane.land)에서 **문자열**(줄 상태)이라 거기에 불리언을 실으면
 	//	같은 키가 두 가지 타입을 뜻하고, str("state") 로 읽는 이 레포의 관용적 소비자는
 	//	조용히 빈 문자열을 받는다. → "held_release"
 	//	"mode" 는 형제에서 acquire|report|leave 다. 사람 이름의 자리가 아니다. → "actor"
-	s.publish(r, "lane.release", req.Project, res.SessionID, store.ActorPayload(principal(r), req.Actor, map[string]any{
+	s.publish(r, "lane.release", in.Project, res.SessionID, store.ActorPayload(principal(r), in.Claimed, map[string]any{
 		"row": res.RowID, "held_release": res.HeldRelease,
 	}))
-	s.writeJSON(w, r, http.StatusOK, res)
+	s.writeBody(w, r, out.Status, out.ContentType, out.Body)
 }

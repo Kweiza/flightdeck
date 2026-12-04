@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -96,21 +95,14 @@ func TestProjectViewWritePinsAndRedirects(t *testing.T) {
 	// ★ 이 단정이 없으면 이 자리의 되돌림 수정에 회귀 방어가 하나도 없다. 실측:
 	// h.seeOther 를 옛 http.Redirect 로 되돌려도 전 스위트가 초록이었다 —
 	// back() 이 낳는 시험 둘만 Location 을 보고 있었고 이 갈래는 아무도 안 봤다.
-	if landed := resolveFrom(t, screen.ProjectViewPath, rec.Header().Get("Location")); landed.Path != "/dcp-dev-board"+screen.DashboardPath {
-		t.Fatalf("Location 이 %q 에 착지한다 — 접두 안의 대시보드여야 한다", landed.Path)
+	if landed := resolveFrom(t, screen.ProjectViewPath, rec.Header().Get("Location")); landed.Path != "/dcp-dev-board/" {
+		t.Fatalf("Location 이 %q 에 착지한다 — 접두 안의 보드 뿌리여야 한다", landed.Path)
 	}
-
-	_, html := f.get("")
-	nav := navOf(t, html)
-	before, _, found := strings.Cut(nav, "<details")
-	if !found {
-		t.Fatal("핀을 찍었는데 접는 자리가 안 생겼다")
-	}
-	if !strings.Contains(before, testProject) {
-		t.Fatalf("핀을 찍은 %q 가 펴진 쪽에 없다", testProject)
-	}
-	if strings.Contains(before, "dead") {
-		t.Fatal("핀이 아닌 dead 가 펴진 쪽에 있다")
+	for id, pinned := range map[string]bool{testProject: true, "dead": false} {
+		p, err := f.st.GetProject(context.Background(), id)
+		if err != nil || p.PinnedAt.IsZero() == pinned {
+			t.Fatalf("%s 의 핀 = %v %v, 바라는 것 %v", id, p.PinnedAt, err, pinned)
+		}
 	}
 }
 
@@ -157,58 +149,6 @@ func TestProjectViewWriteRefusesUnknownTarget(t *testing.T) {
 	}
 }
 
-// TestProjectViewButtonsWorkOnTheNotFoundPage 는 **없는 프로젝트를 요청한 화면에서도
-// 축 버튼이 실제로 도는지**를 왕복으로 잰다.
-//
-// ★ 이 갈래가 왜 지원되는 상태인가: buildPage 가 「요청한 프로젝트를 못 찾아도 헤더의
-// 프로젝트 줄은 그대로 나간다」를 명시로 약속한다(그 갈래는 p.Project 가 제로값인 채
-// 일찍 return 한다). 그래서 사람이 오타 난 URL 에서도 별을 누를 수 있어야 한다.
-//
-// ★ 무엇이 회귀하면 빨개지나: 템플릿의 hidden project 필드가 해결값(Page.Current)이 아니라
-// {{.Project.ID}} 로 되돌아가면 그 값이 빈 문자열이 되고, JudgeProjectView 가 「돌아갈
-// 프로젝트가 비었다」로 400 을 낸다 — **그 화면의 버튼 전부가 죽는다.** 조용하지는 않지만
-// (누르면 400 이 보인다) 그것을 재는 시험이 없어서 최종 리뷰가 이 자리를 지적했다.
-func TestProjectViewButtonsWorkOnTheNotFoundPage(t *testing.T) {
-	f := newFixture(t).withRepo("feat")
-	f.addProject(testProject)
-	f.addProject("junk")
-
-	// 없는 프로젝트를 요청한다 — 페이지는 나오고 프로젝트 줄도 나온다.
-	code, html := f.get("?project=없는것")
-	if code != 404 {
-		t.Fatalf("없는 프로젝트 요청에 %d — 이 갈래는 404 다", code)
-	}
-
-	// ★ **템플릿이 실제로 낸 값을 뽑아서 그것으로 보낸다.** 여기서 값을 손으로 적으면
-	//   이 시험은 템플릿과 무관해져 아무것도 안 재게 된다(실측: hidden 을 {{.Project.ID}}
-	//   로 되돌려도 초록이었다). hidden 은 <form> 바로 뒤·<nav> 앞이라 navOf 로도 안 잡힌다.
-	m := regexp.MustCompile(`<form class="pview"[\s\S]*?name="project" value="([^"]*)"`).
-		FindStringSubmatch(html)
-	if m == nil {
-		t.Fatal("표시 축 폼의 hidden project 필드를 못 찾았다 — 폼 구조가 바뀌었다")
-	}
-	sent := m[1]
-	if sent == "" {
-		t.Fatal("NotFound 화면의 hidden project 가 비었다 — 이 화면의 축 버튼이 전부 400 이 된다")
-	}
-
-	// 그 화면에서 별을 누른 것과 같은 요청을 보낸다. 400 이면 회귀다.
-	rec := f.post(screen.ProjectViewPath, url.Values{
-		"project": {sent},
-		"axis":    {"pin:junk"},
-	})
-	if rec.Code != 303 {
-		t.Fatalf("NotFound 화면에서 온 축 요청에 %d, 기대 303 (보낸 project=%q)", rec.Code, sent)
-	}
-	got, err := f.st.GetProject(context.Background(), "junk")
-	if err != nil {
-		t.Fatalf("조회 실패: %v", err)
-	}
-	if got.PinnedAt.IsZero() {
-		t.Fatal("303 을 냈는데 핀이 안 켜졌다")
-	}
-}
-
 // TestProjectViewArchiveThenUnarchive 는 되돌리는 길이 실제로 도는지 본다.
 // 보관에 사유를 안 받는 근거가 "클릭 하나로 돌아온다"이므로 그 문장을 시험이 든다.
 func TestProjectViewArchiveThenUnarchive(t *testing.T) {
@@ -225,89 +165,18 @@ func TestProjectViewArchiveThenUnarchive(t *testing.T) {
 	}); rec.Code != 303 {
 		t.Fatalf("보관 응답 %d, 기대 303", rec.Code)
 	}
-	_, html := f.get("")
-	mustContain(t, navOf(t, html), "보관 1", "보관 뒤에는 그 수가 줄에 나야 한다")
+	if p, err := f.st.GetProject(context.Background(), "junk"); err != nil || p.ArchivedAt.IsZero() {
+		t.Fatalf("보관 뒤 junk = %+v %v, 바라는 것 보관", p, err)
+	}
 
 	if rec := f.post(screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"unarchive:junk"},
 	}); rec.Code != 303 {
 		t.Fatalf("되돌리기 응답 %d, 기대 303", rec.Code)
 	}
-	_, html = f.get("")
-	nav := navOf(t, html)
-	if strings.Contains(nav, "보관 1") {
-		t.Fatal("되돌렸는데 보관 수가 그대로다")
+	if p, err := f.st.GetProject(context.Background(), "junk"); err != nil || !p.ArchivedAt.IsZero() || !p.PinnedAt.IsZero() {
+		t.Fatalf("되돌린 뒤 junk = %+v %v, 바라는 것 보통(핀 · 보관 없음)", p, err)
 	}
-	mustContain(t, nav, "나머지 1", "되돌린 것은 보통으로 돌아가 접힌 쪽에 남는다")
-}
-
-// TestProjectViewButtonsCarryDistinctIdempotencyKeys 는 같은 렌더 안의 버튼들이 서로 다른
-// 멱등 키를 낸다는 단정이다(리뷰 Important-2).
-//
-// ★ 왜 필요한가: Page.WriteKey 는 렌더 시각(초 단위)만 넣는다. 표시 축 폼(.pview)은
-// 버튼이 여럿인 폼 하나라, 폼 action 의 키 하나를 전부가 공유하면 303 리다이렉트 뒤
-// 같은 초 안에 그려진 새 페이지에서 **다른** 버튼을 눌렀을 때 같은 키·다른 본문이 되어
-// Fingerprint 불일치로 409(Conflict)가 난다(실측). 회수·폐기는 사유 입력 때문에 왕복이
-// 길어 이 함정을 안 겪었지만, 핀·보관은 줄을 정리하려고 연달아 누르는 것이 정상 사용
-// 흐름이다. 그래서 버튼마다 formaction 으로 "project-view:<축>:<대상 id>" 꼴의 키를 낸다.
-func TestProjectViewButtonsCarryDistinctIdempotencyKeys(t *testing.T) {
-	f := newFixture(t).withRepo("feat")
-	f.addProject(testProject)
-	f.addProject("dead") // 핀도 현재도 아니다 — 접힌 쪽에서 pin·archive 버튼 둘을 함께 낸다.
-	f.pin(testProject)
-
-	_, html := f.get("")
-	nav := navOf(t, html)
-
-	// 같은 프로젝트("dead")의 pin 버튼과 archive 버튼이 같은 렌더 안에 함께 있다 —
-	// 축까지 키에 넣지 않고 대상 id 만 넣었다면 이 둘이 같은 키를 냈을 자리다.
-	pinKey := formactionKeyAfter(t, nav, `value="pin:dead"`)
-	archiveKey := formactionKeyAfter(t, nav, `value="archive:dead"`)
-	unpinKey := formactionKeyAfter(t, nav, `value="unpin:`+testProject+`"`)
-
-	if pinKey == archiveKey {
-		t.Fatalf("dead 의 pin 버튼과 archive 버튼이 같은 멱등 키(%q)를 쓴다 — "+
-			"대상 id 만 넣고 축을 안 넣으면 같은 렌더에서 하나를 누른 뒤 다른 것을 눌러도 "+
-			"같은 키·다른 본문으로 409 다", pinKey)
-	}
-	if pinKey == unpinKey || archiveKey == unpinKey {
-		t.Fatalf("서로 다른 대상의 버튼이 같은 키(pin=%q archive=%q unpin=%q)를 쓴다", pinKey, archiveKey, unpinKey)
-	}
-	// 명명 규약도 함께 잠근다 — "project-view:<축>:<대상 id>:<렌더 시각>" 꼴이다.
-	// html/template 은 URL 질의값의 콜론을 퍼센트 인코딩하므로(%3a) 원문을 그대로
-	// 비교하지 않고 디코드한 값을 본다 — 서버는 net/url 이 자동으로 디코드해 읽으므로
-	// 인코딩 자체는 기능에 무해하다.
-	for name, got := range map[string]string{"pin": pinKey, "archive": archiveKey, "unpin": unpinKey} {
-		if !strings.Contains(got, "project-view") {
-			t.Fatalf("%s 키(%q)가 project-view 계열이 아니다", name, got)
-		}
-	}
-}
-
-// formactionKeyAfter 는 value="<valueAttr>" 바로 다음에 나오는 버튼의
-// formaction="actions/project-view?key=<키>" 에서 <키> 를 뽑아 URL 디코드한다.
-func formactionKeyAfter(t *testing.T, html, valueAttr string) string {
-	t.Helper()
-	i := strings.Index(html, valueAttr)
-	if i < 0 {
-		t.Fatalf("HTML 에 %s 가 없다", valueAttr)
-	}
-	rest := html[i:]
-	const marker = `formaction="actions/project-view?key=`
-	j := strings.Index(rest, marker)
-	if j < 0 {
-		t.Fatalf("%s 뒤에 formaction 이 없다", valueAttr)
-	}
-	rest = rest[j+len(marker):]
-	raw, _, ok := strings.Cut(rest, `"`)
-	if !ok {
-		t.Fatalf("%s 의 formaction key 가 안 닫혔다", valueAttr)
-	}
-	key, err := url.QueryUnescape(raw)
-	if err != nil {
-		t.Fatalf("%s 의 formaction key(%q) 디코드 실패: %v", valueAttr, raw, err)
-	}
-	return key
 }
 
 // TestProjectViewOnlyTouchesTheAxisItChanges 는 한 축을 바꿀 때 다른 축을 지우지 않는다는

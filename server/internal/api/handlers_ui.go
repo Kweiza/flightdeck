@@ -6,16 +6,19 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 서버 보드(GET / 의 index.html)의 화면 경로다 - /ui/ 아래(JudgeScreenPath 가 쿠키를 인정하고, 쓰기면 withScreenWrite 가 출처 ·
-// 화면 주체를 잰다 - 접두 목록 screenPathPrefixes 하나). 읽기 셋(projects · board · item.json)은 세션 · 항목 · 이벤트를 안 쓰고, 쓰기
-// 넷(act · assign · add · project-view)은 **새 쓰기 길이 아니다** - REST 와 같은 서비스(HumanAct · Assign · AddItem · SetProjectView)를
-// 같은 처리 함수(serveHumanAct · serveAssign · serveAddItem)로 부른다.
+// 화면 주체를 잰다 - 접두 목록 screenPathPrefixes 하나). 읽기 다섯(projects · board · item · progress · judgments.json)은 세션 · 항목 ·
+// 이벤트를 안 쓰고, 쓰기 일곱(act · assign · add · project-view · reclaim · lane-release · drop)은 **새 쓰기 길이 아니다** - REST 와 같은
+// 서비스(HumanAct · Assign · AddItem · SetProjectView · Reclaim · ReleaseLane)를 같은 처리 함수(serveHumanAct · serveAssign ·
+// serveReclaim · serveLaneRelease)로 부른다. 폐기(DropItem)는 옛 대시보드의 폐기를 서비스로 옮긴 것이다(REST 길은 없다).
 //
 // ★ 데이터는 service 의 칸반 · 카드 상세 그대로다 - 화면이 판정을 새로 짓지 않게, 열 · 표지 · 사람 축 · 내 차례를 서버가 정해 싣는다.
 // ★ 오류 분류 · 액세스 로그 · 계측은 REST 와 한 길(s.fail · writeJSON)이다 - 화면 데이터라고 다른 오류 꼴을 두지 않는다.
@@ -33,6 +36,11 @@ const (
 	uiAssignPath      = "/ui/assign"
 	uiAddPath         = "/ui/add"
 	uiProjectViewPath = "/ui/project-view"
+	uiProgressPath    = "/ui/progress.json"
+	uiJudgmentsPath   = "/ui/judgments.json"
+	uiReclaimPath     = "/ui/reclaim"
+	uiLaneReleasePath = "/ui/lane-release"
+	uiDropPath        = "/ui/drop"
 )
 
 // 멱등 재생의 재판정(ReplayRule)이 고르는 화면 쓰기 패턴이다. 등록 글자(routes)와 같아야 한다(TestReplayRuleNamesRegisteredRoutes).
@@ -41,6 +49,9 @@ const (
 	uiAssignPattern      = "POST " + uiAssignPath
 	uiAddPattern         = "POST " + uiAddPath
 	uiProjectViewPattern = "POST " + uiProjectViewPath
+	uiReclaimPattern     = "POST " + uiReclaimPath
+	uiLaneReleasePattern = "POST " + uiLaneReleasePath
+	uiDropPattern        = "POST " + uiDropPath
 )
 
 // ScreenHeaders 는 경로 path(푼 꼴)의 응답에 사슬 맨 앞에서 달 머리다. 순수 함수다. /ui/* 와 보드 페이지("/" - 로그인 폼 401 도 같은
@@ -129,9 +140,8 @@ func (s *server) handleUIAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, title, body, labels := board.AskCard(req.Title, req.Body, s.now(), hex.EncodeToString(nonce))
-	key, fp := idemTxCallOf(r.Context())
 	out, err := s.svc.AddAsk(r.Context(), service.AddItemInput{Project: req.Project, ID: id, Title: title, Body: body, Labels: labels},
-		service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max})
+		s.uiTxIdem(r))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -156,6 +166,145 @@ func (s *server) handleUIProjectView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, r, http.StatusOK, map[string]any{"project": res})
+}
+
+// ── 회수 셋(진행 화면 · 카드 상세) ─────────────────────────────────────────────────────────────────────────────────────────────
+//
+// ★ 화면이 그 줄을 그릴 때 본 상태(expected_*)를 싣는다 - 없으면 400 expected_missing 이다(REST · CLI 는 기대값 없이 같은 서비스를
+//   부른다). 잠금 안의 지금과 다르면 409(claim_changed · lane_row_changed · item_changed)와 지금 상태(current)이고 원장 변화는 0 이다.
+// ★ 멱등은 업무 트랜잭션이 정본이다(replayUIRecover - txLedgerRule): 회수의 둘째 호출은 「이미 없다」로 거절되므로, 결과 모름 뒤 같은
+//   키의 재시도는 서비스가 지금 주체로 회수 판정을 다시 잰 뒤 첫 응답 바이트를 받아야 한다. 재생은 알림 0 이다.
+// ★ 사유는 4~2000 룬이다(service.CheckRecoverReason - 옛 화면 폼 규칙). REST · CLI 의 사유 규칙(비지 않음)은 그대로다.
+
+// uiReclaimRequest 는 선점 회수다. expected_since 는 화면이 받은 선점 시각 그대로다(RFC 3339 - 잠금 안에서 같은 순간인지 잰다).
+type uiReclaimRequest struct {
+	Project        string     `json:"project"`
+	ID             string     `json:"id"`
+	Reason         string     `json:"reason" nul:"text"`
+	ExpectedHolder *string    `json:"expected_holder"`
+	ExpectedSince  *time.Time `json:"expected_since"`
+}
+
+// uiLaneReleaseRequest 는 줄 행 회수다.
+type uiLaneReleaseRequest struct {
+	Project         string  `json:"project"`
+	Row             int64   `json:"row"`
+	Reason          string  `json:"reason" nul:"text"`
+	ExpectedSession *string `json:"expected_session"`
+	ExpectedHeld    *bool   `json:"expected_held"`
+}
+
+// uiDropRequest 는 항목 폐기다. expected_holder 의 빈 글은 「선점 없음을 봤다」다(칸이 없는 것과 가른다).
+type uiDropRequest struct {
+	Project        string  `json:"project"`
+	ID             string  `json:"id"`
+	Reason         string  `json:"reason" nul:"text"`
+	ExpectedState  string  `json:"expected_state"`
+	ExpectedHolder *string `json:"expected_holder"`
+}
+
+// uiRecoverInput 은 회수 셋의 꼴 검사다 - 사유 규칙과 본 상태가 실렸는가. 거절이면 응답까지 내고 false 다(원장을 읽기 전).
+func (s *server) uiRecoverInput(w http.ResponseWriter, r *http.Request, reason string, expected bool, want string) bool {
+	if err := service.CheckRecoverReason(reason); err != nil {
+		s.fail(w, r, err)
+		return false
+	}
+	if !expected {
+		s.fail(w, r, &service.RecoverBadRequestError{Code: service.CodeExpectedMissing, Reason: "본 상태(" + want + ")가 없다",
+			Guidance: "화면이 그 줄을 그릴 때 본 값을 실어라 - 본 것과 지금이 다르면 회수하지 않는다."})
+		return false
+	}
+	return true
+}
+
+// uiTxIdem 은 화면 회수 셋 · 새 카드의 업무 트랜잭션 멱등 입력이다(미들웨어가 ctx 에 실은 키 · 지문).
+func (s *server) uiTxIdem(r *http.Request) service.TxIdem {
+	key, fp := idemTxCallOf(r.Context())
+	return service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max}
+}
+
+// handleUIReclaim 은 선점 회수다 - REST 회수와 같은 serveReclaim(service.Reclaim)에 본 선점과 업무 Tx 멱등을 더한다.
+func (s *server) handleUIReclaim(w http.ResponseWriter, r *http.Request) {
+	var req uiReclaimRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	if !s.uiRecoverInput(w, r, req.Reason, req.ExpectedHolder != nil && req.ExpectedSince != nil, "expected_holder · expected_since") {
+		return
+	}
+	s.serveReclaim(w, r, service.ReclaimInput{Project: req.Project, ItemID: strings.TrimSpace(req.ID), Reason: req.Reason,
+		ExpectedHolder: req.ExpectedHolder, ExpectedSince: req.ExpectedSince, Idem: s.uiTxIdem(r)})
+}
+
+// handleUILaneRelease 는 줄 행 회수다 - REST 와 같은 serveLaneRelease(service.ReleaseLane)에 본 줄 행과 업무 Tx 멱등을 더한다.
+func (s *server) handleUILaneRelease(w http.ResponseWriter, r *http.Request) {
+	var req uiLaneReleaseRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	if req.Row <= 0 {
+		s.writeError(w, r, badRequest("bad_row", "row 가 양의 정수가 아니다", "진행 화면 레인 절의 줄 행 번호를 실어라."))
+		return
+	}
+	if !s.uiRecoverInput(w, r, req.Reason, req.ExpectedSession != nil && req.ExpectedHeld != nil, "expected_session · expected_held") {
+		return
+	}
+	s.serveLaneRelease(w, r, service.LaneReleaseInput{Project: req.Project, RowID: req.Row, Reason: req.Reason,
+		ExpectedSession: req.ExpectedSession, ExpectedHeld: req.ExpectedHeld, Idem: s.uiTxIdem(r)})
+}
+
+// handleUIDrop 은 항목 폐기다(service.DropItem - 옛 대시보드 폐기의 Tx 를 서비스로 옮긴 것). 재생은 알림 0 이다.
+func (s *server) handleUIDrop(w http.ResponseWriter, r *http.Request) {
+	var req uiDropRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	if !s.uiRecoverInput(w, r, req.Reason, req.ExpectedState != "" && req.ExpectedHolder != nil, "expected_state · expected_holder") {
+		return
+	}
+	out, err := s.svc.DropItem(r.Context(), service.DropInput{Project: req.Project, ItemID: strings.TrimSpace(req.ID), Reason: req.Reason,
+		ExpectedState: req.ExpectedState, ExpectedHolder: *req.ExpectedHolder, Idem: s.uiTxIdem(r)})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	infoFrom(r.Context()).setSession(out.Result.Holder)
+	if out.Replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+	} else {
+		s.publish(r, "item.drop", req.Project, out.Result.Holder, store.ActorPayload(principal(r), "", map[string]any{
+			"item": clip(out.Result.Item, 100),
+		}))
+	}
+	s.writeBody(w, r, out.Status, out.ContentType, out.Body)
+}
+
+// handleUIProgress 는 진행 화면 한 장이다(?project=<id>) - service.Progress 그대로(묶음 · 판정은 서버가 정해 싣는다).
+func (s *server) handleUIProgress(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 진행인지 없이는 좌표가 없다.")
+	if !ok {
+		return
+	}
+	view, err := s.svc.Progress(r.Context(), project)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, view)
+}
+
+// handleUIJudgments 는 판단 최근 · 검색이다(?project=<id>&q=<검색어> - 검색어가 없으면 최근 handoff · decision).
+func (s *server) handleUIJudgments(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 판단인지 없이는 좌표가 없다.")
+	if !ok {
+		return
+	}
+	view, err := s.svc.Judgments(r.Context(), project, r.URL.Query().Get("q"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, view)
 }
 
 // uiProject 는 보드 머리의 프로젝트 고르기 한 칸이다. 핀이 먼저, 보관은 접는다(표시 축 - 판정은 안 읽는다).

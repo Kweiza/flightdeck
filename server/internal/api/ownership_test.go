@@ -433,9 +433,10 @@ var ledgerWritingGets = map[string]string{
 		"인가가 맨 앞이다(service 의 Pick)",
 	"GET /api/v1/dashboard.json": boardDeriveRemembers,
 	// 서버 보드의 칸반 · 카드 상세는 진행 중 카드의 브랜치를 같은 세션 카드 파생에서 읽는다(service 의 sessionBranches).
-	"GET /ui/board.json": boardDeriveRemembers,
-	"GET /ui/item.json":  boardDeriveRemembers,
-	"GET /login":         "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",
+	"GET /ui/board.json":    boardDeriveRemembers,
+	"GET /ui/item.json":     boardDeriveRemembers,
+	"GET /ui/progress.json": boardDeriveRemembers,
+	"GET /login":            "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",
 }
 
 // TestLedgerWritingGetsAreFoundFromSource 는 원장에 쓰는 GET 의 감사다. 세션을 부르는 GET(sessionWriteCases 의 GET)은 이 목록에

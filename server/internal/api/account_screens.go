@@ -273,7 +273,7 @@ func (s *server) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 	case got.DeviceRefusal != "":
 		msg += " 고른 기기는 승인하지 못했다(" + got.DeviceRefusal + ") - 기기 승인 화면에서 터미널의 코드를 다시 쳐라."
 	}
-	s.renderResult(w, r, http.StatusOK, "가입했다", msg, "/", "대시보드")
+	s.renderResult(w, r, http.StatusOK, "가입했다", msg, "/", "보드")
 }
 
 // newPassword 는 폼의 두 암호 칸을 잰다. 거절이면 again 으로 폼을 다시 그리고 거짓이다.
@@ -356,7 +356,7 @@ func (s *server) handleResetConsume(w http.ResponseWriter, r *http.Request) {
 	}
 	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie, int(auth.SessionTTL/time.Second))
 	s.renderResult(w, r, http.StatusOK, "암호를 정했다",
-		fmt.Sprintf("%s 계정의 암호를 바꾸고 로그인했다. 다른 브라우저의 로그인은 모두 끝났다.", got.Login), "/", "대시보드")
+		fmt.Sprintf("%s 계정의 암호를 바꾸고 로그인했다. 다른 브라우저의 로그인은 모두 끝났다.", got.Login), "/", "보드")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -442,7 +442,7 @@ func (s *server) handleDeviceApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.renderResult(w, r, http.StatusOK, "승인했다",
-		fmt.Sprintf("기기 %s(%s)를 내 기기로 승인했다 - 터미널의 fd login 이 곧 끝난다.", d.Name, d.UserCode), "/", "대시보드")
+		fmt.Sprintf("기기 %s(%s)를 내 기기로 승인했다 - 터미널의 fd login 이 곧 끝난다.", d.Name, d.UserCode), "/", "보드")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -497,7 +497,7 @@ func (s *server) handleAdminScreen(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := s.adminView(r, p)
 	if err != nil {
-		s.screenFail(w, r, err, "/", "대시보드")
+		s.screenFail(w, r, err, "/", "보드")
 		return
 	}
 	q := r.URL.Query()

@@ -137,7 +137,7 @@ func (a *App) runProjectLs(ctx context.Context, args []string, out io.Writer) in
 	fmt.Fprintln(out, "\n다음 넷 중 하나라도 있으면 지울 수 없다: ① 항목(정책) · ② 판단(원장·삭제 금지 트리거) · "+
 		"③ 다른 프로젝트의 판단이 이 프로젝트의 세션을 가리킴(원장, 위 표의 교차판단 열) · "+
 		"④ 서브 프로젝트 개정(추가 전용, 위 표의 서브개정 열 - 「+N」은 이 프로젝트의 세션을 가리키는 다른 프로젝트의 개정).")
-	fmt.Fprintln(out, "줄에서만 빼려면 대시보드에서 보관하라 — 되돌릴 수 있다.")
+	fmt.Fprintln(out, "줄에서만 빼려면 서버 보드 머리의 「보관」(관리자)으로 보관하라 — 되돌릴 수 있다.")
 	return 0
 }
 

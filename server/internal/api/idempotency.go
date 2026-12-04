@@ -153,6 +153,12 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 			Reason: "새 카드와 멱등 기록을 한 트랜잭션에 쓴다 - id 를 서버가 요청마다 지어 PK 가 두 번째 등록을 못 막으므로, 커밋 뒤의 " +
 				"미들웨어 기록으로는 재기동 틈의 재시도가 카드를 하나 더 만든다"}
 
+	// 보드의 회수 셋도 미들웨어는 **안 남긴다** - 업무 트랜잭션이 멱등 정본이다(service.Reclaim · ReleaseLane · DropItem 의 TxIdem).
+	case post && len(seg) == 2 && seg[0] == "ui" && (seg[1] == "reclaim" || seg[1] == "lane-release" || seg[1] == "drop"):
+		return PersistVerdict{
+			Reason: "회수 · 폐기와 멱등 기록을 한 트랜잭션에 쓴다 - 회수의 둘째 호출은 「이미 없다」로 거절되므로, 커밋 뒤의 미들웨어 " +
+				"기록으로는 재기동 틈의 같은 키 재시도가 성공을 실패로 받는다. 재생 앞의 지금 주체 회수 판정도 서비스가 잰다"}
+
 	// 서브 프로젝트 쓰기는 개정(추가 전용)을 남기지만 **일부러 안 남긴다** - 개정 행에 멱등 키 · 지문을 같은 트랜잭션으로 쓰므로 그
 	// 행이 재기동을 넘는 정본이다(KeepIdemResponse 도 이 라우트의 응답을 메모리 표에조차 안 남긴다).
 	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "projects" && seg[4] == "subprojects":
@@ -463,10 +469,11 @@ func idemRouteOf(pv PersistVerdict, rule replayRule) idemRoute {
 	return idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite, txLedger: txLedgerRule(rule)}
 }
 
-// txLedgerRule 은 라우트 종류 rule 이 업무 트랜잭션 멱등 라우트인가다(카드 고정 · 카드 부모 · 사람 동작 · 보드의 새 카드 - 서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 -
+// txLedgerRule 은 라우트 종류 rule 이 업무 트랜잭션 멱등 라우트인가다(카드 고정 · 카드 부모 · 사람 동작 · 보드의 새 카드 · 보드의 회수 셋 - 서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 -
 // service.TxIdem). 미들웨어의 저장 판정(KeepIdemResponse)과 begin 의 재생 넘김(idemRouteOf)이 이 하나를 본다.
 func txLedgerRule(rule replayRule) bool {
-	return rule == replaySubprojectPin || rule == replayItemParent || rule == replayNeedsHumanAct || rule == replayUIAdd
+	return rule == replaySubprojectPin || rule == replayItemParent || rule == replayNeedsHumanAct || rule == replayUIAdd ||
+		rule == replayUIRecover
 }
 
 // errIdemLookup 은 키 이름 공간의 조회(영속 공통 원장 · 개정 원장)가 실패했다는 표식이다. 「키 없음」과 다른 반환이다 - 없음으로

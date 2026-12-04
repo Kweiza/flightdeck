@@ -24,6 +24,8 @@ nav.links a, .notice a { color: var(--accent); text-decoration: none; }
 #status.bad { color: var(--crit); }
 .notice { margin: 8px 12px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; color: var(--dim); }
 .notice.bad { color: var(--crit); border-color: var(--crit); }
+/* 머리 안의 알림 줄 - 머리와 함께 붙어 있어 긴 진행 화면 아래쪽에서 누른 쓰기의 결과도 보인다 */
+header.top .notice { flex: 1 1 100%; order: 10; margin: 0; }
 #summary { margin: 8px 12px 0; font-size: 13px; color: var(--dim); display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 main.board { display: grid; grid-template-columns: repeat(4, minmax(230px, 1fr)); gap: 10px; padding: 10px 12px; align-items: start; }
 main.board.mine { grid-template-columns: minmax(280px, 760px); }
@@ -96,6 +98,26 @@ textarea { font: inherit; color: inherit; background: var(--card); border: 1px s
 .panel input[type="text"] { width: 100%; }
 .card[draggable="true"] { cursor: grab; }
 section.col.drop { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: 8px; }
+.pages { display: inline-flex; }
+.pages button { border-radius: 0; }
+.pages button:first-child { border-radius: 6px 0 0 6px; }
+.pages button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+body[data-page="progress"] .kanban-only { display: none; }
+main.progress { padding: 4px 12px 40px; max-width: 1100px; }
+main.progress[hidden] { display: none; }
+main.progress h2 { font-size: 14px; margin: 18px 0 6px; border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+main.progress h3 { font-size: 13px; margin: 10px 0 4px; color: var(--dim); }
+main.progress input[type="search"] { width: 100%; max-width: 420px; box-sizing: border-box; }
+.prow { border: 1px solid var(--line); border-radius: 8px; background: var(--card); padding: 6px 10px; margin: 6px 0; }
+.prow .line { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; }
+.prow .line .who { font-weight: 600; overflow-wrap: anywhere; }
+.prow .kids { margin: 4px 0 0 12px; display: flex; flex-direction: column; gap: 4px; }
+.prow .note, .prow .warn { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+.prow .warn, .bad-text { color: var(--crit); }
+.cardline { background: none; border: 0; border-left: 2px solid var(--line); border-radius: 0; padding: 1px 8px; text-align: left;
+            font-size: 13px; overflow-wrap: anywhere; }
+.cardline:hover, .cardline:focus-visible { border-left-color: var(--accent); outline: none; }
+.lvl-crit { color: var(--crit); } .lvl-warn { color: var(--warn); } .lvl-unknown { color: var(--crit); }
 @media (max-width: 900px) {
   main.board { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 0 12px; }
   main.board > section.col { flex: 0 0 86vw; scroll-snap-align: start; }
@@ -110,31 +132,34 @@ section.col.drop { outline: 2px dashed var(--accent); outline-offset: 2px; borde
   <h1>flightdeck 보드</h1>
   <select id="project" aria-label="프로젝트"></select>
   <div data-write="project-view"></div>
-  <button id="mine" type="button" aria-pressed="true">내 차례</button>
-  <select id="label" aria-label="꼬리표 거르기"><option value="">꼬리표 전부</option></select>
-  <input id="q" type="search" placeholder="검색: 제목 · id · 요약 · 커밋 · 꼬리표 · 할 일" aria-label="검색">
+  <span class="pages" role="group" aria-label="화면">
+    <button type="button" data-page="kanban" aria-pressed="true">칸반</button><button type="button" data-page="progress" aria-pressed="false">진행</button>
+  </span>
+  <button id="mine" class="kanban-only" type="button" aria-pressed="true">내 차례</button>
+  <select id="label" class="kanban-only" aria-label="꼬리표 거르기"><option value="">꼬리표 전부</option></select>
+  <input id="q" class="kanban-only" type="search" placeholder="검색: 제목 · id · 요약 · 커밋 · 꼬리표 · 할 일" aria-label="검색">
   <div data-write="add"></div>
   <span class="grow"></span>
   <span id="viewer"></span>
   <nav class="links">
-    <a href="dashboard">진행 · 레인</a>
     <a id="link-device" href="device" hidden>기기 승인</a>
     <a id="link-admin" href="admin" hidden>관리</a>
   </nav>
   <button id="theme" type="button" aria-label="밝기 바꾸기">밝기</button>
-  <form method="post" action="logout"><button type="submit">로그아웃</button></form>
+  <form class="logout" method="post" action="logout"><button type="submit">로그아웃</button></form>
   <span id="status" role="status" aria-live="polite"></span>
+  <p id="notice" class="notice" hidden></p>
 </header>
-<p id="notice" class="notice" hidden></p>
 <div id="add-panel" class="panel" hidden aria-label="새 카드"></div>
-<div id="summary" hidden></div>
-<main id="board" class="board">
+<div id="summary" class="kanban-only" hidden></div>
+<main id="board" class="board kanban-only">
   <section class="col" data-col="waiting"><h2>대기 <span class="n"></span></h2><div class="cards"></div></section>
   <section class="col" data-col="owner"><h2><span class="name">사람 차례</span> <span class="n"></span></h2><div class="cards"></div></section>
   <section class="col" data-col="running"><h2>진행 중 <span class="n"></span></h2><div class="cards"></div></section>
   <section class="col" data-col="done"><h2>끝남 <span class="n"></span></h2><div class="cards"></div>
     <button id="more-done" class="more" type="button" hidden>더 보기 30장</button></section>
 </main>
+<main id="progress" class="progress" hidden aria-label="진행"></main>
 <aside id="detail" hidden aria-label="카드 상세">
   <div class="dhead"><button id="detail-close" type="button">닫기</button><span id="detail-status" class="sub"></span></div>
   <p id="detail-notice" class="notice" hidden role="status" aria-live="polite"></p>
@@ -441,7 +466,8 @@ var FDPure = (function () {
   // 표지를 기대값으로 싣는 단추(옮기기 · 고르기 · 했어)를 다시 읽을 때까지 막는다 - 사람이 안 본 본문에 쓰지 않게. 담당자는 표지를 안 싣는다.
   function slotsOf(d) {
     var open = d.card.state !== "done" && d.card.state !== "dropped", live = open && !!d.view && !d.stale;
-    return { move: live, assignee: open, act: live && canAct(d.view), choose: live && canAct(d.view), comment: true, stale: open && !!d.stale };
+    return { move: live, assignee: open, act: live && canAct(d.view), choose: live && canAct(d.view), comment: true, stale: open && !!d.stale,
+             drop: open && !d.stale };
   }
 
   // choicesOf 는 고르기 단추를 달 보기 값이다. 결정 묶음이면 선택: 줄과 짝지은 보기(o.choice)만 - 짝 없는 보기의 이름은 서버가
@@ -464,8 +490,8 @@ var FDPure = (function () {
     return !!drag && drag.project === project && drag.mark.column !== col && MOVE_COLUMNS.indexOf(col) >= 0;
   }
 
-  // resetForProject 는 프로젝트를 바꿀 때 화면 상태 S 를 비운다: 칸반 · 끌기 · 열린 상세 · 확정 줄 · 댓글 칸과 앞 읽기(seq). 초안 ·
-  // 고른 값(drafts · picks)은 cardKey 로 갈려 있어 그대로 둔다 - 돌아오면 이어 쓴다.
+  // resetForProject 는 프로젝트를 바꿀 때 화면 상태 S 를 비운다: 칸반 · 진행 · 판단 목록 · 끌기 · 열린 상세 · 확정 줄 · 댓글 칸 · 펼친
+  // 회수 칸과 앞 읽기(seq). 초안 · 고른 값(drafts · picks)은 프로젝트를 품은 키로 갈려 있어 그대로 둔다 - 돌아오면 이어 쓴다.
   function resetForProject(S, id) {
     S.project = id;
     S.board = null;
@@ -476,8 +502,12 @@ var FDPure = (function () {
     S.detail = null;
     S.confirm = null;
     S.commentBox = null;
+    S.progress = null;
+    S.judgments = null;
+    S.recover = null;
     S.seqB++;
     S.seqI++;
+    S.seqP++;
   }
 
   // pickValue 는 다시 그린 고르기 칸의 값이다: 사람이 고른 값 held 가 지금 보기 options 에 있으면 그것, 아니면 fallback.
@@ -537,12 +567,126 @@ var FDPure = (function () {
   // isSubmitKey 는 댓글을 보내는 키인가다: ⌘(맥) 또는 Ctrl 과 Enter.
   function isSubmitKey(e) { return e.key === "Enter" && !!(e.metaKey || e.ctrlKey) && !e.isComposing; }
 
+  // ---- 진행 화면(?page=progress) ----
+  // pageOf 는 주소의 page 값을 화면 이름으로 접는다 - 모르는 값은 칸반이다.
+  function pageOf(v) { return v === "progress" ? "progress" : "kanban"; }
+
+  // 회수 · 폐기 사유의 길이 규칙(룬)이다 - 서버(service.CheckRecoverReason)와 같은 수이고, 판정은 서버가 다시 한다. 여기서는 보내기 전에
+  // 사람에게 먼저 말할 뿐이다.
+  var REASON_MIN = 4, REASON_MAX = 2000;
+  function reasonCheck(s) {
+    var n = Array.from(String(s || "").trim()).length;
+    if (n === 0) return "사유가 비었다 - 무엇을 보고 왜 하는지 적어라.";
+    if (n < REASON_MIN) return "사유가 너무 짧다(최소 " + REASON_MIN + "자).";
+    if (n > REASON_MAX) return "사유가 너무 길다(최대 " + REASON_MAX + "자) - 서사는 note 로 남겨라.";
+    return "";
+  }
+
+  // 회수 셋의 대상이다 - 그 줄을 그릴 때 본 것(프로젝트 · 대상 · 본 상태)을 묶는다. 보낼 때 화면 상태(S)를 다시 읽지 않는다: 사람은 그린 것을
+  // 보고 판정했다. key 는 사유 초안 · 펼친 칸의 좌표다(본 상태가 바뀌어도 같은 대상이면 같은 키 - 초안이 남는다).
+  function claimTarget(project, c) {
+    return { kind: "reclaim", path: "ui/reclaim", project: project, id: c.item, key: "reclaim\n" + cardKey(project, c.item),
+             expected: { expected_holder: c.holder, expected_since: c.since } };
+  }
+  function laneTarget(project, row) {
+    return { kind: "lane", path: "ui/lane-release", project: project, row: row.row_id, key: "lane\n" + project + "\n" + row.row_id,
+             expected: { expected_session: row.session_id, expected_held: row.held } };
+  }
+  function dropTarget(v) {
+    return { kind: "drop", path: "ui/drop", project: v.project, id: v.card.id, key: "drop\n" + cardKey(v.project, v.card.id),
+             expected: { expected_state: v.item.State, expected_holder: v.claim ? v.claim.holder : "" } };
+  }
+  // recoverBody 는 대상 t 의 요청 본문이다(본 상태는 묶은 그대로).
+  function recoverBody(t, reason) {
+    var b = { project: t.project, reason: reason };
+    if (t.kind === "lane") b.row = t.row; else b.id = t.id;
+    Object.keys(t.expected).forEach(function (k) { b[k] = t.expected[k]; });
+    return b;
+  }
+
+  // laneRows 는 레인(service.LaneView)을 자원마다 줄 행으로 편다. held 는 그 줄 행의 세션이 자기 행의 자원 하나라도 쥐었나다(줄 회수의 본
+  // 상태 - 서버가 같은 규칙으로 잰다), holding 은 이 자원을 쥐었나다. astray 는 점유자가 이 자원의 줄에 없다(정합 어긋남 - 살아 있는 점유에는
+  // 살아 있는 줄 행이 있어야 한다). 레인을 못 읽었으면 null 이다.
+  function laneRows(lane) {
+    if (!lane) return null;
+    var held = {}, res = lane.resources || [];
+    res.forEach(function (r) {
+      if (!r.holder) return;
+      (r.entries || []).forEach(function (e) { if (e.session_id === r.holder.session_id) held[e.row_id] = true; });
+    });
+    return res.map(function (r) {
+      var entries = r.entries || [], h = r.holder || null;
+      return {
+        resource: r.resource, holder: h,
+        astray: !!h && !entries.some(function (e) { return e.session_id === h.session_id; }),
+        rows: entries.map(function (e, i) {
+          return { row_id: e.row_id, session_id: e.session_id, pos: i + 1, enqueued_at: e.enqueued_at, last_signal_at: e.last_signal_at || null,
+                   held: !!held[e.row_id], holding: !!h && e.session_id === h.session_id };
+        })
+      };
+    });
+  }
+
+  // coordText 는 조정 세션 줄의 문장이다(프로젝트 몫 카드의 초인종 사다리 첫 칸 - 서버가 정한 칸 번호 그대로). 못 읽었으면 null.
+  var RUNG_TEXT = { 3: "프로젝트 조정 세션", 4: "프로젝트 조정 세션 없음 → 워크스페이스 뿌리의 조정 세션으로 올림",
+                    5: "프로젝트 조정 세션 없음 → 이 프로젝트의 세션 전부로 올림" };
+  function coordText(c) {
+    if (!c) return null;
+    var t = c.rung === 0 ? "프로젝트 조정 세션 없음 · 올릴 칸도 없음 - 프로젝트 몫 알림은 전달 대기다" :
+      (RUNG_TEXT[c.rung] || "받는 칸 " + c.rung + "(" + c.name + ")");
+    return c.degraded ? t + " (갈래 미확인 - 갈래 재료를 못 읽어 ③ · ④ 는 판정하지 않았다)" : t;
+  }
+
+  // observeText 는 세션 줄의 관측 조각이다({t, bad}). 창 밖 세션은 git 을 안 읽었다(「없음」이 아니라 「안 읽음」), 첫 읽기 중이면
+  // 「관측 중」, 실패면 「못 읽음」이다. 브랜치 · 앞섬이 null 이면 그 축을 못 읽었다(빈 브랜치 이름과 가른다).
+  function observeText(f) {
+    if (!f.found) return [{ t: "세션 행 없음(지워졌다)", bad: true }];
+    if (!f.in_span) return [{ t: "안 읽음(창 밖)", bad: false }];
+    var d = f.derive;
+    if (!d) return [{ t: "못 읽음", bad: true }];
+    if (d.error) return [{ t: "못 읽음: " + d.error, bad: true }];
+    if (d.observing) return [{ t: "관측 중", bad: false }];
+    var out = [d.branch === null || d.branch === undefined ? { t: "브랜치 " + UNKNOWN, bad: true } : { t: d.branch || "(브랜치 없음)", bad: false }];
+    if (d.ahead !== null && d.ahead !== undefined) out.push({ t: "앞섬 " + d.ahead, bad: false });
+    out.push(d.has_footprint ? { t: "발자국 " + d.paths, bad: false } : { t: "발자국 없음", bad: true });
+    return out;
+  }
+
+  // SIGNAL_ORDER 는 신호를 찍는 순서다(고정 - MCP 보드의 신호 줄과 같다). ACTIVITY 는 「이 세션이 일하고 있나」에 답하는 종류다 - mcp 는
+  // 도구 호출이면 무엇이든(읽기 전용 board 하나도, 자동 초안도) 찍고 push 는 랜딩하고 떠난 세션도 찍어서 뺀다(설계 §4).
+  var SIGNAL_ORDER = ["prompt", "tool", "mcp", "commit", "push"], ACTIVITY = { prompt: true, tool: true, commit: true };
+  // signalText 는 세션 줄의 신호 조각이다: 활동(가장 늦은 prompt · tool · commit 의 나이, 없으면 「활동 없음」)과 종류마다의 나이다.
+  // 종류를 하나로 접지 않는다 - 접으면 「긴 도구를 돌리는 중」과 「읽기만 하는 중」 가운데 하나를 반드시 오판한다. 죽었다고는 말하지 않는다.
+  function signalText(sig, now) {
+    var newest = null, kinds = [];
+    SIGNAL_ORDER.forEach(function (k) {
+      var at = sig && sig[k];
+      if (!at) return;
+      kinds.push(k + " " + ago(at, now));
+      if (ACTIVITY[k] && (newest === null || Date.parse(at) > Date.parse(newest))) newest = at;
+    });
+    return { active: newest !== null, activity: newest === null ? "활동 없음" : "활동 " + ago(newest, now),
+             kinds: kinds.length ? kinds.join(" · ") : "신호 없음" };
+  }
+
+  // closeDeclText 는 선점 줄의 종료 선언(닫으려다 롤백된 finish)이다. 축을 못 읽었으면(null) 그렇게 말하고, 0건이면 "" 다. 수는 하한이다
+  // (원장 이벤트에서 센다 - 지운 이벤트는 안 보인다).
+  function closeDeclText(d, now) {
+    if (!d) return "종료 선언 " + UNKNOWN + "(못 읽음)";
+    var n = (d.Done || 0) + (d.Dropped || 0);
+    if (!n) return "";
+    return "종료 선언 " + n + "번 이상 - 마지막 " + (d.LastMode || "?") + " · " + ago(d.Last, now) + " · 세션 " + (d.LastSession || UNKNOWN) +
+      ": 닫으려다 롤백된 finish 다";
+  }
+
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
            ago: ago, matchCard: matchCard, groupCards: groupCards, labelsOf: labelsOf, backoff: backoff, makeRefresher: makeRefresher,
            requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, cardKey: cardKey,
            dragOf: dragOf, canDrop: canDrop, resetForProject: resetForProject, pickValue: pickValue, draftAfterSend: draftAfterSend,
            newKey: newKey, makeKeyBook: makeKeyBook, outcome: outcome, adoptCurrent: adoptCurrent, nextView: nextView,
-           isSubmitKey: isSubmitKey };
+           isSubmitKey: isSubmitKey, pageOf: pageOf, REASON_MIN: REASON_MIN, REASON_MAX: REASON_MAX, reasonCheck: reasonCheck,
+           claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows,
+           coordText: coordText, observeText: observeText, signalText: signalText, closeDeclText: closeDeclText };
 })();
 "fd:pure:end";
 
@@ -558,7 +702,10 @@ var FDPure = (function () {
             // busy = 쓰기 하나가 나가 있음, confirm = 고르기 확정 줄(그때 본 표지와 함께), drafts · picks = 카드별(P.cardKey) 쓰다 만 댓글 ·
             // 고른 값(옮길 열 · 담당자 - 다시 그려도 되살린다), commentBox = 다시 그려도 붙여 쓰는 댓글 칸, drag = 끌기 시작 때 묶어 둔 카드
             // 표지(P.dragOf), boardStale = 끄는 동안 미룬 칸반 다시 그리기.
-            detail: null, accounts: [], busy: false, confirm: null, drafts: {}, picks: {}, commentBox: null, drag: null, boardStale: false };
+            detail: null, accounts: [], busy: false, confirm: null, drafts: {}, picks: {}, commentBox: null, drag: null, boardStale: false,
+            // 진행 화면: page = 칸반 | 진행(주소 page), progress · judgments = 마지막으로 그린 진행 · 판단 목록, jq = 판단 검색어, seqP = 진행 읽기
+            // 순번, recover = 펼친 회수 칸(그 대상 · 사유 칸 - 대상은 편 때 묶은 본 상태 그대로 보낸다).
+            page: P.pageOf(params.get("page")), progress: null, judgments: null, jq: "", seqP: 0, seqJ: 0, recover: null };
 
   // ---- DOM 짓기: textContent · createElement 만 쓴다(문자열을 HTML 로 읽히는 길이 없다) ----
   function add(e, kids) {
@@ -781,9 +928,249 @@ var FDPure = (function () {
     add(box, el("p", "notice", text));
   }
 
+  // ---- 진행 화면(ui/progress.json · ui/judgments.json) - 묶음 · 판정은 서버가 정해 싣고 여기서는 그린다 ----
+  function h2(text) { return el("h2", "", text); }
+  function ageOf(at, now, none) { return at ? P.ago(at, now) : none; }
+  function sessName(f) { return f.label ? f.label + " · " + f.id : f.id; }
+  function stateChip(f) {
+    if (!f.found) return chip("세션 없음", "bad");
+    return f.state === "blocked" ? chip("막힘" + (f.blocked_why ? ": " + f.blocked_why : ""), "bad") : chip(f.state || P.UNKNOWN);
+  }
+  // sessLine 은 세션 한 줄(상태 · 기기 · 신호 나이 · 관측 · 최근 판단)이다.
+  // signalEls 는 활동 한 조각(없으면 붉게)과 종류마다의 신호 나이 한 조각이다(P.signalText).
+  function signalEls(f, now) {
+    var g = P.signalText(f.signals, now);
+    return [el("span", g.active ? "" : "bad-text", g.activity), el("span", "note", g.kinds)];
+  }
+  function sessLine(f, now) {
+    var line = el("div", "line", [el("span", "who mono", sessName(f)), stateChip(f), el("span", "", f.machine_name || f.hostname || "기기 " + P.UNKNOWN)]
+      .concat(signalEls(f, now)));
+    P.observeText(f).forEach(function (o) { add(line, el("span", o.bad ? "bad-text" : "", o.t)); });
+    var out = [line];
+    if (f.note) out.push(el("div", "note", "최근 판단(" + f.note.kind + " · " + P.ago(f.note.at, now) + "): " + f.note.title));
+    return out;
+  }
+  function cardLine(id, title, extra) {
+    var b = el("button", "cardline", [el("span", "mono", id), " ", title || ""].concat(extra || []));
+    b.type = "button";
+    b.addEventListener("click", function () { openItem(id); });
+    return b;
+  }
+  function emptyLine(text) { return el("div", "empty", text); }
+  function unread(axis) { return el("div", "empty bad-text", axis + " - 못 읽었다(아래 「못 읽은 축」)."); }
+
+  // jqBox 는 판단 검색 칸 하나다 - 다시 그려도 같은 칸을 붙인다(치던 글 · 커서가 갱신에 안 날아가게).
+  var jqBox = el("input");
+  jqBox.type = "search";
+  jqBox.placeholder = "판단 검색 - 비우면 최근 handoff · decision";
+  jqBox.setAttribute("aria-label", "판단 검색");
+  jqBox.addEventListener("change", function () { if (S.jq !== jqBox.value) { S.jq = jqBox.value; loadJudgments(); } });
+  jqBox.addEventListener("keydown", function (e) { if (e.key === "Enter") { S.jq = jqBox.value; loadJudgments(); } });
+
+  // focusMark · focusBack 은 다시 그리기 앞뒤로 치던 칸의 포커스 · 커서를 지킨다(다시 그리기는 칸을 떼었다 붙인다 - 떼면 포커스가 풀린다).
+  function focusMark() {
+    var a = document.activeElement;
+    return a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT") ? { el: a, a: a.selectionStart, b: a.selectionEnd } : null;
+  }
+  function focusBack(m) {
+    if (!m || document.activeElement === m.el || !document.body.contains(m.el)) return;
+    m.el.focus();
+    try { m.el.setSelectionRange(m.a, m.b); } catch (e) { /* 커서를 못 두는 칸 */ }
+  }
+
+  function renderProgress() {
+    var mark = focusMark();
+    drawProgress();
+    focusBack(mark);
+  }
+  function drawProgress() {
+    var v = S.progress, box = clear($("progress"));
+    if (!v) { add(box, emptyLine("읽는 중...")); return; }
+    var now = v.at;
+
+    add(box, h2("조정 세션"));
+    var ct = P.coordText(v.coordinator);
+    if (ct === null) add(box, unread("조정 세션 줄"));
+    else {
+      var cr = el("div", "prow", el("div", "line", el("span", "who", ct)));
+      (v.coordinator.sessions || []).forEach(function (c) {
+        add(cr, el("div", "kids", sessLine(c, now).concat(el("div", "note", "띄운 자리: " + (c.launch_rel === null ? P.UNKNOWN : c.launch_rel || "저장소 뿌리") +
+          (c.project !== v.project ? " · 프로젝트 " + c.project : "")))));
+      });
+      add(cr, el("div", "note", "받는 곳은 모든 기기의 세션에서 고른다(계정 축은 알림 단계에서 더한다)."));
+      add(box, cr);
+    }
+
+    add(box, h2("진행 현황"));
+    if (!v.people.length) add(box, emptyLine("창 안 세션 · 선점 · 띄운 작업자가 없다."));
+    v.people.forEach(function (g) {
+      add(box, el("h3", "", g.account ? P.personLabel(g.account) : "계정 미확인"));
+      g.sessions.forEach(function (ss) {
+        var row = el("div", "prow", sessLine(ss, now)), kids = el("div", "kids");
+        ss.claimed.forEach(function (c) { add(kids, cardLine(c.id, c.title, [" · 선점 " + ageOf(c.since, now, P.UNKNOWN)])); });
+        ss.workers.forEach(function (w) {
+          add(kids, cardLine(w.card.id, w.card.title, [" · 띄운 작업자 카드"]));
+          if (w.worker) add(kids, el("div", "kids", sessLine(w.worker, now)));
+          else add(kids, el("div", "note", "작업자가 아직 안 잡았거나 놓았다."));
+        });
+        if (kids.firstChild) add(row, kids);
+        add(box, row);
+      });
+    });
+    add(box, el("div", "note", "창 " + Math.round(v.window_sec / 60) + "분 밖 세션 " + v.out_of_window + "개" +
+      (v.oldest_outside ? "(가장 오래된 신호 " + P.ago(v.oldest_outside, now) + ")" : "") + " - 창은 표시 구간이지 생존 판정이 아니다."));
+
+    add(box, h2("선점 · 회수 (" + v.claims.length + ")"));
+    if (!v.claims.length) add(box, emptyLine("살아 있는 선점이 없다."));
+    v.claims.forEach(function (c) {
+      var decl = P.closeDeclText(c.close_declared, now);
+      add(box, el("div", "prow", [cardLine(c.item, c.title),
+        el("div", "line", [el("span", "mono", sessName(c.session)), stateChip(c.session), el("span", "", "선점 " + P.ago(c.since, now))]
+          .concat(signalEls(c.session, now), P.observeText(c.session).map(function (o) { return el("span", o.bad ? "bad-text" : "", o.t); }))),
+        decl ? el("div", "warn", decl) : null,
+        recoverEl(P.claimTarget(v.project, c), "회수")]));
+    });
+
+    add(box, h2("레인"));
+    var lanes = P.laneRows(v.lane);
+    if (lanes === null) add(box, unread("레인"));
+    else if (!lanes.length) add(box, emptyLine("레인에 줄이 없다."));
+    (lanes || []).forEach(function (r) {
+      var row = el("div", "prow", el("div", "line", [el("span", "who mono", r.resource),
+        r.holder ? el("span", "", "점유 " + r.holder.session_id + " · " + P.ago(r.holder.acquired_at, now)) : el("span", "", "점유 없음")]));
+      if (r.astray) add(row, el("div", "warn", "점유자 " + r.holder.session_id + " 가 이 자원의 줄에 없다 - 정합이 어긋났다(점유에는 살아 있는 줄 행이 있어야 한다)."));
+      var kids = el("div", "kids");
+      r.rows.forEach(function (e) {
+        add(kids, el("div", "", [el("div", "line", [el("span", "", "#" + e.pos), el("span", "mono", "줄 행 " + e.row_id + " · " + e.session_id),
+          el("span", "", e.holding ? "점유 중" : "대기 " + P.ago(e.enqueued_at, now)), el("span", "", "신호 " + ageOf(e.last_signal_at, now, "없음"))]),
+          recoverEl(P.laneTarget(v.project, e), "줄 회수")]));
+      });
+      if (kids.firstChild) add(row, kids);
+      add(box, row);
+    });
+    if (v.held === null) add(box, unread("쥐어진 자원"));
+    else if (v.held.length) add(box, el("div", "prow", [el("div", "line", el("span", "who", "쥐어진 자원(레인 밖 점유 · 잡)"))].concat(v.held.map(function (h) {
+      return el("div", "line", [el("span", "mono", h.Resource), el("span", "mono", h.SessionID || "잡 " + h.JobID), el("span", "", P.ago(h.AcquiredAt, now))]);
+    }))));
+    if (v.footless === null) add(box, unread("발자국"));
+    else if (v.footless.length) add(box, el("div", "note", "발자국 없는 창 안 세션(경로 축에서 아무도 안 막는다): " + v.footless.join(", ")));
+
+    add(box, h2("막힘 · 요청"));
+    [["막힘", v.blocked], ["요청", v.asks]].forEach(function (k) {
+      if (k[1] === null) { add(box, unread(k[0])); return; }
+      if (!k[1].length) { add(box, emptyLine(k[0] + " 판단이 없다.")); return; }
+      k[1].forEach(function (j) {
+        add(box, el("div", "prow", [el("div", "line", [chip(k[0], k[0] === "막힘" ? "bad" : "turn"), el("span", "who", j.Title || "(제목 없음)"),
+          el("span", "mono", j.SessionID || ""), el("span", "", P.ago(j.At, now))]), j.Body ? md(j.Body) : null]));
+      });
+    });
+    var hz = v.health;
+    add(box, el("div", "prow", el("div", "line", [el("span", "", "API " + (hz.api_version || P.UNKNOWN)),
+      el("span", hz.db_ok ? "" : "bad-text", hz.db_ok ? "DB 정상" : "DB 실패: " + (hz.db_error || P.UNKNOWN)),
+      el("span", "lvl-" + hz.disk.level, hz.disk.text)])));
+
+    add(box, h2("판단 · 기록"));
+    add(box, [jqBox, el("div", "", judgmentsEl())]);
+
+    add(box, el("h3", "", "탈락 사유 분포"));
+    var rj = v.rejections;
+    if (rj === null) add(box, unread("탈락 사유"));
+    else if (!rj.evals) add(box, emptyLine("추천 판정 기록이 없다 - 분포 0 이 아니라 기록 0 이다."));
+    else {
+      add(box, el("div", "note", "판정 " + rj.evals + "번(추천 " + rj.picked + " · 적격 0 " + rj.none + ") · 탈락 줄 " + rj.total +
+        " · 순위 밖 " + rj.not_top + "(거르는 축이 아니다)"));
+      rj.reasons.forEach(function (r) {
+        add(box, el("div", "line", [el("span", "mono", r.reason), el("span", "", r.count + "건"), el("span", "mono", r.items.join(", ")),
+          el("span", "note", r.example || "")]));
+      });
+    }
+    add(box, el("h3", "", "미확인 결과(잡)"));
+    if (v.jobs === null) add(box, unread("잡"));
+    else if (!v.jobs.length) add(box, emptyLine("확인 안 된 끝난 잡이 없다(잡 러너가 아직 없다)."));
+    else v.jobs.forEach(function (j) {
+      add(box, el("div", "line", [el("span", "mono", j.id), el("span", "", j.kind + " · " + j.state + (j.fail_kind ? " · " + j.fail_kind : "")),
+        el("span", "mono", j.item_id || ""), el("span", "", j.ended_at ? P.ago(j.ended_at, now) : "")]));
+    });
+    add(box, el("h3", "", "스냅숏"));
+    var sn = v.snapshots;
+    if (sn === null) add(box, unread("스냅숏"));
+    else if (!sn.rows.length) add(box, emptyLine("보관된 스냅숏이 없다."));
+    else sn.rows.forEach(function (r) {
+      add(box, el("div", "prow", [el("div", "line", [el("span", "who mono", r.key), el("span", "", r.value),
+        chip(r.verdict.state === "current" ? "지금 것" : r.verdict.state === "stale" ? "낡음" : "대조 못 함", r.verdict.state === "current" ? "rec" : "bad")]),
+        el("div", "note", r.verdict.reason)]));
+    });
+    renderFailures(v.failures, box);
+  }
+  function judgmentsEl() {
+    var j = S.judgments;
+    if (!j) return emptyLine("읽는 중...");
+    if (j.error) return el("div", "empty bad-text", "판단을 못 읽었다: " + j.error);
+    if (!j.results.length) return emptyLine(j.query ? "「" + j.query + "」 에 맞는 판단이 없다." : "최근 handoff · decision 판단이 없다.");
+    return j.results.map(function (r) {
+      return el("div", "prow", [el("div", "line", [chip(r.Kind), el("span", "who", r.Title || "(제목 없음)"), el("span", "mono", r.ID),
+        el("span", "", fmtAt(r.At)), r.superseded_by ? chip("정정됨 → " + r.superseded_by, "bad") : null])]);
+    });
+  }
+
+  // ---- 회수 셋(선점 회수 · 줄 회수 · 폐기): 단추를 누르면 사유 칸을 편다. 보내는 것은 편 때 묶은 대상(본 상태)이다 ----
+  // 펼친 칸의 글은 대상 키로 남는다(S.drafts) - 다시 그려도(갱신 · SSE) 이어 쓰고, 409 · 결과 모름 뒤에도 남는다.
+  function recoverEl(t, label) {
+    var cur = S.recover;
+    if (!cur || cur.key !== t.key) {
+      return el("div", "wbar", wbtn(label, function () {
+        var ta = el("textarea");
+        ta.placeholder = "사유(" + P.REASON_MIN + "~" + P.REASON_MAX + "자) - 무엇을 보고 왜 하는지";
+        ta.setAttribute("aria-label", label + " 사유");
+        ta.value = S.drafts[t.key] || "";
+        ta.addEventListener("input", function () { S.drafts[t.key] = ta.value; });
+        S.recover = { key: t.key, target: t, label: label, ta: ta };
+        ta.addEventListener("keydown", function (e) { if (P.isSubmitKey(e)) { e.preventDefault(); sendRecover(); } });
+        redraw();
+        ta.focus();
+      }));
+    }
+    return el("div", "confirm", [cur.ta, el("div", "wbar", [wbtn(label + " 확정", sendRecover, "primary"),
+      wbtn("접기", function () { S.recover = null; redraw(); }), el("span", "hint", "본 상태를 함께 보낸다 - 그사이 바뀌었으면 하지 않는다.")])]);
+  }
+  function sendRecover() {
+    var cur = S.recover;
+    if (!cur) return;
+    var why = P.reasonCheck(cur.ta.value);
+    if (why) { say(why, true); return; }
+    var t = cur.target;
+    write(t.path, P.recoverBody(t, cur.ta.value.trim()), function (r) {
+      var open = S.recover && S.recover.key === t.key;
+      if (r.kind === "ok") {
+        delete S.drafts[t.key];
+        if (open) S.recover = null;
+        say(cur.label + "했다(" + (t.kind === "lane" ? "줄 행 " + t.row : t.id) + ").", false);
+        R.reload();
+        return;
+      }
+      if (r.kind === "conflict") {
+        if (open) S.recover = null; // 본 상태가 낡았다 - 다시 읽은 줄에서 다시 판정한다(사유 초안은 남는다)
+        say("그사이 바뀌어 하지 않았다 - 다시 읽었다. 지금 상태를 보고 다시 판정해라: " + refusalText(r), true);
+        R.reload();
+        return;
+      }
+      say("못 했다: " + refusalText(r), true);
+    });
+  }
+  // redraw 는 회수 칸을 펴고 접은 뒤 그 칸이 사는 화면을 다시 그린다.
+  function redraw() {
+    if (S.page === "progress") renderProgress();
+    if (S.detail) renderDetail(S.detail);
+  }
+
   // ---- 카드 상세(쓰기 단추는 data-write 자리에 fillWrites 가 단다) ----
   function section(title, kids) { return [el("h3", "sec", title), kids]; }
   function renderDetail(v) {
+    var mark = focusMark();
+    drawDetail(v);
+    focusBack(mark);
+  }
+  function drawDetail(v) {
     var c = v.card, it = v.item, body = clear($("detail-body")), u = c.people.unfilled || [], now = v.at || (S.board && S.board.at);
     var view = v.view || {};
     add(body, el("h2", "", c.title));
@@ -852,6 +1239,7 @@ var FDPure = (function () {
       ]));
     });
     add(body, section("개정 이력 (" + v.revisions.length + ")", rs));
+    add(body, slot("drop"));
     renderFailures(v.failures, body);
     fillWrites(v);
   }
@@ -944,6 +1332,40 @@ var FDPure = (function () {
       add($("detail-body"), el("p", "notice bad", r.status === 404 ? "이 카드를 못 찾았다(지워졌거나 다른 프로젝트다)." : "카드를 못 읽었다: " + errText(r)));
     });
   }
+  // loadProgress 는 진행 화면 한 장 · 판단 목록을 읽는다(갱신 한 벌의 load - 진행 화면일 때). 늦게 온 옛 답은 그리지 않는다.
+  function loadProgress() {
+    var seq = ++S.seqP, jseq = S.seqJ, project = S.project;
+    return Promise.all([getJSON("ui/progress.json?project=" + encodeURIComponent(project)), fetchJudgments(project)]).then(function (rs) {
+      var r = rs[0];
+      if (seq !== S.seqP || project !== S.project) return { status: r.status };
+      if (jseq === S.seqJ) S.judgments = rs[1]; // 그사이 검색이 새로 나갔으면 그 답이 그린다
+      if (r.status === 200) {
+        S.progress = r.body;
+        if ($("notice").getAttribute("data-kind") === "read") $("notice").hidden = true;
+        renderProgress();
+      } else if (r.status !== 401) {
+        showNotice("진행 현황을 못 읽었다: " + errText(r), true, "read");
+      }
+      if (r.status === 200 && S.item) return loadItem().then(function () { return { status: 200 }; });
+      return { status: r.status };
+    });
+  }
+  // fetchJudgments 는 판단 목록(검색어 S.jq)을 읽어 그릴 값으로 접는다(실패는 error 글 - 진행 한 장을 죽이지 않는다).
+  function fetchJudgments(project) {
+    var url = "ui/judgments.json?project=" + encodeURIComponent(project) + (S.jq ? "&q=" + encodeURIComponent(S.jq) : "");
+    return getJSON(url).then(function (r) { return r.status === 200 ? r.body : { error: errText(r) }; });
+  }
+  function loadJudgments() {
+    var seq = ++S.seqJ, project = S.project;
+    S.judgments = null;
+    renderProgress();
+    return fetchJudgments(project).then(function (j) {
+      if (seq !== S.seqJ || project !== S.project) return;
+      S.judgments = j;
+      renderProgress();
+    });
+  }
+
   // loadProjects 는 고른 프로젝트가 아직 없을 때의 읽기다(갱신 한 벌의 load - 실패하면 물러나 다시, 빈 목록이면 폴링으로 다시 본다).
   // 처음 고를 프로젝트가 생기면 그 프로젝트로 들어간다(R.start - 새 세대).
   function loadProjects() {
@@ -998,7 +1420,25 @@ var FDPure = (function () {
     if (!S.mine) q.set("view", "all");
     if (S.q) q.set("q", S.q);
     if (S.item) q.set("item", S.item);
+    if (S.page === "progress") q.set("page", "progress");
     history.replaceState(null, "", "?" + q.toString());
+  }
+  // paintPage 는 지금 화면(S.page)을 문서에 입힌다 - 칸반 몫(.kanban-only)을 가리고 진행 자리를 펴며 머리 단추의 눌림을 맞춘다.
+  function paintPage() {
+    document.body.setAttribute("data-page", S.page);
+    $("progress").hidden = S.page !== "progress";
+    Array.prototype.forEach.call(document.querySelectorAll("button[data-page]"), function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-page") === S.page ? "true" : "false");
+    });
+  }
+  // setPage 는 칸반 · 진행 화면을 바꾼다(주소 page) - 바꾼 화면을 한 번 다시 읽는다.
+  function setPage(page) {
+    S.page = P.pageOf(page);
+    paintPage();
+    S.recover = null;
+    syncURL();
+    if (S.page === "progress") renderProgress();
+    if (S.project) R.reload();
   }
   function setMine(on) {
     S.mine = on;
@@ -1177,6 +1617,8 @@ var FDPure = (function () {
         el("span", "hint", "사람 차례의 일을 마쳤다고 조정자에게 돌려준다")]));
       if (name === "choose" && w.choose) add(s, chooseEl(v, s.getAttribute("data-choice")));
       if (name === "comment" && w.comment) add(s, commentEl(v));
+      if (name === "drop" && w.drop) add(s, [el("h3", "sec", "폐기"), recoverEl(P.dropTarget(v), "폐기"),
+        el("div", "hint", "열린 · 선점 카드를 버린다 - 살아 있는 선점도 함께 닫는다. 사유는 닫은 까닭 · 판단에 남는다.")]);
     });
   }
   // pickOf 는 카드 하나의 고른 값(옮길 열 · 담당자)이다 - 다시 그려도(SSE 다시 읽기) 사람이 고른 값을 되살린다.
@@ -1327,7 +1769,7 @@ var FDPure = (function () {
     clearTimeout: function (t) { window.clearTimeout(t); },
     EventSource: window.EventSource || null,
     ssePath: function (p) { return "events?project=" + encodeURIComponent(p); },
-    load: function () { return S.project ? loadBoard() : loadProjects(); },
+    load: function () { return !S.project ? loadProjects() : S.page === "progress" ? loadProgress() : loadBoard(); },
     hidden: function () { return document.visibilityState === "hidden"; },
     onState: renderStatus
   });
@@ -1382,6 +1824,10 @@ var FDPure = (function () {
       document.documentElement.setAttribute("data-theme", next);
       try { localStorage.setItem("fd-board-theme", next); } catch (e) { /* 다음 방문에 시스템 설정으로 돌아간다 */ }
     });
+    Array.prototype.forEach.call(document.querySelectorAll("button[data-page]"), function (b) {
+      b.addEventListener("click", function () { if (S.page !== b.getAttribute("data-page")) setPage(b.getAttribute("data-page")); });
+    });
+    paintPage();
     $("mine").setAttribute("aria-pressed", S.mine ? "true" : "false");
     $("mine").addEventListener("click", function () { setMine(!S.mine); });
     $("q").value = S.q;

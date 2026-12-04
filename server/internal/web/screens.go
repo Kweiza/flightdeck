@@ -22,13 +22,13 @@ import (
 // LoginView 는 로그인 폼을 그리는 데 필요한 것 전부다(screen.Login 과 같은 꼴 하나다 - 두 벌로 두면 필드가 표류한다).
 type LoginView = screen.Login
 
-// Screens 는 계정 화면 렌더러를 만든다. 옵션은 대시보드(New)의 것과 같다 - 배선(cmd/fd/serve.go)이 **같은 한 벌**을 둘에 넘겨
+// Screens 는 계정 화면 렌더러를 만든다. 옵션은 보드(New)의 것과 같다 - 배선(cmd/fd/serve.go)이 **같은 한 벌**을 둘에 넘겨
 // 언어(WithLang) · 로거가 화면마다 안 갈린다.
 //
 // ★ 상태 코드는 받은 값 그대로다. 401 · 404 · 429 를 고르는 축은 api 에 있다 - 여기서 화면 꼴로 상태를 정하면 로그인 실패가
 // /metrics 의 unauthorized 축에서 사라지는 것 같은 어긋남이 렌더러 쪽에서 생긴다.
 //
-// ★ 버퍼 · 캐시 금지 · 언어 경계는 대시보드와 같은 길(writePage)이다. 화면마다 번역 길을 따로 두지 않는다 - 사유(Error)도 렌더된
+// ★ 버퍼 · 캐시 금지 · 언어 경계는 화면마다 같은 길(writePage)이다. 화면마다 번역 길을 따로 두지 않는다 - 사유(Error)도 렌더된
 // 문서의 텍스트 노드라 같은 표로 옮겨진다(표에 없는 문장은 한국어로 남는다).
 func Screens(opts ...Option) screen.Renderer {
 	h := newHandler(nil, opts)
@@ -94,7 +94,7 @@ func screenPageOf(v screen.View) (screenPage, bool) {
 
 // screenFuncs 는 계정 화면 템플릿의 함수다.
 //
-// ★ 대시보드(tpl)와 같은 규율이다 - **이스케이프를 끄는 함수(template.HTML · template.URL 반환)를 들이지 않는다.**
+// ★ **이스케이프를 끄는 함수(template.HTML · template.URL 반환)를 들이지 않는다.**
 var screenFuncs = template.FuncMap{"at": FormatAt}
 
 // FormatAt 은 화면에 찍는 시각이다(UTC, 분까지). 영값은 「-」다 - 「0001-01-01」은 사실처럼 읽힌다. 순수 함수다.
@@ -109,7 +109,7 @@ func FormatAt(t time.Time) string {
 // 스타일을 화면마다 복사하지 않는다.
 //
 // ★ 기동 시 한 번 파싱한다. 파싱 실패는 요청 시각이 아니라 **여기서** 죽어야 한다.
-// ★ 대시보드(tpl)와 한 벌로 묶지 않는다 - 묶으면 계정 화면이 대시보드 Page 의 필드를 실수로 참조해도 파싱이 통과한다.
+// ★ 화면마다 따로 파싱한다 - 한 벌로 묶으면 한 화면이 다른 화면의 필드를 실수로 참조해도 파싱이 통과한다.
 var screenBase = template.Must(template.New("screen_base.gohtml").Funcs(screenFuncs).
 	ParseFS(files, "screen_base.gohtml", "palette.gohtml"))
 

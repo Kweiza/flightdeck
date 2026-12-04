@@ -1,19 +1,19 @@
 {{/* 관리 화면(screen.Admin). 틀은 screen_base.gohtml 이다.
 
-     ★ 폼은 전부 POST 이고 action 은 상대경로(.Base 접두)다 - 대시보드와 같은 규율(프록시 경로 접두 뒤에서도 맞는 자리).
+     ★ 폼은 전부 POST 이고 action 은 상대경로(.Base 접두)다 - 보드와 같은 규율(프록시 경로 접두 뒤에서도 맞는 자리).
      ★ 폼마다 멱등 키가 **종류 · 대상마다** 다르다(`{{.Key}}-<동작>-<대상>`). 한 장이 키 하나를 나누면 다른 행의 단추가 같은 키 ·
-       다른 본문이 되어 409 로 접힌다(대시보드 Page.WriteKey 의 그 함정). 끄기 · 켜기도 키를 가른다 - 같은 행에서 끄고 다시 켜는 것은
+       다른 본문이 되어 409 로 접힌다. 끄기 · 켜기도 키를 가른다 - 같은 행에서 끄고 다시 켜는 것은
        서로 다른 쓰기다.
      ★ 자기 행(SelfID)은 역할 · 끄기 단추를 숨긴다. 마지막 관리자가 자기를 내리거나 끄면 이 화면에 다시 들어올 길이 없다.
        재설정 링크는 남긴다 - 자기 암호를 다시 정하는 길이다.
-     ★ 보관 · 되살리기는 대시보드의 표시 축 동작(actions/project-view)을 그대로 쓴다. back=admin 이 돌아올 자리를 고른다
+     ★ 보관 · 되살리기는 표시 축 폼 쓰기(actions/project-view - service.SetProjectView, 보드의 ui/project-view 와 같은 함수)를 쓴다. back=admin 이 돌아올 자리를 고른다
        (web.ProjectViewReturn 의 화이트리스트). */}}
 {{define "title"}}flightdeck - 관리{{end}}
 
 {{define "body"}}
 <main class="wide">
   <h1>flightdeck 관리</h1>
-  <p class="sub"><a href="{{.Base}}">대시보드로</a></p>
+  <p class="sub"><a href="{{.Base}}">보드로</a></p>
   {{with .Notice}}<p class="notice">{{.}}</p>{{end}}
   {{template "error" .Error}}
 

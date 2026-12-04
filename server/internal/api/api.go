@@ -396,12 +396,17 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /ui/projects.json", s.handleUIProjects)
 	mux.HandleFunc("GET /ui/board.json", s.handleUIBoard)
 	mux.HandleFunc("GET /ui/item.json", s.handleUIItem)
+	mux.HandleFunc("GET /ui/progress.json", s.handleUIProgress)
+	mux.HandleFunc("GET /ui/judgments.json", s.handleUIJudgments)
 	// 서버 보드의 화면 쓰기(handlers_ui.go) - 새 쓰기 길이 아니다: REST 와 같은 서비스를 같은 처리 함수로 부른다. /ui/ 라 출처 대조 ·
 	// 화면 주체(브라우저 쿠키만 - auth.JudgeScreenWriter)를 함께 탄다.
 	mux.HandleFunc("POST /ui/act", s.handleUIAct)
 	mux.HandleFunc("POST /ui/assign", s.handleUIAssign)
 	mux.HandleFunc("POST /ui/add", s.handleUIAdd)
 	mux.HandleFunc("POST /ui/project-view", s.handleUIProjectView)
+	mux.HandleFunc("POST /ui/reclaim", s.handleUIReclaim)
+	mux.HandleFunc("POST /ui/lane-release", s.handleUILaneRelease)
+	mux.HandleFunc("POST /ui/drop", s.handleUIDrop)
 	mux.HandleFunc("GET /api/v1/notices", s.handleNotices) // 꼬리 전용. 세션 카드 파생을 안 돈다
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 	mux.HandleFunc("GET /events", s.handleEvents) // 짧은 별칭. 화면이 이걸 문다

@@ -311,19 +311,30 @@ func (s *server) handleReclaimClaim(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	res, err := s.svc.ReclaimClaim(r.Context(), req.Project,
-		strings.TrimSpace(r.PathValue("id")), req.Actor, req.Reason)
+	// REST 는 본 상태 · 업무 Tx 키 없이 부른다(멱등은 미들웨어 메모리 표 - JudgePersistIdempotency 의 회수 갈래).
+	s.serveReclaim(w, r, service.ReclaimInput{Project: req.Project, ItemID: strings.TrimSpace(r.PathValue("id")),
+		Claimed: req.Actor, Reason: req.Reason})
+}
+
+// serveReclaim 은 선점 회수 하나를 하고 낸다 - REST(handleReclaimClaim)와 화면(handleUIReclaim)이 같이 쓴다. 응답은 서비스가 지은 바이트
+// 그대로다(첫 처리는 결과를 직렬화한 것, 재생은 첫 응답). SSE 알림은 첫 처리만 한다.
+func (s *server) serveReclaim(w http.ResponseWriter, r *http.Request, in service.ReclaimInput) {
+	out, err := s.svc.Reclaim(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	// 회수당한 세션을 액세스 로그의 좌표로 삼는다 — 요청 본문에는 그 세션이 없고,
 	// "누구의 선점이 끊겼나"가 이 한 줄에서 답해져야 한다.
-	infoFrom(r.Context()).setSession(res.Holder)
-	s.publish(r, "claim.reclaim", req.Project, res.Holder, store.ActorPayload(principal(r), req.Actor, map[string]any{
-		"item": clip(res.Item, 100),
-	}))
-	s.writeJSON(w, r, http.StatusOK, res)
+	infoFrom(r.Context()).setSession(out.Result.Holder)
+	if out.Replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+	} else {
+		s.publish(r, "claim.reclaim", in.Project, out.Result.Holder, store.ActorPayload(principal(r), in.Claimed, map[string]any{
+			"item": clip(out.Result.Item, 100),
+		}))
+	}
+	s.writeBody(w, r, out.Status, out.ContentType, out.Body)
 }
 
 // claimLeaveRequest 는 POST /api/v1/claims/leave 의 본문이다.

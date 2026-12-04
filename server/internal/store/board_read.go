@@ -36,6 +36,11 @@ type BoardSession struct {
 	Hostname    string // machine.hostname(세션 열기가 실은 관측)
 	AccountID   string // 세션의 계정(sessionAccountSQL - 세션 행, 비면 기기의 계정). 비면 계정에 안 묶인 세션이다
 	LastSignal  *time.Time
+	// Signals 는 신호 종류마다의 마지막 시각이다(온 적 없는 종류는 키가 없다). 진행 화면은 종류를 접지 않고 나란히 그리고, 활동(prompt ·
+	// tool · commit)과 활동 아닌 것(mcp · push)을 가른다(설계 §4) - LastSignal 은 그 가운데 가장 늦은 것이다(정렬 · 칸반의 나이).
+	Signals map[model.SignalKind]time.Time
+	State   string // 세션 행의 상태 · 표시 이름(진행 화면이 창 밖 · 띄운 세션 줄에 그린다)
+	Label   string
 }
 
 // BoardClaim 은 살아 있는 선점 하나다(풀리지 않은 claim 행).
@@ -265,27 +270,57 @@ func readBoardSessions(ctx context.Context, q Reader, ids map[string]bool) (map[
 		}
 		if err := eachRow(ctx, q,
 			`SELECT s.id, s.machine_id, COALESCE(m.name, ''), COALESCE(m.hostname, ''), COALESCE(`+sessionAccountSQL+`, ''),
-			        (SELECT MAX(g.at) FROM signal g WHERE g.session_id = s.id)
+			        (SELECT MAX(g.at) FROM signal g WHERE g.session_id = s.id), s.state, COALESCE(s.label, '')
 			   FROM session s LEFT JOIN machine m ON m.id = s.machine_id
 			  WHERE s.id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(batch)), ", ")+`)`,
 			args, "보드의 세션 칸", func(r *rowSet) error {
 				var bs BoardSession
 				var last sql.NullString
-				if err := r.Scan(&bs.SessionID, &bs.MachineID, &bs.MachineName, &bs.Hostname, &bs.AccountID, &last); err != nil {
+				if err := r.Scan(&bs.SessionID, &bs.MachineID, &bs.MachineName, &bs.Hostname, &bs.AccountID, &last, &bs.State, &bs.Label); err != nil {
 					return err
 				}
 				t, err := parseNullTime(last)
 				if err != nil {
 					return err
 				}
-				bs.Found, bs.LastSignal = true, t
+				bs.Found, bs.LastSignal, bs.Signals = true, t, map[model.SignalKind]time.Time{}
 				out[bs.SessionID] = bs
+				return nil
+			}); err != nil {
+			return nil, err
+		}
+		// 종류마다의 신호. q 가 읽기 Tx(칸반 스냅숏)면 위 MAX 와 같은 시점이고, 아니면(BoardSessions) 그사이 온 신호 하나만큼 어긋날 수
+		// 있다 - LastSignal 은 정렬에만 쓰고 화면이 그리는 나이는 이 종류별 값이다.
+		if err := eachRow(ctx, q,
+			`SELECT session_id, kind, at FROM signal WHERE session_id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(batch)), ", ")+`)`,
+			args, "보드의 세션 신호", func(r *rowSet) error {
+				var id, kind, ts string
+				if err := r.Scan(&id, &kind, &ts); err != nil {
+					return err
+				}
+				t, err := parseTime(ts)
+				if err != nil {
+					return err
+				}
+				if bs, ok := out[id]; ok && bs.Signals != nil {
+					bs.Signals[model.SignalKind(kind)] = t
+				}
 				return nil
 			}); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+// BoardSessions 는 세션 id 들의 기기 · 계정(sessionAccountSQL) · 마지막 신호다(readBoardSessions - 칸반 스냅숏과 같은 질의). 서버 보드의
+// 진행 화면이 창 안 세션(선점 · 띄움이 없어 스냅숏에 안 든 것)의 사람 축을 채운다.
+func (s *Store) BoardSessions(ctx context.Context, ids []string) (map[string]BoardSession, error) {
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return readBoardSessions(ctx, s.db, set)
 }
 
 // readBoardAccounts 는 계정 표 전부의 보드 칸이다(작은 표 - 서버 하나 = 팀 하나).

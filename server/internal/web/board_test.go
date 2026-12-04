@@ -40,8 +40,9 @@ func scriptOf(t *testing.T, doc string) string {
 	return body
 }
 
-// TestBoardPageAtRootAndDashboardMoved 는 뿌리가 보드이고 옛 한 장이 /dashboard 로 옮겼는지, 보드 문서가 캐시 금지 · HTML 로 나가는지 본다.
-func TestBoardPageAtRootAndDashboardMoved(t *testing.T) {
+// TestBoardPageAtRootAndDashboardRedirects 는 뿌리가 보드이고(캐시 금지 · HTML · 칸반 | 진행 바꾸기), 옛 대시보드 주소가 보드의 진행 화면으로
+// 넘어가며(보던 프로젝트만 싣고 접두 안에 착지), 옛 화면 쓰기 셋(회수 · 폐기 · 줄 회수)의 라우트가 없어졌는지 본다.
+func TestBoardPageAtRootAndDashboardRedirects(t *testing.T) {
 	rec := getBoard(t)
 	if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
 		t.Fatalf("Content-Type = %q", ct)
@@ -53,17 +54,28 @@ func TestBoardPageAtRootAndDashboardMoved(t *testing.T) {
 	for _, col := range []string{board.ColumnWaiting, board.ColumnHuman, board.ColumnRunning, board.ColumnDone} {
 		mustContain(t, doc, `data-col="`+col+`"`, "열 키가 board 의 열 상수와 다르다")
 	}
-	mustContain(t, doc, `<a href="dashboard">진행 · 레인</a>`, "옛 대시보드(진행 · 레인)로 가는 상대 링크가 없다")
+	mustContain(t, doc, `data-page="kanban"`, "머리에 칸반 화면 단추가 없다")
+	mustContain(t, doc, `data-page="progress"`, "머리에 진행 화면 단추가 없다")
+	mustNotContain(t, doc, `href="dashboard"`, "보드가 지운 옛 대시보드로 링크한다")
 	mustContain(t, doc, `--bg:#16181c`, "보드가 공용 팔레트를 안 부른다")
 
 	f := newFixture(t)
-	f.addProject(testProject)
-	code, html := f.get("")
-	if code != http.StatusOK || !strings.Contains(html, "① 지금") {
-		t.Fatalf("%s = %d - 옛 한 장이 거기 없다", screen.DashboardPath, code)
+	for _, c := range []struct{ path, want string }{
+		{screen.DashboardPath + "?project=" + testProject + "&notice=drop&q=x", "/dcp-dev-board/?page=progress&project=" + testProject},
+		{screen.DashboardPath, "/dcp-dev-board/?page=progress"},
+	} {
+		got := f.get(c.path)
+		if got.Code != http.StatusSeeOther {
+			t.Fatalf("GET %s = %d, 바라는 것 303", c.path, got.Code)
+		}
+		if landed := resolveFrom(t, c.path, got.Header().Get("Location")); landed.String() != "http://fd.example"+c.want {
+			t.Errorf("GET %s → %s, 바라는 것 %s", c.path, landed, c.want)
+		}
 	}
-	if strings.Contains(html, `"fd:pure:start";`) {
-		t.Fatalf("%s 가 보드 문서를 낸다", screen.DashboardPath)
+	for _, gone := range []string{"/actions/reclaim", "/actions/drop", "/actions/lane-release"} {
+		if got := f.post(gone, nil); got.Code != http.StatusNotFound {
+			t.Errorf("POST %s = %d, 바라는 것 404(라우트 없음 - 화면 쓰기는 /ui/*)", gone, got.Code)
+		}
 	}
 }
 
@@ -116,8 +128,8 @@ func TestBoardScriptBuildsNoMarkupFromStrings(t *testing.T) {
 func TestBoardPathsAreRelative(t *testing.T) {
 	doc := getBoard(t).Body.String()
 	for _, rel := range []string{`"ui/projects.json"`, `"ui/board.json?project="`, `"ui/item.json?project="`, `"events?project="`,
-		`"ui/act"`, `"ui/assign"`, `"ui/add"`, `"ui/project-view"`,
-		`href="dashboard"`, `href="device"`, `href="admin"`, `action="logout"`} {
+		`"ui/act"`, `"ui/assign"`, `"ui/add"`, `"ui/project-view"`, `"ui/progress.json?project="`, `"ui/judgments.json?project="`,
+		`"ui/reclaim"`, `"ui/lane-release"`, `"ui/drop"`, `href="device"`, `href="admin"`, `action="logout"`} {
 		mustContain(t, doc, rel, "보드가 부르는 상대 경로가 없다")
 	}
 	abs := regexp.MustCompile(`["'](/(?:ui|events|dashboard|device|admin|logout|api)\b[^"']*)["']`)
