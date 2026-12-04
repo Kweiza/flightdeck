@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -10,13 +12,15 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// TestBoardSnapshotLinks 는 칸반 스냅숏의 선행 축(카드 선행 요약 · 막히는 카드)과 마지막 판단 축을 잰다.
+// TestBoardSnapshotLinks 는 칸반 스냅숏의 선행 축(카드 선행 좌표 · 요약 · 막히는 카드)과 마지막 판단 축을 잰다.
 //
 //   - 막히는 카드는 폐기 관문(Dependents · DependentItems)과 같은 판정이다: 살아 있는(open · claimed) 항목만, 교차 프로젝트 선행 포함, 같은
-//     (항목, 선행)이 여러 행이어도 한 번.
+//     (항목, 선행)이 여러 행이어도 한 번. 범위 밖 프로젝트의 것은 수(Hidden)로만 - 좌표 · 요약을 읽지 않는다. 끝난 카드는 아무것도 막지
+//     않는다(judge.ItemDepSatisfied - 키가 없다).
 //   - 다른 카드의 요약은 부모 요약과 같은 범위 판정 하나다: 범위 밖 프로젝트는 제목 · 상태를 읽지 않고(OutOfScope), 원장에 없으면 Missing.
 //   - 마지막 판단은 상세의 판단 전문(JudgmentsForItem)의 첫 판단과 같다(같은 술어 · 같은 차례). 다른 프로젝트의 같은 id 를 겨눈 링크는 안 센다.
-//   - 묶음(boardLinkBatch)을 2 로 줄여도 같다. 축마다 따로 실패한다(보조 축 저장점).
+//   - 묶음(boardLinkBatch)을 2 로 줄여도 같다. 축마다 따로 실패한다(보조 축 저장점): 좌표를 못 읽으면 좌표도 nil, 좌표를 읽은 뒤 막히는 카드 ·
+//     요약이 실패하면 좌표는 남는다. 표 전용 축을 안 물으면(Links 거짓 - 칸반 머리) 아무것도 안 읽는다.
 func TestBoardSnapshotLinks(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		ctx := context.Background()
@@ -36,12 +40,14 @@ func TestBoardSnapshotLinks(t *testing.T) {
 		add("p", "b", model.After{Item: "a"})
 		add("p", "c", model.After{Item: "a"}, model.After{Project: "q", Item: "qa"}, model.After{Item: "gone"}, model.After{Job: "j1"})
 		add("p", "d", model.After{Item: "a"}) // 끝남 - 막히는 카드가 아니다
+		add("p", "f")                         // 끝남 - g 가 기다려도 아무것도 막지 않는다(끝난 선행은 충족)
+		add("p", "g", model.After{Item: "f"})
 		add("p", "e", model.After{Item: "b"}, model.After{Project: "r", Item: "rb"})
 		add("q", "qa")
 		add("q", "qx", model.After{Project: "p", Item: "a"}) // 범위 밖 프로젝트가 a 를 기다린다 - 수만
 		add("r", "rb", model.After{Project: "p", Item: "a"}) // 범위 안 다른 프로젝트 - 좌표 · 제목
 		add("r", "rdone", model.After{Project: "p", Item: "a"})
-		pgExec(t, s, `UPDATE item SET state = 'done', close_reason = '끝', closed_at = created_at WHERE (project = 'p' AND id = 'd') OR (project = 'r' AND id = 'rdone')`)
+		pgExec(t, s, `UPDATE item SET state = 'done', close_reason = '끝', closed_at = created_at WHERE (project = 'p' AND id IN ('d', 'f')) OR (project = 'r' AND id = 'rdone')`)
 		pgExec(t, s, `UPDATE item SET state = 'claimed' WHERE project = 'p' AND id = 'c'`)
 
 		sess := mustSession(t, s, "p", "cc-links")
@@ -64,7 +70,8 @@ func TestBoardSnapshotLinks(t *testing.T) {
 		inPR := func(_ context.Context, _ ScopeReader, project string) (bool, error) {
 			return project == "p" || project == "r", nil
 		}
-		snap, err := s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true, Scope: inPR})
+		axes := BoardAxes{Structure: true, Scope: inPR, Links: true}
+		snap, err := s.BoardSnapshot(ctx, "p", 30, axes)
 		if err != nil || snap.Structure == nil {
 			t.Fatalf("구조 축 = %v", err)
 		}
@@ -73,9 +80,10 @@ func TestBoardSnapshotLinks(t *testing.T) {
 			t.Fatalf("축 실패 = %v · %v", L.AfterErr, L.JudgmentErr)
 		}
 		ref := func(p, id string) model.ItemRef { return model.ItemRef{Project: p, Item: id} }
-		// 막히는 카드: 살아 있는 것만, 프로젝트 · id 순. 폐기 관문의 수 · 이름과 같다.
-		if got, want := L.Dependents["a"], []model.ItemRef{ref("p", "b"), ref("p", "c"), ref("q", "qx"), ref("r", "rb")}; !slices.Equal(got, want) {
-			t.Errorf("a 를 기다리는 카드 = %v, 원하는 것 %v", got, want)
+		// 막히는 카드: 살아 있는 것만, 프로젝트 · id 순. 범위 밖(q)은 수로만. 폐기 관문의 수 · 이름과 같다.
+		if got, want := L.Dependents["a"].Refs, []model.ItemRef{ref("p", "b"), ref("p", "c"), ref("r", "rb")}; !slices.Equal(got, want) ||
+			L.Dependents["a"].Total != 4 || L.Dependents["a"].Hidden != 1 {
+			t.Errorf("a 를 기다리는 카드 = %+v, 원하는 좌표 %v · 전체 4 · 범위 밖 1", L.Dependents["a"], want)
 		}
 		for _, id := range []string{"a", "b", "c", "e"} {
 			n, err := s.Dependents(ctx, "p", id)
@@ -86,21 +94,34 @@ func TestBoardSnapshotLinks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if n != len(L.Dependents[id]) || len(names) != n {
-				t.Errorf("%s: 보드 %d 장 · 폐기 관문 %d 장(%v) - 같은 판정이어야 한다", id, len(L.Dependents[id]), n, names)
+			if n != L.Dependents[id].Total || len(names) != n {
+				t.Errorf("%s: 보드 %d 장 · 폐기 관문 %d 장(%v) - 같은 판정이어야 한다", id, L.Dependents[id].Total, n, names)
 			}
 		}
-		if _, ok := L.Dependents["d"]; ok {
-			t.Error("아무도 안 기다리는 카드에 키가 있다")
+		for _, id := range []string{"d", "f"} { // d 는 아무도 안 기다린다, f 는 g 가 기다리지만 끝났다(충족 - 아무것도 막지 않는다)
+			if d, ok := L.Dependents[id]; ok {
+				t.Errorf("끝난 카드 %s 에 막히는 카드 %+v 가 있다", id, d)
+			}
+		}
+		if n, err := s.Dependents(ctx, "p", "f"); err != nil || n != 1 {
+			t.Fatalf("f 를 기다리는 살아 있는 항목 = %d, %v - 1 이어야 시험이 뜻이 있다", n, err)
+		}
+		// 원래 선행 좌표: 원장 차례 그대로, 선행 없는 카드는 키가 없다.
+		if c := L.After["c"]; len(c) != 4 || c[0].Item != "a" || c[1].Project != "q" || c[3].Job != "j1" {
+			t.Errorf("c 의 선행 좌표 = %+v", c)
+		}
+		if _, ok := L.After["a"]; ok || L.After == nil {
+			t.Errorf("선행 없는 카드 a = %+v", L.After)
 		}
 		// 요약: 범위 안은 제목 · 상태, 범위 밖은 좌표만, 원장에 없으면 Missing. 커밋 · 잡 선행은 요약이 없다.
 		if b := L.Briefs[ref("p", "a")]; b.Missing || b.OutOfScope || b.Brief.Title != "제목 a" || b.Brief.State != model.ItemOpen {
 			t.Errorf("a 요약 = %+v", b)
 		}
-		for _, r := range []model.ItemRef{ref("q", "qa"), ref("q", "qx")} {
-			if b := L.Briefs[r]; !b.OutOfScope || b.Brief.Title != "" || b.Brief.State != "" {
-				t.Errorf("범위 밖 %v 요약 = %+v - 제목 · 상태 없이 OutOfScope 여야 한다", r, b)
-			}
+		if b := L.Briefs[ref("q", "qa")]; !b.OutOfScope || b.Brief.Title != "" || b.Brief.State != "" {
+			t.Errorf("범위 밖 선행 요약 = %+v - 제목 · 상태 없이 OutOfScope 여야 한다", b)
+		}
+		if _, ok := L.Briefs[ref("q", "qx")]; ok {
+			t.Error("범위 밖 막히는 카드의 좌표를 읽었다 - 수로만 남아야 한다")
 		}
 		if b := L.Briefs[ref("r", "rb")]; b.OutOfScope || b.Brief.Title != "제목 rb" {
 			t.Errorf("범위 안 다른 프로젝트 요약 = %+v", b)
@@ -129,18 +150,31 @@ func TestBoardSnapshotLinks(t *testing.T) {
 			t.Error("판단이 없는 카드에 키가 있다")
 		}
 
-		// 축마다 따로 실패한다: 선행이 실패해도 마지막 판단 · 가족 · 카드는 선다(둘 다 nil - 「없음」이 아니라 「모름」).
+		// 축마다 따로 실패한다: 선행이 실패해도 마지막 판단 · 가족 · 카드는 선다(둘 다 nil - 「없음」이 아니라 「모름」). 좌표를 읽은 뒤의
+		// 실패면 좌표는 남는다.
 		s.asideFault = func(axis string) bool { return axis == AxisAfter }
-		snap, err = s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true, Scope: inPR})
+		snap, err = s.BoardSnapshot(ctx, "p", 30, axes)
 		s.asideFault = nil
-		if err != nil || snap.Structure.AfterErr == nil || snap.Structure.Briefs != nil || snap.Structure.Dependents != nil ||
-			snap.Structure.JudgmentErr != nil || len(snap.Structure.LastJudgments) == 0 || snap.Structure.FamilyErr != nil || len(snap.Items) == 0 {
-			t.Fatalf("선행 실패 = %v, %+v - 선행만 실패여야 한다", err, snap.Structure.BoardLinks)
+		mustSnap(t, "선행 실패", err)
+		if snap.Structure.AfterErr == nil || snap.Structure.Briefs != nil || snap.Structure.Dependents != nil ||
+			snap.Structure.JudgmentErr != nil || len(snap.Structure.LastJudgments) == 0 || snap.Structure.FamilyErr != nil || len(snap.Items) == 0 ||
+			len(snap.Structure.After["c"]) != 4 {
+			t.Fatalf("선행 실패 = %v, %+v - 선행만 실패이고 좌표는 남아야 한다", err, snap.Structure.BoardLinks)
+		}
+		// 원래 좌표(item_after)를 못 읽으면 좌표도 「모름」(nil)이고 막히는 카드 · 요약도 안 읽는다. 카드 · 마지막 판단은 선다.
+		s.asideFault = func(axis string) bool { return axis == asideAfterCoords }
+		snap, err = s.BoardSnapshot(ctx, "p", 30, axes)
+		s.asideFault = nil
+		mustSnap(t, "선행 좌표 실패", err)
+		if snap.Structure.AfterErr == nil || snap.Structure.After != nil || snap.Structure.Briefs != nil ||
+			snap.Structure.Dependents != nil || snap.Structure.JudgmentErr != nil || len(snap.Structure.LastJudgments) == 0 || len(snap.Items) == 0 {
+			t.Fatalf("선행 좌표 실패 = %v, %+v - 선행 축 전부 nil · 실패 한 줄이어야 한다", err, snap.Structure.BoardLinks)
 		}
 		s.asideFault = func(axis string) bool { return axis == AxisLastJudgment }
-		snap, err = s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true, Scope: inPR})
+		snap, err = s.BoardSnapshot(ctx, "p", 30, axes)
 		s.asideFault = nil
-		if err != nil || snap.Structure.JudgmentErr == nil || snap.Structure.LastJudgments != nil || snap.Structure.AfterErr != nil ||
+		mustSnap(t, "판단 실패", err)
+		if snap.Structure.JudgmentErr == nil || snap.Structure.LastJudgments != nil || snap.Structure.AfterErr != nil ||
 			len(snap.Structure.Dependents) == 0 {
 			t.Fatalf("판단 실패 = %v, %+v - 마지막 판단만 실패여야 한다", err, snap.Structure.BoardLinks)
 		}
@@ -151,9 +185,69 @@ func TestBoardSnapshotLinks(t *testing.T) {
 			}
 			return false, context.DeadlineExceeded
 		}
-		snap, err = s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true, Scope: failing})
-		if err != nil || snap.Structure.AfterErr == nil || snap.Structure.Briefs != nil || snap.Structure.Dependents != nil {
+		snap, err = s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true, Scope: failing, Links: true})
+		mustSnap(t, "범위 판정 실패", err)
+		if snap.Structure.AfterErr == nil || snap.Structure.Briefs != nil || snap.Structure.Dependents != nil {
 			t.Fatalf("범위 판정 실패 = %v, %+v - 선행 축 실패여야 한다", err, snap.Structure.BoardLinks)
+		}
+		// 표 전용 축을 안 물으면(칸반 머리) 아무것도 안 읽는다 - 실패도 없다(item_after 를 못 읽는 원장에서도).
+		pgExec(t, s, `ALTER TABLE item_after RENAME TO item_after_hidden`)
+		snap, err = s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true, Scope: inPR})
+		pgExec(t, s, `ALTER TABLE item_after_hidden RENAME TO item_after`)
+		mustSnap(t, "표 전용 축 안 물음", err)
+		if L := snap.Structure.BoardLinks; L.After != nil || L.Dependents != nil || L.Briefs != nil || L.LastJudgments != nil ||
+			L.AfterErr != nil || L.JudgmentErr != nil || len(snap.Items) == 0 {
+			t.Fatalf("표 전용 축 안 물음 = %v, %+v - 아무것도 안 읽어야 한다", err, L)
+		}
+	})
+}
+
+// mustSnap 은 축 하나의 실패가 보드 읽기 전체를 실패시키지 않았는가다(실패면 스냅숏이 없다 - 뒤 단정이 nil 을 읽기 전에 멈춘다).
+func mustSnap(t *testing.T, what string, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: 보드 읽기 전체가 실패했다(%v) - 축 하나의 실패는 그 축의 실패 한 줄이어야 한다", what, err)
+	}
+}
+
+// TestBoardDependentsBounded 는 막히는 카드의 상한이 읽기에도 걸리는가다: 카드 하나(hub)를 1000 장이 기다려도(같은 프로젝트 600 · 범위 안 다른
+// 프로젝트 300 · 범위 밖 100) 셈은 전부(Total 1000 · Hidden 100)이고, 좌표는 범위 안 앞 BoardDependentsLimit 개(프로젝트 · id 순)만, 요약도 그
+// 좌표 · 카드 선행만 읽는다.
+func TestBoardDependentsBounded(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		for _, p := range []string{"p", "q", "r"} {
+			seed(t, s, p)
+		}
+		if err := s.AddItem(ctx, model.Item{Project: "p", ID: "hub", Title: "허브", Body: "본문"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			project string
+			n       int
+		}{{"p", 600}, {"r", 300}, {"q", 100}} {
+			pgExec(t, s, `INSERT INTO item (project, id, title, body, created_at) SELECT '`+c.project+`', 'k' || lpad(g::text, 4, '0'), '제목 ' || g, '본문', `+
+				`'2026-01-01T00:00:00Z' FROM generate_series(1, `+strconv.Itoa(c.n)+`) g`)
+			pgExec(t, s, `INSERT INTO item_after (project, item_id, dep_item, dep_project) SELECT '`+c.project+`', 'k' || lpad(g::text, 4, '0'), 'hub', 'p' `+
+				`FROM generate_series(1, `+strconv.Itoa(c.n)+`) g`)
+		}
+		notQ := func(_ context.Context, _ ScopeReader, project string) (bool, error) { return project != "q", nil }
+		snap, err := s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true, Scope: notQ, Links: true})
+		if err != nil || snap.Structure == nil || snap.Structure.AfterErr != nil {
+			t.Fatalf("스냅숏 = %v, %+v", err, snap.Structure)
+		}
+		L := snap.Structure.BoardLinks
+		d := L.Dependents["hub"]
+		if d.Total != 1000 || d.Hidden != 100 || len(d.Refs) != BoardDependentsLimit || d.Refs[0] != (model.ItemRef{Project: "p", Item: "k0001"}) ||
+			d.Refs[BoardDependentsLimit-1] != (model.ItemRef{Project: "p", Item: fmt.Sprintf("k%04d", BoardDependentsLimit)}) {
+			t.Fatalf("hub 를 기다리는 카드 = 전체 %d · 범위 밖 %d · 좌표 %d %v", d.Total, d.Hidden, len(d.Refs), d.Refs)
+		}
+		// 요약은 그 좌표(20)와 카드들의 선행(hub 하나)만 읽었다 - 기다리는 1000 장의 좌표를 담지 않는다.
+		if len(L.Briefs) != BoardDependentsLimit+1 {
+			t.Fatalf("요약 %d 개 - 범위 안 앞 %d 개 + 선행 hub 하나여야 한다", len(L.Briefs), BoardDependentsLimit)
+		}
+		if n, err := s.Dependents(ctx, "p", "hub"); err != nil || n != d.Total {
+			t.Fatalf("폐기 관문 수 = %d, %v - 보드 셈 %d 와 같아야 한다", n, err, d.Total)
 		}
 	})
 }

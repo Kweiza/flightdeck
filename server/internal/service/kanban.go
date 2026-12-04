@@ -63,12 +63,14 @@ type KanbanCard struct {
 	// Family 는 가족 칩 재료(부모 요약 · 자식 n/m · 닫을 차례)다. 못 읽었으면 null 이고 실패 한 줄(family)이다.
 	Family *KanbanFamily `json:"family"`
 	// After 는 이 카드의 선행 조건이다(item_after - 원장 순서 그대로, 없으면 빈 목록). 표 · 타임라인의 선행 칩(이 카드를 막는 것) 재료다.
+	// 선행 좌표를 못 읽었으면 null 이고 실패 한 줄(after)이다. 칸반 한 장(board.json)은 이 축을 안 읽어 늘 null 이다(실패가 아니다).
 	After []KanbanAfter `json:"after"`
-	// Blocks 는 이 카드를 선행으로 거는 살아 있는 카드다(이 카드가 막는 것 - 표의 선행 칩). 선행 축을 못 읽었으면 null 이고 실패 한 줄
-	// (after)이다. 카드 상세(item.json)의 카드는 싣지 않는다(null - 상세는 판단 · 가족 전문을 따로 싣는다).
+	// Blocks 는 이 카드를 선행으로 거는 살아 있는 카드다(이 카드가 막는 것 - 표의 선행 칩). 끝난 카드는 아무것도 막지 않는다(빈 목록 -
+	// 선행 판정 judge.ItemDepSatisfied 와 같은 규칙, 버린 카드는 그대로 센다). 선행 축을 못 읽었으면 null 이고 실패 한 줄(after)이다. 칸반 한
+	// 장(board.json)과 카드 상세(item.json)의 카드는 싣지 않는다(null - 상세는 판단 · 가족 전문을 따로 싣는다).
 	Blocks *KanbanBlocks `json:"blocks"`
 	// LastJudgment 는 이 카드에 걸린 가장 늦은 판단 한 줄이다(상세 판단 전문의 첫 판단과 같은 판정). 판단이 없으면 null, 축을 못 읽었으면
-	// null 이고 실패 한 줄(last_judgment)이다. 카드 상세의 카드는 싣지 않는다(null).
+	// null 이고 실패 한 줄(last_judgment)이다. 칸반 한 장과 카드 상세의 카드는 싣지 않는다(null).
 	LastJudgment *KanbanJudgmentLine `json:"last_judgment"`
 }
 
@@ -90,7 +92,7 @@ type KanbanAfter struct {
 
 // KanbanBlocks 는 이 카드가 막는 카드(이 카드를 선행으로 거는 open · claimed 카드 - 폐기 관문 store.Dependents 와 같은 판정)다. Items 는
 // 읽기 범위 안의 것 중 앞 BoardBlocksLimit 개(프로젝트 · id 순 요약), Total 은 전부의 수, Hidden 은 그중 읽기 범위 밖이라 좌표 · 제목 없이
-// 센 수다(가족 자식 셈의 범위 밖과 같은 꼴).
+// 센 수다(가족 자식 셈의 범위 밖과 같은 꼴). 원장도 그 상한까지만 좌표 · 요약을 읽는다(store.readBoardDependents - 수는 셈 질의).
 type KanbanBlocks struct {
 	Items  []model.ItemBrief `json:"items"`
 	Total  int               `json:"total"`
@@ -98,7 +100,7 @@ type KanbanBlocks struct {
 }
 
 // BoardBlocksLimit 는 카드 하나의 막는 카드 목록 상한이다(셈은 상한 없이 전부 - 응답 크기가 카드 수 × 이 상한 × 제목 상한으로 묶인다).
-const BoardBlocksLimit = 20
+const BoardBlocksLimit = store.BoardDependentsLimit
 
 // KanbanJudgmentLine 은 카드의 마지막 판단 한 줄이다: 판단 id · 종류 · 한 줄(board.JudgmentLine) · 시각. 본문 · 쓴 세션은 싣지 않는다.
 type KanbanJudgmentLine struct {
@@ -127,12 +129,11 @@ func kanbanAfters(project string, as []model.After, briefs map[model.ItemRef]sto
 	return out
 }
 
-// kanbanBlocks 는 카드 하나를 선행으로 거는 살아 있는 카드 좌표 deps(프로젝트 · id 순)를 칸 꼴로 옮긴다: 범위 밖은 Hidden 수로만, 범위 안은
-// 앞 BoardBlocksLimit 개 요약. 순수 함수다.
-func kanbanBlocks(deps []model.ItemRef, briefs map[model.ItemRef]store.BoardBrief) *KanbanBlocks {
-	out := &KanbanBlocks{Items: []model.ItemBrief{}}
-	for _, ref := range deps {
-		out.Total++
+// kanbanBlocks 는 카드 하나를 선행으로 거는 살아 있는 카드 deps(셈 · 범위 안 앞 몇 개 좌표 - 프로젝트 · id 순)를 칸 꼴로 옮긴다: 수는 원장
+// 셈 그대로, 좌표는 요약으로(요약이 범위 밖이라 하면 그 좌표도 수로만). 순수 함수다.
+func kanbanBlocks(deps store.BoardDeps, briefs map[model.ItemRef]store.BoardBrief) *KanbanBlocks {
+	out := &KanbanBlocks{Items: []model.ItemBrief{}, Total: deps.Total, Hidden: deps.Hidden}
+	for _, ref := range deps.Refs {
 		b, ok := briefs[ref]
 		if !ok {
 			b = store.BoardBrief{Brief: model.ItemBrief{ItemRef: ref}, Missing: true}
@@ -148,12 +149,13 @@ func kanbanBlocks(deps []model.ItemRef, briefs map[model.ItemRef]store.BoardBrie
 	return out
 }
 
-// kanbanJudgmentLine 은 마지막 판단 재료를 한 줄 칸으로 옮긴다(재료가 없으면 nil). 순수 함수다.
+// kanbanJudgmentLine 은 마지막 판단 재료를 한 줄 칸으로 옮긴다(재료가 없으면 nil): 제목 · 본문의 토큰 꼴을 먼저 가리고(auth.RedactTokens -
+// 판단 첫 줄에 붙여 넣은 토큰이 목록 응답에 실리지 않게) 줄을 짓는다(board.JudgmentLine - 첫 줄 · 상한에서 자름). 순수 함수다.
 func kanbanJudgmentLine(l store.BoardJudgmentLine, ok bool) *KanbanJudgmentLine {
 	if !ok {
 		return nil
 	}
-	return &KanbanJudgmentLine{ID: l.ID, Kind: l.Kind, Line: board.JudgmentLine(l.Title, l.Body), At: l.At}
+	return &KanbanJudgmentLine{ID: l.ID, Kind: l.Kind, Line: board.JudgmentLine(auth.RedactTokens(l.Title), auth.RedactTokens(l.Body)), At: l.At}
 }
 
 // KanbanViewer 는 화면을 보는 주체다. Account 가 nil 이면 계정 없는 주체(전환 단계의 공용 토큰 · 무인증)이거나 그 계정 행을 못 찾았다 -

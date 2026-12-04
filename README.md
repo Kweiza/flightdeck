@@ -409,8 +409,11 @@ grouping stay in the address (`col` · `sort` · `group`).
 The tab bar above the kanban and the table holds 「내 차례」 (my turn, the first tab) · 「전체」 (all) · saved views · 「보기 저장」 (save
 view) · 「탭 관리」 (manage tabs). Save the current screen under a name as just for you or shared (everyone who sees the project); a tab
 brings back its filters · page · columns · sort · grouping. Change something on a tab and 「바뀜」 (changed) appears with 「되돌리기」 (revert)
-and 「이 보기에 저장」 (save into this view). 「탭 관리」 sets each person's tab order and hidden tabs. If another tab or window changed the same
-view or the tab positions in the meantime, nothing is overwritten - the screen reads the current values again and says so. The timeline page
+and 「이 보기에 저장」 (save into this view). 「이 보기에 저장」 overwrites only the settings you changed on this screen and keeps the rest
+(settings this screen cannot draw, the timeline kind). Only a filter the server has accepted is saved (not before its answer arrives, not
+a refused filter). 「탭 관리」 sets each person's tab order and hidden tabs. If another tab or window changed the view you opened in the
+meantime, 「그사이 바뀜」 (changed elsewhere) appears with 「새 판 열기」 (open the new version), and 「이 보기에 저장」 is refused instead of
+overwriting. If the tab positions changed in the meantime, the screen reads the current values again and says so. The timeline page
 comes in the next version (a view of that kind opens as a table). Details are in DESIGN "서버 보드", "표 보기 · 보기 탭 줄".
 
 「갈래」 (branches, `?page=subprojects`) in the header is where you view and edit the subproject definitions. The 「갈래 관리」 (manage

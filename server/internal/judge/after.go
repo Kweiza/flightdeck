@@ -86,6 +86,10 @@ func AfterItemKey(a model.After) string {
 	return a.Project + "/" + a.Item
 }
 
+// ItemDepSatisfied 는 상태 st 인 항목이 선행으로서 충족인가다 - 끝남(done)만이다(버림은 영영 안 풀린다 - AfterDroppedDep). 선행 판정
+// (afterOneReason)과 서버 보드의 막히는 카드(끝난 카드는 아무것도 막지 않는다)가 이 하나를 쓴다. 순수 함수다.
+func ItemDepSatisfied(st model.ItemState) bool { return st == model.ItemDone }
+
 // AfterSatisfied 는 선행 조건이 전부 충족됐는지 판정한다.
 //
 // 미충족 사유를 **전부** 돌려준다. 첫 사유에서 끊으면 "하나 풀었더니 또 하나"가 반복되고,
@@ -127,9 +131,10 @@ func afterOneReason(a model.After, f AfterFacts) string {
 		if !known {
 			return fmt.Sprintf("%s: dep_item=%s 의 상태를 조회하지 않았다", AfterUnknown, key)
 		}
-		switch st {
-		case model.ItemDone:
+		if ItemDepSatisfied(st) {
 			return ""
+		}
+		switch st {
 		case model.ItemDropped:
 			// 기다림의 끝이 없다. 이 사유를 "아직"과 같은 코드로 내면 항목이 영구히 굶는다.
 			return fmt.Sprintf("%s: dep_item=%s 이(가) 폐기됐다 — 기다려도 안 풀린다. 선행을 고쳐라",

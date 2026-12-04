@@ -462,12 +462,18 @@ var FDPure = (function () {
     st.mine = turnMine || (!all && !explicit && !turns.length);
     return st;
   }
-  // filterPairs 는 거르기 상태 s 의 거르기 쌍이다(내 차례 · 머리 칸 · 주소 거르기 - 칸반 질의와 화면 주소가 같이 쓴다). trimQ 면 검색어의 앞뒤
-  // 공백을 빼고 비면 안 싣는다(서버 질의 - 공백뿐인 검색은 서버가 400 이다).
+  // normalQ 는 검색 낱말의 서버 정규형이다(board.normalQ 와 같은 규칙 - Go 시험 픽스처가 맞댄다): 탭 · 줄바꿈(\t \n \r)을 공백으로 펴고 앞뒤의
+  // 공백(Go unicode.IsSpace - strings.TrimSpace)을 걷는다. JS 의 trim 은 걷는 글자가 다르다(U+FEFF 를 걷고 U+0085 를 안 걷는다) - 질의 · 저장 ·
+  // 「바뀜」 맞대기가 이 하나를 쓴다(저장한 바로 뒤 「바뀜」이 뜨지 않게).
+  var GO_SPACE = "\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000";
+  var Q_EDGE = new RegExp("^[" + GO_SPACE + "]+|[" + GO_SPACE + "]+$", "g");
+  function normalQ(v) { return String(v === null || v === undefined ? "" : v).replace(/[\t\n\r]/g, " ").replace(Q_EDGE, ""); }
+  // filterPairs 는 거르기 상태 s 의 거르기 쌍이다(내 차례 · 머리 칸 · 주소 거르기 - 칸반 질의와 화면 주소가 같이 쓴다). trimQ 면 검색어를 서버
+  // 정규형(normalQ)으로 다듬고 비면 안 싣는다(서버 질의 - 공백뿐인 검색은 서버가 400 이다).
   function filterPairs(s, trimQ) {
     var out = s.mine ? [["turn", "mine"]] : [];
     HEAD_KEYS.forEach(function (k) {
-      var v = k === "q" && trimQ ? String(s.q || "").trim() : s[k];
+      var v = k === "q" && trimQ ? normalQ(s.q) : s[k];
       if (v) out.push([k, v]);
     });
     (s.extra || []).forEach(function (kv) { out.push(kv); });
@@ -732,12 +738,15 @@ var FDPure = (function () {
     S.branch = ""; // 갈래 이름은 그 프로젝트의 것이다 - 열 안 묶기(group)는 둔다
     S.assignee = ""; // 담당자 · 주소의 그 밖 거르기(부모 · 기기 …)도 그 프로젝트의 칸반을 거른 것이다
     S.extra = [];
-    S.refused = ""; // 거르기 거절 글은 그 프로젝트 질의의 것이다
+    S.refused = ""; // 거르기 거절 글 · 받은 답의 거르기 열쇠는 그 프로젝트 질의의 것이다
+    S.boardQ = "";
     S.cands = null; // 부모 묶기 후보(그때 읽은 그 프로젝트 칸반 카드)도 그 프로젝트의 것이다
     S.subs = null; // 갈래 관리 한 장과 열린 편집 칸(그 프로젝트 · 개정에 묶였다 - 초안은 drafts 에 남는다)
     S.subForm = null;
-    S.views = null; // 저장된 보기 · 탭 자리 · 지금 탭 · 편 탭 칸은 그 프로젝트의 것이다(보기 id 는 프로젝트 안 좌표)
+    S.views = null; // 저장된 보기 · 목록 실패 줄 · 탭 자리 · 지금 탭 · 편집 기준 · 편 탭 칸은 그 프로젝트의 것이다(보기 id 는 프로젝트 안 좌표)
+    S.viewsErr = "";
     S.tab = "";
+    S.tabBase = null;
     S.tabPanel = null;
     S.seqV = (S.seqV || 0) + 1;
     var f = S.dec || {}; // 결정 거르기: 카드 · 쓴 사람 · 쪽은 그 프로젝트의 것이라 비우고, 검색어 · 기간은 둔다
@@ -1527,26 +1536,34 @@ var FDPure = (function () {
     if ((n = f.children) && n.total) { v = known(c.title, c.title, cardKey(c.project, c.id)); v.self = true; return v; }
     return NONE;
   }
-  // afterCounts 는 카드 c 의 선행 셈이다: open = 아직 안 끝난 카드 선행(끝남 아닌 상태 - 원장에 없음 · 범위 밖 · 요약 못 읽음도 든다) + 잡,
-  // all = 선행 전부, blocks = 이 카드가 막는 카드 수(서버 셈 - 못 읽었으면 null).
+  // afterCounts 는 카드 c 의 선행 셈이다: open = 안 끝났다고 아는 카드 선행(읽은 상태가 끝남이 아님 - 선행 판정의 충족은 끝남뿐이다, 원장에 없음),
+  // unknown = 상태를 모르는 선행(읽기 범위 밖 · 요약을 못 읽음 · 잡 · 커밋 - 보드는 그 상태를 안 읽는다: 열림으로 세지 않는다), all = 선행 전부,
+  // blocks = 이 카드가 막는 카드 수(서버 셈 - 못 읽었으면 null).
   function afterCounts(c) {
-    var open = 0;
-    (c.after || []).forEach(function (a) { if (a.item ? a.state !== "done" : !!a.job) open++; });
-    return { open: open, all: (c.after || []).length, blocks: c.blocks ? c.blocks.total : null };
+    var open = 0, unknown = 0, as = c.after || [];
+    as.forEach(function (a) {
+      if (a.item && (a.missing || (a.state && a.state !== "done"))) open++;
+      else if (!a.item || !a.state) unknown++;
+    });
+    return { open: open, unknown: unknown, all: as.length, blocks: c.blocks ? c.blocks.total : null };
   }
-  function afterVal(c) {
+  // afterVal 은 선행 칸 값이다: 선행 축을 못 읽었거나(실패 한 줄 after) 막히는 수를 모르면(blocks null) 미확인(정렬 · 묶기에서 늘 뒤 - 칸에는
+  // 좌표 칩이 남는다), 선행 · 막히는 것 둘 다 없으면 없음, 그 밖은 [열린 선행 수, 막는 수].
+  function afterVal(c, x) {
     var k = afterCounts(c);
-    if (!k.all && k.blocks === 0) return NONE;
-    if (!k.all && k.blocks === null) return UNK;
-    return known([k.open, k.blocks || 0], "막는 것 " + k.open + "/" + k.all + " · 막히는 것 " + (k.blocks === null ? UNKNOWN : k.blocks));
+    if ((x && x.failed.after) || k.blocks === null) return UNK;
+    if (!k.all && !k.blocks) return NONE;
+    return known([k.open, k.blocks], "막는 것 " + k.open + "/" + k.all + (k.unknown ? " (상태 " + UNKNOWN + " " + k.unknown + ")" : "") +
+      " · 막히는 것 " + k.blocks);
   }
   function judgmentVal(c, x) {
     var j = c.last_judgment;
     if (!j) return x.failed.last_judgment || c.last_judgment === undefined ? UNK : NONE;
     return timeVal(j.at, "[" + j.kind + "] " + j.line);
   }
+  // labelVals 는 꼬리표 묶기 값이다(카드가 꼬리표마다 한 번 - 원장에 같은 꼬리표가 둘이어도 한 번).
   function labelVals(c) {
-    var ls = c.labels || [];
+    var ls = (c.labels || []).filter(function (l, i, xs) { return xs.indexOf(l) === i; });
     return ls.length ? ls.map(function (l) { return known(l, l, l); }) : [NONE];
   }
   // VALS 는 표 열 · 정렬 · 묶기 키(서버 board.ViewColumnKeys · ViewGroupKeys)마다 머리 글과 값 읽는 법이다. 키 목록은 서버가 준다(projects.json) -
@@ -1568,6 +1585,15 @@ var FDPure = (function () {
     label: { name: "꼬리표", many: labelVals }
   };
   // tableCtx 는 칸 값을 읽는 데 필요한 응답 v 의 사실이다: 서버 시각(나이), 갈래 이름(branchNames - 갈래 없는 프로젝트면 null), 실패 축.
+  // TABLE_AXES 는 표에만 있는 칸의 축(그 열 · 정렬 키와 같은 이름)이다. screenFailures 는 화면 page 에 그릴 실패 줄이다: 칸반은 표 전용 축을 안
+  // 그린다(서버도 안 읽는다), 표는 보이는 열이나 정렬 키의 것만(안 그린 칸의 실패를 「그 칸은 미확인」이라 말하지 않는다).
+  var TABLE_AXES = ["after", "last_judgment"];
+  function screenFailures(failures, page, cols, sort) {
+    return (failures || []).filter(function (f) {
+      if (TABLE_AXES.indexOf(f.axis) < 0) return true;
+      return page === "table" && ((cols || []).indexOf(f.axis) >= 0 || (!!sort && sort.key === f.axis));
+    });
+  }
   function tableCtx(v) {
     var failed = {};
     ((v && v.failures) || []).forEach(function (f) { failed[f.axis] = true; });
@@ -1658,6 +1684,7 @@ var FDPure = (function () {
   // 서버 상한까지, 나머지는 수 · 범위 밖은 수만). 범위 밖 선행은 제목 없이, 요약을 못 읽었으면 좌표와 「제목 미확인」.
   function afterChips(c, x) {
     var out = [], b = c.blocks, shown;
+    if (!c.after) out.push({ t: "선행 " + UNKNOWN, cls: "bad" }); // 선행 좌표를 못 읽었다(null) - 「선행 없음」으로 지어 내지 않는다
     (c.after || []).forEach(function (a) {
       if (a.sha) { out.push({ t: "← 커밋 " + a.sha.slice(0, 12), cls: "" }); return; }
       if (a.job) { out.push({ t: "← 잡 " + a.job, cls: "" }); return; }
@@ -1665,7 +1692,7 @@ var FDPure = (function () {
       if (a.out_of_scope) { out.push({ t: "← 읽기 범위 밖 " + other + a.item, cls: "span" }); return; }
       if (a.missing) { out.push({ t: "← " + other + a.item + " (원장에 없음)", cls: "bad" }); return; }
       if (!a.state) { out.push({ t: "← " + other + a.item + " (제목 " + UNKNOWN + ")", cls: x.failed.after ? "bad" : "" }); return; }
-      out.push({ t: "← " + (a.title || a.item) + " · " + (STATE_NAMES[a.state] || a.state), cls: a.state === "done" ? "" : a.state === "dropped" ? "bad" : "turn" });
+      out.push({ t: "← " + other + (a.title || a.item) + " · " + (STATE_NAMES[a.state] || a.state), cls: a.state === "done" ? "" : a.state === "dropped" ? "bad" : "turn" });
     });
     if (!b) { // 선행 축을 못 읽었다(실패 한 줄 after) - 「막히는 것 없음」으로 지어 내지 않는다
       out.push({ t: "막히는 것 " + UNKNOWN, cls: "bad" });
@@ -1732,14 +1759,23 @@ var FDPure = (function () {
     return { page: page, mine: f.mine, q: f.q, label: f.label, branch: f.branch, assignee: f.assignee, extra: f.extra, group: v.group,
       tgroup: v.tgroup, cols: v.cols, sort: v.sort, tab: v.tab };
   }
-  // sameAddress 는 주소 쌍 둘이 같은 화면인가다(차례 무관 · tab · item · done 빼고).
-  function sameAddress(a, b) {
-    var norm = function (ps) {
-      return (ps || []).filter(function (kv) { return kv[0] !== "tab" && kv[0] !== "item" && kv[0] !== "done"; })
-        .map(function (kv) { return kv[0] + "=" + kv[1]; }).sort().join("&");
-    };
-    return norm(a) === norm(b);
+  // addressKey 는 주소 쌍 ps 의 맞대기 꼴이다(sameAddress): 화면 칸 tab · item · done 은 빼고, 묶기 · 열(group · col)은 차례 그대로의 목록(차례가
+  // 뜻이다 - 「부모 > 꼬리표」와 「꼬리표 > 부모」는 다른 화면), 그 밖 키(거르기 · 화면 · 정렬)는 키마다 값 목록을 차례 무관으로(같은 키 여러 값은
+  // OR) 둔다. 검색어는 서버 정규형(normalQ)으로 맞대고 비면 뺀다(질의에 안 실리는 공백 검색은 같은 화면). 키 · 값의 경계는 JSON 이 지킨다(값 안의
+  // & = 가 다른 쌍으로 읽히지 않는다 - 값 하나 「a&label=b」 ≠ 값 둘 a · b).
+  function addressKey(ps) {
+    var by = {};
+    (ps || []).forEach(function (kv) {
+      var k = kv[0], v = kv[1];
+      if (k === "tab" || k === "item" || k === "done") return;
+      if (k === "q" && (v = normalQ(v)) === "") return;
+      if (!Object.prototype.hasOwnProperty.call(by, k)) by[k] = [];
+      by[k].push(v);
+    });
+    return JSON.stringify(Object.keys(by).sort().map(function (k) { return [k, k === "group" || k === "col" ? by[k] : by[k].slice().sort()]; }));
   }
+  // sameAddress 는 주소 쌍 둘이 같은 화면인가다(addressKey).
+  function sameAddress(a, b) { return addressKey(a) === addressKey(b); }
   // tabPage 는 저장된 보기 t 를 여는 화면이다(칸반이 아니면 표 - 타임라인은 이 판이 못 그려 표로 연다).
   function tabPage(t) { return t.kind === "kanban" ? "kanban" : "table"; }
   // tabAddress 는 탭 t 의 주소 쌍이다(addressPairs 와 같은 꼴 - tab · item 빼고). 고정 탭은 칸반 · 내 차례 / 칸반 · 거르기 없음, 저장된 보기는
@@ -1757,34 +1793,103 @@ var FDPure = (function () {
   function tabsOf(views) {
     return FIXED_TABS.concat(((views && views.views) || []).filter(function (t) { return !t.hidden; }));
   }
-  // currentTab 은 지금 탭이다: {id, changed}. s.tab 이 있는 탭(숨긴 보기 포함)이면 그것, 없으면 주소가 같은 고정 탭, 그 밖은 없음("").
-  // changed 는 지금 주소가 그 탭의 주소와 다른가다(「바뀜」 - 되돌리기 · 이 보기에 저장).
+  // isFixedTab 은 탭 id 가 고정 탭(내 차례 · 전체)인가다.
+  function isFixedTab(id) { return id === TAB_MINE || id === TAB_ALL; }
+  // currentTab 은 지금 탭이다: {id, tab(목록의 그 보기 - 지금 판, 고정 탭이면 그 탭), base(편집 기준), changed, stale}.
+  //   ★ s.tab 이 저장된 보기면 기준은 s.tabBase(그 보기를 연 때의 판 - 목록을 다시 읽어도 올리지 않는다: baseAfterList), 기준이 아직 없으면 목록의
+  //     그 보기(숨긴 보기 포함). changed 는 지금 주소가 기준의 주소와 다른가(「바뀜」 - 되돌리기 · 이 보기에 저장), stale 은 목록의 판(rev)이 기준과
+  //     다른가다(「그사이 바뀜」 - 다른 곳에서 고쳤다: [이 보기에 저장]은 기준 rev 를 실어 서버가 409 로 막고, [새 판 열기]가 목록의 판을 연다).
+  //   ★ 그 밖(고정 탭 · 없음 · 목록에 없는 보기 id)은 주소가 같은 고정 탭이 지금 탭이다(「내 차례」에서 [전체 보기]를 누르면 「전체」), 같은 것이
+  //     없으면 붙은 고정 탭(바뀜) · 없음("").
   function currentTab(s, views) {
-    var all = FIXED_TABS.concat((views && views.views) || []), here = addressPairs(s), t = null;
-    if (s.tab) t = all.filter(function (x) { return x.id === s.tab; })[0] || null;
-    if (!t) t = FIXED_TABS.filter(function (x) { return sameAddress(tabAddress(x, s.project), here); })[0] || null;
-    return t ? { id: t.id, tab: t, changed: !sameAddress(tabAddress(t, s.project), here) } : { id: "", tab: null, changed: false };
+    var here = addressPairs(s), t = null, base = null;
+    if (s.tab && !isFixedTab(s.tab)) {
+      t = ((views && views.views) || []).filter(function (x) { return x.id === s.tab; })[0] || null;
+      base = keepBase(s.tabBase, s.tab, t);
+    }
+    if (!base) base = FIXED_TABS.filter(function (x) { return sameAddress(tabAddress(x, s.project), here); })[0] ||
+      FIXED_TABS.filter(function (x) { return x.id === s.tab; })[0] || null;
+    if (!base) return { id: "", tab: null, base: null, changed: false, stale: false };
+    return { id: base.id, tab: base.fixed ? base : t, base: base, changed: !sameAddress(tabAddress(base, s.project), here),
+      stale: !base.fixed && !!t && t.rev !== base.rev };
   }
-  // specFilter 는 거르기 쌍을 보기 spec 의 filter 로 옮긴다: 한 값 키(single - projects.json filter_single)는 글, 나머지는 목록(같은 키 여러 값은
-  // 주소 차례 그대로). project · view 는 거르기가 아니다(좌표 · 화면 칸).
+  // keepBase 는 편집 기준 규칙 하나다: 기준 base 가 이미 그 보기(id)면 그대로(목록의 rev 가 더 높아도 올리지 않는다 - 사람이 연 판이 기준이다),
+  // 아니면 목록의 그 보기 t. baseAfterList 는 보기 목록 views 를 새로 받은 뒤의 편집 기준이다: 지금 탭 tab 이 목록의 저장된 보기면 keepBase,
+  // 고정 탭 · 목록에 없으면 null.
+  function keepBase(base, id, t) { return base && base.id === id ? base : t; }
+  function baseAfterList(base, tab, views) {
+    var t = ((views && views.views) || []).filter(function (x) { return x.id === tab; })[0];
+    if (!tab || isFixedTab(tab) || !t) return null;
+    return keepBase(base, tab, t);
+  }
+  // specFilter 는 거르기 쌍을 보기 spec 의 filter 로 옮긴다: {filter, dup}. 한 값 키(single - projects.json filter_single)는 글, 나머지는 목록(같은
+  // 키 여러 값은 주소 차례 그대로). project · view 는 거르기가 아니다(좌표 · 화면 칸). 한 값 키가 되풀이되면 dup 에 그 키를 적는다(서버 질의
+  // board.ParseFilterQuery 가 거절하는 꼴 - 마지막 값만 남겨 저장하면 거절된 화면과 다른 보기가 된다).
   function specFilter(pairs, single) {
-    var f = {};
+    var f = {}, dup = "";
     (pairs || []).forEach(function (kv) {
-      var k = kv[0], v = kv[1];
+      var k = kv[0], v = kv[1], has = Object.prototype.hasOwnProperty.call(f, k);
       if (k === "project" || k === "view") return;
-      if ((single || []).indexOf(k) >= 0) f[k] = v;
-      else (f[k] = f[k] || []).push(v);
+      if ((single || []).indexOf(k) >= 0) { if (has) dup = dup || k; f[k] = v; }
+      else (has ? f[k] : (f[k] = [])).push(v);
     });
-    return f;
+    return { filter: f, dup: dup };
   }
-  // viewSpecOf 는 지금 화면 상태 s 를 보기로 저장할 꼴이다: {kind, spec: {filter, group, columns, sort}} - 표면 표 묶기 · 고른 열(비면 기본 열 -
-  // 주소와 같은 뜻) · 정렬, 칸반이면 열 안 묶기 하나. 거르기는 칸반 질의와 같은 쌍(filterPairs - 검색은 앞뒤 공백 뺌)이다. tabAddress 를 지나면
-  // 지금 주소(addressPairs)와 같다 - 저장한 바로 뒤 「바뀜」이 뜨지 않는다.
+  // viewSpecOf 는 지금 화면 상태 s 를 보기로 저장할 꼴이다: {kind, spec: {filter, group, columns, sort}, error?} - 표면 표 묶기 · 고른 열(비면 기본
+  // 열 - 주소와 같은 뜻) · 정렬, 칸반이면 열 안 묶기 하나. 거르기는 칸반 질의와 같은 쌍(filterPairs - 검색은 서버 정규형)이다. tabAddress 를 지나면
+  // 지금 주소(addressPairs)와 같다 - 저장한 바로 뒤 「바뀜」이 뜨지 않는다. 한 값 키를 되풀이한 화면이면 error(저장하지 않는다).
   function viewSpecOf(s, single) {
-    var table = s.page === "table";
-    return { kind: table ? "table" : "kanban", spec: { filter: specFilter(filterPairs(s, true), single),
+    var table = s.page === "table", f = specFilter(filterPairs(s, true), single);
+    var out = { kind: table ? "table" : "kanban", spec: { filter: f.filter,
       group: table ? (s.tgroup || []).slice(0, 2) : s.group ? [s.group] : [], columns: table ? (s.cols || []).slice() : [],
       sort: table && s.sort ? { key: s.sort.key, desc: !!s.sort.desc } : null } };
+    if (f.dup) out.error = "한 값만 받는 거르기 키(" + f.dup + ")를 되풀이한 화면이다 - 서버도 이 거르기를 거절한다.";
+    return out;
+  }
+  // specPart 는 spec 칸 k 값 v 의 맞대기 꼴이다: 거르기는 키마다 값을 차례 무관으로(같은 키 여러 값은 OR), 묶기 · 열 · 정렬은 그대로(차례가 뜻이다).
+  function specPart(k, v) {
+    if (k !== "filter" || !v || typeof v !== "object") return JSON.stringify(v === undefined ? null : v);
+    return JSON.stringify(Object.keys(v).sort().map(function (key) { return [key, Array.isArray(v[key]) ? v[key].slice().sort() : v[key]]; }));
+  }
+  // specUpdate 는 [이 보기에 저장]의 꼴이다({kind, spec, error?}): 기준 base(연 때의 보기)의 spec 에 사람이 이 화면에서 바꾼 칸만 지금 값을 넣는다.
+  // 연 바로 뒤의 화면(readAddress(tabAddress(base)) - applyTab 과 같은 길)과 지금 화면 s 를 viewSpecOf 로 같은 꼴로 지어 칸(filter · group · columns ·
+  // sort)마다 맞대고, 같은 칸은 base 의 원문 그대로 둔다 - 이 화면이 못 그려 열 때 버린 칸(칸반 보기의 두 번째 묶기 · 열 · 정렬)이 남는다. 종류도
+  // 화면(칸반 · 표)을 바꿨을 때만 지금 화면이다(타임라인 보기는 표로 열려도 timeline 그대로). lists 는 주소를 읽을 서버 키 표(readAddress)다.
+  function specUpdate(s, base, single, lists) {
+    var now = viewSpecOf(s, single), st = readAddress(tabAddress(base, s.project), lists), was, sp, out = {};
+    if (now.error) return now;
+    st.project = s.project;
+    was = viewSpecOf(st, single);
+    sp = base.spec && typeof base.spec === "object" ? base.spec : {};
+    ["filter", "group", "columns", "sort"].forEach(function (k) {
+      out[k] = specPart(k, now.spec[k]) === specPart(k, was.spec[k]) && Object.prototype.hasOwnProperty.call(sp, k) ? sp[k] : now.spec[k];
+    });
+    return { kind: now.kind === was.kind && base.kind ? base.kind : now.kind, spec: out };
+  }
+  // updateBody 는 [이 보기에 저장]의 쓰기 본문이다: 편집 기준 base 의 id · 이름 · rev(연 때의 판 - 그사이 남이 고쳤으면 서버가 409 로 막는다) 와
+  // specUpdate 의 kind · spec. 한 값 키를 되풀이한 화면이면 {error}.
+  function updateBody(s, base, single, lists) {
+    var sp = specUpdate(s, base, single, lists);
+    return sp.error ? { error: sp.error } :
+      { op: "update", project: s.project, id: base.id, name: base.name, kind: sp.kind, spec: sp.spec, expected_rev: base.rev };
+  }
+  // filterKey 는 카드 읽기의 거르기 열쇠다(프로젝트 · 서버에 보내는 거르기 쌍 - 끝남 장 수 · 화면 칸은 빼고). saveRefusal 은 지금 화면 s 를 보기로
+  // 저장(만들기 · 이 보기에 저장)하면 안 되는 까닭이다(없으면 ""): 지금 거르기의 답을 아직 못 받았다(s.boardQ - 서버가 받아 준 거르기만 저장한다),
+  // 서버가 이 거르기를 거절했다(s.refused - 조회의 거르기 판정 board.ParseFilterQuery 그대로: 한 값 키 되풀이 · 꼴 밖 값), 한 값 키를 되풀이했다
+  // (viewSpecOf 의 error). 거절된 질의로 기존 보기를 덮지 않는다.
+  function filterKey(s) { return JSON.stringify([s.project, filterPairs(s, true)]); }
+  function saveRefusal(s, single) {
+    if (s.boardQ !== filterKey(s)) return "지금 거르기의 답을 아직 못 받았다 - 카드가 그려진 뒤 저장한다.";
+    if (s.refused) return "서버가 이 거르기를 거절했다(" + s.refused + ") - 거르기를 고친 뒤 저장한다.";
+    return viewSpecOf(s, single).error || "";
+  }
+  // writeAt 은 탭 쓰기(ui/views · ui/view-prefs)를 보낸 때의 자리다(프로젝트 · 탭 · 편 칸). writeSpot 은 그 답이 지금 무엇을 바꿔도 되는가다: tab =
+  // 프로젝트 · 탭이 같다(지금 탭 · 편집 기준을 바꿔도 된다 - 만든 보기로 옮기기 · 저장 뒤 기준 · 지운 탭 비우기), panel = 편 칸까지 같다(칸을
+  // 접거나 다시 펴도 된다). 그사이 바뀌었으면 결과만 알리고 목록을 다시 읽는다 - 늦은 답이 새 화면의 칸을 접거나 고른 탭을 되돌리지 않게.
+  function writeAt(s) { return { project: s.project, tab: s.tab, panel: s.tabPanel }; }
+  function writeSpot(at, s) {
+    var tab = at.project === s.project && at.tab === s.tab;
+    return { tab: tab, panel: tab && at.panel === s.tabPanel };
   }
   // viewsSent 는 보기 목록 읽기 하나를 보낸 때의 열쇠다(차례 seqV · 프로젝트). viewsFresh 는 그 답을 지금 써도 되는가다 - 프로젝트를 바꿨거나 더 새
   // 읽기(쓰기 뒤 · 409 뒤 · 탭이 다시 보임)가 나갔으면 버린다(앞 프로젝트 · 옛 rev 의 탭을 그리지 않게).
@@ -1842,7 +1947,10 @@ var FDPure = (function () {
            afterChips: afterChips, TAB_MINE: TAB_MINE, TAB_ALL: TAB_ALL, FIXED_TABS: FIXED_TABS, viewState: viewState,
            viewParams: viewParams, addressPairs: addressPairs, ADDRESS_FIELDS: ADDRESS_FIELDS, readAddress: readAddress, sameAddress: sameAddress, tabPage: tabPage, tabAddress: tabAddress,
            tabsOf: tabsOf, currentTab: currentTab, specFilter: specFilter, viewSpecOf: viewSpecOf, prefsDraft: prefsDraft,
-           moveTab: moveTab, prefsBody: prefsBody, viewsSent: viewsSent, viewsFresh: viewsFresh };
+           moveTab: moveTab, prefsBody: prefsBody, viewsSent: viewsSent, viewsFresh: viewsFresh, normalQ: normalQ, addressKey: addressKey,
+           isFixedTab: isFixedTab, baseAfterList: baseAfterList, specPart: specPart, specUpdate: specUpdate, filterKey: filterKey,
+           saveRefusal: saveRefusal, updateBody: updateBody, writeAt: writeAt, writeSpot: writeSpot, TABLE_AXES: TABLE_AXES, screenFailures: screenFailures,
+           afterVal: afterVal };
 })();
 "fd:pure:end";
 
@@ -2132,7 +2240,7 @@ var FDPure = (function () {
     renderFilterBar();
     renderLabels(v.labels);
     renderBranches(v, byBranch);
-    renderFailures(v.failures, $("notice"));
+    renderFailures(P.screenFailures(v.failures, "kanban"), $("notice"));
   }
 
   // paintMore 는 끝남 「더 보기」 단추 b 를 응답 v 에 맞춘다(칸반 · 표가 같이 쓴다): 거르기 전에 읽은 끝남 장 수(서버 done_read)로 센다 - 거른
@@ -2236,8 +2344,8 @@ var FDPure = (function () {
   // cellEls 는 카드 c 의 열 k 칸이다. 값 판정(앎 · 없음 · 미확인)은 정렬 · 묶기와 같은 P.valuesOf 하나다.
   function cellEls(c, k, x) {
     if (k === "title") return openerEl(c, c.title);
-    if (k === "after") return el("div", "chips", chipEls(P.afterChips(c, x)));
     var v = P.valuesOf(c, k, x)[0], g;
+    if (k === "after") return v.r === 1 ? el("span", "hint", "없음") : el("div", "chips", chipEls(P.afterChips(c, x))); // 미확인이어도 좌표 칩은 그린다
     if (v.r === 2) return unknown();
     if (k === "parent") {
       g = P.progressOf(c.state, c.family.children);
@@ -2299,7 +2407,7 @@ var FDPure = (function () {
     renderSummary(v, !(v.viewer && v.viewer.account));
     renderFilterBar();
     renderLabels(v.labels);
-    renderFailures(v.failures, $("notice"));
+    renderFailures(P.screenFailures(v.failures, "table", cols, S.sort), $("notice"));
     paintTableBar();
     if (off) add(box, el("div", "bad-text", off));
     add(box, el("div", "sub", "카드 " + v.cards.length + "장 · 대기 " + v.counts.waiting + " · 사람 차례 " + v.counts.owner + " · 진행 중 " +
@@ -2344,21 +2452,31 @@ var FDPure = (function () {
   }
 
   // ---- 보기 탭 줄(ui/views.json · ui/views · ui/view-prefs) - 저장 · 판정은 서버, 쓰기는 write() 한 길 ----
+  // loadViews 는 보기 목록을 다시 읽는다. 받으면 편집 기준을 맞추고(P.baseAfterList - 주소의 tab= 을 처음 찾았을 때만 목록의 판, 이미 연 보기의
+  // 기준은 그대로), 못 읽으면 앞 목록을 두고 실패 줄 · [다시 읽기]만 더한다(한 번의 실패로 저장된 탭 · 쓰기 단추가 사라지지 않게).
   function loadViews() {
     if (!S.project) return Promise.resolve();
     ++S.seqV;
     var sent = P.viewsSent(S);
     return getJSON("ui/views.json?project=" + encodeURIComponent(sent.project)).then(function (r) {
       if (!P.viewsFresh(sent, S)) return; // 늦은 답(프로젝트를 바꿨거나 더 새 읽기가 나갔다)
-      S.views = r.status === 200 ? r.body : { error: errText(r) };
+      if (r.status === 200) {
+        S.views = r.body;
+        S.viewsErr = "";
+        S.tabBase = P.baseAfterList(S.tabBase, S.tab, S.views);
+      } else S.viewsErr = errText(r);
       var p = S.tabPanel;
       renderTabs();
-      if (p && p.kind === "manage" && !p.d && !S.views.error) { p.d = P.prefsDraft(S.views); renderTabPanel(); } // 409 뒤 지금 차례로 다시 편다
+      if (p && p.kind === "manage" && !p.d) { // 409 뒤 지금 차례로 다시 편다(못 읽었으면 그 줄과 [다시 읽기])
+        if (S.views && !S.viewsErr) p.d = P.prefsDraft(S.views);
+        renderTabPanel();
+      }
     });
   }
-  // renderTabs 는 탭 줄이다(syncURL 이 부른다 - 주소가 바뀌면 「바뀜」도 바뀐다). 탭 단추 · 쓰기 단추는 그린 때의 보기(본 rev)를 묶는다.
+  // renderTabs 는 탭 줄이다(syncURL 이 부른다 - 주소가 바뀌면 「바뀜」도 바뀐다). 탭 단추 · 이름 바꾸기 · 지우기는 그린 때의 보기(목록의 판)를,
+  // [이 보기에 저장]은 편집 기준(연 때의 판 - P.currentTab 의 base)을 묶는다.
   function renderTabs() {
-    var vs = S.views && !S.views.error ? S.views : null, cur = P.currentTab(S, vs), list = clear($("tablist")), t = cur.tab;
+    var vs = S.views, cur = P.currentTab(S, vs), list = clear($("tablist")), t = cur.tab, base = cur.base;
     $("mine").setAttribute("aria-pressed", cur.id === P.TAB_MINE ? "true" : "false");
     var tabBtn = function (x, suffix) {
       var b = btn("tab", x.name + (x.personal ? " (나만)" : "") + suffix, function () { applyTab(x); });
@@ -2368,14 +2486,16 @@ var FDPure = (function () {
     };
     P.tabsOf(vs).forEach(function (x) { if (x.id !== P.TAB_MINE) add(list, tabBtn(x, x.unreadable ? " (못 읽음)" : "")); }); // 첫 탭은 문서의 #mine
     if (t && t.hidden) add(list, tabBtn(t, " (숨김)"));
-    if (S.tab && !t && vs) add(list, el("span", "bad-text", "주소의 보기(" + S.tab + ")가 목록에 없다 - 지워졌거나 내가 볼 수 없는 보기다."));
-    if (S.views && S.views.error) add(list, el("span", "bad-text", "저장된 보기를 못 읽었다: " + S.views.error));
-    if (cur.changed) add(list, [chip("바뀜", "turn"), btn("", "되돌리기", function () { applyTab(t); })]);
+    if (S.tab && !P.isFixedTab(S.tab) && !t && vs) add(list, el("span", "bad-text", "주소의 보기(" + S.tab + ")가 목록에 없다 - 지워졌거나 내가 볼 수 없는 보기다."));
+    if (S.viewsErr) add(list, [el("span", "bad-text", "저장된 보기를 못 읽었다: " + S.viewsErr), btn("", "다시 읽기", loadViews)]);
+    if (cur.stale) { // 연 뒤 다른 곳에서 이 보기를 고쳤다 - 기준은 연 때의 판 그대로(저장은 409), 새 판은 사람이 골라 연다
+      add(list, [chip("그사이 바뀜(다른 곳에서 고쳤다)", "bad"), btn("", "새 판 열기", function () { applyTab(t); })]);
+    } else if (cur.changed) add(list, [chip("바뀜", "turn"), btn("", "되돌리기", function () { applyTab(base); })]);
     if (!vs || !vs.can_write) return;
-    var project = vs.project, saved = t && !t.fixed;
-    if (saved && cur.changed && !t.unreadable) add(list, wbtn("이 보기에 저장", function () { saveInto(project, t); }));
-    if (saved && !t.unreadable) add(list, wbtn("이름 바꾸기", function () { openPanel({ kind: "rename", project: project, t: t }); }));
-    if (saved && t.can_delete) add(list, wbtn("지우기", function () { openPanel({ kind: "delete", project: project, t: t }); }));
+    var project = vs.project, saved = base && !base.fixed;
+    if (saved && cur.changed && !base.unreadable) add(list, wbtn("이 보기에 저장", function () { saveInto(base); }));
+    if (saved && t && !t.unreadable) add(list, wbtn("이름 바꾸기", function () { openPanel({ kind: "rename", project: project, t: t }); }));
+    if (saved && t && t.can_delete) add(list, wbtn("지우기", function () { openPanel({ kind: "delete", project: project, t: t }); }));
     add(list, [wbtn("보기 저장", function () { openPanel({ kind: "save", project: project }); }),
       wbtn("탭 관리", function () { openPanel({ kind: "manage", project: project, d: P.prefsDraft(vs) }); })]);
   }
@@ -2390,6 +2510,7 @@ var FDPure = (function () {
     var st = P.readAddress(P.tabAddress(t, S.project), lists()), was = S.page;
     st.tab = t.id;
     adoptAddress(st);
+    S.tabBase = t.fixed ? null : t; // 편집 기준 = 연 판(목록을 다시 읽어도 올리지 않는다 - P.baseAfterList)
     S.tabPanel = null;
     renderTabPanel();
     enterPage(was);
@@ -2397,26 +2518,46 @@ var FDPure = (function () {
     syncURL();
     if (S.project) R.requery();
   }
-  // viewWritten 은 보기 쓰기(ui/views)의 답이다: 됐으면 칸을 접고 알리고(then 이 있으면 그 응답으로), 거절이면 까닭을 서버 글 그대로. 본 개정이
-  // 낡았거나(409) 없어졌으면(404) 칸도 접는다(그린 때의 rev 는 이제 낡았다). 어느 쪽이든 목록을 다시 읽는다.
-  function viewWritten(project, okText, then) {
+  // viewWritten 은 보기 쓰기(ui/views)의 답이다. at 은 보낸 때의 자리(P.writeAt)다: 결과는 늘 알리고 목록을 다시 읽지만, 칸 접기는 편 칸까지
+  // 같을 때, then(그 응답으로 지금 탭 · 편집 기준 바꾸기)은 프로젝트 · 탭이 같을 때만 한다(P.writeSpot - 늦은 답이 새 화면을 되돌리지 않게). 본
+  // 개정이 낡았거나(409) 없어졌으면(404) 칸도 접는다(그린 때의 rev 는 이제 낡았다).
+  function viewWritten(at, okText, then) {
     return function (r) {
+      var spot = P.writeSpot(at, S);
       if (r.kind === "ok") {
-        closePanel();
-        if (then) then(r.body);
+        if (spot.panel) closePanel();
+        if (then && spot.tab) then(r.body);
         say(okText, false);
       } else {
-        if (r.status === 409 || r.status === 404) closePanel();
+        if (spot.panel && (r.status === 409 || r.status === 404)) closePanel();
         say("보기를 못 썼다: " + refusalText(r) + (r.status === 409 || r.status === 404 ? " - 보기 목록을 다시 읽었다." : ""), true);
       }
-      if (project === S.project) loadViews();
+      if (at.project === S.project) loadViews();
     };
   }
-  // saveInto 는 [이 보기에 저장]이다: 지금 화면(P.viewSpecOf)을 그린 때의 보기 t(이름 · 본 rev 그대로)에 덮어 쓴다.
-  function saveInto(project, t) {
-    var sp = P.viewSpecOf(S, S.filterSingle);
-    write("ui/views", { op: "update", project: project, id: t.id, name: t.name, kind: sp.kind, spec: sp.spec, expected_rev: t.rev },
-      viewWritten(project, "보기 「" + t.name + "」 에 지금 화면을 저장했다."));
+  // saveRefused 는 지금 화면을 보기로 저장하면 안 되면 그 까닭을 알리고 참이다(P.saveRefusal - 받은 답 · 거절 · 한 값 키 되풀이).
+  function saveRefused() {
+    var why = P.saveRefusal(S, S.filterSingle);
+    if (why) say("보기를 저장하지 않았다: " + why, true);
+    return !!why;
+  }
+  // saveInto 는 [이 보기에 저장]이다: 편집 기준 base(연 때의 판 - 이름 · rev 그대로)에 사람이 바꾼 칸만 지금 화면으로 덮는다(P.specUpdate). 그사이
+  // 남이 고쳤으면 서버가 409 로 막는다(기준 rev). 되면 응답의 판이 새 기준이다.
+  function saveInto(base) {
+    if (saveRefused()) return;
+    write("ui/views", P.updateBody(S, base, S.filterSingle, lists()),
+      viewWritten(P.writeAt(S), "보기 「" + base.name + "」 에 지금 화면을 저장했다.", function (b) {
+        if (!b.view) return;
+        putView(b.view); // 목록도 새 판으로 - 다시 읽기 전 「그사이 바뀜」이 깜빡이지 않게
+        S.tabBase = b.view;
+        renderTabs();
+      }));
+  }
+  // putView 는 쓰기 응답의 보기 v 를 가진 목록에 끼운다(있으면 갈아 끼우고 없으면 끝에 - 목록을 다시 읽기 전에도 탭 줄이 그 보기를 안다).
+  function putView(v) {
+    if (!v || !S.views || S.views.project !== v.project) return;
+    var vs = S.views.views || [], i = vs.map(function (x) { return x.id; }).indexOf(v.id), row = Object.assign({}, i >= 0 ? vs[i] : { hidden: false }, v);
+    S.views = Object.assign({}, S.views, { views: i >= 0 ? vs.slice(0, i).concat([row], vs.slice(i + 1)) : vs.concat([row]) });
   }
   function renderTabPanel() {
     var box = clear($("tab-panel")), p = S.tabPanel, close = btn("", "닫기", closePanel), name;
@@ -2437,9 +2578,16 @@ var FDPure = (function () {
       who.options[1].value = "public";
       add(box, [el("strong", "", "보기 저장 - 지금 화면(" + (S.page === "table" ? "표" : "칸반") + " · 거르기 · 묶기 · 열 · 정렬)을 새 탭으로"), name,
         el("div", "wbar", [who, wbtn("저장", function () {
+          if (saveRefused()) return;
           var sp = P.viewSpecOf(S, S.filterSingle), n = name.value.trim();
           write("ui/views", { op: "create", project: p.project, name: n, kind: sp.kind, spec: sp.spec, personal: who.value === "personal" },
-            viewWritten(p.project, "보기 「" + n + "」 를 만들었다.", function (b) { if (p.project === S.project && b.view) { S.tab = b.view.id; syncURL(); } }));
+            viewWritten(P.writeAt(S), "보기 「" + n + "」 를 만들었다.", function (b) {
+              if (!b.view) return;
+              putView(b.view); // 목록에 먼저 끼운다 - 다시 읽기 전 「목록에 없다」 붉은 줄이 뜨지 않게
+              S.tab = b.view.id;
+              S.tabBase = b.view;
+              syncURL();
+            }));
         }, "primary"), close])]);
       name.focus();
       return;
@@ -2447,7 +2595,13 @@ var FDPure = (function () {
     if (p.kind === "rename") {
       add(box, [el("strong", "", "이름 바꾸기 - 「" + p.t.name + "」"), name, el("div", "wbar", [wbtn("저장", function () {
         write("ui/views", { op: "update", project: p.project, id: p.t.id, name: name.value.trim(), kind: p.t.kind, spec: p.t.spec,
-          expected_rev: p.t.rev }, viewWritten(p.project, "보기 이름을 바꿨다."));
+          expected_rev: p.t.rev }, viewWritten(P.writeAt(S), "보기 이름을 바꿨다.", function (b) {
+          // 편집 기준이 이름을 바꾼 그 판이면 새 판이 기준이다(spec 은 그대로라 「바뀜」이 안 바뀐다 - 자기 이름 바꾸기로 저장이 409 가 되지 않게)
+          if (!b.view) return;
+          if (S.tabBase && S.tabBase.id === p.t.id && S.tabBase.rev === p.t.rev) S.tabBase = b.view;
+          putView(b.view);
+          renderTabs();
+        }));
       }, "primary"), close])]);
       name.focus();
       return;
@@ -2456,14 +2610,20 @@ var FDPure = (function () {
       add(box, el("div", "confirm", [el("span", "", "보기 「" + p.t.name + "」" + (p.t.personal ? "" : "(공용 - 모두의 탭에서 빠진다)") + " 를 지운다."),
         wbtn("지우기", function () {
           write("ui/views", { op: "delete", project: p.project, id: p.t.id, expected_rev: p.t.rev },
-            viewWritten(p.project, "보기 「" + p.t.name + "」 를 지웠다.", function () { if (S.tab === p.t.id) { S.tab = ""; syncURL(); } }));
+            viewWritten(P.writeAt(S), "보기 「" + p.t.name + "」 를 지웠다.", function () {
+              if (S.tab === p.t.id) { S.tab = ""; S.tabBase = null; syncURL(); }
+            }));
         }, "primary"), close]));
       return;
     }
     // 탭 관리: 볼 수 있는 보기 전부(숨김 포함)의 차례 · 숨김 초안(편 때의 prefs_rev 와 함께 - 두 탭에서 고치면 409)
     var d = p.d, byId = {};
     add(box, el("strong", "", "탭 관리 - 차례 · 숨김(나에게만)"));
-    if (!d) { add(box, [emptyLine("보기 목록을 다시 읽는 중..."), close]); return; }
+    if (!d) {
+      add(box, S.viewsErr ? [el("p", "bad-text", "보기 목록을 못 읽었다: " + S.viewsErr), btn("", "다시 읽기", loadViews), close] :
+        [emptyLine("보기 목록을 다시 읽는 중..."), close]);
+      return;
+    }
     ((S.views && S.views.views) || []).forEach(function (v) { byId[v.id] = v; });
     if (!d.order.length) add(box, emptyLine("저장된 보기가 없다 - [보기 저장]으로 만든다."));
     d.order.forEach(function (id, i) {
@@ -2480,18 +2640,19 @@ var FDPure = (function () {
       add(box, el("div", "wbar", [el("span", "", v ? v.name + (v.personal ? " (나만)" : "") : id), up, down, el("label", "", [hide, " 숨김"])]));
     });
     add(box, el("div", "wbar", [wbtn("탭 자리 저장", function () {
+      var at = P.writeAt(S);
       write("ui/view-prefs", P.prefsBody(d), function (r) {
+        var spot = P.writeSpot(at, S); // 칸 접기 · 다시 펴기는 보낸 때의 그 칸이 지금도 열려 있을 때만
         if (r.kind === "ok") {
-          closePanel();
+          if (spot.panel) closePanel();
           say("탭 자리를 저장했다.", false);
         } else if (r.status === 409) { // 두 탭 · 창: 편 때 본 탭 자리가 그사이 바뀌었다 - 지금 차례로 다시 편다(loadViews)
-          S.tabPanel = { kind: "manage", project: p.project, d: null };
-          renderTabPanel();
-          say("다른 곳(다른 탭 · 창)에서 탭 자리가 바뀌었다 - 지금 차례로 다시 폈다: " + refusalText(r), true);
+          if (spot.panel) { S.tabPanel = { kind: "manage", project: p.project, d: null }; renderTabPanel(); }
+          say("다른 곳(다른 탭 · 창)에서 탭 자리가 바뀌었다 - " + (spot.panel ? "지금 차례로 다시 폈다: " : "목록을 다시 읽었다: ") + refusalText(r), true);
         } else {
           say("탭 자리를 못 썼다: " + refusalText(r), true);
         }
-        if (p.project === S.project) loadViews();
+        if (at.project === S.project) loadViews();
       });
     }, "primary"), close]));
   }
@@ -3262,11 +3423,13 @@ var FDPure = (function () {
       if (r.status === 200) {
         S.board = r.body;
         S.boardPage = S.page;
+        S.boardQ = P.filterKey(S); // 서버가 받아 준 거르기(보기 저장의 관문 - P.saveRefusal)
         S.refused = "";
         if ($("notice").getAttribute("data-kind") === "read") $("notice").hidden = true;
         renderCards();
       } else if (P.filterRefused(r)) { // 거르기 거절 - 칸반 · 표 대신 거절 글과 [거르기 지우기](옛 거르기의 카드를 새 거르기처럼 두지 않는다)
         S.board = null;
+        S.boardQ = P.filterKey(S);
         S.refused = errText(r);
         clearBoard();
         clear($("table"));
@@ -3463,7 +3626,11 @@ var FDPure = (function () {
   // syncURL 은 지금 상태를 주소 줄에 적는다(P.addressPairs - P.readAddress 의 역: 프로젝트 · 거르기 · 그리기 칸 · 화면 · 결정 거르기, 그리고 탭 ·
   // 카드). 탭 줄의 「바뀜」이 이 주소로 재므로 탭 줄도 여기서 다시 그린다.
   function syncURL() {
-    var q = new URLSearchParams();
+    var q = new URLSearchParams(), cur;
+    if (!S.tab || P.isFixedTab(S.tab)) { // 고정 탭은 주소로 정해진다 - 주소가 다른 고정 탭과 같아졌으면 그 탭이 지금 탭이다(P.currentTab)
+      cur = P.currentTab(S, S.views);
+      if (P.isFixedTab(cur.id)) S.tab = cur.id;
+    }
     P.addressPairs(S).forEach(function (kv) { q.append(kv[0], kv[1]); });
     if (S.tab) q.set("tab", S.tab);
     if (S.item) q.set("item", S.item);
@@ -3717,7 +3884,7 @@ var FDPure = (function () {
         if (P.nextView(c.mark, cur, r.body.error.code) === "adopt") {
           c.mark = { rev: cur.rev, column: cur.column };
           c.column = cur.column;
-          renderBoard();
+          if (P.cardsPage(S.page) && S.boardPage === S.page) renderCards(); // 가진 카드 한 장의 화면으로만(표 화면에 칸반 · 갈래 머리를 그리지 않는다)
           showNotice("그사이 카드가 바뀌어 지금 자리로 다시 그렸다: " + refusalText(r), true, "write");
         } else {
           showNotice("그사이 카드가 고쳐졌거나 닫혔다 - 칸반을 다시 읽었다: " + refusalText(r), true, "write");

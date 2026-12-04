@@ -73,6 +73,9 @@ type BoardAxes struct {
 	// 기한이다(readHealth - 0 이면 안 묶는다).
 	Health   bool
 	HealthBy time.Time
+	// Links 는 표 전용 축(선행 좌표 · 선행 요약 · 막히는 카드 · 마지막 판단 - board_links.go)도 읽는가다(질의 한 장 /ui/query.json 만 - 칸반 머리는
+	// 그 칸을 그리지 않아 안 읽는다: 읽고 안 쓰는 축을 지어 내지 않고, 그 축의 실패를 칸반 알림에 싣지 않는다).
+	Links bool
 }
 
 // BoardBrief 는 카드들이 가리키는 다른 카드 좌표(부모 · 선행 · 막히는 카드) 하나의 요약이다: 범위 밖이면 OutOfScope, 원장에 없으면 Missing
@@ -145,9 +148,6 @@ func (s *Store) BoardSnapshot(ctx context.Context, project string, doneLimit int
 		}
 		list, largs := closedList(boardCols, project, "", doneLimit)
 		if err := eachRow(ctx, q, list, largs, "보드의 닫힌 항목", collect(&out.Closed)); err != nil {
-			return err
-		}
-		if err := fillBoardAfter(ctx, q, project, out.Items, out.Closed); err != nil {
 			return err
 		}
 		var err error
@@ -224,8 +224,10 @@ func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project strin
 		return nil, err
 	}
 	out.Branch = branchAxis(out.Branch, berr)
-	if out.BoardLinks, err = s.readBoardLinks(aside, q, project, cards, axes.Scope); err != nil {
-		return nil, err
+	if axes.Links {
+		if out.BoardLinks, err = s.readBoardLinks(aside, q, project, cards, axes.Scope); err != nil {
+			return nil, err
+		}
 	}
 	if !axes.Health || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
 		return out, nil // 건강을 안 물었거나 정의가 없거나 갈래 재료를 못 읽었으면 건강을 묻지 않는다
@@ -506,19 +508,15 @@ func (s *Store) BoardAccounts(ctx context.Context) (map[string]BoardAccount, err
 // 경계를 재려고 줄인다.
 var boardAfterBatch = 500
 
-// fillBoardAfter 는 스냅숏 항목들(lists - 같은 프로젝트)의 선행(model.Item.After - afterOf 와 같은 seq 순서)을 같은 읽기 트랜잭션에서 채운다.
-// 선행이 없는 항목은 nil 이다(afterOf 와 같다). 보드의 카드 「선행」 칸(질의 · 표 · 타임라인)의 재료다. 질의는 이번 스냅숏에 실린 항목 id 만
-// 묶어 읽는다(`project = ? AND item_id IN (…)` - item_after_by_item 색인, 묶음마다 하나) - 읽은 장 밖 닫힌 항목의 선행 이력까지 훑지 않는다.
-func fillBoardAfter(ctx context.Context, q Reader, project string, lists ...[]model.Item) error {
-	at := map[string]*model.Item{}
-	for _, l := range lists {
-		for i := range l {
-			at[l[i].ID] = &l[i]
-		}
-	}
-	ids := make([]string, 0, len(at))
-	for id := range at {
-		ids = append(ids, id)
+// readBoardAfter 는 카드 cards(같은 프로젝트 project)의 선행(model.Item.After 와 같은 꼴 · afterOf 와 같은 seq 순서)을 같은 읽기 트랜잭션에서
+// 읽는다: 카드 id → 선행(선행 없는 카드는 키가 없다). 표의 선행 칸의 원래 좌표다(선행 축의 앞 저장점 - 못 읽으면 좌표도 「모름」이다). 질의는
+// 이번 스냅숏에 실린 카드 id 만 묶어 읽는다(`project = ? AND item_id IN (…)` - item_after_by_item 색인, 묶음마다 하나) - 읽은 장 밖 닫힌 항목의
+// 선행 이력까지 훑지 않는다. 다 읽은 뒤에만 낸다(묶음 하나가 실패하면 반쯤 찬 표를 내지 않는다 - 「선행 없음」으로 읽히지 않게).
+func readBoardAfter(ctx context.Context, q Reader, project string, cards []model.Item) (map[string][]model.After, error) {
+	out := map[string][]model.After{}
+	ids := make([]string, 0, len(cards))
+	for _, it := range cards {
+		ids = append(ids, it.ID)
 	}
 	sort.Strings(ids) // 질의 순서를 고정한다(같은 입력에 같은 질의)
 	for len(ids) > 0 {
@@ -536,13 +534,11 @@ func fillBoardAfter(ctx context.Context, q Reader, project string, lists ...[]mo
 			if err := r.Scan(&id, &di, &dj, &ds, &dp); err != nil {
 				return err
 			}
-			if it := at[id]; it != nil {
-				it.After = append(it.After, model.After{Item: str(di), Job: str(dj), SHA: str(ds), Project: str(dp)})
-			}
+			out[id] = append(out[id], model.After{Item: str(di), Job: str(dj), SHA: str(ds), Project: str(dp)})
 			return nil
 		}); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return out, nil
 }

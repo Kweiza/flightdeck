@@ -51,7 +51,8 @@ type BoardQueryView struct {
 	Derived
 }
 
-// BoardQuery 는 프로젝트 하나의 거른 카드 집합을 낸다(/ui/query.json). 칸반 머리가 없으니 낡음(건강) 축은 안 읽는다.
+// BoardQuery 는 프로젝트 하나의 거른 카드 집합을 낸다(/ui/query.json). 칸반 머리가 없으니 낡음(건강) 축은 안 읽고, 표 전용 축(선행 · 막히는
+// 카드 · 마지막 판단 - store.BoardAxes.Links)은 읽는다.
 func (s *Service) BoardQuery(ctx context.Context, in BoardQueryInput) (BoardQueryView, error) {
 	q, err := s.buildBoardQuery(ctx, in, false)
 	if err != nil {
@@ -73,9 +74,10 @@ type boardQuery struct {
 }
 
 // buildBoardQuery 는 질의 한 장을 짓는다: 계정 없는 주체의 @me 거절(400 filter_needs_account - 원장을 읽기 전) → 열람 관문 → 한 읽기
-// 스냅숏 → 카드마다 칸반 카드(열 · 표지 · 사람 축 · 내 차례 · 갈래 · 가족 · 선행)를 짓고 거르기 전 수를 센 뒤 거르기. health 면 같은 스냅숏에서
-// 낡음 축도 읽는다(칸반 머리만 - store.BoardAxes.Health).
-func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, health bool) (*boardQuery, error) {
+// 스냅숏 → 카드마다 칸반 카드(열 · 표지 · 사람 축 · 내 차례 · 갈래 · 가족 · 선행)를 짓고 거르기 전 수를 센 뒤 거르기. kanban 이면 같은 스냅숏에서
+// 낡음 축도 읽고(칸반 머리만 - store.BoardAxes.Health) 표 전용 축은 안 읽는다(칸반은 그 칸을 그리지 않는다 - after · blocks · last_judgment 는
+// 늘 null 이고 그 축의 실패 줄도 없다). 칸반이 아니면(질의 한 장) 그 반대다.
+func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, kanban bool) (*boardQuery, error) {
 	f := in.Filter
 	if f.UsesMe() && principalOf(ctx).AccountID == "" {
 		return nil, &board.FilterError{Code: board.CodeFilterNeedsAccount, Key: "@me",
@@ -92,7 +94,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, healt
 	}
 	done := KanbanDone(in.Done)
 	axes := s.kanbanAxes()
-	axes.Health = health
+	axes.Health, axes.Links = kanban, !kanban
 	snap, err := s.st.BoardSnapshot(ctx, project, done, axes)
 	if err != nil {
 		return nil, err
@@ -144,9 +146,11 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, healt
 		facts := peopleFacts(it, c.Column, snap.CreatedBy[it.ID], workerFacts(it, c.Column, held, snap.Sessions, branches), accounts)
 		mark := board.MarkOf(it, claimed, snap.Revs[it.ID])
 		kc := KanbanCard{Card: c, Project: project, Mark: &mark, People: board.PeopleOf(facts),
-			MyTurn: board.MyTurn(facts, viewerID), CloseDeclared: decl, Family: kanbanFamilyOf(it, snap.Structure),
-			After: kanbanAfters(project, it.After, links.Briefs)}
-		if links.Dependents != nil {
+			MyTurn: board.MyTurn(facts, viewerID), CloseDeclared: decl, Family: kanbanFamilyOf(it, snap.Structure)}
+		if links.After != nil { // 좌표를 못 읽었거나 안 읽었으면 null 이다(「선행 없음」 빈 목록으로 지어 내지 않는다)
+			kc.After = kanbanAfters(project, links.After[it.ID], links.Briefs)
+		}
+		if links.Dependents != nil { // 끝난 카드는 키가 없다(아무것도 막지 않는다 - 빈 목록)
 			kc.Blocks = kanbanBlocks(links.Dependents[it.ID], links.Briefs)
 		}
 		if links.LastJudgments != nil {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -316,6 +317,11 @@ var boardChecklistSixth = []boardRow{
 		[]string{"views", "can_write", "can_delete", "unreadable", "personal", "rev", "spec", "query", "view", "name", "project"}},
 	{"탭 관리: 차례 · 숨김 · 두 탭 409", []string{`"탭 관리"`, `"ui/view-prefs"`, "P.prefsDraft(vs)", "P.moveTab(d.order, i, -1)", "P.prefsBody(d)",
 		`"탭 자리 저장"`, "다른 곳(다른 탭 · 창)에서 탭 자리가 바뀌었다"}, []string{"prefs_rev", "hidden"}},
+	{"편집 기준 · 쓰기 답의 자리 · 저장 관문 · 화면 실패 줄(순수 함수를 화면이 그 자리에서 부른다)", []string{
+		"S.tabBase = P.baseAfterList(S.tabBase, S.tab, S.views)", `function () { saveInto(base); }`, "P.updateBody(S, base, S.filterSingle, lists())",
+		`"그사이 바뀜(다른 곳에서 고쳤다)"`, `"새 판 열기"`, "viewWritten(P.writeAt(S)", "var spot = P.writeSpot(at, S)", "if (then && spot.tab) then(r.body)", "P.saveRefusal(S, S.filterSingle)",
+		"S.boardQ = P.filterKey(S)", `P.screenFailures(v.failures, "kanban")`, `P.screenFailures(v.failures, "table", cols, S.sort)`},
+		[]string{"rev", "failures"}},
 }
 
 // boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 · 갈래 관리 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
@@ -464,14 +470,26 @@ func viewQueryFixture(t *testing.T) []byte {
 		f.Project = "p/1"
 		out = append(out, vq{Name: c.name, Kind: c.kind, Query: f.Query(), Spec: canon})
 	}
+	// 검색 낱말의 서버 정규형(board.ParseFilterQuery 가 지은 값 - 화면 P.normalQ 가 같아야 저장한 바로 뒤 「바뀜」이 안 뜬다). 공백뿐인 낱말은
+	// 서버가 거절한다(빈 글로 적는다 - 화면은 싣지 않는다).
+	var qs [][2]string
+	for _, raw := range []string{"  찾기 ", "a\tb\r\nc", "\u00a0넓은\u3000", "\u0085다음\u2028", "\ufeff안\ufeff", "\u200b폭\u200b", "\v\f둘",
+		"\u1680\u2000\u200a\u202f\u205f끝\u2029", "   ", "\u00a0\u3000"} {
+		norm := ""
+		if f, err := board.ParseFilterQuery(url.Values{"project": {"p"}, "q": {raw}}); err == nil {
+			norm = f.Q[0]
+		}
+		qs = append(qs, [2]string{raw, norm})
+	}
 	// 화면이 쓰는 키 표는 projects.json 과 같은 값이다(handlers_ui) - 화면 시험이 그 표로 주소 · 보기 spec 을 왕복한다.
 	b, err := json.Marshal(struct {
-		Keys    []string `json:"keys"`
-		Single  []string `json:"single"`
-		Columns []string `json:"columns"`
-		Groups  []string `json:"groups"`
-		Views   []vq     `json:"views"`
-	}{board.FilterKeys, board.FilterSingleKeys(), board.ViewColumnKeys, board.ViewGroupKeys, out})
+		Keys    []string    `json:"keys"`
+		Single  []string    `json:"single"`
+		Columns []string    `json:"columns"`
+		Groups  []string    `json:"groups"`
+		Views   []vq        `json:"views"`
+		Q       [][2]string `json:"q"`
+	}{board.FilterKeys, board.FilterSingleKeys(), board.ViewColumnKeys, board.ViewGroupKeys, out, qs})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -734,10 +734,10 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
                            progress: null, judgments: null, recover: null, seqP: 3, page: "progress", jq: "검색", decisions: null, seqD: 7,
                            branch: "", group: "parent", // 갈래 이름은 그 프로젝트의 것이라 비우고, 열 안 묶기는 둔다
                            assignee: "", extra: [], // 담당자 · 주소의 그 밖 거르기도 그 프로젝트의 칸반을 거른 것이다
-                           refused: "", // 거르기 거절 글은 그 프로젝트 질의의 것이다
+                           refused: "", boardQ: "", // 거르기 거절 글 · 받은 답의 거르기 열쇠는 그 프로젝트 질의의 것이다
                            cands: null, // 부모 묶기 후보는 그 프로젝트의 칸반 카드다
                            subs: null, subForm: null, seqS: 4, // 갈래 관리 한 장 · 열린 칸은 그 프로젝트 · 개정에 묶였다(초안은 drafts 에 남는다)
-                           views: null, tab: "", tabPanel: null, seqV: 3, // 보기 id · 탭 자리 · 편 탭 칸은 그 프로젝트의 것이다(늦은 목록 답은 seqV 로 버린다)
+                           views: null, viewsErr: "", tab: "", tabBase: null, tabPanel: null, seqV: 3, // 보기 id · 탭 자리 · 편집 기준 · 편 탭 칸은 그 프로젝트의 것이다(늦은 목록 답은 seqV 로 버린다)
                            tgroup: ["assignee"], cols: ["title"], sort: { key: "title", desc: true }, // 표 묶기 · 열 · 정렬은 화면 칸이라 둔다
                            dec: { q: "찾기", card: "", author: "", from: "2026-01-01", to: "2026-01-31", offset: 0 } });
 });
@@ -1542,6 +1542,11 @@ test("칸 값: 없음(사실)과 미확인(못 읽음)을 가른다 - 담당자 
   assert.equal(r(tc("a"), "after"), 1);
   assert.equal(r(tc("a", { blocks: null }), "after"), 2);
   assert.deepEqual(v(tc("a", { after: [{ project: "p", item: "b", state: "open" }, { project: "p", item: "c", state: "done" }] }), "after").v, [1, 0]);
+  // 선행이 있어도 선행 축이 실패했거나 막히는 수를 모르면 미확인이다(수를 0 으로 지어 내지 않는다)
+  assert.equal(r(tc("a", { after: [{ project: "p", item: "b" }, { project: "p", item: "c" }], blocks: null }), "after", X(["after"])), 2);
+  assert.equal(r(tc("a", { after: [{ project: "p", item: "b", state: "open" }] }), "after", X(["after"])), 2);
+  assert.equal(r(tc("a", { after: [{ project: "p", item: "b", state: "open" }], blocks: null }), "after"), 2);
+  assert.equal(r(tc("a", { after: null, blocks: null }), "after", X(["after"])), 2);
   // 마지막 판단: 판단 없음(null) = 없음, 그 축 실패 줄이 있으면 미확인, 칸이 아예 없는 옛 답도 미확인
   assert.equal(r(tc("a"), "last_judgment"), 1);
   assert.equal(r(tc("a"), "last_judgment", X(["last_judgment"])), 2);
@@ -1574,6 +1579,13 @@ test("정렬: 앎(오름 · 내림) → 없음 → 미확인(방향과 무관), 
   const w = (id, at) => tc(id, { people: { ...tc(id).people, worker: { machine: "m", branch: "b", signal_at: at } } });
   assert.deepEqual(idsOf(P.sortCards([w("old", "2026-01-01T00:00:00Z"), tc("none"), w("new", "2026-01-01T12:00:00Z")], { key: "age", desc: false }, x)),
     ["new", "old", "none"]);
+  // 선행: 막히는 수를 모르는 카드는 선행이 있어도 미확인이라 뒤다(내림으로 뒤집어도) - 앎(c) → 없음(b) → 미확인(a). 축 실패면 모두 미확인(서버 순서).
+  const a = tc("a", { after: [{ project: "p", item: "x", state: "open" }, { project: "p", item: "y", state: "open" }], blocks: null });
+  const b = tc("b");
+  const c = tc("c", { after: [{ project: "p", item: "d", state: "done" }], blocks: { items: [], total: 3, hidden: 0 } });
+  assert.deepEqual(idsOf(P.sortCards([a, b, c], { key: "after", desc: true }, x)), ["c", "b", "a"]);
+  assert.deepEqual(idsOf(P.sortCards([a, b, c], { key: "after", desc: false }, x)), ["c", "b", "a"]);
+  assert.deepEqual(idsOf(P.sortCards([c, a, b], { key: "after", desc: true }, X(["after"]))), ["c", "a", "b"]);
 });
 
 test("두 단계 묶기: 묶음 머리 줄과 카드 줄, 묶음 차례는 앎 → 없음 → 미확인, 꼬리표는 카드가 꼬리표마다 든다, 안은 정렬", () => {
@@ -1632,13 +1644,17 @@ test("선행 칩: 막는 것(제목 · 상태)과 막히는 것(서버 상한 ·
       { project: "p", item: "gone", missing: true }, { project: "q", item: "y", title: "남의 끝난 일", state: "done" }, { sha: "0123456789abcdef0" }, { job: "j1" }],
     blocks: { items: [{ project: "p", item: "n1", title: "뒤 일", state: "open" }, { project: "r", item: "n2", title: "다른 쪽", state: "claimed" }], total: 5, hidden: 2 }
   });
-  assert.deepEqual(J(P.afterChips(c, x)).map((h) => h.t), ["← 앞 일 · 열림", "← 읽기 범위 밖 q/z", "← gone (원장에 없음)", "← 남의 끝난 일 · 끝남",
+  // 범위 안 다른 프로젝트의 선행도 프로젝트 접두를 붙인다(두 프로젝트에 같은 제목이 있어도 칩으로 가른다)
+  assert.deepEqual(J(P.afterChips(c, x)).map((h) => h.t), ["← 앞 일 · 열림", "← 읽기 범위 밖 q/z", "← gone (원장에 없음)", "← q/남의 끝난 일 · 끝남",
     "← 커밋 0123456789ab", "← 잡 j1", "→ 뒤 일", "→ r/다른 쪽", "→ 외 1장", "→ 읽기 범위 밖 2장"]);
-  assert.deepEqual(J(P.afterCounts(c)), { open: 4, all: 6, blocks: 5 }); // 범위 밖 · 원장에 없음 · 잡도 안 끝난 선행으로 센다
-  // 선행 축을 못 읽었다(blocks null · 요약 없음): 막히는 것 미확인, 제목 미확인
+  // 열린 선행은 안 끝났다고 아는 것만(읽은 상태가 끝남 아님 · 원장에 없음), 상태를 모르는 것(범위 밖 · 커밋 · 잡)은 열림으로 세지 않는다
+  assert.deepEqual(J(P.afterCounts(c)), { open: 2, unknown: 3, all: 6, blocks: 5 });
+  // 선행 축을 못 읽었다(blocks null · 요약 없음): 막히는 것 미확인, 제목 미확인 - 좌표 칩은 남는다
   const f = tc("a", { after: [{ project: "p", item: "b" }], blocks: null });
   assert.deepEqual(J(P.afterChips(f, X(["after"]))), [{ t: "← b (제목 미확인)", cls: "bad" }, { t: "막히는 것 미확인", cls: "bad" }]);
   assert.deepEqual(J(P.afterChips(tc("a"), x)), []);
+  // 원래 좌표까지 못 읽었다(after null): 「선행 미확인」 - 「선행 없음」으로 지어 내지 않는다
+  assert.deepEqual(J(P.afterChips(tc("a", { after: null, blocks: null }), X(["after"]))), [{ t: "선행 미확인", cls: "bad" }, { t: "막히는 것 미확인", cls: "bad" }]);
 });
 
 test("주소 왕복: readAddress(addressPairs(상태)) 가 같은 상태다(칸반 열 안 묶기 · 표 묶기 둘 · 열 · 정렬 · 거르기 · 결정 화면)", () => {
@@ -1672,10 +1688,33 @@ test("주소 왕복: readAddress(addressPairs(상태)) 가 같은 상태다(칸�
   assert.deepEqual(J(P.filterState([["column", "done"]], LISTS.keys, "table").extra), [["column", "done"]]);
 });
 
-test("sameAddress 는 차례 · tab · item · done 과 무관하게 같은 화면인가다", () => {
+test("sameAddress 는 tab · item · done 과 무관하게 같은 화면인가다 - 묶기 · 열은 차례가 뜻이고, 키 · 값 경계를 지키며, 검색은 서버 정규형", () => {
   assert.ok(P.sameAddress([["project", "p"], ["turn", "mine"], ["tab", "@mine"], ["item", "x"]], [["turn", "mine"], ["project", "p"]]));
   assert.ok(!P.sameAddress([["project", "p"], ["turn", "mine"]], [["project", "p"], ["view", "all"]]));
   assert.ok(!P.sameAddress([["label", "a"], ["label", "b"]], [["label", "a"]]));
+  // 거르기 값은 차례 무관(OR), 묶기 · 열은 차례가 다르면 다른 화면(「바뀜」 · 저장 단추가 사라지지 않게)
+  assert.ok(P.sameAddress([["label", "a"], ["label", "b"]], [["label", "b"], ["label", "a"]]));
+  assert.ok(!P.sameAddress([["group", "parent"], ["group", "label"]], [["group", "label"], ["group", "parent"]]));
+  assert.ok(!P.sameAddress([["col", "title"], ["col", "after"]], [["col", "after"], ["col", "title"]]));
+  // 값 하나 「a&label=b」는 값 둘 a · b 가 아니다(키 · 값 경계)
+  assert.ok(!P.sameAddress([["label", "a&label=b"]], [["label", "a"], ["label", "b"]]));
+  assert.ok(!P.sameAddress([["label", "a=b"]], [["label=a", "b"]]));
+  // 검색어는 서버 정규형으로 맞댄다 - 앞뒤 공백만 다른 검색 · 공백뿐인 검색은 같은 화면
+  assert.ok(P.sameAddress([["q", " 찾기\t"]], [["q", "찾기"]]));
+  assert.ok(P.sameAddress([["q", "   "]], []));
+  assert.ok(!P.sameAddress([["q", "찾 기"]], [["q", "찾기"]]));
+});
+
+test("검색 정규형(normalQ)은 서버 board.normalQ 와 같다(Go ParseFilterQuery 가 지은 값) - 질의 · 저장 · 맞대기가 이 하나", () => {
+  assert.ok((viewFixture.q || []).length >= 8, "Go 가 준 검색 정규형 표가 없다");
+  for (const [raw, norm] of viewFixture.q) assert.equal(P.normalQ(raw), norm, JSON.stringify(raw));
+  // 질의(filterPairs)와 저장(viewSpecOf)이 같은 정규형을 싣는다 - 저장한 바로 뒤 「바뀜」이 뜨지 않는다
+  const s = { project: "p", page: "kanban", ...st0, q: "\u00a0찾기 ", group: "", tgroup: [], cols: [], sort: null };
+  assert.deepEqual(J(P.viewSpecOf(s, viewFixture.single)).spec.filter.q, ["찾기"]);
+  const t = { id: "v0000000000000001", kind: "kanban", spec: { filter: { turn: "mine", q: ["찾기"] }, group: [], columns: [], sort: null },
+    query: "project=p&q=%EC%B0%BE%EA%B8%B0&turn=mine" };
+  assert.equal(P.currentTab({ ...s, tab: t.id }, { views: [t] }).changed, false);
+  assert.equal(P.normalQ(null), "");
 });
 
 test("boardFresh: 화면(칸반 ↔ 표)을 바꾸면 경로가 달라 옛 답을 버리고, 표는 질의 한 장(ui/query.json)을 읽는다", () => {
@@ -1765,6 +1804,110 @@ test("탭 관리: 볼 수 있는 보기 전부의 차례 · 숨김 초안, 옮�
   assert.deepEqual(J(P.moveTab(d.order, 0, 1)), ["v2", "v1", "v3"]);
   assert.deepEqual(J(P.prefsBody({ ...d, order: ["v3", "v1"], hidden: ["v2", "v1"] })), { project: "p/1", order: ["v3", "v1"], hidden: ["v1"], expected_prefs: "abc" });
   assert.deepEqual(J(P.prefsDraft(null)), { project: "", rev: "", order: [], hidden: [] });
+});
+
+test("편집 기준: 연 때의 판(rev)이 저장의 expected_rev 다 - 목록을 다시 읽어 더 높은 rev 를 보아도 기준은 그대로이고 「그사이 바뀜」이다", () => {
+  const v1 = vrow("v1", { rev: 1, spec: { filter: { label: ["ui"] }, group: [], columns: [], sort: null }, query: "project=p%2F1&label=ui" });
+  const list1 = { ...VIEWS, views: [v1] };
+  // 창 A 가 v1 을 연다(applyTab - 기준 = 연 판) → 정렬을 바꾼다
+  let st = { ...J(P.readAddress(J(P.tabAddress(v1, "p/1")), LISTS)), project: "p/1", tab: "v1", tabBase: v1 };
+  st = { ...st, sort: { key: "title", desc: false } };
+  let cur = J(P.currentTab(st, list1));
+  assert.deepEqual([cur.id, cur.changed, cur.stale], ["v1", true, false]);
+  // 창 B 가 v1 을 고쳐 rev 2 가 됐다 - 창 A 가 목록을 다시 읽는다(탭이 다시 보임 · 다른 쓰기 뒤)
+  const v1b = { ...v1, rev: 2, spec: { filter: { label: ["bug"] }, group: [], columns: [], sort: null }, query: "project=p%2F1&label=bug" };
+  const list2 = { ...VIEWS, views: [v1b] };
+  st = { ...st, tabBase: J(P.baseAfterList(st.tabBase, st.tab, list2)) };
+  assert.equal(st.tabBase.rev, 1, "목록의 새 판으로 기준을 올렸다");
+  cur = J(P.currentTab(st, list2));
+  assert.deepEqual([cur.id, cur.changed, cur.stale, cur.tab.rev, cur.base.rev], ["v1", true, true, 2, 1]);
+  // [이 보기에 저장]은 연 때의 rev 1 을 싣는다 - 서버가 409 로 막는다(창 B 의 거르기를 말없이 덮지 않는다)
+  const body = J(P.updateBody(st, st.tabBase, viewFixture.single, LISTS));
+  assert.deepEqual([body.op, body.id, body.expected_rev, body.spec.filter], ["update", "v1", 1, { label: ["ui"] }]);
+  // [새 판 열기](applyTab(목록의 판))만 기준을 올린다
+  assert.equal(P.baseAfterList(v1b, "v1", list2).rev, 2);
+  // 주소의 tab= 을 처음 찾으면(기준 없음 · 다른 보기의 기준) 목록의 그 보기가 기준이다. 고정 탭 · 목록에 없으면 기준이 없다.
+  assert.equal(P.baseAfterList(null, "v1", list2).rev, 2);
+  assert.equal(P.baseAfterList(vrow("v9"), "v1", list2).rev, 2);
+  assert.equal(P.baseAfterList(v1, "v9", list2), null);
+  assert.equal(P.baseAfterList(v1, P.TAB_MINE, list2), null);
+  // 목록이 기준과 같은 판이면 「그사이 바뀜」이 아니다
+  assert.equal(P.currentTab({ ...st, tabBase: v1b }, list2).stale, false);
+});
+
+test("보기 갱신은 사람이 바꾼 칸만 지금 값이다 - 화면이 못 그린 묶기 · 열 · 정렬 · 종류(timeline)는 원래 spec 그대로", () => {
+  // 칸반 보기인데 서버가 받은 두 번째 묶기 · 열 · 정렬이 있다(칸반 화면은 열 때 버린다)
+  const kv = vrow("vk", { kind: "kanban", rev: 3, spec: { filter: { label: ["ui"] }, group: ["assignee", "label"], columns: ["title", "after"],
+    sort: { key: "age", desc: true } }, query: "project=p%2F1&label=ui" });
+  const st = { ...J(P.readAddress(J(P.tabAddress(kv, "p/1")), LISTS)), project: "p/1", tab: "vk" };
+  assert.deepEqual(J(P.updateBody(st, kv, viewFixture.single, LISTS)).spec, J(kv.spec)); // 아무것도 안 바꾸면 원래 spec 그대로
+  const b = J(P.updateBody({ ...st, label: "bug" }, kv, viewFixture.single, LISTS));
+  assert.deepEqual([b.kind, b.spec.filter, b.spec.group, b.spec.columns, b.spec.sort],
+    ["kanban", { label: ["bug"] }, ["assignee", "label"], ["title", "after"], { key: "age", desc: true }]);
+  // 열 안 묶기를 고르면 그 칸만 바뀐다
+  assert.deepEqual(J(P.updateBody({ ...st, group: "parent" }, kv, viewFixture.single, LISTS)).spec.group, ["parent"]);
+  // 화면을 표로 바꾸면 종류 · 묶기 · 열 · 정렬이 표 화면 값이다(사람이 화면을 골랐다)
+  assert.equal(J(P.updateBody({ ...st, page: "table" }, kv, viewFixture.single, LISTS)).kind, "table");
+  // timeline 보기는 표로 열린다 - 정렬만 바꿔 저장해도 종류는 timeline 그대로
+  const tv = vrow("vt", { kind: "timeline", rev: 1, spec: { filter: {}, group: ["parent"], columns: [], sort: null }, query: "project=p%2F1" });
+  const ts = { ...J(P.readAddress(J(P.tabAddress(tv, "p/1")), LISTS)), project: "p/1", tab: "vt" };
+  assert.equal(ts.page, "table");
+  const tb = J(P.updateBody({ ...ts, sort: { key: "title", desc: false } }, tv, viewFixture.single, LISTS));
+  assert.deepEqual([tb.kind, tb.spec.sort, tb.spec.group], ["timeline", { key: "title", desc: false }, ["parent"]]);
+  // 거르기 값의 차례만 바뀐 것은 바꾼 것이 아니다(원문 그대로)
+  const lv = vrow("vl", { kind: "table", spec: { filter: { label: ["b", "a"] }, group: [], columns: [], sort: null }, query: "project=p%2F1&label=b&label=a" });
+  const ls = { ...J(P.readAddress(J(P.tabAddress(lv, "p/1")), LISTS)), project: "p/1", tab: "vl" };
+  assert.deepEqual(J(P.updateBody({ ...ls, extra: [["label", "a"], ["label", "b"]] }, lv, viewFixture.single, LISTS)).spec.filter, { label: ["b", "a"] });
+  assert.equal(P.specPart("filter", { label: ["b", "a"], q: ["x"] }), P.specPart("filter", { q: ["x"], label: ["a", "b"] }));
+  assert.notEqual(P.specPart("group", ["a", "b"]), P.specPart("group", ["b", "a"]));
+});
+
+test("저장 관문: 받은 답의 거르기만, 서버가 거절한 거르기 · 한 값 키 되풀이는 만들기 · 이 보기에 저장을 보내지 않는다", () => {
+  const s = { project: "p", page: "table", ...st0, mine: false, group: "", tgroup: [], cols: [], sort: null, refused: "" };
+  const ok = { ...s, boardQ: P.filterKey(s) };
+  assert.equal(P.saveRefusal(ok, viewFixture.single), "");
+  assert.match(P.saveRefusal({ ...ok, label: "새" }, viewFixture.single), /답을 아직/); // 거르기를 바꾼 뒤 답이 오기 전
+  assert.match(P.saveRefusal({ ...s, boardQ: P.filterKey(s), refused: "같은 키를 되풀이했다" }, viewFixture.single), /거절/);
+  // from 이 두 번인 주소: 서버 질의가 거절한다 - 저장도 거절(마지막 값만 남긴 다른 보기를 만들지 않는다)
+  const dup = { ...s, extra: [["from", "2026-01-01T00:00:00Z"], ["from", "2026-02-01T00:00:00Z"]] };
+  assert.match(P.viewSpecOf(dup, viewFixture.single).error, /from/);
+  assert.match(P.saveRefusal({ ...dup, boardQ: P.filterKey(dup) }, viewFixture.single), /from/);
+  assert.equal(J(P.updateBody({ ...dup, tab: "v1" }, vrow("v1"), viewFixture.single, LISTS)).error !== undefined, true);
+  assert.equal(P.specFilter([["label", "a"], ["label", "b"], ["to", "x"]], viewFixture.single).dup, "");
+});
+
+test("쓰기 답 자리: 결과는 늘 알리지만 칸 접기 · 다시 펴기는 보낸 때의 칸이 그대로일 때, 탭 · 기준 바꾸기는 프로젝트 · 탭이 그대로일 때만", () => {
+  const panel = { kind: "manage", project: "p", d: null };
+  const s = { project: "p", tab: "v1", tabPanel: panel };
+  const at = J(P.writeAt(s));
+  at.panel = panel; // 같은 칸(정체)
+  assert.deepEqual(J(P.writeSpot(at, s)), { tab: true, panel: true });
+  assert.deepEqual(J(P.writeSpot(at, { ...s, tabPanel: { ...panel } })), { tab: true, panel: false }); // 그사이 다른 칸을 폈다
+  assert.deepEqual(J(P.writeSpot(at, { ...s, tab: "v2" })), { tab: false, panel: false }); // 같은 프로젝트에서 다른 탭을 눌렀다
+  assert.deepEqual(J(P.writeSpot(at, { ...s, project: "q" })), { tab: false, panel: false }); // 프로젝트를 바꿨다
+});
+
+test("꼬리표 묶기: 원장에 같은 꼬리표가 둘인 카드도 그 묶음에 한 번", () => {
+  const rows = J(P.tableRows([tc("k1", { labels: ["긴급", "긴급", "ui"] })], { tgroup: ["label"], sort: null }, X()));
+  assert.deepEqual(rows.map((r) => (r.kind === "group" ? r.text + "(" + r.n + ")" : r.card.id)), ["꼬리표: ui(1)", "k1", "꼬리표: 긴급(1)", "k1"]);
+});
+
+test("실패 줄: 칸반은 표 전용 축(선행 · 마지막 판단)을 안 보이고, 표는 보이는 열 · 정렬 키의 축만 보인다", () => {
+  const fs = ["family", "after", "last_judgment", "subproject"].map((axis) => ({ axis }));
+  const axes = (xs) => J(xs).map((f) => f.axis);
+  assert.deepEqual(axes(P.screenFailures(fs, "kanban")), ["family", "subproject"]);
+  assert.deepEqual(axes(P.screenFailures(fs, "table", ["title", "after"], null)), ["family", "after", "subproject"]);
+  assert.deepEqual(axes(P.screenFailures(fs, "table", ["title"], { key: "last_judgment", desc: true })), ["family", "last_judgment", "subproject"]);
+  assert.deepEqual(axes(P.screenFailures(null, "table", [], null)), []);
+});
+
+test("고정 탭은 주소로 정해진다 - 「내 차례」에서 내 차례를 끄면 주소가 같은 「전체」가 지금 탭이다", () => {
+  const home = { project: "p/1", page: "kanban", ...st0, group: "", tgroup: [], cols: [], sort: null, tab: P.TAB_MINE };
+  assert.deepEqual(J(P.currentTab({ ...home, mine: false }, VIEWS)).id, P.TAB_ALL);
+  assert.deepEqual([P.currentTab({ ...home, mine: false }, VIEWS).changed], [false]);
+  const c = J(P.currentTab({ ...home, label: "x" }, VIEWS)); // 다른 고정 탭과도 다르면 붙은 탭이 「바뀜」
+  assert.deepEqual([c.id, c.changed], [P.TAB_MINE, true]);
+  assert.ok(P.isFixedTab(P.TAB_ALL) && !P.isFixedTab("v1") && !P.isFixedTab(""));
 });
 
 (async () => {

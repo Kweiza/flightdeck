@@ -185,3 +185,104 @@ func TestBoardQueryLinksAreBounded(t *testing.T) {
 		}
 	}
 }
+
+// TestBoardQueryLinksAxes 는 표 전용 축의 판정 몇 가지를 잰다:
+//
+//   - 끝난 카드는 아무것도 막지 않는다(선행 판정 judge.ItemDepSatisfied 와 같은 규칙 - 빈 목록), 버린 카드는 막히는 카드를 그대로 센다.
+//   - 마지막 판단 한 줄은 토큰 꼴을 가린 뒤 자른다(제목 없는 판단의 본문 첫 줄에 붙여 넣은 토큰이 응답에 없다).
+//   - 원래 선행 좌표(item_after)를 못 읽으면 카드마다 after · blocks 가 null 이고 실패 한 줄 after 다 - 질의 전체는 선다(빈 목록으로 지어 내지 않는다).
+//   - 칸반 한 장(KanbanQuery)은 표 전용 축을 안 읽는다: after · blocks · last_judgment 가 늘 null 이고, 그 원장 표를 못 읽어도 실패 줄이 없다.
+func TestBoardQueryLinksAxes(t *testing.T) {
+	s, st := newSvc(t)
+	projectRow(t, st, "p")
+	raw := func(id string, after ...model.After) {
+		t.Helper()
+		if err := st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: "제목 " + id, Body: "본문", After: after}); err != nil {
+			t.Fatalf("항목 %s: %v", id, err)
+		}
+	}
+	raw("fin")
+	raw("drp")
+	raw("w1", model.After{Item: "fin"})
+	raw("w2", model.After{Item: "drp"})
+	if _, err := st.DB().ExecContext(ctx(), `UPDATE item SET state = 'done', close_reason = '끝', closed_at = created_at WHERE project = 'p' AND id = 'fin'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().ExecContext(ctx(), `UPDATE item SET state = 'dropped', close_reason = '접음', closed_at = created_at WHERE project = 'p' AND id = 'drp'`); err != nil {
+		t.Fatal(err)
+	}
+	token := "fdd_" + strings.Repeat("A1b2C3", 7) + "x"
+	if _, err := st.AddJudgment(ctx(), model.Judgment{Project: "p", Kind: model.JudgmentDecision, Body: "\n  붙여 넣은 " + token + " 끝\n둘째 줄",
+		At: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Links: []model.JudgmentLink{{TargetKind: "item", TargetID: "w1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	cardsOf := func(v BoardQueryView) map[string]KanbanCard {
+		out := map[string]KanbanCard{}
+		for _, c := range v.Cards {
+			out[c.ID] = c
+		}
+		return out
+	}
+	q := BoardQueryInput{Filter: board.Filter{Project: "p"}, Done: 30}
+	v, err := s.BoardQuery(ctx(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := cardsOf(v)
+	if b := cards["fin"].Blocks; b == nil || b.Total != 0 || len(b.Items) != 0 {
+		t.Errorf("끝난 카드의 막히는 카드 = %+v - 빈 목록이어야 한다(끝난 선행은 충족)", b)
+	}
+	if b := cards["drp"].Blocks; b == nil || b.Total != 1 || len(b.Items) != 1 || b.Items[0].Item != "w2" {
+		t.Errorf("버린 카드의 막히는 카드 = %+v - 영영 안 풀리는 w2 를 센다", b)
+	}
+	body, _ := json.Marshal(v)
+	if j := cards["w1"].LastJudgment; j == nil || strings.Contains(string(body), token) || !strings.Contains(j.Line, "fdd_…") || !strings.HasPrefix(j.Line, "붙여 넣은") {
+		t.Fatalf("마지막 판단 줄 = %+v - 토큰을 가린 첫 줄이어야 한다", j)
+	}
+
+	// 원래 선행 좌표를 못 읽는다: 선행 축 실패 한 줄, 카드마다 after · blocks 가 null, 카드 · 마지막 판단은 선다.
+	if _, err := st.DB().ExecContext(ctx(), `ALTER TABLE item_after RENAME TO item_after_hidden`); err != nil {
+		t.Fatal(err)
+	}
+	v, err = s.BoardQuery(ctx(), q)
+	if err != nil || len(v.Cards) != 4 {
+		t.Fatalf("선행 좌표 실패 = %v, 카드 %d 장 - 질의는 서야 한다", err, len(v.Cards))
+	}
+	axes := map[string]bool{}
+	for _, f := range v.Failures {
+		axes[f.Axis] = true
+	}
+	if !axes[store.AxisAfter] || axes[store.AxisLastJudgment] {
+		t.Fatalf("실패 줄 = %+v - 선행만이어야 한다", v.Failures)
+	}
+	for _, c := range v.Cards {
+		if c.After != nil || c.Blocks != nil {
+			t.Errorf("%s: after %+v · blocks %+v - 좌표를 못 읽었으면 null 이어야 한다", c.ID, c.After, c.Blocks)
+		}
+	}
+	if j := cardsOf(v)["w1"].LastJudgment; j == nil {
+		t.Error("선행 실패에 마지막 판단까지 빠졌다")
+	}
+	if raw, _ := json.Marshal(cardsOf(v)["w1"]); !strings.Contains(string(raw), `"after":null`) {
+		t.Errorf("w1 = %s - after 가 null 로 실려야 한다(빈 목록 금지)", raw)
+	}
+
+	// 칸반 한 장은 표 전용 축을 안 읽는다 - item_after · judgment_link 를 못 읽는 원장에서도 실패 줄이 없고 칸은 null 이다.
+	if _, err := st.DB().ExecContext(ctx(), `ALTER TABLE judgment_link RENAME TO judgment_link_hidden`); err != nil {
+		t.Fatal(err)
+	}
+	k, err := s.KanbanQuery(ctx(), q)
+	if err != nil || len(k.Cards) != 4 {
+		t.Fatalf("칸반 = %v, 카드 %d 장", err, len(k.Cards))
+	}
+	for _, f := range k.Failures {
+		if f.Axis == store.AxisAfter || f.Axis == store.AxisLastJudgment {
+			t.Errorf("칸반 실패 줄 %+v - 칸반은 표 전용 축을 안 읽는다", f)
+		}
+	}
+	for _, c := range k.Cards {
+		if c.After != nil || c.Blocks != nil || c.LastJudgment != nil {
+			t.Errorf("칸반 카드 %s: after %+v · blocks %+v · 판단 %+v - 늘 null 이어야 한다", c.ID, c.After, c.Blocks, c.LastJudgment)
+		}
+	}
+}

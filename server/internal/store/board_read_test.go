@@ -147,7 +147,7 @@ func TestBoardSnapshotStructure(t *testing.T) {
 	})
 }
 
-// TestBoardSnapshotAfterBatches 는 칸반 스냅숏의 선행(fillBoardAfter)이 묶음 경계를 넘어도 항목마다 seq 순서 그대로 채워지는가다: 묶음
+// TestBoardSnapshotAfterBatches 는 칸반 스냅숏의 선행 좌표(readBoardAfter - 표 전용 축)가 묶음 경계를 넘어도 항목마다 seq 순서 그대로 채워지는가다: 묶음
 // 크기를 2 로 줄여 열린 · 닫힌 항목이 여러 묶음에 걸치게 하고, 결과를 항목 하나씩 읽는 afterOf 와 맞댄다. 다른 프로젝트의 같은 id 선행은
 // 섞이지 않고, 선행 없는 항목은 nil 이다.
 func TestBoardSnapshotAfterBatches(t *testing.T) {
@@ -174,13 +174,13 @@ func TestBoardSnapshotAfterBatches(t *testing.T) {
 		add("q", "a1", model.After{Job: "남의 잡"})
 		pgExec(t, s, `UPDATE item SET state = 'done', close_reason = '끝', closed_at = created_at WHERE project = 'p' AND id IN ('c0', 'c1')`)
 
-		snap, err := s.BoardSnapshot(ctx, "p", -1, BoardAxes{})
-		if err != nil {
-			t.Fatal(err)
+		snap, err := s.BoardSnapshot(ctx, "p", -1, BoardAxes{Structure: true, Links: true})
+		if err != nil || snap.Structure == nil || snap.Structure.After == nil {
+			t.Fatalf("선행 좌표 = %v, %+v", err, snap.Structure)
 		}
 		got := map[string][]model.After{}
 		for _, it := range append(append([]model.Item{}, snap.Items...), snap.Closed...) {
-			got[it.ID] = it.After
+			got[it.ID] = snap.Structure.After[it.ID]
 		}
 		if len(got) != 7 {
 			t.Fatalf("스냅숏 항목 %d 개 - 7 개여야 한다", len(got))
