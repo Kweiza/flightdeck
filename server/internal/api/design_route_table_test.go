@@ -43,9 +43,10 @@ import (
 
 // routeSite 는 라우트 하나가 등록된 자리다(오류가 어디를 고칠지 가리키게 한다).
 type routeSite struct {
-	file string
-	line int
-	path string // 등록된 그대로의 경로(/api/v1 접두 포함) - 키는 접두를 벗긴 것이라 실제로 요청을 보낼 자리는 이것이다
+	file   string
+	line   int
+	method string
+	path   string // 등록된 그대로의 경로(/api/v1 접두 포함) - 키는 접두를 벗긴 것이라 실제로 요청을 보낼 자리는 이것이다
 }
 
 func (s routeSite) String() string { return fmt.Sprintf("%s:%d", filepath.Base(s.file), s.line) }
@@ -90,8 +91,19 @@ func webSourceDir(t *testing.T) string {
 }
 
 // routesIn 은 디렉토리 하나의 비시험 .go 에서 mux 등록을 모은다 - registeredRoutes(internal/api)와 게이트 감사의 화면 표면이
-// 같은 훑기를 쓴다(두 벌이면 한쪽만 고친 날 두 시험이 다른 라우트를 센다).
+// 같은 훑기를 쓴다(두 벌이면 한쪽만 고친 날 두 시험이 다른 라우트를 센다). 키는 /api/v1 을 벗긴 꼴이라 접두만 다른 두 등록(GET /events ·
+// GET /api/v1/events)은 하나로 접힌다 - 등록 하나하나가 필요하면 routeSitesIn 이다.
 func routesIn(t *testing.T, dir string) map[string]routeSite {
+	t.Helper()
+	out := map[string]routeSite{}
+	for _, site := range routeSitesIn(t, dir) {
+		out[site.method+" "+stripAPIPrefix(site.path)] = site
+	}
+	return out
+}
+
+// routeSitesIn 은 routesIn 의 훑기 자체다: 메서드 있는 mux 등록 하나하나(접두로 안 접는다).
+func routeSitesIn(t *testing.T, dir string) []routeSite {
 	t.Helper()
 	entries, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
@@ -99,7 +111,7 @@ func routesIn(t *testing.T, dir string) map[string]routeSite {
 	}
 
 	fset := token.NewFileSet()
-	out := map[string]routeSite{}
+	var out []routeSite
 	for _, path := range entries {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
@@ -137,8 +149,8 @@ func routesIn(t *testing.T, dir string) map[string]routeSite {
 			if len(fields) != 2 {
 				return true // 메서드 없는 폴백(`"/"`) — 위 ★ 참고
 			}
-			site.path = fields[1]
-			out[fields[0]+" "+stripAPIPrefix(fields[1])] = site
+			site.method, site.path = fields[0], fields[1]
+			out = append(out, site)
 			return true
 		})
 	}

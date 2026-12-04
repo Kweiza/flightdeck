@@ -48,7 +48,10 @@ func TestRefuseExposedListenerJudgesTheBoundAddress(t *testing.T) {
 		{"이름이 루프백 밖으로 풀렸다", "10.0.0.5:7420", off, false, true},
 		{"모든 인터페이스", "[::]:7420", off, false, true},
 		{"토큰이 있으면 이 판정의 몫이 아니다", "10.0.0.5:7420", off, true, false},
-		{"accounts 는 무인증 주체가 없다", "10.0.0.5:7420", authConfig{Mode: auth.ModeAccounts, TLS: off.TLS}, false, false},
+		{"accounts 는 무인증 주체가 없다", "10.0.0.5:7420", authConfig{Mode: auth.ModeAccounts, TLS: auth.TLSPolicy{Mode: auth.TLSProxy}}, false, false},
+		// 묶인 주소로 듣는 주소 판정(JudgeBind)도 다시 잰다: off · accounts 의 이름(localhost)이 루프백 밖으로 풀렸으면 평문 bind 거절이다.
+		{"accounts 의 이름이 루프백 밖으로 풀렸다", "10.0.0.5:7420", authConfig{Mode: auth.ModeAccounts, TLS: off.TLS}, true, true},
+		{"accounts 의 이름이 루프백으로 풀렸다", "127.0.0.1:7420", authConfig{Mode: auth.ModeAccounts, TLS: off.TLS}, true, false},
 	}
 	for _, c := range cases {
 		ln := &boundListener{addr: tcpAddr(c.bound)}

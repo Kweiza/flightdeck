@@ -41,6 +41,10 @@ type MetricsSnapshot struct {
 	SSEDropped    uint64
 	SSESubs       int
 
+	// TransportRefused 는 전송 관문(withTransport)이 거절한 요청 수를 이유 코드(auth.TransportCodes)별로 센 것이다. 401 · 429 처럼
+	// 로그 줄이 없는 축이라 이것이 정본이다. 주소 · Host 는 라벨에 안 싣는다.
+	TransportRefused map[string]uint64
+
 	// Principals 는 게이트를 지난 요청 수를 그 주체 갈래(auth.Kind)별로 센 것이다. 계정 단계로 좁히기 전에 「아직 공용 토큰(shared) ·
 	// 무인증(anonymous)으로 오는 요청이 있나」를 서버 쪽에서 보는 보조 축이다 - 이 프로세스가 뜬 뒤부터이고, 0 이 늘지 않는 것은 쉬고
 	// 있는 옛 MCP(다음 호출에 공용 토큰을 실을 것)까지 증명하지 않는다. 숫자만이다(토큰 · 계정 · 기기는 라벨에 안 싣는다).
@@ -122,6 +126,12 @@ func RenderMetrics(s MetricsSnapshot) string {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s counter\n%s %d\n", m.name, m.help, m.name, m.name, m.val)
 	}
 
+	b.WriteString("# HELP flightdeck_transport_refused_total 전송 정책(FD_TLS)이 자격증명을 보기 전에 거절한 요청 수(이유별 - 로그 줄 없음)\n")
+	b.WriteString("# TYPE flightdeck_transport_refused_total counter\n")
+	for _, code := range transportCodesOf(s.TransportRefused) {
+		fmt.Fprintf(&b, "flightdeck_transport_refused_total{reason=\"%s\"} %d\n", escapeLabel(code), s.TransportRefused[code])
+	}
+
 	b.WriteString("# HELP flightdeck_session_card_derives_total 세션 카드 파생을 돌린 횟수(git 저장소 전수 훑기)\n")
 	b.WriteString("# TYPE flightdeck_session_card_derives_total counter\n")
 	fmt.Fprintf(&b, "flightdeck_session_card_derives_total %d\n", s.DeriveRuns)
@@ -163,6 +173,20 @@ func principalKindsOf(m map[auth.Kind]uint64) []auth.Kind {
 		}
 	}
 	sort.Slice(extra, func(i, j int) bool { return extra[i] < extra[j] })
+	return append(out, extra...)
+}
+
+// transportCodesOf 는 쓸 이유 순서다: auth.TransportCodes 전부(안 온 이유가 빠지면 0 과 「안 잰다」가 섞인다), 그 밖에 센 이유가 있으면
+// 이름 순으로 뒤에(principalKindsOf 와 같은 규칙).
+func transportCodesOf(m map[string]uint64) []string {
+	out := append([]string(nil), auth.TransportCodes...)
+	var extra []string
+	for k := range m {
+		if !slices.Contains(auth.TransportCodes, k) {
+			extra = append(extra, k)
+		}
+	}
+	sort.Strings(extra)
 	return append(out, extra...)
 }
 
@@ -216,6 +240,8 @@ func newMetrics() *metrics {
 		DurationSum:   map[string]float64{},
 		DurationCount: map[string]uint64{},
 		Principals:    map[auth.Kind]uint64{},
+
+		TransportRefused: map[string]uint64{},
 	}}
 }
 
@@ -234,6 +260,13 @@ func (m *metrics) incPanic()        { m.mu.Lock(); m.snap.Panics++; m.mu.Unlock(
 func (m *metrics) incReplay()       { m.mu.Lock(); m.snap.IdemReplays++; m.mu.Unlock() }
 func (m *metrics) incConflict()     { m.mu.Lock(); m.snap.IdemConflicts++; m.mu.Unlock() }
 
+// incTransportRefused 는 전송 관문이 거절한 요청 1건을 그 이유 코드로 센다.
+func (m *metrics) incTransportRefused(code string) {
+	m.mu.Lock()
+	m.snap.TransportRefused[code]++
+	m.mu.Unlock()
+}
+
 // incPrincipal 은 게이트를 지난 요청 1건을 그 주체 갈래로 센다.
 func (m *metrics) incPrincipal(k auth.Kind) { m.mu.Lock(); m.snap.Principals[k]++; m.mu.Unlock() }
 
@@ -247,13 +280,15 @@ func (m *metrics) snapshot(sseSubs int, sseDropped uint64) MetricsSnapshot {
 		DurationSum:   make(map[string]float64, len(m.snap.DurationSum)),
 		DurationCount: make(map[string]uint64, len(m.snap.DurationCount)),
 		Principals:    make(map[auth.Kind]uint64, len(m.snap.Principals)),
-		Unauthorized:  m.snap.Unauthorized,
-		RateLimited:   m.snap.RateLimited,
-		Panics:        m.snap.Panics,
-		IdemReplays:   m.snap.IdemReplays,
-		IdemConflicts: m.snap.IdemConflicts,
-		SSEDropped:    sseDropped,
-		SSESubs:       sseSubs,
+
+		TransportRefused: make(map[string]uint64, len(m.snap.TransportRefused)),
+		Unauthorized:     m.snap.Unauthorized,
+		RateLimited:      m.snap.RateLimited,
+		Panics:           m.snap.Panics,
+		IdemReplays:      m.snap.IdemReplays,
+		IdemConflicts:    m.snap.IdemConflicts,
+		SSEDropped:       sseDropped,
+		SSESubs:          sseSubs,
 	}
 	for k, v := range m.snap.Requests {
 		out.Requests[k] = v
@@ -266,6 +301,9 @@ func (m *metrics) snapshot(sseSubs int, sseDropped uint64) MetricsSnapshot {
 	}
 	for k, v := range m.snap.Principals {
 		out.Principals[k] = v
+	}
+	for k, v := range m.snap.TransportRefused {
+		out.TransportRefused[k] = v
 	}
 	return out
 }

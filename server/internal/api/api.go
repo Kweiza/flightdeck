@@ -165,6 +165,8 @@ type server struct {
 	devicePoll        *devicePollGate
 	// attempts 는 자격증명 이전 화면(로그인 · 가입 · 재설정 · 기기 승인 코드)의 시도 한도와 암호 해시 자리다(attempt_limit.go).
 	attempts *attemptGate
+	// transportAlarm 은 전송 거절 로그의 인계철선이다(withTransport - 이유마다 처음 한 번 + 한 시간에 많아야 한 번).
+	transportAlarm *alarmGate
 
 	// mux 는 라우팅 표다. 게이트가 **mux 에 닿기 전에** 되돌아 나갈 때
 	// 라우트 라벨을 스스로 풀기 위해 보관한다 — 아래 resolveRoute 참조.
@@ -292,6 +294,7 @@ func newServer(svc *service.Service, opt Options) *server {
 		devicePollBudget:  newDevicePollBudget(opt.Clock),
 		devicePoll:        newDevicePollGate(),
 		attempts:          newAttemptGate(opt.Clock),
+		transportAlarm:    newAlarmGate(transportAlarmEvery),
 	}
 	s.idem.log = opt.Log
 	if svc != nil {
@@ -469,7 +472,8 @@ func (s *server) routes() *http.ServeMux {
 //	screenHeaders — 서버 보드(/ui/* · 보드 페이지 "/")면 어느 층의 응답이든 no-store · nosniff(보드 페이지는 COOP · COEP 도)를
 //	              단다(ScreenHeaders) - 재생 · 401 · 출처 403 · 전송 거절도 처리기를 안 타므로 그 앞이다
 //	requestID  — 상관키를 만든다. 401·429 응답에도 실린다
-//	 transport — 403. FD_TLS=proxy 에서 신뢰 프록시 밖의 연결(auth.JudgeTransport). 자격증명을 보기 전이다
+//	 transport — 403. FD_TLS=proxy 의 신뢰 프록시 밖 연결, plaintext-private 의 범위 밖 피어 · 전달 머리 · 받지 않는 Host
+//	             (auth.JudgeTransport). 자격증명을 보기 전이다. 로그 줄은 이유마다 인계철선 하나(계수가 정본)
 //	  rateLimit — 429. 로그 줄 없음(초과 트래픽이 그대로 로그 증폭이 된다)
 //	    auth    — 401(원장 장애는 503). 로그 줄 없음. 통과한 주체를 ctx 에 싣는다
 //	      accessLog — 여기서부터 "게이트를 통과한 요청"이다. 1건당 1줄

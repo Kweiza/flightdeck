@@ -154,7 +154,7 @@ func TestReadAuthConfigRefusesAnAnonymousServerOffLoopback(t *testing.T) {
 // FD_TLS 빈 값)에 FD_TOKEN 이 있으면 지금처럼 뜬다 - 이 판으로 갈아 끼워도 토큰을 쥔 배포는 안 선다. 비면 선다.
 func TestComposeServerWithItsTokenStillStarts(t *testing.T) {
 	rendered := map[string]string{"FD_ADDR": ":7420", "FD_AUTH": "", "FD_TLS": "", "FD_TLS_CERT": "", "FD_TLS_KEY": "",
-		"FD_TRUSTED_PROXY": "", "FD_TOKEN": "the-running-servers-shared-token"}
+		"FD_TRUSTED_PROXY": "", "FD_ALLOWED_HOSTS": "", "FD_TOKEN": "the-running-servers-shared-token"}
 	addr := envOr(envMap(rendered), "FD_ADDR", ":7420")
 	if ac, err := readAuthConfig(envMap(rendered), addr); err != nil || ac.Mode != auth.ModeTransition {
 		t.Fatalf("토큰을 쥔 컨테이너 설정이 거절됐다: %+v %v", ac, err)

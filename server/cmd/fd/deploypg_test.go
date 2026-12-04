@@ -284,12 +284,43 @@ func TestComposeRenderMatchesTheFrozenOldLayers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose.yaml 렌더가 실패했다: %v\n%s", err, stderr)
 	}
-	if got := normalize(raw); !bytes.Equal(got, want) {
+	if got := normalize(dropEnvAddedSinceOldLayers(t, raw)); !bytes.Equal(got, want) {
 		var a, b any
 		_ = json.Unmarshal(want, &a)
 		_ = json.Unmarshal(got, &b)
 		t.Fatalf("compose.yaml 하나의 렌더가 옛 판(%s)의 base + 덮개 렌더와 다르다 - 다른 자리: %v", oldLayersGolden, jsonDiffPaths("", a, b))
 	}
+}
+
+// envAddedSinceOldLayers 는 옛 판 뒤에 서버(flightdeck) 환경에 새로 붙은 칸이다. 옛 판에서 오는 선택 파일에는 그 줄이 없으니 빈 값으로
+// 렌더돼야 하고, 서버는 빈 값을 없는 칸과 같게 읽는다(envOr) - 그러면 옛 판과 같은 배치다. 빈 값이 아니면(기본값이 붙으면) 옛 판에서
+// 오는 사용자의 동작이 바뀌므로 맞대기 전에 선다.
+var envAddedSinceOldLayers = []string{"FD_ALLOWED_HOSTS"}
+
+// dropEnvAddedSinceOldLayers 는 렌더 JSON 에서 envAddedSinceOldLayers 의 칸을 뺀다 - 칸마다 빈 값으로 렌더됐는지 먼저 잰다.
+func dropEnvAddedSinceOldLayers(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var v map[string]any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("compose config 의 JSON 을 못 읽었다: %v", err)
+	}
+	svcs, _ := v["services"].(map[string]any)
+	fd, _ := svcs["flightdeck"].(map[string]any)
+	env, ok := fd["environment"].(map[string]any)
+	if !ok {
+		t.Fatalf("렌더에 flightdeck 서비스의 environment 가 없다")
+	}
+	for _, k := range envAddedSinceOldLayers {
+		if got, ok := env[k]; !ok || got != "" {
+			t.Fatalf("옛 판 뒤에 붙은 칸 %s 가 빈 값으로 렌더되지 않았다(%v, 있음 %v) - 옛 판에서 오는 선택 파일의 배치가 바뀐다", k, got, ok)
+		}
+		delete(env, k)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // replaceStrings 는 JSON 값 v 의 모든 문자열(키 포함)에서 from 을 to 로 바꾼다.

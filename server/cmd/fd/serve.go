@@ -212,7 +212,8 @@ type authConfig struct {
 	TLS          auth.TLSPolicy
 }
 
-// readAuthConfig 는 FD_TOKEN · FD_AUTH · FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY 를 듣는 주소(addr)와 함께 잰다. 순수 함수다(env 를 받는다).
+// readAuthConfig 는 FD_TOKEN · FD_AUTH · FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY · FD_ALLOWED_HOSTS 를 듣는 주소(addr)와 함께
+// 잰다. 순수 함수다(env 를 받는다). 전송 정책은 인증 단계를 안다(auth.ParseTLS - plaintext-private 는 accounts 전용이다).
 //
 // ★ FD_AUTH 의 기본값은 transition 이다. 지금 배포는 FD_TOKEN 하나로 모든 기기 · 훅 · MCP · 보드가 붙는다 - 기본값을 accounts
 // 로 두면 이 판으로 갈아 끼우는 순간 그 전부가 401 이다. 각 기기가 fd login 으로 옮긴 뒤 사람이 FD_AUTH=accounts 로 좁힌다.
@@ -234,10 +235,12 @@ func readAuthConfig(env func(string) (string, bool), addr string) (authConfig, e
 	if err != nil {
 		return authConfig{}, refuseStart("auth-mode", []string{"FD_AUTH"}, err)
 	}
-	tp, err := auth.ParseTLS(envOr(env, "FD_TLS", ""), envOr(env, "FD_TLS_CERT", ""),
-		envOr(env, "FD_TLS_KEY", ""), envOr(env, "FD_TRUSTED_PROXY", ""))
+	tp, err := auth.ParseTLS(auth.TLSEnv{
+		Mode: envOr(env, "FD_TLS", ""), Cert: envOr(env, "FD_TLS_CERT", ""), Key: envOr(env, "FD_TLS_KEY", ""),
+		TrustedProxy: envOr(env, "FD_TRUSTED_PROXY", ""), AllowedHosts: envOr(env, "FD_ALLOWED_HOSTS", ""),
+	}, mode)
 	if err != nil {
-		return authConfig{}, refuseStart("tls", []string{"FD_TLS", "FD_TLS_CERT", "FD_TLS_KEY", "FD_TRUSTED_PROXY"}, err)
+		return authConfig{}, refuseStart("tls", []string{"FD_TLS", "FD_TLS_CERT", "FD_TLS_KEY", "FD_TRUSTED_PROXY", "FD_ALLOWED_HOSTS", "FD_AUTH"}, err)
 	}
 	if refuse, why := auth.JudgeAnonymousExposure(addr, tp, mode, envOr(env, "FD_TOKEN", "") != ""); refuse {
 		return authConfig{}, refuseStart("anonymous", []string{"FD_TOKEN", "FD_AUTH", "FD_TLS", "FD_TRUSTED_PROXY", "FD_ADDR"}, errors.New(why))
@@ -396,15 +399,40 @@ func noteLedgerMode(ctx context.Context, st ledgerModeStore, mode auth.Mode, log
 // 풀리는 호스트는 시험 기계에서 못 만든다).
 var serveListen = api.Listen
 
-// refuseExposedListener 는 실제로 묶인 리스너 주소(ln.Addr)를 기동 판정(auth.JudgeAnonymousExposure)에 다시 넣는다. 거절이면 리스너를
-// 닫고 이유를 낸다 - 요청을 하나도 받기 전이다. 판정은 readAuthConfig 가 --addr 에 쓴 것과 같은 한 판정이다(이름 판정은 앞 거름).
+// refuseExposedListener 는 실제로 묶인 리스너 주소(ln.Addr)를 기동 판정(auth.JudgeAnonymousExposure · auth.JudgeBind)에 다시 넣는다.
+// 거절이면 리스너를 닫고 이유를 낸다 - 요청을 하나도 받기 전이다. 판정은 judgeServeStart 가 --addr 에 쓴 것과 같은 두 판정이다(이름
+// 판정은 앞 거름 - plaintext-private 의 --addr nas.local:7420 이 공인 주소로 풀려 묶인 것은 여기서만 보인다).
 func refuseExposedListener(ln net.Listener, ac authConfig, tokenSet bool) error {
-	refuse, why := auth.JudgeAnonymousExposure(ln.Addr().String(), ac.TLS, ac.Mode, tokenSet)
-	if !refuse {
+	bound := ln.Addr().String()
+	why := ""
+	if refuse, w := auth.JudgeAnonymousExposure(bound, ac.TLS, ac.Mode, tokenSet); refuse {
+		why = w
+	} else if v := auth.JudgeBind(bound, ac.TLS, ac.Mode); v.Refuse {
+		why = v.Reason
+	}
+	if why == "" {
 		return nil
 	}
 	_ = ln.Close()
-	return errors.New("--addr 가 실제로 묶인 주소(" + clip(ln.Addr().String(), 80) + ")로 재면 - " + why)
+	return errors.New("--addr 가 실제로 묶인 주소(" + clip(bound, 80) + ")로 재면 - " + why)
+}
+
+// bindWarning 은 뜨되 알릴 듣기 경고(judgeServeStart 의 bind.Warn)의 로그 머리와 이유다. 순수 함수다. 경고가 없으면 머리가 빈 글이다.
+// off 의 옛 줄은 글자 그대로 둔다. plaintext-private 는 컨테이너 안이면 피어 판정이 바깥을 못 가릴 수 있다는 것을 덧붙인다 - 브리지
+// NAT · userland-proxy 뒤에서는 바깥 연결도 게이트웨이 주소로 보인다.
+func bindWarning(ac authConfig, v auth.BindVerdict, inContainer bool) (headline, reason string) {
+	if v.Warn == "" {
+		return "", ""
+	}
+	if ac.TLS.Mode != auth.TLSPlainPrivate {
+		return "평문 HTTP 로 루프백 밖에서 듣는다", v.Warn
+	}
+	reason = v.Warn
+	if inContainer {
+		reason += ". 컨테이너 안이다 - 연결의 출발 주소가 브리지 게이트웨이로 접힐 수 있어 출발 주소 판정이 바깥을 못 가린다. " +
+			"받는 범위는 호스트의 게시 주소(FD_PUBLISH_ADDR)와 방화벽이 정한다"
+	}
+	return "인증서 없이 평문 HTTP 로 듣는다(FD_TLS=" + string(auth.TLSPlainPrivate) + ")", reason
 }
 
 // runServe 는 `fd serve` 다. ctx 가 끝나면(또는 SIGINT · SIGTERM) 서버가 내려간다 - 시험은 마감 있는 ctx 를 준다. 관문을 지나
@@ -424,8 +452,9 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 		log.Error("인증 설정을 읽지 못해 기동을 중단한다", "error", err.Error())
 		return 2
 	}
-	if bind.Warn != "" {
-		log.Warn("평문 HTTP 로 루프백 밖에서 듣는다", "route", clip(opts.addr, 120), "reason", bind.Warn)
+	inContainer, _ := detectContainer()
+	if head, why := bindWarning(ac, bind, inContainer); head != "" {
+		log.Warn(head, "route", clip(opts.addr, 120), "reason", why)
 	}
 	tlsConf, err := auth.ServerTLSConfig(ac.TLS)
 	if err != nil {
@@ -500,7 +529,6 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	// ★ watcher 를 buildHandler 보다 먼저 만든다 — api.Options.SelfUpdate 콜백이
 	// 감시기의 Status() 를 물어야 하므로, 조립 시점에 감시기가 이미 있어야 한다.
 	watcher := newServeWatcher(log, env, home, path)
-	inContainer, _ := detectContainer()
 	// ★ 잡을 핸들러보다 먼저 만든다 — api.Options.LedgerBackup 콜백이 이 잡의 State() 를
 	//   물으므로 조립 시점에 이미 있어야 한다(감시기와 같은 이유).
 	ledgerJob := newLedgerBackupJob(log, st, LedgerOutDir(env, home, inContainer), ledgerBackupInterval)

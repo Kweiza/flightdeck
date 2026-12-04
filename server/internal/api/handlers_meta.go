@@ -156,8 +156,12 @@ func AuthNotice(tokenSet bool, mode auth.Mode, tls auth.TLSMode) string {
 		n = "전환 단계다(FD_AUTH=transition) - FD_TOKEN 과 기기 토큰 · 화면 로그인을 함께 받는다. " +
 			"기기마다 fd login 을 마치면 FD_AUTH=accounts 로 좁혀라"
 	}
-	if tls == auth.TLSOff {
+	switch tls {
+	case auth.TLSOff:
 		n += ". 전송은 평문이다(FD_TLS 꺼짐) - 루프백 밖에 묶었다면 토큰이 망에 평문으로 실린다"
+	case auth.TLSPlainPrivate:
+		n += ". 전송은 인증서 없는 평문이다(FD_TLS=" + string(auth.TLSPlainPrivate) + ") - 사설 주소에서 곧장 온 연결만 받지만, " +
+			"같은 망에서는 기기 토큰 · 세션 쿠키 · 암호가 평문으로 보인다"
 	}
 	return n
 }

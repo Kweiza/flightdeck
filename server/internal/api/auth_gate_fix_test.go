@@ -492,7 +492,7 @@ func TestHealthExemptionIsGETAndHEADOnly(t *testing.T) {
 		reached = r.Method + " " + r.URL.Path
 		w.WriteHeader(299)
 	})
-	pol, err := auth.ParseTLS("proxy", "", "", "10.0.0.0/8")
+	pol, err := auth.ParseTLS(auth.TLSEnv{Mode: "proxy", TrustedProxy: "10.0.0.0/8"}, auth.ModeTransition)
 	if err != nil {
 		t.Fatal(err)
 	}

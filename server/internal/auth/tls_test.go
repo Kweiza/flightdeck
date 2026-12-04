@@ -17,7 +17,7 @@ func TestParseTLSRefusesMismatchedCombinations(t *testing.T) {
 		{"proxy", "", "", "10.0.0.0/8, 192.168.1.5", TLSProxy},
 	}
 	for _, c := range good {
-		p, err := ParseTLS(c.mode, c.cert, c.key, c.trusted)
+		p, err := ParseTLS(TLSEnv{Mode: c.mode, Cert: c.cert, Key: c.key, TrustedProxy: c.trusted}, ModeAccounts)
 		if err != nil || p.Mode != c.want {
 			t.Errorf("ParseTLS(%q,%q,%q,%q) = %+v, %v", c.mode, c.cert, c.key, c.trusted, p, err)
 		}
@@ -34,11 +34,11 @@ func TestParseTLSRefusesMismatchedCombinations(t *testing.T) {
 		{"on", "", "", ""},
 	}
 	for _, c := range bad {
-		if p, err := ParseTLS(c[0], c[1], c[2], c[3]); err == nil {
+		if p, err := ParseTLS(TLSEnv{Mode: c[0], Cert: c[1], Key: c[2], TrustedProxy: c[3]}, ModeAccounts); err == nil {
 			t.Errorf("ParseTLS(%q) 가 받았다: %+v", c, p)
 		}
 	}
-	p, _ := ParseTLS("proxy", "", "", "192.168.1.5")
+	p, _ := ParseTLS(TLSEnv{Mode: "proxy", TrustedProxy: "192.168.1.5"}, ModeTransition)
 	if len(p.Trusted) != 1 || p.Trusted[0] != netip.MustParsePrefix("192.168.1.5/32") {
 		t.Errorf("주소 하나가 /32 가 아니다: %v", p.Trusted)
 	}
@@ -75,20 +75,20 @@ func TestJudgeTransportOnlyRefusesInProxyMode(t *testing.T) {
 	p := TLSPolicy{Mode: TLSProxy, Trusted: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
 	https := []string{"https"}
 	for _, ra := range []string{"10.2.3.4:5555", "127.0.0.1:1", "[::1]:1", "[::ffff:10.0.0.1]:1"} {
-		if v := JudgeTransport(ra, https, false, p); !v.OK {
+		if v := JudgeTransport(TransportRequest{RemoteAddr: ra, Header: xfpHeader(https)}, p); !v.OK {
 			t.Errorf("%s: 받아야 한다: %+v", ra, v)
 		}
 	}
 	for _, ra := range []string{"192.168.0.9:5555", "[2001:db8::1]:1", "garbage"} {
 		// 신뢰 밖은 https 표지를 달아도 · 헬스체크여도 거절이다 - 표지는 프록시가 덮어쓴 것만 믿는다.
 		for _, health := range []bool{false, true} {
-			if v := JudgeTransport(ra, https, health, p); v.OK || v.Reason == "" {
+			if v := JudgeTransport(TransportRequest{RemoteAddr: ra, Header: xfpHeader(https), HealthProbe: health}, p); v.OK || v.Reason == "" || v.Code != TransportPeerOutside && v.Code != TransportPeerUnreadable {
 				t.Errorf("%s(헬스체크 %v): 거절해야 한다: %+v", ra, health, v)
 			}
 		}
 	}
 	for _, m := range []TLSMode{TLSOff, TLSFiles} {
-		if v := JudgeTransport("192.168.0.9:5555", nil, false, TLSPolicy{Mode: m}); !v.OK {
+		if v := JudgeTransport(TransportRequest{RemoteAddr: "192.168.0.9:5555"}, TLSPolicy{Mode: m}); !v.OK {
 			t.Errorf("%s 는 전송 판정이 거절하지 않는다: %+v", m, v)
 		}
 	}
@@ -107,19 +107,27 @@ func TestJudgeTransportRequiresForwardedHTTPSFromTrustedProxy(t *testing.T) {
 		"모르는 값":        {"wss"},
 	} {
 		for _, ra := range []string{"10.2.3.4:5555", "127.0.0.1:1"} {
-			if v := JudgeTransport(ra, xfp, false, p); v.OK || !strings.Contains(v.Reason, "X-Forwarded-Proto") {
+			if v := JudgeTransport(TransportRequest{RemoteAddr: ra, Header: xfpHeader(xfp)}, p); v.OK || !strings.Contains(v.Reason, "X-Forwarded-Proto") || v.Code != TransportForwardedProto {
 				t.Errorf("%s · %s: 거절해야 한다: %+v", name, ra, v)
 			}
-			if v := JudgeTransport(ra, xfp, true, p); !v.OK {
+			if v := JudgeTransport(TransportRequest{RemoteAddr: ra, Header: xfpHeader(xfp), HealthProbe: true}, p); !v.OK {
 				t.Errorf("%s · %s: 헬스체크는 표지 없이 통해야 한다: %+v", name, ra, v)
 			}
 		}
 	}
 	for name, xfp := range map[string][]string{"https": {"https"}, "대문자": {"HTTPS"}, "사슬 전부": {"https, https"}} {
-		if v := JudgeTransport("10.2.3.4:5555", xfp, false, p); !v.OK {
+		if v := JudgeTransport(TransportRequest{RemoteAddr: "10.2.3.4:5555", Header: xfpHeader(xfp)}, p); !v.OK {
 			t.Errorf("%s: 받아야 한다: %+v", name, v)
 		}
 	}
+}
+
+// xfpHeader 는 X-Forwarded-Proto 줄들을 요청 머리로 만든다(nil 이면 그 머리가 없다).
+func xfpHeader(lines []string) map[string][]string {
+	if lines == nil {
+		return nil
+	}
+	return map[string][]string{"X-Forwarded-Proto": lines}
 }
 
 func TestCookieSecure(t *testing.T) {

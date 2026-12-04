@@ -258,6 +258,11 @@ func TestDeployDiffRunsTheServerStartGate(t *testing.T) {
 		{"토큰 없는 transition 이 FD_ADDR 로 루프백에 묶였다", deployCase{env: with(nil, "FD_TOKEN", "", "FD_ADDR", "127.0.0.1:7420")}, ""},
 		{"토큰 없는 transition 이 기동 명령의 --addr 로 루프백에 묶였다", deployCase{env: with(nil, "FD_TOKEN", ""), runningCmd: []string{"serve", "--addr", "127.0.0.1:7420"}, command: []string{"serve", "--addr", "127.0.0.1:7420"}}, ""},
 		{"accounts 가 루프백 밖 평문으로 듣는다", deployCase{env: with(nil, "FD_AUTH", "accounts")}, "flightdeck: 기동 판정 거절(bind) - 칸 FD_ADDR"},
+		{"평문 사설망을 accounts 로 띄운다", deployCase{env: with(nil, "FD_AUTH", "accounts", "FD_TLS", "plaintext-private", "FD_ALLOWED_HOSTS", "nas.local")}, ""},
+		{"평문 사설망을 전환 단계로 띄운다", deployCase{env: with(nil, "FD_TLS", "plaintext-private")}, "flightdeck: 기동 판정 거절(tls) - 칸 FD_TLS"},
+		{"평문 사설망에 신뢰 프록시가 남았다", deployCase{env: with(proxy, "FD_AUTH", "accounts", "FD_TLS", "plaintext-private")}, "flightdeck: 기동 판정 거절(tls) - 칸 FD_TLS"},
+		{"평문 사설망이 공인 주소에 묶인다", deployCase{env: with(nil, "FD_AUTH", "accounts", "FD_TLS", "plaintext-private", "FD_ADDR", "203.0.113.9:7420")}, "flightdeck: 기동 판정 거절(bind) - 칸 FD_ADDR"},
+		{"다른 모드에 허용 이름이 남았다", deployCase{env: with(proxy, "FD_ALLOWED_HOSTS", "nas.local")}, "flightdeck: 기동 판정 거절(tls) - 칸 FD_TLS"},
 		{"좁힌 원장을 FD_AUTH 없이 띄운다", deployCase{runningEnv: []string{"FD_AUTH=accounts"}, env: proxy}, "flightdeck: 기동 판정 거절(ledger-mode) - 칸 FD_AUTH"},
 		{"좁힌 원장을 accounts 로 띄운다", deployCase{runningEnv: []string{"FD_AUTH=accounts"}, env: with(proxy, "FD_AUTH", "accounts")}, ""},
 		{"serve 가 아닌 기동 명령", deployCase{command: []string{"doctor"}}, "flightdeck: 기동 판정 거절(command)"},
@@ -282,7 +287,8 @@ func TestDeployDiffRunsTheServerStartGate(t *testing.T) {
 			if rc != 1 || !strings.Contains(out, tc.want) || strings.Contains(out, "다음 기동이 도는 컨테이너와 다르다") {
 				t.Fatalf("rc=%d(기대 1), %q 가 없거나 구조 차이로 냈다:\n%s", rc, tc.want, out)
 			}
-			for _, leak := range []string{"secret-server-token", "172.16.0.0", "CIDR", "bogus", "평문 HTTP", "many", certDir, "/data/fd.db", "README"} {
+			for _, leak := range []string{"secret-server-token", "172.16.0.0", "CIDR", "bogus", "평문 HTTP", "many", certDir, "/data/fd.db", "README",
+				"nas.local", "203.0.113.9", "사설"} {
 				if strings.Contains(out, leak) {
 					t.Fatalf("거절 코드 · 칸 이름 말고 값 · 처방 글(%q)을 냈다:\n%s", leak, out)
 				}

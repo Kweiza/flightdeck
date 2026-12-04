@@ -119,21 +119,62 @@ func (s *server) withRateLimit(next http.Handler) http.Handler {
 	})
 }
 
-// withTransport 는 전송 정책(FD_TLS=proxy)을 건다: 신뢰 프록시 밖에서 곧장 온 연결과, 신뢰 프록시가 평문으로 받아 넘긴
-// 요청(X-Forwarded-Proto 가 https 가 아니다)은 자격증명을 보기 전에 거절한다. 판정은 auth.JudgeTransport 다. 루프백 · 신뢰
-// 프록시에서 온 헬스체크(JudgeHealthProbe)만 그 표지 없이 통한다 - 컨테이너 헬스체크는 안에서 루프백 평문으로 친다.
+// withTransport 는 전송 정책(FD_TLS=proxy · plaintext-private)을 건다: 정책 밖의 연결은 자격증명을 보기 전에 403 으로 거절한다.
+// 판정은 auth.JudgeTransport 하나다(proxy: 신뢰 프록시 밖 · 평문으로 넘긴 요청, plaintext-private: 허용 범위 밖 피어 · 전달 머리 ·
+// 받지 않는 Host). 루프백 · 신뢰 프록시에서 온 proxy 의 헬스체크(JudgeHealthProbe)만 표지 없이 통한다 - 컨테이너 헬스체크는 안에서
+// 루프백 평문으로 친다.
+//
+// ★ 거절은 이유마다 센다(flightdeck_transport_refused_total{reason}). 요청마다 로그 줄을 내지 않는다(401 · 429 와 같은 규율 - 밖에서
+// 오는 거절은 정의상 반복된다). 대신 이유마다 처음 한 번과 그 뒤 transportAlarmEvery 에 많아야 한 번 WARN 한 줄을 낸다(인계철선 - 「이
+// 포트가 정책 밖에서 닿는다」를 조용히 넘기지 않는다). 줄에 주소 · Host 값은 안 싣는다.
 func (s *server) withTransport(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if v := auth.JudgeTransport(r.RemoteAddr, r.Header.Values("X-Forwarded-Proto"), JudgeHealthProbe(r.Method, r.URL.Path), s.opt.TLS); !v.OK {
+		v := auth.JudgeTransport(auth.TransportRequest{
+			RemoteAddr: r.RemoteAddr, Host: r.Host, Header: r.Header, HealthProbe: JudgeHealthProbe(r.Method, r.URL.Path),
+		}, s.opt.TLS)
+		if !v.OK {
+			s.met.incTransportRefused(v.Code)
+			if n, due := s.transportAlarm.due(v.Code, s.now()); due {
+				s.log.WarnContext(r.Context(), "전송 정책이 연결을 거절했다", "reason_code", v.Code, "reason", v.Reason,
+					"tls", string(s.opt.TLS.Mode), "refused_since_last", n)
+			}
 			s.writeError(w, r, Classified{
 				Status: http.StatusForbidden, Code: "transport_refused",
 				Message:  v.Reason,
-				Guidance: "이 서버는 TLS 프록시 뒤에서만 받는다(FD_TLS=proxy) - 프록시의 https 주소로 붙어라.",
+				Guidance: v.Guidance,
 			})
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// transportAlarmEvery 는 같은 이유의 전송 거절 로그 사이의 최소 간격이다.
+const transportAlarmEvery = time.Hour
+
+// alarmGate 는 이유 코드마다 「처음 한 번 + 그 뒤 간격마다 한 번」을 고른다. 잠금 하나다.
+type alarmGate struct {
+	mu    sync.Mutex
+	every time.Duration
+	last  map[string]time.Time
+	held  map[string]uint64 // 마지막 줄 뒤 말없이 센 거절 수(이번 것 포함)
+}
+
+func newAlarmGate(every time.Duration) *alarmGate {
+	return &alarmGate{every: every, last: map[string]time.Time{}, held: map[string]uint64{}}
+}
+
+// due 는 이번 거절에 줄을 낼 때인가와, 그 줄이 덮는 거절 수(지난 줄 뒤부터 이번 것까지)다.
+func (g *alarmGate) due(code string, now time.Time) (uint64, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.held[code]++
+	if last, ok := g.last[code]; ok && now.Sub(last) < g.every {
+		return 0, false
+	}
+	n := g.held[code]
+	g.last[code], g.held[code] = now, 0
+	return n, true
 }
 
 // withAuth 는 인증 게이트다. 판정은 Authenticator(auth.Gate)가 하고, 통과한 주체를 ctx 에 싣는다(auth.FromContext).

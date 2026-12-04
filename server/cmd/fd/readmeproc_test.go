@@ -135,7 +135,7 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // FDT_STATE/running.env(그 배치를 띄운 선택 파일)로 게시 포트(주소) · 마운트 · 원장 환경을 그리고, db 의 데이터 볼륨만 FDT_PGVOL
 // 로 바꿀 수 있다. `config --format json` 은 선택 파일(COMPOSE_ENV_FILES)과 셸의 FD_REPOS… · HOME 으로 같은 칸을 compose 처럼
 // 렌더한다(선택 파일이 없거나 pgpass · 덤프 자리 줄이 없으면 compose 처럼 그 변수를 대고 선다). 서버의 인증 · 전송 칸(FD_AUTH ·
-// FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY)은 셸에 있으면(빈 값도) 그 값, 없으면 선택 파일의 줄이다 - compose 처럼.
+// FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY · FD_ALLOWED_HOSTS)은 셸에 있으면(빈 값도) 그 값, 없으면 선택 파일의 줄이다 - compose 처럼.
 // 도는 서버의 inspect 는 FDT_FD_AUTH 가 있을 때 FD_AUTH 를 싣는다. 둘의 기본값은 compose.yaml 과 같다. `run … -T flightdeck deploy-diff`(새 서버와 같은
 // 마운트 · 사용자의 일회 컨테이너)는 이 시험 바이너리를 fd 로 돌려(FDT_FD · FDT_RUN_AS_FD) 표준 입력을 그대로 넘긴다 - 맞대는 것은
 // 진짜 `fd deploy-diff` 다.
@@ -213,7 +213,7 @@ compose)
       if [ -z "$f" ] || ! grep -qs "^$k=." "$f"; then echo "required variable $k is missing a value" >&2; exit 1; fi
     done
     sel "$f"; r1=${FD_REPOS:-$HOME}; hj=; [ -z "$hip" ] || hj="\"host_ip\":\"$hip\","
-    ae=; for k in FD_AUTH FD_TLS FD_TLS_CERT FD_TLS_KEY FD_TRUSTED_PROXY; do eval "v=\${$k-}; isset=\${$k+x}"; [ -n "$isset" ] || v=$(selv "$f" "$k"); ae="$ae,\"$k\":\"$v\""; done
+    ae=; for k in FD_AUTH FD_TLS FD_TLS_CERT FD_TLS_KEY FD_TRUSTED_PROXY FD_ALLOWED_HOSTS; do eval "v=\${$k-}; isset=\${$k+x}"; [ -n "$isset" ] || v=$(selv "$f" "$k"); ae="$ae,\"$k\":\"$v\""; done
     vs="{\"type\":\"bind\",\"source\":\"$HOME/.flightdeck\",\"target\":\"/data\"},{\"type\":\"bind\",\"source\":\"$led\",\"target\":\"/ledger\"}"
     for rr in "$r1" "${FD_REPOS2:-$r1}" "${FD_REPOS3:-$r1}" "${FD_REPOS4:-$r1}"; do vs="$vs,{\"type\":\"bind\",\"source\":\"$rr\",\"target\":\"$rr\",\"read_only\":true}"; done
     printf '{"name":"v","services":{"db":{"environment":{"POSTGRES_DB":"%s"},"volumes":[{"type":"volume","source":"pgdata","target":"/var/lib/postgresql/data"},{"type":"volume","source":"pgrun","target":"/var/run/postgresql"}]},' "$d"

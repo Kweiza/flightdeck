@@ -316,6 +316,8 @@ services:
       FD_TLS_CERT: "${FD_TLS_CERT:-}"
       FD_TLS_KEY: "${FD_TLS_KEY:-}"
       FD_TRUSTED_PROXY: "${FD_TRUSTED_PROXY:-}"
+      # FD_TLS=plaintext-private(인증서 없는 사설망 평문, FD_AUTH=accounts 전용)에서 받는 Host 이름(쉼표 목록). 사설 IP 로 붙으면 비워 둔다.
+      FD_ALLOWED_HOSTS: "${FD_ALLOWED_HOSTS:-}"
       FD_LOG: "${FD_LOG:-info}"
       # 대시보드 언어. en 이면 영어로 낸다(기본 한국어 — README 「설정」).
       FD_LANG: "${FD_LANG:-}"
