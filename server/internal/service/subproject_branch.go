@@ -107,11 +107,18 @@ func (s *Service) doorbellBranches(ctx context.Context, r store.Reader, card sto
 	return true, nil
 }
 
-// pinnedLadder 는 빈 카드로 읽은 프로젝트 사다리 재료 in 을 서브 프로젝트 name 에 고정한 빈 카드의 것으로 바꾼다(doorbellBranches 에
-// DoorbellCard{Pin: name} 을 준 것과 같은 Attach) - 칸반 갈래 머리가 갈래마다 재료를 다시 읽지 않는다. 갈래 재료를 못 읽었으면 그대로다.
-func pinnedLadder(in judge.LadderInput, name string) judge.LadderInput {
-	if in.BranchesKnown {
-		in.Attach = judge.AttachOf(nil, name, in.ScopeP)
+// branchLadder 는 빈 카드로 읽은 프로젝트 사다리 재료 in 을 갈래 ref 에 붙은 카드의 것으로 바꾼다 - 초인종(Doorbell)이 그 갈래의 카드에
+// 짓는 재료와 같다: 서브 프로젝트는 그 이름에 고정한 빈 카드(doorbellBranches 에 DoorbellCard{Pin: name} 을 준 것과 같은 Attach), 멤버는
+// 그 멤버 자리 안 경로의 카드(AttachOf 가 내는 갈래 = 멤버 · inside). 멤버 갈래의 카드도 이 프로젝트(루트)의 카드라 알림은 이 프로젝트의
+// 사다리로 간다(멤버 프로젝트의 사다리가 아니다). 칸반 갈래 머리가 갈래마다 재료를 다시 읽지 않는다. 갈래 재료를 못 읽었으면 그대로다.
+func branchLadder(in judge.LadderInput, ref judge.BranchRef) judge.LadderInput {
+	if !in.BranchesKnown {
+		return in
+	}
+	if ref.Kind == judge.BranchSubproject {
+		in.Attach = judge.AttachOf(nil, ref.Name, in.ScopeP)
+	} else {
+		in.Attach = judge.SubprojectAttach{Branch: &ref, Why: judge.AttachInside}
 	}
 	return in
 }

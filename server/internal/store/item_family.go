@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -219,11 +220,6 @@ func (s *Store) readAside(t *Tx, axis string, fn func() error) (axisErr, err err
 	return ferr, nil
 }
 
-// projectChildrenWhere 는 프로젝트 하나의 카드들을 부모로 가리키는 자식의 거름이다(부모가 있는 행만 담는 색인 item_by_parent 의 조건
-// parent_id IS NOT NULL 을 그대로 싣는다). 읽기 스냅숏의 묶음 조회(보드의 자식 셈)가 쓴다 - 추천 후보의 열린 자식은 후보 id 로 좁힌
-// parentsChildrenWhere, 쓰기 잠금 안에서는 부모 하나의 itemChildrenWhere 다(프로젝트 이력에 비례하지 않게).
-const projectChildrenWhere = `parent_id IS NOT NULL AND COALESCE(parent_project, project) = ?`
-
 // openChildCountSQL 은 거름 where 에 걸린 부모마다 · 자식 프로젝트마다의 열린 자식 수다. 상한이 없다 - 판정은 범위와 무관하게 전부
 // 센다. 프로젝트로 묶는 것은 읽기 범위를 프로젝트마다 재기 위해서다(범위 밖은 수로만 남긴다).
 func openChildCountSQL(where string) string {
@@ -369,29 +365,45 @@ func (t *Tx) OpenChildren(parent model.ItemRef, scope FamilyScope, limit int) (m
 	return m[parent.Item], err
 }
 
-// projectChildCountSQL 은 프로젝트 하나의 카드들을 부모로 가리키는 자식 셈을 부모 id 마다 낸다(전체 · 닫히지 않은 수 - familyCountSQL 과
-// 같은 뜻). 부모가 있는 행만 담는 색인(item_by_parent)의 조건(parent_id IS NOT NULL)을 그대로 실어 그 색인 안에서 읽는다. 읽기
-// 스냅숏의 조회다(쓰기 잠금 밖).
-var projectChildCountSQL = `SELECT parent_id, count(*), count(CASE WHEN state IN ` + familyClosedIn + ` THEN NULL ELSE 1 END) FROM item ` +
-	`WHERE ` + projectChildrenWhere + ` GROUP BY parent_id ORDER BY parent_id`
+// childCountSQL 은 프로젝트 하나의 부모 id n 개(parentsChildrenWhere)를 가리키는 자식 셈을 부모 id 마다 낸다(전체 · 닫히지 않은 수 -
+// familyCountSQL 과 같은 뜻). 색인 item_by_parent 의 parent_id 범위로 읽는다 - 프로젝트의 부모 있는 행 전체(다른 프로젝트 가족 이력까지)를
+// 훑지 않는다. 읽기 스냅숏의 조회다(쓰기 잠금 밖).
+func childCountSQL(n int) string {
+	return `SELECT parent_id, count(*), count(CASE WHEN state IN ` + familyClosedIn + ` THEN NULL ELSE 1 END) FROM item WHERE ` +
+		parentsChildrenWhere(n) + ` GROUP BY parent_id ORDER BY parent_id`
+}
 
-// readChildCounts 는 프로젝트 project 의 카드 중 자식이 있는 것의 자식 셈이다(카드 id → 셈). 자식의 프로젝트 · 읽기 범위와 무관하게 센다
-// - 수만 내고 자식 좌표 · 제목은 싣지 않는다(show 가족의 셈과 같다).
-func readChildCounts(ctx context.Context, q dbtx, project string) (map[string]model.ChildCount, error) {
-	args := make([]any, 0, len(model.ClosedItemStates)+1)
-	for _, st := range model.ClosedItemStates {
-		args = append(args, string(st))
-	}
-	args = append(args, project)
+// childCountBatch 는 자식 셈 질의 하나에 싣는 부모 id 수다(자리표시 수 상한을 넉넉히 밑돈다).
+const childCountBatch = 500
+
+// readChildCountsOf 는 프로젝트 project 의 카드 ids(이번 응답에 실을 카드 - 칸반 · 대시보드) 중 자식이 있는 것의 자식 셈이다(카드 id →
+// 셈). 자식의 프로젝트 · 읽기 범위와 무관하게 센다 - 수만 내고 자식 좌표 · 제목은 싣지 않는다(show 가족의 셈과 같다). 질의는 ids 묶음마다
+// 하나다(카드 수 / childCountBatch). 응답에 안 싣는 카드(과거 부모)의 자식은 읽지도 않는다. ids 가 없으면 조회하지 않는다.
+func readChildCountsOf(ctx context.Context, q dbtx, project string, ids []string) (map[string]model.ChildCount, error) {
 	out := map[string]model.ChildCount{}
-	err := eachRow(ctx, q, projectChildCountSQL, args, "프로젝트 자식 셈", func(r *rowSet) error {
-		var id string
-		var c model.ChildCount
-		if err := r.Scan(&id, &c.Total, &c.Open); err != nil {
-			return err
+	rest := slices.Compact(slices.Sorted(slices.Values(ids))) // 질의 순서를 고정하고 같은 id 를 두 번 싣지 않는다
+	for len(rest) > 0 {
+		n := min(len(rest), childCountBatch)
+		args := make([]any, 0, len(model.ClosedItemStates)+n+1)
+		for _, st := range model.ClosedItemStates {
+			args = append(args, string(st))
 		}
-		out[id] = c
-		return nil
-	})
-	return out, err
+		for _, id := range rest[:n] {
+			args = append(args, id)
+		}
+		args = append(args, project)
+		rest = rest[n:]
+		if err := eachRow(ctx, q, childCountSQL(n), args, "카드 자식 셈", func(r *rowSet) error {
+			var id string
+			var c model.ChildCount
+			if err := r.Scan(&id, &c.Total, &c.Open); err != nil {
+				return err
+			}
+			out[id] = c
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

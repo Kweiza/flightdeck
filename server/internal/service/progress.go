@@ -169,7 +169,7 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 			id := coord.Sessions[i].ID
 			f, ok := facts[id]
 			if !ok {
-				f = sessionFacts(rows[id], id)
+				f = sessionFacts(rows[id], id, spanOf(false))
 			}
 			coord.Sessions[i].ProgressSessionFacts = f
 		}
@@ -230,9 +230,9 @@ func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store
 		facts[f.ID] = f
 	}
 	for _, c := range bv.Sessions {
-		f := sessionFacts(rows[c.View.Session.ID], c.View.Session.ID)
+		f := sessionFacts(rows[c.View.Session.ID], c.View.Session.ID, spanOf(true))
 		f.Label, f.State, f.BlockedWhy = c.View.Session.Label, string(c.View.Session.State), c.View.Session.BlockedWhy
-		f.Window, f.Derive, f.Note = true, deriveOf(c), noteOf(c.View.LastNote)
+		f.Derive, f.Note = deriveOf(c), noteOf(c.View.LastNote)
 		put(f)
 		if !c.View.HasFootprint && !c.Observing {
 			footless = append(footless, c.View.Session.ID)
@@ -242,7 +242,7 @@ func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store
 		if _, ok := facts[v.Session.ID]; ok {
 			continue
 		}
-		f := sessionFacts(rows[v.Session.ID], v.Session.ID)
+		f := sessionFacts(rows[v.Session.ID], v.Session.ID, spanOf(false))
 		f.Label, f.State, f.BlockedWhy = v.Session.Label, string(v.Session.State), v.Session.BlockedWhy
 		put(f)
 	}
@@ -256,7 +256,7 @@ func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store
 		}
 		for _, sid := range []string{c.Holder, c.DispatchedBy} { // 창 밖 · 끝난 세션도 줄을 갖는다(선점 · 띄움이 있으니까)
 			if _, ok := facts[sid]; sid != "" && !ok {
-				put(sessionFacts(rows[sid], sid))
+				put(sessionFacts(rows[sid], sid, spanOf(false)))
 			}
 		}
 		cards = append(cards, c)
@@ -268,15 +268,19 @@ func progressFacts(bv BoardView, snap store.BoardSnapshot, rows map[string]store
 	return list, facts, cards, footless
 }
 
-// sessionFacts 는 세션 칸(BoardSession) 하나를 진행 줄로 옮긴다. 원장에 없으면 Found 거짓 · 나머지 빈 값이다(지어 내지 않는다).
-func sessionFacts(r store.BoardSession, id string) board.ProgressSessionFacts {
+// sessionFacts 는 세션 칸(BoardSession) 하나를 진행 줄로 옮긴다. 원장에 없으면 Found 거짓 · 나머지 빈 값이다(지어 내지 않는다). span 은
+// 창 판정이다(진행 화면은 참 · 거짓, 창을 재지 않는 칸반 · 상세 줄은 nil - 「관측 안 함」).
+func sessionFacts(r store.BoardSession, id string, span *bool) board.ProgressSessionFacts {
 	sig := make(map[string]time.Time, len(r.Signals)) // 행이 없어도 {} 다(null 과 「신호 0」을 화면이 따로 다루지 않게)
 	for k, at := range r.Signals {
 		sig[string(k)] = at
 	}
 	return board.ProgressSessionFacts{ID: id, Found: r.Found, Label: r.Label, State: r.State, AccountID: r.AccountID,
-		MachineName: r.MachineName, Hostname: r.Hostname, LastSignal: r.LastSignal, Signals: sig}
+		MachineName: r.MachineName, Hostname: r.Hostname, LastSignal: r.LastSignal, Signals: sig, Window: span}
 }
+
+// spanOf 는 창 판정 값 하나의 포인터다(부를 때마다 새 값 - 줄끼리 포인터를 같이 쓰지 않는다).
+func spanOf(in bool) *bool { return &in }
 
 // deriveOf 는 창 안 세션 카드의 git 파생 축이다.
 func deriveOf(c SessionCard) *board.ProgressDerive {
@@ -362,7 +366,7 @@ func (s *Service) ladderHead(ctx context.Context, r store.Reader, project string
 }
 
 // ladderRead 는 사다리 재료를 읽는다: 갈래 재료는 초인종과 같은 doorbellBranches, 후보는 모든 기계(CoordinatorCandidatesIn - 카드 세션의
-// cc 를 보조 키로)다. 같은 프로젝트의 빈 카드 여럿(칸반 갈래 머리)은 한 번 읽은 재료를 카드마다 바꿔 쓴다(pinnedLadder).
+// cc 를 보조 키로)다. 같은 프로젝트의 빈 카드 여럿(칸반 갈래 머리)은 한 번 읽은 재료를 갈래마다 바꿔 쓴다(branchLadder).
 func (s *Service) ladderRead(ctx context.Context, r store.Reader, project string, card store.DoorbellCard,
 	keys []judge.CardSession) (judge.LadderInput, map[string]model.Session, error) {
 	in := judge.LadderInput{Project: project, CardSessions: keys}

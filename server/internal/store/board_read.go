@@ -193,7 +193,11 @@ func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project strin
 	out := &BoardStructure{}
 	aside := &Tx{tx: q, ctx: ctx, s: s}
 	ferr, err := s.readAside(aside, AxisFamily, func() (rerr error) {
-		if out.Children, rerr = readChildCounts(ctx, q, project); rerr != nil {
+		ids := make([]string, 0, len(cards)) // 이번 응답에 실을 카드만 센다(과거 부모의 자식까지 훑지 않는다)
+		for _, it := range cards {
+			ids = append(ids, it.ID)
+		}
+		if out.Children, rerr = readChildCountsOf(ctx, q, project, ids); rerr != nil {
 			return rerr
 		}
 		out.Parents, rerr = readBoardParents(ctx, q, cards, axes.Scope)

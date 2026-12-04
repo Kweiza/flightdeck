@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store/pg"
 	"github.com/kweiza/flightdeck/internal/store/storetest"
 )
@@ -398,7 +399,7 @@ func TestItemChildrenWhereReadsOnlyThatParentID(t *testing.T) {
 		t.Fatalf("p07/P 의 자식이 %q 다(기대 %q)", got, want)
 	}
 
-	assertReadsOnlyThatParentID(t, c, "children('P', 'p07')", sameID, ixPages)
+	assertReadsOnlyThatParentID(t, c, "children('P', 'p07')", "(parent_id = $1)", sameID, ixPages)
 
 	// 부모 pick 의 열린 자식 셈 · 목록(readOpenChildren - 쓰기 잠금 안에서도 돈다)도 같은 범위 하나로 읽는다.
 	args := "'P', 'p07', 'done', 'dropped'"
@@ -414,13 +415,13 @@ func TestItemChildrenWhereReadsOnlyThatParentID(t *testing.T) {
 		if name == "openlist" {
 			exec = name + "(" + args + ", 'p07', 'p08', 3)"
 		}
-		assertReadsOnlyThatParentID(t, c, exec, sameID, ixPages)
+		assertReadsOnlyThatParentID(t, c, exec, "(parent_id = $1)", sameID, ixPages)
 	}
 }
 
-// assertReadsOnlyThatParentID 는 준비된 문 exec 의 일반 계획이 item_by_parent 의 parent_id 범위 하나로, 같은 id 를 가리키는 행 수
-// (sameID)를 넘지 않게 · 색인 쪽(ixPages)의 4분의 1 안에서 읽는지 잰다.
-func assertReadsOnlyThatParentID(t *testing.T, c *sql.Conn, exec string, sameID, ixPages int64) {
+// assertReadsOnlyThatParentID 는 준비된 문 exec 의 일반 계획이 item_by_parent 의 parent_id 범위(Index Cond 에 cond)로, 같은 id 를
+// 가리키는 행 수(sameID)를 넘지 않게 · 색인 쪽(ixPages)의 4분의 1 안에서 읽는지 잰다. 그 계획을 돌려준다(보고 · 기록용).
+func assertReadsOnlyThatParentID(t *testing.T, c *sql.Conn, exec, cond string, sameID, ixPages int64) string {
 	t.Helper()
 	ctx := context.Background()
 	simple := pgx.QueryExecModeSimpleProtocol
@@ -449,7 +450,7 @@ func assertReadsOnlyThatParentID(t *testing.T, c *sql.Conn, exec string, sameID,
 		case n.Index == "item_by_parent":
 			used = true
 			ixBlocks += n.Hit + n.Read // Index Scan 이면 힙 쪽도 든다 - 그래도 색인 전체보다 훨씬 적어야 한다
-			if !strings.Contains(n.IndexCond, "(parent_id = $1)") {
+			if !strings.Contains(n.IndexCond, cond) {
 				bad = append(bad, "parent_id 가 범위 조건이 아니다: "+n.IndexCond)
 			}
 		}
@@ -469,6 +470,92 @@ func assertReadsOnlyThatParentID(t *testing.T, c *sql.Conn, exec string, sameID,
 	if len(bad) > 0 {
 		t.Fatalf("%s 의 일반 계획이 어긋났다(같은 id 를 가리키는 행 %d) - %s:\n%s", exec, sameID, strings.Join(bad, "; "), raw)
 	}
+	return fmt.Sprintf("item_by_parent 로 %.0f 쪽(색인 %d 쪽)", ixBlocks, ixPages)
+}
+
+// 칸반 · 대시보드의 자식 셈(readChildCountsOf - childCountSQL)은 이번 응답에 실을 카드 id 의 parent_id 범위로 읽는다: 큰 이력(다른 프로젝트의
+// 가족 이력 · 같은 프로젝트의 지난 부모들) 옆 작은 프로젝트의 카드 둘을 세도, 읽는 행은 그 두 id 를 가리키는 행 수를 넘지 않고 색인의 일부만
+// 읽는다. 옛 프로젝트 전체 셈(parent_id IS NOT NULL AND COALESCE(parent_project, project) = ?)은 부모 있는 행 전체를 훑는다 - 같은 자료에서
+// 그 계획을 함께 찍어 기록에 남긴다. 결과(셈)는 그 좌표의 자식과 정확히 같다.
+func TestBoardChildCountReadsOnlyTheShownParents(t *testing.T) {
+	ctx := context.Background()
+	s := newPGStore(t, lockTimeout)
+	pgExec(t, s, `
+		INSERT INTO project(id, path, created_at) SELECT 'p' || lpad(i::text, 2, '0'), '/r/' || i, 't' FROM generate_series(0, 39) AS i;
+		INSERT INTO project(id, path, created_at) VALUES ('sm', '/r/sm', 't');
+		INSERT INTO item(project, id, title, body, created_at)
+		  SELECT 'p' || lpad(i::text, 2, '0'), v, 't', 'b', 't' FROM generate_series(0, 39) AS i, (VALUES ('a'), ('b')) AS x(v);
+		INSERT INTO item(project, id, title, body, created_at, parent_id)
+		  SELECT 'p' || lpad((i % 40)::text, 2, '0'), 'd' || i, 't', 'b', 't', 'Q' || i FROM generate_series(0, 19999) AS i;
+		INSERT INTO item(project, id, title, body, created_at, parent_id)
+		  SELECT 'p' || lpad((i % 40)::text, 2, '0'), 'e' || i, 't', 'b', 't', 'a' FROM generate_series(0, 79) AS i;
+		INSERT INTO item(project, id, title, body, created_at) VALUES ('sm', 'a', 't', 'b', 't'), ('sm', 'b', 't', 'b', 't'), ('sm', 'c', 't', 'b', 't');
+		INSERT INTO item(project, id, title, body, created_at, state, parent_id)
+		  SELECT 'sm', 'old' || i, 't', 'b', 't', 'done', 'past' || (i % 2000) FROM generate_series(0, 7999) AS i;
+		INSERT INTO item(project, id, title, body, created_at, parent_id) VALUES ('sm', 'k1', 't', 'b', 't', 'a'), ('sm', 'k3', 't', 'b', 't', 'b');
+		INSERT INTO item(project, id, title, body, created_at, state, parent_id) VALUES ('sm', 'k2', 't', 'b', 't', 'done', 'a');
+		INSERT INTO item(project, id, title, body, created_at, parent_project, parent_id) VALUES ('p03', 'x1', 't', 'b', 't', 'sm', 'a');
+		ANALYZE item;`)
+	sameID := pgCount(t, s, `SELECT count(*) FROM item WHERE parent_id IN ('a', 'b', 'c')`)
+	ixPages := pgCount(t, s, `SELECT relpages FROM pg_class WHERE relname = 'item_by_parent'`)
+	if ixPages < 40 {
+		t.Fatalf("전제가 깨졌다 - item_by_parent 가 %d 쪽뿐이다", ixPages)
+	}
+	var got map[string]model.ChildCount
+	if err := s.readTx(ctx, func(q *txConn) (err error) {
+		got, err = readChildCountsOf(ctx, q, "sm", []string{"c", "a", "b", "a"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]model.ChildCount{"a": {Total: 3, Open: 2}, "b": {Total: 1, Open: 1}}
+	if len(got) != len(want) || got["a"] != want["a"] || got["b"] != want["b"] {
+		t.Fatalf("sm 의 자식 셈 = %v - %v 여야 한다(자식 없는 c 는 키가 없다, 다른 프로젝트의 같은 id 부모는 세지 않는다)", got, want)
+	}
+
+	c, err := s.db.raw.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	simple := pgx.QueryExecModeSimpleProtocol
+	if _, err := c.ExecContext(ctx, `SET plan_cache_mode = force_generic_plan`, simple); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := enginePG.bind(childCountSQL(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecContext(ctx, "PREPARE shown AS "+bound, simple); err != nil {
+		t.Fatalf("PREPARE: %v", err)
+	}
+	plan := assertReadsOnlyThatParentID(t, c, "shown('done', 'dropped', 'a', 'b', 'c', 'sm')", "(parent_id = ANY", sameID, ixPages)
+	// 옛 프로젝트 전체 셈의 계획(기록용 - 단정하지 않는다): 같은 자료에서 몇 쪽 · 몇 행을 읽는지.
+	old, err := enginePG.bind(`SELECT parent_id, count(*) FROM item WHERE parent_id IS NOT NULL AND COALESCE(parent_project, project) = ? GROUP BY parent_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if _, err := c.ExecContext(ctx, "PREPARE whole AS "+old, simple); err != nil {
+		t.Fatalf("PREPARE: %v", err)
+	}
+	if err := c.QueryRowContext(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE whole('sm')", simple).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var plans []struct {
+		Plan parentPlanNode `json:"Plan"`
+	}
+	if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("옛 계획을 못 읽었다(%v)", err)
+	}
+	var blocks, rows float64
+	plans[0].Plan.walk(func(n parentPlanNode) {
+		if n.Relation == "item" || strings.HasPrefix(n.Index, "item") {
+			blocks += n.Hit + n.Read
+			rows += n.Rows*max(n.Loops, 1) + n.Filtered + n.Rechecked
+		}
+	})
+	t.Logf("응답 카드 셈: %s · 그 id 를 가리키는 행 %d / 옛 프로젝트 전체 셈: %.0f 쪽 · %.0f 행", plan, sameID, blocks, rows)
 }
 
 // 판올림 실행기는 이름 찾기를 원장 스키마(public)에 묶는다(engine.ledgerPin): search_path 에서 public 보다 앞선 스키마(shadow, 소유 역할이

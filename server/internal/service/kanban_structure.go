@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/board"
@@ -20,8 +22,9 @@ import (
 
 // 칸반 · 카드 상세의 구조 축 실패 이름이다(Failures 한 줄). 갈래 · 가족은 store 의 축 이름 그대로다.
 const (
-	axisCoordinator = "coordinator"
-	axisRoute       = "route"
+	axisCoordinator      = "coordinator"
+	axisRoute            = "route"
+	axisSubprojectHealth = "subproject_health"
 )
 
 // KanbanFamily 는 칸반 카드의 가족 칩 재료다(카드 상세의 카드도 같은 꼴 - 자식 목록 전체는 상세의 family 칸). Parent 는 부모 요약이다: 부모가
@@ -85,23 +88,35 @@ func kanbanAttach(a judge.SubprojectAttach) *KanbanAttach {
 	return &KanbanAttach{SubprojectAttach: a, Text: board.BranchText(a), PinLostText: board.PinLostText(a)}
 }
 
-// KanbanBranch 는 갈래 하나의 열린 카드 수 · 이름 글(board.BranchRefText)과 그 갈래의 조정 세션 줄이다. Coordinator 가 nil 이면
-// 그 줄을 못 읽었다(실패 한 줄 coordinator).
+// KanbanBranch 는 갈래 하나의 열린 카드 수 · 이름 글(board.BranchRefText)과 그 갈래의 조정 세션 줄 자리다. Coordinator 는
+// KanbanBranches.Coordinators 의 자리 번호이고, nil 이면 그 줄을 못 읽었다(실패 한 줄 coordinator).
 type KanbanBranch struct {
 	SubprojectBranchCount
-	Text        string               `json:"text"`
-	Coordinator *ProgressCoordinator `json:"coordinator"`
+	Text        string `json:"text"`
+	Coordinator *int   `json:"coordinator"`
 }
 
-// KanbanBranches 는 칸반 머리의 갈래 집계(tallyBranches 그대로 - 열린 · 진행 중 카드)와 갈래마다의 조정 세션 줄이다. ProjectCoordinator 는
-// 프로젝트 몫 카드의 줄이다. 정의 · 멤버가 없는 프로젝트는 Branches 가 빈 목록이고 줄을 안 짓는다(null - 갈래 거르기 · 머리를 안 그린다).
-// 갈래가 있는데 줄이 null 이면 못 읽었다(실패 한 줄 coordinator). Notes 는 가려진 정의 · 정의에 없는 고정 수의 줄이다(board.ShadowedText ·
-// PinsLostCountText - `fd project sub ls` 와 같은 말).
+// KanbanBranches 는 칸반 머리의 갈래 집계(tallyBranches 그대로 - 열린 · 진행 중 카드)와 갈래마다의 조정 세션 줄이다. 정의 · 멤버가 없는
+// 프로젝트는 Branches 가 빈 목록이고 줄을 안 짓는다(null - 갈래 거르기 · 머리를 안 그린다). Notes 는 가려진 정의 · 정의에 없는 고정 수의
+// 줄이다(board.ShadowedText · PinsLostCountText - `fd project sub ls` 와 같은 말).
+//
+// ★ 조정 세션 줄은 표(Coordinators) 하나에 같은 결과를 한 번만 싣고, 갈래 · 프로젝트 몫(ProjectCoordinator)은 그 자리 번호로 가리킨다 -
+// 서브 프로젝트 · 멤버 갈래는 대개 같은 프로젝트 조정 세션으로 올라가므로, 갈래마다 세션 목록을 복제하면 응답이 정의 수 × 후보 수로
+// 부푼다. 갈래가 있는데 표 · 자리가 null 이면 못 읽었다(실패 한 줄 coordinator).
 type KanbanBranches struct {
-	Branches           []KanbanBranch       `json:"branches"`
-	ProjectShareOpen   int                  `json:"project_share_open"`
-	ProjectCoordinator *ProgressCoordinator `json:"project_coordinator"`
-	Notes              []string             `json:"notes"`
+	Branches           []KanbanBranch         `json:"branches"`
+	ProjectShareOpen   int                    `json:"project_share_open"`
+	Coordinators       []*ProgressCoordinator `json:"coordinators"`
+	ProjectCoordinator *int                   `json:"project_coordinator"`
+	Notes              []string               `json:"notes"`
+}
+
+// dropCoordinators 는 조정 세션 줄을 통째로 미확인으로 둔다(표 · 자리 모두 null).
+func (b *KanbanBranches) dropCoordinators() {
+	b.Coordinators, b.ProjectCoordinator = nil, nil
+	for i := range b.Branches {
+		b.Branches[i].Coordinator = nil
+	}
 }
 
 // KanbanHealth 는 서브 프로젝트 낡음(기본 브랜치 몫)과 그 한 줄이다 - 한 줄은 doctor · ls · 배너와 같은 SubprojectHealth.Line 이다.
@@ -143,8 +158,14 @@ func kanbanBranches(project string, snap store.BoardSnapshot, d *derive) (map[st
 }
 
 // kanbanHealth 는 스냅숏의 건강 재료로 낡음과 그 한 줄을 짓는다(정의가 없으면 nil). git 은 화면 자리(readScreen)에서 by 까지만 읽는다.
-func (s *Service) kanbanHealth(ctx context.Context, project string, snap store.BoardSnapshot, by time.Time) *KanbanHealth {
+// 원장 재료를 못 읽었으면(HealthRead.Err - 시간 초과 · 질의 실패) nil 과 실패 한 줄(subproject_health)이다 - 읽었지만 판정할 수 없는 것
+// (저장소 없음 · git 실패)만 건강 한 줄의 미확인 글로 싣는다(안 보임 ≠ 없음 - 조회 실패를 「낡음 판정」처럼 그리지 않는다).
+func (s *Service) kanbanHealth(ctx context.Context, project string, snap store.BoardSnapshot, by time.Time, d *derive) *KanbanHealth {
 	if snap.Structure == nil || snap.Structure.Health == nil {
+		return nil
+	}
+	if err := snap.Structure.Health.Err; err != nil {
+		d.fail(axisSubprojectHealth, err)
 		return nil
 	}
 	h := s.subprojectHealth(ctx, readScreen, by, healthSource{Project: project, Branch: snap.Structure.Branch.Source,
@@ -152,31 +173,36 @@ func (s *Service) kanbanHealth(ctx context.Context, project string, snap store.B
 	return &KanbanHealth{SubprojectHealth: *h, Line: h.Line()}
 }
 
-// kanbanCoordinators 는 갈래마다 · 프로젝트 몫의 조정 세션 줄을 읽기 스냅숏 하나에서 짓는다: 서브 프로젝트 S 는 S 에 고정한 빈 카드(② 그
-// 범위에서 띄운 세션 → 없으면 올림), 프로젝트 몫은 빈 카드(③ → ④ → ⑤), 멤버 M 은 프로젝트 M 의 빈 카드(다른 저장소의 갈래는 그 멤버의
-// 프로젝트 조정 세션이 맡는다). 이 프로젝트의 재료(갈래 색인 · 후보)는 한 번 읽어 서브 프로젝트마다 고정만 바꾼다(pinnedLadder - 정의 수에
-// 비례하는 질의가 없다), 멤버는 그 프로젝트마다 한 번이다. 표시 전용이다. 못 읽으면 줄이 모두 nil 이고 실패 한 줄(coordinator)이다. 반환은
-// 줄에 든 세션 id 들이다(세션 칸을 함께 읽는다).
+// kanbanCoordinators 는 갈래마다 · 프로젝트 몫의 조정 세션 줄을 읽기 스냅숏 하나에서 짓는다: 이 프로젝트의 재료(갈래 색인 · 후보)를 한 번
+// 읽고 갈래마다 그 갈래에 붙은 카드의 재료로 바꾼다(branchLadder - 서브 프로젝트는 고정한 빈 카드, 멤버는 그 자리 안 카드: 초인종이 그
+// 갈래 카드에 짓는 것과 같은 재료 · 같은 judge.DoorbellLadder). 프로젝트 몫은 빈 카드다. 질의가 정의 · 멤버 수에 비례하지 않는다. 같은
+// 결과는 표에 한 번만 싣는다(coordKey). 표시 전용이다. 못 읽으면 표 · 자리가 모두 nil 이고 실패 한 줄(coordinator)이다. 반환은 표에 든
+// 세션 id 들이다(세션 칸을 함께 읽는다).
 func (s *Service) kanbanCoordinators(ctx context.Context, project string, b *KanbanBranches, d *derive) []string {
 	if b == nil || len(b.Branches) == 0 {
 		return nil // 갈래가 없는 프로젝트는 갈래 머리를 안 그린다 - 프로젝트 몫 줄은 진행 화면에 있다(null = 안 지었다)
 	}
-	share := &ProgressCoordinator{}
-	lines := make([]*ProgressCoordinator, len(b.Branches))
+	var lines []*ProgressCoordinator
+	share, at := 0, make([]int, len(b.Branches))
 	err := s.st.ReadTx(ctx, func(r store.Reader) error {
 		in, by, err := s.ladderRead(ctx, r, project, store.DoorbellCard{}, nil)
 		if err != nil {
 			return err
 		}
-		share = ladderTop(in, by)
+		lines = nil // 읽기를 다시 하면 처음부터 짓는다
+		seen := map[string]int{}
+		put := func(c *ProgressCoordinator) int {
+			k := coordKey(c)
+			if n, ok := seen[k]; ok {
+				return n
+			}
+			seen[k] = len(lines)
+			lines = append(lines, c)
+			return len(lines) - 1
+		}
+		share = put(ladderTop(in, by))
 		for i, br := range b.Branches {
-			if br.Kind != judge.BranchMember {
-				lines[i] = ladderTop(pinnedLadder(in, br.Name), by)
-				continue
-			}
-			if lines[i], err = s.ladderHead(ctx, r, br.Name, store.DoorbellCard{}, nil); err != nil {
-				return err
-			}
+			at[i] = put(ladderTop(branchLadder(in, judge.BranchRef{Kind: br.Kind, Name: br.Name}), by))
 		}
 		return ctx.Err()
 	})
@@ -184,13 +210,26 @@ func (s *Service) kanbanCoordinators(ctx context.Context, project string, b *Kan
 		d.fail(axisCoordinator, err)
 		return nil
 	}
-	b.ProjectCoordinator = share
-	ids := share.sessionIDs()
+	b.Coordinators, b.ProjectCoordinator = lines, &share
 	for i := range b.Branches {
-		b.Branches[i].Coordinator = lines[i]
-		ids = append(ids, lines[i].sessionIDs()...)
+		n := at[i]
+		b.Branches[i].Coordinator = &n
+	}
+	var ids []string
+	for _, c := range lines {
+		ids = append(ids, c.sessionIDs()...)
 	}
 	return ids
+}
+
+// coordKey 는 조정 세션 줄(세션 사실을 채우기 전)의 같음 열쇠다 - 칸 · 이름 · 갈래 · degraded · 세션(id · 프로젝트 · 띄운 자리)이 같으면 같은
+// 줄이다(사실은 세션 id 로 같은 칸에서 채운다). 순수 함수다.
+func coordKey(c *ProgressCoordinator) string {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return fmt.Sprintf("%p", c) // 일어나지 않는다 - 나면 묶지 않는다(줄이 늘 뿐 틀리지 않는다)
+	}
+	return string(b)
 }
 
 // cardRoute 는 카드 하나의 「알림이 갈 칸」이다(ladderHead - 카드의 세션 열쇠 · 고정 · 경로). 읽기 스냅숏 하나이고 표시 전용이다. 못 읽으면
@@ -219,6 +258,7 @@ func (s *Service) cardRoute(ctx context.Context, project, itemID string, d *deri
 }
 
 // fillCoordFacts 는 조정 세션 줄들의 세션 사실을 세션 칸 rows 에서 채운다(없는 세션은 Found 거짓 - 지어 내지 않는다). 계정은 원장 계정 칸이다.
+// 창 판정(in_span)은 하지 않는다 - null 이고 화면은 「관측 안 함」이다(진행 화면의 창 판정을 다른 스냅숏에서 흉내 내지 않는다).
 func fillCoordFacts(rows map[string]store.BoardSession, accounts map[string]board.Person, lines ...*ProgressCoordinator) {
 	for _, c := range lines {
 		if c == nil {
@@ -226,7 +266,7 @@ func fillCoordFacts(rows map[string]store.BoardSession, accounts map[string]boar
 		}
 		for i := range c.Sessions {
 			id := c.Sessions[i].ID
-			c.Sessions[i].ProgressSessionFacts = sessionFacts(rows[id], id)
+			c.Sessions[i].ProgressSessionFacts = sessionFacts(rows[id], id, nil) // 칸반 · 상세는 창을 재지 않는다(관측 안 함)
 			c.Sessions[i].Account = board.PersonOf(accounts, rows[id].AccountID)
 		}
 	}

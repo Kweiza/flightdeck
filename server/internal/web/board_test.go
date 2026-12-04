@@ -255,11 +255,12 @@ var boardChecklistFourth = []boardRow{
 	{"가족 칩 · 자식 목록 · 닫을 차례", []string{"familyChips", "childText", `"닫을 차례"`, `section("가족"`, "familyEl", "boardCard"},
 		[]string{"family", "parent", "parent_missing", "parent_out_of_scope", "children", "close_turn", "open", "total", "out_of_scope", "truncated",
 			"title", "state", "worker", "account"}},
-	{"갈래마다 조정 세션 · 카드가 갈 사다리 칸", []string{`id="branchbar"`, "ladderText", "coordBox", "launchText", `section("알림이 갈 칸"`, "barOpen"},
-		[]string{"coordinator", "project_coordinator", "route", "rung", "sessions", "launch_rel", "subproject", "degraded"}},
-	{"낡음 건강 줄 · 가려진 정의 · 잃은 고정 수", []string{"renderBranches", "h.line"}, []string{"subproject_health", "line", "warn", "unknown", "notes"}},
+	{"갈래마다 조정 세션 · 카드가 갈 사다리 칸", []string{`id="branchbar"`, "ladderText", "coordBox", "launchText", `section("알림이 갈 칸"`, "barOpen",
+		"coordSessions(c, project, now, withAccount)", `"받는 곳은 모든 기기의 세션에서 고른다`, `if (S.page !== "kanban") hideBranches();`},
+		[]string{"coordinator", "coordinators", "project_coordinator", "route", "rung", "sessions", "launch_rel", "subproject", "degraded", "in_span"}},
+	{"낡음 건강 줄 · 가려진 정의 · 잃은 고정 수", []string{"renderBranches", "h.line", "on || off || notes.length || h || healthGone"}, []string{"subproject_health", "line", "warn", "unknown", "notes"}},
 	{"부모로 묶기 · 떼기(본 부모 · 본 개정, 409 면 다시 읽기)", []string{`slot("parent")`, `"이 카드를 아래로 묶기"`, `"부모에서 떼기"`, `"ui/parent"`,
-		"parentBody", "parentCandidates", "expected_parent", "parent_mismatch", "rev_mismatch"},
+		"parentBody", "parentChoices", "candSource", "loadCands", `"후보 읽기"`, "expected_parent", "parent_mismatch", "rev_mismatch"},
 		[]string{"Parent", "rev", "after", "flattened_from", "unchanged", "item"}},
 	{"폰 너비(머리 거르기 반씩 · 칩 줄바꿈)", []string{"header.top select.kanban-only { flex: 1 1 40%; min-width: 0; }", ".chip { white-space: normal;"}, nil},
 }
@@ -278,14 +279,14 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 			Pinned: true, Why: "pinned", Span: []judge.BranchRef{{}}, SpanMore: 1, PinLost: &judge.PinLost{Name: "o"}}, Text: "t", PinLostText: "t"},
 		Family: &service.KanbanFamily{Parent: brief, Children: &model.ChildCount{Open: 1, Total: 2}},
 	}
-	rel := ""
+	rel, zero := "", 0
 	coord := &service.ProgressCoordinator{Rung: 2, Subproject: "w", Degraded: true,
 		Sessions: []service.ProgressCoordSession{{Project: "p", LaunchRel: &rel, Account: p}}}
 	failures := service.Derived{Failures: []service.DerivedFailure{{Axis: "branch"}}}
 	v := []any{
 		service.KanbanView{Cards: []service.KanbanCard{card}, Derived: failures,
-			Branches: &service.KanbanBranches{Branches: []service.KanbanBranch{{Text: "t", Coordinator: coord}}, ProjectCoordinator: coord,
-				Notes: []string{"n"}},
+			Branches: &service.KanbanBranches{Branches: []service.KanbanBranch{{Text: "t", Coordinator: &zero}},
+				Coordinators: []*service.ProgressCoordinator{coord}, ProjectCoordinator: &zero, Notes: []string{"n"}},
 			SubprojectHealth: &service.KanbanHealth{Line: "l"}},
 		service.KanbanItemView{Card: card, View: &board.View{}, Derived: failures, Route: coord,
 			Item:      model.Item{Parent: &brief.ItemRef},

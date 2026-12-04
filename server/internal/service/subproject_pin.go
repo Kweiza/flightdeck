@@ -215,13 +215,13 @@ func pinTargetRefusal(scope judge.SubprojectScope, in PinInput) error {
 func pinExpectRefusal(in PinInput, cur string, head int64, paths []string, scope judge.SubprojectScope, defs []model.Subproject) error {
 	if in.ExpectedPin != nil && *in.ExpectedPin != cur {
 		return &SubprojectConflictError{Code: CodeSubprojectPinMismatch,
-			Reason:   fmt.Sprintf("기대한 고정은 %s 인데 지금은 %s 다 - 그 사이 다른 쓰기가 있었다", pinText(*in.ExpectedPin), pinText(cur)),
-			Guidance: "current 의 고정을 보고 다시 정해라.",
+			Reason:   fmt.Sprintf("기대한 고정: %s, 지금 고정: %s - 그 사이 다른 쓰기가 있었다", pinText(*in.ExpectedPin), pinText(cur)),
+			Guidance: "current 의 고정을 보고 다시 정해라 - 자동 갈래가 틀렸으면 고정 대신 카드 경로를 고쳐라(fd amend <항목> --path … --reason <사유>).",
 			Current:  &SubprojectPinCurrent{Pin: pinName(cur), Subproject: judge.AttachOf(paths, cur, scope)}}
 	}
 	if in.ExpectedDefRev != nil && *in.ExpectedDefRev != head {
 		return &SubprojectConflictError{Code: CodeSubprojectRevMismatch,
-			Reason:   fmt.Sprintf("기대한 정의 개정은 %d 인데 지금은 %d 다 - 그 사이 정의가 바뀌었다", *in.ExpectedDefRev, head),
+			Reason:   fmt.Sprintf("기대한 정의 개정: %d, 지금 정의 개정: %d - 그 사이 정의가 바뀌었다", *in.ExpectedDefRev, head),
 			Guidance: "current 의 정의를 보고 다시 정해라.",
 			Current:  &SubprojectCurrent{Rev: head, Subprojects: SubprojectViews(defs)}}
 	}

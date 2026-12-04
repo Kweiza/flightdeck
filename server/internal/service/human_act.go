@@ -75,9 +75,17 @@ func (e *HumanActBadRequestError) Error() string { return "사람 동작 거절:
 type HumanActConflictError struct {
 	Code, Reason, Guidance string
 	Current                *board.View
+	// Bare 면 거절 글에 「사람 동작 거절:」 머리를 안 붙인다 - 부모 쓰기의 본 것 어긋남(parent_mismatch · rev_mismatch)은 사람 동작이
+	// 아니고, 화면 · CLI 가 그 글을 「부모를 못 바꿨다: …」 같은 제 머리 뒤에 싣는다.
+	Bare bool
 }
 
-func (e *HumanActConflictError) Error() string { return "사람 동작 거절: " + e.Reason }
+func (e *HumanActConflictError) Error() string {
+	if e.Bare {
+		return e.Reason
+	}
+	return "사람 동작 거절: " + e.Reason
+}
 
 // 사람 동작의 거절 코드다. 지금 표지(current)를 싣는 409(HumanActCurrentCodes)는 멱등 기록에 남기지 않는다(api 의 KeepIdemResponse).
 const (

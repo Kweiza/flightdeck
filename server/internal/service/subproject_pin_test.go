@@ -169,6 +169,14 @@ func TestPinSubprojectRefusalsLeaveTheLedger(t *testing.T) {
 			if !ok || cur.Pin == nil || *cur.Pin != "hooks" || cur.Subproject.Why != judge.AttachPinned {
 				t.Errorf("%s: current(지금 고정 hooks 와 그 갈래)를 실어야 한다: %+v", cs.name, cur)
 			}
+			// 부모 어긋남과 같은 꼴(「기대한 X: a, 지금 X: b」)이고, 자동 갈래가 틀리면 고정 대신 카드 경로를 고치라고 안내한다.
+			if con == nil || con.Reason != "기대한 고정: 자동, 지금 고정: hooks - 그 사이 다른 쓰기가 있었다" ||
+				!strings.Contains(con.Guidance, "fd amend <항목> --path") {
+				t.Errorf("%s: 어긋남 글 = %+v", cs.name, con)
+			}
+		}
+		if cs.code == CodeSubprojectRevMismatch && (!errors.As(err, &con) || !strings.HasPrefix(con.Reason, "기대한 정의 개정: 1, 지금 정의 개정: ")) {
+			t.Errorf("%s: 정의 개정 어긋남 글 = %v", cs.name, err)
 		}
 		if cs.code == judge.SubprojectNotFound && (!errors.As(err, &con) || !con.NotFound) {
 			t.Errorf("%s: 404 로 분류돼야 한다: %v", cs.name, err)

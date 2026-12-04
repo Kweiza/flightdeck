@@ -34,7 +34,7 @@ func TestProgressClaimsKeepHoldersOutsideTheWindow(t *testing.T) {
 	if len(v.Claims) != 1 || v.Claims[0].Item != "x-old" || v.Claims[0].Holder != old.ID {
 		t.Fatalf("선점 절 = %+v - 창 밖 세션의 선점이 빠졌다", v.Claims)
 	}
-	if f := v.Claims[0].Session; !f.Found || f.Window || f.Derive != nil {
+	if f := v.Claims[0].Session; !f.Found || f.Window == nil || *f.Window || f.Derive != nil { // 진행 화면은 창을 잰다 - 거짓(창 밖)이지 null 이 아니다
 		t.Errorf("창 밖 점유 세션 = %+v - 행은 있고 · 창 밖이고 · git 은 안 읽었어야 한다", f)
 	}
 	if v.Claims[0].CloseDeclared == nil {
@@ -139,7 +139,7 @@ func TestProgressCoordinatorSharesTheTreeFacts(t *testing.T) {
 		t.Fatalf("조정 세션 줄 = %+v - 프로젝트 칸(3)에 세션 하나여야 한다", v.Coordinator)
 	}
 	f := v.Coordinator.Sessions[0].ProgressSessionFacts
-	if !f.Window || f.Derive == nil || f.Note == nil || f.Note.Title != "조정 판단" {
+	if f.Window == nil || !*f.Window || f.Derive == nil || f.Note == nil || f.Note.Title != "조정 판단" {
 		t.Errorf("창 안 조정 세션 = %+v - 진행 묶음과 같은 사실(창 안 · 파생 · 최근 판단)이어야 한다", f)
 	}
 	var tree *board.ProgressSessionFacts
@@ -150,7 +150,7 @@ func TestProgressCoordinatorSharesTheTreeFacts(t *testing.T) {
 			}
 		}
 	}
-	if tree == nil || tree.Window != f.Window || (tree.LastSignal == nil) != (f.LastSignal == nil) {
+	if tree == nil || tree.Window == nil || *tree.Window != *f.Window || (tree.LastSignal == nil) != (f.LastSignal == nil) {
 		t.Errorf("묶음의 같은 세션 = %+v, 조정 줄 = %+v - 한 벌이어야 한다", tree, f)
 	}
 
@@ -162,7 +162,7 @@ func TestProgressCoordinatorSharesTheTreeFacts(t *testing.T) {
 	if v.Coordinator == nil || len(v.Coordinator.Sessions) != 1 {
 		t.Fatalf("창 밖 조정 세션 줄 = %+v", v.Coordinator)
 	}
-	if f := v.Coordinator.Sessions[0].ProgressSessionFacts; f.Window || f.Derive != nil || !f.Found {
+	if f := v.Coordinator.Sessions[0].ProgressSessionFacts; f.Window == nil || *f.Window || f.Derive != nil || !f.Found {
 		t.Errorf("창 밖 조정 세션 = %+v - 행은 있고 창 밖 · git 안 읽음이어야 한다", f)
 	}
 }

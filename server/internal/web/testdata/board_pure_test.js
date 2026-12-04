@@ -464,6 +464,36 @@ test("키 장부: 결과 모름의 키는 같은 요청에 다시 쓰고, 확정
   assert.equal(book.take("a"), "k3"); // 확정 뒤 같은 단추는 새 요청
   assert.equal(book.held("constructor"), false);
   assert.equal(book.take("constructor"), "k4"); // 원형의 이름도 그냥 서명이다
+  // 키를 주면 장부가 그 키를 쥐고 있을 때만 지운다 - 다시 편 칸이 새로 잡은 키를 옛 키의 확정 응답이 지우지 않는다.
+  book.settle("constructor", "k3");
+  assert.equal(book.take("constructor"), "k4");
+  book.settle("constructor", "k4");
+  assert.equal(book.held("constructor"), false);
+});
+
+test("키 장부 왕복: 결과 모름 → [결과 확인] 성공 → 떼기 → 같은 부모로 다시 묶기는 새 키로 실제로 쓴다(옛 성공을 재생받지 않는다)", () => {
+  let n = 0;
+  const book = P.makeKeyBook(() => "k" + (++n));
+  const v = { project: "p", card: { id: "me" }, item: { Parent: null }, view: { rev: 7 } }; // 부모 바꾸기는 개정 번호를 안 올린다
+  const bind = P.writeSig("ui/parent", P.parentBody(v, "par"));
+  const send = (sig, held, kind) => { const key = P.keyFor(book, sig, held); P.settleSent(book, { kind, sig, key }); return key; };
+  const k1 = send(bind, undefined, "unknown"); // 응답을 잃었다 - 머리 줄에 k1 보관
+  assert.equal(book.held(bind), true);
+  assert.equal(send(bind, k1, "ok"), k1); // [결과 확인]: 같은 키 - 서버가 첫 응답을 재생했다
+  assert.equal(book.held(bind), false); // 확정 응답이 장부의 같은 키를 지웠다
+  const detach = P.writeSig("ui/parent", P.parentBody({ ...v, item: { Parent: { project: "p", item: "par" } } }, ""));
+  assert.notEqual(send(detach, undefined, "ok"), k1);
+  const again = send(bind, undefined, "ok"); // 같은 본문 · 같은 서명이지만 새 키다 - 서버가 새로 처리한다
+  assert.notEqual(again, k1);
+  // 결과 확인을 기다리는 사이 칸을 다시 펴 같은 서명에 새 키를 잡았으면, 옛 키의 확정 응답은 새 키를 지우지 않는다.
+  const k5 = send(bind, undefined, "unknown");
+  book.settle(bind); // 칸을 다시 폈다(forgetSent - 무조건)
+  const k6 = P.keyFor(book, bind);
+  assert.notEqual(k6, k5);
+  P.settleSent(book, { kind: "ok", sig: bind, key: k5 });
+  assert.equal(P.keyFor(book, bind), k6);
+  P.settleSent(book, { kind: "refused", sig: bind, key: k6 }); // 확정 거절도 확정이다
+  assert.equal(book.held(bind), false);
 });
 
 test("쓰기 응답의 갈래: 성공 · 지금 표지 거절 · 확정 거절 · 결과 모름", () => {
@@ -508,8 +538,10 @@ test("상세의 쓰기 자리: 다시 읽는 중이면 표지를 싣는 단추�
   assert.deepEqual(J(P.slotsOf(d("open", todo, false))), w({ move: true, assignee: true, act: true, choose: true, drop: true, parent: true }));
   // 다시 읽는 중에는 폐기도 막는다 - 폐기는 그린 상세의 상태 · 점유자를 본 상태로 싣는다.
   assert.deepEqual(J(P.slotsOf(d("claimed", todo, true))), w({ assignee: true, stale: true }));
-  assert.deepEqual(J(P.slotsOf(d("done", todo, false))), w({}));
+  // 닫힌 카드도 부모 묶기 · 떼기는 단다 - 서버가 상태로 관계를 막지 않는다(끝난 카드의 후속도 자식이다). 다시 읽는 중이면 막는다.
+  assert.deepEqual(J(P.slotsOf(d("done", todo, false))), w({ parent: true }));
   assert.deepEqual(J(P.slotsOf(d("dropped", todo, true))), w({}));
+  assert.deepEqual(J(P.slotsOf(d("done", null, false))), w({})); // 표지(개정 번호)를 못 읽었으면 기대값이 없다
   // 표지 스냅숏을 못 읽었으면 폐기도 막는다 - 폐기의 본 점유자 · 선점 시각은 그 스냅숏에서 온다(안 보임을 「선점 없음」으로 싣지 않는다).
   assert.deepEqual(J(P.slotsOf(d("open", null, false))), w({ assignee: true }));
   assert.deepEqual(J(P.slotsOf(d("open", { ...todo, acted: true }, false))), w({ move: true, assignee: true, drop: true, parent: true }));
@@ -538,13 +570,14 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
   const S = { project: "a", board: {}, done: 90, drag, boardStale: true, item: "x", detail: {}, confirm: {}, commentBox: {},
               drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 4, seqI: 7, progress: {}, judgments: {}, recover: {}, seqP: 2,
               page: "progress", jq: "검색", decisions: {}, seqD: 6, branch: "subproject:web", group: "parent",
-              dec: { q: "찾기", card: "c1", author: "a:al", from: "2026-01-01", to: "2026-01-31", offset: 60 } };
+              dec: { q: "찾기", card: "c1", author: "a:al", from: "2026-01-01", to: "2026-01-31", offset: 60 }, cands: { project: "a", cards: [] } };
   P.resetForProject(S, "b");
   // 결정 거르기: 카드 · 쓴 사람 · 쪽은 그 프로젝트의 것이라 비우고(남의 프로젝트의 카드 id · 계정으로 거르지 않게), 검색어 · 기간은 둔다.
   assert.deepEqual(J(S), { project: "b", board: null, done: P.DONE_STEP, drag: null, boardStale: false, item: "", detail: null, confirm: null,
                            commentBox: null, drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 5, seqI: 8,
                            progress: null, judgments: null, recover: null, seqP: 3, page: "progress", jq: "검색", decisions: null, seqD: 7,
                            branch: "", group: "parent", // 갈래 이름은 그 프로젝트의 것이라 비우고, 열 안 묶기는 둔다
+                           cands: null, // 부모 묶기 후보는 그 프로젝트의 칸반 카드다
                            dec: { q: "찾기", card: "", author: "", from: "2026-01-01", to: "2026-01-31", offset: 0 } });
 });
 
@@ -812,6 +845,9 @@ test("세션 관측: 창 밖은 안 읽음, 첫 읽기는 관측 중, 못 읽은
   const T = (f) => J(P.observeText(f)).map((o) => (o.bad ? "!" : "") + o.t);
   assert.deepEqual(T({ found: false }), ["!세션 행 없음(지워졌다)"]);
   assert.deepEqual(T({ found: true, in_span: false }), ["안 읽음(창 밖)"]);
+  // 창을 판정하지 않은 줄(칸반 · 상세의 조정 세션 - in_span null)은 「관측 안 함」이다(창 밖으로 단언하지 않는다).
+  assert.deepEqual(T({ found: true, in_span: null }), ["관측 안 함"]);
+  assert.deepEqual(T({ found: false, in_span: null }), ["!세션 행 없음(지워졌다)"]);
   assert.deepEqual(T({ found: true, in_span: true, derive: null }), ["!못 읽음"]);
   assert.deepEqual(T({ found: true, in_span: true, derive: { error: "git 실패" } }), ["!못 읽음: git 실패"]);
   assert.deepEqual(T({ found: true, in_span: true, derive: { observing: true } }), ["관측 중"]);
@@ -1041,20 +1077,67 @@ test("사다리 글: 읽기 시작한 칸이 첫 칸이면 그 이름, 아니면
   assert.equal(P.launchText({ project: "p", launch_rel: "", account: { id: "a1", login: "al", name: "앨" } }, "p", true), "띄운 자리: 저장소 뿌리 · 계정 앨");
 });
 
-test("부모 후보 · 본문: 같은 프로젝트의 열린 뿌리 카드만, 자식 있는 카드는 후보 없음, 본 부모 · 본 개정을 싣는다", () => {
+test("부모 후보 · 본문: 화면 거름은 자기 · 지금 부모뿐이고, 안 읽음 · 읽는 중 · 못 읽음 · 실제 0 을 가르며, 본 부모 · 본 개정을 싣는다", () => {
   const fam = (parent) => ({ parent, parent_missing: false, parent_out_of_scope: false, children: null, close_turn: false });
   const cards = [kc("me", { family: fam(null) }), kc("r1", { family: fam(null) }), kc("kid", { family: fam({ project: "p", item: "r1" }) }),
-    kc("shut", { state: "done", family: fam(null) }), kc("unk", { family: null }), kc("cur", { family: fam(null) }),
-    { ...kc("r1", { family: fam(null) }), project: "q" }, kc("oos", { family: { ...fam(null), parent_out_of_scope: true } }), kc("r2", { state: "claimed", family: fam(null) })];
+    kc("shut", { state: "done", column: "done", family: fam(null) }), kc("unk", { family: null }), kc("cur", { family: fam(null) }),
+    { ...kc("r1", { family: fam(null) }), project: "q" }, kc("oos", { family: { ...fam(null), parent_out_of_scope: true } })];
   const v = (parent, family) => ({ project: "p", card: { id: "me" }, item: { Parent: parent }, family, view: { rev: 7 } });
-  assert.deepEqual(J(P.parentCandidates(cards, v(null, { open: 0, total: 0 }))).map((c) => c.id), ["r1", "cur", "r2"]);
-  assert.deepEqual(J(P.parentCandidates(cards, v({ project: "p", item: "cur" }, { open: 0, total: 0 }))).map((c) => c.id), ["r1", "r2"]);
-  assert.deepEqual(J(P.parentCandidates(cards, v(null, { open: 0, total: 1 }))), []); // 자식이 있으면(닫힌 자식 포함) 서버가 거절한다
-  assert.deepEqual(J(P.parentCandidates(cards, v(null, null))), []); // 가족을 못 읽었다
-  assert.deepEqual(J(P.parentCandidates(null, v(null, { open: 0, total: 0 }))), []);
+  const src = { project: "p", cards };
+  const ch = (s, vv) => J(P.parentChoices(s, vv));
+  // 자식 카드(펴기) · 닫힌 카드 · 가족을 못 읽은 카드 · 범위 밖 부모를 단 카드도 후보다 - 판정은 서버가 한다(그 거절 글을 알린다).
+  assert.deepEqual(ch(src, v(null, { open: 0, total: 0 })).list.map((c) => c.id), ["r1", "kid", "shut", "unk", "cur", "oos"]);
+  assert.deepEqual(ch(src, v({ project: "p", item: "cur" }, null)).list.map((c) => c.id), ["r1", "kid", "shut", "unk", "oos"]);
+  // 이 카드에 자식이 있어도(서버가 child_has_children 으로 거절) · 가족을 못 읽어도 후보를 지우지 않는다 - 「묶을 카드가 없다」가 아니다.
+  assert.equal(ch(src, v(null, { open: 0, total: 1 })).state, "ok");
+  assert.equal(ch(src, v(null, null)).state, "ok");
+  assert.deepEqual(ch(src, v(null, null)).list[2], { id: "shut", title: "shut 제목", column: "done" });
+  assert.deepEqual(ch(null, v(null, null)), { state: "unread", list: [] }); // 진행 · 결정 화면에서 바로 연 상세
+  assert.deepEqual(ch({ project: "q", cards }, v(null, null)), { state: "unread", list: [] }); // 다른 프로젝트의 늦은 답
+  assert.deepEqual(ch({ project: "p", loading: true }, v(null, null)), { state: "loading", list: [] });
+  assert.deepEqual(ch({ project: "p", failed: "HTTP 500" }, v(null, null)), { state: "failed", why: "HTTP 500", list: [] });
+  assert.deepEqual(ch({ project: "p", cards: [kc("me"), kc("cur")] }, v({ project: "p", item: "cur" }, null)), { state: "none", list: [] });
   assert.deepEqual(J(P.parentBody(v(null, null), "r1")), { project: "p", id: "me", parent: { item: "r1" }, expected_parent: null, expected_rev: 7 });
   assert.deepEqual(J(P.parentBody(v({ project: "p", item: "cur" }, null), "")),
     { project: "p", id: "me", parent: null, expected_parent: { project: "p", item: "cur" }, expected_rev: 7 });
+  // 알림 글: 떼기의 unchanged 는 「이미 부모가 없다」.
+  assert.equal(P.parentDoneText({ unchanged: true, after: null }, true), "바뀐 것 없음 - 이미 부모가 없다.");
+  assert.equal(P.parentDoneText({ unchanged: true, after: { item: "par" } }, false), "바뀐 것 없음 - 이미 그렇게 묶여 있다.");
+  assert.equal(P.parentDoneText({ unchanged: false, after: null }, true), "부모에서 뗐다.");
+  assert.equal(P.parentDoneText({ after: { item: "root" }, flattened_from: { item: "kid" } }, false), "kid 가 root 의 자식이라 뿌리 root 아래로 묶었다.");
+  assert.equal(P.parentDoneText({ after: { item: "par" } }, false), "par 아래로 묶었다.");
+});
+
+test("가족 링크: 출발 프로젝트가 지금 것일 때만, 다른 프로젝트 카드면 그 프로젝트로 옮겨 연다", () => {
+  const S = { project: "a" };
+  assert.deepEqual(J(P.familyOpen(S, "a", "a", "x")), { move: false, project: "a", id: "x" });
+  assert.deepEqual(J(P.familyOpen(S, "a", "b", "y")), { move: true, project: "b", id: "y" }); // 버리지 않는다
+  assert.equal(P.familyOpen(S, "z", "b", "y"), null); // 출발 프로젝트를 바꾼 뒤 남은 줄
+  assert.equal(P.familyOpen(S, "a", "", "y"), null);
+  assert.equal(P.familyOpen(S, "a", "b", ""), null);
+});
+
+test("갈래 거르기 꺼짐 한 줄 · 조정 세션 표의 자리 · 묶음", () => {
+  const off = (v, want) => P.branchFilterOff(v, want);
+  const on = { branches: { branches: [{ kind: "subproject", name: "web" }] }, failures: [] };
+  assert.equal(off(on, "subproject:web"), "");
+  assert.equal(off({ branches: null, failures: [] }, ""), ""); // 거르기를 안 했다
+  assert.match(off({ branches: null, failures: [{ axis: "subproject" }] }, "subproject:web"), /갈래 거르기 꺼짐\(갈래 미확인.*「web」/);
+  assert.match(off({ branches: { branches: [] }, failures: [] }, "share"), /이 프로젝트에 갈래가 없다.*「프로젝트 몫」/);
+  const b = { coordinators: [{ rung: 3, name: "project", sessions: [] }, { rung: 2, name: "subproject", subproject: "api", sessions: [] }],
+    branches: [{ kind: "subproject", name: "web", text: "서브 프로젝트 web", open: 1, coordinator: 0 },
+      { kind: "subproject", name: "api", text: "서브 프로젝트 api", open: 2, coordinator: 1 },
+      { kind: "member", name: "m", text: "멤버 m", open: 3, coordinator: 0 }],
+    project_share_open: 4, project_coordinator: 0 };
+  assert.equal(P.coordAt(b, 1).subproject, "api");
+  assert.equal(P.coordAt(b, null), null);
+  assert.equal(P.coordAt({ coordinators: null }, 0), null);
+  const g = J(P.coordGroups(b));
+  assert.equal(g.length, 2); // 같은 줄은 한 묶음 - 세션 목록을 한 번만 그린다
+  assert.deepEqual(g[0].members.map((m) => [m.text, m.from, m.sub]), [["서브 프로젝트 web", 2, "web"], ["멤버 m", 3, ""], ["프로젝트 몫", 3, ""]]);
+  assert.deepEqual(g[1].members.map((m) => m.text), ["서브 프로젝트 api"]);
+  const lost = J(P.coordGroups({ ...b, coordinators: null, project_coordinator: null, branches: b.branches.map((x) => ({ ...x, coordinator: null })) }));
+  assert.deepEqual(lost.map((x) => [x.line, x.members.length]), [[null, 4]]); // 못 읽은 줄은 미확인 묶음 하나
 });
 
 (async () => {

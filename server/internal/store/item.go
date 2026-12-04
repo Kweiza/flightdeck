@@ -1997,9 +1997,13 @@ func (s *Store) OpenSnapshot(ctx context.Context, project string, healthBy time.
 			return err
 		}
 		var counts map[string]model.ChildCount
+		ids := make([]string, 0, len(out.Items)) // 실을 열린 항목만 센다(닫힌 과거 부모의 자식까지 훑지 않는다)
+		for _, it := range out.Items {
+			ids = append(ids, it.ID)
+		}
 		aside := &Tx{tx: q, ctx: ctx, s: s} // 보조 축의 저장점(Tx.Savepoint)을 이 읽기 트랜잭션에 건다 - 실패해도 뒤 축이 이어 읽는다
 		if out.FamiliesErr, err = s.readAside(aside, AxisFamily, func() (ferr error) {
-			counts, ferr = readChildCounts(ctx, q, project)
+			counts, ferr = readChildCountsOf(ctx, q, project, ids)
 			return ferr
 		}); err != nil {
 			return err
@@ -2007,12 +2011,7 @@ func (s *Store) OpenSnapshot(ctx context.Context, project string, healthBy time.
 		if out.FamiliesErr != nil {
 			out.FamiliesErr = fmt.Errorf("자식 셈 읽기 실패: %w", out.FamiliesErr)
 		} else {
-			out.Families = map[string]model.ChildCount{}
-			for _, it := range out.Items {
-				if c, ok := counts[it.ID]; ok {
-					out.Families[it.ID] = c
-				}
-			}
+			out.Families = counts
 		}
 		if out.Branch, err = readBranch(ctx, q, project, true); err != nil || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
 			return err // 갈래 축 다음이 건강 축이다 - 정의가 없거나 갈래 재료를 못 읽었으면 더 묻지 않는다

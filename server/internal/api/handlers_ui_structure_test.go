@@ -70,19 +70,30 @@ func TestUIBoardStructureFields(t *testing.T) {
 		t.Fatalf("갈래 = %v", br)
 	}
 	web := list[0].(map[string]any)
-	co, _ := web["coordinator"].(map[string]any)
+	// 조정 세션 줄은 표(coordinators) 하나에 같은 결과를 한 번 싣고 갈래 · 프로젝트 몫은 자리 번호로 가리킨다.
+	table, _ := br["coordinators"].([]any)
+	at := func(ref any) map[string]any {
+		n, ok := ref.(float64)
+		if !ok || int(n) < 0 || int(n) >= len(table) {
+			return nil
+		}
+		m, _ := table[int(n)].(map[string]any)
+		return m
+	}
+	co := at(web["coordinator"])
 	if web["name"] != "web" || web["text"] != "서브 프로젝트 web" || web["open"] != float64(1) || co == nil || co["rung"] != float64(2) ||
 		co["subproject"] != "web" {
 		t.Fatalf("갈래 web 줄 = %v", web)
 	}
 	ss := co["sessions"].([]any)
-	if len(ss) != 1 || ss[0].(map[string]any)["id"] != coord || ss[0].(map[string]any)["found"] != true || ss[0].(map[string]any)["launch_rel"] != "web" {
+	if len(ss) != 1 || ss[0].(map[string]any)["id"] != coord || ss[0].(map[string]any)["found"] != true || ss[0].(map[string]any)["launch_rel"] != "web" ||
+		ss[0].(map[string]any)["in_span"] != nil {
 		t.Errorf("갈래 web 조정 세션 = %v", ss)
 	}
 	if notes, ok := br["notes"].([]any); !ok || len(notes) != 0 {
 		t.Errorf("가려진 정의 · 잃은 고정이 없는데 notes = %v - 빈 목록이어야 한다", br["notes"])
 	}
-	if pc, _ := br["project_coordinator"].(map[string]any); pc == nil || pc["rung"] != float64(5) {
+	if pc := at(br["project_coordinator"]); pc == nil || pc["rung"] != float64(5) || len(table) != 2 {
 		t.Errorf("프로젝트 몫 줄 = %v - web 범위 세션뿐이라 ⑤ 로 올림이어야 한다", br["project_coordinator"])
 	}
 	h, _ := v["subproject_health"].(map[string]any)
@@ -128,6 +139,12 @@ func TestUIBoardStructureFields(t *testing.T) {
 	}
 	if n := pv["branches"].(map[string]any)["notes"].([]any); len(n) != 1 || n[0] != "고정한 이름 old 가 정의에 없다(지웠다) - 열린 카드 1 장을 자동으로 읽는다" {
 		t.Errorf("잃은 고정 줄 = %v", n)
+	}
+	// 정의를 다 지워도(갈래 0 - 거르기 · 조정 줄 없음) 지운 이름에 고정된 카드의 줄은 남는다 - 화면은 notes 가 있으면 머리를 그린다.
+	u.rawExec("DELETE FROM project_subproject WHERE project = " + sqlLit(testProject))
+	gone := u.board(t, u.aliceWeb)["branches"].(map[string]any)
+	if n, _ := gone["notes"].([]any); len(gone["branches"].([]any)) != 0 || len(n) != 1 || n[0] != "고정한 이름 old 가 정의에 없다(지웠다) - 열린 카드 1 장을 자동으로 읽는다" {
+		t.Errorf("정의를 다 지운 뒤 갈래 머리 = %v - 갈래 0 이어도 잃은 고정 줄이 있어야 한다", gone)
 	}
 
 	// 다른 프로젝트: 정의가 없어 갈래가 빈 목록이고 줄을 안 짓는다, 남의 카드 · 정의가 안 섞인다.
@@ -184,7 +201,7 @@ func TestUIParentWrite(t *testing.T) {
 		}
 		// 화면이 알림 줄에 그대로 싣는 문구다 - 지금 부모가 없을 때도 문장이 선다.
 		if c.code == "parent_mismatch" {
-			if msg, _ := errorOf(t, w)["message"].(string); !strings.HasPrefix(msg, "사람 동작 거절: 기대한 부모: cp/par, 지금 부모: 없음 - ") {
+			if msg, _ := errorOf(t, w)["message"].(string); !strings.HasPrefix(msg, "기대한 부모: cp/par, 지금 부모: 없음 - ") || strings.Contains(msg, "사람 동작") {
 				t.Errorf("부모 어긋남 문구 = %q", msg)
 			}
 		}

@@ -139,7 +139,7 @@ func expectParent(e *ParentExpect, more func() error) func(*model.ItemRef) error
 	}
 	return func(cur *model.ItemRef) error {
 		if e != nil && !model.SameRef(e.Parent, cur) {
-			return &HumanActConflictError{Code: CodeParentMismatch,
+			return &HumanActConflictError{Code: CodeParentMismatch, Bare: true,
 				Reason:   fmt.Sprintf("기대한 부모: %s, 지금 부모: %s - 그 사이 다른 쓰기가 있었다", refText(e.Parent), refText(cur)),
 				Guidance: "fd show <항목> 으로 지금 부모를 보고 다시 정해라."}
 		}
@@ -162,7 +162,7 @@ func expectRev(t *store.Tx, project, itemID string, want *int64) func() error {
 			return err
 		}
 		if now != *want {
-			return &HumanActConflictError{Code: CodeRevMismatch,
+			return &HumanActConflictError{Code: CodeRevMismatch, Bare: true,
 				Reason:   fmt.Sprintf("카드 본문이 고쳐졌다(본 개정 %d, 지금 %d)", *want, now),
 				Guidance: staleGuidance}
 		}

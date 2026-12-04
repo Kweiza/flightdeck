@@ -37,7 +37,8 @@ type ProgressNote struct {
 }
 
 // ProgressSessionFacts 는 진행 현황의 세션 한 줄이다. Found 가 거짓이면 세션 행이 없다(지워진 세션을 가리키는 선점 · dispatched_by).
-// Window 가 참이면 창 안 세션이라 Derive 를 읽었다 - 거짓이면 창 밖 선점 · 띄운 세션이고 Derive 는 nil 이다(안 읽음).
+// Window 가 참이면 창 안 세션이라 Derive 를 읽었다 - 거짓이면 창 밖 선점 · 띄운 세션이고 Derive 는 nil 이다(안 읽음). nil 이면 창을 판정하지
+// 않았다(칸반 · 카드 상세의 조정 세션 줄 - 「관측 안 함」). 거짓으로 접지 않는다 - 방금 활동한 세션을 「창 밖」으로 단언하게 된다.
 type ProgressSessionFacts struct {
 	ID          string     `json:"id"`
 	Found       bool       `json:"found"`
@@ -52,7 +53,7 @@ type ProgressSessionFacts struct {
 	// 나란히 그리고 활동(prompt · tool · commit)을 따로 말한다 - 하나로 접으면 읽기 전용 MCP 호출만 한 세션이 일하는 것처럼 보인다(설계 §4).
 	// LastSignal 은 그 가운데 가장 늦은 것이고 정렬에만 쓴다.
 	Signals map[string]time.Time `json:"signals"`
-	Window  bool                 `json:"in_span"`
+	Window  *bool                `json:"in_span"`
 	Derive  *ProgressDerive      `json:"derive"`
 	Note    *ProgressNote        `json:"note"`
 }

@@ -105,7 +105,8 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 	now := s.now()
 	d := &derive{}
 	if snap.Structure.FamilyErr != nil {
-		d.fail(store.AxisFamily, snap.Structure.FamilyErr)
+		// 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만 - show 의 가족과 같은 겉말(scopeSafe)이다.
+		d.fail(store.AxisFamily, s.scopeSafe(ctx, "칸반 가족", snap.Structure.FamilyErr))
 	}
 	attach, branchView := kanbanBranches(project, snap, d)
 	accounts := boardPersons(snap.Accounts)
@@ -152,21 +153,14 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 		view.Counts[board.ColumnDone] = snap.ClosedTotal
 	}
 	view.Branches = branchView
-	view.SubprojectHealth = s.kanbanHealth(ctx, project, snap, axes.HealthBy)
+	view.SubprojectHealth = s.kanbanHealth(ctx, project, snap, axes.HealthBy, d)
 	if ids := s.kanbanCoordinators(ctx, project, branchView, d); len(ids) > 0 {
-		lines := []*ProgressCoordinator{branchView.ProjectCoordinator}
-		for _, b := range branchView.Branches {
-			lines = append(lines, b.Coordinator)
-		}
 		if err := s.addSessions(ctx, snap.Sessions, ids); err != nil {
 			// 세션 칸을 못 읽으면 줄의 세션이 「세션 행 없음」으로 그려진다 - 줄을 통째로 미확인으로 둔다(안 보임 ≠ 없음).
 			d.fail(axisCoordinator, err)
-			branchView.ProjectCoordinator = nil
-			for i := range branchView.Branches {
-				branchView.Branches[i].Coordinator = nil
-			}
+			branchView.dropCoordinators()
 		} else {
-			fillCoordFacts(snap.Sessions, accounts, lines...)
+			fillCoordFacts(snap.Sessions, accounts, branchView.Coordinators...)
 		}
 	}
 	s.setUnfilled(project, owed)

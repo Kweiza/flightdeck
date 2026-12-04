@@ -532,11 +532,12 @@ var FDPure = (function () {
   // slotsOf 는 상세 d 의 쓰기 자리마다 단추를 달지다. 상태를 바꾸는 단추(옮기기 · 고르기 · 했어 · 담당자)는 열린 카드에만 - 닫힌 카드는
   // 서버도 item_closed 로 거절한다. 댓글은 닫힌 카드에도 단다. d.stale(쓰기 답의 개정이 그린 본문과 달라 다시 읽는 중 - nextView)이면
   // 표지를 기대값으로 싣는 단추(옮기기 · 고르기 · 했어 · 폐기 · 부모 묶기)를 다시 읽을 때까지 막는다 - 사람이 안 본 본문에 쓰지 않게. 담당자는 표지를 안
-  // 싣는다. 폐기도 표지(view)와 같은 스냅숏의 선점을 싣으므로 그 스냅숏을 못 읽었으면(view 없음) 달지 않는다.
+  // 싣는다. 폐기도 표지(view)와 같은 스냅숏의 선점을 싣으므로 그 스냅숏을 못 읽었으면(view 없음) 달지 않는다. 부모 묶기 · 떼기는 닫힌 카드에도
+  // 단다 - 서버(judge.PlanParent)가 상태로 관계를 막지 않는다(끝난 카드의 후속도 자식이다). 화면이 서버에 없는 규칙을 더 짓지 않는다.
   function slotsOf(d) {
     var open = d.card.state !== "done" && d.card.state !== "dropped", live = open && !!d.view && !d.stale;
     return { move: live, assignee: open, act: live && canAct(d.view), choose: live && canAct(d.view), comment: true, stale: open && !!d.stale,
-             drop: live, parent: live };
+             drop: live, parent: !!d.view && !d.stale };
   }
 
   // choicesOf 는 고르기 단추를 달 보기 값이다. 결정 묶음이면 선택: 줄과 짝지은 보기(o.choice)만 - 짝 없는 보기의 이름은 서버가
@@ -576,6 +577,7 @@ var FDPure = (function () {
     S.recover = null;
     S.decisions = null;
     S.branch = ""; // 갈래 이름은 그 프로젝트의 것이다 - 열 안 묶기(group)는 둔다
+    S.cands = null; // 부모 묶기 후보(그때 읽은 그 프로젝트 칸반 카드)도 그 프로젝트의 것이다
     var f = S.dec || {}; // 결정 거르기: 카드 · 쓴 사람 · 쪽은 그 프로젝트의 것이라 비우고, 검색어 · 기간은 둔다
     S.dec = { q: f.q || "", card: "", author: "", from: f.from || "", to: f.to || "", offset: 0 };
     S.seqB++;
@@ -653,14 +655,22 @@ var FDPure = (function () {
   // makeKeyBook 은 결과 모름(fetch 실패 · 상태는 왔는데 JSON 을 못 읽음)의 키를 붙들어 두는 장부다. 같은 요청(sig - 경로와 본문)을 다시
   // 보내면 같은 키를 다시 쓴다 - 앞 요청이 섰으면 서버가 그 응답을 재생하고(두 번 쓰지 않는다), 안 섰으면 새로 처리한다. 확정 응답을
   // 받으면 버린다. 본문이 바뀌면(다시 읽은 표지) 다른 요청이라 새 키다.
+  // settle(sig, key) 는 장부의 그 서명 키가 key 와 같을 때만 지운다(key 를 안 주면 무조건 - 칸을 다시 펼 때 forgetSent). 머리 줄의 [결과 확인]은
+  // 보관분의 키로 보내므로, 그 확정 응답이 장부의 같은 키를 지워야 한다 - 남기면 부모 묶기처럼 본문이 개정 번호를 안 바꾸는 쓰기에서, 떼고 같은
+  // 부모로 다시 묶은 요청(같은 본문 · 같은 서명)이 옛 키로 나가 옛 성공을 재생받는다(실제로는 안 묶인다).
   function makeKeyBook(mk) {
     var held = Object.create(null); // 원형 없는 맵 - 요청 서명이 무엇이든 원형의 이름(constructor 등)을 키로 집지 않는다
     return {
       take: function (sig) { return held[sig] || (held[sig] = mk()); },
-      settle: function (sig) { delete held[sig]; },
+      settle: function (sig, key) { if (key === undefined || held[sig] === key) delete held[sig]; },
       held: function (sig) { return sig in held; }
     };
   }
+  // keyFor 는 쓰기 한 번의 키다: 머리 줄의 결과 확인이면 보관분의 키 held, 아니면 장부의 키(같은 서명은 같은 키).
+  function keyFor(book, sig, held) { return held || book.take(sig); }
+  // settleSent 는 쓰기 답 r({kind, sig, key}) 뒤의 장부 정리다: 확정 응답이면 그 키의 서명을 지운다(결과 확인으로 보낸 것도 - 장부가 같은 키를
+  // 쥐고 있을 때만). 결과 모름이면 남긴다 - 다음 클릭이 같은 키를 다시 쓴다.
+  function settleSent(book, r) { if (r.kind !== "unknown") book.settle(r.sig, r.key); }
 
   // outcome 은 쓰기 응답의 갈래다: ok(2xx 와 본문) · conflict(409 와 지금 표지 current) · refused(확정 거절 - 오류 본문을 실은 4xx 만) ·
   // unknown(결과 모름 - 성공도 실패도 아니다: 키를 붙들고 다시 읽는다). 5xx 는 오류 본문이 있어도 결과 모름이다 - 앞단(프록시)의
@@ -796,6 +806,33 @@ var FDPure = (function () {
     if (cur && !out.some(function (o) { return o.value === cur; })) out.push({ value: cur, label: cur.replace(/^[^:]*:/, "") + " (지금 없음)" });
     return out;
   }
+  // branchFilterOff 는 주소의 갈래 거르기 want 가 이번 칸반 v 에서 꺼진 까닭 한 줄이다(꺼지지 않았으면 ""): 갈래 축을 못 읽었거나(실패 줄
+  // subproject - 갈래 미확인) 이 프로젝트에 갈래가 없다. 그때 칸반은 모든 카드를 보인다 - 사람이 거른 결과로 읽지 않게 말한다.
+  function branchFilterOff(v, want) {
+    if (!want || (v.branches && v.branches.branches && v.branches.branches.length)) return "";
+    var unread = (v.failures || []).some(function (f) { return f.axis === "subproject"; });
+    var name = want === "share" ? "프로젝트 몫" : want.replace(/^[^:]*:/, "");
+    return "갈래 거르기 꺼짐(" + (unread ? "갈래 미확인 - 갈래 재료를 못 읽었다" : "이 프로젝트에 갈래가 없다") + ") - 주소의 갈래 「" + name +
+      "」 로 거르지 않고 모든 카드를 보인다.";
+  }
+  // coordGroups 는 갈래 머리 「전부」의 조정 세션 묶음이다: 서버 표(b.coordinators - 같은 결과는 한 번)의 자리마다 그 줄을 가리키는 갈래 ·
+  // 프로젝트 몫을 모은다(서버 순서 - 갈래 다음 프로젝트 몫). 갈래는 {text, open, from(2 = 서브 프로젝트, 3 = 멤버 · 프로젝트 몫), sub}. 줄을
+  // 못 읽은 갈래(자리 null)는 line null 인 묶음 하나로 모은다.
+  function coordGroups(b) {
+    var at = {}, out = [];
+    var put = function (idx, m) {
+      var k = idx === null || idx === undefined || !b.coordinators ? "?" : String(idx);
+      if (!(k in at)) { at[k] = out.length; out.push({ line: k === "?" ? null : b.coordinators[idx] || null, members: [] }); }
+      out[at[k]].members.push(m);
+    };
+    (b.branches || []).forEach(function (x) {
+      put(x.coordinator, { text: x.text, open: x.open, from: x.kind === "subproject" ? 2 : 3, sub: x.kind === "subproject" ? x.name : "" });
+    });
+    put(b.project_coordinator, { text: "프로젝트 몫", open: b.project_share_open, from: 3, sub: "" });
+    return out;
+  }
+  // coordAt 은 갈래 머리 표 b.coordinators 의 자리 idx 의 줄이다(못 읽었으면 null).
+  function coordAt(b, idx) { return idx === null || idx === undefined || !b.coordinators ? null : b.coordinators[idx] || null; }
   // branchNames 는 갈래 열쇠 → 이름 글이다(서버 글 - 열 안 갈래 묶음의 머리).
   function branchNames(b) {
     var out = { share: "프로젝트 몫" };
@@ -881,15 +918,33 @@ var FDPure = (function () {
     });
     return groups;
   }
-  // parentCandidates 는 상세 v 의 카드를 아래로 묶을 수 있는 부모 후보다(같은 프로젝트 칸반 cards 의 열린 뿌리 카드 - 자기 · 지금 부모 · 가족을
-  // 못 읽은 카드는 뺀다). 이 카드에 자식이 있으면(닫힌 자식 포함) 서버가 child_has_children 으로 거절하므로 빈 목록이다. 판정은 서버가 다시 한다.
-  function parentCandidates(cards, v) {
-    var cur = v.item.Parent, fam = v.family;
-    if (!fam || fam.total > 0) return [];
-    return (cards || []).filter(function (c) {
-      return c.project === v.project && c.id !== v.card.id && !closedState(c.state) && !!c.family && !c.family.parent &&
-        !c.family.parent_out_of_scope && !(cur && cur.project === c.project && cur.item === c.id);
-    }).map(function (c) { return { id: c.id, title: c.title }; });
+  // parentChoices 는 상세 v 의 「부모로 묶기」 후보 상태다. src 는 같은 프로젝트 칸반 카드를 읽은 것이다: null 이면 아직 안 읽었다(진행 ·
+  // 결정 화면에서 바로 연 상세 - unread), {loading} 읽는 중, {failed: 글} 못 읽음, {project, cards} 읽음. 화면 거름은 자기 · 지금 부모뿐이다 -
+  // 한 단계 · 펴기 · 선행 · 범위 · 닫힘은 서버(SetItemParent - judge.PlanParent)가 판정하고 거절 글을 낸다(화면이 규칙을 따로 짓지 않는다).
+  // 읽은 카드가 그 프로젝트 것이 아니면(프로젝트를 바꾼 뒤 늦게 온 답) 안 읽음이다. state: unread · loading · failed · none(실제 0) · ok.
+  function parentChoices(src, v) {
+    if (!src || (src.project !== undefined && src.project !== v.project)) return { state: "unread", list: [] };
+    if (src.loading) return { state: "loading", list: [] };
+    if (src.failed !== undefined) return { state: "failed", why: src.failed, list: [] };
+    var cur = v.item.Parent;
+    var list = (src.cards || []).filter(function (c) {
+      return c.project === v.project && c.id !== v.card.id && !(cur && cur.project === c.project && cur.item === c.id);
+    }).map(function (c) { return { id: c.id, title: c.title, column: c.column }; });
+    return { state: list.length ? "ok" : "none", list: list };
+  }
+  // parentDoneText 는 부모 묶기 · 떼기 성공 b(ItemParentResult)의 알림 글이다. detach 면 떼기 요청이었다.
+  function parentDoneText(b, detach) {
+    if (b.unchanged) return detach ? "바뀐 것 없음 - 이미 부모가 없다." : "바뀐 것 없음 - 이미 그렇게 묶여 있다.";
+    if (!b.after) return "부모에서 뗐다.";
+    if (b.flattened_from) return b.flattened_from.item + " 가 " + b.after.item + " 의 자식이라 뿌리 " + b.after.item + " 아래로 묶었다.";
+    return b.after.item + " 아래로 묶었다.";
+  }
+  // familyOpen 은 상세의 가족 링크(출발 프로젝트 from 의 상세에 그린 부모 · 자식 (project, id))를 누를 때 할 일이다: 출발 프로젝트가 지금
+  // 것이 아니면(프로젝트를 바꾼 뒤 남은 줄) null, 같은 프로젝트 카드면 {move: false}(그 카드를 연다), 다른 프로젝트 카드면 {move: true}(그
+  // 프로젝트로 옮겨 그 카드를 연다). 가족은 프로젝트를 넘는다 - 지금 프로젝트가 아니라고 버리지 않는다.
+  function familyOpen(S, from, project, id) {
+    if (!from || from !== S.project || !project || !id) return null;
+    return { move: project !== S.project, project: project, id: id };
   }
   // parentBody 는 「부모로 묶기」 · 「부모에서 떼기」의 요청 본문이다: 본 부모(상세 item.Parent)와 본 개정 번호(view.rev)를 기대값으로 싣는다 -
   // 그사이 누가 부모를 바꾸거나 본문을 고쳤으면 서버가 409 로 거절한다. parentID 가 비면 떼기다.
@@ -901,8 +956,10 @@ var FDPure = (function () {
 
   // observeText 는 세션 줄의 관측 조각이다({t, bad}). 창 밖 세션은 git 을 안 읽었다(「없음」이 아니라 「안 읽음」), 첫 읽기 중이면
   // 「관측 중」, 실패면 「못 읽음」이다. 브랜치 · 앞섬이 null 이면 그 축을 못 읽었다(빈 브랜치 이름과 가른다).
+  // in_span 이 null 이면 창을 판정하지 않았다(칸반 · 상세의 조정 세션 줄) - 「관측 안 함」이다(창 밖으로 단언하지 않는다).
   function observeText(f) {
     if (!f.found) return [{ t: "세션 행 없음(지워졌다)", bad: true }];
+    if (f.in_span === null || f.in_span === undefined) return [{ t: "관측 안 함", bad: false }];
     if (!f.in_span) return [{ t: "안 읽음(창 밖)", bad: false }];
     var d = f.derive;
     if (!d) return [{ t: "못 읽음", bad: true }];
@@ -1110,7 +1167,9 @@ var FDPure = (function () {
            claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows,
            coordText: coordText, ladderText: ladderText, launchText: launchText, branchKey: branchKey, matchBranch: matchBranch,
            branchOptions: branchOptions, branchNames: branchNames, branchChips: branchChips, childText: childText, parentText: parentText,
-           familyChips: familyChips, groupOf: groupOf, groupInColumn: groupInColumn, parentCandidates: parentCandidates, parentBody: parentBody,
+           familyChips: familyChips, groupOf: groupOf, groupInColumn: groupInColumn, parentChoices: parentChoices, parentBody: parentBody,
+           parentDoneText: parentDoneText, familyOpen: familyOpen, branchFilterOff: branchFilterOff, coordGroups: coordGroups, coordAt: coordAt,
+           keyFor: keyFor, settleSent: settleSent,
            observeText: observeText, signalText: signalText, closeDeclText: closeDeclText,
            PREVIEW_WHY: PREVIEW_WHY, previewPlan: previewPlan, previewNotes: previewNotes, previewHint: previewHint,
            previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt,
@@ -1342,6 +1401,16 @@ var FDPure = (function () {
       sec.querySelector(".n").textContent = "";
     });
     $("more-done").hidden = true;
+    hideBranches();
+  }
+  // hideBranches 는 갈래 머리(#branchbar)와 갈래 거르기 칸을 걷고 숨긴다 - 프로젝트를 바꾼 즉시 · 진행 · 결정 화면으로 옮길 때(#branchbar 의
+  // display: flex 가 .kanban-only 숨김보다 세므로 명시로 숨긴다). 보기는 다음 칸반 답이 다시 짓는다.
+  function hideBranches() {
+    clear($("branchbar")).hidden = true;
+    var sel = $("branch");
+    sel.hidden = true;
+    while (sel.options.length > 1) sel.remove(1);
+    sel.removeAttribute("data-sig");
   }
 
   function renderBoard() {
@@ -1408,12 +1477,18 @@ var FDPure = (function () {
 
   // branchesOn 은 칸반 v 에 갈래 축이 있는가다(정의 · 멤버가 있고 갈래 재료를 읽었다). 아니면 갈래 거르기 · 머리를 안 그리고 거르지 않는다.
   function branchesOn(v) { return !!(v.branches && v.branches.branches && v.branches.branches.length); }
-  // renderBranches 는 갈래 거르기 보기와 갈래 머리(#branchbar)다: 낡음 건강 줄(서버 한 줄 그대로 - 경고 · 미확인이면 붉게) · 가려진 정의 ·
-  // 잃은 고정 줄 · 고른 갈래의 조정 세션 줄(전부면 갈래마다 접힌 목록). 조정 세션 줄은 표시 전용이다(그 사다리는 다른 읽기의 스냅숏).
+  // renderBranches 는 갈래 거르기 보기와 갈래 머리(#branchbar)다: 주소 갈래 거르기가 꺼진 까닭(P.branchFilterOff) · 낡음 건강 줄(서버 한 줄 그대로 -
+  // 경고 · 미확인이면 붉게, 못 읽었으면 미확인 한 줄) · 가려진 정의 · 잃은 고정 줄(갈래가 하나도 없어도 - 정의를 다 지워도 고정은 남는다) · 고른
+  // 갈래의 조정 세션 줄(전부면 접힌 묶음 - 펼칠 때 그린다). 조정 세션 줄은 표시 전용이다(그 사다리는 다른 읽기의 스냅숏).
   function renderBranches(v, on) {
-    var sel = $("branch"), bar = clear($("branchbar")), b = v.branches, now = v.at;
+    var sel = $("branch"), bar = clear($("branchbar")), b = v.branches, now = v.at, h = v.subproject_health;
+    var off = P.branchFilterOff(v, S.branch), notes = (b && b.notes) || [], healthGone = !h && failed(v, "subproject_health");
     sel.hidden = !on;
-    bar.hidden = !on;
+    bar.hidden = !(on || off || notes.length || h || healthGone);
+    if (off) add(bar, el("div", "bad-text", off));
+    if (h) add(bar, el("div", h.warn > 0 || h.unknown > 0 ? "bad-text" : "note", h.line));
+    else if (healthGone) add(bar, el("div", "bad-text", "서브 프로젝트 낡음을 못 읽었다(미확인) - 낡음이 없다는 뜻이 아니다."));
+    notes.forEach(function (n) { add(bar, el("div", "bad-text", n)); });
     if (!on) return;
     var want = P.branchOptions(b, S.branch), sig = want.map(function (o) { return o.value + "\n" + o.label; }).join("\n");
     if (sel.getAttribute("data-sig") !== sig) {
@@ -1422,22 +1497,35 @@ var FDPure = (function () {
       sel.setAttribute("data-sig", sig);
     }
     sel.value = S.branch;
-    var h = v.subproject_health;
-    if (h) add(bar, el("div", h.warn > 0 || h.unknown > 0 ? "bad-text" : "note", h.line));
-    (b.notes || []).forEach(function (n) { add(bar, el("div", "bad-text", n)); });
-    var line = function (x) {
-      return x.kind === "member" ? coordBox(x.coordinator, 3, "", x.name, now, x.text + " 조정 세션 줄", true) :
-        coordBox(x.coordinator, 2, x.name, v.project, now, x.text + " 조정 세션 줄", true);
-    };
-    var share = function () { return coordBox(b.project_coordinator, 3, "", v.project, now, "프로젝트 몫 조정 세션 줄", true); };
-    if (S.branch === "share") { add(bar, [el("div", "sub", "프로젝트 몫 · 열린 " + b.project_share_open), share()]); return; }
+    var one = function (line, m) { return coordBox(line, m.from, m.sub, v.project, now, m.text + " 조정 세션 줄", true); };
+    if (S.branch === "share") {
+      add(bar, [el("div", "sub", "프로젝트 몫 · 열린 " + b.project_share_open),
+        one(P.coordAt(b, b.project_coordinator), { from: 3, sub: "", text: "프로젝트 몫" })]);
+      return;
+    }
     var picked = b.branches.filter(function (x) { return x.kind + ":" + x.name === S.branch; })[0];
-    if (picked) { add(bar, [el("div", "sub", picked.text + " · 열린 " + picked.open), line(picked)]); return; }
-    var det = el("details", "", el("summary", "", "갈래마다 조정 세션 (" + b.branches.length + " · 프로젝트 몫)"));
+    if (picked) {
+      add(bar, [el("div", "sub", picked.text + " · 열린 " + picked.open), one(P.coordAt(b, picked.coordinator),
+        { from: picked.kind === "subproject" ? 2 : 3, sub: picked.kind === "subproject" ? picked.name : "", text: picked.text })]);
+      return;
+    }
+    // 전부: 같은 줄을 가리키는 갈래를 한 묶음으로(서버 표 - 같은 결과는 한 번). 세션 목록 DOM 은 펼칠 때 짓는다(접힌 채로는 머리 한 줄).
+    var groups = P.coordGroups(b), det = el("details", "", el("summary", "", "갈래마다 조정 세션 (" + b.branches.length + " · 프로젝트 몫 · 받는 칸 " +
+      groups.length + ")"));
+    var fill = function () {
+      if (det.getAttribute("data-filled")) return;
+      det.setAttribute("data-filled", "1");
+      groups.forEach(function (g) {
+        add(det, g.members.map(function (m) {
+          var t = P.ladderText(g.line, m.from, m.sub);
+          return el("div", "sub", m.text + " · 열린 " + m.open + (t === null ? "" : " - " + t));
+        }));
+        add(det, g.line ? el("div", "prow", coordSessions(g.line, v.project, now, true)) : unread(g.members[0].text + " 조정 세션 줄"));
+      });
+    };
     det.open = S.barOpen;
-    det.addEventListener("toggle", function () { S.barOpen = det.open; });
-    b.branches.forEach(function (x) { add(det, [el("div", "sub", x.text + " · 열린 " + x.open), line(x)]); });
-    add(det, [el("div", "sub", "프로젝트 몫 · 열린 " + b.project_share_open), share()]);
+    if (det.open) fill();
+    det.addEventListener("toggle", function () { S.barOpen = det.open; if (det.open) fill(); });
     add(bar, det);
   }
 
@@ -1472,18 +1560,33 @@ var FDPure = (function () {
   }
   // coordBox 는 조정 세션 줄 하나다: 사다리 첫 칸의 글(P.ladderText - from 은 읽기 시작한 칸)과 그 칸의 세션들(세션 줄 · 띄운 자리 · 계정).
   // 진행 화면의 조정 세션 · 칸반 갈래 머리 · 카드 상세의 「알림이 갈 칸」이 이 하나를 쓴다. 못 읽었으면 「못 읽었다」 한 줄이다(what).
+  // 줄 아래에 「받는 곳은 모든 기기의 세션에서 고른다」를 늘 단다(세 자리 한 벌) - 지금 초인종은 보드가 도는 기계의 후보만 보므로, 다른 기계의
+  // 세션이 이 칸에 보여도 실제 알림은 다른 칸으로 갈 수 있다.
   function coordBox(c, from, sub, project, now, what, withAccount) {
     var t = P.ladderText(c, from, sub);
     if (t === null) return unread(what);
-    var cr = el("div", "prow", el("div", "line", el("span", "who", t)));
-    (c.sessions || []).forEach(function (f) {
-      add(cr, el("div", "kids", sessLine(f, now).concat(el("div", "note", P.launchText(f, project, withAccount)))));
-    });
-    return cr;
+    return add(el("div", "prow", el("div", "line", el("span", "who", t))), coordSessions(c, project, now, withAccount));
+  }
+  // coordSessions 는 조정 세션 줄의 세션들(세션 줄 · 띄운 자리 · 계정)과 후보 범위 안내 한 줄이다.
+  function coordSessions(c, project, now, withAccount) {
+    return (c.sessions || []).map(function (f) {
+      return el("div", "kids", sessLine(f, now).concat(el("div", "note", P.launchText(f, project, withAccount))));
+    }).concat(el("div", "note", "받는 곳은 모든 기기의 세션에서 고른다(계정 축은 알림 단계에서 더한다)."));
   }
   // cardLine 은 카드 한 줄이다 - 누르면 그릴 때의 (project, id) 카드를 연다(P.openFor - 프로젝트를 바꾼 뒤 남은 줄은 안 연다).
   function cardLine(project, id, title, extra) {
     return btn("cardline", [el("span", "mono", id), " ", title || ""].concat(extra || []), function () { openItem(project, id); });
+  }
+  // familyLine 은 상세(출발 프로젝트 from)의 부모 · 자식 한 줄이다 - 누르면 그 카드를 연다(P.familyOpen: 다른 프로젝트 카드면 그 프로젝트로
+  // 옮겨 연다, 출발 프로젝트를 바꾼 뒤 남은 줄은 안 연다). 다른 프로젝트 카드는 프로젝트 이름을 붙인다.
+  function familyLine(from, project, id, title, extra) {
+    var tail = (extra || []).concat(project !== from ? [" · 프로젝트 " + project] : []);
+    return btn("cardline", [el("span", "mono", id), " ", title || ""].concat(tail), function () {
+      var go = P.familyOpen(S, from, project, id);
+      if (!go) return;
+      if (go.move) moveToItem(go.project, go.id);
+      else openItem(go.project, go.id);
+    });
   }
   // workerEls 는 띄운 작업자 카드 줄들이다 - 작업자 세션이 다시 띄운 카드(w.workers - 서버가 뿌리에서 닿는 사슬만 한 번 편다)를 그 밑에 재귀로.
   function workerEls(project, ws, now) {
@@ -1532,9 +1635,7 @@ var FDPure = (function () {
     var now = v.at;
 
     add(box, h2("조정 세션"));
-    var cr = coordBox(v.coordinator, 3, "", v.project, now, "조정 세션 줄", false);
-    if (v.coordinator) add(cr, el("div", "note", "받는 곳은 모든 기기의 세션에서 고른다(계정 축은 알림 단계에서 더한다)."));
-    add(box, cr);
+    add(box, coordBox(v.coordinator, 3, "", v.project, now, "조정 세션 줄", false));
 
     add(box, h2("진행 현황"));
     if (!v.people.length) add(box, emptyLine("창 안 세션 · 선점 · 띄운 작업자가 없다."));
@@ -1879,7 +1980,8 @@ var FDPure = (function () {
     var f = v.family, box = el("div"), p;
     if (!f) return unread("가족");
     if (f.parent && !f.parent_missing) {
-      add(box, el("div", "line", ["부모 ", cardLine(f.parent.project, f.parent.item, f.parent.title, [" · " + (STATES[f.parent.state] || f.parent.state)])]));
+      add(box, el("div", "line", ["부모 ", familyLine(v.project, f.parent.project, f.parent.item, f.parent.title,
+        [" · " + (STATES[f.parent.state] || f.parent.state)])]));
     } else if ((p = P.parentText(f))) add(box, el("div", f.parent_missing ? "bad-text" : "note", "부모: " + p));
     var n = P.childText(v.card.state, f);
     if (n) add(box, el("div", "", n + (v.card.family && v.card.family.close_turn ? " · 닫을 차례 - 자식이 다 닫혔다" : "")));
@@ -1890,7 +1992,7 @@ var FDPure = (function () {
         if ((COLS[bc.column] || bc.column) !== st) extra.push(" · " + (COLS[bc.column] || bc.column));
         if (bc.people.worker && bc.people.worker.account) extra.push(" · 작업 " + P.personLabel(bc.people.worker.account));
       }
-      add(kids, cardLine(k.project, k.item, k.title, extra));
+      add(kids, familyLine(v.project, k.project, k.item, k.title, extra));
     });
     if (kids.firstChild) add(box, kids);
     if (f.truncated) add(box, el("div", "note", "목록에 다 싣지 못했다 - 셈은 위 수가 전부다."));
@@ -2149,6 +2251,14 @@ var FDPure = (function () {
     });
   }
 
+  // moveToItem 은 다른 프로젝트 project 로 들어가 그 카드 id 를 연다(상세의 가족 링크 - P.familyOpen). 들어가기는 프로젝트 고르기와 같은 길이다
+  // (enterProject - 앞 프로젝트 상태를 걷고 새 세대로 연다).
+  function moveToItem(project, id) {
+    enterProject(project, false);
+    renderProjects(S.projects || []);
+    renderProjectView();
+    openItem(project, id);
+  }
   // openItem 은 그릴 때 묶은 (project, id) 카드를 연다 - 지금 프로젝트가 아니면(프로젝트를 바꾼 뒤 남은 줄) 열지 않는다(P.openFor).
   function openItem(project, id) {
     id = P.openFor(S, project, id);
@@ -2190,6 +2300,7 @@ var FDPure = (function () {
   // paintPage 는 지금 화면(S.page)을 문서에 입힌다 - 칸반 몫(.kanban-only)을 가리고 진행 자리를 펴며 머리 단추의 눌림을 맞춘다.
   function paintPage() {
     document.body.setAttribute("data-page", S.page);
+    if (S.page !== "kanban") hideBranches();
     $("progress").hidden = S.page !== "progress";
     $("decisions").hidden = S.page !== "decisions";
     Array.prototype.forEach.call(document.querySelectorAll("button[data-page]"), function (b) {
@@ -2219,7 +2330,7 @@ var FDPure = (function () {
 
   // postJSON 은 쓰기 한 번이다. held 가 있으면(머리 줄의 결과 확인) 그 키로, 아니면 장부의 키로 보낸다. 응답에 그 서명(sig) · 키(key)를 싣는다.
   function postJSON(path, body, held) {
-    var sig = P.writeSig(path, body), key = held || keys.take(sig);
+    var sig = P.writeSig(path, body), key = P.keyFor(keys, sig, held);
     return P.requestJSON(net, path, {
       method: "POST", credentials: "same-origin", cache: "no-store", body: JSON.stringify(body),
       headers: { "Content-Type": "application/json", Accept: "application/json", "Idempotency-Key": key }
@@ -2227,7 +2338,7 @@ var FDPure = (function () {
       r.kind = P.outcome(r);
       r.sig = sig;
       r.key = key;
-      if (r.kind !== "unknown" && !held) keys.settle(sig); // 결과 모름이면 같은 요청의 다음 클릭이 같은 키를 다시 쓴다
+      P.settleSent(keys, r); // 확정이면 장부의 같은 키를 지운다(결과 확인으로 보낸 것도), 결과 모름이면 다음 클릭이 같은 키를 다시 쓴다
       return r;
     });
   }
@@ -2410,25 +2521,46 @@ var FDPure = (function () {
         el("div", "hint", "열린 · 선점 카드를 버린다 - 살아 있는 선점도 함께 닫는다. 사유는 닫은 까닭 · 판단에 남는다.")]);
     });
   }
-  // parentEl 은 「부모로 묶기」 절이다: 같은 프로젝트 칸반의 열린 뿌리 카드 고르기 + [이 카드를 아래로 묶기] · 부모가 있으면 [부모에서 떼기].
-  // 기대값은 이 상세 v 의 부모(item.Parent)와 개정(view.rev)이다(P.parentBody) - 판정은 서버가 한다(SetItemParent - REST 와 같은 것).
+  // parentEl 은 「부모로 묶기」 절이다: 같은 프로젝트 칸반 카드 고르기 + [이 카드를 아래로 묶기] · 부모가 있으면 [부모에서 떼기]. 후보는 칸반을
+  // 읽었으면 그것, 아니면(진행 · 결정 화면에서 바로 연 상세) [후보 읽기]로 그때 읽는다 - 안 읽음 · 읽는 중 · 못 읽음 · 실제 0 을 문구로 가른다
+  // (P.parentChoices). 기대값은 이 상세 v 의 부모(item.Parent)와 개정(view.rev)이다(P.parentBody) - 판정은 서버가 한다(SetItemParent).
   function parentEl(v) {
     var key = P.cardKey(v.project, v.card.id), cur = v.item.Parent, out = [el("h3", "sec", "부모로 묶기")],
-        cands = P.parentCandidates(S.board ? S.board.cards : [], v);
-    if (!v.family) out.push(el("div", "hint", "가족을 못 읽어 묶을 후보를 고르지 않는다."));
-    else if (v.family.total > 0) out.push(el("div", "hint", "자식이 있는 카드는 다른 카드 아래로 묶지 않는다(한 단계) - 자식부터 옮겨라."));
-    else if (!cands.length) out.push(el("div", "hint", "이 칸반에 묶을 열린 뿌리 카드가 없다."));
+        ch = P.parentChoices(candSource(v.project), v);
+    if (ch.state === "unread") out.push(el("div", "wbar", [el("span", "hint", "묶을 후보를 아직 안 읽었다(이 화면은 칸반을 읽지 않았다)."),
+      btn("", "후보 읽기", function () { loadCands(v.project); })]));
+    else if (ch.state === "loading") out.push(el("div", "hint", "후보를 읽는 중..."));
+    else if (ch.state === "failed") out.push(el("div", "wbar", [el("span", "bad-text", "후보를 못 읽었다: " + ch.why + " - 묶을 카드가 없다는 뜻이 아니다."),
+      btn("", "다시 읽기", function () { loadCands(v.project); })]));
+    else if (ch.state === "none") out.push(el("div", "hint", "이 프로젝트 칸반에 이 카드 · 지금 부모 말고 카드가 없다."));
     else {
-      var sel = el("select"), ids = cands.map(function (x) { return x.id; });
+      var sel = el("select"), ids = ch.list.map(function (x) { return x.id; });
       sel.setAttribute("aria-label", "부모 카드");
-      cands.forEach(function (x) { var o = el("option", "", x.id + " · " + x.title); o.value = x.id; add(sel, o); });
+      ch.list.forEach(function (x) { var o = el("option", "", x.id + " · " + x.title + " · " + (COLS[x.column] || x.column)); o.value = x.id; add(sel, o); });
       sel.value = P.pickValue(pickOf(key).parent, ids, ids[0]);
       sel.addEventListener("change", function () { pickOf(key).parent = sel.value; });
       out.push(el("div", "wbar", [sel, wbtn("이 카드를 아래로 묶기", function () { setParent(v, sel.value); })]));
     }
     if (cur) out.push(el("div", "wbar", [wbtn("부모에서 떼기", function () { setParent(v, ""); }), el("span", "hint", "지금 부모: " + cur.item)]));
-    if (cands.length || cur) out.push(el("div", "hint", "본 부모 · 본 개정을 함께 보낸다 - 그사이 바뀌었으면 하지 않는다. 고른 카드가 다른 카드의 자식이면 그 뿌리 아래로 묶인다."));
+    out.push(el("div", "hint", "본 부모 · 본 개정을 함께 보낸다 - 그사이 바뀌었으면 하지 않는다. 고른 카드가 다른 카드의 자식이면 그 뿌리 아래로 묶인다. " +
+      "한 단계 · 선행 · 범위 규칙은 서버가 재고 거절 까닭을 알린다."));
     return out;
+  }
+  // candSource 는 프로젝트 project 의 묶기 후보 원천이다: 지금 칸반이 그 프로젝트 것이면 그 카드, 아니면 [후보 읽기]로 읽은 것(S.cands), 없으면 null.
+  function candSource(project) {
+    if (S.board && S.board.project === project) return { project: project, cards: S.board.cards };
+    return S.cands && S.cands.project === project ? S.cands : null;
+  }
+  // loadCands 는 묶기 후보를 그때 읽는다(그 프로젝트 칸반 - 같은 관문 · 같은 카드). 늦게 온 답(프로젝트를 바꿨다)은 버린다. 다 읽으면 상세를
+  // 다시 그린다(그린 상세 S.detail 그대로 - 다시 읽지 않는다).
+  function loadCands(project) {
+    S.cands = { project: project, loading: true };
+    if (S.detail) renderDetail(S.detail);
+    return getJSON("ui/board.json?project=" + encodeURIComponent(project) + "&done=" + P.DONE_STEP).then(function (r) {
+      if (!S.cands || S.cands.project !== project || project !== S.project) return;
+      S.cands = r.status === 200 ? { project: project, cards: r.body.cards || [] } : { project: project, failed: errText(r) };
+      if (S.detail) renderDetail(S.detail);
+    });
   }
   // setParent 는 부모 묶기 · 떼기 한 번이다(parentID 가 비면 떼기). 성공 · 본 것과 어긋남(409 parent_mismatch · rev_mismatch)은 상세를 다시
   // 읽는다 - 가족 · 개정이 바뀌었다. 다른 거절은 서버 글 그대로다.
@@ -2438,8 +2570,7 @@ var FDPure = (function () {
       var d = S.detail, here = !!d && P.cardKey(d.project, d.card.id) === key, b = r.body, code = b && b.error && b.error.code;
       if (r.kind === "ok") {
         if (S.picks[key]) delete S.picks[key].parent;
-        say(b.unchanged ? "바뀐 것 없음 - 이미 그렇게 묶여 있다." : !b.after ? "부모에서 뗐다." : b.flattened_from ?
-          b.flattened_from.item + " 가 " + b.after.item + " 의 자식이라 뿌리 " + b.after.item + " 아래로 묶었다." : b.after.item + " 아래로 묶었다.", false);
+        say(P.parentDoneText(b, !parentID), false);
         if (here) staleDetail(d);
         R.reload();
         return;
