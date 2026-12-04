@@ -68,6 +68,11 @@ type ShowResult struct {
 	//   채워 넣지 않는다 - 사람이 본 적 없는 표지가 기대값이 된다).
 	View *board.View `json:"view,omitempty"`
 
+	// Claim 은 View 와 같은 스냅숏의 살아 있는 선점 행이다(없으면 nil, View 가 없으면 늘 nil). 카드 상세의 폐기가 본 선점(세션 · 시각)으로
+	// 그대로 싣는다 - 다른 읽기(store.ItemPeople - 표시 전용)의 선점과 섞으면 사람이 본 적 없는 조합이 기대값이 된다. REST · MCP 의 show
+	// 응답 꼴은 그대로 둔다(싣지 않는다).
+	Claim *model.Claim `json:"-"`
+
 	// Subproject 는 이 카드의 갈래다(사람 고정이 살아 있으면 그것, 아니면 경로로 읽은 자동 판정). 항목 · 정의 · 명부를 **한 스냅숏**으로
 	// 읽었을 때만 싣는다 - 못 읽었으면 없고(nil) 그 까닭은 subproject 축의 파생 실패로 남는다. 없는 것은 「모른다」지 「프로젝트 몫」이
 	// 아니다(몫은 branch 칸이 없는 값이다).
@@ -142,7 +147,7 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 		v := board.ViewOf(snap.Item, snap.Claimed, snap.Rev, snap.Turn)
 		fam := snap.Family
 		fam.Err = s.scopeSafe(ctx, "show 가족", fam.Err) // 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만
-		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v,
+		res = ShowResult{Item: snap.Item, Revisions: snap.Revisions, Judgments: snap.Judgments, View: &v, Claim: snap.Claim,
 			Subproject: branchOfItem(snap.Item, snap.Branch), Family: familyOf(fam, d)}
 		if snap.Branch.Err != nil {
 			d.fail(store.AxisSubproject, snap.Branch.Err)

@@ -212,3 +212,88 @@ func TestProgressSignalsKeepKindsApart(t *testing.T) {
 		t.Errorf("선점 줄의 점유 세션 신호 = %+v - mcp 하나여야 한다(회수 판정이 활동과 mcp 를 가른다)", v.Claims)
 	}
 }
+
+// TestProgressSessionNoteStaysInItsProject - 세션 줄의 최근 판단은 그 프로젝트의 것이다. 같은 세션 id 가 다른 프로젝트에 남긴(더 늦은)
+// 판단이 이 프로젝트 진행 화면에 실리지 않는다 - 프로젝트를 넘으면 남의 판단 제목이 새어 나온다.
+func TestProgressSessionNoteStaysInItsProject(t *testing.T) {
+	s, st := newSvc(t)
+	repo := newRepo(t)
+	sess := openSession(t, s, "p", repo, repo, "cc-1", "트랙").Session
+	if _, err := s.Note(ctx(), NoteInput{Project: "p", SessionID: sess.ID, Kind: model.JudgmentHandoff, Title: "제 판단", Body: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertProject(ctx(), model.Project{ID: "q", Path: "/q", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	rawExec(t, st, `INSERT INTO judgment(id, project, session_id, at, kind, title, body)
+		VALUES ('j-q', 'q', '`+sess.ID+`', '2099-01-01T00:00:00.000000Z', 'handoff', '남의 판단', 'b')`)
+	v, err := s.Progress(ctx(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var note *board.ProgressNote
+	for _, p := range v.People {
+		for _, ss := range p.Sessions {
+			if ss.ID == sess.ID {
+				note = ss.Note
+			}
+		}
+	}
+	if note == nil || note.Title != "제 판단" {
+		t.Fatalf("세션 줄의 최근 판단 = %+v, 바라는 것 이 프로젝트의 「제 판단」", note)
+	}
+}
+
+// TestJudgmentsBlankQueryIsNoQuery - 공백뿐인 검색어는 검색어 없음이다(최근 handoff · decision - 오류가 아니다).
+func TestJudgmentsBlankQueryIsNoQuery(t *testing.T) {
+	s, _ := newSvc(t)
+	repo := newRepo(t)
+	sess := openSession(t, s, "p", repo, repo, "cc-1", "트랙").Session
+	if _, err := s.Note(ctx(), NoteInput{Project: "p", SessionID: sess.ID, Kind: model.JudgmentHandoff, Title: "하나", Body: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Judgments(ctx(), "p", " \t ")
+	if err != nil || v.Query != "" || len(v.Results) != 1 {
+		t.Fatalf("공백 검색어 = %+v %v, 바라는 것 검색어 없음 · 최근 1건", v, err)
+	}
+}
+
+// TestCloseDeclarationStaysOnTheCardAfterReclaim - 종료 선언(닫으려다 롤백된 finish)은 선점이 아니라 항목에 붙는다: 사람이 그 선점을
+// 회수해도 칸반 카드 · 카드 상세에 남는다(같은 일을 다시 하거나 끝난 일을 폐기할 근거). 선점 줄에만 실으면 회수와 함께 사라진다.
+func TestCloseDeclarationStaysOnTheCardAfterReclaim(t *testing.T) {
+	s, st := newSvc(t)
+	repo := newRepo(t)
+	sess := openSession(t, s, "p", repo, repo, "cc-1", "트랙").Session
+	addItem(t, s, "p", "x-1", nil, nil)
+	addItem(t, s, "p", "x-2", nil, nil)
+	if _, err := st.ClaimItem(ctx(), "p", "x-1", sess.ID, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.TryLogEvent(ctx(), "item.finish", "p", sess.ID, map[string]any{"item": "x-1", "mode": "done", "count": 0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReclaimClaim(ctx(), "p", "x-1", "사람", "무신호 20시간"); err != nil {
+		t.Fatal(err)
+	}
+	k, err := s.Kanban(ctx(), "p", 90)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*model.CloseDeclaration{}
+	for _, c := range k.Cards {
+		got[c.ID] = c.CloseDeclared
+	}
+	if d := got["x-1"]; d == nil || d.Count() != 1 || d.LastSession != sess.ID {
+		t.Errorf("회수 뒤 칸반 카드 x-1 의 종료 선언 = %+v, 바라는 것 1건(그 세션)", d)
+	}
+	if d, ok := got["x-2"]; !ok || d == nil || d.Count() != 0 {
+		t.Errorf("선언 없는 열린 카드 x-2 = %+v(있음 %v), 바라는 것 읽었고 0건(null 아님)", d, ok)
+	}
+	item, err := s.KanbanItem(ctx(), "p", "x-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := item.Card.CloseDeclared; d == nil || d.Count() != 1 {
+		t.Errorf("회수 뒤 카드 상세의 종료 선언 = %+v, 바라는 것 1건", d)
+	}
+}

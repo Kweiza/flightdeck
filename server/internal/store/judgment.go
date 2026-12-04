@@ -191,6 +191,24 @@ func (s *Store) ListJudgmentsBySession(ctx context.Context, sessionID string) ([
 	return s.fillLinks(ctx, out)
 }
 
+// LastJudgmentBySession 은 한 세션이 그 프로젝트에 남긴 가장 늦은 판단이다(없으면 nil). 세션은 워크스페이스 안 다른 프로젝트에도 판단을
+// 남긴다 - 프로젝트 하나의 보드 · 진행 화면이 남의 프로젝트 판단의 id · 제목을 싣지 않게 프로젝트로 거른다.
+func (s *Store) LastJudgmentBySession(ctx context.Context, project, sessionID string) (*model.Judgment, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+judgmentCols+` FROM judgment WHERE project = ? AND session_id = ? ORDER BY at DESC, id DESC LIMIT 1`, project, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("세션의 마지막 판단 조회 실패(project=%q session_id=%q): %w", clip(project, 64), clip(sessionID, 64), err)
+	}
+	out, err := collectJudgments(rows)
+	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	if out, err = s.fillLinks(ctx, out); err != nil {
+		return nil, err
+	}
+	return &out[0], nil
+}
+
 // ListJudgmentsByKind 는 프로젝트의 특정 종류 판단을 최신순으로 낸다.
 func (s *Store) ListJudgmentsByKind(ctx context.Context, project string, kind model.JudgmentKind, limit int) ([]model.Judgment, error) {
 	if limit <= 0 {

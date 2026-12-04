@@ -114,8 +114,17 @@ const sessionAccountSQL = "coalesce(s.account_id, m.account_id)"
 //
 // 사람 동작(남의 카드 닫기 · 선점 · 줄 회수)의 판정 축이다(service 의 CanCloseCard · CanReclaim) - 세션 몫의 쓰기(기기 축)가 아니다.
 func (s *Store) SessionAccount(ctx context.Context, sessionID string) (string, error) {
+	return sessionAccount(ctx, s.db, sessionID)
+}
+
+// SessionAccount 는 이 Tx 의 스냅숏으로 읽은 세션의 계정이다(Store.SessionAccount 와 같은 규칙) - 쓰기 잠금 안의 회수 판정이 쓴다.
+func (t *Tx) SessionAccount(sessionID string) (string, error) {
+	return sessionAccount(t.ctx, t.tx, sessionID)
+}
+
+func sessionAccount(ctx context.Context, q Reader, sessionID string) (string, error) {
 	var acc sql.NullString
-	err := s.db.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT `+sessionAccountSQL+`
 		FROM session s LEFT JOIN machine m ON m.id = s.machine_id
 		WHERE s.id = ?`, sessionID).Scan(&acc)

@@ -506,7 +506,8 @@ test("상세의 쓰기 자리: 다시 읽는 중이면 표지를 싣는 단추�
   assert.deepEqual(J(P.slotsOf(d("claimed", todo, true))), w({ assignee: true, stale: true }));
   assert.deepEqual(J(P.slotsOf(d("done", todo, false))), w({}));
   assert.deepEqual(J(P.slotsOf(d("dropped", todo, true))), w({}));
-  assert.deepEqual(J(P.slotsOf(d("open", null, false))), w({ assignee: true, drop: true }));
+  // 표지 스냅숏을 못 읽었으면 폐기도 막는다 - 폐기의 본 점유자 · 선점 시각은 그 스냅숏에서 온다(안 보임을 「선점 없음」으로 싣지 않는다).
+  assert.deepEqual(J(P.slotsOf(d("open", null, false))), w({ assignee: true }));
   assert.deepEqual(J(P.slotsOf(d("open", { ...todo, acted: true }, false))), w({ move: true, assignee: true, drop: true }));
 });
 
@@ -596,10 +597,11 @@ test("회수 대상은 그린 줄의 본 상태를 묶고, 본문은 묶은 그�
     { project: "p", reason: "레인이 안 풀린다", row: 7, expected_session: "ses-c", expected_held: true });
   assert.equal(lt.path, "ui/lane-release");
   const v = { project: "p", card: { id: "x-2" }, item: { State: "claimed" }, claim: { holder: "ses-d", since: "t" } };
+  // 폐기는 본 점유자와 그 선점 시각을 짝으로 싣는다 - 같은 세션이 놓았다 다시 잡은 선점을 가른다.
   assert.deepEqual(J(P.recoverBody(P.dropTarget(v), "필요 없어졌다")),
-    { project: "p", reason: "필요 없어졌다", id: "x-2", expected_state: "claimed", expected_holder: "ses-d" });
-  // 선점 없는 카드는 「선점 없음을 봤다」(빈 글)를 싣는다 - 칸을 빼지 않는다.
-  assert.equal(P.dropTarget({ ...v, item: { State: "open" }, claim: null }).expected.expected_holder, "");
+    { project: "p", reason: "필요 없어졌다", id: "x-2", expected_state: "claimed", expected_holder: "ses-d", expected_since: "t" });
+  // 선점 없는 카드는 「선점 없음을 봤다」(빈 글)를 싣고 시각은 안 싣는다 - 칸을 빼지 않는다.
+  assert.deepEqual(J(P.dropTarget({ ...v, item: { State: "open" }, claim: null }).expected), { expected_state: "open", expected_holder: "" });
   // 대상 키는 프로젝트 · 대상으로 갈린다(초안 좌표) - 본 상태가 바뀌어도 같은 대상이면 같은 키다.
   assert.notEqual(P.claimTarget("p", { item: "x" }).key, P.claimTarget("q", { item: "x" }).key);
   assert.equal(P.claimTarget("p", { item: "x", holder: "a" }).key, P.claimTarget("p", { item: "x", holder: "b" }).key);
@@ -656,6 +658,90 @@ test("세션 신호: 종류를 접지 않고, 활동은 prompt · tool · commit
     { active: true, activity: "활동 3분 전", kinds: "prompt 3분 전 · tool 1시간 전 · mcp 1초 전 · commit 10분 전" });
   assert.deepEqual(J(P.signalText({}, now)), { active: false, activity: "활동 없음", kinds: "신호 없음" });
   assert.deepEqual(J(P.signalText(undefined, now)), { active: false, activity: "활동 없음", kinds: "신호 없음" });
+});
+
+test("처음 들어갈 프로젝트: 주소가 명시한 프로젝트가 없으면 대체하지 않는다", () => {
+  const list = [{ id: "a", archived: true }, { id: "b" }, { id: "c" }];
+  assert.deepEqual(J(P.pickProject(list, "c", "b")), { id: "c", missing: "" });
+  assert.deepEqual(J(P.pickProject(list, "gone", "b")), { id: "", missing: "gone" }); // 지난 방문 · 첫 프로젝트로 넘어가지 않는다
+  assert.deepEqual(J(P.pickProject(list, " gone ", "b")), { id: "", missing: "gone" });
+  assert.deepEqual(J(P.pickProject(list, null, "b")), { id: "b", missing: "" });
+  assert.deepEqual(J(P.pickProject(list, "", "gone")), { id: "b", missing: "" }); // 지난 방문은 명시가 아니다 - 없으면 보관 안 된 첫 프로젝트
+  assert.deepEqual(J(P.pickProject([{ id: "a", archived: true }], null, null)), { id: "a", missing: "" });
+  assert.deepEqual(J(P.pickProject([], null, null)), { id: "", missing: "" });
+});
+
+test("카드 줄은 그릴 때의 (project, id)로만 연다", () => {
+  assert.equal(P.openFor({ project: "a" }, "a", "x"), "x");
+  assert.equal(P.openFor({ project: "b" }, "a", "x"), ""); // 프로젝트를 바꾼 뒤 남은 옛 줄 - b 의 같은 id 를 열지 않는다
+  assert.equal(P.openFor({ project: "" }, "", "x"), "");
+  assert.equal(P.openFor({ project: "a" }, undefined, "x"), "");
+});
+
+test("결과 모름 보관분: 서명마다 하나, 제 키의 확정 응답 · 버리기로만 지운다", () => {
+  const body = { project: "p", id: "x", reason: "무신호 20시간", expected_holder: "s" };
+  const e1 = P.pendingOf("ui/reclaim", body, "ui-k1");
+  assert.equal(e1.sig, P.writeSig("ui/reclaim", body));
+  assert.equal(e1.sig, "ui/reclaim\n" + JSON.stringify(body)); // 장부(makeKeyBook)와 같은 서명
+  let list = P.pendingPut([], e1);
+  const other = P.pendingOf("ui/drop", { project: "p", id: "y" }, "ui-k9");
+  list = P.pendingPut(list, other);
+  // 같은 서명을 다른 키로 다시 보관하면 갈아 끼운다(하나만).
+  const e2 = P.pendingOf("ui/reclaim", J(body), "ui-k2");
+  list = P.pendingPut(list, e2);
+  assert.deepEqual(J(list).map((e) => e.key), ["ui-k9", "ui-k2"]);
+  // 다른 키의 확정 응답(칸을 다시 펴 새 키로 보냈다)은 옛 키의 보관분을 안 지운다 - 옛 키가 섰는지는 모른다.
+  assert.equal(P.pendingDrop(list, e2.sig, "ui-k1").length, 2);
+  assert.deepEqual(J(P.pendingDrop(list, e2.sig, "ui-k2")).map((e) => e.key), ["ui-k9"]);
+  assert.deepEqual(J(P.pendingDrop(list, e2.sig)).map((e) => e.key), ["ui-k9"]); // 버리기 - 키 없이 서명째
+  assert.equal(list.length, 2); // 원본은 그대로(새 배열)
+  assert.equal(P.pendingLabel(e1), "선점 회수 · x · p");
+  assert.equal(P.pendingLabel(P.pendingOf("ui/lane-release", { project: "p", row: 7 }, "k")), "줄 회수 · 줄 행 7 · p");
+  assert.equal(P.pendingLabel(P.pendingOf("ui/act", { project: "p", id: "z", action: "move" }, "k")), "사람 동작(move) · z · p");
+});
+
+test("키 장부: 결과 모름의 키는 다시 누를 때 그대로, 비우면(칸을 다시 폈다) 새 키다", () => {
+  let n = 0;
+  const book = P.makeKeyBook(() => "k" + ++n);
+  const sig = P.writeSig("ui/reclaim", { id: "x" });
+  assert.equal(book.take(sig), "k1");
+  assert.equal(book.take(sig), "k1");
+  book.settle(sig);
+  assert.equal(book.held(sig), false);
+  assert.equal(book.take(sig), "k2");
+});
+
+test("회수 칸을 다시 펴면 앞서 보낸 서명의 키만 장부에서 비우고, 보관분의 키는 그대로다", () => {
+  let n = 0;
+  const book = P.makeKeyBook(() => "k" + ++n);
+  const body = { project: "p", id: "x", reason: "무신호 20시간" };
+  const sig = P.writeSig("ui/reclaim", body);
+  const sent = { "t-x": sig };
+  const kept = P.pendingPut([], P.pendingOf("ui/reclaim", body, book.take(sig))); // 결과 모름 - k1 을 보관
+  const other = P.writeSig("ui/drop", { id: "y" });
+  book.take(other);
+  P.forgetSent(sent, book, "t-x");
+  assert.equal(book.held(sig), false);
+  assert.equal(book.held(other), true); // 다른 대상의 키는 그대로
+  assert.equal(sent["t-x"], undefined);
+  assert.equal(book.take(sig), "k3"); // 새 판정은 새 키
+  assert.equal(J(kept)[0].key, "k1"); // 보관분은 제 키로 결과를 확인한다
+  P.forgetSent(sent, book, "t-none"); // 보낸 적 없는 대상은 아무것도 안 한다
+  assert.equal(book.held(other), true);
+});
+
+test("한 렌더에 같은 대상의 사유 칸은 처음 자리 하나다", () => {
+  const placed = {};
+  assert.equal(P.placeOnce(placed, "lane\n7"), true);
+  assert.equal(P.placeOnce(placed, "lane\n7"), false);
+  assert.equal(P.placeOnce(placed, "lane\n8"), true);
+});
+
+test("종료 선언 수: 못 읽음 · 0건은 0 이다(칸반 칩을 안 단다)", () => {
+  assert.equal(P.closeDeclCount(null), 0);
+  assert.equal(P.closeDeclCount({ Done: 0, Dropped: 0 }), 0);
+  assert.equal(P.closeDeclCount({ Done: 2, Dropped: 1 }), 3);
+  assert.equal(P.closeDeclCount({ Done: 1 }), 1);
 });
 
 test("종료 선언: 못 읽음과 0건을 가르고, 수는 하한으로 말한다", () => {

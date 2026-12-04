@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -768,16 +769,16 @@ type LaneReleaseInput struct {
 	Idem            TxIdem
 }
 
-// LaneRowNow 는 줄 행 회수 409 의 지금 그 행이다(Live 가 거짓이면 행이 줄에서 빠졌다).
+// LaneRowNow 는 줄 행 회수 409 의 지금 그 행이다. 409 는 행이 줄에 있을 때만이라 Live 는 늘 참이다(빠진 행은 404) - 칸은 응답 꼴을 지킨다.
 type LaneRowNow struct {
 	Live    bool   `json:"live"`
 	Session string `json:"session"`
 	Held    bool   `json:"held"`
 }
 
-// ReleaseLane 은 ReleaseLaneRow 의 본체다(본 상태 · 멱등 규칙은 recover.go 머리말).
+// ReleaseLane 은 ReleaseLaneRow 의 본체다(본 상태 · 판정 순서 · 멱등 규칙은 recover.go 머리말의 한 규칙).
 func (s *Service) ReleaseLane(ctx context.Context, in LaneReleaseInput) (TxOutcome[LaneReleaseResult], error) {
-	project, rowID, claimed, reason := in.Project, in.RowID, in.Claimed, in.Reason
+	project, rowID, claimed := in.Project, in.RowID, in.Claimed
 	if strings.TrimSpace(project) == "" {
 		return TxOutcome[LaneReleaseResult]{}, &RefusedError{What: "lane release", Reason: "project 가 비었다"}
 	}
@@ -786,17 +787,27 @@ func (s *Service) ReleaseLane(ctx context.Context, in LaneReleaseInput) (TxOutco
 			Reason:   fmt.Sprintf("줄 행 번호가 %d 다 — 회수 대상은 줄 행 하나다", rowID),
 			Guidance: "번호는 보드의 레인 절과 fd lane 목록이 낸다."}
 	}
-	if strings.TrimSpace(reason) == "" {
-		return TxOutcome[LaneReleaseResult]{}, &RefusedError{What: "lane release",
-			Reason:   "회수 사유가 비었다",
-			Guidance: "사유가 원장에 안 남는 회수는 나중에 \"왜 남의 실행이 깨졌나\"에 답할 수 없다."}
-	}
 	if (in.ExpectedSession == nil) != (in.ExpectedHeld == nil) {
 		return TxOutcome[LaneReleaseResult]{}, &RecoverBadRequestError{Code: CodeExpectedMissing,
 			Reason: "본 줄 행은 세션(expected_session)과 점유 여부(expected_held)를 함께 싣는다"}
 	}
+	reason, err := normalizeRecoverReason(in.Reason)
+	if err != nil {
+		return TxOutcome[LaneReleaseResult]{}, err
+	}
+	// 본 줄 행을 실은 요청이 화면이다 - 화면의 사유 규칙(4~2000 룬)을 잰다. REST · CLI 는 비지 않음만 잰다(옛 문면 그대로).
+	screen := in.ExpectedSession != nil
+	switch {
+	case screen:
+		if err := CheckRecoverReason(reason); err != nil {
+			return TxOutcome[LaneReleaseResult]{}, err
+		}
+	case reason == "":
+		return TxOutcome[LaneReleaseResult]{}, &RefusedError{What: "lane release",
+			Reason:   "회수 사유가 비었다",
+			Guidance: "사유가 원장에 안 남는 회수는 나중에 \"왜 남의 실행이 깨졌나\"에 답할 수 없다."}
+	}
 	now := s.now()
-	who := principalOf(ctx)
 
 	// ★ 마지막 신호는 트랜잭션 **밖에서** 먼저 읽는다. 신호 표를 트랜잭션 안에서 읽으려면
 	//   다른 커넥션이 필요한데, 쓰기 잠금을 쥔 채 커넥션 풀(상한 8)을 기다리면 그 대기가
@@ -829,19 +840,34 @@ func (s *Service) ReleaseLane(ctx context.Context, in LaneReleaseInput) (TxOutco
 		break
 	}
 
-	// ★ 회수는 사람 동작이다 - 판정(CanReclaim)은 관측한 줄 행의 세션으로 쓰기 전에 한다. 트랜잭션 안의 행이 그 관측과 다르면
-	//   아래에서 거절한다(판정한 세션과 회수하는 세션이 갈릴 수 없다). 거절은 원장 변화 0 이다.
-	if err := s.AuthorizeReclaim(ctx, preSession, "lane release"); err != nil {
+	// ★ 잠금 밖 빠른 판정은 요청이 댄 대상으로 한다(화면은 본 행의 세션, REST · CLI 는 관측한 행의 세션). 권위는 아래 Tx 안의 판정이다.
+	fast := preSession
+	if screen {
+		fast = *in.ExpectedSession
+	}
+	if err := s.AuthorizeReclaim(ctx, fast, "lane release"); err != nil {
 		return TxOutcome[LaneReleaseResult]{}, err
+	}
+	if s.afterGate != nil {
+		s.afterGate()
 	}
 
 	out, err := retakeTxIdem(func(attempt int) (TxOutcome[LaneReleaseResult], error) {
 		var rel LaneReleaseResult
 		var out TxOutcome[LaneReleaseResult]
 		err := s.st.Tx(ctx, func(t *store.Tx) error {
-			// 같은 키의 첫 응답이 있으면 그것이다 - 시도 예약보다 앞이라 재생은 원장 변화 0 이다.
-			if done, err := replayTxIdem(t, in.Idem, txIdemConflict(), &out); done || err != nil {
+			// 지금 주체 - 잠금을 기다리는 사이 꺼짐 · 철회 · 로그아웃 · 강등이 커밋됐으면 그것이 반영된 값이다.
+			who, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
+			if err != nil {
 				return err
+			}
+			// 같은 키의 첫 응답이 있으면 그것이다 - 시도 예약보다 앞이라 재생은 원장 변화 0 이다. 판정 대상은 첫 처리가 회수한 행의 세션이다.
+			done, err := replayTxIdem(t, in.Idem, txIdemConflict(), &out)
+			if err != nil {
+				return err
+			}
+			if done {
+				return s.authorizeReclaimTx(ctx, t, who, out.Result.SessionID, "lane release")
 			}
 			// 줄 전체를 **닫기 전에** 읽는다. 판단에 "그때 줄에 있던 사람"을 적어야 하고,
 			// 대상 행의 세션도 여기서 나온다.
@@ -856,9 +882,13 @@ func (s *Service) ReleaseLane(ctx context.Context, in LaneReleaseInput) (TxOutco
 					break
 				}
 			}
-			// 화면이 본 행과 지금이 다르면(빠짐 · 세션 바뀜 · 대기→점유) 예약 앞에서 409 - 본 것으로 판정한 회수를 지금 것에 걸지 않는다.
-			if in.ExpectedSession != nil {
-				cur := LaneRowNow{Live: target.ID != 0, Session: target.SessionID}
+			// 명시한 줄 행이 줄에 없다(이미 빠졌거나 다른 프로젝트의 번호) - 404, 예약 앞이라 원장 변화 0 이다(화면 · REST 같은 본체).
+			if target.ID == 0 {
+				return &store.NotFoundError{Kind: store.NFLiveLandingRow, Project: project, ID: strconv.FormatInt(rowID, 10)}
+			}
+			// 화면이 본 행과 지금이 다르면(세션 바뀜 · 대기→점유) 예약 앞에서 409 - 본 것으로 판정한 회수를 지금 것에 걸지 않는다.
+			if screen {
+				cur := LaneRowNow{Live: true, Session: target.SessionID}
 				for _, res := range target.Resources {
 					held, herr := t.HeldBy(project, res)
 					switch {
@@ -868,11 +898,15 @@ func (s *Service) ReleaseLane(ctx context.Context, in LaneReleaseInput) (TxOutco
 						return herr
 					}
 				}
-				if !cur.Live || cur.Session != *in.ExpectedSession || cur.Held != *in.ExpectedHeld {
+				if cur.Session != *in.ExpectedSession || cur.Held != *in.ExpectedHeld {
 					return &RecoverConflictError{Code: CodeLaneRowChanged,
 						Reason:   fmt.Sprintf("줄 행 %d 가 회수 직전에 바뀌었다(본 세션 %q · 점유 %t)", rowID, clip(*in.ExpectedSession, 64), *in.ExpectedHeld),
 						Guidance: "보드의 레인 절을 다시 보고 판정해라 - 같은 판정이면 다시 누르면 된다.", Current: cur}
 				}
+			}
+			// 판정은 잠금 안의 실제 행의 세션으로 - 거절은 예약 앞이라 원장 변화 0 이다.
+			if err := s.authorizeReclaimTx(ctx, t, who, target.SessionID, "lane release"); err != nil {
+				return err
 			}
 			// ★ 사람은 **"actor"** 에 싣는다. "mode" 는 형제 이벤트(lane.land)에서
 			// acquire|report|leave 를 뜻하는 자리라, 거기에 사람 이름을 넣으면 같은 키가
@@ -882,14 +916,8 @@ func (s *Service) ReleaseLane(ctx context.Context, in LaneReleaseInput) (TxOutco
 				"row": rowID, "bytes": len(reason),
 			}))
 
-			if target.ID == 0 {
-				return &RefusedError{What: "lane release",
-					Reason: fmt.Sprintf("줄 행 %d 는 프로젝트 %s 의 줄에 살아 있지 않다",
-						rowID, clip(project, 64)),
-					Guidance: "이미 빠졌거나 다른 프로젝트의 번호다 — 지금 번호는 보드의 레인 절이 낸다."}
-			}
 			if target.SessionID != preSession {
-				// 판정(AuthorizeReclaim)은 관측한 행의 세션으로 했다 - 관측에 없던 행을 판정 없이 풀지 않는다.
+				// 판단 본문의 신호 관측은 관측한 행의 세션 것이다 - 관측에 없던 행을 그 관측으로 풀지 않는다.
 				return &RefusedError{What: "lane release",
 					Reason:   fmt.Sprintf("줄 행 %d 가 회수 직전 관측과 다르다(관측 %q, 지금 %q)", rowID, clip(preSession, 64), clip(target.SessionID, 64)),
 					Guidance: "보드의 레인 절을 다시 보고 판정해라 - 같은 판정이면 재실행이 통과한다."}
@@ -942,21 +970,16 @@ func (s *Service) ReleaseLane(ctx context.Context, in LaneReleaseInput) (TxOutco
 		return out, err
 	})
 	if err != nil {
-		if !quietRecoverRefusal(err) { // 낡은 화면 · 키 충돌 · 판정 거절은 아무것도 쓰기 전이다
+		if !quietRecoverRefusal(err) { // 아무것도 쓰기 전의 거절(낡은 화면 · 키 충돌 · 판정 · 지금 주체 없음 · 없는 행)은 남기지 않는다
 			s.logFail(ctx, "lane.release", project, "", err, failAbout{})
 			s.log.ErrorContext(ctx, "랜딩 줄 행 회수 실패",
 				"project", clip(project, 64), "count", rowID, "error", err.Error())
 		}
 		return TxOutcome[LaneReleaseResult]{}, err
 	}
-	if out.Replayed { // 재생도 지금 판정을 지난다 - 첫 처리가 회수한 행의 세션으로
-		if err := s.AuthorizeReclaim(ctx, out.Result.SessionID, "lane release"); err != nil {
-			return TxOutcome[LaneReleaseResult]{}, err
-		}
-	}
 	s.log.InfoContext(ctx, "랜딩 줄 행 회수",
 		"project", project, "session_id", out.Result.SessionID, "count", out.Result.RowID,
-		"actor", clip(who.Label(), 120), "state", out.Result.HeldRelease, "replayed", out.Replayed)
+		"actor", clip(principalOf(ctx).Label(), 120), "state", out.Result.HeldRelease, "replayed", out.Replayed)
 	return out, nil
 }
 

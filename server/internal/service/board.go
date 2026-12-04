@@ -751,7 +751,7 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		//   아무도 안 막고, **안 막는다는 사실이 화면에 있어야** 한다(설계 §5).
 		card.View.HasFootprint = len(card.View.Paths) > 0
 
-		if note, err := s.lastNote(ctx, card.View.Session.ID); err != nil {
+		if note, err := s.st.LastJudgmentBySession(ctx, proj.ID, card.View.Session.ID); err != nil {
 			return nil, nil, err
 		} else if note != nil {
 			card.View.LastNote = note
@@ -798,19 +798,6 @@ func worktreeIndex(ls listSnap, d *derive) (branches, heads map[string]string, l
 		list.paths = append(list.paths, p)
 	}
 	return branches, heads, list
-}
-
-// lastNote 는 세션이 마지막으로 남긴 판단이다. 없으면 nil.
-func (s *Service) lastNote(ctx context.Context, sessionID string) (*model.Judgment, error) {
-	js, err := s.st.ListJudgmentsBySession(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if len(js) == 0 {
-		return nil, nil
-	}
-	last := js[len(js)-1] // 시간순이라 마지막이 최신이다
-	return &last, nil
 }
 
 // rememberRef 는 관측한 ref 를 보관한다. **실패해도 조회를 죽이지 않는다** —

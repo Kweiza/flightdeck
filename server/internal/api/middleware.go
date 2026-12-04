@@ -413,13 +413,10 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 			}
 			s.met.incReplay()
 			location, ct, replayBody := ReplayedResponse(entry.status, entry.ctype, entry.body)
-			if ct == "" {
-				ct = "application/json; charset=utf-8"
-			}
 			if location != "" {
 				w.Header().Set("Location", location)
 			}
-			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Content-Type", bodyType(ct))
 			w.Header().Set("Idempotency-Replayed", "true")
 			w.WriteHeader(entry.status)
 			if _, err := w.Write(replayBody); err != nil {

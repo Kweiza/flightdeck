@@ -17,6 +17,16 @@ import (
 
 const contentTypeJSON = "application/json; charset=utf-8"
 
+// bodyType 은 응답 바이트의 꼴이다 - 비었으면 JSON 이다. 순수 함수다. 첫 응답(writeBody - 서비스가 지은 바이트, 업무 Tx 키 없는 REST 회수는
+// 꼴이 비어 온다)과 미들웨어 재생이 이 한 자리를 쓴다: 「있는데 빈」 Content-Type 머리는 net/http 의 자동 감지도 안 타서 JSON 을 고르는
+// 클라이언트가 깨지고, 두 길의 기본값이 갈리면 같은 키의 첫 응답과 재생이 다른 머리를 낸다.
+func bodyType(ctype string) string {
+	if ctype == "" {
+		return contentTypeJSON
+	}
+	return ctype
+}
+
 // writeJSON 은 성공 응답을 낸다.
 //
 // service 계층의 결과 타입을 **그대로** 직렬화한다. 표면마다 DTO 를 새로 만들면
@@ -37,9 +47,9 @@ func (s *server) writeJSON(w http.ResponseWriter, r *http.Request, status int, v
 }
 
 // writeBody 는 이미 지은 응답 바이트를 그대로 낸다. writeJSON 과 「응답 바이트를 서비스가 지어 멱등 기록과 같은 트랜잭션에 남기는」
-// 라우트(서브 프로젝트 고정 - 재생이 첫 응답 바이트 그대로다)가 이 하나를 쓴다.
+// 라우트(서브 프로젝트 고정 - 재생이 첫 응답 바이트 그대로다)가 이 하나를 쓴다. 꼴이 비었으면 bodyType 이 JSON 으로 채운다.
 func (s *server) writeBody(w http.ResponseWriter, r *http.Request, status int, ctype string, body []byte) {
-	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Type", bodyType(ctype))
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
 		s.log.WarnContext(r.Context(), "응답 쓰기 실패", "error", err.Error())

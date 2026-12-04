@@ -234,6 +234,12 @@ func TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount(t *testing.T) {
 			return resultOf(e.write(http.MethodPost, path, b, screenOrigin(), webAs[who]))
 		}
 	}
+	// 폐기는 카드 상세의 본 상태(점유자 · 선점 시각)를 싣는다.
+	dropBody := dropSeen(t, e, testProject, "drop-1", webAs["owner"])
+	dropBody["id"] = "drop-1"
+	if dropBody["expected_holder"] != s2 {
+		t.Fatalf("drop-1 의 본 점유자 = %v, 바라는 것 %s", dropBody["expected_holder"], s2)
+	}
 	surfaces := []struct {
 		what string
 		code string
@@ -244,8 +250,7 @@ func TestReclaimSurfacesNeedOwnerAdminOrTheSameAccount(t *testing.T) {
 		{"REST 줄 행 회수", "reclaim_forbidden", rest("/api/v1/landing/rows/" + row + "/release"), http.StatusOK},
 		{"화면 선점 회수", "reclaim_forbidden", screen("/ui/reclaim", map[string]any{"id": "rc-1", "expected_holder": s1,
 			"expected_since": since["rc-1"]}), http.StatusOK},
-		{"화면 폐기", "reclaim_forbidden", screen("/ui/drop", map[string]any{"id": "drop-1", "expected_state": "claimed",
-			"expected_holder": s2}), http.StatusOK},
+		{"화면 폐기", "reclaim_forbidden", screen("/ui/drop", dropBody), http.StatusOK},
 	}
 	for _, c := range surfaces {
 		e.assertRefusedUnchanged(t, "다른 계정 회원의 "+c.what, http.StatusForbidden, c.code, func() *httpResult { return c.send("lee") })

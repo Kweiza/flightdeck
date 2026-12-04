@@ -350,12 +350,16 @@ were typing.
 
 「진행」 (progress, `?page=progress`) in the header shows who is doing what: this project's coordinating session (the session that
 receives cards), people → sessions → the cards each session holds · the worker cards it dispatched (state · device · activity ·
-age of each signal kind · branch · latest judgment), every live claim (outside the window too - with finish declarations that rolled back), the lane queues,
-blocked · ask judgments and server health, and judgment search · rejection-reason distribution · snapshots. Reclaiming a claim ·
-releasing a lane row, and dropping an item from the card detail, take a reason (4-2000 characters) and send the state you saw when you
-pressed the button (holding session · time, the row's session, the card's state) - if it changed in the meantime nothing happens and the
-screen redraws the current state. A reclaim whose answer never arrived is not done twice when you press the same button again. The old
-address `/dashboard` forwards to this page. The board screen is Korean only for now (even with `FD_LANG=en`).
+age of each signal kind · branch · latest judgment - a worker that dispatched its own workers carries them underneath), every live claim
+(outside the window too - with finish declarations that rolled back; the declarations also stay on the kanban card and the card detail, so
+they survive a reclaim), the lane queues, blocked · ask judgments and server health, judgment search (with the body to unfold) ·
+rejection-reason distribution · snapshots. Reclaiming a claim · releasing a lane row, and dropping an item from the card detail, take a
+reason (4-2000 characters) and send the state you saw when you pressed the button (holding session · time, the row's session, the card's
+state · claim) - if it changed in the meantime nothing happens and the screen redraws the current state. A write whose answer never
+arrived stays in the header notice line, where 「결과 확인」 (check result) sends the same request with the same key again - it is not done
+twice, even after a reload removed the row. A project named in the address that does not exist is not swapped for another one; the
+screen says it cannot be found. The old address `/dashboard` forwards to this page. The board screen is Korean only for now (even with
+`FD_LANG=en`).
 
 ## codex
 

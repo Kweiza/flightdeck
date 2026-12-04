@@ -203,15 +203,12 @@ func TestReleaseLaneRefusesWhatTheScreenDidNotSee(t *testing.T) {
 		t.Errorf("재생이 원장을 바꿨다: %v → %v", before, after)
 	}
 
-	// 빠진 줄 행을 본 화면(새 키) - 409 이고 지금은 「줄에 없음」이다.
+	// 빠진 줄 행을 본 화면(새 키) - 명시한 줄 행이 없다: 404(DESIGN 의 표)이고 원장 변화 0 이다.
 	_, err = s.ReleaseLane(ctx(), LaneReleaseInput{Project: "p", RowID: waiting.RowID, Reason: "8시간째 신호가 없다",
 		ExpectedSession: strp(b), ExpectedHeld: &no, Idem: recoverIdem("k-gone")})
-	var conflict *RecoverConflictError
-	if !errors.As(err, &conflict) || conflict.Code != CodeLaneRowChanged {
-		t.Fatalf("빠진 행 = %v, 바라는 것 409 %s", err, CodeLaneRowChanged)
-	}
-	if got, _ := conflict.Current.(LaneRowNow); got.Live {
-		t.Errorf("빠진 행의 current = %#v, 바라는 것 live 거짓", conflict.Current)
+	var nf *store.NotFoundError
+	if !errors.As(err, &nf) || nf.Kind != store.NFLiveLandingRow {
+		t.Fatalf("빠진 행 = %v, 바라는 것 404 %s", err, store.NFLiveLandingRow)
 	}
 	if after := ledgerPrint(t, st); after != before {
 		t.Errorf("빠진 행의 거절이 원장을 바꿨다: %v → %v", before, after)
@@ -220,9 +217,10 @@ func TestReleaseLaneRefusesWhatTheScreenDidNotSee(t *testing.T) {
 
 func TestDropItemClosesTheClaimWithTheDropReason(t *testing.T) {
 	svc, st, sess := claimFixture(t)
+	live := liveClaimAt(t, st, "p", "x")
 	const reason = "범위가 사라졌다 - 다른 카드로 합쳤다"
 	out, err := svc.DropItem(ctx(), DropInput{Project: "p", ItemID: "x", Reason: reason, ExpectedState: "claimed", ExpectedHolder: sess.ID,
-		Idem: recoverIdem("k1")})
+		ExpectedSince: &live.At, Idem: recoverIdem("k1")})
 	if err != nil || out.Result.Holder != sess.ID || out.Result.JudgmentID == "" {
 		t.Fatalf("폐기 = %+v %v", out, err)
 	}
@@ -240,7 +238,7 @@ func TestDropItemClosesTheClaimWithTheDropReason(t *testing.T) {
 	// 같은 키의 재시도는 「이미 종료된 항목」이 아니라 첫 응답이다.
 	before := ledgerPrint(t, st)
 	again, err := svc.DropItem(ctx(), DropInput{Project: "p", ItemID: "x", Reason: reason, ExpectedState: "claimed", ExpectedHolder: sess.ID,
-		Idem: recoverIdem("k1")})
+		ExpectedSince: &live.At, Idem: recoverIdem("k1")})
 	if err != nil || !again.Replayed || !bytes.Equal(again.Body, out.Body) {
 		t.Fatalf("재시도 = %+v %v", again, err)
 	}
@@ -251,25 +249,26 @@ func TestDropItemClosesTheClaimWithTheDropReason(t *testing.T) {
 
 func TestDropItemRefusesWhatTheScreenDidNotSee(t *testing.T) {
 	svc, st, sess := claimFixture(t)
+	live := liveClaimAt(t, st, "p", "x")
 	cases := []struct {
 		name          string
 		state, holder string
-		now           DropNow
+		since         *time.Time
 	}{
-		{"선점을 못 봤다", "open", "", DropNow{State: "claimed", Holder: sess.ID}},
-		{"다른 점유자를 봤다", "claimed", "ses-other", DropNow{State: "claimed", Holder: sess.ID}},
+		{"선점을 못 봤다", "open", "", nil},
+		{"다른 점유자를 봤다", "claimed", "ses-other", &live.At},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			before := ledgerPrint(t, st)
 			_, err := svc.DropItem(ctx(), DropInput{Project: "p", ItemID: "x", Reason: "필요 없어졌다", ExpectedState: c.state,
-				ExpectedHolder: c.holder, Idem: recoverIdem("k-" + c.name)})
+				ExpectedHolder: c.holder, ExpectedSince: c.since, Idem: recoverIdem("k-" + c.name)})
 			var conflict *RecoverConflictError
 			if !errors.As(err, &conflict) || conflict.Code != CodeItemChanged {
 				t.Fatalf("err = %v, 바라는 것 409 %s", err, CodeItemChanged)
 			}
-			if got, _ := conflict.Current.(DropNow); got != c.now {
-				t.Errorf("current = %#v, 바라는 것 %#v", conflict.Current, c.now)
+			if got, _ := conflict.Current.(DropNow); got.State != "claimed" || got.Holder != sess.ID || got.Since == nil || !got.Since.Equal(live.At) {
+				t.Errorf("current = %#v, 바라는 것 지금 선점(claimed · %s @ %v)", conflict.Current, sess.ID, live.At)
 			}
 			if after := ledgerPrint(t, st); after != before {
 				t.Errorf("낡은 화면의 거절이 원장을 바꿨다: %v → %v", before, after)
@@ -288,7 +287,7 @@ func TestDropItemRefusesWhatTheScreenDidNotSee(t *testing.T) {
 	}
 	before := ledgerPrint(t, st)
 	_, err := svc.DropItem(ctx(), DropInput{Project: "p", ItemID: "x", Reason: "필요 없어졌다", ExpectedState: "claimed",
-		ExpectedHolder: sess.ID, Idem: recoverIdem("k-finished")})
+		ExpectedHolder: sess.ID, ExpectedSince: &live.At, Idem: recoverIdem("k-finished")})
 	var conflict *RecoverConflictError
 	if !errors.As(err, &conflict) || conflict.Code != CodeItemChanged {
 		t.Fatalf("끝난 항목 = %v, 바라는 것 409 %s", err, CodeItemChanged)
@@ -392,23 +391,31 @@ func TestJudgeDropTarget(t *testing.T) {
 }
 
 func TestJudgeDropObservation(t *testing.T) {
+	t0 := time.Date(2026, 12, 4, 1, 2, 3, 456789000, time.UTC)
+	t1 := t0.Add(time.Minute)
+	claimed := func(holder string, since time.Time) DropObservation {
+		return DropObservation{State: model.ItemClaimed, Holder: holder, Since: &since}
+	}
+	open := DropObservation{State: model.ItemOpen}
 	cases := []struct {
-		sawState  model.ItemState
-		sawHolder string
-		nowState  model.ItemState
-		nowHolder string
-		ok        bool
+		name     string
+		saw, now DropObservation
+		ok       bool
 	}{
-		{model.ItemClaimed, "s1", model.ItemClaimed, "s1", true},
-		{model.ItemOpen, "", model.ItemOpen, "", true},
-		{model.ItemClaimed, "s1", model.ItemDone, "", false},
-		{model.ItemClaimed, "s1", model.ItemClaimed, "s2", false},
-		{model.ItemOpen, "", model.ItemClaimed, "s2", false},
-		{model.ItemOpen, "", model.ItemDropped, "", false},
+		{"같은 선점", claimed("s1", t0), claimed("s1", t0), true},
+		{"빈 카드 그대로", open, open, true},
+		{"닫혔다", claimed("s1", t0), DropObservation{State: model.ItemDone}, false},
+		{"다른 세션", claimed("s1", t0), claimed("s2", t0), false},
+		{"빈 카드가 잡혔다", open, claimed("s2", t0), false},
+		{"빈 카드가 버려졌다", open, DropObservation{State: model.ItemDropped}, false},
+		// G4: 같은 세션이 놓았다 다시 잡았다 - 점유자는 같아도 선점 시각이 다르면 본 선점이 아니다.
+		{"같은 세션 다시 잡음", claimed("s1", t0), claimed("s1", t1), false},
+		// 시각을 안 본 관측(REST · CLI 는 시각을 안 싣는다 - DropItem 이 짝을 강제한다)과 시각이 있는 지금은 같지 않다.
+		{"시각 반쪽", DropObservation{State: model.ItemClaimed, Holder: "s1"}, claimed("s1", t0), false},
 	}
 	for _, c := range cases {
-		if ok, why := JudgeDropObservation(c.sawState, c.sawHolder, c.nowState, c.nowHolder); ok != c.ok || (!ok && why == "") {
-			t.Errorf("%s/%q → %s/%q: %v %q - %v 여야 한다", c.sawState, c.sawHolder, c.nowState, c.nowHolder, ok, why, c.ok)
+		if ok, why := JudgeDropObservation(c.saw, c.now); ok != c.ok || (!ok && why == "") {
+			t.Errorf("%s: %v %q - %v 여야 한다", c.name, ok, why, c.ok)
 		}
 	}
 }

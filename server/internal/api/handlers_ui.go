@@ -141,7 +141,7 @@ func (s *server) handleUIAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	id, title, body, labels := board.AskCard(req.Title, req.Body, s.now(), hex.EncodeToString(nonce))
 	out, err := s.svc.AddAsk(r.Context(), service.AddItemInput{Project: req.Project, ID: id, Title: title, Body: body, Labels: labels},
-		s.uiTxIdem(r))
+		s.uiTxIdem(r, nil))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -173,8 +173,9 @@ func (s *server) handleUIProjectView(w http.ResponseWriter, r *http.Request) {
 // ★ 화면이 그 줄을 그릴 때 본 상태(expected_*)를 싣는다 - 없으면 400 expected_missing 이다(REST · CLI 는 기대값 없이 같은 서비스를
 //   부른다). 잠금 안의 지금과 다르면 409(claim_changed · lane_row_changed · item_changed)와 지금 상태(current)이고 원장 변화는 0 이다.
 // ★ 멱등은 업무 트랜잭션이 정본이다(replayUIRecover - txLedgerRule): 회수의 둘째 호출은 「이미 없다」로 거절되므로, 결과 모름 뒤 같은
-//   키의 재시도는 서비스가 지금 주체로 회수 판정을 다시 잰 뒤 첫 응답 바이트를 받아야 한다. 재생은 알림 0 이다.
-// ★ 사유는 4~2000 룬이다(service.CheckRecoverReason - 옛 화면 폼 규칙). REST · CLI 의 사유 규칙(비지 않음)은 그대로다.
+//   키의 재시도는 서비스가 지금 주체 · 첫 응답의 대상으로 회수 판정을 다시 잰 뒤 첫 응답 바이트를 받아야 한다. 재생은 알림 0 이다. 기록
+//   키는 RecoverIdemKey 의 이름 공간이다(옛 판이 라우팅 전에 재인가 없이 재생하지 않게).
+// ★ 사유 규칙(4~2000 룬 · 원문 바이트 상한 · 앞뒤 공백)은 서비스 입구 한 자리에서 잰다(service.normalizeRecoverReason · CheckRecoverReason).
 
 // uiReclaimRequest 는 선점 회수다. expected_since 는 화면이 받은 선점 시각 그대로다(RFC 3339 - 잠금 안에서 같은 순간인지 잰다).
 type uiReclaimRequest struct {
@@ -194,21 +195,19 @@ type uiLaneReleaseRequest struct {
 	ExpectedHeld    *bool   `json:"expected_held"`
 }
 
-// uiDropRequest 는 항목 폐기다. expected_holder 의 빈 글은 「선점 없음을 봤다」다(칸이 없는 것과 가른다).
+// uiDropRequest 는 항목 폐기다. expected_holder 의 빈 글은 「선점 없음을 봤다」다(칸이 없는 것과 가른다). expected_since 는 본 선점의 시각이고
+// 선점을 봤을 때만 싣는다(holder 와 짝 - 같은 세션이 놓았다 다시 잡은 선점을 가른다).
 type uiDropRequest struct {
-	Project        string  `json:"project"`
-	ID             string  `json:"id"`
-	Reason         string  `json:"reason" nul:"text"`
-	ExpectedState  string  `json:"expected_state"`
-	ExpectedHolder *string `json:"expected_holder"`
+	Project        string     `json:"project"`
+	ID             string     `json:"id"`
+	Reason         string     `json:"reason" nul:"text"`
+	ExpectedState  string     `json:"expected_state"`
+	ExpectedHolder *string    `json:"expected_holder"`
+	ExpectedSince  *time.Time `json:"expected_since"`
 }
 
-// uiRecoverInput 은 회수 셋의 꼴 검사다 - 사유 규칙과 본 상태가 실렸는가. 거절이면 응답까지 내고 false 다(원장을 읽기 전).
-func (s *server) uiRecoverInput(w http.ResponseWriter, r *http.Request, reason string, expected bool, want string) bool {
-	if err := service.CheckRecoverReason(reason); err != nil {
-		s.fail(w, r, err)
-		return false
-	}
+// uiRecoverExpected 는 회수 셋의 본 상태가 실렸는가다. 거절이면 응답까지 내고 false 다(원장을 읽기 전).
+func (s *server) uiRecoverExpected(w http.ResponseWriter, r *http.Request, expected bool, want string) bool {
 	if !expected {
 		s.fail(w, r, &service.RecoverBadRequestError{Code: service.CodeExpectedMissing, Reason: "본 상태(" + want + ")가 없다",
 			Guidance: "화면이 그 줄을 그릴 때 본 값을 실어라 - 본 것과 지금이 다르면 회수하지 않는다."})
@@ -217,9 +216,13 @@ func (s *server) uiRecoverInput(w http.ResponseWriter, r *http.Request, reason s
 	return true
 }
 
-// uiTxIdem 은 화면 회수 셋 · 새 카드의 업무 트랜잭션 멱등 입력이다(미들웨어가 ctx 에 실은 키 · 지문).
-func (s *server) uiTxIdem(r *http.Request) service.TxIdem {
+// uiTxIdem 은 보드의 새 카드 · 회수 셋의 업무 트랜잭션 멱등 입력이다(미들웨어가 ctx 에 실은 키 · 지문). ns 가 있으면 키를 그 이름 공간에
+// 둔다(회수 셋 - RecoverIdemKey), nil 이면 주체 범위 키 그대로다(새 카드). 미들웨어를 안 지난 호출(키 없음)은 빈 키 그대로다.
+func (s *server) uiTxIdem(r *http.Request, ns func(string) string) service.TxIdem {
 	key, fp := idemTxCallOf(r.Context())
+	if key != "" && ns != nil {
+		key = ns(key)
+	}
 	return service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max}
 }
 
@@ -229,11 +232,11 @@ func (s *server) handleUIReclaim(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	if !s.uiRecoverInput(w, r, req.Reason, req.ExpectedHolder != nil && req.ExpectedSince != nil, "expected_holder · expected_since") {
+	if !s.uiRecoverExpected(w, r, req.ExpectedHolder != nil && req.ExpectedSince != nil, "expected_holder · expected_since") {
 		return
 	}
 	s.serveReclaim(w, r, service.ReclaimInput{Project: req.Project, ItemID: strings.TrimSpace(req.ID), Reason: req.Reason,
-		ExpectedHolder: req.ExpectedHolder, ExpectedSince: req.ExpectedSince, Idem: s.uiTxIdem(r)})
+		ExpectedHolder: req.ExpectedHolder, ExpectedSince: req.ExpectedSince, Idem: s.uiTxIdem(r, RecoverIdemKey)})
 }
 
 // handleUILaneRelease 는 줄 행 회수다 - REST 와 같은 serveLaneRelease(service.ReleaseLane)에 본 줄 행과 업무 Tx 멱등을 더한다.
@@ -246,11 +249,11 @@ func (s *server) handleUILaneRelease(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, badRequest("bad_row", "row 가 양의 정수가 아니다", "진행 화면 레인 절의 줄 행 번호를 실어라."))
 		return
 	}
-	if !s.uiRecoverInput(w, r, req.Reason, req.ExpectedSession != nil && req.ExpectedHeld != nil, "expected_session · expected_held") {
+	if !s.uiRecoverExpected(w, r, req.ExpectedSession != nil && req.ExpectedHeld != nil, "expected_session · expected_held") {
 		return
 	}
 	s.serveLaneRelease(w, r, service.LaneReleaseInput{Project: req.Project, RowID: req.Row, Reason: req.Reason,
-		ExpectedSession: req.ExpectedSession, ExpectedHeld: req.ExpectedHeld, Idem: s.uiTxIdem(r)})
+		ExpectedSession: req.ExpectedSession, ExpectedHeld: req.ExpectedHeld, Idem: s.uiTxIdem(r, RecoverIdemKey)})
 }
 
 // handleUIDrop 은 항목 폐기다(service.DropItem - 옛 대시보드 폐기의 Tx 를 서비스로 옮긴 것). 재생은 알림 0 이다.
@@ -259,11 +262,11 @@ func (s *server) handleUIDrop(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	if !s.uiRecoverInput(w, r, req.Reason, req.ExpectedState != "" && req.ExpectedHolder != nil, "expected_state · expected_holder") {
+	if !s.uiRecoverExpected(w, r, req.ExpectedState != "" && req.ExpectedHolder != nil, "expected_state · expected_holder") {
 		return
 	}
 	out, err := s.svc.DropItem(r.Context(), service.DropInput{Project: req.Project, ItemID: strings.TrimSpace(req.ID), Reason: req.Reason,
-		ExpectedState: req.ExpectedState, ExpectedHolder: *req.ExpectedHolder, Idem: s.uiTxIdem(r)})
+		ExpectedState: req.ExpectedState, ExpectedHolder: *req.ExpectedHolder, ExpectedSince: req.ExpectedSince, Idem: s.uiTxIdem(r, RecoverIdemKey)})
 	if err != nil {
 		s.fail(w, r, err)
 		return

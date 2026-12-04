@@ -1141,24 +1141,38 @@ func (s *Service) siblingIndex(ctx context.Context, project string, cands []judg
 func (s *Service) closeDeclarations(ctx context.Context, project string,
 	cands []judge.Candidate) (map[string]model.CloseDeclaration, bool) {
 
-	all, err := s.st.CloseDeclarationsByItem(ctx, project)
+	items := make([]model.Item, 0, len(cands))
+	for _, c := range cands {
+		items = append(items, c.Item)
+	}
+	out, err := s.closeDeclarationsOf(ctx, project, items)
 	if err != nil {
 		s.log.WarnContext(ctx, "종료 선언 조회 실패 — 이 축 없이 판정한다",
 			"project", clip(project, 64), "count", len(cands), "error", err.Error())
 		return nil, false
 	}
-	out := make(map[string]model.CloseDeclaration, len(cands))
-	for _, c := range cands {
-		d, ok := all[c.Item.ID]
+	return out, true
+}
+
+// closeDeclarationsOf 는 closeDeclarations 의 본체다(같은 두 규칙 - 시간 앵커 · 좌표 어긋남 버림). 못 읽으면 오류 그대로다 - 화면(칸반 ·
+// 카드 상세)은 그것을 못 읽은 축으로 고백한다(pick 은 위에서 경고 한 줄로 접는다).
+func (s *Service) closeDeclarationsOf(ctx context.Context, project string, items []model.Item) (map[string]model.CloseDeclaration, error) {
+	all, err := s.st.CloseDeclarationsByItem(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]model.CloseDeclaration, len(items))
+	for _, it := range items {
+		d, ok := all[it.ID]
 		if !ok || d.Count() == 0 {
 			continue
 		}
-		if !d.Last.After(c.Item.CreatedAt) {
+		if !d.Last.After(it.CreatedAt) {
 			continue
 		}
-		out[c.Item.ID] = d
+		out[it.ID] = d
 	}
-	return out, true
+	return out, nil
 }
 
 // closeDeclaredOf 는 항목 하나의 종료 선언을 응답에 실을 포인터로 바꾼다. 순수 함수다.

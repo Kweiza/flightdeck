@@ -48,6 +48,10 @@ func TestClaimReleaseEndpointReclaimsWithLedgerAndLog(t *testing.T) {
 	if rel.Code != http.StatusOK {
 		t.Fatalf("회수 실패: %d %s", rel.Code, rel.Body.String())
 	}
+	// 머리: 업무 Tx 멱등을 지난 결과(TxOutcome - 빈 ContentType)도 JSON 머리다(respond.bodyType 한 자리 - 첫 응답 · 재생이 같은 기본값).
+	if ct := rel.Header().Get("Content-Type"); ct != contentTypeJSON {
+		t.Errorf("회수 응답 Content-Type = %q, 바라는 것 %q", ct, contentTypeJSON)
+	}
 	rb := decodeBody(t, rel)
 	if rb["item"] != "cr-1" || rb["holder"] != sess {
 		t.Fatalf("결과 좌표가 다르다: %v (점유자 기대 %s)", rb, sess)
@@ -92,5 +96,22 @@ func TestClaimReleaseEndpointReclaimsWithLedgerAndLog(t *testing.T) {
 	})
 	if again.Code != http.StatusNotFound {
 		t.Fatalf("재회수가 %d 다(기대 404): %s", again.Code, again.Body.String())
+	}
+}
+
+// TestLaneRowReleaseEndpointAnswersJSON - REST 줄 행 회수의 성공 응답도 JSON 머리다(선점 회수와 같은 한 자리 - 빈 ContentType 을
+// contentTypeJSON 으로 채운다). 머리가 비면 클라이언트가 본문을 JSON 으로 안 읽는다.
+func TestLaneRowReleaseEndpointAnswersJSON(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-lr1")
+	row := decodeBody(t, e.write(http.MethodPost, "/api/v1/landing", map[string]any{
+		"project": testProject, "session_id": sess, "mode": LandModeAcquire}))
+	rel := e.write(http.MethodPost, "/api/v1/landing/rows/"+itoa(intOf(t, row, "row_id"))+"/release", map[string]any{
+		"project": testProject, "actor": "운영자", "reason": "8시간째 신호가 없다"})
+	if rel.Code != http.StatusOK {
+		t.Fatalf("줄 행 회수 = %d %s", rel.Code, rel.Body.String())
+	}
+	if ct := rel.Header().Get("Content-Type"); ct != contentTypeJSON {
+		t.Errorf("줄 행 회수 응답 Content-Type = %q, 바라는 것 %q", ct, contentTypeJSON)
 	}
 }

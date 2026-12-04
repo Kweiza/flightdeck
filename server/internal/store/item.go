@@ -1890,6 +1890,7 @@ type ItemSnapshot struct {
 	Judgments []model.Judgment
 	Rev       int64           // itemRev - Revisions 의 마지막 번호와 같은 술어
 	Claimed   bool            // liveClaimed
+	Claim     *model.Claim    // 살아 있는 선점 행(없으면 nil) - Claimed 와 같은 읽기다. 화면 폐기의 본 선점(세션 · 시각)이 이 스냅숏에서 온다
 	Turn      model.HumanTurn // humanTurnOf - 사람 동작(HumanAct)이 잠금 아래에서 같은 함수로 다시 잰다
 	Branch    BranchRead      // 갈래 판정 재료(정의 · 명부, 카드 없음) - 못 읽으면 Branch.Err 만 찬다(그 축만 실패)
 	Family    FamilyRead      // 가족 칸(부모 요약 · 자식 셈 · 자식 목록) - 못 읽으면 Family.Err 만 찬다(그 축만 실패)
@@ -1919,8 +1920,11 @@ func (s *Store) ItemSnapshot(ctx context.Context, project, itemID string, scope 
 		if out.Rev, err = itemRev(ctx, q, project, itemID); err != nil {
 			return err
 		}
-		if out.Claimed, err = liveClaimed(ctx, q, project, itemID); err != nil {
-			return err
+		switch c, cerr := liveClaim(ctx, q, project, itemID); {
+		case cerr == nil:
+			out.Claim, out.Claimed = &c, true
+		case !errors.Is(cerr, ErrNotFound):
+			return cerr
 		}
 		if out.Turn, err = humanTurnOf(ctx, q, project, itemID); err != nil {
 			return err

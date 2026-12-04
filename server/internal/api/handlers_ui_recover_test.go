@@ -20,6 +20,18 @@ type recoverEnv struct {
 	row int
 }
 
+// dropSeen 은 카드 상세(item.json)가 낸 본 상태다 - 화면의 [폐기]가 싣는 expected_state · expected_holder · expected_since 그대로(선점이
+// 없으면 holder 는 빈 글 · since 는 안 싣는다). 표지와 같은 스냅숏이다.
+func dropSeen(t *testing.T, e *env, project, id string, opts ...reqOpt) map[string]any {
+	t.Helper()
+	d := e.okBody(t, e.do(http.MethodGet, "/ui/item.json?project="+project+"&id="+id, nil, opts...), "item.json "+id)
+	out := map[string]any{"expected_state": d["item"].(map[string]any)["State"], "expected_holder": ""}
+	if c, ok := d["claim"].(map[string]any); ok {
+		out["expected_holder"], out["expected_since"] = c["holder"], c["since"]
+	}
+	return out
+}
+
 func newRecoverEnv(t *testing.T) recoverEnv {
 	t.Helper()
 	u := newUIEnv(t)
@@ -218,6 +230,46 @@ func TestUIRecoverReplaysAndRechecks(t *testing.T) {
 	}
 }
 
+// TestUIRecoverRecordLivesInItsOwnNamespace - 화면 회수 셋의 멱등 기록은 rc 이름 공간(RecoverIdemKey) 아래에만 있다: 주체 범위 키
+// 그대로에는 기록이 없다. 옛 판의 미들웨어는 그 키만 찾아 라우팅 전에 재인가 없이 재생한다 - 판을 내렸다 올린 섞인 창에서 강등된
+// 주체가 같은 키로 옛 회수 성공을 받지 않게. 같은 원문 키를 다른 쓰기에 쓰면 두 이름 공간을 서로 보고 409 다(어느 쪽이 먼저든).
+func TestUIRecoverRecordLivesInItsOwnNamespace(t *testing.T) {
+	u := newRecoverEnv(t)
+	adm := u.webSession(u.adminID)
+	bodies := u.bodies(t)
+	first := u.do(http.MethodPost, "/ui/reclaim", bodies["/ui/reclaim"], append(uiOpt(adm), withKey("ns-1"))...)
+	if first.Code != http.StatusOK {
+		t.Fatalf("회수 = %d %s", first.Code, first.Body.String())
+	}
+	keys := u.rawCell("SELECT string_agg(key, '|') FROM idempotency WHERE key LIKE '% ns-1'") // 픽스처의 다른 쓰기 기록은 뺀다
+	if !strings.HasPrefix(keys, "rc w ") || !strings.HasSuffix(keys, " ns-1") || strings.Contains(keys, "|") {
+		t.Fatalf("멱등 기록 키 = %q, 바라는 것 rc 이름 공간 아래 하나(주체 범위 키 그대로에는 없음)", keys)
+	}
+	// 같은 원문 키 · 다른 쓰기(카드 댓글) - rc 기록을 보고 409, 원장 변화 0.
+	before := u.ledgerPrint()
+	w := u.do(http.MethodPost, uiActPath, map[string]any{"project": testProject, "id": "r1", "action": "note", "text": "같은 키"},
+		append(uiOpt(adm), withKey("ns-1"))...)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("회수 키를 쓴 댓글 = %d %s, 바라는 것 409", w.Code, w.Body.String())
+	}
+	if ch := businessChange(before, u.ledgerPrint()); len(ch) != 0 {
+		t.Errorf("키 충돌이 바꾼 표 %v", ch)
+	}
+	// 거꾸로: 댓글이 먼저 쓴 키를 회수에 쓰면 주체 범위 키의 기록과 지문이 달라 409 다.
+	if w := u.do(http.MethodPost, uiActPath, map[string]any{"project": testProject, "id": "w1", "action": "note", "text": "먼저 쓴 키"},
+		append(uiOpt(adm), withKey("ns-2"))...); w.Code != http.StatusOK {
+		t.Fatalf("댓글 = %d %s", w.Code, w.Body.String())
+	}
+	before = u.ledgerPrint()
+	w = u.do(http.MethodPost, "/ui/lane-release", bodies["/ui/lane-release"], append(uiOpt(adm), withKey("ns-2"))...)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("댓글 키를 쓴 줄 회수 = %d %s, 바라는 것 409", w.Code, w.Body.String())
+	}
+	if ch := businessChange(before, u.ledgerPrint()); len(ch) != 0 {
+		t.Errorf("키 충돌이 바꾼 표 %v", ch)
+	}
+}
+
 // TestUIProgressReadScope 는 진행 화면 · 판단 목록이 고른 프로젝트만 싣고(남의 프로젝트 행 0), 좌표 없는 읽기 · 없는 프로젝트 ·
 // 무인증을 거절하며, 업무 표를 안 바꾸고 자격증명 조각을 안 싣는지 잰다.
 func TestUIProgressReadScope(t *testing.T) {
@@ -298,8 +350,13 @@ func TestUIDropReplaysAndRechecks(t *testing.T) {
 	u.rawExec("INSERT INTO account(id, login, display_name, role, created_at) VALUES (" +
 		sqlLit("adm2", "adm2", "adm2", "admin", time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")) + ")")
 	adm2 := u.webSession("adm2")
-	body := map[string]any{"project": testProject, "id": "r1", "reason": "선점째 필요 없어졌다", "expected_state": "claimed",
-		"expected_holder": u.admSess}
+	body := map[string]any{"project": testProject, "id": "r1", "reason": "선점째 필요 없어졌다"}
+	for k, v := range dropSeen(t, u.env, testProject, "r1", u.aliceWeb) {
+		body[k] = v
+	}
+	if body["expected_holder"] != u.admSess || body["expected_since"] == nil {
+		t.Fatalf("카드 상세의 본 선점 = %v, 바라는 것 %s 의 선점과 그 시각", body, u.admSess)
+	}
 	key := withKey("drop-replay")
 	first := u.do(http.MethodPost, "/ui/drop", body, append(uiOpt(adm2), key)...)
 	if first.Code != http.StatusOK {

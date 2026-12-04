@@ -38,6 +38,9 @@ func KanbanDone(n int) int {
 	return n
 }
 
+// axisCloseDeclared 는 칸반 · 카드 상세의 종료 선언 축 이름이다(못 읽으면 Failures 한 줄).
+const axisCloseDeclared = "close_declared"
+
 // KanbanCard 는 칸반 카드 하나다: 본문 판정(board.Card) + 읽은 프로젝트 + 화면이 본 표지 + 사람 축 + 내 차례.
 //
 // Mark 는 BoardSnapshot 한 스냅숏의 개정 번호 · 선점으로 지은 board.MarkOf 다 - 끌어 옮기기(사람 동작 move)가 이것을 그대로 기대값으로
@@ -50,6 +53,10 @@ type KanbanCard struct {
 	Mark   *board.Mark  `json:"mark"`
 	People board.People `json:"people"`
 	MyTurn string       `json:"my_turn"` // board.MyTurn: todo · back · 빈 글
+	// CloseDeclared 는 열린 · 선점 카드의 종료 선언(닫으려다 롤백된 finish - closeDeclarations 와 같은 규칙)이다. 선점이 아니라 항목에 붙는다
+	// - 사람이 그 선점을 회수해도 카드에 남아, 같은 일을 다시 하거나 끝난 일을 폐기할 근거가 된다. 닫힌 카드는 null, 못 읽었으면 null 이고
+	// 그 축이 Failures 한 줄(close_declared)이다. 읽었고 0건이면 0 값이다.
+	CloseDeclared *model.CloseDeclaration `json:"close_declared"`
 }
 
 // KanbanViewer 는 화면을 보는 주체다. Account 가 nil 이면 계정 없는 주체(전환 단계의 공용 토큰 · 무인증)이거나 그 계정 행을 못 찾았다 -
@@ -96,7 +103,11 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 	view := KanbanView{Project: project, At: now, Viewer: viewer, Done: done, Cards: []KanbanCard{},
 		Counts: map[string]int{board.ColumnHuman: 0, board.ColumnRunning: 0, board.ColumnWaiting: 0, board.ColumnDone: 0}}
 	owed := map[string]int{}
-	add := func(it model.Item) {
+	decls, derr := s.closeDeclarationsOf(ctx, project, snap.Items)
+	if derr != nil {
+		d.fail(axisCloseDeclared, derr)
+	}
+	add := func(it model.Item, decl *model.CloseDeclaration) {
 		claim, claimed := snap.Claims[it.ID]
 		c := board.CardOf(it, claimed, board.Bases{})
 		var held *store.BoardClaim
@@ -106,7 +117,7 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 		facts := peopleFacts(it, c.Column, snap.CreatedBy[it.ID], workerFacts(it, c.Column, held, snap.Sessions, branches), accounts)
 		mark := board.MarkOf(it, claimed, snap.Revs[it.ID])
 		kc := KanbanCard{Card: c, Project: project, Mark: &mark, People: board.PeopleOf(facts),
-			MyTurn: board.MyTurn(facts, viewerID)}
+			MyTurn: board.MyTurn(facts, viewerID), CloseDeclared: decl}
 		for _, a := range board.OwedUnfilled(facts, kc.People) {
 			owed[a]++
 		}
@@ -114,10 +125,10 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 		view.Cards = append(view.Cards, kc)
 	}
 	for _, it := range snap.Items {
-		add(it)
+		add(it, closeDeclaredOf(decls, it.ID, derr == nil))
 	}
 	for _, it := range snap.Closed {
-		add(it)
+		add(it, nil)
 	}
 	if snap.ClosedTotal > view.Counts[board.ColumnDone] {
 		view.Counts[board.ColumnDone] = snap.ClosedTotal
@@ -153,7 +164,8 @@ type KanbanItemView struct {
 	Judgments []KanbanJudgment `json:"judgments"`
 	Revisions []KanbanRevision `json:"revisions"`
 	Viewer    KanbanViewer     `json:"viewer"`
-	// Claim 은 살아 있는 선점이다(없으면 null) - 상세의 [폐기]가 본 상태(expected_holder)로 그대로 싣는다.
+	// Claim 은 살아 있는 선점이다(없으면 null) - 표지(View)와 같은 스냅숏이다. 상세의 [폐기]가 본 상태(expected_holder · expected_since)로
+	// 그대로 싣는다. 스냅숏을 못 읽었으면(View 가 null) 이것도 null 이고 화면은 [폐기]를 안 단다.
 	Claim *ClaimNow `json:"claim"`
 	Derived
 }
@@ -198,9 +210,16 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer,
 		Card:      KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID)},
 		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions))}
-	if ppl.Claim != nil {
-		at := ppl.Claim.At
-		out.Claim = &ClaimNow{Holder: ppl.Claim.SessionID, Since: &at}
+	if res.Claim != nil {
+		at := res.Claim.At
+		out.Claim = &ClaimNow{Holder: res.Claim.SessionID, Since: &at}
+	}
+	if it.State == model.ItemOpen || it.State == model.ItemClaimed { // 닫힌 카드의 종료 선언은 뜻이 없다(null)
+		decls, err := s.closeDeclarationsOf(ctx, project, []model.Item{it})
+		if err != nil {
+			d.fail(axisCloseDeclared, err)
+		}
+		out.Card.CloseDeclared = closeDeclaredOf(decls, it.ID, err == nil)
 	}
 	for _, j := range res.Judgments {
 		a := ppl.JudgmentAuthors[j.ID]

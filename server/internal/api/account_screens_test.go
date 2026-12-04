@@ -838,6 +838,11 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		{http.MethodPost, uiAssignPath, replayNeedsAssign},
 		{http.MethodPost, uiProjectViewPath, replayNeedsAdmin},
 		{http.MethodPost, uiAddPath, replayUIAdd},
+		// 회수 셋은 업무 트랜잭션 멱등이다(txLedgerRule - 미들웨어가 재생하지 않고, 기록은 rc 이름 공간 아래).
+		{http.MethodPost, uiReclaimPath, replayUIRecover},
+		{http.MethodPost, uiLaneReleasePath, replayUIRecover},
+		{http.MethodPost, uiDropPath, replayUIRecover},
+		{http.MethodGet, "/ui/progress.json", replayAsIs},
 		{http.MethodGet, "/ui/board.json", replayAsIs},
 	} {
 		r := httptest.NewRequest(c.method, c.target, nil)

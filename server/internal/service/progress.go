@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/board"
@@ -125,7 +126,8 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 	if err != nil {
 		return ProgressView{}, err
 	}
-	bv, err := s.Board(ctx, project, BoardOptions{IncludeQueue: true, IncludeNotes: true, NoteLimit: progressNoteLimit})
+	// 큐(열린 항목 · 갈래)는 안 읽는다 - 진행 화면의 카드는 BoardSnapshot 한 읽기에서 온다(읽고 안 쓰는 축을 지어 내지 않는다).
+	bv, err := s.Board(ctx, project, BoardOptions{IncludeNotes: true, NoteLimit: progressNoteLimit})
 	if err != nil {
 		return ProgressView{}, err
 	}
@@ -433,6 +435,7 @@ type JudgmentsView struct {
 // Judgments 는 판단 최근 목록 · 검색이다(옛 대시보드 「판단 검색」 절 그대로 - 결정 화면이 이 위에 선다). 정정된 판단을 거르지 않고 표식만
 // 붙인다(이력 축이라 전수가 맞다).
 func (s *Service) Judgments(ctx context.Context, project, q string) (JudgmentsView, error) {
+	q = strings.TrimSpace(q) // 공백뿐인 검색어는 검색어 없음이다(검색 질의가 빈 낱말로 서지 않는다)
 	project, err := s.GateTargetProject(ctx, "", project)
 	if err != nil {
 		return JudgmentsView{}, err

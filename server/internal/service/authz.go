@@ -223,18 +223,34 @@ func CanReclaim(p auth.Principal, owner, target string) SessionAuthz {
 	return SessionAuthz{Reason: fmt.Sprintf("%s 주체는 회수할 수 없다", clip(string(p.Kind), 32))}
 }
 
-// AuthorizeReclaim 은 회수 표면(ReclaimClaim · ReleaseLaneRow · 화면의 폐기)이 쓰기 전에 부르는 판정이다. holder 는 회수 대상 세션 id 다
-// - 비면(풀 것이 없다) 판정할 대상이 없어 통과하고, 없음의 처방은 뒤의 쓰기가 낸다. 아무것도 쓰지 않는다.
+// AuthorizeReclaim 은 회수 셋(Reclaim · ReleaseLane · DropItem)이 쓰기 잠금 **밖**에서 먼저 부르는 빠른 판정이다. holder 는 회수 대상 세션
+// id 다(화면은 본문이 실은 본 대상, REST · CLI 는 서버가 관측한 대상) - 비면(풀 것이 없다) 판정할 대상이 없어 통과한다. 아무것도 쓰지
+// 않는다. 권위는 잠금 안의 authorizeReclaimTx 다(지금 주체 · 실제 대상 - 이 판정 뒤 잠금을 기다리는 사이 강등 · 로그아웃이 끼어도 쓰지 않게).
 func (s *Service) AuthorizeReclaim(ctx context.Context, holder, what string) error {
-	p := principalOf(ctx)
+	return s.judgeReclaim(ctx, principalOf(ctx), holder, what,
+		func() (string, error) { return s.st.OwnerAccount(ctx) },
+		func(id string) (string, error) { return s.st.SessionAccount(ctx, id) })
+}
+
+// authorizeReclaimTx 는 쓰기 Tx 안의 회수 판정이다: p 는 그 Tx 에서 다시 읽은 지금 주체(t.RequireActor), holder 는 잠금 안에서 확정한 대상
+// (첫 실행은 실제 대상, 재생은 저장된 첫 응답의 대상)이고, 소유자 · 대상 계정은 그 Tx 의 스냅숏으로 읽는다. AuthorizeReclaim 과 같은
+// 판정(CanReclaim)이다.
+func (s *Service) authorizeReclaimTx(ctx context.Context, t *store.Tx, p auth.Principal, holder, what string) error {
+	return s.judgeReclaim(ctx, p, holder, what, t.OwnerAccount, t.SessionAccount)
+}
+
+// judgeReclaim 은 회수 판정의 본체다 - 원장 읽기(소유자 · 대상 세션의 계정)만 부르는 쪽이 고른다(잠금 밖 풀 · 잠금 안 Tx). 대상 세션이
+// 원장에 없으면 계정 없음으로 잰다(소유자 · 관리자만 통과).
+func (s *Service) judgeReclaim(ctx context.Context, p auth.Principal, holder, what string,
+	ownerOf func() (string, error), accountOf func(string) (string, error)) error {
 	if holder == "" || CanReclaim(p, "", "").OK {
 		return nil // 대상이 없거나 원장을 읽을 것 없이 통과하는 주체다
 	}
-	owner, err := s.st.OwnerAccount(ctx)
+	owner, err := ownerOf()
 	if err != nil {
 		return err
 	}
-	target, err := s.st.SessionAccount(ctx, holder)
+	target, err := accountOf(holder)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}

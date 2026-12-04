@@ -289,10 +289,12 @@ func envelopeCases() []envelopeCase {
 		// ★ 회수와 같이 세션 좌표가 요청 본문에 없다 - 함께 닫은 선점의 세션을 서버가 결과에서 꺼내 싣는다(res.Holder). 화면 쓰기라
 		// 웹 세션 · 같은 출처로 낸다.
 		fire: func(t *testing.T, e *env, project, sess string) string {
-			e.okBody(t, e.write(http.MethodPost, "/ui/drop", map[string]any{
-				"project": project, "id": itemID("env-dp", project), "reason": "필요 없어졌다",
-				"expected_state": "claimed", "expected_holder": sess,
-			}, screenOrigin(), envWebAdmin(e)), "폐기")
+			body := dropSeen(t, e, project, itemID("env-dp", project), envWebAdmin(e))
+			if body["expected_holder"] != sess {
+				t.Fatalf("본 점유자 = %v, 바라는 것 %s", body["expected_holder"], sess)
+			}
+			body["project"], body["id"], body["reason"] = project, itemID("env-dp", project), "필요 없어졌다"
+			e.okBody(t, e.write(http.MethodPost, "/ui/drop", body, screenOrigin(), envWebAdmin(e)), "폐기")
 			return sess
 		},
 	}, {
