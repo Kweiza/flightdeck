@@ -46,7 +46,7 @@ type HealthzBody struct {
 	At            time.Time `json:"at"`
 	// AuthMode 는 인증 단계다(FD_AUTH: transition | accounts).
 	AuthMode string `json:"auth_mode"`
-	// TLS 는 전송 정책이다(FD_TLS: off | files | proxy).
+	// TLS 는 전송 정책이다(FD_TLS: off | files | proxy | plaintext-private).
 	TLS  string     `json:"tls"`
 	Auth AuthStatus `json:"auth"`
 	// Build 는 **응답하는 이 프로세스**의 빌드 좌표다. 파일의 것이 아니다.

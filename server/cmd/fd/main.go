@@ -103,7 +103,9 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd export --judgments --out <디렉토리>   판단 원장을 JSONL 로 낸다. **DB 전량**이라 --project 를 안 받는다
 
 환경: FD_URL(기본 http://127.0.0.1:7420) · FD_TOKEN · FD_PROJECT · FD_STATE_DIR · FD_LOG
-서버: FD_AUTH(transition 기본 · accounts) · FD_TLS(files · proxy · 빈 값) · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY
+      FD_INSECURE_HTTP=1 은 루프백 밖 평문 http 어디로든 토큰을 싣는 옛 탈출구다 - 새 길은 주소별 평문 동의(fd login 이 묻는다)
+서버: FD_AUTH(transition 기본 · accounts) · FD_TLS(files · proxy · plaintext-private · 빈 값) · FD_TLS_CERT · FD_TLS_KEY ·
+      FD_TRUSTED_PROXY · FD_ALLOWED_HOSTS - plaintext-private 는 인증서 없는 사설망 평문(accounts 전용, README 「자체 구축(인증서 없이)」)
 `
 
 func main() { os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr)) }

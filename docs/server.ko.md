@@ -75,6 +75,9 @@ cd server && FD_DB='postgres://…' go run ./cmd/fd migrate && FD_DB='postgres:/
 fd login https://<서버머신>:7420
 ```
 
+인증서 없는 사설망 서버(`FD_TLS=plaintext-private`)면 주소가 `http://<사설 IP>:7420` 이고, `fd login` 이 비밀을 보내기 전에 그 주소
+하나에 평문 전송을 묻는다(README 「자체 구축(인증서 없이)」).
+
 계정이 아직 없는 전환 단계 서버면 공용 토큰을 표준 입력으로 준다. 서버의 `~/.flightdeck/token` 값을 붙여 넣고 Enter(화면에 안 보이고 명령줄 인자에도 안 실린다):
 
 ```bash

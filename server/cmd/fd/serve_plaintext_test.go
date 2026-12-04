@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -30,8 +31,11 @@ func TestReadAuthConfigPlaintextPrivate(t *testing.T) {
 		if !errors.As(err, &ref) || ref.Code != "tls" || !slices.Contains(ref.Fields, "FD_AUTH") || !slices.Contains(ref.Fields, "FD_ALLOWED_HOSTS") {
 			t.Fatalf("%s: tls 거절(칸 FD_AUTH · FD_ALLOWED_HOSTS)이어야 한다: %v", name, err)
 		}
-		if !strings.Contains(err.Error(), "줄") || !strings.Contains(err.Error(), "지워라") {
-			t.Errorf("%s: 거절이 그 줄을 지우라고 말하지 않는다: %v", name, err)
+		// 줄만 지우라고 하면 빈 FD_TLS(판정 없는 평문)로 이끈다 - 지우기 전에 루프백에 묶거나 TLS 로 바꾸라는 말이 기동 판정 문구까지 와야 한다.
+		for _, w := range []string{"줄", "지우기 전에", "FD_PUBLISH_ADDR=127.0.0.1:7420", "피어 · Host 판정 없이"} {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: 거절에 %q 가 없다: %v", name, w, err)
+			}
 		}
 	}
 	// 다른 모드의 FD_ALLOWED_HOSTS 는 기동 오류다.
@@ -165,6 +169,31 @@ func TestServeScreenOptionsCarryTransport(t *testing.T) {
 		}
 		if got := strings.Contains(login.Body.String(), `class="plain-hint"`); got != c.plain {
 			t.Errorf("%s: 로그인 화면 암호 칸의 평문 문장이 %v 다", c.name, got)
+		}
+	}
+}
+
+// selfHostSection 은 평문 사설망의 README 절 제목이다(정본 · 영어). 기동 거절 문구가 정본의 제목을 글자 그대로 가리킨다.
+var selfHostSection = map[string]string{"README.ko.md": "자체 구축(인증서 없이)", "README.md": "Self-hosting without a certificate"}
+
+// TestPlaintextRefusalsCiteARealReadmeSection 은 평문 사설망을 알리는 기동 거절 문구 둘(off + accounts 의 루프백 밖 bind, 새 값 + 전환
+// 단계)이 가리키는 README 절이 정본에 실제 `## ` 절로 있고, 영어 README 에 짝 절이 있는지 잰다 - 제목을 고치면 문구가 없는 절을 가리킨다.
+func TestPlaintextRefusalsCiteARealReadmeSection(t *testing.T) {
+	bind := auth.JudgeBind(":7420", auth.TLSPolicy{Mode: auth.TLSOff}, auth.ModeAccounts)
+	_, perr := auth.ParseTLS(auth.TLSEnv{Mode: string(auth.TLSPlainPrivate)}, auth.ModeTransition)
+	if !bind.Refuse || perr == nil {
+		t.Fatalf("거절이 아니다: bind %+v · tls %v", bind, perr)
+	}
+	cite := regexp.MustCompile(`README 「([^」]+)」`)
+	for what, msg := range map[string]string{"bind": bind.Reason, "tls": perr.Error()} {
+		m := cite.FindStringSubmatch(msg)
+		if m == nil || m[1] != selfHostSection["README.ko.md"] {
+			t.Errorf("%s 거절이 README 「%s」 를 가리키지 않는다: %s", what, selfHostSection["README.ko.md"], msg)
+		}
+	}
+	for f, head := range selfHostSection {
+		if !strings.Contains(readmeBody(t, f), "\n## "+head+"\n") {
+			t.Errorf("%s 에 `## %s` 절이 없다", f, head)
 		}
 	}
 }

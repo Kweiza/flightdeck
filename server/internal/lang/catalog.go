@@ -391,6 +391,7 @@ var catalog = [][2]string{
 	{"토큰이 설정되지 않았다 - 전환 단계라 자격증명이 없는 요청을 무인증으로 통과시킨다", "no token is set - in the transition stage requests without credentials pass unauthenticated"},
 	{"전환 단계다(FD_AUTH=transition) - FD_TOKEN 과 기기 토큰 · 화면 로그인을 함께 받는다. 기기마다 fd login 을 마치면 FD_AUTH=accounts 로 좁혀라", "transition stage (FD_AUTH=transition) - FD_TOKEN, device tokens and screen sign-ins are all accepted. Once every device has run fd login, narrow it with FD_AUTH=accounts"},
 	{". 전송은 평문이다(FD_TLS 꺼짐) - 루프백 밖에 묶었다면 토큰이 망에 평문으로 실린다", ". Transport is plaintext (FD_TLS off) - if bound beyond loopback, tokens cross the network in the clear"},
+	{". 전송은 인증서 없는 평문이다(FD_TLS=plaintext-private) - 사설 주소에서 곧장 온 연결만 받지만, 같은 망에서는 기기 토큰 · 세션 쿠키 · 암호가 평문으로 보인다", ". Transport is plaintext without a certificate (FD_TLS=plaintext-private) - only direct connections from private addresses are accepted, but on the same network device tokens, session cookies and passwords are visible in the clear"},
 	{"없음 - 서버가 토큰 없이 도는 전환 단계일 때만 통한다(루프백도 같다)", "none - works only while the server runs the tokenless transition stage (loopback too)"},
 	{"  서버 토큰 설정됨 (", "  server token set ("},
 	{"  서버 토큰 없음 (", "  server token none ("},

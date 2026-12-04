@@ -77,6 +77,9 @@ On a server with accounts, get a device token on each device (the server address
 fd login https://<server-host>:7420
 ```
 
+On a private-network server without a certificate (`FD_TLS=plaintext-private`) the address is `http://<private IP>:7420`, and
+`fd login` asks for plaintext consent to that one address before it sends any secret ("Self-hosting without a certificate" in the README).
+
 On a transition-stage server without accounts yet, give the shared token on standard input. Paste the value of the server's `~/.flightdeck/token` and press Enter (it does not show and never sits on a command line):
 
 ```bash

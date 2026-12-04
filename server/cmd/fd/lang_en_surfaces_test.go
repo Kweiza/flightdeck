@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/screen"
@@ -126,6 +127,27 @@ func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
 	}
 	if b := loginBodies[len(loginBodies)-1]; !strings.Contains(b, "Unencrypted connection") || !strings.Contains(b, "This password crosses the network unencrypted.") {
 		t.Errorf("평문 사설망 서버의 로그인 화면에 영어 평문 알림이 없다:\n%s", b)
+	}
+}
+
+// TestEnglishHealthzNoticeHasNoHangul 은 fd doctor 서버 절의 /healthz 안내 줄(RenderHealth 가 「    」 뒤에 싣는 auth.notice)이 인증 단계 ·
+// 토큰 · 전송 모드의 모든 짝에서 영어로 한글 0자인지 잰다. 위 시험의 doctor 는 시험 서버 한 벌(전송 꺼짐)만 보므로 평문 사설망
+// (FD_TLS=plaintext-private)의 안내 문장은 여기서 잰다 - 표에 없으면 그 줄이 통째로 한국어로 남는다.
+func TestEnglishHealthzNoticeHasNoHangul(t *testing.T) {
+	n := 0
+	for _, m := range []auth.Mode{auth.ModeTransition, auth.ModeAccounts} {
+		for _, tls := range []auth.TLSMode{auth.TLSOff, auth.TLSFiles, auth.TLSProxy, auth.TLSPlainPrivate} {
+			for _, tok := range []bool{false, true} {
+				n++
+				ko := "    " + api.AuthNotice(tok, m, tls)
+				if en := lang.English.Text(ko); en == ko || lang.HasHangul(en) {
+					t.Errorf("단계 %s · 전송 %s · 토큰 %v 의 안내가 영어로 안 옮겨졌다 - 표(internal/lang/catalog.go)에 넣어라:\n  %s", m, tls, tok, en)
+				}
+			}
+		}
+	}
+	if n != 16 {
+		t.Fatalf("짝을 %d 개만 쟀다", n)
 	}
 }
 

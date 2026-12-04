@@ -54,7 +54,9 @@ type TLSEnv struct {
 //
 // ★ plaintext-private 는 accounts 에서만 뜬다. 전환 단계의 공용 토큰은 전권이고 사람 · 기기별로 끝낼 수 없다(교체는 재기동뿐) - 새는
 // 것을 전제하는 모드에는 샌 뒤에 하나씩 끝낼 수 있는 자격증명(기기 철회 · 로그아웃 · 암호 재설정)만 태운다. 선택 파일에 그 줄을 둔 채
-// FD_AUTH=transition 으로 되돌리면 여기서 선다(닫힌 쪽) - 문구가 그 줄을 지우라고 말한다.
+// FD_AUTH=transition 으로 되돌리면 여기서 선다(닫힌 쪽). 문구는 그 줄을 지우라고만 하지 않는다 - 줄만 지우면 빈 FD_TLS(off)라 루프백
+// 밖에서는 피어 · Host 판정 없이 공용 토큰을 평문으로 받는다(경고만 난다). 이 모드를 둔 까닭과 반대쪽으로 이끌지 않게, 먼저 듣는 주소를
+// 루프백에 묶거나 TLS 로 바꾸라고 말한다.
 func ParseTLS(e TLSEnv, m Mode) (TLSPolicy, error) {
 	p := TLSPolicy{CertFile: strings.TrimSpace(e.Cert), KeyFile: strings.TrimSpace(e.Key)}
 	trusted, hosts := strings.TrimSpace(e.TrustedProxy), strings.TrimSpace(e.AllowedHosts)
@@ -72,8 +74,10 @@ func ParseTLS(e TLSEnv, m Mode) (TLSPolicy, error) {
 		}
 		if m != ModeAccounts {
 			return TLSPolicy{}, fmt.Errorf("FD_TLS=%s 는 FD_AUTH=accounts 에서만 뜬다(FD_AUTH 가 비면 transition 이다) - 전환 단계의 공용 토큰은 "+
-				"사람 · 기기별로 끝낼 수 없어 평문에 태우지 않는다. FD_AUTH=accounts 로 띄우거나, 전환 단계로 되돌린 것이면 선택 파일의 "+
-				"FD_TLS=%s 줄(과 FD_ALLOWED_HOSTS 줄)을 지워라", TLSPlainPrivate, TLSPlainPrivate)
+				"사람 · 기기별로 끝낼 수 없어 평문에 태우지 않는다. FD_AUTH=accounts 로 띄워라. 전환 단계로 되돌린 것이면 선택 파일의 "+
+				"FD_TLS=%s 줄(과 FD_ALLOWED_HOSTS 줄)을 지우기 전에 듣는 주소를 루프백에 묶거나(컨테이너는 FD_PUBLISH_ADDR=127.0.0.1:7420, "+
+				"fd serve 는 --addr 127.0.0.1:7420) FD_TLS=files · proxy 로 바꿔라 - 줄만 지우면 빈 FD_TLS(평문)라 루프백 밖에서는 피어 · Host "+
+				"판정 없이 공용 토큰을 평문으로 받는다(README 「자체 구축(인증서 없이)」)", TLSPlainPrivate, TLSPlainPrivate)
 		}
 		names, err := ParseAllowedHosts(hosts)
 		if err != nil {

@@ -73,7 +73,10 @@ func TestParseTLSPlaintextPrivate(t *testing.T) {
 	if err == nil {
 		t.Fatal("새 값 + transition 이 통과했다")
 	}
-	for _, need := range []string{"FD_AUTH=accounts", "FD_TLS=plaintext-private 줄", "지워라"} {
+	// 줄을 지우라고만 하면 판정 없는 평문(off + transition)으로 이끈다 - 지우기 전에 루프백에 묶거나 TLS 로 바꾸라는 것과, 줄만 지우면
+	// 피어 · Host 판정이 없어진다는 것을 함께 말한다.
+	for _, need := range []string{"FD_AUTH=accounts", "FD_TLS=plaintext-private 줄", "지우기 전에", "FD_PUBLISH_ADDR=127.0.0.1:7420",
+		"--addr 127.0.0.1:7420", "FD_TLS=files · proxy", "피어 · Host 판정 없이"} {
 		if !strings.Contains(err.Error(), need) {
 			t.Errorf("transition 거절이 %q 를 안 말한다: %v", need, err)
 		}

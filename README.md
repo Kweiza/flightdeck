@@ -121,7 +121,10 @@ where `ps` and shell history can read it; `--token "$(cat …)"` is still the va
   `read -rs T; printf '%s\n' "$T" | fd setup --url https://<server>:7420 --token -; unset T` (paste the value of the server's
   `~/.flightdeck/token` and press Enter; it does not show). Do not keep `FD_TOKEN` in your shell profile: the environment wins over the
   stored device token, so it keeps sending the shared token even after `fd login`.
-  A token never leaves loopback over plain `http` - open the server with `FD_TLS=files` or `proxy`, or set `FD_INSECURE_HTTP=1` if you trust the network itself.
+  A token never leaves loopback over plain `http` - open the server with `FD_TLS=files` or `proxy`. To connect without a certificate on a
+  private network, move to the accounts stage and follow "Self-hosting without a certificate" below (`fd login` asks for plaintext consent
+  to that one server address - the transition stage's shared token never travels in the clear). `FD_INSECURE_HTTP=1` is the old escape
+  hatch that sends the token to any address.
   **Drain the outbox before you change the token** (`fd doctor` shows what is left). Idempotency keys are scoped per principal, so a judgment
   that reached the server under the old token without an answer is recorded twice when the new token resends it. `fd setup --token` / `--url`
   replays with the current credential before saving and refuses to switch while entries of the current credential remain (it prints the count and
@@ -383,7 +386,8 @@ The server reads environment variables through compose; sessions read `~/.flight
 |---|---|---|
 | `FD_TOKEN` | server · session | The shared token. In the transition stage (`transition`) it works alongside device tokens; in the accounts stage (`accounts`) it only creates the first admin while there are none. Empty, with `FD_AUTH` other than `accounts`, a server listening beyond loopback refuses to start - only a loopback-bound server runs unauthenticated, and `/healthz` says so. On the session side the environment value wins over a stored device token |
 | `FD_AUTH` | server | The auth stage. Empty or `transition` accepts the shared token together with device tokens and screen logins; `accounts` accepts only device tokens and screen logins. A ledger once started in `accounts` no longer starts with an empty value - the only way back is an explicit `transition` (see "Moving to the accounts stage" below) |
-| `FD_TLS` | server | Transport. Empty is plain text; with `files` the server listens with TLS itself using `FD_TLS_CERT` and `FD_TLS_KEY` (paths inside the container); with `proxy` a proxy in front terminates TLS and the server accepts only connections from `FD_TRUSTED_PROXY` (a CIDR list) and loopback. Plain text beyond loopback refuses to start in `accounts` |
+| `FD_TLS` | server | Transport. Empty is plain text (meant for loopback); with `files` the server listens with TLS itself using `FD_TLS_CERT` and `FD_TLS_KEY` (paths inside the container); with `proxy` a proxy in front terminates TLS and the server accepts only connections from `FD_TRUSTED_PROXY` (a CIDR list) and loopback. `plaintext-private` is plain text on a private network without a certificate: it starts only with `FD_AUTH=accounts` and takes only direct connections from private addresses, without forwarding headers, for an accepted Host ("Self-hosting without a certificate" below). Listening beyond loopback with an empty value refuses to start in `accounts`. An unknown value or a case variant is a start-up error |
+| `FD_ALLOWED_HOSTS` | server | Host names accepted under `FD_TLS=plaintext-private` (a comma or space list, e.g. `nas.local`). Names only - an IP, a port or a name whose last label is all digits is a start-up error. Private IP literals and `localhost` are accepted without listing. In any other mode it is a start-up error. Do not list a public name |
 | `FD_PUBLISH_ADDR` | server | The host address and port compose publishes the server port on (`<address>:<port>`, e.g. `127.0.0.1:7420`). Empty keeps today's 7420 on every interface. With `FD_TLS=proxy` bind it to loopback (step 1 of "Moving to the accounts stage" below). Write it in the selection file, not the shell - an empty shell value wins over the selection file and goes back to every interface |
 | `FD_REPOS` | server | Where your repositories live (default `$HOME`). Everything derived comes from here — **keep it across upgrades** |
 | `FD_REPOS2`–`FD_REPOS4` | server | Extra mounts when repositories live in several trees |
@@ -396,7 +400,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_PG_SERVER_PGPASS_HOST` · `FD_PG_BACKUP_PGPASS_HOST` | server | The pgpass files of the Postgres layer's two login accounts (server and daily dump). **No default**: if one is empty, `up` with the Postgres layer stops. Owner `FD_UID`, mode `0600`, line `db:5432:<db>:<account>:<password>`. They are the only place the passwords live (never in environment variables, command lines or URLs). **Keep them outside the server's mounts**: the server reads `FD_REPOS` (the whole home by default) (see "Running on Postgres" below) |
 | `FD_PG_DATABASE` · `FD_PG_SERVER_USER` · `FD_PG_BACKUP_USER` | server | Database and login account names of the Postgres layer (default `flightdeck`, `fd_server` and `fd_backup`; lowercase letters, digits and `_` only). To change them, write them in the selection file: `FD_PG_DATABASE` decides which ledger it is, so like `FD_PG_INSTANCE` the gate stops if the shell gives it. `db-roles` creates and checks the accounts: the server account is a member of `fd_app`, the dump account of `pg_read_all_data`, and neither has privileged attributes. Each database gets its own dump directory (`daily/<db>/`), so after switching databases the new one neither counts nor deletes the old one's dumps |
 | `FD_URL` | session | Server address (default `http://127.0.0.1:7420`; with `FD_ADDR` · `FD_TLS` in the same environment it targets that server) |
-| `FD_INSECURE_HTTP` | session | `1` sends the token to a non-loopback plain `http` address too (by default it is refused before sending) |
+| `FD_INSECURE_HTTP` | session | The old escape hatch. `1` sends the token to any plain `http` address beyond loopback (no range check, through an environment proxy; by default it is refused before sending). The new path is plaintext consent per server address - `fd login` asks for that address ("Self-hosting without a certificate" below). `fd doctor` says when it is set |
 | `FD_STATE_DIR` | session | Put the state files (outbox, caches, machine id) in one place |
 | `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the login page (the board is still Korean); the session side covers the CLI, hooks and MCP replies |
 
@@ -580,7 +584,9 @@ For the server to listen with TLS itself use `FD_TLS=files` (`FD_TLS_CERT` and `
 need their own mount): after that restart the plain address no longer answers, so drain each device's outbox first (`fd status` and
 `fd doctor` of step 5) and move the addresses after the restart. Where the direct path cannot be closed for sure (the proxy runs on
 another host, so the publish cannot be bound to loopback), `files` is the safer choice. A server started outside a container with
-`fd serve --addr 127.0.0.1:7420` is plain loopback and skips this step.
+`fd serve --addr 127.0.0.1:7420` is plain loopback and skips this step. To use it only on a private network without a certificate, skip
+this step 1 and in step 6 write `FD_TLS=plaintext-private` together with `FD_AUTH=accounts` (it cannot start with the transition stage -
+see "Self-hosting without a certificate" below).
 
 **2. The owner account.** A ledger brought up from an older version already has the admin `owner` (no password). On the server host,
 issue a login code once:
@@ -799,6 +805,167 @@ as it does today. Device tokens keep working, and if you rotated in step 7 only 
 Narrow and start as in step 6, and `fd doctor` on that device counts the entry as one under another credential (the point where the
 move stops). Roll back and do the shared-token replay of step 5: exactly one judgment lands in the ledger and pending drops to 0.
 `TestCutoverRehearsalReplaysTheOldWriteExactlyOnce` in `cmd/fd` measures the same flow.
+
+## Self-hosting without a certificate
+
+A server that takes other devices over plain `http`, with no certificate (`FD_TLS=plaintext-private`). It is meant for your own PC
+(running the container server in the accounts stage - the server inside the container listens on every interface, so with an empty
+`FD_TLS` it does not start in `accounts`), an office or home network, and a tailnet. A server reachable from the internet, or a real
+service, opens with a certificate over `https` (`FD_TLS=files` or `proxy`, step 1 of "Moving to the accounts stage"). Without a container,
+on one machine only, you do not need this section either: `fd serve --addr 127.0.0.1:7420` puts nothing on the network.
+
+**What crosses in the clear.** Passwords, the screen sign-in cookie, device tokens, login codes, the tokens in invite and reset links,
+and all the work itself (cards, judgments, the board screens). **Anyone on the same network can read all of it, and can change the
+responses to swap out the board screen itself.** There is also no way to check that the server is the real one, so a fake server that
+took over the address receives the passwords and tokens. What this mode stops is only "using plaintext over a public path". **Do not use
+a password you use anywhere else** - it is the one secret here that is worth something outside this server. The screens say so with the
+"Unencrypted connection" mark and banner at the top and a sentence next to the password fields, the device approval and the invite and
+reset links. The mode starts only with `FD_AUTH=accounts`: the transition stage's shared token cannot be ended per person or device, so
+only credentials that can be ended one by one after a leak (device revocation, sign-out, password reset) travel in the clear.
+
+**Prerequisite - versions.** The server and the plugin on every device must be a version that carries this section. An older server
+does not know `plaintext-private` and refuses to start. An older fd does not know plaintext consent and refuses to send credentials to
+this server (unless `FD_INSECURE_HTTP=1` is set) - update the plugin on each device and reopen the Claude Code windows (an MCP that was
+already running is the old version).
+
+**1. Turn the server on.** Put the lines in the selection file (`/etc/flightdeck/compose.env`). Not in the shell: shell values win over
+the selection file, so a later `up` from a new shell without them starts with another transport.
+
+- `FD_AUTH=accounts` and `FD_TLS=plaintext-private`. They go together - with the transition stage the start stops. With `FD_TLS_CERT`,
+  `FD_TLS_KEY` or `FD_TRUSTED_PROXY` it stops too.
+- `FD_PUBLISH_ADDR=192.168.0.10:7420` - the server host's private IPv4 and port (replace the example address with yours). Recommended: to
+  the server inside the container a connection's source address can fold into the bridge gateway (see "Limits" below), so the accepted
+  range is decided by this publish address and the host firewall. Empty publishes on every interface of the host (its public IPv6 too, if
+  it has one). Bound like this, the server host itself also connects through this address (`127.0.0.1:7420` does not reach it).
+- Only if you connect by name: `FD_ALLOWED_HOSTS=nas.local` (a comma list). Connecting by IP needs nothing here (③ of step 2).
+
+For a new ledger start it with the block of step 1 of "Quick start" (its token file `~/.flightdeck/token` creates the first admin in step
+3). For a server already running, restart it with `(fdwhere && cd "$w" && fdc -p "$p" up -d --build)`. For a ledger used in the transition
+stage, do steps 2-5 of "Moving to the accounts stage" first, and in step 6 write `FD_TLS=plaintext-private` together with `FD_AUTH=accounts`
+(skip the proxy and certificate of step 1). Check from the server host, at the published address:
+
+```bash
+curl -q --noproxy '*' -s http://192.168.0.10:7420/healthz
+```
+
+`"auth_mode":"accounts"` and `"tls":"plaintext-private"` mean it is on. If it does not start, `docker logs flightdeck` gives the reason.
+Once up, a warning line in the same log says what crosses in the clear and what range is accepted. For `fd serve` outside a container,
+give the same values on the start command:
+`FD_DB='postgres://…' FD_AUTH=accounts FD_TLS=plaintext-private FD_TOKEN="$(cat ~/.flightdeck/token)" go run ./cmd/fd serve --addr :7420`.
+It starts when the listen address is every interface (`:7420`), a private IP or a name, and refuses a public IP literal (a name is checked
+once more against the address it bound).
+
+**2. What it accepts.** On every connection the server checks three things in order. If any fails, it answers 403 `transport_refused`
+before credentials or the sign-in form are reached (`/healthz` too).
+
+- ① The connection's source address must be on the list: loopback (`127.0.0.0/8`, `::1`), private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`), link-local (`169.254.0.0/16`, `fe80::/10`), `100.64.0.0/10`, IPv6 ULA (`fc00::/7`). A connection that leaves from a
+  public IPv6 address is refused even on the same network. `100.64.0.0/10` is there for tailnets (a network WireGuard already encrypts). It
+  is also the carriers' shared address space (CGNAT), so a host attached directly to a CGNAT network with a port forward opened can be
+  reached by other subscribers of the same carrier.
+- ② There must be no forwarding header (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Tailscale-User-*`). Only direct connections are
+  taken - to put a proxy in front, end TLS at that proxy and open with `FD_TLS=proxy`.
+- ③ The Host must be a private IP literal (the list in ①), `localhost`, or a name in `FD_ALLOWED_HOSTS`. This stops requests that came in
+  through a public address or a DDNS name, and DNS rebinding, on the first request. Write only names in `FD_ALLOWED_HOSTS` (an IP or a
+  port stops the start). **Writing a public name breaks what this mode stands on.**
+
+If you connect by name and the server host has a public IPv6, the name may resolve to that IPv6 too, the browser connects over IPv6 and
+① refuses it. Bind the listen address to one private IPv4 literal (the `FD_PUBLISH_ADDR` above for a container, `--addr
+192.168.0.10:7420` for `fd serve`): no connection opens over IPv6, so the browser connects over IPv4.
+
+Refusals are counted per reason: `flightdeck_transport_refused_total{reason}` on `/metrics` (`peer_unreadable`, `peer_outside`,
+`relay_header`, `host`, `forwarded_proto` - all five lines, zeros included), "Transport refusals" in the admin screen's settings table,
+and "transport refusals" in `fd doctor`. The server log gets a warning line per reason the first time and at most once an hour after that
+(no address or Host value in it). **If `peer_outside` grows, something outside the accepted range reaches this port** - start with the
+router's port forwards and the firewall.
+
+**Limits.**
+
+- **Behind NAT or a container, ① cannot tell the outside apart.** With Docker Desktop (macOS, Windows), rootless docker, or a router that
+  rewrites the source to its own address, every connection's source folds into one gateway address. Then only ③ is left, and since the
+  requester picks the Host, it is not a boundary but a device that keeps honest users off a public path. How to measure: if the request
+  address on the `/device` approval screen is a gateway (`172.17.0.1` or the like) rather than your device's address, ① screens out nothing
+  in that deployment. Inside a container the start-up warning says so too.
+- For the same reason everyone shares one per-address attempt budget (10 a minute) through the gateway address - one person's failures
+  block everyone's sign-in, and the request address on the approval screen does not tell devices apart. This mode does not trust forwarding
+  headers, so there is no fix.
+- **WAN port forwarding, a router DMZ and public tunnels (ngrok, Cloudflare Tunnel, Tailscale Funnel and the like) are not supported.** To be
+  reachable from the internet, open with a certificate over `https`.
+- **② does not stop relays.** It only roughly picks out requests that passed through a proxy adding those headers. A relay that adds none -
+  nginx's default `proxy_pass` (it rewrites Host to the upstream address and adds no `X-Forwarded-For`), HAProxy's http defaults, TCP relays
+  such as `ssh -R` or socat - passes all three. Do not put a relay in front of this server.
+- **Cookies do not separate ports.** A web app running on another port of the same IP (a NAS admin screen, say) receives the sign-in cookie
+  `fd_session` and can overwrite it. If an untrusted web app shares the address, give this server its own address or open it over `https`.
+- On a plaintext origin the browser ignores cross-origin isolation (the COOP and COEP headers). A browser that used `https` under the same
+  name can loop on sign-in because of a leftover Secure cookie, or be lifted to `https` by HSTS - connect by IP or clear that site's data.
+- The server board (`http://192.168.0.10:7420/`) works as is. The kanban board `board/` (board.py) connects to fd only over loopback or
+  `https`, so a board.py that does not reach this server on a loopback address cannot connect.
+
+**3. The first admin.** On a new ledger, create the first admin on the server host. For a container, run it inside the container - it
+uses the container's shared token against the container's own loopback, so the token never crosses the network:
+`docker exec flightdeck fd admin bootstrap --login <name>`. For `fd serve --addr :7420` outside a container, on the server host it is
+`FD_URL=http://127.0.0.1:7420 FD_TOKEN="$(cat ~/.flightdeck/token)" fd admin bootstrap --login <name>`. Put the login code it prints
+(once, 1 hour) into the browser at `http://192.168.0.10:7420/login`, then on `/admin` issue a password reset link for your own account
+and open it to set the password (the same as step 2 of "Moving to the accounts stage").
+
+**4. Sign in on each device.**
+
+```bash
+fd login http://192.168.0.10:7420
+```
+
+Before sending any secret, fd shows the address the secrets will go to and asks (`[y/N]` - only `y` or `yes` allows; an empty line
+refuses). Once allowed it requests the device code, and when the sign-in finishes it records that address in this device's
+configuration. Type the code shown in the terminal into the browser at `http://192.168.0.10:7420/device`. Then reopen that device's
+Claude Code windows (the MCP reads its configuration when it starts). When every device is in, rotate the shared token (steps 7 and 8 of
+"Moving to the accounts stage") - in the accounts stage it works nowhere once an admin exists, but rolled back to the transition stage it
+has full power again.
+
+- **The consent covers that one address.** fd compares `http`, the lowercased host, the port (80 if missing) and the base path letter by
+  letter. A change of IP, port or base path asks again. If `FD_URL` gives another address, or an invite link or a redirect points to
+  another address, the consent does not follow and the request is refused before sending (redirects outside the base path are not
+  followed). `fd login --invite -`, which signs up through an invite link, asks the same about the address the secrets go to.
+- **Non-interactive** (standard input is not a terminal): it does not ask, sends nothing to the server and stops. To allow in advance, add
+  `--allow-http-to http://192.168.0.10:7420`, the server address as is (`fd login` and `fd setup`). Given for another address or an
+  `https` address, it changes nothing and stops.
+- **Checked again on every connection.** Even for an allowed address, fd resolves the name itself and connects only to an IP within the
+  range of ①, then checks the actual peer again once connected - if the name resolves to a public IP, not one byte is sent. It does not go
+  through an environment proxy (`HTTP_PROXY` and the like). The transport mode the server states on `/healthz` is not grounds for the
+  consent (in plaintext, whoever sits in between can make it up).
+- `fd setup --url http://…` passes the same gate. Without consent it still saves the address and says that no credentials will be sent
+  to it. Hooks, MCP and outbox replays do not ask; they only read the recorded consent.
+- **The consent file.** `~/.flightdeck/plaintext-consent.json` (0600), next to the configuration file, keeps the server entry, the address
+  and when it was recorded. One per server entry. When that entry's address changes (a new sign-in over `https` included), the next
+  configuration write removes the consent. **Deleting the file withdraws the consent** - from then on this device sends no credentials to
+  that address. If the file cannot be read (bad format, permissions), this run goes without consent and warns, and `fd login`, `fd logout`
+  and `fd setup`, which change the configuration, stop rather than overwrite it - fix or delete it, then run again. An older fd neither
+  reads nor writes this file.
+- **`FD_INSECURE_HTTP=1` is the old escape hatch.** It behaves as before - it sends tokens to any plain `http` address beyond loopback,
+  checks no range, and goes through an environment proxy. It does not turn into a consent either. Once you are on this section's path,
+  unset it. While it is set, `fd doctor` says so.
+
+**5. Check with `fd doctor`.** In the machine section the "plaintext consent" line gives this device's consent (recorded - address,
+server entry and when; none - what to do; not needed - `https` or loopback) and the old escape hatch. In the server section the
+"transport mode" line is the value the server stated on `/healthz` (a plaintext warning for `plaintext-private`, "unknown" for an older
+server) - which is why the auth line now carries only `auth: mode … · token set …`. Below it, "transport refusals" lists the five reasons
+from `/metrics`. The first `/healthz` goes without credentials, so the server state reads even from an address without consent.
+
+**Rolling back to the transition stage.** Rolled back to `FD_AUTH=transition` with `FD_TLS=plaintext-private` still in the selection
+file, the start stops (this mode is for the accounts stage only). **Deleting only that line goes back to an empty `FD_TLS` (plaintext)
+and switches ①, ② and ③ all off** - a server published beyond loopback then takes the shared token in the clear from any address (with
+only a start-up warning). Before deleting the line, bind the publish to loopback (`FD_PUBLISH_ADDR=127.0.0.1:7420`, for `fd serve`
+`--addr 127.0.0.1:7420`) or move to a certificate over `https` (`FD_TLS=files` or `proxy`). Delete the `FD_ALLOWED_HOSTS` line as well
+(in other modes it stops the start). The rest of rolling back the stage is "Rolling back" in "Moving to the accounts stage".
+
+**Moving up to a certificate over `https`.** Credentials that crossed the network in the clear keep working after TLS is on. Turn on
+`files` or `proxy` as in step 1 of "Moving to the accounts stage" (delete the `FD_ALLOWED_HOSTS` line), then:
+
+- On each device get a new device token with `fd login https://…`. The server entry's address changes, so the plaintext consent goes
+  too. With the address changed, fd does not offer the old token as proof, so a new device row is created - revoke every device row from
+  the plaintext days in the device list on `/admin` (until revoked, the old tokens work).
+- Each person changes their password (a password reset link issued on `/admin`). Every other screen sign-in of that account (the session
+  cookies from the plaintext days) ends.
+- If the shared token ever crossed the network in the clear, rotate it (steps 7 and 8 of "Moving to the accounts stage").
 
 ## Postgres ledger
 
@@ -1932,6 +2099,8 @@ Run `fd doctor` first. It names each platform axis and the server state one by o
 | Tools do not show up | Is `type` in `.mcp.json` set to `stdio`? |
 | `브랜치 ?(못 읽음)` ("branch ? (unreadable)") on the board | The repositories are not mounted into the server container (`FD_REPOS`) |
 | No card for a codex session | Hooks are not approved yet — open the `codex` TUI once |
+| 403 `transport_refused` from a private-network plaintext server | What it accepts in "Self-hosting without a certificate", and "transport refusals" in `fd doctor` |
+| `자격증명 전송 거절` ("credential transport refused") or no plaintext consent | Run `fd login http://…` for that address again in a terminal (step 4 of "Self-hosting without a certificate") |
 
 ## Design principles
 
