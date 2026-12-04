@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/board"
 )
 
 // 서버 보드의 화면 데이터(/ui/projects.json · /ui/board.json · /ui/item.json)를 실제 라우터(게이트 사슬 전부)로 잰다.
@@ -319,6 +321,17 @@ func TestUIProjectsHeader(t *testing.T) {
 	links := v["links"].(map[string]any)
 	if personID(v["viewer"].(map[string]any)["account"]) != "alice" || links["device"] != true || links["admin"] != false {
 		t.Errorf("보는 사람 · 링크 = %v · %v", v["viewer"], links)
+	}
+	// 화면이 주소 · 저장된 보기를 읽는 키 표는 board 의 닫힌 목록 그대로다(화면에 두 벌 두지 않는다 - 거르기 · 한 값 키 · 표 열 · 묶기).
+	for k, want := range map[string][]string{"filter_keys": board.FilterKeys, "filter_single": board.FilterSingleKeys(),
+		"view_columns": board.ViewColumnKeys, "view_groups": board.ViewGroupKeys} {
+		var got []string
+		for _, x := range v[k].([]any) {
+			got = append(got, x.(string))
+		}
+		if !slices.Equal(got, want) || len(want) == 0 {
+			t.Errorf("projects.json %s = %v, 서버 목록 %v", k, got, want)
+		}
 	}
 
 	// 담당자 고르기의 보기: 켜진 계정만 · 로그인 순. 꺼진 계정은 빠진다(고를 수 없는 사람을 보이지 않는다 - 쓰기가 다시 잰다).

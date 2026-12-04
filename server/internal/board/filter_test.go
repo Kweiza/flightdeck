@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kweiza/flightdeck/internal/model"
 )
@@ -372,5 +373,48 @@ func TestParseViewSpecCanonBound(t *testing.T) {
 	var ve *ViewSpecError
 	if !errors.As(err, &ve) || !strings.Contains(ve.Reason, "정규 spec") {
 		t.Errorf("정규 바이트가 상한 + 1 인 spec = %v - 정규 바이트 상한 거절이어야 한다", err)
+	}
+}
+
+// TestFilterSingleKeys 는 한 값 키 표가 FilterKeys 순서의 filterSingle 그대로이고, 보기 spec 의 거르기 해석과 같은 판정인지 잰다(글이면
+// 받고 목록이면 거절 - 화면이 이 표로 글 · 목록을 가른다).
+func TestFilterSingleKeys(t *testing.T) {
+	got := FilterSingleKeys()
+	if want := []string{FilterProject, FilterFrom, FilterTo, FilterTurn}; !slices.Equal(got, want) {
+		t.Fatalf("한 값 키 = %v, 원하는 것 %v", got, want)
+	}
+	for _, k := range got {
+		if k == FilterProject {
+			continue // 보기의 거르기에는 프로젝트를 두지 않는다(좌표다)
+		}
+		if _, err := ParseFilterJSON([]byte(`{"` + k + `":["x"]}`)); err == nil {
+			t.Errorf("한 값 키 %s 를 목록으로 받았다", k)
+		}
+	}
+	for _, k := range FilterKeys {
+		if slices.Contains(got, k) {
+			continue
+		}
+		if _, err := ParseFilterJSON([]byte(`{"` + k + `":"x"}`)); err == nil {
+			t.Errorf("여러 값 키 %s 를 글로 받았다", k)
+		}
+	}
+}
+
+// TestJudgmentLine 은 마지막 판단 한 줄이 제목의 첫 비지 않은 줄, 없으면 본문의 첫 비지 않은 줄(앞뒤 공백 걷음)이고 룬 상한에서 잘리는지 잰다.
+func TestJudgmentLine(t *testing.T) {
+	long := strings.Repeat("가", JudgmentLineRunes+30)
+	for _, c := range []struct{ title, body, want string }{
+		{"제목\n둘째", "본문", "제목"},
+		{"", "\n\n   첫 줄  \n둘째 줄", "첫 줄"},
+		{"  \n\t", "본문 줄", "본문 줄"},
+		{"", "", ""},
+		{"", "\n \n", ""},
+		{long, "", strings.Repeat("가", JudgmentLineRunes)},
+	} {
+		got := JudgmentLine(c.title, c.body)
+		if got != c.want || utf8.RuneCountInString(got) > JudgmentLineRunes {
+			t.Errorf("JudgmentLine(%q, %q) = %q, 원하는 것 %q", c.title, c.body, got, c.want)
+		}
 	}
 }

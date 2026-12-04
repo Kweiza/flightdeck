@@ -22,7 +22,7 @@ import (
 // contrastNewKeys 는 옮긴 판이 칸반 응답에 더한 칸이다(머리 · 카드). 옮기기 전 판에는 없으니 맞대기 전에 뺀다.
 var contrastNewKeys = struct{ top, card []string }{
 	top:  []string{"filter", "matched", "done_read", "labels", "unresolved"},
-	card: []string{"after"},
+	card: []string{"after", "blocks", "last_judgment"},
 }
 
 var contrastTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)

@@ -862,8 +862,7 @@ func judgmentsForItem(ctx context.Context, q Reader, project, itemID string) ([]
 	rows, err := q.QueryContext(ctx,
 		`SELECT `+judgmentCols+`
 		   FROM judgment j JOIN judgment_link jl ON jl.judgment_id = j.id
-		  WHERE COALESCE(jl.target_project, j.project) = ?
-		    AND jl.target_kind = 'item' AND jl.target_id = ?
+		  WHERE `+itemJudgmentWhere+` AND jl.target_id = ?
 		  ORDER BY j.at DESC, j.id DESC`,
 		project, itemID)
 	if err != nil {

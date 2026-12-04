@@ -519,6 +519,11 @@ func (s *server) handleUIProjects(w http.ResponseWriter, r *http.Request) {
 		"accounts": accounts, // 담당자 고르기의 보기(켜진 계정) - 해도 되는지는 쓰기가 다시 잰다
 		// 거르기 키 표(board.FilterKeys) - 화면은 주소의 거르기 키를 이것으로 가려 칸반 질의에 싣는다(키 표를 화면에 두 벌 두지 않는다).
 		"filter_keys": board.FilterKeys,
+		// 보기 spec 의 키 표(board.FilterSingleKeys · ViewColumnKeys · ViewGroupKeys) - 표 화면의 열 · 묶기 보기와 보기 저장(거르기 쌍 → spec
+		// filter 의 글 · 목록)이 이것을 읽는다(키 표를 화면에 두 벌 두지 않는다 - 화면은 키마다 값 읽는 법만 둔다).
+		"filter_single": board.FilterSingleKeys(),
+		"view_columns":  board.ViewColumnKeys,
+		"view_groups":   board.ViewGroupKeys,
 		"links": uiLinks{Device: auth.JudgeAccountScreen(p, auth.NeedAccount).OK,
 			Admin: auth.JudgeAccountScreen(p, auth.NeedAdmin).OK},
 	})

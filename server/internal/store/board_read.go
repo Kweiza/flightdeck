@@ -75,9 +75,9 @@ type BoardAxes struct {
 	HealthBy time.Time
 }
 
-// BoardParent 는 카드들이 가리키는 부모 좌표 하나의 요약이다: 범위 밖이면 OutOfScope, 원장에 없으면 Missing 이고, 둘 다 아니면 Brief 에
-// 제목(model.FamilyTitleLimit 룬까지) · 상태가 찬다. Brief 의 좌표는 늘 그 부모 좌표다.
-type BoardParent struct {
+// BoardBrief 는 카드들이 가리키는 다른 카드 좌표(부모 · 선행 · 막히는 카드) 하나의 요약이다: 범위 밖이면 OutOfScope, 원장에 없으면 Missing
+// 이고, 둘 다 아니면 Brief 에 제목(model.FamilyTitleLimit 룬까지) · 상태가 찬다. Brief 의 좌표는 늘 그 좌표다(readBoardBriefs 하나가 짓는다).
+type BoardBrief struct {
 	Brief      model.ItemBrief
 	Missing    bool
 	OutOfScope bool
@@ -88,10 +88,12 @@ type BoardStructure struct {
 	// Children 은 카드(열린 · 선점 · 실은 끝남 카드) 중 자식이 있는 것의 자식 셈이다(자식 없는 카드는 키가 없다). Parents 는 카드들이
 	// 가리키는 부모 좌표마다의 요약이다. 둘 중 하나라도 못 읽으면 FamilyErr 만 찬다(둘 다 nil - 「자식 없음」이 아니라 「모른다」).
 	Children  map[string]model.ChildCount
-	Parents   map[model.ItemRef]BoardParent
+	Parents   map[model.ItemRef]BoardBrief
 	FamilyErr error
 	// Branch 는 갈래 판정 재료(정의 · 명부)다. 집계 카드(Branch.Cards)는 안 읽는다 - 열린 · 선점 목록(Items)이 같은 술어(branchCardsSQL)다.
 	Branch BranchRead
+	// BoardLinks 는 선행 · 막히는 카드 · 마지막 판단 축이다(board_links.go - 표의 선행 칩 · 마지막 판단 한 줄).
+	BoardLinks
 	// Health 는 서브 프로젝트 낡음의 원장 재료다(정의가 있고 갈래 재료를 읽었을 때만 - 스냅숏의 마지막 질의들).
 	Health *HealthRead
 }
@@ -191,8 +193,8 @@ func (s *Store) BoardSnapshot(ctx context.Context, project string, doneLimit int
 	return out, nil
 }
 
-// readBoardStructure 는 칸반 카드 cards 의 구조 축을 읽기 트랜잭션 q 의 끝에서 읽는다: 가족(자식 셈 · 부모 요약) → 갈래 재료 → (정의가
-// 있으면) 건강. 가족 · 갈래는 보조 축 저장점(readAside)이라 실패해도 뒤 축이 이어 읽고, 건강은 문장 기한(statement_timeout)을 거는
+// readBoardStructure 는 칸반 카드 cards 의 구조 축을 읽기 트랜잭션 q 의 끝에서 읽는다: 가족(자식 셈 · 부모 요약) → 갈래 재료 → 선행 ·
+// 막히는 카드 → 마지막 판단 → (정의가 있으면) 건강. 가족 · 갈래는 보조 축 저장점(readAside)이라 실패해도 뒤 축이 이어 읽고, 건강은 문장 기한(statement_timeout)을 거는
 // 마지막 질의들이다(OpenSnapshot 과 같은 순서 규칙).
 func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project string, cards []model.Item, axes BoardAxes) (*BoardStructure, error) {
 	out := &BoardStructure{}
@@ -221,7 +223,11 @@ func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project strin
 	if err != nil {
 		return nil, err
 	}
-	if out.Branch = branchAxis(out.Branch, berr); !axes.Health || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
+	out.Branch = branchAxis(out.Branch, berr)
+	if out.BoardLinks, err = s.readBoardLinks(aside, q, project, cards, axes.Scope); err != nil {
+		return nil, err
+	}
+	if !axes.Health || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
 		return out, nil // 건강을 안 물었거나 정의가 없거나 갈래 재료를 못 읽었으면 건강을 묻지 않는다
 	}
 	h, err := s.readHealth(ctx, q, project, nil, false, axes.HealthBy) // 마지막 질의들이다(HealthRead)
@@ -229,24 +235,32 @@ func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project strin
 	return out, err
 }
 
-// boardParentBatch 는 부모 요약 질의 하나에 싣는 id 수다(자리표시 수 상한을 넉넉히 밑돈다).
+// boardParentBatch 는 카드 요약 질의 하나에 싣는 id 수다(자리표시 수 상한을 넉넉히 밑돈다).
 const boardParentBatch = 500
 
-// readBoardParents 는 카드들이 가리키는 부모 좌표마다의 요약을 q 에서 읽는다. 좌표의 프로젝트마다 읽기 범위(scope)를 한 번 재고(show
-// 의 readFamily 와 같은 judgeScope), 범위 밖 프로젝트의 부모는 제목 · 상태를 읽지도 않는다. 질의는 범위 안 프로젝트마다 묶음이다(카드
-// 수에 비례하지 않게). 범위 판정 · 읽기 실패는 오류다(「부모 없음」으로 접지 않는다).
-func readBoardParents(ctx context.Context, q dbtx, cards []model.Item, scope FamilyScope) (map[model.ItemRef]BoardParent, error) {
-	out := map[model.ItemRef]BoardParent{}
-	byProject := map[string][]string{}
+// readBoardParents 는 카드들이 가리키는 부모 좌표마다의 요약이다(readBoardBriefs - 선행 · 막히는 카드와 같은 범위 판정 · 같은 읽기).
+func readBoardParents(ctx context.Context, q dbtx, cards []model.Item, scope FamilyScope) (map[model.ItemRef]BoardBrief, error) {
+	refs := make([]model.ItemRef, 0, len(cards))
 	for _, it := range cards {
-		if it.Parent == nil {
-			continue
+		if it.Parent != nil {
+			refs = append(refs, *it.Parent)
 		}
-		ref := *it.Parent
+	}
+	return readBoardBriefs(ctx, q, refs, scope)
+}
+
+// readBoardBriefs 는 카드 좌표 refs 마다의 요약을 q 에서 읽는다 - 보드가 다른 카드의 제목 · 상태를 싣는 자리(부모 · 선행 · 막히는 카드)가
+// 모두 이 하나를 지난다. 좌표의 프로젝트마다 읽기 범위(scope)를 한 번 재고(show 의 readFamily 와 같은 judgeScope), 범위 밖 프로젝트의 좌표는
+// 제목 · 상태를 읽지도 않는다. 질의는 범위 안 프로젝트마다 묶음이다(카드 수에 비례하지 않게). 범위 판정 · 읽기 실패는 오류다(「없음」으로
+// 접지 않는다). 같은 좌표가 여러 번 와도 한 번만 읽는다.
+func readBoardBriefs(ctx context.Context, q dbtx, refs []model.ItemRef, scope FamilyScope) (map[model.ItemRef]BoardBrief, error) {
+	out := map[model.ItemRef]BoardBrief{}
+	byProject := map[string][]string{}
+	for _, ref := range refs {
 		if _, ok := out[ref]; ok {
 			continue
 		}
-		out[ref] = BoardParent{Brief: model.ItemBrief{ItemRef: ref}, Missing: true} // 읽어서 찾으면 아래에서 고친다
+		out[ref] = BoardBrief{Brief: model.ItemBrief{ItemRef: ref}, Missing: true} // 읽어서 찾으면 아래에서 고친다
 		byProject[ref.Project] = append(byProject[ref.Project], ref.Item)
 	}
 	projects := make([]string, 0, len(byProject))
@@ -262,7 +276,7 @@ func readBoardParents(ctx context.Context, q dbtx, cards []model.Item, scope Fam
 		ids := byProject[p]
 		if !in {
 			for _, id := range ids {
-				out[model.ItemRef{Project: p, Item: id}] = BoardParent{Brief: model.ItemBrief{ItemRef: model.ItemRef{Project: p, Item: id}}, OutOfScope: true}
+				out[model.ItemRef{Project: p, Item: id}] = BoardBrief{Brief: model.ItemBrief{ItemRef: model.ItemRef{Project: p, Item: id}}, OutOfScope: true}
 			}
 			continue
 		}
@@ -277,14 +291,14 @@ func readBoardParents(ctx context.Context, q dbtx, cards []model.Item, scope Fam
 				args = append(args, id)
 			}
 			if err := eachRow(ctx, q, `SELECT id, `+familyTitleCol+`, state FROM item WHERE project = ? AND id IN (`+
-				strings.TrimSuffix(strings.Repeat("?, ", n), ", ")+`)`, args, "부모 요약", func(r *rowSet) error {
+				strings.TrimSuffix(strings.Repeat("?, ", n), ", ")+`)`, args, "카드 요약", func(r *rowSet) error {
 				var id, title, state string
 				if err := r.Scan(&id, &title, &state); err != nil {
 					return err
 				}
 				b := model.ItemBrief{ItemRef: model.ItemRef{Project: p, Item: id}, State: model.ItemState(state)}
 				b.Title, b.TitleTruncated = familyTitle(title)
-				out[b.ItemRef] = BoardParent{Brief: b}
+				out[b.ItemRef] = BoardBrief{Brief: b}
 				return nil
 			}); err != nil {
 				return nil, err

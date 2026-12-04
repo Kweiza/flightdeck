@@ -392,9 +392,26 @@ Keys the header controls do not have, or a key given more than once, show above 
 [거르기 지우기] button, and a malformed value shows the server's refusal and [거르기 지우기] in place of the kanban. Labels and machine names
 match the ledger text as is (an `@ops` label can be picked too), tabs and newlines in the search turn into spaces, and one value is at
 most 200 bytes. After a filter change, a late answer to the previous query is not drawn.
-`GET /ui/query.json`, which returns the same filtered set without the kanban header, and the saved-view routes (`GET /ui/views.json` ·
-`POST /ui/views` · `POST /ui/view-prefs` - shared and personal views, each person's tab order · hidden tabs) ship in this version; the view
-tab bar and the table · timeline pages come in the next one. Value shapes and refusal codes are in DESIGN "서버 보드", "거르기 · 질의 · 저장된 보기".
+`GET /ui/query.json` returns the same filtered set without the kanban header, and the saved-view routes (`GET /ui/views.json` ·
+`POST /ui/views` · `POST /ui/view-prefs` - shared and personal views, each person's tab order · hidden tabs) store views. Value shapes and
+refusal codes are in DESIGN "서버 보드", "거르기 · 질의 · 저장된 보기".
+
+「표」 (table, `?page=table`) in the header lists the same filtered cards one per row. 「열 고르기」 (choose columns) turns columns on and off
+(title · column · assignee · author · working user · device · branch · signal age · subproject branch · parent and children · predecessors ·
+last judgment · updated at), clicking a column head sorts ascending → descending → off, and two group selects group up to two levels
+(column · subproject branch · assignee · author · working user · device · parent · label). 「없음」 (none) and 「미확인」 (unknown) are drawn
+apart and always sort and group last. The parent cell, a parent group's head and the card detail carry a child progress bar
+(`자식 n/m 닫힘` - children closed); the predecessor cell shows what blocks this card (`← title · state`) and what this card blocks
+(`→ title`); the last-judgment cell shows one line of the latest judgment. Cards of a project outside your read scope show only a coordinate
+or a count, never a title. Clicking a row opens the card detail. On a phone-width screen the table folds into a card list. Columns, sort and
+grouping stay in the address (`col` · `sort` · `group`).
+
+The tab bar above the kanban and the table holds 「내 차례」 (my turn, the first tab) · 「전체」 (all) · saved views · 「보기 저장」 (save
+view) · 「탭 관리」 (manage tabs). Save the current screen under a name as just for you or shared (everyone who sees the project); a tab
+brings back its filters · page · columns · sort · grouping. Change something on a tab and 「바뀜」 (changed) appears with 「되돌리기」 (revert)
+and 「이 보기에 저장」 (save into this view). 「탭 관리」 sets each person's tab order and hidden tabs. If another tab or window changed the same
+view or the tab positions in the meantime, nothing is overwritten - the screen reads the current values again and says so. The timeline page
+comes in the next version (a view of that kind opens as a table). Details are in DESIGN "서버 보드", "표 보기 · 보기 탭 줄".
 
 「갈래」 (branches, `?page=subprojects`) in the header is where you view and edit the subproject definitions. The 「갈래 관리」 (manage
 branches) link in the project table of the admin page (`/admin`) leads here too (`/projects/<project>/subprojects`). Each subproject shows

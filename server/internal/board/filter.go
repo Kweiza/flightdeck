@@ -49,8 +49,20 @@ const (
 var FilterKeys = []string{FilterProject, FilterBranch, FilterColumn, FilterAssignee, FilterAuthor, FilterWorker, FilterMachine,
 	FilterLabel, FilterParent, FilterFrom, FilterTo, FilterQ, FilterTurn}
 
-// filterSingle 은 한 값만 받는 키다(되풀이하면 거절).
+// filterSingle 은 한 값만 받는 키다(되풀이하면 거절). 보기 spec 의 filter 에서 이 키는 글이고 나머지는 목록이다.
 var filterSingle = map[string]bool{FilterProject: true, FilterFrom: true, FilterTo: true, FilterTurn: true}
+
+// FilterSingleKeys 는 한 값만 받는 키다(FilterKeys 순서) - 화면이 거르기 쌍을 보기 spec 의 filter 로 옮길 때 글 · 목록을 가르는 표다
+// (projects.json 의 filter_single - 키 표를 화면에 두 벌 두지 않는다).
+func FilterSingleKeys() []string {
+	var out []string
+	for _, k := range FilterKeys {
+		if filterSingle[k] {
+			out = append(out, k)
+		}
+	}
+	return out
+}
 
 // 특수 값이다. 계정 축(assignee · author · worker)은 @me · @none, 부모는 @none · @any, 갈래는 share, 차례는 mine.
 const (

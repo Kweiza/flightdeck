@@ -62,33 +62,98 @@ type KanbanCard struct {
 	Subproject *KanbanAttach `json:"subproject"`
 	// Family 는 가족 칩 재료(부모 요약 · 자식 n/m · 닫을 차례)다. 못 읽었으면 null 이고 실패 한 줄(family)이다.
 	Family *KanbanFamily `json:"family"`
-	// After 는 이 카드의 선행 조건이다(item_after - 원장 순서 그대로, 없으면 빈 목록). 표 · 타임라인의 선행 칩 재료다.
+	// After 는 이 카드의 선행 조건이다(item_after - 원장 순서 그대로, 없으면 빈 목록). 표 · 타임라인의 선행 칩(이 카드를 막는 것) 재료다.
 	After []KanbanAfter `json:"after"`
+	// Blocks 는 이 카드를 선행으로 거는 살아 있는 카드다(이 카드가 막는 것 - 표의 선행 칩). 선행 축을 못 읽었으면 null 이고 실패 한 줄
+	// (after)이다. 카드 상세(item.json)의 카드는 싣지 않는다(null - 상세는 판단 · 가족 전문을 따로 싣는다).
+	Blocks *KanbanBlocks `json:"blocks"`
+	// LastJudgment 는 이 카드에 걸린 가장 늦은 판단 한 줄이다(상세 판단 전문의 첫 판단과 같은 판정). 판단이 없으면 null, 축을 못 읽었으면
+	// null 이고 실패 한 줄(last_judgment)이다. 카드 상세의 카드는 싣지 않는다(null).
+	LastJudgment *KanbanJudgmentLine `json:"last_judgment"`
 }
 
-// KanbanAfter 는 선행 조건 하나다 - 셋 중 정확히 하나가 찬다. 카드 선행이면 프로젝트를 늘 채운다(원장의 「빈 값 = 같은 프로젝트」를
-// 읽는 쪽이 몰라도 되게).
+// KanbanAfter 는 선행 조건 하나다 - Item · Job · SHA 셋 중 정확히 하나가 찬다. 카드 선행이면 프로젝트를 늘 채운다(원장의 「빈 값 = 같은
+// 프로젝트」를 읽는 쪽이 몰라도 되게). 카드 선행의 요약(제목 · 상태 · 원장에 없음 · 읽기 범위 밖)은 같은 스냅숏의 카드 요약
+// (store.readBoardBriefs - 부모 요약과 같은 범위 판정)에서 오고, 범위 밖이면 제목 · 상태가 비고 OutOfScope 다. 선행 축을 못 읽었으면 요약
+// 칸이 모두 비고 실패 한 줄(after)이다(좌표만 그린다 - 「원장에 없음」으로 지어 내지 않는다).
 type KanbanAfter struct {
-	Project string `json:"project,omitempty"`
-	Item    string `json:"item,omitempty"`
-	Job     string `json:"job,omitempty"`
-	SHA     string `json:"sha,omitempty"`
+	Project        string          `json:"project,omitempty"`
+	Item           string          `json:"item,omitempty"`
+	Job            string          `json:"job,omitempty"`
+	SHA            string          `json:"sha,omitempty"`
+	Title          string          `json:"title,omitempty"`
+	TitleTruncated bool            `json:"title_truncated,omitempty"`
+	State          model.ItemState `json:"state,omitempty"`
+	Missing        bool            `json:"missing,omitempty"`
+	OutOfScope     bool            `json:"out_of_scope,omitempty"`
 }
 
-// kanbanAfters 는 프로젝트 project 의 카드 선행 목록을 카드 꼴로 옮긴다(없으면 빈 목록 - JSON 이 늘 배열이다). 순수 함수다.
-func kanbanAfters(project string, as []model.After) []KanbanAfter {
+// KanbanBlocks 는 이 카드가 막는 카드(이 카드를 선행으로 거는 open · claimed 카드 - 폐기 관문 store.Dependents 와 같은 판정)다. Items 는
+// 읽기 범위 안의 것 중 앞 BoardBlocksLimit 개(프로젝트 · id 순 요약), Total 은 전부의 수, Hidden 은 그중 읽기 범위 밖이라 좌표 · 제목 없이
+// 센 수다(가족 자식 셈의 범위 밖과 같은 꼴).
+type KanbanBlocks struct {
+	Items  []model.ItemBrief `json:"items"`
+	Total  int               `json:"total"`
+	Hidden int               `json:"hidden"`
+}
+
+// BoardBlocksLimit 는 카드 하나의 막는 카드 목록 상한이다(셈은 상한 없이 전부 - 응답 크기가 카드 수 × 이 상한 × 제목 상한으로 묶인다).
+const BoardBlocksLimit = 20
+
+// KanbanJudgmentLine 은 카드의 마지막 판단 한 줄이다: 판단 id · 종류 · 한 줄(board.JudgmentLine) · 시각. 본문 · 쓴 세션은 싣지 않는다.
+type KanbanJudgmentLine struct {
+	ID   string             `json:"id"`
+	Kind model.JudgmentKind `json:"kind"`
+	Line string             `json:"line"`
+	At   time.Time          `json:"at"`
+}
+
+// kanbanAfters 는 프로젝트 project 의 카드 선행 목록을 카드 꼴로 옮긴다(없으면 빈 목록 - JSON 이 늘 배열이다). briefs 는 같은 스냅숏의 카드
+// 요약이다(nil 이면 선행 축을 못 읽었거나 안 읽었다 - 좌표만 싣는다). 순수 함수다.
+func kanbanAfters(project string, as []model.After, briefs map[model.ItemRef]store.BoardBrief) []KanbanAfter {
 	out := make([]KanbanAfter, 0, len(as))
 	for _, a := range as {
 		k := KanbanAfter{Item: a.Item, Job: a.Job, SHA: a.SHA}
 		if a.Item != "" {
-			k.Project = a.Project
-			if k.Project == "" {
-				k.Project = project
+			ref := store.AfterRef(project, a)
+			k.Project = ref.Project
+			if b, ok := briefs[ref]; ok {
+				k.Title, k.TitleTruncated, k.State, k.Missing, k.OutOfScope = b.Brief.Title, b.Brief.TitleTruncated, b.Brief.State, b.Missing,
+					b.OutOfScope
 			}
 		}
 		out = append(out, k)
 	}
 	return out
+}
+
+// kanbanBlocks 는 카드 하나를 선행으로 거는 살아 있는 카드 좌표 deps(프로젝트 · id 순)를 칸 꼴로 옮긴다: 범위 밖은 Hidden 수로만, 범위 안은
+// 앞 BoardBlocksLimit 개 요약. 순수 함수다.
+func kanbanBlocks(deps []model.ItemRef, briefs map[model.ItemRef]store.BoardBrief) *KanbanBlocks {
+	out := &KanbanBlocks{Items: []model.ItemBrief{}}
+	for _, ref := range deps {
+		out.Total++
+		b, ok := briefs[ref]
+		if !ok {
+			b = store.BoardBrief{Brief: model.ItemBrief{ItemRef: ref}, Missing: true}
+		}
+		if b.OutOfScope {
+			out.Hidden++
+			continue
+		}
+		if len(out.Items) < BoardBlocksLimit {
+			out.Items = append(out.Items, b.Brief)
+		}
+	}
+	return out
+}
+
+// kanbanJudgmentLine 은 마지막 판단 재료를 한 줄 칸으로 옮긴다(재료가 없으면 nil). 순수 함수다.
+func kanbanJudgmentLine(l store.BoardJudgmentLine, ok bool) *KanbanJudgmentLine {
+	if !ok {
+		return nil
+	}
+	return &KanbanJudgmentLine{ID: l.ID, Kind: l.Kind, Line: board.JudgmentLine(l.Title, l.Body), At: l.At}
 }
 
 // KanbanViewer 는 화면을 보는 주체다. Account 가 nil 이면 계정 없는 주체(전환 단계의 공용 토큰 · 무인증)이거나 그 계정 행을 못 찾았다 -
@@ -102,8 +167,6 @@ type KanbanViewer struct {
 // (갈래 집계 · 낡음 건강 줄)를 더한 것이다. Counts 의 done 은 원장의 닫힌 항목 전체 수다(실은 장 수가 아니다).
 type KanbanView struct {
 	BoardQueryView
-	// Branches 는 갈래 집계와 갈래마다의 조정 세션 줄이다(갈래 재료를 못 읽었으면 null - 실패 한 줄 subproject).
-	Branches *KanbanBranches `json:"branches"`
 	// SubprojectHealth 는 서브 프로젝트 낡음과 그 한 줄이다(정의가 없으면 null - 갈래 거르기 머리의 건강 줄).
 	SubprojectHealth *KanbanHealth `json:"subproject_health"`
 }
@@ -121,7 +184,7 @@ func (s *Service) KanbanQuery(ctx context.Context, in BoardQueryInput) (KanbanVi
 		return KanbanView{}, err
 	}
 	project := q.view.Project
-	view := KanbanView{BoardQueryView: q.view, Branches: q.branchView}
+	view := KanbanView{BoardQueryView: q.view}
 	view.SubprojectHealth = s.kanbanHealth(ctx, project, q.snap, q.axes.HealthBy, q.d)
 	s.branchCoordinators(ctx, project, q.branchView, q.snap.Sessions, q.accounts, q.d)
 	s.setUnfilled(project, q.owed)
@@ -206,7 +269,7 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	facts := peopleFacts(it, c.Column, ppl.CreatedBy, workerFacts(it, c.Column, ppl.Claim, ppl.Sessions, branches), accounts)
 	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer, Family: res.Family,
 		Card: KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID),
-			Family: kanbanFamilyFrom(it.State, res.Family), After: kanbanAfters(project, it.After)},
+			Family: kanbanFamilyFrom(it.State, res.Family), After: kanbanAfters(project, it.After, nil)},
 		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions))}
 	if res.Subproject != nil {
 		out.Card.Subproject = kanbanAttach(*res.Subproject)

@@ -725,7 +725,8 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
               drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 4, seqI: 7, progress: {}, judgments: {}, recover: {}, seqP: 2,
               page: "progress", jq: "검색", decisions: {}, seqD: 6, branch: "subproject:web", group: "parent", assignee: "a1", extra: [["parent", "x"]],
               dec: { q: "찾기", card: "c1", author: "a:al", from: "2026-01-01", to: "2026-01-31", offset: 60 }, cands: { project: "a", cards: [] },
-              subs: { project: "a" }, subForm: { t: {} }, seqS: 3 };
+              subs: { project: "a" }, subForm: { t: {} }, seqS: 3, views: { project: "a" }, tab: "v0123456789abcdef",
+              tabPanel: { kind: "manage" }, seqV: 2, tgroup: ["assignee"], cols: ["title"], sort: { key: "title", desc: true } };
   P.resetForProject(S, "b");
   // 결정 거르기: 카드 · 쓴 사람 · 쪽은 그 프로젝트의 것이라 비우고(남의 프로젝트의 카드 id · 계정으로 거르지 않게), 검색어 · 기간은 둔다.
   assert.deepEqual(J(S), { project: "b", board: null, done: P.DONE_STEP, drag: null, boardStale: false, item: "", detail: null, confirm: null,
@@ -736,6 +737,8 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
                            refused: "", // 거르기 거절 글은 그 프로젝트 질의의 것이다
                            cands: null, // 부모 묶기 후보는 그 프로젝트의 칸반 카드다
                            subs: null, subForm: null, seqS: 4, // 갈래 관리 한 장 · 열린 칸은 그 프로젝트 · 개정에 묶였다(초안은 drafts 에 남는다)
+                           views: null, tab: "", tabPanel: null, seqV: 3, // 보기 id · 탭 자리 · 편 탭 칸은 그 프로젝트의 것이다(늦은 목록 답은 seqV 로 버린다)
+                           tgroup: ["assignee"], cols: ["title"], sort: { key: "title", desc: true }, // 표 묶기 · 열 · 정렬은 화면 칸이라 둔다
                            dec: { q: "찾기", card: "", author: "", from: "2026-01-01", to: "2026-01-31", offset: 0 } });
 });
 
@@ -1498,6 +1501,270 @@ test("쓰기 결과 한 줄은 실제 변화분 그대로 - 만듦 · 넓힘 · 
   assert.equal(P.subDoneText({ rev: 9, change: { name: "web", before: ["web"], after: null } }, rv), "개정 9: 개정 3 되돌렸다 - web 을 지웠다.");
   assert.equal(P.subDoneText({ rev: 9, change: { name: "web", before: null, after: ["web"] } }, P.subTarget("edit", { project: "p", rev: 8 }, "web")),
     "개정 9: web 을 만들었다: web.");
+});
+
+// ---- 표 보기(?page=table) · 보기 탭 줄 ----
+const LISTS = { keys: viewFixture.keys, cols: viewFixture.columns || [], groups: viewFixture.groups || [] };
+const NOW = "2026-01-02T00:00:00Z";
+// tc 는 표 시험의 카드 하나다(서버 칸반 카드 꼴 - 칸은 바꿔 끼운다).
+const tc = (id, o = {}) => ({ project: "p", id, title: "제목 " + id, column: "waiting", owner_state: "", state: "open", labels: [],
+  people: { author: { id: "au", login: "au", name: "작성" }, assignee: null, worker: null, unfilled: [] },
+  subproject: { branch: null, text: "", why: "outside" }, family: { parent: null }, after: [], blocks: { items: [], total: 0, hidden: 0 },
+  last_judgment: null, updated_at: "2026-01-01T00:00:00Z", ...o });
+const X = (failures = []) => J(P.tableCtx({ at: NOW, failures: failures.map((axis) => ({ axis })), branches: null }));
+const idsOf = (cards) => cards.map((c) => c.id);
+
+test("표 키 표: 값 읽는 법(VALS)의 키는 서버 열 · 묶기 키(view_columns · view_groups)와 같고, 꼬리표만 여러 값(묶기 전용)이다", () => {
+  assert.ok(LISTS.cols.length >= 10 && LISTS.groups.length >= 5, "Go 가 준 열 · 묶기 키 표가 없다");
+  const server = [...new Set([...LISTS.cols, ...LISTS.groups])].sort();
+  assert.deepEqual(Object.keys(P.VALS).sort(), server);
+  for (const k of LISTS.cols) assert.ok(!P.VALS[k].many, k + " 는 열인데 여러 값이다");
+  assert.ok(P.VALS.label.many && !LISTS.cols.includes("label"));
+  for (const k of P.DEFAULT_COLS) assert.ok(LISTS.cols.includes(k), "기본 열 " + k + " 가 서버 열에 없다");
+  assert.equal(P.colName("assignee"), "담당자");
+  assert.equal(P.colName("모름"), "모름");
+});
+
+test("칸 값: 없음(사실)과 미확인(못 읽음)을 가른다 - 담당자 · 가족 · 선행 · 마지막 판단 · 작업자 칸", () => {
+  const v = (c, k, x = X()) => J(P.valuesOf(c, k, x)[0]);
+  const r = (c, k, x) => v(c, k, x).r;
+  // 담당자: 비었으면 없음, 사람 칸을 못 채웠으면(unfilled) 미확인
+  assert.equal(r(tc("a"), "assignee"), 1);
+  assert.equal(r(tc("a", { people: { ...tc("a").people, unfilled: ["assignee"] } }), "assignee"), 2);
+  assert.deepEqual(v(tc("a", { people: { ...tc("a").people, assignee: { id: "u1", login: "lee", name: "" } } }), "assignee"), { r: 0, v: "lee", t: "lee", id: "u1" });
+  // 가족: 부모 · 자식 없으면 없음, 가족 축을 못 읽었으면(null) 미확인, 부모 없고 자식 있으면 자기가 묶음 머리
+  assert.equal(r(tc("a"), "parent"), 1);
+  assert.equal(r(tc("a", { family: null }), "parent"), 2);
+  assert.equal(v(tc("a", { family: { parent: null, children: { open: 1, total: 2 } } }), "parent").self, true);
+  assert.equal(v(tc("k", { family: { parent: { project: "p", item: "a", title: "부모" } } }), "parent").id, P.cardKey("p", "a"));
+  assert.equal(v(tc("k", { family: { parent: null, parent_out_of_scope: true } }), "parent").id, "@out");
+  // 선행: 선행 · 막히는 것 둘 다 0 이면 없음, 막히는 것을 못 읽었으면(null) 미확인
+  assert.equal(r(tc("a"), "after"), 1);
+  assert.equal(r(tc("a", { blocks: null }), "after"), 2);
+  assert.deepEqual(v(tc("a", { after: [{ project: "p", item: "b", state: "open" }, { project: "p", item: "c", state: "done" }] }), "after").v, [1, 0]);
+  // 마지막 판단: 판단 없음(null) = 없음, 그 축 실패 줄이 있으면 미확인, 칸이 아예 없는 옛 답도 미확인
+  assert.equal(r(tc("a"), "last_judgment"), 1);
+  assert.equal(r(tc("a"), "last_judgment", X(["last_judgment"])), 2);
+  const old = tc("a");
+  delete old.last_judgment;
+  assert.equal(r(old, "last_judgment"), 2);
+  assert.equal(v(tc("a", { last_judgment: { id: "j", kind: "handoff", line: "넘김", at: "2026-01-01T10:00:00Z" } }), "last_judgment").t, "[handoff] 넘김");
+  // 작업자 칸: 작업 중 세션이 없으면 없음, 세션은 있는데 기기 칸이 비었으면 미확인
+  assert.equal(r(tc("a"), "machine"), 1);
+  assert.equal(r(tc("a", { people: { ...tc("a").people, worker: { machine: "", branch: "b", signal_at: NOW } } }), "machine"), 2);
+  assert.equal(r(tc("a", { people: { ...tc("a").people, worker: { machine: "m1", branch: "b" } } }), "age"), 2); // 신호 시각을 모른다
+  // 갈래: 갈래 축을 못 읽었으면(null) 미확인, 프로젝트 몫은 값이다
+  assert.equal(r(tc("a", { subproject: null }), "branch"), 2);
+  assert.equal(r(tc("a"), "branch"), 0);
+});
+
+test("정렬: 앎(오름 · 내림) → 없음 → 미확인(방향과 무관), 같은 값 · 정렬 없음은 서버 순서", () => {
+  const who = (id, name, unfilled) => tc(id, { people: { ...tc(id).people, assignee: name ? { id: name, login: name, name: "" } : null, unfilled: unfilled ? ["assignee"] : [] } });
+  const cards = [who("u1", "", true), who("n1", ""), who("b1", "bo"), who("a1", "al"), who("b2", "bo"), who("n2", "")];
+  const x = X();
+  assert.deepEqual(idsOf(P.sortCards(cards, null, x)), ["u1", "n1", "b1", "a1", "b2", "n2"]);
+  assert.deepEqual(idsOf(P.sortCards(cards, { key: "assignee", desc: false }, x)), ["a1", "b1", "b2", "n1", "n2", "u1"]);
+  assert.deepEqual(idsOf(P.sortCards(cards, { key: "assignee", desc: true }, x)), ["b1", "b2", "a1", "n1", "n2", "u1"]); // 뒤집어도 모름이 앞에 안 온다
+  const cols = ["done", "owner", "waiting", "running"].map((col, i) => tc("c" + i, { column: col }));
+  assert.deepEqual(idsOf(P.sortCards(cols, { key: "column", desc: false }, x)), ["c2", "c1", "c3", "c0"]); // 대기 < 사람 차례 < 진행 중 < 끝남
+  const t = (id, at) => tc(id, { updated_at: at });
+  assert.deepEqual(idsOf(P.sortCards([t("o", "2026-01-01T00:00:00Z"), t("bad", "x"), t("n", "2026-01-03T00:00:00Z")], { key: "updated_at", desc: true }, x)),
+    ["n", "o", "bad"]);
+  // 관측 나이: 최근 신호가 작은 나이다(오름 = 최근 먼저)
+  const w = (id, at) => tc(id, { people: { ...tc(id).people, worker: { machine: "m", branch: "b", signal_at: at } } });
+  assert.deepEqual(idsOf(P.sortCards([w("old", "2026-01-01T00:00:00Z"), tc("none"), w("new", "2026-01-01T12:00:00Z")], { key: "age", desc: false }, x)),
+    ["new", "old", "none"]);
+});
+
+test("두 단계 묶기: 묶음 머리 줄과 카드 줄, 묶음 차례는 앎 → 없음 → 미확인, 꼬리표는 카드가 꼬리표마다 든다, 안은 정렬", () => {
+  const P1 = { ...tc("x").people };
+  const c = (id, who, labels, unfilled) => tc(id, { labels, people: { ...P1, assignee: who ? { id: who, login: who, name: "" } : null, unfilled: unfilled ? ["assignee"] : [] } });
+  const cards = [c("k1", "bo", ["ui", "bug"]), c("k2", "", ["ui"]), c("k3", "al", []), c("k4", "", [], true), c("k5", "bo", ["ui"])];
+  const rows = J(P.tableRows(cards, { tgroup: ["assignee", "label"], sort: { key: "title", desc: true } }, X()));
+  const flat = rows.map((r) => (r.kind === "group" ? r.level + ":" + r.text + "(" + r.n + ")" : "  " + r.level + ":" + r.card.id));
+  assert.deepEqual(flat, [
+    "0:담당자: al(1)", "1:꼬리표: 없음(1)", "  2:k3",
+    "0:담당자: bo(2)", "1:꼬리표: bug(1)", "  2:k1", "1:꼬리표: ui(2)", "  2:k5", "  2:k1",
+    "0:담당자: 없음(1)", "1:꼬리표: ui(1)", "  2:k2",
+    "0:담당자: 미확인(1)", "1:꼬리표: 없음(1)", "  2:k4"]);
+  // 묶기 없음은 정렬만, 셋째 묶기 · 모르는 키는 버린다
+  assert.deepEqual(J(P.tableRows(cards, { tgroup: [], sort: null }, X())).map((r) => r.card.id), ["k1", "k2", "k3", "k4", "k5"]);
+  assert.equal(J(P.tableRows(cards, { tgroup: ["모름", "assignee", "label", "column"], sort: null }, X())).filter((r) => r.kind === "group" && r.level === 2).length, 0);
+});
+
+test("부모로 묶기: 부모 카드가 자식과 한 묶음의 머리이고 그 묶음 머리에 진행 막대(자식 n/m 닫힘), 가족 못 읽음은 미확인 묶음", () => {
+  const par = tc("par", { family: { parent: null, children: { open: 1, total: 3 } } });
+  const kid = (id) => tc(id, { family: { parent: { project: "p", item: "par", title: "제목 par", state: "open" } } });
+  const rows = J(P.tableRows([kid("k1"), tc("solo"), par, tc("lost", { family: null }), kid("k2")], { tgroup: ["parent"], sort: null }, X()));
+  const g = rows.filter((r) => r.kind === "group");
+  assert.deepEqual(g.map((r) => r.text), ["부모 · 자식: 제목 par", "부모 · 자식: 없음", "부모 · 자식: 미확인"]);
+  assert.deepEqual(g[0].prog, { value: 2, max: 3, text: "자식 2/3 닫힘" });
+  assert.equal(g[1].prog, null);
+  assert.deepEqual(rows.filter((r) => r.kind === "card").map((r) => r.card.id), ["k1", "par", "k2", "solo", "lost"]);
+  // 막대는 글의 분자와 같은 수다: 닫힌 부모는 열린 후속
+  assert.deepEqual(J(P.progressOf("done", { open: 1, total: 4 })), { value: 1, max: 4, text: "후속 1/4 열림" });
+  assert.equal(P.progressOf("open", { open: 0, total: 0 }), null);
+  assert.equal(P.progressOf("open", null), null);
+});
+
+test("열 고르기: 서버 목록 안의 것만, 비면 기본 열, 켜면 끝에 붙고 끄면 빠지며 마지막 한 열은 못 끈다", () => {
+  const C = LISTS.cols;
+  assert.deepEqual(J(P.tableCols([], C)), J(P.DEFAULT_COLS).filter((k) => C.includes(k)));
+  assert.deepEqual(J(P.tableCols(["모름", "label", "title"], C)), ["title"]);
+  assert.deepEqual(J(P.toggleCol(["title"], "after", C)), ["title", "after"]);
+  assert.deepEqual(J(P.toggleCol(["title", "after"], "title", C)), ["after"]);
+  assert.deepEqual(J(P.toggleCol(["after"], "after", C)), ["after"]);
+  assert.deepEqual(J(P.toggleCol([], "machine", C)), [...J(P.DEFAULT_COLS), "machine"]);
+  assert.deepEqual(J(P.tableCols(["title"], [])), []); // 서버 목록을 아직 못 읽었다 - 아는 체하지 않는다
+});
+
+test("정렬 머리 단추: 다른 열 → 오름, 오름 → 내림, 내림 → 끔(서버 순서)", () => {
+  assert.deepEqual(J(P.nextSort(null, "title")), { key: "title", desc: false });
+  assert.deepEqual(J(P.nextSort({ key: "title", desc: false }, "title")), { key: "title", desc: true });
+  assert.equal(P.nextSort({ key: "title", desc: true }, "title"), null);
+  assert.deepEqual(J(P.nextSort({ key: "title", desc: true }, "age")), { key: "age", desc: false });
+});
+
+test("선행 칩: 막는 것(제목 · 상태)과 막히는 것(서버 상한 · 외 N장 · 범위 밖은 수만), 못 읽음은 미확인 - 범위 밖 선행은 제목을 안 싣는다", () => {
+  const x = X();
+  const c = tc("a", {
+    after: [{ project: "p", item: "b", title: "앞 일", state: "open" }, { project: "q", item: "z", out_of_scope: true },
+      { project: "p", item: "gone", missing: true }, { project: "q", item: "y", title: "남의 끝난 일", state: "done" }, { sha: "0123456789abcdef0" }, { job: "j1" }],
+    blocks: { items: [{ project: "p", item: "n1", title: "뒤 일", state: "open" }, { project: "r", item: "n2", title: "다른 쪽", state: "claimed" }], total: 5, hidden: 2 }
+  });
+  assert.deepEqual(J(P.afterChips(c, x)).map((h) => h.t), ["← 앞 일 · 열림", "← 읽기 범위 밖 q/z", "← gone (원장에 없음)", "← 남의 끝난 일 · 끝남",
+    "← 커밋 0123456789ab", "← 잡 j1", "→ 뒤 일", "→ r/다른 쪽", "→ 외 1장", "→ 읽기 범위 밖 2장"]);
+  assert.deepEqual(J(P.afterCounts(c)), { open: 4, all: 6, blocks: 5 }); // 범위 밖 · 원장에 없음 · 잡도 안 끝난 선행으로 센다
+  // 선행 축을 못 읽었다(blocks null · 요약 없음): 막히는 것 미확인, 제목 미확인
+  const f = tc("a", { after: [{ project: "p", item: "b" }], blocks: null });
+  assert.deepEqual(J(P.afterChips(f, X(["after"]))), [{ t: "← b (제목 미확인)", cls: "bad" }, { t: "막히는 것 미확인", cls: "bad" }]);
+  assert.deepEqual(J(P.afterChips(tc("a"), x)), []);
+});
+
+test("주소 왕복: readAddress(addressPairs(상태)) 가 같은 상태다(칸반 열 안 묶기 · 표 묶기 둘 · 열 · 정렬 · 거르기 · 결정 화면)", () => {
+  const pick = (st) => Object.fromEntries(P.ADDRESS_FIELDS.filter((k) => k !== "tab").map((k) => [k, st[k]]));
+  const base = { project: "p/1", mine: true, q: "", label: "", branch: "", assignee: "", extra: [], group: "", tgroup: [], cols: [], sort: null, tab: "",
+    dec: { q: "", card: "", author: "", from: "", to: "", offset: 0 } };
+  for (const s of [
+    { ...base, page: "kanban" },
+    { ...base, page: "kanban", mine: false, group: "parent", label: "ui", extra: [["column", "done"]] },
+    { ...base, page: "table", tgroup: ["assignee", "label"], cols: ["title", "after"], sort: { key: "updated_at", desc: true }, q: "찾기", branch: "share" },
+    { ...base, page: "table", mine: false, extra: [["worker", "@none"], ["label", "a"], ["label", "b"]], sort: { key: "age", desc: false } },
+  ]) {
+    const back = J(P.readAddress(J(P.addressPairs(s)), LISTS));
+    assert.deepEqual(pick(back), pick(J(s)), JSON.stringify(s));
+  }
+  // 화면이 같은 group 키를 가른다: 칸반이면 열 안 묶기(갈래 · 부모만), 표면 두 단계 묶기
+  const pairs = [["group", "assignee"], ["group", "parent"], ["group", "label"], ["col", "title"], ["col", "모름"], ["sort", "-title"], ["tab", "@all"]];
+  assert.deepEqual(J(P.viewState(pairs, "table", LISTS.cols, LISTS.groups)),
+    { group: "", tgroup: ["assignee", "parent"], cols: ["title"], sort: { key: "title", desc: true }, tab: "@all" });
+  assert.deepEqual(J(P.viewState(pairs, "kanban", LISTS.cols, LISTS.groups)), { group: "", tgroup: [], cols: ["title"], sort: { key: "title", desc: true }, tab: "@all" });
+  assert.equal(P.viewState([["group", "parent"]], "kanban", [], []).group, "parent");
+  // 칸반의 열 안 묶기는 첫 group 값 하나다(주소의 둘째 값이 첫 값을 덮지 않는다 - 칸반 주소는 group 을 하나만 적는다)
+  assert.equal(P.viewState([["group", "branch"], ["group", "parent"]], "kanban", [], []).group, "branch");
+  assert.equal(P.viewState([["sort", "모름"]], "table", LISTS.cols, LISTS.groups).sort, null);
+  // 칸반 주소에는 표 칸을 안 적는다(상태에는 남는다)
+  assert.deepEqual(J(P.viewParams({ group: "branch", tgroup: ["assignee"], cols: ["title"], sort: { key: "title", desc: false } }, "kanban")), [["group", "branch"]]);
+  assert.equal(P.readAddress([["page", "table"]], LISTS).page, "table");
+  assert.equal(P.pageOf("table"), "table");
+  assert.ok(P.cardsPage("table") && P.cardsPage("kanban") && !P.cardsPage("progress"));
+  // 표 화면 주소의 거르기도 주소 거르기(extra)로 읽는다 - 칸반과 같은 질의
+  assert.deepEqual(J(P.filterState([["column", "done"]], LISTS.keys, "table").extra), [["column", "done"]]);
+});
+
+test("sameAddress 는 차례 · tab · item · done 과 무관하게 같은 화면인가다", () => {
+  assert.ok(P.sameAddress([["project", "p"], ["turn", "mine"], ["tab", "@mine"], ["item", "x"]], [["turn", "mine"], ["project", "p"]]));
+  assert.ok(!P.sameAddress([["project", "p"], ["turn", "mine"]], [["project", "p"], ["view", "all"]]));
+  assert.ok(!P.sameAddress([["label", "a"], ["label", "b"]], [["label", "a"]]));
+});
+
+test("boardFresh: 화면(칸반 ↔ 표)을 바꾸면 경로가 달라 옛 답을 버리고, 표는 질의 한 장(ui/query.json)을 읽는다", () => {
+  const s = { project: "p", done: 30, seqB: 3, ...st0, page: "kanban" };
+  const sent = P.boardSent(s);
+  assert.ok(sent.query.startsWith("ui/board.json?"));
+  assert.equal(P.boardFresh(sent, { ...s, page: "table" }), false);
+  assert.ok(P.boardPath({ ...s, page: "table" }).startsWith("ui/query.json?project=p&done=30"));
+  const t = P.boardSent({ ...s, page: "table" });
+  assert.equal(P.boardFresh(t, { ...s, page: "table" }), true);
+  assert.equal(P.boardFresh(t, { ...s, page: "kanban" }), false);
+  // 표의 묶기 · 열 · 정렬은 화면 칸이라 질의가 아니다(바꿔도 같은 답을 쓴다 - 다시 읽지 않는다)
+  assert.equal(P.boardFresh(t, { ...s, page: "table", tgroup: ["assignee"], sort: { key: "title", desc: true }, cols: ["title"] }), true);
+});
+
+test("보기 목록 늦은 답: 프로젝트를 바꿨거나 더 새 읽기가 나갔으면 버린다", () => {
+  const s = { project: "p", seqV: 2 };
+  const sent = J(P.viewsSent(s));
+  assert.equal(P.viewsFresh(sent, s), true);
+  assert.equal(P.viewsFresh(sent, { ...s, seqV: 3 }), false);
+  assert.equal(P.viewsFresh(sent, { ...s, project: "q" }), false);
+});
+
+// views 는 views.json 꼴의 표본이다(공용 · 개인 · 숨김 · 못 읽음).
+const vrow = (id, o = {}) => ({ id, project: "p/1", name: "보기 " + id, kind: "table", personal: false, rev: 1, hidden: false, can_delete: true,
+  spec: { filter: {}, group: [], columns: [], sort: null }, query: "project=p%2F1", ...o });
+const VIEWS = { project: "p/1", prefs_rev: "abc", can_write: true, views: [
+  vrow("v1", { kind: "kanban", spec: { filter: { label: ["ui"] }, group: ["parent"], columns: [], sort: null }, query: "project=p%2F1&label=ui" }),
+  vrow("v2", { personal: true, hidden: true, spec: { filter: { turn: "mine" }, group: ["assignee", "label"], columns: ["title", "after"], sort: { key: "age", desc: true } },
+    query: "project=p%2F1&turn=mine" }),
+  vrow("v3", { unreadable: true, query: "" })] };
+
+test("탭 줄: 고정 탭(내 차례 · 전체) 다음 숨기지 않은 보기(서버 차례), 탭 주소 → 상태 → 「바뀜」", () => {
+  assert.deepEqual(J(P.tabsOf(VIEWS)).map((t) => t.id), [P.TAB_MINE, P.TAB_ALL, "v1", "v3"]);
+  assert.deepEqual(J(P.tabsOf(null)).map((t) => t.id), [P.TAB_MINE, P.TAB_ALL]);
+  // 고정 탭: 칸반 · 내 차례 / 칸반 · 거르기 없음
+  assert.deepEqual(J(P.tabAddress(P.FIXED_TABS[0], "p/1")), [["project", "p/1"], ["turn", "mine"]]);
+  assert.deepEqual(J(P.tabAddress(P.FIXED_TABS[1], "p/1")), [["project", "p/1"], ["view", "all"]]);
+  // 저장된 표 보기: 서버 query + 화면 + spec 의 묶기 · 열 · 정렬
+  const v2 = VIEWS.views[1];
+  const st = { ...J(P.readAddress(J(P.tabAddress(v2, "p/1")), LISTS)), project: "p/1", tab: "v2" };
+  assert.equal(st.page, "table");
+  assert.equal(st.mine, true);
+  assert.deepEqual([st.tgroup, st.cols, st.sort], [["assignee", "label"], ["title", "after"], { key: "age", desc: true }]);
+  let cur = J(P.currentTab(st, VIEWS));
+  assert.deepEqual([cur.id, cur.changed], ["v2", false]); // 숨긴 보기라도 지금 탭이면 찾는다
+  cur = J(P.currentTab({ ...st, sort: null }, VIEWS));
+  assert.deepEqual([cur.id, cur.changed], ["v2", true]);
+  // 칸반 보기(부모로 묶기)
+  const k = { ...J(P.readAddress(J(P.tabAddress(VIEWS.views[0], "p/1")), LISTS)), project: "p/1" };
+  assert.deepEqual([k.page, k.group, k.mine, k.label], ["kanban", "parent", false, "ui"]);
+  // tab 없는 주소: 같은 고정 탭이 있으면 그것, 없으면 없음
+  const home = { project: "p/1", page: "kanban", ...st0, group: "", tgroup: [], cols: [], sort: null, tab: "" };
+  assert.equal(P.currentTab(home, VIEWS).id, P.TAB_MINE);
+  assert.equal(P.currentTab({ ...home, mine: false }, VIEWS).id, P.TAB_ALL);
+  assert.equal(P.currentTab({ ...home, label: "x" }, VIEWS).id, "");
+  assert.deepEqual(J(P.currentTab({ ...home, tab: P.TAB_MINE, label: "x" }, VIEWS)).changed, true);
+  // 목록에 없는 보기 id(지워짐 · 남의 개인 보기)는 주소로 고정 탭을 찾는다
+  assert.equal(P.currentTab({ ...home, tab: "v9" }, VIEWS).id, P.TAB_MINE);
+  // 화면 kind 가 칸반이 아니면 표로 연다(타임라인은 이 판이 못 그린다)
+  assert.equal(P.tabPage({ kind: "timeline" }), "table");
+});
+
+test("보기 spec 왕복: Go 가 정규화한 저장된 보기 → 탭 주소 → 상태 → viewSpecOf 가 같은 spec 이다(거르기 · 묶기 · 열 · 정렬 · 화면)", () => {
+  assert.ok(viewQueries.some((vq) => vq.kind === "table"), "Go 가 지은 표 보기가 없다");
+  for (const vq of viewQueries) {
+    const t = { id: "v0000000000000001", kind: vq.kind, spec: vq.spec, query: vq.query };
+    const st = { ...J(P.readAddress(J(P.tabAddress(t, "p/1")), LISTS)), project: "p/1" };
+    const got = J(P.viewSpecOf(st, viewFixture.single));
+    assert.equal(got.kind, vq.kind, vq.name);
+    assert.deepEqual(got.spec, J(vq.spec), vq.name);
+    assert.equal(P.currentTab({ ...st, tab: t.id }, { views: [t] }).changed, false, vq.name + " - 연 바로 뒤 「바뀜」");
+  }
+  // 저장 꼴: 칸반은 열 안 묶기 하나 · 열 · 정렬 없음, 표는 고른 열(비면 기본 열 - 빈 목록)
+  const s = { project: "p", page: "kanban", ...st0, q: "  찾기 ", group: "branch", tgroup: ["assignee"], cols: ["title"], sort: { key: "title", desc: false } };
+  assert.deepEqual(J(P.viewSpecOf(s, viewFixture.single)), { kind: "kanban", spec: { filter: { turn: "mine", q: ["찾기"] }, group: ["branch"], columns: [], sort: null } });
+  assert.deepEqual(J(P.viewSpecOf({ ...s, page: "table", mine: false, q: "", cols: [] }, viewFixture.single)),
+    { kind: "table", spec: { filter: {}, group: ["assignee"], columns: [], sort: { key: "title", desc: false } } });
+});
+
+test("탭 관리: 볼 수 있는 보기 전부의 차례 · 숨김 초안, 옮기기는 끝에서 멈추고, 본문은 본 prefs_rev 와 차례 안의 숨김만", () => {
+  const d = J(P.prefsDraft(VIEWS));
+  assert.deepEqual(d, { project: "p/1", rev: "abc", order: ["v1", "v2", "v3"], hidden: ["v2"] });
+  assert.deepEqual(J(P.moveTab(d.order, 0, -1)), ["v1", "v2", "v3"]);
+  assert.deepEqual(J(P.moveTab(d.order, 2, 1)), ["v1", "v2", "v3"]);
+  assert.deepEqual(J(P.moveTab(d.order, 2, -1)), ["v1", "v3", "v2"]);
+  assert.deepEqual(J(P.moveTab(d.order, 0, 1)), ["v2", "v1", "v3"]);
+  assert.deepEqual(J(P.prefsBody({ ...d, order: ["v3", "v1"], hidden: ["v2", "v1"] })), { project: "p/1", order: ["v3", "v1"], hidden: ["v1"], expected_prefs: "abc" });
+  assert.deepEqual(J(P.prefsDraft(null)), { project: "", rev: "", order: [], hidden: [] });
 });
 
 (async () => {

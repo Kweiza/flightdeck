@@ -204,7 +204,7 @@ var boardChecklist = []boardRow{
 		[]string{"question", "background", "options", "recommendation", "judges", "split", "chosen", "who", "pick", "choice"}},
 	{"끝남 30장씩 더 보기 · 끝남 전체 수", []string{`id="more-done"`, `"&done="`}, []string{"counts"}},
 	{"검색 · 꼬리표 · 담당자 · 주소 거르기(서버가 거른다) · 칩 · 거절 탈출", []string{`id="q"`, `id="label"`, `id="assignee"`, "P.boardSent(S)",
-		"P.boardFresh(sent, S)", "renderLabels(v.labels)", "assigneeOptions", "P.filterState(", "P.extraChips(", "P.filterRefused(r)",
+		"P.boardFresh(sent, S)", "renderLabels(v.labels)", "assigneeOptions", "P.readAddress(", "P.extraChips(", "P.filterRefused(r)",
 		"refused: true }", `id="filterbar"`, "renderFilterBar", "R.requery()", "filter_keys", "P.unfiltered(S.board)", "setTimeout(refilter, 300)"},
 		[]string{"commits", "sha", "filter", "labels", "done_read"}},
 	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil},
@@ -258,7 +258,7 @@ var boardChecklistThird = []boardRow{
 // 묶고 그린다(글도 서버 것: 갈래 text · 건강 line · notes).
 var boardChecklistFourth = []boardRow{
 	{"갈래 거르기 · 열 안 묶기(갈래 · 부모)", []string{`id="branch"`, `id="group"`, `value="branch"`, `value="parent"`, "branchOptions", "branchFilterOff",
-		"groupInColumn", `HEAD_KEYS = ["q", "label", "branch", "assignee"]`, `q.set("group"`, `"kidcards"`},
+		"groupInColumn", `HEAD_KEYS = ["q", "label", "branch", "assignee"]`, "P.addressPairs(S)", `"kidcards"`},
 		[]string{"branches", "kind", "name", "text", "open", "project_share_open", "subproject", "family", "parent", "project", "item"}},
 	{"카드 머리 칩(갈래 · 걸침 · 고정 · 잃은 고정)", []string{"branchChips", "structChips", ".chip.pin", ".chip.span", "SPAN_WHY"},
 		[]string{"subproject", "branch", "pinned", "why", "text", "pin_lost_text"}},
@@ -297,6 +297,27 @@ var boardChecklistFifth = []boardRow{
 	{"폰 너비(갈래 단추 줄)", []string{"main.subs .wbar > button { flex: 1 1 auto; }"}, nil},
 }
 
+// boardChecklistSixth 는 점검표의 6차(표 보기 · 보기 탭 줄 · 폰 너비) 몫이다. 카드 집합 · 선행 · 마지막 판단은 서버(BoardQuery)가 싣고, 정렬 ·
+// 묶기 · 열 고르기는 화면 한 곳(P.tableRows · tableCols)이 한다. 보기 · 탭 쓰기는 본 rev · prefs_rev 를 싣는다(write 한 길).
+var boardChecklistSixth = []boardRow{
+	{"표: 열 고르기 · 정렬 · 두 단계 묶기(화면 한 곳, 키 표는 서버)", []string{`data-page="table"`, `id="table"`, `id="tablebar"`, `id="tg1"`, `id="tg2"`,
+		`id="tsort"`, `id="tdir"`, `id="tcols"`, "P.tableRows(v.cards, S, x)", "P.tableCols(S.cols, S.viewCols)", "P.nextSort(S.sort, k)",
+		"P.toggleCol(S.cols, o.value, S.viewCols)", `"aria-sort"`, "view_columns", "view_groups", "query: boardPath(s)", `"ui/query.json?"`},
+		[]string{"cards", "column", "updated_at", "labels", "counts", "done_read"}},
+	{"부모 진행 막대 · 선행 칩 · 마지막 판단 한 줄(모름 ≠ 없음)", []string{`el("progress")`, "P.progressOf(c.state, c.family.children)", "P.afterChips(c, x)",
+		"P.familyChips(c)", `"마지막 판단"`, `"막히는 것 "`, "P.tableCtx(v)"},
+		[]string{"family", "children", "after", "blocks", "items", "total", "hidden", "out_of_scope", "missing", "last_judgment", "line", "kind", "at", "failures"}},
+	{"행 → 카드 상세 · 폰 너비 카드 목록", []string{"openItem(c.project, c.id)", `"(max-width: 640px)"`, "narrowEl(rows, v.at)", "cardEl(r.card, now)",
+		`S.page === "kanban" && !S.mine`}, []string{"project", "id"}},
+	{"보기 탭 줄: 첫 탭 내 차례 · 바뀜 · 되돌리기 · 저장(공용 · 나만) · 이름 · 지우기", []string{`id="tabs"`, `id="mine"`, `id="tab-panel"`,
+		`"ui/views.json?project="`, `"ui/views"`, "P.currentTab(S, vs)", "P.tabAddress(t, S.project)", "P.viewSpecOf(S, S.filterSingle)", `"바뀜"`,
+		`"되돌리기"`, `"이 보기에 저장"`, `"보기 저장"`, `"나만 보기"`, `"이름 바꾸기"`, "expected_rev: t.rev", "expected_rev: p.t.rev", "P.viewsFresh(sent, S)",
+		"filter_single", "applyTab(P.FIXED_TABS[0])"},
+		[]string{"views", "can_write", "can_delete", "unreadable", "personal", "rev", "spec", "query", "view", "name", "project"}},
+	{"탭 관리: 차례 · 숨김 · 두 탭 409", []string{`"탭 관리"`, `"ui/view-prefs"`, "P.prefsDraft(vs)", "P.moveTab(d.order, i, -1)", "P.prefsBody(d)",
+		`"탭 자리 저장"`, "다른 곳(다른 탭 · 창)에서 탭 자리가 바뀌었다"}, []string{"prefs_rev", "hidden"}},
+}
+
 // boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 · 갈래 관리 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
 func boardJSONKeys(t *testing.T) map[string]bool {
 	t.Helper()
@@ -310,15 +331,19 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		Subproject: &service.KanbanAttach{SubprojectAttach: judge.SubprojectAttach{Branch: &judge.BranchRef{Kind: "subproject", Name: "w"},
 			Pinned: true, Why: "pinned", Span: []judge.BranchRef{{}}, SpanMore: 1, PinLost: &judge.PinLost{Name: "o"}}, Text: "t", PinLostText: "t"},
 		Family: &service.KanbanFamily{Parent: brief, Children: &model.ChildCount{Open: 1, Total: 2}},
+		After: []service.KanbanAfter{{Project: "p", Item: "par", Title: "t", TitleTruncated: true, State: model.ItemOpen, Missing: true,
+			OutOfScope: true}, {Job: "j"}, {SHA: "abc"}},
+		Blocks:       &service.KanbanBlocks{Items: []model.ItemBrief{*brief}, Total: 2, Hidden: 1},
+		LastJudgment: &service.KanbanJudgmentLine{ID: "j", Kind: model.JudgmentHandoff, Line: "l", At: at},
 	}
 	rel, zero := "", 0
 	coord := &service.ProgressCoordinator{Rung: 2, Subproject: "w", Degraded: true,
 		Sessions: []service.ProgressCoordSession{{Project: "p", LaunchRel: &rel, Account: p}}}
 	failures := service.Derived{Failures: []service.DerivedFailure{{Axis: "branch"}}}
 	v := []any{
-		service.KanbanView{BoardQueryView: service.BoardQueryView{Cards: []service.KanbanCard{card}, Derived: failures},
+		service.KanbanView{BoardQueryView: service.BoardQueryView{Cards: []service.KanbanCard{card}, Derived: failures,
 			Branches: &service.KanbanBranches{Branches: []service.KanbanBranch{{Text: "t", Coordinator: &zero}},
-				Coordinators: []*service.ProgressCoordinator{coord}, ProjectCoordinator: &zero, Notes: []string{"n"}},
+				Coordinators: []*service.ProgressCoordinator{coord}, ProjectCoordinator: &zero, Notes: []string{"n"}}},
 			SubprojectHealth: &service.KanbanHealth{Line: "l"}},
 		service.KanbanItemView{Card: card, View: &board.View{}, Derived: failures, Route: coord,
 			Item:      model.Item{Parent: &brief.ItemRef},
@@ -334,6 +359,8 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 				Items: []judge.Drift{{Subproject: "w", Fix: &judge.DriftFix{AfterLanding: true, Template: true}, Alt: &judge.DriftFix{}}}}}},
 			History: []service.SubprojectHistoryRow{{AuthorLogin: "a", Machine: "m", SessionID: "s"}}, Derived: failures},
 		service.SubprojectResult{Change: &service.SubprojectChange{}, Pinned: &service.SubprojectPinnedView{}, Base: service.SubprojectBase{Top: []string{"a"}}},
+		service.ViewsView{Views: []service.ViewTab{{ViewRow: service.ViewRow{Unreadable: true, CanDelete: true}, Hidden: true}}, CanWrite: true},
+		service.ViewResult{View: &service.ViewRow{}}, service.ViewPrefsResult{},
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -377,6 +404,9 @@ func TestBoardChecklistFourthPass(t *testing.T) { checkBoardRows(t, boardCheckli
 // TestBoardChecklistFifthPass 는 점검표의 5차(갈래 관리 화면) 행을 같은 잣대로 잰다.
 func TestBoardChecklistFifthPass(t *testing.T) { checkBoardRows(t, boardChecklistFifth) }
 
+// TestBoardChecklistSixthPass 는 점검표의 6차(표 보기 · 보기 탭 줄 · 폰 너비) 행을 같은 잣대로 잰다.
+func TestBoardChecklistSixthPass(t *testing.T) { checkBoardRows(t, boardChecklistSixth) }
+
 func checkBoardRows(t *testing.T, rows []boardRow) {
 	t.Helper()
 	doc := getBoard(t).Body.String()
@@ -405,32 +435,43 @@ func checkBoardRows(t *testing.T, rows []boardRow) {
 func viewQueryFixture(t *testing.T) []byte {
 	t.Helper()
 	type vq struct {
-		Name  string `json:"name"`
-		Query string `json:"query"`
+		Name  string          `json:"name"`
+		Kind  string          `json:"kind"`
+		Query string          `json:"query"`
+		Spec  json.RawMessage `json:"spec"`
 	}
 	var out []vq
-	for _, c := range []struct{ name, spec string }{
-		{"거르기 없는 전체 보기", `{}`},
-		{"내 차례", `{"filter":{"turn":"mine"}}`},
-		{"꼬리표 둘(OR)", `{"filter":{"label":["bug","urgent"]}}`},
-		{"꼬리표 하나 + 담당자 @me", `{"filter":{"label":["@ops"],"assignee":["@me"]}}`},
-		{"머리 칸 밖 키들", `{"filter":{"column":["done","owner"],"author":["bob"],"parent":["@none"],"from":"2026-12-01T00:00:00Z"}}`},
-		{"검색 둘 · 정규형(앞뒤 공백 · 탭)", `{"filter":{"q":["  화면 & 봐 ","a\tb"]}}`},
-		{"갈래 · 작업자 · 기기 + 내 차례", `{"filter":{"branch":["subproject:web","share"],"worker":["@none"],"machine":["맥 북"],"turn":"mine"}}`},
-		{"& = + 가 든 값", `{"filter":{"label":["x&y=z+1"],"q":["50% off"]}}`},
+	for _, c := range []struct{ name, kind, spec string }{
+		{"거르기 없는 전체 보기", "kanban", `{}`},
+		{"내 차례", "kanban", `{"filter":{"turn":"mine"}}`},
+		{"꼬리표 둘(OR)", "kanban", `{"filter":{"label":["bug","urgent"]}}`},
+		{"꼬리표 하나 + 담당자 @me", "kanban", `{"filter":{"label":["@ops"],"assignee":["@me"]}}`},
+		{"머리 칸 밖 키들", "kanban", `{"filter":{"column":["done","owner"],"author":["bob"],"parent":["@none"],"from":"2026-12-01T00:00:00Z"}}`},
+		{"검색 둘 · 정규형(앞뒤 공백 · 탭)", "kanban", `{"filter":{"q":["  화면 & 봐 ","a\tb"]}}`},
+		{"갈래 · 작업자 · 기기 + 내 차례", "kanban", `{"filter":{"branch":["subproject:web","share"],"worker":["@none"],"machine":["맥 북"],"turn":"mine"}}`},
+		{"& = + 가 든 값", "kanban", `{"filter":{"label":["x&y=z+1"],"q":["50% off"]}}`},
+		{"칸반 · 부모로 묶기", "kanban", `{"filter":{"label":["ui"]},"group":["parent"]}`},
+		{"표 · 두 단계 묶기 · 열 · 내림 정렬", "table", `{"filter":{"label":["bug"],"turn":"mine"},"group":["assignee","label"],` +
+			`"columns":["title","after","last_judgment"],"sort":{"key":"updated_at","desc":true}}`},
+		{"표 · 기본 열 · 오름 정렬", "table", `{"filter":{"column":["waiting"]},"group":["parent"],"sort":{"key":"age","desc":false}}`},
+		{"표 · 거르기 없음", "table", `{}`},
 	} {
-		spec, _, err := board.ParseViewSpec([]byte(c.spec))
+		spec, canon, err := board.ParseViewSpec([]byte(c.spec))
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		f := spec.Filter
 		f.Project = "p/1"
-		out = append(out, vq{Name: c.name, Query: f.Query()})
+		out = append(out, vq{Name: c.name, Kind: c.kind, Query: f.Query(), Spec: canon})
 	}
+	// 화면이 쓰는 키 표는 projects.json 과 같은 값이다(handlers_ui) - 화면 시험이 그 표로 주소 · 보기 spec 을 왕복한다.
 	b, err := json.Marshal(struct {
-		Keys  []string `json:"keys"`
-		Views []vq     `json:"views"`
-	}{board.FilterKeys, out})
+		Keys    []string `json:"keys"`
+		Single  []string `json:"single"`
+		Columns []string `json:"columns"`
+		Groups  []string `json:"groups"`
+		Views   []vq     `json:"views"`
+	}{board.FilterKeys, board.FilterSingleKeys(), board.ViewColumnKeys, board.ViewGroupKeys, out})
 	if err != nil {
 		t.Fatal(err)
 	}

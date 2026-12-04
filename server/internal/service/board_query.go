@@ -43,7 +43,11 @@ type BoardQueryView struct {
 	DoneRead   int            `json:"done_read"`
 	Labels     []string       `json:"labels"`
 	Unresolved []string       `json:"unresolved"`
-	Cards      []KanbanCard   `json:"cards"`
+	// Branches 는 갈래 집계(갈래마다 열린 수 · 이름 글)다 - 갈래 거르기 보기 · 갈래 묶음의 이름. 갈래 재료를 못 읽었으면 null(실패 한 줄
+	// subproject)이다. 조정 세션 줄(coordinators · project_coordinator · 갈래의 coordinator)은 칸반 머리(KanbanQuery)만 채운다 - 질의 한 장
+	// (/ui/query.json)에서는 늘 null 이다(안 읽는다 - 실패가 아니다).
+	Branches *KanbanBranches `json:"branches"`
+	Cards    []KanbanCard    `json:"cards"`
 	Derived
 }
 
@@ -95,9 +99,19 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, healt
 	}
 	now := s.now()
 	d := &derive{}
-	if snap.Structure.FamilyErr != nil {
+	var links store.BoardLinks
+	if st := snap.Structure; st != nil {
 		// 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만 - show 의 가족과 같은 겉말(scopeSafe)이다.
-		d.fail(store.AxisFamily, s.scopeSafe(ctx, "칸반 가족", snap.Structure.FamilyErr))
+		if st.FamilyErr != nil {
+			d.fail(store.AxisFamily, s.scopeSafe(ctx, "칸반 가족", st.FamilyErr))
+		}
+		if st.AfterErr != nil {
+			d.fail(store.AxisAfter, s.scopeSafe(ctx, "칸반 선행", st.AfterErr))
+		}
+		if st.JudgmentErr != nil {
+			d.fail(store.AxisLastJudgment, st.JudgmentErr)
+		}
+		links = st.BoardLinks
 	}
 	attach, branchView := kanbanBranches(project, snap, d)
 	accounts := boardPersons(snap.Accounts)
@@ -108,7 +122,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, healt
 	}
 	match := f
 	view := BoardQueryView{Project: project, At: now, Viewer: viewer, Filter: f, Done: done, Cards: []KanbanCard{}, Labels: []string{},
-		Unresolved: []string{}, Counts: columnZero(), Matched: columnZero()}
+		Unresolved: []string{}, Counts: columnZero(), Matched: columnZero(), Branches: branchView}
 	if len(f.Branch) > 0 && (attach == nil || branchView == nil || len(branchView.Branches) == 0) {
 		match.Branch = nil // 갈래 축을 못 읽었거나 갈래가 없다 - 지어 거르지 않고 못 적용한 키로 말한다
 		view.Unresolved = append(view.Unresolved, board.FilterBranch)
@@ -131,7 +145,14 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, healt
 		mark := board.MarkOf(it, claimed, snap.Revs[it.ID])
 		kc := KanbanCard{Card: c, Project: project, Mark: &mark, People: board.PeopleOf(facts),
 			MyTurn: board.MyTurn(facts, viewerID), CloseDeclared: decl, Family: kanbanFamilyOf(it, snap.Structure),
-			After: kanbanAfters(project, it.After)}
+			After: kanbanAfters(project, it.After, links.Briefs)}
+		if links.Dependents != nil {
+			kc.Blocks = kanbanBlocks(links.Dependents[it.ID], links.Briefs)
+		}
+		if links.LastJudgments != nil {
+			l, ok := links.LastJudgments[it.ID]
+			kc.LastJudgment = kanbanJudgmentLine(l, ok)
+		}
 		var at *judge.SubprojectAttach
 		if a, ok := attach[it.ID]; ok {
 			kc.Subproject = kanbanAttach(a)

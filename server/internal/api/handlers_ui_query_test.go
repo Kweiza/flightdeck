@@ -129,8 +129,28 @@ func TestUIQueryFiltersMatchTheOldScreen(t *testing.T) {
 				t.Errorf("%s: 거르기 전 값 %s 가 바뀌었다: %v · %v - %v", c.name, k, vb[k], vq[k], all[k])
 			}
 		}
-		if _, ok := vq["branches"]; ok {
-			t.Errorf("%s: query.json 에 칸반 머리(branches)가 실렸다", c.name)
+		// query.json 은 칸반 머리(낡음 건강 · 조정 세션 줄)를 안 읽는다 - 갈래 집계(거르기 보기 · 묶음 이름)만 board.json 과 같고, 조정 세션
+		// 자리는 늘 null 이다(안 읽음).
+		if _, ok := vq["subproject_health"]; ok {
+			t.Errorf("%s: query.json 에 칸반 머리(subproject_health)가 실렸다", c.name)
+		}
+		qb, _ := vq["branches"].(map[string]any)
+		bb, _ := vb["branches"].(map[string]any)
+		if qb == nil || bb == nil || qb["coordinators"] != nil || qb["project_coordinator"] != nil ||
+			!jsonEqual(qb["project_share_open"], bb["project_share_open"]) || !jsonEqual(qb["notes"], bb["notes"]) {
+			t.Errorf("%s: query.json 갈래 집계 = %v - board.json %v 와 같은 집계에 조정 세션 자리 null 이어야 한다", c.name, qb, bb)
+		} else {
+			qs, _ := qb["branches"].([]any)
+			bs, _ := bb["branches"].([]any)
+			if len(qs) == 0 || len(qs) != len(bs) {
+				t.Errorf("%s: query.json 갈래 %d 개 · board.json %d 개", c.name, len(qs), len(bs))
+			}
+			for i := range qs {
+				q, b := qs[i].(map[string]any), bs[i].(map[string]any)
+				if q["coordinator"] != nil || q["kind"] != b["kind"] || q["name"] != b["name"] || q["text"] != b["text"] || !jsonEqual(q["open"], b["open"]) {
+					t.Errorf("%s: query.json 갈래 %v · board.json %v", c.name, q, b)
+				}
+			}
 		}
 	}
 }

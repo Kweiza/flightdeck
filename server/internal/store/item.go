@@ -383,12 +383,7 @@ func (s *Store) RemoveAfter(ctx context.Context, project, itemID string, a model
 // 증분 015 의 관례를 그대로 읽는다(009 가 target_project 에 쓴 것과 같은 어법).
 func (s *Store) Dependents(ctx context.Context, project, itemID string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM (
-		  SELECT DISTINCT a.project, a.item_id FROM item_after a
-		  JOIN item i ON i.project = a.project AND i.id = a.item_id
-		  WHERE COALESCE(a.dep_project, a.project) = ? AND a.dep_item = ?
-		    AND i.state IN ('open', 'claimed'))`,
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT DISTINCT a.project, a.item_id`+liveDependentsSQL+` AND a.dep_item = ?) d`,
 		project, itemID).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("종속 수 조회 실패(project=%q item=%q): %w",
@@ -413,14 +408,8 @@ func (s *Store) DependentItems(ctx context.Context, project, itemID string) ([]s
 	// ★ **교차 프로젝트 참조는 `프로젝트/항목` 으로 낸다.** 이 목록은 거절 문구에 그대로
 	//   실리는데, id 만 내면 사람이 자기 큐에서 그 이름을 찾다가 못 찾는다 — 그 항목은
 	//   다른 레포에 있다. 같은 프로젝트면 지금까지와 **글자 그대로 같은** 문자열이다.
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT
-		  CASE WHEN a.project = ? THEN a.item_id ELSE a.project || '/' || a.item_id END AS name
-		FROM item_after a
-		JOIN item i ON i.project = a.project AND i.id = a.item_id
-		WHERE COALESCE(a.dep_project, a.project) = ? AND a.dep_item = ?
-		  AND i.state IN ('open', 'claimed')
-		ORDER BY name`, project, project, itemID)
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT CASE WHEN a.project = ? THEN a.item_id ELSE a.project || '/' || a.item_id END AS name`+
+		liveDependentsSQL+` AND a.dep_item = ? ORDER BY name`, project, project, itemID)
 	if err != nil {
 		return nil, fmt.Errorf("종속 항목 조회 실패(project=%q item=%q): %w",
 			clip(project, 64), clip(itemID, 64), err)

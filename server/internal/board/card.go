@@ -86,6 +86,22 @@ func Summary(body string) string {
 	return ""
 }
 
+// JudgmentLineRunes 는 표 보기의 마지막 판단 한 줄의 룬 상한이다.
+const JudgmentLineRunes = 120
+
+// JudgmentLine 은 판단 하나의 한 줄이다: 제목의 첫 비지 않은 줄, 제목이 비었으면 본문의 첫 비지 않은 줄(앞뒤 공백 걷음), JudgmentLineRunes
+// 에서 자른다. 순수 함수다(표 보기의 마지막 판단 칸 - 원장은 앞 몇백 글자만 읽어 넘긴다).
+func JudgmentLine(title, body string) string {
+	for _, src := range []string{title, body} {
+		for _, line := range splitLines(src) {
+			if line = strip(line); line != "" {
+				return clipRunes(line, JudgmentLineRunes)
+			}
+		}
+	}
+	return ""
+}
+
 // IsHumanNote 는 보드가 남긴 사람 노트인가다: 제목 머리가 NoteMark 이고 세션이 없다(보드는 세션 없이 쓴다). 순수 함수다.
 // 세션이 NoteMark 제목을 흉내 내 쓴 노트는 사람 노트가 아니다 - 고른 보기 · 수신함이 믿는 기준이라서.
 func IsHumanNote(j model.Judgment) bool {
