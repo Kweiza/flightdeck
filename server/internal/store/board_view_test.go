@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -62,6 +63,15 @@ func TestMigrateDownDropsOnlyEmptyViewTables(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), table+" 1행") || !strings.Contains(err.Error(), "아무것도 바꾸지 않았다") {
 			t.Fatalf("행이 있는 표(%s)를 내렸거나 사유가 다르다: %v", table, err)
 		}
+		// 거절 글이 잃는 것과 되돌리는 길(판올림 전 덤프)을 댄다 - 「추가 전용 개정」(024 의 글)이 아니고, 없는 관리 길을 권하지 않는다.
+		for _, want := range []string{"저장된 보기 · 탭 자리를 잃는다", "fd migrate --rollback", "FD_BACKUP_DIR"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("내림 거절 글에 %q 가 없다: %v", want, err)
+			}
+		}
+		if strings.Contains(err.Error(), "추가 전용 개정") {
+			t.Fatalf("보기 표의 내림 거절 글이 개정 이력의 글이다: %v", err)
+		}
 		if v := pgCount(t, s, `SELECT max(version) FROM schema_version`); v != 28 {
 			t.Fatalf("거절했는데 판이 %d 다", v)
 		}
@@ -89,8 +99,9 @@ func insertView(t *testing.T, s *Store, id, project, owner, by string) {
 	t.Helper()
 	now := time.Now().UTC()
 	if err := s.Tx(context.Background(), func(tx *Tx) error {
-		return tx.InsertBoardView(model.BoardView{ID: id, Project: project, Owner: owner, Name: "보기", Kind: "table", Spec: `{}`, Rev: 1,
+		_, err := tx.InsertBoardView(model.BoardView{ID: id, Project: project, Owner: owner, Name: "보기", Kind: "table", Spec: `{}`, Rev: 1,
 			CreatedBy: by, CreatedAt: now, UpdatedBy: by, UpdatedAt: now})
+		return err
 	}); err != nil {
 		t.Fatalf("보기 넣기: %v", err)
 	}
@@ -118,7 +129,7 @@ func TestBoardViewStoreScopesAndRemoval(t *testing.T) {
 			return strings.Join(out, ",")
 		}
 		for _, c := range []struct{ project, account, want string }{
-			{"p", "a1", "1,2"}, {"p", "a2", "1,3"}, {"p", "", "1"}, {"q", "a1", "4"}, {"r", "a1", ""},
+			{"p", "a1", "1,2"}, {"p", "a2", "1,3"}, {"p", "", "1"}, {"q", "a1", "4"},
 		} {
 			views, prefs, err := s.BoardViews(ctx, c.project, c.account)
 			if err != nil {
@@ -127,6 +138,11 @@ func TestBoardViewStoreScopesAndRemoval(t *testing.T) {
 			if got := ids(views); got != c.want || len(prefs) != 0 {
 				t.Errorf("%s · %q 가 보는 보기 = %q(탭 %d) - %q 여야 한다", c.project, c.account, got, len(prefs), c.want)
 			}
+		}
+		// 없는 프로젝트는 빈 목록이 아니라 없음이다(읽기 스냅숏 안에서 잰다 - 화면이 404 하나를 본다).
+		var nf *NotFoundError
+		if _, _, err := s.BoardViews(ctx, "r", "a1"); !errors.As(err, &nf) {
+			t.Errorf("없는 프로젝트의 보기 목록 = %v - NotFoundError 여야 한다", err)
 		}
 
 		err := s.Tx(ctx, func(tx *Tx) error {
@@ -138,10 +154,10 @@ func TestBoardViewStoreScopesAndRemoval(t *testing.T) {
 				t.Fatal("없는 보기를 찾았다")
 			}
 			v.Name, v.Rev = "고친 이름", 2
-			if err := tx.UpdateBoardView(v, 5); err == nil {
+			if _, err := tx.UpdateBoardView(v, 5); err == nil {
 				t.Fatal("다른 개정(5)의 고치기가 닿았다")
 			}
-			if err := tx.UpdateBoardView(v, 1); err != nil {
+			if _, err := tx.UpdateBoardView(v, 1); err != nil {
 				return err
 			}
 			if n, err := tx.CountBoardViews("p", ""); err != nil || n != 1 {
@@ -191,6 +207,42 @@ func TestBoardViewStoreScopesAndRemoval(t *testing.T) {
 		}
 		if n := pgCount(t, s, `SELECT count(*) FROM board_view WHERE project = 'q'`); n != 1 {
 			t.Fatal("p 를 지우면서 q 의 보기가 사라졌다")
+		}
+	})
+}
+
+// TestBoardViewWritesReturnTheStoredRow 는 보기 넣기 · 고치기가 원장에 남은 꼴을 돌려주는가다: 나노초가 든 시각으로 써도 돌려받은 시각이 다시
+// 읽은 행의 시각(저장 해상도 - 마이크로초)과 같다. 응답 · 멱등 기록이 이 값을 싣는다 - 시계가 나노초인 기계에서 만든 응답과 목록이 갈리지 않게.
+func TestBoardViewWritesReturnTheStoredRow(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		subprojectAccount(t, s, "a1")
+		at := time.Date(2026, 12, 5, 1, 2, 3, 123456789, time.UTC)
+		var made, upd model.BoardView
+		if err := s.Tx(ctx, func(tx *Tx) error {
+			var err error
+			if made, err = tx.InsertBoardView(model.BoardView{ID: "v00000000000000a1", Project: "p", Name: "보기", Kind: "table", Spec: `{}`, Rev: 1,
+				CreatedBy: "a1", CreatedAt: at, UpdatedBy: "a1", UpdatedAt: at}); err != nil {
+				return err
+			}
+			next := made
+			next.Rev, next.Name, next.UpdatedAt = 2, "고친 보기", at.Add(time.Second)
+			upd, err = tx.UpdateBoardView(next, 1)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		views, _, err := s.BoardViews(ctx, "p", "a1")
+		if err != nil || len(views) != 1 {
+			t.Fatalf("보기 목록 = %v (%v)", views, err)
+		}
+		got := views[0]
+		if !made.CreatedAt.Equal(got.CreatedAt) || made.CreatedAt.Nanosecond()%1000 != 0 {
+			t.Errorf("넣기가 돌려준 만든 때 %v - 다시 읽은 %v 와 같아야 한다(저장 해상도)", made.CreatedAt, got.CreatedAt)
+		}
+		if !upd.UpdatedAt.Equal(got.UpdatedAt) || upd.UpdatedAt.Nanosecond()%1000 != 0 || got.Rev != 2 {
+			t.Errorf("고치기가 돌려준 고친 때 %v - 다시 읽은 %v 와 같아야 한다", upd.UpdatedAt, got.UpdatedAt)
 		}
 	})
 }

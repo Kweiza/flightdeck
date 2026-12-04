@@ -29,8 +29,8 @@ type BoardQueryInput struct {
 // BoardQueryView 는 거른 카드 집합 한 장이다.
 //
 // Counts 는 거르기 전 열마다의 수(끝남은 원장의 닫힌 항목 전체 수 - 칸반 머리와 같은 뜻), Matched 는 읽은 카드 중 거르기에 맞은 열마다의
-// 수다(끝남은 읽은 장 안에서). DoneRead 는 거르기 전에 읽은 끝남 장 수(「더 보기」의 재료), Labels 는 거르기 전 카드의 꼬리표 전부(글자 순 -
-// 꼬리표 거르기의 보기)다. Unresolved 는 이번 답에 적용하지 못한 거르기 키다: 갈래 축을 못 읽었거나(실패 한 줄 subproject) 갈래가 없는
+// 수다(끝남은 읽은 장 안에서). DoneRead 는 거르기 전에 읽은 끝남 장 수(「더 보기」의 재료), Labels 는 거르기 전 카드의 꼬리표 중 꼬리표 거르기
+// 꼴을 지나는 것 전부(글자 순 - 꼬리표 거르기의 보기, board.FilterValueOK - 보인 꼬리표는 고르면 거른다)다. Unresolved 는 이번 답에 적용하지 못한 거르기 키다: 갈래 축을 못 읽었거나(실패 한 줄 subproject) 갈래가 없는
 // 프로젝트면 branch 를 거르지 않고 여기에 싣는다(안 보임 ≠ 없음 - 화면이 「갈래 거르기 꺼짐」을 말한다).
 type BoardQueryView struct {
 	Project    string         `json:"project"`
@@ -47,9 +47,9 @@ type BoardQueryView struct {
 	Derived
 }
 
-// BoardQuery 는 프로젝트 하나의 거른 카드 집합을 낸다(/ui/query.json).
+// BoardQuery 는 프로젝트 하나의 거른 카드 집합을 낸다(/ui/query.json). 칸반 머리가 없으니 낡음(건강) 축은 안 읽는다.
 func (s *Service) BoardQuery(ctx context.Context, in BoardQueryInput) (BoardQueryView, error) {
-	q, err := s.buildBoardQuery(ctx, in)
+	q, err := s.buildBoardQuery(ctx, in, false)
 	if err != nil {
 		return BoardQueryView{}, err
 	}
@@ -69,8 +69,9 @@ type boardQuery struct {
 }
 
 // buildBoardQuery 는 질의 한 장을 짓는다: 계정 없는 주체의 @me 거절(400 filter_needs_account - 원장을 읽기 전) → 열람 관문 → 한 읽기
-// 스냅숏 → 카드마다 칸반 카드(열 · 표지 · 사람 축 · 내 차례 · 갈래 · 가족 · 선행)를 짓고 거르기 전 수를 센 뒤 거르기.
-func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput) (*boardQuery, error) {
+// 스냅숏 → 카드마다 칸반 카드(열 · 표지 · 사람 축 · 내 차례 · 갈래 · 가족 · 선행)를 짓고 거르기 전 수를 센 뒤 거르기. health 면 같은 스냅숏에서
+// 낡음 축도 읽는다(칸반 머리만 - store.BoardAxes.Health).
+func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, health bool) (*boardQuery, error) {
 	f := in.Filter
 	if f.UsesMe() && principalOf(ctx).AccountID == "" {
 		return nil, &board.FilterError{Code: board.CodeFilterNeedsAccount, Key: "@me",
@@ -87,6 +88,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput) (*boa
 	}
 	done := KanbanDone(in.Done)
 	axes := s.kanbanAxes()
+	axes.Health = health
 	snap, err := s.st.BoardSnapshot(ctx, project, done, axes)
 	if err != nil {
 		return nil, err
@@ -143,7 +145,9 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput) (*boa
 			view.DoneRead++
 		}
 		for _, l := range c.Labels {
-			labels[l] = true
+			if board.FilterValueOK(board.FilterLabel, l) {
+				labels[l] = true
+			}
 		}
 		if !match.Match(cardFacts(kc, it, at, facts), viewerID) {
 			return
@@ -174,12 +178,14 @@ func columnZero() map[string]int {
 
 // cardFacts 는 지은 칸반 카드 kc 와 그 원장 항목 it · 갈래 at(nil = 갈래 축 못 읽음) · 사람 축 사실에서 거르기 사실을 뽑는다. 순수 함수다.
 // 작업자 · 기기는 화면이 그리는 값(People.Worker)과 같은 세션의 것이다 - 계정은 판정 전 원값(그 세션의 계정 id), 기기는 그린 이름.
+// 작업 중 사용자는 셋으로 가른다: 작업 세션 참조(선점 · 띄운 세션)가 없으면 「없음」(@none), 참조한 세션 행과 그 계정을 읽었으면 그 계정,
+// 그 밖(세션 행이 원장에 없다 · 계정 없는 세션)은 「모름」(WorkerKnown 거짓 - 화면의 「미확인」과 같은 카드, 어느 worker 값에도 안 든다).
 func cardFacts(kc KanbanCard, it model.Item, at *judge.SubprojectAttach, facts board.PeopleFacts) board.CardFacts {
 	key, known := board.BranchKey(at)
 	cf := board.CardFacts{Card: kc.Card, Branch: key, BranchKnown: known, Assignee: it.Assignee, Author: facts.CreatedBy,
-		Parent: it.Parent, MyTurn: kc.MyTurn}
-	if facts.Worker != nil {
-		cf.Worker = facts.Worker.AccountID
+		Parent: it.Parent, MyTurn: kc.MyTurn, WorkerKnown: facts.Worker == nil}
+	if w := facts.Worker; w != nil && w.Found && w.AccountID != "" {
+		cf.Worker, cf.WorkerKnown = w.AccountID, true
 	}
 	if kc.People.Worker != nil {
 		cf.Machine = kc.People.Worker.Machine

@@ -353,3 +353,23 @@ func TestHealthBudgetRechecksAfterTheSets(t *testing.T) {
 		}
 	})
 }
+
+// TestBoardSnapshotHealthOnlyWhenAsked 는 칸반 스냅숏의 건강 축이 물을 때만 읽히는가다(BoardAxes.Health): 구조 축만 묻는 질의 한 장
+// (/ui/query.json - 머리가 없다)은 정의가 있어도 건강 질의를 안 하고(끼움이 한 번도 안 불린다) Health 가 nil 이다. 칸반은 묻고 읽는다.
+func TestBoardSnapshotHealthOnlyWhenAsked(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		healthLedger(t, s)
+		var asked []string
+		s.healthFault = func(st string) bool { asked = append(asked, st); return false }
+		t.Cleanup(func() { s.healthFault = nil })
+		off, err := s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true})
+		if err != nil || off.Structure == nil || off.Structure.Health != nil || len(asked) != 0 || len(off.Structure.Branch.Source.Defs) != 1 {
+			t.Fatalf("건강을 안 물은 스냅숏 = %v, 건강 %+v, 질의 %v", err, off.Structure, asked)
+		}
+		on, err := s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true, Health: true})
+		if err != nil || on.Structure == nil || on.Structure.Health == nil || len(asked) == 0 {
+			t.Fatalf("건강을 물은 스냅숏 = %v, 건강 %+v, 질의 %v", err, on.Structure, asked)
+		}
+	})
+}

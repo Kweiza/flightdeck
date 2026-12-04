@@ -27,7 +27,10 @@ import (
 // ★ 판정(행 재읽기 · 본 개정 번호 · 상한 · 지우기 권한 · 탭 지문 · 보이는 보기)과 쓰기 · 멱등 기록은 한 쓰기 트랜잭션(전역 잠금)이다. 시각도
 //   트랜잭션 안에서 읽는다. 거절은 아무것도 안 남긴다(트랜잭션이 되감긴다 - 상태에 기댄 거절이 같은 키에 굳지 않는다).
 // ★ 남의 개인 보기는 읽기 · 쓰기 · 탭 모두 「없음」(404)이다 - 관리자에게도 있음을 안 알린다.
-// ★ 쓰기는 계정 주체(기기 토큰 · 화면 세션)만 한다(canWriteAsAccount). 계정 없는 주체(공용 토큰 · 무인증)는 공용 보기를 읽기만 한다.
+// ★ 쓰기는 계정 주체(기기 토큰 · 화면 세션)만 한다(canWriteAsAccount). 계정 없는 주체(공용 토큰 · 무인증)는 공용 보기를 읽기만 한다. 쓰는 길은
+//   화면 경로(/ui/*)뿐이라 응답의 쓰기 표시(can_write · can_delete)는 화면 쓰기 문까지 지나는 주체에만 참이다(viewScreenWriter).
+// ★ 없는 프로젝트는 읽기 · 쓰기 모두 404 하나다(읽기는 그 읽기 트랜잭션, 쓰기는 그 쓰기 트랜잭션에서 프로젝트를 잰다).
+// ★ 재생도 지금 주체로 다시 잰다: 첫 처리가 관리자 권한에만 기댄 지우기면 응답에 그 근거(authority)가 남고, 재생 앞에서 지금도 관리자인지 본다.
 
 // 보기 상한 · 거절 코드다.
 const (
@@ -82,14 +85,15 @@ type ViewRow struct {
 	CreatedAt  time.Time       `json:"created_at"`
 	UpdatedBy  string          `json:"updated_by"`
 	UpdatedAt  time.Time       `json:"updated_at"`
-	CanDelete  bool            `json:"can_delete"`
+	// CanDelete 는 이 주체가 화면에서 이 보기를 지울 수 있는가다(viewScreenWriter 와 CanDeleteView 둘 다).
+	CanDelete bool `json:"can_delete"`
 }
 
 // viewRow 는 원장 행 v 를 주체 p 가 보는 응답 꼴로 옮긴다. 순수 함수다.
 func viewRow(v model.BoardView, p auth.Principal) ViewRow {
 	row := ViewRow{ID: v.ID, Project: v.Project, Name: v.Name, Kind: v.Kind, Personal: v.Owner != "", Spec: json.RawMessage("null"),
 		Rev: v.Rev, CreatedBy: v.CreatedBy, CreatedAt: v.CreatedAt, UpdatedBy: v.UpdatedBy, UpdatedAt: v.UpdatedAt,
-		CanDelete: CanDeleteView(p, v)}
+		CanDelete: viewScreenWriter(p) && CanDeleteView(p, v)}
 	if json.Valid([]byte(v.Spec)) {
 		row.Spec = json.RawMessage(v.Spec)
 	}
@@ -114,6 +118,19 @@ func CanDeleteView(p auth.Principal, v model.BoardView) bool {
 		return v.Owner == p.AccountID
 	}
 	return v.CreatedBy == p.AccountID || p.Admin()
+}
+
+// deleteByAdmin 은 주체 p 의 보기 v 지우기가 관리자 권한에만 기대는가다(공용 보기이고 만든 사람이 아니다). 순수 함수다. 그 지우기의 응답은
+// 근거(ViewAuthorityAdmin)를 싣고, 같은 키의 재생은 지금도 관리자일 때만 한다(viewReplayGate).
+func deleteByAdmin(p auth.Principal, v model.BoardView) bool {
+	return v.Owner == "" && v.CreatedBy != p.AccountID && p.Admin()
+}
+
+// viewScreenWriter 는 주체 p 가 보기 · 탭 쓰기 화면 경로(/ui/views · /ui/view-prefs)를 실제로 지나는가다: 화면 쓰기 문(auth.JudgeScreenWriter
+// - 기기 · 공용 Bearer 403)과 보기 쓰기 주체 판정(PermitView) 둘 다. 순수 함수다. 응답의 쓰기 표시(can_write · can_delete)가 이것을 쓴다 - 기기
+// 토큰의 목록 읽기가 「쓸 수 있다」를 말하면 화면이 403 으로 갈 단추를 그린다.
+func viewScreenWriter(p auth.Principal) bool {
+	return auth.JudgeScreenWriter(p).OK && PermitView(p) == nil
 }
 
 // PermitView 는 보기 · 탭 쓰기의 주체 판정이다(403 view_forbidden). 잠금 밖 관문과 쓰기 트랜잭션 안의 주체 재판정(store.Actor.Permit)이
@@ -146,7 +163,8 @@ type ViewsView struct {
 	} `json:"limits"`
 }
 
-// Views 는 프로젝트 하나의 보기 목록을 낸다(/ui/views.json). 열람 관문은 칸반과 같다(GateTargetProject - 세션 없음). 아무것도 쓰지 않는다.
+// Views 는 프로젝트 하나의 보기 목록을 낸다(/ui/views.json). 열람 관문은 칸반과 같다(GateTargetProject - 세션 없음). 없는 프로젝트는 그 읽기
+// 트랜잭션에서 404 다(store.BoardViews). 아무것도 쓰지 않는다.
 func (s *Service) Views(ctx context.Context, project string) (ViewsView, error) {
 	project, err := s.GateTargetProject(ctx, "", project)
 	if err != nil {
@@ -157,7 +175,7 @@ func (s *Service) Views(ctx context.Context, project string) (ViewsView, error) 
 	if err != nil {
 		return ViewsView{}, err
 	}
-	out := ViewsView{Project: project, Views: viewTabs(views, prefs, p), PrefsRev: ViewPrefsRev(prefs), CanWrite: PermitView(p) == nil}
+	out := ViewsView{Project: project, Views: viewTabs(views, prefs, p), PrefsRev: ViewPrefsRev(prefs), CanWrite: viewScreenWriter(p)}
 	out.Limits.Public, out.Limits.Personal = ViewPublicMax, ViewPersonalMax
 	return out, nil
 }
@@ -215,11 +233,33 @@ type ViewInput struct {
 	Idem                        TxIdem
 }
 
-// ViewResult 는 보기 쓰기 한 건의 결과이자 응답의 꼴이다. 지우면 View 가 null 이다.
+// ViewResult 는 보기 쓰기 한 건의 결과이자 응답의 꼴이다. 지우면 View 가 null 이다. Authority 는 그 쓰기가 기댄 권한의 근거다 - 관리자
+// 권한에만 기댄 지우기(남이 만든 공용 보기)면 ViewAuthorityAdmin 이다. 이 본문이 같은 트랜잭션의 멱등 기록(보드 이름 공간)이라, 같은 키의
+// 재생은 그 근거를 지금 주체로 다시 잰다(viewReplayGate).
 type ViewResult struct {
 	Op        string   `json:"op"`
 	View      *ViewRow `json:"view"`
 	Unchanged bool     `json:"unchanged"`
+	Authority string   `json:"authority,omitempty"`
+}
+
+// ViewAuthorityAdmin 은 관리자 권한에만 기댄 보기 쓰기의 근거다(ViewResult.Authority).
+const ViewAuthorityAdmin = "admin"
+
+// viewDeleteForbidden 은 공용 보기 지우기 권한이 없다는 거절이다(첫 처리 · 재생이 같은 글).
+func viewDeleteForbidden() error {
+	return &ViewError{Status: http.StatusForbidden, Code: CodeViewDeleteForbidden,
+		Reason:   "공용 보기는 만든 사람이나 관리자가 지운다",
+		Guidance: "만든 사람이나 관리자에게 부탁하거나, 내 개인 보기로 따로 만들어 써라."}
+}
+
+// viewReplayGate 는 보기 쓰기 재생의 재인가다: 첫 응답 first 가 관리자 권한에 기댔으면(Authority) 지금 주체 now 도 관리자여야 한다 - 강등 뒤
+// 같은 키의 재시도가 관리자 권한의 결과를 다시 받지 않는다(403, 쓰기 0). 순수 함수다.
+func viewReplayGate(now auth.Principal, first ViewResult) error {
+	if first.Authority == ViewAuthorityAdmin && !now.Admin() {
+		return viewDeleteForbidden()
+	}
+	return nil
 }
 
 var viewIDRE = regexp.MustCompile(`^v[0-9a-f]{16}$`)
@@ -242,7 +282,7 @@ func shapeView(in ViewInput) (canon string, err error) {
 		return "", bad("expected_rev(화면이 본 보기 개정 번호, 1 이상)가 없다")
 	case in.Op != ViewCreate && in.Personal != nil:
 		return "", bad("personal 은 만들기에만 있다 - 공용 · 개인은 못 바꾼다(새로 만들고 지워라)")
-	case in.Op == ViewDelete && (in.Name != "" || in.Kind != "" || len(in.Spec) > 0):
+	case in.Op == ViewDelete && (in.Name != "" || in.Kind != "" || board.ViewSpecGiven(in.Spec)):
 		return "", bad("지우기는 name · kind · spec 을 안 받는다")
 	case !writes:
 		return "", nil
@@ -263,8 +303,9 @@ func shapeView(in ViewInput) (canon string, err error) {
 // ReviseView 는 보기 하나를 만들거나 고치거나 지운다.
 //
 // 잠금 밖(쓰기 0): 꼴(400 bad_view · 거르기 코드) → 주체(403 view_forbidden) → 열람 관문(404).
-// 쓰기 트랜잭션 안(전역 잠금): 주체 재판정(RequireActor - 강등 · 끄기 뒤 403) → 같은 키면 재생 · 다른 요청이면 409 → 행 재읽기 → 판정
-// (만들기 상한 409 view_limit · 없음 404 · 지우기 권한 403 · 본 개정 409 view_rev_mismatch) → 쓰기 → 응답 바이트를 멱등 기록으로.
+// 쓰기 트랜잭션 안(전역 잠금): 주체 재판정(RequireActor - 강등 · 끄기 뒤 403) → 프로젝트(404) → 같은 키면 재생(관리자 권한에 기댄 지우기면
+// 지금도 관리자여야 - viewReplayGate) · 다른 요청이면 409 → 행 재읽기 → 판정(만들기 상한 409 view_limit · 없음 404 · 지우기 권한 403 · 본 개정
+// 409 view_rev_mismatch) → 쓰기 → 응답 바이트를 멱등 기록으로.
 func (s *Service) ReviseView(ctx context.Context, in ViewInput) (TxOutcome[ViewResult], error) {
 	canon, err := shapeView(in)
 	if err != nil {
@@ -274,7 +315,7 @@ func (s *Service) ReviseView(ctx context.Context, in ViewInput) (TxOutcome[ViewR
 	if err != nil {
 		return TxOutcome[ViewResult]{}, err
 	}
-	return viewTx(s, ctx, p, in.Idem, func(t *store.Tx, now auth.Principal) (ViewResult, int, error) {
+	return viewTx(s, ctx, p, project, in.Idem, viewReplayGate, func(t *store.Tx, now auth.Principal) (ViewResult, int, error) {
 		return reviseViewTx(t, now, project, in, canon, s.now())
 	})
 }
@@ -289,9 +330,10 @@ func (s *Service) viewGate(ctx context.Context, project string) (auth.Principal,
 	return p, project, err
 }
 
-// viewTx 는 보기 · 탭 쓰기의 쓰기 트랜잭션이다(같은 키 동시 둘은 retakeTxIdem): 주체 재판정(RequireActor - 강등 · 끄기 뒤 403) → 같은 키면
-// 재생 · 다른 요청이면 409 → judge(행 재읽기 · 판정 · 쓰기 - 결과와 상태) → 응답 바이트를 같은 트랜잭션의 멱등 기록으로.
-func viewTx[R any](s *Service, ctx context.Context, p auth.Principal, idem TxIdem,
+// viewTx 는 보기 · 탭 쓰기의 쓰기 트랜잭션이다(같은 키 동시 둘은 retakeTxIdem): 주체 재판정(RequireActor - 강등 · 끄기 뒤 403) → 프로젝트가
+// 원장에 있나(404 - 관문 GateTargetProject 는 세션 없는 화면 요청에서 있음을 안 잰다) → 같은 키면 재생(regate 가 있으면 첫 응답의 근거를 지금
+// 주체로 다시 잰다) · 다른 요청이면 409 → judge(행 재읽기 · 판정 · 쓰기 - 결과와 상태) → 응답 바이트를 같은 트랜잭션의 멱등 기록으로.
+func viewTx[R any](s *Service, ctx context.Context, p auth.Principal, project string, idem TxIdem, regate func(now auth.Principal, first R) error,
 	judge func(t *store.Tx, now auth.Principal) (R, int, error)) (TxOutcome[R], error) {
 	return retakeTxIdem(func(attempt int) (TxOutcome[R], error) {
 		var out TxOutcome[R]
@@ -300,7 +342,13 @@ func viewTx[R any](s *Service, ctx context.Context, p auth.Principal, idem TxIde
 			if err != nil {
 				return err
 			}
+			if _, err := t.GetProject(project); err != nil {
+				return err
+			}
 			if done, err := replayTxIdem(t, idem, txIdemConflict(), &out); done || err != nil {
+				if err == nil && regate != nil {
+					err = regate(now, out.Result)
+				}
 				return err
 			}
 			res, status, err := judge(t, now)
@@ -334,9 +382,9 @@ func reviseViewTx(t *store.Tx, now auth.Principal, project string, in ViewInput,
 		if err != nil {
 			return res, 0, err
 		}
-		v := model.BoardView{ID: id, Project: project, Owner: owner, Name: in.Name, Kind: in.Kind, Spec: canon, Rev: 1,
-			CreatedBy: now.AccountID, CreatedAt: at, UpdatedBy: now.AccountID, UpdatedAt: at}
-		if err := t.InsertBoardView(v); err != nil {
+		v, err := t.InsertBoardView(model.BoardView{ID: id, Project: project, Owner: owner, Name: in.Name, Kind: in.Kind, Spec: canon, Rev: 1,
+			CreatedBy: now.AccountID, CreatedAt: at, UpdatedBy: now.AccountID, UpdatedAt: at})
+		if err != nil {
 			return res, 0, err
 		}
 		row := viewRow(v, now)
@@ -351,9 +399,7 @@ func reviseViewTx(t *store.Tx, now auth.Principal, project string, in ViewInput,
 		return res, 0, viewNotFound(in.ID)
 	}
 	if in.Op == ViewDelete && !CanDeleteView(now, v) {
-		return res, 0, &ViewError{Status: http.StatusForbidden, Code: CodeViewDeleteForbidden,
-			Reason:   "공용 보기는 만든 사람이나 관리자가 지운다",
-			Guidance: "만든 사람이나 관리자에게 부탁하거나, 내 개인 보기로 따로 만들어 써라."}
+		return res, 0, viewDeleteForbidden()
 	}
 	if *in.ExpectedRev != v.Rev {
 		return res, 0, &ViewError{Status: http.StatusConflict, Code: CodeViewRevMismatch,
@@ -361,6 +407,9 @@ func reviseViewTx(t *store.Tx, now auth.Principal, project string, in ViewInput,
 			Guidance: "보기 목록을 다시 읽고 지금 값을 본 뒤 다시 해라.", Current: map[string]int64{"rev": v.Rev}}
 	}
 	if in.Op == ViewDelete {
+		if deleteByAdmin(now, v) {
+			res.Authority = ViewAuthorityAdmin
+		}
 		return res, http.StatusOK, t.DeleteBoardView(v.ID, v.Rev)
 	}
 	if v.Name == in.Name && v.Kind == in.Kind && v.Spec == canon {
@@ -370,7 +419,7 @@ func reviseViewTx(t *store.Tx, now auth.Principal, project string, in ViewInput,
 	}
 	prev := v.Rev
 	v.Name, v.Kind, v.Spec, v.Rev, v.UpdatedBy, v.UpdatedAt = in.Name, in.Kind, canon, prev+1, now.AccountID, at
-	if err := t.UpdateBoardView(v, prev); err != nil {
+	if v, err = t.UpdateBoardView(v, prev); err != nil {
 		return res, 0, err
 	}
 	row := viewRow(v, now)
@@ -389,9 +438,11 @@ func newViewID() (string, error) {
 
 // ViewPrefsInput 은 탭 쓰기 한 건이다: 보는 사람(ctx 의 계정)의 그 프로젝트 탭 자리 · 숨김을 통째로 갈아 끼운다. Order 의 자리가 Position
 // 이고(없는 보기는 자리 행이 지워진다), Hidden 은 Order 안의 숨길 보기다. ExpectedPrefs 는 화면이 본 지문(ViewsView.PrefsRev)이다.
+// Order · Hidden 은 둘 다 명시하는 칸이다: nil(안 보냄 · JSON null)은 거절이고, 빈 목록만 「모두 비움 · 숨김 없음」이다 - 통째로 갈아 끼우는
+// 쓰기라 칸 하나를 빠뜨린 요청이 사람의 탭 순서 · 숨김을 말없이 지우지 않게.
 type ViewPrefsInput struct {
 	Project       string
-	Order, Hidden []string
+	Order, Hidden *[]string
 	ExpectedPrefs string
 	Idem          TxIdem
 }
@@ -415,25 +466,28 @@ func shapeViewPrefs(in ViewPrefsInput) ([]model.BoardViewPref, error) {
 		return nil, bad("프로젝트가 비었다 - project 를 채워라")
 	case in.ExpectedPrefs == "":
 		return nil, bad("expected_prefs(화면이 본 탭 지문 prefs_rev)가 없다")
-	case len(in.Order) > ViewPublicMax+ViewPersonalMax:
+	case in.Order == nil || in.Hidden == nil:
+		return nil, bad("order · hidden 은 둘 다 보내야 한다(빈 목록 [] 이 「모두 비움 · 숨김 없음」이다 - 안 보냄 · null 은 받지 않는다)")
+	case len(*in.Order) > ViewPublicMax+ViewPersonalMax:
 		return nil, bad(fmt.Sprintf("order 는 %d개까지다", ViewPublicMax+ViewPersonalMax))
 	}
-	out := make([]model.BoardViewPref, 0, len(in.Order))
-	for i, id := range in.Order {
+	order, hidden := *in.Order, *in.Hidden
+	out := make([]model.BoardViewPref, 0, len(order))
+	for i, id := range order {
 		if !viewIDRE.MatchString(id) {
 			return nil, bad(fmt.Sprintf("order 의 %q 가 보기 id 꼴이 아니다", clip(id, 32)))
 		}
-		if slices.Contains(in.Order[:i], id) {
+		if slices.Contains(order[:i], id) {
 			return nil, bad(fmt.Sprintf("order 에 %q 가 두 번 있다", id))
 		}
 		out = append(out, model.BoardViewPref{ViewID: id, Position: int64(i)})
 	}
-	for i, id := range in.Hidden {
-		j := slices.Index(in.Order, id)
+	for i, id := range hidden {
+		j := slices.Index(order, id)
 		switch {
 		case j < 0:
 			return nil, bad(fmt.Sprintf("hidden 의 %q 가 order 에 없다 - 숨김은 자리가 있는 보기만", clip(id, 32)))
-		case slices.Contains(in.Hidden[:i], id):
+		case slices.Contains(hidden[:i], id):
 			return nil, bad(fmt.Sprintf("hidden 에 %q 가 두 번 있다", id))
 		}
 		out[j].Hidden = true
@@ -443,7 +497,7 @@ func shapeViewPrefs(in ViewPrefsInput) ([]model.BoardViewPref, error) {
 
 // SetViewPrefs 는 보는 사람의 탭 자리 · 숨김을 갈아 끼운다.
 //
-// 잠금 밖(쓰기 0): 꼴(400) → 주체(403 view_forbidden) → 열람 관문(404). 쓰기 트랜잭션 안: 주체 재판정 → 재생 · 키 충돌 → 지금 자리의
+// 잠금 밖(쓰기 0): 꼴(400) → 주체(403 view_forbidden) → 열람 관문(404). 쓰기 트랜잭션 안: 주체 재판정 → 프로젝트(404) → 재생 · 키 충돌 → 지금 자리의
 // 지문을 expected_prefs 와 맞대(409 view_prefs_mismatch - 같은 사람의 두 탭 · 결과 모름 뒤 재전송이 남이 바꾼 값을 되돌리지 않게) →
 // 자리의 보기가 모두 내가 볼 수 있는 보기인가(404) → 갈아 끼우기(같으면 unchanged) → 멱등 기록.
 func (s *Service) SetViewPrefs(ctx context.Context, in ViewPrefsInput) (TxOutcome[ViewPrefsResult], error) {
@@ -455,7 +509,7 @@ func (s *Service) SetViewPrefs(ctx context.Context, in ViewPrefsInput) (TxOutcom
 	if err != nil {
 		return TxOutcome[ViewPrefsResult]{}, err
 	}
-	return viewTx(s, ctx, p, in.Idem, func(t *store.Tx, now auth.Principal) (ViewPrefsResult, int, error) {
+	return viewTx(s, ctx, p, project, in.Idem, nil, func(t *store.Tx, now auth.Principal) (ViewPrefsResult, int, error) {
 		res := ViewPrefsResult{Project: project, Prefs: next, PrefsRev: ViewPrefsRev(next)}
 		cur, err := t.ViewPrefs(project, now.AccountID)
 		if err != nil {

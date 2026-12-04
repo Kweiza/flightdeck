@@ -580,8 +580,11 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   지우면 그 프로젝트의 보기도 지운다(`projectRefTables` - 미리 세기와 지우기 루프가 같은 목록, 탭 자리는 CASCADE). 계정은 지우지 않는다(끄기만).
   이관 카탈로그는 두 표를 `pg.PGOnlyTables`(Since 28)에 두어 이관 · 대조는 판 28 대상에서 두 표가 있고 비었는지만 잰다. 판 28 → 27 내림은
   두 표가 **모두 비었을 때만**이다(증분 024 와 같은 `pg.NewTablesOnly` 갈래 - 보기가 하나라도 있으면 아무것도 안 바꾸고 거절, 자동으로 비우지
-  않는다). **판 27 바이너리는 판 28 원장을 열지 않는다** - 되돌리는 길은 ① 판 28 서버에서 보기를 모두 지움(화면 또는 `POST /ui/views
-  {op: delete}`) → ② 서버 정지 → ③ 28→27 내림 → ④ 옛 서버 기동, 또는 판올림 전에 뜬 판 27 덤프 복원이다.
+  않는다). **판 27 바이너리는 판 28 원장을 열지 않는다.** 보기를 비우는 관리 길은 없다(개인 보기는 주인만 화면에서 지운다 - 관리자도 남의 개인
+  보기는 못 본다) - 보기를 하나라도 저장했으면 되돌리는 길은 판올림 전에 뜬 판 27 덤프 복원(`fd migrate --rollback`, 그 덤프 뒤의 쓰기를 잃는다)
+  이다. 내림 거절 글이 표마다 잃는 것과 그 길(덤프 자리 `FD_BACKUP_DIR` · `--backup-dir`)을 댄다(`downTableLoss`). 두 표가 비었으면(보기를 한 번도
+  안 저장했거나 주인들이 다 지웠다) ① 서버 정지 → ② 28→27 내림 → ③ 옛 서버 기동이다. 섞인 판: 판 28 로 올린 뒤에는 옛 판(27) 서버의 쓰기를
+  멈춘다 - 옛 판은 보기 표를 몰라 보기가 있는 프로젝트를 지울 수 있다고 안내한 뒤 FK 로 되감긴다(FK 는 둔다 - 보기만 남는 고아 행을 막는다).
 - **부모 판정 표**(2026-12-03 - 서브태스크): 부모를 쓰는 길은 `store.Tx.SetParent` 하나이고 판정은 순수 함수 `judge.PlanParent` 하나다(입구 -
   add · finish 후속 · 사람 라우트 · 소급 - 가 모두 이것을 부른다). 같은 쓰기 트랜잭션 안에서 먼저 **쓰는 쪽**을 다시 잰다: 주체(`RequireActor` -
   철회 · 꺼짐은 `auth.ErrActorGone` 그대로), 세션이 있으면 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(부른 쪽이 꽂는 인가 -
@@ -2562,39 +2565,57 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   | `project` | 프로젝트 id 하나(필수 · 되풀이 거절) | 좌표 - 열람 관문(`GateTargetProject`)이 돌려준 프로젝트만 읽는다 |
   | `branch` | `share` · `subproject:<이름>` · `member:<id>` | 갈래(`judge.AttachOf` 의 열쇠 `board.BranchKey`). 갈래 축을 못 읽었거나 갈래가 없는 프로젝트면 거르지 않고 응답 `unresolved` 에 `branch` 를 싣는다 |
   | `column` | `waiting` · `owner` · `running` · `done` | 열 |
-  | `assignee` · `author` · `worker` | 계정 id · `@me` · `@none` | 담당자 · 만든 계정 · 작업 중 세션의 계정(사람 축 판정 전 원값). `@none` = 칸이 빔. 계정 없는 주체의 `@me` 는 400 `filter_needs_account` |
-  | `machine` | 기기 이름 | 작업 중 세션의 기기(화면이 그리는 이름 그대로) |
-  | `label` | 꼬리표 | 카드 꼬리표 칩에 정확히 있음 |
+  | `assignee` · `author` · `worker` | 계정 id · `@me` · `@none` | 담당자 · 만든 계정 · 작업 중 세션의 계정(사람 축 판정 전 원값). `@none` = 칸이 빔 - `worker` 는 작업 세션 참조(선점 · 띄운 세션)가 없는 카드만이고, 참조한 세션 행 · 그 계정을 못 읽은 카드(화면의 「미확인」)는 어느 `worker` 값에도 안 든다(모름을 없음으로 접지 않는다). 계정 없는 주체의 `@me` 는 400 `filter_needs_account` |
+  | `machine` | 기기 이름 | 작업 중 세션의 기기(화면이 그리는 이름 그대로 - 원문 맞대기) |
+  | `label` | 꼬리표 | 카드 꼬리표 칩에 정확히 있음(원문 맞대기 - `@ops` 같은 `@` 머리 · 앞뒤 공백도 꼬리표 값이다) |
   | `parent` | 부모 카드 id(같은 프로젝트) · `@none` · `@any` | 부모 좌표 |
   | `from` · `to` | RFC 3339(되풀이 거절) | [from, to) 에 카드의 때(닫혔으면 닫힌 때, 아니면 만든 때) |
-  | `q` | 낱말 | 제목 · id · 요약 · 커밋 sha · 꼬리표 · 열 꼬리표 · 사람: 줄의 대소문자 무시 부분 일치(앞뒤 공백 무시) |
+  | `q` | 낱말 | 제목 · id · 요약 · 커밋 sha · 꼬리표 · 열 꼬리표 · 사람: 줄의 대소문자 무시 부분 일치. 읽을 때 정규형으로 싣는다(탭 · 줄바꿈 → 공백, 앞뒤 공백 뺌 - 주소 · 저장된 보기가 같은 값) |
   | `turn` | `mine`(되풀이 거절) | 내 차례(`board.MyTurn`) - 칸반의 「내 차례」 |
 
-  꼴 밖 값(빈 값 · 공백뿐 q · 앞뒤 공백 있는 id · 제어 문자 · 키당 값 50 넘음 · 값 200 바이트 넘음 · from ≥ to)은 400 `bad_filter` 다(원장 읽기
-  전). 값이 원장에 있는지는 재지 않는다 - 없는 계정 · 부모면 맞는 카드가 없는 것이 사실이다. 입력은 질의(`board.ParseFilterQuery` - 원문을 먼저
+  꼴 밖 값(빈 값 · 공백뿐 q · 앞뒤 공백 있는 계정 · 부모 · 갈래 id · 제어 문자(q 의 탭 · 줄바꿈은 공백으로 편다) · 키당 값 50 넘음 · 값 200 바이트
+  넘음(q 도 바이트 - 한 규칙) · from ≥ to)은 400 `bad_filter` 다(원장 읽기 전). 특수 값(`@` 머리)은 특수 값이 있는 축(계정 셋 · 부모)에만 예약이고,
+  꼬리표 · 기기 이름은 원장 원문을 그대로 맞댄다(비지 않은 UTF-8 · 200 바이트만 잰다). 값이 원장에 있는지는 재지 않는다 - 없는 계정 · 부모면 맞는
+  카드가 없는 것이 사실이다. 입력은 질의(`board.ParseFilterQuery` - 원문을 먼저
   해석해 깨진 쌍은 400 `bad_query`)와 보기 spec 의 `filter`(`board.ParseFilterJSON`) 둘이고 같은 검사를 지난다. `Filter.Query()` 가 질의 꼴로
   되돌린다(보기 → 화면 주소). 화면은 `projects.json` 의 `filter_keys` 로 주소의 거르기 키를 가려 칸반 질의에 싣는다(키 표를 화면에 두 벌 두지 않는다).
 - **질의**(`GET /ui/query.json?project&done&<거르기>` - `service.BoardQuery`): 칸반과 같은 한 읽기 스냅숏으로 카드마다 칸반 카드(열 · 표지 ·
   사람 축 · 내 차례 · 갈래 · 가족)에 `after`(선행 조건 - 카드 선행이면 프로젝트를 늘 채운다)를 더해 짓고, 다 지은 뒤 `Filter.Match` 로 거른다.
   머리는 `filter`(정규) · `counts`(거르기 전 - 칸반 머리와 같은 뜻) · `matched`(거른 뒤 열마다, 끝남은 읽은 장 안에서) · `done` ·
-  `done_read`(거르기 전 읽은 끝남 장 수 - 「더 보기」) · `labels`(거르기 전 꼬리표 전부 - 꼬리표 거르기의 보기) · `unresolved` · `cards` 다.
+  `done_read`(거르기 전 읽은 끝남 장 수 - 「더 보기」) · `labels`(거르기 전 꼬리표 중 꼬리표 거르기 꼴을 지나는 것 - `board.FilterValueOK`, 보인
+  꼬리표는 고르면 거른다) · `unresolved` · `cards` 다. 선행은 이번 스냅숏에 실린 카드 id 만 묶어 읽는다(`project = ? AND item_id IN (…)` 500 개
+  묶음 - `item_after_by_item` 색인). 질의 한 장은 칸반 머리가 없어 서브 프로젝트 건강 축을 안 읽는다(`BoardAxes.Health`).
   칸반(`GET /ui/board.json`)은 같은 함수(`KanbanQuery`)에 칸반 머리(`branches` · `subproject_health` · 조정 세션 줄)를 더한 것이고, 머리 ·
   못 채운 사람 축 게이지는 거르기 전 카드로 짓는다. 칸반 화면의 검색 · 꼬리표 · 갈래 · 담당자 · 내 차례 거르기는 이 질의로 서버가 한다 - 화면 JS 에
   거르기 판정이 없다. 거르지 않은 칸반 응답은 옮기기 전과 같다(새 칸만 더했다 - 기준 파일과 바이트로 맞대는 시험).
+- **칸반 화면 주소**(순수 덩이 `filterState` · `filterParams` · `viewAddress` · `boardFresh`): 주소 → 거르기 상태 → 주소가 고정점이다. 머리 칸
+  (검색 · 꼬리표 · 갈래 · 담당자)은 값 하나일 때만 머리 칸이고, 되풀이한 머리 칸 키와 머리 칸 밖 키(`column` · `author` · `parent` …)는 「주소
+  거르기: 키=값 [끄기] … [거르기 지우기]」 칩으로 보이며 그대로 질의에 싣는다(조용히 버리지 않는다). 내 차례 기본값(켬)은 거르기 키가 하나도
+  없는 주소(첫 방문)에만이고, 화면이 다시 쓰는 주소는 `turn=mine` · `view=all` 을 늘 적는다. 저장된 보기를 여는 주소는 그 `query` 에 `turn` 이
+  없으면 `view=all` 을 붙인 것이다 - 보기 → 주소 → `board.json` 이 같은 거르기다. 거르기가 400(`bad_filter` · `filter_unknown_key` ·
+  `filter_needs_account` · `bad_query`)이면 칸반 대신 거절 글과 [거르기 지우기]를 보이고 읽기 실패로 세지 않는다(같은 질의는 같은 거절). 거르기를
+  바꾸면 옛 질의를 버린다: 답은 보낸 질의(차례 · 프로젝트 · 거르기 · 끝남 장 수)가 지금 질의일 때만 그리고, 새 질의는 앞 읽기의 실패 · 물러남 ·
+  진행 중을 기다리지 않고 바로 간다(갱신기 `requery`).
 - **저장된 보기**(`GET /ui/views.json?project` · `POST /ui/views`): 보기 하나 = 이름(1~80자) · 종류(kanban · table · timeline) · spec(`filter` ·
-  `group` 두 단계까지 · `columns` · `sort` - 키 표가 닫혀 있고 모르는 칸 · 키는 400 `bad_view`, 8 KiB). spec 의 filter 는 project 를 안 받는다
-  (좌표는 보기 칸이다). 목록은 그 프로젝트의 공용 + 내 개인 보기를 내 탭 순서(자리 있는 것 다음 만든 때 · id 순)로 내고, 보기마다 `query`(화면
-  주소 꼴) · `can_delete` · `position` · `hidden`, 머리에 `prefs_rev`(탭 지문) · `can_write` · 상한을 싣는다. 쓰기는 `{op: create|update|delete,
+  `group` 두 단계까지 · `columns` · `sort` - 키 표가 닫혀 있고 모르는 칸 · 키 · 뒤에 붙은 값 · 안 보냄(빈 글 · `null`)은 400 `bad_view`). 상한 8
+  KiB 는 원문과 원장에 남길 정규 바이트 둘 다다(`json.Marshal` 은 `&` · `<` · `>` 를 여섯 바이트로 쓴다 - 저장을 허용한 spec 은 반드시 다시
+  읽힌다). spec 의 filter 는 project 를 안 받는다(좌표는 보기 칸이다). 원장에 없는 프로젝트는 목록 · 쓰기 모두 404 `not_found` 다(목록은 읽기
+  스냅숏 안, 쓰기는 업무 트랜잭션 안에서 잰다). 목록은 그 프로젝트의 공용 + 내 개인 보기를 내 탭 순서(자리 있는 것 다음 만든 때 · id 순)로 내고, 보기마다 `query`(화면
+  주소 꼴) · `can_delete` · `position` · `hidden`, 머리에 `prefs_rev`(탭 지문) · `can_write` · 상한을 싣는다. `can_write` · `can_delete` 는 화면
+  쓰기 문(`auth.JudgeScreenWriter` - 기기 · 공용 Bearer 403)과 보기 쓰기 주체 판정을 둘 다 지나는 주체에게만 참이다(`viewScreenWriter`). 쓰기는 `{op: create|update|delete,
   project, id?, name?, kind?, spec?, personal?(만들기만), expected_rev?(고치기 · 지우기 필수)}` 하나다:
   - 계정 주체(기기 토큰 · 화면 세션)만 쓴다(403 `view_forbidden` - 공용 토큰 · 무인증은 공용 보기를 읽기만). 화면 쓰기라 기기 · 공용 Bearer 는
     문에서 403 `account_screen_only` 다.
-  - 판정은 쓰기 트랜잭션(전역 잠금) 안에서 다시 읽은 행으로 한다: 주체 재판정(강등 · 끄기 뒤 403) → 같은 키 재생 · 다른 요청 409 → 없거나 다른
+  - 판정은 쓰기 트랜잭션(전역 잠금) 안에서 다시 읽은 행으로 한다: 주체 재판정(강등 · 끄기 뒤 403) → 프로젝트가 원장에 있나(404) → 같은 키 재생 ·
+    다른 요청 409(관리자 권한에만 기댄 지우기 - 남이 만든 공용 보기 - 는 응답에 `authority: "admin"` 을 싣고, 그 재생은 지금도 관리자일 때만이다:
+    아니면 403 `view_delete_forbidden`) → 없거나 다른
     프로젝트거나 남의 개인 보기면 404 `view_not_found`(관리자에게도 - 개인 보기는 있음을 안 알린다) → 지우기 권한(공용은 만든 사람 · 관리자, 개인은
     주인 - 403 `view_delete_forbidden`) → 본 개정 번호가 다르면 409 `view_rev_mismatch`(current `{rev}`) → 쓰기. 만들기는 상한(공용 프로젝트당
     100 · 개인 계정 · 프로젝트당 100 - 409 `view_limit`)을 재고 201, 고치기는 이름 · 종류 · spec 을 통째로 갈아 끼우고 같은 값이면 unchanged(개정
     그대로)다. 공용 · 개인은 못 바꾼다.
 - **탭 순서 · 숨김**(`POST /ui/view-prefs {project, order: [보기 id], hidden: [보기 id], expected_prefs}`): 보는 사람의 그 프로젝트 탭 자리를
-  통째로 갈아 끼운다(order 의 자리가 순서, 없는 보기는 자리 행이 지워진다, 숨김은 order 안의 것만). `expected_prefs` 는 목록의 `prefs_rev` 이고 다르면
+  통째로 갈아 끼운다(order 의 자리가 순서, 없는 보기는 자리 행이 지워진다, 숨김은 order 안의 것만). `order` · `hidden` 은 둘 다 필수다 - 안 보냄 ·
+  `null` 은 400 `bad_view` 이고 명시한 `[]` 만 「모두 비움 · 숨김 없음」이다(빠뜨린 칸 하나가 탭 자리를 통째로 지우지 않게). `expected_prefs` 는 목록의 `prefs_rev` 이고 다르면
   409 `view_prefs_mismatch` 다 - 같은 사람의 두 탭 · 결과 모름 뒤 재전송이 남이 바꾼 값을 되돌리지 않게. 볼 수 없는 보기 id 는 404 다.
 - **멱등**: 두 쓰기 모두 업무 트랜잭션 멱등이다(재생 규칙 `replayUIView` - 미들웨어는 응답을 남기지 않고, 기록은 보드 이름 공간 `BoardIdemKey`
   이라 이 경로를 모르는 옛 판이 재인가 없이 재생하지 못한다). 본 상태(`expected_rev` · `expected_prefs`)가 빠지면 400 `expected_missing` 이다.

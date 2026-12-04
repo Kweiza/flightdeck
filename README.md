@@ -388,6 +388,10 @@ candidates). If someone changed the parent or the body in the meantime, it does 
 The kanban's search · label · branch · assignee (all · me · none · each account) · my-turn filters run on the server - the kanban read
 (`GET /ui/board.json`) takes filter keys (`branch` · `column` · `assignee` · `author` · `worker` · `machine` · `label` · `parent` · `from` ·
 `to` · `q` · `turn`), and an unknown key is a 400. Put filter keys in the address (`?assignee=@me&label=bug`) and the kanban opens filtered.
+Keys the header controls do not have, or a key given more than once, show above the kanban as "주소 거르기: key=value [끄기]" chips with a
+[거르기 지우기] button, and a malformed value shows the server's refusal and [거르기 지우기] in place of the kanban. Labels and machine names
+match the ledger text as is (an `@ops` label can be picked too), tabs and newlines in the search turn into spaces, and one value is at
+most 200 bytes. After a filter change, a late answer to the previous query is not drawn.
 `GET /ui/query.json`, which returns the same filtered set without the kanban header, and the saved-view routes (`GET /ui/views.json` ·
 `POST /ui/views` · `POST /ui/view-prefs` - shared and personal views, each person's tab order · hidden tabs) ship in this version; the view
 tab bar and the table · timeline pages come in the next one. Value shapes and refusal codes are in DESIGN "서버 보드", "거르기 · 질의 · 저장된 보기".
@@ -1764,10 +1768,12 @@ switched the selection file on), go back to the old version with "Stopped before
   version 28 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 27 for an old version that
   knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
   version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 28 only works while both
-  view tables are empty - if any view is saved it stops without changing anything (they are not cleared automatically). A version
-  27 binary does not open a version 28 ledger either, so **while the version 28 server is still running** delete every saved view
-  (`POST /ui/views {op: delete}` - from the screen once the view tab bar ships) and then lower 28→27 with (1)-(3) above, or restore a
-  version 27 dump taken before the upgrade (first check that the restored copy's `MAX(version)` is `27`). Lowering version 27 only works while both parent columns are
+  view tables are empty - if any view is saved it stops without changing anything (they are not cleared automatically) and the
+  refusal names the dump way back. A version 27 binary does not open a version 28 ledger either. Only the owner deletes a personal
+  view and there is no admin path that clears them, so once a view is saved the way back is `--rollback` to the version 27 dump
+  taken before the upgrade (dump location `FD_BACKUP_DIR` · `--backup-dir`, losing the writes after that dump - first check that the
+  restored copy's `MAX(version)` is `27`). If no view was ever saved, lower 28→27 with (1)-(3) above. After upgrading to 28, stop writes
+  from any old (27) server - it does not know the view tables and its project delete rolls back on them. Lowering version 27 only works while both parent columns are
   empty - if any card still has a parent it stops without changing anything. A version 26 binary does **not open** a version
   27 ledger ("the database version is higher than this version knows"), so there is no way to start the old server without
   lowering. There are only two ways back. One is lowering, with one step in front of (1)-(3) above: (i) **while the

@@ -3,7 +3,9 @@ package board
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -70,11 +72,17 @@ type viewSpecWire struct {
 }
 
 // ParseViewSpec 은 보기 spec 원문을 재고 정규 바이트(원장에 남길 것)와 함께 낸다. 거절은 *ViewSpecError 나 *FilterError 다.
+//
+// ★ 상한(ViewSpecBytesMax)은 두 번 잰다: 원문(해석할 바이트의 한도)과 정규 바이트(원장에 남길 바이트). json.Marshal 은 `&` · `<` · `>` 를
+// 여섯 바이트(\u0026)로 쓰므로 원문 안의 spec 도 정규 바이트로는 넘을 수 있다 - 그 spec 을 받으면 다시 읽을 때(viewRow) 원문 상한에 걸려
+// 방금 저장한 보기가 「못 읽음」이 된다. 저장을 허용한 spec 은 정규 바이트가 상한 안이라 반드시 다시 읽힌다(같은 바이트 → 같은 정규 바이트).
+//
+// ★ spec 이 없다(빈 글 · JSON null)는 한 뜻이다 - 거르기가 없어도 {} 를 보낸다. 뒤에 다른 값이 붙으면(닫는 괄호 하나라도) 거절이다.
 func ParseViewSpec(raw []byte) (ViewSpec, []byte, error) {
 	if len(raw) > ViewSpecBytesMax {
 		return ViewSpec{}, nil, &ViewSpecError{Reason: fmt.Sprintf("spec 이 %d 바이트를 넘는다", ViewSpecBytesMax)}
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
+	if !ViewSpecGiven(raw) {
 		return ViewSpec{}, nil, &ViewSpecError{Reason: "spec 이 없다 - 거르기가 없어도 {} 를 보내라"}
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -84,8 +92,8 @@ func ParseViewSpec(raw []byte) (ViewSpec, []byte, error) {
 		return ViewSpec{}, nil, &ViewSpecError{Reason: "spec 을 못 읽었다(모르는 칸이거나 꼴이 다르다 - 칸은 filter · group · columns · sort): " +
 			clipRunes(err.Error(), 120)}
 	}
-	if dec.More() {
-		return ViewSpec{}, nil, &ViewSpecError{Reason: "spec 뒤에 다른 값이 붙었다"}
+	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return ViewSpec{}, nil, &ViewSpecError{Reason: "spec 뒤에 다른 값이 붙었다(JSON 객체 하나만 보낸다)"}
 	}
 	f, err := ParseFilterJSON(w.Filter)
 	if err != nil {
@@ -105,7 +113,17 @@ func ParseViewSpec(raw []byte) (ViewSpec, []byte, error) {
 	if err != nil {
 		return ViewSpec{}, nil, fmt.Errorf("보기 spec 직렬화 실패: %w", err)
 	}
+	if len(canon) > ViewSpecBytesMax {
+		return ViewSpec{}, nil, &ViewSpecError{Reason: fmt.Sprintf("정규 spec 이 %d 바이트로 %d 바이트를 넘는다(& < > 는 여섯 바이트로 적힌다) - 거르기 값을 줄여라",
+			len(canon), ViewSpecBytesMax)}
+	}
 	return s, canon, nil
+}
+
+// ViewSpecGiven 은 spec 원문 raw 가 무엇이든 보냈는가다 - 빈 글 · 공백뿐 · JSON null 은 「안 보냄」 하나다(만들기 · 고치기는 거절, 지우기는 받음).
+func ViewSpecGiven(raw []byte) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && !bytes.Equal(t, []byte("null"))
 }
 
 // closedList 는 목록 vals 가 닫힌 표 keys 안의 겹치지 않는 값 max 개 이하인가다.

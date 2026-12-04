@@ -1278,6 +1278,18 @@ var downColumnRelease = map[string]string{
 const parentRelease = "자식 카드마다 `fd parent <항목> --none` - 닫힌 카드의 부모도 뗀다. 계정 기기 토큰(fd login)이 필요하다 - " +
 	"공용 토큰 · 무인증 원장은 먼저 계정 기기를 만든다, 다른 프로젝트 카드면 --project <p>"
 
+// downTableLoss 는 새 표 증분의 표마다 내림 거절 문구가 댈 「잃는 것」과 「되돌리는 길」이다. 없는 표는 개정 이력(추가 전용)이라 기본 문구다.
+// 서버 보드의 저장된 보기 · 탭 자리(증분 028)는 설정이지만 남의 개인 보기는 관리자도 못 지우므로(있음을 안 알린다) 관리자가 비울 길이 없다 -
+// 보기가 남은 원장의 되돌리기는 판올림 전 덤프다.
+var downTableLoss = map[string]downLoss{"board_view": boardViewLoss, "board_view_pref": boardViewLoss}
+
+// downLoss 는 내림이 잃는 것(What)과 되돌리는 길(Way)이다.
+type downLoss struct{ What, Way string }
+
+var boardViewLoss = downLoss{What: "저장된 보기 · 탭 자리를",
+	Way: "보기는 저마다 주인(개인) · 만든 사람이나 관리자(공용)가 화면에서만 지운다 - 남의 개인 보기를 비울 관리 길은 없다. " +
+		"되돌리려면 판올림 전 덤프로 `fd migrate --rollback`(덤프 자리 FD_BACKUP_DIR · --backup-dir, 그 덤프 뒤의 쓰기를 잃는다)"}
+
 // downRefusal 은 잠근 뒤 증분 하나를 내리면 무엇을 잃는가다. 빈 글이면 잃을 것이 없다. 새 표 갈래는 행이 있는 표, 새 칸 갈래는
 // 값이 있는 칸과 그 증분이 만들지 않은 채 칸에 걸린 것을 댄다. 어느 갈래든 지울 인덱스가 그 증분이 만든 꼴이 아니면(없거나 · 다른
 // 표 · 다른 칸 · 다른 부분 WHERE) 댄다 - 이름만 보고 지우면 같은 이름으로 다시 만든 남의 인덱스를 지운다. 칸 갈래는 그 증분이 단 CHECK
@@ -1294,6 +1306,7 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 		}
 	}
 	var busy []string
+	loss := downLoss{What: "추가 전용 개정을"}
 	for _, t := range d.add.Tables {
 		var n int64
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+inLedger(t)).Scan(&n); err != nil {
@@ -1301,10 +1314,17 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 		}
 		if n > 0 {
 			busy = append(busy, fmt.Sprintf("%s %d행", t, n))
+			if l, ok := downTableLoss[t]; ok {
+				loss = l
+			}
 		}
 	}
 	if len(busy) > 0 {
-		why = append(why, fmt.Sprintf("증분 %d(%s)의 표에 행이 있다(%s) - 내리면 추가 전용 개정을 잃는다", d.m.To, d.m.Name, strings.Join(busy, " · ")))
+		w := fmt.Sprintf("증분 %d(%s)의 표에 행이 있다(%s) - 내리면 %s 잃는다", d.m.To, d.m.Name, strings.Join(busy, " · "), loss.What)
+		if loss.Way != "" {
+			w += "(" + loss.Way + ")"
+		}
+		why = append(why, w)
 		return strings.Join(why, "; "), nil
 	}
 	var filled, foreign, release []string

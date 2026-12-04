@@ -52,12 +52,13 @@ func (s *server) handleUIReviseView(w http.ResponseWriter, r *http.Request) {
 	writeTxOutcome(s, w, r, out, err)
 }
 
-// uiViewPrefsRequest 는 탭 쓰기다: order 의 자리가 탭 순서, hidden 은 그중 숨길 보기, expected_prefs 는 목록이 준 prefs_rev 다.
+// uiViewPrefsRequest 는 탭 쓰기다: order 의 자리가 탭 순서, hidden 은 그중 숨길 보기, expected_prefs 는 목록이 준 prefs_rev 다. order · hidden 은
+// 안 보냄 · null 과 빈 목록을 가른다(포인터 - 안 보냄은 서비스가 400 으로 거절, [] 만 비움).
 type uiViewPrefsRequest struct {
-	Project       string   `json:"project"`
-	Order         []string `json:"order"`
-	Hidden        []string `json:"hidden"`
-	ExpectedPrefs *string  `json:"expected_prefs"`
+	Project       string    `json:"project"`
+	Order         *[]string `json:"order"`
+	Hidden        *[]string `json:"hidden"`
+	ExpectedPrefs *string   `json:"expected_prefs"`
 }
 
 // handleUIViewPrefs 는 보는 사람의 탭 순서 · 숨김을 갈아 끼운다(service.SetViewPrefs).

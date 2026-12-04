@@ -254,6 +254,34 @@ func TestUIQueryRefusalsAndScope(t *testing.T) {
 	}
 }
 
+// TestUIQueryRawLabels 는 꼬리표 · 낱말 거르기가 원장의 원문을 맞대는가다: `@ops` 꼬리표(특수 값 머리)는 꼬리표 보기에 실리고 고르면 그 카드를
+// 낸다(400 이 아니다), 낱말의 탭은 공백으로 펴 맞대고, 낱말 상한은 바이트다(한글 67자 = 201 바이트는 400), 탭 · 줄바꿈 밖의 제어 문자는 400.
+func TestUIQueryRawLabels(t *testing.T) {
+	u := newUIEnv(t)
+	u.okBody(t, u.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "l1", "title": "운영 카드", "body": "운영 일",
+		"labels": []string{"@ops"}}, u.alice), "항목 l1")
+	got, v := u.queryIDs(t, "/ui/board.json?project="+testProject+"&label="+url.QueryEscape("@ops"), u.aliceWeb)
+	if !slices.Equal(got, []string{"l1"}) {
+		t.Errorf("label=@ops = %v - l1 이어야 한다", got)
+	}
+	labels, _ := v["labels"].([]any)
+	if !slices.ContainsFunc(labels, func(x any) bool { return x == "@ops" }) {
+		t.Errorf("꼬리표 보기 = %v - @ops 가 실려야 한다(보인 값은 고르면 거른다)", labels)
+	}
+	if got, _ := u.queryIDs(t, "/ui/query.json?project="+testProject+"&q="+url.QueryEscape("운영\t카드"), u.aliceWeb); !slices.Equal(got, []string{"l1"}) {
+		t.Errorf("탭 든 낱말 = %v - 공백으로 펴 l1 을 내야 한다", got)
+	}
+	if got, _ := u.queryIDs(t, "/ui/query.json?project="+testProject+"&q="+url.QueryEscape(strings.Repeat("가", 66)), u.aliceWeb); len(got) != 0 {
+		t.Errorf("198 바이트 낱말 = %v - 받고 맞는 카드가 없어야 한다", got)
+	}
+	for _, q := range []string{strings.Repeat("가", 67), "a\x01b"} {
+		w := u.do(http.MethodGet, "/ui/board.json?project="+testProject+"&q="+url.QueryEscape(q), nil, u.aliceWeb)
+		if w.Code != http.StatusBadRequest || errorOf(t, w)["code"] != "bad_filter" {
+			t.Errorf("낱말 %q = %d %s - 400 bad_filter 여야 한다", clip(q, 20), w.Code, clip(w.Body.String(), 200))
+		}
+	}
+}
+
 // jsonEqual 은 JSON 에서 읽은 두 값이 같은가다.
 func jsonEqual(a, b any) bool {
 	x, err1 := json.Marshal(a)

@@ -69,7 +69,9 @@ type BoardAxes struct {
 	Structure bool
 	// Scope 는 부모 좌표의 읽기 범위다(show 의 가족과 같은 판정 - 범위 밖 부모는 제목 · 상태를 읽지도 않는다). nil 이면 전부 범위 안이다.
 	Scope FamilyScope
-	// HealthBy 는 건강 질의의 기한이다(readHealth - 0 이면 안 묶는다).
+	// Health 는 서브 프로젝트 낡음(건강) 축도 읽는가다(칸반 머리만 - 질의 한 장 /ui/query.json 은 머리가 없어 안 읽는다). HealthBy 는 그 질의의
+	// 기한이다(readHealth - 0 이면 안 묶는다).
+	Health   bool
 	HealthBy time.Time
 }
 
@@ -219,8 +221,8 @@ func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project strin
 	if err != nil {
 		return nil, err
 	}
-	if out.Branch = branchAxis(out.Branch, berr); out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
-		return out, nil // 정의가 없거나 갈래 재료를 못 읽었으면 건강을 묻지 않는다
+	if out.Branch = branchAxis(out.Branch, berr); !axes.Health || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
+		return out, nil // 건강을 안 물었거나 정의가 없거나 갈래 재료를 못 읽었으면 건강을 묻지 않는다
 	}
 	h, err := s.readHealth(ctx, q, project, nil, false, axes.HealthBy) // 마지막 질의들이다(HealthRead)
 	out.Health = &h
@@ -486,8 +488,13 @@ func (s *Store) BoardAccounts(ctx context.Context) (map[string]BoardAccount, err
 	return readBoardAccounts(ctx, s.db)
 }
 
+// boardAfterBatch 는 선행 질의 하나에 싣는 항목 id 수다(자식 셈 · 부모 요약과 같은 묶음 - 자리표시 수 상한을 넉넉히 밑돈다). 시험이 묶음
+// 경계를 재려고 줄인다.
+var boardAfterBatch = 500
+
 // fillBoardAfter 는 스냅숏 항목들(lists - 같은 프로젝트)의 선행(model.Item.After - afterOf 와 같은 seq 순서)을 같은 읽기 트랜잭션에서 채운다.
-// 선행이 없는 항목은 nil 이다(afterOf 와 같다). 보드의 카드 「선행」 칸(질의 · 표 · 타임라인)의 재료다.
+// 선행이 없는 항목은 nil 이다(afterOf 와 같다). 보드의 카드 「선행」 칸(질의 · 표 · 타임라인)의 재료다. 질의는 이번 스냅숏에 실린 항목 id 만
+// 묶어 읽는다(`project = ? AND item_id IN (…)` - item_after_by_item 색인, 묶음마다 하나) - 읽은 장 밖 닫힌 항목의 선행 이력까지 훑지 않는다.
 func fillBoardAfter(ctx context.Context, q Reader, project string, lists ...[]model.Item) error {
 	at := map[string]*model.Item{}
 	for _, l := range lists {
@@ -495,11 +502,21 @@ func fillBoardAfter(ctx context.Context, q Reader, project string, lists ...[]mo
 			at[l[i].ID] = &l[i]
 		}
 	}
-	if len(at) == 0 {
-		return nil
+	ids := make([]string, 0, len(at))
+	for id := range at {
+		ids = append(ids, id)
 	}
-	return eachRow(ctx, q, `SELECT item_id, dep_item, dep_job, dep_sha, dep_project FROM item_after WHERE project = ? ORDER BY item_id, seq`,
-		[]any{project}, "보드의 선행 조건", func(r *rowSet) error {
+	sort.Strings(ids) // 질의 순서를 고정한다(같은 입력에 같은 질의)
+	for len(ids) > 0 {
+		n := min(len(ids), boardAfterBatch)
+		args := make([]any, 0, n+1)
+		args = append(args, project)
+		for _, id := range ids[:n] {
+			args = append(args, id)
+		}
+		ids = ids[n:]
+		if err := eachRow(ctx, q, `SELECT item_id, dep_item, dep_job, dep_sha, dep_project FROM item_after WHERE project = ? AND item_id IN (`+
+			strings.TrimSuffix(strings.Repeat("?, ", n), ", ")+`) ORDER BY item_id, seq`, args, "보드의 선행 조건", func(r *rowSet) error {
 			var id string
 			var di, dj, ds, dp sql.NullString
 			if err := r.Scan(&id, &di, &dj, &ds, &dp); err != nil {
@@ -509,5 +526,9 @@ func fillBoardAfter(ctx context.Context, q Reader, project string, lists ...[]mo
 				it.After = append(it.After, model.After{Item: str(di), Job: str(dj), SHA: str(ds), Project: str(dp)})
 			}
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

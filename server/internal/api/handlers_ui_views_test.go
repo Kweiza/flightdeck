@@ -151,11 +151,13 @@ func TestUIViewsReviseTable(t *testing.T) {
 		t.Fatalf("bob 의 공용 고치기 = %v", upd)
 	}
 	// 지우기: 공용은 관리자도 지운다, 개인은 주인이.
+	// 관리자 권한에만 기댄 지우기는 응답(= 멱등 기록)에 근거를 싣는다 - 재생이 지금도 관리자인지 다시 잰다(TestUIViewDeleteReplayAfterDemotion).
 	if w := u.reviseView(adminWeb, map[string]any{"op": "delete", "project": testProject, "id": pub["id"], "expected_rev": 2}); w.Code != http.StatusOK ||
-		decodeBody(t, w)["view"] != nil {
+		decodeBody(t, w)["view"] != nil || decodeBody(t, w)["authority"] != service.ViewAuthorityAdmin {
 		t.Fatalf("관리자의 공용 지우기 = %d %s", w.Code, w.Body.String())
 	}
-	if w := u.reviseView(u.aliceWeb, map[string]any{"op": "delete", "project": testProject, "id": mine["id"], "expected_rev": 1}); w.Code != http.StatusOK {
+	if w := u.reviseView(u.aliceWeb, map[string]any{"op": "delete", "project": testProject, "id": mine["id"], "expected_rev": 1}); w.Code != http.StatusOK ||
+		decodeBody(t, w)["authority"] != nil {
 		t.Fatalf("주인의 개인 지우기 = %d %s", w.Code, w.Body.String())
 	}
 	if n := u.rawCell("SELECT count(*) FROM board_view"); n != "0" {
@@ -216,7 +218,7 @@ func TestUIViewPrefs(t *testing.T) {
 	pub, mine, bobs := mk(u.aliceWeb, "공용", false), mk(u.aliceWeb, "내 것", true), mk(bobWeb, "bob 것", true)
 	r0 := u.views(t, u.aliceWeb)["prefs_rev"].(string)
 	prefs := func(who reqOpt, order, hidden []string, expected any) *httptest.ResponseRecorder {
-		b := map[string]any{"project": testProject, "order": order, "hidden": hidden}
+		b := map[string]any{"project": testProject, "order": nonNilIDs(order), "hidden": nonNilIDs(hidden)}
 		if expected != nil {
 			b["expected_prefs"] = expected
 		}
@@ -267,11 +269,38 @@ func TestUIViewPrefs(t *testing.T) {
 			}
 		}
 	}
+	// order · hidden 을 안 보냄 · null 은 「비움」이 아니다(400) - 옛 판 · 빠뜨린 화면의 한 칸이 탭 자리를 통째로 지우지 않게.
+	for name, tail := range map[string]string{
+		"order 없음":    `"hidden":[]`,
+		"order null":  `"order":null,"hidden":[]`,
+		"hidden 없음":   `"order":[]`,
+		"hidden null": `"order":[],"hidden":null`,
+	} {
+		w := u.write(http.MethodPost, uiViewPrefsPath, `{"project":"`+testProject+`","expected_prefs":"`+r1+`",`+tail+`}`, uiOpt(u.aliceWeb)...)
+		if w.Code != http.StatusBadRequest || errorOf(t, w)["code"] != "bad_view" {
+			t.Errorf("%s = %d %s - 400 bad_view 여야 한다", name, w.Code, clip(w.Body.String(), 200))
+		}
+	}
 	if ch := changedTables(before, u.ledgerPrint()); len(ch) != 0 {
 		t.Fatalf("거절인데 원장이 바뀌었다: %v", ch)
 	}
 	if w := prefs(u.aliceWeb, []string{mine, pub}, []string{pub}, r1); w.Code != http.StatusOK || decodeBody(t, w)["unchanged"] != true {
 		t.Fatalf("같은 값 탭 쓰기 = %d %s", w.Code, w.Body.String())
+	}
+	// 명시한 빈 목록만 비운다: 목록이 처음 차례(만든 차례)로 돌아오고 숨김이 없다.
+	if w := u.write(http.MethodPost, uiViewPrefsPath, `{"project":"`+testProject+`","expected_prefs":"`+r1+`","order":[],"hidden":[]}`,
+		uiOpt(u.aliceWeb)...); w.Code != http.StatusOK || decodeBody(t, w)["unchanged"] != false {
+		t.Fatalf("빈 목록 탭 쓰기 = %d %s", w.Code, w.Body.String())
+	}
+	cleared := u.views(t, u.aliceWeb)
+	if got := viewIDs(cleared); len(got) != 2 || got[0] != pub || got[1] != mine || cleared["prefs_rev"] != r0 {
+		t.Fatalf("비운 뒤 탭 = %v (지문 %v, 처음 %s)", got, cleared["prefs_rev"], r0)
+	}
+	if v := cleared["views"].([]any)[0].(map[string]any); v["hidden"] != false || v["position"] != nil {
+		t.Fatalf("비운 뒤 공용 보기 = %v", v)
+	}
+	if w := prefs(u.aliceWeb, []string{mine, pub}, []string{pub}, r0); w.Code != http.StatusOK {
+		t.Fatalf("다시 탭 쓰기 = %d %s", w.Code, w.Body.String())
 	}
 	viewOf(t, u.reviseView(u.aliceWeb, map[string]any{"op": "delete", "project": testProject, "id": pub, "expected_rev": 1}), http.StatusOK)
 	if n := u.rawCell("SELECT count(*) FROM board_view_pref WHERE view_id = " + sqlLit(pub)); n != "0" {
@@ -279,6 +308,166 @@ func TestUIViewPrefs(t *testing.T) {
 	}
 	if r2 := u.views(t, u.aliceWeb)["prefs_rev"].(string); r2 == r1 {
 		t.Error("보기를 지웠는데 탭 지문이 그대로다")
+	}
+}
+
+// nonNilIDs 는 nil 을 빈 목록으로 편다(JSON [] - 탭 쓰기는 order · hidden 의 null 을 안 받는다).
+func nonNilIDs(ids []string) []string {
+	if ids == nil {
+		return []string{}
+	}
+	return ids
+}
+
+// ampQ 는 & 로 채운 낱말 n 개의 보기 spec 원문이다(& 는 한 바이트 그대로 - 화면 JSON.stringify 가 보내는 꼴). 정규 바이트에서는 & 하나가
+// 여섯 바이트(\u0026)라 원문보다 여섯 배쯤 길다.
+func ampQ(n int) string {
+	var q []string
+	for i := range n {
+		q = append(q, `"`+strings.Repeat("&", 199)+string(rune('a'+i))+`"`)
+	}
+	return `{"filter":{"q":[` + strings.Join(q, ",") + `]}}`
+}
+
+// TestUIViewsSpecCanonRoundTrip 은 만들기 · 고치기가 받은 보기를 다시 읽을 수 있는가다: & 가 많은 검색어 보기를 저장하면 응답과 목록이 같은
+// 보기를 읽음(unreadable 없음 · query 있음)으로 내고, 원문은 상한 안이어도 정규 바이트가 상한을 넘는 spec 은 만들기 · 고치기 모두 400
+// 이고 원장이 그대로다(받았다면 목록에서 「못 읽음」이 된다). 만든 응답의 시각은 다시 읽은 목록의 시각과 같다(원장 해상도로 낸다).
+func TestUIViewsSpecCanonRoundTrip(t *testing.T) {
+	u := newUIEnv(t)
+	body := func(op, extra, spec string) string {
+		return `{"op":"` + op + `","project":"` + testProject + `","name":"& 검색","kind":"table",` + extra + `"spec":` + spec + `}`
+	}
+	fits, over := ampQ(6), ampQ(7) // 정규 바이트 약 7.2 KB · 8.4 KB(상한 8 KB), 원문은 둘 다 1.5 KB 아래
+	if len(over) > 2000 {
+		t.Fatalf("원문이 %d 바이트다 - 정규 바이트 상한을 재는 시험이 아니다", len(over))
+	}
+	w := u.write(http.MethodPost, uiViewsPath, body("create", "", fits), uiOpt(u.aliceWeb)...)
+	made := viewOf(t, w, http.StatusCreated)
+	if made["unreadable"] != nil || !strings.Contains(made["query"].(string), "q=%26%26") {
+		t.Fatalf("& 많은 보기의 만들기 응답 = %v", clip(w.Body.String(), 300))
+	}
+	list := u.views(t, u.aliceWeb)
+	row := list["views"].([]any)[0].(map[string]any)
+	if row["unreadable"] != nil || row["query"] != made["query"] || row["created_at"] != made["created_at"] || row["updated_at"] != made["updated_at"] {
+		t.Fatalf("다시 읽은 보기 = %v · 만든 응답 = %v", clip(jsonText(t, row), 300), clip(jsonText(t, made), 300))
+	}
+	before := u.ledgerPrint()
+	for name, b := range map[string]string{
+		"만들기": body("create", "", over),
+		"고치기": body("update", `"id":"`+made["id"].(string)+`","expected_rev":1,`, over),
+	} {
+		w := u.write(http.MethodPost, uiViewsPath, b, uiOpt(u.aliceWeb)...)
+		if w.Code != http.StatusBadRequest || errorOf(t, w)["code"] != "bad_view" || !strings.Contains(w.Body.String(), "정규 spec") {
+			t.Errorf("정규 바이트가 넘는 %s = %d %s - 400 bad_view 여야 한다", name, w.Code, clip(w.Body.String(), 200))
+		}
+	}
+	if ch := changedTables(before, u.ledgerPrint()); len(ch) != 0 {
+		t.Fatalf("거절인데 원장이 바뀌었다: %v", ch)
+	}
+	upd := viewOf(t, u.write(http.MethodPost, uiViewsPath, body("update", `"id":"`+made["id"].(string)+`","expected_rev":1,`, ampQ(5)),
+		uiOpt(u.aliceWeb)...), http.StatusOK)
+	row = u.views(t, u.aliceWeb)["views"].([]any)[0].(map[string]any)
+	if upd["rev"] != float64(2) || row["unreadable"] != nil || row["query"] != upd["query"] || row["updated_at"] != upd["updated_at"] {
+		t.Fatalf("고친 보기 = %v · 다시 읽음 = %v", clip(jsonText(t, upd), 300), clip(jsonText(t, row), 300))
+	}
+}
+
+// TestUIViewDeleteReplayAfterDemotion 은 관리자 권한에만 기댄 지우기(남이 만든 공용 보기)의 재생이 지금 주체로 다시 재지는가다: 같은 키를
+// 관리자에서 내려온 뒤 다시 보내면 403 view_delete_forbidden 이고(첫 응답 바이트를 내지 않는다), 다시 올리면 첫 응답을 그대로 재생한다.
+// 관리자 권한에 안 기댄 쓰기(자기가 만든 보기)의 재생은 강등 뒤에도 그대로다.
+func TestUIViewDeleteReplayAfterDemotion(t *testing.T) {
+	u := newUIEnv(t)
+	adminWeb := u.webSession(u.adminID)
+	pub := viewOf(t, u.reviseView(u.aliceWeb, map[string]any{"op": "create", "project": testProject, "name": "alice 공용", "kind": "table",
+		"spec": viewSpec}), http.StatusCreated)
+	del := map[string]any{"op": "delete", "project": testProject, "id": pub["id"], "expected_rev": 1}
+	own := map[string]any{"op": "create", "project": testProject, "name": "관리자 공용", "kind": "table", "spec": viewSpec}
+	delKey, ownKey := withKey("view-del-admin"), withKey("view-own-admin")
+	first := u.do(http.MethodPost, uiViewsPath, del, append(uiOpt(adminWeb), delKey)...)
+	if first.Code != http.StatusOK || decodeBody(t, first)["authority"] != service.ViewAuthorityAdmin {
+		t.Fatalf("관리자의 지우기 = %d %s", first.Code, first.Body.String())
+	}
+	made := u.do(http.MethodPost, uiViewsPath, own, append(uiOpt(adminWeb), ownKey)...)
+	if made.Code != http.StatusCreated {
+		t.Fatalf("관리자의 만들기 = %d %s", made.Code, made.Body.String())
+	}
+
+	u.rawExec(`UPDATE account SET role = 'member' WHERE id = ` + sqlLit(u.adminID))
+	before := u.ledgerPrint()
+	w := u.do(http.MethodPost, uiViewsPath, del, append(uiOpt(adminWeb), delKey)...)
+	if w.Code != http.StatusForbidden || errorOf(t, w)["code"] != service.CodeViewDeleteForbidden || w.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("강등 뒤 지우기 재생 = %d %s (재생 머리 %q) - 403 view_delete_forbidden 여야 한다", w.Code, w.Body.String(),
+			w.Header().Get("Idempotency-Replayed"))
+	}
+	if ch := changedTables(before, u.ledgerPrint()); len(ch) != 0 {
+		t.Fatalf("거절인데 원장이 바뀌었다: %v", ch)
+	}
+	if w := u.do(http.MethodPost, uiViewsPath, own, append(uiOpt(adminWeb), ownKey)...); w.Code != http.StatusCreated ||
+		w.Header().Get("Idempotency-Replayed") != "true" || !bytes.Equal(w.Body.Bytes(), made.Body.Bytes()) {
+		t.Fatalf("강등 뒤 자기 만들기 재생 = %d %s", w.Code, w.Body.String())
+	}
+
+	u.rawExec(`UPDATE account SET role = 'admin' WHERE id = ` + sqlLit(u.adminID))
+	if w := u.do(http.MethodPost, uiViewsPath, del, append(uiOpt(adminWeb), delKey)...); w.Code != http.StatusOK ||
+		w.Header().Get("Idempotency-Replayed") != "true" || !bytes.Equal(w.Body.Bytes(), first.Body.Bytes()) {
+		t.Fatalf("다시 올린 뒤 지우기 재생 = %d %s", w.Code, w.Body.String())
+	}
+}
+
+// TestUIViewsMissingProject 는 원장에 없는 프로젝트의 보기 목록 · 만들기 · 고치기 · 지우기 · 탭 쓰기가 모두 404 not_found 하나인가다(빈 목록 ·
+// 500 · 보기 없음 404 가 아니다). 목록은 읽기 스냅숏 안에서, 쓰기는 업무 트랜잭션 안에서 잰다. 원장은 그대로다.
+func TestUIViewsMissingProject(t *testing.T) {
+	u := newUIEnv(t)
+	const nope = "nope-project"
+	before := u.ledgerPrint()
+	if w := u.do(http.MethodGet, uiViewsJSONPath+"?project="+nope, nil, u.aliceWeb); w.Code != http.StatusNotFound || errorOf(t, w)["code"] != "not_found" {
+		t.Errorf("없는 프로젝트의 보기 목록 = %d %s", w.Code, clip(w.Body.String(), 200))
+	}
+	for name, c := range map[string]struct {
+		path string
+		body map[string]any
+	}{
+		"만들기": {uiViewsPath, map[string]any{"op": "create", "project": nope, "name": "x", "kind": "table", "spec": map[string]any{}}},
+		"고치기": {uiViewsPath, map[string]any{"op": "update", "project": nope, "id": "v0000000000000001", "expected_rev": 1, "name": "x",
+			"kind": "table", "spec": map[string]any{}}},
+		"지우기":  {uiViewsPath, map[string]any{"op": "delete", "project": nope, "id": "v0000000000000001", "expected_rev": 1}},
+		"탭 쓰기": {uiViewPrefsPath, map[string]any{"project": nope, "order": []string{}, "hidden": []string{}, "expected_prefs": "x"}},
+	} {
+		w := u.write(http.MethodPost, c.path, c.body, uiOpt(u.aliceWeb)...)
+		if w.Code != http.StatusNotFound || errorOf(t, w)["code"] != "not_found" {
+			t.Errorf("없는 프로젝트의 %s = %d %s - 404 not_found 여야 한다", name, w.Code, clip(w.Body.String(), 200))
+		}
+	}
+	if ch := changedTables(before, u.ledgerPrint()); len(ch) != 0 {
+		t.Fatalf("거절인데 원장이 바뀌었다: %v", ch)
+	}
+}
+
+// TestUIViewsWriteFlagsFollowTheScreenGate 는 목록의 쓰기 표시(can_write · can_delete)가 화면 쓰기 문을 지나는 주체에게만 참인가다: 기기
+// 토큰은 계정이 있어도 /ui/views 가 403 이라 둘 다 거짓이다(단추를 그리면 누를 때 403). 계정 화면은 자기 보기에 참이다.
+func TestUIViewsWriteFlagsFollowTheScreenGate(t *testing.T) {
+	u := newUIEnv(t)
+	viewOf(t, u.reviseView(u.aliceWeb, map[string]any{"op": "create", "project": testProject, "name": "공용", "kind": "table",
+		"spec": viewSpec}), http.StatusCreated)
+	for name, c := range map[string]struct {
+		who   reqOpt
+		write bool
+	}{
+		"계정 화면": {u.aliceWeb, true},
+		"기기 토큰": {u.alice, false},
+		"공용 토큰": {bearer(sharedToken), false},
+	} {
+		list := u.views(t, c.who)
+		row := list["views"].([]any)[0].(map[string]any)
+		if list["can_write"] != c.write || row["can_delete"] != c.write {
+			t.Errorf("%s: can_write %v · can_delete %v - 둘 다 %v 여야 한다", name, list["can_write"], row["can_delete"], c.write)
+		}
+		if !c.write {
+			w := u.reviseView(c.who, map[string]any{"op": "delete", "project": testProject, "id": row["id"], "expected_rev": 1})
+			if w.Code != http.StatusForbidden {
+				t.Errorf("%s: 거짓 표시인데 지우기 = %d - 403 이어야 한다(표시와 문이 같은 판정)", name, w.Code)
+			}
+		}
 	}
 }
 

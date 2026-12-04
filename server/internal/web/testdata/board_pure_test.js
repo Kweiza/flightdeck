@@ -109,15 +109,97 @@ test("boardQuery 는 머리 칸 · 주소 거르기를 칸반 질의로 옮겨 �
   assert.equal(P.boardQuery({ ...base, mine: true, label: "ui", branch: "subproject:web", assignee: "@me", extra: [["parent", "par"], ["column", "done"]] }),
     "project=p%2F1&done=30&turn=mine&label=ui&branch=subproject%3Aweb&assignee=%40me&parent=par&column=done");
   assert.equal(P.boardQuery({ ...base, extra: null }), "project=p%2F1&done=30"); // 키 표를 아직 안 읽었다
+  // 머리 칸 키라도 값이 둘이면 주소 거르기(extra)로 실려 둘 다 간다(같은 키 여러 값은 OR).
+  assert.equal(P.boardQuery({ ...base, extra: [["label", "bug"], ["label", "urgent"]] }), "project=p%2F1&done=30&label=bug&label=urgent");
 });
 
-test("extraFilters 는 서버 키 표에 있고 머리 칸이 다루지 않는 주소 키만 칸반 주소에서 읽는다", () => {
-  const keys = ["project", "branch", "column", "assignee", "author", "worker", "machine", "label", "parent", "from", "to", "q", "turn"];
-  const pairs = [["project", "p"], ["view", "all"], ["q", "x"], ["parent", "par"], ["author", "a1"], ["turn", "mine"], ["item", "c1"], ["machine", ""],
-                 ["column", "done"], ["column", "owner"]];
-  assert.deepEqual(J(P.extraFilters(pairs, keys, "kanban")), [["parent", "par"], ["author", "a1"], ["column", "done"], ["column", "owner"]]);
-  assert.deepEqual(J(P.extraFilters(pairs, keys, "decisions")), []); // 결정 화면 주소의 author · from · to 는 그 화면 몫이다
-  assert.deepEqual(J(P.extraFilters(pairs, [], "kanban")), []); // 키 표가 없으면 아무것도 싣지 않는다
+const FKEYS = ["project", "branch", "column", "assignee", "author", "worker", "machine", "label", "parent", "from", "to", "q", "turn"];
+const st0 = { mine: true, q: "", label: "", branch: "", assignee: "", extra: [] };
+
+test("filterState: 머리 칸 · 주소 거르기 · 내 차례를 주소에서 읽는다 - 내 차례 기본값은 거르기 없는 주소(첫 방문)에만", () => {
+  // 첫 방문(거르기 키 없음 - 화면 칸 · 프로젝트만)은 내 차례가 켜진다.
+  assert.deepEqual(J(P.filterState([["project", "p"], ["item", "c1"], ["group", "branch"]], FKEYS, "kanban")), st0);
+  assert.deepEqual(J(P.filterState([], FKEYS, "kanban")), st0);
+  // 명시한 turn=mine · view=all.
+  assert.equal(P.filterState([["turn", "mine"], ["label", "x"]], FKEYS, "kanban").mine, true);
+  assert.equal(P.filterState([["view", "all"]], FKEYS, "kanban").mine, false);
+  // 거르기 키가 있으면(저장된 보기 · 공유한 링크) turn 이 없을 때 전체다 - 첫 방문 기본값을 덮어 씌우지 않는다.
+  assert.equal(P.filterState([["project", "p"], ["column", "done"], ["author", "bob"]], FKEYS, "kanban").mine, false);
+  assert.equal(P.filterState([["q", "x"]], FKEYS, "kanban").mine, false);
+  // 머리 칸 키 값 하나는 머리 칸, 둘 이상은 주소 거르기로 순서 그대로. 빈 값 · 키 표 밖 키는 버린다.
+  const pairs = [["project", "p"], ["q", "x"], ["parent", "par"], ["label", "bug"], ["label", "urgent"], ["author", "a1"], ["item", "c1"],
+                 ["machine", ""], ["column", "done"], ["column", "owner"], ["assignee", "@me"], ["colour", "red"]];
+  assert.deepEqual(J(P.filterState(pairs, FKEYS, "kanban")), { mine: false, q: "x", label: "", branch: "", assignee: "@me",
+    extra: [["parent", "par"], ["author", "a1"], ["column", "done"], ["column", "owner"], ["label", "bug"], ["label", "urgent"]] });
+  // 칸반 화면 주소가 아니면 주소 거르기를 읽지 않는다(그 화면 몫), 키 표가 없으면 머리 칸 밖 키는 모른다.
+  assert.deepEqual(J(P.filterState(pairs, FKEYS, "decisions").extra), []);
+  assert.deepEqual(J(P.filterState([["column", "done"]], [], "kanban")), st0);
+  // turn 의 꼴 밖 값 · 되풀이는 내 차례가 아니고, 주소 거르기로 서버에 넘겨 거절 글을 본다.
+  assert.deepEqual(J(P.filterState([["turn", "all"]], FKEYS, "kanban")), { ...st0, mine: false, extra: [["turn", "all"]] });
+  assert.deepEqual(J(P.filterState([["turn", "mine"], ["turn", "mine"]], FKEYS, "kanban").extra), [["turn", "mine"], ["turn", "mine"]]);
+});
+
+test("filterParams 는 filterState 의 역이다 - 화면 주소를 다시 열면 같은 거르기(내 차례는 늘 명시)", () => {
+  for (const s of [st0, { ...st0, mine: false }, { mine: true, q: " 화면 ", label: "@ops", branch: "share", assignee: "a1", extra: [["column", "done"]] },
+                   { mine: false, q: "", label: "", branch: "", assignee: "", extra: [["parent", "@none"], ["label", "a"], ["label", "b"]] }]) { // 주소 거르기의 꼴: 머리 칸 밖 키가 먼저, 되풀이한 머리 칸 키가 뒤
+    assert.deepEqual(J(P.filterState(J(P.filterParams(s, "kanban")), FKEYS, "kanban")), J(s));
+  }
+  assert.deepEqual(J(P.filterParams({ ...st0, mine: false }, "kanban")), [["view", "all"]]);
+  assert.deepEqual(J(P.filterParams({ ...st0, extra: [["column", "done"]] }, "progress")), [["turn", "mine"]]); // 다른 화면 주소에는 안 적는다
+});
+
+// viewFixture 는 Go 시험(TestBoardPureJS)이 준 서버 거르기 키 표(board.FilterKeys)와 board.Filter.Query() 로 지은 저장된 보기의 query 표다
+// (서버가 내는 그 글 그대로).
+const viewFixture = process.argv[4] ? JSON.parse(fs.readFileSync(process.argv[4], "utf8")) : { keys: [], views: [] };
+const viewQueries = viewFixture.views;
+
+test("저장된 보기 → 화면 주소 → board.json 질의가 같은 거르기다(반복 값 · 내 차례 없는 전체 보기 포함)", () => {
+  assert.ok(viewQueries.length >= 6, "Go 가 지은 보기 질의 표가 없다 - 시험이 서버 글에 묶이지 않는다");
+  const SKEYS = viewFixture.keys;
+  assert.ok(SKEYS.includes("q") && SKEYS.includes("label"), "서버 거르기 키 표가 없다");
+  const byKey = (pairs) => {
+    const out = {};
+    for (const [k, v] of pairs) if (k !== "project" && k !== "done") (out[k] = out[k] || []).push(v);
+    return out;
+  };
+  for (const vq of viewQueries) {
+    const st = { ...J(P.filterState(J(P.viewAddress({ query: vq.query })), SKEYS, "kanban")), project: "p", done: 30 };
+    const sent = J(P.queryPairs(P.boardQuery(st)));
+    assert.deepEqual(byKey(sent), byKey(J(P.queryPairs(vq.query))), vq.name + ": " + vq.query + " → " + P.boardQuery(st));
+    // 주소를 다시 적어 열어도(syncURL) 같은 거르기다.
+    assert.deepEqual(J(P.filterState(J(P.filterParams(st, "kanban")), SKEYS, "kanban")), J(P.filterState(J(P.viewAddress({ query: vq.query })), SKEYS, "kanban")));
+  }
+});
+
+test("boardFresh 는 보낸 질의가 지금 질의일 때만 참이다(차례 · 프로젝트 · 거르기 · 끝남 장 수)", () => {
+  const s = { project: "p", done: 30, seqB: 3, ...st0 };
+  const sent = P.boardSent(s);
+  assert.equal(P.boardFresh(sent, s), true);
+  for (const change of [{ mine: false }, { q: "x" }, { label: "ui" }, { branch: "share" }, { assignee: "@me" }, { extra: [["column", "done"]] },
+                        { done: 60 }, { project: "q" }, { seqB: 4 }]) {
+    assert.equal(P.boardFresh(sent, { ...s, ...change }), false, JSON.stringify(change));
+  }
+  assert.equal(P.boardFresh(sent, { ...s, q: "   " }), true); // 질의에 안 실리는 공백 검색은 같은 질의다
+});
+
+test("주소 거르기 칩: 키=값 글, [끄기]는 그 칩만, 머리 칸을 고르면 그 키 칩을 걷고, [거르기 지우기]는 머리 칸 · 칩 모두", () => {
+  const extra = [["column", "done"], ["label", "a"], ["label", "b"]];
+  assert.deepEqual(J(P.extraChips(extra)), ["column=done", "label=a", "label=b"]);
+  assert.deepEqual(J(P.withoutExtra(extra, 1)), [["column", "done"], ["label", "b"]]);
+  assert.deepEqual(J(P.dropKey(extra, "label")), [["column", "done"]]);
+  assert.deepEqual(J(P.extraChips(null)), []);
+  assert.deepEqual(J(P.clearedFilters()), { q: "", label: "", branch: "", assignee: "", extra: [] });
+  assert.deepEqual(extra, [["column", "done"], ["label", "a"], ["label", "b"]]); // 새 목록이다(고치지 않는다)
+});
+
+test("filterRefused 는 칸반 읽기의 거르기 400 만 고른다", () => {
+  for (const code of ["bad_filter", "filter_unknown_key", "filter_needs_account", "bad_query"]) {
+    assert.equal(P.filterRefused({ status: 400, body: { error: { code } } }), true, code);
+  }
+  assert.equal(P.filterRefused({ status: 400, body: { error: { code: "missing_project" } } }), false);
+  assert.equal(P.filterRefused({ status: 404, body: { error: { code: "bad_filter" } } }), false);
+  assert.equal(P.filterRefused({ status: 400, body: null }), false);
+  assert.equal(P.filterRefused({ status: 0, body: null }), false);
 });
 
 test("unfiltered 는 서버가 돌려준 거르기에 project 말고 키가 없을 때만 참이다", () => {
@@ -127,12 +209,20 @@ test("unfiltered 는 서버가 돌려준 거르기에 project 말고 키가 없�
   assert.equal(P.unfiltered(null), false);
 });
 
-test("assigneeOptions: 전부 · 나(계정 있을 때만) · 없음 · 계정마다, 고른 값이 사라져도 남는다", () => {
+test("assigneeOptions: 나(계정 있을 때만) · 없음 · 계정마다(「전부」는 문서의 첫 줄), 고른 값이 사라져도 남는다", () => {
   const acc = [{ id: "a1", login: "al", name: "앨리스" }];
-  assert.deepEqual(J(P.assigneeOptions(acc, true, "")).map((o) => o.value), ["", "@me", "@none", "a1"]);
-  assert.deepEqual(J(P.assigneeOptions(acc, false, "")).map((o) => o.value), ["", "@none", "a1"]); // 계정 없는 주체의 @me 는 서버가 거절한다
-  assert.equal(P.assigneeOptions(acc, true, "")[3].label, "담당자: 앨리스");
-  assert.deepEqual(J(P.assigneeOptions(acc, true, "gone")).map((o) => o.value), ["", "@me", "@none", "a1", "gone"]);
+  assert.deepEqual(J(P.assigneeOptions(acc, true, "")).map((o) => o.value), ["@me", "@none", "a1"]);
+  assert.deepEqual(J(P.assigneeOptions(acc, false, "")).map((o) => o.value), ["@none", "a1"]); // 계정 없는 주체의 @me 는 서버가 거절한다
+  assert.equal(P.assigneeOptions(acc, true, "")[2].label, "담당자: 앨리스");
+  assert.deepEqual(J(P.assigneeOptions(acc, true, "gone")).map((o) => o.value), ["@me", "@none", "a1", "gone"]);
+});
+
+test("labelOptions · optionsSig: 꼬리표 보기는 서버 순서, 고른 값이 사라져도 남고, 같은 보기면 서명이 같다(다시 안 짓는다)", () => {
+  assert.deepEqual(J(P.labelOptions(["@ops", "ui"], "")), [{ value: "@ops", label: "@ops" }, { value: "ui", label: "ui" }]);
+  assert.deepEqual(J(P.labelOptions(["ui"], "gone")).map((o) => o.value), ["ui", "gone"]);
+  assert.equal(P.optionsSig(P.labelOptions(["a", "b"], "")), P.optionsSig(P.labelOptions(["a", "b"], "a")));
+  assert.notEqual(P.optionsSig(P.labelOptions(["a", "b"], "")), P.optionsSig(P.labelOptions(["a", "c"], "")));
+  assert.notEqual(P.optionsSig([{ value: "a", label: "x" }]), P.optionsSig([{ value: "a", label: "y" }])); // 글이 바뀌어도 다시 짓는다
 });
 
 // ---- 갱신(SSE · 폴링 · 물러남) ----
@@ -330,6 +420,42 @@ test("실패한 읽기 중 온 사건은 끝나자마자 다시 읽지 않는다
   await h.answer(500);
   assert.equal(h.loads.length, 0);
   assert.deepEqual(h.pending(), [30000]);
+});
+
+test("requery: 질의를 바꾸면 옛 읽기를 기다리지 않고 바로 읽고, 옛 읽기의 실패는 물러남을 늘리지 않는다", async () => {
+  const h = harness();
+  h.r.start("p");
+  await flush();
+  assert.equal(h.loads.length, 1); // 옛 질의 A 가 나가 있다
+  h.r.requery();
+  await flush();
+  assert.equal(h.loads.length, 2); // 새 질의 B 가 A 의 끝을 기다리지 않고 바로 간다(reload 면 again 표지만 섰다)
+  await h.answer(500); // A 가 실패한다 - 앞 세대의 답이라 실패 셈 · 물러남 타이머에 안 든다
+  assert.ok(h.states.every((x) => x.fails === 0), JSON.stringify(h.states));
+  assert.deepEqual(h.pending(), []);
+  await h.answer(200); // B 가 그린다 - 평소 폴링으로 돌아간다
+  assert.deepEqual(h.pending(), [30000]);
+  assert.equal(h.last().fails, 0);
+});
+
+test("requery: 물러남 중에도 새 질의는 물러남 타이머를 걷고 바로 간다", async () => {
+  const h = harness();
+  h.r.start("p");
+  await flush();
+  await h.answer(500);
+  await flush();
+  assert.deepEqual(h.pending(), [30000]); // 첫 실패의 물러남
+  h.r.requery();
+  await flush();
+  assert.equal(h.loads.length, 1); // 타이머를 기다리지 않고 바로 읽는다
+  assert.deepEqual(h.pending(), []); // 물러남 타이머는 걷혔다
+  await h.answer(200);
+  assert.deepEqual(h.pending(), [30000]);
+  assert.equal(h.last().fails, 0);
+  h.r.stop();
+  h.r.requery(); // 멈춘 갱신(로그인 필요)은 다시 읽지 않는다
+  await flush();
+  assert.equal(h.loads.length, 0);
 });
 
 test("300 ms 묶기는 첫 사건 기준이다 - 뒤 사건이 타이머를 되감지 않는다", async () => {
@@ -607,6 +733,7 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
                            progress: null, judgments: null, recover: null, seqP: 3, page: "progress", jq: "검색", decisions: null, seqD: 7,
                            branch: "", group: "parent", // 갈래 이름은 그 프로젝트의 것이라 비우고, 열 안 묶기는 둔다
                            assignee: "", extra: [], // 담당자 · 주소의 그 밖 거르기도 그 프로젝트의 칸반을 거른 것이다
+                           refused: "", // 거르기 거절 글은 그 프로젝트 질의의 것이다
                            cands: null, // 부모 묶기 후보는 그 프로젝트의 칸반 카드다
                            subs: null, subForm: null, seqS: 4, // 갈래 관리 한 장 · 열린 칸은 그 프로젝트 · 개정에 묶였다(초안은 drafts 에 남는다)
                            dec: { q: "찾기", card: "", author: "", from: "2026-01-01", to: "2026-01-31", offset: 0 } });

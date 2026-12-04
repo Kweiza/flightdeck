@@ -203,8 +203,9 @@ var boardChecklist = []boardRow{
 	{"결정 묶음 보기", []string{"판정자 의견이 갈렸다", `"고름: "`, `"배경"`},
 		[]string{"question", "background", "options", "recommendation", "judges", "split", "chosen", "who", "pick", "choice"}},
 	{"끝남 30장씩 더 보기 · 끝남 전체 수", []string{`id="more-done"`, `"&done="`}, []string{"counts"}},
-	{"검색 · 꼬리표 · 담당자 · 주소 거르기(서버가 거른다)", []string{`id="q"`, `id="label"`, `id="assignee"`, "P.boardQuery(S)", "renderLabels(v.labels)",
-		"assigneeOptions", "extraFilters", "filter_keys", "P.unfiltered(S.board)", "setTimeout(refilter, 300)"},
+	{"검색 · 꼬리표 · 담당자 · 주소 거르기(서버가 거른다) · 칩 · 거절 탈출", []string{`id="q"`, `id="label"`, `id="assignee"`, "P.boardSent(S)",
+		"P.boardFresh(sent, S)", "renderLabels(v.labels)", "assigneeOptions", "P.filterState(", "P.extraChips(", "P.filterRefused(r)",
+		"refused: true }", `id="filterbar"`, "renderFilterBar", "R.requery()", "filter_keys", "P.unfiltered(S.board)", "setTimeout(refilter, 300)"},
 		[]string{"commits", "sha", "filter", "labels", "done_read"}},
 	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil},
 	{"폰 너비 · 밝기", []string{"@media (max-width: 900px)", `id="theme"`, `"data-theme"`, "fd-board-theme"}, nil},
@@ -257,7 +258,7 @@ var boardChecklistThird = []boardRow{
 // 묶고 그린다(글도 서버 것: 갈래 text · 건강 line · notes).
 var boardChecklistFourth = []boardRow{
 	{"갈래 거르기 · 열 안 묶기(갈래 · 부모)", []string{`id="branch"`, `id="group"`, `value="branch"`, `value="parent"`, "branchOptions", "branchFilterOff",
-		"groupInColumn", `q.set("branch"`, `q.set("group"`, `"kidcards"`},
+		"groupInColumn", `HEAD_KEYS = ["q", "label", "branch", "assignee"]`, `q.set("group"`, `"kidcards"`},
 		[]string{"branches", "kind", "name", "text", "open", "project_share_open", "subproject", "family", "parent", "project", "item"}},
 	{"카드 머리 칩(갈래 · 걸침 · 고정 · 잃은 고정)", []string{"branchChips", "structChips", ".chip.pin", ".chip.span", "SPAN_WHY"},
 		[]string{"subproject", "branch", "pinned", "why", "text", "pin_lost_text"}},
@@ -398,6 +399,44 @@ func checkBoardRows(t *testing.T, rows []boardRow) {
 	}
 }
 
+// viewQueryFixture 는 서버 거르기 키 표와 저장된 보기의 query 표다(JSON {keys, views: [{name, query}]}) - 서버가 보기 목록에 싣는 글을 같은 길(board.ParseViewSpec 의 정규
+// 거르기 → board.Filter.Query, 프로젝트를 좌표로)로 짓는다. node 시험이 이 글을 화면 주소 → 칸반 질의로 돌려 같은 거르기인지 잰다(보기 ·
+// 주소 · 질의 왕복이 서버 글에 묶인다 - 손으로 쓴 글이 서버와 갈라져도 초록이지 않게).
+func viewQueryFixture(t *testing.T) []byte {
+	t.Helper()
+	type vq struct {
+		Name  string `json:"name"`
+		Query string `json:"query"`
+	}
+	var out []vq
+	for _, c := range []struct{ name, spec string }{
+		{"거르기 없는 전체 보기", `{}`},
+		{"내 차례", `{"filter":{"turn":"mine"}}`},
+		{"꼬리표 둘(OR)", `{"filter":{"label":["bug","urgent"]}}`},
+		{"꼬리표 하나 + 담당자 @me", `{"filter":{"label":["@ops"],"assignee":["@me"]}}`},
+		{"머리 칸 밖 키들", `{"filter":{"column":["done","owner"],"author":["bob"],"parent":["@none"],"from":"2026-12-01T00:00:00Z"}}`},
+		{"검색 둘 · 정규형(앞뒤 공백 · 탭)", `{"filter":{"q":["  화면 & 봐 ","a\tb"]}}`},
+		{"갈래 · 작업자 · 기기 + 내 차례", `{"filter":{"branch":["subproject:web","share"],"worker":["@none"],"machine":["맥 북"],"turn":"mine"}}`},
+		{"& = + 가 든 값", `{"filter":{"label":["x&y=z+1"],"q":["50% off"]}}`},
+	} {
+		spec, _, err := board.ParseViewSpec([]byte(c.spec))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		f := spec.Filter
+		f.Project = "p/1"
+		out = append(out, vq{Name: c.name, Query: f.Query()})
+	}
+	b, err := json.Marshal(struct {
+		Keys  []string `json:"keys"`
+		Views []vq     `json:"views"`
+	}{board.FilterKeys, out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 // TestBoardPureJS 는 보드 스크립트의 순수 덩이(마크다운 · 거르기 · 사람 칸 · 갱신 물러남)를 node 로 돈다. node 가 없으면 건너뛴다.
 func TestBoardPureJS(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -423,7 +462,11 @@ func TestBoardPureJS(t *testing.T) {
 	if err := os.WriteFile(whole, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, filepath.Join("testdata", "board_pure_test.js"), file, whole).CombinedOutput()
+	queries := filepath.Join(dir, "view_queries.json")
+	if err := os.WriteFile(queries, viewQueryFixture(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, filepath.Join("testdata", "board_pure_test.js"), file, whole, queries).CombinedOutput()
 	if err != nil {
 		t.Fatalf("보드 순수 덩이 시험이 실패했다(%v):\n%s", err, out)
 	}

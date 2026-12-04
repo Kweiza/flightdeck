@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -25,14 +26,16 @@ func filterCards() map[string]CardFacts {
 	par := &model.ItemRef{Project: "p", Item: "par"}
 	other := &model.ItemRef{Project: "q", Item: "par"}
 	return map[string]CardFacts{
-		"w1": {Card: card("w1", ColumnWaiting, []string{"api"}, t0), Branch: FilterShare, BranchKnown: true, Author: "alice"},
+		"w1": {Card: card("w1", ColumnWaiting, []string{"api", "@ops"}, t0), Branch: FilterShare, BranchKnown: true, Author: "alice",
+			WorkerKnown: true},
 		"h1": {Card: card("h1", ColumnHuman, []string{"ui"}, t0.Add(time.Hour), "버튼 눌러 보기"), Branch: "subproject:web", BranchKnown: true,
-			Assignee: "alice", Author: "admin", MyTurn: HumanTodo},
+			Assignee: "alice", Author: "admin", MyTurn: HumanTodo, WorkerKnown: true},
 		"h2": {Card: card("h2", ColumnHuman, nil, t0.Add(2*time.Hour)), BranchKnown: false, Assignee: "bob", Author: "alice", MyTurn: HumanBack,
-			Parent: par},
+			Parent: par, WorkerKnown: true},
 		"r1": {Card: card("r1", ColumnRunning, []string{"api", "ui"}, t0.Add(3*time.Hour)), Branch: "member:lib", BranchKnown: true,
-			Author: "admin", Worker: "admin", Machine: "m-a", Parent: other},
-		"d1": {Card: card("d1", ColumnDone, nil, t0.Add(4*time.Hour)), Branch: FilterShare, BranchKnown: true, Author: "admin", Parent: par},
+			Author: "admin", Worker: "admin", WorkerKnown: true, Machine: "@m-a", Parent: other},
+		"d1": {Card: card("d1", ColumnDone, nil, t0.Add(4*time.Hour)), Branch: FilterShare, BranchKnown: true, Author: "admin", Parent: par,
+			WorkerKnown: true},
 	}
 }
 
@@ -74,9 +77,10 @@ func TestFilterMatchEachKey(t *testing.T) {
 		{"작성자 @me 또는 admin", Filter{Author: []string{FilterMe, "admin"}}, "alice", all},
 		{"작업 중 사용자", Filter{Worker: []string{"admin"}}, "", []string{"r1"}},
 		{"작업 중 사용자 @none", Filter{Worker: []string{FilterNone}}, "", []string{"d1", "h1", "h2", "w1"}},
-		{"기기", Filter{Machine: []string{"m-a"}}, "", []string{"r1"}},
-		{"기기 이름은 정확히", Filter{Machine: []string{"M-A"}}, "", nil},
+		{"기기 이름은 원문 그대로(@ 머리도)", Filter{Machine: []string{"@m-a"}}, "", []string{"r1"}},
+		{"기기 이름은 정확히", Filter{Machine: []string{"@M-A"}}, "", nil},
 		{"꼬리표", Filter{Label: []string{"ui"}}, "", []string{"h1", "r1"}},
+		{"꼬리표 @ops 는 원문 꼬리표다(특수 값이 아니다)", Filter{Label: []string{"@ops"}}, "", []string{"w1"}},
 		{"꼬리표 둘은 OR", Filter{Label: []string{"ui", "api"}}, "", []string{"h1", "r1", "w1"}},
 		{"부모 id 는 거르기 프로젝트의 카드", Filter{Project: "p", Parent: []string{"par"}}, "", []string{"d1", "h2"}},
 		{"부모 @any", Filter{Parent: []string{FilterAny}}, "", []string{"d1", "h2", "r1"}},
@@ -89,6 +93,7 @@ func TestFilterMatchEachKey(t *testing.T) {
 		{"낱말은 앞뒤 공백 · 대소문자 무시", Filter{Q: []string{"  ABCR1 "}}, "", []string{"r1"}},
 		{"낱말 할 일 줄", Filter{Q: []string{"버튼"}}, "", []string{"h1"}},
 		{"낱말 꼬리표", Filter{Q: []string{"api"}}, "", []string{"r1", "w1"}},
+		{"낱말의 탭 · 줄바꿈은 공백이다", Filter{Q: []string{"버튼\t눌러\n보기"}}, "", []string{"h1"}},
 		{"낱말 요약", Filter{Q: []string{"요약 d1"}}, "", []string{"d1"}},
 		{"내 차례", Filter{Turn: FilterMine}, "alice", []string{"h1", "h2"}},
 		{"조합은 AND", Filter{Column: []string{ColumnHuman}, Author: []string{"alice"}, Parent: []string{FilterAny}}, "", []string{"h2"}},
@@ -97,6 +102,35 @@ func TestFilterMatchEachKey(t *testing.T) {
 	for _, c := range cases {
 		if got := matched(t, c.f, c.viewer); !slices.Equal(got, c.want) {
 			t.Errorf("%s: 맞은 카드 %v, 기대 %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestFilterWorkerUnknown 은 작업 중 사용자 축을 못 읽은 카드(WorkerKnown 거짓 - 참조한 세션 · 그 계정을 못 풀었다)가 worker 거르기의 어느
+// 값에도 안 드는가다: @none 은 작업 세션 참조가 없는 카드만이다(모름을 없음으로 접지 않는다 - 갈래의 BranchKnown 과 같은 규칙).
+func TestFilterWorkerUnknown(t *testing.T) {
+	cards := filterCards()
+	h2 := cards["h2"]
+	h2.WorkerKnown = false
+	cards["h2"] = h2
+	for _, c := range []struct {
+		f    Filter
+		want []string
+	}{
+		{Filter{Worker: []string{FilterNone}}, []string{"d1", "h1", "w1"}},
+		{Filter{Worker: []string{FilterNone, "admin"}}, []string{"d1", "h1", "r1", "w1"}},
+		{Filter{Worker: []string{FilterMe}}, nil},
+		{Filter{Column: []string{ColumnHuman}}, []string{"h1", "h2"}}, // worker 거르기가 없으면 모름도 든다
+	} {
+		var got []string
+		for id, cf := range cards {
+			if c.f.Match(cf, "bob") {
+				got = append(got, id)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%+v: 맞은 카드 %v, 기대 %v", c.f, got, c.want)
 		}
 	}
 }
@@ -139,7 +173,18 @@ func TestParseFilterQueryRefusals(t *testing.T) {
 		{q: "project=p&assignee=%20alice", want: "bad_filter:assignee"},
 		{q: "project=p&assignee=@all", want: "bad_filter:assignee"},
 		{q: "project=p&parent=@me", want: "bad_filter:parent"},
-		{q: "project=p&label=a%0Ab", want: "bad_filter:label"},
+		{q: "project=p&label=a%0Ab", want: ""},           // 꼬리표 · 기기는 원문을 맞댄다(꼴로 막지 않는다 - 없는 값이면 맞는 카드가 없다)
+		{q: "project=p&label=@ops&machine=@m", want: ""}, // @ 머리는 계정 · 부모 축에만 예약이다
+		{q: "project=p&label=%20ui", want: ""},
+		{q: "project=p&label=%FF", want: "bad_filter:label"},
+		{q: "project=p&machine=" + long, want: "bad_filter:machine"},
+		{q: "project=p&author=@ops", want: "bad_filter:author"},
+		{q: "project=p&q=" + url.QueryEscape(strings.Repeat("가", FilterValueMax/3)), want: ""},               // 198 바이트
+		{q: "project=p&q=" + url.QueryEscape(strings.Repeat("가", FilterValueMax/3+1)), want: "bad_filter:q"}, // 201 바이트 - 낱말도 바이트다
+		{q: "project=p&q=a%09b%0Ac%0Dd", want: ""},
+		{q: "project=p&q=%09%0A", want: "bad_filter:q"},
+		{q: "project=p&q=a%01b", want: "bad_filter:q"},
+		{q: "project=p&q=a%7Fb", want: "bad_filter:q"},
 		{q: "project=p&label=" + long, want: "bad_filter:label"},
 		{q: "project=p&label=a&label=a", want: "bad_filter:label"},
 		{q: "project=p&branch=web", want: "bad_filter:branch"},
@@ -165,6 +210,24 @@ func TestParseFilterQueryRefusals(t *testing.T) {
 		if got := filterCode(err); got != c.want {
 			t.Errorf("%s: 거절 %q, 기대 %q (%v)", c.q, got, c.want, err)
 		}
+	}
+}
+
+// TestFilterQNormal 은 낱말이 읽을 때 정규형이 되는가다(탭 · 줄바꿈 → 공백, 앞뒤 공백 뺌) - 주소 · 저장된 보기가 같은 바이트를 싣는다.
+func TestFilterQNormal(t *testing.T) {
+	f, err := ParseFilterQuery(url.Values{"project": {"p"}, "q": {"  한\t낱말\r\n둘  ", "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.Q, []string{"한 낱말  둘", "x"}) {
+		t.Errorf("정규 낱말 = %q", f.Q)
+	}
+	g, err := ParseFilterJSON([]byte(`{"q":["  한\t낱말\r\n둘  ","x"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(g.Q, f.Q) {
+		t.Errorf("JSON 의 정규 낱말 = %q, 주소 = %q", g.Q, f.Q)
 	}
 }
 
@@ -232,12 +295,21 @@ func TestParseViewSpec(t *testing.T) {
 		{`{"sort":{"key":"nope"}}`, CodeBadView},
 		{`{"sort":{"key":"title","dir":"up"}}`, CodeBadView},
 		{`{"filter":{"q":["` + strings.Repeat("가", ViewSpecBytesMax) + `"]}}`, CodeBadView},
+		{`{"filter":{}}}`, CodeBadView}, // 닫는 괄호 하나가 더 붙었다
+		{`{} x`, CodeBadView},
+		{`null`, CodeBadView},
+		{` null `, CodeBadView},
+		{"  \n", CodeBadView},
+		{`{"filter":{"q":["a\u0001b"]}}`, "bad_filter:q"},
 	}
 	for _, c := range cases {
 		_, _, err := ParseViewSpec([]byte(c.raw))
 		if got := filterCode(err); got != c.want {
 			t.Errorf("%.60s: 거절 %q, 기대 %q (%v)", c.raw, got, c.want, err)
 		}
+	}
+	if _, canon, err := ParseViewSpec([]byte(`{"filter":{"q":["  a\tb\n "]}}`)); err != nil || !strings.HasPrefix(string(canon), `{"filter":{"q":["a b"]}`) {
+		t.Errorf("낱말의 정규 바이트 = %s (%v) - 탭 · 줄바꿈을 편 정규형이어야 한다", canon, err)
 	}
 	for name, want := range map[string]bool{"내 차례": true, "": false, " 앞": false, "뒤 ": false, "줄\n바꿈": false,
 		strings.Repeat("가", ViewNameRunesMax): true, strings.Repeat("가", ViewNameRunesMax+1): false} {
@@ -249,5 +321,56 @@ func TestParseViewSpec(t *testing.T) {
 		if got := CheckViewKind(k) == nil; got != slices.Contains(ViewKinds, k) {
 			t.Errorf("종류 %q 판정이 틀렸다", k)
 		}
+	}
+}
+
+// canonSpec 은 정규 바이트가 꼭 target 바이트인 보기 spec 원문이다 - `&` 로 채운 낱말(정규 바이트에서 여섯 바이트)과 a 로 채운 낱말로 맞춘다.
+func canonSpec(t *testing.T, target int) []byte {
+	t.Helper()
+	var q []string
+	for i := range 6 { // 6 × 1195 정규 바이트 - 상한의 대부분을 & 가 채운다(같은 값 되풀이는 거절이라 끝 글자로 가른다)
+		q = append(q, strings.Repeat("&", FilterValueMax-1)+string(rune('a'+i)))
+	}
+	raw := func() []byte {
+		b, _ := json.Marshal(map[string]any{"filter": map[string]any{"q": q}})
+		return bytes.ReplaceAll(b, []byte(`\u0026`), []byte("&")) // 원문은 & 를 한 바이트로 보낸다(화면 · curl 이 보내는 그 꼴)
+	}
+	canonLen := func() int {
+		b, _ := json.Marshal(ViewSpec{Filter: Filter{Q: q}, Group: []string{}, Columns: []string{}})
+		return len(b)
+	}
+	for canonLen()+3+FilterValueMax < target { // 값 하나 더(`,"` … `"`)가 들어가는 동안 200 바이트 낱말을 더한다
+		q = append(q, strings.Repeat("x", FilterValueMax-1)+string(rune('a'+len(q))))
+	}
+	q = append(q, strings.Repeat("y", target-canonLen()-3))
+	if canonLen() != target {
+		t.Fatalf("정규 바이트를 %d 로 못 맞췄다(%d)", target, canonLen())
+	}
+	return raw()
+}
+
+// TestParseViewSpecCanonBound 는 상한이 정규 바이트에도 걸리는가다: 원문은 상한 안이어도 & 가 많아 정규 바이트가 넘는 spec 은 저장 전에
+// 거절하고(받으면 다시 읽을 때 못 읽음), 꼭 상한인 정규 바이트는 받고 다시 읽힌다(저장한 바이트 → 같은 보기).
+func TestParseViewSpecCanonBound(t *testing.T) {
+	at := canonSpec(t, ViewSpecBytesMax)
+	if len(at) > ViewSpecBytesMax/2 {
+		t.Fatalf("원문이 %d 바이트다 - & 가 정규 바이트를 부풀리는 꼴이 아니다", len(at))
+	}
+	s, canon, err := ParseViewSpec(at)
+	if err != nil || len(canon) != ViewSpecBytesMax {
+		t.Fatalf("정규 바이트가 꼭 상한인 spec: %d 바이트 (%v)", len(canon), err)
+	}
+	back, canon2, err := ParseViewSpec(canon)
+	if err != nil || !bytes.Equal(canon2, canon) || back.Filter.Query() != s.Filter.Query() {
+		t.Errorf("저장한 정규 바이트를 다시 못 읽는다(%v)", err)
+	}
+	over := canonSpec(t, ViewSpecBytesMax+1)
+	if len(over) > ViewSpecBytesMax {
+		t.Fatalf("원문이 상한을 넘었다 - 정규 바이트 상한을 재는 시험이 아니다")
+	}
+	_, _, err = ParseViewSpec(over)
+	var ve *ViewSpecError
+	if !errors.As(err, &ve) || !strings.Contains(ve.Reason, "정규 spec") {
+		t.Errorf("정규 바이트가 상한 + 1 인 spec = %v - 정규 바이트 상한 거절이어야 한다", err)
 	}
 }

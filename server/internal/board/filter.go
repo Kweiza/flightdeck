@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -22,8 +21,10 @@ import (
 // ★ 키 목록은 고정이다(FilterKeys). 모르는 키는 거절한다(filter_unknown_key) - 저장된 보기나 주소의 키 하나가 철자 · 판이 어긋나
 //   조용히 빠지면 「거르기 없음」이나 빈 결과가 거르기처럼 보인다.
 // ★ 같은 키의 여러 값은 그중 하나(OR), 다른 키끼리는 모두(AND)다. 빈 Filter 는 거르지 않는다.
-// ★ 값은 다듬지 않는다(앞뒤 공백 · 대소문자로만 갈리는 두 값을 같은 것으로 접지 않는다). 낱말(q)만 맞댈 때 앞뒤 공백 · 대소문자를 무시한다 -
-//   정체가 아니라 검색이다.
+// ★ 값은 다듬지 않는다(앞뒤 공백 · 대소문자로만 갈리는 두 값을 같은 것으로 접지 않는다). 낱말(q)만 다르다 - 정체가 아니라 검색이라,
+//   읽을 때 붙여 넣은 탭 · 줄바꿈을 공백으로 펴고 앞뒤 공백을 걷어 정규형으로 싣고(normalQ), 맞댈 때 대소문자를 무시한다.
+// ★ 특수 값(@ 머리)은 특수 값이 있는 축(계정 assignee · author · worker 와 부모 parent)에만 예약이다. 꼬리표 · 기기 이름은 원장의 원문을 그대로
+//   맞댄다(rawValue) - 원장에 `@ops` 꼬리표가 있으면 그것으로 거른다.
 // ★ 값이 원장에 있는지는 재지 않는다: 없는 계정 · 정의 · 부모면 맞는 카드가 없는 것이 사실이다. 축을 못 읽어 판정 못 한 것은 「없음」이
 //   아니다 - CardFacts.BranchKnown 이 거짓인 카드는 갈래 거르기에 안 들고, 서비스가 그 축을 unresolved 로 낸다.
 
@@ -61,11 +62,10 @@ const (
 	filterSpecialPrefix = "@"
 )
 
-// 거르기 한도다(서버 한 곳 - 화면 · 저장된 보기가 넘으면 거절).
+// 거르기 한도다(서버 한 곳 - 화면 · 저장된 보기가 넘으면 거절). 값 하나의 상한은 키를 가리지 않고 바이트 하나다(낱말도 - 문서와 같은 한 규칙).
 const (
 	FilterValuesMax = 50  // 키 하나의 값 수
 	FilterValueMax  = 200 // 값 하나의 바이트
-	FilterQRunesMax = 200 // 낱말 하나의 룬
 )
 
 // 거르기 거절의 코드다(400).
@@ -268,13 +268,26 @@ func (f *Filter) set(k string, vals []string) error {
 		if vals[0] == "" {
 			return &FilterError{Code: CodeBadFilter, Key: k, Reason: "값이 비었다 - 거르지 않으려면 키를 빼라"}
 		}
+	case k == FilterQ:
+		for _, v := range vals {
+			*lst = append(*lst, normalQ(v))
+		}
 	default:
 		*lst = append(*lst, vals...)
 	}
 	return nil
 }
 
-var subprojectNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+// normalQ 는 낱말 하나의 정규형이다: 붙여 넣은 탭 · 줄바꿈(\t \n \r)을 공백으로 펴고 앞뒤 공백을 걷는다. 그 밖의 제어 문자는 그대로 두어
+// checkValue 가 거절한다. 두 입력(질의 · 보기 spec)이 set 하나를 지나므로 저장된 보기의 낱말도 이 꼴이다(화면 주소 왕복이 같은 값).
+func normalQ(v string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' {
+			return ' '
+		}
+		return r
+	}, v))
+}
 
 // filterColumns 는 column 이 받는 값이다.
 var filterColumns = []string{ColumnWaiting, ColumnHuman, ColumnRunning, ColumnDone}
@@ -329,19 +342,18 @@ func checkValue(k, v string) error {
 		}
 		return nil
 	case FilterQ:
-		if !utf8.ValidString(v) || strings.TrimSpace(v) == "" || hasControl(v) {
-			return bad("낱말이 비었거나 제어 문자를 품는다")
+		if !utf8.ValidString(v) || strings.TrimSpace(v) == "" || hasControl(normalQ(v)) {
+			return bad("낱말이 비었거나 제어 문자를 품는다(탭 · 줄바꿈은 공백으로 편다)")
 		}
-		if utf8.RuneCountInString(v) > FilterQRunesMax {
-			return bad(fmt.Sprintf("낱말이 %d 룬을 넘는다", FilterQRunesMax))
-		}
-		return nil
+		return maxBytes(k, v)
+	case FilterLabel, FilterMachine:
+		return rawValue(k, v)
 	case FilterBranch:
 		switch {
 		case v == FilterShare:
 			return nil
 		case strings.HasPrefix(v, judge.BranchSubproject+":"):
-			if !subprojectNameRE.MatchString(strings.TrimPrefix(v, judge.BranchSubproject+":")) {
+			if !judge.ValidSubprojectName(strings.TrimPrefix(v, judge.BranchSubproject+":")) {
 				return bad("서브 프로젝트 이름 꼴이 아니다(소문자 · 숫자 · - , 40자)")
 			}
 			return nil
@@ -374,7 +386,31 @@ func specialsOf(k string) string {
 	return "특수 값을 안 받는다"
 }
 
-// idValue 는 정체 값(계정 id · 기기 이름 · 꼬리표 · 부모 id · 프로젝트)의 꼴이다: 비지 않고, 앞뒤 공백 · 제어 문자 없이, 바이트 상한 안.
+// FilterValueOK 는 v 가 키 k 의 값 꼴을 지나는가다(checkValue - 원장은 읽지 않는다). 서비스가 화면에 보일 거르기 보기(꼬리표 목록)를 이것으로
+// 가린다 - 보인 값은 고르면 거른다(400 이 아니다).
+func FilterValueOK(k, v string) bool { return checkValue(k, v) == nil }
+
+// maxBytes 는 값 하나의 바이트 상한이다(키를 가리지 않는 한 규칙).
+func maxBytes(k, v string) error {
+	if len(v) > FilterValueMax {
+		return &FilterError{Code: CodeBadFilter, Key: k, Reason: fmt.Sprintf("값이 %d 바이트를 넘는다", FilterValueMax)}
+	}
+	return nil
+}
+
+// rawValue 는 원장 원문을 그대로 맞대는 값(꼬리표 · 기기 이름)의 꼴이다: 비지 않은 UTF-8 이고 바이트 상한 안 - 원장이 가질 수 있는 값을
+// 꼴로 막지 않는다(@ 머리 · 공백 · 제어 문자도 원문 그대로 맞댄다).
+func rawValue(k, v string) error {
+	switch {
+	case v == "":
+		return &FilterError{Code: CodeBadFilter, Key: k, Reason: "값이 비었다"}
+	case !utf8.ValidString(v):
+		return &FilterError{Code: CodeBadFilter, Key: k, Reason: "값이 깨진 UTF-8 이다"}
+	}
+	return maxBytes(k, v)
+}
+
+// idValue 는 정체 값(계정 id · 부모 id · 프로젝트 · 갈래의 멤버 id)의 꼴이다: 비지 않고, 앞뒤 공백 · 제어 문자 없이, 바이트 상한 안.
 func idValue(k, v string) error {
 	bad := func(reason string) error { return &FilterError{Code: CodeBadFilter, Key: k, Reason: reason} }
 	switch {
@@ -419,7 +455,10 @@ type CardFacts struct {
 	BranchKnown bool
 	Assignee    string // item.assignee(빈 글 = 없음)
 	Author      string // item.created_by(빈 글 = 원장에 없음)
-	Worker      string // 작업 중 세션의 계정(빈 글 = 없음 · 모름)
+	// Worker 는 작업 중 세션의 계정이다. WorkerKnown 이 거짓이면 모른다(작업 세션을 가리키는데 그 세션 행 · 계정을 못 읽었다) - 어느 worker
+	// 값에도(@none 포함) 안 든다. 참이고 빈 글이면 작업 세션이 없다(@none).
+	Worker      string
+	WorkerKnown bool
 	Machine     string // 작업 중 세션의 기기 이름(People.Worker.Machine 과 같은 글)
 	Parent      *model.ItemRef
 	MyTurn      string
@@ -457,6 +496,9 @@ func (f Filter) Match(c CardFacts, viewer string) bool {
 	if len(f.Column) > 0 && !slices.Contains(f.Column, c.Card.Column) {
 		return false
 	}
+	if len(f.Worker) > 0 && !c.WorkerKnown {
+		return false // 작업 중 사용자를 모른다 - 「없음」도 「그 계정」도 아니다
+	}
 	for _, a := range []struct {
 		want []string
 		have string
@@ -479,7 +521,7 @@ func (f Filter) Match(c CardFacts, viewer string) bool {
 	}
 	if len(f.Q) > 0 {
 		text := CardText(c.Card)
-		if !slices.ContainsFunc(f.Q, func(q string) bool { return strings.Contains(text, strings.ToLower(strings.TrimSpace(q))) }) {
+		if !slices.ContainsFunc(f.Q, func(q string) bool { return strings.Contains(text, strings.ToLower(normalQ(q))) }) {
 			return false
 		}
 	}

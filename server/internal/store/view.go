@@ -65,9 +65,13 @@ func viewPrefs(ctx context.Context, q Reader, project, account string) ([]model.
 	return out, err
 }
 
-// BoardViews 는 프로젝트 project 에서 account 가 볼 수 있는 보기와 그 사람의 탭 자리 · 숨김을 한 읽기 트랜잭션(한 시점)에서 낸다.
+// BoardViews 는 프로젝트 project 에서 account 가 볼 수 있는 보기와 그 사람의 탭 자리 · 숨김을 한 읽기 트랜잭션(한 시점)에서 낸다. 프로젝트가
+// 원장에 없으면 같은 트랜잭션에서 ErrNotFound(NFProject)다 - 「보기 0 개」로 접지 않는다(쓰기 쪽 404 와 같은 뜻).
 func (s *Store) BoardViews(ctx context.Context, project, account string) (views []model.BoardView, prefs []model.BoardViewPref, err error) {
 	err = s.readTx(ctx, func(tx *txConn) error {
+		if _, err = getProject(ctx, tx, project); err != nil {
+			return err
+		}
 		if views, err = boardViews(ctx, tx, project, account); err != nil {
 			return err
 		}
@@ -112,25 +116,30 @@ func (t *Tx) CountBoardViews(project, owner string) (int, error) {
 	return n, nil
 }
 
-// InsertBoardView 는 보기 하나를 넣는다.
-func (t *Tx) InsertBoardView(v model.BoardView) error {
+// InsertBoardView 는 보기 하나를 넣고 원장에 남은 꼴(시각은 저장 해상도 - atStamp)로 돌려준다 - 응답 · 멱등 기록이 다시 읽은 값과 같은 바이트다.
+func (t *Tx) InsertBoardView(v model.BoardView) (model.BoardView, error) {
+	v.CreatedAt, v.UpdatedAt = atStamp(v.CreatedAt), atStamp(v.UpdatedAt)
 	if _, err := t.tx.ExecContext(t.ctx, `
 		INSERT INTO board_view(id, project, owner, name, kind, spec, rev, created_by, created_at, updated_by, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.ID, v.Project, nullStr(v.Owner), v.Name, v.Kind, v.Spec, v.Rev, v.CreatedBy, fmtTime(v.CreatedAt), v.UpdatedBy,
 		fmtTime(v.UpdatedAt)); err != nil {
-		return fmt.Errorf("보드 보기 %q 넣기 실패: %w", clip(v.ID, 32), err)
+		return model.BoardView{}, fmt.Errorf("보드 보기 %q 넣기 실패: %w", clip(v.ID, 32), err)
 	}
-	return nil
+	return v, nil
 }
 
-// UpdateBoardView 는 보기 v 의 이름 · 종류 · spec · 개정 · 고친 사람 · 때를 쓴다. 지금 개정이 prevRev 인 행 하나에만 닿아야 한다 - 같은
-// 트랜잭션에서 그 개정을 봤다(불변식).
-func (t *Tx) UpdateBoardView(v model.BoardView, prevRev int64) error {
+// UpdateBoardView 는 보기 v 의 이름 · 종류 · spec · 개정 · 고친 사람 · 때를 쓰고 원장에 남은 꼴(시각은 저장 해상도)로 돌려준다. 지금 개정이
+// prevRev 인 행 하나에만 닿아야 한다 - 같은 트랜잭션에서 그 개정을 봤다(불변식).
+func (t *Tx) UpdateBoardView(v model.BoardView, prevRev int64) (model.BoardView, error) {
+	v.UpdatedAt = atStamp(v.UpdatedAt)
 	res, err := t.tx.ExecContext(t.ctx, `
 		UPDATE board_view SET name = ?, kind = ?, spec = ?, rev = ?, updated_by = ?, updated_at = ? WHERE id = ? AND rev = ?`,
 		v.Name, v.Kind, v.Spec, v.Rev, v.UpdatedBy, fmtTime(v.UpdatedAt), v.ID, prevRev)
-	return oneRow(res, err, "보드 보기 "+clip(v.ID, 32)+" 고치기")
+	if err := oneRow(res, err, "보드 보기 "+clip(v.ID, 32)+" 고치기"); err != nil {
+		return model.BoardView{}, err
+	}
+	return v, nil
 }
 
 // DeleteBoardView 는 개정 rev 인 보기 하나를 지운다(탭 자리는 FK CASCADE 로 함께 간다). 행 하나에만 닿아야 한다.
