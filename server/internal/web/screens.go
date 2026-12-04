@@ -98,10 +98,11 @@ func (s *screenPageSet) of(v screen.View) (screenPage, bool) {
 var screenFuncs = template.FuncMap{"at": FormatAt}
 
 // transportFuncs 는 화면 템플릿(계정 화면 · 보드)이 「평문 전송 중인가」를 묻는 함수 plaintext 다. 값이 둘뿐이라 템플릿을 두 벌(켜짐 ·
-// 꺼짐) 기동 때 미리 짓는다(screenPages · boardTpls) - 원본은 한 벌이고 함수 값만 다르다. 처리기는 WithTransport 가 정한 쪽을 고른다.
+// 꺼짐) 기동 때 미리 짓는다(screenPages · boardTpls) - 원본은 한 벌이고 함수 값만 다르다. 처리기는 WithPlaintextNotice 가 정한 쪽을 고른다.
 //
-// ★ 처리기마다 복제해 함수를 덮지 않는다 - 파싱 · 이스케이프 실패가 요청 때가 아니라 기동 한 자리에서 나야 하고, 덮기를 빠뜨린 복제본이
-// 조용히 띠 없이 나가는 길도 없어야 한다.
+// ★ 처리기마다 복제해 함수를 덮지 않는다 - 파싱 실패가 요청 때가 아니라 기동 한 자리에서 나야 하고, 덮기를 빠뜨린 복제본이 조용히 띠
+// 없이 나가는 길도 없어야 한다. html/template 의 이스케이프(문맥 판정)는 파싱이 아니라 첫 Execute 때 돈다 - 보드는 기동 때(New) 렌더하니
+// 기동 때 나지만, 계정 화면은 그 꼴의 첫 요청에서 난다. 그래서 두 벌 · 모든 꼴을 렌더하는 시험(transport_test.go)이 그 자리를 잡는다.
 func transportFuncs(plaintext bool) template.FuncMap {
 	return template.FuncMap{"plaintext": func() bool { return plaintext }}
 }

@@ -161,12 +161,27 @@ func allowedHostName(raw string) (string, string) {
 	return name, ""
 }
 
-// PlaintextPrivateRanges 는 plaintext-private 가 받는 주소 범위 전부다 - 피어 · bind 리터럴 · Host 리터럴 · 클라이언트 다이얼이 이
+// KnownTLSMode 는 v 가 이 판이 아는 FD_TLS 값(빈 값 포함)인가다. 순수 함수다. 서버가 /healthz 로 말한 값을 진단에 찍기 전에 거른다
+// (fd doctor - 평문이면 끼어든 쪽이 지어 낸 글일 수 있다).
+func KnownTLSMode(v string) bool {
+	switch TLSMode(v) {
+	case "", TLSOff, TLSFiles, TLSProxy, TLSPlainPrivate:
+		return true
+	}
+	return false
+}
+
+// PlaintextPrivateRanges 는 plaintext-private 가 받는 주소 범위 전부의 사본이다 - 피어 · bind 리터럴 · Host 리터럴 · 클라이언트 다이얼이 이
 // 한 표를 쓴다(PlaintextPeerAllowed). 「공인이 아니면 받는다」가 아니라 「여기 있으면 받는다」다.
 //
 // 100.64.0.0/10 은 사설이 아니라 공유 주소 공간이다 - tailnet(WireGuard 로 이미 암호화된 망) 때문에 넣는다. 통신사 CGNAT 망에 직접
 // 물린 호스트에 포트 포워딩까지 열면 같은 통신사 가입자가 지날 수 있다.
-var PlaintextPrivateRanges = []netip.Prefix{
+//
+// ★ 표 자체를 공개 변수로 두지 않는다 - 다른 패키지가 append · 원소 대입으로 고치면 서버 전송 관문의 허용 범위가 프로세스 전체에서
+// 말없이 넓어진다. 부르는 쪽은 사본을 받는다.
+func PlaintextPrivateRanges() []netip.Prefix { return slices.Clone(plaintextPrivateRanges) }
+
+var plaintextPrivateRanges = []netip.Prefix{
 	netip.MustParsePrefix("127.0.0.0/8"),
 	netip.MustParsePrefix("::1/128"),
 	netip.MustParsePrefix("10.0.0.0/8"),
@@ -186,7 +201,7 @@ func PlaintextPeerAllowed(a netip.Addr) bool {
 		return false
 	}
 	a = a.Unmap().WithZone("")
-	for _, r := range PlaintextPrivateRanges {
+	for _, r := range plaintextPrivateRanges {
 		if r.Contains(a) {
 			return true
 		}
@@ -259,7 +274,7 @@ const PlaintextWarning = "인증서 없이 평문 HTTP 로 듣는다 - 기기 �
 	"사설 IP · localhost · FD_ALLOWED_HOSTS 의 이름일 때만 받는다"
 
 // PlaintextOnScreens 는 화면이 「평문 전송 중」을 알리는가다. 순수 함수다. 서버 보드 머리 표지 · 계정 화면 띠 · 비밀을 넣는 자리(암호 칸 ·
-// 기기 승인 · 초대 · 재설정 링크)의 문장이 모두 이 하나로 켜진다 - 배선이 이 값을 보드와 계정 화면의 처리기 한 벌(web.WithTransport)에 묶는다.
+// 기기 승인 · 초대 · 재설정 링크)의 문장이 모두 이 하나로 켜진다 - 배선이 이 값을 보드와 계정 화면의 처리기 한 벌(web.WithPlaintextNotice)에 묶는다.
 //
 // ★ plaintext-private 만 참이다. off 도 평문이지만 그 뜻은 루프백 전용이고, 지금 배포(컨테이너 안 평문, 호스트 앞에서 TLS)는 브라우저까지
 // TLS 라 띠를 달면 거짓 경고가 된다. files · proxy 는 브라우저까지 TLS 다.
@@ -372,8 +387,11 @@ const (
 	TransportForwardedProto = "forwarded_proto" // proxy 인데 X-Forwarded-Proto 가 https 가 아니다
 )
 
-// TransportCodes 는 이유 코드 전부다(계수는 늘 이 다섯을 다 그린다 - 0 과 「안 잰다」를 섞지 않는다).
-var TransportCodes = []string{TransportPeerUnreadable, TransportPeerOutside, TransportRelayHeader, TransportHost, TransportForwardedProto}
+// TransportCodes 는 이유 코드 전부의 사본이다(계수는 늘 이 다섯을 다 그린다 - 0 과 「안 잰다」를 섞지 않는다). 표를 공개 변수로 두지
+// 않는 까닭은 PlaintextPrivateRanges 와 같다.
+func TransportCodes() []string { return slices.Clone(transportCodes) }
+
+var transportCodes = []string{TransportPeerUnreadable, TransportPeerOutside, TransportRelayHeader, TransportHost, TransportForwardedProto}
 
 // TransportRequest 는 전송 판정이 보는 요청의 바깥 꼴이다. Header 는 요청 머리 전부(http.Header 그대로), Host 는 r.Host 다.
 // HealthProbe 는 이 요청이 헬스체크(api.JudgeHealthProbe)인가다 - 경로의 뜻은 표면이 판정해 싣는다.
@@ -406,7 +424,8 @@ const plaintextPeerRefusal = "이 연결의 출발 주소에서는 받지 않는
 //
 // plaintext-private(앞에서 걸리면 뒤는 안 본다 · 헬스체크 예외 없음 - 컨테이너 헬스체크는 루프백 · 루프백 Host 라 그대로 지난다):
 //  1. 피어 주소가 허용 범위(PlaintextPeerAllowed)여야 한다. 못 읽은 주소는 거절이다.
-//  2. 전달 머리(relayHeader - Forwarded · X-Forwarded-* · X-Real-IP · Tailscale-User-*)가 하나도 없어야 한다. 이 모드는 곧장 온
+//  2. 전달 머리(relayHeader - Forwarded · X-Forwarded-* · X-Real-IP · Tailscale-User-* · Via · 클라이언트 주소 머리)가 하나도 없어야
+//     한다. 그 머리를 붙이는 중계만 가리는 추정이다(안 붙이는 중계는 못 가린다 - relayHeader 의 ★). 이 모드는 곧장 온
 //     연결만 받는다 - 프록시가 있으면 TLS 를 끝낼 자리가 있는 것이니 proxy 가 맞다. 그래서 이 모드에서는 전달 머리가 피어 · 스킴 ·
 //     Host 의 어느 판정에도 닿지 못한다.
 //  3. Host 가 JudgeHost 를 지나야 한다(DNS 리바인딩 · 공인 이름으로 들어온 요청).
@@ -457,7 +476,7 @@ func judgePlaintextTransport(req TransportRequest, p TLSPolicy) TransportVerdict
 	for name := range req.Header {
 		if relayHeader(name) {
 			return TransportVerdict{Code: TransportRelayHeader,
-				Reason:   "전달 머리(Forwarded · X-Forwarded-* · X-Real-IP · Tailscale-User-*)가 붙은 요청이다 - 이 서버는 곧장 온 연결만 받는다",
+				Reason:   "전달 머리(Forwarded · X-Forwarded-* · X-Real-IP · Via 따위)가 붙은 요청이다 - 이 서버는 곧장 온 연결만 받는다",
 				Guidance: "프록시 · 중계를 빼고 서버 주소로 곧장 붙어라. 프록시를 거치려면 그 프록시에서 TLS 를 끝내고 FD_TLS=proxy 를 써라."}
 		}
 	}

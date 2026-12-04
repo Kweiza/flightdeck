@@ -72,11 +72,23 @@ func TestCredentialTransportRefusal(t *testing.T) {
 		{"http://10.0.0.5:7420/%66d", true, false, "http://10.0.0.5:7420/fd", true},    // 경로는 이스케이프 꼴 그대로 맞댄다
 		{"http://fd.example.internal:7420", true, false, "http://10.0.0.5:7420", true}, // 같은 IP 로 풀려도 이름이 다르면 다른 주소다
 		{"http://10.0.0.5:7420", true, false, "10.0.0.5:7420", true},                   // 꼴이 아닌 동의는 아무것도 안 덮는다
+		// P2: 사용자 정보 · 쿼리 · 프래그먼트가 붙은 서버 주소는 무엇을 싣든 · 동의 · 탈출구가 있든 거절이다(Go 는 사용자 정보를 Basic
+		// 인증으로 싣고, 쿼리는 모든 요청 경로를 바꾼다).
+		{"https://user:pw@fd.example.internal:7420", false, false, "", true},
+		{"https://fd.example.internal:7420?x=1", false, false, "", true},
+		{"https://fd.example.internal:7420/#frag", false, false, "", true},
+		{"https://fd.example.internal:7420/?", false, false, "", true},
+		{"http://127.0.0.1:7420?x=1", true, false, "", true},
+		{"http://10.0.0.5:7420?x=1", true, true, "http://10.0.0.5:7420", true},
 	} {
 		why := CredentialTransportRefusal(c.url, c.token, c.escape, c.consent)
 		if (why != "") != c.refused {
 			t.Errorf("%s (토큰 %v · 탈출구 %v · 동의 %q): 거절 %v 여야 하는데 %q", c.url, c.token, c.escape, c.consent, c.refused, why)
 		}
+	}
+	if why := CredentialTransportRefusal("https://user:secret-pw@fd.example.internal:7420", false, false, ""); strings.Contains(why, "secret-pw") ||
+		!strings.Contains(why, "https://fd.example.internal:7420") || !strings.Contains(why, "fd setup --url") {
+		t.Errorf("사용자 정보 거절이 그 비밀을 되읊거나 주소 · 처방을 안 말한다: %q", why)
 	}
 	why := CredentialTransportRefusal("http://10.0.0.5:7420", true, false, "")
 	for _, want := range []string{InsecureHTTPEnv, "https", "fd login http://10.0.0.5:7420", "--" + AllowHTTPFlag + " http://10.0.0.5:7420"} {

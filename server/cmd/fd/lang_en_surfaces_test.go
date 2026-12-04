@@ -92,7 +92,7 @@ func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
 	// 사유는 api 가 거절할 때 싣는 문장 전부다(api/login.go · api/auth.go).
 	var loginBodies []string
 	// 평문 사설망 서버(FD_TLS=plaintext-private)의 로그인 화면은 「평문 전송 중」 띠와 암호 칸 문장을 더 그린다 - 그 글도 같은 표로 옮겨진다.
-	plain := web.Screens(web.WithLang(lang.English), web.WithTransport(auth.TLSPolicy{Mode: auth.TLSPlainPrivate}))
+	plain := web.Screens(web.WithLang(lang.English), web.WithPlaintextNotice(auth.PlaintextOnScreens(auth.TLSPolicy{Mode: auth.TLSPlainPrivate})))
 	for _, screens := range []screen.Renderer{web.Screens(web.WithLang(lang.English)), plain} {
 		for _, why := range append([]string{""}, loginReasonsForLangTest...) {
 			for _, password := range []bool{false, true} { // 원장이 있는 서버는 로그인 이름 · 암호 칸을 함께 그린다

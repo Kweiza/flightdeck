@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -197,11 +199,15 @@ func TestBoardKnowsHumanLabels(t *testing.T) {
 }
 
 // boardActDriver 는 보드의 사람 동작 한 번(board.perform - 소유자 화면이 POST 하는 그 함수)을 부르는 파이썬이다. 인자는 보드 폴더와
-// 요청 JSON(path · project · 나머지는 화면이 보낸 본문) 이고, 결과 {code, body} 를 한 줄로 낸다.
+// 요청 JSON(path · project · 나머지는 화면이 보낸 본문) 이다. 보드를 가져온 뒤 「ready」 한 줄을 내고 표준 입력의 「go」 한 줄을 기다렸다가
+// 동작을 보내고, 결과 {code, body} 를 한 줄로 낸다. go 없이 입력이 닫히면 아무것도 보내지 않고 끝난다.
 const boardActDriver = `import json, sys
 sys.path.insert(0, sys.argv[1])
 import board
 req = json.loads(sys.argv[2])
+print("ready", flush=True)
+if sys.stdin.readline() != "go\n":
+    sys.exit(3)
 code, body = board.perform(req.pop("path"), req.pop("project"), req, False)
 print(json.dumps({"code": code, "body": body}, ensure_ascii=False))
 `
@@ -210,16 +216,23 @@ print(json.dumps({"code": code, "body": body}, ensure_ascii=False))
 type pyAct struct {
 	who, choice string
 	cmd         *exec.Cmd
-	out         strings.Builder
+	stdin       io.WriteCloser
+	stdout      *bufio.Reader
+	stderr      strings.Builder // Wait 뒤에만 읽는다(exec 가 따로 채운다)
 	code        int
 	body        map[string]any
 }
 
 // TestBoardHumanActRaceThroughPython 은 실제 서버 조립 위에서 파이썬 보드(board.perform → /healthz → POST /act) 둘이 같은 표지로 다른
 // 보기를 고르는 경합을 잰다. 인가된 두 계정(관리자 · 담당자)의 기기 토큰을 쓴다. 테스트가 전역 쓰기 잠금을 쥔 채 두 요청이 잠금에서
-// 기다리는 것을 원장(pg_locks)으로 확인한 뒤 놓는다 - 겹침이 보장된다. 순서 고정판은 한 쪽이 기다리는 것을 본 뒤에 다른 쪽을 띄워
+// 기다리는 것을 원장(pg_locks)으로 확인한 뒤 놓는다 - 겹침이 보장된다. 순서 고정판은 한 쪽이 기다리는 것을 본 뒤에 다른 쪽을 보내
 // 잠금 줄의 순서(먼저 온 쪽이 먼저)로 이긴 쪽을 정한다. 결과는 늘 성공 하나 · 409 already_chosen 하나(current 에 이긴 보기) ·
 // 고르기 노트 하나다. 파이썬 둘(boardPythons)로 돈다.
+//
+// ★ 파이썬은 잠금을 쥐기 **전에** 띄워 보드를 가져오게 하고(ready), 잠금을 쥔 뒤에는 동작만 보내게 한다(go). 잠금을 쥔 창은 위로
+// 막혀 있다 - 먼저 줄 선 요청은 lock_timeout(store.LockTimeout)을 넘기면 55P03 으로 죽는다. 그런데 프로세스 기동 · 모듈 가져오기는
+// 이 기계의 부하에 달려 있어(부하 걸린 macOS 에서 board 가져오기가 수 초) 그것까지 창 안에 두면 첫 요청이 잠금에 닿기 전에 대기
+// 상한이 먼저 끝난다. 창 안에는 이 시험이 재는 길(board.perform → /healthz → POST /act)만 둔다.
 func TestBoardHumanActRaceThroughPython(t *testing.T) {
 	pys := boardPythons(t)
 	if len(pys) == 0 {
@@ -274,7 +287,8 @@ func TestBoardHumanActRaceThroughPython(t *testing.T) {
 		}
 		return id, d.View
 	}
-	start := func(py, who, id, choice string, v map[string]any) *pyAct {
+	// spawn 은 파이썬 하나를 띄워 보드를 가져오게 하고 ready 를 받을 때까지 기다린다. 아직 아무 요청도 안 보냈다(send 가 보내게 한다).
+	spawn := func(py, who, id, choice string, v map[string]any) *pyAct {
 		t.Helper()
 		req, _ := json.Marshal(map[string]any{"path": "/api/choose", "project": h.project, "id": id, "choice": choice,
 			"expected_rev": v["rev"], "expected_column": v["column"], "expected_turn": v["turn"], "expected_human_state": v["human_state"]})
@@ -282,29 +296,61 @@ func TestBoardHumanActRaceThroughPython(t *testing.T) {
 		p.cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + h.home, "FD_URL=" + h.srv.URL, "FD_TOKEN=" + tokens[who],
 			"FD_CONFIG=/nonexistent/config.json", "BOARD_WATCH=" + filepath.Join(watch, who+".json"), "BOARD_AUTH=/nonexistent/auth.json",
 			"BOARD_LINKS=/nonexistent/links.json", "BOARD_FILE_ROOTS=/nonexistent-root", "BOARD_PROJECT=", "BOARD_HOSTS=board.example:1"}
-		p.cmd.Stdout = &p.out
+		p.cmd.Stderr = &p.stderr
+		stdin, err := p.cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := p.cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := p.cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		p.stdin, p.stdout = stdin, bufio.NewReader(stdout)
+		t.Cleanup(func() { // 중간에 빠진 시험이 기다리는 파이썬을 남기지 않는다
+			if p.cmd.ProcessState == nil {
+				_ = p.stdin.Close()
+				_ = p.cmd.Process.Kill()
+				_ = p.cmd.Wait()
+			}
+		})
+		if line, err := p.stdout.ReadString('\n'); err != nil || line != "ready\n" {
+			_ = p.stdin.Close()
+			werr := p.cmd.Wait()
+			t.Fatalf("%s 의 파이썬이 보드를 못 가져왔다: %q %v %v (%s)", who, line, err, werr, p.stderr.String())
+		}
 		return p
+	}
+	// send 는 띄워 둔 파이썬이 동작을 보내게 한다(board.perform → /healthz → POST /act).
+	send := func(p *pyAct) {
+		t.Helper()
+		if _, err := io.WriteString(p.stdin, "go\n"); err != nil {
+			t.Fatalf("%s 의 파이썬에 go 를 못 보냈다: %v", p.who, err)
+		}
+		if err := p.stdin.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	finish := func(p *pyAct) {
 		t.Helper()
-		if err := p.cmd.Wait(); err != nil {
-			t.Fatalf("%s 의 파이썬이 실패했다: %v (%s)", p.who, err, p.out.String())
+		out, rerr := io.ReadAll(p.stdout) // Wait 가 파이프를 닫으므로 먼저 다 읽는다
+		if err := p.cmd.Wait(); err != nil || rerr != nil {
+			t.Fatalf("%s 의 파이썬이 실패했다: %v %v (%s / %s)", p.who, err, rerr, out, p.stderr.String())
 		}
 		var r struct {
 			Code int            `json:"code"`
 			Body map[string]any `json:"body"`
 		}
-		if err := json.Unmarshal([]byte(p.out.String()), &r); err != nil {
-			t.Fatalf("%s 의 결과를 못 읽었다: %v (%s)", p.who, err, p.out.String())
+		if err := json.Unmarshal(out, &r); err != nil {
+			t.Fatalf("%s 의 결과를 못 읽었다: %v (%s)", p.who, err, out)
 		}
 		p.code, p.body = r.Code, r.Body
 	}
 	waiters := func(want int) {
 		t.Helper()
-		deadline := time.Now().Add(4 * time.Second) // 잠금 대기의 상한(lock_timeout 5초) 안
+		deadline := time.Now().Add(store.LockTimeout - time.Second) // 먼저 줄 선 요청의 잠금 대기 상한(lock_timeout) 안
 		for {
 			var got int
 			if err := h.st.DB().QueryRow(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
@@ -320,20 +366,29 @@ func TestBoardHumanActRaceThroughPython(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	// race 는 전역 쓰기 잠금을 쥔 채 두 파이썬을 띄우고(ordered 면 첫째가 기다리는 것을 본 뒤 둘째), 둘 다 기다리면 놓는다.
+	// race 는 두 파이썬을 띄워 둔 뒤 전역 쓰기 잠금을 쥐고 둘을 보내며(ordered 면 첫째가 기다리는 것을 본 뒤 둘째), 둘 다 기다리면 놓는다.
 	race := func(py string, ordered bool, first, second [2]string) (string, []*pyAct) {
 		t.Helper()
 		id, v := card()
+		a := spawn(py, first[0], id, first[1], v)
+		b := spawn(py, second[0], id, second[1], v)
 		held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		defer func() { // 중간에 빠지면 잠금을 놓는다 - 쥔 채 두면 다음 갈래의 쓰기가 전부 lock_timeout 으로 죽는다
+			select {
+			case <-release:
+			default:
+				close(release)
+			}
+		}()
 		go func() {
 			done <- h.st.Tx(context.Background(), func(*store.Tx) error { close(held); <-release; return nil })
 		}()
 		<-held
-		a := start(py, first[0], id, first[1], v)
+		send(a)
 		if ordered {
 			waiters(1)
 		}
-		b := start(py, second[0], id, second[1], v)
+		send(b)
 		waiters(2)
 		close(release)
 		if err := <-done; err != nil {

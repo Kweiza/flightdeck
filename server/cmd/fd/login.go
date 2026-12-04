@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
 )
 
@@ -148,19 +149,36 @@ func UpsertServer(cfg Config, e ServerEntry) Config {
 // clientFor 는 지금 클라이언트의 큐 설정을 그대로 두고 주소 · 토큰 · 평문 동의를 바꾼 사본이다. 전송은 새로 짓는다 - 지금 클라이언트가
 // 묶기가 깨져 모든 요청을 거절하는 전송(Endpoint.Refuse)이어도 사람이 명시한 주소로는 간다. 고정 인증서는 같은 주소일 때만 물려받는다.
 //
-// ★ 평문 동의는 물려받지 않고 부르는 쪽이 그 주소의 것을 준다(consent - PlaintextKey 꼴, 없으면 빈 글). 동의는 주소 하나의 것이라 다른
-// 주소의 사본에 실리면 안 된다 - 실려도 맞대기(PlaintextConsentCovers)가 거절하지만, 전송(plaintextRoute)과 판정을 한 값으로 짓는다.
-func (a *App) clientFor(rawURL, token, consent string) *Client {
+// ★ 평문 동의는 물려받지 않고 부르는 쪽이 그 주소의 것을 준다(grant.Consent - PlaintextKey 꼴, 없으면 빈 글). 동의는 주소 하나의 것이라
+// 다른 주소의 사본에 실리면 안 된다 - 실려도 맞대기(PlaintextConsentCovers)가 거절하지만, 전송(plaintextRoute)과 판정을 한 값으로 짓는다.
+// grant.Record 면 이 실행에서 사람이 방금 한 허락이라(아직 파일에 없다) 보낼 때 철회를 다시 재지 않는다. 아니면 설정에서 읽은 동의라
+// 지금 클라이언트의 감시(consentWatch)를 물려받아 보낼 때마다 다시 잰다.
+func (a *App) clientFor(rawURL, token string, grant plaintextAsk) *Client {
 	c := *a.cli
-	c.URL, c.Token, c.carriesSecrets = strings.TrimRight(strings.TrimSpace(rawURL), "/"), token, false
-	c.PlaintextConsent = consent
+	c.URL, c.Token = strings.TrimRight(strings.TrimSpace(rawURL), "/"), token
+	c.PlaintextConsent = grant.Consent
+	if grant.Record {
+		c.consentWatch = nil
+	}
 	pin := ""
 	if c.URL == a.cli.URL && a.cli.Endpoint.Refuse == "" {
 		pin = a.cli.Endpoint.PinCert
 	}
-	c.HTTP, _ = newHTTPClient(a.cli.HTTP.Timeout, pin, plaintextRoute(c.URL, consent))
+	c.HTTP, _ = newHTTPClient(a.cli.HTTP.Timeout, pin, plaintextRoute(c.URL, grant.Consent))
 	c.Endpoint.Refuse = ""
 	return &c
+}
+
+// withGrant 는 이번 실행에서 받은 허락(grant - fd login · fd setup 의 askPlaintext 가 Record 로 낸 것)이 c 의 주소를 글자 그대로 덮으면
+// 그 허락으로 지은 사본이다. 아니면 c 그대로다. 묶기가 깨져 모든 요청을 거절하는 클라이언트(Endpoint.Refuse)는 그대로 둔다.
+//
+// ★ 자격증명 관문(credentialSwitch)이 쓴다. 허락은 설정에 적히기 전이라(로그인이 끝날 때 적는다) 설정의 기록만 보는 관문은 그 주소로 쌓인
+// 아웃박스 줄을 동의 없음으로 거절하고, 사람이 방금 허락했는데도 로그인이 「남은 줄」로 섰다.
+func (a *App) withGrant(c *Client, grant plaintextAsk) *Client {
+	if !grant.Record || c.Endpoint.Refuse != "" || !PlaintextConsentCovers(grant.Consent, c.URL) {
+		return c
+	}
+	return a.clientFor(c.URL, c.Token, grant)
 }
 
 // credentialClient 는 서버 항목 name 의 지금 자격증명 - 주소 rawURL 과 그 origin 에 묶인 저장된 토큰(없으면 무토큰) · 그 주소의 평문 동의 -
@@ -174,7 +192,7 @@ func (a *App) credentialClient(cfg Config, path, name, rawURL string) *Client {
 			tok = tf.Token
 		}
 	}
-	return a.clientFor(rawURL, tok, plaintextConsentURL(cfg, rawURL))
+	return a.clientFor(rawURL, tok, plaintextAsk{Consent: plaintextConsentURL(cfg, rawURL)})
 }
 
 // plaintextConsentURL 은 그 주소를 덮는 살아 있는 평문 동의의 주소다(없으면 빈 글).
@@ -205,6 +223,10 @@ type loginClaimed struct {
 // ★ 초대 로그인(invited)은 저장된 항목의 주소가 target 과 **기준 경로까지** 같을 때만 그 항목의 proof · 기기 id 를 싣는다(아웃박스
 // 묶음과 같은 판정 - OutboxBinding 의 server). 주소는 받은 링크가 정하므로, 출처만 맞대면 같은 호스트의 다른 기준 경로(다른 서비스)로
 // 이 기기의 토큰을 보낸다. 어긋나면 이 머신의 machine-id 만 내민다 - 새 기기 행으로 들어간다.
+// ★ 주소 로그인(invited 거짓)도 같다: 저장된 항목의 주소와 target 이 출처 + **이스케이프된 기준 경로**까지 같을 때만 싣는다
+// (sameServerAddress). 같은 호스트 · 포트의 /a 에 로그인한 기기가 fd login <호스트>/b 를 하면 항목은 출처로 /a 의 것을 고르는데
+// (JudgeLoginServerName), 그때 /a 의 토큰을 /b 의 proof 로 보내면 /b 에 한 평문 동의 · 로그인이 /a 의 자격증명을 넘기는 일이 된다.
+// 요청은 target 으로 간다 - 맞았으면 저장된 주소와 같은 자리다(이스케이프 꼴까지 같다).
 // ★ 맞아서 proof 를 실으면 요청은 **저장된 항목의 주소**로 간다(URL) - 링크에서는 초대 토큰만 꺼낸다. 판정은 정리한 경로로 맞대지만
 // 요청은 링크의 원래 경로(`/x%2F..%2Fa` 같은 꼴)로 나가므로, 이스케이프된 경로를 가르는 프록시 뒤에서는 판정을 지난 링크가 다른 서비스로
 // 그 토큰을 보낸다. 저장된 주소는 이 기기 토큰을 Authorization 에 싣고 가는 그 주소다. proof 를 안 실으면 링크의 주소 그대로다.
@@ -223,6 +245,8 @@ func loginClaim(cfg Config, path, server, target, machine string, invited bool) 
 			return c
 		}
 		proofTo = stored
+	} else if i < 0 || !sameServerAddress(serverURL(cfg.Servers[i]), target) {
+		return c
 	}
 	if i >= 0 {
 		s := cfg.Servers[i]
@@ -248,11 +272,11 @@ func loginClaim(cfg Config, path, server, target, machine string, invited bool) 
 // proof 하나). proof 를 실으면 그 주소의 기준 경로 밖으로 가는 리다이렉트도 따라가지 않는다(checkRedirectWithin) - 같은 출처의 다른
 // 서비스로 가는 307 · 308 이 그 본문(proof)을 다시 보낸다.
 //
-// ★ 본문에 비밀(proof · 초대 · 폴링 코드)을 싣는 클라이언트라 토큰이 없어도 전송 판정을 지난다(carriesSecrets). consent 는 이 실행이
-// 그 주소에 받은(또는 설정에 있는) 평문 동의다 - 동의가 claim.URL 을 글자 그대로 덮지 않으면 첫 요청부터 보내기 전에 거절한다.
-func (a *App) loginClient(claim loginClaimed, consent string) *Client {
-	c := a.clientFor(claim.URL, "", consent)
-	c.carriesSecrets = true
+// ★ 토큰이 없어도 그 요청(POST - 본문에 proof · 초대 · 폴링 코드)은 전송 판정을 지난다(Client.do - 무자격증명 GET /healthz 만 실을 것이
+// 없다). grant 는 이 실행이 그 주소에 받은(또는 설정에 있는) 평문 동의다 - 동의가 claim.URL 을 글자 그대로 덮지 않으면 첫 요청부터
+// 보내기 전에 거절한다.
+func (a *App) loginClient(claim loginClaimed, grant plaintextAsk) *Client {
+	c := a.clientFor(claim.URL, "", grant)
 	if claim.Proof != "" {
 		c.HTTP.CheckRedirect = checkRedirectWithin(c.URL)
 	}
@@ -314,10 +338,10 @@ func (a *App) runLogin(ctx context.Context, args []string, out io.Writer) int {
 	if i := cfg.Server(server); i >= 0 {
 		entryURL = serverURL(cfg.Servers[i])
 	}
-	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL)) {
+	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL), plain) {
 		return 1
 	}
-	bare := a.loginClient(claim, plain.Consent)
+	bare := a.loginClient(claim, plain)
 	code, ok := a.requestDeviceCode(ctx, out, bare, claim.Hint, claim.Proof, invite)
 	if !ok {
 		return 1
@@ -409,7 +433,9 @@ func (a *App) requestDeviceCode(ctx context.Context, out io.Writer, bare *Client
 		fmt.Fprintln(out, "로그인하지 않았다: 서버의 기기 코드 응답을 읽지 못했다")
 		return deviceCodeReply{}, false
 	}
-	verify := bare.URL + code.VerificationURI
+	// ★ 승인 화면 주소는 이 CLI 가 기준 주소에 고정 경로를 붙여 짓는다 - 서버가 돌려준 verification_uri 는 쓰지 않는다. 그 값을 이어
+	//   붙이면(`@다른호스트` · 절대 주소) 인가한 서버와 다른 호스트를 사람에게 승인 화면으로 보일 수 있다(평문이면 끼어든 쪽이 지을 수 있다).
+	verify := bare.URL + api.DeviceVerifyPath
 	until := code.ExpiresAt.Local().Format("15:04:05")
 	switch {
 	case invite != nil && !code.InviteBound:
@@ -528,11 +554,11 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 			return 0
 		}
 		fmt.Fprintf(out, "서버 %s 에 저장된 토큰이 없다 - 로그인돼 있지 않다\n", server)
-		return 0
+		return a.revokePlaintextConsent(path, cfg, server, out)
 	}
 	entryURL := serverURL(cfg.Servers[i])
 	origin, _ := OriginOf(entryURL)
-	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL)) {
+	if !a.credentialSwitch(ctx, out, *hold, a.credentialClient(cfg, path, server, entryURL), plaintextAsk{}) {
 		return 1
 	}
 	if kind, ok := auth.KindOf(st.Token); ok && kind == auth.DeviceToken {
@@ -540,7 +566,7 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 			fmt.Fprintf(out, "로그아웃하지 않았다: 서버 %s 의 토큰은 다른 주소(%s)에서 받은 것이라 %s 에 철회를 묻지 않는다\n", server, clip(st.Origin, 120), origin)
 			return 1
 		}
-		if err := a.revokeOwnDevice(ctx, a.clientFor(entryURL, st.Token, plaintextConsentURL(cfg, entryURL))); err != nil {
+		if err := a.revokeOwnDevice(ctx, a.clientFor(entryURL, st.Token, plaintextAsk{Consent: plaintextConsentURL(cfg, entryURL)})); err != nil {
 			fmt.Fprintf(out, "로그아웃하지 않았다(토큰 파일은 그대로 둔다): %v\n", err)
 			return 1
 		}
@@ -553,6 +579,7 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 			cfg.Servers = append([]ServerEntry(nil), cfg.Servers...)
 			cfg.Servers[i].DeviceID, cfg.Servers[i].Account, cfg.Servers[i].DeviceName = "", "", ""
 		}
+		*cfg = WithoutPlaintextConsent(*cfg, server)
 		return []TokenChange{{Server: server}}, nil
 	})
 	if err != nil {
@@ -560,10 +587,36 @@ func (a *App) runLogout(ctx context.Context, args []string, out io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(out, "로그아웃했다 · 서버 %s 의 토큰 파일을 지웠다\n", server)
+	if hadPlaintextConsent(cfg, server) {
+		fmt.Fprintf(out, "  서버 %s 의 평문 동의도 거뒀다 - 다시 로그인하면 그 주소를 다시 묻는다\n", server)
+	}
 	if _, mirror := cfg.mirrorToken(); mirror && i == 0 {
 		fmt.Fprintln(out, "  이 서버로 가는 요청은 이제 config.json 의 공용 토큰 칸을 싣는다(전환 단계 서버면 통한다 - 지우려면 fd setup --clear-token)")
 	}
 	return 0
+}
+
+// revokePlaintextConsent 는 토큰이 없는 서버 항목의 평문 동의를 거둔다(fd logout 의 토큰 없는 갈래). 동의가 없으면 아무것도 안 쓴다.
+func (a *App) revokePlaintextConsent(path string, cfg Config, server string, out io.Writer) int {
+	if !hadPlaintextConsent(cfg, server) {
+		return 0
+	}
+	if _, err := UpdateConfig(path, func(c *Config) error { *c = WithoutPlaintextConsent(*c, server); return nil }); err != nil {
+		fmt.Fprintf(out, "평문 동의를 거두지 못했다: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(out, "  서버 %s 의 평문 동의를 거뒀다 - 다시 로그인하면 그 주소를 다시 묻는다\n", server)
+	return 0
+}
+
+// hadPlaintextConsent 는 그 서버 항목에 살아 있는 평문 동의가 있는가다. 순수 함수다.
+func hadPlaintextConsent(cfg Config, server string) bool {
+	for _, pc := range livePlaintextConsents(cfg) {
+		if pc.Server == server {
+			return true
+		}
+	}
+	return false
 }
 
 // revokeOwnDevice 는 그 기기 토큰의 기기를 그 토큰으로 철회한다. 서버가 그 토큰을 **영구로** 거절하면(401 credential_revoked ·

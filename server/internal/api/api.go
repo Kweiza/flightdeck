@@ -251,6 +251,11 @@ type surface struct {
 
 func (f surface) Drain() { f.srv.Drain() }
 
+// generalOptionsToHandler 는 Serve 가 OPTIONS * 를 net/http 의 기본 응답(처리기 없이 빈 200) 대신 처리기 사슬로 보내는가다.
+// plaintext-private 만 참이다 - 그 모드의 약속은 「모든 요청이 전송 관문을 지난다」라, 범위 밖 · 받지 않는 Host 의 OPTIONS * 도 403 과
+// 계수를 받아야 한다. 다른 모드는 옛 동작 그대로다.
+func (f surface) generalOptionsToHandler() bool { return f.srv.opt.TLS.Mode == auth.TLSPlainPrivate }
+
 // NewServer 는 라우팅과 게이트를 얹은 핸들러를 만든다.
 //
 // 라우팅은 표준 http.ServeMux 의 메서드·패턴 문법이다(Go 1.22+). 프레임워크가 없다 —
@@ -466,14 +471,17 @@ func (s *server) routes() *http.ServeMux {
 
 // chain 은 게이트를 순서대로 감싼다. **순서가 계약이다.**
 //
-//	secretPaths — 토큰을 싣는 경로(/invite/<토큰> · /reset/<토큰>)면 어느 층의 응답이든 no-store · strict-origin 을 달고,
-//	              정규화 안 된 꼴 · 토큰 한 마디가 아닌 깊이는 404 다(mux 의 정규화 리다이렉트 · 401 폼의 next 가 토큰을
-//	              되싣는다). 그래서 맨 바깥이다
+//	secretPaths — 토큰을 싣는 경로(/invite/<토큰> · /reset/<토큰>)면 어느 층의 응답이든 no-store · strict-origin 을 단다.
+//	              그래서 맨 바깥이다(꼴 판정은 아래 secretShape)
 //	screenHeaders — 서버 보드(/ui/* · 보드 페이지 "/")면 어느 층의 응답이든 no-store · nosniff(보드 페이지는 COOP · COEP 도)를
 //	              단다(ScreenHeaders) - 재생 · 401 · 출처 403 · 전송 거절도 처리기를 안 타므로 그 앞이다
 //	requestID  — 상관키를 만든다. 401·429 응답에도 실린다
 //	 transport — 403. FD_TLS=proxy 의 신뢰 프록시 밖 연결, plaintext-private 의 범위 밖 피어 · 전달 머리 · 받지 않는 Host
-//	             (auth.JudgeTransport). 자격증명을 보기 전이다. 로그 줄은 이유마다 인계철선 하나(계수가 정본)
+//	             (auth.JudgeTransport). 자격증명을 보기 전이다. 로그 줄은 이유마다 인계철선 하나(계수가 정본). 처리기를 타는
+//	             모든 요청이 여기를 지난다 - net/http 가 처리기 전에 답하는 것(Host 가 둘 · 문법 밖 Host 의 400)만 예외고,
+//	             OPTIONS * 는 plaintext-private 에서 처리기로 보낸다(Serve 의 DisableGeneralOptionsHandler)
+//	  secretShape - 토큰을 싣는 경로의 정규화 안 된 꼴 · 토큰 한 마디가 아닌 깊이는 404 다(mux 의 정규화 리다이렉트 · 401 폼의
+//	              next 가 토큰을 되싣는다). 전송 관문 안이라 범위 밖 요청은 404 가 아니라 403 이다
 //	  rateLimit — 429. 로그 줄 없음(초과 트래픽이 그대로 로그 증폭이 된다)
 //	    auth    — 401(원장 장애는 503). 로그 줄 없음. 통과한 주체를 ctx 에 싣는다
 //	      accessLog — 여기서부터 "게이트를 통과한 요청"이다. 1건당 1줄
@@ -488,7 +496,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withSecretPaths(s.withScreenHeaders(s.withRequestID(s.withTransport(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenWrite(s.withURLGate(s.withIdempotency(s.withRecover(s.withRelativeLocation(h))))))))))))
+	return s.withSecretPaths(s.withScreenHeaders(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenWrite(s.withURLGate(s.withIdempotency(s.withRecover(s.withRelativeLocation(h)))))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.
@@ -583,6 +591,9 @@ func Serve(ctx context.Context, ln net.Listener, h Handler, log *slog.Logger) er
 		ErrorLog:       slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		ReadTimeout:    0,
 		MaxHeaderBytes: 1 << 20,
+	}
+	if g, ok := h.(interface{ generalOptionsToHandler() bool }); ok && g.generalOptionsToHandler() {
+		srv.DisableGeneralOptionsHandler = true
 	}
 
 	done := make(chan error, 1)

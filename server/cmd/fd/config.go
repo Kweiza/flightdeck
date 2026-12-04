@@ -198,6 +198,19 @@ func WithPlaintextConsent(cfg Config, server, key string, at time.Time) Config {
 	return cfg
 }
 
+// WithoutPlaintextConsent 는 서버 항목 server 의 평문 동의를 지운 설정이다. 순수 함수다(사본을 낸다). fd logout 이 그 항목의 토큰과 함께
+// 거둔다 - 허락을 거두는 명령이 파일을 손으로 지우는 것뿐이면 안 된다.
+func WithoutPlaintextConsent(cfg Config, server string) Config {
+	var out []PlaintextConsent
+	for _, pc := range cfg.Plaintext {
+		if pc.Server != server {
+			out = append(out, pc)
+		}
+	}
+	cfg.Plaintext = out
+	return cfg
+}
+
 // ServerEntry 는 서버 하나다. 기기 id · 계정 · 기기 이름은 fd login 이 받은 표시 사실이다(정본은 서버다 - fd whoami 가 다시 묻는다).
 type ServerEntry struct {
 	Name        string   `json:"name"`
@@ -525,7 +538,14 @@ func readConfig(path string) (cfg Config, found bool, warn string, broken bool) 
 	}
 	// ★ 평문 동의 파일을 못 읽으면 동의가 없는 것으로 간다(원격 평문 http 로는 자격증명을 안 싣는다 - 닫힌 쪽). 다른 서버로 보내는
 	// 사고는 아니라 Unreadable 로 막지 않는다. 쓰기는 그 파일을 덮지 않는다(broken).
-	pf, _, w3, b3 := readFileOf(PlaintextConsentPath(path), "평문 동의 plaintext-consent.json", ParsePlaintextFile)
+	// ★ 그룹 · 남이 쓸 수 있는 동의 파일도 못 읽은 것과 같다(plaintextFileWritableByOthers) - 토큰 파일을 못 읽는 다른 사용자가 이 기기의
+	// 평문 전송을 허락할 수 있다. 꼴이 멀쩡해도 근거로 쓰지 않고, 쓰기도 덮지 않는다(chmod 600 을 처방한다).
+	pf, f3, w3, b3 := readFileOf(PlaintextConsentPath(path), "평문 동의 plaintext-consent.json", ParsePlaintextFile)
+	if f3 && !b3 {
+		if why := plaintextFileWritableByOthers(PlaintextConsentPath(path), tokenFilePermsMeaningful); why != "" {
+			w3, b3 = joinWarn(w3, why), true
+		}
+	}
 	if b3 {
 		warn = joinWarn(warn, joinWarn(w3, "이번 실행은 평문 동의 없이 간다(원격 평문 http 로 자격증명을 안 싣는다)"))
 	} else {
@@ -555,6 +575,23 @@ func readFileOf[T any](path, what string, parse func([]byte) (T, error)) (v T, f
 		return v, false, joinWarn(warn, fmt.Sprintf("%s 을 해석하지 못했다(%s): %s", what, clip(path, 200), clip(err.Error(), 200))), true
 	}
 	return v, true, warn, false
+}
+
+// plaintextFileWritableByOthers 는 평문 동의 파일을 그룹 · 남이 쓸 수 있으면 그 사유다(빈 글이면 이 사용자만 쓴다). 권한 비트가 누가
+// 쓸 수 있는지를 말하지 않는 플랫폼(윈도 - ACL)에서는 재지 않는다(meaningful). 못 재면(stat 실패) 쓸 수 있다고 본다(닫힌 쪽).
+func plaintextFileWritableByOthers(path string, meaningful bool) string {
+	if !meaningful {
+		return ""
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fmt.Sprintf("평문 동의 plaintext-consent.json 의 권한을 못 쟀다(%s) - 그 동의를 근거로 쓰지 않는다", clip(err.Error(), 200))
+	}
+	if perm := fi.Mode().Perm(); perm&0o022 != 0 {
+		return fmt.Sprintf("평문 동의 plaintext-consent.json 을 그룹 · 남이 쓸 수 있다(%04o) - 다른 사용자가 이 기기의 평문 전송을 허락할 수 "+
+			"있어 그 동의를 근거로 쓰지 않는다(그 주소로는 자격증명을 안 싣는다). chmod 600 %s", perm, clip(path, 200))
+	}
+	return ""
 }
 
 // ParseConfigV1 은 config.json 을 읽는다. 순수 함수다. 판 1 꼴(url · token)만 본다 - 다른 칸은 옛 판처럼 버린다.
@@ -1061,6 +1098,9 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 		p.GateConsent = pc.URL
 	}
 	if v := strings.TrimRight(strings.TrimSpace(setURL), "/"); v != "" {
+		if why := ServerURLShapeRefusal(v); why != "" {
+			return SetupSave{}, errors.New(why)
+		}
 		srv.URL = v
 	}
 	origin, ok := OriginOf(serverURL(*srv))

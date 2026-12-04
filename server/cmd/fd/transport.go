@@ -24,9 +24,40 @@ import (
 
 // TransportRefusal 은 클라이언트가 보내기 전에(또는 리다이렉트를 따라가기 전에) 거절한 것이다. **미도달이 아니다** -
 // 아웃박스에 쌓지도 캐시로 답하지도 않는다. 설정을 고치기 전에는 몇 번을 다시 해도 같은 거절이라, 쌓으면 같은 거절만 재생된다.
-type TransportRefusal struct{ Reason string }
+//
+// AtDial 은 평문 동의 연결(plaintextDial)이 연결 상대를 사설 범위 밖으로 재 잇지 않은 거절이다. 전송 층은 멱등 키를 실은 요청을 재사용
+// 연결이 끊기면 새 연결로 다시 보내는데, 그 다이얼이 이 거절이면 첫 시도의 머리는 이미 망에 쓰였다 - Client.do 가 결과 모름으로 접는다.
+type TransportRefusal struct {
+	Reason string
+	AtDial bool
+}
 
 func (e *TransportRefusal) Error() string { return "자격증명 전송 거절: " + e.Reason }
+
+// ServerURLShapeRefusal 은 서버 기준 주소로 쓸 수 없는 꼴의 사유다(빈 글이면 쓸 수 있다). 순수 함수다. 사용자 정보(user:pass@) · 쿼리(?) ·
+// 프래그먼트(#)는 받지 않는다 - 기준 주소는 체계 · 호스트 · 포트 · 기준 경로뿐이다.
+//
+// ★ 요청은 기준 주소 뒤에 API 경로를 글자로 이어 붙인다(Client.do 의 c.URL+path). 쿼리가 있으면 그 경로가 쿼리 값 뒤에 붙어 쿼리로
+// 서비스를 고르는 앞단에서는 다른 서비스로 가는데, 평문 동의 · 토큰의 출처 · 아웃박스 묶음의 맞대기는 그 칸을 안 본다. 사용자 정보는
+// Authorization 이 없는 요청(무자격증명 /healthz)에 net/http 가 Basic 으로 실어 평문 · 환경 프록시 너머로 보낸다. 저장할 때(fd setup
+// --url · fd login 의 대상)와 보낼 때(Client.do - 설정 · FD_URL 어디서 왔든) 같은 이 판정을 지난다. 사유에는 출처만 싣는다(사용자
+// 정보가 비밀이다). 꼴을 못 읽은 주소는 여기서 거절하지 않는다 - 체계 · 호스트 판정이 거절한다.
+func ServerURLShapeRefusal(raw string) string {
+	s := strings.TrimSpace(raw)
+	u, err := url.Parse(s)
+	if err != nil {
+		return ""
+	}
+	if u.User == nil && !strings.ContainsAny(s, "?#") {
+		return ""
+	}
+	where := "?"
+	if o, ok := OriginOf(u.Scheme + "://" + u.Host); ok { // u.Host 에는 사용자 정보가 없다(url.Parse 가 u.User 로 뗀다)
+		where = o
+	}
+	return fmt.Sprintf("서버 주소(%s)에 사용자 정보(…@) · 쿼리(?) · 프래그먼트(#)가 있다 - 서버 주소는 체계 · 호스트 · 포트 · 기준 경로만 "+
+		"적는다. fd setup --url <주소> 로 고쳐라(FD_URL 이면 그 값을 고쳐라)", clip(where, 120))
+}
 
 // InsecureHTTPEnv 는 비루프백 평문 http 로도 토큰을 보내게 하는 옛 탈출구다(값 1). 프로세스 전체 · 모든 주소에 걸리고 범위 판정도
 // 없다 - 호환으로만 남긴다. 새 길은 서버 주소별 평문 동의다(PlaintextKey · askPlaintext): fd login · fd setup 이 그 주소 하나를 묻고
@@ -45,7 +76,7 @@ const AllowHTTPFlag = "allow-http-to"
 // 서로 다른 서비스로 갈 수 있다. 꼴이 다르면 다른 주소로 보고 다시 묻는다(닫힌 쪽).
 func PlaintextKey(raw string) (string, bool) {
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
-	if err != nil || !strings.EqualFold(u.Scheme, "http") {
+	if err != nil || !strings.EqualFold(u.Scheme, "http") || ServerURLShapeRefusal(raw) != "" {
 		return "", false
 	}
 	host := u.Hostname()
@@ -85,14 +116,22 @@ func IsLoopbackHost(host string) bool {
 	return err == nil && a.Unmap().IsLoopback()
 }
 
-// CredentialTransportRefusal 은 이 주소로 비밀(토큰 · 로그인 본문의 proof · 초대 · 폴링 코드)을 실어 보내면 안 되는 사유다. 빈 글이면
-// 보낸다. 순수 함수다.
+// CredentialTransportRefusal 은 이 주소로 요청을 보내면 안 되는 사유다. 빈 글이면 보낸다. 순수 함수다. 클라이언트의 판정은 이 하나다
+// (Client.do 가 모든 요청 앞에서 부른다).
 //
-// 축: 비밀이 있고 · 주소가 https 가 아니고 · 호스트가 루프백이 아니면 거절이다. 비밀이 없으면 실을 것이 없다. 루프백 http 는 망을 안
-// 건넌다(컨테이너 안의 헬스체크 · 같은 머신의 서버). 평문 http 원격은 둘로만 지난다: 이 주소를 글자 그대로 덮는 이 기기의 평문 동의
-// (consent - PlaintextConsentCovers), 또는 옛 탈출구(allowInsecure). 둘 다 사유를 바꾸지 않고 판정만 넘긴다.
-func CredentialTransportRefusal(rawURL string, secretSet, allowInsecure bool, consent string) string {
-	if !secretSet {
+// 축: 먼저 주소의 꼴(ServerURLShapeRefusal - 사용자 정보 · 쿼리 · 프래그먼트)은 무엇을 싣든 거절이다. 그다음 실을 것(carries - 토큰 ·
+// 로그인 본문의 proof · 초대 · 폴링 코드, 그리고 작업 데이터: 판단 본문 · 경로의 프로젝트 · 항목 · 응답으로 받을 원장)이 있고 · 주소가
+// https 가 아니고 · 호스트가 루프백이 아니면 거절이다. 실을 것이 없는 요청은 무자격증명 GET /healthz 하나다(Client.do). 루프백 http 는
+// 망을 안 건넌다(컨테이너 안의 헬스체크 · 같은 머신의 서버). 평문 http 원격은 둘로만 지난다: 이 주소를 글자 그대로 덮는 이 기기의 평문
+// 동의(consent - PlaintextConsentCovers), 또는 옛 탈출구(allowInsecure). 둘 다 사유를 바꾸지 않고 판정만 넘긴다.
+//
+// ★ 토큰이 없다고 판정을 건너뛰지 않는다. 앞선 판은 토큰 · 본문 비밀이 없는 요청(토큰 없는 기기의 fd note)을 재지 않아, 이름이 공인
+// IP 로 풀리거나 환경 프록시가 잡히면 그쪽이 판단 본문을 먼저 받았다(서버의 401 은 그 뒤다).
+func CredentialTransportRefusal(rawURL string, carries, allowInsecure bool, consent string) string {
+	if why := ServerURLShapeRefusal(rawURL); why != "" {
+		return why
+	}
+	if !carries {
 		return ""
 	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
@@ -120,10 +159,10 @@ func plaintextRefusal(rawURL string) string {
 		if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
 			host = u.Host // 사용자 정보(user:pass@)는 싣지 않는다
 		}
-		return fmt.Sprintf("토큰을 평문 http 로 원격(%s)에 보내지 않는다 - 이 주소는 평문 동의를 적을 수 없다(호스트를 ASCII 이름이나 IP 로 "+
-			"적어라). 서버를 https 로 열고(FD_TLS=files · proxy) 주소를 https:// 로 바꿔라", clip(host, 120))
+		return fmt.Sprintf("자격증명 · 작업 데이터를 평문 http 로 원격(%s)에 보내지 않는다 - 이 주소는 평문 동의를 적을 수 없다(호스트를 "+
+			"ASCII 이름이나 IP 로 적어라). 서버를 https 로 열고(FD_TLS=files · proxy) 주소를 https:// 로 바꿔라", clip(host, 120))
 	}
-	return fmt.Sprintf("토큰을 평문 http 로 원격(%s)에 보내지 않는다 - 서버를 https 로 열고(FD_TLS=files · proxy) 주소를 https:// 로 "+
+	return fmt.Sprintf("자격증명 · 작업 데이터를 평문 http 로 원격(%s)에 보내지 않는다 - 서버를 https 로 열고(FD_TLS=files · proxy) 주소를 https:// 로 "+
 		"바꾸거나, 인증서 없는 사설망 서버(FD_TLS=plaintext-private)면 이 주소에만 평문 전송을 허락한다: fd login %s 가 터미널에서 묻는다"+
 		"(비대화형은 fd login · fd setup 에 --%s %s). %s=1 은 모든 주소에 걸리는 옛 탈출구다",
 		clip(key, 160), clip(key, 160), AllowHTTPFlag, clip(key, 160), InsecureHTTPEnv)
@@ -188,6 +227,16 @@ func WithinBase(base, target *url.URL) bool {
 		}
 	}
 	return true
+}
+
+// sameServerAddress 는 두 서버 주소가 같은 자리인가다: 출처가 같고(SameOrigin) 이스케이프된 기준 경로(끝 / 뗌)가 글자 그대로 같다. 순수
+// 함수다. 경로를 정리(Clean · 디코드)하지 않는다(WithinBase 와 같은 까닭 - 정리하면 같아 보이는 두 경로가 다른 서비스로 갈 수 있다). 못
+// 읽거나 호스트가 없으면 거짓이다. fd login 이 저장된 기기 토큰을 증명(proof)으로 실을지 이것으로 가른다(loginClaim).
+func sameServerAddress(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	return errA == nil && errB == nil && ua.Host != "" && SameOrigin(ua, ub) &&
+		strings.TrimRight(ua.EscapedPath(), "/") == strings.TrimRight(ub.EscapedPath(), "/")
 }
 
 // checkRedirectWithin 은 checkRedirect 에 더해 서버 주소 base 의 기준 경로 밖으로 가는 리다이렉트도 따라가지 않는다(WithinBase).
@@ -391,7 +440,7 @@ func plaintextDial(dial func(ctx context.Context, network, addr string) (net.Con
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
-			return nil, &TransportRefusal{Reason: fmt.Sprintf("평문 동의한 주소의 연결 대상 %q 를 읽지 못했다 - 잇지 않는다", clip(addr, 120))}
+			return nil, &TransportRefusal{Reason: fmt.Sprintf("평문 동의한 주소의 연결 대상 %q 를 읽지 못했다 - 잇지 않는다", clip(addr, 120)), AtDial: true}
 		}
 		ips := []netip.Addr{}
 		if a, perr := netip.ParseAddr(host); perr == nil {
@@ -414,14 +463,14 @@ func plaintextDial(dial func(ctx context.Context, network, addr string) (net.Con
 			if peer, ok := connPeer(conn); !ok || !auth.PlaintextPeerAllowed(peer) {
 				conn.Close()
 				return nil, &TransportRefusal{Reason: fmt.Sprintf("평문 동의한 주소(%s)의 실제 연결 상대가 사설 범위 밖이다(%s) - "+
-					"자격증명을 싣지 않는다", clip(addr, 120), clip(peerText(peer, ok), 60))}
+					"자격증명을 싣지 않는다", clip(addr, 120), clip(peerText(peer, ok), 60)), AtDial: true}
 			}
 			return conn, nil
 		}
 		if len(errs) == 0 {
 			return nil, &TransportRefusal{Reason: fmt.Sprintf("평문 동의한 주소(%s)가 사설 범위(루프백 · 사설 IPv4 · 링크 로컬 · 100.64/10 · "+
 				"IPv6 ULA) 밖으로 풀렸다(%s) - 자격증명을 평문으로 그리로 보내지 않는다. 이름이 공인 주소로 풀리면 사설 IP 로 적거나 "+
-				"서버를 https 로 열어라", clip(addr, 120), clip(strings.Join(outside, ", "), 120))}
+				"서버를 https 로 열어라", clip(addr, 120), clip(strings.Join(outside, ", "), 120)), AtDial: true}
 		}
 		return nil, errors.Join(errs...)
 	}

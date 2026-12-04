@@ -669,10 +669,16 @@ const holdOutboxFlag = "hold-outbox"
 //
 // ★ 묶음이 아직 안 찍힌 줄이 남았으면 플래그로도 안 넘어간다. 그 줄은 다음에 읽는 자격증명(바꾼 뒤의 것)이 찍어 새 주체로 보낸다 -
 // 막으려는 바로 그 사고다. 찍기가 실패했다는 뜻이라(큐 자리에 못 쓴다) 그것부터 고쳐야 한다.
-func (a *App) credentialSwitch(ctx context.Context, out io.Writer, hold bool, target *Client) bool {
-	res := a.cli.Flush(ctx)
+//
+// ★ grant 는 이 실행에서 사람이 방금 한 평문 허락이다(fd login · fd setup 의 askPlaintext - 아니면 영값). 허락은 이 관문을 지난 뒤에 설정에
+// 적히므로, 그 주소를 덮는 허락이면 재생 · 대상 클라이언트를 그 허락으로 짓는다(withGrant). 설정의 기록만 보면 허락한 그 주소로 쌓인
+// 줄이 동의 없음으로 거절돼 남고, 로그인이 「남은 줄」로 선다.
+func (a *App) credentialSwitch(ctx context.Context, out io.Writer, hold bool, target *Client, grant plaintextAsk) bool {
+	cur := a.withGrant(a.cli, grant)
+	target = a.withGrant(target, grant)
+	res := cur.Flush(ctx)
 	server, principal := OutboxBinding(target.URL, target.Token)
-	if cs, cp := OutboxBinding(a.cli.URL, a.cli.Token); cs != server || cp != principal {
+	if cs, cp := OutboxBinding(cur.URL, cur.Token); cs != server || cp != principal {
 		r2 := target.flushBound(ctx)
 		res.Sent, res.Rejected, res.Remaining = res.Sent+r2.Sent, res.Rejected+r2.Rejected, res.Remaining+r2.Remaining
 		res.Detail = joinWarn(res.Detail, r2.Detail)
@@ -939,7 +945,8 @@ func expandHome(p, home string) string {
 // ★ 앞선 판은 관문에서 토큰을 다시 읽었다(credentialClient). 계획 때 A · 관문 때 B · 적용 때 다시 A 면 관문은 B 의 줄을 재고, Apply
 // 는 계획(A)과 같다고 보고 바꿔 A 로 쌓인 줄을 확인 없이 새 자격증명으로 넘겼다.
 func (a *App) setupGate(ctx context.Context, out io.Writer, hold bool, plan SetupSave) bool {
-	return a.credentialSwitch(ctx, out, hold, a.clientFor(plan.OldURL, plan.GateToken, plan.GateConsent))
+	return a.credentialSwitch(ctx, out, hold, a.clientFor(plan.OldURL, plan.GateToken, plaintextAsk{Consent: plan.GateConsent}),
+		plaintextAsk{Consent: plan.Consent, Record: plan.Consent != ""})
 }
 
 // composeRoot 는 런처가 넘긴 플러그인 트리(FD_PLUGIN_ROOT)에 compose.yaml 이 **실제로 있을 때만**

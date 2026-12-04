@@ -207,15 +207,15 @@ type Client struct {
 	// AllowInsecureHTTP 는 비루프백 평문 http 로도 토큰을 싣는 옛 탈출구다(FD_INSECURE_HTTP=1 - 모든 주소 · 범위 판정 없음). 기본은 거절이다.
 	AllowInsecureHTTP bool
 	// PlaintextConsent 는 이 클라이언트의 주소(URL)에 대한 이 기기의 평문 동의다(PlaintextKey 꼴 - 비면 없다). URL 을 글자 그대로 덮을
-	// 때만 원격 평문 http 로 비밀을 싣는다(CredentialTransportRefusal). 전송(HTTP)은 같은 동의로 지었다(plaintextRoute) - 둘을 따로
+	// 때만 원격 평문 http 로 보낸다(CredentialTransportRefusal). 전송(HTTP)은 같은 동의로 지었다(plaintextRoute) - 둘을 따로
 	// 바꾸지 않는다(clientFor 가 함께 짓는다).
 	PlaintextConsent string
-	// carriesSecrets 는 이 클라이언트의 요청이 토큰이 없어도 본문에 비밀을 싣는가다(fd login 의 proof · 초대 · 폴링 코드 - loginClient).
-	// 참이면 토큰이 없어도 전송 판정을 지난다.
-	carriesSecrets bool
-	HTTP           *http.Client
-	Cache          *Cache
-	Outbox         *Outbox
+	// consentWatch 는 PlaintextConsent 가 설정 파일에서 읽은 동의일 때 보낼 때마다 철회를 다시 재는 자리다(liveConsent). nil 이면 다시 재지
+	// 않는다 - 이 실행에서 사람이 방금 한 허락(아직 파일에 없다)이거나 시험이 손으로 지은 클라이언트다.
+	consentWatch *consentWatch
+	HTTP         *http.Client
+	Cache        *Cache
+	Outbox       *Outbox
 	// Legacy 는 아웃박스가 채널마다 갈려 있던 시절의 큐다. **옮기지 않는다** —
 	// 재생이 제자리에서 돌려 전송으로 비우고, 마지막 줄까지 나가면 keep() 이 파일을 지운다.
 	// (os.Rename 청구로 고정 자리에 흡수하려던 앞선 설계는 반증됐다 — 스펙 §4.)
@@ -290,12 +290,14 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 		ep.Warn = joinWarn(ep.Warn, ep.Refuse)
 	}
 	insecure, _ := get(InsecureHTTPEnv)
+	cfgPath, _ := ConfigPath(get, home)
 	return &Client{
 		Endpoint:          ep, // 출처를 들고 있는다 — fd doctor·fd setup 이 '왜 저 주소인가'를 찍는다
 		URL:               url,
 		Token:             token,
 		AllowInsecureHTTP: strings.TrimSpace(insecure) == "1",
 		PlaintextConsent:  consent,
+		consentWatch:      newConsentWatch(cfgPath),
 		HTTP:              hc,
 		Cache:             newCache(sd),
 		Outbox:            ob,
@@ -341,11 +343,12 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.Token != "" || c.carriesSecrets {
-		// 보내기 전에 거절한다 - 서버가 평문 요청을 거절해도 이 헤더 · 본문은 이미 망을 건넌 뒤다(CredentialTransportRefusal).
-		if why := CredentialTransportRefusal(c.URL, true, c.AllowInsecureHTTP, c.PlaintextConsent); why != "" {
-			return nil, false, &TransportRefusal{Reason: why}
-		}
+	// 보내기 전에 거절한다 - 서버가 평문 요청을 거절해도 이 헤더 · 본문은 이미 망을 건넌 뒤다(CredentialTransportRefusal). 실을 것이
+	// 없는 요청은 무자격증명 GET /healthz 하나다(fd doctor 의 첫 조회 - 서버 상태 · 전송 모드만 읽는다). 그 밖은 토큰이 없어도 작업
+	// 데이터(경로의 프로젝트 · 항목, 본문의 판단 · 로그인 비밀, 응답의 원장)를 싣는다.
+	carries := !(c.Token == "" && method == http.MethodGet && path == healthzPath)
+	if why := CredentialTransportRefusal(c.URL, carries, c.AllowInsecureHTTP, c.liveConsent()); why != "" {
+		return nil, false, &TransportRefusal{Reason: why}
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
@@ -365,8 +368,10 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 	if err != nil {
 		// 리다이렉트 거절(checkRedirect)은 *url.Error 에 싸여 오는데 그 꼴은 미도달로 읽힌다(Unreachable). 풀어서 낸다 -
 		// 미도달로 접으면 쓰기가 아웃박스에 쌓여 같은 거절만 재생된다.
+		// ★ 다이얼 거절(평문 동의 연결의 범위 판정)이 머리를 쓴 뒤에 왔으면 전송 층이 멱등 키 요청을 새 연결로 다시 보내려던 것이다 - 첫
+		// 시도는 서버에 닿아 반영됐을 수 있으니 결과 모름이다. 리다이렉트 거절은 서버가 답(3xx)을 낸 뒤라 그 요청을 안 했다는 확정이다.
 		var refused *TransportRefusal
-		if errors.As(err, &refused) {
+		if errors.As(err, &refused) && !(refused.AtDial && wrote.Load()) {
 			return nil, false, refused
 		}
 		if wrote.Load() {
@@ -714,18 +719,21 @@ type healthzResponse struct {
 	} `json:"self_update"`
 }
 
-// withoutCredentials 는 자격증명을 하나도 안 싣는 사본이다(토큰 없음 · 본문 비밀 없음). 전송(HTTP) · 주소 · 동의는 그대로다. fd doctor
-// 의 첫 /healthz 가 쓴다 - /healthz 는 인증 게이트 앞이라 토큰이 필요 없고, 원격 평문 http 처럼 자격증명을 못 싣는 주소에서도 서버
-// 상태 · 전송 모드를 읽어야 진단이 선다.
+// withoutCredentials 는 토큰을 안 싣는 사본이다. 전송(HTTP) · 주소 · 동의는 그대로다. fd doctor 의 첫 /healthz 가 쓴다 - /healthz 는
+// 인증 게이트 앞이라 토큰이 필요 없고, 원격 평문 http 처럼 자격증명을 못 싣는 주소에서도 서버 상태 · 전송 모드를 읽어야 진단이 선다.
+// 그 밖의 요청은 토큰이 없어도 판정을 지난다(Client.do).
 func (c *Client) withoutCredentials() *Client {
 	d := *c
-	d.Token, d.carriesSecrets = "", false
+	d.Token = ""
 	return &d
 }
 
+// healthzPath 는 서버 상태 조회의 경로다. 무자격증명 GET 이면 전송 판정이 실을 것이 없다고 보는 단 하나의 요청이다(Client.do).
+const healthzPath = "/healthz"
+
 func (c *Client) Healthz(ctx context.Context) (healthzResponse, error) {
 	var h healthzResponse
-	raw, _, err := c.do(ctx, http.MethodGet, "/healthz", nil, "")
+	raw, _, err := c.do(ctx, http.MethodGet, healthzPath, nil, "")
 	if err != nil {
 		return h, err
 	}

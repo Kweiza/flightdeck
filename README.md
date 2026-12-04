@@ -817,8 +817,9 @@ on one machine only, you do not need this section either: `fd serve --addr 127.0
 **What crosses in the clear.** Passwords, the screen sign-in cookie, device tokens, login codes, the tokens in invite and reset links,
 and all the work itself (cards, judgments, the board screens). **Anyone on the same network can read all of it, and can change the
 responses to swap out the board screen itself.** There is also no way to check that the server is the real one, so a fake server that
-took over the address receives the passwords and tokens. What this mode stops is only "using plaintext over a public path". **Do not use
-a password you use anywhere else** - it is the one secret here that is worth something outside this server. The screens say so with the
+took over the address receives the passwords and tokens. What this mode stops is only using plaintext over a public path, and only where
+the actual peer address is measured: by the server (① of step 2) and by fd ("Checked again on every connection" in step 4) - browsers do
+not measure it (see "Limits"). **Do not use a password you use anywhere else** - it is the one secret here that is worth something outside this server. The screens say so with the
 "Unencrypted connection" mark and banner at the top and a sentence next to the password fields, the device approval and the invite and
 reset links. The mode starts only with `FD_AUTH=accounts`: the transition stage's shared token cannot be ended per person or device, so
 only credentials that can be ended one by one after a leak (device revocation, sign-out, password reset) travel in the clear.
@@ -828,8 +829,10 @@ does not know `plaintext-private` and refuses to start. An older fd does not kno
 this server (unless `FD_INSECURE_HTTP=1` is set) - update the plugin on each device and reopen the Claude Code windows (an MCP that was
 already running is the old version).
 
-**1. Turn the server on.** Put the lines in the selection file (`/etc/flightdeck/compose.env`). Not in the shell: shell values win over
-the selection file, so a later `up` from a new shell without them starts with another transport.
+**1. Turn the server on.** Put the lines in the selection file - for a new install, the switched-off file that Prepare step 4 of
+"Running on Postgres" created (`/etc/flightdeck/compose.env.off`); for a server already running, the switched-on file
+(`/etc/flightdeck/compose.env`). Not in the shell: shell values win over the selection file, so a later `up` from a new shell without them
+starts with another transport.
 
 - `FD_AUTH=accounts` and `FD_TLS=plaintext-private`. They go together - with the transition stage the start stops. With `FD_TLS_CERT`,
   `FD_TLS_KEY` or `FD_TRUSTED_PROXY` it stops too.
@@ -839,10 +842,20 @@ the selection file, so a later `up` from a new shell without them starts with an
   it has one). Bound like this, the server host itself also connects through this address (`127.0.0.1:7420` does not reach it).
 - Only if you connect by name: `FD_ALLOWED_HOSTS=nas.local` (a comma list). Connecting by IP needs nothing here (③ of step 2).
 
-For a new ledger start it with the block of step 1 of "Quick start" (its token file `~/.flightdeck/token` creates the first admin in step
-3). For a server already running, restart it with `(fdwhere && cd "$w" && fdc -p "$p" up -d --build)`. For a ledger used in the transition
-stage, do steps 2-5 of "Moving to the accounts stage" first, and in step 6 write `FD_TLS=plaintext-private` together with `FD_AUTH=accounts`
-(skip the proxy and certificate of step 1). Check from the server host, at the published address:
+For a new install, after Prepare 1-5 append the lines to the switched-off file (your own publish address in place of the
+example; add `FD_ALLOWED_HOSTS=…` the same way if you connect by name), then switch it on and start with the block of step 1 of "Quick
+start". The token file that block creates, `~/.flightdeck/token`, creates the first admin in step 3. The `curl -s localhost:7420/healthz`
+at the end of that block does not reach a server whose publish is bound to a private IP - check at the published address as in the second
+block below.
+
+```bash
+printf '%s\n' FD_AUTH=accounts FD_TLS=plaintext-private FD_PUBLISH_ADDR=192.168.0.10:7420 >> /etc/flightdeck/compose.env.off
+```
+
+For a server already running, put the lines in the switched-on file and restart it with
+`(fdwhere && cd "$w" && fdc -p "$p" up -d --build)`. For a ledger used in the transition stage, do steps 2-5 of "Moving to the accounts
+stage" first, and in step 6 write `FD_TLS=plaintext-private` together with `FD_AUTH=accounts` (skip the proxy and certificate of step 1).
+Either way, check from the server host, at the published address:
 
 ```bash
 curl -q --noproxy '*' -s http://192.168.0.10:7420/healthz
@@ -863,8 +876,9 @@ before credentials or the sign-in form are reached (`/healthz` too).
   public IPv6 address is refused even on the same network. `100.64.0.0/10` is there for tailnets (a network WireGuard already encrypts). It
   is also the carriers' shared address space (CGNAT), so a host attached directly to a CGNAT network with a port forward opened can be
   reached by other subscribers of the same carrier.
-- ② There must be no forwarding header (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Tailscale-User-*`). Only direct connections are
-  taken - to put a proxy in front, end TLS at that proxy and open with `FD_TLS=proxy`.
+- ② There must be no forwarding header (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`, `X-Client-IP`, `True-Client-IP`,
+  `CF-Connecting-IP`, `Tailscale-User-*` and the like). Only direct connections are taken - to put a proxy in front, end TLS at that proxy
+  and open with `FD_TLS=proxy`.
 - ③ The Host must be a private IP literal (the list in ①), `localhost`, or a name in `FD_ALLOWED_HOSTS`. This stops requests that came in
   through a public address or a DDNS name, and DNS rebinding, on the first request. Write only names in `FD_ALLOWED_HOSTS` (an IP or a
   port stops the start). **Writing a public name breaks what this mode stands on.**
@@ -894,8 +908,13 @@ router's port forwards and the firewall.
 - **② does not stop relays.** It only roughly picks out requests that passed through a proxy adding those headers. A relay that adds none -
   nginx's default `proxy_pass` (it rewrites Host to the upstream address and adds no `X-Forwarded-For`), HAProxy's http defaults, TCP relays
   such as `ssh -R` or socat - passes all three. Do not put a relay in front of this server.
-- **Cookies do not separate ports.** A web app running on another port of the same IP (a NAS admin screen, say) receives the sign-in cookie
-  `fd_session` and can overwrite it. If an untrusted web app shares the address, give this server its own address or open it over `https`.
+- **Only the server and fd measure the actual peer address.** A browser connects wherever the name resolves. Take a laptop that uses a name
+  to another network (a cafe or hotel Wi-Fi, say) where that name resolves to a public IP, and the browser sends the sign-in cookie to that
+  public address first - whether the server there answers 403 or is not this server at all, the cookie has already crossed. Devices that
+  leave the network connect by a private IP literal or a tailnet address.
+- **Cookies do not separate ports - not even over `https`.** A web app running on another port of the same host (a NAS admin screen, say)
+  receives the sign-in cookie `fd_session` and can overwrite it. Keep untrusted web apps on another host (put this server on another
+  device or IP) - moving to `https` does not lift this.
 - On a plaintext origin the browser ignores cross-origin isolation (the COOP and COEP headers). A browser that used `https` under the same
   name can loop on sign-in because of a leftover Secure cookie, or be lifted to `https` by HSTS - connect by IP or clear that site's data.
 - The server board (`http://192.168.0.10:7420/`) works as is. The kanban board `board/` (board.py) connects to fd only over loopback or
@@ -924,7 +943,15 @@ has full power again.
 - **The consent covers that one address.** fd compares `http`, the lowercased host, the port (80 if missing) and the base path letter by
   letter. A change of IP, port or base path asks again. If `FD_URL` gives another address, or an invite link or a redirect points to
   another address, the consent does not follow and the request is refused before sending (redirects outside the base path are not
-  followed). `fd login --invite -`, which signs up through an invite link, asks the same about the address the secrets go to.
+  followed). `fd login --invite -`, which signs up through an invite link, asks the same about the address the secrets go to. Signing in
+  to an address with the same host and port but another base path does not offer the stored device token as proof.
+- **Requests without a token too.** They carry work data (judgment bodies, the project in the path, login codes), so to an address without
+  consent only a credential-free `GET /healthz` goes out.
+- **A server address holds only the scheme, host, port and base path.** With user info (`user:pass@` - Go sends it as Basic auth), a query
+  (`?`) or a fragment (`#`), `fd setup --url` and `fd login` neither save nor sign in, and with such an address in the configuration or
+  `FD_URL`, every request is refused before sending.
+- **An IP literal outside the private range** (`http://203.0.113.5:7420` and the like) is neither asked about nor taken through
+  `--allow-http-to` - the per-connection check would not connect to it anyway. Open it over `https`.
 - **Non-interactive** (standard input is not a terminal): it does not ask, sends nothing to the server and stops. To allow in advance, add
   `--allow-http-to http://192.168.0.10:7420`, the server address as is (`fd login` and `fd setup`). Given for another address or an
   `https` address, it changes nothing and stops.
@@ -935,14 +962,18 @@ has full power again.
 - `fd setup --url http://…` passes the same gate. Without consent it still saves the address and says that no credentials will be sent
   to it. Hooks, MCP and outbox replays do not ask; they only read the recorded consent.
 - **The consent file.** `~/.flightdeck/plaintext-consent.json` (0600), next to the configuration file, keeps the server entry, the address
-  and when it was recorded. One per server entry. When that entry's address changes (a new sign-in over `https` included), the next
+  and when it was recorded. One per server entry. When that entry's address changes (`fd setup --url https://…` included), the next
   configuration write removes the consent. **Deleting the file withdraws the consent** - from then on this device sends no credentials to
-  that address. If the file cannot be read (bad format, permissions), this run goes without consent and warns, and `fd login`, `fd logout`
-  and `fd setup`, which change the configuration, stop rather than overwrite it - fix or delete it, then run again. An older fd neither
-  reads nor writes this file.
+  that address. A running MCP checks the file again on every send and stops from the next request. `fd logout` withdraws that entry's
+  consent too (even for an entry with no token). If the file cannot be read (bad format, permissions), this run goes without consent and
+  warns, and `fd login`, `fd logout` and `fd setup`, which change the configuration, stop rather than overwrite it - fix or delete it, then
+  run again. A file the group or others can write (0620 and the like) counts as unreadable - another user could allow plaintext for this
+  device (`chmod 600`). An older fd neither reads nor writes this file.
 - **`FD_INSECURE_HTTP=1` is the old escape hatch.** It behaves as before - it sends tokens to any plain `http` address beyond loopback,
-  checks no range, and goes through an environment proxy. It does not turn into a consent either. Once you are on this section's path,
-  unset it. While it is set, `fd doctor` says so.
+  checks no range, and goes through an environment proxy. It does not turn into a consent either. While it is set the prompt neither asks
+  nor records, so to move over, keep the variable and record the consent with `fd setup --allow-http-to http://192.168.0.10:7420` (for
+  the first server entry, no new sign-in) or `fd login http://192.168.0.10:7420 --allow-http-to http://192.168.0.10:7420`, then unset it.
+  While it is set, `fd doctor` gives this command.
 
 **5. Check with `fd doctor`.** In the machine section the "plaintext consent" line gives this device's consent (recorded - address,
 server entry and when; none - what to do; not needed - `https` or loopback) and the old escape hatch. In the server section the
@@ -960,9 +991,15 @@ only a start-up warning). Before deleting the line, bind the publish to loopback
 **Moving up to a certificate over `https`.** Credentials that crossed the network in the clear keep working after TLS is on. Turn on
 `files` or `proxy` as in step 1 of "Moving to the accounts stage" (delete the `FD_ALLOWED_HOSTS` line), then:
 
-- On each device get a new device token with `fd login https://…`. The server entry's address changes, so the plaintext consent goes
-  too. With the address changed, fd does not offer the old token as proof, so a new device row is created - revoke every device row from
-  the plaintext days in the device list on `/admin` (until revoked, the old tokens work).
+- On each device change the server entry's address first: `fd setup --url https://<server>:7420` changes the first server entry's address
+  and removes its plaintext consent. `fd login https://…` alone sees another scheme as another server and creates a new entry - the
+  repositories stay bound to the old `http` entry. A repository bound to an entry other than the first is bound again, after signing in to
+  the new entry, with `fd project register --server <new entry>` in that repository.
+- Then get a new device token with `fd login https://<server>:7420`. With the address changed, fd does not offer the old token as proof,
+  so a new device row is created - revoke every device row from the plaintext days in the device list on `/admin` (until revoked, the old
+  tokens work).
+- Check without `FD_URL` that it points to `https`: the server address in `env -u FD_URL fd whoami` and the "plaintext consent not needed"
+  line in `env -u FD_URL fd doctor`. Run them inside the repository (the repository binding picks the server).
 - Each person changes their password (a password reset link issued on `/admin`). Every other screen sign-in of that account (the session
   cookies from the plaintext days) ends.
 - If the shared token ever crossed the network in the clear, rotate it (steps 7 and 8 of "Moving to the accounts stage").

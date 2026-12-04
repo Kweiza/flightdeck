@@ -51,11 +51,22 @@ func TestPlaintextPrivateRangesIsExactlyTheDecidedTable(t *testing.T) {
 	want := []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10",
 		"100.64.0.0/10", "fc00::/7"}
 	var got []string
-	for _, p := range PlaintextPrivateRanges {
+	for _, p := range PlaintextPrivateRanges() {
 		got = append(got, p.String())
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("범위 표 %v, 기대 %v", got, want)
+	}
+	// 돌려준 표는 사본이다 - 부르는 쪽이 고쳐도 판정 표는 그대로다(1/4 m7).
+	PlaintextPrivateRanges()[0] = netip.MustParsePrefix("0.0.0.0/0")
+	if PlaintextPeerAllowed(netip.MustParseAddr("8.8.8.8")) || PlaintextPrivateRanges()[0].String() != want[0] {
+		t.Fatal("돌려준 범위 표를 고치자 판정 표가 바뀌었다")
+	}
+	codes := TransportCodes()
+	first := codes[0]
+	codes[0] = "changed"
+	if TransportCodes()[0] != first {
+		t.Fatal("돌려준 이유 코드 표를 고치자 원래 표가 바뀌었다")
 	}
 }
 
@@ -257,7 +268,8 @@ func TestJudgeTransportPlaintextPrivate(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"X-Forwarded-For", "x-forwarded-for", "X-FORWARDED-PROTO", "X-Forwarded-Host", "Forwarded", "forwarded",
-		"X-Real-IP", "x-real-ip", "Tailscale-User-Login", "tailscale-user-name"} {
+		"X-Real-IP", "x-real-ip", "Tailscale-User-Login", "tailscale-user-name", "Via", "via", "X-Client-IP", "True-Client-IP", "CF-Connecting-IP",
+		"Fastly-Client-IP", "X-Cluster-Client-IP", "X-Original-Forwarded-For", "X-Original-Host", "X-Host"} {
 		for _, health := range []bool{false, true} {
 			v := JudgeTransport(with(func(r *TransportRequest) { r.Header[name] = []string{"https"}; r.HealthProbe = health }), plain)
 			if v.OK || v.Code != TransportRelayHeader {

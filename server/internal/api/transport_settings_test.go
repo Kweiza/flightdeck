@@ -22,7 +22,8 @@ func settingOf(t *testing.T, rows []screen.AdminSetting, name string) screen.Adm
 	return found[0]
 }
 
-// TestTransportSettings 는 관리 화면 설정 표의 전송 세 줄이다: 모드(빈 값은 off) · 받는 Host 이름(없으면 「없음」) · 이유별 거절 수(다섯
+// TestTransportSettings 는 관리 화면 설정 표의 전송 세 줄이다: 모드(빈 값은 off) · 받는 Host 이름(없으면 「적은 이름 없음」 - 「없음」은
+// 「아무 Host 도 안 받는다」로 읽힌다) · 이유별 거절 수(다섯
 // 이유를 /metrics 와 같은 순서로 늘 싣고 0 도 쓴다, 모르는 이유는 뒤에 이름 순).
 func TestTransportSettings(t *testing.T) {
 	const zeros = "peer_unreadable 0 · peer_outside 0 · relay_header 0 · host 0 · forwarded_proto 0"
@@ -32,8 +33,8 @@ func TestTransportSettings(t *testing.T) {
 		refused            map[string]uint64
 		mode, hosts, count string
 	}{
-		{"빈 값", auth.TLSPolicy{}, nil, "off", "없음", zeros},
-		{"proxy", auth.TLSPolicy{Mode: auth.TLSProxy}, map[string]uint64{auth.TransportForwardedProto: 2}, "proxy", "없음",
+		{"빈 값", auth.TLSPolicy{}, nil, "off", "적은 이름 없음", zeros},
+		{"proxy", auth.TLSPolicy{Mode: auth.TLSProxy}, map[string]uint64{auth.TransportForwardedProto: 2}, "proxy", "적은 이름 없음",
 			"peer_unreadable 0 · peer_outside 0 · relay_header 0 · host 0 · forwarded_proto 2"},
 		{"평문 사설망", auth.TLSPolicy{Mode: auth.TLSPlainPrivate, Hosts: []string{"nas.local", "fd.home.arpa"}},
 			map[string]uint64{auth.TransportPeerOutside: 3, auth.TransportHost: 1, "zz_new": 4, "aa_new": 5}, "plaintext-private",

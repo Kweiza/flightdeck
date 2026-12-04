@@ -556,8 +556,8 @@ const noCredential = "자격증명이 없다 - Authorization: Bearer <기기 토
 // (자격증명 없음 · FD_TOKEN 꼴의 값)가 이 판정 하나만 거친다.
 //
 // 기동 판정(JudgeAnonymousExposure)은 설정만 본다 - 루프백 · 평문으로 띄운 서버를 사람이 나중에 tailscale serve · nginx · ssh -R
-// 로 내보내면 그 판정은 이미 지났다. 그래서 요청마다 다시 잰다: **원격 주소가 루프백이고 · 전달 헤더(X-Forwarded-* · Forwarded ·
-// X-Real-IP · Tailscale-User-*)가 하나도 없을 때만** 참이다. 원격 주소를 못 읽었으면 거짓이다.
+// 로 내보내면 그 판정은 이미 지났다. 그래서 요청마다 다시 잰다: **원격 주소가 루프백이고 · 전달 헤더(relayHeader - X-Forwarded-* ·
+// Forwarded · X-Real-IP · Tailscale-User-* · Via · 클라이언트 주소 머리)가 하나도 없을 때만** 참이다. 원격 주소를 못 읽었으면 거짓이다.
 //
 // 남는 틈: 헤더를 안 붙이는 TCP 중계(ssh -R · socat · tailscale serve 의 TCP 전달)는 같은 호스트의 직접 연결과 구별되지 않는다.
 // 그 배치는 FD_TOKEN 이나 FD_AUTH=accounts 로만 닫힌다.
@@ -576,9 +576,19 @@ func JudgeAnonymousRequest(remoteAddr string, header map[string][]string) bool {
 
 // relayHeader 는 이 헤더 이름이 앞의 프록시 · 중계가 붙이는 것인가다. 이름은 대소문자를 가리지 않는다(http.Header 는 정규형이지만
 // 손으로 만든 지도는 아닐 수 있다).
+//
+// ★ 추정용이다 - 그 머리를 **붙이는** 중계만 가린다. 머리를 안 붙이는 중계(nginx 기본 proxy_pass · HAProxy http 기본값 · TCP 중계)는
+// 못 가린다. 그래서 목록은 닫힌 쪽으로 넉넉히 둔다: RFC 9110 이 프록시에게 요구하는 Via, 흔한 앞단 · CDN 의 클라이언트 주소 머리
+// (X-Client-IP · True-Client-IP · CF-Connecting-IP · Fastly-Client-IP · X-Cluster-Client-IP), 원래 값을 옮겨 적는 머리
+// (X-Original-Forwarded-For · X-Original-Host · X-Host). 이 머리들은 판정이 읽지 않는다 - 있으면 거절할 뿐이다.
 func relayHeader(name string) bool {
 	n := strings.ToLower(name)
-	return n == "forwarded" || n == "x-real-ip" || strings.HasPrefix(n, "x-forwarded-") || strings.HasPrefix(n, "tailscale-user-")
+	switch n {
+	case "forwarded", "x-real-ip", "via", "x-client-ip", "true-client-ip", "cf-connecting-ip", "fastly-client-ip", "x-cluster-client-ip",
+		"x-original-forwarded-for", "x-original-host", "x-host":
+		return true
+	}
+	return strings.HasPrefix(n, "x-forwarded-") || strings.HasPrefix(n, "tailscale-user-")
 }
 
 // wrongToken 은 FD_TOKEN 꼴 값이 안 맞을 때의 사유다.

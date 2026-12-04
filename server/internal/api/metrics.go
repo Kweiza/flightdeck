@@ -180,10 +180,10 @@ func principalKindsOf(m map[auth.Kind]uint64) []auth.Kind {
 // transportCodesOf 는 쓸 이유 순서다: auth.TransportCodes 전부(안 온 이유가 빠지면 0 과 「안 잰다」가 섞인다), 그 밖에 센 이유가 있으면
 // 이름 순으로 뒤에(principalKindsOf 와 같은 규칙).
 func transportCodesOf(m map[string]uint64) []string {
-	out := append([]string(nil), auth.TransportCodes...)
+	out := auth.TransportCodes()
 	var extra []string
 	for k := range m {
-		if !slices.Contains(auth.TransportCodes, k) {
+		if !slices.Contains(auth.TransportCodes(), k) {
 			extra = append(extra, k)
 		}
 	}

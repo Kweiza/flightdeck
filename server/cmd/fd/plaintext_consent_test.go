@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,7 +116,9 @@ func TestPlaintextKey(t *testing.T) {
 		{"http://bücher.example:7420", "", false},   // 전송 층이 다른 꼴(IDNA)로 잇는 이름에는 동의를 안 적는다
 		{"http://[fe80::1%25eth0]:7420", "", false}, // 영역 붙은 IPv6 는 그 꼴로 다시 못 읽는다
 		{"http://10.0.0.5:7420/%66d", "http://10.0.0.5:7420/%66d", true},
-		{"http://u:p@10.0.0.5:7420", "http://10.0.0.5:7420", true}, // 사용자 정보는 꼴에 안 싣는다(목적지가 같다)
+		{"http://u:p@10.0.0.5:7420", "", false}, // 사용자 정보 · 쿼리 · 프래그먼트가 붙은 주소는 서버 주소가 아니다(ServerURLShapeRefusal)
+		{"http://10.0.0.5:7420?x=1", "", false},
+		{"http://10.0.0.5:7420/#f", "", false},
 		{"ftp://10.0.0.5", "", false},
 		{"10.0.0.5:7420", "", false},
 		{"", "", false},
@@ -136,13 +140,14 @@ func TestPlaintextKey(t *testing.T) {
 	}
 }
 
-// TestPromptPlaintextAcceptsOnlyYes 는 묻는 화면이 그 주소를 그대로 보이고, y · yes 만 허락으로 읽는다는 것이다(빈 줄 · EOF · 그 밖은
-// 거절). 한 줄만 읽는다.
+// TestPromptPlaintextAcceptsOnlyYes 는 묻는 화면이 그 주소를 그대로 보이고, y · yes 만 허락으로 읽는다는 것이다(빈 줄 · 그 밖은 거절,
+// 한 바이트도 못 읽은 EOF 는 답 없음 - 사람이 거절한 것이 아니다). 한 줄만 읽는다.
 func TestPromptPlaintextAcceptsOnlyYes(t *testing.T) {
 	for _, c := range []struct {
 		in   string
-		want bool
-	}{{"y\n", true}, {"YES\n", true}, {" y \n", true}, {"\n", false}, {"", false}, {"n\n", false}, {"yy\n", false}, {"no\ny\n", false}} {
+		want plaintextAnswer
+	}{{"y\n", answerYes}, {"YES\n", answerYes}, {" y \n", answerYes}, {"\n", answerNo}, {"", answerNone}, {"n\n", answerNo},
+		{"yy\n", answerNo}, {"no\ny\n", answerNo}, {"n", answerNo}} {
 		var out strings.Builder
 		in := strings.NewReader(c.in)
 		got := promptPlaintext(&out, in, "http://10.0.0.5:7420")
@@ -654,20 +659,30 @@ func probePlaintextRouteProxy(t *testing.T) {
 	}
 }
 
-// TestLoginBodySecretsNeedTheConsentToo 는 토큰이 없는 로그인 요청(본문의 proof · 초대 · 폴링 코드)도 같은 판정을 지난다는 것이다 -
-// 동의가 그 주소를 덮지 않으면 보내기 전에 거절한다.
-func TestLoginBodySecretsNeedTheConsentToo(t *testing.T) {
+// TestEveryRequestButBareHealthzNeedsTheConsent 는 P3 이다: 토큰이 없어도 몸 · 경로가 작업 데이터를 싣는다(기기 코드 요청의 proof,
+// 초대 청구, 바깥 큐의 몸). 그래서 자격증명 없는 GET /healthz 하나만 동의 없이 나가고, 그 밖은 토큰 유무와 상관없이 그 주소의
+// 동의가 있어야 나간다. 거절은 망에 한 바이트도 안 낸다.
+func TestEveryRequestButBareHealthzNeedsTheConsent(t *testing.T) {
 	const remote = "http://10.0.0.5:7420"
 	for _, c := range []struct {
-		consent string
-		refused bool
-	}{{"", true}, {"http://10.0.0.5:7421", true}, {remote, false}} {
+		name, method, path, token, consent string
+		body                               any
+		refused                            bool
+	}{
+		{"토큰 없는 기기 코드 요청", http.MethodPost, "/api/v1/device/code", "", "", map[string]string{"proof": "fdd_secret"}, true},
+		{"다른 포트의 동의", http.MethodPost, "/api/v1/device/code", "", "http://10.0.0.5:7421", map[string]string{"proof": "fdd_secret"}, true},
+		{"토큰 없는 GET 작업 경로", http.MethodGet, "/api/v1/whoami", "", "", nil, true},
+		{"토큰 없는 POST /healthz", http.MethodPost, healthzPath, "", "", nil, true},
+		{"토큰을 실은 /healthz", http.MethodGet, healthzPath, "fdd_x", "", nil, true},
+		{"맨 /healthz", http.MethodGet, healthzPath, "", "", nil, false},
+		{"그 주소의 동의", http.MethodPost, "/api/v1/device/code", "", remote, map[string]string{"proof": "fdd_secret"}, false},
+	} {
 		rt := &recordingTransport{}
-		cli := &Client{URL: remote, carriesSecrets: true, PlaintextConsent: c.consent, HTTP: &http.Client{Transport: rt}}
-		_, _, err := cli.do(context.Background(), http.MethodPost, "/api/v1/device/code", map[string]string{"proof": "fdd_secret"}, "")
+		cli := &Client{URL: remote, Token: c.token, PlaintextConsent: c.consent, HTTP: &http.Client{Transport: rt}}
+		_, _, err := cli.do(context.Background(), c.method, c.path, c.body, "")
 		var refused *TransportRefusal
 		if errors.As(err, &refused) != c.refused || (c.refused && len(rt.seen) != 0) {
-			t.Errorf("동의 %q: 거절 %v 여야 하는데 %v (망에 나간 요청 %d건)", c.consent, c.refused, err, len(rt.seen))
+			t.Errorf("%s: 거절 %v 여야 하는데 %v (망에 나간 요청 %d건)", c.name, c.refused, err, len(rt.seen))
 		}
 	}
 }
@@ -962,9 +977,9 @@ func TestDoctorConsentLines(t *testing.T) {
 // TestRenderTransportRefusalsReadsTheServersTable 는 doctor 의 전송 거절 수가 서버의 /metrics 꼴(api.RenderMetrics) · 이유 코드 표
 // (auth.TransportCodes)를 그대로 읽는다는 것이다. 그 줄이 없으면 옛 판, 못 읽었으면 그렇게 말한다.
 func TestRenderTransportRefusalsReadsTheServersTable(t *testing.T) {
-	body := api.RenderMetrics(api.MetricsSnapshot{TransportRefused: map[string]uint64{auth.TransportCodes[1]: 3}})
+	body := api.RenderMetrics(api.MetricsSnapshot{TransportRefused: map[string]uint64{auth.TransportCodes()[1]: 3}})
 	got := RenderTransportRefusals(body, nil)
-	for i, code := range auth.TransportCodes {
+	for i, code := range auth.TransportCodes() {
 		want := code + " 0"
 		if i == 1 {
 			want = code + " 3"
@@ -978,5 +993,496 @@ func TestRenderTransportRefusalsReadsTheServersTable(t *testing.T) {
 	}
 	if got := RenderTransportRefusals("", errors.New("x")); !strings.Contains(got, "못 읽었다") {
 		t.Fatalf("못 읽은 것을 말하지 않았다: %s", got)
+	}
+}
+
+// ── 리뷰 고침 ────────────────────────────────────────────────────────────────
+
+// TestAddressLoginCarriesProofOnlyToTheStoredBasePath 는 주소 로그인(fd login <주소>)이 저장된 기기 토큰(proof)을 그 항목의 주소와
+// 출처 + **이스케이프된 기준 경로**까지 같은 대상에만 싣는다는 것이다(막음: 출처만 맞대어, 같은 호스트 · 포트의 다른 기준 경로에 한
+// 로그인이 /a 의 토큰을 기기 코드 요청 · 교환 본문에 실었다). 승인 화면 주소는 서버가 돌려준 verification_uri 가 아니라 그 대상의
+// 기준 주소 + /device 다(서버가 다른 호스트를 내도 사람에게 안 보인다).
+func TestAddressLoginCarriesProofOnlyToTheStoredBasePath(t *testing.T) {
+	dev, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newInviteServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/api/v1/device/code"):
+			m := deviceCodeBody(false)
+			m["verification_uri"] = "https://approve.elsewhere.test/device"
+			writeJSON(w, http.StatusCreated, m)
+		case strings.HasSuffix(r.URL.Path, "/api/v1/device/token"):
+			writeJSON(w, http.StatusOK, map[string]string{"token": fresh, "machine_id": "m-stored", "login": "kim", "name": "host"})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	stored := srv.URL + "/a"
+	for _, c := range []struct {
+		base      string
+		wantProof bool
+	}{{"/a", true}, {"/a/", true}, {"/b", false}, {"", false}, {"/a/b", false}, {"/%61", false}} {
+		env, cfgPath := inviteEnv(t, stored)
+		storeDeviceToken(t, cfgPath, stored, dev, "m-stored")
+		target := srv.URL + c.base
+		before := len(srv.requests())
+		code, out := runInviteLogin(t, env, strings.NewReader(""), target)
+		if code != 0 {
+			t.Fatalf("%s: 로그인 실패(%d):\n%s", c.base, code, out)
+		}
+		reqs := srv.requests()[before:]
+		if len(reqs) != 2 {
+			t.Fatalf("%s: 요청 %+v - 기기 코드 요청 · 교환 2건이어야 한다", c.base, reqs)
+		}
+		for _, r := range reqs {
+			var body map[string]string
+			_ = json.Unmarshal([]byte(r.Body), &body)
+			if got := body["proof"] == dev; got != c.wantProof {
+				t.Errorf("%s: %s 에 proof 를 실었는가 %v - %v 여야 한다(저장된 기준 경로 /a)", c.base, r.Path, got, c.wantProof)
+			}
+			if !c.wantProof && strings.Contains(r.Body, dev) {
+				t.Errorf("%s: %s 본문에 저장된 토큰이 실렸다", c.base, r.Path)
+			}
+		}
+		verify := strings.TrimRight(target, "/") + api.DeviceVerifyPath
+		if !strings.Contains(out, verify+" ") || strings.Contains(out, "approve.elsewhere.test") {
+			t.Errorf("%s: 승인 화면 주소가 기준 주소의 %s 가 아니다(서버 값을 썼다):\n%s", c.base, verify, out)
+		}
+	}
+}
+
+// TestServerURLShapeIsRefusedWhereverItComesFrom 는 P2 다: 사용자 정보(user:pass@) · 쿼리 · 프래그먼트가 붙은 서버 주소는 fd setup
+// 이 저장하지 않고, fd login 이 아무것도 보내기 전에 서며, FD_URL · 손으로 고친 설정에서 와도 무자격증명 /healthz 까지 보내기 전에
+// 거절한다(Go 는 사용자 정보를 Basic 인증으로 싣는다). 거절 글은 사용자 정보의 비밀을 되읊지 않는다.
+func TestServerURLShapeIsRefusedWhereverItComesFrom(t *testing.T) {
+	const secret = "pw-should-not-echo"
+	bads := func(base string) []string {
+		u, _ := url.Parse(base)
+		return []string{u.Scheme + "://user:" + secret + "@" + u.Host, base + "?x=1", base + "/#frag", base + "/?"}
+	}
+
+	h := newHarness(t)
+	env := map[string]string{}
+	for k, v := range h.env {
+		env[k] = v
+	}
+	delete(env, "FD_URL")
+	for _, bad := range bads("https://fd.example.internal:7420") {
+		code, out := h.runEnv(env, "", "setup", "--url", bad)
+		if code == 0 || !strings.Contains(out, "설정을 저장하지 않았다") || !strings.Contains(out, "fd setup --url") {
+			t.Errorf("setup --url %s: 저장을 안 막았다(%d):\n%s", bad, code, out)
+		}
+		mustNotLeak(t, "setup 거절", out, secret)
+		if ep := ResolveEndpoint(envOf(env), h.home); strings.ContainsAny(ep.URL, "?#@") {
+			t.Errorf("setup --url %s: 그 꼴을 저장했다: %s", bad, ep.URL)
+		}
+	}
+
+	srv := newInviteServer(t, func(w http.ResponseWriter, r *http.Request, _ string) { http.NotFound(w, r) })
+	for _, bad := range bads(srv.URL) {
+		lenv, _ := inviteEnv(t, srv.URL)
+		code, out := runInviteLogin(t, lenv, strings.NewReader(""), bad)
+		if code == 0 || !strings.Contains(out, "사용자 정보") {
+			t.Errorf("login %s: 보내기 전에 안 섰다(%d):\n%s", bad, code, out)
+		}
+		mustNotLeak(t, "login 거절", out, secret)
+	}
+	if reqs := srv.requests(); len(reqs) != 0 {
+		t.Fatalf("꼴이 나쁜 주소로 로그인 요청이 나갔다: %+v", reqs)
+	}
+
+	for _, bad := range bads("http://127.0.0.1:7420") {
+		dir := t.TempDir()
+		for _, from := range []string{"FD_URL", "설정"} {
+			cenv := map[string]string{"FD_STATE_DIR": dir, "HOME": t.TempDir()}
+			if from == "FD_URL" {
+				cenv["FD_URL"] = bad
+			} else if err := SaveConfig(filepath.Join(dir, "config.json"), Config{Servers: []ServerEntry{{Name: DefaultServerName, URL: bad}}}); err != nil {
+				t.Fatal(err)
+			}
+			cli := newClient(ResolveStateDir(envOf(cenv), ""), envOf(cenv), cenv["HOME"], quietLogger())
+			rt := &recordingTransport{}
+			cli.HTTP.Transport = rt
+			_, err := cli.Healthz(context.Background())
+			var refused *TransportRefusal
+			if !errors.As(err, &refused) || len(rt.seen) != 0 {
+				t.Errorf("%s=%s: 무자격증명 /healthz 가 거절이 아니거나 망에 나갔다(%d건): %v", from, bad, len(rt.seen), err)
+			}
+			if refused != nil && strings.Contains(refused.Reason, secret) {
+				t.Errorf("%s=%s: 거절 글이 사용자 정보의 비밀을 되읊었다: %q", from, bad, refused.Reason)
+			}
+		}
+	}
+}
+
+// TestRevokedConsentStopsTheSameClient 는 P4 다: 설정에서 읽은 평문 동의로 보내는 클라이언트는 보낼 때마다 그 동의가 아직 살아 있는지
+// 다시 잰다 - 같은 클라이언트를 쥔 채 동의 파일을 지우면 다음 요청이 보내기 전에 서고, 다시 적으면 다시 나간다. 그룹이 쓸 수 있게
+// 바꿔도(P5) 같은 클라이언트가 선다.
+func TestRevokedConsentStopsTheSameClient(t *testing.T) {
+	srv := newWireServer(t, nil)
+	lookupTo(t, map[string][]string{plainHost: {"127.0.0.1"}})
+	plain := plainURLOf(t, srv.Server, plainHost)
+	dir := t.TempDir()
+	path := consentedConfig(t, dir, plain)
+	env := map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": strings.Repeat("t", 32), "HOME": t.TempDir()}
+	cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), env["HOME"], quietLogger())
+	ctx := context.Background()
+	var refused *TransportRefusal
+	if _, err := cli.Healthz(ctx); err != nil {
+		t.Fatalf("동의한 주소로 못 보냈다: %v", err)
+	}
+	if err := os.Remove(PlaintextConsentPath(path)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.Healthz(ctx); !errors.As(err, &refused) {
+		t.Fatalf("동의 파일을 지웠는데 같은 클라이언트가 거절하지 않았다: %v", err)
+	}
+	if got := srv.seen(); len(got) != 1 {
+		t.Fatalf("철회 뒤에 요청이 나갔다: %+v", got)
+	}
+	consentedConfig(t, dir, plain)
+	if _, err := cli.Healthz(ctx); err != nil {
+		t.Fatalf("다시 적은 동의를 같은 클라이언트가 안 읽었다: %v", err)
+	}
+	if tokenFilePermsMeaningful {
+		if err := os.Chmod(PlaintextConsentPath(path), 0o620); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cli.Healthz(ctx); !errors.As(err, &refused) {
+			t.Fatalf("그룹이 쓸 수 있게 바뀐 동의 파일을 같은 클라이언트가 계속 썼다: %v", err)
+		}
+	}
+	if got := srv.seen(); len(got) != 2 {
+		t.Fatalf("동의가 산 동안만 나가야 한다(2건): %+v", got)
+	}
+}
+
+// TestGroupOrOtherWritableConsentFileIsNotUsed 는 P5 다: 꼴이 멀쩡한 동의 파일이라도 그룹 · 남이 쓸 수 있으면 근거로 쓰지 않는다(전송
+// 거절 · chmod 600 처방 · 덮어 쓰지 않음). 읽기만 넓은 권한(0640)은 경고뿐이고 동의는 듣는다(대조).
+func TestGroupOrOtherWritableConsentFileIsNotUsed(t *testing.T) {
+	if !tokenFilePermsMeaningful {
+		t.Skip("이 플랫폼의 권한 비트는 누가 쓸 수 있는지를 말하지 않는다")
+	}
+	const lan = "http://10.0.0.5:7420"
+	for _, c := range []struct {
+		mode os.FileMode
+		used bool
+	}{{0o620, false}, {0o602, false}, {0o660, false}, {0o640, true}, {0o600, true}} {
+		dir := t.TempDir()
+		path := consentedConfig(t, dir, lan)
+		if err := os.Chmod(PlaintextConsentPath(path), c.mode); err != nil {
+			t.Fatal(err)
+		}
+		env := map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": strings.Repeat("t", 32), "HOME": t.TempDir()}
+		ep := ResolveEndpoint(envOf(env), env["HOME"])
+		if got := ep.PlaintextConsent.URL == lan; got != c.used {
+			t.Errorf("%04o: 동의를 썼는가 %v - %v 여야 한다 (경고 %q)", c.mode, got, c.used, ep.Warn)
+		}
+		cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), env["HOME"], quietLogger())
+		rt := &recordingTransport{}
+		cli.HTTP.Transport = rt
+		_, err := cli.Healthz(context.Background())
+		var refused *TransportRefusal
+		if errors.As(err, &refused) == c.used {
+			t.Errorf("%04o: 전송 거절 %v - %v 여야 한다: %v", c.mode, refused != nil, !c.used, err)
+		}
+		if c.used {
+			continue
+		}
+		if !strings.Contains(ep.Warn, "chmod 600") {
+			t.Errorf("%04o: 처방(chmod 600)이 없다: %q", c.mode, ep.Warn)
+		}
+		before, _ := os.ReadFile(PlaintextConsentPath(path))
+		if _, err := UpdateConfig(path, func(*Config) error { return nil }); err == nil {
+			t.Errorf("%04o: 남이 쓸 수 있는 동의 파일을 덮어 썼다", c.mode)
+		}
+		if after, _ := os.ReadFile(PlaintextConsentPath(path)); string(after) != string(before) {
+			t.Errorf("%04o: 동의 파일이 바뀌었다", c.mode)
+		}
+	}
+}
+
+// TestDoctorEscapeHatchAdviceRecordsWhileTheVariableIsOn 는 P7 이다: 옛 탈출구(FD_INSECURE_HTTP=1)가 켜진 채로 doctor 가 말하는 명령
+// (fd setup --allow-http-to <주소>)이 실제로 동의를 적고, 변수를 지운 뒤 그 동의로 그 주소에 싣는다. 탈출구가 켜져 있으면 묻는
+// 화면은 묻지도 적지도 않으므로(askPlaintext), 처방은 그 갈래를 말하지 않는다.
+func TestDoctorEscapeHatchAdviceRecordsWhileTheVariableIsOn(t *testing.T) {
+	const lan = "http://10.0.0.5:7420"
+	h := newHarness(t)
+	consentTerminalIs(t, true)
+	env := map[string]string{}
+	for k, v := range h.env {
+		env[k] = v
+	}
+	delete(env, "FD_URL")
+	env[InsecureHTTPEnv] = "1"
+	if code, out := h.runEnv(env, "y\n", "setup", "--url", lan); code != 0 || strings.Contains(out, "평문 동의 적음") {
+		t.Fatalf("탈출구가 켜진 setup 이 실패했거나 묻고 적었다(%d):\n%s", code, out)
+	}
+	advice := strings.Join(PlaintextConsentLines(lan, PlaintextConsent{}, true), "\n")
+	cmd := "fd setup --" + AllowHTTPFlag + " " + lan
+	mustContain(t, "doctor 처방", advice, cmd, "변수를 지워라")
+	if strings.Contains(advice, "fd login "+lan+" 가") {
+		t.Fatalf("처방이 탈출구가 켜진 채로는 적지 않는 갈래(묻는 화면)를 말한다:\n%s", advice)
+	}
+	code, out := h.runEnv(env, "", strings.Fields(strings.TrimPrefix(cmd, "fd "))...)
+	if code != 0 || !strings.Contains(out, "평문 동의 적음 · "+lan) {
+		t.Fatalf("처방한 명령이 탈출구가 켜진 채로 동의를 안 적었다(%d):\n%s", code, out)
+	}
+	delete(env, InsecureHTTPEnv)
+	ep := ResolveEndpoint(envOf(env), h.home)
+	if ep.PlaintextConsent.URL != lan || CredentialTransportRefusal(ep.URL, true, false, ep.PlaintextConsent.URL) != "" {
+		t.Fatalf("변수를 지운 뒤 그 동의로 싣지 못한다: %s · %+v", ep.URL, ep.PlaintextConsent)
+	}
+}
+
+// peekReader 는 첫 Read 때 그때까지 화면에 나간 글을 적어 두는 입력이다(묻는 글이 답보다 먼저 보이는가).
+type peekReader struct {
+	out  *bytes.Buffer
+	in   io.Reader
+	seen *string
+}
+
+func (p peekReader) Read(b []byte) (int, error) {
+	if *p.seen == "" {
+		*p.seen = p.out.String() + "\x00"
+	}
+	return p.in.Read(b)
+}
+
+// TestPlaintextQuestionIsVisibleBeforeTheAnswerInEnglish 는 P8 이다: FD_LANG=en 의 줄 단위 번역 출력에서도 줄바꿈 없는 질문 줄
+// `[y/N]:` 이 답을 읽기 전에 화면에 나가 있다(막음: 번역 writer 가 그 줄을 답이 올 때까지 쥐어 사람은 질문 없이 멈춘 터미널을 봤다).
+func TestPlaintextQuestionIsVisibleBeforeTheAnswerInEnglish(t *testing.T) {
+	consentTerminalIs(t, true)
+	plain := "http://" + net.JoinHostPort(plainHost, "7420")
+	env, _ := inviteEnv(t, plain)
+	env["FD_LANG"] = "en"
+	var out bytes.Buffer
+	var seen string
+	code := run([]string{"login", plain}, envOf(env), peekReader{out: &out, in: strings.NewReader("n\n"), seen: &seen}, &out, io.Discard)
+	if code == 0 {
+		t.Fatalf("거절한 답으로 로그인이 성공했다:\n%s", out.String())
+	}
+	if !strings.Contains(seen, "[y/N]") || !strings.Contains(seen, plain) {
+		t.Fatalf("답을 읽을 때 질문 줄이 화면에 없다:\n%q", seen)
+	}
+}
+
+// TestLoginOutboxGateUsesTheFreshConsent 는 P9 다: 저장된 항목 · 토큰은 있고 평문 동의는 없는 기기가 fd login <그 주소>
+// --allow-http-to <그 주소> 를 하면, 자격증명을 바꾸기 전의 아웃박스 비우기가 방금 받은 허락으로 그 줄을 보낸다(막음: 설정의 기록만
+// 봐서 그 줄이 동의 없음으로 거절돼 남고 로그인이 「남은 줄」로 섰다).
+func TestLoginOutboxGateUsesTheFreshConsent(t *testing.T) {
+	dev, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newInviteServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch r.URL.Path {
+		case "/api/v1/judgments":
+			writeJSON(w, http.StatusCreated, map[string]any{"ok": true})
+		case "/api/v1/device/code":
+			writeJSON(w, http.StatusCreated, deviceCodeBody(false))
+		case "/api/v1/device/token":
+			writeJSON(w, http.StatusOK, map[string]string{"token": fresh, "machine_id": "m-stored", "login": "kim", "name": "host"})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	lookupTo(t, map[string][]string{plainHost: {"127.0.0.1"}})
+	consentTerminalIs(t, false)
+	plain := plainURLOf(t, srv.Server, plainHost)
+	env, cfgPath := inviteEnv(t, plain)
+	delete(env, "FD_URL")
+	storeDeviceToken(t, cfgPath, plain, dev, "m-stored")
+	cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), env["HOME"], quietLogger())
+	if cli.Token != dev || cli.PlaintextConsent != "" {
+		t.Fatalf("전제: 저장된 토큰을 읽고 동의는 없어야 한다(토큰 %v · 동의 %q)", cli.Token == dev, cli.PlaintextConsent)
+	}
+	server, principal := OutboxBinding(plain, dev)
+	body, _ := json.Marshal(map[string]any{"project": "p", "kind": "decision", "title": "t", "body": "b"})
+	if err := cli.Outbox.Append(OutboxEntry{Key: "s:1", At: time.Now().UTC(), Path: "/api/v1/judgments", Body: json.RawMessage(body),
+		Server: server, Principal: principal}); err != nil {
+		t.Fatal(err)
+	}
+	code, out := runInviteLogin(t, env, strings.NewReader(""), plain, "--"+AllowHTTPFlag, plain)
+	if code != 0 {
+		t.Fatalf("방금 받은 허락으로 아웃박스를 못 비워 로그인이 섰다(%d):\n%s", code, out)
+	}
+	reqs := srv.requests()
+	if len(reqs) < 2 || reqs[0].Path != "/api/v1/judgments" || reqs[1].Path != "/api/v1/device/code" {
+		t.Fatalf("아웃박스 줄이 기기 코드 요청보다 먼저 그 주소로 안 갔다: %+v", reqs)
+	}
+	if pending, _ := cli.Outbox.List(); len(pending) != 0 {
+		t.Fatalf("보낸 줄이 큐에 남았다: %+v", pending)
+	}
+}
+
+// TestDialRefusalAfterTheHeadersWereWrittenIsOutcomeUnknown 은 3/4 m2 다: 재사용 연결에서 서버가 멱등 키 요청을 읽고 답 없이 끊으면
+// net/http 는 그 요청을 새 연결로 다시 보낸다. 그때 이름이 범위 밖으로 풀려 다이얼이 거절되면, 첫 시도는 이미 서버에 닿았으니 결과
+// 모름이다(전송 거절로 읽으면 쓰기가 「안 갔다」로 확정돼 다시 안 보낸다).
+func TestDialRefusalAfterTheHeadersWereWrittenIsOutcomeUnknown(t *testing.T) {
+	var hits atomic.Int32
+	srv := newWireServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/judgments" {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+		hits.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	})
+	var public atomic.Bool
+	old := plaintextLookup
+	plaintextLookup = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host != plainHost {
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		}
+		if public.Load() {
+			return []netip.Addr{netip.MustParseAddr("198.51.100.7")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	t.Cleanup(func() { plaintextLookup = old })
+	plain := plainURLOf(t, srv.Server, plainHost)
+	dir := t.TempDir()
+	consentedConfig(t, dir, plain)
+	env := map[string]string{"FD_STATE_DIR": dir, "FD_TOKEN": strings.Repeat("t", 32), "HOME": t.TempDir()}
+	cli := newClient(ResolveStateDir(envOf(env), ""), envOf(env), env["HOME"], quietLogger())
+	ctx := context.Background()
+	if _, err := cli.Healthz(ctx); err != nil {
+		t.Fatalf("첫 연결을 못 열었다: %v", err)
+	}
+	public.Store(true)
+	_, _, err := cli.do(ctx, http.MethodPost, "/api/v1/judgments", map[string]string{"project": "p"}, "k-1")
+	var refused *TransportRefusal
+	if hits.Load() != 1 {
+		t.Fatalf("전제: 첫 시도가 서버에 한 번 닿아야 한다(%d번): %v", hits.Load(), err)
+	}
+	if !errors.Is(err, ErrOutcomeUnknown) || errors.As(err, &refused) {
+		t.Fatalf("머리를 쓴 뒤의 다이얼 거절이 결과 모름이 아니다: %v", err)
+	}
+	if !strings.Contains(err.Error(), "198.51.100.7") {
+		t.Fatalf("전제: 다시 다이얼이 범위 밖 상대로 거절돼야 한다: %v", err)
+	}
+}
+
+// TestLogoutRevokesThePlaintextConsent 는 3/4 m5 다: fd logout 이 그 항목의 평문 동의를 함께 거둔다 - 토큰이 없는 항목이어도 동의가
+// 있으면 거둔다. 다시 로그인하면 그 주소를 다시 묻는다.
+func TestLogoutRevokesThePlaintextConsent(t *testing.T) {
+	dir := t.TempDir()
+	path := consentedConfig(t, dir, "http://10.0.0.5:7420")
+	env := map[string]string{"FD_STATE_DIR": dir, "HOME": t.TempDir(), "FD_LOG": "error", "FD_TIMEOUT": "2s", "FD_PROJECT": "testproj"}
+	var out, errb bytes.Buffer
+	if code := run([]string{"logout"}, envOf(env), strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("토큰 없는 항목의 로그아웃이 실패했다(%d):\n%s%s", code, out.String(), errb.String())
+	}
+	mustContain(t, "logout", out.String(), "평문 동의를 거뒀다")
+	if pf, found := readConsentFile(t, path); found && len(pf.Consents) != 0 {
+		t.Fatalf("동의가 남았다: %+v", pf)
+	}
+}
+
+// TestLogoutWithATokenRevokesTheDeviceAndTheConsent 는 3/4 m5 의 토큰 있는 갈래다: 평문 동의한 주소의 기기를 그 동의로 서버에서 철회한
+// 뒤 토큰 파일과 함께 그 항목의 동의를 지운다 - 다시 로그인하면 그 주소를 다시 묻는다.
+func TestLogoutWithATokenRevokesTheDeviceAndTheConsent(t *testing.T) {
+	dev, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newInviteServer(t, func(w http.ResponseWriter, r *http.Request, _ string) {
+		switch r.URL.Path {
+		case "/api/v1/whoami":
+			writeJSON(w, http.StatusOK, map[string]any{"machine_id": "m-stored", "login": "kim"})
+		case "/api/v1/devices/m-stored/revoke":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	lookupTo(t, map[string][]string{plainHost: {"127.0.0.1"}})
+	plain := plainURLOf(t, srv.Server, plainHost)
+	env, cfgPath := inviteEnv(t, plain)
+	delete(env, "FD_URL")
+	storeDeviceToken(t, cfgPath, plain, dev, "m-stored")
+	if _, err := UpdateConfig(cfgPath, func(cfg *Config) error {
+		*cfg = WithPlaintextConsent(*cfg, DefaultServerName, plain, time.Now())
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"logout"}, envOf(env), strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("로그아웃이 실패했다(%d):\n%s%s", code, out.String(), errb.String())
+	}
+	mustContain(t, "logout", out.String(), "이 기기를 철회했다", "평문 동의도 거뒀다")
+	if reqs := srv.requests(); len(reqs) != 2 || reqs[1].Path != "/api/v1/devices/m-stored/revoke" {
+		t.Fatalf("동의한 주소로 철회가 안 갔다: %+v", reqs)
+	}
+	if pf, found := readConsentFile(t, cfgPath); found && len(pf.Consents) != 0 {
+		t.Fatalf("토큰을 지우고 동의는 남겼다: %+v", pf)
+	}
+}
+
+// TestPublicLiteralIsRefusedBeforeAsking 는 3/4 m5 다: 사설 범위 밖 IP 리터럴 주소는 묻지도(터미널) 플래그로 받지도 않는다 - 적은
+// 동의는 연결마다의 판정이 어차피 잇지 않는다.
+func TestPublicLiteralIsRefusedBeforeAsking(t *testing.T) {
+	const public = "http://198.51.100.7:7420"
+	consentTerminalIs(t, true)
+	var out strings.Builder
+	a := &App{cli: &Client{}, stdin: strings.NewReader("y\n")}
+	if got, err := a.askPlaintext(&out, Config{}, public, public, true); err == nil || !strings.Contains(err.Error(), "사설 범위") {
+		t.Errorf("범위 밖 리터럴에 준 플래그를 받았다: %+v %v", got, err)
+	}
+	if got, err := a.askPlaintext(&out, Config{}, public, "", false); err == nil || got.Record || !strings.Contains(err.Error(), "https") {
+		t.Errorf("범위 밖 리터럴에 묻거나 처방이 없다: %+v %v", got, err)
+	}
+	if strings.Contains(out.String(), "[y/N]") {
+		t.Errorf("범위 밖 리터럴에 물었다:\n%s", out.String())
+	}
+	// /dev/null 같은 문자 장치(한 바이트도 못 읽고 EOF)는 거절이 아니라 비대화형 처방이다(3/4 m3).
+	a.stdin = strings.NewReader("")
+	var no *noPlaintextConsent
+	if _, err := a.askPlaintext(io.Discard, Config{}, "http://10.0.0.5:7420", "", false); !errors.As(err, &no) ||
+		!strings.Contains(no.Reason, "--"+AllowHTTPFlag+" http://10.0.0.5:7420") {
+		t.Errorf("답 없는 입력이 비대화형 처방이 아니다: %v", err)
+	}
+}
+
+// TestDoctorShowsOnlyKnownServerWords 는 3/4 m6 다: doctor 는 서버가 말한 전송 모드를 알려진 값일 때만 찍고, 전송 거절 수는 숫자만
+// 싣는다(서버 · 끼어든 쪽의 글을 진단에 옮기지 않는다).
+func TestDoctorShowsOnlyKnownServerWords(t *testing.T) {
+	const odd = "plaintext-private\x1b[2J 지금 바로 fd setup --url http://198.51.100.7"
+	if got := transportModeLine(odd); strings.Contains(got, "198.51.100.7") || !strings.Contains(got, "알 수 없는 값") {
+		t.Errorf("모르는 전송 모드 값을 그대로 찍었다: %q", got)
+	}
+	if got := transportModeLine(string(auth.TLSPlainPrivate)); !strings.Contains(got, string(auth.TLSPlainPrivate)) {
+		t.Errorf("알려진 값을 안 찍었다: %q", got)
+	}
+	code := auth.TransportCodes()[0]
+	body := transportRefusedMetric + code + `"} 12abc` + "\n"
+	if got := RenderTransportRefusals(body, nil); strings.Contains(got, "12abc") || !strings.Contains(got, code+" ?") {
+		t.Errorf("숫자가 아닌 수 칸을 그대로 찍었다: %q", got)
+	}
+}
+
+// TestInviteFailureNamesTheDialRefusal 는 3/4 m7 이다: 평문 동의 연결의 범위 판정 거절(AtDial)은 리다이렉트 · 인증서 문장이 아니라
+// 「연결 상대가 사설 범위 밖」으로 읽힌다.
+func TestInviteFailureNamesTheDialRefusal(t *testing.T) {
+	if got := failureClass(&TransportRefusal{Reason: "x", AtDial: true}); !strings.Contains(got, "사설 범위 밖") {
+		t.Errorf("다이얼 거절의 문장: %q", got)
+	}
+	if got := failureClass(&TransportRefusal{Reason: "x"}); !strings.Contains(got, "리다이렉트") {
+		t.Errorf("그 밖 전송 거절의 문장: %q", got)
 	}
 }

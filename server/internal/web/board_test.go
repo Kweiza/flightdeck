@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -83,11 +84,12 @@ func TestBoardPageAtRootAndDashboardRedirects(t *testing.T) {
 // 스크립트 안 글자도 옮겨지므로 해시가 갈린다). 앞선 게이트가 단 정책에는 덧붙인다.
 func TestBoardCSPMatchesServedInlineBlocks(t *testing.T) {
 	for _, l := range []lang.Lang{lang.Korean, lang.English} {
-		// 평문 표지가 든 문서(WithTransport)도 같은 규칙이다 - 표지 · 그 색이 인라인 덩이를 바꾼다.
+		// 평문 표지가 든 문서(WithPlaintextNotice)도 같은 규칙이다. 지금은 두 벌의 덩이가 같다(표지는 덩이 밖, 색 규칙은 늘 있다) - 표지나
+		// 색을 인라인 덩이 안에 조건으로 넣는 날을 위해 두 벌을 잰다.
 		for _, plain := range []bool{false, true} {
 			opts := []Option{WithLang(l)}
 			if plain {
-				opts = append(opts, WithTransport(plainPolicy))
+				opts = append(opts, WithPlaintextNotice(auth.PlaintextOnScreens(plainPolicy)))
 			}
 			rec := getBoard(t, opts...)
 			doc, csp := rec.Body.String(), rec.Header().Get("Content-Security-Policy")

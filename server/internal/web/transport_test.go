@@ -18,6 +18,7 @@ const (
 	plainWhy      = "이 서버는 인증서 없이 HTTP 로 받는다. 같은 망에서 엿듣는 쪽에게는 주고받는 암호 · 토큰 · 쿠키가 그대로 보인다."
 	plainBand     = `<p class="plain" role="note"><strong>` + plainLabel + `</strong> - ` + plainWhy + `</p>`
 	plainPassword = "이 암호는 암호화 없이 망을 지난다. 다른 곳에서 쓰는 암호를 쓰지 마라."
+	plainToken    = "이 값은 암호화 없이 망을 지난다. 같은 망에서 엿듣는 쪽이 그 값으로 들어올 수 있다."
 	plainDevice   = "승인하면 이 기기의 토큰이 암호화 없이 내려간다."
 	plainLink     = "초대 · 재설정 링크의 토큰은 요청 줄에 그대로 실린다. 받는 사람이 링크를 열 때 같은 망에서 엿듣는 쪽에게 그 토큰이 보인다."
 )
@@ -39,8 +40,8 @@ var placeViews = []struct {
 	v     screen.View
 	wants []string
 }{
-	{"로그인(암호)", screen.Login{Action: "./login", Password: true}, []string{plainPassword}},
-	{"로그인(토큰만)", screen.Login{Action: "./login"}, nil},
+	{"로그인(암호)", screen.Login{Action: "./login", Password: true}, []string{plainPassword, plainToken}},
+	{"로그인(토큰만)", screen.Login{Action: "./login"}, []string{plainToken}},
 	{"가입", screen.Signup{Role: "member", ExpiresAt: at0}, []string{plainPassword}},
 	{"가입(함께 승인할 기기)", screen.Signup{Role: "member", ExpiresAt: at0,
 		Devices: []screen.PendingDevice{{UserCode: "ABCD-EFGH", Name: "laptop", IP: "192.0.2.7", RequestedAt: at0}}}, []string{plainPassword, plainDevice}},
@@ -59,7 +60,7 @@ var placeViews = []struct {
 // 다른 정책(옵션 없음 포함)이면 어느 화면에도 평문 알림이 없다는 것이다.
 func TestPlaintextBandOnEveryScreen(t *testing.T) {
 	for _, v := range allViews {
-		doc := render(t, v, 200, WithTransport(plainPolicy)).Body.String()
+		doc := render(t, v, 200, WithPlaintextNotice(auth.PlaintextOnScreens(plainPolicy))).Body.String()
 		if strings.Count(doc, plainBand) != 1 {
 			t.Errorf("%T: 평문 서버의 화면에 띠가 한 번 있어야 하는데 %d 번이다:\n%s", v, strings.Count(doc, plainBand), doc)
 			continue
@@ -72,7 +73,7 @@ func TestPlaintextBandOnEveryScreen(t *testing.T) {
 			t.Errorf("%T: 인라인 style 속성이 있다 - CSP 가 막는다", v)
 		}
 		for name, p := range notPlainPolicies {
-			for _, opts := range [][]Option{{WithTransport(p)}, nil} {
+			for _, opts := range [][]Option{{WithPlaintextNotice(auth.PlaintextOnScreens(p))}, nil} {
 				if doc := render(t, v, 200, opts...).Body.String(); hasPlainNotice(doc) {
 					t.Errorf("%T(%s, 옵션 %d개): 평문이 아닌 서버의 화면에 평문 알림이 있다", v, name, len(opts))
 				}
@@ -83,7 +84,7 @@ func TestPlaintextBandOnEveryScreen(t *testing.T) {
 
 // hasPlainNotice 는 문서에 평문 알림이 하나라도 있는가다.
 func hasPlainNotice(doc string) bool {
-	for _, m := range []string{plainLabel, plainWhy, plainPassword, plainDevice, plainLink, `class="plain`} {
+	for _, m := range []string{plainLabel, plainWhy, plainPassword, plainToken, plainDevice, plainLink, `class="plain`} {
 		if strings.Contains(doc, m) {
 			return true
 		}
@@ -95,8 +96,8 @@ func hasPlainNotice(doc string) bool {
 // 화면에는 없다는 것이다. 평문이 아닌 서버에는 어느 자리 문장도 없다.
 func TestPlaintextPlaceSentences(t *testing.T) {
 	for _, c := range placeViews {
-		doc := render(t, c.v, 200, WithTransport(plainPolicy)).Body.String()
-		for _, s := range []string{plainPassword, plainDevice, plainLink} {
+		doc := render(t, c.v, 200, WithPlaintextNotice(auth.PlaintextOnScreens(plainPolicy))).Body.String()
+		for _, s := range []string{plainPassword, plainToken, plainDevice, plainLink} {
 			want := 0
 			for _, w := range c.wants {
 				if w == s {
@@ -107,7 +108,7 @@ func TestPlaintextPlaceSentences(t *testing.T) {
 				t.Errorf("%s: %q 가 %d 번이다 - %d 번이어야 한다", c.name, s, got, want)
 			}
 		}
-		if doc := render(t, c.v, 200, WithTransport(notPlainPolicies["off"])).Body.String(); hasPlainNotice(doc) {
+		if doc := render(t, c.v, 200, WithPlaintextNotice(auth.PlaintextOnScreens(notPlainPolicies["off"]))).Body.String(); hasPlainNotice(doc) {
 			t.Errorf("%s: off 서버에 평문 알림이 있다", c.name)
 		}
 	}
@@ -118,6 +119,8 @@ func TestPlaintextPlaceSentences(t *testing.T) {
 	}
 	for _, o := range []struct{ view, first, then string }{
 		{"로그인(암호)", `name="password"`, plainPassword},
+		{"로그인(암호)", `name="token"`, plainToken},
+		{"로그인(토큰만)", `name="token"`, plainToken},
 		{"가입", `name="password2"`, plainPassword},
 		{"가입(함께 승인할 기기)", `name="password2"`, plainPassword},
 		{"가입(함께 승인할 기기)", plainDevice, `name="device"`},
@@ -130,7 +133,7 @@ func TestPlaintextPlaceSentences(t *testing.T) {
 		if !ok {
 			t.Fatalf("placeViews 에 %q 가 없다", o.view)
 		}
-		doc := render(t, v, 200, WithTransport(plainPolicy)).Body.String()
+		doc := render(t, v, 200, WithPlaintextNotice(auth.PlaintextOnScreens(plainPolicy))).Body.String()
 		if i, j := strings.Index(doc, o.first), strings.Index(doc, o.then); i < 0 || j < 0 || i > j {
 			t.Errorf("%s: %q 가 %q 앞에 있어야 한다", o.view, o.first, o.then)
 		}
@@ -142,8 +145,9 @@ func TestPlaintextPlaceSentences(t *testing.T) {
 func TestPlaintextNoticesInEnglish(t *testing.T) {
 	en := map[string]string{
 		plainLabel:    "Unencrypted connection",
-		plainWhy:      "This server takes plain HTTP without a certificate. Anyone listening on the same network sees the passwords, tokens and cookies sent back and forth.",
+		plainWhy:      "This server accepts plain HTTP, with no certificate. Anyone listening on the same network sees the passwords, tokens and cookies sent back and forth.",
 		plainPassword: "This password crosses the network unencrypted. Do not use a password you use anywhere else.",
+		plainToken:    "This value crosses the network unencrypted. Anyone listening on the same network can use it to get in.",
 		plainDevice:   "If you approve, this device's token is sent to it unencrypted.",
 		plainLink:     "The token in an invite or reset link travels as-is in the request line. When the recipient opens the link, anyone listening on the same network sees that token.",
 	}
@@ -157,17 +161,19 @@ func TestPlaintextNoticesInEnglish(t *testing.T) {
 		}
 	}
 	for _, c := range placeViews {
-		doc := render(t, c.v, 200, WithTransport(plainPolicy), WithLang(lang.English)).Body.String()
+		doc := render(t, c.v, 200, WithPlaintextNotice(auth.PlaintextOnScreens(plainPolicy)), WithLang(lang.English)).Body.String()
 		check(c.name, doc, append([]string{plainLabel, plainWhy}, c.wants...))
 	}
-	check("보드", getBoard(t, WithTransport(plainPolicy), WithLang(lang.English)).Body.String(), []string{plainLabel, plainWhy})
+	check("보드", getBoard(t, WithPlaintextNotice(auth.PlaintextOnScreens(plainPolicy)), WithLang(lang.English)).Body.String(), []string{plainLabel, plainWhy})
 }
 
-// TestBoardPlaintextMark 는 평문 사설망 서버의 보드 머리에 작은 표지가 한 번 있고(뜻은 title), 다른 정책이면 없다는 것이다. 표지는 기동 때
+// TestBoardPlaintextMark 는 평문 사설망 서버의 보드 머리에 작은 표지가 한 번 있고(뜻은 title 과, 터치 · 키보드 · 화면 읽기 프로그램을
+// 위해 aria-describedby 로 묶은 숨은 글), 다른 정책이면 없다는 것이다. 표지는 기동 때
 // 문서에 들어가므로 CSP 해시가 그 문서와 같아야 한다(TestBoardCSPMatchesServedInlineBlocks 가 두 벌을 다 잰다).
 func TestBoardPlaintextMark(t *testing.T) {
-	const mark = `<strong id="plaintext" class="plain" role="note" title="` + plainWhy + `">` + plainLabel + `</strong>`
-	doc := getBoard(t, WithTransport(plainPolicy)).Body.String()
+	const mark = `<strong id="plaintext" class="plain" role="note" title="` + plainWhy + `" aria-describedby="plaintext-why">` + plainLabel +
+		`</strong><span id="plaintext-why" class="vh">` + plainWhy + `</span>`
+	doc := getBoard(t, WithPlaintextNotice(auth.PlaintextOnScreens(plainPolicy))).Body.String()
 	if strings.Count(html.UnescapeString(doc), mark) != 1 {
 		t.Fatalf("평문 서버의 보드 머리에 표지가 한 번 없다:\n%s", doc[:min(len(doc), 4000)])
 	}
@@ -176,7 +182,7 @@ func TestBoardPlaintextMark(t *testing.T) {
 		t.Error("표지가 보드 머리(<header>) 밖이다")
 	}
 	for name, p := range notPlainPolicies {
-		if doc := getBoard(t, WithTransport(p)).Body.String(); strings.Contains(doc, `id="plaintext"`) || strings.Contains(doc, plainLabel) {
+		if doc := getBoard(t, WithPlaintextNotice(auth.PlaintextOnScreens(p))).Body.String(); strings.Contains(doc, `id="plaintext"`) || strings.Contains(doc, plainLabel) {
 			t.Errorf("%s: 평문이 아닌 서버의 보드에 평문 표지가 있다", name)
 		}
 	}

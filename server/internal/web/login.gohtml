@@ -53,6 +53,7 @@
       <input type="password" name="token" autocomplete="{{if .Password}}one-time-code{{else}}current-password{{end}}"
              {{if not .Password}}autofocus {{end}}required spellcheck="false">
     </label>
+    {{template "plaintextToken"}}
     <button type="submit">들어간다</button>
   </form>
 {{end}}

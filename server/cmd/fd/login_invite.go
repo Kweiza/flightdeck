@@ -81,6 +81,8 @@ func failureClass(err error) string {
 		return fmt.Sprintf("상태 %d", ae.Status)
 	case errors.As(err, &up):
 		return fmt.Sprintf("상태 %d(서버나 그 앞단이 답하지 못했다)", up.Status)
+	case errors.As(err, &refused) && refused.AtDial:
+		return "보내기를 거절했다(평문 동의한 주소의 연결 상대가 사설 범위 밖이다 - 이름이 어디로 풀리는지 확인하거나 서버를 https 로 연다)"
 	case errors.As(err, &refused):
 		return "보내기를 거절했다(서버가 다른 출처나 기준 경로 밖으로 리다이렉트했거나 지정한 인증서를 쓸 수 없다)"
 	}

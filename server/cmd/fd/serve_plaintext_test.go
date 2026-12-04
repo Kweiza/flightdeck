@@ -97,12 +97,14 @@ func TestBindWarningHeadlines(t *testing.T) {
 	plain := authConfig{Mode: auth.ModeAccounts, TLS: auth.TLSPolicy{Mode: auth.TLSPlainPrivate}}
 	pv := auth.JudgeBind(":7420", plain.TLS, plain.Mode)
 	head, why := bindWarning(plain, pv, false)
-	if !strings.Contains(head, "FD_TLS=plaintext-private") || why != auth.PlaintextWarning {
-		t.Fatalf("새 값 경고: %q %q", head, why)
+	if !strings.Contains(head, "FD_TLS=plaintext-private") || !strings.HasPrefix(why, auth.PlaintextWarning) ||
+		!strings.Contains(why, "사설 IPv4 리터럴") || !strings.Contains(why, "--addr") {
+		t.Fatalf("새 값 경고가 이중 스택 처방(사설 IPv4 리터럴로 묶기)을 안 말한다: %q %q", head, why)
 	}
 	_, inBox := bindWarning(plain, pv, true)
-	if !strings.HasPrefix(inBox, auth.PlaintextWarning) || !strings.Contains(inBox, "게이트웨이") || !strings.Contains(inBox, "FD_PUBLISH_ADDR") {
-		t.Fatalf("컨테이너 안 경고가 피어 접힘을 안 말한다: %q", inBox)
+	if !strings.HasPrefix(inBox, auth.PlaintextWarning) || !strings.Contains(inBox, "게이트웨이") || !strings.Contains(inBox, "FD_PUBLISH_ADDR") ||
+		!strings.Contains(inBox, "사설 IPv4 리터럴") {
+		t.Fatalf("컨테이너 안 경고가 피어 접힘 · 게시 주소 처방을 안 말한다: %q", inBox)
 	}
 }
 

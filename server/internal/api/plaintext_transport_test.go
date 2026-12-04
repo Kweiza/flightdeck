@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -78,6 +81,9 @@ func TestPlaintextTransportGuardsEveryRoute(t *testing.T) {
 		}
 	}
 	t.Logf("라우트 %d 개", len(routes))
+	// 비정규 · 깊은 비밀 경로(withSecretPathShape 가 404 로 끊는 꼴)도 관문 앞을 못 지난다 - 그 404 가 관문 바깥이면 범위 밖 피어가
+	// 403 대신 404 를 받고 거절 계수에서 빠진다(1/4 m1).
+	routes = append(routes, "GET /invite/x/y", "GET //invite/x", "GET /x/../reset/x", "GET /reset/x/")
 
 	type variant struct {
 		name string
@@ -91,7 +97,9 @@ func TestPlaintextTransportGuardsEveryRoute(t *testing.T) {
 		{"사상된 공인 피어", auth.TransportPeerOutside, func(r *http.Request) { private(r); r.RemoteAddr = "[::ffff:8.8.8.8]:1" }},
 		{"못 읽은 피어", auth.TransportPeerUnreadable, func(r *http.Request) { private(r); r.RemoteAddr = "garbage" }},
 	}
-	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "Forwarded", "X-Real-IP", "Tailscale-User-Login"} {
+	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host", "Forwarded", "X-Real-IP", "Tailscale-User-Login",
+		"Via", "X-Client-IP", "True-Client-IP", "CF-Connecting-IP", "Fastly-Client-IP", "X-Cluster-Client-IP", "X-Original-Forwarded-For",
+		"X-Original-Host", "X-Host"} {
 		h := h
 		variants = append(variants, variant{"전달 머리 " + h, auth.TransportRelayHeader, func(r *http.Request) {
 			private(r)
@@ -325,7 +333,7 @@ func TestRenderMetricsTransportRefusedAlwaysListsEveryReason(t *testing.T) {
 	if !strings.Contains(out, "# TYPE flightdeck_transport_refused_total counter") {
 		t.Fatalf("계수 머리가 없다:\n%s", out)
 	}
-	for _, code := range auth.TransportCodes {
+	for _, code := range auth.TransportCodes() {
 		want := `flightdeck_transport_refused_total{reason="` + code + `"} 0`
 		if code == auth.TransportHost {
 			want = `flightdeck_transport_refused_total{reason="host"} 2`
@@ -334,8 +342,8 @@ func TestRenderMetricsTransportRefusedAlwaysListsEveryReason(t *testing.T) {
 			t.Errorf("%q 가 없다", want)
 		}
 	}
-	if len(auth.TransportCodes) != 5 {
-		t.Fatalf("이유 코드 %d 개 - 계수 · 문서와 같이 고쳐라", len(auth.TransportCodes))
+	if len(auth.TransportCodes()) != 5 {
+		t.Fatalf("이유 코드 %d 개 - 계수 · 문서와 같이 고쳐라", len(auth.TransportCodes()))
 	}
 }
 
@@ -354,5 +362,63 @@ func TestAuthNoticeSaysPlaintextPrivate(t *testing.T) {
 		if s := AuthNotice(true, auth.ModeAccounts, m); strings.Contains(s, "평문") {
 			t.Errorf("%s 안내가 평문을 말한다: %s", m, s)
 		}
+	}
+}
+
+// TestOptionsStarPassesTheTransportGateOnARealListener 는 astra minor · 1/4 m2 다: net/http 는 `OPTIONS *` 를 처리기 없이 빈 200 으로
+// 답한다(Server.DisableGeneralOptionsHandler 가 거짓일 때). plaintext-private 의 약속(모든 요청이 전송 관문을 지난다)을 지키려면
+// 그 요청도 처리기 사슬로 가야 한다 - 실제 리스너(Listen · Serve)에서 받지 않는 Host 의 OPTIONS * 가 403 이고 거절 계수 1 이다. 다른
+// 모드는 옛 동작(빈 200) 그대로다(대조).
+func TestOptionsStarPassesTheTransportGateOnARealListener(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		tls    auth.TLSPolicy
+		status string
+		count  uint64
+	}{
+		{"plaintext-private", plainPolicy, "403", 1},
+		{"off(대조)", auth.TLSPolicy{}, "200", 0},
+	} {
+		s := newServer(nil, Options{AuthMode: auth.ModeAccounts, TLS: c.tls, Authenticator: &countGate{}})
+		h := surface{Handler: s.handler(), srv: s}
+		ctx, cancel := context.WithCancel(context.Background())
+		ln, err := Listen(ctx, "127.0.0.1:0", slog.New(slog.DiscardHandler))
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- Serve(ctx, ln, h, slog.New(slog.DiscardHandler)) }()
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = io.WriteString(conn, "OPTIONS * HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n")
+		line, rerr := bufio.NewReader(conn).ReadString('\n')
+		_ = conn.Close()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("%s: Serve 가 오류로 끝났다: %v", c.name, err)
+		}
+		if rerr != nil || !strings.HasPrefix(line, "HTTP/1.1 "+c.status) {
+			t.Fatalf("%s: OPTIONS * 의 답이 %s 가 아니다: %q %v", c.name, c.status, line, rerr)
+		}
+		if got := s.met.snapshot(0, 0).TransportRefused[auth.TransportHost]; got != c.count {
+			t.Fatalf("%s: 받지 않는 Host 의 거절 계수 %d, 기대 %d", c.name, got, c.count)
+		}
+	}
+}
+
+// TestTransportRefusedCountsAreCopies 는 2/4 의 지표 사본이다: 관리 화면(transportRefused)과 /metrics(snapshot)가 받은 지도를 고쳐도
+// 계수는 그대로다 - 같은 맵을 내주면 읽는 쪽의 쓰기가 잠금 밖에서 계수를 바꾼다.
+func TestTransportRefusedCountsAreCopies(t *testing.T) {
+	m := newMetrics()
+	m.incTransportRefused(auth.TransportHost)
+	m.transportRefused()[auth.TransportHost] = 99
+	m.snapshot(0, 0).TransportRefused[auth.TransportHost] = 77
+	if got := m.transportRefused()[auth.TransportHost]; got != 1 {
+		t.Fatalf("돌려준 지도를 고치자 계수가 %d 가 됐다", got)
 	}
 }

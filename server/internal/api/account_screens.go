@@ -65,20 +65,28 @@ func JudgeSecretPath(decoded, escaped string) (secret, canonical bool) {
 	return true, path.Clean(decoded) == decoded
 }
 
-// withSecretPaths 는 사슬의 가장 바깥이다. 토큰을 싣는 경로의 응답은 어느 층이 내든(한도 · 인증 · mux 의 정규화) 캐시 · Referer ·
-// 틀 금지 머리를 단다 - 핸들러 안에서만 달면 앞 층의 거절과 mux 의 경로 정규화 리다이렉트가 그 머리 없이 나간다. 정규화되지 않은 꼴은
-// 404 로 끊는다: mux 의 301 은 Location 에 그 토큰을 다시 싣는다. 토큰 한 마디가 아닌 깊이(`/invite/<토큰>/x`)도 404 다
-// (isSecretTokenPath) - 그 경로는 세션 이전이 아니라 인증 게이트의 401 로그인 폼에 닿고, 폼의 next · 로그인 뒤 303 Location 이 그
-// 토큰을 되비춘다.
+// withSecretPaths 는 사슬의 가장 바깥이다. 토큰을 싣는 경로의 응답은 어느 층이 내든(전송 관문 · 한도 · 인증 · mux 의 정규화) 캐시 ·
+// Referer · 틀 금지 머리를 단다 - 핸들러 안에서만 달면 앞 층의 거절과 mux 의 경로 정규화 리다이렉트가 그 머리 없이 나간다. 꼴 판정(404)은
+// 이 층이 아니라 전송 관문 바로 안(withSecretPathShape)이다.
 func (s *server) withSecretPaths(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		secret, canonical := JudgeSecretPath(r.URL.Path, r.URL.EscapedPath())
-		if !secret {
-			next.ServeHTTP(w, r)
-			return
+		if secret, _ := JudgeSecretPath(r.URL.Path, r.URL.EscapedPath()); secret {
+			secretPageHeaders(w.Header())
 		}
-		secretPageHeaders(w.Header())
-		if !canonical || !isSecretTokenPath(r.URL.Path) {
+		next.ServeHTTP(w, r)
+	})
+}
+
+// withSecretPathShape 는 토큰을 싣는 경로의 정규화되지 않은 꼴을 404 로 끊는다: mux 의 301 은 Location 에 그 토큰을 다시 싣는다. 토큰 한
+// 마디가 아닌 깊이(`/invite/<토큰>/x`)도 404 다(isSecretTokenPath) - 그 경로는 세션 이전이 아니라 인증 게이트의 401 로그인 폼에 닿고,
+// 폼의 next · 로그인 뒤 303 Location 이 그 토큰을 되비춘다.
+//
+// ★ 전송 관문(withTransport) **안쪽**이다 - 바깥이면 범위 밖 피어 · 받지 않는 Host 의 비정규 비밀 경로가 403 transport_refused 대신
+// 404 를 받고 전송 거절 계수 · 인계철선에서 빠진다(「모든 경로가 관문을 지난다」가 틀린 말이 된다). 한도 · 인증보다는 바깥이다.
+func (s *server) withSecretPathShape(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secret, canonical := JudgeSecretPath(r.URL.Path, r.URL.EscapedPath())
+		if secret && (!canonical || !isSecretTokenPath(r.URL.Path)) {
 			http.NotFound(w, r)
 			return
 		}
@@ -579,11 +587,12 @@ func transportSettings(p auth.TLSPolicy, refused map[string]uint64) []screen.Adm
 	if mode == "" {
 		mode = string(auth.TLSOff)
 	}
-	hosts := "없음"
+	// 빈 목록을 「없음」으로 쓰면 값 칸이 먼저 읽혀 「아무 Host 도 안 받는다」로 보인다 - 적은 이름이 없다는 것만 말한다(받는 범위는 줄 설명).
+	hosts := "적은 이름 없음"
 	if len(p.Hosts) > 0 {
 		hosts = strings.Join(p.Hosts, " · ")
 	}
-	counts := make([]string, 0, len(auth.TransportCodes))
+	counts := make([]string, 0, len(auth.TransportCodes()))
 	for _, code := range transportCodesOf(refused) {
 		counts = append(counts, code+" "+strconv.FormatUint(refused[code], 10))
 	}

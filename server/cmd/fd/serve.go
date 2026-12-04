@@ -155,7 +155,7 @@ func serveAPIOptions(token string, ratePerMinute int, log *slog.Logger, ac authC
 // plaintext-private 인데 「평문 전송 중」 띠 · 암호 칸 경고가 없다). 이 조립을 시험이 잰다(TestServeScreenOptionsCarryTransport).
 // ★ 전송 정책은 기동 판정(judgeServeStart)이 낸 그 값(ac.TLS)이다 - api 의 전송 관문 · 관리 화면 설정 표가 받는 것과 같은 한 벌이다.
 func serveScreenOptions(log *slog.Logger, env func(string) (string, bool), ac authConfig) []web.Option {
-	return []web.Option{web.WithLogger(log), web.WithLang(lang.FromEnv(env)), web.WithTransport(ac.TLS)}
+	return []web.Option{web.WithLogger(log), web.WithLang(lang.FromEnv(env)), web.WithPlaintextNotice(auth.PlaintextOnScreens(ac.TLS))}
 }
 
 func buildHandler(svc *service.Service, webH http.Handler, opt api.Options) api.Handler {
@@ -437,9 +437,15 @@ func bindWarning(ac authConfig, v auth.BindVerdict, inContainer bool) (headline,
 		return "평문 HTTP 로 루프백 밖에서 듣는다", v.Warn
 	}
 	reason = v.Warn
+	// 이름으로 붙는 이중 스택 망: 이름이 공인 IPv6 로도 풀리면 브라우저가 그 IPv6 로 연결을 맺고(연결이 열렸으니 IPv4 로 물러서지 않는다)
+	// 출발 주소 판정에서 막힌다. 듣는 주소를 사설 IPv4 리터럴 하나로 묶으면 IPv6 연결이 안 열려 IPv4 로 붙는다.
 	if inContainer {
 		reason += ". 컨테이너 안이다 - 연결의 출발 주소가 브리지 게이트웨이로 접힐 수 있어 출발 주소 판정이 바깥을 못 가린다. " +
-			"받는 범위는 호스트의 게시 주소(FD_PUBLISH_ADDR)와 방화벽이 정한다"
+			"받는 범위는 호스트의 게시 주소(FD_PUBLISH_ADDR)와 방화벽이 정한다. 호스트에 공인 IPv6 가 있으면 FD_PUBLISH_ADDR 를 사설 " +
+			"IPv4 리터럴로 묶어라(IPv6 게시는 게이트웨이로 접혀 범위 판정을 지난다)"
+	} else {
+		reason += ". 이름으로 붙는데 서버에 공인 IPv6 가 있으면 브라우저가 그 IPv6 로 붙어 거절될 수 있다 - 듣는 주소(--addr)를 사설 IPv4 " +
+			"리터럴로 묶어라(IPv6 로는 연결이 안 열려 IPv4 로 붙는다)"
 	}
 	return "인증서 없이 평문 HTTP 로 듣는다(FD_TLS=" + string(auth.TLSPlainPrivate) + ")", reason
 }
