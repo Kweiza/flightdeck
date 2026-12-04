@@ -30,11 +30,11 @@ const (
 // DecisionQuery 는 결정 화면의 거르기다. 빈 칸은 거르지 않는다(Author 와 NoAuthor 는 함께 걸 수 없다 - 화면 경로가 400 으로 거절한다).
 type DecisionQuery struct {
 	Project  string
-	Text     string    // 검색어(앞뒤 공백을 걷는다 - 공백뿐이면 검색어 없음)
-	Item     string    // 걸린 카드(이 프로젝트 항목 id - 다듬지 않고 그대로 맞댄다)
-	Author   string    // 쓴 계정 id(다듬지 않는다)
-	NoAuthor bool      // 쓴 사람 칸이 빈 판단만
-	From, To time.Time // [From, To)
+	Text     string     // 검색어(앞뒤 공백을 걷는다 - 공백뿐이면 검색어 없음)
+	Item     string     // 걸린 카드(이 프로젝트 항목 id - 다듬지 않고 그대로 맞댄다)
+	Author   string     // 쓴 계정 id(다듬지 않는다)
+	NoAuthor bool       // 쓴 사람 칸이 빈 판단만
+	From, To *time.Time // [From, To) - nil 이면 그 끝을 안 막는다(유무를 값과 따로 든다 - store.JudgmentQuery)
 	Offset   int
 }
 
@@ -63,13 +63,16 @@ type DecisionAuthor struct {
 }
 
 // DecisionsView 는 결정 화면 한 쪽이다. Total 은 거르기에 맞는 결정 전체 수, Authors 는 이 프로젝트 결정 전체의 쓴 사람 보기(거르기와 무관)다.
+// Limit(쪽 크기) · OffsetMax(받는 offset 의 상한)는 화면이 쪽 단추를 짓는 유일한 값이다 - 화면은 쪽 크기 · 상한을 따로 들지 않는다(두 벌이면
+// 서버만 바꿨을 때 [다음] 이 줄을 건너뛰거나, 상한 너머 offset 을 보내 400 을 받는다).
 type DecisionsView struct {
-	Project string           `json:"project"`
-	Total   int              `json:"total"`
-	Offset  int              `json:"offset"`
-	Limit   int              `json:"limit"`
-	Results []DecisionRow    `json:"results"`
-	Authors []DecisionAuthor `json:"authors"`
+	Project   string           `json:"project"`
+	Total     int              `json:"total"`
+	Offset    int              `json:"offset"`
+	Limit     int              `json:"limit"`
+	OffsetMax int              `json:"offset_max"`
+	Results   []DecisionRow    `json:"results"`
+	Authors   []DecisionAuthor `json:"authors"`
 	Derived
 }
 
@@ -91,7 +94,7 @@ func (s *Service) Decisions(ctx context.Context, in DecisionQuery) (DecisionsVie
 	now := s.now()
 	d := &derive{}
 	accounts := boardPersons(page.Accounts)
-	view := DecisionsView{Project: project, Total: page.Total, Offset: in.Offset, Limit: DecisionPageSize,
+	view := DecisionsView{Project: project, Total: page.Total, Offset: in.Offset, Limit: DecisionPageSize, OffsetMax: DecisionOffsetMax,
 		Results: make([]DecisionRow, 0, len(page.Judgments)), Authors: DecisionAuthors(page.AuthorCounts, accounts)}
 	for _, r := range s.judgmentRows(ctx, project, page, accounts, d) {
 		row := DecisionRow{JudgmentRow: r, Cards: DecisionCards(project, r.Links, page.Items)}

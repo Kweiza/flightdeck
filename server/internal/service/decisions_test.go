@@ -114,7 +114,7 @@ func TestDecisionsListsOnlyThisProjectDecisions(t *testing.T) {
 		{"카드", DecisionQuery{Project: "p", Item: "c1"}, []string{"d-old"}},
 		{"쓴 계정", DecisionQuery{Project: "p", Author: "alice"}, []string{"d-new", "d-old"}},
 		{"계정 없음", DecisionQuery{Project: "p", NoAuthor: true}, []string{"d-anon"}},
-		{"기간", DecisionQuery{Project: "p", From: time.Date(2026, 2, 2, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC)}, []string{"d-new"}},
+		{"기간", DecisionQuery{Project: "p", From: ptr(time.Date(2026, 2, 2, 0, 0, 0, 0, time.UTC)), To: ptr(time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC))}, []string{"d-new"}},
 		{"쪽 너머", DecisionQuery{Project: "p", Offset: 3}, nil},
 	} {
 		v, err := s.Decisions(ctx(), c.q)

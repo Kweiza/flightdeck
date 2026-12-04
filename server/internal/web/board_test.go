@@ -136,14 +136,23 @@ func TestBoardScriptBuildsNoMarkupFromStrings(t *testing.T) {
 	}
 	_, frame, _ := strings.Cut(script, "function frameEl(")
 	frame, _, _ = strings.Cut(frame, "\n  }\n")
-	for _, want := range []string{`document.createElement("iframe")`, `setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-pointer-lock")`,
+	for _, want := range []string{`document.createElement("iframe")`, `setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-pointer-lock")`,
 		`setAttribute("referrerpolicy", "no-referrer")`} {
 		if !strings.Contains(frame, want) {
 			t.Errorf("frameEl 에 %s 가 없다", want)
 		}
 	}
-	for _, bad := range []string{"allow-top-navigation", "allow-popups-to-escape-sandbox", "allow-modals"} {
-		mustNotContain(t, script, bad, "미리보기 틀이 보드를 밀어내거나 sandbox 를 벗는 길이다")
+	// allow-popups 는 부분 문자열로 allow-popups-to-escape-sandbox 도 덮는다 - 틀 안 화면이 새 창(보드처럼 보이는 로그인 창)을 띄우지 못한다.
+	for _, bad := range []string{"allow-top-navigation", "allow-popups", "allow-modals"} {
+		mustNotContain(t, script, bad, "미리보기 틀이 보드를 밀어내거나 sandbox 를 벗거나 새 창을 띄우는 길이다")
+	}
+	// 틀은 사람이 누른 뒤에만 싣는다: frameEl 을 부르는 자리는 [여기서 열기] click 처리기 하나다(정의 + 그 부름 = 둘). 처리기 밖에서 부르면
+	// 카드를 여는 것만으로 카드 작성자가 고른 주소로 열람자 브라우저가 요청을 보낸다.
+	if n := strings.Count(script, "frameEl("); n != 2 {
+		t.Errorf("보드 스크립트에 frameEl( 이 %d 번 나온다 - 정의와 [여기서 열기] 처리기 안의 부름 하나뿐이어야 한다", n)
+	}
+	if !regexp.MustCompile(`btn\("", "여기서 열기", function \(\) \{[^\n]*frameEl\(plan\.url\)`).MatchString(script) {
+		t.Error("frameEl 부름이 [여기서 열기] click 처리기 안에 없다")
 	}
 	for _, r := range doc {
 		if (r >= 0x1F300 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF) {
@@ -219,10 +228,15 @@ var boardChecklistThird = []boardRow{
 	{"결정 화면: 목록 · 검색 · 카드 · 쓴 사람 · 기간 · 쪽", []string{`data-page="decisions"`, `id="dq"`, `id="dcard"`, `id="dauthor"`, `id="dfrom"`,
 		`id="dto"`, `id="dprev"`, `id="dnext"`, `"ui/decisions.json?project="`, "decisionURL", "decisionPageText", "authorChoices", `"계정 없음"`},
 		[]string{"results", "total", "offset", "authors", "count", "person", "superseded_by", "clipped", "via", "author"}},
+	{"결정 쪽: 쪽 크기 · 상한은 응답으로, 상한이면 좁히라는 안내", []string{`id="dcap"`, "decisionPager", "DECISION_CAPPED", "renderPager", "decStep"},
+		[]string{"limit", "offset_max"}},
 	{"결정 줄: 걸린 카드 · 본문 펼침", []string{"decisionRowEl", "openBodies", `"본문"`}, []string{"cards", "here", "title", "project", "Body", "ID"}},
 	{"카드 → 결정", []string{`"이 카드의 결정 보기 ("`, "showCardDecisions", "decisionCount"}, []string{"judgments", "Kind", "Project"}},
 	{"미리보기 틀 · 새 탭 · 못 여는 까닭", []string{"frameEl", "previewPlan", `id="detail-preview"`, `"새 탭에서 열기"`, `"여기서 열기"`,
-		"Cross-Origin-Resource-Policy: cross-origin", "PREVIEW_WHY"}, []string{"previews", "preview_missing"}},
+		"Cross-Origin-Resource-Policy: cross-origin", "PREVIEW_WHY", "previewHint", "self.crossOriginIsolated", "previewMissingText"},
+		[]string{"previews", "preview_missing"}},
+	{"미리보기 바깥 내용 표지 · 같은 호스트 경고", []string{"previewNotes", `"바깥 내용 · "`, "보드와 같은 호스트다", "보드 화면이 아니다",
+		"chip(notes.label", "notes.banner), frameEl(plan.url)", "notes.sameHost ? el(", "x.warn ?"}, nil},
 	{"링크: · 커밋 링크(바로 가기 - 칸반 카드 · 상세)", []string{"quickLinks", `"바로 가기"`, `"cardbox"`, `"qa"`},
 		[]string{"links", "name", "url", "commits", "sha"}},
 	{"폰 너비(결정 거르기)", []string{".dfilters label { flex: 1 1 40%; }"}, nil},

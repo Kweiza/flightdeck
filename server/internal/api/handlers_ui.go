@@ -343,19 +343,20 @@ func (s *server) handleUIDecisions(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, f := range []struct {
 		name string
-		dst  *time.Time
+		dst  **time.Time
 	}{{"from", &in.From}, {"to", &in.To}} {
 		raw := strings.TrimSpace(query.Get(f.name))
 		if raw == "" {
-			continue
+			continue // 그 끝은 안 막는다(nil) - 값과 유무를 따로 든다(영 시각 0001-01-01T00:00:00Z 도 끝이다)
 		}
-		if *f.dst, err = time.Parse(time.RFC3339, raw); err != nil {
-			s.writeError(w, r, badRequest("bad_period", f.name+" 를 RFC 3339 시각으로 읽을 수 없다",
-				"예: 2026-01-31T15:00:00Z(시간대를 붙인 순간). 날짜만 고르려면 그 지역 자정의 순간을 보내라."))
+		at, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			s.writeError(w, r, badRequest("bad_period", f.name+" 를 RFC 3339 시각으로 읽을 수 없다", PeriodGuidance))
 			return
 		}
+		*f.dst = &at
 	}
-	if !in.From.IsZero() && !in.To.IsZero() && !in.From.Before(in.To) {
+	if in.From != nil && in.To != nil && !in.From.Before(*in.To) {
 		s.writeError(w, r, badRequest("bad_period", "from 이 to 보다 앞이 아니다", "기간은 [from, to) 다 - 끝은 시작보다 늦어야 한다."))
 		return
 	}

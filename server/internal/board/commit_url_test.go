@@ -54,6 +54,16 @@ func TestCommitURLTable(t *testing.T) {
 		{"빈 마디", "https://github.com/o//r", "", ""},
 		{"이상한 글자", "https://github.com/o/r<x>", "", ""},
 		{"퍼센트로 숨긴 /", "https://github.com/o%2Fx/r", "", ""},
+		// 디코딩 뒤 정확히 두 마디가 되는 꼴 - 디코딩된 경로(u.Path)로만 재면 github.com/org/repo 링크가 지어진다.
+		{"퍼센트로 숨긴 / - 디코딩 뒤 두 마디", "https://github.com/org%2Frepo.git", "", ""},
+		{"퍼센트로 숨긴 / - 소문자 %2f", "https://github.com/org%2frepo", "", ""},
+		{"퍼센트로 숨긴 / - ssh://", "ssh://git@github.com/org%2Frepo.git", "", ""},
+		{"마디 글자의 퍼센트 인코딩", "https://github.com/o/%72", "", ""},
+		{"사용자 정보 안의 퍼센트는 경로가 아니다", "https://u:p%40ss@github.com/o/r.git", "https://github.com/o/r", "https://github.com/o/r/commit/abc1234"},
+		// GitLab 의 `-` 마디는 저장소 경로와 화면 경로의 가름표다 - 웹 화면 주소를 원격 주소로 넣으면 없는 커밋 주소를 짓는다.
+		{"gitlab 웹 화면 주소", "https://gitlab.com/g/r/-/tree/main", "", ""},
+		{"gitlab 웹 화면 주소 scp 꼴", "git@gitlab.com:g/r/-/x.git", "", ""},
+		{"gitlab 하위 그룹 이름의 - 는 마디 하나가 아니면 산다", "https://gitlab.com/g/my-team/r", "https://gitlab.com/g/my-team/r", "https://gitlab.com/g/my-team/r/-/commit/abc1234"},
 		{"로컬 경로", "/srv/repos/o/r.git", "", ""},
 		{"file 스킴", "file:///srv/github.com/o/r", "", ""},
 		{"javascript 스킴", "javascript:alert(1)//github.com/o/r", "", ""},

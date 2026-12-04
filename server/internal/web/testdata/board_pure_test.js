@@ -582,27 +582,70 @@ test("화면 이름은 progress · decisions 만 그 화면이고 나머지는 �
 });
 
 // ---- 카드 상세의 미리보기 · 바로 가기 ----
-test("previewPlan: 스킴 · 빈 값 · 상대 경로 · userinfo 는 열지 않고, 혼합 콘텐츠 · 같은 출처는 링크만, 그 밖은 틀과 링크다", () => {
+test("previewPlan: 스킴 · 빈 값 · 상대 경로 · userinfo 는 열지 않고, 혼합 콘텐츠 · 같은 출처는 링크만, 그 밖은 틀(누르면)과 링크다", () => {
   const https = "https://board.example/?page=kanban", http = "http://10.0.0.5:37430/";
   const plan = (raw, page) => J(P.previewPlan(raw, page));
+  const none = (why) => ({ url: "", host: "", frame: false, link: false, sameHost: false, why });
   for (const raw of ["", "   ", null, undefined, "/game/", "?level=2", "#x", "//cdn.example/g", "game/index.html",
     "javascript:alert(1)", "JAVASCRIPT:alert(1)", "data:text/html,<b>x</b>", "file:///etc/passwd", "blob:https://a.example/1", "ftp://a.example/"]) {
-    assert.deepEqual(plan(raw, https), { url: "", frame: false, link: false, why: "bad" }, String(raw));
+    assert.deepEqual(plan(raw, https), none("bad"), String(raw));
   }
   for (const raw of ["https://user:pw@game.example/", "https://tok@game.example/", "http://u:@127.0.0.1:8080/"]) {
-    assert.deepEqual(plan(raw, https), { url: "", frame: false, link: false, why: "userinfo" }, raw);
+    assert.deepEqual(plan(raw, https), none("userinfo"), raw);
   }
-  assert.deepEqual(plan("https://game.example/play?x=1", https), { url: "https://game.example/play?x=1", frame: true, link: true, why: "" });
-  assert.deepEqual(plan("  HTTPS://Game.Example/a  ", https), { url: "https://game.example/a", frame: true, link: true, why: "" }); // 대소문자 스킴 · 공백
-  assert.deepEqual(plan("http://game.example/", https), { url: "http://game.example/", frame: false, link: true, why: "mixed" });
-  assert.deepEqual(plan("http://game.example/", http), { url: "http://game.example/", frame: true, link: true, why: "" }); // http 보드는 혼합 아님
+  assert.deepEqual(plan("https://game.example/play?x=1", https),
+    { url: "https://game.example/play?x=1", host: "game.example", frame: true, link: true, sameHost: false, why: "" });
+  assert.deepEqual(plan("  HTTPS://Game.Example:8443/a  ", https), // 대소문자 스킴 · 공백 · 표지의 호스트는 포트까지
+    { url: "https://game.example:8443/a", host: "game.example:8443", frame: true, link: true, sameHost: false, why: "" });
+  assert.deepEqual(plan("http://game.example/", https), { url: "http://game.example/", host: "game.example", frame: false, link: true, sameHost: false, why: "mixed" });
+  assert.deepEqual(plan("http://game.example/", http), { url: "http://game.example/", host: "game.example", frame: true, link: true, sameHost: false, why: "" }); // http 보드는 혼합 아님
   for (const lo of ["http://localhost:8060/", "http://127.0.0.1:8060/", "http://127.9.8.7/", "http://[::1]:8060/"]) {
     assert.equal(plan(lo, https).frame, true, lo); // 루프백은 믿을 만한 출처 - https 보드에서도 막히지 않는다
   }
   assert.equal(plan("http://localhost.example/", https).why, "mixed");
-  assert.deepEqual(plan("https://board.example/other", https), { url: "https://board.example/other", frame: false, link: true, why: "same-origin" });
-  assert.equal(plan("https://board.example:8443/", https).frame, true); // 포트가 다르면 다른 출처
+  assert.equal(plan("https://xn--bcher-kva.example/", https).host, "xn--bcher-kva.example"); // IDN 은 punycode 로 보인다
+  assert.equal(plan("https://bücher.example/", https).host, "xn--bcher-kva.example");
+  // 같은 출처는 링크만(같은 호스트 경고는 그 갈래의 까닭 글이 대신한다).
+  assert.deepEqual(plan("https://board.example/other", https),
+    { url: "https://board.example/other", host: "board.example", frame: false, link: true, sameHost: false, why: "same-origin" });
+  // 같은 호스트의 다른 포트 · 다른 스킴은 다른 출처라 틀로 열 수 있지만, 쿠키는 포트를 가리지 않는다 - sameHost.
+  assert.deepEqual(plan("https://board.example:8443/", https),
+    { url: "https://board.example:8443/", host: "board.example:8443", frame: true, link: true, sameHost: true, why: "" });
+  assert.deepEqual(plan("http://board.example:5173/", https), // 혼합이라 링크만이어도 새 탭에 쿠키가 갈 수 있다
+    { url: "http://board.example:5173/", host: "board.example:5173", frame: false, link: true, sameHost: true, why: "mixed" });
+  assert.equal(plan("http://10.0.0.5:5173/", http).sameHost, true);
+  assert.equal(plan("http://localhost:5173/", "https://localhost:37430/").sameHost, true); // 루프백도 같은 호스트면 같다
+  assert.equal(plan("http://127.0.0.1:5173/", "https://localhost:37430/").sameHost, false); // 쿠키는 호스트 글자로 갈린다
+  assert.equal(plan("https://sub.board.example/", https).sameHost, false); // 하위 이름은 다른 호스트(호스트 전용 쿠키)
+  assert.equal(plan("https://BOARD.example:9/", https).sameHost, true); // 호스트 이름은 소문자로 맞댄다
   for (const why of ["bad", "userinfo", "mixed", "same-origin"]) assert.ok(P.PREVIEW_WHY[why], why);
+});
+
+test("previewNotes · previewHint · previewMissingText: 바깥 내용 표지 · 같은 호스트 경고 · 실패 안내 · 못 지은 주소의 까닭", () => {
+  const https = "https://board.example/";
+  const far = P.previewNotes(P.previewPlan("https://game.example:8443/x", https));
+  assert.equal(far.label, "바깥 내용 · game.example:8443");
+  assert.match(far.banner, /^바깥 내용 · game\.example:8443 - 보드 화면이 아니다\. 여기에 보드 암호를 넣지 마라\.$/);
+  assert.equal(far.sameHost, "");
+  const near = P.previewNotes(P.previewPlan("https://board.example:8443/", https));
+  assert.match(near.sameHost, /^보드와 같은 호스트다 - 이 브라우저의 보드 로그인 쿠키가 그 서버에도 실린다\(새 탭도 같다/);
+  // 실패 안내: 새 탭이 기본, 원인은 「가능한 원인」. COEP · CORP 누락은 격리 문서일 때만 원인이다.
+  const iso = P.previewHint(true), plain = P.previewHint(false);
+  for (const h of [iso, plain]) {
+    assert.match(h, /^열리지 않으면\(빈 화면 · 막힘 표시\) 새 탭에서 여세요\./);
+    assert.match(h, /가능한 원인: /);
+    assert.match(h, /X-Frame-Options · frame-ancestors/);
+    assert.match(h, /닿지 않는다/);
+  }
+  assert.match(iso, /COEP\(require-corp · credentialless\)와 Cross-Origin-Resource-Policy: cross-origin 을 안 보낸다/);
+  assert.doesNotMatch(iso, /격리가 아니다/);
+  assert.doesNotMatch(plain, /COEP|Cross-Origin-Resource-Policy/); // 격리가 아닌 보드(평문)에서는 그 머리가 원인이 아니다
+  assert.match(plain, /교차 출처 격리가 아니다\(평문 보드 등\) - 스레드\(SharedArrayBuffer\)/);
+  // 못 지은 주소: ? / # 머리만 상대 미리보기(등록 없음), 나머지는 스킴이 없다.
+  for (const raw of ["?level=2", "/game/", "#start", "//cdn.example/g"]) assert.match(P.previewMissingText(raw), /^상대 미리보기다\. /, raw);
+  for (const raw of ["localhost:5173", "game.example/x", "127.0.0.1:8080/", "ftp://a.example/", "", null]) {
+    assert.match(P.previewMissingText(raw), /^주소에 http:\/\/ · https:\/\/ 가 없다/, String(raw));
+  }
 });
 
 test("quickLinks: 열 수 있는 미리보기 · 링크: · 주소가 지어진 커밋만, 칸반과 상세가 같은 목록을 쓴다", () => {
@@ -614,13 +657,15 @@ test("quickLinks: 열 수 있는 미리보기 · 링크: · 주소가 지어진 
       { sha: "def5678", url: "javascript:alert(1)" }]
   };
   assert.deepEqual(J(P.quickLinks(c, page)), [
-    { kind: "preview", label: "미리보기 1", href: "https://g.example/a" },
-    { kind: "preview", label: "미리보기 3", href: "http://g.example/b" }, // 혼합이라 틀은 아니지만 새 탭 링크는 된다
+    { kind: "preview", label: "미리보기 1", href: "https://g.example/a", warn: "" },
+    { kind: "preview", label: "미리보기 3", href: "http://g.example/b", warn: "" }, // 혼합이라 틀은 아니지만 새 탭 링크는 된다
     { kind: "link", label: "문서", href: "https://docs.example/x" },
     { kind: "link", label: "https://y.example/", href: "https://y.example/" },
     { kind: "commit", label: "커밋 012345678", href: "https://github.com/o/r/commit/0123456789abcdef" }
   ]);
-  assert.deepEqual(J(P.quickLinks({ previews: ["https://g.example/"] }, page)), [{ kind: "preview", label: "미리보기", href: "https://g.example/" }]);
+  assert.deepEqual(J(P.quickLinks({ previews: ["https://g.example/"] }, page)), [{ kind: "preview", label: "미리보기", href: "https://g.example/", warn: "" }]);
+  // 같은 호스트 다른 포트의 미리보기는 바로 가기에도 경고 글이 실린다(링크의 title).
+  assert.match(P.quickLinks({ previews: ["https://board.example:9000/"] }, page)[0].warn, /^보드와 같은 호스트다/);
   assert.deepEqual(J(P.quickLinks({}, page)), []);
 });
 
@@ -652,6 +697,34 @@ test("결정 읽기 주소: 빈 거르기는 안 싣고, 날짜는 지역 자정
   assert.equal(P.dayAt(""), null);
 });
 
+test("decisionPager: 쪽 크기 · 상한은 응답의 것이고, 상한 너머는 [다음] 대신 좁히라는 안내, 못 읽은 쪽에서도 [앞]이 간다", () => {
+  const page = (offset, n, total, extra) => Object.assign({ offset, limit: 30, offset_max: 100000, total, results: new Array(n).fill({}) }, extra);
+  const pg = (d, offset, step) => J(P.decisionPager(d, offset, step));
+  assert.deepEqual(pg(page(0, 30, 75), 0, 0), { step: 30, prev: -1, next: 30, capped: false });
+  assert.deepEqual(pg(page(30, 30, 75), 30, 30), { step: 30, prev: 0, next: 60, capped: false });
+  assert.deepEqual(pg(page(60, 15, 75), 60, 30), { step: 30, prev: 30, next: -1, capped: false }); // 끝 쪽
+  assert.deepEqual(pg(page(0, 0, 0), 0, 0), { step: 30, prev: -1, next: -1, capped: false });
+  assert.deepEqual(pg(page(0, 20, 20, { limit: 20 }), 0, 30), { step: 20, prev: -1, next: -1, capped: false }); // 쪽 크기는 응답의 limit
+  assert.deepEqual(pg(page(20, 20, 45, { limit: 20 }), 20, 30), { step: 20, prev: 0, next: 40, capped: false });
+  // 상한: 총 100,021건이면 99,990 쪽 뒤의 100,020 은 서버가 안 받는다 - 다음 대신 안내.
+  assert.deepEqual(pg(page(99990, 30, 100021), 99990, 30), { step: 30, prev: 99960, next: -1, capped: true });
+  assert.deepEqual(pg(page(99960, 30, 100021), 99960, 30), { step: 30, prev: 99930, next: 99990, capped: false });
+  assert.deepEqual(pg(page(99970, 30, 100021), 99970, 30), { step: 30, prev: 99940, next: 100000, capped: false }); // 상한 그대로는 받는다
+  assert.deepEqual(pg(page(100000, 21, 100021), 100000, 30), { step: 30, prev: 99970, next: -1, capped: false }); // 끝이라 상한과 무관
+  assert.deepEqual(pg(page(10, 30, 100, { offset_max: 30 }), 10, 30), { step: 30, prev: 0, next: -1, capped: true }); // 상한은 응답의 것
+  // 응답 offset 이 앞선다(주소 · 상태의 offset 이 아니라 서버가 읽은 쪽).
+  assert.deepEqual(pg(page(60, 30, 200), 0, 30), { step: 30, prev: 30, next: 90, capped: false });
+  // 못 읽은 쪽 · 읽는 중: 지금 offset 과 마지막으로 읽은 쪽 크기로 [앞]만.
+  assert.deepEqual(pg({ error: "x" }, 90, 30), { step: 30, prev: 60, next: -1, capped: false });
+  assert.deepEqual(pg({ error: "x" }, 10, 30), { step: 30, prev: 0, next: -1, capped: false });
+  assert.deepEqual(pg({ error: "x" }, 0, 30), { step: 30, prev: -1, next: -1, capped: false });
+  assert.deepEqual(pg(null, 90, 30), { step: 30, prev: 60, next: -1, capped: false });
+  assert.deepEqual(pg({ error: "x" }, 90, 0), { step: 0, prev: -1, next: -1, capped: false }); // 쪽 크기를 모르면 움직이지 않는다
+  assert.deepEqual(pg(page(0, 30, 75, { limit: 0 }), 0, 30), { step: 0, prev: -1, next: -1, capped: false });
+  assert.match(P.DECISION_CAPPED, /좁혀라/);
+  assert.equal(P.DECISION_STEP, undefined); // 쪽 크기를 화면이 따로 들지 않는다
+});
+
 test("결정 거르기 검사 · 쪽 줄 · 쓴 사람 보기 · 카드의 결정 수", () => {
   const none = { q: "", card: "", author: "", from: "", to: "", offset: 0 };
   assert.equal(P.decisionCheck(none), "");
@@ -659,8 +732,8 @@ test("결정 거르기 검사 · 쪽 줄 · 쓴 사람 보기 · 카드의 결�
   assert.match(P.decisionCheck(Object.assign({}, none, { from: "2026-01-06", to: "2026-01-05" })), /앞이다/);
   assert.match(P.decisionCheck(Object.assign({}, none, { from: "2026-13-01" })), /시작/);
   assert.equal(P.decisionPageText(0, 0, 0), "0건");
-  assert.equal(P.decisionPageText(75, 30, 30), "31–60 / 총 75건");
-  assert.equal(P.decisionPageText(75, 60, 15), "61–75 / 총 75건");
+  assert.equal(P.decisionPageText(75, 30, 30), "31-60 / 총 75건");
+  assert.equal(P.decisionPageText(75, 60, 15), "61-75 / 총 75건");
   assert.match(P.decisionPageText(75, 90, 0), /91번째부터는 없다/);
   const authors = [{ id: "al", person: { id: "al", login: "al", name: "앨리스" }, count: 3 }, { id: "gone", person: null, count: 2 }, { id: "", person: null, count: 1 }];
   assert.deepEqual(J(P.authorChoices(authors, "")), [{ value: "a:al", label: "앨리스 (3)" }, { value: "a:gone", label: "gone (2)" }, { value: "n", label: "계정 없음 (1)" }]);

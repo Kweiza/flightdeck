@@ -12,16 +12,19 @@ import (
 //   잘라 붙이지 않으므로 userinfo · 포트 · 쿼리가 결과에 섞일 길이 없다. 원문 자체는 화면 응답에 싣지 않는다(Bases.Repo 는 판정 입력일 뿐).
 // ★ 아는 호스트만 링크를 짓는다. 자체 호스팅(사내 GitLab · Gitea 따위)은 커밋 경로 규칙을 모른다 - 틀린 링크를 지어 내느니 sha 글자만 둔다.
 
-// commitHost 는 커밋 링크를 지을 줄 아는 호스트 하나다: 저장소 경로 마디 수의 범위와 커밋 화면의 경로 머리.
+// commitHost 는 커밋 링크를 지을 줄 아는 호스트 하나다: 저장소 경로 마디 수의 범위와 커밋 화면의 경로 머리, 그리고 저장소 경로에 올 수 없는
+// 마디(routeSep - 그 호스트가 저장소 경로와 화면 경로를 가르는 마디. 그 마디가 든 주소는 원격 주소가 아니라 웹 화면 주소다).
 type commitHost struct {
 	minDepth, maxDepth int
 	commitPath         string
+	routeSep           string
 }
 
-// commitHosts 는 아는 호스트 전부다(소문자). GitLab 은 그룹 · 하위 그룹이 경로 마디로 늘어난다.
+// commitHosts 는 아는 호스트 전부다(소문자). GitLab 은 그룹 · 하위 그룹이 경로 마디로 늘어나고, 화면 경로는 `/-/` 뒤에 온다
+// (`…/g/r/-/tree/main` 을 저장소 g/r/-/tree/main 으로 읽으면 `…/-/tree/main/-/commit/<sha>` 라는 없는 주소를 짓는다).
 var commitHosts = map[string]commitHost{
 	"github.com": {minDepth: 2, maxDepth: 2, commitPath: "/commit/"},
-	"gitlab.com": {minDepth: 2, maxDepth: 20, commitPath: "/-/commit/"},
+	"gitlab.com": {minDepth: 2, maxDepth: 20, commitPath: "/-/commit/", routeSep: "-"},
 }
 
 var (
@@ -80,7 +83,7 @@ func repoOf(remote string) (repoRef, bool) {
 		return repoRef{}, false
 	}
 	for _, s := range segs {
-		if s == "." || s == ".." || !repoSegment.MatchString(s) {
+		if s == "." || s == ".." || s == h.routeSep || !repoSegment.MatchString(s) {
 			return repoRef{}, false
 		}
 	}
@@ -88,13 +91,19 @@ func repoOf(remote string) (repoRef, bool) {
 }
 
 // splitRemote 는 원격 주소의 호스트(소문자)와 경로다. userinfo 는 여기서 버린다.
+//
+// ★ url.Parse 꼴의 경로(u.Path)는 이미 디코딩된 글이다 - `org%2Frepo.git` 이 `org/repo.git` 두 마디로 읽혀 남의 저장소 링크가 된다. 그래서
+// 디코딩 **전** 경로(EscapedPath)에 퍼센트 인코딩이 하나라도 있으면 거절한다. 저장소 마디 글자([A-Za-z0-9._-])는 이스케이프가 필요 없어,
+// 인코딩이 든 원격 주소는 마디 경계를 바꾸려는 꼴(%2F)이거나 마디 규칙 밖의 글자다. scp 꼴은 디코딩하지 않으므로(`%` 가 마디 글자로
+// 남아 repoSegment 에서 걸린다) 이 검사가 필요 없다. 사용자 정보 안의 `%40` 따위는 경로가 아니라 보지 않는다(어차피 버린다).
 func splitRemote(s string) (host, path string, ok bool) {
 	if s == "" {
 		return "", "", false
 	}
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
-		if err != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(s, "#") {
+		if err != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(s, "#") ||
+			strings.Contains(u.EscapedPath(), "%") {
 			return "", "", false
 		}
 		switch strings.ToLower(u.Scheme) {

@@ -83,7 +83,7 @@ func TestListJudgmentsFilters(t *testing.T) {
 	s := judgmentListFixture(t)
 	ctx := context.Background()
 	dec := []model.JudgmentKind{model.JudgmentDecision}
-	day := func(d int) time.Time { return time.Date(2026, 1, d, 9, 0, 0, 0, time.UTC) }
+	day := func(d int) *time.Time { t := time.Date(2026, 1, d, 9, 0, 0, 0, time.UTC); return &t }
 	for _, c := range []struct {
 		name  string
 		q     JudgmentQuery
@@ -128,6 +128,72 @@ func TestListJudgmentsFilters(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestListJudgmentsPeriodBounds 는 기간 경계의 유무가 값과 따로인지(영 시각도 끝이다), 원장 표기로 손실 없이 옮겨지지 않는 경계(마이크로초보다
+// 잘게 · 4자리 해 밖)가 잘려 반대편 행을 넣고 빼는 대신 질의 전에 거절되는지 잰다.
+func TestListJudgmentsPeriodBounds(t *testing.T) {
+	s := judgmentListFixture(t)
+	ctx := context.Background()
+	micro := time.Date(2026, 1, 25, 0, 0, 0, 123456000, time.UTC) // 원장 표기 그대로의 순간(.123456)
+	// ancient 는 영 시각(0001-01-01)보다 앞선 판단이다 - 영 시각 경계가 「안 막음」으로 접히면 양쪽 갈래에서 이 행이 갈린다.
+	for _, j := range []model.Judgment{{ID: "micro", Project: "p", At: micro, Kind: model.JudgmentDecision, Title: "마이크로초", Body: "m"},
+		{ID: "ancient", Project: "p", At: time.Date(0, 6, 1, 0, 0, 0, 0, time.UTC), Kind: model.JudgmentDecision, Title: "옛 판단", Body: "a"}} {
+		if _, err := s.AddJudgment(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dec := []model.JudgmentKind{model.JudgmentDecision}
+	at := func(t time.Time) *time.Time { return &t }
+	zero := time.Time{} // 0001-01-01T00:00:00Z - IsZero 지만 끝이다
+	for _, c := range []struct {
+		name     string
+		from, to *time.Time
+		want     []string
+	}{
+		{"끝이 영 시각 - 그보다 앞선 판단만(조건이 사라지지 않는다)", nil, at(zero), []string{"ancient"}},
+		{"시작이 영 시각 - 그보다 앞선 판단은 빠진다", at(zero), nil, []string{"micro", "beta", "gamma", "cross", "alpha"}},
+		{"끝 = 그 마이크로초 - 끝은 빼다", at(micro.Add(-20 * time.Hour)), at(micro), []string{}},
+		{"끝 = 다음 마이크로초 - 그 행이 든다", at(micro.Add(-20 * time.Hour)), at(micro.Add(time.Microsecond)), []string{"micro"}},
+		{"시작 = 그 마이크로초 - 시작은 품는다", at(micro), nil, []string{"micro"}},
+		{"시작 = 다음 마이크로초 - 그 행이 빠진다", at(micro.Add(time.Microsecond)), nil, []string{}},
+	} {
+		pg, err := s.ListJudgments(ctx, JudgmentQuery{Project: "p", Kinds: dec, From: c.from, To: c.to})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := pageIDs(pg); !slices.Equal(got, c.want) || pg.Total != len(c.want) {
+			t.Errorf("%s: 목록 %v 총수 %d, 기대 %v", c.name, got, pg.Total, c.want)
+		}
+	}
+	for _, c := range []struct {
+		name     string
+		from, to *time.Time
+		bound    string
+	}{
+		{"끝이 마이크로초보다 잘다(.1234565 - 잘리면 그 행이 빠진다)", nil, at(micro.Add(500 * time.Nanosecond)), "끝(to)"},
+		{"시작이 마이크로초보다 잘다(잘리면 그 행이 든다)", at(micro.Add(500 * time.Nanosecond)), nil, "시작(from)"},
+		{"끝이 5자리 해(표기 폭이 바뀌어 사전순이 깨진다)", nil, at(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)), "끝(to)"},
+		{"시작이 음수 해", at(time.Date(-1, 12, 31, 0, 0, 0, 0, time.UTC)), nil, "시작(from)"},
+	} {
+		_, err := s.ListJudgments(ctx, JudgmentQuery{Project: "p", Kinds: dec, From: c.from, To: c.to})
+		var pb *PeriodBoundError
+		if !errors.As(err, &pb) || pb.Bound != c.bound {
+			t.Errorf("%s: 오류 %v - PeriodBoundError(%s) 여야 한다", c.name, err, c.bound)
+		}
+	}
+	for _, c := range []struct {
+		at   time.Time
+		want bool
+	}{
+		{micro, true}, {zero, true}, {time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC), true},
+		{time.Date(2026, 1, 1, 9, 0, 0, 0, time.FixedZone("KST", 9*3600)), true}, // 시간대는 UTC 로 옮겨도 같은 순간
+		{micro.Add(1), false}, {time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC), false}, {time.Date(0, 1, 1, 0, 0, 0, 0, time.FixedZone("x", 3600)), false},
+	} {
+		if got := ExactStamp(c.at); got != c.want {
+			t.Errorf("ExactStamp(%v) = %v, 기대 %v", c.at, got, c.want)
+		}
 	}
 }
 

@@ -85,6 +85,8 @@ func TestUIDecisionsReadScopeAndFilters(t *testing.T) {
 		{"계정 없음", "&no_author=1", []string{}},
 		{"기간 - 앞", "&to=2000-01-01T00:00:00Z", []string{}},
 		{"기간 - 넓게", "&from=2000-01-01T00:00:00Z&to=2999-01-01T00:00:00%2B09:00", []string{"로그 보관 결정", "출시 창 결정"}},
+		{"기간 - 끝이 영 시각(유무는 값과 따로 - 조건이 사라지지 않는다)", "&to=0001-01-01T00:00:00Z", []string{}},
+		{"기간 - 시작이 영 시각", "&from=0001-01-01T00:00:00Z", []string{"로그 보관 결정", "출시 창 결정"}},
 		{"쪽", "&offset=1", []string{"출시 창 결정"}},
 		{"빈 거르기는 거르기 없음", "&q=&item=&author=&from=&to=&offset=", []string{"로그 보관 결정", "출시 창 결정"}},
 	} {
@@ -96,6 +98,10 @@ func TestUIDecisionsReadScopeAndFilters(t *testing.T) {
 		if got := decisionTitles(v); !slices.Equal(got, c.want) {
 			t.Errorf("%s: 목록 %v, 기대 %v", c.name, got, c.want)
 		}
+	}
+	// 쪽 단추는 응답의 쪽 크기 · offset 상한으로만 짓는다(화면이 따로 들지 않는다).
+	if all["limit"] != float64(30) || all["offset_max"] != float64(100000) || all["offset"] != float64(0) {
+		t.Errorf("쪽 칸 limit=%v offset_max=%v offset=%v - 30 · 100000 · 0", all["limit"], all["offset_max"], all["offset"])
 	}
 	allowed := map[string]bool{"ref_state": true, "change_set": true, "web_session": true, "machine": true}
 	for _, tb := range changedTables(before, u.ledgerPrint()) {
@@ -126,6 +132,10 @@ func TestUIDecisionsRefusals(t *testing.T) {
 		{"시각 해석 실패", "/ui/decisions.json?project=" + testProject + "&from=2026-01-01", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_period"},
 		{"끝 해석 실패", "/ui/decisions.json?project=" + testProject + "&to=어제", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_period"},
 		{"시작이 끝과 같다", "/ui/decisions.json?project=" + testProject + "&from=2026-01-01T00:00:00Z&to=2026-01-01T09:00:00%2B09:00", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_period"},
+		{"끝이 영 시각이라 시작보다 앞", "/ui/decisions.json?project=" + testProject + "&from=2026-01-01T00:00:00Z&to=0001-01-01T00:00:00Z", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_period"},
+		{"끝이 마이크로초보다 잘다", "/ui/decisions.json?project=" + testProject + "&to=2026-01-01T00:00:00.1234565Z", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_period"},
+		{"시작이 마이크로초보다 잘다", "/ui/decisions.json?project=" + testProject + "&from=2026-01-01T00:00:00.000000001Z", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_period"},
+		{"끝이 UTC 로 5자리 해", "/ui/decisions.json?project=" + testProject + "&to=9999-12-31T23:59:59-01:00", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_period"},
 		{"음수 offset", "/ui/decisions.json?project=" + testProject + "&offset=-1", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_offset"},
 		{"큰 offset", "/ui/decisions.json?project=" + testProject + "&offset=100001", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_offset"},
 		{"글 offset", "/ui/decisions.json?project=" + testProject + "&offset=x", []reqOpt{u.aliceWeb}, http.StatusBadRequest, "bad_offset"},
@@ -142,6 +152,13 @@ func TestUIDecisionsRefusals(t *testing.T) {
 	}
 	if code, _, _ := u.decisions(t, "&offset=100000"); code != http.StatusOK {
 		t.Errorf("offset 상한 그대로 = %d - 받아야 한다", code)
+	}
+	if code, _, _ := u.decisions(t, "&to=2026-01-01T00:00:00.123456Z"); code != http.StatusOK {
+		t.Errorf("마이크로초까지의 끝 = %d - 받아야 한다(원장 표기 그대로)", code)
+	}
+	// 시간대 오프셋의 + 를 인코딩하지 않으면 공백이 되어 못 읽는다 - 안내가 %2B 를 말한다.
+	if code, _, body := u.decisions(t, "&from=2026-01-01T00:00:00+09:00"); code != http.StatusBadRequest || !strings.Contains(body, "%2B") {
+		t.Errorf("인코딩 안 한 + = %d %s - 400 과 %%2B 안내", code, clip(body, 300))
 	}
 }
 

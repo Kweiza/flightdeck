@@ -527,7 +527,9 @@ type JudgmentQuery struct {
 	// 자유 글자라 빈 글 같은 약속 값으로 「계정 없음」을 싣지 않는다.
 	Author   string
 	NoAuthor bool
-	From, To time.Time // [From, To) - 영값이면 그 끝을 안 막는다
+	// From · To 는 기간 [From, To) 의 두 끝이다. nil 이면 그 끝을 안 막는다 - 유무를 값과 따로 든다(영 시각 0001-01-01 도 끝이다). 끝은 원장
+	// 표기(StampLayout - 마이크로초 · 4자리 해)로 손실 없이 옮겨지는 순간만 받는다(ExactStamp - 아니면 PeriodBoundError).
+	From, To *time.Time
 	// Text 는 검색어다: 조각(SearchTerms)을 모두 품는 판단만(trgmMatch), 순위는 유사도 · 최신. 비면 최신 순이다. 조각이 없으면(가름표만)
 	// 맞을 판단이 없다(0건). 원문 상한은 MaxSearchQueryBytes 다.
 	Text   string
@@ -555,6 +557,23 @@ type judgmentTail struct {
 
 func (t judgmentTail) Scan(dest ...any) error { return t.sc.Scan(append(dest, t.tail...)...) }
 
+// ExactStamp 는 순간 t 가 원장 표기(StampLayout - UTC · 마이크로초 6자리 · 4자리 해)로 손실 없이 옮겨지는지다. 순수 함수다.
+//
+// ★ 기간 경계는 저장 표기 글끼리 사전순으로 맞댄다(timeLayout 의 ★). 마이크로초보다 잘게 온 경계를 표기로 찍으면 잘려서(.1234565 → .123456)
+// 그 마이크로초의 행이 반대편으로 넘어가고, UTC 로 0000~9999 해 밖이면 표기의 폭이 바뀌어(10000-… · -0001-…) 사전순 비교가 시간순이 아니다.
+// 둘 다 「표기로 찍어 다시 읽으면 같은 순간」이 아니다 - 그 왕복 하나로 가른다(inbox 의 ParseStamp 와 같은 꼴 검사).
+func ExactStamp(t time.Time) bool {
+	back, ok := ParseStamp(fmtTime(t))
+	return ok && back.Equal(t)
+}
+
+// PeriodBoundError 는 기간의 한 끝이 원장 표기로 손실 없이 옮겨지지 않는다는 입력 오류다(ExactStamp - 질의를 돌리기 전에 거절한다).
+type PeriodBoundError struct{ Bound string }
+
+func (e *PeriodBoundError) Error() string {
+	return "기간의 " + e.Bound + " 이 원장의 시각 단위(UTC · 마이크로초까지 · 0000~9999년)로 정확히 옮겨지지 않는다"
+}
+
 // judgmentWhere 는 판단 목록의 WHERE 조건과 그 바인드다(판단 표의 별칭 j). 목록과 총수가 이 한 벌을 쓴다.
 func judgmentWhere(q JudgmentQuery, terms []string) (string, []any) {
 	var w strings.Builder
@@ -577,13 +596,13 @@ func judgmentWhere(q JudgmentQuery, terms []string) (string, []any) {
 		w.WriteString(` AND j.author = ?`)
 		args = append(args, q.Author)
 	}
-	if !q.From.IsZero() {
+	if q.From != nil {
 		w.WriteString(` AND j.at >= ?`)
-		args = append(args, fmtTime(q.From))
+		args = append(args, fmtTime(*q.From))
 	}
-	if !q.To.IsZero() {
+	if q.To != nil {
 		w.WriteString(` AND j.at < ?`)
-		args = append(args, fmtTime(q.To))
+		args = append(args, fmtTime(*q.To))
 	}
 	if len(terms) > 0 {
 		match, margs := trgmMatch(terms)
@@ -607,6 +626,14 @@ func (s *Store) ListJudgments(ctx context.Context, q JudgmentQuery) (JudgmentPag
 	}
 	if len(q.Text) > MaxSearchQueryBytes {
 		return JudgmentPage{}, &SearchQueryTooLongError{Bytes: len(q.Text)}
+	}
+	for _, b := range []struct {
+		name string
+		at   *time.Time
+	}{{"시작(from)", q.From}, {"끝(to)", q.To}} {
+		if b.at != nil && !ExactStamp(*b.at) {
+			return JudgmentPage{}, &PeriodBoundError{Bound: b.name}
+		}
 	}
 	if q.Limit <= 0 {
 		q.Limit = 50

@@ -63,6 +63,11 @@ const SessionNotYoursGuidance = "세션 몫의 쓰기는 그 세션을 연 기�
 	"남의 카드를 닫으려면 같은 계정의 기기나 관리자로 `fd close --session <카드 id> --why <사유>`. " +
 	"남의 선점 · 줄을 푸는 것은 회수다(소유자 · 관리자 · 같은 계정): `fd claim release` · `fd lane release`."
 
+// PeriodGuidance 는 400 bad_period(기간 from · to 를 못 읽음 · 원장 단위로 못 옮김)의 처방이다. 질의 문자열의 `+` 는 공백으로 읽히므로
+// 시간대 오프셋은 %2B 로 보내야 한다(화면은 Z 순간을 퍼센트 인코딩해 보낸다).
+const PeriodGuidance = "예: 2026-01-31T15:00:00Z(시간대를 붙인 순간 · 소수부는 마이크로초까지 · 0000~9999년). 시간대 오프셋의 + 는 %2B 로 " +
+	"보내라(그대로 보내면 공백이 된다). 날짜만 고르려면 그 지역 자정의 순간을 보내라."
+
 // ClassifyError 는 하류 오류를 소비자가 읽을 응답으로 옮긴다. 순수 함수다.
 //
 // 아는 타입만 문구를 만들고 **나머지는 전부 500 + 고정 문구**다.
@@ -81,6 +86,18 @@ func ClassifyError(err error) Classified {
 			Code:     "search_query_too_long",
 			Message:  longSearch.Error(),
 			Guidance: "검색어를 줄여 다시 보내라.",
+		}
+	}
+
+	// 기간의 한 끝이 원장 표기(마이크로초 · 4자리 해)로 손실 없이 옮겨지지 않는다. 질의를 돌리기 전에 거절한 입력 오류라 400 이다
+	// (화면 경로가 RFC 3339 를 못 읽은 것과 같은 코드 - 고칠 것이 같은 자리다).
+	var bound *store.PeriodBoundError
+	if errors.As(err, &bound) {
+		return Classified{
+			Status:   http.StatusBadRequest,
+			Code:     "bad_period",
+			Message:  bound.Error(),
+			Guidance: PeriodGuidance,
 		}
 	}
 

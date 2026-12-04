@@ -132,6 +132,7 @@ main.progress input[type="search"] { width: 100%; max-width: 420px; box-sizing: 
 .quick { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; font-size: 13px; margin: 6px 0; }
 .pv { margin: 6px 0; }
 .pv .url { overflow-wrap: anywhere; }
+.pv .chip { white-space: normal; overflow-wrap: anywhere; }
 .pv iframe { display: block; width: 100%; height: 60vh; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
 /* 결정 화면(?page=decisions) - 거르기 칸은 문서의 고정 요소다(다시 그려도 치던 글 · 커서가 남는다), 목록만 다시 그린다 */
 main.decisions { padding: 4px 12px 40px; max-width: 1100px; }
@@ -199,7 +200,7 @@ main.decisions[hidden] { display: none; }
   </div>
   <div id="dsummary" class="sub"></div>
   <div id="dlist"></div>
-  <div class="wbar"><button id="dprev" type="button" disabled>앞 30</button><button id="dnext" type="button" disabled>다음 30</button></div>
+  <div class="wbar"><button id="dprev" type="button" disabled>앞 쪽</button><button id="dnext" type="button" disabled>다음 쪽</button><span id="dcap" class="hint" hidden></span></div>
 </main>
 <aside id="detail" hidden aria-label="카드 상세">
   <div class="dhead"><button id="detail-close" type="button">닫기</button><span id="detail-status" class="sub"></span></div>
@@ -792,25 +793,55 @@ var FDPure = (function () {
     mixed: "https 보드 안의 http 미리보기는 브라우저가 막는다(혼합 콘텐츠) - 새 탭에서 연다.",
     "same-origin": "보드와 같은 출처의 미리보기는 틀로 열지 않는다(같은 출처 틀은 sandbox 를 스스로 벗는다) - 새 탭에서 연다."
   };
-  // previewPlan 은 미리보기 주소 raw 하나를 어떻게 보일지다: {url, frame(틀로 연다), link(새 탭 링크), why(PREVIEW_WHY 의 열쇠 - 틀이 아니면)}.
-  // page 는 보드 문서의 주소다(같은 출처 · 혼합 콘텐츠 판정). 틀이 실제로 열렸는지는 브라우저 안에서 알 길이 없다(교차 출처 틀은 막혀도
-  // load 를 낸다) - 그래서 링크는 늘 곁에 둔다.
+  // previewPlan 은 미리보기 주소 raw 하나를 어떻게 보일지다: {url, host(표지의 호스트:포트 - URL.host, IDN 은 punycode), frame(누르면 틀로 열 수
+  // 있다), link(새 탭 링크), sameHost(보드와 출처는 다르고 호스트 이름이 같다), why(PREVIEW_WHY 의 열쇠 - 틀이 아니면)}. page 는 보드 문서의
+  // 주소다(같은 출처 · 혼합 콘텐츠 · 같은 호스트 판정). 틀이 실제로 열렸는지는 브라우저 안에서 알 길이 없다(교차 출처 틀은 막혀도 load 를
+  // 낸다) - 그래서 링크는 늘 곁에 둔다.
+  // ★ 같은 호스트의 다른 포트는 다른 출처지만 쿠키는 포트를 가리지 않는다 - 그 서버는 보드 로그인 쿠키를 받는다(틀이든 새 탭이든). 막지는 않고
+  //   (같은 호스트의 다른 포트 개발 서버가 미리보기의 흔한 꼴이다) 열기 전에 말한다(previewNotes). 같은 출처는 링크만이라 그 갈래의 까닭 글이 따로 있다.
   function previewPlan(raw, page) {
-    var h = hrefOf(raw), u, p = null;
-    if (h.why) return { url: "", frame: false, link: false, why: h.why }; // 상대 주소 · 빈 값 · 사용자 정보
+    var h = hrefOf(raw), u, p = null, same;
+    if (h.why) return { url: "", host: "", frame: false, link: false, sameHost: false, why: h.why }; // 상대 주소 · 빈 값 · 사용자 정보
     u = new URL(h.url);
     try { p = new URL(String(page)); } catch (e) { p = null; }
-    if (p && u.origin === p.origin) return { url: u.href, frame: false, link: true, why: "same-origin" };
-    if (p && p.protocol === "https:" && u.protocol === "http:" && !LOOPBACK.test(u.hostname)) return { url: u.href, frame: false, link: true, why: "mixed" };
-    return { url: u.href, frame: true, link: true, why: "" };
+    if (p && u.origin === p.origin) return { url: u.href, host: u.host, frame: false, link: true, sameHost: false, why: "same-origin" };
+    same = !!p && u.hostname === p.hostname;
+    if (p && p.protocol === "https:" && u.protocol === "http:" && !LOOPBACK.test(u.hostname)) {
+      return { url: u.href, host: u.host, frame: false, link: true, sameHost: same, why: "mixed" };
+    }
+    return { url: u.href, host: u.host, frame: true, link: true, sameHost: same, why: "" };
   }
-  // quickLinks 는 카드의 바로 가기다: 열 수 있는 미리보기(previewPlan 의 link) · 링크: 줄(safeHref) · 주소가 지어진 커밋(safeHref). 열 수 없는
-  // 것은 싣지 않는다(sha 글 · 못 여는 까닭은 상세의 커밋 · 미리보기 절이 말한다). 칸반 카드 아래 줄과 상세 머리가 이 한 벌을 쓴다.
+  // previewNotes 는 미리보기 줄의 글이다: label(줄 머리 표지) · banner(연 틀 바로 위 - 틀 안은 보드가 아니다) · sameHost(보드와 같은 호스트면 그
+  // 경고, 아니면 빈 글). 틀은 주소 줄 없이 보드 안에 앉으므로, 카드에 주소를 쓴 누군가의 화면이 보드처럼 보이지 않게 출처를 크게 적는다.
+  function previewNotes(plan) {
+    return { label: "바깥 내용 · " + plan.host, banner: "바깥 내용 · " + plan.host + " - 보드 화면이 아니다. 여기에 보드 암호를 넣지 마라.",
+             sameHost: plan.sameHost ? "보드와 같은 호스트다 - 이 브라우저의 보드 로그인 쿠키가 그 서버에도 실린다(새 탭도 같다 - 쿠키는 포트를 " +
+               "가리지 않는다). 믿는 서버일 때만 연다." : "" };
+  }
+  // previewHint 는 틀로 열 수 있는 미리보기가 있을 때 미리보기 절 끝의 안내다. isolated 는 보드 문서의 self.crossOriginIsolated 다.
+  // ★ 막힌 까닭을 단정하지 않는다(브라우저가 알려 주지 않는다) - 새 탭이 기본 처방이고 원인은 「가능한 원인」으로만. COEP · CORP 누락은 보드가
+  //   교차 출처 격리 문서일 때만 원인이 된다 - 격리가 아니면(평문 사설망 보드 - 보안 문맥이 아니라 브라우저가 COOP · COEP 를 무시한다) 그
+  //   문장 대신 격리가 없어 스레드 쓰는 미리보기가 틀 안에서 안 돈다고 말한다.
+  function previewHint(isolated) {
+    return "열리지 않으면(빈 화면 · 막힘 표시) 새 탭에서 여세요. 브라우저는 틀이 막힌 까닭을 보드에 알려 주지 않는다 - 가능한 원인: " +
+      (isolated ? "미리보기 서버가 COEP(require-corp · credentialless)와 Cross-Origin-Resource-Policy: cross-origin 을 안 보낸다(이 보드는 교차 " +
+        "출처 격리 문서다) · " : "") +
+      "그 서버가 틀 안에 실리기를 거절한다(X-Frame-Options · frame-ancestors) · 그 서버에 닿지 않는다." +
+      (isolated ? "" : " 이 보드 문서는 교차 출처 격리가 아니다(평문 보드 등) - 스레드(SharedArrayBuffer)를 쓰는 미리보기는 틀 안에서 돌지 않으니 새 탭에서 연다.");
+  }
+  // previewMissingText 는 서버가 전체 주소를 못 지은 미리보기 값(preview_missing) raw 의 까닭이다. 주소 뒤 쿼리 · 경로 · 조각(? / # 머리)만 적은
+  // 상대 미리보기는 등록의 기본 주소가 있어야 지어지고, 나머지(흔히 `localhost:5173` 처럼 스킴이 빠진 값)는 등록으로도 안 고쳐진다 - 스킴을 붙여야 한다.
+  function previewMissingText(raw) {
+    return /^[?\/#]/.test(String(raw == null ? "" : raw)) ? "상대 미리보기다. 이 프로젝트의 미리보기 주소 등록이 없어 전체 주소를 못 지었다." :
+      "주소에 http:// · https:// 가 없다 - 미리보기 줄에는 스킴까지 붙인 전체 주소를 적는다(예: http://localhost:5173/).";
+  }
+  // quickLinks 는 카드의 바로 가기다: 열 수 있는 미리보기(previewPlan 의 link - warn 은 같은 호스트 경고 글) · 링크: 줄(safeHref) · 주소가 지어진
+  // 커밋(safeHref). 열 수 없는 것은 싣지 않는다(sha 글 · 못 여는 까닭은 상세의 커밋 · 미리보기 절이 말한다). 칸반 카드 아래 줄과 상세 머리가 이 한 벌을 쓴다.
   function quickLinks(c, page) {
     var out = [], previews = c.previews || [];
     previews.forEach(function (raw, i) {
       var pl = previewPlan(raw, page);
-      if (pl.link) out.push({ kind: "preview", label: previews.length > 1 ? "미리보기 " + (i + 1) : "미리보기", href: pl.url });
+      if (pl.link) out.push({ kind: "preview", label: previews.length > 1 ? "미리보기 " + (i + 1) : "미리보기", href: pl.url, warn: previewNotes(pl).sameHost });
     });
     (c.links || []).forEach(function (l) {
       var h = safeHref(l.url);
@@ -825,8 +856,7 @@ var FDPure = (function () {
 
   // ---- 결정 화면의 거르기 ----
   // 거르기 f = {q, card, author("" · "a:<계정 id>" · "n" - 계정 없음), from · to("YYYY-MM-DD" - 브라우저의 지역 날짜), offset}. 계정 id 는 자유 글자라
-  // 「계정 없음」을 약속 값의 계정 id 로 싣지 않는다 - 머리글자로 가른다.
-  var DECISION_STEP = 30;
+  // 「계정 없음」을 약속 값의 계정 id 로 싣지 않는다 - 머리글자로 가른다. 쪽 크기는 화면이 들지 않는다 - 응답의 limit 이다(decisionPager).
   // dayAt 은 지역 날짜 s 의 자정(after 면 그다음 날 자정) Date 다. 꼴이 아니거나 없는 날(2월 31일)이면 null 이다.
   function dayAt(s, after) {
     var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ""));
@@ -874,11 +904,28 @@ var FDPure = (function () {
     if (f.offset > 0) put("offset", String(f.offset));
     return q;
   }
-  // decisionPageText 는 쪽 줄이다(「31–60 / 총 N건」).
+  // decisionPager 는 결정 쪽 단추다: {step(쪽 크기 - 0 이면 아직 모른다), prev · next(그 쪽의 offset - 없으면 -1), capped(뒤에 더 있지만 다음
+  // offset 이 서버가 받는 상한 offset_max 를 넘는다 - 쪽으로는 여기까지)}. 쪽 크기 · 상한은 응답(limit · offset_max) 하나로 정한다 - 화면이 따로
+  // 들면 서버만 바꿨을 때 줄을 건너뛰거나 상한 너머를 보내 400 을 받는다. 못 읽은 쪽(d 가 없거나 error)도 앞 쪽으로는 간다: offset 은 지금
+  // 거르기의 쪽, step 은 마지막으로 읽은 쪽의 limit 이다.
+  function decisionPager(d, offset, step) {
+    var ok = !!d && !d.error && Array.isArray(d.results);
+    if (ok) { offset = d.offset; step = d.limit; }
+    var out = { step: step > 0 ? step : 0, prev: -1, next: -1, capped: false };
+    if (!out.step) return out;
+    if (offset > 0) out.prev = Math.max(0, offset - out.step);
+    if (!ok || offset + d.results.length >= d.total) return out;
+    if (offset + out.step <= d.offset_max) out.next = offset + out.step;
+    else out.capped = true;
+    return out;
+  }
+  // DECISION_CAPPED 는 쪽 상한에 닿았을 때 [다음] 대신 내는 안내다.
+  var DECISION_CAPPED = "뒤에 더 있지만 쪽으로는 여기까지다 - 검색어 · 카드 · 쓴 사람 · 기간으로 좁혀라.";
+  // decisionPageText 는 쪽 줄이다(「31-60 / 총 N건」).
   function decisionPageText(total, offset, n) {
     if (!total) return "0건";
     if (!n) return "총 " + total + "건 - " + (offset + 1) + "번째부터는 없다";
-    return (offset + 1) + "–" + (offset + n) + " / 총 " + total + "건";
+    return (offset + 1) + "-" + (offset + n) + " / 총 " + total + "건";
   }
   // authorChoices 는 쓴 사람 거르기의 보기다: 응답의 authors(순서는 서버가 정한다) 그대로에, 지금 고른 값 cur 가 없으면 그 값을 덧붙인다
   // (pickValue 꼴 - 다시 그려도 고른 값이 사라지지 않는다).
@@ -903,9 +950,11 @@ var FDPure = (function () {
            pendingDrop: pendingDrop, pendingLabel: pendingLabel, writeSig: writeSig, forgetSent: forgetSent, placeOnce: placeOnce, closeDeclCount: closeDeclCount, REASON_MIN: REASON_MIN, REASON_MAX: REASON_MAX, reasonCheck: reasonCheck,
            claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows,
            coordText: coordText, observeText: observeText, signalText: signalText, closeDeclText: closeDeclText,
-           PREVIEW_WHY: PREVIEW_WHY, previewPlan: previewPlan, quickLinks: quickLinks, DECISION_STEP: DECISION_STEP, dayAt: dayAt,
+           PREVIEW_WHY: PREVIEW_WHY, previewPlan: previewPlan, previewNotes: previewNotes, previewHint: previewHint,
+           previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt,
            decisionFilter: decisionFilter, decisionParams: decisionParams, decisionCheck: decisionCheck, decisionURL: decisionURL,
-           decisionPageText: decisionPageText, authorChoices: authorChoices, decisionCount: decisionCount };
+           decisionPager: decisionPager, DECISION_CAPPED: DECISION_CAPPED, decisionPageText: decisionPageText, authorChoices: authorChoices,
+           decisionCount: decisionCount };
 })();
 "fd:pure:end";
 
@@ -929,9 +978,10 @@ var FDPure = (function () {
             // sentSig = 회수 대상(키)마다 마지막으로 보낸 요청 서명(칸을 다시 펴면 그 서명의 키를 장부에서 비운다), placed = 이번 렌더에 편 회수 칸.
             missing: "", pending: [], sentSig: {}, placed: {},
             // 결정 화면: dec = 거르기(P.decisionFilter - 주소 줄에서 읽는다), decisions = 마지막으로 그린 한 쪽(실패면 {error}), seqD = 결정 읽기
-            // 순번, openBodies = 펼친 결정 본문(판단 id - 다시 그려도 펼친 채). previewSig = 지금 상세의 미리보기 자리를 지은 서명(같으면 다시
-            // 짓지 않는다 - 틀을 문서에서 떼면 미리보기가 처음부터 다시 읽힌다).
-            dec: P.decisionFilter(function (k) { return params.get(k); }), decisions: null, seqD: 0, openBodies: {}, previewSig: "" };
+            // 순번, decStep = 마지막으로 읽은 쪽의 크기(응답의 limit - 못 읽은 쪽에서도 [앞]이 간다), openBodies = 펼친 결정 본문(판단 id - 다시
+            // 그려도 펼친 채). previewSig = 지금 상세의 미리보기 자리를 지은 서명(같으면 다시 짓지 않는다 - 연 틀을 문서에서 떼면 미리보기가
+            // 처음부터 다시 읽힌다).
+            dec: P.decisionFilter(function (k) { return params.get(k); }), decisions: null, seqD: 0, decStep: 0, openBodies: {}, previewSig: "" };
 
   // ---- DOM 짓기: textContent · createElement 만 쓴다(문자열을 HTML 로 읽히는 길이 없다) ----
   function add(e, kids) {
@@ -964,11 +1014,12 @@ var FDPure = (function () {
     a.target = "_blank";
     return a;
   }
-  // frameEl 은 미리보기 틀이다 - 문서에서 틀을 짓는 자리는 이것 하나다(시험이 잰다). sandbox 는 상단 이동 · 같은 출처 탈출을 안 준다(보드를
-  // 밀어내지 못한다), allow 는 스레드 쓰는 게임 미리보기(cross-origin-isolated)와 전체 화면 · 소리 · 게임패드, 리퍼러는 안 보낸다.
+  // frameEl 은 미리보기 틀이다 - 문서에서 틀을 짓는 자리는 이것 하나이고, 부르는 자리는 drawPreview 의 [여기서 열기] click 처리기 하나다(시험이
+  // 잰다). sandbox 는 상단 이동 · 같은 출처 탈출 · 팝업을 안 준다(보드를 밀어내지 못하고, 틀 안 화면이 새 창을 띄우지 못한다), allow 는 스레드
+  // 쓰는 게임 미리보기(cross-origin-isolated)와 전체 화면 · 소리 · 게임패드, 리퍼러는 안 보낸다.
   function frameEl(url) {
     var f = document.createElement("iframe");
-    f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-pointer-lock");
+    f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-pointer-lock");
     f.setAttribute("allow", "cross-origin-isolated; fullscreen; autoplay; gamepad");
     f.setAttribute("referrerpolicy", "no-referrer");
     f.title = "미리보기";
@@ -978,7 +1029,7 @@ var FDPure = (function () {
   // qaEl 은 바로 가기 하나(P.quickLinks)의 링크다.
   function qaEl(x) {
     var a = extA(x.href, x.label);
-    a.title = x.href;
+    a.title = x.href + (x.warn ? " - " + x.warn : "");
     return a;
   }
   function unknown() { return el("span", "unk", P.UNKNOWN); }
@@ -1381,19 +1432,28 @@ var FDPure = (function () {
   function renderDecisions() {
     var d = S.decisions, box = clear($("dlist")), sum = clear($("dsummary"));
     if (!d || d.authors) renderAuthorChoices(d && d.authors); // 못 읽었으면 앞 보기를 둔다
-    $("dprev").disabled = true;
-    $("dnext").disabled = true;
+    renderPager(S.project && d ? P.decisionPager(d, S.dec.offset, S.decStep) : null);
     if (!S.project) { add(box, S.missing ? el("div", "empty bad-text", missingText(S.missing)) : emptyLine("읽는 중...")); return; }
     if (!d) { add(box, emptyLine("읽는 중...")); return; }
     if (d.error) { add(box, el("div", "empty bad-text", "결정을 못 읽었다: " + d.error)); return; }
     add(sum, P.decisionPageText(d.total, d.offset, d.results.length));
-    $("dprev").disabled = d.offset <= 0;
-    $("dnext").disabled = d.offset + d.results.length >= d.total;
     if (!d.results.length && !d.total) {
       add(box, emptyLine(P.decisionParams(S.dec).length ? "거르기에 맞는 결정이 없다." : "이 프로젝트에 결정(decision 판단)이 없다."));
     }
     d.results.forEach(function (r) { add(box, decisionRowEl(d.project, r)); });
     renderFailures(d.failures, box); // 정정 여부(역참조)를 못 읽었으면 그렇게 말한다
+  }
+  // renderPager 는 쪽 단추다(P.decisionPager - 읽는 중이면 pg 가 null 이라 둘 다 닫는다). 단추 글은 쪽 크기(응답의 limit)로 짓고, 상한에 닿으면
+  // [다음] 대신 좁히라는 안내를 낸다.
+  function renderPager(pg) {
+    var step = pg && pg.step ? " " + pg.step : " 쪽";
+    $("dprev").textContent = "앞" + step;
+    $("dnext").textContent = "다음" + step;
+    $("dprev").disabled = !pg || pg.prev < 0;
+    $("dnext").disabled = !pg || pg.next < 0;
+    $("dnext").hidden = !!pg && pg.capped;
+    $("dcap").hidden = !pg || !pg.capped;
+    $("dcap").textContent = pg && pg.capped ? P.DECISION_CAPPED : "";
   }
   // decisionRowEl 은 결정 한 줄이다. 걸린 카드는 이 프로젝트 카드면 그릴 때의 (project, id)로 상세를 열고(cardLine), 남의 프로젝트 카드는 글이다.
   // 본문은 접혀 있고 펼친 상태는 판단 id 로 붙든다(갱신에 다시 그려도 펼친 채).
@@ -1575,35 +1635,34 @@ var FDPure = (function () {
   }
 
   // drawPreview 는 상세의 미리보기 자리(#detail-preview - 상세 본문 밖)다. 상세는 갱신마다 다시 그려지지만 이 자리는 (프로젝트, 카드, 미리보기
-  // 목록) 서명이 바뀔 때만 다시 짓는다 - 틀을 문서에서 떼면 미리보기(게임)가 처음부터 다시 읽힌다. 첫 미리보기만 저절로 열고 나머지는
-  // [여기서 열기]다(틀로 열 수 있는 것 가운데 첫째). 틀이 막혔는지는 브라우저 안에서 알 수 없으므로(막힌 교차 출처 틀도 load 를 낸다) 새 탭 링크와 까닭 한 줄을 늘 둔다.
+  // 목록) 서명이 바뀔 때만 다시 짓는다 - 연 틀을 문서에서 떼면 미리보기(게임)가 처음부터 다시 읽힌다.
+  // ★ 틀은 사람이 [여기서 열기]를 누른 뒤에만 짓는다(첫 미리보기도, 다시 지은 자리도). 주소는 카드를 쓸 수 있는 누구나 고른다 - 저절로 실으면
+  //   카드를 여는 것만으로 열람자 브라우저가 그 주소로 쿠키 실린 요청을 보내고(같은 호스트 다른 포트면 보드 로그인 쿠키까지), 주소 줄 없는 틀에
+  //   보드처럼 보이는 화면이 뜬다. frameEl 을 부르는 자리는 아래 click 처리기 하나다(시험이 잰다). 줄 머리와 연 틀 위에 「바깥 내용 · 호스트」.
+  // 틀이 막혔는지는 브라우저 안에서 알 수 없으므로(막힌 교차 출처 틀도 load 를 낸다) 새 탭 링크와 안내 한 줄(P.previewHint)을 늘 둔다.
   function drawPreview(v) {
     var c = v.card, sig = JSON.stringify([v.project, c.id, c.previews || [], c.preview_missing || []]);
     if (sig === S.previewSig) return;
     S.previewSig = sig;
-    var box = clear($("detail-preview")), framed = false, frames = 0;
+    var box = clear($("detail-preview")), frames = 0;
     if (!(c.previews || []).length && !(c.preview_missing || []).length) return;
     add(box, el("h3", "sec", "미리보기"));
     (c.previews || []).forEach(function (raw) {
       var plan = P.previewPlan(raw, location.href), row = el("div", "pv");
       if (!plan.link) { add(box, add(row, el("div", "empty bad-text", P.PREVIEW_WHY[plan.why]))); return; }
-      var bar = el("div", "wbar", [el("span", "mono url", plan.url), extA(plan.url, "새 탭에서 열기")]);
-      add(row, bar);
-      if (plan.frame) frames++;
-      if (!plan.frame) add(row, el("div", "hint", P.PREVIEW_WHY[plan.why]));
-      else if (!framed) { add(row, frameEl(plan.url)); framed = true; }
-      else {
-        var open = btn("", "여기서 열기", function () { open.remove(); add(row, frameEl(plan.url)); });
-        bar.insertBefore(open, bar.lastChild);
+      var notes = P.previewNotes(plan), bar = el("div", "wbar", [chip(notes.label, "bad"), el("span", "mono url", plan.url)]);
+      if (plan.frame) {
+        frames++;
+        var open = btn("", "여기서 열기", function () { open.remove(); add(row, [el("div", "hint bad-text", notes.banner), frameEl(plan.url)]); });
+        add(bar, open);
       }
+      add(row, [add(bar, extA(plan.url, "새 탭에서 열기")), notes.sameHost ? el("div", "hint bad-text", notes.sameHost) : null,
+        plan.frame ? null : el("div", "hint", P.PREVIEW_WHY[plan.why])]);
       add(box, row);
     });
-    if (frames) {
-      add(box, el("div", "hint", "빈 화면 · 막힘 표시면 미리보기 서버가 COEP(require-corp · credentialless)와 Cross-Origin-Resource-Policy: cross-origin 을 " +
-        "안 보낸 것이다(보드는 교차 출처 격리 문서다) - 새 탭에서 연다."));
-    }
+    if (frames) add(box, el("div", "hint", P.previewHint(!!self.crossOriginIsolated)));
     (c.preview_missing || []).forEach(function (raw) {
-      add(box, el("div", "empty", ["「", el("span", "mono", raw), "」 - 상대 미리보기다. 이 프로젝트의 미리보기 주소 등록이 없어 전체 주소를 못 지었다."]));
+      add(box, el("div", "empty", ["「", el("span", "mono", raw), "」 - " + P.previewMissingText(raw)]));
     });
   }
   // clearDetail 은 상세의 머리 · 미리보기 · 본문을 걷는다(틀도 내린다).
@@ -1744,7 +1803,7 @@ var FDPure = (function () {
     var url = P.decisionURL(project, S.dec);
     return getJSON(url).then(function (r) {
       if (seq !== S.seqD || project !== S.project || url !== P.decisionURL(S.project, S.dec)) return { status: r.status };
-      if (r.status === 200) S.decisions = r.body;
+      if (r.status === 200) { S.decisions = r.body; S.decStep = r.body.limit; }
       else if (r.status !== 401) S.decisions = { error: errText(r) };
       renderDecisions();
       if (r.status === 200 && S.item) return loadItem().then(function () { return { status: 200 }; });
@@ -2316,9 +2375,11 @@ var FDPure = (function () {
       fillDecisionInputs();
       reloadDecisions();
     });
-    [["dprev", -1], ["dnext", 1]].forEach(function (b) {
+    [["dprev", "prev"], ["dnext", "next"]].forEach(function (b) {
       $(b[0]).addEventListener("click", function () {
-        S.dec.offset = Math.max(0, S.dec.offset + b[1] * P.DECISION_STEP);
+        var to = P.decisionPager(S.decisions, S.dec.offset, S.decStep)[b[1]]; // 그린 단추와 같은 판정(응답의 쪽 크기 · 상한)
+        if (to < 0) return;
+        S.dec.offset = to;
         reloadDecisions();
       });
     });

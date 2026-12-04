@@ -368,18 +368,35 @@ time. Filter by search text (fragments of title · body, all of them - closest f
 「계정 없음」 - no account) · period (two dates, end date included); the filters stay in the address. Each row carries the author · the
 surface · for a superseded decision the id of the judgment that superseded it · the linked cards (click to open the detail), and the body
 unfolds. 「이 카드의 결정 보기」 (this card's decisions) in the card detail opens the decisions screen filtered to that card. Filtering by a
-card or account that does not exist says so instead of showing zero rows.
+card or account that does not exist says so instead of showing zero rows. Paging reaches the first 100,000 rows - past that, 「다음」 (next)
+gives way to a hint to narrow the filters. When calling the data route (`GET /ui/decisions.json`) by hand, `from` · `to` are RFC 3339
+instants (fractions down to microseconds), and the `+` of a time-zone offset must be sent as `%2B` (sent as is, it becomes a space and the
+answer is 400 `bad_period`).
 
 The card detail header and the bottom of each kanban card carry a quick-link row (previews · `링크:` links · commits). A `미리보기:` address
-opens in a frame (iframe) inside the detail - only the first one opens by itself, the rest behind 「여기서 열기」 (open here), always next to
-「새 탭에서 열기」 (open in a new tab). The board is a cross-origin isolated document (COOP `same-origin` · COEP `require-corp`), so **for the
-frame to load, the preview server must answer with `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`) and
-`Cross-Origin-Resource-Policy: cross-origin`** - without them the frame stays blank (the browser does not tell the page that it failed),
-while a new tab still works. An http preview inside an https board (other than loopback addresses) and a preview on the board's own origin
-get only the new-tab link. Addresses that contain a user name · password are linked neither as a preview nor as a link. Commit links are
-built by the server from the project registration's remote address (`remote_url` - github.com · gitlab.com); a token · user name in that
-address never reaches the screen. Without a remote address, or for an unknown host, only the sha text shows. Nothing overflows sideways at
-phone width (390px). The board screen is Korean only for now (even with `FD_LANG=en`).
+can open in a frame (iframe) inside the detail - **nothing opens by itself**: each row shows an 「바깥 내용 · host:port」 (outside content)
+label with 「여기서 열기」 (open here) and 「새 탭에서 열기」 (open in a new tab), and no request goes to that address until you press one
+(anyone who can write a card picks the address, so opening a card must not send requests to a server someone else chose or show a screen
+that looks like the board). An opened frame sits under 「보드 화면이 아니다 - 여기에 보드 암호를 넣지 마라」 (this is not the board - do not
+type the board password here). When the board is a cross-origin isolated document (COOP `same-origin` · COEP `require-corp` - a TLS board
+or a board on a loopback address), **for the frame to load, the preview server must answer with `Cross-Origin-Embedder-Policy:
+require-corp` (or `credentialless`) and `Cross-Origin-Resource-Policy: cross-origin`** - without them the frame stays blank (the browser
+does not tell the page that it failed), while a new tab still works. A plaintext board without a certificate (`FD_TLS=plaintext-private`) is
+not an isolated document: frames render without those headers, but a preview that uses threads (SharedArrayBuffer) does not run inside the
+frame - open it in a new tab. An http preview inside an https board (other than loopback addresses) and a preview on the board's own origin
+get only the new-tab link. Addresses that contain a user name · password are linked neither as a preview nor as a link.
+
+**Put preview servers on a different host name than the board.** Another port on the same host (say the board on `https://box:37430` and a
+preview on `https://box:5173`) is a different origin, but cookies do not separate ports - that server receives this browser's board login
+cookie and can overwrite it (in a frame or a new tab alike). The screen only warns on such a preview row and does not block it, so serve an
+untrusted preview server under a different host name (another machine name · another tailnet name). **Do not serve other apps under the
+board's origin (scheme · host · port) by path** (one reverse proxy serving both `/fd/` and `/game/`) - such an app can send board writes as
+same-origin requests, frame or no frame.
+
+Commit links are built by the server from the project registration's remote address (`remote_url` - github.com · gitlab.com); a token · user
+name in that address never reaches the screen. Without a remote address, for an unknown host, a path with percent-encoding, or a web page
+address (`…/-/tree/main`), only the sha text shows. Nothing overflows sideways at phone width (390px). The board screen is Korean only for
+now (even with `FD_LANG=en`).
 
 ## codex
 

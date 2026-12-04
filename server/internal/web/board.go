@@ -53,8 +53,9 @@ func newBoardDoc(l lang.Lang, plaintext bool) boardDoc {
 //
 // ★ connect-src 'self' - 읽기 · SSE 는 같은 출처뿐이다. form-action 'self' - 로그아웃 폼. default-src 'none' 이라 그림 · 글꼴은 안 불린다.
 // ★ frame-src http: https: - 카드의 미리보기 틀(규약 줄 `미리보기:` 의 주소는 프로젝트마다 다른 서버라 원천을 못 박는다). data: · blob: ·
-// javascript: 는 원천 목록 밖이다. 틀은 보드 스크립트의 한 자리(frameEl)만 짓고 sandbox 를 늘 단다. 교차 출처 격리(COOP · COEP)는 그대로다 -
-// 미리보기 서버가 COEP 와 Cross-Origin-Resource-Policy: cross-origin 을 보내야 틀이 열린다(README 「서버 보드」).
+// javascript: 는 원천 목록 밖이다. 틀은 보드 스크립트의 한 자리(frameEl)만 짓고 sandbox 를 늘 달며, 사람이 [여기서 열기]를 누른 뒤에만 싣는다.
+// 교차 출처 격리(COOP · COEP)는 그대로다 - 보드가 보안 문맥(TLS · 루프백)이면 미리보기 서버가 COEP 와 Cross-Origin-Resource-Policy: cross-origin 을
+// 보내야 틀이 열린다(평문 사설망 보드는 브라우저가 격리 머리를 무시한다 - README 「서버 보드」).
 func BoardCSP(doc []byte) string {
 	return "default-src 'none'; script-src " + inlineHash(string(doc), "script") + "; style-src " + inlineHash(string(doc), "style") +
 		"; connect-src 'self'; img-src 'self'; frame-src http: https:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
