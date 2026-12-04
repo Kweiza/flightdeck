@@ -461,6 +461,8 @@ func (s *server) routes() *http.ServeMux {
 //	secretPaths — 토큰을 싣는 경로(/invite/<토큰> · /reset/<토큰>)면 어느 층의 응답이든 no-store · strict-origin 을 달고,
 //	              정규화 안 된 꼴 · 토큰 한 마디가 아닌 깊이는 404 다(mux 의 정규화 리다이렉트 · 401 폼의 next 가 토큰을
 //	              되싣는다). 그래서 맨 바깥이다
+//	screenHeaders — 서버 보드(/ui/* · 보드 페이지 "/")면 어느 층의 응답이든 no-store · nosniff(보드 페이지는 COOP · COEP 도)를
+//	              단다(ScreenHeaders) - 재생 · 401 · 출처 403 · 전송 거절도 처리기를 안 타므로 그 앞이다
 //	requestID  — 상관키를 만든다. 401·429 응답에도 실린다
 //	 transport — 403. FD_TLS=proxy 에서 신뢰 프록시 밖의 연결(auth.JudgeTransport). 자격증명을 보기 전이다
 //	  rateLimit — 429. 로그 줄 없음(초과 트래픽이 그대로 로그 증폭이 된다)
@@ -477,7 +479,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withSecretPaths(s.withRequestID(s.withTransport(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenWrite(s.withURLGate(s.withIdempotency(s.withRecover(s.withRelativeLocation(h)))))))))))
+	return s.withSecretPaths(s.withScreenHeaders(s.withRequestID(s.withTransport(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenWrite(s.withURLGate(s.withIdempotency(s.withRecover(s.withRelativeLocation(h))))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.

@@ -235,7 +235,7 @@ type Service struct {
 	deriveCards  atomic.Uint64
 	deriveMicros atomic.Uint64
 
-	// unfilled 는 칸반이 그린 카드의 사람 축 못 채움 누산기다(BoardUnfilled - kanban.go).
+	// unfilled 는 프로젝트마다 마지막 칸반의 사람 축 못 채움 게이지다(BoardUnfilled - kanban.go).
 	unfilled boardUnfilled
 
 	// dc 는 카드 파생의 보관소다, 커밋 쌍의 순수 결과와 워크트리 미커밋 관측(derive_cache.go).

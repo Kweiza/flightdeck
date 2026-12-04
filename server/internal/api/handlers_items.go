@@ -192,13 +192,6 @@ func (p *parentInput) ref() *model.ItemRef {
 	return &model.ItemRef{Project: p.Project, Item: p.Item}
 }
 
-// addItemResponse 는 등록 응답이다. 항목은 쓴 뒤 다시 읽은 행(Parent 실림)이고, 요청한 부모를 그 뿌리 밑으로 폈으면 요청한 부모를
-// parent_flattened_from 에 싣는다(펴지 않았으면 칸째 빠진다 - 부모 없는 등록의 응답 바이트가 이 칸 전과 같다).
-type addItemResponse struct {
-	Item                model.Item     `json:"item"`
-	ParentFlattenedFrom *model.ItemRef `json:"parent_flattened_from,omitempty"`
-}
-
 // handleAddItem 은 큐 항목을 만든다.
 func (s *server) handleAddItem(w http.ResponseWriter, r *http.Request) {
 	var req addItemRequest
@@ -213,16 +206,20 @@ func (s *server) handleAddItem(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// serveAddItem 은 등록 하나를 하고 응답한다. REST(handleAddItem)와 서버 보드의 새 카드(handleUIAdd)가 이 한 함수다 - SSE 알림 · 응답 꼴이 한 자리.
-// 알림은 등록이 판정한 프로젝트(쓴 뒤 다시 읽은 행)로 낸다 - 요청 글자가 아니다.
+// serveAddItem 은 REST 등록 하나를 하고 응답한다(201 service.AddedItem - 서버 보드의 새 카드 handleUIAdd 와 같은 꼴 · 같은 알림 publishAdd).
 func (s *server) serveAddItem(w http.ResponseWriter, r *http.Request, in service.AddItemInput) {
 	it, err := s.svc.AddItem(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.publish(r, "item.add", it.Project, in.SessionID, map[string]any{"item": clip(it.ID, 100)})
-	s.writeJSON(w, r, http.StatusCreated, addItemResponse{Item: it.Item, ParentFlattenedFrom: it.ParentFlattenedFrom})
+	s.publishAdd(r, it.Item, in.SessionID)
+	s.writeJSON(w, r, http.StatusCreated, service.AddedItem{Item: it.Item, ParentFlattenedFrom: it.ParentFlattenedFrom})
+}
+
+// publishAdd 는 등록의 SSE 알림이다(REST 등록 · 보드의 새 카드). 알림은 등록이 판정한 프로젝트(쓴 뒤 다시 읽은 행)로 낸다 - 요청 글자가 아니다.
+func (s *server) publishAdd(r *http.Request, it model.Item, sessionID string) {
+	s.publish(r, "item.add", it.Project, sessionID, map[string]any{"item": clip(it.ID, 100)})
 }
 
 type claimRequest struct {
@@ -607,13 +604,22 @@ func (s *server) handleHumanAct(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveHumanAct 는 사람 동작 하나를 하고 응답한다. REST(handleHumanAct)와 서버 보드(handleUIAct)가 이 한 함수다 - SSE 알림 · 응답 꼴이
-// 한 자리라 두 표면이 같은 사건을 낸다.
+// 한 자리라 두 표면이 같은 사건을 낸다. 멱등은 업무 트랜잭션이 정본이다(카드 부모와 같은 꼴) - 미들웨어가 넘긴 키 · 지문(idemTxCallOf)으로
+// 서비스가 같은 트랜잭션에서 기록을 읽어 재생하거나 첫 응답 바이트를 남긴다. 응답은 서비스가 지은 바이트 그대로다. 재생은 알림 0 이다.
 func (s *server) serveHumanAct(w http.ResponseWriter, r *http.Request, in service.HumanActInput) {
-	res, err := s.svc.HumanAct(r.Context(), in)
+	key, fp := idemTxCallOf(r.Context())
+	in.Idem = service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max}
+	out, err := s.svc.HumanAct(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	if out.Replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+		s.writeBody(w, r, out.Status, out.ContentType, out.Body)
+		return
+	}
+	res := out.Result
 	// SSE 알림용이다. 원장 행(item.label · judgment.note)은 store 가 트랜잭션 안에서 남긴다. 프로젝트는 쓴 뒤 다시 읽은 행의 것이다.
 	if len(res.Labels.Added)+len(res.Labels.Removed) > 0 {
 		s.publish(r, "item.label", res.Item.Project, "", map[string]any{
@@ -625,7 +631,7 @@ func (s *server) serveHumanAct(w http.ResponseWriter, r *http.Request, in servic
 			"mode": string(res.Judgment.Kind), "count": 0, "bytes": len(res.Judgment.Body),
 		})
 	}
-	s.writeJSON(w, r, http.StatusOK, res)
+	s.writeBody(w, r, out.Status, out.ContentType, out.Body)
 }
 
 // amendRequest 는 항목 본문을 고치는 요청이다.

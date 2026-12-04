@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -143,7 +144,7 @@ func (s *Service) pinOnce(ctx context.Context, p auth.Principal, in PinInput, at
 				return err
 			}
 		}
-		return sealTxIdem(s, t, in.Idem, attempt, PinResult{
+		return sealTxIdem(s, t, in.Idem, attempt, http.StatusOK, PinResult{
 			Project: in.Project, Item: in.ItemID, Before: pinName(cur), After: pinName(target), Unchanged: unchanged,
 			Subproject: judge.AttachOf(it.Paths, target, scope), DefRev: head, Via: via,
 			SessionID: in.SessionID,
@@ -180,7 +181,7 @@ func shapePinInput(in *PinInput) error {
 }
 
 // pinIdemConflict 는 고정 쓰기의 같은 키 · 다른 요청 거절(409)이다 - 키는 요청 하나에 하나다. 부를 때마다 새 값이다
-// (parentIdemConflict 와 같은 까닭).
+// (txIdemConflict 와 같은 까닭).
 func pinIdemConflict() error {
 	return &SubprojectConflictError{Code: CodeIdempotencyConflict,
 		Reason:   "이 멱등 키는 다른 요청에 이미 쓰였다",

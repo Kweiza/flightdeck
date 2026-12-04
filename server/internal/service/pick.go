@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path"
 	"path/filepath"
 	"sort"
@@ -421,7 +422,7 @@ func (s *Service) sealPartialClaim(ctx context.Context, idem TxIdem, res PickRes
 		return nil
 	}
 	var out TxOutcome[PickResult]
-	if err := s.st.Tx(ctx, func(t *store.Tx) error { return sealTxIdem(s, t, idem, 0, res, &out) }); err != nil {
+	if err := s.st.Tx(ctx, func(t *store.Tx) error { return sealTxIdem(s, t, idem, 0, http.StatusOK, res, &out) }); err != nil {
 		return &PartialClaimUnsealedError{Err: err}
 	}
 	return nil
@@ -1701,8 +1702,40 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (AddItemResult, 
 	if err := s.actOnSession(ctx, in.SessionID, "add"); err != nil {
 		return AddItemResult{}, err
 	}
-	it, from, err := s.addItem(ctx, in)
+	it, from, err := s.addItem(ctx, in, nil)
 	return AddItemResult{Item: it, ParentFlattenedFrom: from}, err
+}
+
+// AddedItem 은 등록 응답(201)의 꼴이다 - REST 등록(POST /api/v1/items)과 서버 보드의 새 카드(/ui/add)가 이 정의 하나로 낸다. 항목은 쓴 뒤
+// 다시 읽은 행(Parent 실림)이고, 요청한 부모를 그 뿌리 밑으로 폈으면 요청한 부모를 parent_flattened_from 에 싣는다(펴지 않았으면 칸째
+// 빠진다 - 부모 없는 등록의 응답 바이트가 이 칸 전과 같다).
+type AddedItem struct {
+	Item                model.Item     `json:"item"`
+	ParentFlattenedFrom *model.ItemRef `json:"parent_flattened_from,omitempty"`
+}
+
+// AddAsk 는 서버 보드에서 맡기는 새 카드다(/ui/add). 판정 · 쓰기는 AddItem 과 같은 addItem 이고, 더하는 것은 업무 트랜잭션 멱등(카드
+// 부모와 같은 TxIdem)이다 - id 를 서버가 요청마다 지어 PK 가 같은 요청의 두 번째 등록을 못 막으므로, 첫 응답(201)을 등록과 **같은
+// 트랜잭션**에 남기고, 같은 키의 재시도는 지금 주체 관문(requireWriterAs)을 지난 뒤 그 바이트를 받는다(새 id 로 하나 더 만들지 않는다).
+// 응답의 항목은 같은 트랜잭션에서 다시 읽은 행이다 - 커밋 뒤에 읽으면 그 바이트를 기록에 못 싣는다.
+func (s *Service) AddAsk(ctx context.Context, in AddItemInput, idem TxIdem) (TxOutcome[AddedItem], error) {
+	if err := s.actOnSession(ctx, in.SessionID, "add"); err != nil {
+		return TxOutcome[AddedItem]{}, err
+	}
+	return retakeTxIdem(func(attempt int) (TxOutcome[AddedItem], error) {
+		var out TxOutcome[AddedItem]
+		if _, _, err := s.addItem(ctx, in, &addIdem{idem: idem, attempt: attempt, out: &out}); err != nil {
+			return TxOutcome[AddedItem]{}, err
+		}
+		return out, nil
+	})
+}
+
+// addIdem 은 addItem 의 업무 트랜잭션 멱등 몫이다(AddAsk). nil 이면 REST 등록이다 - 그 라우트는 PK 가 중복을 막고 미들웨어가 응답을 남긴다.
+type addIdem struct {
+	idem    TxIdem
+	attempt int
+	out     *TxOutcome[AddedItem]
 }
 
 // parentOfAdd 는 add 의 부모 요청을 전체 좌표로 편다(꼴 거절은 쓰기 앞 - 400). nil 이면 부모 없음이다.
@@ -1712,7 +1745,7 @@ func parentOfAdd(in AddItemInput) (*model.ItemRef, error) {
 }
 
 // addItem 은 AddItem 의 본체다(세션 인가 actOnSession 은 공개 메서드의 첫 문장이 한다 - authz_test 의 감사).
-func (s *Service) addItem(ctx context.Context, in AddItemInput) (model.Item, *model.ItemRef, error) {
+func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (model.Item, *model.ItemRef, error) {
 	if err := ValidateItemID(in.ID); err != nil {
 		return model.Item{}, nil, &RefusedError{What: "add", Reason: err.Error(),
 			Guidance: "항목 id 는 브랜치 이름과 워크트리 디렉토리 이름으로 그대로 쓰인다."}
@@ -1793,6 +1826,12 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput) (model.Item, *mo
 		if werr != nil {
 			return werr
 		}
+		// 같은 키의 기록이면 재생(첫 응답 바이트) · 다른 요청이면 409 - 지금 주체 관문 뒤, 예약 이벤트 앞이다(재생은 원장 변화 0).
+		if ai != nil {
+			if done, err := replayTxIdem(t, ai.idem, txIdemConflict(), ai.out); done || err != nil {
+				return err
+			}
+		}
 		if err := labelItem(t, w, &it); err != nil {
 			return err
 		}
@@ -1823,21 +1862,43 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput) (model.Item, *mo
 			payload["parent"] = plan.Target
 		}
 		t.LogEvent("item.add", in.Project, in.SessionID, payload)
-		if err := t.AddItem(it); err != nil || parent == nil {
+		if err := t.AddItem(it); err != nil {
 			return err
 		}
-		res, err := t.SetParent(pw)
-		flattened, written = res.FlattenedFrom, res.After
-		return err
+		if parent != nil {
+			res, err := t.SetParent(pw)
+			if err != nil {
+				return err
+			}
+			flattened, written = res.FlattenedFrom, res.After
+		}
+		if ai == nil {
+			return nil
+		}
+		saved, err := t.GetItem(in.Project, in.ID)
+		if err != nil {
+			return err
+		}
+		saved.Parent = written
+		// 같은 키의 기록을 만나 되감는 시도면 sealTxIdem 이 이 시도의 등록 예약도 버린다 - 다시 판정한 쪽이 승자 기록을 재생한다.
+		return sealTxIdem(s, t, ai.idem, ai.attempt, http.StatusCreated, AddedItem{Item: saved, ParentFlattenedFrom: flattened}, ai.out)
 	})
 	if err != nil {
-		if refusedBeforeWrite(err) {
+		// 같은 키의 기록을 만나 되감긴 시도(store.ErrIdemKeyTaken)는 실패가 아니다 - AddAsk 가 다시 판정해 승자 기록을 재생한다.
+		if refusedBeforeWrite(err) || errors.Is(err, store.ErrIdemKeyTaken) {
 			return model.Item{}, nil, err
 		}
 		s.logFail(ctx, "item.add", in.Project, in.SessionID, err, failAbout{Item: in.ID})
 		s.log.ErrorContext(ctx, "항목 등록 실패",
 			"project", clip(in.Project, 64), "item", clip(in.ID, 64), "error", err.Error())
 		return model.Item{}, nil, err
+	}
+	if ai != nil {
+		// 응답은 같은 트랜잭션에서 다시 읽어 봉인한 바이트다(AddAsk). 재생이면 이 요청은 아무것도 안 썼다.
+		if !ai.out.Replayed {
+			s.log.InfoContext(ctx, "항목 등록", "project", in.Project, "session_id", in.SessionID, "item", it.ID, "count", len(it.After))
+		}
+		return ai.out.Result.Item, ai.out.Result.ParentFlattenedFrom, nil
 	}
 	if s.afterAddCommit != nil {
 		s.afterAddCommit()

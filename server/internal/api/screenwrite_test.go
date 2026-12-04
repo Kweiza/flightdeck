@@ -19,7 +19,9 @@ func TestJudgeScreenOrigin(t *testing.T) {
 		{"Origin 만 있고 같다", "http://127.0.0.1:7420", "", true},
 		{"Sec-Fetch-Site 만 있고 same-origin", "", "same-origin", true},
 		{"주소창에서 직접 온 요청(none)", "", "none", true},
-		{"스킴만 다르다 — 호스트가 같으므로 통과한다", "https://127.0.0.1:7420", "same-origin", true},
+		{"스킴만 다르고 Sec-Fetch-Site 가 same-origin — 브라우저가 스킴까지 맞댔다(프록시가 스킴을 바꾼 배치)", "https://127.0.0.1:7420", "same-origin", true},
+		{"스킴만 다르고 Sec-Fetch-Site 가 없다 — 같은 호스트의 다른 스킴은 다른 출처다", "https://127.0.0.1:7420", "", false},
+		{"Sec-Fetch-Site 없이 스킴 대소문자만 다르다", "HTTP://127.0.0.1:7420", "", true},
 		{"대소문자만 다른 호스트", "http://127.0.0.1:7420", "same-origin", true},
 
 		{"둘 다 없다", "", "", false},
@@ -35,7 +37,7 @@ func TestJudgeScreenOrigin(t *testing.T) {
 		{"Origin 만 맞추고 Sec-Fetch-Site 는 cross-site", "http://127.0.0.1:7420", "cross-site", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			v := JudgeScreenOrigin(c.origin, c.secFetch, host)
+			v := JudgeScreenOrigin(c.origin, c.secFetch, host, "http")
 			if v.OK != c.want {
 				t.Errorf("OK=%v, 기대 %v (사유: %s)", v.OK, c.want, v.Reason)
 			}
@@ -43,6 +45,26 @@ func TestJudgeScreenOrigin(t *testing.T) {
 				t.Error("사유가 비었다 — 판정은 항상 사유를 채운다")
 			}
 		})
+	}
+}
+
+// TestJudgeScreenOriginScheme 은 Sec-Fetch-Site 가 없을 때 Origin 의 스킴을 이 서버의 외부 스킴(auth.ExternalScheme)과 맞대는지 잰다 - https
+// 로 화면을 내는 배치(FD_TLS=files · proxy)에 같은 호스트의 http 페이지가 낸 쓰기는 다른 출처다. Sec-Fetch-Site 가 same-origin 이면
+// 브라우저가 이미 스킴까지 맞댔다.
+func TestJudgeScreenOriginScheme(t *testing.T) {
+	const host = "fd.example:443"
+	for _, c := range []struct {
+		origin, secFetch, scheme string
+		want                     bool
+	}{
+		{"https://fd.example:443", "", "https", true},
+		{"http://fd.example:443", "", "https", false},
+		{"https://fd.example:443", "", "http", false},
+		{"http://fd.example:443", "same-origin", "https", true},
+	} {
+		if v := JudgeScreenOrigin(c.origin, c.secFetch, host, c.scheme); v.OK != c.want || v.Reason == "" {
+			t.Errorf("JudgeScreenOrigin(%q, %q, scheme %q) = %+v, want %v", c.origin, c.secFetch, c.scheme, v, c.want)
+		}
 	}
 }
 

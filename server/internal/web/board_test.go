@@ -159,17 +159,19 @@ var boardChecklist = []boardRow{
 // 상세의 표지(mark · view)와 쓰기 결과(사람 동작 · 담당자 · 프로젝트 보기)의 JSON 에 있어야 한다. 오류 본문(error · current)과 머리의
 // 계정 목록(accounts)은 api 패키지의 꼴이라 그쪽 실제 라우터 시험이 잰다.
 var boardChecklistSecond = []boardRow{
-	{"고르기(확정 줄)", []string{`slot("choose"`, `"이것으로 고르기"`, `"」 로 확정한다"`, `act("choose"`, `"ui/act"`, "expected_turn", "expected_human_state"},
+	{"고르기(확정 줄)", []string{`slot("choose"`, `"이것으로 고르기"`, `"」 로 확정한다"`, `act(v, "choose"`, `"ui/act"`, "expected_turn", "expected_human_state"},
 		[]string{"view", "rev", "turn", "human_state", "acted", "chosen"}},
-	{"했어", []string{`slot("act")`, `"했어"`, `act("done"`, "canAct"}, []string{"human_state", "acted"}},
-	{"상태 옮기기(끌어 놓기 · 메뉴, 끝남 없음)", []string{`slot("move")`, `"dragstart"`, `"drop"`, "moveCard", `act("move"`, "moveTargets",
-		"expected_rev", "expected_column"}, []string{"mark", "rev", "column"}},
-	{"댓글(⌘/Ctrl+Enter)", []string{`slot("comment")`, `act("note"`, "isSubmitKey", "⌘/Ctrl+Enter 로도 보낸다"}, nil},
+	{"고르기(결정 묶음 없이 선택: 줄만 있는 카드 · 묶음은 선택: 짝 있는 보기만)", []string{"choicesOf", `section("선택"`, "choicesEl", `picks.indexOf(o.choice)`},
+		[]string{"decision", "choices", "options", "choice"}},
+	{"했어", []string{`slot("act")`, `"했어"`, `act(v, "done"`, "canAct"}, []string{"human_state", "acted"}},
+	{"상태 옮기기(끌어 놓기 · 메뉴, 끝남 없음)", []string{`slot("move")`, `"dragstart"`, `"drop"`, "moveCard", `act(v, "move"`, "moveTargets", "dragOf", "canDrop",
+		"expected_rev", "expected_column"}, []string{"mark", "rev", "column", "project"}},
+	{"댓글(⌘/Ctrl+Enter)", []string{`slot("comment")`, `act(box.v, "note"`, "isSubmitKey", "⌘/Ctrl+Enter 로도 보낸다"}, nil},
 	{"새 카드", []string{`data-write="add"`, `id="add-panel"`, `"ui/add"`, `"새 카드"`}, []string{"item", "ID"}},
 	{"담당자 고르기", []string{`slot("assignee")`, `"ui/assign"`, `"담당자 바꾸기"`}, []string{"login", "before", "after"}},
 	{"프로젝트 핀 · 보관 바꾸기", []string{`data-write="project-view"`, `"ui/project-view"`, `"핀 풀기"`, `"보관 풀기"`},
 		[]string{"pinned", "archived"}},
-	{"결과 모름 · 지금 표지 거절", []string{"makeKeyBook", "Idempotency-Key", "adoptCurrent", "결과를 모른다"}, nil},
+	{"결과 모름 · 지금 표지 거절", []string{"makeKeyBook", "Idempotency-Key", "adoptCurrent", "nextView", "결과를 모른다"}, nil},
 }
 
 // boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
@@ -261,11 +263,15 @@ func TestBoardPureJS(t *testing.T) {
 			t.Fatalf("순수 덩이가 %s 를 안다 - 문서 없이 돌아야 한다", bad)
 		}
 	}
-	file := filepath.Join(t.TempDir(), "pure.js")
+	dir := t.TempDir()
+	file, whole := filepath.Join(dir, "pure.js"), filepath.Join(dir, "script.js")
 	if err := os.WriteFile(file, []byte(pure), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, filepath.Join("testdata", "board_pure_test.js"), file).CombinedOutput()
+	if err := os.WriteFile(whole, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, filepath.Join("testdata", "board_pure_test.js"), file, whole).CombinedOutput()
 	if err != nil {
 		t.Fatalf("보드 순수 덩이 시험이 실패했다(%v):\n%s", err, out)
 	}

@@ -71,9 +71,11 @@ func (s *Service) SetProjectView(ctx context.Context, target, axis string) (Proj
 		return ProjectViewResult{}, &ProjectViewAxisError{Axis: axis}
 	}
 	p := principalOf(ctx)
-	now := s.now()
 	var res ProjectViewResult
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
+		// ★ 시각은 쓰기 잠금을 얻은 **뒤**에 읽는다 - 잠금을 기다리는 사이 끝난 화면 세션이 잠금 전 시각으로 RequireActor 를 지나면 안 된다
+		//   (핀 · 보관 시각도 같은 값이다).
+		now := s.now()
 		if _, err := t.RequireActor(store.Actor{Principal: p, Permit: auth.RequireAdmin}, now); err != nil {
 			return err
 		}

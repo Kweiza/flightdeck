@@ -131,7 +131,7 @@ func TestHumanActChooseWritesLabelAndNoteInOneTx(t *testing.T) {
 	if v.Column != board.ColumnHuman || v.HumanState != board.HumanTodo || v.Turn == 0 || v.Acted || v.Chosen != "" {
 		t.Fatalf("처음 표지 = %+v", v)
 	}
-	res, err := f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "A", v))
+	res, err := actResult(f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "A", v)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestHumanActRefusalsLeaveLedgerUnchanged(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			before := f.ledger(t)
-			_, err := f.s.HumanAct(c.c, c.in)
+			_, err := actResult(f.s.HumanAct(c.c, c.in))
 			var (
 				bad *HumanActBadRequestError
 				con *HumanActConflictError
@@ -261,11 +261,11 @@ func TestHumanActSameSeenTwiceOnlyFirstWins(t *testing.T) {
 	f := newActFixture(t)
 	v := f.seen(t, "d")
 	alice := asAccount("alice", auth.RoleMember)
-	if _, err := f.s.HumanAct(alice, choose("d", "A", v)); err != nil {
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", v))); err != nil {
 		t.Fatal(err)
 	}
 	before := f.ledger(t)
-	_, err := f.s.HumanAct(alice, choose("d", "B", v))
+	_, err := actResult(f.s.HumanAct(alice, choose("d", "B", v)))
 	if code, cur := conflictCode(err); code != CodeAlreadyChosen || cur == nil || cur.Chosen != "A" {
 		t.Fatalf("둘째 = %q %+v: %v", code, cur, err)
 	}
@@ -281,7 +281,7 @@ func TestHumanActSameSeenTwiceOnlyFirstWins(t *testing.T) {
 	if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "legacy", Add: []string{judge.StatusHumanDone}}); err != nil {
 		t.Fatal(err)
 	}
-	if code, cur := conflictCode(func() error { _, err := f.s.HumanAct(alice, choose("legacy", "A", lv)); return err }()); code != CodeAlreadyChosen ||
+	if code, cur := conflictCode(func() error { _, err := actResult(f.s.HumanAct(alice, choose("legacy", "A", lv))); return err }()); code != CodeAlreadyChosen ||
 		cur.Chosen != "B" {
 		t.Fatalf("옛 고르기 뒤 = %q %+v", code, cur)
 	}
@@ -294,7 +294,7 @@ func TestHumanActDoneThenReaskRefusesTheOldSeen(t *testing.T) {
 	v0 := f.seen(t, "d")
 	alice := asAccount("alice", auth.RoleMember)
 	done := actIn("d", board.ActDone, v0)
-	if _, err := f.s.HumanAct(alice, done); err != nil {
+	if _, err := actResult(f.s.HumanAct(alice, done)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.SetLabels(sharedCtx(), LabelInput{Project: "p", ItemID: "d", Add: []string{judge.StatusHuman}}); err != nil {
@@ -306,7 +306,7 @@ func TestHumanActDoneThenReaskRefusesTheOldSeen(t *testing.T) {
 	}
 	for _, in := range []HumanActInput{choose("d", "A", v0), actIn("d", board.ActDone, v0)} {
 		before := f.ledger(t)
-		_, err := f.s.HumanAct(alice, in)
+		_, err := actResult(f.s.HumanAct(alice, in))
 		if code, cur := conflictCode(err); code != CodeTurnChanged || cur == nil || *cur != v1 {
 			t.Fatalf("%s 낡은 표지 = %q %+v: %v", in.Action, code, cur, err)
 		}
@@ -314,7 +314,7 @@ func TestHumanActDoneThenReaskRefusesTheOldSeen(t *testing.T) {
 			t.Fatal("거절인데 원장이 바뀌었다")
 		}
 	}
-	if _, err := f.s.HumanAct(alice, choose("d", "A", v1)); err != nil {
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", v1))); err != nil {
 		t.Fatalf("다시 읽은 표지로는 고른다: %v", err)
 	}
 }
@@ -350,7 +350,7 @@ func TestHumanActTurnIsTheEntryNotTheLastNote(t *testing.T) {
 		}
 		for _, v := range []board.View{v0, v1} {
 			before := f.ledger(t)
-			_, err := f.s.HumanAct(alice, choose("d", "A", v))
+			_, err := actResult(f.s.HumanAct(alice, choose("d", "A", v)))
 			if code, cur := conflictCode(err); code != CodeAlreadyChosen || cur == nil || cur.Chosen != "B" {
 				t.Fatalf("본 표지 %+v 로 둘째 고르기 = %q %+v: %v", v, code, cur, err)
 			}
@@ -358,12 +358,12 @@ func TestHumanActTurnIsTheEntryNotTheLastNote(t *testing.T) {
 				t.Fatal("거절인데 원장이 바뀌었다")
 			}
 		}
-		if _, err := f.s.HumanAct(alice, actIn("d", board.ActDone, v1)); conflictCodeOnly(err) != CodeAlreadyChosen {
+		if _, err := actResult(f.s.HumanAct(alice, actIn("d", board.ActDone, v1))); conflictCodeOnly(err) != CodeAlreadyChosen {
 			t.Fatalf("반쪽 고르기 뒤 했어 = %v", err)
 		}
 		// 조정자가 다시 묻기(꼬리표를 human-done 으로 맞춘 뒤 다시 human)면 새 세대라 고른다.
 		reask(t, f, "d")
-		if _, err := f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d"))); err != nil {
+		if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d")))); err != nil {
 			t.Fatalf("다시 묻기 뒤 고르기 = %v", err)
 		}
 	})
@@ -402,13 +402,13 @@ func staleThenFresh(t *testing.T, f humanFixture, v0 board.View) {
 		t.Fatalf("다시 묻기 뒤 표지 %+v (앞 %+v) - 세대만 커져야 한다", v1, v0)
 	}
 	before := f.ledger(t)
-	if _, err := f.s.HumanAct(alice, choose("d", "A", v0)); conflictCodeOnly(err) != CodeTurnChanged {
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", v0))); conflictCodeOnly(err) != CodeTurnChanged {
 		t.Fatalf("낡은 표지 = %v", err)
 	}
 	if f.ledger(t) != before {
 		t.Fatal("거절인데 원장이 바뀌었다")
 	}
-	if _, err := f.s.HumanAct(alice, choose("d", "A", v1)); err != nil {
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", v1))); err != nil {
 		t.Fatalf("다시 읽은 표지로는 고른다: %v", err)
 	}
 }
@@ -460,12 +460,12 @@ func TestHumanActMovedCardKeepsItsTurnClosed(t *testing.T) {
 		}
 		stale := choose(c.id, "A", v0)
 		stale.Project = "q"
-		if _, err := f.s.HumanAct(alice, stale); conflictCodeOnly(err) != CodeTurnChanged {
+		if _, err := actResult(f.s.HumanAct(alice, stale)); conflictCodeOnly(err) != CodeTurnChanged {
 			t.Fatalf("%s 옮기기 전 표지 = %v", c.id, err)
 		}
 		fresh := choose(c.id, "B", v1)
 		fresh.Project = "q"
-		if _, err := f.s.HumanAct(alice, fresh); conflictCodeOnly(err) != c.code {
+		if _, err := actResult(f.s.HumanAct(alice, fresh)); conflictCodeOnly(err) != c.code {
 			t.Fatalf("%s 옮긴 뒤 표지 = %v, want %q", c.id, err, c.code)
 		}
 	}
@@ -477,7 +477,7 @@ func TestHumanActMovedCardKeepsItsTurnClosed(t *testing.T) {
 	if v := f.seen(t, "d"); v.Acted || v.Turn == 0 {
 		t.Fatalf("같은 id 로 새로 등록한 카드의 표지 = %+v", v)
 	}
-	if _, err := f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d"))); err != nil {
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d")))); err != nil {
 		t.Fatalf("새로 등록한 카드 고르기 = %v", err)
 	}
 }
@@ -608,7 +608,7 @@ func TestHumanActCommentReadsTheTurnOnce(t *testing.T) {
 		 VALUES ('2026-11-30T09:00:00.000000Z', 'p', 'item.human_act', '{"item":"d","judgment":"j-bad","mode":"choose","tx":"committed"}')`)
 	alice := asAccount("alice", auth.RoleMember)
 	// 심은 기록이 닿는가: 표지를 맞대는 동작(쓰기 전에 읽는다)은 거기서 선다.
-	if _, err := f.s.HumanAct(alice, choose("d", "A", board.View{})); err == nil || !strings.Contains(err.Error(), "동작 노트") {
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", board.View{}))); err == nil || !strings.Contains(err.Error(), "동작 노트") {
 		t.Fatalf("깨진 동작 기록 위의 고르기 = %v, want 동작 노트 조회 실패", err)
 	}
 	f.s.humanActGap = func() error {
@@ -617,7 +617,7 @@ func TestHumanActCommentReadsTheTurnOnce(t *testing.T) {
 		return nil
 	}
 	defer func() { f.s.humanActGap = nil }()
-	r, err := f.s.HumanAct(alice, HumanActInput{Project: "p", ItemID: "d", Action: board.ActNote, Text: "메모"})
+	r, err := actResult(f.s.HumanAct(alice, HumanActInput{Project: "p", ItemID: "d", Action: board.ActNote, Text: "메모"}))
 	if err != nil {
 		t.Fatalf("댓글 = %v - 쓰기 전에 차례 기록을 읽었다", err)
 	}
@@ -648,7 +648,7 @@ func TestHumanActPreDeployChoiceNoteClosesTheTurn(t *testing.T) {
 	}
 	alice := asAccount("alice", auth.RoleMember)
 	before := f.ledger(t)
-	_, err := f.s.HumanAct(alice, choose("old", "B", v))
+	_, err := actResult(f.s.HumanAct(alice, choose("old", "B", v)))
 	if code, cur := conflictCode(err); code != CodeAlreadyChosen || cur == nil || cur.Chosen != "A" {
 		t.Fatalf("배포 전 노트가 있는 카드의 고르기 = %v(current %+v), want already_chosen · A", err, cur)
 	}
@@ -661,7 +661,7 @@ func TestHumanActPreDeployChoiceNoteClosesTheTurn(t *testing.T) {
 	if v.Turn == 0 || v.Acted || v.Chosen != "" {
 		t.Fatalf("다시 물은 뒤의 표지 = %+v", v)
 	}
-	if _, err := f.s.HumanAct(alice, choose("old", "B", v)); err != nil {
+	if _, err := actResult(f.s.HumanAct(alice, choose("old", "B", v))); err != nil {
 		t.Fatalf("다시 물은 뒤 고르기 = %v", err)
 	}
 	if got := f.seen(t, "old"); got.Chosen != "B" || !got.Acted {
@@ -678,19 +678,19 @@ func TestHumanActChosenIsThisTurnsWinner(t *testing.T) {
 	clock.Store(t0.UnixNano())
 	f.s.now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	alice := asAccount("alice", auth.RoleMember)
-	if _, err := f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d"))); err != nil {
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", f.seen(t, "d")))); err != nil {
 		t.Fatal(err)
 	}
 	reask(t, f, "d")
 	clock.Store(t0.Add(-time.Hour).UnixNano()) // 시계가 되돌아갔다 - 이 세대의 노트가 지난 세대의 노트보다 이르다
 	v := f.seen(t, "d")
-	if _, err := f.s.HumanAct(alice, choose("d", "B", v)); err != nil {
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "B", v))); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.seen(t, "d").Chosen; got != "B" {
 		t.Fatalf("이 세대에 이긴 보기 = %q, want B", got)
 	}
-	_, err := f.s.HumanAct(alice, choose("d", "A", v))
+	_, err := actResult(f.s.HumanAct(alice, choose("d", "A", v)))
 	if code, cur := conflictCode(err); code != CodeAlreadyChosen || cur == nil || cur.Chosen != "B" {
 		t.Fatalf("둘째 고르기 = %v(current %+v), want already_chosen · B", err, cur)
 	}
@@ -722,7 +722,7 @@ func TestHumanActClaimedHumanCardCanChoose(t *testing.T) {
 	if v.Column != board.ColumnRunning || v.HumanState != board.HumanTodo {
 		t.Fatalf("선점된 사람 차례 표지 = %+v", v)
 	}
-	res, err := f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "B", v))
+	res, err := actResult(f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "B", v)))
 	if err != nil || res.View.Chosen != "B" || res.View.Column != board.ColumnRunning {
 		t.Fatalf("선점된 카드 고르기 = %+v %v", res.View, err)
 	}
@@ -735,7 +735,7 @@ func TestHumanActMove(t *testing.T) {
 	before := f.ledger(t)
 	stay := actIn("d", board.ActMove, f.seen(t, "d"))
 	stay.To = board.ColumnHuman
-	res, err := f.s.HumanAct(alice, stay)
+	res, err := actResult(f.s.HumanAct(alice, stay))
 	if err != nil || !res.Unchanged || res.Judgment != nil {
 		t.Fatalf("같은 열 = %+v %v", res, err)
 	}
@@ -746,13 +746,13 @@ func TestHumanActMove(t *testing.T) {
 	before = f.ledger(t)
 	stay = actIn("d", board.ActMove, f.seen(t, "d"))
 	stay.To = board.ColumnHuman
-	if res, err := f.s.HumanAct(alice, stay); err != nil || !res.Unchanged || f.ledger(t) != before {
+	if res, err := actResult(f.s.HumanAct(alice, stay)); err != nil || !res.Unchanged || f.ledger(t) != before {
 		t.Fatalf("옛 철자의 같은 열 = %+v %v", res, err)
 	}
 	run := actIn("d", board.ActMove, f.seen(t, "d"))
 	run.To = board.ColumnRunning
 	before0 := f.seen(t, "d")
-	res, err = f.s.HumanAct(alice, run)
+	res, err = actResult(f.s.HumanAct(alice, run))
 	if err != nil || res.Unchanged || res.View.Column != board.ColumnRunning || res.Judgment == nil ||
 		board.HumanNoteAct(*res.Judgment) != board.ActMove || res.View.Turn != before0.Turn || res.View.Acted {
 		t.Fatalf("진행 중으로 = %+v %v", res, err)
@@ -763,11 +763,11 @@ func TestHumanActMove(t *testing.T) {
 	// 사람 차례로 되돌려 옮기면 새로 들어감이라 세대가 커진다(그 앞에 본 표지의 고르기는 낡는다).
 	back := actIn("d", board.ActMove, res.View)
 	back.To = board.ColumnHuman
-	res, err = f.s.HumanAct(alice, back)
+	res, err = actResult(f.s.HumanAct(alice, back))
 	if err != nil || res.View.Column != board.ColumnHuman || res.View.Turn <= before0.Turn || res.View.HumanState != board.HumanTodo {
 		t.Fatalf("사람 차례로 = %+v %v", res, err)
 	}
-	if _, err := f.s.HumanAct(alice, choose("d", "A", before0)); conflictCodeOnly(err) != CodeTurnChanged {
+	if _, err := actResult(f.s.HumanAct(alice, choose("d", "A", before0))); conflictCodeOnly(err) != CodeTurnChanged {
 		t.Fatalf("되돌린 뒤 옛 표지 = %v", err)
 	}
 }
@@ -780,7 +780,7 @@ func TestHumanActCommentsNeverChoose(t *testing.T) {
 	note := actIn("d", board.ActNote, v)
 	note.ExpectedRev, note.ExpectedColumn, note.ExpectedTurn, note.ExpectedHumanState = nil, nil, nil, nil
 	note.Text = board.ChoicePrefix + "B"
-	res, err := f.s.HumanAct(asAccount("bob", auth.RoleMember), note)
+	res, err := actResult(f.s.HumanAct(asAccount("bob", auth.RoleMember), note))
 	if err != nil || res.Judgment == nil || board.HumanNoteAct(*res.Judgment) != board.ActNote {
 		t.Fatalf("남의 댓글 = %+v %v", res, err)
 	}
@@ -788,12 +788,12 @@ func TestHumanActCommentsNeverChoose(t *testing.T) {
 	if after != v {
 		t.Fatalf("댓글이 표지를 바꿨다: %+v -> %+v", v, after)
 	}
-	if _, err := f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "A", v)); err != nil {
+	if _, err := actResult(f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "A", v))); err != nil {
 		t.Fatalf("댓글 뒤에도 본 표지 그대로 고른다: %v", err)
 	}
 	rawExec(t, f.st, `UPDATE item SET state = 'done', closed_at = '2026-01-02T00:00:00.000000Z' WHERE project = 'p' AND id = 'd'`)
 	note.Text = "닫힌 뒤 한마디"
-	if _, err := f.s.HumanAct(asAccount("bob", auth.RoleMember), note); err != nil {
+	if _, err := actResult(f.s.HumanAct(asAccount("bob", auth.RoleMember), note)); err != nil {
 		t.Fatalf("닫힌 카드 댓글 = %v", err)
 	}
 }
@@ -816,7 +816,7 @@ func TestHumanActPrincipals(t *testing.T) {
 			f := newHumanFixture(t, true)
 			id := fmt.Sprintf("c%d", i)
 			addActItem(t, f, id)
-			_, err := f.s.HumanAct(c.c, actIn(id, board.ActDone, f.seen(t, id)))
+			_, err := actResult(f.s.HumanAct(c.c, actIn(id, board.ActDone, f.seen(t, id))))
 			var fb *HumanActForbiddenError
 			if c.ok != (err == nil) || (!c.ok && !errors.As(err, &fb)) {
 				t.Fatalf("ok=%v 기대, err=%v", c.ok, err)
@@ -832,7 +832,7 @@ func TestHumanActRollsBackWhenNoteFails(t *testing.T) {
 	before := f.ledger(t)
 	reached := false
 	f.s.humanActGap = func() error { reached = true; return errors.New("노트 앞에서 끊김") }
-	_, err := f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "A", v))
+	_, err := actResult(f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "A", v)))
 	f.s.humanActGap = nil
 	if err == nil || !reached {
 		t.Fatalf("끊긴 동작이 성공했다(끼움 자리 %v): %v", reached, err)
@@ -904,7 +904,7 @@ func TestHumanActRaceTwentyTimes(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				res, err := f.s.HumanAct(asAccount(who.acct, who.role), choose(id, who.choice, v))
+				res, err := actResult(f.s.HumanAct(asAccount(who.acct, who.role), choose(id, who.choice, v)))
 				rs[k] = raceResult{who.acct, who.choice, res, err}
 			}()
 		}
@@ -950,7 +950,7 @@ func TestHumanActOrderedRace(t *testing.T) {
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				res, err := f.s.HumanAct(asAccount(c.first.acct, c.first.role), in(c.first))
+				res, err := actResult(f.s.HumanAct(asAccount(c.first.acct, c.first.role), in(c.first)))
 				rs[0] = raceResult{c.first.acct, c.first.choice, res, err}
 			}()
 			<-entered // 먼저 온 쪽이 잠금을 쥐고 꼬리표를 썼다
@@ -958,7 +958,7 @@ func TestHumanActOrderedRace(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				defer close(secondDone)
-				res, err := f.s.HumanAct(asAccount(c.second.acct, c.second.role), in(c.second))
+				res, err := actResult(f.s.HumanAct(asAccount(c.second.acct, c.second.role), in(c.second)))
 				rs[1] = raceResult{c.second.acct, c.second.choice, res, err}
 			}()
 			select {
@@ -1006,5 +1006,51 @@ func TestShowAndBoardCarryTheSnapshotMarks(t *testing.T) {
 	}
 	if got := bv.OpenMarks["x"]; got != (board.Mark{Rev: 0, Column: board.ColumnWaiting}) {
 		t.Fatalf("open_marks[x] = %+v", got)
+	}
+}
+
+// actResult 는 사람 동작의 결과만 본다(이 파일의 시험은 서버 안 호출이라 멱등 키가 없다 - 재생 축은 api 시험이 잰다).
+func actResult(out TxOutcome[HumanActResult], err error) (HumanActResult, error) {
+	return out.Result, err
+}
+
+// 사람 동작(HumanAct)과 보드의 새 카드(AddAsk)도 카드 부모와 같은 sealTxIdem · retakeTxIdem 을 탄다: 잠금을 안 거친 같은 키의 기록이
+// 「기록 없음」을 본 뒤 · 첫 응답을 남기기 전에 들어오면 그 시도는 되감기고(노트 · 카드 · 이벤트 0) 승자 기록의 재생이다 - 500 이 아니다.
+func TestTxIdemKeyTakenReplaysTheWinnerForActAndAsk(t *testing.T) {
+	f := newActFixture(t)
+	winner := `{"winner":true}`
+	idem := func(key string) TxIdem {
+		return TxIdem{Key: key, FP: "fp-" + key, ContentType: "application/json; charset=utf-8", TTL: time.Hour, Max: 64}
+	}
+	plant := func(key string) {
+		f.s.beforeIdemPut = func(attempt int) {
+			if attempt == 0 {
+				rawExec(t, f.st, `INSERT INTO idempotency(key, fingerprint, status, ctype, body, at)
+					VALUES ('`+key+`', 'fp-`+key+`', 200, 'application/json', '`+winner+`', '`+time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")+`')`)
+			}
+		}
+	}
+	// 모든 이벤트를 센다(f.ledger 는 rolled_back 표지 계측을 빼고 센다 - 되감긴 시도의 예약 계측도 0 이어야 한다).
+	events := func() int { return countRows(t, f.st, `SELECT count(*) FROM event`) }
+	before, ev := f.ledger(t), events()
+	plant("KA")
+	in := choose("d", "A", f.seen(t, "d"))
+	in.Idem = idem("KA")
+	out, err := f.s.HumanAct(asAccount("alice", auth.RoleMember), in)
+	f.s.beforeIdemPut = nil
+	if err != nil || !out.Replayed || string(out.Body) != winner {
+		t.Fatalf("사람 동작: 승자 기록의 재생이어야 한다: %+v %v", out, err)
+	}
+	if after := f.ledger(t); after != before || events() != ev {
+		t.Fatalf("사람 동작: 되감긴 시도가 원장을 바꿨다(이벤트 %d → %d)\n  %s\n→ %s", ev, events(), before, after)
+	}
+	plant("KB")
+	got, err := f.s.AddAsk(asAccount("alice", auth.RoleMember), AddItemInput{Project: "p", ID: "ask-x", Title: "새 일", Body: "새 일"}, idem("KB"))
+	f.s.beforeIdemPut = nil
+	if err != nil || !got.Replayed || string(got.Body) != winner {
+		t.Fatalf("새 카드: 승자 기록의 재생이어야 한다: %+v %v", got, err)
+	}
+	if after := f.ledger(t); after != before || events() != ev {
+		t.Fatalf("새 카드: 되감긴 시도가 원장을 바꿨다(이벤트 %d → %d)\n  %s\n→ %s", ev, events(), before, after)
 	}
 }

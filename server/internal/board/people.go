@@ -1,13 +1,16 @@
 package board
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // 카드의 사람 축(스펙 「카드 사람 축과 규약 재편」): 작성자 · 담당자 · 작업 중 사용자(계정 · 기기 · 브랜치 · 나이). 보드 화면(칸반 · 카드 상세)이
 // 이 판정 하나로 그린다.
 //
-// ★ 행위자는 토큰에서 왔다 - 여기 들어오는 것은 쓰기 때의 인증 주체가 채운 원장 칸(item.created_by · item.assignee · machine.account_id)과
+// ★ 행위자는 토큰에서 왔다 - 여기 들어오는 것은 쓰기 때의 인증 주체가 채운 원장 칸(item.created_by · item.assignee · 세션의 계정 - session.account_id, 비면 machine.account_id)과
 //   서버의 관측(세션 카드의 git 브랜치 · 신호 시각)뿐이다. 못 채운 칸은 빈 채로 두고 Unfilled 에 축 이름을 단다 - 화면은 「미확인」이라 쓰고,
-//   서비스는 그 수를 /metrics 에 센다(V2). 0 이나 다른 사람 이름으로 접지 않는다.
+//   서비스는 그 가운데 채웠어야 하는 축(OwedUnfilled)을 /metrics 에 센다(V2). 0 이나 다른 사람 이름으로 접지 않는다.
 
 // 사람 축 이름이다(People.Unfilled · /metrics 의 axis 라벨).
 const (
@@ -110,6 +113,29 @@ func PeopleOf(f PeopleFacts) People {
 		miss(AxisWorkerAge)
 	}
 	return p
+}
+
+// OwedAxes 는 /metrics 의 「사람 축 못 채움」(스펙 V2 - 진행 중 카드의 작업 중 사용자 · 기기 · 브랜치 · 나이)이 세는 축이다(계측 순서).
+var OwedAxes = []string{AxisWorkerAccount, AxisWorkerMachine, AxisWorkerBranch, AxisWorkerAge}
+
+// OwedUnfilled 는 p.Unfilled(PeopleOf(f)) 가운데 원장 · 관측이 채웠어야 하는 축이다 - /metrics 의 「사람 축 못 채움」. 순수 함수다.
+//
+// 열린 진행 중 카드에 작업 중 세션의 참조(선점 · 띄운 세션 dispatched_by)가 있을 때의 작업 중 사용자 축(OwedAxes)만 센다. 설계상 비는
+// 칸은 세지 않는다: 참조가 없는 진행 중 카드(사람이 옮긴 카드 - 채울 근거가 없다), 띄운 세션의 브랜치(작업자의 것이 아니라 싣지
+// 않는다). 다른 열 · 닫힌 카드와 작성자 · 담당자(옛 행 · 사람이 고르는 값)도 이 계측의 축이 아니다 - 화면은 그대로 「미확인」을 그린다.
+// 참조한 세션 행이 원장에 없으면(Found 거짓) 그 축들은 센다 - 참조가 있는데 못 채운 것이다.
+func OwedUnfilled(f PeopleFacts, p People) []string {
+	if f.Column != ColumnRunning || f.Worker == nil {
+		return nil
+	}
+	var out []string
+	for _, a := range p.Unfilled {
+		if !slices.Contains(OwedAxes, a) || (a == AxisWorkerBranch && f.Worker.Dispatched) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // PersonOf 는 계정 id 의 사람 칸이다. 빈 id · 원장에 없는 계정은 nil(미확인)이다. 순수 함수다.

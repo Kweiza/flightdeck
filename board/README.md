@@ -247,6 +247,7 @@ Every note is kind `decision`, titled with the `[fdboard]` prefix, linked to the
 | Move (drag · detail menu) | running `+status:running`, human `+status:owner`, waiting = all four removed (old spellings too) | `[fdboard] 소유자: 옮김 -> <column>` / same (only when labels changed) |
 | Move to done | refused (closing is the coordinator's, with the commit); a popup explains | none |
 | New card | id `owner-<YYYYMMDD-HHMMSS>-<4 chars>`, `+status:owner-ask` | none |
+| New card (server board `GET /`) | id `ask-<UTC YYYYMMDD-HHMMSS>-<6 chars>`, `status:human-ask`, the creating account is the item's author field | none (body as written; the title when empty) |
 
 A claimed card stays in Running whatever its labels. Closed items do not change labels (comments still work).
 
@@ -310,12 +311,12 @@ There are three 403s. All of them come before any write.
 A claimed `status:human` card can still be chosen on (the claim only shows it as Running; it does not end the human turn - send the column
 the screen saw).
 
-**Idempotency.** A 409 that carries the current marks (`current`; the table rows from `rev_mismatch` through `item_closed`) is not kept
-in `/act`'s idempotency record - after the card is asked again the same key is judged afresh, and a principal demoted in between does not
-get the old `current` (chosen option · generation) back with the same key. The exclusion is keyed by the (route kind, code) pair - a code
-of the same name on another route is still kept. A kept success is re-authorised against the current principal and the current assignee
-before it is replayed, and its fields are normalised by the same function as the first run (an old answer is not replayed after a
-reassignment).
+**Idempotency.** `/act`'s idempotency record is written in **the same transaction** as the labels and the note - if the response is lost
+right after the commit, even across a server restart, the same key replays the first response and the note is not written twice. Only a
+success is kept: refusals, including a 409 that carries the current marks (`current`; the table rows from `rev_mismatch` through
+`item_closed`), are not kept, so after the card is asked again the same key is judged afresh and a principal demoted in between does not
+get the old `current` (chosen option · generation) back with the same key. A success is replayed only after the current principal and
+the current assignee pass authorisation again (an old answer is not replayed after a reassignment).
 
 **Mixed versions.** The board reads `/healthz` before every action.
 

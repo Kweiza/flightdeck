@@ -159,15 +159,20 @@ func TestUIBoardColumnsPeopleAndMyTurn(t *testing.T) {
 	if sc["h1"]["my_turn"] != "todo" || sc["h2"]["my_turn"] != "back" || sc["w1"]["my_turn"] != "" || sc["r1"]["my_turn"] != "" {
 		t.Errorf("공용 토큰의 내 차례 = h1 %v · h2 %v · w1 %v · r1 %v", sc["h1"]["my_turn"], sc["h2"]["my_turn"], sc["w1"]["my_turn"], sc["r1"]["my_turn"])
 	}
-	// 미확인을 /metrics 가 센다(축마다 한 줄 - 0 인 축도 낸다).
-	met := u.do(http.MethodGet, "/metrics", nil, u.adm).Body.String()
-	for _, axis := range []string{"author", "assignee", "worker_account", "worker_machine", "worker_branch", "worker_age"} {
-		if !strings.Contains(met, `flightdeck_board_people_unfilled_total{axis="`+axis+`"} `) {
-			t.Errorf("/metrics 에 사람 축 %s 줄이 없다", axis)
+	// 채웠어야 하는 미확인을 /metrics 가 게이지로 낸다(작업 중 사용자 축마다 한 줄 - 0 인 축도 낸다). 렌더 수만큼 쌓지 않는다: 칸반을 몇 번
+	// 그려도 지금 못 채운 수(진행 중 r1 의 브랜치 하나 - 시험 원장의 세션 워크트리는 git 이 아니다)다. 작성자 · 담당자는 이 계측의 축이 아니다.
+	for i := 0; i < 2; i++ {
+		u.board(t, u.aliceWeb)
+		met := u.do(http.MethodGet, "/metrics", nil, u.adm).Body.String()
+		for _, axis := range []string{"worker_account", "worker_machine", "worker_branch", "worker_age"} {
+			if !strings.Contains(met, `flightdeck_board_people_unfilled{axis="`+axis+`"} `) {
+				t.Errorf("/metrics 에 사람 축 %s 줄이 없다", axis)
+			}
 		}
-	}
-	if !strings.Contains(met, `flightdeck_board_people_unfilled_total{axis="worker_branch"} 3`) {
-		t.Errorf("/metrics 가 그린 칸반 세 장의 브랜치 미확인 세 번을 안 셌다:\n%s", grepLines(met, "board_people"))
+		if strings.Contains(met, `axis="author"`) || !strings.Contains(met, `flightdeck_board_people_unfilled{axis="worker_branch"} 1`+"\n") ||
+			!strings.Contains(met, "# TYPE flightdeck_board_people_unfilled gauge") {
+			t.Errorf("%d번째: /metrics 의 못 채움이 진행 중 r1 의 브랜치 하나(게이지)가 아니다:\n%s", i+1, grepLines(met, "board_people"))
+		}
 	}
 }
 

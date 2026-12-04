@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -139,21 +138,20 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 		return PersistVerdict{Persist: true,
 			Reason: "종료는 판단 저장과 후속 항목 등록을 함께 한다 — 판단은 추가 전용이라 중복이 안 지워진다"}
 
-	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "act":
-		return PersistVerdict{Persist: true,
-			Reason: "사람 동작은 노트(판단)를 남긴다 — 판단은 추가 전용이라, 재기동 뒤의 재시도가 같은 고르기 · 댓글을 " +
-				"두 번 남기면 안 지워진다"}
-
-	// 서버 보드의 화면 쓰기 둘(handlers_ui.go)도 같은 축이다. 사람 동작은 REST /act 와 같은 노트를, 새 카드는 **서버가 지은 id** 로
-	// 항목을 남긴다 - PK 가 같은 요청의 두 번째 등록을 못 막으므로(재시도마다 새 id) 재기동 뒤 재시도는 카드를 하나 더 만든다.
+	// 사람 동작(REST /act · 서버 보드의 /ui/act)과 보드의 새 카드(/ui/add)도 미들웨어는 **안 남긴다** - 업무 트랜잭션이 멱등 정본이다
+	// (service.HumanAct · AddAsk - 카드 부모와 같은 TxIdem). 판단은 추가 전용이고 새 카드의 id 는 서버가 요청마다 지어 PK 가 두 번째
+	// 등록을 못 막으므로 중복이 영구히 남는 쓰기인데, 미들웨어 기록은 커밋 뒤라 그 사이 재기동이 끼면 같은 키의 재시도가 하나 더 쓴다.
 	// 담당자 · 표시 축(/ui/assign · /ui/project-view)은 값 쓰기라 REST assign · /actions/project-view 와 같이 메모리 표다(기본 가지).
-	case post && len(seg) == 2 && seg[0] == "ui" && seg[1] == "act":
-		return PersistVerdict{Persist: true,
-			Reason: "화면의 사람 동작은 REST /act 와 같은 노트(판단)를 남긴다 — 판단은 추가 전용이라 중복이 안 지워진다"}
+	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "act",
+		post && len(seg) == 2 && seg[0] == "ui" && seg[1] == "act":
+		return PersistVerdict{
+			Reason: "사람 동작의 노트(판단) · 꼬리표와 멱등 기록을 한 트랜잭션에 쓴다 - 커밋 직후 재기동이 끼어도 같은 키의 재시도가 첫 " +
+				"응답을 받는다. 미들웨어 기록은 커밋 뒤라 그 틈을 못 막고, 재생 앞의 지금 주체 · 담당자 관문을 못 지난다"}
 
 	case post && len(seg) == 2 && seg[0] == "ui" && seg[1] == "add":
-		return PersistVerdict{Persist: true,
-			Reason: "새 카드의 id 는 서버가 요청마다 짓는다 — PK 가 중복을 못 막아, 재기동 뒤의 재시도가 카드를 하나 더 만든다"}
+		return PersistVerdict{
+			Reason: "새 카드와 멱등 기록을 한 트랜잭션에 쓴다 - id 를 서버가 요청마다 지어 PK 가 두 번째 등록을 못 막으므로, 커밋 뒤의 " +
+				"미들웨어 기록으로는 재기동 틈의 재시도가 카드를 하나 더 만든다"}
 
 	// 서브 프로젝트 쓰기는 개정(추가 전용)을 남기지만 **일부러 안 남긴다** - 개정 행에 멱등 키 · 지문을 같은 트랜잭션으로 쓰므로 그
 	// 행이 재기동을 넘는 정본이다(KeepIdemResponse 도 이 라우트의 응답을 메모리 표에조차 안 남긴다).
@@ -294,15 +292,12 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //   - 「아직 준비 안 됨」 거절(notReadyCodes - 계정이 없어 담당자를 못 정한 409 · 담당자로 앉힐 계정이 꺼진 409): 안 남긴다 — 아무것도
 //     쓰지 않은 거절이고, 그 요청 밖의 한 동작(`fd admin bootstrap` · 계정 켜기)으로 풀린다. 남기면 그 뒤 같은 키의 재시도(훅의 고정
 //     키)가 옛 409 를 재생한다. 어느 라우트의 것이든 같은 뜻이다(꼬리표 · 등록 · 담당자 쓰기가 같은 판정으로 낸다).
-//   - 사람 동작 라우트(replayNeedsHumanAct)의 지금 표지를 싣는 409(service.HumanActCurrentCodes): 안 남긴다 — 아무것도 쓰지 않은
-//     거절이고, (1) 다시 묻기처럼 그 요청 밖의 동작으로 같은 요청이 서며, (2) 재생은 2xx 만 인가를 다시 재므로 남기면 그 사이 강등된
-//     주체가 같은 키로 옛 current(고른 보기 · 세대)를 받는다. 짝은 (라우트 종류, 코드)다 - 같은 코드 글자(item_closed 등)를 다른
-//     라우트가 current 없이 내면 그것은 남긴다.
 //   - 서브 프로젝트 쓰기 라우트(replaySubprojectWrite): 어느 응답도 안 남긴다 - 멱등은 개정 행이 정본이다(개정과 같은 트랜잭션에
 //     키 · 지문을 쓴다). 미들웨어의 기록은 커밋 뒤라 그 사이 재기동이 끼면 없고, 있으면 옛 거절(지금 상태에 기댄 409 · 404 · 꼴
 //     400)이나 옛 current 를 강등 뒤에도 재생한다. 같은 키의 재시도는 핸들러가 처음부터 다시 지나 개정을 찾는다.
-//   - 업무 트랜잭션 멱등 라우트(txLedgerRule - 카드 고정 · 카드 부모): 어느 응답도 안 남긴다 - 서비스가 쓰기와 같은 트랜잭션에서 200
-//     의 바이트만 공통 표에 남긴다(거절은 저장 0). 같은 키의 재시도는 핸들러가 지금 관문을 지난 뒤 그 기록을 찾는다.
+//   - 업무 트랜잭션 멱등 라우트(txLedgerRule - 카드 고정 · 카드 부모 · 사람 동작 · 보드의 새 카드): 어느 응답도 안 남긴다 - 서비스가
+//     쓰기와 같은 트랜잭션에서 성공의 바이트만 공통 표에 남긴다(거절은 저장 0 - 지금 표지를 싣는 사람 동작의 409 도, 그 요청 밖의
+//     동작으로 풀리는 거절도 같은 키에 굳지 않는다). 같은 키의 재시도는 핸들러가 지금 관문을 지난 뒤 그 기록을 찾는다.
 //   - 부모 판정 거절(judge.IsParentCode - 판정 표의 코드 전부: 부모 없음 · 워크스페이스 밖 · 자식 있음 · 부모를 선행으로 …): 안 남긴다 -
 //     아무것도 쓰지 않은 거절이고 원장 상태에 기댄다. 남기면 부모 카드를 만든 뒤(또는 선행을 끊은 뒤) 같은 키의 재시도(CLI 의 add 는
 //     본문으로 키를 고정한다)가 옛 404 · 409 를 재생한다. 어느 라우트의 것이든 같은 판정 표의 코드다.
@@ -318,8 +313,6 @@ func KeepIdemResponse(rule replayRule, status int, code string) bool {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return false
 	case status >= http.StatusBadRequest && (notReadyCodes[code] || judge.IsParentCode(code)):
-		return false
-	case rule == replayNeedsHumanAct && status == http.StatusConflict && slices.Contains(service.HumanActCurrentCodes, code):
 		return false
 	}
 	return true
@@ -470,10 +463,10 @@ func idemRouteOf(pv PersistVerdict, rule replayRule) idemRoute {
 	return idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite, txLedger: txLedgerRule(rule)}
 }
 
-// txLedgerRule 은 라우트 종류 rule 이 업무 트랜잭션 멱등 라우트인가다(서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 -
+// txLedgerRule 은 라우트 종류 rule 이 업무 트랜잭션 멱등 라우트인가다(카드 고정 · 카드 부모 · 사람 동작 · 보드의 새 카드 - 서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 -
 // service.TxIdem). 미들웨어의 저장 판정(KeepIdemResponse)과 begin 의 재생 넘김(idemRouteOf)이 이 하나를 본다.
 func txLedgerRule(rule replayRule) bool {
-	return rule == replaySubprojectPin || rule == replayItemParent
+	return rule == replaySubprojectPin || rule == replayItemParent || rule == replayNeedsHumanAct || rule == replayUIAdd
 }
 
 // errIdemLookup 은 키 이름 공간의 조회(영속 공통 원장 · 개정 원장)가 실패했다는 표식이다. 「키 없음」과 다른 반환이다 - 없음으로

@@ -142,6 +142,11 @@ func TestCookieSecure(t *testing.T) {
 		if got := CookieSecure(c.p, c.connTLS, c.xfp); got != c.want {
 			t.Errorf("CookieSecure(%s, %v, %q) = %v", c.p.Mode, c.connTLS, c.xfp, got)
 		}
+		// 화면 쓰기의 출처 대조가 맞댈 외부 스킴은 쿠키 굽기와 같은 판정이다 - 쿠키가 Secure 면 https 쪽에서만 실린다.
+		want := map[bool]string{true: "https", false: "http"}[c.want]
+		if got := ExternalScheme(c.p, c.connTLS, c.xfp); got != want {
+			t.Errorf("ExternalScheme(%s, %v, %q) = %q, want %q", c.p.Mode, c.connTLS, c.xfp, got, want)
+		}
 	}
 }
 

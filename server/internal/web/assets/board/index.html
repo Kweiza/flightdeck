@@ -145,6 +145,7 @@ section.col.drop { outline: 2px dashed var(--accent); outline-offset: 2px; borde
 // 순수 덩이: 문서를 모른다. node 시험(testdata/board_pure_test.js)이 두 표지 문장 사이만 떼어 돈다 - 주석은 템플릿이 지우므로 표지는 문장이다.
 "fd:pure:start";
 var FDPure = (function () {
+  "use strict"; // 떼어 낸 덩이(node 시험)도 문서와 같은 엄격 모드로 돈다
   var UNKNOWN = "미확인";
   var DONE_STEP = 30;
 
@@ -285,18 +286,19 @@ var FDPure = (function () {
     return !q || cardText(c).indexOf(q) >= 0;
   }
 
-  // groupCards 는 카드를 열 · 사람 차례 묶음으로 가른다. mine 이면 사람 차례 열에서 내 차례(my_turn)인 것만 남기고 묶음도 my_turn 으로
-  // 가른다 - 판정은 서버가 했다(board.MyTurn). 순서는 서버 순서 그대로다.
+  // groupCards 는 카드를 열 · 사람 차례 묶음으로 가른다. mine 이면 열을 보지 않고 내 차례(my_turn)인 것만 남겨 my_turn 으로 가른다 -
+  // 판정은 서버가 했다(board.MyTurn, 열과 무관). 그래서 선점돼 진행 중 열에 있는 내 담당 사람 차례 카드도 내 차례에 보인다(전체 보기의
+  // 「내 할 일」 칩과 같은 판정). 순서는 서버 순서 그대로다.
   function groupCards(cards, mine, q, label) {
     var g = { waiting: [], todo: [], back: [], running: [], done: [] };
     (cards || []).forEach(function (c) {
       if (!matchCard(c, q, label)) return;
-      if (c.column === "owner") {
-        var key = mine ? c.my_turn : (c.owner_state === "back" ? "back" : "todo");
-        if (key === "todo" || key === "back") g[key].push(c);
+      if (mine) {
+        if (c.my_turn === "todo" || c.my_turn === "back") g[c.my_turn].push(c);
         return;
       }
-      if (!mine && g[c.column]) g[c.column].push(c);
+      if (c.column === "owner") { g[c.owner_state === "back" ? "back" : "todo"].push(c); return; }
+      if (g[c.column]) g[c.column].push(c);
     });
     return g;
   }
@@ -314,12 +316,16 @@ var FDPure = (function () {
   }
 
   // makeRefresher 는 화면 갱신 한 벌이다. 화면 SSE(events?project=)는 「다시 읽어라」는 신호일 뿐이고 데이터는 늘 load 가 읽는다.
-  //   SSE 사건: 300 ms 묶어 다시 읽기. SSE 열림: 안전 폴링 60 초. SSE 오류 · 없음: 폴링 30 초. 읽기 실패: backoff.
+  //   SSE 사건: 첫 사건부터 300 ms 뒤 한 번 읽기(뒤 사건이 타이머를 되감지 않는다 - 사건이 끊이지 않아도 300 ms 마다 한 번은 읽는다).
+  //   SSE 열림: 안전 폴링 60 초. SSE 오류 · 없음: 폴링 30 초. 끊겼다 다시 열림: 한 번 읽기(끊긴 사이의 사건을 못 받았다).
+  //   읽기 실패: backoff - 실패 중에는 사건 · 읽기 중 온 사건이 읽기를 부르지 않는다(물러남 타이머의 읽기가 그것까지 덮는다).
   //   401: 멈춘다(onState 의 login). 숨은 탭: 폴링 · 사건 읽기를 건너뛰고 visible() 때 곧바로 읽는다.
+  //   start 는 새 세대다(프로젝트 바꿈 - load 안에서 불러도 된다): 앞 세대의 읽기 답은 이 세대의 실패 수 · 다시 읽기를 건드리지 않는다.
+  //   project 가 비면(아직 고를 프로젝트가 없다) SSE 없이 폴링만 한다 - load 가 프로젝트 목록을 다시 읽는다.
   // env: setTimeout · clearTimeout · EventSource(없으면 null) · ssePath(project) · load() → Promise<{status}> · hidden() · onState(s).
   function makeRefresher(env) {
     var es = null, sse = "none", poll = null, bounce = null, inflight = false, again = false,
-        fails = 0, stopped = false, missed = false;
+        fails = 0, stopped = false, missed = false, gen = 0;
     function interval() { return fails > 0 ? backoff(fails) : (sse === "open" ? 60000 : 30000); }
     function report() { env.onState({ sse: sse, fails: fails, next: stopped ? 0 : interval(), login: stopped }); }
     function clear(t) { if (t !== null) env.clearTimeout(t); return null; }
@@ -333,12 +339,15 @@ var FDPure = (function () {
       if (env.hidden()) { missed = true; schedule(); return; }
       reload();
     }
-    function settle(status) {
+    function settle(g, status) {
+      if (g !== gen) return; // 앞 세대(프로젝트를 바꾸기 전)의 답이다
       inflight = false;
       if (stopped) return;
       if (status === 401) { halt(); report(); return; }
       fails = status === 200 ? 0 : fails + 1;
-      if (again) { again = false; reload(); return; }
+      var more = again && fails === 0; // 실패했으면 읽기 중 온 사건도 물러남 타이머에 맡긴다
+      again = false;
+      if (more) { reload(); return; }
       schedule();
     }
     function reload() {
@@ -346,32 +355,43 @@ var FDPure = (function () {
       if (inflight) { again = true; return; }
       inflight = true;
       missed = false;
-      Promise.resolve().then(env.load).then(function (r) { settle(r && r.status); }, function () { settle(0); });
+      var g = gen;
+      Promise.resolve().then(env.load).then(function (r) { settle(g, r && r.status); }, function () { settle(g, 0); });
+    }
+    function event() {
+      if (fails > 0 || bounce !== null) return;
+      bounce = env.setTimeout(function () {
+        bounce = null;
+        if (env.hidden()) { missed = true; return; }
+        reload();
+      }, 300);
     }
     function close() {
       if (es) { es.onopen = null; es.onmessage = null; es.onerror = null; es.close(); es = null; }
     }
     function halt() { stopped = true; poll = clear(poll); bounce = clear(bounce); close(); }
     function start(project) {
+      gen++;
       close();
       poll = clear(poll);
       bounce = clear(bounce);
       stopped = false;
       fails = 0;
+      inflight = false;
+      again = false;
+      missed = false;
       sse = "none";
-      if (env.EventSource) {
+      if (env.EventSource && project) {
         try {
           es = new env.EventSource(env.ssePath(project));
           sse = "connecting";
-          es.onopen = function () { sse = "open"; schedule(); };
-          es.onmessage = function () {
-            bounce = clear(bounce);
-            bounce = env.setTimeout(function () {
-              bounce = null;
-              if (env.hidden()) { missed = true; return; }
-              reload();
-            }, 300);
+          es.onopen = function () {
+            var back = sse === "closed";
+            sse = "open";
+            schedule();
+            if (back && fails === 0) reload();
           };
+          es.onmessage = event;
           es.onerror = function () { if (sse !== "closed") { sse = "closed"; schedule(); } };
         } catch (e) {
           es = null;
@@ -388,6 +408,25 @@ var FDPure = (function () {
     };
   }
 
+  // requestJSON 은 JSON 요청 한 번이다(읽기 · 쓰기가 함께 쓴다). 답은 {status, body}: 닿지 못함 · 기한(env.timeout ms) 넘김은 status 0,
+  // 본문이 JSON 객체가 아니면 body null 이고, 2xx 인데 JSON 객체가 아니면 status 도 0 이다 - 앞단(프록시 · 로그인 페이지)이 200 으로 낸
+  // HTML 은 성공이 아니다(읽기는 실패로 물러나고, 쓰기는 결과 모름이다). 기한은 본문을 다 읽을 때까지다 - 머리만 오고 멈춘 답도 끊는다.
+  // env: send(url, init) → Promise<Response> · AbortController(없으면 null - 기한 없이 브라우저에 맡긴다) · setTimeout · clearTimeout · timeout.
+  function requestJSON(env, url, init) {
+    var ctl = env.AbortController ? new env.AbortController() : null, timer = null;
+    if (ctl) { init.signal = ctl.signal; timer = env.setTimeout(function () { ctl.abort(); }, env.timeout); }
+    function done(status, body) {
+      if (timer !== null) env.clearTimeout(timer);
+      return { status: status, body: body };
+    }
+    return Promise.resolve().then(function () { return env.send(url, init); }).then(function (res) {
+      return Promise.resolve().then(function () { return res.json(); }).then(null, function () { return null; }).then(function (b) {
+        var body = b !== null && typeof b === "object" ? b : null;
+        return done(res.status >= 200 && res.status < 300 && !body ? 0 : res.status, body);
+      });
+    }, function () { return done(0, null); });
+  }
+
   // ---- 화면 쓰기(/ui/*)의 순수 규칙 ----
 
   // MOVE_COLUMNS 는 사람이 옮길 수 있는 열이다 - 끝남은 없다(닫기는 조정자가 커밋과 함께 한다, 서버도 done_by_coordinator 로 거절).
@@ -396,6 +435,61 @@ var FDPure = (function () {
 
   // canAct 는 고르기 · 했어 단추를 보일 표지인가다: 사람 차례(todo)이고 이 차례에 고르기 · 했어가 아직 없다(서버 judgeHumanAct 와 같은 축).
   function canAct(view) { return !!view && view.human_state === "todo" && !view.acted; }
+
+  // slotsOf 는 상세 d 의 쓰기 자리마다 단추를 달지다. 상태를 바꾸는 단추(옮기기 · 고르기 · 했어 · 담당자)는 열린 카드에만 - 닫힌 카드는
+  // 서버도 item_closed 로 거절한다. 댓글은 닫힌 카드에도 단다. d.stale(쓰기 답의 개정이 그린 본문과 달라 다시 읽는 중 - nextView)이면
+  // 표지를 기대값으로 싣는 단추(옮기기 · 고르기 · 했어)를 다시 읽을 때까지 막는다 - 사람이 안 본 본문에 쓰지 않게. 담당자는 표지를 안 싣는다.
+  function slotsOf(d) {
+    var open = d.card.state !== "done" && d.card.state !== "dropped", live = open && !!d.view && !d.stale;
+    return { move: live, assignee: open, act: live && canAct(d.view), choose: live && canAct(d.view), comment: true, stale: open && !!d.stale };
+  }
+
+  // choicesOf 는 고르기 단추를 달 보기 값이다. 결정 묶음이면 선택: 줄과 짝지은 보기(o.choice)만 - 짝 없는 보기의 이름은 서버가
+  // bad_choice 로 거절한다(글로만 그린다). 결정 묶음이 없으면 선택: 줄의 보기 그대로다(Python 보드와 같다).
+  function choicesOf(c) {
+    if (c.decision) return (c.decision.options || []).filter(function (o) { return !!o.choice; }).map(function (o) { return o.choice; });
+    return (c.choices || []).slice();
+  }
+
+  // cardKey 는 화면이 카드마다 붙드는 것(댓글 초안 · 고른 값 · 확정 줄)의 열쇠다 - 프로젝트와 id 둘 다다(다른 프로젝트의 같은 id 카드에
+  // 앞 카드의 초안이 실리지 않게).
+  function cardKey(project, id) { return project + "\n" + id; }
+
+  // dragOf 는 끌기 시작 때 묶는 것이다: 그 카드를 그린 칸반의 프로젝트(c.project - 화면이 지금 고른 프로젝트가 아니다)와 그때 본 표지.
+  // 놓는 사이 칸반이 다시 그려지거나 프로젝트를 바꿔도 사람이 끈 카드의 것을 싣는다.
+  function dragOf(c) { return c.mark ? { project: c.project, id: c.id, mark: { rev: c.mark.rev, column: c.mark.column } } : null; }
+
+  // canDrop 은 끈 것 drag 를 지금 프로젝트 project 의 열 col 에 놓을 수 있는가다(다른 프로젝트 카드 · 제자리 · 끝남 열은 아니다).
+  function canDrop(drag, project, col) {
+    return !!drag && drag.project === project && drag.mark.column !== col && MOVE_COLUMNS.indexOf(col) >= 0;
+  }
+
+  // resetForProject 는 프로젝트를 바꿀 때 화면 상태 S 를 비운다: 칸반 · 끌기 · 열린 상세 · 확정 줄 · 댓글 칸과 앞 읽기(seq). 초안 ·
+  // 고른 값(drafts · picks)은 cardKey 로 갈려 있어 그대로 둔다 - 돌아오면 이어 쓴다.
+  function resetForProject(S, id) {
+    S.project = id;
+    S.board = null;
+    S.done = DONE_STEP;
+    S.drag = null;
+    S.boardStale = false;
+    S.item = "";
+    S.detail = null;
+    S.confirm = null;
+    S.commentBox = null;
+    S.seqB++;
+    S.seqI++;
+  }
+
+  // pickValue 는 다시 그린 고르기 칸의 값이다: 사람이 고른 값 held 가 지금 보기 options 에 있으면 그것, 아니면 fallback.
+  function pickValue(held, options, fallback) { return held !== undefined && options.indexOf(held) >= 0 ? held : fallback; }
+
+  // draftAfterSend 는 댓글 sent(보낸 글 - 앞뒤 공백을 걷은 것)가 성공한 뒤 칸에 남길 글이다. 지금 칸의 글 now 가 보낸 글로 시작하면 그
+  // 뒤에 더 친 것만 남기고, 아니면(보내는 사이 앞을 고쳤다) 그대로 둔다 - 보내는 동안 친 글을 지우지 않는다.
+  function draftAfterSend(now, sent) {
+    var t = String(now || "").replace(/^\s+/, "");
+    if (!sent || t.slice(0, sent.length) !== sent) return String(now || "");
+    return t.slice(sent.length).replace(/^\s+/, "");
+  }
 
   // newKey 는 쓰기 한 번의 멱등 키다(ui- + 32 hex). fill 은 Uint8Array 를 무작위로 채운다(crypto.getRandomValues - 안전 맥락이 아닌
   // http 에서도 돈다. randomUUID 는 안전 맥락에서만 있다).
@@ -418,26 +512,37 @@ var FDPure = (function () {
     };
   }
 
-  // outcome 은 쓰기 응답의 갈래다: ok(2xx 와 본문) · conflict(409 와 지금 표지 current) · refused(그 밖의 확정 거절) · unknown(결과 모름 -
-  // 성공도 실패도 아니다: 다시 읽는다). 상태를 받았어도 본문을 못 읽었으면 결과 모름이다(중간 끊김).
+  // outcome 은 쓰기 응답의 갈래다: ok(2xx 와 본문) · conflict(409 와 지금 표지 current) · refused(확정 거절 - 오류 본문을 실은 4xx 만) ·
+  // unknown(결과 모름 - 성공도 실패도 아니다: 키를 붙들고 다시 읽는다). 5xx 는 오류 본문이 있어도 결과 모름이다 - 앞단(프록시)의
+  // 502 · 504 는 원장이 커밋된 뒤에도 날 수 있고, 같은 키로 다시 보내면 서버가 첫 응답을 재생하거나 새로 처리한다. 상태를 받았어도
+  // 본문을 못 읽었으면(중간 끊김 · JSON 아님) 결과 모름이다.
   function outcome(r) {
-    if (!r || !r.status || r.body === null || typeof r.body !== "object") return "unknown";
+    if (!r || !r.status || r.status >= 500 || r.body === null || typeof r.body !== "object") return "unknown";
     if (r.status >= 200 && r.status < 300) return "ok";
     if (r.status === 409 && r.body.error && r.body.error.current) return "conflict";
-    return r.body.error ? "refused" : "unknown";
+    return r.status >= 400 && r.body.error ? "refused" : "unknown";
   }
 
-  // adoptCurrent 는 409 의 지금 표지 cur 를 화면이 본 표지 seen 대신 그대로 써도 되는가다. 개정 번호가 같으면 본문이 그대로라 표지만
+  // adoptCurrent 는 서버가 낸 표지 cur 를 화면이 본 표지 seen 대신 그대로 써도 되는가다. 개정 번호가 같으면 본문이 그대로라 표지만
   // 바꿔 다시 그린다(다시 읽지 않는다). 다르면 본문이 바뀐 것이라 표지만 바꾸면 옛 본문에 새 개정을 실어 보내게 된다 - 다시 읽는다.
   function adoptCurrent(seen, cur) { return !!seen && !!cur && seen.rev === cur.rev; }
+
+  // nextView 는 쓰기 답의 표지 got(성공의 view · 409 의 current)을 받은 뒤 할 일이다: "adopt" 면 표지만 갈아 끼워 다시 그리고, "reload" 면
+  // 다시 읽는다(상세는 그동안 stale - slotsOf 가 상태를 바꾸는 단추를 막는다). 성공 · 409 모두 같은 규칙이다: 개정이 다르면(adoptCurrent)
+  // 다시 읽고, 닫힘(code item_closed · 끝남 열)도 다시 읽는다 - 닫힌 카드는 표지만으로 못 그린다(상태 · 닫은 까닭이 바뀐다).
+  function nextView(seen, got, code) {
+    return adoptCurrent(seen, got) && code !== "item_closed" && got.column !== "done" ? "adopt" : "reload";
+  }
 
   // isSubmitKey 는 댓글을 보내는 키인가다: ⌘(맥) 또는 Ctrl 과 Enter.
   function isSubmitKey(e) { return e.key === "Enter" && !!(e.metaKey || e.ctrlKey) && !e.isComposing; }
 
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
            ago: ago, matchCard: matchCard, groupCards: groupCards, labelsOf: labelsOf, backoff: backoff, makeRefresher: makeRefresher,
-           moveTargets: moveTargets, canAct: canAct, newKey: newKey, makeKeyBook: makeKeyBook, outcome: outcome,
-           adoptCurrent: adoptCurrent, isSubmitKey: isSubmitKey };
+           requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, cardKey: cardKey,
+           dragOf: dragOf, canDrop: canDrop, resetForProject: resetForProject, pickValue: pickValue, draftAfterSend: draftAfterSend,
+           newKey: newKey, makeKeyBook: makeKeyBook, outcome: outcome, adoptCurrent: adoptCurrent, nextView: nextView,
+           isSubmitKey: isSubmitKey };
 })();
 "fd:pure:end";
 
@@ -449,10 +554,11 @@ var FDPure = (function () {
   var params = new URLSearchParams(location.search);
   var S = { projects: [], project: "", mine: params.get("view") !== "all", q: params.get("q") || "", label: "",
             done: P.DONE_STEP, board: null, item: params.get("item") || "", seqB: 0, seqI: 0, links: {},
-            // 쓰기: detail = 마지막으로 그린 상세(그 view 가 다음 쓰기의 기대값), accounts = 담당자 보기, busy = 쓰기 하나가 나가 있음,
-            // confirm = 고르기 확정 줄(그때 본 표지와 함께), drafts = 카드별 쓰다 만 댓글, commentBox = 다시 그려도 붙여 쓰는 댓글 칸,
-            // drag = 끌기 시작 때 묶어 둔 카드 표지, boardStale = 끄는 동안 미룬 칸반 다시 그리기.
-            detail: null, accounts: [], busy: false, confirm: null, drafts: {}, commentBox: null, drag: null, boardStale: false };
+            // 쓰기: detail = 마지막으로 그린 상세(그 view 가 다음 쓰기의 기대값, stale 이면 다시 읽는 중), accounts = 담당자 보기,
+            // busy = 쓰기 하나가 나가 있음, confirm = 고르기 확정 줄(그때 본 표지와 함께), drafts · picks = 카드별(P.cardKey) 쓰다 만 댓글 ·
+            // 고른 값(옮길 열 · 담당자 - 다시 그려도 되살린다), commentBox = 다시 그려도 붙여 쓰는 댓글 칸, drag = 끌기 시작 때 묶어 둔 카드
+            // 표지(P.dragOf), boardStale = 끄는 동안 미룬 칸반 다시 그리기.
+            detail: null, accounts: [], busy: false, confirm: null, drafts: {}, picks: {}, commentBox: null, drag: null, boardStale: false };
 
   // ---- DOM 짓기: textContent · createElement 만 쓴다(문자열을 HTML 로 읽히는 길이 없다) ----
   function add(e, kids) {
@@ -576,11 +682,12 @@ var FDPure = (function () {
     if (chips.firstChild) add(b, chips);
     add(b, el("div", "meta", [el("span", "mono", c.id), el("span", "", fmtAt(c.closed_at || c.created_at))]));
     b.addEventListener("click", function () { openItem(c.id); });
-    if (!S.mine && c.column !== "done") {
-      // 끌어 옮기기: 데이터는 끌기 시작 때 묶는다(놓는 사이 칸반이 다시 그려져도 사람이 본 표지를 싣는다).
+    if (!S.mine && c.column !== "done" && c.mark) {
+      // 끌어 옮기기: 데이터는 끌기 시작 때 묶는다 - 이 카드를 그린 칸반의 프로젝트와 그때 본 표지(P.dragOf). 놓는 사이 칸반이 다시
+      // 그려지거나 프로젝트를 바꿔도 사람이 끈 카드의 것을 싣는다(지금 고른 프로젝트 S.project 를 싣지 않는다).
       b.draggable = true;
       b.addEventListener("dragstart", function (e) {
-        S.drag = { project: S.project, id: c.id, mark: { rev: c.mark.rev, column: c.mark.column } };
+        S.drag = P.dragOf(c);
         if (e.dataTransfer) { e.dataTransfer.setData("text/plain", c.id); e.dataTransfer.effectAllowed = "move"; }
       });
       b.addEventListener("dragend", function () {
@@ -595,6 +702,14 @@ var FDPure = (function () {
     clear(box);
     if (!list.length) { add(box, el("div", "empty", emptyText)); return; }
     list.forEach(function (c) { add(box, cardEl(c, now)); });
+  }
+  // clearBoard 는 칸반의 카드 · 수를 걷는다(프로젝트를 바꾼 즉시 - 새 프로젝트의 답이 올 때까지 앞 프로젝트 카드를 끌거나 열지 않게).
+  function clearBoard() {
+    Array.prototype.forEach.call($("board").querySelectorAll("section.col"), function (sec) {
+      clear(sec.querySelector(".cards"));
+      sec.querySelector(".n").textContent = "";
+    });
+    $("more-done").hidden = true;
   }
 
   function renderBoard() {
@@ -692,7 +807,9 @@ var FDPure = (function () {
     }
     add(body, section("사람", dl));
 
-    if (c.decision) add(body, section("결정", decisionEl(c.decision, view.chosen || c.decision.chosen)));
+    var picks = P.choicesOf(c), chosen = view.chosen || (c.decision && c.decision.chosen);
+    if (c.decision) add(body, section("결정", decisionEl(c.decision, chosen, picks)));
+    else if (picks.length) add(body, section("선택", choicesEl(picks, chosen)));
     if (c.owner && c.owner.length) {
       add(body, section("사람이 할 일 (사람:)", el("ul", "", c.owner.map(function (o) { return el("li", "", inlineEls(P.mdInline(o))); }))));
     }
@@ -739,7 +856,7 @@ var FDPure = (function () {
     fillWrites(v);
   }
 
-  function decisionEl(d, chosen) {
+  function decisionEl(d, chosen, picks) {
     var box = el("div");
     add(box, el("div", "md", [el("strong", "", "질문"), md(d.question)]));
     if (d.background) add(box, el("div", "md", [el("strong", "", "배경"), md(d.background)]));
@@ -748,7 +865,7 @@ var FDPure = (function () {
       var opt = el("div", "opt" + (o.recommended ? " rec" : "") + (picked ? " chosen" : ""));
       add(opt, el("div", "oname", [o.name, o.recommended ? chip("추천", "rec") : null, picked ? chip("고름", "turn") : null]));
       if (o.body) add(opt, md(o.body));
-      add(opt, slot("choose", { "data-choice": o.choice || o.name }));
+      if (picks.indexOf(o.choice) >= 0) add(opt, slot("choose", { "data-choice": o.choice })); // 선택: 짝 없는 보기는 글만(P.choicesOf)
       add(box, opt);
     });
     if (d.recommended || d.recommendation) {
@@ -765,16 +882,29 @@ var FDPure = (function () {
     if (chosen) add(box, el("div", "band chosen", "고름: " + chosen));
     return box;
   }
+  // choicesEl 은 결정 묶음 없이 선택: 줄만 있는 카드의 보기다 - 보기마다 고르기 자리(Python 보드와 같다).
+  function choicesEl(picks, chosen) {
+    var box = el("div");
+    picks.forEach(function (ch) {
+      var picked = chosen === ch;
+      add(box, el("div", "opt" + (picked ? " chosen" : ""), [el("div", "oname", [ch, picked ? chip("고름", "turn") : null]),
+        slot("choose", { "data-choice": ch })]));
+    });
+    if (chosen) add(box, el("div", "band chosen", "고름: " + chosen));
+    return box;
+  }
 
   // ---- 읽기 ----
+  // net 은 요청 한 번의 길이다(P.requestJSON): 기한 20 초 - 넘기면 끊고 실패(읽기) · 결과 모름(쓰기)으로 간다.
+  var net = { send: function (u, init) { return window.fetch(u, init); }, AbortController: window.AbortController || null,
+              setTimeout: function (f, ms) { return window.setTimeout(f, ms); }, clearTimeout: function (t) { window.clearTimeout(t); },
+              timeout: 20000 };
   function getJSON(url) {
-    return fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" }, cache: "no-store" }).then(function (r) {
-      return r.json().then(function (b) { return { status: r.status, body: b }; }, function () { return { status: r.status, body: null }; });
-    }, function () { return { status: 0, body: null }; });
+    return P.requestJSON(net, url, { credentials: "same-origin", headers: { Accept: "application/json" }, cache: "no-store" });
   }
   function errText(r) {
     var e = r.body && r.body.error;
-    if (r.status === 0) return "서버에 닿지 못했다.";
+    if (r.status === 0) return "서버의 답을 못 받았다(닿지 못함 · 기한 넘김 · JSON 아닌 답).";
     return (e && e.message ? e.message : "읽기 실패") + " (HTTP " + r.status + ")";
   }
   function showNotice(text, bad, kind, link) {
@@ -814,6 +944,30 @@ var FDPure = (function () {
       add($("detail-body"), el("p", "notice bad", r.status === 404 ? "이 카드를 못 찾았다(지워졌거나 다른 프로젝트다)." : "카드를 못 읽었다: " + errText(r)));
     });
   }
+  // loadProjects 는 고른 프로젝트가 아직 없을 때의 읽기다(갱신 한 벌의 load - 실패하면 물러나 다시, 빈 목록이면 폴링으로 다시 본다).
+  // 처음 고를 프로젝트가 생기면 그 프로젝트로 들어간다(R.start - 새 세대).
+  function loadProjects() {
+    return getJSON("ui/projects.json").then(function (r) {
+      if (r.status !== 200) {
+        if (r.status !== 401) showNotice("프로젝트 목록을 못 읽었다: " + errText(r) + " - 물러났다가 다시 읽는다.", true, "read");
+        return { status: r.status };
+      }
+      S.projects = r.body.projects || [];
+      S.accounts = r.body.accounts || [];
+      S.links = r.body.links || {};
+      var v = r.body.viewer || {};
+      $("viewer").textContent = v.account ? "보는 사람 " + P.personLabel(v.account) : "계정 없는 로그인";
+      $("link-device").hidden = !S.links.device;
+      $("link-admin").hidden = !S.links.admin;
+      if (!S.projects.length) { showNotice("등록된 프로젝트가 없다 - 세션이 처음 열리면 생긴다(저절로 다시 본다).", false, "read"); return { status: 200 }; }
+      if ($("notice").getAttribute("data-kind") === "read") $("notice").hidden = true;
+      enterProject(pickProject(S.projects), true); // 주소의 item 은 첫 프로젝트에서 그대로 연다
+      renderProjects(S.projects); // 고른 프로젝트(S.project)를 select 에 맞춘다 - 들어간 뒤에 그린다
+      renderProjectView();
+      renderAdd();
+      return { status: 200 };
+    });
+  }
 
   function openItem(id) {
     if (S.item !== id) { S.confirm = null; $("detail-notice").hidden = true; }
@@ -828,10 +982,14 @@ var FDPure = (function () {
     S.item = "";
     S.detail = null;
     S.confirm = null;
-    $("detail-notice").hidden = true;
     S.seqI++;
-    $("detail").hidden = true;
+    hideDetail();
     syncURL();
+  }
+  function hideDetail() {
+    $("detail-notice").hidden = true;
+    $("detail").hidden = true;
+    clear($("detail-body"));
   }
 
   function syncURL() {
@@ -855,12 +1013,10 @@ var FDPure = (function () {
 
   function postJSON(path, body) {
     var sig = path + "\n" + JSON.stringify(body), key = keys.take(sig);
-    return fetch(path, {
+    return P.requestJSON(net, path, {
       method: "POST", credentials: "same-origin", cache: "no-store", body: JSON.stringify(body),
       headers: { "Content-Type": "application/json", Accept: "application/json", "Idempotency-Key": key }
     }).then(function (r) {
-      return r.json().then(function (b) { return { status: r.status, body: b }; }, function () { return { status: r.status, body: null }; });
-    }, function () { return { status: 0, body: null }; }).then(function (r) {
       r.kind = P.outcome(r);
       if (r.kind !== "unknown") keys.settle(sig); // 결과 모름이면 같은 요청의 다음 클릭이 같은 키를 다시 쓴다
       return r;
@@ -895,7 +1051,7 @@ var FDPure = (function () {
 
   // write 는 쓰기 하나를 보낸다(한 번에 하나 - 연타가 두 요청이 되지 않게). 결과 모름은 성공도 실패도 아니다: 다시 읽고 말한다.
   function write(path, body, done) {
-    if (S.busy) return;
+    if (S.busy) { say("앞 요청의 답을 기다리는 중이다 - 이번 것은 보내지 않았다. 답이 오면 다시 해라.", true); return; }
     setBusy(true);
     postJSON(path, body).then(function (r) {
       setBusy(false);
@@ -909,39 +1065,58 @@ var FDPure = (function () {
     });
   }
 
-  // act 는 상세의 사람 동작이다. 기대값은 지금 그린 상세의 view 그대로다(다시 읽어 채우지 않는다 - 사람이 본 것을 보낸다).
-  function act(action, extra, okText) {
-    var d = S.detail, v = d && d.view;
-    if (!d || (!v && action !== "note")) return;
-    var id = d.card.id, body = { project: d.project, id: id, action: action };
-    if (action !== "note") { body.expected_rev = v.rev; body.expected_column = v.column; }
-    if (action === "choose" || action === "done") { body.expected_turn = v.turn; body.expected_human_state = v.human_state; }
+  // act 는 상세의 사람 동작이다. v 는 그 단추를 그린 상세다 - 기대값 · 프로젝트 · id 는 그 v 그대로다(누를 때의 S 를 다시 읽지 않는다 -
+  // 사람이 본 것을 보낸다).
+  function act(v, action, extra, okText) {
+    var view = v.view;
+    if (!view && action !== "note") return;
+    var key = P.cardKey(v.project, v.card.id), body = { project: v.project, id: v.card.id, action: action };
+    if (action !== "note") { body.expected_rev = view.rev; body.expected_column = view.column; }
+    if (action === "choose" || action === "done") { body.expected_turn = view.turn; body.expected_human_state = view.human_state; }
     Object.keys(extra).forEach(function (k) { body[k] = extra[k]; });
     write("ui/act", body, function (r) {
-      var here = S.detail && S.detail.card.id === id && S.detail.project === body.project;
+      var d = S.detail, here = !!d && P.cardKey(d.project, d.card.id) === key;
       if (r.kind === "ok") {
-        if (action === "note") delete S.drafts[id];
-        if (here) { S.detail.view = r.body.view; S.confirm = null; renderDetail(S.detail); } // 응답의 표지가 곧 다음 기대값이다
+        if (action === "note") keepUnsent(key, extra.text);
+        if (action === "move" && S.picks[key]) delete S.picks[key].move;
+        if (here) {
+          S.confirm = null;
+          if (P.nextView(d.view, r.body.view, "") === "adopt") { d.view = r.body.view; renderDetail(d); } // 응답의 표지가 곧 다음 기대값이다
+          else staleDetail(d); // 그사이 본문이 고쳐졌다 - 새 본문을 읽을 때까지 상태 단추를 막는다
+        }
         say(okText, false);
         R.reload(); // 판단 목록 · 칸반 자리는 한 번 다시 읽는다
         return;
       }
       if (r.kind === "conflict" && here) {
         var cur = r.body.error.current;
-        if (P.adoptCurrent(S.detail.view, cur)) {
-          S.detail.view = cur;
-          S.detail.card.column = cur.column;
+        if (P.nextView(d.view, cur, r.body.error.code) === "adopt") {
+          d.view = cur;
+          d.card.column = cur.column;
           S.confirm = null;
-          renderDetail(S.detail);
+          renderDetail(d);
           say("그사이 카드가 바뀌어 지금 상태로 다시 그렸다: " + refusalText(r), true);
         } else {
-          say("그사이 카드 본문이 고쳐졌다 - 다시 읽었다. 본문을 보고 다시 해라: " + refusalText(r), true);
-          loadItem();
+          staleDetail(d);
+          say("그사이 카드가 고쳐졌거나 닫혔다 - 다시 읽는다. 다 읽은 본문을 보고 다시 해라: " + refusalText(r), true);
         }
         return;
       }
       say("못 했다: " + refusalText(r), true);
     });
+  }
+  // staleDetail 은 상세 d 를 다시 읽는 중으로 그린다(P.slotsOf 가 표지를 싣는 단추를 막는다) - 새로 읽은 상세가 그 자리를 갈아 끼운다.
+  function staleDetail(d) {
+    d.stale = true;
+    S.confirm = null;
+    renderDetail(d);
+    loadItem();
+  }
+  // keepUnsent 는 댓글이 선 뒤 그 카드의 초안 · 칸에 보내는 동안 더 친 글만 남긴다(P.draftAfterSend).
+  function keepUnsent(key, sent) {
+    var rest = P.draftAfterSend(S.drafts[key] || "", sent);
+    if (rest) S.drafts[key] = rest; else delete S.drafts[key];
+    if (S.commentBox && S.commentBox.key === key) S.commentBox.ta.value = rest;
   }
 
   // moveCard 는 칸반 끌어 놓기의 옮기기다. 기대값은 끌기 시작 때 묶은 표지다.
@@ -952,13 +1127,13 @@ var FDPure = (function () {
       var c = S.board && d.project === S.project ? S.board.cards.filter(function (x) { return x.id === d.id; })[0] : null;
       if (r.kind === "conflict" && c) {
         var cur = r.body.error.current;
-        if (P.adoptCurrent(c.mark, cur)) {
+        if (P.nextView(c.mark, cur, r.body.error.code) === "adopt") {
           c.mark = { rev: cur.rev, column: cur.column };
           c.column = cur.column;
           renderBoard();
           showNotice("그사이 카드가 바뀌어 지금 자리로 다시 그렸다: " + refusalText(r), true, "write");
         } else {
-          showNotice("그사이 카드 본문이 고쳐졌다 - 칸반을 다시 읽었다: " + refusalText(r), true, "write");
+          showNotice("그사이 카드가 고쳐졌거나 닫혔다 - 칸반을 다시 읽었다: " + refusalText(r), true, "write");
           R.reload();
         }
         return;
@@ -975,7 +1150,7 @@ var FDPure = (function () {
     Array.prototype.forEach.call($("board").querySelectorAll("section.col"), function (sec) {
       var col = sec.getAttribute("data-col");
       if (P.moveTargets("").indexOf(col) < 0) return; // 끝남은 놓는 자리가 아니다
-      var ok = function () { return S.drag && S.drag.project === S.project && S.drag.mark.column !== col; };
+      var ok = function () { return P.canDrop(S.drag, S.project, col); };
       sec.addEventListener("dragover", function (e) { if (ok()) { e.preventDefault(); dropMarks(col); } });
       sec.addEventListener("dragleave", function (e) { if (!sec.contains(e.relatedTarget)) dropMarks(null); });
       sec.addEventListener("drop", function (e) {
@@ -989,74 +1164,89 @@ var FDPure = (function () {
     });
   }
 
-  // fillWrites 는 상세의 쓰기 자리(data-write)를 채운다. 지금 그린 상세 v(그 view)가 기대값이다.
+  // fillWrites 는 상세의 쓰기 자리(data-write)를 채운다. 지금 그린 상세 v(그 view)가 기대값이고, 어느 자리에 단추를 달지는 P.slotsOf 다.
   function fillWrites(v) {
-    var c = v.card, view = v.view, open = c.state !== "done" && c.state !== "dropped";
+    var w = P.slotsOf(v);
     Array.prototype.forEach.call($("detail-body").querySelectorAll("[data-write]"), function (s) {
       var name = s.getAttribute("data-write");
       clear(s);
-      if (name === "move" && open && view) add(s, moveEl(view));
-      if (name === "assignee" && open) add(s, assigneeEl(c));
-      if (name === "act" && P.canAct(view)) add(s, el("div", "wbar", [wbtn("했어", function () { act("done", {}, "했어를 남겼다 - 조정자 차례로 돌아갔다."); }, "primary"),
+      if (name === "move" && w.stale) add(s, el("div", "notice", "카드가 바뀌어 다시 읽는 중이다 - 다 읽으면 옮기기 · 고르기 · 했어 단추가 돌아온다."));
+      if (name === "move" && w.move) add(s, moveEl(v));
+      if (name === "assignee" && w.assignee) add(s, assigneeEl(v));
+      if (name === "act" && w.act) add(s, el("div", "wbar", [wbtn("했어", function () { act(v, "done", {}, "했어를 남겼다 - 조정자 차례로 돌아갔다."); }, "primary"),
         el("span", "hint", "사람 차례의 일을 마쳤다고 조정자에게 돌려준다")]));
-      if (name === "choose" && P.canAct(view)) add(s, chooseEl(s.getAttribute("data-choice"), view));
-      if (name === "comment") add(s, commentEl(c.id));
+      if (name === "choose" && w.choose) add(s, chooseEl(v, s.getAttribute("data-choice")));
+      if (name === "comment" && w.comment) add(s, commentEl(v));
     });
   }
-  function moveEl(view) {
-    var sel = el("select");
+  // pickOf 는 카드 하나의 고른 값(옮길 열 · 담당자)이다 - 다시 그려도(SSE 다시 읽기) 사람이 고른 값을 되살린다.
+  function pickOf(key) { return S.picks[key] || (S.picks[key] = {}); }
+  function moveEl(v) {
+    var key = P.cardKey(v.project, v.card.id), targets = P.moveTargets(v.view.column), sel = el("select");
     sel.setAttribute("aria-label", "옮길 열");
-    P.moveTargets(view.column).forEach(function (col) { var o = el("option", "", COLS[col]); o.value = col; add(sel, o); });
-    return el("div", "wbar", [sel, wbtn("옮기기", function () { act("move", { to: sel.value }, "「" + COLS[sel.value] + "」 열로 옮겼다."); }),
+    targets.forEach(function (col) { var o = el("option", "", COLS[col]); o.value = col; add(sel, o); });
+    sel.value = P.pickValue(pickOf(key).move, targets, targets[0]);
+    sel.addEventListener("change", function () { pickOf(key).move = sel.value; });
+    return el("div", "wbar", [sel, wbtn("옮기기", function () { act(v, "move", { to: sel.value }, "「" + COLS[sel.value] + "」 열로 옮겼다."); }),
       el("span", "hint", "끝남은 조정자가 커밋과 함께 닫는다")]);
   }
-  function assigneeEl(c) {
+  function assigneeEl(v) {
     if (!S.accounts.length) return null;
-    var sel = el("select"), cur = c.people.assignee && c.people.assignee.login;
+    var c = v.card, key = P.cardKey(v.project, c.id), cur = c.people.assignee && c.people.assignee.login, sel = el("select"),
+        logins = S.accounts.map(function (a) { return a.login; }), listed = logins.indexOf(cur) >= 0;
     sel.setAttribute("aria-label", "담당자");
+    if (!listed) { var none = el("option", "", "(바꿀 사람 고르기)"); none.value = ""; add(sel, none); } // 지금 값이 없거나 목록 밖 - 첫 계정을 지어 고르지 않는다
     S.accounts.forEach(function (a) { var o = el("option", "", P.personLabel(a) + " (" + a.login + ")"); o.value = a.login; add(sel, o); });
-    if (cur) sel.value = cur;
+    sel.value = P.pickValue(pickOf(key).assignee, logins, listed ? cur : "");
+    sel.addEventListener("change", function () { pickOf(key).assignee = sel.value; });
     return el("div", "wbar", [sel, wbtn("담당자 바꾸기", function () {
-      var id = c.id, project = S.detail.project;
-      write("ui/assign", { project: project, id: id, login: sel.value }, function (r) {
-        if (r.kind === "ok") { say("담당자를 바꿨다: " + (r.body.before || "없음") + " → " + r.body.after, false); R.reload(); return; }
+      if (!sel.value) { say("바꿀 담당자를 골라라.", true); return; }
+      write("ui/assign", { project: v.project, id: c.id, login: sel.value }, function (r) {
+        if (r.kind === "ok") {
+          if (S.picks[key]) delete S.picks[key].assignee;
+          say("담당자를 바꿨다: " + (r.body.before || "없음") + " → " + r.body.after, false);
+          R.reload();
+          return;
+        }
         say("담당자를 못 바꿨다: " + refusalText(r), true);
       });
     })]);
   }
-  function chooseEl(choice, view) {
-    var cf = S.confirm, id = S.detail.card.id;
-    if (cf && cf.id === id && cf.choice === choice && cf.rev === view.rev && cf.turn === view.turn) {
+  function chooseEl(v, choice) {
+    var cf = S.confirm, view = v.view, key = P.cardKey(v.project, v.card.id);
+    if (cf && cf.key === key && cf.choice === choice && cf.rev === view.rev && cf.turn === view.turn) {
       return el("div", "confirm", [el("strong", "", "「" + choice + "」 로 확정한다"),
         el("span", "hint", "고른 뒤 바꾸려면 조정자가 다시 물어야 한다"),
-        wbtn("확정", function () { act("choose", { choice: choice }, "「" + choice + "」 로 골랐다 - 조정자 차례로 돌아갔다."); }, "primary"),
-        wbtn("취소", function () { S.confirm = null; renderDetail(S.detail); })]);
+        wbtn("확정", function () { act(v, "choose", { choice: choice }, "「" + choice + "」 로 골랐다 - 조정자 차례로 돌아갔다."); }, "primary"),
+        wbtn("취소", function () { S.confirm = null; renderDetail(v); })]);
     }
     return el("div", "wbar", [wbtn("이것으로 고르기", function () {
-      S.confirm = { id: id, choice: choice, rev: view.rev, turn: view.turn }; // 그때 본 표지 - 본문이 바뀌면 확정 줄이 사라진다
-      renderDetail(S.detail);
+      S.confirm = { key: key, choice: choice, rev: view.rev, turn: view.turn }; // 그때 본 표지 - 본문이 바뀌면 확정 줄이 사라진다
+      renderDetail(v);
     })]);
   }
-  // commentEl 은 댓글 칸이다. 다시 그려도(SSE 다시 읽기) 쓰던 글 · 커서가 남게 카드별로 칸 하나를 붙들어 두고 다시 붙인다.
-  function commentEl(id) {
-    if (!S.commentBox || S.commentBox.id !== id) {
+  // commentEl 은 댓글 칸이다. 다시 그려도(SSE 다시 읽기) 쓰던 글 · 커서가 남게 카드(P.cardKey)마다 칸 하나를 붙들어 두고 다시 붙인다.
+  function commentEl(v) {
+    var key = P.cardKey(v.project, v.card.id);
+    if (!S.commentBox || S.commentBox.key !== key) {
       var ta = el("textarea");
       ta.placeholder = "조정자에게 남길 댓글";
       ta.setAttribute("aria-label", "댓글");
-      ta.value = S.drafts[id] || "";
-      ta.addEventListener("input", function () { S.drafts[id] = ta.value; });
-      var send = function () {
+      ta.value = S.drafts[key] || "";
+      ta.addEventListener("input", function () { S.drafts[key] = ta.value; });
+      var box = { key: key, ta: ta, v: v };
+      box.send = function () {
         var text = ta.value.trim();
         if (!text) { say("댓글이 비었다.", true); return; }
-        act("note", { text: text }, "댓글을 남겼다.");
+        act(box.v, "note", { text: text }, "댓글을 남겼다.");
       };
-      ta.addEventListener("keydown", function (e) { if (P.isSubmitKey(e)) { e.preventDefault(); send(); } });
-      S.commentBox = { id: id, ta: ta, send: send };
+      ta.addEventListener("keydown", function (e) { if (P.isSubmitKey(e)) { e.preventDefault(); box.send(); } });
+      S.commentBox = box;
     }
-    var box = S.commentBox, focused = document.activeElement === box.ta, a = box.ta.selectionStart, b = box.ta.selectionEnd;
-    if (!S.drafts[id]) box.ta.value = ""; // 보낸 뒤(초안을 지웠다)에는 칸도 비운다
-    var out = [el("h3", "sec", "댓글"), box.ta, el("div", "wbar", [wbtn("댓글 남기기", box.send, "primary"), el("span", "hint", "⌘/Ctrl+Enter 로도 보낸다")])];
-    if (focused) window.setTimeout(function () { box.ta.focus(); box.ta.setSelectionRange(a, b); }, 0);
+    var cb = S.commentBox, focused = document.activeElement === cb.ta, a = cb.ta.selectionStart, b = cb.ta.selectionEnd;
+    cb.v = v;
+    var out = [el("h3", "sec", "댓글"), cb.ta, el("div", "wbar", [wbtn("댓글 남기기", cb.send, "primary"), el("span", "hint", "⌘/Ctrl+Enter 로도 보낸다")])];
+    if (focused) window.setTimeout(function () { cb.ta.focus(); cb.ta.setSelectionRange(a, b); }, 0);
     return out;
   }
 
@@ -1065,7 +1255,11 @@ var FDPure = (function () {
     var slotEl = clear(document.querySelector('header [data-write="add"]')), panel = $("add-panel");
     add(slotEl, wbtn("새 카드", function () {
       panel.hidden = !panel.hidden;
-      if (!panel.hidden) panel.querySelector("input").focus();
+      if (panel.hidden) return;
+      // 연 때의 프로젝트에 묶는다 - 만들기는 이 프로젝트로 보낸다(프로젝트를 바꾸면 칸은 닫힌다 - enterProject).
+      panel.setAttribute("data-project", S.project);
+      panel.querySelector("strong").textContent = "새 카드 - " + S.project + " 의 조정 세션에 맡길 일";
+      panel.querySelector("input").focus();
     }));
     if (panel.firstChild) return;
     var title = el("input"), body = el("textarea");
@@ -1076,18 +1270,20 @@ var FDPure = (function () {
     body.setAttribute("aria-label", "새 카드 본문");
     var make = function () {
       if (!title.value.trim()) { showNotice("새 카드의 제목이 비었다.", true, "write"); return; }
-      write("ui/add", { project: S.project, title: title.value, body: body.value }, function (r) {
+      var project = panel.getAttribute("data-project");
+      write("ui/add", { project: project, title: title.value, body: body.value }, function (r) {
         if (r.kind !== "ok") { showNotice("카드를 못 만들었다: " + refusalText(r), true, "write"); return; }
         title.value = "";
         body.value = "";
         panel.hidden = true;
-        showNotice("카드를 만들었다: " + r.body.item.ID + " - 조정 세션 차례(status:human-ask)다.", false, "write");
+        showNotice("카드를 만들었다: " + project + " 의 " + r.body.item.ID + " - 조정 세션 차례(status:human-ask)다.", false, "write");
+        if (project !== S.project) return; // 답을 기다리는 사이 프로젝트를 바꿨다 - 지금 칸반에 그 카드를 열지 않는다
         R.reload();
         openItem(r.body.item.ID);
       });
     };
     body.addEventListener("keydown", function (e) { if (P.isSubmitKey(e)) { e.preventDefault(); make(); } });
-    add(panel, [el("strong", "", "새 카드 - 조정 세션에 맡길 일"), title, body,
+    add(panel, [el("strong", "", "새 카드"), title, body,
       el("div", "wbar", [wbtn("만들기", make, "primary"), wbtn("닫기", function () { panel.hidden = true; }),
         el("span", "hint", "⌘/Ctrl+Enter 로도 만든다")])]);
   }
@@ -1131,7 +1327,7 @@ var FDPure = (function () {
     clearTimeout: function (t) { window.clearTimeout(t); },
     EventSource: window.EventSource || null,
     ssePath: function (p) { return "events?project=" + encodeURIComponent(p); },
-    load: loadBoard,
+    load: function () { return S.project ? loadBoard() : loadProjects(); },
     hidden: function () { return document.visibilityState === "hidden"; },
     onState: renderStatus
   });
@@ -1161,12 +1357,16 @@ var FDPure = (function () {
     var live = list.filter(function (p) { return !p.archived; });
     return (live[0] || list[0] || { id: "" }).id;
   }
-  function setProject(id) {
-    S.project = id;
-    S.board = null;
-    S.done = P.DONE_STEP;
+  // enterProject 는 프로젝트 id 로 들어간다: 앞 프로젝트의 화면 상태(P.resetForProject) · 카드 DOM · 열린 상세 · 새 카드 칸을 즉시 걷고
+  // 갱신을 새 세대로 연다. keepItem 이면 주소의 item 을 그 프로젝트에서 연다(처음 들어갈 때만).
+  function enterProject(id, keepItem) {
+    var item = S.item;
+    P.resetForProject(S, id);
+    if (keepItem) S.item = item;
     try { localStorage.setItem("fd-board-project", id); } catch (e) { /* 저장 못 해도 화면은 선다 */ }
-    if (S.item) closeItem();
+    clearBoard();
+    if (!S.item) hideDetail();
+    $("add-panel").hidden = true;
     syncURL();
     R.start(id);
   }
@@ -1187,33 +1387,14 @@ var FDPure = (function () {
     $("q").value = S.q;
     $("q").addEventListener("input", function () { S.q = $("q").value; syncURL(); renderBoard(); });
     $("label").addEventListener("change", function () { S.label = $("label").value; renderBoard(); });
-    $("project").addEventListener("change", function () { setProject($("project").value); renderProjectView(); });
+    $("project").addEventListener("change", function () { enterProject($("project").value, false); renderProjectView(); });
     wireDrops();
     $("more-done").addEventListener("click", function () { S.done = Math.min(500, S.done + P.DONE_STEP); R.reload(); });
     $("detail-close").addEventListener("click", closeItem);
     document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("detail").hidden) closeItem(); });
     document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") R.visible(); });
 
-    getJSON("ui/projects.json").then(function (r) {
-      if (r.status === 401) { renderStatus({ login: true }); return; }
-      if (r.status !== 200) { showNotice("프로젝트 목록을 못 읽었다: " + errText(r), true, "read"); return; }
-      S.projects = r.body.projects || [];
-      S.accounts = r.body.accounts || [];
-      S.links = r.body.links || {};
-      var v = r.body.viewer || {};
-      $("viewer").textContent = v.account ? "보는 사람 " + P.personLabel(v.account) : "계정 없는 로그인";
-      $("link-device").hidden = !(r.body.links && r.body.links.device);
-      $("link-admin").hidden = !(r.body.links && r.body.links.admin);
-      if (!S.projects.length) { showNotice("등록된 프로젝트가 없다 - 세션이 처음 열리면 생긴다.", false, "read"); return; }
-      var first = pickProject(S.projects), item = S.item;
-      S.project = first;
-      renderProjects(S.projects);
-      renderProjectView();
-      renderAdd();
-      S.item = item; // 주소의 item 은 첫 프로젝트에서 그대로 연다
-      syncURL();
-      R.start(first);
-    });
+    R.start(""); // 고른 프로젝트가 없다 - 갱신 한 벌이 프로젝트 목록부터 읽는다(loadProjects - 실패 · 빈 목록이면 다시)
   }
   init();
 })();

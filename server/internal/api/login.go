@@ -217,7 +217,7 @@ func (s *server) passwordLogin(w http.ResponseWriter, r *http.Request, login, pa
 // 사본이 둘이면 한쪽만 고쳐지고, CSRF 방어가 한쪽만 열린 상태는 "잠겨 있다"고 믿게
 // 만들어서 안 잠근 것보다 나쁘다(api.go 의 Fallback 주석이 세운 그 규율).
 func (s *server) refusedCrossSite(w http.ResponseWriter, r *http.Request, what, guidance string) bool {
-	v := JudgeScreenOrigin(r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site"), r.Host)
+	v := s.screenOrigin(r)
 	if v.OK {
 		return false
 	}

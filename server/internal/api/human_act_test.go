@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -316,7 +317,8 @@ func TestHumanActSlashIDPersistsAcrossRestart(t *testing.T) {
 	}
 }
 
-// TestHumanActRouting 은 판정 셋(원장 멱등 대상 · 재생 인가 갈래 · 남김)이 /act 를 경로 마디로 가르는지 잰다.
+// TestHumanActRouting 은 판정 셋(미들웨어 영속 판정 · 재생 인가 갈래 · 남김)이 /act 를 경로 마디로 가르는지 잰다. /act 는 업무 트랜잭션
+// 멱등이라 미들웨어는 영속도 메모리도 안 남긴다(사유는 「한 트랜잭션」) - 마디가 다른 경로는 기본 가지다.
 func TestHumanActRouting(t *testing.T) {
 	for _, c := range []struct {
 		path string
@@ -328,8 +330,8 @@ func TestHumanActRouting(t *testing.T) {
 		{"/api/v1/items/x/acts", false},
 		{"/api/v1/items/x/act/y", false},
 	} {
-		if got := JudgePersistIdempotency(http.MethodPost, c.path); got.Persist != c.want || got.Reason == "" {
-			t.Errorf("JudgePersistIdempotency(%s) = %+v, want %v", c.path, got, c.want)
+		if got := JudgePersistIdempotency(http.MethodPost, c.path); got.Persist || strings.Contains(got.Reason, "한 트랜잭션") != c.want {
+			t.Errorf("JudgePersistIdempotency(%s) = %+v, 업무 트랜잭션 갈래 want %v", c.path, got, c.want)
 		}
 	}
 	if JudgePersistIdempotency(http.MethodGet, "/api/v1/items/x/act").Persist {
@@ -351,8 +353,13 @@ func TestHumanActRouting(t *testing.T) {
 			t.Errorf("%s (패턴 %q) → %v, want %v", c.target, pattern, got, c.want)
 		}
 	}
-	// 멱등 제외는 (라우트 종류, 코드) 짝이다: 사람 동작 라우트의 지금 표지 409 만 안 남기고, 같은 코드 글자라도 다른 라우트(꼬리표 ·
-	// 담당자)의 것이나 409 가 아닌 것은 남긴다.
+	// 사람 동작 라우트는 업무 트랜잭션 멱등이라 미들웨어는 어느 응답도 안 남긴다(성공 · 지금 표지 409 · 그 밖 거절 모두 - 성공은 서비스가
+	// 같은 트랜잭션에 남기고 거절은 저장 0). 같은 코드 글자라도 다른 라우트(꼬리표 · 담당자)의 409 는 남긴다.
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict} {
+		if KeepIdemResponse(replayNeedsHumanAct, status, service.CodeDoneByCoordinator) {
+			t.Errorf("사람 동작 라우트의 %d 를 미들웨어가 남긴다 - 업무 트랜잭션이 정본이다", status)
+		}
+	}
 	for _, code := range service.HumanActCurrentCodes {
 		if KeepIdemResponse(replayNeedsHumanAct, http.StatusConflict, code) {
 			t.Errorf("사람 동작의 지금 표지 409 %s 를 남긴다", code)
@@ -362,11 +369,5 @@ func TestHumanActRouting(t *testing.T) {
 				t.Errorf("다른 라우트(%v)의 409 %s 는 남겨야 한다", rule, code)
 			}
 		}
-		if !KeepIdemResponse(replayNeedsHumanAct, http.StatusBadRequest, code) {
-			t.Errorf("지금 표지 코드 %s 라도 409 가 아니면 남긴다(코드만으로 가르지 않는다)", code)
-		}
-	}
-	if !KeepIdemResponse(replayNeedsHumanAct, http.StatusConflict, service.CodeDoneByCoordinator) {
-		t.Error("409 done_by_coordinator 는 남겨야 한다(current 가 없고 같은 요청은 다시 보내도 같은 거절이다)")
 	}
 }

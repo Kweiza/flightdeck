@@ -104,6 +104,11 @@ func ownerAccount(ctx context.Context, q Reader) (string, error) {
 	return "", nil
 }
 
+// sessionAccountSQL 은 「세션의 계정」 한 규칙이다: 세션 행의 account_id, 비었으면 그 세션 기기의 계정(별칭 s = session, m = machine 을
+// LEFT JOIN 한 질의에 넣는다). 사람 동작의 인가(SessionAccount)와 서버 보드의 작업 중 계정(readBoardSessions)이 이 조각 하나를 쓴다 -
+// 화면이 그리는 사람과 인가가 재는 사람이 갈리지 않게.
+const sessionAccountSQL = "coalesce(s.account_id, m.account_id)"
+
 // SessionAccount 는 세션이 속한 계정 id 다: 세션 행의 account_id, 비었으면 그 세션 기기의 계정. 둘 다 비면 빈 글이다(전환 단계의
 // 공용 토큰 · 무인증이 연 세션). 세션이 없으면 NotFound 다.
 //
@@ -111,7 +116,7 @@ func ownerAccount(ctx context.Context, q Reader) (string, error) {
 func (s *Store) SessionAccount(ctx context.Context, sessionID string) (string, error) {
 	var acc sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT coalesce(s.account_id, m.account_id)
+		SELECT `+sessionAccountSQL+`
 		FROM session s LEFT JOIN machine m ON m.id = s.machine_id
 		WHERE s.id = ?`, sessionID).Scan(&acc)
 	if errors.Is(err, sql.ErrNoRows) {

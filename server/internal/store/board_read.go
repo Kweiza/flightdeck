@@ -14,8 +14,8 @@ import (
 
 // 서버 보드(칸반 · 카드 상세)가 읽는 원장 재료다. 읽기만 한다 - 세션 · 항목 · 이벤트 어디에도 쓰지 않는다.
 //
-// ★ 사람 축(작성자 · 담당자 · 작업 중 사용자)은 **원장 칸에서만** 온다: item.created_by · item.assignee · machine.account_id · judgment.author ·
-//   item_revision.author. 요청이 대는 이름은 없다(행위자는 토큰에서 - 그 칸을 채운 것은 쓰기 때의 인증 주체다). 칸이 비었거나 가리키는 행이
+// ★ 사람 축(작성자 · 담당자 · 작업 중 사용자)은 **원장 칸에서만** 온다: item.created_by · item.assignee · 세션의 계정(sessionAccountSQL -
+//   session.account_id, 비면 machine.account_id) · judgment.author · item_revision.author. 요청이 대는 이름은 없다(행위자는 토큰에서 - 그 칸을 채운 것은 쓰기 때의 인증 주체다). 칸이 비었거나 가리키는 행이
 //   없으면 빈 값으로 두고, 그리는 쪽(board.PeopleOf)이 「미확인」으로 말한다.
 
 // BoardAccount 는 화면에 그릴 계정 칸이다. email · 암호 · 역할은 싣지 않는다 - 보드는 누구인지만 그린다.
@@ -34,7 +34,7 @@ type BoardSession struct {
 	MachineID   string
 	MachineName string // machine.name(기기 로그인 때 정한 이름). 비면 옛 기기다
 	Hostname    string // machine.hostname(세션 열기가 실은 관측)
-	AccountID   string // machine.account_id. 비면 계정에 안 묶인 기기다
+	AccountID   string // 세션의 계정(sessionAccountSQL - 세션 행, 비면 기기의 계정). 비면 계정에 안 묶인 세션이다
 	LastSignal  *time.Time
 }
 
@@ -264,7 +264,7 @@ func readBoardSessions(ctx context.Context, q Reader, ids map[string]bool) (map[
 			args[i] = id
 		}
 		if err := eachRow(ctx, q,
-			`SELECT s.id, s.machine_id, COALESCE(m.name, ''), COALESCE(m.hostname, ''), COALESCE(m.account_id, ''),
+			`SELECT s.id, s.machine_id, COALESCE(m.name, ''), COALESCE(m.hostname, ''), COALESCE(`+sessionAccountSQL+`, ''),
 			        (SELECT MAX(g.at) FROM signal g WHERE g.session_id = s.id)
 			   FROM session s LEFT JOIN machine m ON m.id = s.machine_id
 			  WHERE s.id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(batch)), ", ")+`)`,

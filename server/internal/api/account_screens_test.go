@@ -837,7 +837,7 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		{http.MethodPost, uiActPath, replayNeedsHumanAct},
 		{http.MethodPost, uiAssignPath, replayNeedsAssign},
 		{http.MethodPost, uiProjectViewPath, replayNeedsAdmin},
-		{http.MethodPost, uiAddPath, replayAsIs},
+		{http.MethodPost, uiAddPath, replayUIAdd},
 		{http.MethodGet, "/ui/board.json", replayAsIs},
 	} {
 		r := httptest.NewRequest(c.method, c.target, nil)

@@ -62,20 +62,22 @@ type OriginVerdict struct {
 
 // JudgeScreenOrigin 은 화면 쓰기가 **이 화면 자신**에서 왔는지 본다. 순수 함수다.
 //
-// 규칙은 셋이다:
-//   - Origin 이 있으면 그 호스트가 요청 호스트와 같아야 한다
+// 규칙은 넷이다:
+//   - Origin 이 있으면 그 호스트(포트 포함)가 요청 호스트와 같아야 한다
 //   - Sec-Fetch-Site 가 있으면 same-origin 이거나 none 이어야 한다
+//   - Sec-Fetch-Site 가 **없으면** Origin 의 스킴도 이 서버의 외부 스킴(scheme)과 같아야 한다
 //   - 둘 다 없으면 거절한다 — 출처를 못 확인한 쓰기를 통과시키면 이 검사가 있으나 마나다
 //
 // 둘 다 있으면 **둘 다** 봐야 한다. 브라우저는 어긋나게 안 보내지만, 손으로 만든
 // 요청은 한쪽만 맞춰 통과를 노릴 수 있다.
 //
-// ★ **스킴은 대조하지 않고 호스트만 본다.** 브라우저가 보는 스킴(앞단 프록시의 https)과 이 서버가 받는 연결의 스킴은
-// 다르고, 그 사이를 잇는 X-Forwarded-Proto 는 전송 판정만 읽는다: FD_TLS=proxy 에서 auth.JudgeTransport 가 루프백 · 신뢰
-// 프록시에서 온 연결에 https 를 요구하고, 평문 배치에서는 auth.CookieSecure 가 쿠키의 Secure 를 정하는 데만 쓴다(평문
-// 배치의 그 머리는 누구나 적어 보내므로 판정의 근거가 못 된다). 출처 대조에 그 머리를 더하면 평문 배치에서 위조할 수 있는
-// 신뢰를 하나 더 만들 뿐이다. CSRF 가 막으려는 것은 **다른 호스트**의 페이지이므로 호스트 대조가 그 축을 덮는다.
-func JudgeScreenOrigin(origin, secFetchSite, host string) OriginVerdict {
+// ★ 스킴: 출처는 (스킴, 호스트, 포트)다 - 같은 호스트의 http 페이지는 https 화면과 다른 출처다. Sec-Fetch-Site 가 있으면 브라우저가 이미
+// 스킴까지 맞대 same-origin 을 냈으므로 더 볼 것이 없다(앞단 프록시가 스킴을 바꿔도 브라우저가 본 출처 그대로다). 없을 때(그 머리를 안
+// 싣는 옛 브라우저)만 Origin 의 스킴을 scheme 과 맞댄다. scheme 은 부르는 쪽이 세션 쿠키의 Secure 와 같은 판정(auth.ExternalScheme)으로
+// 준다 - 브라우저가 그 쿠키를 싣는 쪽의 스킴이다. 평문 배치의 X-Forwarded-Proto 는 누구나 적지만, 출처 대조가 막는 것은 **남의 페이지가
+// 낸 브라우저 요청**이고 그 요청은 그 머리를 지어 붙이지 못한다(fetch 의 사용자 머리는 교차 출처 사전 요청에 걸린다) - 손요청은 Origin
+// 부터 지어 보내므로 이 머리가 새 신뢰를 만들지 않는다.
+func JudgeScreenOrigin(origin, secFetchSite, host, scheme string) OriginVerdict {
 	origin, secFetchSite = strings.TrimSpace(origin), strings.TrimSpace(secFetchSite)
 	if origin == "" && secFetchSite == "" {
 		return OriginVerdict{false, "Origin 도 Sec-Fetch-Site 도 없다 — 출처를 확인할 수 없는 화면 쓰기다"}
@@ -89,6 +91,10 @@ func JudgeScreenOrigin(origin, secFetchSite, host string) OriginVerdict {
 			return OriginVerdict{false, "Origin 의 호스트가 " + strconv.Quote(clip(u.Host, 64)) +
 				" 라 이 서버(" + strconv.Quote(clip(host, 64)) + ")가 아니다"}
 		}
+		if secFetchSite == "" && !strings.EqualFold(u.Scheme, scheme) {
+			return OriginVerdict{false, "Origin 의 스킴이 " + strconv.Quote(clip(u.Scheme, 16)) + " 라 이 서버가 화면을 내는 스킴(" +
+				strconv.Quote(scheme) + ")이 아니다 — 같은 호스트의 다른 스킴은 다른 출처다"}
+		}
 	}
 	if secFetchSite != "" {
 		// none = 주소창·북마크처럼 문서에서 시작하지 않은 요청이다. 다른 사이트가 만들 수 없다.
@@ -98,6 +104,13 @@ func JudgeScreenOrigin(origin, secFetchSite, host string) OriginVerdict {
 		}
 	}
 	return OriginVerdict{true, "출처가 이 화면 자신이다"}
+}
+
+// screenOrigin 은 이 요청의 출처 판정이다 - 화면 쓰기(withScreenWrite)와 로그인 · 로그아웃(refusedCrossSite)이 이 하나를 부른다. 외부
+// 스킴은 세션 쿠키의 Secure 와 같은 판정이다(auth.ExternalScheme).
+func (s *server) screenOrigin(r *http.Request) OriginVerdict {
+	return JudgeScreenOrigin(r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site"), r.Host,
+		auth.ExternalScheme(s.opt.TLS, r.TLS != nil, r.Header.Get("X-Forwarded-Proto")))
 }
 
 // withScreenWrite 는 화면 폼의 출처와 주체(auth.JudgeScreenWriter)를 대조하고, 통과한 것의 쿼리 키를 헤더로 올린다. withAuth
@@ -116,7 +129,7 @@ func (s *server) withScreenWrite(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if v := JudgeScreenOrigin(r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site"), r.Host); !v.OK {
+		if v := s.screenOrigin(r); !v.OK {
 			s.writeError(w, r, Classified{
 				Status: http.StatusForbidden, Code: "cross_site_write_refused",
 				Message: "화면 쓰기의 출처가 이 화면이 아니다 — " + v.Reason,

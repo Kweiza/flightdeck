@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"unicode"
 
@@ -84,14 +85,14 @@ func (s *Service) itemParentOnce(ctx context.Context, p auth.Principal, in ItemP
 		if _, err := t.ParentWriter(w); err != nil {
 			return err
 		}
-		if done, err := replayTxIdem(t, in.Idem, parentIdemConflict(), &out); done || err != nil {
+		if done, err := replayTxIdem(t, in.Idem, txIdemConflict(), &out); done || err != nil {
 			return err
 		}
 		res, err := t.SetParent(w)
 		if err != nil {
 			return err
 		}
-		return sealTxIdem(s, t, in.Idem, attempt, ItemParentResult{Project: in.Project, Item: in.ItemID, Before: res.Before,
+		return sealTxIdem(s, t, in.Idem, attempt, http.StatusOK, ItemParentResult{Project: in.Project, Item: in.ItemID, Before: res.Before,
 			After: res.After, FlattenedFrom: res.FlattenedFrom, Unchanged: res.Unchanged, Via: res.Via, SessionID: in.SessionID}, &out)
 	})
 	if err != nil {
@@ -117,9 +118,10 @@ func permitItemParent(p auth.Principal) error {
 	return nil
 }
 
-// parentIdemConflict 는 카드 부모 쓰기의 같은 키 · 다른 요청 거절(409)이다 - 키는 요청 하나에 하나다. 부를 때마다 새 값이다 - 패키지
-// 변수 포인터 하나를 모든 요청이 같이 쓰면 나중에 칸(current 등)을 채울 때 요청 사이에 값이 샌다.
-func parentIdemConflict() error {
+// txIdemConflict 는 업무 트랜잭션 멱등 쓰기(카드 부모 · 사람 동작 · 보드의 새 카드)의 같은 키 · 다른 요청 거절(409)이다 - 키는 요청
+// 하나에 하나다. current 를 싣지 않는다(HumanActCurrentCodes 밖). 부를 때마다 새 값이다 - 패키지 변수 포인터 하나를 모든 요청이 같이
+// 쓰면 나중에 칸(current 등)을 채울 때 요청 사이에 값이 샌다.
+func txIdemConflict() error {
 	return &HumanActConflictError{Code: CodeIdempotencyConflict,
 		Reason:   "이 멱등 키는 다른 요청에 이미 쓰였다",
 		Guidance: "키는 요청 1건에 하나다 - 새 키로 불러라."}

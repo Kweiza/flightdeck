@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -112,6 +113,49 @@ func TestUIWritesReachTheSameServices(t *testing.T) {
 	}
 }
 
+// TestUITransitionPrincipalsWrite 는 전환 단계 주체 - 공용 토큰 로그인 쿠키, 토큰도 계정도 없는 서버의 무인증 - 의 화면 사람 동작이
+// 서는지 잰다: 판단은 via=web · 작성자 없음(누구인지 모른다)이다. 공용 쿠키는 결정 꼴 아닌 선택: 줄 카드의 고르기와 댓글을, 무인증
+// 서버는 댓글을 낸다(계정이 없으면 사람 차례 카드를 만들 담당자가 없다 - no_assignee_account). 거절 시험의 양성 대조는 웹 세션 갈래만
+// 재서, 전환 갈래가 화면 문에서 막혀도 초록이던 빈자리다.
+func TestUITransitionPrincipalsWrite(t *testing.T) {
+	const body = "고를 것\n선택: 예 | 아니오" // 질문 · 보기 묶음 없는 선택: 줄만
+	add := func(t *testing.T, e *env, labels []string, who ...reqOpt) {
+		t.Helper()
+		e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "c1", "title": "c1", "body": body,
+			"labels": labels}, who...), "항목")
+	}
+	note := map[string]any{"project": testProject, "id": "c1", "action": "note", "text": "전환 댓글"}
+	notes := func(e *env) string {
+		return e.rawCell("SELECT string_agg(coalesce(j.author, '<null>') || ' ' || j.via, ',' ORDER BY j.title) FROM " + itemNotes("c1"))
+	}
+	t.Run("공용 토큰 로그인 쿠키", func(t *testing.T) {
+		u := newUIEnv(t)
+		add(t, u.env, []string{"status:human"}, u.adm)
+		who := uiOpt(withCookie(LoginCookieName, sharedToken))
+		d := u.okBody(t, u.do(http.MethodGet, "/ui/item.json?project="+testProject+"&id=c1", nil, who...), "item.json")
+		if card := d["card"].(map[string]any); card["decision"] != nil || fmt.Sprint(card["choices"]) != "[예 아니오]" {
+			t.Fatalf("선택: 줄 카드의 decision · choices = %v · %v", card["decision"], card["choices"])
+		}
+		got := u.okBody(t, u.write(http.MethodPost, "/ui/act", uiChoose("c1", d["view"].(map[string]any), "예"), who...), "고르기")
+		if after := got["view"].(map[string]any); after["chosen"] != "예" {
+			t.Errorf("고르기 응답 view = %v", after)
+		}
+		u.okBody(t, u.write(http.MethodPost, "/ui/act", note, who...), "댓글")
+		if got := notes(u.env); got != "<null> web,<null> web" {
+			t.Errorf("고르기 · 댓글 판단의 author · via = %q - 둘 다 작성자 없음 · web 이어야 한다", got)
+		}
+	})
+	t.Run("무인증 서버", func(t *testing.T) {
+		e := newEnv(t, nil)
+		e.openSessionWith("cc-open", nil)
+		add(t, e, nil)
+		e.okBody(t, e.write(http.MethodPost, "/ui/act", note, screenOrigin()), "댓글")
+		if got := notes(e); got != "<null> web" {
+			t.Errorf("댓글 판단의 author · via = %q - 작성자 없음 · web 이어야 한다", got)
+		}
+	})
+}
+
 // TestUIWritesRefuseForeignOriginsAndBearers 는 네 쓰기 모두 다른 출처 · Origin 없음 · 다른 사이트 시작 · 기기 Bearer · 공용 Bearer ·
 // 무인증을 거절하고 원장(업무 표 · 멱등 표)이 그대로인지 잰다. 같은 본문을 웹 세션 + 같은 출처로 보내면 선다(양성 대조, 마지막에).
 func TestUIWritesRefuseForeignOriginsAndBearers(t *testing.T) {
@@ -132,6 +176,7 @@ func TestUIWritesRefuseForeignOriginsAndBearers(t *testing.T) {
 	}{
 		{"다른 출처", []reqOpt{admWeb, withHeader("Origin", "http://evil.example")}, 403, "cross_site_write_refused"},
 		{"Origin 없음", []reqOpt{admWeb}, 403, "cross_site_write_refused"},
+		{"같은 호스트 · 다른 스킴(Sec-Fetch-Site 없음)", []reqOpt{admWeb, withHeader("Origin", "https://example.com")}, 403, "cross_site_write_refused"},
 		{"다른 사이트 시작", []reqOpt{admWeb, withHeader("Sec-Fetch-Site", "cross-site")}, 403, "cross_site_write_refused"},
 		{"Origin 은 맞고 Sec-Fetch-Site 가 다른 사이트", []reqOpt{admWeb, screenOrigin(), withHeader("Sec-Fetch-Site", "same-site")}, 403, "cross_site_write_refused"},
 		{"기기 Bearer", []reqOpt{u.adm, screenOrigin()}, 403, auth.CodeAccountScreenOnly},
@@ -293,10 +338,24 @@ func TestUIReplayRechecksWithTheBodyID(t *testing.T) {
 	}
 }
 
-// TestUIRoutesAreNoStore 는 등록된 /ui/ 라우트 전부(소스에서 훑는다 - 하나 빠지면 빨갛다)의 응답이 Cache-Control: no-store 인지 잰다.
-// 성공 · 처리기 안의 거절 둘 다다.
+// TestUIRoutesAreNoStore 는 등록된 /ui/ 라우트 전부(소스에서 훑는다 - 하나 빠지면 빨갛다)와 보드 페이지의 응답 머리를 잰다. 처리기의 성공 ·
+// 거절만이 아니라 처리기를 안 타는 응답(무인증 401 · 다른 출처 403 · 같은 키 재생)까지 no-store · nosniff 이고, 보드 페이지("/" - 200 과
+// 로그인 폼 401)는 COOP · COEP 도 있다. 머리는 사슬 맨 앞(withScreenHeaders) 한 자리다.
 func TestUIRoutesAreNoStore(t *testing.T) {
 	u := newUIEnv(t)
+	check := func(what string, w *httptest.ResponseRecorder, page bool) {
+		t.Helper()
+		want := map[string]string{"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+		if page {
+			want["Cross-Origin-Opener-Policy"], want["Cross-Origin-Embedder-Policy"] = "same-origin", "require-corp"
+		}
+		for k, v := range want {
+			if got := w.Header().Get(k); got != v {
+				t.Errorf("%s = %d, %s %q - %q 여야 한다", what, w.Code, k, got, v)
+			}
+		}
+	}
+	note := map[string]any{"project": testProject, "id": "h1", "action": "note", "text": "x"}
 	n := 0
 	for route := range registeredRoutes(t) {
 		method, path, _ := strings.Cut(route, " ")
@@ -310,14 +369,89 @@ func TestUIRoutesAreNoStore(t *testing.T) {
 			if method == http.MethodGet {
 				w = u.do(method, target, nil, u.aliceWeb)
 			} else {
-				w = u.write(method, path, map[string]any{"project": testProject, "id": "h1", "action": "note", "text": "x"}, uiOpt(u.aliceWeb)...)
+				w = u.write(method, path, note, uiOpt(u.aliceWeb)...)
 			}
-			if got := w.Header().Get("Cache-Control"); got != "no-store" {
-				t.Errorf("%s %s = %d, Cache-Control %q - no-store 여야 한다", method, target, w.Code, got)
-			}
+			check(method+" "+target, w, false)
+		}
+		check(method+" "+path+" 무인증", u.do(method, ok, nil), false)
+		if method == http.MethodPost {
+			check(method+" "+path+" 다른 출처", u.write(method, path, note, u.aliceWeb, withHeader("Origin", "http://evil.example")), false)
 		}
 	}
 	if n != 7 {
 		t.Fatalf("/ui/ 라우트 %d 개 - 일곱(읽기 셋 · 쓰기 넷)이어야 한다", n)
+	}
+	key := withKey("ui-nostore-replay")
+	u.do(http.MethodPost, uiActPath, note, append(uiOpt(u.aliceWeb), key)...)
+	again := u.do(http.MethodPost, uiActPath, note, append(uiOpt(u.aliceWeb), key)...)
+	if again.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("같은 키 재시도가 재생이 아니다: %d %s", again.Code, again.Body.String())
+	}
+	check("POST /ui/act 재생", again, false)
+	check("GET / 무인증(로그인 폼)", u.do(http.MethodGet, "/", nil), true)
+	if pv := ScreenHeaders("/dashboard"); pv != nil {
+		t.Errorf("옛 대시보드에 보드 머리를 단다: %v", pv)
+	}
+}
+
+// TestTxIdemSurvivesTheCommitGap 는 사람 동작(REST /act · 화면 /ui/act)과 보드의 새 카드(/ui/add)의 멱등 기록이 업무 쓰기와 **같은
+// 트랜잭션**에 남는지 잰다. 미들웨어의 커밋 뒤 저장을 고장 내(그 틈에 재기동이 낀 것과 같다) 첫 처리를 내고, 메모리 표가 빈 새 서버에 같은
+// 키를 보낸다 - 첫 응답 바이트가 재생되고 판단 · 카드는 하나다. 미들웨어가 저장하는 길로 돌리면(옛 판) 재기동 뒤 재시도가 하나 더 쓴다.
+// 재생도 지금 관문 뒤다: 카드를 넘긴 뒤의 같은 키는 403 이다.
+func TestTxIdemSurvivesTheCommitGap(t *testing.T) {
+	u := newUIEnv(t)
+	cases := []struct {
+		name, path string
+		body       map[string]any
+		who        []reqOpt
+		status     int
+		count      string // 한 번만 남아야 하는 행 수
+	}{
+		{"REST 댓글", actPath("h1"), map[string]any{"project": testProject, "action": "note", "text": "틈 시험 REST"}, []reqOpt{u.alice},
+			http.StatusOK, "SELECT count(*) FROM " + itemNotes("h1") + " AND j.body LIKE '%틈 시험 REST%'"},
+		{"화면 댓글", uiActPath, map[string]any{"project": testProject, "id": "h1", "action": "note", "text": "틈 시험 화면"}, uiOpt(u.aliceWeb),
+			http.StatusOK, "SELECT count(*) FROM " + itemNotes("h1") + " AND j.body LIKE '%틈 시험 화면%'"},
+		{"화면 새 카드", uiAddPath, map[string]any{"project": testProject, "title": "틈 시험 카드"}, uiOpt(u.aliceWeb),
+			http.StatusCreated, "SELECT count(*) FROM item WHERE title = '틈 시험 카드'"},
+	}
+	for i, c := range cases {
+		key := withKey(fmt.Sprintf("ui-gap-%d", i))
+		real := u.srv.idem.db
+		u.srv.idem.db = faultyBacking{inner: real, put: errBrokenBacking}
+		reached := false
+		u.srv.idem.seam = func(p idemSeam) {
+			if p == seamBeforePersist {
+				reached = true
+			}
+		}
+		first := u.do(http.MethodPost, c.path, c.body, append(c.who, key)...)
+		u.srv.idem.seam = nil
+		if first.Code != c.status || reached {
+			t.Fatalf("[%s] 첫 처리 = %d (미들웨어 저장 자리에 닿음 %v) %s", c.name, first.Code, reached, first.Body.String())
+		}
+		u.restart()
+		again := u.do(http.MethodPost, c.path, c.body, append(c.who, key)...)
+		if again.Code != c.status || again.Header().Get("Idempotency-Replayed") != "true" || again.Body.String() != first.Body.String() {
+			t.Fatalf("[%s] 재기동 뒤 같은 키 = %d replayed=%q\n처음 %s\n재생 %s", c.name, again.Code,
+				again.Header().Get("Idempotency-Replayed"), first.Body.String(), again.Body.String())
+		}
+		if n := u.rawCell(c.count); n != "1" {
+			t.Fatalf("[%s] 재기동 뒤 재시도가 %s 개를 남겼다 - 하나여야 한다", c.name, n)
+		}
+	}
+	// 재생도 지금 관문 뒤다 - 고른 뒤 재기동하고 카드를 bob 에게 넘기면 alice 의 같은 키는 403 이고 원장 그대로다.
+	ck := withKey("ui-gap-choose")
+	b := uiChoose("h1", u.uiView(t, "h1"), "A")
+	if w := u.do(http.MethodPost, uiActPath, b, append(uiOpt(u.aliceWeb), ck)...); w.Code != http.StatusOK {
+		t.Fatalf("고르기 = %d %s", w.Code, w.Body.String())
+	}
+	u.restart()
+	u.rawExec("UPDATE item SET assignee = 'bob' WHERE id = 'h1'")
+	before := u.ledgerPrint()
+	if w := u.do(http.MethodPost, uiActPath, b, append(uiOpt(u.aliceWeb), ck)...); w.Code != http.StatusForbidden {
+		t.Errorf("카드를 넘긴 뒤 같은 키 = %d %s - 재생 앞 지금 관문의 403 이어야 한다", w.Code, w.Body.String())
+	}
+	if ch := businessChange(before, u.ledgerPrint()); len(ch) != 0 {
+		t.Errorf("거절된 재생이 바꾼 표 %v", ch)
 	}
 }

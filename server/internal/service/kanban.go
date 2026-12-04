@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -45,10 +44,12 @@ func KanbanDone(n int) int {
 // 보낸다. 사람 축의 브랜치는 다른 시점(세션 카드 파생)일 수 있어 표시 전용이다.
 type KanbanCard struct {
 	board.Card
-	Project string       `json:"project"`
-	Mark    board.Mark   `json:"mark"`
-	People  board.People `json:"people"`
-	MyTurn  string       `json:"my_turn"` // board.MyTurn: todo · back · 빈 글
+	Project string `json:"project"`
+	// Mark 는 칸반(board.json)에서 늘 있다. 카드 상세(item.json)는 표지 스냅숏(ShowItem 의 View)을 못 읽었으면 null 이다 - 다른 시점의
+	// 선점과 rev 0 으로 지어 내지 않는다(안 보임 ≠ 없음).
+	Mark   *board.Mark  `json:"mark"`
+	People board.People `json:"people"`
+	MyTurn string       `json:"my_turn"` // board.MyTurn: todo · back · 빈 글
 }
 
 // KanbanViewer 는 화면을 보는 주체다. Account 가 nil 이면 계정 없는 주체(전환 단계의 공용 토큰 · 무인증)이거나 그 계정 행을 못 찾았다 -
@@ -94,6 +95,7 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 	}
 	view := KanbanView{Project: project, At: now, Viewer: viewer, Done: done, Cards: []KanbanCard{},
 		Counts: map[string]int{board.ColumnHuman: 0, board.ColumnRunning: 0, board.ColumnWaiting: 0, board.ColumnDone: 0}}
+	owed := map[string]int{}
 	add := func(it model.Item) {
 		claim, claimed := snap.Claims[it.ID]
 		c := board.CardOf(it, claimed, board.Bases{})
@@ -102,9 +104,12 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 			held = &claim
 		}
 		facts := peopleFacts(it, c.Column, snap.CreatedBy[it.ID], workerFacts(it, c.Column, held, snap.Sessions, branches), accounts)
-		kc := KanbanCard{Card: c, Project: project, Mark: board.MarkOf(it, claimed, snap.Revs[it.ID]), People: board.PeopleOf(facts),
+		mark := board.MarkOf(it, claimed, snap.Revs[it.ID])
+		kc := KanbanCard{Card: c, Project: project, Mark: &mark, People: board.PeopleOf(facts),
 			MyTurn: board.MyTurn(facts, viewerID)}
-		s.countUnfilled(kc.People.Unfilled)
+		for _, a := range board.OwedUnfilled(facts, kc.People) {
+			owed[a]++
+		}
 		view.Counts[c.Column]++
 		view.Cards = append(view.Cards, kc)
 	}
@@ -117,6 +122,7 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 	if snap.ClosedTotal > view.Counts[board.ColumnDone] {
 		view.Counts[board.ColumnDone] = snap.ClosedTotal
 	}
+	s.setUnfilled(project, owed)
 	view.Derived = d.result(now)
 	return view, nil
 }
@@ -140,6 +146,7 @@ type KanbanRevision struct {
 // 고른 보기는 그 표지에서 온다(목록 표지와 같은 규칙: 사람이 본 열과 보내는 열이 같다).
 type KanbanItemView struct {
 	Project   string           `json:"project"`
+	At        time.Time        `json:"at"` // 이 상세를 지은 서버 시각 - 화면의 나이(「신호 N분 전」)가 이 시각 기준이다
 	Item      model.Item       `json:"item"`
 	Card      KanbanCard       `json:"card"`
 	View      *board.View      `json:"view"`
@@ -168,10 +175,11 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	viewerID, viewer := kanbanViewer(ctx, accounts)
 	claimed := ppl.Claim != nil
 	c := board.CardOf(it, claimed, board.Bases{})
-	mark := board.MarkOf(it, claimed, 0)
+	var mark *board.Mark
 	if res.View != nil {
-		mark = res.View.Mark
-		c.Column = mark.Column
+		m := res.View.Mark
+		mark = &m
+		c.Column = m.Column
 		if c.Decision != nil {
 			c.Decision.Chosen = res.View.Chosen
 		}
@@ -185,7 +193,7 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 		}
 	}
 	facts := peopleFacts(it, c.Column, ppl.CreatedBy, workerFacts(it, c.Column, ppl.Claim, ppl.Sessions, branches), accounts)
-	out := KanbanItemView{Project: project, Item: it, View: res.View, Viewer: viewer,
+	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer,
 		Card:      KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID)},
 		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions))}
 	for _, j := range res.Judgments {
@@ -283,30 +291,33 @@ func (s *Service) BoardViewer(ctx context.Context) (KanbanViewer, []board.Person
 	return v, pick, nil
 }
 
-// boardUnfilled 는 칸반이 그린 카드의 사람 축 못 채움 누산기다(축 이름 -> 수). /metrics 의 flightdeck_board_people_unfilled_total.
+// boardUnfilled 는 서버 보드의 「사람 축 못 채움」 게이지다: 프로젝트마다 마지막으로 그린 칸반 한 장의 축별 수(board.OwedUnfilled). 렌더마다
+// 쌓지 않는다 - 같은 카드의 같은 칸을 읽기마다 다시 세면 탭 수 × 갱신 수만큼 부푼 수가 「지금 못 채운 것」을 가린다.
 type boardUnfilled struct {
 	mu sync.Mutex
-	n  map[string]uint64
+	n  map[string]map[string]int // 프로젝트 -> 축 -> 수
 }
 
-// countUnfilled 는 카드 하나의 못 채운 축을 센다.
-func (s *Service) countUnfilled(axes []string) {
-	if len(axes) == 0 {
-		return
-	}
+// setUnfilled 는 프로젝트 하나의 마지막 칸반의 못 채움으로 그 몫을 갈아 끼운다.
+func (s *Service) setUnfilled(project string, owed map[string]int) {
 	s.unfilled.mu.Lock()
 	defer s.unfilled.mu.Unlock()
 	if s.unfilled.n == nil {
-		s.unfilled.n = map[string]uint64{}
+		s.unfilled.n = map[string]map[string]int{}
 	}
-	for _, a := range axes {
-		s.unfilled.n[a]++
-	}
+	s.unfilled.n[project] = owed
 }
 
-// BoardUnfilled 는 지금까지 칸반이 그린 카드에서 못 채운 사람 축의 누적 수다(축 이름 -> 수, board.Axes 의 축만). 추가 전용이다.
-func (s *Service) BoardUnfilled() map[string]uint64 {
+// BoardUnfilled 는 프로젝트마다 마지막으로 그린 칸반의 못 채운 사람 축 수의 합이다(축 이름 -> 수, board.OwedAxes 의 축만). 게이지다 -
+// 원장 · 관측이 채우면 다음 칸반에서 줄어든다. 스펙 V2 는 이것이 0 이다.
+func (s *Service) BoardUnfilled() map[string]int {
 	s.unfilled.mu.Lock()
 	defer s.unfilled.mu.Unlock()
-	return maps.Clone(s.unfilled.n)
+	out := map[string]int{}
+	for _, axes := range s.unfilled.n {
+		for a, n := range axes {
+			out[a] += n
+		}
+	}
+	return out
 }

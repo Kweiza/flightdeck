@@ -419,7 +419,7 @@ func TestSetItemParentWiresTheTxPermit(t *testing.T) {
 	if found != 1 || wired != 1 {
 		t.Fatalf("itemParentOnce %d개 · store.Actor{Permit: permitItemParent} %d개 - 둘 다 1 이어야 한다", found, wired)
 	}
-	if a, b := parentIdemConflict(), parentIdemConflict(); a == b {
+	if a, b := txIdemConflict(), txIdemConflict(); a == b {
 		t.Fatal("부모 쓰기의 멱등 충돌 값을 요청끼리 같이 쓴다")
 	}
 	if a, b := pinIdemConflict(), pinIdemConflict(); a == b {

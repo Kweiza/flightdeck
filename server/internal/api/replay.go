@@ -27,7 +27,8 @@ const (
 	replayNeedsDeviceOwner
 	// replayNeedsAssign 은 담당자 바꾸기다 - 소유자 · 관리자 · 지금 담당자만(service.CanAssign).
 	replayNeedsAssign
-	// replayNeedsHumanAct 는 사람 동작이다 - 지금 주체 · 지금 담당자로(service.CanHumanAct).
+	// replayNeedsHumanAct 는 사람 동작이다(REST /act · 화면 /ui/act). 카드 부모와 같은 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의
+	// 재시도는 서비스가 지금 주체 · 지금 담당자 관문(authorizeHumanAct)을 지난 뒤 첫 응답 바이트를 낸다.
 	replayNeedsHumanAct
 	// replaySubprojectWrite 는 서브 프로젝트 쓰기다. 미들웨어의 멱등 표는 이 라우트의 응답을 아무것도 남기지 않는다(KeepIdemResponse) -
 	// 멱등은 개정 행이 정본이고, 같은 키의 재시도는 서비스가 처음부터 다시 지나 지금 주체로 인가를 다시 잰 뒤 그 개정을 재생한다.
@@ -39,6 +40,9 @@ const (
 	// replayItemParent 는 카드의 부모 바꾸기다. 고정과 같은 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의 재시도는 서비스가 지금
 	// 계정 · 세션 관문을 지난 뒤 첫 응답 바이트를 낸다.
 	replayItemParent
+	// replayUIAdd 는 서버 보드의 새 카드다(/ui/add). 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의 재시도는 서비스가 지금 주체 관문
+	// (requireWriterAs)을 지난 뒤 첫 응답 바이트를 낸다.
+	replayUIAdd
 )
 
 // 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
@@ -67,6 +71,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayNeedsAssign
 	case itemActPattern, uiActPattern:
 		return replayNeedsHumanAct
+	case uiAddPattern:
+		return replayUIAdd
 	case uiProjectViewPattern:
 		return replayNeedsAdmin // 옛 대시보드의 같은 쓰기(screen.ProjectViewPath)와 같은 판정 - service.SetProjectView 의 RequireAdmin
 	case subprojectWritePattern:
@@ -135,6 +141,8 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 			return false
 		}
 	case replayNeedsHumanAct:
+		// 이 라우트의 응답은 멱등 표에 안 남아(KeepIdemResponse - 업무 트랜잭션 멱등) 여기 닿지 않는다. 닿으면(판정이 바뀐 판) 처음 처리와
+		// 같은 인가를 지금 주체 · 지금 담당자로 다시 잰다 - 닫히는 쪽이다.
 		if status < 200 || status >= 300 {
 			return true // 거절의 재생은 쓰기가 아니다
 		}

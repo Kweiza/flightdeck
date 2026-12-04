@@ -56,9 +56,10 @@ type MetricsSnapshot struct {
 	DeriveCards   uint64
 	DeriveSeconds float64
 
-	// BoardUnfilled 는 서버 보드(칸반)가 그린 카드에서 못 채운 사람 축의 누계다(축 이름 -> 수, service.BoardUnfilled). V2(진행 중 카드의
-	// 작업 중 사용자 · 기기 · 브랜치 · 나이)는 worker_* 축이 0 이어야 한다. 축은 board.Axes 로 고정이라 못 채운 적이 없는 축도 0 으로 그린다.
-	BoardUnfilled map[string]uint64
+	// BoardUnfilled 는 서버 보드의 사람 축 못 채움 게이지다(축 이름 -> 수, service.BoardUnfilled - 프로젝트마다 마지막 칸반의 열린 진행 중
+	// 카드에서 원장 · 관측이 채웠어야 하는 작업 중 사용자 축, board.OwedUnfilled). V2 는 모든 축이 0 이다. 축은 board.OwedAxes 로 고정이라
+	// 못 채운 적이 없는 축도 0 으로 그린다.
+	BoardUnfilled map[string]int
 
 	// DB 는 저장 계층의 잠금 대기 · 연결 풀 대기다. 쓰기가 전역 잠금 하나에서 한 줄로 서므로, 느려질 때
 	// 「잠금 줄이 길다」와 「연결이 모자라다」를 가르는 축이 이것이다(SQLite 때 BUSY 횟수의 자리).
@@ -131,10 +132,10 @@ func RenderMetrics(s MetricsSnapshot) string {
 	b.WriteString("# TYPE flightdeck_session_card_derive_seconds_total counter\n")
 	fmt.Fprintf(&b, "flightdeck_session_card_derive_seconds_total %.6f\n", s.DeriveSeconds)
 
-	b.WriteString("# HELP flightdeck_board_people_unfilled_total 서버 보드가 그린 카드에서 사람 축을 못 채운 수(축별 - 화면은 「미확인」)\n")
-	b.WriteString("# TYPE flightdeck_board_people_unfilled_total counter\n")
-	for _, axis := range board.Axes {
-		fmt.Fprintf(&b, "flightdeck_board_people_unfilled_total{axis=%q} %d\n", axis, s.BoardUnfilled[axis])
+	b.WriteString("# HELP flightdeck_board_people_unfilled 프로젝트마다 마지막 칸반의 열린 진행 중 카드에서 채웠어야 하는데 못 채운 작업 중 사용자 축의 수(축별 - 화면은 「미확인」)\n")
+	b.WriteString("# TYPE flightdeck_board_people_unfilled gauge\n")
+	for _, axis := range board.OwedAxes {
+		fmt.Fprintf(&b, "flightdeck_board_people_unfilled{axis=%q} %d\n", axis, s.BoardUnfilled[axis])
 	}
 
 	b.WriteString("# HELP flightdeck_principal_requests_total 게이트를 지난 요청 수(주체 갈래별 - 이 프로세스가 뜬 뒤부터)\n")

@@ -307,6 +307,16 @@ func CookieSecure(p TLSPolicy, connTLS bool, forwardedProto string) bool {
 	return strings.EqualFold(strings.TrimSpace(first), "https")
 }
 
+// ExternalScheme 은 브라우저가 이 서버를 여는 스킴이다(화면 쓰기의 출처 대조 - api 의 JudgeScreenOrigin). 순수 함수다. 판정은 세션
+// 쿠키의 Secure 와 **같은 함수**(CookieSecure)다: 쿠키가 Secure 면 브라우저는 https 로 연 화면에서만 그 쿠키를 싣고, 아니면 http 다 -
+// 그래서 쿠키를 굽는 판정과 출처를 재는 판정이 갈리지 않는다(직접 http 배치 · FD_TLS=files · proxy · off 의 https 프록시 뒤가 각자 그대로 선다).
+func ExternalScheme(p TLSPolicy, connTLS bool, forwardedProto string) string {
+	if CookieSecure(p, connTLS, forwardedProto) {
+		return "https"
+	}
+	return "http"
+}
+
 // ServerTLSConfig 는 files 모드의 듣는 소켓 설정이다. 다른 모드는 nil 이다(평문 소켓). 인증서는 기동 때 한 번 읽는다 - 못 읽으면
 // 포트를 열기 전에 기동을 멈춘다. 오류에 인증서 경로는 싣지만 내용은 안 싣는다.
 func ServerTLSConfig(p TLSPolicy) (*tls.Config, error) {

@@ -115,10 +115,45 @@ func TestMyTurn(t *testing.T) {
 		{"계정 없는 주체 · 돌아간 것", PeopleFacts{CreatedBy: "bob", Column: ColumnHuman, HumanState: HumanBack}, "", HumanBack},
 		{"계정 없는 주체 · 진행 중", PeopleFacts{Column: ColumnRunning}, "", ""},
 		{"담당 칸이 빈 할 일을 빈 보는 사람과 맞대지 않는다", PeopleFacts{Column: ColumnHuman, HumanState: HumanTodo}, "alice", ""},
+		// 차례는 열이 아니라 사람 상태다 - 세션이 선점해 진행 중 열에 있는 내 담당 사람 차례 카드도 내 할 일이다(보드의 내 차례 보기가
+		// 열보다 이 판정을 먼저 본다).
+		{"선점돼 진행 중인 내 담당 할 일", PeopleFacts{Assignee: "alice", Column: ColumnRunning, HumanState: HumanTodo}, "alice", HumanTodo},
 	}
 	for _, c := range cases {
 		if got := MyTurn(c.f, c.viewer); got != c.want {
 			t.Errorf("%s: MyTurn = %q, 기대 %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestOwedUnfilled 는 /metrics 의 「사람 축 못 채움」이 세는 축 표다: 열린 진행 중 카드에 작업 중 세션의 참조가 있을 때의 작업 중 사용자
+// 축만, 띄운 세션의 브랜치(설계상 안 싣는다)는 빼고, 참조가 없는 진행 중 카드 · 다른 열 · 작성자 · 담당자는 세지 않는다.
+func TestOwedUnfilled(t *testing.T) {
+	sig := time.Now()
+	full := &WorkerFacts{Found: true, MachineName: "m", AccountID: "alice", Branch: "b", LastSignal: &sig}
+	accounts := map[string]Person{"alice": {ID: "alice", Login: "alice"}}
+	cases := []struct {
+		name string
+		f    PeopleFacts
+		want []string
+	}{
+		{"선점 세션이 다 채움", PeopleFacts{Column: ColumnRunning, Worker: full}, nil},
+		{"선점 세션의 브랜치 못 읽음", PeopleFacts{Column: ColumnRunning, Worker: &WorkerFacts{Found: true, MachineName: "m", AccountID: "alice",
+			LastSignal: &sig}}, []string{AxisWorkerBranch}},
+		{"띄운 세션의 브랜치는 설계상 비어 안 센다", PeopleFacts{Column: ColumnRunning, Worker: &WorkerFacts{Found: true, MachineName: "m",
+			AccountID: "alice", LastSignal: &sig, Dispatched: true}}, nil},
+		{"띄운 세션의 계정 못 채움은 센다", PeopleFacts{Column: ColumnRunning, Worker: &WorkerFacts{Found: true, MachineName: "m",
+			LastSignal: &sig, Dispatched: true}}, []string{AxisWorkerAccount}},
+		{"참조한 세션 행이 없다", PeopleFacts{Column: ColumnRunning, Worker: &WorkerFacts{}},
+			[]string{AxisWorkerAccount, AxisWorkerMachine, AxisWorkerBranch, AxisWorkerAge}},
+		{"작업 중 세션 참조가 없는 진행 중(사람이 옮김)", PeopleFacts{Column: ColumnRunning}, nil},
+		{"사람 차례의 작성자 · 담당자 미확인은 이 계측 밖", PeopleFacts{Column: ColumnHuman, HumanState: HumanTodo, CreatedBy: "ghost"}, nil},
+		{"끝남은 세지 않는다", PeopleFacts{Column: ColumnDone, Worker: &WorkerFacts{}}, nil},
+	}
+	for _, c := range cases {
+		c.f.Accounts = accounts
+		if got := OwedUnfilled(c.f, PeopleOf(c.f)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: OwedUnfilled = %v, 기대 %v (Unfilled %v)", c.name, got, c.want, PeopleOf(c.f).Unfilled)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -38,6 +39,10 @@ type HumanActInput struct {
 	Choice string // choose: 본문의 선택 보기 하나
 	To     string // move: 옮길 열(board.ColumnWaiting · ColumnHuman · ColumnRunning)
 	Text   string // note: 댓글
+
+	// Idem 은 이 동작의 멱등 몫이다(api 가 미들웨어에서 받은 키 · 지문 - 카드 부모와 같은 업무 트랜잭션 멱등). 키가 비면(서버 안 호출)
+	// 기록을 안 읽고 안 쓴다.
+	Idem TxIdem
 }
 
 // HumanActLabels 는 꼬리표의 앞뒤와 실제로 바뀐 몫이다(LabelResult 와 같은 꼴 - 바뀌지 않았으면 Added · Removed 가 빈다).
@@ -227,19 +232,35 @@ func humanActView(t *store.Tx, it model.Item) (board.View, model.HumanTurn, erro
 //
 //  1. 요청 꼴(checkHumanActInput) - 잠금 밖, 원장을 안 읽는다.
 //  2. 지금 주체(RequireActor) · 항목(없으면 404) · 인가(authorizeHumanAct - 지금 주체 · 지금 담당자, 403).
-//  3. 닫힘(상태 동작 셋만 409 item_closed - 댓글은 닫힌 카드에도 남는다) · 표지 대조(judgeHumanAct) · 보기(본문의 선택 줄).
-//  4. 꼬리표(planLabelWrite - 이름 · 배타 · 담당자 기본값, add · label 과 같은 길) · 노트(addNoteTx, 세션 없음 - 고르기 · 했어면
+//  3. 같은 키의 기록이면 재생(첫 응답 바이트) · 다른 요청이면 409(replayTxIdem) - 재생도 2 의 지금 관문 뒤다.
+//  4. 닫힘(상태 동작 셋만 409 item_closed - 댓글은 닫힌 카드에도 남는다) · 표지 대조(judgeHumanAct) · 보기(본문의 선택 줄).
+//  5. 꼬리표(planLabelWrite - 이름 · 배타 · 담당자 기본값, add · label 과 같은 길) · 노트(addNoteTx, 세션 없음 - 고르기 · 했어면
 //     사람 동작 기록도 같은 Tx 에 남는다).
-//  5. 같은 Tx 에서 다시 읽은 항목 · 표지를 낸다.
-func (s *Service) HumanAct(ctx context.Context, in HumanActInput) (HumanActResult, error) {
+//  6. 같은 Tx 에서 다시 읽은 항목 · 표지를 내고, 그 응답 바이트를 같은 Tx 의 멱등 기록으로 남긴다(sealTxIdem).
+//
+// ★ 멱등 정본은 이 업무 트랜잭션이다(카드 부모 · 고정과 같은 TxIdem). 미들웨어가 커밋 뒤에 남기면 그 틈에 재기동이 끼었을 때 같은 키의
+// 재시도가 판단(추가 전용)을 하나 더 남긴다. 거절은 아무것도 안 남긴다(트랜잭션이 되감긴다) - 지금 표지를 싣는 409 도 같은 키에 굳지 않는다.
+func (s *Service) HumanAct(ctx context.Context, in HumanActInput) (TxOutcome[HumanActResult], error) {
 	in = in.normalized()
 	if in.Project == "" || in.ItemID == "" {
-		return HumanActResult{}, &RefusedError{What: "act", Reason: "프로젝트나 항목 id 가 비었다",
+		return TxOutcome[HumanActResult]{}, &RefusedError{What: "act", Reason: "프로젝트나 항목 id 가 비었다",
 			Guidance: "요청 본문의 project 와 경로의 항목 id 를 채워라."}
 	}
 	if err := checkHumanActInput(in); err != nil {
-		return HumanActResult{}, err
+		return TxOutcome[HumanActResult]{}, err
 	}
+	out, err := retakeTxIdem(func(attempt int) (TxOutcome[HumanActResult], error) { return s.humanActOnce(ctx, in, attempt) })
+	if err != nil {
+		return TxOutcome[HumanActResult]{}, err
+	}
+	s.log.InfoContext(ctx, "사람 동작", "project", in.Project, "item", clip(in.ItemID, 64), "mode", in.Action,
+		"unchanged", out.Result.Unchanged, "replayed", out.Replayed)
+	return out, nil
+}
+
+// humanActOnce 는 HumanAct 의 쓰기 트랜잭션 한 번이다(판정 순서는 HumanAct 의 주석).
+func (s *Service) humanActOnce(ctx context.Context, in HumanActInput, attempt int) (TxOutcome[HumanActResult], error) {
+	var out TxOutcome[HumanActResult]
 	res := HumanActResult{Action: in.Action}
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
@@ -257,6 +278,10 @@ func (s *Service) HumanAct(ctx context.Context, in HumanActInput) (HumanActResul
 		if err := authorizeHumanAct(now, owner, cur.Assignee, in.Action); err != nil {
 			return err
 		}
+		if done, err := replayTxIdem(t, in.Idem, txIdemConflict(), &out); done || err != nil {
+			return err
+		}
+		seal := func() error { return sealTxIdem(s, t, in.Idem, attempt, http.StatusOK, res, &out) }
 		// 댓글은 표지를 맞대지 않는다(닫힌 카드에도 남는다) - 쓰기 전 표지를 안 읽고, 쓴 뒤 한 번만 읽는다.
 		var view board.View
 		if in.Action != board.ActNote {
@@ -288,7 +313,7 @@ func (s *Service) HumanAct(ctx context.Context, in HumanActInput) (HumanActResul
 			if len(d.Add)+len(d.Rm) == 0 {
 				res.Unchanged = true
 				res.Item, res.Assignee, res.View = cur, cur.Assignee, view
-				return nil // 이미 그 열이다 - 꼬리표도 노트도 안 쓴다
+				return seal() // 이미 그 열이다 - 꼬리표도 노트도 안 쓴다(응답은 같은 키의 재시도가 받도록 남긴다)
 			}
 			add, rm = d.Add, d.Rm
 		}
@@ -324,12 +349,10 @@ func (s *Service) HumanAct(ctx context.Context, in HumanActInput) (HumanActResul
 			return err
 		}
 		res.Item, res.Assignee = after, after.Assignee
-		return nil
+		return seal()
 	})
 	if err != nil {
-		return HumanActResult{}, err
+		return TxOutcome[HumanActResult]{}, err
 	}
-	s.log.InfoContext(ctx, "사람 동작", "project", in.Project, "item", clip(in.ItemID, 64), "mode", in.Action,
-		"unchanged", res.Unchanged)
-	return res, nil
+	return out, nil
 }

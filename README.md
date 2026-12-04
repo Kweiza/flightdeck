@@ -336,14 +336,17 @@ of the MCP instructions. Install, configuration and the full convention: [board/
 **Server board.** The server serves the same kanban at its root (`/`) - nothing to install; open the server address in a
 browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card carries its author and
 assignee, and a running card also carries the working account · device · branch · signal age. A field the ledger does not have is
-shown as 「미확인」 (unknown). The first screen is "my turn" (human-turn cards assigned to you, and cards you created that came back)
-and widens with 「전체 보기」 (show all) or `?view=all`. Clicking a card opens its body, decision bundle, full judgments and revision
-history. You can act right there: pick an option (with one more confirm), press 「했어」 (done), comment (⌘/Ctrl+Enter), move a card
-between columns (drag on the kanban or the detail menu; done is closed by the coordinator), change the assignee, and hand work to the
-coordinating session with 「새 카드」 (new card) in the header (admins can also pin · archive the project). Writes come only from a
-browser sign-in - requests that carry a device token or the server token in the Authorization header are refused. If the card changed
-in the meantime nothing is written and the screen redraws the current state. Progress · lanes · reclaim live at `/dashboard`. The board
-screen is Korean only for now (even with `FD_LANG=en`).
+shown as 「미확인」 (unknown). The first screen is "my turn" (human-turn cards assigned to you - claimed running ones too - and cards
+you created that came back) and widens with 「전체 보기」 (show all) or `?view=all`. Clicking a card opens its body, decision bundle, full
+judgments and revision history. You can act right there: pick an option (with one more confirm - also on a card that has only a
+`선택:` line and no decision bundle), press 「했어」 (done), comment (⌘/Ctrl+Enter), move a card between columns (drag on the kanban or
+the detail menu; done is closed by the coordinator), change the assignee, and hand work to the coordinating session with 「새 카드」
+(new card) in the header (admins can also pin · archive the project). Writes come only from a browser sign-in - requests that carry a
+device token or the server token in the Authorization header are refused. If the card changed in the meantime nothing is written and
+the screen redraws the current state; if its body was edited or it was closed, pick · done · move stay blocked until the detail is
+read again. A write whose answer never arrived (dropped connection, timeout, 5xx) goes out as the same request when you press the same
+button again, so it is not written twice (even across a server restart). A redraw keeps the field you were choosing and the comment you
+were typing. Progress · lanes · reclaim live at `/dashboard`. The board screen is Korean only for now (even with `FD_LANG=en`).
 
 ## codex
 

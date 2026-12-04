@@ -1,9 +1,12 @@
 "use strict";
 // 보드 페이지(assets/board/index.html)의 순수 덩이(fd:pure:start ~ fd:pure:end) 시험이다. Go 시험(board_test.go 의 TestBoardPureJS)이
-// 그 덩이를 떼어 파일로 쓰고 이 파일에 넘긴다: node board_pure_test.js <덩이 파일>. 끝에 「OK <수>」 한 줄을 찍는다.
+// 그 덩이와 스크립트 전체를 떼어 파일로 쓰고 이 파일에 넘긴다: node board_pure_test.js <덩이 파일> <스크립트 전체 파일>. 스크립트 전체는
+// 돌리지 않고 구문만 잰다(문서 없이 못 돈다 - 순수 덩이 밖의 구문 오류가 페이지를 통째로 세우는 것을 막는다). 끝에 「OK <수>」 한 줄을 찍는다.
 const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
+
+new vm.Script(fs.readFileSync(process.argv[3], "utf8"), { filename: "board-script.js" }); // 구문 오류면 여기서 던진다
 
 const ctx = vm.createContext({ URL });
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
@@ -74,17 +77,19 @@ const cards = [
   { id: "h2", title: "남의 할 일", summary: "", column: "owner", owner_state: "todo", my_turn: "", labels: [], status_labels: ["status:human"], owner: [], commits: [] },
   { id: "h3", title: "돌아온 것", summary: "", column: "owner", owner_state: "back", my_turn: "back", labels: [], status_labels: ["status:human-done"], owner: [], commits: [] },
   { id: "r1", title: "도는 것", summary: "", column: "running", owner_state: "", my_turn: "", labels: ["ui", "api"], status_labels: [], owner: [], commits: [] },
+  // 선점돼 진행 중 열에 간 내 담당 사람 차례 카드 - 서버 my_turn 은 열과 무관하게 todo 다(board.MyTurn)
+  { id: "r2", title: "선점된 내 할 일", summary: "", column: "running", owner_state: "todo", my_turn: "todo", labels: [], status_labels: ["status:human"], owner: [], commits: [] },
   { id: "d1", title: "끝난 것", summary: "", column: "done", owner_state: "", my_turn: "", labels: [], status_labels: [], owner: [], commits: [{ sha: "abc1234" }] },
 ];
 const ids = (g) => J(Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.map((c) => c.id)])));
 
 test("groupCards 전체 보기는 열 · 사람 차례 묶음으로 가른다", () => {
   assert.deepEqual(ids(P.groupCards(cards, false, "", "")),
-    { waiting: ["w1"], todo: ["h1", "h2"], back: ["h3"], running: ["r1"], done: ["d1"] });
+    { waiting: ["w1"], todo: ["h1", "h2"], back: ["h3"], running: ["r1", "r2"], done: ["d1"] });
 });
 
-test("groupCards 내 차례는 서버가 정한 my_turn 만 남긴다", () => {
-  assert.deepEqual(ids(P.groupCards(cards, true, "", "")), { waiting: [], todo: ["h1"], back: ["h3"], running: [], done: [] });
+test("groupCards 내 차례는 열보다 서버가 정한 my_turn 을 먼저 본다 - 선점된 내 담당 카드도 보인다", () => {
+  assert.deepEqual(ids(P.groupCards(cards, true, "", "")), { waiting: [], todo: ["h1", "r2"], back: ["h3"], running: [], done: [] });
 });
 
 test("검색은 제목 · id · 요약 · 커밋 · 꼬리표 · 할 일을 본다, 꼬리표 거르기는 칩만 본다", () => {
@@ -264,6 +269,156 @@ test("프로젝트를 바꾸면 앞 SSE 를 닫고 새로 붙는다", async () =
   assert.equal(h.loads.length, 1);
 });
 
+test("실패 중 온 SSE 사건은 읽지 않는다 - 읽기는 물러남 타이머가 한다", async () => {
+  const h = harness();
+  h.r.start("p");
+  await flush();
+  await h.answer(500);
+  h.sources[0].onopen();
+  for (let i = 0; i < 5; i++) h.sources[0].onmessage();
+  await flush();
+  assert.equal(h.loads.length, 0);
+  assert.deepEqual(h.pending(), [30000]); // 300 ms 묶기 타이머도 없다
+  h.fire(30000);
+  await flush();
+  assert.equal(h.loads.length, 1);
+  await h.answer(500);
+  assert.equal(h.last().fails, 2);
+  assert.deepEqual(h.pending(), [60000]);
+});
+
+test("실패한 읽기 중 온 사건은 끝나자마자 다시 읽지 않는다 - 물러남을 건너뛰지 않는다", async () => {
+  const h = harness();
+  h.r.start("p");
+  await flush();
+  h.sources[0].onmessage();
+  h.fire(300);
+  await flush();
+  assert.equal(h.loads.length, 1); // 앞 읽기가 아직 안 끝났다 - 사건은 again 표지만
+  await h.answer(500);
+  assert.equal(h.loads.length, 0);
+  assert.deepEqual(h.pending(), [30000]);
+});
+
+test("300 ms 묶기는 첫 사건 기준이다 - 뒤 사건이 타이머를 되감지 않는다", async () => {
+  const h = harness();
+  h.r.start("p");
+  await flush();
+  await h.answer(200);
+  h.sources[0].onopen();
+  h.sources[0].onmessage();
+  const first = [...h.timers.entries()].find(([, t]) => t.ms === 300)[0];
+  h.sources[0].onmessage();
+  h.sources[0].onmessage();
+  const now = [...h.timers.entries()].filter(([, t]) => t.ms === 300).map(([id]) => id);
+  assert.deepEqual(now, [first]);
+});
+
+test("SSE 가 끊겼다 다시 열리면 한 번 다시 읽는다(처음 열림은 아니다)", async () => {
+  const h = harness();
+  h.r.start("p");
+  await flush();
+  await h.answer(200);
+  h.sources[0].onopen();
+  await flush();
+  assert.equal(h.loads.length, 0);
+  h.sources[0].onerror();
+  h.sources[0].onopen();
+  await flush();
+  assert.equal(h.loads.length, 1);
+  await h.answer(200);
+  assert.deepEqual(h.pending(), [60000]);
+});
+
+test("프로젝트를 바꾼 뒤(load 안에서 불러도) 옛 세대의 답은 새 세대의 실패 수 · 다시 읽기를 건드리지 않는다", async () => {
+  const h = harness();
+  h.r.start("a");
+  await flush();
+  assert.equal(h.loads.length, 1);
+  h.r.start("b"); // 앞 읽기가 나가 있는 동안 - 새 세대는 기다리지 않고 곧바로 읽는다
+  await flush();
+  assert.equal(h.loads.length, 2);
+  await h.answer(500); // 옛 세대의 실패
+  assert.equal(h.loads.length, 1);
+  assert.deepEqual(h.pending(), []); // 옛 답이 물러남 타이머를 걸지 않았다(새 세대의 읽기가 아직 나가 있다)
+  await h.answer(200);
+  assert.deepEqual(h.pending(), [30000]);
+  assert.equal(h.last().fails, 0);
+  assert.equal(h.loads.length, 0);
+});
+
+test("고를 프로젝트가 없으면 SSE 없이 폴링하고, 실패하면 물러난다", async () => {
+  const h = harness();
+  h.r.start("");
+  await flush();
+  assert.equal(h.sources.length, 0);
+  assert.equal(h.loads.length, 1);
+  await h.answer(0);
+  assert.deepEqual(h.pending(), [30000]);
+  h.fire(30000);
+  await flush();
+  await h.answer(500);
+  assert.deepEqual(h.pending(), [60000]);
+  h.fire(60000);
+  await flush();
+  await h.answer(200); // 빈 목록도 200 이다 - 폴링을 이어 간다
+  assert.deepEqual(h.pending(), [30000]);
+});
+
+// ---- 요청 한 번(P.requestJSON) ----
+function net(opts) {
+  opts = opts || {};
+  const timers = new Map();
+  let seq = 0;
+  class FakeAbort {
+    constructor() { const sig = { aborted: false, on: [] }; this.signal = sig; }
+    abort() { this.signal.aborted = true; this.signal.on.forEach((f) => f()); }
+  }
+  return {
+    timers,
+    env: {
+      send: opts.send,
+      AbortController: opts.noAbort ? null : FakeAbort,
+      setTimeout: (f, ms) => { const id = ++seq; timers.set(id, { f, ms }); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+      timeout: 20000,
+    },
+  };
+}
+const res = (status, json) => ({ status, json: () => json });
+
+test("requestJSON: JSON 객체 · 2xx 인데 JSON 아님 · 4xx · 5xx 본문 없음 · 닿지 못함", async () => {
+  const one = async (send) => { const n = net({ send }); const r = J(await P.requestJSON(n.env, "u", {})); return [r, n.timers.size]; };
+  assert.deepEqual(await one(async () => res(200, Promise.resolve({ a: 1 }))), [{ status: 200, body: { a: 1 } }, 0]); // 끝나면 기한 타이머를 걷는다
+  assert.deepEqual(await one(async () => res(200, Promise.reject(new Error("html")))), [{ status: 0, body: null }, 0]);
+  assert.deepEqual(await one(async () => res(200, Promise.resolve("글"))), [{ status: 0, body: null }, 0]); // JSON 이어도 객체가 아니다
+  assert.deepEqual(await one(async () => res(200, Promise.resolve(null))), [{ status: 0, body: null }, 0]);
+  assert.deepEqual(await one(async () => res(404, Promise.resolve({ error: { code: "x" } }))), [{ status: 404, body: { error: { code: "x" } } }, 0]);
+  assert.deepEqual(await one(async () => res(502, Promise.reject(new Error("html")))), [{ status: 502, body: null }, 0]);
+  assert.deepEqual(await one(async () => { throw new Error("net"); }), [{ status: 0, body: null }, 0]);
+});
+
+test("requestJSON: 기한을 넘기면 끊고 닿지 못함(0)이다 - 머리만 오고 본문이 멈춰도", async () => {
+  let init = null;
+  const n = net({ send: (u, i) => { init = i; return new Promise((_, reject) => i.signal.on.push(() => reject(new Error("abort")))); } });
+  const p = P.requestJSON(n.env, "u", {});
+  await flush();
+  assert.equal([...n.timers.values()][0].ms, 20000);
+  assert.ok(init.signal); // 요청에 끊는 신호를 실었다
+  [...n.timers.values()][0].f();
+  assert.deepEqual(J(await p), { status: 0, body: null });
+  let bodyAbort = null;
+  const n2 = net({ send: async (u, i) => ({ status: 200, json: () => new Promise((_, reject) => { bodyAbort = reject; i.signal.on.push(() => reject(new Error("abort"))); }) }) });
+  const p2 = P.requestJSON(n2.env, "u", {});
+  await flush();
+  assert.ok(bodyAbort);
+  [...n2.timers.values()][0].f();
+  assert.deepEqual(J(await p2), { status: 0, body: null });
+  const n3 = net({ noAbort: true, send: async () => res(200, Promise.resolve({ ok: 1 })) });
+  assert.deepEqual(J(await P.requestJSON(n3.env, "u", {})), { status: 200, body: { ok: 1 } }); // 끊는 길이 없는 브라우저도 선다
+  assert.equal(n3.timers.size, 0);
+});
+
 test("backoff 표", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 9].map(P.backoff), [0, 30000, 60000, 120000, 240000, 300000, 300000]);
 });
@@ -314,9 +469,13 @@ test("쓰기 응답의 갈래: 성공 · 지금 표지 거절 · 확정 거절 �
   assert.equal(P.outcome({ status: 409, body: err("rev_mismatch", { rev: 2 }) }), "conflict");
   assert.equal(P.outcome({ status: 409, body: err("idempotency_key_reused") }), "refused"); // current 없는 409 는 그냥 거절
   assert.equal(P.outcome({ status: 403, body: err("account_screen_only") }), "refused");
+  assert.equal(P.outcome({ status: 404, body: err("not_found") }), "refused");
   assert.equal(P.outcome({ status: 0, body: null }), "unknown"); // 닿지 못함
   assert.equal(P.outcome({ status: 502, body: null }), "unknown"); // 상태는 왔는데 본문을 못 읽음
   assert.equal(P.outcome({ status: 500, body: { nope: 1 } }), "unknown");
+  // 5xx 는 오류 본문을 실어도 결과 모름이다 - 앞단의 502 · 504 는 원장 커밋 뒤에도 난다(키를 붙들어 같은 요청으로 다시 보낸다)
+  for (const st of [500, 502, 503, 504]) assert.equal(P.outcome({ status: st, body: err("store_unavailable") }), "unknown", st);
+  assert.equal(P.outcome({ status: 302, body: err("x") }), "unknown"); // 4xx 가 아닌 것은 확정 거절이 아니다
   assert.equal(P.outcome(null), "unknown");
 });
 
@@ -325,6 +484,74 @@ test("409 의 지금 표지는 개정 번호가 같을 때만 그대로 쓴다",
   assert.equal(P.adoptCurrent({ rev: 3, column: "owner" }, { rev: 4, column: "owner" }), false);
   assert.equal(P.adoptCurrent(null, { rev: 3 }), false);
   assert.equal(P.adoptCurrent({ rev: 3 }, undefined), false);
+});
+
+test("쓰기 답의 표지: 개정이 같고 열려 있을 때만 표지를 갈아 끼우고, 아니면 다시 읽는다(성공 · 409 같은 규칙)", () => {
+  const seen = { rev: 3, column: "owner", turn: 1 };
+  assert.equal(P.nextView(seen, { rev: 3, column: "owner", turn: 2 }, ""), "adopt"); // 성공 - 본문 그대로
+  assert.equal(P.nextView(seen, { rev: 4, column: "owner", turn: 1 }, ""), "reload"); // 성공인데 그사이 본문이 고쳐졌다
+  assert.equal(P.nextView(seen, { rev: 3, column: "running" }, "column_mismatch"), "adopt");
+  assert.equal(P.nextView(seen, { rev: 4, column: "owner" }, "rev_mismatch"), "reload");
+  assert.equal(P.nextView(seen, { rev: 3, column: "owner" }, "item_closed"), "reload"); // 닫힘은 표지만으로 못 그린다
+  assert.equal(P.nextView(seen, { rev: 3, column: "done" }, "not_human_turn"), "reload");
+  assert.equal(P.nextView(null, { rev: 3, column: "owner" }, ""), "reload");
+});
+
+test("상세의 쓰기 자리: 다시 읽는 중이면 표지를 싣는 단추를 막고, 닫힌 카드는 댓글만", () => {
+  const d = (state, view, stale) => ({ card: { state }, view, stale });
+  const todo = { rev: 1, column: "owner", human_state: "todo", acted: false };
+  assert.deepEqual(J(P.slotsOf(d("open", todo, false))), { move: true, assignee: true, act: true, choose: true, comment: true, stale: false });
+  assert.deepEqual(J(P.slotsOf(d("claimed", todo, true))), { move: false, assignee: true, act: false, choose: false, comment: true, stale: true });
+  assert.deepEqual(J(P.slotsOf(d("done", todo, false))), { move: false, assignee: false, act: false, choose: false, comment: true, stale: false });
+  assert.deepEqual(J(P.slotsOf(d("dropped", todo, true))), { move: false, assignee: false, act: false, choose: false, comment: true, stale: false });
+  assert.deepEqual(J(P.slotsOf(d("open", null, false))), { move: false, assignee: true, act: false, choose: false, comment: true, stale: false });
+  assert.deepEqual(J(P.slotsOf(d("open", { ...todo, acted: true }, false))), { move: true, assignee: true, act: false, choose: false, comment: true, stale: false });
+});
+
+test("고르기 단추: 결정 묶음은 선택: 짝이 있는 보기만, 묶음이 없으면 선택: 줄의 보기 그대로", () => {
+  const dec = { decision: { options: [{ name: "가 안", choice: "A" }, { name: "짝 없음", choice: "" }, { name: "나 안", choice: "B" }] }, choices: ["A", "B", "C"] };
+  assert.deepEqual(J(P.choicesOf(dec)), ["A", "B"]);
+  assert.deepEqual(J(P.choicesOf({ decision: null, choices: ["예", "아니오"] })), ["예", "아니오"]);
+  assert.deepEqual(J(P.choicesOf({ decision: null, choices: null })), []);
+  assert.deepEqual(J(P.choicesOf({ decision: { options: [{ name: "x" }] }, choices: ["x"] })), []);
+});
+
+test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, 다른 프로젝트에는 못 놓고, 화면 상태를 비운다", () => {
+  const c = { project: "a", id: "x", mark: { rev: 2, column: "waiting" } };
+  const drag = J(P.dragOf(c));
+  assert.deepEqual(drag, { project: "a", id: "x", mark: { rev: 2, column: "waiting" } });
+  c.mark.rev = 9; // 묶은 뒤 칸반이 다시 그려져도 끈 때의 표지 그대로
+  assert.equal(drag.mark.rev, 2);
+  assert.equal(P.dragOf({ project: "a", id: "x", mark: null }), null); // 표지 없는 카드는 끌지 않는다
+  assert.equal(P.canDrop(drag, "a", "running"), true);
+  assert.equal(P.canDrop(drag, "b", "running"), false); // 전환 틈: 앞 프로젝트 카드를 새 프로젝트로 놓지 않는다
+  assert.equal(P.canDrop(drag, "a", "waiting"), false); // 제자리
+  assert.equal(P.canDrop(drag, "a", "done"), false); // 끝남은 놓는 자리가 아니다
+  assert.equal(P.canDrop(null, "a", "running"), false);
+  const S = { project: "a", board: {}, done: 90, drag, boardStale: true, item: "x", detail: {}, confirm: {}, commentBox: {},
+              drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 4, seqI: 7 };
+  P.resetForProject(S, "b");
+  assert.deepEqual(J(S), { project: "b", board: null, done: P.DONE_STEP, drag: null, boardStale: false, item: "", detail: null, confirm: null,
+                           commentBox: null, drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 5, seqI: 8 });
+});
+
+test("카드마다 붙드는 것(초안 · 고른 값)은 프로젝트와 id 로 갈리고, 다시 그린 칸은 사람이 고른 값을 되살린다", () => {
+  assert.notEqual(P.cardKey("a", "x"), P.cardKey("b", "x"));
+  assert.notEqual(P.cardKey("a", "x"), P.cardKey("a", "y"));
+  assert.equal(P.cardKey("a", "x"), P.cardKey("a", "x"));
+  assert.equal(P.pickValue("running", ["owner", "running"], "owner"), "running");
+  assert.equal(P.pickValue(undefined, ["owner", "running"], "owner"), "owner");
+  assert.equal(P.pickValue("waiting", ["owner", "running"], "owner"), "owner"); // 그사이 그 열로 갔다 - 보기에 없다
+  assert.equal(P.pickValue("", ["al", "bo"], ""), ""); // 빈 보기(바꿀 사람 고르기)는 그대로 빈 값
+});
+
+test("댓글이 선 뒤에는 보낸 부분만 지우고 보내는 동안 더 친 글은 남긴다", () => {
+  assert.equal(P.draftAfterSend("첫 댓글", "첫 댓글"), "");
+  assert.equal(P.draftAfterSend("  첫 댓글  ", "첫 댓글"), "");
+  assert.equal(P.draftAfterSend("첫 댓글\n다음 댓글", "첫 댓글"), "다음 댓글");
+  assert.equal(P.draftAfterSend("첫 댓글 더", "첫 댓글"), "더");
+  assert.equal(P.draftAfterSend("고친 댓글", "첫 댓글"), "고친 댓글"); // 보내는 사이 앞을 고쳤다 - 하나도 안 지운다
+  assert.equal(P.draftAfterSend("", "첫 댓글"), "");
 });
 
 test("댓글 보내기 키는 ⌘/Ctrl+Enter 이고 한글 조합 중에는 아니다", () => {
