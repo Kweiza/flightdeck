@@ -47,6 +47,7 @@ RUNNERS = {
     "card": ({"name", "item", "claimed", "bases", "want"}, lambda c: B.card_of(c["item"], claimed(c), c["bases"])),
     "human_note_act": ({"name", "judgment", "want"}, lambda c: B.human_note_act(c["judgment"])),
     "move_labels": ({"name", "to", "want"}, lambda c: move_plan(B.move_labels(c["to"]))),
+    "children_closed": ({"name", "state", "family", "want"}, lambda c: B.children_closed(c["state"], c["family"])),
 }
 # 글자 규칙 셋(Go 의 pytext.go 가 옮긴 것). 공백 · 줄 끝은 유니코드 전 범위를 표와 맞대고, 낱말 글자는 표본이다.
 CHAR_KINDS = ("py_space", "py_line_break", "py_word")

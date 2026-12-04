@@ -44,16 +44,20 @@ type ProgressCoordSession struct {
 	board.ProgressSessionFacts
 	Project   string  `json:"project"`    // ④ 칸이면 워크스페이스 루트 프로젝트다
 	LaunchRel *string `json:"launch_rel"` // 띄운 자리(저장소 뿌리 기준, "" = 뿌리, null = 모른다)
+	// Account 는 그 세션의 계정이다(칸반 · 카드 상세의 줄 - 진행 화면은 사람 묶음이 계정이라 싣지 않는다). nil 이면 미확인이다.
+	Account *board.Person `json:"account,omitempty"`
 }
 
-// ProgressCoordinator 는 「프로젝트 몫 카드의 알림이 가는 칸」이다(judge.DoorbellLadder - 카드 세션 없음 · 갈래 없음인 카드). Rung 이 0 이면
-// 조정 세션이 한 곳도 없다(전달 대기). Degraded 면 갈래 재료를 못 읽어 ③ · ④ 를 판정하지 않았다(① · ⑤ 만). 후보는 모든 기계다 -
-// 초인종은 U-NOTIFY 전까지 보드가 도는 기계의 후보만 본다.
+// ProgressCoordinator 는 「카드 하나의 알림이 가는 칸」이다(judge.DoorbellLadder 의 첫 칸 - ladderHead). 진행 화면은 프로젝트 몫 카드(카드
+// 세션 없음 · 갈래 없음), 칸반 갈래 머리는 갈래마다의 빈 카드, 카드 상세는 그 카드다. Rung 이 0 이면 조정 세션이 한 곳도 없다(전달 대기).
+// Subproject 는 ② 칸일 때만 그 서브 프로젝트 이름이다. Degraded 면 갈래 재료를 못 읽어 ② · ③ · ④ 를 판정하지 않았다(① · ⑤ 만). 후보는 모든
+// 기계다 - 초인종은 U-NOTIFY 전까지 보드가 도는 기계의 후보만 본다.
 type ProgressCoordinator struct {
-	Rung     int                    `json:"rung"`
-	Name     string                 `json:"name"`
-	Degraded bool                   `json:"degraded"`
-	Sessions []ProgressCoordSession `json:"sessions"`
+	Rung       int                    `json:"rung"`
+	Name       string                 `json:"name"`
+	Subproject string                 `json:"subproject,omitempty"`
+	Degraded   bool                   `json:"degraded"`
+	Sessions   []ProgressCoordSession `json:"sessions"`
 }
 
 // ProgressClaim 은 살아 있는 선점 하나(회수 대상)다. Since 와 Holder 가 화면의 본 선점(회수 기대값)이다. CloseDeclared 가 nil 이면 종료
@@ -131,7 +135,7 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 	if err != nil {
 		return ProgressView{}, err
 	}
-	snap, err := s.st.BoardSnapshot(ctx, project, 1)
+	snap, err := s.st.BoardSnapshot(ctx, project, 1, store.BoardAxes{})
 	if err != nil {
 		return ProgressView{}, err
 	}
@@ -178,31 +182,38 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 }
 
 // progressRows 는 진행 줄에 필요한 세션 칸(기기 · 계정 · 신호 · 상태)이다: 스냅숏에 든 것(선점 · 띄운 세션)에 창 안 세션 · 조정 세션을
-// 더한다(같은 readBoardSessions - sessionAccountSQL 한 벌).
+// 더한다(addSessions - sessionAccountSQL 한 벌).
 func (s *Service) progressRows(ctx context.Context, bv BoardView, snap store.BoardSnapshot, coordIDs []string) (map[string]store.BoardSession, error) {
-	rows := snap.Sessions
-	var missing []string
+	ids := make([]string, 0, len(bv.Sessions)+len(coordIDs))
 	for _, c := range bv.Sessions {
-		if _, ok := rows[c.View.Session.ID]; !ok {
-			missing = append(missing, c.View.Session.ID)
-		}
+		ids = append(ids, c.View.Session.ID)
 	}
-	for _, id := range coordIDs {
+	if err := s.addSessions(ctx, snap.Sessions, append(ids, coordIDs...)); err != nil {
+		return nil, err
+	}
+	return snap.Sessions, nil
+}
+
+// addSessions 는 세션 칸 rows 에 없는 id 만 더 읽어 채운다(store.BoardSessions - 칸반 스냅숏과 같은 질의). 진행 화면의 줄 · 칸반과 카드
+// 상세의 조정 세션 줄이 같이 쓴다.
+func (s *Service) addSessions(ctx context.Context, rows map[string]store.BoardSession, ids []string) error {
+	var missing []string
+	for _, id := range ids {
 		if _, ok := rows[id]; !ok {
 			missing = append(missing, id)
 		}
 	}
 	if len(missing) == 0 {
-		return rows, nil
+		return nil
 	}
 	more, err := s.st.BoardSessions(ctx, missing)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for id, r := range more {
 		rows[id] = r
 	}
-	return rows, nil
+	return nil
 }
 
 // progressFacts 는 진행 묶음(board.ProgressTree)의 입력이다: 세션 줄(창 안 → 창 밖 선점 → 선점 · 띄운 세션 순으로 처음 본 것), 그 표,
@@ -321,43 +332,86 @@ func (s *Service) progressClaims(ctx context.Context, project string, snap store
 	return out
 }
 
-// progressCoordinator 는 프로젝트 몫 카드의 받는 세션 첫 칸이다(Doorbell 과 같은 갈래 재료 · 사다리, 후보만 모든 기계). 못 읽으면 nil 과
-// 실패 한 줄이다. 둘째 반환은 그 칸 세션 id 들이다(세션 칸을 함께 읽는다).
+// progressCoordinator 는 프로젝트 몫 카드의 받는 세션 첫 칸이다(ladderHead - 빈 카드). 못 읽으면 nil 과 실패 한 줄이다. 둘째 반환은 그 칸
+// 세션 id 들이다(세션 칸을 함께 읽는다).
 func (s *Service) progressCoordinator(ctx context.Context, project string, d *derive) (*ProgressCoordinator, []string) {
 	var out *ProgressCoordinator
-	var ids []string
 	err := s.st.ReadTx(ctx, func(r store.Reader) error {
-		in := judge.LadderInput{Project: project}
-		known, err := s.doorbellBranches(ctx, r, store.DoorbellCard{}, &in)
-		if err != nil {
+		var err error
+		if out, err = s.ladderHead(ctx, r, project, store.DoorbellCard{}, nil); err != nil {
 			return err
 		}
-		cands, err := store.CoordinatorCandidatesIn(ctx, r, project)
-		if err != nil {
-			return err
-		}
-		in.Candidates = ladderCandidates(cands)
-		bySession := map[string]model.Session{}
-		for _, c := range cands {
-			bySession[c.Session.ID] = c.Session
-		}
-		out = &ProgressCoordinator{Degraded: !known, Sessions: []ProgressCoordSession{}}
-		if rungs := judge.DoorbellLadder(in); len(rungs) > 0 {
-			out.Rung, out.Name = rungs[0].Rung, rungs[0].Name
-			for _, inbox := range rungs[0].Sessions {
-				sess := bySession[inbox.SessionID]
-				out.Sessions = append(out.Sessions, ProgressCoordSession{ProgressSessionFacts: board.ProgressSessionFacts{ID: inbox.SessionID},
-					Project: sess.Project, LaunchRel: sess.LaunchRel})
-				ids = append(ids, inbox.SessionID)
-			}
-		}
-		return ctx.Err()
+		return ctx.Err() // 마지막 질의 뒤에 기한이 끝났을 수 있다(Doorbell 과 같은 규칙)
 	})
 	if err != nil {
 		d.fail("coordinator", err)
 		return nil, nil
 	}
-	return out, ids
+	return out, out.sessionIDs()
+}
+
+// ladderHead 는 카드 하나(card · 그 세션 열쇠 keys)의 받는 세션 사다리 첫 칸을 읽는 면 r 에서 짓는다(ladderRead 한 번 + ladderTop).
+// 진행 화면의 조정 세션 줄 · 칸반 갈래 머리 · 카드 상세의 「알림이 갈 칸」이 이 길을 지난다. 표시 전용이다(기대값으로 쓰지 않는다).
+func (s *Service) ladderHead(ctx context.Context, r store.Reader, project string, card store.DoorbellCard,
+	keys []judge.CardSession) (*ProgressCoordinator, error) {
+	in, by, err := s.ladderRead(ctx, r, project, card, keys)
+	if err != nil {
+		return nil, err
+	}
+	return ladderTop(in, by), nil
+}
+
+// ladderRead 는 사다리 재료를 읽는다: 갈래 재료는 초인종과 같은 doorbellBranches, 후보는 모든 기계(CoordinatorCandidatesIn - 카드 세션의
+// cc 를 보조 키로)다. 같은 프로젝트의 빈 카드 여럿(칸반 갈래 머리)은 한 번 읽은 재료를 카드마다 바꿔 쓴다(pinnedLadder).
+func (s *Service) ladderRead(ctx context.Context, r store.Reader, project string, card store.DoorbellCard,
+	keys []judge.CardSession) (judge.LadderInput, map[string]model.Session, error) {
+	in := judge.LadderInput{Project: project, CardSessions: keys}
+	if _, err := s.doorbellBranches(ctx, r, card, &in); err != nil {
+		return in, nil, err
+	}
+	var ccs []string
+	for _, k := range keys {
+		if k.CC != "" {
+			ccs = append(ccs, k.CC)
+		}
+	}
+	cands, err := store.CoordinatorCandidatesIn(ctx, r, project, ccs)
+	if err != nil {
+		return in, nil, err
+	}
+	in.Candidates = ladderCandidates(cands)
+	bySession := map[string]model.Session{}
+	for _, c := range cands {
+		bySession[c.Session.ID] = c.Session
+	}
+	return in, bySession, nil
+}
+
+// ladderTop 은 사다리 재료 in 의 첫 칸이다(judge.DoorbellLadder 하나 - 순수). 결과에 소켓 · 받는 곳 행은 싣지 않는다(세션 id · 프로젝트 ·
+// 띄운 자리만 - 사실은 부르는 쪽이 세션 칸에서 채운다). 갈래 재료를 못 읽었으면 Degraded 다(③ · ④ 를 판정하지 않았다).
+func ladderTop(in judge.LadderInput, bySession map[string]model.Session) *ProgressCoordinator {
+	out := &ProgressCoordinator{Degraded: !in.BranchesKnown, Sessions: []ProgressCoordSession{}}
+	if rungs := judge.DoorbellLadder(in); len(rungs) > 0 {
+		out.Rung, out.Name, out.Subproject = rungs[0].Rung, rungs[0].Name, rungs[0].Subproject
+		for _, inbox := range rungs[0].Sessions {
+			sess := bySession[inbox.SessionID]
+			out.Sessions = append(out.Sessions, ProgressCoordSession{ProgressSessionFacts: board.ProgressSessionFacts{ID: inbox.SessionID},
+				Project: sess.Project, LaunchRel: sess.LaunchRel})
+		}
+	}
+	return out
+}
+
+// sessionIDs 는 칸의 세션 id 들이다(nil 이면 없다).
+func (c *ProgressCoordinator) sessionIDs() []string {
+	if c == nil {
+		return nil
+	}
+	ids := make([]string, 0, len(c.Sessions))
+	for _, x := range c.Sessions {
+		ids = append(ids, x.ID)
+	}
+	return ids
 }
 
 // ladderCandidates 는 받는 곳 후보를 사다리 입력으로 옮긴다(초인종 · 진행 화면이 같이 쓴다).

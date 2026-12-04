@@ -14,6 +14,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/screen"
@@ -166,7 +167,8 @@ func TestBoardPathsAreRelative(t *testing.T) {
 	doc := getBoard(t).Body.String()
 	for _, rel := range []string{`"ui/projects.json"`, `"ui/board.json?project="`, `"ui/item.json?project="`, `"events?project="`,
 		`"ui/act"`, `"ui/assign"`, `"ui/add"`, `"ui/project-view"`, `"ui/progress.json?project="`, `"ui/judgments.json?project="`,
-		`"ui/reclaim"`, `"ui/lane-release"`, `"ui/drop"`, `"ui/decisions.json?project="`, `href="device"`, `href="admin"`, `action="logout"`} {
+		`"ui/reclaim"`, `"ui/lane-release"`, `"ui/drop"`, `"ui/decisions.json?project="`, `"ui/parent"`, `href="device"`, `href="admin"`,
+		`action="logout"`} {
 		mustContain(t, doc, rel, "보드가 부르는 상대 경로가 없다")
 	}
 	abs := regexp.MustCompile(`["'](/(?:ui|events|dashboard|device|admin|logout|api)\b[^"']*)["']`)
@@ -242,22 +244,55 @@ var boardChecklistThird = []boardRow{
 	{"폰 너비(결정 거르기)", []string{".dfilters label { flex: 1 1 40%; }"}, nil},
 }
 
+// boardChecklistFourth 는 점검표의 4차(갈래 · 서브태스크 구조) 몫이다. 갈래 · 낡음 · 사다리 · 닫을 차례는 서버가 판정해 싣는다 - 화면은 고르고
+// 묶고 그린다(글도 서버 것: 갈래 text · 건강 line · notes).
+var boardChecklistFourth = []boardRow{
+	{"갈래 거르기 · 열 안 묶기(갈래 · 부모)", []string{`id="branch"`, `id="group"`, `value="branch"`, `value="parent"`, "branchOptions", "matchBranch",
+		"groupInColumn", `q.set("branch"`, `q.set("group"`, `"kidcards"`},
+		[]string{"branches", "kind", "name", "text", "open", "project_share_open", "subproject", "family", "parent", "project", "item"}},
+	{"카드 머리 칩(갈래 · 걸침 · 고정 · 잃은 고정)", []string{"branchChips", "structChips", ".chip.pin", ".chip.span", "SPAN_WHY"},
+		[]string{"subproject", "branch", "pinned", "why", "text", "pin_lost_text"}},
+	{"가족 칩 · 자식 목록 · 닫을 차례", []string{"familyChips", "childText", `"닫을 차례"`, `section("가족"`, "familyEl", "boardCard"},
+		[]string{"family", "parent", "parent_missing", "parent_out_of_scope", "children", "close_turn", "open", "total", "out_of_scope", "truncated",
+			"title", "state", "worker", "account"}},
+	{"갈래마다 조정 세션 · 카드가 갈 사다리 칸", []string{`id="branchbar"`, "ladderText", "coordBox", "launchText", `section("알림이 갈 칸"`, "barOpen"},
+		[]string{"coordinator", "project_coordinator", "route", "rung", "sessions", "launch_rel", "subproject", "degraded"}},
+	{"낡음 건강 줄 · 가려진 정의 · 잃은 고정 수", []string{"renderBranches", "h.line"}, []string{"subproject_health", "line", "warn", "unknown", "notes"}},
+	{"부모로 묶기 · 떼기(본 부모 · 본 개정, 409 면 다시 읽기)", []string{`slot("parent")`, `"이 카드를 아래로 묶기"`, `"부모에서 떼기"`, `"ui/parent"`,
+		"parentBody", "parentCandidates", "expected_parent", "parent_mismatch", "rev_mismatch"},
+		[]string{"Parent", "rev", "after", "flattened_from", "unchanged", "item"}},
+	{"폰 너비(머리 거르기 반씩 · 칩 줄바꿈)", []string{"header.top select.kanban-only { flex: 1 1 40%; min-width: 0; }", ".chip { white-space: normal;"}, nil},
+}
+
 // boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
 func boardJSONKeys(t *testing.T) map[string]bool {
 	t.Helper()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	p := &board.Person{ID: "a", Login: "a", Name: "A", Disabled: true}
+	brief := &model.ItemBrief{ItemRef: model.ItemRef{Project: "p", Item: "par"}, Title: "t", State: model.ItemOpen}
 	card := service.KanbanCard{
 		Card: board.Card{ID: "x", Decision: &board.Decision{Options: []board.Option{{Name: "A"}}, Judges: []board.Judge{{Who: "w"}}},
 			ClosedAt: &at, Directives: board.Directives{Commits: []board.Commit{{SHA: "abc"}}}},
 		People: board.People{Author: p, Assignee: p, Worker: &board.Worker{Account: p, SignalAt: &at, Dispatched: true}},
+		Subproject: &service.KanbanAttach{SubprojectAttach: judge.SubprojectAttach{Branch: &judge.BranchRef{Kind: "subproject", Name: "w"},
+			Pinned: true, Why: "pinned", Span: []judge.BranchRef{{}}, SpanMore: 1, PinLost: &judge.PinLost{Name: "o"}}, Text: "t", PinLostText: "t"},
+		Family: &service.KanbanFamily{Parent: brief, Children: &model.ChildCount{Open: 1, Total: 2}},
 	}
+	rel := ""
+	coord := &service.ProgressCoordinator{Rung: 2, Subproject: "w", Degraded: true,
+		Sessions: []service.ProgressCoordSession{{Project: "p", LaunchRel: &rel, Account: p}}}
 	failures := service.Derived{Failures: []service.DerivedFailure{{Axis: "branch"}}}
 	v := []any{
-		service.KanbanView{Cards: []service.KanbanCard{card}, Derived: failures},
-		service.KanbanItemView{Card: card, View: &board.View{}, Derived: failures,
+		service.KanbanView{Cards: []service.KanbanCard{card}, Derived: failures,
+			Branches: &service.KanbanBranches{Branches: []service.KanbanBranch{{Text: "t", Coordinator: coord}}, ProjectCoordinator: coord,
+				Notes: []string{"n"}},
+			SubprojectHealth: &service.KanbanHealth{Line: "l"}},
+		service.KanbanItemView{Card: card, View: &board.View{}, Derived: failures, Route: coord,
+			Item:      model.Item{Parent: &brief.ItemRef},
+			Family:    &model.ItemFamily{Parent: brief, OutOfScope: 1, Children: []model.ItemBrief{*brief}, Truncated: true},
 			Judgments: []service.KanbanJudgment{{Author: p}}, Revisions: []service.KanbanRevision{{ItemRevision: model.ItemRevision{Changed: []string{"x"}}}}},
 		service.HumanActResult{View: board.View{}}, service.AssignResult{}, service.ProjectViewResult{}, []board.Person{*p},
+		service.ItemParentResult{After: &brief.ItemRef, FlattenedFrom: &brief.ItemRef},
 		service.DecisionsView{Results: []service.DecisionRow{{JudgmentRow: service.JudgmentRow{Author: p, SupersededBy: "x"},
 			Cards: []service.DecisionCard{{}}}}, Authors: []service.DecisionAuthor{{Person: p}}, Derived: failures},
 	}
@@ -296,6 +331,9 @@ func TestBoardChecklistSecondPass(t *testing.T) { checkBoardRows(t, boardCheckli
 
 // TestBoardChecklistThirdPass 는 점검표의 3차(결정 화면 · 미리보기 · 링크 · 커밋 링크) 행을 같은 잣대로 잰다.
 func TestBoardChecklistThirdPass(t *testing.T) { checkBoardRows(t, boardChecklistThird) }
+
+// TestBoardChecklistFourthPass 는 점검표의 4차(갈래 · 서브태스크 구조) 행을 같은 잣대로 잰다.
+func TestBoardChecklistFourthPass(t *testing.T) { checkBoardRows(t, boardChecklistFourth) }
 
 func checkBoardRows(t *testing.T, rows []boardRow) {
 	t.Helper()

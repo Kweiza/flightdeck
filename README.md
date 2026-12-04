@@ -373,6 +373,17 @@ gives way to a hint to narrow the filters. When calling the data route (`GET /ui
 instants (fractions down to microseconds), and the `+` of a time-zone offset must be sent as `%2B` (sent as is, it becomes a space and the
 answer is 400 `bad_period`).
 
+For a project with subprojects (`fd project sub`) the kanban header gains a branch filter (all branches · project share · each subproject ·
+each member, with open card counts) and a branch row: the one-line subproject staleness (the same words as `fd doctor`), shadowed
+definitions · cards pinned to a deleted name, and each branch's coordinator session (the session that receives that branch's notices - and
+where they escalate when there is none). Card heads carry branch chips (pinned · spanning · pinned to a deleted name) and family chips
+(`↑ parent`, `자식 2/3 닫힘` - children closed, `후속 1/2 열림` - follow-ups open on a closed parent, `닫을 차례` - ready to close, on an open
+parent whose children are all closed). 「열 안 묶기」 (group within columns) groups each column by branch or puts children under their parent
+card (address `branch` · `group`). The card detail shows the branch · the family (with the child list) · where this card's notices go, and
+「부모로 묶기」 (bind under a parent) puts this card under another open card of the same project or detaches it (the same rules as
+`fd parent` - one level; a parent that is itself a child flattens to its root). If someone changed the parent or the body in the meantime,
+it does not bind and reads again.
+
 The card detail header and the bottom of each kanban card carry a quick-link row (previews · `링크:` links · commits). A `미리보기:` address
 can open in a frame (iframe) inside the detail - **nothing opens by itself**: each row shows an 「바깥 내용 · host:port」 (outside content)
 label with 「여기서 열기」 (open here) and 「새 탭에서 열기」 (open in a new tab), and no request goes to that address until you press one

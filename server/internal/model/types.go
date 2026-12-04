@@ -354,7 +354,8 @@ const (
 )
 
 // ChildCount 는 항목 하나를 가리키는 자식 셈이다(Open 은 닫히지 않은 수, Total 은 상태 무관 전부 - ItemFamily 의 셈과 같은 뜻). 보드의
-// 「닫을 차례」 칩(열린 부모 && Total > 0 && Open == 0)의 재료다 - 칩 판정은 보드(board.py 의 children_closed) 한 자리다.
+// 「닫을 차례」 칩(열린 부모 && Total > 0 && Open == 0)의 재료다 - 칩 판정은 board.ChildrenClosed 와 board.py 의 children_closed 가 짝 표
+// 하나(board/testdata/cards.json)로 맞댄 한 규칙이다.
 type ChildCount struct {
 	Open  int `json:"open"`
 	Total int `json:"total"`

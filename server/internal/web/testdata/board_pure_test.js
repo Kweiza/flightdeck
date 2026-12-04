@@ -504,15 +504,15 @@ test("쓰기 답의 표지: 개정이 같고 열려 있을 때만 표지를 갈�
 test("상세의 쓰기 자리: 다시 읽는 중이면 표지를 싣는 단추를 막고, 닫힌 카드는 댓글만", () => {
   const d = (state, view, stale) => ({ card: { state }, view, stale });
   const todo = { rev: 1, column: "owner", human_state: "todo", acted: false };
-  const w = (o) => ({ move: false, assignee: false, act: false, choose: false, comment: true, stale: false, drop: false, ...o });
-  assert.deepEqual(J(P.slotsOf(d("open", todo, false))), w({ move: true, assignee: true, act: true, choose: true, drop: true }));
+  const w = (o) => ({ move: false, assignee: false, act: false, choose: false, comment: true, stale: false, drop: false, parent: false, ...o });
+  assert.deepEqual(J(P.slotsOf(d("open", todo, false))), w({ move: true, assignee: true, act: true, choose: true, drop: true, parent: true }));
   // 다시 읽는 중에는 폐기도 막는다 - 폐기는 그린 상세의 상태 · 점유자를 본 상태로 싣는다.
   assert.deepEqual(J(P.slotsOf(d("claimed", todo, true))), w({ assignee: true, stale: true }));
   assert.deepEqual(J(P.slotsOf(d("done", todo, false))), w({}));
   assert.deepEqual(J(P.slotsOf(d("dropped", todo, true))), w({}));
   // 표지 스냅숏을 못 읽었으면 폐기도 막는다 - 폐기의 본 점유자 · 선점 시각은 그 스냅숏에서 온다(안 보임을 「선점 없음」으로 싣지 않는다).
   assert.deepEqual(J(P.slotsOf(d("open", null, false))), w({ assignee: true }));
-  assert.deepEqual(J(P.slotsOf(d("open", { ...todo, acted: true }, false))), w({ move: true, assignee: true, drop: true }));
+  assert.deepEqual(J(P.slotsOf(d("open", { ...todo, acted: true }, false))), w({ move: true, assignee: true, drop: true, parent: true }));
 });
 
 test("고르기 단추: 결정 묶음은 선택: 짝이 있는 보기만, 묶음이 없으면 선택: 줄의 보기 그대로", () => {
@@ -537,13 +537,14 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
   assert.equal(P.canDrop(null, "a", "running"), false);
   const S = { project: "a", board: {}, done: 90, drag, boardStale: true, item: "x", detail: {}, confirm: {}, commentBox: {},
               drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 4, seqI: 7, progress: {}, judgments: {}, recover: {}, seqP: 2,
-              page: "progress", jq: "검색", decisions: {}, seqD: 6,
+              page: "progress", jq: "검색", decisions: {}, seqD: 6, branch: "subproject:web", group: "parent",
               dec: { q: "찾기", card: "c1", author: "a:al", from: "2026-01-01", to: "2026-01-31", offset: 60 } };
   P.resetForProject(S, "b");
   // 결정 거르기: 카드 · 쓴 사람 · 쪽은 그 프로젝트의 것이라 비우고(남의 프로젝트의 카드 id · 계정으로 거르지 않게), 검색어 · 기간은 둔다.
   assert.deepEqual(J(S), { project: "b", board: null, done: P.DONE_STEP, drag: null, boardStale: false, item: "", detail: null, confirm: null,
                            commentBox: null, drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 5, seqI: 8,
                            progress: null, judgments: null, recover: null, seqP: 3, page: "progress", jq: "검색", decisions: null, seqD: 7,
+                           branch: "", group: "parent", // 갈래 이름은 그 프로젝트의 것이라 비우고, 열 안 묶기는 둔다
                            dec: { q: "찾기", card: "", author: "", from: "2026-01-01", to: "2026-01-31", offset: 0 } });
 });
 
@@ -869,6 +870,7 @@ test("결과 모름 보관분: 서명마다 하나, 제 키의 확정 응답 · 
   assert.equal(P.pendingLabel(e1), "선점 회수 · x · p");
   assert.equal(P.pendingLabel(P.pendingOf("ui/lane-release", { project: "p", row: 7 }, "k")), "줄 회수 · 줄 행 7 · p");
   assert.equal(P.pendingLabel(P.pendingOf("ui/act", { project: "p", id: "z", action: "move" }, "k")), "사람 동작(move) · z · p");
+  assert.equal(P.pendingLabel(P.pendingOf("ui/parent", { project: "p", id: "z", parent: { item: "q" } }, "k")), "부모 묶기 · z · p");
 });
 
 test("키 장부: 결과 모름의 키는 다시 누를 때 그대로, 비우면(칸을 다시 폈다) 새 키다", () => {
@@ -923,6 +925,136 @@ test("종료 선언: 못 읽음과 0건을 가르고, 수는 하한으로 말한
   assert.match(t, /3번 이상/);
   assert.match(t, /3분 전/);
   assert.match(t, /ses-a/);
+});
+
+// ---- 칸반의 갈래 · 가족 ----
+const att = (o) => ({ why: "inside", text: "", pin_lost_text: "", ...o });
+const sub = (name) => ({ kind: "subproject", name });
+const kc = (id, o) => ({ project: "p", id, title: id + " 제목", state: "open", column: "waiting", subproject: att({ why: "none" }), family: null, ...o });
+
+test("갈래 열쇠 · 거르기: 갈래는 kind:name, 프로젝트 몫은 share, 못 읽은 카드는 어느 갈래에도 안 든다", () => {
+  assert.equal(P.branchKey(att({ branch: sub("web") })), "subproject:web");
+  assert.equal(P.branchKey(att({ branch: { kind: "member", name: "m1" } })), "member:m1");
+  assert.equal(P.branchKey(att({ why: "span" })), "share");
+  assert.equal(P.branchKey(null), null);
+  const web = kc("a", { subproject: att({ branch: sub("web") }) }), share = kc("b", { subproject: att({ why: "no_paths" }) }), unk = kc("c", { subproject: null });
+  assert.equal(P.matchBranch(web, ""), true);
+  assert.equal(P.matchBranch(unk, ""), true); // 거르지 않으면 모두 든다
+  assert.equal(P.matchBranch(web, "subproject:web"), true);
+  assert.equal(P.matchBranch(share, "subproject:web"), false);
+  assert.equal(P.matchBranch(share, "share"), true);
+  assert.equal(P.matchBranch(unk, "share"), false); // 못 읽은 갈래를 프로젝트 몫으로 지어 넣지 않는다
+  assert.equal(P.matchBranch(unk, "subproject:web"), false);
+});
+
+test("갈래 거르기 보기: 서버 순서 · 서버 글 · 열린 수, 고른 값이 사라져도 남고, 갈래 없는 프로젝트는 보기가 없다", () => {
+  const b = { branches: [{ kind: "subproject", name: "web", text: "서브 프로젝트 web", open: 2 }, { kind: "member", name: "m1", text: "멤버 m1", open: 0 }],
+              project_share_open: 3 };
+  assert.deepEqual(J(P.branchOptions(b, "")), [{ value: "share", label: "프로젝트 몫 (열린 3)" },
+    { value: "subproject:web", label: "서브 프로젝트 web (열린 2)" }, { value: "member:m1", label: "멤버 m1 (열린 0)" }]);
+  assert.deepEqual(J(P.branchOptions(b, "subproject:old")).pop(), { value: "subproject:old", label: "old (지금 없음)" });
+  assert.equal(P.branchOptions(b, "member:m1").length, 3);
+  assert.deepEqual(J(P.branchOptions({ branches: [], project_share_open: 4 }, "")), []);
+  assert.deepEqual(J(P.branchOptions(null, "subproject:web")), []); // 못 읽은 축 - 보기를 지어 내지 않는다
+  assert.deepEqual(J(P.branchNames(b)), { share: "프로젝트 몫", "subproject:web": "서브 프로젝트 web", "member:m1": "멤버 m1" });
+});
+
+test("갈래 칩: 글은 서버 것 그대로, 고정 · 걸침 · 잃은 고정만 생김을 고르고, 갈래 없는 프로젝트(빈 글)는 칩이 없다", () => {
+  const chips = (a) => J(P.branchChips(kc("x", { subproject: a })));
+  assert.deepEqual(chips(att({ branch: sub("web"), text: "서브 프로젝트 web" })), [{ t: "서브 프로젝트 web", cls: "" }]);
+  assert.deepEqual(chips(att({ branch: sub("web"), pinned: true, why: "pinned", text: "서브 프로젝트 web (사람이 고정)" })),
+    [{ t: "서브 프로젝트 web (사람이 고정)", cls: "pin" }]);
+  for (const why of ["span", "wider"]) assert.equal(chips(att({ why, text: "프로젝트 몫 - " + why }))[0].cls, "span", why);
+  // 범위 밖 경로가 있는 몫은 닿은 갈래가 있을 때만 걸침 생김이다(갈래와 무관한 경로뿐이면 보통 몫).
+  assert.equal(chips(att({ why: "outside", span: [sub("web")], text: "프로젝트 몫 - 범위 밖 경로가 있다(닿은 갈래: web)" }))[0].cls, "span");
+  assert.equal(chips(att({ why: "outside", text: "프로젝트 몫 - 범위 밖 경로가 있다" }))[0].cls, "");
+  assert.deepEqual(chips(att({ why: "no_paths", text: "프로젝트 몫 - 경로 0" })), [{ t: "프로젝트 몫 - 경로 0", cls: "" }]);
+  assert.deepEqual(chips(att({ why: "none" })), []);
+  assert.deepEqual(chips(att({ why: "none", pin_lost_text: "고정한 서브 프로젝트 old 가 정의에 없다(지웠다) - 자동으로 읽는다" })),
+    [{ t: "고정한 서브 프로젝트 old 가 정의에 없다(지웠다) - 자동으로 읽는다", cls: "bad" }]);
+  assert.deepEqual(chips(null), []);
+});
+
+test("가족 칩: 부모 · 열린 부모의 자식 닫힘 · 닫힌 부모의 후속 열림 · 닫을 차례(서버 판정), 범위 밖 · 원장에 없음은 글로", () => {
+  const fc = (state, f) => J(P.familyChips(kc("x", { state, family: { parent: null, parent_missing: false, parent_out_of_scope: false, children: null,
+    close_turn: false, ...f } })));
+  assert.deepEqual(fc("open", { parent: { project: "p", item: "par", title: "부모 제목", state: "open" } }), [{ t: "↑ 부모 제목", cls: "up" }]);
+  assert.deepEqual(fc("open", { parent: { project: "p", item: "gone" }, parent_missing: true }), [{ t: "↑ gone (원장에 없음)", cls: "up bad" }]);
+  assert.deepEqual(fc("open", { parent_out_of_scope: true }), [{ t: "↑ 읽기 범위 밖 부모", cls: "up" }]);
+  assert.deepEqual(fc("open", { children: { open: 1, total: 3 } }), [{ t: "자식 2/3 닫힘", cls: "" }]);
+  assert.deepEqual(fc("claimed", { children: { open: 0, total: 2 }, close_turn: true }), [{ t: "자식 2/2 닫힘", cls: "" }, { t: "닫을 차례", cls: "turn" }]);
+  assert.deepEqual(fc("done", { children: { open: 1, total: 2 } }), [{ t: "후속 1/2 열림", cls: "" }]);
+  assert.deepEqual(fc("dropped", { children: { open: 0, total: 1 } }), [{ t: "후속 0/1 열림", cls: "" }]);
+  assert.deepEqual(fc("open", {}), []);
+  assert.deepEqual(J(P.familyChips(kc("x", { family: null }))), []); // 못 읽음 - 칩을 지어 내지 않는다(실패 한 줄)
+  assert.equal(P.childText("open", { open: 0, total: 0 }), "");
+});
+
+test("열 안 묶기: 묶지 않음은 그대로, 갈래는 서버 이름 머리로, 부모는 머리 카드 뒤 자식 · 열 밖 부모는 글 머리, 순서는 서버 순서", () => {
+  const names = { share: "프로젝트 몫", "subproject:web": "서브 프로젝트 web" };
+  const a = kc("a", { subproject: att({ branch: sub("web") }) }), b = kc("b", { subproject: att({ why: "span" }) }),
+        c = kc("c", { subproject: att({ branch: sub("web") }) }), u = kc("u", { subproject: null });
+  const ids = (gs) => J(gs).map((g) => [g.head, g.lead && g.lead.id, g.cards.map((x) => x.id)]);
+  assert.deepEqual(ids(P.groupInColumn([a, b, c], "", names)), [[null, null, ["a", "b", "c"]]]);
+  assert.deepEqual(ids(P.groupInColumn([], "", names)), []);
+  assert.deepEqual(ids(P.groupInColumn([a, b, c, u], "branch", names)),
+    [["서브 프로젝트 web", null, ["a", "c"]], ["프로젝트 몫", null, ["b"]], ["갈래 미확인", null, ["u"]]]);
+  assert.deepEqual(ids(P.groupInColumn([a, b], "branch", null)), [[null, null, ["a", "b"]]]); // 갈래 없는 프로젝트 - 묶지 않는다
+  const fam = (parent) => ({ parent, parent_missing: false, parent_out_of_scope: false, children: null, close_turn: false });
+  const par = kc("par", { family: fam(null) }), k1 = kc("k1", { family: fam({ project: "p", item: "par", title: "par 제목" }) }),
+        x = kc("x", { family: fam(null) }), k2 = kc("k2", { family: fam({ project: "p", item: "par", title: "par 제목" }) }),
+        far = kc("far", { family: fam({ project: "p", item: "elsewhere", title: "먼 부모" }) }), nf = kc("nf", { family: null });
+  assert.deepEqual(ids(P.groupInColumn([k1, x, par, k2, far, nf], "parent", names)),
+    [[null, "par", ["k1", "k2"]], [null, null, ["x"]], ["↑ 먼 부모 (이 열 밖)", null, ["far"]], [null, null, ["nf"]]]);
+  // 다른 프로젝트의 같은 id 부모는 이 카드의 부모가 아니다(좌표는 프로젝트와 id 둘 다).
+  const other = kc("k3", { family: fam({ project: "q", item: "par", title: "남의 par" }) });
+  assert.deepEqual(ids(P.groupInColumn([par, other], "parent", names)), [[null, null, ["par"]], ["↑ 남의 par (이 열 밖)", null, ["k3"]]]);
+  // 손으로 고친 원장의 2단 사슬: 가운데 카드는 한 번만 그린다(제 부모 묶음 안), 그 자식은 글 머리 묶음이다.
+  const top = kc("top", { family: fam(null) }), mid = kc("mid", { family: fam({ project: "p", item: "top", title: "top 제목" }) }),
+        low = kc("low", { family: fam({ project: "p", item: "mid", title: "mid 제목" }) });
+  const g = ids(P.groupInColumn([top, mid, low], "parent", names));
+  assert.deepEqual(g, [[null, "top", ["mid"]], ["↑ mid 제목", null, ["low"]]]);
+  assert.equal(g.flatMap((r) => [r[1]].concat(r[2])).filter((id) => id === "mid").length, 1);
+  assert.equal(P.groupOf("branch"), "branch");
+  assert.equal(P.groupOf("parent"), "parent");
+  assert.equal(P.groupOf("evil"), "");
+});
+
+test("사다리 글: 읽기 시작한 칸이 첫 칸이면 그 이름, 아니면 올림, 0 이면 전달 대기, 진행 화면 글은 그대로", () => {
+  assert.equal(P.ladderText(null, 2, "web"), null);
+  assert.equal(P.ladderText({ rung: 2, name: "subproject", subproject: "web" }, 2, "web"), "서브 프로젝트 web 조정 세션");
+  assert.equal(P.ladderText({ rung: 3, name: "project" }, 2, "web"), "서브 프로젝트 web 조정 세션 없음 → 프로젝트 조정 세션으로 올림");
+  assert.equal(P.ladderText({ rung: 5, name: "project_all" }, 2, "web"), "서브 프로젝트 web 조정 세션 없음 → 이 프로젝트의 세션 전부로 올림");
+  assert.equal(P.ladderText({ rung: 0, name: "" }, 2, "web"), "서브 프로젝트 web 조정 세션 없음 · 올릴 칸도 없음 - 이 갈래의 알림은 전달 대기다");
+  assert.equal(P.ladderText({ rung: 1, name: "card" }, 1, ""), "카드의 세션");
+  assert.equal(P.ladderText({ rung: 2, name: "subproject", subproject: "web" }, 1, ""), "카드의 세션 없음 → 서브 프로젝트 web 조정 세션으로 올림");
+  assert.match(P.ladderText({ rung: 0, name: "" }, 1, ""), /이 카드의 알림은 전달 대기다/);
+  assert.equal(P.ladderText({ rung: 3, name: "project" }, 3, ""), P.coordText({ rung: 3, name: "project" }));
+  assert.equal(P.coordText({ rung: 4, name: "workspace_root" }), "프로젝트 조정 세션 없음 → 워크스페이스 뿌리의 조정 세션으로 올림");
+  assert.equal(P.coordText({ rung: 0, name: "" }), "프로젝트 조정 세션 없음 · 올릴 칸도 없음 - 프로젝트 몫 알림은 전달 대기다");
+  assert.match(P.ladderText({ rung: 7, name: "future" }, 1, ""), /받는 칸 7\(future\)/);
+  assert.match(P.ladderText({ rung: 3, name: "project", degraded: true }, 1, ""), /갈래 미확인/);
+  // 띄운 자리 줄: null 은 미확인, 빈 글은 뿌리, 다른 프로젝트 · 계정(칸반 · 상세만).
+  assert.equal(P.launchText({ project: "p", launch_rel: "web" }, "p", false), "띄운 자리: web");
+  assert.equal(P.launchText({ project: "p", launch_rel: null }, "p", false), "띄운 자리: 미확인");
+  assert.equal(P.launchText({ project: "root", launch_rel: "" }, "p", true), "띄운 자리: 저장소 뿌리 · 프로젝트 root · 계정 미확인");
+  assert.equal(P.launchText({ project: "p", launch_rel: "", account: { id: "a1", login: "al", name: "앨" } }, "p", true), "띄운 자리: 저장소 뿌리 · 계정 앨");
+});
+
+test("부모 후보 · 본문: 같은 프로젝트의 열린 뿌리 카드만, 자식 있는 카드는 후보 없음, 본 부모 · 본 개정을 싣는다", () => {
+  const fam = (parent) => ({ parent, parent_missing: false, parent_out_of_scope: false, children: null, close_turn: false });
+  const cards = [kc("me", { family: fam(null) }), kc("r1", { family: fam(null) }), kc("kid", { family: fam({ project: "p", item: "r1" }) }),
+    kc("shut", { state: "done", family: fam(null) }), kc("unk", { family: null }), kc("cur", { family: fam(null) }),
+    { ...kc("r1", { family: fam(null) }), project: "q" }, kc("oos", { family: { ...fam(null), parent_out_of_scope: true } }), kc("r2", { state: "claimed", family: fam(null) })];
+  const v = (parent, family) => ({ project: "p", card: { id: "me" }, item: { Parent: parent }, family, view: { rev: 7 } });
+  assert.deepEqual(J(P.parentCandidates(cards, v(null, { open: 0, total: 0 }))).map((c) => c.id), ["r1", "cur", "r2"]);
+  assert.deepEqual(J(P.parentCandidates(cards, v({ project: "p", item: "cur" }, { open: 0, total: 0 }))).map((c) => c.id), ["r1", "r2"]);
+  assert.deepEqual(J(P.parentCandidates(cards, v(null, { open: 0, total: 1 }))), []); // 자식이 있으면(닫힌 자식 포함) 서버가 거절한다
+  assert.deepEqual(J(P.parentCandidates(cards, v(null, null))), []); // 가족을 못 읽었다
+  assert.deepEqual(J(P.parentCandidates(null, v(null, { open: 0, total: 0 }))), []);
+  assert.deepEqual(J(P.parentBody(v(null, null), "r1")), { project: "p", id: "me", parent: { item: "r1" }, expected_parent: null, expected_rev: 7 });
+  assert.deepEqual(J(P.parentBody(v({ project: "p", item: "cur" }, null), "")),
+    { project: "p", id: "me", parent: null, expected_parent: { project: "p", item: "cur" }, expected_rev: 7 });
 });
 
 (async () => {

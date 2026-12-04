@@ -49,6 +49,12 @@ func (s *server) handleItemParent(w http.ResponseWriter, r *http.Request) {
 	}
 	key, fp := idemTxCallOf(r.Context())
 	in.Idem = service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max}
+	s.serveItemParent(w, r, in)
+}
+
+// serveItemParent 는 부모 쓰기 한 건을 서비스에 넘기고 응답을 낸다(REST 와 화면의 /ui/parent 가 이 하나를 지난다). 응답은 서비스가 지은
+// 바이트 그대로이고, 보드 알림(SSE)은 바꾼 첫 처리만이다 - unchanged · 재생은 원장 기록도 알림도 0 이다.
+func (s *server) serveItemParent(w http.ResponseWriter, r *http.Request, in service.ItemParentInput) {
 	out, err := s.svc.SetItemParent(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)

@@ -32,8 +32,11 @@ type ItemParentInput struct {
 	Parent          *model.ItemRef // 붙일 부모(그 카드에 부모가 있으면 그 뿌리 밑으로 편다)
 	Detach          bool           // 부모를 뗀다(반쪽 행도 두 칸을 함께 비운다)
 	Expected        *ParentExpect  // 있을 때만 지금 부모와 맞댄다(바꿀 때만 - 이미 원하는 끝 상태면 먼저 unchanged)
-	SessionID       string
-	Idem            TxIdem
+	// ExpectedRev 는 부른 쪽이 본 카드의 개정 번호다(서버 보드의 「부모로 묶기」 - 화면이 본 카드). 있을 때만 Expected 와 같은 자리
+	// (바꿀 때만 · 판정 거절보다 먼저)에서 쓰기 전 지금 개정 번호와 맞댄다(409 rev_mismatch).
+	ExpectedRev *int64
+	SessionID   string
+	Idem        TxIdem
 }
 
 // ItemParentResult 는 카드 부모 쓰기 한 건의 결과이자 POST 응답의 꼴이다(api 가 내고 fd 가 같은 정의로 읽는다). 좌표는 모두 전체 좌표
@@ -81,7 +84,8 @@ func (s *Service) itemParentOnce(ctx context.Context, p auth.Principal, in ItemP
 	err := s.st.Tx(ctx, func(t *store.Tx) error {
 		w := store.ParentWrite{Child: model.ItemRef{Project: in.Project, Item: in.ItemID}, Parent: in.Parent,
 			Via: store.WriteVia(p, in.SessionID), Actor: store.Actor{Principal: p, Permit: permitItemParent},
-			SessionID: in.SessionID, SessionPermit: sessionPermit("parent"), At: s.now(), Expect: expectParent(in.Expected)}
+			SessionID: in.SessionID, SessionPermit: sessionPermit("parent"), At: s.now(),
+			Expect: expectParent(in.Expected, expectRev(t, in.Project, in.ItemID, in.ExpectedRev))}
 		if _, err := t.ParentWriter(w); err != nil {
 			return err
 		}
@@ -128,26 +132,48 @@ func txIdemConflict() error {
 }
 
 // expectParent 는 expected_parent 의 맞대기다(store.ParentWrite.Expect - 바꿀 때만 · 판정 거절보다 먼저 · 쓰기 전 지금 부모로 부른다).
-// 생략이면 nil 이다.
-func expectParent(e *ParentExpect) func(*model.ItemRef) error {
-	if e == nil {
+// 부모를 맞댄 뒤 more(개정 번호 맞대기 - expectRev)가 있으면 그것도 부른다. 둘 다 생략이면 nil 이다.
+func expectParent(e *ParentExpect, more func() error) func(*model.ItemRef) error {
+	if e == nil && more == nil {
 		return nil
 	}
-	want := e.Parent
 	return func(cur *model.ItemRef) error {
-		if model.SameRef(want, cur) {
-			return nil
+		if e != nil && !model.SameRef(e.Parent, cur) {
+			return &HumanActConflictError{Code: CodeParentMismatch,
+				Reason:   fmt.Sprintf("기대한 부모: %s, 지금 부모: %s - 그 사이 다른 쓰기가 있었다", refText(e.Parent), refText(cur)),
+				Guidance: "fd show <항목> 으로 지금 부모를 보고 다시 정해라."}
 		}
-		return &HumanActConflictError{Code: CodeParentMismatch,
-			Reason:   fmt.Sprintf("기대한 부모는 %s 인데 지금은 %s 다 - 그 사이 다른 쓰기가 있었다", refText(want), refText(cur)),
-			Guidance: "fd show <항목> 으로 지금 부모를 보고 다시 정해라."}
+		if more != nil {
+			return more()
+		}
+		return nil
 	}
 }
 
-// refText 는 부모 좌표의 사람 글이다(nil 이면 「부모 없음」).
+// expectRev 는 expected_rev 의 맞대기다: 쓰기 트랜잭션 t 에서 카드의 지금 개정 번호를 다시 읽어 본 번호와 맞댄다(409 rev_mismatch - current
+// 를 싣지 않는다, 원장 변화 0). 생략이면 nil 이다. 부르는 자리는 expectParent 의 맞대기 하나다(바꿀 때만 · 판정 거절보다 먼저).
+func expectRev(t *store.Tx, project, itemID string, want *int64) func() error {
+	if want == nil {
+		return nil
+	}
+	return func() error {
+		now, err := t.ItemRev(project, itemID)
+		if err != nil {
+			return err
+		}
+		if now != *want {
+			return &HumanActConflictError{Code: CodeRevMismatch,
+				Reason:   fmt.Sprintf("카드 본문이 고쳐졌다(본 개정 %d, 지금 %d)", *want, now),
+				Guidance: staleGuidance}
+		}
+		return nil
+	}
+}
+
+// refText 는 부모 좌표의 사람 글이다(nil 이면 「없음」 - 어긋남 문구의 「지금 부모: 없음」).
 func refText(r *model.ItemRef) string {
 	if r == nil {
-		return "부모 없음"
+		return "없음"
 	}
 	return clip(r.Project, 64) + "/" + clip(r.Item, 64)
 }

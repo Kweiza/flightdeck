@@ -79,6 +79,12 @@ type cardTable struct {
 		To   string          `json:"to"`
 		Want json.RawMessage `json:"want"`
 	} `json:"move_labels"`
+	ChildrenClosed []struct {
+		Name   string            `json:"name"`
+		State  model.ItemState   `json:"state"`
+		Family *model.ChildCount `json:"family"`
+		Want   json.RawMessage   `json:"want"`
+	} `json:"children_closed"`
 	PySpace     []rune `json:"py_space"`
 	PyLineBreak []rune `json:"py_line_break"`
 	PyWord      []struct {
@@ -162,6 +168,9 @@ func TestCardTableMatchesGo(t *testing.T) {
 	}
 	for _, c := range tb.MoveLabels {
 		t.Run("move_labels/"+c.Name, func(t *testing.T) { sameJSON(t, MoveLabels(c.To), c.Want) })
+	}
+	for _, c := range tb.ChildrenClosed {
+		t.Run("children_closed/"+c.Name, func(t *testing.T) { sameJSON(t, ChildrenClosed(c.State, c.Family), c.Want) })
 	}
 }
 

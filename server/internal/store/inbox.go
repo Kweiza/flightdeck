@@ -401,11 +401,12 @@ func DoorbellCandidatesIn(ctx context.Context, q Reader, machineID, project stri
 	return inboxCandidates(ctx, q, &machineID, project, ccs)
 }
 
-// CoordinatorCandidatesIn 은 DoorbellCandidatesIn 과 같은 후보를 **모든 기계**에서 읽는다(카드 세션 cc 없음 - 프로젝트 몫 카드의
-// ③④⑤). 서버 보드의 진행 화면이 「프로젝트 조정 세션」 줄을 그릴 때만 쓴다 - 초인종(받는 세션 사다리)은 U-NOTIFY 전까지 보드가 도는
-// 기계의 후보만 본다(DoorbellCandidatesIn). 상한 · 순서 · 넘침 오류는 같다.
-func CoordinatorCandidatesIn(ctx context.Context, q Reader, project string) ([]DoorbellCandidate, error) {
-	return inboxCandidates(ctx, q, nil, project, nil)
+// CoordinatorCandidatesIn 은 DoorbellCandidatesIn 과 같은 후보를 **모든 기계**에서 읽는다(ccs 는 카드 세션의 cc - 기계를 안 가리므로
+// 모든 카드 세션의 것, 프로젝트 몫 · 갈래 줄이면 없다). 서버 보드가 조정 세션 줄(진행 화면 · 칸반 갈래 머리)과 카드 상세의 「알림이
+// 갈 칸」을 그릴 때만 쓴다 - 초인종(받는 세션 사다리)은 U-NOTIFY 전까지 보드가 도는 기계의 후보만 본다(DoorbellCandidatesIn). 상한 ·
+// 순서 · 넘침 오류는 같다.
+func CoordinatorCandidatesIn(ctx context.Context, q Reader, project string, ccs []string) ([]DoorbellCandidate, error) {
+	return inboxCandidates(ctx, q, nil, project, ccs)
 }
 
 // inboxCandidates 는 두 후보 읽기의 한 질의다. machineID 가 nil 이면 기계로 거르지 않는다(부르는 자리 둘이 이름으로 가른다).

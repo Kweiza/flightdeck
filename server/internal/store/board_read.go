@@ -59,6 +59,39 @@ type BoardSnapshot struct {
 	Claims      map[string]BoardClaim // 항목 id -> 살아 있는 선점
 	Sessions    map[string]BoardSession
 	Accounts    map[string]BoardAccount
+	// Structure 는 구조 축(갈래 · 가족 · 낡음)이다 - BoardAxes.Structure 로 물었을 때만 찬다(안 물었으면 nil).
+	Structure *BoardStructure
+}
+
+// BoardAxes 는 칸반 스냅숏이 목록과 같은 읽기 트랜잭션에서 함께 읽을 구조 축이다. Structure 가 거짓이면 아무 축도 안 읽는다(진행
+// 화면 - 읽고 안 쓰는 축을 지어 내지 않는다).
+type BoardAxes struct {
+	Structure bool
+	// Scope 는 부모 좌표의 읽기 범위다(show 의 가족과 같은 판정 - 범위 밖 부모는 제목 · 상태를 읽지도 않는다). nil 이면 전부 범위 안이다.
+	Scope FamilyScope
+	// HealthBy 는 건강 질의의 기한이다(readHealth - 0 이면 안 묶는다).
+	HealthBy time.Time
+}
+
+// BoardParent 는 카드들이 가리키는 부모 좌표 하나의 요약이다: 범위 밖이면 OutOfScope, 원장에 없으면 Missing 이고, 둘 다 아니면 Brief 에
+// 제목(model.FamilyTitleLimit 룬까지) · 상태가 찬다. Brief 의 좌표는 늘 그 부모 좌표다.
+type BoardParent struct {
+	Brief      model.ItemBrief
+	Missing    bool
+	OutOfScope bool
+}
+
+// BoardStructure 는 칸반 카드의 구조 축 재료다(BoardSnapshot 과 한 스냅숏). 축마다 그 축만 실패한다(보조 축 저장점 - readAside).
+type BoardStructure struct {
+	// Children 은 카드(열린 · 선점 · 실은 끝남 카드) 중 자식이 있는 것의 자식 셈이다(자식 없는 카드는 키가 없다). Parents 는 카드들이
+	// 가리키는 부모 좌표마다의 요약이다. 둘 중 하나라도 못 읽으면 FamilyErr 만 찬다(둘 다 nil - 「자식 없음」이 아니라 「모른다」).
+	Children  map[string]model.ChildCount
+	Parents   map[model.ItemRef]BoardParent
+	FamilyErr error
+	// Branch 는 갈래 판정 재료(정의 · 명부)다. 집계 카드(Branch.Cards)는 안 읽는다 - 열린 · 선점 목록(Items)이 같은 술어(branchCardsSQL)다.
+	Branch BranchRead
+	// Health 는 서브 프로젝트 낡음의 원장 재료다(정의가 있고 갈래 재료를 읽었을 때만 - 스냅숏의 마지막 질의들).
+	Health *HealthRead
 }
 
 // boardCols 는 보드가 읽는 항목 칸이다: model.Item 의 칸 뒤에 만든 계정. scanBoardItem 이 이 순서로 읽는다.
@@ -80,7 +113,8 @@ type scanWithTail struct {
 func (s scanWithTail) Scan(dest ...any) error { return s.sc.Scan(append(dest, s.tail...)...) }
 
 // BoardSnapshot 은 칸반 한 장의 재료를 한 읽기 트랜잭션에서 읽는다. doneLimit 은 끝남 열에 실을 장 수다(음수면 전부 - withLimit).
-func (s *Store) BoardSnapshot(ctx context.Context, project string, doneLimit int) (BoardSnapshot, error) {
+// axes 가 구조 축을 물으면 같은 트랜잭션의 끝에서 읽는다(readBoardStructure).
+func (s *Store) BoardSnapshot(ctx context.Context, project string, doneLimit int, axes BoardAxes) (BoardSnapshot, error) {
 	out := BoardSnapshot{CreatedBy: map[string]string{}, Claims: map[string]BoardClaim{}}
 	err := s.readTx(ctx, func(q *txConn) error {
 		args := []any{project}
@@ -140,11 +174,113 @@ func (s *Store) BoardSnapshot(ctx context.Context, project string, doneLimit int
 		if out.Sessions, err = readBoardSessions(ctx, q, ids); err != nil {
 			return err
 		}
-		out.Accounts, err = readBoardAccounts(ctx, q)
+		if out.Accounts, err = readBoardAccounts(ctx, q); err != nil || !axes.Structure {
+			return err
+		}
+		out.Structure, err = s.readBoardStructure(ctx, q, project, append(append([]model.Item(nil), out.Items...), out.Closed...), axes)
 		return err
 	})
 	if err != nil {
 		return BoardSnapshot{}, err
+	}
+	return out, nil
+}
+
+// readBoardStructure 는 칸반 카드 cards 의 구조 축을 읽기 트랜잭션 q 의 끝에서 읽는다: 가족(자식 셈 · 부모 요약) → 갈래 재료 → (정의가
+// 있으면) 건강. 가족 · 갈래는 보조 축 저장점(readAside)이라 실패해도 뒤 축이 이어 읽고, 건강은 문장 기한(statement_timeout)을 거는
+// 마지막 질의들이다(OpenSnapshot 과 같은 순서 규칙).
+func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project string, cards []model.Item, axes BoardAxes) (*BoardStructure, error) {
+	out := &BoardStructure{}
+	aside := &Tx{tx: q, ctx: ctx, s: s}
+	ferr, err := s.readAside(aside, AxisFamily, func() (rerr error) {
+		if out.Children, rerr = readChildCounts(ctx, q, project); rerr != nil {
+			return rerr
+		}
+		out.Parents, rerr = readBoardParents(ctx, q, cards, axes.Scope)
+		return rerr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if ferr != nil {
+		out.Children, out.Parents, out.FamilyErr = nil, nil, fmt.Errorf("가족(자식 셈 · 부모 요약) 읽기 실패: %w", ferr)
+	}
+	berr, err := s.readAside(aside, AxisSubproject, func() (rerr error) {
+		out.Branch, rerr = branchRead(ctx, q, project, false)
+		return rerr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if out.Branch = branchAxis(out.Branch, berr); out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
+		return out, nil // 정의가 없거나 갈래 재료를 못 읽었으면 건강을 묻지 않는다
+	}
+	h, err := s.readHealth(ctx, q, project, nil, false, axes.HealthBy) // 마지막 질의들이다(HealthRead)
+	out.Health = &h
+	return out, err
+}
+
+// boardParentBatch 는 부모 요약 질의 하나에 싣는 id 수다(자리표시 수 상한을 넉넉히 밑돈다).
+const boardParentBatch = 500
+
+// readBoardParents 는 카드들이 가리키는 부모 좌표마다의 요약을 q 에서 읽는다. 좌표의 프로젝트마다 읽기 범위(scope)를 한 번 재고(show
+// 의 readFamily 와 같은 judgeScope), 범위 밖 프로젝트의 부모는 제목 · 상태를 읽지도 않는다. 질의는 범위 안 프로젝트마다 묶음이다(카드
+// 수에 비례하지 않게). 범위 판정 · 읽기 실패는 오류다(「부모 없음」으로 접지 않는다).
+func readBoardParents(ctx context.Context, q dbtx, cards []model.Item, scope FamilyScope) (map[model.ItemRef]BoardParent, error) {
+	out := map[model.ItemRef]BoardParent{}
+	byProject := map[string][]string{}
+	for _, it := range cards {
+		if it.Parent == nil {
+			continue
+		}
+		ref := *it.Parent
+		if _, ok := out[ref]; ok {
+			continue
+		}
+		out[ref] = BoardParent{Brief: model.ItemBrief{ItemRef: ref}, Missing: true} // 읽어서 찾으면 아래에서 고친다
+		byProject[ref.Project] = append(byProject[ref.Project], ref.Item)
+	}
+	projects := make([]string, 0, len(byProject))
+	for p := range byProject {
+		projects = append(projects, p)
+	}
+	sort.Strings(projects) // 질의 순서를 고정한다(같은 입력에 같은 질의)
+	for _, p := range projects {
+		in, err := judgeScope(ctx, q, scope, p)
+		if err != nil {
+			return nil, err
+		}
+		ids := byProject[p]
+		if !in {
+			for _, id := range ids {
+				out[model.ItemRef{Project: p, Item: id}] = BoardParent{Brief: model.ItemBrief{ItemRef: model.ItemRef{Project: p, Item: id}}, OutOfScope: true}
+			}
+			continue
+		}
+		sort.Strings(ids)
+		for len(ids) > 0 {
+			n := min(len(ids), boardParentBatch)
+			batch := ids[:n]
+			ids = ids[n:]
+			args := make([]any, 0, n+1)
+			args = append(args, p)
+			for _, id := range batch {
+				args = append(args, id)
+			}
+			if err := eachRow(ctx, q, `SELECT id, `+familyTitleCol+`, state FROM item WHERE project = ? AND id IN (`+
+				strings.TrimSuffix(strings.Repeat("?, ", n), ", ")+`)`, args, "부모 요약", func(r *rowSet) error {
+				var id, title, state string
+				if err := r.Scan(&id, &title, &state); err != nil {
+					return err
+				}
+				b := model.ItemBrief{ItemRef: model.ItemRef{Project: p, Item: id}, State: model.ItemState(state)}
+				b.Title, b.TitleTruncated = familyTitle(title)
+				out[b.ItemRef] = BoardParent{Brief: b}
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return out, nil
 }

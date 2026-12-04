@@ -842,6 +842,8 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		{http.MethodPost, uiReclaimPath, replayUIRecover},
 		{http.MethodPost, uiLaneReleasePath, replayUIRecover},
 		{http.MethodPost, uiDropPath, replayUIRecover},
+		// 부모 묶기도 업무 트랜잭션 멱등이고 기록은 같은 보드 이름 공간이다(BoardIdemKey).
+		{http.MethodPost, uiParentPath, replayUIParent},
 		{http.MethodGet, "/ui/progress.json", replayAsIs},
 		{http.MethodGet, "/ui/board.json", replayAsIs},
 	} {

@@ -165,3 +165,10 @@ func CardOf(it model.Item, claimed bool, b Bases) Card {
 	}
 	return c
 }
+
+// ChildrenClosed 는 부모 카드의 「닫을 차례」 칩 판정이다(자식이 다 닫히면 부모는 닫자고 제안만 한다 - 닫기는 조정 세션이 판단과 함께).
+// 순수 함수다. 부모가 닫히지 않았고 자식이 있고(Total > 0) 다 닫혔으면(Open == 0) 참이다. 자식을 다 뗀 0/0 · 셈을 못 읽음(nil)은 거짓이다
+// - 안 보임은 「다 닫힘」이 아니다. Python 보드의 children_closed 와 같은 규칙이다(짝 표 testdata/cards.json 의 children_closed).
+func ChildrenClosed(state model.ItemState, c *model.ChildCount) bool {
+	return !state.Closed() && c != nil && c.Total > 0 && c.Open == 0
+}

@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -18,9 +19,10 @@ import (
 
 // 서버 보드(GET / 의 index.html)의 화면 경로다 - /ui/ 아래(JudgeScreenPath 가 쿠키를 인정하고, 쓰기면 withScreenWrite 가 출처 ·
 // 화면 주체를 잰다 - 접두 목록 screenPathPrefixes 하나). 읽기 여섯(projects · board · item · progress · judgments · decisions.json)은 세션 · 항목 ·
-// 이벤트를 안 쓰고, 쓰기 일곱(act · assign · add · project-view · reclaim · lane-release · drop)은 **새 쓰기 길이 아니다** - REST 와 같은
-// 서비스(HumanAct · Assign · AddItem · SetProjectView · Reclaim · ReleaseLane)를 같은 처리 함수(serveHumanAct · serveAssign ·
-// serveReclaim · serveLaneRelease)로 부른다. 폐기(DropItem)는 옛 대시보드의 폐기를 서비스로 옮긴 것이다(REST 길은 없다).
+// 이벤트를 안 쓰고, 쓰기 여덟(act · assign · add · project-view · reclaim · lane-release · drop · parent)은 **새 쓰기 길이 아니다** - REST 와
+// 같은 서비스(HumanAct · Assign · AddItem · SetProjectView · Reclaim · ReleaseLane · SetItemParent)를 같은 처리 함수(serveHumanAct ·
+// serveAssign · serveReclaim · serveLaneRelease · serveItemParent)로 부른다. 폐기(DropItem)는 옛 대시보드의 폐기를 서비스로 옮긴 것이다
+// (REST 길은 없다).
 //
 // ★ 데이터는 service 의 칸반 · 카드 상세 그대로다 - 화면이 판정을 새로 짓지 않게, 열 · 표지 · 사람 축 · 내 차례를 서버가 정해 싣는다.
 // ★ 오류 분류 · 액세스 로그 · 계측은 REST 와 한 길(s.fail · writeJSON)이다 - 화면 데이터라고 다른 오류 꼴을 두지 않는다.
@@ -44,6 +46,7 @@ const (
 	uiReclaimPath     = "/ui/reclaim"
 	uiLaneReleasePath = "/ui/lane-release"
 	uiDropPath        = "/ui/drop"
+	uiParentPath      = "/ui/parent"
 )
 
 // 멱등 재생의 재판정(ReplayRule)이 고르는 화면 쓰기 패턴이다. 등록 글자(routes)와 같아야 한다(TestReplayRuleNamesRegisteredRoutes).
@@ -55,6 +58,7 @@ const (
 	uiReclaimPattern     = "POST " + uiReclaimPath
 	uiLaneReleasePattern = "POST " + uiLaneReleasePath
 	uiDropPattern        = "POST " + uiDropPath
+	uiParentPattern      = "POST " + uiParentPath
 )
 
 // ScreenHeaders 는 경로 path(푼 꼴)의 응답에 사슬 맨 앞에서 달 머리다. 순수 함수다. /ui/* 와 보드 페이지("/" - 로그인 폼 401 도 같은
@@ -177,7 +181,7 @@ func (s *server) handleUIProjectView(w http.ResponseWriter, r *http.Request) {
 //   부른다). 잠금 안의 지금과 다르면 409(claim_changed · lane_row_changed · item_changed)와 지금 상태(current)이고 원장 변화는 0 이다.
 // ★ 멱등은 업무 트랜잭션이 정본이다(replayUIRecover - txLedgerRule): 회수의 둘째 호출은 「이미 없다」로 거절되므로, 결과 모름 뒤 같은
 //   키의 재시도는 서비스가 지금 주체 · 첫 응답의 대상으로 회수 판정을 다시 잰 뒤 첫 응답 바이트를 받아야 한다. 재생은 알림 0 이다. 기록
-//   키는 RecoverIdemKey 의 이름 공간이다(옛 판이 라우팅 전에 재인가 없이 재생하지 않게).
+//   키는 BoardIdemKey 의 이름 공간이다(옛 판이 라우팅 전에 재인가 없이 재생하지 않게).
 // ★ 사유 규칙(4~2000 룬 · 원문 바이트 상한 · 앞뒤 공백)은 서비스 입구 한 자리에서 잰다(service.normalizeRecoverReason · CheckRecoverReason).
 
 // uiReclaimRequest 는 선점 회수다. expected_since 는 화면이 받은 선점 시각 그대로다(RFC 3339 - 잠금 안에서 같은 순간인지 잰다).
@@ -219,8 +223,8 @@ func (s *server) uiRecoverExpected(w http.ResponseWriter, r *http.Request, expec
 	return true
 }
 
-// uiTxIdem 은 보드의 새 카드 · 회수 셋의 업무 트랜잭션 멱등 입력이다(미들웨어가 ctx 에 실은 키 · 지문). ns 가 있으면 키를 그 이름 공간에
-// 둔다(회수 셋 - RecoverIdemKey), nil 이면 주체 범위 키 그대로다(새 카드). 미들웨어를 안 지난 호출(키 없음)은 빈 키 그대로다.
+// uiTxIdem 은 보드의 새 카드 · 회수 셋 · 부모 묶기의 업무 트랜잭션 멱등 입력이다(미들웨어가 ctx 에 실은 키 · 지문). ns 가 있으면 키를 그
+// 이름 공간에 둔다(회수 셋 · 부모 묶기 - BoardIdemKey), nil 이면 주체 범위 키 그대로다(새 카드). 미들웨어를 안 지난 호출(키 없음)은 빈 키 그대로다.
 func (s *server) uiTxIdem(r *http.Request, ns func(string) string) service.TxIdem {
 	key, fp := idemTxCallOf(r.Context())
 	if key != "" && ns != nil {
@@ -239,7 +243,7 @@ func (s *server) handleUIReclaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.serveReclaim(w, r, service.ReclaimInput{Project: req.Project, ItemID: strings.TrimSpace(req.ID), Reason: req.Reason,
-		ExpectedHolder: req.ExpectedHolder, ExpectedSince: req.ExpectedSince, Idem: s.uiTxIdem(r, RecoverIdemKey)})
+		ExpectedHolder: req.ExpectedHolder, ExpectedSince: req.ExpectedSince, Idem: s.uiTxIdem(r, BoardIdemKey)})
 }
 
 // handleUILaneRelease 는 줄 행 회수다 - REST 와 같은 serveLaneRelease(service.ReleaseLane)에 본 줄 행과 업무 Tx 멱등을 더한다.
@@ -256,7 +260,7 @@ func (s *server) handleUILaneRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.serveLaneRelease(w, r, service.LaneReleaseInput{Project: req.Project, RowID: req.Row, Reason: req.Reason,
-		ExpectedSession: req.ExpectedSession, ExpectedHeld: req.ExpectedHeld, Idem: s.uiTxIdem(r, RecoverIdemKey)})
+		ExpectedSession: req.ExpectedSession, ExpectedHeld: req.ExpectedHeld, Idem: s.uiTxIdem(r, BoardIdemKey)})
 }
 
 // handleUIDrop 은 항목 폐기다(service.DropItem - 옛 대시보드 폐기의 Tx 를 서비스로 옮긴 것). 재생은 알림 0 이다.
@@ -269,7 +273,7 @@ func (s *server) handleUIDrop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.svc.DropItem(r.Context(), service.DropInput{Project: req.Project, ItemID: strings.TrimSpace(req.ID), Reason: req.Reason,
-		ExpectedState: req.ExpectedState, ExpectedHolder: *req.ExpectedHolder, ExpectedSince: req.ExpectedSince, Idem: s.uiTxIdem(r, RecoverIdemKey)})
+		ExpectedState: req.ExpectedState, ExpectedHolder: *req.ExpectedHolder, ExpectedSince: req.ExpectedSince, Idem: s.uiTxIdem(r, BoardIdemKey)})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -283,6 +287,41 @@ func (s *server) handleUIDrop(w http.ResponseWriter, r *http.Request) {
 		}))
 	}
 	s.writeBody(w, r, out.Status, out.ContentType, out.Body)
+}
+
+// uiParentRequest 는 부모 묶기 · 떼기다(카드 상세의 「부모로 묶기」 절). parent · expected_parent 는 REST(itemParentRequest)와 같은 원문
+// 칸이다(안 보냄 · null · 좌표를 가른다 - parentWire). 화면 쓰기라 세 기대값(expected_parent · expected_rev)이 다 필수다: 화면이 본 카드와
+// 지금이 다르면 묶지 않는다(409). 세션 칸은 없다 - 화면 주체다.
+type uiParentRequest struct {
+	Project        string          `json:"project"`
+	ID             string          `json:"id"`
+	Parent         json.RawMessage `json:"parent"`
+	ExpectedParent json.RawMessage `json:"expected_parent"`
+	ExpectedRev    *int64          `json:"expected_rev"`
+}
+
+// handleUIParent 는 부모 묶기 · 떼기다 - REST 부모 쓰기와 같은 서비스(SetItemParent)에 화면이 본 부모 · 개정 번호와 보드 이름 공간의 업무 Tx
+// 멱등을 더한다. 카드 id 는 다듬지 않는다(서비스의 shapeItemParent 가 원문으로 잰다 - 관문이 허가한 값이 쓰는 값이다). 바꾼 첫 처리만 알림이다.
+func (s *server) handleUIParent(w http.ResponseWriter, r *http.Request) {
+	var req uiParentRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	sentParent, parent, err := parentWire(req.Parent, "parent")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	sentExpected, expected, err := parentWire(req.ExpectedParent, "expected_parent")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.uiRecoverExpected(w, r, sentExpected && req.ExpectedRev != nil, "expected_parent · expected_rev") {
+		return
+	}
+	s.serveItemParent(w, r, service.ItemParentInput{Project: req.Project, ItemID: req.ID, Parent: parent, Detach: sentParent && parent == nil,
+		Expected: &service.ParentExpect{Parent: expected}, ExpectedRev: req.ExpectedRev, Idem: s.uiTxIdem(r, BoardIdemKey)})
 }
 
 // handleUIProgress 는 진행 화면 한 장이다(?project=<id>) - service.Progress 그대로(묶음 · 판정은 서버가 정해 싣는다).

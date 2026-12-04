@@ -416,6 +416,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /ui/reclaim", s.handleUIReclaim)
 	mux.HandleFunc("POST /ui/lane-release", s.handleUILaneRelease)
 	mux.HandleFunc("POST /ui/drop", s.handleUIDrop)
+	mux.HandleFunc("POST /ui/parent", s.handleUIParent)
 	mux.HandleFunc("GET /api/v1/notices", s.handleNotices) // 꼬리 전용. 세션 카드 파생을 안 돈다
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 	mux.HandleFunc("GET /events", s.handleEvents) // 짧은 별칭. 화면이 이걸 문다

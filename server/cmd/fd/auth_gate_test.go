@@ -47,6 +47,8 @@ func TestWebWritesAreBehindTheSameGateAsREST(t *testing.T) {
 			`{"project":"p","id":"victim","reason":"무인증 시험","expected_state":"open","expected_holder":""}`},
 		{"화면 쓰기 — 선점 회수", "POST", "/ui/reclaim", nil,
 			`{"project":"p","id":"victim","reason":"무인증 시험","expected_holder":"s","expected_since":"2026-01-01T00:00:00Z"}`},
+		{"화면 쓰기 - 부모 묶기", "POST", "/ui/parent", nil,
+			`{"project":"p","id":"victim","parent":{"item":"other"},"expected_parent":null,"expected_rev":0}`},
 		{"화면 폼 쓰기 — 핀", "POST", "/actions/project-view",
 			url.Values{"project": {"p"}, "axis": {"pin:p"}}, ""},
 	} {

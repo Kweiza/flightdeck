@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
-	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -201,19 +201,10 @@ func renderSubprojectBranches(out io.Writer, b service.SubprojectBranches) {
 		renderBranchCounts(out, b)
 	}
 	for _, sh := range b.Shadowed {
-		why := "멤버 id 와 이름이 같다"
-		if sh.Code == judge.SubprojectMemberOverlap {
-			why = "멤버 " + sh.Member + " 의 자리와 겹친다"
-		}
-		fmt.Fprintf(out, "가려진 정의: %s - %s(갈래로 안 읽는다)\n", sh.Name, why)
+		fmt.Fprintln(out, board.ShadowedText(sh))
 	}
 	for _, l := range b.PinsLost {
-		why := "지웠다"
-		if l.Why == judge.PinShadowed {
-			why = "가려졌다"
-		}
-		fmt.Fprintf(out, "고정한 이름 %s 가 정의에 없다(%s) - 열린 카드 %d 장을 자동으로 읽는다(fd project sub pin <항목> --auto 로 푼다)\n",
-			l.Name, why, l.Open)
+		fmt.Fprintf(out, "%s(fd project sub pin <항목> --auto 로 푼다)\n", board.PinsLostCountText(l.Name, l.Why, l.Open))
 	}
 }
 
@@ -391,7 +382,7 @@ func pinDone(r service.PinResult, replayed bool) string {
 	} else {
 		fmt.Fprintf(&b, "pin %s: %s → %s", r.Item, pinWord(r.Before), after)
 	}
-	branch := mcpsrv.BranchText(r.Subproject)
+	branch := board.BranchText(r.Subproject)
 	if branch == "" {
 		branch = "없음(서브 프로젝트 정의 · 멤버가 없다)"
 	}
@@ -404,7 +395,7 @@ func pinDone(r service.PinResult, replayed bool) string {
 		b.WriteString(" " + r.SessionID)
 	}
 	b.WriteString(")")
-	if lost := mcpsrv.PinLostText(r.Subproject); lost != "" {
+	if lost := board.PinLostText(r.Subproject); lost != "" {
 		b.WriteString(" - " + lost)
 	}
 	if replayed {

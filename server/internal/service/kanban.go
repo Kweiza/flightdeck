@@ -57,6 +57,11 @@ type KanbanCard struct {
 	// - 사람이 그 선점을 회수해도 카드에 남아, 같은 일을 다시 하거나 끝난 일을 폐기할 근거가 된다. 닫힌 카드는 null, 못 읽었으면 null 이고
 	// 그 축이 Failures 한 줄(close_declared)이다. 읽었고 0건이면 0 값이다.
 	CloseDeclared *model.CloseDeclaration `json:"close_declared"`
+	// Subproject 는 이 카드의 갈래와 그 글이다(judge.AttachOf - 고정 · 걸침 · 고정 잃음까지, 카드 머리 칩의 재료). 갈래 재료를 못
+	// 읽었으면 null 이고 실패 한 줄(subproject)이다.
+	Subproject *KanbanAttach `json:"subproject"`
+	// Family 는 가족 칩 재료(부모 요약 · 자식 n/m · 닫을 차례)다. 못 읽었으면 null 이고 실패 한 줄(family)이다.
+	Family *KanbanFamily `json:"family"`
 }
 
 // KanbanViewer 는 화면을 보는 주체다. Account 가 nil 이면 계정 없는 주체(전환 단계의 공용 토큰 · 무인증)이거나 그 계정 행을 못 찾았다 -
@@ -74,6 +79,10 @@ type KanbanView struct {
 	Counts  map[string]int `json:"counts"`
 	Done    int            `json:"done"`
 	Cards   []KanbanCard   `json:"cards"`
+	// Branches 는 갈래 집계와 갈래마다의 조정 세션 줄이다(갈래 재료를 못 읽었으면 null - 실패 한 줄 subproject).
+	Branches *KanbanBranches `json:"branches"`
+	// SubprojectHealth 는 서브 프로젝트 낡음과 그 한 줄이다(정의가 없으면 null - 갈래 거르기 머리의 건강 줄).
+	SubprojectHealth *KanbanHealth `json:"subproject_health"`
 	Derived
 }
 
@@ -88,12 +97,17 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 		return KanbanView{}, err
 	}
 	done = KanbanDone(done)
-	snap, err := s.st.BoardSnapshot(ctx, project, done)
+	axes := s.kanbanAxes()
+	snap, err := s.st.BoardSnapshot(ctx, project, done, axes)
 	if err != nil {
 		return KanbanView{}, err
 	}
 	now := s.now()
 	d := &derive{}
+	if snap.Structure.FamilyErr != nil {
+		d.fail(store.AxisFamily, snap.Structure.FamilyErr)
+	}
+	attach, branchView := kanbanBranches(project, snap, d)
 	accounts := boardPersons(snap.Accounts)
 	viewerID, viewer := kanbanViewer(ctx, accounts)
 	var branches map[string]string
@@ -118,7 +132,10 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 		facts := peopleFacts(it, c.Column, snap.CreatedBy[it.ID], workerFacts(it, c.Column, held, snap.Sessions, branches), accounts)
 		mark := board.MarkOf(it, claimed, snap.Revs[it.ID])
 		kc := KanbanCard{Card: c, Project: project, Mark: &mark, People: board.PeopleOf(facts),
-			MyTurn: board.MyTurn(facts, viewerID), CloseDeclared: decl}
+			MyTurn: board.MyTurn(facts, viewerID), CloseDeclared: decl, Family: kanbanFamilyOf(it, snap.Structure)}
+		if a, ok := attach[it.ID]; ok {
+			kc.Subproject = kanbanAttach(a)
+		}
 		for _, a := range board.OwedUnfilled(facts, kc.People) {
 			owed[a]++
 		}
@@ -133,6 +150,24 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 	}
 	if snap.ClosedTotal > view.Counts[board.ColumnDone] {
 		view.Counts[board.ColumnDone] = snap.ClosedTotal
+	}
+	view.Branches = branchView
+	view.SubprojectHealth = s.kanbanHealth(ctx, project, snap, axes.HealthBy)
+	if ids := s.kanbanCoordinators(ctx, project, branchView, d); len(ids) > 0 {
+		lines := []*ProgressCoordinator{branchView.ProjectCoordinator}
+		for _, b := range branchView.Branches {
+			lines = append(lines, b.Coordinator)
+		}
+		if err := s.addSessions(ctx, snap.Sessions, ids); err != nil {
+			// 세션 칸을 못 읽으면 줄의 세션이 「세션 행 없음」으로 그려진다 - 줄을 통째로 미확인으로 둔다(안 보임 ≠ 없음).
+			d.fail(axisCoordinator, err)
+			branchView.ProjectCoordinator = nil
+			for i := range branchView.Branches {
+				branchView.Branches[i].Coordinator = nil
+			}
+		} else {
+			fillCoordFacts(snap.Sessions, accounts, lines...)
+		}
 	}
 	s.setUnfilled(project, owed)
 	view.Derived = d.result(now)
@@ -168,6 +203,11 @@ type KanbanItemView struct {
 	// Claim 은 살아 있는 선점이다(없으면 null) - 표지(View)와 같은 스냅숏이다. 상세의 [폐기]가 본 상태(expected_holder · expected_since)로
 	// 그대로 싣는다. 스냅숏을 못 읽었으면(View 가 null) 이것도 null 이고 화면은 [폐기]를 안 단다.
 	Claim *ClaimNow `json:"claim"`
+	// Family 는 show 의 가족 칸 전체다(부모 요약 · 자식 n/m · 자식 목록 앞 model.FamilyChildLimit 개 - ShowItem 과 같은 스냅숏). 못 읽었으면
+	// null 이고 실패 한 줄(family)이다. 카드 머리 칩은 Card.Family(같은 값을 칸반 꼴로)다.
+	Family *model.ItemFamily `json:"family"`
+	// Route 는 이 카드의 「알림이 갈 칸」이다(받는 세션 사다리 첫 칸 - 다른 스냅숏 · 표시 전용). 못 읽었으면 null 이고 실패 한 줄(route)이다.
+	Route *ProgressCoordinator `json:"route"`
 	Derived
 }
 
@@ -209,9 +249,21 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 		branches = s.sessionBranches(ctx, proj, now, d)
 	}
 	facts := peopleFacts(it, c.Column, ppl.CreatedBy, workerFacts(it, c.Column, ppl.Claim, ppl.Sessions, branches), accounts)
-	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer,
-		Card:      KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID)},
+	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer, Family: res.Family,
+		Card: KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID),
+			Family: kanbanFamilyFrom(it.State, res.Family)},
 		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions))}
+	if res.Subproject != nil {
+		out.Card.Subproject = kanbanAttach(*res.Subproject)
+	}
+	if out.Route = s.cardRoute(ctx, project, it.ID, d); out.Route != nil {
+		if err := s.addSessions(ctx, ppl.Sessions, out.Route.sessionIDs()); err != nil {
+			d.fail(axisRoute, err) // 줄의 세션이 「세션 행 없음」으로 그려지지 않게 줄째 미확인으로 둔다(안 보임 ≠ 없음)
+			out.Route = nil
+		} else {
+			fillCoordFacts(ppl.Sessions, accounts, out.Route)
+		}
+	}
 	if res.Claim != nil {
 		at := res.Claim.At
 		out.Claim = &ClaimNow{Holder: res.Claim.SessionID, Since: &at}

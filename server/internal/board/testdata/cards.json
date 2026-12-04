@@ -2668,5 +2668,67 @@
    "to": "",
    "want": null
   }
+ ],
+ "children_closed": [
+  {
+   "name": "열린 부모 · 자식 다 닫힘",
+   "state": "open",
+   "family": {
+    "open": 0,
+    "total": 3
+   },
+   "want": true
+  },
+  {
+   "name": "진행 중 부모 · 자식 다 닫힘",
+   "state": "claimed",
+   "family": {
+    "open": 0,
+    "total": 2
+   },
+   "want": true
+  },
+  {
+   "name": "열린 자식이 남았다",
+   "state": "open",
+   "family": {
+    "open": 1,
+    "total": 3
+   },
+   "want": false
+  },
+  {
+   "name": "자식을 다 뗀 0/0",
+   "state": "open",
+   "family": {
+    "open": 0,
+    "total": 0
+   },
+   "want": false
+  },
+  {
+   "name": "셈을 못 읽었다",
+   "state": "open",
+   "family": null,
+   "want": false
+  },
+  {
+   "name": "끝난 부모",
+   "state": "done",
+   "family": {
+    "open": 0,
+    "total": 3
+   },
+   "want": false
+  },
+  {
+   "name": "버린 부모",
+   "state": "dropped",
+   "family": {
+    "open": 0,
+    "total": 3
+   },
+   "want": false
+  }
  ]
 }

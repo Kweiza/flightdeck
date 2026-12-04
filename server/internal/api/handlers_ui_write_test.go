@@ -156,7 +156,7 @@ func TestUITransitionPrincipalsWrite(t *testing.T) {
 	})
 }
 
-// TestUIWritesRefuseForeignOriginsAndBearers 는 네 쓰기 모두 다른 출처 · Origin 없음 · 다른 사이트 시작 · 기기 Bearer · 공용 Bearer ·
+// TestUIWritesRefuseForeignOriginsAndBearers 는 다섯 쓰기(부모 묶기 포함) 모두 다른 출처 · Origin 없음 · 다른 사이트 시작 · 기기 Bearer · 공용 Bearer ·
 // 무인증을 거절하고 원장(업무 표 · 멱등 표)이 그대로인지 잰다. 같은 본문을 웹 세션 + 같은 출처로 보내면 선다(양성 대조, 마지막에).
 func TestUIWritesRefuseForeignOriginsAndBearers(t *testing.T) {
 	u := newUIEnv(t)
@@ -167,6 +167,8 @@ func TestUIWritesRefuseForeignOriginsAndBearers(t *testing.T) {
 		"/ui/assign":       {"project": testProject, "id": "w1", "login": "bob"},
 		"/ui/add":          {"project": testProject, "title": "t"},
 		"/ui/project-view": {"project": uiOther, "axis": "pin"},
+		"/ui/parent": {"project": testProject, "id": "h2", "parent": map[string]any{"item": "r1"}, "expected_parent": nil,
+			"expected_rev": u.uiView(t, "h2")["rev"]},
 	}
 	refusals := []struct {
 		name   string
@@ -274,6 +276,7 @@ func TestUIChooseOnEditedCardIsRefused(t *testing.T) {
 	for path, b := range map[string]map[string]any{
 		"/ui/act":    {"project": testProject, "id": "o1", "action": "note", "text": "남의 카드"},
 		"/ui/assign": {"project": testProject, "id": "o1", "login": "bob"},
+		"/ui/parent": {"project": testProject, "id": "o1", "parent": map[string]any{"item": "w1"}, "expected_parent": nil, "expected_rev": 1},
 	} {
 		if w := u.write(http.MethodPost, path, b, uiOpt(u.webSession(u.adminID))...); w.Code != http.StatusNotFound {
 			t.Errorf("%s 남의 프로젝트 카드 = %d %s - 404 여야 한다", path, w.Code, w.Body.String())
@@ -378,8 +381,8 @@ func TestUIRoutesAreNoStore(t *testing.T) {
 			check(method+" "+path+" 다른 출처", u.write(method, path, note, u.aliceWeb, withHeader("Origin", "http://evil.example")), false)
 		}
 	}
-	if n != 13 {
-		t.Fatalf("/ui/ 라우트 %d 개 - 열셋(읽기 여섯 · 쓰기 일곱)이어야 한다", n)
+	if n != 14 {
+		t.Fatalf("/ui/ 라우트 %d 개 - 열넷(읽기 여섯 · 쓰기 여덟)이어야 한다", n)
 	}
 	key := withKey("ui-nostore-replay")
 	u.do(http.MethodPost, uiActPath, note, append(uiOpt(u.aliceWeb), key)...)

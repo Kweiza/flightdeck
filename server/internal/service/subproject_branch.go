@@ -107,6 +107,15 @@ func (s *Service) doorbellBranches(ctx context.Context, r store.Reader, card sto
 	return true, nil
 }
 
+// pinnedLadder 는 빈 카드로 읽은 프로젝트 사다리 재료 in 을 서브 프로젝트 name 에 고정한 빈 카드의 것으로 바꾼다(doorbellBranches 에
+// DoorbellCard{Pin: name} 을 준 것과 같은 Attach) - 칸반 갈래 머리가 갈래마다 재료를 다시 읽지 않는다. 갈래 재료를 못 읽었으면 그대로다.
+func pinnedLadder(in judge.LadderInput, name string) judge.LadderInput {
+	if in.BranchesKnown {
+		in.Attach = judge.AttachOf(nil, name, in.ScopeP)
+	}
+	return in
+}
+
 // SubprojectBranchCount 는 갈래 하나의 열린 카드(open · claimed) 수다. Pinned 는 그 가운데 사람이 고정해 붙은 카드 수다.
 type SubprojectBranchCount struct {
 	Kind   string `json:"kind"`
@@ -179,4 +188,19 @@ func branchOfItem(it model.Item, b store.BranchRead) *judge.SubprojectAttach {
 	}
 	a := judge.AttachOf(it.Paths, it.SubprojectPin, branchScope(it.Project, b.Source))
 	return &a
+}
+
+// cardBranches 는 칸반 카드들의 갈래다: 열린 · 진행 중 카드 open 은 갈래마다 센다(tallyBranches - 갈래 집계 카드와 같은 술어), 끝남 열 카드
+// closed 는 세지 않고 카드의 갈래만 낸다(칩). 갈래 재료 src 는 카드와 한 스냅숏이다. 순수 함수다.
+func cardBranches(project string, src store.BranchSource, open, closed []model.Item) (SubprojectBranches, map[string]judge.SubprojectAttach) {
+	scope := branchScope(project, src)
+	cards := make([]store.BranchCard, 0, len(open))
+	for _, it := range open {
+		cards = append(cards, store.BranchCard{ID: it.ID, State: it.State, Paths: it.Paths, Pin: it.SubprojectPin})
+	}
+	counts, attach := tallyBranches(scope, cards)
+	for _, it := range closed {
+		attach[it.ID] = judge.AttachOf(it.Paths, it.SubprojectPin, scope)
+	}
+	return counts, attach
 }

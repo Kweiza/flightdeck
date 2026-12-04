@@ -230,7 +230,7 @@ func TestUIRecoverReplaysAndRechecks(t *testing.T) {
 	}
 }
 
-// TestUIRecoverRecordLivesInItsOwnNamespace - 화면 회수 셋의 멱등 기록은 rc 이름 공간(RecoverIdemKey) 아래에만 있다: 주체 범위 키
+// TestUIRecoverRecordLivesInItsOwnNamespace - 화면 회수 셋의 멱등 기록은 rc 이름 공간(BoardIdemKey) 아래에만 있다: 주체 범위 키
 // 그대로에는 기록이 없다. 옛 판의 미들웨어는 그 키만 찾아 라우팅 전에 재인가 없이 재생한다 - 판을 내렸다 올린 섞인 창에서 강등된
 // 주체가 같은 키로 옛 회수 성공을 받지 않게. 같은 원문 키를 다른 쓰기에 쓰면 두 이름 공간을 서로 보고 409 다(어느 쪽이 먼저든).
 func TestUIRecoverRecordLivesInItsOwnNamespace(t *testing.T) {
