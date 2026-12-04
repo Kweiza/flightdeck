@@ -152,7 +152,7 @@ func TestCardTableMatchesGo(t *testing.T) {
 		t.Run("summary/"+c.Name, func(t *testing.T) { sameJSON(t, Summary(c.Body.text()), c.Want) })
 	}
 	for _, c := range tb.GithubURL {
-		t.Run("github_url/"+c.Remote, func(t *testing.T) { sameJSON(t, GithubURL(c.Remote), c.Want) })
+		t.Run("github_url/"+c.Remote, func(t *testing.T) { sameJSON(t, githubURL(c.Remote), c.Want) })
 	}
 	for _, c := range tb.Card {
 		t.Run("card/"+c.Name, func(t *testing.T) { sameJSON(t, CardOf(c.Item, c.Claimed, c.Bases), c.Want) })

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kweiza/flightdeck/internal/model"
@@ -408,6 +409,25 @@ func trgmSearch(project, raw string, limit int) searchQuery {
 	if len(terms) == 0 {
 		return searchQuery{}
 	}
+	match, margs := trgmMatch(terms)
+	args := append([]any{project, project}, margs...)
+	return searchQuery{
+		sql: `SELECT ` + searchCols + `
+		FROM judgment j
+		WHERE (? = '' OR j.project = ?)` + match + `
+		ORDER BY ` + trgmOrder + `, j.at DESC, j.id DESC
+		LIMIT ?`,
+		args:  append(args, cleanSearchText(raw), limit),
+		shown: strings.Join(terms, " "),
+	}
+}
+
+// trgmOrder 는 검색 순위의 첫 열쇠다(원문과의 trigram 유사도 내림차순). 바인드 하나 - cleanSearchText(원문)를 받는다(trgmSearch 의 ★).
+const trgmOrder = `similarity(` + judgmentText + `, ?) DESC`
+
+// trgmMatch 는 조각(SearchTerms, 하나 이상)을 모두 품는 판단의 일치 조건(` AND …` 꼴)과 그 바인드다. 판단 표의 별칭은 j 다.
+// 검색(trgmSearch)과 판단 목록(ListJudgments)이 이 한 벌을 쓴다 - 인덱스 조건 · 행 거르기의 두 갈래와 바인드 상한은 trgmSearch 의 ★.
+func trgmMatch(terms []string) (string, []any) {
 	// 같은 조각이 되풀이되면 인덱스 조건 자리를 차지해 좁히는 데 보태지 않으므로 일치 조건에서만 한 번으로 줄인다
 	// (뜻은 AND 라 같다). 순위는 원문(cleanSearchText)으로 매기므로 되풀이가 그대로 남는다.
 	byLen := make([]string, 0, len(terms))
@@ -425,7 +445,7 @@ func trgmSearch(project, raw string, limit int) searchQuery {
 	if len(byLen) > indexedTerms {
 		indexed, rest = byLen[:indexedTerms], byLen[indexedTerms:]
 	}
-	args := []any{project, project}
+	var args []any
 	var match strings.Builder
 	for _, t := range indexed {
 		match.WriteString(` AND ` + judgmentText + ` ILIKE ?`)
@@ -439,15 +459,7 @@ func trgmSearch(project, raw string, limit int) searchQuery {
 		match.WriteString(` AND lower(` + judgmentText + `) LIKE ALL(ARRAY(SELECT lower(p) FROM unnest(?::text[]) p))`)
 		args = append(args, pats)
 	}
-	return searchQuery{
-		sql: `SELECT ` + searchCols + `
-		FROM judgment j
-		WHERE (? = '' OR j.project = ?)` + match.String() + `
-		ORDER BY similarity(` + judgmentText + `, ?) DESC, j.at DESC, j.id DESC
-		LIMIT ?`,
-		args:  append(args, cleanSearchText(raw), limit),
-		shown: strings.Join(terms, " "),
-	}
+	return match.String(), args
 }
 
 // MaxSearchQueryBytes 는 검색어 원문의 바이트 상한이다.
@@ -498,6 +510,203 @@ func (s *Store) SearchJudgments(ctx context.Context, project, query string, limi
 		return nil, err
 	}
 	return s.fillLinks(ctx, out)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 판단 목록(거르기 · 찾기 · 쪽) - 서버 보드의 결정 화면 · 진행 화면 판단 절
+// ─────────────────────────────────────────────────────────────────────────────
+
+// JudgmentQuery 는 프로젝트 하나의 판단 목록 질의다. 빈 칸은 거르지 않는다.
+type JudgmentQuery struct {
+	Project string               // 필수 - 질의는 이 프로젝트의 행만 읽는다
+	Kinds   []model.JudgmentKind // 비면 모든 종류
+	// Item 은 걸린 카드다: 이 프로젝트의 그 항목을 가리키는 item 링크가 있는 판단만. 그 항목이 이 프로젝트에 없으면 NotFound(항목)다 -
+	// 「명시했지만 없음」이 0건으로 읽히지 않게(남의 프로젝트 항목 id 도 여기서 막힌다).
+	Item string
+	// Author 는 쓴 계정이다(없는 계정이면 NotFound(계정)). NoAuthor 는 쓴 사람 칸이 빈 판단(옛 행)만이다. 둘을 함께 걸 수 없다 - 계정 id 가
+	// 자유 글자라 빈 글 같은 약속 값으로 「계정 없음」을 싣지 않는다.
+	Author   string
+	NoAuthor bool
+	From, To time.Time // [From, To) - 영값이면 그 끝을 안 막는다
+	// Text 는 검색어다: 조각(SearchTerms)을 모두 품는 판단만(trgmMatch), 순위는 유사도 · 최신. 비면 최신 순이다. 조각이 없으면(가름표만)
+	// 맞을 판단이 없다(0건). 원문 상한은 MaxSearchQueryBytes 다.
+	Text   string
+	Offset int
+	Limit  int // 0 이하면 50
+	// CountAuthors 면 JudgmentPage.AuthorCounts 를 채운다(프로젝트 · Kinds 로만 거른 수 - 다른 거르기와 무관한 쓴 사람 보기 목록).
+	CountAuthors bool
+}
+
+// JudgmentPage 는 판단 목록 한 쪽이다. 모든 칸이 **한 읽기 트랜잭션**의 같은 시점이다 - 쪽의 목록과 총수가 다른 시점이 아니다.
+type JudgmentPage struct {
+	Judgments    []model.Judgment          // 링크까지 채운다
+	Authors      map[string]JudgmentAuthor // 판단 id -> 쓴 사람(ItemPeople 과 같은 꼴)
+	Total        int                       // Offset · Limit 에 안 잘린, 맞는 판단 수
+	Items        map[string]string         // 이 쪽의 판단이 거는 이 프로젝트 항목 id -> 제목(지워진 항목은 키가 없다)
+	AuthorCounts map[string]int            // 쓴 계정 -> 판단 수(쓴 사람 없음은 빈 글 키). CountAuthors 일 때만 채운다
+	Accounts     map[string]BoardAccount
+}
+
+// judgmentTail 은 scanJudgment 뒤에 칸을 더 읽는 Scan 이다 - 판단 칸 해석을 한 벌(scanJudgment)로 두고 목록만 쓴 사람 칸을 덧붙인다.
+type judgmentTail struct {
+	sc   interface{ Scan(...any) error }
+	tail []any
+}
+
+func (t judgmentTail) Scan(dest ...any) error { return t.sc.Scan(append(dest, t.tail...)...) }
+
+// judgmentWhere 는 판단 목록의 WHERE 조건과 그 바인드다(판단 표의 별칭 j). 목록과 총수가 이 한 벌을 쓴다.
+func judgmentWhere(q JudgmentQuery, terms []string) (string, []any) {
+	var w strings.Builder
+	w.WriteString(`j.project = ?`)
+	args := []any{q.Project}
+	if len(q.Kinds) > 0 {
+		w.WriteString(` AND j.kind IN (?` + strings.Repeat(`, ?`, len(q.Kinds)-1) + `)`)
+		for _, k := range q.Kinds {
+			args = append(args, string(k))
+		}
+	}
+	if q.Item != "" {
+		w.WriteString(` AND EXISTS (SELECT 1 FROM judgment_link jl WHERE jl.judgment_id = j.id AND jl.target_kind = 'item'
+		   AND jl.target_id = ? AND COALESCE(jl.target_project, j.project) = ?)`)
+		args = append(args, q.Item, q.Project)
+	}
+	if q.NoAuthor {
+		w.WriteString(` AND j.author IS NULL`)
+	} else if q.Author != "" {
+		w.WriteString(` AND j.author = ?`)
+		args = append(args, q.Author)
+	}
+	if !q.From.IsZero() {
+		w.WriteString(` AND j.at >= ?`)
+		args = append(args, fmtTime(q.From))
+	}
+	if !q.To.IsZero() {
+		w.WriteString(` AND j.at < ?`)
+		args = append(args, fmtTime(q.To))
+	}
+	if len(terms) > 0 {
+		match, margs := trgmMatch(terms)
+		w.WriteString(match)
+		args = append(args, margs...)
+	}
+	return w.String(), args
+}
+
+// ListJudgments 는 프로젝트 하나의 판단 목록 한 쪽이다(거르기 · 검색 · offset 쪽). 결정 화면과 진행 화면 판단 절이 이 한 질의를 쓴다.
+//
+// ★ 「명시했지만 없음」은 0건이 아니라 NotFound 다: 이 프로젝트에 없는 Item(항목) · 없는 Author(계정). 생략은 거르기 없음이다.
+// ★ 쪽은 offset 이다. 검색 순위가 유사도라 (at, id) 열쇠 쪽 나누기가 안 맞고, 두 갈래(검색 · 최신)를 한 규칙으로 둔다.
+// ★ 총수는 같은 조건의 COUNT 를 같은 트랜잭션에서 센다.
+func (s *Store) ListJudgments(ctx context.Context, q JudgmentQuery) (JudgmentPage, error) {
+	if q.Project == "" {
+		return JudgmentPage{}, errors.New("판단 목록: 프로젝트가 비었다 - 목록은 프로젝트 하나 단위다")
+	}
+	if q.Author != "" && q.NoAuthor {
+		return JudgmentPage{}, errors.New("판단 목록: 쓴 계정과 「계정 없음」을 함께 걸 수 없다")
+	}
+	if len(q.Text) > MaxSearchQueryBytes {
+		return JudgmentPage{}, &SearchQueryTooLongError{Bytes: len(q.Text)}
+	}
+	if q.Limit <= 0 {
+		q.Limit = 50
+	}
+	q.Offset = max(q.Offset, 0)
+	terms := SearchTerms(q.Text)
+	out := JudgmentPage{Judgments: []model.Judgment{}, Authors: map[string]JudgmentAuthor{}, Items: map[string]string{}}
+	err := s.readTx(ctx, func(tx *txConn) error {
+		if q.Item != "" {
+			if _, err := getItem(ctx, tx, q.Project, q.Item); err != nil {
+				return err
+			}
+		}
+		if q.Author != "" {
+			var one int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM account WHERE id = ?`, q.Author).Scan(&one)
+			if errors.Is(err, sql.ErrNoRows) {
+				return notFound(NFAccount, "", q.Author)
+			}
+			if err != nil {
+				return fmt.Errorf("판단 목록의 쓴 계정 조회 실패(account=%q): %w", clip(q.Author, 64), err)
+			}
+		}
+		var err error
+		if out.Accounts, err = readBoardAccounts(ctx, tx); err != nil {
+			return err
+		}
+		if q.CountAuthors {
+			out.AuthorCounts = map[string]int{}
+			where, args := judgmentWhere(JudgmentQuery{Project: q.Project, Kinds: q.Kinds}, nil)
+			if err := eachRow(ctx, tx, `SELECT COALESCE(j.author, ''), count(*) FROM judgment j WHERE `+where+` GROUP BY 1`, args,
+				"판단의 쓴 사람 수", func(r *rowSet) error {
+					var a string
+					var n int
+					if err := r.Scan(&a, &n); err != nil {
+						return err
+					}
+					out.AuthorCounts[a] = n
+					return nil
+				}); err != nil {
+				return err
+			}
+		}
+		if strings.TrimSpace(q.Text) != "" && len(terms) == 0 {
+			return nil // 가름표만 친 검색 - 맞을 판단이 없다(SearchTerms)
+		}
+		where, args := judgmentWhere(q, terms)
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM judgment j WHERE `+where, args...).Scan(&out.Total); err != nil {
+			return fmt.Errorf("판단 목록 총수 조회 실패(project=%q): %w", clip(q.Project, 64), err)
+		}
+		if q.Offset >= out.Total {
+			return nil
+		}
+		order := `j.at DESC, j.id DESC`
+		if len(terms) > 0 {
+			order = trgmOrder + `, ` + order
+			args = append(args, cleanSearchText(q.Text))
+		}
+		if err := eachRow(ctx, tx, `SELECT `+searchCols+`, COALESCE(j.author, ''), COALESCE(j.via, '')
+		   FROM judgment j WHERE `+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`, append(args, q.Limit, q.Offset),
+			"판단 목록", func(r *rowSet) error {
+				var a JudgmentAuthor
+				j, err := scanJudgment(judgmentTail{sc: r, tail: []any{&a.Author, &a.Via}})
+				if err != nil {
+					return err
+				}
+				out.Judgments = append(out.Judgments, j)
+				out.Authors[j.ID] = a
+				return nil
+			}); err != nil {
+			return err
+		}
+		if out.Judgments, err = fillLinks(ctx, tx, out.Judgments); err != nil {
+			return err
+		}
+		var ids []string
+		for _, j := range out.Judgments {
+			for _, l := range j.Links {
+				if l.TargetKind == "item" && (l.TargetProject == "" || l.TargetProject == q.Project) {
+					ids = append(ids, l.TargetID)
+				}
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		return eachRow(ctx, tx, `SELECT id, title FROM item WHERE project = ? AND id = ANY(?::text[])`, []any{q.Project, ids},
+			"판단이 거는 항목의 제목", func(r *rowSet) error {
+				var id, title string
+				if err := r.Scan(&id, &title); err != nil {
+					return err
+				}
+				out.Items[id] = title
+				return nil
+			})
+	})
+	if err != nil {
+		return JudgmentPage{}, err
+	}
+	return out, nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

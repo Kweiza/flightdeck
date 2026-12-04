@@ -361,8 +361,25 @@ reason (4-2000 characters) and send the state you saw when you pressed the butto
 state · claim) - if it changed in the meantime nothing happens and the screen redraws the current state. A write whose answer never
 arrived stays in the header notice line, where 「결과 확인」 (check result) sends the same request with the same key again - it is not done
 twice, even after a reload removed the row. A project named in the address that does not exist is not swapped for another one; the
-screen says it cannot be found. The old address `/dashboard` forwards to this page. The board screen is Korean only for now (even with
-`FD_LANG=en`).
+screen says it cannot be found. The old address `/dashboard` forwards to this page.
+
+「결정」 (decisions, `?page=decisions`) in the header lists the chosen project's decisions (`kind=decision` judgments), newest first, 30 at a
+time. Filter by search text (fragments of title · body, all of them - closest first when present) · card id · author (an account, or
+「계정 없음」 - no account) · period (two dates, end date included); the filters stay in the address. Each row carries the author · the
+surface · for a superseded decision the id of the judgment that superseded it · the linked cards (click to open the detail), and the body
+unfolds. 「이 카드의 결정 보기」 (this card's decisions) in the card detail opens the decisions screen filtered to that card. Filtering by a
+card or account that does not exist says so instead of showing zero rows.
+
+The card detail header and the bottom of each kanban card carry a quick-link row (previews · `링크:` links · commits). A `미리보기:` address
+opens in a frame (iframe) inside the detail - only the first one opens by itself, the rest behind 「여기서 열기」 (open here), always next to
+「새 탭에서 열기」 (open in a new tab). The board is a cross-origin isolated document (COOP `same-origin` · COEP `require-corp`), so **for the
+frame to load, the preview server must answer with `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`) and
+`Cross-Origin-Resource-Policy: cross-origin`** - without them the frame stays blank (the browser does not tell the page that it failed),
+while a new tab still works. An http preview inside an https board (other than loopback addresses) and a preview on the board's own origin
+get only the new-tab link. Addresses that contain a user name · password are linked neither as a preview nor as a link. Commit links are
+built by the server from the project registration's remote address (`remote_url` - github.com · gitlab.com); a token · user name in that
+address never reaches the screen. Without a remote address, or for an unknown host, only the sha text shows. Nothing overflows sideways at
+phone width (390px). The board screen is Korean only for now (even with `FD_LANG=en`).
 
 ## codex
 

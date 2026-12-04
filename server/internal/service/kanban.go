@@ -103,13 +103,14 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 	view := KanbanView{Project: project, At: now, Viewer: viewer, Done: done, Cards: []KanbanCard{},
 		Counts: map[string]int{board.ColumnHuman: 0, board.ColumnRunning: 0, board.ColumnWaiting: 0, board.ColumnDone: 0}}
 	owed := map[string]int{}
+	bases := board.Bases{Repo: proj.RemoteURL} // 커밋 링크의 재료(원문은 응답에 안 나간다 - board.CommitURL 이 주소를 다시 짓는다)
 	decls, derr := s.closeDeclarationsOf(ctx, project, snap.Items)
 	if derr != nil {
 		d.fail(axisCloseDeclared, derr)
 	}
 	add := func(it model.Item, decl *model.CloseDeclaration) {
 		claim, claimed := snap.Claims[it.ID]
-		c := board.CardOf(it, claimed, board.Bases{})
+		c := board.CardOf(it, claimed, bases)
 		var held *store.BoardClaim
 		if claimed {
 			held = &claim
@@ -188,7 +189,12 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	accounts := boardPersons(ppl.Accounts)
 	viewerID, viewer := kanbanViewer(ctx, accounts)
 	claimed := ppl.Claim != nil
-	c := board.CardOf(it, claimed, board.Bases{})
+	// 프로젝트 등록은 커밋 링크(remote_url)와 작업 중 브랜치의 재료다. 못 읽으면 커밋은 sha 글자만, 브랜치는 미확인이고 Failures 한 줄이다.
+	proj, perr := s.st.GetProject(ctx, project)
+	if perr != nil {
+		d.fail("project", perr)
+	}
+	c := board.CardOf(it, claimed, board.Bases{Repo: proj.RemoteURL})
 	var mark *board.Mark
 	if res.View != nil {
 		m := res.View.Mark
@@ -199,12 +205,8 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 		}
 	}
 	var branches map[string]string
-	if claimed {
-		if proj, perr := s.st.GetProject(ctx, project); perr != nil {
-			d.fail("branch", perr)
-		} else {
-			branches = s.sessionBranches(ctx, proj, now, d)
-		}
+	if claimed && perr == nil {
+		branches = s.sessionBranches(ctx, proj, now, d)
 	}
 	facts := peopleFacts(it, c.Column, ppl.CreatedBy, workerFacts(it, c.Column, ppl.Claim, ppl.Sessions, branches), accounts)
 	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer,

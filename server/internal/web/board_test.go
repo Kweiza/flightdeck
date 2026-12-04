@@ -99,7 +99,8 @@ func TestBoardCSPMatchesServedInlineBlocks(t *testing.T) {
 			script, _ := inlineBlock(doc, "script")
 			style, _ := inlineBlock(doc, "style")
 			for _, want := range []string{"script-src " + cspSource(script) + ";", "style-src " + cspSource(style) + ";",
-				"default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'"} {
+				"default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'",
+				"; frame-src http: https:;"} {
 				if !strings.Contains(csp, want) {
 					t.Errorf("lang=%v plain=%v: CSP %q 에 %q 가 없다", l, plain, csp, want)
 				}
@@ -129,6 +130,21 @@ func TestBoardScriptBuildsNoMarkupFromStrings(t *testing.T) {
 	for _, bad := range []string{" style=\"", "<svg", "<img", "<link", "<iframe", " src=\"", "cdn"} {
 		mustNotContain(t, doc, bad, "보드 문서는 자족적이고 그림을 코드로 대신 그리지 않는다")
 	}
+	// 미리보기 틀을 짓는 자리는 frameEl 하나이고 거기서 sandbox · 리퍼러 막기를 단다 - sandbox 없는 틀을 짓는 길이 스크립트에 없다.
+	if n := strings.Count(script, `"iframe"`); n != 1 {
+		t.Fatalf("보드 스크립트에 \"iframe\" 이 %d 번 나온다 - 틀은 frameEl 한 자리만 짓는다", n)
+	}
+	_, frame, _ := strings.Cut(script, "function frameEl(")
+	frame, _, _ = strings.Cut(frame, "\n  }\n")
+	for _, want := range []string{`document.createElement("iframe")`, `setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups allow-pointer-lock")`,
+		`setAttribute("referrerpolicy", "no-referrer")`} {
+		if !strings.Contains(frame, want) {
+			t.Errorf("frameEl 에 %s 가 없다", want)
+		}
+	}
+	for _, bad := range []string{"allow-top-navigation", "allow-popups-to-escape-sandbox", "allow-modals"} {
+		mustNotContain(t, script, bad, "미리보기 틀이 보드를 밀어내거나 sandbox 를 벗는 길이다")
+	}
 	for _, r := range doc {
 		if (r >= 0x1F300 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF) {
 			t.Fatalf("보드 문서에 그림 글자 %q 가 있다 - 표시는 글 칩으로 한다", r)
@@ -141,7 +157,7 @@ func TestBoardPathsAreRelative(t *testing.T) {
 	doc := getBoard(t).Body.String()
 	for _, rel := range []string{`"ui/projects.json"`, `"ui/board.json?project="`, `"ui/item.json?project="`, `"events?project="`,
 		`"ui/act"`, `"ui/assign"`, `"ui/add"`, `"ui/project-view"`, `"ui/progress.json?project="`, `"ui/judgments.json?project="`,
-		`"ui/reclaim"`, `"ui/lane-release"`, `"ui/drop"`, `href="device"`, `href="admin"`, `action="logout"`} {
+		`"ui/reclaim"`, `"ui/lane-release"`, `"ui/drop"`, `"ui/decisions.json?project="`, `href="device"`, `href="admin"`, `action="logout"`} {
 		mustContain(t, doc, rel, "보드가 부르는 상대 경로가 없다")
 	}
 	abs := regexp.MustCompile(`["'](/(?:ui|events|dashboard|device|admin|logout|api)\b[^"']*)["']`)
@@ -198,7 +214,21 @@ var boardChecklistSecond = []boardRow{
 	{"결과 모름 · 지금 표지 거절", []string{"makeKeyBook", "Idempotency-Key", "adoptCurrent", "nextView", "결과를 모른다"}, nil},
 }
 
-// boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
+// boardChecklistThird 는 점검표의 3차(결정 화면 · 미리보기 · 링크 · 커밋 링크 · 폰 너비) 몫이다.
+var boardChecklistThird = []boardRow{
+	{"결정 화면: 목록 · 검색 · 카드 · 쓴 사람 · 기간 · 쪽", []string{`data-page="decisions"`, `id="dq"`, `id="dcard"`, `id="dauthor"`, `id="dfrom"`,
+		`id="dto"`, `id="dprev"`, `id="dnext"`, `"ui/decisions.json?project="`, "decisionURL", "decisionPageText", "authorChoices", `"계정 없음"`},
+		[]string{"results", "total", "offset", "authors", "count", "person", "superseded_by", "clipped", "via", "author"}},
+	{"결정 줄: 걸린 카드 · 본문 펼침", []string{"decisionRowEl", "openBodies", `"본문"`}, []string{"cards", "here", "title", "project", "Body", "ID"}},
+	{"카드 → 결정", []string{`"이 카드의 결정 보기 ("`, "showCardDecisions", "decisionCount"}, []string{"judgments", "Kind", "Project"}},
+	{"미리보기 틀 · 새 탭 · 못 여는 까닭", []string{"frameEl", "previewPlan", `id="detail-preview"`, `"새 탭에서 열기"`, `"여기서 열기"`,
+		"Cross-Origin-Resource-Policy: cross-origin", "PREVIEW_WHY"}, []string{"previews", "preview_missing"}},
+	{"링크: · 커밋 링크(바로 가기 - 칸반 카드 · 상세)", []string{"quickLinks", `"바로 가기"`, `"cardbox"`, `"qa"`},
+		[]string{"links", "name", "url", "commits", "sha"}},
+	{"폰 너비(결정 거르기)", []string{".dfilters label { flex: 1 1 40%; }"}, nil},
+}
+
+// boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
 func boardJSONKeys(t *testing.T) map[string]bool {
 	t.Helper()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -214,6 +244,8 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		service.KanbanItemView{Card: card, View: &board.View{}, Derived: failures,
 			Judgments: []service.KanbanJudgment{{Author: p}}, Revisions: []service.KanbanRevision{{ItemRevision: model.ItemRevision{Changed: []string{"x"}}}}},
 		service.HumanActResult{View: board.View{}}, service.AssignResult{}, service.ProjectViewResult{}, []board.Person{*p},
+		service.DecisionsView{Results: []service.DecisionRow{{JudgmentRow: service.JudgmentRow{Author: p, SupersededBy: "x"},
+			Cards: []service.DecisionCard{{}}}}, Authors: []service.DecisionAuthor{{Person: p}}, Derived: failures},
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -247,6 +279,9 @@ func TestBoardChecklistFirstPass(t *testing.T) { checkBoardRows(t, boardChecklis
 
 // TestBoardChecklistSecondPass 는 점검표의 2차(화면 쓰기) 행을 같은 잣대로 잰다. 뒤 카드의 행은 여기 없다(설계의 점검표가 그 몫을 적는다).
 func TestBoardChecklistSecondPass(t *testing.T) { checkBoardRows(t, boardChecklistSecond) }
+
+// TestBoardChecklistThirdPass 는 점검표의 3차(결정 화면 · 미리보기 · 링크 · 커밋 링크) 행을 같은 잣대로 잰다.
+func TestBoardChecklistThirdPass(t *testing.T) { checkBoardRows(t, boardChecklistThird) }
 
 func checkBoardRows(t *testing.T, rows []boardRow) {
 	t.Helper()

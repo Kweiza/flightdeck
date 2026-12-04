@@ -24,7 +24,9 @@ import (
 
 // Bases 는 규약 줄을 링크로 만들 때 쓰는 그 프로젝트의 주소다.
 type Bases struct {
-	// Repo 는 GitHub 저장소 주소(https://github.com/<org>/<repo>)다. 비면 커밋 링크가 빈다.
+	// Repo 는 그 프로젝트 등록의 원격 주소 원문(project.remote_url - git remote 꼴 그대로, 저장소 웹 주소도 그 한 꼴이다)이다. 커밋 링크는
+	// CommitURL 이 이것으로 짓고, 모르는 꼴 · 모르는 호스트 · 빈 값이면 링크가 빈다(sha 글자만). 원문은 화면에 안 나간다 - userinfo ·
+	// 토큰이 들 수 있다(CommitURL 은 부분으로 주소를 다시 짓는다).
 	Repo string `json:"repo"`
 	// Preview 는 그 프로젝트의 미리보기 주소다. 상대 미리보기 줄(? / # 로 시작)을 여기에 붙인다.
 	Preview string `json:"preview"`
@@ -36,7 +38,7 @@ type Link struct {
 	URL  string `json:"url"`
 }
 
-// Commit 은 `커밋:` 줄의 sha 하나다. URL 은 Bases.Repo 가 비면 빈다.
+// Commit 은 `커밋:` 줄의 sha 하나다. URL 은 CommitURL(Bases.Repo, sha) 이다 - 못 지으면 빈다.
 type Commit struct {
 	SHA string `json:"sha"`
 	URL string `json:"url"`
@@ -111,12 +113,8 @@ func DirectivesOf(body string, b Bases) Directives {
 	return d
 }
 
-func commitOf(sha, repo string) Commit {
-	c := Commit{SHA: sha}
-	if repo != "" {
-		c.URL = repo + "/commit/" + sha
-	}
-	return c
+func commitOf(sha, remote string) Commit {
+	return Commit{SHA: sha, URL: CommitURL(remote, sha)}
 }
 
 func isHTTP(s string) bool {
@@ -169,14 +167,4 @@ func PreviewURL(val, base string) string {
 		return ""
 	}
 	return bu.ResolveReference(ref).String()
-}
-
-var githubRE = regexp.MustCompile(`^(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)([^/]+/[^/]+?)(?:\.git)?/?$`)
-
-// GithubURL 은 git remote 주소를 https://github.com/<org>/<repo> 로 바꾼다. 깃허브가 아니면 빈 글이다. 순수 함수다.
-func GithubURL(remote string) string {
-	if m := githubRE.FindStringSubmatch(strip(remote)); m != nil {
-		return "https://github.com/" + m[1]
-	}
-	return ""
 }

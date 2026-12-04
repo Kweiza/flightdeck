@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +17,7 @@ import (
 )
 
 // 서버 보드(GET / 의 index.html)의 화면 경로다 - /ui/ 아래(JudgeScreenPath 가 쿠키를 인정하고, 쓰기면 withScreenWrite 가 출처 ·
-// 화면 주체를 잰다 - 접두 목록 screenPathPrefixes 하나). 읽기 다섯(projects · board · item · progress · judgments.json)은 세션 · 항목 ·
+// 화면 주체를 잰다 - 접두 목록 screenPathPrefixes 하나). 읽기 여섯(projects · board · item · progress · judgments · decisions.json)은 세션 · 항목 ·
 // 이벤트를 안 쓰고, 쓰기 일곱(act · assign · add · project-view · reclaim · lane-release · drop)은 **새 쓰기 길이 아니다** - REST 와 같은
 // 서비스(HumanAct · Assign · AddItem · SetProjectView · Reclaim · ReleaseLane)를 같은 처리 함수(serveHumanAct · serveAssign ·
 // serveReclaim · serveLaneRelease)로 부른다. 폐기(DropItem)는 옛 대시보드의 폐기를 서비스로 옮긴 것이다(REST 길은 없다).
@@ -38,6 +40,7 @@ const (
 	uiProjectViewPath = "/ui/project-view"
 	uiProgressPath    = "/ui/progress.json"
 	uiJudgmentsPath   = "/ui/judgments.json"
+	uiDecisionsPath   = "/ui/decisions.json"
 	uiReclaimPath     = "/ui/reclaim"
 	uiLaneReleasePath = "/ui/lane-release"
 	uiDropPath        = "/ui/drop"
@@ -303,6 +306,65 @@ func (s *server) handleUIJudgments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := s.svc.Judgments(r.Context(), project, r.URL.Query().Get("q"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, view)
+}
+
+// handleUIDecisions 는 결정 화면 한 쪽이다(service.Decisions). 거르기: q(검색어) · item(걸린 카드) · author(쓴 계정) · no_author(쓴 사람 칸이
+// 빈 결정만, 참 · 거짓) · from · to(RFC 3339 순간, [from, to)) · offset(0..service.DecisionOffsetMax). 쪽 크기는 서버가 정한다.
+//
+// ★ 쿼리는 원문(RawQuery)을 먼저 해석한다(handleInbox 와 같은 까닭). r.URL.Query() 는 해석 못 한 쌍을 조용히 버려, 깨진 거르기 하나가
+// 「거르기 없음」(전체 목록)으로 읽힌다. 해석 실패는 400 bad_query 다.
+//
+// ★ 「없음」과 「해석 실패」를 가른다: 빈 값은 거르기 없음, 값이 있는데 못 읽으면 400 이다(기본값으로 접지 않는다). item · author 는
+// 다듬지 않고 그대로 맞댄다 - 「명시했지만 없음」은 서비스의 404 다.
+func (s *server) handleUIDecisions(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_query", "질의 문자열을 해석할 수 없다(깨진 퍼센트 인코딩 · ';' 등)",
+			"값을 퍼센트 인코딩해 다시 보내라. 해석 못 한 거르기를 빼고 읽지 않는다 - 거르기가 빠진 전체 목록이 된다."))
+		return
+	}
+	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 결정인지 없이는 좌표가 없다.")
+	if !ok {
+		return
+	}
+	in := service.DecisionQuery{Project: project, Text: query.Get("q"), Item: query.Get("item"), Author: query.Get("author")}
+	if in.NoAuthor, err = queryBool(r, "no_author", false); err != nil {
+		s.writeError(w, r, badRequest("bad_author", "no_author 는 참 · 거짓이다", "no_author=1 이나 빼고 보내라."))
+		return
+	}
+	if in.Author != "" && in.NoAuthor {
+		s.writeError(w, r, badRequest("bad_author", "author 와 no_author 를 함께 걸 수 없다", "쓴 계정 하나나 「계정 없음」 하나만 골라라."))
+		return
+	}
+	for _, f := range []struct {
+		name string
+		dst  *time.Time
+	}{{"from", &in.From}, {"to", &in.To}} {
+		raw := strings.TrimSpace(query.Get(f.name))
+		if raw == "" {
+			continue
+		}
+		if *f.dst, err = time.Parse(time.RFC3339, raw); err != nil {
+			s.writeError(w, r, badRequest("bad_period", f.name+" 를 RFC 3339 시각으로 읽을 수 없다",
+				"예: 2026-01-31T15:00:00Z(시간대를 붙인 순간). 날짜만 고르려면 그 지역 자정의 순간을 보내라."))
+			return
+		}
+	}
+	if !in.From.IsZero() && !in.To.IsZero() && !in.From.Before(in.To) {
+		s.writeError(w, r, badRequest("bad_period", "from 이 to 보다 앞이 아니다", "기간은 [from, to) 다 - 끝은 시작보다 늦어야 한다."))
+		return
+	}
+	if in.Offset, err = queryInt(r, "offset", 0); err != nil || in.Offset < 0 || in.Offset > service.DecisionOffsetMax {
+		s.writeError(w, r, badRequest("bad_offset", "offset 은 0 이상 "+strconv.Itoa(service.DecisionOffsetMax)+" 이하의 정수다",
+			"앞 쪽부터 다시 읽어라(offset 을 빼면 0)."))
+		return
+	}
+	view, err := s.svc.Decisions(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return

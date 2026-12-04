@@ -18,12 +18,16 @@ const test = (name, f) => tests.push([name, f]);
 const flush = () => new Promise((r) => setImmediate(r));
 
 // ---- 마크다운 ----
-test("safeHref 는 절대 http · https 만 건다", () => {
+test("safeHref 는 절대 http · https 만, 사용자 정보 없는 주소만 건다", () => {
   assert.equal(P.safeHref("https://a.example/b?c=1"), "https://a.example/b?c=1");
   assert.equal(P.safeHref("http://a.example/"), "http://a.example/");
-  for (const bad of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", "data:text/html,x", "/rel", "rel", "//a.example/x", "vbscript:x"]) {
-    assert.equal(P.safeHref(bad), "", bad);
+  for (const bad of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", "data:text/html,x", "/rel", "rel", "//a.example/x", "vbscript:x", "", null,
+    "https://u:p@a.example/", "https://u@a.example/", "https://:p@a.example/", "https://docs.example@b.example/"]) {
+    assert.equal(P.safeHref(bad), "", String(bad));
   }
+  // 본문의 맨 주소 · 마크다운 링크도 같은 판정이다 - 사용자 정보가 든 주소는 글로만 남는다(누를 링크가 아니다).
+  assert.deepEqual(J(P.mdInline("보기 https://u:p@a.example/x")), [{ t: "text", v: "보기 " }, { t: "text", v: "https://u:p@a.example/x" }]);
+  assert.deepEqual(J(P.mdInline("[문서](https://u:p@a.example/)")), [{ t: "text", v: "문서 (https://u:p@a.example/)" }]);
 });
 
 test("mdInline 은 코드 · 굵게 · 기울임 · 링크 · 맨 주소를 마디로 가른다", () => {
@@ -533,11 +537,14 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
   assert.equal(P.canDrop(null, "a", "running"), false);
   const S = { project: "a", board: {}, done: 90, drag, boardStale: true, item: "x", detail: {}, confirm: {}, commentBox: {},
               drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 4, seqI: 7, progress: {}, judgments: {}, recover: {}, seqP: 2,
-              page: "progress", jq: "검색" };
+              page: "progress", jq: "검색", decisions: {}, seqD: 6,
+              dec: { q: "찾기", card: "c1", author: "a:al", from: "2026-01-01", to: "2026-01-31", offset: 60 } };
   P.resetForProject(S, "b");
+  // 결정 거르기: 카드 · 쓴 사람 · 쪽은 그 프로젝트의 것이라 비우고(남의 프로젝트의 카드 id · 계정으로 거르지 않게), 검색어 · 기간은 둔다.
   assert.deepEqual(J(S), { project: "b", board: null, done: P.DONE_STEP, drag: null, boardStale: false, item: "", detail: null, confirm: null,
                            commentBox: null, drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 5, seqI: 8,
-                           progress: null, judgments: null, recover: null, seqP: 3, page: "progress", jq: "검색" });
+                           progress: null, judgments: null, recover: null, seqP: 3, page: "progress", jq: "검색", decisions: null, seqD: 7,
+                           dec: { q: "찾기", card: "", author: "", from: "2026-01-01", to: "2026-01-31", offset: 0 } });
 });
 
 test("카드마다 붙드는 것(초안 · 고른 값)은 프로젝트와 id 로 갈리고, 다시 그린 칸은 사람이 고른 값을 되살린다", () => {
@@ -568,9 +575,100 @@ test("댓글 보내기 키는 ⌘/Ctrl+Enter 이고 한글 조합 중에는 아�
 });
 
 // ---- 진행 화면 ----
-test("화면 이름은 progress 만 진행이고 나머지는 칸반이다", () => {
+test("화면 이름은 progress · decisions 만 그 화면이고 나머지는 칸반이다", () => {
   assert.equal(P.pageOf("progress"), "progress");
-  for (const v of [null, "", "kanban", "Progress", "dashboard"]) assert.equal(P.pageOf(v), "kanban", String(v));
+  assert.equal(P.pageOf("decisions"), "decisions");
+  for (const v of [null, "", "kanban", "Progress", "Decisions", "dashboard"]) assert.equal(P.pageOf(v), "kanban", String(v));
+});
+
+// ---- 카드 상세의 미리보기 · 바로 가기 ----
+test("previewPlan: 스킴 · 빈 값 · 상대 경로 · userinfo 는 열지 않고, 혼합 콘텐츠 · 같은 출처는 링크만, 그 밖은 틀과 링크다", () => {
+  const https = "https://board.example/?page=kanban", http = "http://10.0.0.5:37430/";
+  const plan = (raw, page) => J(P.previewPlan(raw, page));
+  for (const raw of ["", "   ", null, undefined, "/game/", "?level=2", "#x", "//cdn.example/g", "game/index.html",
+    "javascript:alert(1)", "JAVASCRIPT:alert(1)", "data:text/html,<b>x</b>", "file:///etc/passwd", "blob:https://a.example/1", "ftp://a.example/"]) {
+    assert.deepEqual(plan(raw, https), { url: "", frame: false, link: false, why: "bad" }, String(raw));
+  }
+  for (const raw of ["https://user:pw@game.example/", "https://tok@game.example/", "http://u:@127.0.0.1:8080/"]) {
+    assert.deepEqual(plan(raw, https), { url: "", frame: false, link: false, why: "userinfo" }, raw);
+  }
+  assert.deepEqual(plan("https://game.example/play?x=1", https), { url: "https://game.example/play?x=1", frame: true, link: true, why: "" });
+  assert.deepEqual(plan("  HTTPS://Game.Example/a  ", https), { url: "https://game.example/a", frame: true, link: true, why: "" }); // 대소문자 스킴 · 공백
+  assert.deepEqual(plan("http://game.example/", https), { url: "http://game.example/", frame: false, link: true, why: "mixed" });
+  assert.deepEqual(plan("http://game.example/", http), { url: "http://game.example/", frame: true, link: true, why: "" }); // http 보드는 혼합 아님
+  for (const lo of ["http://localhost:8060/", "http://127.0.0.1:8060/", "http://127.9.8.7/", "http://[::1]:8060/"]) {
+    assert.equal(plan(lo, https).frame, true, lo); // 루프백은 믿을 만한 출처 - https 보드에서도 막히지 않는다
+  }
+  assert.equal(plan("http://localhost.example/", https).why, "mixed");
+  assert.deepEqual(plan("https://board.example/other", https), { url: "https://board.example/other", frame: false, link: true, why: "same-origin" });
+  assert.equal(plan("https://board.example:8443/", https).frame, true); // 포트가 다르면 다른 출처
+  for (const why of ["bad", "userinfo", "mixed", "same-origin"]) assert.ok(P.PREVIEW_WHY[why], why);
+});
+
+test("quickLinks: 열 수 있는 미리보기 · 링크: · 주소가 지어진 커밋만, 칸반과 상세가 같은 목록을 쓴다", () => {
+  const page = "https://board.example/";
+  const c = {
+    previews: ["https://g.example/a", "javascript:alert(1)", "http://g.example/b", "https://u:p@g.example/c"],
+    links: [{ name: "문서", url: "https://docs.example/x" }, { name: "나쁜", url: "javascript:alert(1)" }, { name: "", url: "https://y.example/" }],
+    commits: [{ sha: "0123456789abcdef", url: "https://github.com/o/r/commit/0123456789abcdef" }, { sha: "abc1234", url: "" },
+      { sha: "def5678", url: "javascript:alert(1)" }]
+  };
+  assert.deepEqual(J(P.quickLinks(c, page)), [
+    { kind: "preview", label: "미리보기 1", href: "https://g.example/a" },
+    { kind: "preview", label: "미리보기 3", href: "http://g.example/b" }, // 혼합이라 틀은 아니지만 새 탭 링크는 된다
+    { kind: "link", label: "문서", href: "https://docs.example/x" },
+    { kind: "link", label: "https://y.example/", href: "https://y.example/" },
+    { kind: "commit", label: "커밋 012345678", href: "https://github.com/o/r/commit/0123456789abcdef" }
+  ]);
+  assert.deepEqual(J(P.quickLinks({ previews: ["https://g.example/"] }, page)), [{ kind: "preview", label: "미리보기", href: "https://g.example/" }]);
+  assert.deepEqual(J(P.quickLinks({}, page)), []);
+});
+
+// ---- 결정 화면 ----
+test("결정 거르기: 주소 줄 쌍과 오가고, 계정 없음은 약속 계정 id 가 아니라 따로 싣는다", () => {
+  const f = { q: "배포 창", card: "x-1", author: "a:al", from: "2026-01-05", to: "2026-01-09", offset: 60 };
+  const pairs = P.decisionParams(f);
+  assert.deepEqual(J(pairs), [["dq", "배포 창"], ["dcard", "x-1"], ["dauthor", "al"], ["dfrom", "2026-01-05"], ["dto", "2026-01-09"]]); // 쪽은 안 싣는다
+  const m = new Map(pairs);
+  assert.deepEqual(J(P.decisionFilter((k) => m.get(k))), Object.assign({}, f, { offset: 0 }));
+  assert.deepEqual(J(P.decisionParams({ q: "", card: "", author: "n", from: "", to: "", offset: 0 })), [["dnone", "1"]]);
+  assert.equal(P.decisionFilter((k) => ({ dnone: "1", dauthor: "al" })[k]).author, "n");
+  assert.equal(P.decisionFilter((k) => ({ dauthor: "n" })[k]).author, "a:n"); // 이름이 n 인 계정도 계정이다
+  const junk = P.decisionFilter((k) => ({ dfrom: "어제", dto: "2026-02-31" })[k]);
+  assert.equal(junk.from, "");
+  assert.equal(junk.to, ""); // 없는 날
+  assert.deepEqual(J(P.decisionFilter(() => null)), { q: "", card: "", author: "", from: "", to: "", offset: 0 });
+});
+
+test("결정 읽기 주소: 빈 거르기는 안 싣고, 날짜는 지역 자정의 순간(끝은 다음 날 자정 미만)이다", () => {
+  const none = { q: "", card: "", author: "", from: "", to: "", offset: 0 };
+  assert.equal(P.decisionURL("p q", none), "ui/decisions.json?project=p%20q");
+  const f = { q: "a&b=c", card: "x/1", author: "a:a b", from: "2026-01-05", to: "2026-01-31", offset: 30 };
+  assert.equal(P.decisionURL("p", f), "ui/decisions.json?project=p&q=a%26b%3Dc&item=x%2F1&author=a%20b" +
+    "&from=" + encodeURIComponent(new Date(2026, 0, 5).toISOString()) + "&to=" + encodeURIComponent(new Date(2026, 1, 1).toISOString()) + "&offset=30");
+  assert.equal(P.decisionURL("p", Object.assign({}, none, { author: "n" })), "ui/decisions.json?project=p&no_author=1");
+  assert.equal(P.dayAt("2026-12-31", true).getTime(), new Date(2027, 0, 1).getTime()); // 해 넘김
+  assert.equal(P.dayAt("2026-02-29"), null);
+  assert.equal(P.dayAt(""), null);
+});
+
+test("결정 거르기 검사 · 쪽 줄 · 쓴 사람 보기 · 카드의 결정 수", () => {
+  const none = { q: "", card: "", author: "", from: "", to: "", offset: 0 };
+  assert.equal(P.decisionCheck(none), "");
+  assert.equal(P.decisionCheck(Object.assign({}, none, { from: "2026-01-05", to: "2026-01-05" })), ""); // 하루
+  assert.match(P.decisionCheck(Object.assign({}, none, { from: "2026-01-06", to: "2026-01-05" })), /앞이다/);
+  assert.match(P.decisionCheck(Object.assign({}, none, { from: "2026-13-01" })), /시작/);
+  assert.equal(P.decisionPageText(0, 0, 0), "0건");
+  assert.equal(P.decisionPageText(75, 30, 30), "31–60 / 총 75건");
+  assert.equal(P.decisionPageText(75, 60, 15), "61–75 / 총 75건");
+  assert.match(P.decisionPageText(75, 90, 0), /91번째부터는 없다/);
+  const authors = [{ id: "al", person: { id: "al", login: "al", name: "앨리스" }, count: 3 }, { id: "gone", person: null, count: 2 }, { id: "", person: null, count: 1 }];
+  assert.deepEqual(J(P.authorChoices(authors, "")), [{ value: "a:al", label: "앨리스 (3)" }, { value: "a:gone", label: "gone (2)" }, { value: "n", label: "계정 없음 (1)" }]);
+  assert.deepEqual(J(P.authorChoices([], "a:bo")), [{ value: "a:bo", label: "bo (0)" }]); // 고른 값은 보기에 없어도 남는다
+  assert.deepEqual(J(P.authorChoices(null, "n")), [{ value: "n", label: "계정 없음 (0)" }]);
+  assert.equal(P.decisionCount({ project: "p", judgments: [{ Kind: "decision", Project: "p" }, { Kind: "handoff", Project: "p" },
+    { Kind: "decision", Project: "q" }] }), 1); // 남의 프로젝트 결정은 이 프로젝트의 결정 화면에 안 나온다
+  assert.equal(P.decisionCount({ project: "p", judgments: [] }), 0);
 });
 
 test("회수 사유는 앞뒤 공백을 걷은 룬으로 4~2000 이다(서버와 같은 수)", () => {

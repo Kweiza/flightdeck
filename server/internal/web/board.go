@@ -12,7 +12,7 @@ import (
 )
 
 // 서버 보드(GET /)의 페이지다. 문서는 정적이다 - 데이터는 스크립트가 화면 데이터 경로(ui/projects.json · ui/board.json · ui/item.json ·
-// ui/progress.json · ui/judgments.json, api 의 handlers_ui.go)에서 읽고, 화면 SSE(events?project=)는 「다시 읽어라」는 신호로만 쓴다.
+// ui/progress.json · ui/judgments.json · ui/decisions.json, api 의 handlers_ui.go)에서 읽고, 화면 SSE(events?project=)는 「다시 읽어라」는 신호로만 쓴다.
 //
 // ★ 스크립트는 index.html 한 파일 안에 있다(빌드 도구 없음). 경로는 전부 상대 경로다 - 리버스 프록시의 경로 접두 뒤에서도 맞는 자리를
 //   가리킨다(계정 화면 폼의 상대 action 과 같은 규율).
@@ -51,12 +51,13 @@ func newBoardDoc(l lang.Lang, plaintext bool) boardDoc {
 
 // BoardCSP 는 보드 문서의 Content-Security-Policy 다. 인라인 스크립트 · 스타일이 한 덩이씩이 아니면 죽는다(기동 때 - 요청 때가 아니라).
 //
-// ★ connect-src 'self' - 읽기 · SSE 는 같은 출처뿐이다. form-action 'self' - 로그아웃 폼. default-src 'none' 이라 그림 · 틀 · 글꼴은 안
-//
-//	불린다(첨부 · 미리보기는 뒤 판이 그 원천을 따로 연다).
+// ★ connect-src 'self' - 읽기 · SSE 는 같은 출처뿐이다. form-action 'self' - 로그아웃 폼. default-src 'none' 이라 그림 · 글꼴은 안 불린다.
+// ★ frame-src http: https: - 카드의 미리보기 틀(규약 줄 `미리보기:` 의 주소는 프로젝트마다 다른 서버라 원천을 못 박는다). data: · blob: ·
+// javascript: 는 원천 목록 밖이다. 틀은 보드 스크립트의 한 자리(frameEl)만 짓고 sandbox 를 늘 단다. 교차 출처 격리(COOP · COEP)는 그대로다 -
+// 미리보기 서버가 COEP 와 Cross-Origin-Resource-Policy: cross-origin 을 보내야 틀이 열린다(README 「서버 보드」).
 func BoardCSP(doc []byte) string {
 	return "default-src 'none'; script-src " + inlineHash(string(doc), "script") + "; style-src " + inlineHash(string(doc), "style") +
-		"; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		"; connect-src 'self'; img-src 'self'; frame-src http: https:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 }
 
 // inlineHash 는 문서 안 <tag> 덩이 하나의 CSP 원천값(`'sha256-…'`)이다. 덩이가 없거나 둘 이상이면 죽는다.

@@ -419,9 +419,12 @@ func (s *Service) progressRecords(ctx context.Context, project string, view *Pro
 }
 
 // JudgmentRow 는 판단 목록 한 줄이다. SupersededBy 는 이 판단을 정정한 새 판단 id 다(없으면 빈 글 - 역참조를 못 읽었으면 Failures 한 줄).
+// Author 는 judgment.author 의 계정(nil 이면 쓴 사람 칸이 빈 판단 - 계정 없는 주체가 썼다), Via 는 어느 표면이 썼나(KanbanJudgment 와 같은 꼴).
 type JudgmentRow struct {
 	model.Judgment
-	SupersededBy string `json:"superseded_by,omitempty"`
+	SupersededBy string        `json:"superseded_by,omitempty"`
+	Author       *board.Person `json:"author"`
+	Via          string        `json:"via"`
 }
 
 // JudgmentsView 는 판단 목록이다. Query 가 비면 최근 handoff · decision, 있으면 검색 결과다.
@@ -432,8 +435,8 @@ type JudgmentsView struct {
 	Derived
 }
 
-// Judgments 는 판단 최근 목록 · 검색이다(옛 대시보드 「판단 검색」 절 그대로 - 결정 화면이 이 위에 선다). 정정된 판단을 거르지 않고 표식만
-// 붙인다(이력 축이라 전수가 맞다).
+// Judgments 는 판단 최근 목록 · 검색이다(옛 대시보드 「판단 검색」 절 그대로). 정정된 판단을 거르지 않고 표식만 붙인다(이력 축이라 전수가
+// 맞다). 질의는 결정 화면(Decisions)과 한 벌이다 - store.ListJudgments · judgmentRows.
 func (s *Service) Judgments(ctx context.Context, project, q string) (JudgmentsView, error) {
 	q = strings.TrimSpace(q) // 공백뿐인 검색어는 검색어 없음이다(검색 질의가 빈 낱말로 서지 않는다)
 	project, err := s.GateTargetProject(ctx, "", project)
@@ -444,34 +447,36 @@ func (s *Service) Judgments(ctx context.Context, project, q string) (JudgmentsVi
 	if _, err := s.st.GetProject(ctx, project); err != nil {
 		return JudgmentsView{}, err
 	}
-	now := s.now()
-	d := &derive{}
-	out := JudgmentsView{Project: project, Query: q, Results: []JudgmentRow{}}
-	var js []model.Judgment
-	if q == "" {
-		for _, kind := range []model.JudgmentKind{model.JudgmentHandoff, model.JudgmentDecision} {
-			part, err := s.st.ListJudgmentsByKind(ctx, project, kind, judgmentRecentLimit)
-			if err != nil {
-				return JudgmentsView{}, err
-			}
-			js = append(js, part...)
-		}
-		sort.SliceStable(js, func(i, j int) bool { return js[i].At.After(js[j].At) })
-		if len(js) > judgmentRecentLimit {
-			js = js[:judgmentRecentLimit]
-		}
-	} else if js, err = s.st.SearchJudgments(ctx, project, q, judgmentSearchLimit); err != nil {
+	query := store.JudgmentQuery{Project: project, Kinds: []model.JudgmentKind{model.JudgmentHandoff, model.JudgmentDecision},
+		Limit: judgmentRecentLimit}
+	if q != "" {
+		query = store.JudgmentQuery{Project: project, Text: q, Limit: judgmentSearchLimit} // 검색은 모든 종류다
+	}
+	page, err := s.st.ListJudgments(ctx, query)
+	if err != nil {
 		return JudgmentsView{}, err
 	}
-	var by map[string]string
-	if len(js) > 0 {
-		if by, err = s.st.SupersededBy(ctx, project); err != nil {
-			d.fail("superseded", err) // 표식 없는 목록이 목록 없는 것보다 낫다 - 다만 침묵하지 않는다
-		}
-	}
-	for _, j := range js {
-		out.Results = append(out.Results, JudgmentRow{Judgment: j, SupersededBy: by[j.ID]})
-	}
+	now := s.now()
+	d := &derive{}
+	out := JudgmentsView{Project: project, Query: q, Results: s.judgmentRows(ctx, project, page, boardPersons(page.Accounts), d)}
 	out.Derived = d.result(now)
 	return out, nil
+}
+
+// judgmentRows 는 판단 목록 한 쪽을 화면 줄로 옮긴다: 정정 표식 · 쓴 사람 · 표면. 진행 화면 판단 절(Judgments)과 결정 화면(Decisions)이
+// 이 한 벌을 쓴다. 정정 표식(SupersededBy)을 못 읽으면 표식 없는 목록과 Failures 한 줄이다 - 표식 없는 목록이 목록 없는 것보다 낫다.
+func (s *Service) judgmentRows(ctx context.Context, project string, page store.JudgmentPage, accounts map[string]board.Person, d *derive) []JudgmentRow {
+	out := make([]JudgmentRow, 0, len(page.Judgments))
+	var by map[string]string
+	if len(page.Judgments) > 0 {
+		var err error
+		if by, err = s.st.SupersededBy(ctx, project); err != nil {
+			d.fail("superseded", err)
+		}
+	}
+	for _, j := range page.Judgments {
+		a := page.Authors[j.ID]
+		out = append(out, JudgmentRow{Judgment: j, SupersededBy: by[j.ID], Author: board.PersonOf(accounts, a.Author), Via: a.Via})
+	}
+	return out
 }

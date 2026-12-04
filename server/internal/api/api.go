@@ -406,6 +406,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /ui/item.json", s.handleUIItem)
 	mux.HandleFunc("GET /ui/progress.json", s.handleUIProgress)
 	mux.HandleFunc("GET /ui/judgments.json", s.handleUIJudgments)
+	mux.HandleFunc("GET /ui/decisions.json", s.handleUIDecisions)
 	// 서버 보드의 화면 쓰기(handlers_ui.go) - 새 쓰기 길이 아니다: REST 와 같은 서비스를 같은 처리 함수로 부른다. /ui/ 라 출처 대조 ·
 	// 화면 주체(브라우저 쿠키만 - auth.JudgeScreenWriter)를 함께 탄다.
 	mux.HandleFunc("POST /ui/act", s.handleUIAct)
