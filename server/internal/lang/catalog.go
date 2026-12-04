@@ -574,6 +574,7 @@ var catalog = [][2]string{
 	{"암호", "Password"},
 	{"기기 승인", "Approve a device"},
 	{"관리", "Admin"},
+	{"칸반", "Board"},
 	// 로그인 화면의 낱말 둘 — 맨 끝이어야 한다(위 머리말).
 	{"토큰", "Token"},
 	{"들어간다", "Sign in"},

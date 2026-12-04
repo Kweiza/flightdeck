@@ -1,0 +1,301 @@
+package service
+
+import (
+	"context"
+	"maps"
+	"sync"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 서버 보드(스펙 「서버 보드」)의 읽기 데이터: 칸반 한 장(Kanban)과 카드 상세(KanbanItem). 화면 경로 /ui/board.json · /ui/item.json 이
+// 그대로 낸다. 쓰기는 없다 - 화면의 사람 동작은 HumanAct 한 길이다(다음 판의 /ui/* 쓰기).
+//
+// ★ 열 · 표지 · 카드 본문 판정은 internal/board 의 순수 함수(CardOf · MarkOf · ViewOf · PeopleOf · MyTurn) 그대로다 - MCP show/board 와
+//   Python 보드가 같은 함수 · 같은 표로 맞댄다. 여기서 판정을 새로 짓지 않는다.
+// ★ 열람: 세션 없는 화면 요청이라 GateTargetProject(세션 없음) - GET /api/v1/dashboard.json · items/{id} 와 같은 문턱이다. 질의는 관문이
+//   돌려준 프로젝트의 행만 읽는다.
+
+// 끝남 열에 싣는 장 수다(Python 보드의 「30장씩 더 보기」 · done 상한과 같다).
+const (
+	KanbanDoneStep = 30
+	KanbanDoneMax  = 500
+)
+
+// KanbanDone 은 요청한 끝남 장 수를 1..KanbanDoneMax 로 접는다(0 이하는 기본 한 장 묶음). 순수 함수다.
+func KanbanDone(n int) int {
+	switch {
+	case n <= 0:
+		return KanbanDoneStep
+	case n > KanbanDoneMax:
+		return KanbanDoneMax
+	}
+	return n
+}
+
+// KanbanCard 는 칸반 카드 하나다: 본문 판정(board.Card) + 읽은 프로젝트 + 화면이 본 표지 + 사람 축 + 내 차례.
+//
+// Mark 는 BoardSnapshot 한 스냅숏의 개정 번호 · 선점으로 지은 board.MarkOf 다 - 끌어 옮기기(사람 동작 move)가 이것을 그대로 기대값으로
+// 보낸다. 사람 축의 브랜치는 다른 시점(세션 카드 파생)일 수 있어 표시 전용이다.
+type KanbanCard struct {
+	board.Card
+	Project string       `json:"project"`
+	Mark    board.Mark   `json:"mark"`
+	People  board.People `json:"people"`
+	MyTurn  string       `json:"my_turn"` // board.MyTurn: todo · back · 빈 글
+}
+
+// KanbanViewer 는 화면을 보는 주체다. Account 가 nil 이면 계정 없는 주체(전환 단계의 공용 토큰 · 무인증)이거나 그 계정 행을 못 찾았다 -
+// 「내 차례」가 사람으로 거르지 않는다(board.MyTurn).
+type KanbanViewer struct {
+	Account *board.Person `json:"account"`
+	Kind    string        `json:"kind"`
+}
+
+// KanbanView 는 칸반 한 장이다. Counts 의 done 은 원장의 닫힌 항목 전체 수다(실은 장 수가 아니다).
+type KanbanView struct {
+	Project string         `json:"project"`
+	At      time.Time      `json:"at"`
+	Viewer  KanbanViewer   `json:"viewer"`
+	Counts  map[string]int `json:"counts"`
+	Done    int            `json:"done"`
+	Cards   []KanbanCard   `json:"cards"`
+	Derived
+}
+
+// Kanban 은 프로젝트 하나의 칸반 한 장을 낸다. done 은 끝남 열에 실을 장 수다(KanbanDone 으로 접는다).
+func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanView, error) {
+	project, err := s.GateTargetProject(ctx, "", project)
+	if err != nil {
+		return KanbanView{}, err
+	}
+	proj, err := s.st.GetProject(ctx, project)
+	if err != nil {
+		return KanbanView{}, err
+	}
+	done = KanbanDone(done)
+	snap, err := s.st.BoardSnapshot(ctx, project, done)
+	if err != nil {
+		return KanbanView{}, err
+	}
+	now := s.now()
+	d := &derive{}
+	accounts := boardPersons(snap.Accounts)
+	viewerID, viewer := kanbanViewer(ctx, accounts)
+	var branches map[string]string
+	if len(snap.Claims) > 0 { // 브랜치는 선점 세션의 것만 쓴다 - 선점이 없으면 git 파생을 돌릴 까닭이 없다
+		branches = s.sessionBranches(ctx, proj, now, d)
+	}
+	view := KanbanView{Project: project, At: now, Viewer: viewer, Done: done, Cards: []KanbanCard{},
+		Counts: map[string]int{board.ColumnHuman: 0, board.ColumnRunning: 0, board.ColumnWaiting: 0, board.ColumnDone: 0}}
+	add := func(it model.Item) {
+		claim, claimed := snap.Claims[it.ID]
+		c := board.CardOf(it, claimed, board.Bases{})
+		var held *store.BoardClaim
+		if claimed {
+			held = &claim
+		}
+		facts := peopleFacts(it, c.Column, snap.CreatedBy[it.ID], workerFacts(it, c.Column, held, snap.Sessions, branches), accounts)
+		kc := KanbanCard{Card: c, Project: project, Mark: board.MarkOf(it, claimed, snap.Revs[it.ID]), People: board.PeopleOf(facts),
+			MyTurn: board.MyTurn(facts, viewerID)}
+		s.countUnfilled(kc.People.Unfilled)
+		view.Counts[c.Column]++
+		view.Cards = append(view.Cards, kc)
+	}
+	for _, it := range snap.Items {
+		add(it)
+	}
+	for _, it := range snap.Closed {
+		add(it)
+	}
+	if snap.ClosedTotal > view.Counts[board.ColumnDone] {
+		view.Counts[board.ColumnDone] = snap.ClosedTotal
+	}
+	view.Derived = d.result(now)
+	return view, nil
+}
+
+// KanbanJudgment 는 카드 상세의 판단 하나다(전문). Author 는 judgment.author 의 계정(nil 이면 미확인 - 옛 행), Via 는 어느 표면이 썼나
+// (session · web · cli, 빈 글이면 원장에 칸이 없다), Act 는 보드 사람 노트면 그 동작(board.HumanNoteAct)이다.
+type KanbanJudgment struct {
+	model.Judgment
+	Author *board.Person `json:"author"`
+	Via    string        `json:"via"`
+	Act    string        `json:"act"`
+}
+
+// KanbanRevision 은 개정 이력 한 줄이다(고친 계정 - nil 이면 미확인).
+type KanbanRevision struct {
+	model.ItemRevision
+	Author *board.Person `json:"author"`
+}
+
+// KanbanItemView 는 카드 상세다. View 는 ShowItem 의 표지(같은 스냅숏) - 고르기 · 했어 · 옮기기가 그대로 기대값으로 보낸다. Card 의 열 ·
+// 고른 보기는 그 표지에서 온다(목록 표지와 같은 규칙: 사람이 본 열과 보내는 열이 같다).
+type KanbanItemView struct {
+	Project   string           `json:"project"`
+	Item      model.Item       `json:"item"`
+	Card      KanbanCard       `json:"card"`
+	View      *board.View      `json:"view"`
+	Judgments []KanbanJudgment `json:"judgments"`
+	Revisions []KanbanRevision `json:"revisions"`
+	Viewer    KanbanViewer     `json:"viewer"`
+	Derived
+}
+
+// KanbanItem 은 카드 상세를 낸다. 관문 · 표지 · 판단 · 개정은 ShowItem 그대로이고, 사람 축만 따로 읽는다(store.ItemPeople - 표시 전용).
+func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (KanbanItemView, error) {
+	res, err := s.ShowItem(ctx, ShowInput{Project: project, ItemID: itemID})
+	if err != nil {
+		return KanbanItemView{}, err
+	}
+	it := res.Item
+	project = it.Project
+	now := s.now()
+	d := &derive{}
+	d.failures = append(d.failures, res.Failures...)
+	ppl, err := s.st.ItemPeople(ctx, project, it.ID)
+	if err != nil {
+		return KanbanItemView{}, err
+	}
+	accounts := boardPersons(ppl.Accounts)
+	viewerID, viewer := kanbanViewer(ctx, accounts)
+	claimed := ppl.Claim != nil
+	c := board.CardOf(it, claimed, board.Bases{})
+	mark := board.MarkOf(it, claimed, 0)
+	if res.View != nil {
+		mark = res.View.Mark
+		c.Column = mark.Column
+		if c.Decision != nil {
+			c.Decision.Chosen = res.View.Chosen
+		}
+	}
+	var branches map[string]string
+	if claimed {
+		if proj, perr := s.st.GetProject(ctx, project); perr != nil {
+			d.fail("branch", perr)
+		} else {
+			branches = s.sessionBranches(ctx, proj, now, d)
+		}
+	}
+	facts := peopleFacts(it, c.Column, ppl.CreatedBy, workerFacts(it, c.Column, ppl.Claim, ppl.Sessions, branches), accounts)
+	out := KanbanItemView{Project: project, Item: it, View: res.View, Viewer: viewer,
+		Card:      KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID)},
+		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions))}
+	for _, j := range res.Judgments {
+		a := ppl.JudgmentAuthors[j.ID]
+		out.Judgments = append(out.Judgments, KanbanJudgment{Judgment: j, Author: board.PersonOf(accounts, a.Author), Via: a.Via,
+			Act: board.HumanNoteAct(j)})
+	}
+	for _, r := range res.Revisions {
+		out.Revisions = append(out.Revisions, KanbanRevision{ItemRevision: r, Author: board.PersonOf(accounts, ppl.RevisionAuthors[r.Rev])})
+	}
+	out.Derived = d.result(now)
+	return out, nil
+}
+
+// workerFacts 는 진행 중 카드의 작업 중 세션 사실이다: 살아 있는 선점의 세션, 선점이 없으면 status:running 을 단 세션(dispatched_by -
+// 작업자를 띄운 세션, 그 계정 · 기기에서 돈다). 띄운 세션의 브랜치는 작업자의 것이 아니라 싣지 않는다(미확인). 진행 중이 아니거나 둘 다
+// 없으면 nil 이다.
+func workerFacts(it model.Item, column string, claim *store.BoardClaim, sessions map[string]store.BoardSession,
+	branches map[string]string) *board.WorkerFacts {
+	if column != board.ColumnRunning {
+		return nil
+	}
+	sid, dispatched := "", false
+	switch {
+	case claim != nil:
+		sid = claim.SessionID
+	case it.DispatchedBy != "":
+		sid, dispatched = it.DispatchedBy, true
+	default:
+		return nil
+	}
+	bs := sessions[sid]
+	f := &board.WorkerFacts{Found: bs.Found, MachineName: bs.MachineName, Hostname: bs.Hostname, AccountID: bs.AccountID,
+		LastSignal: bs.LastSignal, Dispatched: dispatched}
+	if !dispatched {
+		f.Branch = branches[sid]
+	}
+	return f
+}
+
+// peopleFacts 는 항목 · 열 · 만든 계정 · 작업 중 세션을 사람 축 판정의 입력으로 묶는다.
+func peopleFacts(it model.Item, column, createdBy string, w *board.WorkerFacts, accounts map[string]board.Person) board.PeopleFacts {
+	return board.PeopleFacts{CreatedBy: createdBy, Assignee: it.Assignee, Column: column, HumanState: board.HumanState(it.Labels),
+		Worker: w, Accounts: accounts}
+}
+
+// sessionBranches 는 프로젝트의 창 안 세션마다 git 이 읽은 브랜치다(세션 카드 파생 - 옛 GET / 대시보드가 렌더마다 돌던 그 길, 같은 보관본).
+// 못 읽은 세션은 키가 없다(미확인). 파생 전체가 실패하면 빈 표와 파생 실패 한 줄이다 - 칸반을 죽이지 않는다.
+func (s *Service) sessionBranches(ctx context.Context, proj model.Project, now time.Time, d *derive) map[string]string {
+	cards, _, err := s.sessionCardsAndRoots(ctx, proj, s.cut(now, 0), "", readScreen, d)
+	if err != nil {
+		d.fail("branch", err)
+		return nil
+	}
+	out := make(map[string]string, len(cards))
+	for _, c := range cards {
+		if c.BranchKnown && c.View.Branch != "" {
+			out[c.View.Session.ID] = c.View.Branch
+		}
+	}
+	return out
+}
+
+// boardPersons 는 원장 계정 칸을 사람 축의 계정으로 옮긴다.
+func boardPersons(in map[string]store.BoardAccount) map[string]board.Person {
+	out := make(map[string]board.Person, len(in))
+	for id, a := range in {
+		out[id] = board.Person{ID: a.ID, Login: a.Login, Name: a.DisplayName, Disabled: a.Disabled}
+	}
+	return out
+}
+
+// kanbanViewer 는 요청 주체(게이트가 ctx 에 실은 것)의 계정 id 와 화면에 그릴 꼴이다. 주체가 없는 ctx(서버 안 호출)는 계정 없는 주체다.
+func kanbanViewer(ctx context.Context, accounts map[string]board.Person) (string, KanbanViewer) {
+	p, _ := auth.FromContext(ctx)
+	return p.AccountID, KanbanViewer{Account: board.PersonOf(accounts, p.AccountID), Kind: string(p.Kind)}
+}
+
+// BoardViewer 는 요청 주체의 계정 id 와 화면에 그릴 꼴이다(화면 머리 - /ui/projects.json).
+func (s *Service) BoardViewer(ctx context.Context) (string, KanbanViewer, error) {
+	accts, err := s.st.BoardAccounts(ctx)
+	if err != nil {
+		return "", KanbanViewer{}, err
+	}
+	id, v := kanbanViewer(ctx, boardPersons(accts))
+	return id, v, nil
+}
+
+// boardUnfilled 는 칸반이 그린 카드의 사람 축 못 채움 누산기다(축 이름 -> 수). /metrics 의 flightdeck_board_people_unfilled_total.
+type boardUnfilled struct {
+	mu sync.Mutex
+	n  map[string]uint64
+}
+
+// countUnfilled 는 카드 하나의 못 채운 축을 센다.
+func (s *Service) countUnfilled(axes []string) {
+	if len(axes) == 0 {
+		return
+	}
+	s.unfilled.mu.Lock()
+	defer s.unfilled.mu.Unlock()
+	if s.unfilled.n == nil {
+		s.unfilled.n = map[string]uint64{}
+	}
+	for _, a := range axes {
+		s.unfilled.n[a]++
+	}
+}
+
+// BoardUnfilled 는 지금까지 칸반이 그린 카드에서 못 채운 사람 축의 누적 수다(축 이름 -> 수, board.Axes 의 축만). 추가 전용이다.
+func (s *Service) BoardUnfilled() map[string]uint64 {
+	s.unfilled.mu.Lock()
+	defer s.unfilled.mu.Unlock()
+	return maps.Clone(s.unfilled.n)
+}

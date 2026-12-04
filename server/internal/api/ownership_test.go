@@ -422,14 +422,20 @@ func apiGraph(t *testing.T) *authzaudit.Graph {
 	return g
 }
 
+// boardDeriveRemembers 는 세션 카드 파생을 타는 GET 이 원장에 쓰는 까닭이다.
+const boardDeriveRemembers = "보드 파생이 관측(ref_state · 변경집합)을 기억한다(rememberRef · rememberChangeSet) - 세션 상태는 " +
+	"안 바꾼다(워크트리가 서버에서 사라진 카드는 표시만 한다, service/gone_worktree.go)"
+
 // ledgerWritingGets 는 원장에 쓰는 GET 이다: 경로 → 왜 괜찮은가. **손으로 고르지 않는다** - 아래 감사가 routes() 의 GET 처리기에서
 // store 쓰기까지 가는 길(api · service 의 호출 그래프, authzaudit)을 찾아 이 표와 맞댄다. 새로 원장에 쓰는 GET 이 생기면 빨개진다.
 var ledgerWritingGets = map[string]string{
 	"GET /api/v1/items/next": "추천이 pick 평가를 남기고 카드 파생을 탄다 - 세션을 부르므로 소유권 표(sessionWriteCases)에 있고 " +
 		"인가가 맨 앞이다(service 의 Pick)",
-	"GET /api/v1/dashboard.json": "보드 파생이 관측(ref_state · 변경집합)을 기억한다(rememberRef · rememberChangeSet) - 세션 상태는 " +
-		"안 바꾼다(워크트리가 서버에서 사라진 카드는 표시만 한다, service/gone_worktree.go)",
-	"GET /login": "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",
+	"GET /api/v1/dashboard.json": boardDeriveRemembers,
+	// 서버 보드의 칸반 · 카드 상세는 진행 중 카드의 브랜치를 같은 세션 카드 파생에서 읽는다(service 의 sessionBranches).
+	"GET /ui/board.json": boardDeriveRemembers,
+	"GET /ui/item.json":  boardDeriveRemembers,
+	"GET /login":         "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",
 }
 
 // TestLedgerWritingGetsAreFoundFromSource 는 원장에 쓰는 GET 의 감사다. 세션을 부르는 GET(sessionWriteCases 의 GET)은 이 목록에

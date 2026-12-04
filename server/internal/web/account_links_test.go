@@ -44,7 +44,7 @@ func TestAccountLinksFor(t *testing.T) {
 // getAs 는 그 주체로 대시보드 한 장을 받는다. 영값 주체는 게이트를 안 지난 요청이다.
 func (f *fixture) getAs(p auth.Principal, query string) string {
 	f.t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/"+query, nil)
+	req := httptest.NewRequest(http.MethodGet, screen.DashboardPath+query, nil)
 	if p != (auth.Principal{}) {
 		req = req.WithContext(auth.WithPrincipal(req.Context(), p))
 	}
@@ -102,7 +102,7 @@ func TestProjectViewReturn(t *testing.T) {
 	}
 	// 화이트리스트 밖은 전부 대시보드다 - 폼 값이 목적지를 고르지 못한다.
 	for _, back := range []string{"", "Admin", "admin ", "/admin", "https://evil.example/", "//evil.example", "../admin"} {
-		if got := ProjectViewReturn(back, in); got != "/?item=alpha&notice=archive&project=cur" {
+		if got := ProjectViewReturn(back, in); got != screen.DashboardPath+"?item=alpha&notice=archive&project=cur" {
 			t.Errorf("back=%q: %q - 대시보드여야 한다", back, got)
 		}
 	}
@@ -126,7 +126,7 @@ func TestProjectViewBackToAdmin(t *testing.T) {
 	rec = f.post(screen.ProjectViewPath, url.Values{
 		"project": {testProject}, "axis": {"unarchive:" + testProject}, "back": {"https://evil.example/"},
 	})
-	if landed := resolveFrom(t, screen.ProjectViewPath, rec.Header().Get("Location")); landed.Path != "/dcp-dev-board/" {
+	if landed := resolveFrom(t, screen.ProjectViewPath, rec.Header().Get("Location")); landed.Path != "/dcp-dev-board"+screen.DashboardPath {
 		t.Fatalf("back 이 화이트리스트 밖인데 %s 에 착지한다", landed)
 	}
 }

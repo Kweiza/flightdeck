@@ -1,8 +1,6 @@
 package web
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -146,11 +144,9 @@ func inlineScriptCSP(file string) string {
 	if err != nil {
 		panic(err)
 	}
-	_, rest, ok := strings.Cut(string(src), "<script>")
-	body, _, ok2 := strings.Cut(rest, "</script>")
-	if !ok || !ok2 || strings.Contains(body, "{{") {
+	body, ok := inlineBlock(string(src), "script")
+	if !ok || strings.Contains(body, "{{") {
 		panic(file + " 의 인라인 스크립트를 못 찾았거나 그 안에 템플릿 동작이 있다 - CSP 해시가 렌더 결과와 갈린다")
 	}
-	sum := sha256.Sum256([]byte(body))
-	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	return cspSource(body)
 }

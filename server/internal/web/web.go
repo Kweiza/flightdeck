@@ -13,7 +13,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-//go:embed *.gohtml
+//go:embed *.gohtml assets/board/index.html
 var files embed.FS
 
 // tpl 은 기동 시 한 번 파싱한다. 파싱 실패는 요청 시각이 아니라 **여기서** 죽어야 한다 —
@@ -55,6 +55,8 @@ type handler struct {
 	ssePath string
 	mux     *http.ServeMux
 	lang    lang.Lang
+	// boardDoc 은 보드 페이지(GET /) 한 벌이다 - 언어(lang)가 정해진 뒤 New 가 한 번 짓는다(board.go).
+	boardDoc boardDoc
 	// beforeWriteTx 는 시험 전용 이음새다 - 쓰기 표면이 트랜잭션 밖에서 판정할 관측을 읽은 뒤, 쓰기 트랜잭션을 열기 직전에 부른다.
 	// 그 사이에 남의 쓰기가 끼는 경합(관측한 점유자의 finish)을 시험이 재현한다. 운영 조립에서는 늘 nil 이다.
 	beforeWriteTx func()
@@ -104,10 +106,10 @@ func WithSSEPath(p string) Option {
 	return func(h *handler) { h.ssePath = p }
 }
 
-// Handler 는 읽기 전용 대시보드를 낸다.
+// Handler 는 서버 보드와 대시보드를 낸다.
 //
-// 라우트는 다섯이다: GET / (한 장) · POST actions/reclaim · POST actions/drop ·
-// POST actions/lane-release · POST actions/project-view.
+// 라우트는 여섯이다: GET / (서버 보드 - board.go, 칸반 · 내 차례 · 카드 상세 읽기) · GET /dashboard (진행 · 레인 · 회수의 옛 한 장 -
+// screen.DashboardPath) · POST actions/reclaim · POST actions/drop · POST actions/lane-release · POST actions/project-view.
 //
 // ★ 앞의 셋만 파생물·원장의 사실에 쓰는 "쓰기"다. project-view 도 원장에 쓰지만
 // (project.pinned_at·archived_at), 그 두 컬럼은 누가 무엇을 보느냐만 정하고 항목·판단·
@@ -124,7 +126,10 @@ func Handler(svc *service.Service) http.Handler { return New(svc) }
 func New(svc *service.Service, opts ...Option) http.Handler {
 	h := newHandler(svc, opts)
 	h.mux = http.NewServeMux()
-	h.mux.HandleFunc("GET /{$}", h.dashboard)
+	h.boardDoc = newBoardDoc(h.lang)
+	h.mux.HandleFunc("GET /{$}", h.board)
+	// 글자는 screen.DashboardPath 와 같다 - 라우트 감사가 리터럴만 읽는다.
+	h.mux.HandleFunc("GET /dashboard", h.dashboard)
 	h.mux.HandleFunc("POST /actions/reclaim", h.reclaim)
 	h.mux.HandleFunc("POST /actions/drop", h.drop)
 	h.mux.HandleFunc("POST /actions/lane-release", h.laneRelease)
@@ -164,7 +169,7 @@ func (h *handler) notFound(w http.ResponseWriter, r *http.Request) {
 	//   지금은 text/plain + nosniff 라 XSS 가 아니지만, 이 응답이 한 번 HTML 로 바뀌거나
 	//   누가 이 문자열을 다른 표면으로 옮기는 날 그 자리가 반사형 노출 통로가 된다.
 	//   그리고 "어느 경로였나"는 소비자가 이미 안다 — 자기가 친 것이다.
-	http.Error(w, "flightdeck 대시보드에 그런 경로가 없다.\n대시보드는 / 한 장이다.",
+	http.Error(w, "flightdeck 화면에 그런 경로가 없다.\n보드는 / , 진행 · 레인 대시보드는 /dashboard 다.",
 		http.StatusNotFound)
 }
 
@@ -184,7 +189,7 @@ func (h *handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	h.render(r, w, page, status)
 	h.log.InfoContext(r.Context(), "request served",
-		"route", "GET /", "status", status,
+		"route", "GET /dashboard", "status", status,
 		"duration", h.now().Sub(start).Seconds(),
 		// ★ 이름을 바꿨다. 이 값은 이제 "살아 있는 세션 수"가 아니라 **선점을 든 카드 수**다
 		// (섹션 ①이 선점을 필터로 쓴다). 옛 이름으로 두면 로그·경보가 카드 급감을
@@ -195,7 +200,7 @@ func (h *handler) dashboard(w http.ResponseWriter, r *http.Request) {
 
 // render 는 대시보드 한 장을 낸다.
 func (h *handler) render(r *http.Request, w http.ResponseWriter, page Page, status int) {
-	h.writePage(r, w, tpl, page, status, "GET /", dashboardSurface)
+	h.writePage(r, w, tpl, page, status, "GET /dashboard", dashboardSurface)
 }
 
 // surface 는 writePage 가 로그·오류 문장에 쓰는 화면 이름이다. 목적격 조사는 받침에 따라
@@ -225,10 +230,15 @@ func (h *handler) writePage(r *http.Request, w http.ResponseWriter, t *template.
 			http.StatusInternalServerError)
 		return
 	}
+	h.writeHTML(r, w, h.lang.HTML(buf.Bytes()), status, route, what)
+}
+
+// writeHTML 은 다 지은 HTML 문서를 낸다(캐시 금지 · 전송 실패 기록). writePage 와 보드 페이지가 이 한 길을 탄다.
+func (h *handler) writeHTML(r *http.Request, w http.ResponseWriter, doc []byte, status int, route string, what surface) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	if _, err := w.Write(h.lang.HTML(buf.Bytes())); err != nil {
+	if _, err := w.Write(doc); err != nil {
 		// 클라이언트가 끊은 경우가 대부분이라 WARN 이다. 다만 삼키지 않는다 —
 		// 삼키면 "안 보낸 것"과 "보냈는데 끊긴 것"이 구분되지 않는다.
 		h.log.WarnContext(r.Context(), what.name+" 응답 전송 중단",

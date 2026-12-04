@@ -13,6 +13,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/nulesc"
+	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -484,7 +485,7 @@ func (h *handler) back(w http.ResponseWriter, r *http.Request, in ActionInput, c
 	q.Set("project", in.Project)
 	q.Set("notice", string(code))
 	q.Set("item", in.Item)
-	h.seeOther(w, r, "/?"+q.Encode())
+	h.seeOther(w, r, screen.DashboardPath+"?"+q.Encode())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -683,5 +684,5 @@ func ProjectViewReturn(back string, in ProjectViewInput) string {
 		return "/admin?" + q.Encode()
 	}
 	q.Set("project", in.Project)
-	return "/?" + q.Encode()
+	return screen.DashboardPath + "?" + q.Encode()
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
@@ -145,7 +146,7 @@ func (f *fixture) addItem(id, title string, paths []string, after []model.After)
 // get 은 대시보드 한 장을 받아 온다.
 func (f *fixture) get(query string) (int, string) {
 	f.t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/"+query, nil)
+	req := httptest.NewRequest(http.MethodGet, screen.DashboardPath+query, nil)
 	rec := httptest.NewRecorder()
 	f.h.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.String()
@@ -758,7 +759,7 @@ func TestAutoUpdateReplacesDashboardDataWithoutReloadingTheDocument(t *testing.T
 	// SSE 를 안 거는 배치에서도 같은 부분 갱신을 시간 폴백으로 실행하고 페이지는 성립한다.
 	h2 := New(f.svc, WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))), WithSSEPath(""))
 	rec := httptest.NewRecorder()
-	h2.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	h2.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, screen.DashboardPath, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("SSE 없는 배치에서 status = %d", rec.Code)
 	}

@@ -1,0 +1,259 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/lang"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/screen"
+	"github.com/kweiza/flightdeck/internal/service"
+)
+
+// getBoard 는 처리기에서 보드 페이지(GET /)를 받는다. 보드 문서는 서비스를 안 부른다 - 원장 없이 선다.
+func getBoard(t *testing.T, opts ...Option) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	New(nil, opts...).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / = %d: %s", rec.Code, rec.Body.String())
+	}
+	return rec
+}
+
+// scriptOf 는 보드 문서의 인라인 스크립트 속이다.
+func scriptOf(t *testing.T, doc string) string {
+	t.Helper()
+	body, ok := inlineBlock(doc, "script")
+	if !ok {
+		t.Fatal("보드 문서에 <script> 덩이가 없다")
+	}
+	return body
+}
+
+// TestBoardPageAtRootAndDashboardMoved 는 뿌리가 보드이고 옛 한 장이 /dashboard 로 옮겼는지, 보드 문서가 캐시 금지 · HTML 로 나가는지 본다.
+func TestBoardPageAtRootAndDashboardMoved(t *testing.T) {
+	rec := getBoard(t)
+	if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q - 낡은 판을 보이면 안 된다", cc)
+	}
+	doc := rec.Body.String()
+	for _, col := range []string{board.ColumnWaiting, board.ColumnHuman, board.ColumnRunning, board.ColumnDone} {
+		mustContain(t, doc, `data-col="`+col+`"`, "열 키가 board 의 열 상수와 다르다")
+	}
+	mustContain(t, doc, `<a href="dashboard">진행 · 레인</a>`, "옛 대시보드(진행 · 레인)로 가는 상대 링크가 없다")
+	mustContain(t, doc, `--bg:#16181c`, "보드가 공용 팔레트를 안 부른다")
+
+	f := newFixture(t)
+	f.addProject(testProject)
+	code, html := f.get("")
+	if code != http.StatusOK || !strings.Contains(html, "① 지금") {
+		t.Fatalf("%s = %d - 옛 한 장이 거기 없다", screen.DashboardPath, code)
+	}
+	if strings.Contains(html, `"fd:pure:start";`) {
+		t.Fatalf("%s 가 보드 문서를 낸다", screen.DashboardPath)
+	}
+}
+
+// TestBoardCSPMatchesServedInlineBlocks 는 CSP 의 해시가 실제로 나간 스크립트 · 스타일 덩이의 것인지 잰다(한국어 · 영어 둘 다 - 영어는
+// 스크립트 안 글자도 옮겨지므로 해시가 갈린다). 앞선 게이트가 단 정책에는 덧붙인다.
+func TestBoardCSPMatchesServedInlineBlocks(t *testing.T) {
+	for _, l := range []lang.Lang{lang.Korean, lang.English} {
+		rec := getBoard(t, WithLang(l))
+		doc, csp := rec.Body.String(), rec.Header().Get("Content-Security-Policy")
+		script, _ := inlineBlock(doc, "script")
+		style, _ := inlineBlock(doc, "style")
+		for _, want := range []string{"script-src " + cspSource(script) + ";", "style-src " + cspSource(style) + ";",
+			"default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'"} {
+			if !strings.Contains(csp, want) {
+				t.Errorf("lang=%v: CSP %q 에 %q 가 없다", l, csp, want)
+			}
+		}
+		if strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") {
+			t.Errorf("lang=%v: CSP 가 인라인 · eval 을 통으로 연다: %s", l, csp)
+		}
+	}
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Security-Policy", "sandbox")
+	New(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.HasPrefix(csp, "sandbox; default-src 'none'") {
+		t.Fatalf("앞선 정책에 덧붙이지 않았다: %q", csp)
+	}
+}
+
+// TestBoardScriptBuildsNoMarkupFromStrings 는 보드 스크립트가 문자열을 HTML 로 읽히는 길을 하나도 안 쓰는지, 외부 원천 · 그림 대용
+// 그리기가 없는지 본다(카드 본문 · 판단은 남이 쓴 글이다 - 저장 XSS 의 자리).
+func TestBoardScriptBuildsNoMarkupFromStrings(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	script := scriptOf(t, doc)
+	for _, bad := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
+		"setAttribute(\"style\"", ".style.", "DOMParser", "srcdoc"} {
+		mustNotContain(t, script, bad, "문자열이 HTML · 코드로 읽히는 길이다")
+	}
+	for _, bad := range []string{" style=\"", "<svg", "<img", "<link", "<iframe", " src=\"", "cdn"} {
+		mustNotContain(t, doc, bad, "보드 문서는 자족적이고 그림을 코드로 대신 그리지 않는다")
+	}
+	for _, r := range doc {
+		if (r >= 0x1F300 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF) {
+			t.Fatalf("보드 문서에 그림 글자 %q 가 있다 - 표시는 글 칩으로 한다", r)
+		}
+	}
+}
+
+// TestBoardPathsAreRelative 는 보드가 부르는 경로가 전부 상대 경로인지 본다 - 절대 경로는 리버스 프록시의 경로 접두 뒤에서 원점으로 샌다.
+func TestBoardPathsAreRelative(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	for _, rel := range []string{`"ui/projects.json"`, `"ui/board.json?project="`, `"ui/item.json?project="`, `"events?project="`,
+		`href="dashboard"`, `href="device"`, `href="admin"`, `action="logout"`} {
+		mustContain(t, doc, rel, "보드가 부르는 상대 경로가 없다")
+	}
+	abs := regexp.MustCompile(`["'](/(?:ui|events|dashboard|device|admin|logout|api)\b[^"']*)["']`)
+	if m := abs.FindAllString(doc, -1); len(m) > 0 {
+		t.Fatalf("절대 경로가 있다: %v", m)
+	}
+}
+
+// boardChecklist 는 Python 보드 기능 점검표의 1차 몫이다: 행 이름 → 보드 문서의 표지 · 스크립트가 읽는 데이터 칸. 표지는 문서에, 칸은
+// 스크립트(".칸")와 서버 응답 JSON 둘 다에 있어야 한다 - 화면과 데이터가 한 이름으로 맞물린다.
+//
+// contract 는 화면이 아직 안 읽고 2차(화면 쓰기)가 기대값으로 그대로 돌려보낼 칸이다 - 응답에만 있으면 된다.
+var boardChecklist = []struct {
+	row      string
+	marks    []string
+	fields   []string
+	contract []string
+}{
+	{"열 넷 · 열 수 · 사람 차례 안 묶음", []string{`data-col="waiting"`, `data-col="owner"`, `data-col="running"`, `data-col="done"`,
+		"할 일 (담당자 차례)", "돌아간 것 (조정자 차례)"}, []string{"cards", "counts", "column", "owner_state"}, nil},
+	{"카드: 제목 · 요약 · id · 꼬리표 칩 · 때 · 선점됨 · 버림", []string{`chip("선점됨")`, `chip("버림"`},
+		[]string{"title", "summary", "id", "labels", "status_labels", "created_at", "closed_at", "claimed", "state"}, nil},
+	{"규약 줄 사람: · 선택:", []string{`"사람: "`, `"선택 "`}, []string{"owner", "choices"}, nil},
+	{"결정 카드: 질문 첫 줄 · 추천 칩", []string{`"추천: "`}, []string{"decision", "recommended"}, nil},
+	{"결정 묶음 보기", []string{"판정자 의견이 갈렸다", `"고름: "`, `"배경"`},
+		[]string{"question", "background", "options", "recommendation", "judges", "split", "chosen", "who", "pick", "choice"}, nil},
+	{"끝남 30장씩 더 보기 · 끝남 전체 수", []string{`id="more-done"`, `"&done="`}, []string{"counts"}, nil},
+	{"검색 · 꼬리표 거르기", []string{`id="q"`, `id="label"`, "matchCard", "labelsOf"}, []string{"commits", "sha"}, nil},
+	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil, nil},
+	{"폰 너비 · 밝기", []string{"@media (max-width: 900px)", `id="theme"`, `"data-theme"`, "fd-board-theme"}, nil, nil},
+	{"상세: 본문 마크다운 · 닫은 까닭 · 경로 · 판단 전문 · 개정 이력", []string{"mdTree", `"본문"`, `"닫은 까닭"`, `"경로"`, `"판단 ("`, `"개정 이력 ("`},
+		[]string{"item", "Body", "CloseReason", "Paths", "judgments", "revisions", "Title", "Kind", "At", "Rev", "Reason", "Changed", "via", "act"}, nil},
+	{"사람 축 · 내 차례", []string{`"미확인"`, `id="mine"`, `"view", "all"`, "계정 없는 로그인이라 담당자로 거르지 않는다"},
+		[]string{"people", "author", "assignee", "worker", "account", "machine", "branch", "signal_at", "dispatched", "unfilled", "my_turn", "viewer"}, nil},
+	{"갱신: 화면 SSE + 폴링 물러남", []string{"makeRefresher", "EventSource", "visibilitychange"}, []string{"at", "failures", "axis"}, nil},
+	{"2차가 다는 쓰기 자리", []string{`data-write="add"`, `slot("move")`, `slot("assignee")`, `slot("act")`, `slot("comment")`, `slot("choose"`},
+		[]string{"project", "view"}, []string{"mark", "rev", "column", "human_state", "turn", "acted", "chosen"}},
+}
+
+// boardJSONKeys 는 칸반 · 카드 상세 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
+func boardJSONKeys(t *testing.T) map[string]bool {
+	t.Helper()
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	p := &board.Person{ID: "a", Login: "a", Name: "A", Disabled: true}
+	card := service.KanbanCard{
+		Card: board.Card{ID: "x", Decision: &board.Decision{Options: []board.Option{{Name: "A"}}, Judges: []board.Judge{{Who: "w"}}},
+			ClosedAt: &at, Directives: board.Directives{Commits: []board.Commit{{SHA: "abc"}}}},
+		People: board.People{Author: p, Assignee: p, Worker: &board.Worker{Account: p, SignalAt: &at, Dispatched: true}},
+	}
+	failures := service.Derived{Failures: []service.DerivedFailure{{Axis: "branch"}}}
+	v := []any{
+		service.KanbanView{Cards: []service.KanbanCard{card}, Derived: failures},
+		service.KanbanItemView{Card: card, View: &board.View{}, Derived: failures,
+			Judgments: []service.KanbanJudgment{{Author: p}}, Revisions: []service.KanbanRevision{{ItemRevision: model.ItemRevision{Changed: []string{"x"}}}}},
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var any0 any
+	if err := json.Unmarshal(raw, &any0); err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	var walk func(any)
+	walk = func(x any) {
+		switch x := x.(type) {
+		case map[string]any:
+			for k, v := range x {
+				keys[k] = true
+				walk(v)
+			}
+		case []any:
+			for _, v := range x {
+				walk(v)
+			}
+		}
+	}
+	walk(any0)
+	return keys
+}
+
+// TestBoardChecklistFirstPass 는 Python 보드 기능 점검표의 1차 행마다 화면 표지와 데이터 칸이 있는지 잰다. 2차 · 뒤 카드의 행은 여기 없다
+// (설계의 점검표가 그 몫을 적는다).
+func TestBoardChecklistFirstPass(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	script := scriptOf(t, doc)
+	keys := boardJSONKeys(t)
+	for _, row := range boardChecklist {
+		for _, m := range row.marks {
+			if !strings.Contains(doc, m) {
+				t.Errorf("[%s] 보드 문서에 표지 %s 가 없다", row.row, m)
+			}
+		}
+		for _, f := range row.fields {
+			if !keys[f] {
+				t.Errorf("[%s] 서버 응답에 칸 %q 가 없다 - 화면이 읽는 이름과 데이터가 갈렸다", row.row, f)
+			}
+			if !regexp.MustCompile(`\.` + regexp.QuoteMeta(f) + `\b`).MatchString(script) {
+				t.Errorf("[%s] 보드 스크립트가 칸 %q 를 안 읽는다", row.row, f)
+			}
+		}
+		for _, f := range row.contract {
+			if !keys[f] {
+				t.Errorf("[%s] 서버 응답에 2차 계약 칸 %q 가 없다", row.row, f)
+			}
+		}
+	}
+}
+
+// TestBoardPureJS 는 보드 스크립트의 순수 덩이(마크다운 · 거르기 · 사람 칸 · 갱신 물러남)를 node 로 돈다. node 가 없으면 건너뛴다.
+func TestBoardPureJS(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node 가 없다 - 보드 스크립트의 순수 덩이 시험을 못 돌린다")
+	}
+	script := scriptOf(t, getBoard(t).Body.String())
+	_, rest, ok := strings.Cut(script, `"fd:pure:start";`)
+	pure, _, ok2 := strings.Cut(rest, `"fd:pure:end";`)
+	if !ok || !ok2 {
+		t.Fatal("보드 스크립트에 순수 덩이 표지 문장(fd:pure:start · fd:pure:end)이 없다")
+	}
+	for _, bad := range []string{"document", "window", "location", "localStorage", "fetch("} {
+		if strings.Contains(pure, bad) {
+			t.Fatalf("순수 덩이가 %s 를 안다 - 문서 없이 돌아야 한다", bad)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "pure.js")
+	if err := os.WriteFile(file, []byte(pure), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, filepath.Join("testdata", "board_pure_test.js"), file).CombinedOutput()
+	if err != nil {
+		t.Fatalf("보드 순수 덩이 시험이 실패했다(%v):\n%s", err, out)
+	}
+	if !regexp.MustCompile(`(?m)^OK [1-9]\d*$`).Match(out) {
+		t.Fatalf("보드 순수 덩이 시험 출력에 OK 줄이 없다:\n%s", out)
+	}
+	t.Logf("%s", strings.TrimSpace(string(out)))
+}

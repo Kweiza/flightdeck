@@ -12,7 +12,7 @@ import (
 // New() 의 GET 처리기에서 store 쓰기까지 가는 길(web · service 의 호출 그래프, authzaudit)을 찾아 이 표와 맞댄다. api 의 같은 감사
 // (TestLedgerWritingGetsAreFoundFromSource)와 한 함수(authzaudit.Graph.GetsReachingWrite)다.
 var webLedgerWritingGets = map[string]string{
-	"GET /{$}": "보드 파생이 관측(ref_state · 변경집합)을 기억한다(rememberRef · rememberChangeSet) - 세션 상태는 안 바꾼다" +
+	"GET /dashboard": "보드 파생이 관측(ref_state · 변경집합)을 기억한다(rememberRef · rememberChangeSet) - 세션 상태는 안 바꾼다" +
 		"(워크트리가 서버에서 사라진 카드는 표시만 한다, service/gone_worktree.go)",
 }
 

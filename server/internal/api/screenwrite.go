@@ -43,8 +43,8 @@ func JudgeScreenWrite(method, path string) ScreenWriteVerdict {
 	if !isWrite(method) {
 		return ScreenWriteVerdict{false, "읽기 요청이라 화면 쓰기 축을 안 본다"}
 	}
-	if !strings.HasPrefix(path, screenActionPrefix) {
-		return ScreenWriteVerdict{false, "화면 액션 경로(" + screenActionPrefix + ")가 아니다 — REST 쓰기다"}
+	if !hasScreenPrefix(path) {
+		return ScreenWriteVerdict{false, "화면 액션 경로(" + strings.Join(screenPathPrefixes, " · ") + ")가 아니다 — REST 쓰기다"}
 	}
 	return ScreenWriteVerdict{true, "화면 액션 경로의 쓰기다"}
 }

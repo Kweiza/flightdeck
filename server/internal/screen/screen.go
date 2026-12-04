@@ -18,6 +18,11 @@ import (
 // 관리자 재검사가 조용히 빠지지 않고 그 시험이 404 로 빨개진다.
 const ProjectViewPath = "/actions/project-view"
 
+// DashboardPath 는 옛 대시보드의 자리다 - 새 서버 보드가 GET / 를 받는 동안 옮겨 둔 곳이다(진행 · 레인 · 회수가 보드로 옮겨 가면
+// 걷힌다). api 의 화면 경로 판정(JudgeScreenPath - 쿠키 인정)과 web 의 되돌아가기 자리가 이 글자 하나를 본다. web 은 라우트 감사가
+// 리터럴만 읽으므로 같은 글자를 적어 걸고, web 의 시험이 이 상수로 그 라우트를 친다.
+const DashboardPath = "/dashboard"
+
 // View 는 그릴 화면 하나다. 이 꾸러미의 꼴만 만족한다.
 type View interface{ screenView() }
 

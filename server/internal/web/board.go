@@ -1,0 +1,91 @@
+package web
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"html/template"
+	"net/http"
+	"strings"
+
+	"github.com/kweiza/flightdeck/internal/lang"
+)
+
+// 서버 보드(GET /)의 페이지다. 문서는 정적이다 - 데이터는 스크립트가 화면 데이터 경로(ui/projects.json · ui/board.json · ui/item.json,
+// api 의 handlers_ui.go)에서 읽고, 화면 SSE(events?project=)는 「다시 읽어라」는 신호로만 쓴다.
+//
+// ★ 스크립트는 index.html 한 파일 안에 있다(빌드 도구 없음). 경로는 전부 상대 경로다 - 리버스 프록시의 경로 접두 뒤에서도 맞는 자리를
+//   가리킨다(대시보드의 defaultSSEPath 와 같은 규율).
+// ★ CSP 는 렌더가 끝난 문서에서 잰 인라인 스크립트 · 스타일의 해시만 허용한다. 문서가 요청마다 같으므로 처리기를 지을 때 한 번 잰다 -
+//   손으로 적은 해시는 스크립트를 고친 날 조용히 그것을 막는다.
+
+// BoardFile 은 보드 페이지 원본의 자리다(files 안).
+const BoardFile = "assets/board/index.html"
+
+// boardTpl 은 보드 페이지다. 색 토큰(palette)을 계정 화면 · 대시보드와 함께 쓰려고 템플릿으로 읽는다 - 데이터 칸은 없다.
+var boardTpl = template.Must(template.New("index.html").ParseFS(files, BoardFile, "palette.gohtml"))
+
+// boardDoc 은 처리기 하나가 내는 보드 문서와 그 CSP 다.
+type boardDoc struct {
+	body []byte
+	csp  string
+}
+
+// newBoardDoc 은 언어 경계(lang.HTML)까지 지난 문서와 그 CSP 를 짓는다. 영어 화면은 스크립트 안 글자도 옮겨지므로(lang.HTML 의 jsCatalog)
+// 해시는 옮긴 뒤의 문서로 잰다.
+func newBoardDoc(l lang.Lang) boardDoc {
+	var buf bytes.Buffer
+	if err := boardTpl.Execute(&buf, nil); err != nil {
+		panic("보드 페이지를 렌더하지 못했다: " + err.Error())
+	}
+	body := l.HTML(buf.Bytes())
+	return boardDoc{body: body, csp: BoardCSP(body)}
+}
+
+// BoardCSP 는 보드 문서의 Content-Security-Policy 다. 인라인 스크립트 · 스타일이 한 덩이씩이 아니면 죽는다(기동 때 - 요청 때가 아니라).
+//
+// ★ connect-src 'self' - 읽기 · SSE 는 같은 출처뿐이다. form-action 'self' - 로그아웃 폼. default-src 'none' 이라 그림 · 틀 · 글꼴은 안
+//
+//	불린다(첨부 · 미리보기는 뒤 판이 그 원천을 따로 연다).
+func BoardCSP(doc []byte) string {
+	return "default-src 'none'; script-src " + inlineHash(string(doc), "script") + "; style-src " + inlineHash(string(doc), "style") +
+		"; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+}
+
+// inlineHash 는 문서 안 <tag> 덩이 하나의 CSP 원천값(`'sha256-…'`)이다. 덩이가 없거나 둘 이상이면 죽는다.
+func inlineHash(doc, tag string) string {
+	open, end := "<"+tag+">", "</"+tag+">"
+	if strings.Count(doc, open) != 1 {
+		panic("보드 문서의 <" + tag + "> 덩이가 하나가 아니다 - CSP 해시가 한 덩이만 허용한다")
+	}
+	body, ok := inlineBlock(doc, tag)
+	if !ok || strings.Contains(body, end) {
+		panic("보드 문서의 <" + tag + "> 덩이를 못 찾았다")
+	}
+	return cspSource(body)
+}
+
+// inlineBlock 은 문서 안 첫 <tag>…</tag> 의 속이다.
+func inlineBlock(doc, tag string) (string, bool) {
+	_, rest, ok := strings.Cut(doc, "<"+tag+">")
+	body, _, ok2 := strings.Cut(rest, "</"+tag+">")
+	return body, ok && ok2
+}
+
+// cspSource 는 인라인 덩이 속의 CSP 해시 원천값이다.
+func cspSource(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+}
+
+var boardSurface = surface{"보드", "보드를"}
+
+// board 는 보드 페이지를 낸다. 앞선 게이트가 단 CSP(있으면)에 덧붙인다 - 계정 화면(renderScreen)과 같은 규칙.
+func (h *handler) board(w http.ResponseWriter, r *http.Request) {
+	csp := h.boardDoc.csp
+	if prev := w.Header().Get("Content-Security-Policy"); prev != "" {
+		csp = prev + "; " + csp
+	}
+	w.Header().Set("Content-Security-Policy", csp)
+	h.writeHTML(r, w, h.boardDoc.body, http.StatusOK, "GET /", boardSurface)
+}

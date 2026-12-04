@@ -1624,6 +1624,7 @@ POST   /items/{id}/subproject       (카드의 서브 프로젝트 고정 - 이�
 POST   /items/{id}/parent           (카드의 부모 바꾸기 · 떼기 - `fd parent`. 계정 주체만(고정과 같은 판정, 공용 · 무인증 403 parent_forbidden). expected_parent 는 안 보냄 · null · 좌표 셋이고 쓰기 전 지금 부모와 맞댄다(어긋나면 409 parent_mismatch, 쓰기 0 - 없는 카드 404 다음 · 다른 판정 거절 앞, 요청을 편 최종 부모가 이미 지금 부모면 맞대지 않고 unchanged). 판정 · 쓰기는 store.Tx.SetParent 하나, 부모 칸 · item.parent 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트이고 재생 · unchanged 는 기록 · SSE 0)
 GET    /dashboard.json              GET    /notices      (꼬리 전용)  POST /sessions/{id}/prescriptions (세션 카드 파생 안 돎)
 GET    /events        (SSE)         GET    /healthz
+GET    /ui/projects.json            GET    /ui/board.json?project&done  GET /ui/item.json?project&id  (접두 밖: 서버 보드 페이지의 화면 데이터 - 쿠키가 통하는 화면 경로, 읽기만. 아래 「서버 보드」)
 GET    /metrics
 GET|POST /login                     POST   /logout       (화면 로그인: 로그인 이름 · 암호나 로그인 코드, 전환 단계면 FD_TOKEN 도 - 아래 ★. 모든 갈래가 시도 한도 뒤다)
 POST   /admin/bootstrap             (접두 밖: 관리자 0명일 때 FD_TOKEN 으로 첫 관리자와 그 로그인 코드를 낸다. 응답이 비밀이라 멱등 표 밖)
@@ -2084,6 +2085,9 @@ flightdeck 안쪽(이벤트 여섯의 async·이름·SessionEnd 의 폭)을 계�
 
 ### 웹 UI — 읽기 전용 HTML 한 장, 섹션 6개, 쓰기 버튼 5개(살아 있는 것은 셋)
 
+**이 한 장은 이제 `/dashboard` 다**(`screen.DashboardPath`, 2026-12-04). 뿌리(`/`)는 아래 「서버 보드」가 쓴다. 진행 · 레인 · 회수가
+서버 보드로 옮겨 가면(뒤 카드) 이 절과 함께 지운다 - 그때까지 같은 세션 카드를 두 화면이 그린다.
+
 **헤더의 프로젝트 줄은 사람이 고른 것만 편다.** `project.pinned_at`·`archived_at` 두 축이고,
 핀과 지금 보고 있는 프로젝트만 줄에 남으며 나머지는 `<details>` 하나로 접힌다. **JS 를 안
 쓴다** — 이 페이지의 다른 접기(`.fold`/`.more`)는 스크립트로 접어서 없으면 전부 펴지는데,
@@ -2183,6 +2187,30 @@ flightdeck 안쪽(이벤트 여섯의 async·이름·SessionEnd 의 폭)을 계�
 구조로 막는다 — 기존 대시보드의 빈 락 배열이 저지르던 실패다.
 
 **빌드 없는 HTML 문제가 통째로 소멸한다.** 값이 DB 에 있고 렌더가 서버면 텍스트 경계라는 개념 자체가 없다.
+
+### 서버 보드 - 칸반 · 내 차례 · 카드 상세 읽기 (2026-12-04)
+
+Python 보드(`board/`)를 서버 안으로 들이는 첫 판이다. 페이지는 `GET /` 의 정적 문서 하나(`internal/web/assets/board/index.html`, go:embed,
+스크립트도 그 안 - 빌드 도구 없음)이고, 데이터는 화면 데이터 경로 셋(`/ui/projects.json` · `/ui/board.json` · `/ui/item.json`, api 의
+`handlers_ui.go`)에서 읽는다. 쓰기는 아직 없다 - 고르기 · 했어 · 옮기기 · 댓글 · 담당자 · 새 카드는 다음 판이 `/ui/*` 쓰기로 `HumanAct` 에 잇는다.
+
+- **판정은 서버가 한다.** 열 · 표지 · 카드 본문은 `board.CardOf` · `MarkOf` · `ViewOf`(MCP show/board 와 같은 함수), 사람 축은
+  `board.PeopleOf`, 내 차례는 `board.MyTurn` 이다. 화면은 받은 값으로 거르고 그릴 뿐 열을 다시 짓지 않는다.
+- **사람 축은 원장 칸에서만 온다**(행위자는 토큰에서): 작성자 `item.created_by`, 담당자 `item.assignee`, 진행 중 카드의 작업 중 계정 ·
+  기기는 선점 세션(없으면 `dispatched_by`)의 `machine`, 브랜치는 그 세션 카드의 git 파생, 나이는 그 세션의 마지막 신호다. 못 채운 칸은
+  「미확인」으로 그리고 `/metrics` 의 `flightdeck_board_people_unfilled_total{axis}` 가 센다(칸반이 그린 카드마다). 다른 이름으로 접지 않는다.
+- **내 차례**는 담당자가 나인 할 일(`status:human`)과 내가 만든 돌아간 것(`human-done` · `human-ask`)이다. 첫 화면의 기본 거르기이고
+  `?view=all` 로 끈다. 계정 없는 주체(전환 단계의 공용 토큰)는 사람으로 못 거르므로 사람 차례 카드를 모두 낸다 - 화면이 그 까닭을 말한다.
+- **열람 범위**는 REST 와 같다: 인증 주체면 읽는다(서버 하나 = 팀 하나), 질의는 `GateTargetProject` 가 돌려준 프로젝트의 행만 읽는다.
+  `/ui/` 는 쿠키가 통하는 화면 경로라 `JudgeScreenPath` · `JudgeScreenWrite` 가 접두 목록 하나(`screenPathPrefixes`)를 함께 본다 -
+  다음 판의 쓰기가 생기는 순간 출처 대조 · 화면 주체(기기 Bearer 거절)를 함께 탄다. 읽기는 기기 Bearer 도 받는다.
+- **갱신**: 화면 SSE(`events?project=`)는 「다시 읽어라」는 신호다 - 사건은 300 ms 묶어 칸반(열린 상세면 상세도)을 다시 읽는다. SSE 가
+  열려 있으면 안전 폴링 60 초, 없거나 끊기면 30 초, 읽기 실패는 30 → 60 → 120 → 240 → 300 초로 물러나고 성공하면 되돌린다. 401 이면
+  멈추고 다시 로그인을 말한다. 숨은 탭은 건너뛰고 다시 보일 때 곧바로 읽는다. 늦게 온 옛 답은 요청 순번 · 프로젝트로 버린다.
+- **문서는 문자열을 HTML 로 읽지 않는다.** 카드 본문 · 판단은 남이 쓴 글이라 DOM 을 `createElement` · `textContent` 로만 짓고, 마크다운도
+  마디 배열(`mdTree`)을 DOM 으로 옮긴다. 링크는 절대 http · https 만 건다. CSP 는 렌더가 끝난 문서에서 잰 인라인 스크립트 · 스타일 해시만
+  허용한다(`default-src 'none'`, `connect-src 'self'`). 경로는 전부 상대 경로다 - 리버스 프록시의 경로 접두 뒤에서도 맞는다.
+- 스크립트의 순수 덩이(마크다운 · 거르기 · 갱신 물러남)는 두 표지 문장 사이에 있고, 시험이 그 덩이만 떼어 node 로 돈다.
 
 ### 관리자 화면 - 초대 가입 · 암호 정하기 · 기기 승인 · 관리
 

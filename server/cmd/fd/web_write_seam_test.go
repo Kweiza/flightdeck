@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/screen"
 )
 
 // 대시보드 쓰기가 **조립된 서버에서** 실제로 통하는가.
@@ -76,7 +77,7 @@ func TestDashboardWriteFormsGoThroughTheAssembledServer(t *testing.T) {
 	cli := h.srv.Client()
 	cli.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-	pageURL := h.srv.URL + "/?project=" + url.QueryEscape(h.project)
+	pageURL := h.srv.URL + screen.DashboardPath + "?project=" + url.QueryEscape(h.project)
 	res, err := cli.Get(pageURL)
 	if err != nil {
 		t.Fatal(err)

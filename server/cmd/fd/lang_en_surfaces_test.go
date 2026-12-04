@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/lang"
+	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/web"
 )
 
@@ -81,9 +82,10 @@ func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
 			}
 		}
 	}
-	// 대시보드 한 장. 서버 쪽 언어는 서버 프로세스의 FD_LANG 이다(web.WithLang).
+	// 대시보드 한 장. 서버 쪽 언어는 서버 프로세스의 FD_LANG 이다(web.WithLang). 서버 보드(GET /)는 아직 한국어 표면이라 여기 없다 -
+	// 문서의 글 대부분을 스크립트가 지어 이 표(텍스트 노드 옮기기)로는 못 옮긴다. 보드 영어는 뒤 카드의 몫이다.
 	rec := httptest.NewRecorder()
-	web.New(h.svc, web.WithLang(lang.English)).ServeHTTP(rec, httptest.NewRequest("GET", "/?project="+h.project, nil))
+	web.New(h.svc, web.WithLang(lang.English)).ServeHTTP(rec, httptest.NewRequest("GET", screen.DashboardPath+"?project="+h.project, nil))
 	for _, line := range visibleLines(rec.Body.String()) {
 		if lang.HasHangul(line) {
 			left = append(left, "dashboard: "+line)

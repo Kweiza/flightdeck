@@ -1978,16 +1978,7 @@ func (s *Store) OpenSnapshot(ctx context.Context, project string, healthBy time.
 			return err
 		}
 		args := []any{project}
-		if err := eachRow(ctx, q, `SELECT item_id, MAX(rev) FROM item_revision WHERE project = ? GROUP BY item_id`, args,
-			"개정 번호 묶음", func(r *rowSet) error {
-				var id string
-				var rev int64
-				if err := r.Scan(&id, &rev); err != nil {
-					return err
-				}
-				out.Revs[id] = rev
-				return nil
-			}); err != nil {
+		if out.Revs, err = readItemRevs(ctx, q, project); err != nil {
 			return err
 		}
 		if err := eachRow(ctx, q, `SELECT item_id FROM claim WHERE project = ? AND released_at IS NULL`, args,

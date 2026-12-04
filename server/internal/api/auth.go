@@ -7,6 +7,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/screen"
 )
 
 // 인증 게이트의 표면 쪽 판정 — 경로의 뜻(화면인가 · 세션 이전인가 · 비밀을 내는가)과 쿠키 이름. 자격증명 → 주체의 판정은
@@ -75,23 +76,35 @@ const (
 //
 // ★ 기기 승인(DeviceVerifyPath)과 관리(AdminPath)도 화면이다 - 사람이 브라우저로 여는 쪽이고 쿠키로만 열린다(그 안의 판정은
 // auth.JudgeAccountScreen 이 계정 세션만 받는다).
+//
+// ★ 옛 대시보드(screen.DashboardPath)도 화면이다 - 새 보드(GET /)가 그 자리를 받는 동안 옮겨 둔 자리다(ui-progress 가 걷는다).
 func JudgeScreenPath(path string) bool {
 	switch path {
-	case "/", "/events", DeviceVerifyPath, AdminPath:
+	case "/", "/events", screen.DashboardPath, DeviceVerifyPath, AdminPath:
 		return true
 	}
-	return strings.HasPrefix(path, screenActionPrefix)
+	return hasScreenPrefix(path)
 }
 
-// screenActionPrefix 는 대시보드 쓰기 라우트의 뿌리다. web 패키지의 라우트와 같은 값이며,
-// 접두어로 보는 이유는 api 가 web 패키지를 import 하지 않기 때문이다
+// screenPathPrefixes 는 화면 경로의 뿌리다: 대시보드 쓰기 라우트(/actions/ - web 패키지의 라우트와 같은 값)와 서버 보드의 화면
+// 데이터 · 쓰기(/ui/ - handlers_ui.go). 접두어로 보는 이유는 api 가 web 패키지를 import 하지 않기 때문이다
 // (api → web 은 의존 방향이 거꾸로다. Fallback 은 인터페이스로만 온다).
 //
-// ★ **상수가 하나다.** 앞선 판은 JudgeScreenPath 와 JudgeScreenWrite 가 같은 사실을
+// ★ **목록이 하나다.** 앞선 판은 JudgeScreenPath 와 JudgeScreenWrite 가 같은 사실을
 // 리터럴로 따로 적었다. 그 둘이 갈리면 "쿠키를 인정하는 경로"와 "출처를 대조하는 경로"가
 // 어긋나고, 그 틈은 **쿠키는 통하는데 CSRF 대조는 안 하는 경로**라 정확히 이 설계가
-// 막으려던 구멍이다. 한 자리에 두면 갈릴 수가 없다.
-const screenActionPrefix = "/actions/"
+// 막으려던 구멍이다. 한 자리에 두면 갈릴 수가 없다 - 새 화면 접두(/ui/)도 여기 하나에 더해 두 판정이 함께 받는다.
+var screenPathPrefixes = []string{"/actions/", "/ui/"}
+
+// hasScreenPrefix 는 경로가 화면 경로 뿌리 아래인가다. 순수 함수다. JudgeScreenPath · JudgeScreenWrite 가 이것 하나를 본다.
+func hasScreenPrefix(path string) bool {
+	for _, p := range screenPathPrefixes {
+		if strings.HasPrefix(path, p) {
+			return true
+		}
+	}
+	return false
+}
 
 // JudgeLoginScreen 은 이 401 에 HTML 폼을 낼 것인가다. 순수 함수다.
 //

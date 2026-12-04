@@ -392,6 +392,10 @@ func (s *server) routes() *http.ServeMux {
 
 	// 화면·알림·진단.
 	mux.HandleFunc("GET /api/v1/dashboard.json", s.handleDashboard)
+	// 서버 보드의 화면 데이터(handlers_ui.go). 화면 경로(/ui/ - JudgeScreenPath)라 쿠키로 읽는다. 페이지(GET /)는 Fallback(web)이 낸다.
+	mux.HandleFunc("GET /ui/projects.json", s.handleUIProjects)
+	mux.HandleFunc("GET /ui/board.json", s.handleUIBoard)
+	mux.HandleFunc("GET /ui/item.json", s.handleUIItem)
 	mux.HandleFunc("GET /api/v1/notices", s.handleNotices) // 꼬리 전용. 세션 카드 파생을 안 돈다
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 	mux.HandleFunc("GET /events", s.handleEvents) // 짧은 별칭. 화면이 이걸 문다

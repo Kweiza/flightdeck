@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -101,12 +102,12 @@ func TestReclaimReleasesClaimAndLeavesJudgment(t *testing.T) {
 	}
 	loc := rec.Header().Get("Location")
 	landed := resolveFrom(t, "/actions/reclaim", loc)
-	if landed.Path != "/dcp-dev-board/" || !strings.Contains(landed.RawQuery, "notice=reclaim") {
+	if landed.Path != "/dcp-dev-board"+screen.DashboardPath || !strings.Contains(landed.RawQuery, "notice=reclaim") {
 		t.Fatalf("Location = %q → %q — 화면으로 되돌리지 않았다", loc, landed)
 	}
 
 	// 리다이렉트를 따라간 화면이 소비자 좌표계다. 접두를 벗긴 자리가 서버가 보는 경로다.
-	req := httptest.NewRequest(http.MethodGet, "/"+strings.TrimPrefix(landed.RequestURI(), "/dcp-dev-board/"), nil)
+	req := httptest.NewRequest(http.MethodGet, strings.TrimPrefix(landed.RequestURI(), "/dcp-dev-board"), nil)
 	rec2 := httptest.NewRecorder()
 	f.h.ServeHTTP(rec2, req)
 	html := rec2.Body.String()
@@ -154,7 +155,7 @@ func TestDropMarksItemDroppedWithReason(t *testing.T) {
 	}
 
 	landed := resolveFrom(t, "/actions/drop", rec.Header().Get("Location"))
-	req := httptest.NewRequest(http.MethodGet, "/"+strings.TrimPrefix(landed.RequestURI(), "/dcp-dev-board/"), nil)
+	req := httptest.NewRequest(http.MethodGet, strings.TrimPrefix(landed.RequestURI(), "/dcp-dev-board"), nil)
 	rec2 := httptest.NewRecorder()
 	f.h.ServeHTTP(rec2, req)
 	html := rec2.Body.String()
@@ -310,7 +311,7 @@ func TestGetOnActionPathIs404(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, 기대 404", rec.Code)
 	}
-	mustContain(t, rec.Body.String(), "대시보드는 / 한 장이다", "왜 없는지를 안 말했다")
+	mustContain(t, rec.Body.String(), "보드는 / , 진행 · 레인 대시보드는 /dashboard 다", "왜 없는지를 안 말했다")
 }
 
 // TestDropRefusesWhenTheObservedHolderFinishedMeanwhile 는 고침 2 의 막음 3 이다: 폐기를 판정한 뒤(관측: 항목 claimed · 점유자 그 세션)

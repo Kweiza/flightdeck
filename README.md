@@ -24,7 +24,7 @@ Open a new session and the board appears before you type anything:
 랜딩 레인 0건(질의는 돌았다)
 ```
 
-The same board is also served as a read-only dashboard at <http://localhost:7420>:
+The same board is also served as a read-only dashboard at <http://localhost:7420/dashboard>; the root <http://localhost:7420> is the server board (kanban):
 
 ![flightdeck dashboard](docs/images/dashboard.png)
 
@@ -58,7 +58,7 @@ The same board is also served as a read-only dashboard at <http://localhost:7420
 2. **Hooks** — register the session, send activity signals and edit footprints, and inject
    prescriptions such as overlaps when a turn ends.
 3. **Tools** — agents call MCP tools; people call the `fd` command. Same operations either way.
-4. **Dashboard** — one read-only page at <http://localhost:7420>.
+4. **Screens** — the server board (kanban) at <http://localhost:7420>, and one read-only dashboard page at `/dashboard`.
 
 One session's day looks like this:
 
@@ -333,6 +333,14 @@ Columns come from labels (`status:running` · `status:human` · `status:human-do
 convention lines in the body (`미리보기:` · `그림:` · `커밋:` · `사람:` · `선택:` …). Sessions receive the convention as one line
 of the MCP instructions. Install, configuration and the full convention: [board/README.md](board/README.md).
 
+**Server board (read-only).** The server serves the same kanban at its root (`/`) - nothing to install; open the server address in a
+browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card carries its author and
+assignee, and a running card also carries the working account · device · branch · signal age. A field the ledger does not have is
+shown as 「미확인」 (unknown). The first screen is "my turn" (human-turn cards assigned to you, and cards you created that came back)
+and widens with 「전체 보기」 (show all) or `?view=all`. Clicking a card opens its body, decision bundle, full judgments and revision
+history. It only reads for now - choose · done · move · comment still happen on the Python board. Progress · lanes · reclaim live at
+`/dashboard`. The board screen is Korean only for now (even with `FD_LANG=en`).
+
 ## codex
 
 ```bash
@@ -420,7 +428,7 @@ server matches the stored server down to the base path - another path on the sam
 know invite logins is reported and fd stops - open the link in a browser, sign up, then
 run `fd login <server>`.
 
-**Account pages (web).** On a server with accounts, people do the following in a browser. The dashboard header links to
+**Account pages (web).** On a server with accounts, people do the following in a browser. The board and dashboard headers link to
 「기기 승인」 (approve a device) and, for admins, 「관리」 (admin).
 
 - `/login` - sign in with a login name and password, or with a login code (issued by bootstrap or `fd admin recover`).

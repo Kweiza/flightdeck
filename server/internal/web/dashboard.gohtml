@@ -154,8 +154,10 @@ button[disabled] { cursor:not-allowed; opacity:.55; }
        ★ 인증이 꺼진 서버에서도 보인다 — 그 사실을 화면에 실으려면 Page 에 축이 하나
        늘고, 눌러도 303 으로 여기 돌아올 뿐이라 틀린 동작이 아니다. */}}
   {{/* ★ 계정 화면 링크는 요청 주체가 고른다(AccountLinksFor) - 화면 세션이 아니면 눌러도 거절될 자리라 안 건다.
-       상대경로인 이유는 이 페이지의 다른 폼 · 링크와 같다(대시보드는 뿌리 한 장이라 ./ 가 서버 뿌리다). */}}
+       상대경로인 이유는 이 페이지의 다른 폼 · 링크와 같다(대시보드는 뿌리 깊이 한 장이라 ./ 가 서버 뿌리다).
+       ★ 「칸반」은 새 서버 보드(GET /)다 - 이 화면은 진행 · 레인 · 회수가 그쪽으로 옮겨 갈 때까지만 /dashboard 에 남는다. */}}
   <div class="acct">
+    <a href="./">칸반</a>
     {{if .Links.Device}}<a href="./device">기기 승인</a>{{end}}
     {{if .Links.Admin}}<a href="./admin">관리</a>{{end}}
     <form class="logout" method="post" action="logout"><button type="submit">로그아웃</button></form>
@@ -466,7 +468,7 @@ button[disabled] { cursor:not-allowed; opacity:.55; }
     <h2>⑥ 판단 검색 <span class="count">{{len .Search.Results}}건</span></h2>
     <span class="derived">{{.Search.Derived}}</span>
   </div>
-  <form method="get" action="./">
+  <form method="get" action="dashboard">
     <input type="hidden" name="project" value="{{.Project.ID}}">
     <input type="search" name="q" value="{{.Search.Query}}" size="40" placeholder="판단 전문 검색(FTS5)">
     <button type="submit">검색</button>
