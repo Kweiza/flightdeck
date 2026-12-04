@@ -159,9 +159,10 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 			Reason: "회수 · 폐기와 멱등 기록을 한 트랜잭션에 쓴다 - 회수의 둘째 호출은 「이미 없다」로 거절되므로, 커밋 뒤의 미들웨어 " +
 				"기록으로는 재기동 틈의 같은 키 재시도가 성공을 실패로 받는다. 재생 앞의 지금 주체 회수 판정도 서비스가 잰다"}
 
-	// 서브 프로젝트 쓰기는 개정(추가 전용)을 남기지만 **일부러 안 남긴다** - 개정 행에 멱등 키 · 지문을 같은 트랜잭션으로 쓰므로 그
+	// 서브 프로젝트 쓰기(REST · 갈래 관리 화면의 /ui/subprojects)는 개정(추가 전용)을 남기지만 **일부러 안 남긴다** - 개정 행에 멱등 키 · 지문을 같은 트랜잭션으로 쓰므로 그
 	// 행이 재기동을 넘는 정본이다(KeepIdemResponse 도 이 라우트의 응답을 메모리 표에조차 안 남긴다).
-	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "projects" && seg[4] == "subprojects":
+	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "projects" && seg[4] == "subprojects",
+		post && len(seg) == 2 && seg[0] == "ui" && seg[1] == "subprojects":
 		return PersistVerdict{
 			Reason: "개정 행이 멱등 기록이다 - 같은 트랜잭션에 키 · 지문을 써서 커밋 직후 재기동이 끼어도 같은 키의 재시도가 " +
 				"두 번째 개정을 못 만든다. 미들웨어 기록은 커밋 뒤라 그 틈을 못 막는다"}

@@ -30,7 +30,7 @@ const (
 	// replayNeedsHumanAct 는 사람 동작이다(REST /act · 화면 /ui/act). 카드 부모와 같은 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의
 	// 재시도는 서비스가 지금 주체 · 지금 담당자 관문(authorizeHumanAct)을 지난 뒤 첫 응답 바이트를 낸다.
 	replayNeedsHumanAct
-	// replaySubprojectWrite 는 서브 프로젝트 쓰기다. 미들웨어의 멱등 표는 이 라우트의 응답을 아무것도 남기지 않는다(KeepIdemResponse) -
+	// replaySubprojectWrite 는 서브 프로젝트 쓰기다(REST 와 갈래 관리 화면의 /ui/subprojects - 같은 ReviseSubprojects). 미들웨어의 멱등 표는 이 라우트의 응답을 아무것도 남기지 않는다(KeepIdemResponse) -
 	// 멱등은 개정 행이 정본이고, 같은 키의 재시도는 서비스가 처음부터 다시 지나 지금 주체로 인가를 다시 잰 뒤 그 개정을 재생한다.
 	replaySubprojectWrite
 	// replaySubprojectPin 은 카드의 서브 프로젝트 고정이다. 미들웨어의 멱등 표는 이 라우트의 응답을 아무것도 남기지 않는다
@@ -85,7 +85,7 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayUIParent
 	case uiProjectViewPattern:
 		return replayNeedsAdmin // 옛 대시보드의 같은 쓰기(screen.ProjectViewPath)와 같은 판정 - service.SetProjectView 의 RequireAdmin
-	case subprojectWritePattern:
+	case subprojectWritePattern, uiSubprojectsPattern:
 		return replaySubprojectWrite
 	case subprojectPinPattern:
 		return replaySubprojectPin

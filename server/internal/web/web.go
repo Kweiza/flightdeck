@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -61,8 +62,9 @@ func WithPlaintextNotice(on bool) Option {
 
 // Handler 는 서버 보드와 관리 화면의 폼 쓰기를 낸다.
 //
-// 라우트는 셋이다: GET / (서버 보드 - board.go, 칸반 · 진행 · 카드 상세 · 화면 쓰기는 api 의 /ui/*) · GET /dashboard (옛 진행 · 레인
-// 한 장의 주소 - 보드의 진행 화면으로 넘긴다) · POST actions/project-view (관리 화면의 핀 · 보관 폼).
+// 라우트는 넷이다: GET / (서버 보드 - board.go, 칸반 · 진행 · 결정 · 갈래 · 카드 상세 · 화면 쓰기는 api 의 /ui/*) · GET /dashboard (옛 진행 ·
+// 레인 한 장의 주소 - 보드의 진행 화면으로 넘긴다) · GET /projects/{key}/subprojects (갈래 관리 화면 주소 - 보드의 갈래 화면으로 넘긴다) ·
+// POST actions/project-view (관리 화면의 핀 · 보관 폼).
 func Handler(svc *service.Service) http.Handler { return New(svc) }
 
 // New 는 옵션을 받는 생성자다.
@@ -73,6 +75,8 @@ func New(svc *service.Service, opts ...Option) http.Handler {
 	h.mux.HandleFunc("GET /{$}", h.board)
 	// 글자는 screen.DashboardPath 와 같다 - 라우트 감사가 리터럴만 읽는다.
 	h.mux.HandleFunc("GET /dashboard", h.dashboardMoved)
+	// 글자는 screen.SubprojectsPath 의 꼴과 같다 - 라우트 감사가 리터럴만 읽는다.
+	h.mux.HandleFunc("GET /projects/{key}/subprojects", h.subprojectsMoved)
 	// 글자는 screen.ProjectViewPath 와 같다 - 라우트 감사가 리터럴만 읽으므로 여기는 글자를 적고, 이 꾸러미의 시험이 그 상수로 이 라우트를 친다.
 	h.mux.HandleFunc("POST /actions/project-view", h.projectView)
 	h.mux.HandleFunc("/", h.notFound)
@@ -119,6 +123,18 @@ func (h *handler) dashboardMoved(w http.ResponseWriter, r *http.Request) {
 		q.Set("project", p)
 	}
 	h.seeOther(w, r, "/?"+q.Encode())
+}
+
+// subprojectsMoved 는 갈래 관리 화면 주소(screen.SubprojectsPath - 관리 화면의 프로젝트 절 · 책갈피)를 서버 보드의 갈래 화면으로 넘긴다
+// (303). 프로젝트 키는 질의로만 싣는다(목적지는 늘 보드 뿌리 - 열린 리다이렉트가 아니다). 보드 문서는 상대 경로로 읽으므로 이 깊은 경로
+// 아래에서 그대로 내지 않는다. 상대 참조의 기준은 브라우저가 보는 이스케이프된 경로다 - 키의 `%2F` 를 푼 경로로 세면 한 마디 더 올라가
+// 경로 접두 밖에 착지한다.
+func (h *handler) subprojectsMoved(w http.ResponseWriter, r *http.Request) {
+	q := url.Values{}
+	q.Set("page", "subprojects")
+	q.Set("project", r.PathValue("key"))
+	w.Header().Set("Location", judge.RelativeTo(r.URL.EscapedPath(), "/?"+q.Encode()))
+	w.WriteHeader(http.StatusSeeOther)
 }
 
 // surface 는 writePage 가 로그·오류 문장에 쓰는 화면 이름이다. 목적격 조사는 받침에 따라

@@ -107,6 +107,16 @@ func (t *Tx) SubprojectHead(project string) (int64, error) {
 	return subprojectHead(t.ctx, t.tx, project)
 }
 
+// SubprojectRevision 은 트랜잭션 안에서 읽는 프로젝트 project 의 개정 rev 한 행이다(없으면 found 가 거짓). 되돌리기가 그 개정의 앞 값을
+// 쓰기 잠금 안에서 원장 행으로 읽는다 - 화면이 보낸 앞 값을 믿지 않는다. PK (project, rev) 점 조회다. 기준 이름(base_top)은 안 싣는다.
+func (t *Tx) SubprojectRevision(project string, rev int64) (model.SubprojectRevision, bool, error) {
+	revs, err := subprojectRevisions(t.ctx, t.tx, false, `r.project = ? AND r.rev = ?`, project, rev)
+	if err != nil || len(revs) == 0 {
+		return model.SubprojectRevision{}, false, err
+	}
+	return revs[0], true, nil
+}
+
 // SubprojectRevisionByIdem 은 멱등 키 key(주체 범위 키의 sha256 hex)로 남은 개정과 그 프로젝트다. 없으면 found 가 거짓이다.
 // 멱등 키 색인(project_subproject_revision_idem)을 탄다.
 func (t *Tx) SubprojectRevisionByIdem(key string) (project string, rev model.SubprojectRevision, found bool, err error) {

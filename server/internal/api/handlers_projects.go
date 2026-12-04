@@ -82,29 +82,42 @@ func (s *server) handleListSubprojects(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, page)
 }
 
-// subprojectRequest 는 서브 프로젝트 쓰기의 본문이다. 작성자 · 기기 · via 는 받지 않는다 - 서버가 주체와 세션에서 정한다.
-// session_id 는 본문 최상위다(세션 쓰기 재인가 · 소유 감사가 그 자리를 읽는다).
-type subprojectRequest struct {
+// subprojectWrite 는 서브 프로젝트 쓰기 한 건의 칸이다 - REST 본문(subprojectRequest)과 갈래 관리 화면 본문(uiSubprojectsRequest)이 함께
+// 품는다(같은 칸 · 같은 뜻). 작성자 · 기기 · via 는 받지 않는다 - 서버가 주체와 세션에서 정한다.
+type subprojectWrite struct {
 	Op          string   `json:"op"`
 	Name        string   `json:"name"`
 	Paths       []string `json:"paths"`
 	Reason      string   `json:"reason" nul:"text"`
 	ExpectedRev *int64   `json:"expected_rev"`
-	SessionID   string   `json:"session_id"`
+	// Revert 는 op revert 의 되돌릴 개정 번호다(그 개정의 앞 값은 서버가 쓰기 트랜잭션 안에서 원장 행으로 읽는다).
+	Revert int64 `json:"revert"`
 }
 
-// handleReviseSubprojects 는 서브 프로젝트 정의를 고친다(set · rm · ack). 멱등은 개정 행이 정본이다 - 미들웨어가 넘긴 이 요청의
-// 키 · 지문(idemCallOf)을 개정과 같은 트랜잭션에 싣고, 같은 키의 재시도는 서비스가 그 개정을 찾아 같은 결과를 낸다.
+// subprojectRequest 는 REST 서브 프로젝트 쓰기의 본문이다. session_id 는 본문 최상위다(세션 쓰기 재인가 · 소유 감사가 그 자리를 읽는다).
+type subprojectRequest struct {
+	subprojectWrite
+	SessionID string `json:"session_id"`
+}
+
+// handleReviseSubprojects 는 서브 프로젝트 정의를 고친다(set · rm · ack · revert).
 func (s *server) handleReviseSubprojects(w http.ResponseWriter, r *http.Request) {
 	var req subprojectRequest
 	if !s.decode(w, r, &req) {
 		return
 	}
-	infoFrom(r.Context()).setSession(req.SessionID)
+	s.serveReviseSubprojects(w, r, r.PathValue("id"), req.SessionID, req.subprojectWrite)
+}
+
+// serveReviseSubprojects 는 서브 프로젝트 쓰기 한 건이다 - REST 와 화면(/ui/subprojects - 세션 없음)이 이 하나로 ReviseSubprojects 를
+// 부른다. 멱등은 개정 행이 정본이다 - 미들웨어가 넘긴 이 요청의 키 · 지문(idemCallOf)을 개정과 같은 트랜잭션에 싣고, 같은 키의 재시도는
+// 서비스가 그 개정을 찾아 같은 결과를 낸다. 지문은 경로를 품어 REST 와 화면의 같은 키는 서로 충돌(409)이다.
+func (s *server) serveReviseSubprojects(w http.ResponseWriter, r *http.Request, project, sessionID string, req subprojectWrite) {
+	infoFrom(r.Context()).setSession(sessionID)
 	key, fp := idemCallOf(r.Context())
 	res, err := s.svc.ReviseSubprojects(r.Context(), service.SubprojectInput{
-		Project: r.PathValue("id"), Op: req.Op, Name: req.Name, Paths: req.Paths, Reason: req.Reason,
-		ExpectedRev: req.ExpectedRev, SessionID: req.SessionID, IdemKey: key, IdemFP: fp,
+		Project: project, Op: req.Op, Name: req.Name, Paths: req.Paths, Reason: req.Reason,
+		ExpectedRev: req.ExpectedRev, SessionID: sessionID, Revert: req.Revert, IdemKey: key, IdemFP: fp,
 	})
 	if err != nil {
 		s.fail(w, r, err)

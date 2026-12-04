@@ -551,7 +551,8 @@ func (s *server) adminView(r *http.Request, p auth.Principal) (screen.Admin, err
 		return v, err
 	}
 	for _, pr := range projects {
-		v.Projects = append(v.Projects, screen.AdminProject{ID: pr.ID, Pinned: !pr.PinnedAt.IsZero(), Archived: !pr.ArchivedAt.IsZero()})
+		v.Projects = append(v.Projects, screen.AdminProject{ID: pr.ID, Pinned: !pr.PinnedAt.IsZero(), Archived: !pr.ArchivedAt.IsZero(),
+			Subprojects: rel(r, screen.SubprojectsPath(pr.ID))})
 	}
 	return v, nil
 }

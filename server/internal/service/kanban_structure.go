@@ -142,6 +142,13 @@ func kanbanBranches(project string, snap store.BoardSnapshot, d *derive) (map[st
 		return nil, nil
 	}
 	counts, attach := cardBranches(project, snap.Structure.Branch.Source, snap.Items, snap.Closed)
+	return attach, branchesView(counts)
+}
+
+// branchesView 는 갈래 집계 counts 를 화면 머리의 꼴로 옮긴다: 갈래마다의 글(board.BranchRefText)과 가려진 정의 · 정의에 없는 고정 수의 줄
+// (`fd project sub ls` 와 같은 말). 조정 세션 줄은 비어 있다(branchCoordinators 가 채운다). 칸반 머리와 갈래 관리 화면이 이 하나를 쓴다.
+// 순수 함수다.
+func branchesView(counts SubprojectBranches) *KanbanBranches {
 	out := &KanbanBranches{Branches: make([]KanbanBranch, 0, len(counts.Branches)), ProjectShareOpen: counts.ProjectShareOpen,
 		Notes: []string{}}
 	for _, b := range counts.Branches {
@@ -154,7 +161,7 @@ func kanbanBranches(project string, snap store.BoardSnapshot, d *derive) (map[st
 	for _, l := range counts.PinsLost {
 		out.Notes = append(out.Notes, board.PinsLostCountText(l.Name, l.Why, l.Open))
 	}
-	return attach, out
+	return out
 }
 
 // kanbanHealth 는 스냅숏의 건강 재료로 낡음과 그 한 줄을 짓는다(정의가 없으면 nil). git 은 화면 자리(readScreen)에서 by 까지만 읽는다.
@@ -168,8 +175,15 @@ func (s *Service) kanbanHealth(ctx context.Context, project string, snap store.B
 		d.fail(axisSubprojectHealth, err)
 		return nil
 	}
-	h := s.subprojectHealth(ctx, readScreen, by, healthSource{Project: project, Branch: snap.Structure.Branch.Source,
-		Read: *snap.Structure.Health}, false)
+	return healthView(s.subprojectHealth(ctx, readScreen, by, healthSource{Project: project, Branch: snap.Structure.Branch.Source,
+		Read: *snap.Structure.Health}, false))
+}
+
+// healthView 는 낡음 h 와 그 한 줄(SubprojectHealth.Line - doctor · ls · 배너와 같은 글)이다. h 가 nil 이면 nil 이다. 순수 함수다.
+func healthView(h *SubprojectHealth) *KanbanHealth {
+	if h == nil {
+		return nil
+	}
 	return &KanbanHealth{SubprojectHealth: *h, Line: h.Line()}
 }
 
@@ -220,6 +234,23 @@ func (s *Service) kanbanCoordinators(ctx context.Context, project string, b *Kan
 		ids = append(ids, c.sessionIDs()...)
 	}
 	return ids
+}
+
+// branchCoordinators 는 갈래마다 · 프로젝트 몫 조정 세션 줄을 짓고(kanbanCoordinators) 그 세션 사실을 채운다 - 칸반 머리와 갈래 관리 화면이
+// 이 하나를 쓴다. rows 는 이미 읽은 세션 칸이다(없는 id 만 더 읽는다 - addSessions). 세션 칸을 못 읽으면 줄의 세션이 「세션 행 없음」으로
+// 그려지므로 줄을 통째로 미확인으로 둔다(안 보임 ≠ 없음 - 실패 한 줄 coordinator).
+func (s *Service) branchCoordinators(ctx context.Context, project string, b *KanbanBranches, rows map[string]store.BoardSession,
+	accounts map[string]board.Person, d *derive) {
+	ids := s.kanbanCoordinators(ctx, project, b, d)
+	if len(ids) == 0 {
+		return
+	}
+	if err := s.addSessions(ctx, rows, ids); err != nil {
+		d.fail(axisCoordinator, err)
+		b.dropCoordinators()
+		return
+	}
+	fillCoordFacts(rows, accounts, b.Coordinators...)
 }
 
 // coordKey 는 조정 세션 줄(세션 사실을 채우기 전)의 같음 열쇠다 - 칸 · 이름 · 갈래 · degraded · 세션(id · 프로젝트 · 띄운 자리)이 같으면 같은

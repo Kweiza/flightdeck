@@ -154,15 +154,7 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 	}
 	view.Branches = branchView
 	view.SubprojectHealth = s.kanbanHealth(ctx, project, snap, axes.HealthBy, d)
-	if ids := s.kanbanCoordinators(ctx, project, branchView, d); len(ids) > 0 {
-		if err := s.addSessions(ctx, snap.Sessions, ids); err != nil {
-			// 세션 칸을 못 읽으면 줄의 세션이 「세션 행 없음」으로 그려진다 - 줄을 통째로 미확인으로 둔다(안 보임 ≠ 없음).
-			d.fail(axisCoordinator, err)
-			branchView.dropCoordinators()
-		} else {
-			fillCoordFacts(snap.Sessions, accounts, branchView.Coordinators...)
-		}
-	}
+	s.branchCoordinators(ctx, project, branchView, snap.Sessions, accounts, d)
 	s.setUnfilled(project, owed)
 	view.Derived = d.result(now)
 	return view, nil

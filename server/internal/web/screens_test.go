@@ -415,8 +415,17 @@ func adminFixture() screen.Admin {
 			{ID: "d-live2", Account: "lee", Name: "desk", TokenPrefix: "fdd_efgh", Live: true},
 			{ID: "d-dead", Account: "kim", Name: "old", TokenPrefix: "fdd_0000", RevokedAt: at0},
 		},
-		Projects: []screen.AdminProject{{ID: "alpha", Pinned: true}, {ID: "beta", Archived: true}},
+		Projects: []screen.AdminProject{{ID: "alpha", Pinned: true, Subprojects: "../projects/alpha/subprojects"},
+			{ID: "beta", Archived: true, Subprojects: "../projects/beta/subprojects"}},
 		Settings: []screen.AdminSetting{{Name: "FD_AUTH", Value: "accounts", Note: "계정 단계"}},
+	}
+}
+
+// TestAdminProjectsLinkToSubprojects 는 프로젝트 절의 행마다 그 프로젝트 갈래 관리 화면으로 가는 링크(api 가 지은 상대 주소)가 있는지 잰다.
+func TestAdminProjectsLinkToSubprojects(t *testing.T) {
+	doc := body(t, adminFixture())
+	for _, id := range []string{"alpha", "beta"} {
+		mustContain(t, doc, `<a href="../projects/`+id+`/subprojects">갈래 관리</a>`, "프로젝트 절에 갈래 관리 링크가 없다")
 	}
 }
 
@@ -573,7 +582,7 @@ func TestAdminEscapes(t *testing.T) {
 		Accounts: []screen.AdminAccount{{ID: evil, Login: evil, DisplayName: evil, Email: evil, Role: evil}},
 		Invites:  []screen.AdminInvite{{ID: evil, Role: evil, Email: evil, CreatedBy: evil, UsedBy: evil, State: "live"}},
 		Devices:  []screen.AdminDevice{{ID: evil, Account: evil, Name: evil, TokenPrefix: evil, Live: true}},
-		Projects: []screen.AdminProject{{ID: evil}},
+		Projects: []screen.AdminProject{{ID: evil, Subprojects: evil}},
 		Settings: []screen.AdminSetting{{Name: evil, Value: evil, Note: evil}},
 	}
 	mustNotLeak(t, body(t, v))

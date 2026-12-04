@@ -570,7 +570,8 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
   const S = { project: "a", board: {}, done: 90, drag, boardStale: true, item: "x", detail: {}, confirm: {}, commentBox: {},
               drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 4, seqI: 7, progress: {}, judgments: {}, recover: {}, seqP: 2,
               page: "progress", jq: "검색", decisions: {}, seqD: 6, branch: "subproject:web", group: "parent",
-              dec: { q: "찾기", card: "c1", author: "a:al", from: "2026-01-01", to: "2026-01-31", offset: 60 }, cands: { project: "a", cards: [] } };
+              dec: { q: "찾기", card: "c1", author: "a:al", from: "2026-01-01", to: "2026-01-31", offset: 60 }, cands: { project: "a", cards: [] },
+              subs: { project: "a" }, subForm: { t: {} }, seqS: 3 };
   P.resetForProject(S, "b");
   // 결정 거르기: 카드 · 쓴 사람 · 쪽은 그 프로젝트의 것이라 비우고(남의 프로젝트의 카드 id · 계정으로 거르지 않게), 검색어 · 기간은 둔다.
   assert.deepEqual(J(S), { project: "b", board: null, done: P.DONE_STEP, drag: null, boardStale: false, item: "", detail: null, confirm: null,
@@ -578,6 +579,7 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
                            progress: null, judgments: null, recover: null, seqP: 3, page: "progress", jq: "검색", decisions: null, seqD: 7,
                            branch: "", group: "parent", // 갈래 이름은 그 프로젝트의 것이라 비우고, 열 안 묶기는 둔다
                            cands: null, // 부모 묶기 후보는 그 프로젝트의 칸반 카드다
+                           subs: null, subForm: null, seqS: 4, // 갈래 관리 한 장 · 열린 칸은 그 프로젝트 · 개정에 묶였다(초안은 drafts 에 남는다)
                            dec: { q: "찾기", card: "", author: "", from: "2026-01-01", to: "2026-01-31", offset: 0 } });
 });
 
@@ -609,10 +611,11 @@ test("댓글 보내기 키는 ⌘/Ctrl+Enter 이고 한글 조합 중에는 아�
 });
 
 // ---- 진행 화면 ----
-test("화면 이름은 progress · decisions 만 그 화면이고 나머지는 칸반이다", () => {
+test("화면 이름은 progress · decisions · subprojects 만 그 화면이고 나머지는 칸반이다", () => {
   assert.equal(P.pageOf("progress"), "progress");
   assert.equal(P.pageOf("decisions"), "decisions");
-  for (const v of [null, "", "kanban", "Progress", "Decisions", "dashboard"]) assert.equal(P.pageOf(v), "kanban", String(v));
+  assert.equal(P.pageOf("subprojects"), "subprojects");
+  for (const v of [null, "", "kanban", "Progress", "Decisions", "Subprojects", "subproject", "dashboard"]) assert.equal(P.pageOf(v), "kanban", String(v));
 });
 
 // ---- 카드 상세의 미리보기 · 바로 가기 ----
@@ -907,6 +910,9 @@ test("결과 모름 보관분: 서명마다 하나, 제 키의 확정 응답 · 
   assert.equal(P.pendingLabel(P.pendingOf("ui/lane-release", { project: "p", row: 7 }, "k")), "줄 회수 · 줄 행 7 · p");
   assert.equal(P.pendingLabel(P.pendingOf("ui/act", { project: "p", id: "z", action: "move" }, "k")), "사람 동작(move) · z · p");
   assert.equal(P.pendingLabel(P.pendingOf("ui/parent", { project: "p", id: "z", parent: { item: "q" } }, "k")), "부모 묶기 · z · p");
+  assert.equal(P.pendingLabel(P.pendingOf("ui/subprojects", { project: "p", op: "set", name: "web", expected_rev: 3 }, "k")), "갈래 정의(set) · web · p");
+  assert.equal(P.pendingLabel(P.pendingOf("ui/subprojects", { project: "p", op: "revert", revert: 4, expected_rev: 5 }, "k")), "갈래 정의(revert) · 개정 4 · p");
+  assert.equal(P.pendingLabel(P.pendingOf("ui/subprojects", { project: "p", op: "ack", expected_rev: 5 }, "k")), "갈래 정의(ack) · p");
 });
 
 test("키 장부: 결과 모름의 키는 다시 누를 때 그대로, 비우면(칸을 다시 폈다) 새 키다", () => {
@@ -1138,6 +1144,115 @@ test("갈래 거르기 꺼짐 한 줄 · 조정 세션 표의 자리 · 묶음",
   assert.deepEqual(g[1].members.map((m) => m.text), ["서브 프로젝트 api"]);
   const lost = J(P.coordGroups({ ...b, coordinators: null, project_coordinator: null, branches: b.branches.map((x) => ({ ...x, coordinator: null })) }));
   assert.deepEqual(lost.map((x) => [x.line, x.members.length]), [[null, 4]]); // 못 읽은 줄은 미확인 묶음 하나
+});
+
+// ---- 갈래 관리 화면 ----
+test("범위 칸은 줄마다 경로 하나 - 앞뒤 공백을 걷고 빈 줄은 뺀다(그 밖의 검증은 서버 한 곳)", () => {
+  assert.deepEqual(J(P.scopeLines("web/board\n  api \r\n\n   \nweb/board")), ["web/board", "api", "web/board"]); // 겹침 · 중복은 서버가 거절한다
+  assert.deepEqual(J(P.scopeLines("")), []);
+  assert.deepEqual(J(P.scopeLines(null)), []);
+  assert.deepEqual(J(P.scopeLines("/abs\n../up")), ["/abs", "../up"]); // 화면은 거르지 않는다 - 거절 글은 서버 것
+});
+
+test("편집 대상은 그린 한 장의 프로젝트 · 개정을 묶고, 키는 개정이 바뀌어도 같은 대상이면 같다", () => {
+  const v = { project: "p", rev: 3, subprojects: [{ name: "web", paths: ["web"] }] };
+  const add = J(P.subTarget("add", v)), edit = J(P.subTarget("edit", v, "web")), rm = J(P.subTarget("rm", v, "web"));
+  const ack = J(P.subTarget("ack", v)), rv = J(P.subTarget("revert", v, "web", 2));
+  assert.deepEqual([add.op, edit.op, rm.op, ack.op, rv.op], ["set", "set", "rm", "ack", "revert"]);
+  assert.deepEqual([add.rev, edit.rev, rv.revert, rv.name], [3, 3, 2, "web"]);
+  assert.equal(new Set([add.key, edit.key, rm.key, ack.key, rv.key]).size, 5); // 칸마다 초안이 갈린다
+  assert.equal(P.subTarget("edit", { ...v, rev: 9 }, "web").key, edit.key); // 개정이 바뀌어도 쓰던 글은 남는다
+  assert.notEqual(P.subTarget("edit", { ...v, project: "q" }, "web").key, edit.key); // 프로젝트가 다르면 다른 칸이다
+  assert.notEqual(P.subTarget("revert", v, "web", 1).key, rv.key); // 되돌리기는 개정마다
+});
+
+test("쓰기 본문은 묶은 대상 그대로 - set 은 이름 · 경로 전체, rm 은 이름, ack 는 사유만, revert 는 개정 번호", () => {
+  const v = { project: "p", rev: 3 };
+  assert.deepEqual(J(P.subBody(P.subTarget("add", v), "api", ["api"], "새 갈래")),
+    { project: "p", op: "set", reason: "새 갈래", expected_rev: 3, name: "api", paths: ["api"] });
+  assert.deepEqual(J(P.subBody(P.subTarget("edit", v, "web"), "무시", ["web", "docs"], "넓힌다")),
+    { project: "p", op: "set", reason: "넓힌다", expected_rev: 3, name: "web", paths: ["web", "docs"] }); // 고치기는 칸의 이름을 안 받는다
+  assert.deepEqual(J(P.subBody(P.subTarget("rm", v, "web"), "", [], "끝났다")), { project: "p", op: "rm", reason: "끝났다", expected_rev: 3, name: "web" });
+  assert.deepEqual(J(P.subBody(P.subTarget("ack", v), "", [], "봤다")), { project: "p", op: "ack", reason: "봤다", expected_rev: 3 });
+  assert.deepEqual(J(P.subBody(P.subTarget("revert", v, "web", 2), "", [], "잘못 넓혔다")),
+    { project: "p", op: "revert", reason: "잘못 넓혔다", expected_rev: 3, revert: 2 });
+  assert.deepEqual(J(P.subBody(P.subTarget("edit", v, "web"), "", [], "비운다")).paths, []); // 빈 범위도 보낸다(판정은 서버)
+});
+
+test("열린 칸의 낡음 표시는 같은 프로젝트에서 개정이 다를 때만", () => {
+  const t = P.subTarget("edit", { project: "p", rev: 3 }, "web");
+  assert.equal(P.subFormStale(t, { project: "p", rev: 3 }), false);
+  assert.equal(P.subFormStale(t, { project: "p", rev: 4 }), true);
+  assert.equal(P.subFormStale(t, { project: "q", rev: 4 }), false); // 다른 프로젝트 한 장이면 그 칸은 이미 닫혔다
+  assert.equal(P.subFormStale(t, null), false);
+  assert.equal(P.subFormStale(null, { project: "p", rev: 4 }), false);
+});
+
+test("낡음 제안 채우기: 있는 이름의 set 은 고치기, 없는 이름은 더하기, rm · ack 는 그대로, 모르는 op · 칠 명령 없음은 null", () => {
+  const v = { project: "p", rev: 3, subprojects: [{ name: "web", paths: ["web"] }] };
+  const e = J(P.subFill(v, { op: "set", name: "web", paths: ["web", "docs"], reason: "새 최상위 docs" }));
+  assert.deepEqual([e.target.kind, e.target.name, e.target.rev, e.fill.paths, e.fill.reason], ["edit", "web", 3, "web\ndocs", "새 최상위 docs"]);
+  const a = J(P.subFill(v, { op: "set", name: "<이름>", paths: ["tools"], reason: "" }));
+  assert.deepEqual([a.target.kind, a.target.name, a.fill.name, a.fill.paths], ["add", "", "<이름>", "tools"]); // 틀은 그대로 채운다 - 거절은 서버
+  assert.equal(a.target.key, P.subTarget("add", v).key); // [더하기] 단추와 같은 칸이다 - 그 자리에 그려진다
+  assert.deepEqual(J(P.subFill(v, { op: "rm", name: "web", reason: "없어졌다" })).target.kind, "rm");
+  const k = J(P.subFill(v, { op: "ack", reason: "봤다" }));
+  assert.deepEqual([k.target.kind, k.target.name, k.fill.paths], ["ack", "", ""]);
+  assert.equal(P.subFill(v, { op: "pin", name: "web" }), null);
+  assert.equal(P.subFill(v, null), null);
+});
+
+test("줄 재료는 서버 줄을 이름으로 맞댈 뿐 - 열린 수 · 가려짐 · 낡음 글은 서버 것, 이름 없는 낡음은 따로", () => {
+  const v = { project: "p", rev: 3, subprojects: [{ name: "web", paths: ["web"] }, { name: "dup", paths: ["web/x"] }, { name: "api", paths: [] }],
+    members: [{ id: "m1", path: "libs/m1" }, { id: "m2", path: "libs/m2" }],
+    branches: { branches: [{ kind: "subproject", name: "web", open: 2, pinned: 1, coordinator: 0 }, { kind: "member", name: "m1", open: 4, coordinator: 1 },
+      { kind: "subproject", name: "m1", open: 9 }] },
+    shadowed: [{ name: "dup", by: "web" }],
+    health: { items: [{ kind: "scope_gone", subproject: "web", level: "warn" }, { kind: "new_top", level: "warn" }, { kind: "unacked", level: "info" }],
+      texts: ["web 범위가 없다", "새 최상위 docs", "확인 없음"] } };
+  const rows = J(P.subRows(v));
+  assert.deepEqual(rows.map((r) => [r.name, r.branch && r.branch.open, !!r.shadow, r.drift.map((d) => d.text)]),
+    [["web", 2, false, ["web 범위가 없다"]], ["dup", null, true, []], ["api", null, false, []]]);
+  assert.deepEqual(J(P.memberRows(v)).map((m) => [m.id, m.path, m.branch && m.branch.open]), [["m1", "libs/m1", 4], ["m2", "libs/m2", null]]); // 같은 이름의 서브 프로젝트 줄과 안 섞인다
+  assert.deepEqual(J(P.looseDrift(v)).map((d) => d.text), ["새 최상위 docs", "확인 없음"]);
+  assert.deepEqual(J(P.looseDrift({ health: { items: [{ kind: "x" }], texts: [] } })).map((d) => d.text), ["x"]); // 글이 모자라면 kind
+  assert.deepEqual(J(P.subRows({ subprojects: [{ name: "a" }] }))[0].paths, []); // 갈래 축 · 낡음을 못 읽은 한 장
+  assert.equal(P.subsSummary({ rev: 3, subprojects: [{}, {}], members: [{}], root: "ws" }), "개정 3 · 서브 프로젝트 2 · 멤버 1 · 워크스페이스 루트 ws");
+  assert.equal(P.subsSummary({ rev: 0 }), "개정 0 · 서브 프로젝트 0 · 멤버 0");
+});
+
+test("개정 이력 글: 앞 → 뒤 · 어디서, 없던 이름 · 빈 범위를 가르고, ack 는 범위를 안 바꿨다", () => {
+  assert.equal(P.scopeText(null), "(없음)");
+  assert.equal(P.scopeText([]), "(빈 범위)");
+  assert.equal(P.scopeText(["web", "docs"]), "web, docs");
+  assert.equal(P.historyText({ op: "set", name: "web", before: null, after: ["web"] }), "범위 정함 web: (없음) → web");
+  assert.equal(P.historyText({ op: "set", name: "web", before: ["web"], after: ["web", "docs"] }), "범위 정함 web: web → web, docs");
+  assert.equal(P.historyText({ op: "rm", name: "web", before: ["web"], after: null }), "지움 web: web → (없음)");
+  assert.match(P.historyText({ op: "ack", before: null, after: null }), /^확인\(ack\) - 범위는 그대로/);
+  assert.equal(P.viaText({ via: "web" }), "웹");
+  assert.equal(P.viaText({ via: "session", session_id: "s1", machine: "mac" }), "세션 s1 · 기기 mac");
+  assert.equal(P.viaText({ via: "cli", machine: "mac" }), "CLI · 기기 mac");
+  assert.equal(P.viaText({ via: "batch" }), "batch"); // 모르는 값은 그대로
+  assert.equal(P.viaText({}), P.UNKNOWN);
+});
+
+test("되돌리기 글: 없던 이름이면 지우기, 있던 이름이면 앞 값, ack 는 되돌릴 것이 없다", () => {
+  assert.equal(P.revertText({ op: "set", rev: 2, name: "web", before: null }), "「web」 을 지운다(개정 2 앞에는 없던 이름)");
+  assert.equal(P.revertText({ op: "set", rev: 5, name: "web", before: ["web"] }), "「web」 범위를 개정 5 앞 값 web 로 되돌린다");
+  assert.equal(P.revertText({ op: "rm", rev: 6, name: "web", before: ["web", "docs"] }), "「web」 범위를 개정 6 앞 값 web, docs 로 되돌린다");
+  assert.equal(P.revertText({ op: "set", rev: 7, name: "web", before: [] }), "「web」 범위를 개정 7 앞 값 (빈 범위) 로 되돌린다");
+  assert.equal(P.revertText({ op: "ack", rev: 8 }), null);
+});
+
+test("쓰기 결과 한 줄은 실제 변화분 그대로 - 만듦 · 넓힘 · 지움(고정 수) · 그대로 · ack", () => {
+  assert.equal(P.subDoneText({ rev: 4, change: { name: "api", before: null, after: ["api"] } }), "개정 4: api 을 만들었다: api.");
+  assert.equal(P.subDoneText({ rev: 5, change: { name: "web", before: ["web"], after: ["web", "docs"] } }), "개정 5: web 범위 web → web, docs.");
+  assert.equal(P.subDoneText({ rev: 6, change: { name: "web", before: ["web"], after: null }, pinned: { open: 2, closed: 1 } }),
+    "개정 6: web 을 지웠다 (고정돼 있던 열린 카드 2장은 이제 자동으로 읽힌다).");
+  assert.equal(P.subDoneText({ rev: 6, change: { name: "web", before: ["web"], after: null }, pinned: { open: 0, closed: 3 } }), "개정 6: web 을 지웠다.");
+  assert.equal(P.subDoneText({ rev: 7, unchanged: true, change: { name: "web", before: ["web"], after: ["web"] } }),
+    "개정 7: web 범위가 그대로다(개정은 사유와 함께 남았다).");
+  assert.equal(P.subDoneText({ rev: 8, change: null, base: { sha: "abc", top: ["a", "b"] } }), "개정 8: 확인(ack) - 지금 기본 브랜치 최상위 2개를 기준으로 남겼다.");
 });
 
 (async () => {

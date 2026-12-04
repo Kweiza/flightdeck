@@ -10,6 +10,8 @@ package screen
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -22,6 +24,29 @@ const ProjectViewPath = "/actions/project-view"
 // 걷힌다). api 의 화면 경로 판정(JudgeScreenPath - 쿠키 인정)과 web 의 되돌아가기 자리가 이 글자 하나를 본다. web 은 라우트 감사가
 // 리터럴만 읽으므로 같은 글자를 적어 걸고, web 의 시험이 이 상수로 그 라우트를 친다.
 const DashboardPath = "/dashboard"
+
+// 갈래 관리 화면의 주소 꼴이다: `/projects/{key}/subprojects`(스펙 「서버 보드」 4.12.7). web 이 그 경로를 보드의 갈래 화면
+// (`/?page=subprojects&project=key`)으로 넘기고, api 의 화면 경로 판정(JudgeScreenPath - 쿠키 인정)이 같은 술어(IsSubprojectsPath)를 본다.
+// web 은 라우트 감사가 리터럴만 읽으므로 같은 꼴을 적어 걸고, web 의 시험이 SubprojectsPath 로 그 라우트를 친다.
+const (
+	subprojectsPrefix = "/projects/"
+	subprojectsSuffix = "/subprojects"
+)
+
+// SubprojectsPath 는 프로젝트 id 의 갈래 관리 화면 주소(이 서버 안 절대 경로)다. id 는 한 마디로 이스케이프한다. 순수 함수다.
+func SubprojectsPath(id string) string {
+	return subprojectsPrefix + url.PathEscape(id) + subprojectsSuffix
+}
+
+// IsSubprojectsPath 는 푼 경로 path 가 갈래 관리 화면 주소인가다: `/projects/<빈 글 아닌 한 마디>/subprojects`. 순수 함수다.
+func IsSubprojectsPath(path string) bool {
+	key, ok := strings.CutPrefix(path, subprojectsPrefix)
+	if !ok {
+		return false
+	}
+	key, ok = strings.CutSuffix(key, subprojectsSuffix)
+	return ok && key != "" && !strings.Contains(key, "/")
+}
 
 // View 는 그릴 화면 하나다. 이 꾸러미의 꼴만 만족한다.
 type View interface{ screenView() }
@@ -159,6 +184,8 @@ type AdminProject struct {
 	ID       string
 	Pinned   bool
 	Archived bool
+	// Subprojects 는 그 프로젝트 갈래 관리 화면으로 가는 상대 주소다(SubprojectsPath - 화면 경로 접두 뒤에서도 맞게 api 가 상대로 짓는다).
+	Subprojects string
 }
 
 // AdminSetting 은 서버 설정 한 줄이다(읽기 전용 - 이 화면은 설정을 바꾸지 않는다).

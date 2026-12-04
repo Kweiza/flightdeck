@@ -42,8 +42,8 @@ func scriptOf(t *testing.T, doc string) string {
 	return body
 }
 
-// TestBoardPageAtRootAndDashboardRedirects 는 뿌리가 보드이고(캐시 금지 · HTML · 칸반 | 진행 바꾸기), 옛 대시보드 주소가 보드의 진행 화면으로
-// 넘어가며(보던 프로젝트만 싣고 접두 안에 착지), 옛 화면 쓰기 셋(회수 · 폐기 · 줄 회수)의 라우트가 없어졌는지 본다.
+// TestBoardPageAtRootAndDashboardRedirects 는 뿌리가 보드이고(캐시 금지 · HTML · 칸반 | 진행 바꾸기), 옛 대시보드 주소가 보드의 진행 화면으로,
+// 갈래 관리 화면 주소가 보드의 갈래 화면으로 넘어가며(보던 프로젝트만 싣고 접두 안에 착지), 옛 화면 쓰기 셋(회수 · 폐기 · 줄 회수)의 라우트가 없어졌는지 본다.
 func TestBoardPageAtRootAndDashboardRedirects(t *testing.T) {
 	rec := getBoard(t)
 	if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
@@ -65,6 +65,9 @@ func TestBoardPageAtRootAndDashboardRedirects(t *testing.T) {
 	for _, c := range []struct{ path, want string }{
 		{screen.DashboardPath + "?project=" + testProject + "&notice=drop&q=x", "/dcp-dev-board/?page=progress&project=" + testProject},
 		{screen.DashboardPath, "/dcp-dev-board/?page=progress"},
+		// 갈래 관리 화면 주소는 보드의 갈래 화면으로 넘어간다(키는 질의로만). %2F 를 품은 키도 경로 접두 안에 착지한다(기준은 이스케이프된 경로).
+		{screen.SubprojectsPath(testProject), "/dcp-dev-board/?page=subprojects&project=" + testProject},
+		{screen.SubprojectsPath("a/b c"), "/dcp-dev-board/?page=subprojects&project=a%2Fb+c"},
 	} {
 		got := f.get(c.path)
 		if got.Code != http.StatusSeeOther {
@@ -167,7 +170,8 @@ func TestBoardPathsAreRelative(t *testing.T) {
 	doc := getBoard(t).Body.String()
 	for _, rel := range []string{`"ui/projects.json"`, `"ui/board.json?project="`, `"ui/item.json?project="`, `"events?project="`,
 		`"ui/act"`, `"ui/assign"`, `"ui/add"`, `"ui/project-view"`, `"ui/progress.json?project="`, `"ui/judgments.json?project="`,
-		`"ui/reclaim"`, `"ui/lane-release"`, `"ui/drop"`, `"ui/decisions.json?project="`, `"ui/parent"`, `href="device"`, `href="admin"`,
+		`"ui/reclaim"`, `"ui/lane-release"`, `"ui/drop"`, `"ui/decisions.json?project="`, `"ui/parent"`, `"ui/subprojects.json?project="`,
+		`"ui/subprojects"`, `href="device"`, `href="admin"`,
 		`action="logout"`} {
 		mustContain(t, doc, rel, "보드가 부르는 상대 경로가 없다")
 	}
@@ -265,7 +269,25 @@ var boardChecklistFourth = []boardRow{
 	{"폰 너비(머리 거르기 반씩 · 칩 줄바꿈)", []string{"header.top select.kanban-only { flex: 1 1 40%; min-width: 0; }", ".chip { white-space: normal;"}, nil},
 }
 
-// boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
+// boardChecklistFifth 는 점검표의 5차(갈래 관리 화면) 몫이다. 열린 수 · 낡음 · 조정 세션 · 이력은 서버가 판정해 싣고 화면은 이름으로 맞대
+// 그린다. 쓰기는 본 개정(rev)을 expected_rev 로 싣는다. 관리자 화면의 잇기는 그 화면 시험(TestAdminProjectsLinkToSubprojects)이 잰다.
+var boardChecklistFifth = []boardRow{
+	{"갈래 목록: 범위 · 열린 수 · 고정 · 가려짐 · 조정 세션", []string{`data-page="subprojects"`, `id="subs"`, `"ui/subprojects.json?project="`, "subRows",
+		"memberRows", "subRowEl", `"서브 프로젝트 ("`, `"멤버 · 프로젝트 몫"`, "coordBox(P.coordAt(v.branches, r.branch.coordinator), 2, r.name"},
+		[]string{"project", "rev", "subprojects", "members", "root", "shadowed", "branches", "open", "pinned", "coordinator", "project_share_open",
+			"project_coordinator", "paths", "path", "id", "name"}},
+	{"낡음: 서버 글 · 제안 채우기(보내기는 사람)", []string{"looseDrift", "driftEl", "subFill", `fillBtn(it.fix, "제안")`, `fillBtn(it.alt, "다른 제안")`},
+		[]string{"health", "items", "texts", "level", "fix", "alt", "template", "after_landing", "line", "warn", "unknown", "notes", "subproject"}},
+	{"더하기 · 고치기 · 지우기 · 확인(본 개정 409)", []string{`"서브 프로젝트 더하기"`, `"범위 고치기"`, `wbtn("지우기"`, `"확인(ack)"`, `"ui/subprojects"`,
+		"subBody", "subTarget", "subFormStale", "expected_rev", "scopeLines", "subDoneText"},
+		[]string{"rev", "change", "unchanged", "pinned", "base", "top", "before", "after"}},
+	{"개정 이력 · 되돌리기", []string{`"개정 이력 ("`, "historyEl", "historyText", "viaText", "revertText", `"이 개정 앞으로 되돌리기"`,
+		"fd project sub ls --history"},
+		[]string{"history", "history_more", "history_open", "op", "author_login", "author", "via", "session_id", "machine", "reason", "at"}},
+	{"폰 너비(갈래 단추 줄)", []string{"main.subs .wbar > button { flex: 1 1 auto; }"}, nil},
+}
+
+// boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 · 갈래 관리 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
 func boardJSONKeys(t *testing.T) map[string]bool {
 	t.Helper()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -296,6 +318,12 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		service.ItemParentResult{After: &brief.ItemRef, FlattenedFrom: &brief.ItemRef},
 		service.DecisionsView{Results: []service.DecisionRow{{JudgmentRow: service.JudgmentRow{Author: p, SupersededBy: "x"},
 			Cards: []service.DecisionCard{{}}}}, Authors: []service.DecisionAuthor{{Person: p}}, Derived: failures},
+		service.SubprojectsBoardView{Subprojects: []service.SubprojectView{{}}, Members: []service.SubprojectMember{{}},
+			Branches: &service.KanbanBranches{Branches: []service.KanbanBranch{{Coordinator: &zero}}}, Shadowed: []judge.SubprojectShadow{{}},
+			Health: &service.SubprojectsBoardHealth{Texts: []string{"t"}, KanbanHealth: service.KanbanHealth{SubprojectHealth: service.SubprojectHealth{
+				Items: []judge.Drift{{Subproject: "w", Fix: &judge.DriftFix{AfterLanding: true, Template: true}, Alt: &judge.DriftFix{}}}}}},
+			History: []service.SubprojectHistoryRow{{AuthorLogin: "a", Machine: "m", SessionID: "s"}}, Derived: failures},
+		service.SubprojectResult{Change: &service.SubprojectChange{}, Pinned: &service.SubprojectPinnedView{}, Base: service.SubprojectBase{Top: []string{"a"}}},
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -335,6 +363,9 @@ func TestBoardChecklistThirdPass(t *testing.T) { checkBoardRows(t, boardChecklis
 
 // TestBoardChecklistFourthPass 는 점검표의 4차(갈래 · 서브태스크 구조) 행을 같은 잣대로 잰다.
 func TestBoardChecklistFourthPass(t *testing.T) { checkBoardRows(t, boardChecklistFourth) }
+
+// TestBoardChecklistFifthPass 는 점검표의 5차(갈래 관리 화면) 행을 같은 잣대로 잰다.
+func TestBoardChecklistFifthPass(t *testing.T) { checkBoardRows(t, boardChecklistFifth) }
 
 func checkBoardRows(t *testing.T, rows []boardRow) {
 	t.Helper()

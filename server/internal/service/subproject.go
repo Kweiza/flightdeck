@@ -31,7 +31,11 @@ const (
 	CodeEmptyReason       = "empty_reason"       // 사유가 비었다
 	CodeSubprojectReason  = "subproject_reason"  // 사유가 상한보다 길거나 칠 명령 틀의 자리표시(`<…>`)다
 	CodeSubprojectSession = "subproject_session" // 화면 주체가 세션을 댔다(화면에는 세션이 없다)
+	CodeSubprojectRevert  = "subproject_revert"  // revert 인데 개정 번호가 없거나 이름 · 경로가 왔다(또는 revert 밖 op 에 개정 번호가 왔다)
 )
+
+// SubprojectRevert 는 되돌리기 op 다(쓰기 입력에만 있다 - 개정 행에는 그 개정 앞 값으로 지은 set · rm 이 남는다, 스펙 4.12.3 「되돌리기」).
+const SubprojectRevert = "revert"
 
 // 서브 프로젝트 쓰기의 상태 거절 코드(409) 가운데 judge 밖의 것이다. 판정 코드는 judge.Subproject* 다.
 const (
@@ -40,6 +44,9 @@ const (
 	CodeSubprojectBaseUnknown  = "subproject_base_unknown"   // ack 인데 기본 브랜치 머리 · 최상위 이름을 못 읽었다
 	CodeSubprojectBaseTooLarge = "subproject_base_too_large" // ack 의 최상위 이름이 JSON 으로 SubprojectBaseTopMaxBytes 를 넘는다
 	CodeIdempotencyConflict    = "idempotency_conflict"      // 같은 멱등 키가 다른 요청의 개정에 쓰였다
+	CodeSubprojectRevertAck    = "subproject_revert_ack"     // 되돌릴 개정이 ack 다(범위를 안 바꿨다 - 되돌릴 앞 값이 없다)
+	// CodeSubprojectRevisionNotFound 는 되돌릴 개정이 그 프로젝트에 없다는 404 다.
+	CodeSubprojectRevisionNotFound = "subproject_revision_not_found"
 )
 
 // SubprojectBaseTopMaxBytes 는 ack 기준 최상위 이름(base_top)의 JSON 바이트 상한이다. 넘으면 쓰기 0 으로 거절한다
@@ -96,6 +103,8 @@ type SubprojectInput struct {
 	Reason      string
 	ExpectedRev *int64 // 있을 때만 지금 머리와 맞댄다
 	SessionID   string // 세션 몫이면 그 세션(그 기기의 세션이어야 한다)
+	// Revert 는 op revert 의 되돌릴 개정 번호다. 쓰기 트랜잭션 안에서 그 개정 행의 앞 값을 읽어 set(앞 값) · rm(없던 이름)으로 바꾼다.
+	Revert int64
 	// IdemKey · IdemFP 는 이 요청의 멱등 키(주체 범위 키의 sha256 hex)와 요청 지문이다(api 가 짓는다). 개정과 같은 트랜잭션에 남아,
 	// 같은 키의 재시도가 그 개정을 찾아 같은 결과를 낸다. 서버 안 호출이면 빈 글이다.
 	IdemKey, IdemFP string
@@ -136,13 +145,14 @@ type SubprojectResult struct {
 	Replayed bool `json:"-"`
 }
 
-// ReviseSubprojects 는 서브 프로젝트 정의를 고친다(set · rm · ack). 개정 하나를 남긴다 - set 인데 범위가 같아도 남긴다(그 사유 ·
-// 기준이 기록이다).
+// ReviseSubprojects 는 서브 프로젝트 정의를 고친다(set · rm · ack · revert). 개정 하나를 남긴다 - set 인데 범위가 같아도 남긴다(그 사유 ·
+// 기준이 기록이다). revert 는 새 쓰기 길이 아니다: 트랜잭션 안에서 되돌릴 개정의 앞 값을 원장 행으로 읽어 set(앞 값) · rm(없던 이름)으로
+// 바꾼 뒤 같은 판정 · 같은 쓰기를 지난다(subprojectRevertTarget) - 덮어쓰기 · 지우기 없이 새 개정 하나다(스펙 4.12.3).
 //
 // 잠금 밖(쓰기 0): 꼴(400) → 인가(403, git 을 읽기 전에 계정 없는 주체를 거른다) → 세션이 그 기기의 것인가(actOnSession) → 프로젝트
 // (404) → 기준(기본 브랜치 머리, ack 면 최상위 이름 - git 읽기는 전역 잠금 밖이다).
 // 쓰기 트랜잭션 안(전역 잠금): 주체(401 - 다시 읽은 주체로 인가를 다시 잰다, 403) → 프로젝트(404) → 세션이 아직 있고(404) 그 세션의 명부로 대상 자격이 서는가 → 같은 멱등
-// 키의 개정이면 재생 → 기준이 아직 맞는가(409) → 명부 · 정의 · 머리를 다시 읽어 expected_rev(409) · 충돌(409 · 404) → 쓰기.
+// 키의 개정이면 재생 → revert 면 그 개정의 앞 값(404 · 409) → 기준이 아직 맞는가(409) → 명부 · 정의 · 머리를 다시 읽어 expected_rev(409) · 충돌(409 · 404) → 쓰기.
 //
 // ★ 판정은 모두 트랜잭션 안에서 다시 읽은 값으로 한다. 잠금 밖 값으로 판정하면 그 사이 남의 커밋(명부 교체 · 세션 지우기 · 다른
 // 정의)이 판정과 쓰기 사이에 낀다. 잠금 밖에서 쓰는 것은 꼴과 git 기준뿐이고, 기준은 프로젝트 경로 · 기본 브랜치가 같을 때만 쓴다.
@@ -181,17 +191,23 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 		if done, err := s.replaySubprojectRevision(t, in, &res); done || err != nil {
 			return err
 		}
+		op, name, scope := in.Op, in.Name, scope // 되돌리기는 여기서 set · rm 이 된다(트랜잭션을 다시 돌아도 in 은 그대로다)
+		if op == SubprojectRevert {
+			if op, name, scope, err = subprojectRevertTarget(t, in.Project, in.Revert); err != nil {
+				return err
+			}
+		}
 		if cur.Path != proj.Path || cur.DefaultBranch != proj.DefaultBranch {
 			return &SubprojectConflictError{Code: CodeSubprojectBaseMoved,
 				Reason:   "기준을 읽은 뒤 프로젝트의 경로나 기본 브랜치가 바뀌었다 - 그 기준을 이 개정에 쓰지 않는다",
 				Guidance: "같은 명령을 다시 불러라(새 키로)."}
 		}
-		if in.Op == model.SubprojectAck && (baseSHA == "" || baseTop == nil) {
+		if op == model.SubprojectAck && (baseSHA == "" || baseTop == nil) {
 			return &SubprojectConflictError{Code: CodeSubprojectBaseUnknown,
 				Reason:   fmt.Sprintf("프로젝트 %s 의 기본 브랜치(%s) 머리나 최상위 이름을 못 읽었다 - ack 는 기준이 있어야 남긴다", clip(cur.ID, 64), clip(cur.DefaultBranch, 64)),
 				Guidance: "서버가 그 저장소를 읽는지 `fd doctor` 로 보고 다시 불러라."}
 		}
-		if err := subprojectBaseTopSize(in.Op, baseTop); err != nil {
+		if err := subprojectBaseTopSize(op, baseTop); err != nil {
 			return err
 		}
 		root, members, err := t.WorkspaceRoster(in.Project)
@@ -212,14 +228,14 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 				Guidance: "current 의 정의를 보고 다시 정해 --rev 를 지금 개정으로 불러라.",
 				Current:  &SubprojectCurrent{Rev: head, Subprojects: SubprojectViews(defs)}}
 		}
-		if r := judge.CheckSubprojectWrite(in.Op, in.Name, scope, in.Project, judge.RosterOf(root, members), defs); r != nil {
+		if r := judge.CheckSubprojectWrite(op, name, scope, in.Project, judge.RosterOf(root, members), defs); r != nil {
 			return &SubprojectConflictError{Code: r.Code, Reason: r.Reason, NotFound: r.Code == judge.SubprojectNotFound,
 				Guidance: "`fd project sub ls` 로 지금 정의를 보고 다시 정해라."}
 		}
-		before, after, unchanged := judge.SubprojectDelta(defs, in.Op, in.Name, scope)
+		before, after, unchanged := judge.SubprojectDelta(defs, op, name, scope)
 		via := store.WriteVia(p, in.SessionID)
 		rev := model.SubprojectRevision{
-			Rev: head + 1, At: at, Op: in.Op, Name: in.Name, Before: before, Reason: in.Reason,
+			Rev: head + 1, At: at, Op: op, Name: name, Before: before, Reason: in.Reason,
 			Author: p.AccountID, SessionID: in.SessionID, Via: via, BaseSHA: baseSHA, BaseTop: baseTop,
 			IdemKey: in.IdemKey, IdemFP: in.IdemFP,
 		}
@@ -228,7 +244,7 @@ func (s *Service) ReviseSubprojects(ctx context.Context, in SubprojectInput) (Su
 		}
 		// rm 은 지우는 정의가 지금 명부 아래 살아 있을 때만 고정을 센다 - 가려진 정의의 고정은 이미 자동으로 읽혀 이 rm 이 푸는 것이
 		// 없다(같은 트랜잭션의 정의 · 명부로 짓는 판정 색인 - 읽기의 갈래와 같은 술어다).
-		_, live := branchScope(in.Project, store.BranchSource{Defs: defs, Root: root, Members: members}).PinTarget(in.Name)
+		_, live := branchScope(in.Project, store.BranchSource{Defs: defs, Root: root, Members: members}).PinTarget(name)
 		wrote, err := t.ReviseSubproject(in.Project, rev, after, live)
 		if err != nil {
 			return err
@@ -384,6 +400,9 @@ func shapeSubprojectInput(in *SubprojectInput) ([]string, error) {
 	if in.Project == "" {
 		return nil, &RefusedError{What: "subproject", Reason: "프로젝트가 비었다", Guidance: "경로의 프로젝트 id 를 채워라."}
 	}
+	if in.Revert != 0 && in.Op != SubprojectRevert {
+		return nil, bad(CodeSubprojectRevert, "개정 번호(revert)는 op revert 에만 싣는다", "op 를 revert 로 하거나 revert 를 빼라.")
+	}
 	var scope []string
 	switch in.Op {
 	case model.SubprojectSet, model.SubprojectRm:
@@ -411,19 +430,62 @@ func shapeSubprojectInput(in *SubprojectInput) ([]string, error) {
 		if in.Name != "" || len(in.Paths) > 0 {
 			return nil, bad(CodeSubprojectName, "ack 에는 이름 · 경로를 싣지 않는다", "fd project sub ack --reason <사유>")
 		}
+	case SubprojectRevert:
+		if in.Revert <= 0 {
+			return nil, bad(CodeSubprojectRevert, "되돌릴 개정 번호가 없다", "revert 에 이력의 개정 번호(양의 정수)를 실어라.")
+		}
+		if in.Name != "" || len(in.Paths) > 0 {
+			return nil, bad(CodeSubprojectRevert, "revert 에는 이름 · 경로를 싣지 않는다 - 그 개정의 앞 값은 서버가 원장에서 읽는다",
+				"개정 번호와 사유만 실어라.")
+		}
 	default:
-		return nil, bad(CodeSubprojectOp, fmt.Sprintf("모르는 op %q 다", clip(in.Op, 16)), "op 는 set · rm · ack 가운데 하나다.")
+		return nil, bad(CodeSubprojectOp, fmt.Sprintf("모르는 op %q 다", clip(in.Op, 16)), "op 는 set · rm · ack · revert 가운데 하나다.")
 	}
 	switch {
 	case in.Reason == "":
 		return nil, bad(CodeEmptyReason, "사유가 비었다 - 개정은 왜 바꿨는지와 함께 남는다", "--reason <사유> 를 실어라.")
 	case judge.DriftHole(in.Reason):
 		return nil, bad(CodeSubprojectReason, "사유가 칠 명령 틀의 자리표시다 - 채우지 않았다", "자리표시를 왜 고치나로 바꿔라.")
-	case utf8.RuneCountInString(in.Reason) > SubprojectReasonMax:
-		return nil, bad(CodeSubprojectReason, fmt.Sprintf("사유가 %d 자다 - %d 자까지다", utf8.RuneCountInString(in.Reason), SubprojectReasonMax),
+	}
+	if in.Op == SubprojectRevert {
+		in.Reason = SubprojectRevertReason(in.Revert, in.Reason) // 상한은 붙인 글로 잰다 - 개정 행에 남는 것이 이 글이다
+	}
+	if n := utf8.RuneCountInString(in.Reason); n > SubprojectReasonMax {
+		return nil, bad(CodeSubprojectReason, fmt.Sprintf("사유가 %d 자다 - %d 자까지다", n, SubprojectReasonMax),
 			"사유는 줄이고 자세한 것은 note 로 남겨라.")
 	}
 	return scope, nil
+}
+
+// SubprojectRevertReason 은 되돌리기 개정에 남는 사유다: 어느 개정을 되돌렸는지를 머리에 붙인다(개정 행의 op 는 set · rm 이라, 되돌리기였다는
+// 기록은 이 머리가 진다). 순수 함수다.
+func SubprojectRevertReason(rev int64, reason string) string {
+	return fmt.Sprintf("개정 %d 되돌리기: %s", rev, reason)
+}
+
+// subprojectRevertTarget 은 되돌릴 개정 rev 를 쓰기 트랜잭션 안에서 원장 행으로 읽어, 그 앞 값으로 지을 쓰기(op · 이름 · 범위)를 낸다: 앞
+// 값이 없던 이름이면 rm, 있으면 그 범위로 set. 없는 개정은 404, ack 개정은 409 다(범위를 안 바꿨다 - 되돌릴 앞 값이 없다).
+func subprojectRevertTarget(t *store.Tx, project string, rev int64) (op, name string, scope []string, err error) {
+	r, found, err := t.SubprojectRevision(project, rev)
+	switch {
+	case err != nil:
+		return "", "", nil, err
+	case !found:
+		return "", "", nil, &SubprojectConflictError{Code: CodeSubprojectRevisionNotFound, NotFound: true,
+			Reason:   fmt.Sprintf("프로젝트 %s 에 개정 %d 가 없다", clip(project, 64), rev),
+			Guidance: "이력을 다시 읽고 되돌릴 개정을 골라라."}
+	case r.Op == model.SubprojectAck:
+		return "", "", nil, &SubprojectConflictError{Code: CodeSubprojectRevertAck,
+			Reason:   fmt.Sprintf("개정 %d 는 ack 다 - 범위를 바꾸지 않아 되돌릴 앞 값이 없다", rev),
+			Guidance: "기준을 바꾸려면 지금 모양으로 다시 확인(ack)해라."}
+	case r.Before == nil:
+		return model.SubprojectRm, r.Name, nil, nil
+	}
+	scope, err = judge.CanonicalScope(r.Before)
+	if err != nil { // 저장된 앞 값은 쓸 때 정리된 범위다 - 못 읽으면 원장이 깨진 것이다(되돌리지 않는다)
+		return "", "", nil, fmt.Errorf("서브 프로젝트 개정 %d 의 앞 값을 범위로 못 읽었다: %w", rev, err)
+	}
+	return model.SubprojectSet, r.Name, scope, nil
 }
 
 // SubprojectsPage 는 서브 프로젝트 한 장(GET 응답의 꼴)이다. api 가 내고 fd 가 같은 정의로 읽는다. 한 읽기 스냅숏에서 지었다
@@ -477,6 +539,9 @@ type SubprojectHistoryRow struct {
 type SubprojectsQuery struct {
 	HistoryLimit int  // 이력 줄 수(0 이면 이력을 안 읽는다)
 	BaseTop      bool // 이력의 ack 줄에 최상위 이름(base_top)을 싣는다 - 기본은 뺀다
+	// Screen 은 화면 자리(갈래 관리 화면)다: 건강을 화면의 git 자리(readScreen) · 화면 예산(healthScreenBudget)으로 읽고 옮김 diff 를
+	// 안 띄운다 - 칸반 머리의 건강과 같은 자리다. 거짓이면 진단 자리(readSession · healthReadBudget · 옮김 제안)다.
+	Screen bool
 }
 
 // SubprojectHistoryMaxBytes 는 이력 줄들의 JSON 바이트 상한이다. 줄 수 상한(store.SubprojectHistoryMax)만으로는 크기가 묶이지
@@ -490,7 +555,11 @@ const SubprojectHistoryMaxBytes = 4 << 20
 // 사슬 판정(judge.SubprojectHistory)은 읽은 개정 전부로 한다 - 끝까지 읽었는가(complete)는 줄 수 상한에서 잘렸는가다. 바이트 상한은
 // 그 뒤 내보낼 줄만 자른다(판정을 바꾸지 않는다).
 func (s *Service) Subprojects(ctx context.Context, project string, q SubprojectsQuery) (SubprojectsPage, error) {
-	healthBy := time.Now().Add(healthReadBudget) // 예산은 스냅숏 앞에서 센다 - 건강 SQL 의 잠금 대기도 그 안이다(실시계 - ctx 기한과 같은 시계)
+	mode, budget, moves := readSession, healthReadBudget, true
+	if q.Screen {
+		mode, budget, moves = readScreen, healthScreenBudget, false
+	}
+	healthBy := time.Now().Add(budget) // 예산은 스냅숏 앞에서 센다 - 건강 SQL 의 잠금 대기도 그 안이다(실시계 - ctx 기한과 같은 시계)
 	snap, err := s.st.SubprojectSnapshot(ctx, strings.TrimSpace(project), q.HistoryLimit, q.BaseTop, healthBy)
 	if err != nil {
 		return SubprojectsPage{}, err
@@ -505,8 +574,8 @@ func (s *Service) Subprojects(ctx context.Context, project string, q Subprojects
 	src := store.BranchSource{Defs: snap.Defs, Root: snap.Root, Members: snap.Members}
 	page.SubprojectBranches, _ = tallyBranches(branchScope(snap.Project.ID, src), snap.Cards)
 	if snap.Health != nil {
-		page.Health = s.subprojectHealth(ctx, readSession, healthBy,
-			healthSource{Project: snap.Project.ID, Branch: src, Read: *snap.Health}, true)
+		page.Health = s.subprojectHealth(ctx, mode, healthBy,
+			healthSource{Project: snap.Project.ID, Branch: src, Read: *snap.Health}, moves)
 	}
 	if q.HistoryLimit <= 0 {
 		return page, nil

@@ -18,10 +18,10 @@ import (
 )
 
 // 서버 보드(GET / 의 index.html)의 화면 경로다 - /ui/ 아래(JudgeScreenPath 가 쿠키를 인정하고, 쓰기면 withScreenWrite 가 출처 ·
-// 화면 주체를 잰다 - 접두 목록 screenPathPrefixes 하나). 읽기 여섯(projects · board · item · progress · judgments · decisions.json)은 세션 · 항목 ·
-// 이벤트를 안 쓰고, 쓰기 여덟(act · assign · add · project-view · reclaim · lane-release · drop · parent)은 **새 쓰기 길이 아니다** - REST 와
-// 같은 서비스(HumanAct · Assign · AddItem · SetProjectView · Reclaim · ReleaseLane · SetItemParent)를 같은 처리 함수(serveHumanAct ·
-// serveAssign · serveReclaim · serveLaneRelease · serveItemParent)로 부른다. 폐기(DropItem)는 옛 대시보드의 폐기를 서비스로 옮긴 것이다
+// 화면 주체를 잰다 - 접두 목록 screenPathPrefixes 하나). 읽기 일곱(projects · board · item · progress · judgments · decisions · subprojects.json)은 세션 ·
+// 항목 · 이벤트를 안 쓰고, 쓰기 아홉(act · assign · add · project-view · reclaim · lane-release · drop · parent · subprojects)은 **새 쓰기 길이
+// 아니다** - REST 와 같은 서비스(HumanAct · Assign · AddItem · SetProjectView · Reclaim · ReleaseLane · SetItemParent · ReviseSubprojects)를
+// 같은 처리 함수(serveHumanAct · serveAssign · serveReclaim · serveLaneRelease · serveItemParent · serveReviseSubprojects)로 부른다. 폐기(DropItem)는 옛 대시보드의 폐기를 서비스로 옮긴 것이다
 // (REST 길은 없다).
 //
 // ★ 데이터는 service 의 칸반 · 카드 상세 그대로다 - 화면이 판정을 새로 짓지 않게, 열 · 표지 · 사람 축 · 내 차례를 서버가 정해 싣는다.
@@ -47,6 +47,9 @@ const (
 	uiLaneReleasePath = "/ui/lane-release"
 	uiDropPath        = "/ui/drop"
 	uiParentPath      = "/ui/parent"
+	// 갈래 관리 화면(page=subprojects)의 읽기 · 쓰기다.
+	uiSubprojectsJSONPath = "/ui/subprojects.json"
+	uiSubprojectsPath     = "/ui/subprojects"
 )
 
 // 멱등 재생의 재판정(ReplayRule)이 고르는 화면 쓰기 패턴이다. 등록 글자(routes)와 같아야 한다(TestReplayRuleNamesRegisteredRoutes).
@@ -59,6 +62,7 @@ const (
 	uiLaneReleasePattern = "POST " + uiLaneReleasePath
 	uiDropPattern        = "POST " + uiDropPath
 	uiParentPattern      = "POST " + uiParentPath
+	uiSubprojectsPattern = "POST " + uiSubprojectsPath
 )
 
 // ScreenHeaders 는 경로 path(푼 꼴)의 응답에 사슬 맨 앞에서 달 머리다. 순수 함수다. /ui/* 와 보드 페이지("/" - 로그인 폼 401 도 같은
@@ -322,6 +326,43 @@ func (s *server) handleUIParent(w http.ResponseWriter, r *http.Request) {
 	}
 	s.serveItemParent(w, r, service.ItemParentInput{Project: req.Project, ItemID: req.ID, Parent: parent, Detach: sentParent && parent == nil,
 		Expected: &service.ParentExpect{Parent: expected}, ExpectedRev: req.ExpectedRev, Idem: s.uiTxIdem(r, BoardIdemKey)})
+}
+
+// uiSubprojectsRequest 는 갈래 관리 화면의 서브 프로젝트 쓰기다 - REST 와 같은 칸(subprojectWrite - op set · rm · ack · revert)에 프로젝트를
+// 더한 것이다. 화면 쓰기라 본 개정 번호(expected_rev)가 필수다: 화면이 본 정의와 지금이 다르면 쓰지 않는다(409). 세션 칸은 없다 - 화면
+// 주체다(부모 묶기와 같다).
+type uiSubprojectsRequest struct {
+	subprojectWrite
+	Project string `json:"project"`
+}
+
+// handleUIReviseSubprojects 는 갈래 관리 화면의 정의 쓰기다 - REST 와 같은 serveReviseSubprojects(ReviseSubprojects 하나)에 본 개정 번호를
+// 더한다. 멱등 정본은 개정 행이다(ReplayRule 이 replaySubprojectWrite 를 고른다 - REST 와 같다). 알림(SSE)은 없다(REST 와 같다 - 쓴 화면이
+// 다시 읽고, 다른 화면은 expected_rev 409 가 지킨다).
+func (s *server) handleUIReviseSubprojects(w http.ResponseWriter, r *http.Request) {
+	var req uiSubprojectsRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	if !s.uiRecoverExpected(w, r, req.ExpectedRev != nil, "expected_rev") {
+		return
+	}
+	s.serveReviseSubprojects(w, r, req.Project, "", req.subprojectWrite)
+}
+
+// handleUISubprojects 는 갈래 관리 화면 한 장이다(?project=<id>) - service.SubprojectsBoard 그대로(열린 수 · 낡음 · 조정 세션은 서버가 정해
+// 싣는다).
+func (s *server) handleUISubprojects(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 갈래인지 없이는 좌표가 없다.")
+	if !ok {
+		return
+	}
+	view, err := s.svc.SubprojectsBoard(r.Context(), project)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, view)
 }
 
 // handleUIProgress 는 진행 화면 한 장이다(?project=<id>) - service.Progress 그대로(묶음 · 판정은 서버가 정해 싣는다).

@@ -121,7 +121,7 @@ section.col.drop { outline: 2px dashed var(--accent); outline-offset: 2px; borde
 .pages button:first-child { border-radius: 6px 0 0 6px; }
 .pages button:last-child { border-radius: 0 6px 6px 0; }
 .pages button + button { border-left: 0; }
-body[data-page="progress"] .kanban-only, body[data-page="decisions"] .kanban-only { display: none; }
+body[data-page="progress"] .kanban-only, body[data-page="decisions"] .kanban-only, body[data-page="subprojects"] .kanban-only { display: none; }
 main.progress { padding: 4px 12px 40px; max-width: 1100px; }
 main.progress[hidden] { display: none; }
 main.progress h2 { font-size: 14px; margin: 18px 0 6px; border-bottom: 1px solid var(--line); padding-bottom: 3px; }
@@ -156,6 +156,13 @@ main.decisions[hidden] { display: none; }
 .dfilters #dcard { width: 11em; }
 .dfilters label { font-size: 12px; color: var(--dim); display: inline-flex; gap: 4px; align-items: center; }
 #dsummary { margin: 4px 0; }
+/* 갈래 관리 화면(?page=subprojects) - 줄은 진행 화면의 .prow, 편집 칸은 .confirm. 범위 · 경로는 줄바꿈한다 */
+main.subs { padding: 4px 12px 40px; max-width: 1100px; }
+main.subs[hidden] { display: none; }
+main.subs h2 { font-size: 14px; margin: 18px 0 6px; border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+main.subs .scope { font-size: 12px; overflow-wrap: anywhere; }
+main.subs .confirm input[type="text"] { flex: 1 1 200px; min-width: 0; }
+main.subs .confirm textarea { flex: 1 1 100%; }
 @media (max-width: 900px) {
   main.board { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 0 12px; }
   main.board > section.col { flex: 0 0 86vw; scroll-snap-align: start; }
@@ -167,6 +174,7 @@ main.decisions[hidden] { display: none; }
   .dfilters #dcard, .dfilters select { flex: 1 1 40%; min-width: 0; }
   .dfilters label { flex: 1 1 40%; }
   .dfilters label input { flex: 1; min-width: 0; }
+  main.subs .wbar > button { flex: 1 1 auto; }
 }
 </style>
 </head>
@@ -177,7 +185,7 @@ main.decisions[hidden] { display: none; }
   <select id="project" aria-label="프로젝트"></select>
   <div data-write="project-view"></div>
   <span class="pages" role="group" aria-label="화면">
-    <button type="button" data-page="kanban" aria-pressed="true">칸반</button><button type="button" data-page="progress" aria-pressed="false">진행</button><button type="button" data-page="decisions" aria-pressed="false">결정</button>
+    <button type="button" data-page="kanban" aria-pressed="true">칸반</button><button type="button" data-page="progress" aria-pressed="false">진행</button><button type="button" data-page="decisions" aria-pressed="false">결정</button><button type="button" data-page="subprojects" aria-pressed="false">갈래</button>
   </span>
   <button id="mine" class="kanban-only" type="button" aria-pressed="true">내 차례</button>
   <select id="label" class="kanban-only" aria-label="꼬리표 거르기"><option value="">꼬리표 전부</option></select>
@@ -221,6 +229,7 @@ main.decisions[hidden] { display: none; }
   <div id="dlist"></div>
   <div class="wbar"><button id="dprev" type="button" disabled>앞 쪽</button><button id="dnext" type="button" disabled>다음 쪽</button><span id="dcap" class="hint" hidden></span></div>
 </main>
+<main id="subs" class="subs" hidden aria-label="갈래"></main>
 <aside id="detail" hidden aria-label="카드 상세">
   <div class="dhead"><button id="detail-close" type="button">닫기</button><span id="detail-status" class="sub"></span></div>
   <p id="detail-notice" class="notice" hidden role="status" aria-live="polite"></p>
@@ -560,7 +569,7 @@ var FDPure = (function () {
     return !!drag && drag.project === project && drag.mark.column !== col && MOVE_COLUMNS.indexOf(col) >= 0;
   }
 
-  // resetForProject 는 프로젝트를 바꿀 때 화면 상태 S 를 비운다: 칸반 · 진행 · 판단 목록 · 결정 목록과 그 프로젝트 몫의 결정 거르기 · 갈래 거르기 · 끌기 ·
+  // resetForProject 는 프로젝트를 바꿀 때 화면 상태 S 를 비운다: 칸반 · 진행 · 판단 목록 · 결정 목록 · 갈래 관리 한 장(과 열린 편집 칸)과 그 프로젝트 몫의 결정 거르기 · 갈래 거르기 · 끌기 ·
   // 열린 상세 · 확정 줄 · 댓글 칸 · 펼친 회수 칸과 앞 읽기(seq). 초안 · 고른 값(drafts · picks)은 프로젝트를 품은 키로 갈려 있어 그대로 둔다 - 돌아오면 이어 쓴다.
   function resetForProject(S, id) {
     S.project = id;
@@ -578,12 +587,15 @@ var FDPure = (function () {
     S.decisions = null;
     S.branch = ""; // 갈래 이름은 그 프로젝트의 것이다 - 열 안 묶기(group)는 둔다
     S.cands = null; // 부모 묶기 후보(그때 읽은 그 프로젝트 칸반 카드)도 그 프로젝트의 것이다
+    S.subs = null; // 갈래 관리 한 장과 열린 편집 칸(그 프로젝트 · 개정에 묶였다 - 초안은 drafts 에 남는다)
+    S.subForm = null;
     var f = S.dec || {}; // 결정 거르기: 카드 · 쓴 사람 · 쪽은 그 프로젝트의 것이라 비우고, 검색어 · 기간은 둔다
     S.dec = { q: f.q || "", card: "", author: "", from: f.from || "", to: f.to || "", offset: 0 };
     S.seqB++;
     S.seqI++;
     S.seqP++;
     S.seqD = (S.seqD || 0) + 1;
+    S.seqS = (S.seqS || 0) + 1;
   }
 
   // pickProject 는 처음 들어갈 프로젝트다: 주소가 명시한 want 가 목록 list 에 있으면 그것, 명시했는데 없으면 **대체하지 않는다**(missing -
@@ -626,10 +638,10 @@ var FDPure = (function () {
   }
   // pendingLabel 은 보관분 한 줄의 이름이다(무엇을 · 어디에).
   var WRITE_NAMES = { "ui/reclaim": "선점 회수", "ui/lane-release": "줄 회수", "ui/drop": "폐기", "ui/act": "사람 동작", "ui/assign": "담당자 바꾸기",
-                      "ui/add": "새 카드", "ui/project-view": "핀 · 보관", "ui/parent": "부모 묶기" };
+                      "ui/add": "새 카드", "ui/project-view": "핀 · 보관", "ui/parent": "부모 묶기", "ui/subprojects": "갈래 정의" };
   function pendingLabel(e) {
-    var b = e.body || {}, what = b.row ? "줄 행 " + b.row : b.id || b.title || "";
-    return (WRITE_NAMES[e.path] || e.path) + (b.action ? "(" + b.action + ")" : "") + (what ? " · " + what : "") + (b.project ? " · " + b.project : "");
+    var b = e.body || {}, what = b.row ? "줄 행 " + b.row : b.id || b.title || b.name || (b.revert ? "개정 " + b.revert : ""), how = b.action || b.op;
+    return (WRITE_NAMES[e.path] || e.path) + (how ? "(" + how + ")" : "") + (what ? " · " + what : "") + (b.project ? " · " + b.project : "");
   }
 
   // pickValue 는 다시 그린 고르기 칸의 값이다: 사람이 고른 값 held 가 지금 보기 options 에 있으면 그것, 아니면 fallback.
@@ -699,7 +711,7 @@ var FDPure = (function () {
 
   // ---- 진행 · 결정 화면(?page=progress · decisions) ----
   // pageOf 는 주소의 page 값을 화면 이름으로 접는다 - 모르는 값은 칸반이다.
-  function pageOf(v) { return v === "progress" || v === "decisions" ? v : "kanban"; }
+  function pageOf(v) { return v === "progress" || v === "decisions" || v === "subprojects" ? v : "kanban"; }
 
   // 회수 · 폐기 사유의 길이 규칙(룬)이다 - 서버(service.CheckRecoverReason)와 같은 수이고, 판정은 서버가 다시 한다. 여기서는 보내기 전에
   // 사람에게 먼저 말할 뿐이다.
@@ -1157,6 +1169,99 @@ var FDPure = (function () {
     return (v.judgments || []).filter(function (j) { return j.Kind === "decision" && j.Project === v.project; }).length;
   }
 
+  // ---- 갈래 관리 화면(?page=subprojects) - 정의 · 열린 수 · 낡음 · 조정 세션 · 이력은 서버가 정해 싣고 여기서는 이름으로 맞대 그린다 ----
+  // scopeLines 는 범위 칸(한 줄에 경로 하나)의 글을 경로 목록으로 편다: 줄마다 앞뒤 공백을 걷고 빈 줄은 뺀다. 그 밖의 검증(절대 경로 · `..` ·
+  // 겹침 · 수 상한 · 자리표시)은 서버 한 곳(judge.CanonicalScope)이 한다 - 거절 글은 서버 것 그대로 보인다.
+  function scopeLines(text) {
+    return String(text || "").split(/\r?\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x !== ""; });
+  }
+  // subTarget 은 편집 칸을 열 때 묶는 대상이다: 그때 그린 한 장 v 의 프로젝트 · 개정 번호(rev - 쓰기의 expected_rev), 이름(고치기 · 지우기),
+  // 되돌릴 개정(revert). 보낼 때 화면 상태를 다시 읽지 않는다 - 사람은 그린 것을 보고 정했다. key 는 초안 · 펼침의 좌표다(본 개정이 바뀌어도
+  // 같은 대상이면 같은 키 - 쓰던 글이 남는다). kind: add(더하기) · edit(범위 고치기) · rm(지우기) · ack(확인) · revert(되돌리기).
+  var SUB_OPS = { add: "set", edit: "set", rm: "rm", ack: "ack", revert: "revert" };
+  function subTarget(kind, v, name, revert) {
+    return { kind: kind, op: SUB_OPS[kind], project: v.project, rev: v.rev, name: name || "", revert: revert || 0,
+             key: "sub\n" + v.project + "\n" + kind + "\n" + (kind === "revert" ? revert : name || "") };
+  }
+  // subBody 는 대상 t 의 요청 본문이다(본 개정 번호는 묶은 그대로): set 은 이름 · 경로 전체, rm 은 이름, ack 는 사유만, revert 는 개정 번호.
+  function subBody(t, name, paths, reason) {
+    var b = { project: t.project, op: t.op, reason: reason, expected_rev: t.rev };
+    if (t.op === "set") { b.name = t.kind === "add" ? name : t.name; b.paths = paths; }
+    if (t.op === "rm") b.name = t.name;
+    if (t.op === "revert") b.revert = t.revert;
+    return b;
+  }
+  // subFormStale 은 열린 칸 t 가 묶은 개정과 지금 그린 한 장 v 의 개정이 다른가다 - 다르면 칸 위에 「그사이 바뀌었다」를 말한다(판정은 서버 409).
+  function subFormStale(t, v) { return !!t && !!v && t.project === v.project && t.rev !== v.rev; }
+  // subFill 은 낡음 건의 칠 명령(fix - 서버가 지은 op · 이름 · 범위 · 사유)을 편집 칸의 대상과 채울 값으로 옮긴다. 채울 뿐이다 - 보내기는
+  // 사람이 하고, 틀(자리표시 `<…>`)이 남았으면 서버가 거절한다. 정의에 없는 이름의 set 은 더하기다 - 대상은 [더하기] 단추와 같은 칸(이름 없는
+  // 키)이고 이름은 채울 값으로 간다(칸이 그려지는 자리는 단추마다 하나다). 모르는 op 면 null.
+  function subFill(v, fix) {
+    if (!fix) return null;
+    var has = (v.subprojects || []).some(function (d) { return d.name === fix.name; });
+    var kind = fix.op === "set" ? (has ? "edit" : "add") : fix.op === "rm" || fix.op === "ack" ? fix.op : "";
+    if (!kind) return null;
+    return { target: subTarget(kind, v, kind === "edit" || kind === "rm" ? fix.name : ""), fill: { name: fix.name || "", paths: (fix.paths || []).join("\n"),
+      reason: fix.reason || "" } };
+  }
+  // subRows 는 서브 프로젝트 줄마다 그릴 재료다: 정의(이름 · 범위) + 서버 갈래 집계의 같은 이름 줄(열린 · 고정 수 · 조정 세션 자리 - 가려진
+  // 정의는 집계에 없다) + 가려짐 + 그 이름의 낡음(items 와 같은 자리의 texts). memberRows 는 명부 줄마다(경로 + 같은 이름의 멤버 갈래 줄),
+  // looseDrift 는 이름 없는 낡음(새 최상위 · 미확인)이다. 화면은 수 · 낡음을 짓지 않는다 - 서버 줄을 이름으로 맞댈 뿐이다.
+  function branchOf(v, kind, name) {
+    return ((v.branches && v.branches.branches) || []).filter(function (x) { return x.kind === kind && x.name === name; })[0] || null;
+  }
+  function driftOf(v, pick) {
+    var h = v.health, items = (h && h.items) || [], texts = (h && h.texts) || [], out = [];
+    items.forEach(function (it, i) { if (pick(it)) out.push({ item: it, text: texts[i] || it.kind }); });
+    return out;
+  }
+  function subRows(v) {
+    return (v.subprojects || []).map(function (d) {
+      return { name: d.name, paths: d.paths || [], branch: branchOf(v, "subproject", d.name),
+               shadow: (v.shadowed || []).filter(function (x) { return x.name === d.name; })[0] || null,
+               drift: driftOf(v, function (it) { return it.subproject === d.name; }) };
+    });
+  }
+  function memberRows(v) {
+    return (v.members || []).map(function (m) { return { id: m.id, path: m.path, branch: branchOf(v, "member", m.id) }; });
+  }
+  function looseDrift(v) { return driftOf(v, function (it) { return !it.subproject; }); }
+  // subsSummary 는 머리 한 줄이다(개정 · 정의 · 멤버 수).
+  function subsSummary(v) {
+    return "개정 " + v.rev + " · 서브 프로젝트 " + (v.subprojects || []).length + " · 멤버 " + (v.members || []).length +
+      (v.root ? " · 워크스페이스 루트 " + v.root : "");
+  }
+  // scopeText 는 범위 하나의 글이다: null 이면 그 이름이 없었다 · 없어졌다(지운 정의), 빈 목록은 빈 범위다.
+  function scopeText(p) { return p === null || p === undefined ? "(없음)" : p.length ? p.join(", ") : "(빈 범위)"; }
+  // viaText 는 개정을 어디서 썼나다: 웹 화면 · CLI · 세션(id) · 그 기기.
+  var VIA_NAMES = { web: "웹", cli: "CLI", session: "세션" };
+  function viaText(r) {
+    var t = VIA_NAMES[r.via] || r.via || UNKNOWN;
+    if (r.session_id) t += " " + r.session_id;
+    return r.machine ? t + " · 기기 " + r.machine : t;
+  }
+  // historyText 는 개정 한 줄의 무엇이다: 이름 앞 범위 → 뒤 범위(set · rm), ack 는 범위를 안 바꾼 기준 확인이다.
+  var OP_NAMES = { set: "범위 정함", rm: "지움", ack: "확인(ack)" };
+  function historyText(r) {
+    if (r.op === "ack") return "확인(ack) - 범위는 그대로, 그때 기본 브랜치 최상위를 아는 것으로 쳤다";
+    return (OP_NAMES[r.op] || r.op) + " " + r.name + ": " + scopeText(r.before) + " → " + scopeText(r.after);
+  }
+  // revertText 는 개정 r 을 되돌리면 무엇이 되나다(앞 값이 없던 이름이면 지우기, 있으면 그 범위로). ack 는 되돌릴 앞 값이 없다(null).
+  function revertText(r) {
+    if (r.op !== "set" && r.op !== "rm") return null;
+    return r.before === null || r.before === undefined ? "「" + r.name + "」 을 지운다(개정 " + r.rev + " 앞에는 없던 이름)" :
+      "「" + r.name + "」 범위를 개정 " + r.rev + " 앞 값 " + scopeText(r.before) + " 로 되돌린다";
+  }
+  // subDoneText 는 쓰기 결과(서버 SubprojectResult)의 한 줄이다 - 실제 변화분 그대로.
+  function subDoneText(res) {
+    var c = res.change, head = "개정 " + res.rev + ": ";
+    if (!c) return head + "확인(ack) - 지금 기본 브랜치 최상위 " + ((res.base && res.base.top) || []).length + "개를 기준으로 남겼다.";
+    if (res.unchanged) return head + c.name + " 범위가 그대로다(개정은 사유와 함께 남았다).";
+    var t = c.after === null ? c.name + " 을 지웠다" : c.before === null ? c.name + " 을 만들었다: " + scopeText(c.after) :
+      c.name + " 범위 " + scopeText(c.before) + " → " + scopeText(c.after);
+    return head + t + (res.pinned && res.pinned.open ? " (고정돼 있던 열린 카드 " + res.pinned.open + "장은 이제 자동으로 읽힌다)" : "") + ".";
+  }
+
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
            ago: ago, matchCard: matchCard, groupCards: groupCards, labelsOf: labelsOf, backoff: backoff, makeRefresher: makeRefresher,
            requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, cardKey: cardKey,
@@ -1175,7 +1280,9 @@ var FDPure = (function () {
            previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt,
            decisionFilter: decisionFilter, decisionParams: decisionParams, decisionCheck: decisionCheck, decisionURL: decisionURL,
            decisionPager: decisionPager, DECISION_CAPPED: DECISION_CAPPED, decisionPageText: decisionPageText, authorChoices: authorChoices,
-           decisionCount: decisionCount };
+           decisionCount: decisionCount, scopeLines: scopeLines, subTarget: subTarget, subBody: subBody, subFormStale: subFormStale,
+           subFill: subFill, subRows: subRows, memberRows: memberRows, looseDrift: looseDrift, subsSummary: subsSummary, scopeText: scopeText,
+           viaText: viaText, historyText: historyText, revertText: revertText, subDoneText: subDoneText };
 })();
 "fd:pure:end";
 
@@ -1205,7 +1312,10 @@ var FDPure = (function () {
             // 순번, decStep = 마지막으로 읽은 쪽의 크기(응답의 limit - 못 읽은 쪽에서도 [앞]이 간다), openBodies = 펼친 결정 본문(판단 id - 다시
             // 그려도 펼친 채). previewSig = 지금 상세의 미리보기 자리를 지은 서명(같으면 다시 짓지 않는다 - 연 틀을 문서에서 떼면 미리보기가
             // 처음부터 다시 읽힌다).
-            dec: P.decisionFilter(function (k) { return params.get(k); }), decisions: null, seqD: 0, decStep: 0, openBodies: {}, previewSig: "" };
+            dec: P.decisionFilter(function (k) { return params.get(k); }), decisions: null, seqD: 0, decStep: 0, openBodies: {}, previewSig: "",
+            // 갈래 관리 화면: subs = 마지막으로 그린 한 장(ui/subprojects.json), seqS = 그 읽기 순번, subForm = 열린 편집 칸 하나({t: P.subTarget 으로
+            // 연 때 묶은 대상, name · paths · reason 칸}) - 칸의 글은 S.drafts[t.key] 에도 남아 접었다 펴도 이어 쓴다.
+            subs: null, seqS: 0, subForm: null };
 
   // ---- DOM 짓기: textContent · createElement 만 쓴다(문자열을 HTML 로 읽히는 길이 없다) ----
   function add(e, kids) {
@@ -1861,6 +1971,168 @@ var FDPure = (function () {
     if (S.detail) renderDetail(S.detail);
   }
 
+  // ---- 갈래 관리 화면(ui/subprojects.json · ui/subprojects) - 열린 수 · 낡음 · 조정 세션은 서버 판정이고 쓰기는 ReviseSubprojects 하나다 ----
+  // loadSubs 는 한 장을 읽는다(갱신 한 벌의 load - 갈래 화면일 때). 늦게 온 옛 답은 그리지 않는다. 못 읽으면 앞 한 장(과 열린 칸)은 둔다.
+  function loadSubs() {
+    var seq = ++S.seqS, project = S.project;
+    return getJSON("ui/subprojects.json?project=" + encodeURIComponent(project)).then(function (r) {
+      if (seq !== S.seqS || project !== S.project) return { status: r.status };
+      if (r.status === 200) {
+        S.subs = r.body;
+        if ($("notice").getAttribute("data-kind") === "read") $("notice").hidden = true;
+        renderSubs();
+      } else if (r.status !== 401) {
+        showNotice("갈래를 못 읽었다: " + errText(r), true, "read");
+      }
+      if (r.status === 200 && S.item) return loadItem().then(function () { return { status: 200 }; });
+      return { status: r.status };
+    });
+  }
+  function renderSubs() {
+    var mark = focusMark();
+    drawSubs();
+    focusBack(mark);
+  }
+  function drawSubs() {
+    var v = S.subs, box = clear($("subs"));
+    if (!S.project) { add(box, S.missing ? el("div", "empty bad-text", missingText(S.missing)) : emptyLine("읽는 중...")); return; }
+    if (!v) { add(box, emptyLine("읽는 중...")); return; }
+    var now = v.at, b = v.branches, rows = P.subRows(v), h = v.health, members = P.memberRows(v), loose = P.looseDrift(v);
+    add(box, [h2("갈래 - " + v.project), el("div", "sub", P.subsSummary(v))]);
+    if (h) add(box, el("div", h.warn > 0 || h.unknown > 0 ? "bad-text" : "note", h.line));
+    ((b && b.notes) || []).forEach(function (n) { add(box, el("div", "bad-text", n)); });
+    var addT = P.subTarget("add", v), ackT = P.subTarget("ack", v);
+    add(box, el("div", "wbar", [wbtn("서브 프로젝트 더하기", function () { openSub(addT); }),
+      rows.length ? wbtn("확인(ack)", function () { openSub(ackT); }) : null,
+      el("span", "hint", "구성원 누구나 고친다 - 개정마다 누가 · 어디서 · 사유가 남고 되돌릴 수 있다.")]));
+    add(box, [subFormAt(addT), subFormAt(ackT)]);
+    if (loose.length) add(box, el("div", "prow", loose.map(function (d) { return driftEl(v, d); })));
+
+    add(box, h2("서브 프로젝트 (" + rows.length + ")"));
+    if (!rows.length) add(box, emptyLine("정의가 없다 - 이 프로젝트의 카드는 모두 프로젝트 몫이다."));
+    rows.forEach(function (r) { add(box, subRowEl(v, r, now)); });
+
+    if (members.length || (b && b.branches.length)) {
+      add(box, h2("멤버 · 프로젝트 몫"));
+      members.forEach(function (m) {
+        add(box, el("div", "prow", [el("div", "line", [el("span", "who mono", "멤버 " + m.id), el("span", "scope mono", m.path),
+          m.branch ? chip("열린 " + m.branch.open) : null]), el("div", "note", "명부(커밋한 파일)가 정본이다 - 여기서 못 고친다."),
+          m.branch ? coordBox(P.coordAt(b, m.branch.coordinator), 3, "", v.project, now, "멤버 " + m.id + " 조정 세션 줄", true) : null]));
+      });
+      if (b && b.branches.length) {
+        add(box, el("div", "prow", [el("div", "line", [el("span", "who", "프로젝트 몫"), chip("열린 " + b.project_share_open)]),
+          coordBox(P.coordAt(b, b.project_coordinator), 3, "", v.project, now, "프로젝트 몫 조정 세션 줄", true)]));
+      }
+    }
+
+    add(box, h2("개정 이력 (" + v.history.length + (v.history_more ? "+" : "") + ")"));
+    if (v.history_open) add(box, el("div", "bad-text", "이력 사슬이 지금 정의와 안 맞는다: " + v.history_open));
+    if (!v.history.length) add(box, emptyLine("개정이 없다."));
+    v.history.forEach(function (r) { add(box, historyEl(v, r)); });
+    if (v.history_more) add(box, el("div", "hint", "더 오래된 개정은 fd project sub ls --history 로 본다."));
+    renderFailures(v.failures, box);
+  }
+  // subRowEl 은 서브 프로젝트 한 줄이다: 이름 · 열린 · 고정 칩 · 가려짐 · 범위 · 조정 세션 줄(칸반 갈래 머리와 같은 coordBox) · 그 이름의 낡음 ·
+  // [범위 고치기] · [지우기] 와 그 편집 칸.
+  function subRowEl(v, r, now) {
+    var editT = P.subTarget("edit", v, r.name), rmT = P.subTarget("rm", v, r.name);
+    var row = el("div", "prow", [el("div", "line", [el("span", "who mono", r.name), r.branch ? chip("열린 " + r.branch.open) : null,
+      r.branch && r.branch.pinned ? chip("고정 " + r.branch.pinned, "pin") : null, r.shadow ? chip("가려짐 - 갈래로 안 읽는다", "bad") : null]),
+      el("div", "scope mono", "범위: " + P.scopeText(r.paths))]);
+    if (r.branch) add(row, coordBox(P.coordAt(v.branches, r.branch.coordinator), 2, r.name, v.project, now, r.name + " 조정 세션 줄", true));
+    r.drift.forEach(function (d) { add(row, driftEl(v, d)); });
+    add(row, [el("div", "wbar", [wbtn("범위 고치기", function () { openSub(editT, { fill: { paths: r.paths.join("\n") } }); }),
+      wbtn("지우기", function () { openSub(rmT); })]), subFormAt(editT), subFormAt(rmT)]);
+    return row;
+  }
+  // driftEl 은 낡음 한 건이다(서버 글 그대로). 칠 명령(fix · 다른 고치기 alt)이 있으면 [제안대로 채우기] 가 그것을 편집 칸에 채운다 - 보내기는
+  // 사람이 한다.
+  function driftEl(v, d) {
+    var it = d.item, warn = it.level === "warn", info = it.level === "info";
+    var fillBtn = function (fix, text) {
+      var f = P.subFill(v, fix);
+      return f ? wbtn(fix.template ? text + " 틀 채우기" : text + "대로 채우기", function () { openSub(f.target, { fill: f.fill, force: true }); }) : null;
+    };
+    return el("div", "line", [chip(warn ? "낡음" : info ? "아직 없음" : "미확인", warn ? "turn" : info ? "" : "bad"),
+      el("span", warn ? "lvl-warn" : info ? "" : "lvl-unknown", d.text), fillBtn(it.fix, "제안"), fillBtn(it.alt, "다른 제안"),
+      it.fix && it.fix.after_landing ? el("span", "hint", "그 브랜치가 랜딩한 뒤에 친다") : null]);
+  }
+  // historyEl 은 개정 한 줄이다: 개정 · 때 · 무엇(앞 → 뒤) · 누가 · 어디서 · 사유, set · rm 이면 [이 개정 앞으로 되돌리기] 와 그 칸.
+  function historyEl(v, r) {
+    var row = el("div", "prow", [el("div", "line", [el("span", "who", "개정 " + r.rev), el("span", "", fmtAt(r.at)), el("span", "", P.historyText(r))]),
+      el("div", "line", [el("span", "", "누가 " + (r.author_login || r.author || P.UNKNOWN)), el("span", "note", "어디서 " + P.viaText(r))]),
+      el("div", "note", "사유: " + r.reason)]);
+    var t = P.revertText(r), tgt = P.subTarget("revert", v, r.name, r.rev);
+    if (t === null) return add(row, el("div", "hint", "ack 는 범위를 안 바꿔 되돌릴 앞 값이 없다."));
+    return add(row, [el("div", "wbar", wbtn("이 개정 앞으로 되돌리기", function () { openSub(tgt, { label: t }); })), subFormAt(tgt)]);
+  }
+  // subFormAt 은 대상 t 의 편집 칸이 열려 있으면 그 칸이다(한 번에 하나 - S.subForm).
+  function subFormAt(t) { return S.subForm && S.subForm.t.key === t.key ? subFormEl(S.subForm) : null; }
+  var SUB_SEND = { add: "더하기", edit: "고치기", rm: "지우기", ack: "확인", revert: "되돌리기" };
+  function subFormEl(f) {
+    var t = f.t, v = S.subs, what = { add: "서브 프로젝트 더하기", edit: "「" + t.name + "」 범위 고치기 - 범위 전체를 이 목록으로 바꾼다",
+      rm: "「" + t.name + "」 지우기 - 고정된 카드는 자동으로 읽힌다(고정은 남는다)",
+      ack: "확인(ack) - 범위는 그대로 두고 지금 기본 브랜치 최상위 전체를 아는 것으로 친다", revert: f.label }[t.kind];
+    return el("div", "confirm", [el("strong", "", what),
+      P.subFormStale(t, v) ? el("div", "bad-text", "이 칸을 연 뒤 개정이 " + t.rev + " → " + v.rev + " 로 바뀌었다 - 보내면 409 다. 접고 지금 정의를 본 뒤 다시 열어라.") : null,
+      f.name || null, f.paths || null, f.reason,
+      el("div", "wbar", [wbtn(SUB_SEND[t.kind], sendSub, "primary"), wbtn("접기", function () { S.subForm = null; renderSubs(); }),
+        el("span", "hint", "본 개정 " + t.rev + " 을 함께 보낸다 - 그사이 바뀌었으면 하지 않는다. ⌘/Ctrl+Enter 로도 보낸다.")])]);
+  }
+  // openSub 는 대상 t 의 편집 칸을 연다(열린 칸은 하나 - 다른 칸은 접힌다). 쓰던 글은 S.drafts[t.key] 에서 되살리고, 없으면(또는 force -
+  // 낡음 제안 채우기) fill 로 채운다. 다시 연 칸은 앞서 보낸 서명의 키를 장부에서 비운다 - 결과 모름 뒤 다시 연 칸이 옛 키로 옛 성공을 재생받지
+  // 않게(결과 확인은 머리 줄의 보관분이 제 키로 한다).
+  function openSub(t, o) {
+    o = o || {};
+    P.forgetSent(S.sentSig, keys, t.key);
+    var fill = o.fill || {}, d = S.drafts[t.key];
+    if (!d || o.force) d = S.drafts[t.key] = { name: fill.name || "", paths: fill.paths || "", reason: fill.reason || "" };
+    var field = function (tag, k, hint) {
+      var x = el(tag);
+      if (tag === "input") x.type = "text";
+      x.placeholder = hint;
+      x.setAttribute("aria-label", hint);
+      x.value = d[k] || "";
+      x.addEventListener("input", function () { d[k] = x.value; });
+      x.addEventListener("keydown", function (e) { if (P.isSubmitKey(e)) { e.preventDefault(); sendSub(); } });
+      return x;
+    };
+    var f = { t: t, label: o.label || "", reason: field("textarea", "reason", "사유 - 왜 바꾸는지(개정과 함께 남는다)") };
+    if (t.kind === "add") f.name = field("input", "name", "이름 - 소문자 · 숫자 · - (예: web)");
+    if (t.op === "set") f.paths = field("textarea", "paths", "범위 - 저장소 루트 기준 경로, 한 줄에 하나(예: web/board)");
+    S.subForm = f;
+    renderSubs();
+    (f.name || f.paths || f.reason).focus();
+  }
+  // sendSub 는 열린 칸을 보낸다 - 대상(프로젝트 · 본 개정 · 이름 · 되돌릴 개정)은 연 때 묶은 그대로다. 경로 검증은 서버 한 곳이다(거절 글은
+  // 서버 것 그대로). 409(그사이 다른 쓰기)는 칸을 접고 다시 읽는다 - 쓰던 글은 초안에 남아 다시 열면 이어 쓴다.
+  function sendSub() {
+    var f = S.subForm;
+    if (!f) return;
+    var t = f.t, name = f.name ? f.name.value.trim() : t.name, reason = f.reason.value.trim();
+    if (t.kind === "add" && !name) { say("이름이 비었다.", true); return; }
+    if (!reason) { say("사유가 비었다 - 개정은 왜 바꿨는지와 함께 남는다.", true); return; }
+    var body = P.subBody(t, name, f.paths ? P.scopeLines(f.paths.value) : [], reason);
+    S.sentSig[t.key] = P.writeSig("ui/subprojects", body);
+    write("ui/subprojects", body, function (r) {
+      var open = S.subForm && S.subForm.t.key === t.key;
+      if (r.kind === "ok") {
+        delete S.drafts[t.key];
+        if (open) S.subForm = null;
+        say(P.subDoneText(r.body), false);
+        R.reload();
+        return;
+      }
+      if (r.kind === "conflict") {
+        if (open) S.subForm = null;
+        say("하지 않았다 - 다시 읽었다. 지금 정의를 보고 다시 해라(쓰던 글은 칸을 다시 열면 남아 있다): " + refusalText(r), true);
+        R.reload();
+        return;
+      }
+      say("못 했다: " + refusalText(r), true);
+    });
+  }
+
   // ---- 카드 상세(쓰기 단추는 data-write 자리에 fillWrites 가 단다) ----
   function section(title, kids) { return [el("h3", "sec", title), kids]; }
   function renderDetail(v) {
@@ -2241,6 +2513,7 @@ var FDPure = (function () {
         renderAdd(); // 단추만 선다 - 프로젝트를 고르기 전에는 칸을 열지 않는다
         if (S.page === "progress") renderProgress();
         if (S.page === "decisions") renderDecisions();
+        if (S.page === "subprojects") renderSubs();
         return { status: 200 };
       }
       enterProject(pick.id, true); // 주소의 item 은 첫 프로젝트에서 그대로 연다
@@ -2297,17 +2570,18 @@ var FDPure = (function () {
     if (S.page === "decisions") P.decisionParams(S.dec).forEach(function (kv) { q.set(kv[0], kv[1]); });
     history.replaceState(null, "", "?" + q.toString());
   }
-  // paintPage 는 지금 화면(S.page)을 문서에 입힌다 - 칸반 몫(.kanban-only)을 가리고 진행 자리를 펴며 머리 단추의 눌림을 맞춘다.
+  // paintPage 는 지금 화면(S.page)을 문서에 입힌다 - 칸반 몫(.kanban-only)을 가리고 진행 · 결정 · 갈래 자리를 펴며 머리 단추의 눌림을 맞춘다.
   function paintPage() {
     document.body.setAttribute("data-page", S.page);
     if (S.page !== "kanban") hideBranches();
     $("progress").hidden = S.page !== "progress";
     $("decisions").hidden = S.page !== "decisions";
+    $("subs").hidden = S.page !== "subprojects";
     Array.prototype.forEach.call(document.querySelectorAll("button[data-page]"), function (b) {
       b.setAttribute("aria-pressed", b.getAttribute("data-page") === S.page ? "true" : "false");
     });
   }
-  // setPage 는 칸반 · 진행 · 결정 화면을 바꾼다(주소 page) - 바꾼 화면을 한 번 다시 읽는다.
+  // setPage 는 칸반 · 진행 · 결정 · 갈래 화면을 바꾼다(주소 page) - 바꾼 화면을 한 번 다시 읽는다.
   function setPage(page) {
     S.page = P.pageOf(page);
     paintPage();
@@ -2315,6 +2589,7 @@ var FDPure = (function () {
     syncURL();
     if (S.page === "progress") renderProgress();
     if (S.page === "decisions") renderDecisions();
+    if (S.page === "subprojects") renderSubs();
     if (S.project) R.reload();
   }
   function setMine(on) {
@@ -2734,7 +3009,7 @@ var FDPure = (function () {
     ssePath: function (p) { return "events?project=" + encodeURIComponent(p); },
     load: function () {
       if (!S.project) return loadProjects();
-      return S.page === "progress" ? loadProgress() : S.page === "decisions" ? loadDecisions() : loadBoard();
+      return S.page === "progress" ? loadProgress() : S.page === "decisions" ? loadDecisions() : S.page === "subprojects" ? loadSubs() : loadBoard();
     },
     hidden: function () { return document.visibilityState === "hidden"; },
     onState: renderStatus
@@ -2776,6 +3051,7 @@ var FDPure = (function () {
     renderProgress(); // 진행 DOM 도 즉시 비운다(S.progress 는 비었다 - 「읽는 중」) - 앞 프로젝트의 줄이 새 프로젝트 읽기를 기다리며 남지 않게
     fillDecisionInputs(); // 결정 거르기의 카드 · 쓴 사람은 그 프로젝트 몫이라 비었다(P.resetForProject)
     renderDecisions();
+    renderSubs(); // 갈래 관리 자리도 즉시 비운다(S.subs 는 비었다 - 「읽는 중」)
     if (!S.item) hideDetail();
     $("add-panel").hidden = true;
     syncURL();

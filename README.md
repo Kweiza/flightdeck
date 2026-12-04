@@ -385,6 +385,19 @@ project or detaches it (the same rules as `fd parent` - one level; a parent that
 when it refuses). A card opened straight from the progress or decisions page reads its candidates on demand with [후보 읽기] (read
 candidates). If someone changed the parent or the body in the meantime, it does not bind and reads again.
 
+「갈래」 (branches, `?page=subprojects`) in the header is where you view and edit the subproject definitions. The 「갈래 관리」 (manage
+branches) link in the project table of the admin page (`/admin`) leads here too (`/projects/<project>/subprojects`). Each subproject shows
+its scope · open card count (pinned count) · coordinator session · its own staleness; members and the project share show their open count and
+coordinator session (the roster is the committed file, so it cannot be edited here). [서브 프로젝트 더하기] (add) · [범위 고치기] (edit the
+scope - replaces the whole scope; the box starts with the current scope, one path per line) · [지우기] (remove) · [확인(ack)] all take a
+reason and follow the same rules as `fd project sub set · rm · ack` (the server judges path validity · overlaps · shadowing and its refusal is
+shown as is). When a staleness item carries a command, [제안대로 채우기] (fill as suggested) puts it into the box - a person still sends it.
+The revision history shows, per revision, the scope before → after · who · where (web · CLI · session · machine) · the reason, and a revision
+that changed a scope has [이 개정 앞으로 되돌리기] (revert to before this revision): it brings the scope back (a removal) or removes the name (a
+creation). Nothing is overwritten - it is one new revision, and the reason starts with 「개정 N 되돌리기:」 (revert of revision N). Every write
+carries the revision number the page was drawn from - if someone changed the definitions in the meantime, it does not write and reads again
+(what you were typing is still there when you reopen the box). Any member can edit.
+
 The card detail header and the bottom of each kanban card carry a quick-link row (previews · `링크:` links · commits). A `미리보기:` address
 can open in a frame (iframe) inside the detail - **nothing opens by itself**: each row shows an 「바깥 내용 · host:port」 (outside content)
 label with 「여기서 열기」 (open here) and 「새 탭에서 열기」 (open in a new tab), and no request goes to that address until you press one
@@ -2029,6 +2042,11 @@ fd project sub pin <item> --auto                        # unpin, read it from it
   are left out by default (the server does not even read that column) and included only when the API is given `base_top=1`
   (an empty tree is `[]`). If that list is over 1 MiB as JSON the ack is not recorded (409 `subproject_base_too_large`, the
   reason gives the size). Name bytes that are not UTF-8 are stored as U+FFFD.
+- The server board's 「갈래」 page (see "Kanban board" above) adds · edits · removes · acks with the same rules (the revision's "where" is
+  web, no machine), and reverts one revision to its earlier value. Revert is also an API call (`POST /api/v1/projects/<project>/subprojects`
+  with `{"op":"revert","revert":N,"reason":…,"expected_rev":…}`): if the name did not exist before revision N it removes it, otherwise it sets
+  that earlier scope - one new revision (op set · rm, the reason prefixed with 「개정 N 되돌리기:」). An unknown revision is 404, an ack
+  revision is 409 `subproject_revert_ack` (it did not change a scope). There is no CLI verb yet.
 - The revision history is append-only (triggers block UPDATE, DELETE and TRUNCATE, and the app role has no TRUNCATE). In a
   deployment where the app login owns the tables (roles not split), DDL that disables or drops the triggers cannot be
   blocked - the same limit as the baseline's judgments and events.

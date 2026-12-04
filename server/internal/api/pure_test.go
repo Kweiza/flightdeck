@@ -624,6 +624,12 @@ func TestJudgeScreenPath(t *testing.T) {
 		"/login":                false,
 		"/actions":              false, // 접두는 슬래시까지다
 		"":                      false,
+		// 갈래 관리 화면 주소(screen.IsSubprojectsPath)는 한 마디 키만 - REST 의 같은 꼬리 · 빈 키 · 두 마디는 화면이 아니다.
+		"/projects/p/subprojects":        true,
+		"/projects//subprojects":         false,
+		"/projects/a/b/subprojects":      false,
+		"/projects/p/subprojects/x":      false,
+		"/api/v1/projects/p/subprojects": false,
 	}
 	for path, want := range cases {
 		if got := JudgeScreenPath(path); got != want {

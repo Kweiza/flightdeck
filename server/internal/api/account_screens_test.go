@@ -960,3 +960,14 @@ func TestInviteLinkHasItsOwnAttemptLimit(t *testing.T) {
 		t.Fatalf("링크 대상 키 %q", LinkTarget(tok))
 	}
 }
+
+// TestAdminProjectsCarryTheSubprojectsLink 는 관리 화면의 프로젝트 행이 그 프로젝트 갈래 관리 화면 주소를 관리 화면 기준 상대로 싣는지 잰다
+// (screen.SubprojectsPath - 경로 접두 뒤에서도 맞는 상대 참조).
+func TestAdminProjectsCarryTheSubprojectsLink(t *testing.T) {
+	e := newAccountEnv(t)
+	e.openSessionWith("cc-adm", nil, bearer(e.device("m-adm", e.admin.AccountID))) // 프로젝트를 등록한다
+	adm := view[screen.Admin](t, e.page(AdminPath, e.adminCookie))
+	if len(adm.Projects) != 1 || adm.Projects[0].Subprojects != "./projects/"+testProject+"/subprojects" {
+		t.Fatalf("관리 화면 프로젝트 행 = %+v - 갈래 관리 화면 상대 주소를 실어야 한다", adm.Projects)
+	}
+}

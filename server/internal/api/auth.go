@@ -77,13 +77,16 @@ const (
 // ★ 기기 승인(DeviceVerifyPath)과 관리(AdminPath)도 화면이다 - 사람이 브라우저로 여는 쪽이고 쿠키로만 열린다(그 안의 판정은
 // auth.JudgeAccountScreen 이 계정 세션만 받는다).
 //
+// ★ 갈래 관리 화면 주소(screen.IsSubprojectsPath - `/projects/{key}/subprojects`)도 화면이다 - 보드의 갈래 화면으로 넘기는 GET 하나이고
+// (web), REST(/api/v1/projects/…)와 겹치지 않는다.
+//
 // ★ 옛 대시보드(screen.DashboardPath)도 화면이다 - 새 보드(GET /)가 그 자리를 받는 동안 옮겨 둔 자리다(ui-progress 가 걷는다).
 func JudgeScreenPath(path string) bool {
 	switch path {
 	case "/", "/events", screen.DashboardPath, DeviceVerifyPath, AdminPath:
 		return true
 	}
-	return hasScreenPrefix(path)
+	return screen.IsSubprojectsPath(path) || hasScreenPrefix(path)
 }
 
 // screenPathPrefixes 는 화면 경로의 뿌리다: 대시보드 쓰기 라우트(/actions/ - web 패키지의 라우트와 같은 값)와 서버 보드의 화면

@@ -819,7 +819,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     기한을 잰다. 기한이 끝났으면 모으기 · 정렬도 안 하고 모두 미확인이다), GET 이면 마지막 set 기준 →
     끝의 `RenamedPaths`(요청 diff 예산 안). 화면 자리는 목록 보관본이 `ScreenRefreshAfter`(5초)보다 묵었으면 그 HEAD 들을 증거로 안
     쓰고 모두 `heads_unread` 다(워크트리 → HEAD 대응은 관측이라 시각이 붙는다).
-  - 자리 · 예산: 보드 JSON · 배너는 화면 자리 2초(옮김 diff 없음 - 제안은 늘 틀), GET subprojects(ls · doctor · 쓰기 뒤 읽기)는
+  - 자리 · 예산: 보드 JSON · 배너 · 갈래 관리 화면(`/ui/subprojects.json`)은 화면 자리 2초(옮김 diff 없음 - 제안은 늘 틀), GET subprojects(ls · doctor · 쓰기 뒤 읽기)는
     세션 자리 4초(CLI 의 HTTP 기한 5초보다 작다 - CLI 가 요청 전체 실패가 아니라 미확인 축을 받는다). 둘 다 판정 자리(`readNow`)를
     안 잡는다 - land · finish(③)가 그 자리를 쓴다. 예산은 원장 스냅숏 **앞**에서 센다: 건강 질의는 문장 **마다** 그 앞에서 스냅숏
     Tx 에 `SET LOCAL statement_timeout` · `lock_timeout` 을 그때 남은 몫으로 다시 걸고 묻는다(문장별 상한이라 한 번 걸면 합계 예산이
@@ -1619,7 +1619,7 @@ POST   /judgments                   GET    /judgments?q=
 POST   /counters/{name}/next        GET|PUT /snapshots/{key}
 GET    /projects                    POST   /projects/{id}/remove  (잔해 지우기 — `--yes` 없이는 세기만 한다)
 GET    /projects/{id}/subprojects?history&limit  (서브 프로젝트 정의 · 개정 머리 · 명부 · 요청하면 최근 개정 - 한 읽기 스냅숏, 쓰지 않는다)
-POST   /projects/{id}/subprojects   (서브 프로젝트 정의 쓰기 set · rm · ack - 개정 하나를 추가 전용으로 남긴다. 멱등은 개정 행이 정본이다)
+POST   /projects/{id}/subprojects   (서브 프로젝트 정의 쓰기 set · rm · ack · revert - 개정 하나를 추가 전용으로 남긴다(revert 는 그 개정 앞 값으로 지은 set · rm). 멱등은 개정 행이 정본이다)
 POST   /items/{id}/subproject       (카드의 서브 프로젝트 고정 - 이름 하나 또는 auto. 고정 · 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트)
 POST   /items/{id}/parent           (카드의 부모 바꾸기 · 떼기 - `fd parent`. 계정 주체만(고정과 같은 판정, 공용 · 무인증 403 parent_forbidden). expected_parent 는 안 보냄 · null · 좌표 셋이고 쓰기 전 지금 부모와 맞댄다(어긋나면 409 parent_mismatch, 쓰기 0 - 없는 카드 404 다음 · 다른 판정 거절 앞, 요청을 편 최종 부모가 이미 지금 부모면 맞대지 않고 unchanged). 판정 · 쓰기는 store.Tx.SetParent 하나, 부모 칸 · item.parent 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트이고 재생 · unchanged 는 기록 · SSE 0)
 GET    /dashboard.json              GET    /notices      (꼬리 전용)  POST /sessions/{id}/prescriptions (세션 카드 파생 안 돎)
@@ -1630,6 +1630,7 @@ GET    /ui/progress.json?project    GET    /ui/judgments.json?project&q  (접두
 GET    /ui/decisions.json?project&q&item&author&no_author&from&to&offset  (접두 밖: 서버 보드 결정 화면의 데이터 - 고른 프로젝트의 결정 한 쪽(30건) · 총수 · 쓴 사람 보기. 읽기만. 아래 「결정 화면」)
 POST   /ui/reclaim                  POST   /ui/lane-release   POST /ui/drop  (접두 밖: 진행 화면의 회수 셋 - 선점 회수 · 줄 행 회수 · 항목 폐기. 화면 쓰기와 같은 문에 사유 · 본 상태 대조 · 업무 Tx 멱등. 아래 「진행 화면」)
 POST   /ui/parent                   (접두 밖: 카드 상세의 부모 묶기 · 떼기 - REST /items/{id}/parent 와 같은 SetItemParent. 화면 쓰기와 같은 문에 본 부모 · 본 개정 번호 대조(409) · 업무 Tx 멱등(보드 이름 공간). 아래 「서버 보드」의 「갈래 · 가족」)
+GET    /ui/subprojects.json?project POST   /ui/subprojects  (접두 밖: 갈래 관리 화면의 데이터 · 정의 쓰기 - 읽기는 GET /projects/{id}/subprojects 와 같은 한 스냅숏(Subprojects)을 칸반 머리 꼴로, 쓰기는 REST 와 같은 ReviseSubprojects(set · rm · ack · revert)에 본 개정 번호 필수(409) · 개정 행 멱등. 아래 「서버 보드」의 「갈래 관리 화면」)
 GET    /metrics
 GET|POST /login                     POST   /logout       (화면 로그인: 로그인 이름 · 암호나 로그인 코드, 전환 단계면 FD_TOKEN 도 - 아래 ★. 모든 갈래가 시도 한도 뒤다)
 POST   /admin/bootstrap             (접두 밖: 관리자 0명일 때 FD_TOKEN 으로 첫 관리자와 그 로그인 코드를 낸다. 응답이 비밀이라 멱등 표 밖)
@@ -2489,6 +2490,32 @@ MCP show 와 같은 함수), 화면은 그것을 열 수 있는 것만 링크로
   연 카드)는 [후보 읽기]로 그때 그 프로젝트 칸반을 읽고, 안 읽음 · 읽는 중 · 못 읽음 · 실제 0 을 문구로 가른다.
 - **폰 너비**: 머리의 거르기 셋(꼬리표 · 갈래 · 열 안 묶기)은 반씩 줄을 바꾸고, 칩은 줄을 바꾼다. 390px 에서 가로 넘침이 없다.
 
+**갈래 관리 화면.** 서브 프로젝트 정의를 화면에서 보고 고친다(`?page=subprojects`, 머리 「갈래」 단추). 관리자 화면 프로젝트 절의 「갈래 관리」
+링크는 `/projects/{key}/subprojects` 이고, 보드가 `?page=subprojects&project=<key>` 로 303 한다. Location 은 이스케이프된 요청 경로에서 지은
+상대 주소다 - 키에 `/` 가 있어도 리버스 프록시의 경로 접두 안에 남는다. 그 경로는 쿠키를 받는 화면 경로다(`screen.IsSubprojectsPath`).
+- **읽기**(`GET /ui/subprojects.json?project=`): 새 읽기 길이 아니다. `GET /projects/{id}/subprojects?history=1` 과 같은 한 스냅숏(`Subprojects`)을
+  화면 자리(`SubprojectsQuery.Screen` - 칸반 건강과 같은 git 자리 · 예산)로 읽는다. 열린 · 고정 카드 수 · 낡음 · 조정 세션 줄은 칸반 머리와 같은
+  꼴(`branchesView` · `healthView` · `branchCoordinators`)로 싣고, 낡음은 건마다 서버 짧은 글(`health.texts[i]` = `items[i]` 의 `DriftShort`)이 함께
+  온다. 열람 문턱은 칸반과 같다(`GateTargetProject`). 이력은 최근 50 줄이고 그보다 오래된 것은 `history_more` 다. 쓰기 기대값은 같은 스냅숏의
+  `rev` 하나다(조정 세션 줄은 다른 읽기라 표시 전용이다). 쓰지 않는다.
+- **화면**: 머리(개정 · 정의 · 멤버 수 · 건강 한 줄 · notes) · [서브 프로젝트 더하기] · [확인(ack)] · 이름 없는 낡음. 서브 프로젝트마다 이름 · 열린 ·
+  고정 칩 · 가려짐 · 범위 · 조정 세션 줄(칸반과 같은 `coordBox`) · 그 이름의 낡음 · [범위 고치기] · [지우기]. 멤버 · 프로젝트 몫은 읽기 전용이다
+  (명부는 커밋한 파일이 정본). 개정 이력은 개정 · 때 · 앞 → 뒤 · 누가 · 어디서(웹 · CLI · 세션 · 기기) · 사유이고, set · rm 줄에 [이 개정 앞으로
+  되돌리기]가 있다. 낡음의 칠 명령(`fix` · `alt`)은 [제안대로 채우기]가 편집 칸에 채운다 - 보내기는 사람이 하고, 자리표시가 남았으면 서버가
+  거절한다. 화면은 수 · 낡음을 판정하지 않고 경로를 검증하지 않는다(범위 칸은 줄마다 경로 하나로 펴기만 한다 - 거절 글은 서버 것 그대로).
+  편집 칸은 한 번에 하나이고 쓰던 글은 대상(프로젝트 · 칸 종류 · 이름 · 되돌릴 개정)마다 초안으로 남는다.
+- **쓰기**(`POST /ui/subprojects {project, op: set|rm|ack|revert, name?, paths?, reason, expected_rev, revert?}`): REST
+  `POST /projects/{id}/subprojects` 와 같은 `ReviseSubprojects` 하나다(같은 처리 함수 `serveReviseSubprojects` - 화면 본문에는 세션 칸이 없다).
+  화면 쓰기와 같은 문(쿠키 + 같은 출처, `Authorization` 머리 403 `account_screen_only`)이고, 본 개정 번호가 빠지면 400 `expected_missing`(원장 읽기
+  전), 어긋나면 409 `subproject_rev_mismatch` 와 지금 정의다 - 화면은 칸을 접고 다시 읽는다(쓰던 글은 초안에 남는다). 권한은 REST 와 같은
+  판정(구성원 누구나)이고 개정은 `via=web` · 기기 없음으로 남는다. 멱등은 개정 행이 정본이다(`idemCallOf` 의 키 · 지문, 재생 규칙
+  `replaySubprojectWrite` - 미들웨어는 응답을 저장하지 않는다). 지문에 경로가 들어 같은 키를 REST 와 화면에 쓰면 409 다.
+- **되돌리기**(`op: revert, revert: N`): 새 쓰기 길이 아니다. `ReviseSubprojects` 트랜잭션 안에서 개정 N 을 원장 행으로 읽어
+  (`Tx.SubprojectRevision` - 화면이 보낸 앞 값을 믿지 않는다) 앞 값이 없던 이름이면 rm, 있으면 그 범위로 set 으로 바꾼 뒤 같은 판정 · 같은
+  쓰기를 지난다. 덮어쓰기 · 지우기 없이 새 개정 하나이고 사유는 `개정 N 되돌리기: <사유>` 로 남는다(상한은 붙인 글로 잰다). 없는 개정은 404
+  `subproject_revision_not_found`, ack 개정은 409 `subproject_revert_ack` 다(범위를 안 바꿔 되돌릴 앞 값이 없다). REST 도 같은 본문을 받는다.
+- **폰 너비**: 단추 줄은 칸을 나눠 채운다. 390px 에서 가로 넘침이 없다.
+
 ### 관리자 화면 - 초대 가입 · 암호 정하기 · 기기 승인 · 관리
 
 계정 화면은 넷이다: 초대 가입(`/invite/<토큰>`), 암호 정하기(`/reset/<토큰>`), 기기 승인(`/device`), 관리(`/admin`). 여기에
@@ -2559,7 +2586,7 @@ MCP show 와 같은 함수), 화면은 그것을 열 수 있는 것만 링크로
   출처 대조로는 Bearer 를 실은 자동화를 못 거른다. 받는 주체는 꼽아 둔다 - 화면 세션과, 계정이 없는 전환 단계의 화면 주체(FD_TOKEN ·
   무인증)다. 관리 화면의 프로젝트 지우기는 쓰기 Tx 안의 재판정도 같은 화면 판정(`auth.RequireScreen(NeedAdmin)`)이고, REST 의 지우기는
   `auth.RequireAdmin` 이다(`service.RemoveProject` 가 부른 표면의 판정을 받는다). 계정(역할 바꾸기 · 끄기(값은 `1` · `0` 만, 빈 값을 켜기로 읽지 않는다) · 재설정 링크), 초대(내기 · 철회 - 없는 초대는 404, 이미 철회된 것은 그대로 성공),
-  기기(철회), 프로젝트(지우기 - 세기 → 확인 두 걸음)를 다룬다. **서버 설정은 읽기만 한다**: 인증 단계 · 가입(초대만) · TLS · 링크
+  기기(철회), 프로젝트(지우기 - 세기 → 확인 두 걸음 · 「갈래 관리」 링크 - 보드의 갈래 관리 화면으로 간다)를 다룬다. **서버 설정은 읽기만 한다**: 인증 단계 · 가입(초대만) · TLS · 링크
   전하기 · 요청 본문 상한 · 시도 한도를 보이고, 첨부 상한은 「미적용」이다(이 판은 첨부를 받지 않는다).
 - **관리 쓰기는 쓰기 Tx 안에서 주체를 다시 잰다**(`store.Actor` · `Tx.RequireActor`). 요청 앞의 판정 뒤 잠금을 기다리는 사이 강등 ·
   끄기 · 로그아웃이 커밋되면 그 쓰기는 아무것도 안 바꾼다. 기기 주체는 인증한 그 토큰의 지문까지 다시 잰다 - 같은 기기 행의 토큰이

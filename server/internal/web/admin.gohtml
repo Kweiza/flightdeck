@@ -133,11 +133,12 @@
   {{if .Projects}}
   <p class="hint">지우기는 두 단계다 - 사유를 적고 누르면 함께 지워질 행 수를 먼저 보이고, 거기서 한 번 더 확인한다.</p>
   <table>
-    <tr><th>프로젝트</th><th>표시</th><th>보관</th><th>지우기</th></tr>
+    <tr><th>프로젝트</th><th>표시</th><th>갈래</th><th>보관</th><th>지우기</th></tr>
     {{range .Projects}}
     <tr>
       <td class="mono">{{.ID}}</td>
       <td>{{if .Archived}}<span class="dim">보관됨</span>{{else if .Pinned}}핀{{else}}보통{{end}}</td>
+      <td><a href="{{.Subprojects}}">갈래 관리</a></td>
       <td>
         <form class="inline" method="post" action="{{$.Base}}actions/project-view?key={{$.Key}}-{{if .Archived}}unarchive{{else}}archive{{end}}-{{.ID}}">
           <input type="hidden" name="project" value="{{.ID}}">
