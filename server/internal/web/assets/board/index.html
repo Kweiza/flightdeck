@@ -12,6 +12,8 @@ body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Apple SD G
 header.top { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 8px 12px;
              border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2; }
 header.top h1 { font-size: 15px; margin: 0 6px 0 0; }
+/* 평문 전송 표지(transport.gohtml) - 글과 테두리만. 뜻은 title 이 말한다 */
+header.top .plain { font-size: 12px; color: var(--warn); border: 1px solid var(--warn); border-radius: 6px; padding: 1px 7px; cursor: help; }
 header.top form { margin: 0; }
 .grow { flex: 1; }
 input, select, button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line);
@@ -131,6 +133,7 @@ main.progress input[type="search"] { width: 100%; max-width: 420px; box-sizing: 
 <body>
 <header class="top">
   <h1>flightdeck 보드</h1>
+  {{if plaintext}}<strong id="plaintext" class="plain" role="note" title="{{template "plaintextWhy"}}">{{template "plaintextLabel"}}</strong>{{end}}
   <select id="project" aria-label="프로젝트"></select>
   <div data-write="project-view"></div>
   <span class="pages" role="group" aria-label="화면">

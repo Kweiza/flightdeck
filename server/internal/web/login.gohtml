@@ -18,6 +18,7 @@
 {{define "body"}}
 <main>
   <h1>flightdeck</h1>
+  {{template "plaintextBand"}}
   {{if .Password}}
   <p class="sub">계정의 로그인 이름과 암호로 들어간다.</p>
   {{template "error" .Error}}
@@ -30,6 +31,7 @@
     <label>암호
       <input type="password" name="password" autocomplete="current-password" required>
     </label>
+    {{template "plaintextPassword"}}
     <button type="submit">들어간다</button>
   </form>
   <details class="alt">

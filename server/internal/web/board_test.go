@@ -83,18 +83,28 @@ func TestBoardPageAtRootAndDashboardRedirects(t *testing.T) {
 // 스크립트 안 글자도 옮겨지므로 해시가 갈린다). 앞선 게이트가 단 정책에는 덧붙인다.
 func TestBoardCSPMatchesServedInlineBlocks(t *testing.T) {
 	for _, l := range []lang.Lang{lang.Korean, lang.English} {
-		rec := getBoard(t, WithLang(l))
-		doc, csp := rec.Body.String(), rec.Header().Get("Content-Security-Policy")
-		script, _ := inlineBlock(doc, "script")
-		style, _ := inlineBlock(doc, "style")
-		for _, want := range []string{"script-src " + cspSource(script) + ";", "style-src " + cspSource(style) + ";",
-			"default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'"} {
-			if !strings.Contains(csp, want) {
-				t.Errorf("lang=%v: CSP %q 에 %q 가 없다", l, csp, want)
+		// 평문 표지가 든 문서(WithTransport)도 같은 규칙이다 - 표지 · 그 색이 인라인 덩이를 바꾼다.
+		for _, plain := range []bool{false, true} {
+			opts := []Option{WithLang(l)}
+			if plain {
+				opts = append(opts, WithTransport(plainPolicy))
 			}
-		}
-		if strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") {
-			t.Errorf("lang=%v: CSP 가 인라인 · eval 을 통으로 연다: %s", l, csp)
+			rec := getBoard(t, opts...)
+			doc, csp := rec.Body.String(), rec.Header().Get("Content-Security-Policy")
+			if plain != strings.Contains(doc, `id="plaintext"`) {
+				t.Fatalf("lang=%v plain=%v: 재려던 문서가 아니다(평문 표지 %v)", l, plain, !plain)
+			}
+			script, _ := inlineBlock(doc, "script")
+			style, _ := inlineBlock(doc, "style")
+			for _, want := range []string{"script-src " + cspSource(script) + ";", "style-src " + cspSource(style) + ";",
+				"default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'"} {
+				if !strings.Contains(csp, want) {
+					t.Errorf("lang=%v plain=%v: CSP %q 에 %q 가 없다", l, plain, csp, want)
+				}
+			}
+			if strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") {
+				t.Errorf("lang=%v plain=%v: CSP 가 인라인 · eval 을 통으로 연다: %s", l, plain, csp)
+			}
 		}
 	}
 	rec := httptest.NewRecorder()

@@ -13,6 +13,7 @@
 {{define "body"}}
 <main class="wide">
   <h1>flightdeck 관리</h1>
+  {{template "plaintextBand"}}
   <p class="sub"><a href="{{.Base}}">보드로</a></p>
   {{with .Notice}}<p class="notice">{{.}}</p>{{end}}
   {{template "error" .Error}}
@@ -77,6 +78,7 @@
     </label>
     <button type="submit">초대 링크 만들기</button>
   </form>
+  {{template "plaintextLink"}}
   {{if .Invites}}
   <table>
     <tr><th>초대</th><th>역할</th><th>메일</th><th>상태</th><th>만든 사람</th><th>쓴 사람</th><th>만든 시각</th><th>만료</th><th>동작</th></tr>

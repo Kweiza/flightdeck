@@ -5,6 +5,7 @@
 {{define "body"}}
 <main>
   <h1>암호 정하기</h1>
+  {{template "plaintextBand"}}
   <p class="sub">로그인 이름: <span class="mono">{{.Login}}</span> · 링크 만료: {{at .ExpiresAt}}</p>
   {{template "error" .Error}}
   <form method="post"{{template "formAction" .Action}} class="stack">
@@ -14,6 +15,7 @@
     <label>새 암호 다시
       <input type="password" name="password2" autocomplete="new-password" required>
     </label>
+    {{template "plaintextPassword"}}
     <button type="submit">암호를 정한다</button>
   </form>
 </main>

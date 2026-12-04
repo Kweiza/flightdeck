@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/service"
 )
@@ -22,6 +23,9 @@ type handler struct {
 	log  *slog.Logger
 	mux  *http.ServeMux
 	lang lang.Lang
+	// plaintext 는 화면이 「평문 전송 중」을 알리는가다(WithTransport - auth.PlaintextOnScreens). 보드 문서와 계정 화면 템플릿이 이 값으로
+	// 그 벌을 고른다(transportFuncs).
+	plaintext bool
 	// boardDoc 은 보드 페이지(GET /) 한 벌이다 - 언어(lang)가 정해진 뒤 New 가 한 번 짓는다(board.go).
 	boardDoc boardDoc
 }
@@ -46,6 +50,15 @@ func WithLang(l lang.Lang) Option {
 	return func(h *handler) { h.lang = l }
 }
 
+// WithTransport 는 화면이 서버의 전송 정책(FD_TLS)을 알게 한다. 평문 사설망(plaintext-private)이면 보드 머리 표지 · 계정 화면 띠 ·
+// 비밀을 넣는 자리(암호 칸 · 기기 승인 · 초대 · 재설정 링크)의 문장을 그린다 - 켜는 판정은 auth.PlaintextOnScreens 하나다.
+//
+// ★ 배선(cmd/fd/serve.go 의 serveScreenOptions)이 보드(New)와 계정 화면(Screens)에 **같은 한 벌**을 넘긴다. 이 옵션이 빠지면 화면은
+// 띠 없이 멀쩡히 뜬다(조용한 실패) - 그 자리를 배선 시험이 잰다.
+func WithTransport(p auth.TLSPolicy) Option {
+	return func(h *handler) { h.plaintext = auth.PlaintextOnScreens(p) }
+}
+
 // Handler 는 서버 보드와 관리 화면의 폼 쓰기를 낸다.
 //
 // 라우트는 셋이다: GET / (서버 보드 - board.go, 칸반 · 진행 · 카드 상세 · 화면 쓰기는 api 의 /ui/*) · GET /dashboard (옛 진행 · 레인
@@ -56,7 +69,7 @@ func Handler(svc *service.Service) http.Handler { return New(svc) }
 func New(svc *service.Service, opts ...Option) http.Handler {
 	h := newHandler(svc, opts)
 	h.mux = http.NewServeMux()
-	h.boardDoc = newBoardDoc(h.lang)
+	h.boardDoc = newBoardDoc(h.lang, h.plaintext)
 	h.mux.HandleFunc("GET /{$}", h.board)
 	// 글자는 screen.DashboardPath 와 같다 - 라우트 감사가 리터럴만 읽는다.
 	h.mux.HandleFunc("GET /dashboard", h.dashboardMoved)

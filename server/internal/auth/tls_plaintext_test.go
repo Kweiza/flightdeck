@@ -341,3 +341,23 @@ func TestCookieSecurePlaintextNeverTakesTheTLSBranch(t *testing.T) {
 		t.Errorf("새 값의 무토큰 transition 이 무인증 노출 판정을 지났다(ParseTLS 가 막지만 판정은 겹마다): %v %q", refuse, why)
 	}
 }
+
+// TestPlaintextOnScreens 는 화면 평문 알림의 판정이다: plaintext-private 만 참이고(허용 이름 유무와 무관), off(빈 값 포함) · files · proxy 는
+// 거짓이다 - off 의 평문은 루프백 전용 뜻이고, 지금 배포는 그 앞에서 TLS 를 끝낸다.
+func TestPlaintextOnScreens(t *testing.T) {
+	for _, c := range []struct {
+		p    TLSPolicy
+		want bool
+	}{
+		{TLSPolicy{Mode: TLSPlainPrivate}, true},
+		{TLSPolicy{Mode: TLSPlainPrivate, Hosts: []string{"nas.local"}}, true},
+		{TLSPolicy{}, false},
+		{TLSPolicy{Mode: TLSOff}, false},
+		{TLSPolicy{Mode: TLSFiles, CertFile: "c", KeyFile: "k"}, false},
+		{TLSPolicy{Mode: TLSProxy, Trusted: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}, false},
+	} {
+		if got := PlaintextOnScreens(c.p); got != c.want {
+			t.Errorf("PlaintextOnScreens(%+v) = %v - %v 여야 한다", c.p, got, c.want)
+		}
+	}
+}

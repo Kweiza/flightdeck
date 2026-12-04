@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/lang"
+	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/web"
 )
 
@@ -88,16 +90,19 @@ func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
 	// serveAPIOptions 가 보드와 같은 옵션 한 벌을 넘긴다(TestServeAPIOptionsLoginScreenFollowsLang).
 	// 사유는 api 가 거절할 때 싣는 문장 전부다(api/login.go · api/auth.go).
 	var loginBodies []string
-	screens := web.Screens(web.WithLang(lang.English))
-	for _, why := range append([]string{""}, loginReasonsForLangTest...) {
-		for _, password := range []bool{false, true} { // 원장이 있는 서버는 로그인 이름 · 암호 칸을 함께 그린다
-			lrec := httptest.NewRecorder()
-			screens.Render(lrec, httptest.NewRequest("GET", "/", nil), http.StatusUnauthorized,
-				web.LoginView{Error: why, Next: "/", Action: "./login", Password: password})
-			loginBodies = append(loginBodies, lrec.Body.String())
-			for _, line := range visibleLines(lrec.Body.String()) {
-				if lang.HasHangul(line) {
-					left = append(left, "login: "+line)
+	// 평문 사설망 서버(FD_TLS=plaintext-private)의 로그인 화면은 「평문 전송 중」 띠와 암호 칸 문장을 더 그린다 - 그 글도 같은 표로 옮겨진다.
+	plain := web.Screens(web.WithLang(lang.English), web.WithTransport(auth.TLSPolicy{Mode: auth.TLSPlainPrivate}))
+	for _, screens := range []screen.Renderer{web.Screens(web.WithLang(lang.English)), plain} {
+		for _, why := range append([]string{""}, loginReasonsForLangTest...) {
+			for _, password := range []bool{false, true} { // 원장이 있는 서버는 로그인 이름 · 암호 칸을 함께 그린다
+				lrec := httptest.NewRecorder()
+				screens.Render(lrec, httptest.NewRequest("GET", "/", nil), http.StatusUnauthorized,
+					web.LoginView{Error: why, Next: "/", Action: "./login", Password: password})
+				loginBodies = append(loginBodies, lrec.Body.String())
+				for _, line := range visibleLines(lrec.Body.String()) {
+					if lang.HasHangul(line) {
+						left = append(left, "login: "+line)
+					}
 				}
 			}
 		}
@@ -118,6 +123,9 @@ func TestEnglishSurfacesHaveNoHangul(t *testing.T) {
 	}
 	if b := loginBodies[0]; !strings.Contains(b, `<html lang="en">`) || !strings.Contains(b, "Sign in") {
 		t.Errorf("로그인 화면이 영어로 안 나왔다:\n%s", b)
+	}
+	if b := loginBodies[len(loginBodies)-1]; !strings.Contains(b, "Unencrypted connection") || !strings.Contains(b, "This password crosses the network unencrypted.") {
+		t.Errorf("평문 사설망 서버의 로그인 화면에 영어 평문 알림이 없다:\n%s", b)
 	}
 }
 

@@ -254,6 +254,13 @@ const PlaintextWarning = "인증서 없이 평문 HTTP 로 듣는다 - 기기 �
 	"엿듣거나 끼어드는 쪽은 막지 못한다. 사설 주소(루프백 · 사설 IPv4 · 링크 로컬 · 100.64/10 · IPv6 ULA)에서 곧장 온 연결만, Host 가 " +
 	"사설 IP · localhost · FD_ALLOWED_HOSTS 의 이름일 때만 받는다"
 
+// PlaintextOnScreens 는 화면이 「평문 전송 중」을 알리는가다. 순수 함수다. 서버 보드 머리 표지 · 계정 화면 띠 · 비밀을 넣는 자리(암호 칸 ·
+// 기기 승인 · 초대 · 재설정 링크)의 문장이 모두 이 하나로 켜진다 - 배선이 이 값을 보드와 계정 화면의 처리기 한 벌(web.WithTransport)에 묶는다.
+//
+// ★ plaintext-private 만 참이다. off 도 평문이지만 그 뜻은 루프백 전용이고, 지금 배포(컨테이너 안 평문, 호스트 앞에서 TLS)는 브라우저까지
+// TLS 라 띠를 달면 거짓 경고가 된다. files · proxy 는 브라우저까지 TLS 다.
+func PlaintextOnScreens(p TLSPolicy) bool { return p.Mode == TLSPlainPrivate }
+
 // JudgeBind 는 이 주소로 들어도 되는가다. 순수 함수다. runServe 는 --addr 의 글로 한 번, 실제로 묶인 리스너 주소로 한 번 더 잰다
 // (refuseExposedListener) - 이름은 리스너가 다시 풀기 때문이다.
 //

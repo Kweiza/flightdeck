@@ -37,7 +37,7 @@ func Screens(opts ...Option) screen.Renderer {
 
 func (h *handler) renderScreen(w http.ResponseWriter, r *http.Request, status int, v screen.View) {
 	route := RouteLabel(r.Method, r.Pattern)
-	page, ok := screenPageOf(v)
+	page, ok := screenPages[h.plaintext].of(v)
 	if !ok {
 		// ★ 값을 로그에 싣지 않는다(%T 는 꼴 이름뿐이다) - Result.Link 처럼 비밀을 든 값이 있다.
 		h.log.ErrorContext(r.Context(), "모르는 계정 화면 꼴", "route", route, "view", fmt.Sprintf("%T", v))
@@ -71,31 +71,40 @@ type screenPage struct {
 	what surface
 }
 
-// screenPageOf 는 값 꼴로 화면을 고른다. 모르는 꼴(포인터 · nil 포함)은 거짓이다 - 엉뚱한 화면으로 떨어지지 않는다.
-func screenPageOf(v screen.View) (screenPage, bool) {
+// of 는 값 꼴로 화면을 고른다. 모르는 꼴(포인터 · nil 포함)은 거짓이다 - 엉뚱한 화면으로 떨어지지 않는다.
+func (s *screenPageSet) of(v screen.View) (screenPage, bool) {
 	switch v.(type) {
 	case screen.Login:
-		return screenPages.login, true
+		return s.login, true
 	case screen.Signup:
-		return screenPages.signup, true
+		return s.signup, true
 	case screen.Reset:
-		return screenPages.reset, true
+		return s.reset, true
 	case screen.Device:
-		return screenPages.device, true
+		return s.device, true
 	case screen.Result:
-		return screenPages.result, true
+		return s.result, true
 	case screen.Admin:
-		return screenPages.admin, true
+		return s.admin, true
 	case screen.RemoveProject:
-		return screenPages.removeProject, true
+		return s.removeProject, true
 	}
 	return screenPage{}, false
 }
 
-// screenFuncs 는 계정 화면 템플릿의 함수다.
+// screenFuncs 는 계정 화면 템플릿의 함수다(전송 정책의 plaintext 는 transportFuncs 가 더한다).
 //
 // ★ **이스케이프를 끄는 함수(template.HTML · template.URL 반환)를 들이지 않는다.**
 var screenFuncs = template.FuncMap{"at": FormatAt}
+
+// transportFuncs 는 화면 템플릿(계정 화면 · 보드)이 「평문 전송 중인가」를 묻는 함수 plaintext 다. 값이 둘뿐이라 템플릿을 두 벌(켜짐 ·
+// 꺼짐) 기동 때 미리 짓는다(screenPages · boardTpls) - 원본은 한 벌이고 함수 값만 다르다. 처리기는 WithTransport 가 정한 쪽을 고른다.
+//
+// ★ 처리기마다 복제해 함수를 덮지 않는다 - 파싱 · 이스케이프 실패가 요청 때가 아니라 기동 한 자리에서 나야 하고, 덮기를 빠뜨린 복제본이
+// 조용히 띠 없이 나가는 길도 없어야 한다.
+func transportFuncs(plaintext bool) template.FuncMap {
+	return template.FuncMap{"plaintext": func() bool { return plaintext }}
+}
 
 // FormatAt 은 화면에 찍는 시각이다(UTC, 분까지). 영값은 「-」다 - 「0001-01-01」은 사실처럼 읽힌다. 순수 함수다.
 func FormatAt(t time.Time) string {
@@ -105,29 +114,35 @@ func FormatAt(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04 UTC")
 }
 
-// screenBase 는 계정 화면의 틀(머리 · 스타일 · 공통 조각)이다. 화면마다 이것을 복제해 그 화면의 title · body 를 얹는다 - 머리와
-// 스타일을 화면마다 복사하지 않는다.
-//
-// ★ 기동 시 한 번 파싱한다. 파싱 실패는 요청 시각이 아니라 **여기서** 죽어야 한다.
-// ★ 화면마다 따로 파싱한다 - 한 벌로 묶으면 한 화면이 다른 화면의 필드를 실수로 참조해도 파싱이 통과한다.
-var screenBase = template.Must(template.New("screen_base.gohtml").Funcs(screenFuncs).
-	ParseFS(files, "screen_base.gohtml", "palette.gohtml"))
-
-func screenTemplate(file string) *template.Template {
-	return template.Must(template.Must(screenBase.Clone()).ParseFS(files, file))
-}
-
-var screenPages = struct {
+// screenPageSet 은 계정 화면 꼴마다의 템플릿 한 벌이다(전송 정책 함수 값 하나에 묶인 것).
+type screenPageSet struct {
 	login, signup, reset, device, result, admin, removeProject screenPage
-}{
-	login:         screenPage{screenTemplate("login.gohtml"), surface{"로그인 화면", "로그인 화면을"}},
-	signup:        screenPage{screenTemplate("signup.gohtml"), surface{"가입 화면", "가입 화면을"}},
-	reset:         screenPage{screenTemplate("reset.gohtml"), surface{"암호 정하기 화면", "암호 정하기 화면을"}},
-	device:        screenPage{screenTemplate("device.gohtml"), surface{"기기 승인 화면", "기기 승인 화면을"}},
-	result:        screenPage{screenTemplate("result.gohtml"), surface{"결과 화면", "결과 화면을"}},
-	admin:         screenPage{screenTemplate("admin.gohtml"), surface{"관리 화면", "관리 화면을"}},
-	removeProject: screenPage{screenTemplate("remove_project.gohtml"), surface{"프로젝트 지우기 확인 화면", "프로젝트 지우기 확인 화면을"}},
 }
+
+// newScreenPageSet 은 계정 화면의 틀(screen_base.gohtml - 머리 · 스타일 · 공통 조각, 색 토큰, 평문 알림 조각)을 짓고 화면마다 그것을
+// 복제해 그 화면의 title · body 를 얹는다 - 머리와 스타일을 화면마다 복사하지 않는다.
+//
+// ★ 기동 시 한 번 파싱한다(screenPages). 파싱 실패는 요청 시각이 아니라 **여기서** 죽어야 한다.
+// ★ 화면마다 따로 파싱한다 - 한 벌로 묶으면 한 화면이 다른 화면의 필드를 실수로 참조해도 파싱이 통과한다.
+func newScreenPageSet(plaintext bool) *screenPageSet {
+	base := template.Must(template.New("screen_base.gohtml").Funcs(screenFuncs).Funcs(transportFuncs(plaintext)).
+		ParseFS(files, "screen_base.gohtml", "palette.gohtml", "transport.gohtml"))
+	page := func(file, name, object string) screenPage {
+		return screenPage{template.Must(template.Must(base.Clone()).ParseFS(files, file)), surface{name, object}}
+	}
+	return &screenPageSet{
+		login:         page("login.gohtml", "로그인 화면", "로그인 화면을"),
+		signup:        page("signup.gohtml", "가입 화면", "가입 화면을"),
+		reset:         page("reset.gohtml", "암호 정하기 화면", "암호 정하기 화면을"),
+		device:        page("device.gohtml", "기기 승인 화면", "기기 승인 화면을"),
+		result:        page("result.gohtml", "결과 화면", "결과 화면을"),
+		admin:         page("admin.gohtml", "관리 화면", "관리 화면을"),
+		removeProject: page("remove_project.gohtml", "프로젝트 지우기 확인 화면", "프로젝트 지우기 확인 화면을"),
+	}
+}
+
+// screenPages 는 평문 알림이 꺼진 벌(false)과 켜진 벌(true)이다(transportFuncs).
+var screenPages = map[bool]*screenPageSet{false: newScreenPageSet(false), true: newScreenPageSet(true)}
 
 // ResultScriptCSP 는 결과 화면의 인라인 스크립트(한 번 보이는 링크를 브라우저 주소로 절대화한다)의 CSP 원천값(`'sha256-…'`)이다.
 // 계정 화면 렌더러(renderScreen)가 Content-Security-Policy 의 `script-src` 로 싣는다. 스크립트가 막혀도 화면은 성립한다(상대경로가

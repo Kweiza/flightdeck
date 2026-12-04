@@ -11,6 +11,7 @@
 {{define "body"}}
 <main>
   <h1>{{.Title}}</h1>
+  {{template "plaintextBand"}}
   {{with .Message}}<p>{{.}}</p>{{end}}
   {{with .Link}}
   <label>한 번만 보이는 링크
@@ -18,6 +19,7 @@
   </label>
   <p class="hint">지금 복사해 받을 사람에게 전한다. 이 화면을 떠나면 다시 볼 수 없다.</p>
   {{with $.LinkNote}}<p class="hint">{{.}}</p>{{end}}
+  {{template "plaintextLink"}}
   <script>(function () { var i = document.getElementById("once-link"); try { i.value = new URL(i.value, location.href).href; } catch (e) {} })();</script>
   {{end}}
   {{with .Back}}<p><a href="{{.}}">{{or $.BackLabel "돌아간다"}}</a></p>{{end}}

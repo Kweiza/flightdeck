@@ -10,6 +10,7 @@
 {{define "body"}}
 <main>
   <h1>프로젝트 지우기</h1>
+  {{template "plaintextBand"}}
   <p class="sub">프로젝트: <span class="mono">{{.Project}}</span>{{with .Reason}} · 사유: {{.}}{{end}}</p>
   {{with .Blocking}}
   <h2>지우기를 막는 것</h2>

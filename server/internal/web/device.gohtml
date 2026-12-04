@@ -9,6 +9,7 @@
 {{define "body"}}
 <main>
   <h1>기기 승인</h1>
+  {{template "plaintextBand"}}
   {{template "error" .Error}}
   {{with .Preview}}
   <p class="sub">승인하면 이 기기가 이 계정의 기기 토큰을 받는다.</p>
@@ -21,6 +22,7 @@
     <tr><th>대상</th><td>{{.Target}}</td></tr>
   </table>
   <p class="hint">터미널에 뜬 코드와 같을 때만 승인한다.</p>
+  {{template "plaintextDevice"}}
   <form method="post" action="{{$.ApproveAction}}" class="stack">
     <input type="hidden" name="user_code" value="{{.UserCode}}">
     <button type="submit">승인한다</button>

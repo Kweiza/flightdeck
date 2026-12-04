@@ -31,6 +31,9 @@ func TestJudgeScreenOrigin(t *testing.T) {
 		{"Sec-Fetch-Site 가 same-site — 형제 서브도메인이다", "", "same-site", false},
 		{"Origin 이 깨졌다", "://", "same-origin", false},
 		{"Origin 이 호스트 없는 값", "null", "same-origin", false},
+		// 평문 출처(http://사설 IP)의 브라우저는 Sec-Fetch-Site 를 안 싣는다 - Origin 이 null 이면(no-referrer 문서 · 불투명 출처) 그 한
+		// 줄만으로 갈래가 서므로 닫힌 쪽이어야 한다. 계정 화면은 strict-origin 이라 평문 → 평문 폼에 null 이 안 생긴다.
+		{"Sec-Fetch-Site 없이 Origin 이 null", "null", "", false},
 
 		// ★ 이 둘이 이 시험의 존재 이유다. 한 축만 맞춰서는 못 통과한다.
 		{"Sec-Fetch-Site 만 맞추고 Origin 은 남의 것", "https://evil.example", "same-origin", false},

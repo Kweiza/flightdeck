@@ -149,6 +149,15 @@ func serveAPIOptions(token string, ratePerMinute int, log *slog.Logger, ac authC
 	return opt
 }
 
+// serveScreenOptions 는 보드(web.New)와 계정 화면(web.Screens - serveAPIOptions)이 함께 받는 화면 옵션 한 벌이다. 순수 함수다.
+//
+// ★ 순수로 뽑은 까닭은 serveAPIOptions 와 같다 - 옵션 하나가 빠지면 화면은 멀쩡히 뜨고 실패가 **조용하다**(FD_LANG=en 인데 폼만 한국어,
+// plaintext-private 인데 「평문 전송 중」 띠 · 암호 칸 경고가 없다). 이 조립을 시험이 잰다(TestServeScreenOptionsCarryTransport).
+// ★ 전송 정책은 기동 판정(judgeServeStart)이 낸 그 값(ac.TLS)이다 - api 의 전송 관문 · 관리 화면 설정 표가 받는 것과 같은 한 벌이다.
+func serveScreenOptions(log *slog.Logger, env func(string) (string, bool), ac authConfig) []web.Option {
+	return []web.Option{web.WithLogger(log), web.WithLang(lang.FromEnv(env)), web.WithTransport(ac.TLS)}
+}
+
 func buildHandler(svc *service.Service, webH http.Handler, opt api.Options) api.Handler {
 	opt.Fallback = webH
 	return api.NewServer(svc, opt)
@@ -523,8 +532,8 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	//   git 을 다시 돌면 보드가 카드 수에 비례해 느려진다(service/derive_cache.go 머리말의 실측).
 	//   판정 자리(pick · amend · finish)는 이 설정과 무관하게 언제나 지금 읽는다.
 	svc := service.New(st, log, service.WithScreenSnapshots(service.ScreenRefreshAfter, service.ScreenMaxAge, service.ScreenWait))
-	// 화면 옵션 한 벌 — 대시보드와 로그인 화면이 함께 쓴다(serveAPIOptions 의 screenOpts).
-	screenOpts := []web.Option{web.WithLogger(log), web.WithLang(lang.FromEnv(env))}
+	// 화면 옵션 한 벌 - 보드와 계정 화면이 함께 쓴다(serveAPIOptions 의 screenOpts).
+	screenOpts := serveScreenOptions(log, env, ac)
 	webH := web.New(svc, screenOpts...)
 	// ★ watcher 를 buildHandler 보다 먼저 만든다 — api.Options.SelfUpdate 콜백이
 	// 감시기의 Status() 를 물어야 하므로, 조립 시점에 감시기가 이미 있어야 한다.

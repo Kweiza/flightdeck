@@ -301,6 +301,19 @@ var catalog = [][2]string{
 	{"토큰이나 로그인 코드를 적어라", "Enter the token or a login code"},
 	{"로그인 코드를 적어라", "Enter a login code"},
 
+	// ── 평문 전송 알림(web/transport.gohtml - 보드 머리 표지 · 계정 화면 띠 · 비밀을 넣는 자리의 문장)과 관리 화면 설정 표의 전송 줄
+	// (api 의 transportSettings). 문장 안에 「암호」「토큰」 낱말이 있어 낱말 규칙(표 맨 끝)보다 앞이다.
+	{"이 서버는 인증서 없이 HTTP 로 받는다. 같은 망에서 엿듣는 쪽에게는 주고받는 암호 · 토큰 · 쿠키가 그대로 보인다.", "This server takes plain HTTP without a certificate. Anyone listening on the same network sees the passwords, tokens and cookies sent back and forth."},
+	{"이 암호는 암호화 없이 망을 지난다. 다른 곳에서 쓰는 암호를 쓰지 마라.", "This password crosses the network unencrypted. Do not use a password you use anywhere else."},
+	{"승인하면 이 기기의 토큰이 암호화 없이 내려간다.", "If you approve, this device's token is sent to it unencrypted."},
+	{"초대 · 재설정 링크의 토큰은 요청 줄에 그대로 실린다. 받는 사람이 링크를 열 때 같은 망에서 엿듣는 쪽에게 그 토큰이 보인다.", "The token in an invite or reset link travels as-is in the request line. When the recipient opens the link, anyone listening on the same network sees that token."},
+	{"평문 전송 중", "Unencrypted connection"},
+	{"FD_ALLOWED_HOSTS - plaintext-private 에서 받는 Host 이름이다(사설 IP · localhost 는 적지 않아도 받는다). 다른 모드는 Host 를 보지 않는다", "FD_ALLOWED_HOSTS - Host names accepted under plaintext-private (private IPs and localhost are accepted without listing). Other modes do not check Host"},
+	{"이 프로세스가 뜬 뒤 전송 정책이 자격증명을 보기 전에 거절한 요청 수다(/metrics 의 flightdeck_transport_refused_total). peer_outside 가 늘면 받는 범위 밖에서 이 포트에 닿는 길이 있다", "Requests the transport policy refused before looking at credentials since this process started (flightdeck_transport_refused_total on /metrics). If peer_outside grows, this port is reachable from outside the accepted range"},
+	{"받는 Host 이름", "Accepted Host names"},
+	{"전송 모드", "Transport mode"},
+	{"전송 거절", "Transport refusals"},
+
 	// ── fd doctor (cmd/fd/cmds.go 의 runDoctor 와 그것이 부르는 축들) ──
 	// ★ 축 설명은 줄 안의 **조각**으로 옮긴다(「✗ NAME 관측 안 됨 — <설명>」). 긴 문장이 먼저,
 	// 줄머리 조각(「응답 캐시 」·「머신 」)이 나중이다 — 거꾸로면 조각이 문장의 일부를 먼저 먹는다.

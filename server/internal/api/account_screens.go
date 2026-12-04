@@ -554,18 +554,46 @@ func (s *server) adminSettings() []screen.AdminSetting {
 	if _, ok := s.opt.Mailer.(mail.Screen); !ok {
 		mailer = "메일로 보낸다(실패하면 화면에 보인다)"
 	}
-	tls := string(s.opt.TLS.Mode)
-	if tls == "" {
-		tls = string(auth.TLSOff)
-	}
-	return []screen.AdminSetting{
+	out := []screen.AdminSetting{
 		{Name: "인증 단계", Value: string(s.opt.AuthMode), Note: "FD_AUTH"},
 		{Name: "가입", Value: "초대만", Note: "관리자가 낸 초대 링크로만 계정을 만든다"},
-		{Name: "TLS", Value: tls, Note: "FD_TLS"},
-		{Name: "링크 전하기", Value: mailer},
-		{Name: "첨부 상한", Value: "미적용", Note: "이 판은 첨부를 받지 않는다"},
-		{Name: "요청 본문 상한", Value: strconv.FormatInt(s.opt.MaxBodyBytes, 10) + " 바이트"},
-		{Name: "시도 한도", Value: fmt.Sprintf("요청자마다 분당 %d회 · 계정마다 분당 %d회", attemptPerMinute, attemptTargetPerMinute)},
+	}
+	out = append(out, transportSettings(s.opt.TLS, s.met.transportRefused())...)
+	return append(out,
+		screen.AdminSetting{Name: "링크 전하기", Value: mailer},
+		screen.AdminSetting{Name: "첨부 상한", Value: "미적용", Note: "이 판은 첨부를 받지 않는다"},
+		screen.AdminSetting{Name: "요청 본문 상한", Value: strconv.FormatInt(s.opt.MaxBodyBytes, 10) + " 바이트"},
+		screen.AdminSetting{Name: "시도 한도", Value: fmt.Sprintf("요청자마다 분당 %d회 · 계정마다 분당 %d회", attemptPerMinute, attemptTargetPerMinute)},
+	)
+}
+
+// transportSettings 는 관리 화면 설정 표의 전송 세 줄이다: 전송 모드(FD_TLS) · 받는 Host 이름(FD_ALLOWED_HOSTS) · 이유별 전송 거절 수.
+// 순수 함수다. refused 는 지표의 전송 거절 계수 사본이다(metrics.transportRefused).
+//
+// ★ 모드로 줄을 가르지 않는다 - 「평문인가」의 판정은 auth.PlaintextOnScreens 한 자리이고(띠 · 자리 문장), 이 표는 값을 있는 그대로
+// 보인다. 다른 모드의 허용 이름은 기동 판정(auth.ParseTLS)이 막으므로 늘 비어 있다.
+// ★ 거절 수는 이유 코드를 늘 다 싣는다(0 포함, /metrics 와 같은 순서 transportCodesOf) - 빠진 이유가 「0 건」인지 「안 잰다」인지 섞이지
+// 않게. 주소 · Host 값은 계수에 없다.
+func transportSettings(p auth.TLSPolicy, refused map[string]uint64) []screen.AdminSetting {
+	mode := string(p.Mode)
+	if mode == "" {
+		mode = string(auth.TLSOff)
+	}
+	hosts := "없음"
+	if len(p.Hosts) > 0 {
+		hosts = strings.Join(p.Hosts, " · ")
+	}
+	counts := make([]string, 0, len(auth.TransportCodes))
+	for _, code := range transportCodesOf(refused) {
+		counts = append(counts, code+" "+strconv.FormatUint(refused[code], 10))
+	}
+	return []screen.AdminSetting{
+		{Name: "전송 모드", Value: mode, Note: "FD_TLS"},
+		{Name: "받는 Host 이름", Value: hosts,
+			Note: "FD_ALLOWED_HOSTS - plaintext-private 에서 받는 Host 이름이다(사설 IP · localhost 는 적지 않아도 받는다). 다른 모드는 Host 를 보지 않는다"},
+		{Name: "전송 거절", Value: strings.Join(counts, " · "),
+			Note: "이 프로세스가 뜬 뒤 전송 정책이 자격증명을 보기 전에 거절한 요청 수다(/metrics 의 flightdeck_transport_refused_total). " +
+				"peer_outside 가 늘면 받는 범위 밖에서 이 포트에 닿는 길이 있다"},
 	}
 }
 

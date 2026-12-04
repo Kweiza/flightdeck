@@ -2,11 +2,15 @@ package main
 
 import (
 	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/web"
 )
 
 // TestReadAuthConfigPlaintextPrivate 는 새 값의 기동 판정 이음매다: accounts 와 함께면 뜨고 FD_ALLOWED_HOSTS 가 정책에 실린다. 전환
@@ -123,5 +127,44 @@ func TestServeLogsThePlaintextWarning(t *testing.T) {
 	if code, logs := serveUntilBind(t, map[string]string{"FD_TLS": "plaintext-private", "FD_TOKEN": "plain-shared-secret"}); code != 2 ||
 		!strings.Contains(logs, "FD_AUTH=accounts 에서만") || strings.Contains(logs, "서버를 띄우지 못했다") {
 		t.Fatalf("전환 단계의 새 값이 안 섰다(%d): %s", code, logs)
+	}
+}
+
+// TestServeScreenOptionsCarryTransport 는 runServe 의 화면 옵션 한 벌(serveScreenOptions)이 기동 판정의 전송 정책을 보드(web.New)와 계정
+// 화면(serveAPIOptions 의 Screens) **둘 다**에 싣는다는 것이다: plaintext-private 면 보드 머리 표지 · 로그인 화면 띠 · 암호 칸 문장이 있고,
+// 다른 정책이면 없다. 언어도 같은 한 벌이다(FD_LANG=en 이면 그 알림이 영어다).
+//
+// ★ 이 배선이 빠지면 서버는 멀쩡히 뜨고 화면 시험(web 을 직접 부른다)도 초록인데 평문 서버의 화면에만 경고가 없다 - 조용한 실패라 이
+// 조립 자리에서 잰다.
+func TestServeScreenOptionsCarryTransport(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		env   map[string]string
+		plain bool
+		label string
+	}{
+		{"plaintext-private", map[string]string{"FD_AUTH": "accounts", "FD_TLS": "plaintext-private"}, true, "평문 전송 중"},
+		{"plaintext-private · en", map[string]string{"FD_AUTH": "accounts", "FD_TLS": "plaintext-private", "FD_LANG": "en"}, true, "Unencrypted connection"},
+		{"off", map[string]string{"FD_AUTH": "accounts"}, false, "평문 전송 중"},
+		{"proxy", map[string]string{"FD_AUTH": "accounts", "FD_TLS": "proxy", "FD_TRUSTED_PROXY": "10.0.0.0/8"}, false, "평문 전송 중"},
+	} {
+		ac, err := readAuthConfig(envMap(c.env), "127.0.0.1:7420")
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		opts := serveScreenOptions(slog.Default(), envMap(c.env), ac)
+		board := httptest.NewRecorder()
+		web.New(nil, opts...).ServeHTTP(board, httptest.NewRequest(http.MethodGet, "/", nil))
+		login := httptest.NewRecorder()
+		serveAPIOptions("", 0, slog.Default(), ac, nil, nil, opts).Screens.Render(login, httptest.NewRequest(http.MethodGet, "/", nil),
+			http.StatusUnauthorized, web.LoginView{Next: "/", Action: "./login", Password: true})
+		for what, doc := range map[string]string{"보드": board.Body.String(), "로그인 화면": login.Body.String()} {
+			if got := strings.Contains(doc, c.label); got != c.plain {
+				t.Errorf("%s: %s 에 평문 알림 %q 가 %v 다 - %v 여야 한다", c.name, what, c.label, got, c.plain)
+			}
+		}
+		if got := strings.Contains(login.Body.String(), `class="plain-hint"`); got != c.plain {
+			t.Errorf("%s: 로그인 화면 암호 칸의 평문 문장이 %v 다", c.name, got)
+		}
 	}
 }

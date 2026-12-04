@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -269,6 +270,14 @@ func (m *metrics) incTransportRefused(code string) {
 
 // incPrincipal 은 게이트를 지난 요청 1건을 그 주체 갈래로 센다.
 func (m *metrics) incPrincipal(k auth.Kind) { m.mu.Lock(); m.snap.Principals[k]++; m.mu.Unlock() }
+
+// transportRefused 는 전송 거절 계수(이유 코드 → 수)의 사본이다 - 관리 화면의 설정 표가 읽는다(transportSettings). /metrics 의 snapshot 과
+// 같은 잠금 · 같은 맵이라 두 표면의 수가 갈리지 않는다.
+func (m *metrics) transportRefused() map[string]uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.snap.TransportRefused)
+}
 
 // snapshot 은 렌더링에 넘길 값 사본이다. 맵을 복사하지 않으면
 // 렌더링 중에 다른 요청이 같은 맵을 쓴다.

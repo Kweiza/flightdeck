@@ -22,8 +22,13 @@ import (
 // BoardFile 은 보드 페이지 원본의 자리다(files 안).
 const BoardFile = "assets/board/index.html"
 
-// boardTpl 은 보드 페이지다. 색 토큰(palette)을 계정 화면과 함께 쓰려고 템플릿으로 읽는다 - 데이터 칸은 없다.
-var boardTpl = template.Must(template.New("index.html").ParseFS(files, BoardFile, "palette.gohtml"))
+// boardTpls 는 보드 페이지다. 색 토큰(palette)과 평문 알림 조각(transport)을 계정 화면과 함께 쓰려고 템플릿으로 읽는다 - 데이터 칸은 없다.
+// 평문 알림이 꺼진 벌(false)과 켜진 벌(true)을 기동 때 짓는다(transportFuncs).
+var boardTpls = map[bool]*template.Template{false: newBoardTpl(false), true: newBoardTpl(true)}
+
+func newBoardTpl(plaintext bool) *template.Template {
+	return template.Must(template.New("index.html").Funcs(transportFuncs(plaintext)).ParseFS(files, BoardFile, "palette.gohtml", "transport.gohtml"))
+}
 
 // boardDoc 은 처리기 하나가 내는 보드 문서와 그 CSP 다.
 type boardDoc struct {
@@ -32,10 +37,10 @@ type boardDoc struct {
 }
 
 // newBoardDoc 은 언어 경계(lang.HTML)까지 지난 문서와 그 CSP 를 짓는다. 영어 화면은 스크립트 안 글자도 옮겨지므로(lang.HTML 의 jsCatalog)
-// 해시는 옮긴 뒤의 문서로 잰다.
-func newBoardDoc(l lang.Lang) boardDoc {
+// 해시는 옮긴 뒤의 문서로 잰다. 평문 표지(plaintext)는 기동 때 문서에 들어간다 - 요청마다 덩이를 더하면 해시가 문서와 갈린다.
+func newBoardDoc(l lang.Lang, plaintext bool) boardDoc {
 	var buf bytes.Buffer
-	if err := boardTpl.Execute(&buf, nil); err != nil {
+	if err := boardTpls[plaintext].Execute(&buf, nil); err != nil {
 		panic("보드 페이지를 렌더하지 못했다: " + err.Error())
 	}
 	body := l.HTML(buf.Bytes())
