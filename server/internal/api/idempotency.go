@@ -144,6 +144,17 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 			Reason: "사람 동작은 노트(판단)를 남긴다 — 판단은 추가 전용이라, 재기동 뒤의 재시도가 같은 고르기 · 댓글을 " +
 				"두 번 남기면 안 지워진다"}
 
+	// 서버 보드의 화면 쓰기 둘(handlers_ui.go)도 같은 축이다. 사람 동작은 REST /act 와 같은 노트를, 새 카드는 **서버가 지은 id** 로
+	// 항목을 남긴다 - PK 가 같은 요청의 두 번째 등록을 못 막으므로(재시도마다 새 id) 재기동 뒤 재시도는 카드를 하나 더 만든다.
+	// 담당자 · 표시 축(/ui/assign · /ui/project-view)은 값 쓰기라 REST assign · /actions/project-view 와 같이 메모리 표다(기본 가지).
+	case post && len(seg) == 2 && seg[0] == "ui" && seg[1] == "act":
+		return PersistVerdict{Persist: true,
+			Reason: "화면의 사람 동작은 REST /act 와 같은 노트(판단)를 남긴다 — 판단은 추가 전용이라 중복이 안 지워진다"}
+
+	case post && len(seg) == 2 && seg[0] == "ui" && seg[1] == "add":
+		return PersistVerdict{Persist: true,
+			Reason: "새 카드의 id 는 서버가 요청마다 짓는다 — PK 가 중복을 못 막아, 재기동 뒤의 재시도가 카드를 하나 더 만든다"}
+
 	// 서브 프로젝트 쓰기는 개정(추가 전용)을 남기지만 **일부러 안 남긴다** - 개정 행에 멱등 키 · 지문을 같은 트랜잭션으로 쓰므로 그
 	// 행이 재기동을 넘는 정본이다(KeepIdemResponse 도 이 라우트의 응답을 메모리 표에조차 안 남긴다).
 	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "projects" && seg[4] == "subprojects":

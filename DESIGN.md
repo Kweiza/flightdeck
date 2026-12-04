@@ -1625,6 +1625,7 @@ POST   /items/{id}/parent           (카드의 부모 바꾸기 · 떼기 - `fd 
 GET    /dashboard.json              GET    /notices      (꼬리 전용)  POST /sessions/{id}/prescriptions (세션 카드 파생 안 돎)
 GET    /events        (SSE)         GET    /healthz
 GET    /ui/projects.json            GET    /ui/board.json?project&done  GET /ui/item.json?project&id  (접두 밖: 서버 보드 페이지의 화면 데이터 - 쿠키가 통하는 화면 경로, 읽기만. 아래 「서버 보드」)
+POST   /ui/act                      POST   /ui/assign    POST /ui/add    POST /ui/project-view  (접두 밖: 서버 보드의 화면 쓰기 - 쿠키 + 같은 출처, Authorization 머리 거절. REST 의 /act · /assign · 등록 · 대시보드 핀 · 보관과 같은 서비스 · 처리 함수. 아래 「서버 보드」)
 GET    /metrics
 GET|POST /login                     POST   /logout       (화면 로그인: 로그인 이름 · 암호나 로그인 코드, 전환 단계면 FD_TOKEN 도 - 아래 ★. 모든 갈래가 시도 한도 뒤다)
 POST   /admin/bootstrap             (접두 밖: 관리자 0명일 때 FD_TOKEN 으로 첫 관리자와 그 로그인 코드를 낸다. 응답이 비밀이라 멱등 표 밖)
@@ -2188,11 +2189,11 @@ flightdeck 안쪽(이벤트 여섯의 async·이름·SessionEnd 의 폭)을 계�
 
 **빌드 없는 HTML 문제가 통째로 소멸한다.** 값이 DB 에 있고 렌더가 서버면 텍스트 경계라는 개념 자체가 없다.
 
-### 서버 보드 - 칸반 · 내 차례 · 카드 상세 읽기 (2026-12-04)
+### 서버 보드 - 칸반 · 내 차례 · 카드 상세 · 화면 쓰기 (2026-12-04)
 
-Python 보드(`board/`)를 서버 안으로 들이는 첫 판이다. 페이지는 `GET /` 의 정적 문서 하나(`internal/web/assets/board/index.html`, go:embed,
+Python 보드(`board/`)를 서버 안으로 들이는 판이다. 페이지는 `GET /` 의 정적 문서 하나(`internal/web/assets/board/index.html`, go:embed,
 스크립트도 그 안 - 빌드 도구 없음)이고, 데이터는 화면 데이터 경로 셋(`/ui/projects.json` · `/ui/board.json` · `/ui/item.json`, api 의
-`handlers_ui.go`)에서 읽는다. 쓰기는 아직 없다 - 고르기 · 했어 · 옮기기 · 댓글 · 담당자 · 새 카드는 다음 판이 `/ui/*` 쓰기로 `HumanAct` 에 잇는다.
+`handlers_ui.go`)에서 읽는다. 쓰기는 화면 쓰기 경로 넷이다(아래 「화면 쓰기」).
 
 - **판정은 서버가 한다.** 열 · 표지 · 카드 본문은 `board.CardOf` · `MarkOf` · `ViewOf`(MCP show/board 와 같은 함수), 사람 축은
   `board.PeopleOf`, 내 차례는 `board.MyTurn` 이다. 화면은 받은 값으로 거르고 그릴 뿐 열을 다시 짓지 않는다.
@@ -2203,14 +2204,39 @@ Python 보드(`board/`)를 서버 안으로 들이는 첫 판이다. 페이지�
   `?view=all` 로 끈다. 계정 없는 주체(전환 단계의 공용 토큰)는 사람으로 못 거르므로 사람 차례 카드를 모두 낸다 - 화면이 그 까닭을 말한다.
 - **열람 범위**는 REST 와 같다: 인증 주체면 읽는다(서버 하나 = 팀 하나), 질의는 `GateTargetProject` 가 돌려준 프로젝트의 행만 읽는다.
   `/ui/` 는 쿠키가 통하는 화면 경로라 `JudgeScreenPath` · `JudgeScreenWrite` 가 접두 목록 하나(`screenPathPrefixes`)를 함께 본다 -
-  다음 판의 쓰기가 생기는 순간 출처 대조 · 화면 주체(기기 Bearer 거절)를 함께 탄다. 읽기는 기기 Bearer 도 받는다.
+  쓰기는 출처 대조 · 화면 주체를 함께 탄다. 읽기는 기기 Bearer 도 받는다. 모든 `/ui/*` 응답(읽기 · 쓰기)은 `Cache-Control: no-store` 다 -
+  처리기마다 첫 문장(`uiNoStore`)이고, 시험이 소스의 `/ui/` 등록을 훑어 빠진 처리기를 잡는다.
 - **갱신**: 화면 SSE(`events?project=`)는 「다시 읽어라」는 신호다 - 사건은 300 ms 묶어 칸반(열린 상세면 상세도)을 다시 읽는다. SSE 가
   열려 있으면 안전 폴링 60 초, 없거나 끊기면 30 초, 읽기 실패는 30 → 60 → 120 → 240 → 300 초로 물러나고 성공하면 되돌린다. 401 이면
   멈추고 다시 로그인을 말한다. 숨은 탭은 건너뛰고 다시 보일 때 곧바로 읽는다. 늦게 온 옛 답은 요청 순번 · 프로젝트로 버린다.
 - **문서는 문자열을 HTML 로 읽지 않는다.** 카드 본문 · 판단은 남이 쓴 글이라 DOM 을 `createElement` · `textContent` 로만 짓고, 마크다운도
   마디 배열(`mdTree`)을 DOM 으로 옮긴다. 링크는 절대 http · https 만 건다. CSP 는 렌더가 끝난 문서에서 잰 인라인 스크립트 · 스타일 해시만
   허용한다(`default-src 'none'`, `connect-src 'self'`). 경로는 전부 상대 경로다 - 리버스 프록시의 경로 접두 뒤에서도 맞는다.
-- 스크립트의 순수 덩이(마크다운 · 거르기 · 갱신 물러남)는 두 표지 문장 사이에 있고, 시험이 그 덩이만 떼어 node 로 돈다.
+- 스크립트의 순수 덩이(마크다운 · 거르기 · 갱신 물러남 · 쓰기의 키 장부 · 응답 갈래)는 두 표지 문장 사이에 있고, 시험이 그 덩이만 떼어
+  node 로 돈다.
+
+**화면 쓰기.** `POST /ui/act`(고르기 · 했어 · 옮기기 · 댓글) · `/ui/assign`(담당자) · `/ui/add`(새 카드) · `/ui/project-view`(핀 · 보관)다.
+새 쓰기 길은 없다: REST 처리기와 화면 처리기가 같은 처리 함수(`serveHumanAct` · `serveAssign` · `serveAddItem`)로 같은 서비스
+(`HumanAct` · `Assign` · `AddItem`)를 부르고, 핀 · 보관은 대시보드의 `/actions/project-view` 와 함께 `service.SetProjectView` 하나를 쓴다
+(관리자 판정 · 읽기 · 쓰기가 한 Tx). 카드 좌표는 본문의 `project` · `id` 다(id 에 `/` 가 들 수 있어 item.json 이 질의로 받는 것과 같다).
+
+- **화면 주체만 쓴다.** 쿠키 + 같은 출처(`Origin` · `Sec-Fetch-Site`)이고, `Authorization` 머리를 실은 요청은 기기 토큰이든 전환 단계의
+  공용 토큰이든 403 `account_screen_only` 다 - 게이트가 `Principal.Bearer` 를 판정마다 채우고 `auth.JudgeScreenWriter` 하나가 거른다.
+  공용 토큰은 쿠키로 와도 Bearer 로 와도 같은 종류(shared)라 종류만으로는 못 가른다 - 머리로 실은 자동화가 출처 머리만 지어 붙이면
+  via=web 판단을 낼 수 있었다. 같은 판정이라 `/actions/*` 도 함께 닫힌다. 행위자는 주체에서 온다(본문에 행위자 칸 없음).
+- **화면이 본 표지를 싣는다.** 고르기 · 했어는 상세의 `view`(rev · column · turn · human_state), 옮기기는 rev · column 이다 - 칸반 끌어 놓기는
+  끌기 시작 때 묶은 카드의 `mark` 를 싣는다. 409 가 싣는 `current` 의 rev 가 본 rev 와 같으면 표지만 갈아 끼워 다시 그리고(본문이 그대로다),
+  다르면 상세 · 칸반을 다시 읽는다 - 표지만 바꾸면 옛 본문에 새 rev 를 실어 보내게 된다. 성공 응답의 `view` 가 곧 다음 기대값이다.
+  고르기는 보기 단추 → 확정 줄(그때 본 rev · turn 과 함께, 표지가 바뀌면 사라진다) → 확정의 두 걸음이다. 끄는 동안 오는 다시 읽기는 칸반을
+  다시 짓지 않는다(끌던 카드가 문서에서 빠지면 브라우저가 끌기를 취소한다) - 끌기가 끝나면 한 번 그린다.
+- **멱등.** 클릭마다 `Idempotency-Key: ui-<32 hex>` 다. 결과 모름(닿지 못함 · 본문을 못 읽음)이면 같은 요청의 다음 클릭이 같은 키를 다시
+  쓰고(서버가 재생한다 - 두 번 쓰지 않는다), 확정 응답을 받으면 버린다. 자동 재시도는 없다. 서버는 `/ui/act` · `/ui/add` 를 영속으로
+  남기고(새 카드 id 는 서버가 지어 PK 가 중복을 못 막는다), 재생 앞 재인가(`ReplayRule`)는 처음 처리와 같은 자리(본문 id)에서 같은 함수로
+  입력을 짓는다. current 를 싣는 409 는 REST 처럼 남기지 않는다.
+- **새 카드**는 `board.AskCard` 가 칸을 짓는다: id `ask-<UTC 날짜>-<시각>-<6 hex>`, 꼬리표 `status:human-ask`(조정 세션 차례), 본문이 비면
+  제목이다. 만든 사람은 주체의 계정이다.
+- **담당자 보기**는 `/ui/projects.json` 의 `accounts`(켜진 계정 · 로그인 순)다. 고를 수 있는지는 표시일 뿐이고 `Assign` 이 쓰기 Tx 안에서
+  다시 잰다. 핀 · 보관 단추는 관리 링크와 같은 판정(`links.admin`)으로만 보이고, 서버가 다시 잰다.
 
 ### 관리자 화면 - 초대 가입 · 암호 정하기 · 기기 승인 · 관리
 

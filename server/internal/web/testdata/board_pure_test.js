@@ -268,6 +268,73 @@ test("backoff 표", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 9].map(P.backoff), [0, 30000, 60000, 120000, 240000, 300000, 300000]);
 });
 
+// ---- 2차: 화면 쓰기의 순수 몫 ----
+
+test("옮길 열: 끝남은 없고 지금 열은 빠진다", () => {
+  assert.deepEqual([...P.moveTargets("waiting")], ["owner", "running"]);
+  assert.deepEqual([...P.moveTargets("owner")], ["waiting", "running"]);
+  assert.deepEqual([...P.moveTargets("done")], ["waiting", "owner", "running"]);
+  assert.equal(P.moveTargets("").indexOf("done"), -1);
+});
+
+test("고르기 · 했어 단추는 사람 차례(todo)이고 이 차례에 아직 안 남았을 때만", () => {
+  assert.equal(P.canAct({ human_state: "todo", acted: false }), true);
+  assert.equal(P.canAct({ human_state: "todo", acted: true }), false);
+  assert.equal(P.canAct({ human_state: "done", acted: false }), false);
+  assert.equal(P.canAct({ human_state: "", acted: false }), false);
+  assert.equal(P.canAct(null), false);
+  assert.equal(P.canAct(undefined), false);
+});
+
+test("멱등 키는 ui- 와 32 hex 이고 바이트를 그대로 옮긴다", () => {
+  const k = P.newKey((b) => { for (let i = 0; i < b.length; i++) b[i] = i * 17; });
+  assert.match(k, /^ui-[0-9a-f]{32}$/);
+  assert.equal(k, "ui-00112233445566778899aabbccddeeff");
+  assert.equal(P.newKey((b) => b.fill(0)), "ui-" + "0".repeat(32));
+});
+
+test("키 장부: 결과 모름의 키는 같은 요청에 다시 쓰고, 확정되면 버리고, 다른 요청은 새 키다", () => {
+  let n = 0;
+  const book = P.makeKeyBook(() => "k" + (++n));
+  assert.equal(book.take("a"), "k1");
+  assert.equal(book.held("a"), true);
+  assert.equal(book.take("a"), "k1"); // 결과 모름 뒤 같은 요청 - 같은 키
+  assert.equal(book.take("b"), "k2"); // 본문이 다르면 다른 요청
+  book.settle("a");
+  assert.equal(book.held("a"), false);
+  assert.equal(book.take("a"), "k3"); // 확정 뒤 같은 단추는 새 요청
+  assert.equal(book.held("constructor"), false);
+  assert.equal(book.take("constructor"), "k4"); // 원형의 이름도 그냥 서명이다
+});
+
+test("쓰기 응답의 갈래: 성공 · 지금 표지 거절 · 확정 거절 · 결과 모름", () => {
+  const err = (code, current) => ({ error: current ? { code, message: "m", current } : { code, message: "m" } });
+  assert.equal(P.outcome({ status: 200, body: { view: {} } }), "ok");
+  assert.equal(P.outcome({ status: 201, body: { item: {} } }), "ok");
+  assert.equal(P.outcome({ status: 409, body: err("rev_mismatch", { rev: 2 }) }), "conflict");
+  assert.equal(P.outcome({ status: 409, body: err("idempotency_key_reused") }), "refused"); // current 없는 409 는 그냥 거절
+  assert.equal(P.outcome({ status: 403, body: err("account_screen_only") }), "refused");
+  assert.equal(P.outcome({ status: 0, body: null }), "unknown"); // 닿지 못함
+  assert.equal(P.outcome({ status: 502, body: null }), "unknown"); // 상태는 왔는데 본문을 못 읽음
+  assert.equal(P.outcome({ status: 500, body: { nope: 1 } }), "unknown");
+  assert.equal(P.outcome(null), "unknown");
+});
+
+test("409 의 지금 표지는 개정 번호가 같을 때만 그대로 쓴다", () => {
+  assert.equal(P.adoptCurrent({ rev: 3, column: "owner" }, { rev: 3, column: "running", turn: 2 }), true);
+  assert.equal(P.adoptCurrent({ rev: 3, column: "owner" }, { rev: 4, column: "owner" }), false);
+  assert.equal(P.adoptCurrent(null, { rev: 3 }), false);
+  assert.equal(P.adoptCurrent({ rev: 3 }, undefined), false);
+});
+
+test("댓글 보내기 키는 ⌘/Ctrl+Enter 이고 한글 조합 중에는 아니다", () => {
+  assert.equal(P.isSubmitKey({ key: "Enter", metaKey: true }), true);
+  assert.equal(P.isSubmitKey({ key: "Enter", ctrlKey: true }), true);
+  assert.equal(P.isSubmitKey({ key: "Enter" }), false);
+  assert.equal(P.isSubmitKey({ key: "Enter", metaKey: true, isComposing: true }), false);
+  assert.equal(P.isSubmitKey({ key: "a", ctrlKey: true }), false);
+});
+
 (async () => {
   for (const [name, f] of tests) {
     try {

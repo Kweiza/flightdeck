@@ -833,6 +833,12 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/items/a%2Fb/parent", replayItemParent},
 		{http.MethodGet, "/api/v1/items/x/parent", replayAsIs},
 		{http.MethodPost, "/api/v1/items/x/parents", replayAsIs},
+		// 서버 보드의 화면 쓰기 - 카드 id 는 본문에 있어 경로에 없다(재인가가 본문 id 로 짓는다, replayActInput · replayAssignInput).
+		{http.MethodPost, uiActPath, replayNeedsHumanAct},
+		{http.MethodPost, uiAssignPath, replayNeedsAssign},
+		{http.MethodPost, uiProjectViewPath, replayNeedsAdmin},
+		{http.MethodPost, uiAddPath, replayAsIs},
+		{http.MethodGet, "/ui/board.json", replayAsIs},
 	} {
 		r := httptest.NewRequest(c.method, c.target, nil)
 		_, pattern := e.srv.mux.Handler(r)

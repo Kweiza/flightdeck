@@ -1,25 +1,127 @@
 package api
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// 서버 보드(GET / 의 index.html)가 읽는 화면 데이터 경로다 - /ui/ 아래(JudgeScreenPath 가 쿠키를 인정하고, 쓰기면 withScreenWrite 가 출처 ·
-// 화면 주체를 잰다 - 접두 목록 screenPathPrefixes 하나). 셋 다 읽기만 한다(세션 · 항목 · 이벤트 0).
+// 서버 보드(GET / 의 index.html)의 화면 경로다 - /ui/ 아래(JudgeScreenPath 가 쿠키를 인정하고, 쓰기면 withScreenWrite 가 출처 ·
+// 화면 주체를 잰다 - 접두 목록 screenPathPrefixes 하나). 읽기 셋(projects · board · item.json)은 세션 · 항목 · 이벤트를 안 쓰고, 쓰기
+// 넷(act · assign · add · project-view)은 **새 쓰기 길이 아니다** - REST 와 같은 서비스(HumanAct · Assign · AddItem · SetProjectView)를
+// 같은 처리 함수(serveHumanAct · serveAssign · serveAddItem)로 부른다.
 //
 // ★ 데이터는 service 의 칸반 · 카드 상세 그대로다 - 화면이 판정을 새로 짓지 않게, 열 · 표지 · 사람 축 · 내 차례를 서버가 정해 싣는다.
 // ★ 오류 분류 · 액세스 로그 · 계측은 REST 와 한 길(s.fail · writeJSON)이다 - 화면 데이터라고 다른 오류 꼴을 두지 않는다.
+// ★ 카드 좌표는 본문(쓰기) · 질의(읽기)의 project · id 다 - 항목 id 에 / 가 들 수 있다.
+// ★ 모든 /ui/ 응답은 Cache-Control: no-store 다(uiNoStore) - 사람 · 카드 상태라 공유 캐시 · 브라우저 캐시에 남기지 않는다. 시험은
+//   등록된 /ui/ 라우트 전부를 소스에서 훑어 잰다(하나 빠지면 빨갛다).
 
-// 화면 데이터 경로다. 라우트 표(routes)에는 글자 그대로 적는다.
+// 화면 경로다. 라우트 표(routes)에는 글자 그대로 적는다.
 const (
-	uiProjectsPath = "/ui/projects.json"
-	uiBoardPath    = "/ui/board.json"
-	uiItemPath     = "/ui/item.json"
+	uiProjectsPath    = "/ui/projects.json"
+	uiBoardPath       = "/ui/board.json"
+	uiItemPath        = "/ui/item.json"
+	uiActPath         = "/ui/act"
+	uiAssignPath      = "/ui/assign"
+	uiAddPath         = "/ui/add"
+	uiProjectViewPath = "/ui/project-view"
 )
+
+// 멱등 재생의 재판정(ReplayRule)이 고르는 화면 쓰기 패턴이다. 등록 글자(routes)와 같아야 한다(TestReplayRuleNamesRegisteredRoutes).
+const (
+	uiActPattern         = "POST " + uiActPath
+	uiAssignPattern      = "POST " + uiAssignPath
+	uiProjectViewPattern = "POST " + uiProjectViewPath
+)
+
+// uiNoStore 는 화면 경로 응답의 캐시 머리다. /ui/ 처리기마다 첫 문장이다.
+func uiNoStore(w http.ResponseWriter) { w.Header().Set("Cache-Control", "no-store") }
+
+// uiActRequest 는 화면의 사람 동작이다 - REST 의 actRequest 에 카드 id 를 본문으로 더한 것이다(칸 이름 · 기대값은 그대로).
+type uiActRequest struct {
+	actRequest
+	ID string `json:"id"`
+}
+
+// input 은 처음 처리(handleUIAct)와 멱등 재생의 재인가(replayAuthorized)가 함께 쓰는 입력이다.
+func (req uiActRequest) input() service.HumanActInput { return req.actRequest.input(req.ID) }
+
+// uiAssignRequest 는 화면의 담당자 바꾸기다 - REST 의 assignRequest 에 카드 id 를 더한 것이다.
+type uiAssignRequest struct {
+	assignRequest
+	ID string `json:"id"`
+}
+
+// uiAddRequest 는 보드에서 맡기는 새 카드다. id · 꼬리표는 서버가 짓는다(board.AskCard).
+type uiAddRequest struct {
+	Project string `json:"project"`
+	Title   string `json:"title" nul:"text"`
+	Body    string `json:"body" nul:"text"`
+}
+
+// uiProjectViewRequest 는 프로젝트 표시 축 하나다(service.ProjectViewAxes).
+type uiProjectViewRequest struct {
+	Project string `json:"project"`
+	Axis    string `json:"axis"`
+}
+
+// handleUIAct 는 사람 동작(고르기 · 했어 · 옮기기 · 댓글)이다 - REST /act 와 같은 serveHumanAct.
+func (s *server) handleUIAct(w http.ResponseWriter, r *http.Request) {
+	uiNoStore(w)
+	var req uiActRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	s.serveHumanAct(w, r, req.input())
+}
+
+// handleUIAssign 은 담당자 바꾸기다 - REST /assign 과 같은 serveAssign.
+func (s *server) handleUIAssign(w http.ResponseWriter, r *http.Request) {
+	uiNoStore(w)
+	var req uiAssignRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	s.serveAssign(w, r, req.input(req.ID))
+}
+
+// handleUIAdd 는 보드에서 맡기는 새 카드다 - REST 등록과 같은 serveAddItem(세션 없음, 꼬리표 status:human-ask, id 는 서버가 짓는다).
+func (s *server) handleUIAdd(w http.ResponseWriter, r *http.Request) {
+	uiNoStore(w)
+	var req uiAddRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	nonce := make([]byte, 3)
+	if _, err := rand.Read(nonce); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	id, title, body, labels := board.AskCard(req.Title, req.Body, s.now(), hex.EncodeToString(nonce))
+	s.serveAddItem(w, r, service.AddItemInput{Project: req.Project, ID: id, Title: title, Body: body, Labels: labels})
+}
+
+// handleUIProjectView 는 프로젝트 핀 · 보관이다 - 옛 대시보드의 /actions/project-view 와 같은 service.SetProjectView(관리자만).
+func (s *server) handleUIProjectView(w http.ResponseWriter, r *http.Request) {
+	uiNoStore(w)
+	var req uiProjectViewRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	res, err := s.svc.SetProjectView(r.Context(), strings.TrimSpace(req.Project), strings.TrimSpace(req.Axis))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, map[string]any{"project": res})
+}
 
 // uiProject 는 보드 머리의 프로젝트 고르기 한 칸이다. 핀이 먼저, 보관은 접는다(표시 축 - 판정은 안 읽는다).
 type uiProject struct {
@@ -36,6 +138,7 @@ type uiLinks struct {
 
 // handleUIProjects 는 프로젝트 목록 · 보는 사람 · 계정 화면 링크를 낸다.
 func (s *server) handleUIProjects(w http.ResponseWriter, r *http.Request) {
+	uiNoStore(w)
 	list, err := s.st.ListProjects(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
@@ -56,7 +159,7 @@ func (s *server) handleUIProjects(w http.ResponseWriter, r *http.Request) {
 		return strings.Compare(a.ID, b.ID)
 	})
 	p := principal(r)
-	_, viewer, err := s.svc.BoardViewer(r.Context())
+	viewer, accounts, err := s.svc.BoardViewer(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -64,6 +167,7 @@ func (s *server) handleUIProjects(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, map[string]any{
 		"projects": out,
 		"viewer":   viewer,
+		"accounts": accounts, // 담당자 고르기의 보기(켜진 계정) - 해도 되는지는 쓰기가 다시 잰다
 		"links": uiLinks{Device: auth.JudgeAccountScreen(p, auth.NeedAccount).OK,
 			Admin: auth.JudgeAccountScreen(p, auth.NeedAdmin).OK},
 	})
@@ -71,6 +175,7 @@ func (s *server) handleUIProjects(w http.ResponseWriter, r *http.Request) {
 
 // handleUIBoard 는 칸반 한 장이다(?project=<id>&done=<끝남 장 수>).
 func (s *server) handleUIBoard(w http.ResponseWriter, r *http.Request) {
+	uiNoStore(w)
 	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 칸반인지 없이는 좌표가 없다.")
 	if !ok {
 		return
@@ -90,6 +195,7 @@ func (s *server) handleUIBoard(w http.ResponseWriter, r *http.Request) {
 
 // handleUIItem 은 카드 상세다(?project=<id>&id=<항목 id> - 항목 id 에 / 가 들 수 있어 경로가 아니라 질의로 받는다).
 func (s *server) handleUIItem(w http.ResponseWriter, r *http.Request) {
+	uiNoStore(w)
 	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 카드인지 없이는 좌표가 없다.")
 	if !ok {
 		return

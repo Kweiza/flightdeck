@@ -246,6 +246,10 @@ func TestTransitionDefaultKeepsSharedTokenDeployment(t *testing.T) {
 		if !d.OK || d.Principal.Kind != KindShared || !d.Principal.Admin() {
 			t.Errorf("%s: 기본 단계에서 FD_TOKEN 이 안 통했다 - 갱신하는 순간 운영이 401 이다: %+v", name, d)
 		}
+		// 같은 KindShared 라도 머리로 왔는지는 가른다 - 화면 쓰기(JudgeScreenWriter)가 그 칸으로 공용 토큰 Bearer 를 거절한다.
+		if want := req.Authorization != ""; d.Principal.Bearer != want {
+			t.Errorf("%s: Bearer = %v, 기대 %v - 자격증명이 어디로 왔는지를 게이트가 못 실었다", name, d.Principal.Bearer, want)
+		}
 	}
 	if d := g.Authenticate(ctx, Request{Authorization: "Bearer wrong"}); d.OK {
 		t.Errorf("틀린 토큰이 통했다: %+v", d)
@@ -367,7 +371,7 @@ func TestDeviceAndSessionCredentials(t *testing.T) {
 	for _, mode := range []Mode{ModeTransition, ModeAccounts} {
 		g := NewGate(mode, "shared-secret", dir, func() time.Time { return now })
 		d := g.Authenticate(ctx, Request{Authorization: "Bearer " + dev})
-		if !d.OK || d.Principal != (Principal{Kind: KindDevice, AccountID: "a1", Role: RoleMember, MachineID: "m1", DeviceToken: Hash(dev), Mode: mode}) {
+		if !d.OK || d.Principal != (Principal{Kind: KindDevice, AccountID: "a1", Role: RoleMember, MachineID: "m1", DeviceToken: Hash(dev), Mode: mode, Bearer: true}) {
 			t.Errorf("%s: 기기 토큰 %+v", mode, d)
 		}
 		d = g.Authenticate(ctx, Request{SessionCookie: ses, ScreenPath: true})
@@ -492,8 +496,9 @@ func TestLabelComesOnlyFromThePrincipal(t *testing.T) {
 	}
 }
 
-// TestJudgeScreenWriterTakesBrowserPrincipalsOnly 는 화면 쓰기(/actions/*)를 낼 수 있는 주체의 허용 목록을 잠근다: 화면 세션과
-// 계정이 없는 전환 단계의 화면 주체(FD_TOKEN · 무인증)만 받고, 관리자 계정의 기기 토큰 · 부트스트랩 토큰 · 모르는 꼴은 거절한다.
+// TestJudgeScreenWriterTakesBrowserPrincipalsOnly 는 화면 쓰기(/actions/* · /ui/*)를 낼 수 있는 주체의 허용 목록을 잠근다: 화면 세션과
+// 계정이 없는 전환 단계의 화면 주체(FD_TOKEN 쿠키 · 무인증)만 받고, 관리자 계정의 기기 토큰 · 부트스트랩 토큰 · 모르는 꼴 · Authorization
+// 머리로 온 자격증명은 거절한다.
 func TestJudgeScreenWriterTakesBrowserPrincipalsOnly(t *testing.T) {
 	cases := []struct {
 		p  Principal
@@ -502,6 +507,10 @@ func TestJudgeScreenWriterTakesBrowserPrincipalsOnly(t *testing.T) {
 		{Principal{Kind: KindWeb, AccountID: "a", Role: RoleAdmin, WebSession: "s"}, true},
 		{Principal{Kind: KindShared, Role: RoleAdmin}, true},
 		{Principal{Kind: KindAnonymous, Role: RoleAdmin}, true},
+		// 머리로 온 자격증명은 종류와 상관없이 거절한다 - 공용 토큰 Bearer · 루프백 무인증에 실린 머리 · 화면 세션을 흉내 낸 주입.
+		{Principal{Kind: KindShared, Role: RoleAdmin, Bearer: true}, false},
+		{Principal{Kind: KindAnonymous, Role: RoleAdmin, Bearer: true}, false},
+		{Principal{Kind: KindWeb, AccountID: "a", Role: RoleAdmin, WebSession: "s", Bearer: true}, false},
 		{Principal{Kind: KindDevice, AccountID: "a", Role: RoleAdmin, MachineID: "m"}, false},
 		{Principal{Kind: KindBootstrap, AccountID: "a", Role: RoleAdmin}, false},
 		{Principal{}, false},

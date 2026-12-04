@@ -61,14 +61,22 @@ func JudgeAccountScreen(p Principal, need ScreenNeed) ScreenVerdict {
 	return ScreenVerdict{OK: true, Reason: "계정 세션이다"}
 }
 
-// JudgeScreenWriter 는 이 주체가 화면 쓰기(/actions/*)를 낼 수 있는가다. 순수 함수다. 화면 쓰기의 모든 경로가 이 한 판정을 지난다
-// (api 의 withScreenWrite).
+// JudgeScreenWriter 는 이 주체가 화면 쓰기(/actions/* · /ui/*)를 낼 수 있는가다. 순수 함수다. 화면 쓰기의 모든 경로가 이 한 판정을
+// 지난다(api 의 withScreenWrite).
 //
 // ★ 화면 쓰기는 브라우저의 것이다. 받는 주체를 **꼽아 둔다**(허용 목록): 화면 세션(KindWeb)과, 계정이 없는 전환 단계의 화면
-// 주체(FD_TOKEN - KindShared, 무인증 - KindAnonymous: 옛 동작 그대로). 기기 토큰(KindDevice)은 관리자 계정의 것이어도 거절한다 - 훅 ·
-// MCP 가 쥐는 값이고, 출처 머리(Origin · Sec-Fetch-Site)는 브라우저 밖에서 얼마든지 지어 보낼 수 있어 출처 대조로는 Bearer 를 실은
-// 자동화를 못 거른다. 부트스트랩 토큰과 모르는 꼴도 거절이다(새 주체 꼴이 생겨도 조용히 열리지 않게).
+// 주체(FD_TOKEN 로그인 쿠키 - KindShared, 무인증 - KindAnonymous: 옛 동작 그대로). 기기 토큰(KindDevice)은 관리자 계정의 것이어도
+// 거절한다 - 훅 · MCP 가 쥐는 값이고, 출처 머리(Origin · Sec-Fetch-Site)는 브라우저 밖에서 얼마든지 지어 보낼 수 있어 출처 대조로는
+// Bearer 를 실은 자동화를 못 거른다. 부트스트랩 토큰과 모르는 꼴도 거절이다(새 주체 꼴이 생겨도 조용히 열리지 않게).
+//
+// ★ 종류만으로는 모자라다: 전환 단계의 FD_TOKEN 은 로그인 쿠키로도 Authorization 머리로도 같은 KindShared 다. 머리로 온 자격증명
+// (Principal.Bearer)은 종류와 상관없이 거절한다 - 브라우저의 폼 · fetch 는 그 머리를 싣지 않고, 싣는 쪽은 자동화다. 받으면 그 쓰기가
+// 화면 표면(via=web)의 사람 동작으로 원장에 남는다.
 func JudgeScreenWriter(p Principal) ScreenVerdict {
+	if p.Bearer {
+		return ScreenVerdict{Code: CodeAccountScreenOnly,
+			Reason: "화면 쓰기는 브라우저 로그인으로만 한다 - Authorization 머리(기기 토큰 · 공용 토큰)를 실은 요청은 받지 않는다"}
+	}
 	switch p.Kind {
 	case KindWeb, KindShared, KindAnonymous:
 		return ScreenVerdict{OK: true, Reason: "화면 주체다"}

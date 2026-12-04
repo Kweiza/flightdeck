@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -262,14 +264,23 @@ func kanbanViewer(ctx context.Context, accounts map[string]board.Person) (string
 	return p.AccountID, KanbanViewer{Account: board.PersonOf(accounts, p.AccountID), Kind: string(p.Kind)}
 }
 
-// BoardViewer 는 요청 주체의 계정 id 와 화면에 그릴 꼴이다(화면 머리 - /ui/projects.json).
-func (s *Service) BoardViewer(ctx context.Context) (string, KanbanViewer, error) {
+// BoardViewer 는 요청 주체를 화면에 그릴 꼴과, 담당자로 고를 수 있는 계정(켜진 계정 · 로그인 순)이다(화면 머리 - /ui/projects.json). 둘은
+// 계정 표 한 읽기에서 낸다. 고를 수 있는지는 표시일 뿐이다 - 담당자 쓰기(Assign)가 쓰기 Tx 안에서 대상 계정을 다시 잰다.
+func (s *Service) BoardViewer(ctx context.Context) (KanbanViewer, []board.Person, error) {
 	accts, err := s.st.BoardAccounts(ctx)
 	if err != nil {
-		return "", KanbanViewer{}, err
+		return KanbanViewer{}, nil, err
 	}
-	id, v := kanbanViewer(ctx, boardPersons(accts))
-	return id, v, nil
+	persons := boardPersons(accts)
+	_, v := kanbanViewer(ctx, persons)
+	pick := make([]board.Person, 0, len(persons))
+	for _, p := range persons {
+		if !p.Disabled {
+			pick = append(pick, p)
+		}
+	}
+	slices.SortFunc(pick, func(a, b board.Person) int { return strings.Compare(a.Login, b.Login) }) // 맵 순회 순서에 맡기지 않는다
+	return v, pick, nil
 }
 
 // boardUnfilled 는 칸반이 그린 카드의 사람 축 못 채움 누산기다(축 이름 -> 수). /metrics 의 flightdeck_board_people_unfilled_total.

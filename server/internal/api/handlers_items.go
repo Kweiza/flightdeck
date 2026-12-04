@@ -206,16 +206,22 @@ func (s *server) handleAddItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	infoFrom(r.Context()).setSession(req.SessionID)
-	it, err := s.svc.AddItem(r.Context(), service.AddItemInput{
+	s.serveAddItem(w, r, service.AddItemInput{
 		Project: req.Project, SessionID: req.SessionID, ID: req.ID,
 		Title: req.Title, Body: req.Body, Paths: req.Paths, Labels: req.Labels,
 		After: toAfter(req.After), Parent: req.Parent.ref(),
 	})
+}
+
+// serveAddItem 은 등록 하나를 하고 응답한다. REST(handleAddItem)와 서버 보드의 새 카드(handleUIAdd)가 이 한 함수다 - SSE 알림 · 응답 꼴이 한 자리.
+// 알림은 등록이 판정한 프로젝트(쓴 뒤 다시 읽은 행)로 낸다 - 요청 글자가 아니다.
+func (s *server) serveAddItem(w http.ResponseWriter, r *http.Request, in service.AddItemInput) {
+	it, err := s.svc.AddItem(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.publish(r, "item.add", req.Project, req.SessionID, map[string]any{"item": clip(it.ID, 100)})
+	s.publish(r, "item.add", it.Project, in.SessionID, map[string]any{"item": clip(it.ID, 100)})
 	s.writeJSON(w, r, http.StatusCreated, addItemResponse{Item: it.Item, ParentFlattenedFrom: it.ParentFlattenedFrom})
 }
 
@@ -541,15 +547,23 @@ func (s *server) handleAssignItem(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	res, err := s.svc.Assign(r.Context(), service.AssignInput{
-		Project: req.Project, ItemID: r.PathValue("id"), Login: req.Login,
-	})
+	s.serveAssign(w, r, req.input(r.PathValue("id")))
+}
+
+// input 은 항목 id 와 이 본문의 담당자 바꾸기다. 처음 처리(REST · 화면)와 멱등 재생의 재인가가 이 한 함수로 같은 입력을 짓는다.
+func (req assignRequest) input(itemID string) service.AssignInput {
+	return service.AssignInput{Project: req.Project, ItemID: itemID, Login: req.Login}
+}
+
+// serveAssign 은 담당자 바꾸기 하나를 하고 응답한다. REST(handleAssignItem)와 서버 보드(handleUIAssign)가 이 한 함수다.
+func (s *server) serveAssign(w http.ResponseWriter, r *http.Request, in service.AssignInput) {
+	res, err := s.svc.Assign(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	// SSE 알림용이다. 원장 행(item.assign)은 store 가 트랜잭션 안에서 남긴다.
-	s.publish(r, "item.assign", req.Project, "", map[string]any{
+	// SSE 알림용이다. 원장 행(item.assign)은 store 가 트랜잭션 안에서 남긴다. 프로젝트는 쓴 뒤 다시 읽은 행의 것이다.
+	s.publish(r, "item.assign", res.Item.Project, "", map[string]any{
 		"item": clip(res.Item.ID, 100), "before": res.Before, "after": res.After,
 	})
 	s.writeJSON(w, r, http.StatusOK, res)
@@ -589,19 +603,25 @@ func (s *server) handleHumanAct(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	res, err := s.svc.HumanAct(r.Context(), req.input(r.PathValue("id")))
+	s.serveHumanAct(w, r, req.input(r.PathValue("id")))
+}
+
+// serveHumanAct 는 사람 동작 하나를 하고 응답한다. REST(handleHumanAct)와 서버 보드(handleUIAct)가 이 한 함수다 - SSE 알림 · 응답 꼴이
+// 한 자리라 두 표면이 같은 사건을 낸다.
+func (s *server) serveHumanAct(w http.ResponseWriter, r *http.Request, in service.HumanActInput) {
+	res, err := s.svc.HumanAct(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	// SSE 알림용이다. 원장 행(item.label · judgment.note)은 store 가 트랜잭션 안에서 남긴다.
+	// SSE 알림용이다. 원장 행(item.label · judgment.note)은 store 가 트랜잭션 안에서 남긴다. 프로젝트는 쓴 뒤 다시 읽은 행의 것이다.
 	if len(res.Labels.Added)+len(res.Labels.Removed) > 0 {
-		s.publish(r, "item.label", req.Project, "", map[string]any{
+		s.publish(r, "item.label", res.Item.Project, "", map[string]any{
 			"item": clip(res.Item.ID, 100), "added": res.Labels.Added, "removed": res.Labels.Removed,
 		})
 	}
 	if res.Judgment != nil {
-		s.publish(r, "judgment.note", req.Project, "", map[string]any{
+		s.publish(r, "judgment.note", res.Item.Project, "", map[string]any{
 			"mode": string(res.Judgment.Kind), "count": 0, "bytes": len(res.Judgment.Body),
 		})
 	}

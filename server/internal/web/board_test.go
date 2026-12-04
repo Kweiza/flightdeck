@@ -116,6 +116,7 @@ func TestBoardScriptBuildsNoMarkupFromStrings(t *testing.T) {
 func TestBoardPathsAreRelative(t *testing.T) {
 	doc := getBoard(t).Body.String()
 	for _, rel := range []string{`"ui/projects.json"`, `"ui/board.json?project="`, `"ui/item.json?project="`, `"events?project="`,
+		`"ui/act"`, `"ui/assign"`, `"ui/add"`, `"ui/project-view"`,
 		`href="dashboard"`, `href="device"`, `href="admin"`, `action="logout"`} {
 		mustContain(t, doc, rel, "보드가 부르는 상대 경로가 없다")
 	}
@@ -125,38 +126,53 @@ func TestBoardPathsAreRelative(t *testing.T) {
 	}
 }
 
-// boardChecklist 는 Python 보드 기능 점검표의 1차 몫이다: 행 이름 → 보드 문서의 표지 · 스크립트가 읽는 데이터 칸. 표지는 문서에, 칸은
+// boardRow 는 Python 보드 기능 점검표의 한 행이다: 행 이름 → 보드 문서의 표지 · 스크립트가 읽는 데이터 칸. 표지는 문서에, 칸은
 // 스크립트(".칸")와 서버 응답 JSON 둘 다에 있어야 한다 - 화면과 데이터가 한 이름으로 맞물린다.
-//
-// contract 는 화면이 아직 안 읽고 2차(화면 쓰기)가 기대값으로 그대로 돌려보낼 칸이다 - 응답에만 있으면 된다.
-var boardChecklist = []struct {
-	row      string
-	marks    []string
-	fields   []string
-	contract []string
-}{
-	{"열 넷 · 열 수 · 사람 차례 안 묶음", []string{`data-col="waiting"`, `data-col="owner"`, `data-col="running"`, `data-col="done"`,
-		"할 일 (담당자 차례)", "돌아간 것 (조정자 차례)"}, []string{"cards", "counts", "column", "owner_state"}, nil},
-	{"카드: 제목 · 요약 · id · 꼬리표 칩 · 때 · 선점됨 · 버림", []string{`chip("선점됨")`, `chip("버림"`},
-		[]string{"title", "summary", "id", "labels", "status_labels", "created_at", "closed_at", "claimed", "state"}, nil},
-	{"규약 줄 사람: · 선택:", []string{`"사람: "`, `"선택 "`}, []string{"owner", "choices"}, nil},
-	{"결정 카드: 질문 첫 줄 · 추천 칩", []string{`"추천: "`}, []string{"decision", "recommended"}, nil},
-	{"결정 묶음 보기", []string{"판정자 의견이 갈렸다", `"고름: "`, `"배경"`},
-		[]string{"question", "background", "options", "recommendation", "judges", "split", "chosen", "who", "pick", "choice"}, nil},
-	{"끝남 30장씩 더 보기 · 끝남 전체 수", []string{`id="more-done"`, `"&done="`}, []string{"counts"}, nil},
-	{"검색 · 꼬리표 거르기", []string{`id="q"`, `id="label"`, "matchCard", "labelsOf"}, []string{"commits", "sha"}, nil},
-	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil, nil},
-	{"폰 너비 · 밝기", []string{"@media (max-width: 900px)", `id="theme"`, `"data-theme"`, "fd-board-theme"}, nil, nil},
-	{"상세: 본문 마크다운 · 닫은 까닭 · 경로 · 판단 전문 · 개정 이력", []string{"mdTree", `"본문"`, `"닫은 까닭"`, `"경로"`, `"판단 ("`, `"개정 이력 ("`},
-		[]string{"item", "Body", "CloseReason", "Paths", "judgments", "revisions", "Title", "Kind", "At", "Rev", "Reason", "Changed", "via", "act"}, nil},
-	{"사람 축 · 내 차례", []string{`"미확인"`, `id="mine"`, `"view", "all"`, "계정 없는 로그인이라 담당자로 거르지 않는다"},
-		[]string{"people", "author", "assignee", "worker", "account", "machine", "branch", "signal_at", "dispatched", "unfilled", "my_turn", "viewer"}, nil},
-	{"갱신: 화면 SSE + 폴링 물러남", []string{"makeRefresher", "EventSource", "visibilitychange"}, []string{"at", "failures", "axis"}, nil},
-	{"2차가 다는 쓰기 자리", []string{`data-write="add"`, `slot("move")`, `slot("assignee")`, `slot("act")`, `slot("comment")`, `slot("choose"`},
-		[]string{"project", "view"}, []string{"mark", "rev", "column", "human_state", "turn", "acted", "chosen"}},
+type boardRow struct {
+	row    string
+	marks  []string
+	fields []string
 }
 
-// boardJSONKeys 는 칸반 · 카드 상세 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
+// boardChecklist 는 점검표의 1차(읽기) 몫이다.
+var boardChecklist = []boardRow{
+	{"열 넷 · 열 수 · 사람 차례 안 묶음", []string{`data-col="waiting"`, `data-col="owner"`, `data-col="running"`, `data-col="done"`,
+		"할 일 (담당자 차례)", "돌아간 것 (조정자 차례)"}, []string{"cards", "counts", "column", "owner_state"}},
+	{"카드: 제목 · 요약 · id · 꼬리표 칩 · 때 · 선점됨 · 버림", []string{`chip("선점됨")`, `chip("버림"`},
+		[]string{"title", "summary", "id", "labels", "status_labels", "created_at", "closed_at", "claimed", "state"}},
+	{"규약 줄 사람: · 선택:", []string{`"사람: "`, `"선택 "`}, []string{"owner", "choices"}},
+	{"결정 카드: 질문 첫 줄 · 추천 칩", []string{`"추천: "`}, []string{"decision", "recommended"}},
+	{"결정 묶음 보기", []string{"판정자 의견이 갈렸다", `"고름: "`, `"배경"`},
+		[]string{"question", "background", "options", "recommendation", "judges", "split", "chosen", "who", "pick", "choice"}},
+	{"끝남 30장씩 더 보기 · 끝남 전체 수", []string{`id="more-done"`, `"&done="`}, []string{"counts"}},
+	{"검색 · 꼬리표 거르기", []string{`id="q"`, `id="label"`, "matchCard", "labelsOf"}, []string{"commits", "sha"}},
+	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil},
+	{"폰 너비 · 밝기", []string{"@media (max-width: 900px)", `id="theme"`, `"data-theme"`, "fd-board-theme"}, nil},
+	{"상세: 본문 마크다운 · 닫은 까닭 · 경로 · 판단 전문 · 개정 이력", []string{"mdTree", `"본문"`, `"닫은 까닭"`, `"경로"`, `"판단 ("`, `"개정 이력 ("`},
+		[]string{"item", "Body", "CloseReason", "Paths", "judgments", "revisions", "Title", "Kind", "At", "Rev", "Reason", "Changed", "via", "act"}},
+	{"사람 축 · 내 차례", []string{`"미확인"`, `id="mine"`, `"view", "all"`, "계정 없는 로그인이라 담당자로 거르지 않는다"},
+		[]string{"people", "author", "assignee", "worker", "account", "machine", "branch", "signal_at", "dispatched", "unfilled", "my_turn", "viewer"}},
+	{"갱신: 화면 SSE + 폴링 물러남", []string{"makeRefresher", "EventSource", "visibilitychange"}, []string{"at", "failures", "axis"}},
+}
+
+// boardChecklistSecond 는 점검표의 2차(화면 쓰기) 몫이다. 칸은 화면이 쓰기 기대값으로 돌려보내거나 쓰기 응답에서 읽는 이름이다 - 칸반 ·
+// 상세의 표지(mark · view)와 쓰기 결과(사람 동작 · 담당자 · 프로젝트 보기)의 JSON 에 있어야 한다. 오류 본문(error · current)과 머리의
+// 계정 목록(accounts)은 api 패키지의 꼴이라 그쪽 실제 라우터 시험이 잰다.
+var boardChecklistSecond = []boardRow{
+	{"고르기(확정 줄)", []string{`slot("choose"`, `"이것으로 고르기"`, `"」 로 확정한다"`, `act("choose"`, `"ui/act"`, "expected_turn", "expected_human_state"},
+		[]string{"view", "rev", "turn", "human_state", "acted", "chosen"}},
+	{"했어", []string{`slot("act")`, `"했어"`, `act("done"`, "canAct"}, []string{"human_state", "acted"}},
+	{"상태 옮기기(끌어 놓기 · 메뉴, 끝남 없음)", []string{`slot("move")`, `"dragstart"`, `"drop"`, "moveCard", `act("move"`, "moveTargets",
+		"expected_rev", "expected_column"}, []string{"mark", "rev", "column"}},
+	{"댓글(⌘/Ctrl+Enter)", []string{`slot("comment")`, `act("note"`, "isSubmitKey", "⌘/Ctrl+Enter 로도 보낸다"}, nil},
+	{"새 카드", []string{`data-write="add"`, `id="add-panel"`, `"ui/add"`, `"새 카드"`}, []string{"item", "ID"}},
+	{"담당자 고르기", []string{`slot("assignee")`, `"ui/assign"`, `"담당자 바꾸기"`}, []string{"login", "before", "after"}},
+	{"프로젝트 핀 · 보관 바꾸기", []string{`data-write="project-view"`, `"ui/project-view"`, `"핀 풀기"`, `"보관 풀기"`},
+		[]string{"pinned", "archived"}},
+	{"결과 모름 · 지금 표지 거절", []string{"makeKeyBook", "Idempotency-Key", "adoptCurrent", "결과를 모른다"}, nil},
+}
+
+// boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
 func boardJSONKeys(t *testing.T) map[string]bool {
 	t.Helper()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -171,6 +187,7 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		service.KanbanView{Cards: []service.KanbanCard{card}, Derived: failures},
 		service.KanbanItemView{Card: card, View: &board.View{}, Derived: failures,
 			Judgments: []service.KanbanJudgment{{Author: p}}, Revisions: []service.KanbanRevision{{ItemRevision: model.ItemRevision{Changed: []string{"x"}}}}},
+		service.HumanActResult{View: board.View{}}, service.AssignResult{}, service.ProjectViewResult{}, []board.Person{*p},
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -199,13 +216,18 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 	return keys
 }
 
-// TestBoardChecklistFirstPass 는 Python 보드 기능 점검표의 1차 행마다 화면 표지와 데이터 칸이 있는지 잰다. 2차 · 뒤 카드의 행은 여기 없다
-// (설계의 점검표가 그 몫을 적는다).
-func TestBoardChecklistFirstPass(t *testing.T) {
+// TestBoardChecklistFirstPass 는 Python 보드 기능 점검표의 1차 행마다 화면 표지와 데이터 칸이 있는지 잰다.
+func TestBoardChecklistFirstPass(t *testing.T) { checkBoardRows(t, boardChecklist) }
+
+// TestBoardChecklistSecondPass 는 점검표의 2차(화면 쓰기) 행을 같은 잣대로 잰다. 뒤 카드의 행은 여기 없다(설계의 점검표가 그 몫을 적는다).
+func TestBoardChecklistSecondPass(t *testing.T) { checkBoardRows(t, boardChecklistSecond) }
+
+func checkBoardRows(t *testing.T, rows []boardRow) {
+	t.Helper()
 	doc := getBoard(t).Body.String()
 	script := scriptOf(t, doc)
 	keys := boardJSONKeys(t)
-	for _, row := range boardChecklist {
+	for _, row := range rows {
 		for _, m := range row.marks {
 			if !strings.Contains(doc, m) {
 				t.Errorf("[%s] 보드 문서에 표지 %s 가 없다", row.row, m)
@@ -217,11 +239,6 @@ func TestBoardChecklistFirstPass(t *testing.T) {
 			}
 			if !regexp.MustCompile(`\.` + regexp.QuoteMeta(f) + `\b`).MatchString(script) {
 				t.Errorf("[%s] 보드 스크립트가 칸 %q 를 안 읽는다", row.row, f)
-			}
-		}
-		for _, f := range row.contract {
-			if !keys[f] {
-				t.Errorf("[%s] 서버 응답에 2차 계약 칸 %q 가 없다", row.row, f)
 			}
 		}
 	}

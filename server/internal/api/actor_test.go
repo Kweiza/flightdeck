@@ -222,7 +222,7 @@ func TestScreenWritesRefuseDeviceBearers(t *testing.T) {
 	dev := bearer(e.device("m-admin", admin.AccountID))
 	e.openSessionWith("cc-admin", nil, dev) // 프로젝트를 등록한다 - 표시 축 쓰기가 받을 대상이다
 	routes := screenWriteRoutes(t)
-	if len(routes) != 13 {
+	if len(routes) != 17 {
 		t.Fatalf("화면 쓰기 %d 개: %v - 등록 훑기가 무너졌거나 화면 쓰기가 늘었다(늘었으면 이 수를 고쳐라)", len(routes), routes)
 	}
 	// 리뷰가 짚은 자리(/actions/project-view)는 받으면 실제로 쓰는 폼이다 - 거절이 「폼이 틀렸다」 에 가려지지 않게.
@@ -249,6 +249,41 @@ func TestScreenWritesRefuseDeviceBearers(t *testing.T) {
 	}
 }
 
+// TestScreenWritesRefuseSharedBearer 는 전환 단계의 공용 토큰(FD_TOKEN)을 Authorization 머리로 실은 화면 쓰기가 전부 403
+// account_screen_only 이고 원장(업무 표 · 멱등 표)이 그대로인지 잰다 - 공용 토큰은 로그인 쿠키로도 머리로도 같은 KindShared 라, 종류만
+// 보는 판정은 머리로 온 자동화를 화면 사람 동작(via=web)으로 받았다(auth.Principal.Bearer). 같은 값을 로그인 쿠키로 실은 화면 주체는
+// 그 거절이 아니다(옛 동작 - 양성 대조).
+func TestScreenWritesRefuseSharedBearer(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	e.withScreen()
+	shared := bearer(sharedToken)
+	e.openSessionWith("cc-shared", nil, shared)
+	routes := screenWriteRoutes(t)
+	if len(routes) != 17 {
+		t.Fatalf("화면 쓰기 %d 개: %v", len(routes), routes)
+	}
+	form := url.Values{"project": {testProject}, "id": {testProject}, "axis": {"pin:" + testProject}, "item": {"x"}, "reason": {"r"}, "confirm": {"1"}}.Encode()
+	send := func(route string, cred reqOpt) *httptest.ResponseRecorder {
+		method, path, _ := strings.Cut(route, " ")
+		return e.write(method, path, form, withHeader("Content-Type", "application/x-www-form-urlencoded"), cred, screenOrigin())
+	}
+	before := e.ledgerPrint()
+	for _, route := range routes {
+		if w := send(route, shared); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), auth.CodeAccountScreenOnly) {
+			t.Errorf("공용 토큰 Bearer 의 %s 가 %d 다 - 403 %s 여야 한다: %s", route, w.Code, auth.CodeAccountScreenOnly, strings.TrimSpace(w.Body.String()))
+		}
+	}
+	if ch := changedTables(before, e.ledgerPrint()); len(ch) != 0 {
+		t.Errorf("공용 토큰 Bearer 의 화면 쓰기 뒤 바뀐 표 %v - 거절이 원장에 닿았다", ch)
+	}
+	cookie := withCookie(LoginCookieName, sharedToken)
+	for _, route := range routes {
+		if w := send(route, cookie); strings.Contains(w.Body.String(), auth.CodeAccountScreenOnly) {
+			t.Errorf("공용 토큰 로그인 쿠키의 %s 가 화면 전용 거절이다(%d) - 쿠키로 온 전환 주체는 옛 동작대로 받아야 한다", route, w.Code)
+		}
+	}
+}
+
 // TestEveryWriteRouteSitsBehindTheGate 는 경로 감사다: 등록된 쓰기 전부(REST 의 GET · HEAD 밖, 원장에 쓰는 GET, 화면의 POST)가
 // 주체 없이는 401 이고, **같은 경로가 주체를 들면 등록된 라우트에 닿는다**(그런 라우트가 없다는 404 가 아니다). 앞 단정만으로는
 // 아무것도 증명하지 못한다 - 게이트가 mux 전체를 감싸서 등록 안 된 경로도 주체 없이는 401 이다(아래 대조가 그것을 잰다).
@@ -259,10 +294,11 @@ func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 	e.withScreen()
 	admin := e.bootstrapOn("admin")
 	dev := bearer(e.device("m-audit", admin.AccountID))
-	// 화면 쓰기(/actions/*)는 브라우저 주체만 받는다(auth.JudgeScreenWriter) - 그 경로는 관리자의 화면 세션으로 든다.
+	// 화면 쓰기(/actions/* · /ui/*)는 브라우저 주체만 받는다(auth.JudgeScreenWriter) - 그 경로는 관리자의 화면 세션으로 든다. 갈래는
+	// 출처 대조가 보는 판정(JudgeScreenWrite) 그대로다 - 접두를 여기 따로 적으면 새 화면 접두가 기기 토큰의 403 에 가려진다.
 	web := e.webSession(admin.AccountID)
 	credFor := func(path string) reqOpt {
-		if strings.HasPrefix(path, "/actions/") {
+		if JudgeScreenWrite(http.MethodPost, path).Screen {
 			return web
 		}
 		return dev

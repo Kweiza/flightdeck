@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -165,6 +166,12 @@ func ClassifyError(err error) Classified {
 			c.Current = actConflict.Current
 		}
 		return c
+	}
+
+	// 프로젝트 표시 축(service.SetProjectView)의 모르는 축 - 원장을 읽기 전이다.
+	var viewAxis *service.ProjectViewAxisError
+	if errors.As(err, &viewAxis) {
+		return badRequest("bad_axis", viewAxis.Error(), "axis 는 "+strings.Join(service.ProjectViewAxes, " · ")+" 중 하나다.")
 	}
 
 	// 서브 프로젝트 쓰기(service.ReviseSubprojects)의 거절 셋. 모두 아무것도 쓰기 전이다. 코드는 서비스가 정한 것 그대로다.

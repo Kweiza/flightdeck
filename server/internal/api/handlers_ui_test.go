@@ -315,4 +315,27 @@ func TestUIProjectsHeader(t *testing.T) {
 	if personID(v["viewer"].(map[string]any)["account"]) != "alice" || links["device"] != true || links["admin"] != false {
 		t.Errorf("보는 사람 · 링크 = %v · %v", v["viewer"], links)
 	}
+
+	// 담당자 고르기의 보기: 켜진 계정만 · 로그인 순. 꺼진 계정은 빠진다(고를 수 없는 사람을 보이지 않는다 - 쓰기가 다시 잰다).
+	logins := func(v map[string]any) []string {
+		var out []string
+		for _, a := range v["accounts"].([]any) {
+			out = append(out, a.(map[string]any)["login"].(string))
+		}
+		return out
+	}
+	if got := logins(v); !slices.Equal(got, []string{"admin", "alice", "bob"}) {
+		t.Errorf("accounts = %v - 켜진 계정 셋이 로그인 순이어야 한다", got)
+	}
+	u.rawExec("UPDATE account SET disabled_at = now() WHERE login = 'bob'")
+	w := u.do(http.MethodGet, "/ui/projects.json", nil, u.aliceWeb)
+	if got := logins(u.okBody(t, w, "projects.json 꺼진 뒤")); !slices.Equal(got, []string{"admin", "alice"}) {
+		t.Errorf("꺼진 계정을 뺀 accounts = %v", got)
+	}
+	// 계정 칸은 보이는 이름뿐이다 - 자격증명 · 비밀 칸 이름이 바이트에 없다.
+	for _, bad := range []string{"password", "hash", "token", "secret", "session"} {
+		if strings.Contains(strings.ToLower(w.Body.String()), bad) {
+			t.Errorf("projects.json 에 %q 가 있다: %s", bad, w.Body.String())
+		}
+	}
 }

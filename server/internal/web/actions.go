@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -178,7 +178,7 @@ func NoticeText(code, item string) string {
 	case string(ActionLaneRelease):
 		return fmt.Sprintf("랜딩 줄 행 %s 를 회수했다. 사유와 함께 **서버가 관측한 것**"+
 			"(획득 경과 · 마지막 신호 나이 · 그때 줄에 있던 사람)이 판단(decision)으로 남았다.", it)
-	// ★ 아래 넷은 projectAxes 의 값과 그대로 같다 — projectView 핸들러가 notice 코드로
+	// ★ 아래 넷은 service.ProjectViewAxes 의 값과 그대로 같다 — projectView 핸들러가 notice 코드로
 	// 축 이름 자체를 싣는다. 사유가 없는 축이라 판단(decision)에는 안 남지만, 화면에
 	// "무엇을 했다"는 확인 문장은 있어야 클릭이 씹혔는지 실제로 됐는지가 구분된다.
 	case "pin":
@@ -507,10 +507,6 @@ type ProjectViewInput struct {
 	Axis    string // pin · unpin · archive · unarchive
 }
 
-// projectAxes 는 허용하는 축 전부다. 목록 밖은 거절이다 —
-// 화이트리스트가 아니면 오타가 조용히 아무 일도 안 하는 성공이 된다.
-var projectAxes = map[string]bool{"pin": true, "unpin": true, "archive": true, "unarchive": true}
-
 // ParseProjectAxis 는 버튼 값 "pin:<id>" 를 축과 대상으로 가른다. 순수 함수다.
 //
 // ★ 토글("이 프로젝트를 뒤집어라")이 아니라 **명시적 값**인 이유는 멱등이다. 화면 쓰기는
@@ -537,7 +533,7 @@ func JudgeProjectView(in ProjectViewInput, known []string) ActionVerdict {
 	if strings.TrimSpace(in.Axis) == "" {
 		return ActionVerdict{Reason: "축이 비었다 — 버튼 값이 pin:<id> 꼴이어야 한다"}
 	}
-	if !projectAxes[in.Axis] {
+	if !slices.Contains(service.ProjectViewAxes, in.Axis) { // 목록은 쓰기 서비스의 것 하나다
 		return ActionVerdict{Reason: fmt.Sprintf("모르는 축 %q — pin·unpin·archive·unarchive 넷뿐이다",
 			Clip(in.Axis, 32))}
 	}
@@ -596,51 +592,12 @@ func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 지금 값을 읽어 바꿀 축 하나만 갈아 끼운다 — 다른 축을 덮지 않는다.
-	//
-	// ★ 읽기(GetProject)와 쓰기(SetProjectView)를 **같은 Tx 안**에서 한다. store/project.go:167-172
-	// 의 SetProjectView 계약이 그것을 명시로 요구한다 — "한 축만 바꾸고 싶으면 이 함수를
-	// 부르기 전에 같은 Tx 안에서 GetProject 로 다른 축의 현재 값을 읽어 그대로 함께 실어야
-	// 한다." 예전엔 이 둘을 별도 트랜잭션(st.GetProject · st.SetProjectView)으로 불렀다 —
-	// 읽기와 쓰기 사이에 다른 클릭(이 저장소는 20~30 동시 세션이 돈다)이 끼면 그 클릭이
-	// 정한 축이 이 쓰기의 SetProjectView 에 조용히 덮여 사라졌다. 손실은 작지만(표시 축,
-	// 클릭 하나로 복구) 주석이 참이 아닌 불변을 서술한 채로 남는 것이 더 큰 문제였다
-	// (최종 리뷰 Important-1). 원자성 자체를 재는 경합 시험은 안 만든다 — 비싸고, 여기서
-	// 잠그려는 것은 "같은 Tx 를 쓰는가"라는 구조이지 SQLite 잠금 타이밍이 아니다.
-	now := h.now()
-	err = st.Tx(ctx, func(t *store.Tx) error {
-		// ★ 관리자 판정을 쓰기 Tx 안에서 지금 주체로 다시 잰다(store.Tx.RequireActor) - 위의 판정은 요청 때의 것이라, 그사이 강등 ·
-		//   로그아웃 · 끄기가 커밋됐으면 이 쓰기는 아무것도 안 바꾼다.
-		if _, err := t.RequireActor(store.Actor{Principal: principal, Permit: auth.RequireAdmin}, h.now()); err != nil {
-			return err
-		}
-		cur, err := t.GetProject(in.Target)
-		if err != nil {
-			return err
-		}
-		pinned, archived := cur.PinnedAt, cur.ArchivedAt
-		switch in.Axis {
-		case "pin":
-			pinned = now
-			// ★ 핀과 보관은 함께 설 수 없다. 핀은 "줄에 남긴다"이고 보관은 "줄에서 뺀다"라
-			//   둘 다 켜지면 화면이 둘 중 하나를 말없이 이긴다. 핀을 찍으면 보관이 풀린다.
-			archived = time.Time{}
-		case "unpin":
-			pinned = time.Time{}
-		case "archive":
-			archived = now
-			pinned = time.Time{}
-		case "unarchive":
-			archived = time.Time{}
-		}
-		return t.SetProjectView(in.Target, pinned, archived)
-	})
-	if err != nil {
-		// ★ "없는 대상"과 "서버 결함"은 처방이 다르다(h.fail 의 같은 규율). GetProject·
-		// SetProjectView 둘 다 실패하면 store.NotFoundError 를 낸다(둘 다 notFound(NFProject,…)
-		// 로 보낸다) — JudgeProjectView 가 이미 known 목록으로 존재를 확인했으므로 여기서
-		// 나는 NotFound 는 그 확인과 이 Tx 사이에 프로젝트가 지워진 경합뿐이다. 클라이언트가
-		// 들고 있던 목록이 낡았다는 뜻이라 400 이 맞다 — 서버 결함이 아니다.
+	// 판정(관리자 - 쓰기 Tx 안에서 지금 주체로) · 읽기 · 쓰기 · 이벤트는 서비스 한 함수다(service.SetProjectView). 서버 보드의
+	// /ui/project-view 도 같은 함수를 부른다 - 두 화면이 따로 Tx 를 짓지 않는다.
+	if _, err := h.svc.SetProjectView(ctx, in.Target, in.Axis); err != nil {
+		// ★ "없는 대상"과 "서버 결함"은 처방이 다르다(h.fail 의 같은 규율). JudgeProjectView 가 이미 known 목록으로 존재를 확인했으므로
+		// 여기서 나는 NotFound 는 그 확인과 이 Tx 사이에 프로젝트가 지워진 경합뿐이다. 클라이언트가 들고 있던 목록이 낡았다는 뜻이라
+		// 400 이 맞다 — 서버 결함이 아니다.
 		var refused *auth.ScreenRefusedError
 		if errors.As(err, &refused) || errors.Is(err, auth.ErrActorGone) {
 			http.Error(w, "핀 · 보관은 관리자만 바꾼다 - 요청을 받은 뒤 관리자가 아니게 됐거나 로그인이 끝났다.", http.StatusForbidden)
@@ -658,11 +615,6 @@ func (h *handler) projectView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "표시 축을 바꾸지 못했다.", http.StatusInternalServerError)
 		return
 	}
-	// ★ 누가 바꿨는지를 싣는다(store.ActorPayload - 다른 쓰기 이벤트와 같은 칸). 관리자가 여럿이면 축만으로는 누가 보관했는지
-	//   원장이 말하지 못한다.
-	st.LogEvent(ctx, "web.project.view", in.Target, "", store.ActorPayload(principal, "", map[string]any{"axis": in.Axis}))
-	h.log.InfoContext(ctx, "프로젝트 표시 축", "route", "POST /actions/project-view",
-		"project", Clip(in.Target, 64), "axis", in.Axis)
 
 	h.seeOther(w, r, ProjectViewReturn(r.PostFormValue("back"), in))
 }

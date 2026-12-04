@@ -63,10 +63,12 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayNeedsAdmin
 	case deviceRevokePattern:
 		return replayNeedsDeviceOwner
-	case itemAssignPattern:
+	case itemAssignPattern, uiAssignPattern:
 		return replayNeedsAssign
-	case itemActPattern:
+	case itemActPattern, uiActPattern:
 		return replayNeedsHumanAct
+	case uiProjectViewPattern:
+		return replayNeedsAdmin // 옛 대시보드의 같은 쓰기(screen.ProjectViewPath)와 같은 판정 - service.SetProjectView 의 RequireAdmin
 	case subprojectWritePattern:
 		return replaySubprojectWrite
 	case subprojectPinPattern:
@@ -119,9 +121,7 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 		if status < 200 || status >= 300 {
 			return true
 		}
-		id, ok := PatternValue(itemAssignPattern, r.URL.EscapedPath(), "id")
-		var b assignRequest
-		_ = json.Unmarshal(body, &b) // 못 읽는 본문은 처음 처리 때 400 이었다 - 빈 프로젝트로 재면 없음(404)이다
+		in, ok := replayAssignInput(r, body) // 못 읽는 본문은 처음 처리 때 400 이었다 - 빈 프로젝트로 재면 없음(404)이다
 		if !ok {
 			s.fail(w, r, &service.AssignForbiddenError{Reason: "재생할 항목을 경로에서 못 읽었다"})
 			return false
@@ -130,7 +130,7 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 			Before string `json:"before"`
 		}
 		_ = json.Unmarshal(recorded, &done) // 못 읽으면 before 가 비어 넘기기 갈래가 닫힌다(관리자 · 소유자만 통과)
-		if err := s.svc.AuthorizeAssign(r.Context(), b.Project, id, done.Before); err != nil {
+		if err := s.svc.AuthorizeAssign(r.Context(), in.Project, in.ItemID, done.Before); err != nil {
 			s.fail(w, r, err)
 			return false
 		}
@@ -138,14 +138,12 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 		if status < 200 || status >= 300 {
 			return true // 거절의 재생은 쓰기가 아니다
 		}
-		id, ok := PatternValue(itemActPattern, r.URL.EscapedPath(), "id")
-		var b actRequest
-		_ = json.Unmarshal(body, &b) // 못 읽는 본문은 처음 처리 때 400 이었다 - 모르는 동작은 판정이 거절한다
+		in, ok := replayActInput(r, body) // 못 읽는 본문은 처음 처리 때 400 이었다 - 모르는 동작은 판정이 거절한다
 		if !ok {
-			s.fail(w, r, &service.HumanActForbiddenError{Action: b.Action, Reason: "재생할 항목을 경로에서 못 읽었다"})
+			s.fail(w, r, &service.HumanActForbiddenError{Action: in.Action, Reason: "재생할 항목을 경로에서 못 읽었다"})
 			return false
 		}
-		if err := s.svc.AuthorizeHumanAct(r.Context(), b.input(id)); err != nil {
+		if err := s.svc.AuthorizeHumanAct(r.Context(), in); err != nil {
 			s.fail(w, r, err)
 			return false
 		}
@@ -164,6 +162,30 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 		}
 	}
 	return true
+}
+
+// replayActInput 은 재생할 사람 동작의 입력이다 - 처음 처리와 같은 자리 · 같은 함수로 짓는다: REST(/api/v1/items/{id}/act)는 경로의
+// id 와 actRequest.input, 화면(/ui/act)은 본문의 id 와 uiActRequest.input. 갈래는 경로 글자로 가른다 - 이 함수는 ReplayRule 이
+// replayNeedsHumanAct 를 고른 요청에서만 불리고, 그 둘 중 /ui/act 패턴이 맞는 요청의 푼 경로는 정확히 uiActPath 다.
+func replayActInput(r *http.Request, body []byte) (service.HumanActInput, bool) {
+	var b uiActRequest
+	_ = json.Unmarshal(body, &b)
+	if r.URL.Path == uiActPath {
+		return b.input(), true
+	}
+	id, ok := PatternValue(itemActPattern, r.URL.EscapedPath(), "id")
+	return b.actRequest.input(id), ok
+}
+
+// replayAssignInput 은 재생할 담당자 바꾸기의 입력이다(replayActInput 과 같은 규칙 - 화면은 본문의 id, REST 는 경로의 id).
+func replayAssignInput(r *http.Request, body []byte) (service.AssignInput, bool) {
+	var b uiAssignRequest
+	_ = json.Unmarshal(body, &b)
+	if r.URL.Path == uiAssignPath {
+		return b.input(b.ID), true
+	}
+	id, ok := PatternValue(itemAssignPattern, r.URL.EscapedPath(), "id")
+	return b.assignRequest.input(id), ok
 }
 
 // routeRule 은 mux 가 이 요청에 실제로 고른 라우트의 종류다(ReplayRule). 멱등 미들웨어가 한 번 재서 재생의 재인가(replayAuthorized)와
