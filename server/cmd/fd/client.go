@@ -204,11 +204,18 @@ func parseAPIError(status int, path string, raw []byte) *APIError {
 type Client struct {
 	URL   string
 	Token string
-	// AllowInsecureHTTP 는 비루프백 평문 http 로도 토큰을 싣는 명시 탈출구다(FD_INSECURE_HTTP=1). 기본은 거절이다.
+	// AllowInsecureHTTP 는 비루프백 평문 http 로도 토큰을 싣는 옛 탈출구다(FD_INSECURE_HTTP=1 - 모든 주소 · 범위 판정 없음). 기본은 거절이다.
 	AllowInsecureHTTP bool
-	HTTP              *http.Client
-	Cache             *Cache
-	Outbox            *Outbox
+	// PlaintextConsent 는 이 클라이언트의 주소(URL)에 대한 이 기기의 평문 동의다(PlaintextKey 꼴 - 비면 없다). URL 을 글자 그대로 덮을
+	// 때만 원격 평문 http 로 비밀을 싣는다(CredentialTransportRefusal). 전송(HTTP)은 같은 동의로 지었다(plaintextRoute) - 둘을 따로
+	// 바꾸지 않는다(clientFor 가 함께 짓는다).
+	PlaintextConsent string
+	// carriesSecrets 는 이 클라이언트의 요청이 토큰이 없어도 본문에 비밀을 싣는가다(fd login 의 proof · 초대 · 폴링 코드 - loginClient).
+	// 참이면 토큰이 없어도 전송 판정을 지난다.
+	carriesSecrets bool
+	HTTP           *http.Client
+	Cache          *Cache
+	Outbox         *Outbox
 	// Legacy 는 아웃박스가 채널마다 갈려 있던 시절의 큐다. **옮기지 않는다** —
 	// 재생이 제자리에서 돌려 전송으로 비우고, 마지막 줄까지 나가면 keep() 이 파일을 지운다.
 	// (os.Rename 청구로 고정 자리에 흡수하려던 앞선 설계는 반증됐다 — 스펙 §4.)
@@ -271,7 +278,8 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 	for _, d := range LegacyOutboxDirs(get, home, ob.Dir()) {
 		legacy = append(legacy, newOutboxAt(d).withLogger(log))
 	}
-	hc, pinWarn := newHTTPClient(timeout, ep.PinCert)
+	consent := ep.PlaintextConsent.URL
+	hc, pinWarn := newHTTPClient(timeout, ep.PinCert, plaintextRoute(url, consent))
 	if pinWarn != "" {
 		ep.Warn = strings.TrimSpace(ep.Warn + " " + pinWarn)
 	}
@@ -287,6 +295,7 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 		URL:               url,
 		Token:             token,
 		AllowInsecureHTTP: strings.TrimSpace(insecure) == "1",
+		PlaintextConsent:  consent,
 		HTTP:              hc,
 		Cache:             newCache(sd),
 		Outbox:            ob,
@@ -332,11 +341,13 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.Token != "" {
-		// 보내기 전에 거절한다 - 서버가 평문 요청을 거절해도 이 헤더는 이미 망을 건넌 뒤다(CredentialTransportRefusal).
-		if why := CredentialTransportRefusal(c.URL, true, c.AllowInsecureHTTP); why != "" {
+	if c.Token != "" || c.carriesSecrets {
+		// 보내기 전에 거절한다 - 서버가 평문 요청을 거절해도 이 헤더 · 본문은 이미 망을 건넌 뒤다(CredentialTransportRefusal).
+		if why := CredentialTransportRefusal(c.URL, true, c.AllowInsecureHTTP, c.PlaintextConsent); why != "" {
 			return nil, false, &TransportRefusal{Reason: why}
 		}
+	}
+	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	if idem != "" {
@@ -655,7 +666,7 @@ type healthzResponse struct {
 	DiskFreePct float64 `json:"disk_free_pct"`
 	DiskKnown   bool    `json:"disk_known"`
 	DiskError   string  `json:"disk_error"`
-	// AuthMode · TLS 는 인증 단계 · 전송 정책이다(transition | accounts, off | files | proxy). 옛 서버는 이 축을 안 내므로
+	// AuthMode · TLS 는 인증 단계 · 전송 정책이다(transition | accounts, off | files | proxy | plaintext-private). 옛 서버는 이 축을 안 내므로
 	// 빈 글로 온다 - 그 침묵은 Build.Known 이 이미 알리는 "판이 낡았다"와 같은 갈래다.
 	AuthMode string `json:"auth_mode"`
 	TLS      string `json:"tls"`
@@ -701,6 +712,15 @@ type healthzResponse struct {
 		Outcome   string `json:"outcome"`
 		Detail    string `json:"detail"`
 	} `json:"self_update"`
+}
+
+// withoutCredentials 는 자격증명을 하나도 안 싣는 사본이다(토큰 없음 · 본문 비밀 없음). 전송(HTTP) · 주소 · 동의는 그대로다. fd doctor
+// 의 첫 /healthz 가 쓴다 - /healthz 는 인증 게이트 앞이라 토큰이 필요 없고, 원격 평문 http 처럼 자격증명을 못 싣는 주소에서도 서버
+// 상태 · 전송 모드를 읽어야 진단이 선다.
+func (c *Client) withoutCredentials() *Client {
+	d := *c
+	d.Token, d.carriesSecrets = "", false
+	return &d
 }
 
 func (c *Client) Healthz(ctx context.Context) (healthzResponse, error) {

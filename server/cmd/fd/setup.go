@@ -716,7 +716,9 @@ func (a *App) credentialSwitch(ctx context.Context, out io.Writer, hold bool, ta
 func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 	fs := newFlagSet("setup")
 	setURL := fs.String("url", "", "서버 주소를 정한다(예: https://fd.example.internal:7420). 이 머신이 서버면 "+DefaultURL+
-		". 원격은 https 다 - 토큰은 평문 http 로 루프백 밖에 안 나간다("+InsecureHTTPEnv+"=1 이 탈출구)")
+		". 원격은 https 다 - 토큰은 평문 http 로 루프백 밖에 안 나간다. 인증서 없는 사설망 서버(FD_TLS=plaintext-private)는 이 주소에만 "+
+		"평문 전송을 허락한다(터미널이면 묻는다 · 비대화형은 --"+AllowHTTPFlag+")")
+	allowHTTP := fs.String(AllowHTTPFlag, "", allowHTTPUsage)
 	setToken := fs.String("token", "", "서버 토큰. 값을 여기 적으면 argv 라 ps · 셸 이력에 보인다 - --token-file <파일> 이나 --token - (stdin)을 써라")
 	tokenFile := fs.String("token-file", "", "서버 토큰을 이 파일에서 읽는다(예: "+serverTokenFile+"). 값이 argv 에 안 실린다")
 	clearToken := fs.Bool("clear-token", false, "저장된 토큰을 지운다")
@@ -755,7 +757,7 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 	*setToken = token
 
 	// ── 저장 갈래 ───────────────────────────────────────────────────────────
-	if strings.TrimSpace(*setURL) != "" || strings.TrimSpace(*setToken) != "" || *clearToken {
+	if strings.TrimSpace(*setURL) != "" || strings.TrimSpace(*setToken) != "" || *clearToken || given[AllowHTTPFlag] {
 		cfg, cerr := readConfigForWrite(path)
 		if cerr != nil {
 			fmt.Fprintf(out, "설정을 저장하지 않았다: %v\n", cerr)
@@ -765,6 +767,20 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 		if perr != nil {
 			fmt.Fprintf(out, "설정을 저장하지 않았다: %v\n", perr)
 			return 1
+		}
+		// ★ 평문 동의는 주소 · 토큰을 정할 때 그 항목의 새 주소로 묻는다(fd login 과 같은 관문). 허락을 못 받으면 주소는 저장하되 동의는
+		//   안 적는다 - 그 주소로는 자격증명이 안 실리고(Client.do), 이 저장 자체는 비밀을 보내지 않는다. 플래그를 잘못 주면 선다.
+		var noConsent *noPlaintextConsent
+		if strings.TrimSpace(*setURL) != "" || strings.TrimSpace(*setToken) != "" || given[AllowHTTPFlag] {
+			plain, aerr := a.askPlaintext(out, plan.Config, serverURL(plan.Config.Servers[plan.Server]), *allowHTTP, given[AllowHTTPFlag])
+			switch {
+			case errors.As(aerr, &noConsent):
+			case aerr != nil:
+				fmt.Fprintf(out, "설정을 저장하지 않았다: %v\n", aerr)
+				return 1
+			case plain.Record:
+				plan.Consent, plan.ConsentAt = plain.Consent, a.cli.Now()
+			}
 		}
 		// ★ 자격증명을 바꾸기 전에 아웃박스를 **지금 자격증명으로** 비우고, 지금 묶음의 줄이 남았으면 바꾸지 않는다
 		//   (credentialSwitch - fd login · fd logout 과 같은 관문 하나다). 멱등 표의 키는 주체 범위가 붙어서(`ScopeIdempotencyKey`),
@@ -781,6 +797,12 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintf(out, "설정 저장 · %s (%s)\n", path, pathSrc)
 		fmt.Fprintf(out, "  서버 %s · %s · 역할 %s\n", srv.Name, orDash(srv.URL), roleLabel(DetectRole(srv.URL)))
 		fmt.Fprintf(out, "  토큰 %s\n", plan.TokenLabel)
+		switch {
+		case plan.Consent != "":
+			fmt.Fprintf(out, "  평문 동의 적음 · %s - 이 주소로만 평문 http 로 자격증명을 싣는다. 주소가 바뀌면 다시 묻는다\n", plan.Consent)
+		case noConsent != nil:
+			fmt.Fprintf(out, "  ★ 평문 동의 없음 - 주소는 적었지만 이 주소로는 자격증명을 싣지 않는다: %s\n", noConsent.Reason)
+		}
 		// ★ 이 줄을 반드시 낸다. MCP 서버는 **기동 시 환경을 한 번 읽고 끝**이고
 		//   훅도 부모(claude)의 환경을 물려받는다. 안 말하면 사용자는
 		//   "설정했는데 안 된다"를 겪고 원인을 못 찾는다.
@@ -917,7 +939,7 @@ func expandHome(p, home string) string {
 // ★ 앞선 판은 관문에서 토큰을 다시 읽었다(credentialClient). 계획 때 A · 관문 때 B · 적용 때 다시 A 면 관문은 B 의 줄을 재고, Apply
 // 는 계획(A)과 같다고 보고 바꿔 A 로 쌓인 줄을 확인 없이 새 자격증명으로 넘겼다.
 func (a *App) setupGate(ctx context.Context, out io.Writer, hold bool, plan SetupSave) bool {
-	return a.credentialSwitch(ctx, out, hold, a.clientFor(plan.OldURL, plan.GateToken))
+	return a.credentialSwitch(ctx, out, hold, a.clientFor(plan.OldURL, plan.GateToken, plan.GateConsent))
 }
 
 // composeRoot 는 런처가 넘긴 플러그인 트리(FD_PLUGIN_ROOT)에 compose.yaml 이 **실제로 있을 때만**

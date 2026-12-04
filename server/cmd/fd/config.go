@@ -74,6 +74,9 @@ type Config struct {
 	// servers[0] 의 주소로 맞춘다(syncMirror).
 	URL   string
 	Token string
+	// Plaintext 는 이 기기의 평문 동의다(plaintext-consent.json - PlaintextConsentPath). 서버 항목 하나 · 그 항목의 주소 하나에 묶인다
+	// (PlaintextConsentAt). 쓰기(encodeConfig)는 살아 있는 동의만 남긴다(livePlaintextConsents).
+	Plaintext []PlaintextConsent
 	// Unreadable 는 이 설정으로는 어느 서버에도 보내지 않는 사유다(비면 보낸다 - 파일에 안 쓴다). 저장소 묶기(servers.json)가 있는데 못
 	// 읽었으면 채운다(readConfig) - 묶기를 모르는 채 config.json 의 첫 서버로 보내면 다른 서버에 묶인 저장소의 판단이 그리로 간다.
 	Unreadable string
@@ -89,6 +92,110 @@ type serversFile struct {
 // ServersPath 는 판 2 칸(servers[] · repos[])의 파일 자리다. config.json 옆이다.
 func ServersPath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "servers.json")
+}
+
+// PlaintextConsentPath 는 평문 동의의 파일 자리다. config.json 옆이다.
+//
+// ★ servers.json 의 서버 항목 칸이 아니라 따로 둔 파일이다. 옛 판 fd 는 servers.json 을 읽고 모르는 칸을 버린 채 다시 쓰므로(fd login ·
+// setup · project register), 항목 칸에 두면 섞여 도는 동안 한 번의 옛 쓰기가 동의를 지운다. 이 파일은 옛 판이 모르므로 읽지도 쓰지도
+// 않는다. 동의는 그래도 「그 서버 항목의」 것이다 - 항목 이름과 그 항목의 지금 주소가 맞을 때만 듣는다(PlaintextConsentAt).
+func PlaintextConsentPath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "plaintext-consent.json")
+}
+
+// PlaintextConsentSchema 는 평문 동의 파일의 판이다.
+const PlaintextConsentSchema = 1
+
+// PlaintextConsent 는 이 기기가 서버 항목 하나의 주소 하나로 평문 http 로 비밀을 싣겠다고 한 동의다. URL 은 PlaintextKey 꼴(http ·
+// 호스트 · 포트 · 기준 경로)이고, 사람이 화면에서 본 그 주소다(fd login · fd setup 이 묻거나 --allow-http-to 로 받는다).
+type PlaintextConsent struct {
+	Server string    `json:"server"`
+	URL    string    `json:"url"`
+	At     time.Time `json:"at"`
+}
+
+// plaintextFile 은 plaintext-consent.json 의 꼴이다.
+type plaintextFile struct {
+	Schema   int                `json:"schema"`
+	Consents []PlaintextConsent `json:"consents"`
+}
+
+// ParsePlaintextFile 은 plaintext-consent.json 을 읽는다. 순수 함수다. 주소는 PlaintextKey 로 다시 맞춘다 - 손으로 고친 꼴(끝 / ·
+// 대문자)도 같은 주소로 읽는다. 평문 동의가 될 수 없는 주소(https · 루프백 · 못 읽는 꼴)의 줄은 버린다(아무것도 안 연다).
+func ParsePlaintextFile(b []byte) (plaintextFile, error) {
+	var pf plaintextFile
+	if err := json.Unmarshal(b, &pf); err != nil {
+		return plaintextFile{}, err
+	}
+	if pf.Schema != PlaintextConsentSchema {
+		return plaintextFile{}, fmt.Errorf("판(schema %d)을 이 fd 가 모른다 - fd 를 갱신해라", pf.Schema)
+	}
+	out := pf.Consents[:0]
+	for _, c := range pf.Consents {
+		if k, ok := PlaintextKey(c.URL); ok && strings.TrimSpace(c.Server) != "" {
+			c.URL, c.Server = k, strings.TrimSpace(c.Server)
+			out = append(out, c)
+		}
+	}
+	pf.Consents = out
+	return pf, nil
+}
+
+// PlaintextConsentAt 는 이 주소(rawURL)를 덮는 살아 있는 동의다. 순수 함수다. 셋이 맞아야 한다: 동의의 주소가 그 주소와 글자 그대로
+// 같고(PlaintextKey), 동의의 서버 항목이 설정에 있고, 그 항목의 지금 주소가 같은 꼴이다. 항목의 주소가 바뀌었으면(fd setup --url ·
+// 옛 판의 config.json url) 그 동의는 죽었다 - 다시 묻는다.
+//
+// ★ 요청 주소가 어디서 왔는지(설정 · FD_URL)는 안 본다 - 목적지가 동의한 주소와 같으면 같은 목적지다. FD_URL · 초대 링크가 다른 주소를
+// 가리키면 그 주소의 동의가 없으니 거절이다(동의는 옮겨 가지 않는다).
+func (c *Config) PlaintextConsentAt(rawURL string) (PlaintextConsent, bool) {
+	key, ok := PlaintextKey(rawURL)
+	if !ok {
+		return PlaintextConsent{}, false
+	}
+	for _, pc := range c.Plaintext {
+		if pc.URL == key && c.plaintextLive(pc) {
+			return pc, true
+		}
+	}
+	return PlaintextConsent{}, false
+}
+
+// plaintextLive 는 동의 하나가 아직 그 서버 항목의 지금 주소의 것인가다.
+func (c *Config) plaintextLive(pc PlaintextConsent) bool {
+	i := c.Server(pc.Server)
+	if i < 0 {
+		return false
+	}
+	k, ok := PlaintextKey(serverURL(c.Servers[i]))
+	return ok && k == pc.URL
+}
+
+// livePlaintextConsents 는 쓸 동의다: 살아 있는 것만(plaintextLive), 서버 항목마다 하나(먼저 온 것). 순수 함수다. 항목이 지워졌거나
+// 주소가 바뀐 동의는 여기서 빠진다 - 남겨 두면 같은 이름 · 같은 주소의 항목이 다시 생길 때 사람이 묻지 않은 동의가 되살아난다.
+func livePlaintextConsents(cfg Config) []PlaintextConsent {
+	var out []PlaintextConsent
+	seen := map[string]bool{}
+	for _, pc := range cfg.Plaintext {
+		if seen[pc.Server] || !cfg.plaintextLive(pc) {
+			continue
+		}
+		seen[pc.Server] = true
+		out = append(out, pc)
+	}
+	return out
+}
+
+// WithPlaintextConsent 는 서버 항목 server 의 동의를 주소 key(PlaintextKey 꼴)로 바꾼 설정이다. 순수 함수다(사본을 낸다). 그 항목의 옛
+// 동의는 지운다 - 항목 하나에 동의 하나다.
+func WithPlaintextConsent(cfg Config, server, key string, at time.Time) Config {
+	out := []PlaintextConsent{{Server: server, URL: key, At: at.UTC()}}
+	for _, pc := range cfg.Plaintext {
+		if pc.Server != server {
+			out = append(out, pc)
+		}
+	}
+	cfg.Plaintext = out
+	return cfg
 }
 
 // ServerEntry 는 서버 하나다. 기기 id · 계정 · 기기 이름은 fd login 이 받은 표시 사실이다(정본은 서버다 - fd whoami 가 다시 묻는다).
@@ -416,7 +523,16 @@ func readConfig(path string) (cfg Config, found bool, warn string, broken bool) 
 	if jerr := JudgeServerEntries(cfg.Servers); jerr != nil {
 		warn = joinWarn(warn, "설정 파일의 서버 항목이 어긋난다("+clip(jerr.Error(), 300)+") - 그 주소로 가는 요청은 고른 항목의 토큰만 싣는다")
 	}
-	return cfg, f1 || f2, warn, b1 || b2
+	// ★ 평문 동의 파일을 못 읽으면 동의가 없는 것으로 간다(원격 평문 http 로는 자격증명을 안 싣는다 - 닫힌 쪽). 다른 서버로 보내는
+	// 사고는 아니라 Unreadable 로 막지 않는다. 쓰기는 그 파일을 덮지 않는다(broken).
+	pf, _, w3, b3 := readFileOf(PlaintextConsentPath(path), "평문 동의 plaintext-consent.json", ParsePlaintextFile)
+	if b3 {
+		warn = joinWarn(warn, joinWarn(w3, "이번 실행은 평문 동의 없이 간다(원격 평문 http 로 자격증명을 안 싣는다)"))
+	} else {
+		warn = joinWarn(warn, w3)
+		cfg.Plaintext = pf.Consents
+	}
+	return cfg, f1 || f2, warn, b1 || b2 || b3
 }
 
 // readFileOf 는 설정 파일 하나를 읽는다. 없으면 found 거짓 · 경고 없음, 있는데 못 읽었거나 해석하지 못했으면 broken 참 · 경고다. 넓은
@@ -565,6 +681,7 @@ func encodeConfig(path string, cfg Config) ([]fileWrite, error) {
 	if err := JudgeServerEntries(sf.Servers); err != nil {
 		return nil, fmt.Errorf("설정을 저장하지 않았다: %w", err)
 	}
+	live := livePlaintextConsents(cfg)
 	if len(sf.Servers) > 0 {
 		sf.Servers[0].URL = "" // config.json 의 url 이 그 자리다(머리말)
 	}
@@ -579,7 +696,16 @@ func encodeConfig(path string, cfg Config) ([]fileWrite, error) {
 		}
 		out = append(out, fileWrite{Path: w.path, Data: append(buf, '\n')})
 	}
-	return out, nil
+	// 평문 동의는 따로 둔 파일이다(PlaintextConsentPath). 살아 있는 동의가 없으면 파일을 지운다 - 빈 꼴을 남기지 않는다.
+	pw := fileWrite{Path: PlaintextConsentPath(path)}
+	if len(live) > 0 {
+		buf, err := json.MarshalIndent(plaintextFile{Schema: PlaintextConsentSchema, Consents: live}, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("평문 동의 직렬화 실패: %w", err)
+		}
+		pw.Data = append(buf, '\n')
+	}
+	return append(out, pw), nil
 }
 
 // TokenChange 는 설정 쓰기 하나가 함께 바꿀 토큰 파일이다. Token 이 nil 이면 그 서버의 토큰 파일을 지운다.
@@ -797,6 +923,11 @@ func ResolveEndpointFor(get func(string) (string, bool), home, commonDir string)
 		ep.TokenSource = "없음 - 보내지 않는다"
 		return ep
 	}
+	// 평문 동의는 주소로만 고른다(토큰의 출처와 무관 - 동의는 목적지에 한다). 그 주소를 덮는 살아 있는 동의가 없으면 원격 평문 http 로는
+	// 비밀을 안 싣는다(Client.do).
+	if pc, ok := cfg.PlaintextConsentAt(ep.URL); ok {
+		ep.PlaintextConsent = pc
+	}
 
 	ep.TokenSource = "없음 - 서버가 토큰 없이 도는 전환 단계일 때만 통한다(루프백도 같다)"
 	if v, ok := get("FD_TOKEN"); ok && strings.TrimSpace(v) != "" {
@@ -861,6 +992,9 @@ type Endpoint struct {
 	// Refuse 는 이 실행의 요청을 아무 서버에도 보내지 않는 사유다(저장소 묶기가 깨졌다 - SelectServer). 비면 보낸다. 클라이언트는 이
 	// 사유로 모든 요청을 망에 내기 전에 거절한다(newClientFor 의 refusingTransport).
 	Refuse string
+	// PlaintextConsent 는 이 주소(URL)를 덮는 이 기기의 평문 동의다(Config.PlaintextConsentAt). 영값이면 없다 - 원격 평문 http 로는
+	// 비밀을 안 싣는다(옛 탈출구 FD_INSECURE_HTTP 가 아니면).
+	PlaintextConsent PlaintextConsent
 }
 
 // ConfigPath 는 설정 파일 자리를 고른다. 순수 함수다.
@@ -893,6 +1027,13 @@ type SetupSave struct {
 	// GateToken 은 관문이 잰 그 항목의 지금 토큰이다(credentialClient 와 같은 읽기 - 없으면 빈 글). Apply 가 잠금 안에서 다시 잰 값과
 	// 맞대 본다.
 	GateToken string
+	// GateConsent 는 관문이 그 옛 주소로 비밀을 실을 때 쓴 평문 동의다(PlaintextKey 꼴 - 없으면 빈 글). GateToken 과 같이 맞대 본다.
+	GateConsent string
+	// Consent 는 이번 저장이 그 항목의 새 주소에 적을 평문 동의다(PlaintextKey 꼴 - 비면 안 적는다). 사람이 이번 실행에서 그 주소를 보고
+	// 허락했을 때만 채운다(fd setup 의 askPlaintext). Apply 가 잠금 안에서 그 항목에 적고, 주소가 안 맞으면 쓰기가 버린다
+	// (livePlaintextConsents).
+	Consent   string
+	ConsentAt time.Time
 
 	// 계획의 입력이다 - Apply 가 잠금 안에서 다시 읽은 설정으로 같은 계획을 다시 세운다.
 	setURL, setToken string
@@ -915,6 +1056,9 @@ func PlanSetupSave(cfg Config, path, setURL, setToken string, clear bool) (Setup
 		if tf, found, _, _ := cfg.TokenFor(path, srv.Name, o); found {
 			p.GateToken = tf.Token
 		}
+	}
+	if pc, ok := cfg.PlaintextConsentAt(p.OldURL); ok {
+		p.GateConsent = pc.URL
 	}
 	if v := strings.TrimRight(strings.TrimSpace(setURL), "/"); v != "" {
 		srv.URL = v
@@ -1015,10 +1159,14 @@ func (p SetupSave) Apply(path string) error {
 		if err != nil {
 			return nil, err
 		}
-		if fresh.Config.Servers[fresh.Server].Name != name || fresh.OldURL != p.OldURL || fresh.GateToken != p.GateToken || (fresh.Changed && !p.Changed) {
+		if fresh.Config.Servers[fresh.Server].Name != name || fresh.OldURL != p.OldURL || fresh.GateToken != p.GateToken ||
+			fresh.GateConsent != p.GateConsent || (fresh.Changed && !p.Changed) {
 			return nil, errors.New("계획한 뒤 설정이 바뀌었다(다른 fd 가 그사이 설정을 썼다) - 아무것도 안 바꿨다. fd setup 을 다시 해라")
 		}
 		*cfg = fresh.Config
+		if p.Consent != "" {
+			*cfg = WithPlaintextConsent(*cfg, name, p.Consent, p.ConsentAt)
+		}
 		return fresh.tokenChanges(), nil
 	})
 	return err

@@ -311,6 +311,14 @@ var catalog = [][2]string{
 	{"FD_ALLOWED_HOSTS - plaintext-private 에서 받는 Host 이름이다(사설 IP · localhost 는 적지 않아도 받는다). 다른 모드는 Host 를 보지 않는다", "FD_ALLOWED_HOSTS - Host names accepted under plaintext-private (private IPs and localhost are accepted without listing). Other modes do not check Host"},
 	{"이 프로세스가 뜬 뒤 전송 정책이 자격증명을 보기 전에 거절한 요청 수다(/metrics 의 flightdeck_transport_refused_total). peer_outside 가 늘면 받는 범위 밖에서 이 포트에 닿는 길이 있다", "Requests the transport policy refused before looking at credentials since this process started (flightdeck_transport_refused_total on /metrics). If peer_outside grows, this port is reachable from outside the accepted range"},
 	{"받는 Host 이름", "Accepted Host names"},
+	// fd doctor 의 전송 모드 줄(RenderHealth 의 transportModeLine) · 전송 거절 수 줄(RenderTransportRefusals) - 바로 아래 낱말 규칙
+	// 「전송 모드」「전송 거절」이 줄머리를 먼저 먹지 않게 그 앞이다. 긴 갈래를 먼저 둔다. 이유 코드와 수는 ASCII 라 그대로 둔다.
+	{"    전송 모드 미확인 (옛 서버는 이 칸을 안 낸다)", "    transport mode unknown (older servers do not report it)"},
+	{"    전송 모드 {a} (서버가 말한 값) - 평문 사설망이다: 토큰 · 쿠키 · 암호가 암호화 없이 지난다. 이 기기가 자격증명을 싣는지는 이 값이 아니라 평문 동의가 정한다", "    transport mode {1} (as reported by the server) - plaintext private network: tokens, cookies and passwords cross unencrypted. Whether this device sends credentials is decided by its plaintext consent, not by this value"},
+	{"    전송 모드 {a} (서버가 말한 값)", "    transport mode {1} (as reported by the server)"},
+	{"  전송 거절 수  못 읽었다 - {$}", "  transport refusals  could not read - {1}"},
+	{"  전송 거절 수  서버가 안 낸다(옛 판)", "  transport refusals  not reported by the server (older build)"},
+	{"  전송 거절 수  {}  (서버가 뜬 뒤 - peer_outside 가 0 이 아니면 범위 밖에서 이 포트에 닿았다)", "  transport refusals  {1}  (since the server started - a nonzero peer_outside means something outside the range reached this port)"},
 	{"전송 모드", "Transport mode"},
 	{"전송 거절", "Transport refusals"},
 
@@ -378,7 +386,7 @@ var catalog = [][2]string{
 	{"  머신 ", "  machine "},
 	{"  창 비콘 ", "  window beacon "},
 	{"  서버 주소 ", "  server URL "},
-	{"    인증: 단계 {w} · 전송 {w} · 토큰 설정 {w}", "    auth: mode {1} · transport {2} · token set {3}"},
+	{"    인증: 단계 {w} · 토큰 설정 {w}", "    auth: mode {1} · token set {2}"},
 	{"계정 단계다(FD_AUTH=accounts) - 기기 토큰 · 화면 로그인만 받는다. FD_TOKEN 은 관리자가 0명일 때의 /admin/bootstrap 에만 통한다", "accounts stage (FD_AUTH=accounts) - only device tokens and screen sign-ins are accepted. FD_TOKEN works only on /admin/bootstrap while there are no admins"},
 	{"토큰이 설정되지 않았다 - 전환 단계라 자격증명이 없는 요청을 무인증으로 통과시킨다", "no token is set - in the transition stage requests without credentials pass unauthenticated"},
 	{"전환 단계다(FD_AUTH=transition) - FD_TOKEN 과 기기 토큰 · 화면 로그인을 함께 받는다. 기기마다 fd login 을 마치면 FD_AUTH=accounts 로 좁혀라", "transition stage (FD_AUTH=transition) - FD_TOKEN, device tokens and screen sign-ins are all accepted. Once every device has run fd login, narrow it with FD_AUTH=accounts"},
@@ -386,6 +394,13 @@ var catalog = [][2]string{
 	{"없음 - 서버가 토큰 없이 도는 전환 단계일 때만 통한다(루프백도 같다)", "none - works only while the server runs the tokenless transition stage (loopback too)"},
 	{"  서버 토큰 설정됨 (", "  server token set ("},
 	{"  서버 토큰 없음 (", "  server token none ("},
+	// fd doctor 의 평문 동의 줄(PlaintextConsentLines)
+	{"  평문 동의 필요 없음 (https · 루프백 주소)", "  plaintext consent not needed (https · loopback address)"},
+	{"  평문 동의 있음 · {a} (서버 항목 {} · {} 에 적음) - 연결마다 실제 상대 주소가 사설 범위일 때만 자격증명을 싣고 환경 프록시를 안 탄다", "  plaintext consent recorded · {1} (server entry {2} · recorded {3}) - credentials are sent only when each connection's actual peer is in a private range, never through an environment proxy"},
+	{"  평문 동의 없음 · 이 주소는 평문 동의를 적을 수 없다(호스트를 ASCII 이름이나 IP 로 적어라)", "  plaintext consent none · consent cannot be recorded for this address (write the host as an ASCII name or an IP)"},
+	{"  평문 동의 없음 · {a} - 옛 탈출구 FD_INSECURE_HTTP=1 로 싣는다(모든 주소 · 범위 판정 없음 · 환경 프록시를 탄다). 이 주소만 허락하려면 fd login {a} 뒤 그 변수를 지워라", "  plaintext consent none · {1} - sent through the old escape hatch FD_INSECURE_HTTP=1 (every address · no range check · goes through an environment proxy). To allow only this address, run fd login {2} and then unset that variable"},
+	{"  평문 동의 없음 · {a} - 이 주소로는 자격증명을 싣지 않는다. fd login {a} 가 터미널에서 묻는다(비대화형은 --allow-http-to {a})", "  plaintext consent none · {1} - no credentials are sent to this address. fd login {2} asks in a terminal (non-interactive: --allow-http-to {3})"},
+	{"  ! FD_INSECURE_HTTP=1 이 켜져 있다 - 루프백 밖 평문 http 주소 어디로든 토큰을 싣는 옛 탈출구다(평문 동의로 바뀌지 않는다). 쓰지 않으면 지워라", "  ! FD_INSECURE_HTTP=1 is set - the old escape hatch that sends tokens to any plaintext http address beyond loopback (it does not turn into a plaintext consent). Unset it if unused"},
 	{"  프로젝트 {} · 주 저장소 {} · 워크트리 {$}", "  project {1} · main repository {2} · worktree {3}"},
 	{"  처방 채널   Stop 훅 stdout      (2026-08-04 실측: 주입됨)", "  prescription channel  Stop hook stdout  (measured 2026-08-04: injected)"},
 	{"  ! 아웃박스를 못 읽었다: ", "  ! could not read the outbox: "},

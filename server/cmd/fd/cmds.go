@@ -1521,6 +1521,10 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 	fmt.Fprintf(out, "  서버 주소 %s (%s)\n", a.cli.URL, a.cli.Endpoint.URLSource)
 	fmt.Fprintf(out, "  서버 토큰 %s (%s)\n",
 		map[bool]string{true: "설정됨", false: "없음"}[a.cli.Token != ""], a.cli.Endpoint.TokenSource)
+	// 이 기기의 평문 동의 - 서버가 말하는 전송 모드(아래 서버 절)와 따로 찍는다. 자격증명을 싣는 근거는 이쪽 하나다.
+	for _, line := range PlaintextConsentLines(a.cli.URL, a.cli.Endpoint.PlaintextConsent, a.cli.AllowInsecureHTTP) {
+		fmt.Fprintln(out, line)
+	}
 	fmt.Fprintf(out, "  프로젝트 %s · 주 저장소 %s · 워크트리 %s\n", a.proj.ID, a.proj.Path, a.proj.Worktree)
 	fmt.Fprintf(out, "  좌표 판정: %s\n", a.proj.Detail)
 	// 처방 채널은 부재를 기본값으로 접지 않는다 — 2026-08-04 에 실측한 사실 그대로 찍는다
@@ -1746,7 +1750,10 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 
 	// 서버 절. **REST 에 진단 엔드포인트가 없으므로**(설계 §6 의 표에 없다)
 	// /healthz 가 낼 수 있는 것만 낸다. 없는 축을 있는 척 지어내지 않는다.
-	h, herr := a.cli.Healthz(ctx)
+	//
+	// ★ 첫 /healthz 는 자격증명 없이 친다(withoutCredentials) - 게이트 앞이라 토큰이 필요 없고, 자격증명을 못 싣는 주소(동의 없는 원격 평문
+	// http)에서도 서버 상태 · 전송 모드를 읽어야 진단이 선다. 그 아래 /metrics 는 지금 자격증명으로 친다(전송 판정을 그대로 탄다).
+	h, herr := a.cli.withoutCredentials().Healthz(ctx)
 	if herr != nil {
 		fmt.Fprintln(out, RenderHealth(h, false, a.cli.URL))
 		fmt.Fprintf(out, "    사유: %v\n", herr)
@@ -1755,6 +1762,7 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 	fmt.Fprintln(out, RenderHealth(h, true, a.cli.URL))
 	metricsRaw, merr := a.cli.ReadFresh(ctx, "/metrics") // 캐시된 계수는 「지금 누가 오나」에 답이 아니다
 	fmt.Fprintln(out, RenderPrincipalRequests(string(metricsRaw), merr))
+	fmt.Fprintln(out, RenderTransportRefusals(string(metricsRaw), merr))
 	fmt.Fprintln(out, a.subprojectDoctorLine(ctx))
 	fmt.Fprintln(out, "  프로젝트별 git 도달성은 서버 표면에 없다 — 이 도구는 그 축을 재지 않았다.")
 	return 0
@@ -1772,21 +1780,31 @@ func RenderPrincipalRequests(body string, err error) string {
 		return "  주체별 요청 수  못 읽었다 - " + diagOf(err)
 	}
 	var parts []string
-	for _, l := range strings.Split(body, "\n") {
-		rest, ok := strings.CutPrefix(l, principalMetric)
-		if !ok {
-			continue
-		}
-		kind, n, ok := strings.Cut(rest, `"} `)
-		if !ok {
-			continue
-		}
-		parts = append(parts, clip(kind, 20)+" "+clip(strings.TrimSpace(n), 20))
+	for _, lc := range labeledCounts(body, principalMetric) {
+		parts = append(parts, clip(lc[0], 20)+" "+clip(lc[1], 20))
 	}
 	if len(parts) == 0 {
 		return "  주체별 요청 수  서버가 안 낸다(옛 판)"
 	}
 	return "  주체별 요청 수  " + strings.Join(parts, " · ") + "  (서버가 뜬 뒤 · 이 요청 포함 - 0 이 쉬는 옛 MCP 까지 증명하지는 않는다)"
+}
+
+// labeledCounts 는 /metrics 본문에서 라벨 하나짜리 계수 줄(head 로 시작해 `"} <수>` 로 끝나는 줄)의 (라벨 값, 수)를 나온 차례대로
+// 낸다. 순수 함수다. 줄 꼴은 api.RenderMetrics 가 정한다(doctor 의 두 줄 - 주체별 요청 수 · 전송 거절 수 - 이 같은 읽기를 쓴다).
+func labeledCounts(body, head string) [][2]string {
+	var out [][2]string
+	for _, l := range strings.Split(body, "\n") {
+		rest, ok := strings.CutPrefix(l, head)
+		if !ok {
+			continue
+		}
+		label, n, ok := strings.Cut(rest, `"} `)
+		if !ok {
+			continue
+		}
+		out = append(out, [2]string{label, strings.TrimSpace(n)})
+	}
+	return out
 }
 
 // legacyBinPrefix 는 **옛** 런처가 짓던 산출물의 이름 접두다.

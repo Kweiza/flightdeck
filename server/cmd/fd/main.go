@@ -82,7 +82,8 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd project unregister                   이 저장소의 묶기를 지운다
   fd alloc <counter>                      원자 발번
   fd doctor                               이 머신과 서버의 축을 실제로 잰다
-  fd login [<url>] [--name <서버>]        기기 코드로 기기 토큰을 받는다(브라우저에서 코드를 넣는다). 토큰은 그 주소에만 실린다
+  fd login [<url>] [--name <서버>]        기기 코드로 기기 토큰을 받는다(브라우저에서 코드를 넣는다). 토큰은 그 주소에만 실린다.
+                                          루프백 밖 평문 http 서버는 그 주소를 보이고 묻는다(비대화형은 --allow-http-to <주소>)
   fd login --invite - [--name <서버>]     초대 링크(표준 입력 한 줄)로 가입하며 이 기기를 로그인한다. 가입 화면에서
                                           터미널에 뜬 코드를 고른다. 서버 주소는 링크에서 읽는다
   fd logout [--server <서버>]             서버에서 이 기기를 철회하고 토큰 파일을 지운다(못 닿으면 안 지운다)

@@ -139,9 +139,9 @@ func RenderHealth(h healthzResponse, reachable bool, url string) string {
 		fmt.Fprintf(&b, "\n    %s", line)
 	}
 	// ★ 단계 · 전송을 함께 찍는다. 「토큰이 설정돼 있다」만으로는 그 토큰이 어디서나 통하는지(전환 단계) 부트스트랩에만
-	// 통하는지(계정 단계) 모른다. 옛 서버는 두 칸을 안 내므로 「?」다.
-	fmt.Fprintf(&b, "\n    인증: 단계 %s · 전송 %s · 토큰 설정 %v",
-		orUnknown(h.AuthMode), orUnknown(h.TLS), h.Auth.TokenSet)
+	// 통하는지(계정 단계) 모른다. 옛 서버는 단계 칸을 안 내므로 「?」, 전송 칸은 「미확인」이다(transportModeLine).
+	fmt.Fprintf(&b, "\n    인증: 단계 %s · 토큰 설정 %v", orUnknown(h.AuthMode), h.Auth.TokenSet)
+	fmt.Fprintf(&b, "\n    %s", transportModeLine(h.TLS))
 	if h.Auth.Notice != "" {
 		fmt.Fprintf(&b, "\n    %s", clip(h.Auth.Notice, 300))
 	}

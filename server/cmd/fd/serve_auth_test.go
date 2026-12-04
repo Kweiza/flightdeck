@@ -16,16 +16,30 @@ func TestRenderHealthShowsAuthModeAndTransport(t *testing.T) {
 	h.Auth.TokenSet = true
 	h.AuthMode, h.TLS = "accounts", "proxy"
 	got := RenderHealth(h, true, "http://x:7420")
-	for _, want := range []string{"단계 accounts", "전송 proxy", "토큰 설정 true"} {
+	for _, want := range []string{"단계 accounts", "전송 모드 proxy (서버가 말한 값)", "토큰 설정 true"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("%q 가 화면에 없다:\n%s", want, got)
 		}
 	}
-	// 이 축을 모르는 옛 서버는 두 칸을 안 낸다 - 빈 글을 「전환 단계」로 읽으면 안 된다.
+	if strings.Contains(got, "평문 사설망") {
+		t.Fatalf("proxy 서버에 평문 경고가 붙었다:\n%s", got)
+	}
+	// 평문 사설망 서버는 그 값과 함께 평문 경고 · 「동의가 정한다」를 보인다 - 서버가 말한 값은 이 기기가 자격증명을 싣는 근거가 아니다.
+	h.TLS = string(auth.TLSPlainPrivate)
+	got = RenderHealth(h, true, "http://x:7420")
+	for _, want := range []string{"전송 모드 plaintext-private (서버가 말한 값) - 평문 사설망이다", "평문 동의가 정한다"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("%q 가 화면에 없다:\n%s", want, got)
+		}
+	}
+	// 이 축을 모르는 옛 서버는 두 칸을 안 낸다 - 빈 글을 「전환 단계」로, 빈 전송을 「평문 아님」으로 읽으면 안 된다.
 	var old healthzResponse
 	old.OK, old.APIVersion, old.DBOK = true, "1", true
-	if got := RenderHealth(old, true, "http://x:7420"); !strings.Contains(got, "단계 ? · 전송 ?") {
-		t.Fatalf("옛 서버의 빈 칸을 「?」로 안 보인다:\n%s", got)
+	got = RenderHealth(old, true, "http://x:7420")
+	for _, want := range []string{"단계 ? · 토큰 설정", "전송 모드 미확인"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("옛 서버의 빈 칸 %q 가 화면에 없다:\n%s", want, got)
+		}
 	}
 }
 

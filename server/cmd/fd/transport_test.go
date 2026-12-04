@@ -42,31 +42,47 @@ func TestCredentialTransportRefusal(t *testing.T) {
 	for _, c := range []struct {
 		url           string
 		token, escape bool
+		consent       string
 		refused       bool
 	}{
-		{"http://fd.example.internal:7420", false, false, false}, // 실을 비밀이 없다
-		{"https://fd.example.internal:7420", true, false, false},
-		{"http://127.0.0.1:7420", true, false, false},
-		{"http://127.9.9.9:7420", true, false, false},
-		{"http://localhost:7420", true, false, false},
-		{"http://LOCALHOST.:7420", true, false, false},
-		{"http://[::1]:7420", true, false, false},
-		{"http://fd.example.internal:7420", true, false, true},
-		{"http://10.0.0.5:7420", true, false, true},
-		{"http://198.51.100.7:7420", true, false, true},
-		{"http://localhost.example.internal:7420", true, false, true}, // 이름은 localhost 하나만 믿는다
-		{"http://10.0.0.5:7420", true, true, false},                   // 명시 탈출구
-		{"ftp://10.0.0.5", true, true, true},
-		{"10.0.0.5:7420", true, false, true},
+		{"http://fd.example.internal:7420", false, false, "", false}, // 실을 비밀이 없다
+		{"https://fd.example.internal:7420", true, false, "", false},
+		{"http://127.0.0.1:7420", true, false, "", false},
+		{"http://127.9.9.9:7420", true, false, "", false},
+		{"http://localhost:7420", true, false, "", false},
+		{"http://LOCALHOST.:7420", true, false, "", false},
+		{"http://[::1]:7420", true, false, "", false},
+		{"http://fd.example.internal:7420", true, false, "", true},
+		{"http://10.0.0.5:7420", true, false, "", true},
+		{"http://198.51.100.7:7420", true, false, "", true},
+		{"http://localhost.example.internal:7420", true, false, "", true}, // 이름은 localhost 하나만 믿는다
+		{"http://10.0.0.5:7420", true, true, "", false},                   // 옛 탈출구
+		{"ftp://10.0.0.5", true, true, "", true},
+		{"10.0.0.5:7420", true, false, "", true},
+		// 평문 동의는 그 주소를 글자 그대로 덮을 때만 지난다 - 호스트 · 포트 · 기준 경로가 하나라도 다르면 거절이다.
+		{"http://10.0.0.5:7420", true, false, "http://10.0.0.5:7420", false},
+		{"http://10.0.0.5:7420/", true, false, "http://10.0.0.5:7420", false},
+		{"http://10.0.0.5", true, false, "http://10.0.0.5:80", false},
+		{"http://FD.Example.Internal:7420", true, false, "http://fd.example.internal:7420", false},
+		{"http://10.0.0.5:7421", true, false, "http://10.0.0.5:7420", true},
+		{"http://10.0.0.6:7420", true, false, "http://10.0.0.5:7420", true},
+		{"http://10.0.0.5:7420/fd", true, false, "http://10.0.0.5:7420", true},
+		{"http://10.0.0.5:7420", true, false, "http://10.0.0.5:7420/fd", true},
+		{"http://10.0.0.5:7420/fd/", true, false, "http://10.0.0.5:7420/fd", false},
+		{"http://10.0.0.5:7420/%66d", true, false, "http://10.0.0.5:7420/fd", true},    // 경로는 이스케이프 꼴 그대로 맞댄다
+		{"http://fd.example.internal:7420", true, false, "http://10.0.0.5:7420", true}, // 같은 IP 로 풀려도 이름이 다르면 다른 주소다
+		{"http://10.0.0.5:7420", true, false, "10.0.0.5:7420", true},                   // 꼴이 아닌 동의는 아무것도 안 덮는다
 	} {
-		why := CredentialTransportRefusal(c.url, c.token, c.escape)
+		why := CredentialTransportRefusal(c.url, c.token, c.escape, c.consent)
 		if (why != "") != c.refused {
-			t.Errorf("%s (토큰 %v · 탈출구 %v): 거절 %v 여야 하는데 %q", c.url, c.token, c.escape, c.refused, why)
+			t.Errorf("%s (토큰 %v · 탈출구 %v · 동의 %q): 거절 %v 여야 하는데 %q", c.url, c.token, c.escape, c.consent, c.refused, why)
 		}
 	}
-	if why := CredentialTransportRefusal("http://10.0.0.5:7420", true, false); !strings.Contains(why, InsecureHTTPEnv) ||
-		!strings.Contains(why, "https") {
-		t.Errorf("거절 사유가 처방(https · %s)을 안 말한다: %q", InsecureHTTPEnv, why)
+	why := CredentialTransportRefusal("http://10.0.0.5:7420", true, false, "")
+	for _, want := range []string{InsecureHTTPEnv, "https", "fd login http://10.0.0.5:7420", "--" + AllowHTTPFlag + " http://10.0.0.5:7420"} {
+		if !strings.Contains(why, want) {
+			t.Errorf("거절 사유가 처방 %q 를 안 말한다: %q", want, why)
+		}
 	}
 }
 
