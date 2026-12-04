@@ -17,6 +17,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/authzaudit"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/screen"
 )
 
@@ -969,5 +970,90 @@ func TestAdminProjectsCarryTheSubprojectsLink(t *testing.T) {
 	adm := view[screen.Admin](t, e.page(AdminPath, e.adminCookie))
 	if len(adm.Projects) != 1 || adm.Projects[0].Subprojects != "./projects/"+testProject+"/subprojects" {
 		t.Fatalf("관리 화면 프로젝트 행 = %+v - 갈래 관리 화면 상대 주소를 실어야 한다", adm.Projects)
+	}
+}
+
+// TestSubprojectsLinkLandsOnBoardThroughTheGate 는 관리 화면의 「갈래 관리」 링크를 조립한 라우터 전체(게이트 사슬 + 화면 폴백)로 따라간다:
+// 웹 쿠키로 링크 → 303 → 보드(200 HTML)에 그 프로젝트의 갈래 화면 질의로 도착하고, 리버스 프록시 경로 접두 아래에서도 각 걸음이 접두 안에
+// 착지한다. 키에 `/`(a/b - 인증 관문이 라우터와 같은 이스케이프된 마디로 쿠키를 받아야 한다)와 `..`(lib..v2 - 상대 참조가 질의 · 마디 안의
+// 점을 점 마디로 접으면 안 된다)가 든 프로젝트로 잰다. 쿠키 없이는 401 이고, 그 주소의 쓰기는 출처 대조를 탄다(다른 출처 403, 원장 0).
+func TestSubprojectsLinkLandsOnBoardThroughTheGate(t *testing.T) {
+	e := newAccountEnv(t)
+	e.withScreen()
+	keys := []string{"a/b", "lib..v2"}
+	for _, id := range keys {
+		if err := e.st.UpsertProject(t.Context(), model.Project{ID: id, Path: "/nope/" + strings.ReplaceAll(id, "/", "-")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adm := view[screen.Admin](t, e.page(AdminPath, e.adminCookie))
+	links := map[string]string{}
+	for _, p := range adm.Projects {
+		links[p.ID] = p.Subprojects
+	}
+	follow := func(prefix string, from *url.URL, ref string) (*url.URL, string) {
+		t.Helper()
+		r, err := url.Parse(ref)
+		if err != nil {
+			t.Fatalf("%q 를 못 읽었다: %v", ref, err)
+		}
+		u := from.ResolveReference(r)
+		path, ok := strings.CutPrefix(u.EscapedPath(), prefix+"/")
+		if !ok {
+			t.Fatalf("%s 에서 %q 를 따라가면 %s - 경로 접두 %q 밖에 착지했다", from, ref, u, prefix)
+		}
+		target := "/" + path
+		if u.RawQuery != "" {
+			target += "?" + u.RawQuery
+		}
+		return u, target
+	}
+	for _, id := range keys {
+		if want := "./projects/" + url.PathEscape(id) + "/subprojects"; links[id] != want {
+			t.Fatalf("%s 의 갈래 관리 링크 = %q - %q 여야 한다(점 마디가 아닌 `..` 를 뿌리로 접지 않는다)", id, links[id], want)
+		}
+		for _, prefix := range []string{"", "/dcp-dev-board"} {
+			admin, _ := url.Parse("http://example.com" + prefix + AdminPath)
+			at, target := follow(prefix, admin, links[id])
+			w := e.page(target, e.adminCookie)
+			if w.Code != http.StatusSeeOther {
+				t.Fatalf("%s[%s] 링크 %s = %d %s - 쿠키로 303 이어야 한다(인증 관문이 라우터와 같은 마디로 화면 주소를 알아야 한다)", id, prefix, target, w.Code,
+					clip(w.Body.String(), 200))
+			}
+			board, target := follow(prefix, at, w.Header().Get("Location"))
+			if q := board.Query(); board.EscapedPath() != prefix+"/" || q.Get("page") != "subprojects" || q.Get("project") != id {
+				t.Errorf("%s[%s] 303 = %s - 보드 뿌리의 갈래 화면(project=%s)이어야 한다", id, prefix, board, id)
+			}
+			if w := e.page(target, e.adminCookie); w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), "text/html") {
+				t.Errorf("%s[%s] 보드 %s = %d %s - 보드 문서가 와야 한다", id, prefix, target, w.Code, w.Header().Get("Content-Type"))
+			}
+		}
+		if w := e.do(http.MethodGet, screen.SubprojectsPath(id), nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s 쿠키 없이 = %d - 401 이어야 한다", id, w.Code)
+		}
+		// 쿠키 없이 연 브라우저는 그 자리에서 로그인 폼을 본다 - 폼 action 도 접두 안의 /login 에 닿아야 한다(기준은 이스케이프된 경로).
+		for _, prefix := range []string{"", "/dcp-dev-board"} {
+			w := e.page(screen.SubprojectsPath(id), "")
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("%s[%s] 쿠키 없이 화면 = %d - 401 로그인 폼이어야 한다", id, prefix, w.Code)
+			}
+			doc, _ := url.Parse("http://example.com" + prefix + screen.SubprojectsPath(id))
+			if at, _ := follow(prefix, doc, view[screen.Login](t, w).Action); at.EscapedPath() != prefix+"/login" {
+				t.Errorf("%s[%s] 로그인 폼 action 이 %s 로 풀린다 - %s/login 이어야 한다", id, prefix, at, prefix)
+			}
+		}
+		// 쿠키를 받는 주소의 쓰기는 출처 대조를 탄다 - 지금 그 주소에 쓰기 라우트는 없지만 다른 출처는 라우트에 닿기 전에 403 이다.
+		before := e.ledgerPrint()
+		cookie := withCookie(SessionCookieName, e.adminCookie)
+		if w := e.write(http.MethodPost, screen.SubprojectsPath(id), map[string]any{}, cookie, withHeader("Origin", "http://evil.example")); w.Code != http.StatusForbidden ||
+			errorOf(t, w)["code"] != "cross_site_write_refused" {
+			t.Errorf("%s 다른 출처 POST = %d %s - 403 cross_site_write_refused 여야 한다", id, w.Code, clip(w.Body.String(), 200))
+		}
+		if w := e.write(http.MethodPost, screen.SubprojectsPath(id), map[string]any{}, cookie, screenOrigin()); w.Code < 400 {
+			t.Errorf("%s 같은 출처 POST = %d - 쓰기 라우트가 없다", id, w.Code)
+		}
+		if ch := businessChange(before, e.ledgerPrint()); len(ch) != 0 {
+			t.Errorf("%s 의 POST 가 바꾼 표 %v", id, ch)
+		}
 	}
 }

@@ -29,23 +29,38 @@ const DashboardPath = "/dashboard"
 // (`/?page=subprojects&project=key`)으로 넘기고, api 의 화면 경로 판정(JudgeScreenPath - 쿠키 인정)이 같은 술어(IsSubprojectsPath)를 본다.
 // web 은 라우트 감사가 리터럴만 읽으므로 같은 꼴을 적어 걸고, web 의 시험이 SubprojectsPath 로 그 라우트를 친다.
 const (
-	subprojectsPrefix = "/projects/"
-	subprojectsSuffix = "/subprojects"
+	projectsSegment    = "projects"
+	subprojectsSegment = "subprojects"
 )
 
 // SubprojectsPath 는 프로젝트 id 의 갈래 관리 화면 주소(이 서버 안 절대 경로)다. id 는 한 마디로 이스케이프한다. 순수 함수다.
 func SubprojectsPath(id string) string {
-	return subprojectsPrefix + url.PathEscape(id) + subprojectsSuffix
+	return "/" + projectsSegment + "/" + url.PathEscape(id) + "/" + subprojectsSegment
 }
 
-// IsSubprojectsPath 는 푼 경로 path 가 갈래 관리 화면 주소인가다: `/projects/<빈 글 아닌 한 마디>/subprojects`. 순수 함수다.
-func IsSubprojectsPath(path string) bool {
-	key, ok := strings.CutPrefix(path, subprojectsPrefix)
+// IsSubprojectsPath 는 **이스케이프된** 요청 경로 escaped(r.URL.EscapedPath())가 갈래 관리 화면 주소인가다: `/projects/<빈 글 아닌 한
+// 마디>/subprojects`. 순수 함수다.
+//
+// ★ 마디는 라우터(net/http.ServeMux)와 같은 자리에서 가른다: 이스케이프된 경로를 `/` 로 자르고 마디마다 푼 값을 잰다. 그래서 키의
+// `%2F` 는 한 마디 안에 남는다(SubprojectsPath 가 짓는 꼴 그대로). 푼 경로(r.URL.Path)로 재면 `a/b` 키가 두 마디로 보여, 라우터는 그
+// 주소를 받는데 인증 관문은 화면이 아니라고 쿠키를 안 받는다(로그인 뒤에도 401).
+func IsSubprojectsPath(escaped string) bool {
+	rest, ok := strings.CutPrefix(escaped, "/")
 	if !ok {
 		return false
 	}
-	key, ok = strings.CutSuffix(key, subprojectsSuffix)
-	return ok && key != "" && !strings.Contains(key, "/")
+	seg := strings.Split(rest, "/")
+	if len(seg) != 3 {
+		return false
+	}
+	for i, s := range seg {
+		u, err := url.PathUnescape(s)
+		if err != nil {
+			return false
+		}
+		seg[i] = u
+	}
+	return seg[0] == projectsSegment && seg[1] != "" && seg[2] == subprojectsSegment
 }
 
 // View 는 그릴 화면 하나다. 이 꾸러미의 꼴만 만족한다.

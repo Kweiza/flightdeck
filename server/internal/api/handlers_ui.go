@@ -217,15 +217,24 @@ type uiDropRequest struct {
 	ExpectedSince  *time.Time `json:"expected_since"`
 }
 
-// uiRecoverExpected 는 회수 셋의 본 상태가 실렸는가다. 거절이면 응답까지 내고 false 다(원장을 읽기 전).
-func (s *server) uiRecoverExpected(w http.ResponseWriter, r *http.Request, expected bool, want string) bool {
+// uiRecoverExpected 는 화면 쓰기(회수 셋 · 부모 묶기 · 갈래 정의)의 본 상태가 실렸는가다. 거절이면 응답까지 내고 false 다(원장을 읽기
+// 전). refrain 은 본 것과 지금이 다를 때 그 쓰기가 안 하는 일이다(「회수하지 않는다」 · 「묶거나 떼지 않는다」 - 쓰기마다 제 동사로 안내한다).
+func (s *server) uiRecoverExpected(w http.ResponseWriter, r *http.Request, expected bool, want, refrain string) bool {
 	if !expected {
 		s.fail(w, r, &service.RecoverBadRequestError{Code: service.CodeExpectedMissing, Reason: "본 상태(" + want + ")가 없다",
-			Guidance: "화면이 그 줄을 그릴 때 본 값을 실어라 - 본 것과 지금이 다르면 회수하지 않는다."})
+			Guidance: "화면이 그릴 때 본 값을 실어라 - 본 것과 지금이 다르면 " + refrain + "."})
 		return false
 	}
 	return true
 }
+
+// 본 상태가 지금과 다를 때 화면 쓰기가 안 하는 일이다(uiRecoverExpected 의 안내).
+const (
+	refrainReclaim    = "회수하지 않는다"
+	refrainDrop       = "폐기하지 않는다"
+	refrainParent     = "묶거나 떼지 않는다"
+	refrainSubproject = "정의를 고치지 않는다"
+)
 
 // uiTxIdem 은 보드의 새 카드 · 회수 셋 · 부모 묶기의 업무 트랜잭션 멱등 입력이다(미들웨어가 ctx 에 실은 키 · 지문). ns 가 있으면 키를 그
 // 이름 공간에 둔다(회수 셋 · 부모 묶기 - BoardIdemKey), nil 이면 주체 범위 키 그대로다(새 카드). 미들웨어를 안 지난 호출(키 없음)은 빈 키 그대로다.
@@ -243,7 +252,7 @@ func (s *server) handleUIReclaim(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	if !s.uiRecoverExpected(w, r, req.ExpectedHolder != nil && req.ExpectedSince != nil, "expected_holder · expected_since") {
+	if !s.uiRecoverExpected(w, r, req.ExpectedHolder != nil && req.ExpectedSince != nil, "expected_holder · expected_since", refrainReclaim) {
 		return
 	}
 	s.serveReclaim(w, r, service.ReclaimInput{Project: req.Project, ItemID: strings.TrimSpace(req.ID), Reason: req.Reason,
@@ -260,7 +269,7 @@ func (s *server) handleUILaneRelease(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, badRequest("bad_row", "row 가 양의 정수가 아니다", "진행 화면 레인 절의 줄 행 번호를 실어라."))
 		return
 	}
-	if !s.uiRecoverExpected(w, r, req.ExpectedSession != nil && req.ExpectedHeld != nil, "expected_session · expected_held") {
+	if !s.uiRecoverExpected(w, r, req.ExpectedSession != nil && req.ExpectedHeld != nil, "expected_session · expected_held", refrainReclaim) {
 		return
 	}
 	s.serveLaneRelease(w, r, service.LaneReleaseInput{Project: req.Project, RowID: req.Row, Reason: req.Reason,
@@ -273,7 +282,7 @@ func (s *server) handleUIDrop(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	if !s.uiRecoverExpected(w, r, req.ExpectedState != "" && req.ExpectedHolder != nil, "expected_state · expected_holder") {
+	if !s.uiRecoverExpected(w, r, req.ExpectedState != "" && req.ExpectedHolder != nil, "expected_state · expected_holder", refrainDrop) {
 		return
 	}
 	out, err := s.svc.DropItem(r.Context(), service.DropInput{Project: req.Project, ItemID: strings.TrimSpace(req.ID), Reason: req.Reason,
@@ -321,18 +330,20 @@ func (s *server) handleUIParent(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if !s.uiRecoverExpected(w, r, sentExpected && req.ExpectedRev != nil, "expected_parent · expected_rev") {
+	if !s.uiRecoverExpected(w, r, sentExpected && req.ExpectedRev != nil, "expected_parent · expected_rev", refrainParent) {
 		return
 	}
 	s.serveItemParent(w, r, service.ItemParentInput{Project: req.Project, ItemID: req.ID, Parent: parent, Detach: sentParent && parent == nil,
 		Expected: &service.ParentExpect{Parent: expected}, ExpectedRev: req.ExpectedRev, Idem: s.uiTxIdem(r, BoardIdemKey)})
 }
 
-// uiSubprojectsRequest 는 갈래 관리 화면의 서브 프로젝트 쓰기다 - REST 와 같은 칸(subprojectWrite - op set · rm · ack · revert)에 프로젝트를
-// 더한 것이다. 화면 쓰기라 본 개정 번호(expected_rev)가 필수다: 화면이 본 정의와 지금이 다르면 쓰지 않는다(409). 세션 칸은 없다 - 화면
-// 주체다(부모 묶기와 같다).
+// uiSubprojectsRequest 는 갈래 관리 화면의 서브 프로젝트 쓰기다 - REST 본문(subprojectRequest - op set · rm · ack · revert · session_id)에
+// 프로젝트를 더한 것이다. 화면 쓰기라 본 개정 번호(expected_rev)가 필수다: 화면이 본 정의와 지금이 다르면 쓰지 않는다(409).
+//
+// ★ session_id 도 받는다 - 화면 주체에게 세션은 없지만, 실려 온 것을 디코더가 조용히 버리면 요청한 작성 경위(그 세션 몫)가 말없이
+// 「세션 없는 웹 개정」으로 바뀐다. 받아서 서비스의 공통 관문(subprojectWriteGate - 화면 주체 + 세션은 400 subproject_session)이 거절한다.
 type uiSubprojectsRequest struct {
-	subprojectWrite
+	subprojectRequest
 	Project string `json:"project"`
 }
 
@@ -344,10 +355,10 @@ func (s *server) handleUIReviseSubprojects(w http.ResponseWriter, r *http.Reques
 	if !s.decode(w, r, &req) {
 		return
 	}
-	if !s.uiRecoverExpected(w, r, req.ExpectedRev != nil, "expected_rev") {
+	if !s.uiRecoverExpected(w, r, req.ExpectedRev != nil, "expected_rev", refrainSubproject) {
 		return
 	}
-	s.serveReviseSubprojects(w, r, req.Project, "", req.subprojectWrite)
+	s.serveReviseSubprojects(w, r, req.Project, req.subprojectRequest)
 }
 
 // handleUISubprojects 는 갈래 관리 화면 한 장이다(?project=<id>) - service.SubprojectsBoard 그대로(열린 수 · 낡음 · 조정 세션은 서버가 정해

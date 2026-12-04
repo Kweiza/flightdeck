@@ -38,15 +38,20 @@ type ScreenWriteVerdict struct {
 	Reason string // 항상 채운다
 }
 
-// JudgeScreenWrite 는 이 요청이 대시보드 폼이 낸 쓰기인지 본다. 순수 함수다.
-func JudgeScreenWrite(method, path string) ScreenWriteVerdict {
+// JudgeScreenWrite 는 이 요청이 화면이 낸 쓰기인지 본다. 순수 함수다. escaped 는 이스케이프된 요청 경로(r.URL.EscapedPath())다 - 쿠키
+// 인정(JudgeScreenPath)과 같은 꼴 · 같은 라우트 판정(screenRoute)이다.
+func JudgeScreenWrite(method, escaped string) ScreenWriteVerdict {
 	if !isWrite(method) {
 		return ScreenWriteVerdict{false, "읽기 요청이라 화면 쓰기 축을 안 본다"}
 	}
-	if !hasScreenPrefix(path) {
-		return ScreenWriteVerdict{false, "화면 액션 경로(" + strings.Join(screenPathPrefixes, " · ") + ")가 아니다 — REST 쓰기다"}
+	path, err := url.PathUnescape(escaped)
+	if err != nil {
+		return ScreenWriteVerdict{false, "경로를 풀 수 없다 — 화면 경로가 아니라 쿠키도 안 받는다"}
 	}
-	return ScreenWriteVerdict{true, "화면 액션 경로의 쓰기다"}
+	if !screenRoute(path, escaped) {
+		return ScreenWriteVerdict{false, "화면 액션 경로(" + strings.Join(screenPathPrefixes, " · ") + " · 갈래 관리 화면 주소)가 아니다 — REST 쓰기다"}
+	}
+	return ScreenWriteVerdict{true, "화면 라우트의 쓰기다"}
 }
 
 // screenWriteKeyParam 은 폼 action 이 키를 싣는 쿼리 이름이다.
@@ -125,7 +130,7 @@ func (s *server) screenOrigin(r *http.Request) OriginVerdict {
 // 뒤집히면, 무엇이 키를 정했는지가 요청마다 달라진다.
 func (s *server) withScreenWrite(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !JudgeScreenWrite(r.Method, r.URL.Path).Screen {
+		if !JudgeScreenWrite(r.Method, r.URL.EscapedPath()).Screen {
 			next.ServeHTTP(w, r)
 			return
 		}

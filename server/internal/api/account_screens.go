@@ -129,7 +129,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, v sc
 }
 
 // rel 은 이 문서에서 to(서버 안 절대경로)로 가는 상대경로다(프록시 접두 뒤에서도 맞다).
-func rel(r *http.Request, to string) string { return judge.RelativeTo(r.URL.Path, to) }
+func rel(r *http.Request, to string) string { return judge.RelativeFrom(r.URL, to) }
 
 // renderResult 는 결과 한 장이다.
 func (s *server) renderResult(w http.ResponseWriter, r *http.Request, status int, title, msg, back, backLabel string) {

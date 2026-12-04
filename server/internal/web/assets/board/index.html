@@ -1170,19 +1170,75 @@ var FDPure = (function () {
   }
 
   // ---- 갈래 관리 화면(?page=subprojects) - 정의 · 열린 수 · 낡음 · 조정 세션 · 이력은 서버가 정해 싣고 여기서는 이름으로 맞대 그린다 ----
-  // scopeLines 는 범위 칸(한 줄에 경로 하나)의 글을 경로 목록으로 편다: 줄마다 앞뒤 공백을 걷고 빈 줄은 뺀다. 그 밖의 검증(절대 경로 · `..` ·
-  // 겹침 · 수 상한 · 자리표시)은 서버 한 곳(judge.CanonicalScope)이 한다 - 거절 글은 서버 것 그대로 보인다.
+  // scopeLines 는 범위 칸(한 줄에 경로 하나)의 글을 경로 목록으로 편다: 줄을 나누고 빈 줄("")만 뺀다. 줄의 글은 **원문 그대로**다 - 앞뒤
+  // 공백 · 절대 경로 · `..` · 겹침 · 수 상한 · 자리표시는 서버 한 곳(judge.CanonicalScope)이 판정한다. 화면이 먼저 다듬으면 REST 가 거절하는
+  // 경로(` api `)를 화면만 다른 값(`api`)으로 남긴다. 거절 글은 서버 것 그대로 보인다.
   function scopeLines(text) {
-    return String(text || "").split(/\r?\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x !== ""; });
+    return String(text || "").split(/\r?\n/).filter(function (x) { return x !== ""; });
   }
   // subTarget 은 편집 칸을 열 때 묶는 대상이다: 그때 그린 한 장 v 의 프로젝트 · 개정 번호(rev - 쓰기의 expected_rev), 이름(고치기 · 지우기),
   // 되돌릴 개정(revert). 보낼 때 화면 상태를 다시 읽지 않는다 - 사람은 그린 것을 보고 정했다. key 는 초안 · 펼침의 좌표다(본 개정이 바뀌어도
   // 같은 대상이면 같은 키 - 쓰던 글이 남는다). kind: add(더하기) · edit(범위 고치기) · rm(지우기) · ack(확인) · revert(되돌리기).
+  // taken 은 더하기가 묶은 그 한 장의 정의(이름 · 범위)다 - 있는 이름은 더하지 않는다(subAddRefusal).
   var SUB_OPS = { add: "set", edit: "set", rm: "rm", ack: "ack", revert: "revert" };
   function subTarget(kind, v, name, revert) {
     return { kind: kind, op: SUB_OPS[kind], project: v.project, rev: v.rev, name: name || "", revert: revert || 0,
+             taken: kind === "add" ? (v.subprojects || []).map(function (d) { return { name: d.name, paths: d.paths || [] }; }) : [],
              key: "sub\n" + v.project + "\n" + kind + "\n" + (kind === "revert" ? revert : name || "") };
   }
+  // subAddRefusal 은 더하기 대상 t 로 이름 name 을 보내면 안 되는 까닭이다(되면 ""). 그 한 장에 이미 있는 이름이면 더하기가 아니라 고치기다 -
+  // 서버 set 은 있는 이름의 범위를 통째로 바꾸므로(REST 와 같은 계약) 화면이 보내지 않는다. 이름 꼴은 서버가 판정한다(원문 그대로 보낸다).
+  function subAddRefusal(t, name) {
+    var d = (t.taken || []).filter(function (x) { return x.name === name; })[0];
+    return d ? "「" + name + "」 은 이미 있다(범위 " + scopeText(d.paths) + ") - 더하기는 없는 이름만 만든다. 그 줄의 [범위 고치기]로 고쳐라." : "";
+  }
+  // subScopeNow 는 한 장 v 에서 이름 name 의 지금 범위 글(범위 칸과 같은 꼴 - 한 줄에 경로 하나)이다. 없는 이름이면 null.
+  function subScopeNow(v, name) {
+    var d = ((v && v.subprojects) || []).filter(function (x) { return x.name === name; })[0];
+    return d ? (d.paths || []).join("\n") : null;
+  }
+  // subDraftOpen 은 대상 t(지금 그린 한 장에 묶었다)의 칸을 열 때의 초안이다. saved 는 남은 초안(사람이 고친 것만 남는다 - 없으면 null), fill 은
+  // 새로 열 때 채울 글, now 는 고치기 대상 이름의 지금 범위 글이다. 초안은 기준(base - 그 글을 쓰기 시작한 개정 · 그때 범위)을 들고, 칸이 보낼 본
+  // 개정 번호는 t.rev 가 아니라 base.rev 다(subBound). ver 는 초안의 판(사람이 고칠 때마다 부르는 쪽이 올린다 - subDraftStill).
+  //   새로 연다 → fill, 기준은 지금이다.
+  //   범위를 안 든 칸(더하기 · 지우기 · 확인 · 되돌리기) → 쓰던 글 그대로 지금에 다시 묶는다(더하기 이름은 그 한 장의 taken 으로 다시 잰다).
+  //   고치기에서 범위를 안 고쳤다(paths = base.paths) → 범위를 지금 범위로 다시 채워 지금에 묶는다(사람이 안 쓴 낡은 범위를 남기지 않는다).
+  //   기준 개정이 지금이거나 그 이름의 지금 범위가 기준 · 내 초안과 같다 → 남이 이 범위를 안 바꿨다 - 내 초안 그대로 지금에 묶는다.
+  //   아니면 그사이 남이 이 범위를 바꿨다 → 초안을 버리지 않고 기준 개정 그대로 둔다(보내면 409). 사람이 고른 뒤에만(subRebase) 지금에 묶는다.
+  function subDraftOpen(saved, t, fill, now) {
+    fill = fill || {};
+    now = now === null || now === undefined ? "" : now;
+    var base = { rev: t.rev, paths: now };
+    if (!saved) return { name: fill.name || "", paths: fill.paths || "", reason: fill.reason || "", base: base, ver: 0 };
+    var d = { name: saved.name, paths: saved.paths, reason: saved.reason, base: saved.base, ver: saved.ver };
+    if (t.kind !== "edit") d.base = base;
+    else if (d.paths === d.base.paths) { d.paths = now; d.base = base; }
+    else if (d.base.rev === t.rev || d.base.paths === now || d.paths === now) d.base = base;
+    return d;
+  }
+  // subBound 는 초안 d 가 보낼 대상이다 - t 그대로에 본 개정 번호만 초안의 기준 개정이다.
+  function subBound(t, d) {
+    var out = {};
+    Object.keys(t).forEach(function (k) { out[k] = t[k]; });
+    out.rev = d.base.rev;
+    return out;
+  }
+  // subRebase 는 사람이 고른 뒤의 초안이다: keep 이면 내 초안 범위를 그대로, 아니면 지금 범위 now 로 다시 채운다. 둘 다 기준을 지금(개정 rev ·
+  // 범위 now)으로 옮긴다 - 그 뒤 보내는 본 개정 번호가 rev 다. 판(ver)은 부르는 쪽이 올린다(사람이 고른 것이다).
+  function subRebase(d, rev, now, keep) {
+    return { name: d.name, paths: keep ? d.paths : now, reason: d.reason, base: { rev: rev, paths: now }, ver: d.ver };
+  }
+  // subStale 은 열린 칸(대상 t - 본 개정은 초안 기준, 초안 d)이 지금 한 장 v 와 어긋났을 때 보일 것이다(어긋나지 않았으면 null): 본 개정 →
+  // 지금 개정, 고치기면 그 이름의 지금 범위(now - 없어졌으면 null)와 내 초안(mine). 판정은 서버 409 다 - 화면은 무엇이 바뀌었는지와 고를 거리만.
+  function subStale(t, d, v) {
+    if (!subFormStale(t, v)) return null;
+    var out = { from: t.rev, to: v.rev, edit: t.kind === "edit" };
+    if (out.edit) { out.now = subScopeNow(v, t.name); out.mine = d.paths; }
+    return out;
+  }
+  // subDraftStill 은 초안(또는 열린 칸의 초안) x 가 보낼 때 쥔 판 ver 그대로인가다 - 결과 모름 뒤 [결과 확인]의 옛 성공은 그때 보낸 글이
+  // 그대로일 때만 칸을 닫고 초안을 지운다(그사이 새로 쓴 글을 지우지 않는다).
+  function subDraftStill(x, ver) { return !!x && x.ver === ver; }
   // subBody 는 대상 t 의 요청 본문이다(본 개정 번호는 묶은 그대로): set 은 이름 · 경로 전체, rm 은 이름, ack 는 사유만, revert 는 개정 번호.
   function subBody(t, name, paths, reason) {
     var b = { project: t.project, op: t.op, reason: reason, expected_rev: t.rev };
@@ -1202,7 +1258,7 @@ var FDPure = (function () {
     var kind = fix.op === "set" ? (has ? "edit" : "add") : fix.op === "rm" || fix.op === "ack" ? fix.op : "";
     if (!kind) return null;
     return { target: subTarget(kind, v, kind === "edit" || kind === "rm" ? fix.name : ""), fill: { name: fix.name || "", paths: (fix.paths || []).join("\n"),
-      reason: fix.reason || "" } };
+      reason: fix.reason || "" }, now: kind === "edit" ? subScopeNow(v, fix.name) : "" };
   }
   // subRows 는 서브 프로젝트 줄마다 그릴 재료다: 정의(이름 · 범위) + 서버 갈래 집계의 같은 이름 줄(열린 · 고정 수 · 조정 세션 자리 - 가려진
   // 정의는 집계에 없다) + 가려짐 + 그 이름의 낡음(items 와 같은 자리의 texts). memberRows 는 명부 줄마다(경로 + 같은 이름의 멤버 갈래 줄),
@@ -1246,20 +1302,36 @@ var FDPure = (function () {
     if (r.op === "ack") return "확인(ack) - 범위는 그대로, 그때 기본 브랜치 최상위를 아는 것으로 쳤다";
     return (OP_NAMES[r.op] || r.op) + " " + r.name + ": " + scopeText(r.before) + " → " + scopeText(r.after);
   }
-  // revertText 는 개정 r 을 되돌리면 무엇이 되나다(앞 값이 없던 이름이면 지우기, 있으면 그 범위로). ack 는 되돌릴 앞 값이 없다(null).
-  function revertText(r) {
+  // revertPlan 은 이력 줄 r 을 되돌리면 무엇이 되나다(ack 는 되돌릴 앞 값이 없어 null): 지금 범위(같은 한 장의 정의 - 없으면 null) → 되돌린 뒤
+  // 범위(r 의 앞 값 - null 이면 이름을 지운다), 그 뒤 같은 이름을 고친 개정들(later - 되돌리면 그 변경도 함께 사라진다), 그 뒤 같은 이름을 다시
+  // 만든 마지막 개정(recreated - 앞 값 없는 set, 지금 판은 그때 새로 만든 것이다). 이력은 최신부터 잘리므로 r 이 보이면 그 뒤 개정은 다 있다.
+  function revertPlan(v, r) {
     if (r.op !== "set" && r.op !== "rm") return null;
-    return r.before === null || r.before === undefined ? "「" + r.name + "」 을 지운다(개정 " + r.rev + " 앞에는 없던 이름)" :
-      "「" + r.name + "」 범위를 개정 " + r.rev + " 앞 값 " + scopeText(r.before) + " 로 되돌린다";
+    var later = (v.history || []).filter(function (x) { return x.rev > r.rev && x.name === r.name && (x.op === "set" || x.op === "rm"); })
+      .sort(function (a, b) { return a.rev - b.rev; });
+    var made = later.filter(function (x) { return x.op === "set" && (x.before === null || x.before === undefined); });
+    var now = subScopeNow(v, r.name);
+    return { name: r.name, rev: r.rev, now: now === null ? null : scopeLines(now), after: r.before === undefined ? null : r.before,
+             later: later.map(function (x) { return x.rev; }), recreated: made.length ? made[made.length - 1].rev : 0 };
   }
-  // subDoneText 는 쓰기 결과(서버 SubprojectResult)의 한 줄이다 - 실제 변화분 그대로.
-  function subDoneText(res) {
-    var c = res.change, head = "개정 " + res.rev + ": ";
+  // revertLines 는 되돌리기 칸의 머리 글(줄마다)이다: 지금 → 되돌린 뒤, 덮일 개정, 다시 만든 이름.
+  function revertLines(p) {
+    var out = ["「" + p.name + "」 개정 " + p.rev + " 앞으로 되돌리기: 지금 " + scopeText(p.now) + " → 되돌린 뒤 " +
+      (p.after === null ? "(없음 - 이름을 지운다)" : scopeText(p.after))];
+    if (JSON.stringify(p.now) === JSON.stringify(p.after)) out.push("지금이 이미 그 값이다 - 되돌려도 범위는 그대로다.");
+    if (p.later.length) out.push("그 뒤 같은 이름을 고친 개정 " + p.later.join(", ") + " 의 변경도 함께 사라진다.");
+    if (p.recreated) out.push("이 이름은 개정 " + p.recreated + " 에서 다시 만들어졌다 - 지금 범위는 그때 새로 만든 판이다.");
+    return out;
+  }
+  // subDoneText 는 쓰기 결과(서버 SubprojectResult)의 한 줄이다 - 실제 변화분 그대로. 되돌리기(대상 t)면 어느 개정을 되돌렸는지가 앞에 온다
+  // (개정 행의 op 는 set · rm 이라 결과만으로는 되돌리기인지 모른다).
+  function subDoneText(res, t) {
+    var c = res.change, head = "개정 " + res.rev + ": " + (t && t.kind === "revert" ? "개정 " + t.revert + " 되돌렸다 - " : "");
     if (!c) return head + "확인(ack) - 지금 기본 브랜치 최상위 " + ((res.base && res.base.top) || []).length + "개를 기준으로 남겼다.";
     if (res.unchanged) return head + c.name + " 범위가 그대로다(개정은 사유와 함께 남았다).";
-    var t = c.after === null ? c.name + " 을 지웠다" : c.before === null ? c.name + " 을 만들었다: " + scopeText(c.after) :
+    var what = c.after === null ? c.name + " 을 지웠다" : c.before === null ? c.name + " 을 만들었다: " + scopeText(c.after) :
       c.name + " 범위 " + scopeText(c.before) + " → " + scopeText(c.after);
-    return head + t + (res.pinned && res.pinned.open ? " (고정돼 있던 열린 카드 " + res.pinned.open + "장은 이제 자동으로 읽힌다)" : "") + ".";
+    return head + what + (res.pinned && res.pinned.open ? " (고정돼 있던 열린 카드 " + res.pinned.open + "장은 이제 자동으로 읽힌다)" : "") + ".";
   }
 
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
@@ -1282,7 +1354,9 @@ var FDPure = (function () {
            decisionPager: decisionPager, DECISION_CAPPED: DECISION_CAPPED, decisionPageText: decisionPageText, authorChoices: authorChoices,
            decisionCount: decisionCount, scopeLines: scopeLines, subTarget: subTarget, subBody: subBody, subFormStale: subFormStale,
            subFill: subFill, subRows: subRows, memberRows: memberRows, looseDrift: looseDrift, subsSummary: subsSummary, scopeText: scopeText,
-           viaText: viaText, historyText: historyText, revertText: revertText, subDoneText: subDoneText };
+           viaText: viaText, historyText: historyText, revertPlan: revertPlan, revertLines: revertLines, subDoneText: subDoneText,
+           subAddRefusal: subAddRefusal, subScopeNow: subScopeNow, subDraftOpen: subDraftOpen, subBound: subBound, subRebase: subRebase,
+           subStale: subStale, subDraftStill: subDraftStill };
 })();
 "fd:pure:end";
 
@@ -1313,9 +1387,10 @@ var FDPure = (function () {
             // 그려도 펼친 채). previewSig = 지금 상세의 미리보기 자리를 지은 서명(같으면 다시 짓지 않는다 - 연 틀을 문서에서 떼면 미리보기가
             // 처음부터 다시 읽힌다).
             dec: P.decisionFilter(function (k) { return params.get(k); }), decisions: null, seqD: 0, decStep: 0, openBodies: {}, previewSig: "",
-            // 갈래 관리 화면: subs = 마지막으로 그린 한 장(ui/subprojects.json), seqS = 그 읽기 순번, subForm = 열린 편집 칸 하나({t: P.subTarget 으로
-            // 연 때 묶은 대상, name · paths · reason 칸}) - 칸의 글은 S.drafts[t.key] 에도 남아 접었다 펴도 이어 쓴다.
-            subs: null, seqS: 0, subForm: null };
+            // 갈래 관리 화면: subs = 마지막으로 그린 한 장(ui/subprojects.json), seqS = 그 읽기 순번, subForm = 열린 편집 칸 하나({t: 보낼 대상(본
+            // 개정은 초안 기준 - P.subBound), d: 초안(P.subDraftOpen), name · paths · reason 칸}) - 사람이 고친 초안만 S.drafts[t.key] 에 남아 접었다
+            // 펴도 이어 쓴다. subVer = 초안 판 번호(사람이 고칠 때마다 오른다 - P.subDraftStill).
+            subs: null, seqS: 0, subForm: null, subVer: 0 };
 
   // ---- DOM 짓기: textContent · createElement 만 쓴다(문자열을 HTML 로 읽히는 길이 없다) ----
   function add(e, kids) {
@@ -2041,7 +2116,8 @@ var FDPure = (function () {
       el("div", "scope mono", "범위: " + P.scopeText(r.paths))]);
     if (r.branch) add(row, coordBox(P.coordAt(v.branches, r.branch.coordinator), 2, r.name, v.project, now, r.name + " 조정 세션 줄", true));
     r.drift.forEach(function (d) { add(row, driftEl(v, d)); });
-    add(row, [el("div", "wbar", [wbtn("범위 고치기", function () { openSub(editT, { fill: { paths: r.paths.join("\n") } }); }),
+    var now = r.paths.join("\n");
+    add(row, [el("div", "wbar", [wbtn("범위 고치기", function () { openSub(editT, { fill: { paths: now }, now: now }); }),
       wbtn("지우기", function () { openSub(rmT); })]), subFormAt(editT), subFormAt(rmT)]);
     return row;
   }
@@ -2051,81 +2127,111 @@ var FDPure = (function () {
     var it = d.item, warn = it.level === "warn", info = it.level === "info";
     var fillBtn = function (fix, text) {
       var f = P.subFill(v, fix);
-      return f ? wbtn(fix.template ? text + " 틀 채우기" : text + "대로 채우기", function () { openSub(f.target, { fill: f.fill, force: true }); }) : null;
+      return f ? wbtn(fix.template ? text + " 틀 채우기" : text + "대로 채우기", function () { openSub(f.target, { fill: f.fill, now: f.now, force: true }); }) : null;
     };
     return el("div", "line", [chip(warn ? "낡음" : info ? "아직 없음" : "미확인", warn ? "turn" : info ? "" : "bad"),
       el("span", warn ? "lvl-warn" : info ? "" : "lvl-unknown", d.text), fillBtn(it.fix, "제안"), fillBtn(it.alt, "다른 제안"),
       it.fix && it.fix.after_landing ? el("span", "hint", "그 브랜치가 랜딩한 뒤에 친다") : null]);
   }
-  // historyEl 은 개정 한 줄이다: 개정 · 때 · 무엇(앞 → 뒤) · 누가 · 어디서 · 사유, set · rm 이면 [이 개정 앞으로 되돌리기] 와 그 칸.
+  // historyEl 은 개정 한 줄이다: 개정 · 때 · 무엇(앞 → 뒤) · 누가 · 어디서 · 사유, set · rm 이면 [이 개정 앞으로 되돌리기] 와 그 칸(머리는
+  // 같은 한 장으로 지은 P.revertPlan - 지금 → 되돌린 뒤, 덮일 개정, 다시 만든 이름).
   function historyEl(v, r) {
     var row = el("div", "prow", [el("div", "line", [el("span", "who", "개정 " + r.rev), el("span", "", fmtAt(r.at)), el("span", "", P.historyText(r))]),
       el("div", "line", [el("span", "", "누가 " + (r.author_login || r.author || P.UNKNOWN)), el("span", "note", "어디서 " + P.viaText(r))]),
       el("div", "note", "사유: " + r.reason)]);
-    var t = P.revertText(r), tgt = P.subTarget("revert", v, r.name, r.rev);
-    if (t === null) return add(row, el("div", "hint", "ack 는 범위를 안 바꿔 되돌릴 앞 값이 없다."));
-    return add(row, [el("div", "wbar", wbtn("이 개정 앞으로 되돌리기", function () { openSub(tgt, { label: t }); })), subFormAt(tgt)]);
+    var plan = P.revertPlan(v, r), tgt = P.subTarget("revert", v, r.name, r.rev);
+    if (plan === null) return add(row, el("div", "hint", "ack 는 범위를 안 바꿔 되돌릴 앞 값이 없다."));
+    return add(row, [el("div", "wbar", wbtn("이 개정 앞으로 되돌리기", function () { openSub(tgt, { label: P.revertLines(plan) }); })),
+      subFormAt(tgt)]);
   }
   // subFormAt 은 대상 t 의 편집 칸이 열려 있으면 그 칸이다(한 번에 하나 - S.subForm).
   function subFormAt(t) { return S.subForm && S.subForm.t.key === t.key ? subFormEl(S.subForm) : null; }
   var SUB_SEND = { add: "더하기", edit: "고치기", rm: "지우기", ack: "확인", revert: "되돌리기" };
   function subFormEl(f) {
-    var t = f.t, v = S.subs, what = { add: "서브 프로젝트 더하기", edit: "「" + t.name + "」 범위 고치기 - 범위 전체를 이 목록으로 바꾼다",
+    var t = f.t, v = S.subs, label = f.label || [], what = { add: "서브 프로젝트 더하기", edit: "「" + t.name + "」 범위 고치기 - 범위 전체를 이 목록으로 바꾼다",
       rm: "「" + t.name + "」 지우기 - 고정된 카드는 자동으로 읽힌다(고정은 남는다)",
-      ack: "확인(ack) - 범위는 그대로 두고 지금 기본 브랜치 최상위 전체를 아는 것으로 친다", revert: f.label }[t.kind];
-    return el("div", "confirm", [el("strong", "", what),
-      P.subFormStale(t, v) ? el("div", "bad-text", "이 칸을 연 뒤 개정이 " + t.rev + " → " + v.rev + " 로 바뀌었다 - 보내면 409 다. 접고 지금 정의를 본 뒤 다시 열어라.") : null,
-      f.name || null, f.paths || null, f.reason,
+      ack: "확인(ack) - 범위는 그대로 두고 지금 기본 브랜치 최상위 전체를 아는 것으로 친다", revert: label[0] || "" }[t.kind];
+    return el("div", "confirm", [el("strong", "", what)].concat(label.slice(1).map(function (x) { return el("div", "bad-text", x); }), [
+      subStaleEl(f, v), f.name || null, f.paths || null, f.reason,
       el("div", "wbar", [wbtn(SUB_SEND[t.kind], sendSub, "primary"), wbtn("접기", function () { S.subForm = null; renderSubs(); }),
-        el("span", "hint", "본 개정 " + t.rev + " 을 함께 보낸다 - 그사이 바뀌었으면 하지 않는다. ⌘/Ctrl+Enter 로도 보낸다.")])]);
+        el("span", "hint", "본 개정 " + t.rev + " 을 함께 보낸다 - 그사이 바뀌었으면 하지 않는다. ⌘/Ctrl+Enter 로도 보낸다.")])]));
   }
-  // openSub 는 대상 t 의 편집 칸을 연다(열린 칸은 하나 - 다른 칸은 접힌다). 쓰던 글은 S.drafts[t.key] 에서 되살리고, 없으면(또는 force -
-  // 낡음 제안 채우기) fill 로 채운다. 다시 연 칸은 앞서 보낸 서명의 키를 장부에서 비운다 - 결과 모름 뒤 다시 연 칸이 옛 키로 옛 성공을 재생받지
-  // 않게(결과 확인은 머리 줄의 보관분이 제 키로 한다).
+  // subStaleEl 은 열린 칸이 지금 한 장과 어긋났을 때의 줄이다(P.subStale). 고치기면 지금 범위 / 내 초안을 나란히 보이고, 사람이 [지금 범위로 다시
+  // 채우기] · [내 초안을 개정 N 에 보내기] 가운데 고른 뒤에만 지금 개정으로 보낸다 - 고르기 전에는 본 개정 그대로라 서버가 409 로 막는다.
+  function subStaleEl(f, v) {
+    var st = P.subStale(f.t, f.d, v);
+    if (!st) return null;
+    var head = "이 칸의 글은 개정 " + st.from + " 을 보고 썼는데 지금은 개정 " + st.to + " 이다 - 이대로 보내면 하지 않는다(409).";
+    if (!st.edit) return el("div", "bad-text", head + " 접고 다시 열면 지금 개정으로 다시 묶는다.");
+    var pick = function (keep) {
+      var d = P.subRebase(f.d, st.to, st.now, keep);
+      d.ver = ++S.subVer; // 사람이 고른 것이다 - 그 전에 보낸 요청의 옛 성공이 이 초안을 지우지 않는다
+      f.d = S.drafts[f.t.key] = d;
+      f.t = P.subBound(f.t, d);
+      if (f.paths) f.paths.value = d.paths;
+      renderSubs();
+    };
+    return el("div", "", [el("div", "bad-text", head + " 그사이 이 범위가 바뀌었다:"),
+      el("div", "scope mono", "지금 범위: " + (st.now === null ? "(없음 - 지워졌다)" : P.scopeText(P.scopeLines(st.now)))),
+      el("div", "scope mono", "내 초안: " + P.scopeText(P.scopeLines(st.mine))),
+      st.now === null ? null : el("div", "wbar", [wbtn("지금 범위로 다시 채우기", function () { pick(false); }),
+        wbtn("내 초안을 개정 " + st.to + " 에 보내기", function () { pick(true); })])]);
+  }
+  // openSub 는 대상 t 의 편집 칸을 연다(열린 칸은 하나 - 다른 칸은 접힌다). 초안은 P.subDraftOpen 이 정한다: 남은 초안(사람이 고친 것만)이 있으면
+  // 그 기준과 지금(o.now - 고치기 대상의 지금 범위)을 대조해 이어 쓰거나 다시 채우고, 그사이 남이 그 범위를 바꿨으면 초안의 기준 개정 그대로
+  // 묶어(보내면 409) 칸이 지금 범위 / 내 초안을 보인다. 없으면(또는 force - 낡음 제안 채우기) o.fill 로 채운다. 다시 연 칸은 앞서 보낸 서명의 키를
+  // 장부에서 비운다 - 결과 모름 뒤 다시 연 칸이 옛 키로 옛 성공을 재생받지 않게(결과 확인은 머리 줄의 보관분이 제 키로 한다).
   function openSub(t, o) {
     o = o || {};
     P.forgetSent(S.sentSig, keys, t.key);
-    var fill = o.fill || {}, d = S.drafts[t.key];
-    if (!d || o.force) d = S.drafts[t.key] = { name: fill.name || "", paths: fill.paths || "", reason: fill.reason || "" };
+    var d = P.subDraftOpen(o.force ? null : S.drafts[t.key] || null, t, o.fill, o.now);
+    if (o.force) { d.ver = ++S.subVer; S.drafts[t.key] = d; } // 제안 채우기는 사람이 고른 글이다 - 초안으로 남긴다
+    else if (S.drafts[t.key]) S.drafts[t.key] = d;            // 남은 초안(다시 묶은 기준)
+    var f = { t: P.subBound(t, d), d: d, label: o.label || null };
     var field = function (tag, k, hint) {
       var x = el(tag);
       if (tag === "input") x.type = "text";
       x.placeholder = hint;
       x.setAttribute("aria-label", hint);
-      x.value = d[k] || "";
-      x.addEventListener("input", function () { d[k] = x.value; });
+      x.value = f.d[k] || "";
+      // 사람이 고친 초안만 남는다 - 고칠 때마다 판이 오른다(P.subDraftStill)
+      x.addEventListener("input", function () { f.d[k] = x.value; f.d.ver = ++S.subVer; S.drafts[f.t.key] = f.d; });
       x.addEventListener("keydown", function (e) { if (P.isSubmitKey(e)) { e.preventDefault(); sendSub(); } });
       return x;
     };
-    var f = { t: t, label: o.label || "", reason: field("textarea", "reason", "사유 - 왜 바꾸는지(개정과 함께 남는다)") };
+    f.reason = field("textarea", "reason", "사유 - 왜 바꾸는지(개정과 함께 남는다)");
     if (t.kind === "add") f.name = field("input", "name", "이름 - 소문자 · 숫자 · - (예: web)");
     if (t.op === "set") f.paths = field("textarea", "paths", "범위 - 저장소 루트 기준 경로, 한 줄에 하나(예: web/board)");
     S.subForm = f;
     renderSubs();
     (f.name || f.paths || f.reason).focus();
   }
-  // sendSub 는 열린 칸을 보낸다 - 대상(프로젝트 · 본 개정 · 이름 · 되돌릴 개정)은 연 때 묶은 그대로다. 경로 검증은 서버 한 곳이다(거절 글은
-  // 서버 것 그대로). 409(그사이 다른 쓰기)는 칸을 접고 다시 읽는다 - 쓰던 글은 초안에 남아 다시 열면 이어 쓴다.
+  // sendSub 는 열린 칸을 보낸다 - 대상(프로젝트 · 본 개정 · 이름 · 되돌릴 개정)은 묶은 그대로다. 이름 · 경로는 원문 그대로 보낸다(꼴 판정은 서버
+  // 한 곳 - 거절 글은 서버 것 그대로). 더하기는 묶은 한 장에 있는 이름이면 보내지 않는다(P.subAddRefusal). 409(그사이 다른 쓰기)는 칸을 접고 다시
+  // 읽는다 - 쓰던 글은 초안에 남아 다시 열면 지금 범위와 나란히 보인다. 성공 콜백은 결과 확인으로 늦게 와도, 보낼 때 쥔 초안 판이 그대로일 때만
+  // 칸을 닫고 초안을 지운다(P.subDraftStill).
   function sendSub() {
     var f = S.subForm;
     if (!f) return;
-    var t = f.t, name = f.name ? f.name.value.trim() : t.name, reason = f.reason.value.trim();
-    if (t.kind === "add" && !name) { say("이름이 비었다.", true); return; }
+    var t = f.t, ver = f.d.ver, name = f.name ? f.name.value : t.name, reason = f.reason.value.trim();
+    if (t.kind === "add" && name === "") { say("이름이 비었다.", true); return; }
+    var taken = t.kind === "add" ? P.subAddRefusal(t, name) : "";
+    if (taken) { say(taken, true); return; }
     if (!reason) { say("사유가 비었다 - 개정은 왜 바꿨는지와 함께 남는다.", true); return; }
     var body = P.subBody(t, name, f.paths ? P.scopeLines(f.paths.value) : [], reason);
     S.sentSig[t.key] = P.writeSig("ui/subprojects", body);
     write("ui/subprojects", body, function (r) {
-      var open = S.subForm && S.subForm.t.key === t.key;
+      var open = !!S.subForm && S.subForm.t.key === t.key && P.subDraftStill(S.subForm.d, ver);
       if (r.kind === "ok") {
-        delete S.drafts[t.key];
+        if (P.subDraftStill(S.drafts[t.key], ver)) delete S.drafts[t.key];
         if (open) S.subForm = null;
-        say(P.subDoneText(r.body), false);
+        say(P.subDoneText(r.body, t), false);
         R.reload();
         return;
       }
       if (r.kind === "conflict") {
         if (open) S.subForm = null;
-        say("하지 않았다 - 다시 읽었다. 지금 정의를 보고 다시 해라(쓰던 글은 칸을 다시 열면 남아 있다): " + refusalText(r), true);
+        say("하지 않았다 - 그사이 정의가 바뀌어 다시 읽었다. 칸을 다시 열면 쓰던 글과 지금 범위를 나란히 보인다: " + refusalText(r), true);
         R.reload();
         return;
       }

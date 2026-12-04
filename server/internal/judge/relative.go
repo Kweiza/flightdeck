@@ -1,6 +1,9 @@
 package judge
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // RelativeTo 는 from 에서 응답할 때 to 로 가는 **상대 참조**다. 순수 함수다.
 //
@@ -28,7 +31,9 @@ func RelativeTo(from, to string) string {
 	// 아니지만 접두 **밖**으로 나간다 — 이 함수가 막으려는 것이 정확히 그것이다.
 	// 호출부의 JudgeNext 는 url.Parse 와 RequestURI() 를 쓰는데 그 둘이 점 마디를
 	// 정규화하지 않아 그대로 통과시킨다(실측). 그래서 이 자리에서 막는다.
-	if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") || strings.Contains(to, "..") {
+	// 막는 것은 **경로 성분의 점 마디**뿐이다(hasDotDotSegment) - 질의 값 · 마디 안의 `..`(프로젝트 키 `lib..v2`)까지 막으면 그
+	// 키의 링크 · 303 이 말없이 뿌리로 접힌다.
+	if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") || hasDotDotSegment(to) {
 		return "./"
 	}
 	rest := to[1:]
@@ -40,7 +45,10 @@ func RelativeTo(from, to string) string {
 	// ★ 뒤 슬래시를 보존한다. RFC 의 remove_dot_segments("/a/b/../") 는 "/a/" 인데
 	// path.Clean 은 "/a" 를 낸다 — 그 한 칸 차이가 깊이를 하나 어긋내고, 어긋난 깊이는
 	// 접두 밖 착지로 나타난다.
-	from = removeDotSegments(from)
+	//
+	// ★ from 은 이스케이프된 경로다(RelativeFrom). 점의 퍼센트 꼴(`%2e`)은 점으로 펴서 걷는다 - `.` 은 예약되지 않은 글자라
+	// 펴도 뜻이 같고(RFC 3986 §6.2.2.2), 브라우저도 그 꼴을 점 마디로 걷는다. 키의 `%2F` 는 그대로 두어 한 마디로 센다.
+	from = removeDotSegments(percentDots.Replace(from))
 
 	// ★ 슬래시가 아예 없는 from(빈 문자열 · OPTIONS 의 `*`)은 뿌리로 본다. 못 읽은 것을
 	// 깊이 0 으로 접는 쪽이 안전하다 — 그 경우의 최악은 "이 이상한 자리에서만 안 통한다"
@@ -53,6 +61,37 @@ func RelativeTo(from, to string) string {
 		return "./" + rest
 	}
 	return strings.Repeat("../", depth) + rest
+}
+
+// RelativeFrom 은 요청 URL u 의 문서에서 to 로 가는 상대 참조다 - RelativeTo 의 기준을 **이스케이프된 경로**(u.EscapedPath)로 잡는 한
+// 자리다. 순수 함수다.
+//
+// ★ 기준은 브라우저가 보는 문서 URL 의 경로다. 푼 경로(u.Path)로 세면 프로젝트 키의 `%2F` 가 마디 하나로 더 세어져, 그 깊이만큼 더
+// 올라간 참조가 경로 접두 **밖**에 착지한다(쿠키 없이 연 `/projects/a%2Fb/subprojects` 의 로그인 폼 action 이 그 자리였다). 요청에서
+// 상대 참조를 짓는 자리(303 Location · 폼 action · 화면 링크)는 모두 이 함수를 지난다 - 기준을 고르는 규칙이 호출부마다 갈리지 않게.
+func RelativeFrom(u *url.URL, to string) string {
+	return RelativeTo(u.EscapedPath(), to)
+}
+
+// percentDots 는 점의 퍼센트 꼴을 점으로 편다(대소문자 둘 다) - 점 마디 판정(hasDotDotSegment)과 기준의 점 마디 걷기(RelativeTo)가
+// 같은 규칙을 쓴다.
+var percentDots = strings.NewReplacer("%2e", ".", "%2E", ".")
+
+// hasDotDotSegment 는 참조 ref 의 **경로 성분**(첫 `?` · `#` 앞)에 위로 오르는 점 마디가 있는가다. 순수 함수다.
+//
+// ★ 마디는 브라우저가 가르는 자리에서 가른다: `/` 와 `\`(WHATWG URL 은 http(s) 에서 역슬래시를 경로 구분으로 읽는다). 그리고
+// `..` 의 퍼센트 꼴(`.%2e` · `%2e.` · `%2e%2e`, 대소문자 무시)도 점 마디다 - 브라우저가 그 꼴도 위로 오른다. 질의 · 조각은 경로가
+// 아니라 해석이 마디를 안 걷는다.
+func hasDotDotSegment(ref string) bool {
+	if i := strings.IndexAny(ref, "?#"); i >= 0 {
+		ref = ref[:i]
+	}
+	for _, seg := range strings.FieldsFunc(ref, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if percentDots.Replace(seg) == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // removeDotSegments 는 RFC 3986 §5.2.4 의 remove_dot_segments 알고리즘을 그대로 옮긴 것이다.

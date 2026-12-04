@@ -1147,8 +1147,10 @@ test("갈래 거르기 꺼짐 한 줄 · 조정 세션 표의 자리 · 묶음",
 });
 
 // ---- 갈래 관리 화면 ----
-test("범위 칸은 줄마다 경로 하나 - 앞뒤 공백을 걷고 빈 줄은 뺀다(그 밖의 검증은 서버 한 곳)", () => {
-  assert.deepEqual(J(P.scopeLines("web/board\n  api \r\n\n   \nweb/board")), ["web/board", "api", "web/board"]); // 겹침 · 중복은 서버가 거절한다
+test("범위 칸은 줄마다 경로 하나 - 줄을 나누고 빈 줄만 뺀다, 줄은 원문 그대로(공백 · 그 밖의 검증은 서버 한 곳)", () => {
+  // 공백 줄 · 앞뒤 공백도 그대로 보낸다 - REST 가 거절하는 경로를 화면만 다듬어 다른 값으로 남기지 않는다(서버 CanonicalScope 가 판정).
+  assert.deepEqual(J(P.scopeLines("web/board\n  api \r\n\n   \nweb/board")), ["web/board", "  api ", "   ", "web/board"]);
+  assert.deepEqual(J(P.scopeLines("web\r\nsite\n")), ["web", "site"]); // 줄 끝 \r 은 줄 나누기다
   assert.deepEqual(J(P.scopeLines("")), []);
   assert.deepEqual(J(P.scopeLines(null)), []);
   assert.deepEqual(J(P.scopeLines("/abs\n../up")), ["/abs", "../up"]); // 화면은 거르지 않는다 - 거절 글은 서버 것
@@ -1164,6 +1166,77 @@ test("편집 대상은 그린 한 장의 프로젝트 · 개정을 묶고, 키�
   assert.equal(P.subTarget("edit", { ...v, rev: 9 }, "web").key, edit.key); // 개정이 바뀌어도 쓰던 글은 남는다
   assert.notEqual(P.subTarget("edit", { ...v, project: "q" }, "web").key, edit.key); // 프로젝트가 다르면 다른 칸이다
   assert.notEqual(P.subTarget("revert", v, "web", 1).key, rv.key); // 되돌리기는 개정마다
+  assert.deepEqual(add.taken, [{ name: "web", paths: ["web"] }]); // 더하기는 그 한 장의 정의를 묶는다
+  assert.deepEqual([edit.taken, rm.taken, ack.taken, rv.taken], [[], [], [], []]);
+});
+
+test("더하기는 묶은 한 장에 없는 이름만 보낸다 - 있는 이름이면 [범위 고치기]로 안내(서버 set 은 upsert 그대로)", () => {
+  const v = { project: "p", rev: 3, subprojects: [{ name: "web", paths: ["web", "site"] }] };
+  const t = P.subTarget("add", v);
+  assert.equal(P.subAddRefusal(t, "web"), "「web」 은 이미 있다(범위 web, site) - 더하기는 없는 이름만 만든다. 그 줄의 [범위 고치기]로 고쳐라.");
+  assert.equal(P.subAddRefusal(t, "api"), "");
+  assert.equal(P.subAddRefusal(t, " web"), ""); // 원문 그대로 잰다 - 꼴(공백)은 서버가 거절한다(보내는 값과 재는 값이 같다)
+  assert.equal(P.subAddRefusal(t, "constructor"), ""); // 원형의 이름을 있는 정의로 읽지 않는다
+  assert.equal(P.subAddRefusal(P.subTarget("add", { project: "p", rev: 4, subprojects: [{ name: "constructor", paths: ["c"] }] }), "constructor") !== "", true);
+  // 묶은 한 장 기준이다 - 칸을 연 뒤 남이 같은 이름을 만들었으면 화면은 모르고 보내고, 본 개정 번호가 409 로 막는다.
+  assert.equal(P.subAddRefusal(P.subTarget("add", { project: "p", rev: 2, subprojects: [] }), "web"), "");
+});
+
+test("범위 고치기 초안: 사람이 고친 것만 남고 기준(개정 · 범위)을 든다 - 남이 그 범위를 바꿨으면 기준 개정 그대로(409), 고른 뒤에만 새 개정", () => {
+  const v3 = { project: "p", rev: 3, subprojects: [{ name: "web", paths: ["web"] }] };
+  const t3 = P.subTarget("edit", v3, "web");
+  // 새로 연다 - 채울 글 · 기준은 지금.
+  const fresh = J(P.subDraftOpen(null, t3, { paths: "web" }, "web"));
+  assert.deepEqual(fresh, { name: "", paths: "web", reason: "", base: { rev: 3, paths: "web" }, ver: 0 });
+  assert.equal(P.subBound(t3, fresh).rev, 3);
+  // 남이 web 을 web, site 로 바꿨다(개정 4).
+  const t4 = P.subTarget("edit", { project: "p", rev: 4, subprojects: [{ name: "web", paths: ["site", "web"] }] }, "web");
+  const now4 = "site\nweb";
+  // 범위를 안 고친 초안(사유만 썼다) - 지금 범위로 다시 채워 지금 개정에 묶는다(낡은 범위가 새 개정 번호를 달고 나가지 않는다).
+  const reasonOnly = J(P.subDraftOpen({ name: "", paths: "web", reason: "넓힌다", base: { rev: 3, paths: "web" }, ver: 5 }, t4, { paths: now4 }, now4));
+  assert.deepEqual(reasonOnly, { name: "", paths: now4, reason: "넓힌다", base: { rev: 4, paths: now4 }, ver: 5 });
+  // 범위를 고친 초안 + 남이 그 범위를 바꿨다 → 초안을 두고 기준 개정 3 그대로(보내면 409).
+  const mine = { name: "", paths: "web\ndocs", reason: "docs 도", base: { rev: 3, paths: "web" }, ver: 6 };
+  const held = J(P.subDraftOpen(mine, t4, { paths: now4 }, now4));
+  assert.deepEqual(held, mine);
+  assert.equal(P.subBound(t4, held).rev, 3);
+  assert.equal(P.subFormStale(P.subBound(t4, held), { project: "p", rev: 4 }), true);
+  assert.deepEqual(J(P.subStale(P.subBound(t4, held), held, { project: "p", rev: 4, subprojects: [{ name: "web", paths: ["site", "web"] }] })),
+    { from: 3, to: 4, edit: true, now: now4, mine: "web\ndocs" });
+  // 사람이 고른다: 지금 범위로 다시 채우기 · 내 초안 그대로 - 둘 다 기준이 지금(개정 4)으로 옮는다.
+  assert.deepEqual(J(P.subRebase(held, 4, now4, false)), { name: "", paths: now4, reason: "docs 도", base: { rev: 4, paths: now4 }, ver: 6 });
+  assert.deepEqual(J(P.subRebase(held, 4, now4, true)), { name: "", paths: "web\ndocs", reason: "docs 도", base: { rev: 4, paths: now4 }, ver: 6 });
+  // 남이 다른 이름만 바꿨다(이 범위는 그대로) → 내 초안 그대로 지금에 묶는다.
+  const t5 = P.subTarget("edit", { project: "p", rev: 5, subprojects: [{ name: "web", paths: ["web"] }, { name: "api", paths: ["api"] }] }, "web");
+  assert.deepEqual(J(P.subDraftOpen(mine, t5, { paths: "web" }, "web")).base, { rev: 5, paths: "web" });
+  // 지금 범위가 내 초안과 같다(앞서 보낸 것이 섰다 등) → 충돌이 아니다.
+  assert.deepEqual(J(P.subDraftOpen(mine, P.subTarget("edit", { project: "p", rev: 6 }, "web"), {}, "web\ndocs")).base.rev, 6);
+  // 같은 개정이면 그대로.
+  assert.deepEqual(J(P.subDraftOpen(mine, t3, { paths: "web" }, "web")), mine);
+  // 범위를 안 든 칸(더하기 · 지우기 · 확인 · 되돌리기)은 쓰던 글 그대로 지금에 묶는다 - 더하기 이름은 그 한 장의 taken 으로 다시 잰다.
+  for (const kind of ["add", "rm", "ack", "revert"]) {
+    const t = P.subTarget(kind, { project: "p", rev: 9, subprojects: [] }, kind === "add" || kind === "ack" ? "" : "web", 2);
+    const d = J(P.subDraftOpen({ name: "x", paths: "y", reason: "r", base: { rev: 3, paths: "" }, ver: 2 }, t, {}, ""));
+    assert.deepEqual([d.name, d.paths, d.reason, d.base.rev, d.ver], ["x", "y", "r", 9, 2], kind);
+  }
+  // 열린 칸이 지금과 같으면 보일 것이 없다 · 고치기 밖 칸은 범위 대조가 없다.
+  assert.equal(P.subStale(t3, fresh, v3), null);
+  assert.deepEqual(J(P.subStale(P.subTarget("rm", v3, "web"), fresh, { project: "p", rev: 4 })), { from: 3, to: 4, edit: false });
+  // 지금 한 장에 그 이름이 없다(지워졌다) → now null.
+  assert.equal(P.subStale(t3, fresh, { project: "p", rev: 4, subprojects: [] }).now, null);
+  assert.equal(P.subScopeNow(v3, "web"), "web");
+  assert.equal(P.subScopeNow(v3, "api"), null);
+  assert.equal(P.subScopeNow(null, "web"), null);
+});
+
+test("결과 확인의 옛 성공은 보낼 때 쥔 초안 판이 그대로일 때만 닫고 지운다", () => {
+  const d = { name: "", paths: "web", reason: "r", base: { rev: 3, paths: "web" }, ver: 7 };
+  assert.equal(P.subDraftStill(d, 7), true);
+  assert.equal(P.subDraftStill({ ...d, ver: 8 }, 7), false); // 그사이 고쳐 썼다
+  assert.equal(P.subDraftStill(undefined, 7), false);       // 초안이 없다(이미 지웠다)
+  // 다시 열어도(재기준) 판은 그대로 - 사람이 안 고친 초안은 옛 성공이 지운다.
+  const t = P.subTarget("edit", { project: "p", rev: 4 }, "web");
+  assert.equal(P.subDraftStill(P.subDraftOpen(d, t, {}, "web"), 7), true);
 });
 
 test("쓰기 본문은 묶은 대상 그대로 - set 은 이름 · 경로 전체, rm 은 이름, ack 는 사유만, revert 는 개정 번호", () => {
@@ -1191,7 +1264,7 @@ test("열린 칸의 낡음 표시는 같은 프로젝트에서 개정이 다를 
 test("낡음 제안 채우기: 있는 이름의 set 은 고치기, 없는 이름은 더하기, rm · ack 는 그대로, 모르는 op · 칠 명령 없음은 null", () => {
   const v = { project: "p", rev: 3, subprojects: [{ name: "web", paths: ["web"] }] };
   const e = J(P.subFill(v, { op: "set", name: "web", paths: ["web", "docs"], reason: "새 최상위 docs" }));
-  assert.deepEqual([e.target.kind, e.target.name, e.target.rev, e.fill.paths, e.fill.reason], ["edit", "web", 3, "web\ndocs", "새 최상위 docs"]);
+  assert.deepEqual([e.target.kind, e.target.name, e.target.rev, e.fill.paths, e.fill.reason, e.now], ["edit", "web", 3, "web\ndocs", "새 최상위 docs", "web"]);
   const a = J(P.subFill(v, { op: "set", name: "<이름>", paths: ["tools"], reason: "" }));
   assert.deepEqual([a.target.kind, a.target.name, a.fill.name, a.fill.paths], ["add", "", "<이름>", "tools"]); // 틀은 그대로 채운다 - 거절은 서버
   assert.equal(a.target.key, P.subTarget("add", v).key); // [더하기] 단추와 같은 칸이다 - 그 자리에 그려진다
@@ -1236,12 +1309,29 @@ test("개정 이력 글: 앞 → 뒤 · 어디서, 없던 이름 · 빈 범위�
   assert.equal(P.viaText({}), P.UNKNOWN);
 });
 
-test("되돌리기 글: 없던 이름이면 지우기, 있던 이름이면 앞 값, ack 는 되돌릴 것이 없다", () => {
-  assert.equal(P.revertText({ op: "set", rev: 2, name: "web", before: null }), "「web」 을 지운다(개정 2 앞에는 없던 이름)");
-  assert.equal(P.revertText({ op: "set", rev: 5, name: "web", before: ["web"] }), "「web」 범위를 개정 5 앞 값 web 로 되돌린다");
-  assert.equal(P.revertText({ op: "rm", rev: 6, name: "web", before: ["web", "docs"] }), "「web」 범위를 개정 6 앞 값 web, docs 로 되돌린다");
-  assert.equal(P.revertText({ op: "set", rev: 7, name: "web", before: [] }), "「web」 범위를 개정 7 앞 값 (빈 범위) 로 되돌린다");
-  assert.equal(P.revertText({ op: "ack", rev: 8 }), null);
+test("되돌리기 확인 칸: 지금 → 되돌린 뒤, 그 뒤 같은 이름을 고친 개정(덮인다), 다시 만든 이름 - ack 는 되돌릴 것이 없다", () => {
+  // 만들고(1) 지우고(2) 다시 만든(3) 뒤 개정 1 을 되돌린다 → 지금 판 z 를 지운다, 2 · 3 의 변경도 사라진다, 3 에서 다시 만들었다.
+  const hist = [{ rev: 4, op: "ack", name: "", before: null, after: null }, { rev: 3, op: "set", name: "web", before: null, after: ["z"] },
+    { rev: 2, op: "rm", name: "web", before: ["web"], after: null }, { rev: 1, op: "set", name: "web", before: null, after: ["web"] }];
+  const v = { project: "p", rev: 4, subprojects: [{ name: "web", paths: ["z"] }], history: hist };
+  const p1 = J(P.revertPlan(v, hist[3]));
+  assert.deepEqual(p1, { name: "web", rev: 1, now: ["z"], after: null, later: [2, 3], recreated: 3 });
+  assert.deepEqual(J(P.revertLines(p1)), ["「web」 개정 1 앞으로 되돌리기: 지금 z → 되돌린 뒤 (없음 - 이름을 지운다)",
+    "그 뒤 같은 이름을 고친 개정 2, 3 의 변경도 함께 사라진다.", "이 이름은 개정 3 에서 다시 만들어졌다 - 지금 범위는 그때 새로 만든 판이다."]);
+  // 지운 개정 2 를 되돌린다 → 지금 z 가 옛 범위 web 으로 덮인다(개정 3 도 사라진다).
+  assert.deepEqual(J(P.revertLines(P.revertPlan(v, hist[2]))), ["「web」 개정 2 앞으로 되돌리기: 지금 z → 되돌린 뒤 web",
+    "그 뒤 같은 이름을 고친 개정 3 의 변경도 함께 사라진다.", "이 이름은 개정 3 에서 다시 만들어졌다 - 지금 범위는 그때 새로 만든 판이다."]);
+  // 마지막 개정이면 덮일 것이 없다.
+  assert.deepEqual(J(P.revertLines(P.revertPlan(v, hist[1]))), ["「web」 개정 3 앞으로 되돌리기: 지금 z → 되돌린 뒤 (없음 - 이름을 지운다)"]);
+  // 다른 이름 · ack 는 덮일 개정이 아니다. 지금 없는 이름을 되살린다.
+  const w = { project: "p", rev: 3, subprojects: [{ name: "api", paths: ["api"] }],
+    history: [{ rev: 3, op: "set", name: "api", before: null, after: ["api"] }, { rev: 2, op: "rm", name: "web", before: ["web", "docs"], after: null }] };
+  assert.deepEqual(J(P.revertLines(P.revertPlan(w, w.history[1]))), ["「web」 개정 2 앞으로 되돌리기: 지금 (없음) → 되돌린 뒤 web, docs"]);
+  // 지금이 이미 그 값이다.
+  const same = { project: "p", rev: 2, subprojects: [{ name: "web", paths: ["web"] }], history: [{ rev: 2, op: "set", name: "web", before: ["web"], after: ["web"] }] };
+  assert.equal(P.revertLines(P.revertPlan(same, same.history[0]))[1], "지금이 이미 그 값이다 - 되돌려도 범위는 그대로다.");
+  assert.equal(P.revertPlan(v, hist[0]), null);
+  assert.deepEqual(J(P.revertPlan({ project: "p", rev: 1 }, { op: "set", rev: 1, name: "web", before: [] })).after, []); // 빈 범위는 지우기가 아니다
 });
 
 test("쓰기 결과 한 줄은 실제 변화분 그대로 - 만듦 · 넓힘 · 지움(고정 수) · 그대로 · ack", () => {
@@ -1253,6 +1343,12 @@ test("쓰기 결과 한 줄은 실제 변화분 그대로 - 만듦 · 넓힘 · 
   assert.equal(P.subDoneText({ rev: 7, unchanged: true, change: { name: "web", before: ["web"], after: ["web"] } }),
     "개정 7: web 범위가 그대로다(개정은 사유와 함께 남았다).");
   assert.equal(P.subDoneText({ rev: 8, change: null, base: { sha: "abc", top: ["a", "b"] } }), "개정 8: 확인(ack) - 지금 기본 브랜치 최상위 2개를 기준으로 남겼다.");
+  // 되돌리기는 어느 개정을 되돌렸는지가 앞에 온다(개정 행의 op 는 set · rm 이다).
+  const rv = P.subTarget("revert", { project: "p", rev: 8 }, "web", 3);
+  assert.equal(P.subDoneText({ rev: 9, change: { name: "web", before: ["web", "site"], after: ["web"] } }, rv), "개정 9: 개정 3 되돌렸다 - web 범위 web, site → web.");
+  assert.equal(P.subDoneText({ rev: 9, change: { name: "web", before: ["web"], after: null } }, rv), "개정 9: 개정 3 되돌렸다 - web 을 지웠다.");
+  assert.equal(P.subDoneText({ rev: 9, change: { name: "web", before: null, after: ["web"] } }, P.subTarget("edit", { project: "p", rev: 8 }, "web")),
+    "개정 9: web 을 만들었다: web.");
 });
 
 (async () => {

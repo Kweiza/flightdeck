@@ -68,6 +68,9 @@ func TestBoardPageAtRootAndDashboardRedirects(t *testing.T) {
 		// 갈래 관리 화면 주소는 보드의 갈래 화면으로 넘어간다(키는 질의로만). %2F 를 품은 키도 경로 접두 안에 착지한다(기준은 이스케이프된 경로).
 		{screen.SubprojectsPath(testProject), "/dcp-dev-board/?page=subprojects&project=" + testProject},
 		{screen.SubprojectsPath("a/b c"), "/dcp-dev-board/?page=subprojects&project=a%2Fb+c"},
+		// 키 안의 `..` 는 점 마디가 아니다 - 질의 · 마디 안의 점으로 뿌리에 접지 않는다(옛 대시보드 넘기기도 같은 함수다).
+		{screen.SubprojectsPath("lib..v2"), "/dcp-dev-board/?page=subprojects&project=lib..v2"},
+		{screen.DashboardPath + "?project=lib..v2", "/dcp-dev-board/?page=progress&project=lib..v2"},
 	} {
 		got := f.get(c.path)
 		if got.Code != http.StatusSeeOther {
@@ -281,8 +284,12 @@ var boardChecklistFifth = []boardRow{
 	{"더하기 · 고치기 · 지우기 · 확인(본 개정 409)", []string{`"서브 프로젝트 더하기"`, `"범위 고치기"`, `wbtn("지우기"`, `"확인(ack)"`, `"ui/subprojects"`,
 		"subBody", "subTarget", "subFormStale", "expected_rev", "scopeLines", "subDoneText"},
 		[]string{"rev", "change", "unchanged", "pinned", "base", "top", "before", "after"}},
-	{"개정 이력 · 되돌리기", []string{`"개정 이력 ("`, "historyEl", "historyText", "viaText", "revertText", `"이 개정 앞으로 되돌리기"`,
-		"fd project sub ls --history"},
+	// 리뷰 고침: 더하기는 그 한 장에 없는 이름만, 초안은 사람이 고친 것만 기준(개정 · 범위)과 함께 남고 그사이 그 범위가 바뀌었으면 지금 범위 /
+	// 내 초안을 보인 채 고르기 전에는 기준 개정(409)으로, 결과 확인의 옛 성공은 초안 판이 그대로일 때만 닫는다.
+	{"더하기 이름 · 범위 초안 기준 · 초안 판", []string{"P.subAddRefusal(t, name)", "P.subDraftOpen(", "{ t: P.subBound(t, d)", "f.t = P.subBound(f.t, d)", "P.subStale(f.t, f.d, v)",
+		"P.subRebase(", `"지금 범위로 다시 채우기"`, "P.subDraftStill(S.subForm.d, ver)", "P.subDraftStill(S.drafts[t.key], ver)", "f.d.ver = ++S.subVer"}, nil},
+	{"개정 이력 · 되돌리기", []string{`"개정 이력 ("`, "historyEl", "historyText", "viaText", "P.revertPlan(v, r)", "P.revertLines(plan)",
+		`"이 개정 앞으로 되돌리기"`, "fd project sub ls --history", "P.subDoneText(r.body, t)"},
 		[]string{"history", "history_more", "history_open", "op", "author_login", "author", "via", "session_id", "machine", "reason", "at"}},
 	{"폰 너비(갈래 단추 줄)", []string{"main.subs .wbar > button { flex: 1 1 auto; }"}, nil},
 }

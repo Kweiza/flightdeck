@@ -624,19 +624,33 @@ func TestJudgeScreenPath(t *testing.T) {
 		"/login":                false,
 		"/actions":              false, // 접두는 슬래시까지다
 		"":                      false,
-		// 갈래 관리 화면 주소(screen.IsSubprojectsPath)는 한 마디 키만 - REST 의 같은 꼬리 · 빈 키 · 두 마디는 화면이 아니다.
+		// 갈래 관리 화면 주소(screen.IsSubprojectsPath)는 한 마디 키만 - REST 의 같은 꼬리 · 빈 키 · 두 마디는 화면이 아니다. 마디는
+		// 라우터처럼 **이스케이프된** 경로에서 가른다: 키의 %2F 는 한 마디(SubprojectsPath 가 짓는 꼴), 마디 안 `..` 도 키다.
 		"/projects/p/subprojects":        true,
+		"/projects/a%2Fb/subprojects":    true,
+		"/projects/lib..v2/subprojects":  true,
+		"/%70rojects/p/subprojects":      true, // 라우터도 마디를 풀어 맞댄다 - 같은 자리로 간다
 		"/projects//subprojects":         false,
 		"/projects/a/b/subprojects":      false,
 		"/projects/p/subprojects/x":      false,
+		"/projects/p/subprojects/":       false,
 		"/api/v1/projects/p/subprojects": false,
+		"/projects%2Fp%2Fsubprojects":    false, // 한 마디다 - 라우터는 그 주소를 안 받는다
+		"/ui%2Fact":                      true,  // 푼 꼴로 보는 접두(옛 판정 그대로 - 쿠키는 받지만 라우트가 없다)
 	}
 	for path, want := range cases {
 		if got := JudgeScreenPath(path); got != want {
 			t.Errorf("JudgeScreenPath(%q) = %v, 기대 %v", path, got, want)
 		}
+		// 쿠키를 받는 라우트의 쓰기는 모두 출처 대조를 탄다(screenRoute 하나) - 정확 목록(페이지)만 빼고.
+		if got := JudgeScreenWrite(http.MethodPost, path).Screen; want && !screenPages[path] && !got {
+			t.Errorf("JudgeScreenPath(%q) 는 쿠키를 받는데 그 쓰기가 출처 대조 밖이다(JudgeScreenWrite = %v)", path, got)
+		}
 	}
 }
+
+// screenPages 는 JudgeScreenPath 의 정확 목록(페이지)이다 - 쓰기 라우트가 없는 자리라 출처 대조 범위 밖이다(TestJudgeScreenWrite 의 POST /).
+var screenPages = map[string]bool{"/": true, "/events": true, "/dashboard": true, DeviceVerifyPath: true, AdminPath: true}
 
 func TestJudgeLoginScreen(t *testing.T) {
 	cases := map[string]bool{
@@ -691,16 +705,17 @@ func TestJudgeNext(t *testing.T) {
 // url.ResolveReference). 브라우저가 하는 계산이 그것이다.
 func TestJudgeLoginAction(t *testing.T) {
 	cases := map[string]string{
-		"/":                     "./login",
-		"/login":                "./login", // 재시도 폼 — 제출이 실패한 자리도 뿌리 깊이다
-		"/events":               "./login",
-		"/actions/reclaim":      "../login",
-		"/actions/lane-release": "../login",
-		"/actions/":             "../login", // 뒤 슬래시면 마디가 하나 더다
-		"/api/v1/items/next":    "../../../login",
-		"/a//b":                 "../../login", // 빈 마디도 해석이 한 마디로 센다
-		"":                      "./login",     // 못 읽은 것은 뿌리로 접는다
-		"*":                     "./login",     // OPTIONS * — 슬래시가 없다
+		"/":                           "./login",
+		"/login":                      "./login", // 재시도 폼 — 제출이 실패한 자리도 뿌리 깊이다
+		"/events":                     "./login",
+		"/actions/reclaim":            "../login",
+		"/actions/lane-release":       "../login",
+		"/actions/":                   "../login", // 뒤 슬래시면 마디가 하나 더다
+		"/api/v1/items/next":          "../../../login",
+		"/a//b":                       "../../login", // 빈 마디도 해석이 한 마디로 센다
+		"/projects/a%2Fb/subprojects": "../../login", // 이스케이프된 경로다 - 키의 %2F 는 한 마디 안이다
+		"":                            "./login",     // 못 읽은 것은 뿌리로 접는다
+		"*":                           "./login",     // OPTIONS * — 슬래시가 없다
 	}
 	for path, want := range cases {
 		got := JudgeLoginAction(path)

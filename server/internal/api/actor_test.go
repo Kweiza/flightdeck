@@ -197,17 +197,21 @@ func unmatched(w *httptest.ResponseRecorder) bool {
 func screenOrigin() reqOpt { return withHeader("Origin", "http://example.com") }
 
 // screenWriteRoutes 는 등록된 화면 쓰기(/actions/* · /ui/* 의 쓰기 - internal/api 의 계정 화면 · 서버 보드와 internal/web 의 표시 축 폼)를
-// 전부 모은다.
+// 전부 모은다. 판정은 **등록된 그대로의 경로**로 한다 - /api/v1 을 벗긴 라우트 키로 재면 REST 의 같은 꼬리(POST /api/v1/projects/{id}/subprojects)가
+// 갈래 관리 화면 주소(/projects/{key}/subprojects)로 보인다.
 func screenWriteRoutes(t *testing.T) []string {
 	t.Helper()
-	var out []string
-	for _, routes := range []map[string]routeSite{registeredRoutes(t), routesIn(t, webSourceDir(t))} {
-		for route := range routes {
-			method, path, _ := strings.Cut(route, " ")
-			if JudgeScreenWrite(method, path).Screen {
-				out = append(out, route)
+	seen := map[string]bool{}
+	for _, dir := range []string{apiSourceDir(t), webSourceDir(t)} {
+		for _, site := range routeSitesIn(t, dir) {
+			if JudgeScreenWrite(site.method, site.path).Screen {
+				seen[site.method+" "+site.path] = true
 			}
 		}
+	}
+	out := make([]string, 0, len(seen))
+	for route := range seen {
+		out = append(out, route)
 	}
 	sort.Strings(out)
 	return out

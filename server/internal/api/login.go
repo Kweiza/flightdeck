@@ -60,7 +60,7 @@ func LoginCookie(name, value string, maxAge int, secure bool) *http.Cookie {
 // ★ 본문을 안 쓴다. http.Redirect 는 GET 에 <a href> 한 줄을 붙이는데, 303 을 못 따르는
 // 옛 클라이언트를 위한 것이고 이 화면의 대상이 아니다.
 func (s *server) seeOther(w http.ResponseWriter, r *http.Request, to string) {
-	w.Header().Set("Location", judge.RelativeTo(r.URL.Path, to))
+	w.Header().Set("Location", judge.RelativeFrom(r.URL, to))
 	w.WriteHeader(http.StatusSeeOther)
 }
 
@@ -273,7 +273,7 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 //
 // ★ **시도한 토큰 값을 안 싣는다.** LoginView 에 그 필드가 없는 것이 그 규율의 자리다.
 //
-// ★ Action 을 여기서도 계산한다. 이 자리의 r.URL.Path 는 폼이 제출된 경로이므로 언제나
+// ★ Action 을 여기서도 계산한다. 이 자리의 요청 경로는 폼이 제출된 경로이므로 언제나
 // 라우트 그대로인 `/login` 이고(다른 자리로 간 제출은 이 핸들러에 아예 안 닿는다 —
 // 세션 이전 경로가 아니라 withAuth 가 먼저 401 을 낸다), JudgeLoginAction 이 거기서
 // 깊이 0 을 내 `./login` 을 돌려준다. 즉 재시도 폼도 같은 자리를 가리킨다.
@@ -318,6 +318,6 @@ func (s *server) loginForm(w http.ResponseWriter, r *http.Request, status int, w
 	if s.opt.Screens == nil || !JudgeLoginScreen(r.Header.Get("Accept")) {
 		return false
 	}
-	s.render(w, r, status, LoginView{Error: why, Next: next, Action: JudgeLoginAction(r.URL.Path), Password: s.st != nil})
+	s.render(w, r, status, LoginView{Error: why, Next: next, Action: JudgeLoginAction(r.URL.EscapedPath()), Password: s.st != nil})
 	return true
 }

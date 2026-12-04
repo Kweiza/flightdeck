@@ -25,7 +25,7 @@ func authRequest(r *http.Request) auth.Request {
 		Authorization: r.Header.Get("Authorization"),
 		SessionCookie: cookieValue(r, SessionCookieName),
 		SharedCookie:  cookieValue(r, LoginCookieName),
-		ScreenPath:    JudgeScreenPath(r.URL.Path),
+		ScreenPath:    JudgeScreenPath(r.URL.EscapedPath()),
 		BootstrapPath: r.URL.Path == BootstrapPath,
 		RemoteAddr:    r.RemoteAddr,
 		Header:        r.Header,
@@ -81,12 +81,27 @@ const (
 // (web), REST(/api/v1/projects/…)와 겹치지 않는다.
 //
 // ★ 옛 대시보드(screen.DashboardPath)도 화면이다 - 새 보드(GET /)가 그 자리를 받는 동안 옮겨 둔 자리다(ui-progress 가 걷는다).
-func JudgeScreenPath(path string) bool {
+//
+// ★ 입력은 **이스케이프된** 경로(r.URL.EscapedPath()) 하나다. 정확 목록 · 접두는 푼 꼴로, 갈래 주소는 라우터처럼 이스케이프된 꼴의
+// 마디로 잰다(screenRoute) - 두 꼴을 부르는 쪽이 따로 넘기면 짝이 어긋날 자리가 생긴다. 못 푸는 경로는 화면이 아니다(쿠키 0).
+func JudgeScreenPath(escaped string) bool {
+	path, err := url.PathUnescape(escaped)
+	if err != nil {
+		return false
+	}
 	switch path {
 	case "/", "/events", screen.DashboardPath, DeviceVerifyPath, AdminPath:
 		return true
 	}
-	return screen.IsSubprojectsPath(path) || hasScreenPrefix(path)
+	return screenRoute(path, escaped)
+}
+
+// screenRoute 는 화면 **라우트**인가다: 화면 쓰기 접두(screenPathPrefixes - 푼 꼴 path) 아래이거나 갈래 관리 화면 주소(이스케이프된
+// 꼴 escaped - screen.IsSubprojectsPath)다. 순수 함수다. JudgeScreenPath(쿠키 인정) · JudgeScreenWrite(출처 대조)가 이것 하나를 본다 -
+// 쿠키를 받는 라우트의 쓰기는 모두 출처 대조를 탄다(지금 그 주소에 쓰기 라우트가 없어도, 누가 하나 걸면 CSRF 방어가 SameSite 하나로
+// 줄지 않게). 정확 목록(/ · /events · …)은 페이지라 여기 없다 - 그 자리의 쓰기 라우트는 없다(TestJudgeScreenWrite 의 POST /).
+func screenRoute(path, escaped string) bool {
+	return hasScreenPrefix(path) || screen.IsSubprojectsPath(escaped)
 }
 
 // screenPathPrefixes 는 화면 경로의 뿌리다: 대시보드 쓰기 라우트(/actions/ - web 패키지의 라우트와 같은 값)와 서버 보드의 화면
@@ -99,7 +114,7 @@ func JudgeScreenPath(path string) bool {
 // 막으려던 구멍이다. 한 자리에 두면 갈릴 수가 없다 - 새 화면 접두(/ui/)도 여기 하나에 더해 두 판정이 함께 받는다.
 var screenPathPrefixes = []string{"/actions/", "/ui/"}
 
-// hasScreenPrefix 는 경로가 화면 경로 뿌리 아래인가다. 순수 함수다. JudgeScreenPath · JudgeScreenWrite 가 이것 하나를 본다.
+// hasScreenPrefix 는 경로가 화면 경로 뿌리 아래인가다. 순수 함수다. screenRoute 하나가 본다(JudgeScreenPath · JudgeScreenWrite).
 func hasScreenPrefix(path string) bool {
 	for _, p := range screenPathPrefixes {
 		if strings.HasPrefix(path, p) {
@@ -177,7 +192,8 @@ const (
 	AdminPath        = "/admin"
 )
 
-// JudgeLoginAction 은 이 경로에서 뜬 폼의 action 이 가리켜야 할 **상대경로**다. 순수 함수다.
+// JudgeLoginAction 은 이 경로에서 뜬 폼의 action 이 가리켜야 할 **상대경로**다. 순수 함수다. escaped 는 **이스케이프된** 요청
+// 경로(r.URL.EscapedPath - 브라우저가 보는 문서 URL)다 - 푼 경로면 키의 `%2F` 가 마디로 더 세어져 접두 밖을 가리킨다(judge.RelativeFrom).
 //
 // ★ 절대경로(`/login`)로 두면 리버스 프록시의 경로 접두 뒤에서 브라우저가 원점의 /login 을
 // 찾아가고 프록시는 그 경로를 모른다. 그런데 상대경로는 **문서 URL 의 깊이**에 붙으므로
@@ -190,9 +206,9 @@ const (
 // 리다이렉트 Location 양쪽에 필요한데, 두 벌이 되면 반드시 표류하고 그 표류의 증상이
 // 바로 위 문단의 무한 폼이다. 이 함수가 남아 있는 이유는 이름이 의도를 말하고
 // `"/login"` 이 한 자리에 있기 때문이다 — 없애면 그 리터럴이 호출자 둘로 흩어진다.
-func JudgeLoginAction(path string) string {
+func JudgeLoginAction(escaped string) string {
 	// 라우트 등록(api.go 의 "POST /login")의 경로다.
-	return judge.RelativeTo(path, "/login")
+	return judge.RelativeTo(escaped, "/login")
 }
 
 // JudgeNextFrom 은 **401 을 맞은 요청 자체**를 로그인 뒤 돌아갈 자리로 쓸 수 있는지 본다.

@@ -28,6 +28,11 @@ func TestRelativeTo(t *testing.T) {
 		// 다(path.Clean 이면 "/actions" 가 되어 깊이가 하나 어긋난다). 깊이 1이라
 		// "/actions/" 와 같은 "../login" 이어야 한다({"/actions/", "/login", "../login"} 과 동일).
 		{"/actions/reclaim/../", "/login", "../login"},
+		// from 은 이스케이프된 경로다(RelativeFrom) - 점의 퍼센트 꼴은 점 마디로 걷고, 키의 `%2F` 는 한 마디로 센다.
+		{"/a/%2e%2E/b", "/login", "./login"},
+		{"/a/.%2e/b/", "/login", "../login"},
+		{"/projects/a%2Fb/subprojects", "/login", "../../login"},
+		{"/projects/a%2fb/subprojects", "/?page=subprojects", "../../?page=subprojects"},
 		// 못 읽은 from 은 뿌리로 접는다 — 과하게 올라가면 접두 밖으로 나간다.
 		{"", "/login", "./login"},
 		{"*", "/login", "./login"},
@@ -38,6 +43,15 @@ func TestRelativeTo(t *testing.T) {
 		{"/login", "relative", "./"},
 		{"/login", "/../../etc", "./"},        // 점 마디 — 호스트는 그대로지만 접두 밖으로 나간다
 		{"/actions/reclaim", "/a/../b", "./"}, // 중간의 점 마디도 막는다
+		{"/login", "/a/%2e%2E/b", "./"},       // 퍼센트 꼴 점 마디도 브라우저가 오른다
+		{"/login", "/a/.%2e", "./"},
+		{"/login", "/a\\..\\b", "./"}, // 역슬래시도 브라우저에게는 경로 구분이다
+		// 점 마디가 아닌 `..` 는 막지 않는다 - 마디 안(프로젝트 키 `lib..v2`) · 질의 · 조각은 경로를 오르지 않는다.
+		{"/admin", "/projects/lib..v2/subprojects", "./projects/lib..v2/subprojects"},
+		{"/projects/lib..v2/subprojects", "/?page=subprojects&project=lib..v2", "../../?page=subprojects&project=lib..v2"},
+		{"/login", "/x?next=../..", "./x?next=../.."},
+		{"/login", "/x#../..", "./x#../.."},
+		{"/login", "/a..b/..c/...", "./a..b/..c/..."},
 	}
 	for _, c := range cases {
 		if got := RelativeTo(c.from, c.to); got != c.want {
@@ -63,6 +77,9 @@ func TestRelativeToLandsInsideProxyPrefix(t *testing.T) {
 		// mux 의 307 이 실어 오는 점 마디 from — TestRelativeTo 의 같은 줄과 짝이다.
 		{"/actions/../", "/", "/", ""},
 		{"/actions/reclaim/../", "/login", "/login", ""},
+		// 키에 `..` 가 든 갈래 관리 화면 주소 - 관리자 링크와 그 303 이 접두 안 제자리에 착지한다.
+		{"/admin", "/projects/lib..v2/subprojects", "/projects/lib..v2/subprojects", ""},
+		{"/projects/lib..v2/subprojects", "/?page=subprojects&project=lib..v2", "/", "page=subprojects&project=lib..v2"},
 	}
 	for _, c := range cases {
 		base, err := url.Parse("http://fd.example" + prefix + c.from)
@@ -107,6 +124,37 @@ func TestRelativeToWithoutPrefixIsUnchanged(t *testing.T) {
 		if got := base.ResolveReference(ref); got.Path != c.wantPath {
 			t.Errorf("접두 없는 배포에서 %q→%q 가 %q 에 착지한다 — %q 여야 한다",
 				c.from, c.to, got.Path, c.wantPath)
+		}
+	}
+}
+
+// TestRelativeFrom 은 요청 URL 에서 상대 참조를 지을 때 기준이 이스케이프된 경로인 것을 잠근다: 키의 `%2F` 가 든 문서에서 지은
+// 참조를 경로 접두 뒤 문서 URL 에 실제로 풀어(url.ResolveReference - 브라우저의 계산) 목표에 닿는지 본다. 푼 경로(u.Path)로 세면
+// 한 마디 더 올라가 접두 밖에 착지한다.
+func TestRelativeFrom(t *testing.T) {
+	for _, c := range []struct{ doc, to string }{
+		{"/projects/a%2Fb/subprojects", "/login"},
+		{"/projects/a%2Fb/subprojects", "/?page=subprojects&project=a%2Fb"},
+		{"/projects/lib..v2/subprojects", "/login"},
+		{"/login", "/"},
+	} {
+		u, err := url.Parse("http://fd.example" + c.doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := RelativeFrom(u, c.to)
+		r, err := url.Parse(ref)
+		if err != nil {
+			t.Fatalf("%q: %v", ref, err)
+		}
+		base, _ := url.Parse("http://fd.example/dcp-dev-board" + c.doc)
+		got := base.ResolveReference(r)
+		path := got.EscapedPath()
+		if got.RawQuery != "" {
+			path += "?" + got.RawQuery
+		}
+		if want := "/dcp-dev-board" + c.to; path != want {
+			t.Errorf("RelativeFrom(%s, %s) = %q → %s - %s 여야 한다", c.doc, c.to, ref, path, want)
 		}
 	}
 }

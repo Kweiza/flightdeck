@@ -86,6 +86,12 @@ func TestJudgeScreenWrite(t *testing.T) {
 		{"POST", "/actionsX/drop", false},  // 접두어를 흉내 낸 다른 경로
 		{"PUT", "/actions/reclaim", true},  // 쓰기 메서드가 늘어도 같은 축이다
 		{"DELETE", "/actions/drop", true},
+		// 갈래 관리 화면 주소는 쿠키를 받는다 - 지금 쓰기 라우트가 없어도 그 쓰기는 출처 대조를 탄다(누가 POST 를 걸어도 SameSite 하나로
+		// 줄지 않게). 읽기 · REST 의 같은 꼬리는 아니다.
+		{"POST", "/projects/p/subprojects", true},
+		{"POST", "/projects/a%2Fb/subprojects", true},
+		{"GET", "/projects/p/subprojects", false},
+		{"POST", "/api/v1/projects/p/subprojects", false},
 	} {
 		t.Run(c.method+" "+c.path, func(t *testing.T) {
 			if got := JudgeScreenWrite(c.method, c.path); got.Screen != c.want {

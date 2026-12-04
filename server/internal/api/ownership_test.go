@@ -32,6 +32,14 @@ type sessionWriteCase struct {
 	body   func(sess string) map[string]any
 }
 
+// screen 은 이 요청이 화면 쓰기인가다 - 손 꼬리표가 아니라 운영 판정(JudgeScreenWrite)으로 잰다. 화면 쓰기는 쿠키 + 같은 출처만 받고(요청에
+// 출처를 싣는다), 화면 주체에게 세션은 없다: 기기 토큰은 세션 판정 앞에서 화면 전용 403(account_screen_only)이고, 화면 세션이 실은
+// session_id 는 누구의 것이든 400 subproject_session 이다. 그래서 「세션을 연 기기는 판정을 지난다」는 이 꼴에 없다(기기는 이 길을 못 쓴다).
+func (c sessionWriteCase) screen() bool {
+	_, path, _ := strings.Cut(c.route, " ")
+	return JudgeScreenWrite(c.method, path).Screen
+}
+
 const ownItem = "own-1"
 
 func sessionWriteCases() []sessionWriteCase {
@@ -79,6 +87,9 @@ func sessionWriteCases() []sessionWriteCase {
 		{"POST /api/v1/items/{id}/parent", http.MethodPost, fixed(item + "/parent"), withSess(map[string]any{"parent": nil})},
 		// 원장에 쓰는 GET 이다(추천은 pick 평가를 남긴다) - 같은 판정을 지난다.
 		{"GET /api/v1/items/next", http.MethodGet, func(s string) string { return "/api/v1/items/next?project=" + testProject + "&session_id=" + s }, nil},
+		// 갈래 관리 화면의 정의 쓰기 - 디코더가 session_id 를 받아(조용히 버리지 않는다) 공통 관문이 거절한다.
+		{"POST /ui/subprojects", http.MethodPost, fixed("/ui/subprojects"), withSess(map[string]any{
+			"op": "set", "name": "web", "paths": []string{"web"}, "reason": "남이 정했다", "expected_rev": 0})},
 	}
 }
 
@@ -163,14 +174,21 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 	e.member("kim")
 	// 공격자마다 거절의 꼴이 다르다: 기기 토큰은 인가의 403 이고, 화면 쿠키(소유자 계정 · 관리자)는 REST 가 헤더만 받아 인증의
 	// 401 이다 - 어느 쪽이든 원장 변화는 0 이다.
-	attackers := map[string]struct {
-		tok  reqOpt
+	// 화면 쓰기(sessionWriteCase.screen)에서는 거절의 꼴이 바뀐다: 기기 토큰은 화면 전용 403, 화면 쿠키는 세션을 댄 것 자체가 400 이다.
+	type refusal struct {
 		want int
 		code string
+	}
+	attackers := map[string]struct {
+		tok          reqOpt
+		rest, screen refusal
 	}{
-		"같은 계정 다른 기기":         {bearer(e.device("m-other", owner)), http.StatusForbidden, "session_not_yours"},
-		"다른 계정의 기기":           {bearer(e.device("m-kim", "kim")), http.StatusForbidden, "session_not_yours"},
-		"화면 세션 쿠키(소유자 · 관리자)": {withCookie(SessionCookieName, e.exchange(grant.LoginCode)), http.StatusUnauthorized, "unauthorized"},
+		"같은 계정 다른 기기": {bearer(e.device("m-other", owner)), refusal{http.StatusForbidden, "session_not_yours"},
+			refusal{http.StatusForbidden, auth.CodeAccountScreenOnly}},
+		"다른 계정의 기기": {bearer(e.device("m-kim", "kim")), refusal{http.StatusForbidden, "session_not_yours"},
+			refusal{http.StatusForbidden, auth.CodeAccountScreenOnly}},
+		"화면 세션 쿠키(소유자 · 관리자)": {withCookie(SessionCookieName, e.exchange(grant.LoginCode)), refusal{http.StatusUnauthorized, "unauthorized"},
+			refusal{http.StatusBadRequest, "subproject_session"}},
 	}
 	sess := e.openSessionWith("cc-victim", nil, victim)
 	e.openSessionWith("cc-elsewhere", map[string]any{"project": "elsewhere"}, victim) // move 의 대상 프로젝트
@@ -187,7 +205,11 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 		if c.body != nil {
 			body = c.body(sess)
 		}
-		w := e.write(c.method, c.path(sess), body, tok)
+		opts := []reqOpt{tok}
+		if c.screen() {
+			opts = append(opts, screenOrigin())
+		}
+		w := e.write(c.method, c.path(sess), body, opts...)
 		code := ""
 		if w.Code >= 400 {
 			code, _ = errorOf(t, w)["code"].(string)
@@ -199,8 +221,12 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 		for _, c := range cases {
 			before := e.ledgerPrint()
 			status, code := send(c, a.tok)
-			if status != a.want || code != a.code {
-				t.Errorf("%s · %s(%s): %d %s - %d %s 여야 한다", name, c.route, c.path(sess), status, code, a.want, a.code)
+			want := a.rest
+			if c.screen() {
+				want = a.screen
+			}
+			if status != want.want || code != want.code {
+				t.Errorf("%s · %s(%s): %d %s - %d %s 여야 한다", name, c.route, c.path(sess), status, code, want.want, want.code)
 			}
 			if ch := changedTables(before, e.ledgerPrint()); len(ch) > 0 {
 				t.Errorf("%s · %s: 거절된 쓰기가 원장 표 %v 를 바꿨다", name, c.route, ch)
@@ -209,6 +235,9 @@ func TestSessionWritesRefuseAnotherDevicesToken(t *testing.T) {
 	}
 	// 세션을 연 기기는 같은 요청들이 판정을 지난다(그 뒤의 업무 거절 4xx 는 이 시험의 축이 아니다).
 	for _, c := range cases {
+		if c.screen() {
+			continue // 기기는 화면 쓰기를 못 쓴다 - 위 공격자 줄이 그 403 을 잰다
+		}
 		if status, code := send(c, victim); status == http.StatusForbidden || status >= 500 {
 			t.Errorf("세션을 연 기기의 %s 가 %d %s 다 - 판정을 지나야 한다", c.route, status, code)
 		}

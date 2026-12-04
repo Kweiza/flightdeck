@@ -45,6 +45,9 @@ const (
 	CodeSubprojectBaseTooLarge = "subproject_base_too_large" // ack 의 최상위 이름이 JSON 으로 SubprojectBaseTopMaxBytes 를 넘는다
 	CodeIdempotencyConflict    = "idempotency_conflict"      // 같은 멱등 키가 다른 요청의 개정에 쓰였다
 	CodeSubprojectRevertAck    = "subproject_revert_ack"     // 되돌릴 개정이 ack 다(범위를 안 바꿨다 - 되돌릴 앞 값이 없다)
+	// CodeSubprojectRevertUnreadable 은 되돌릴 개정의 앞 값이 지금 범위 규칙(judge.CanonicalScope)을 못 지난다는 409 다 - 그 뒤 규칙이
+	// 좁아졌다(경로 수 상한 · 경로 글 규칙). 되돌리지 않고, 지금 규칙의 범위로 새로 정하게 한다.
+	CodeSubprojectRevertUnreadable = "subproject_revert_unreadable"
 	// CodeSubprojectRevisionNotFound 는 되돌릴 개정이 그 프로젝트에 없다는 404 다.
 	CodeSubprojectRevisionNotFound = "subproject_revision_not_found"
 )
@@ -464,7 +467,9 @@ func SubprojectRevertReason(rev int64, reason string) string {
 }
 
 // subprojectRevertTarget 은 되돌릴 개정 rev 를 쓰기 트랜잭션 안에서 원장 행으로 읽어, 그 앞 값으로 지을 쓰기(op · 이름 · 범위)를 낸다: 앞
-// 값이 없던 이름이면 rm, 있으면 그 범위로 set. 없는 개정은 404, ack 개정은 409 다(범위를 안 바꿨다 - 되돌릴 앞 값이 없다).
+// 값이 없던 이름이면 rm, 있으면 그 범위로 set. 없는 개정은 404, ack 개정은 409 다(범위를 안 바꿨다 - 되돌릴 앞 값이 없다). 앞 값이 지금
+// 범위 규칙을 못 지나면(그 뒤 규칙이 좁아졌다) 409 subproject_revert_unreadable 다 - 원장이 깨진 것이 아니라 확정 거절이라, 500(화면의
+// 결과 모름)으로 붙들지 않는다.
 func subprojectRevertTarget(t *store.Tx, project string, rev int64) (op, name string, scope []string, err error) {
 	r, found, err := t.SubprojectRevision(project, rev)
 	switch {
@@ -482,8 +487,10 @@ func subprojectRevertTarget(t *store.Tx, project string, rev int64) (op, name st
 		return model.SubprojectRm, r.Name, nil, nil
 	}
 	scope, err = judge.CanonicalScope(r.Before)
-	if err != nil { // 저장된 앞 값은 쓸 때 정리된 범위다 - 못 읽으면 원장이 깨진 것이다(되돌리지 않는다)
-		return "", "", nil, fmt.Errorf("서브 프로젝트 개정 %d 의 앞 값을 범위로 못 읽었다: %w", rev, err)
+	if err != nil {
+		return "", "", nil, &SubprojectConflictError{Code: CodeSubprojectRevertUnreadable,
+			Reason:   fmt.Sprintf("개정 %d 앞의 %s 범위가 지금 범위 규칙을 못 지난다: %s", rev, clip(r.Name, 64), clip(err.Error(), 200)),
+			Guidance: "되돌리지 않았다 - 지금 규칙에 맞는 범위로 새로 정해라."}
 	}
 	return model.SubprojectSet, r.Name, scope, nil
 }

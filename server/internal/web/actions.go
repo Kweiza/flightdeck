@@ -55,7 +55,7 @@ func (h *handler) checkInput(w http.ResponseWriter, r *http.Request, route strin
 // "하위 경로에 마운트돼도 성립한다"고 적어 그 사실을 가렸다. 소스의 상대경로는
 // 그 함수를 지나며 사라진다.
 func (h *handler) seeOther(w http.ResponseWriter, r *http.Request, to string) {
-	w.Header().Set("Location", judge.RelativeTo(r.URL.Path, to))
+	w.Header().Set("Location", judge.RelativeFrom(r.URL, to))
 	w.WriteHeader(http.StatusSeeOther)
 }
 

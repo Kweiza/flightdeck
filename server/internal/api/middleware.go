@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -552,7 +553,7 @@ func (s *server) withRecover(next http.Handler) http.Handler {
 // 걸려 `./` 로 접히고, 되돌아갈 자리를 잃는다.
 func (s *server) withRelativeLocation(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rw := &relativeLocationRecorder{ResponseWriter: w, from: r.URL.Path}
+		rw := &relativeLocationRecorder{ResponseWriter: w, from: *r.URL}
 		next.ServeHTTP(rw, r)
 	})
 }
@@ -570,7 +571,7 @@ func (s *server) withRelativeLocation(next http.Handler) http.Handler {
 // 로그)가 다른 쪽(Location 재작성)의 존재를 몰라도 되는 이유가 사라진다.
 type relativeLocationRecorder struct {
 	http.ResponseWriter
-	from  string // 이 요청의 원 경로 — judge.RelativeTo 의 from(mux 가 정규화하기 전 값)
+	from  url.URL // 이 요청의 URL 사본 — judge.RelativeFrom 의 기준(mux 가 정규화하기 전 값을 감쌀 때 떠 둔다)
 	wrote bool
 }
 
@@ -582,7 +583,7 @@ func (rw *relativeLocationRecorder) WriteHeader(code int) {
 	// ★ "/" 로 시작하는 값만 상대화한다. RelativeTo 자신이 "//" 스킴 상대와 ".." 를
 	// 이미 "./" 로 접으므로, 여기서 가를 것은 "이미 상대인가" 하나뿐이다.
 	if loc := rw.Header().Get("Location"); strings.HasPrefix(loc, "/") {
-		rw.Header().Set("Location", judge.RelativeTo(rw.from, loc))
+		rw.Header().Set("Location", judge.RelativeFrom(&rw.from, loc))
 	}
 	rw.ResponseWriter.WriteHeader(code)
 }

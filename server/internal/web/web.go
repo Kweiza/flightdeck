@@ -133,7 +133,7 @@ func (h *handler) subprojectsMoved(w http.ResponseWriter, r *http.Request) {
 	q := url.Values{}
 	q.Set("page", "subprojects")
 	q.Set("project", r.PathValue("key"))
-	w.Header().Set("Location", judge.RelativeTo(r.URL.EscapedPath(), "/?"+q.Encode()))
+	w.Header().Set("Location", judge.RelativeFrom(r.URL, "/?"+q.Encode()))
 	w.WriteHeader(http.StatusSeeOther)
 }
 
