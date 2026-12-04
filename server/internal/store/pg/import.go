@@ -123,8 +123,8 @@ const (
 	Text  Kind = iota // text (SQLite TEXT)
 	Int               // bigint (SQLite INTEGER)
 	Bytes             // bytea (SQLite BLOB)
-	// Bool 은 boolean 이다. SQLite 에는 없는 종류라 옮기는 칸(Tables)에는 없고, 이관 판 위 증분이 더한 칸(PGOnlyColumns)에만
-	// 온다 - 그 칸은 옮기지 않으므로 이관의 변환(Cell)에는 닿지 않는다. 칸 관문 · 대조가 만나면 Go 의 bool 만 그 저장 갈래다.
+	// Bool 은 boolean 이다. SQLite 에는 없는 종류라 옮기는 칸(Tables)에는 없고, 이관 판 위 증분이 더한 칸(PGOnlyColumns)과 이관 밖
+	// 표(PGOnlyTables)에만 온다 - 그 칸은 옮기지 않으므로 이관의 변환(Cell)에는 닿지 않는다. 칸 관문 · 대조가 만나면 Go 의 bool 만 그 저장 갈래다.
 	Bool
 )
 
@@ -430,13 +430,18 @@ func PGOnlyAt(v int) []Table {
 	return out
 }
 
-// pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql)이 정본이다.
+// pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql)이 정본이다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
 		nn(txt("created_at")), nn(txt("updated_at"))}},
 	{Name: "project_subproject_revision", Since: 24, Cols: []Column{key(txt("project")), key(num("rev")), nn(txt("at")),
 		nn(txt("op")), ref(txt("name")), doc(txt("paths_before")), nn(txt("reason")), ref(nn(txt("author"))), ref(txt("machine")),
 		ref(txt("session_id")), nn(txt("via")), txt("base_sha"), doc(txt("base_top")), ref(txt("idem_key")), txt("idem_fp")}},
+	{Name: "board_view", Since: 28, Cols: []Column{key(txt("id")), ref(nn(txt("project"))), ref(txt("owner")), nn(txt("name")),
+		nn(txt("kind")), doc(nn(txt("spec"))), nn(num("rev")), ref(nn(txt("created_by"))), nn(txt("created_at")),
+		ref(nn(txt("updated_by"))), nn(txt("updated_at"))}},
+	{Name: "board_view_pref", Since: 28, Cols: []Column{key(txt("account")), key(txt("view_id")), nn(num("position")),
+		nn(Column{Name: "hidden", Kind: Bool})}},
 }
 
 // Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는

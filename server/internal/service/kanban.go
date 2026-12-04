@@ -62,6 +62,33 @@ type KanbanCard struct {
 	Subproject *KanbanAttach `json:"subproject"`
 	// Family 는 가족 칩 재료(부모 요약 · 자식 n/m · 닫을 차례)다. 못 읽었으면 null 이고 실패 한 줄(family)이다.
 	Family *KanbanFamily `json:"family"`
+	// After 는 이 카드의 선행 조건이다(item_after - 원장 순서 그대로, 없으면 빈 목록). 표 · 타임라인의 선행 칩 재료다.
+	After []KanbanAfter `json:"after"`
+}
+
+// KanbanAfter 는 선행 조건 하나다 - 셋 중 정확히 하나가 찬다. 카드 선행이면 프로젝트를 늘 채운다(원장의 「빈 값 = 같은 프로젝트」를
+// 읽는 쪽이 몰라도 되게).
+type KanbanAfter struct {
+	Project string `json:"project,omitempty"`
+	Item    string `json:"item,omitempty"`
+	Job     string `json:"job,omitempty"`
+	SHA     string `json:"sha,omitempty"`
+}
+
+// kanbanAfters 는 프로젝트 project 의 카드 선행 목록을 카드 꼴로 옮긴다(없으면 빈 목록 - JSON 이 늘 배열이다). 순수 함수다.
+func kanbanAfters(project string, as []model.After) []KanbanAfter {
+	out := make([]KanbanAfter, 0, len(as))
+	for _, a := range as {
+		k := KanbanAfter{Item: a.Item, Job: a.Job, SHA: a.SHA}
+		if a.Item != "" {
+			k.Project = a.Project
+			if k.Project == "" {
+				k.Project = project
+			}
+		}
+		out = append(out, k)
+	}
+	return out
 }
 
 // KanbanViewer 는 화면을 보는 주체다. Account 가 nil 이면 계정 없는 주체(전환 단계의 공용 토큰 · 무인증)이거나 그 계정 행을 못 찾았다 -
@@ -71,92 +98,34 @@ type KanbanViewer struct {
 	Kind    string        `json:"kind"`
 }
 
-// KanbanView 는 칸반 한 장이다. Counts 의 done 은 원장의 닫힌 항목 전체 수다(실은 장 수가 아니다).
+// KanbanView 는 칸반 한 장이다: 거르기 · 질의 한 장(BoardQueryView - 칸반 · 표 · 타임라인 · 대시보드가 같이 쓰는 카드 집합)에 칸반 머리
+// (갈래 집계 · 낡음 건강 줄)를 더한 것이다. Counts 의 done 은 원장의 닫힌 항목 전체 수다(실은 장 수가 아니다).
 type KanbanView struct {
-	Project string         `json:"project"`
-	At      time.Time      `json:"at"`
-	Viewer  KanbanViewer   `json:"viewer"`
-	Counts  map[string]int `json:"counts"`
-	Done    int            `json:"done"`
-	Cards   []KanbanCard   `json:"cards"`
+	BoardQueryView
 	// Branches 는 갈래 집계와 갈래마다의 조정 세션 줄이다(갈래 재료를 못 읽었으면 null - 실패 한 줄 subproject).
 	Branches *KanbanBranches `json:"branches"`
 	// SubprojectHealth 는 서브 프로젝트 낡음과 그 한 줄이다(정의가 없으면 null - 갈래 거르기 머리의 건강 줄).
 	SubprojectHealth *KanbanHealth `json:"subproject_health"`
-	Derived
 }
 
-// Kanban 은 프로젝트 하나의 칸반 한 장을 낸다. done 은 끝남 열에 실을 장 수다(KanbanDone 으로 접는다).
+// Kanban 은 프로젝트 하나의 거르지 않은 칸반 한 장을 낸다. done 은 끝남 열에 실을 장 수다(KanbanDone 으로 접는다).
 func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanView, error) {
-	project, err := s.GateTargetProject(ctx, "", project)
+	return s.KanbanQuery(ctx, BoardQueryInput{Filter: board.Filter{Project: project}, Done: done})
+}
+
+// KanbanQuery 는 거른 칸반 한 장이다: 카드 집합은 BoardQuery 와 같은 함수(buildBoardQuery)가 짓고, 머리(갈래 집계 · 낡음 · 조정 세션)와
+// 못 채운 사람 축 게이지는 거르기 전 카드로 짓는다 - 거르기가 머리 · 게이지를 바꾸지 않는다.
+func (s *Service) KanbanQuery(ctx context.Context, in BoardQueryInput) (KanbanView, error) {
+	q, err := s.buildBoardQuery(ctx, in)
 	if err != nil {
 		return KanbanView{}, err
 	}
-	proj, err := s.st.GetProject(ctx, project)
-	if err != nil {
-		return KanbanView{}, err
-	}
-	done = KanbanDone(done)
-	axes := s.kanbanAxes()
-	snap, err := s.st.BoardSnapshot(ctx, project, done, axes)
-	if err != nil {
-		return KanbanView{}, err
-	}
-	now := s.now()
-	d := &derive{}
-	if snap.Structure.FamilyErr != nil {
-		// 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만 - show 의 가족과 같은 겉말(scopeSafe)이다.
-		d.fail(store.AxisFamily, s.scopeSafe(ctx, "칸반 가족", snap.Structure.FamilyErr))
-	}
-	attach, branchView := kanbanBranches(project, snap, d)
-	accounts := boardPersons(snap.Accounts)
-	viewerID, viewer := kanbanViewer(ctx, accounts)
-	var branches map[string]string
-	if len(snap.Claims) > 0 { // 브랜치는 선점 세션의 것만 쓴다 - 선점이 없으면 git 파생을 돌릴 까닭이 없다
-		branches = s.sessionBranches(ctx, proj, now, d)
-	}
-	view := KanbanView{Project: project, At: now, Viewer: viewer, Done: done, Cards: []KanbanCard{},
-		Counts: map[string]int{board.ColumnHuman: 0, board.ColumnRunning: 0, board.ColumnWaiting: 0, board.ColumnDone: 0}}
-	owed := map[string]int{}
-	bases := board.Bases{Repo: proj.RemoteURL} // 커밋 링크의 재료(원문은 응답에 안 나간다 - board.CommitURL 이 주소를 다시 짓는다)
-	decls, derr := s.closeDeclarationsOf(ctx, project, snap.Items)
-	if derr != nil {
-		d.fail(axisCloseDeclared, derr)
-	}
-	add := func(it model.Item, decl *model.CloseDeclaration) {
-		claim, claimed := snap.Claims[it.ID]
-		c := board.CardOf(it, claimed, bases)
-		var held *store.BoardClaim
-		if claimed {
-			held = &claim
-		}
-		facts := peopleFacts(it, c.Column, snap.CreatedBy[it.ID], workerFacts(it, c.Column, held, snap.Sessions, branches), accounts)
-		mark := board.MarkOf(it, claimed, snap.Revs[it.ID])
-		kc := KanbanCard{Card: c, Project: project, Mark: &mark, People: board.PeopleOf(facts),
-			MyTurn: board.MyTurn(facts, viewerID), CloseDeclared: decl, Family: kanbanFamilyOf(it, snap.Structure)}
-		if a, ok := attach[it.ID]; ok {
-			kc.Subproject = kanbanAttach(a)
-		}
-		for _, a := range board.OwedUnfilled(facts, kc.People) {
-			owed[a]++
-		}
-		view.Counts[c.Column]++
-		view.Cards = append(view.Cards, kc)
-	}
-	for _, it := range snap.Items {
-		add(it, closeDeclaredOf(decls, it.ID, derr == nil))
-	}
-	for _, it := range snap.Closed {
-		add(it, nil)
-	}
-	if snap.ClosedTotal > view.Counts[board.ColumnDone] {
-		view.Counts[board.ColumnDone] = snap.ClosedTotal
-	}
-	view.Branches = branchView
-	view.SubprojectHealth = s.kanbanHealth(ctx, project, snap, axes.HealthBy, d)
-	s.branchCoordinators(ctx, project, branchView, snap.Sessions, accounts, d)
-	s.setUnfilled(project, owed)
-	view.Derived = d.result(now)
+	project := q.view.Project
+	view := KanbanView{BoardQueryView: q.view, Branches: q.branchView}
+	view.SubprojectHealth = s.kanbanHealth(ctx, project, q.snap, q.axes.HealthBy, q.d)
+	s.branchCoordinators(ctx, project, q.branchView, q.snap.Sessions, q.accounts, q.d)
+	s.setUnfilled(project, q.owed)
+	view.Derived = q.d.result(q.view.At)
 	return view, nil
 }
 
@@ -237,7 +206,7 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	facts := peopleFacts(it, c.Column, ppl.CreatedBy, workerFacts(it, c.Column, ppl.Claim, ppl.Sessions, branches), accounts)
 	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer, Family: res.Family,
 		Card: KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID),
-			Family: kanbanFamilyFrom(it.State, res.Family)},
+			Family: kanbanFamilyFrom(it.State, res.Family), After: kanbanAfters(project, it.After)},
 		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions))}
 	if res.Subproject != nil {
 		out.Card.Subproject = kanbanAttach(*res.Subproject)

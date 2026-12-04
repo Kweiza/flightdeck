@@ -50,6 +50,11 @@ const (
 	// 갈래 관리 화면(page=subprojects)의 읽기 · 쓰기다.
 	uiSubprojectsJSONPath = "/ui/subprojects.json"
 	uiSubprojectsPath     = "/ui/subprojects"
+	// 거르기 · 질의 한 장과 저장된 보기 · 탭 자리(page 의 보기 탭 줄 - 표 · 타임라인 · 대시보드가 같은 질의를 읽는다)다.
+	uiQueryPath     = "/ui/query.json"
+	uiViewsJSONPath = "/ui/views.json"
+	uiViewsPath     = "/ui/views"
+	uiViewPrefsPath = "/ui/view-prefs"
 )
 
 // 멱등 재생의 재판정(ReplayRule)이 고르는 화면 쓰기 패턴이다. 등록 글자(routes)와 같아야 한다(TestReplayRuleNamesRegisteredRoutes).
@@ -63,6 +68,8 @@ const (
 	uiDropPattern        = "POST " + uiDropPath
 	uiParentPattern      = "POST " + uiParentPath
 	uiSubprojectsPattern = "POST " + uiSubprojectsPath
+	uiViewsPattern       = "POST " + uiViewsPath
+	uiViewPrefsPattern   = "POST " + uiViewPrefsPath
 )
 
 // ScreenHeaders 는 경로 path(푼 꼴)의 응답에 사슬 맨 앞에서 달 머리다. 순수 함수다. /ui/* 와 보드 페이지("/" - 로그인 폼 401 도 같은
@@ -234,6 +241,8 @@ const (
 	refrainDrop       = "폐기하지 않는다"
 	refrainParent     = "묶거나 떼지 않는다"
 	refrainSubproject = "정의를 고치지 않는다"
+	refrainView       = "보기를 고치거나 지우지 않는다"
+	refrainViewPrefs  = "탭 순서를 바꾸지 않는다"
 )
 
 // uiTxIdem 은 보드의 새 카드 · 회수 셋 · 부모 묶기의 업무 트랜잭션 멱등 입력이다(미들웨어가 ctx 에 실은 키 · 지문). ns 가 있으면 키를 그
@@ -508,28 +517,65 @@ func (s *server) handleUIProjects(w http.ResponseWriter, r *http.Request) {
 		"projects": out,
 		"viewer":   viewer,
 		"accounts": accounts, // 담당자 고르기의 보기(켜진 계정) - 해도 되는지는 쓰기가 다시 잰다
+		// 거르기 키 표(board.FilterKeys) - 화면은 주소의 거르기 키를 이것으로 가려 칸반 질의에 싣는다(키 표를 화면에 두 벌 두지 않는다).
+		"filter_keys": board.FilterKeys,
 		"links": uiLinks{Device: auth.JudgeAccountScreen(p, auth.NeedAccount).OK,
 			Admin: auth.JudgeAccountScreen(p, auth.NeedAdmin).OK},
 	})
 }
 
-// handleUIBoard 는 칸반 한 장이다(?project=<id>&done=<끝남 장 수>).
+// handleUIBoard 는 칸반 한 장이다(?project=<id>&done=<끝남 장 수>&<거르기> - boardQueryOf). 거르기가 없으면 거르지 않은 칸반이다.
 func (s *server) handleUIBoard(w http.ResponseWriter, r *http.Request) {
-	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 칸반인지 없이는 좌표가 없다.")
+	in, ok := s.boardQueryOf(w, r, "칸반")
 	if !ok {
 		return
 	}
-	done, err := queryInt(r, "done", 0)
-	if err != nil {
-		s.writeError(w, r, badRequest("bad_done", "done 이 정수가 아니다", "예: done=30"))
-		return
-	}
-	view, err := s.svc.Kanban(r.Context(), project, done)
+	view, err := s.svc.KanbanQuery(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	s.writeJSON(w, r, http.StatusOK, view)
+}
+
+// handleUIQuery 는 거른 카드 집합 한 장이다(/ui/query.json - 칸반과 같은 질의 · 같은 함수, 칸반 머리 없이).
+func (s *server) handleUIQuery(w http.ResponseWriter, r *http.Request) {
+	in, ok := s.boardQueryOf(w, r, "질의")
+	if !ok {
+		return
+	}
+	view, err := s.svc.BoardQuery(r.Context(), in)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, view)
+}
+
+// boardQueryOf 는 칸반 · 질의 경로의 질의 문자열을 읽는다: 원문을 먼저 해석하고(깨진 쌍은 400 bad_query - 해석 못 한 거르기를 빼고 읽지
+// 않는다), project(400 missing_project) · done(400 bad_done) 뒤 나머지 키는 모두 거르기다(board.ParseFilterQuery - 모르는 키 400
+// filter_unknown_key, 꼴 밖 값 400 bad_filter). 원장을 읽기 전이다.
+func (s *server) boardQueryOf(w http.ResponseWriter, r *http.Request, what string) (service.BoardQueryInput, bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_query", "질의 문자열을 해석할 수 없다(깨진 퍼센트 인코딩 · ';' 등)",
+			"값을 퍼센트 인코딩해 다시 보내라. 해석 못 한 거르기를 빼고 읽지 않는다 - 거르기가 빠진 전체 카드가 된다."))
+		return service.BoardQueryInput{}, false
+	}
+	if _, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 "+what+"인지 없이는 좌표가 없다."); !ok {
+		return service.BoardQueryInput{}, false
+	}
+	done, err := queryInt(r, "done", 0)
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_done", "done 이 정수가 아니다", "예: done=30"))
+		return service.BoardQueryInput{}, false
+	}
+	f, err := board.ParseFilterQuery(query, "done")
+	if err != nil {
+		s.fail(w, r, err)
+		return service.BoardQueryInput{}, false
+	}
+	return service.BoardQueryInput{Filter: f, Done: done}, true
 }
 
 // handleUIItem 은 카드 상세다(?project=<id>&id=<항목 id> - 항목 id 에 / 가 들 수 있어 경로가 아니라 질의로 받는다).

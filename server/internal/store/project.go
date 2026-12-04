@@ -234,6 +234,8 @@ func (s *Store) SetProjectView(ctx context.Context, id string, pinned, archived 
 //
 // ★ project_subproject_revision(증분 024)은 셈에만 든다 - 추가 전용이라 지울 수 없어 막는 셈(removalBlockers)이고, 삭제 루프는
 // 막는 셈의 표를 건너뛴다. 정의 표(project_subproject)는 개정 없이 생기지 않으므로 이 목록 밖이다(knownProjectRefTables 의 사유).
+// ★ board_view(증분 028 - 서버 보드의 저장된 보기)는 설정이라 지우는 행이다. 그 보기의 사람마다 탭 순서(board_view_pref)는 project 칸이
+// 없고 보기 FK 의 ON DELETE CASCADE 로 함께 지워진다.
 var projectRefTables = []string{
 	"session_workspace",
 	"landing_queue",
@@ -246,6 +248,7 @@ var projectRefTables = []string{
 	"item",
 	"judgment",
 	"project_subproject_revision",
+	"board_view",
 	"snapshot",
 	"counter",
 	"pick_eval",

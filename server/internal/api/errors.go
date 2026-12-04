@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -224,6 +225,25 @@ func ClassifyError(err error) Classified {
 		}
 		if subConflict.Current != nil { // nil 포인터를 any 에 담으면 omitempty 가 못 거른다
 			c.Current = subConflict.Current
+		}
+		return c
+	}
+
+	// 서버 보드의 거르기 · 보기 꼴 거절(board.FilterError · ViewSpecError - 원장을 읽기 전)과 보기 · 탭 쓰기 거절(service.ViewError -
+	// 쓰기 전). 코드는 그 타입이 정한 것 그대로다.
+	var filterBad *board.FilterError
+	if errors.As(err, &filterBad) {
+		return badRequest(filterBad.Code, filterBad.Error(), "거르기 키는 "+strings.Join(board.FilterKeys, " · ")+" 이다(값의 꼴은 DESIGN 「서버 보드 거르기 · 질의」).")
+	}
+	var viewBad *board.ViewSpecError
+	if errors.As(err, &viewBad) {
+		return badRequest(board.CodeBadView, viewBad.Error(), "보기는 이름(1~80자) · 종류(kanban · table · timeline) · spec(filter · group · columns · sort)이다.")
+	}
+	var viewErr *service.ViewError
+	if errors.As(err, &viewErr) {
+		c := Classified{Status: viewErr.Status, Code: viewErr.Code, Message: viewErr.Error(), Guidance: viewErr.Guidance}
+		if viewErr.Current != nil {
+			c.Current = viewErr.Current
 		}
 		return c
 	}

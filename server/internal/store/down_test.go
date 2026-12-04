@@ -17,9 +17,9 @@ import (
 
 // 내릴 수 있는 증분은 더하기만 한 것(pg.AdditionOf - 내림 판정 downShape 가 그대로 쓴다)뿐이다. 기준선(판 18) 위의 증분 가운데
 // 지금은 019(event_by_project_kind) · 023(event_human_turn_by_item) · 024(서브 프로젝트 표 둘) · 025(항목 고정 칸과 그 부분 색인,
-// 개정 행 고정 셈 칸 둘) · 026(세션의 띄운 자리 · 사람이 연 세션 칸) · 027(항목의 부모 칸 둘과 그 부분 색인)이다. 그 사이 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를 더하지만
+// 개정 행 고정 셈 칸 둘) · 026(세션의 띄운 자리 · 사람이 연 세션 칸) · 027(항목의 부모 칸 둘과 그 부분 색인) · 028(저장된 보기 · 탭 순서 표 둘)이다. 그 사이 020(계정 · 귀속)은 표 · 칸을 더하고 옛 행에 값을 쓰며, 021(암호 재설정 링크)은 표를 더하지만
 // 이관 판 아래라 옮기는 표이고, 022(담당자 · 띄운 세션)는 칸을 더하지만 이관 판 아래라 옮기는 칸이므로 내리지 않는다 - 판 20
-// 원장은 19 로, 판 21 원장은 20 으로, 판 22 원장은 21 로 못 내린다. 판 27 원장은 22 까지만 내린다(그 아래는 증분 022 에서 선다).
+// 원장은 19 로, 판 21 원장은 20 으로, 판 22 원장은 21 로 못 내린다. 판 28 원장은 22 까지만 내린다(그 아래는 증분 022 에서 선다).
 // 기준선은 증분이 아니라 내리지 않는다.
 func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 	var downable []int
@@ -39,10 +39,10 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 	wantIdx := []string{"event_by_project_kind", "event_human_turn_by_item", "item_by_subproject_pin", "item_by_parent"}
 	wantCols := []string{"item.subproject_pin", "project_subproject_revision.pinned_open", "project_subproject_revision.pinned_closed",
 		"session.launch_rel", "session.attended", "item.parent_project", "item.parent_id"}
-	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27}) || !slices.Equal(index, wantIdx) ||
-		!slices.Equal(tables, []string{"project_subproject", "project_subproject_revision"}) || !slices.Equal(cols, wantCols) ||
-		SchemaVersion != 27 {
-		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 판 %d) 다(기대 [19 23 24 25 26 27] · %v · %v) - 내림 · 이관 판 범위가 바뀐다",
+	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28}) || !slices.Equal(index, wantIdx) ||
+		!slices.Equal(tables, []string{"project_subproject", "project_subproject_revision", "board_view", "board_view_pref"}) || !slices.Equal(cols, wantCols) ||
+		SchemaVersion != 28 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28] · %v · %v) - 내림 · 이관 판 범위가 바뀐다",
 			downable, index, tables, cols, SchemaVersion, wantIdx, wantCols)
 	}
 

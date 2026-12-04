@@ -143,6 +143,9 @@ func (s *Store) BoardSnapshot(ctx context.Context, project string, doneLimit int
 		if err := eachRow(ctx, q, list, largs, "보드의 닫힌 항목", collect(&out.Closed)); err != nil {
 			return err
 		}
+		if err := fillBoardAfter(ctx, q, project, out.Items, out.Closed); err != nil {
+			return err
+		}
 		var err error
 		if out.Revs, err = readItemRevs(ctx, q, project); err != nil {
 			return err
@@ -481,4 +484,30 @@ func readBoardAccounts(ctx context.Context, q Reader) (map[string]BoardAccount, 
 // BoardAccounts 는 계정 표 전부의 보드 칸이다(readBoardAccounts - 화면 머리의 보는 사람).
 func (s *Store) BoardAccounts(ctx context.Context) (map[string]BoardAccount, error) {
 	return readBoardAccounts(ctx, s.db)
+}
+
+// fillBoardAfter 는 스냅숏 항목들(lists - 같은 프로젝트)의 선행(model.Item.After - afterOf 와 같은 seq 순서)을 같은 읽기 트랜잭션에서 채운다.
+// 선행이 없는 항목은 nil 이다(afterOf 와 같다). 보드의 카드 「선행」 칸(질의 · 표 · 타임라인)의 재료다.
+func fillBoardAfter(ctx context.Context, q Reader, project string, lists ...[]model.Item) error {
+	at := map[string]*model.Item{}
+	for _, l := range lists {
+		for i := range l {
+			at[l[i].ID] = &l[i]
+		}
+	}
+	if len(at) == 0 {
+		return nil
+	}
+	return eachRow(ctx, q, `SELECT item_id, dep_item, dep_job, dep_sha, dep_project FROM item_after WHERE project = ? ORDER BY item_id, seq`,
+		[]any{project}, "보드의 선행 조건", func(r *rowSet) error {
+			var id string
+			var di, dj, ds, dp sql.NullString
+			if err := r.Scan(&id, &di, &dj, &ds, &dp); err != nil {
+				return err
+			}
+			if it := at[id]; it != nil {
+				it.After = append(it.After, model.After{Item: str(di), Job: str(dj), SHA: str(ds), Project: str(dp)})
+			}
+			return nil
+		})
 }

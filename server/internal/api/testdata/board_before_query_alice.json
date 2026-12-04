@@ -1,0 +1,800 @@
+{
+ "at": "<time>",
+ "branches": {
+  "branches": [
+   {
+    "coordinator": 1,
+    "kind": "subproject",
+    "name": "web",
+    "open": 1,
+    "pinned": 0,
+    "text": "서브 프로젝트 web"
+   }
+  ],
+  "coordinators": [
+   {
+    "degraded": false,
+    "name": "project_all",
+    "rung": 5,
+    "sessions": [
+     {
+      "account": {
+       "id": "<admin-account>",
+       "login": "admin",
+       "name": "admin"
+      },
+      "account_id": "<admin-account>",
+      "derive": null,
+      "found": true,
+      "hostname": "m-a",
+      "id": "<coord-session>",
+      "in_span": null,
+      "label": "시험 세션",
+      "last_signal": null,
+      "launch_rel": "web",
+      "machine_name": "m-a",
+      "note": null,
+      "project": "cp",
+      "signals": {},
+      "state": "active"
+     }
+    ]
+   },
+   {
+    "degraded": false,
+    "name": "subproject",
+    "rung": 2,
+    "sessions": [
+     {
+      "account": {
+       "id": "<admin-account>",
+       "login": "admin",
+       "name": "admin"
+      },
+      "account_id": "<admin-account>",
+      "derive": null,
+      "found": true,
+      "hostname": "m-a",
+      "id": "<coord-session>",
+      "in_span": null,
+      "label": "시험 세션",
+      "last_signal": null,
+      "launch_rel": "web",
+      "machine_name": "m-a",
+      "note": null,
+      "project": "cp",
+      "signals": {},
+      "state": "active"
+     }
+    ],
+    "subproject": "web"
+   }
+  ],
+  "notes": [],
+  "project_coordinator": 0,
+  "project_share_open": 7
+ },
+ "cards": [
+  {
+   "choices": [],
+   "claimed": false,
+   "close_declared": {
+    "Done": 0,
+    "Dropped": 0,
+    "Last": "<time>",
+    "LastMode": "",
+    "LastSession": ""
+   },
+   "close_reason": "",
+   "closed_at": null,
+   "column": "waiting",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": null,
+   "family": {
+    "children": null,
+    "close_turn": false,
+    "parent": null,
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "w1",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "waiting",
+    "rev": 0
+   },
+   "my_turn": "",
+   "owner": [],
+   "owner_state": "",
+   "people": {
+    "assignee": null,
+    "author": {
+     "id": "alice",
+     "login": "alice",
+     "name": "alice"
+    },
+    "unfilled": [],
+    "worker": null
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "open",
+   "status_labels": [],
+   "subproject": {
+    "pin_lost_text": "",
+    "text": "프로젝트 몫 - 경로 0",
+    "why": "no_paths"
+   },
+   "summary": "기다리는 일",
+   "title": "w1 제목",
+   "updated_at": "<time>",
+   "videos": []
+  },
+  {
+   "choices": [
+    "A",
+    "B"
+   ],
+   "claimed": false,
+   "close_declared": {
+    "Done": 0,
+    "Dropped": 0,
+    "Last": "<time>",
+    "LastMode": "",
+    "LastSession": ""
+   },
+   "close_reason": "",
+   "closed_at": null,
+   "column": "owner",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": {
+    "background": "",
+    "chosen": "",
+    "judges": [],
+    "options": [
+     {
+      "body": "가",
+      "choice": "A",
+      "name": "A",
+      "recommended": false
+     },
+     {
+      "body": "나",
+      "choice": "B",
+      "name": "B",
+      "recommended": false
+     }
+    ],
+    "question": "무엇으로 할까?",
+    "recommendation": "",
+    "recommended": "",
+    "split": false
+   },
+   "family": {
+    "children": null,
+    "close_turn": false,
+    "parent": null,
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "h1",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "owner",
+    "rev": 0
+   },
+   "my_turn": "todo",
+   "owner": [],
+   "owner_state": "todo",
+   "people": {
+    "assignee": {
+     "id": "alice",
+     "login": "alice",
+     "name": "alice"
+    },
+    "author": {
+     "id": "<admin-account>",
+     "login": "admin",
+     "name": "admin"
+    },
+    "unfilled": [],
+    "worker": null
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "open",
+   "status_labels": [
+    "status:human"
+   ],
+   "subproject": {
+    "pin_lost_text": "",
+    "text": "프로젝트 몫 - 경로 0",
+    "why": "no_paths"
+   },
+   "summary": "무엇으로 할까?",
+   "title": "h1",
+   "updated_at": "<time>",
+   "videos": []
+  },
+  {
+   "choices": [],
+   "claimed": false,
+   "close_declared": {
+    "Done": 0,
+    "Dropped": 0,
+    "Last": "<time>",
+    "LastMode": "",
+    "LastSession": ""
+   },
+   "close_reason": "",
+   "closed_at": null,
+   "column": "owner",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": null,
+   "family": {
+    "children": null,
+    "close_turn": false,
+    "parent": null,
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "h2",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "owner",
+    "rev": 0
+   },
+   "my_turn": "back",
+   "owner": [],
+   "owner_state": "back",
+   "people": {
+    "assignee": null,
+    "author": {
+     "id": "alice",
+     "login": "alice",
+     "name": "alice"
+    },
+    "unfilled": [],
+    "worker": null
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "open",
+   "status_labels": [
+    "status:human-done"
+   ],
+   "subproject": {
+    "pin_lost_text": "",
+    "text": "프로젝트 몫 - 경로 0",
+    "why": "no_paths"
+   },
+   "summary": "돌아간 일",
+   "title": "h2 제목",
+   "updated_at": "<time>",
+   "videos": []
+  },
+  {
+   "choices": [],
+   "claimed": true,
+   "close_declared": {
+    "Done": 0,
+    "Dropped": 0,
+    "Last": "<time>",
+    "LastMode": "",
+    "LastSession": ""
+   },
+   "close_reason": "",
+   "closed_at": null,
+   "column": "running",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": null,
+   "family": {
+    "children": null,
+    "close_turn": false,
+    "parent": null,
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "r1",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "running",
+    "rev": 0
+   },
+   "my_turn": "",
+   "owner": [],
+   "owner_state": "",
+   "people": {
+    "assignee": null,
+    "author": {
+     "id": "<admin-account>",
+     "login": "admin",
+     "name": "admin"
+    },
+    "unfilled": [
+     "worker_branch"
+    ],
+    "worker": {
+     "account": {
+      "id": "<admin-account>",
+      "login": "admin",
+      "name": "admin"
+     },
+     "branch": "",
+     "machine": "m-a",
+     "signal_at": "<time>"
+    }
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "claimed",
+   "status_labels": [],
+   "subproject": {
+    "pin_lost_text": "",
+    "text": "프로젝트 몫 - 경로 0",
+    "why": "no_paths"
+   },
+   "summary": "도는 일",
+   "title": "r1 제목",
+   "updated_at": "<time>",
+   "videos": []
+  },
+  {
+   "choices": [],
+   "claimed": false,
+   "close_declared": {
+    "Done": 0,
+    "Dropped": 0,
+    "Last": "<time>",
+    "LastMode": "",
+    "LastSession": ""
+   },
+   "close_reason": "",
+   "closed_at": null,
+   "column": "waiting",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": null,
+   "family": {
+    "children": null,
+    "close_turn": false,
+    "parent": null,
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "wc",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "waiting",
+    "rev": 0
+   },
+   "my_turn": "",
+   "owner": [],
+   "owner_state": "",
+   "people": {
+    "assignee": null,
+    "author": {
+     "id": "<admin-account>",
+     "login": "admin",
+     "name": "admin"
+    },
+    "unfilled": [],
+    "worker": null
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "open",
+   "status_labels": [],
+   "subproject": {
+    "branch": {
+     "kind": "subproject",
+     "name": "web"
+    },
+    "pin_lost_text": "",
+    "text": "서브 프로젝트 web",
+    "why": "inside"
+   },
+   "summary": "본문",
+   "title": "wc 제목",
+   "updated_at": "<time>",
+   "videos": []
+  },
+  {
+   "choices": [],
+   "claimed": false,
+   "close_declared": {
+    "Done": 0,
+    "Dropped": 0,
+    "Last": "<time>",
+    "LastMode": "",
+    "LastSession": ""
+   },
+   "close_reason": "",
+   "closed_at": null,
+   "column": "waiting",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": null,
+   "family": {
+    "children": {
+     "open": 1,
+     "total": 2
+    },
+    "close_turn": false,
+    "parent": null,
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "par",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "waiting",
+    "rev": 0
+   },
+   "my_turn": "",
+   "owner": [],
+   "owner_state": "",
+   "people": {
+    "assignee": null,
+    "author": {
+     "id": "<admin-account>",
+     "login": "admin",
+     "name": "admin"
+    },
+    "unfilled": [],
+    "worker": null
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "open",
+   "status_labels": [],
+   "subproject": {
+    "pin_lost_text": "",
+    "text": "프로젝트 몫 - 범위 밖 경로가 있다",
+    "why": "outside"
+   },
+   "summary": "본문",
+   "title": "par 제목",
+   "updated_at": "<time>",
+   "videos": []
+  },
+  {
+   "choices": [],
+   "claimed": false,
+   "close_declared": {
+    "Done": 0,
+    "Dropped": 0,
+    "Last": "<time>",
+    "LastMode": "",
+    "LastSession": ""
+   },
+   "close_reason": "",
+   "closed_at": null,
+   "column": "waiting",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": null,
+   "family": {
+    "children": null,
+    "close_turn": false,
+    "parent": {
+     "item": "par",
+     "project": "cp",
+     "state": "open",
+     "title": "par 제목"
+    },
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "k1",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "waiting",
+    "rev": 0
+   },
+   "my_turn": "",
+   "owner": [],
+   "owner_state": "",
+   "people": {
+    "assignee": null,
+    "author": {
+     "id": "<admin-account>",
+     "login": "admin",
+     "name": "admin"
+    },
+    "unfilled": [],
+    "worker": null
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "open",
+   "status_labels": [],
+   "subproject": {
+    "pin_lost_text": "",
+    "text": "프로젝트 몫 - 범위 밖 경로가 있다",
+    "why": "outside"
+   },
+   "summary": "본문",
+   "title": "k1 제목",
+   "updated_at": "<time>",
+   "videos": []
+  },
+  {
+   "choices": [],
+   "claimed": false,
+   "close_declared": {
+    "Done": 0,
+    "Dropped": 0,
+    "Last": "<time>",
+    "LastMode": "",
+    "LastSession": ""
+   },
+   "close_reason": "",
+   "closed_at": null,
+   "column": "waiting",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": null,
+   "family": {
+    "children": null,
+    "close_turn": false,
+    "parent": null,
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "loose",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "waiting",
+    "rev": 0
+   },
+   "my_turn": "",
+   "owner": [],
+   "owner_state": "",
+   "people": {
+    "assignee": null,
+    "author": {
+     "id": "<admin-account>",
+     "login": "admin",
+     "name": "admin"
+    },
+    "unfilled": [],
+    "worker": null
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "open",
+   "status_labels": [],
+   "subproject": {
+    "pin_lost_text": "",
+    "text": "프로젝트 몫 - 범위 밖 경로가 있다",
+    "why": "outside"
+   },
+   "summary": "본문",
+   "title": "loose 제목",
+   "updated_at": "<time>",
+   "videos": []
+  },
+  {
+   "choices": [],
+   "claimed": false,
+   "close_declared": null,
+   "close_reason": "끝",
+   "closed_at": "<time>",
+   "column": "done",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": null,
+   "family": {
+    "children": null,
+    "close_turn": false,
+    "parent": {
+     "item": "par",
+     "project": "cp",
+     "state": "open",
+     "title": "par 제목"
+    },
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "k2",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "done",
+    "rev": 0
+   },
+   "my_turn": "",
+   "owner": [],
+   "owner_state": "",
+   "people": {
+    "assignee": null,
+    "author": {
+     "id": "<admin-account>",
+     "login": "admin",
+     "name": "admin"
+    },
+    "unfilled": [],
+    "worker": null
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "done",
+   "status_labels": [],
+   "subproject": {
+    "pin_lost_text": "",
+    "text": "프로젝트 몫 - 범위 밖 경로가 있다",
+    "why": "outside"
+   },
+   "summary": "본문",
+   "title": "k2 제목",
+   "updated_at": "<time>",
+   "videos": []
+  },
+  {
+   "choices": [],
+   "claimed": false,
+   "close_declared": null,
+   "close_reason": "",
+   "closed_at": "<time>",
+   "column": "done",
+   "commits": [],
+   "created_at": "<time>",
+   "decision": null,
+   "family": {
+    "children": null,
+    "close_turn": false,
+    "parent": null,
+    "parent_missing": false,
+    "parent_out_of_scope": false
+   },
+   "files": [],
+   "id": "d1",
+   "images": [],
+   "labels": [],
+   "links": [],
+   "mark": {
+    "column": "done",
+    "rev": 0
+   },
+   "my_turn": "",
+   "owner": [],
+   "owner_state": "",
+   "people": {
+    "assignee": null,
+    "author": {
+     "id": "<admin-account>",
+     "login": "admin",
+     "name": "admin"
+    },
+    "unfilled": [],
+    "worker": null
+   },
+   "preview_missing": [],
+   "previews": [],
+   "project": "cp",
+   "state": "done",
+   "status_labels": [],
+   "subproject": {
+    "pin_lost_text": "",
+    "text": "프로젝트 몫 - 경로 0",
+    "why": "no_paths"
+   },
+   "summary": "끝난 일",
+   "title": "d1 제목",
+   "updated_at": "<time>",
+   "videos": []
+  }
+ ],
+ "counts": {
+  "done": 2,
+  "owner": 2,
+  "running": 1,
+  "waiting": 5
+ },
+ "done": 30,
+ "failures": [
+  {
+   "axis": "worktrees",
+   "detail": "<detail>"
+  },
+  {
+   "axis": "ref:main",
+   "detail": "<detail>"
+  },
+  {
+   "axis": "uncommitted:<coord-session>",
+   "detail": "<detail>"
+  },
+  {
+   "axis": "uncommitted-delta:<coord-session>",
+   "detail": "<detail>"
+  },
+  {
+   "axis": "uncommitted:<admin-session>",
+   "detail": "<detail>"
+  },
+  {
+   "axis": "uncommitted-delta:<admin-session>",
+   "detail": "<detail>"
+  },
+  {
+   "axis": "uncommitted:<session-a>",
+   "detail": "<detail>"
+  },
+  {
+   "axis": "uncommitted-delta:<session-a>",
+   "detail": "<detail>"
+  }
+ ],
+ "freshness": {
+  "ObservedAt": "<time>",
+  "Source": "db",
+  "Stale": true
+ },
+ "project": "cp",
+ "subproject_health": {
+  "base_rev": 0,
+  "items": [
+   {
+    "kind": "tree_unknown",
+    "level": "unknown",
+    "share": "base",
+    "why": "git_failed"
+   }
+  ],
+  "line": "서브 프로젝트 낡음: 미확인(기본 브랜치를 못 읽었다(git_failed)) (미확인 1)",
+  "pending": 0,
+  "rev": 1,
+  "tip": "",
+  "unknown": 1,
+  "warn": 0
+ },
+ "viewer": {
+  "account": {
+   "id": "alice",
+   "login": "alice",
+   "name": "alice"
+  },
+  "kind": "web"
+ }
+}

@@ -274,7 +274,7 @@ func TestAdditionOfPicksOneBranch(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%d %s %d", st.To, branch, len(add.Indexes)))
 	}
-	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1"}; !slices.Equal(got, want) {
+	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1", "28 표 0"}; !slices.Equal(got, want) {
 		t.Fatalf("더하기만 한 증분 %v(기대 %v)", got, want)
 	}
 	low := pg.Step{To: 21, SQL: "CREATE TABLE n21 (x text);"}
@@ -1126,11 +1126,11 @@ func TestIndexOnly(t *testing.T) {
 // 한 증분(AdditionOf)을 따라 닿는 판이고 기준선 아래로는 안 간다. 지금 이관 판 22 의 증분이 표를 바꿨으므로 바닥은 이관 판이다 - 그
 // 아래 021 · 020 도 표 · 칸을 더했고 019 만 인덱스를 더했다. 그 위 023 은 인덱스만(사람 차례 기록의 항목 인덱스), 024 는 이관 밖 새
 // 표만(서브 프로젝트), 025 · 026 · 027 은 NULL 칸만(항목 고정 · 개정 행 고정 셈, 세션의 띄운 자리 · 사람이 연 세션, 항목의 부모)
-// 더했으므로 대상의 꼭대기는 27 이다. 아래쪽은 새 표 증분을 건너지 않는다.
+// 더했고, 028 은 이관 밖 새 표만(서버 보드 저장된 보기) 더했으므로 대상의 꼭대기는 28 이다. 아래쪽은 새 표 증분을 건너지 않는다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 27 || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 27 이어야 한다",
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 28 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 28 이어야 한다",
 			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {
@@ -1156,7 +1156,7 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 			t.Errorf("증분 %d(%s)의 「인덱스만」 판정이 %v 다(기대 %v)", s.To, s.Name, ok, want)
 		}
 		_, fresh := pg.NewTablesOnly(s.SQL)
-		if want := s.To == 21 || s.To == 24; fresh != want { // 021 은 이관 판 아래라 옮기는 표다(바닥은 그것을 안 건넌다)
+		if want := s.To == 21 || s.To == 24 || s.To == 28; fresh != want { // 021 은 이관 판 아래라 옮기는 표다(바닥은 그것을 안 건넌다)
 			t.Errorf("증분 %d(%s)의 「새 표만」 판정이 %v 다(기대 %v)", s.To, s.Name, fresh, want)
 		}
 		_, _, cols := pg.NewColumnsOnly(s.SQL, s.To)

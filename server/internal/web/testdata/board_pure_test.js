@@ -88,23 +88,51 @@ const cards = [
 const ids = (g) => J(Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.map((c) => c.id)])));
 
 test("groupCards 전체 보기는 열 · 사람 차례 묶음으로 가른다", () => {
-  assert.deepEqual(ids(P.groupCards(cards, false, "", "")),
+  assert.deepEqual(ids(P.groupCards(cards, false)),
     { waiting: ["w1"], todo: ["h1", "h2"], back: ["h3"], running: ["r1", "r2"], done: ["d1"] });
 });
 
 test("groupCards 내 차례는 열보다 서버가 정한 my_turn 을 먼저 본다 - 선점된 내 담당 카드도 보인다", () => {
-  assert.deepEqual(ids(P.groupCards(cards, true, "", "")), { waiting: [], todo: ["h1", "r2"], back: ["h3"], running: [], done: [] });
+  assert.deepEqual(ids(P.groupCards(cards, true)), { waiting: [], todo: ["h1", "r2"], back: ["h3"], running: [], done: [] });
 });
 
-test("검색은 제목 · id · 요약 · 커밋 · 꼬리표 · 할 일을 본다, 꼬리표 거르기는 칩만 본다", () => {
-  const hit = (q, label) => cards.filter((c) => P.matchCard(c, q, label)).map((c) => c.id);
-  assert.deepEqual(hit("ABC12", ""), ["d1"]);
-  assert.deepEqual(hit("화면 봐", ""), ["h1"]);
-  assert.deepEqual(hit("status:human-done", ""), ["h3"]);
-  assert.deepEqual(hit("W1", ""), ["w1"]);
-  assert.deepEqual(hit("", "ui"), ["w1", "r1"]);
-  assert.deepEqual(hit("도는", "api"), ["r1"]);
-  assert.deepEqual(J(P.labelsOf(cards)), ["api", "ui"]);
+test("거르기는 서버가 한다 - 화면에 거르기 판정 함수가 없다(두 벌 금지)", () => {
+  for (const name of ["matchCard", "labelsOf", "matchBranch", "cardText"]) assert.equal(P[name], undefined, name);
+});
+
+test("boardQuery 는 머리 칸 · 주소 거르기를 칸반 질의로 옮겨 적는다", () => {
+  const base = { project: "p/1", done: 30, mine: false, q: "", label: "", branch: "", assignee: "", extra: [] };
+  assert.equal(P.boardQuery(base), "project=p%2F1&done=30");
+  assert.equal(P.boardQuery({ ...base, mine: true }), "project=p%2F1&done=30&turn=mine");
+  assert.equal(P.boardQuery({ ...base, q: "  화면 & 봐 " }), "project=p%2F1&done=30&q=" + encodeURIComponent("화면 & 봐"));
+  assert.equal(P.boardQuery({ ...base, q: "   " }), "project=p%2F1&done=30"); // 공백뿐인 검색은 안 싣는다(서버는 400 이다)
+  assert.equal(P.boardQuery({ ...base, mine: true, label: "ui", branch: "subproject:web", assignee: "@me", extra: [["parent", "par"], ["column", "done"]] }),
+    "project=p%2F1&done=30&turn=mine&label=ui&branch=subproject%3Aweb&assignee=%40me&parent=par&column=done");
+  assert.equal(P.boardQuery({ ...base, extra: null }), "project=p%2F1&done=30"); // 키 표를 아직 안 읽었다
+});
+
+test("extraFilters 는 서버 키 표에 있고 머리 칸이 다루지 않는 주소 키만 칸반 주소에서 읽는다", () => {
+  const keys = ["project", "branch", "column", "assignee", "author", "worker", "machine", "label", "parent", "from", "to", "q", "turn"];
+  const pairs = [["project", "p"], ["view", "all"], ["q", "x"], ["parent", "par"], ["author", "a1"], ["turn", "mine"], ["item", "c1"], ["machine", ""],
+                 ["column", "done"], ["column", "owner"]];
+  assert.deepEqual(J(P.extraFilters(pairs, keys, "kanban")), [["parent", "par"], ["author", "a1"], ["column", "done"], ["column", "owner"]]);
+  assert.deepEqual(J(P.extraFilters(pairs, keys, "decisions")), []); // 결정 화면 주소의 author · from · to 는 그 화면 몫이다
+  assert.deepEqual(J(P.extraFilters(pairs, [], "kanban")), []); // 키 표가 없으면 아무것도 싣지 않는다
+});
+
+test("unfiltered 는 서버가 돌려준 거르기에 project 말고 키가 없을 때만 참이다", () => {
+  assert.equal(P.unfiltered({ filter: { project: "p" } }), true);
+  assert.equal(P.unfiltered({ filter: { project: "p", turn: "mine" } }), false);
+  assert.equal(P.unfiltered({ filter: { project: "p", label: ["ui"] } }), false);
+  assert.equal(P.unfiltered(null), false);
+});
+
+test("assigneeOptions: 전부 · 나(계정 있을 때만) · 없음 · 계정마다, 고른 값이 사라져도 남는다", () => {
+  const acc = [{ id: "a1", login: "al", name: "앨리스" }];
+  assert.deepEqual(J(P.assigneeOptions(acc, true, "")).map((o) => o.value), ["", "@me", "@none", "a1"]);
+  assert.deepEqual(J(P.assigneeOptions(acc, false, "")).map((o) => o.value), ["", "@none", "a1"]); // 계정 없는 주체의 @me 는 서버가 거절한다
+  assert.equal(P.assigneeOptions(acc, true, "")[3].label, "담당자: 앨리스");
+  assert.deepEqual(J(P.assigneeOptions(acc, true, "gone")).map((o) => o.value), ["", "@me", "@none", "a1", "gone"]);
 });
 
 // ---- 갱신(SSE · 폴링 · 물러남) ----
@@ -569,7 +597,7 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
   assert.equal(P.canDrop(null, "a", "running"), false);
   const S = { project: "a", board: {}, done: 90, drag, boardStale: true, item: "x", detail: {}, confirm: {}, commentBox: {},
               drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 4, seqI: 7, progress: {}, judgments: {}, recover: {}, seqP: 2,
-              page: "progress", jq: "검색", decisions: {}, seqD: 6, branch: "subproject:web", group: "parent",
+              page: "progress", jq: "검색", decisions: {}, seqD: 6, branch: "subproject:web", group: "parent", assignee: "a1", extra: [["parent", "x"]],
               dec: { q: "찾기", card: "c1", author: "a:al", from: "2026-01-01", to: "2026-01-31", offset: 60 }, cands: { project: "a", cards: [] },
               subs: { project: "a" }, subForm: { t: {} }, seqS: 3 };
   P.resetForProject(S, "b");
@@ -578,6 +606,7 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
                            commentBox: null, drafts: { k: "초안" }, picks: { k: { move: "owner" } }, seqB: 5, seqI: 8,
                            progress: null, judgments: null, recover: null, seqP: 3, page: "progress", jq: "검색", decisions: null, seqD: 7,
                            branch: "", group: "parent", // 갈래 이름은 그 프로젝트의 것이라 비우고, 열 안 묶기는 둔다
+                           assignee: "", extra: [], // 담당자 · 주소의 그 밖 거르기도 그 프로젝트의 칸반을 거른 것이다
                            cands: null, // 부모 묶기 후보는 그 프로젝트의 칸반 카드다
                            subs: null, subForm: null, seqS: 4, // 갈래 관리 한 장 · 열린 칸은 그 프로젝트 · 개정에 묶였다(초안은 drafts 에 남는다)
                            dec: { q: "찾기", card: "", author: "", from: "2026-01-01", to: "2026-01-31", offset: 0 } });
@@ -974,19 +1003,12 @@ const att = (o) => ({ why: "inside", text: "", pin_lost_text: "", ...o });
 const sub = (name) => ({ kind: "subproject", name });
 const kc = (id, o) => ({ project: "p", id, title: id + " 제목", state: "open", column: "waiting", subproject: att({ why: "none" }), family: null, ...o });
 
-test("갈래 열쇠 · 거르기: 갈래는 kind:name, 프로젝트 몫은 share, 못 읽은 카드는 어느 갈래에도 안 든다", () => {
+test("갈래 열쇠: 갈래는 kind:name, 프로젝트 몫은 share, 못 읽은 카드는 null 이다", () => {
   assert.equal(P.branchKey(att({ branch: sub("web") })), "subproject:web");
   assert.equal(P.branchKey(att({ branch: { kind: "member", name: "m1" } })), "member:m1");
   assert.equal(P.branchKey(att({ why: "span" })), "share");
   assert.equal(P.branchKey(null), null);
-  const web = kc("a", { subproject: att({ branch: sub("web") }) }), share = kc("b", { subproject: att({ why: "no_paths" }) }), unk = kc("c", { subproject: null });
-  assert.equal(P.matchBranch(web, ""), true);
-  assert.equal(P.matchBranch(unk, ""), true); // 거르지 않으면 모두 든다
-  assert.equal(P.matchBranch(web, "subproject:web"), true);
-  assert.equal(P.matchBranch(share, "subproject:web"), false);
-  assert.equal(P.matchBranch(share, "share"), true);
-  assert.equal(P.matchBranch(unk, "share"), false); // 못 읽은 갈래를 프로젝트 몫으로 지어 넣지 않는다
-  assert.equal(P.matchBranch(unk, "subproject:web"), false);
+  // 갈래로 거르기는 서버가 한다(board.Filter 의 branch - 못 읽은 카드는 어느 갈래에도 안 든다). 열쇠는 열 안 묶기가 쓴다.
 });
 
 test("갈래 거르기 보기: 서버 순서 · 서버 글 · 열린 수, 고른 값이 사라져도 남고, 갈래 없는 프로젝트는 보기가 없다", () => {

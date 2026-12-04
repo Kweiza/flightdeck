@@ -385,6 +385,13 @@ project or detaches it (the same rules as `fd parent` - one level; a parent that
 when it refuses). A card opened straight from the progress or decisions page reads its candidates on demand with [후보 읽기] (read
 candidates). If someone changed the parent or the body in the meantime, it does not bind and reads again.
 
+The kanban's search · label · branch · assignee (all · me · none · each account) · my-turn filters run on the server - the kanban read
+(`GET /ui/board.json`) takes filter keys (`branch` · `column` · `assignee` · `author` · `worker` · `machine` · `label` · `parent` · `from` ·
+`to` · `q` · `turn`), and an unknown key is a 400. Put filter keys in the address (`?assignee=@me&label=bug`) and the kanban opens filtered.
+`GET /ui/query.json`, which returns the same filtered set without the kanban header, and the saved-view routes (`GET /ui/views.json` ·
+`POST /ui/views` · `POST /ui/view-prefs` - shared and personal views, each person's tab order · hidden tabs) ship in this version; the view
+tab bar and the table · timeline pages come in the next one. Value shapes and refusal codes are in DESIGN "서버 보드", "거르기 · 질의 · 저장된 보기".
+
 「갈래」 (branches, `?page=subprojects`) in the header is where you view and edit the subproject definitions. The 「갈래 관리」 (manage
 branches) link in the project table of the admin page (`/admin`) leads here too (`/projects/<project>/subprojects`). Each subproject shows
 its scope · open card count (pinned count) · coordinator session · its own staleness; members and the project share show their open count and
@@ -1743,19 +1750,24 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The five versions above the import version change no existing records - version 23 is one index, version
+  version knows". The six versions above the import version change no existing records - version 23 is one index, version
   24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
   existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
   index, version 26 is two NULL columns on sessions (the launch place, and whether a person opened the session), version 27
-  is two NULL columns on items (the parent's project and parent item) and their partial index. Lower in
+  is two NULL columns on items (the parent's project and parent item) and their partial index, version 28 is the two new tables
+  for the server board's saved views and tab positions. Lower in
   this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
-  version 27 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 26 for an old version that
-  knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 27 only works while both parent columns are
+  version 28 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 27 for an old version that
+  knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 28 only works while both
+  view tables are empty - if any view is saved it stops without changing anything (they are not cleared automatically). A version
+  27 binary does not open a version 28 ledger either, so **while the version 28 server is still running** delete every saved view
+  (`POST /ui/views {op: delete}` - from the screen once the view tab bar ships) and then lower 28→27 with (1)-(3) above, or restore a
+  version 27 dump taken before the upgrade (first check that the restored copy's `MAX(version)` is `27`). Lowering version 27 only works while both parent columns are
   empty - if any card still has a parent it stops without changing anything. A version 26 binary does **not open** a version
   27 ledger ("the database version is higher than this version knows"), so there is no way to start the old server without
   lowering. There are only two ways back. One is lowering, with one step in front of (1)-(3) above: (i) **while the

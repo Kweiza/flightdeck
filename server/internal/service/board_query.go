@@ -1,0 +1,188 @@
+package service
+
+import (
+	"context"
+	"sort"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 서버 보드의 거르기 · 질의 한 장(스펙 「서버 보드」 4.14.2) - 칸반 · 표 · 타임라인 · 대시보드가 같은 함수로 카드 집합을 읽는다
+// (BoardQuery · KanbanQuery 가 buildBoardQuery 하나를 지난다). 「같은 거르기면 네 보기의 카드 집합이 같다」가 함수 하나라 선다.
+//
+// ★ 거르기는 카드를 다 지은 뒤 board.Filter.Match(순수)로 한다. 사실(board.CardFacts)은 지은 카드 · 원장 칸에서만 채운다 - 요청이 대는
+//   값이 아니다. 머리 수(counts) · 꼬리표 보기(labels) · 읽은 끝남 장 수(done_read) · 못 채운 사람 축 게이지는 거르기 전 카드로 센다.
+// ★ 열람: 세션 없는 화면 요청이라 GateTargetProject(세션 없음) 한 자리이고, 질의는 관문이 돌려준 프로젝트의 행만 읽는다(관문이 허가한 값이
+//   쓰는 값이다).
+
+// BoardQueryInput 은 질의 한 건이다. Filter.Project 가 좌표다(board.ParseFilterQuery 가 필수로 잰다). Done 은 끝남 열에 실을 장 수다
+// (KanbanDone 으로 접는다 - 거르기는 그 장 안에서 한다).
+type BoardQueryInput struct {
+	Filter board.Filter
+	Done   int
+}
+
+// BoardQueryView 는 거른 카드 집합 한 장이다.
+//
+// Counts 는 거르기 전 열마다의 수(끝남은 원장의 닫힌 항목 전체 수 - 칸반 머리와 같은 뜻), Matched 는 읽은 카드 중 거르기에 맞은 열마다의
+// 수다(끝남은 읽은 장 안에서). DoneRead 는 거르기 전에 읽은 끝남 장 수(「더 보기」의 재료), Labels 는 거르기 전 카드의 꼬리표 전부(글자 순 -
+// 꼬리표 거르기의 보기)다. Unresolved 는 이번 답에 적용하지 못한 거르기 키다: 갈래 축을 못 읽었거나(실패 한 줄 subproject) 갈래가 없는
+// 프로젝트면 branch 를 거르지 않고 여기에 싣는다(안 보임 ≠ 없음 - 화면이 「갈래 거르기 꺼짐」을 말한다).
+type BoardQueryView struct {
+	Project    string         `json:"project"`
+	At         time.Time      `json:"at"`
+	Viewer     KanbanViewer   `json:"viewer"`
+	Filter     board.Filter   `json:"filter"`
+	Counts     map[string]int `json:"counts"`
+	Matched    map[string]int `json:"matched"`
+	Done       int            `json:"done"`
+	DoneRead   int            `json:"done_read"`
+	Labels     []string       `json:"labels"`
+	Unresolved []string       `json:"unresolved"`
+	Cards      []KanbanCard   `json:"cards"`
+	Derived
+}
+
+// BoardQuery 는 프로젝트 하나의 거른 카드 집합을 낸다(/ui/query.json).
+func (s *Service) BoardQuery(ctx context.Context, in BoardQueryInput) (BoardQueryView, error) {
+	q, err := s.buildBoardQuery(ctx, in)
+	if err != nil {
+		return BoardQueryView{}, err
+	}
+	q.view.Derived = q.d.result(q.view.At)
+	return q.view, nil
+}
+
+// boardQuery 는 buildBoardQuery 가 지은 한 장과, 칸반 머리가 이어 쓰는 같은 스냅숏의 재료다.
+type boardQuery struct {
+	view       BoardQueryView
+	snap       store.BoardSnapshot
+	axes       store.BoardAxes
+	branchView *KanbanBranches
+	accounts   map[string]board.Person
+	owed       map[string]int // 거르기 전 카드의 못 채운 사람 축 수(게이지)
+	d          *derive
+}
+
+// buildBoardQuery 는 질의 한 장을 짓는다: 계정 없는 주체의 @me 거절(400 filter_needs_account - 원장을 읽기 전) → 열람 관문 → 한 읽기
+// 스냅숏 → 카드마다 칸반 카드(열 · 표지 · 사람 축 · 내 차례 · 갈래 · 가족 · 선행)를 짓고 거르기 전 수를 센 뒤 거르기.
+func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput) (*boardQuery, error) {
+	f := in.Filter
+	if f.UsesMe() && principalOf(ctx).AccountID == "" {
+		return nil, &board.FilterError{Code: board.CodeFilterNeedsAccount, Key: "@me",
+			Reason: "계정 없는 주체는 「나」(@me)로 거를 수 없다 - 계정으로 로그인한 화면에서만 뜻이 있다"}
+	}
+	project, err := s.GateTargetProject(ctx, "", f.Project)
+	if err != nil {
+		return nil, err
+	}
+	f.Project = project
+	proj, err := s.st.GetProject(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	done := KanbanDone(in.Done)
+	axes := s.kanbanAxes()
+	snap, err := s.st.BoardSnapshot(ctx, project, done, axes)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	d := &derive{}
+	if snap.Structure.FamilyErr != nil {
+		// 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만 - show 의 가족과 같은 겉말(scopeSafe)이다.
+		d.fail(store.AxisFamily, s.scopeSafe(ctx, "칸반 가족", snap.Structure.FamilyErr))
+	}
+	attach, branchView := kanbanBranches(project, snap, d)
+	accounts := boardPersons(snap.Accounts)
+	viewerID, viewer := kanbanViewer(ctx, accounts)
+	var branches map[string]string
+	if len(snap.Claims) > 0 { // 브랜치는 선점 세션의 것만 쓴다 - 선점이 없으면 git 파생을 돌릴 까닭이 없다
+		branches = s.sessionBranches(ctx, proj, now, d)
+	}
+	match := f
+	view := BoardQueryView{Project: project, At: now, Viewer: viewer, Filter: f, Done: done, Cards: []KanbanCard{}, Labels: []string{},
+		Unresolved: []string{}, Counts: columnZero(), Matched: columnZero()}
+	if len(f.Branch) > 0 && (attach == nil || branchView == nil || len(branchView.Branches) == 0) {
+		match.Branch = nil // 갈래 축을 못 읽었거나 갈래가 없다 - 지어 거르지 않고 못 적용한 키로 말한다
+		view.Unresolved = append(view.Unresolved, board.FilterBranch)
+	}
+	owed := map[string]int{}
+	labels := map[string]bool{}
+	bases := board.Bases{Repo: proj.RemoteURL} // 커밋 링크의 재료(원문은 응답에 안 나간다 - board.CommitURL 이 주소를 다시 짓는다)
+	decls, derr := s.closeDeclarationsOf(ctx, project, snap.Items)
+	if derr != nil {
+		d.fail(axisCloseDeclared, derr)
+	}
+	add := func(it model.Item, decl *model.CloseDeclaration) {
+		claim, claimed := snap.Claims[it.ID]
+		c := board.CardOf(it, claimed, bases)
+		var held *store.BoardClaim
+		if claimed {
+			held = &claim
+		}
+		facts := peopleFacts(it, c.Column, snap.CreatedBy[it.ID], workerFacts(it, c.Column, held, snap.Sessions, branches), accounts)
+		mark := board.MarkOf(it, claimed, snap.Revs[it.ID])
+		kc := KanbanCard{Card: c, Project: project, Mark: &mark, People: board.PeopleOf(facts),
+			MyTurn: board.MyTurn(facts, viewerID), CloseDeclared: decl, Family: kanbanFamilyOf(it, snap.Structure),
+			After: kanbanAfters(project, it.After)}
+		var at *judge.SubprojectAttach
+		if a, ok := attach[it.ID]; ok {
+			kc.Subproject = kanbanAttach(a)
+			at = &a
+		}
+		for _, a := range board.OwedUnfilled(facts, kc.People) {
+			owed[a]++
+		}
+		view.Counts[c.Column]++
+		if c.Column == board.ColumnDone {
+			view.DoneRead++
+		}
+		for _, l := range c.Labels {
+			labels[l] = true
+		}
+		if !match.Match(cardFacts(kc, it, at, facts), viewerID) {
+			return
+		}
+		view.Matched[c.Column]++
+		view.Cards = append(view.Cards, kc)
+	}
+	for _, it := range snap.Items {
+		add(it, closeDeclaredOf(decls, it.ID, derr == nil))
+	}
+	for _, it := range snap.Closed {
+		add(it, nil)
+	}
+	if snap.ClosedTotal > view.Counts[board.ColumnDone] {
+		view.Counts[board.ColumnDone] = snap.ClosedTotal
+	}
+	for l := range labels {
+		view.Labels = append(view.Labels, l)
+	}
+	sort.Strings(view.Labels)
+	return &boardQuery{view: view, snap: snap, axes: axes, branchView: branchView, accounts: accounts, owed: owed, d: d}, nil
+}
+
+// columnZero 는 네 열이 모두 0 인 수 표다(JSON 이 늘 네 키다).
+func columnZero() map[string]int {
+	return map[string]int{board.ColumnHuman: 0, board.ColumnRunning: 0, board.ColumnWaiting: 0, board.ColumnDone: 0}
+}
+
+// cardFacts 는 지은 칸반 카드 kc 와 그 원장 항목 it · 갈래 at(nil = 갈래 축 못 읽음) · 사람 축 사실에서 거르기 사실을 뽑는다. 순수 함수다.
+// 작업자 · 기기는 화면이 그리는 값(People.Worker)과 같은 세션의 것이다 - 계정은 판정 전 원값(그 세션의 계정 id), 기기는 그린 이름.
+func cardFacts(kc KanbanCard, it model.Item, at *judge.SubprojectAttach, facts board.PeopleFacts) board.CardFacts {
+	key, known := board.BranchKey(at)
+	cf := board.CardFacts{Card: kc.Card, Branch: key, BranchKnown: known, Assignee: it.Assignee, Author: facts.CreatedBy,
+		Parent: it.Parent, MyTurn: kc.MyTurn}
+	if facts.Worker != nil {
+		cf.Worker = facts.Worker.AccountID
+	}
+	if kc.People.Worker != nil {
+		cf.Machine = kc.People.Worker.Machine
+	}
+	return cf
+}

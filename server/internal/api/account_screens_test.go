@@ -845,6 +845,11 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		{http.MethodPost, uiDropPath, replayUIRecover},
 		// 부모 묶기도 업무 트랜잭션 멱등이고 기록은 같은 보드 이름 공간이다(BoardIdemKey).
 		{http.MethodPost, uiParentPath, replayUIParent},
+		// 저장된 보기 · 탭 자리도 업무 트랜잭션 멱등이고 기록은 보드 이름 공간이다. 읽기 둘은 그대로 재생(GET 은 멱등 키를 안 탄다).
+		{http.MethodPost, uiViewsPath, replayUIView},
+		{http.MethodPost, uiViewPrefsPath, replayUIView},
+		{http.MethodGet, uiViewsJSONPath, replayAsIs},
+		{http.MethodGet, uiQueryPath, replayAsIs},
 		{http.MethodGet, "/ui/progress.json", replayAsIs},
 		{http.MethodGet, "/ui/board.json", replayAsIs},
 	} {

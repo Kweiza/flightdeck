@@ -180,6 +180,12 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 			Reason: "부모 칸 · 기록과 멱등 기록을 한 트랜잭션에 쓴다 - 커밋 직후 재기동이 끼어도 같은 키의 재시도가 첫 응답을 받는다. " +
 				"미들웨어 기록은 커밋 뒤라 그 틈을 못 막고, 재생 앞의 계정 · 세션 관문을 못 지난다"}
 
+	// 보드의 저장된 보기 · 탭 자리도 미들웨어는 **안 남긴다** - 업무 트랜잭션이 멱등 정본이다(service.ReviseView · SetViewPrefs 의 TxIdem).
+	case post && len(seg) == 2 && seg[0] == "ui" && (seg[1] == "views" || seg[1] == "view-prefs"):
+		return PersistVerdict{
+			Reason: "보기와 멱등 기록을 한 트랜잭션에 쓴다 - 보기 id 를 서버가 요청마다 지어 PK 가 두 번째 만들기를 못 막으므로, 커밋 " +
+				"뒤의 미들웨어 기록으로는 재기동 틈의 재시도가 보기를 하나 더 만든다. 재생 앞의 지금 계정 관문도 서비스가 잰다"}
+
 	case post && len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "judgments":
 		return PersistVerdict{Persist: true,
 			Reason: "판단은 추가 전용이다(UPDATE·DELETE 를 트리거가 막는다) — 중복이 들어가면 되돌릴 방법이 없다"}
@@ -463,7 +469,7 @@ type idemRoute struct {
 	// 라우트의 같은 지문 기록을 **재생하지 않고** 핸들러로 넘긴다 - 여기서 재생하면 서비스의 세션 · 명부 관문을 건너뛴다. 다른 지문은
 	// 여기서도 충돌이다(재생이 아니라 거절이라 관문과 무관하다).
 	txLedger bool
-	// boardNS 는 보드 이름 공간의 화면 쓰기(회수 셋 · 부모 묶기)다 - 서비스가 기록을 BoardIdemKey 이름 공간에 남기고 읽는다. 그 밖의
+	// boardNS 는 보드 이름 공간의 화면 쓰기(회수 셋 · 부모 묶기 · 저장된 보기 · 탭 자리)다 - 서비스가 기록을 BoardIdemKey 이름 공간에 남기고 읽는다. 그 밖의
 	// 라우트는 그 이름 공간에 같은 키가 있으면 충돌이다(ledgerVerdict).
 	boardNS bool
 }
@@ -471,12 +477,12 @@ type idemRoute struct {
 // idemRouteOf 는 미들웨어가 고른 라우트 종류와 영속 판정에서 idemRoute 를 짓는다(begin 의 입력).
 func idemRouteOf(pv PersistVerdict, rule replayRule) idemRoute {
 	return idemRoute{persist: pv.Persist, revision: rule == replaySubprojectWrite, txLedger: txLedgerRule(rule),
-		boardNS: rule == replayUIRecover || rule == replayUIParent}
+		boardNS: rule == replayUIRecover || rule == replayUIParent || rule == replayUIView}
 }
 
-// BoardIdemKey 는 보드 이름 공간 화면 쓰기(회수 셋 /ui/reclaim · /ui/lane-release · /ui/drop 과 부모 묶기 /ui/parent)의 업무 Tx 멱등
-// 기록 키다 - 주체 범위 키(ScopeIdempotencyKey) 앞에 이름 공간 "rc " 를 붙인다. 순수 함수다. 접두는 회수 셋이 처음 쓴 그대로다(이미
-// 남은 회수 기록이 그대로 읽힌다).
+// BoardIdemKey 는 보드 이름 공간 화면 쓰기(회수 셋 /ui/reclaim · /ui/lane-release · /ui/drop, 부모 묶기 /ui/parent, 저장된 보기 /ui/views ·
+// /ui/view-prefs)의 업무 Tx 멱등 기록 키다 - 주체 범위 키(ScopeIdempotencyKey) 앞에 이름 공간 "rc " 를 붙인다. 순수 함수다. 접두는
+// 회수 셋이 처음 쓴 그대로다(이미 남은 회수 기록이 그대로 읽힌다).
 //
 // ★ 왜 따로 두나(섞인 판): 그 라우트가 없는 옛 판의 미들웨어는 모르는 경로의 쓰기라도 공통 표에서 **주체 범위 키 그대로** 같은 지문
 // 기록을 찾으면 라우팅 전에 재생한다(그 경로는 화면 Fallback 이라 replayAsIs - 대상 재인가가 없다). 새 판의 회수 성공이 옛 판으로 내린
@@ -488,11 +494,11 @@ func idemRouteOf(pv PersistVerdict, rule replayRule) idemRoute {
 func BoardIdemKey(scoped string) string { return "rc " + scoped }
 
 // txLedgerRule 은 라우트 종류 rule 이 업무 트랜잭션 멱등 라우트인가다(카드 고정 · 카드 부모 · 사람 동작 · 보드의 새 카드 · 보드의 회수 셋 ·
-// 보드의 부모 묶기 - 서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 - service.TxIdem). 미들웨어의 저장 판정
+// 보드의 부모 묶기 · 보드의 보기 · 탭 쓰기 - 서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 - service.TxIdem). 미들웨어의 저장 판정
 // (KeepIdemResponse)과 begin 의 재생 넘김(idemRouteOf)이 이 하나를 본다.
 func txLedgerRule(rule replayRule) bool {
 	return rule == replaySubprojectPin || rule == replayItemParent || rule == replayNeedsHumanAct || rule == replayUIAdd ||
-		rule == replayUIRecover || rule == replayUIParent
+		rule == replayUIRecover || rule == replayUIParent || rule == replayUIView
 }
 
 // errIdemLookup 은 키 이름 공간의 조회(영속 공통 원장 · 개정 원장)가 실패했다는 표식이다. 「키 없음」과 다른 반환이다 - 없음으로

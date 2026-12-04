@@ -295,7 +295,7 @@ GHE push 도 이 구현 어디에도 없고, 그 셋을 어떻게 쪼갤지는 �
 
 ---
 
-## 3. 데이터 모델 — 원장 하나, 테이블 33개, 계층 셋
+## 3. 데이터 모델 — 원장 하나, 테이블 35개, 계층 셋
 
 계층이 곧 쓰기 권한이다.
 
@@ -329,13 +329,14 @@ GHE push 도 이 구현 어디에도 없고, 그 셋을 어떻게 쪼갤지는 �
 걷어 냈다 - 이관 원본의 모양은 판 22 고정본(`store/storetest/testdata/sqlite-v22`)이 지킨다. 아래는 그 요지와 **각 제약이
 막는 사고**다.
 
-**★ 33 은 세는 축을 밝혀 둔다 — 안 밝히면 다음 사람이 다른 축을 세고 어긋났다고 판단한다.**
+**★ 35 는 세는 축을 밝혀 둔다 — 안 밝히면 다음 사람이 다른 축을 세고 어긋났다고 판단한다.**
 PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 의 4(`account` · `invite` · `web_session` ·
-`device_code`) + 증분 021 의 1(`password_reset`) + 증분 024 의 2(`project_subproject` · `project_subproject_revision`) = 33.
-증분 024 의 둘은 SQLite 판에 없는 Postgres 전용 표다(이관 밖 - 아래 「서브 프로젝트」). 옛 SQLite 판(판 22 까지)은 31 에 둘을 더 선언해 33 이었다: FTS5 가상 표 `judgment_fts`
+`device_code`) + 증분 021 의 1(`password_reset`) + 증분 024 의 2(`project_subproject` · `project_subproject_revision`) + 증분 028 의 2
+(`board_view` · `board_view_pref`) = 35. 증분 024 · 028 의 넷은 SQLite 판에 없는 Postgres 전용 표다(이관 밖 - 아래 「서브 프로젝트」 ·
+「저장된 보기」). 옛 SQLite 판(판 22 까지)은 31 에 둘을 더 선언해 33 이었다: FTS5 가상 표 `judgment_fts`
 (PG 에서는 `judgment` 의 pg_trgm GIN 식 인덱스가 그 자리라 표가 아니다)와, 증분 011 이 DROP 한 죽은 표 `item_dependents` 의
 선언(기준선은 옮기지 않았다). 산식의 검산은 `store/schema_table_count_test.go` 가 **이름 목록으로** 잠근다: 기준선 · 증분의
-선언 = 살아 있는 원장의 표 = `wantTables`(33). 수만 맞추는 시험이 아니다 — 하나를 지우고 하나를 더하면 거기서 빨개진다.
+선언 = 살아 있는 원장의 표 = `wantTables`(35). 수만 맞추는 시험이 아니다 — 하나를 지우고 하나를 더하면 거기서 빨개진다.
 
 **실측(2026-09-16, 운영 원장 `mode=ro` 사본):** 판 15 에서 `sqlite_master` 30개
 (선언 25 + 그림자 4 + `sqlite_sequence` 1), 증분 016 을 얹어 **31개**. 실제로 다른 세션이 `sqlite_master` 값(28, 그때 `landing_queue` 전)을 "테이블 수"로
@@ -569,6 +570,18 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   먼저 계정 기기를 만든다, 다른 프로젝트 카드면 `--project <p>`) → ② 서버 정지 → ③ 27→26 내림 → ④ 옛 서버 기동, 또는
   판올림 **전에** 뜬 판 26 덤프 복원(그 뒤의 쓰기를 잃는다 - 같은 DB 의 판 27 덤프도 되살리기 확인을 지나므로 옛 서버 기동 전에
   복원본 `public.schema_version` 의 MAX(version) = 26 을 잰다).
+- `board_view` · `board_view_pref`: **저장된 보기**(증분 028, Postgres 전용). 서버 보드의 보기 하나(`id` = 서버가 짓는 `v` + 16 hex,
+  `project`, `owner` - NULL 이면 프로젝트 공용 · 아니면 그 계정만 보는 개인 보기, `name`, `kind` = kanban · table · timeline, `spec` =
+  `board.ParseViewSpec` 이 다시 지은 정규 JSON 글(거르기 · 묶기 · 열 · 정렬 - jsonb 가 아니라 text 인 까닭은 이관 카탈로그의 칸 종류와
+  `project_subproject.paths` 관례), `rev` = 고칠 때마다 오르는 개정 번호, 만든 · 고친 계정 · 때)와 사람마다의 탭 자리 · 숨김(`account`,
+  `view_id` → 보기 ON DELETE CASCADE, `position`, `hidden`). CHECK 가 id · 이름(빈 글) · 종류 · spec(빈 글) · rev 꼴과 「개인 보기의 주인은
+  만든 사람」(`board_view_owner_is_creator`)을 못 박는다. 추가 전용이 아니다(설정이다) - 쓰는 길은 `service.ReviseView` · `SetViewPrefs`
+  둘뿐이고 판정은 그 쓰기 트랜잭션(전역 잠금) 안에서 다시 읽은 행으로 한다(아래 「서버 보드」의 「거르기 · 질의 · 저장된 보기」). 프로젝트를
+  지우면 그 프로젝트의 보기도 지운다(`projectRefTables` - 미리 세기와 지우기 루프가 같은 목록, 탭 자리는 CASCADE). 계정은 지우지 않는다(끄기만).
+  이관 카탈로그는 두 표를 `pg.PGOnlyTables`(Since 28)에 두어 이관 · 대조는 판 28 대상에서 두 표가 있고 비었는지만 잰다. 판 28 → 27 내림은
+  두 표가 **모두 비었을 때만**이다(증분 024 와 같은 `pg.NewTablesOnly` 갈래 - 보기가 하나라도 있으면 아무것도 안 바꾸고 거절, 자동으로 비우지
+  않는다). **판 27 바이너리는 판 28 원장을 열지 않는다** - 되돌리는 길은 ① 판 28 서버에서 보기를 모두 지움(화면 또는 `POST /ui/views
+  {op: delete}`) → ② 서버 정지 → ③ 28→27 내림 → ④ 옛 서버 기동, 또는 판올림 전에 뜬 판 27 덤프 복원이다.
 - **부모 판정 표**(2026-12-03 - 서브태스크): 부모를 쓰는 길은 `store.Tx.SetParent` 하나이고 판정은 순수 함수 `judge.PlanParent` 하나다(입구 -
   add · finish 후속 · 사람 라우트 · 소급 - 가 모두 이것을 부른다). 같은 쓰기 트랜잭션 안에서 먼저 **쓰는 쪽**을 다시 잰다: 주체(`RequireActor` -
   철회 · 꺼짐은 `auth.ErrActorGone` 그대로), 세션이 있으면 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(부른 쪽이 꽂는 인가 -
@@ -1624,7 +1637,8 @@ POST   /items/{id}/subproject       (카드의 서브 프로젝트 고정 - 이�
 POST   /items/{id}/parent           (카드의 부모 바꾸기 · 떼기 - `fd parent`. 계정 주체만(고정과 같은 판정, 공용 · 무인증 403 parent_forbidden). expected_parent 는 안 보냄 · null · 좌표 셋이고 쓰기 전 지금 부모와 맞댄다(어긋나면 409 parent_mismatch, 쓰기 0 - 없는 카드 404 다음 · 다른 판정 거절 앞, 요청을 편 최종 부모가 이미 지금 부모면 맞대지 않고 unchanged). 판정 · 쓰기는 store.Tx.SetParent 하나, 부모 칸 · item.parent 기록 · 멱등 기록이 한 Tx, 재생은 지금 관문 뒤 첫 응답 바이트이고 재생 · unchanged 는 기록 · SSE 0)
 GET    /dashboard.json              GET    /notices      (꼬리 전용)  POST /sessions/{id}/prescriptions (세션 카드 파생 안 돎)
 GET    /events        (SSE)         GET    /healthz
-GET    /ui/projects.json            GET    /ui/board.json?project&done  GET /ui/item.json?project&id  (접두 밖: 서버 보드 페이지의 화면 데이터 - 쿠키가 통하는 화면 경로, 읽기만. 아래 「서버 보드」)
+GET    /ui/projects.json            GET    /ui/board.json?project&done  GET /ui/item.json?project&id  (접두 밖: 서버 보드 페이지의 화면 데이터 - 쿠키가 통하는 화면 경로, 읽기만. board.json 은 거르기 키도 받는다. 아래 「서버 보드」)
+GET    /ui/query.json?project&done  GET    /ui/views.json?project  POST /ui/views  POST /ui/view-prefs  (접두 밖: 거르기 · 질의 한 장(칸반과 같은 BoardQuery - 칸반 · 표 · 타임라인 · 대시보드가 같이 쓴다), 저장된 보기 목록 · 보기 쓰기(ReviseView - create · update · delete, 본 개정 번호 409) · 탭 순서 쓰기(SetViewPrefs - 본 탭 지문 409). 쓰기 둘은 화면 쓰기와 같은 문에 업무 Tx 멱등(보드 이름 공간). 아래 「서버 보드」의 「거르기 · 질의 · 저장된 보기」)
 POST   /ui/act                      POST   /ui/assign    POST /ui/add    POST /ui/project-view  (접두 밖: 서버 보드의 화면 쓰기 - 쿠키 + 같은 출처, Authorization 머리 거절. REST 의 /act · /assign · 등록 · 관리 화면 핀 · 보관과 같은 서비스 · 처리 함수. 아래 「서버 보드」)
 GET    /ui/progress.json?project    GET    /ui/judgments.json?project&q  (접두 밖: 서버 보드 진행 화면의 데이터 - 조정 세션 · 진행 현황 · 선점 · 레인 · 막힘 · 기록, 판단 최근 · 검색. 읽기만. 아래 「진행 화면」)
 GET    /ui/decisions.json?project&q&item&author&no_author&from&to&offset  (접두 밖: 서버 보드 결정 화면의 데이터 - 고른 프로젝트의 결정 한 쪽(30건) · 총수 · 쓴 사람 보기. 읽기만. 아래 「결정 화면」)
@@ -2538,6 +2552,53 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   성공 알림은 「개정 M: 개정 N 되돌렸다 - …」다(개정 행의 op 는 set · rm 이다).
 - **폰 너비**: 단추 줄은 칸을 나눠 채운다. 390px 에서 가로 넘침이 없다.
 
+**거르기 · 질의 · 저장된 보기**(2026-12-05). 칸반 · 표 · 타임라인 · 대시보드가 같은 거르기 · 같은 함수로 카드 집합을 읽는다 - 「같은 거르기면
+네 보기의 카드 집합이 같다」가 함수 하나라 선다. 표 · 타임라인 · 대시보드 화면과 보기 탭 줄은 이 위에 뒤에 싣는다.
+- **거르기**(`board.Filter`, 순수): 키 표가 닫혀 있다(`board.FilterKeys` - 이 순서). 같은 키 여러 값은 그중 하나(OR), 다른 키끼리는 모두(AND),
+  빈 거르기는 거르지 않는다. 모르는 키는 400 `filter_unknown_key` 다 - 저장된 보기가 철자 하나로 조용히 빈 결과를 내지 않게.
+
+  | 키 | 값 | 거르는 것 |
+  |---|---|---|
+  | `project` | 프로젝트 id 하나(필수 · 되풀이 거절) | 좌표 - 열람 관문(`GateTargetProject`)이 돌려준 프로젝트만 읽는다 |
+  | `branch` | `share` · `subproject:<이름>` · `member:<id>` | 갈래(`judge.AttachOf` 의 열쇠 `board.BranchKey`). 갈래 축을 못 읽었거나 갈래가 없는 프로젝트면 거르지 않고 응답 `unresolved` 에 `branch` 를 싣는다 |
+  | `column` | `waiting` · `owner` · `running` · `done` | 열 |
+  | `assignee` · `author` · `worker` | 계정 id · `@me` · `@none` | 담당자 · 만든 계정 · 작업 중 세션의 계정(사람 축 판정 전 원값). `@none` = 칸이 빔. 계정 없는 주체의 `@me` 는 400 `filter_needs_account` |
+  | `machine` | 기기 이름 | 작업 중 세션의 기기(화면이 그리는 이름 그대로) |
+  | `label` | 꼬리표 | 카드 꼬리표 칩에 정확히 있음 |
+  | `parent` | 부모 카드 id(같은 프로젝트) · `@none` · `@any` | 부모 좌표 |
+  | `from` · `to` | RFC 3339(되풀이 거절) | [from, to) 에 카드의 때(닫혔으면 닫힌 때, 아니면 만든 때) |
+  | `q` | 낱말 | 제목 · id · 요약 · 커밋 sha · 꼬리표 · 열 꼬리표 · 사람: 줄의 대소문자 무시 부분 일치(앞뒤 공백 무시) |
+  | `turn` | `mine`(되풀이 거절) | 내 차례(`board.MyTurn`) - 칸반의 「내 차례」 |
+
+  꼴 밖 값(빈 값 · 공백뿐 q · 앞뒤 공백 있는 id · 제어 문자 · 키당 값 50 넘음 · 값 200 바이트 넘음 · from ≥ to)은 400 `bad_filter` 다(원장 읽기
+  전). 값이 원장에 있는지는 재지 않는다 - 없는 계정 · 부모면 맞는 카드가 없는 것이 사실이다. 입력은 질의(`board.ParseFilterQuery` - 원문을 먼저
+  해석해 깨진 쌍은 400 `bad_query`)와 보기 spec 의 `filter`(`board.ParseFilterJSON`) 둘이고 같은 검사를 지난다. `Filter.Query()` 가 질의 꼴로
+  되돌린다(보기 → 화면 주소). 화면은 `projects.json` 의 `filter_keys` 로 주소의 거르기 키를 가려 칸반 질의에 싣는다(키 표를 화면에 두 벌 두지 않는다).
+- **질의**(`GET /ui/query.json?project&done&<거르기>` - `service.BoardQuery`): 칸반과 같은 한 읽기 스냅숏으로 카드마다 칸반 카드(열 · 표지 ·
+  사람 축 · 내 차례 · 갈래 · 가족)에 `after`(선행 조건 - 카드 선행이면 프로젝트를 늘 채운다)를 더해 짓고, 다 지은 뒤 `Filter.Match` 로 거른다.
+  머리는 `filter`(정규) · `counts`(거르기 전 - 칸반 머리와 같은 뜻) · `matched`(거른 뒤 열마다, 끝남은 읽은 장 안에서) · `done` ·
+  `done_read`(거르기 전 읽은 끝남 장 수 - 「더 보기」) · `labels`(거르기 전 꼬리표 전부 - 꼬리표 거르기의 보기) · `unresolved` · `cards` 다.
+  칸반(`GET /ui/board.json`)은 같은 함수(`KanbanQuery`)에 칸반 머리(`branches` · `subproject_health` · 조정 세션 줄)를 더한 것이고, 머리 ·
+  못 채운 사람 축 게이지는 거르기 전 카드로 짓는다. 칸반 화면의 검색 · 꼬리표 · 갈래 · 담당자 · 내 차례 거르기는 이 질의로 서버가 한다 - 화면 JS 에
+  거르기 판정이 없다. 거르지 않은 칸반 응답은 옮기기 전과 같다(새 칸만 더했다 - 기준 파일과 바이트로 맞대는 시험).
+- **저장된 보기**(`GET /ui/views.json?project` · `POST /ui/views`): 보기 하나 = 이름(1~80자) · 종류(kanban · table · timeline) · spec(`filter` ·
+  `group` 두 단계까지 · `columns` · `sort` - 키 표가 닫혀 있고 모르는 칸 · 키는 400 `bad_view`, 8 KiB). spec 의 filter 는 project 를 안 받는다
+  (좌표는 보기 칸이다). 목록은 그 프로젝트의 공용 + 내 개인 보기를 내 탭 순서(자리 있는 것 다음 만든 때 · id 순)로 내고, 보기마다 `query`(화면
+  주소 꼴) · `can_delete` · `position` · `hidden`, 머리에 `prefs_rev`(탭 지문) · `can_write` · 상한을 싣는다. 쓰기는 `{op: create|update|delete,
+  project, id?, name?, kind?, spec?, personal?(만들기만), expected_rev?(고치기 · 지우기 필수)}` 하나다:
+  - 계정 주체(기기 토큰 · 화면 세션)만 쓴다(403 `view_forbidden` - 공용 토큰 · 무인증은 공용 보기를 읽기만). 화면 쓰기라 기기 · 공용 Bearer 는
+    문에서 403 `account_screen_only` 다.
+  - 판정은 쓰기 트랜잭션(전역 잠금) 안에서 다시 읽은 행으로 한다: 주체 재판정(강등 · 끄기 뒤 403) → 같은 키 재생 · 다른 요청 409 → 없거나 다른
+    프로젝트거나 남의 개인 보기면 404 `view_not_found`(관리자에게도 - 개인 보기는 있음을 안 알린다) → 지우기 권한(공용은 만든 사람 · 관리자, 개인은
+    주인 - 403 `view_delete_forbidden`) → 본 개정 번호가 다르면 409 `view_rev_mismatch`(current `{rev}`) → 쓰기. 만들기는 상한(공용 프로젝트당
+    100 · 개인 계정 · 프로젝트당 100 - 409 `view_limit`)을 재고 201, 고치기는 이름 · 종류 · spec 을 통째로 갈아 끼우고 같은 값이면 unchanged(개정
+    그대로)다. 공용 · 개인은 못 바꾼다.
+- **탭 순서 · 숨김**(`POST /ui/view-prefs {project, order: [보기 id], hidden: [보기 id], expected_prefs}`): 보는 사람의 그 프로젝트 탭 자리를
+  통째로 갈아 끼운다(order 의 자리가 순서, 없는 보기는 자리 행이 지워진다, 숨김은 order 안의 것만). `expected_prefs` 는 목록의 `prefs_rev` 이고 다르면
+  409 `view_prefs_mismatch` 다 - 같은 사람의 두 탭 · 결과 모름 뒤 재전송이 남이 바꾼 값을 되돌리지 않게. 볼 수 없는 보기 id 는 404 다.
+- **멱등**: 두 쓰기 모두 업무 트랜잭션 멱등이다(재생 규칙 `replayUIView` - 미들웨어는 응답을 남기지 않고, 기록은 보드 이름 공간 `BoardIdemKey`
+  이라 이 경로를 모르는 옛 판이 재인가 없이 재생하지 못한다). 본 상태(`expected_rev` · `expected_prefs`)가 빠지면 400 `expected_missing` 이다.
+
 ### 관리자 화면 - 초대 가입 · 암호 정하기 · 기기 승인 · 관리
 
 계정 화면은 넷이다: 초대 가입(`/invite/<토큰>`), 암호 정하기(`/reset/<토큰>`), 기기 승인(`/device`), 관리(`/admin`). 여기에
@@ -3036,7 +3097,7 @@ N-1 까지만 올려 두고 옛 바이너리로 계속 도는 선택지를 준�
 전부 아니면 전무다. N 이 지금 판보다 낮으면 **내림**이다(2026-11-27): 인덱스만 더한 증분(`pg.IndexOnly` - 본문이
 `CREATE INDEX` 뿐인 증분)만 그 인덱스를 지우고 판 행을 지워 내리고, 기록은 한 행도 안 건드린다(`store.DownSteps`). 표 · 칸을
 바꾼 증분과 Postgres 기준선 아래로는 거절하고 아무것도 안 바꾼다(판 22 → 21 · 21 → 20 · 20 → 19 가 그렇다 - 증분 020 은 표 · 칸을
-더하고 옛 행에 소유자 계정을 적었고, 021 은 표 하나를 더했고, 022 는 항목에 담당자 · 띄운 세션 칸과 사람 차례 트리거를 더했다). 증분 023(사람 차례 기록의 항목 인덱스)은 인덱스만이라 판 23 원장은 22 로 내린다. 증분 024(서브 프로젝트 정의 · 개정 표)는 이관 판 위의 새 표만 더했으므로(`pg.NewTablesOnly`, `store.downShape`) 두 표가 **모두 비었을 때만** 표를 잠그고 지워 23 으로 내린다 - 행이 하나라도 있으면(ack 개정 하나라도) 아무것도 안 바꾸고 거절한다. 증분 025(서브 프로젝트 고정 칸)는 이관 판 위의 기존 표에 NULL 칸만 더했으므로(`pg.NewColumnsOnly` - 닫힌 문장 꼴: 기본값 · NOT NULL · 참조 없는 text · bigint 칸, `<칸> IS NULL OR` 로 시작하는 이름 붙은 CHECK 하나, 그 칸 위의 `WHERE <칸> IS NOT NULL` 부분 색인) 세 칸이 **모두 NULL 이고** 그 증분이 만들지 않은 것(색인 · 제약 · 뷰 - `pg_depend`)이 칸에 걸려 있지 않을 때만 색인 · 칸을 지워 24 로 내린다. 증분 026(세션의 띄운 자리 · 사람이 연 세션 칸 - boolean 칸은 CHECK 없이)도 같은 갈래라 두 칸이 모두 NULL 일 때만 25 로 내린다(값을 자동으로 비우지 않는다). 증분 027(항목의 부모 칸 둘과 `item_by_parent` 부분 색인)도 같은 갈래라 두 칸이 모두 NULL 일 때만 26 으로 내린다. `DROP COLUMN` 은 CASCADE 없이도 그 칸의 색인 · 표 제약을 말없이 함께 지우므로 남이 건 것을 미리 잰다. **「증분이 만든 것」은 이름이 아니라 꼴로 가린다**(2026-12-02): 지울 인덱스는 잠근 뒤 대상의 `pg_get_indexdef`(표 · 칸 · 부분 WHERE 를 담은 정규형)가 증분이 만든 꼴(`pg.AddedIndexOf` - 갓 깐 원장과 시험이 맞댄다)과 같을 때만, 칸의 CHECK 는 그 칸의 표에 걸린 같은 이름이고 `pg_get_constraintdef` 가 카탈로그 꼴(`CheckDef`)과 같을 때만 증분의 것으로 친다 - 같은 이름으로 다시 만든 남의 인덱스 · 제약이면(인덱스만 더한 019 · 023 도) 아무것도 안 바꾸고 거절한다(인덱스의 표도 잠금에 든다). rm 개정 행의 셈은 추가 전용이라 실제로 고정을 푼 정의 지우기가 한 번이라도 있던 원장은 25 에서 못 내린다 - `--rollback` 이 길이다(고정이 없던 rm 은 셈을 안 남긴다). 세 갈래의 판정은 `pg.AdditionOf` 하나이고 이관 범위(`pg.ImportCeiling`)와 내림(`store.downShape`)이 그것을 같이 쓴다. **여러 판의 내림은 한 트랜잭션이다**(2026-12-02): 판을 다시 재고 → 지울 표 · 칸이 걸린 표를 이름 순서로 한 번에 ACCESS EXCLUSIVE 로 잠그고 → 단 전부를 재고(하나라도 걸리면 단마다 사유를 대고 아무것도 안 바꾼다) → 위 판부터 지우고 판 행을 지운다. 단마다 커밋하면 25→23 에서 판 24 의 표 지우기가 (미리 재기가 못 보는 뷰 따위로) 실패할 때 칸만 지운 판 24 원장이 남는다 - README 의 「거절하면 아무것도 안 바꾼다」가 거짓이 된다. 이관 판 아래의 새 표 증분(021)은 옮기는 표라 이 길에 들지 않는다. 판 19 원장을 판 18 바이너리로 띄우는 길이 이것이다 -
+더하고 옛 행에 소유자 계정을 적었고, 021 은 표 하나를 더했고, 022 는 항목에 담당자 · 띄운 세션 칸과 사람 차례 트리거를 더했다). 증분 023(사람 차례 기록의 항목 인덱스)은 인덱스만이라 판 23 원장은 22 로 내린다. 증분 024(서브 프로젝트 정의 · 개정 표)는 이관 판 위의 새 표만 더했으므로(`pg.NewTablesOnly`, `store.downShape`) 두 표가 **모두 비었을 때만** 표를 잠그고 지워 23 으로 내린다 - 행이 하나라도 있으면(ack 개정 하나라도) 아무것도 안 바꾸고 거절한다. 증분 025(서브 프로젝트 고정 칸)는 이관 판 위의 기존 표에 NULL 칸만 더했으므로(`pg.NewColumnsOnly` - 닫힌 문장 꼴: 기본값 · NOT NULL · 참조 없는 text · bigint 칸, `<칸> IS NULL OR` 로 시작하는 이름 붙은 CHECK 하나, 그 칸 위의 `WHERE <칸> IS NOT NULL` 부분 색인) 세 칸이 **모두 NULL 이고** 그 증분이 만들지 않은 것(색인 · 제약 · 뷰 - `pg_depend`)이 칸에 걸려 있지 않을 때만 색인 · 칸을 지워 24 로 내린다. 증분 026(세션의 띄운 자리 · 사람이 연 세션 칸 - boolean 칸은 CHECK 없이)도 같은 갈래라 두 칸이 모두 NULL 일 때만 25 로 내린다(값을 자동으로 비우지 않는다). 증분 027(항목의 부모 칸 둘과 `item_by_parent` 부분 색인)도 같은 갈래라 두 칸이 모두 NULL 일 때만 26 으로 내린다. 증분 028(저장된 보기 · 탭 자리 표)은 024 와 같은 새 표 갈래라 두 표가 모두 비었을 때만 27 로 내린다. `DROP COLUMN` 은 CASCADE 없이도 그 칸의 색인 · 표 제약을 말없이 함께 지우므로 남이 건 것을 미리 잰다. **「증분이 만든 것」은 이름이 아니라 꼴로 가린다**(2026-12-02): 지울 인덱스는 잠근 뒤 대상의 `pg_get_indexdef`(표 · 칸 · 부분 WHERE 를 담은 정규형)가 증분이 만든 꼴(`pg.AddedIndexOf` - 갓 깐 원장과 시험이 맞댄다)과 같을 때만, 칸의 CHECK 는 그 칸의 표에 걸린 같은 이름이고 `pg_get_constraintdef` 가 카탈로그 꼴(`CheckDef`)과 같을 때만 증분의 것으로 친다 - 같은 이름으로 다시 만든 남의 인덱스 · 제약이면(인덱스만 더한 019 · 023 도) 아무것도 안 바꾸고 거절한다(인덱스의 표도 잠금에 든다). rm 개정 행의 셈은 추가 전용이라 실제로 고정을 푼 정의 지우기가 한 번이라도 있던 원장은 25 에서 못 내린다 - `--rollback` 이 길이다(고정이 없던 rm 은 셈을 안 남긴다). 세 갈래의 판정은 `pg.AdditionOf` 하나이고 이관 범위(`pg.ImportCeiling`)와 내림(`store.downShape`)이 그것을 같이 쓴다. **여러 판의 내림은 한 트랜잭션이다**(2026-12-02): 판을 다시 재고 → 지울 표 · 칸이 걸린 표를 이름 순서로 한 번에 ACCESS EXCLUSIVE 로 잠그고 → 단 전부를 재고(하나라도 걸리면 단마다 사유를 대고 아무것도 안 바꾼다) → 위 판부터 지우고 판 행을 지운다. 단마다 커밋하면 25→23 에서 판 24 의 표 지우기가 (미리 재기가 못 보는 뷰 따위로) 실패할 때 칸만 지운 판 24 원장이 남는다 - README 의 「거절하면 아무것도 안 바꾼다」가 거짓이 된다. 이관 판 아래의 새 표 증분(021)은 옮기는 표라 이 길에 들지 않는다. 판 19 원장을 판 18 바이너리로 띄우는 길이 이것이다 -
 `--rollback` 은 판올림 전 사본으로 덮어 그 뒤의 기록을 잃으므로, 인덱스만 더한 판을 물리는 데는 쓰지 않는다. `--rollback`
 이 그 증분을 스스로 내리게 하지 않은 까닭: 그 명령의 뜻은 「판올림 전 사본으로 돌아간다」이고, 사본이 없거나 거절된 자리에서
 다른 일을 하면 같은 명령이 두 뜻이 된다.

@@ -744,3 +744,22 @@ func (e SessionInbox) MarshalJSON() ([]byte, error) {
 		SeenAt string `json:"seen_at"`
 	}{plain(e), e.SeenAt.UTC().Format(StampLayout)})
 }
+
+// BoardView 는 서버 보드의 저장된 보기 하나다(board_view, 증분 028). Owner 가 비면 프로젝트 공용, 아니면 그 계정만 보는 개인 보기다
+// (원장 CHECK - 개인 보기의 주인은 만든 사람). Spec 은 board.ParseViewSpec 이 다시 지은 정규 JSON 글이다(원장은 해석하지 않는다).
+// Rev 는 고칠 때마다 오르는 개정 번호다(화면이 본 번호로 맞댄다 - 409).
+type BoardView struct {
+	ID, Project, Owner, Name, Kind, Spec string
+	Rev                                  int64
+	CreatedBy                            string
+	CreatedAt                            time.Time
+	UpdatedBy                            string
+	UpdatedAt                            time.Time
+}
+
+// BoardViewPref 는 사람 하나의 보기 탭 자리(Position - 작은 것이 앞) · 숨김이다(board_view_pref, 증분 028). 보기를 지우면 함께 지워진다.
+type BoardViewPref struct {
+	ViewID   string `json:"view_id"`
+	Position int64  `json:"position"`
+	Hidden   bool   `json:"hidden"`
+}

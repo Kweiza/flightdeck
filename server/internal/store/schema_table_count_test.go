@@ -57,7 +57,9 @@ func declaredIn(t *testing.T, sources map[string]string) []string {
 // ★ 재설계 스펙의 「스키마」 절이 정한 줄기다: 선언 28(SQLite) → PG 기준선 26 → 단위마다 늘어난다.
 // 표를 더하거나 지우는 단위는 **이 목록을 고친다.**
 var wantTables = []string{
-	"account", // 증분 020 - 사람 계정(로그인 · 역할)
+	"account",         // 증분 020 - 사람 계정(로그인 · 역할)
+	"board_view",      // 증분 028 - 서버 보드의 저장된 보기(공용 · 개인)
+	"board_view_pref", // 증분 028 - 사람마다 보기 탭 순서 · 숨김
 	"change_set",
 	"claim",
 	"counter",
@@ -101,7 +103,7 @@ var wantTables = []string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// PG 사다리의 선언 = wantTables(33). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
+// PG 사다리의 선언 = wantTables(35). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
 func TestDeclaredTablesMatchDesign(t *testing.T) {
 	if got := pgDeclaredTables(t); !slices.Equal(got, wantTables) {
 		t.Errorf("선언한 표가 %d개다 — 이 시험은 %d개를 안다.\n"+

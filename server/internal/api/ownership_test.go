@@ -463,6 +463,7 @@ var ledgerWritingGets = map[string]string{
 	"GET /api/v1/dashboard.json": boardDeriveRemembers,
 	// 서버 보드의 칸반 · 카드 상세는 진행 중 카드의 브랜치를 같은 세션 카드 파생에서 읽는다(service 의 sessionBranches).
 	"GET /ui/board.json":    boardDeriveRemembers,
+	"GET /ui/query.json":    boardDeriveRemembers, // 칸반과 같은 질의 함수(buildBoardQuery)다
 	"GET /ui/item.json":     boardDeriveRemembers,
 	"GET /ui/progress.json": boardDeriveRemembers,
 	"GET /login":            "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",

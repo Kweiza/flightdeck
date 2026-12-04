@@ -203,7 +203,9 @@ var boardChecklist = []boardRow{
 	{"결정 묶음 보기", []string{"판정자 의견이 갈렸다", `"고름: "`, `"배경"`},
 		[]string{"question", "background", "options", "recommendation", "judges", "split", "chosen", "who", "pick", "choice"}},
 	{"끝남 30장씩 더 보기 · 끝남 전체 수", []string{`id="more-done"`, `"&done="`}, []string{"counts"}},
-	{"검색 · 꼬리표 거르기", []string{`id="q"`, `id="label"`, "matchCard", "labelsOf"}, []string{"commits", "sha"}},
+	{"검색 · 꼬리표 · 담당자 · 주소 거르기(서버가 거른다)", []string{`id="q"`, `id="label"`, `id="assignee"`, "P.boardQuery(S)", "renderLabels(v.labels)",
+		"assigneeOptions", "extraFilters", "filter_keys", "P.unfiltered(S.board)", "setTimeout(refilter, 300)"},
+		[]string{"commits", "sha", "filter", "labels", "done_read"}},
 	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil},
 	{"폰 너비 · 밝기", []string{"@media (max-width: 900px)", `id="theme"`, `"data-theme"`, "fd-board-theme"}, nil},
 	{"상세: 본문 마크다운 · 닫은 까닭 · 경로 · 판단 전문 · 개정 이력", []string{"mdTree", `"본문"`, `"닫은 까닭"`, `"경로"`, `"판단 ("`, `"개정 이력 ("`},
@@ -254,7 +256,7 @@ var boardChecklistThird = []boardRow{
 // boardChecklistFourth 는 점검표의 4차(갈래 · 서브태스크 구조) 몫이다. 갈래 · 낡음 · 사다리 · 닫을 차례는 서버가 판정해 싣는다 - 화면은 고르고
 // 묶고 그린다(글도 서버 것: 갈래 text · 건강 line · notes).
 var boardChecklistFourth = []boardRow{
-	{"갈래 거르기 · 열 안 묶기(갈래 · 부모)", []string{`id="branch"`, `id="group"`, `value="branch"`, `value="parent"`, "branchOptions", "matchBranch",
+	{"갈래 거르기 · 열 안 묶기(갈래 · 부모)", []string{`id="branch"`, `id="group"`, `value="branch"`, `value="parent"`, "branchOptions", "branchFilterOff",
 		"groupInColumn", `q.set("branch"`, `q.set("group"`, `"kidcards"`},
 		[]string{"branches", "kind", "name", "text", "open", "project_share_open", "subproject", "family", "parent", "project", "item"}},
 	{"카드 머리 칩(갈래 · 걸침 · 고정 · 잃은 고정)", []string{"branchChips", "structChips", ".chip.pin", ".chip.span", "SPAN_WHY"},
@@ -313,7 +315,7 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		Sessions: []service.ProgressCoordSession{{Project: "p", LaunchRel: &rel, Account: p}}}
 	failures := service.Derived{Failures: []service.DerivedFailure{{Axis: "branch"}}}
 	v := []any{
-		service.KanbanView{Cards: []service.KanbanCard{card}, Derived: failures,
+		service.KanbanView{BoardQueryView: service.BoardQueryView{Cards: []service.KanbanCard{card}, Derived: failures},
 			Branches: &service.KanbanBranches{Branches: []service.KanbanBranch{{Text: "t", Coordinator: &zero}},
 				Coordinators: []*service.ProgressCoordinator{coord}, ProjectCoordinator: &zero, Notes: []string{"n"}},
 			SubprojectHealth: &service.KanbanHealth{Line: "l"}},
