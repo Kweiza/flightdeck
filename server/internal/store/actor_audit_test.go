@@ -120,7 +120,8 @@ func txClosure(fn *ast.FuncDecl) *ast.BlockStmt {
 			return true
 		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Tx" || len(call.Args) != 2 {
+		// Tx 와 txRun(끝난 Tx 를 함께 돌려주는 Tx - 커밋 뒤 신호의 끊은 수를 읽는 쓰기)이 쓰기 트랜잭션의 입구다.
+		if !ok || (sel.Sel.Name != "Tx" && sel.Sel.Name != "txRun") || len(call.Args) != 2 {
 			return true
 		}
 		if lit, ok := call.Args[1].(*ast.FuncLit); ok {

@@ -315,6 +315,13 @@ fd inbox ack 41          # 알림 #41 을 손으로 확인
 - REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
   `POST /api/v1/notifications/{id}/ack`, 그리고 새 수신함 `GET /api/v1/inbox?project=P&view=notifications`. 표지 없는 `/api/v1/inbox`
   는 예전 응답 그대로다(보드가 읽는다).
+- 기기 스트림: `GET /api/v1/stream`(계정 기기 토큰만)은 내 계정의 새 알림을 SSE 로 바로 알린다. 첫 프레임은 늘 `ready`(커서 · ping
+  간격 · 재시도 간격)이고, 새 알림마다 `notify` 한 줄(`id` · `project` · `item` · `ring_by` - 본문은 없다), 20초마다 `: ping` 이다.
+  받은 마지막 `id` 를 `Last-Event-ID` 로 실어 다시 붙으면 끊긴 동안의 열린 알림을 번호 순서로 다시 받는다(200 을 넘거나 커서가 서버보다
+  앞이면 `resync` 한 줄 - 미확인 전체로 맞춰라). 스트림은 힌트다: 정본은 미확인 목록이라 붙을 때마다 그것으로 맞춘다. 기기를 철회하거나
+  토큰이 새것으로 바뀌거나 계정을 끄면 그 커밋 뒤 1초 안에 열린 스트림이 끊기고 같은 토큰으로는 다시 못 붙는다(401). 역할을 바꾸면
+  끊기지만 같은 토큰으로 다시 붙으면 된다. 기기 하나에 스트림 넷까지이고 다섯째가 가장 오래된 것을 민다. 서버 전체 자리가 차면 503
+  `stream_full`(`Retry-After`)이다. 서버 쪽 수는 `/metrics` 의 `flightdeck_device_stream*` 과 `flightdeck_db_begin_seconds` 다.
 
 ### 스킬 4개
 

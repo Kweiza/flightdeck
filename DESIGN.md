@@ -661,7 +661,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     가능」으로 보장을 낮춰 적는다). 전환은 Python 발송을 먼저 끄거나 둘이 같은 `ring_by` 판정을 따른다. 정본은 미확인 전체 읽기다.
   - **표면**(인가는 순수 판정 `service.CanUseNotifications` 하나 - 계정에 묶인 기기 토큰만, 질의 · 경로 · 본문을 보기 **전에** 모든 새
     경로가 거친다. 그 밖은 403 `notification_forbidden`. 거는 자리는 미들웨어 `withNotifyGate` 다 - 인증 뒤 · URL 관문 · 멱등 앞에서
-    `api.NotifySurface`(/notifications 아래 전부와 view 키가 있는 /inbox - 이스케이프한 마디 · 키도 푼다)를 재므로, 공용 토큰의 키 없는
+    `api.NotifySurface`(/notifications 아래 전부, 기기 스트림 /stream, view 키가 있는 /inbox - 이스케이프한 마디 · 키도 푼다)를 재므로, 공용 토큰의 키 없는
     쓰기 · 상한 넘는 본문 · 섞인 view · 깨진 질의도 400 · 413 이 아니라 403 이다): `GET /notifications?project&state=unacked|all&limit(기본
     50 · 최대 200)&before`(내 계정 대상만, id 내림, `before` 는 배타 경계, `{notifications, unacked, more, next}` - 맞추기는 `more` 가
     거짓일 때까지. 질의는 엄격히 읽는다 - 깨진 쌍 · 같은 키 둘 · 정수 아닌 값은 400 `bad_query`. 카드 제목은 공통 조회에서 120 rune 으로
@@ -699,6 +699,50 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     (Since 29, identity 하나)에, 세 칸을 `pg.PGOnlyColumns`(Since 30)에 둔다. 판 28 · 29 바이너리는 판 30 원장을 열지 않는다.
   - **상한**: 목록 200 · 새 수신함 알림 20 · returned 50 · 노트 30 · ask 의 띄움 기록 읽기 1,024 행(넘으면 오류 - 접지 않는다). 미확인
     수는 부분 색인 COUNT 다.
+  - **기기 스트림**(`GET /api/v1/stream`, 2026-12-06, `api/handlers_stream.go`): 새 알림을 그 계정의 기기에 알리는 빠른 길(힌트)이다.
+    정본은 원장의 행이고 받는 쪽은 붙을 때마다 · 주기로 미확인 전체(`GET /notifications?state=unacked`)로 맞춘다. 스키마는 그대로다.
+    - 인가 · 순서: `NotifySurface` 가 이 경로를 품는다(계정 기기 토큰만, 공용 토큰 · 무인증은 403, 화면 쿠키는 REST 경로라 게이트가 401).
+      그다음 Last-Event-ID 꼴(머리 하나 · 0 이상 10진 1~19자리, 빈 값은 생략, 둘 · 꼴 틀림 · int64 넘침은 400 `bad_last_event_id` - 인가
+      뒤라 못 쓰는 주체는 늘 403) → HEAD 면 머리만(자리 0) → 쓰기 기한 손잡이(못 걸면 머리 전 500 `stream_unsupported`) → **후보 등록**
+      (끊기만 받는다) → 게이트 재판정 · 같은 계정 · 기기(그사이 커밋된 철회면 401) → **승격** → 머리 H · 초기 재생 첫 쪽(실패면 머리 전
+      503 `stream_unavailable`) → ready · 재생 → 루프. 후보가 재판정보다 먼저인 까닭: 재판정 뒤 · 등록 앞에 커밋된 철회는 등록 안 된
+      스트림을 못 고른다. 후보가 승격 전에 끊겼으면 게이트부터 한 번 더 지난다(역할 바꾸기면 새 역할로 통과).
+    - 상한(`Hub`): 서버 전체 자리 256(`DeviceStreamMax` - 끊겼어도 반환 안 한 처리기까지 센다, 차면 아무도 안 밀고 503 `stream_full` +
+      `Retry-After: 30`), 후보 64, 기기 하나 4(넘으면 같은 계정 · 같은 기기의 가장 오래된 것을 `bye evicted` 로 민다 - 잠자기 뒤 반쯤 열린
+      TCP. 재판정이 거절할 연결은 아무도 안 민다). Publish 는 화면 구독에만, 깨움은 기기 구독에만, 후보는 끊기만 받는다.
+    - 와이어: 첫 프레임은 늘 ready 다(`retry: 2000` · `id: C0` · `{kind, v: 1, cursor: C0, ping_s, retry_ms}` - C0 은 받은 Last-Event-ID,
+      없으면 H). 그다음 resync(`{kind, cursor: H, reason}` · `id: H` - `cursor_ahead` 는 L > H, `backlog` 는 열린 재생이 200 을 넘음) 또는
+      초기 재생 notify 들, 그 뒤는 깨움마다 `id: N` · `{id, kind: notify, project, item, ring_by}`(본문 · 제목 없음). `event:` 줄은 없다
+      (화면과 같은 `EncodeSSE`). `: ping` 은 Heartbeat(20초)마다, 끝은 `: bye <사유>`(보장 안 함 - revoked · replaced · reauth · evicted ·
+      draining · db).
+    - 커서는 계정 자기 번호 공간이고 새 알림 전용이다: H 는 그 계정 대상의 가장 큰 알림 번호(상태 무관), 초기 재생은 L < id ≤ H 의
+      열린 것을 201 행까지 읽어 201 번째가 있으면 backlog, 깨움 뒤 읽기는 커서 뒤 열린 것을 100 행 쪽으로 읽는다(같은 문장 하나 -
+      `store.StreamPageIn`). H 를 승격 뒤에 읽으므로 승격 앞의 커밋은 재생이, 뒤의 커밋은 깨움이 맡는다. 알림 번호는 전역 쓰기 잠금 Tx
+      (`store.Tx.Notify` - 관측 Tx 에는 없다)에서만 나고 시퀀스가 CACHE 1 이라 번호 순서가 커밋 순서다 - 신호가 역순으로 와도 스트림은
+      오름차순 · 빠짐 · 겹침 없이 읽는다. 다른 계정의 대상 · 전역 머리는 내지 않는다.
+    - **커밋 뒤 신호**(`store.OnCommit`): 쓰기 Tx 가 재료(Notify 의 받는 계정 · `Tx.EndCredential` 의 끝난 자격증명)를 모으고 runTx 의
+      끝 갈래가 **예약 이벤트 흘리기(최대 8초)보다 먼저** 듣는 이(api 의 허브)에게 넘긴다. 결말은 셋이다: 커밋, 확정 롤백(본문 오류 ·
+      커밋을 안 보낸 망가진 Tx · 서버가 ROLLBACK 이나 SQLSTATE 로 답한 커밋 - 신호 0), 결과 불명(커밋을 보냈는데 답을 못 받음 - 끊기는
+      보수적으로 · 깨움은 헛깨움으로 낸다). 끝난 자격증명: 기기 철회(이미 철회됐어도 - 앞 쓰기의 신호를 잃었어도 다음 시도가 메운다) ·
+      계정 끄기(이미 꺼졌어도) · 화면 세션 지우기 · 역할 바꾸기(reauth - 토큰은 그대로라 같은 토큰으로 다시 붙으면 새 역할로 200) · 기기
+      토큰 교체(replaced - 그 Tx 가 실제로 덮어쓴 **옛 지문**이 정확히 맞는 스트림만, 겹친 교체의 통지가 역순으로 와도 새 토큰의 스트림은
+      안 맞는다). 철회 응답의 `streams_cut` 은 그 신호가 끊은 수다(셈의 자리는 하나 - 처리기마다의 끊기는 걷었다). 허브는 끝 표시를
+      잠금 안에서 동기로 하고(지킴이 고루틴 없음), 처리기는 반환 전에 구독을 지운다.
+    - **프레임 관문**(`frameGate` - 화면 /events 와 기기 둘 다): 프레임 시작과 끝 표시가 한 잠금에서 갈린다. 끝 뒤에는 어떤 프레임도
+      시작하지 않고(성립 줄도), 진행 중 쓰기는 끝 표시가 기한을 지금으로 당겨 깬다 - 이미 시작한 프레임 하나는 나갈 수 있다. 쓰기마다
+      기한(`StreamWriteTimeout`, 10초)을 새로 걸고 성공하면 푼다(읽지 않는 피어가 처리기를 붙들지 못한다). 끝 표시는 스트림 문맥도
+      취소해 DB 자리 대기 · 질의를 깬다. 철회 커밋 → 처리기 끝 · 읽는 쪽 EOF 는 1초 안이다(흘리기가 막혀 있어도).
+    - 재인가: 데이터 프레임마다 마지막 **성공** 인가가 Heartbeat 안인지 보고 아니면 먼저 다시 잰다(ping 마다도 - ping 을 먼저 쓰고 그
+      뒤). 거절이면 `bye revoked`, 원장을 못 읽은 재인가가 두 번 잇달면 `bye db`(그사이 데이터는 미룬다). 신호를 잃어도 마지막 성공
+      인가 뒤 데이터를 내는 시간은 Heartbeat + 쓰기 기한까지다.
+    - DB: 스트림의 읽기(머리 · 쪽 · 재인가)는 세마포어 자리(`StreamDBSlots`, 기본 2 - 운영 풀 8 에서 서버 잠금 1 · 이것 2 를 빼면 업무
+      몫 5) 안에서 기한 5초(자리 대기 포함)로 돈다. 읽기는 풀 연결 하나를 쥐고(`Store.StreamRead` - 트랜잭션 · 잠금 없음) 행을 메모리로
+      다 읽은 뒤 놓고 나서 쓴다 - 막힌 피어가 연결 · 자리를 쥐지 않고, 쉬는 스트림은 연결 0 이다.
+    - 지표: `flightdeck_device_streams`(자리), `flightdeck_device_stream_closes_total{reason}`, `_evictions_total`,
+      `_refused_total{reason="full"}`, `_events_total{kind=notify|resync}`, `flightdeck_device_stream_signal_flush_seconds`(신호 → 그 깨움의
+      첫 프레임 flush - 초기 재생은 빼고, 두 신호가 합쳐지면 앞 신호가 기준), `flightdeck_device_stream_db_acquire_seconds`(세마포어 대기 +
+      연결 획득 - 기한 · 끝으로 못 얻고 나온 대기도 센다), `flightdeck_db_begin_seconds{tx=write|obs|read}`(BeginTx = 연결 받기 + BEGIN 왕복 - Tx 경로의 위 경계로만 읽는다, 풀
+      대기 p95 가 아니다). 드레인은 열린 스트림 전부에 끝을 표시한다(`bye draining`).
 - **부모 판정 표**(2026-12-03 - 서브태스크): 부모를 쓰는 길은 `store.Tx.SetParent` 하나이고 판정은 순수 함수 `judge.PlanParent` 하나다(입구 -
   add · finish 후속 · 사람 라우트 · 소급 - 가 모두 이것을 부른다). 같은 쓰기 트랜잭션 안에서 먼저 **쓰는 쪽**을 다시 잰다: 주체(`RequireActor` -
   철회 · 꺼짐은 `auth.ErrActorGone` 그대로), 세션이 있으면 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(부른 쪽이 꽂는 인가 -
@@ -1745,6 +1789,7 @@ GET    /inbox?project&machine&legacy  (보드 전용: 그 프로젝트 · 그 �
 GET    /inbox?project&item&machine&legacy  (보드 전용: 카드 하나의 받는 세션 사다리 route{project,item,attach,rungs[{rung,name,subproject?,sessions}],degraded?,delete_generation} 와 첫 칸 inbox. delete_generation 은 늘 참인 능력 표지(세대 조건 지우기를 안다), 받는 곳의 seen_at 은 저장 표기 그대로(6자리 고정). item 없으면 위 응답 바이트 그대로, 해석 못 한 쿼리 400 bad_query, item 빈 값 · 두 번은 400 bad_item, project 앞뒤 공백 · 두 번은 400 bad_project, 카드 없음 404 not_found, accounts 단계에서 소유자 기기가 아니면 카드 조회 전 403 route_forbidden, 후보 256 초과 500 too_many_candidates)
 GET    /inbox?project&view=notifications  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 machine · item · legacy 와 섞지 않는다(400 bad_view). 아래 「알림 원장」)
 GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 아래 「알림 원장」)
+GET    /stream                       (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 기기 SSE - 내 계정의 새 알림 힌트. 첫 프레임 ready, Last-Event-ID 재생, 20초 ping, 기기 철회 · 토큰 교체 · 계정 끄기 · 역할 바꾸기의 커밋 뒤에 끊긴다. 아래 「기기 스트림」)
 GET    /items/next                  POST   /items
 GET    /items/{id}?project&session_id  (항목 하나를 **읽는다** — 지금 본문 + 개정 이력 + 걸린 판단. 닫힌 항목도 준다, 자르지 않는다. session_id 는 선택 — 워크스페이스 관문에만 쓴다)
 GET    /items?project&state&limit  (닫힌 항목을 최근에 닫힌 순으로 **읽는다** — state 는 closed·done·dropped, 열린 항목은 dashboard.json 의 open_items 가 정본이라 안 받는다)
@@ -2026,14 +2071,15 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 루프백 · `localhost` 로 연 화면은 두 줄 다 온다. 계정 화면의 `Referrer-Policy: strict-origin` 은 평문 문서에서 평문으로 가는 폼의 Origin 을 null 로 접지 않고
 (https 에서 http 로 갈 때만 접는다), 경로의 토큰을 Referer 에 싣지 않는다. Origin 이 null 이면 거절이다.
 
-**철회 · 끄기 · 로그아웃은 그 주체의 열린 스트림을 같은 자리에서 끊는다.** 열린 `/events` 에는 다음 요청이 없어 게이트가
-다시 볼 기회가 없다. 허브는 구독마다 주체(계정 · 기기 · 화면 세션)를 들고, 원장 쓰기가 커밋된 **뒤** `Hub.Cut` 이 맞는
-구독을 닫는다. 끊긴 스트림은 `: bye` 한 줄을 받고 끝난다. 스트림 쪽은 순서가 반대다: **구독을 건 뒤에** 자격증명을 한 번 더
-잰다. 게이트 판정과 구독 사이에 철회 커밋 · `Cut` 이 끼면 `Cut` 은 아직 없는 구독을 못 고른다 - 재기 전에 커밋됐으면 재기가
-거절하고, 잰 뒤면 `Cut` 이 이미 걸린 구독을 고른다. 화면 세션 스트림은 세션 만료 시각에 스스로 닫는다(`: bye 세션이 만료됐다`).
-끝 신호(드레인 · `Cut` · 만료)가 선 뒤에는 데이터 프레임을 하나도 안 쓴다. Go 의 `select` 는 준비된 갈래를 무작위로 고르므로
-프레임과 끝 신호가 함께 준비되면 프레임이 먼저 나갈 수 있다 - 그래서 프레임 · 하트비트를 쓰기 직전마다 끝 신호와 만료 시각
-(서버 시계)을 한 번 더 본다(`streamEnding`).
+**철회 · 끄기 · 로그아웃 · 역할 바꾸기 · 기기 토큰 교체는 그 주체의 열린 스트림을 끊는다.** 열린 `/events` · `/api/v1/stream` 에는
+다음 요청이 없어 게이트가 다시 볼 기회가 없다. 허브는 구독마다 주체(계정 · 기기 · 기기 토큰 지문 · 화면 세션)를 들고, 원장 쓰기
+트랜잭션이 `Tx.EndCredential` 로 적은 끝을 **커밋 뒤 신호**(위 「알림 원장」의 「기기 스트림」 - 예약 이벤트 흘리기보다 먼저, 결과
+불명이어도)로 받아 맞는 구독에 끝을 표시한다. 처리기 쪽의 끊기 호출은 없다(셈의 자리는 신호 하나 - 철회 응답의 `streams_cut`).
+끊긴 스트림은 `: bye` 한 줄을 받고 끝난다(보장 안 함). 스트림 쪽은 순서가 반대다: **구독을 건 뒤에** 자격증명을 한 번 더 잰다.
+게이트 판정과 구독 사이에 철회 커밋이 끼면 신호는 아직 없는 구독을 못 고른다 - 재기 전에 커밋됐으면 재기가 거절하고, 잰 뒤면
+신호가 이미 걸린 구독을 고른다. 화면 세션 스트림은 세션 만료 시각에 스스로 닫는다(`: bye 세션이 만료됐다`). 끝 표시(드레인 ·
+끊기 · 만료) 뒤에는 어떤 프레임도 시작하지 않는다 - 프레임 시작과 끝 표시가 프레임 관문(`frameGate`)의 한 잠금에서 갈리고, 진행 중
+쓰기는 끝 표시가 기한을 당겨 깬다. 만료 시각(서버 시계)은 프레임 · 하트비트를 쓰기 직전마다 한 번 더 본다(`streamEnding`).
 
 **브라우저는 헤더를 못 싣는다. 그래서 화면 경로에만 쿠키 갈래가 있다.**
 쿠키(`HttpOnly`·`SameSite=Strict`·`Path=/`, `FD_TLS` 가 켜졌거나 TLS 뒤일 때 `Secure`)는

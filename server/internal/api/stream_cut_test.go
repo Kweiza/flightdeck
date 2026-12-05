@@ -1,0 +1,850 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 기기 스트림의 끊기 · 프레임 관문 · 상한 · 느린 소비자 시험. 「처리기 끝」은 시험 서버의 감싸개가 ServeHTTP 반환 시각을 적은 것(exits)이다.
+
+// exitOf 는 path 의 처리기가 wait 안에 반환한 시각이다(앞서 끝난 다른 경로는 건너뛴다).
+func (f *streamFixture) exitOf(t *testing.T, path string, wait time.Duration) time.Time {
+	t.Helper()
+	deadline := time.After(wait)
+	for {
+		select {
+		case x := <-f.exits:
+			if x.path == path {
+				return x.at
+			}
+		case <-deadline:
+			t.Fatalf("%s 처리기가 %v 안에 반환하지 않았다", path, wait)
+		}
+	}
+}
+
+// drainExits 는 지금까지 쌓인 처리기 반환 기록을 버린다(앞 요청들의 것).
+func (f *streamFixture) drainExits() {
+	for {
+		select {
+		case <-f.exits:
+		default:
+			return
+		}
+	}
+}
+
+func (f *streamFixture) revoke(t *testing.T, machine string) {
+	t.Helper()
+	if _, err := f.e.st.RevokeMachine(context.Background(), machine, auth.Principal{}, func(auth.Principal, string) error { return nil },
+		store.At(time.Now().UTC())); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 철회 → 열린 스트림 끊기는 1초 안이다. 시계는 다른 연결이 revoked_at 을 처음 본 때(DB 커밋)에서 시작하고, 예약 이벤트 흘리기를 지연
+// 트리거로 2초 막아 둔다 - 끊기가 흘리기 뒤에 있으면 이 시험이 빨갛다. ① 처리기 끝 ② 읽는 쪽 EOF ③ 같은 토큰 새 요청 401 을 철회 응답이
+// 오기 전에 따로 잰다. 같은 계정의 다른 기기 · 다른 계정 스트림은 산다.
+func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
+	f := newStreamFixture(t, nil, nil)
+	for _, q := range []string{
+		`CREATE FUNCTION fd_test_slow_revoke_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$`,
+		`CREATE TRIGGER fd_test_slow_revoke_event BEFORE INSERT ON event FOR EACH ROW WHEN (NEW.kind = 'machine.revoke')
+			EXECUTE FUNCTION fd_test_slow_revoke_event()`,
+	} {
+		f.e.rawExec(q)
+	}
+	kim, _ := f.open(t, f.kim)
+	kim2, _ := f.open(t, f.kim2)
+	lee, _ := f.open(t, f.lee)
+
+	// 처리기 끝 = 자리 반납(처리기 반환 직전의 Unsubscribe) - 같은 경로의 401 요청과 섞이지 않게 자리 수로 잰다.
+	ended := make(chan time.Time, 1)
+	go func() {
+		for f.e.srv.hub.DeviceStreams() == 3 {
+			time.Sleep(time.Millisecond)
+		}
+		ended <- time.Now()
+	}()
+	committed := make(chan time.Time, 1)
+	go func() {
+		for {
+			var n int
+			if err := f.e.st.DB().QueryRow(`SELECT count(*) FROM machine WHERE id = 'm-kim' AND revoked_at IS NOT NULL`).Scan(&n); err == nil && n == 1 {
+				committed <- time.Now()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	var answered atomic.Bool
+	cut := make(chan int, 1)
+	go func() {
+		w := f.e.write(http.MethodPost, "/api/v1/devices/m-kim/revoke", map[string]any{}, bearer(f.admin))
+		answered.Store(true)
+		if w.Code != http.StatusOK {
+			t.Errorf("철회 %d %s", w.Code, w.Body.String())
+		}
+		cut <- int(decodeBody(t, w)["streams_cut"].(float64))
+	}()
+	t0 := <-committed
+	_, code, body := f.dial(t, f.ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim)
+	t401, early := time.Now(), !answered.Load()
+	if code != http.StatusUnauthorized || !strings.Contains(body, auth.CodeCredentialRevoked) {
+		t.Fatalf("철회 커밋 뒤 같은 토큰 = %d %s", code, body)
+	}
+	if !early {
+		t.Fatal("철회 응답이 401 보다 먼저 왔다 - 흘리기 지연 트리거가 안 걸렸다(시험 장치)")
+	}
+	tEnd := <-ended
+	rest, tEOF := kim.end(t, "철회된 스트림", 3*time.Second)
+	if byeOf(rest) != store.EndRevoked {
+		t.Fatalf("작별 = %q", byeOf(rest))
+	}
+	for what, at := range map[string]time.Time{"처리기 끝": tEnd, "읽는 쪽 EOF": tEOF, "새 요청 401": t401} {
+		if d := at.Sub(t0); d > time.Second {
+			t.Errorf("%s 가 DB 커밋 뒤 %v", what, d)
+		}
+	}
+	kim2.quiet(t, "같은 계정 다른 기기", 200*time.Millisecond)
+	lee.quiet(t, "다른 계정", 10*time.Millisecond)
+	if n := <-cut; n != 1 {
+		t.Fatalf("streams_cut = %d", n)
+	}
+	if l := metricLine(f.metrics(t), `flightdeck_device_stream_closes_total{reason="revoked"}`); !strings.HasSuffix(l, " 1") {
+		t.Fatalf("철회 닫힘 지표 = %q", l)
+	}
+}
+
+// 자격증명 끝의 갈래: 역할 바꾸기는 bye reauth 이고 같은 토큰으로 다시 붙으면 200(새 역할), 계정 끄기는 bye revoked 이고 다시 붙으면 401
+// account_disabled. 토큰 교체 A→B · B→C 의 두 통지를 역순으로 넣어도 옛 지문이 정확히 맞는 A · B 만 닫히고 C 는 산다 - 화면 /events 와
+// 기기 스트림 둘 다.
+func TestDeviceStreamCredentialEnds(t *testing.T) {
+	tap := &signalTap{}
+	f := newStreamFixture(t, nil, tapped(tap))
+	ctx := context.Background()
+
+	d, _ := f.open(t, f.kim)
+	if _, err := f.e.st.SetAccountRole(ctx, "kim", auth.RoleAdmin, store.AccountActor(f.adminID), store.At(time.Now().UTC())); err != nil {
+		t.Fatal(err)
+	}
+	if rest, _ := d.end(t, "역할 바꾸기", 2*time.Second); byeOf(rest) != store.EndReauth {
+		t.Fatalf("역할 바꾸기 작별 = %q", byeOf(rest))
+	}
+	d, _ = f.open(t, f.kim)
+	if _, err := f.e.st.SetAccountDisabled(ctx, "kim", true, store.AccountActor(f.adminID), store.At(time.Now().UTC())); err != nil {
+		t.Fatal(err)
+	}
+	if rest, _ := d.end(t, "계정 끄기", 2*time.Second); byeOf(rest) != store.EndRevoked {
+		t.Fatalf("계정 끄기 작별 = %q", byeOf(rest))
+	}
+	if _, code, body := f.dial(t, f.ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim); code != http.StatusUnauthorized ||
+		!strings.Contains(body, auth.CodeAccountDisabled) {
+		t.Fatalf("꺼진 계정 = %d %s", code, body)
+	}
+	if _, err := f.e.st.SetAccountDisabled(ctx, "kim", false, store.AccountActor(f.adminID), store.At(time.Now().UTC())); err != nil {
+		t.Fatal(err)
+	}
+
+	// 토큰 교체: 통지를 붙잡아 두고 A→B · B→C 를 한 뒤 B→C 의 통지를 먼저 낸다.
+	tap.set(func(sig store.CommitSignal) bool { return len(sig.Ends) > 0 })
+	tokA := f.kim
+	devA, _ := f.open(t, tokA)
+	tokB := f.exchange(t, "m-kim", "kim", tokA)
+	devB, _ := f.open(t, tokB)
+	scrB := f.screen(t, tokB)
+	tokC := f.exchange(t, "m-kim", "kim", tokB)
+	devC, _ := f.open(t, tokC)
+	scrC := f.screen(t, tokC)
+	tap.set(nil)
+	held := tap.take()
+	if len(held) != 2 {
+		t.Fatalf("붙잡은 교체 통지 %d", len(held))
+	}
+	f.e.srv.onCommit(held[1])
+	f.e.srv.onCommit(held[0])
+	for what, s := range map[string]*devStream{"A": devA, "B": devB} {
+		if rest, _ := s.end(t, "교체된 "+what, 2*time.Second); byeOf(rest) != store.EndReplaced {
+			t.Fatalf("교체된 %s 의 작별 = %q", what, byeOf(rest))
+		}
+	}
+	if rest, _ := scrB.end(t, "교체된 B 의 화면", 2*time.Second); !strings.Contains(fmt.Sprint(byeOf(rest)), "새 토큰") {
+		t.Fatalf("교체된 B 의 화면 작별 = %q", byeOf(rest))
+	}
+	devC.quiet(t, "C 기기 스트림", 300*time.Millisecond)
+	scrC.quiet(t, "C 화면", 10*time.Millisecond)
+	for tok, want := range map[string]int{tokA: http.StatusUnauthorized, tokB: http.StatusUnauthorized, tokC: http.StatusOK} {
+		d, code, _ := f.dial(t, f.ts.URL, "/api/v1/stream", "Authorization", "Bearer "+tok)
+		if code != want {
+			t.Fatalf("교체 뒤 %s… = %d (기대 %d)", tok[:6], code, want)
+		}
+		if d != nil {
+			d.cancel()
+		}
+	}
+}
+
+// exchange 는 hint 기기(proof 를 쥔 머신)의 기기 코드 흐름 한 바퀴로 새 토큰을 받는다 - 그 행의 토큰이 갈린다.
+func (f *streamFixture) exchange(t *testing.T, machine, account, proof string) string {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	g, err := f.e.st.CreateDeviceCode(ctx, store.DeviceCodeRequest{Name: machine, MachineHint: machine, Proof: proof, IP: "192.0.2.20"},
+		store.At(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.e.st.ApproveDeviceCode(ctx, g.UserCode, store.AccountActor(account), store.At(now)); err != nil {
+		t.Fatal(err)
+	}
+	login, err := f.e.st.ExchangeDeviceCode(ctx, g.DeviceCode, "", proof, store.At(now.Add(store.DeviceCodeInterval)))
+	if err != nil || login.MachineID != machine {
+		t.Fatalf("교환 %+v %v", login, err)
+	}
+	return login.Token
+}
+
+// screen 은 화면 SSE(/events)를 기기 토큰으로 열고 성립 줄을 받는다.
+func (f *streamFixture) screen(t *testing.T, tok string) *devStream {
+	t.Helper()
+	d, code, body := f.dial(t, f.ts.URL, "/events", "Authorization", "Bearer "+tok)
+	if code != http.StatusOK {
+		t.Fatalf("/events %d %s", code, body)
+	}
+	if fr := d.next(t, "성립 줄", 2*time.Second); !strings.HasPrefix(fr.comment, "connected") {
+		t.Fatalf("/events 첫 줄 %q", fr.raw)
+	}
+	return d
+}
+
+// stepGate 는 판정 하나하나에 시험이 끼어드는 게이트다. before 는 판정 앞에, after 는 판정 뒤에(결과를 바꿀 수 있다) 불린다.
+type stepGate struct {
+	inner  auth.Authenticator
+	mu     sync.Mutex
+	before func(auth.Request)
+	after  func(auth.Request, auth.Decision) auth.Decision
+}
+
+func (g *stepGate) Authenticate(ctx context.Context, req auth.Request) auth.Decision {
+	g.mu.Lock()
+	before, after := g.before, g.after
+	g.mu.Unlock()
+	if before != nil {
+		before(req)
+	}
+	d := g.inner.Authenticate(ctx, req)
+	if after != nil {
+		d = after(req, d)
+	}
+	return d
+}
+
+func (g *stepGate) set(before func(auth.Request), after func(auth.Request, auth.Decision) auth.Decision) {
+	g.mu.Lock()
+	g.before, g.after = before, after
+	g.mu.Unlock()
+}
+
+// nthOf 는 tok 을 실은 판정의 n 번째(1부터)에서만 참인 셈이다.
+func nthOf(tok string, n int) func(auth.Request) bool {
+	var mu sync.Mutex
+	seen := 0
+	return func(req auth.Request) bool {
+		if req.Authorization != "Bearer "+tok {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		seen++
+		return seen == n
+	}
+}
+
+func steppedFixture(t *testing.T, tune func(*Options)) (*streamFixture, *stepGate) {
+	g := &stepGate{}
+	f := newStreamFixture(t, func(o *Options) {
+		o.Authenticator = g
+		if tune != nil {
+			tune(o)
+		}
+	}, func(e *env) { g.inner = auth.NewGate(auth.ModeTransition, sharedToken, e.st, nil) })
+	return f, g
+}
+
+// 후보 단계(등록 뒤 · 재판정 앞)에 커밋된 철회 → 401, 이미 열린 다른 스트림은 그대로. 재판정이 거절할 다섯째는 아무도 안 민다.
+func TestDeviceStreamCandidateGap(t *testing.T) {
+	f, g := steppedFixture(t, nil)
+	kim2, _ := f.open(t, f.kim2)
+	lee, _ := f.open(t, f.lee)
+
+	second := nthOf(f.kim, 2)
+	g.set(func(req auth.Request) {
+		if second(req) {
+			f.revoke(t, "m-kim")
+		}
+	}, nil)
+	if _, code, body := f.dial(t, f.ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim); code != http.StatusUnauthorized ||
+		!strings.Contains(body, auth.CodeCredentialRevoked) {
+		t.Fatalf("후보 틈의 철회 = %d %s", code, body)
+	}
+	g.set(nil, nil)
+	kim2.quiet(t, "다른 기기", 200*time.Millisecond)
+	lee.quiet(t, "다른 계정", 10*time.Millisecond)
+
+	var four []*devStream
+	for range 4 {
+		d, _ := f.open(t, f.kim2)
+		four = append(four, d)
+	}
+	if rest, _ := kim2.end(t, "다섯째에 밀린 첫째", 2*time.Second); byeOf(rest) != reasonEvicted {
+		t.Fatalf("밀린 첫째 작별 = %q", byeOf(rest))
+	}
+	refuse := nthOf(f.kim2, 2)
+	g.set(nil, func(req auth.Request, d auth.Decision) auth.Decision {
+		if refuse(req) {
+			return auth.Decision{Reason: "시험이 거절한 재판정", Code: auth.CodeCredentialRevoked}
+		}
+		return d
+	})
+	if _, code, _ := f.dial(t, f.ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim2); code != http.StatusUnauthorized {
+		t.Fatalf("재판정이 거절할 여섯째 = %d", code)
+	}
+	g.set(nil, nil)
+	for i, d := range four {
+		d.quiet(t, fmt.Sprintf("거절된 여섯째 뒤 %d 번째", i+2), 50*time.Millisecond)
+	}
+	lee.quiet(t, "다른 계정", 10*time.Millisecond)
+	if l := metricLine(f.metrics(t), "flightdeck_device_stream_evictions_total"); l != "flightdeck_device_stream_evictions_total 1" {
+		t.Fatalf("밀기 지표 = %q", l)
+	}
+}
+
+// 세마포어 자리를 기다리는 스트림도 철회 1초 안에 끝난다 - 끝 표시가 스트림 문맥을 취소해 자리 대기 · 질의를 깬다.
+func TestDeviceStreamRevokeWhileWaitingForDBSlot(t *testing.T) {
+	f := newStreamFixture(t, nil, nil)
+	kim, _ := f.open(t, f.kim)
+	f.drainExits()
+	for range cap(f.e.srv.streamSem) {
+		f.e.srv.streamSem <- struct{}{}
+	}
+	defer func() {
+		for range cap(f.e.srv.streamSem) {
+			<-f.e.srv.streamSem
+		}
+	}()
+	f.ring(t, f.kim2, "wait")
+	time.Sleep(100 * time.Millisecond) // 깨운 스트림이 자리 대기에 앉는다
+	t0 := time.Now()
+	f.revoke(t, "m-kim")
+	if d := f.exitOf(t, "/api/v1/stream", 3*time.Second).Sub(t0); d > time.Second {
+		t.Fatalf("자리를 기다리던 스트림이 철회 뒤 %v 에 끝났다", d)
+	}
+	if rest, _ := kim.end(t, "자리 대기 중 철회", time.Second); byeOf(rest) != store.EndRevoked {
+		t.Fatalf("작별 = %q", byeOf(rest))
+	}
+	// 못 얻은 자리 대기도 자리 얻기 분포에 든다(초기 읽기 하나 + 끊긴 대기 하나).
+	if l := metricLine(f.metrics(t), "flightdeck_device_stream_db_acquire_seconds_count"); l != "flightdeck_device_stream_db_acquire_seconds_count 2" {
+		t.Fatalf("자리 얻기 표본 = %q", l)
+	}
+}
+
+// 프레임 관문: 「끝 검사를 지난 직후 철회」(관문 통과 직후 끼움)에서도 두 SSE 경로 모두 처리기가 1초 안에 반환하고, 끝 뒤에 새 프레임을
+// 시작하지 않는다(이미 시작한 하나만 나갈 수 있다).
+func TestFrameGateRevokeRightAfterTheEndCheck(t *testing.T) {
+	var armed atomic.Pointer[func()]
+	f := newStreamFixture(t, nil, func(e *env) {
+		e.srv.hub.gap = func() {
+			if fn := armed.Swap(nil); fn != nil {
+				(*fn)()
+			}
+		}
+	})
+	for _, c := range []struct {
+		path, machine, tok string
+		write              func()
+	}{
+		{"/api/v1/stream", "m-kim", f.kim, func() { f.ring(t, f.kim2, "gap") }},
+		{"/events", "m-lee", f.lee, func() { testFrame(t, f.e.srv.hub) }},
+	} {
+		var d *devStream
+		if c.path == "/events" {
+			d = f.screen(t, c.tok)
+		} else {
+			d, _ = f.open(t, c.tok)
+		}
+		f.drainExits()
+		var t0 time.Time
+		fire := func() {
+			t0 = time.Now()
+			f.revoke(t, c.machine)
+		}
+		armed.Store(&fire)
+		c.write()
+		end := f.exitOf(t, c.path, 3*time.Second)
+		if armed.Load() != nil {
+			t.Fatalf("%s: 끼움이 안 불렸다", c.path)
+		}
+		if dt := end.Sub(t0); dt > time.Second {
+			t.Fatalf("%s: 끝 검사 직후 철회 뒤 처리기가 %v 에 반환했다", c.path, dt)
+		}
+		rest, _ := d.end(t, c.path, time.Second)
+		data := 0
+		for _, fr := range rest {
+			if fr.comment == "" {
+				data++
+			}
+		}
+		if data > 1 {
+			t.Fatalf("%s: 끝 뒤에 프레임 %d 개가 나갔다", c.path, data)
+		}
+	}
+}
+
+// stuckConn 은 읽지 않는 피어 앞의 서버 쪽 연결이다: stuck 이 켜지면 Write 가 쓰기 기한까지 막힌다(커널 송신 버퍼가 찬 것과 같다) - 기한을
+// 지금으로 당기면 그 자리에서 깨어 os.ErrDeadlineExceeded 다. 소켓 버퍼 크기는 운영체제가 키워 버리므로 막힘을 이 감싸개로 정확히 만든다.
+type stuckConn struct {
+	net.Conn
+	stuck    *atomic.Bool
+	mu       sync.Mutex
+	deadline time.Time
+	wake     chan struct{}
+	closed   bool
+}
+
+func (c *stuckConn) setWrite(t time.Time) {
+	c.mu.Lock()
+	c.deadline = t
+	close(c.wake)
+	c.wake = make(chan struct{})
+	c.mu.Unlock()
+}
+
+func (c *stuckConn) SetWriteDeadline(t time.Time) error {
+	c.setWrite(t)
+	return c.Conn.SetWriteDeadline(t)
+}
+func (c *stuckConn) SetDeadline(t time.Time) error { c.setWrite(t); return c.Conn.SetDeadline(t) }
+
+func (c *stuckConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	c.setWrite(time.Time{})
+	return c.Conn.Close()
+}
+
+func (c *stuckConn) Write(p []byte) (int, error) {
+	for c.stuck.Load() {
+		c.mu.Lock()
+		dl, wake, closed := c.deadline, c.wake, c.closed
+		c.mu.Unlock()
+		if closed {
+			return 0, net.ErrClosed
+		}
+		if !dl.IsZero() && !time.Now().Before(dl) {
+			return 0, os.ErrDeadlineExceeded
+		}
+		var timer <-chan time.Time
+		if !dl.IsZero() {
+			timer = time.After(time.Until(dl))
+		}
+		select {
+		case <-wake:
+		case <-timer:
+		}
+	}
+	return c.Conn.Write(p)
+}
+
+type stuckListener struct {
+	net.Listener
+	stuck *atomic.Bool
+}
+
+func (l stuckListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &stuckConn{Conn: c, stuck: l.stuck, wake: make(chan struct{})}, nil
+}
+
+// stuckServer 는 같은 처리기 앞의 둘째 시험 서버다 - stuck 을 켜면 그 서버의 모든 연결이 읽지 않는 피어가 된다.
+func (f *streamFixture) stuckServer(t *testing.T) (*httptest.Server, *atomic.Bool) {
+	t.Helper()
+	stuck := &atomic.Bool{}
+	ts := httptest.NewUnstartedServer(f.ts.Config.Handler)
+	ts.Listener = stuckListener{Listener: ts.Listener, stuck: stuck}
+	ts.Start()
+	t.Cleanup(func() {
+		ts.CloseClientConnections() // 막힌 쓰기를 깨운다 - 닫기가 쓰기 기한을 기다리지 않게
+		ts.Close()
+	})
+	return ts, stuck
+}
+
+// writer 는 그 기기의 열린 구독(kind)의 관문이 쓰는 중인가다(없으면 거짓).
+func (f *streamFixture) writer(kind subKind, machine string) bool {
+	h := f.e.srv.hub
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.subs {
+		if s.kind == kind && s.owner.Machine == machine {
+			s.gate.mu.Lock()
+			defer s.gate.mu.Unlock()
+			return s.gate.writing
+		}
+	}
+	return false
+}
+
+// blocked 는 그 구독의 쓰기가 막혔다는 것이다: 더 낼 것이 없는데 300ms 넘게 쓰는 중이다.
+func (f *streamFixture) blocked(t *testing.T, kind subKind, machine string) {
+	t.Helper()
+	waitFor(t, machine+" 의 쓰기", 5*time.Second, func() bool { return f.writer(kind, machine) })
+	time.Sleep(300 * time.Millisecond)
+	if !f.writer(kind, machine) {
+		t.Fatalf("%s: 쓰기가 막히지 않았다 - 시험 장치가 안 섰다", machine)
+	}
+}
+
+// 「이미 막힌 Flush」: 읽지 않는 피어(쓰기가 막힌 연결)에서 철회 → 두 경로 모두 처리기 반환 ≤ 1초(작별 없음 허용). 철회가 없으면 기기
+// 스트림은 쓰기 기한 뒤 write 사유로 반환한다(고루틴이 돌아온다).
+func TestFrameGateBlockedFlush(t *testing.T) {
+	f := newStreamFixture(t, nil, nil)
+	ts, stuck := f.stuckServer(t)
+	kim, code, body := f.dial(t, ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim)
+	if code != http.StatusOK {
+		t.Fatalf("스트림 %d %s", code, body)
+	}
+	kim.next(t, "ready", 2*time.Second)
+	scr, code, body := f.dial(t, ts.URL, "/events", "Authorization", "Bearer "+f.lee)
+	if code != http.StatusOK {
+		t.Fatalf("/events %d %s", code, body)
+	}
+	scr.next(t, "성립 줄", 2*time.Second)
+	stuck.Store(true)
+
+	f.ring(t, f.kim2, "wake")
+	f.blocked(t, subDevice, "m-kim")
+	f.drainExits()
+	t0 := time.Now()
+	f.revoke(t, "m-kim")
+	if d := f.exitOf(t, "/api/v1/stream", 3*time.Second).Sub(t0); d > time.Second {
+		t.Fatalf("막힌 기기 스트림이 철회 뒤 %v 에 반환했다", d)
+	}
+
+	testFrame(t, f.e.srv.hub)
+	f.blocked(t, subScreen, "m-lee")
+	t0 = time.Now()
+	f.revoke(t, "m-lee")
+	if d := f.exitOf(t, "/events", 3*time.Second).Sub(t0); d > time.Second {
+		t.Fatalf("막힌 화면 구독이 철회 뒤 %v 에 반환했다", d)
+	}
+}
+
+// 막힌 쓰기는 DB 자리 · 풀 연결을 쥐지 않는다(쪽을 메모리로 다 읽고 놓은 뒤에 쓴다) - 막힌 피어가 자리 수(2)만큼 있어도 다른 스트림의
+// 새 알림은 곧 닿는다.
+func TestBlockedWritersHoldNoDBSlot(t *testing.T) {
+	f := newStreamFixture(t, nil, nil)
+	ts, stuck := f.stuckServer(t)
+	for _, tok := range []string{f.kim, f.kim} {
+		d, code, body := f.dial(t, ts.URL, "/api/v1/stream", "Authorization", "Bearer "+tok)
+		if code != http.StatusOK {
+			t.Fatalf("스트림 %d %s", code, body)
+		}
+		d.next(t, "ready", 2*time.Second)
+	}
+	lee, _ := f.open(t, f.lee)
+	stuck.Store(true)
+	f.ring(t, f.kim2, "block")
+	waitFor(t, "막힌 쓰기 둘", 3*time.Second, func() bool {
+		h := f.e.srv.hub
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		n := 0
+		for s := range h.subs {
+			s.gate.mu.Lock()
+			if s.owner.Machine == "m-kim" && s.gate.writing {
+				n++
+			}
+			s.gate.mu.Unlock()
+		}
+		return n == 2
+	})
+	start := time.Now()
+	n := f.ring(t, f.lee, "free")
+	if fr := lee.next(t, "막힌 피어 옆 스트림", 2*time.Second); fr.id != fmt.Sprint(n) || fr.at.Sub(start) > time.Second {
+		t.Fatalf("막힌 피어 둘 옆의 새 알림 %q 이 %v 걸렸다", fr.raw, fr.at.Sub(start))
+	}
+	f.revoke(t, "m-kim") // 막힌 처리기를 풀어 서버 닫기가 쓰기 기한을 안 기다리게
+}
+
+func TestDeviceStreamWriteDeadlineFreesTheHandler(t *testing.T) {
+	f := newStreamFixture(t, func(o *Options) { o.StreamWriteTimeout = 300 * time.Millisecond }, nil)
+	ts, stuck := f.stuckServer(t)
+	kim, code, body := f.dial(t, ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim)
+	if code != http.StatusOK {
+		t.Fatalf("스트림 %d %s", code, body)
+	}
+	kim.next(t, "ready", 2*time.Second)
+	stuck.Store(true)
+	f.drainExits()
+	t0 := time.Now()
+	f.ring(t, f.kim2, "wake")
+	if d := f.exitOf(t, "/api/v1/stream", 5*time.Second).Sub(t0); d > 2*time.Second {
+		t.Fatalf("읽지 않는 피어의 처리기가 %v 에 반환했다(쓰기 기한 300ms)", d)
+	}
+	if l := metricLine(f.metrics(t), `flightdeck_device_stream_closes_total{reason="write"}`); !strings.HasSuffix(l, " 1") {
+		t.Fatalf("쓰기 닫힘 지표 = %q", l)
+	}
+}
+
+// 상한: 서버 전체 자리는 끊겼으나 아직 반환 안 한 처리기까지 센다 - 차면 503 stream_full + Retry-After, 있던 스트림 영향 없음, 반환한 뒤에
+// 자리가 난다. 드레인은 열린 스트림에 bye draining 을 낸다.
+func TestDeviceStreamServerCapAndDrain(t *testing.T) {
+	var armed atomic.Pointer[func()]
+	f := newStreamFixture(t, func(o *Options) { o.DeviceStreamMax = 2 }, func(e *env) {
+		e.srv.hub.gap = func() {
+			if fn := armed.Swap(nil); fn != nil {
+				(*fn)()
+			}
+		}
+	})
+	kim, _ := f.open(t, f.kim)
+	lee, _ := f.open(t, f.lee)
+	refused := func(what string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, f.ts.URL+"/api/v1/stream", nil)
+		req.Header.Set("Authorization", "Bearer "+f.kim2)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "30" {
+			t.Fatalf("%s: %d Retry-After %q", what, resp.StatusCode, resp.Header.Get("Retry-After"))
+		}
+	}
+	refused("자리가 찼을 때")
+	lee.quiet(t, "거절 뒤 있던 스트림", 100*time.Millisecond)
+
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free) // 시험이 중간에 서도 멈춘 처리기를 풀어 서버 닫기가 안 걸리게
+	hold := func() {
+		f.e.srv.hub.Cut(func(o StreamOwner) bool { return o.Machine == "m-kim" }, reasonEvicted)
+		<-release
+	}
+	armed.Store(&hold)
+	f.ring(t, f.kim2, "hold") // kim 의 스트림이 쓰다가 끼움에서 끊기고 반환을 멈춘다
+	waitFor(t, "끊기고 멈춘 처리기", 2*time.Second, func() bool { return armed.Load() == nil })
+	refused("끊겼으나 반환 안 한 처리기가 자리를 쥐었을 때")
+	free()
+	kim.end(t, "끊긴 kim", 2*time.Second)
+	waitFor(t, "자리 반납", 2*time.Second, func() bool { return f.e.srv.hub.DeviceStreams() == 1 })
+	k2, _ := f.open(t, f.kim2)
+	if l := metricLine(f.metrics(t), `flightdeck_device_stream_refused_total{reason="full"}`); !strings.HasSuffix(l, " 2") {
+		t.Fatalf("거절 지표 = %q", l)
+	}
+
+	f.e.srv.Drain()
+	for _, d := range []*devStream{lee, k2} {
+		if rest, _ := d.end(t, "드레인", 2*time.Second); byeOf(rest) != reasonDraining {
+			t.Fatalf("드레인 작별 = %q", byeOf(rest))
+		}
+	}
+}
+
+// 허브의 종류 가르기와 상한(순수): Publish 는 화면에만, Wake 는 기기에만, 후보는 끊기만 받는다. 후보 상한 · 전체 자리는 집합 크기가 아니라
+// 따로 센 수다. 기기 상한은 같은 계정 · 같은 기기만 밀고, 자리가 차면 아무도 안 민다.
+func TestHubKindsAndLimits(t *testing.T) {
+	h := NewHub(4)
+	h.lim = hubLimits{devices: 3, candidates: 2, perDevice: 2}
+	kim := StreamOwner{Account: "kim", Machine: "m-kim"}
+	scr := h.Subscribe("", kim)
+	cand, err := h.Candidate(kim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := func(o StreamOwner) *Sub {
+		t.Helper()
+		c, err := h.Candidate(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Promote(c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	d1 := dev(kim)
+	testFrame(t, h)
+	h.Wake([]string{"kim"}, time.Now())
+	if len(scr.ch) != 1 || cand.ch != nil || d1.ch != nil || len(cand.wake) != 0 || len(d1.wake) != 1 || scr.wake != nil {
+		t.Fatalf("종류 가르기: 화면 %d 후보 깨움 %d 기기 깨움 %d", len(scr.ch), len(cand.wake), len(d1.wake))
+	}
+	if h.Count() != 1 || h.DeviceStreams() != 1 || h.Dropped() != 0 {
+		t.Fatalf("화면 %d 기기 자리 %d 버림 %d(화면 아닌 구독에 밀면 버림이 는다)", h.Count(), h.DeviceStreams(), h.Dropped())
+	}
+	if _, err := h.Candidate(kim); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Candidate(kim); err != errStreamFull {
+		t.Fatalf("후보 상한 넘김 = %v", err)
+	}
+	h.Unsubscribe(cand)
+	d2 := dev(StreamOwner{Account: "kim", Machine: "m-other"})
+	d3 := dev(kim) // 기기 상한 2 - 아직 안 민다
+	select {
+	case <-d1.Done():
+		t.Fatal("상한 안에서 밀었다")
+	default:
+	}
+	c4, _ := h.Candidate(kim)
+	if _, err := h.Promote(c4); err != errStreamFull {
+		t.Fatalf("전체 자리 3 이 찼는데 승격 = %v", err)
+	}
+	for _, s := range []*Sub{d1, d2, d3} {
+		select {
+		case <-s.Done():
+			t.Fatal("자리가 찼을 때 밀었다")
+		default:
+		}
+	}
+	h.Unsubscribe(c4)
+	h.Cut(func(o StreamOwner) bool { return o.Machine == "m-other" }, reasonEvicted)
+	if h.DeviceStreams() != 3 {
+		t.Fatalf("끊겼으나 반환 안 한 자리 = %d (3)", h.DeviceStreams())
+	}
+	c6, _ := h.Candidate(kim)
+	if _, err := h.Promote(c6); err != errStreamFull {
+		t.Fatalf("끊겼으나 반환 안 한 처리기가 자리를 쥐었는데 승격 = %v", err)
+	}
+	h.Unsubscribe(c6)
+	h.Unsubscribe(d2)
+	c5, _ := h.Candidate(kim)
+	if n, err := h.Promote(c5); err != nil || n != 1 || d1.gate.ended() != reasonEvicted || d3.gate.ended() != "" {
+		t.Fatalf("기기 상한 밀기 = %d %v (가장 오래된 d1 만)", n, err)
+	}
+}
+
+// 쉬는 스트림은 풀 연결을 안 쥐고, 동시 깨움 20 에도 스트림 질의는 자리 수(2)를 넘지 않는다.
+func TestDeviceStreamPoolAndFanout(t *testing.T) {
+	f := newStreamFixture(t, nil, nil)
+	inUse := f.e.st.DB().Stats().InUse
+	var all []*devStream
+	for i := range 5 {
+		m := fmt.Sprintf("m-k%d", i)
+		tok := f.e.device(m, "kim")
+		for range 4 {
+			d, _ := f.open(t, tok)
+			all = append(all, d)
+		}
+	}
+	if n := f.e.st.DB().Stats().InUse; n > inUse {
+		t.Fatalf("쉬는 스트림 20 이 풀 연결을 쥐었다: %d → %d", inUse, n)
+	}
+	f.e.srv.streamPeak.Store(0)
+	n := f.ring(t, f.kim, "fan")
+	for i, d := range all {
+		if fr := d.next(t, fmt.Sprintf("깨움 %d", i), 3*time.Second); fr.id != fmt.Sprint(n) {
+			t.Fatalf("깨움 %d: %q", i, fr.raw)
+		}
+	}
+	if p := f.e.srv.streamPeak.Load(); p < 1 || p > int32(StreamDBSlotsDefault) {
+		t.Fatalf("동시 깨움 20 의 스트림 질의 최고 동시 수 %d (1..%d)", p, StreamDBSlotsDefault)
+	}
+
+}
+
+// 두 SSE 경로 모두 유휴 ping 두 번을 지나 산다(기기는 ping 마다 재인가도 지난다).
+func TestStreamsLiveThroughIdlePings(t *testing.T) {
+	f := newStreamFixture(t, func(o *Options) { o.Heartbeat = 150 * time.Millisecond }, nil)
+	dev, _ := f.open(t, f.kim)
+	scr := f.screen(t, f.lee)
+	for what, d := range map[string]*devStream{"기기": dev, "화면": scr} {
+		pings := 0
+		deadline := time.After(2 * time.Second)
+		for pings < 2 {
+			select {
+			case fr, ok := <-d.frames:
+				if !ok {
+					t.Fatalf("%s: 유휴 중에 끝났다", what)
+				}
+				if fr.comment == "ping" || fr.comment == "heartbeat" {
+					pings++
+				}
+			case <-deadline:
+				t.Fatalf("%s: ping %d 번뿐", what, pings)
+			}
+		}
+	}
+}
+
+// 재인가: 끊기 신호를 잃어도(억제) ping 의 재인가가 철회를 찾아 닫는다 - 마지막 성공 인가 뒤 데이터를 내는 시간은 재인가 주기 + 쓰기 기한을
+// 못 넘는다. 원장을 못 읽은 재인가가 두 번 잇달면 bye db.
+func TestDeviceStreamPingReauth(t *testing.T) {
+	tap := &signalTap{}
+	g := &stepGate{}
+	beat := 300 * time.Millisecond
+	f := newStreamFixture(t, func(o *Options) {
+		o.Heartbeat = beat
+		o.StreamWriteTimeout = 200 * time.Millisecond
+		o.Authenticator = g
+	}, func(e *env) {
+		g.inner = auth.NewGate(auth.ModeTransition, sharedToken, e.st, nil)
+		e.srv.dropSignal = tap.intercept
+	})
+	kim, _ := f.open(t, f.kim)
+	tap.set(func(sig store.CommitSignal) bool { return len(sig.Ends) > 0 })
+	t0 := time.Now()
+	f.revoke(t, "m-kim")
+	f.ring(t, f.kim2, "after-revoke")
+	rest, eof := kim.end(t, "신호 잃은 철회", 3*time.Second)
+	if byeOf(rest) != store.EndRevoked {
+		t.Fatalf("작별 = %q", byeOf(rest))
+	}
+	limit := beat + 200*time.Millisecond
+	for _, fr := range rest {
+		if fr.comment == "" && fr.at.Sub(t0) > limit {
+			t.Fatalf("철회 뒤 %v 에 데이터가 나갔다(상한 %v)", fr.at.Sub(t0), limit)
+		}
+	}
+	if d := eof.Sub(t0); d > beat+500*time.Millisecond {
+		t.Fatalf("ping 재인가가 철회를 %v 에 찾았다", d)
+	}
+	tap.set(nil)
+
+	lee, _ := f.open(t, f.lee)
+	g.set(nil, func(req auth.Request, d auth.Decision) auth.Decision {
+		if req.Authorization == "Bearer "+f.lee {
+			return auth.Decision{Unavailable: true, Reason: "시험이 꾸민 원장 장애"}
+		}
+		return d
+	})
+	rest, _ = lee.end(t, "재인가 두 번 실패", 3*time.Second)
+	g.set(nil, nil)
+	pings := 0
+	for _, fr := range rest {
+		if fr.comment == "ping" {
+			pings++
+		}
+	}
+	if byeOf(rest) != reasonDB || pings < 2 {
+		t.Fatalf("재인가 두 번 실패: 작별 %q ping %d", byeOf(rest), pings)
+	}
+}

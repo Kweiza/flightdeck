@@ -136,6 +136,8 @@ func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
 			}
 		}
 	}
+	// 받는 계정의 열린 기기 스트림을 커밋 뒤에 깨운다(stream.go) - 번호를 전역 잠금 안에서 냈으니 깨운 스트림이 읽는 「커서 뒤」에 이 행이 있다.
+	t.wakeAccounts(accounts)
 	return &NotifyRecord{ID: id, Targets: len(accounts)}, nil
 }
 

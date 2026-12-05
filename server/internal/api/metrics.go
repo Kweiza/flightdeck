@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
@@ -70,6 +71,27 @@ type MetricsSnapshot struct {
 	// 「잠금 줄이 길다」와 「연결이 모자라다」를 가르는 축이 이것이다(SQLite 때 BUSY 횟수의 자리).
 	// 영값이면(조립에 store 가 없는 시험) 0 으로 그린다.
 	DB store.DBStats
+
+	// Stream 은 기기 스트림(GET /api/v1/stream)의 계측이다.
+	Stream StreamMetrics
+}
+
+// StreamMetrics 는 기기 스트림의 계측이다. 히스토그램은 잠금 대기와 같은 칸(store.LockWaitBuckets)이다.
+type StreamMetrics struct {
+	// Devices 는 기기 스트림 자리 수다(반환 전 처리기 - gauge).
+	Devices int
+	// Closes 는 닫힘 사유별 수다(streamCloseReasons).
+	Closes map[string]uint64
+	// Evictions 는 같은 기기의 상한을 넘어 민 수다(밀기 - 따로 센다).
+	Evictions uint64
+	// Refused 는 머리 전 거절 수다(full).
+	Refused map[string]uint64
+	// Events 는 낸 프레임 수다(notify · resync).
+	Events map[string]uint64
+	// SignalFlush 는 커밋 뒤 신호 → 그 깨움이 낸 첫 프레임 flush 까지다(이름 그대로 - 행 커밋 → flush 가 아니다, 초기 재생은 표본 밖).
+	SignalFlush store.LockWait
+	// DBAcquire 는 스트림 DB 일의 자리 얻기(세마포어 대기 + 연결 획득)다.
+	DBAcquire store.LockWait
 }
 
 // RenderMetrics 는 스냅숏을 프로메테우스 텍스트 포맷으로 옮긴다. 순수 함수다.
@@ -156,6 +178,7 @@ func RenderMetrics(s MetricsSnapshot) string {
 	}
 
 	renderDBStats(&b, s.DB)
+	renderStream(&b, s.Stream)
 
 	b.WriteString("# HELP flightdeck_sse_subscribers 지금 붙어 있는 SSE 구독자 수\n")
 	b.WriteString("# TYPE flightdeck_sse_subscribers gauge\n")
@@ -193,21 +216,35 @@ func transportCodesOf(m map[string]uint64) []string {
 
 // renderDBStats 는 잠금 대기 히스토그램(공간별) · 잠금 못 얻음 · 연결 풀 대기를 쓴다.
 // 공간은 store.LockSpaces 전부를 늘 쓴다 - 안 쓴 공간이 빠지면 0 과 「안 잰다」가 섞인다.
+// writeHistogram 은 칸(store.LockWaitBuckets) 히스토그램 하나의 줄들이다. label 은 `lock="global"` 꼴이고 비면 라벨이 없다.
+func writeHistogram(b *strings.Builder, name, label string, w store.LockWait) {
+	pre, suf := "{", "}"
+	if label != "" {
+		pre, suf = "{"+label+",", "{"+label+"}"
+	} else {
+		suf = ""
+	}
+	var cum uint64
+	for i, le := range store.LockWaitBuckets {
+		cum += w.Buckets[i]
+		fmt.Fprintf(b, "%s_bucket%sle=\"%s\"} %d\n", name, pre, strconv.FormatFloat(le, 'g', -1, 64), cum)
+	}
+	fmt.Fprintf(b, "%s_bucket%sle=\"+Inf\"} %d\n", name, pre, w.Count)
+	fmt.Fprintf(b, "%s_sum%s %.6f\n", name, suf, w.Sum)
+	fmt.Fprintf(b, "%s_count%s %d\n", name, suf, w.Count)
+}
+
 func renderDBStats(b *strings.Builder, d store.DBStats) {
 	spaces := store.LockSpaces()
 	b.WriteString("# HELP flightdeck_tx_lock_wait_seconds 쓰기 트랜잭션이 잠금을 받기까지 기다린 시간(잠금 공간별)\n")
 	b.WriteString("# TYPE flightdeck_tx_lock_wait_seconds histogram\n")
 	for _, sp := range spaces {
-		w := d.Locks[sp]
-		var cum uint64
-		for i, le := range store.LockWaitBuckets {
-			cum += w.Buckets[i]
-			fmt.Fprintf(b, "flightdeck_tx_lock_wait_seconds_bucket{lock=\"%s\",le=\"%s\"} %d\n",
-				escapeLabel(string(sp)), strconv.FormatFloat(le, 'g', -1, 64), cum)
-		}
-		fmt.Fprintf(b, "flightdeck_tx_lock_wait_seconds_bucket{lock=\"%s\",le=\"+Inf\"} %d\n", escapeLabel(string(sp)), w.Count)
-		fmt.Fprintf(b, "flightdeck_tx_lock_wait_seconds_sum{lock=\"%s\"} %.6f\n", escapeLabel(string(sp)), w.Sum)
-		fmt.Fprintf(b, "flightdeck_tx_lock_wait_seconds_count{lock=\"%s\"} %d\n", escapeLabel(string(sp)), w.Count)
+		writeHistogram(b, "flightdeck_tx_lock_wait_seconds", `lock="`+escapeLabel(string(sp))+`"`, d.Locks[sp])
+	}
+	b.WriteString("# HELP flightdeck_db_begin_seconds 트랜잭션 시작(풀에서 연결 받기 + BEGIN 왕복)에 든 시간(종류별) - 풀 대기의 위 경계다\n")
+	b.WriteString("# TYPE flightdeck_db_begin_seconds histogram\n")
+	for _, k := range store.TxKinds() {
+		writeHistogram(b, "flightdeck_db_begin_seconds", `tx="`+k+`"`, d.Begins[k])
 	}
 	b.WriteString("# HELP flightdeck_tx_lock_not_acquired_total 잠금을 못 얻고 실패한 쓰기 트랜잭션 수(잠금 공간별). " +
 		"대기 상한 초과와 SQLite 의 교착 회피 즉시 반환을 함께 센다\n")
@@ -225,6 +262,35 @@ func renderDBStats(b *strings.Builder, d store.DBStats) {
 
 // escapeLabel 은 라벨 값을 노출 포맷 규칙대로 이스케이프한다. 순수 함수다.
 // 역슬래시·큰따옴표·개행 셋만 규칙에 있다.
+// renderStream 은 기기 스트림의 계측이다.
+func renderStream(b *strings.Builder, s StreamMetrics) {
+	b.WriteString("# HELP flightdeck_device_streams 지금 열린 기기 스트림 수(반환 전 처리기까지)\n")
+	b.WriteString("# TYPE flightdeck_device_streams gauge\n")
+	fmt.Fprintf(b, "flightdeck_device_streams %d\n", s.Devices)
+	b.WriteString("# HELP flightdeck_device_stream_closes_total 닫힌 기기 스트림 수(사유별)\n")
+	b.WriteString("# TYPE flightdeck_device_stream_closes_total counter\n")
+	for _, r := range streamCloseReasons {
+		fmt.Fprintf(b, "flightdeck_device_stream_closes_total{reason=%q} %d\n", r, s.Closes[r])
+	}
+	b.WriteString("# HELP flightdeck_device_stream_evictions_total 같은 기기의 상한을 넘어 민 기기 스트림 수\n")
+	b.WriteString("# TYPE flightdeck_device_stream_evictions_total counter\n")
+	fmt.Fprintf(b, "flightdeck_device_stream_evictions_total %d\n", s.Evictions)
+	b.WriteString("# HELP flightdeck_device_stream_refused_total 머리 전에 거절한 기기 스트림 수(사유별)\n")
+	b.WriteString("# TYPE flightdeck_device_stream_refused_total counter\n")
+	fmt.Fprintf(b, "flightdeck_device_stream_refused_total{reason=\"full\"} %d\n", s.Refused["full"])
+	b.WriteString("# HELP flightdeck_device_stream_events_total 기기 스트림이 낸 프레임 수(종류별)\n")
+	b.WriteString("# TYPE flightdeck_device_stream_events_total counter\n")
+	for _, k := range []string{"notify", "resync"} {
+		fmt.Fprintf(b, "flightdeck_device_stream_events_total{kind=%q} %d\n", k, s.Events[k])
+	}
+	b.WriteString("# HELP flightdeck_device_stream_signal_flush_seconds 커밋 뒤 신호에서 그 깨움이 낸 첫 프레임 flush 까지(행 커밋 → flush 가 아니다)\n")
+	b.WriteString("# TYPE flightdeck_device_stream_signal_flush_seconds histogram\n")
+	writeHistogram(b, "flightdeck_device_stream_signal_flush_seconds", "", s.SignalFlush)
+	b.WriteString("# HELP flightdeck_device_stream_db_acquire_seconds 기기 스트림 DB 일의 자리 얻기(세마포어 대기 + 연결 획득)\n")
+	b.WriteString("# TYPE flightdeck_device_stream_db_acquire_seconds histogram\n")
+	writeHistogram(b, "flightdeck_device_stream_db_acquire_seconds", "", s.DBAcquire)
+}
+
 func escapeLabel(v string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(v)
 }
@@ -271,6 +337,52 @@ func (m *metrics) incTransportRefused(code string) {
 // incPrincipal 은 게이트를 지난 요청 1건을 그 주체 갈래로 센다.
 func (m *metrics) incPrincipal(k auth.Kind) { m.mu.Lock(); m.snap.Principals[k]++; m.mu.Unlock() }
 
+// 기기 스트림 계측. 지도는 처음 쓸 때 만든다.
+func (m *metrics) streamClosed(reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.snap.Stream.Closes == nil {
+		m.snap.Stream.Closes = map[string]uint64{}
+	}
+	m.snap.Stream.Closes[reason]++
+}
+
+func (m *metrics) streamRefused(reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.snap.Stream.Refused == nil {
+		m.snap.Stream.Refused = map[string]uint64{}
+	}
+	m.snap.Stream.Refused[reason]++
+}
+
+func (m *metrics) streamEvent(kind string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.snap.Stream.Events == nil {
+		m.snap.Stream.Events = map[string]uint64{}
+	}
+	m.snap.Stream.Events[kind]++
+}
+
+func (m *metrics) streamEvicted(n int) {
+	m.mu.Lock()
+	m.snap.Stream.Evictions += uint64(n)
+	m.mu.Unlock()
+}
+
+func (m *metrics) streamFlushed(d time.Duration) {
+	m.mu.Lock()
+	m.snap.Stream.SignalFlush.Observe(d.Seconds())
+	m.mu.Unlock()
+}
+
+func (m *metrics) streamAcquired(d time.Duration) {
+	m.mu.Lock()
+	m.snap.Stream.DBAcquire.Observe(d.Seconds())
+	m.mu.Unlock()
+}
+
 // transportRefused 는 전송 거절 계수(이유 코드 → 수)의 사본이다 - 관리 화면의 설정 표가 읽는다(transportSettings). /metrics 의 snapshot 과
 // 같은 잠금 · 같은 맵이라 두 표면의 수가 갈리지 않는다.
 func (m *metrics) transportRefused() map[string]uint64 {
@@ -298,6 +410,9 @@ func (m *metrics) snapshot(sseSubs int, sseDropped uint64) MetricsSnapshot {
 		IdemConflicts:    m.snap.IdemConflicts,
 		SSEDropped:       sseDropped,
 		SSESubs:          sseSubs,
+		Stream: StreamMetrics{Closes: maps.Clone(m.snap.Stream.Closes), Evictions: m.snap.Stream.Evictions,
+			Refused: maps.Clone(m.snap.Stream.Refused), Events: maps.Clone(m.snap.Stream.Events),
+			SignalFlush: m.snap.Stream.SignalFlush, DBAcquire: m.snap.Stream.DBAcquire},
 	}
 	for k, v := range m.snap.Requests {
 		out.Requests[k] = v

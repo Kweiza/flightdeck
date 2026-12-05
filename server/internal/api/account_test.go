@@ -293,13 +293,18 @@ func openStream(t *testing.T, ts *httptest.Server, path string, opts ...reqOpt) 
 		t.Fatalf("구독이 %d 다", resp.StatusCode)
 	}
 	br := bufio.NewReader(resp.Body)
-	if first := readFrame(t, br); !strings.HasPrefix(first, ": connected") {
+	first := readFrame(t, br)
+	if !strings.HasPrefix(first, ": connected") && !strings.HasPrefix(first, ": bye") {
 		t.Fatalf("구독 성립 줄이 %q 다", first)
 	}
 	s := &stream{done: make(chan string, 1)}
 	go func() {
 		rest, _ := io.ReadAll(br)
 		resp.Body.Close()
+		if strings.HasPrefix(first, ": bye") {
+			// 성립 줄을 쓰기 전에 끝이 표시됐다 - 프레임 관문은 끝 뒤에 성립 줄도 시작하지 않는다. 첫 줄이 작별이다.
+			rest = append([]byte(first+"\n"), rest...)
+		}
 		s.done <- string(rest)
 	}()
 	return s

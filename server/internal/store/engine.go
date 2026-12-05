@@ -774,6 +774,32 @@ func (r *row) Scan(dest ...any) error {
 // Err 는 질의 오류다(*sql.Row.Err 와 같다). 순회 · 닫기의 오류는 Scan 이 낸다.
 func (r *row) Err() error { return r.err }
 
+// pinned 는 풀에서 쥔 연결 하나의 읽기 면이다(기기 스트림의 단발 읽기 - Store.StreamRead). 트랜잭션도 잠금도 없다. 문장은 감싸개(query)를
+// 지난다. 다 쓰면 Close 로 풀에 돌려준다.
+type pinned struct {
+	raw *sql.Conn
+	eng engine
+}
+
+// pin 은 풀에서 연결 하나를 쥔다(자리가 없으면 ctx 가 끝날 때까지 기다린다).
+func (c *conn) pin(ctx context.Context) (pinned, error) {
+	raw, err := c.raw.Conn(ctx)
+	if err != nil {
+		return pinned{}, c.eng.connFault(err)
+	}
+	return pinned{raw: raw, eng: c.eng}, nil
+}
+
+func (p pinned) QueryContext(ctx context.Context, q string, args ...any) (*rowSet, error) {
+	return p.eng.query(ctx, p.raw, q, args)
+}
+
+func (p pinned) QueryRowContext(ctx context.Context, q string, args ...any) *row {
+	return rowOf(p.QueryContext(ctx, q, args...))
+}
+
+func (p pinned) Close() error { return p.raw.Close() }
+
 // txConn 은 진행 중인 트랜잭션의 핸들이다. begin 만 만든다.
 type txConn struct {
 	raw *sql.Tx
@@ -1157,6 +1183,9 @@ func (s *Store) begin(ctx context.Context, sp txSpec) (*txConn, error) {
 	start := time.Now()
 	raw, err := h.BeginTx(ctx, eng.txOptions(sp.kind))
 	err = eng.connFault(err)
+	if err == nil {
+		s.begins.observe(sp.kind, time.Since(start))
+	}
 	var tx *txConn
 	if err == nil {
 		tx = &txConn{raw: raw, eng: eng}
@@ -1214,10 +1243,58 @@ type LockWait struct {
 	NotAcquired uint64
 }
 
+// beginMeter 는 트랜잭션 시작(BeginTx - 풀에서 연결 받기 + BEGIN 왕복)의 누산기다. 영값을 그대로 쓴다. 시작에 성공한 것만 센다 -
+// 그 값은 연결 풀 대기의 **위 경계**이지 풀 대기 자체가 아니다(BEGIN 왕복이 섞인다).
+type beginMeter struct {
+	mu sync.Mutex
+	m  map[string]*LockWait
+}
+
+// TxKinds 는 트랜잭션 시작 기록의 종류 이름이다(/metrics 의 tx 라벨 - 늘 셋 다 낸다).
+func TxKinds() []string { return []string{"write", "obs", "read"} }
+
+func (k txKind) String() string {
+	switch k {
+	case txObs:
+		return "obs"
+	case txRead:
+		return "read"
+	}
+	return "write"
+}
+
+func (b *beginMeter) observe(k txKind, d time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.m == nil {
+		b.m = map[string]*LockWait{}
+	}
+	w := b.m[k.String()]
+	if w == nil {
+		w = &LockWait{}
+		b.m[k.String()] = w
+	}
+	w.Observe(d.Seconds())
+}
+
+// Observe 는 잰 값 하나(초)를 칸에 넣는다. 잠금 대기 · 트랜잭션 시작 · api 의 스트림 지표가 같은 칸을 쓴다.
+func (w *LockWait) Observe(sec float64) {
+	w.Count++
+	w.Sum += sec
+	for i, le := range LockWaitBuckets {
+		if sec <= le {
+			w.Buckets[i]++
+			break
+		}
+	}
+}
+
 // DBStats 는 /metrics 에 실을 저장 계층 계측이다.
 type DBStats struct {
 	Engine string
 	Locks  map[LockSpace]LockWait
+	// Begins 는 트랜잭션 시작 시간의 기록이다(TxKinds 마다, NotAcquired 는 안 쓴다).
+	Begins map[string]LockWait
 	// PoolWaits · PoolWaitSeconds 는 연결 풀에서 연결을 기다린 횟수와 시간 합이다(database/sql 이 센다).
 	PoolWaits       int64
 	PoolWaitSeconds float64
@@ -1248,15 +1325,7 @@ func (l *lockMeter) observe(space LockSpace, d time.Duration, err error) {
 		w.NotAcquired++
 		return
 	}
-	sec := d.Seconds()
-	w.Count++
-	w.Sum += sec
-	for i, le := range LockWaitBuckets {
-		if sec <= le {
-			w.Buckets[i]++
-			break
-		}
-	}
+	w.Observe(d.Seconds())
 }
 
 // DBStats 는 지금까지의 계측 사본이다.
@@ -1271,6 +1340,16 @@ func (s *Store) DBStats() DBStats {
 		}
 	}
 	s.locks.mu.Unlock()
+	out.Begins = map[string]LockWait{}
+	s.begins.mu.Lock()
+	for _, k := range TxKinds() {
+		if w := s.begins.m[k]; w != nil {
+			out.Begins[k] = *w
+		} else {
+			out.Begins[k] = LockWait{}
+		}
+	}
+	s.begins.mu.Unlock()
 	st := s.db.raw.Stats()
 	out.PoolWaits, out.PoolWaitSeconds = st.WaitCount, st.WaitDuration.Seconds()
 	return out

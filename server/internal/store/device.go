@@ -475,6 +475,13 @@ func issueDeviceCodeRow(t *Tx, codeHash, machineID string) error {
 // attachDeviceToken 은 있는 기기 행에 새 토큰을 단다. 철회된 행은 바꾸지 않는다(`revoked_at IS NULL`) - 판정이 그 행을 이 길로 안
 // 보내도 이 술어가 따로 선다(TestDeviceCodePredicatesStandAlone 이 앞 판정 없이 이것만 잰다). 철회 표지는 건드리지 않는다.
 func attachDeviceToken(t *Tx, machineID, account, name, token, origin, stamp string) error {
+	// 덮어쓸 옛 지문을 같은 Tx(전역 쓰기 잠금 안)에서 읽는다 - 커밋 뒤 그 지문의 스트림만 끊는다(EndDeviceToken). 행이 없거나 철회됐으면
+	// 아래 UPDATE 가 0 행이라 되감기고, 토큰이 없던 행은 끊을 것이 없다.
+	var old sql.NullString
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT token_hash FROM machine WHERE id = ? AND revoked_at IS NULL`, machineID).Scan(&old); err != nil &&
+		!errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("옛 기기 토큰 조회 실패: %w", err)
+	}
 	res, err := t.tx.ExecContext(t.ctx, `
 		UPDATE machine SET account_id = ?, name = ?, token_hash = ?, token_prefix = ?, token_origin = ?, issued_at = ?, last_seen = ?
 		WHERE id = ? AND revoked_at IS NULL`, account, name, auth.Hash(token), auth.Prefix(token), nullStr(origin), stamp, stamp, machineID)
@@ -483,6 +490,9 @@ func attachDeviceToken(t *Tx, machineID, account, name, token, origin, stamp str
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return refused(RefuseDeviceRevoked, "그 기기 행이 그사이 철회됐다 - fd login 을 다시 해라")
+	}
+	if old.String != "" {
+		t.EndCredential(CredentialEnd{Kind: EndDeviceToken, ID: machineID, Token: old.String, Reason: EndReplaced})
 	}
 	return nil
 }

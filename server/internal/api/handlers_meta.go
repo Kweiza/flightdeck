@@ -263,6 +263,7 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // handleMetrics 는 프로메테우스 텍스트 포맷을 직접 쓴다(의존성 0).
 func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	snap := s.met.snapshot(s.hub.Count(), s.hub.Dropped())
+	snap.Stream.Devices = s.hub.DeviceStreams()
 	// 파생 비용은 service 계층이 센다(비싼 일이 거기 있으므로). 표면은 옮기기만 한다.
 	// svc 가 nil 인 조립이 시험에 있으므로 그 축은 0 으로 남긴다 — 0 과 "안 잰다"를
 	// 여기서 가르지 않는 이유는, 그 조립에는 파생을 돌릴 경로 자체가 없어서다.
@@ -377,16 +378,17 @@ func (s *server) handleNotices(w http.ResponseWriter, r *http.Request) {
 // 구독 해제를 defer 에 두고, 쓰기 실패도 전부 반환으로 접는다 —
 // 여기서 새는 고루틴은 세션 수만큼 누적되고 그 사실은 어디에도 안 남는다.
 //
-// ★ 자격증명은 **구독을 건 뒤에 한 번 더** 잰다. 철회 · 끄기 · 로그아웃은 커밋한 뒤 Hub.Cut 으로 열린 스트림을 고르는데, 게이트의
-// 판정과 Subscribe 사이에 그 커밋 · Cut 이 끼면 Cut 은 아직 없는 구독을 못 고르고 이 스트림은 철회된 자격증명으로 계속 받는다.
-// 구독 뒤에 다시 재면 철회 커밋이 재기 전이면 여기서 거절되고, 잰 뒤면 Cut 이 이미 걸린 구독을 고른다 - 틈이 없다.
+// ★ 자격증명은 **구독을 건 뒤에 한 번 더** 잰다. 철회 · 끄기 · 로그아웃은 커밋 뒤 신호(onCommit → Hub.Cut)로 열린 스트림을 고르는데,
+// 게이트의 판정과 Subscribe 사이에 그 커밋이 끼면 신호는 아직 없는 구독을 못 고르고 이 스트림은 철회된 자격증명으로 계속 받는다.
+// 구독 뒤에 다시 재면 철회 커밋이 재기 전이면 여기서 거절되고, 잰 뒤면 신호가 이미 걸린 구독을 고른다 - 틈이 없다.
 // 화면 세션은 만료 시각에 스스로 닫는다(Principal.ExpiresAt) - 열린 스트림에는 게이트가 만료를 다시 볼 다음 요청이 없다.
 //
-// ★ 무엇을 쓰든 쓰기 직전에 종료 · 철회 · 만료를 먼저 본다(streamEnding). 끝낼 사유가 선 뒤에는 데이터를 한 줄도 안 낸다.
+// ★ 모든 쓰기는 프레임 관문(frameGate)을 지난다: 끝 표시 뒤에는 한 줄도 시작하지 않고, 진행 중 쓰기는 끝 표시가 기한을 당겨 깬다. 쓰기마다
+// 기한(StreamWriteTimeout)이 있어 읽지 않는 피어도 처리기를 붙들지 못한다.
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
 
-	// 주체는 게이트가 실었다. 철회 · 끄기 · 로그아웃이 이 열쇠로 이 스트림을 고른다(Hub.Cut).
+	// 주체는 게이트가 실었다. 철회 · 끄기 · 로그아웃의 커밋 뒤 신호가 이 열쇠로 이 스트림을 고른다(Hub.Cut).
 	who, _ := auth.FromContext(r.Context())
 	subscriber := s.hub.Subscribe(project, OwnerOf(who))
 	defer s.hub.Unsubscribe(subscriber)
@@ -402,14 +404,13 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		defer t.Stop()
 		expired = t.C
 	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no") // nginx 가 버퍼링하면 하트비트가 죽는다
+	gate := subscriber.gate
+	if err := gate.attach(http.NewResponseController(w)); err != nil {
+		s.streamUnsupported(w, r, err)
+		return
+	}
+	streamHeaders(w)
 	w.WriteHeader(http.StatusOK)
-
-	rc := http.NewResponseController(w)
 
 	// 첫 줄을 즉시 보낸다 — 구독이 성립했다는 사실 자체가 소비자에게 필요한 신호다.
 	//
@@ -417,34 +418,45 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	// "아무 일도 없다"인지 "필터가 아무것도 안 맞춘다"인지 구분되지 않는다 —
 	// 프로젝트 이름 오타 하나로 영원히 조용한 스트림을 정상으로 읽게 된다.
 	// 알려진 프로젝트인지도 함께 본다: 모르는 이름이면 그 사실이 첫 줄에 뜬다.
-	if _, err := io.WriteString(w, ": connected "+s.subscriptionScope(r.Context(), project)+"\n\n"); err != nil {
-		return
-	}
-	if err := rc.Flush(); err != nil {
-		s.log.WarnContext(r.Context(), "SSE 플러시 실패 — 구독을 끊는다", "error", err.Error())
-		return
-	}
+	out := []byte(": connected " + s.subscriptionScope(r.Context(), project) + "\n\n")
 
 	beat := time.NewTicker(s.opt.Heartbeat)
 	defer beat.Stop()
 
 	for {
-		var out []byte
+		// ★ 쓰기 직전에 끝낼 사유를 **먼저** 본다(streamEnding). select 는 준비된 갈래 중 무작위로 고르므로, 종료 · 만료와 프레임이 함께
+		// 준비돼 있으면 프레임을 고르기도 한다 - 그러면 만료된 자격증명으로 데이터가 한 번 더 나가고, 버퍼에 프레임이 쌓여 있으면 종료
+		// 통지를 받고도 버퍼 길이(기본 32)만큼 더 쓴다. 철회 · 끄기 · 밀기 · 드레인의 끝 표시는 관문이 같은 잠금에서 가른다.
+		if bye := s.streamEnding(gate, expiresAt); bye != "" {
+			gate.end(bye)
+			gate.bye(w, screenBye(gate.ended()))
+			return
+		}
+		ended, err := gate.write(w, out, s.opt.StreamWriteTimeout)
+		if ended != "" {
+			gate.bye(w, screenBye(ended))
+			return
+		}
+		if err != nil {
+			return
+		}
 		select {
 		case <-s.draining:
 			// 서버가 종료 중이다 — 클라이언트 절단과 **다른 사실**이고, 그래서
 			// 다른 채널로 온다(api.go 의 draining 주석).
-			sayBye(w, rc, byeDraining)
+			gate.end(reasonDraining)
+			gate.bye(w, screenBye(gate.ended()))
 			return
 		case <-r.Context().Done():
 			return // 클라이언트가 끊었다
-		case <-subscriber.Cut():
-			// 이 주체의 자격증명이 철회됐다(기기 철회 · 계정 끄기 · 로그아웃). 다시 붙으면 게이트가 401 을 낸다.
-			sayBye(w, rc, byeRevoked)
+		case <-subscriber.Done():
+			// 이 주체의 자격증명이 끝났다(기기 철회 · 계정 끄기 · 로그아웃 · 토큰 교체 · 역할 바꾸기) 또는 서버 종료. 다시 붙으면 게이트가 가른다.
+			gate.bye(w, screenBye(gate.ended()))
 			return
 		case <-expired:
 			// 화면 세션이 만료됐다. 다시 붙으면 게이트가 401(로그인 폼)을 낸다.
-			sayBye(w, rc, byeExpired)
+			gate.end(reasonExpired)
+			gate.bye(w, screenBye(gate.ended()))
 			return
 		case <-beat.C:
 			out = heartbeatLine
@@ -459,64 +471,53 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			out = frame
 		}
-		// ★ 쓰기 직전에 끝낼 사유를 **먼저** 본다(streamEnding). select 는 준비된 갈래 중 무작위로 고르므로, 종료 · 철회 · 만료와
-		// 프레임이 함께 준비돼 있으면 프레임을 고르기도 한다 - 그러면 철회된(만료된) 자격증명으로 데이터가 한 번 더 나가고, 버퍼에
-		// 프레임이 쌓여 있으면 종료 통지를 받고도 버퍼 길이(기본 32)만큼 더 쓴다(읽지 않는 피어면 그 자리에서 막힌다).
-		if bye := s.streamEnding(subscriber, expiresAt); bye != "" {
-			sayBye(w, rc, bye)
-			return
-		}
-		if _, err := w.Write(out); err != nil {
-			return
-		}
-		if err := rc.Flush(); err != nil {
-			return
-		}
 	}
 }
 
-// 스트림을 닫는 작별 줄들이다. 주석 줄(`:`)이라 소비자는 무시하고 재연결한다(sayBye 의 ★).
+// 화면 스트림을 닫는 작별 줄들이다. 주석 줄(`:`)이라 소비자(EventSource)는 무시하고 재연결한다 - 이 줄을 읽는 것은 `curl -N` 으로 보는
+// 운영자와 시험이고, 그 둘에게 「서버가 내려갔다」와 「자격증명이 끝났다」를 가른다. 보장하지 않는다(frameGate.bye).
 const (
 	byeDraining = ": bye 서버가 종료한다 — 재연결하면 이어진다\n\n"
 	byeRevoked  = ": bye 자격증명이 철회됐다 - 다시 로그인해라\n\n"
+	byeReplaced = ": bye 이 기기의 토큰이 새것으로 바뀌었다 - 새 토큰으로 다시 붙어라\n\n"
+	byeReauth   = ": bye 계정의 역할이 바뀌었다 - 다시 붙으면 새 역할로 받는다\n\n"
 	byeExpired  = ": bye 세션이 만료됐다 - 다시 로그인해라\n\n"
 )
 
-var heartbeatLine = []byte(": heartbeat\n\n")
-
-// streamEnding 은 이 스트림을 지금 닫아야 하는 사유의 작별 줄이다. 없으면 빈 글이다. 막지 않는다.
-//
-// 셋을 본다: 서버 종료(draining) · 자격증명 철회(Cut) · 화면 세션 만료(만료 시각). 만료는 타이머가 아니라 **시각**으로 잰다 -
-// 타이머가 아직 안 울린 찰나에 프레임이 먼저 오면 타이머 채널만 봐서는 만료를 못 본다.
-func (s *server) streamEnding(sub *Sub, expiresAt time.Time) string {
-	select {
-	case <-s.draining:
+// screenBye 는 끝 사유의 화면 작별 줄이다. 순수 함수다. 모르는 사유는 철회로 읽는다(다시 붙으면 게이트가 가른다).
+func screenBye(reason string) string {
+	switch reason {
+	case reasonDraining:
 		return byeDraining
-	case <-sub.Cut():
-		return byeRevoked
-	default:
-	}
-	if !expiresAt.IsZero() && !s.now().Before(expiresAt) {
+	case store.EndReplaced:
+		return byeReplaced
+	case store.EndReauth:
+		return byeReauth
+	case reasonExpired:
 		return byeExpired
 	}
-	return ""
+	return byeRevoked
 }
 
-// sayBye 는 종료 사유를 와이어에 한 줄 남긴다.
+var heartbeatLine = []byte(": heartbeat\n\n")
+
+// streamEnding 은 이 스트림을 지금 닫아야 하는 사유다. 없으면 빈 글이다. 막지 않는다.
 //
-// ★ **이 줄이 닿는 곳을 정확히 적는다 — 대시보드가 아니다.** SSE 규약상 `:` 로 시작하는
-// 줄은 파서가 버리므로 `EventSource` 의 어떤 핸들러에도 안 간다. 유일한 프로덕션 소비자인
-// 대시보드가 보는 것은 이 줄이 있든 없든 EOF → `onerror` 하나이고, 그쪽 판별력은 안 바뀐다.
-// 이 줄을 읽는 것은 **`curl -N` 으로 스트림을 보는 운영자와 시험**이다. 그 둘에게는 값이
-// 있다: 조용한 EOF 는 "서버가 내려갔다"와 "이벤트가 안 온다"를 안 가르는데 이 줄은 가른다.
-// 와이어 계약은 안 바뀐다(주석 줄이라 소비자가 안전하게 무시하고 재연결한다).
-//
-// 오류는 삼킨다. 이미 나가는 길이고, 여기서 할 수 있는 다른 일이 없다.
-func sayBye(w io.Writer, rc *http.ResponseController, line string) {
-	if _, err := io.WriteString(w, line); err != nil {
-		return
+// 셋을 본다: 서버 종료(draining) · 끝 표시(끊기 · 드레인 - 관문) · 화면 세션 만료(만료 시각). 만료는 타이머가 아니라 **시각**으로 잰다 -
+// 타이머가 아직 안 울린 찰나에 프레임이 먼저 오면 타이머 채널만 봐서는 만료를 못 본다.
+func (s *server) streamEnding(g *frameGate, expiresAt time.Time) string {
+	select {
+	case <-s.draining:
+		return reasonDraining
+	default:
 	}
-	_ = rc.Flush()
+	if r := g.ended(); r != "" {
+		return r
+	}
+	if !expiresAt.IsZero() && !s.now().Before(expiresAt) {
+		return reasonExpired
+	}
+	return ""
 }
 
 // handleUnmatched 는 라우트를 못 맞춘 요청에 JSON 으로 답한다.

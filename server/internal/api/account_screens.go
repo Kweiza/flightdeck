@@ -359,9 +359,6 @@ func (s *server) handleResetConsume(w http.ResponseWriter, r *http.Request) {
 		s.screenFail(w, r, err, "/", "처음으로")
 		return
 	}
-	for _, h := range got.EndedSessions {
-		s.hub.Cut(CutWebSession(h))
-	}
 	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie, int(auth.SessionTTL/time.Second))
 	s.renderResult(w, r, http.StatusOK, "암호를 정했다",
 		fmt.Sprintf("%s 계정의 암호를 바꾸고 로그인했다. 다른 브라우저의 로그인은 모두 끝났다.", got.Login), "/", "보드")
@@ -707,10 +704,6 @@ func (s *server) handleAdminAccountRole(w http.ResponseWriter, r *http.Request) 
 		s.screenFail(w, r, err, AdminPath, "관리")
 		return
 	}
-	if res.Changed {
-		// 열린 스트림의 주체는 옛 역할을 쥐고 있다 - 끊어 다시 붙게(게이트가 새 역할을 읽는다).
-		s.hub.Cut(CutAccount(id))
-	}
 	s.adminDone(w, r, pick(res.Changed, "role", "role-unchanged"), "")
 }
 
@@ -735,9 +728,6 @@ func (s *server) handleAdminAccountDisable(w http.ResponseWriter, r *http.Reques
 		s.screenFail(w, r, err, AdminPath, "관리")
 		return
 	}
-	if disable && res.Changed {
-		s.hub.Cut(CutAccount(id))
-	}
 	s.adminDone(w, r, pick(!res.Changed, "disable-unchanged", pick(disable, "disabled", "enabled")), "")
 }
 
@@ -753,7 +743,6 @@ func (s *server) handleAdminDeviceRevoke(w http.ResponseWriter, r *http.Request)
 		s.screenFail(w, r, err, AdminPath, "관리")
 		return
 	}
-	s.hub.Cut(CutMachine(id))
 	s.adminDone(w, r, pick(res.Changed, "device-revoked", "device-unchanged"), "")
 }
 

@@ -359,6 +359,15 @@ workers never get it, and neither does a reply served from the cache while the s
 - REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
   `POST /api/v1/notifications/{id}/ack`, and the new inbox `GET /api/v1/inbox?project=P&view=notifications`. `/api/v1/inbox`
   without the marker keeps its old reply (the board reads it).
+- Device stream: `GET /api/v1/stream` (account device tokens only) pushes your account's new notifications over SSE. The first
+  frame is always `ready` (cursor, ping interval, retry interval), then one `notify` line per new notification (`id`, `project`,
+  `item`, `ring_by` - no body), and `: ping` every 20 seconds. Reconnect with the last `id` you got as `Last-Event-ID` and the open
+  notifications from the gap come again in id order (more than 200, or a cursor ahead of the server, gives one `resync` line -
+  reconcile with the full unacknowledged list). The stream is a hint: the unacknowledged list is the source of truth, so reconcile
+  with it on every connect. Revoking the device, replacing its token or disabling the account cuts open streams within a second of
+  the commit, and the same token cannot reconnect (401). A role change cuts them too, but the same token reconnects. One device keeps
+  at most four streams; a fifth pushes out the oldest. When the server's stream slots are full the answer is 503 `stream_full` with
+  `Retry-After`. Server-side counts are the `flightdeck_device_stream*` and `flightdeck_db_begin_seconds` series in `/metrics`.
 
 ### 4 skills
 

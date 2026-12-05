@@ -243,21 +243,28 @@ func TestSubscriptionScopeDistinguishesSilenceFromBadFilter(t *testing.T) {
 	e := newEnv(t, nil)
 	e.openSession("cc-1")
 
-	// ★ SSE 핸들러는 클라이언트가 끊을 때까지 돈다. 레코더는 스스로 안 끊기므로
-	//   요청 컨텍스트로 끊는다 — 안 그러면 이 시험이 영원히 멈춘다(실제로 그랬다).
+	// ★ SSE 핸들러는 클라이언트가 끊을 때까지 돈다 - 첫 줄을 읽고 본문을 닫아 끊는다. 레코더가 아니라 실제 서버다: 스트림은 쓰기 기한을
+	//   거는 응답만 연다(레코더는 기한을 못 걸어 500 이다 - frameGate.attach).
+	ts := httptest.NewServer(e.h) // 루프백 직접 연결 - 토큰 없는 전환 조립이 무인증으로 받는다
+	t.Cleanup(ts.Close)
 	first := func(q string) string {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/events"+q, nil).WithContext(ctx)
-		req.RemoteAddr = "127.0.0.1:54321" // 토큰 없는 전환 조립 - 루프백 직접 연결만 무인증으로 받는다
-		w := httptest.NewRecorder()
-		e.h.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("구독이 %d 다(%s)", w.Code, q)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events"+q, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		line, _, _ := strings.Cut(w.Body.String(), "\n")
-		return line
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("구독이 %d 다(%s)", resp.StatusCode, q)
+		}
+		line, _ := bufio.NewReader(resp.Body).ReadString('\n')
+		return strings.TrimSuffix(line, "\n")
 	}
 
 	none := first("")

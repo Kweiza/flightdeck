@@ -111,6 +111,10 @@ type Store struct {
 	path  string
 	log   *slog.Logger
 	locks lockMeter
+	// begins 는 트랜잭션 시작(BeginTx = 연결 받기 + BEGIN 왕복)의 시간 기록이다(종류별). 풀 대기의 위 경계다.
+	begins beginMeter
+	// listeners 는 커밋 뒤 신호를 받는 쪽이다(stream.go 의 OnCommit).
+	listeners commitListeners
 	// pgLim 은 Postgres 연결에 건 상한이다(openPGWith). SQLite 는 0 값이다.
 	pgLim pgLimits
 
@@ -140,6 +144,9 @@ type Store struct {
 	// healthClock 은 시험의 끼움 자리다: 건강 문장의 남은 몫을 잴 때 time.Now 대신 불린다(at - 그 SET 의 이름 · healthClockStatement,
 	// 운영은 nil). SET 응답이 늦어 기한이 지난 것을 시간 대기 없이 꾸미는 길이 이것뿐이다.
 	healthClock func(at string) time.Time
+	// commitFault 는 시험의 끼움 자리다: 커밋이 **성공한 뒤** 불려 오류를 내면 그 커밋을 「보냈는데 답을 못 받았다」로 꾸민다(운영은 nil).
+	// 커밋 결과 불명 갈래(끊기는 보수적으로 · 깨움은 헛깨움)를 재는 길이 이것뿐이다.
+	commitFault func() error
 }
 
 // Tx 는 진행 중인 쓰기 트랜잭션이다.
@@ -181,6 +188,11 @@ type Tx struct {
 	//
 	// 그래서 버퍼에 모아 **커밋·롤백이 끝난 뒤** 별도 커넥션으로 흘린다. 두 성질을 다 지킨다.
 	deferred []pendingEvent
+
+	// wake · ends 는 커밋 뒤 신호의 재료다(stream.go): 알림 대상을 넣은 계정, 끝낸 자격증명. streamsCut 은 그 신호로 끊긴 스트림 수다.
+	wake       map[string]struct{}
+	ends       []CredentialEnd
+	streamsCut int
 }
 
 type pendingEvent struct {
@@ -563,11 +575,18 @@ func (s *Store) DB() *sql.DB { return s.db.raw }
 
 // Tx 는 fn 을 한 쓰기 트랜잭션 안에서 돌린다(전역 잠금). fn 이 오류를 내면 롤백하고 그 오류를 그대로 올린다.
 func (s *Store) Tx(ctx context.Context, fn func(*Tx) error) error {
+	_, err := s.txRun(ctx, fn)
+	return err
+}
+
+// txRun 은 Tx 이고 끝난 트랜잭션을 함께 돌려준다 - 커밋 뒤 신호의 결과(streamsCut)를 응답에 싣는 쓰기(철회 · 끄기)가 읽는다.
+func (s *Store) txRun(ctx context.Context, fn func(*Tx) error) (*Tx, error) {
 	t := &Tx{ctx: ctx, s: s}
-	return s.runTx(ctx, txSpec{kind: txWrite}, func(tx *txConn) error {
+	err := s.runTx(ctx, txSpec{kind: txWrite}, func(tx *txConn) error {
 		t.tx = tx
 		return fn(t)
-	}, t.flushDeferred)
+	}, t.finish)
+	return t, err
 }
 
 // ObsTx 는 관측 적재 트랜잭션의 면이다. 클로저가 업무 *Tx 대신 이것을 받는다.
@@ -595,14 +614,15 @@ func (s *Store) ObsTx(ctx context.Context, device, repo string, fn func(*ObsTx) 
 }
 
 // runTx 는 쓰기 트랜잭션 하나를 끝까지 돌린다(Tx · ObsTx 의 본체). body 가 트랜잭션 핸들을 받고,
-// after 는 커밋 · 롤백이 끝난 뒤 그 결말로 한 번 불린다(Tx 의 예약 이벤트 흘리기, 없으면 nil).
+// after 는 커밋 · 롤백이 끝난 뒤 그 결말(txOutcome - 커밋 · 확정 롤백 · 결과 불명)로 한 번 불린다(Tx 의 커밋 뒤 신호와 예약 이벤트
+// 흘리기, 없으면 nil).
 // 시작이 실패하면 body 도 after 도 안 불린다.
 //
 // 롤백 실패는 삼키지 않고 원래 오류에 합쳐 올린다 — 롤백이 실패하면 커넥션이 이상한 상태로
 // 풀에 돌아가므로, 그 사실이 안 남으면 뒤따르는 무관한 실패의 원인을 영영 못 찾는다.
 //
 // 끝에서 오류를 한 번 옮긴다(asFault): 잠금 대기 초과 · 직렬화 실패 · 교착 · 버려진 트랜잭션은 *TxFault 로 나간다.
-func (s *Store) runTx(ctx context.Context, sp txSpec, body func(*txConn) error, after func(committed bool)) error {
+func (s *Store) runTx(ctx context.Context, sp txSpec, body func(*txConn) error, after func(txOutcome)) error {
 	tx, err := s.begin(ctx, sp)
 	if err != nil {
 		return asFault(fmt.Errorf("트랜잭션 시작 실패: %w", err))
@@ -615,32 +635,43 @@ func (s *Store) runTx(ctx context.Context, sp txSpec, body func(*txConn) error, 
 	//   예약 이벤트는 여기서 흘리지 않는다(flushDeferred 의 ★).
 	defer func() { _ = tx.Rollback() }()
 	if after == nil {
-		after = func(bool) {}
+		after = func(txOutcome) {}
 	}
 	// abort 는 실패한 트랜잭션을 끝낸다. **롤백이 먼저이고 예약 이벤트는 그 뒤다.** 예약 이벤트는 별도 연결로 같은
 	// 전역 잠금을 잡고 쓰므로(Store.LogEvent), 이 트랜잭션이 열린 채 흘리면 자기 잠금을 잠금 대기 상한까지 기다리다
 	// 기록을 잃는다. 커밋 거절 갈래가 그렇다 - 망가진 트랜잭션(txConn.broken)의 커밋은 드라이버에 안 가서 트랜잭션이
 	// 열린 채 남는다. 롤백 뒤에 흘려야 실패한 시도가 원장에 남는다.
-	abort := func(err error) error {
+	abort := func(err error, o txOutcome) error {
 		rbErr := tx.Rollback()
-		after(false)
+		after(o)
 		if rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
 			return fmt.Errorf("%w (롤백도 실패: %v)", err, rbErr)
 		}
 		return err
 	}
 	if err := body(tx); err != nil {
-		return abort(asFault(err))
+		return abort(asFault(err), outcomeRolledBack)
 	}
-	if err := tx.Commit(); err != nil {
+	// 망가진 트랜잭션의 커밋은 드라이버에 안 간다(txConn.Commit) - 확정 롤백이다. 그 밖의 커밋 실패는 서버가 답한 거절만 확정 롤백이고
+	// 나머지는 결과 불명이다(commitOutcome).
+	sent := tx.broken == nil
+	err = tx.Commit()
+	if err == nil && s.commitFault != nil {
+		err = s.commitFault()
+	}
+	if err != nil {
 		// ★ 커밋 실패도 롤백이다. 여기를 true 로 두면 아무것도 안 쓴 트랜잭션이 원장에서
 		//   "썼다"고 말한다 — 롤백 갈래보다 되짚기 어려운 거짓이다(여기는 fn 이 오류를
 		//   안 냈으므로 service 쪽 실패 로그조차 안 남는다). Postgres 에서 클로저가 문장 오류를
 		//   삼키고 끝까지 가면 커밋이 ROLLBACK 으로 끝나 이 갈래로 온다(FaultAborted).
-		return abort(asFault(fmt.Errorf("커밋 실패: %w", err)))
+		o := outcomeRolledBack
+		if sent {
+			o = commitOutcome(err)
+		}
+		return abort(asFault(fmt.Errorf("커밋 실패: %w", err)), o)
 	}
 	tx.cells.report(ctx, s.log)
-	after(true)
+	after(outcomeCommitted)
 	return nil
 }
 

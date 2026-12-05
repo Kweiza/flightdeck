@@ -89,11 +89,11 @@ type RevokeResult struct {
 	ID string `json:"id"`
 	// Changed 가 거짓이면 이미 그 상태였다(원장 쓰기 0).
 	Changed bool `json:"changed"`
-	// StreamsCut 은 이 요청이 끊은 열린 스트림 수다.
+	// StreamsCut 은 이 요청의 커밋 뒤 신호가 끊은 열린 스트림 수다(store.Revocation.StreamsCut - 셈의 자리는 그 신호 하나).
 	StreamsCut int `json:"streams_cut"`
 }
 
-// handleRevokeDevice 는 기기 토큰을 철회하고 그 기기의 열린 스트림을 끊는다(POST /api/v1/devices/{id}/revoke).
+// handleRevokeDevice 는 기기 토큰을 철회한다(POST /api/v1/devices/{id}/revoke). 그 기기의 열린 스트림은 커밋 뒤 신호가 끊는다.
 func (s *server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	id := r.PathValue("id")
@@ -115,7 +115,7 @@ func (s *server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, RevokeResult{ID: id, Changed: res.Changed, StreamsCut: s.hub.Cut(CutMachine(id))})
+	s.writeJSON(w, r, http.StatusOK, RevokeResult{ID: id, Changed: res.Changed, StreamsCut: res.StreamsCut})
 }
 
 // errDenied 는 철회 판정(JudgeRevokeDevice)이 트랜잭션을 되감게 하는 표지다. 판정은 쓰기 Tx 안에서 다시 읽은 지금 주체로 한다
@@ -126,7 +126,7 @@ var errDenied = errors.New("주체가 이 기기를 철회할 수 없다")
 var revokeForbidden = forbidden("revoke_forbidden", "남의 기기는 관리자만 철회한다", "자기 기기는 그 기기의 계정으로 철회해라.")
 
 // handleSetAccountDisabled 는 계정을 끄거나 켠다(PATCH /api/v1/admin/accounts/{id}, 관리자만). 끄면 그 계정의 열린 스트림을
-// 모두 끊는다. 이 판이 받는 칸은 disabled 하나다 - 역할 바꾸기 · 암호 재설정 링크는 관리자 화면 단계의 몫이다.
+// 커밋 뒤 신호가 모두 끊는다. 이 판이 받는 칸은 disabled 하나다 - 역할 바꾸기 · 암호 재설정 링크는 관리자 화면 단계의 몫이다.
 func (s *server) handleSetAccountDisabled(w http.ResponseWriter, r *http.Request) {
 	p := principal(r)
 	if !p.Admin() {
@@ -153,9 +153,5 @@ func (s *server) handleSetAccountDisabled(w http.ResponseWriter, r *http.Request
 		s.fail(w, r, err)
 		return
 	}
-	cut := 0
-	if *req.Disabled {
-		cut = s.hub.Cut(CutAccount(id))
-	}
-	s.writeJSON(w, r, http.StatusOK, RevokeResult{ID: id, Changed: res.Changed, StreamsCut: cut})
+	s.writeJSON(w, r, http.StatusOK, RevokeResult{ID: id, Changed: res.Changed, StreamsCut: res.StreamsCut})
 }

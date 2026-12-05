@@ -278,6 +278,9 @@ func endAccountSessions(t *Tx, accountID string) ([]string, error) {
 	if _, err := t.tx.ExecContext(t.ctx, `DELETE FROM web_session WHERE account_id = ?`, accountID); err != nil {
 		return nil, fmt.Errorf("화면 세션 지우기 실패: %w", err)
 	}
+	for _, h := range ended {
+		t.EndCredential(CredentialEnd{Kind: EndWebSession, ID: h, Reason: EndRevoked})
+	}
 	return ended, nil
 }
 
@@ -324,6 +327,8 @@ func (s *Store) SetAccountRole(ctx context.Context, accountID, role string, by A
 			d.into(payload)
 		}
 		r.Changed = true
+		// 역할 바꾸기는 토큰을 철회하지 않는다 - 옛 역할을 쥔 열린 스트림만 끊고(reauth), 같은 자격증명으로 다시 붙으면 새 역할을 읽는다.
+		t.EndCredential(CredentialEnd{Kind: EndAccount, ID: accountID, Reason: EndReauth})
 		t.LogEvent("account.role", "", "", payload)
 		return nil
 	})

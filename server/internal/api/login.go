@@ -243,7 +243,7 @@ func (s *server) putCookie(w http.ResponseWriter, r *http.Request, name, value s
 
 // handleLogout 은 화면 세션을 끝내고 쿠키를 지운다.
 //
-// ★ 세션 쿠키면 원장의 행을 지우고(다음 요청부터 401), 커밋 뒤 그 세션의 열린 스트림(/events)을 끊는다. 옛 쿠키(FD_TOKEN)는
+// ★ 세션 쿠키면 원장의 행을 지우고(다음 요청부터 401), 커밋 뒤 신호가 그 세션의 열린 스트림(/events)을 끊는다. 옛 쿠키(FD_TOKEN)는
 // 이 브라우저의 쿠키만 지운다 - FD_TOKEN 자체는 유효한 채로 남는다(바꾸는 길은 FD_TOKEN 을 바꾸고 서버를 다시 띄우는 것).
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if s.refusedCrossSite(w, r, "로그아웃", "서버 보드 머리의 로그아웃 단추를 눌러라.") {
@@ -257,7 +257,6 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, r, err)
 				return
 			}
-			s.hub.Cut(CutWebSession(h))
 		}
 	}
 	// MaxAge<0 이 삭제다. 값도 비운다 — 둘 중 하나만 하면 브라우저에 따라 남는다.

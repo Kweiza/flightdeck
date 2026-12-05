@@ -323,8 +323,8 @@ func shownAgent(ua string) string {
 	return clip(strings.TrimSpace(ua), userAgentMax)
 }
 
-// EndWebSession 은 화면 세션 하나를 지운다(로그아웃). 계정 id 와 지웠는가를 돌려준다 - 지운 뒤 그 세션의 열린 스트림을 끊는
-// 것은 호출자(api)의 몫이다.
+// EndWebSession 은 화면 세션 하나를 지운다(로그아웃). 계정 id 와 지웠는가를 돌려준다 - 그 세션의 열린 스트림은 커밋 뒤 신호로 끊긴다
+// (EndCredential).
 func (s *Store) EndWebSession(ctx context.Context, idHash string) (accountID string, ended bool, err error) {
 	err = s.Tx(ctx, func(t *Tx) error {
 		err := t.tx.QueryRowContext(t.ctx, `SELECT account_id FROM web_session WHERE id_hash = ?`, idHash).Scan(&accountID)
@@ -338,6 +338,7 @@ func (s *Store) EndWebSession(ctx context.Context, idHash string) (accountID str
 			return fmt.Errorf("화면 세션 지우기 실패: %w", err)
 		}
 		ended = true
+		t.EndCredential(CredentialEnd{Kind: EndWebSession, ID: idHash, Reason: EndRevoked})
 		t.LogEvent("web_session.logout", "", "", map[string]any{"account_id": accountID})
 		return nil
 	})
@@ -348,10 +349,12 @@ func (s *Store) EndWebSession(ctx context.Context, idHash string) (accountID str
 // 철회 · 끄기
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Revocation 은 철회 · 끄기 한 번의 결과다. Changed 가 거짓이면 이미 그 상태였다(쓰기 0).
+// Revocation 은 철회 · 끄기 한 번의 결과다. Changed 가 거짓이면 이미 그 상태였다(쓰기 0). StreamsCut 은 그 커밋 뒤 신호로 끊긴 열린
+// 스트림 수다(stream.go - 셈의 자리는 그 신호 하나).
 type Revocation struct {
-	AccountID string
-	Changed   bool
+	AccountID  string
+	Changed    bool
+	StreamsCut int
 }
 
 // MachineOwner 는 기기 행의 계정이다(없는 기기 · 계정 없는 옛 머신이면 빈 글). 읽기만 한다 - 멱등 재생이 기기 철회의 인가를 지금
@@ -376,7 +379,7 @@ func (s *Store) MachineOwner(ctx context.Context, machineID string) (string, err
 func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Principal,
 	permit func(now auth.Principal, owner string) error, clock Clock) (Revocation, error) {
 	var r Revocation
-	err := s.Tx(ctx, func(t *Tx) error {
+	t, err := s.txRun(ctx, func(t *Tx) error {
 		now := atStamp(clock())
 		who, err := t.ActorNow(by, now)
 		if err != nil {
@@ -403,6 +406,8 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Pri
 		if !token.Valid {
 			return refused(RefuseNoDeviceToken, "이 기기에는 기기 토큰이 없다 - 철회할 것이 없다(FD_TOKEN 으로 붙는 기기는 FD_TOKEN 을 바꿔 끊는다)")
 		}
+		// 이미 철회된 기기도 끊는다 - 그 기기의 열린 스트림은 어느 쪽이든 자격이 없다(끊는 것은 안전하다).
+		t.EndCredential(CredentialEnd{Kind: EndMachine, ID: machineID, Reason: EndRevoked})
 		if revoked.Valid {
 			return nil
 		}
@@ -414,6 +419,7 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Pri
 		t.LogEvent("machine.revoke", "", "", map[string]any{"machine_id": machineID, "account_id": account.String, "by": who.AccountID})
 		return nil
 	})
+	r.StreamsCut = t.streamsCut
 	return r, err
 }
 
@@ -421,7 +427,7 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Pri
 // 관리할 사람이 없어진다. by 는 바꾼 주체다 - 쓰기 Tx 안에서 그 세션 · 역할을 다시 읽어 판정한다(RequireActor).
 func (s *Store) SetAccountDisabled(ctx context.Context, accountID string, disable bool, by Actor, clock Clock) (Revocation, error) {
 	r := Revocation{AccountID: accountID}
-	err := s.Tx(ctx, func(t *Tx) error {
+	t, err := s.txRun(ctx, func(t *Tx) error {
 		now := atStamp(clock())
 		who, err := t.RequireActor(by, now)
 		if err != nil {
@@ -435,6 +441,10 @@ func (s *Store) SetAccountDisabled(ctx context.Context, accountID string, disabl
 		}
 		if err != nil {
 			return fmt.Errorf("계정 조회 실패(id=%q): %w", clip(accountID, 64), err)
+		}
+		if disable {
+			// 이미 꺼진 계정도 끊는다(RevokeMachine 과 같은 까닭).
+			t.EndCredential(CredentialEnd{Kind: EndAccount, ID: accountID, Reason: EndRevoked})
 		}
 		if disabled.Valid == disable {
 			return nil
@@ -462,5 +472,6 @@ func (s *Store) SetAccountDisabled(ctx context.Context, accountID string, disabl
 		t.LogEvent(kind, "", "", payload)
 		return nil
 	})
+	r.StreamsCut = t.streamsCut
 	return r, err
 }

@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -49,6 +50,12 @@ type Options struct {
 	Heartbeat time.Duration
 	// SSEBuffer 는 구독자당 버퍼 이벤트 수다. 0 이면 32.
 	SSEBuffer int
+	// StreamWriteTimeout 은 SSE 프레임 하나(Write + Flush)의 쓰기 기한이다(화면 · 기기 둘 다). 0 이면 10초.
+	StreamWriteTimeout time.Duration
+	// DeviceStreamMax 는 서버 전체 기기 스트림(GET /api/v1/stream) 자리다(반환 전 처리기까지 센다). 0 이면 256.
+	DeviceStreamMax int
+	// StreamDBSlots 는 기기 스트림 DB 일(머리 · 쪽 읽기 · 재인가)의 동시 자리다. 0 이면 2.
+	StreamDBSlots int
 	// RatePerMinute 는 원격 주소당 분당 허용 요청 수다. **0 이면 한도가 없다.**
 	RatePerMinute int
 	// Burst 는 한도의 순간 허용치다. 0 이면 RatePerMinute.
@@ -117,6 +124,15 @@ func (o Options) withDefaults() Options {
 	}
 	if o.SSEBuffer <= 0 {
 		o.SSEBuffer = 32
+	}
+	if o.StreamWriteTimeout <= 0 {
+		o.StreamWriteTimeout = StreamWriteTimeoutDefault
+	}
+	if o.DeviceStreamMax <= 0 {
+		o.DeviceStreamMax = DeviceStreamMaxDefault
+	}
+	if o.StreamDBSlots <= 0 {
+		o.StreamDBSlots = StreamDBSlotsDefault
 	}
 	if o.MaxBodyBytes <= 0 {
 		o.MaxBodyBytes = 1 << 20
@@ -195,6 +211,14 @@ type server struct {
 
 	// gate 는 요청 → 주체 판정이다(Options.Authenticator 또는 기본 auth.Gate).
 	gate auth.Authenticator
+
+	// streamSem 은 기기 스트림 DB 일의 자리다(Options.StreamDBSlots). streamInflight · streamPeak 는 그 안의 동시 수와 최고치다(시험 · 진단).
+	streamSem      chan struct{}
+	streamInflight atomic.Int32
+	streamPeak     atomic.Int32
+	// dropSignal 은 시험의 끼움 자리다: 커밋 뒤 신호를 받자마자 불려 참이면 그 신호를 버린다(운영은 nil). 신호를 잃은 커밋을 전체 맞추기 ·
+	// ping 재인가가 메우는지 재는 길이다.
+	dropSignal func(store.CommitSignal) bool
 }
 
 // resolveRoute 는 이 요청의 라우트 라벨을 낸다.
@@ -226,7 +250,14 @@ func (s *server) resolveRoute(r *http.Request) string {
 // 없고 이 호출은 못 매달린다. 통지를 받은 핸들러가 실제로 나갔는지의 판정자는
 // srv.Shutdown 하나다("커넥션이 유휴가 됐는가"). 여기서 세지 않는다 — 판정자가 둘이면
 // 반드시 어긋나고, 그때 어느 쪽이 정본인지 말해 주는 것이 없다.
-func (s *server) Drain() { s.drainOnce.Do(func() { close(s.draining) }) }
+//
+// ★ 열린 스트림에 끝도 표시한다(Hub.EndAll) - select 에 앉은 처리기는 draining 채널로, 쓰기에서 막힌 처리기는 관문이 당긴 기한으로 나온다.
+func (s *server) Drain() {
+	s.drainOnce.Do(func() {
+		close(s.draining)
+		s.hub.EndAll(reasonDraining)
+	})
+}
 
 // Handler 는 조립된 표면이다 — http.Handler 이면서 **종료를 통지받는다.**
 //
@@ -302,15 +333,35 @@ func newServer(svc *service.Service, opt Options) *server {
 		transportAlarm:    newAlarmGate(transportAlarmEvery),
 	}
 	s.idem.log = opt.Log
+	s.hub.lim.devices = opt.DeviceStreamMax
+	s.streamSem = make(chan struct{}, opt.StreamDBSlots)
 	if svc != nil {
 		s.st = svc.Store()
 		// 멱등 기록의 영속 계층. Store 가 없으면(시험의 대조 조립) 메모리 전용으로 돈다.
 		if s.st != nil {
 			s.idem.db = s.st
+			// 원장 쓰기의 커밋 뒤 신호(새 알림 깨우기 · 자격증명 끝)를 이 표면의 허브가 받는다.
+			s.st.OnCommit(s.onCommit)
 		}
 	}
 	s.gate = s.authenticator()
 	return s
+}
+
+// onCommit 은 원장 쓰기의 커밋 뒤 신호를 허브로 옮긴다: 끝난 자격증명의 열린 스트림을 끊고(먼저) 새 알림을 받은 계정의 기기 스트림을
+// 깨운다. 끊은 수를 돌려준다(철회 응답의 streams_cut). 커밋 길에서 불리므로 막지 않는다 - 허브 잠금 안의 순회와 막지 않는 보내기뿐이다.
+func (s *server) onCommit(sig store.CommitSignal) int {
+	if s.dropSignal != nil && s.dropSignal(sig) {
+		return 0
+	}
+	n := 0
+	for _, e := range sig.Ends {
+		n += s.hub.Cut(EndMatch(e), e.Reason)
+	}
+	if len(sig.Wake) > 0 {
+		s.hub.Wake(sig.Wake, sig.At)
+	}
+	return n
 }
 
 // authenticator 는 주입된 판정기, 없으면 원장으로 만든 기본 판정기다. 원장이 없는 조립(시험의 대조 조립)은 계정 자격증명을
@@ -348,6 +399,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/notifications", s.handleListNotifications)
 	mux.HandleFunc("GET /api/v1/notifications/{id}", s.handleGetNotification)
 	mux.HandleFunc("POST /api/v1/notifications/{id}/ack", s.handleAckNotification)
+	// 기기 SSE(handlers_stream.go) - 계정 기기 토큰만. 새 알림을 그 계정의 기기에 알리는 빠른 길이고 정본은 위 목록이다.
+	mux.HandleFunc("GET /api/v1/stream", s.handleStream)
 
 	// 큐 — Q 계층.
 	mux.HandleFunc("GET /api/v1/items/next", s.handleNextItem)

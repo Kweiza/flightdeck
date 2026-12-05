@@ -618,7 +618,7 @@ func TestTxKindsAreFour(t *testing.T) {
 	for name, want := range map[string][]site{
 		"BeginTx": {{"engine.go", "begin"}},
 		"begin":   {{"pgdump.go", "exportSnapshot"}, {"store.go", "readTx"}, {"store.go", "runTx"}, {"store.go", "sessionTx"}},
-		"runTx":   {{"store.go", "ObsTx"}, {"store.go", "Tx"}},
+		"runTx":   {{"store.go", "ObsTx"}, {"store.go", "txRun"}},
 	} {
 		var got []site
 		for at := range calls[name] {

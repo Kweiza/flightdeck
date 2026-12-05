@@ -281,6 +281,10 @@ func TestNotifySurface(t *testing.T) {
 		{"/api/v1/inboxes", "view=notifications", false},
 		{"/api/v1/notificationsX", "", false},
 		{"/api/v2/notifications", "", false},
+		{"/api/v1/stream", "", true},
+		{"/api/v1/%73tream", "", true},
+		{"/api/v1/stream/x", "", false},
+		{"/api/v1/streams", "", false},
 	} {
 		if got := NotifySurface(c.path, c.query); got != c.want {
 			t.Errorf("NotifySurface(%q, %q) = %v, want %v", c.path, c.query, got, c.want)
