@@ -371,7 +371,7 @@ func AddedIndexOf(name string) (AddedIndex, bool) {
 	return ix, ok
 }
 
-// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023, NULL 칸 025 · 027)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
+// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023 · 029, NULL 칸 025 · 027)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
 var addedIndexes = map[string]AddedIndex{
 	"event_by_project_kind": {Table: "event",
 		Def: `CREATE INDEX event_by_project_kind ON public.event USING btree (project, kind, id)`},
@@ -382,6 +382,8 @@ var addedIndexes = map[string]AddedIndex{
 		Def: `CREATE INDEX item_by_subproject_pin ON public.item USING btree (project, subproject_pin) WHERE (subproject_pin IS NOT NULL)`},
 	"item_by_parent": {Table: "item",
 		Def: `CREATE INDEX item_by_parent ON public.item USING btree (parent_id, parent_project) WHERE (parent_id IS NOT NULL)`},
+	"event_by_project_at": {Table: "event",
+		Def: `CREATE INDEX event_by_project_at ON public.event USING btree (project, at)`},
 }
 
 // columnsBefore 는 판 to 바로 아래(to-1)의 카탈로그에서 표 table 의 칸 이름이다: 옮기는 표 · 그 판보다 먼저 생긴 이관 밖 표의 칸과

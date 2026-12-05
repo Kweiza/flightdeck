@@ -124,8 +124,9 @@ section.col.drop { outline: 2px dashed var(--accent); outline-offset: 2px; borde
 .pages button:last-child { border-radius: 0 6px 6px 0; }
 .pages button + button { border-left: 0; }
 body[data-page="progress"] .kanban-only, body[data-page="decisions"] .kanban-only, body[data-page="subprojects"] .kanban-only { display: none; }
-/* 칸반 · 표는 거르기 · 탭 줄을 같이 쓴다(.kanban-only = 카드 화면 둘). 칸반 몫(열 안 묶기 · 갈래 머리 · 열 넷)과 표 몫(표 칸 · 표)만 가른다 */
-body:not([data-page="kanban"]) .kanban-view, body:not([data-page="table"]) .table-view { display: none; }
+/* 칸반 · 표 · 타임라인은 거르기 · 탭 줄을 같이 쓴다(.kanban-only = 카드 화면 셋). 칸반 몫(열 안 묶기 · 갈래 머리 · 열 넷) · 표 몫(표 칸 · 표) ·
+   타임라인 몫(타임라인 칸 · 타임라인)만 가른다 */
+body:not([data-page="kanban"]) .kanban-view, body:not([data-page="table"]) .table-view, body:not([data-page="timeline"]) .timeline-view { display: none; }
 /* 보기 탭 줄(#tabs): 첫 탭 「내 차례」(#mine) · 전체 · 저장된 보기 · 바뀜 · 쓰기 단추. 탭은 글 단추다(눌린 탭은 강조 테두리) */
 nav.tabs { margin: 8px 12px 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
 #tablist { display: contents; }
@@ -149,6 +150,32 @@ table.cardtable { border-collapse: collapse; width: 100%; font-size: 13px; }
 .cardtable td.c-title { min-width: 200px; }
 .cardtable td .chips { margin-top: 0; }
 progress { vertical-align: middle; width: 80px; }
+/* 타임라인(?page=timeline): 기간을 같은 너비 칸(col)으로 나눈 표 - 막대 · 점은 colspan 자리의 글 단추다(테두리만 - 그림 · 인라인 스타일 없음,
+   P.timelineLayout). 열린 막대는 오른쪽 · 기간 앞에서 시작한 막대는 왼쪽 테두리가 점선, 결정은 강조 테두리 + 굵게, 사람 동작 · 랜딩은 경고 · 좋음
+   테두리. 폰(≤ 640px)은 칸을 반으로 줄이고 줄 이름이 막대 위 한 줄로 접힌다 */
+main.tlv { padding: 6px 12px 40px; }
+.tlwrap { overflow-x: auto; }
+table.tl { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 640px; font-size: 11px; }
+table.tl col.tl-name { width: 180px; }
+.tl th, .tl td { padding: 1px 0; overflow: hidden; }
+.tl thead th { text-align: left; font-weight: 400; color: var(--dim); white-space: nowrap; border-left: 1px solid var(--line); padding: 0 0 2px 3px; }
+.tl thead th.tl-name { border-left: 0; }
+.tl th.tl-name { text-align: left; vertical-align: top; padding: 3px 6px 3px 0; font-size: 12px; white-space: normal; overflow-wrap: anywhere;
+                 border-bottom: 1px solid var(--line); }
+.tl th.tl-name .sub { font-weight: 400; }
+.tl tr.tl-last > td { border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+.tl td.tl-bar, .tl td.tl-pt { padding: 1px; }
+.tl .tlb, .tl .tlp { display: block; width: 100%; font-size: 11px; line-height: 16px; padding: 0 3px; border-radius: 4px; white-space: nowrap;
+                     overflow: hidden; text-overflow: ellipsis; }
+.tl .tlb { border-color: var(--accent); text-align: left; }
+.tl .tlb.open { border-right-style: dashed; }
+.tl .tlb.cut { border-left-style: dashed; }
+.tl .tlp { color: var(--dim); text-align: center; }
+.tl .tlp.dec { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.tl .tlp.human { border-color: var(--warn); color: var(--warn); }
+.tl .tlp.land { border-color: var(--ok); color: var(--ok); }
+main.tlv .panel .cardline { display: block; width: 100%; }
+.j.focus { border: 1px solid var(--accent); border-radius: 6px; padding: 6px 8px; }
 .group-title.lvl1 { margin-left: 12px; }
 main.progress { padding: 4px 12px 40px; max-width: 1100px; }
 main.progress[hidden] { display: none; }
@@ -204,6 +231,10 @@ main.subs .confirm textarea { flex: 1 1 100%; }
   .dfilters label input { flex: 1; min-width: 0; }
   main.subs .wbar > button { flex: 1 1 auto; }
 }
+@media (max-width: 640px) {
+  table.tl { min-width: 0; }
+  .tl tr.tl-label > th.tl-name { border-bottom: 0; padding-top: 6px; }
+}
 </style>
 </head>
 <body>
@@ -213,7 +244,7 @@ main.subs .confirm textarea { flex: 1 1 100%; }
   <select id="project" aria-label="프로젝트"></select>
   <div data-write="project-view"></div>
   <span class="pages" role="group" aria-label="화면">
-    <button type="button" data-page="kanban" aria-pressed="true">칸반</button><button type="button" data-page="table" aria-pressed="false">표</button><button type="button" data-page="progress" aria-pressed="false">진행</button><button type="button" data-page="decisions" aria-pressed="false">결정</button><button type="button" data-page="subprojects" aria-pressed="false">갈래</button>
+    <button type="button" data-page="kanban" aria-pressed="true">칸반</button><button type="button" data-page="table" aria-pressed="false">표</button><button type="button" data-page="timeline" aria-pressed="false">타임라인</button><button type="button" data-page="progress" aria-pressed="false">진행</button><button type="button" data-page="decisions" aria-pressed="false">결정</button><button type="button" data-page="subprojects" aria-pressed="false">갈래</button>
   </span>
   <select id="label" class="kanban-only" aria-label="꼬리표 거르기"><option value="">꼬리표 전부</option></select>
   <select id="branch" class="kanban-only" aria-label="갈래 거르기" hidden><option value="">갈래 전부</option></select>
@@ -247,6 +278,14 @@ main.subs .confirm textarea { flex: 1 1 100%; }
   <details id="tcols"><summary>열 고르기</summary><div id="tcol-list" class="colpick"></div></details>
 </div>
 <main id="table" class="tablev table-view" aria-label="표"></main>
+<div id="timebar" class="fbar timeline-view" aria-label="타임라인 칸">
+  <label>줄 <select id="trows" aria-label="줄 묶기"><option value="card">카드</option><option value="session">세션</option><option value="person">사람</option></select></label>
+  <label>기간 <select id="tspan" aria-label="기간 길이"></select></label>
+  <button id="tzin" type="button">확대</button><button id="tzout" type="button">축소</button>
+  <button id="tprev" type="button">이전</button><button id="tnext" type="button">다음</button><button id="tnow" type="button">지금</button>
+  <span id="twin" class="sub"></span>
+</div>
+<main id="timeline" class="tlv timeline-view" aria-label="타임라인"></main>
 <main id="board" class="board kanban-only kanban-view">
   <section class="col" data-col="waiting"><h2>대기 <span class="n"></span></h2><div class="cards"></div></section>
   <section class="col" data-col="owner"><h2><span class="name">사람 차례</span> <span class="n"></span></h2><div class="cards"></div></section>
@@ -433,8 +472,8 @@ var FDPure = (function () {
   // HEAD_KEYS 는 머리 칸 하나가 값 하나를 다루는 거르기 키다(검색 · 꼬리표 · 갈래 · 담당자). 「내 차례」 단추가 turn 을 다룬다. 그 밖 거르기 키와,
   // 머리 칸 키라도 주소에 값이 둘 이상이면(저장된 보기의 label 둘 - 같은 키 여러 값은 OR) 머리 칸이 아니라 주소 거르기(extra)로 그대로 싣는다.
   var HEAD_KEYS = ["q", "label", "branch", "assignee"];
-  // cardsPage 는 화면 page 가 카드 거르기를 쓰는 화면(칸반 · 표 - 같은 거르기 · 같은 질의)인가다.
-  function cardsPage(page) { return page === "kanban" || page === "table"; }
+  // cardsPage 는 화면 page 가 카드 거르기를 쓰는 화면(칸반 · 표 · 타임라인 - 같은 거르기 · 같은 카드 집합)인가다.
+  function cardsPage(page) { return page === "kanban" || page === "table" || page === "timeline"; }
   // filterState 는 주소 줄의 쌍(pairs - [[키, 값]...] 주소 순서)을 칸반 거르기 상태로 읽는다: {mine, q, label, branch, assignee, extra}. keys 는 서버
   // 거르기 키 표(projects.json 의 filter_keys - 키 표를 화면에 두 벌 두지 않는다), page 는 화면이다(주소 거르기는 칸반 · 표 주소에서만 읽는다).
   //   ★ 내 차례: turn=mine 이 하나면 켬, view=all 이면 끔, 그 밖에 거르기 키가 하나라도 있으면 끔(저장된 보기 · 공유한 링크의 명시 거르기 - turn 이
@@ -489,7 +528,10 @@ var FDPure = (function () {
   // boardQuery 는 칸반 읽기(ui/board.json)의 질의 글이다: 프로젝트 · 끝남 장 수 · 거르기 쌍(filterPairs - 검색은 앞뒤 공백 뺌). 갈래 축을 못 읽었거나
   // 갈래가 없는 프로젝트면 서버가 갈래로 거르지 않고 unresolved 로 말한다.
   function boardQuery(s) {
-    var q = [["project", s.project], ["done", String(s.done)]].concat(filterPairs(s, true));
+    return encodePairs([["project", s.project], ["done", String(s.done)]].concat(filterPairs(s, true)));
+  }
+  // encodePairs 는 쌍 목록을 질의 글로 적는다(차례 그대로 - 같은 키 여러 값을 보존한다). 칸반 · 표 · 타임라인 질의가 이 하나를 쓴다.
+  function encodePairs(q) {
     return q.map(function (kv) { return encodeURIComponent(kv[0]) + "=" + encodeURIComponent(kv[1]); }).join("&");
   }
   // queryPairs 는 질의 글 q 를 쌍 목록으로 편다(순서 그대로 - 같은 키 여러 값을 보존한다).
@@ -507,8 +549,13 @@ var FDPure = (function () {
   }
   // boardSent 는 카드 읽기 하나를 보낸 때의 열쇠다(읽기 차례 seq · 프로젝트 · 경로와 질의 글). boardFresh 는 그 답을 지금 그려도 되는가다 - 차례 ·
   // 프로젝트만이 아니라 경로 · 질의가 같아야 한다(거르기 · 화면을 바꾼 뒤 온 옛 답 - 칸반 머리가 없는 표 답을 칸반으로 - 그리지 않는다).
-  // boardPath 는 카드 읽기의 경로다: 표는 질의 한 장(ui/query.json - 칸반 머리 없이), 그 밖(칸반)은 칸반 한 장(ui/board.json). 질의 글은 같다.
-  function boardPath(s) { return (s.page === "table" ? "ui/query.json?" : "ui/board.json?") + boardQuery(s); }
+  // boardPath 는 카드 읽기의 경로다: 표는 질의 한 장(ui/query.json - 칸반 머리 없이), 타임라인은 타임라인 한 장(ui/timeline.json - 기간까지 실은
+  // 질의, timelineQuery), 그 밖(칸반)은 칸반 한 장(ui/board.json). 칸반 · 표의 질의 글은 같다. boardFresh 가 이 글을 맞대므로 기간을 바꾼 뒤 온
+  // 옛 창의 답도 버린다.
+  function boardPath(s) {
+    if (s.page === "timeline") return "ui/timeline.json?" + timelineQuery(s);
+    return (s.page === "table" ? "ui/query.json?" : "ui/board.json?") + boardQuery(s);
+  }
   function boardSent(s) { return { seq: s.seqB, project: s.project, query: boardPath(s) }; }
   function boardFresh(sent, s) { return sent.seq === s.seqB && sent.project === s.project && sent.query === boardPath(s); }
   // extraChips 는 주소 거르기 칩의 글이다(키=값, 순서 그대로 - [끄기]가 i 번째를 뗀다). withoutExtra 는 i 번째를 뗀 새 목록, dropKey 는 키 k 의
@@ -741,6 +788,7 @@ var FDPure = (function () {
     S.refused = ""; // 거르기 거절 글 · 받은 답의 거르기 열쇠는 그 프로젝트 질의의 것이다
     S.boardQ = "";
     S.cands = null; // 부모 묶기 후보(그때 읽은 그 프로젝트 칸반 카드)도 그 프로젝트의 것이다
+    S.tlPick = null; // 편 점 목록(타임라인 「+n」)은 그 프로젝트의 점이다 - 기간 · 줄 묶기는 둔다
     S.subs = null; // 갈래 관리 한 장과 열린 편집 칸(그 프로젝트 · 개정에 묶였다 - 초안은 drafts 에 남는다)
     S.subForm = null;
     S.views = null; // 저장된 보기 · 목록 실패 줄 · 탭 자리 · 지금 탭 · 편집 기준 · 편 탭 칸은 그 프로젝트의 것이다(보기 id 는 프로젝트 안 좌표)
@@ -870,8 +918,10 @@ var FDPure = (function () {
   function isSubmitKey(e) { return e.key === "Enter" && !!(e.metaKey || e.ctrlKey) && !e.isComposing; }
 
   // ---- 진행 · 결정 화면(?page=progress · decisions) ----
-  // pageOf 는 주소의 page 값을 화면 이름으로 접는다(칸반 · 표 · 진행 · 결정 · 갈래) - 모르는 값은 칸반이다.
-  function pageOf(v) { return v === "table" || v === "progress" || v === "decisions" || v === "subprojects" ? v : "kanban"; }
+  // pageOf 는 주소의 page 값을 화면 이름으로 접는다(칸반 · 표 · 타임라인 · 진행 · 결정 · 갈래) - 모르는 값은 칸반이다. pageName 은 화면의 글이다.
+  var PAGE_NAMES = { kanban: "칸반", table: "표", timeline: "타임라인", progress: "진행", decisions: "결정", subprojects: "갈래" };
+  function pageOf(v) { return v !== "kanban" && Object.prototype.hasOwnProperty.call(PAGE_NAMES, v) ? v : "kanban"; }
+  function pageName(page) { return PAGE_NAMES[pageOf(page)]; }
 
   // 회수 · 폐기 사유의 길이 규칙(룬)이다 - 서버(service.CheckRecoverReason)와 같은 수이고, 판정은 서버가 다시 한다. 여기서는 보내기 전에
   // 사람에게 먼저 말할 뿐이다.
@@ -1585,8 +1635,8 @@ var FDPure = (function () {
     label: { name: "꼬리표", many: labelVals }
   };
   // tableCtx 는 칸 값을 읽는 데 필요한 응답 v 의 사실이다: 서버 시각(나이), 갈래 이름(branchNames - 갈래 없는 프로젝트면 null), 실패 축.
-  // TABLE_AXES 는 표에만 있는 칸의 축(그 열 · 정렬 키와 같은 이름)이다. screenFailures 는 화면 page 에 그릴 실패 줄이다: 칸반은 표 전용 축을 안
-  // 그린다(서버도 안 읽는다), 표는 보이는 열이나 정렬 키의 것만(안 그린 칸의 실패를 「그 칸은 미확인」이라 말하지 않는다).
+  // TABLE_AXES 는 표에만 있는 칸의 축(그 열 · 정렬 키와 같은 이름)이다. screenFailures 는 화면 page 에 그릴 실패 줄이다: 칸반 · 타임라인은 표
+  // 전용 축을 안 그린다(서버도 안 읽는다), 표는 보이는 열이나 정렬 키의 것만(안 그린 칸의 실패를 「그 칸은 미확인」이라 말하지 않는다).
   var TABLE_AXES = ["after", "last_judgment"];
   function screenFailures(failures, page, cols, sort) {
     return (failures || []).filter(function (f) {
@@ -1711,12 +1761,18 @@ var FDPure = (function () {
   // TAB_MINE · TAB_ALL 은 고정 탭이다(첫 탭 「내 차례」 - 칸반 · 내 차례, 「전체」 - 칸반 · 거르기 없음). 저장된 보기 탭은 서버 id(v…)다.
   var TAB_MINE = "@mine", TAB_ALL = "@all";
   var FIXED_TABS = [{ id: TAB_MINE, name: "내 차례", fixed: true }, { id: TAB_ALL, name: "전체", fixed: true }];
-  // viewState 는 주소 쌍에서 그리기 칸을 읽는다(거르기는 filterState): {group(칸반 열 안 묶기), tgroup(표 묶기 ≤ 2), cols, sort, tab}. 같은 group
-  // 키를 화면이 가른다(표 화면이면 표 묶기, 그 밖은 칸반 열 안 묶기). cols · groups 는 서버 목록(view_columns · view_groups) - 모르는 값은 버린다.
+  // viewState 는 주소 쌍에서 그리기 칸을 읽는다(거르기는 filterState): {group(칸반 열 안 묶기), tgroup(표 묶기 ≤ 2), cols, sort, tab, trows ·
+  // tspan · tend(타임라인 줄 묶기 · 기간 길이 · 끝 - 빈 끝은 실시간)}. 같은 group 키를 화면이 가른다(표 화면이면 표 묶기, 타임라인은 안 읽고, 그
+  // 밖은 칸반 열 안 묶기). cols · groups 는 서버 목록(view_columns · view_groups) - 모르는 값은 버린다. 기간 길이는 꼴(spanMs)만 보고 범위 ·
+  // 끝 시각의 판정은 서버가 한다(400 bad_period - periodRefused).
   function viewState(pairs, page, cols, groups) {
-    var st = { group: "", tgroup: [], cols: [], sort: null, tab: "" }, first = true;
+    var st = { group: "", tgroup: [], cols: [], sort: null, tab: "", trows: TL_ROWS[0], tspan: TL_SPAN, tend: "" }, first = true;
     (pairs || []).forEach(function (kv) {
       var k = kv[0], v = kv[1], d, key;
+      if (k === "group" && page === "timeline") return;
+      if (k === "rows") { if (TL_ROWS.indexOf(v) >= 0) st.trows = v; return; }
+      if (k === "span") { if (spanMs(v)) st.tspan = v; return; }
+      if (k === "end") { st.tend = v; return; }
       if (k === "group") {
         if (page !== "table") { if (first) st.group = groupOf(v); first = false; } // 칸반은 첫 값 하나(열 안 묶기 - 갈래 · 부모만)
         else if ((groups || []).indexOf(v) >= 0 && st.tgroup.indexOf(v) < 0 && st.tgroup.length < 2) st.tgroup.push(v);
@@ -1734,6 +1790,12 @@ var FDPure = (function () {
   // 같은 뜻이다).
   function viewParams(s, page) {
     var out = [];
+    if (page === "timeline") { // 기본값(카드 줄 · 7일 · 실시간)은 안 적는다
+      if (s.trows && s.trows !== TL_ROWS[0]) out.push(["rows", s.trows]);
+      if (s.tspan && s.tspan !== TL_SPAN) out.push(["span", s.tspan]);
+      if (s.tend) out.push(["end", s.tend]);
+      return out;
+    }
     if (page !== "table") {
       if (s.group) out.push(["group", s.group]);
       return out;
@@ -1752,14 +1814,15 @@ var FDPure = (function () {
   }
   // readAddress 는 주소 쌍 pairs 를 화면 상태 칸으로 읽는다(addressPairs 의 역 - 처음 주소 · 서버 키 표를 읽은 뒤 다시 읽기 · 탭 누름이 이 하나를
   // 지난다): 화면(page) · 거르기(filterState) · 그리기 칸(viewState) · 탭. lists = {keys: filter_keys, cols: view_columns, groups: view_groups}.
-  var ADDRESS_FIELDS = ["page", "mine", "q", "label", "branch", "assignee", "extra", "group", "tgroup", "cols", "sort", "tab"];
+  var ADDRESS_FIELDS = ["page", "mine", "q", "label", "branch", "assignee", "extra", "group", "tgroup", "cols", "sort", "tab", "trows", "tspan", "tend"];
   function readAddress(pairs, lists) {
     var pg = (pairs || []).filter(function (kv) { return kv[0] === "page"; })[0], page = pageOf(pg ? pg[1] : "");
     var f = filterState(pairs, lists.keys, page), v = viewState(pairs, page, lists.cols, lists.groups);
     return { page: page, mine: f.mine, q: f.q, label: f.label, branch: f.branch, assignee: f.assignee, extra: f.extra, group: v.group,
-      tgroup: v.tgroup, cols: v.cols, sort: v.sort, tab: v.tab };
+      tgroup: v.tgroup, cols: v.cols, sort: v.sort, tab: v.tab, trows: v.trows, tspan: v.tspan, tend: v.tend };
   }
-  // addressKey 는 주소 쌍 ps 의 맞대기 꼴이다(sameAddress): 화면 칸 tab · item · done 은 빼고, 묶기 · 열(group · col)은 차례 그대로의 목록(차례가
+  // addressKey 는 주소 쌍 ps 의 맞대기 꼴이다(sameAddress): 화면 칸 tab · item · done 과 타임라인의 줄 · 기간(rows · span · end - 저장된 보기에
+  // 안 싣는 칸이라 바꿔도 「바뀜」이 아니다)은 빼고, 묶기 · 열(group · col)은 차례 그대로의 목록(차례가
   // 뜻이다 - 「부모 > 꼬리표」와 「꼬리표 > 부모」는 다른 화면), 그 밖 키(거르기 · 화면 · 정렬)는 키마다 값 목록을 차례 무관으로(같은 키 여러 값은
   // OR) 둔다. 검색어는 서버 정규형(normalQ)으로 맞대고 비면 뺀다(질의에 안 실리는 공백 검색은 같은 화면). 키 · 값의 경계는 JSON 이 지킨다(값 안의
   // & = 가 다른 쌍으로 읽히지 않는다 - 값 하나 「a&label=b」 ≠ 값 둘 a · b).
@@ -1767,7 +1830,7 @@ var FDPure = (function () {
     var by = {};
     (ps || []).forEach(function (kv) {
       var k = kv[0], v = kv[1];
-      if (k === "tab" || k === "item" || k === "done") return;
+      if (k === "tab" || k === "item" || k === "done" || k === "rows" || k === "span" || k === "end") return;
       if (k === "q" && (v = normalQ(v)) === "") return;
       if (!Object.prototype.hasOwnProperty.call(by, k)) by[k] = [];
       by[k].push(v);
@@ -1776,15 +1839,16 @@ var FDPure = (function () {
   }
   // sameAddress 는 주소 쌍 둘이 같은 화면인가다(addressKey).
   function sameAddress(a, b) { return addressKey(a) === addressKey(b); }
-  // tabPage 는 저장된 보기 t 를 여는 화면이다(칸반이 아니면 표 - 타임라인은 이 판이 못 그려 표로 연다).
-  function tabPage(t) { return t.kind === "kanban" ? "kanban" : "table"; }
+  // tabPage 는 저장된 보기 t 를 여는 화면이다(칸반 · 타임라인은 그 화면, 그 밖은 표).
+  function tabPage(t) { return t.kind === "kanban" || t.kind === "timeline" ? t.kind : "table"; }
   // tabAddress 는 탭 t 의 주소 쌍이다(addressPairs 와 같은 꼴 - tab · item 빼고). 고정 탭은 칸반 · 내 차례 / 칸반 · 거르기 없음, 저장된 보기는
-  // 서버 query(viewAddress - project 포함) + 화면(kind) + spec 의 묶기 · 열 · 정렬.
+  // 서버 query(viewAddress - project 포함) + 화면(kind) + spec 의 묶기 · 열 · 정렬(타임라인 보기는 거르기만 - 줄 · 기간은 기본값으로 연다).
   function tabAddress(t, project) {
     if (t.id === TAB_MINE) return [["project", project], ["turn", "mine"]];
     if (t.id === TAB_ALL) return [["project", project], ["view", "all"]];
     var page = tabPage(t), sp = (t.spec && typeof t.spec === "object") ? t.spec : {}, g = sp.group || [];
-    var st = page === "table" ? { tgroup: g.slice(0, 2), cols: sp.columns || [], sort: sp.sort || null } : { group: groupOf(g[0] || "") };
+    var st = page === "table" ? { tgroup: g.slice(0, 2), cols: sp.columns || [], sort: sp.sort || null } :
+      page === "kanban" ? { group: groupOf(g[0] || "") } : {};
     var out = viewAddress(t).concat(viewParams(st, page));
     if (page !== "kanban") out.push(["page", page]);
     return out;
@@ -1836,12 +1900,12 @@ var FDPure = (function () {
     return { filter: f, dup: dup };
   }
   // viewSpecOf 는 지금 화면 상태 s 를 보기로 저장할 꼴이다: {kind, spec: {filter, group, columns, sort}, error?} - 표면 표 묶기 · 고른 열(비면 기본
-  // 열 - 주소와 같은 뜻) · 정렬, 칸반이면 열 안 묶기 하나. 거르기는 칸반 질의와 같은 쌍(filterPairs - 검색은 서버 정규형)이다. tabAddress 를 지나면
+  // 열 - 주소와 같은 뜻) · 정렬, 칸반이면 열 안 묶기 하나, 타임라인이면 거르기만(줄 · 기간은 주소에만 - 0.81 판이 읽는 spec 꼴 그대로). 거르기는 칸반 질의와 같은 쌍(filterPairs - 검색은 서버 정규형)이다. tabAddress 를 지나면
   // 지금 주소(addressPairs)와 같다 - 저장한 바로 뒤 「바뀜」이 뜨지 않는다. 한 값 키를 되풀이한 화면이면 error(저장하지 않는다).
   function viewSpecOf(s, single) {
-    var table = s.page === "table", f = specFilter(filterPairs(s, true), single);
-    var out = { kind: table ? "table" : "kanban", spec: { filter: f.filter,
-      group: table ? (s.tgroup || []).slice(0, 2) : s.group ? [s.group] : [], columns: table ? (s.cols || []).slice() : [],
+    var table = s.page === "table", tl = s.page === "timeline", f = specFilter(filterPairs(s, true), single);
+    var out = { kind: table ? "table" : tl ? "timeline" : "kanban", spec: { filter: f.filter,
+      group: table ? (s.tgroup || []).slice(0, 2) : !tl && s.group ? [s.group] : [], columns: table ? (s.cols || []).slice() : [],
       sort: table && s.sort ? { key: s.sort.key, desc: !!s.sort.desc } : null } };
     if (f.dup) out.error = "한 값만 받는 거르기 키(" + f.dup + ")를 되풀이한 화면이다 - 서버도 이 거르기를 거절한다.";
     return out;
@@ -1853,8 +1917,8 @@ var FDPure = (function () {
   }
   // specUpdate 는 [이 보기에 저장]의 꼴이다({kind, spec, error?}): 기준 base(연 때의 보기)의 spec 에 사람이 이 화면에서 바꾼 칸만 지금 값을 넣는다.
   // 연 바로 뒤의 화면(readAddress(tabAddress(base)) - applyTab 과 같은 길)과 지금 화면 s 를 viewSpecOf 로 같은 꼴로 지어 칸(filter · group · columns ·
-  // sort)마다 맞대고, 같은 칸은 base 의 원문 그대로 둔다 - 이 화면이 못 그려 열 때 버린 칸(칸반 보기의 두 번째 묶기 · 열 · 정렬)이 남는다. 종류도
-  // 화면(칸반 · 표)을 바꿨을 때만 지금 화면이다(타임라인 보기는 표로 열려도 timeline 그대로). lists 는 주소를 읽을 서버 키 표(readAddress)다.
+  // sort)마다 맞대고, 같은 칸은 base 의 원문 그대로 둔다 - 이 화면이 못 그려 열 때 버린 칸(칸반 보기의 두 번째 묶기 · 열 · 정렬, 타임라인 보기의
+  // 묶기 · 열 · 정렬)이 남는다. 종류도 화면(칸반 · 표 · 타임라인)을 바꿨을 때만 지금 화면이다. lists 는 주소를 읽을 서버 키 표(readAddress)다.
   function specUpdate(s, base, single, lists) {
     var now = viewSpecOf(s, single), st = readAddress(tabAddress(base, s.project), lists), was, sp, out = {};
     if (now.error) return now;
@@ -1915,6 +1979,215 @@ var FDPure = (function () {
       expected_prefs: d.rev };
   }
 
+  // ---- 타임라인 화면(?page=timeline - ui/timeline.json): 구간 · 점 · 세션 · 사람은 서버가 거른 카드 몫만 싣고, 줄 묶기 · 칸 자리 · 눈금은 여기 한 곳 ----
+  // TL_ZOOM 은 확대 · 축소의 칸(기간 길이 - 서버 span 꼴), TL_SPAN 은 기본 기간(서버 TimelineSpanDefault 와 같다), TL_ROWS 는 줄 묶기(첫째가 기본)다.
+  var TL_ZOOM = ["6h", "1d", "3d", "7d", "14d", "30d", "90d"], TL_SPAN = "7d", TL_ROWS = ["card", "session", "person"];
+  var TL_ROW_NAMES = { card: "카드", session: "세션", person: "사람" };
+  var HOUR_MS = 3600000;
+  // spanMs 는 기간 글(`<정수>h` · `<정수>d`)의 밀리초다 - 꼴 밖이면 0. 범위(1시간~90일)는 서버가 판정한다. spanText 는 그 글의 사람 꼴이다.
+  function spanMs(sp) {
+    var m = /^([0-9]{1,5})([hd])$/.exec(String(sp === null || sp === undefined ? "" : sp));
+    return m ? Number(m[1]) * (m[2] === "d" ? 24 : 1) * HOUR_MS : 0;
+  }
+  function spanText(sp) {
+    var m = /^0*([0-9]+)([hd])$/.exec(String(sp || ""));
+    return m ? m[1] + (m[2] === "d" ? "일" : "시간") : String(sp || "");
+  }
+  // spanOptions 는 기간 칸의 보기다: 확대 칸 전부 + 지금 기간이 칸 밖 값(주소에 손으로 적은 36h 따위)이면 그 값도 길이 차례 자리에.
+  function spanOptions(cur) {
+    var xs = TL_ZOOM.slice();
+    if (spanMs(cur) && xs.indexOf(cur) < 0) {
+      xs.push(cur);
+      xs.sort(function (a, b) { return spanMs(a) - spanMs(b); });
+    }
+    return xs.map(function (v) { return { value: v, label: spanText(v) }; });
+  }
+  // zoomSpan 은 기간 sp 를 한 칸 확대(dir < 0 - 더 짧게) · 축소(dir > 0 - 더 길게)한 기간이다: 칸 사이 값이면 그 방향의 가장 가까운 칸, 끝 칸이면
+  // 그대로(단추가 꺼진다). 꼴 밖 값이면 기본 기간에서 간다.
+  function zoomSpan(sp, dir) {
+    var ms = spanMs(sp) || spanMs(TL_SPAN), steps = dir < 0 ? TL_ZOOM.slice().reverse() : TL_ZOOM;
+    for (var i = 0; i < steps.length; i++) {
+      if (dir < 0 ? spanMs(steps[i]) < ms : spanMs(steps[i]) > ms) return steps[i];
+    }
+    return spanMs(sp) ? sp : TL_SPAN;
+  }
+  // stampOf 는 밀리초 시각의 주소 꼴이다(초 단위 UTC RFC 3339 - 서버가 원장 표기로 받는다).
+  function stampOf(ms) { return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(".000Z", "Z"); }
+  // shiftEnd 는 기간 끝 end(빈 글 = 실시간)를 기간의 반만큼 dir(-1 이전 · +1 다음) 방향으로 옮긴 끝이다. now 는 서버 시각(그린 답의 at - 브라우저
+  // 시계를 안 믿는다)이고, 옮긴 끝이 지금에 닿거나 넘으면(초 단위 - 주소 꼴의 눈금) 실시간(빈 글)이다.
+  function shiftEnd(end, sp, dir, now) {
+    var nowMs = Date.parse(now), base = end ? Date.parse(end) : nowMs, to;
+    if (!isFinite(base)) base = nowMs;
+    to = base + (dir < 0 ? -1 : 1) * (spanMs(sp) || spanMs(TL_SPAN)) / 2;
+    return !isFinite(to) || Math.floor(to / 1000) >= Math.floor(nowMs / 1000) ? "" : stampOf(to);
+  }
+  // timelineQuery 는 타임라인 읽기의 질의 글이다: 프로젝트 · 거르기 쌍(칸반 · 표와 같은 filterPairs) · 기간 길이 · 끝(실시간이면 안 싣는다). 끝남 장
+  // 수(done)는 싣지 않는다(서버가 끝남 500장 고정 - done 을 거절한다). 줄 묶기(rows)는 화면 칸이라 질의가 아니다(바꿔도 다시 읽지 않는다).
+  function timelineQuery(s) {
+    return encodePairs([["project", s.project]].concat(filterPairs(s, true), [["span", s.tspan || TL_SPAN]], s.tend ? [["end", s.tend]] : []));
+  }
+  // periodRefused 는 답 r 이 기간 거절(400 bad_period - 원장을 읽기 전)인가다 - 그러면 타임라인 대신 거절 글과 [기본 기간]을 보인다.
+  function periodRefused(r) { return !!r && r.status === 400 && !!(r.body && r.body.error) && r.body.error.code === "bad_period"; }
+
+  // 판단 종류 · 사람 동작 · 구간 끝 종류의 글이다(점 칩 · 막대 title).
+  var JUDGMENT_SHORT = { decision: "결정", handoff: "넘김", blocked: "막힘", ask: "물음", now: "지금", rejected: "기각", "not-done": "안 함",
+    verified: "확인", draft: "초안" };
+  var ACT_SHORT = { choose: "고름", done: "했어", move: "옮김", note: "댓글" };
+  var END_KINDS = { "item.finish": "마무리", "claim.reclaim": "회수", "web.claim.reclaim": "화면 회수", "claim.leave": "놓음", "web.item.drop": "폐기",
+    "item.claim": "다른 세션이 넘겨받음" };
+  // pointLabel 은 점 칩의 글이다: 랜딩 · 사람 동작(고름 · 했어 · 옮김 · 댓글) · 판단 종류(결정 · 넘김 …). 모르는 종류는 그 이름 그대로.
+  function pointLabel(p) {
+    if (p.kind === "landing") return "랜딩";
+    if (p.kind === "human") return ACT_SHORT[p.act] || p.act || "사람";
+    return JUDGMENT_SHORT[p.judgment_kind] || p.judgment_kind || "판단";
+  }
+  function endKindText(k) { return END_KINDS[k] || k || ""; }
+  // sessionName 은 세션 칸 f(없으면 id 만)의 이름이다: 붙인 이름이 있으면 그것, 없으면 id.
+  function sessionName(f, id) { return (f && f.label) || id; }
+
+  // timelineRows 는 타임라인 응답 v 를 줄 mode(card · session · person)로 묶는다: {rows: [{key, name, sub, item, bars, points}], idle}. 줄을 바꿔도
+  // 다시 읽지 않는다. 막대 · 점은 서버 차례(때 순) 그대로, 막대에 줄 안 글(label)과 카드 제목(title)을 붙인다.
+  //   ★ card: 거른 카드마다(서버 차례) 그 카드의 막대(글 = 쥔 세션) · 점(점이 카드 여럿에 걸리면 그 줄마다). 기간 안에 아무것도 없는 카드는 줄을
+  //     짓지 않고 idle 로 센다.
+  //   ★ session: 세션마다 그 세션의 막대(글 = 카드) · 점. 세션 없는 점(보드 사람 동작)은 「화면(세션 없음)」 줄이다.
+  //   ★ person: 세션의 계정 · 점의 쓴 계정마다. 세션 행을 못 찾았으면 「계정 미확인」, 찾았는데 계정이 없으면 「계정 없음」 줄이다(모름 ≠ 없음).
+  //   card 밖의 줄 차례는 첫 일의 때, 같으면 열쇠 순이다.
+  function timelineRows(v, mode) {
+    var cards = (v && v.cards) || [], sess = {}, ppl = {}, titles = {}, rows = [], by = {};
+    ((v && v.sessions) || []).forEach(function (f) { sess[f.id] = f; });
+    ((v && v.people) || []).forEach(function (p) { ppl[p.id] = p; });
+    cards.forEach(function (c) { titles[c.id] = c.title; });
+    function row(key, name, sub, item) {
+      if (!by[key]) { by[key] = { key: key, name: name, sub: sub, item: item || "", bars: [], points: [] }; rows.push(by[key]); }
+      return by[key];
+    }
+    function sessionRow(id) {
+      var f = sess[id];
+      if (!id) return row("s:", "화면(세션 없음)", "사람이 세션 없이 한 일(화면 동작 · 회수 · 폐기)", "");
+      return row("s:" + id, sessionName(f, id), f ? [f.machine, f.found ? "" : "세션 행 없음"].filter(Boolean).join(" · ") : "세션 행 없음", "");
+    }
+    function personRow(account, sessionId) {
+      var f = sess[sessionId];
+      if (!account && sessionId && !(f && f.found)) return row("p:?", "계정 미확인", "세션 행을 못 찾았다", "");
+      if (!account) return row("p:-", "계정 없음", "계정 없이 쓴 세션 · 화면", "");
+      return row("p:" + account, ppl[account] ? personLabel(ppl[account]) : account, ppl[account] ? "" : "계정 칸을 못 읽었다", "");
+    }
+    function accountOf(sessionId) { var f = sess[sessionId]; return f && f.found ? f.account : ""; }
+    if (mode === "session" || mode === "person") {
+      ((v && v.spans) || []).forEach(function (b) {
+        var r = mode === "session" ? sessionRow(b.session) : personRow(accountOf(b.session), b.session);
+        r.bars.push(Object.assign({ label: b.item, title: titles[b.item] || "" }, b));
+      });
+      ((v && v.points) || []).forEach(function (p) {
+        (mode === "session" ? sessionRow(p.session) : personRow(p.author || accountOf(p.session), p.author ? "" : p.session)).points.push(p);
+      });
+      var first = function (r) {
+        var xs = r.bars.map(function (b) { return b.start; }).concat(r.points.map(function (p) { return p.at; })).map(Date.parse);
+        return Math.min.apply(null, xs);
+      };
+      rows.sort(function (a, b) { return first(a) - first(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
+      return { rows: rows, idle: 0 };
+    }
+    cards.forEach(function (c) { row("c:" + c.id, c.title || c.id, c.id, c.id); });
+    ((v && v.spans) || []).forEach(function (b) {
+      if (by["c:" + b.item]) by["c:" + b.item].bars.push(Object.assign({ label: sessionName(sess[b.session], b.session), title: titles[b.item] || "" }, b));
+    });
+    ((v && v.points) || []).forEach(function (p) {
+      (p.items || []).forEach(function (id) { if (by["c:" + id]) by["c:" + id].points.push(p); });
+    });
+    var busy = rows.filter(function (r) { return r.bars.length || r.points.length; });
+    return { rows: busy, idle: rows.length - busy.length };
+  }
+
+  // TL_SLOTS 는 기간을 나눈 칸 수다(넓은 화면 · 폰). 막대 · 점은 칸 자리(표의 colspan)다 - 그림 · 인라인 스타일 없이 놓는다. TL_PT 는 점 칩 하나의
+  // 칸 너비, TL_PT_LANES 는 한 줄의 점 칸 줄 수(넘으면 그 자리를 막은 점에 「+n」으로 묶는다), TL_TICKS 는 눈금 토막 수다.
+  var TL_SLOTS = { wide: 96, narrow: 48 }, TL_PT = 4, TL_PT_LANES = 3, TL_TICKS = { wide: 8, narrow: 4 };
+  // fracOf 는 시각 at 이 기간 [start, end) 의 어디쯤인가다(0 = 시작, 1 = 끝 - 밖이면 그 너머 값).
+  function fracOf(at, start, end) {
+    var s = Date.parse(start);
+    return (Date.parse(at) - s) / (Date.parse(end) - s);
+  }
+  // placeOf 는 시각 at 의 칸 번호다(기간을 slots 칸으로 - 0..slots-1 로 자른다: 기간 앞이면 0, 뒤면 마지막 칸).
+  function placeOf(at, start, end, slots) {
+    var i = Math.floor(fracOf(at, start, end) * slots);
+    return Math.max(0, Math.min(slots - 1, isFinite(i) ? i : 0));
+  }
+  // barPlace 는 구간 b(end 가 null 이면 열림)의 칸 [s, e) 다(너비 ≥ 1): cutStart = 기간 앞에서 시작했다, cutEnd = 기간 끝 뒤까지 이어진다(열림 포함).
+  function barPlace(b, start, end, slots) {
+    var s = placeOf(b.start, start, end, slots), cutEnd = !b.end || fracOf(b.end, start, end) >= 1;
+    var e = cutEnd ? slots : Math.ceil(fracOf(b.end, start, end) * slots);
+    return { s: s, e: Math.max(s + 1, Math.min(slots, isFinite(e) ? e : slots)), cutStart: fracOf(b.start, start, end) < 0, cutEnd: cutEnd };
+  }
+  // packLanes 는 칸 [s, e) 를 가진 것들을 겹치지 않는 줄로 쌓는다(s 차례로 들어가는 첫 줄 - 같은 s 는 들어온 차례). max 가 있으면 그 줄 수를 넘는
+  // 것은 그 자리를 막은 마지막 줄의 것에 묶는다(more).
+  function packLanes(xs, max) {
+    var lanes = [];
+    xs.map(function (x, i) { return { x: x, i: i }; }).sort(function (a, b) { return a.x.s - b.x.s || a.i - b.i; }).forEach(function (o) {
+      var x = o.x, k, host;
+      for (k = 0; k < lanes.length; k++) {
+        if (lanes[k][lanes[k].length - 1].e <= x.s) { lanes[k].push(x); return; }
+      }
+      if (!max || lanes.length < max) { lanes.push([x]); return; }
+      host = lanes[max - 1][lanes[max - 1].length - 1];
+      host.more = (host.more || []).concat([x.p]);
+    });
+    return lanes;
+  }
+  // stackPoints 는 점들을 칸 자리로 놓는다: 점 하나는 TL_PT 칸 너비의 글자 칩(기간 끝에 닿으면 왼쪽으로 당긴다), 가까운 점은 아래 줄로,
+  // TL_PT_LANES 줄을 넘으면 그 자리를 막은 점에 묶는다(more - 「+n」). 줄 목록을 낸다.
+  function stackPoints(points, start, end, slots) {
+    var w = Math.min(TL_PT, slots);
+    return packLanes((points || []).map(function (p) {
+      var s = Math.min(placeOf(p.at, start, end, slots), slots - w);
+      return { s: s, e: s + w, p: p, more: [] };
+    }), TL_PT_LANES);
+  }
+  // laneCells 는 한 줄(겹치지 않는 것들)을 표 칸으로 편다: 빈 칸(gap)과 것(x)을 차례로 - 너비(w) 합이 slots 다.
+  function laneCells(lane, slots) {
+    var out = [], at = 0;
+    lane.forEach(function (x) {
+      if (x.s > at) out.push({ gap: true, w: x.s - at });
+      out.push({ x: x, w: x.e - x.s });
+      at = x.e;
+    });
+    if (at < slots) out.push({ gap: true, w: slots - at });
+    return out;
+  }
+  // timelineLayout 은 줄 rows(timelineRows 의 rows)를 칸 자리로 편다: 줄마다 막대 줄들(packLanes - 한 줄 안에 겹치는 구간은 아래로) 다음 점
+  // 줄들(stackPoints), 각 줄은 표 칸 목록(laneCells)이다.
+  function timelineLayout(rows, start, end, slots) {
+    return rows.map(function (r) {
+      var bars = packLanes(r.bars.map(function (b) { return Object.assign(barPlace(b, start, end, slots), { b: b }); }), 0);
+      return { row: r, lanes: bars.map(function (l) { return { kind: "bar", cells: laneCells(l, slots) }; })
+        .concat(stackPoints(r.points, start, end, slots).map(function (l) { return { kind: "point", cells: laneCells(l, slots) }; })) };
+    });
+  }
+  // timeTicks 는 기간의 눈금이다: n 토막(칸 slots/n 개씩 - 끝 토막이 나머지를 갖는다)마다 그 토막 첫 시각의 글. 하루 이하 기간은 「시:분」(첫 토막과
+  // 날이 바뀐 토막은 「월/일 시:분」), 더 긴 기간은 「월/일」(자정이 아니면 「월/일 시:분」). 브라우저 시간대다(화면의 다른 시각 글과 같다).
+  function timeTicks(start, end, slots, n) {
+    var s = Date.parse(start), len = Date.parse(end) - s, w = Math.floor(slots / n), out = [], prev = "", i, at, day, hm;
+    var p2 = function (x) { return (x < 10 ? "0" : "") + x; };
+    for (i = 0; i < n; i++) {
+      at = new Date(s + len * (i * w) / slots);
+      day = (at.getMonth() + 1) + "/" + at.getDate();
+      hm = p2(at.getHours()) + ":" + p2(at.getMinutes());
+      out.push({ s: i * w, w: i === n - 1 ? slots - i * w : w,
+        text: len <= 24 * HOUR_MS ? (day !== prev ? day + " " + hm : hm) : (at.getHours() || at.getMinutes() ? day + " " + hm : day) });
+      prev = day;
+    }
+    return out;
+  }
+  // timelineNotes 는 타임라인 응답 v 의 「안 그린 것」 줄이다(안 보임 ≠ 없음): 표시 상한으로 뺀 앞쪽 막대 · 점, 읽은 장 밖 카드, 거른 카드에 안 걸린
+  // 랜딩, 기간 안에 일이 없는 카드(idle - 카드 줄만).
+  function timelineNotes(v, idle) {
+    var o = (v && v.omitted) || {}, out = [];
+    if (o.spans || o.points) out.push("앞쪽 막대 " + (o.spans || 0) + "개 · 점 " + (o.points || 0) + "개는 표시 상한으로 뺐다 - 기간을 좁혀라.");
+    if (o.outside_read) out.push("읽은 장 밖 카드 " + o.outside_read + "장(끝남 500장 밖 · 옮김 · 읽은 뒤 생김)의 구간은 그리지 않았다.");
+    if (o.landings_unmatched) out.push("그 시각 그 세션이 거른 카드를 쥐지 않은 랜딩 " + o.landings_unmatched + "건은 그리지 않았다.");
+    if (idle) out.push("기간 안에 선점 · 판단 · 랜딩이 없는 카드 " + idle + "장은 줄을 짓지 않았다.");
+    return out;
+  }
+
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
            ago: ago, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
            queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips,
@@ -1950,7 +2223,11 @@ var FDPure = (function () {
            moveTab: moveTab, prefsBody: prefsBody, viewsSent: viewsSent, viewsFresh: viewsFresh, normalQ: normalQ, addressKey: addressKey,
            isFixedTab: isFixedTab, baseAfterList: baseAfterList, specPart: specPart, specUpdate: specUpdate, filterKey: filterKey,
            saveRefusal: saveRefusal, updateBody: updateBody, writeAt: writeAt, writeSpot: writeSpot, TABLE_AXES: TABLE_AXES, screenFailures: screenFailures,
-           afterVal: afterVal };
+           afterVal: afterVal, pageName: pageName, TL_ZOOM: TL_ZOOM, TL_SPAN: TL_SPAN, TL_ROWS: TL_ROWS, TL_ROW_NAMES: TL_ROW_NAMES,
+           TL_SLOTS: TL_SLOTS, TL_TICKS: TL_TICKS, spanMs: spanMs, spanText: spanText, spanOptions: spanOptions, zoomSpan: zoomSpan,
+           shiftEnd: shiftEnd, timelineQuery: timelineQuery, periodRefused: periodRefused, pointLabel: pointLabel, endKindText: endKindText,
+           sessionName: sessionName, timelineRows: timelineRows, placeOf: placeOf, barPlace: barPlace, packLanes: packLanes,
+           stackPoints: stackPoints, laneCells: laneCells, timelineLayout: timelineLayout, timeTicks: timeTicks, timelineNotes: timelineNotes };
 })();
 "fd:pure:end";
 
@@ -1973,6 +2250,10 @@ var FDPure = (function () {
             // (주소 sort=key · -key), viewCols · viewGroups · filterSingle = 서버 키 표(projects.json), narrow = 폰 너비(카드 목록으로 접힘),
             // boardPage = S.board 를 읽은 화면(칸반 · 표 - 응답 꼴이 달라 화면을 바꾸면 비운다).
             tgroup: A0.tgroup, cols: A0.cols, sort: A0.sort, viewCols: [], viewGroups: [], filterSingle: [], narrow: false, boardPage: "",
+            // 타임라인 화면(주소 page=timeline): trows = 줄 묶기(주소 rows - card · session · person), tspan = 기간 길이(주소 span), tend = 기간
+            // 끝(주소 end - 빈 글이면 실시간), tlPick = 「+n」으로 묶인 점 목록을 편 자리({project, query - 편 때의 질의, item, points}),
+            // focusJ = 점을 눌러 연 상세에서 강조할 판단 id, focusScroll = 그 판단으로 아직 안 내려갔다(첫 그리기에서 한 번만 내려간다).
+            trows: A0.trows, tspan: A0.tspan, tend: A0.tend, tlPick: null, focusJ: "", focusScroll: false,
             // 보기 탭: tab = 지금 탭(주소 tab - @mine · @all · 보기 id), views = 마지막으로 읽은 views.json(실패면 {error}), seqV = 그 읽기 순번,
             // tabPanel = 편 탭 칸 하나({kind: save · rename · delete · manage, project, t: 그린 때의 보기(본 rev), d: 탭 관리 초안}).
             tab: A0.tab, views: null, seqV: 0, tabPanel: null,
@@ -2194,6 +2475,13 @@ var FDPure = (function () {
     $("more-done").hidden = true;
     hideBranches();
   }
+  // clearCardViews 는 카드 화면 셋(칸반 · 표 · 타임라인)의 그린 것을 모두 걷는다 - 프로젝트를 바꾼 즉시 · 거르기 거절 · 다른 화면 꼴의 답을 버릴 때.
+  function clearCardViews() {
+    clearBoard();
+    clear($("table"));
+    clear($("timeline"));
+    $("twin").textContent = "";
+  }
   // hideBranches 는 갈래 머리(#branchbar)와 갈래 거르기 칸을 걷고 숨긴다 - 프로젝트를 바꾼 즉시 · 진행 · 결정 화면으로 옮길 때(#branchbar 의
   // display: flex 가 .kanban-only 숨김보다 세므로 명시로 숨긴다). 보기는 다음 칸반 답이 다시 짓는다.
   function hideBranches() {
@@ -2260,9 +2548,11 @@ var FDPure = (function () {
     add(s, el("span", "", "전체: 대기 " + v.counts.waiting + " · 사람 차례 " + v.counts.owner + " · 진행 중 " + v.counts.running +
       " · 끝남 " + v.counts.done));
     add(s, btn("", "전체 보기", function () { setMine(false); }));
-    if (noAccount) add(s, el("span", "unk", "계정 없는 로그인이라 담당자로 거르지 않는다 - 사람 차례 카드를 모두 보인다."));
+    if (noAccount) add(s, noAccountEl("span"));
   }
 
+  // noAccountEl 은 계정 없는 로그인의 「내 차례」 안내 줄이다(칸반 · 표의 요약 줄, 타임라인 머리).
+  function noAccountEl(tag) { return el(tag, "unk", "계정 없는 로그인이라 담당자로 거르지 않는다 - 사람 차례 카드를 모두 보인다."); }
   // renderLabels 는 꼬리표 거르기 보기다(서버가 거르기 전 카드에서 모은 꼬리표 - 거른 칸반에서도 다른 꼬리표로 바꿔 고를 수 있다).
   function renderLabels(labels) {
     fillOptions($("label"), P.labelOptions(labels, S.label), S.label);
@@ -2330,7 +2620,7 @@ var FDPure = (function () {
 
   // ---- 표 화면(?page=table - ui/query.json): 카드 집합 · 판정은 서버, 정렬 · 묶기 · 열은 P.tableRows · tableCols(화면 한 곳) ----
   // renderCards 는 마지막으로 읽은 카드 한 장(S.board)을 지금 화면으로 그린다.
-  function renderCards() { if (S.page === "table") renderTable(); else renderBoard(); }
+  function renderCards() { if (S.page === "table") renderTable(); else if (S.page === "timeline") renderTimeline(); else renderBoard(); }
   // progressEl 은 진행 막대다(P.progressOf - 브라우저 기본 progress, 글은 title · 읽기 이름으로).
   function progressEl(g) {
     var p = el("progress");
@@ -2450,6 +2740,113 @@ var FDPure = (function () {
     paintTableBar();
     renderTable();
   }
+
+  // ---- 타임라인 화면(?page=timeline - ui/timeline.json): 카드 집합 · 구간 · 점은 서버, 줄 묶기 · 칸 자리 · 눈금은 P.timelineRows · timelineLayout ·
+  // timeTicks(화면 한 곳). 줄 묶기를 바꾸면 가진 답으로 다시 그리고, 기간을 바꾸면 다시 읽는다(서버가 창을 자른다) ----
+  function tlNarrow() { return S.narrow ? "narrow" : "wide"; }
+  function renderTimeline() {
+    var v = S.board, box = clear($("timeline"));
+    paintTimeBar(v);
+    if (!v) return;
+    var g = P.timelineRows(v, S.trows), slots = P.TL_SLOTS[tlNarrow()];
+    renderBranchSelect(v, branchesOn(v));
+    renderFilterBar();
+    renderLabels(v.labels);
+    renderFailures(P.screenFailures(v.failures, "timeline"), $("notice"));
+    if (S.mine && !(v.viewer && v.viewer.account)) add(box, noAccountEl("div"));
+    add(box, el("div", "sub", "카드 " + v.cards.length + "장 · 막대 " + v.spans.length + " · 점 " + v.points.length + " · " + P.TL_ROW_NAMES[S.trows] +
+      " 줄 " + g.rows.length));
+    P.timelineNotes(v, g.idle).forEach(function (t) { add(box, el("div", "hint", t)); });
+    if (S.tlPick && S.tlPick.query === P.boardPath(S)) add(box, tlPickEl(S.tlPick)); // 편 때의 질의(프로젝트 · 거르기 · 기간)일 때만
+    if (!g.rows.length) { add(box, emptyLine("이 기간에 거른 카드의 선점 · 판단 · 랜딩이 없다.")); return; }
+    add(box, el("div", "tlwrap", tlTableEl(P.timelineLayout(g.rows, v.start, v.end, slots), v, slots)));
+  }
+  // tlTableEl 은 칸 자리(P.timelineLayout)를 표로 짓는다: 머리 줄은 눈금(P.timeTicks), 줄마다 막대 줄들 · 점 줄들(칸은 colspan). 넓은 화면은 줄
+  // 이름이 왼쪽 칸(rowspan), 폰은 막대 위 한 줄이다. 누름은 그린 때의 프로젝트에 묶는다(프로젝트를 바꾼 뒤 남은 칸은 열지 않는다 - P.openFor).
+  function tlTableEl(layout, v, slots) {
+    var t = el("table", "tl"), cg = el("colgroup"), head = el("tr"), body = el("tbody"), named = !S.narrow, project = S.project, i;
+    if (named) add(cg, el("col", "tl-name"));
+    for (i = 0; i < slots; i++) add(cg, el("col"));
+    if (named) add(head, el("th", "tl-name", P.TL_ROW_NAMES[S.trows]));
+    P.timeTicks(v.start, v.end, slots, P.TL_TICKS[tlNarrow()]).forEach(function (k) {
+      var th = el("th", "", k.text);
+      th.colSpan = k.w;
+      add(head, th);
+    });
+    add(t, [cg, el("thead", "", head), body]);
+    layout.forEach(function (r) {
+      var name = el("th", "tl-name", [el("div", "", r.row.name), r.row.sub ? el("div", "sub", r.row.sub) : null]);
+      name.scope = "row";
+      if (named) name.rowSpan = r.lanes.length;
+      else { name.colSpan = slots; add(body, el("tr", "tl-label", name)); }
+      r.lanes.forEach(function (lane, n) {
+        var tr = el("tr", n === r.lanes.length - 1 ? "tl-last" : "");
+        if (named && n === 0) add(tr, name);
+        lane.cells.forEach(function (c) {
+          var td = el("td", c.gap ? "" : lane.kind === "bar" ? "tl-bar" : "tl-pt",
+            c.gap ? null : lane.kind === "bar" ? tlBarEl(c.x, project) : tlPointEl(c.x, project, r.row));
+          td.colSpan = c.w;
+          add(tr, td);
+        });
+        add(body, tr);
+      });
+    });
+    return t;
+  }
+  // tlBarEl 은 선점 막대다(글 = 카드 줄이면 쥔 세션, 그 밖은 카드 id). title 에 카드 · 세션 · 시작 ~ 끝(끝 종류)을 싣고, 누르면 그 카드 상세를 연다.
+  function tlBarEl(x, project) {
+    var b = x.b, e = btn("tlb" + (b.end ? "" : " open") + (x.cutStart ? " cut" : ""), b.label, function () { openItem(project, b.item); });
+    e.title = (b.title ? b.title + " · " : "") + b.item + " · 세션 " + b.session + " · " + fmtAt(b.start) + " ~ " +
+      (b.end ? fmtAt(b.end) + " (" + P.endKindText(b.end_kind) + ")" : "지금도 쥐고 있다");
+    return e;
+  }
+  // tlPointText 는 점 하나의 한 줄 글이다(시각 · 종류 · 카드 · 판단 한 줄).
+  function tlPointText(p) {
+    return fmtAt(p.at) + " · " + P.pointLabel(p) + " · " + (p.items || []).join(", ") + (p.line ? " · " + p.line : "");
+  }
+  // tlPointEl 은 점 칩이다(P.pointLabel - 결정은 강조, 그 자리에 묶인 점이 있으면 「+n」). 하나면 누를 때 그 점의 카드 상세를 열고(openPoint), 묶였으면
+  // 그 자리의 점 목록을 편다(S.tlPick).
+  function tlPointEl(x, project, row) {
+    var p = x.p, more = x.more || [], all = [p].concat(more);
+    var cls = "tlp" + (p.kind === "landing" ? " land" : p.kind === "human" ? " human" : p.judgment_kind === "decision" ? " dec" : "");
+    var e = btn(cls, P.pointLabel(p) + (more.length ? " +" + more.length : ""), function () {
+      if (!more.length) { openPoint(project, p, row.item); return; }
+      S.tlPick = { project: project, query: P.boardPath(S), item: row.item, points: all };
+      renderTimeline();
+    });
+    e.title = all.map(tlPointText).join("\n");
+    return e;
+  }
+  // openPoint 는 점 p 의 카드 상세를 연다: 카드 줄이면 그 줄의 카드, 아니면 점이 걸린 첫 카드. 판단 · 사람 동작은 그 판단(전문)을 강조해 내려간다.
+  function openPoint(project, p, item) {
+    var id = item && (p.items || []).indexOf(item) >= 0 ? item : (p.items || [])[0];
+    if (id) openItem(project, id, p.kind === "landing" ? "" : p.key);
+  }
+  // tlPickEl 은 「+n」으로 묶인 점 목록이다(한 줄 = 점 하나 - 누르면 openPoint).
+  function tlPickEl(pick) {
+    return el("div", "panel", [el("strong", "", "이 자리의 점 " + pick.points.length + "개"),
+      el("div", "", pick.points.map(function (p) { return btn("cardline", tlPointText(p), function () { openPoint(pick.project, p, pick.item); }); })),
+      el("div", "wbar", btn("", "닫기", function () { S.tlPick = null; renderTimeline(); }))]);
+  }
+  // paintTimeBar 는 타임라인 칸(줄 · 기간 · 확대 · 축소 · 이전 · 다음 · 지금)을 상태에 맞추고 그린 답 v 의 기간 글을 쓴다(v 가 없으면 비운다).
+  function paintTimeBar(v) {
+    if ($("trows").value !== S.trows) $("trows").value = S.trows;
+    fillOptions($("tspan"), P.spanOptions(S.tspan), S.tspan, 0);
+    $("tzin").disabled = P.zoomSpan(S.tspan, -1) === S.tspan;
+    $("tzout").disabled = P.zoomSpan(S.tspan, 1) === S.tspan;
+    $("tnext").disabled = !S.tend;
+    $("tnow").disabled = !S.tend;
+    $("twin").textContent = v && v.start ? fmtAt(v.start) + " ~ " + fmtAt(v.end) + (v.live ? " · 실시간" : "") : "";
+  }
+  // timelineChanged 는 기간(길이 · 끝)이 바뀐 뒤다: 주소 · 칸을 맞추고 새 창으로 바로 읽는다(늦게 온 옛 창의 답은 P.boardFresh 가 버린다).
+  function timelineChanged() {
+    S.tlPick = null;
+    syncURL();
+    paintTimeBar(S.board);
+    if (S.project) R.requery();
+  }
+  // tlNow 는 기간 이동의 「지금」이다: 그린 타임라인 답의 서버 시각(브라우저 시계를 안 믿는다), 아직 없으면 브라우저 시각.
+  function tlNow() { return S.board && S.boardPage === "timeline" && S.board.at ? S.board.at : new Date().toISOString(); }
 
   // ---- 보기 탭 줄(ui/views.json · ui/views · ui/view-prefs) - 저장 · 판정은 서버, 쓰기는 write() 한 길 ----
   // loadViews 는 보기 목록을 다시 읽는다. 받으면 편집 기준을 맞추고(P.baseAfterList - 주소의 tab= 을 처음 찾았을 때만 목록의 판, 이미 연 보기의
@@ -2576,7 +2973,7 @@ var FDPure = (function () {
       add(who, [el("option", "", "나만 보기"), el("option", "", "공용 - 이 프로젝트를 보는 모두")]);
       who.options[0].value = "personal";
       who.options[1].value = "public";
-      add(box, [el("strong", "", "보기 저장 - 지금 화면(" + (S.page === "table" ? "표" : "칸반") + " · 거르기 · 묶기 · 열 · 정렬)을 새 탭으로"), name,
+      add(box, [el("strong", "", "보기 저장 - 지금 화면(" + P.pageName(S.page) + " · 거르기 · 묶기 · 열 · 정렬)을 새 탭으로"), name,
         el("div", "wbar", [who, wbtn("저장", function () {
           if (saveRefused()) return;
           var sp = P.viewSpecOf(S, S.filterSingle), n = name.value.trim();
@@ -3243,13 +3640,14 @@ var FDPure = (function () {
     var js = el("div");
     if (!v.judgments.length) add(js, el("div", "empty", "판단이 없다."));
     v.judgments.forEach(function (j) {
-      var author = j.author ? P.personLabel(j.author) : unknown();
-      add(js, el("div", "j", [
+      var author = j.author ? P.personLabel(j.author) : unknown(), je;
+      add(js, je = el("div", "j" + (S.focusJ && j.ID === S.focusJ ? " focus" : ""), [
         el("div", "jt", j.Title || "(제목 없음)"),
         el("div", "sub", [el("span", "", j.Kind), el("span", "", fmtAt(j.At)), el("span", "", ["쓴 사람 ", author]),
           el("span", "", "표면 " + (j.via || "모름")), j.act ? chip("보드 " + j.act, "turn") : null]),
         j.Body ? md(j.Body) : null
       ]));
+      je.setAttribute("data-jid", j.ID);
     });
     var nd = P.decisionCount(v);
     if (nd) js.insertBefore(el("div", "wbar", btn("", "이 카드의 결정 보기 (" + nd + ")", function () { showCardDecisions(v.project, c.id); })), js.firstChild);
@@ -3431,13 +3829,21 @@ var FDPure = (function () {
         S.board = null;
         S.boardQ = P.filterKey(S);
         S.refused = errText(r);
-        clearBoard();
-        clear($("table"));
+        clearCardViews();
         $("summary").hidden = true;
         renderFilterBar();
         return { status: 200, refused: true }; // 거절은 서버의 답이다 - 읽기 실패 · 물러남으로 세지 않는다(같은 질의는 같은 거절, 거르기를 바꾸면 requery)
+      } else if (S.page === "timeline" && P.periodRefused(r)) { // 기간 거절(주소에 적은 꼴 밖 span · end) - 기본 기간으로 돌아갈 단추와 함께
+        S.board = null;
+        clearCardViews();
+        showNotice("기간을 못 읽었다: " + errText(r), true, "read", btn("", "기본 기간(" + P.spanText(P.TL_SPAN) + " · 지금)으로", function () {
+          S.tspan = P.TL_SPAN;
+          S.tend = "";
+          timelineChanged();
+        }));
+        return { status: 200, refused: true };
       } else if (r.status !== 401) {
-        showNotice((S.page === "table" ? "표" : "칸반") + " 카드를 못 읽었다: " + errText(r), true, "read");
+        showNotice(P.pageName(S.page) + " 카드를 못 읽었다: " + errText(r), true, "read");
       }
       if (r.status === 200 && S.item) return loadItem().then(function () { return { status: 200 }; });
       return { status: r.status };
@@ -3449,7 +3855,13 @@ var FDPure = (function () {
     return getJSON("ui/item.json?project=" + encodeURIComponent(project) + "&id=" + encodeURIComponent(id)).then(function (r) {
       if (seq !== S.seqI || project !== S.project || id !== S.item) return;
       $("detail").hidden = false;
-      if (r.status === 200) { $("detail-status").textContent = "읽음 " + fmtAt(new Date().toISOString()); S.detail = r.body; renderDetail(r.body); return; }
+      if (r.status === 200) {
+        $("detail-status").textContent = "읽음 " + fmtAt(new Date().toISOString());
+        S.detail = r.body;
+        renderDetail(r.body);
+        focusJudgment();
+        return;
+      }
       if (r.status === 401) return;
       clearDetail();
       add($("detail-body"), el("p", "notice bad", r.status === 404 ? "이 카드를 못 찾았다(지워졌거나 다른 프로젝트다)." : "카드를 못 읽었다: " + errText(r)));
@@ -3597,11 +4009,14 @@ var FDPure = (function () {
     renderProjectView();
     openItem(project, id);
   }
-  // openItem 은 그릴 때 묶은 (project, id) 카드를 연다 - 지금 프로젝트가 아니면(프로젝트를 바꾼 뒤 남은 줄) 열지 않는다(P.openFor).
-  function openItem(project, id) {
+  // openItem 은 그릴 때 묶은 (project, id) 카드를 연다 - 지금 프로젝트가 아니면(프로젝트를 바꾼 뒤 남은 줄) 열지 않는다(P.openFor). jid 가 있으면
+  // (타임라인의 판단 · 사람 동작 점) 상세에서 그 판단을 강조하고 처음 그릴 때 그리로 내려간다(focusJudgment) - 다른 길로 열면 강조가 없다.
+  function openItem(project, id, jid) {
     id = P.openFor(S, project, id);
     if (!id) return;
     if (S.item !== id) { S.confirm = null; $("detail-notice").hidden = true; }
+    S.focusJ = jid || "";
+    S.focusScroll = !!jid;
     S.item = id;
     syncURL();
     $("detail").hidden = false;
@@ -3609,8 +4024,18 @@ var FDPure = (function () {
     add($("detail-body"), el("div", "empty", "읽는 중..."));
     loadItem();
   }
+  // focusJudgment 는 점을 눌러 연 상세의 첫 그리기 뒤 강조한 판단으로 내려간다(한 번만 - 갱신으로 다시 그려도 사람이 내린 자리를 안 뺏는다). 그
+  // 판단이 상세에 없으면 그렇다고 한 줄 남긴다.
+  function focusJudgment() {
+    if (!S.focusScroll) return;
+    S.focusScroll = false;
+    var hit = Array.prototype.filter.call($("detail-body").querySelectorAll(".j"), function (e) { return e.getAttribute("data-jid") === S.focusJ; })[0];
+    if (hit) { if (hit.scrollIntoView) hit.scrollIntoView({ block: "center" }); return; }
+    $("detail-body").insertBefore(el("p", "notice bad", "고른 판단(" + S.focusJ + ")이 이 카드 상세에 없다."), $("detail-body").firstChild);
+  }
   function closeItem() {
     S.item = "";
+    S.focusJ = "";
     S.detail = null;
     S.confirm = null;
     S.seqI++;
@@ -3644,6 +4069,7 @@ var FDPure = (function () {
   function paintPage() {
     document.body.setAttribute("data-page", S.page);
     if (S.page !== "kanban") hideBranches();
+    if (S.page === "timeline") $("summary").hidden = true; // 요약 줄은 칸반 열 수다 - 타임라인 답에는 없다(답을 기다리는 동안 칸반 요약이 남지 않게)
     $("progress").hidden = S.page !== "progress";
     $("decisions").hidden = S.page !== "decisions";
     $("subs").hidden = S.page !== "subprojects";
@@ -3661,14 +4087,13 @@ var FDPure = (function () {
     if (S.project) R.requery();
   }
   // enterPage 는 화면 was 에서 S.page 로 옮긴 뒤 문서를 맞춘다. 가진 카드 한 장(S.board)이 다른 카드 화면의 것이면 비운다(칸반 답에는 조정 세션 줄이,
-  // 표 답에는 없다 - 다른 꼴의 답으로 그리지 않는다).
+  // 표 답에는 없고, 타임라인 답은 막대 · 점이다 - 다른 꼴의 답으로 그리지 않는다).
   function enterPage(was) {
     paintPage();
     if (was !== S.page) S.recover = null;
     if (P.cardsPage(S.page) && S.board && S.boardPage !== S.page) {
       S.board = null;
-      clearBoard();
-      clear($("table"));
+      clearCardViews();
     }
     if (S.page === "progress") renderProgress();
     if (S.page === "decisions") renderDecisions();
@@ -3714,6 +4139,7 @@ var FDPure = (function () {
     var bar = clear($("filterbar")), chips = P.extraChips(S.extra);
     $("board").hidden = !!S.refused;
     $("table").hidden = !!S.refused;
+    $("timeline").hidden = !!S.refused;
     bar.hidden = !S.refused && !chips.length;
     if (bar.hidden) return;
     if (S.refused) add(bar, el("span", "bad-text", "거르기를 못 풀었다: " + S.refused + " - 카드를 그리지 않았다."));
@@ -3723,12 +4149,12 @@ var FDPure = (function () {
     });
     add(bar, btn("", "거르기 지우기", clearFilters));
   }
-  // fillOptions 는 고르기 칸 sel 의 보기를 opts 로 채운다(첫 줄 「전부」는 문서에 둔다). 보기가 같으면 다시 짓지 않는다(P.optionsSig - 열어 둔
-  // 목록이 읽기마다 닫히지 않게). 꼬리표 · 갈래 · 담당자 거르기가 같이 쓴다.
-  function fillOptions(sel, opts, cur) {
-    var sig = P.optionsSig(opts);
+  // fillOptions 는 고르기 칸 sel 의 보기를 opts 로 채운다(문서에 둔 앞 줄 keep 개 - 없으면 첫 줄 「전부」 하나 - 는 둔다). 보기가 같으면 다시 짓지
+  // 않는다(P.optionsSig - 열어 둔 목록이 읽기마다 닫히지 않게). 꼬리표 · 갈래 · 담당자 거르기 · 표 칸 · 타임라인 기간이 같이 쓴다.
+  function fillOptions(sel, opts, cur, keep) {
+    var sig = P.optionsSig(opts), k = keep === undefined ? 1 : keep;
     if (sel.getAttribute("data-sig") !== sig) {
-      while (sel.options.length > 1) sel.remove(1);
+      while (sel.options.length > k) sel.remove(k);
       opts.forEach(function (o) { var e = el("option", "", o.label); e.value = o.value; add(sel, e); });
       sel.setAttribute("data-sig", sig);
     }
@@ -4191,14 +4617,13 @@ var FDPure = (function () {
     renderFilterBar(); // 앞 프로젝트의 주소 거르기 칩 · 거절 글을 걷는다
     if (S.missing) { S.missing = ""; if ($("notice").getAttribute("data-kind") === "missing") $("notice").hidden = true; }
     try { localStorage.setItem("fd-board-project", id); } catch (e) { /* 저장 못 해도 화면은 선다 */ }
-    clearBoard();
+    clearCardViews();
     renderProgress(); // 진행 DOM 도 즉시 비운다(S.progress 는 비었다 - 「읽는 중」) - 앞 프로젝트의 줄이 새 프로젝트 읽기를 기다리며 남지 않게
     fillDecisionInputs(); // 결정 거르기의 카드 · 쓴 사람은 그 프로젝트 몫이라 비었다(P.resetForProject)
     renderDecisions();
     renderSubs(); // 갈래 관리 자리도 즉시 비운다(S.subs 는 비었다 - 「읽는 중」)
     if (!S.item) hideDetail();
     $("add-panel").hidden = true;
-    clear($("table"));
     renderTabPanel(); // 편 탭 칸은 앞 프로젝트의 보기 · rev 에 묶였다(S.tabPanel 은 비었다)
     syncURL();
     R.start(id);
@@ -4243,10 +4668,18 @@ var FDPure = (function () {
       viewChanged();
     });
     $("tdir").addEventListener("click", function () { if (S.sort) { S.sort = { key: S.sort.key, desc: !S.sort.desc }; viewChanged(); } });
-    var narrow = window.matchMedia ? window.matchMedia("(max-width: 640px)") : null; // 폰 너비: 표 대신 카드 목록
+    $("trows").addEventListener("change", function () { S.trows = $("trows").value; S.tlPick = null; syncURL(); renderTimeline(); }); // 다시 읽지 않는다
+    $("tspan").addEventListener("change", function () { S.tspan = $("tspan").value; timelineChanged(); });
+    $("tzin").addEventListener("click", function () { S.tspan = P.zoomSpan(S.tspan, -1); timelineChanged(); });
+    $("tzout").addEventListener("click", function () { S.tspan = P.zoomSpan(S.tspan, 1); timelineChanged(); });
+    $("tprev").addEventListener("click", function () { S.tend = P.shiftEnd(S.tend, S.tspan, -1, tlNow()); timelineChanged(); });
+    $("tnext").addEventListener("click", function () { S.tend = P.shiftEnd(S.tend, S.tspan, 1, tlNow()); timelineChanged(); });
+    $("tnow").addEventListener("click", function () { S.tend = ""; timelineChanged(); });
+    paintTimeBar(null);
+    var narrow = window.matchMedia ? window.matchMedia("(max-width: 640px)") : null; // 폰 너비: 표 대신 카드 목록 · 타임라인은 반 칸 · 줄 이름 위
     S.narrow = !!(narrow && narrow.matches);
     if (narrow) {
-      var onNarrow = function (e) { S.narrow = e.matches; if (S.page === "table") renderTable(); };
+      var onNarrow = function (e) { S.narrow = e.matches; if (S.page === "table") renderTable(); if (S.page === "timeline") renderTimeline(); };
       if (narrow.addEventListener) narrow.addEventListener("change", onNarrow); else if (narrow.addListener) narrow.addListener(onNarrow);
     }
     $("project").addEventListener("change", function () { enterProject($("project").value, false); renderProjectView(); });

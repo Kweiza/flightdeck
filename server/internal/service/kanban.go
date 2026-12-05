@@ -181,7 +181,7 @@ func (s *Service) Kanban(ctx context.Context, project string, done int) (KanbanV
 // KanbanQuery 는 거른 칸반 한 장이다: 카드 집합은 BoardQuery 와 같은 함수(buildBoardQuery)가 짓고, 머리(갈래 집계 · 낡음 · 조정 세션)와
 // 못 채운 사람 축 게이지는 거르기 전 카드로 짓는다 - 거르기가 머리 · 게이지를 바꾸지 않는다.
 func (s *Service) KanbanQuery(ctx context.Context, in BoardQueryInput) (KanbanView, error) {
-	q, err := s.buildBoardQuery(ctx, in, true)
+	q, err := s.buildBoardQuery(ctx, in, shapeKanban)
 	if err != nil {
 		return KanbanView{}, err
 	}

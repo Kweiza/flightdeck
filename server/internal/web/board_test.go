@@ -175,7 +175,7 @@ func TestBoardPathsAreRelative(t *testing.T) {
 	for _, rel := range []string{`"ui/projects.json"`, `"ui/board.json?project="`, `"ui/item.json?project="`, `"events?project="`,
 		`"ui/act"`, `"ui/assign"`, `"ui/add"`, `"ui/project-view"`, `"ui/progress.json?project="`, `"ui/judgments.json?project="`,
 		`"ui/reclaim"`, `"ui/lane-release"`, `"ui/drop"`, `"ui/decisions.json?project="`, `"ui/parent"`, `"ui/subprojects.json?project="`,
-		`"ui/subprojects"`, `href="device"`, `href="admin"`,
+		`"ui/subprojects"`, `"ui/timeline.json?"`, `href="device"`, `href="admin"`,
 		`action="logout"`} {
 		mustContain(t, doc, rel, "보드가 부르는 상대 경로가 없다")
 	}
@@ -324,7 +324,27 @@ var boardChecklistSixth = []boardRow{
 		[]string{"rev", "failures"}},
 }
 
-// boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 · 갈래 관리 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
+// boardChecklistSeventh 는 점검표의 7차(타임라인) 몫이다. 카드 집합 · 구간 · 점 · 세션 · 사람은 서버(service.Timeline - buildBoardQuery 와 같은
+// 거르기)가 싣고, 줄 묶기 · 칸 자리 · 눈금은 화면 한 곳(P.timelineRows · timelineLayout · timeTicks)이 한다. 그림 없이 표 칸(colspan)으로 놓는다.
+var boardChecklistSeventh = []boardRow{
+	{"타임라인: 머리 단추 · 기간 칸(줄 · 기간 · 확대 · 축소 · 이전 · 다음 · 지금) · 기간까지 실은 질의", []string{`data-page="timeline"`, `id="timeline"`,
+		`id="timebar"`, `id="trows"`, `id="tspan"`, `id="tzin"`, `id="tzout"`, `id="tprev"`, `id="tnext"`, `id="tnow"`, `"ui/timeline.json?"`,
+		"P.zoomSpan(S.tspan, -1)", "P.shiftEnd(S.tend, S.tspan, -1, tlNow())", "P.periodRefused(r)", "P.spanOptions(S.tspan)"},
+		[]string{"start", "end", "live", "at", "labels", "viewer"}},
+	{"줄 = 카드 · 세션 · 사람(다시 읽지 않는다) · 막대 · 점 · 안 그린 것 줄", []string{"P.timelineRows(v, S.trows)",
+		"P.timelineLayout(g.rows, v.start, v.end, slots)", "P.timeTicks(v.start, v.end, slots", "P.timelineNotes(v, g.idle)", "td.colSpan = c.w",
+		"name.rowSpan = r.lanes.length", `"화면(세션 없음)"`, `"계정 미확인"`, `"계정 없음"`},
+		[]string{"cards", "spans", "points", "sessions", "people", "omitted", "outside_read", "landings_unmatched", "item", "session", "end_kind",
+			"items", "judgment_kind", "act", "line", "author", "found", "label", "machine", "account", "title", "failures"}},
+	{"점 → 카드 상세의 판단 전문(강조 · 내려가기) · 「+n」 목록 · 저장된 타임라인 보기", []string{"openPoint(project, p, row.item)",
+		`openItem(project, id, p.kind === "landing" ? "" : p.key)`, `je.setAttribute("data-jid", j.ID)`, "focusJudgment()", `"이 자리의 점 "`,
+		`P.screenFailures(v.failures, "timeline")`, `t.kind === "kanban" || t.kind === "timeline" ? t.kind : "table"`},
+		[]string{"key", "kind", "points"}},
+}
+
+func TestBoardChecklistSeventhPass(t *testing.T) { checkBoardRows(t, boardChecklistSeventh) }
+
+// boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 · 갈래 관리 · 타임라인 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
 func boardJSONKeys(t *testing.T) map[string]bool {
 	t.Helper()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -367,6 +387,9 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		service.SubprojectResult{Change: &service.SubprojectChange{}, Pinned: &service.SubprojectPinnedView{}, Base: service.SubprojectBase{Top: []string{"a"}}},
 		service.ViewsView{Views: []service.ViewTab{{ViewRow: service.ViewRow{Unreadable: true, CanDelete: true}, Hidden: true}}, CanWrite: true},
 		service.ViewResult{View: &service.ViewRow{}}, service.ViewPrefsResult{},
+		service.TimelineView{Cards: []service.TimelineCard{{}}, Spans: []service.TimelineSpan{{End: &at}}, Points: []service.TimelinePoint{{
+			JudgmentKind: model.JudgmentDecision, Act: "note", Items: []string{"x"}}}, Sessions: []service.TimelineSession{{}}, People: []board.Person{*p},
+			Branches: &service.KanbanBranches{}, Derived: failures},
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -461,6 +484,8 @@ func viewQueryFixture(t *testing.T) []byte {
 			`"columns":["title","after","last_judgment"],"sort":{"key":"updated_at","desc":true}}`},
 		{"표 · 기본 열 · 오름 정렬", "table", `{"filter":{"column":["waiting"]},"group":["parent"],"sort":{"key":"age","desc":false}}`},
 		{"표 · 거르기 없음", "table", `{}`},
+		{"타임라인 · 꼬리표 · 내 차례", "timeline", `{"filter":{"label":["ui"],"turn":"mine"}}`},
+		{"타임라인 · 거르기 없음", "timeline", `{}`},
 	} {
 		spec, canon, err := board.ParseViewSpec([]byte(c.spec))
 		if err != nil {

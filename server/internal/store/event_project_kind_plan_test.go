@@ -40,6 +40,12 @@ const (
 	// planHumanTurnByItem: event 를 event_human_turn_by_item(증분 023)의 (project, kind, 항목) 범위로만 읽고 id 순서를 인덱스에서
 	// 받는다(정렬 단계가 없다 - LIMIT 1 이 범위 끝 한 행에서 멈춘다). 사람 차례 기록(humanTurnOf)이다.
 	planHumanTurnByItem
+	// planClaimSeed: event 를 event_by_project_kind 의 범위로만 읽는다 - 이 프로젝트(project = $n)와 project 가 NULL 인 옛 회수 행
+	// (project IS NULL)의 선점 종류 범위다. 선점 이력(claimSeedSQL - ClaimHolderAt · 타임라인의 창 앞 이력)이다.
+	planClaimSeed
+	// planProjectWindow: event 를 event_by_project_at(증분 029)의 (project, at) 범위로만 읽는다 - 범위마다 at 의 아래 · 위 끝이 범위
+	// 조건이다(그 프로젝트의 이력 전부나 모든 프로젝트의 창을 읽지 않는다). 타임라인의 창(timelineWindowSQL)이다.
+	planProjectWindow
 )
 
 // eventPlanStatement 는 잴 문장 하나다. pgArgs 는 EXECUTE 에 넣는 SQL 상수 목록이다. built 는 실행 중에 잇는 문장이다 - 소스에
@@ -65,6 +71,8 @@ var eventPlanStatements = []eventPlanStatement{
 	{"AckReach", ackReachSQL, "chr(31), 'p03'" + strings.Repeat(", "+planWindowStart, 4), planProjectKindOrWindow, false},
 	{"ConversationLifecycle 카드 하나", convFinishesSQL("?"), "'p03', 's3', " + planWindowStart, planWindow, true},
 	{"ConversationLifecycle 카드 셋", convFinishesSQL("?,?,?"), "'p03', 's3', 's23', 's43', " + planWindowStart, planWindow, true},
+	{"선점 이력(ClaimHolderAt · 타임라인 창 앞)", claimSeedSQL, "'p03', '2026-01-02T00:00:00.000000Z', 200001", planClaimSeed, false},
+	{"타임라인 창", timelineWindowSQL, "'p03', '2026-01-02T00:00:00.000000Z', '2026-01-03T00:00:00.000000Z', 50001", planProjectWindow, false},
 }
 
 // seedProjectKindEvents 는 프로젝트 스물에 걸친 합성 이벤트를 넣는다: 대부분 세션 박동 · 처방이고 마무리 · 추가는 드물다.
@@ -83,6 +91,12 @@ const seedProjectKindEventsPG = `
 	       'p' || lpad((i % 20)::text, 2, '0'), CASE WHEN i % 3 = 0 THEN 'item.human_act' ELSE 'item.human_turn' END,
 	       '{"item":"i' || (i % 400) || '","mode":"choose"}'
 	FROM generate_series(1, 20000) AS i;
+	INSERT INTO event(at, project, session_id, kind, payload)
+	SELECT to_char(timestamp '2026-01-01' + i * interval '37 second', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+	       CASE WHEN i % 50 = 0 THEN NULL ELSE 'p' || lpad((i % 20)::text, 2, '0') END, 's' || (i % 900),
+	       (ARRAY['item.claim', 'claim.reclaim', 'claim.leave', 'web.item.drop', 'lane.report'])[1 + i % 5],
+	       '{"item":"i' || (i % 400) || '","mode":"ok"}'
+	FROM generate_series(1, 6000) AS i;
 	INSERT INTO event(at, project, kind, payload) VALUES
 	       ('2026-01-01T00:00:00.000000Z', 'p03', 'session.beat', 'JSON 이 아니다'),
 	       ('2026-01-01T00:00:00.000000Z', 'p03', 'session.beat', '{"item":"\u0000"}');
@@ -168,6 +182,20 @@ func pgPlanFault(root planNode, want eventPlan) string {
 		if sorted {
 			bad = append(bad, "id 순서를 인덱스에서 안 받고 다시 정렬한다 - LIMIT 에서 못 멈춘다")
 		}
+	case planClaimSeed:
+		for _, n := range idx {
+			if n.Index != "event_by_project_kind" || !strings.Contains(n.IndexCond, "(kind = ") ||
+				!strings.Contains(n.IndexCond, "(project = $") && !strings.Contains(n.IndexCond, "(project IS NULL)") {
+				bad = append(bad, n.Type+" "+n.Index+" 가 (이 프로젝트 · NULL, 선점 종류) 범위가 아니다: "+n.IndexCond)
+			}
+		}
+	case planProjectWindow:
+		for _, n := range idx {
+			if n.Index != "event_by_project_at" || !pgWindowRange(n) || !strings.Contains(n.IndexCond, "(at < $") ||
+				!strings.Contains(n.IndexCond, "(project = $") && !strings.Contains(n.IndexCond, "(project IS NULL)") {
+				bad = append(bad, n.Type+" "+n.Index+" 가 (project, at) 창 범위가 아니다: "+n.IndexCond)
+			}
+		}
 	case planProjectKindOrWindow:
 		for _, n := range idx {
 			if !pgProjectKindRange(n) && !pgWindowRange(n) {
@@ -241,6 +269,14 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 		planProjectKindFromID: heap(pk("((project = $1) AND (kind = 'item.add'::text) AND (id >= $2))")),
 		planHumanTurnByItem: {Type: "Limit", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2) AND (id > $3))"}}},
+		planClaimSeed: {Type: "Sort", Plans: []planNode{heap(planNode{Type: "BitmapOr", Plans: []planNode{
+			pk("((project = $1) AND (kind = ANY ('{item.claim,item.finish}'::text[])))"),
+			pk("((project IS NULL) AND (kind = ANY ('{item.claim,item.finish}'::text[])))"),
+		}})}},
+		planProjectWindow: {Type: "Sort", Plans: []planNode{heap(planNode{Type: "BitmapOr", Plans: []planNode{
+			{Type: "Bitmap Index Scan", Index: "event_by_project_at", IndexCond: "((project = $1) AND (at >= $2) AND (at < $3))"},
+			{Type: "Bitmap Index Scan", Index: "event_by_project_at", IndexCond: "((project IS NULL) AND (at >= $2) AND (at < $3))"},
+		}})}},
 		planWindow: {Type: "Sort", Plans: []planNode{heap(planNode{Type: "BitmapAnd", Plans: []planNode{
 			pk("((project = $1) AND (kind = 'item.finish'::text))"),
 			{Type: "Bitmap Index Scan", Index: "event_by_session", IndexCond: "((session_id = $2) AND (at >= $3))"},
@@ -267,6 +303,15 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 		{"항목 없는 (project, kind) 범위", heap(pk("((project = $1) AND (kind = 'item.human_turn'::text))")), planHumanTurnByItem},
 		{"항목을 사후 거름", planNode{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $1) AND (kind = 'item.human_turn'::text))"}, planHumanTurnByItem},
+		{"선점 이력을 종류 없이", heap(pk("((project = $1))")), planClaimSeed},
+		{"선점 이력을 다른 인덱스로", heap(planNode{Type: "Bitmap Index Scan", Index: "event_by_kind",
+			IndexCond: "((kind = ANY ('{item.claim}'::text[])) AND (at < $2))"}), planClaimSeed},
+		{"창을 (kind, at) 로 - 모든 프로젝트의 창", heap(planNode{Type: "Bitmap Index Scan", Index: "event_by_kind",
+			IndexCond: "((kind = ANY ('{item.claim}'::text[])) AND (at >= $2) AND (at < $3))"}), planProjectWindow},
+		{"창을 (project, kind) 로 - 프로젝트 이력 전부", heap(pk("((project = $1) AND (kind = ANY ('{item.claim}'::text[])))")),
+			planProjectWindow},
+		{"창 위 끝 없이", heap(planNode{Type: "Bitmap Index Scan", Index: "event_by_project_at", IndexCond: "((project = $1) AND (at >= $2))"}),
+			planProjectWindow},
 		{"항목 범위를 다시 정렬", planNode{Type: "Sort", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2))"}}},
 			planHumanTurnByItem},
@@ -288,9 +333,6 @@ var eventProjectKindShape = []*regexp.Regexp{
 // eventPlanSites 는 그 꼴의 문장 조각이 상수가 아닌 자리에 있어도 되는 함수와 그 까닭이다.
 var eventPlanSites = map[site]string{
 	{"conversation.go", "convFinishesSQL"}: "IN 목록을 실행 중에 잇는다 - eventPlanStatements 가 이 함수로 길이 둘을 잰다",
-	{"item.go", "ClaimHolderAt"}: "재지 않는다: 진단용이라 업무 경로의 호출자가 없다. (project = ? OR project IS NULL) 이라 " +
-		"event_by_project_kind 둘을 BitmapOr 로 읽는다 - 범위 하나로 세우려면 문장을 둘로 나눠야 하는데 진단 하나에 SQL 두 벌을 " +
-		"둘 까닭이 없다",
 }
 
 // TestEventPlanStatementsAreListed 는 store 의 Go 소스에서 그 꼴의 문장 조각이 eventPlanStatements 의 상수이거나 eventPlanSites 의

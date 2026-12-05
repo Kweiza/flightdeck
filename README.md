@@ -406,15 +406,26 @@ apart and always sort and group last. The parent cell, a parent group's head and
 or a count, never a title. Clicking a row opens the card detail. On a phone-width screen the table folds into a card list. Columns, sort and
 grouping stay in the address (`col` · `sort` · `group`).
 
-The tab bar above the kanban and the table holds 「내 차례」 (my turn, the first tab) · 「전체」 (all) · saved views · 「보기 저장」 (save
+「타임라인」 (timeline, `?page=timeline`) in the header lays the same filtered cards' activity in a period on a time axis: the spans in
+which a session held a card (bars - the right edge is dashed while it is still held), judgments, what people did on the screen (고름
+choose · 했어 done · 옮김 move · 댓글 comment) and landings (points). Rows are cards, sessions or people (switching rows does not read
+again); the period runs from 6 hours to 90 days (7 days by default) and 「확대」 (zoom in) · 「축소」 (zoom out) · 「이전」 (earlier) ·
+「다음」 (later) · 「지금」 (now) move it. Clicking a point opens that card's detail, scrolled to that judgment's full text and highlighted.
+When nearby points overflow, 「+n」 opens the list of points at that spot. Rows and period stay in the address (`rows` · `span` · `end`).
+Spans are folded from the claim, finish, reclaim, leave and drop records. One page carries up to 2,000 bars and 2,000 points; past that
+the latest are kept and the screen says how many were left out. The same read as JSON is
+`GET /ui/timeline.json?project=<project>&span=7d` (the kanban's filter keys, period `span` and end `end`).
+
+The tab bar above the kanban, the table and the timeline holds 「내 차례」 (my turn, the first tab) · 「전체」 (all) · saved views · 「보기 저장」 (save
 view) · 「탭 관리」 (manage tabs). Save the current screen under a name as just for you or shared (everyone who sees the project); a tab
 brings back its filters · page · columns · sort · grouping. Change something on a tab and 「바뀜」 (changed) appears with 「되돌리기」 (revert)
 and 「이 보기에 저장」 (save into this view). 「이 보기에 저장」 overwrites only the settings you changed on this screen and keeps the rest
-(settings this screen cannot draw, the timeline kind). Only a filter the server has accepted is saved (not before its answer arrives, not
+(settings this screen cannot draw). Only a filter the server has accepted is saved (not before its answer arrives, not
 a refused filter). 「탭 관리」 sets each person's tab order and hidden tabs. If another tab or window changed the view you opened in the
 meantime, 「그사이 바뀜」 (changed elsewhere) appears with 「새 판 열기」 (open the new version), and 「이 보기에 저장」 is refused instead of
-overwriting. If the tab positions changed in the meantime, the screen reads the current values again and says so. The timeline page
-comes in the next version (a view of that kind opens as a table). Details are in DESIGN "서버 보드", "표 보기 · 보기 탭 줄".
+overwriting. If the tab positions changed in the meantime, the screen reads the current values again and says so. A view saved from
+the timeline holds only the filter and opens as a timeline (rows and period live only in the address, so zooming and moving do not
+mark it 「바뀜」). Details are in DESIGN "서버 보드", "표 보기 · 보기 탭 줄" and "타임라인".
 
 「갈래」 (branches, `?page=subprojects`) in the header is where you view and edit the subproject definitions. The 「갈래 관리」 (manage
 branches) link in the project table of the admin page (`/admin`) leads here too (`/projects/<project>/subprojects`). Each subproject shows
@@ -1774,20 +1785,23 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The six versions above the import version change no existing records - version 23 is one index, version
+  version knows". The seven versions above the import version change no existing records - version 23 is one index, version
   24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
   existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
   index, version 26 is two NULL columns on sessions (the launch place, and whether a person opened the session), version 27
   is two NULL columns on items (the parent's project and parent item) and their partial index, version 28 is the two new tables
-  for the server board's saved views and tab positions. Lower in
+  for the server board's saved views and tab positions, version 29 is one index that finds the timeline's period window. Lower in
   this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
-  version 28 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 27 for an old version that
-  knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 28 only works while both
+  version 29 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 28 for an old version that
+  knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 29 needs nothing emptied (it drops one index and the version
+  row - if an index of the same name is not the shape this version made, it is treated as someone else's and the lowering stops).
+  A version 28 binary does not open a version 29 ledger either, so to go back to an old (28) version lower 29→28 first. Lowering
+  version 28 only works while both
   view tables are empty - if any view is saved it stops without changing anything (they are not cleared automatically) and the
   refusal names the dump way back. A version 27 binary does not open a version 28 ledger either. Only the owner deletes a personal
   view and there is no admin path that clears them, so once a view is saved the way back is `--rollback` to the version 27 dump

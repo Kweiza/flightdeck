@@ -1,0 +1,515 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/store/pg"
+)
+
+// 선점 구간(claimFold)과 타임라인 읽기(Timeline) · 증분 029(event_by_project_at)를 잠근다.
+
+// oldClaimHolder 는 구간 규칙을 한 함수로 옮기기 전 ClaimHolderAt 의 접기를 글 그대로 옮긴 시험 안 사본이다(대조의 기준). 세는 종류
+// 넷(item.claim · item.finish · claim.reclaim · web.claim.reclaim)만 받는 문장이었다 - 입력 evs 는 그 문장이 읽던 행(종류로 거른 뒤)이다.
+func oldClaimHolder(evs []claimEvent, itemID string, at time.Time) (string, error) {
+	holder := ""
+	for _, e := range evs {
+		if e.At.After(at) {
+			break
+		}
+		switch e.Kind {
+		case "item.claim", "item.finish", "claim.reclaim", "web.claim.reclaim":
+		default:
+			continue
+		}
+		item, ok, err := payloadTopString(e.Payload, "item")
+		if err != nil {
+			return "", err
+		}
+		if !ok || item != itemID || PayloadRolledBack(e.Payload) {
+			continue
+		}
+		if e.Kind == "item.claim" {
+			holder = e.SessionID
+			continue
+		}
+		holder = ""
+	}
+	return holder, nil
+}
+
+// spanHolderAt 은 구간들에서 시각 at 에 항목 item 을 쥔 세션이다(반열림 [Start, End)). 두 구간이 한 시각에 같은 항목을 쥐면 시험 실패다.
+func spanHolderAt(t *testing.T, spans []ClaimSpan, item string, at time.Time) string {
+	t.Helper()
+	got := ""
+	for _, sp := range spans {
+		if sp.Item != item || !sp.Holds(at) {
+			continue
+		}
+		if got != "" {
+			t.Fatalf("%s 를 %s 에 두 구간이 함께 쥐었다(%s · %s)", item, fmtTime(at), got, sp.SessionID)
+		}
+		got = sp.SessionID
+	}
+	return got
+}
+
+// randomClaimEvents 는 항목 둘 · 세션 셋의 무작위 이벤트 열이다(같은 마이크로초 동점 · 롤백 표시 · 안 세는 종류를 섞는다). kinds 에서 고른다.
+func randomClaimEvents(r *rand.Rand, n int, kinds []string, t0 time.Time) []claimEvent {
+	items := []string{"a", "b"}
+	sessions := []string{"s1", "s2", "s3"}
+	var out []claimEvent
+	at := t0
+	for i := 0; i < n; i++ {
+		if r.Intn(3) > 0 { // 셋에 하나는 앞 행과 같은 시각이다(동점은 id 가 가른다)
+			at = at.Add(time.Duration(1+r.Intn(3)) * time.Microsecond)
+		}
+		kind := kinds[r.Intn(len(kinds))]
+		item := items[r.Intn(len(items))]
+		payload := fmt.Sprintf(`{"item":%q}`, item)
+		switch {
+		case kind == claimLeaveKind:
+			payload = fmt.Sprintf(`{"items":[%q,%q],"bytes":3}`, item, items[r.Intn(len(items))])
+		case r.Intn(6) == 0:
+			payload = fmt.Sprintf(`{"item":%q,%q:%q}`, item, TxOutcomeKey, TxRolledBack)
+		case r.Intn(6) == 0:
+			payload = fmt.Sprintf(`{"item":%q,%q:%q}`, item, TxOutcomeKey, TxCommitted)
+		}
+		out = append(out, claimEvent{ID: int64(i + 1), At: at, Kind: kind, SessionID: sessions[r.Intn(len(sessions))], Payload: payload})
+	}
+	return out
+}
+
+// boundaryTimes 는 이벤트 열의 모든 경계 시각이다: 각 행의 시각과 그 앞 · 뒤 마이크로초.
+func boundaryTimes(evs []claimEvent) []time.Time {
+	var out []time.Time
+	for _, e := range evs {
+		out = append(out, e.At.Add(-time.Microsecond), e.At, e.At.Add(time.Microsecond))
+	}
+	return out
+}
+
+// 옛 네 종류와 안 세는 종류(fail · refused · resume)만 있는 열에서는 새 접기(claimFold)의 구간이 옛 ClaimHolderAt 과 **모든 경계 시각에서**
+// 같다 - 뜻이 바뀐 것은 더한 두 종류(놓기 · 폐기)뿐이다. 무작위 열 여럿을 고정 씨앗으로 잰다.
+func TestClaimFoldKeepsTheOldRuleForTheOldKinds(t *testing.T) {
+	kinds := []string{"item.claim", "item.claim", "item.finish", "claim.reclaim", "web.claim.reclaim",
+		"item.claim.fail", "item.finish.refused", "item.finish.fail", "item.resume"}
+	t0 := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	for seed := int64(1); seed <= 200; seed++ {
+		evs := randomClaimEvents(rand.New(rand.NewSource(seed)), 40, kinds, t0)
+		fold := newClaimFold(nil)
+		for _, e := range evs {
+			if !slices.Contains(claimKinds, e.Kind) {
+				continue // 문장(claimSeedSQL)이 종류로 거른다
+			}
+			if err := fold.step(e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		spans := fold.spans()
+		for _, at := range boundaryTimes(evs) {
+			for _, item := range []string{"a", "b"} {
+				want, err := oldClaimHolder(evs, item, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := spanHolderAt(t, spans, item, at); got != want {
+					t.Fatalf("씨앗 %d: %s 의 %s 점유자 = %q(옛 규칙 %q)", seed, item, fmtTime(at), got, want)
+				}
+			}
+		}
+	}
+}
+
+// 놓기(claim.leave - items 배열)와 폐기(web.item.drop)는 구간을 닫는다(둘 다 같은 Tx 에서 선점을 푼다). 롤백 표시 행은 안 닫고, 같은
+// 세션의 재선점은 구간을 끊지 않으며, 다른 세션의 선점은 넘겨받음(끝 종류 item.claim)이다. 깨진 payload 는 오류다.
+func TestClaimFoldClosesOnLeaveAndDrop(t *testing.T) {
+	t0 := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	evs := []claimEvent{
+		{1, at(0), "item.claim", "s1", "", `{"item":"a"}`},
+		{2, at(0), "item.claim", "s1", "", `{"item":"b"}`},
+		{3, at(1), "item.claim", "s1", "", `{"item":"a"}`}, // 같은 세션 재선점 - 그대로
+		{4, at(2), "claim.leave", "s1", "", fmt.Sprintf(`{"items":["a","b"],%q:%q}`, TxOutcomeKey, TxRolledBack)},
+		{5, at(3), "claim.leave", "s1", "", `{"items":["a","b",7]}`},
+		{6, at(4), "item.claim", "s2", "", `{"item":"c"}`},
+		{7, at(5), "item.claim", "s3", "", `{"item":"c"}`}, // 넘겨받음
+		{8, at(6), "web.item.drop", "", "", `{"item":"c","state":"claimed","actor_kind":"account"}`},
+		{9, at(7), "claim.leave", "s1", "", `{"items":"a"}`}, // 배열이 아니면 없음
+	}
+	fold := newClaimFold(nil)
+	for _, e := range evs {
+		if err := fold.step(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	for _, sp := range fold.spans() {
+		end := "열림"
+		if sp.End != nil {
+			end = sp.End.Sub(t0).String() + " " + sp.EndKind
+		}
+		got = append(got, fmt.Sprintf("%s %s %s~%s", sp.Item, sp.SessionID, sp.Start.Sub(t0), end))
+	}
+	want := []string{"a s1 0s~3s claim.leave", "b s1 0s~3s claim.leave", "c s2 4s~5s item.claim", "c s3 5s~6s web.item.drop"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("구간 %q(기대 %q)", got, want)
+	}
+	if err := newClaimFold(nil).step(claimEvent{ID: 1, Kind: "claim.leave", Payload: `{"items":[`}); err == nil {
+		t.Fatal("깨진 payload 를 건너뛰었다")
+	}
+}
+
+// claimKinds 는 두 문장의 IN 목록과 같다(문장은 계획 목록이 글 그대로 재므로 상수 글로 둔다 - 두 벌이 어긋나면 접기가 못 받은 종류를
+// 기다리거나 SQL 이 안 읽은 종류를 접기가 센다).
+func TestClaimKindsAreTheSQLLists(t *testing.T) {
+	in := regexp.MustCompile(`kind IN \(([^)]*)\)`)
+	list := func(q string) []string {
+		m := in.FindStringSubmatch(q)
+		if m == nil {
+			t.Fatalf("IN 목록이 없다: %s", q)
+		}
+		var out []string
+		for _, k := range strings.Split(m[1], ",") {
+			out = append(out, strings.Trim(strings.TrimSpace(k), "'"))
+		}
+		return out
+	}
+	if got := list(claimSeedSQL); !slices.Equal(got, claimKinds) {
+		t.Errorf("이력 문장의 종류 %q(기대 %q)", got, claimKinds)
+	}
+	if got := list(timelineWindowSQL); !slices.Equal(got, append(slices.Clone(claimKinds), LandingReportKind)) {
+		t.Errorf("창 문장의 종류 %q(기대 선점 종류 + %s)", got, LandingReportKind)
+	}
+}
+
+// 같은 원장의 이벤트 열에서 ClaimHolderAt(시각 하나)과 Timeline 의 구간(기간)이 **모든 경계 시각에서** 같은 점유자를 낸다 - 이력(seed)과
+// 창을 잇는 자리도 잰다(창 시작을 열 가운데 둔 좁은 창). 놓기 · 폐기 · project 가 NULL 인 옛 회수 · 남의 프로젝트 행을 섞는다.
+func TestTimelineSpansAgreeWithClaimHolderAt(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		seed(t, s, "q")
+		kinds := []string{"item.claim", "item.claim", "item.claim", "item.finish", "claim.reclaim", "web.claim.reclaim", "claim.leave",
+			"web.item.drop", "item.claim.fail", "item.resume", "lane.report"}
+		t0 := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
+		evs := randomClaimEvents(rand.New(rand.NewSource(7)), 160, kinds, t0)
+		r := rand.New(rand.NewSource(8))
+		for _, e := range evs {
+			project := "p"
+			switch n := r.Intn(10); {
+			case n == 0 && strings.HasPrefix(e.Kind, "claim.reclaim"):
+				project = "" // 옛 회수 행 - project 가 NULL 이라 두 프로젝트 모두에 걸린다
+			case n == 1:
+				project = "q" // 남의 프로젝트의 같은 항목 이름 - 안 걸린다
+			}
+			var p any = project
+			if project == "" {
+				p = nil
+			}
+			pgExec(t, s, `INSERT INTO event (at, project, session_id, kind, payload) VALUES (?,?,?,?,?)`,
+				fmtTime(e.At), p, e.SessionID, e.Kind, e.Payload)
+		}
+		last := evs[len(evs)-1].At
+		for _, w := range []struct{ start, end time.Time }{
+			{t0.Add(-time.Second), last.Add(time.Second)},    // 열 전체
+			{evs[len(evs)/2].At, last.Add(time.Second)},      // 창 시작이 열 가운데 - 이력(seed)과 창을 잇는다
+			{evs[len(evs)/3].At.Add(time.Microsecond), last}, // 창 끝이 마지막 행 앞
+		} {
+			tl, err := s.Timeline(ctx, TimelineQuery{Project: "p", Items: []string{"a", "b"}, Start: w.start, End: w.end})
+			if err != nil || tl.SpansErr != nil {
+				t.Fatalf("타임라인 읽기: %v · %v", err, tl.SpansErr)
+			}
+			checked := 0
+			for _, at := range boundaryTimes(evs) {
+				if at.Before(w.start) || !at.Before(w.end) {
+					continue // 창 밖 시각은 구간이 답하지 않는다(창과 안 겹치는 구간은 안 싣는다)
+				}
+				for _, item := range []string{"a", "b"} {
+					want, err := s.ClaimHolderAt(ctx, "p", item, at)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := spanHolderAt(t, tl.Spans, item, at); got != want {
+						t.Fatalf("창 %s~%s: %s 의 %s 점유자 = %q(ClaimHolderAt %q)", fmtTime(w.start), fmtTime(w.end), item, fmtTime(at), got, want)
+					}
+					checked++
+				}
+			}
+			if checked < 100 {
+				t.Fatalf("잰 시각이 %d 개뿐이다 - 대조가 비었다", checked)
+			}
+			for _, sp := range tl.Spans {
+				if sp.End != nil && !sp.End.After(w.start) {
+					t.Fatalf("창 앞에서 끝난 구간을 실었다: %+v", sp)
+				}
+			}
+		}
+	})
+}
+
+// timelineFixture 는 타임라인 읽기 시험의 원장이다: 프로젝트 p(카드 a · b · c)와 q(같은 이름 카드 a). t0 기준 초 단위 시각.
+type timelineFixture struct {
+	s  *Store
+	t0 time.Time
+}
+
+func (f timelineFixture) at(sec int) time.Time { return f.t0.Add(time.Duration(sec) * time.Second) }
+
+func (f timelineFixture) event(t *testing.T, sec int, project, session, kind, payload string) {
+	t.Helper()
+	var p any = project
+	if project == "" {
+		p = nil
+	}
+	pgExec(t, f.s, `INSERT INTO event (at, project, session_id, kind, payload) VALUES (?,?,?,?,?)`, fmtTime(f.at(sec)), p, session, kind, payload)
+}
+
+// judgment 는 판단 하나를 원장에 바로 세운다(시각을 고정해야 창 경계를 잰다). links 는 「프로젝트/항목」 꼴이다(프로젝트가 비면 판단의 것).
+func (f timelineFixture) judgment(t *testing.T, sec int, project, id, kind, title, body string, links ...string) {
+	t.Helper()
+	pgExec(t, f.s, `INSERT INTO judgment (id, project, at, kind, title, body, author, via) VALUES (?,?,?,?,?,?,NULL,'web')`,
+		id, project, fmtTime(f.at(sec)), kind, title, body)
+	for _, l := range links {
+		tp, item, _ := strings.Cut(l, "/")
+		var target any = tp
+		if tp == "" {
+			target = nil
+		}
+		pgExec(t, f.s, `INSERT INTO judgment_link (judgment_id, target_kind, target_id, target_project) VALUES (?, 'item', ?, ?)`, id, item, target)
+	}
+}
+
+func newTimelineFixture(t *testing.T, s *Store) timelineFixture {
+	t.Helper()
+	seed(t, s, "p")
+	seed(t, s, "q")
+	return timelineFixture{s: s, t0: time.Date(2026, 5, 6, 0, 0, 0, 0, time.UTC)}
+}
+
+// 기간 [100s, 200s) 의 타임라인: 창 앞에서 열려 창을 지나는 구간(열린 구간)은 창 앞 시작 그대로, 창 앞에서 끝난 구간은 빠지고, 창 안
+// 구간은 그대로다. 거른 카드 밖 카드의 구간도 싣되(서비스가 「읽은 장 밖」으로 센다) 그 세션 행은 안 읽는다. 랜딩은 이 프로젝트의 mode ok · 롤백 아님만, 판단은 거른 카드에 걸린 창 안 것만(여러 카드면 한 줄). 남의 프로젝트(q)의
+// 같은 이름 카드 · 판단 · 랜딩은 0 이다.
+func TestTimelineReadsTheWindowOfOneProject(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		f := newTimelineFixture(t, s)
+		f.event(t, 10, "p", "s1", "item.claim", `{"item":"a"}`)  // 창 앞에서 열려 아직 쥐었다
+		f.event(t, 20, "p", "s2", "item.claim", `{"item":"b"}`)  // 창 앞에서 끝난다
+		f.event(t, 30, "p", "s2", "item.finish", `{"item":"b"}`) //
+		f.event(t, 90, "p", "s3", "item.claim", `{"item":"c"}`)  // 창 앞에서 열려 창 안에서 놓는다
+		f.event(t, 150, "p", "s3", "claim.leave", `{"items":["c"]}`)
+		f.event(t, 160, "p", "s2", "item.claim", `{"item":"b"}`)                                                  // 창 안에서 열려 창 끝 뒤에 끝난다
+		f.event(t, 250, "p", "s2", "item.finish", `{"item":"b"}`)                                                 // 창 밖 - 안 읽는다
+		f.event(t, 120, "p", "s1", "lane.report", `{"mode":"ok","scope":"p"}`)                                    // 랜딩
+		f.event(t, 121, "p", "s1", "lane.report", `{"mode":"fail","scope":"p"}`)                                  // 실패 보고 - 아니다
+		f.event(t, 122, "p", "s1", "lane.report", fmt.Sprintf(`{"mode":"ok",%q:%q}`, TxOutcomeKey, TxRolledBack)) // 롤백 - 아니다
+		f.event(t, 123, "q", "s1", "lane.report", `{"mode":"ok","scope":"q"}`)                                    // 남의 프로젝트
+		f.event(t, 100, "q", "s9", "item.claim", `{"item":"a"}`)                                                  // 남의 프로젝트의 같은 이름 카드
+		f.event(t, 105, "p", "s7", "item.claim", `{"item":"z"}`)                                                  // 거른 카드 밖 - 구간은 싣고 세션은 안 읽는다
+		f.event(t, 200, "p", "s4", "item.claim", `{"item":"c"}`)                                                  // 창 끝(반열림) - 안 읽는다
+		f.event(t, 200, "p", "s2", "lane.report", `{"mode":"ok","scope":"p"}`)                                    // 창 끝의 랜딩 - 안 읽는다
+		f.judgment(t, 110, "p", "j1", "decision", "결정", "본문 하나", "/a", "/c")                                      // 카드 둘 - 한 줄
+		f.judgment(t, 130, "p", "j2", "handoff", "", "넘김", "/b")
+		f.judgment(t, 99, "p", "j0", "decision", "", "창 앞", "/a")       // 창 앞
+		f.judgment(t, 200, "p", "j3", "decision", "", "창 끝(반열림)", "/a") // 창 끝 - 안 든다
+		f.judgment(t, 140, "p", "j4", "decision", "", "거른 카드 밖", "/z")
+		f.judgment(t, 141, "q", "jq", "decision", "", "남의 프로젝트", "/a")
+		f.judgment(t, 142, "p", "jx", "decision", "", "다른 프로젝트 카드에 건 판단", "q/a")
+
+		tl, err := s.Timeline(ctx, TimelineQuery{Project: "p", Items: []string{"a", "b", "c"}, Start: f.at(100), End: f.at(200)})
+		if err != nil || tl.SpansErr != nil || tl.JudgmentsErr != nil {
+			t.Fatalf("읽기: %v · %v · %v", err, tl.SpansErr, tl.JudgmentsErr)
+		}
+		var spans []string
+		for _, sp := range tl.Spans {
+			end := "열림"
+			if sp.End != nil {
+				end = fmt.Sprint(sp.End.Sub(f.t0).Seconds()) + " " + sp.EndKind
+			}
+			spans = append(spans, fmt.Sprintf("%s %s %v~%s", sp.Item, sp.SessionID, sp.Start.Sub(f.t0).Seconds(), end))
+		}
+		slices.Sort(spans)
+		if want := []string{"a s1 10~열림", "b s2 160~열림", "c s3 90~150 claim.leave", "z s7 105~열림"}; !slices.Equal(spans, want) {
+			t.Fatalf("구간 %q(기대 %q)", spans, want)
+		}
+		if len(tl.Landings) != 1 || !tl.Landings[0].At.Equal(f.at(120)) || tl.Landings[0].SessionID != "s1" {
+			t.Fatalf("랜딩 %+v(기대 120s 의 s1 하나)", tl.Landings)
+		}
+		var js []string
+		for _, j := range tl.Judgments {
+			js = append(js, j.ID+" "+strings.Join(j.Items, ","))
+		}
+		if want := []string{"j2 b", "j1 a,c"}; !slices.Equal(js, want) {
+			t.Fatalf("판단 %q(기대 %q - 최신 먼저)", js, want)
+		}
+		if j := tl.Judgments[1]; j.Title != "결정" || j.Body != "본문 하나" || j.Via != "web" || j.Kind != "decision" {
+			t.Fatalf("판단 칸 %+v", j)
+		}
+		for _, id := range []string{"s1", "s2", "s3"} {
+			if _, ok := tl.Sessions[id]; !ok {
+				t.Fatalf("가리킨 세션 %s 의 칸이 없다: %v", id, tl.Sessions)
+			}
+		}
+		for _, id := range []string{"s9", "s7"} {
+			if _, ok := tl.Sessions[id]; ok {
+				t.Fatalf("세션 %s 를 읽었다 - 남의 프로젝트 · 거른 카드 밖 구간의 세션은 안 읽는다", id)
+			}
+		}
+
+		// 남의 프로젝트(q)의 타임라인에는 p 의 것이 하나도 없다.
+		tq, err := s.Timeline(ctx, TimelineQuery{Project: "q", Items: []string{"a"}, Start: f.at(100), End: f.at(200)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tq.Spans) != 1 || tq.Spans[0].SessionID != "s9" || len(tq.Landings) != 1 || len(tq.Judgments) != 2 {
+			t.Fatalf("q 의 타임라인 %+v", tq)
+		}
+		for _, j := range tq.Judgments {
+			if j.ID != "jq" && j.ID != "jx" {
+				t.Fatalf("q 에 p 의 판단 %s 가 섞였다", j.ID)
+			}
+		}
+	})
+}
+
+// 상한: 이력 · 창 행이 상한을 넘으면 구간 · 랜딩 축만 실패하고(일부만 접은 구간을 「전부」로 그리지 않는다) 판단은 읽히며, 판단 행이
+// 넘으면 판단 축만 실패한다. 기간 끝이 원장 표기로 정확하지 않거나 시작이 끝보다 앞이 아니면 PeriodBoundError 다.
+func TestTimelineCapsFailOneAxis(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		f := newTimelineFixture(t, s)
+		for i := 0; i < 4; i++ {
+			f.event(t, 10+i, "p", "s1", "item.claim", fmt.Sprintf(`{"item":"i%d"}`, i)) // 창 앞 4행
+			f.event(t, 110+i, "p", "s1", "item.finish", fmt.Sprintf(`{"item":"i%d"}`, i))
+			f.judgment(t, 120+i, "p", fmt.Sprintf("j%d", i), "decision", "", "본문", fmt.Sprintf("/i%d", i))
+		}
+		q := TimelineQuery{Project: "p", Items: []string{"i0", "i1", "i2", "i3"}, Start: f.at(100), End: f.at(200)}
+		read := func() TimelineRead {
+			t.Helper()
+			tl, err := s.Timeline(ctx, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tl
+		}
+		if tl := read(); tl.SpansErr != nil || tl.JudgmentsErr != nil || len(tl.Spans) != 4 || len(tl.Judgments) != 4 {
+			t.Fatalf("상한 안: %+v", tl)
+		}
+		for _, c := range []struct {
+			name  string
+			cap   *int
+			spans bool
+		}{{"이력", &TimelineSeedRows, true}, {"창", &TimelineWindowRows, true}, {"판단", &TimelineJudgmentRows, false}} {
+			t.Run(c.name, func(t *testing.T) {
+				was := *c.cap
+				*c.cap = 4 // 꼭 맞으면 읽는다
+				if tl := read(); tl.SpansErr != nil || tl.JudgmentsErr != nil {
+					t.Fatalf("상한과 같은 행 수를 거절했다: %v · %v", tl.SpansErr, tl.JudgmentsErr)
+				}
+				*c.cap = 3
+				defer func() { *c.cap = was }()
+				tl := read()
+				if c.spans && (tl.SpansErr == nil || !strings.Contains(tl.SpansErr.Error(), "상한(3)") || tl.Spans != nil || tl.JudgmentsErr != nil ||
+					len(tl.Judgments) != 4) {
+					t.Fatalf("구간 축: %v · %v · 판단 %d", tl.SpansErr, tl.Spans, len(tl.Judgments))
+				}
+				if !c.spans && (tl.JudgmentsErr == nil || !strings.Contains(tl.JudgmentsErr.Error(), "상한(3)") || tl.Judgments != nil ||
+					tl.SpansErr != nil || len(tl.Spans) != 4) {
+					t.Fatalf("판단 축: %v · %v · 구간 %d", tl.JudgmentsErr, tl.Judgments, len(tl.Spans))
+				}
+			})
+		}
+		// 판단 묶음 경계: 카드 id 묶음을 둘로 쪼개도 같은 답이고, 상한은 묶음을 가로질러 센다.
+		was := boardLinkBatch
+		boardLinkBatch = 3
+		defer func() { boardLinkBatch = was }()
+		if tl := read(); tl.JudgmentsErr != nil || len(tl.Judgments) != 4 {
+			t.Fatalf("묶음 둘: %v · %d", tl.JudgmentsErr, len(tl.Judgments))
+		}
+		TimelineJudgmentRows = 3
+		tl := read()
+		TimelineJudgmentRows = 20_000
+		if tl.JudgmentsErr == nil {
+			t.Fatal("묶음을 가로지른 판단 행 수를 안 셌다")
+		}
+
+		var bound *PeriodBoundError
+		for _, bad := range []TimelineQuery{
+			{Project: "p", Start: f.at(100).Add(time.Nanosecond), End: f.at(200)},
+			{Project: "p", Start: f.at(100), End: f.at(200).Add(time.Nanosecond)},
+			{Project: "p", Start: f.at(200), End: f.at(200)},
+		} {
+			if _, err := s.Timeline(ctx, bad); !errors.As(err, &bound) {
+				t.Fatalf("기간 %v~%v 를 받았다: %v", bad.Start, bad.End, err)
+			}
+		}
+	})
+}
+
+// 증분 029 는 인덱스 하나(event_by_project_at - pg.AddedIndexOf 의 꼴 그대로)만 더한다: 판 28 → 29 카탈로그 차이가 그 하나뿐이고, 판 28
+// 원장(행이 있는) 위에 올린 판 29 는 갓 깐 판 29 와 같다. 29 → 28 내림은 그 인덱스와 판 29 행만 지우고 행은 그대로이며, 다시 올리면 같다.
+// 같은 이름의 인덱스가 증분이 만든 꼴이 아니면 내리지 않는다(남의 인덱스를 지우지 않는다).
+func TestMigration029AddsOnlyTheWindowIndex(t *testing.T) {
+	ctx := context.Background()
+	_, s28 := ledgerAtVersion(t, 28)
+	want28 := catalogSnapshot(t, s28)
+	_, s29 := ledgerAtVersion(t, 29)
+	want29 := catalogSnapshot(t, s29)
+	ix, ok := pg.AddedIndexOf("event_by_project_at")
+	if !ok || ix.Table != "event" {
+		t.Fatalf("event_by_project_at 의 꼴이 pg.AddedIndexOf 에 없다: %+v", ix)
+	}
+	added, removed := catalogDiff(want28, want29)
+	if !slices.Equal(added, []string{"idx " + ix.Def}) || len(removed) != 0 {
+		t.Fatalf("증분 029 의 카탈로그 차이가 다르다:\n더함 %q\n지움 %q\n기대 %q", added, removed, "idx "+ix.Def)
+	}
+	if v := pgCount(t, s29, `SELECT max(version) FROM schema_version`); v != 29 || SchemaVersion != 29 {
+		t.Fatalf("갓 깐 원장의 판 %d · 코드 판 %d(기대 29)", v, SchemaVersion)
+	}
+
+	path, s := ledgerAtVersion(t, 28)
+	seed(t, s, "p")
+	pgExec(t, s, `INSERT INTO event (at, project, kind, payload) VALUES (?, 'p', 'item.claim', '{"item":"a"}')`, fmtTime(time.Now()))
+	events := pgCount(t, s, `SELECT count(*) FROM event`)
+	if err := raiseLedger(t, path, 29, nil); err != nil {
+		t.Fatalf("28→29 올리기: %v", err)
+	}
+	if got := catalogSnapshot(t, s); !slices.Equal(got, want29) {
+		added, removed := catalogDiff(want29, got)
+		t.Fatalf("판 28 원장 위에 올린 판 29 가 갓 깐 판 29 와 다르다: 더함 %q 지움 %q", added, removed)
+	}
+	if err := MigrateTo(ctx, path, 28, quietLog()); err != nil {
+		t.Fatalf("29→28 내림: %v", err)
+	}
+	if got := catalogSnapshot(t, s); !slices.Equal(got, want28) {
+		added, removed := catalogDiff(want28, got)
+		t.Fatalf("29→28 내린 원장이 갓 깐 판 28 과 다르다: 더함 %q 지움 %q", added, removed)
+	}
+	if v, n := pgCount(t, s, `SELECT max(version) FROM schema_version`), pgCount(t, s, `SELECT count(*) FROM event`); v != 28 || n != events {
+		t.Fatalf("내린 뒤 판 %d · 이벤트 %d(기대 28 · %d)", v, n, events)
+	}
+	if err := raiseLedger(t, path, 29, nil); err != nil {
+		t.Fatalf("28→29 다시 올리기: %v", err)
+	}
+	if got := catalogSnapshot(t, s); !slices.Equal(got, want29) {
+		t.Fatal("다시 올린 판 29 가 갓 깐 판 29 와 다르다")
+	}
+
+	pgExec(t, s, `DROP INDEX event_by_project_at`)
+	pgExec(t, s, `CREATE INDEX event_by_project_at ON event(at, project)`)
+	if err := MigrateTo(ctx, path, 28, quietLog()); err == nil || !strings.Contains(err.Error(), "event_by_project_at(지금") ||
+		!strings.Contains(err.Error(), "남의 인덱스를 지우지 않는다") {
+		t.Fatalf("꼴이 다른 같은 이름 인덱스를 지웠거나 사유가 다르다: %v", err)
+	}
+	if v := pgCount(t, s, `SELECT max(version) FROM schema_version`); v != 29 {
+		t.Fatalf("거절했는데 판이 %d 로 바뀌었다", v)
+	}
+}

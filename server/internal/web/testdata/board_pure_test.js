@@ -726,7 +726,8 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
               page: "progress", jq: "검색", decisions: {}, seqD: 6, branch: "subproject:web", group: "parent", assignee: "a1", extra: [["parent", "x"]],
               dec: { q: "찾기", card: "c1", author: "a:al", from: "2026-01-01", to: "2026-01-31", offset: 60 }, cands: { project: "a", cards: [] },
               subs: { project: "a" }, subForm: { t: {} }, seqS: 3, views: { project: "a" }, tab: "v0123456789abcdef",
-              tabPanel: { kind: "manage" }, seqV: 2, tgroup: ["assignee"], cols: ["title"], sort: { key: "title", desc: true } };
+              tabPanel: { kind: "manage" }, seqV: 2, tgroup: ["assignee"], cols: ["title"], sort: { key: "title", desc: true },
+              tlPick: { project: "a", points: [] }, trows: "session", tspan: "30d", tend: "2026-01-01T00:00:00Z" };
   P.resetForProject(S, "b");
   // 결정 거르기: 카드 · 쓴 사람 · 쪽은 그 프로젝트의 것이라 비우고(남의 프로젝트의 카드 id · 계정으로 거르지 않게), 검색어 · 기간은 둔다.
   assert.deepEqual(J(S), { project: "b", board: null, done: P.DONE_STEP, drag: null, boardStale: false, item: "", detail: null, confirm: null,
@@ -739,6 +740,7 @@ test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, �
                            subs: null, subForm: null, seqS: 4, // 갈래 관리 한 장 · 열린 칸은 그 프로젝트 · 개정에 묶였다(초안은 drafts 에 남는다)
                            views: null, viewsErr: "", tab: "", tabBase: null, tabPanel: null, seqV: 3, // 보기 id · 탭 자리 · 편집 기준 · 편 탭 칸은 그 프로젝트의 것이다(늦은 목록 답은 seqV 로 버린다)
                            tgroup: ["assignee"], cols: ["title"], sort: { key: "title", desc: true }, // 표 묶기 · 열 · 정렬은 화면 칸이라 둔다
+                           tlPick: null, trows: "session", tspan: "30d", tend: "2026-01-01T00:00:00Z", // 편 점 목록은 그 프로젝트의 점, 줄 · 기간은 화면 칸
                            dec: { q: "찾기", card: "", author: "", from: "2026-01-01", to: "2026-01-31", offset: 0 } });
 });
 
@@ -1657,24 +1659,38 @@ test("선행 칩: 막는 것(제목 · 상태)과 막히는 것(서버 상한 ·
   assert.deepEqual(J(P.afterChips(tc("a", { after: null, blocks: null }), X(["after"]))), [{ t: "선행 미확인", cls: "bad" }, { t: "막히는 것 미확인", cls: "bad" }]);
 });
 
-test("주소 왕복: readAddress(addressPairs(상태)) 가 같은 상태다(칸반 열 안 묶기 · 표 묶기 둘 · 열 · 정렬 · 거르기 · 결정 화면)", () => {
+test("주소 왕복: readAddress(addressPairs(상태)) 가 같은 상태다(칸반 열 안 묶기 · 표 묶기 둘 · 열 · 정렬 · 거르기 · 타임라인 줄 · 기간 · 결정 화면)", () => {
   const pick = (st) => Object.fromEntries(P.ADDRESS_FIELDS.filter((k) => k !== "tab").map((k) => [k, st[k]]));
   const base = { project: "p/1", mine: true, q: "", label: "", branch: "", assignee: "", extra: [], group: "", tgroup: [], cols: [], sort: null, tab: "",
-    dec: { q: "", card: "", author: "", from: "", to: "", offset: 0 } };
+    trows: "card", tspan: "7d", tend: "", dec: { q: "", card: "", author: "", from: "", to: "", offset: 0 } };
   for (const s of [
     { ...base, page: "kanban" },
     { ...base, page: "kanban", mine: false, group: "parent", label: "ui", extra: [["column", "done"]] },
     { ...base, page: "table", tgroup: ["assignee", "label"], cols: ["title", "after"], sort: { key: "updated_at", desc: true }, q: "찾기", branch: "share" },
     { ...base, page: "table", mine: false, extra: [["worker", "@none"], ["label", "a"], ["label", "b"]], sort: { key: "age", desc: false } },
+    { ...base, page: "timeline" },
+    { ...base, page: "timeline", mine: false, label: "ui", extra: [["column", "done"]], trows: "person", tspan: "36h", tend: "2026-11-01T00:00:00Z" },
   ]) {
     const back = J(P.readAddress(J(P.addressPairs(s)), LISTS));
     assert.deepEqual(pick(back), pick(J(s)), JSON.stringify(s));
   }
   // 화면이 같은 group 키를 가른다: 칸반이면 열 안 묶기(갈래 · 부모만), 표면 두 단계 묶기
   const pairs = [["group", "assignee"], ["group", "parent"], ["group", "label"], ["col", "title"], ["col", "모름"], ["sort", "-title"], ["tab", "@all"]];
+  const tl0 = { trows: "card", tspan: "7d", tend: "" };
   assert.deepEqual(J(P.viewState(pairs, "table", LISTS.cols, LISTS.groups)),
-    { group: "", tgroup: ["assignee", "parent"], cols: ["title"], sort: { key: "title", desc: true }, tab: "@all" });
-  assert.deepEqual(J(P.viewState(pairs, "kanban", LISTS.cols, LISTS.groups)), { group: "", tgroup: [], cols: ["title"], sort: { key: "title", desc: true }, tab: "@all" });
+    { group: "", tgroup: ["assignee", "parent"], cols: ["title"], sort: { key: "title", desc: true }, tab: "@all", ...tl0 });
+  assert.deepEqual(J(P.viewState(pairs, "kanban", LISTS.cols, LISTS.groups)), { group: "", tgroup: [], cols: ["title"], sort: { key: "title", desc: true }, tab: "@all", ...tl0 });
+  // 타임라인은 group 을 안 읽는다(칸반 열 안 묶기가 타임라인 주소에 남지 않게). 줄 묶기 · 기간 길이는 꼴 밖이면 기본값(범위 · 끝 시각은 서버가 잰다)
+  assert.equal(P.viewState([["group", "parent"]], "timeline", [], []).group, "");
+  assert.deepEqual(J(P.viewState([["rows", "machine"], ["span", "1w"], ["end", "어제"]], "timeline", [], [])), { group: "", tgroup: [], cols: [], sort: null, tab: "",
+    trows: "card", tspan: "7d", tend: "어제" });
+  assert.deepEqual(J(P.viewState([["rows", "session"], ["span", "91d"]], "timeline", [], [])).tspan, "91d");
+  // 타임라인 주소에는 기본값이 아닌 줄 · 기간만 적고, 칸반 열 안 묶기 · 표 칸은 안 적는다
+  assert.deepEqual(J(P.viewParams({ group: "branch", tgroup: ["assignee"], trows: "card", tspan: "7d", tend: "" }, "timeline")), []);
+  assert.deepEqual(J(P.viewParams({ trows: "session", tspan: "1d", tend: "2026-11-01T00:00:00Z" }, "timeline")),
+    [["rows", "session"], ["span", "1d"], ["end", "2026-11-01T00:00:00Z"]]);
+  assert.ok(P.cardsPage("timeline") && P.pageOf("timeline") === "timeline" && P.pageOf("bogus") === "kanban" && P.pageOf("constructor") === "kanban");
+  assert.deepEqual(["kanban", "table", "timeline", "progress", "decisions", "subprojects", "x"].map(P.pageName), ["칸반", "표", "타임라인", "진행", "결정", "갈래", "칸반"]);
   assert.equal(P.viewState([["group", "parent"]], "kanban", [], []).group, "parent");
   // 칸반의 열 안 묶기는 첫 group 값 하나다(주소의 둘째 값이 첫 값을 덮지 않는다 - 칸반 주소는 group 을 하나만 적는다)
   assert.equal(P.viewState([["group", "branch"], ["group", "parent"]], "kanban", [], []).group, "branch");
@@ -1774,12 +1790,13 @@ test("탭 줄: 고정 탭(내 차례 · 전체) 다음 숨기지 않은 보기(�
   assert.deepEqual(J(P.currentTab({ ...home, tab: P.TAB_MINE, label: "x" }, VIEWS)).changed, true);
   // 목록에 없는 보기 id(지워짐 · 남의 개인 보기)는 주소로 고정 탭을 찾는다
   assert.equal(P.currentTab({ ...home, tab: "v9" }, VIEWS).id, P.TAB_MINE);
-  // 화면 kind 가 칸반이 아니면 표로 연다(타임라인은 이 판이 못 그린다)
-  assert.equal(P.tabPage({ kind: "timeline" }), "table");
+  // 화면 kind 가 칸반 · 타임라인이면 그 화면, 그 밖은 표로 연다
+  assert.deepEqual(["kanban", "table", "timeline", "모름"].map((kind) => P.tabPage({ kind })), ["kanban", "table", "timeline", "table"]);
 });
 
 test("보기 spec 왕복: Go 가 정규화한 저장된 보기 → 탭 주소 → 상태 → viewSpecOf 가 같은 spec 이다(거르기 · 묶기 · 열 · 정렬 · 화면)", () => {
   assert.ok(viewQueries.some((vq) => vq.kind === "table"), "Go 가 지은 표 보기가 없다");
+  assert.ok(viewQueries.some((vq) => vq.kind === "timeline"), "Go 가 지은 타임라인 보기가 없다");
   for (const vq of viewQueries) {
     const t = { id: "v0000000000000001", kind: vq.kind, spec: vq.spec, query: vq.query };
     const st = { ...J(P.readAddress(J(P.tabAddress(t, "p/1")), LISTS)), project: "p/1" };
@@ -1793,6 +1810,9 @@ test("보기 spec 왕복: Go 가 정규화한 저장된 보기 → 탭 주소 �
   assert.deepEqual(J(P.viewSpecOf(s, viewFixture.single)), { kind: "kanban", spec: { filter: { turn: "mine", q: ["찾기"] }, group: ["branch"], columns: [], sort: null } });
   assert.deepEqual(J(P.viewSpecOf({ ...s, page: "table", mine: false, q: "", cols: [] }, viewFixture.single)),
     { kind: "table", spec: { filter: {}, group: ["assignee"], columns: [], sort: { key: "title", desc: false } } });
+  // 타임라인은 거르기만(칸반 열 안 묶기 · 표 칸 · 줄 · 기간은 안 싣는다)
+  assert.deepEqual(J(P.viewSpecOf({ ...s, page: "timeline", trows: "session", tspan: "1d", tend: "2026-11-01T00:00:00Z" }, viewFixture.single)),
+    { kind: "timeline", spec: { filter: { turn: "mine", q: ["찾기"] }, group: [], columns: [], sort: null } });
 });
 
 test("탭 관리: 볼 수 있는 보기 전부의 차례 · 숨김 초안, 옮기기는 끝에서 멈추고, 본문은 본 prefs_rev 와 차례 안의 숨김만", () => {
@@ -1848,12 +1868,18 @@ test("보기 갱신은 사람이 바꾼 칸만 지금 값이다 - 화면이 못 
   assert.deepEqual(J(P.updateBody({ ...st, group: "parent" }, kv, viewFixture.single, LISTS)).spec.group, ["parent"]);
   // 화면을 표로 바꾸면 종류 · 묶기 · 열 · 정렬이 표 화면 값이다(사람이 화면을 골랐다)
   assert.equal(J(P.updateBody({ ...st, page: "table" }, kv, viewFixture.single, LISTS)).kind, "table");
-  // timeline 보기는 표로 열린다 - 정렬만 바꿔 저장해도 종류는 timeline 그대로
+  // timeline 보기는 타임라인으로 열린다 - 거르기만 바꿔 저장하면 종류 · 화면이 못 그리는 묶기는 원래 그대로, 줄 · 기간은 저장하지 않는다
   const tv = vrow("vt", { kind: "timeline", rev: 1, spec: { filter: {}, group: ["parent"], columns: [], sort: null }, query: "project=p%2F1" });
   const ts = { ...J(P.readAddress(J(P.tabAddress(tv, "p/1")), LISTS)), project: "p/1", tab: "vt" };
-  assert.equal(ts.page, "table");
-  const tb = J(P.updateBody({ ...ts, sort: { key: "title", desc: false } }, tv, viewFixture.single, LISTS));
-  assert.deepEqual([tb.kind, tb.spec.sort, tb.spec.group], ["timeline", { key: "title", desc: false }, ["parent"]]);
+  assert.deepEqual([ts.page, ts.trows, ts.tspan, ts.tend], ["timeline", "card", "7d", ""]);
+  assert.deepEqual(J(P.updateBody(ts, tv, viewFixture.single, LISTS)).spec, J(tv.spec));
+  const tb = J(P.updateBody({ ...ts, label: "ui", trows: "person", tspan: "30d", tend: "2026-11-01T00:00:00Z" }, tv, viewFixture.single, LISTS));
+  assert.deepEqual([tb.kind, tb.spec.filter, tb.spec.group, tb.spec.sort], ["timeline", { label: ["ui"] }, ["parent"], null]);
+  // 줄 · 기간만 바꾼 타임라인은 「바뀜」이 아니다(저장된 보기에 안 싣는 칸)
+  assert.equal(P.currentTab({ ...ts, trows: "session", tspan: "1d", tend: "2026-11-01T00:00:00Z" }, { views: [tv] }).changed, false);
+  assert.equal(P.currentTab({ ...ts, label: "ui" }, { views: [tv] }).changed, true);
+  // 타임라인 화면에서 표로 바꾸면 사람이 화면을 골랐다 - 종류는 표
+  assert.equal(J(P.updateBody({ ...ts, page: "table" }, tv, viewFixture.single, LISTS)).kind, "table");
   // 거르기 값의 차례만 바뀐 것은 바꾼 것이 아니다(원문 그대로)
   const lv = vrow("vl", { kind: "table", spec: { filter: { label: ["b", "a"] }, group: [], columns: [], sort: null }, query: "project=p%2F1&label=b&label=a" });
   const ls = { ...J(P.readAddress(J(P.tabAddress(lv, "p/1")), LISTS)), project: "p/1", tab: "vl" };
@@ -1908,6 +1934,146 @@ test("고정 탭은 주소로 정해진다 - 「내 차례」에서 내 차례�
   const c = J(P.currentTab({ ...home, label: "x" }, VIEWS)); // 다른 고정 탭과도 다르면 붙은 탭이 「바뀜」
   assert.deepEqual([c.id, c.changed], [P.TAB_MINE, true]);
   assert.ok(P.isFixedTab(P.TAB_ALL) && !P.isFixedTab("v1") && !P.isFixedTab(""));
+});
+
+// ---- 타임라인(?page=timeline) ----
+test("타임라인 질의: 거르기 쌍(칸반과 같은 filterPairs) · 기간 길이 · 끝만 싣고 done · 줄 묶기는 안 싣는다", () => {
+  const s = { project: "p/1", done: 90, seqB: 1, ...st0, mine: false, label: "ui", extra: [["column", "done"]], page: "timeline", trows: "person", tspan: "1d", tend: "" };
+  assert.equal(P.boardPath(s), "ui/timeline.json?project=p%2F1&label=ui&column=done&span=1d");
+  assert.equal(P.boardPath({ ...s, tend: "2026-11-01T00:00:00Z", tspan: "" }), "ui/timeline.json?project=p%2F1&label=ui&column=done&span=7d&end=2026-11-01T00%3A00%3A00Z");
+  // 같은 거르기면 칸반 질의와 같은 거르기 쌍이다(서버가 같은 buildBoardQuery 로 같은 카드 집합을 읽는다)
+  const kq = P.queryPairs(P.boardQuery(s)).filter((kv) => kv[0] !== "done");
+  const tq = P.queryPairs(P.timelineQuery(s)).filter((kv) => kv[0] !== "span" && kv[0] !== "end");
+  assert.deepEqual(J(tq), J(kq));
+  assert.equal(P.timelineQuery({ ...s, mine: true }).indexOf("turn=mine") >= 0, true);
+});
+
+test("타임라인 늦은 답: 기간(길이 · 끝) · 거르기 · 화면을 바꾼 뒤 온 옛 창의 답은 버리고, 줄 묶기만 바꾼 것은 같은 답이다", () => {
+  const s = { project: "p", done: 30, seqB: 3, ...st0, page: "timeline", trows: "card", tspan: "7d", tend: "" };
+  const sent = J(P.boardSent(s));
+  assert.equal(P.boardFresh(sent, s), true);
+  assert.equal(P.boardFresh(sent, { ...s, trows: "session" }), true);
+  for (const d of [{ tspan: "1d" }, { tend: "2026-11-01T00:00:00Z" }, { label: "x" }, { page: "table" }, { project: "q" }, { seqB: 4 }]) {
+    assert.equal(P.boardFresh(sent, { ...s, ...d }), false, JSON.stringify(d));
+  }
+  // 표의 답을 타임라인으로 그리지 않는다(경로가 다르다)
+  assert.equal(P.boardFresh(J(P.boardSent({ ...s, page: "table" })), s), false);
+});
+
+test("확대 · 축소는 정해진 칸을 한 칸씩(칸 사이 값은 그 방향 가장 가까운 칸, 끝이면 그대로), 이동은 반 칸씩 - 지금에 닿으면 실시간", () => {
+  assert.deepEqual(J(P.TL_ZOOM), ["6h", "1d", "3d", "7d", "14d", "30d", "90d"]);
+  assert.equal(P.zoomSpan("7d", -1), "3d");
+  assert.equal(P.zoomSpan("7d", 1), "14d");
+  assert.equal(P.zoomSpan("6h", -1), "6h");
+  assert.equal(P.zoomSpan("90d", 1), "90d");
+  assert.equal(P.zoomSpan("36h", -1), "1d");
+  assert.equal(P.zoomSpan("36h", 1), "3d");
+  assert.equal(P.zoomSpan("1h", -1), "1h");
+  assert.equal(P.zoomSpan("1h", 1), "6h");
+  assert.equal(P.zoomSpan("이상", 1), "14d"); // 꼴 밖이면 기본 기간에서 간다
+  assert.equal(P.zoomSpan("이상", -1), "3d");
+  assert.deepEqual([P.spanMs("6h"), P.spanMs("2d"), P.spanMs("1w"), P.spanMs("-1d"), P.spanMs("")], [6 * 3600000, 2 * 86400000, 0, 0, 0]);
+  assert.deepEqual([P.spanText("6h"), P.spanText("07d"), P.spanText("36h")], ["6시간", "7일", "36시간"]);
+  assert.deepEqual(J(P.spanOptions("36h")).map((o) => o.value), ["6h", "1d", "36h", "3d", "7d", "14d", "30d", "90d"]);
+  assert.deepEqual(J(P.spanOptions("7d")).map((o) => o.label), ["6시간", "1일", "3일", "7일", "14일", "30일", "90일"]);
+  const now = "2026-12-05T12:00:00.123456Z";
+  assert.equal(P.shiftEnd("", "1d", -1, now), "2026-12-05T00:00:00Z"); // 실시간에서 이전 = 서버 지금 - 반 칸(초 단위로 자른다)
+  assert.equal(P.shiftEnd("2026-12-05T00:00:00Z", "1d", -1, now), "2026-12-04T12:00:00Z");
+  assert.equal(P.shiftEnd("2026-12-04T12:00:00Z", "1d", 1, now), "2026-12-05T00:00:00Z");
+  assert.equal(P.shiftEnd("2026-12-05T00:00:00Z", "1d", 1, now), ""); // 지금에 닿으면 실시간
+  assert.equal(P.shiftEnd("", "1d", 1, now), "");
+  assert.equal(P.shiftEnd("어제", "6h", -1, now), "2026-12-05T09:00:00Z"); // 못 읽는 끝은 지금에서
+  assert.equal(P.periodRefused({ status: 400, body: { error: { code: "bad_period" } } }), true);
+  assert.equal(P.periodRefused({ status: 400, body: { error: { code: "bad_filter" } } }), false);
+  assert.equal(P.periodRefused({ status: 0, body: null }), false);
+});
+
+// tlv 는 타임라인 응답 꼴의 표본이다(막대 · 점은 서버처럼 때 순): 카드 셋(c3 은 기간 안에 일이 없다) · 세션 셋(s3 은 세션 행 없음, s2 는 계정 없음) · 사람 하나.
+const tlv = () => ({
+  start: "2026-12-01T00:00:00Z", end: "2026-12-02T00:00:00Z", at: "2026-12-02T00:00:00Z", live: true,
+  cards: [{ id: "c1", title: "첫 카드" }, { id: "c2", title: "둘째" }, { id: "c3", title: "조용한 카드" }],
+  spans: [
+    { item: "c1", session: "s1", start: "2026-11-30T00:00:00Z", end: "2026-12-01T06:00:00Z", end_kind: "item.finish" },
+    { item: "c2", session: "s1", start: "2026-12-01T03:00:00Z", end: null, end_kind: "" },
+    { item: "c2", session: "s3", start: "2026-12-01T01:00:00Z", end: "2026-12-01T02:00:00Z", end_kind: "claim.leave" },
+  ],
+  points: [
+    { kind: "judgment", key: "j1", at: "2026-12-01T05:00:00Z", items: ["c1", "c2"], judgment_kind: "decision", line: "결정 한 줄", session: "s1", author: "" },
+    { kind: "landing", key: "landing:9", at: "2026-12-01T05:30:00Z", items: ["c1"], session: "s1", author: "" },
+    { kind: "human", key: "j2", at: "2026-12-01T07:00:00Z", items: ["c2"], act: "note", line: "댓글", session: "", author: "acc1" },
+    { kind: "judgment", key: "j3", at: "2026-12-01T08:00:00Z", items: ["c2"], judgment_kind: "handoff", line: "넘김", session: "s2", author: "" },
+    { kind: "judgment", key: "j4", at: "2026-12-01T09:00:00Z", items: ["c2"], judgment_kind: "ask", line: "물음", session: "", author: "" },
+  ],
+  sessions: [{ id: "s1", found: true, label: "일꾼", machine: "기기1", account: "acc1" }, { id: "s2", found: true, label: "", machine: "", account: "" },
+    { id: "s3", found: false, label: "", machine: "", account: "" }],
+  people: [{ id: "acc1", login: "one", name: "하나" }],
+  omitted: { spans: 0, points: 0, outside_read: 2, landings_unmatched: 1 },
+});
+
+test("줄 묶기: 카드 줄(서버 차례 · 일 없는 카드는 셈) · 세션 줄(세션 없는 점은 화면 줄) · 사람 줄(모름 ≠ 없음) - 다시 읽지 않는다", () => {
+  const v = tlv();
+  const shape = (g) => J(g.rows).map((r) => [r.name, r.bars.map((b) => b.label).join(","), r.points.map((p) => p.key).join(",")]);
+  const card = P.timelineRows(v, "card");
+  assert.deepEqual(shape(card), [["첫 카드", "일꾼", "j1,landing:9"], ["둘째", "일꾼,s3", "j1,j2,j3,j4"]]);
+  assert.equal(card.idle, 1);
+  assert.deepEqual(J(card.rows).map((r) => [r.item, r.sub]), [["c1", "c1"], ["c2", "c2"]]);
+  assert.equal(J(card.rows)[1].bars[0].title, "둘째"); // 막대 title 은 카드 제목
+  const sess = P.timelineRows(v, "session");
+  assert.deepEqual(shape(sess), [["일꾼", "c1,c2", "j1,landing:9"], ["s3", "c2", ""], ["화면(세션 없음)", "", "j2,j4"], ["s2", "", "j3"]]);
+  assert.equal(J(sess.rows)[1].sub, "세션 행 없음");
+  const ppl = P.timelineRows(v, "person");
+  // 세션 s1 의 계정 · 쓴 계정 acc1 은 한 줄, 세션 행을 못 찾은 s3 은 「계정 미확인」, 계정 없는 세션 s2 · 쓴 사람 없는 화면 점은 「계정 없음」
+  assert.deepEqual(shape(ppl), [["하나", "c1,c2", "j1,landing:9,j2"], ["계정 미확인", "c2", ""], ["계정 없음", "", "j3,j4"]]);
+  assert.equal(P.timelineRows({ ...v, people: [] }, "person").rows[0].name, "acc1"); // 계정 칸을 못 읽었으면 id
+  assert.deepEqual(J(P.timelineRows(null, "card")), { rows: [], idle: 0 });
+  // 안 그린 것 줄: 읽은 장 밖 · 안 걸린 랜딩 · 일 없는 카드(표시 상한 생략이 없으면 그 줄은 없다)
+  const notes = J(P.timelineNotes(v, card.idle));
+  assert.equal(notes.length, 3);
+  assert.match(notes[0], /읽은 장 밖 카드 2장/);
+  assert.match(notes[1], /랜딩 1건/);
+  assert.match(notes[2], /카드 1장/);
+  assert.match(J(P.timelineNotes({ omitted: { spans: 3, points: 0 } }, 0))[0], /막대 3개 · 점 0개/);
+  assert.deepEqual([P.pointLabel(v.points[0]), P.pointLabel(v.points[1]), P.pointLabel(v.points[2]), P.pointLabel({ kind: "judgment", judgment_kind: "새종류" })],
+    ["결정", "랜딩", "댓글", "새종류"]);
+  assert.equal(P.endKindText("claim.leave"), "놓음");
+});
+
+test("칸 자리: 막대는 기간으로 잘린 칸(열림 · 앞에서 시작 표시), 겹치면 아래 줄, 점은 가까우면 아래 줄 · 셋 넘으면 「+n」, 줄의 칸 너비 합은 칸 수", () => {
+  const v = tlv(), slots = 24;
+  // 하루 기간 24칸 = 한 칸 한 시간
+  assert.deepEqual([P.placeOf("2026-12-01T05:59:00Z", v.start, v.end, slots), P.placeOf("2026-11-01T00:00:00Z", v.start, v.end, slots),
+    P.placeOf("2026-12-09T00:00:00Z", v.start, v.end, slots)], [5, 0, 23]);
+  assert.deepEqual(J(P.barPlace(v.spans[0], v.start, v.end, slots)), { s: 0, e: 6, cutStart: true, cutEnd: false });
+  assert.deepEqual(J(P.barPlace(v.spans[1], v.start, v.end, slots)), { s: 3, e: 24, cutStart: false, cutEnd: true });
+  assert.deepEqual(J(P.barPlace({ start: "2026-12-01T03:10:00Z", end: "2026-12-01T03:20:00Z" }, v.start, v.end, slots)), { s: 3, e: 4, cutStart: false, cutEnd: false });
+  assert.deepEqual(J(P.barPlace({ start: "2026-12-01T03:00:00Z", end: "2026-12-03T00:00:00Z" }, v.start, v.end, slots)).cutEnd, true);
+  const lay = J(P.timelineLayout(P.timelineRows(v, "session").rows, v.start, v.end, slots));
+  // 세션 「일꾼」: 막대 둘(c1 0~6, c2 3~) 이 겹쳐 두 줄, 점 둘(5시 · 5시 반)은 가까워 두 줄
+  assert.deepEqual(lay[0].lanes.map((l) => l.kind), ["bar", "bar", "point", "point"]);
+  for (const r of lay) for (const l of r.lanes) assert.equal(l.cells.reduce((n, c) => n + c.w, 0), slots, r.row.name);
+  // 점 다섯이 한 자리에 몰리면 세 줄 + 마지막 줄의 점에 둘이 묶인다
+  const at = "2026-12-01T10:00:00Z", pts = [1, 2, 3, 4, 5].map((i) => ({ kind: "judgment", key: "k" + i, at, items: ["c1"] }));
+  const lanes = J(P.stackPoints(pts, v.start, v.end, slots));
+  assert.equal(lanes.length, 3);
+  assert.deepEqual(lanes.map((l) => l.map((x) => x.p.key + "+" + x.more.length)), [["k1+0"], ["k2+0"], ["k3+2"]]);
+  assert.deepEqual(lanes[2][0].more.map((p) => p.key), ["k4", "k5"]);
+  // 기간 끝의 점은 칩 너비만큼 왼쪽으로 당긴다(표 밖으로 안 나간다)
+  assert.deepEqual(J(P.stackPoints([{ at: "2026-12-01T23:59:00Z" }], v.start, v.end, slots))[0].map((x) => [x.s, x.e]), [[20, 24]]);
+  assert.deepEqual(J(P.laneCells([{ s: 2, e: 4 }, { s: 4, e: 5 }], 8)).map((c) => (c.gap ? "_" : "x") + c.w), ["_2", "x2", "x1", "_3"]);
+});
+
+test("눈금: 토막마다 첫 시각 - 하루 이하는 시:분(날이 바뀌면 월/일), 긴 기간은 월/일, 끝 토막이 남은 칸을 갖는다", () => {
+  const start = "2026-12-01T00:00:00Z";
+  const ticks = J(P.timeTicks(start, "2026-12-01T06:00:00Z", 96, 8));
+  assert.equal(ticks.length, 8);
+  assert.equal(ticks.reduce((n, k) => n + k.w, 0), 96);
+  const local = (iso) => { const d = new Date(iso); return [d.getMonth() + 1 + "/" + d.getDate(), String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0")]; };
+  assert.equal(ticks[0].text, local(start).join(" "));
+  assert.equal(ticks[1].text.endsWith(local("2026-12-01T00:45:00Z")[1]), true);
+  const week = J(P.timeTicks(start, "2026-12-08T00:00:00Z", 48, 4));
+  assert.equal(week.reduce((n, k) => n + k.w, 0), 48);
+  assert.equal(week[0].text.startsWith(local(start)[0]), true);
+  assert.deepEqual(J(P.timeTicks(start, "2026-12-08T00:00:00Z", 50, 4)).map((k) => k.w), [12, 12, 12, 14]);
 });
 
 (async () => {

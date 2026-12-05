@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -52,6 +53,7 @@ const (
 	uiSubprojectsPath     = "/ui/subprojects"
 	// 거르기 · 질의 한 장과 저장된 보기 · 탭 자리(page 의 보기 탭 줄 - 표 · 타임라인 · 대시보드가 같은 질의를 읽는다)다.
 	uiQueryPath     = "/ui/query.json"
+	uiTimelinePath  = "/ui/timeline.json"
 	uiViewsJSONPath = "/ui/views.json"
 	uiViewsPath     = "/ui/views"
 	uiViewPrefsPath = "/ui/view-prefs"
@@ -557,17 +559,11 @@ func (s *server) handleUIQuery(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, view)
 }
 
-// boardQueryOf 는 칸반 · 질의 경로의 질의 문자열을 읽는다: 원문을 먼저 해석하고(깨진 쌍은 400 bad_query - 해석 못 한 거르기를 빼고 읽지
-// 않는다), project(400 missing_project) · done(400 bad_done) 뒤 나머지 키는 모두 거르기다(board.ParseFilterQuery - 모르는 키 400
-// filter_unknown_key, 꼴 밖 값 400 bad_filter). 원장을 읽기 전이다.
+// boardQueryOf 는 칸반 · 질의 경로의 질의 문자열을 읽는다: 원문 · project(boardRawQuery) · done(400 bad_done) 뒤 나머지 키는 모두
+// 거르기다(boardFilterOf). 원장을 읽기 전이다.
 func (s *server) boardQueryOf(w http.ResponseWriter, r *http.Request, what string) (service.BoardQueryInput, bool) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		s.writeError(w, r, badRequest("bad_query", "질의 문자열을 해석할 수 없다(깨진 퍼센트 인코딩 · ';' 등)",
-			"값을 퍼센트 인코딩해 다시 보내라. 해석 못 한 거르기를 빼고 읽지 않는다 - 거르기가 빠진 전체 카드가 된다."))
-		return service.BoardQueryInput{}, false
-	}
-	if _, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 "+what+"인지 없이는 좌표가 없다."); !ok {
+	query, ok := s.boardRawQuery(w, r, what)
+	if !ok {
 		return service.BoardQueryInput{}, false
 	}
 	done, err := queryInt(r, "done", 0)
@@ -575,12 +571,92 @@ func (s *server) boardQueryOf(w http.ResponseWriter, r *http.Request, what strin
 		s.writeError(w, r, badRequest("bad_done", "done 이 정수가 아니다", "예: done=30"))
 		return service.BoardQueryInput{}, false
 	}
-	f, err := board.ParseFilterQuery(query, "done")
+	f, ok := s.boardFilterOf(w, r, query, "done")
+	return service.BoardQueryInput{Filter: f, Done: done}, ok
+}
+
+// boardRawQuery 는 거르기를 받는 보드 경로(칸반 · 질의 · 타임라인)의 질의 원문을 해석한다: 깨진 쌍은 400 bad_query(해석 못 한 거르기를
+// 빼고 읽지 않는다), project 가 없으면 400 missing_project.
+func (s *server) boardRawQuery(w http.ResponseWriter, r *http.Request, what string) (url.Values, bool) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_query", "질의 문자열을 해석할 수 없다(깨진 퍼센트 인코딩 · ';' 등)",
+			"값을 퍼센트 인코딩해 다시 보내라. 해석 못 한 거르기를 빼고 읽지 않는다 - 거르기가 빠진 전체 카드가 된다."))
+		return nil, false
+	}
+	if _, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 "+what+"인지 없이는 좌표가 없다."); !ok {
+		return nil, false
+	}
+	return query, true
+}
+
+// boardFilterOf 는 질의에서 그 경로가 따로 쓰는 칸(reserved)을 뺀 나머지 키를 모두 거르기로 읽는다(board.ParseFilterQuery - 모르는 키
+// 400 filter_unknown_key, 꼴 밖 값 400 bad_filter).
+func (s *server) boardFilterOf(w http.ResponseWriter, r *http.Request, query url.Values, reserved ...string) (board.Filter, bool) {
+	f, err := board.ParseFilterQuery(query, reserved...)
 	if err != nil {
 		s.fail(w, r, err)
-		return service.BoardQueryInput{}, false
+		return board.Filter{}, false
 	}
-	return service.BoardQueryInput{Filter: f, Done: done}, true
+	return f, true
+}
+
+// handleUITimeline 은 타임라인 한 장이다(/ui/timeline.json - 칸반 · 표와 같은 거르기 · 같은 카드 집합). 거르기 밖 칸은 기간 둘이다: span
+// (기간 길이 `<정수>h` · `<정수>d`, 1h~90d, 없으면 7d)과 end(기간 끝 RFC 3339, 없으면 서버의 지금 - 실시간). 기간은 [end - span, end) 다.
+// 못 읽은 기간 값은 400 bad_period 다(기본값으로 접지 않는다). 거르기 키 from · to(카드가 바뀐 때)와 다른 칸이다.
+func (s *server) handleUITimeline(w http.ResponseWriter, r *http.Request) {
+	query, ok := s.boardRawQuery(w, r, "타임라인")
+	if !ok {
+		return
+	}
+	rawSpan, spanGiven, err := timelinePeriodValue(query, "span")
+	span := service.TimelineSpanDefault
+	if err == nil && spanGiven {
+		span, err = service.ParseTimelineSpan(rawSpan)
+	}
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_period", err.Error(), "예: span=6h · span=7d · span=90d"))
+		return
+	}
+	rawEnd, endGiven, err := timelinePeriodValue(query, "end")
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_period", err.Error(), PeriodGuidance))
+		return
+	}
+	var end *time.Time
+	if endGiven {
+		at, err := time.Parse(time.RFC3339, rawEnd)
+		if err != nil {
+			s.writeError(w, r, badRequest("bad_period", "end 를 RFC 3339 시각으로 읽을 수 없다", PeriodGuidance))
+			return
+		}
+		end = &at
+	}
+	f, ok := s.boardFilterOf(w, r, query, "span", "end")
+	if !ok {
+		return
+	}
+	view, err := s.svc.Timeline(r.Context(), service.TimelineInput{Filter: f, Span: span, End: end})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, view)
+}
+
+// timelinePeriodValue 는 기간 칸 key 의 원값과 적었는가다. 거르기 키의 한 값 규칙(board.Filter 의 set)과 같다: 되풀이 · 빈 값은 거절이고
+// (첫 값만 골라 조용히 다른 창을 읽거나 기본값으로 접지 않는다), 값은 다듬지 않는다(앞뒤 공백도 꼴 밖이다).
+func timelinePeriodValue(query url.Values, key string) (string, bool, error) {
+	vals, given := query[key]
+	switch {
+	case !given:
+		return "", false, nil
+	case len(vals) != 1:
+		return "", true, fmt.Errorf("%s 를 되풀이했다 - 하나만 적어라", key)
+	case vals[0] == "":
+		return "", true, fmt.Errorf("%s 가 비었다 - 기본값을 쓰려면 키를 빼라", key)
+	}
+	return vals[0], true, nil
 }
 
 // handleUIItem 은 카드 상세다(?project=<id>&id=<항목 id> - 항목 id 에 / 가 들 수 있어 경로가 아니라 질의로 받는다).

@@ -54,13 +54,26 @@ type BoardQueryView struct {
 // BoardQuery 는 프로젝트 하나의 거른 카드 집합을 낸다(/ui/query.json). 칸반 머리가 없으니 낡음(건강) 축은 안 읽고, 표 전용 축(선행 · 막히는
 // 카드 · 마지막 판단 - store.BoardAxes.Links)은 읽는다.
 func (s *Service) BoardQuery(ctx context.Context, in BoardQueryInput) (BoardQueryView, error) {
-	q, err := s.buildBoardQuery(ctx, in, false)
+	q, err := s.buildBoardQuery(ctx, in, shapeTable)
 	if err != nil {
 		return BoardQueryView{}, err
 	}
 	q.view.Derived = q.d.result(q.view.At)
 	return q.view, nil
 }
+
+// boardShape 는 질의 한 장을 그리는 보기다 - 같은 카드 집합 위에 보기마다 읽는 축만 다르다(카드 집합 · 거르기 사실은 모양과 무관하다).
+type boardShape int
+
+const (
+	// shapeKanban: 칸반 머리 - 낡음(건강) 축을 읽고 표 전용 축은 안 읽는다.
+	shapeKanban boardShape = iota
+	// shapeTable: 질의 한 장(/ui/query.json · 표) - 표 전용 축(선행 · 막히는 카드 · 마지막 판단)을 읽는다.
+	shapeTable
+	// shapeTimeline: 타임라인 - 건강 · 표 전용 축과 세션 브랜치(git 파생)를 안 읽는다. 타임라인은 그 칸을 그리지 않고, 브랜치는 거르기
+	// 사실(board.CardFacts)이 아니라 카드 집합이 같다.
+	shapeTimeline
+)
 
 // boardQuery 는 buildBoardQuery 가 지은 한 장과, 칸반 머리가 이어 쓰는 같은 스냅숏의 재료다.
 type boardQuery struct {
@@ -74,10 +87,11 @@ type boardQuery struct {
 }
 
 // buildBoardQuery 는 질의 한 장을 짓는다: 계정 없는 주체의 @me 거절(400 filter_needs_account - 원장을 읽기 전) → 열람 관문 → 한 읽기
-// 스냅숏 → 카드마다 칸반 카드(열 · 표지 · 사람 축 · 내 차례 · 갈래 · 가족 · 선행)를 짓고 거르기 전 수를 센 뒤 거르기. kanban 이면 같은 스냅숏에서
-// 낡음 축도 읽고(칸반 머리만 - store.BoardAxes.Health) 표 전용 축은 안 읽는다(칸반은 그 칸을 그리지 않는다 - after · blocks · last_judgment 는
-// 늘 null 이고 그 축의 실패 줄도 없다). 칸반이 아니면(질의 한 장) 그 반대다.
-func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, kanban bool) (*boardQuery, error) {
+// 스냅숏 → 카드마다 칸반 카드(열 · 표지 · 사람 축 · 내 차례 · 갈래 · 가족 · 선행)를 짓고 거르기 전 수를 센 뒤 거르기. 같은 스냅숏에서 모양(shape)이
+// 그리는 축만 읽는다: 칸반은 낡음 축(store.BoardAxes.Health)을 읽고 표 전용 축은 안 읽는다(칸반은 그 칸을 그리지 않는다 - after · blocks ·
+// last_judgment 는 늘 null 이고 그 축의 실패 줄도 없다). 표(질의 한 장)는 그 반대다. 타임라인은 둘 다 안 읽고 세션 브랜치(git 파생)도 안
+// 돌린다(작업 중 사용자의 브랜치 칸이 빈다 - 타임라인은 그 칸을 그리지 않는다).
+func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape boardShape) (*boardQuery, error) {
 	f := in.Filter
 	if f.UsesMe() && principalOf(ctx).AccountID == "" {
 		return nil, &board.FilterError{Code: board.CodeFilterNeedsAccount, Key: "@me",
@@ -94,7 +108,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, kanba
 	}
 	done := KanbanDone(in.Done)
 	axes := s.kanbanAxes()
-	axes.Health, axes.Links = kanban, !kanban
+	axes.Health, axes.Links = shape == shapeKanban, shape == shapeTable
 	snap, err := s.st.BoardSnapshot(ctx, project, done, axes)
 	if err != nil {
 		return nil, err
@@ -119,7 +133,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, kanba
 	accounts := boardPersons(snap.Accounts)
 	viewerID, viewer := kanbanViewer(ctx, accounts)
 	var branches map[string]string
-	if len(snap.Claims) > 0 { // 브랜치는 선점 세션의 것만 쓴다 - 선점이 없으면 git 파생을 돌릴 까닭이 없다
+	if len(snap.Claims) > 0 && shape != shapeTimeline { // 브랜치는 선점 세션의 것만 쓴다 - 선점이 없으면 git 파생을 돌릴 까닭이 없다
 		branches = s.sessionBranches(ctx, proj, now, d)
 	}
 	match := f
