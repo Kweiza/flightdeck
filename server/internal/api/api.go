@@ -216,6 +216,8 @@ type server struct {
 	streamSem      chan struct{}
 	streamInflight atomic.Int32
 	streamPeak     atomic.Int32
+	// streamBudget 는 스트림 DB 일 하나의 기한이다(streamDBBudget - 시험이 줄인다).
+	streamBudget time.Duration
 	// dropSignal 은 시험의 끼움 자리다: 커밋 뒤 신호를 받자마자 불려 참이면 그 신호를 버린다(운영은 nil). 신호를 잃은 커밋을 전체 맞추기 ·
 	// ping 재인가가 메우는지 재는 길이다.
 	dropSignal func(store.CommitSignal) bool
@@ -251,11 +253,12 @@ func (s *server) resolveRoute(r *http.Request) string {
 // srv.Shutdown 하나다("커넥션이 유휴가 됐는가"). 여기서 세지 않는다 — 판정자가 둘이면
 // 반드시 어긋나고, 그때 어느 쪽이 정본인지 말해 주는 것이 없다.
 //
-// ★ 열린 스트림에 끝도 표시한다(Hub.EndAll) - select 에 앉은 처리기는 draining 채널로, 쓰기에서 막힌 처리기는 관문이 당긴 기한으로 나온다.
+// ★ 허브에도 드레인을 표시한다(Hub.Drain) - 열린 스트림은 끝 표시를 받고(select 에 앉은 처리기는 그 신호로, 쓰기에서 막힌 처리기는 관문이
+// 당긴 기한으로 나온다), 그 뒤의 등록 · 승격은 머리 전에 503 이다.
 func (s *server) Drain() {
 	s.drainOnce.Do(func() {
 		close(s.draining)
-		s.hub.EndAll(reasonDraining)
+		s.hub.Drain()
 	})
 }
 
@@ -335,12 +338,14 @@ func newServer(svc *service.Service, opt Options) *server {
 	s.idem.log = opt.Log
 	s.hub.lim.devices = opt.DeviceStreamMax
 	s.streamSem = make(chan struct{}, opt.StreamDBSlots)
+	s.streamBudget = streamDBBudget
 	if svc != nil {
 		s.st = svc.Store()
 		// 멱등 기록의 영속 계층. Store 가 없으면(시험의 대조 조립) 메모리 전용으로 돈다.
 		if s.st != nil {
 			s.idem.db = s.st
-			// 원장 쓰기의 커밋 뒤 신호(새 알림 깨우기 · 자격증명 끝)를 이 표면의 허브가 받는다.
+			// 원장 쓰기의 커밋 뒤 신호(새 알림 깨우기 · 자격증명 끝)와 그 COMMIT 직전의 끝 보류를 이 표면의 허브가 받는다.
+			s.st.OnPrepare(s.onPrepare)
 			s.st.OnCommit(s.onCommit)
 		}
 	}
@@ -356,12 +361,27 @@ func (s *server) onCommit(sig store.CommitSignal) int {
 	}
 	n := 0
 	for _, e := range sig.Ends {
-		n += s.hub.Cut(EndMatch(e), e.Reason)
+		n += s.hub.End(e)
 	}
 	if len(sig.Wake) > 0 {
 		s.hub.Wake(sig.Wake, sig.At)
 	}
 	return n
+}
+
+// onPrepare 는 자격증명 쓰기가 COMMIT 을 보내기 직전에 그 끝들이 고르는 스트림을 보류한다(새 프레임 · 승격 멈춤). 돌려준 풀기는 결말 뒤에
+// 한 번 불린다 - 커밋이면 끊기(onCommit) 뒤라 기다리던 쓰기는 끝 표시로 깨고, 확정 롤백이면 그대로 이어 쓴다. 전역 쓰기 잠금 안에서 불리므로
+// 허브 잠금 안의 순회뿐이다.
+func (s *server) onPrepare(ends []store.CredentialEnd) func() {
+	holds := make([]*endHold, 0, len(ends))
+	for _, e := range ends {
+		holds = append(holds, s.hub.Hold(EndMatch(e)))
+	}
+	return func() {
+		for _, h := range holds {
+			s.hub.Release(h)
+		}
+	}
 }
 
 // authenticator 는 주입된 판정기, 없으면 원장으로 만든 기본 판정기다. 원장이 없는 조립(시험의 대조 조립)은 계정 자격증명을

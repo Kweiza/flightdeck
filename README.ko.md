@@ -321,7 +321,10 @@ fd inbox ack 41          # 알림 #41 을 손으로 확인
   앞이면 `resync` 한 줄 - 미확인 전체로 맞춰라). 스트림은 힌트다: 정본은 미확인 목록이라 붙을 때마다 그것으로 맞춘다. 기기를 철회하거나
   토큰이 새것으로 바뀌거나 계정을 끄면 그 커밋 뒤 1초 안에 열린 스트림이 끊기고 같은 토큰으로는 다시 못 붙는다(401). 역할을 바꾸면
   끊기지만 같은 토큰으로 다시 붙으면 된다. 기기 하나에 스트림 넷까지이고 다섯째가 가장 오래된 것을 민다. 서버 전체 자리가 차면 503
-  `stream_full`(`Retry-After`)이다. 서버 쪽 수는 `/metrics` 의 `flightdeck_device_stream*` 과 `flightdeck_db_begin_seconds` 다.
+  `stream_full`, 서버가 내려가는 중이면 503 `server_draining`, 잠깐 못 받으면 503 `stream_retry` · `stream_unavailable` 이다(모두
+  `Retry-After`). 본문을 실은 요청은 400 `stream_body` 다. 이 스트림을 아는 서버인지는 `/healthz` 의 `device_stream_v` 로 가른다(없으면
+  404 가 서버의 것인지 앞단 프록시의 것인지 알 수 없다). 서버 쪽 수는 `/metrics` 의 `flightdeck_device_stream*` 과
+  `flightdeck_db_begin_seconds` 다.
 
 ### 스킬 4개
 

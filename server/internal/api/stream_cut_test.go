@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,14 +20,14 @@ import (
 
 // 기기 스트림의 끊기 · 프레임 관문 · 상한 · 느린 소비자 시험. 「처리기 끝」은 시험 서버의 감싸개가 ServeHTTP 반환 시각을 적은 것(exits)이다.
 
-// exitOf 는 path 의 처리기가 wait 안에 반환한 시각이다(앞서 끝난 다른 경로는 건너뛴다).
+// exitOf 는 path 에서 열린 스트림(200)의 처리기가 wait 안에 반환한 시각이다(앞서 끝난 다른 경로 · 거절된 요청은 건너뛴다).
 func (f *streamFixture) exitOf(t *testing.T, path string, wait time.Duration) time.Time {
 	t.Helper()
 	deadline := time.After(wait)
 	for {
 		select {
 		case x := <-f.exits:
-			if x.path == path {
+			if x.path == path && x.code == http.StatusOK {
 				return x.at
 			}
 		case <-deadline:
@@ -54,9 +55,33 @@ func (f *streamFixture) revoke(t *testing.T, machine string) {
 	}
 }
 
-// 철회 → 열린 스트림 끊기는 1초 안이다. 시계는 다른 연결이 revoked_at 을 처음 본 때(DB 커밋)에서 시작하고, 예약 이벤트 흘리기를 지연
-// 트리거로 2초 막아 둔다 - 끊기가 흘리기 뒤에 있으면 이 시험이 빨갛다. ① 처리기 끝 ② 읽는 쪽 EOF ③ 같은 토큰 새 요청 401 을 철회 응답이
-// 오기 전에 따로 잰다. 같은 계정의 다른 기기 · 다른 계정 스트림은 산다.
+// prepareMarks 는 끝 보류의 시험 표지다: 자격증명 끝을 실은 Tx 가 COMMIT 을 보내기 직전(서버의 보류를 건 뒤)의 시각이 온다.
+func (f *streamFixture) prepareMarks() <-chan time.Time {
+	marks := make(chan time.Time, 16)
+	f.e.st.OnPrepare(func([]store.CredentialEnd) func() {
+		select {
+		case marks <- time.Now():
+		default:
+		}
+		return nil
+	})
+	return marks
+}
+
+func recv[T any](t *testing.T, what string, ch <-chan T, wait time.Duration) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(wait):
+		t.Fatalf("%s: %v 안에 안 왔다", what, wait)
+	}
+	panic("닿지 않는다")
+}
+
+// 철회 → 열린 스트림 끊기는 1초 안이다. 시계는 **COMMIT 직전 표지**(끝 보류를 건 때)에서 시작하고, 예약 이벤트 흘리기를 지연 트리거로 2초
+// 막아 둔다 - 끊기가 흘리기 뒤에 있으면 이 시험이 빨갛다. ① 대상 처리기 반환 ② 읽는 쪽 끝(정상 EOF - 전송 절단이 아니다) ③ 같은 토큰 새
+// 요청 401 을 철회 응답이 오기 전에 따로 잰다. 같은 계정의 다른 기기 · 다른 계정 스트림은 산다.
 func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	f := newStreamFixture(t, nil, nil)
 	for _, q := range []string{
@@ -69,37 +94,19 @@ func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	kim, _ := f.open(t, f.kim)
 	kim2, _ := f.open(t, f.kim2)
 	lee, _ := f.open(t, f.lee)
+	marks := f.prepareMarks()
+	f.drainExits()
 
-	// 처리기 끝 = 자리 반납(처리기 반환 직전의 Unsubscribe) - 같은 경로의 401 요청과 섞이지 않게 자리 수로 잰다.
-	ended := make(chan time.Time, 1)
-	go func() {
-		for f.e.srv.hub.DeviceStreams() == 3 {
-			time.Sleep(time.Millisecond)
-		}
-		ended <- time.Now()
-	}()
-	committed := make(chan time.Time, 1)
-	go func() {
-		for {
-			var n int
-			if err := f.e.st.DB().QueryRow(`SELECT count(*) FROM machine WHERE id = 'm-kim' AND revoked_at IS NOT NULL`).Scan(&n); err == nil && n == 1 {
-				committed <- time.Now()
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}()
 	var answered atomic.Bool
-	cut := make(chan int, 1)
+	cut := make(chan string, 1)
 	go func() {
 		w := f.e.write(http.MethodPost, "/api/v1/devices/m-kim/revoke", map[string]any{}, bearer(f.admin))
 		answered.Store(true)
-		if w.Code != http.StatusOK {
-			t.Errorf("철회 %d %s", w.Code, w.Body.String())
-		}
-		cut <- int(decodeBody(t, w)["streams_cut"].(float64))
+		n, ok := decodeBody(t, w)["streams_cut"].(float64)
+		cut <- fmt.Sprintf("%d %v %v", w.Code, ok, n)
 	}()
-	t0 := <-committed
+	t0 := recv(t, "COMMIT 직전 표지", marks, 3*time.Second)
+	tEnd := f.exitOf(t, "/api/v1/stream", 3*time.Second)
 	_, code, body := f.dial(t, f.ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim)
 	t401, early := time.Now(), !answered.Load()
 	if code != http.StatusUnauthorized || !strings.Contains(body, auth.CodeCredentialRevoked) {
@@ -108,20 +115,19 @@ func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	if !early {
 		t.Fatal("철회 응답이 401 보다 먼저 왔다 - 흘리기 지연 트리거가 안 걸렸다(시험 장치)")
 	}
-	tEnd := <-ended
-	rest, tEOF := kim.end(t, "철회된 스트림", 3*time.Second)
-	if byeOf(rest) != store.EndRevoked {
-		t.Fatalf("작별 = %q", byeOf(rest))
+	rest, fin := kim.end(t, "철회된 스트림", 3*time.Second)
+	if byeOf(rest) != store.EndRevoked || fin.err != io.EOF {
+		t.Fatalf("작별 = %q 끝 = %v (정상 EOF 여야 한다)", byeOf(rest), fin.err)
 	}
-	for what, at := range map[string]time.Time{"처리기 끝": tEnd, "읽는 쪽 EOF": tEOF, "새 요청 401": t401} {
-		if d := at.Sub(t0); d > time.Second {
-			t.Errorf("%s 가 DB 커밋 뒤 %v", what, d)
+	for what, at := range map[string]time.Time{"처리기 반환": tEnd, "읽는 쪽 끝": fin.at, "새 요청 401": t401} {
+		if d := at.Sub(t0); d > time.Second || d < 0 {
+			t.Errorf("%s 가 COMMIT 직전 표지 뒤 %v", what, d)
 		}
 	}
 	kim2.quiet(t, "같은 계정 다른 기기", 200*time.Millisecond)
 	lee.quiet(t, "다른 계정", 10*time.Millisecond)
-	if n := <-cut; n != 1 {
-		t.Fatalf("streams_cut = %d", n)
+	if got := recv(t, "철회 응답", cut, 5*time.Second); got != "200 true 1" {
+		t.Fatalf("철회 응답(상태 · streams_cut 있음 · 값) = %s", got)
 	}
 	if l := metricLine(f.metrics(t), `flightdeck_device_stream_closes_total{reason="revoked"}`); !strings.HasSuffix(l, " 1") {
 		t.Fatalf("철회 닫힘 지표 = %q", l)
@@ -468,9 +474,17 @@ func (c *stuckConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
+// writeDeadline 은 지금 걸린 쓰기 기한이다(영값이면 없음).
+func (c *stuckConn) writeDeadline() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deadline
+}
+
 type stuckListener struct {
 	net.Listener
 	stuck *atomic.Bool
+	conns chan *stuckConn
 }
 
 func (l stuckListener) Accept() (net.Conn, error) {
@@ -478,21 +492,33 @@ func (l stuckListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &stuckConn{Conn: c, stuck: l.stuck, wake: make(chan struct{})}, nil
+	sc := &stuckConn{Conn: c, stuck: l.stuck, wake: make(chan struct{})}
+	select {
+	case l.conns <- sc:
+	default:
+	}
+	return sc, nil
 }
 
 // stuckServer 는 같은 처리기 앞의 둘째 시험 서버다 - stuck 을 켜면 그 서버의 모든 연결이 읽지 않는 피어가 된다.
 func (f *streamFixture) stuckServer(t *testing.T) (*httptest.Server, *atomic.Bool) {
+	ts, stuck, _ := f.stuckServerConns(t)
+	return ts, stuck
+}
+
+// stuckServerConns 는 stuckServer 이고 받아들인 연결을 차례로 낸다(쓰기 기한을 직접 읽는 시험).
+func (f *streamFixture) stuckServerConns(t *testing.T) (*httptest.Server, *atomic.Bool, <-chan *stuckConn) {
 	t.Helper()
 	stuck := &atomic.Bool{}
+	conns := make(chan *stuckConn, 16)
 	ts := httptest.NewUnstartedServer(f.ts.Config.Handler)
-	ts.Listener = stuckListener{Listener: ts.Listener, stuck: stuck}
+	ts.Listener = stuckListener{Listener: ts.Listener, stuck: stuck, conns: conns}
 	ts.Start()
 	t.Cleanup(func() {
 		ts.CloseClientConnections() // 막힌 쓰기를 깨운다 - 닫기가 쓰기 기한을 기다리지 않게
 		ts.Close()
 	})
-	return ts, stuck
+	return ts, stuck, conns
 }
 
 // writer 는 그 기기의 열린 구독(kind)의 관문이 쓰는 중인가다(없으면 거짓).
@@ -646,7 +672,7 @@ func TestDeviceStreamServerCapAndDrain(t *testing.T) {
 	free := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(free) // 시험이 중간에 서도 멈춘 처리기를 풀어 서버 닫기가 안 걸리게
 	hold := func() {
-		f.e.srv.hub.Cut(func(o StreamOwner) bool { return o.Machine == "m-kim" }, reasonEvicted)
+		f.e.srv.hub.End(store.CredentialEnd{Kind: store.EndMachine, ID: "m-kim", Reason: reasonEvicted})
 		<-release
 	}
 	armed.Store(&hold)
@@ -726,7 +752,7 @@ func TestHubKindsAndLimits(t *testing.T) {
 		}
 	}
 	h.Unsubscribe(c4)
-	h.Cut(func(o StreamOwner) bool { return o.Machine == "m-other" }, reasonEvicted)
+	h.End(store.CredentialEnd{Kind: store.EndMachine, ID: "m-other", Reason: store.EndRevoked})
 	if h.DeviceStreams() != 3 {
 		t.Fatalf("끊겼으나 반환 안 한 자리 = %d (3)", h.DeviceStreams())
 	}
@@ -795,8 +821,8 @@ func TestStreamsLiveThroughIdlePings(t *testing.T) {
 	}
 }
 
-// 재인가: 끊기 신호를 잃어도(억제) ping 의 재인가가 철회를 찾아 닫는다 - 마지막 성공 인가 뒤 데이터를 내는 시간은 재인가 주기 + 쓰기 기한을
-// 못 넘는다. 원장을 못 읽은 재인가가 두 번 잇달면 bye db.
+// 재인가: 끊기 신호를 잃어도(억제) ping 의 재인가가 철회를 찾아 닫는다. 원장을 못 읽은 재인가가 두 번 잇달면 bye db. 마지막 성공 인가 뒤
+// 데이터를 내는 시간의 상한은 프레임마다의 만기 검사가 잰다(stream_admit_test.go).
 func TestDeviceStreamPingReauth(t *testing.T) {
 	tap := &signalTap{}
 	g := &stepGate{}
@@ -813,18 +839,11 @@ func TestDeviceStreamPingReauth(t *testing.T) {
 	tap.set(func(sig store.CommitSignal) bool { return len(sig.Ends) > 0 })
 	t0 := time.Now()
 	f.revoke(t, "m-kim")
-	f.ring(t, f.kim2, "after-revoke")
-	rest, eof := kim.end(t, "신호 잃은 철회", 3*time.Second)
+	rest, fin := kim.end(t, "신호 잃은 철회", 3*time.Second)
 	if byeOf(rest) != store.EndRevoked {
 		t.Fatalf("작별 = %q", byeOf(rest))
 	}
-	limit := beat + 200*time.Millisecond
-	for _, fr := range rest {
-		if fr.comment == "" && fr.at.Sub(t0) > limit {
-			t.Fatalf("철회 뒤 %v 에 데이터가 나갔다(상한 %v)", fr.at.Sub(t0), limit)
-		}
-	}
-	if d := eof.Sub(t0); d > beat+500*time.Millisecond {
+	if d := fin.at.Sub(t0); d > beat+500*time.Millisecond {
 		t.Fatalf("ping 재인가가 철회를 %v 에 찾았다", d)
 	}
 	tap.set(nil)

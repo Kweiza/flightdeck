@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,6 +50,9 @@ type CredentialEnd struct {
 	// Token 은 EndDeviceToken 의 덮어쓴 옛 지문이다(원값이 아니다). 비면 아무것도 안 고른다.
 	Token  string
 	Reason string
+	// Gen 은 역할 바꾸기(EndAccount · EndReauth)의 세대다 - 이 프로세스 안에서 전역 쓰기 잠금 아래 내므로 커밋 순서로 오른다. 그 세대보다 앞서
+	// 인가된 스트림만 고른다(늦게 온 옛 신호가 새 역할로 연 연결을 끊지 않게). 0 이면 세대를 안 따진다(철회 · 끄기 · 교체 · 로그아웃).
+	Gen int64
 }
 
 // CommitSignal 은 끝난 쓰기 트랜잭션 하나의 신호다.
@@ -68,15 +72,28 @@ type CommitSignal struct {
 // 커밋 길에서 불리므로 막지 않아야 한다.
 type CommitListener func(CommitSignal) int
 
+// PrepareListener 는 자격증명 끝을 실은 쓰기 Tx 가 본문을 마치고 **COMMIT 을 보내기 직전**에 불린다 - 그 끝이 고르는 열린 스트림의 새 프레임 ·
+// 승격을 멈춘다(끝 보류). 돌려준 settle 은 결말이 정해진 뒤 한 번 불린다: 커밋 · 결과 불명이면 신호(끊기) **뒤**, 확정 롤백이면 신호 없이.
+// 그래서 커밋 왕복이 늦어도 그사이 새 프레임이 안 나간다(1초 약속의 시계는 이 표지부터다). 전역 쓰기 잠금 안에서 불리므로 막지 않아야 한다.
+type PrepareListener func(ends []CredentialEnd) (settle func())
+
 type commitListeners struct {
-	mu  sync.Mutex
-	fns []CommitListener
+	mu       sync.Mutex
+	fns      []CommitListener
+	prepares []PrepareListener
 }
 
 // OnCommit 은 커밋 뒤 신호를 받을 쪽을 단다(fd serve 의 표면 하나 - 시험은 표면마다).
 func (s *Store) OnCommit(fn CommitListener) {
 	s.listeners.mu.Lock()
 	s.listeners.fns = append(s.listeners.fns, fn)
+	s.listeners.mu.Unlock()
+}
+
+// OnPrepare 는 끝 보류를 받을 쪽을 단다(OnCommit 과 짝 - 같은 표면이 단다).
+func (s *Store) OnPrepare(fn PrepareListener) {
+	s.listeners.mu.Lock()
+	s.listeners.prepares = append(s.listeners.prepares, fn)
 	s.listeners.mu.Unlock()
 }
 
@@ -91,14 +108,36 @@ const (
 	outcomeUnknown
 )
 
-// commitOutcome 은 실패한 커밋의 결말이다. 순수 함수다. 서버가 답한 거절(버려진 트랜잭션의 ROLLBACK · SQLSTATE 오류)만 확정 롤백이고,
-// 그 밖(네트워크 · EOF · 문맥 끝 · 모르는 오류)은 불명이다 - 불명을 롤백으로 접으면 커밋된 철회의 끊기가 사라진다.
+// commitOutcome 은 실패한 커밋의 결말이다. 순수 함수다. **서버가 트랜잭션을 확실히 버렸다고 답한 것만** 확정 롤백이다: 드라이버의 ROLLBACK 답
+// (pgx.ErrTxCommitRollback)과 rolledBackStates 의 SQLSTATE. 그 밖(연결 예외 08xxx - 08007 「트랜잭션 결과 불명」 포함 · 서버 종료 · 내부 오류 ·
+// 40003 문장 완료 불명 · 네트워크 · EOF · 문맥 끝 · 모르는 오류)은 불명이다 - 불명을 롤백으로 접으면 커밋된 철회의 끊기가 사라진다.
 func commitOutcome(err error) txOutcome {
+	if errors.Is(err, pgx.ErrTxCommitRollback) {
+		return outcomeRolledBack
+	}
 	var pe *pgconn.PgError
-	if errors.Is(err, pgx.ErrTxCommitRollback) || errors.As(err, &pe) {
+	if errors.As(err, &pe) && rolledBackState(pe.Code) {
 		return outcomeRolledBack
 	}
 	return outcomeUnknown
+}
+
+// rolledBackState 는 COMMIT 에 대한 답이 「트랜잭션을 버렸다」로 확정되는 SQLSTATE 인가다. 순수 함수다. 무결성(23 - 지연 제약) · 데이터(22) ·
+// 문법 · 권한(42) · 잘못된 Tx 상태(25 - 중단된 Tx 25P02) · 잘못된 Tx 끝(2D) · Tx 롤백(40000 · 40001 직렬화 · 40002 · 40P01 교착). 40003(문장 완료
+// 불명)은 이름 그대로 불명이라 뺀다.
+func rolledBackState(code string) bool {
+	switch code {
+	case "40000", "40001", "40002", "40P01":
+		return true
+	}
+	switch {
+	case len(code) != 5:
+		return false
+	case strings.HasPrefix(code, "23"), strings.HasPrefix(code, "22"), strings.HasPrefix(code, "42"), strings.HasPrefix(code, "25"),
+		strings.HasPrefix(code, "2D"):
+		return true
+	}
+	return false
 }
 
 // EndCredential 은 이 쓰기가 끝낸 자격증명을 적는다 - 커밋 뒤(또는 결과 불명) 그 주체의 열린 스트림이 끊긴다. 확정 롤백이면 아무 일도 없다.
@@ -114,12 +153,32 @@ func (t *Tx) wakeAccounts(accounts []string) {
 	}
 }
 
-// finish 는 쓰기 Tx 의 끝 갈래다: 신호가 먼저, 예약 이벤트 흘리기(최대 DeferredFlushBudget)가 뒤다 - 흘리기 뒤에 끊으면 철회가 커밋된 뒤
-// 몇 초 동안 옛 스트림이 산다. 예약 이벤트의 tx_outcome 은 결과 불명을 실패로 적는 옛 뜻 그대로다.
+// prepare 는 COMMIT 을 보내기 직전에 runTx 가 부른다: 이 Tx 가 끝낸 자격증명이 있으면 보류 듣는 이들을 부르고 풀기를 쥔다(끝 보류).
+func (t *Tx) prepare() {
+	if len(t.ends) == 0 {
+		return
+	}
+	t.s.listeners.mu.Lock()
+	fns := slices.Clone(t.s.listeners.prepares)
+	t.s.listeners.mu.Unlock()
+	for _, fn := range fns {
+		if settle := fn(t.ends); settle != nil {
+			t.settles = append(t.settles, settle)
+		}
+	}
+}
+
+// finish 는 쓰기 Tx 의 끝 갈래다: 신호가 먼저, 끝 보류 풀기가 그다음(끊을 스트림은 이미 끝 표시가 됐다), 예약 이벤트 흘리기(최대
+// DeferredFlushBudget)가 뒤다 - 흘리기 뒤에 끊으면 철회가 커밋된 뒤 몇 초 동안 옛 스트림이 산다. 예약 이벤트의 tx_outcome 은 결과 불명을
+// 실패로 적는 옛 뜻 그대로다.
 func (t *Tx) finish(o txOutcome) {
 	if o != outcomeRolledBack {
 		t.signal(o == outcomeUnknown)
 	}
+	for _, settle := range t.settles {
+		settle()
+	}
+	t.settles = nil
 	t.flushDeferred(o == outcomeCommitted)
 }
 

@@ -324,9 +324,11 @@ func shownAgent(ua string) string {
 }
 
 // EndWebSession 은 화면 세션 하나를 지운다(로그아웃). 계정 id 와 지웠는가를 돌려준다 - 그 세션의 열린 스트림은 커밋 뒤 신호로 끊긴다
-// (EndCredential).
+// (EndCredential). ★ 행이 이미 없어도 그 지문의 끝을 낸다(멱등): 첫 삭제의 신호를 잃은 열린 스트림을 다시 누른 로그아웃이 끊는다 -
+// 행이 있을 때만 내면 그 스트림은 로그아웃을 몇 번 해도 산다.
 func (s *Store) EndWebSession(ctx context.Context, idHash string) (accountID string, ended bool, err error) {
 	err = s.Tx(ctx, func(t *Tx) error {
+		t.EndCredential(CredentialEnd{Kind: EndWebSession, ID: idHash, Reason: EndRevoked})
 		err := t.tx.QueryRowContext(t.ctx, `SELECT account_id FROM web_session WHERE id_hash = ?`, idHash).Scan(&accountID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -338,7 +340,6 @@ func (s *Store) EndWebSession(ctx context.Context, idHash string) (accountID str
 			return fmt.Errorf("화면 세션 지우기 실패: %w", err)
 		}
 		ended = true
-		t.EndCredential(CredentialEnd{Kind: EndWebSession, ID: idHash, Reason: EndRevoked})
 		t.LogEvent("web_session.logout", "", "", map[string]any{"account_id": accountID})
 		return nil
 	})

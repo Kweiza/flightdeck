@@ -84,7 +84,7 @@ type StreamMetrics struct {
 	Closes map[string]uint64
 	// Evictions 는 같은 기기의 상한을 넘어 민 수다(밀기 - 따로 센다).
 	Evictions uint64
-	// Refused 는 머리 전 거절 수다(full).
+	// Refused 는 머리 전 503 거절 수다(streamRefusals).
 	Refused map[string]uint64
 	// Events 는 낸 프레임 수다(notify · resync).
 	Events map[string]uint64
@@ -214,8 +214,6 @@ func transportCodesOf(m map[string]uint64) []string {
 	return append(out, extra...)
 }
 
-// renderDBStats 는 잠금 대기 히스토그램(공간별) · 잠금 못 얻음 · 연결 풀 대기를 쓴다.
-// 공간은 store.LockSpaces 전부를 늘 쓴다 - 안 쓴 공간이 빠지면 0 과 「안 잰다」가 섞인다.
 // writeHistogram 은 칸(store.LockWaitBuckets) 히스토그램 하나의 줄들이다. label 은 `lock="global"` 꼴이고 비면 라벨이 없다.
 func writeHistogram(b *strings.Builder, name, label string, w store.LockWait) {
 	pre, suf := "{", "}"
@@ -234,6 +232,8 @@ func writeHistogram(b *strings.Builder, name, label string, w store.LockWait) {
 	fmt.Fprintf(b, "%s_count%s %d\n", name, suf, w.Count)
 }
 
+// renderDBStats 는 잠금 대기 히스토그램(공간별) · 트랜잭션 시작 · 잠금 못 얻음 · 연결 풀 대기를 쓴다.
+// 공간은 store.LockSpaces 전부를 늘 쓴다 - 안 쓴 공간이 빠지면 0 과 「안 잰다」가 섞인다.
 func renderDBStats(b *strings.Builder, d store.DBStats) {
 	spaces := store.LockSpaces()
 	b.WriteString("# HELP flightdeck_tx_lock_wait_seconds 쓰기 트랜잭션이 잠금을 받기까지 기다린 시간(잠금 공간별)\n")
@@ -260,8 +260,6 @@ func renderDBStats(b *strings.Builder, d store.DBStats) {
 	fmt.Fprintf(b, "flightdeck_db_pool_wait_seconds_total %.6f\n", d.PoolWaitSeconds)
 }
 
-// escapeLabel 은 라벨 값을 노출 포맷 규칙대로 이스케이프한다. 순수 함수다.
-// 역슬래시·큰따옴표·개행 셋만 규칙에 있다.
 // renderStream 은 기기 스트림의 계측이다.
 func renderStream(b *strings.Builder, s StreamMetrics) {
 	b.WriteString("# HELP flightdeck_device_streams 지금 열린 기기 스트림 수(반환 전 처리기까지)\n")
@@ -275,9 +273,11 @@ func renderStream(b *strings.Builder, s StreamMetrics) {
 	b.WriteString("# HELP flightdeck_device_stream_evictions_total 같은 기기의 상한을 넘어 민 기기 스트림 수\n")
 	b.WriteString("# TYPE flightdeck_device_stream_evictions_total counter\n")
 	fmt.Fprintf(b, "flightdeck_device_stream_evictions_total %d\n", s.Evictions)
-	b.WriteString("# HELP flightdeck_device_stream_refused_total 머리 전에 거절한 기기 스트림 수(사유별)\n")
+	b.WriteString("# HELP flightdeck_device_stream_refused_total 머리 전에 503 으로 거절한 기기 스트림 수(사유별)\n")
 	b.WriteString("# TYPE flightdeck_device_stream_refused_total counter\n")
-	fmt.Fprintf(b, "flightdeck_device_stream_refused_total{reason=\"full\"} %d\n", s.Refused["full"])
+	for _, r := range streamRefusals {
+		fmt.Fprintf(b, "flightdeck_device_stream_refused_total{reason=%q} %d\n", r, s.Refused[r])
+	}
 	b.WriteString("# HELP flightdeck_device_stream_events_total 기기 스트림이 낸 프레임 수(종류별)\n")
 	b.WriteString("# TYPE flightdeck_device_stream_events_total counter\n")
 	for _, k := range []string{"notify", "resync"} {
@@ -291,6 +291,8 @@ func renderStream(b *strings.Builder, s StreamMetrics) {
 	writeHistogram(b, "flightdeck_device_stream_db_acquire_seconds", "", s.DBAcquire)
 }
 
+// escapeLabel 은 라벨 값을 노출 포맷 규칙대로 이스케이프한다. 순수 함수다.
+// 역슬래시·큰따옴표·개행 셋만 규칙에 있다.
 func escapeLabel(v string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(v)
 }
@@ -337,32 +339,31 @@ func (m *metrics) incTransportRefused(code string) {
 // incPrincipal 은 게이트를 지난 요청 1건을 그 주체 갈래로 센다.
 func (m *metrics) incPrincipal(k auth.Kind) { m.mu.Lock(); m.snap.Principals[k]++; m.mu.Unlock() }
 
-// 기기 스트림 계측. 지도는 처음 쓸 때 만든다.
+// incIn 은 계수 지도의 k 를 하나 올린다(지도는 처음 쓸 때 만든다). 잠금은 부른 쪽이 쥔다.
+func incIn(m *map[string]uint64, k string) {
+	if *m == nil {
+		*m = map[string]uint64{}
+	}
+	(*m)[k]++
+}
+
+// 기기 스트림 계측.
 func (m *metrics) streamClosed(reason string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.snap.Stream.Closes == nil {
-		m.snap.Stream.Closes = map[string]uint64{}
-	}
-	m.snap.Stream.Closes[reason]++
+	incIn(&m.snap.Stream.Closes, reason)
+	m.mu.Unlock()
 }
 
 func (m *metrics) streamRefused(reason string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.snap.Stream.Refused == nil {
-		m.snap.Stream.Refused = map[string]uint64{}
-	}
-	m.snap.Stream.Refused[reason]++
+	incIn(&m.snap.Stream.Refused, reason)
+	m.mu.Unlock()
 }
 
 func (m *metrics) streamEvent(kind string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.snap.Stream.Events == nil {
-		m.snap.Stream.Events = map[string]uint64{}
-	}
-	m.snap.Stream.Events[kind]++
+	incIn(&m.snap.Stream.Events, kind)
+	m.mu.Unlock()
 }
 
 func (m *metrics) streamEvicted(n int) {

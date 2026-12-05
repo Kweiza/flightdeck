@@ -366,8 +366,11 @@ workers never get it, and neither does a reply served from the cache while the s
   reconcile with the full unacknowledged list). The stream is a hint: the unacknowledged list is the source of truth, so reconcile
   with it on every connect. Revoking the device, replacing its token or disabling the account cuts open streams within a second of
   the commit, and the same token cannot reconnect (401). A role change cuts them too, but the same token reconnects. One device keeps
-  at most four streams; a fifth pushes out the oldest. When the server's stream slots are full the answer is 503 `stream_full` with
-  `Retry-After`. Server-side counts are the `flightdeck_device_stream*` and `flightdeck_db_begin_seconds` series in `/metrics`.
+  at most four streams; a fifth pushes out the oldest. When the server's stream slots are full the answer is 503 `stream_full`, while
+  the server is shutting down 503 `server_draining`, and when it briefly cannot admit you 503 `stream_retry` or `stream_unavailable`
+  (all with `Retry-After`). A request that carries a body gets 400 `stream_body`. Whether a server knows this stream at all is the
+  `device_stream_v` field in `/healthz` (without it, a 404 could come from the server or from a proxy in front of it). Server-side
+  counts are the `flightdeck_device_stream*` and `flightdeck_db_begin_seconds` series in `/metrics`.
 
 ### 4 skills
 

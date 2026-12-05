@@ -125,18 +125,67 @@ func (s *server) streamUnsupported(w http.ResponseWriter, r *http.Request, err e
 		Message: "이 서버 조립은 스트림의 쓰기 기한을 걸 수 없다", Guidance: "서버 로그를 보고 응답 감싸개의 Unwrap 을 확인하라."})
 }
 
-// refuseStreamFull 은 기기 스트림 자리가 찬 응답이다(머리 전 503 + Retry-After).
-func (s *server) refuseStreamFull(w http.ResponseWriter, r *http.Request) {
-	s.met.streamRefused("full")
-	w.Header().Set("Retry-After", "30")
-	s.writeError(w, r, Classified{Status: http.StatusServiceUnavailable, Code: "stream_full",
-		Message: "기기 스트림 자리가 찼다", Guidance: "Retry-After 뒤에 다시 붙어라. 그동안 알림은 GET /api/v1/notifications?state=unacked 로 맞춘다."})
+// deadlineHandle 은 응답의 쓰기 기한 손잡이를 **한 번** 만들고 걸 수 있는지 잰다(구독 전, 머리 전). 못 걸면 500 을 쓰고 nil 이다.
+func (s *server) deadlineHandle(w http.ResponseWriter, r *http.Request) *http.ResponseController {
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(time.Time{}); err != nil {
+		s.streamUnsupported(w, r, err)
+		return nil
+	}
+	return rc
 }
 
-// withStreamSlot 은 스트림의 DB 일 하나를 자리(세마포어) 안에서 돌린다. 기한(streamDBBudget)은 자리 대기까지 포함한다 - 끝 · 드레인에
-// 취소되는 스트림 문맥이 대기와 질의를 깬다.
+// refusedStreamBody 는 본문을 실은 SSE 요청(Content-Length > 0 · chunked)을 구독 전에 400 으로 거절한다(참이면 응답을 썼다).
+//
+// ★ 응답에 Connection: close 를 단다. 안 달면 net/http 는 응답 머리를 쓰기 전에 읽지 않은 본문을 배출하려고 **읽는데**, 그 읽기에는 기한이
+// 없어(서버 읽기 기한 0) 본문을 안 보내는 피어 앞에서 처리기가 머리 쓰기에서 선다 - 관문이 당기는 것은 쓰기 기한이라 그 읽기를 못 깬다.
+// 닫을 연결이면 배출하지 않는다.
+func (s *server) refusedStreamBody(w http.ResponseWriter, r *http.Request) bool {
+	if r.ContentLength == 0 && len(r.TransferEncoding) == 0 {
+		return false
+	}
+	w.Header().Set("Connection", "close")
+	s.writeError(w, r, badRequest("stream_body", "스트림 요청은 본문을 싣지 않는다", "본문 없이 GET 으로 붙어라."))
+	return true
+}
+
+// 머리 전 503 거절의 갈래 - 지표 라벨(device_stream_refused_total{reason})이 이 글을 그대로 쓴다.
+const (
+	refuseFull     = "full"     // 서버 전체 · 후보 자리가 찼다
+	refuseDraining = "draining" // 서버가 드레인 중이다 - 새 서버에 붙어라
+	refuseRetry    = "retry"    // 후보가 승격 전에 두 번 잇달아 끊겼다
+	refuseDB       = "db"       // 머리 · 초기 재생을 못 읽었다
+)
+
+// streamRefusals 는 거절 지표의 라벨 전부다(/metrics 가 늘 다 낸다).
+var streamRefusals = []string{refuseFull, refuseDraining, refuseRetry, refuseDB}
+
+// refuseStream 은 머리 전 503 거절이다. 갈래마다 코드 · Retry-After 가 있다(Retry-After 는 agent 백오프의 아래 경계 - 지터는 그 위로만).
+func (s *server) refuseStream(w http.ResponseWriter, r *http.Request, why string) {
+	s.met.streamRefused(why)
+	c := Classified{Status: http.StatusServiceUnavailable}
+	after := "2"
+	switch why {
+	case refuseFull:
+		after = "30"
+		c.Code, c.Message = "stream_full", "기기 스트림 자리가 찼다"
+		c.Guidance = "Retry-After 뒤에 다시 붙어라. 그동안 알림은 GET /api/v1/notifications?state=unacked 로 맞춘다."
+	case refuseDraining:
+		c.Code, c.Message, c.Guidance = "server_draining", "서버가 내려가는 중이다", "Retry-After 뒤에 같은 커서로 다시 붙어라."
+	case refuseRetry:
+		c.Code, c.Message, c.Guidance = "stream_retry", "자격증명이 바뀌는 중이라 스트림을 못 열었다", "Retry-After 뒤에 같은 커서로 다시 붙어라."
+	default:
+		c.Code, c.Message, c.Guidance = "stream_unavailable", "알림 머리를 못 읽었다", "Retry-After 뒤에 같은 Last-Event-ID 로 다시 붙어라."
+	}
+	w.Header().Set("Retry-After", after)
+	s.writeError(w, r, c)
+}
+
+// withStreamSlot 은 스트림의 DB 일 하나를 자리(세마포어) 안에서 돌린다. 기한(streamBudget)은 자리 대기까지 포함한다 - 끝 · 드레인에
+// 취소되는 스트림 문맥이 대기와 질의를 깬다. 입장 재판정(기기 후보 · 화면 /events)도 이 자리 안이다 - 풀이 막힌 동안 후보가 자리 밖에서
+// 기한 없이 매달려 후보 자리를 쥐지 않게.
 func (s *server) withStreamSlot(ctx context.Context, fn func(ctx context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, streamDBBudget)
+	ctx, cancel := context.WithTimeout(ctx, s.streamBudget)
 	defer cancel()
 	select {
 	case s.streamSem <- struct{}{}:
@@ -155,6 +204,23 @@ func (s *server) withStreamSlot(ctx context.Context, fn func(ctx context.Context
 	return fn(ctx)
 }
 
+// slotAuth 는 게이트 재판정을 스트림 DB 자리 안에서 한다. 자리를 못 얻으면(예산 넘김 · 끝 · 드레인) 원장 장애 판정이다(503 - 401 로 접지 않는다).
+// started 는 판정을 부르기 직전 시각이다 - 「마지막 성공 인가」를 판정이 끝난 뒤로 적으면 판정 시간만큼 만기 상한이 늘어난다.
+func (s *server) slotAuth(ctx context.Context, req auth.Request, then func(ctx context.Context)) (d auth.Decision, started time.Time) {
+	err := s.withStreamSlot(ctx, func(ctx context.Context) error {
+		started = time.Now()
+		d = s.gate.Authenticate(ctx, req)
+		if d.OK && then != nil {
+			then(ctx)
+		}
+		return nil
+	})
+	if err != nil {
+		d = auth.Decision{Unavailable: true, Reason: "스트림 DB 자리를 못 얻어 자격증명을 다시 재지 못했다"}
+	}
+	return d, started
+}
+
 // streamRead 는 자리 안에서 풀의 연결 하나로 fn 을 돌린다(store.StreamRead) - 자리 얻기 지표는 세마포어 대기 + 연결 획득이다. 못 얻고
 // 기한이 끝난 것도 그때까지 걸린 시간으로 센다(성공만 세면 막힌 꼬리가 분포에서 사라진다).
 func (s *server) streamRead(ctx context.Context, fn func(context.Context, store.Reader) error) error {
@@ -171,12 +237,13 @@ func (s *server) streamRead(ctx context.Context, fn func(context.Context, store.
 
 // handleStream 은 기기 SSE 다(GET /api/v1/stream, 계정 기기 토큰만 - withNotifyGate 가 먼저 걸고 여기서 다시 잰다).
 //
-// 순서가 계약이다: Last-Event-ID 꼴(틀리면 400, 자리 0) → HEAD 면 머리만 → 쓰기 기한 손잡이 → **후보 등록**(끊기만 받는다) → 게이트
-// 재판정(그사이 철회 커밋이면 401) · 같은 계정 · 기기 → **승격**(전체 자리 · 기기 상한 · 밀기) → 머리 H · 초기 재생 첫 쪽(실패면 아직
-// 머리를 안 썼으니 503 JSON) → 머리 · ready · 재생 → 루프. 후보 등록이 재판정보다 먼저인 까닭: 재판정 뒤 · 등록 앞에 커밋된 철회는 등록
-// 안 된 스트림을 못 고른다. H 를 승격 뒤에 읽는 까닭: 승격 뒤 커밋된 알림은 깨움이, 앞의 것은 초기 재생(≤ H)이 맡아 빠짐 · 겹침이 없다.
+// 순서가 계약이다: 본문(실었으면 400) · Last-Event-ID 꼴(틀리면 400, 자리 0) → HEAD 면 머리만 → 쓰기 기한 손잡이(한 번) → **후보 등록**(끊기만
+// 받는다) → 게이트 재판정(자리 안 · 끝에 묶인 문맥, 그사이 철회 커밋이면 401) · 같은 계정 · 기기 → **승격**(드레인 · 끝 보류 · 전체 자리 ·
+// 기기 상한 · 밀기) → 머리 H · 초기 재생 첫 쪽(실패면 아직 머리를 안 썼으니 503 JSON) → 머리 · ready → 재생 · 루프. 후보 등록이 재판정보다
+// 먼저인 까닭: 재판정 뒤 · 등록 앞에 커밋된 철회는 등록 안 된 스트림을 못 고른다. H 를 승격 뒤에 읽는 까닭: 승격 뒤 커밋된 알림은 깨움이,
+// 앞의 것은 초기 재생(≤ H)이 맡아 빠짐 · 겹침이 없다.
 func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
-	if !s.requireNotifications(w, r) {
+	if !s.requireNotifications(w, r) || s.refusedStreamBody(w, r) {
 		return
 	}
 	last, hasLast, ok := ParseLastEventID(r.Header.Values("Last-Event-ID"))
@@ -190,79 +257,123 @@ func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	rc := http.NewResponseController(w)
-	if err := rc.SetWriteDeadline(time.Time{}); err != nil {
-		s.streamUnsupported(w, r, err)
+	rc := s.deadlineHandle(w, r)
+	if rc == nil {
 		return
 	}
-	sub := s.admitDevice(w, r)
-	if sub == nil {
+	a := s.admitDevice(w, r)
+	if a == nil {
 		return
 	}
-	defer s.hub.Unsubscribe(sub)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	sub.gate.setCancel(cancel)
-	ds := &deviceStream{s: s, w: w, sub: sub, account: principal(r).AccountID, req: authRequest(r), lastAuth: time.Now()}
+	defer s.hub.Unsubscribe(a.sub)
+	defer a.cancel()
+	a.sub.gate.attach(rc)
+	ds := &deviceStream{s: s, w: w, sub: a.sub, account: a.who.AccountID, role: a.who.Role, req: authRequest(r), lastAuth: a.authAt}
 	defer func() { s.met.streamClosed(ds.why) }()
 
-	frames, err := ds.initial(ctx, last, hasLast)
+	ready, rows, err := ds.initial(a.ctx, last, hasLast)
 	if err != nil {
-		ds.why = reasonDB
-		if g := sub.gate.ended(); g != "" {
+		switch g := a.sub.gate.ended(); {
+		case r.Context().Err() != nil:
+			ds.why = reasonClient // 클라이언트가 끊었다 - 쓸 곳이 없다
+			return
+		case g == reasonDraining:
 			ds.why = g
+			s.refuseStream(w, r, refuseDraining)
+			return
+		case g != "":
+			ds.why = g
+		default:
+			ds.why = reasonDB
+			s.log.WarnContext(r.Context(), "기기 스트림 초기 읽기 실패 - 머리 전 503", "error", err.Error())
 		}
-		s.log.WarnContext(r.Context(), "기기 스트림 초기 읽기 실패 - 머리 전 503", "error", err.Error())
-		s.writeError(w, r, Classified{Status: http.StatusServiceUnavailable, Code: "stream_unavailable",
-			Message: "알림 머리를 못 읽었다", Guidance: "잠시 뒤 같은 Last-Event-ID 로 다시 붙어라."})
+		s.refuseStream(w, r, refuseDB)
 		return
 	}
-	_ = sub.gate.attach(rc) // 걸 수 있음을 위에서 쟀다
 	streamHeaders(w)
 	w.WriteHeader(http.StatusOK)
-	for _, f := range frames {
-		if !ds.frame(f) {
-			return
-		}
+	if !ds.frame(ready) || !ds.deliver(a.ctx, rows) {
+		return
 	}
-	ds.loop(ctx)
+	ds.loop(a.ctx)
 }
 
-// admitDevice 는 후보 등록 → 재판정 → 승격이다. 실패면 응답을 쓰고 nil 이다. 후보가 승격 전에 끊겼으면(그사이 커밋된 끊기) 게이트부터 한
-// 번 더 지난다 - 철회면 401, 역할 바꾸기(reauth)면 새 역할로 통과한다.
-func (s *server) admitDevice(w http.ResponseWriter, r *http.Request) *Sub {
-	p := principal(r)
+// admitted 는 승격된 기기 스트림 하나다: 구독 · 끝에 취소되는 스트림 문맥 · 재판정의 주체와 그 판정을 시작한 때(첫 「마지막 성공 인가」).
+type admitted struct {
+	sub    *Sub
+	ctx    context.Context
+	cancel context.CancelFunc
+	who    auth.Principal
+	authAt time.Time
+}
+
+// admitDevice 는 후보 등록 → 재판정 → 승격이다. 실패면 응답을 쓰고 nil 이다. 후보가 승격 전에 자격증명 끝으로 끊겼으면 게이트부터 한 번 더
+// 지난다 - 철회면 401, 역할 바꾸기(reauth)면 새 역할로 통과한다. 두 번 잇달아 끊기면 503 stream_retry(자리가 찬 것이 아니다). 드레인은
+// 재시도 사유가 아니다 - 곧 503 server_draining.
+func (s *server) admitDevice(w http.ResponseWriter, r *http.Request) *admitted {
 	for range 2 {
-		cand, err := s.hub.Candidate(OwnerOf(p))
-		if err != nil {
-			s.refuseStreamFull(w, r)
-			return nil
+		a, retry := s.admitOnce(w, r)
+		if !retry {
+			return a
 		}
-		d := s.gate.Authenticate(r.Context(), authRequest(r))
-		if !d.OK {
-			s.hub.Unsubscribe(cand)
+	}
+	s.refuseStream(w, r, refuseRetry)
+	return nil
+}
+
+// admitOnce 는 입장 한 번이다. (nil, 참)이면 후보가 자격증명 끝으로 끊겨 다시 잴 차례이고, (nil, 거짓)이면 응답을 썼다(또는 클라이언트가 떠났다).
+func (s *server) admitOnce(w http.ResponseWriter, r *http.Request) (*admitted, bool) {
+	p := principal(r)
+	cand, err := s.hub.Candidate(OwnerOf(p))
+	switch {
+	case errors.Is(err, errDraining):
+		s.refuseStream(w, r, refuseDraining)
+		return nil, false
+	case err != nil:
+		s.refuseStream(w, r, refuseFull)
+		return nil, false
+	}
+	// 후보의 문맥은 등록 즉시 끝에 묶인다 - 끊기 · 드레인이 자리 대기 · 재판정을 곧 깨운다.
+	ctx, cancel := context.WithCancel(r.Context())
+	cand.gate.setCancel(cancel)
+	drop := func() { s.hub.Unsubscribe(cand); cancel() }
+	d, authAt := s.slotAuth(ctx, authRequest(r), nil)
+	for {
+		switch end := cand.gate.ended(); {
+		case end == reasonDraining:
+			drop()
+			s.refuseStream(w, r, refuseDraining)
+			return nil, false
+		case end != "":
+			drop()
+			return nil, true
+		case r.Context().Err() != nil:
+			drop()
+			return nil, false
+		case !d.OK:
+			drop()
 			s.refuseAuth(w, r, d)
-			return nil
-		}
-		if v := service.CanUseNotifications(d.Principal); !v.OK || d.Principal.AccountID != p.AccountID || d.Principal.MachineID != p.MachineID {
-			s.hub.Unsubscribe(cand)
+			return nil, false
+		case !service.CanUseNotifications(d.Principal).OK || d.Principal.AccountID != p.AccountID || d.Principal.MachineID != p.MachineID:
+			drop()
 			s.fail(w, r, &service.NotificationForbiddenError{Reason: "다시 잰 주체가 이 스트림의 계정 기기 토큰이 아니다"})
-			return nil
+			return nil, false
 		}
 		evicted, err := s.hub.Promote(cand)
 		switch {
 		case err == nil:
 			s.met.streamEvicted(evicted)
-			return cand
+			return &admitted{sub: cand, ctx: ctx, cancel: cancel, who: d.Principal, authAt: authAt}, false
 		case errors.Is(err, errStreamFull):
-			s.hub.Unsubscribe(cand)
-			s.refuseStreamFull(w, r)
-			return nil
+			drop()
+			s.refuseStream(w, r, refuseFull)
+			return nil, false
+		case errors.Is(err, errHeld):
+			// 그 자격증명 쓰기의 COMMIT 왕복 중이다 - 결말을 기다린다(커밋이면 끝 표시로, 확정 롤백이면 풀려 다시 승격).
+			cand.gate.waitUnheld(ctx)
 		}
-		s.hub.Unsubscribe(cand) // errCandidateCut - 다시 잰다
+		// errHeld 를 기다렸거나 errCandidateCut(끊기 · 드레인의 끝 표시) - 위 갈래가 끝 사유로 가른다.
 	}
-	s.refuseStreamFull(w, r)
-	return nil
 }
 
 // deviceStream 은 열린 기기 스트림 하나의 상태다(처리기 고루틴 하나만 만진다).
@@ -271,17 +382,21 @@ type deviceStream struct {
 	w       io.Writer
 	sub     *Sub
 	account string
+	role    string // 인가받은 역할 - 박자 재인가가 달라진 것을 보면 bye reauth(역할 바꾸기 신호를 잃은 경우)
 	req     auth.Request
 	cursor  int64
-	// lastAuth 는 마지막 **성공** 인가 시각이다. 그로부터 재인가 주기(Heartbeat)가 지나면 데이터를 내기 전에 먼저 다시 잰다.
+	// lastAuth 는 마지막 **성공** 인가를 시작한 때다. 그로부터 재인가 주기(Heartbeat)가 지나면 데이터 프레임을 내기 전에 먼저 다시 잰다.
 	lastAuth time.Time
-	missed   int  // 잇달아 못 한 재인가 수(자리 · 원장) - 둘이면 bye db
-	pending  bool // 재인가를 못 해 미룬 읽기가 있다
+	missed   int    // 잇단 DB 실패 수(재인가 · 쪽 읽기) - 둘이면 bye db. 재인가 성공만 되돌린다
+	pending  bool   // 재인가 · 쪽 읽기를 못 해 미룬 전송이 있다 - 다음 박자에 커서부터 다시 읽는다
+	resync   []byte // 아직 못 낸 resync 프레임(초기 갈래)
+	woke     time.Time
 	why      string
 }
 
-// initial 은 머리 H 와 초기 재생을 읽어 첫 프레임들(ready 와 그 뒤)을 낸다. 커서는 H 가 된다.
-func (ds *deviceStream) initial(ctx context.Context, last int64, hasLast bool) ([][]byte, error) {
+// initial 은 머리 H 와 초기 재생 첫 쪽을 읽어(자리 안) ready 프레임과 낼 재생 행을 낸다. 커서는 재생이면 L(행마다 오른다), 그 밖이면 H 다.
+// resync 갈래(cursor_ahead · backlog)는 프레임을 미뤄 둔다 - ready 뒤 첫 데이터로 재인가 관문을 지난다.
+func (ds *deviceStream) initial(ctx context.Context, last int64, hasLast bool) ([]byte, []store.StreamNote, error) {
 	var head int64
 	var rows []store.StreamNote
 	err := ds.s.streamRead(ctx, func(ctx context.Context, rd store.Reader) error {
@@ -295,9 +410,8 @@ func (ds *deviceStream) initial(ctx context.Context, last int64, hasLast bool) (
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	ds.cursor = head
 	c0 := head
 	if hasLast {
 		c0 = last
@@ -306,33 +420,25 @@ func (ds *deviceStream) initial(ctx context.Context, last int64, hasLast bool) (
 	ready, err := encodeFrame(streamRetry, frameID(c0), readyFrame{Kind: "ready", V: streamVersion, Cursor: c0, PingS: pingS,
 		RetryMS: streamRetry.Milliseconds()})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := [][]byte{ready}
 	reason := ""
 	switch {
 	case hasLast && last > head:
 		reason = "cursor_ahead"
 	case len(rows) > streamReplayMax:
 		reason = "backlog"
+	case hasLast && last < head:
+		ds.cursor = last // 재생 - 낸 행마다 오른다(다 내면 H 까지의 나머지는 닫힌 것뿐이다)
+		return ready, rows, nil
 	}
+	ds.cursor = head
 	if reason != "" {
-		f, err := EncodeSSE(frameID(head), resyncFrame{Kind: "resync", Cursor: head, Reason: reason})
-		if err != nil {
-			return nil, err
+		if ds.resync, err = EncodeSSE(frameID(head), resyncFrame{Kind: "resync", Cursor: head, Reason: reason}); err != nil {
+			return nil, nil, err
 		}
-		ds.s.met.streamEvent("resync")
-		return append(out, f), nil
 	}
-	for _, n := range rows {
-		f, err := notifyOf(n)
-		if err != nil {
-			return nil, err
-		}
-		ds.s.met.streamEvent("notify")
-		out = append(out, f)
-	}
-	return out, nil
+	return ready, nil, nil
 }
 
 func notifyOf(n store.StreamNote) ([]byte, error) {
@@ -349,6 +455,57 @@ func (ds *deviceStream) frame(f []byte) bool {
 	case err != nil:
 		ds.why = reasonWrite
 		return false
+	}
+	return true
+}
+
+// emit 은 데이터 프레임 하나를 **인가 관문** 뒤에 쓴다: 마지막 성공 인가가 재인가 주기를 넘었으면 먼저 다시 재고, 못 쟀으면 쓰지 않고 미룬다
+// (pending). 초기 재생 · resync · 깨움 뒤 notify 가 모두 이 하나를 지난다 - 그래서 마지막 성공 인가 뒤 데이터를 낼 수 있는 시간은 재인가 주기 +
+// 프레임 하나(쓰기 기한)다. sent 는 썼는가, alive 는 스트림이 살아 있는가다.
+func (ds *deviceStream) emit(ctx context.Context, f []byte) (sent, alive bool) {
+	if !ds.fresh() {
+		if !ds.reauth(ctx) {
+			return false, false
+		}
+		if !ds.fresh() {
+			ds.pending = true
+			return false, true
+		}
+	}
+	if !ds.frame(f) {
+		return false, false
+	}
+	return true, true
+}
+
+// deliver 는 미룬 resync 와 행들을 emit 으로 낸다 - 초기 재생과 깨움 뒤 쪽이 같은 이것을 지난다. 전송 지표 · 커서는 그 프레임의 Flush 가 성공한
+// 뒤에만 오른다. 못 낸 것은 미룬다(커서가 마지막으로 낸 번호라 다음 읽기가 그 뒤부터 다시 읽는다). 거짓이면 스트림이 끝났다.
+func (ds *deviceStream) deliver(ctx context.Context, rows []store.StreamNote) bool {
+	if ds.resync != nil {
+		sent, alive := ds.emit(ctx, ds.resync)
+		if !sent {
+			return alive
+		}
+		ds.resync = nil
+		ds.s.met.streamEvent("resync")
+	}
+	for _, n := range rows {
+		f, err := notifyOf(n)
+		if err != nil {
+			ds.s.log.ErrorContext(ctx, "기기 스트림 notify 직렬화 실패 - 닫는다", "error", err.Error())
+			ds.close(reasonWrite)
+			return false
+		}
+		sent, alive := ds.emit(ctx, f)
+		if !sent {
+			return alive
+		}
+		ds.cursor = n.ID
+		ds.s.met.streamEvent("notify")
+		if !ds.woke.IsZero() {
+			ds.s.met.streamFlushed(time.Since(ds.woke))
+			ds.woke = time.Time{}
+		}
 	}
 	return true
 }
@@ -385,15 +542,15 @@ func (ds *deviceStream) loop(ctx context.Context) {
 			if !ds.frame(heartbeatPing) || !ds.reauth(ctx) {
 				return
 			}
-			if ds.pending && ds.fresh() {
-				ds.pending = false
-				if !ds.pump(ctx, time.Time{}) {
-					return
-				}
+			if ds.pending && ds.fresh() && !ds.pump(ctx) {
+				return
 			}
 		case at := <-ds.sub.wake:
 			// 깨움을 먼저 뺐다(select) - 읽는 사이 커밋된 것은 다음 깨움이 남아 있다.
-			if !ds.pump(ctx, at) {
+			if ds.woke.IsZero() {
+				ds.woke = at
+			}
+			if !ds.pump(ctx) {
 				return
 			}
 		}
@@ -405,36 +562,49 @@ var heartbeatPing = []byte(": ping\n\n")
 // fresh 는 마지막 성공 인가가 재인가 주기 안인가다.
 func (ds *deviceStream) fresh() bool { return time.Since(ds.lastAuth) < ds.s.opt.Heartbeat }
 
-// reauth 는 게이트로 다시 잰다(자리 안). 거절이면 스트림을 닫고 거짓이다. 자리 · 원장을 못 얻으면 그 박자는 건너뛰되 두 번 잇달아면 bye db.
+// reauth 는 게이트로 다시 잰다(자리 안). 거절 · 역할이 달라졌으면 스트림을 닫고 거짓이다. 자리 · 원장을 못 얻으면 그 박자는 건너뛰되 잇단 DB
+// 실패가 둘이면 bye db.
 func (ds *deviceStream) reauth(ctx context.Context) bool {
-	var d auth.Decision
-	err := ds.s.withStreamSlot(ctx, func(ctx context.Context) error {
-		d = ds.s.gate.Authenticate(ctx, ds.req)
-		return nil
-	})
+	d, started := ds.s.slotAuth(ctx, ds.req, nil)
 	if g := ds.sub.gate.ended(); g != "" {
 		ds.close(g)
 		return false
 	}
 	switch {
-	case err != nil || d.Unavailable:
-		if ds.missed++; ds.missed >= 2 {
-			ds.close(reasonDB)
-			return false
-		}
-		return true
+	case d.Unavailable:
+		return ds.missDB() // 이 박자는 건너뛴다 - 인가가 낡으면 데이터는 emit 이 미룬다
 	case !d.OK || !service.CanUseNotifications(d.Principal).OK || d.Principal.AccountID != ds.account ||
 		d.Principal.DeviceToken != ds.sub.owner.DeviceToken:
 		ds.close(store.EndRevoked)
 		return false
+	case d.Principal.Role != ds.role:
+		// 역할 바꾸기 신호를 잃었다 - 옛 역할을 쥔 이 연결을 닫는다(같은 토큰으로 다시 붙으면 새 역할로 받는다).
+		ds.close(store.EndReauth)
+		return false
 	}
-	ds.lastAuth, ds.missed = time.Now(), 0
+	ds.lastAuth, ds.missed = started, 0
 	return true
 }
 
-// pump 는 커서 뒤의 열린 알림을 쪽마다 읽어 낸다(쪽을 메모리로 다 읽고 연결 · 자리를 반납한 뒤에 쓴다). 프레임마다 인가가 낡았으면 먼저
-// 다시 재고, 못 쟀으면 그 notify 를 내지 않고 다음 박자로 미룬다. at 은 깨움 신호의 시각이다(첫 프레임의 신호 → flush 표본, 없으면 영값).
-func (ds *deviceStream) pump(ctx context.Context, at time.Time) bool {
+// missDB 는 DB 일(재인가 · 쪽 읽기) 하나를 못 한 것을 센다. 잇달아 둘이면 bye db 로 닫고 거짓이다.
+func (ds *deviceStream) missDB() bool {
+	if ds.missed++; ds.missed >= 2 {
+		ds.close(reasonDB)
+		return false
+	}
+	return true
+}
+
+// pump 는 커서 뒤의 열린 알림을 쪽마다 읽어 낸다(쪽을 메모리로 다 읽고 연결 · 자리를 반납한 뒤에 쓴다). 미룬 resync 가 먼저다. 쪽 읽기가 한 번
+// 못 되면 커서를 그대로 두고 다음 박자에 다시 읽는다(잇단 실패 둘이면 bye db - 실패 하나에 닫으면 풀이 막힌 동안 다시 붙기가 짐을 더 얹는다).
+func (ds *deviceStream) pump(ctx context.Context) bool {
+	ds.pending = false
+	if !ds.deliver(ctx, nil) {
+		return false
+	}
+	if ds.pending {
+		return true
+	}
 	for {
 		var rows []store.StreamNote
 		err := ds.s.streamRead(ctx, func(ctx context.Context, rd store.Reader) error {
@@ -445,36 +615,24 @@ func (ds *deviceStream) pump(ctx context.Context, at time.Time) bool {
 		if err != nil {
 			if g := ds.sub.gate.ended(); g != "" {
 				ds.close(g)
-			} else if ctx.Err() != nil {
-				ds.why = reasonClient
-			} else {
-				ds.s.log.WarnContext(ctx, "기기 스트림 읽기 실패 - 닫는다(다시 붙으면 커서로 재생한다)", "error", err.Error())
-				ds.close(reasonDB)
-			}
-			return false
-		}
-		for _, n := range rows {
-			if !ds.fresh() {
-				if !ds.reauth(ctx) {
-					return false
-				}
-				if !ds.fresh() {
-					ds.pending = true
-					return true
-				}
-			}
-			f, err := notifyOf(n)
-			if err != nil || !ds.frame(f) {
 				return false
 			}
-			ds.cursor = n.ID
-			ds.s.met.streamEvent("notify")
-			if !at.IsZero() {
-				ds.s.met.streamFlushed(time.Since(at))
-				at = time.Time{}
+			if ctx.Err() != nil {
+				ds.why = reasonClient
+				return false
 			}
+			ds.s.log.WarnContext(ctx, "기기 스트림 쪽 읽기 실패 - 다음 박자에 커서부터 다시 읽는다", "error", err.Error())
+			ds.pending = true
+			return ds.missDB()
+		}
+		if !ds.deliver(ctx, rows) {
+			return false
+		}
+		if ds.pending {
+			return true
 		}
 		if len(rows) < streamPage {
+			ds.woke = time.Time{} // 이 깨움은 다 읽었다 - 낸 것이 없으면 다음 깨움의 표본에 안 섞는다
 			return true
 		}
 	}

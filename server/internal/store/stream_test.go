@@ -3,11 +3,16 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -142,6 +147,110 @@ func TestCommitSignalOnlyAfterCommit(t *testing.T) {
 	l.take()
 }
 
+// 커밋 결말 가르기(순수): 서버가 트랜잭션을 확실히 버렸다고 답한 SQLSTATE(무결성 · 직렬화 · 교착 · 문법 · 데이터 · 중단된 Tx)와 드라이버의
+// ROLLBACK 답만 확정 롤백이다. 연결 예외(08xxx - 08007 「트랜잭션 결과 불명」 포함) · 서버 종료 · 내부 오류 · 문장 완료 불명 · 모르는 오류 ·
+// 문맥 끝은 결과 불명이다 - 불명을 롤백으로 접으면 커밋된 철회의 끊기가 사라진다.
+func TestCommitOutcomeClassifies(t *testing.T) {
+	pg := func(code string) error { return fmt.Errorf("커밋 실패: %w", &pgconn.PgError{Code: code}) }
+	for _, c := range []struct {
+		err  error
+		want txOutcome
+	}{
+		{pgx.ErrTxCommitRollback, outcomeRolledBack},
+		{fmt.Errorf("감쌈: %w", pgx.ErrTxCommitRollback), outcomeRolledBack},
+		{pg("23505"), outcomeRolledBack}, {pg("23503"), outcomeRolledBack}, {pg("40001"), outcomeRolledBack},
+		{pg("40P01"), outcomeRolledBack}, {pg("40002"), outcomeRolledBack}, {pg("42601"), outcomeRolledBack},
+		{pg("22012"), outcomeRolledBack}, {pg("25P02"), outcomeRolledBack}, {pg("2D000"), outcomeRolledBack},
+		{pg("08007"), outcomeUnknown}, {pg("08006"), outcomeUnknown}, {pg("08000"), outcomeUnknown}, {pg("40003"), outcomeUnknown},
+		{pg("57P01"), outcomeUnknown}, {pg("57P02"), outcomeUnknown}, {pg("XX000"), outcomeUnknown}, {pg("53100"), outcomeUnknown},
+		{pg(""), outcomeUnknown}, {errors.New("모르는 오류"), outcomeUnknown}, {context.Canceled, outcomeUnknown}, {io.ErrUnexpectedEOF, outcomeUnknown},
+	} {
+		if got := commitOutcome(c.err); got != c.want {
+			t.Errorf("commitOutcome(%v) = %d, 기대 %d", c.err, got, c.want)
+		}
+	}
+}
+
+// 트랜잭션 시작 기록은 실패한 시작(풀 대기 중 문맥 끝 등)도 그때까지 걸린 시간으로 센다 - 성공만 세면 가장 나쁜 꼬리가 분포에서 빠진다.
+func TestBeginMeterCountsFailedBegins(t *testing.T) {
+	s := newStore(t)
+	before := s.DBStats().Begins["write"].Count
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.Tx(ctx, func(*Tx) error { return nil }); err == nil {
+		t.Fatal("끝난 문맥의 Tx 가 섰다")
+	}
+	if n := s.DBStats().Begins["write"].Count - before; n != 1 {
+		t.Fatalf("실패한 시작의 기록 %d (1)", n)
+	}
+}
+
+// 끝 보류: 자격증명 끝을 실은 Tx 는 본문이 끝나고 COMMIT 을 보내기 **직전**에 보류 듣는 이를 부른다(그때 다른 연결은 아직 철회를 못 본다).
+// 커밋이면 신호 **뒤**에 보류를 풀고, 서버가 거절한 커밋(확정 롤백)이면 신호 없이 푼다. 본문 오류 · 끝이 없는 Tx 는 보류를 안 건다.
+func TestPrepareHoldsBeforeCommit(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	notifyAccounts(t, s, "p") // 계정 a · b 와 기기 m-a · m-b
+	mustItem(t, s, "p", "it")
+	pgExec(t, s, `UPDATE item SET created_by = 'a' WHERE project = 'p' AND id = 'it'`)
+	var mu sync.Mutex
+	var steps []string
+	step := func(v string) { mu.Lock(); steps = append(steps, v); mu.Unlock() }
+	take := func() []string { mu.Lock(); defer mu.Unlock(); out := steps; steps = nil; return out }
+	s.OnPrepare(func(ends []CredentialEnd) func() {
+		seen := pgCount(t, s, `SELECT count(*) FROM machine WHERE id = 'm-a' AND revoked_at IS NOT NULL`)
+		step(fmt.Sprintf("prepare %d %s seen=%d", len(ends), ends[0].Kind, seen))
+		return func() { step("settle") }
+	})
+	s.OnCommit(func(sig CommitSignal) int { step(fmt.Sprintf("signal %d", len(sig.Ends))); return 0 })
+	permit := func(auth.Principal, string) error { return nil }
+
+	if _, err := s.RevokeMachine(ctx, "m-a", auth.Principal{}, permit, At(authT0)); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(); !slices.Equal(got, []string{"prepare 1 machine seen=0", "signal 1", "settle"}) {
+		t.Fatalf("커밋한 철회의 순서 = %q", got)
+	}
+	boom := errors.New("꾸민 본문 오류")
+	if err := s.Tx(ctx, func(x *Tx) error {
+		x.EndCredential(CredentialEnd{Kind: EndMachine, ID: "m-a", Reason: EndRevoked})
+		return boom
+	}); !errors.Is(err, boom) {
+		t.Fatal(err)
+	}
+	if got := take(); len(got) != 0 {
+		t.Fatalf("본문 오류가 보류 · 신호를 냈다: %q", got)
+	}
+	err := s.Tx(ctx, func(x *Tx) error {
+		rec, err := x.Notify(NotifyWrite{Project: "p", ItemID: "it", Kind: judge.NotifyComment, Actor: "b"})
+		if err != nil {
+			return err
+		}
+		x.EndCredential(CredentialEnd{Kind: EndMachine, ID: "m-a", Reason: EndRevoked})
+		if _, err := x.tx.ExecContext(x.ctx, `SET CONSTRAINTS ALL DEFERRED`); err != nil {
+			return err
+		}
+		_, err = x.tx.ExecContext(x.ctx, `INSERT INTO notification_target(notification_id, account_id, project, item_id)
+			VALUES (?, 'nobody', 'p', 'it')`, rec.ID)
+		return err
+	})
+	if err == nil {
+		t.Fatal("지연 제약 위반이 커밋에서 안 났다")
+	}
+	if got := take(); !slices.Equal(got, []string{"prepare 1 machine seen=1", "settle"}) {
+		t.Fatalf("서버가 거절한 커밋의 순서 = %q (보류 뒤 신호 없이 풂)", got)
+	}
+	if err := s.Tx(ctx, func(x *Tx) error {
+		_, err := x.Notify(NotifyWrite{Project: "p", ItemID: "it", Kind: judge.NotifyComment, Actor: "b"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(); !slices.Equal(got, []string{"signal 0"}) {
+		t.Fatalf("끝 없는 Tx 의 순서 = %q (보류 없음)", got)
+	}
+}
+
 // 자격증명 끝의 갈래: 이미 철회된 기기 · 이미 꺼진 계정도 끊기를 낸다(앞 쓰기의 신호를 잃었어도 다음 시도가 메운다), 역할 바꾸기는 reauth,
 // 기기 토큰 교체는 그 Tx 가 실제로 덮어쓴 옛 지문 하나다.
 func TestCredentialEndsCarryWhatTheTxEnded(t *testing.T) {
@@ -178,12 +287,36 @@ func TestCredentialEndsCarryWhatTheTxEnded(t *testing.T) {
 	if got, _ := l.take(); len(got) != 0 {
 		t.Fatalf("켜기가 끊기를 냈다: %+v", got)
 	}
-	if _, err := s.SetAccountRole(ctx, "a", auth.RoleAdmin, AccountActor("boss"), At(authT0)); err != nil {
-		t.Fatal(err)
+	// 역할 바꾸기는 reauth 이고 세대(Gen)를 싣는다 - 커밋 순서로 오른다. 응답의 streams_cut 은 듣는 이가 돌려준 끊은 수다(셈의 자리는 신호 하나).
+	l.cut = 2
+	var gens []int64
+	for _, role := range []string{auth.RoleAdmin, auth.RoleMember} {
+		rev, err := s.SetAccountRole(ctx, "a", role, AccountActor("boss"), At(authT0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := l.take()
+		if len(got) != 1 || len(got[0].Ends) != 1 || got[0].Ends[0].Kind != EndAccount || got[0].Ends[0].ID != "a" ||
+			got[0].Ends[0].Reason != EndReauth || got[0].Ends[0].Gen <= 0 {
+			t.Fatalf("역할 바꾸기(%s)의 신호 = %+v (계정 reauth · 세대)", role, got)
+		}
+		if rev.StreamsCut != 2 {
+			t.Fatalf("역할 바꾸기(%s)의 streams_cut = %d (듣는 이가 돌려준 2)", role, rev.StreamsCut)
+		}
+		gens = append(gens, got[0].Ends[0].Gen)
+	}
+	if gens[1] <= gens[0] {
+		t.Fatalf("역할 세대가 커밋 순서로 안 올랐다: %v", gens)
+	}
+	l.cut = 0
+
+	// 행이 이미 없는 로그아웃도 그 세션 지문의 끝을 낸다 - 첫 삭제의 신호를 잃은 화면 스트림을 다시 누른 로그아웃이 끊는다(멱등).
+	if _, ended, err := s.EndWebSession(ctx, "gone-session"); err != nil || ended {
+		t.Fatalf("없는 세션 로그아웃 = %v %v", ended, err)
 	}
 	got, _ := l.take()
-	if len(got) != 1 || !slices.Contains(got[0].Ends, CredentialEnd{Kind: EndAccount, ID: "a", Reason: EndReauth}) {
-		t.Fatalf("역할 바꾸기의 신호 = %+v (계정 reauth)", got)
+	if len(got) != 1 || !slices.Equal(got[0].Ends, []CredentialEnd{{Kind: EndWebSession, ID: "gone-session", Reason: EndRevoked}}) {
+		t.Fatalf("없는 세션 로그아웃의 신호 = %+v (그 지문의 끝 하나)", got)
 	}
 
 	// 기기 토큰 교체: 같은 계정의 기기 코드 흐름이 hint 행(토큰을 내민 머신)에 새 토큰을 단다.

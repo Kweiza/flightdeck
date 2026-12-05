@@ -1183,9 +1183,8 @@ func (s *Store) begin(ctx context.Context, sp txSpec) (*txConn, error) {
 	start := time.Now()
 	raw, err := h.BeginTx(ctx, eng.txOptions(sp.kind))
 	err = eng.connFault(err)
-	if err == nil {
-		s.begins.observe(sp.kind, time.Since(start))
-	}
+	// 실패한 시작(풀 대기 중 기한 끝 등)도 그때까지 걸린 시간으로 센다 - 성공만 세면 가장 나쁜 꼬리가 분포에서 사라진다.
+	s.begins.observe(sp.kind, time.Since(start))
 	var tx *txConn
 	if err == nil {
 		tx = &txConn{raw: raw, eng: eng}
@@ -1243,8 +1242,8 @@ type LockWait struct {
 	NotAcquired uint64
 }
 
-// beginMeter 는 트랜잭션 시작(BeginTx - 풀에서 연결 받기 + BEGIN 왕복)의 누산기다. 영값을 그대로 쓴다. 시작에 성공한 것만 센다 -
-// 그 값은 연결 풀 대기의 **위 경계**이지 풀 대기 자체가 아니다(BEGIN 왕복이 섞인다).
+// beginMeter 는 트랜잭션 시작(BeginTx - 풀에서 연결 받기 + BEGIN 왕복)의 누산기다. 영값을 그대로 쓴다. 실패한 시작도 그때까지의 시간으로
+// 센다 - 그 값은 연결 풀 대기의 **위 경계**이지 풀 대기 자체가 아니다(BEGIN 왕복이 섞인다).
 type beginMeter struct {
 	mu sync.Mutex
 	m  map[string]*LockWait

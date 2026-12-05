@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // 순수 Go 드라이버. CGO_ENABLED=0 에서 돌아야 한다
@@ -113,8 +114,11 @@ type Store struct {
 	locks lockMeter
 	// begins 는 트랜잭션 시작(BeginTx = 연결 받기 + BEGIN 왕복)의 시간 기록이다(종류별). 풀 대기의 위 경계다.
 	begins beginMeter
-	// listeners 는 커밋 뒤 신호를 받는 쪽이다(stream.go 의 OnCommit).
+	// listeners 는 커밋 뒤 신호 · 끝 보류를 받는 쪽이다(stream.go 의 OnCommit · OnPrepare).
 	listeners commitListeners
+	// roleGen 은 역할 바꾸기의 세대 셈이다(CredentialEnd.Gen) - 전역 쓰기 잠금 안에서만 올리므로 커밋 순서다. 프로세스마다 0 에서 시작한다
+	// (세대를 맞대는 허브도 같은 프로세스의 메모리다).
+	roleGen atomic.Int64
 	// pgLim 은 Postgres 연결에 건 상한이다(openPGWith). SQLite 는 0 값이다.
 	pgLim pgLimits
 
@@ -193,6 +197,8 @@ type Tx struct {
 	wake       map[string]struct{}
 	ends       []CredentialEnd
 	streamsCut int
+	// settles 는 COMMIT 직전에 건 끝 보류의 풀기다(prepare) - 결말이 정해진 뒤 finish 가 한 번 부른다.
+	settles []func()
 }
 
 type pendingEvent struct {
@@ -585,7 +591,7 @@ func (s *Store) txRun(ctx context.Context, fn func(*Tx) error) (*Tx, error) {
 	err := s.runTx(ctx, txSpec{kind: txWrite}, func(tx *txConn) error {
 		t.tx = tx
 		return fn(t)
-	}, t.finish)
+	}, t.prepare, t.finish)
 	return t, err
 }
 
@@ -610,10 +616,11 @@ func (o *ObsTx) Ctx() context.Context { return o.ctx }
 func (s *Store) ObsTx(ctx context.Context, device, repo string, fn func(*ObsTx) error) error {
 	return s.runTx(ctx, txSpec{kind: txObs, device: device, repo: repo}, func(tx *txConn) error {
 		return fn(&ObsTx{tx: tx, ctx: ctx})
-	}, nil)
+	}, nil, nil)
 }
 
-// runTx 는 쓰기 트랜잭션 하나를 끝까지 돌린다(Tx · ObsTx 의 본체). body 가 트랜잭션 핸들을 받고,
+// runTx 는 쓰기 트랜잭션 하나를 끝까지 돌린다(Tx · ObsTx 의 본체). body 가 트랜잭션 핸들을 받고, prepare 는 본문이 성공한 뒤 COMMIT 을
+// 보내기 바로 앞에서 한 번 불린다(Tx 의 끝 보류, 없으면 nil - 망가진 Tx 는 COMMIT 을 안 보내므로 안 부른다),
 // after 는 커밋 · 롤백이 끝난 뒤 그 결말(txOutcome - 커밋 · 확정 롤백 · 결과 불명)로 한 번 불린다(Tx 의 커밋 뒤 신호와 예약 이벤트
 // 흘리기, 없으면 nil).
 // 시작이 실패하면 body 도 after 도 안 불린다.
@@ -622,7 +629,7 @@ func (s *Store) ObsTx(ctx context.Context, device, repo string, fn func(*ObsTx) 
 // 풀에 돌아가므로, 그 사실이 안 남으면 뒤따르는 무관한 실패의 원인을 영영 못 찾는다.
 //
 // 끝에서 오류를 한 번 옮긴다(asFault): 잠금 대기 초과 · 직렬화 실패 · 교착 · 버려진 트랜잭션은 *TxFault 로 나간다.
-func (s *Store) runTx(ctx context.Context, sp txSpec, body func(*txConn) error, after func(txOutcome)) error {
+func (s *Store) runTx(ctx context.Context, sp txSpec, body func(*txConn) error, prepare func(), after func(txOutcome)) error {
 	tx, err := s.begin(ctx, sp)
 	if err != nil {
 		return asFault(fmt.Errorf("트랜잭션 시작 실패: %w", err))
@@ -655,6 +662,9 @@ func (s *Store) runTx(ctx context.Context, sp txSpec, body func(*txConn) error, 
 	// 망가진 트랜잭션의 커밋은 드라이버에 안 간다(txConn.Commit) - 확정 롤백이다. 그 밖의 커밋 실패는 서버가 답한 거절만 확정 롤백이고
 	// 나머지는 결과 불명이다(commitOutcome).
 	sent := tx.broken == nil
+	if sent && prepare != nil {
+		prepare()
+	}
 	err = tx.Commit()
 	if err == nil && s.commitFault != nil {
 		err = s.commitFault()

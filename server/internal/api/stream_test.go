@@ -24,7 +24,7 @@ import (
 // 기기 스트림(GET /api/v1/stream) 시험 - 와이어 · 인가 · 재생 · 격리 · 신호 순서. 끊기 · 프레임 관문 · 상한은 stream_cut_test.go.
 
 // streamFixture 는 계정 단계 서버 한 벌과 그 앞의 실제 HTTP 서버다: 관리자(m-admin) · 회원 kim(m-kim · m-kim2) · lee(m-lee). 프로젝트는
-// 관리자 세션으로 등록돼 있다. exits 는 처리기가 반환한 때다(경로별) - 「처리기 끝」을 밖에서 재는 자리다.
+// 관리자 세션으로 등록돼 있다. exits 는 처리기가 반환한 때다(경로 · 상태별) - 「처리기 끝」을 밖에서 재는 자리다.
 type streamFixture struct {
 	e                     *env
 	ts                    *httptest.Server
@@ -35,8 +35,31 @@ type streamFixture struct {
 
 type handlerExit struct {
 	path string
+	code int
 	at   time.Time
 }
+
+// statusTap 은 처리기가 쓴 상태 코드를 적는 감싸개다. Unwrap 으로 ResponseController(쓰기 기한 · Flush)가 밑의 응답에 닿는다.
+type statusTap struct {
+	http.ResponseWriter
+	code int
+}
+
+func (s *statusTap) WriteHeader(code int) {
+	if s.code == 0 {
+		s.code = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusTap) Write(b []byte) (int, error) {
+	if s.code == 0 {
+		s.code = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+func (s *statusTap) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 func newStreamFixture(t *testing.T, tune func(*Options), prep func(*env)) *streamFixture {
 	t.Helper()
@@ -52,13 +75,15 @@ func newStreamFixture(t *testing.T, tune func(*Options), prep func(*env)) *strea
 	}
 	f := &streamFixture{e: e, exits: make(chan handlerExit, 1024)}
 	f.ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		e.h.ServeHTTP(w, r)
+		tap := &statusTap{ResponseWriter: w}
+		e.h.ServeHTTP(tap, r)
 		select {
-		case f.exits <- handlerExit{r.URL.Path, time.Now()}:
+		case f.exits <- handlerExit{r.URL.Path, tap.code, time.Now()}:
 		default:
 		}
 	}))
-	t.Cleanup(f.ts.Close)
+	// 닫기 전에 드레인한다 - 시험이 중간에 실패해 아무도 안 읽는 스트림 · 아직 입장 중인 요청이 남아도 처리기가 끝나 Close 가 서지 않는다.
+	t.Cleanup(func() { e.srv.Drain(); f.ts.Close() })
 	g := e.bootstrapOn("admin")
 	f.adminID, f.admin = g.AccountID, e.device("m-admin", g.AccountID)
 	e.member("kim")
@@ -107,15 +132,28 @@ func (d devFrame) kind() string {
 	return k
 }
 
-// devStream 은 열린 스트림 하나를 끝까지 읽는 클라이언트다. 프레임은 도착 시각과 함께 채널로, 끝(EOF)은 그 시각으로 온다.
+// devStream 은 열린 스트림 하나를 끝까지 읽는 클라이언트다. 프레임은 도착 시각과 함께 채널로, 끝은 그 시각과 읽기 오류로 온다.
 type devStream struct {
 	cancel context.CancelFunc
 	frames chan devFrame
-	eof    chan time.Time
+	fin    chan streamEnd
+}
+
+// streamEnd 는 읽는 쪽이 본 스트림의 끝이다. err 가 io.EOF 면 정상 끝(서버가 응답을 맺었다)이고, 그 밖(io.ErrUnexpectedEOF · 연결 오류)은
+// 전송 절단이다 - 둘을 가르지 않으면 「처리기가 깨끗이 나갔다」와 「연결이 끊겼다」가 같은 초록이 된다.
+type streamEnd struct {
+	at  time.Time
+	err error
 }
 
 // dial 은 path 를 연다. 200 이면 스트림을, 아니면 상태 · 본문을 낸다.
 func (f *streamFixture) dial(t *testing.T, base, path string, hdr ...string) (*devStream, int, string) {
+	t.Helper()
+	return f.dialWith(t, http.DefaultClient, base, path, hdr...)
+}
+
+// dialWith 는 dial 이고 클라이언트를 고른다(HTTP/2 시험).
+func (f *streamFixture) dialWith(t *testing.T, client *http.Client, base, path string, hdr ...string) (*devStream, int, string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
@@ -125,7 +163,7 @@ func (f *streamFixture) dial(t *testing.T, base, path string, hdr ...string) (*d
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Add(hdr[i], hdr[i+1])
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -136,7 +174,7 @@ func (f *streamFixture) dial(t *testing.T, base, path string, hdr ...string) (*d
 		cancel()
 		return nil, resp.StatusCode, string(b)
 	}
-	d := &devStream{cancel: cancel, frames: make(chan devFrame, 8192), eof: make(chan time.Time, 1)}
+	d := &devStream{cancel: cancel, frames: make(chan devFrame, 8192), fin: make(chan streamEnd, 1)}
 	t.Cleanup(cancel)
 	go func() {
 		defer resp.Body.Close()
@@ -146,7 +184,7 @@ func (f *streamFixture) dial(t *testing.T, base, path string, hdr ...string) (*d
 		for {
 			line, err := br.ReadString('\n')
 			if err != nil {
-				d.eof <- time.Now()
+				d.fin <- streamEnd{time.Now(), err}
 				close(d.frames)
 				return
 			}
@@ -228,8 +266,8 @@ func (d *devStream) quiet(t *testing.T, what string, wait time.Duration) {
 	}
 }
 
-// end 는 스트림 끝(EOF)까지 남은 프레임과 EOF 시각이다. wait 안에 안 끝나면 세운다.
-func (d *devStream) end(t *testing.T, what string, wait time.Duration) ([]devFrame, time.Time) {
+// end 는 스트림 끝까지 남은 프레임과 그 끝(시각 · 읽기 오류)이다. wait 안에 안 끝나면 세운다.
+func (d *devStream) end(t *testing.T, what string, wait time.Duration) ([]devFrame, streamEnd) {
 	t.Helper()
 	deadline := time.After(wait)
 	var rest []devFrame
@@ -237,7 +275,7 @@ func (d *devStream) end(t *testing.T, what string, wait time.Duration) ([]devFra
 		select {
 		case fr, ok := <-d.frames:
 			if !ok {
-				return rest, <-d.eof
+				return rest, <-d.fin
 			}
 			rest = append(rest, fr)
 		case <-deadline:
@@ -302,6 +340,10 @@ func TestDeviceStreamWire(t *testing.T) {
 		t.Fatal("event 줄이 있다")
 	}
 
+	// 능력 표지: /healthz 가 기기 스트림의 판(ready.v)을 낸다 - agent 가 옛 서버를 양성 근거로 가른다.
+	if v := decodeBody(t, f.e.do(http.MethodGet, "/healthz", nil))["device_stream_v"]; v != float64(streamVersion) {
+		t.Fatalf("healthz device_stream_v = %v", v)
+	}
 	m := f.metrics(t)
 	for _, l := range []string{"flightdeck_device_streams 2", `flightdeck_device_stream_events_total{kind="notify"} 1`,
 		`flightdeck_device_stream_refused_total{reason="full"} 0`, "flightdeck_device_stream_evictions_total 0",
@@ -530,8 +572,9 @@ func TestDeviceStreamSignalOrderAndLoss(t *testing.T) {
 	d.quiet(t, "잃은 신호", 400*time.Millisecond)
 	tap.take()
 	list := f.e.okBody(t, f.e.do(http.MethodGet, "/api/v1/notifications?state=unacked", nil, bearer(f.kim)), "미확인")
-	if !strings.Contains(fmt.Sprint(list["notifications"]), "id:"+strconv.FormatInt(lost, 10)) {
-		t.Fatalf("잃은 신호의 행이 미확인 목록에 없다: %v", list["notifications"])
+	rows, _ := list["notifications"].([]any)
+	if !slices.ContainsFunc(rows, func(v any) bool { n, _ := v.(map[string]any); return n["id"] == float64(lost) }) {
+		t.Fatalf("잃은 신호의 행(%d)이 미확인 목록에 없다: %v", lost, rows)
 	}
 	tap.set(nil)
 	n3 := f.ring(t, f.kim, "s3")

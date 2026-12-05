@@ -46,13 +46,15 @@ func TestNotificationRoutes(t *testing.T) {
 		{"GET /notifications/{id}", http.MethodGet, "/api/v1/notifications/abc"},
 		{"POST /notifications/{id}/ack", http.MethodPost, "/api/v1/notifications/" + id + "/ack"},
 		{"GET /inbox", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&view=notifications"},
+		{"GET /stream", http.MethodGet, "/api/v1/stream"},
 	}
 	covered := map[string]bool{}
 	for _, c := range shared403 {
 		covered[c.route] = true
 	}
 	for route := range registeredRoutes(t) {
-		if _, path, _ := strings.Cut(route, " "); strings.HasPrefix(path, "/notifications") && !covered[route] {
+		// 고르기는 인가 미들웨어와 같은 판정(NotifySurface) 하나다 - 접두를 따로 적으면 새 표면(기기 스트림 등)이 감사에서 빠진다.
+		if _, path, _ := strings.Cut(route, " "); NotifySurface("/api/v1"+path, "") && !covered[route] {
 			t.Errorf("알림 라우트 %s 가 공용 토큰 403 표에 없다 - 인가(requireNotifications)를 지나는지 여기서 재라", route)
 		}
 	}

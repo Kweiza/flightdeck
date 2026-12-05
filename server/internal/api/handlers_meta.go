@@ -74,6 +74,9 @@ type HealthzBody struct {
 	// 그 판정 없이 선점을 승인한다. 집는 fd(CLI · MCP 백엔드)의 경고는 이 칸이 아니라 선점 응답 자신의 같은 이름 표지로 판정한다
 	// (service.PickResult.OpenChildrenJudged - 선점 뒤 따로 읽으면 그 사이 배포로 다른 서버를 잰다). 이 칸은 진단용으로 남긴다.
 	PickOpenChildren bool `json:"pick_open_children"`
+	// DeviceStreamV 는 이 서버의 기기 스트림(GET /api/v1/stream) 판이다 - ready.v 와 같은 수, 능력 표지라 늘 낸다. agent 는 옛 서버를 이 칸이
+	// **없는** 정상 healthz 와 제품 고유 404 가 함께일 때만 「스트림 없음」으로 가른다(일반 프록시 404 · 판별 불가는 백오프).
+	DeviceStreamV int `json:"device_stream_v"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -201,6 +204,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		HumanAct:         true,
 		ItemParent:       true,
 		PickOpenChildren: true,
+		DeviceStreamV:    streamVersion,
 	}
 	// ★ Postgres 면 서버 로그에도 원인 전문이 없다 - store 가 드라이버 문구(접속 문자열의 조각 · 원격 주소를 품는다)를
 	//   걷고 종류 · SQLSTATE 만 남긴다. 「전문은 로그에」라고 하면 없는 것을 찾으러 간다.
@@ -378,22 +382,45 @@ func (s *server) handleNotices(w http.ResponseWriter, r *http.Request) {
 // 구독 해제를 defer 에 두고, 쓰기 실패도 전부 반환으로 접는다 —
 // 여기서 새는 고루틴은 세션 수만큼 누적되고 그 사실은 어디에도 안 남는다.
 //
-// ★ 자격증명은 **구독을 건 뒤에 한 번 더** 잰다. 철회 · 끄기 · 로그아웃은 커밋 뒤 신호(onCommit → Hub.Cut)로 열린 스트림을 고르는데,
+// ★ 자격증명은 **구독을 건 뒤에 한 번 더** 잰다. 철회 · 끄기 · 로그아웃은 커밋 뒤 신호(onCommit → Hub.End)로 열린 스트림을 고르는데,
 // 게이트의 판정과 Subscribe 사이에 그 커밋이 끼면 신호는 아직 없는 구독을 못 고르고 이 스트림은 철회된 자격증명으로 계속 받는다.
-// 구독 뒤에 다시 재면 철회 커밋이 재기 전이면 여기서 거절되고, 잰 뒤면 신호가 이미 걸린 구독을 고른다 - 틈이 없다.
+// 구독 뒤에 다시 재면 철회 커밋이 재기 전이면 여기서 거절되고, 잰 뒤면 신호가 이미 걸린 구독을 고른다 - 틈이 없다. 그 재인가와 구독 범위의
+// 프로젝트 조회는 스트림 DB 자리 안에서 등록 즉시 끝에 묶인 문맥으로 한다(기기 스트림과 같은 예산). 본문을 실은 요청 · 드레인 뒤의 구독은
+// 머리 전에 거절한다.
 // 화면 세션은 만료 시각에 스스로 닫는다(Principal.ExpiresAt) - 열린 스트림에는 게이트가 만료를 다시 볼 다음 요청이 없다.
 //
 // ★ 모든 쓰기는 프레임 관문(frameGate)을 지난다: 끝 표시 뒤에는 한 줄도 시작하지 않고, 진행 중 쓰기는 끝 표시가 기한을 당겨 깬다. 쓰기마다
 // 기한(StreamWriteTimeout)이 있어 읽지 않는 피어도 처리기를 붙들지 못한다.
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	if s.refusedStreamBody(w, r) {
+		return
+	}
 	project := strings.TrimSpace(r.URL.Query().Get("project"))
+	rc := s.deadlineHandle(w, r)
+	if rc == nil {
+		return
+	}
 
 	// 주체는 게이트가 실었다. 철회 · 끄기 · 로그아웃의 커밋 뒤 신호가 이 열쇠로 이 스트림을 고른다(Hub.Cut).
 	who, _ := auth.FromContext(r.Context())
 	subscriber := s.hub.Subscribe(project, OwnerOf(who))
 	defer s.hub.Unsubscribe(subscriber)
-	d := s.gate.Authenticate(r.Context(), authRequest(r))
-	if !d.OK {
+	gate := subscriber.gate
+	gate.attach(rc)
+	// 드레인 뒤의 등록은 허브가 곧바로 끝을 표시한다 - DB 일 없이 503 으로 거절한다.
+	if gate.ended() == reasonDraining {
+		s.refuseStream(w, r, refuseDraining)
+		return
+	}
+	// 재인가 · 프로젝트 조회는 스트림 DB 자리 안에서, 등록 즉시 끝에 묶인 문맥으로 한다 - 끊기 · 드레인이 대기를 곧 깨운다.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	gate.setCancel(cancel)
+	var scope string
+	d, _ := s.slotAuth(ctx, authRequest(r), func(ctx context.Context) { scope = s.subscriptionScope(ctx, project) })
+	// 재인가 동안 끝이 표시됐으면(철회 · 드레인 - 그 끝이 재인가를 깨웠을 수도 있다) 판정과 무관하게 머리를 쓰고, 관문이 성립 줄
+	// 대신 작별을 첫 줄로 낸다. 끝 없이 거절된 판정만 거절 응답이다.
+	if !d.OK && gate.ended() == "" {
 		s.refuseAuth(w, r, d)
 		return
 	}
@@ -404,11 +431,6 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		defer t.Stop()
 		expired = t.C
 	}
-	gate := subscriber.gate
-	if err := gate.attach(http.NewResponseController(w)); err != nil {
-		s.streamUnsupported(w, r, err)
-		return
-	}
 	streamHeaders(w)
 	w.WriteHeader(http.StatusOK)
 
@@ -418,7 +440,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	// "아무 일도 없다"인지 "필터가 아무것도 안 맞춘다"인지 구분되지 않는다 —
 	// 프로젝트 이름 오타 하나로 영원히 조용한 스트림을 정상으로 읽게 된다.
 	// 알려진 프로젝트인지도 함께 본다: 모르는 이름이면 그 사실이 첫 줄에 뜬다.
-	out := []byte(": connected " + s.subscriptionScope(r.Context(), project) + "\n\n")
+	out := []byte(": connected " + scope + "\n\n")
 
 	beat := time.NewTicker(s.opt.Heartbeat)
 	defer beat.Stop()

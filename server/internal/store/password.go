@@ -292,7 +292,7 @@ func (s *Store) SetAccountRole(ctx context.Context, accountID, role string, by A
 		return Revocation{}, err
 	}
 	r := Revocation{AccountID: accountID}
-	err := s.Tx(ctx, func(t *Tx) error {
+	t, err := s.txRun(ctx, func(t *Tx) error {
 		now := atStamp(clock())
 		who, err := t.RequireActor(by, now)
 		if err != nil {
@@ -328,10 +328,12 @@ func (s *Store) SetAccountRole(ctx context.Context, accountID, role string, by A
 		}
 		r.Changed = true
 		// 역할 바꾸기는 토큰을 철회하지 않는다 - 옛 역할을 쥔 열린 스트림만 끊고(reauth), 같은 자격증명으로 다시 붙으면 새 역할을 읽는다.
-		t.EndCredential(CredentialEnd{Kind: EndAccount, ID: accountID, Reason: EndReauth})
+		// 세대는 이 잠금 안에서 낸다 - 늦게 온 이 신호가 그 뒤의 역할로 인가된 스트림을 고르지 않게.
+		t.EndCredential(CredentialEnd{Kind: EndAccount, ID: accountID, Reason: EndReauth, Gen: s.roleGen.Add(1)})
 		t.LogEvent("account.role", "", "", payload)
 		return nil
 	})
+	r.StreamsCut = t.streamsCut
 	return r, err
 }
 

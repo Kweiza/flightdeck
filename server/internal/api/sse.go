@@ -92,6 +92,9 @@ func oneLine(s string) string {
 //
 // ★ 끝 뒤에는 기한을 다시 걸거나 풀지 않는다(bye 의 ★ 하나만 예외). 끝 표시는 허브 잠금 안에서 동기로 부르고(지킴이 고루틴이 없다),
 // 처리기는 반환 전에 허브에서 구독을 지운다(Unsubscribe) - 그 뒤로는 어떤 끝 표시도 이 응답의 ResponseController 를 만지지 않는다.
+//
+// ★ 끝 보류(hold): 자격증명 쓰기가 COMMIT 을 보내기 직전에 그 쓰기가 고르는 스트림의 관문을 보류한다 - 보류 동안 새 프레임은 시작하지 않고
+// 풀리거나 끝날 때까지 기다린다(이미 시작한 하나만 나갈 수 있다). 커밋이면 끝 표시가 기다리는 쓰기를 깨우고, 확정 롤백이면 풀려 이어 쓴다.
 type frameGate struct {
 	mu      sync.Mutex
 	reason  string // 끝 사유. 비면 산다
@@ -100,22 +103,72 @@ type frameGate struct {
 	rc      *http.ResponseController
 	cancel  context.CancelFunc // 끝에 취소할 스트림 문맥(DB 대기 · 재인가를 깨운다). 없으면 nil
 	done    chan struct{}      // 끝 표시에 닫힌다(select 깨우기)
+	held    int                // 걸린 끝 보류 수(겹친 자격증명 쓰기)
+	unheld  chan struct{}      // held 가 0 이 될 때 닫힌다(held 가 0 에서 오를 때 새로 만든다)
 	// gap 은 시험의 끼움 자리다: 끝 검사를 지나 쓰기를 시작하기 직전에 불린다(운영은 nil).
 	gap func()
 }
 
 func newFrameGate(gap func()) *frameGate { return &frameGate{done: make(chan struct{}), gap: gap} }
 
-// attach 는 머리를 쓰기 전에 응답의 쓰기 기한 손잡이를 단다. 기한을 못 거는 사슬(감싸개가 Unwrap 을 안 함)이면 오류다 - 그 스트림은
-// 열지 않는다(읽지 않는 피어가 처리기를 영원히 붙든다).
-func (g *frameGate) attach(rc *http.ResponseController) error {
-	if err := rc.SetWriteDeadline(time.Time{}); err != nil {
-		return err
-	}
+// errNoDeadline 은 쓰기 기한 손잡이 없이 쓰려 한 것이다(attach 전 - 처리기의 순서 잘못).
+var errNoDeadline = errors.New("SSE 관문에 쓰기 기한 손잡이가 없다")
+
+// attach 는 응답의 쓰기 기한 손잡이를 단다. 기한을 걸 수 있는지는 처리기가 구독 **전에** 한 번 재고(머리 전 500), 여기서는 다시 걸지 않는다 -
+// 두 번 재면 그 사이 연결이 닫혔을 때 둘째 오류를 어디서 낼지가 갈린다. 그 뒤 기한을 못 걸면 그 프레임의 쓰기 실패다(write).
+func (g *frameGate) attach(rc *http.ResponseController) {
 	g.mu.Lock()
 	g.rc = rc
 	g.mu.Unlock()
-	return nil
+}
+
+// hold 는 끝 보류 하나를 건다.
+func (g *frameGate) hold() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.held == 0 {
+		g.unheld = make(chan struct{})
+	}
+	g.held++
+}
+
+// unhold 는 끝 보류 하나를 푼다. 마지막이면 기다리는 쓰기 · 승격을 깨운다.
+func (g *frameGate) unhold() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.held == 0 {
+		return
+	}
+	if g.held--; g.held == 0 {
+		close(g.unheld)
+	}
+}
+
+// heldNow 는 끝 보류가 걸려 있는가다.
+func (g *frameGate) heldNow() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held > 0
+}
+
+// waitUnheld 는 끝 보류가 풀리기를 기다린다. 풀렸으면 참, 끝나거나 ctx 가 끝나면 거짓이다.
+func (g *frameGate) waitUnheld(ctx context.Context) bool {
+	g.mu.Lock()
+	if g.held == 0 || g.reason != "" {
+		ok := g.reason == ""
+		g.mu.Unlock()
+		return ok
+	}
+	ch := g.unheld
+	g.mu.Unlock()
+	select {
+	case <-ch:
+		return true
+	case <-g.done:
+		return false
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // setCancel 은 끝에 취소할 문맥을 단다. 이미 끝났으면 곧 취소한다.
@@ -156,13 +209,27 @@ func (g *frameGate) ended() string {
 }
 
 // write 는 프레임 하나를 한 기한(timeout) 안에 Write + Flush 한다 - 기한은 쓰기마다 새로 걸고, 성공하면 푼다(쉬는 연결에 지난 기한을
-// 남기지 않는다). 끝났으면 쓰지 않고 그 사유를 낸다. 쓰는 사이 끝났으면 사유와 쓰기 결과를 함께 낸다(기한은 안 푼다).
+// 남기지 않는다 - HTTP/2 는 남은 기한의 타이머가 쉬는 스트림을 끊는다). 끝 보류 중이면 풀리거나 끝날 때까지 기다린다. 끝났으면 쓰지 않고
+// 그 사유를 낸다. 쓰는 사이 끝났으면 사유와 쓰기 결과를 함께 낸다(기한은 안 푼다).
 func (g *frameGate) write(w io.Writer, frame []byte, timeout time.Duration) (string, error) {
 	g.mu.Lock()
+	for g.reason == "" && g.held > 0 {
+		ch := g.unheld
+		g.mu.Unlock()
+		select {
+		case <-ch:
+		case <-g.done:
+		}
+		g.mu.Lock()
+	}
 	if g.reason != "" {
 		r := g.reason
 		g.mu.Unlock()
 		return r, nil
+	}
+	if g.rc == nil {
+		g.mu.Unlock()
+		return "", errNoDeadline
 	}
 	if err := g.rc.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
 		g.mu.Unlock()
@@ -236,8 +303,10 @@ type Sub struct {
 // StreamOwner 는 스트림을 연 주체다 - 열린 스트림을 (계정, 기기 | 화면 세션)으로 묶은 목록의 열쇠다(설계: 철회는 다음 요청부터 듣는데
 // 열린 스트림에는 다음 요청이 없다). 빈 칸은 어떤 끊기와도 안 맞는다 - FD_TOKEN · 무인증 스트림은 계정 쓰기로 끊을 것이 없다(FD_TOKEN 을
 // 바꾸고 서버를 다시 띄우면 끊긴다). DeviceToken 은 기기 토큰의 원장 지문이다 - 토큰 교체는 덮어쓴 옛 지문이 정확히 맞는 것만 끊는다.
+// RoleGen 은 허브가 등록 때 적는 그 계정의 역할 세대다(신호로 받은 것의 최대) - 역할 바꾸기 신호는 자기 세대보다 앞의 스트림만 고른다.
 type StreamOwner struct {
 	Account, Machine, DeviceToken, WebSession string
+	RoleGen                                   int64
 }
 
 // OwnerOf 는 주체의 스트림 열쇠다.
@@ -245,7 +314,8 @@ func OwnerOf(p auth.Principal) StreamOwner {
 	return StreamOwner{Account: p.AccountID, Machine: p.MachineID, DeviceToken: p.DeviceToken, WebSession: p.WebSession}
 }
 
-// EndMatch 는 끝난 자격증명 하나가 고르는 열린 스트림이다. 순수 함수다. 빈 id · 빈 지문은 아무것도 안 고른다.
+// EndMatch 는 끝난 자격증명 하나가 고르는 열린 스트림이다. 순수 함수다. 빈 id · 빈 지문은 아무것도 안 고른다. 세대(Gen)가 있는 계정 끝
+// (역할 바꾸기)은 그 세대보다 앞서 등록된 스트림만 고른다 - 늦게 온 옛 신호가 그 뒤의 역할로 연 연결을 끊지 않는다.
 func EndMatch(e store.CredentialEnd) func(StreamOwner) bool {
 	if e.ID == "" {
 		return func(StreamOwner) bool { return false }
@@ -254,7 +324,7 @@ func EndMatch(e store.CredentialEnd) func(StreamOwner) bool {
 	case store.EndMachine:
 		return func(o StreamOwner) bool { return o.Machine == e.ID }
 	case store.EndAccount:
-		return func(o StreamOwner) bool { return o.Account == e.ID }
+		return func(o StreamOwner) bool { return o.Account == e.ID && (e.Gen == 0 || o.RoleGen < e.Gen) }
 	case store.EndDeviceToken:
 		return func(o StreamOwner) bool { return e.Token != "" && o.Machine == e.ID && o.DeviceToken == e.Token }
 	case store.EndWebSession:
@@ -281,6 +351,18 @@ type Hub struct {
 	cands   int
 	lim     hubLimits
 	gap     func() // 시험의 끼움 자리(frameGate.gap)
+	// draining 은 드레인이 시작됐다는 것이다 - 그 뒤의 등록 · 승격은 거절한다(Drain). 잠금 안에 두어 「드레인 뒤 들어온 후보」의 틈이 없다.
+	draining bool
+	// roleGen 은 계정마다 신호로 받은 역할 세대의 최대다(store.CredentialEnd.Gen) - 새 구독은 등록 때 이 값을 적는다.
+	roleGen map[string]int64
+	// holds 는 COMMIT 왕복 중인 자격증명 끝(끝 보류)이다 - 그사이 등록되는 맞는 구독도 보류한다.
+	holds map[*endHold]struct{}
+}
+
+// endHold 는 자격증명 쓰기 하나의 끝 보류다: 고르는 열쇠와 보류를 건 구독들.
+type endHold struct {
+	match func(StreamOwner) bool
+	subs  []*Sub
 }
 
 // NewHub 는 구독자당 버퍼 크기를 정해 허브를 만든다.
@@ -288,7 +370,7 @@ func NewHub(buf int) *Hub {
 	if buf <= 0 {
 		buf = 32
 	}
-	return &Hub{subs: map[*Sub]struct{}{}, buf: buf,
+	return &Hub{subs: map[*Sub]struct{}{}, buf: buf, roleGen: map[string]int64{}, holds: map[*endHold]struct{}{},
 		lim: hubLimits{devices: DeviceStreamMaxDefault, candidates: deviceStreamCandidates, perDevice: deviceStreamsPerDevice}}
 }
 
@@ -296,27 +378,44 @@ func NewHub(buf int) *Hub {
 var (
 	errStreamFull   = errors.New("기기 스트림 자리가 찼다")
 	errCandidateCut = errors.New("후보가 승격 전에 끊겼다")
+	errDraining     = errors.New("서버가 드레인 중이다")
+	errHeld         = errors.New("후보가 끝 보류 중이다")
 )
 
+// add 는 구독을 집합에 넣는다(잠금 안): 들어온 순서 · 역할 세대를 적고, 걸린 끝 보류 중 맞는 것을 건다. 드레인 뒤면 곧 끝 표시를 한다.
 func (h *Hub) add(s *Sub) *Sub {
 	h.seq++
 	s.seq = h.seq
+	s.owner.RoleGen = h.roleGen[s.owner.Account]
 	s.gate = newFrameGate(h.gap)
 	h.subs[s] = struct{}{}
+	for e := range h.holds {
+		if e.match(s.owner) {
+			s.gate.hold()
+			e.subs = append(e.subs, s)
+		}
+	}
+	if h.draining {
+		h.endLocked(s, reasonDraining)
+	}
 	return s
 }
 
-// Subscribe 는 화면 구독자를 등록한다. project 가 비면 전부 받는다. owner 는 철회 · 끄기가 이 스트림을 고르는 열쇠다.
+// Subscribe 는 화면 구독자를 등록한다. project 가 비면 전부 받는다. owner 는 철회 · 끄기가 이 스트림을 고르는 열쇠다. 드레인 뒤면 이미
+// 끝난(draining) 구독을 낸다 - 처리기가 머리 전에 503 으로 거절한다.
 func (h *Hub) Subscribe(project string, owner StreamOwner) *Sub {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.add(&Sub{ch: make(chan []byte, h.buf), project: strings.TrimSpace(project), owner: owner, kind: subScreen})
 }
 
-// Candidate 는 기기 스트림의 후보를 등록한다 - 끊기만 받는다. 후보 상한을 넘으면 errStreamFull 이다.
+// Candidate 는 기기 스트림의 후보를 등록한다 - 끊기만 받는다. 드레인 뒤면 errDraining, 후보 상한을 넘으면 errStreamFull 이다.
 func (h *Hub) Candidate(owner StreamOwner) (*Sub, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.draining {
+		return nil, errDraining
+	}
 	if h.cands >= h.lim.candidates {
 		return nil, errStreamFull
 	}
@@ -324,14 +423,18 @@ func (h *Hub) Candidate(owner StreamOwner) (*Sub, error) {
 	return h.add(&Sub{wake: make(chan time.Time, 1), owner: owner, kind: subCandidate, cand: true}), nil
 }
 
-// Promote 는 재인가를 지난 후보를 기기 구독으로 올리고 민 수를 낸다. **잠금 안에서** 후보가 아직 살아 있는지(그사이 끊기면
-// errCandidateCut)와 서버 전체 자리(차면 errStreamFull - 아무것도 안 민다)를 먼저 잰 뒤에만, 같은 계정 · 같은 기기의 살아 있는 스트림이
-// 기기 상한 이상이면 가장 오래된 것부터 evicted 로 민다. 다른 기기 · 다른 계정은 절대 안 민다.
+// Promote 는 재인가를 지난 후보를 기기 구독으로 올리고 민 수를 낸다. **잠금 안에서** 후보가 아직 살아 있는지(그사이 끊기거나 드레인이 끝
+// 표시를 했으면 errCandidateCut - 드레인 뒤의 후보는 Drain 이 모두 끝냈고 새 후보는 Candidate 가 거절한다) · 끝 보류(errHeld - 그 자격증명
+// 쓰기의 결말을 기다려라) · 서버 전체 자리(차면 errStreamFull - 아무것도 안 민다)를 먼저 잰 뒤에만, 같은 계정 · 같은 기기의 살아 있는
+// 스트림이 기기 상한 이상이면 가장 오래된 것부터 evicted 로 민다. 다른 기기 · 다른 계정은 절대 안 민다.
 func (h *Hub) Promote(c *Sub) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, ok := h.subs[c]; !ok || c.kind != subCandidate {
 		return 0, errCandidateCut
+	}
+	if c.gate.heldNow() {
+		return 0, errHeld
 	}
 	if h.slots >= h.lim.devices {
 		return 0, errStreamFull
@@ -359,11 +462,9 @@ func (h *Hub) endLocked(s *Sub, reason string) {
 	s.gate.end(reason)
 }
 
-// Cut 은 고른 주체의 열린 스트림(화면 · 후보 · 기기)을 끊고 그 수를 돌려준다. 원장 쓰기의 커밋 뒤 신호(onCommit)만 부른다 - 앞에서
-// 끊으면 롤백된 철회에도 스트림이 끊기고, 다시 붙은 스트림은 아직 철회 전 원장을 보고 통과한다.
-func (h *Hub) Cut(match func(StreamOwner) bool, reason string) int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// cutLocked 는 고른 주체의 열린 스트림(화면 · 후보 · 기기)을 끊고 그 수를 돌려준다(잠금 안). 부르는 자리는 커밋 뒤 신호의 End 하나다 -
+// 앞에서 끊으면 롤백된 철회에도 스트림이 끊기고, 다시 붙은 스트림은 아직 철회 전 원장을 보고 통과한다.
+func (h *Hub) cutLocked(match func(StreamOwner) bool, reason string) int {
 	n := 0
 	for s := range h.subs {
 		if match(s.owner) {
@@ -374,12 +475,49 @@ func (h *Hub) Cut(match func(StreamOwner) bool, reason string) int {
 	return n
 }
 
-// EndAll 은 열린 스트림 전부에 끝을 표시한다(드레인 - 진행 중 쓰기도 기한을 당긴다).
-func (h *Hub) EndAll(reason string) {
+// End 는 커밋된(또는 결과 불명인) 자격증명 끝 하나를 허브에 옮긴다: 역할 세대를 올리고(그 뒤 등록되는 구독은 새 세대다) 고르는 스트림을
+// 끊는다. 두 일이 한 잠금 안이라 「세대를 올린 뒤 · 끊기 전」에 등록된 구독이 옛 세대로 남는 틈이 없다.
+func (h *Hub) End(e store.CredentialEnd) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if e.Kind == store.EndAccount && e.Gen > h.roleGen[e.ID] {
+		h.roleGen[e.ID] = e.Gen
+	}
+	return h.cutLocked(EndMatch(e), e.Reason)
+}
+
+// Hold 는 자격증명 쓰기의 COMMIT 직전에 그 끝이 고르는 구독(그리고 보류 동안 등록되는 맞는 구독)의 새 프레임 · 승격을 멈춘다. Release 로 푼다.
+func (h *Hub) Hold(match func(StreamOwner) bool) *endHold {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e := &endHold{match: match}
 	for s := range h.subs {
-		h.endLocked(s, reason)
+		if match(s.owner) {
+			s.gate.hold()
+			e.subs = append(e.subs, s)
+		}
+	}
+	h.holds[e] = struct{}{}
+	return e
+}
+
+// Release 는 끝 보류를 푼다 - 커밋이면 끝 표시(End) 뒤에, 확정 롤백이면 그 자리에서 불린다.
+func (h *Hub) Release(e *endHold) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.holds, e)
+	for _, s := range e.subs {
+		s.gate.unhold()
+	}
+}
+
+// Drain 은 드레인을 표시하고 열린 스트림 전부에 끝을 표시한다(진행 중 쓰기도 기한을 당긴다). 그 뒤 등록 · 승격은 거절된다.
+func (h *Hub) Drain() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.draining = true
+	for s := range h.subs {
+		h.endLocked(s, reasonDraining)
 	}
 }
 
