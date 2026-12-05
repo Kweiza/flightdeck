@@ -79,7 +79,7 @@ You need **Docker** (server machine), **Go 1.25+** (every machine that runs sess
 on first use) and git.
 
 **1. Start the server** — once, on one machine. The ledger is Postgres, so first run **Prepare** 1-5 of "Running on Postgres"
-below once (volume, selection file, pgpass, dump place, shell function `fdc`). Then switch the selection file on where you fetched and start.
+below once (volume, network, selection file, pgpass, dump place, shell function `fdc`). Then switch the selection file on where you fetched and start.
 
 ```bash
 git clone https://github.com/Kweiza/flightdeck.git
@@ -521,7 +521,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_BACKUP_DIR` | server | Where `fd migrate` writes the dump it takes before upgrading a Postgres ledger (`--backup-dir` wins; when both are empty, `/backups` if it exists). The Postgres layer of compose sets it to `/backups` (on the host, `FD_BACKUP_HOST`). **Give each deployment its own directory**: a test system cloned by physical replication shares the ledger identity (cluster identifier and database name) with its source, so in a shared directory a rollback could pick the other deployment's dump |
 | `FD_DUMP_TIMEOUT` | server | Deadline for one dump of a Postgres ledger (Go duration, default `30m`, at least 1s). The dump `fd migrate` takes before upgrading and the daily dump of `db-backup` use the same value: for both it is "this ledger's normal dump time plus headroom". Business writes wait while the pre-upgrade dump runs, so if the dump stalls (say the backup volume stops responding) this is the longest they stay blocked. Past the deadline pg_dump is stopped, the server drops the migrator's connection and its locks, and the version is not raised. The daily dump stops pg_dump past the deadline and counts the day as failed (a stalled dump holding table locks makes the DDL of `fd migrate` fail). Raise it if a large ledger's normal dump takes longer |
 | `FD_BACKUP_HOST` | server | The dump directory of the Postgres layer. **No default**: if it is empty, `up` with the Postgres layer stops. The dump `fd migrate` takes before upgrading goes right in it, the daily dumps of `db-backup` into its `daily/<db>/` (newest 14 kept). Dumps hold the whole ledger, so **create it beforehand outside the server's mounts (`FD_REPOS`, the whole home by default, and `~/.flightdeck`)** (for example `/var/backups/flightdeck`, owner `FD_UID`, mode `0700`). **Give each deployment its own**: two deployments with the same database name sharing one directory would judge freshness by each other's dumps and rotate each other's dumps away. Setup is in "Running on Postgres" below |
-| `FD_PG_INSTANCE` | server | The deployment name of the Postgres layer (default `flightdeck`). The db container's name (`<name>-db`) and both volumes' names (`<name>-pgdata`, `<name>-pgrun`) all come from it. **Write it only in the selection file**: if the shell gives it (even empty), the gate of `fdc`, of the start step of `fd setup` and of `fd-update` stops before calling compose, because shell values win over the selection file and a new shell without the value would pick another volume (an empty ledger). Production keeps the default; only rehearsals and tests write another value in that environment's selection file (the rehearsal in "Upgrade: SQLite ledger to Postgres" below) |
+| `FD_PG_INSTANCE` | server | The deployment name of the Postgres layer (default `flightdeck`). The names of the db container (`<name>-db`), both volumes (`<name>-pgdata`, `<name>-pgrun`) and the network (`<name>-net`) all come from it. **Write it only in the selection file**: if the shell gives it (even empty), the gate of `fdc`, of the start step of `fd setup` and of `fd-update` stops before calling compose, because shell values win over the selection file and a new shell without the value would pick another volume (an empty ledger). Production keeps the default; only rehearsals and tests write another value in that environment's selection file (the rehearsal in "Upgrade: SQLite ledger to Postgres" below) |
 | `FD_PG_SERVER_PGPASS_HOST` · `FD_PG_BACKUP_PGPASS_HOST` | server | The pgpass files of the Postgres layer's two login accounts (server and daily dump). **No default**: if one is empty, `up` with the Postgres layer stops. Owner `FD_UID`, mode `0600`, line `db:5432:<db>:<account>:<password>`. They are the only place the passwords live (never in environment variables, command lines or URLs). **Keep them outside the server's mounts**: the server reads `FD_REPOS` (the whole home by default) (see "Running on Postgres" below) |
 | `FD_PG_DATABASE` · `FD_PG_SERVER_USER` · `FD_PG_BACKUP_USER` | server | Database and login account names of the Postgres layer (default `flightdeck`, `fd_server` and `fd_backup`; lowercase letters, digits and `_` only). To change them, write them in the selection file: `FD_PG_DATABASE` decides which ledger it is, so like `FD_PG_INSTANCE` the gate stops if the shell gives it. `db-roles` creates and checks the accounts: the server account is a member of `fd_app`, the dump account of `pg_read_all_data`, and neither has privileged attributes. Each database gets its own dump directory (`daily/<db>/`), so after switching databases the new one neither counts nor deletes the old one's dumps |
 | `FD_URL` | session | Server address (default `http://127.0.0.1:7420`; with `FD_ADDR` · `FD_TLS` in the same environment it targets that server) |
@@ -740,6 +740,11 @@ turning `FD_TLS` on - once it is on, the approval screen shows the device addres
 
 If the two match, that is the address. If they differ, the approval screen's value is the address the server actually saw - use
 that one alone and do not widen to a range that covers both.
+The container network's gateway belongs to the network (`flightdeck-net`, "Running on Postgres" setup step 1), so it stays the
+same across updates and restarts. Removing and recreating the network changes it, so measure again then. Builds from before that
+network joined the version directory's default network, so every update changed the gateway - `/fd-update` checks the next
+start's network gateway against the next start's trusted address before taking anything down, and if it is outside, does not take
+it down and prints the line to fix.
 
 Then, while writes are paused, add two lines to the selection file: `FD_TLS=proxy` and `FD_TRUSTED_PROXY=<measured address>/32`
 (`/128` for IPv6). Restart with the start block of step 1 (it does not start unless the rendered publish is loopback) and look for
@@ -1173,10 +1178,12 @@ from it.
 **Setup** - once, as the `FD_UID` user.
 
 ```bash
-: '1. Two volumes. Fixed names outside any project, so the ledger stays the same when each version lives in another
-   directory, and `down -v` cannot remove them. Compose does not create them: if one is missing, `up` stops instead of
-   creating an empty ledger. The names come from the deployment name of step 4 (FD_PG_INSTANCE).'
+: '1. Two volumes and one network. Fixed names outside any project, so the ledger and the network (its gateway) stay the
+   same when each version lives in another directory, and `down -v` cannot remove them. Compose does not create them: if one
+   is missing, `up` stops instead of creating an empty ledger or a new network. The names come from the deployment name of
+   step 4 (FD_PG_INSTANCE). If you finished this setup on a build from before the network, run only the network line.'
 docker volume create flightdeck-pgdata && docker volume create flightdeck-pgrun
+docker network create flightdeck-net
 
 : '2. Places outside the mounts of the server (see the star note): the selection file and pgpass, and the dumps. If the
    dump directory is missing, Docker on Linux creates it root-owned 0755 and the first dump cannot write.'
@@ -1188,7 +1195,7 @@ sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck /var/backups
  printf 'db:5432:flightdeck:fd_backup:%s\n' "$(openssl rand -hex 24)" > /etc/flightdeck/backup.pgpass)
 
 : '4. Write the choice down in the selection file. No passwords in it, only locations and names. Which ledger it is (the
-   deployment name FD_PG_INSTANCE - the names of the db container and both volumes - and, if you change it, the database
+   deployment name FD_PG_INSTANCE - the names of the db container, both volumes and the network - and, if you change it, the database
    name FD_PG_DATABASE) lives only in this file. Write it under its switched-off name (.off): switching it on is one step of
    starting or upgrading below. In this version the COMPOSE_FILE line only layers the empty override, but keep writing it - an
    older installed version that reads the same selection file picks the Postgres layout by that line, and the procedures below
@@ -1658,7 +1665,7 @@ under that name yourself.
   with `fdc down`, the ledger the server wrote to no longer matches the moved copy and step 7 stops. To start again, `fdc up
   -d --build`. The server has started writing to Postgres, so there is no way back to SQLite ("Going back after the move").
 - **Which ledger it is lives only in the selection file.** The deployment name (`FD_PG_INSTANCE`: the names of the db
-  container and both volumes) and the database (`FD_PG_DATABASE`) go in the selection file of setup step 4, never in the
+  container, both volumes and the network) and the database (`FD_PG_DATABASE`) go in the selection file of setup step 4, never in the
   shell: if the shell gives them, the gate of `fdc` stops before calling compose. Shell values win over the selection file,
   so running 4-6 with values given in one shell and carrying on with 8 in a new shell without them would pick another
   volume (an empty ledger). Even in a new shell, step 7 compares the ledger that file picks with the copy again before
@@ -1688,12 +1695,13 @@ under that name yourself.
 cannot run next to the production server on the same Docker, and with the production volume names a rehearsal's `migrate`
 connects to the production ledger as the superuser: rehearse on **another Docker environment** (another machine or a VM).
 Even there, give values that differ from production: the project name (`fdc -p <rehearsal>`), the home (`HOME`: `/data` is
-`~/.flightdeck`), and, written in that environment's selection file, the deployment name `FD_PG_INSTANCE` (the db
-container's and both volumes' names) and `FD_BACKUP_HOST` (`fdc` stops if the shell gives them). Create the volumes with
-`docker volume create <deployment>-pgdata && docker volume create <deployment>-pgrun`, and empty them afterwards with
-`fdc -p <rehearsal> down` and `docker volume rm <deployment>-pgdata <deployment>-pgrun`. ★ **Never remove
-`flightdeck-pgdata` or `flightdeck-pgrun`**: that is the production ledger. Check the names once more with `docker volume ls`
-before removing anything.
+`~/.flightdeck`), and, written in that environment's selection file, the deployment name `FD_PG_INSTANCE` (the names of the db
+container, both volumes and the network) and `FD_BACKUP_HOST` (`fdc` stops if the shell gives them). Create the volumes and the
+network with `docker volume create <deployment>-pgdata && docker volume create <deployment>-pgrun && docker network create
+<deployment>-net`, and empty them afterwards with `fdc -p <rehearsal> down`, then `docker volume rm <deployment>-pgdata
+<deployment>-pgrun` and `docker network rm <deployment>-net`. ★ **Never remove `flightdeck-pgdata`, `flightdeck-pgrun` or
+`flightdeck-net`**: that is the production ledger and network. Check the names once more with `docker volume ls` and
+`docker network ls` before removing anything.
 
 #### Stopped before switching on
 

@@ -1,14 +1,18 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -29,9 +33,17 @@ import (
 // ★ 사슬은 이 명령을 새 판의 **flightdeck 서비스 일회 컨테이너**(`compose run --no-deps flightdeck deploy-diff`)로 올리기와 같은
 // 입력(UID/GID · 토큰 · 선택 파일)에서 부른다 - 새 서버와 같은 마운트 · 사용자로 돌아야 인증서 파일 읽기(auth.ServerTLSConfig)와
 // 원장 관문(ledgerGate 의 /data 원장 자리)이 서버가 볼 것을 본다.
+// ★ 새 서버가 뜨더라도 프록시의 연결을 신뢰 밖으로 거절하게 되면 내린 뒤 모든 요청이 403 이다 - 도는 서버가 제 망 게이트웨이를 신뢰
+// 프록시로 받는 배치면 다음 기동의 망 게이트웨이(이 일회 컨테이너가 붙은 망)가 다음 기동의 신뢰 목록 안인지 잰다(deployProxyPeerGate).
 // ★ 출력은 다른 칸의 **이름**(서비스 · 칸 · 대상 경로 · 키 이름)과 기동 판정의 거절 코드뿐이다. 값(원본 경로 · 게시 주소 · 환경 값)은 싣지 않는다 - 입력의
-// inspect 에는 서버 토큰(FD_TOKEN)도 들어 있다. 입력을 읽지 못하면 2 로 끝나고 무엇을 못 읽었는지만 낸다.
+// inspect 에는 서버 토큰(FD_TOKEN)도 들어 있다. 예외는 프록시 피어 거절이 내는 **잰 망 게이트웨이** 하나다(입력이 아니라 이 컨테이너의
+// 경로 표에서 읽어 netip 정규형으로 낸다 - 고칠 줄이 그 값이다). 입력을 읽지 못하면 2 로 끝나고 무엇을 못 읽었는지만 낸다.
 func runDeployDiff(args []string, stdin io.Reader, out io.Writer) int {
+	return deployDiffWith(args, stdin, out, nextGateway)
+}
+
+// deployDiffWith 는 runDeployDiff 의 몸이다 - gateway 는 다음 기동의 망 게이트웨이를 재는 자리(제품은 nextGateway, 시험은 대역)다.
+func deployDiffWith(args []string, stdin io.Reader, out io.Writer, gateway func() (netip.Addr, bool)) int {
 	if len(args) > 0 {
 		fmt.Fprintln(out, "deploy-diff: 인자를 받지 않는다 - 표준 입력으로 docker inspect 배열과 compose config JSON 을 차례로 준다")
 		return 2
@@ -47,9 +59,14 @@ func runDeployDiff(args []string, stdin io.Reader, out io.Writer) int {
 		fmt.Fprintln(out, "deploy-diff: 둘째 입력(다음 기동의 compose config JSON)을 읽지 못했다")
 		return 2
 	}
-	diffs, refusals := deployDiff(running, next), deployStartGate(running, next)
-	if len(diffs) == 0 && len(refusals) == 0 {
-		fmt.Fprintln(out, "deploy-diff: 같다 - 다음 기동의 게시 포트 · 마운트 · 원장 환경이 도는 컨테이너와 같고, 새 서버의 기동 판정(인증 · 전송 · 토큰 · 듣는 주소 · 원장 인증 단계)을 지난다")
+	diffs := deployDiff(running, next)
+	refusals, nextTLS := deployStartGate(running, next)
+	var peer []string
+	if nextTLS != nil {
+		peer = deployProxyPeerGate(running, *nextTLS, gateway)
+	}
+	if len(diffs) == 0 && len(refusals) == 0 && len(peer) == 0 {
+		fmt.Fprintln(out, "deploy-diff: 같다 - 다음 기동의 게시 포트 · 마운트 · 원장 환경이 도는 컨테이너와 같고, 새 서버의 기동 판정(인증 · 전송 · 토큰 · 듣는 주소 · 원장 인증 단계)을 지나며, 도는 서버가 제 망 게이트웨이를 신뢰하면 다음 기동의 망 게이트웨이도 신뢰 프록시 안이다")
 		return 0
 	}
 	if len(diffs) > 0 {
@@ -61,6 +78,12 @@ func runDeployDiff(args []string, stdin io.Reader, out io.Writer) int {
 	if len(refusals) > 0 {
 		fmt.Fprintln(out, "deploy-diff: 다음 기동의 서버가 기동 판정에서 선다 - 내리면 새 서버가 뜨지 않는다(거절 코드 · 칸 이름만 낸다):")
 		for _, r := range refusals {
+			fmt.Fprintln(out, "  "+r)
+		}
+	}
+	if len(peer) > 0 {
+		fmt.Fprintln(out, "deploy-diff: 다음 기동의 서버가 프록시의 연결을 신뢰 프록시 밖으로 거절한다 - 내리면 프록시로 오는 요청이 모두 403 이다(값은 잰 망 게이트웨이 하나만 낸다):")
+		for _, r := range peer {
 			fmt.Fprintln(out, "  "+r)
 		}
 	}
@@ -79,27 +102,28 @@ func runDeployDiff(args []string, stdin io.Reader, out io.Writer) int {
 // ★ 기동 명령: compose 렌더의 command 가 없으면(null) 이미지의 CMD(serve)지만, `command: []` 는 이미지 기본값이 아니라 **빈 명령**이다
 // (fd 가 인자 없이 2 로 끝난다) - 거절이다. entrypoint 도 같다(빈 목록도 덮어쓰기다). 명령의 --db 는 FD_DB 보다 먼저라 원장 관문은
 // 서버처럼 그 값(resolveDBPath)으로 돈다.
-func deployStartGate(running []inspectedContainer, next renderedDeploy) []string {
+// 판정을 다 지나면 다음 기동의 전송 정책도 낸다(프록시 피어 판정이 그 신뢰 목록으로 잰다) - 서면 nil 이다.
+func deployStartGate(running []inspectedContainer, next renderedDeploy) ([]string, *auth.TLSPolicy) {
 	r, ok := next.Services["flightdeck"]
 	if !ok {
-		return nil // deployDiff 가 「렌더에 없다」로 이미 선다
+		return nil, nil // deployDiff 가 「렌더에 없다」로 이미 선다
 	}
 	env := renderedEnv(r.Environment)
 	opts, ok := renderedServe(r.Entrypoint, r.Command, env)
 	if !ok {
-		return []string{"flightdeck: 기동 판정 거절(command) - 칸 entrypoint · command(fd serve 와 그 플래그가 아니다)"}
+		return []string{"flightdeck: 기동 판정 거절(command) - 칸 entrypoint · command(fd serve 와 그 플래그가 아니다)"}, nil
 	}
 	ac, _, err := judgeServeStart(env, opts.addr)
 	if ref := (*startRefusal)(nil); errors.As(err, &ref) {
-		return []string{"flightdeck: 기동 판정 거절(" + ref.Code + ") - 칸 " + strings.Join(ref.Fields, " · ")}
+		return []string{"flightdeck: 기동 판정 거절(" + ref.Code + ") - 칸 " + strings.Join(ref.Fields, " · ")}, nil
 	} else if err != nil {
-		return []string{"flightdeck: 기동 판정 거절(unknown)"}
+		return []string{"flightdeck: 기동 판정 거절(unknown)"}, nil
 	}
 	if _, err := auth.ServerTLSConfig(ac.TLS); err != nil {
-		return []string{"flightdeck: 기동 판정 거절(tls-files) - 칸 FD_TLS_CERT · FD_TLS_KEY"}
+		return []string{"flightdeck: 기동 판정 거절(tls-files) - 칸 FD_TLS_CERT · FD_TLS_KEY"}, nil
 	}
 	if err := ledgerGate(env, resolveDBPath(env, opts.db), strings.TrimSpace(opts.db) != "", 0); err != nil {
-		return []string{"flightdeck: 기동 판정 거절(ledger) - 칸 FD_DB · command --db"}
+		return []string{"flightdeck: 기동 판정 거절(ledger) - 칸 FD_DB · command --db"}, nil
 	}
 	recorded := ""
 	for _, c := range running {
@@ -113,9 +137,132 @@ func deployStartGate(running []inspectedContainer, next renderedDeploy) []string
 		}
 	}
 	if v := auth.JudgeLedgerMode(ac.Mode, ac.ModeExplicit, recorded); v.Refuse {
-		return []string{"flightdeck: 기동 판정 거절(ledger-mode) - 칸 FD_AUTH"}
+		return []string{"flightdeck: 기동 판정 거절(ledger-mode) - 칸 FD_AUTH"}, nil
 	}
-	return nil
+	return nil, &ac.TLS
+}
+
+// deployProxyPeerGate 는 다음 기동의 서버가 프록시의 연결을 신뢰 프록시 밖으로 거절하게 되는가다. 비면 거절할 근거가 없다.
+//
+// ★ 컨테이너의 서버에는 호스트의 프록시(tailscale serve · 리버스 프록시)가 게시 포트로 붙은 연결이 망 게이트웨이에서 온 것으로 보일 수
+// 있다(맥 도커 · userland-proxy). 그 배치는 FD_TRUSTED_PROXY 에 게이트웨이 주소를 적는데, 망이 바뀌면(판 디렉토리가 compose 프로젝트
+// 이름이던 판들의 판올림, 망을 지웠다 다시 만든 것) 게이트웨이가 바뀌어 새 서버는 뜨되 모든 요청을 403 으로 거절한다 - 기동 판정
+// (deployStartGate)은 그것을 못 본다.
+// ★ 잴 근거는 도는 서버다: 도는 서버가 proxy 이고 제 망 게이트웨이를 신뢰하면(runningTrustsItsGateway) 그 배치는 게이트웨이가 프록시의
+// 피어다. 그러면 다음 기동(proxy)의 망 게이트웨이 - 이 명령이 도는 새 판 flightdeck 일회 컨테이너의 기본 경로(gateway), up 이 붙을 바로
+// 그 망 - 가 다음 기동의 신뢰 목록 안이어야 한다. 판정은 전송 관문과 같은 술어(auth.ProxyPeerTrusted)다. 근거가 없으면(도는 서버가
+// proxy 가 아니다 · 게이트웨이를 안 믿는다 - 프록시가 다른 호스트에 있거나 출발 주소를 보존하는 배치) 재지 않는다: 그 배치에서
+// 게이트웨이는 프록시의 피어가 아니라, 밖이라고 세우면 정상 갱신을 막는다.
+// ★ 게이트웨이를 못 읽으면(경로 표가 없다 · 기본 경로가 없거나 둘이 다르다) 모르는 것이다 - 기대는 배치에서는 지난다고 하지 않는다.
+func deployProxyPeerGate(running []inspectedContainer, nextTLS auth.TLSPolicy, gateway func() (netip.Addr, bool)) []string {
+	if nextTLS.Mode != auth.TLSProxy || !runningTrustsItsGateway(running) {
+		return nil
+	}
+	gw, ok := gateway()
+	if !ok {
+		return []string{"flightdeck: 프록시 피어 판정 거절(proxy-peer-unknown) - 칸 FD_TRUSTED_PROXY. 도는 서버는 제 망 게이트웨이를 신뢰 " +
+			"프록시로 받는데, 다음 기동의 망 게이트웨이를 못 읽었다(새 판 flightdeck 일회 컨테이너의 기본 경로) - 내리지 않는다"}
+	}
+	if auth.ProxyPeerTrusted(gw, nextTLS.Trusted) {
+		return nil
+	}
+	return []string{"flightdeck: 프록시 피어 판정 거절(proxy-peer) - 칸 FD_TRUSTED_PROXY. 도는 서버는 제 망 게이트웨이를 신뢰 프록시로 " +
+		"받는데, 다음 기동의 망 게이트웨이 " + gw.String() + " 는 다음 기동의 신뢰 프록시 밖이다 - 선택 파일의 그 줄을 FD_TRUSTED_PROXY=" +
+		netip.PrefixFrom(gw, gw.BitLen()).String() + " 로 고치고 다시 돌린다"}
+}
+
+// runningTrustsItsGateway 는 도는 서버(flightdeck)가 FD_TLS=proxy 이고 제 망 게이트웨이 하나를 제 신뢰 프록시(FD_TRUSTED_PROXY)로
+// 받는가다 - 그 배치는 프록시의 연결이 망 게이트웨이로 보인다는 증거다. 그 칸들을 못 읽으면 증거가 없다(못 읽은 신뢰 목록은
+// ParseTrustedProxies 가 빈 목록으로 낸다).
+func runningTrustsItsGateway(running []inspectedContainer) bool {
+	for _, c := range running {
+		if c.Config.Labels["com.docker.compose.service"] != "flightdeck" {
+			continue
+		}
+		var mode, list string
+		for _, kv := range c.Config.Env {
+			switch k, v, _ := strings.Cut(kv, "="); k {
+			case "FD_TLS":
+				mode = v
+			case "FD_TRUSTED_PROXY":
+				list = v
+			}
+		}
+		if strings.TrimSpace(mode) != string(auth.TLSProxy) {
+			continue
+		}
+		ps, _ := auth.ParseTrustedProxies(list)
+		for _, n := range c.NetworkSettings.Networks {
+			if a, err := netip.ParseAddr(n.Gateway); err == nil && auth.ProxyPeerTrusted(a, ps) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// procNetRoute 는 이 컨테이너의 IPv4 경로 표다. deploy-diff 는 새 판의 flightdeck 일회 컨테이너(다음 기동과 같은 망)에서 돌므로 그
+// 기본 경로의 게이트웨이가 다음 기동의 망 게이트웨이다. 시험 바이너리만 바꾼다(TestMain).
+var procNetRoute = "/proc/net/route"
+
+// nextGateway 는 procNetRoute 의 기본 경로 게이트웨이다(defaultGatewayV4). 못 읽으면 ok=false 다.
+func nextGateway() (netip.Addr, bool) {
+	f, err := os.Open(procNetRoute)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 1<<16))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return defaultGatewayV4(string(b))
+}
+
+// defaultGatewayV4 는 /proc/net/route 꼴의 표에서 기본 경로(목적지 · 마스크 0, 플래그 RTF_UP · RTF_GATEWAY)의 게이트웨이다. 순수
+// 함수다. 표는 머리 한 줄(Iface Destination Gateway Flags RefCnt Use Metric Mask …) 뒤 경로마다 한 줄이고, 주소 칸은 커널이 네트워크
+// 순서의 32비트를 이 기계의 바이트 순서로 읽어 %08X 로 찍은 것이다 - 같은 순서로 되돌린다.
+// 머리가 그 꼴이 아니거나 · 칸을 못 읽거나 · 기본 경로가 없거나 · 둘 이상인데 게이트웨이가 다르거나 · 게이트웨이가 0.0.0.0 이면 ok=false
+// 다 - 모르는 것을 한 값으로 고르지 않는다.
+func defaultGatewayV4(table string) (netip.Addr, bool) {
+	lines := strings.Split(table, "\n")
+	head := strings.Fields(lines[0])
+	if len(head) < 8 || head[0] != "Iface" || head[1] != "Destination" || head[2] != "Gateway" || head[3] != "Flags" || head[7] != "Mask" {
+		return netip.Addr{}, false
+	}
+	hex32 := func(s string) (uint32, bool) {
+		v, err := strconv.ParseUint(s, 16, 32)
+		return uint32(v), err == nil && len(s) == 8
+	}
+	var got netip.Addr
+	for _, ln := range lines[1:] {
+		f := strings.Fields(ln)
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) < 8 {
+			return netip.Addr{}, false
+		}
+		dst, ok1 := hex32(f[1])
+		gw, ok2 := hex32(f[2])
+		mask, ok3 := hex32(f[7])
+		flags, err := strconv.ParseUint(f[3], 16, 32)
+		if !ok1 || !ok2 || !ok3 || err != nil {
+			return netip.Addr{}, false
+		}
+		const rtfUp, rtfGateway = 0x1, 0x2
+		if dst != 0 || mask != 0 || flags&rtfUp == 0 || flags&rtfGateway == 0 {
+			continue
+		}
+		var b [4]byte
+		binary.NativeEndian.PutUint32(b[:], gw)
+		a := netip.AddrFrom4(b)
+		if a.IsUnspecified() || got.IsValid() && got != a {
+			return netip.Addr{}, false
+		}
+		got = a
+	}
+	return got, got.IsValid()
 }
 
 // renderedEnv 는 렌더의 environment 를 env 조회로 읽는다(값 없는 키는 없는 것이다).
@@ -160,6 +307,12 @@ type inspectedContainer struct {
 		Cmd    []string          `json:"Cmd"`
 		Labels map[string]string `json:"Labels"`
 	} `json:"Config"`
+	// NetworkSettings 는 붙은 망마다의 게이트웨이다(deployProxyPeerGate 의 근거 - 도는 서버가 제 게이트웨이를 신뢰하는가).
+	NetworkSettings struct {
+		Networks map[string]struct {
+			Gateway string `json:"Gateway"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
 	HostConfig struct {
 		PortBindings map[string][]struct {
 			HostIP   string `json:"HostIp"`

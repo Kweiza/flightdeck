@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +17,12 @@ import (
 
 // TestMain 은 이 시험 바이너리를 fd 로도 쓰게 한다: FDT_RUN_AS_FD=1 이면 시험 대신 fd 의 run 을 돈다. README · fd-update 절차
 // 시험의 대역 docker 가 `compose run … flightdeck deploy-diff` 를 이것으로 돌린다 - 사슬이 맞대는 것은 진짜 `fd deploy-diff` 다.
+// FDT_PROC_NET_ROUTE 가 있으면 그 파일을 일회 컨테이너의 경로 표(procNetRoute)로 읽는다 - 제품 바이너리에는 이 손잡이가 없다.
 func TestMain(m *testing.M) {
 	if os.Getenv("FDT_RUN_AS_FD") == "1" {
+		if p := os.Getenv("FDT_PROC_NET_ROUTE"); p != "" {
+			procNetRoute = p
+		}
 		os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
@@ -340,6 +347,174 @@ func TestDeployDiffComparesTheServeCommandLedger(t *testing.T) {
 			}
 			if strings.Contains(out, "/other") {
 				t.Fatalf("칸 이름 말고 값을 냈다:\n%s", out)
+			}
+		})
+	}
+}
+
+// routeHex 는 커널이 경로 표의 주소 칸에 찍는 꼴이다: 네트워크 순서의 32비트를 이 기계의 바이트 순서로 읽어 %08X.
+func routeHex(a netip.Addr) string {
+	b := a.As4()
+	return fmt.Sprintf("%08X", binary.NativeEndian.Uint32(b[:]))
+}
+
+// routeTable 은 /proc/net/route 꼴의 표다: 머리 한 줄, 망 안 경로 하나, 그리고 기본 경로마다 한 줄(gws). 주소 칸은 routeHex 꼴이라
+// 시험이 어느 바이트 순서의 기계에서도 커널과 같은 표를 만든다.
+func routeTable(gws ...netip.Addr) string {
+	var sb strings.Builder
+	sb.WriteString("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       \n")
+	for _, gw := range gws {
+		fmt.Fprintf(&sb, "eth0\t00000000\t%s\t0003\t0\t0\t0\t00000000\t0\t0\t0                                                                               \n", routeHex(gw))
+	}
+	net := netip.MustParseAddr("198.18.0.0")
+	fmt.Fprintf(&sb, "eth0\t%s\t00000000\t0001\t0\t0\t0\t%s\t0\t0\t0                                                                               \n", routeHex(net), routeHex(netip.MustParseAddr("255.255.255.0")))
+	return sb.String()
+}
+
+// TestDefaultGatewayV4ReadsTheKernelRouteTable 는 경로 표에서 기본 경로의 게이트웨이를 읽고, 모르는 것(머리가 그 꼴이 아니다 · 칸을 못
+// 읽는다 · 기본 경로가 없다 · 둘이 다르다 · 0.0.0.0 · 게이트웨이 플래그가 없다 · 마스크가 0 이 아니다)을 한 값으로 고르지 않는다는
+// 것이다. 실제 커널이 찍는 꼴(머리의 `Gateway ` · 줄 끝의 공백 · 탭)을 그대로 쓴다.
+func TestDefaultGatewayV4ReadsTheKernelRouteTable(t *testing.T) {
+	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.1")
+	noGatewayFlag := strings.Replace(routeTable(a), "\t0003\t", "\t0001\t", 1)
+	down := strings.Replace(routeTable(a), "\t0003\t", "\t0002\t", 1)
+	splitHalf := strings.Replace(routeTable(a), "\t0003\t0\t0\t0\t00000000\t", "\t0003\t0\t0\t0\t"+routeHex(netip.MustParseAddr("128.0.0.0"))+"\t", 1)
+	for _, tc := range []struct {
+		name, table string
+		want        netip.Addr // 영값이면 모른다
+	}{
+		{"기본 경로 하나", routeTable(a), a},
+		{"같은 게이트웨이의 기본 경로 둘", routeTable(a, a), a},
+		{"게이트웨이가 다른 기본 경로 둘", routeTable(a, b), netip.Addr{}},
+		{"기본 경로가 없다", routeTable(), netip.Addr{}},
+		{"게이트웨이 플래그가 없다(직접 붙은 기본 경로)", noGatewayFlag, netip.Addr{}},
+		{"꺼진 경로", down, netip.Addr{}},
+		{"게이트웨이가 0.0.0.0", routeTable(netip.IPv4Unspecified()), netip.Addr{}},
+		{"목적지 0 의 반쪽 경로(0.0.0.0/1 - 기본 경로가 아니다)", splitHalf, netip.Addr{}},
+		{"빈 글", "", netip.Addr{}},
+		{"머리가 다른 표", strings.Replace(routeTable(a), "Gateway", "Via", 1), netip.Addr{}},
+		{"칸이 모자란 줄", routeTable(a) + "eth0\t00000000\n", netip.Addr{}},
+		{"16진이 아닌 주소", strings.Replace(routeTable(a), "\t00000000\t", "\tzzzzzzzz\t", 1), netip.Addr{}},
+	} {
+		got, ok := defaultGatewayV4(tc.table)
+		if ok != tc.want.IsValid() || got != tc.want {
+			t.Errorf("%s: %v %v (기대 %v)", tc.name, got, ok, tc.want)
+		}
+	}
+	// nextGateway 는 procNetRoute 의 파일을 읽는다 - 없으면 모른다.
+	dir := t.TempDir()
+	defer func(p string) { procNetRoute = p }(procNetRoute)
+	procNetRoute = filepath.Join(dir, "route")
+	if _, ok := nextGateway(); ok {
+		t.Fatal("경로 표가 없는데 게이트웨이를 냈다")
+	}
+	mustWrite(t, procNetRoute, routeTable(b))
+	if got, ok := nextGateway(); !ok || got != b {
+		t.Fatalf("경로 표의 게이트웨이를 못 읽었다: %v %v", got, ok)
+	}
+}
+
+// TestDeployDiffGatesTheNextProxyPeer 는 도는 서버가 제 망 게이트웨이를 신뢰 프록시로 받는 배치(FD_TLS=proxy)에서, 다음 기동의 망
+// 게이트웨이(새 판 일회 컨테이너의 기본 경로)가 다음 기동의 신뢰 프록시 밖이거나 모르면 deploy-diff 가 1 로 끝나고 고칠 줄을 내는지다.
+// 술어의 겹마다 따로 잰다: 도는 서버가 proxy 가 아니다 · 제 게이트웨이를 안 믿는다 · 게이트웨이를 안 냈다 · 신뢰 목록을 못 읽는다 ·
+// 다음 기동이 proxy 가 아니다면 재지 않는다(게이트웨이를 읽지도 않는다).
+// ★ compose 프로젝트 이름이 판 디렉토리라 판올림마다 망이 새로 생기던 때, 선택 파일의 FD_TRUSTED_PROXY(옛 게이트웨이 /32)가 어긋나
+// 새 서버가 모든 요청을 403 으로 거절했다 - 기동 판정 · 구조 맞대기는 그것을 못 본다.
+func TestDeployDiffGatesTheNextProxyPeer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const was, now = "192.0.2.1", "198.51.100.1"
+	str := func(s string) *string { return &s }
+	proxyTo := func(list string) map[string]*string {
+		return map[string]*string{"FD_TLS": str("proxy"), "FD_TRUSTED_PROXY": str(list)}
+	}
+	running := []string{"FD_TLS=proxy", "FD_TRUSTED_PROXY=" + was + "/32"}
+	for _, tc := range []struct {
+		name       string
+		runningEnv []string
+		gateways   map[string]string // 도는 서버의 망 → 게이트웨이(nil 이면 NetworkSettings 가 없다)
+		next       map[string]*string
+		gw         string // 다음 기동의 망 게이트웨이(빈 글이면 못 읽었다)
+		want       string // 빈 글이면 지난다(0)
+		asks       bool   // 다음 기동의 게이트웨이를 읽는가
+	}{
+		{"게이트웨이가 그대로다", running, map[string]string{"v1_default": was}, proxyTo(was + "/32"), was, "", true},
+		{"다음 게이트웨이를 선택 파일에 적었다", running, map[string]string{"v1_default": was}, proxyTo(now + "/32"), now, "", true},
+		{"다음 신뢰 목록이 범위로 덮는다", running, map[string]string{"v1_default": was}, proxyTo("198.51.100.0/24"), now, "", true},
+		{"다음 게이트웨이가 신뢰 밖이다", running, map[string]string{"v1_default": was}, proxyTo(was + "/32"), now,
+			"flightdeck: 프록시 피어 판정 거절(proxy-peer) - 칸 FD_TRUSTED_PROXY", true},
+		{"다음 게이트웨이를 못 읽었다", running, map[string]string{"v1_default": was}, proxyTo(was + "/32"), "",
+			"flightdeck: 프록시 피어 판정 거절(proxy-peer-unknown) - 칸 FD_TRUSTED_PROXY", true},
+		{"망 둘 중 하나의 게이트웨이를 믿는다", running, map[string]string{"a": "203.0.113.1", "b": was}, proxyTo(was + "/32"), now,
+			"flightdeck: 프록시 피어 판정 거절(proxy-peer)", true},
+		{"도는 서버가 proxy 가 아니다", []string{"FD_TRUSTED_PROXY=" + was + "/32"}, map[string]string{"v1_default": was}, proxyTo(was + "/32"), now, "", false},
+		{"도는 서버가 제 게이트웨이를 안 믿는다(프록시가 다른 자리)", []string{"FD_TLS=proxy", "FD_TRUSTED_PROXY=203.0.113.0/24"},
+			map[string]string{"v1_default": was}, proxyTo("203.0.113.0/24"), now, "", false},
+		{"도는 서버의 신뢰 목록을 못 읽는다", []string{"FD_TLS=proxy", "FD_TRUSTED_PROXY=" + was + "/32,???"}, map[string]string{"v1_default": was},
+			proxyTo(was + "/32"), now, "", false},
+		{"도는 서버의 게이트웨이가 없다", running, nil, proxyTo(was + "/32"), now, "", false},
+		{"도는 서버의 게이트웨이가 빈 글이다", running, map[string]string{"host": ""}, proxyTo(was + "/32"), now, "", false},
+		{"다음 기동이 proxy 가 아니다", running, map[string]string{"v1_default": was}, map[string]*string{"FD_TLS": nil, "FD_TRUSTED_PROXY": nil}, now, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r []map[string]any
+			var n map[string]any
+			if err := json.Unmarshal([]byte(deployRunning), &r); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(deployRender(nil)), &n); err != nil {
+				t.Fatal(err)
+			}
+			cfg := r[0]["Config"].(map[string]any)
+			for _, kv := range tc.runningEnv {
+				cfg["Env"] = append(cfg["Env"].([]any), kv)
+			}
+			if tc.gateways != nil {
+				nets := map[string]any{}
+				for name, gw := range tc.gateways {
+					nets[name] = map[string]any{"Gateway": gw, "IPAddress": "192.0.2.200"}
+				}
+				r[0]["NetworkSettings"] = map[string]any{"Networks": nets}
+			}
+			e := n["services"].(map[string]any)["flightdeck"].(map[string]any)["environment"].(map[string]any)
+			for k, v := range tc.next {
+				if v == nil {
+					delete(e, k)
+				} else {
+					e[k] = *v
+				}
+			}
+			a, _ := json.Marshal(r)
+			b, _ := json.Marshal(n)
+			asked := false
+			gateway := func() (netip.Addr, bool) {
+				asked = true
+				if tc.gw == "" {
+					return netip.Addr{}, false
+				}
+				return netip.MustParseAddr(tc.gw), true
+			}
+			var out bytes.Buffer
+			rc := deployDiffWith(nil, strings.NewReader(string(a)+"\n"+string(b)+"\n"), &out, gateway)
+			if asked != tc.asks {
+				t.Errorf("다음 기동의 게이트웨이를 읽었나 %v(기대 %v) - 근거 없는 배치에서 이 컨테이너의 경로 표를 읽지 않는다", asked, tc.asks)
+			}
+			if tc.want == "" {
+				if rc != 0 || !strings.Contains(out.String(), "deploy-diff: 같다") {
+					t.Fatalf("지날 배치인데 rc=%d:\n%s", rc, out.String())
+				}
+				return
+			}
+			if rc != 1 || !strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), "기동 판정 거절") || strings.Contains(out.String(), "도는 컨테이너와 다르다") {
+				t.Fatalf("rc=%d(기대 1), %q 가 없거나 다른 거절로 냈다:\n%s", rc, tc.want, out.String())
+			}
+			// 고칠 줄은 잰 게이트웨이 하나의 /32 다. 그 밖의 값(서버 토큰 · 도는 서버 · 렌더의 신뢰 목록)은 안 낸다.
+			if fix := "FD_TRUSTED_PROXY=" + tc.gw + "/32 로 고치고"; tc.gw != "" && !strings.Contains(out.String(), fix) {
+				t.Errorf("고칠 줄 %q 를 안 냈다:\n%s", fix, out.String())
+			}
+			for _, leak := range []string{"secret-server-token", was, "203.0.113", "192.0.2.200"} {
+				if strings.Contains(out.String(), leak) {
+					t.Errorf("잰 게이트웨이 말고 입력의 값(%q)을 냈다:\n%s", leak, out.String())
+				}
 			}
 		})
 	}

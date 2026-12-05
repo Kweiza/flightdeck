@@ -71,7 +71,7 @@ land           랜딩 줄에 선다 → 차례가 오면 머지 → land(result:
 필요한 것: **Docker**(서버 머신) · **Go 1.25 이상**(세션을 돌리는 머신 — `bin/fd` 가 첫 호출에
 빌드한다) · git.
 
-**1. 서버를 띄운다** — 한 머신에서 한 번. 원장은 Postgres 라, 먼저 아래 「Postgres 로 띄우기」의 **준비** 1-5(볼륨 · 선택 파일 ·
+**1. 서버를 띄운다** — 한 머신에서 한 번. 원장은 Postgres 라, 먼저 아래 「Postgres 로 띄우기」의 **준비** 1-5(볼륨 · 망 · 선택 파일 ·
 pgpass · 덤프 자리 · 셸 함수 `fdc`)를 한 번 돌린다. 그 뒤 받은 자리에서 선택 파일을 켜고 띄운다.
 
 ```bash
@@ -443,7 +443,7 @@ codex                      # 한 번은 TUI 로 띄워 "Hooks need review" 를 �
 | `FD_BACKUP_DIR` | 서버 | `fd migrate` 가 Postgres 원장의 판을 올리기 전에 뜨는 덤프 자리(`--backup-dir` 가 먼저고, 둘 다 비면 `/backups` 가 있을 때 그곳). Postgres 겹의 compose 는 `/backups`(호스트 쪽은 `FD_BACKUP_HOST`)로 준다. **배포마다 따로 둔다**: 물리 복제로 떠 온 시험 시스템은 원래 시스템과 원장 식별(클러스터 식별자 · DB 이름)이 같아서, 한 자리를 나눠 쓰면 되돌리기가 다른 배포의 덤프를 고를 수 있다 |
 | `FD_DUMP_TIMEOUT` | 서버 | Postgres 원장의 덤프 한 번의 기한(Go 시간 표기, 기본 `30m`, 1초 이상). `fd migrate` 가 판을 올리기 전에 뜨는 덤프와 `db-backup` 의 매일 덤프가 같은 값을 쓴다 - 둘 다 「이 원장의 정상 덤프 시간 + 여유」다. 판올림 전 덤프 동안에는 업무 쓰기가 기다리므로, 덤프가 멈추면(백업 볼륨이 응답을 멈추면) 이 기한이 쓰기가 막히는 가장 긴 시간이다. 기한이 지나면 pg_dump 를 멈추고 서버가 실행기 연결을 끊어 잠금을 풀며, 판은 올리지 않는다. 매일 덤프는 기한이 지나면 pg_dump 를 끊고 그날을 실패로 친다(멈춘 덤프가 표 잠금을 쥔 채 서 있으면 `fd migrate` 의 DDL 이 실패한다). 큰 원장에서 정상 덤프가 더 걸리면 늘린다 |
 | `FD_BACKUP_HOST` | 서버 | Postgres 겹의 덤프 자리. **기본값이 없다** - 비면 Postgres 겹의 `up` 이 선다. `fd migrate` 의 판올림 전 덤프가 바로 아래에, `db-backup` 의 매일 덤프가 `daily/<DB>/` 에 쌓인다(새것 14개). 덤프는 원장 전체라 **서버 마운트(`FD_REPOS` - 기본 홈 전체 - 와 `~/.flightdeck`) 밖에 미리 만든다**(예 `/var/backups/flightdeck`, 주인 `FD_UID`, 권한 `0700`). **배포마다 따로 둔다**: 같은 DB 이름을 쓰는 두 배포가 한 자리를 나누면 서로의 덤프로 때를 재고 서로의 덤프를 회전한다. 준비는 아래 「Postgres 로 띄우기」 |
-| `FD_PG_INSTANCE` | 서버 | Postgres 겹의 배포 이름(기본 `flightdeck`). db 컨테이너(`<이름>-db`)와 두 볼륨(`<이름>-pgdata` · `<이름>-pgrun`)의 이름이 여기서 함께 나온다. **선택 파일에만 적는다** - 셸에서 주면(빈 값도) `fdc` · `fd setup` 의 기동 · `fd-update` 의 관문이 compose 를 부르기 전에 선다. 셸 값은 선택 파일보다 먼저라 그 값이 빠진 새 셸에서 다른 볼륨(빈 원장)을 고르기 때문이다. 운영은 기본값 그대로 두고, 예행 · 시험만 그 환경의 선택 파일에 다른 값을 적는다(아래 「업그레이드: SQLite 원장을 Postgres 로」의 예행) |
+| `FD_PG_INSTANCE` | 서버 | Postgres 겹의 배포 이름(기본 `flightdeck`). db 컨테이너(`<이름>-db`), 두 볼륨(`<이름>-pgdata` · `<이름>-pgrun`), 망(`<이름>-net`)의 이름이 여기서 함께 나온다. **선택 파일에만 적는다** - 셸에서 주면(빈 값도) `fdc` · `fd setup` 의 기동 · `fd-update` 의 관문이 compose 를 부르기 전에 선다. 셸 값은 선택 파일보다 먼저라 그 값이 빠진 새 셸에서 다른 볼륨(빈 원장)을 고르기 때문이다. 운영은 기본값 그대로 두고, 예행 · 시험만 그 환경의 선택 파일에 다른 값을 적는다(아래 「업그레이드: SQLite 원장을 Postgres 로」의 예행) |
 | `FD_PG_SERVER_PGPASS_HOST` · `FD_PG_BACKUP_PGPASS_HOST` | 서버 | Postgres 겹의 접속 계정 둘(서버 · 매일 덤프)의 pgpass 파일. **기본값이 없다** - 비면 Postgres 겹의 `up` 이 선다. 주인 `FD_UID`, 권한 `0600`, 줄 `db:5432:<DB>:<계정>:<비밀번호>`. 비밀번호가 들어가는 유일한 자리다(환경 변수 · 명령줄 · URL 에 두지 않는다). **서버 마운트 밖에 둔다** - 서버는 `FD_REPOS`(기본 홈 전체)를 읽는다(아래 「Postgres 로 띄우기」) |
 | `FD_PG_DATABASE` · `FD_PG_SERVER_USER` · `FD_PG_BACKUP_USER` | 서버 | Postgres 겹의 DB 와 접속 계정 이름(기본 `flightdeck` · `fd_server` · `fd_backup`, 소문자 · 숫자 · `_` 만). 바꾸면 선택 파일에 적는다 - `FD_PG_DATABASE` 는 어느 원장인지를 정해 `FD_PG_INSTANCE` 처럼 셸에서 주면 관문이 선다. 계정은 `db-roles` 가 만들고 잰다 - 서버 계정은 `fd_app`, 덤프 계정은 `pg_read_all_data` 의 구성원이고 특권 속성이 없다. 덤프 자리는 DB 마다 따로라(`daily/<DB>/`) DB 를 바꿔도 옛 DB 의 덤프를 새 DB 가 세거나 지우지 않는다 |
 | `FD_URL` | 세션 | 서버 주소(기본 `http://127.0.0.1:7420`, 같은 환경에 `FD_ADDR` · `FD_TLS` 가 있으면 그 서버를 친다) |
@@ -635,6 +635,9 @@ docker exec flightdeck fd admin recover owner
   토큰은 3 에서 받는다).
 
 둘이 같으면 그 주소다. 다르면 승인 화면의 값이 서버가 실제로 본 주소다 - 그 하나만 쓰고, 둘을 덮는 범위로 넓히지 않는다.
+컨테이너 망의 게이트웨이는 망(`flightdeck-net`, 「Postgres 로 띄우기」 준비 1)의 것이라 판올림 · 재기동에도 그대로다. 망을 지우고
+다시 만들면 바뀌므로 그때 다시 잰다. 그 망이 생기기 전의 판은 판 디렉토리의 기본 망에 붙어 갱신마다 게이트웨이가 바뀌었다 -
+`/fd-update` 는 내리기 전에 다음 기동의 망 게이트웨이를 다음 기동의 신뢰 주소와 맞대고, 밖이면 내리지 않고 고칠 줄을 낸다.
 
 그 뒤 쓰기를 멈춘 때 선택 파일에 두 줄을 더한다: `FD_TLS=proxy`, `FD_TRUSTED_PROXY=<잰 주소>/32`(IPv6 면 `/128`). 1 의 띄우기 줄로
 다시 띄우고(렌더한 게시가 루프백이 아니면 띄우지 않는다), 게시 재기 줄로 `1: 게시가 루프백뿐이다` 를 본다. 각 기기 `fd whoami` 가
@@ -1017,9 +1020,11 @@ IPv6 모두 거절하므로 소켓 볼륨을 붙인 `migrate` · `db-roles` 만 
 **준비** - 한 번. `FD_UID` 인 사용자로 돌린다.
 
 ```bash
-: '1. 볼륨 둘. 프로젝트 밖의 고정 이름이라 판마다 디렉토리가 바뀌어도 같은 원장이고, `down -v` 가 못 지운다. compose 가
-   만들지 않는다 - 없으면 빈 원장을 새로 만드는 대신 `up` 이 선다. 이름은 4 의 배포 이름(FD_PG_INSTANCE)에서 나온다.'
+: '1. 볼륨 둘과 망 하나. 프로젝트 밖의 고정 이름이라 판마다 디렉토리가 바뀌어도 같은 원장 · 같은 망(같은 게이트웨이)이고,
+   `down -v` 가 못 지운다. compose 가 만들지 않는다 - 없으면 빈 원장 · 새 망을 만드는 대신 `up` 이 선다. 이름은 4 의 배포
+   이름(FD_PG_INSTANCE)에서 나온다. 망이 생기기 전의 판으로 이미 준비를 마쳤으면 망 줄만 돌린다.'
 docker volume create flightdeck-pgdata && docker volume create flightdeck-pgrun
+docker network create flightdeck-net
 
 : '2. 서버 마운트 밖의 자리(아래 ★): 선택 파일 · pgpass 와 덤프. 덤프 자리가 없으면 Linux 의 Docker 가 root 소유 0755 로
    만들어 첫 덤프부터 못 쓴다.'
@@ -1031,7 +1036,7 @@ sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /etc/flightdeck /var/backups
  printf 'db:5432:flightdeck:fd_backup:%s\n' "$(openssl rand -hex 24)" > /etc/flightdeck/backup.pgpass)
 
 : '4. 고른 것을 선택 파일에 적는다. 비밀번호는 없고 자리 · 이름만 있다. 어느 원장인지(배포 이름 FD_PG_INSTANCE - db 컨테이너 ·
-   두 볼륨의 이름, 바꾸면 DB 이름 FD_PG_DATABASE)는 이 파일에만 둔다. 꺼 둔 이름(.off)으로 쓴다 - 켜는 것은 아래 띄우기 ·
+   두 볼륨 · 망의 이름, 바꾸면 DB 이름 FD_PG_DATABASE)는 이 파일에만 둔다. 꺼 둔 이름(.off)으로 쓴다 - 켜는 것은 아래 띄우기 ·
    업그레이드의 한 단계다. COMPOSE_FILE 줄은 이 판에서는 빈 덮개를 얹을 뿐이지만 계속 적는다 - 같은 선택 파일을 읽는 옛 판
    설치본이 그 줄로 Postgres 배치를 고르고, 아래 절차가 그 줄로 켜졌는지 가른다. SQLite 원장을 계정 단계로 좁혀 선택 파일이
    이미 있으면(덮개 줄 없이 FD_AUTH · FD_TLS …) 그 줄도 잇는다 - 업그레이드 7 이 켤 때 이 파일로 바꿔 끼운다.'
@@ -1428,7 +1433,7 @@ SQL
   「8 끝」 뒤에는 이 덩이를 다시 쓰지 않는다 - 서버를 `fdc down` 으로 지운
   뒤면 서버가 쓴 원장이 옮긴 사본과 어긋나 7 이 선다. 다시 띄우기는 `fdc up -d --build` 다. 서버가 Postgres 에 쓰기 시작했으니
   SQLite 로 돌아가는 길은 없다(「옮긴 뒤 되돌리기」).
-- **어느 원장인지는 선택 파일에만 있다.** 배포 이름(`FD_PG_INSTANCE` - db 컨테이너 · 두 볼륨의 이름)과 DB(`FD_PG_DATABASE`)는
+- **어느 원장인지는 선택 파일에만 있다.** 배포 이름(`FD_PG_INSTANCE` - db 컨테이너 · 두 볼륨 · 망의 이름)과 DB(`FD_PG_DATABASE`)는
   준비 4 의 선택 파일에 적고 셸에서 주지 않는다 - 셸이 주면 `fdc` 의 관문이 compose 를 부르기 전에 선다. 셸 값은 선택 파일보다
   먼저라, 한 셸에서 준 값으로 4-6 을 돌고 그 값이 빠진 새 셸에서 8 을 이으면 다른 볼륨(빈 원장)을 고른다. 7 은 새 셸에서
   이어도 띄우기 전에 그 파일이 고르는 원장을 사본과 다시 맞댄다.
@@ -1452,10 +1457,11 @@ SQL
 **예행은 운영과 겹치지 않게 한다.** 서버 컨테이너 이름(`flightdeck`)과 포트 7420 이 고정이라 같은 Docker 에서는 운영 서버와
 같이 못 뜨고, 운영과 같은 볼륨 이름을 쓰면 예행의 `migrate` 가 운영 원장에 초사용자로 붙는다 - **다른 Docker 환경**(다른 기계 ·
 VM)에서 한다. 거기서도 운영과 다른 값을 준다: 프로젝트 이름(`fdc -p <예행>`), 홈(`HOME` - `/data` 가 `~/.flightdeck` 다), 그리고
-그 환경의 선택 파일에 적는 배포 이름 `FD_PG_INSTANCE`(db 컨테이너 · 두 볼륨의 이름)와 `FD_BACKUP_HOST`(셸에서 주면 `fdc` 가
-선다). 볼륨은 `docker volume create <배포 이름>-pgdata && docker volume create <배포 이름>-pgrun` 으로 만들고, 끝나면
-`fdc -p <예행> down` 뒤 `docker volume rm <배포 이름>-pgdata <배포 이름>-pgrun` 으로 비운다. ★ **`flightdeck-pgdata` ·
-`flightdeck-pgrun` 은 지우지 않는다** - 운영 원장이다. 지우기 전에 `docker volume ls` 로 이름을 한 번 더 본다.
+그 환경의 선택 파일에 적는 배포 이름 `FD_PG_INSTANCE`(db 컨테이너 · 두 볼륨 · 망의 이름)와 `FD_BACKUP_HOST`(셸에서 주면 `fdc` 가
+선다). 볼륨과 망은 `docker volume create <배포 이름>-pgdata && docker volume create <배포 이름>-pgrun && docker network create
+<배포 이름>-net` 으로 만들고, 끝나면 `fdc -p <예행> down` 뒤 `docker volume rm <배포 이름>-pgdata <배포 이름>-pgrun` 과
+`docker network rm <배포 이름>-net` 으로 비운다. ★ **`flightdeck-pgdata` · `flightdeck-pgrun` · `flightdeck-net` 은 지우지 않는다** -
+운영 원장 · 망이다. 지우기 전에 `docker volume ls` · `docker network ls` 로 이름을 한 번 더 본다.
 
 #### 켜기 전에 섰을 때
 

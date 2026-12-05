@@ -447,7 +447,7 @@ func judgeProxyTransport(req TransportRequest, p TLSPolicy) TransportVerdict {
 		return TransportVerdict{Code: TransportPeerUnreadable, Guidance: proxyGuidance,
 			Reason: "원격 주소를 못 읽었다 - FD_TLS=proxy 는 신뢰 프록시에서 온 연결만 받는다"}
 	}
-	if !a.IsLoopback() && !trusted(a, p.Trusted) {
+	if !ProxyPeerTrusted(a, p.Trusted) {
 		return TransportVerdict{Code: TransportPeerOutside, Guidance: proxyGuidance,
 			Reason: "신뢰 프록시(FD_TRUSTED_PROXY) 밖에서 곧장 온 연결이다 - TLS 프록시의 주소로 붙어라"}
 	}
@@ -505,6 +505,14 @@ func headerValues(h map[string][]string, name string) []string {
 	return out
 }
 
+// ProxyPeerTrusted 는 FD_TLS=proxy 가 이 주소에서 곧장 온 연결을 프록시의 연결로 믿는가(루프백 또는 신뢰 프록시 trustedList 의 CIDR)다.
+// 순수 함수다. IPv4-mapped 는 푼 뒤에 잰다. 전송 관문(judgeProxyTransport) · 전달 주소 해석(ClientAddr)과 갱신 사슬의 다음 기동 피어
+// 판정(fd deploy-diff)이 이 하나를 쓴다 - 사슬이 「다음 서버가 받을 피어」를 서버와 다른 술어로 재면 사슬은 지나고 서버는 거절한다.
+func ProxyPeerTrusted(a netip.Addr, trustedList []netip.Prefix) bool {
+	a = a.Unmap()
+	return a.IsLoopback() || trusted(a, trustedList)
+}
+
 func trusted(a netip.Addr, ps []netip.Prefix) bool {
 	for _, t := range ps {
 		if t.Contains(a) {
@@ -536,7 +544,7 @@ func ForwardedHTTPS(lines []string) bool {
 // 주소로 간다 - 사슬이 깨진 자리 뒤는 누가 적었는지 모른다.
 func ClientAddr(remoteAddr string, forwardedFor []string, p TLSPolicy) (netip.Addr, bool) {
 	a, ok := remoteIP(remoteAddr)
-	if !ok || p.Mode != TLSProxy || !(a.IsLoopback() || trusted(a, p.Trusted)) {
+	if !ok || p.Mode != TLSProxy || !ProxyPeerTrusted(a, p.Trusted) {
 		return a, ok
 	}
 	var chain []string
@@ -551,7 +559,7 @@ func ClientAddr(remoteAddr string, forwardedFor []string, p TLSPolicy) (netip.Ad
 			return a, true
 		}
 		c = c.Unmap()
-		if c.IsLoopback() || trusted(c, p.Trusted) {
+		if ProxyPeerTrusted(c, p.Trusted) {
 			continue
 		}
 		return c, true

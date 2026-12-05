@@ -32,6 +32,10 @@ type composeModel struct {
 		Name     string `json:"name"`
 		External bool   `json:"external"`
 	} `json:"volumes"`
+	Networks map[string]struct {
+		Name     string `json:"name"`
+		External bool   `json:"external"`
+	} `json:"networks"`
 	Secrets map[string]struct {
 		File string `json:"file"`
 	} `json:"secrets"`
@@ -284,7 +288,7 @@ func TestComposeRenderMatchesTheFrozenOldLayers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose.yaml 렌더가 실패했다: %v\n%s", err, stderr)
 	}
-	if got := normalize(dropEnvAddedSinceOldLayers(t, raw)); !bytes.Equal(got, want) {
+	if got := normalize(dropNetworkChangedSinceOldLayers(t, dropEnvAddedSinceOldLayers(t, raw), want)); !bytes.Equal(got, want) {
 		var a, b any
 		_ = json.Unmarshal(want, &a)
 		_ = json.Unmarshal(got, &b)
@@ -316,6 +320,32 @@ func dropEnvAddedSinceOldLayers(t *testing.T, raw []byte) []byte {
 		}
 		delete(env, k)
 	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// dropNetworkChangedSinceOldLayers 는 옛 판 뒤에 바뀐 망 칸(최상위 networks.default)을 옛 판 렌더(want)의 것으로 되돌린다 - 먼저 그
+// 칸이 의도한 모양(배포 이름의 고정 이름 `flightdeck-net`, external, 그 밖의 칸 없음)인지 잰다. 옛 판은 compose 프로젝트의 기본 망
+// (`<프로젝트>_default`)이라 판 디렉토리마다 새 망 · 새 게이트웨이였고, FD_TLS=proxy 의 신뢰 주소(게이트웨이)가 갱신마다 어긋났다
+// (compose.yaml 의 networks ★). 옛 판에서 오는 사용자는 그 망을 한 번 만든다(fd-update 3 · README 「Postgres 로 띄우기」 준비 1) - 그
+// 밖의 배치는 옛 판과 같아야 한다. 서비스마다의 망 칸(networks.default: null)은 옛 판과 같다(되돌리지 않는다).
+func dropNetworkChangedSinceOldLayers(t *testing.T, raw, want []byte) []byte {
+	t.Helper()
+	var v, old map[string]any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("compose config 의 JSON 을 못 읽었다: %v", err)
+	}
+	if err := json.Unmarshal(want, &old); err != nil {
+		t.Fatalf("옛 판 렌더의 고정본을 못 읽었다: %v", err)
+	}
+	nets, _ := v["networks"].(map[string]any)
+	if got, wantNet := nets["default"], map[string]any{"name": "flightdeck-net", "external": true, "ipam": map[string]any{}}; len(nets) != 1 || !reflect.DeepEqual(got, wantNet) {
+		t.Fatalf("옛 판 뒤에 바뀐 망 칸이 의도한 모양(%v)이 아니다: %v", wantNet, nets)
+	}
+	v["networks"] = old["networks"]
 	out, err := json.Marshal(v)
 	if err != nil {
 		t.Fatal(err)
@@ -778,8 +808,8 @@ func TestComposeEnvGuard(t *testing.T) {
 // ★ 준비 블록을 통째로 내면 pgpass 하나만 빠진 기계에서 사람이 그 블록을 다시 돌려 있는 pgpass 를 새 비밀번호로 덮는다 - db 의
 // 계정 비밀번호와 어긋나 서버 · 덤프가 못 붙는다.
 func TestPGPrepGuardNamesOnlyWhatIsMissing(t *testing.T) {
-	type state struct{ sel, offOnly, vols, server, backup, dumps bool }
-	all := state{true, false, true, true, true, true}
+	type state struct{ sel, offOnly, vols, net, server, backup, dumps bool }
+	all := state{true, false, true, true, true, true, true}
 	for _, tc := range []struct {
 		name string
 		st   state
@@ -787,11 +817,12 @@ func TestPGPrepGuardNamesOnlyWhatIsMissing(t *testing.T) {
 		not  []string // 대면 안 되는 것
 	}{
 		{"다 됐다", all, nil, nil},
-		{"아무것도 없다", state{}, []string{"선택 파일", "-pgdata", "-pgrun", "FD_PG_SERVER_PGPASS_HOST= 줄", "FD_BACKUP_HOST= 줄"}, nil},
-		{"꺼 둔 선택 파일만 있다", state{offOnly: true, vols: true}, []string{"mv -n"}, []string{"docker volume create"}},
-		{"볼륨만 없다", state{true, false, false, true, true, true}, []string{"docker volume create fdx-pgdata", "docker volume create fdx-pgrun"}, []string{"PGPASS", "선택 파일 "}},
-		{"덤프 계정 pgpass 만 없다", state{true, false, true, true, false, true}, []string{"FD_PG_BACKUP_PGPASS_HOST 의 "}, []string{"FD_PG_SERVER_PGPASS_HOST", "docker volume create"}},
-		{"덤프 자리만 없다", state{true, false, true, true, true, false}, []string{"FD_BACKUP_HOST 의 "}, []string{"PGPASS", "docker volume create"}},
+		{"아무것도 없다", state{}, []string{"선택 파일", "-pgdata", "-pgrun", "망 flightdeck-net", "FD_PG_SERVER_PGPASS_HOST= 줄", "FD_BACKUP_HOST= 줄"}, nil},
+		{"꺼 둔 선택 파일만 있다", state{offOnly: true, vols: true, net: true}, []string{"mv -n"}, []string{"docker volume create", "docker network create"}},
+		{"볼륨만 없다", state{true, false, false, true, true, true, true}, []string{"docker volume create fdx-pgdata", "docker volume create fdx-pgrun"}, []string{"PGPASS", "선택 파일 ", "docker network create"}},
+		{"망만 없다", state{true, false, true, false, true, true, true}, []string{"망 fdx-net(docker network create fdx-net)"}, []string{"PGPASS", "선택 파일 ", "docker volume create"}},
+		{"덤프 계정 pgpass 만 없다", state{true, false, true, true, true, false, true}, []string{"FD_PG_BACKUP_PGPASS_HOST 의 "}, []string{"FD_PG_SERVER_PGPASS_HOST", "docker volume create", "docker network create"}},
+		{"덤프 자리만 없다", state{true, false, true, true, true, true, false}, []string{"FD_BACKUP_HOST 의 "}, []string{"PGPASS", "docker volume create", "docker network create"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, bin := t.TempDir(), t.TempDir()
@@ -822,12 +853,10 @@ func TestPGPrepGuardNamesOnlyWhatIsMissing(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// 대역 docker: 볼륨 조회는 vols 일 때만 성공한다.
-			vols := "exit 1"
-			if tc.st.vols {
-				vols = "exit 0"
-			}
-			mustWrite(t, filepath.Join(bin, "docker"), "#!/bin/sh\n"+vols+"\n")
+			// 대역 docker: 볼륨 조회는 vols, 망 조회는 net 일 때만 성공한다(그 밖의 부름은 실패한다).
+			rc := map[bool]string{true: "0", false: "1"}
+			mustWrite(t, filepath.Join(bin, "docker"), "#!/bin/sh\ncase \"$1 $2\" in\n'volume inspect') exit "+rc[tc.st.vols]+" ;;\n"+
+				"'network inspect') exit "+rc[tc.st.net]+" ;;\nesac\nexit 9\n")
 			if err := os.Chmod(filepath.Join(bin, "docker"), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -876,6 +905,8 @@ func mustWrite(t *testing.T, path, body string) {
 // ★ 볼륨이 프로젝트 밖의 고정 이름 external 이어야 판마다 디렉토리가 달라도 같은 원장이고 `down -v` 가 못 지운다.
 // ★ 셋이 한 값에서 나와야 예행(다른 배포 이름)이 운영 원장 볼륨 · 소켓에 붙지 않고, 하나만 바꿔 이름이 다른 두 db 가 한
 // 볼륨에 붙는 일이 없다.
+// ★ 서비스가 붙는 망도 같은 값에서 나오는 프로젝트 밖의 고정 이름 external 이다 - 판마다 디렉토리가 달라도 같은 망 · 같은 게이트웨이라
+// FD_TLS=proxy 의 신뢰 주소(망 게이트웨이)가 갱신에 안 어긋나고, 예행은 운영과 다른 망에 붙는다. 서비스마다 다른 망을 고르지 않는다.
 func TestComposePostgresNamesFollowOneInstance(t *testing.T) {
 	for _, inst := range []string{"", "fdrehearsal"} {
 		env, want := pgLayerEnv(), "flightdeck"
@@ -889,6 +920,26 @@ func TestComposePostgresNamesFollowOneInstance(t *testing.T) {
 		for _, name := range []string{"pgdata", "pgrun"} {
 			if v, ok := m.Volumes[name]; !ok || !v.External || v.Name != want+"-"+name {
 				t.Errorf("FD_PG_INSTANCE=%q 에서 볼륨 %s 가 %+v 다 - 이름 %s-%s 의 external 이어야 한다", inst, name, v, want, name)
+			}
+		}
+		if n, ok := m.Networks["default"]; len(m.Networks) != 1 || !ok || !n.External || n.Name != want+"-net" {
+			t.Errorf("FD_PG_INSTANCE=%q 에서 망이 %+v 다 - 기본 망 하나가 이름 %s-net 의 external 이어야 한다", inst, m.Networks, want)
+		}
+		raw, _, err := renderComposeJSON(t, env, nil, "compose.yaml", "compose.postgres.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var svcNets struct {
+			Services map[string]struct {
+				Networks map[string]any `json:"networks"`
+			} `json:"services"`
+		}
+		if err := json.Unmarshal(raw, &svcNets); err != nil {
+			t.Fatal(err)
+		}
+		for name, svc := range svcNets.Services {
+			if _, ok := svc.Networks["default"]; len(svc.Networks) != 1 || !ok {
+				t.Errorf("FD_PG_INSTANCE=%q 에서 서비스 %s 의 망이 %v 다 - 기본 망 하나여야 한다", inst, name, svc.Networks)
 			}
 		}
 	}

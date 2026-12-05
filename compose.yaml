@@ -1,9 +1,9 @@
 # flightdeck — 원장은 Postgres 다. 서비스 다섯: db(Postgres 17) → migrate(스키마 · 초사용자) → db-roles(접속 계정) → flightdeck(서버 ·
 #   앱 계정) · db-backup(매일 덤프). 설계 「배치」 절.
 #
-# ★ **준비가 먼저다**(한 번 - README 「Postgres 로 띄우기」): 선택 파일 /etc/flightdeck/compose.env · 볼륨 둘 · pgpass 두 파일 ·
-#   덤프 자리. 준비 전의 `up` 은 아래 시크릿 · 덤프 자리 · external 볼륨에서 **설정 해석 단계에서 선다** - compose 는 설정이 안
-#   서면 컨테이너를 하나도 안 바꾸므로, 떠 있던 서버는 그대로 돈다.
+# ★ **준비가 먼저다**(한 번 - README 「Postgres 로 띄우기」): 선택 파일 /etc/flightdeck/compose.env · 볼륨 둘 · 망 하나 · pgpass 두
+#   파일 · 덤프 자리. 준비 전의 `up` 은 아래 시크릿 · 덤프 자리 · external 볼륨에서 **설정 해석 단계에서 선다** - compose 는 설정이
+#   안 서면 컨테이너를 하나도 안 바꾸므로, 떠 있던 서버는 그대로 돈다. 망이 없어도 컨테이너를 만들기 전에 선다(아래 networks).
 # ★ **SQLite 원장은 이 판부터 열지 않는다.** migrate · 서버가 원장 관문에서 선다(SQLite 파일은 열지도 새로 만들지도 않는다).
 #   /data(~/.flightdeck)에 이관 표지 없는 fd.db 가 남아 있으면 migrate 가 거절한다 - 이관 판까지만 까는 `--to 22` 는 받는다.
 #   옮기는 절차는 README 「업그레이드: SQLite 원장을 Postgres 로」.
@@ -47,7 +47,7 @@
 #   지워질 수 있는데, restart: unless-stopped 인 db · db-backup 이 거기서 bind 하면 재부팅 · 크래시 뒤 다시 뜨지 못한다. 이미지는
 #   그 컨테이너가 붙드는 동안 남는다. 시험(TestComposeServicesDoNotBindThePluginDirectory)이 렌더한 마운트를 잰다.
 #
-# ★ **이름과 덤프 자리는 배포마다 따로다.** db 컨테이너와 두 볼륨의 이름은 배포 이름 FD_PG_INSTANCE(기본 flightdeck) 하나에서
+# ★ **이름과 덤프 자리는 배포마다 따로다.** db 컨테이너 · 두 볼륨 · 망의 이름은 배포 이름 FD_PG_INSTANCE(기본 flightdeck) 하나에서
 #   나오고, 덤프 자리 FD_BACKUP_HOST 는 기본값이 없다. 같은 소켓 볼륨을 쓰는 다른 프로젝트(예행 · 시험)의 migrate 는 이 원장
 #   클러스터에 초사용자로 붙는다 - 예행은 다른 Docker 환경에서, 그래도 다른 FD_PG_INSTANCE · FD_BACKUP_HOST 로 한다(README
 #   「업그레이드: SQLite 원장을 Postgres 로」의 예행). 어느 원장인지를 정하는 FD_PG_INSTANCE · FD_PG_DATABASE 는 선택 파일에만
@@ -442,6 +442,24 @@ volumes:
   pgrun:
     external: true
     name: ${FD_PG_INSTANCE:-flightdeck}-pgrun
+
+networks:
+  # ★ 서비스 모두가 붙는 망도 **프로젝트 밖의 고정 이름이고, compose 가 만들지 않는다**(볼륨과 같은 까닭). 이름은 배포 이름
+  #   (FD_PG_INSTANCE, 기본 flightdeck)에서 나온다. 한 번 만든다:
+  #     docker network create flightdeck-net
+  #   - compose 의 기본 망은 `<프로젝트>_default` 인데 프로젝트 이름이 판 디렉토리라 갱신마다 새 망이 생긴다. 갱신 사슬은 옛 망이
+  #     살아 있는 동안 새 판 자리에서 run(selfcheck · deploy-diff)을 먼저 돌려, 새 망은 늘 다른 서브넷 · 다른 게이트웨이다. 컨테이너의
+  #     서버에는 호스트의 프록시가 게시 포트로 붙은 연결이 그 게이트웨이에서 온 것으로 보일 수 있어(맥의 Docker · userland-proxy),
+  #     FD_TLS=proxy 의 FD_TRUSTED_PROXY(게이트웨이 주소)가 갱신 한 번에 어긋나 모든 요청이 403 이었다. external 고정 이름이면 판이
+  #     바뀌어도 · down 해도 같은 망 · 같은 게이트웨이다(망을 지웠다 다시 만들면 바뀐다 - README 「계정 단계로 옮기기」 의 신뢰 주소).
+  #   - 없으면 `up` · `run` 이 컨테이너를 만들기 전에 선다(`network … declared as external, but could not be found`) - 갱신 사슬은
+  #     내리기 전에 선다.
+  #   - 고정 이름만 주고 compose 가 만들게 하면 다른 판의 디렉토리에서 쓸 때마다 「다른 프로젝트가 만든 망」 경고가 나고, 망 정의가
+  #     바뀌는 판에서는 compose 가 그 망을 지우고 다시 만들려다(옛 판 컨테이너가 붙어 있다) 선다. 서브넷도 고정 기본값으로 박지
+  #     않는다 - 호스트마다 다른 망 · VPN 과 겹칠 수 있다. Docker 가 만들 때 고른 서브넷이 망이 남는 동안 그대로다.
+  default:
+    name: ${FD_PG_INSTANCE:-flightdeck}-net
+    external: true
 
 secrets:
   # ★ 두 파일 모두 **서버 마운트 밖에** 둔다(예: /etc/flightdeck/, 주인 FD_UID, 0600). 서버는 같은 uid 로 FD_REPOS(기본 홈

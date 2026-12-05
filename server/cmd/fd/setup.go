@@ -430,7 +430,7 @@ const composeCmd = `COMPOSE_ENV_FILES="` + composeEnvSel + `" docker compose`
 //   - 선택 파일의 옛 자리(~/.flightdeck/compose.env)에 파일이 남아 있다. 옛 자리는 서버가 쓰는 /data 안이라 읽지 않는다
 //     (composeEnvPath 의 ★). 다만 말없이 건너뛰면 그 파일로 고른 배포가 선택 파일 없이 뜨려 들어(렌더가 pgpass 자리에서 선다)
 //     서버가 없는 것으로만 보인다 - 그래서 멈추고 옮기는 법을 낸다. 서버가 바꿨을 수 있으니 옮기기 전에 내용을 본다.
-//   - 셸이 어느 원장인지를 정하는 값(FD_PG_INSTANCE - db 컨테이너 · 두 볼륨의 이름, FD_PG_DATABASE)을 준다. compose 는 셸 값을
+//   - 셸이 어느 원장인지를 정하는 값(FD_PG_INSTANCE - db 컨테이너 · 두 볼륨 · 망의 이름, FD_PG_DATABASE)을 준다. compose 는 셸 값을
 //     선택 파일보다 먼저 읽는다 - 한 셸에서 준 값으로 옮기고, 그 값이 빠진 새 셸에서 이어 띄우면 다른 볼륨(빈 원장이나 다른
 //     배포의 원장)을 고른다. 값은 선택 파일에만 둔다(README 준비 4 가 적는다). 같은 값이어도 거절한다 - 비교할 자리를 셸에
 //     두면 그것이 둘째 정본이다. 빈 값도 준 것이다(`+x`): compose 는 셸의 빈 값도 선택 파일보다 먼저 읽는다.
@@ -462,14 +462,16 @@ const composeEnvGuard = `if [ -e ~/.flightdeck/compose.env ]; then echo '선택 
 const composeEnvPG = `grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml'`
 
 // pgPrepGuard 는 fd setup 의 도커 기동이 `up` 전에 Postgres 원장 준비(README 「Postgres 로 띄우기」 준비 1-4)를 재는 셸 한 마디다:
-// 선택 파일(composeEnvPath), 그 파일의 배포 이름이 가리키는 볼륨 둘, pgpass 두 파일, 덤프 자리. 하나라도 없으면 **빠진 것과 그것만
+// 선택 파일(composeEnvPath), 그 파일의 배포 이름이 가리키는 볼륨 둘과 망 하나, pgpass 두 파일, 덤프 자리. 하나라도 없으면 **빠진 것과 그것만
 // 마련하는 다음 명령**을 내고 거짓으로 끝난다 - 준비 블록을 통째로 내지 않는다(이미 있는 pgpass 를 새 비밀번호로 덮어쓰면 db 의
 // 계정 비밀번호와 어긋난다). 준비를 대신 하지는 않는다(sudo · 비밀번호를 낳는 일은 사람 몫이다, 자동화는 후속).
-// ★ 볼륨 조회가 실패하면(docker 가 안 돈다) 그 볼륨을 빠진 것으로 낸다 - `docker volume create` 는 있는 볼륨에 아무것도 안 한다.
+// ★ 볼륨 · 망 조회가 실패하면(docker 가 안 돈다) 그것을 빠진 것으로 낸다 - `docker volume create` 는 있는 볼륨에 아무것도 안 하고,
+// `docker network create` 는 있는 망이면 선다(망은 그대로 둔다).
 // ★ 홑따옴표 없이 쓴다(composeEnvGuard 와 같다) - 문구 안에는 홑따옴표를 쓰지 않는다.
 const pgPrepGuard = `fdf=` + composeEnvPath + `; fdm=; if [ ! -e "$fdf" ]; then fdm="선택 파일 $fdf(꺼 둔 $fdf.off 만 있으면 mv -n $fdf.off $fdf, ` +
 	`없으면 준비 2 · 4)"; fi; fdi=$(sed -n "s/^FD_PG_INSTANCE=//p" "$fdf" 2>/dev/null | tail -n 1); for v in "${fdi:-flightdeck}-pgdata" ` +
 	`"${fdi:-flightdeck}-pgrun"; do docker volume inspect "$v" >/dev/null 2>&1 || fdm="$fdm · 볼륨 $v(docker volume create $v)"; done; ` +
+	`docker network inspect "${fdi:-flightdeck}-net" >/dev/null 2>&1 || fdm="$fdm · 망 ${fdi:-flightdeck}-net(docker network create ${fdi:-flightdeck}-net)"; ` +
 	`for k in FD_PG_SERVER_PGPASS_HOST FD_PG_BACKUP_PGPASS_HOST FD_BACKUP_HOST; do x=$(sed -n "s/^$k=//p" "$fdf" 2>/dev/null | tail -n 1); ` +
 	`if [ -z "$x" ]; then fdm="$fdm · 선택 파일의 $k= 줄(준비 4)"; elif [ ! -e "$x" ]; then fdm="$fdm · $k 의 $x(준비 2 · 3 에서 그 자리 ` +
 	`하나만 - 있는 pgpass 는 덮어쓰지 않는다)"; fi; done; if [ -n "$fdm" ]; then echo "Postgres 원장 준비가 덜 됐다 - 빠진 것만 마련하고 ` +
@@ -536,7 +538,7 @@ const noAssigneeHint = "새 원장에는 계정이 없어 사람 차례(FD_OWNER
 func serverStartSteps(s SetupState) []SetupStep {
 	if s.Docker {
 		const up = composeEnvGuard + " && " + pgPrepGuard + " && " + serverTokenEnsure + " && " + serverTokenEnv + " FD_UID=$(id -u) FD_GID=$(id -g) " + composeCmd + " up -d --build"
-		const why = "restart 정책이 있어 재부팅·크래시를 넘긴다. 원장은 Postgres 다 - 준비(README 「Postgres 로 띄우기」: 볼륨 둘 · " +
+		const why = "restart 정책이 있어 재부팅·크래시를 넘긴다. 원장은 Postgres 다 - 준비(README 「Postgres 로 띄우기」: 볼륨 둘 · 망 하나 · " +
 			composeEnvPath + " · pgpass 두 파일 · 덤프 자리)가 덜 됐으면 빠진 것과 그 명령만 내고 띄우지 않는다. ~/.flightdeck 에 이관 표지 없는 " +
 			"SQLite 원장(fd.db)이 있으면 migrate 가 거절한다 - README 「업그레이드: SQLite 원장을 Postgres 로」. 서버 토큰은 " + serverTokenFile +
 			"(0600, 없으면 만든다 - 값은 화면에 안 낸다)이다 - 토큰 없이는 서버가 뜨지 않는다(모든 인터페이스에서 듣는 무인증 관리자 서버가 된다). " +

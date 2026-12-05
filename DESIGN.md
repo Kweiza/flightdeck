@@ -178,7 +178,8 @@ REST 가 없으면 서버를 만지는 순간 전 세션의 조정이 끊기고,
   + 원장 겹(이 판부터 compose.yaml 에 있다 - compose.postgres.yaml 은 빈 덮개). 원장은 Postgres 17, 시크릿 = 접속 계정 둘의 pgpass 파일
     db           flightdeck-pg:local(deploy/Dockerfile - postgres:17 에 접속 규칙 · 계정 · 덤프 스크립트를 굽는다, db-roles ·
                  db-backup 과 같은 이미지). 이름은 선택 파일의 배포 이름(FD_PG_INSTANCE, 기본 flightdeck)에서: 컨테이너 flightdeck-db,
-                 볼륨 flightdeck-pgdata(원장) · flightdeck-pgrun(소켓). 포트를 안 낸다, 접속 규칙 deploy/pg_hba.conf
+                 볼륨 flightdeck-pgdata(원장) · flightdeck-pgrun(소켓), 서비스가 다 붙는 망 flightdeck-net(external). 포트를 안 낸다,
+                 접속 규칙 deploy/pg_hba.conf
     migrate      초사용자 · 소켓(trust). 손으로 하는 관리 명령(이관 · 되살리기 · psql)도 여기
     db-roles     one-shot. 서버 계정(fd_app 의 구성원) · 덤프 계정(pg_read_all_data 의 구성원)을 맞춘다
     flightdeck   서버 계정으로 TCP db:5432, pgpass 시크릿
@@ -222,6 +223,16 @@ REST 가 없으면 서버를 만지는 순간 전 세션의 조정이 끊기고,
   적는다 — compose 는 셸 값을 env 파일보다 먼저 쓰므로, 한 셸에서 준 이름으로 옮기고 그 값이 빠진 새 셸에서 이어 띄우면 다른
   볼륨(빈 원장)을 고른다. 그래서 기동 · 갱신 · `fdc` 가 함께 쓰는 관문(`composeEnvGuard`)이 셸이 그 값을 주면(빈 값도) compose
   를 부르기 전에 선다.
+- **서비스가 붙는 망도 프로젝트 밖의 고정 이름이고 external 이다(2026-12-05).** 이 칸이 없던 판들은 compose 프로젝트의 기본 망
+  (`<판 디렉토리>_default`)에 붙었다. 갱신 사슬은 옛 망이 살아 있는 동안 새 판 자리에서 `run`(selfcheck · deploy-diff)을 먼저
+  돌리므로 새 망은 늘 다른 서브넷 · 다른 게이트웨이였고, `FD_TLS=proxy` 배치(호스트의 프록시가 루프백 게시 포트로 넘긴다 - 맥의
+  Docker 에서는 그 연결이 망 게이트웨이에서 온 것으로 보인다)의 신뢰 주소(그 게이트웨이 `/32`)가 갱신 한 번에 어긋나 모든 요청이
+  403 이었다. 이름은 배포 이름에서(`<FD_PG_INSTANCE>-net`) 나오고 사람이 한 번 만든다(README 「Postgres 로 띄우기」 준비 1) - 없으면
+  `run` · `up` 이 컨테이너를 만들기 전에 서서 갱신 사슬은 내리기 전에 선다. 안 고른 길: 고정 이름만 주고 compose 가 만들게 하면 판마다
+  「다른 프로젝트가 만든 망」 경고가 나고, 망 정의가 바뀌는 판에서는 compose 가 옛 판 컨테이너가 붙은 망을 지우고 다시 만들려다
+  선다. 서브넷을 고정 기본값으로 박으면 호스트의 다른 망 · VPN 과 겹칠 수 있다. 서버가 기동 때 제 기본 경로 게이트웨이를 신뢰
+  목록과 맞대는 경고 · 거절도 안 골랐다 - 서버 혼자서는 게이트웨이가 프록시의 피어인지 모른다(다른 호스트의 프록시, 호스트에서 바로
+  돈 서버의 기본 경로는 공유기다). 그 판정은 도는 서버라는 증거가 있는 갱신 사슬(`fd deploy-diff`, 「CLI `bin/fd`」)이 한다.
 - **시크릿은 pgpass 파일 둘뿐이고, 시크릿 · 덤프 · 선택 파일을 모두 서버 마운트 밖에 둔다.** 서버는 같은 uid 로
   `FD_REPOS`(기본 홈 전체)를 읽고 `~/.flightdeck` 에 쓴다 — 홈 안이면 서버가 덤프 계정의 비밀번호와 원장 전체의 덤프를 읽고,
   `~/.flightdeck` 안의 선택 파일은 서버가 고쳐 다음 갱신(사람이, 때로 root 로)이 그 덮개 · 시크릿 자리를 믿는다. 그래서 pgpass
@@ -2939,7 +2950,10 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 `deploy-diff` 도 그렇다 - 갱신 사슬(fd-update 스킬)이 옛 서버를 내리기 전에 새 판의 flightdeck 서비스 일회 컨테이너(새 서버와 같은 마운트 ·
 UID/GID)에서 불러, 도는 컨테이너의 `docker inspect` 와 다음 기동의 렌더를 서비스별 게시 포트 · 마운트 · 원장 환경 키 · 서버 기동 명령의 `--db` 로
 맞대고, 렌더의 서버 환경 · 기동 명령으로 서버와 같은 기동 판정(인증서 · 키 읽기와 원장 관문 포함)을 돌린다. 다르거나 거절이면 칸 이름 · 거절 코드만
-내고 1 로 끝나 사슬이 내리지 않는다.
+내고 1 로 끝나 사슬이 내리지 않는다. 도는 서버가 `FD_TLS=proxy` 이고 제 망 게이트웨이를 신뢰하면(그 배치는 프록시의 연결이 게이트웨이로
+보인다는 증거다), 다음 기동의 망 게이트웨이(그 일회 컨테이너의 기본 경로 - 올리기가 붙을 바로 그 망)가 다음 기동의 신뢰 목록 안인지도
+전송 관문과 같은 술어(`auth.ProxyPeerTrusted`)로 재고, 밖이거나 못 읽으면 1 로 끝나며 잰 게이트웨이와 선택 파일에 고칠 줄을 낸다 - 그 값
+하나는 입력(토큰이 든 inspect · 렌더)이 아니라 그 컨테이너의 경로 표에서 읽는다.
 `help` · `version` 도 목록 밖이다(쓰는 법 · API 판만 낸다). 이 목록은 `cmd/fd/main.go` 의 `run` 분기와 같아야 한다 -
 `TestDesignCLIListMatchesMain` 이 둘을 맞댄다.
 

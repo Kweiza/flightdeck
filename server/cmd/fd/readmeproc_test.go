@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,9 +137,10 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // 로 바꿀 수 있다. `config --format json` 은 선택 파일(COMPOSE_ENV_FILES)과 셸의 FD_REPOS… · HOME 으로 같은 칸을 compose 처럼
 // 렌더한다(선택 파일이 없거나 pgpass · 덤프 자리 줄이 없으면 compose 처럼 그 변수를 대고 선다). 서버의 인증 · 전송 칸(FD_AUTH ·
 // FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY · FD_ALLOWED_HOSTS)은 셸에 있으면(빈 값도) 그 값, 없으면 선택 파일의 줄이다 - compose 처럼.
-// 도는 서버의 inspect 는 FDT_FD_AUTH 가 있을 때 FD_AUTH 를 싣는다. 둘의 기본값은 compose.yaml 과 같다. `run … -T flightdeck deploy-diff`(새 서버와 같은
+// 도는 서버의 inspect 는 FDT_FD_AUTH 가 있을 때 FD_AUTH 를, running.env 에 FD_TLS · FD_TRUSTED_PROXY 줄이 있으면 그 둘을 싣고, FDT_GATEWAY 가
+// 있으면 그 망 게이트웨이(NetworkSettings)를 싣는다. 둘의 기본값은 compose.yaml 과 같다. `run … -T flightdeck deploy-diff`(새 서버와 같은
 // 마운트 · 사용자의 일회 컨테이너)는 이 시험 바이너리를 fd 로 돌려(FDT_FD · FDT_RUN_AS_FD) 표준 입력을 그대로 넘긴다 - 맞대는 것은
-// 진짜 `fd deploy-diff` 다.
+// 진짜 `fd deploy-diff` 다. 그 일회 컨테이너의 경로 표(다음 기동의 망 게이트웨이)는 FDT_PROC_NET_ROUTE 의 파일이다(TestMain).
 //
 // 업그레이드 8 의 건강 확인: `port flightdeck 7420` 은 선택 파일(COMPOSE_ENV_FILES)의 FD_PUBLISH_ADDR 로 게시한 주소를 compose 처럼
 // 낸다(주소가 없으면 0.0.0.0). `cp flightdeck:<자리> <곳>` 은 FDT_TLS_CERT_SRC 가 있으면 그 파일을 곳에 옮기고, 없으면 컨테이너에
@@ -157,11 +159,13 @@ sel() {
   sp=$(selv "$1" FD_PG_SERVER_PGPASS_HOST); bp=$(selv "$1" FD_PG_BACKUP_PGPASS_HOST); bk=$(selv "$1" FD_BACKUP_HOST)
 }
 ijson() {
-  sel "$st/running.env"; env=; ports=; ms=
+  sel "$st/running.env"; env=; ports=; ms=; net=
   case "$1" in
   flightdeck)
     env="\"FD_DB=postgres://fd_server@db:5432/$d\",\"FD_LEDGER=/ledger\",\"PGPASSFILE=/run/secrets/fd_pg_server_pgpass\",\"FD_TOKEN=${FDT_FD_TOKEN-token-of-the-running-server}\""
     [ -z "${FDT_FD_AUTH+x}" ] || env="$env,\"FD_AUTH=$FDT_FD_AUTH\""
+    for k in FD_TLS FD_TRUSTED_PROXY; do v=$(selv "$st/running.env" "$k"); [ -z "$v" ] || env="$env,\"$k=$v\""; done
+    [ -z "${FDT_GATEWAY-}" ] || net="\"v_default\":{\"Gateway\":\"$FDT_GATEWAY\"}"
     ports="\"7420/tcp\":[{\"HostIp\":\"$hip\",\"HostPort\":\"$hport\"}]"
     ms="{\"Type\":\"bind\",\"Source\":\"$HOME/.flightdeck\",\"Destination\":\"/data\"},{\"Type\":\"bind\",\"Source\":\"$led\",\"Destination\":\"/ledger\"},{\"Type\":\"bind\",\"Source\":\"$sp\",\"Destination\":\"/run/secrets/fd_pg_server_pgpass\"}"
     if [ -n "${FDT_MOUNTS+x}" ]; then rs=$FDT_MOUNTS; else rs=$(printf '%s\n' /repos/one /repos/two); fi
@@ -176,7 +180,7 @@ EOF
     env="\"PGHOST=db\",\"PGPORT=5432\",\"PGDATABASE=$d\",\"PGUSER=fd_backup\",\"PGPASSFILE=/run/secrets/fd_pg_backup_pgpass\",\"FD_DB_BACKUP_DIR=/backups/daily\""
     ms="{\"Type\":\"bind\",\"Source\":\"$bk\",\"Destination\":\"/backups\"},{\"Type\":\"bind\",\"Source\":\"$bp\",\"Destination\":\"/run/secrets/fd_pg_backup_pgpass\"}" ;;
   esac
-  printf '{"Config":{"Env":[%s],"Labels":{"com.docker.compose.service":"%s"}},"HostConfig":{"PortBindings":{%s}},"Mounts":[%s]}' "$env" "$1" "$ports" "$ms"
+  printf '{"Config":{"Env":[%s],"Labels":{"com.docker.compose.service":"%s"}},"HostConfig":{"PortBindings":{%s}},"Mounts":[%s],"NetworkSettings":{"Networks":{%s}}}' "$env" "$1" "$ports" "$ms" "$net"
 }
 case "$1" in
 compose)
@@ -2059,6 +2063,51 @@ const (
 	// updatePGProxy 는 accounts 단계 배치의 전송 줄이다 - 그 단계는 루프백 밖 평문으로 뜨지 않는다(auth.JudgeBind).
 	updatePGProxy = "FD_TLS=proxy\nFD_TRUSTED_PROXY=172.16.0.0/12\n"
 )
+
+// TestUpdateSkillChainStopsBeforeTheProxyPeerBreaks 는 도는 서버가 제 망 게이트웨이를 신뢰 프록시로 받는 배치(FD_TLS=proxy,
+// FD_TRUSTED_PROXY=<게이트웨이>/32)에서 다음 기동의 망 게이트웨이(새 판 flightdeck 일회 컨테이너의 경로 표)가 선택 파일의 신뢰 프록시
+// 밖이면, fd-update 의 갱신 사슬이 스킬의 글자 그대로(정본 · 번역본) 내리기 전에 서고 고칠 줄(FD_TRUSTED_PROXY=<다음 게이트웨이>/32)을
+// 내며, 선택 파일을 그 줄로 고치면 내리고 올리는지다.
+// ★ compose 프로젝트 이름이 판 디렉토리라 판올림마다 망이 새로 생기던 때, 갱신 직후 모든 요청이 403 이었다 - 사슬의 맞대기는 렌더 ·
+// 마운트 · 기동 판정만 재 그것을 못 봤다.
+func TestUpdateSkillChainStopsBeforeTheProxyPeerBreaks(t *testing.T) {
+	const was, next = "192.0.2.1", "198.51.100.1"
+	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
+		chain := updateChain(t, f)
+		shell := skillShells(t)[0]
+		t.Run(f+"/"+shell.name, func(t *testing.T) {
+			t.Parallel()
+			r := newProcRig(t, shell, readmeProcs{})
+			dst := filepath.Join(r.home, ".claude", "plugins", "cache", "M", "flightdeck", "V")
+			if err := os.MkdirAll(dst, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			route := filepath.Join(t.TempDir(), "route")
+			r.write(route, routeTable(netip.MustParseAddr(next)))
+			r.env["FDT_PROC_NET_ROUTE"], r.env["FDT_GATEWAY"], r.env["FDT_FD_DB"] = route, was, updatePGDB
+			running := updatePGSel + "FD_TLS=proxy\nFD_TRUSTED_PROXY=" + was + "/32\n"
+			r.write(filepath.Join(r.state, "running.env"), running)
+			r.write(r.on(), running)
+			r.serverUp("oldp", r.old)
+			script := r.sub(chain) + "\necho \"BLOCK_RC=$?\""
+			rc, calls, out := r.exec(r.work, script)
+			if rc == "0" || called(calls, "down") != "" || called(calls, "up -d --build") != "" || !r.exists(filepath.Join(r.state, "up")) ||
+				!strings.Contains(out, "proxy-peer") || !strings.Contains(out, "FD_TRUSTED_PROXY="+next+"/32 로 고치고") {
+				t.Fatalf("다음 기동의 망 게이트웨이가 신뢰 밖인데 사슬이 내리기 전에 서서 고칠 줄을 내지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+			}
+			if strings.Contains(out, "token-of-the-running-server") || strings.Contains(out, was) {
+				t.Errorf("맞대기가 잰 게이트웨이 말고 입력의 값(서버 토큰 · 도는 신뢰 주소)을 냈다:\n%s", out)
+			}
+			// 선택 파일을 그 줄로 고치면 내리고 새 자리에서 올린다 - 도는 서버의 env 는 그대로다(running.env).
+			r.write(r.on(), updatePGSel+"FD_TLS=proxy\nFD_TRUSTED_PROXY="+next+"/32\n")
+			r.serverUp("oldp", r.old)
+			rc, calls, out = r.exec(r.work, script)
+			if c := called(calls, "up -d --build"); rc != "0" || !ran(called(calls, "down"), r.old, r.on()) || !ran(c, dst, r.on()) || !strings.Contains(out, "deploy-diff: 같다") {
+				t.Fatalf("고친 선택 파일로 사슬이 내리고 올리지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+			}
+		})
+	}
+}
 
 // TestUpdateSkillChainRunsInEveryShell 은 fd-update 의 갱신 사슬(마운트 읽기 → 관문 → 옛 자리에서 내리기 → 새 자리 cd → 올리기)을
 // 스킬의 글자 그대로 bash(macOS 면 3.2) · zsh 에서, 대화형 · 비대화형으로 돌린다. 올리기가 새 자리에서 읽은 저장소 마운트 전부로
