@@ -78,6 +78,16 @@ func TurnAct(j model.Judgment) string {
 	return ""
 }
 
+// TurnResponse 는 노트가 사람 차례에 대한 사람의 응답(지표 V1 의 끝)인가다: 사람 노트(IsHumanNote - 고르기 · 했어 · 댓글 · 옮기기, 옛 길의
+// 모르는 꼴도)이되 「사람 차례로 옮김」은 아니다. 그 노트는 사람이 카드를 사람 차례에 **넣은** 자취다 - 진입 기록과 같은 동작이라 응답으로
+// 세면 그 차례의 응답 시간이 0 이 된다. 순수 함수다.
+func TurnResponse(j model.Judgment) bool {
+	if !IsHumanNote(j) {
+		return false
+	}
+	return HumanNoteAct(j) != ActMove || j.Body != MovePrefix+ColumnNames[ColumnHuman]
+}
+
 // later 는 a 가 b 보다 늦은 노트인가다: 때가 늦거나, 때가 같으면 id 가 크다(원장 정렬 at DESC, id DESC 의 앞).
 func later(a, b model.Judgment) bool {
 	if !a.At.Equal(b.At) {

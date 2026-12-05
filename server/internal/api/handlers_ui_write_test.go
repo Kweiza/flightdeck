@@ -381,8 +381,8 @@ func TestUIRoutesAreNoStore(t *testing.T) {
 			check(method+" "+path+" 다른 출처", u.write(method, path, note, u.aliceWeb, withHeader("Origin", "http://evil.example")), false)
 		}
 	}
-	if n != 21 {
-		t.Fatalf("/ui/ 라우트 %d 개 - 스물하나(읽기 열 · 쓰기 열하나)여야 한다", n)
+	if n != 22 {
+		t.Fatalf("/ui/ 라우트 %d 개 - 스물둘(읽기 열하나 · 쓰기 열하나)여야 한다", n)
 	}
 	key := withKey("ui-nostore-replay")
 	u.do(http.MethodPost, uiActPath, note, append(uiOpt(u.aliceWeb), key)...)

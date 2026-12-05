@@ -70,7 +70,7 @@ func TestBoardSnapshotLinks(t *testing.T) {
 		inPR := func(_ context.Context, _ ScopeReader, project string) (bool, error) {
 			return project == "p" || project == "r", nil
 		}
-		axes := BoardAxes{Structure: true, Scope: inPR, Links: true}
+		axes := BoardAxes{Structure: true, Scope: inPR, Links: true, LastJudgment: true}
 		snap, err := s.BoardSnapshot(ctx, "p", 30, axes)
 		if err != nil || snap.Structure == nil {
 			t.Fatalf("구조 축 = %v", err)
@@ -198,6 +198,15 @@ func TestBoardSnapshotLinks(t *testing.T) {
 		if L := snap.Structure.BoardLinks; L.After != nil || L.Dependents != nil || L.Briefs != nil || L.LastJudgments != nil ||
 			L.AfterErr != nil || L.JudgmentErr != nil || len(snap.Items) == 0 {
 			t.Fatalf("표 전용 축 안 물음 = %v, %+v - 아무것도 안 읽어야 한다", err, L)
+		}
+		// 마지막 판단만 물으면(대시보드의 막힘 타일) 선행 축은 안 읽는다 - item_after 를 못 읽는 원장에서도 실패 없이 판단만 선다.
+		pgExec(t, s, `ALTER TABLE item_after RENAME TO item_after_hidden`)
+		snap, err = s.BoardSnapshot(ctx, "p", 30, BoardAxes{Structure: true, Scope: inPR, LastJudgment: true})
+		pgExec(t, s, `ALTER TABLE item_after_hidden RENAME TO item_after`)
+		mustSnap(t, "마지막 판단만", err)
+		if L := snap.Structure.BoardLinks; L.After != nil || L.Dependents != nil || L.Briefs != nil || L.AfterErr != nil ||
+			L.JudgmentErr != nil || len(L.LastJudgments) == 0 {
+			t.Fatalf("마지막 판단만 = %v, %+v - 선행 축은 nil, 마지막 판단은 읽어야 한다", err, L)
 		}
 	})
 }

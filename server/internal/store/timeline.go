@@ -315,6 +315,11 @@ type TimelineJudgment struct {
 	Items     []string
 }
 
+// Note 는 사람 노트 판정(board.HumanNoteAct · board.TurnResponse)에 넣는 판단 꼴이다 - 제목 · 본문(앞 judgmentLineRead 글자) · 세션.
+func (j TimelineJudgment) Note() model.Judgment {
+	return model.Judgment{ID: j.ID, Kind: j.Kind, At: j.At, Title: j.Title, Body: j.Body, SessionID: j.SessionID}
+}
+
 // TimelineRead 는 타임라인 한 장의 원장 재료를 **한 읽기 트랜잭션**에서 읽은 것이다. Spans 는 기간과 겹치는 구간(이 프로젝트 모든 카드 -
 // 거른 카드 밖은 서비스가 「읽은 장 밖」으로 센다), Landings 는 기간 안에 ok 로 닫힌 랜딩(SpansErr 와 같은 축 - 같은 접기), Judgments 는
 // 최신 먼저다. 축 실패는 그 축의 오류 칸이다. Sessions 는 거른 카드의 구간 · 카드를 쥔 랜딩 · 판단이 가리킨 세션의 행이다(없는 세션은 Found
@@ -328,71 +333,18 @@ type TimelineRead struct {
 	Sessions     map[string]BoardSession
 }
 
-// Timeline 은 타임라인 한 장을 읽는다: ok 로 닫힌 랜딩 줄 행 → 선점 이력(창 앞 · 창 안 - 문장 하나)을 접으며 랜딩 자리에서 그 세션의 카드를
-// 잡아 구간 · 랜딩(보조 축 timeline_spans) → 판단(보조 축 timeline_judgments) → 가리킨 세션. 기간 끝은 원장 표기로 정확해야 한다(ExactStamp -
-// 아니면 PeriodBoundError).
+// Timeline 은 타임라인 한 장을 읽는다: 원장 재료(readTimelineAxes - 랜딩 · 구간 · 판단) → 가리킨 세션. 기간 끝은 원장 표기로 정확해야 한다
+// (ExactStamp - 아니면 PeriodBoundError).
 func (s *Store) Timeline(ctx context.Context, in TimelineQuery) (TimelineRead, error) {
-	for _, b := range []struct {
-		name string
-		at   time.Time
-	}{{"시작", in.Start}, {"끝", in.End}} {
-		if !ExactStamp(b.at) {
-			return TimelineRead{}, &PeriodBoundError{Bound: b.name}
-		}
+	if err := in.checkBounds(); err != nil {
+		return TimelineRead{}, err
 	}
-	if !in.Start.Before(in.End) {
-		return TimelineRead{}, &PeriodBoundError{Bound: "시작"}
-	}
-	keep := make(map[string]bool, len(in.Items))
-	for _, id := range in.Items {
-		keep[id] = true
-	}
-	start, end := fmtTime(in.Start), fmtTime(in.End)
+	keep := in.keep()
 	var out TimelineRead
 	err := s.readTx(ctx, func(q *txConn) error {
-		aside := &Tx{tx: q, ctx: ctx, s: s}
-		serr, err := s.readAside(aside, AxisTimelineSpans, func() error {
-			out.Spans, out.Landings = nil, nil
-			landings, err := readTimelineLandings(ctx, q, in.Project, start, end)
-			if err != nil {
-				return err
-			}
-			fold := newClaimFold(nil) // 모든 카드를 접는다 - 읽은 장 밖 카드의 구간은 서비스가 센다
-			next := 0
-			land := func(upto *time.Time) { // upto 와 같거나 앞의 랜딩을 지금 접은 상태로 잡는다(nil 이면 남은 것 전부)
-				for ; next < len(landings) && (upto == nil || !landings[next].At.After(*upto)); next++ {
-					l := landings[next]
-					l.Items = fold.heldBy(l.SessionID, keep)
-					out.Landings = append(out.Landings, l)
-				}
-			}
-			c := claimRowCap{split: start, seed: TimelineSeedRows, window: TimelineWindowRows,
-				seedOver: "창 앞 선점 이력이 상한(%d)을 넘었다 - 기간을 좁혀도 줄지 않는다(그 프로젝트의 선점 이력 길이다)"}
-			if err := readClaimHistory(ctx, q, in.Project, end, c, func(e claimEvent) error {
-				land(&e.At)
-				return fold.step(e)
-			}); err != nil {
-				return err
-			}
-			land(nil)
-			out.Spans = spansInWindow(fold.spans(), in.Start)
-			return nil
-		})
-		if err != nil {
+		var err error
+		if out, err = s.readTimelineAxes(&Tx{tx: q, ctx: ctx, s: s}, q, in, keep); err != nil {
 			return err
-		}
-		if serr != nil {
-			out.Spans, out.Landings, out.SpansErr = nil, nil, fmt.Errorf("선점 구간 · 랜딩 읽기 실패: %w", serr)
-		}
-		jerr, err := s.readAside(aside, AxisTimelineJudgments, func() (rerr error) {
-			out.Judgments, rerr = readTimelineJudgments(ctx, q, in.Project, in.Items, start, end)
-			return rerr
-		})
-		if err != nil {
-			return err
-		}
-		if jerr != nil {
-			out.Judgments, out.JudgmentsErr = nil, fmt.Errorf("판단 읽기 실패: %w", jerr)
 		}
 		ids := map[string]bool{}
 		for _, sp := range out.Spans {
@@ -413,6 +365,85 @@ func (s *Store) Timeline(ctx context.Context, in TimelineQuery) (TimelineRead, e
 	})
 	if err != nil {
 		return TimelineRead{}, err
+	}
+	return out, nil
+}
+
+// checkBounds 는 기간의 두 끝이 원장 표기로 정확하고(ExactStamp) 시작이 끝 앞인가다. 아니면 PeriodBoundError 다(질의 전에 거절).
+func (in TimelineQuery) checkBounds() error {
+	for _, b := range []struct {
+		name string
+		at   time.Time
+	}{{"시작", in.Start}, {"끝", in.End}} {
+		if !ExactStamp(b.at) {
+			return &PeriodBoundError{Bound: b.name}
+		}
+	}
+	if !in.Start.Before(in.End) {
+		return &PeriodBoundError{Bound: "시작"}
+	}
+	return nil
+}
+
+// keep 은 거른 카드 id 집합이다.
+func (in TimelineQuery) keep() map[string]bool {
+	keep := make(map[string]bool, len(in.Items))
+	for _, id := range in.Items {
+		keep[id] = true
+	}
+	return keep
+}
+
+// readTimelineAxes 는 기간 안 원장 재료를 읽기 트랜잭션 q 에서 읽는다: ok 로 닫힌 랜딩 줄 행 → 선점 이력(창 앞 · 창 안 - 문장 하나)을 접으며
+// 랜딩 자리에서 그 세션의 거른 카드(keep)를 잡아 구간 · 랜딩(보조 축 timeline_spans) → 판단(보조 축 timeline_judgments). 타임라인과
+// 대시보드(Dashboard - 날마다 랜딩 · 판단 수)가 이 하나를 부른다: 랜딩의 정본(ok 로 닫힌 줄 행)과 카드 잡기가 두 벌이 되지 않게. 축 실패는
+// 그 축의 오류 칸이고, 저장점 자체의 실패 · 취소만 반환 오류다(readAside).
+func (s *Store) readTimelineAxes(aside *Tx, q *txConn, in TimelineQuery, keep map[string]bool) (TimelineRead, error) {
+	ctx := aside.ctx
+	start, end := fmtTime(in.Start), fmtTime(in.End)
+	var out TimelineRead
+	serr, err := s.readAside(aside, AxisTimelineSpans, func() error {
+		out.Spans, out.Landings = nil, nil
+		landings, err := readTimelineLandings(ctx, q, in.Project, start, end)
+		if err != nil {
+			return err
+		}
+		fold := newClaimFold(nil) // 모든 카드를 접는다 - 읽은 장 밖 카드의 구간은 서비스가 센다
+		next := 0
+		land := func(upto *time.Time) { // upto 와 같거나 앞의 랜딩을 지금 접은 상태로 잡는다(nil 이면 남은 것 전부)
+			for ; next < len(landings) && (upto == nil || !landings[next].At.After(*upto)); next++ {
+				l := landings[next]
+				l.Items = fold.heldBy(l.SessionID, keep)
+				out.Landings = append(out.Landings, l)
+			}
+		}
+		c := claimRowCap{split: start, seed: TimelineSeedRows, window: TimelineWindowRows,
+			seedOver: "창 앞 선점 이력이 상한(%d)을 넘었다 - 기간을 좁혀도 줄지 않는다(그 프로젝트의 선점 이력 길이다)"}
+		if err := readClaimHistory(ctx, q, in.Project, end, c, func(e claimEvent) error {
+			land(&e.At)
+			return fold.step(e)
+		}); err != nil {
+			return err
+		}
+		land(nil)
+		out.Spans = spansInWindow(fold.spans(), in.Start)
+		return nil
+	})
+	if err != nil {
+		return TimelineRead{}, err
+	}
+	if serr != nil {
+		out.Spans, out.Landings, out.SpansErr = nil, nil, fmt.Errorf("선점 구간 · 랜딩 읽기 실패: %w", serr)
+	}
+	jerr, err := s.readAside(aside, AxisTimelineJudgments, func() (rerr error) {
+		out.Judgments, rerr = readTimelineJudgments(ctx, q, in.Project, in.Items, start, end)
+		return rerr
+	})
+	if err != nil {
+		return TimelineRead{}, err
+	}
+	if jerr != nil {
+		out.Judgments, out.JudgmentsErr = nil, fmt.Errorf("판단 읽기 실패: %w", jerr)
 	}
 	return out, nil
 }

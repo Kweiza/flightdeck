@@ -420,6 +420,18 @@ that the open bars and the latest are kept and the screen says how many were lef
 idle. The same read as JSON is
 `GET /ui/timeline.json?project=<project>&span=7d` (the kanban's filter keys, period `span` and end `end`).
 
+「대시보드」 (dashboard, `?page=dashboard`) in the header counts the same filtered cards as four tiles and four charts. The tiles are
+open · running · human turn · blocked (open cards whose last judgment is blocked); clicking a tile opens the table view with that filter
+(blocked opens the open cards sorted by latest judgment, and the dashboard lists the blocked cards itself). The charts are the human-turn
+response time (from entering the human turn to the first choose, done, comment or move to another column on that card by a person; p50 and
+p90 per entry day) · landings per day (landings that finished ok) · judgments per day by kind · machines with a stale signal and
+subproject drift counts right now. The period is 7 · 14 (default) · 30 · 90 days and days break at the browser's time zone. The numbers
+are counted on read. A chart that could not be read shows 「미확인」 (unknown) and a failure line, not zero. Hovering a chart (tapping on a
+phone) shows that day's numbers, and 「표로 보기」 (as a table) shows the same numbers as a table. The dashboard is not saved as a view (save
+filters from the kanban, the table or the timeline). The same read as JSON is
+`GET /ui/stats.json?project=<project>&days=14&tz=America/New_York` (the kanban's filter keys, days `days` and time zone `tz`). Details are in
+DESIGN "서버 보드", "대시보드".
+
 The tab bar above the kanban, the table and the timeline holds 「내 차례」 (my turn, the first tab) · 「전체」 (all) · saved views · 「보기 저장」 (save
 view) · 「탭 관리」 (manage tabs). Save the current screen under a name as just for you or shared (everyone who sees the project); a tab
 brings back its filters · page · columns · sort · grouping. Change something on a tab and 「바뀜」 (changed) appears with 「되돌리기」 (revert)

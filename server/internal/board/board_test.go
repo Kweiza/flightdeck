@@ -273,6 +273,35 @@ func TestTurnActIsChooseOrDone(t *testing.T) {
 	}
 }
 
+// TestTurnResponseIsAHumanNoteButNotTheEntry 는 지표 V1 의 응답이 사람 노트 전부(옛 길의 모르는 꼴 포함)이되 「사람 차례로 옮김」은 아닌지
+// 잰다 - 그 노트는 진입 자신의 자취다. 다른 열로 옮김은 응답이다(사람이 카드를 사람 차례에서 꺼냈다).
+func TestTurnResponseIsAHumanNoteButNotTheEntry(t *testing.T) {
+	t0 := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC)
+	session := note("j-8", NoteTitle(CommentTitle), "세션이 쓴 댓글", t0)
+	session.SessionID = "s-1"
+	into := MovePrefix + ColumnNames[ColumnHuman]
+	cases := []struct {
+		name string
+		j    model.Judgment
+		want bool
+	}{
+		{"고르기", note("j-1", ChoiceTitle("가"), ChoicePrefix+"가", t0), true},
+		{"했어", note("j-2", NoteTitle(DoneText), DoneText, t0), true},
+		{"댓글", note("j-3", NoteTitle(CommentTitle), "봤다", t0), true},
+		{"대기로 옮김", note("j-4", NoteTitle(MovePrefix+"대기"), MovePrefix+"대기", t0), true},
+		{"진행 중으로 옮김", note("j-5", NoteTitle(MovePrefix+"진행 중"), MovePrefix+"진행 중", t0), true},
+		{"사람 차례로 옮김(진입 자신)", note("j-6", NoteTitle(into), into, t0), false},
+		{"손으로 쓴 노트(옛 길)", note("j-7", NoteMark+" 메모", "아무 글", t0), true},
+		{"세션 노트", session, false},
+		{"사람 노트 아님", note("j-9", "그냥 판단", "글", t0), false},
+	}
+	for _, c := range cases {
+		if got := TurnResponse(c.j); got != c.want {
+			t.Errorf("%s: TurnResponse = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // TestViewOfReadsOneSnapshot 는 상세 표지가 열 · 사람 상태 · 세대 · 이 세대의 동작 · 고른 보기를 같은 입력에서 읽는지 잰다. 고른
 // 보기는 이 세대의 동작이 남긴 노트(HumanTurn.Note)에서만 읽는다.
 func TestViewOfReadsOneSnapshot(t *testing.T) {

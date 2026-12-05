@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"html/template"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/lang"
 )
@@ -51,7 +53,8 @@ func newBoardDoc(l lang.Lang, plaintext bool) boardDoc {
 
 // BoardCSP 는 보드 문서의 Content-Security-Policy 다. 인라인 스크립트 · 스타일이 한 덩이씩이 아니면 죽는다(기동 때 - 요청 때가 아니라).
 //
-// ★ connect-src 'self' - 읽기 · SSE 는 같은 출처뿐이다. form-action 'self' - 로그아웃 폼. default-src 'none' 이라 그림 · 글꼴은 안 불린다.
+// ★ connect-src 'self' - 읽기 · SSE 는 같은 출처뿐이다. form-action 'self' - 로그아웃 폼. img-src 'self' - 그림은 이 서버의 ui/img(serveImage)
+// 뿐이다. default-src 'none' 이라 글꼴은 안 불린다.
 // ★ frame-src http: https: - 카드의 미리보기 틀(규약 줄 `미리보기:` 의 주소는 프로젝트마다 다른 서버라 원천을 못 박는다). data: · blob: ·
 // javascript: 는 원천 목록 밖이다. 틀은 보드 스크립트의 한 자리(frameEl)만 짓고 sandbox 를 늘 달며, 사람이 [여기서 열기]를 누른 뒤에만 싣는다.
 // 교차 출처 격리(COOP · COEP)는 그대로다 - 보드가 보안 문맥(TLS · 루프백)이면 미리보기 서버가 COEP 와 Cross-Origin-Resource-Policy: cross-origin 을
@@ -97,4 +100,53 @@ func (h *handler) board(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Security-Policy", csp)
 	h.writeHTML(r, w, h.boardDoc.body, http.StatusOK, "GET /", boardSurface)
+}
+
+// BoardImageDir 은 보드 그림의 자리다(files 안 - 대시보드 타일 넷 · 빈 상태). 이 자리에 실린 PNG 가 곧 허용 목록이다 - 보드 스크립트의
+// DASH_IMAGES 와 시험이 맞댄다.
+const BoardImageDir = "assets/board/img"
+
+// boardImage 는 그림 한 장이다(내용 · 내용에서 잰 ETag).
+type boardImage struct {
+	body []byte
+	etag string
+}
+
+// boardImages 는 그림 이름(확장자를 뺀) → 그림이다. 기동 때 한 번 읽는다(못 읽으면 죽는다 - 요청 때가 아니라).
+var boardImages = loadBoardImages()
+
+func loadBoardImages() map[string]boardImage {
+	ents, err := files.ReadDir(BoardImageDir)
+	if err != nil {
+		panic("보드 그림 자리를 못 읽었다: " + err.Error())
+	}
+	out := map[string]boardImage{}
+	for _, e := range ents {
+		name, ok := strings.CutSuffix(e.Name(), ".png")
+		if !ok || e.IsDir() {
+			continue
+		}
+		b, err := files.ReadFile(BoardImageDir + "/" + e.Name())
+		if err != nil {
+			panic("보드 그림을 못 읽었다: " + err.Error())
+		}
+		sum := sha256.Sum256(b)
+		out[name] = boardImage{body: b, etag: `"` + hex.EncodeToString(sum[:12]) + `"`}
+	}
+	return out
+}
+
+// serveImage 는 GET /ui/img/{name} 이다: name 이 「<실린 그림 이름>.png」면 그 PNG(조건부 요청은 ETag 로 304), 그 밖은 404 다(경로를 되비추지
+// 않는다 - notFound). 캐시 금지 · nosniff 머리는 앞선 화면 머리(api.ScreenHeaders)가 단다 - 보드 스크립트는 그림 요소를 한 번 지어 다시 그릴
+// 때 옮겨 쓴다(읽기마다 다시 받지 않는다).
+func (h *handler) serveImage(w http.ResponseWriter, r *http.Request) {
+	name, ok := strings.CutSuffix(r.PathValue("name"), ".png")
+	img, found := boardImages[name]
+	if !ok || !found {
+		h.notFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("ETag", img.etag)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(img.body))
 }

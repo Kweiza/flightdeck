@@ -124,6 +124,15 @@ func TestUIQueryFiltersMatchTheOldScreen(t *testing.T) {
 		if !slices.Equal(gotBoard, want) || !slices.Equal(gotQuery, want) {
 			t.Errorf("%s: board.json %v · query.json %v - 옛 화면 뜻 %v", c.name, gotBoard, gotQuery, want)
 		}
+		// 네 보기(칸반 · 표 · 타임라인 · 대시보드)가 같은 거르기로 같은 카드 집합을 낸다 - 타임라인 · 대시보드는 끝남을 500 장까지 읽으므로 표도
+		// 그만큼(done=500)으로 맞댄다. 대시보드의 타일 수는 그 집합에서 센 수다(statsTilesMatch).
+		wide, vw := u.queryIDs(t, "/ui/query.json"+base+"&done=500"+suffix, u.aliceWeb)
+		gotTimeline, _ := u.queryIDs(t, "/ui/timeline.json"+base+suffix, u.aliceWeb)
+		gotStats, vs := u.queryIDs(t, "/ui/stats.json"+base+suffix, u.aliceWeb)
+		if !slices.Equal(wide, want) || !slices.Equal(gotTimeline, want) || !slices.Equal(gotStats, want) {
+			t.Errorf("%s: query.json(done=500) %v · timeline.json %v · stats.json %v - 옛 화면 뜻 %v", c.name, wide, gotTimeline, gotStats, want)
+		}
+		u.statsTilesMatch(t, c.name, vs, vw)
 		for _, k := range []string{"counts", "labels", "done_read"} {
 			if !jsonEqual(vb[k], all[k]) || !jsonEqual(vq[k], all[k]) {
 				t.Errorf("%s: 거르기 전 값 %s 가 바뀌었다: %v · %v - %v", c.name, k, vb[k], vq[k], all[k])

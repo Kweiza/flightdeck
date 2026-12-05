@@ -54,6 +54,7 @@ const (
 	// 거르기 · 질의 한 장과 저장된 보기 · 탭 자리(page 의 보기 탭 줄 - 표 · 타임라인 · 대시보드가 같은 질의를 읽는다)다.
 	uiQueryPath     = "/ui/query.json"
 	uiTimelinePath  = "/ui/timeline.json"
+	uiStatsPath     = "/ui/stats.json"
 	uiViewsJSONPath = "/ui/views.json"
 	uiViewsPath     = "/ui/views"
 	uiViewPrefsPath = "/ui/view-prefs"
@@ -638,6 +639,44 @@ func (s *server) handleUITimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := s.svc.Timeline(r.Context(), service.TimelineInput{Filter: f, Span: span, End: end})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, view)
+}
+
+// handleUIStats 는 대시보드 한 장이다(/ui/stats.json - 칸반 · 표 · 타임라인과 같은 거르기 · 같은 카드 집합). 거르기 밖 칸은 둘이다: days(기간
+// 날 수 1~90, 없으면 14)와 tz(날 경계의 IANA 시간대, 없으면 UTC). 기간은 tz 의 (오늘 - (days-1)) 날 자정부터 지금까지다. 못 읽은 값은 400
+// bad_period 다(기본값으로 접지 않는다 - 타임라인 기간과 같은 한 값 규칙).
+func (s *server) handleUIStats(w http.ResponseWriter, r *http.Request) {
+	query, ok := s.boardRawQuery(w, r, "대시보드")
+	if !ok {
+		return
+	}
+	rawDays, _, err := timelinePeriodValue(query, "days")
+	days := 0
+	if err == nil {
+		days, err = service.ParseStatsDays(rawDays)
+	}
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_period", err.Error(), "예: days=7 · days=14 · days=90"))
+		return
+	}
+	rawZone, _, err := timelinePeriodValue(query, "tz")
+	var zone *time.Location
+	if err == nil {
+		zone, err = service.ParseStatsZone(rawZone)
+	}
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_period", err.Error(), "예: tz=Asia/Seoul · tz=UTC · tz=America/New_York"))
+		return
+	}
+	f, ok := s.boardFilterOf(w, r, query, "days", "tz")
+	if !ok {
+		return
+	}
+	view, err := s.svc.Dashboard(r.Context(), service.DashboardInput{Filter: f, Days: days, Zone: zone})
 	if err != nil {
 		s.fail(w, r, err)
 		return

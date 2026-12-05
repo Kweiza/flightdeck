@@ -70,6 +70,8 @@ var eventPlanStatements = []eventPlanStatement{
 	{"ConversationLifecycle 카드 하나", convFinishesSQL("?"), "'p03', 's3', " + planWindowStart, planWindow, true},
 	{"ConversationLifecycle 카드 셋", convFinishesSQL("?,?,?"), "'p03', 's3', 's23', 's43', " + planWindowStart, planWindow, true},
 	{"선점 이력(ClaimHolderAt · 타임라인)", claimHistorySQL, "'p03', '2026-01-02T00:00:00.000000Z', 250001", planClaimHistory, false},
+	{"사람 차례 진입 창(대시보드)", humanTurnWindowSQL, "'p03', " + planWindowStart + ", '2026-01-02T00:00:00.000000Z', 20001",
+		planProjectKindOrWindow, false},
 }
 
 // seedProjectKindEvents 는 프로젝트 스물에 걸친 합성 이벤트를 넣는다: 대부분 세션 박동 · 처방이고 마무리 · 추가는 드물다.

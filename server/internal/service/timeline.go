@@ -268,7 +268,7 @@ func timelineCompose(cards []KanbanCard, readSet map[string]bool, read store.Tim
 		p := TimelinePoint{Kind: TimelinePointJudgment, Key: j.ID, At: j.At, Items: j.Items, JudgmentKind: j.Kind, Session: j.SessionID,
 			Author: j.Author, Via: j.Via,
 			Line: kanbanJudgmentLine(store.BoardJudgmentLine{ID: j.ID, Kind: j.Kind, At: j.At, Title: j.Title, Body: j.Body}, true).Line}
-		if p.Act = board.HumanNoteAct(model.Judgment{Title: j.Title, Body: j.Body, SessionID: j.SessionID}); p.Act != "" {
+		if p.Act = board.HumanNoteAct(j.Note()); p.Act != "" {
 			p.Kind = TimelinePointHuman
 		}
 		v.Points = append(v.Points, p)

@@ -175,7 +175,7 @@ func TestBoardPathsAreRelative(t *testing.T) {
 	for _, rel := range []string{`"ui/projects.json"`, `"ui/board.json?project="`, `"ui/item.json?project="`, `"events?project="`,
 		`"ui/act"`, `"ui/assign"`, `"ui/add"`, `"ui/project-view"`, `"ui/progress.json?project="`, `"ui/judgments.json?project="`,
 		`"ui/reclaim"`, `"ui/lane-release"`, `"ui/drop"`, `"ui/decisions.json?project="`, `"ui/parent"`, `"ui/subprojects.json?project="`,
-		`"ui/subprojects"`, `"ui/timeline.json?"`, `href="device"`, `href="admin"`,
+		`"ui/subprojects"`, `"ui/timeline.json?"`, `"ui/stats.json?"`, `"ui/img/"`, `href="device"`, `href="admin"`,
 		`action="logout"`} {
 		mustContain(t, doc, rel, "보드가 부르는 상대 경로가 없다")
 	}
@@ -354,6 +354,84 @@ var boardChecklistSeventh = []boardRow{
 
 func TestBoardChecklistSeventhPass(t *testing.T) { checkBoardRows(t, boardChecklistSeventh) }
 
+// boardChecklistEighth 는 점검표의 8차(대시보드) 몫이다. 카드 집합 · 타일 수 · 타일의 표 질의 · 차트의 수는 서버(service.Dashboard -
+// buildBoardQuery 와 같은 거르기, V1 은 service.HumanTurnWaits)가 싣고, 축 · 띠 · 막대 · 선의 자리는 화면 한 곳(P.dayBands · yOf · barPath ·
+// stackSegs · linePath)이 한다. 그림은 ui/img 의 파일뿐이다(serveImage - 이름 목록은 TestBoardImagesAreTheScriptList).
+var boardChecklistEighth = []boardRow{
+	{"대시보드: 머리 단추 · 날 수 칸 · 날 수 · 시간대까지 실은 질의 · 기간 거절 · 보기로 저장 안 함", []string{`data-page="dashboard"`, `id="dashboard"`,
+		`id="dashbar"`, `id="ddays"`, `id="dwin"`, `"ui/stats.json?"`, "P.dashDayOptions(d)", "S.dperiod = P.dashPeriodPairs(days)",
+		"dperiod: A0.dperiod, tz: browserZone()", `(S.page === "timeline" || S.page === "dashboard") && P.periodRefused(r)`, "dashResetBtn()",
+		"P.DASH_NO_SAVE", `$("dashboard").classList.add("stale")`},
+		[]string{"period", "days", "tz", "start", "day_starts", "viewer", "labels", "branches", "failures"}},
+	{"타일 넷(그림 · 수 · 이름) → 그 거르기의 표 · 모름 ≠ 0 · 빈 상태 그림 · 막힌 카드 목록", []string{"P.tileAddress(t)", "openAddress(addr)",
+		"if (project === S.project) openAddress(addr)", "P.tileCount(t)", `imgEl("tile-" + t.key)`, `imgEl("empty")`, "P.statsEmpty(v)", "P.emptyFixes(v, S.mine)",
+		`"ui/img/" + name + ".png"`, "openerEl({ project: project, id: c.id }, c.title)", "paintCardsHead(v, box, v.failures)"},
+		[]string{"tiles", "key", "count", "query", "cards", "blocked", "more", "title", "line", "at"}},
+	{"차트 넷: 사람 차례 응답(p50 · p90 선) · 날마다 랜딩(막대) · 날마다 판단(종류별 쌓기) · 낡은 기기 · 서브 프로젝트(가로 막대) · 툴팁 · 표로 보기 · 모름",
+		[]string{"P.turnSeries(v.turns)", "P.linePath(pts)", "P.barPath(b.cx - b.bw / 2, y, b.bw, f.h - f.b - y, P.CHART.round)",
+			"P.stackSegs(c, max, f)", "P.staleGroups(v)", "P.hbarPath(f.l, y, w, bh, P.CHART.round)", `P.chartTip("turns", v, i)`,
+			`P.chartTable("judgments", v)`, `"표로 보기"`, "unknownChart(title)", "createElementNS(SVGNS, tag)", ".c0 { --c: var(--s0); }",
+			"--s0:#257de0", "--s0:#338ced"},
+		[]string{"turns", "entries", "answered", "unanswered", "p50", "p90", "n", "landings", "unmatched", "judgments", "series", "machines",
+			"threshold_s", "stale", "fresh", "unknown", "cards_unknown", "list", "machine", "state", "subprojects", "defined", "warn", "pending"}},
+	{"폰 너비(타일 둘씩 · 차트 한 줄 · 좁은 틀)", []string{".tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+		".charts { grid-template-columns: minmax(0, 1fr); }", `P.CHART[S.narrow ? "narrow" : "wide"]`, `if (S.page === "dashboard") renderDashboard();`}, nil},
+}
+
+func TestBoardChecklistEighthPass(t *testing.T) { checkBoardRows(t, boardChecklistEighth) }
+
+// TestBoardImagesAreTheScriptList 는 보드 그림의 허용 목록을 잰다: 이 꾸러미가 싣는 PNG(BoardImageDir)와 보드 스크립트의 DASH_IMAGES 가 같은
+// 이름 집합이고, GET /ui/img/<이름>.png 가 그 PNG 를 image/png · ETag 로 내며(같은 ETag 면 304), 목록 밖 이름 · 꼴 밖 경로는 404 다(경로를
+// 되비추지 않는다).
+func TestBoardImagesAreTheScriptList(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	m := regexp.MustCompile(`var DASH_IMAGES = \[([^\]]*)\];`).FindStringSubmatch(scriptOf(t, doc))
+	if m == nil {
+		t.Fatal("보드 스크립트에 DASH_IMAGES 가 없다")
+	}
+	var names []string
+	if err := json.Unmarshal([]byte("["+m[1]+"]"), &names); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 5 || len(boardImages) != len(names) {
+		t.Fatalf("스크립트 그림 %v · 실린 그림 %d장 - 타일 넷 · 빈 상태 하나여야 하고 같은 집합이어야 한다", names, len(boardImages))
+	}
+	h := New(nil)
+	get := func(path string, hdr http.Header) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for k, v := range hdr {
+			req.Header[k] = v
+		}
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, n := range names {
+		img, ok := boardImages[n]
+		if !ok {
+			t.Fatalf("스크립트의 그림 %q 가 꾸러미에 없다", n)
+		}
+		rec := get("/ui/img/"+n+".png", nil)
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || !strings.HasPrefix(rec.Body.String(), "\x89PNG\r\n\x1a\n") ||
+			rec.Body.Len() != len(img.body) || rec.Header().Get("ETag") != img.etag {
+			t.Fatalf("GET %s.png = %d %q %d바이트 ETag %q", n, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len(), rec.Header().Get("ETag"))
+		}
+		if rec := get("/ui/img/"+n+".png", http.Header{"If-None-Match": {img.etag}}); rec.Code != http.StatusNotModified {
+			t.Errorf("같은 ETag 의 GET %s.png = %d - 304 여야 한다", n, rec.Code)
+		}
+	}
+	for _, bad := range []string{"/ui/img/nope.png", "/ui/img/tile-open", "/ui/img/tile-open.PNG", "/ui/img/tile-open.png.png", "/ui/img/.png",
+		"/ui/img/%2e%2e%2fweb.go", "/ui/img/..%2fboard.go"} {
+		rec := get(bad, nil)
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "web.go") || strings.Contains(rec.Body.String(), "nope") {
+			t.Errorf("GET %s = %d %.80q - 404 여야 하고 경로를 되비추지 않아야 한다", bad, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := get("/ui/img/tile-open.png", nil); rec.Code != http.StatusOK {
+		t.Fatal("타일 그림을 못 낸다")
+	}
+}
+
 // boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 · 갈래 관리 · 타임라인 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
 func boardJSONKeys(t *testing.T) map[string]bool {
 	t.Helper()
@@ -399,6 +477,12 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		service.ViewResult{View: &service.ViewRow{}}, service.ViewPrefsResult{},
 		service.TimelineView{Cards: []service.TimelineCard{{}}, Spans: []service.TimelineSpan{{End: &at}}, Points: []service.TimelinePoint{{
 			JudgmentKind: model.JudgmentDecision, Act: "note", Items: []string{"x"}}}, Sessions: []service.TimelineSession{{}}, People: []board.Person{*p},
+			Branches: &service.KanbanBranches{}, Derived: failures},
+		service.DashboardView{Period: service.DashboardPeriod{DayStarts: []string{"2026-01-02"}}, Cards: []service.DashboardCard{{}},
+			Tiles: []service.DashboardTile{{}}, Blocked: &service.DashboardBlocked{Cards: []service.DashboardBlockedCard{{}}},
+			Turns: &service.TurnLatency{Days: []service.TurnDay{{}}}, Landings: &service.DashboardLandings{Days: []int{0}},
+			Judgments: &service.DashboardJudgments{Series: []string{"x"}, Days: [][]int{{0}}},
+			Machines:  service.DashboardMachines{List: []service.DashboardMachine{{SignalAt: &at}}}, Subprojects: &service.DashboardSubprojects{},
 			Branches: &service.KanbanBranches{}, Derived: failures},
 	}
 	raw, err := json.Marshal(v)

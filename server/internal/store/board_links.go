@@ -40,8 +40,8 @@ const liveDependentsSQL = ` FROM item_after a JOIN item i ON i.project = a.proje
 // 프로젝트다(증분 009). 카드 상세의 판단 전문(judgmentsForItem)과 표의 마지막 판단(readLastJudgments)이 이 한 조각을 쓴다.
 const itemJudgmentWhere = `COALESCE(jl.target_project, j.project) = ? AND jl.target_kind = 'item'`
 
-// BoardLinks 는 칸반 카드들의 선행 · 막히는 카드 · 마지막 판단 축이다(BoardAxes.Links 로 물었을 때만 - 안 물었으면 모두 nil). 축마다 따로
-// 실패한다(보조 축 저장점 - readAside).
+// BoardLinks 는 칸반 카드들의 선행 · 막히는 카드(BoardAxes.Links) · 마지막 판단(BoardAxes.LastJudgment) 축이다(물었을 때만 - 안 물은 축은
+// nil). 축마다 따로 실패한다(보조 축 저장점 - readAside).
 type BoardLinks struct {
 	// After 는 카드 id → 그 카드의 선행(원장 seq 순서 - afterOf 와 같다)이다. 선행이 없는 카드는 키가 없다. 좌표를 못 읽었으면 nil 이고
 	// AfterErr 가 찬다(「선행 없음」이 아니라 「모른다」).
@@ -85,10 +85,35 @@ const judgmentLineRead = 400
 // boardLinkBatch 는 마지막 판단 질의 하나에 싣는 카드 id 수다(자식 셈 · 카드 요약과 같은 묶음). 시험이 묶음 경계를 재려고 줄인다.
 var boardLinkBatch = 500
 
-// readBoardLinks 는 카드 cards(프로젝트 project 의 열린 · 선점 · 실은 끝남 카드)의 선행 · 마지막 판단 축을 보조 축 저장점 셋으로 읽는다:
-// 원래 선행 좌표(asideAfterCoords) → 막히는 카드 · 요약(AxisAfter - 좌표를 읽었을 때만) → 마지막 판단. 축 실패는 그 축의 오류 칸이고, 저장점
-// 자체의 실패 · 취소만 반환 오류다(readAside).
-func (s *Store) readBoardLinks(aside *Tx, q dbtx, project string, cards []model.Item, scope FamilyScope) (BoardLinks, error) {
+// readBoardLinks 는 카드 cards(프로젝트 project 의 열린 · 선점 · 실은 끝남 카드)의 선행 · 마지막 판단 축 중 axes 가 물은 것을 보조 축 저장점
+// 셋으로 읽는다: 원래 선행 좌표(asideAfterCoords) → 막히는 카드 · 요약(AxisAfter - 좌표를 읽었을 때만) → 마지막 판단. 축 실패는 그 축의
+// 오류 칸이고, 저장점 자체의 실패 · 취소만 반환 오류다(readAside).
+func (s *Store) readBoardLinks(aside *Tx, q dbtx, project string, cards []model.Item, axes BoardAxes) (BoardLinks, error) {
+	var out BoardLinks
+	if axes.Links {
+		var err error
+		if out, err = s.readBoardAfterAxis(aside, q, project, cards, axes.Scope); err != nil {
+			return BoardLinks{}, err
+		}
+	}
+	if !axes.LastJudgment {
+		return out, nil
+	}
+	jerr, err := s.readAside(aside, AxisLastJudgment, func() (rerr error) {
+		out.LastJudgments, rerr = readLastJudgments(aside.ctx, q, project, cards)
+		return rerr
+	})
+	if err != nil {
+		return BoardLinks{}, err
+	}
+	if jerr != nil {
+		out.LastJudgments, out.JudgmentErr = nil, fmt.Errorf("마지막 판단 읽기 실패: %w", jerr)
+	}
+	return out, nil
+}
+
+// readBoardAfterAxis 는 선행 축(선행 좌표 → 막히는 카드 · 요약)이다 - readBoardLinks 의 앞 두 저장점.
+func (s *Store) readBoardAfterAxis(aside *Tx, q dbtx, project string, cards []model.Item, scope FamilyScope) (BoardLinks, error) {
 	ctx := aside.ctx
 	var out BoardLinks
 	cerr, err := s.readAside(aside, asideAfterCoords, func() (rerr error) {
@@ -114,16 +139,6 @@ func (s *Store) readBoardLinks(aside *Tx, q dbtx, project string, cards []model.
 		if aerr != nil {
 			out.Briefs, out.Dependents, out.AfterErr = nil, nil, fmt.Errorf("선행 · 막히는 카드 읽기 실패: %w", aerr)
 		}
-	}
-	jerr, err := s.readAside(aside, AxisLastJudgment, func() (rerr error) {
-		out.LastJudgments, rerr = readLastJudgments(ctx, q, project, cards)
-		return rerr
-	})
-	if err != nil {
-		return BoardLinks{}, err
-	}
-	if jerr != nil {
-		out.LastJudgments, out.JudgmentErr = nil, fmt.Errorf("마지막 판단 읽기 실패: %w", jerr)
 	}
 	return out, nil
 }

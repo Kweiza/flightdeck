@@ -1,0 +1,104 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// 대시보드 읽기(스펙 「서버 보드」 4.14.3 의 3 · 4.14.4 - 숫자는 쌓지 않고 읽을 때 센다).
+//
+// ★ 랜딩 · 판단은 타임라인과 같은 본체(readTimelineAxes)로 읽는다 - 「날마다 랜딩 수」의 정본(ok 로 닫힌 줄 행)과 그 랜딩을 카드에 잡는
+//   접기가 두 벌이 되지 않게. 대시보드가 더 읽는 것은 사람 차례 진입 기록 하나다(지표 V1 의 시작).
+
+// AxisDashboardTurns 는 대시보드의 사람 차례 진입 축 이름이다(실패하면 그 축만 빈다 - Derived 실패 한 줄).
+const AxisDashboardTurns = "dashboard_turns"
+
+// DashboardTurnRows 는 창 안 사람 차례 진입 기록을 읽는 상한이다. 넘으면 그 축은 실패다(일부만 센 응답 시간을 「전부」인 척 내지 않는다).
+// 시험이 경계를 재려고 줄인다.
+var DashboardTurnRows = 20_000
+
+// humanTurnWindowSQL 은 프로젝트의 사람 차례 진입 기록 중 기간 [start, end) 안의 것이다(id 순 - 이벤트 추가는 전역 쓰기 잠금 아래라 id 가
+// 커밋 순서다). kind 는 글자 그대로 적는다(부분 인덱스 · 일반 계획 규칙 - humanTurnEntrySQL 의 ★). 항목은 Go 가 payload 에서 읽는다.
+// 기존 색인(event_by_project_kind 의 (project, kind) 범위 또는 event_by_kind 의 (kind, at) 창 범위)을 탄다 - 진입은 카드가 사람 차례에
+// 들어갈 때 하나라 드물다(TestEventPlanStatementsHoldTheirPlan).
+const humanTurnWindowSQL = `SELECT id, at, payload FROM event
+	WHERE project = ? AND kind = 'item.human_turn' AND at >= ? AND at < ?
+	ORDER BY id LIMIT ?`
+
+// HumanTurnEntry 는 카드 하나가 사람 차례에 들어간 기록 하나다(EventItemHumanTurn - 꼬리표 쓰기와 같은 Tx).
+type HumanTurnEntry struct {
+	ID   int64
+	At   time.Time
+	Item string
+}
+
+// DashboardRead 는 대시보드 한 장의 원장 재료를 **한 읽기 트랜잭션**에서 읽은 것이다: 타임라인 재료(Landings · Judgments 와 그 축 실패 -
+// Sessions 는 안 읽는다)와 거른 카드의 사람 차례 진입(Turns, id 순 - 못 읽으면 TurnsErr).
+type DashboardRead struct {
+	TimelineRead
+	Turns    []HumanTurnEntry
+	TurnsErr error
+}
+
+// Dashboard 는 대시보드 한 장의 원장 재료를 읽는다(기간 [Start, End), 거른 카드 Items). 기간 끝은 원장 표기로 정확해야 한다(PeriodBoundError).
+func (s *Store) Dashboard(ctx context.Context, in TimelineQuery) (DashboardRead, error) {
+	if err := in.checkBounds(); err != nil {
+		return DashboardRead{}, err
+	}
+	keep := in.keep()
+	var out DashboardRead
+	err := s.readTx(ctx, func(q *txConn) error {
+		aside := &Tx{tx: q, ctx: ctx, s: s}
+		var err error
+		if out.TimelineRead, err = s.readTimelineAxes(aside, q, in, keep); err != nil {
+			return err
+		}
+		terr, err := s.readAside(aside, AxisDashboardTurns, func() (rerr error) {
+			out.Turns, rerr = readHumanTurnEntries(ctx, q, in.Project, keep, fmtTime(in.Start), fmtTime(in.End))
+			return rerr
+		})
+		if err != nil {
+			return err
+		}
+		if terr != nil {
+			out.Turns, out.TurnsErr = nil, fmt.Errorf("사람 차례 진입 읽기 실패: %w", terr)
+		}
+		return nil
+	})
+	if err != nil {
+		return DashboardRead{}, err
+	}
+	return out, nil
+}
+
+// readHumanTurnEntries 는 프로젝트 project 의 기간 [start, end) 안 사람 차례 진입 중 거른 카드(keep)의 것이다(id 순). 행이
+// DashboardTurnRows 를 넘거나 payload 의 항목을 못 읽으면 오류다 - 어느 카드의 진입인지 모르는 행을 빼고 세면 「없음」으로 접는 것이다.
+func readHumanTurnEntries(ctx context.Context, q Reader, project string, keep map[string]bool, start, end string) ([]HumanTurnEntry, error) {
+	var out []HumanTurnEntry
+	rows := 0
+	err := eachRow(ctx, q, humanTurnWindowSQL, []any{project, start, end, DashboardTurnRows + 1}, "사람 차례 진입", func(r *rowSet) error {
+		if rows++; rows > DashboardTurnRows {
+			return fmt.Errorf("기간 안 사람 차례 진입이 상한(%d)을 넘었다 - 기간을 좁혀라", DashboardTurnRows)
+		}
+		var id int64
+		var at, payload string
+		if err := r.Scan(&id, &at, &payload); err != nil {
+			return err
+		}
+		item, ok, err := payloadTopString(payload, "item")
+		if err != nil || !ok || item == "" {
+			return fmt.Errorf("사람 차례 진입 기록 %d 의 항목을 못 읽었다", id)
+		}
+		if !keep[item] {
+			return nil
+		}
+		t, err := parseTime(at)
+		if err != nil {
+			return fmt.Errorf("사람 차례 진입 기록 %d 의 시각: %w", id, err)
+		}
+		out = append(out, HumanTurnEntry{ID: id, At: t, Item: item})
+		return nil
+	})
+	return out, err
+}

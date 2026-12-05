@@ -14,7 +14,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-//go:embed *.gohtml assets/board/index.html
+//go:embed *.gohtml assets/board/index.html assets/board/img/*.png
 var files embed.FS
 
 // handler 는 서버 보드 · 계정 화면 한 벌이다.
@@ -62,9 +62,9 @@ func WithPlaintextNotice(on bool) Option {
 
 // Handler 는 서버 보드와 관리 화면의 폼 쓰기를 낸다.
 //
-// 라우트는 넷이다: GET / (서버 보드 - board.go, 칸반 · 진행 · 결정 · 갈래 · 카드 상세 · 화면 쓰기는 api 의 /ui/*) · GET /dashboard (옛 진행 ·
-// 레인 한 장의 주소 - 보드의 진행 화면으로 넘긴다) · GET /projects/{key}/subprojects (갈래 관리 화면 주소 - 보드의 갈래 화면으로 넘긴다) ·
-// POST actions/project-view (관리 화면의 핀 · 보관 폼).
+// 라우트는 다섯이다: GET / (서버 보드 - board.go, 칸반 · 진행 · 결정 · 갈래 · 카드 상세 · 화면 쓰기는 api 의 /ui/*) · GET /ui/img/{name}
+// (보드 그림 - 대시보드 타일 · 빈 상태, board.go 의 serveImage) · GET /dashboard (옛 진행 · 레인 한 장의 주소 - 보드의 진행 화면으로 넘긴다) ·
+// GET /projects/{key}/subprojects (갈래 관리 화면 주소 - 보드의 갈래 화면으로 넘긴다) · POST actions/project-view (관리 화면의 핀 · 보관 폼).
 func Handler(svc *service.Service) http.Handler { return New(svc) }
 
 // New 는 옵션을 받는 생성자다.
@@ -73,6 +73,8 @@ func New(svc *service.Service, opts ...Option) http.Handler {
 	h.mux = http.NewServeMux()
 	h.boardDoc = newBoardDoc(h.lang, h.plaintext)
 	h.mux.HandleFunc("GET /{$}", h.board)
+	// 화면 경로(/ui/)라 api 사슬의 화면 머리 · 쿠키 판정을 탄다 - api 에 안 걸린 /ui/ 요청이 Fallback 으로 여기 온다.
+	h.mux.HandleFunc("GET /ui/img/{name}", h.serveImage)
 	// 글자는 screen.DashboardPath 와 같다 - 라우트 감사가 리터럴만 읽는다.
 	h.mux.HandleFunc("GET /dashboard", h.dashboardMoved)
 	// 글자는 screen.SubprojectsPath 의 꼴과 같다 - 라우트 감사가 리터럴만 읽는다.

@@ -73,7 +73,21 @@ const (
 	// shapeTimeline: 타임라인 - 건강 · 표 전용 축과 세션 브랜치(git 파생)를 안 읽는다. 타임라인은 그 칸을 그리지 않고, 브랜치는 거르기
 	// 사실(board.CardFacts)이 아니라 카드 집합이 같다.
 	shapeTimeline
+	// shapeDashboard: 대시보드 - 건강(서브 프로젝트 낡음 차트)과 마지막 판단(막힘 타일)만 읽는다. 선행 · 막히는 카드와 세션 브랜치는 안 읽는다.
+	shapeDashboard
 )
+
+// axes 는 모양이 읽는 축이다(base - 모든 모양이 같이 쓰는 구조 축 · 범위 · 건강 기한 - 위에 모양마다 켜는 축). 모양마다 축을 정하는 자리는
+// 이 하나다.
+func (sh boardShape) axes(base store.BoardAxes) store.BoardAxes {
+	base.Health = sh == shapeKanban || sh == shapeDashboard
+	base.Links = sh == shapeTable
+	base.LastJudgment = sh == shapeTable || sh == shapeDashboard
+	return base
+}
+
+// sessionBranches 는 모양이 작업 중 세션의 git 브랜치 칸을 그리는가다(칸반 · 표 - 타임라인 · 대시보드는 그 칸이 없다).
+func (sh boardShape) sessionBranches() bool { return sh == shapeKanban || sh == shapeTable }
 
 // boardQuery 는 buildBoardQuery 가 지은 한 장과, 칸반 머리가 이어 쓰는 같은 스냅숏의 재료다.
 type boardQuery struct {
@@ -90,7 +104,7 @@ type boardQuery struct {
 // 스냅숏 → 카드마다 칸반 카드(열 · 표지 · 사람 축 · 내 차례 · 갈래 · 가족 · 선행)를 짓고 거르기 전 수를 센 뒤 거르기. 같은 스냅숏에서 모양(shape)이
 // 그리는 축만 읽는다: 칸반은 낡음 축(store.BoardAxes.Health)을 읽고 표 전용 축은 안 읽는다(칸반은 그 칸을 그리지 않는다 - after · blocks ·
 // last_judgment 는 늘 null 이고 그 축의 실패 줄도 없다). 표(질의 한 장)는 그 반대다. 타임라인은 둘 다 안 읽고 세션 브랜치(git 파생)도 안
-// 돌린다(작업 중 사용자의 브랜치 칸이 빈다 - 타임라인은 그 칸을 그리지 않는다).
+// 돌린다(작업 중 사용자의 브랜치 칸이 빈다 - 타임라인은 그 칸을 그리지 않는다). 대시보드는 건강과 마지막 판단만(boardShape.axes).
 func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape boardShape) (*boardQuery, error) {
 	f := in.Filter
 	if f.UsesMe() && principalOf(ctx).AccountID == "" {
@@ -107,8 +121,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 		return nil, err
 	}
 	done := KanbanDone(in.Done)
-	axes := s.kanbanAxes()
-	axes.Health, axes.Links = shape == shapeKanban, shape == shapeTable
+	axes := shape.axes(s.kanbanAxes())
 	snap, err := s.st.BoardSnapshot(ctx, project, done, axes)
 	if err != nil {
 		return nil, err
@@ -133,7 +146,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 	accounts := boardPersons(snap.Accounts)
 	viewerID, viewer := kanbanViewer(ctx, accounts)
 	var branches map[string]string
-	if len(snap.Claims) > 0 && shape != shapeTimeline { // 브랜치는 선점 세션의 것만 쓴다 - 선점이 없으면 git 파생을 돌릴 까닭이 없다
+	if len(snap.Claims) > 0 && shape.sessionBranches() { // 브랜치는 선점 세션의 것만 쓴다 - 선점이 없으면 git 파생을 돌릴 까닭이 없다
 		branches = s.sessionBranches(ctx, proj, now, d)
 	}
 	match := f

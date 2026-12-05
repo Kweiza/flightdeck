@@ -466,6 +466,8 @@ var ledgerWritingGets = map[string]string{
 	"GET /ui/query.json": boardDeriveRemembers, // 칸반과 같은 질의 함수(buildBoardQuery)다
 	// 타임라인도 같은 질의 함수다 - 타임라인 모양(shapeTimeline)은 브랜치 파생을 안 돌리지만, 호출 그래프는 모양 인자를 모른다(정적).
 	"GET /ui/timeline.json": boardDeriveRemembers,
+	// 대시보드도 같은 질의 함수다(shapeDashboard 도 브랜치 파생을 안 돌린다 - 위와 같은 까닭으로 표에 든다).
+	"GET /ui/stats.json":    boardDeriveRemembers,
 	"GET /ui/item.json":     boardDeriveRemembers,
 	"GET /ui/progress.json": boardDeriveRemembers,
 	"GET /login":            "로그인 코드를 화면 세션으로 바꾼다 - 세션 이전 경로이고 세션을 부르지 않는다",

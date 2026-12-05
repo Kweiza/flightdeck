@@ -851,6 +851,7 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		{http.MethodGet, uiViewsJSONPath, replayAsIs},
 		{http.MethodGet, uiQueryPath, replayAsIs},
 		{http.MethodGet, uiTimelinePath, replayAsIs},
+		{http.MethodGet, uiStatsPath, replayAsIs},
 		{http.MethodGet, "/ui/progress.json", replayAsIs},
 		{http.MethodGet, "/ui/board.json", replayAsIs},
 	} {

@@ -73,9 +73,11 @@ type BoardAxes struct {
 	// 기한이다(readHealth - 0 이면 안 묶는다).
 	Health   bool
 	HealthBy time.Time
-	// Links 는 표 전용 축(선행 좌표 · 선행 요약 · 막히는 카드 · 마지막 판단 - board_links.go)도 읽는가다(질의 한 장 /ui/query.json 만 - 칸반 머리는
-	// 그 칸을 그리지 않아 안 읽는다: 읽고 안 쓰는 축을 지어 내지 않고, 그 축의 실패를 칸반 알림에 싣지 않는다).
-	Links bool
+	// Links 는 표 전용 축(선행 좌표 · 선행 요약 · 막히는 카드 - board_links.go)도 읽는가다(질의 한 장 /ui/query.json 만 - 칸반 머리는 그 칸을
+	// 그리지 않아 안 읽는다: 읽고 안 쓰는 축을 지어 내지 않고, 그 축의 실패를 칸반 알림에 싣지 않는다). LastJudgment 는 카드마다 가장 늦은
+	// 판단(표의 「마지막 판단」 칸 · 대시보드의 막힘 타일 - 같은 읽기)을 읽는가다.
+	Links        bool
+	LastJudgment bool
 }
 
 // BoardBrief 는 카드들이 가리키는 다른 카드 좌표(부모 · 선행 · 막히는 카드) 하나의 요약이다: 범위 밖이면 OutOfScope, 원장에 없으면 Missing
@@ -224,10 +226,8 @@ func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project strin
 		return nil, err
 	}
 	out.Branch = branchAxis(out.Branch, berr)
-	if axes.Links {
-		if out.BoardLinks, err = s.readBoardLinks(aside, q, project, cards, axes.Scope); err != nil {
-			return nil, err
-		}
+	if out.BoardLinks, err = s.readBoardLinks(aside, q, project, cards, axes); err != nil {
+		return nil, err
 	}
 	if !axes.Health || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {
 		return out, nil // 건강을 안 물었거나 정의가 없거나 갈래 재료를 못 읽었으면 건강을 묻지 않는다
