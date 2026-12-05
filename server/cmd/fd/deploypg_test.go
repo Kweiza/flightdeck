@@ -328,7 +328,7 @@ func dropEnvAddedSinceOldLayers(t *testing.T, raw []byte) []byte {
 }
 
 // dropNetworkChangedSinceOldLayers 는 옛 판 뒤에 바뀐 망 칸(최상위 networks.default)을 옛 판 렌더(want)의 것으로 되돌린다 - 먼저 그
-// 칸이 의도한 모양(배포 이름의 고정 이름 `flightdeck-net`, external, 그 밖의 칸 없음)인지 잰다. 옛 판은 compose 프로젝트의 기본 망
+// 칸이 의도한 모양(배포 이름의 고정 이름 `flightdeck-net`, external, 그 밖의 칸은 비었거나 없음)인지 잰다. 옛 판은 compose 프로젝트의 기본 망
 // (`<프로젝트>_default`)이라 판 디렉토리마다 새 망 · 새 게이트웨이였고, FD_TLS=proxy 의 신뢰 주소(게이트웨이)가 갱신마다 어긋났다
 // (compose.yaml 의 networks ★). 옛 판에서 오는 사용자는 그 망을 한 번 만든다(fd-update 3 · README 「Postgres 로 띄우기」 준비 1) - 그
 // 밖의 배치는 옛 판과 같아야 한다. 서비스마다의 망 칸(networks.default: null)은 옛 판과 같다(되돌리지 않는다).
@@ -342,8 +342,18 @@ func dropNetworkChangedSinceOldLayers(t *testing.T, raw, want []byte) []byte {
 		t.Fatalf("옛 판 렌더의 고정본을 못 읽었다: %v", err)
 	}
 	nets, _ := v["networks"].(map[string]any)
-	if got, wantNet := nets["default"], map[string]any{"name": "flightdeck-net", "external": true, "ipam": map[string]any{}}; len(nets) != 1 || !reflect.DeepEqual(got, wantNet) {
-		t.Fatalf("옛 판 뒤에 바뀐 망 칸이 의도한 모양(%v)이 아니다: %v", wantNet, nets)
+	def, _ := nets["default"].(map[string]any)
+	if len(nets) != 1 || def["name"] != "flightdeck-net" || def["external"] != true {
+		t.Fatalf("옛 판 뒤에 바뀐 망 칸이 의도한 모양(이름 flightdeck-net · external)이 아니다: %v", nets)
+	}
+	// 그 밖의 칸은 compose 판마다 내기도 빼기도 한다(external 망의 빈 ipam 따위) - 비었거나 없으면 된다. 값이 있으면 의도 밖의 망 설정이다.
+	for k, x := range def {
+		if k == "name" || k == "external" {
+			continue
+		}
+		if !emptyJSON(x) {
+			t.Fatalf("옛 판 뒤에 바뀐 망 칸 %s 에 값(%v)이 있다 - 이름 · external 밖의 망 설정은 의도하지 않았다", k, x)
+		}
 	}
 	v["networks"] = old["networks"]
 	out, err := json.Marshal(v)
@@ -351,6 +361,23 @@ func dropNetworkChangedSinceOldLayers(t *testing.T, raw, want []byte) []byte {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// emptyJSON 은 JSON 값이 비었는가다(null · false · 빈 글 · 빈 객체 · 빈 배열).
+func emptyJSON(x any) bool {
+	switch v := x.(type) {
+	case nil:
+		return true
+	case bool:
+		return !v
+	case string:
+		return v == ""
+	case map[string]any:
+		return len(v) == 0
+	case []any:
+		return len(v) == 0
+	}
+	return false
 }
 
 // replaceStrings 는 JSON 값 v 의 모든 문자열(키 포함)에서 from 을 to 로 바꾼다.

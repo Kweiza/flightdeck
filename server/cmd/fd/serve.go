@@ -240,21 +240,33 @@ func readAuthConfig(env func(string) (string, bool), addr string) (authConfig, e
 		return authConfig{}, refuseStart("token-blank", []string{"FD_TOKEN"},
 			errors.New("FD_TOKEN 이 공백뿐이다 - 그대로 띄우면 공용 토큰 없이(무인증으로) 뜬다. 토큰을 주거나 칸을 지워라"))
 	}
+	mode, tp, err := readTransport(env)
+	if err != nil {
+		return authConfig{}, err
+	}
+	if refuse, why := auth.JudgeAnonymousExposure(addr, tp, mode, envOr(env, "FD_TOKEN", "") != ""); refuse {
+		return authConfig{}, refuseStart("anonymous", []string{"FD_TOKEN", "FD_AUTH", "FD_TLS", "FD_TRUSTED_PROXY", "FD_ADDR"}, errors.New(why))
+	}
+	return authConfig{Mode: mode, ModeExplicit: envOr(env, "FD_AUTH", "") != "", TLS: tp}, nil
+}
+
+// readTransport 는 fd serve 가 환경에서 읽는 인증 단계(FD_AUTH)와 전송 정책(FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY ·
+// FD_ALLOWED_HOSTS)이다. 순수 함수다. 거절은 *startRefusal(auth-mode · tls)이다.
+// ★ 기동(readAuthConfig)과 deploy-diff 가 도는 서버의 정책을 읽는 자리(runningPeerBasis)가 이 하나를 쓴다 - 사슬이 서버와 다른 해석으로
+// 「도는 서버가 무엇을 신뢰하나」를 읽으면, 서버가 해석을 바꿀 때 근거 판정만 말없이 갈린다.
+func readTransport(env func(string) (string, bool)) (auth.Mode, auth.TLSPolicy, error) {
 	mode, err := auth.ParseMode(envOr(env, "FD_AUTH", ""))
 	if err != nil {
-		return authConfig{}, refuseStart("auth-mode", []string{"FD_AUTH"}, err)
+		return "", auth.TLSPolicy{}, refuseStart("auth-mode", []string{"FD_AUTH"}, err)
 	}
 	tp, err := auth.ParseTLS(auth.TLSEnv{
 		Mode: envOr(env, "FD_TLS", ""), Cert: envOr(env, "FD_TLS_CERT", ""), Key: envOr(env, "FD_TLS_KEY", ""),
 		TrustedProxy: envOr(env, "FD_TRUSTED_PROXY", ""), AllowedHosts: envOr(env, "FD_ALLOWED_HOSTS", ""),
 	}, mode)
 	if err != nil {
-		return authConfig{}, refuseStart("tls", []string{"FD_TLS", "FD_TLS_CERT", "FD_TLS_KEY", "FD_TRUSTED_PROXY", "FD_ALLOWED_HOSTS", "FD_AUTH"}, err)
+		return "", auth.TLSPolicy{}, refuseStart("tls", []string{"FD_TLS", "FD_TLS_CERT", "FD_TLS_KEY", "FD_TRUSTED_PROXY", "FD_ALLOWED_HOSTS", "FD_AUTH"}, err)
 	}
-	if refuse, why := auth.JudgeAnonymousExposure(addr, tp, mode, envOr(env, "FD_TOKEN", "") != ""); refuse {
-		return authConfig{}, refuseStart("anonymous", []string{"FD_TOKEN", "FD_AUTH", "FD_TLS", "FD_TRUSTED_PROXY", "FD_ADDR"}, errors.New(why))
-	}
-	return authConfig{Mode: mode, ModeExplicit: envOr(env, "FD_AUTH", "") != "", TLS: tp}, nil
+	return mode, tp, nil
 }
 
 // startRefusal 은 기동 판정(judgeServeStart)의 거절이다. Code 는 거절의 알려진 이름, Fields 는 그 판정이 읽은 칸 이름이다 - 값은

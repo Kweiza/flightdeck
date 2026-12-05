@@ -742,9 +742,12 @@ If the two match, that is the address. If they differ, the approval screen's val
 that one alone and do not widen to a range that covers both.
 The container network's gateway belongs to the network (`flightdeck-net`, "Running on Postgres" setup step 1), so it stays the
 same across updates and restarts. Removing and recreating the network changes it, so measure again then. Builds from before that
-network joined the version directory's default network, so every update changed the gateway - `/fd-update` checks the next
-start's network gateway against the next start's trusted address before taking anything down, and if it is outside, does not take
-it down and prints the line to fix.
+network joined the version directory's default network, so every update changed the gateway - when the running server trusts its
+own network gateway as a single-address entry (`/32`, `/128`), `/fd-update` checks the next start's network gateway against the
+next start's trusted address before taking anything down, and if it is outside, does not take it down and prints the fix (replace
+only the old gateway entry in the list). Rolling back to a build from before that network, that build's comparison does not check
+this - measure that build's default network gateway and fix that entry in the selection file **before** starting it ("Going back
+to the old plugin version" under "Rolling back after the move").
 
 Then, while writes are paused, add two lines to the selection file: `FD_TLS=proxy` and `FD_TRUSTED_PROXY=<measured address>/32`
 (`/128` for IPv6). Restart with the start block of step 1 (it does not start unless the rendered publish is loopback) and look for
@@ -1436,7 +1439,10 @@ with the owner account (when there is one), and any row left is refused by step 
 trigger - then nothing is committed and the original is unchanged, so stop and ask.
 
 **Step 0 is setup, step 1 reads values into this shell, steps 2-8 are one block.** Step 0 is setup steps 1-5 of "Running on
-Postgres" (volumes, places, pgpass, switched-off selection file, shell functions): do not switch it on or start it. This machine
+Postgres" (volumes, network, places, pgpass, switched-off selection file, shell functions): do not switch it on or start it. Before
+taking the old server down, step 2 checks that this version's network exists and, when the running server trusts its own network
+gateway with `FD_TLS=proxy`, that this version's network gateway is inside the switched-off file's trusted addresses - this
+version joins a fixed-name network, so its gateway differs from the old version's. This machine
 needs `sqlite3` **3.28.0 or later** (step 3 takes the copy of the read-only original with `VACUUM INTO`, and `VACUUM INTO` takes a
 read-only original from 3.28.0 - if it is missing or older, the block measures its version and stops before step 2, before the old
 server is taken down). Steps 3
@@ -1460,6 +1466,7 @@ fdwhere
   srcprint() { for f in fd.db fd.db-wal; do if [ -s "$d/$f" ]; then n=$(wc -c < "$d/$f") && h=$(openssl dgst -sha256 < "$d/$f") || return 1; printf '%s %d %s\n' "$f" "$n" "$(printf '%s\n' "$h" | sed 's/.* //')"; else printf '%s -\n' "$f"; fi; done; }
   srcsame() { was=$(cat "$1") && now=$(srcprint) && [ "$now" = "$was" ]; }
   srvgone() { names=$(docker ps -a --format '{{.Names}}') || return 1; if printf '%s\n' "$names" | grep -qx flightdeck; then echo "$1: the server container (flightdeck) is still there - take it down in its project, then run again" >&2; return 1; fi; }
+  offkeeps() { left=$(grep -svxF -f "$off" "$on" || :); if [ -n "$left" ]; then keys=$(printf '%s\n' "$left" | sed 's/=.*//' | sort -u | tr '\n' ' '); echo "$1: the selection file ($on) has lines the switched-off file ($off) lacks - switching on would lose them: fix them in $off (one line per key) and paste again - the keys of those lines (see the values in that file): $keys" >&2; return 1; fi; }
   : "${FD_REPOS:?run step 1 first (in a new shell, give its last two lines again)}"
   unset FDC_ENV
   if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on" && [ ! -e "$mark" ]; then
@@ -1478,7 +1485,23 @@ fdwhere
         fi
       fi
       : '2. Take it down from the directory of the old version and check that no container of that project is left (hand-run
-         ones too) and that no project has a server container (flightdeck).'
+         ones too) and that no project has a server container (flightdeck). Before taking it down (while the old server
+         container is there) measure the network and trusted address of this version: whether the switched-off file holds all
+         lines of the switched-on one (the same judgment as when step 7 switches on - the file step 7 switches on is the file
+         measured here), and, running a one-off flightdeck container of this version with the switched-off file (without the
+         network compose stops naming it), whether the network gateway of this version is inside the switched-off file trusted
+         addresses when the running server trusts its own network gateway as a single-address entry (deploy-diff --proxy-peer).'
+      names=$(docker ps -a --format '{{.Names}}')
+      if printf '%s\n' "$names" | grep -qx flightdeck; then
+        offkeeps 2 || exit 1
+        fdins=$(docker inspect flightdeck)
+        export FDC_ENV="$off"; [ -f "$FDC_ENV" ]
+        fdcfg=$(fdc config --format json)
+        if ! printf '%s\n%s\n' "$fdins" "$fdcfg" | fdc run --rm --build --no-deps -T flightdeck deploy-diff --proxy-peer; then
+          echo "2: stopped before taking anything down - nothing changed. If the line above says the network is missing (declared as external, but could not be found), create it with the network line of setup step 1 in \"Running on Postgres\". If it names the trusted address (proxy-peer), fix the FD_TRUSTED_PROXY list in $on and $off the same way as that line says (replace only the old gateway entry, the others stay). If it is a start refusal, fix those fields in both files the same way. Then paste again" >&2; exit 1
+        fi
+        unset FDC_ENV
+      fi
       (cd "$w" && fdc -p "$p" down)
       left=$(docker ps -aq --filter label=com.docker.compose.project="$p")
       if [ -n "$left" ]; then echo "containers of the old version's project ($p) are left - take them down there, then run again" >&2; exit 1; fi
@@ -1575,8 +1598,7 @@ SQL
   fi
   if ! grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     : 'Switch on. If a SQLite ledger selection file (accounts-stage lines) exists, swap it only when the switched-off file holds all of its lines - preparation step 4 carries them over.'
-    left=$(grep -svxF -f "$off" "$on" || :)
-    if [ -n "$left" ]; then keys=$(printf '%s\n' "$left" | sed 's/=.*//' | sort -u | tr '\n' ' '); echo "7: the selection file ($on) has lines the switched-off file ($off) lacks - switching on would lose them: fix them in $off (one line per key) and paste again - the keys of those lines (see the values in that file): $keys" >&2; exit 1; fi
+    offkeeps 7 || exit 1
     mv -f "$off" "$on"; [ -e "$on" ]; [ ! -e "$off" ]
   fi
   unset FDC_ENV
@@ -1629,6 +1651,15 @@ under that name yourself.
   column that points at another row) or in a JSON key is not changed: step 5's dry run refuses it in the pre-checks - fix that
   row in the copy and run it again. The original is left as it is. The rule and how to reverse it are in "Moving a SQLite
   ledger to Postgres" below.
+- **If step 2 stops before taking anything down** (this version's network is missing; the gateway entry the running server
+  trusts for its own network leaves this version's network gateway outside the switched-off file's trusted addresses; the
+  transport fields of the switched-off file (`FD_TLS`, `FD_TRUSTED_PROXY` …) fail the start check; the switched-on selection file
+  has lines the switched-off one lacks), nothing changed - the old server keeps running. Without the
+  network, create it with the network line of setup step 1 in "Running on Postgres". For the trusted address, fix the
+  `FD_TRUSTED_PROXY` list in the switched-on and the switched-off file **the same way** with the value that line names (replace
+  only the old gateway entry, the others stay) - fixing only one leaves the two files with different lines, and the same step 2
+  (step 7 when switching on) stops on "lines the switched-off file lacks". The running server does not reread the selection file,
+  so it keeps accepting. Then paste the block again.
 - **If step 3 stops** (a server container is left; no ledger; the original changed while the copy was taken; the original
   differs from the fingerprint taken with the copy), nothing changed on the Postgres side and only the old server is down
   (without `sqlite3` 3.28.0 or later it stops before step 2 and nothing changes). If it changed while the copy was taken, step 3 has already
@@ -1771,7 +1802,11 @@ file stays off. The marker next to the copy goes too: once the old version write
 with that marker left a later upgrade block would skip 2 (taking the old server down) to 5. The `up` in the old directory
 builds with `--build` - the image step 4 and A built from this version holds the same fixed name (`flightdeck:local`), so
 without it even the old directory starts this version's image (which does not open a SQLite ledger). `--build` builds it again
-from the old version's source.
+from the old version's source. With `FD_TLS=proxy`, measure the trusted address again after starting - the down of step 2 removed
+the old version's default network, so starting again may make a new network (a new gateway), and if the trusted address in the
+selection file was fixed to this version's network gateway before step 2, it differs from the old version's network: measure with
+the lines of "Moving to the accounts stage", fix that entry in the switched-on selection file (`/etc/flightdeck/compose.env`) and
+start again from the same directory (until it is fixed every request through the proxy gets 403).
 
 ```bash
 ( set -eu
@@ -1809,7 +1844,16 @@ switched the selection file on), go back to the old version with "Stopped before
   does not overwrite the live database - stop the server, and a person runs it). For any other accident, restore the whole
   database from a daily dump (the restore in "Daily dumps of a Postgres ledger").
 - **Going back to the old plugin version** opens the same Postgres ledger: in the old version's directory
-  (the installed plugin), `fdc up -d --build` with the same selection file. The selection file's
+  (the installed plugin), `fdc up -d --build` with the same selection file. If that directory's `compose.yaml` has no fixed-name
+  network (`<deployment name>-net` - a build from before that network), that build joins the version directory's default network
+  (`<that build's compose project>_default` - the project name is the version directory name without its dots), so the gateway
+  changes. With `FD_TLS=proxy` and an entry for the current network's gateway in the trusted addresses (`FD_TRUSTED_PROXY`), fix
+  it **before `fdc up`**: in that directory ask with `fdc run --rm --build --no-deps migrate selfcheck` whether that build opens
+  this ledger (that build's `compose run` makes the default network - it stays even when the check stops), measure the IPv4
+  gateway with `docker network inspect "$(basename "$PWD" | tr -d .)_default" -f '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep -v -e : -e '^$'`,
+  replace only the current gateway entry in the selection file's `FD_TRUSTED_PROXY` list with that value as `/32` (the other
+  entries stay), then start it. Measuring again with the lines of "Moving to the accounts stage" after starting and fixing then
+  is the recovery for when this order was missed (until it is fixed every request through the proxy gets 403). The selection file's
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this

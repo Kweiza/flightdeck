@@ -637,7 +637,10 @@ docker exec flightdeck fd admin recover owner
 둘이 같으면 그 주소다. 다르면 승인 화면의 값이 서버가 실제로 본 주소다 - 그 하나만 쓰고, 둘을 덮는 범위로 넓히지 않는다.
 컨테이너 망의 게이트웨이는 망(`flightdeck-net`, 「Postgres 로 띄우기」 준비 1)의 것이라 판올림 · 재기동에도 그대로다. 망을 지우고
 다시 만들면 바뀌므로 그때 다시 잰다. 그 망이 생기기 전의 판은 판 디렉토리의 기본 망에 붙어 갱신마다 게이트웨이가 바뀌었다 -
-`/fd-update` 는 내리기 전에 다음 기동의 망 게이트웨이를 다음 기동의 신뢰 주소와 맞대고, 밖이면 내리지 않고 고칠 줄을 낸다.
+`/fd-update` 는 도는 서버가 제 망 게이트웨이를 그 주소 하나짜리 항목(`/32` · `/128`)으로 신뢰하면 내리기 전에 다음 기동의 망
+게이트웨이를 다음 기동의 신뢰 주소와 맞대고, 밖이면 내리지 않고 고칠 줄(목록에서 옛 게이트웨이 항목만 바꾼다)을 낸다. 그 망이
+생기기 전의 판으로 되돌릴 때는 그 판의 맞대기가 이것을 안 잰다 - 그 판을 띄우기 **전에** 그 판의 기본 망 게이트웨이를 재 선택
+파일의 그 항목을 고친다(「옮긴 뒤 되돌리기」의 옛 판 플러그인으로 되돌리기).
 
 그 뒤 쓰기를 멈춘 때 선택 파일에 두 줄을 더한다: `FD_TLS=proxy`, `FD_TRUSTED_PROXY=<잰 주소>/32`(IPv6 면 `/128`). 1 의 띄우기 줄로
 다시 띄우고(렌더한 게시가 루프백이 아니면 띄우지 않는다), 게시 재기 줄로 `1: 게시가 루프백뿐이다` 를 본다. 각 기기 `fd whoami` 가
@@ -1237,8 +1240,10 @@ fd 로 올리고 덩이를 다시 붙여 넣는다(Go 가 든다). `sqlite-last`
 판 22 의 증분이 사람 차례(`status:human`) 행의 빈 담당자를 소유자 계정으로 채우고(소유자가 있을 때), 그래도 남은 행은 5 의 예행이
 Postgres 원장의 트리거로 거절한다 - 그때는 아무것도 커밋되지 않았고 원본도 그대로니 멈추고 묻는다.
 
-**0 은 준비, 1 은 이 셸에 값을 읽고, 2-8 은 덩이 하나다.** 0 은 「Postgres 로 띄우기」의 준비 1-5(볼륨 · 자리 · pgpass · 꺼 둔
-선택 파일 · 셸 함수)다 - 켜지도 띄우지도 않는다. 이 기계에 `sqlite3` **3.28.0 이상**이 있어야 한다(3 이 읽기 전용 원본을 `VACUUM INTO` 로 떠 사본을 만든다 - 읽기 전용 원본의
+**0 은 준비, 1 은 이 셸에 값을 읽고, 2-8 은 덩이 하나다.** 0 은 「Postgres 로 띄우기」의 준비 1-5(볼륨 · 망 · 자리 · pgpass · 꺼 둔
+선택 파일 · 셸 함수)다 - 켜지도 띄우지도 않는다. 2 는 옛 서버를 내리기 전에 이 판의 망이 있는지와, 도는 서버가 `FD_TLS=proxy` 로
+제 망 게이트웨이를 신뢰하면 이 판의 망 게이트웨이가 꺼 둔 파일의 신뢰 주소 안인지 잰다 - 이 판은 고정 이름 망에 붙어 옛 판과
+게이트웨이가 다르다. 이 기계에 `sqlite3` **3.28.0 이상**이 있어야 한다(3 이 읽기 전용 원본을 `VACUUM INTO` 로 떠 사본을 만든다 - 읽기 전용 원본의
 `VACUUM INTO` 는 3.28.0 부터다. 없거나 낮으면 덩이가 옛 서버를 내리기 전, 2 앞에서 판을 재고 선다). 3 · 6 은 원본의 지문을 `openssl` 로 잰다(준비 3 이 쓰는 그것). 1 은 도는 서버의 compose 프로젝트 · 자리와 저장소 마운트를 이 셸에 읽는다.
 서버를 내리면 못 읽으므로 1 의 끝 두 줄이 새 셸에서 다시 줄 값이다(아래 「다시 돌 때」). 덩이는 `set -eu` 를 건 부분 셸이라
 어느 명령이든 실패하면 그 자리에서 덩이째 서고 뒤 단계는 돌지 않는다 - 옛 서버를 못 내렸는데 옮기거나, 대조가 섰는데
@@ -1257,6 +1262,7 @@ fdwhere
   srcprint() { for f in fd.db fd.db-wal; do if [ -s "$d/$f" ]; then n=$(wc -c < "$d/$f") && h=$(openssl dgst -sha256 < "$d/$f") || return 1; printf '%s %d %s\n' "$f" "$n" "$(printf '%s\n' "$h" | sed 's/.* //')"; else printf '%s -\n' "$f"; fi; done; }
   srcsame() { was=$(cat "$1") && now=$(srcprint) && [ "$now" = "$was" ]; }
   srvgone() { names=$(docker ps -a --format '{{.Names}}') || return 1; if printf '%s\n' "$names" | grep -qx flightdeck; then echo "$1: 서버 컨테이너(flightdeck)가 남았다 - 그 프로젝트에서 내린 뒤 다시 돈다" >&2; return 1; fi; }
+  offkeeps() { left=$(grep -svxF -f "$off" "$on" || :); if [ -n "$left" ]; then keys=$(printf '%s\n' "$left" | sed 's/=.*//' | sort -u | tr '\n' ' '); echo "$1: 선택 파일($on)에 꺼 둔 파일($off)에 없는 줄이 있다 - 켜면 그 줄을 잃는다: 그 줄을 $off 에 고쳐 적고(같은 키 줄은 하나로) 다시 붙여 넣는다 - 그 줄의 키(값은 그 파일에서 본다): $keys" >&2; return 1; fi; }
   : "${FD_REPOS:?1 을 먼저 돌린다(새 셸이면 1 의 끝 두 줄을 다시 준다)}"
   unset FDC_ENV
   if grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on" && [ ! -e "$mark" ]; then
@@ -1275,7 +1281,21 @@ fdwhere
         fi
       fi
       : '2. 옛 판의 자리에서 내리고, 그 프로젝트의 컨테이너가 하나도 안 남았는지(손으로 돌린 run 컨테이너도), 어느 프로젝트에도
-         서버 컨테이너(flightdeck)가 없는지 본다.'
+         서버 컨테이너(flightdeck)가 없는지 본다. 내리기 전에(옛 서버 컨테이너가 있을 때) 이 판의 망과 신뢰 주소를 잰다: 켠 선택
+         파일의 줄을 꺼 둔 파일이 다 담는지(7 이 켤 때와 같은 판정 - 7 이 켤 파일이 여기서 잰 파일이다), 그리고 꺼 둔 파일로 이 판의
+         flightdeck 일회 컨테이너를 띄워(망이 없으면 compose 가 그 망 이름을 대고 선다) 도는 서버가 제 망 게이트웨이를 그 주소
+         하나짜리 항목으로 신뢰하면 이 판의 망 게이트웨이도 꺼 둔 파일의 신뢰 주소 안인지(deploy-diff --proxy-peer).'
+      names=$(docker ps -a --format '{{.Names}}')
+      if printf '%s\n' "$names" | grep -qx flightdeck; then
+        offkeeps 2 || exit 1
+        fdins=$(docker inspect flightdeck)
+        export FDC_ENV="$off"; [ -f "$FDC_ENV" ]
+        fdcfg=$(fdc config --format json)
+        if ! printf '%s\n%s\n' "$fdins" "$fdcfg" | fdc run --rm --build --no-deps -T flightdeck deploy-diff --proxy-peer; then
+          echo "2: 내리기 전에 섰다 - 아무것도 안 바꿨다. 위 줄이 망이 없다(declared as external, but could not be found)면 「Postgres 로 띄우기」 준비 1 의 망 줄로 그 망을 만든다. 신뢰 주소(proxy-peer)를 대면 $on 과 $off 의 FD_TRUSTED_PROXY 목록을 그 줄대로 똑같이 고친다(옛 게이트웨이 항목만 바꾸고 다른 항목은 그대로). 기동 판정 거절이면 두 파일의 그 칸을 똑같이 고친다. 그 뒤 다시 붙여 넣는다" >&2; exit 1
+        fi
+        unset FDC_ENV
+      fi
       (cd "$w" && fdc -p "$p" down)
       left=$(docker ps -aq --filter label=com.docker.compose.project="$p")
       if [ -n "$left" ]; then echo "옛 판의 프로젝트($p)에 컨테이너가 남았다 - 그 자리에서 내린 뒤 다시 돈다" >&2; exit 1; fi
@@ -1359,8 +1379,7 @@ SQL
   fi
   if ! grep -qs '^COMPOSE_FILE=.*compose\.postgres\.yaml' "$on"; then
     : '켠다. SQLite 원장의 선택 파일(계정 단계 줄)이 있으면 꺼 둔 파일이 그 줄을 다 담을 때만 바꿔 끼운다 - 준비 4 가 그 줄을 잇는다.'
-    left=$(grep -svxF -f "$off" "$on" || :)
-    if [ -n "$left" ]; then keys=$(printf '%s\n' "$left" | sed 's/=.*//' | sort -u | tr '\n' ' '); echo "7: 선택 파일($on)에 꺼 둔 파일($off)에 없는 줄이 있다 - 켜면 그 줄을 잃는다: 그 줄을 $off 에 고쳐 적고(같은 키 줄은 하나로) 다시 붙여 넣는다 - 그 줄의 키(값은 그 파일에서 본다): $keys" >&2; exit 1; fi
+    offkeeps 7 || exit 1
     mv -f "$off" "$on"; [ -e "$on" ]; [ ! -e "$off" ]
   fi
   unset FDC_ENV
@@ -1406,6 +1425,11 @@ SQL
   남는다 - 그 칸의 원래 바이트는 이 파일이 정본이니 지우지 않는다. 자유 글의 NUL 은 손으로 고칠 단계가 없다. 식별자 칸(기본키 ·
   UNIQUE · 다른 행을 가리키는 칸)과 JSON 키의 NUL 은 바꾸지 않고 5 의 예행이 사전 검사로 거절한다 - 사본에서 그 행을 고친 뒤
   다시 돌린다. 원본은 그대로다. 규칙과 되돌리는 법은 아래 「SQLite 원장을 Postgres 로 옮기기」.
+- **2 가 내리기 전에 서면**(이 판의 망이 없다 · 도는 서버가 신뢰하는 제 망 게이트웨이 항목이 꺼 둔 파일의 신뢰 주소에서 이 판의
+  망 게이트웨이 밖이다 · 꺼 둔 파일의 전송 칸(`FD_TLS` · `FD_TRUSTED_PROXY` …)이 기동 판정에서 선다 · 켠 선택 파일에 꺼 둔 파일에 없는 줄이 있다) 아무것도 안 바뀌었다 - 옛 서버가 그대로 돈다. 망이 없으면
+  「Postgres 로 띄우기」 준비 1 의 망 줄로 만든다. 신뢰 주소면 그 줄이 대는 값으로 켠 파일과 꺼 둔 파일의 `FD_TRUSTED_PROXY` 목록을
+  **똑같이** 고친다(옛 게이트웨이 항목만 바꾸고 다른 항목은 그대로) - 한쪽만 고치면 두 파일의 줄이 달라 같은 2 가(켤 때는 7 이)
+  「꺼 둔 파일에 없는 줄」로 선다. 도는 서버는 선택 파일을 다시 읽지 않아 그대로 받는다. 그 뒤 덩이를 다시 붙여 넣는다.
 - **3 이 서면**(서버 컨테이너가 남았다 · 원장이 없다 · 사본을 뜨는 동안 원본이 바뀌었다 · 원본이 사본을 뜬 때의 지문과 다르다)
   Postgres 쪽은 아무것도 바뀌지 않았고 옛 서버만 내려가 있다(`sqlite3` 가 없거나 3.28.0 보다 낮으면 2 전에 서서 아무것도 안 바뀐다). 뜨는 동안 바뀌었으면
   3 이 그 사본을 이미 버렸다 - 쓴 것을 멈추고 다시 붙여 넣는다. 사유를 고쳐 덩이를 다시 붙여 넣거나, 옛 판으로 다시 띄운다(「켜기 전에
@@ -1520,7 +1544,10 @@ Postgres 원장만 이 판으로 올라 있고 원본은 표지가 막아 옛 �
 꺼진 채 둔다. 사본 옆 표지도 지운다 - 옛 판이 원본에 다시 쓰기 시작하면 사본은 낡는데, 그 표지가 남으면 다음 업그레이드 덩이가 2(옛
 서버 내리기)-5 를 건너뛴다. 옛 자리의 `up` 은 `--build` 로 짓는다 - 4 와 가 가 이 판으로 지은 이미지가 같은 고정 이름
 (`flightdeck:local`)을 차지해, 빼면 옛 자리에서도 이 판의 이미지(SQLite 원장을 열지 않는다)로 뜬다. `--build` 가 옛 판의 소스로 다시
-짓는다.
+짓는다. `FD_TLS=proxy` 면 띄운 뒤 신뢰 주소를 다시 잰다 - 2 의 내리기가 옛 판의 기본 망을 지워 다시 띄우면 새 망(새 게이트웨이)일
+수 있고, 2 앞에서 선택 파일의 신뢰 주소를 이 판의 망 게이트웨이로 고쳤으면 옛 판의 망과 다르다: 「계정 단계로 옮기기」의 재기
+줄로 재 켠 선택 파일(`/etc/flightdeck/compose.env`)의 그 항목을 고치고 같은 자리에서 다시 띄운다(고칠 때까지 프록시로 오는 요청이
+모두 403 이다).
 
 ```bash
 ( set -eu
@@ -1554,7 +1581,14 @@ Postgres 원장만 이 판으로 올라 있고 원본은 표지가 막아 옛 �
   덤프(`fd-<원장>-from<판>-<시각>.dump`)를 고르고 복원 스크립트를 낸다(살아 있는 DB 를 덮지 않는다 - 서버를 멈추고 사람이 돌린다).
   그 밖의 사고는 매일 덤프에서 DB 째 되살린다(「Postgres 원장의 매일 덤프」의 되살리기).
 - **옛 판 플러그인으로 되돌리기**는 같은 Postgres 원장을 연다: 옛 판의 자리(플러그인 설치본)에서 같은 선택 파일로
-  `fdc up -d --build` 한다. 선택 파일의 `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` 줄이 옛 판의 덮개를 얹어 Postgres 배치를
+  `fdc up -d --build` 한다. 그 자리의 `compose.yaml` 에 고정 이름 망(`<배포 이름>-net`)이 없으면(망이 생기기 전의 판) 그 판은 판
+  디렉토리의 기본 망(`<그 판의 compose 프로젝트>_default` - 프로젝트 이름은 판 디렉토리 이름에서 점을 뺀 것이다)에 붙어
+  게이트웨이가 바뀐다. `FD_TLS=proxy` 이고 신뢰 주소(`FD_TRUSTED_PROXY`)에 지금 망의 게이트웨이 항목이 있으면 **`fdc up` 전에**
+  고친다: 그 자리에서 `fdc run --rm --build --no-deps migrate selfcheck` 로 그 판이 이 원장을 여는지 묻고(그 판의 `compose run` 이
+  기본 망을 만든다 - 점검이 서도 망은 남는다), `docker network inspect "$(basename "$PWD" | tr -d .)_default" -f '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep -v -e : -e '^$'`
+  로 IPv4 게이트웨이를 재, 선택 파일의 `FD_TRUSTED_PROXY` 목록에서 지금 게이트웨이 항목만 그 값의 `/32` 로 바꾼 뒤(다른 항목은
+  그대로) 띄운다. 띄운 뒤 「계정 단계로 옮기기」의 재기 줄로 다시 재 고치는 것은 이 순서를 놓쳤을 때의 복구다(고칠 때까지 프록시로
+  오는 요청이 모두 403 이다). 선택 파일의 `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` 줄이 옛 판의 덮개를 얹어 Postgres 배치를
   고르므로 그 줄은 지우지 않는다(「Postgres 로 띄우기」 준비 4). 옛 판은 그 판이 아는 원장 판까지만 연다 - 이 판이 원장을 그 위로
   올렸으면 옛 판의 `migrate` 가 「DB 판이 그 판이 아는 것보다 높다」로 선다. 이관 판 위의 여섯 판은 있던 기록을 안 바꾼다 - 판 23 은
   인덱스 하나, 판 24 는 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 판 25 는 기존 표의 NULL 칸 셋(항목의 서브 프로젝트 고정, 정의

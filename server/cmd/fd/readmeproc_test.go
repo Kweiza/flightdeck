@@ -124,7 +124,9 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // 만들기만 하고 실패한다(db · migrate 에서 섰다). FDT_MOUNTS 가 있으면 서버의 저장소 마운트는 그 줄들이다(기본 /repos/one ·
 // /repos/two). 서버 env(`-f` 조회)는 FD_DB(FDT_FD_DB) · FD_TOKEN(FDT_FD_TOKEN, 기본 token-of-the-running-server) · FD_AUTH(FDT_FD_AUTH
 // 가 있을 때만)다. FDT_TRACK_TOKEN 이 있으면 up 이 받은 FD_TOKEN 을 적어 두고 서버 env 가 그 값을 낸다(띄운 서버의 토큰). 부를 때의
-// FD_TOKEN · FD_AUTH 는 FDT_LOG.auth 에, FD_UID · FD_GID 는 FDT_LOG.uid 에 따로 적는다. FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다. FDT_STATE/pgrows 가
+// FD_TOKEN · FD_AUTH 는 FDT_LOG.auth 에, FD_UID · FD_GID 는 FDT_LOG.uid 에 따로 적는다. FDT_NAMES 는 다른 프로젝트에 남은 컨테이너 이름이다.
+// FDT_NAMES_LATER 는 down 뒤 두 번째 이름 조회부터 나오는 컨테이너 이름이다(내린 뒤 누가 다시 만들었다). FDT_NO_NET 이 있으면 compose 의
+// run · up 이 망(<배포 이름>-net)이 없다며 선다. FDT_STATE/pgrows 가
 // 있으면 Postgres 원장에 행이 있고, FDT_STATE/moved 가 있으면 판 표에 이관 기록이 있다 - 둘 중 하나면 빈 대상을 요구하는 판
 // 깔기(`--require-empty`, 예행 포함)와 이관의 예행이 「대상이 비어 있지 않다」로 선다. 본 이관이 커밋하며 이관 기록을 남기고, 사본이
 // 빈 원장(내용 empty)이 아니면 행도 남긴다. 이관 · 대조는 `--from` 의 원장(/data 는 ~/.flightdeck)이 없으면 서고, 이관은 그 내용이 v21 이면
@@ -139,8 +141,9 @@ func loadReadmeProcs(t *testing.T, readme string) readmeProcs {
 // FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY · FD_ALLOWED_HOSTS)은 셸에 있으면(빈 값도) 그 값, 없으면 선택 파일의 줄이다 - compose 처럼.
 // 도는 서버의 inspect 는 FDT_FD_AUTH 가 있을 때 FD_AUTH 를, running.env 에 FD_TLS · FD_TRUSTED_PROXY 줄이 있으면 그 둘을 싣고, FDT_GATEWAY 가
 // 있으면 그 망 게이트웨이(NetworkSettings)를 싣는다. 둘의 기본값은 compose.yaml 과 같다. `run … -T flightdeck deploy-diff`(새 서버와 같은
-// 마운트 · 사용자의 일회 컨테이너)는 이 시험 바이너리를 fd 로 돌려(FDT_FD · FDT_RUN_AS_FD) 표준 입력을 그대로 넘긴다 - 맞대는 것은
-// 진짜 `fd deploy-diff` 다. 그 일회 컨테이너의 경로 표(다음 기동의 망 게이트웨이)는 FDT_PROC_NET_ROUTE 의 파일이다(TestMain).
+// 마운트 · 사용자의 일회 컨테이너)는 이 시험 바이너리를 fd 로 돌려(FDT_FD · FDT_RUN_AS_FD) 그 뒤 인자(--proxy-peer)와 표준 입력을
+// 그대로 넘긴다 - 맞대는 것은 진짜 `fd deploy-diff` 다. 그 일회 컨테이너의 경로 표(다음 기동의 망 게이트웨이)는 FDT_PROC_NET_ROUTE ·
+// FDT_PROC_NET_IPV6_ROUTE 의 파일이다(TestMain - 없으면 못 잰다).
 //
 // 업그레이드 8 의 건강 확인: `port flightdeck 7420` 은 선택 파일(COMPOSE_ENV_FILES)의 FD_PUBLISH_ADDR 로 게시한 주소를 compose 처럼
 // 낸다(주소가 없으면 0.0.0.0). `cp flightdeck:<자리> <곳>` 은 FDT_TLS_CERT_SRC 가 있으면 그 파일을 곳에 옮기고, 없으면 컨테이너에
@@ -187,6 +190,8 @@ compose)
   from=; next=
   for a in "$@"; do if [ -n "$next" ]; then from=$HOME/.flightdeck/${a#/data/}; fi; next=; if [ "$a" = --from ]; then next=1; fi; done
   if [ -n "$from" ] && [ ! -f "$from" ]; then echo "대역 docker: 원본($from)이 없다" >&2; exit 1; fi
+  if [ -n "${FDT_NO_NET-}" ]; then case " $* " in *" run "*|*" up "*)
+    sel "${COMPOSE_ENV_FILES-}"; echo "network $i-net declared as external, but could not be found" >&2; exit 1 ;; esac; fi
   case " $* " in
   *" import-sqlite "*" --dry-run "*)
     if [ -e "$st/pgrows" ]; then echo "대상이 비어 있지 않다(item 3 행) - 이관은 빈 원장에만 쓴다" >&2; exit 1; fi
@@ -200,7 +205,7 @@ compose)
   *" migrate --to "*" --require-empty "*)
     if [ -e "$st/pgrows" ]; then echo "대상이 비어 있지 않다(item 3 행) - 판을 바꾸지 않는다" >&2; exit 1; fi
     if [ -e "$st/moved" ]; then echo "대상이 비어 있지 않다(schema_version 의 이관 기록) - 판을 바꾸지 않는다" >&2; exit 1; fi ;;
-  *" -T flightdeck deploy-diff "*) FDT_RUN_AS_FD=1 "$FDT_FD" deploy-diff; exit $? ;;
+  *" -T flightdeck deploy-diff "*) dd="$*"; FDT_RUN_AS_FD=1 "$FDT_FD" deploy-diff ${dd#* -T flightdeck deploy-diff}; exit $? ;;
   *" port flightdeck 7420 "*) sel "${COMPOSE_ENV_FILES-}"; echo "${hip:-0.0.0.0}:$hport" ;;
   *" cp flightdeck:"*)
     for a in "$@"; do last=$a; done
@@ -225,7 +230,7 @@ compose)
     printf '"flightdeck":{"environment":{"FD_ADDR":":7420","FD_DB":"postgres://fd_server@db:5432/%s","FD_LEDGER":"/ledger","FD_TOKEN":"%s"%s,"PGPASSFILE":"/run/secrets/fd_pg_server_pgpass"},"ports":[{%s"target":7420,"published":"%s","protocol":"tcp"}],"volumes":[%s],"secrets":[{"source":"fd_pg_server_pgpass"}]}},' "$d" "${FD_TOKEN-}" "$ae" "$hj" "$hport" "$vs"
     printf '"volumes":{"pgdata":{"name":"%s-pgdata","external":true},"pgrun":{"name":"%s-pgrun","external":true}},"secrets":{"fd_pg_backup_pgpass":{"file":"%s"},"fd_pg_server_pgpass":{"file":"%s"}}}\n' "$i" "$i" "$bp" "$sp" ;;
   *" stop flightdeck "*) rm -f "$st/up" ;;
-  *" down "*) rm -f "$st/up" "$st/created" "$st/started" "$st/hash" ;;
+  *" down "*) rm -f "$st/up" "$st/created" "$st/started" "$st/hash"; : > "$st/downed" ;;
   esac
   case "$*" in *" up -d"|*" up -d --build")
     : > "$st/created"; echo "${FDT_HASH:-h1}" > "$st/hash"
@@ -262,7 +267,7 @@ ps)
   *service=db-backup*oneoff=False*) [ ! -e "$st/created" ] || echo bkid ;;
   *service=db-backup*) [ -z "${FDT_DUMPS-}" ] || echo "$FDT_DUMPS" ;;
   *" --format {{.Names}}") [ ! -e "$st/created" ] || echo flightdeck; [ -z "${FDT_NAMES-}" ] || echo "$FDT_NAMES"
-    if [ -n "${FDT_NAMES_LATER-}" ]; then [ ! -e "$st/names-seen" ] || echo "$FDT_NAMES_LATER"; : > "$st/names-seen"; fi ;;
+    if [ -n "${FDT_NAMES_LATER-}" ] && [ -e "$st/downed" ]; then [ ! -e "$st/names-seen" ] || echo "$FDT_NAMES_LATER"; : > "$st/names-seen"; fi ;;
   esac
   exit 0 ;;
 wait) echo "${FDT_WAIT:-0}"; exit 0 ;;
@@ -999,14 +1004,14 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	//   7 이 켤 때 꺼 둔 파일로 바꿔 끼운다 - 계정 단계 줄을 잃지 않는다.
 	t.Run("SQLite 원장의 선택 파일은 준비 4 가 잇고 7 이 바꿔 끼운다", func(t *testing.T) {
 		r := newProcRig(t, shell, procs)
-		r.write(r.on(), "FD_AUTH=accounts\nFD_TLS=proxy\n")
+		r.write(r.on(), "FD_AUTH=accounts\nFD_TLS=proxy\nFD_TRUSTED_PROXY=192.0.2.1/32\n")
 		r.write(r.data("fd.db"), "old")
 		r.serverUp("oldp", r.old)
 		r.env["FDT_FD_AUTH"] = "accounts"
 		if rc, _, out := r.exec(r.work, r.sub(procs.prep4)+"\necho \"BLOCK_RC=$?\""); rc != "0" {
 			t.Fatalf("준비 4 가 %s 로 섰다:\n%s", rc, out)
 		}
-		if off := r.read(r.off()); !strings.Contains(off, "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n") || !strings.HasSuffix(off, "\nFD_AUTH=accounts\nFD_TLS=proxy") {
+		if off := r.read(r.off()); !strings.Contains(off, "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n") || !strings.HasSuffix(off, "\nFD_AUTH=accounts\nFD_TLS=proxy\nFD_TRUSTED_PROXY=192.0.2.1/32") {
 			t.Fatalf("준비 4 가 선택 파일의 줄을 꺼 둔 파일에 잇지 않았다:\n%s", off)
 		}
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1016,33 +1021,109 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		if c := called(calls, upgradeImport); !ran(c, r.work, r.off()) {
 			t.Errorf("5 의 옮기기가 꺼 둔 파일로 안 돌았다: %q", c)
 		}
-		if on := r.read(r.on()); r.exists(r.off()) || !strings.HasPrefix(on, "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n") || !strings.HasSuffix(on, "\nFD_AUTH=accounts\nFD_TLS=proxy") {
+		if on := r.read(r.on()); r.exists(r.off()) || !strings.HasPrefix(on, "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n") || !strings.HasSuffix(on, "\nFD_AUTH=accounts\nFD_TLS=proxy\nFD_TRUSTED_PROXY=192.0.2.1/32") {
 			t.Fatalf("7 이 꺼 둔 파일로 바꿔 끼우지 않았다(꺼 둔 파일 남음 %v):\n%s", r.exists(r.off()), on)
 		}
 		if c := called(calls, "up -d --build"); !ran(c, r.work, r.on()) || r.authOf("up -d --build") != "TOKEN=token-of-the-running-server AUTH=<unset>" {
 			t.Errorf("8 이 켠 선택 파일 · 그 파일의 인증 단계로 안 떴다: %q · %q", c, r.authOf("up -d --build"))
 		}
 	})
-	t.Run("켠 선택 파일에 꺼 둔 파일에 없는 줄이 있으면 7 이 켜지 않는다", func(t *testing.T) {
+	// ★ 켤 파일(꺼 둔 파일)이 켠 파일의 줄을 다 담는지는 2 가 옛 서버를 내리기 **전에** 먼저 잰다(7 과 같은 offkeeps) - 7 에서야 서면
+	//   옛 서버를 내리고 옮긴 뒤라, 2 앞의 신뢰 주소 재기(꺼 둔 파일로 잰다)가 켤 파일과 다른 파일을 잰 셈이 된다.
+	t.Run("켠 선택 파일에 꺼 둔 파일에 없는 줄이 있으면 2 가 내리기 전에 선다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.on(), "FD_AUTH=accounts\nFD_EXTRA_SECRET=value-not-to-print\n")
 		r.env["FDT_FD_AUTH"] = "accounts"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
-		if rc == "0" || called(calls, "up -d --build") != "" || !r.exists(r.off()) || r.read(r.on()) != "FD_AUTH=accounts\nFD_EXTRA_SECRET=value-not-to-print" {
-			t.Fatalf("켜면 줄을 잃는데 7 이 켰거나 띄웠다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		if rc == "0" || len(composeCalls(calls)) != 0 || !r.exists(filepath.Join(r.state, "up")) || !r.exists(r.off()) ||
+			r.read(r.on()) != "FD_AUTH=accounts\nFD_EXTRA_SECRET=value-not-to-print" {
+			t.Fatalf("켜면 줄을 잃는데 2 가 내리기 전에 서지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
 		}
 		// ★ 잃을 줄은 키 이름만 댄다 - 값(선택 파일에 적은 비밀 · 접속 정보)은 출력에 싣지 않는다.
-		if !strings.Contains(out, "FD_AUTH FD_EXTRA_SECRET") || strings.Contains(out, "value-not-to-print") || !(strings.Contains(out, "켜면 그 줄을 잃는다") || strings.Contains(out, "would lose them")) {
-			t.Fatalf("7 이 잃을 줄의 키와 처방을 대지 않았거나 값을 냈다:\n%s", out)
+		if !regexp.MustCompile(`(^|[^0-9])2: `).MatchString(out) || !strings.Contains(out, "FD_AUTH FD_EXTRA_SECRET") || strings.Contains(out, "value-not-to-print") ||
+			!(strings.Contains(out, "켜면 그 줄을 잃는다") || strings.Contains(out, "would lose them")) {
+			t.Fatalf("2 가 잃을 줄의 키와 처방을 대지 않았거나 값을 냈다:\n%s", out)
 		}
 		// 처방은 덧붙이기가 아니라 고쳐 적기다 — 꺼 둔 파일에 같은 키 줄이 이미 있으면 둘이 되어 마지막 줄이 이긴다.
 		if !(strings.Contains(out, "고쳐 적고(같은 키 줄은 하나로)") || strings.Contains(out, "fix them in")) || !(strings.Contains(out, "같은 키 줄은 하나로") || strings.Contains(out, "one line per key")) {
-			t.Fatalf("7 의 처방이 같은 키 줄을 하나로 고쳐 적으라고 하지 않는다:\n%s", out)
+			t.Fatalf("2 의 처방이 같은 키 줄을 하나로 고쳐 적으라고 하지 않는다:\n%s", out)
 		}
-		// 그 줄을 꺼 둔 파일에 고쳐 적고 다시 붙여 넣으면 켠다(5 까지 된 자리에서 잇는다).
+		// 그 줄을 꺼 둔 파일에 고쳐 적고 다시 붙여 넣으면 처음부터 돌아 켠다(서버가 아직 돌아 fdwhere 가 읽는다).
+		r.write(r.off(), updatePGSel+"FD_AUTH=accounts\nFD_EXTRA_SECRET=value-not-to-print\n")
+		if rc, _, out := r.run(r.work, "fdwhere", procs.upgrade); rc != "0" || r.exists(r.off()) || !strings.Contains(r.read(r.on()), "COMPOSE_FILE=") {
+			t.Fatalf("줄을 고쳐 적은 뒤 다시 돈 덩이가 켜지 않았다(rc=%s):\n%s", rc, out)
+		}
+	})
+	// 5 까지 된 자리(사본 표지)에서 다시 붙여 넣으면 2 를 건너뛰므로 7 이 같은 판정(offkeeps)으로 켜기 전에 다시 잰다.
+	t.Run("5 뒤에 켠 선택 파일에 꺼 둔 파일에 없는 줄이 생기면 7 이 켜지 않는다", func(t *testing.T) {
+		r := newProcRig(t, shell, procs)
+		r.write(r.off(), updatePGSel)
+		r.write(r.data("fd.db"), "old")
+		r.copied("old")
+		r.write(r.data("fd-move.db.moved-to-postgres"), "")
+		r.write(filepath.Join(r.state, "pgrows"), "")
+		r.write(r.on(), "FD_AUTH=accounts\nFD_EXTRA_SECRET=value-not-to-print\n")
+		rc, calls, out := r.run(r.work, newShellRepos, procs.upgrade)
+		if rc == "0" || called(calls, "up -d --build") != "" || called(calls, upgradeVerify) == "" || !r.exists(r.off()) ||
+			!regexp.MustCompile(`(^|[^0-9])7: `).MatchString(out) || !strings.Contains(out, "FD_AUTH FD_EXTRA_SECRET") || strings.Contains(out, "value-not-to-print") {
+			t.Fatalf("켜면 줄을 잃는데 7 이 켰거나 사유를 대지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
 		r.write(r.off(), updatePGSel+"FD_AUTH=accounts\nFD_EXTRA_SECRET=value-not-to-print\n")
 		if rc, _, out := r.run(r.work, newShellRepos, procs.upgrade); rc != "0" || r.exists(r.off()) || !strings.Contains(r.read(r.on()), "COMPOSE_FILE=") {
 			t.Fatalf("줄을 고쳐 적은 뒤 다시 돈 덩이가 켜지 않았다(rc=%s):\n%s", rc, out)
+		}
+	})
+	// ★ 이 판은 고정 이름 망(<배포 이름>-net)에 붙어 옛 판(판 디렉토리의 기본 망)과 게이트웨이가 다르다. 도는 옛 서버가 FD_TLS=proxy 로
+	//   제 망 게이트웨이를 그 주소 하나짜리 항목으로 신뢰하면 2 가 내리기 **전에** 이 판의 망 게이트웨이(꺼 둔 파일로 띄운 flightdeck
+	//   일회 컨테이너의 경로 표)를 꺼 둔 파일의 신뢰 주소와 맞대고, 밖이면 아무것도 안 바꾸고 고칠 값을 대며 선다. 망이 없으면 같은
+	//   자리에서 compose 가 서고 아무것도 안 바뀐다. 켠 파일 · 꺼 둔 파일을 똑같이 고쳐야 이어 가고(한쪽만 고치면 offkeeps 가 선다),
+	//   7 이 켠 파일이 그 값을 지닌다. 한때 2 는 망도 신뢰 주소도 재지 않고 내려, 8 이 띄운 서버가 프록시의 모든 요청을 403 으로 냈다.
+	t.Run("2 는 내리기 전에 이 판의 망과 신뢰 주소를 잰다", func(t *testing.T) {
+		const was, next, other = "192.0.2.1", "198.51.100.1", "203.0.113.7"
+		r := upgradeRig(t, shell, procs)
+		route := filepath.Join(t.TempDir(), "route")
+		r.write(route, routeTable(netip.MustParseAddr(next)))
+		r.env["FDT_PROC_NET_ROUTE"], r.env["FDT_GATEWAY"] = route, was
+		trust := func(gw string) string { return "FD_TLS=proxy\nFD_TRUSTED_PROXY=" + gw + "/32," + other + "/32\n" }
+		r.write(filepath.Join(r.state, "running.env"), trust(was))
+		r.write(r.on(), trust(was))
+		r.write(r.off(), updatePGSel+trust(was))
+		up := filepath.Join(r.state, "up")
+		stoppedAt2 := func(what, rc string, calls []string, out string) {
+			t.Helper()
+			if rc == "0" || called(calls, "-p oldp down") != "" || !r.exists(up) || len(sqliteCalls(calls)) != 0 || !regexp.MustCompile(`(^|[^0-9])2: `).MatchString(out) {
+				t.Fatalf("%s: 2 가 옛 서버를 내리기 전에 서지 않았다(rc=%s):\n%s\n%s", what, rc, strings.Join(calls, "\n"), out)
+			}
+		}
+		r.env["FDT_NO_NET"] = "1"
+		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
+		stoppedAt2("망이 없다", rc, calls, out)
+		if !strings.Contains(out, "network flightdeck-net declared as external, but could not be found") {
+			t.Fatalf("망이 없는데 compose 의 사유가 안 나왔다:\n%s", out)
+		}
+		delete(r.env, "FDT_NO_NET")
+		rc, calls, out = r.run(r.work, "fdwhere", procs.upgrade)
+		stoppedAt2("신뢰 주소 밖", rc, calls, out)
+		if c := called(calls, deployDiffArgs+" --proxy-peer"); !ran(c, r.work, r.off()) || !strings.Contains(out, "(proxy-peer)") ||
+			!strings.Contains(out, "옛 게이트웨이 항목만 "+next+"/32 로 바꾸고") {
+			t.Fatalf("2 가 꺼 둔 파일로 이 판의 망 게이트웨이를 맞대 고칠 값을 대지 않았다(%q):\n%s\n%s", c, strings.Join(calls, "\n"), out)
+		}
+		if strings.Contains(out, was) || strings.Contains(out, other) || strings.Contains(out, "token-of-the-running-server") {
+			t.Fatalf("2 가 잰 게이트웨이 말고 입력의 값(도는 신뢰 주소 · 다른 항목 · 서버 토큰)을 냈다:\n%s", out)
+		}
+		r.write(r.off(), updatePGSel+trust(next))
+		rc, calls, out = r.run(r.work, "fdwhere", procs.upgrade)
+		stoppedAt2("꺼 둔 파일만 고쳤다", rc, calls, out)
+		if !strings.Contains(out, "FD_TRUSTED_PROXY") || called(calls, deployDiffArgs+" --proxy-peer") != "" {
+			t.Fatalf("한쪽만 고쳤는데 2 가 켜면 잃을 줄(FD_TRUSTED_PROXY)로 맞대기 전에 서지 않았다:\n%s\n%s", strings.Join(calls, "\n"), out)
+		}
+		r.write(r.on(), trust(next))
+		rc, calls, out = r.run(r.work, "fdwhere", procs.upgrade)
+		if rc != "0" || !ran(called(calls, "-p oldp down"), r.old, r.on()) || !strings.Contains(r.read(r.on()), "FD_TRUSTED_PROXY="+next+"/32,"+other+"/32") {
+			t.Fatalf("두 파일을 똑같이 고쳤는데 덩이가 끝까지 돌지 않았거나 켠 파일이 그 값을 잃었다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+		}
+		if d, dd := calledAt(calls, "-p oldp down"), calledAt(calls, deployDiffArgs+" --proxy-peer"); dd < 0 || dd > d {
+			t.Fatalf("2 의 맞대기(%d)가 내리기(%d) 전에 돌지 않았다:\n%s", dd, d, strings.Join(calls, "\n"))
 		}
 	})
 	t.Run("옛 서버를 못 내리면 아무것도 안 옮긴다", func(t *testing.T) {
@@ -2066,8 +2147,8 @@ const (
 
 // TestUpdateSkillChainStopsBeforeTheProxyPeerBreaks 는 도는 서버가 제 망 게이트웨이를 신뢰 프록시로 받는 배치(FD_TLS=proxy,
 // FD_TRUSTED_PROXY=<게이트웨이>/32)에서 다음 기동의 망 게이트웨이(새 판 flightdeck 일회 컨테이너의 경로 표)가 선택 파일의 신뢰 프록시
-// 밖이면, fd-update 의 갱신 사슬이 스킬의 글자 그대로(정본 · 번역본) 내리기 전에 서고 고칠 줄(FD_TRUSTED_PROXY=<다음 게이트웨이>/32)을
-// 내며, 선택 파일을 그 줄로 고치면 내리고 올리는지다.
+// 밖이면, fd-update 의 갱신 사슬이 스킬의 글자 그대로(정본 · 번역본) 내리기 전에 서고 고칠 줄(목록에서 옛 게이트웨이 항목만 <다음
+// 게이트웨이>/32 로 바꾼다 - 다른 프록시 항목은 그대로)을 내며, 선택 파일을 그대로 고치면 내리고 올리는지다.
 // ★ compose 프로젝트 이름이 판 디렉토리라 판올림마다 망이 새로 생기던 때, 갱신 직후 모든 요청이 403 이었다 - 사슬의 맞대기는 렌더 ·
 // 마운트 · 기동 판정만 재 그것을 못 봤다.
 func TestUpdateSkillChainStopsBeforeTheProxyPeerBreaks(t *testing.T) {
@@ -2075,37 +2156,108 @@ func TestUpdateSkillChainStopsBeforeTheProxyPeerBreaks(t *testing.T) {
 	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
 		chain := updateChain(t, f)
 		shell := skillShells(t)[0]
-		t.Run(f+"/"+shell.name, func(t *testing.T) {
-			t.Parallel()
-			r := newProcRig(t, shell, readmeProcs{})
-			dst := filepath.Join(r.home, ".claude", "plugins", "cache", "M", "flightdeck", "V")
-			if err := os.MkdirAll(dst, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			route := filepath.Join(t.TempDir(), "route")
-			r.write(route, routeTable(netip.MustParseAddr(next)))
-			r.env["FDT_PROC_NET_ROUTE"], r.env["FDT_GATEWAY"], r.env["FDT_FD_DB"] = route, was, updatePGDB
-			running := updatePGSel + "FD_TLS=proxy\nFD_TRUSTED_PROXY=" + was + "/32\n"
-			r.write(filepath.Join(r.state, "running.env"), running)
-			r.write(r.on(), running)
-			r.serverUp("oldp", r.old)
-			script := r.sub(chain) + "\necho \"BLOCK_RC=$?\""
-			rc, calls, out := r.exec(r.work, script)
-			if rc == "0" || called(calls, "down") != "" || called(calls, "up -d --build") != "" || !r.exists(filepath.Join(r.state, "up")) ||
-				!strings.Contains(out, "proxy-peer") || !strings.Contains(out, "FD_TRUSTED_PROXY="+next+"/32 로 고치고") {
-				t.Fatalf("다음 기동의 망 게이트웨이가 신뢰 밖인데 사슬이 내리기 전에 서서 고칠 줄을 내지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
-			}
-			if strings.Contains(out, "token-of-the-running-server") || strings.Contains(out, was) {
-				t.Errorf("맞대기가 잰 게이트웨이 말고 입력의 값(서버 토큰 · 도는 신뢰 주소)을 냈다:\n%s", out)
-			}
-			// 선택 파일을 그 줄로 고치면 내리고 새 자리에서 올린다 - 도는 서버의 env 는 그대로다(running.env).
-			r.write(r.on(), updatePGSel+"FD_TLS=proxy\nFD_TRUSTED_PROXY="+next+"/32\n")
-			r.serverUp("oldp", r.old)
-			rc, calls, out = r.exec(r.work, script)
-			if c := called(calls, "up -d --build"); rc != "0" || !ran(called(calls, "down"), r.old, r.on()) || !ran(c, dst, r.on()) || !strings.Contains(out, "deploy-diff: 같다") {
-				t.Fatalf("고친 선택 파일로 사슬이 내리고 올리지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
-			}
-		})
+		// 두 프록시 목록: 고칠 줄은 옛 게이트웨이 항목만 바꾸라고 한다 - 줄 통째 바꾸기(FD_TRUSTED_PROXY=<값>)는 다른 프록시 항목을 지운다.
+		for _, tc := range []struct{ name, rest string }{{"한 항목", ""}, {"두 프록시", ",203.0.113.7/32"}} {
+			t.Run(f+"/"+shell.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				r := newProcRig(t, shell, readmeProcs{})
+				dst := filepath.Join(r.home, ".claude", "plugins", "cache", "M", "flightdeck", "V")
+				if err := os.MkdirAll(dst, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				route := filepath.Join(t.TempDir(), "route")
+				r.write(route, routeTable(netip.MustParseAddr(next)))
+				r.env["FDT_PROC_NET_ROUTE"], r.env["FDT_GATEWAY"], r.env["FDT_FD_DB"] = route, was, updatePGDB
+				running := updatePGSel + "FD_TLS=proxy\nFD_TRUSTED_PROXY=" + was + "/32" + tc.rest + "\n"
+				r.write(filepath.Join(r.state, "running.env"), running)
+				r.write(r.on(), running)
+				r.serverUp("oldp", r.old)
+				script := r.sub(chain) + "\necho \"BLOCK_RC=$?\""
+				rc, calls, out := r.exec(r.work, script)
+				if rc == "0" || called(calls, "down") != "" || called(calls, "up -d --build") != "" || !r.exists(filepath.Join(r.state, "up")) ||
+					!strings.Contains(out, "(proxy-peer)") || !strings.Contains(out, "옛 게이트웨이 항목만 "+next+"/32 로 바꾸고 다른 항목은 그대로 둔") ||
+					strings.Contains(out, "FD_TRUSTED_PROXY="+next) {
+					t.Fatalf("다음 기동의 망 게이트웨이가 신뢰 밖인데 사슬이 내리기 전에 서서 옛 항목만 바꿀 줄을 내지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+				}
+				if strings.Contains(out, "token-of-the-running-server") || strings.Contains(out, was) || (tc.rest != "" && strings.Contains(out, "203.0.113.7")) {
+					t.Errorf("맞대기가 잰 게이트웨이 말고 입력의 값(서버 토큰 · 도는 신뢰 주소 · 다른 항목)을 냈다:\n%s", out)
+				}
+				// 옛 항목만 그 값으로 바꾸면 내리고 새 자리에서 올린다 - 도는 서버의 env 는 그대로다(running.env).
+				r.write(r.on(), updatePGSel+"FD_TLS=proxy\nFD_TRUSTED_PROXY="+next+"/32"+tc.rest+"\n")
+				r.serverUp("oldp", r.old)
+				rc, calls, out = r.exec(r.work, script)
+				if c := called(calls, "up -d --build"); rc != "0" || !ran(called(calls, "down"), r.old, r.on()) || !ran(c, dst, r.on()) || !strings.Contains(out, "deploy-diff: 같다") {
+					t.Fatalf("고친 선택 파일로 사슬이 내리고 올리지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
+				}
+			})
+		}
+	}
+}
+
+// rollbackGatewayMeasure 는 망이 생기기 전의 판으로 되돌릴 때 그 판 자리의 기본 망(<판 디렉토리에서 점을 뺀 프로젝트>_default)의
+// IPv4 게이트웨이를 재는 줄이다 - 게이트웨이마다 한 줄(println)이고 IPv6 줄 · 빈 줄을 거른다.
+const rollbackGatewayMeasure = `docker network inspect "$(basename "$PWD" | tr -d .)_default" -f '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep -v -e : -e '^$'`
+
+// netGatewayMeasure 는 fd-update 가 망이 없을 때 만들고 재는 줄이다 - 만들기와 재기가 같은 배포 이름(선택 파일의 FD_PG_INSTANCE)을 쓴다.
+const netGatewayMeasure = `fdi=$(sed -n 's/^FD_PG_INSTANCE=//p' /etc/flightdeck/compose.env | tail -n 1) && docker network create "${fdi:-flightdeck}-net" >/dev/null && docker network inspect "${fdi:-flightdeck}-net" -f '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep -v -e : -e '^$'`
+
+// TestRollbackFixesTheTrustBeforeStarting 은 망이 생기기 전의 판으로 되돌리는 문단(fd-update 스킬 · README 「옮긴 뒤 되돌리기」,
+// 정본 · 번역본)이 그 판의 기본 망 게이트웨이를 **띄우기 전에** 재 선택 파일의 항목을 고치게 하고, 띄운 뒤 고치기는 놓쳤을 때의
+// 복구로만 두는지 문면의 차례로 잠근다. 망 문단은 같은 배포 이름으로 만들고 재며 옛 항목만 바꾸게 하는지 본다.
+// ★ 한때 되돌리기 문단은 「올린 뒤 다시 재 고친다」뿐이라, 따르면 고칠 때까지 프록시로 오는 요청이 모두 403 이었다 - 그 판의
+// 기본 망은 띄우기 전의 점검(compose run)이 이미 만든다.
+func TestRollbackFixesTheTrustBeforeStarting(t *testing.T) {
+	type doc struct{ file, head, before, recovery string }
+	skill := func(f string) string {
+		raw, err := os.ReadFile(filepath.Join(pluginRoot(t), "skills", "fd-update", f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	// para 는 글(body)에서 head 로 시작하는 문단(스킬은 그 한 줄, README 는 그 글머리 - 다음 글머리 앞까지)이다.
+	para := func(where, body, head string) string {
+		_, rest, ok := strings.Cut(body, head)
+		if !ok {
+			t.Fatalf("%s 에서 %q 문단을 못 찾았다", where, head)
+		}
+		if i := strings.Index(rest, "\n- "); i >= 0 && strings.HasPrefix(head, "- ") {
+			return rest[:i]
+		}
+		if i := strings.Index(rest, "\n"); i >= 0 && !strings.HasPrefix(head, "- ") {
+			return rest[:i]
+		}
+		return rest
+	}
+	for _, d := range []doc{
+		{"SKILL.ko.md", "**되돌릴 때도 이걸 먼저 물어라.**", "**4 를 돌기 전에**", "이 순서를 놓쳤을 때의 복구"},
+		{"SKILL.md", "**Ask this first when rolling back too.**", "**before running step 4**", "the recovery for when this order was missed"},
+		{"README.ko.md", "- **옛 판 플러그인으로 되돌리기**", "**`fdc up` 전에**", "이 순서를 놓쳤을 때의 복구"},
+		{"README.md", "- **Going back to the old plugin version**", "**before `fdc up`**", "the recovery for when this order was missed"},
+	} {
+		body := ""
+		if strings.HasPrefix(d.file, "SKILL") {
+			body = skill(d.file)
+		} else {
+			body = readmeBody(t, d.file)
+		}
+		p := para(d.file, body, d.head)
+		b, m, r := strings.Index(p, d.before), strings.Index(p, rollbackGatewayMeasure), strings.Index(p, d.recovery)
+		if b < 0 || m < 0 || r < 0 || !(b < m && m < r) {
+			t.Errorf("%s 의 되돌리기 문단이 「띄우기 전에 → 기본 망 게이트웨이 재기 → 놓쳤을 때의 복구」 차례가 아니다(%d · %d · %d):\n%s", d.file, b, m, r, p)
+		}
+	}
+	for _, d := range []struct{ file, head, only, prune string }{
+		{"SKILL.ko.md", "**서버 · 원장 컨테이너가 붙는 망은 고정 이름 external 이다**", "옛 게이트웨이 항목만 잰 값의 `/32` 로 바꾸고 다른 항목은 그대로 둔다", "prune` 으로 지워지지 않았다면"},
+		{"SKILL.md", "**The network the server and ledger containers join has a fixed external name**", "replace only that old gateway entry in the selection file's list with the measured value as `/32` and leave the other entries as they are", "unless `docker network prune` or `docker system prune` removed it"},
+	} {
+		body := skill(d.file)
+		if p := para(d.file, body, d.head); !strings.Contains(p, netGatewayMeasure) || !strings.Contains(p, d.only) {
+			t.Errorf("%s 의 망 문단이 같은 배포 이름으로 만들고 재거나(%v) 옛 항목만 바꾸게(%v) 하지 않는다:\n%s", d.file, strings.Contains(p, netGatewayMeasure), strings.Contains(p, d.only), p)
+		}
+		if !strings.Contains(body, d.prune) {
+			t.Errorf("%s 가 망이 남는 조건(prune 으로 지워지지 않았다면)을 대지 않는다", d.file)
+		}
 	}
 }
 

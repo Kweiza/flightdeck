@@ -37,12 +37,13 @@ const usage = `fd — flightdeck 클라이언트/서버
                                           명령을 쓴다. --migrate-first 는 up 의 migrate 가
                                           먼저 올릴 판(판올림 대기)을 migrate 와 같은 사전
                                           판정(증분 경로 · 키 상한)으로 재 통과로 낸다(갱신 스킬)
-  fd deploy-diff                          표준 입력의 docker inspect 배열과 compose config
+  fd deploy-diff [--proxy-peer]           표준 입력의 docker inspect 배열과 compose config
                                           JSON 을 맞대 게시 포트 · 마운트 · 원장 환경이 다른
                                           칸 이름과, 렌더 환경으로 돌린 서버 기동 판정의
                                           거절 코드, 다음 기동의 망 게이트웨이가 신뢰
                                           프록시 밖이면 고칠 줄을 낸다(갱신 스킬이 내리기
-                                          전에 부른다)
+                                          전에 부른다). --proxy-peer 는 그 망 게이트웨이
+                                          판정만 한다(README 의 SQLite 이행이 부른다)
 
   fd status [--workspace]                 서버 상태 배너 + 보드(--workspace 면 멤버 요약도)
   fd open [--label …]                     세션 등록(재호출은 재개다)

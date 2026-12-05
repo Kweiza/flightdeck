@@ -168,9 +168,6 @@ func TestServerTLSConfigReportsPathNotContent(t *testing.T) {
 	}
 }
 
-// TestClientAddrTrustsForwardedOnlyBehindATrustedProxy 는 요청자 키의 주소다: 전달 머리(X-Forwarded-For)는 신뢰 프록시 설정(proxy)이
-// 켜졌고 연결이 신뢰 프록시 · 루프백에서 왔을 때만 읽는다(막음: 프록시 뒤에서는 모두 한 주소로 묶이고, 프록시 밖에서는 머리를 적어 키를
-// 바꿨다). 사슬은 오른쪽부터 읽어 신뢰 프록시가 아닌 첫 주소다 - 왼쪽 끝(클라이언트가 적은 값)을 고르지 않는다.
 // TestProxyPeerTrustedIsTheTransportPredicate 는 신뢰 프록시 술어 하나(ProxyPeerTrusted - 루프백 또는 신뢰 CIDR, IPv4-mapped 는 푼 뒤)를
 // 전송 관문(JudgeTransport)과 전달 주소 해석(ClientAddr)이 같이 쓰는지다. 갱신 사슬(fd deploy-diff)이 같은 함수로 「다음 서버가 받을
 // 프록시 피어」를 잰다 - 술어가 갈리면 사슬은 지나고 서버는 거절한다. 주소마다 세 판정이 같은 답을 내야 한다.
@@ -197,6 +194,9 @@ func TestProxyPeerTrustedIsTheTransportPredicate(t *testing.T) {
 	}
 }
 
+// TestClientAddrTrustsForwardedOnlyBehindATrustedProxy 는 요청자 키의 주소다: 전달 머리(X-Forwarded-For)는 신뢰 프록시 설정(proxy)이
+// 켜졌고 연결이 신뢰 프록시 · 루프백에서 왔을 때만 읽는다(막음: 프록시 뒤에서는 모두 한 주소로 묶이고, 프록시 밖에서는 머리를 적어 키를
+// 바꿨다). 사슬은 오른쪽부터 읽어 신뢰 프록시가 아닌 첫 주소다 - 왼쪽 끝(클라이언트가 적은 값)을 고르지 않는다.
 func TestClientAddrTrustsForwardedOnlyBehindATrustedProxy(t *testing.T) {
 	proxy := TLSPolicy{Mode: TLSProxy, Trusted: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
 	cases := []struct {
