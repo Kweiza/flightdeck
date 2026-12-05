@@ -344,6 +344,10 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("PUT /api/v1/sessions/{id}/inbox", s.handlePutInbox)
 	mux.HandleFunc("DELETE /api/v1/sessions/{id}/inbox", s.handleDropInbox)
 	mux.HandleFunc("GET /api/v1/inbox", s.handleInbox)
+	// 알림 원장(handlers_notification.go) - 계정 기기 토큰만.
+	mux.HandleFunc("GET /api/v1/notifications", s.handleListNotifications)
+	mux.HandleFunc("GET /api/v1/notifications/{id}", s.handleGetNotification)
+	mux.HandleFunc("POST /api/v1/notifications/{id}/ack", s.handleAckNotification)
 
 	// 큐 — Q 계층.
 	mux.HandleFunc("GET /api/v1/items/next", s.handleNextItem)

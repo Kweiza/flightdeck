@@ -77,7 +77,9 @@ var wantTables = []string{
 	"landing_queue",          // SQLite 증분 003 — 랜딩 순서 큐
 	"landing_queue_resource", // SQLite 증분 008 — 줄 행이 자원 집합을 갖는다
 	"machine",
-	"password_reset", // 증분 021 - 암호 재설정 링크
+	"notification",        // 증분 029 - 알림(사람 동작 하나 · 쓴 때 받는 계정을 정한 줄)
+	"notification_target", // 증분 029 - 알림의 받는 계정마다 확인 · 처리됨
+	"password_reset",      // 증분 021 - 암호 재설정 링크
 	"pick_eval",
 	"project",
 	"project_member",              // SQLite 증분 014 — 루트가 멤버 프로젝트 명부를 갖는다
@@ -103,7 +105,7 @@ var wantTables = []string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// PG 사다리의 선언 = wantTables(35). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
+// PG 사다리의 선언 = wantTables(37). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
 func TestDeclaredTablesMatchDesign(t *testing.T) {
 	if got := pgDeclaredTables(t); !slices.Equal(got, wantTables) {
 		t.Errorf("선언한 표가 %d개다 — 이 시험은 %d개를 안다.\n"+

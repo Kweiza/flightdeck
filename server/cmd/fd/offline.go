@@ -128,6 +128,10 @@ const (
 	// 자리). 이름이 한 글자만 어긋나면 그 사유가 default 의 "정책이 정의돼 있지
 	// 않다"로 바뀌는데, 그 문구는 "이 명령은 설계가 안 됐다 = 서버 결함"으로 읽힌다.
 	CmdShow = "show"
+
+	// CmdInbox 는 내 계정의 알림 수신함이다(`fd inbox` 읽기 · `fd inbox ack` 손 확인 둘 다 - 미도달 처방이 같다). 읽기도 캐시를
+	// 안 탄다 - 아래 JudgeOffline 의 사유.
+	CmdInbox = "inbox"
 )
 
 // JudgeOffline 은 서버 미도달일 때 이 명령을 어떻게 처리할지 정한다. 순수 함수다.
@@ -210,6 +214,11 @@ func JudgeOffline(cmd string) OfflineVerdict {
 			"꼬리표 더하기·빼기는 지금 그 항목에 무엇이 붙어 있는지를 원장에서 실시간으로 " +
 				"읽어 계산한다 — 아웃박스에 쌓아 재생하면 그 사이 다른 경로로 꼬리표가 " +
 				"바뀌었어도 낡은 요청이 그대로 덮는다. 서버가 돌아오면 지금 상태를 보고 다시 실행하라"}
+	case CmdInbox:
+		// ★ 읽기지만 캐시를 안 탄다(Client.Read 가 아니라 ReadFresh) - 이 줄은 그 결정의 사유다.
+		return OfflineVerdict{OfflineRefuse,
+			"미확인 알림은 지금 원장의 사실이다 - 캐시된 「미확인 0」을 내면 그 사이 받은 일을 놓친다. 손 확인도 재생하지 않는다 - " +
+				"그 사이 처리 흔적이 이미 확인했을 수 있다. 서버가 돌아오면 다시 읽어라"}
 	case CmdAssign:
 		return OfflineVerdict{OfflineRefuse,
 			"담당자 바꾸기는 지금 그 카드의 담당자를 보고 하는 사람의 판단이다 — 아웃박스에 쌓아 재생하면 그 사이 " +

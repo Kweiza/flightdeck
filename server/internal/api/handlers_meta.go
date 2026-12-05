@@ -359,12 +359,12 @@ func (s *server) handleNotices(w http.ResponseWriter, r *http.Request) {
 	// **거르지 않은 것을 낸다.** "내가 쓴 것은 알림이 아니다"는 표시 계층의 판정이고
 	// (mcpsrv.FilterNotes), 그 축을 여기서 접으면 같은 목록을 다른 '나'로 다시 볼 수 없다.
 	// 그래서 self·session_id 인자를 두지 않는다 — 결과를 안 바꾸는 인자는 만들지 않는다.
-	notes, err := s.svc.RecentNotes(r.Context(), project, limit)
+	out, err := s.svc.RecentNotes(r.Context(), project, limit)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"notes": notes})
+	s.writeJSON(w, r, http.StatusOK, out)
 }
 
 // handleEvents 는 SSE 구독이다.

@@ -145,6 +145,10 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 	if err := affectedOne(res, NFItem, project, itemID); err != nil {
 		return out, err
 	}
+	// 개정은 처리 흔적이다 - 그 세션의 계정 몫 알림을 확인으로 친다(같은 Tx).
+	if err := t.NotifyTrace(project, itemID, sessionID, AckRevision, ""); err != nil {
+		return out, err
+	}
 
 	t.LogEvent("item.amend", project, sessionID, map[string]any{
 		"item":    clip(itemID, 100),

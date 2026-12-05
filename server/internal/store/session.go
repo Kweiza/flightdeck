@@ -157,6 +157,21 @@ func (t *Tx) setSessionLaunch(id string, rel *string, attended *bool) (model.Ses
 	return getSession(t.ctx, t.tx, id)
 }
 
+// MarkLaunched 는 세션 id 의 띄움 기록(증분 030 - launched_at · launched_rel · launched_attended)을 덮는다. 없는 세션은 ErrNotFound 다.
+//
+// ★ 부르는 자리는 세션 열기(service 의 OpenSession) 하나이고, 그 요청이 띄움 관측(attended - claude 의 SessionStart 훅만 싣는다)을
+// 실었을 때만이다. 열기와 같은 Tx 라 성공한 열기 · 재개만 남는다(열기가 되감기면 이 기록도 없다). 받는 곳 소켓 등록 · 신호 · 관측 없는
+// 열기(MCP · CLI)는 띄움이 아니다 - 그 자리는 이 함수를 부르지 않는다.
+// ★ rel 은 부르는 쪽이 정규형 검사(judge.CanonicalLaunchRel)를 지난 값만 넘긴다(아니면 nil - 「모른다」). 증분 030 의 CHECK 가 마지막 방어다.
+func (t *Tx) MarkLaunched(id string, rel *string, attended bool, at time.Time) error {
+	res, err := t.tx.ExecContext(t.ctx, `UPDATE session SET launched_at = ?, launched_rel = ?, launched_attended = ? WHERE id = ?`,
+		fmtTime(atStamp(at)), rel, attended, id)
+	if err != nil {
+		return fmt.Errorf("세션 띄움 기록 실패(id=%q): %w", clip(id, 64), err)
+	}
+	return affectedOne(res, NFSession, "", id)
+}
+
 // boolPtrOf 는 NULL 을 nil 로, 값을 포인터로 낸다(ptrOf 의 boolean 짝).
 func boolPtrOf(nb sql.NullBool) *bool {
 	if !nb.Valid {

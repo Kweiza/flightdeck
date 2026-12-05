@@ -44,7 +44,7 @@ func TestBoardDropsSupersededNotes(t *testing.T) {
 
 	// ★ 같은 함수가 MCP 응답 꼬리도 채운다. 여기를 따로 재는 이유는 board.go 스스로
 	//   적듯 "판정을 두 자리에 두면 한쪽만 고치는 순간 조용히 어긋나"기 때문이다.
-	notes, err := s.RecentNotes(ctx(), "p", 20)
+	notes, err := s.recentNotes(ctx(), "p", 20)
 	if err != nil {
 		t.Fatalf("RecentNotes 실패: %v", err)
 	}

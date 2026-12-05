@@ -141,6 +141,23 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 알림 표면을 이 주체가 못 쓴다(service.CanUseNotifications). 알림 · 카드를 읽기 전의 거절이라 아무것도 안 싣는다.
+	var notifyForbidden *service.NotificationForbiddenError
+	if errors.As(err, &notifyForbidden) {
+		return Classified{
+			Status:   http.StatusForbidden,
+			Code:     service.CodeNotificationForbidden,
+			Message:  notifyForbidden.Error(),
+			Guidance: "알림은 계정의 것이다. 계정 기기 토큰(fd login)으로 읽고 친다 - 공용 토큰 · 무인증 · 화면 쿠키로는 못 읽는다.",
+		}
+	}
+
+	// 알림 목록 물음이 틀렸다(state · limit · before). 읽기 전의 거절이다.
+	var notifyQuery *service.NotifyQueryError
+	if errors.As(err, &notifyQuery) {
+		return badRequest("bad_query", notifyQuery.Error(), "state=unacked|all, limit 은 1 이상 200 이하, before 는 받은 next 값을 그대로 실어라.")
+	}
+
 	// 담당자를 바꿀 수 없는 주체다(service.CanAssign). 아무것도 쓰기 전의 거절이다.
 	var assignForbidden *service.AssignForbiddenError
 	if errors.As(err, &assignForbidden) {

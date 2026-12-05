@@ -484,9 +484,9 @@ func TestDynamicWriteStatementsHaveReadableShapes(t *testing.T) {
 			}
 		}
 	}
-	// 되쓰기 일곱 표 · 옮기기 넷 · 줄 서기 · 자원 - 지은 문장이 빠짐없이 닿았다.
-	if len(tables) != 13 {
-		t.Errorf("잰 표 %d 개(%v), 바라는 것 13", len(tables), tables)
+	// 되쓰기 일곱 표 · 옮기기 여섯(알림 · 알림 대상 포함) · 줄 서기 · 자원 - 지은 문장이 빠짐없이 닿았다.
+	if len(tables) != 15 {
+		t.Errorf("잰 표 %d 개(%v), 바라는 것 15", len(tables), tables)
 	}
 	if sh, err := shapeOf(deferForeignKeys); err != nil || !sh.read {
 		t.Errorf("FK 미루기: %+v %v", sh, err)

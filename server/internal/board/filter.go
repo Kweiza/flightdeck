@@ -261,7 +261,7 @@ func ParseFilterJSON(raw json.RawMessage) (Filter, error) {
 }
 
 func unknownKey(k string) *FilterError {
-	return &FilterError{Code: CodeFilterUnknownKey, Key: clipRunes(k, 64),
+	return &FilterError{Code: CodeFilterUnknownKey, Key: ClipRunes(k, 64),
 		Reason: "모르는 거르기 키다 - 받는 키: " + strings.Join(FilterKeys, " · ")}
 }
 

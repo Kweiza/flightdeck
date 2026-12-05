@@ -80,7 +80,7 @@ func HumanState(labels []string) string {
 func Summary(body string) string {
 	for _, line := range splitLines(body) {
 		if line = strip(line); line != "" && !isDirectiveLine(line) && !strings.HasPrefix(line, artifactLedgerHead) {
-			return clipRunes(line, summaryRunes)
+			return ClipRunes(line, summaryRunes)
 		}
 	}
 	return ""
@@ -95,7 +95,7 @@ func JudgmentLine(title, body string) string {
 	for _, src := range []string{title, body} {
 		for _, line := range splitLines(src) {
 			if line = strip(line); line != "" {
-				return clipRunes(line, JudgmentLineRunes)
+				return ClipRunes(line, JudgmentLineRunes)
 			}
 		}
 	}
@@ -161,7 +161,7 @@ func CardOf(it model.Item, claimed bool, b Bases) Card {
 		if lines := splitLines(c.Decision.Question); len(lines) > 0 {
 			first = lines[0]
 		}
-		c.Summary = clipRunes(first, summaryRunes)
+		c.Summary = ClipRunes(first, summaryRunes)
 	} else {
 		c.Summary = Summary(it.Body)
 	}

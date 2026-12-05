@@ -254,6 +254,8 @@ type BoardView struct {
 	// 규모는 정렬용 부가 정보다(SortOverlapsBySize 가 못 읽은 것을 맨 위로 올린다).
 	SiblingLive []judge.LiveSession `json:"sibling_live,omitempty"`
 	Derived
+	// Notify 는 IncludeNotes 일 때 주체 계정의 미확인 알림 셈이다(꼬리 한 줄 - 알림 표면을 못 쓰는 주체면 칸이 없다).
+	Notify *NotifyTail `json:"notify,omitempty"`
 }
 
 // MemberSummary 는 멤버 프로젝트 하나의 한 줄 요약이다.
@@ -419,6 +421,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		if view.Asks, err = s.liveNotesOfKind(ctx, project, model.JudgmentAsk, limit); err != nil {
 			return BoardView{}, err
 		}
+		view.Notify = s.NotifyTailOf(ctx, project) // 꼬리의 미확인 알림 셈(같은 응답 - 새 왕복 없음)
 	}
 	if view.Held, err = s.st.ListHeld(ctx, project); err != nil {
 		return BoardView{}, err
@@ -540,8 +543,8 @@ func (s *Service) liveNotesOfKind(ctx context.Context, project string,
 	return out, nil
 }
 
-// RecentNotes 는 프로젝트의 최근 ask·blocked 판단이다(종류별 limit 건).
-func (s *Service) RecentNotes(ctx context.Context, project string, limit int) ([]model.Judgment, error) {
+// recentNotes 는 프로젝트의 최근 ask·blocked 판단이다(종류별 limit 건).
+func (s *Service) recentNotes(ctx context.Context, project string, limit int) ([]model.Judgment, error) {
 	if strings.TrimSpace(project) == "" {
 		return nil, nil
 	}
@@ -552,6 +555,26 @@ func (s *Service) RecentNotes(ctx context.Context, project string, limit int) ([
 			return nil, err
 		}
 		out = append(out, js...)
+	}
+	return out, nil
+}
+
+// Notices 는 응답 꼬리의 재료다(GET /api/v1/notices 의 응답 꼴): 최근 ask · blocked 노트와 주체 계정의 미확인 알림 셈(알림 표면을
+// 못 쓰는 주체면 칸이 없다 - 꼬리 줄도 없다).
+type Notices struct {
+	Notes  []model.Judgment `json:"notes"`
+	Notify *NotifyTail      `json:"notify,omitempty"`
+}
+
+// RecentNotes 는 꼬리의 재료를 한 번에 읽는다: 최근 ask · blocked(종류별 limit 건)와, 새 왕복 없이 같은 응답에 싣는 미확인 알림 셈.
+func (s *Service) RecentNotes(ctx context.Context, project string, limit int) (Notices, error) {
+	notes, err := s.recentNotes(ctx, project, limit)
+	if err != nil {
+		return Notices{}, err
+	}
+	out := Notices{Notes: notes}
+	if strings.TrimSpace(project) != "" {
+		out.Notify = s.NotifyTailOf(ctx, project)
 	}
 	return out, nil
 }

@@ -34,7 +34,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 28
+const SchemaVersion = 30
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -131,6 +131,9 @@ type Store struct {
 	// 자리에서 진짜 질의 실패를 낸다(운영은 nil). 전이 셈의 실패가 닫힘까지 롤백하는지, 저장점에 가둔 꼬리 읽기의 실패를 부른 쪽이
 	// 흡수하면 저장점 밖이 안 죽는지 재는 길이 이것뿐이다.
 	closeFault func(stage string) bool
+	// notifyFault 는 시험의 끼움 자리다: 알림 쓰기(Tx.Notify)의 첫 대상 행 뒤에서 단계 이름으로 불려 참이면 진짜 질의 실패를 낸다(운영은
+	// nil). 알림 · 대상 · 그 동작의 쓰기가 함께 되감기는지 재는 길이 이것뿐이다.
+	notifyFault func(stage string) bool
 	// healthSlow 는 시험의 끼움 자리다: 건강 재료 읽기의 단계 문장이 그 단계가 돌려준 만큼 걸린 것처럼, 그 문장 앞에서 건 상한 아래에
 	// pg_sleep 을 끼운다(운영은 nil). 문장마다 남은 몫을 다시 걸지 않으면 합계가 예산을 넘는 것을 재는 길이 이것뿐이다.
 	healthSlow func(stage string) time.Duration
@@ -1281,7 +1284,8 @@ const parentRelease = "자식 카드마다 `fd parent <항목> --none` - 닫힌 
 // downTableLoss 는 새 표 증분의 표마다 내림 거절 문구가 댈 「잃는 것」과 「되돌리는 길」이다. 없는 표는 개정 이력(추가 전용)이라 기본 문구다.
 // 서버 보드의 저장된 보기 · 탭 자리(증분 028)는 설정이지만 남의 개인 보기는 관리자도 못 지우므로(있음을 안 알린다) 관리자가 비울 길이 없다 -
 // 보기가 남은 원장의 되돌리기는 판올림 전 덤프다.
-var downTableLoss = map[string]downLoss{"board_view": boardViewLoss, "board_view_pref": boardViewLoss}
+var downTableLoss = map[string]downLoss{"board_view": boardViewLoss, "board_view_pref": boardViewLoss,
+	"notification": notificationLoss, "notification_target": notificationLoss}
 
 // downLoss 는 내림이 잃는 것(What)과 되돌리는 길(Way)이다.
 type downLoss struct{ What, Way string }
@@ -1289,6 +1293,12 @@ type downLoss struct{ What, Way string }
 var boardViewLoss = downLoss{What: "저장된 보기 · 탭 자리를",
 	Way: "보기는 저마다 주인(개인) · 만든 사람이나 관리자(공용)가 화면에서만 지운다 - 남의 개인 보기를 비울 관리 길은 없다. " +
 		"되돌리려면 판올림 전 덤프로 `fd migrate --rollback`(덤프 자리 FD_BACKUP_DIR · --backup-dir, 그 덤프 뒤의 쓰기를 잃는다)"}
+
+// notificationLoss 는 알림 원장(증분 029)의 내림 문구다. 알림을 지우는 관리 길은 없다(카드 · 프로젝트를 지우면 함께 지워진다) -
+// 알림이 남은 원장, 또는 번호를 낸 적이 있는 원장의 되돌리기는 판올림 전 덤프다.
+var notificationLoss = downLoss{What: "알림 · 받는 계정 · 확인 기록을",
+	Way: "알림만 지우는 길은 없다. 되돌리려면 판올림 전 덤프로 `fd migrate --rollback`(덤프 자리 FD_BACKUP_DIR · --backup-dir, " +
+		"그 덤프 뒤의 쓰기를 잃는다)"}
 
 // downRefusal 은 잠근 뒤 증분 하나를 내리면 무엇을 잃는가다. 빈 글이면 잃을 것이 없다. 새 표 갈래는 행이 있는 표, 새 칸 갈래는
 // 값이 있는 칸과 그 증분이 만들지 않은 채 칸에 걸린 것을 댄다. 어느 갈래든 지울 인덱스가 그 증분이 만든 꼴이 아니면(없거나 · 다른
@@ -1327,6 +1337,19 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 		why = append(why, w)
 		return strings.Join(why, "; "), nil
 	}
+	issued, issuedLoss, err := issuedIdentities(ctx, tx, d.add.Tables)
+	if err != nil {
+		return "", err
+	}
+	if len(issued) > 0 {
+		w := fmt.Sprintf("증분 %d(%s)의 표가 번호를 낸 적이 있다(%s) - 표가 비어도 내렸다 다시 올리면 같은 번호를 다시 내 옛 화면 · "+
+			"기록의 번호가 새 행을 가리킨다", d.m.To, d.m.Name, strings.Join(issued, " · "))
+		if issuedLoss.Way != "" {
+			w += "(" + issuedLoss.Way + ")"
+		}
+		why = append(why, w)
+		return strings.Join(why, "; "), nil
+	}
 	var filled, foreign, release []string
 	for _, c := range d.add.Columns {
 		var n int64
@@ -1357,6 +1380,46 @@ func downRefusal(ctx context.Context, tx *txConn, d downStep) (string, error) {
 			"함께 지운다. 그것을 먼저 치워라", d.m.To, d.m.Name, strings.Join(foreign, " · ")))
 	}
 	return strings.Join(why, "; "), nil
+}
+
+// issuedIdentities 는 새 표 tables 가운데 identity 칸이 번호를 한 번이라도 낸 것(「표.칸 마지막 n」)과 그 표의 내림 문구다. 비었으면
+// 낸 적이 없다. 잠근 뒤에 잰다.
+//
+// ★ 빈 표만 보면 모자라다: 번호를 낸 뒤 행이 모두 지워진(카드 삭제의 CASCADE) 표를 내렸다 다시 올리면 identity 가 1 부터 다시 나와,
+// 사람이 옛 화면에서 본 번호(`fd inbox ack <id>`)가 새 행을 친다. 시퀀스의 is_called 가 참이면 낸 적이 있다.
+func issuedIdentities(ctx context.Context, tx *txConn, tables []string) ([]string, downLoss, error) {
+	var out []string
+	loss := downLoss{}
+	for _, name := range tables {
+		for _, t := range pg.PGOnlyTables() {
+			if t.Name != name {
+				continue
+			}
+			col, ok := t.Identity()
+			if !ok {
+				continue
+			}
+			var seq sql.NullString
+			if err := tx.QueryRowContext(ctx, `SELECT pg_get_serial_sequence(?, ?)`, inLedger(name), col.Name).Scan(&seq); err != nil {
+				return nil, loss, fmt.Errorf("표 %s 의 번호 시퀀스를 찾지 못했다: %w", name, err)
+			}
+			if !seq.Valid {
+				return nil, loss, fmt.Errorf("표 %s 의 %s 칸에 번호 시퀀스가 없다 - 증분이 만든 꼴이 아니다", name, col.Name)
+			}
+			var called bool
+			var last int64
+			if err := tx.QueryRowContext(ctx, "SELECT is_called, last_value FROM "+seq.String).Scan(&called, &last); err != nil {
+				return nil, loss, fmt.Errorf("시퀀스 %s 를 읽지 못했다: %w", seq.String, err)
+			}
+			if called {
+				out = append(out, fmt.Sprintf("%s.%s 마지막 %d", name, col.Name, last))
+				if l, ok := downTableLoss[name]; ok {
+					loss = l
+				}
+			}
+		}
+	}
+	return out, loss, nil
 }
 
 // addedIndexRefusal 은 증분 d 가 더한 인덱스 가운데 대상에 그 증분이 만든 꼴(pg.AddedIndexOf - 표 · 칸 · 부분 WHERE 를 담은

@@ -446,9 +446,9 @@ func (b *mcpBackend) Alloc(ctx context.Context, project, counter string) (int64,
 //
 // 이 호출의 계측은 /metrics 의 `route="GET /api/v1/notices"` 로 갈라져 뜨고,
 // 파생 자체의 비용은 `flightdeck_session_card_derives_total` 이 센다.
-func (b *mcpBackend) RecentNotes(ctx context.Context, project string, limit int) ([]model.Judgment, error) {
+func (b *mcpBackend) RecentNotes(ctx context.Context, project string, limit int) (service.Notices, error) {
 	if strings.TrimSpace(project) == "" {
-		return nil, nil
+		return service.Notices{}, nil
 	}
 	if limit <= 0 {
 		limit = 20
@@ -456,18 +456,17 @@ func (b *mcpBackend) RecentNotes(ctx context.Context, project string, limit int)
 	path := fmt.Sprintf("/api/v1/notices?project=%s&limit=%d", urlValue(project), limit)
 	raw, deg, err := b.read(ctx, "board", "board", path)
 	if err != nil {
-		return nil, err
+		return service.Notices{}, err
 	}
-	var v struct {
-		Notes []model.Judgment `json:"notes"`
-	}
+	var v service.Notices // 옛 서버는 notify 칸이 없다 - 꼬리 줄도 없다
 	if uerr := json.Unmarshal(raw, &v); uerr != nil {
-		return nil, fmt.Errorf("알림 응답 해석 실패: %w", uerr)
+		return service.Notices{}, fmt.Errorf("알림 응답 해석 실패: %w", uerr)
 	}
 	if deg != nil {
-		return v.Notes, deg
+		v.Notify = nil // 캐시된 셈은 낡은 「미확인 n」이다 - 노트만 쓴다
+		return v, deg
 	}
-	return v.Notes, nil
+	return v, nil
 }
 
 // SetLabels 는 꼬리표 고침을 REST 로 보낸다.

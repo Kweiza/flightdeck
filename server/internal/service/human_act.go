@@ -62,7 +62,9 @@ type HumanActResult struct {
 	Judgment  *model.Judgment `json:"judgment"` // 남긴 노트(쓰지 않았으면 null)
 	Labels    HumanActLabels  `json:"labels"`
 	Assignee  string          `json:"assignee"`
-	View      board.View      `json:"view"` // 쓴 뒤의 표지 - 화면이 다음 동작의 기대값으로 쓴다
+	// Notification 은 이 동작이 같은 트랜잭션에 쓴 알림이다(받는 계정이 없으면 null). 재생은 첫 응답 그대로다.
+	Notification *store.NotifyRecord `json:"notification"`
+	View         board.View          `json:"view"` // 쓴 뒤의 표지 - 화면이 다음 동작의 기대값으로 쓴다
 }
 
 // HumanActBadRequestError 는 요청 자체가 틀린 사람 동작이다(400). 원장을 읽기 전에(보기는 본문을 읽은 뒤) 난다.
@@ -220,6 +222,19 @@ func humanActNote(in HumanActInput) (title, body string) {
 
 // humanActView 는 이 Tx 에서 읽은 항목의 지금 표지와 그 세대다(ItemSnapshot 과 같은 축 · 같은 함수). 판단은 이 세대의 동작
 // 기록이 가리키는 노트 하나만 읽는다(store 의 humanTurnOf) - 지난 고르기 노트 · 링크 · 다른 판단은 안 읽는다.
+// humanActNotifyKind 는 사람 동작의 알림 종류다(댓글은 comment).
+func humanActNotifyKind(action string) string {
+	switch action {
+	case board.ActChoose:
+		return judge.NotifyChoose
+	case board.ActDone:
+		return judge.NotifyDone
+	case board.ActMove:
+		return judge.NotifyMove
+	}
+	return judge.NotifyComment
+}
+
 func humanActView(t *store.Tx, it model.Item) (board.View, model.HumanTurn, error) {
 	rev, err := t.ItemRev(it.Project, it.ID)
 	if err != nil {
@@ -349,6 +364,15 @@ func (s *Service) humanActOnce(ctx context.Context, in HumanActInput, attempt in
 			return err
 		}
 		res.Judgment = &j
+		if s.notifyGap != nil {
+			if err := s.notifyGap(); err != nil {
+				return err
+			}
+		}
+		if res.Notification, err = t.Notify(store.NotifyWrite{Project: in.Project, ItemID: in.ItemID, Kind: humanActNotifyKind(in.Action),
+			Actor: now.AccountID, JudgmentID: j.ID, At: j.At}); err != nil {
+			return err
+		}
 		after, err := t.GetItem(in.Project, in.ItemID)
 		if err != nil {
 			return err

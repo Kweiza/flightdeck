@@ -29,8 +29,8 @@ func (b *finishSpyBackend) Finish(context.Context, service.FinishInput) (service
 	}, nil
 }
 
-func (b *finishSpyBackend) RecentNotes(context.Context, string, int) ([]model.Judgment, error) {
-	return nil, nil
+func (b *finishSpyBackend) RecentNotes(context.Context, string, int) (service.Notices, error) {
+	return service.Notices{}, nil
 }
 
 // resText 는 도구 결과의 본문이다. 단정은 **소비자의 좌표계**로 쓴다(설계 §12) —

@@ -46,6 +46,7 @@ fd land                   # 랜딩 줄에 선다(--ok|--fail <사유>|--leave <�
 fd lane wait              # 내 차례를 턴 안에서 기다린다
 fd lane release --row <id> --reason "왜 끊었나"   # 물린 줄 행을 사람이 회수한다
 fd claim release --item <id> --reason "왜 끊었나" # 무신호 세션의 선점을 사람이 회수한다
+fd inbox                  # 내 계정의 보드 알림(fd inbox ack <번호> 로 손 확인)
 fd doctor                 # 이 머신의 플랫폼 축과 서버 상태를 실제로 잰다
 ```
 

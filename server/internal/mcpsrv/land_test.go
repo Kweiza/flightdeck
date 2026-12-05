@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
@@ -228,8 +227,8 @@ func (b *landSpyBackend) Land(ctx context.Context, in service.LandInput) (servic
 	return service.LandResult{State: "turn", RowID: 1}, nil
 }
 
-func (b *landSpyBackend) RecentNotes(context.Context, string, int) ([]model.Judgment, error) {
-	return nil, nil
+func (b *landSpyBackend) RecentNotes(context.Context, string, int) (service.Notices, error) {
+	return service.Notices{}, nil
 }
 
 // TestToolLandForwardsResources 는 land(resources:["path:a.go"]) 가 서비스까지 그

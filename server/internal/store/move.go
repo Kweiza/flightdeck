@@ -123,7 +123,10 @@ func (e *MoveRefusedError) Error() string {
 //
 // ★ item_revision 은 증분 016 이 더했고 017 이 project 좌표만 바꿀 수 있게 열었다 — 그 전에는
 // 이 목록에 없어서 amend 된 항목의 이동이 FK 787 로 거절됐다(2026-09-24 실측).
-var itemKeyedTables = []string{"item_after", "claim", "job", "item_revision"}
+//
+// ★ notification · notification_target(증분 029)도 카드 좌표를 갖는다 - 대상 행의 좌표는 알림 행의 사본이라(열린 대상 색인) 둘을
+// 함께 옮겨야 옮긴 뒤의 흔적이 그 알림을 확인한다. 옮긴 자리(P)에 같은 id 의 새 카드가 생겨도 옛 알림은 Q 에 있다.
+var itemKeyedTables = []string{"item_after", "claim", "job", "item_revision", "notification", "notification_target"}
 
 // itemKeyedMove 는 딸린 표 tbl 의 행을 옮기는 문장이다(인자: 새 프로젝트 · 옛 프로젝트 · 항목). 표 이름을 이어 짓는 문장이라 원장 칸
 // 관문의 꼴 시험이 이것으로 완성문을 잰다.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -91,6 +92,11 @@ func (t *Tx) closeTurn(last model.ItemRef, by Closer) (*CloseTurn, error) {
 	if err := t.insertEvent(time.Now(), p.Project, by.SessionID, EventItemChildrenClosed, string(body)); err != nil {
 		return nil, fmt.Errorf("닫을 차례 기록 넣기 실패(project=%q id=%q): %w", clip(p.Project, 64), clip(p.Item, 64), err)
 	}
+	// 닫을 차례는 부모를 쥔(없으면 만든) 계정에 알린다 - 이 기록과 같은 Tx 다. 세션이 닫았으면(finish) 그 세션만 울릴 때 뺀다(actor_session).
+	if _, err := t.Notify(NotifyWrite{Project: p.Project, ItemID: p.Item, Kind: judge.NotifyChildrenClosed,
+		Actor: by.Actor.AccountID, ActorSession: by.SessionID}); err != nil {
+		return nil, err
+	}
 	return &CloseTurn{Parent: p, Last: last, Total: total}, nil
 }
 
@@ -168,8 +174,11 @@ const (
 )
 
 // closeFaultAt 은 시험의 끼움 자리다: closeFault 가 그 단계에서 참이면 진짜 질의 실패(0 나누기)로 트랜잭션을 버린다. 운영은 nil 이다.
-func (s *Store) closeFaultAt(t *Tx, stage string) error {
-	if s.closeFault == nil || !s.closeFault(stage) {
+func (s *Store) closeFaultAt(t *Tx, stage string) error { return s.faultAt(t, s.closeFault, stage) }
+
+// faultAt 은 끼움 자리 hook 이 그 단계에서 참이면 진짜 질의 실패(0 나누기)로 트랜잭션을 버린다. 운영은 hook 이 nil 이다.
+func (s *Store) faultAt(t *Tx, hook func(string) bool, stage string) error {
+	if hook == nil || !hook(stage) {
 		return nil
 	}
 	_, err := t.tx.ExecContext(t.ctx, `SELECT 1/0`)

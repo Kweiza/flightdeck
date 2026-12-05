@@ -633,7 +633,7 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 		return
 	}
 	var b strings.Builder
-	for _, j := range notes {
+	for _, j := range notes.Notes {
 		fmt.Fprintf(&b, "[%s] %s\n", j.Kind, clip(firstLine(j.Title, j.Body), 200))
 	}
 	if b.Len() == 0 {

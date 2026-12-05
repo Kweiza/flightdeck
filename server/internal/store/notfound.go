@@ -35,6 +35,8 @@ const (
 	NFIdempotency  NotFoundKind = "멱등 기록"
 	NFRefState     NotFoundKind = "ref 관측"
 	NFChangeSet    NotFoundKind = "변경집합"
+	// NFNotification 은 받는 계정의 대상에 없는 알림이다(남의 알림 · 없는 알림을 가르지 않는다 - 있음을 안 알린다).
+	NFNotification NotFoundKind = "알림"
 
 	// NFItemAfter 는 끊으려는 선행이 그 항목에 안 걸려 있을 때다. 좌표가 (항목, 세 축 중 하나)라
 	// id 한 칸에 안 들어가므로 notFoundNote 로 낸다.

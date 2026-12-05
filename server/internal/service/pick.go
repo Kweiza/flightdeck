@@ -1685,6 +1685,8 @@ type AddItemInput struct {
 type AddItemResult struct {
 	model.Item
 	ParentFlattenedFrom *model.ItemRef
+	// Notification 은 세션 없는 새 카드가 같은 트랜잭션에 쓴 알림이다(세션이 만든 카드 · 받는 계정이 없으면 nil) - REST 응답(AddedItem)이 싣는다.
+	Notification *store.NotifyRecord
 }
 
 // judgeItemPathsCoordinate 는 경로 목록에 좌표계 관문(judge.JudgePathCoordinate)을
@@ -1716,8 +1718,8 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (AddItemResult, 
 	if err := s.actOnSession(ctx, in.SessionID, "add"); err != nil {
 		return AddItemResult{}, err
 	}
-	it, from, err := s.addItem(ctx, in, nil)
-	return AddItemResult{Item: it, ParentFlattenedFrom: from}, err
+	a, err := s.addItem(ctx, in, nil)
+	return AddItemResult{Item: a.Item, ParentFlattenedFrom: a.ParentFlattenedFrom, Notification: a.Notification}, err
 }
 
 // AddedItem 은 등록 응답(201)의 꼴이다 - REST 등록(POST /api/v1/items)과 서버 보드의 새 카드(/ui/add)가 이 정의 하나로 낸다. 항목은 쓴 뒤
@@ -1726,6 +1728,8 @@ func (s *Service) AddItem(ctx context.Context, in AddItemInput) (AddItemResult, 
 type AddedItem struct {
 	Item                model.Item     `json:"item"`
 	ParentFlattenedFrom *model.ItemRef `json:"parent_flattened_from,omitempty"`
+	// Notification 은 세션 없는 새 카드(사람이 보드에서 맡긴 일 · 일반 새 카드)가 같은 트랜잭션에 쓴 알림이다(없으면 null).
+	Notification *store.NotifyRecord `json:"notification"`
 }
 
 // AddAsk 는 서버 보드에서 맡기는 새 카드다(/ui/add). 판정 · 쓰기는 AddItem 과 같은 addItem 이고, 더하는 것은 업무 트랜잭션 멱등(카드
@@ -1738,7 +1742,7 @@ func (s *Service) AddAsk(ctx context.Context, in AddItemInput, idem TxIdem) (TxO
 	}
 	return retakeTxIdem(func(attempt int) (TxOutcome[AddedItem], error) {
 		var out TxOutcome[AddedItem]
-		if _, _, err := s.addItem(ctx, in, &addIdem{idem: idem, attempt: attempt, out: &out}); err != nil {
+		if _, err := s.addItem(ctx, in, &addIdem{idem: idem, attempt: attempt, out: &out}); err != nil {
 			return TxOutcome[AddedItem]{}, err
 		}
 		return out, nil
@@ -1752,6 +1756,16 @@ type addIdem struct {
 	out     *TxOutcome[AddedItem]
 }
 
+// addNotifyKind 는 세션 없는 새 카드의 알림 종류다: 사람에게 맡긴 일(status:human-ask, 옛 철자 포함)이면 ask, 아니면 add.
+func addNotifyKind(labels []string) string {
+	for _, l := range labels {
+		if judge.CanonStatus(l) == judge.StatusHumanAsk {
+			return judge.NotifyAsk
+		}
+	}
+	return judge.NotifyAdd
+}
+
 // parentOfAdd 는 add 의 부모 요청을 전체 좌표로 편다(꼴 거절은 쓰기 앞 - 400). nil 이면 부모 없음이다.
 func parentOfAdd(in AddItemInput) (*model.ItemRef, error) {
 	return parentRefOf("add", "부모(parent)", in.Project, in.Parent,
@@ -1759,44 +1773,44 @@ func parentOfAdd(in AddItemInput) (*model.ItemRef, error) {
 }
 
 // addItem 은 AddItem 의 본체다(세션 인가 actOnSession 은 공개 메서드의 첫 문장이 한다 - authz_test 의 감사).
-func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (model.Item, *model.ItemRef, error) {
+func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (AddedItem, error) {
 	if err := ValidateItemID(in.ID); err != nil {
-		return model.Item{}, nil, &RefusedError{What: "add", Reason: err.Error(),
+		return AddedItem{}, &RefusedError{What: "add", Reason: err.Error(),
 			Guidance: "항목 id 는 브랜치 이름과 워크트리 디렉토리 이름으로 그대로 쓰인다."}
 	}
 	// ★ 세션의 있음은 처음 볼 때 한 번 재서 쓰기 Tx 까지 넘긴다(SetLabels 와 같은 자리 · 같은 이유 - 관문 뒤에 재면 그 사이에 지워진
 	//   세션을 「처음부터 미등록」으로 오인한다).
 	pr, err := s.probeWriter(ctx, in.SessionID)
 	if err != nil {
-		return model.Item{}, nil, err
+		return AddedItem{}, err
 	}
 	// ★ 워크스페이스 관문 — 대상 프로젝트가 이 세션이 쓸 수 있는 곳인가(service/workspace.go).
 	//   명부 밖 이름은 여기서 끊긴다: 통과시키면 오타 하나가 프로젝트를 하나 만든다. 그 뒤의 쓰기 · 부모의 기본 프로젝트는 관문이 판정한
 	//   값으로만 한다.
 	project, err := s.GateTargetProject(ctx, in.SessionID, in.Project)
 	if err != nil {
-		return model.Item{}, nil, err
+		return AddedItem{}, err
 	}
 	in.Project = project
 	parent, err := parentOfAdd(in)
 	if err != nil {
-		return model.Item{}, nil, err
+		return AddedItem{}, err
 	}
 	if s.afterGate != nil {
 		s.afterGate()
 	}
 	if strings.TrimSpace(in.Title) == "" {
-		return model.Item{}, nil, &RefusedError{What: "add", Reason: "제목이 비었다"}
+		return AddedItem{}, &RefusedError{What: "add", Reason: "제목이 비었다"}
 	}
 	if strings.TrimSpace(in.Body) == "" {
-		return model.Item{}, nil, &RefusedError{What: "add",
+		return AddedItem{}, &RefusedError{What: "add",
 			Reason: "본문이 비었다",
 			Guidance: "무엇을 해야 하는지가 없으면 다음 세션이 이 항목을 집을 수 없다 — " +
 				"제목은 좌표이고 본문이 내용이다."}
 	}
 	for i, a := range in.After {
 		if err := store.ValidateAfter(a); err != nil {
-			return model.Item{}, nil, &RefusedError{What: "add",
+			return AddedItem{}, &RefusedError{What: "add",
 				Reason: fmt.Sprintf("%d번째 선행 조건: %v", i+1, err),
 				Guidance: "미랜딩 선행은 항목 id 로, 랜딩된 것은 sha 로 가리켜라 — " +
 					"브랜치 이름을 담을 자리가 없다(랜딩이 끝나면 브랜치가 지워져 그 순간 해석 불가가 된다)."}
@@ -1821,7 +1835,7 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (mo
 	// 규율도 다르다 — add·finish·amend 는 **거절**하고 이관은 **그 경로만 버리고 남긴다.**
 	// 갈린 이유는 고칠 사람이 그 자리에 있느냐다(legacy/plan.go 의 그 주석을 보라).
 	if err := judgeItemPathsCoordinate(in.Paths); err != nil {
-		return model.Item{}, nil, &RefusedError{What: "add",
+		return AddedItem{}, &RefusedError{What: "add",
 			Reason: err.Error(),
 			Guidance: "경로는 저장소 상대(internal/api/x.go) 또는 POSIX 절대경로여야 한다 — " +
 				"좌표계가 다르면 이 항목의 겹침 축이 조용히 죽는다."}
@@ -1833,6 +1847,7 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (mo
 		CreatedSession: in.SessionID,
 	}
 	var flattened, written *model.ItemRef
+	var notified *store.NotifyRecord
 	err = s.st.Tx(ctx, func(t *store.Tx) error {
 		// ★ 주체 · 세션 재판정과 꼬리표 · 담당자 · 띄운 세션은 SetLabels 와 같은 길이다(labelwrite.go). 예약 이벤트보다 먼저다 -
 		//   거절이면 행 · 이벤트 변화가 0 이다.
@@ -1886,6 +1901,14 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (mo
 			}
 			flattened, written = res.FlattenedFrom, res.After
 		}
+		// 세션 없는 새 카드는 사람 동작이다(보드 · CLI) - 그 카드를 받을 계정에 같은 Tx 로 알린다. 세션이 만든 카드(MCP add)는 알리지 않는다.
+		if in.SessionID == "" {
+			var nerr error
+			if notified, nerr = t.Notify(store.NotifyWrite{Project: in.Project, ItemID: in.ID, Kind: addNotifyKind(it.Labels),
+				Actor: w.p.AccountID, At: s.now()}); nerr != nil {
+				return nerr
+			}
+		}
 		if ai == nil {
 			return nil
 		}
@@ -1895,24 +1918,25 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (mo
 		}
 		saved.Parent = written
 		// 같은 키의 기록을 만나 되감는 시도면 sealTxIdem 이 이 시도의 등록 예약도 버린다 - 다시 판정한 쪽이 승자 기록을 재생한다.
-		return sealTxIdem(s, t, ai.idem, ai.attempt, http.StatusCreated, AddedItem{Item: saved, ParentFlattenedFrom: flattened}, ai.out)
+		return sealTxIdem(s, t, ai.idem, ai.attempt, http.StatusCreated,
+			AddedItem{Item: saved, ParentFlattenedFrom: flattened, Notification: notified}, ai.out)
 	})
 	if err != nil {
 		// 같은 키의 기록을 만나 되감긴 시도(store.ErrIdemKeyTaken)는 실패가 아니다 - AddAsk 가 다시 판정해 승자 기록을 재생한다.
 		if refusedBeforeWrite(err) || errors.Is(err, store.ErrIdemKeyTaken) {
-			return model.Item{}, nil, err
+			return AddedItem{}, err
 		}
 		s.logFail(ctx, "item.add", in.Project, in.SessionID, err, failAbout{Item: in.ID})
 		s.log.ErrorContext(ctx, "항목 등록 실패",
 			"project", clip(in.Project, 64), "item", clip(in.ID, 64), "error", err.Error())
-		return model.Item{}, nil, err
+		return AddedItem{}, err
 	}
 	if ai != nil {
 		// 응답은 같은 트랜잭션에서 다시 읽어 봉인한 바이트다(AddAsk). 재생이면 이 요청은 아무것도 안 썼다.
 		if !ai.out.Replayed {
 			s.log.InfoContext(ctx, "항목 등록", "project", in.Project, "session_id", in.SessionID, "item", it.ID, "count", len(it.After))
 		}
-		return ai.out.Result.Item, ai.out.Result.ParentFlattenedFrom, nil
+		return ai.out.Result, nil
 	}
 	if s.afterAddCommit != nil {
 		s.afterAddCommit()
@@ -1922,7 +1946,7 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (mo
 	// 큐에는 있고, 재시도하면 store 가 중복으로 거절한다. 만들지도 다시 만들지도 못하는
 	// 상태가 된다.
 	//
-	// ★ 채널이 A(로그만)인 이유: 이 함수의 반환은 model.Item 하나라 못 읽음을 나를 필드도
+	// ★ 채널이 A(로그만)인 이유: 이 함수의 반환은 등록 응답 꼴(AddedItem)이라 못 읽음을 나를 필드도
 	// derive 도 없다 — 고른 것이 아니라 타입이 강제한다. 다행히 잃는 것이 거의 없다:
 	// 화면(RenderAdd)이 쓰는 값은 전부 입력으로 아는 것이고(id·프로젝트·상태·제목·경로·선행),
 	// 못 읽은 것은 서버가 채운 CreatedAt 뿐이다. 그 축이 화면에 필요해지는 날 이 반환을
@@ -1939,5 +1963,5 @@ func (s *Service) addItem(ctx context.Context, in AddItemInput, ai *addIdem) (mo
 	saved.Parent = written
 	s.log.InfoContext(ctx, "항목 등록",
 		"project", in.Project, "session_id", in.SessionID, "item", it.ID, "count", len(it.After))
-	return saved, flattened, nil
+	return AddedItem{Item: saved, ParentFlattenedFrom: flattened, Notification: notified}, nil
 }

@@ -45,8 +45,9 @@ type openReq struct {
 	// Harness 는 **선언된** 하네스다(--harness). 빈 값은 「미상」이고 서버는 그것을
 	// NULL 로 둔다 — 옆 버전 서버(013 이전)는 이 필드를 그냥 무시한다.
 	Harness string `json:"harness,omitempty"`
-	// LaunchRel · Attended 는 이 프로세스의 로컬 관측이다(launchObservation, 증분 026). 서버는 저장하지 않고 응답의 launch(배너 갈래)
-	// 계산에만 쓴다 - 원장에 적는 자리는 받는 곳 적기(inboxReq)다. SessionStart 훅만 싣는다. 옛 서버는 모르는 칸을 버린다.
+	// LaunchRel · Attended 는 이 프로세스의 로컬 관측이다(launchObservation, 증분 026). 서버는 응답의 launch(배너 갈래)를 짓고, attended 가
+	// 실리면 이 열기를 띄움으로 보고 띄움 기록(증분 030 - 사람이 맡긴 새 일의 받는 계정 근거)에 적는다. 소켓 분류 칸에 적는 자리는 받는
+	// 곳 적기(inboxReq) 하나다. SessionStart 훅만 싣는다. 옛 서버는 모르는 칸을 버린다.
 	LaunchRel *string `json:"launch_rel,omitempty"`
 	Attended  *bool   `json:"attended,omitempty"`
 }

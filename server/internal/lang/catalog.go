@@ -103,6 +103,9 @@ var catalog = [][2]string{
 	{"⚠ 워크트리를 cwd 로 정했다 — 저장소 하위 디렉토리에서 열면 훅의 --show-toplevel 과 갈려 카드가 쪼개진다", "⚠ Took the worktree from cwd — opened in a subdirectory of the repository, that diverges from the hook's --show-toplevel and the card splits"},
 	{"⚠ 머신 id 를 hostname 으로 정했다 — 진입점이 보관하는 안정 id 와 달라 세션이 갈린다", "⚠ Took the machine id from the hostname — it differs from the stable id the entry point keeps, so the session splits"},
 	{"── 꼬리 ──", "── tail ──"},
+	// 꼬리의 보드 알림 줄(mcpsrv.NotifyTailLine).
+	{"보드 알림 미확인 {n}건, `fd inbox`", "Board notifications unacknowledged: {1}, `fd inbox`"},
+	{"보드 알림: 못 읽었다 - `fd inbox` 로 직접 읽어라", "Board notifications: could not read - read them with `fd inbox`"},
 	{"알림: 다른 세션이 남긴 ask·blocked 가 없다.", "Notices: no ask or blocked left by other sessions."},
 	{"겹침: 이 도구는 경로 축을 읽지 않았다 — board 나 pick 이 그 축을 읽는다", "Overlap: this tool does not read the path axis — board and pick do"},
 	{"겹침: 0건이지만 없음이 아니다 — 경로를 못 읽은 카드가 있다(파생 낡음 - 위 「못 읽은 파생」의 uncommitted · changed-paths · merge-base · worktrees 축) — 그 카드의 편집은 판정에 안 들어갔다, 0 이라는 뜻이 아니다", "Overlap: 0, but not none — a card's paths could not be read (derivation stale — see the uncommitted · changed-paths · merge-base · worktrees axes under unread derivations above) — that card's edits were not judged, so this is not zero"},

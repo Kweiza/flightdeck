@@ -917,6 +917,11 @@ func (t *Tx) CloseItem(ref model.ItemRef, state model.ItemState, closeReason str
 		return nil, fmt.Errorf("종료 시 선점 반납 실패(project=%q id=%q): %w",
 			clip(project, 64), clip(itemID, 64), err)
 	}
+	// 닫기는 처리 흔적이다 - 묶인 세션의 계정 몫은 확인, 나머지는 처리됨(묶인 계정이 없으면 열린 대상 전부). 닫힌 카드의 몫을 먼저 치고
+	// 부모의 닫을 차례 알림(closeTurn)을 그 뒤에 쓴다.
+	if err := t.NotifyTrace(project, itemID, by.SessionID, AckClose, HandledClose); err != nil {
+		return nil, err
+	}
 	return t.closeTurn(ref, by)
 }
 
@@ -1151,6 +1156,10 @@ func (t *Tx) ClaimItem(project, itemID, sessionID string, at time.Time) (model.C
 		return t.claimTakenMeanwhile(project, itemID, sessionID, state)
 	}
 	if err := t.SetItemState(project, itemID, model.ItemClaimed, ""); err != nil {
+		return model.Claim{}, err
+	}
+	// 실제로 쓴 선점은 처리 흔적이다 - 그 세션의 계정 몫은 확인, 다른 계정 몫은 처리됨(먼저 집은 세션이 맡는다). 이어 쥐기는 쓰기 0 이라 여기 안 온다.
+	if err := t.NotifyTrace(project, itemID, sessionID, AckClaim, HandledClaim); err != nil {
 		return model.Claim{}, err
 	}
 	return model.Claim{Project: project, ItemID: itemID, SessionID: sessionID, At: now}, nil

@@ -2524,6 +2524,10 @@ type TailInput struct {
 	// 미커밋 · 변경 경로 · 갈래 지점 · 워크트리 목록 축). 그 카드의 경로는 비었거나 짧아, 0건이 「없음」이 아니다. 0건이면
 	// 「없음」 줄 대신 낡음 경고를 내고, 1건 이상이면 목록 아래 같은 경고를 덧붙인다(목록 자체는 거짓이 아니다).
 	OverlapsUnread bool
+
+	// Notify 는 주체 계정의 미확인 알림 셈이다(알림 원장 - /notices · board 응답의 notify 칸). nil 은 칸이 없다(옛 서버 · 무계정) - 줄도
+	// 없다. Unread 면 셈을 못 읽었다.
+	Notify *service.NotifyTail
 }
 
 // overlapsUnreadNote 는 OverlapsUnread 의 공통 경고문이다. 0건 줄과 N건 덧붙임이 같은 문구를 쓴다.
@@ -2587,9 +2591,26 @@ func renderDelta(m map[string]model.LineDelta, path string) string {
 }
 
 // RenderTail 은 응답 꼬리를 만든다. 순수 함수다.
+// NotifyTailLine 은 꼬리 머리 다음의 알림 원장 한 줄이다(없으면 빈 글). 순수 함수다. 미확인이 있을 때와 못 셌을 때만 말한다 - 0 건 ·
+// 칸 없음은 줄이 없다(모든 응답에 붙는 꼬리라 소음을 안 늘린다).
+func NotifyTailLine(n *service.NotifyTail) string {
+	switch {
+	case n == nil:
+		return ""
+	case n.Unread:
+		return "보드 알림: 못 읽었다 - `fd inbox` 로 직접 읽어라"
+	case n.Unacked > 0:
+		return fmt.Sprintf("보드 알림 미확인 %d건, `fd inbox`", n.Unacked)
+	}
+	return ""
+}
+
 func RenderTail(in TailInput) string {
 	var lines []string
 	lines = append(lines, "── 꼬리 ──")
+	if l := NotifyTailLine(in.Notify); l != "" {
+		lines = append(lines, l)
+	}
 
 	switch {
 	case in.NotesError != "":

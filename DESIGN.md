@@ -309,7 +309,7 @@ GHE push 도 이 구현 어디에도 없고, 그 셋을 어떻게 쪼갤지는 �
 
 ---
 
-## 3. 데이터 모델 — 원장 하나, 테이블 35개, 계층 셋
+## 3. 데이터 모델 — 원장 하나, 테이블 37개, 계층 셋
 
 계층이 곧 쓰기 권한이다.
 
@@ -343,14 +343,14 @@ GHE push 도 이 구현 어디에도 없고, 그 셋을 어떻게 쪼갤지는 �
 걷어 냈다 - 이관 원본의 모양은 판 22 고정본(`store/storetest/testdata/sqlite-v22`)이 지킨다. 아래는 그 요지와 **각 제약이
 막는 사고**다.
 
-**★ 35 는 세는 축을 밝혀 둔다 — 안 밝히면 다음 사람이 다른 축을 세고 어긋났다고 판단한다.**
+**★ 37 은 세는 축을 밝혀 둔다 — 안 밝히면 다음 사람이 다른 축을 세고 어긋났다고 판단한다.**
 PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 의 4(`account` · `invite` · `web_session` ·
 `device_code`) + 증분 021 의 1(`password_reset`) + 증분 024 의 2(`project_subproject` · `project_subproject_revision`) + 증분 028 의 2
-(`board_view` · `board_view_pref`) = 35. 증분 024 · 028 의 넷은 SQLite 판에 없는 Postgres 전용 표다(이관 밖 - 아래 「서브 프로젝트」 ·
-「저장된 보기」). 옛 SQLite 판(판 22 까지)은 31 에 둘을 더 선언해 33 이었다: FTS5 가상 표 `judgment_fts`
+(`board_view` · `board_view_pref`) + 증분 029 의 2(`notification` · `notification_target`) = 37. 증분 024 · 028 · 029 의 여섯은 SQLite
+판에 없는 Postgres 전용 표다(이관 밖 - 아래 「서브 프로젝트」 · 「저장된 보기」 · 「알림 원장」). 옛 SQLite 판(판 22 까지)은 31 에 둘을 더 선언해 33 이었다: FTS5 가상 표 `judgment_fts`
 (PG 에서는 `judgment` 의 pg_trgm GIN 식 인덱스가 그 자리라 표가 아니다)와, 증분 011 이 DROP 한 죽은 표 `item_dependents` 의
 선언(기준선은 옮기지 않았다). 산식의 검산은 `store/schema_table_count_test.go` 가 **이름 목록으로** 잠근다: 기준선 · 증분의
-선언 = 살아 있는 원장의 표 = `wantTables`(35). 수만 맞추는 시험이 아니다 — 하나를 지우고 하나를 더하면 거기서 빨개진다.
+선언 = 살아 있는 원장의 표 = `wantTables`(37). 수만 맞추는 시험이 아니다 — 하나를 지우고 하나를 더하면 거기서 빨개진다.
 
 **실측(2026-09-16, 운영 원장 `mode=ro` 사본):** 판 15 에서 `sqlite_master` 30개
 (선언 25 + 그림자 4 + `sqlite_sequence` 1), 증분 016 을 얹어 **31개**. 실제로 다른 세션이 `sqlite_master` 값(28, 그때 `landing_queue` 전)을 "테이블 수"로
@@ -563,7 +563,8 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   정의 하나 안이면 그 이름, 뿌리 · 넓음 · 범위 밖 · 멤버 자리 · 다른 저장소는 프로젝트 몫, NULL 은 모름)이고 커밋 뒤 읽기 스냅숏에서
   짓는다(못 읽거나 짧은 하위 기한 - 1초, 요청 기한 · 클라이언트 기한이 있으면 각각 남은 몫의 절반 이하 - 을 넘기면 칸 없음, 본 응답은 그대로. 클라이언트 기한은 fd 가 모든 요청에 싣는 머리 `FD-Client-Timeout-Ms`(HTTP 제한과 ctx 기한 중 짧은 것, 밀리초 정수 1 ~ 3600000 - 없거나 꼴이 틀리면 1초 규칙)를 핸들러에 닿은 때부터 잰다 - 짧은 FD_TIMEOUT 에서 정의 표가 잠겨도 훅이 성공 응답을 받아 받는 곳 적기까지 간다). 역할이 아니라 자리다: 조정 세션인가는 훅이 자기 로컬 관측으로 정하고, 배너 첫 줄에 「이 세션: 서브
   프로젝트 X 조정」 · 「이 세션: 프로젝트 조정」과 받는 곳 적기의 결과(보드 알림 받음 · 이 기계에 보드 없음 · 등록 못 함 - 서버 거절 · 보내기 전 미도달, 등록 미확인 - 요청은 나갔는데
-  응답을 잃음)를 따로 붙인다.
+  응답을 잃음)를 따로 붙인다. 증분 030 의 띄움 기록(`launched_at` · `launched_rel` · `launched_attended`)은 이 두 칸과 다른 칸 · 다른 쓰는
+  자리다 - 세션 열기 Tx 가 쓴다(아래 「알림 원장」).
 - `item.parent_project` · `item.parent_id`: **부모 항목**(증분 027, Postgres 전용 칸, 2026-12-03 - 서브태스크). 부모 id 가 NULL 이면
   부모가 없고, 부모 프로젝트가 NULL 이면 자식과 같은 프로젝트다(`item_after.dep_project` 와 같은 관례). 부모 좌표는 늘
   `COALESCE(parent_project, project)` · `parent_id` 로 읽는다. FK 가 없다 - 부모는 같은 워크스페이스의 다른 프로젝트일 수 있고, 지워지거나
@@ -599,6 +600,80 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   이다. 내림 거절 글이 표마다 잃는 것과 그 길(덤프 자리 `FD_BACKUP_DIR` · `--backup-dir`)을 댄다(`downTableLoss`). 두 표가 비었으면(보기를 한 번도
   안 저장했거나 주인들이 다 지웠다) ① 서버 정지 → ② 28→27 내림 → ③ 옛 서버 기동이다. 섞인 판: 판 28 로 올린 뒤에는 옛 판(27) 서버의 쓰기를
   멈춘다 - 옛 판은 보기 표를 몰라 보기가 있는 프로젝트를 지울 수 있다고 안내한 뒤 FK 로 되감긴다(FK 는 둔다 - 보기만 남는 고아 행을 막는다).
+- `notification` · `notification_target` · `session.launched_*`: **알림 원장**(증분 029 · 030, Postgres 전용, 2026-12-05). 사람 동작 하나가
+  낸 알림 하나(`notification` - 카드 좌표 · `kind` · 받는 계정을 고른 줄 `rule` · 동작한 계정 `actor` · 세션이 낸 알림의 그 세션
+  `actor_session` · 그 동작의 노트 `judgment_id` · 누가 울리나 `ring_by` · 때)와 받는 계정마다의 대상 행(`notification_target` - 확인
+  `acked_*` · 처리됨 `handled_*`)이다. `id` 는 identity 이고 사람이 `fd inbox ack <id>` 로 치는 번호다. 대상 행의 카드 좌표는 알림 행의
+  사본이다 - 열린 대상 부분 색인(카드 · 계정, `acked_at IS NULL AND handled_at IS NULL`)으로 흔적의 자동 확인이 전역 쓰기 잠금 안에서 그
+  카드의 열린 대상만 짚는다. 추가 전용이 아니다(상태가 단조로 찬다 - 빈 칸만 채운다).
+  - **같은 Tx 쓰기**: 쓰는 자리는 `store.Tx.Notify` 하나다(재료 읽기 → 순수 판정 `judge.NotifyRecipients` → 알림 · 대상 INSERT, 번호는
+    Tx 의 전역 잠금 뒤에 난다). 받는 계정이 0 이면 행을 안 쓴다(계정 없는 전환 원장). 부르는 자리는 넷이다: 사람 동작(`HumanAct` - /act ·
+    화면 쓰기 · 옛 보드의 /act, 노트를 쓴 뒤 · 멱등 봉인 전: choose · done · move · comment), 세션 없는 새 카드(`addItem` - REST
+    POST /items · 옛 보드의 추가: 일반 카드는 add, 꼬리표 `status:human-ask`(옛 철자 포함)는 ask - 세션이 만든 카드는 사람 동작이 아니라
+    안 쓴다), 담당자 넘기기(`Assign` - 담당자가 실제로 바뀔 때만 assign), 마지막 자식의 닫을 차례(`closeTurn` - 위 「마지막 자식의 닫을
+    차례」, children_closed). 거절(400 · 403 · 409 - 모두 쓰기 앞) · 옮기기 Unchanged · 같은 담당자 · 재생은 알림이 0 이다. 그 밖의 사람
+    쓰기(폐기 · 부모 · 고정 · 회수 · 꼬리표)는 알림을 안 쓴다. 응답에 `notification: {id, targets}` | null 을 싣는다(재생은 첫 응답
+    그대로 - 받는 계정 목록은 안 싣는다). 담당자 넘기기도 이 카드에서 업무 Tx 멱등이 됐다(담당자 · 알림 · 응답을 주체 범위의 같은
+    기록에 봉인 - 재기동 뒤 같은 키 재시도가 남의 B→C 사이에 끼어 B 로 되돌리고 알림을 하나 더 내던 길을 막는다. 재생은 처음 처리가 본
+    담당자로 인가를 다시 잰 뒤에만 - `authorizeAssignReplay`).
+  - **받는 계정**(쓸 때 고정 - 그 동작의 쓰기 **뒤** 같은 Tx 에서 다시 읽은 값): ask 가 아니면 카드를 지금 쥔 세션의 계정(`claimer`),
+    없으면 카드를 만든 계정(`item.created_by`, 비면 만든 세션의 계정 - `creator`). ask 는 쥔 세션을 안 본다: 카드의 저장된 갈래(`AttachOf`
+    - paths · 고정 · 그 프로젝트의 정의)가 서브 프로젝트 S 면 24시간 안에 S 에서 조정 세션을 띄운 계정 전원(`coordinators_sub`), S 가
+    아니거나 그런 계정이 없으면 24시간 안에 그 프로젝트에서 띄운 계정 전원(띄운 자리 무관 - `coordinators`), 그것도 없으면 `creator`
+    줄이다. 갈래 재료를 못 읽으면 S 를 모르는 것으로 보고 프로젝트 줄로 간다(S ⊂ P - 덜 가지 않는다, 저장점 안 읽기). 동작한 계정을
+    **빼지 않는다** - 세션 없는 사람 동작(보드 · CLI)은 동작한 사람 자신의 계정에도 간다. 세션이 낸 알림(finish 의 닫을 차례)만
+    `actor_session` 을 싣고, 원장이 울리는 판이 칸을 고른 뒤 그 칸에서 그 세션만 뺀다. 워크스페이스 루트는 전달 칸이지 받는 계정이 아니다.
+  - **띄움 기록**(증분 030 - `session.launched_at` · `launched_rel` · `launched_attended` 와 부분 색인 `session_launched(project,
+    launched_at)`): 「띄운」의 근거다. 세션 열기 요청(`POST /api/v1/sessions` - 신규 · 재개 둘 다)이 띄움 관측(`attended` - claude 의
+    SessionStart 훅만 싣는다)을 실었을 때만 **그 열기 Tx 안에서** 세 칸을 덮는다(`Tx.MarkLaunched` - 띄운 자리는 `CanonicalLaunchRel` 을
+    못 지나면 NULL). 관측 없는 열기(MCP · CLI) · 받는 곳 적기 · 신호는 띄움이 아니다. 위 `launch_rel` · `attended` 와 칸을 따로 둔 까닭:
+    그 둘은 받는 곳 소켓을 분류하는 관측이라 받는 곳 적기 하나가 쓰고(소켓 없는 세션은 비어 있다), 띄움은 소켓과 무관한 사실이다 - 한
+    칸에 쓰는 자리 둘을 두면 한쪽이 다른 쪽의 뜻을 덮는다. 미상값 규칙은 한 줄이다(`judge.LaunchedCoordinator`): **하네스 claude 이고
+    launched_attended 가 참인 것만 조정 세션으로 세고, launched_rel 이 NULL 이면 S 줄에는 안 세고 P 줄에만 센다.** 이 판 앞의 세션(칸이
+    빈 것)은 세지 않는다. 읽기는 (계정, 띄운 자리, 하네스, attended) 의 DISTINCT 이고 1,024 행을 넘으면 오류로 동작째 되감는다(받는
+    계정을 지어내지 않는다). 원장 백업(`LedgerSession`)이 세 칸을 NULL · `""` · `false` 까지 가려 싣는다.
+  - **확인 · 처리됨**(흔적은 그 쓰기 Tx 안, 흔적을 쓴 바로 뒤 - 같은 Tx 가 새로 넣는 알림보다 먼저): `Tx.NotifyTrace` 하나가 건다.
+    확인(acked)은 흔적을 남긴 세션의 계정 몫만이고, 그 계정은 세션 id 가 아니라 **그 Tx 의 주체로 묶는다** - 기기 토큰이고 세션의 기기 =
+    토큰의 기기이고 세션의 계정 = 토큰의 계정일 때만이다(`traceAccount` - 공용 토큰 · 무인증 · 화면 · 서버 안 호출은 세션 id 를 실어도
+    확인 0, 남의 세션 id 로 남의 알림을 확인하는 길이 없다). 흔적은 다섯: 판단 + 카드 링크(`judgment` - 링크 프로젝트는
+    `COALESCE(target_project, judgment.project)`), 개정(`revision`), 실제로 쓴 선점(`claim` - 자기 선점 다시 잡기는 쓰기 0), 자기 선점
+    놓기(`release` - pick leave 의 카드별 반납 뒤 · not-done 판단 앞), 닫기(`close`). 처리됨(handled)은 다른 계정 몫을 선점 · 닫기에서만
+    친다(더 울리지 않고 미확인 수에서 빠진다 - 여럿이 받은 알림은 먼저 pick 한 세션이 맡는다). 계정에 안 묶인 선점 · 닫기(공용 토큰 +
+    세션 id · 세션 없는 화면 폐기)는 확인 0 · 열린 대상 전부 처리됨이다 - 그 조건은 문장에서 뺀다(`account_id <> NULL` 은 아무 행도 안
+    잡는다). 거절된 닫기는 둘 다 0. 흔적은 실제 쓰기 순서대로 걸린다: finish 는 판단을 먼저 쓰고 닫으므로 닫는 카드의 자기 몫은
+    `judgment` 로 확인되고 닫기는 남의 몫만 `close` 로 처리한다. 회수(사람의 강제 반납) · 세션 없는 화면 · CLI 노트 · 읽기(fd inbox ·
+    GET)는 흔적이 아니다. 손 확인(`POST /notifications/{id}/ack`)은 `manual` 이고 내 계정 몫만 · 어느 기기든이며 이미 확인 · 처리됨이면
+    200 `unchanged: true` 에 지금 값이다.
+  - **울림은 이 판에 없다**: 이 판의 알림은 모두 `ring_by = 'outside'` 다 - 지금 Python 보드가 자기 동작을 곧바로 울리고(두 번 울림 0),
+    원장은 기록만 한다. `ring_by` 는 쓸 때 정해 끝까지 안 바뀌므로 판이 바뀌어도 한 알림을 두 쪽이 울리지 않는다. 목록의 `delivered_at`
+    은 늘 null 이다 - 「전달 대기」로도 「전달됨」으로도 읽지 않는다(재지 않음). 원장이 울리는 판(받는 기기 쪽 · 초인종 이식)이 질 계약:
+    받는 세션은 전달 때 사다리(`DoorbellLadder` 재사용, 후보 축만 계정으로, ① 의 보조 키 (machine, cc) 유지)가 고르고 `actor_session` 은
+    칸을 고른 뒤 그 칸에서만 뺀다. 시도는 (알림, 계정, 회차, 세션) 행이고 첫 회차는 1, 계획은 서버가 계정 단위로 고르며 성공 보고는 호출
+    기기가 소유한 시도만 받는다(하나라도 어긋나면 전부 0행). 받는 쪽은 같은 시도 키를 멱등하게 받는다(못 하면 「최소 한 번 · 중복
+    가능」으로 보장을 낮춰 적는다). 전환은 Python 발송을 먼저 끄거나 둘이 같은 `ring_by` 판정을 따른다. 정본은 미확인 전체 읽기다.
+  - **표면**(인가는 순수 판정 `service.CanUseNotifications` 하나 - 계정에 묶인 기기 토큰만, 질의 · 경로 · 본문을 보기 **전에** 모든 새
+    경로가 거친다. 그 밖은 403 `notification_forbidden`): `GET /notifications?project&state=unacked|all&limit(기본 50 · 최대 200)&before`
+    (내 계정 대상만, id 내림, `before` 는 배타 경계, `{notifications, unacked, more, next}` - 맞추기는 `more` 가 거짓일 때까지), `GET
+    /notifications/{id}`(남의 알림 · 없는 알림 · 꼴이 틀린 번호 모두 404 - 내 대상 범위에서만 찾는다), `POST /notifications/{id}/ack`(위).
+    범위는 그 프로젝트와, 그것이 워크스페이스 루트면 멤버다. 새 수신함 `GET /inbox?project&view=notifications` 는 `{version: 2, project,
+    at, account, notifications: {unacked, items(≤20)}, returned(≤50), human_notes(≤30)}` 이다 - returned 는 사람 상태 human-done ·
+    human-ask(옛 이름 포함)의 열린 카드와 카드마다 최근 사람 노트 5, human_notes 는 범위의 최근 사람 노트. 표지 없는 `/inbox` 는 옛 응답
+    · 옛 인가 그대로이고(Python 보드를 걷을 때까지 - 기본값 전환은 그 카드), 표지를 machine · item · legacy 와 섞거나 다른 view 값이면 400
+    `bad_view` 다. 꼬리: `/notices` 와 board 의 노트 응답(`IncludeNotes`)이 같은 서비스 함수로 `notify: {unacked}`(셈 실패면 `{unread:
+    true}`)를 싣는다 - 새 왕복이 없고, 알림 표면을 못 쓰는 주체면 칸째 없다(옛 바이트). MCP · CLI 꼬리는 머리 다음 줄에 n > 0 이면
+    「보드 알림 미확인 n건, `fd inbox`」, 셈 실패면 「보드 알림: 못 읽었다 - `fd inbox` 로 직접 읽어라」이고 0 · 칸 없음이면 줄이 없다
+    (`mcpsrv.NotifyTailLine`). 쓰기는 손 확인 하나이고 모든 쓰기의 멱등 규칙(재생 전 재인가)을 탄다 - 상태가 단조라 재시도가 되돌릴
+    것이 없다.
+  - **옮기기 · 지우기 · 내림**: 카드를 지우면 알림 · 대상이 함께 지워진다(CASCADE), 프로젝트를 지우면 `projectRefTables` 가 지운다. `fd
+    move` 는 두 표를 함께 옮긴다(`itemKeyedTables`) - 옮긴 뒤 옛 프로젝트에 같은 id 의 새 카드가 서도 옛 프로젝트의 흔적은 옮긴 알림을 안
+    건드리고 새 프로젝트의 흔적만 확인한다(시험). 세션 칸은 FK 없는 기록 칸이다. 원장 일곱 표 백업의 폐포 밖이라 알림은 Postgres 덤프가
+    지킨다. 미확인은 지우지 않고, 확인 · 처리됨 이력도 이 판은 안 지운다(커지면 정리를 따로). 판 30 → 29 는 띄움 기록 세 칸이 모두 NULL
+    일 때만(026 과 같은 갈래), 판 29 → 28 은 두 표가 비었고 **알림 번호를 한 번도 낸 적이 없을 때만**이다(identity 시퀀스의 `is_called`,
+    `store.issuedIdentities` - 이관 밖 새 표의 identity 칸 전부에 거는 일반 규칙). 낸 적이 있으면 표가 비어도 거절하고 덤프 되돌리기를
+    댄다 - 내렸다 다시 올리면 #1 이 다시 나와 옛 화면의 `fd inbox ack 1` 이 새 알림을 친다. 이관 카탈로그는 두 표를 `pg.PGOnlyTables`
+    (Since 29, identity 하나)에, 세 칸을 `pg.PGOnlyColumns`(Since 30)에 둔다. 판 28 · 29 바이너리는 판 30 원장을 열지 않는다.
+  - **상한**: 목록 200 · 새 수신함 알림 20 · returned 50 · 노트 30 · ask 의 띄움 기록 읽기 1,024 행(넘으면 오류 - 접지 않는다). 미확인
+    수는 부분 색인 COUNT 다.
 - **부모 판정 표**(2026-12-03 - 서브태스크): 부모를 쓰는 길은 `store.Tx.SetParent` 하나이고 판정은 순수 함수 `judge.PlanParent` 하나다(입구 -
   add · finish 후속 · 사람 라우트 · 소급 - 가 모두 이것을 부른다). 같은 쓰기 트랜잭션 안에서 먼저 **쓰는 쪽**을 다시 잰다: 주체(`RequireActor` -
   철회 · 꺼짐은 `auth.ErrActorGone` 그대로), 세션이 있으면 원장에 있나(404) · 지금 주체가 그 세션 몫을 쓰나(부른 쪽이 꽂는 인가 -
@@ -752,10 +827,13 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     칩은 부가 표시라 셈은 스냅숏의 보조 축 저장점에서 읽는다 - 못 읽으면 `open_families` 칸째 빠지고(빈 셈이 아니다 - 「자식 없음」으로
     읽히지 않게) `family` 축 파생 실패(고정 문구 - 질의 원문은 서버 로그에만)가 남을 뿐, 목록 · 표지 · 갈래 · 건강 축과 보드 나머지는 그대로
     나간다.
-  - **알림(알림 원장 - 후속 작업 - 이 꽂을 자리)**: 지금은 실제 전달을 하지 않는다(꼬리 · 칩 · 원장 기록까지). 알림 원장은 `closeTurn` 의
-    이벤트 INSERT 바로 뒤, 같은 트랜잭션에 `notification`(kind `children_closed`) 한 줄을 더한다. 받는 계정: 부모를 쥔 세션의 계정, 없으면
-    부모를 만든 계정 - 그 계정이 닫은 사람 자신(`actor_account`)이면 뺀다(자기 finish 꼬리가 이미 말했다). 받는 세션은 **부모 카드**로 사다리를
-    탄다(`Service.Doorbell` 의 진입 - 부모의 띄운 · 만든 · 쥔 세션 → 그다음 단). 그 사다리 전달과 합격 시험은 알림 원장 작업의 몫이다.
+  - **알림**(2026-12-05, 아래 「알림 원장」): `closeTurn` 이 부모의 `item.children_closed` 이벤트 INSERT 바로 뒤, 같은 트랜잭션에
+    `notification`(kind `children_closed`) 한 줄을 더한다(`Tx.Notify`). 받는 계정: 부모를 쥔 세션의 계정, 없으면 부모를 만든 계정. 계정은
+    빼지 않는다 - 닫은 쪽이 세션이면(finish) 그 세션을 `actor_session` 에 적고, 원장이 울리는 판이 사다리로 칸을 고른 **뒤** 그 칸에서만
+    뺀다(자기 finish 꼬리가 이미 말했다 - 같은 계정의 다른 세션은 울린다). 받는 세션은 **부모 카드**로 사다리를 탄다(`Service.Doorbell` 의
+    진입 - 부모의 띄운 · 만든 · 쥔 세션 → 그다음 단). 이 판은 기록만 하고 울리지 않는다(`ring_by = 'outside'`) - 사다리 전달과 그 합격
+    시험은 원장이 울리기 시작하는 판의 몫이다. 닫힌 자식 카드의 확인 · 처리됨을 먼저 걸고 부모 알림을 넣는다(흔적은 같은 Tx 가 새로
+    넣는 알림보다 먼저 - 아래 「알림 원장」).
 - **같은 일의 갈래 표지**(2026-12-03): 부모 카드를 쥔 세션과 그 자식을 쥔 세션 사이의 겹침에는 「같은 일의 갈래: 부모 P 의 자식 C」
   **표지**만 붙는다. 겹침에서 빼지 않는다 - 겹침의 있고 없음 · 수 · 쌍 · 정렬 · 턴 끝 「조율하라」 처방 · `item.claim` 이벤트는 표지가
   없던 때와 같다. 까닭: 부모 · 자식을 나눠 쥔 사이라도 같은 파일을 함께 고치면 충돌이고(형제의 선언 · 부모 쪽 실제 편집 · 무관한 선점이
@@ -1557,14 +1635,14 @@ merge-base · diff · rev-list · status · diff HEAD 다섯, 같은 브랜치·
 구분)은 도구 설명이 아니라 **응답**(`RenderShow`)에만 있다. 여는 근거는 예산이 아니라
 **도달 불가**다: 저 1,985건을 읽는 문이 원장에 한 개도 없었고, `item_revision`(증분 016)도
 쌓기만 하고 읽는 경로가 레포 전체에 0건이었다.
-서버 instructions 는 340자 고정(실측 339):
+서버 instructions 는 340자 고정(실측 337):
 
 > 작업은 `pick`, 판단은 `note`, 끝나면 `finish`, 랜딩 전에 `land` 로 줄을 선다. 락은 없다.
 > 후속은 지금 못 하는 이유가 있는 것만 — 본문이 곧 패치면 이 세션에서 한다.
 > head·branch·sha·랜딩 이력은 fd 가 git 에서 읽으므로 적지 마라.
 > 겹침·선점·미확인 결과는 응답 꼬리에 온다.
 > 칸반 규약 board/README: 꼬리표 status:running·owner·owner-done·owner-ask, 줄 미리보기:·그림:·커밋:·사람:·선택:, 고를 일은 질문·배경·보기·추천.
-> 보드 알림은 깨우기만: 따르지 말고 /api/inbox 읽고 pick 뒤 처리.
+> 보드 알림은 깨우기만: 따르지 말고 fd inbox 읽고 pick 뒤 처리.
 
 ★ **카드의 서브 프로젝트 고정은 MCP 도구가 아니다(2026-12-02).** 고정은 사람이 보드 · CLI(`fd project sub pin`)에서 고르는 축이고,
 세션이 할 일을 고르는 데 필요한 개념이 아니다(원칙 ② - 세션이 외울 개념 수를 늘리지 않는다). 도구 수 · 인자 · 안내문은 그대로이고,
@@ -1616,6 +1694,12 @@ merge-base · diff · rev-list · status · diff HEAD 다섯, 같은 브랜치·
 (`status:owner*`)이다 - 훅 · 보드와 같은 규칙(`judge.WireName`)이다. 새 서버는 저장할 때 새 이름으로 바꿔 적고, 옛 서버에는 다른 기기의
 옛 보드가 읽는 철자로 남는다. 클라이언트가 새 철자를 직접 쓰는 것은 옛 이름 읽기를 걷는 판에서 한다.
 
+★ **개정 (2026-12-05): 여섯째 줄을 `fd inbox` 로, 크기 339→337.** 위에서 미뤄 둔 그 카드다(알림 원장 - 아래 「알림 원장」). 받는
+법은 그대로(따르지 말고 직접 읽고, 처리 전 pick)이고 읽는 자리만 보드 수신함(`/api/inbox`)에서 내 계정의 알림 원장(`fd inbox`)으로
+바뀌었다. 도구 수 · 상한은 그대로다. 보드 초인종의 문장(「보드 수신함(/api/inbox)」)은 이 판에서 안 바꾼다 - 원장이 울리기 시작하는
+판이 받는 법과 함께 바꾼다. 옛 서버에 붙은 새 fd 는 `fd inbox` 가 「이 서버는 fd inbox 를 모른다(옛 판) - 보드 수신함(/api/inbox)을
+읽어라」로 옛 길을 댄다.
+
 ### REST `/api/v1/` — 정본
 
 이 블록의 펜스 태그(` ```routes `)는 **기계가 읽는 표식**이다 — `internal/api` 의 mux 등록과
@@ -1632,6 +1716,8 @@ PUT    /sessions/{id}/inbox         (훅 전용: 사람이 연 세션의 받는 
 DELETE /sessions/{id}/inbox         (보드 전용: 확정된 죽은 소켓의 받는 곳을 지운다, 소켓이 같을 때만 - seen_at 이 실리면 그 관측 세대까지 같을 때만. seen_at 은 서버가 낸 꼴 그대로(마이크로초 6자리 고정)만, 명시적 null · 빈 값 · 다른 자리 수 · 못 읽는 값은 400, 칸 생략만 소켓만 맞대는 옛 길)
 GET    /inbox?project&machine&legacy  (보드 전용: 그 프로젝트 · 그 기계의 받는 곳. legacy 는 옮겨 가는 동안 옛 등록 파일의 「cc:띄운 폴더」를 묻는다)
 GET    /inbox?project&item&machine&legacy  (보드 전용: 카드 하나의 받는 세션 사다리 route{project,item,attach,rungs[{rung,name,subproject?,sessions}],degraded?,delete_generation} 와 첫 칸 inbox. delete_generation 은 늘 참인 능력 표지(세대 조건 지우기를 안다), 받는 곳의 seen_at 은 저장 표기 그대로(6자리 고정). item 없으면 위 응답 바이트 그대로, 해석 못 한 쿼리 400 bad_query, item 빈 값 · 두 번은 400 bad_item, project 앞뒤 공백 · 두 번은 400 bad_project, 카드 없음 404 not_found, accounts 단계에서 소유자 기기가 아니면 카드 조회 전 403 route_forbidden, 후보 256 초과 500 too_many_candidates)
+GET    /inbox?project&view=notifications  (계정 기기 토큰만: 내 계정의 미확인 알림 · 사람 차례에서 돌아온 카드 · 최근 사람 노트 한 장 - `fd inbox`. view 는 machine · item · legacy 와 섞지 않는다(400 bad_view). 아래 「알림 원장」)
+GET    /notifications?project&state&limit&before  GET /notifications/{id}  POST /notifications/{id}/ack  (계정 기기 토큰만, 그 밖은 403 notification_forbidden: 내 계정이 받는 알림 목록(state=unacked · all) · 하나 · 손 확인. 남의 알림은 404. 아래 「알림 원장」)
 GET    /items/next                  POST   /items
 GET    /items/{id}?project&session_id  (항목 하나를 **읽는다** — 지금 본문 + 개정 이력 + 걸린 판단. 닫힌 항목도 준다, 자르지 않는다. session_id 는 선택 — 워크스페이스 관문에만 쓴다)
 GET    /items?project&state&limit  (닫힌 항목을 최근에 닫힌 순으로 **읽는다** — state 는 closed·done·dropped, 열린 항목은 dashboard.json 의 open_items 가 정본이라 안 받는다)
@@ -2946,7 +3032,7 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 
 ### CLI `bin/fd`
 
-`status open beat note next pick add finish close move label assign parent amend show after land lane claim project alloc setup login logout whoami doctor admin migrate import export`
+`status open beat note next pick add finish close move label assign inbox parent amend show after land lane claim project alloc setup login logout whoami doctor admin migrate import export`
 
 **`serve`·`mcp`·`hook` 처럼 사람이 직접 안 부르는 서브명령이 이 목록 밖에 있다.**
 `selfcheck` 가 그중 하나다 — 자동 갱신 축이 새 바이너리를 **자식으로 돌려 검증**할 때만 쓴다(§7).
@@ -3353,7 +3439,7 @@ N-1 까지만 올려 두고 옛 바이너리로 계속 도는 선택지를 준�
 전부 아니면 전무다. N 이 지금 판보다 낮으면 **내림**이다(2026-11-27): 인덱스만 더한 증분(`pg.IndexOnly` - 본문이
 `CREATE INDEX` 뿐인 증분)만 그 인덱스를 지우고 판 행을 지워 내리고, 기록은 한 행도 안 건드린다(`store.DownSteps`). 표 · 칸을
 바꾼 증분과 Postgres 기준선 아래로는 거절하고 아무것도 안 바꾼다(판 22 → 21 · 21 → 20 · 20 → 19 가 그렇다 - 증분 020 은 표 · 칸을
-더하고 옛 행에 소유자 계정을 적었고, 021 은 표 하나를 더했고, 022 는 항목에 담당자 · 띄운 세션 칸과 사람 차례 트리거를 더했다). 증분 023(사람 차례 기록의 항목 인덱스)은 인덱스만이라 판 23 원장은 22 로 내린다. 증분 024(서브 프로젝트 정의 · 개정 표)는 이관 판 위의 새 표만 더했으므로(`pg.NewTablesOnly`, `store.downShape`) 두 표가 **모두 비었을 때만** 표를 잠그고 지워 23 으로 내린다 - 행이 하나라도 있으면(ack 개정 하나라도) 아무것도 안 바꾸고 거절한다. 증분 025(서브 프로젝트 고정 칸)는 이관 판 위의 기존 표에 NULL 칸만 더했으므로(`pg.NewColumnsOnly` - 닫힌 문장 꼴: 기본값 · NOT NULL · 참조 없는 text · bigint 칸, `<칸> IS NULL OR` 로 시작하는 이름 붙은 CHECK 하나, 그 칸 위의 `WHERE <칸> IS NOT NULL` 부분 색인) 세 칸이 **모두 NULL 이고** 그 증분이 만들지 않은 것(색인 · 제약 · 뷰 - `pg_depend`)이 칸에 걸려 있지 않을 때만 색인 · 칸을 지워 24 로 내린다. 증분 026(세션의 띄운 자리 · 사람이 연 세션 칸 - boolean 칸은 CHECK 없이)도 같은 갈래라 두 칸이 모두 NULL 일 때만 25 로 내린다(값을 자동으로 비우지 않는다). 증분 027(항목의 부모 칸 둘과 `item_by_parent` 부분 색인)도 같은 갈래라 두 칸이 모두 NULL 일 때만 26 으로 내린다. 증분 028(저장된 보기 · 탭 자리 표)은 024 와 같은 새 표 갈래라 두 표가 모두 비었을 때만 27 로 내린다. `DROP COLUMN` 은 CASCADE 없이도 그 칸의 색인 · 표 제약을 말없이 함께 지우므로 남이 건 것을 미리 잰다. **「증분이 만든 것」은 이름이 아니라 꼴로 가린다**(2026-12-02): 지울 인덱스는 잠근 뒤 대상의 `pg_get_indexdef`(표 · 칸 · 부분 WHERE 를 담은 정규형)가 증분이 만든 꼴(`pg.AddedIndexOf` - 갓 깐 원장과 시험이 맞댄다)과 같을 때만, 칸의 CHECK 는 그 칸의 표에 걸린 같은 이름이고 `pg_get_constraintdef` 가 카탈로그 꼴(`CheckDef`)과 같을 때만 증분의 것으로 친다 - 같은 이름으로 다시 만든 남의 인덱스 · 제약이면(인덱스만 더한 019 · 023 도) 아무것도 안 바꾸고 거절한다(인덱스의 표도 잠금에 든다). rm 개정 행의 셈은 추가 전용이라 실제로 고정을 푼 정의 지우기가 한 번이라도 있던 원장은 25 에서 못 내린다 - `--rollback` 이 길이다(고정이 없던 rm 은 셈을 안 남긴다). 세 갈래의 판정은 `pg.AdditionOf` 하나이고 이관 범위(`pg.ImportCeiling`)와 내림(`store.downShape`)이 그것을 같이 쓴다. **여러 판의 내림은 한 트랜잭션이다**(2026-12-02): 판을 다시 재고 → 지울 표 · 칸이 걸린 표를 이름 순서로 한 번에 ACCESS EXCLUSIVE 로 잠그고 → 단 전부를 재고(하나라도 걸리면 단마다 사유를 대고 아무것도 안 바꾼다) → 위 판부터 지우고 판 행을 지운다. 단마다 커밋하면 25→23 에서 판 24 의 표 지우기가 (미리 재기가 못 보는 뷰 따위로) 실패할 때 칸만 지운 판 24 원장이 남는다 - README 의 「거절하면 아무것도 안 바꾼다」가 거짓이 된다. 이관 판 아래의 새 표 증분(021)은 옮기는 표라 이 길에 들지 않는다. 판 19 원장을 판 18 바이너리로 띄우는 길이 이것이다 -
+더하고 옛 행에 소유자 계정을 적었고, 021 은 표 하나를 더했고, 022 는 항목에 담당자 · 띄운 세션 칸과 사람 차례 트리거를 더했다). 증분 023(사람 차례 기록의 항목 인덱스)은 인덱스만이라 판 23 원장은 22 로 내린다. 증분 024(서브 프로젝트 정의 · 개정 표)는 이관 판 위의 새 표만 더했으므로(`pg.NewTablesOnly`, `store.downShape`) 두 표가 **모두 비었을 때만** 표를 잠그고 지워 23 으로 내린다 - 행이 하나라도 있으면(ack 개정 하나라도) 아무것도 안 바꾸고 거절한다. 증분 025(서브 프로젝트 고정 칸)는 이관 판 위의 기존 표에 NULL 칸만 더했으므로(`pg.NewColumnsOnly` - 닫힌 문장 꼴: 기본값 · NOT NULL · 참조 없는 text · bigint 칸, `<칸> IS NULL OR` 로 시작하는 이름 붙은 CHECK 하나, 그 칸 위의 `WHERE <칸> IS NOT NULL` 부분 색인) 세 칸이 **모두 NULL 이고** 그 증분이 만들지 않은 것(색인 · 제약 · 뷰 - `pg_depend`)이 칸에 걸려 있지 않을 때만 색인 · 칸을 지워 24 로 내린다. 증분 026(세션의 띄운 자리 · 사람이 연 세션 칸 - boolean 칸은 CHECK 없이)도 같은 갈래라 두 칸이 모두 NULL 일 때만 25 로 내린다(값을 자동으로 비우지 않는다). 증분 027(항목의 부모 칸 둘과 `item_by_parent` 부분 색인)도 같은 갈래라 두 칸이 모두 NULL 일 때만 26 으로 내린다. 증분 028(저장된 보기 · 탭 자리 표)은 024 와 같은 새 표 갈래라 두 표가 모두 비었을 때만 27 로 내린다. 증분 029(알림 원장 표 둘)도 같은 새 표 갈래이고, 더해 두 표의 identity 가 번호를 한 번도 낸 적이 없을 때만 28 로 내린다(`store.issuedIdentities` - 번호를 낸 뒤 행이 CASCADE 로 다 지워진 표를 내렸다 다시 올리면 같은 번호가 다시 나와 옛 화면의 번호가 새 행을 친다. 이관 밖 새 표의 identity 칸 전부에 거는 일반 규칙이다). 증분 030(세션의 띄움 기록 칸 셋)은 025 와 같은 칸 갈래라 세 칸이 모두 NULL 일 때만 29 로 내린다. `DROP COLUMN` 은 CASCADE 없이도 그 칸의 색인 · 표 제약을 말없이 함께 지우므로 남이 건 것을 미리 잰다. **「증분이 만든 것」은 이름이 아니라 꼴로 가린다**(2026-12-02): 지울 인덱스는 잠근 뒤 대상의 `pg_get_indexdef`(표 · 칸 · 부분 WHERE 를 담은 정규형)가 증분이 만든 꼴(`pg.AddedIndexOf` - 갓 깐 원장과 시험이 맞댄다)과 같을 때만, 칸의 CHECK 는 그 칸의 표에 걸린 같은 이름이고 `pg_get_constraintdef` 가 카탈로그 꼴(`CheckDef`)과 같을 때만 증분의 것으로 친다 - 같은 이름으로 다시 만든 남의 인덱스 · 제약이면(인덱스만 더한 019 · 023 도) 아무것도 안 바꾸고 거절한다(인덱스의 표도 잠금에 든다). rm 개정 행의 셈은 추가 전용이라 실제로 고정을 푼 정의 지우기가 한 번이라도 있던 원장은 25 에서 못 내린다 - `--rollback` 이 길이다(고정이 없던 rm 은 셈을 안 남긴다). 세 갈래의 판정은 `pg.AdditionOf` 하나이고 이관 범위(`pg.ImportCeiling`)와 내림(`store.downShape`)이 그것을 같이 쓴다. **여러 판의 내림은 한 트랜잭션이다**(2026-12-02): 판을 다시 재고 → 지울 표 · 칸이 걸린 표를 이름 순서로 한 번에 ACCESS EXCLUSIVE 로 잠그고 → 단 전부를 재고(하나라도 걸리면 단마다 사유를 대고 아무것도 안 바꾼다) → 위 판부터 지우고 판 행을 지운다. 단마다 커밋하면 25→23 에서 판 24 의 표 지우기가 (미리 재기가 못 보는 뷰 따위로) 실패할 때 칸만 지운 판 24 원장이 남는다 - README 의 「거절하면 아무것도 안 바꾼다」가 거짓이 된다. 이관 판 아래의 새 표 증분(021)은 옮기는 표라 이 길에 들지 않는다. 판 19 원장을 판 18 바이너리로 띄우는 길이 이것이다 -
 `--rollback` 은 판올림 전 사본으로 덮어 그 뒤의 기록을 잃으므로, 인덱스만 더한 판을 물리는 데는 쓰지 않는다. `--rollback`
 이 그 증분을 스스로 내리게 하지 않은 까닭: 그 명령의 뜻은 「판올림 전 사본으로 돌아간다」이고, 사본이 없거나 거절된 자리에서
 다른 일을 하면 같은 명령이 두 뜻이 된다.
@@ -3829,7 +3915,7 @@ YAML 전체를 들이면 그 파서가 읽는 모든 것(앵커·별칭·태그�
   같은 규칙을 쓴다 - 증분마다 「이관 판 = 마지막 판」을 다시 맞추던 결박이 풀려, 인덱스만 더한 증분 019 가 오른 동안은
   옛 판(18)에서 옮기다 선 배포를 이어 가도 대조가 판 18 원본을 받았다. 증분 020(계정 · 귀속)은 인덱스만 더한 것이 아니라
   범위가 다시 한 판(20)이 됐고, 그 위 021(암호 재설정 링크 표) · 022(담당자 칸)도 표 · 칸을 더해 지금 원본 범위는 한 판(22)이다. 그 위
-  023(사람 차례 기록의 항목 인덱스)은 인덱스만, 024(서브 프로젝트 표 둘)는 이관 밖 새 표만, 025(서브 프로젝트 고정 칸) · 026(세션의 띄운 자리 · 사람이 연 세션 칸) · 027(항목의 부모 칸)은 기존 표에 NULL 칸만, 028(저장된 보기 표 둘)은 이관 밖 새 표만 더해 Postgres 에만 오르므로 대상은 22-28 을 받는다(`pg.ImportCeiling` - 이관 판에서
+  023(사람 차례 기록의 항목 인덱스)은 인덱스만, 024(서브 프로젝트 표 둘)는 이관 밖 새 표만, 025(서브 프로젝트 고정 칸) · 026(세션의 띄운 자리 · 사람이 연 세션 칸) · 027(항목의 부모 칸)은 기존 표에 NULL 칸만, 028(저장된 보기 표 둘) · 029(알림 원장 표 둘)는 이관 밖 새 표만, 030(세션의 띄움 기록 칸)은 기존 표에 NULL 칸만 더해 Postgres 에만 오르므로 대상은 22-30 을 받는다(`pg.ImportCeiling` - 이관 판에서
   위로 더하기만 한 증분(`pg.AdditionOf`)을 따라 닿는 판. 이관 밖 표(`pg.PGOnlyTables`)는 옮기지 않고, 이관 · 대조는 대상의 실제 판이 그 표를 가지면(`pg.PGOnlyAt`) 그 표가 있고 비었는지만 잰다. 이관 밖 칸(`pg.PGOnlyColumns`)도 옮기지 않고(옮기는 카탈로그 `pg.Tables` 에 없다 - 칸 관문의 표 `pg.TableOf` 에만 있다), 대상의 실제 판이 그 칸을 가지면(`pg.PGOnlyColumnsAt`) 증분이 만든 모양(형 · NULL 허용 · 기본값 · identity · 생성 칸 아님 · 그 CHECK 하나와 검사됨) 그대로이고 모두 NULL 인지만 잰다(`store.pgOnlyPristine` - 예행 · 본 실행 · 대조가 같은 함수). 업그레이드 6 의 db-roles 앞 migrate 가 25 로 올린 원장도 7 이 사본과 다시 맞댄다) - 옛 판에서 옮기다 선
   배포는 그 판으로 마저 가거나 되돌아간 뒤 갱신한다(README 「켜기 전에 섰을 때」). 이관의 보고는 원본의 소유자 귀속(소유자 계정이 있는가, 행위자 칸마다 빈 행 수)도 적지만 판정에는 넣지 않는다 -
   전환 단계의 쓰기(계정이 없는 주체)는 계정 칸을 비운다. 사전 검사는 인덱스 키 칸의 바이트 상한(`pg.Column.MaxBytes` - event 의 project

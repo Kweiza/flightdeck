@@ -147,7 +147,7 @@ func (p *serialProbe) LandLeave(ctx context.Context, in service.LandLeaveInput) 
 	return p.Backend.LandLeave(ctx, in)
 }
 
-func (p *serialProbe) RecentNotes(ctx context.Context, project string, limit int) ([]model.Judgment, error) {
+func (p *serialProbe) RecentNotes(ctx context.Context, project string, limit int) (service.Notices, error) {
 	defer p.enter("RecentNotes")()
 	return p.Backend.RecentNotes(ctx, project, limit)
 }

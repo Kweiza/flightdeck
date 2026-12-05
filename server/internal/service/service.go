@@ -216,6 +216,9 @@ type Service struct {
 	// 그 Tx 가 통째로 되돌아간다(꼬리표 뒤 판단 실패의 롤백). 잠금을 쥔 채 기다리면 다른 요청의 순서를 고정한다(순서 고정 경합).
 	// nil 이면 아무것도 안 한다.
 	humanActGap func() error
+	// notifyGap 은 시험 전용 후크다: 사람 동작이 노트를 쓴 뒤 알림을 쓰기 전(쓰기 잠금 안)에 부른다. 오류를 내면 노트 · 꼬리표 · 알림이
+	// 함께 되감기는지 잰다(운영은 nil).
+	notifyGap func() error
 
 	// doorbellGap 은 시험 전용 후크다: 받는 세션 사다리(Doorbell)가 읽기 스냅숏 안에서 단계(card · candidates · legacy · branches)를
 	// 읽은 뒤마다 부른다. 그 틈에 다른 연결이 커밋하는 경합(한 응답이 두 시점을 섞는가)은 실물로 고를 수 없다. nil 이면 아무것도 안 한다.

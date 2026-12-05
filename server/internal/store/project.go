@@ -236,6 +236,8 @@ func (s *Store) SetProjectView(ctx context.Context, id string, pinned, archived 
 // 막는 셈의 표를 건너뛴다. 정의 표(project_subproject)는 개정 없이 생기지 않으므로 이 목록 밖이다(knownProjectRefTables 의 사유).
 // ★ board_view(증분 028 - 서버 보드의 저장된 보기)는 설정이라 지우는 행이다. 그 보기의 사람마다 탭 순서(board_view_pref)는 project 칸이
 // 없고 보기 FK 의 ON DELETE CASCADE 로 함께 지워진다.
+// ★ notification · notification_target(증분 029 - 알림 원장)은 항목 FK 의 ON DELETE CASCADE 로도 지워지지만 목록에 둔다 - 지우기 전
+// 셈(ProjectRefCounts)이 사람에게 함께 갈 알림 수를 보여 준다. 대상이 알림을 가리키므로 대상이 먼저다(자식부터 부모 순).
 var projectRefTables = []string{
 	"session_workspace",
 	"landing_queue",
@@ -245,6 +247,8 @@ var projectRefTables = []string{
 	"session",
 	"ref_state",
 	"change_set",
+	"notification_target",
+	"notification",
 	"item",
 	"judgment",
 	"project_subproject_revision",

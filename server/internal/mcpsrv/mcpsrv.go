@@ -764,12 +764,14 @@ func (s *Server) toolBoard(ctx context.Context, sessionID string, raw json.RawMe
 		},
 		notes:    notes,
 		haveNote: true,
+		notify:   view.Notify,
 	})
 	if sessionID == "" {
 		tail = s.tail(ctx, tailOpts{
 			overlap:  OverlapTail{Note: "내 세션이 없어 '내 경로'가 없다 — 겹침을 계산할 좌표가 없다"},
 			notes:    notes,
 			haveNote: true,
+			notify:   view.Notify,
 		})
 	}
 	return textResult(RenderBoard(view, BoardRenderOptions{
@@ -1261,6 +1263,8 @@ type tailOpts struct {
 	// "0건을 읽어 왔다"와 "안 읽어 왔다"가 nil 슬라이스로는 구분되지 않아서다.
 	notes    []model.Judgment
 	haveNote bool
+	// notify 는 같은 응답에 실려 온 미확인 알림 셈이다(haveNote 일 때만 - 옛 서버 · 무계정이면 nil).
+	notify *service.NotifyTail
 }
 
 // degradedResult 는 열화 오류를 도구 결과로 옮긴다. 열화가 아니면 ok=false 다.
@@ -1292,14 +1296,14 @@ func (s *Server) tail(ctx context.Context, o tailOpts) string {
 	o.overlap.Apply(&in)
 	if o.haveNote {
 		// 이 도구가 이미 읽어 온 것이다. 같은 값을 다시 부르지 않는다.
-		in.Notes, in.NotesObserved = FilterNotes(o.notes, s.currentSession(), TailNoteLimit), true
+		in.Notes, in.NotesObserved, in.Notify = FilterNotes(o.notes, s.currentSession(), TailNoteLimit), true, o.notify
 		return RenderTail(in)
 	}
-	notes, err := s.recentNotes(ctx)
+	n, err := s.recentNotes(ctx)
 	if err != nil {
-		in.NotesError = clip(err.Error(), 300)
+		in.NotesError = clip(err.Error(), 300) // 알림 셈 칸도 못 받았다 - 서버가 셈을 아는지 모르니 줄을 지어내지 않는다
 	} else {
-		in.Notes, in.NotesObserved = notes, true
+		in.Notes, in.NotesObserved, in.Notify = n.Notes, true, n.Notify
 	}
 	return RenderTail(in)
 }
@@ -1313,9 +1317,9 @@ func (s *Server) tail(ctx context.Context, o tailOpts) string {
 // 저장 계층을 직접 읽지 않는다. 앞선 판은 svc.Store() 로 SQLite 를 직접 열었는데,
 // 그 통로가 있는 한 이 서버는 **서버 머신에서만** 돌 수 있었다(설계 원칙 ③ 위반).
 // 지금은 Backend 하나가 유일한 통로다.
-func (s *Server) recentNotes(ctx context.Context) ([]model.Judgment, error) {
+func (s *Server) recentNotes(ctx context.Context) (service.Notices, error) {
 	if s.id.ProjectID == "" {
-		return nil, nil
+		return service.Notices{}, nil
 	}
 	all, err := s.be.RecentNotes(ctx, s.id.ProjectID, 20)
 	// 캐시된 알림은 **없는 것보다 낫다.** 낡았다는 사실은 이 응답의 본문(열화 배너)이
@@ -1324,9 +1328,10 @@ func (s *Server) recentNotes(ctx context.Context) ([]model.Judgment, error) {
 		err = nil
 	}
 	if err != nil {
-		return nil, err
+		return service.Notices{}, err
 	}
-	return FilterNotes(all, s.currentSession(), TailNoteLimit), nil
+	all.Notes = FilterNotes(all.Notes, s.currentSession(), TailNoteLimit)
+	return all, nil
 }
 
 func (s *Server) currentSession() string {

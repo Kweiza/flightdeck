@@ -90,7 +90,7 @@ func ParseViewSpec(raw []byte) (ViewSpec, []byte, error) {
 	var w viewSpecWire
 	if err := dec.Decode(&w); err != nil {
 		return ViewSpec{}, nil, &ViewSpecError{Reason: "spec 을 못 읽었다(모르는 칸이거나 꼴이 다르다 - 칸은 filter · group · columns · sort): " +
-			clipRunes(err.Error(), 120)}
+			ClipRunes(err.Error(), 120)}
 	}
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return ViewSpec{}, nil, &ViewSpecError{Reason: "spec 뒤에 다른 값이 붙었다(JSON 객체 하나만 보낸다)"}
@@ -133,7 +133,7 @@ func closedList(name string, vals, keys []string, max int) error {
 	}
 	for i, v := range vals {
 		if !slices.Contains(keys, v) {
-			return &ViewSpecError{Reason: fmt.Sprintf("%s 의 %q 를 모른다 - 받는 값: %s", name, clipRunes(v, 40), strings.Join(keys, " · "))}
+			return &ViewSpecError{Reason: fmt.Sprintf("%s 의 %q 를 모른다 - 받는 값: %s", name, ClipRunes(v, 40), strings.Join(keys, " · "))}
 		}
 		if slices.Contains(vals[:i], v) {
 			return &ViewSpecError{Reason: fmt.Sprintf("%s 에 %q 가 두 번 있다", name, v)}

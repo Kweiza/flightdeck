@@ -94,6 +94,10 @@ func (s *server) handleInbox(w http.ResponseWriter, r *http.Request) {
 			"값을 퍼센트 인코딩해 다시 보내라. 해석 못 한 인자를 빼고 읽지 않는다 - item 이 빠진 전체 읽기로 바뀐다."))
 		return
 	}
+	if query.Has("view") {
+		s.handleInboxView(w, r, query)
+		return
+	}
 	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 세션인지 적어라.")
 	if !ok {
 		return
@@ -145,6 +149,36 @@ func (s *server) handleInboxRoute(w http.ResponseWriter, r *http.Request, query 
 		return
 	}
 	out, err := s.svc.Doorbell(r.Context(), service.DoorbellQuery{Project: projects[0], Item: items[0], Machine: machine, Legacy: legacy})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+}
+
+// InboxViewNotifications 는 새 수신함(알림 원장)의 명시 표지다(GET /api/v1/inbox?project=P&view=notifications).
+//
+// ★ 함께 도는 동안의 길 가름: 새 뜻은 이 표지가 있을 때만이다. 표지 없는 요청은 옛 응답(InboxListing · 카드별 사다리) 그대로다 - 기기
+// 토큰 + project 만의 옛 조회가 이미 유효한 요청이라 키 있음으로 가르면 옛 보드 · 훅의 응답이 바뀐다. 옛 서버는 view 를 모르고 버려
+// InboxListing 을 낸다 - 새 fd 는 그 꼴(version 없음, inbox · legacy 배열)을 보고 옛 판으로 안다. 기본값 전환은 Python 보드를 걷는 판의 몫이다.
+const InboxViewNotifications = "notifications"
+
+// handleInboxView 는 표지 있는 수신함 읽기다. 표지가 하나가 아니거나 다른 값이면, 옛 읽기의 인자(machine · item · legacy)와 섞이면 400
+// bad_view 다 - 어느 뜻으로 읽을지 짐작하지 않는다.
+func (s *server) handleInboxView(w http.ResponseWriter, r *http.Request, query url.Values) {
+	if v := query["view"]; len(v) != 1 || v[0] != InboxViewNotifications {
+		s.writeError(w, r, badRequest("bad_view", "view 는 notifications 하나만 받는다",
+			"새 수신함은 view=notifications 로 읽는다. 옛 수신함은 view 없이 읽는다."))
+		return
+	}
+	for _, k := range []string{"machine", "item", "legacy"} {
+		if query.Has(k) {
+			s.writeError(w, r, badRequest("bad_view", "view=notifications 에 옛 수신함 인자 "+k+" 를 섞었다",
+				"새 수신함은 project 만 받는다(받는 계정은 토큰의 계정이다). 옛 읽기는 view 를 빼고 보내라."))
+			return
+		}
+	}
+	out, err := s.svc.InboxNotify(r.Context(), query.Get("project"))
 	if err != nil {
 		s.fail(w, r, err)
 		return

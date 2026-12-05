@@ -763,3 +763,28 @@ type BoardViewPref struct {
 	Position int64  `json:"position"`
 	Hidden   bool   `json:"hidden"`
 }
+
+// Notification 은 알림 원장(증분 029)의 알림 하나를 **받는 계정 하나의 눈으로** 본 것이다(그 계정의 대상 행과 알림 행을 이은 것).
+//   - Title 은 카드의 지금 제목이고(읽을 때 잇는다), Actor 는 동작한 계정의 로그인이다(전환 주체면 빈 글).
+//   - DeliveredAt 은 이 판에서 늘 null 이다 - 원장이 아직 울리지 않아(ring_by outside) 전달을 **재지 않는다**. 「전달 대기」로도
+//     「전달됨」으로도 읽지 않는다. 원장이 울리는 판이 시도 행에서 채운다.
+//   - 확인(acked_*)은 받는 계정의 처리 흔적 · 손 확인, 처리됨(handled_*)은 다른 계정의 선점 · 누군가의 닫기다. 미확인은 둘 다 빈 것이다.
+type Notification struct {
+	ID          int64      `json:"id"`
+	Project     string     `json:"project"`
+	Item        string     `json:"item"`
+	Title       string     `json:"title"`
+	Kind        string     `json:"kind"`
+	Rule        string     `json:"rule"`
+	Actor       string     `json:"actor"`
+	CreatedAt   time.Time  `json:"created_at"`
+	JudgmentID  string     `json:"judgment_id"`
+	DeliveredAt *time.Time `json:"delivered_at"`
+	AckedAt     *time.Time `json:"acked_at"`
+	AckVia      string     `json:"ack_via"`
+	HandledAt   *time.Time `json:"handled_at"`
+	HandledVia  string     `json:"handled_via"`
+}
+
+// Unacked 는 확인도 처리됨도 아닌가다(미확인 수 · 꼬리 줄이 세는 것).
+func (n Notification) Unacked() bool { return n.AckedAt == nil && n.HandledAt == nil }

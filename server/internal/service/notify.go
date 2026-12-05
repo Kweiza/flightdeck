@@ -1,0 +1,413 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 알림 원장의 읽기 · 손 확인(GET/POST /api/v1/notifications · GET /api/v1/inbox?view=notifications · 꼬리의 notify 칸). 쓰기 자리
+// (사람 동작 · 새 카드 · 담당자 · 닫을 차례)와 자동 확인(처리 흔적)은 그 쓰기의 트랜잭션 안이다(store 의 Tx.Notify · NotifyTrace).
+//
+// ★ 인가는 하나다(CanUseNotifications): 알림은 **계정**의 것이라 계정에 묶인 기기 토큰만 읽고 친다. 판정은 본문 · 대상 조회 **전**이다 -
+// 거절된 주체는 알림이 있는지조차 모른다. 남의 알림과 없는 알림은 둘 다 404 다(받는 계정의 대상 범위에서만 찾는다).
+
+// CodeNotificationForbidden 은 알림 표면 거절(403)의 코드다.
+const CodeNotificationForbidden = "notification_forbidden"
+
+// 목록 상한.
+const (
+	NotifyListDefault = 50
+	NotifyListMax     = 200
+	// InboxNotifyMax · InboxReturnedMax · InboxHumanNoteMax 는 새 수신함(view=notifications)의 칸별 상한이다.
+	InboxNotifyMax    = 20
+	InboxReturnedMax  = 50
+	InboxHumanNoteMax = 30
+	// inboxCardNoteMax 는 돌아온 카드 하나에 싣는 사람 노트 수다.
+	inboxCardNoteMax = 5
+)
+
+// NotifyStateUnacked · NotifyStateAll 은 목록의 state 값이다(스펙의 재접속 이름 하나 - unacked 가 기본값).
+const (
+	NotifyStateUnacked = "unacked"
+	NotifyStateAll     = "all"
+)
+
+// CanUseNotifications 는 주체 p 가 알림 표면(목록 · 하나 · 손 확인 · 새 수신함 · 꼬리 셈)을 써도 되는가다. 순수 함수다.
+// 계정에 묶인 기기 토큰만이다: 전환 주체(공용 토큰 · 무인증) · 화면 세션 · 부트스트랩 · 서버 안 호출은 받을 계정이 없거나 이 표면의
+// 주인이 아니다.
+func CanUseNotifications(p auth.Principal) SessionAuthz {
+	if p.Kind == auth.KindDevice && p.AccountID != "" {
+		return SessionAuthz{OK: true, Reason: "계정에 묶인 기기 토큰이다"}
+	}
+	return SessionAuthz{Reason: fmt.Sprintf("알림은 계정의 것이다 - %s 주체는 받을 계정이 없다(계정 기기 토큰으로: fd login)",
+		clip(string(p.Kind), 32))}
+}
+
+// NotificationForbiddenError 는 CanUseNotifications 의 거절이다(403 notification_forbidden). 아무것도 읽기 전에 난다.
+type NotificationForbiddenError struct{ Reason string }
+
+func (e *NotificationForbiddenError) Error() string { return "알림 거절: " + e.Reason }
+
+// notifyAccount 는 알림 표면의 주체 계정이다(인가를 지나야 비지 않는다).
+func notifyAccount(ctx context.Context) (string, error) {
+	p := principalOf(ctx)
+	if v := CanUseNotifications(p); !v.OK {
+		return "", &NotificationForbiddenError{Reason: v.Reason}
+	}
+	return p.AccountID, nil
+}
+
+// NotifyListQuery 는 알림 목록 물음이다. Project 가 비면 모든 프로젝트, 루트면 멤버까지다(notifyProjects).
+type NotifyListQuery struct {
+	Project string
+	State   string // unacked(기본) · all
+	Limit   int    // 0 이면 기본값
+	Before  int64  // 0 보다 크면 이 번호보다 작은 것만(배타 경계)
+}
+
+// NotifyList 는 알림 목록 한 쪽이다. Unacked 는 같은 범위의 미확인 수 전부, More 는 이 쪽 뒤에 더 있는가, Next 는 다음 쪽의 before
+// 값(이 쪽 마지막 번호 - 더 없으면 0)이다. 재접속 맞추기는 More 가 거짓일 때까지 읽는다.
+type NotifyList struct {
+	Notifications []model.Notification `json:"notifications"`
+	Unacked       int                  `json:"unacked"`
+	More          bool                 `json:"more"`
+	Next          int64                `json:"next"`
+}
+
+// NotifyQueryError 는 목록 물음의 잘못이다(400 bad_query).
+type NotifyQueryError struct{ Reason string }
+
+func (e *NotifyQueryError) Error() string { return "알림 목록 물음: " + e.Reason }
+
+// normalized 는 물음을 다듬고 잰다.
+func (q NotifyListQuery) normalized() (NotifyListQuery, error) {
+	q.Project, q.State = strings.TrimSpace(q.Project), strings.TrimSpace(q.State)
+	switch q.State {
+	case "":
+		q.State = NotifyStateUnacked
+	case NotifyStateUnacked, NotifyStateAll:
+	default:
+		return q, &NotifyQueryError{Reason: fmt.Sprintf("state 는 %s · %s 중 하나다(받은 값 %q)", NotifyStateUnacked, NotifyStateAll,
+			clip(q.State, 32))}
+	}
+	switch {
+	case q.Limit == 0:
+		q.Limit = NotifyListDefault
+	case q.Limit < 0 || q.Limit > NotifyListMax:
+		return q, &NotifyQueryError{Reason: fmt.Sprintf("limit 은 1 이상 %d 이하다", NotifyListMax)}
+	}
+	if q.Before < 0 {
+		return q, &NotifyQueryError{Reason: "before 는 0 이상이다"}
+	}
+	return q, nil
+}
+
+// notifyProjects 는 프로젝트 project 의 알림 범위다: 그 프로젝트, 워크스페이스 루트면 멤버까지(받는 세션 사다리의 ④ 와 같은 범위).
+// 비면 모든 프로젝트(nil)다.
+func (s *Service) notifyProjects(ctx context.Context, project string) ([]string, error) {
+	if project == "" {
+		return nil, nil
+	}
+	r, err := s.Roster(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{project}
+	if r.Active() && r.Root == project {
+		for m := range r.Members {
+			out = append(out, m)
+		}
+		slices.Sort(out[1:])
+	}
+	return out, nil
+}
+
+// ListNotifications 는 주체 계정의 알림 목록 한 쪽이다. 쓰지 않는다.
+func (s *Service) ListNotifications(ctx context.Context, q NotifyListQuery) (NotifyList, error) {
+	account, err := notifyAccount(ctx)
+	if err != nil {
+		return NotifyList{}, err
+	}
+	if q, err = q.normalized(); err != nil {
+		return NotifyList{}, err
+	}
+	projects, err := s.notifyProjects(ctx, q.Project)
+	if err != nil {
+		return NotifyList{}, err
+	}
+	var out NotifyList
+	err = s.st.ReadTx(ctx, func(r store.Reader) error {
+		ns, err := store.NotificationsIn(ctx, r, store.NotifyQuery{Account: account, Projects: projects,
+			Unacked: q.State == NotifyStateUnacked, Before: q.Before, Limit: q.Limit})
+		if err != nil {
+			return err
+		}
+		if len(ns) > q.Limit {
+			ns, out.More = ns[:q.Limit], true
+		}
+		out.Notifications = ns
+		if out.More {
+			out.Next = ns[len(ns)-1].ID
+		}
+		out.Unacked, err = store.UnackedCountIn(ctx, r, account, projects)
+		return err
+	})
+	if err != nil {
+		return NotifyList{}, err
+	}
+	return out, nil
+}
+
+// GetNotification 은 주체 계정의 알림 하나다. 남의 알림 · 없는 알림은 둘 다 store.ErrNotFound(404)다.
+func (s *Service) GetNotification(ctx context.Context, id int64) (model.Notification, error) {
+	account, err := notifyAccount(ctx)
+	if err != nil {
+		return model.Notification{}, err
+	}
+	var n model.Notification
+	err = s.st.ReadTx(ctx, func(r store.Reader) error {
+		var e error
+		n, e = store.NotificationIn(ctx, r, account, id)
+		return e
+	})
+	return n, err
+}
+
+// NotifyAckResult 는 손 확인의 답이다. Unchanged 는 이미 확인 · 처리됨이라 안 바꿨다는 것이다(지금 값을 그대로 싣는다).
+type NotifyAckResult struct {
+	Notification model.Notification `json:"notification"`
+	Unchanged    bool               `json:"unchanged"`
+}
+
+// AckNotification 은 주체 계정 몫의 알림 id 를 손으로 확인한다(어느 기기에서든 - 계정의 것이다). 상태가 단조라 같은 요청의 재시도는
+// 되돌릴 것이 없다(둘째부터 unchanged).
+func (s *Service) AckNotification(ctx context.Context, id int64) (NotifyAckResult, error) {
+	if _, err := notifyAccount(ctx); err != nil {
+		return NotifyAckResult{}, err
+	}
+	var out NotifyAckResult
+	err := s.st.Tx(ctx, func(t *store.Tx) error {
+		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
+		if err != nil {
+			return err
+		}
+		if v := CanUseNotifications(now); !v.OK { // 잠금 안의 지금 주체로 다시 잰다
+			return &NotificationForbiddenError{Reason: v.Reason}
+		}
+		n, changed, err := t.AckNotification(now.AccountID, id, s.now())
+		if err != nil {
+			return err
+		}
+		out = NotifyAckResult{Notification: n, Unchanged: !changed}
+		return nil
+	})
+	if err != nil {
+		return NotifyAckResult{}, err
+	}
+	if !out.Unchanged {
+		s.log.InfoContext(ctx, "알림 손 확인", "notification", id, "project", clip(out.Notification.Project, 64))
+	}
+	return out, nil
+}
+
+// InboxNotifyVersion 은 새 수신함 응답의 판이다(옛 InboxListing 에는 version 칸이 없다 - 클라이언트가 둘을 가른다).
+const InboxNotifyVersion = 2
+
+// InboxNotifications 는 새 수신함(GET /api/v1/inbox?project=P&view=notifications)의 응답이다.
+//   - Account: 주체 계정의 로그인 이름.
+//   - Notifications: 주체 계정의 미확인 수 전부와 최근 미확인 InboxNotifyMax 개.
+//   - Returned: 사람 차례에서 돌아온 열린 카드(사람 상태 human-done · human-ask, 옛 이름 포함)와 카드마다 최근 사람 노트.
+//   - HumanNotes: 범위의 최근 사람 노트(board.IsHumanNote).
+type InboxNotifications struct {
+	Version       int              `json:"version"`
+	Project       string           `json:"project"`
+	At            time.Time        `json:"at"`
+	Account       string           `json:"account"`
+	Notifications InboxNotifyPart  `json:"notifications"`
+	Returned      []InboxReturned  `json:"returned"`
+	HumanNotes    []InboxHumanNote `json:"human_notes"`
+}
+
+// InboxNotifyPart 는 새 수신함의 알림 칸이다.
+type InboxNotifyPart struct {
+	Unacked int                  `json:"unacked"`
+	Items   []model.Notification `json:"items"`
+}
+
+// InboxReturned 는 사람 차례에서 돌아온 카드 하나다.
+type InboxReturned struct {
+	Project    string           `json:"project"`
+	Item       string           `json:"item"`
+	Title      string           `json:"title"`
+	HumanState string           `json:"human_state"`
+	Notes      []InboxHumanNote `json:"notes"`
+}
+
+// InboxHumanNote 는 사람 노트 하나다(보드가 세션 없이 남긴 고르기 · 했어 · 옮기기 · 댓글).
+type InboxHumanNote struct {
+	Project string    `json:"project"`
+	Item    string    `json:"item"`
+	Title   string    `json:"title"`
+	Body    string    `json:"body"`
+	At      time.Time `json:"at"`
+}
+
+// inboxNoteBodyMax 는 수신함에 싣는 노트 본문의 룬 상한이다.
+const inboxNoteBodyMax = 400
+
+// InboxNotify 는 새 수신함을 읽는다. 쓰지 않는다.
+func (s *Service) InboxNotify(ctx context.Context, project string) (InboxNotifications, error) {
+	account, err := notifyAccount(ctx)
+	if err != nil {
+		return InboxNotifications{}, err
+	}
+	project = strings.TrimSpace(project)
+	if project == "" {
+		return InboxNotifications{}, inboxRefused("project 가 필요하다")
+	}
+	projects, err := s.notifyProjects(ctx, project)
+	if err != nil {
+		return InboxNotifications{}, err
+	}
+	out := InboxNotifications{Version: InboxNotifyVersion, Project: project, At: s.now(),
+		Returned: []InboxReturned{}, HumanNotes: []InboxHumanNote{}}
+	err = s.st.ReadTx(ctx, func(r store.Reader) error {
+		ns, err := store.NotificationsIn(ctx, r, store.NotifyQuery{Account: account, Projects: projects, Unacked: true,
+			Limit: InboxNotifyMax})
+		if err != nil {
+			return err
+		}
+		out.Notifications.Items = ns[:min(len(ns), InboxNotifyMax)] // 하나 더 읽은 것(더 있음 표지)은 버린다 - 수는 Unacked 가 말한다
+		if out.Notifications.Unacked, err = store.UnackedCountIn(ctx, r, account, projects); err != nil {
+			return err
+		}
+		out.Account, err = store.AccountLoginIn(ctx, r, account)
+		return err
+	})
+	if err != nil {
+		return InboxNotifications{}, err
+	}
+	for _, p := range projects {
+		if err := s.inboxHumanSide(ctx, p, &out); err != nil {
+			return InboxNotifications{}, err
+		}
+	}
+	slices.SortStableFunc(out.HumanNotes, func(a, b InboxHumanNote) int { return b.At.Compare(a.At) })
+	if len(out.HumanNotes) > InboxHumanNoteMax {
+		out.HumanNotes = out.HumanNotes[:InboxHumanNoteMax]
+	}
+	return out, nil
+}
+
+// inboxHumanSide 는 프로젝트 하나의 돌아온 카드 · 사람 노트를 out 에 더한다(상한까지).
+func (s *Service) inboxHumanSide(ctx context.Context, project string, out *InboxNotifications) error {
+	items, err := s.st.ListItems(ctx, project)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if len(out.Returned) >= InboxReturnedMax {
+			break
+		}
+		if it.State.Closed() {
+			continue
+		}
+		state := returnedState(it.Labels)
+		if state == "" {
+			continue
+		}
+		js, err := s.st.JudgmentsForItem(ctx, project, it.ID)
+		if err != nil {
+			return err
+		}
+		card := InboxReturned{Project: project, Item: it.ID, Title: it.Title, HumanState: state, Notes: []InboxHumanNote{}}
+		for _, j := range js {
+			if len(card.Notes) == inboxCardNoteMax {
+				break
+			}
+			if board.IsHumanNote(j) {
+				card.Notes = append(card.Notes, humanNoteOf(project, it.ID, j))
+			}
+		}
+		out.Returned = append(out.Returned, card)
+	}
+	js, err := s.st.ListJudgmentsByKind(ctx, project, model.JudgmentDecision, InboxHumanNoteMax*4)
+	if err != nil {
+		return err
+	}
+	for _, j := range js {
+		if board.IsHumanNote(j) {
+			out.HumanNotes = append(out.HumanNotes, humanNoteOf(project, noteItem(j), j))
+		}
+	}
+	return nil
+}
+
+// returnedState 는 카드가 사람 차례에서 돌아왔으면 그 사람 상태(새 이름)다. 아니면 빈 글이다.
+func returnedState(labels []string) string {
+	for _, l := range labels {
+		if c := judge.CanonStatus(l); c == judge.StatusHumanDone || c == judge.StatusHumanAsk {
+			return c
+		}
+	}
+	return ""
+}
+
+// noteItem 은 노트가 건 첫 카드다(없으면 빈 글).
+func noteItem(j model.Judgment) string {
+	for _, l := range j.Links {
+		if l.TargetKind == "item" {
+			return l.TargetID
+		}
+	}
+	return ""
+}
+
+func humanNoteOf(project, item string, j model.Judgment) InboxHumanNote {
+	return InboxHumanNote{Project: project, Item: item, Title: j.Title, Body: board.ClipRunes(j.Body, inboxNoteBodyMax), At: j.At}
+}
+
+// NotifyTail 은 꼬리 한 줄의 재료다(/notices · board 의 IncludeNotes 응답의 notify 칸): 미확인 수, 또는 못 셌다는 표지. 알림 표면을 못
+// 쓰는 주체(전환 주체 · 무계정)는 nil 이다 - 칸이 없으면 꼬리 줄도 없다.
+type NotifyTail struct {
+	Unacked int  `json:"unacked"`
+	Unread  bool `json:"unread,omitempty"`
+}
+
+// NotifyTailOf 는 주체 계정의 프로젝트 project 범위 미확인 수다. 셈이 실패해도 오류를 올리지 않고 Unread 표지를 낸다 - 꼬리의 한 줄이
+// 응답 전체를 실패로 만들면 안 된다(그 실패는 경고 로그로 남는다).
+func (s *Service) NotifyTailOf(ctx context.Context, project string) *NotifyTail {
+	p := principalOf(ctx)
+	if !CanUseNotifications(p).OK {
+		return nil
+	}
+	n, err := s.unackedIn(ctx, p.AccountID, project)
+	if err != nil {
+		s.log.WarnContext(ctx, "꼬리의 미확인 알림을 못 셌다", "project", clip(project, 64), "error", err.Error())
+		return &NotifyTail{Unread: true}
+	}
+	return &NotifyTail{Unacked: n}
+}
+
+func (s *Service) unackedIn(ctx context.Context, account, project string) (int, error) {
+	projects, err := s.notifyProjects(ctx, project)
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	err = s.st.ReadTx(ctx, func(r store.Reader) error {
+		var e error
+		n, e = store.UnackedCountIn(ctx, r, account, projects)
+		return e
+	})
+	return n, err
+}

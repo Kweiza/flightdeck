@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -182,6 +183,18 @@ func TestMoveItemDefersForeignKeys(t *testing.T) {
 		pgExec(t, s, `INSERT INTO item_after(project, item_id, dep_item) VALUES (?, ?, ?)`, "from", "it", "next")
 		pgExec(t, s, `INSERT INTO job(id, project, kind, item_id, state, queued_at) VALUES (?, ?, 'land', ?, 'ok', ?)`,
 			"job-1", "from", "it", fmtTime(time.Now().UTC()))
+		// 알림 하나와 그 대상(증분 029 - 둘 다 카드 좌표를 갖는다). 받는 계정은 만든 계정이다(쥔 세션은 반납했다).
+		addAccount(t, s, "acc-move", auth.RoleMember)
+		pgExec(t, s, `UPDATE item SET created_by = ? WHERE project = ? AND id = ?`, "acc-move", "from", "it")
+		if err := s.Tx(ctx, func(x *Tx) error {
+			rec, e := x.Notify(NotifyWrite{Project: "from", ItemID: "it", Kind: "comment"})
+			if e == nil && (rec == nil || rec.Targets != 1) {
+				e = fmt.Errorf("알림 = %+v (대상 1)", rec)
+			}
+			return e
+		}); err != nil {
+			t.Fatalf("알림 쓰기 실패: %v", err)
+		}
 		j, err := s.AddJudgment(ctx, model.Judgment{
 			Project: "from", SessionID: a.ID, Kind: model.JudgmentDecision, Body: "따라가야 할 판단",
 			Links: []model.JudgmentLink{{TargetKind: "item", TargetID: "it"}},

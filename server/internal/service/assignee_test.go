@@ -385,7 +385,7 @@ func TestCanAssign(t *testing.T) {
 func TestAssign(t *testing.T) {
 	f := newHumanFixture(t, true)
 	// 소유자가 bob 에게
-	res, err := f.s.Assign(asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "bob"})
+	res, err := assignOf(f.s, asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "bob"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +394,7 @@ func TestAssign(t *testing.T) {
 	}
 	// alice(회원)는 bob 의 카드를 못 가져간다
 	before := f.events(t, store.EventItemAssign)
-	_, err = f.s.Assign(aliceDevice(), AssignInput{Project: "p", ItemID: "x", Login: "alice"})
+	_, err = assignOf(f.s, aliceDevice(), AssignInput{Project: "p", ItemID: "x", Login: "alice"})
 	var forbidden *AssignForbiddenError
 	if !errors.As(err, &forbidden) {
 		t.Fatalf("err = %v, want 403", err)
@@ -403,14 +403,14 @@ func TestAssign(t *testing.T) {
 		t.Fatalf("거절됐는데 담당자 = %q", got)
 	}
 	// 공용 토큰도 못 한다
-	if _, err := f.s.Assign(sharedCtx(), AssignInput{Project: "p", ItemID: "x", Login: "alice"}); !errors.As(err, &forbidden) {
+	if _, err := assignOf(f.s, sharedCtx(), AssignInput{Project: "p", ItemID: "x", Login: "alice"}); !errors.As(err, &forbidden) {
 		t.Fatalf("공용 토큰 err = %v, want 403", err)
 	}
 	if got := f.events(t, store.EventItemAssign); got != before {
 		t.Errorf("거절이 item.assign 을 남겼다 %d → %d", before, got)
 	}
 	// bob(지금 담당자)은 alice 에게 넘긴다
-	if res, err = f.s.Assign(asAccount("bob", auth.RoleMember), AssignInput{Project: "p", ItemID: "x", Login: "alice"}); err != nil {
+	if res, err = assignOf(f.s, asAccount("bob", auth.RoleMember), AssignInput{Project: "p", ItemID: "x", Login: "alice"}); err != nil {
 		t.Fatal(err)
 	}
 	if res.Before != "bob" || res.After != "alice" {
@@ -418,7 +418,7 @@ func TestAssign(t *testing.T) {
 	}
 	// 같은 담당자로 다시 - 원장을 늘리지 않는다
 	n := f.events(t, store.EventItemAssign)
-	if _, err := f.s.Assign(asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "alice"}); err != nil {
+	if _, err := assignOf(f.s, asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "alice"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.events(t, store.EventItemAssign); got != n {
@@ -426,16 +426,16 @@ func TestAssign(t *testing.T) {
 	}
 	// 없는 로그인 · 꺼진 계정 · 닫힌 항목
 	var nf *store.NotFoundError
-	if _, err := f.s.Assign(asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "nobody"}); !errors.As(err, &nf) || nf.Kind != store.NFAccount {
+	if _, err := assignOf(f.s, asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "nobody"}); !errors.As(err, &nf) || nf.Kind != store.NFAccount {
 		t.Errorf("없는 로그인 err = %v", err)
 	}
 	rawExec(t, f.st, `UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'bob'`)
 	var refused *AssignRefusedError
-	if _, err := f.s.Assign(asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "bob"}); !errors.As(err, &refused) || refused.Code != "assignee_disabled" {
+	if _, err := assignOf(f.s, asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "bob"}); !errors.As(err, &refused) || refused.Code != "assignee_disabled" {
 		t.Errorf("꺼진 계정 err = %v", err)
 	}
 	rawExec(t, f.st, `UPDATE item SET state = 'done' WHERE id = 'x'`)
-	if _, err := f.s.Assign(asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "alice"}); !errors.As(err, &refused) || refused.Code != "item_closed" {
+	if _, err := assignOf(f.s, asAccount("owner", auth.RoleAdmin), AssignInput{Project: "p", ItemID: "x", Login: "alice"}); !errors.As(err, &refused) || refused.Code != "item_closed" {
 		t.Errorf("닫힌 항목 err = %v", err)
 	}
 }
@@ -447,7 +447,7 @@ func TestAuthorizeAssignJudgesTheRecordedHandoff(t *testing.T) {
 	f := newHumanFixture(t, true)
 	rawExec(t, f.st, `UPDATE item SET assignee = 'bob' WHERE id = 'x'`)
 	bob := asAccount("bob", auth.RoleMember)
-	res, err := f.s.Assign(bob, AssignInput{Project: "p", ItemID: "x", Login: "alice"})
+	res, err := assignOf(f.s, bob, AssignInput{Project: "p", ItemID: "x", Login: "alice"})
 	if err != nil || res.Before != "bob" {
 		t.Fatalf("넘기기 = %+v, %v", res, err)
 	}
@@ -481,7 +481,7 @@ func TestAssignJudgesTheActorInsideTheTx(t *testing.T) {
 	// 게이트가 본 alice 는 관리자였다 - 강등이 먼저 커밋됐다
 	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: "alice",
 		Role: auth.RoleAdmin, MachineID: "m", DeviceToken: "th-a"})
-	_, err := f.s.Assign(ctx, AssignInput{Project: "p", ItemID: "x", Login: "alice"})
+	_, err := assignOf(f.s, ctx, AssignInput{Project: "p", ItemID: "x", Login: "alice"})
 	var forbidden *AssignForbiddenError
 	if !errors.As(err, &forbidden) {
 		t.Fatalf("err = %v, want 403", err)
@@ -842,4 +842,10 @@ func TestApplyConventionJudgesTheOwnerLikeALabelWrite(t *testing.T) {
 	if got := f.events(t, store.EventItemConvention); got != 0 {
 		t.Errorf("기록 %d 건", got)
 	}
+}
+
+// assignOf 는 멱등 없는 담당자 바꾸기 하나의 결과다(업무 Tx 멱등의 겉을 벗긴다).
+func assignOf(s *Service, ctx context.Context, in AssignInput) (AssignResult, error) {
+	out, err := s.Assign(ctx, in)
+	return out.Result, err
 }

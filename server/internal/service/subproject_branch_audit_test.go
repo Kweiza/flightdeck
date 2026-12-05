@@ -35,6 +35,9 @@ var branchCallers = []string{
 	"internal/service/subproject_branch.go",
 	"internal/service/subproject_health.go",
 	"internal/service/subproject_pin.go",
+	// 사람이 맡긴 일(ask)의 받는 계정 고르기 - 카드가 붙는 서브 프로젝트를 띄움 기록의 자리와 맞대는 읽기 재료다. 알림 행만 쓰고 겹침 ·
+	// 선점 · 레인 · 추천 판정에는 안 들어간다.
+	"internal/store/notification.go",
 }
 
 // branchHelperCallers 는 service 의 갈래 이음매(branchScope · tallyBranches · branchOfItem)를 불러도 되는 파일이다 - 읽는 화면

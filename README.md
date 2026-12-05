@@ -164,6 +164,7 @@ fd next                           # recommendation only
 fd pick <item-id>                 # claim
 fd finish <item-id> --outcome done --body "why · rejected · not done · verified"
 fd land && git merge --ff-only "$BRANCH"
+fd inbox                          # board notifications for your account (see "Board notifications" below)
 fd doctor                         # actually measure this machine and the server
 ```
 
@@ -317,6 +318,38 @@ fdc run --rm --no-deps migrate migrate backfill-parents --restore --dry-run
 - A ledger at a different version than this fd is not opened. Exit codes: 0 = preview · applied, 1 = refused (version · fingerprint ·
   ledger) or failed (nothing was committed, or the server refused the commit - no row changes), 2 = usage, 3 = commit outcome unknown (no
   commit reply arrived - it claims neither committed nor not; run `--dry-run` again to check the ledger).
+
+### Board notifications: `fd inbox`
+
+A human action on the board or the CLI (choose · done · moving a column · comment · new card · a request · handing the card to
+someone) and a parent's turn to close after its last child records one row in the notification ledger, in the same transaction as
+the action. A refused action leaves no notification. The receiving accounts are fixed at write time: the account of the session
+that holds the card now, otherwise the account that created the card. A request (a new card made with `status:human-ask`) goes to
+every account that launched a coordinator session within 24 hours in that card's subproject (otherwise in the project). The acting
+person's own account is not dropped - whoever pressed the button may own a coordinator session on another machine.
+
+```bash
+fd inbox                 # your account's unacknowledged notifications · cards back from the human's turn · recent human notes
+fd inbox --json          # the same, as the server's reply
+fd inbox ack 41          # acknowledge notification #41 by hand
+```
+
+You rarely need the manual ack: leaving a handling trace acknowledges it - the share of the account whose session left a judgment
+(`note` · `finish`), a revision (`amend`), a claim (`pick`), a release of its own claim (`pick` leave) or a close on that card.
+When another account claims the card or anyone closes it, that is recorded separately as "handled", not acknowledged, and it leaves
+the unacknowledged count. While anything is unacknowledged, MCP and CLI reply tails carry one line, "보드 알림 미확인 n건, `fd inbox`"
+("보드 알림: 못 읽었다" when the count could not be read).
+
+- Notifications belong to an account, so only an account device token (`fd login`) reads them. On a shared-token or no-auth
+  ledger it is 403 `notification_forbidden` and the tail has no line.
+- When the server is unreachable it fails instead of showing a cache - so a stale "0 unacknowledged" never hides new work. A
+  manual ack is not queued for later either.
+- Against an old server that does not know this, it ends with 2 and "이 서버는 fd inbox 를 모른다(옛 판) - 보드 수신함(/api/inbox)을
+  읽어라" (read the board inbox instead).
+- In this version the ledger only records. The doorbell that wakes a session is still rung by the board (`board/`).
+- REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
+  `POST /api/v1/notifications/{id}/ack`, and the new inbox `GET /api/v1/inbox?project=P&view=notifications`. `/api/v1/inbox`
+  without the marker keeps its old reply (the board reads it).
 
 ### 4 skills
 
@@ -1857,20 +1890,28 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The six versions above the import version change no existing records - version 23 is one index, version
+  version knows". The eight versions above the import version change no existing records - version 23 is one index, version
   24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
   existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
   index, version 26 is two NULL columns on sessions (the launch place, and whether a person opened the session), version 27
   is two NULL columns on items (the parent's project and parent item) and their partial index, version 28 is the two new tables
-  for the server board's saved views and tab positions. Lower in
+  for the server board's saved views and tab positions, version 29 is the two new tables of the board notification ledger
+  (notifications and their receiving accounts), version 30 is three NULL columns on sessions (the launch record - when, where,
+  and whether a person opened it) and their partial index. Lower in
   this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
-  version 28 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 27 for an old version that
-  knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 28 only works while both
+  version 30 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 29 for an old version that
+  knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 30 only works while all three launch-record columns are
+  empty - once any Claude Code session has opened on this version (the SessionStart hook records the launch) they are filled and it stops without changing anything (they are
+  not cleared automatically - the way back is `--rollback` to the dump taken before the upgrade). Lowering version 29 only works
+  while both notification tables are empty and **no notification number was ever issued** - even if deleting cards removed every
+  notification, it stops once a number was issued (lowering and raising again would hand out the same numbers, so an old
+  `fd inbox ack <number>` would hit a new notification). The refusal names the dump way back. Version 28 and 29 binaries do not
+  open a version 30 ledger. Lowering version 28 only works while both
   view tables are empty - if any view is saved it stops without changing anything (they are not cleared automatically) and the
   refusal names the dump way back. A version 27 binary does not open a version 28 ledger either. Only the owner deletes a personal
   view and there is no admin path that clears them, so once a view is saved the way back is `--rollback` to the version 27 dump

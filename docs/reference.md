@@ -47,6 +47,7 @@ fd land                   # join the landing queue (--ok|--fail <reason>|--leave
 fd lane wait              # wait for your turn within the turn
 fd lane release --row <id> --reason "why it was cut"   # a human reclaims a stuck queue row
 fd claim release --item <id> --reason "why it was cut" # a human reclaims a silent session's claim
+fd inbox                  # your account's board notifications (fd inbox ack <number> to ack by hand)
 fd doctor                 # actually measure this machine's platform axes and the server
 ```
 

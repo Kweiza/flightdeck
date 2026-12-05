@@ -337,7 +337,7 @@ func PGOnlyColumnsAt(v int) []AddedColumn {
 }
 
 // pgOnlyColumns 는 이관 판 위 증분이 더한 칸이다. 칸 뜻은 증분 SQL(025_item_subproject_pin.sql · 026_session_launch.sql ·
-// 027_item_parent.sql)이 정본이다. subproject_pin 은 정의 이름을, launch_rel 은 저장소 안 자리를, parent_project · parent_id 는 부모
+// 027_item_parent.sql · 030_session_launched.sql)이 정본이다. subproject_pin 은 정의 이름을, launch_rel · launched_rel 은 저장소 안 자리를, parent_project · parent_id 는 부모
 // 항목 좌표를 가리키는 칸이라 식별자다(NUL 을 바꿔 넣지 않고 거절한다 - Column.Identifier). 바꿔 넣은 `\x00` 은 다른 경로 · 다른
 // 항목과 같아진다.
 // ★ 이 목록은 칸 관문(TableOf) · 이관 · 대조의 「이관 밖 칸」 판정만 쓴다. SQLite 이관이 옮기는 item 칸 목록(tables)에는 넣지 않는다 -
@@ -354,6 +354,11 @@ var pgOnlyColumns = []AddedColumn{
 	{Table: "session", Col: Column{Name: "attended", Kind: Bool}, Since: 26},
 	{Table: "item", Col: ref(txt("parent_project")), Since: 27},
 	{Table: "item", Col: ref(txt("parent_id")), Since: 27},
+	{Table: "session", Col: txt("launched_at"), Since: 30, Check: "session_launched_at_shape",
+		CheckDef: `CHECK (((launched_at IS NULL) OR (launched_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'::text)))`},
+	{Table: "session", Col: ref(txt("launched_rel")), Since: 30, Check: "session_launched_rel_shape",
+		CheckDef: `CHECK (((launched_rel IS NULL) OR (launched_rel ~ '^([^/[:cntrl:]]+(/[^/[:cntrl:]]+)*)?$'::text)))`},
+	{Table: "session", Col: Column{Name: "launched_attended", Kind: Bool}, Since: 30},
 }
 
 // AddedIndex 는 내릴 수 있는 증분(AdditionOf)이 더한 인덱스 하나다: 그 인덱스가 걸린 표와 Postgres 가 그것을 되읽는 꼴
@@ -371,7 +376,7 @@ func AddedIndexOf(name string) (AddedIndex, bool) {
 	return ix, ok
 }
 
-// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023, NULL 칸 025 · 027)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
+// addedIndexes 는 내릴 수 있는 증분(인덱스만 019 · 023, NULL 칸 025 · 027 · 030)이 더한 인덱스다(AddedIndexOf). 꼴의 정본은 각 증분 SQL 이다.
 var addedIndexes = map[string]AddedIndex{
 	"event_by_project_kind": {Table: "event",
 		Def: `CREATE INDEX event_by_project_kind ON public.event USING btree (project, kind, id)`},
@@ -382,6 +387,8 @@ var addedIndexes = map[string]AddedIndex{
 		Def: `CREATE INDEX item_by_subproject_pin ON public.item USING btree (project, subproject_pin) WHERE (subproject_pin IS NOT NULL)`},
 	"item_by_parent": {Table: "item",
 		Def: `CREATE INDEX item_by_parent ON public.item USING btree (parent_id, parent_project) WHERE (parent_id IS NOT NULL)`},
+	"session_launched": {Table: "session",
+		Def: `CREATE INDEX session_launched ON public.session USING btree (project, launched_at) WHERE (launched_at IS NOT NULL)`},
 }
 
 // columnsBefore 는 판 to 바로 아래(to-1)의 카탈로그에서 표 table 의 칸 이름이다: 옮기는 표 · 그 판보다 먼저 생긴 이관 밖 표의 칸과
@@ -430,7 +437,7 @@ func PGOnlyAt(v int) []Table {
 	return out
 }
 
-// pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql)이 정본이다.
+// pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql)이 정본이다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
 		nn(txt("created_at")), nn(txt("updated_at"))}},
@@ -442,6 +449,11 @@ var pgOnly = []Table{
 		ref(nn(txt("updated_by"))), nn(txt("updated_at"))}},
 	{Name: "board_view_pref", Since: 28, Cols: []Column{key(txt("account")), key(txt("view_id")), nn(num("position")),
 		nn(Column{Name: "hidden", Kind: Bool})}},
+	{Name: "notification", Since: 29, Cols: []Column{ident(num("id")), ref(nn(txt("project"))), ref(nn(txt("item_id"))), nn(txt("kind")),
+		nn(txt("rule")), ref(txt("actor")), ref(txt("actor_session")), ref(txt("judgment_id")), nn(txt("ring_by")), nn(txt("created_at"))}},
+	{Name: "notification_target", Since: 29, Cols: []Column{key(num("notification_id")), key(txt("account_id")), ref(nn(txt("project"))),
+		ref(nn(txt("item_id"))), txt("acked_at"), txt("ack_via"), ref(txt("acked_session")), txt("handled_at"), txt("handled_via"),
+		ref(txt("handled_session"))}},
 }
 
 // Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는

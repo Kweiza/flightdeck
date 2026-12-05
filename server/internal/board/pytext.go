@@ -54,8 +54,8 @@ func splitLines(s string) []string {
 // isWord 는 Python re 의 \w(str 패턴)다: 글자 · 숫자(유니코드) 또는 밑줄.
 func isWord(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) }
 
-// clipRunes 는 Python s[:n] 이다(바이트가 아니라 글자로 자른다).
-func clipRunes(s string, n int) string {
+// ClipRunes 는 Python s[:n] 이다(바이트가 아니라 글자로 자른다).
+func ClipRunes(s string, n int) string {
 	if utf8.RuneCountInString(s) <= n {
 		return s
 	}

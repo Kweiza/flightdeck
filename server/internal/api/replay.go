@@ -25,7 +25,9 @@ const (
 	replayNeedsAdmin
 	// replayNeedsDeviceOwner 는 기기 철회다 - 관리자는 누구의 기기든, 계정은 자기 기기만(JudgeRevokeDevice).
 	replayNeedsDeviceOwner
-	// replayNeedsAssign 은 담당자 바꾸기다 - 소유자 · 관리자 · 지금 담당자만(service.CanAssign).
+	// replayNeedsAssign 은 담당자 바꾸기다 - 소유자 · 관리자 · 지금 담당자만(service.CanAssign). 사람 동작과 같은 업무 트랜잭션 멱등이다
+	// (txLedgerRule - 담당자 · 알림 · 응답이 한 Tx) - 같은 키의 재시도는 서비스가 지금 주체를 처음 처리가 본 담당자로 다시 잰 뒤(authorizeAssignReplay)
+	// 첫 응답 바이트를 낸다.
 	replayNeedsAssign
 	// replayNeedsHumanAct 는 사람 동작이다(REST /act · 화면 /ui/act). 카드 부모와 같은 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의
 	// 재시도는 서비스가 지금 주체 · 지금 담당자 관문(authorizeHumanAct)을 지난 뒤 첫 응답 바이트를 낸다.
@@ -139,6 +141,7 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 			return false
 		}
 	case replayNeedsAssign:
+		// 이 라우트의 응답도 멱등 표에 안 남아(업무 트랜잭션 멱등) 여기 닿지 않는다. 닿으면(판정이 바뀐 판) 처음 처리가 본 담당자로 다시 잰다.
 		if status < 200 || status >= 300 {
 			return true
 		}

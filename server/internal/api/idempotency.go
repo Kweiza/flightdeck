@@ -141,12 +141,19 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 	// 사람 동작(REST /act · 서버 보드의 /ui/act)과 보드의 새 카드(/ui/add)도 미들웨어는 **안 남긴다** - 업무 트랜잭션이 멱등 정본이다
 	// (service.HumanAct · AddAsk - 카드 부모와 같은 TxIdem). 판단은 추가 전용이고 새 카드의 id 는 서버가 요청마다 지어 PK 가 두 번째
 	// 등록을 못 막으므로 중복이 영구히 남는 쓰기인데, 미들웨어 기록은 커밋 뒤라 그 사이 재기동이 끼면 같은 키의 재시도가 하나 더 쓴다.
-	// 담당자 · 표시 축(/ui/assign · /ui/project-view)은 값 쓰기라 REST assign · /actions/project-view 와 같이 메모리 표다(기본 가지).
+	// 표시 축(/ui/project-view)은 값 쓰기라 /actions/project-view 와 같이 메모리 표다(기본 가지).
 	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "act",
 		post && len(seg) == 2 && seg[0] == "ui" && seg[1] == "act":
 		return PersistVerdict{
 			Reason: "사람 동작의 노트(판단) · 꼬리표와 멱등 기록을 한 트랜잭션에 쓴다 - 커밋 직후 재기동이 끼어도 같은 키의 재시도가 첫 " +
 				"응답을 받는다. 미들웨어 기록은 커밋 뒤라 그 틈을 못 막고, 재생 앞의 지금 주체 · 담당자 관문을 못 지난다"}
+
+	// 담당자 바꾸기(REST assign · 화면 /ui/assign)도 미들웨어는 **안 남긴다** - 업무 트랜잭션이 멱등 정본이다(service.Assign 의 TxIdem).
+	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "assign",
+		post && len(seg) == 2 && seg[0] == "ui" && seg[1] == "assign":
+		return PersistVerdict{
+			Reason: "담당자 · 알림과 멱등 기록을 한 트랜잭션에 쓴다 - 메모리 기록이었을 때는 재기동 뒤 같은 키의 재시도가 다시 돌아, 그 " +
+				"사이 남이 바꾼 담당자를 되돌리고 알림을 하나 더 냈다. 재생 앞의 지금 주체 관문(처음 처리가 본 담당자)도 서비스가 잰다"}
 
 	case post && len(seg) == 2 && seg[0] == "ui" && seg[1] == "add":
 		return PersistVerdict{
@@ -498,7 +505,7 @@ func BoardIdemKey(scoped string) string { return "rc " + scoped }
 // (KeepIdemResponse)과 begin 의 재생 넘김(idemRouteOf)이 이 하나를 본다.
 func txLedgerRule(rule replayRule) bool {
 	return rule == replaySubprojectPin || rule == replayItemParent || rule == replayNeedsHumanAct || rule == replayUIAdd ||
-		rule == replayUIRecover || rule == replayUIParent || rule == replayUIView
+		rule == replayUIRecover || rule == replayUIParent || rule == replayUIView || rule == replayNeedsAssign
 }
 
 // errIdemLookup 은 키 이름 공간의 조회(영속 공통 원장 · 개정 원장)가 실패했다는 표식이다. 「키 없음」과 다른 반환이다 - 없음으로

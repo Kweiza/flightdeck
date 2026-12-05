@@ -353,21 +353,22 @@ func TestHumanActRouting(t *testing.T) {
 			t.Errorf("%s (패턴 %q) → %v, want %v", c.target, pattern, got, c.want)
 		}
 	}
-	// 사람 동작 라우트는 업무 트랜잭션 멱등이라 미들웨어는 어느 응답도 안 남긴다(성공 · 지금 표지 409 · 그 밖 거절 모두 - 성공은 서비스가
-	// 같은 트랜잭션에 남기고 거절은 저장 0). 같은 코드 글자라도 다른 라우트(꼬리표 · 담당자)의 409 는 남긴다.
-	for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict} {
-		if KeepIdemResponse(replayNeedsHumanAct, status, service.CodeDoneByCoordinator) {
-			t.Errorf("사람 동작 라우트의 %d 를 미들웨어가 남긴다 - 업무 트랜잭션이 정본이다", status)
+	// 사람 동작 · 담당자 바꾸기 라우트는 업무 트랜잭션 멱등이라(담당자는 알림 원장부터 - 담당자 · 알림 · 응답을 한 Tx 에 봉인한다) 미들웨어는
+	// 어느 응답도 안 남긴다(성공 · 지금 표지 409 · 그 밖 거절 모두 - 성공은 서비스가 같은 트랜잭션에 남기고 거절은 저장 0). 같은 코드
+	// 글자라도 다른 라우트(꼬리표)의 409 는 남긴다.
+	for _, rule := range []replayRule{replayNeedsHumanAct, replayNeedsAssign} {
+		for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict} {
+			if KeepIdemResponse(rule, status, service.CodeDoneByCoordinator) {
+				t.Errorf("라우트(%v)의 %d 를 미들웨어가 남긴다 - 업무 트랜잭션이 정본이다", rule, status)
+			}
 		}
 	}
 	for _, code := range service.HumanActCurrentCodes {
 		if KeepIdemResponse(replayNeedsHumanAct, http.StatusConflict, code) {
 			t.Errorf("사람 동작의 지금 표지 409 %s 를 남긴다", code)
 		}
-		for _, rule := range []replayRule{replayAsIs, replayNeedsAssign} {
-			if !KeepIdemResponse(rule, http.StatusConflict, code) {
-				t.Errorf("다른 라우트(%v)의 409 %s 는 남겨야 한다", rule, code)
-			}
+		if !KeepIdemResponse(replayAsIs, http.StatusConflict, code) {
+			t.Errorf("다른 라우트의 409 %s 는 남겨야 한다", code)
 		}
 	}
 }

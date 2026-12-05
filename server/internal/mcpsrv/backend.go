@@ -67,7 +67,7 @@ type Backend interface {
 
 	// RecentNotes 는 응답 꼬리에 실을 최근 ask·blocked 다. **거르지 않은 것**을 낸다 —
 	// 자기 것을 빼는 판정은 표시 계층(FilterNotes)이 한다.
-	RecentNotes(ctx context.Context, project string, limit int) ([]model.Judgment, error)
+	RecentNotes(ctx context.Context, project string, limit int) (service.Notices, error)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

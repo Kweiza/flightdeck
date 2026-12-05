@@ -134,6 +134,11 @@ type LedgerSession struct {
 	Attended  *bool   `json:"attended,omitempty"`
 	// AccountID 는 020 이 더한 축(세션을 연 계정)이다.
 	AccountID *string `json:"account_id"`
+	// LaunchedAt · LaunchedRel · LaunchedAttended 는 030 이 더한 띄움 기록(사람의 새 일을 받는 계정의 근거)이다. LaunchRel 과 같은
+	// 까닭으로 NULL 은 키를 안 쓴다 - 띄움 기록이 없는 행의 원장 줄은 이 칸이 생기기 전 판이 쓴 바이트 그대로다.
+	LaunchedAt       *string `json:"launched_at,omitempty"`
+	LaunchedRel      *string `json:"launched_rel,omitempty"`
+	LaunchedAttended *bool   `json:"launched_attended,omitempty"`
 }
 
 // LedgerDump 는 한 순간의 FK 폐포 전량이다.
@@ -163,7 +168,7 @@ const (
 )
 
 // sessionLedgerCols 는 위 넷과 같은 원장 칸 목록이다(세션 칸 목록이 정본 슬라이스에서 지어져 상수가 아니다).
-var sessionLedgerCols = sessionCols + `, account_id`
+var sessionLedgerCols = sessionCols + `, account_id, launched_at, launched_rel, launched_attended`
 
 // ledgerSecretCols 는 원장이 일부러 안 담는 비밀 칸이다(표 → 칸). 원장은 매시간 기록 저장소(journal.git)에 쌓이고 그 이력은
 // 지우지 않으므로, 여기 실린 비밀은 바꾼 뒤에도 영구히 남는다 - 암호 지문(argon2id)은 약한 암호면 오프라인으로 풀린다. 되쓴
@@ -480,15 +485,17 @@ func readLedgerSessions(ctx context.Context, q Reader) ([]LedgerSession, error) 
 	var out []LedgerSession
 	for rows.Next() {
 		var x LedgerSession
-		var label, blockedWhy, harness, launch, account sql.NullString
-		var attended sql.NullBool
+		var label, blockedWhy, harness, launch, account, launchedAt, launchedRel sql.NullString
+		var attended, launchedAttended sql.NullBool
 		if err := rows.Scan(&x.ID, &x.Project, &x.MachineID, &x.Worktree, &x.CCSessionID,
-			&label, &x.State, &blockedWhy, &x.OpenedAt, &harness, &launch, &attended, &account); err != nil {
+			&label, &x.State, &blockedWhy, &x.OpenedAt, &harness, &launch, &attended, &account,
+			&launchedAt, &launchedRel, &launchedAttended); err != nil {
 			return nil, fmt.Errorf("원장 세션 행 해석 실패: %w", err)
 		}
 		x.Label, x.BlockedWhy, x.Harness = ptrOf(label), ptrOf(blockedWhy), ptrOf(harness)
 		x.LaunchRel, x.Attended = ptrOf(launch), boolPtrOf(attended)
 		x.AccountID = ptrOf(account)
+		x.LaunchedAt, x.LaunchedRel, x.LaunchedAttended = ptrOf(launchedAt), ptrOf(launchedRel), boolPtrOf(launchedAttended)
 		out = append(out, x)
 	}
 	if err := rows.Err(); err != nil {
@@ -612,7 +619,8 @@ func ledgerRows(d LedgerDump) []ledgerRow {
 	sessionStmt := ledgerInsert("session", sessionLedgerCols)
 	for _, x := range d.Sessions {
 		out = append(out, ledgerRow{sessionStmt, []any{x.ID, x.Project, x.MachineID, x.Worktree, x.CCSessionID,
-			x.Label, x.State, x.BlockedWhy, x.OpenedAt, x.Harness, x.LaunchRel, x.Attended, x.AccountID},
+			x.Label, x.State, x.BlockedWhy, x.OpenedAt, x.Harness, x.LaunchRel, x.Attended, x.AccountID,
+			x.LaunchedAt, x.LaunchedRel, x.LaunchedAttended},
 			fmt.Sprintf("원장 세션 되쓰기 실패(id=%q project=%q)", clip(x.ID, 64), clip(x.Project, 64))})
 	}
 	judgmentStmt := ledgerInsert("judgment", judgmentLedgerCols)

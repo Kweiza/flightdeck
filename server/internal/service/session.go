@@ -41,9 +41,10 @@ type OpenSessionInput struct {
 	// Harness 는 이 카드를 연 도구다(claude·codex). **선언에서만 온다.**
 	// 빈 값은 「미상」이고 저장층이 그것을 NULL 로 둔다 — claude 로 접지 않는다.
 	Harness string
-	// LaunchRel · Attended 는 띄운 자리 · 사람이 연 세션인가의 로컬 관측이다(증분 026). **저장하지 않는다** - 두 칸은 받는 곳 소켓을
-	// 분류하는 관측이라 쓰는 자리는 받는 곳 적기(store.PutInbox) 하나다. 세션 열기는 호환으로 받고 LaunchRel 을 응답의 Launch(배너
-	// 갈래) 계산에만 쓴다. 정규형 검사(judge.CanonicalLaunchRel)에 걸리면 생략으로 친다(세션 열기는 거절하지 않는다 - launchObservation).
+	// LaunchRel · Attended 는 띄운 자리 · 사람이 연 세션인가의 로컬 관측이다(증분 026). 소켓 분류 칸(launch_rel · attended)에는 **저장하지
+	// 않는다** - 그 두 칸은 받는 곳 소켓을 분류하는 관측이라 쓰는 자리는 받는 곳 적기(store.PutInbox) 하나다. Attended 가 실려 오면(claude 의
+	// SessionStart 훅) 이 열기를 띄움으로 보고 띄움 기록(증분 030, store.Tx.MarkLaunched)에 둘을 적는다. LaunchRel 은 응답의 Launch(배너
+	// 갈래) 계산에도 쓴다. 정규형 검사(judge.CanonicalLaunchRel)에 걸리면 생략으로 친다(세션 열기는 거절하지 않는다 - launchObservation).
 	LaunchRel *string
 	Attended  *bool
 	// ClientDeadline 은 요청한 클라이언트의 HTTP 기한이 끝나는 때다(api 가 요청 머리 FD-Client-Timeout-Ms 로 짓는다). 제로값은
@@ -366,6 +367,13 @@ func (s *Service) OpenSession(ctx context.Context, in OpenSessionInput) (Session
 		sess, created, err = t.OpenSessionAs(in.Project, in.MachineID, in.Worktree, in.CCSessionID, in.Label, in.Harness, now)
 		if err != nil {
 			return err
+		}
+		// 띄움 기록(증분 030) - 사람이 맡긴 새 카드의 받는 계정(「24시간 안에 조정 세션을 띄운 계정」)의 근거다. 띄움 관측(attended)은
+		// claude 의 SessionStart 훅만 싣는다 - 이 열기와 같은 Tx 라 성공한 열기 · 재개만 남는다(store.Tx.MarkLaunched).
+		if in.Attended != nil {
+			if err := t.MarkLaunched(sess.ID, in.LaunchRel, *in.Attended, now); err != nil {
+				return err
+			}
 		}
 
 		// 같은 대화에 다른 machine·project 가 들어왔는지 **관측한다**(divergence.go).

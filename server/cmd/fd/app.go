@@ -226,12 +226,12 @@ func (a *App) sessionEnvName() string {
 func (a *App) tail(ctx context.Context, ov mcpsrv.OverlapTail) string {
 	in := mcpsrv.TailInput{Banner: a.notice, Now: a.now()}
 	ov.Apply(&in)
-	notes, err := a.recentNotes(ctx)
+	n, err := a.recentNotes(ctx)
 	if err != nil {
 		// 못 읽었으면 **못 읽었다고 한다.** 조용히 비우면 "알림 없음"과 구별되지 않는다.
 		in.NotesError = clip(err.Error(), 300)
 	} else {
-		in.Notes, in.NotesObserved = notes, true
+		in.Notes, in.NotesObserved, in.Notify = n.Notes, true, n.Notify
 	}
 	return mcpsrv.RenderTail(in)
 }
@@ -255,21 +255,23 @@ func (a *App) printTailWith(ctx context.Context, out io.Writer, ov mcpsrv.Overla
 // 저장 계층을 직접 안 읽는다 — 클라이언트는 서버 머신이 아닐 수 있다(설계 원칙 ③).
 // 자기 세션 것을 빼는 것과 상한은 mcpsrv.FilterNotes 가 쥔다: 같은 판정을 여기 다시
 // 쓰면 두 벌이 표류한다.
-func (a *App) recentNotes(ctx context.Context) ([]model.Judgment, error) {
+func (a *App) recentNotes(ctx context.Context) (service.Notices, error) {
 	if strings.TrimSpace(a.proj.ID) == "" {
-		return nil, nil
+		return service.Notices{}, nil
 	}
 	rr, err := a.cli.Read(ctx, fmt.Sprintf("/api/v1/notices?project=%s&limit=20", urlValue(a.proj.ID)))
 	if err != nil {
-		return nil, err
+		return service.Notices{}, err
 	}
-	var v struct {
-		Notes []model.Judgment `json:"notes"`
-	}
+	var v service.Notices // 옛 서버는 notify 칸이 없다 - 꼬리 줄도 없다
 	if uerr := json.Unmarshal(rr.Body, &v); uerr != nil {
-		return nil, fmt.Errorf("알림 응답 해석 실패: %w", uerr)
+		return service.Notices{}, fmt.Errorf("알림 응답 해석 실패: %w", uerr)
 	}
-	return mcpsrv.FilterNotes(v.Notes, a.cli.Session, mcpsrv.TailNoteLimit), nil
+	if !rr.Fresh { // 캐시된 셈은 낡은 「미확인 n」이다
+		v.Notify = nil
+	}
+	v.Notes = mcpsrv.FilterNotes(v.Notes, a.cli.Session, mcpsrv.TailNoteLimit)
+	return v, nil
 }
 
 const sessionCachePath = "/local/session"

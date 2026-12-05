@@ -1,0 +1,399 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
+)
+
+// 알림 원장(증분 029 · 030). 쓰는 자리는 셋이고 모두 부르는 쪽의 쓰기 트랜잭션 안이다(전역 쓰기 잠금 뒤 - 번호 순 = 커밋 순):
+//   - Notify: 사람 동작 · 사람의 새 카드 · 담당자 바꾸기 · 마지막 자식의 닫을 차례가 그 쓰기와 **같은 Tx** 에서 알림 하나와 받는
+//     계정마다 대상 행을 넣는다. 동작이 되감기면 알림도 없다(409 · 끼운 실패 → 0, 성공 → 정확히 그 몫).
+//   - NotifyTrace: 처리 흔적(판단 · 개정 · 선점 · 자기 선점 놓기 · 닫기)이 그 카드의 열린 대상을 확인 · 처리됨으로 친다.
+//   - AckNotification: 받는 계정의 손 확인(`fd inbox ack <id>`).
+// 어느 세션을 깨울지는 여기 없다 - 원장은 이 판에서 울리지 않는다(ring_by outside, 지금 Python 보드가 자기 동작을 곧바로 운다).
+
+// 확인 · 처리됨의 길(notification_target.ack_via · handled_via - 증분 029 의 CHECK 와 같은 목록).
+const (
+	AckJudgment = "judgment"
+	AckRevision = "revision"
+	AckClaim    = "claim"
+	AckRelease  = "release"
+	AckClose    = "close"
+	AckManual   = "manual"
+
+	HandledClaim = "claim"
+	HandledClose = "close"
+)
+
+// RingOutside 는 원장이 울리지 않는 알림의 ring_by 다(이 판의 모든 알림).
+const RingOutside = "outside"
+
+// NotifyLaunchWindow 는 사람이 맡긴 일(ask)의 받는 계정을 세우는 띄움 기록의 창이다(「24시간 안에 조정 세션을 띄운 계정」).
+const NotifyLaunchWindow = 24 * time.Hour
+
+// NotifyLaunchedMax 는 그 창의 띄움 기록 묶음(계정 · 띄운 자리 · 하네스 · attended 의 서로 다른 조합) 상한이다. 넘으면 오류로 동작째
+// 되감는다 - 일부만 보고 받는 계정을 정하거나 만든 계정 하나로 접으면 받아야 할 사람이 말없이 빠진다.
+const NotifyLaunchedMax = 1024
+
+// NotifyLaunchedOverflowError 는 띄움 기록 묶음이 상한을 넘었다는 오류다(500).
+type NotifyLaunchedOverflowError struct{ Project string }
+
+func (e *NotifyLaunchedOverflowError) Error() string {
+	return fmt.Sprintf("프로젝트 %s 의 24시간 띄움 기록이 %d 묶음을 넘었다 - 받는 계정을 정하지 못해 동작을 되감았다", clip(e.Project, 64),
+		NotifyLaunchedMax)
+}
+
+// NotifyWrite 는 알림 하나의 쓰기 재료다. 받는 계정은 여기 없다 - Notify 가 같은 Tx 에서 다시 읽어 정한다.
+type NotifyWrite struct {
+	Project, ItemID, Kind string
+	// Actor 는 동작한 계정이다(전환 주체 · 무계정이면 빈 글).
+	Actor string
+	// ActorSession 은 세션이 낸 알림(마지막 자식을 닫은 finish)의 그 세션이다 - 울릴 때 그 세션만 뺀다.
+	ActorSession string
+	// JudgmentID 는 그 동작이 남긴 노트다(없으면 빈 글).
+	JudgmentID string
+	At         time.Time
+}
+
+// NotifyRecord 는 쓴 알림 하나다(응답의 notification 칸). 받는 계정 목록은 싣지 않는다 - 누가 받는지는 받는 사람의 일이다.
+type NotifyRecord struct {
+	ID      int64 `json:"id"`
+	Targets int   `json:"targets"`
+}
+
+// 시험의 끼움 자리(Store.notifyFault) 단계: 첫 대상 행을 넣은 뒤.
+const notifyFaultTarget = "target"
+
+// Notify 는 알림 하나를 쓴다. 받는 계정이 없으면 아무것도 안 쓰고 nil 이다(계정 없는 전환 원장 · 만든 계정을 모르는 카드).
+//
+// ★ 받는 계정의 재료(카드를 쥔 세션 · 만든 계정 · 갈래 · 띄움 기록)는 이 Tx 안에서 그 동작의 쓰기 **뒤**에 다시 읽은 값이다. 동작과
+// 알림 사이에 남의 쓰기가 끼지 않는다(전역 쓰기 잠금).
+func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
+	if !judge.KnownNotifyKind(w.Kind) {
+		return nil, fmt.Errorf("모르는 알림 종류 %q", clip(w.Kind, 32))
+	}
+	in := judge.NotifyInput{Kind: w.Kind}
+	var paths string
+	var pin, creator sql.NullString
+	err := t.tx.QueryRowContext(t.ctx, `SELECT i.paths, i.subproject_pin, coalesce(i.created_by, s.account_id, m.account_id)
+		FROM item i LEFT JOIN session s ON s.id = i.created_session LEFT JOIN machine m ON m.id = s.machine_id
+		WHERE i.project = ? AND i.id = ?`, w.Project, w.ItemID).Scan(&paths, &pin, &creator)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, notFound(NFItem, w.Project, w.ItemID)
+	case err != nil:
+		return nil, fmt.Errorf("알림 재료(카드) 조회 실패(project=%q id=%q): %w", clip(w.Project, 64), clip(w.ItemID, 64), err)
+	}
+	in.Creator = str(creator)
+	if w.Kind == judge.NotifyAsk {
+		if err := t.askMaterial(w, paths, str(pin), &in); err != nil {
+			return nil, err
+		}
+	} else {
+		var claimer sql.NullString
+		err := t.tx.QueryRowContext(t.ctx, `SELECT `+sessionAccountSQL+` FROM claim c JOIN session s ON s.id = c.session_id
+			LEFT JOIN machine m ON m.id = s.machine_id WHERE c.project = ? AND c.item_id = ? AND c.released_at IS NULL`,
+			w.Project, w.ItemID).Scan(&claimer)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("알림 재료(쥔 세션) 조회 실패(project=%q id=%q): %w", clip(w.Project, 64), clip(w.ItemID, 64), err)
+		}
+		in.Claimer = str(claimer)
+	}
+	rule, accounts := judge.NotifyRecipients(in)
+	if len(accounts) == 0 {
+		return nil, nil
+	}
+	at := w.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	var id int64
+	if err := t.tx.QueryRowContext(t.ctx, `
+		INSERT INTO notification(project, item_id, kind, rule, actor, actor_session, judgment_id, ring_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`,
+		w.Project, w.ItemID, w.Kind, rule, nullStr(w.Actor), nullStr(w.ActorSession), nullStr(w.JudgmentID), RingOutside,
+		fmtTime(atStamp(at))).Scan(&id); err != nil {
+		return nil, fmt.Errorf("알림 쓰기 실패(project=%q item=%q kind=%s): %w", clip(w.Project, 64), clip(w.ItemID, 64), w.Kind, err)
+	}
+	for i, a := range accounts {
+		if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO notification_target(notification_id, account_id, project, item_id)
+			VALUES (?, ?, ?, ?)`, id, a, w.Project, w.ItemID); err != nil {
+			return nil, fmt.Errorf("알림 대상 쓰기 실패(notification=%d account=%q): %w", id, clip(a, 64), err)
+		}
+		if i == 0 {
+			if err := t.s.faultAt(t, t.s.notifyFault, notifyFaultTarget); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &NotifyRecord{ID: id, Targets: len(accounts)}, nil
+}
+
+// askMaterial 은 사람이 맡긴 일(ask)의 받는 계정 재료다: 카드의 저장된 갈래(서브 프로젝트 이름)와 그 프로젝트의 24시간 띄움 기록.
+//
+// ★ 갈래 재료(서브 프로젝트 정의 · 명부)를 못 읽으면 갈래를 모르는 것으로 보고 프로젝트 줄로 간다(S ⊂ P - 덜 가지 않는다). 그 읽기는
+// 저장점 안이라 실패가 이 Tx 를 버리지 않는다. 띄움 기록 읽기 실패 · 상한 넘침은 오류다(받는 계정을 지어내지 않는다).
+func (t *Tx) askMaterial(w NotifyWrite, paths, pin string, in *judge.NotifyInput) error {
+	var ps []string
+	if err := json.Unmarshal([]byte(paths), &ps); err != nil {
+		return fmt.Errorf("항목 paths 해석 실패(id=%q): %w", clip(w.ItemID, 64), err)
+	}
+	var src BranchSource
+	err := t.Savepoint(func(sp *Tx) error {
+		var e error
+		src, e = sp.BranchSource(w.Project)
+		return e
+	})
+	switch {
+	case Unabsorbable(err):
+		return err
+	case err != nil:
+		if cerr := t.ctx.Err(); cerr != nil {
+			return cerr
+		}
+		t.s.log.Warn("알림 받는 계정의 갈래 재료를 못 읽었다 - 프로젝트 줄로 간다", "project", clip(w.Project, 64), "error", err.Error())
+	default:
+		in.Scope = judge.SubprojectScopeOf(w.Project, judge.RosterOf(src.Root, src.Members), src.Defs)
+		if a := judge.AttachOf(ps, pin, in.Scope); a.Branch != nil && a.Branch.Kind == judge.BranchSubproject {
+			in.Sub = a.Branch.Name
+		}
+	}
+	at := w.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	since := fmtTime(atStamp(at).Add(-NotifyLaunchWindow))
+	return eachRow(t.ctx, t.tx, `SELECT DISTINCT `+sessionAccountSQL+`, s.launched_rel, coalesce(s.harness, ''), s.launched_attended
+		FROM session s LEFT JOIN machine m ON m.id = s.machine_id
+		WHERE s.project = ? AND s.launched_at IS NOT NULL AND s.launched_at >= ?
+		LIMIT ?`, []any{w.Project, since, NotifyLaunchedMax + 1}, "띄움 기록", func(r *rowSet) error {
+		var acct, rel sql.NullString
+		var harness string
+		var attended sql.NullBool
+		if err := r.Scan(&acct, &rel, &harness, &attended); err != nil {
+			return err
+		}
+		if len(in.Launched) == NotifyLaunchedMax {
+			return &NotifyLaunchedOverflowError{Project: w.Project}
+		}
+		in.Launched = append(in.Launched, judge.LaunchedSession{Account: str(acct), Rel: ptrOf(rel), Harness: harness,
+			Attended: boolPtrOf(attended)})
+		return nil
+	})
+}
+
+// traceAccount 는 처리 흔적을 남긴 세션의 몫을 **확인**으로 칠 계정이다(빈 글이면 확인할 계정이 없다). 순수 함수다.
+//
+// ★ 세션 id 가 아니라 그 Tx 의 주체로 묶는다: 기기 토큰이고, 세션의 기기가 그 토큰의 기기이고, 세션의 계정이 그 토큰의 계정일 때만이다.
+// 공용 토큰 · 무인증 · 화면 · 서버 안 호출은 세션 id 를 실어도 확인 0 이다 - 남의 세션 id 로 남의 알림을 확인하는 길을 막는다.
+func traceAccount(p auth.Principal, sessMachine, sessAccount string) string {
+	if p.Kind != auth.KindDevice || p.AccountID == "" || p.MachineID == "" {
+		return ""
+	}
+	if sessMachine != p.MachineID || sessAccount != p.AccountID {
+		return ""
+	}
+	return p.AccountID
+}
+
+// NotifyTrace 는 세션 sessionID 가 카드 (project, itemID) 에 남긴 처리 흔적을 그 카드의 열린 알림 대상에 건다. 부르는 쪽의 쓰기 Tx
+// 안에서, 흔적을 쓴 바로 뒤에 부른다(같은 Tx 가 새로 넣는 알림보다 먼저).
+//   - ackVia(비지 않으면): 흔적을 쓴 세션의 계정 몫을 확인으로 친다 - 그 계정은 Tx 주체로 묶인 것이어야 한다(traceAccount).
+//   - handledVia(선점 · 닫기만): 다른 계정 몫을 처리됨으로 친다. 묶인 계정이 없으면(공용 토큰 · 세션 없는 화면 폐기) 열린 대상 전부다.
+//
+// 열린 대상이 없는 카드(대부분)는 색인 한 번으로 끝난다.
+func (t *Tx) NotifyTrace(project, itemID, sessionID, ackVia, handledVia string) error {
+	if sessionID == "" && handledVia == "" {
+		return nil
+	}
+	var open bool
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT EXISTS (SELECT 1 FROM notification_target
+		WHERE project = ? AND item_id = ? AND acked_at IS NULL AND handled_at IS NULL)`, project, itemID).Scan(&open); err != nil {
+		return fmt.Errorf("열린 알림 대상 조회 실패(project=%q id=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	if !open {
+		return nil
+	}
+	bound := ""
+	if sessionID != "" {
+		var machine string
+		var acct sql.NullString
+		err := t.tx.QueryRowContext(t.ctx, `SELECT s.machine_id, `+sessionAccountSQL+` FROM session s
+			LEFT JOIN machine m ON m.id = s.machine_id WHERE s.id = ?`, sessionID).Scan(&machine, &acct)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return fmt.Errorf("흔적 세션 조회 실패(id=%q): %w", clip(sessionID, 64), err)
+		default:
+			p, _ := auth.FromContext(t.ctx)
+			bound = traceAccount(p, machine, str(acct))
+		}
+	}
+	at := fmtTime(nowStamp())
+	if bound != "" && ackVia != "" {
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE notification_target SET acked_at = ?, ack_via = ?, acked_session = ?
+			WHERE project = ? AND item_id = ? AND account_id = ? AND acked_at IS NULL AND handled_at IS NULL`,
+			at, ackVia, sessionID, project, itemID, bound); err != nil {
+			return fmt.Errorf("알림 확인 실패(project=%q id=%q): %w", clip(project, 64), clip(itemID, 64), err)
+		}
+	}
+	if handledVia == "" {
+		return nil
+	}
+	q := `UPDATE notification_target SET handled_at = ?, handled_via = ?, handled_session = ?
+		WHERE project = ? AND item_id = ? AND acked_at IS NULL AND handled_at IS NULL`
+	args := []any{at, handledVia, nullStr(sessionID), project, itemID}
+	if bound != "" { // 묶인 계정이 없으면 조건을 문장에서 뺀다 - `account_id <> NULL` 은 아무 행도 안 잡는다
+		q += ` AND account_id <> ?`
+		args = append(args, bound)
+	}
+	if _, err := t.tx.ExecContext(t.ctx, q, args...); err != nil {
+		return fmt.Errorf("알림 처리됨 기록 실패(project=%q id=%q): %w", clip(project, 64), clip(itemID, 64), err)
+	}
+	return nil
+}
+
+// NotifyQuery 는 받는 계정 하나의 알림 목록 물음이다.
+type NotifyQuery struct {
+	Account  string
+	Projects []string // 비면 모든 프로젝트
+	Unacked  bool     // 참이면 미확인만(확인 · 처리됨 둘 다 빈 것)
+	Before   int64    // 0 보다 크면 이 번호보다 작은 것만(배타 경계)
+	Limit    int
+}
+
+const notificationCols = `n.id, n.project, n.item_id, coalesce(i.title, ''), n.kind, n.rule, coalesce(a.login, ''), n.created_at,
+	coalesce(n.judgment_id, ''), t.acked_at, coalesce(t.ack_via, ''), t.handled_at, coalesce(t.handled_via, '')`
+
+const notificationFrom = ` FROM notification_target t JOIN notification n ON n.id = t.notification_id
+	LEFT JOIN item i ON i.project = n.project AND i.id = n.item_id LEFT JOIN account a ON a.id = n.actor`
+
+func scanNotification(sc interface{ Scan(...any) error }) (model.Notification, error) {
+	var n model.Notification
+	var created string
+	var acked, handled sql.NullString
+	if err := sc.Scan(&n.ID, &n.Project, &n.Item, &n.Title, &n.Kind, &n.Rule, &n.Actor, &created, &n.JudgmentID,
+		&acked, &n.AckVia, &handled, &n.HandledVia); err != nil {
+		return n, err
+	}
+	var err error
+	if n.CreatedAt, err = parseTime(created); err != nil {
+		return n, err
+	}
+	if n.AckedAt, err = timePtrOf(acked); err != nil {
+		return n, err
+	}
+	n.HandledAt, err = timePtrOf(handled)
+	return n, err
+}
+
+func timePtrOf(ns sql.NullString) (*time.Time, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	v, err := parseTime(ns.String)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// notifyScope 는 계정 · 프로젝트 · 미확인 조건이다(목록 · 셈이 같은 조건을 쓴다).
+func notifyScope(account string, projects []string, unacked bool) (string, []any) {
+	where := ` WHERE t.account_id = ?`
+	args := []any{account}
+	if len(projects) > 0 {
+		where += ` AND t.project IN (?` + strings.Repeat(`, ?`, len(projects)-1) + `)`
+		for _, p := range projects {
+			args = append(args, p)
+		}
+	}
+	if unacked {
+		where += ` AND t.acked_at IS NULL AND t.handled_at IS NULL`
+	}
+	return where, args
+}
+
+// NotificationsIn 은 받는 계정 하나의 알림을 번호 내림으로 q.Limit+1 개까지 읽는다(하나 더 읽어 「더 있다」를 가른다).
+func NotificationsIn(ctx context.Context, r Reader, q NotifyQuery) ([]model.Notification, error) {
+	where, args := notifyScope(q.Account, q.Projects, q.Unacked)
+	if q.Before > 0 {
+		where += ` AND t.notification_id < ?`
+		args = append(args, q.Before)
+	}
+	args = append(args, q.Limit+1)
+	out := []model.Notification{}
+	err := eachRow(ctx, r, `SELECT `+notificationCols+notificationFrom+where+` ORDER BY t.notification_id DESC LIMIT ?`, args, "알림",
+		func(rs *rowSet) error {
+			n, err := scanNotification(rs)
+			if err != nil {
+				return err
+			}
+			out = append(out, n)
+			return nil
+		})
+	return out, err
+}
+
+// UnackedCountIn 은 받는 계정 하나의 미확인 알림 수다(열린 대상 부분 색인).
+func UnackedCountIn(ctx context.Context, r Reader, account string, projects []string) (int, error) {
+	where, args := notifyScope(account, projects, true)
+	var n int
+	if err := r.QueryRowContext(ctx, `SELECT count(*) FROM notification_target t`+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("미확인 알림 셈 실패: %w", err)
+	}
+	return n, nil
+}
+
+// NotificationIn 은 받는 계정 account 의 알림 id 하나다. 그 계정의 대상이 아니면(남의 알림 · 없는 알림) ErrNotFound 다 - 둘을 가르지 않는다.
+func NotificationIn(ctx context.Context, r Reader, account string, id int64) (model.Notification, error) {
+	n, err := scanNotification(r.QueryRowContext(ctx, `SELECT `+notificationCols+notificationFrom+
+		` WHERE t.account_id = ? AND t.notification_id = ?`, account, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Notification{}, notFound(NFNotification, "", fmt.Sprint(id))
+	}
+	if err != nil {
+		return model.Notification{}, fmt.Errorf("알림 조회 실패(id=%d): %w", id, err)
+	}
+	return n, nil
+}
+
+// AckNotification 은 받는 계정 account 몫의 알림 id 를 손으로 확인한다(ack_via manual, 확인 세션 없음). 이미 확인 · 처리됨이면 안 바꾸고
+// changed 가 거짓이다. 그 계정의 대상이 아니면 ErrNotFound 다(NotificationIn 과 같은 규칙).
+func (t *Tx) AckNotification(account string, id int64, at time.Time) (model.Notification, bool, error) {
+	res, err := t.tx.ExecContext(t.ctx, `UPDATE notification_target SET acked_at = ?, ack_via = ?, acked_session = NULL
+		WHERE notification_id = ? AND account_id = ? AND acked_at IS NULL AND handled_at IS NULL`,
+		fmtTime(atStamp(at)), AckManual, id, account)
+	if err != nil {
+		return model.Notification{}, false, fmt.Errorf("알림 손 확인 실패(id=%d): %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return model.Notification{}, false, fmt.Errorf("알림 손 확인 결과 확인 실패(id=%d): %w", id, err)
+	}
+	cur, err := NotificationIn(t.ctx, t.tx, account, id)
+	return cur, n > 0, err
+}
+
+// AccountLoginIn 은 계정 id 의 로그인 이름이다(없으면 ErrNotFound).
+func AccountLoginIn(ctx context.Context, r Reader, id string) (string, error) {
+	var login string
+	err := r.QueryRowContext(ctx, `SELECT login FROM account WHERE id = ?`, id).Scan(&login)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", notFound(NFAccount, "", id)
+	}
+	if err != nil {
+		return "", fmt.Errorf("계정 조회 실패(id=%q): %w", clip(id, 64), err)
+	}
+	return login, nil
+}

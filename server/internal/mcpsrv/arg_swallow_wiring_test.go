@@ -28,8 +28,8 @@ func (b *noteSpyBackend) Beat(context.Context, string, model.SignalKind, []strin
 	return nil
 }
 
-func (b *noteSpyBackend) RecentNotes(context.Context, string, int) ([]model.Judgment, error) {
-	return nil, nil
+func (b *noteSpyBackend) RecentNotes(context.Context, string, int) (service.Notices, error) {
+	return service.Notices{}, nil
 }
 
 // gatedServer 는 정체가 온전한 서버다. sessionID 를 미리 채워 ensureSession 이

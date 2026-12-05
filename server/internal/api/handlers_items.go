@@ -214,7 +214,7 @@ func (s *server) serveAddItem(w http.ResponseWriter, r *http.Request, in service
 		return
 	}
 	s.publishAdd(r, it.Item, in.SessionID)
-	s.writeJSON(w, r, http.StatusCreated, service.AddedItem{Item: it.Item, ParentFlattenedFrom: it.ParentFlattenedFrom})
+	s.writeJSON(w, r, http.StatusCreated, service.AddedItem{Item: it.Item, ParentFlattenedFrom: it.ParentFlattenedFrom, Notification: it.Notification})
 }
 
 // publishAdd 는 등록의 SSE 알림이다(REST 등록 · 보드의 새 카드). 알림은 등록이 판정한 프로젝트(쓴 뒤 다시 읽은 행)로 낸다 - 요청 글자가 아니다.
@@ -563,18 +563,27 @@ func (req assignRequest) input(itemID string) service.AssignInput {
 	return service.AssignInput{Project: req.Project, ItemID: itemID, Login: req.Login}
 }
 
-// serveAssign 은 담당자 바꾸기 하나를 하고 응답한다. REST(handleAssignItem)와 서버 보드(handleUIAssign)가 이 한 함수다.
+// serveAssign 은 담당자 바꾸기 하나를 하고 응답한다. REST(handleAssignItem)와 서버 보드(handleUIAssign)가 이 한 함수다. 멱등은 업무
+// 트랜잭션이 정본이다(사람 동작과 같은 꼴 - 담당자 · 알림 · 첫 응답 바이트가 한 Tx). 응답은 서비스가 지은 바이트 그대로이고 재생은 SSE 0 이다.
 func (s *server) serveAssign(w http.ResponseWriter, r *http.Request, in service.AssignInput) {
-	res, err := s.svc.Assign(r.Context(), in)
+	key, fp := idemTxCallOf(r.Context())
+	in.Idem = service.TxIdem{Key: key, FP: fp, ContentType: contentTypeJSON, TTL: s.idem.ttl, Max: s.idem.max}
+	out, err := s.svc.Assign(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	if out.Replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+		s.writeBody(w, r, out.Status, out.ContentType, out.Body)
+		return
+	}
+	res := out.Result
 	// SSE 알림용이다. 원장 행(item.assign)은 store 가 트랜잭션 안에서 남긴다. 프로젝트는 쓴 뒤 다시 읽은 행의 것이다.
 	s.publish(r, "item.assign", res.Item.Project, "", map[string]any{
 		"item": clip(res.Item.ID, 100), "before": res.Before, "after": res.After,
 	})
-	s.writeJSON(w, r, http.StatusOK, res)
+	s.writeBody(w, r, out.Status, out.ContentType, out.Body)
 }
 
 // actRequest 는 사람 동작 하나다(POST /api/v1/items/{id}/act, service.HumanAct). 행위자 칸은 없다 - 행위자는 게이트가 실은
