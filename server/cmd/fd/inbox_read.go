@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
@@ -19,13 +20,19 @@ import (
 //
 // ★ 캐시를 쓰지 않는다(JudgeOffline 의 inbox 는 거절): 미확인은 지금 원장의 사실이라 낡은 「미확인 0」은 받은 일을 놓치게 한다.
 // ★ 옛 서버 판정은 **실제 옛 응답에만** 한다: version 이 없고 옛 InboxListing 의 inbox · legacy 배열이 있는 200(옛 서버는 view 를 모르고
-// 버린다), 또는 라우트가 없는 404(no_route · 코드 없음) · 405. 그 밖의 401 · 403 · 400 · 5xx 는 상태 · 코드 그대로 낸다 - 판 차이로 숨기지
-// 않는다. `{}` · 잘린 응답 · 칸이 빠진 판 2 는 응답 형식 오류다.
+// 버린다), 또는 라우트가 없는 404(no_route · 코드 없음) · 405. 알림 표면 403(notification_forbidden)은 계정 없는 원장이라 보드 수신함을
+// 댄다. 그 밖의 401 · 403 · 400 · 5xx 는 상태 · 코드 그대로 낸다 - 판 차이로 숨기지 않는다. `{}` · 잘린 응답 · 칸이 빠진 판 2 는 응답
+// 형식 오류다.
 
 const inboxHelp = "fd inbox [--project P] [--json] · fd inbox ack <id>"
 
 // oldServerInbox 는 옛 서버를 만났을 때의 줄이다(종료 2).
 const oldServerInbox = "이 서버는 fd inbox 를 모른다(옛 판) - 보드 수신함(/api/inbox)을 읽어라"
+
+// accountlessInbox 는 계정 없는 원장(공용 토큰 · 무인증 - 알림 표면 403 notification_forbidden)의 줄이다(종료 2). 알림 원장은 계정의
+// 것이라 그 원장의 세션이 읽을 자리는 보드 수신함이다 - 막다른 403 한 줄로 끝내지 않는다.
+const accountlessInbox = "계정 없는 원장 - 알림 원장(fd inbox)은 계정 기기 토큰(fd login)으로만 읽는다. 사람 노트 · 돌아온 카드는 " +
+	"보드 수신함(/api/inbox)을 읽어라"
 
 func (a *App) runInbox(ctx context.Context, args []string, out io.Writer) int {
 	if len(args) > 0 && args[0] == "ack" {
@@ -90,12 +97,16 @@ func (a *App) runInboxAck(ctx context.Context, args []string, out io.Writer) int
 	return 0
 }
 
-// inboxFailure 는 수신함 요청 실패의 줄과 종료 값이다. 라우트가 없는 404 · 405 는 옛 서버(종료 2), 미도달은 캐시 없이 거절, 그 밖은
-// 상태 · 코드 그대로다.
+// inboxFailure 는 수신함 요청 실패의 줄과 종료 값이다. 라우트가 없는 404 · 405 는 옛 서버(종료 2), 알림 표면 403(notification_forbidden)은
+// 계정 없는 원장(종료 2 - 보드 수신함을 댄다), 미도달은 캐시 없이 거절, 그 밖은 상태 · 코드 그대로다.
 func inboxFailure(out io.Writer, head string, err error) int {
 	var ae *APIError
 	if errors.As(err, &ae) && OldServerStatus(ae) {
 		fmt.Fprintln(out, oldServerInbox)
+		return 2
+	}
+	if errors.As(err, &ae) && ae.Status == http.StatusForbidden && ae.Code == service.CodeNotificationForbidden {
+		fmt.Fprintln(out, accountlessInbox)
 		return 2
 	}
 	if errors.As(err, &ae) {
@@ -134,9 +145,11 @@ const (
 )
 
 // ParseInboxResponse 는 수신함 응답 바이트를 가른다. 순수 함수다.
-//   - 판 2 이고 알림 칸 · 돌아온 카드 · 사람 노트 칸이 다 있으면 새 응답이다.
+//   - 판 2 이고 필수 칸(version · project · at · account · notifications.unacked · notifications.items · returned · human_notes)이 다
+//     있고 타입이 맞고, 미확인 수가 실린 미확인 알림 수보다 작지 않으면 새 응답이다.
 //   - version 이 없고 옛 InboxListing 의 inbox · legacy 가 둘 다 배열이면 옛 서버다(view 를 버렸다).
-//   - 그 밖(`{}` · 잘린 응답 · 칸이 빠진 판 2 · 모르는 판)은 형식 오류다.
+//   - 그 밖(`{}` · 잘린 응답 · 칸이 빠졌거나 null · 타입이 틀린 판 2 · 모르는 판 · unacked < 실린 수)은 형식 오류다 - 「미확인 알림 없음」으로
+//     접으면 실린 알림을 숨긴다.
 func ParseInboxResponse(raw []byte) (service.InboxNotifications, inboxVerdict) {
 	var probe map[string]json.RawMessage
 	if json.Unmarshal(raw, &probe) != nil {
@@ -148,19 +161,16 @@ func ParseInboxResponse(raw []byte) (service.InboxNotifications, inboxVerdict) {
 		}
 		return service.InboxNotifications{}, inboxMalformed
 	}
-	var v service.InboxNotifications
-	if json.Unmarshal(raw, &v) != nil || v.Version != service.InboxNotifyVersion {
+	var parts map[string]json.RawMessage
+	if json.Unmarshal(probe["notifications"], &parts) != nil || parts == nil {
 		return service.InboxNotifications{}, inboxMalformed
 	}
-	var parts struct {
-		Notifications *struct {
-			Items json.RawMessage `json:"items"`
-		} `json:"notifications"`
-		Returned   json.RawMessage `json:"returned"`
-		HumanNotes json.RawMessage `json:"human_notes"`
+	if !jsonNumber(probe["version"]) || !jsonString(probe["project"]) || !jsonString(probe["at"]) || !jsonString(probe["account"]) ||
+		!jsonNumber(parts["unacked"]) || !jsonArray(parts["items"]) || !jsonArray(probe["returned"]) || !jsonArray(probe["human_notes"]) {
+		return service.InboxNotifications{}, inboxMalformed
 	}
-	if json.Unmarshal(raw, &parts) != nil || parts.Notifications == nil || !jsonArray(parts.Notifications.Items) ||
-		!jsonArray(parts.Returned) || !jsonArray(parts.HumanNotes) {
+	var v service.InboxNotifications
+	if json.Unmarshal(raw, &v) != nil || v.Version != service.InboxNotifyVersion || v.Notifications.Unacked < len(v.Notifications.Items) {
 		return service.InboxNotifications{}, inboxMalformed
 	}
 	return v, inboxNew
@@ -171,15 +181,40 @@ func jsonArray(m json.RawMessage) bool {
 	return strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]")
 }
 
+func jsonString(m json.RawMessage) bool {
+	var v string
+	return len(m) > 0 && json.Unmarshal(m, &v) == nil && strings.HasPrefix(strings.TrimSpace(string(m)), `"`)
+}
+
+func jsonNumber(m json.RawMessage) bool {
+	var v json.Number
+	t := strings.TrimSpace(string(m))
+	return t != "" && t != "null" && !strings.HasPrefix(t, `"`) && json.Unmarshal(m, &v) == nil
+}
+
 // notifyKindNames 는 알림 종류의 화면 이름이다.
 var notifyKindNames = map[string]string{
 	"comment": "댓글", "choose": "고름", "done": "했어", "move": "옮김", "add": "새 카드", "ask": "맡긴 일", "assign": "담당자",
 	"children_closed": "닫을 차례",
 }
 
-// ackViaNames 는 확인 · 처리됨 길의 화면 이름이다.
+// ackViaNames 는 확인 길의 화면 이름이다(내 계정의 세션 · 손이 친 것).
 var ackViaNames = map[string]string{
 	"judgment": "note", "revision": "amend", "claim": "pick", "release": "pick leave", "close": "finish", "manual": "손 확인",
+}
+
+// handledName 은 처리됨 길의 화면 이름이다. 선점은 늘 다른 계정에 묶인 세션의 것이고(계정에 안 묶인 선점은 처리됨을 안 친다), 닫기는
+// 세션이 있으면 그 세션의 닫기, 없으면(화면 폐기 · 서버 닫기) 그냥 닫힘이다 - 누가 닫았는지를 단정하지 않는다.
+func handledName(n model.Notification) string {
+	switch {
+	case n.HandledVia == "claim":
+		return "다른 계정의 pick"
+	case n.HandledVia == "close" && n.HandledSession != "":
+		return "세션의 닫기"
+	case n.HandledVia == "close":
+		return "닫힘"
+	}
+	return n.HandledVia
 }
 
 func kindName(k string) string {
@@ -189,8 +224,10 @@ func kindName(k string) string {
 	return k
 }
 
-// RenderInbox 는 새 수신함의 글이다. 순수 함수다. 끼운 제목 · 노트는 제어 문자를 걷고 자른다.
+// RenderInbox 는 새 수신함의 글이다. 순수 함수다. 끼운 제목 · 노트는 제어 문자를 걷고 자른다. 줄의 프로젝트가 수신함 프로젝트와 하나라도
+// 다르면(루트에서 읽어 멤버 카드가 섞였다) 모든 카드를 project/item 꼴로 낸다 - 같은 id 가 두 프로젝트에 있으면 가르지 못한다.
 func RenderInbox(in service.InboxNotifications, now time.Time) string {
+	card := cardRefOf(in)
 	var b strings.Builder
 	fmt.Fprintf(&b, "수신함 · 프로젝트 %s · 계정 %s\n", safeLine(in.Project, 64), safeLine(in.Account, 64))
 	if in.Notifications.Unacked == 0 {
@@ -199,7 +236,7 @@ func RenderInbox(in service.InboxNotifications, now time.Time) string {
 		fmt.Fprintf(&b, "미확인 알림 %d건 - 처리 흔적(note · pick · amend · finish)을 남기면 저절로 확인된다, 손 확인은 fd inbox ack <id>\n",
 			in.Notifications.Unacked)
 		for _, n := range in.Notifications.Items {
-			fmt.Fprintf(&b, "  #%d %s · %s 「%s」 · %s 전\n", n.ID, kindName(n.Kind), safeLine(n.Item, 64), safeLine(n.Title, 80),
+			fmt.Fprintf(&b, "  #%d %s · %s 「%s」 · %s 전\n", n.ID, kindName(n.Kind), card(n.Project, n.Item), safeLine(n.Title, 80),
 				ageOf(now, n.CreatedAt))
 		}
 		if more := in.Notifications.Unacked - len(in.Notifications.Items); more > 0 {
@@ -209,7 +246,7 @@ func RenderInbox(in service.InboxNotifications, now time.Time) string {
 	if len(in.Returned) > 0 {
 		fmt.Fprintf(&b, "사람 차례에서 돌아온 카드 %d장\n", len(in.Returned))
 		for _, c := range in.Returned {
-			line := fmt.Sprintf("  %s [%s] 「%s」", safeLine(c.Item, 64), humanStateName(c.HumanState), safeLine(c.Title, 80))
+			line := fmt.Sprintf("  %s [%s] 「%s」", card(c.Project, c.Item), humanStateName(c.HumanState), safeLine(c.Title, 80))
 			if len(c.Notes) > 0 {
 				line += " · 사람 노트: 「" + safeLine(c.Notes[0].Body, 120) + "」"
 			}
@@ -219,10 +256,30 @@ func RenderInbox(in service.InboxNotifications, now time.Time) string {
 	if len(in.HumanNotes) > 0 {
 		fmt.Fprintf(&b, "최근 사람 노트 %d건\n", len(in.HumanNotes))
 		for _, h := range in.HumanNotes {
-			fmt.Fprintf(&b, "  %s · %s 전 · %s\n", safeLine(h.Item, 64), ageOf(now, h.At), safeLine(h.Body, 120))
+			fmt.Fprintf(&b, "  %s · %s 전 · %s\n", card(h.Project, h.Item), ageOf(now, h.At), safeLine(h.Body, 120))
 		}
 	}
 	return b.String()
+}
+
+// cardRefOf 는 수신함 글의 카드 좌표 꼴이다: 줄의 프로젝트가 모두 수신함 프로젝트면 item, 하나라도 다르면 project/item.
+func cardRefOf(in service.InboxNotifications) func(project, item string) string {
+	mixed := false
+	for _, n := range in.Notifications.Items {
+		mixed = mixed || n.Project != in.Project
+	}
+	for _, c := range in.Returned {
+		mixed = mixed || c.Project != in.Project
+	}
+	for _, h := range in.HumanNotes {
+		mixed = mixed || h.Project != in.Project
+	}
+	return func(project, item string) string {
+		if mixed {
+			return safeLine(project, 64) + "/" + safeLine(item, 64)
+		}
+		return safeLine(item, 64)
+	}
 }
 
 // AckLine 은 손 확인의 한 줄이다. 순수 함수다.
@@ -235,7 +292,7 @@ func AckLine(r service.NotifyAckResult, now time.Time) string {
 	case n.AckedAt != nil:
 		return fmt.Sprintf("알림 #%d 은 이미 확인됐다(%s · %s 전)", n.ID, viaName(n.AckVia), ageOf(now, *n.AckedAt))
 	case n.HandledAt != nil:
-		return fmt.Sprintf("알림 #%d 은 이미 처리됐다(다른 계정의 %s · %s 전)", n.ID, viaName(n.HandledVia), ageOf(now, *n.HandledAt))
+		return fmt.Sprintf("알림 #%d 은 이미 처리됐다(%s · %s 전)", n.ID, handledName(n), ageOf(now, *n.HandledAt))
 	}
 	return fmt.Sprintf("알림 #%d 은 안 바뀌었다", n.ID)
 }

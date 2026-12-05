@@ -1321,7 +1321,7 @@ func (s *Server) recentNotes(ctx context.Context) (service.Notices, error) {
 	if s.id.ProjectID == "" {
 		return service.Notices{}, nil
 	}
-	all, err := s.be.RecentNotes(ctx, s.id.ProjectID, 20)
+	all, err := s.be.RecentNotes(ctx, s.id.ProjectID, s.currentSession(), 20)
 	// 캐시된 알림은 **없는 것보다 낫다.** 낡았다는 사실은 이 응답의 본문(열화 배너)이
 	// 이미 말하고 있고, 여기서 오류로 접으면 서버가 죽은 순간 꼬리가 통째로 침묵한다.
 	if deg, ok := AsDegraded(err); ok && DegradedUsable(deg.Mode) {

@@ -41,7 +41,7 @@ func TestAssignRoute(t *testing.T) {
 }
 
 // TestAssignHandoffReplays 는 넘기기의 멱등 재생이 넘긴 사람에게 저장된 성공을 내주는지 잰다 - 처음 처리로 담당자가 바뀌었어도
-// 재판정은 그 처리가 본 담당자(응답의 before)로 한다(받은 사람 쪽 갈래는 service 의 TestAuthorizeAssignJudgesTheRecordedHandoff).
+// 재판정은 그 처리가 본 담당자(응답의 before)로 한다(받은 사람 쪽 갈래는 service 의 TestAssignReplayJudgesTheRecordedHandoff).
 func TestAssignHandoffReplays(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
 	admin := e.bootstrapOn("admin").AccountID
@@ -176,13 +176,13 @@ func TestDisabledOwnerIsNotReplayedFromMemory(t *testing.T) {
 }
 
 // TestDisabledOwnerIsNotReplayedFromLedger 는 같은 409 assignee_disabled 가 **원장 멱등 표**에도 안 남는 것이다. 원장 멱등 대상인
-// POST /api/v1/items(JudgePersistIdempotency)에서 꺼진 소유자로 사람 차례 항목을 만들다 409 를 받고, 서버를 다시 세워(메모리 표가
+// POST /api/v1/items(업무 트랜잭션 멱등 - txLedgerRule, service.AddAsk)에서 꺼진 소유자로 사람 차례 항목을 만들다 409 를 받고, 서버를 다시 세워(메모리 표가
 // 빈다) 소유자를 켠 뒤 같은 키로 보내면 원장이 옛 409 를 재생하지 않고 새로 처리해 선다. 원장 표의 행 수로도 잰다.
 // 대조: 그 성공은 원장 표에 한 행으로 남고, 다시 세운 뒤 같은 키는 원장에서 재생된다 - 이 시험이 원장 층을 실제로 본다.
 func TestDisabledOwnerIsNotReplayedFromLedger(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
 	const path = "/api/v1/items"
-	if !JudgePersistIdempotency(http.MethodPost, path).Persist {
+	if rule := ReplayRule(http.MethodPost, itemAddPattern, path); !txLedgerRule(rule) {
 		t.Fatal("전제가 깨졌다 - 항목 추가가 원장 멱등 대상이 아니다")
 	}
 	owner := e.bootstrapOn("admin").AccountID

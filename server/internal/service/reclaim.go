@@ -351,7 +351,7 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 				return err
 			}
 			// 자기 선점 놓기는 처리 흔적이다 - 그 세션의 계정 몫 알림을 확인으로 친다(아래 판단보다 먼저, 같은 Tx). 사람의 회수는 흔적이 아니다.
-			if err := t.NotifyTrace(project, id, sessionID, store.AckRelease, ""); err != nil {
+			if err := t.NotifyTrace(store.TraceBy{Principal: principalOf(ctx), At: now}, project, id, sessionID, store.AckRelease, ""); err != nil {
 				return err
 			}
 		}

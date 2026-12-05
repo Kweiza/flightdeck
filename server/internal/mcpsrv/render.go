@@ -2590,7 +2590,6 @@ func renderDelta(m map[string]model.LineDelta, path string) string {
 	return fmt.Sprintf("(+%d/-%d)", d.Added, d.Removed)
 }
 
-// RenderTail 은 응답 꼬리를 만든다. 순수 함수다.
 // NotifyTailLine 은 꼬리 머리 다음의 알림 원장 한 줄이다(없으면 빈 글). 순수 함수다. 미확인이 있을 때와 못 셌을 때만 말한다 - 0 건 ·
 // 칸 없음은 줄이 없다(모든 응답에 붙는 꼬리라 소음을 안 늘린다).
 func NotifyTailLine(n *service.NotifyTail) string {
@@ -2605,6 +2604,7 @@ func NotifyTailLine(n *service.NotifyTail) string {
 	return ""
 }
 
+// RenderTail 은 응답 꼬리를 만든다. 순수 함수다.
 func RenderTail(in TailInput) string {
 	var lines []string
 	lines = append(lines, "── 꼬리 ──")

@@ -217,16 +217,21 @@ func readAttribution(ctx context.Context, q Reader) (Attribution, error) {
 	return a, nil
 }
 
+// principal 은 이 트랜잭션의 쓰기 주체다 - 인증 관문이 ctx 에 실은 것이다. 행의 작성자 칸(author · via)과 그 쓰기의 처리 흔적(TraceBy)이
+// 이 한 자리에서 읽는다(한 쓰기의 주체 출처가 둘로 갈리지 않게).
+func (t *Tx) principal() auth.Principal {
+	p, _ := auth.FromContext(t.ctx)
+	return p
+}
+
 // author 는 이 트랜잭션이 쓰는 행의 작성자 계정이다(칸 값 - 없으면 NULL). 인증 관문이 ctx 에 실은 주체에서만 읽는다.
 func (t *Tx) author() any {
-	p, _ := auth.FromContext(t.ctx)
-	return nullStr(p.AccountID)
+	return nullStr(t.principal().AccountID)
 }
 
 // via 는 이 트랜잭션이 쓰는 판단의 judgment.via 다.
 func (t *Tx) via(sessionID, title string) string {
-	p, _ := auth.FromContext(t.ctx)
-	return JudgmentVia(p, sessionID, title)
+	return JudgmentVia(t.principal(), sessionID, title)
 }
 
 // JudgmentVia 는 판단이 어느 표면에서 왔는가(judgment.via)다. 순수 함수다. 출처는 서버가 주체에서 판정한다: 화면 표면

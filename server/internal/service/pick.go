@@ -1732,10 +1732,12 @@ type AddedItem struct {
 	Notification *store.NotifyRecord `json:"notification"`
 }
 
-// AddAsk 는 서버 보드에서 맡기는 새 카드다(/ui/add). 판정 · 쓰기는 AddItem 과 같은 addItem 이고, 더하는 것은 업무 트랜잭션 멱등(카드
-// 부모와 같은 TxIdem)이다 - id 를 서버가 요청마다 지어 PK 가 같은 요청의 두 번째 등록을 못 막으므로, 첫 응답(201)을 등록과 **같은
-// 트랜잭션**에 남기고, 같은 키의 재시도는 지금 주체 관문(requireWriterAs)을 지난 뒤 그 바이트를 받는다(새 id 로 하나 더 만들지 않는다).
-// 응답의 항목은 같은 트랜잭션에서 다시 읽은 행이다 - 커밋 뒤에 읽으면 그 바이트를 기록에 못 싣는다.
+// AddAsk 는 업무 트랜잭션 멱등 등록이다 - 서버 보드에서 맡기는 새 카드(/ui/add)와 REST 등록(POST /api/v1/items)이 이 길이다. 판정 ·
+// 쓰기는 AddItem 과 같은 addItem 이고, 더하는 것은 업무 트랜잭션 멱등(카드 부모와 같은 TxIdem)이다: 첫 응답(201)을 등록 · 알림과
+// **같은 트랜잭션**에 남기고, 같은 키의 재시도는 지금 주체 관문(requireWriterAs)을 지난 뒤 그 바이트를 받는다. 보드의 새 카드는 id 를
+// 서버가 요청마다 지어 PK 가 두 번째 등록을 못 막고, REST 등록은 커밋 뒤의 미들웨어 기록으로는 재기동 틈의 재시도가 첫 201 대신 중복
+// 거절을 받거나(그사이 옮겼으면) 옛 좌표에 카드 · 알림을 다시 세운다. 응답의 항목은 같은 트랜잭션에서 다시 읽은 행이다 - 커밋 뒤에 읽으면
+// 그 바이트를 기록에 못 싣는다.
 func (s *Service) AddAsk(ctx context.Context, in AddItemInput, idem TxIdem) (TxOutcome[AddedItem], error) {
 	if err := s.actOnSession(ctx, in.SessionID, "add"); err != nil {
 		return TxOutcome[AddedItem]{}, err
@@ -1749,7 +1751,7 @@ func (s *Service) AddAsk(ctx context.Context, in AddItemInput, idem TxIdem) (TxO
 	})
 }
 
-// addIdem 은 addItem 의 업무 트랜잭션 멱등 몫이다(AddAsk). nil 이면 REST 등록이다 - 그 라우트는 PK 가 중복을 막고 미들웨어가 응답을 남긴다.
+// addIdem 은 addItem 의 업무 트랜잭션 멱등 몫이다(AddAsk). nil 이면 멱등 없는 한 번 쓰기다(MCP 백엔드 · 서버 안 호출 · 시험의 AddItem).
 type addIdem struct {
 	idem    TxIdem
 	attempt int

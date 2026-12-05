@@ -147,9 +147,9 @@ func (p *serialProbe) LandLeave(ctx context.Context, in service.LandLeaveInput) 
 	return p.Backend.LandLeave(ctx, in)
 }
 
-func (p *serialProbe) RecentNotes(ctx context.Context, project string, limit int) (service.Notices, error) {
+func (p *serialProbe) RecentNotes(ctx context.Context, project, session string, limit int) (service.Notices, error) {
 	defer p.enter("RecentNotes")()
-	return p.Backend.RecentNotes(ctx, project, limit)
+	return p.Backend.RecentNotes(ctx, project, session, limit)
 }
 
 func (p *serialProbe) SetLabels(ctx context.Context, in service.LabelInput) (service.LabelResult, error) {

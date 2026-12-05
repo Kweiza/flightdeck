@@ -220,8 +220,6 @@ func humanActNote(in HumanActInput) (title, body string) {
 	return board.NoteTitle(board.CommentTitle), strings.TrimSpace(in.Text)
 }
 
-// humanActView 는 이 Tx 에서 읽은 항목의 지금 표지와 그 세대다(ItemSnapshot 과 같은 축 · 같은 함수). 판단은 이 세대의 동작
-// 기록이 가리키는 노트 하나만 읽는다(store 의 humanTurnOf) - 지난 고르기 노트 · 링크 · 다른 판단은 안 읽는다.
 // humanActNotifyKind 는 사람 동작의 알림 종류다(댓글은 comment).
 func humanActNotifyKind(action string) string {
 	switch action {
@@ -235,6 +233,8 @@ func humanActNotifyKind(action string) string {
 	return judge.NotifyComment
 }
 
+// humanActView 는 이 Tx 에서 읽은 항목의 지금 표지와 그 세대다(ItemSnapshot 과 같은 축 · 같은 함수). 판단은 이 세대의 동작
+// 기록이 가리키는 노트 하나만 읽는다(store 의 humanTurnOf) - 지난 고르기 노트 · 링크 · 다른 판단은 안 읽는다.
 func humanActView(t *store.Tx, it model.Item) (board.View, model.HumanTurn, error) {
 	rev, err := t.ItemRev(it.Project, it.ID)
 	if err != nil {
@@ -356,23 +356,14 @@ func (s *Service) humanActOnce(ctx context.Context, in HumanActInput, attempt in
 			}
 		}
 		title, body := humanActNote(in)
-		j, err := addNoteTx(t, in.ItemID, model.Judgment{
+		j, rec, err := s.addNoteTx(t, now.AccountID, in.ItemID, model.Judgment{
 			Project: in.Project, SessionID: "", At: s.now(), Kind: model.JudgmentDecision, Title: title, Body: body,
 			Links: []model.JudgmentLink{{TargetKind: "item", TargetID: in.ItemID}},
 		})
 		if err != nil {
 			return err
 		}
-		res.Judgment = &j
-		if s.notifyGap != nil {
-			if err := s.notifyGap(); err != nil {
-				return err
-			}
-		}
-		if res.Notification, err = t.Notify(store.NotifyWrite{Project: in.Project, ItemID: in.ItemID, Kind: humanActNotifyKind(in.Action),
-			Actor: now.AccountID, JudgmentID: j.ID, At: j.At}); err != nil {
-			return err
-		}
+		res.Judgment, res.Notification = &j, rec
 		after, err := t.GetItem(in.Project, in.ItemID)
 		if err != nil {
 			return err

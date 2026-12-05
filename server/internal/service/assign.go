@@ -36,7 +36,7 @@ type AssignResult struct {
 // 서고, 둘째는 첫째가 쓴 담당자로 판정된다. 거절은 아무것도 쓰기 전이다.
 // ★ 멱등은 업무 트랜잭션이 정본이다(in.Idem): 담당자 · 알림 · 첫 응답 바이트가 한 Tx 다. 미들웨어의 메모리 기록이었을 때는 재기동
 // 뒤의 같은 키 재시도가 다시 돌아, 그 사이 남이 B→C 로 바꾼 카드를 B 로 되돌리고 알림을 하나 더 냈다. 같은 키의 재생은 지금
-// 주체를 처음 처리가 본 담당자(기록의 before)로 다시 잰 뒤에만 낸다(authorizeAssignReplay - AuthorizeAssign 과 같은 규칙).
+// 주체를 처음 처리가 본 담당자(기록의 before)로 다시 잰 뒤에만 낸다(authorizeAssignReplay - 재생 판정은 이 한 벌이다).
 // 담당자 지우기는 없다 - 사람 차례(V3)와 부딪히고, 요구가 없다.
 func (s *Service) Assign(ctx context.Context, in AssignInput) (TxOutcome[AssignResult], error) {
 	in.Project, in.ItemID, in.Login = strings.TrimSpace(in.Project), strings.TrimSpace(in.ItemID), strings.TrimSpace(in.Login)
@@ -143,27 +143,4 @@ func authorizeAssignReplay(t *store.Tx, now auth.Principal, owner, before string
 		return &AssignForbiddenError{Reason: v.Reason}
 	}
 	return nil
-}
-
-// AuthorizeAssign 은 멱등 재생 전에 저장된 assign 성공을 **지금** 주체에게 내줘도 되는가다 - 처음 처리의 판정(CanAssign)을 그 처리가
-// 본 담당자로 다시 잰다. 아무것도 쓰지 않는다. 항목이 없으면 그 없음을 그대로 낸다.
-//
-// ★ 판정에 넣는 「지금 담당자」는 원장의 지금 값이 아니라 저장된 응답의 before(처음 처리가 본 담당자의 로그인)다. 넘기기가
-// 커밋되면 담당자가 바뀌어 지금 값으로는 넘긴 사람 자신의 재시도가 403 이 되고, 반대로 그 뒤 카드를 받은 사람은 자기가 안 한
-// 넘기기의 성공을 받는다. 주체는 쓰기 Tx 안에서 다시 읽는다(RequireActor - 꺼짐 · 철회 · 강등이 반영된 값, Assign 과 같은 규율).
-func (s *Service) AuthorizeAssign(ctx context.Context, project, itemID, before string) error {
-	return s.st.Tx(ctx, func(t *store.Tx) error {
-		now, err := t.RequireActor(store.Actor{Principal: principalOf(ctx)}, s.now())
-		if err != nil {
-			return err
-		}
-		if _, err := t.GetItem(strings.TrimSpace(project), strings.TrimSpace(itemID)); err != nil {
-			return err
-		}
-		owner, err := t.OwnerAccount()
-		if err != nil {
-			return err
-		}
-		return authorizeAssignReplay(t, now, owner, before)
-	})
 }

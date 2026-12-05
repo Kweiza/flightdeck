@@ -784,6 +784,8 @@ type Notification struct {
 	AckVia      string     `json:"ack_via"`
 	HandledAt   *time.Time `json:"handled_at"`
 	HandledVia  string     `json:"handled_via"`
+	// HandledSession 은 처리됨을 친 쓰기의 세션이다(세션 없는 닫기 - 화면 폐기 · 서버 닫기면 빈 글). 「닫힘」을 누가 했는지 가른다.
+	HandledSession string `json:"handled_session,omitempty"`
 }
 
 // Unacked 는 확인도 처리됨도 아닌가다(미확인 수 · 꼬리 줄이 세는 것).

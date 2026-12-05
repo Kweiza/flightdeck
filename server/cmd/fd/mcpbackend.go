@@ -243,6 +243,7 @@ func (b *mcpBackend) Board(ctx context.Context, project string, opt service.Boar
 		return v, fmt.Errorf("보드 응답 해석 실패: %w", uerr)
 	}
 	if deg != nil {
+		v.Notify = nil // 캐시된 셈은 낡은 「미확인 n」이다(RecentNotes 와 같은 규칙) - 다른 기기가 이미 확인한 것을 지금 수로 다시 말하지 않는다
 		return v, deg
 	}
 	return v, nil
@@ -446,7 +447,7 @@ func (b *mcpBackend) Alloc(ctx context.Context, project, counter string) (int64,
 //
 // 이 호출의 계측은 /metrics 의 `route="GET /api/v1/notices"` 로 갈라져 뜨고,
 // 파생 자체의 비용은 `flightdeck_session_card_derives_total` 이 센다.
-func (b *mcpBackend) RecentNotes(ctx context.Context, project string, limit int) (service.Notices, error) {
+func (b *mcpBackend) RecentNotes(ctx context.Context, project, session string, limit int) (service.Notices, error) {
 	if strings.TrimSpace(project) == "" {
 		return service.Notices{}, nil
 	}
@@ -454,6 +455,9 @@ func (b *mcpBackend) RecentNotes(ctx context.Context, project string, limit int)
 		limit = 20
 	}
 	path := fmt.Sprintf("/api/v1/notices?project=%s&limit=%d", urlValue(project), limit)
+	if strings.TrimSpace(session) != "" { // 꼬리 셈은 부른 세션이 조정 세션일 때만 실린다(service.NotifyTailOf)
+		path += "&session=" + urlValue(session)
+	}
 	raw, deg, err := b.read(ctx, "board", "board", path)
 	if err != nil {
 		return service.Notices{}, err

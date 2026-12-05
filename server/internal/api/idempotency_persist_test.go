@@ -324,7 +324,8 @@ func TestJudgePersistIdempotency(t *testing.T) {
 		want         bool
 		wantInReason string
 	}{
-		{http.MethodPost, "/api/v1/items", true, "PK"},
+		// REST 등록: 카드 · 알림과 같은 트랜잭션에서 서비스가 공통 표에 남긴다(service.AddAsk) - 미들웨어는 안 남긴다.
+		{http.MethodPost, "/api/v1/items", false, "한 트랜잭션에 쓴다"},
 		{http.MethodPost, "/api/v1/items/t9-a/finish", true, "추가 전용"},
 		{http.MethodPost, "/api/v1/judgments", true, "추가 전용"},
 		{http.MethodPost, "/api/v1/counters/contract_revision/next", true, "되돌릴 수 없다"},

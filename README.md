@@ -337,16 +337,25 @@ fd inbox ack 41          # acknowledge notification #41 by hand
 You rarely need the manual ack: leaving a handling trace acknowledges it - the share of the account whose session left a judgment
 (`note` · `finish`), a revision (`amend`), a claim (`pick`), a release of its own claim (`pick` leave) or a close on that card.
 When another account claims the card or anyone closes it, that is recorded separately as "handled", not acknowledged, and it leaves
-the unacknowledged count. While anything is unacknowledged, MCP and CLI reply tails carry one line, "보드 알림 미확인 n건, `fd inbox`"
-("보드 알림: 못 읽었다" when the count could not be read).
+the unacknowledged count. A claim not bound to an account (a shared token, say) leaves other accounts' notifications alone - it
+cannot tell who took the card. While anything is unacknowledged, MCP and CLI reply tails carry one line, "보드 알림 미확인 n건,
+`fd inbox`" ("보드 알림: 못 읽었다" when the count could not be read). That line only goes to a coordinator session a person launched
+(Claude Code opened in a terminal - the launch record the SessionStart hook writes); unattended sessions such as `claude -p` or SDK
+workers never get it, and neither does a reply served from the cache while the server is unreachable.
 
 - Notifications belong to an account, so only an account device token (`fd login`) reads them. On a shared-token or no-auth
-  ledger it is 403 `notification_forbidden` and the tail has no line.
+  ledger the server answers 403 `notification_forbidden` (before looking at the idempotency key, body or query), `fd inbox` ends
+  with 2 and one line, "계정 없는 원장 - … 보드 수신함(/api/inbox)을 읽어라" (an accountless ledger - read the board inbox), and the
+  tail has no line.
 - When the server is unreachable it fails instead of showing a cache - so a stale "0 unacknowledged" never hides new work. A
   manual ack is not queued for later either.
 - Against an old server that does not know this, it ends with 2 and "이 서버는 fd inbox 를 모른다(옛 판) - 보드 수신함(/api/inbox)을
   읽어라" (read the board inbox instead).
 - In this version the ledger only records. The doorbell that wakes a session is still rung by the board (`board/`).
+- A new card made without a session (a person's `fd add`, REST `POST /api/v1/items`) gets its first 201 again when the same key
+  is retried, even after a server restart - the first reply is stored in the same transaction as the card and its notification.
+  An `fd add` run inside a session that cannot open that session (`--cc-session` or a session environment is present) sends no
+  card and ends with 1, so it is never announced as a person's sessionless new card.
 - REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
   `POST /api/v1/notifications/{id}/ack`, and the new inbox `GET /api/v1/inbox?project=P&view=notifications`. `/api/v1/inbox`
   without the marker keeps its old reply (the board reads it).
@@ -1875,7 +1884,9 @@ switched the selection file on), go back to the old version with "Stopped before
 - **Recovery happens inside Postgres.** If an upgrade breaks and the server does not start, `fdc run --rm --no-deps migrate
   migrate --rollback` picks the pre-upgrade dump (`fd-<ledger>-from<version>-<time>.dump`) and prints a restore script (it
   does not overwrite the live database - stop the server, and a person runs it). For any other accident, restore the whole
-  database from a daily dump (the restore in "Daily dumps of a Postgres ledger").
+  database from a daily dump (the restore in "Daily dumps of a Postgres ledger"). After going back to a dump from before
+  version 29 and raising again, notification numbers start from 1 again - drop the old numbers you saw before the restore
+  (`fd inbox ack <number>`, the # on screen), since they would hit new notifications.
 - **Going back to the old plugin version** opens the same Postgres ledger: in the old version's directory
   (the installed plugin), `fdc up -d --build` with the same selection file. If that directory's `compose.yaml` has no fixed-name
   network (`<deployment name>-net` - a build from before that network), that build joins the version directory's default network
@@ -1905,9 +1916,9 @@ switched the selection file on), go back to the old version with "Stopped before
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
   version 30 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 29 for an old version that
   knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 30 only works while all three launch-record columns are
-  empty - once any Claude Code session has opened on this version (the SessionStart hook records the launch) they are filled and it stops without changing anything (they are
-  not cleared automatically - the way back is `--rollback` to the dump taken before the upgrade). Lowering version 29 only works
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 30 first clears the three
+  launch-record columns in the same transaction - they are a 24-hour observation, so all that is lost is who would receive an
+  "ask" card in that window, and after raising again the next SessionStart writes them back. Lowering version 29 only works
   while both notification tables are empty and **no notification number was ever issued** - even if deleting cards removed every
   notification, it stops once a number was issued (lowering and raising again would hand out the same numbers, so an old
   `fd inbox ack <number>` would hit a new notification). The refusal names the dump way back. Version 28 and 29 binaries do not

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -12,7 +13,41 @@ import (
 //   - GET  /api/v1/notifications?project&state=unacked|all&limit&before: 주체 계정의 알림 한 쪽(번호 내림, before 는 배타 경계).
 //   - GET  /api/v1/notifications/{id}: 하나. 남의 알림 · 없는 알림은 둘 다 404 다.
 //   - POST /api/v1/notifications/{id}/ack: 손 확인(어느 기기든 - 계정의 것이다). 이미 확인 · 처리됨이면 unchanged.
-// ★ 인가가 질의 · 경로 해석보다 먼저다(requireNotifications) - 못 쓰는 주체는 늘 403 을 받아 400 · 404 로 무엇도 가늠하지 못한다.
+// ★ 인가가 멱등 · 본문 · 질의 · 경로 해석보다 먼저다(withNotifyGate - 게이트 바로 뒤의 미들웨어) - 못 쓰는 주체는 늘 403 을 받아
+// 400 · 413 · 404 로 무엇도 가늠하지 못한다. 핸들러의 requireNotifications 는 같은 판정의 둘째 방어다.
+
+// withNotifyGate 는 알림 원장의 새 표면(NotifySurface)에 공통 인가(service.CanUseNotifications)를 건다 - 멱등 키 · 본문 상한 · URL ·
+// 질의 · 경로 검사보다 먼저다. 표지 없는 옛 수신함은 건드리지 않는다(옛 보드 · 훅의 옛 인가 그대로).
+func (s *server) withNotifyGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if NotifySurface(r.URL.EscapedPath(), r.URL.RawQuery) && !s.requireNotifications(w, r) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// NotifySurface 는 요청이 알림 원장의 새 표면인가다: /api/v1/notifications 아래 전부, 그리고 view 키가 있는 /api/v1/inbox. 순수 함수다.
+// 경로는 mux 와 같이 이스케이프된 꼴을 마디로 나눠 마디만 푼다(pathSegments). view 키는 질의를 엄격히 못 읽어도 찾는다 - 깨진 질의의
+// 400 이 인가 앞에 나가지 않게(키 이름만 보고, 값은 핸들러가 잰다).
+func NotifySurface(escapedPath, rawQuery string) bool {
+	seg := pathSegments(escapedPath)
+	switch {
+	case len(seg) >= 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "notifications":
+		return true
+	case len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "inbox":
+		for _, part := range strings.FieldsFunc(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+			k, _, _ := strings.Cut(part, "=")
+			if u, err := url.QueryUnescape(k); err == nil {
+				k = u
+			}
+			if k == "view" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // requireNotifications 는 알림 표면의 인가다. 거절이면 응답을 쓰고 거짓이다.
 func (s *server) requireNotifications(w http.ResponseWriter, r *http.Request) bool {
@@ -27,13 +62,25 @@ func (s *server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 	if !s.requireNotifications(w, r) {
 		return
 	}
-	q := r.URL.Query()
+	// ★ 질의는 엄격히 읽는다(새 수신함과 같은 꼴) - r.URL.Query() 는 깨진 쌍을 말없이 버려, 깨진 project 가 「모든 프로젝트」로, 깨진
+	//   before 가 첫 쪽으로 바뀐다. 해석 못 한 질의 · 같은 인자 둘은 400 bad_query 다.
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, r, badRequest("bad_query", "질의 문자열을 해석할 수 없다(깨진 퍼센트 인코딩 · ';' 등)", notifyQueryGuide))
+		return
+	}
+	for _, k := range []string{"project", "state", "limit", "before"} {
+		if len(q[k]) > 1 {
+			s.writeError(w, r, badRequest("bad_query", "질의 인자 "+k+" 가 둘 이상이다", notifyQueryGuide))
+			return
+		}
+	}
 	in := service.NotifyListQuery{Project: q.Get("project"), State: q.Get("state")}
-	limit, ok := s.intQuery(w, r, "limit")
+	limit, ok := s.intQuery(w, r, q, "limit")
 	if !ok {
 		return
 	}
-	if in.Before, ok = s.intQuery(w, r, "before"); !ok {
+	if in.Before, ok = s.intQuery(w, r, q, "before"); !ok {
 		return
 	}
 	in.Limit = int(min(max(limit, -1), service.NotifyListMax+1)) // 범위 판정은 서비스가 한다(넘친 값을 접지 않고 거절)
@@ -45,16 +92,17 @@ func (s *server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 	s.writeJSON(w, r, http.StatusOK, out)
 }
 
-// intQuery 는 정수 질의 인자 하나다(없으면 0). 정수가 아니면 400 bad_query 를 쓰고 거짓이다.
-func (s *server) intQuery(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
-	raw := strings.TrimSpace(r.URL.Query().Get(name))
+const notifyQueryGuide = "state=unacked|all, limit 은 1 이상 200 이하, before 는 받은 next 값을 그대로 실어라. 인자마다 한 번, 퍼센트 인코딩해 보내라."
+
+// intQuery 는 해석한 질의 q 의 정수 인자 하나다(없으면 0). 정수가 아니면 400 bad_query 를 쓰고 거짓이다.
+func (s *server) intQuery(w http.ResponseWriter, r *http.Request, q url.Values, name string) (int64, bool) {
+	raw := strings.TrimSpace(q.Get(name))
 	if raw == "" {
 		return 0, true
 	}
 	v, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		s.writeError(w, r, badRequest("bad_query", "질의 인자 "+name+" 가 정수가 아니다",
-			"limit 은 1 이상 200 이하, before 는 받은 next 값을 그대로 실어라."))
+		s.writeError(w, r, badRequest("bad_query", "질의 인자 "+name+" 가 정수가 아니다", notifyQueryGuide))
 		return 0, false
 	}
 	return v, true

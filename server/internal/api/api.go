@@ -499,6 +499,7 @@ func (s *server) routes() *http.ServeMux {
 //	  rateLimit — 429. 로그 줄 없음(초과 트래픽이 그대로 로그 증폭이 된다)
 //	    auth    — 401(원장 장애는 503). 로그 줄 없음. 통과한 주체를 ctx 에 싣는다
 //	      accessLog — 여기서부터 "게이트를 통과한 요청"이다. 1건당 1줄
+//	       notifyGate — 403. 알림 원장의 새 표면(NotifySurface)은 계정 기기 토큰만 - 멱등 키 · 본문 · URL · 질의 검사보다 먼저다
 //	        screenWrite — 403. 화면 폼의 출처와 주체(브라우저 주체만 - auth.JudgeScreenWriter)를 대조하고 쿼리 키를 헤더로 올린다
 //	          nulGate   — URL(경로 · 질의)의 NUL 을 400 으로(nul.go)
 //	            idempotency — 쓰기 재시도를 같은 결과로 접는다
@@ -510,7 +511,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withSecretPaths(s.withScreenHeaders(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenWrite(s.withURLGate(s.withIdempotency(s.withRecover(s.withRelativeLocation(h)))))))))))))
+	return s.withSecretPaths(s.withScreenHeaders(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withIdempotency(s.withRecover(s.withRelativeLocation(h))))))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.

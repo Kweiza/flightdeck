@@ -49,16 +49,15 @@ func TestAddWithMissingParentWritesNothingAndSameKeyLaterSucceeds(t *testing.T) 
 	if after := e.addParentCounts(); after != before {
 		t.Fatalf("거절한 add 가 원장을 바꿨다(항목 · 선행 · 이벤트 · 멱등): %v → %v", before, after)
 	}
-	// 대조: 부모 아닌 거절(빈 제목 - 꼴 400)은 멱등 행을 남긴다 - 위 단정이 멱등 표를 실제로 재고 있다.
-	w = e.do(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "x", "title": " ", "body": "b"}, withKey("add-x"))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("대조 400: %d %s", w.Code, w.Body.String())
+	// 대조: 같은 라우트의 성공은 등록과 같은 트랜잭션에서 멱등 행을 남긴다 - 위 단정이 멱등 표를 실제로 재고 있다.
+	w = e.do(http.MethodPost, "/api/v1/items", addBody("mom", nil), withKey("add-mom"))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("부모 만들기(대조): %d %s", w.Code, w.Body.String())
 	}
 	if got := e.addParentCounts(); got[3] != before[3]+1 {
-		t.Fatalf("대조 400 뒤 멱등 행 %d → %d(하나 늘어야 한다 - 0 이면 위 단정이 헛돈다)", before[3], got[3])
+		t.Fatalf("대조 201 뒤 멱등 행 %d → %d(하나 늘어야 한다 - 0 이면 위 단정이 헛돈다)", before[3], got[3])
 	}
 
-	e.okBody(t, e.write(http.MethodPost, "/api/v1/items", addBody("mom", nil)), "부모 만들기")
 	w = e.do(http.MethodPost, "/api/v1/items", body, withKey("add-kid-1"))
 	if w.Code != http.StatusCreated || w.Header().Get("Idempotency-Replayed") == "true" {
 		t.Fatalf("부모를 만든 뒤 같은 키: %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())

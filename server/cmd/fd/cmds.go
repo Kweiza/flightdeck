@@ -493,11 +493,13 @@ func (a *App) runAdd(ctx context.Context, args []string, out io.Writer) int {
 		}
 	}
 	sess, serr := a.sessionID(ctx, *session)
-	// ★ 부모를 실은 등록이 --cc-session 으로 댄 세션을 못 열었으면(거절 · 오류) 등록을 보내지 않는다. 빈 세션으로 보내면 「댄 세션」이
-	//   「세션 없는 쓰기」로 바뀌어 세션 몫 관문(세션 범위 · 기기)을 건너뛴다. 부모 없는 등록은 옛 동작 그대로다. 까닭은 상태 · 알려진
-	//   코드만 싣는다(diagOf - 앞단이 되비친 본문을 옮기지 않는다).
-	if serr != nil && parent != nil && strings.TrimSpace(*session) != "" {
-		fmt.Fprintln(out, "항목을 만들지 않았다(등록 POST 0): --cc-session 의 세션을 열지 못했다("+diagOf(serr)+") - fd doctor 로 본 뒤 다시 불러라")
+	// ★ 세션 축(--cc-session · 하네스 세션 환경 · 환경 부딪힘)이 있는데 세션을 못 열었으면(거절 · 오류) 등록을 보내지 않는다. 빈 세션으로
+	//   보내면 「세션의 등록」이 「세션 없는 쓰기」로 바뀌어 세션 몫 관문(세션 범위 · 기기)을 건너뛰고, 서버는 그것을 사람이 만든 새 카드로
+	//   알린다(알림 원장의 add). 세션 축이 없는 등록(세션 밖의 사람 셸)만 세션 없이 보낸다. 까닭은 상태 · 알려진 코드만 싣는다(diagOf -
+	//   앞단이 되비친 본문을 옮기지 않는다).
+	if serr != nil && a.hasSessionAxis(*session) {
+		fmt.Fprintln(out, "항목을 만들지 않았다(등록 POST 0): 이 세션(--cc-session · 세션 환경)을 열지 못했다("+diagOf(serr)+
+			") - 세션 없는 사람 카드로 보내지 않는다. fd doctor 로 본 뒤 다시 불러라")
 		return 1
 	}
 	a.cli.Session = sess
@@ -1952,6 +1954,16 @@ func (a *App) leaveClaim(ctx context.Context, fromFlag, project string, itemIDs 
 	fmt.Fprintln(out, mcpsrv.RenderLeave(lr))
 	a.printTail(ctx, out)
 	return 0
+}
+
+// hasSessionAxis 는 이 실행에 세션 축이 있는가다: FD_SESSION · --cc-session · 하네스 세션 환경 가운데 하나가 찼거나, 환경이 둘 이상
+// 차 부딪혔다(sessionAxis 의 사유). 없으면 세션 밖의 실행이다(사람 셸).
+func (a *App) hasSessionAxis(fromFlag string) bool {
+	if v, ok := a.env("FD_SESSION"); ok && strings.TrimSpace(v) != "" {
+		return true
+	}
+	cc, why := a.sessionAxis(fromFlag, "이 명령")
+	return cc != "" || why != ""
 }
 
 func (a *App) sessionID(ctx context.Context, fromFlag string) (string, error) {

@@ -42,6 +42,9 @@ const (
 	// replayItemParent 는 카드의 부모 바꾸기다. 고정과 같은 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의 재시도는 서비스가 지금
 	// 계정 · 세션 관문을 지난 뒤 첫 응답 바이트를 낸다.
 	replayItemParent
+	// replayItemAdd 는 REST 등록이다(POST /api/v1/items). 보드의 새 카드와 같은 업무 트랜잭션 멱등이다(txLedgerRule, service.AddAsk) -
+	// 같은 키의 재시도는 서비스가 지금 주체 · 세션 관문을 지난 뒤 첫 응답 바이트를 낸다.
+	replayItemAdd
 	// replayUIAdd 는 서버 보드의 새 카드다(/ui/add). 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의 재시도는 서비스가 지금 주체 관문
 	// (requireWriterAs)을 지난 뒤 첫 응답 바이트를 낸다.
 	replayUIAdd
@@ -65,6 +68,8 @@ const (
 	subprojectWritePattern = "POST /api/v1/projects/{id}/subprojects"
 	// subprojectPinPattern 은 카드 고정 라우트다(replaySubprojectPin).
 	subprojectPinPattern = "POST /api/v1/items/{id}/subproject"
+	// itemAddPattern 은 REST 등록 라우트다(replayItemAdd).
+	itemAddPattern = "POST /api/v1/items"
 	// itemParentPattern 은 카드 부모 라우트다(replayItemParent).
 	itemParentPattern = "POST /api/v1/items/{id}/parent"
 )
@@ -84,6 +89,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayNeedsHumanAct
 	case uiAddPattern:
 		return replayUIAdd
+	case itemAddPattern:
+		return replayItemAdd
 	case uiReclaimPattern, uiLaneReleasePattern, uiDropPattern:
 		return replayUIRecover
 	case uiParentPattern:
@@ -109,12 +116,11 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 // replayAuthorized 는 재생 앞에서 그 쓰기의 인가를 지금 주체로 다시 잰다 - 처음 처리의 쓰기 Tx 가 쓰는 것과 같은 판정이다
 // (auth.RequireAdmin · JudgeRevokeDevice). 강등 · 끄기 뒤의 같은 키가 옛 성공을 받지 못하게. 거절이면 그 응답을 쓰고 거짓이다.
 //
-// status · recorded 는 저장된 응답이다. assign 은 그 응답이 성공일 때만 재고(거절의 재생은 쓰기가 아니다), 처음 처리가 본 담당자(응답의
-// before)로 판정한다 - service.AuthorizeAssign.
+// status 는 저장된 응답의 상태다. 업무 트랜잭션 멱등 라우트(assign · 사람 동작 · 고정 …)는 여기 닿지 않고, 닿으면 닫히는 쪽이다
+// (assign 은 성공 재생을 거절한다 - 재생 판정은 서비스의 업무 트랜잭션 한 벌이다).
 //
 // rule 은 이 요청의 라우트 종류다(routeRule - 멱등 저장 판정 KeepIdemResponse 와 같은 값).
-func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule replayRule, p auth.Principal, body []byte, status int,
-	recorded []byte) bool {
+func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule replayRule, p auth.Principal, body []byte, status int) bool {
 	switch rule {
 	case replayNeedsAdmin:
 		if err := auth.RequireAdmin(p); err != nil {
@@ -141,23 +147,22 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 			return false
 		}
 	case replayNeedsAssign:
-		// 이 라우트의 응답도 멱등 표에 안 남아(업무 트랜잭션 멱등) 여기 닿지 않는다. 닿으면(판정이 바뀐 판) 처음 처리가 본 담당자로 다시 잰다.
+		// 이 라우트의 응답은 멱등 표에 안 남아(업무 트랜잭션 멱등 - 재생 판정은 service.authorizeAssignReplay 한 벌) 여기 닿지 않는다. 닿으면
+		// (판정이 바뀐 판) 성공의 재생을 거절한다 - 닫히는 쪽이다. 재생 판정을 두 벌 두지 않는다.
 		if status < 200 || status >= 300 {
 			return true
 		}
-		in, ok := replayAssignInput(r, body) // 못 읽는 본문은 처음 처리 때 400 이었다 - 빈 프로젝트로 재면 없음(404)이다
-		if !ok {
-			s.fail(w, r, &service.AssignForbiddenError{Reason: "재생할 항목을 경로에서 못 읽었다"})
-			return false
+		s.fail(w, r, &service.AssignForbiddenError{Reason: "담당자 바꾸기의 재생은 업무 트랜잭션이 한다 - 미들웨어 기록의 성공은 내주지 않는다"})
+		return false
+	case replayItemAdd:
+		// 이 라우트의 응답은 멱등 표에 안 남아(업무 트랜잭션 멱등) 여기 닿지 않는다. 닿으면(판정이 바뀐 판) 성공의 재생을 거절한다 - 닫히는 쪽이다.
+		if status < 200 || status >= 300 {
+			return true
 		}
-		var done struct {
-			Before string `json:"before"`
-		}
-		_ = json.Unmarshal(recorded, &done) // 못 읽으면 before 가 비어 넘기기 갈래가 닫힌다(관리자 · 소유자만 통과)
-		if err := s.svc.AuthorizeAssign(r.Context(), in.Project, in.ItemID, done.Before); err != nil {
-			s.fail(w, r, err)
-			return false
-		}
+		s.writeError(w, r, Classified{Status: http.StatusConflict, Code: "idempotency_conflict",
+			Message:  "등록의 재생은 업무 트랜잭션이 한다 - 미들웨어 기록의 성공은 내주지 않는다",
+			Guidance: "새 키로 다시 등록하기 전에 fd show 로 카드가 있는지 봐라."})
+		return false
 	case replayNeedsHumanAct:
 		// 이 라우트의 응답은 멱등 표에 안 남아(KeepIdemResponse - 업무 트랜잭션 멱등) 여기 닿지 않는다. 닿으면(판정이 바뀐 판) 처음 처리와
 		// 같은 인가를 지금 주체 · 지금 담당자로 다시 잰다 - 닫히는 쪽이다.
@@ -207,17 +212,6 @@ func replayActInput(r *http.Request, body []byte) (service.HumanActInput, bool) 
 	}
 	id, ok := PatternValue(itemActPattern, r.URL.EscapedPath(), "id")
 	return b.actRequest.input(id), ok
-}
-
-// replayAssignInput 은 재생할 담당자 바꾸기의 입력이다(replayActInput 과 같은 규칙 - 화면은 본문의 id, REST 는 경로의 id).
-func replayAssignInput(r *http.Request, body []byte) (service.AssignInput, bool) {
-	var b uiAssignRequest
-	_ = json.Unmarshal(body, &b)
-	if r.URL.Path == uiAssignPath {
-		return b.input(b.ID), true
-	}
-	id, ok := PatternValue(itemAssignPattern, r.URL.EscapedPath(), "id")
-	return b.assignRequest.input(id), ok
 }
 
 // routeRule 은 mux 가 이 요청에 실제로 고른 라우트의 종류다(ReplayRule). 멱등 미들웨어가 한 번 재서 재생의 재인가(replayAuthorized)와

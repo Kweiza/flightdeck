@@ -227,7 +227,7 @@ func (b *landSpyBackend) Land(ctx context.Context, in service.LandInput) (servic
 	return service.LandResult{State: "turn", RowID: 1}, nil
 }
 
-func (b *landSpyBackend) RecentNotes(context.Context, string, int) (service.Notices, error) {
+func (b *landSpyBackend) RecentNotes(context.Context, string, string, int) (service.Notices, error) {
 	return service.Notices{}, nil
 }
 

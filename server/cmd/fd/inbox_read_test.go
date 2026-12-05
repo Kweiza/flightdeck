@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,8 +71,11 @@ func TestInboxSeam(t *testing.T) {
 	if code, out = h.runEnv(asOwner, "", "inbox", "ack", "999999"); code != 1 || !strings.Contains(out, "404 not_found") {
 		t.Fatalf("없는 알림 ack rc=%d:\n%s", code, out)
 	}
-	if code, out = h.run("", "inbox"); code != 1 || !strings.Contains(out, "수신함을 못 읽었다: 403 notification_forbidden") {
-		t.Fatalf("공용 토큰 fd inbox rc=%d:\n%s", code, out)
+	// 계정 없는 원장(공용 토큰): 알림 표면의 403 은 막다른 오류 줄이 아니라 보드 수신함을 대는 한 줄이다(종료 2 - P10).
+	for _, args := range [][]string{{"inbox"}, {"inbox", "ack", fmt.Sprint(id)}} {
+		if code, out = h.run("", args...); code != 2 || strings.TrimSpace(out) != accountlessInbox {
+			t.Fatalf("공용 토큰 fd %v rc=%d:\n%s", args, code, out)
+		}
 	}
 	for _, args := range [][]string{{"inbox", "ack"}, {"inbox", "ack", "x"}, {"inbox", "extra"}} {
 		if code, out := h.runEnv(asOwner, "", args...); code != 2 {
@@ -134,6 +138,18 @@ func TestParseInboxResponseVerdicts(t *testing.T) {
 		{strings.Replace(full, `,"returned":[]`, ``, 1), inboxMalformed},
 		{strings.Replace(full, `"items":[]`, `"items":null`, 1), inboxMalformed},
 		{strings.Replace(full, `,"human_notes":[]`, `,"human_notes":{}`, 1), inboxMalformed},
+		// 판 2 의 필수 칸은 있고 꼴이 맞아야 한다(P8): 없는 칸 · 다른 타입 · 미확인 수가 실린 줄보다 작은 응답은 형식 오류다.
+		{strings.Replace(full, `"project":"p",`, ``, 1), inboxMalformed},
+		{strings.Replace(full, `"project":"p"`, `"project":7`, 1), inboxMalformed},
+		{strings.Replace(full, `"at":"2026-01-01T00:00:00Z",`, ``, 1), inboxMalformed},
+		{strings.Replace(full, `"account":"kim"`, `"account":null`, 1), inboxMalformed},
+		{strings.Replace(full, `"version":2`, `"version":"2"`, 1), inboxMalformed},
+		{strings.Replace(full, `"unacked":0,`, ``, 1), inboxMalformed},
+		{strings.Replace(full, `"unacked":0`, `"unacked":"0"`, 1), inboxMalformed},
+		{strings.Replace(full, `"notifications":{"unacked":0,"items":[]}`, `"notifications":null`, 1), inboxMalformed},
+		{strings.Replace(full, `"unacked":0,"items":[]`, `"unacked":0,"items":[{"id":1,"item":"x"}]`, 1), inboxMalformed},
+		{strings.Replace(full, `"unacked":0,"items":[]`, `"unacked":1,"items":[{"id":1,"item":"x"}]`, 1), inboxNew},
+		{strings.Replace(full, `"unacked":0,"items":[]`, `"unacked":5,"items":[{"id":1,"item":"x"}]`, 1), inboxNew},
 	} {
 		if _, got := ParseInboxResponse([]byte(c.raw)); got != c.want {
 			t.Errorf("%s → %v (기대 %v)", c.raw, got, c.want)
@@ -164,12 +180,12 @@ func TestRenderInboxAndAckLine(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	in := service.InboxNotifications{Version: 2, Project: "p", Account: "kim",
 		Notifications: service.InboxNotifyPart{Unacked: 3, Items: []model.Notification{
-			{ID: 41, Item: "card-x", Title: "제목\x1b[31m빨강\n둘째 줄", Kind: "comment", CreatedAt: now.Add(-3 * time.Minute)},
-			{ID: 40, Item: "card-y", Title: "맡김", Kind: "ask", CreatedAt: now.Add(-time.Hour)},
+			{ID: 41, Project: "p", Item: "card-x", Title: "제목\x1b[31m빨강\n둘째 줄", Kind: "comment", CreatedAt: now.Add(-3 * time.Minute)},
+			{ID: 40, Project: "p", Item: "card-y", Title: "맡김", Kind: "ask", CreatedAt: now.Add(-time.Hour)},
 		}},
-		Returned: []service.InboxReturned{{Item: "card-x", Title: "제목", HumanState: "status:human-done",
+		Returned: []service.InboxReturned{{Project: "p", Item: "card-x", Title: "제목", HumanState: "status:human-done",
 			Notes: []service.InboxHumanNote{{Body: "골랐다: A"}}}},
-		HumanNotes: []service.InboxHumanNote{{Item: "card-x", Body: "골랐다: A", At: now.Add(-2 * time.Minute)}},
+		HumanNotes: []service.InboxHumanNote{{Project: "p", Item: "card-x", Body: "골랐다: A", At: now.Add(-2 * time.Minute)}},
 	}
 	got := RenderInbox(in, now)
 	for _, want := range []string{
@@ -191,6 +207,21 @@ func TestRenderInboxAndAckLine(t *testing.T) {
 	if got := RenderInbox(service.InboxNotifications{Project: "p", Account: "kim"}, now); !strings.Contains(got, "미확인 알림 없음") {
 		t.Errorf("빈 수신함:\n%s", got)
 	}
+	// 줄 하나라도 수신함 프로젝트 밖이면(루트에서 읽어 멤버 카드가 섞였다) 모든 카드를 project/item 으로 낸다(P14) - 같은 id 를 가른다.
+	for name, mix := range map[string]func(*service.InboxNotifications){
+		"알림 줄":   func(m *service.InboxNotifications) { m.Notifications.Items[1].Project = "p/sub" },
+		"돌아온 카드": func(m *service.InboxNotifications) { m.Returned[0].Project = "p/sub" },
+		"사람 노트":  func(m *service.InboxNotifications) { m.HumanNotes[0].Project = "p/sub" },
+	} {
+		m := in
+		m.Notifications.Items = slices.Clone(in.Notifications.Items)
+		m.Returned, m.HumanNotes = slices.Clone(in.Returned), slices.Clone(in.HumanNotes)
+		mix(&m)
+		got := RenderInbox(m, now)
+		if !strings.Contains(got, "  #41 댓글 · p/card-x 「") || strings.Contains(got, " · card-x ") || strings.Contains(got, "  card-x ") {
+			t.Errorf("%s 섞임 - 좌표가 project/item 이 아니다:\n%s", name, got)
+		}
+	}
 	acked := now.Add(-2 * time.Minute)
 	for _, c := range []struct {
 		r    service.NotifyAckResult
@@ -199,8 +230,13 @@ func TestRenderInboxAndAckLine(t *testing.T) {
 		{service.NotifyAckResult{Notification: model.Notification{ID: 41}}, "알림 #41 을 확인으로 쳤다"},
 		{service.NotifyAckResult{Notification: model.Notification{ID: 41, AckedAt: &acked, AckVia: "claim"}, Unchanged: true},
 			"알림 #41 은 이미 확인됐다(pick · 2분 전)"},
+		// 처리됨 이름은 단정하지 않는다(P14): 세션 없는 닫기(화면 폐기 · 서버 닫기)는 「닫힘」, 세션의 닫기는 그렇게, 선점은 다른 계정의 것.
 		{service.NotifyAckResult{Notification: model.Notification{ID: 41, HandledAt: &acked, HandledVia: "close"}, Unchanged: true},
-			"알림 #41 은 이미 처리됐다(다른 계정의 finish · 2분 전)"},
+			"알림 #41 은 이미 처리됐다(닫힘 · 2분 전)"},
+		{service.NotifyAckResult{Notification: model.Notification{ID: 41, HandledAt: &acked, HandledVia: "close", HandledSession: "s1"},
+			Unchanged: true}, "알림 #41 은 이미 처리됐다(세션의 닫기 · 2분 전)"},
+		{service.NotifyAckResult{Notification: model.Notification{ID: 41, HandledAt: &acked, HandledVia: "claim", HandledSession: "s1"},
+			Unchanged: true}, "알림 #41 은 이미 처리됐다(다른 계정의 pick · 2분 전)"},
 	} {
 		if got := AckLine(c.r, now); got != c.want {
 			t.Errorf("%q (기대 %q)", got, c.want)

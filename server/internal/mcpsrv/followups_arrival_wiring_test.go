@@ -29,7 +29,7 @@ func (b *finishSpyBackend) Finish(context.Context, service.FinishInput) (service
 	}, nil
 }
 
-func (b *finishSpyBackend) RecentNotes(context.Context, string, int) (service.Notices, error) {
+func (b *finishSpyBackend) RecentNotes(context.Context, string, string, int) (service.Notices, error) {
 	return service.Notices{}, nil
 }
 

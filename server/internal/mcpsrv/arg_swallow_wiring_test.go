@@ -28,7 +28,7 @@ func (b *noteSpyBackend) Beat(context.Context, string, model.SignalKind, []strin
 	return nil
 }
 
-func (b *noteSpyBackend) RecentNotes(context.Context, string, int) (service.Notices, error) {
+func (b *noteSpyBackend) RecentNotes(context.Context, string, string, int) (service.Notices, error) {
 	return service.Notices{}, nil
 }
 

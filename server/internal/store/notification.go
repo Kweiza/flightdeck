@@ -40,8 +40,8 @@ const RingOutside = "outside"
 // NotifyLaunchWindow 는 사람이 맡긴 일(ask)의 받는 계정을 세우는 띄움 기록의 창이다(「24시간 안에 조정 세션을 띄운 계정」).
 const NotifyLaunchWindow = 24 * time.Hour
 
-// NotifyLaunchedMax 는 그 창의 띄움 기록 묶음(계정 · 띄운 자리 · 하네스 · attended 의 서로 다른 조합) 상한이다. 넘으면 오류로 동작째
-// 되감는다 - 일부만 보고 받는 계정을 정하거나 만든 계정 하나로 접으면 받아야 할 사람이 말없이 빠진다.
+// NotifyLaunchedMax 는 그 창의 조정 세션 띄움 기록 묶음(켜진 계정 · 띄운 자리의 서로 다른 조합 - 하네스 claude · 사람이 띄운 것만)
+// 상한이다. 넘으면 오류로 동작째 되감는다 - 일부만 보고 받는 계정을 정하거나 만든 계정 하나로 접으면 받아야 할 사람이 말없이 빠진다.
 const NotifyLaunchedMax = 1024
 
 // NotifyLaunchedOverflowError 는 띄움 기록 묶음이 상한을 넘었다는 오류다(500).
@@ -173,10 +173,13 @@ func (t *Tx) askMaterial(w NotifyWrite, paths, pin string, in *judge.NotifyInput
 		at = time.Now()
 	}
 	since := fmtTime(atStamp(at).Add(-NotifyLaunchWindow))
-	return eachRow(t.ctx, t.tx, `SELECT DISTINCT `+sessionAccountSQL+`, s.launched_rel, coalesce(s.harness, ''), s.launched_attended
-		FROM session s LEFT JOIN machine m ON m.id = s.machine_id
-		WHERE s.project = ? AND s.launched_at IS NOT NULL AND s.launched_at >= ?
-		LIMIT ?`, []any{w.Project, since, NotifyLaunchedMax + 1}, "띄움 기록", func(r *rowSet) error {
+	// ★ 조정 세션 조건(하네스 claude · 사람이 띄움 · 켜진 계정)을 상한 **앞**에 SQL 로 건다 - 무인 세션 · 계정 없는 세션이 상한을 채워
+	//   받을 사람이 몇 안 되는 프로젝트의 새 카드를 넘침으로 되감지 않게. judge.LaunchedCoordinator 는 둘째 방어로 그대로 잰다.
+	return eachRow(t.ctx, t.tx, `SELECT DISTINCT a.id, s.launched_rel, s.harness, s.launched_attended
+		FROM session s LEFT JOIN machine m ON m.id = s.machine_id JOIN account a ON a.id = `+sessionAccountSQL+`
+		WHERE s.project = ? AND s.launched_at IS NOT NULL AND s.launched_at >= ? AND s.harness = ? AND s.launched_attended
+			AND a.disabled_at IS NULL
+		LIMIT ?`, []any{w.Project, since, model.HarnessClaude, NotifyLaunchedMax + 1}, "띄움 기록", func(r *rowSet) error {
 		var acct, rel sql.NullString
 		var harness string
 		var attended sql.NullBool
@@ -192,9 +195,16 @@ func (t *Tx) askMaterial(w NotifyWrite, paths, pin string, in *judge.NotifyInput
 	})
 }
 
+// TraceBy 는 처리 흔적을 쓴 주체와 그 쓰기의 시각이다. 부르는 쪽이 그 쓰기의 행위자 · 시각을 그대로 넘긴다 - store 는 흔적의 주체를
+// ctx 에서 따로 읽지 않는다(한 쓰기에 주체 출처가 둘이면 갈린 쪽이 조용히 「묶이지 않음」이 되어 확인 대신 전부 처리됨이 된다).
+type TraceBy struct {
+	Principal auth.Principal
+	At        time.Time
+}
+
 // traceAccount 는 처리 흔적을 남긴 세션의 몫을 **확인**으로 칠 계정이다(빈 글이면 확인할 계정이 없다). 순수 함수다.
 //
-// ★ 세션 id 가 아니라 그 Tx 의 주체로 묶는다: 기기 토큰이고, 세션의 기기가 그 토큰의 기기이고, 세션의 계정이 그 토큰의 계정일 때만이다.
+// ★ 세션 id 가 아니라 그 쓰기의 주체로 묶는다: 기기 토큰이고, 세션의 기기가 그 토큰의 기기이고, 세션의 계정이 그 토큰의 계정일 때만이다.
 // 공용 토큰 · 무인증 · 화면 · 서버 안 호출은 세션 id 를 실어도 확인 0 이다 - 남의 세션 id 로 남의 알림을 확인하는 길을 막는다.
 func traceAccount(p auth.Principal, sessMachine, sessAccount string) string {
 	if p.Kind != auth.KindDevice || p.AccountID == "" || p.MachineID == "" {
@@ -207,12 +217,16 @@ func traceAccount(p auth.Principal, sessMachine, sessAccount string) string {
 }
 
 // NotifyTrace 는 세션 sessionID 가 카드 (project, itemID) 에 남긴 처리 흔적을 그 카드의 열린 알림 대상에 건다. 부르는 쪽의 쓰기 Tx
-// 안에서, 흔적을 쓴 바로 뒤에 부른다(같은 Tx 가 새로 넣는 알림보다 먼저).
-//   - ackVia(비지 않으면): 흔적을 쓴 세션의 계정 몫을 확인으로 친다 - 그 계정은 Tx 주체로 묶인 것이어야 한다(traceAccount).
-//   - handledVia(선점 · 닫기만): 다른 계정 몫을 처리됨으로 친다. 묶인 계정이 없으면(공용 토큰 · 세션 없는 화면 폐기) 열린 대상 전부다.
+// 안에서, 흔적을 쓴 바로 뒤에 부른다(같은 Tx 가 새로 넣는 알림보다 먼저). by 는 그 흔적을 쓴 주체 · 시각이다(TraceBy).
+//   - ackVia(비지 않으면): 흔적을 쓴 세션의 계정 몫을 확인으로 친다 - 그 계정은 주체로 묶인 것이어야 한다(traceAccount).
+//   - handledVia(선점 · 닫기만): 다른 계정 몫을 처리됨으로 친다. 묶인 계정이 없으면 닫기만 열린 대상 전부이고, 선점은 아무것도 안
+//     바꾼다 - 누가 맡았는지를 계정으로 못 가리는 선점(공용 토큰 · 남의 주체가 실은 세션 id)이 남의 알림을 지우지 않게.
+//
+// ★ 묶인 계정이 나오면 같은 Tx 에서 그 주체의 자격을 다시 잰다(ActorNow) - 게이트가 본 토큰이 쓰기 잠금을 기다리는 사이 철회 · 교체됐으면
+// auth.ErrActorGone 으로 흔적과 확인을 함께 되감는다(사라진 자격증명이 확인 기록을 남기지 않는다).
 //
 // 열린 대상이 없는 카드(대부분)는 색인 한 번으로 끝난다.
-func (t *Tx) NotifyTrace(project, itemID, sessionID, ackVia, handledVia string) error {
+func (t *Tx) NotifyTrace(by TraceBy, project, itemID, sessionID, ackVia, handledVia string) error {
 	if sessionID == "" && handledVia == "" {
 		return nil
 	}
@@ -235,25 +249,33 @@ func (t *Tx) NotifyTrace(project, itemID, sessionID, ackVia, handledVia string) 
 		case err != nil:
 			return fmt.Errorf("흔적 세션 조회 실패(id=%q): %w", clip(sessionID, 64), err)
 		default:
-			p, _ := auth.FromContext(t.ctx)
-			bound = traceAccount(p, machine, str(acct))
+			bound = traceAccount(by.Principal, machine, str(acct))
 		}
 	}
-	at := fmtTime(nowStamp())
+	at := by.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if bound != "" {
+		if _, err := t.ActorNow(by.Principal, at); err != nil {
+			return err
+		}
+	}
+	stamp := fmtTime(atStamp(at))
 	if bound != "" && ackVia != "" {
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE notification_target SET acked_at = ?, ack_via = ?, acked_session = ?
 			WHERE project = ? AND item_id = ? AND account_id = ? AND acked_at IS NULL AND handled_at IS NULL`,
-			at, ackVia, sessionID, project, itemID, bound); err != nil {
+			stamp, ackVia, sessionID, project, itemID, bound); err != nil {
 			return fmt.Errorf("알림 확인 실패(project=%q id=%q): %w", clip(project, 64), clip(itemID, 64), err)
 		}
 	}
-	if handledVia == "" {
+	if handledVia == "" || (bound == "" && handledVia != HandledClose) {
 		return nil
 	}
 	q := `UPDATE notification_target SET handled_at = ?, handled_via = ?, handled_session = ?
 		WHERE project = ? AND item_id = ? AND acked_at IS NULL AND handled_at IS NULL`
-	args := []any{at, handledVia, nullStr(sessionID), project, itemID}
-	if bound != "" { // 묶인 계정이 없으면 조건을 문장에서 뺀다 - `account_id <> NULL` 은 아무 행도 안 잡는다
+	args := []any{stamp, handledVia, nullStr(sessionID), project, itemID}
+	if bound != "" { // 묶인 계정이 없으면(닫기만 여기 온다) 조건을 문장에서 뺀다 - `account_id <> NULL` 은 아무 행도 안 잡는다
 		q += ` AND account_id <> ?`
 		args = append(args, bound)
 	}
@@ -272,8 +294,13 @@ type NotifyQuery struct {
 	Limit    int
 }
 
-const notificationCols = `n.id, n.project, n.item_id, coalesce(i.title, ''), n.kind, n.rule, coalesce(a.login, ''), n.created_at,
-	coalesce(n.judgment_id, ''), t.acked_at, coalesce(t.ack_via, ''), t.handled_at, coalesce(t.handled_via, '')`
+// NotifyTitleRunes 는 알림 목록 · 하나에 싣는 카드 제목의 룬 상한이다 - 행 수 상한과 짝으로 응답 크기를 묶는다(긴 제목의 카드에 알림이
+// 쌓여도 한 쪽이 클라이언트 읽기 한도를 안 넘게). 자르기는 조회 문장에서 한다(목록 · 하나 · 손 확인 응답이 같은 문장을 쓴다).
+const NotifyTitleRunes = 120
+
+var notificationCols = `n.id, n.project, n.item_id, coalesce(left(i.title, ` + fmt.Sprint(NotifyTitleRunes) + `), ''), n.kind, n.rule,
+	coalesce(a.login, ''), n.created_at, coalesce(n.judgment_id, ''), t.acked_at, coalesce(t.ack_via, ''), t.handled_at,
+	coalesce(t.handled_via, ''), coalesce(t.handled_session, '')`
 
 const notificationFrom = ` FROM notification_target t JOIN notification n ON n.id = t.notification_id
 	LEFT JOIN item i ON i.project = n.project AND i.id = n.item_id LEFT JOIN account a ON a.id = n.actor`
@@ -283,7 +310,7 @@ func scanNotification(sc interface{ Scan(...any) error }) (model.Notification, e
 	var created string
 	var acked, handled sql.NullString
 	if err := sc.Scan(&n.ID, &n.Project, &n.Item, &n.Title, &n.Kind, &n.Rule, &n.Actor, &created, &n.JudgmentID,
-		&acked, &n.AckVia, &handled, &n.HandledVia); err != nil {
+		&acked, &n.AckVia, &handled, &n.HandledVia, &n.HandledSession); err != nil {
 		return n, err
 	}
 	var err error
@@ -396,4 +423,129 @@ func AccountLoginIn(ctx context.Context, r Reader, id string) (string, error) {
 		return "", fmt.Errorf("계정 조회 실패(id=%q): %w", clip(id, 64), err)
 	}
 	return login, nil
+}
+
+// 새 수신함(view=notifications)의 사람 쪽 읽기. 셋 다 필요한 행만 SQL 에서 상한까지 읽는다(카드 전체 · 선행 · 링크 전체를 안 읽는다).
+// 사람 노트는 board.IsHumanNote 와 같은 조건(세션 없음 · 제목 머리 mark)이고, 카드 좌표는 링크의 COALESCE(target_project,
+// judgment.project) 다 - 옮긴 카드의 옛 노트가 옛 좌표에 다시 선 같은 id 카드의 노트로 읽히지 않는다(범위도 그 좌표로 건다).
+
+// HumanNoteRow 는 카드 하나에 걸린 사람 노트 하나다(Project · Item 은 링크의 좌표).
+type HumanNoteRow struct {
+	Project, Item string
+	Judgment      model.Judgment
+}
+
+// ReturnedCard 는 사람 차례에서 돌아왔을 수 있는 열린 카드 하나다(돌아왔는가의 판정은 부르는 쪽 - board.HumanState).
+type ReturnedCard struct {
+	Project, Item, Title string
+	Labels               []string
+}
+
+const humanNoteCols = `j.id, j.project, j.session_id, j.at, j.kind, j.title, j.body, j.supersedes`
+
+// withExtra 는 판단 칸(scanJudgment) 뒤에 더 읽을 칸을 붙이는 스캐너다.
+type withExtra struct {
+	rs    *rowSet
+	extra []any
+}
+
+func (w withExtra) Scan(dst ...any) error { return w.rs.Scan(append(dst, w.extra...)...) }
+
+// inList 는 `(?, ?, …)` 와 그 값이다.
+func inList(vs []string) (string, []any) {
+	args := make([]any, len(vs))
+	for i, v := range vs {
+		args[i] = v
+	}
+	return `(?` + strings.Repeat(`, ?`, len(vs)-1) + `)`, args
+}
+
+// RecentHumanNotesIn 은 범위 projects 의 카드에 걸린 사람 노트의 최신 limit 개다(때 내림, 같으면 id 내림 - 원장 정렬). 노트가 범위 안
+// 카드 여럿에 걸렸으면 좌표는 그 가운데 (프로젝트, id) 순 첫 카드다. projects 가 비면 빈 결과다.
+func RecentHumanNotesIn(ctx context.Context, r Reader, projects []string, mark string, limit int) ([]HumanNoteRow, error) {
+	out := []HumanNoteRow{}
+	if len(projects) == 0 {
+		return out, nil
+	}
+	in, args := inList(projects)
+	q := `SELECT ` + humanNoteCols + `, c.project, c.item FROM judgment j
+		JOIN LATERAL (SELECT COALESCE(l.target_project, j.project) AS project, l.target_id AS item FROM judgment_link l
+			WHERE l.judgment_id = j.id AND l.target_kind = 'item' AND COALESCE(l.target_project, j.project) IN ` + in + `
+			ORDER BY 1, 2 LIMIT 1) c ON true
+		WHERE j.session_id IS NULL AND left(j.title, char_length(?)) = ?
+		ORDER BY j.at DESC, j.id DESC LIMIT ?`
+	args = append(args, mark, mark, limit)
+	err := eachRow(ctx, r, q, args, "최근 사람 노트", func(rs *rowSet) error {
+		var row HumanNoteRow
+		j, err := scanJudgment(withExtra{rs: rs, extra: []any{&row.Project, &row.Item}})
+		if err != nil {
+			return err
+		}
+		row.Judgment = j
+		out = append(out, row)
+		return nil
+	})
+	return out, err
+}
+
+// HumanNotesOfCard 는 카드 (project, item) 에 걸린 사람 노트의 최신 limit 개다(같은 정렬).
+func HumanNotesOfCard(ctx context.Context, r Reader, project, item, mark string, limit int) ([]model.Judgment, error) {
+	out := []model.Judgment{}
+	err := eachRow(ctx, r, `SELECT `+humanNoteCols+` FROM judgment j JOIN judgment_link jl ON jl.judgment_id = j.id
+		WHERE `+itemJudgmentWhere+` AND jl.target_id = ? AND j.session_id IS NULL AND left(j.title, char_length(?)) = ?
+		ORDER BY j.at DESC, j.id DESC LIMIT ?`, []any{project, item, mark, mark, limit}, "카드의 사람 노트", func(rs *rowSet) error {
+		j, err := scanJudgment(rs)
+		if err != nil {
+			return err
+		}
+		out = append(out, j)
+		return nil
+	})
+	return out, err
+}
+
+// ReturnedCardsIn 은 범위 projects 의 열린 카드 가운데 사람 상태 꼬리표(labels - 두 철자, 원소 비교 fd_labels_have)가 있는 것의 최근
+// (만든 때 내림, 같으면 id 내림) limit 장이다. 제목은 NotifyTitleRunes 로 자른다. projects 가 비면 빈 결과다.
+func ReturnedCardsIn(ctx context.Context, r Reader, projects, labels []string, limit int) ([]ReturnedCard, error) {
+	out := []ReturnedCard{}
+	if len(projects) == 0 || len(labels) == 0 {
+		return out, nil
+	}
+	in, args := inList(projects)
+	has := make([]string, len(labels))
+	for i, l := range labels {
+		has[i] = `fd_labels_have(i.labels, ?)`
+		args = append(args, l)
+	}
+	args = append(args, limit)
+	err := eachRow(ctx, r, `SELECT i.project, i.id, left(i.title, `+fmt.Sprint(NotifyTitleRunes)+`), i.labels FROM item i
+		WHERE i.project IN `+in+` AND i.state IN ('open', 'claimed') AND (`+strings.Join(has, ` OR `)+`)
+		ORDER BY i.created_at DESC, i.id DESC LIMIT ?`, args, "돌아온 카드", func(rs *rowSet) error {
+		var c ReturnedCard
+		var raw string
+		if err := rs.Scan(&c.Project, &c.Item, &c.Title, &raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &c.Labels); err != nil {
+			return fmt.Errorf("항목 labels 해석 실패(project=%q id=%q): %w", clip(c.Project, 64), clip(c.Item, 64), err)
+		}
+		out = append(out, c)
+		return nil
+	})
+	return out, err
+}
+
+// LaunchedSessionIn 은 세션 id 의 기기와 띄움 기록(하네스 · launched_attended)이다(꼬리 줄을 실을 세션인가 - judge.LaunchedCoordinator 의
+// 재료). 없는 세션은 found 가 거짓이다.
+func LaunchedSessionIn(ctx context.Context, r Reader, id string) (machine, harness string, attended *bool, found bool, err error) {
+	var h sql.NullString
+	var att sql.NullBool
+	err = r.QueryRowContext(ctx, `SELECT machine_id, harness, launched_attended FROM session WHERE id = ?`, id).Scan(&machine, &h, &att)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", "", nil, false, nil
+	case err != nil:
+		return "", "", nil, false, fmt.Errorf("세션 띄움 기록 조회 실패(id=%q): %w", clip(id, 64), err)
+	}
+	return machine, str(h), boolPtrOf(att), true, nil
 }

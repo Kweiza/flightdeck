@@ -444,7 +444,7 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 				}
 			}
 			// 화면 밖의 관리자 쓰기와 기기 철회도 처음 처리와 같은 인가를 지금 주체로 다시 잰다(replayAuthorized).
-			if !s.replayAuthorized(w, r, rule, d.Principal, body, entry.status, entry.body) {
+			if !s.replayAuthorized(w, r, rule, d.Principal, body, entry.status) {
 				return
 			}
 			if sw, ok := ReplaySessionWrite(r.Method, r.URL.Path, body); ok {

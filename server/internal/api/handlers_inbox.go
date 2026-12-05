@@ -166,6 +166,9 @@ const InboxViewNotifications = "notifications"
 // handleInboxView 는 표지 있는 수신함 읽기다. 표지가 하나가 아니거나 다른 값이면, 옛 읽기의 인자(machine · item · legacy)와 섞이면 400
 // bad_view 다 - 어느 뜻으로 읽을지 짐작하지 않는다.
 func (s *server) handleInboxView(w http.ResponseWriter, r *http.Request, query url.Values) {
+	if !s.requireNotifications(w, r) { // 게이트(withNotifyGate)가 이미 걸었다 - 같은 판정의 둘째 방어이고, 표지 · 인자 꼴 검사보다 먼저다
+		return
+	}
 	if v := query["view"]; len(v) != 1 || v[0] != InboxViewNotifications {
 		s.writeError(w, r, badRequest("bad_view", "view 는 notifications 하나만 받는다",
 			"새 수신함은 view=notifications 로 읽는다. 옛 수신함은 view 없이 읽는다."))

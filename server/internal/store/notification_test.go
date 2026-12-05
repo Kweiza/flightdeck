@@ -156,6 +156,15 @@ func TestNotifyTraceMarksByTheWriteThatHappened(t *testing.T) {
 			}, want: map[string]string{"a": "open", "b": "open"}},
 			{name: "공용 토큰 판단", do: func(it string) error { return note(shared, f.sa.ID, it) },
 				want: map[string]string{"a": "open", "b": "open"}},
+			// 계정에 안 묶인 선점(공용 토큰 · 남의 주체가 실은 세션 id)은 누가 맡았는지를 계정으로 못 가린다 - 대상을 그대로 둔다(P3).
+			{name: "공용 토큰 선점", do: func(it string) error {
+				_, err := s.ClaimItem(shared, "p", it, f.sa.ID, time.Time{})
+				return err
+			}, want: map[string]string{"a": "open", "b": "open"}},
+			{name: "남의 주체 선점", do: func(it string) error {
+				_, err := s.ClaimItem(f.ctxB, "p", it, f.sa.ID, time.Time{})
+				return err
+			}, want: map[string]string{"a": "open", "b": "open"}},
 			{name: "공용 토큰 닫기", do: func(it string) error {
 				return closeBy(shared, it, Closer{Via: CloseViaFinish, Actor: auth.Principal{Kind: auth.KindShared}, SessionID: f.sa.ID})
 			}, want: map[string]string{"a": "handled close", "b": "handled close"}},
@@ -218,6 +227,61 @@ func TestNotifyTraceKeepsTheFirstMark(t *testing.T) {
 		}
 		if got := targetStates(t, s, id); !statesEqual(got, map[string]string{"a": "acked claim", "b": "handled claim"}) {
 			t.Fatalf("닫기가 앞선 선점의 표시를 덮었다: %v", got)
+		}
+	})
+}
+
+// 흔적의 주체 · 시각은 부르는 쪽이 넘긴 것이다(P1): ctx 에 주체가 없는 Tx 에서도 넘긴 주체로 묶고 넘긴 시각을 찍는다. 게이트가 본 기기가
+// 쓰기 잠금을 기다리는 사이 철회됐거나 토큰이 갈렸으면(fd login) 같은 Tx 의 재확인(ActorNow)이 ErrActorGone 으로 흔적 · 확인 · 그 쓰기를
+// 함께 되감는다. 열린 대상이 없는 카드는 재확인 없이 지난다(흔적이 아무것도 안 바꾼다).
+func TestNotifyTraceTakesTheActorAndRechecksIt(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		f := notifyAccounts(t, s, "p")
+		mustItem(t, s, "p", "it")
+		id := plantNotification(t, s, "p", "it", "a", "b")
+		at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+		if err := s.Tx(context.Background(), func(x *Tx) error {
+			return x.NotifyTrace(TraceBy{Principal: f.pa, At: at}, "p", "it", f.sa.ID, AckJudgment, "")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := targetStates(t, s, id); !statesEqual(got, map[string]string{"a": "acked judgment", "b": "open"}) {
+			t.Fatalf("넘긴 주체로 안 묶였다: %v", got)
+		}
+		var got string
+		if err := s.db.QueryRowContext(context.Background(), `SELECT acked_at FROM notification_target WHERE notification_id = ? AND
+			account_id = 'a'`, id).Scan(&got); err != nil || got != fmtTime(at) {
+			t.Fatalf("확인 시각 %q(%v), 기대 넘긴 시각 %q", got, err, fmtTime(at))
+		}
+
+		note := func(ctx context.Context) error {
+			_, err := s.AddJudgment(ctx, model.Judgment{Project: "p", SessionID: f.sb.ID, Kind: model.JudgmentDecision, Body: "본다",
+				Links: []model.JudgmentLink{{TargetKind: "item", TargetID: "it"}}})
+			return err
+		}
+		judgments := pgCount(t, s, `SELECT count(*) FROM judgment`)
+		// 토큰이 갈렸다: 게이트가 본 주체는 옛 지문을 든다.
+		old := f.pb
+		old.DeviceToken = "old-token-hash"
+		if err := note(auth.WithPrincipal(context.Background(), old)); !errors.Is(err, auth.ErrActorGone) {
+			t.Fatalf("갈린 토큰의 판단 = %v, want ErrActorGone", err)
+		}
+		// 철회됐다.
+		pgExec(t, s, `UPDATE machine SET revoked_at = ? WHERE id = 'm-b'`, fmtTime(time.Now().UTC()))
+		if err := note(f.ctxB); !errors.Is(err, auth.ErrActorGone) {
+			t.Fatalf("철회된 기기의 판단 = %v, want ErrActorGone", err)
+		}
+		if got := targetStates(t, s, id); got["b"] != "open" {
+			t.Fatalf("사라진 자격증명이 확인을 남겼다: %v", got)
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM judgment`); n != judgments {
+			t.Fatalf("되감긴 판단이 남았다: %d → %d", judgments, n)
+		}
+		// 열린 대상이 없는 카드에는 재확인이 안 걸린다(흔적이 바꿀 것이 없다).
+		mustItem(t, s, "p", "quiet")
+		if _, err := s.AddJudgment(f.ctxB, model.Judgment{Project: "p", SessionID: f.sb.ID, Kind: model.JudgmentDecision, Body: "본다",
+			Links: []model.JudgmentLink{{TargetKind: "item", TargetID: "quiet"}}}); err != nil {
+			t.Fatalf("열린 대상 없는 카드의 판단 = %v", err)
 		}
 	})
 }
@@ -408,6 +472,73 @@ func TestNotifyAskRefusesTooManyLaunches(t *testing.T) {
 	})
 }
 
+// 상한은 거른 뒤에 센다(P4): 무인 · 다른 하네스 · 꺼진 계정의 띄움이 상한(NotifyLaunchedMax)을 넘게 쌓여도 받는 계정 고르기는 그것들을
+// 안 보고 만든 계정에게 보낸다(되감김 없음). 사람이 띄운 조정 세션이 하나 생기면 그 계정이 받는다.
+func TestNotifyAskFiltersLaunchesBeforeTheCap(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		f := notifyAccounts(t, s, "p")
+		addAccount(t, s, "c", auth.RoleMember)
+		addDevice(t, s, "m-c", "c", true)
+		pgExec(t, s, `UPDATE account SET disabled_at = ? WHERE id = 'c'`, fmtTime(time.Now().UTC()))
+		mustItem(t, s, "p", "it")
+		pgExec(t, s, `UPDATE item SET created_by = 'b' WHERE project = 'p' AND id = 'it'`)
+		now := fmtTime(time.Now().UTC())
+		for _, c := range []struct{ prefix, machine, harness, attended string }{
+			{"un", "m-a", "claude", "false"}, {"cx", "m-a", "codex", "true"}, {"off", "m-c", "claude", "true"},
+		} {
+			pgExec(t, s, `INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at, harness, launched_at,
+				launched_rel, launched_attended)
+				SELECT ? || g, 'p', ?, '/w/' || ? || g, 'cc-' || ? || g, 'active', ?, ?, ?, 'd' || g, `+c.attended+`
+				FROM generate_series(1, ?) g`, c.prefix, c.machine, c.prefix, c.prefix, now, c.harness, now, NotifyLaunchedMax+1)
+		}
+		ask := func() {
+			t.Helper()
+			if err := s.Tx(context.Background(), func(x *Tx) error {
+				_, err := x.Notify(NotifyWrite{Project: "p", ItemID: "it", Kind: judge.NotifyAsk})
+				return err
+			}); err != nil {
+				t.Fatalf("거를 띄움만 넘쳤는데 %v", err)
+			}
+		}
+		ask()
+		if head, accts := lastNotification(t, s); head != "ask creator - -" || !slices.Equal(accts, []string{"b"}) {
+			t.Fatalf("받는 줄 %s %v, 기대 만든 계정 b", head, accts)
+		}
+		root := ""
+		if err := s.Tx(context.Background(), func(x *Tx) error { return x.MarkLaunched(f.sa.ID, &root, true, time.Now()) }); err != nil {
+			t.Fatal(err)
+		}
+		ask()
+		if head, accts := lastNotification(t, s); head != "ask coordinators - -" || !slices.Equal(accts, []string{"a"}) {
+			t.Fatalf("받는 줄 %s %v, 기대 조정 세션 a", head, accts)
+		}
+	})
+}
+
+// 목록 · 하나 읽기의 카드 제목은 공통 조회 한 곳에서 120 rune 으로 자른다(P13) - 긴 제목이 응답 · 글을 부풀리지 않는다.
+func TestNotificationTitleIsClipped(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		notifyAccounts(t, s, "p")
+		mustItem(t, s, "p", "it")
+		long := strings.Repeat("가", NotifyTitleRunes+80)
+		pgExec(t, s, `UPDATE item SET title = ? WHERE project = 'p' AND id = 'it'`, long)
+		id := plantNotification(t, s, "p", "it", "a")
+		ctx := context.Background()
+		list, err := NotificationsIn(ctx, s.db, NotifyQuery{Account: "a", Limit: 5})
+		if err != nil || len(list) != 1 {
+			t.Fatalf("목록 %+v %v", list, err)
+		}
+		one, err := NotificationIn(ctx, s.db, "a", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strings.Repeat("가", NotifyTitleRunes)
+		if list[0].Title != want || one.Title != want {
+			t.Fatalf("제목 rune 목록 %d · 하나 %d, 기대 %d", len([]rune(list[0].Title)), len([]rune(one.Title)), NotifyTitleRunes)
+		}
+	})
+}
+
 // 끼운 실패(첫 대상 행 뒤)는 같은 Tx 의 동작(판단)과 알림을 함께 되감는다 - 알림 · 대상 · 판단 0.
 func TestNotifyFaultRollsBackTheAct(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
@@ -586,10 +717,11 @@ func TestMigrations029And030AddOnlyTheirObjects(t *testing.T) {
 	}
 }
 
-// 판 30 원장은 띄움 기록 칸이 모두 NULL 이고 알림 표가 번호를 낸 적이 없을 때만 28 로 내린다: 내리면 갓 깐 판 28 과 같고 다시 올리면
-// 처음 판 30 과 같다. 띄움 기록이 하나라도 있으면 그 칸을 대고, 알림 번호를 낸 적이 있으면 표가 비었어도(카드 삭제의 CASCADE) 그 번호를
-// 대고 거절하며 아무것도 안 바꾼다(R2 - 다시 올리면 옛 화면의 #번호가 새 알림을 친다).
-func TestMigrateDownRefusesIssuedNotificationsAndLaunches(t *testing.T) {
+// 판 30 원장은 알림 표가 번호를 낸 적이 없을 때만 28 로 내린다: 내리면 갓 깐 판 28 과 같고 다시 올리면 처음 판 30 과 같다. 띄움 기록
+// 칸(session.launched_*)은 24시간 휘발 기록이라 내림이 먼저 비우고 내린다 - 세션 행은 그대로이고 다시 올리면 그 칸은 NULL 이다(다음
+// 세션 열기가 다시 쓴다). 알림 번호를 낸 적이 있으면 표가 비었어도(카드 삭제의 CASCADE) 그 번호를 대고 거절하며 아무것도 안 바꾼다(R2 -
+// 다시 올리면 옛 화면의 #번호가 새 알림을 친다).
+func TestMigrateDownClearsLaunchesAndRefusesIssuedNotifications(t *testing.T) {
 	ctx := context.Background()
 	_, fresh28 := ledgerAtVersion(t, 28)
 	want28 := catalogSnapshot(t, fresh28)
@@ -629,9 +761,28 @@ func TestMigrateDownRefusesIssuedNotificationsAndLaunches(t *testing.T) {
 			t.Fatalf("거절했는데 원장이 바뀌었다(판 %d → %d)", v, got)
 		}
 	}
-	t.Run("띄움 기록", func(t *testing.T) {
-		pgExec(t, s, `UPDATE session SET launched_at = ? WHERE cc_session_id = 'cc-null'`, fmtTime(time.Now().UTC()))
-		refused(t, path, s, 29, "session.launched_at 1행")
+	t.Run("띄움 기록은 비우고 내린다", func(t *testing.T) {
+		pgExec(t, s, `UPDATE session SET launched_at = ?, launched_rel = 'sub', launched_attended = true WHERE cc_session_id = 'cc-null'`,
+			fmtTime(time.Now().UTC()))
+		sessions := pgCount(t, s, `SELECT count(*) FROM session`)
+		if err := MigrateTo(ctx, path, 29, quietLog()); err != nil {
+			t.Fatalf("띄움 기록이 있는 30→29 내림: %v", err)
+		}
+		_, fresh29 := ledgerAtVersion(t, 29)
+		if got, want := catalogSnapshot(t, s), catalogSnapshot(t, fresh29); !slices.Equal(got, want) {
+			added, removed := catalogDiff(want, got)
+			t.Fatalf("30→29 내린 원장이 갓 깐 판 29 와 다르다: 더함 %q 지움 %q", added, removed)
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM session`); n != sessions {
+			t.Fatalf("내림이 세션 행을 지웠다: %d → %d", sessions, n)
+		}
+		if err := raiseLedger(t, path, 30, nil); err != nil {
+			t.Fatalf("29→30 다시 올리기: %v", err)
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM session WHERE launched_at IS NOT NULL OR launched_rel IS NOT NULL OR
+			launched_attended IS NOT NULL`); n != 0 {
+			t.Fatalf("다시 올린 띄움 기록 칸에 옛 값 %d행", n)
+		}
 	})
 	t.Run("번호를 낸 알림 표", func(t *testing.T) {
 		path, s := ledgerAtVersion(t, 29)

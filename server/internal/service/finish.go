@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -668,7 +669,7 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 		// ③ 항목 종료(선점 반납을 포함한다). 이것이 부모의 마지막 열린 자식이었으면 같은 트랜잭션에 item.children_closed 가 들어가고
 		//   (전이 판정 · 기록의 실패는 이 마무리 전체를 되감는다 - store 의 closeTurn), 꼬리 칸만 저장점에서 읽는다(parentTurnTail).
 		turn, err := t.FinishItemAs(model.ItemRef{Project: in.Project, Item: in.ItemID}, in.Outcome, in.CloseReason,
-			store.Closer{Via: store.CloseViaFinish, Actor: principalOf(ctx), SessionID: in.SessionID})
+			store.Closer{Via: store.CloseViaFinish, Actor: principalOf(ctx), SessionID: in.SessionID, At: now})
 		if err != nil {
 			return err
 		}
@@ -1041,7 +1042,7 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 			return err
 		}
 		var err error
-		j, err = addNoteTx(t, in.ItemID, draft)
+		j, _, err = s.addNoteTx(t, principalOf(ctx).AccountID, in.ItemID, draft)
 		if err != nil {
 			return err
 		}
@@ -1106,30 +1107,62 @@ func (s *Service) Note(ctx context.Context, in NoteInput) (NoteResult, error) {
 }
 
 // addNoteTx 는 판단 하나를 이 Tx 에 남긴다: 계측 이벤트 judgment.note(종류 · 바이트 수 · 걸린 항목 itemID)와 판단 행, 그리고 사람
-// 차례를 끝내는 꼴(board.TurnAct - 고르기 · 했어)이면 걸린 항목마다 사람 동작 기록(store.RecordHumanAct). Note(옛 길)와 사람
-// 동작(HumanAct, 새 길)이 같은 길로 쓴다 - 판단을 쓰는 자리가 둘이면 이벤트 꼴이 갈리고, 한 길만 기록을 남기면 다른 길로 쓴 고르기가
-// 그 차례를 닫지 못한다.
-func addNoteTx(t *store.Tx, itemID string, j model.Judgment) (model.Judgment, error) {
+// 차례를 끝내는 꼴(board.TurnAct - 고르기 · 했어)이면 걸린 항목마다 사람 동작 기록(store.RecordHumanAct), 사람 노트(board.HumanNoteAct -
+// 고르기 · 했어 · 옮기기 · 댓글)면 걸린 카드마다 알림 하나(store.Tx.Notify - actor 는 동작한 계정). Note(옛 길 /judgments)와 사람
+// 동작(HumanAct, 새 길 /act)이 같은 길로 쓴다 - 판단을 쓰는 자리가 둘이면 이벤트 꼴이 갈리고, 한 길만 기록 · 알림을 남기면 다른 길로 쓴
+// 고르기가 그 차례를 닫거나 받는 사람을 깨우지 못한다. 알림은 링크한 첫 카드의 것을 돌려준다(새 길은 카드 하나다).
+func (s *Service) addNoteTx(t *store.Tx, actor, itemID string, j model.Judgment) (model.Judgment, *store.NotifyRecord, error) {
 	t.LogEvent("judgment.note", j.Project, j.SessionID, map[string]any{
 		"mode": string(j.Kind), "bytes": len(j.Body), "item": clip(itemID, 64),
 	})
 	saved, err := t.AddJudgment(j)
 	if err != nil {
-		return saved, err
+		return saved, nil, err
 	}
-	act := board.TurnAct(saved)
+	cards := noteCards(saved)
+	if act := board.TurnAct(saved); act != "" {
+		for _, c := range cards {
+			if err := t.RecordHumanAct(c.Project, c.Item, saved.ID, act); err != nil {
+				return saved, nil, err
+			}
+		}
+	}
+	act := board.HumanNoteAct(saved)
 	if act == "" {
-		return saved, nil
+		return saved, nil, nil
 	}
-	for _, l := range saved.Links {
+	if s.notifyGap != nil {
+		if err := s.notifyGap(); err != nil {
+			return saved, nil, err
+		}
+	}
+	var first *store.NotifyRecord
+	for i, c := range cards {
+		rec, err := t.Notify(store.NotifyWrite{Project: c.Project, ItemID: c.Item, Kind: humanActNotifyKind(act), Actor: actor,
+			JudgmentID: saved.ID, At: saved.At})
+		if err != nil {
+			return saved, nil, err
+		}
+		if i == 0 {
+			first = rec
+		}
+	}
+	return saved, first, nil
+}
+
+// noteCards 는 노트가 건 카드들이다(링크 순, 같은 카드는 한 번 - 프로젝트가 비면 판단의 프로젝트).
+func noteCards(j model.Judgment) []model.ItemRef {
+	var out []model.ItemRef
+	for _, l := range j.Links {
 		if l.TargetKind != "item" {
 			continue
 		}
-		if err := t.RecordHumanAct(cmp.Or(l.TargetProject, saved.Project), l.TargetID, saved.ID, act); err != nil {
-			return saved, err
+		ref := model.ItemRef{Project: cmp.Or(l.TargetProject, j.Project), Item: l.TargetID}
+		if !slices.Contains(out, ref) {
+			out = append(out, ref)
 		}
 	}
-	return saved, nil
+	return out
 }
 
 // authorizeTurnNote 는 옛 길(Note - /judgments)로 남기는 사람 차례 꼴 노트(board.TurnAct - 고르기 · 했어)의 인가다. 새 길(HumanAct)과

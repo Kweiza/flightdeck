@@ -1242,6 +1242,17 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 			return fmt.Errorf("내릴 표(%s)를 잠그지 못했다: %w", strings.Join(locks, ", "), err)
 		}
 	}
+	// 휘발 기록 칸은 잃을 것이 거의 없어(downVolatileColumns) 재기 전에 이 Tx 에서 비운다 - 다른 거절이 나면 함께 되감긴다.
+	for _, d := range plan {
+		for _, c := range d.add.Columns {
+			if _, ok := downVolatileColumns[c.Table+"."+c.Col.Name]; !ok {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE "+inLedger(c.Table)+" SET "+c.Col.Name+" = NULL WHERE "+c.Col.Name+" IS NOT NULL"); err != nil {
+				return fmt.Errorf("휘발 기록 칸 %s.%s 를 비우지 못했다: %w", c.Table, c.Col.Name, err)
+			}
+		}
+	}
 	var refused []string
 	for _, d := range plan {
 		why, err := downRefusal(ctx, tx, d)
@@ -1266,6 +1277,17 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 	}
 	return nil
 }
+
+// downVolatileColumns 는 더한 칸 가운데 내림이 **먼저 비우고** 내리는 휘발 기록 칸과 그 까닭이다. 세션의 띄움 기록(증분 030)은 24시간 창
+// 안에서만 읽는 관측이라(사람이 맡긴 일의 받는 계정) 비워도 잃는 것은 그 창의 받는 계정 고르기뿐이다 - 다시 올린 뒤 다음 세션 열기가 다시
+// 적는다. 그래서 그 값이 있다는 이유로 판 내림을 막지 않는다(막으면 배포 뒤 SessionStart 한 번으로 되돌리기가 덤프뿐이 된다).
+var downVolatileColumns = map[string]string{
+	"session.launched_at":       launchVolatile,
+	"session.launched_rel":      launchVolatile,
+	"session.launched_attended": launchVolatile,
+}
+
+const launchVolatile = "24시간 창의 띄움 기록 - 다음 세션 열기가 다시 적는다"
 
 // downColumnRelease 는 더한 칸 가운데 사람이 값을 비울 길이 있는 칸과 그 명령이다(내림 거절 문구가 댄다). 개정 행의 칸(추가 전용)은
 // 비울 길이 없어 없다.

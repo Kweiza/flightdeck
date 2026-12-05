@@ -265,6 +265,10 @@ type InboxHumanNote struct {
 const inboxNoteBodyMax = 400
 
 // InboxNotify 는 새 수신함을 읽는다. 쓰지 않는다.
+//
+// ★ 한 읽기 스냅숏이다(ReadTx 하나) - 알림 칸 · 돌아온 카드 · 사람 노트가 같은 시점의 원장을 말한다. 칸마다 필요한 행만 SQL 에서
+// 상한까지 읽는다(사람 노트는 조건을 먼저 걸고 최신 30, 돌아온 카드는 사람 상태 꼬리표가 있는 열린 카드의 최근 50, 카드 노트는 카드마다
+// 5 - 카드 전체 · 선행 · 링크 전체는 안 읽는다).
 func (s *Service) InboxNotify(ctx context.Context, project string) (InboxNotifications, error) {
 	account, err := notifyAccount(ctx)
 	if err != nil {
@@ -290,83 +294,70 @@ func (s *Service) InboxNotify(ctx context.Context, project string) (InboxNotific
 		if out.Notifications.Unacked, err = store.UnackedCountIn(ctx, r, account, projects); err != nil {
 			return err
 		}
-		out.Account, err = store.AccountLoginIn(ctx, r, account)
-		return err
+		if out.Account, err = store.AccountLoginIn(ctx, r, account); err != nil {
+			return err
+		}
+		if out.Returned, err = inboxReturned(ctx, r, projects); err != nil {
+			return err
+		}
+		notes, err := store.RecentHumanNotesIn(ctx, r, projects, board.NoteMark, InboxHumanNoteMax)
+		if err != nil {
+			return err
+		}
+		for _, n := range notes {
+			out.HumanNotes = append(out.HumanNotes, humanNoteOf(n.Project, n.Item, n.Judgment))
+		}
+		return nil
 	})
 	if err != nil {
 		return InboxNotifications{}, err
 	}
-	for _, p := range projects {
-		if err := s.inboxHumanSide(ctx, p, &out); err != nil {
-			return InboxNotifications{}, err
+	return out, nil
+}
+
+// returnedLabels 는 돌아온 카드를 SQL 에서 고르는 사람 상태 꼬리표다(새 이름과 옛 철자 - board.HumanState 가 HumanBack 으로 읽는 것 전부).
+var returnedLabels = func() []string {
+	var out []string
+	for _, n := range []string{judge.StatusHumanDone, judge.StatusHumanAsk} {
+		out = append(out, n)
+		if old := judge.WireName(n); old != n {
+			out = append(out, old)
 		}
 	}
-	slices.SortStableFunc(out.HumanNotes, func(a, b InboxHumanNote) int { return b.At.Compare(a.At) })
-	if len(out.HumanNotes) > InboxHumanNoteMax {
-		out.HumanNotes = out.HumanNotes[:InboxHumanNoteMax]
+	return out
+}()
+
+// inboxReturned 는 사람 차례에서 돌아온 열린 카드(board.HumanState == HumanBack - 보드의 사람 상태 판정 한 벌)와 카드마다 최근 사람 노트다.
+func inboxReturned(ctx context.Context, r store.Reader, projects []string) ([]InboxReturned, error) {
+	cards, err := store.ReturnedCardsIn(ctx, r, projects, returnedLabels, InboxReturnedMax)
+	if err != nil {
+		return nil, err
+	}
+	out := []InboxReturned{}
+	for _, c := range cards {
+		if board.HumanState(c.Labels) != board.HumanBack {
+			continue
+		}
+		js, err := store.HumanNotesOfCard(ctx, r, c.Project, c.Item, board.NoteMark, inboxCardNoteMax)
+		if err != nil {
+			return nil, err
+		}
+		card := InboxReturned{Project: c.Project, Item: c.Item, Title: c.Title, HumanState: backStateName(c.Labels), Notes: []InboxHumanNote{}}
+		for _, j := range js {
+			card.Notes = append(card.Notes, humanNoteOf(c.Project, c.Item, j))
+		}
+		out = append(out, card)
 	}
 	return out, nil
 }
 
-// inboxHumanSide 는 프로젝트 하나의 돌아온 카드 · 사람 노트를 out 에 더한다(상한까지).
-func (s *Service) inboxHumanSide(ctx context.Context, project string, out *InboxNotifications) error {
-	items, err := s.st.ListItems(ctx, project)
-	if err != nil {
-		return err
-	}
-	for _, it := range items {
-		if len(out.Returned) >= InboxReturnedMax {
-			break
-		}
-		if it.State.Closed() {
-			continue
-		}
-		state := returnedState(it.Labels)
-		if state == "" {
-			continue
-		}
-		js, err := s.st.JudgmentsForItem(ctx, project, it.ID)
-		if err != nil {
-			return err
-		}
-		card := InboxReturned{Project: project, Item: it.ID, Title: it.Title, HumanState: state, Notes: []InboxHumanNote{}}
-		for _, j := range js {
-			if len(card.Notes) == inboxCardNoteMax {
-				break
+// backStateName 은 돌아온 카드(board.HumanState == HumanBack)의 사람 상태 이름(새 이름)이다 - 했어가 맡긴 일보다 먼저다(HumanState 와 같은 순).
+func backStateName(labels []string) string {
+	for _, want := range []string{judge.StatusHumanDone, judge.StatusHumanAsk} {
+		for _, l := range labels {
+			if judge.CanonStatus(l) == want {
+				return want
 			}
-			if board.IsHumanNote(j) {
-				card.Notes = append(card.Notes, humanNoteOf(project, it.ID, j))
-			}
-		}
-		out.Returned = append(out.Returned, card)
-	}
-	js, err := s.st.ListJudgmentsByKind(ctx, project, model.JudgmentDecision, InboxHumanNoteMax*4)
-	if err != nil {
-		return err
-	}
-	for _, j := range js {
-		if board.IsHumanNote(j) {
-			out.HumanNotes = append(out.HumanNotes, humanNoteOf(project, noteItem(j), j))
-		}
-	}
-	return nil
-}
-
-// returnedState 는 카드가 사람 차례에서 돌아왔으면 그 사람 상태(새 이름)다. 아니면 빈 글이다.
-func returnedState(labels []string) string {
-	for _, l := range labels {
-		if c := judge.CanonStatus(l); c == judge.StatusHumanDone || c == judge.StatusHumanAsk {
-			return c
-		}
-	}
-	return ""
-}
-
-// noteItem 은 노트가 건 첫 카드다(없으면 빈 글).
-func noteItem(j model.Judgment) string {
-	for _, l := range j.Links {
-		if l.TargetKind == "item" {
-			return l.TargetID
 		}
 	}
 	return ""
@@ -376,38 +367,47 @@ func humanNoteOf(project, item string, j model.Judgment) InboxHumanNote {
 	return InboxHumanNote{Project: project, Item: item, Title: j.Title, Body: board.ClipRunes(j.Body, inboxNoteBodyMax), At: j.At}
 }
 
-// NotifyTail 은 꼬리 한 줄의 재료다(/notices · board 의 IncludeNotes 응답의 notify 칸): 미확인 수, 또는 못 셌다는 표지. 알림 표면을 못
-// 쓰는 주체(전환 주체 · 무계정)는 nil 이다 - 칸이 없으면 꼬리 줄도 없다.
+// NotifyTail 은 꼬리 한 줄의 재료다(/notices · board 의 IncludeNotes 응답의 notify 칸): 미확인 수, 또는 못 셌다는 표지. 칸이 없으면
+// (nil) 꼬리 줄도 없다.
 type NotifyTail struct {
 	Unacked int  `json:"unacked"`
 	Unread  bool `json:"unread,omitempty"`
 }
 
-// NotifyTailOf 는 주체 계정의 프로젝트 project 범위 미확인 수다. 셈이 실패해도 오류를 올리지 않고 Unread 표지를 낸다 - 꼬리의 한 줄이
-// 응답 전체를 실패로 만들면 안 된다(그 실패는 경고 로그로 남는다).
-func (s *Service) NotifyTailOf(ctx context.Context, project string) *NotifyTail {
+// NotifyTailOf 는 주체 계정의 프로젝트 project 범위 미확인 수다 - 부른 세션 session 이 띄움 기록상 사람이 띄운 조정 세션일 때만이다.
+// 셈이 실패해도 오류를 올리지 않고 Unread 표지를 낸다 - 꼬리의 한 줄이 응답 전체를 실패로 만들면 안 된다(그 실패는 경고 로그로 남는다).
+//
+// ★ 받는 쪽을 좁힌다: 알림을 처리하는 것은 사람이 띄운 조정 세션이다(그 세션이 fd inbox 를 읽고 pick 뒤 처리한다). 같은 계정의 작업자
+// 세션(무인 · 다른 하네스)에 줄을 실으면 맡은 카드 하나만 할 작업자가 수신함을 읽고 남의 카드를 집으러 간다. 그래서 칸은 셋이 다
+// 맞을 때만 싣는다: 알림 표면을 쓰는 주체(CanUseNotifications), 그 세션이 이 기기의 세션, 띄움 기록이 조정 세션(judge.LaunchedCoordinator
+// - 하네스 claude · launched_attended 참). 세션을 안 실은 부름(옛 fd · MCP)과 없는 세션은 칸이 없다.
+func (s *Service) NotifyTailOf(ctx context.Context, project, session string) *NotifyTail {
 	p := principalOf(ctx)
-	if !CanUseNotifications(p).OK {
+	session = strings.TrimSpace(session)
+	if !CanUseNotifications(p).OK || session == "" {
 		return nil
 	}
-	n, err := s.unackedIn(ctx, p.AccountID, project)
+	projects, err := s.notifyProjects(ctx, project)
 	if err != nil {
 		s.log.WarnContext(ctx, "꼬리의 미확인 알림을 못 셌다", "project", clip(project, 64), "error", err.Error())
 		return &NotifyTail{Unread: true}
 	}
-	return &NotifyTail{Unacked: n}
-}
-
-func (s *Service) unackedIn(ctx context.Context, account, project string) (int, error) {
-	projects, err := s.notifyProjects(ctx, project)
-	if err != nil {
-		return 0, err
-	}
-	var n int
+	var out *NotifyTail
 	err = s.st.ReadTx(ctx, func(r store.Reader) error {
-		var e error
-		n, e = store.UnackedCountIn(ctx, r, account, projects)
-		return e
+		machine, harness, attended, found, err := store.LaunchedSessionIn(ctx, r, session)
+		if err != nil || !found || machine != p.MachineID || !judge.LaunchedCoordinator(harness, attended) {
+			return err
+		}
+		n, err := store.UnackedCountIn(ctx, r, p.AccountID, projects)
+		if err != nil {
+			return err
+		}
+		out = &NotifyTail{Unacked: n}
+		return nil
 	})
-	return n, err
+	if err != nil {
+		s.log.WarnContext(ctx, "꼬리의 미확인 알림을 못 셌다", "project", clip(project, 64), "error", err.Error())
+		return &NotifyTail{Unread: true}
+	}
+	return out
 }

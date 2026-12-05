@@ -482,7 +482,7 @@ func TestReplayAuthorizedClosesViewWrites(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, path, nil)
-		if u.srv.replayAuthorized(w, r, replayUIView, auth.Principal{Kind: auth.KindShared}, nil, http.StatusCreated, nil) {
+		if u.srv.replayAuthorized(w, r, replayUIView, auth.Principal{Kind: auth.KindShared}, nil, http.StatusCreated) {
 			t.Fatalf("%s: 계정 없는 주체의 재생을 열었다", path)
 		}
 		if w.Code != http.StatusForbidden || errorOf(t, w)["code"] != service.CodeViewForbidden {

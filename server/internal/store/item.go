@@ -880,7 +880,11 @@ func (t *Tx) CloseItem(ref model.ItemRef, state model.ItemState, closeReason str
 	if err := ValidateFinish(state, closeReason); err != nil {
 		return nil, err
 	}
-	now := fmtTime(time.Now())
+	closedAt := by.At
+	if closedAt.IsZero() {
+		closedAt = time.Now()
+	}
+	now := fmtTime(atStamp(closedAt))
 	// ★ 닫힘 전이는 open|claimed → done|dropped 하나다(직전 상태 술어). 술어가 없으면 이미 닫힌 항목을 다른 키의 finish · 웹 폐기
 	//   뒤 finish 가 다시 닫아 첫 종료 사유 · 닫힌 시각을 덮고, 「마지막 자식이 닫혔다」 같은 전이 판정이 같은 자식에서 두 번 선다.
 	//   0행은 없음과 이미 닫힘(ItemClosedError)으로 가른다(closedOrMissing - 여는 갈래와 같은 자리). 항목 종료를 쓰는 UPDATE 는 이것
@@ -919,7 +923,7 @@ func (t *Tx) CloseItem(ref model.ItemRef, state model.ItemState, closeReason str
 	}
 	// 닫기는 처리 흔적이다 - 묶인 세션의 계정 몫은 확인, 나머지는 처리됨(묶인 계정이 없으면 열린 대상 전부). 닫힌 카드의 몫을 먼저 치고
 	// 부모의 닫을 차례 알림(closeTurn)을 그 뒤에 쓴다.
-	if err := t.NotifyTrace(project, itemID, by.SessionID, AckClose, HandledClose); err != nil {
+	if err := t.NotifyTrace(TraceBy{Principal: by.Actor, At: closedAt}, project, itemID, by.SessionID, AckClose, HandledClose); err != nil {
 		return nil, err
 	}
 	return t.closeTurn(ref, by)
@@ -1159,7 +1163,7 @@ func (t *Tx) ClaimItem(project, itemID, sessionID string, at time.Time) (model.C
 		return model.Claim{}, err
 	}
 	// 실제로 쓴 선점은 처리 흔적이다 - 그 세션의 계정 몫은 확인, 다른 계정 몫은 처리됨(먼저 집은 세션이 맡는다). 이어 쥐기는 쓰기 0 이라 여기 안 온다.
-	if err := t.NotifyTrace(project, itemID, sessionID, AckClaim, HandledClaim); err != nil {
+	if err := t.NotifyTrace(TraceBy{Principal: t.principal(), At: now}, project, itemID, sessionID, AckClaim, HandledClaim); err != nil {
 		return model.Claim{}, err
 	}
 	return model.Claim{Project: project, ItemID: itemID, SessionID: sessionID, At: now}, nil

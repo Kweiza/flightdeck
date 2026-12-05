@@ -259,7 +259,11 @@ func (a *App) recentNotes(ctx context.Context) (service.Notices, error) {
 	if strings.TrimSpace(a.proj.ID) == "" {
 		return service.Notices{}, nil
 	}
-	rr, err := a.cli.Read(ctx, fmt.Sprintf("/api/v1/notices?project=%s&limit=20", urlValue(a.proj.ID)))
+	path := fmt.Sprintf("/api/v1/notices?project=%s&limit=20", urlValue(a.proj.ID))
+	if s := strings.TrimSpace(a.cli.Session); s != "" { // 꼬리 셈은 부른 세션이 조정 세션일 때만 실린다(service.NotifyTailOf)
+		path += "&session=" + urlValue(s)
+	}
+	rr, err := a.cli.Read(ctx, path)
 	if err != nil {
 		return service.Notices{}, err
 	}

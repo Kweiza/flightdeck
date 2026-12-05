@@ -139,7 +139,7 @@ func (s *Service) AmendItem(ctx context.Context, in AmendInput) (AmendResult, er
 		// ★ Reason 은 in.Reason(원문)을 그대로 넘긴다 — reason(다듬은 값)이 아니다.
 		//   store.AmendItem 이 원문을 저장하기로 이미 결정했다(store/amend.go:64-65).
 		rec, e = t.AmendItem(in.Project, in.ItemID, store.AmendPatch{
-			Title: in.Title, Body: in.Body, Paths: in.Paths, Reason: in.Reason,
+			Title: in.Title, Body: in.Body, Paths: in.Paths, Reason: in.Reason, At: s.now(),
 		}, in.SessionID)
 		return e
 	})

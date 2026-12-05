@@ -264,7 +264,7 @@ func (s *Service) DropItem(ctx context.Context, in DropInput) (TxOutcome[DropRes
 				return err
 			}
 			if _, err := t.CloseItem(model.ItemRef{Project: in.Project, Item: in.ItemID}, model.ItemDropped, reason,
-				store.Closer{Via: store.CloseViaWeb, Actor: p}); err != nil {
+				store.Closer{Via: store.CloseViaWeb, Actor: p, At: s.now()}); err != nil {
 				return err
 			}
 			// 본문에 항목 제목을 안 붙인다 - 원장 꼴의 제목(\x00 표기)이 관문에서 한 번 더 옮겨진다. 항목은 id 와 링크로 가리킨다. 그때 상태 ·

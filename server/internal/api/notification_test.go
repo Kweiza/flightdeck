@@ -1,10 +1,15 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // TestNotificationRoutes 는 알림 표면(GET/POST /api/v1/notifications · 새 수신함 view=notifications)을 잰다: 계정 기기 토큰만 받고
@@ -18,7 +23,7 @@ func TestNotificationRoutes(t *testing.T) {
 	adm := bearer(e.device("m-a", admin))
 	bob := bearer(e.device("m-b", "bob"))
 	shared := bearer(sharedToken)
-	e.openSessionWith("cc-a", nil, adm) // 프로젝트를 등록한다
+	sessA := e.openSessionWith("cc-a", nil, adm) // 프로젝트를 등록한다
 	// 세션 없는 새 카드는 사람 동작이다 - 만든 계정(admin)이 받는다.
 	added := e.okBody(t, e.write(http.MethodPost, "/api/v1/items", map[string]any{
 		"project": testProject, "id": "card", "title": "t", "body": "b"}, adm), "항목")
@@ -93,14 +98,35 @@ func TestNotificationRoutes(t *testing.T) {
 		t.Fatalf("두 번째 손 확인 = %v", ack)
 	}
 
-	// 꼬리의 재료(/notices)는 새 왕복 없이 미확인 셈을 싣는다 - 계정 기기 토큰만(공용 토큰은 칸째 없다 - 옛 바이트 그대로).
-	if w := e.do(http.MethodGet, "/api/v1/notices?project="+testProject, nil, adm); w.Code != http.StatusOK ||
-		!strings.Contains(w.Body.String(), `"notify":{"unacked":0}`) {
-		t.Fatalf("계정 기기의 /notices = %d %s", w.Code, w.Body.String())
+	// 꼬리의 재료(/notices)는 새 왕복 없이 미확인 셈을 싣는다 - 계정 기기 토큰이 밝힌 세션이 사람이 띄운 조정 세션(claude · attended 참)일
+	// 때만이다. 세션을 안 밝히거나 작업자(띄움 기록 없음) 세션이거나 공용 토큰이면 칸째 없다(옛 바이트 그대로).
+	notices := func(q string, tok reqOpt) string {
+		t.Helper()
+		w := e.do(http.MethodGet, "/api/v1/notices?project="+testProject+q, nil, tok)
+		if w.Code != http.StatusOK {
+			t.Fatalf("/notices%s = %d %s", q, w.Code, w.Body.String())
+		}
+		return w.Body.String()
 	}
-	if w := e.do(http.MethodGet, "/api/v1/notices?project="+testProject, nil, shared); w.Code != http.StatusOK ||
-		strings.Contains(w.Body.String(), "notify") {
-		t.Fatalf("공용 토큰의 /notices = %d %s", w.Code, w.Body.String())
+	for _, q := range []string{"", "&session=" + sessA, "&session=nope"} {
+		if body := notices(q, adm); strings.Contains(body, "notify") {
+			t.Fatalf("계정 기기의 /notices%s(조정 세션 아님) = %s", q, body)
+		}
+	}
+	e.rawExec("UPDATE session SET harness = 'claude', launched_at = '2026-01-01T00:00:00.000000Z', launched_attended = true WHERE id = " +
+		sqlLit(sessA))
+	if body := notices("&session="+sessA, adm); !strings.Contains(body, `"notify":{"unacked":0}`) {
+		t.Fatalf("조정 세션의 /notices = %s", body)
+	}
+	if body := notices("&session="+sessA, shared); strings.Contains(body, "notify") {
+		t.Fatalf("공용 토큰의 /notices = %s", body)
+	}
+	// 보드(대시보드 JSON)도 같은 규칙이다: self 가 조정 세션일 때만 notify 칸이 있다.
+	for self, want := range map[string]bool{sessA: true, "": false, "nope": false} {
+		w := e.do(http.MethodGet, "/api/v1/dashboard.json?project="+testProject+"&notes=true&self="+self, nil, adm)
+		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"notify":{"unacked":0}`) != want {
+			t.Fatalf("보드 self=%q notify 기대 %v: %d %s", self, want, w.Code, clipBody(w.Body.String()))
+		}
 	}
 
 	inbox := e.okBody(t, e.do(http.MethodGet, "/api/v1/inbox?project="+testProject+"&view=notifications", nil, adm), "새 수신함")
@@ -112,6 +138,152 @@ func TestNotificationRoutes(t *testing.T) {
 		if w := e.do(http.MethodGet, "/api/v1/inbox?project="+testProject+"&"+q, nil, adm); w.Code != http.StatusBadRequest ||
 			!strings.Contains(w.Body.String(), "bad_view") {
 			t.Fatalf("%s = %d %s", q, w.Code, w.Body.String())
+		}
+	}
+}
+
+// 알림 표면의 인가는 멱등 · 본문 · 세부 질의 검사보다 먼저다(P6): 계정 없는 주체(공용 토큰)는 키 없는 쓰기 · 상한 넘는 본문 · 섞인 view ·
+// 깨진 질의에도 400 · 413 이 아니라 403 notification_forbidden 을 받는다(무엇이 틀렸는지보다 「이 표면은 너의 것이 아니다」가 먼저).
+// 표지 없는 /api/v1/inbox 는 옛 수신함 그대로 그 인가를 안 탄다. 계정 기기의 같은 깨진 질의는 400 bad_query 다(P12 - 엄격 해석).
+func TestNotificationGateComesFirst(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	admin := e.bootstrapOn("admin").AccountID
+	adm := bearer(e.device("m-a", admin))
+	shared := bearer(sharedToken)
+	e.openSessionWith("cc-a", nil, adm)
+	big := strings.Repeat("x", int(e.srv.opt.MaxBodyBytes)+16)
+	for _, c := range []struct {
+		name, method, path string
+		body               any
+		opts               []reqOpt
+	}{
+		{"키 없는 손 확인", http.MethodPost, "/api/v1/notifications/1/ack", map[string]any{}, nil},
+		{"상한 넘는 본문", http.MethodPost, "/api/v1/notifications/1/ack", big, []reqOpt{withKey("k-big")}},
+		{"섞인 view", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&view=notifications&machine=m-a", nil, nil},
+		{"모르는 view", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&view=other", nil, nil},
+		{"이스케이프한 view 키", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&%76iew=notifications", nil, nil},
+		{"깨진 질의", http.MethodGet, "/api/v1/notifications?project=%zz", nil, nil},
+		{"겹친 질의", http.MethodGet, "/api/v1/notifications?before=1&before=2", nil, nil},
+		{"이스케이프한 경로", http.MethodGet, "/api/v1/%6Eotifications", nil, nil},
+	} {
+		w := e.do(c.method, c.path, c.body, append([]reqOpt{shared}, c.opts...)...)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "notification_forbidden") {
+			t.Errorf("공용 토큰 %s(%s %s) = %d %s", c.name, c.method, c.path, w.Code, clipBody(w.Body.String()))
+		}
+	}
+	if w := e.do(http.MethodGet, "/api/v1/inbox?project="+testProject+"&machine=m1", nil, shared); w.Code != http.StatusOK {
+		t.Fatalf("표지 없는 옛 수신함 = %d %s", w.Code, w.Body.String())
+	}
+	for _, q := range []string{"project=%zz", "before=1&before=2", "project=a&project=b", "before=x", "limit=1&limit=2"} {
+		if w := e.do(http.MethodGet, "/api/v1/notifications?"+q, nil, adm); w.Code != http.StatusBadRequest ||
+			!strings.Contains(w.Body.String(), "bad_query") {
+			t.Errorf("계정 기기 %s = %d %s", q, w.Code, w.Body.String())
+		}
+	}
+}
+
+func clipBody(s string) string {
+	if len(s) > 200 {
+		return s[:200] + "…"
+	}
+	return s
+}
+
+// 세션 없는 REST 등록도 첫 응답을 카드 · 알림과 같은 트랜잭션에 봉인한다(P5): 재기동 뒤 같은 키의 재시도는 (project,id) 중복 409 가 아니라
+// 첫 201 의 재생이고, 그사이 카드를 다른 프로젝트로 옮겼어도 옛 좌표에 카드 · 알림이 다시 서지 않는다.
+func TestRESTAddSealsTheFirstResponse(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	admin := e.bootstrapOn("admin").AccountID
+	adm := bearer(e.device("m-a", admin))
+	sess := e.openSessionWith("cc-a", nil, adm)
+	add := func(id, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return e.do(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": id, "title": "t", "body": "b"}, adm,
+			withKey(key))
+	}
+	first := add("card", "add:1")
+	if first.Code != http.StatusCreated {
+		t.Fatalf("첫 등록 = %d %s", first.Code, first.Body.String())
+	}
+	e.restart()
+	again := add("card", "add:1")
+	if again.Code != http.StatusCreated || again.Header().Get("Idempotency-Replayed") != "true" || again.Body.String() != first.Body.String() {
+		t.Fatalf("재기동 뒤 같은 키 = %d replayed=%q %s", again.Code, again.Header().Get("Idempotency-Replayed"), again.Body.String())
+	}
+	if n := e.rawCount("notification"); n != 1 {
+		t.Fatalf("알림 %d건, want 1", n)
+	}
+
+	if w := add("mv", "add:2"); w.Code != http.StatusCreated {
+		t.Fatalf("옮길 카드 등록 = %d %s", w.Code, w.Body.String())
+	}
+	if err := e.st.UpsertProject(context.Background(), model.Project{ID: "q", Path: "/q", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.do(http.MethodPost, "/api/v1/items/mv/move", map[string]any{"project": testProject, "session_id": sess, "to": "q"}, adm,
+		withKey("mv:1")); w.Code != http.StatusOK {
+		t.Fatalf("옮기기 = %d %s", w.Code, w.Body.String())
+	}
+	notes := e.rawCount("notification")
+	e.restart()
+	if w := add("mv", "add:2"); w.Code != http.StatusCreated || w.Header().Get("Idempotency-Replayed") != "true" {
+		t.Fatalf("옮긴 뒤 같은 키 = %d replayed=%q %s", w.Code, w.Header().Get("Idempotency-Replayed"), w.Body.String())
+	}
+	if got := e.rawCell("SELECT string_agg(project, ',') FROM item WHERE id = 'mv'"); got != "q" {
+		t.Fatalf("옛 좌표에 카드가 다시 섰다: mv 의 프로젝트 %q", got)
+	}
+	if n := e.rawCount("notification"); n != notes {
+		t.Fatalf("재생이 알림을 썼다: %d → %d", notes, n)
+	}
+}
+
+// 업무 트랜잭션 멱등 라우트(담당자 · REST 등록)의 성공은 미들웨어 재생에 안 닿는다(P19). 닿으면 닫히는 쪽이다 - 재생 판정은 서비스 한 벌.
+func TestReplayAuthorizedClosesTxLedgerSuccess(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, c := range []struct {
+		rule replayRule
+		path string
+		code string
+	}{{replayNeedsAssign, "/api/v1/items/x/assign", "assign_forbidden"}, {replayItemAdd, "/api/v1/items", "idempotency_conflict"}} {
+		if KeepIdemResponse(c.rule, http.StatusOK, "") || KeepIdemResponse(c.rule, http.StatusCreated, "") {
+			t.Fatalf("%s 의 성공을 미들웨어가 남긴다", c.path)
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, c.path, nil)
+		if e.srv.replayAuthorized(w, r, c.rule, auth.Principal{Kind: auth.KindWeb, AccountID: "a", Role: auth.RoleAdmin}, nil, http.StatusOK) {
+			t.Fatalf("%s: 미들웨어 기록의 성공 재생을 열었다", c.path)
+		}
+		if errorOf(t, w)["code"] != c.code {
+			t.Errorf("%s: 거절 = %d %s", c.path, w.Code, w.Body.String())
+		}
+		if !e.srv.replayAuthorized(httptest.NewRecorder(), r, c.rule, auth.Principal{}, nil, http.StatusConflict) {
+			t.Errorf("%s: 거절의 재생은 쓰기가 아니라 통과다", c.path)
+		}
+	}
+}
+
+// NotifySurface 는 알림 관문이 걸 표면이다(P6): /api/v1/notifications 아래 전부(이스케이프한 마디도 mux 와 같이 푼다)와 view 키가 있는
+// /api/v1/inbox(키를 이스케이프해도 · 깨진 질의여도 찾는다). 표지 없는 수신함과 이웃 경로는 아니다.
+func TestNotifySurface(t *testing.T) {
+	for _, c := range []struct {
+		path, query string
+		want        bool
+	}{
+		{"/api/v1/notifications", "", true},
+		{"/api/v1/notifications/12/ack", "", true},
+		{"/api/v1/%6Eotifications", "", true},
+		{"/api/v1/inbox", "project=p&view=notifications", true},
+		{"/api/v1/inbox", "project=p&%76iew=notifications", true},
+		{"/api/v1/inbox", "project=%zz&view", true},
+		{"/api/v1/inbox", "project=p;view=x", true},
+		{"/api/v1/inbox", "project=p&machine=m", false},
+		{"/api/v1/inbox", "views=1&preview=2", false},
+		{"/api/v1/inboxes", "view=notifications", false},
+		{"/api/v1/notificationsX", "", false},
+		{"/api/v2/notifications", "", false},
+	} {
+		if got := NotifySurface(c.path, c.query); got != c.want {
+			t.Errorf("NotifySurface(%q, %q) = %v, want %v", c.path, c.query, got, c.want)
 		}
 	}
 }

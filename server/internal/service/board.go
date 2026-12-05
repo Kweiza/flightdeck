@@ -421,7 +421,7 @@ func (s *Service) Board(ctx context.Context, project string, opt BoardOptions) (
 		if view.Asks, err = s.liveNotesOfKind(ctx, project, model.JudgmentAsk, limit); err != nil {
 			return BoardView{}, err
 		}
-		view.Notify = s.NotifyTailOf(ctx, project) // 꼬리의 미확인 알림 셈(같은 응답 - 새 왕복 없음)
+		view.Notify = s.NotifyTailOf(ctx, project, opt.Self) // 꼬리의 미확인 알림 셈(같은 응답 - 새 왕복 없음, 부른 세션이 조정 세션일 때만)
 	}
 	if view.Held, err = s.st.ListHeld(ctx, project); err != nil {
 		return BoardView{}, err
@@ -566,15 +566,16 @@ type Notices struct {
 	Notify *NotifyTail      `json:"notify,omitempty"`
 }
 
-// RecentNotes 는 꼬리의 재료를 한 번에 읽는다: 최근 ask · blocked(종류별 limit 건)와, 새 왕복 없이 같은 응답에 싣는 미확인 알림 셈.
-func (s *Service) RecentNotes(ctx context.Context, project string, limit int) (Notices, error) {
+// RecentNotes 는 꼬리의 재료를 한 번에 읽는다: 최근 ask · blocked(종류별 limit 건)와, 새 왕복 없이 같은 응답에 싣는 미확인 알림 셈
+// (부른 세션 session 이 조정 세션일 때만 - NotifyTailOf).
+func (s *Service) RecentNotes(ctx context.Context, project, session string, limit int) (Notices, error) {
 	notes, err := s.recentNotes(ctx, project, limit)
 	if err != nil {
 		return Notices{}, err
 	}
 	out := Notices{Notes: notes}
 	if strings.TrimSpace(project) != "" {
-		out.Notify = s.NotifyTailOf(ctx, project)
+		out.Notify = s.NotifyTailOf(ctx, project, session)
 	}
 	return out, nil
 }

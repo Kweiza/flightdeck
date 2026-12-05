@@ -1,0 +1,58 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kweiza/flightdeck/internal/mcpsrv"
+	"github.com/kweiza/flightdeck/internal/service"
+)
+
+// 캐시(열화) 응답의 미확인 셈은 버린다(P11): 보드 · 공지 둘 다, 서버가 살아 있을 때 받은 「미확인 n」을 서버가 죽은 뒤 캐시에서 다시 꺼내
+// 지금 수처럼 말하지 않는다(다른 기기가 그 사이 확인했을 수 있다). 노트 · 보드의 나머지는 캐시 그대로다. 꼬리 셈은 부른 세션을 실어
+// 묻는다(P9 - 서버가 그 세션이 조정 세션일 때만 싣는다).
+func TestDegradedReadsDropTheNotifyCount(t *testing.T) {
+	var sessions atomic.Value
+	sessions.Store("")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/dashboard.json":
+			fmt.Fprint(w, `{"project":{"ID":"p"},"notify":{"unacked":3}}`)
+		case "/api/v1/notices":
+			sessions.Store(r.URL.Query().Get("session"))
+			fmt.Fprint(w, `{"notes":[{"item":"x","body":"노트"}],"notify":{"unacked":3}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	home := t.TempDir()
+	env := map[string]string{"FD_URL": srv.URL, "FD_STATE_DIR": home + "/state", "FD_PROJECT": "p", "FD_LOG": "error", "HOME": home}
+	b := newMCPBackend(newApp(envOf(env), quietLogger(), t.TempDir(), strings.NewReader("")))
+	ctx := context.Background()
+	opt := service.BoardOptions{Self: "s-1", IncludeNotes: true}
+	v, err := b.Board(ctx, "p", opt)
+	if err != nil || v.Notify == nil || v.Notify.Unacked != 3 {
+		t.Fatalf("살아 있는 보드: %+v %v", v.Notify, err)
+	}
+	n, err := b.RecentNotes(ctx, "p", "s-1", 5)
+	if err != nil || n.Notify == nil || n.Notify.Unacked != 3 || sessions.Load() != "s-1" {
+		t.Fatalf("살아 있는 공지: %+v %v (세션 %q)", n.Notify, err, sessions.Load())
+	}
+	srv.Close()
+	v, err = b.Board(ctx, "p", opt)
+	var deg *mcpsrv.Degraded
+	if !errors.As(err, &deg) || deg.Mode != mcpsrv.DegradedCache || v.Project.ID != "p" || v.Notify != nil {
+		t.Fatalf("캐시 보드: project=%q notify=%+v err=%v", v.Project.ID, v.Notify, err)
+	}
+	n, err = b.RecentNotes(ctx, "p", "s-1", 5)
+	if !errors.As(err, &deg) || len(n.Notes) != 1 || n.Notify != nil {
+		t.Fatalf("캐시 공지: %+v %v", n, err)
+	}
+}

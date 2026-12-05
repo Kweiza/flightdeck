@@ -105,7 +105,9 @@ func (t *Tx) AddJudgment(j model.Judgment) (model.Judgment, error) {
 		}
 	}
 	// 카드에 건 세션의 판단은 처리 흔적이다 - 그 세션의 계정 몫 알림을 확인으로 친다(같은 Tx). 링크의 프로젝트가 비면 판단의 프로젝트다.
+	// 흔적의 주체 · 시각은 이 판단 행의 작성자(author 와 같은 주체)와 판단 시각이다.
 	if j.SessionID != "" {
+		by := TraceBy{Principal: t.principal(), At: j.At}
 		for _, l := range j.Links {
 			if l.TargetKind != "item" {
 				continue
@@ -114,7 +116,7 @@ func (t *Tx) AddJudgment(j model.Judgment) (model.Judgment, error) {
 			if project == "" {
 				project = j.Project
 			}
-			if err := t.NotifyTrace(project, l.TargetID, j.SessionID, AckJudgment, ""); err != nil {
+			if err := t.NotifyTrace(by, project, l.TargetID, j.SessionID, AckJudgment, ""); err != nil {
 				return j, err
 			}
 		}

@@ -440,37 +440,39 @@ func TestAssign(t *testing.T) {
 	}
 }
 
-// TestAuthorizeAssignJudgesTheRecordedHandoff 는 멱등 재생 앞 재판정이 넘기기 갈래를 원장의 지금 담당자가 아니라 저장된 응답의
-// before(처음 처리가 본 담당자)로 재는지 본다: 넘긴 사람의 재시도는 통과하고, 그 뒤 카드를 받은 사람은 자기가 안 한 넘기기의
-// 성공을 못 받으며, 넘긴 사람이 그 사이 꺼졌으면 401 이다. 관리자 · 소유자는 before 와 상관없이 통과한다.
-func TestAuthorizeAssignJudgesTheRecordedHandoff(t *testing.T) {
+// TestAssignReplayJudgesTheRecordedHandoff 는 같은 키의 재생(업무 Tx 멱등 - authorizeAssignReplay 한 벌)이 넘기기 갈래를 원장의 지금
+// 담당자가 아니라 기록의 before(처음 처리가 본 담당자)로 재는지 본다: 넘긴 사람의 재시도는 첫 응답을 받고, 그 뒤 카드를 받은 사람은
+// 자기가 안 한 넘기기의 성공을 못 받으며(403), 넘긴 사람이 그 사이 꺼졌으면 401 이다. 소유자는 before 와 상관없이 받는다.
+func TestAssignReplayJudgesTheRecordedHandoff(t *testing.T) {
 	f := newHumanFixture(t, true)
 	rawExec(t, f.st, `UPDATE item SET assignee = 'bob' WHERE id = 'x'`)
 	bob := asAccount("bob", auth.RoleMember)
-	res, err := assignOf(f.s, bob, AssignInput{Project: "p", ItemID: "x", Login: "alice"})
-	if err != nil || res.Before != "bob" {
-		t.Fatalf("넘기기 = %+v, %v", res, err)
+	first, err := f.s.Assign(bob, AssignInput{Project: "p", ItemID: "x", Login: "alice", Idem: txIdem("H1")})
+	if err != nil || first.Result.Before != "bob" {
+		t.Fatalf("넘기기 = %+v, %v", first.Result, err)
+	}
+	if again, err := f.s.Assign(bob, AssignInput{Project: "p", ItemID: "x", Login: "alice", Idem: txIdem("H1")}); err != nil ||
+		!again.Replayed || string(again.Body) != string(first.Body) {
+		t.Errorf("넘긴 사람의 재생 = %+v, %v, want 첫 응답", again, err)
 	}
 	var forbidden *AssignForbiddenError
-	if err := f.s.AuthorizeAssign(bob, "p", "x", res.Before); err != nil {
-		t.Errorf("넘긴 사람의 재생 = %v, want 통과", err)
-	}
-	if err := f.s.AuthorizeAssign(aliceDevice(), "p", "x", res.Before); !errors.As(err, &forbidden) {
+	if _, err := f.s.Assign(aliceDevice(), AssignInput{Project: "p", ItemID: "x", Login: "alice", Idem: txIdem("H1")}); !errors.As(err, &forbidden) {
 		t.Errorf("받은 사람(지금 담당자)의 재생 = %v, want 403", err)
 	}
-	if err := f.s.AuthorizeAssign(bob, "p", "x", ""); !errors.As(err, &forbidden) {
-		t.Errorf("before 없는 회원의 재생 = %v, want 403", err)
-	}
-	if err := f.s.AuthorizeAssign(asAccount("owner", auth.RoleMember), "p", "x", ""); err != nil {
-		t.Errorf("소유자의 재생 = %v, want 통과", err)
+	if again, err := f.s.Assign(asAccount("owner", auth.RoleMember), AssignInput{Project: "p", ItemID: "x", Login: "alice",
+		Idem: txIdem("H1")}); err != nil || !again.Replayed {
+		t.Errorf("소유자의 재생 = %+v, %v, want 통과", again, err)
 	}
 	var nf *store.NotFoundError
-	if err := f.s.AuthorizeAssign(bob, "p", "nope", res.Before); !errors.As(err, &nf) {
+	if _, err := f.s.Assign(bob, AssignInput{Project: "p", ItemID: "nope", Login: "alice", Idem: txIdem("H1")}); !errors.As(err, &nf) {
 		t.Errorf("없는 항목의 재생 = %v, want 404", err)
 	}
 	rawExec(t, f.st, `UPDATE account SET disabled_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'bob'`)
-	if err := f.s.AuthorizeAssign(bob, "p", "x", res.Before); !errors.Is(err, auth.ErrActorGone) {
+	if _, err := f.s.Assign(bob, AssignInput{Project: "p", ItemID: "x", Login: "alice", Idem: txIdem("H1")}); !errors.Is(err, auth.ErrActorGone) {
 		t.Errorf("꺼진 넘긴 사람의 재생 = %v, want ErrActorGone", err)
+	}
+	if got := f.item(t, "x").Assignee; got != "alice" {
+		t.Errorf("재생 뒤 담당자 = %q, want alice(첫 처리 그대로)", got)
 	}
 }
 
@@ -485,10 +487,6 @@ func TestAssignJudgesTheActorInsideTheTx(t *testing.T) {
 	var forbidden *AssignForbiddenError
 	if !errors.As(err, &forbidden) {
 		t.Fatalf("err = %v, want 403", err)
-	}
-	// 재생 앞 재판정도 Tx 안에서 다시 읽은 주체로 같은 규칙(CanAssign)을 잰다 - 강등된 alice 는 관리자 갈래로 못 지난다
-	if err := f.s.AuthorizeAssign(ctx, "p", "x", ""); !errors.As(err, &forbidden) {
-		t.Errorf("AuthorizeAssign(강등된 관리자) = %v, want 403", err)
 	}
 	if got := f.item(t, "x").Assignee; got != "bob" {
 		t.Errorf("담당자 = %q", got)

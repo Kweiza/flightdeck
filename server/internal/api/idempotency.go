@@ -129,10 +129,11 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 	post := strings.EqualFold(strings.TrimSpace(method), http.MethodPost)
 
 	switch {
+	// REST 등록도 미들웨어는 **안 남긴다** - 업무 트랜잭션이 멱등 정본이다(service.AddAsk 의 TxIdem, 보드의 새 카드와 같은 길).
 	case post && len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items":
-		return PersistVerdict{Persist: true,
-			Reason: "항목은 (project,id) 가 PK 라 두 번 들어오면 한쪽이 거절되고, " +
-				"재기동 뒤의 재시도는 그 거절을 '만들지 못했다'로 받는다"}
+		return PersistVerdict{
+			Reason: "카드 · 알림과 멱등 기록을 한 트랜잭션에 쓴다 - 커밋 뒤의 미들웨어 기록으로는 재기동 틈의 같은 키 재시도가 첫 201 대신 " +
+				"(project,id) 중복 거절을 받고, 그사이 카드를 옮겼으면 옛 좌표에 카드와 알림이 다시 선다"}
 
 	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "finish":
 		return PersistVerdict{Persist: true,
@@ -504,7 +505,7 @@ func BoardIdemKey(scoped string) string { return "rc " + scoped }
 // 보드의 부모 묶기 · 보드의 보기 · 탭 쓰기 - 서비스가 쓰기와 같은 트랜잭션에서 공통 표의 기록을 읽고 남긴다 - service.TxIdem). 미들웨어의 저장 판정
 // (KeepIdemResponse)과 begin 의 재생 넘김(idemRouteOf)이 이 하나를 본다.
 func txLedgerRule(rule replayRule) bool {
-	return rule == replaySubprojectPin || rule == replayItemParent || rule == replayNeedsHumanAct || rule == replayUIAdd ||
+	return rule == replaySubprojectPin || rule == replayItemParent || rule == replayNeedsHumanAct || rule == replayUIAdd || rule == replayItemAdd ||
 		rule == replayUIRecover || rule == replayUIParent || rule == replayUIView || rule == replayNeedsAssign
 }
 

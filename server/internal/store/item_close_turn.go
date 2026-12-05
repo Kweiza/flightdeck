@@ -41,6 +41,8 @@ type Closer struct {
 	Via       string
 	Actor     auth.Principal
 	SessionID string
+	// At 은 닫는 시각이다(서비스 시계 - closed_at 과 닫기 흔적의 시각). 영값이면 지금이다(store 를 직접 부르는 자리).
+	At time.Time
 }
 
 // CloseTurn 은 닫는 쓰기 하나가 연 부모의 「닫을 차례」다: Last 가 닫혀 Parent 의 자식 Total 개가 다 닫혔다.
@@ -94,7 +96,7 @@ func (t *Tx) closeTurn(last model.ItemRef, by Closer) (*CloseTurn, error) {
 	}
 	// 닫을 차례는 부모를 쥔(없으면 만든) 계정에 알린다 - 이 기록과 같은 Tx 다. 세션이 닫았으면(finish) 그 세션만 울릴 때 뺀다(actor_session).
 	if _, err := t.Notify(NotifyWrite{Project: p.Project, ItemID: p.Item, Kind: judge.NotifyChildrenClosed,
-		Actor: by.Actor.AccountID, ActorSession: by.SessionID}); err != nil {
+		Actor: by.Actor.AccountID, ActorSession: by.SessionID, At: by.At}); err != nil {
 		return nil, err
 	}
 	return &CloseTurn{Parent: p, Last: last, Total: total}, nil

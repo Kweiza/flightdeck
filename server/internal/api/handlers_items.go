@@ -207,14 +207,22 @@ func (s *server) handleAddItem(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveAddItem 은 REST 등록 하나를 하고 응답한다(201 service.AddedItem - 서버 보드의 새 카드 handleUIAdd 와 같은 꼴 · 같은 알림 publishAdd).
+//
+// ★ 멱등은 업무 트랜잭션이 정본이다(replayItemAdd - txLedgerRule, service.AddAsk): 첫 201 을 카드 · 알림과 같은 트랜잭션에 봉인한다.
+// 미들웨어 기록은 커밋 뒤라, 그 틈에 재기동이 끼면 같은 키의 재시도가 첫 201 대신 중복 거절을 받고, 그사이 카드가 다른 프로젝트로
+// 옮겨졌으면 옛 좌표에 카드와 알림이 다시 생겼다. 같은 키의 재시도는 지금 주체 · 세션 관문을 지난 뒤 첫 응답 바이트를 받는다.
 func (s *server) serveAddItem(w http.ResponseWriter, r *http.Request, in service.AddItemInput) {
-	it, err := s.svc.AddItem(r.Context(), in)
+	out, err := s.svc.AddAsk(r.Context(), in, s.uiTxIdem(r, nil))
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.publishAdd(r, it.Item, in.SessionID)
-	s.writeJSON(w, r, http.StatusCreated, service.AddedItem{Item: it.Item, ParentFlattenedFrom: it.ParentFlattenedFrom, Notification: it.Notification})
+	if out.Replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+	} else {
+		s.publishAdd(r, out.Result.Item, in.SessionID)
+	}
+	s.writeBody(w, r, out.Status, out.ContentType, out.Body)
 }
 
 // publishAdd 는 등록의 SSE 알림이다(REST 등록 · 보드의 새 카드). 알림은 등록이 판정한 프로젝트(쓴 뒤 다시 읽은 행)로 낸다 - 요청 글자가 아니다.

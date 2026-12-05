@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/nulesc"
@@ -32,6 +33,8 @@ type AmendPatch struct {
 	Body   *string
 	Paths  *[]string
 	Reason string
+	// At 은 개정 시각이다(서비스 시계 - 개정 행의 at 과 개정 흔적의 시각). 영값이면 지금이다.
+	At time.Time
 }
 
 // AmendRecord 는 고친 결과다.
@@ -100,6 +103,10 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 	}
 	out.Rev = rev
 
+	revAt := p.At
+	if revAt.IsZero() {
+		revAt = nowStamp()
+	}
 	beforePathsJSON, err := marshalStrings(before.Paths)
 	if err != nil {
 		return out, fmt.Errorf("개정 이력 paths 직렬화 실패(id=%q): %w", clip(itemID, 64), err)
@@ -110,7 +117,7 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 	if _, err := t.tx.ExecContext(t.ctx,
 		`INSERT INTO item_revision(project, item_id, rev, at, session_id, title, body, paths, reason, author)
 		 VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		project, itemID, rev, fmtTime(nowStamp()), nullStr(sessionID),
+		project, itemID, rev, fmtTime(atStamp(revAt)), nullStr(sessionID),
 		before.Title, before.Body, beforePathsJSON, p.Reason, t.author()); err != nil {
 		// ★ 맨 오류로 올리면 안 된다. 여기로 오는 갈래 둘이 전부 호출자가 고칠 거리다 —
 		//   등록 안 된 세션 id → FK 787(ClaimItem 이 이미 같은 형태로 접는다) ·
@@ -145,8 +152,8 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 	if err := affectedOne(res, NFItem, project, itemID); err != nil {
 		return out, err
 	}
-	// 개정은 처리 흔적이다 - 그 세션의 계정 몫 알림을 확인으로 친다(같은 Tx).
-	if err := t.NotifyTrace(project, itemID, sessionID, AckRevision, ""); err != nil {
+	// 개정은 처리 흔적이다 - 그 세션의 계정 몫 알림을 확인으로 친다(같은 Tx). 주체는 이 개정 행의 작성자와 같은 주체다.
+	if err := t.NotifyTrace(TraceBy{Principal: t.principal(), At: revAt}, project, itemID, sessionID, AckRevision, ""); err != nil {
 		return out, err
 	}
 
