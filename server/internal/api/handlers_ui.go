@@ -602,8 +602,9 @@ func (s *server) boardFilterOf(w http.ResponseWriter, r *http.Request, query url
 }
 
 // handleUITimeline 은 타임라인 한 장이다(/ui/timeline.json - 칸반 · 표와 같은 거르기 · 같은 카드 집합). 거르기 밖 칸은 기간 둘이다: span
-// (기간 길이 `<정수>h` · `<정수>d`, 1h~90d, 없으면 7d)과 end(기간 끝 RFC 3339, 없으면 서버의 지금 - 실시간). 기간은 [end - span, end) 다.
-// 못 읽은 기간 값은 400 bad_period 다(기본값으로 접지 않는다). 거르기 키 from · to(카드가 바뀐 때)와 다른 칸이다.
+// (기간 길이 `<정수>h` · `<정수>d`, 1h~90d, 없으면 7d)과 end(기간 끝 RFC 3339 - 소수부는 마이크로초까지, 없으면 서버의 지금 - 실시간). 기간은
+// [end - span, end) 다. 못 읽은 기간 값은 400 bad_period 다(기본값으로 접지 않는다 - 화면도 주소의 원문을 그대로 보내 이 길을 탄다). 거르기 키
+// from · to(카드가 바뀐 때)와 다른 칸이다.
 func (s *server) handleUITimeline(w http.ResponseWriter, r *http.Request) {
 	query, ok := s.boardRawQuery(w, r, "타임라인")
 	if !ok {
@@ -625,9 +626,9 @@ func (s *server) handleUITimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	var end *time.Time
 	if endGiven {
-		at, err := time.Parse(time.RFC3339, rawEnd)
+		at, err := service.ParseTimelineEnd(rawEnd)
 		if err != nil {
-			s.writeError(w, r, badRequest("bad_period", "end 를 RFC 3339 시각으로 읽을 수 없다", PeriodGuidance))
+			s.writeError(w, r, badRequest("bad_period", err.Error(), PeriodGuidance))
 			return
 		}
 		end = &at

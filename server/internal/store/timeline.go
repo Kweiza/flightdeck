@@ -13,45 +13,49 @@ import (
 
 // 선점 구간 · 타임라인 읽기(스펙 「서버 보드」 4.14.3 의 2 · 4.14.4).
 //
-// ★ 구간 규칙은 claimFold 하나다. ClaimHolderAt(시각 하나의 점유자)과 타임라인(기간 안의 구간)이 같은 문장(claimSeedSQL)으로 읽은 행을
+// ★ 구간 규칙은 claimFold 하나다. ClaimHolderAt(시각 하나의 점유자)과 타임라인(기간 안의 구간)이 같은 문장(claimHistorySQL)으로 읽은 행을
 //   같은 접기로 지난다 - 「그 시각에 누가 쥐었나」와 「막대가 어디서 어디까지인가」가 다른 답을 낼 길이 없다(시험이 모든 시각에서 맞댄다).
 
-// claimKinds 는 선점 구간을 접는 이벤트 종류다. claimSeedSQL · timelineWindowSQL 의 IN 목록과 같다(시험이 맞댄다 - 문장은 계획 목록이
-// 글 그대로 재므로 상수 하나의 글로 둔다).
+// claimKinds 는 선점 구간을 접는 이벤트 종류다. claimHistorySQL 의 첫 IN 목록과 같다(시험이 맞댄다 - 문장은 계획 목록이 글 그대로 재므로
+// 상수 하나의 글로 둔다).
 //
-//	item.claim         구간을 연다(같은 세션이 이미 쥐었으면 그대로, 다른 세션이 쥐었으면 그 구간을 닫고 새로 연다 - 넘겨받음)
+//	item.claim         구간을 연다(같은 세션이 이미 쥐었으면 그대로, 다른 세션이 쥐었으면 그 구간을 닫고 새로 연다 - 앞 반납 기록 없이
+//	                   다음 선점이 온 것이라 정상 길에는 없다: 선점은 산 선점을 덮지 않는다. 이상 신호로 그린다)
 //	item.finish        닫는다(반납)
 //	claim.reclaim      닫는다(사람의 회수 - 옛 행은 project 가 NULL)
-//	web.claim.reclaim  닫는다(옛 웹 회수)
-//	claim.leave        닫는다(놓기 - payload items 배열, 서비스가 같은 Tx 에서 ForceReleaseClaim)
+//	web.claim.reclaim  닫는다(옛 웹 회수 - 옛 행은 project 가 NULL)
+//	claim.leave        닫는다(놓기 - payload items 배열, 서비스가 같은 Tx 에서 ForceReleaseClaim). **제 구간만** 닫는다(아래 step)
 //	web.item.drop      닫는다(폐기 - 같은 Tx 에서 ForceReleaseClaim)
 //
 // 안 세는 것: item.claim.fail · item.finish.refused · item.finish.fail(일어나지 않은 선점 · 반납), item.resume(이미 제 선점일 때만 난다),
-// 롤백 표시 행(PayloadRolledBack - 예약 이벤트는 롤백 갈래에서도 원장에 흐른다). 랜딩(lane.report)은 구간을 끝내지 않는다(land → finish 차례).
+// 롤백 표시 행(PayloadRolledBack - 예약 이벤트는 롤백 갈래에서도 원장에 흐른다). 랜딩은 구간을 끝내지 않는다(land → finish 차례).
 var claimKinds = []string{"item.claim", "item.finish", "claim.reclaim", "web.claim.reclaim", "claim.leave", "web.item.drop"}
 
-const (
-	claimStartKind = "item.claim"
-	claimLeaveKind = "claim.leave"
-	// LandingReportKind 는 랜딩 결과 보고 이벤트다(landing.go 의 lane.report) - 타임라인의 랜딩 점은 mode ok 인 것만이다.
-	LandingReportKind = "lane.report"
-)
+// claimNullProjectKinds 는 project 가 NULL 인 옛 행이 있는 종류다(옛 판은 회수 이벤트에 프로젝트를 적지 않았다). claimHistorySQL 의 둘째 IN
+// 목록과 같다. 다른 종류는 늘 프로젝트를 적었으므로 NULL 을 받지 않는다 - 받으면 NULL 선점 한 행이 같은 id 를 가진 모든 프로젝트의 카드에
+// 막대를 짓는다.
+var claimNullProjectKinds = []string{"claim.reclaim", "web.claim.reclaim"}
 
-// claimSeedSQL 은 프로젝트의 선점 종류 이력 중 시각 before 앞의 것이다(event_by_project_kind 의 (project, kind) · (NULL, kind) 범위). 회수
-// 이벤트의 옛 행은 project 가 NULL 이라 `project = ? OR project IS NULL` 로 건다 - 항목 id 가 프로젝트를 가로질러 같으면 남의 회수가 섞일 수
-// 있는데, 섞이는 방향은 「쥐었는데 안 쥔 것으로 본다」(거짓 음성)다. 반대로 짜면 회수된 선점을 살아 있는 것으로 보는 조용한 오답이 된다.
-// 끝은 반열림(at < before)이다 - 「시각 t 에」는 before = t 의 다음 마이크로초다(저장 표기가 마이크로초다).
-const claimSeedSQL = `SELECT id, at, kind, COALESCE(session_id, ''), COALESCE(project, ''), payload FROM event
-	WHERE kind IN ('item.claim', 'item.finish', 'claim.reclaim', 'web.claim.reclaim', 'claim.leave', 'web.item.drop')
-	  AND (project = ? OR project IS NULL) AND at < ?
+const claimStartKind = "item.claim"
+const claimLeaveKind = "claim.leave"
+
+// claimHistorySQL 은 프로젝트의 선점 종류 이력 중 시각 before 앞의 것이다(event_by_project_kind 의 (project, kind) · (NULL, 회수 종류) 범위
+// 둘). 회수의 옛 행은 project 가 NULL 이라 그 두 종류만 NULL 을 함께 건다 - 항목 id 가 프로젝트를 가로질러 같으면 남의 회수가 섞일 수 있는데,
+// 섞이는 방향은 「쥐었는데 안 쥔 것으로 본다」(거짓 음성)다. 반대로 짜면 회수된 선점을 살아 있는 것으로 보는 조용한 오답이 된다. 끝은
+// 반열림(at < before)이다 - 「시각 t 에」는 before = t 의 다음 마이크로초다(저장 표기가 마이크로초다). ClaimHolderAt 과 타임라인이 이 문장
+// 하나를 쓴다 - 타임라인은 before = 기간 끝으로 읽고 Go 가 기간 시작으로 창 앞 이력과 창 안을 가른다(창만 따로 읽는 문장 · 색인이 없다).
+const claimHistorySQL = `SELECT id, at, kind, COALESCE(session_id, ''), COALESCE(project, ''), payload FROM event
+	WHERE ((project = ? AND kind IN ('item.claim', 'item.finish', 'claim.reclaim', 'web.claim.reclaim', 'claim.leave', 'web.item.drop'))
+	    OR (project IS NULL AND kind IN ('claim.reclaim', 'web.claim.reclaim')))
+	  AND at < ?
 	ORDER BY at, id LIMIT ?`
 
-// timelineWindowSQL 은 기간 [start, end) 안의 선점 종류 · 랜딩 보고 이벤트다(증분 029 의 event_by_project_at 의 (project, at) 범위 - 프로젝트
-// 이력 길이와 무관하게 창만 읽는다). seed(at < start)와 이 문장(at >= start)을 이어 붙인 순서가 곧 (at, id) 순서다.
-const timelineWindowSQL = `SELECT id, at, kind, COALESCE(session_id, ''), COALESCE(project, ''), payload FROM event
-	WHERE (project = ? OR project IS NULL) AND at >= ? AND at < ?
-	  AND kind IN ('item.claim', 'item.finish', 'claim.reclaim', 'web.claim.reclaim', 'claim.leave', 'web.item.drop', 'lane.report')
-	ORDER BY at, id LIMIT ?`
+// timelineLandingsSQL 은 기간 [start, end) 안에 **ok 로 닫힌** 랜딩 줄 행이다(landing_queue - 줄 행을 읽는 정본 칸 landingCols). 랜딩 성공의
+// 근거는 세션이 보낸 보고(lane.report 의 mode)가 아니라 이 행이다: 회수당한 세션의 ok 보고는 laneNotMine 갈래라 행을 ok 로 닫지 않는다
+// (service.LandReport). 이 표에는 닫힌 행을 (project, left_at) 로 찾는 색인이 없다 - 표를 훑는다(줄 행 수 = 줄 선 횟수라 event 보다 작다).
+var timelineLandingsSQL = `SELECT ` + landingCols + ` FROM landing_queue
+	WHERE project = ? AND left_kind = ? AND left_at >= ? AND left_at < ?
+	ORDER BY left_at, id LIMIT ?`
 
 // timelineJudgmentsSQL 은 카드 id 묶음에 걸린 판단 중 기간 [start, end) 안의 것이다(itemJudgmentWhere - 카드 상세의 판단 전문과 같은 술어,
 // judgment_link_by_target 색인). 제목 · 본문은 앞 judgmentLineRead 글자만 읽는다(한 줄 · 사람 동작 판정에 넉넉하다).
@@ -63,8 +67,9 @@ var timelineJudgmentsSQL = `SELECT jl.target_id, j.id, j.kind, j.at, substr(COAL
 // 타임라인이 원장에서 읽는 행의 상한이다. 넘으면 그 축은 실패다(일부만 접은 구간을 「전부」인 척 그리지 않는다 - 안 보임 ≠ 없음).
 // 시험이 경계를 재려고 줄인다.
 var (
-	TimelineSeedRows     = 200_000 // 창 앞 선점 이력(창 앞에서 이미 쥔 구간의 주인을 알려면 이력을 접어야 한다)
-	TimelineWindowRows   = 50_000  // 창 안 선점 · 랜딩 이벤트
+	TimelineSeedRows     = 200_000 // 창 앞 선점 이력(창 앞에서 이미 쥔 구간의 주인을 알려면 이력을 접어야 한다 - 기간을 좁혀도 줄지 않는다)
+	TimelineWindowRows   = 50_000  // 창 안 선점 이벤트
+	TimelineLandingRows  = 20_000  // 창 안 ok 로 닫힌 랜딩 줄 행
 	TimelineJudgmentRows = 20_000  // 창 안 (판단, 카드) 쌍
 )
 
@@ -74,8 +79,9 @@ const (
 	AxisTimelineJudgments = "timeline_judgments"
 )
 
-// ClaimSpan 은 세션 하나가 항목 하나를 쥔 구간 [Start, End) 다. End 가 nil 이면 아직 쥐고 있다(열린 구간). EndKind 는 끝낸 이벤트 종류다
-// (item.claim 이면 다른 세션이 넘겨받았다). 같은 마이크로초의 선점 · 반납은 길이 0 구간이다(어느 시각에도 안 든다).
+// ClaimSpan 은 세션 하나가 항목 하나를 쥔 구간 [Start, End) 다. End 가 nil 이면 읽은 끝(타임라인은 기간 끝, ClaimHolderAt 은 그 시각)까지
+// 닫히지 않았다 - 실시간 창이면 지금도 쥐고 있고, 끝을 준 지난 창이면 그 뒤는 창 밖이라 모른다. EndKind 는 끝낸 이벤트 종류다(item.claim 이면
+// 앞 반납 기록 없이 다른 세션의 선점 행이 왔다 - 이상 신호). 같은 마이크로초의 선점 · 반납은 길이 0 구간이다(어느 시각에도 안 든다).
 type ClaimSpan struct {
 	Item      string
 	SessionID string
@@ -99,18 +105,24 @@ type claimEvent struct {
 	Payload   string
 }
 
-// claimFold 는 선점 종류 이벤트를 (at, id) 순으로 접어 항목마다 선점 구간을 짓는다. keep 이 nil 이 아니면 그 항목만 접는다.
+// claimFold 는 선점 종류 이벤트를 (at, id) 순으로 접어 항목마다 선점 구간을 짓는다. keep 이 nil 이 아니면 그 항목만 접는다. bySession 은 open 의
+// 역(세션 → 그 세션이 지금 쥔 항목)이다 - 랜딩이 그 세션의 카드만 본다(구간 전부를 훑지 않는다).
 type claimFold struct {
-	keep map[string]bool
-	open map[string]ClaimSpan
-	done []ClaimSpan
+	keep      map[string]bool
+	open      map[string]ClaimSpan
+	bySession map[string]map[string]bool
+	done      []ClaimSpan
 }
 
 func newClaimFold(keep map[string]bool) *claimFold {
-	return &claimFold{keep: keep, open: map[string]ClaimSpan{}}
+	return &claimFold{keep: keep, open: map[string]ClaimSpan{}, bySession: map[string]map[string]bool{}}
 }
 
 // step 은 이벤트 하나를 접는다. 깨진 payload 는 오류다(건너뛰면 그 뒤 구간이 조용히 틀린다). 항목이 없거나 롤백 표시 행은 건너뛴다.
+//
+// ★ 놓기(claim.leave)는 열린 구간의 세션이 그 이벤트의 세션일 때만 닫는다. 예약 이벤트는 업무 커밋 **뒤** 따로 기록되므로(Tx.flushDeferred),
+// A 가 놓고 B 가 바로 선점하면 A 의 claim.leave 가 B 의 item.claim 보다 늦게 들어올 수 있다 - 그 늦은 놓기가 B 의 구간을 닫지 않게 한다.
+// 커밋된 놓기는 늘 제 선점이다(서비스가 남의 선점을 놓으려 하면 거절 · 롤백한다). 옛 네 종류의 뜻은 그대로다(대조 시험).
 func (f *claimFold) step(e claimEvent) error {
 	items, err := claimEventItems(e.Kind, e.Payload)
 	if err != nil {
@@ -124,20 +136,49 @@ func (f *claimFold) step(e claimEvent) error {
 			continue
 		}
 		cur, held := f.open[it]
-		if e.Kind == claimStartKind && held && cur.SessionID == e.SessionID {
+		if held && cur.SessionID == e.SessionID && e.Kind == claimStartKind {
 			continue // 같은 세션의 재선점은 구간을 끊지 않는다
+		}
+		if held && cur.SessionID != e.SessionID && e.Kind == claimLeaveKind {
+			continue // 놓기는 제 구간만 닫는다
 		}
 		if held {
 			end := e.At
 			cur.End, cur.EndKind = &end, e.Kind
 			f.done = append(f.done, cur)
-			delete(f.open, it)
+			f.release(cur)
 		}
 		if e.Kind == claimStartKind {
-			f.open[it] = ClaimSpan{Item: it, SessionID: e.SessionID, Start: e.At}
+			sp := ClaimSpan{Item: it, SessionID: e.SessionID, Start: e.At}
+			f.open[it] = sp
+			if f.bySession[sp.SessionID] == nil {
+				f.bySession[sp.SessionID] = map[string]bool{}
+			}
+			f.bySession[sp.SessionID][it] = true
 		}
 	}
 	return nil
+}
+
+// release 는 열린 구간 sp 를 open · bySession 에서 걷는다.
+func (f *claimFold) release(sp ClaimSpan) {
+	delete(f.open, sp.Item)
+	delete(f.bySession[sp.SessionID], sp.Item)
+	if len(f.bySession[sp.SessionID]) == 0 {
+		delete(f.bySession, sp.SessionID)
+	}
+}
+
+// heldBy 는 세션 session 이 지금(접은 데까지) 쥔 항목 중 only 에 든 것이다(글자 순 - only 가 nil 이면 전부).
+func (f *claimFold) heldBy(session string, only map[string]bool) []string {
+	var out []string
+	for it := range f.bySession[session] {
+		if only == nil || only[it] {
+			out = append(out, it)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // spans 는 접은 구간 전부다(닫힌 것은 닫힌 순, 열린 것은 항목 순으로 뒤에).
@@ -182,17 +223,31 @@ func claimEventItems(kind, payload string) ([]string, error) {
 	return out, nil
 }
 
-// readClaimEvents 는 문장 query 의 행을 (at, id) 순으로 fn 에 넘긴다. 행이 limit 을 넘으면 오류다(LIMIT limit+1 로 넘침을 안다).
-func readClaimEvents(ctx context.Context, q Reader, query string, args []any, limit int, what string, fn func(claimEvent) error) error {
-	n := 0
-	return eachRow(ctx, q, query, append(args, limit+1), what, func(r *rowSet) error {
-		if n++; n > limit {
-			return fmt.Errorf("%s 행이 상한(%d)을 넘었다 - 기간을 좁혀라", what, limit)
-		}
+// claimRowCap 은 선점 이력 한 번 읽기의 행 상한이다. split(원장 표기 시각) 앞 행은 이력(seed - 창 앞에서 이미 쥔 구간의 주인을 알려고 접는다),
+// 같거나 뒤 행은 창(window)이다 - 둘을 따로 센다(넘침의 처방이 다르다: 이력은 기간을 좁혀도 줄지 않고, 창은 좁히면 준다). split 이 비면
+// 모두 이력이다. seedOver 는 이력이 넘었을 때의 말이다(%d 자리 하나 - 상한).
+type claimRowCap struct {
+	split        string
+	seed, window int
+	seedOver     string
+}
+
+// readClaimHistory 는 claimHistorySQL(프로젝트 project · 시각 before 앞)의 행을 (at, id) 순으로 fn 에 넘긴다. 이력 · 창 행이 각 상한을 넘으면
+// 오류다(LIMIT 두 상한의 합 + 1 - 저장 표기가 고정 폭이라 글 비교가 시각 비교다).
+func readClaimHistory(ctx context.Context, q Reader, project, before string, c claimRowCap, fn func(claimEvent) error) error {
+	seed, window := 0, 0
+	return eachRow(ctx, q, claimHistorySQL, []any{project, before, c.seed + c.window + 1}, "선점 이력", func(r *rowSet) error {
 		var e claimEvent
 		var at string
 		if err := r.Scan(&e.ID, &at, &e.Kind, &e.SessionID, &e.Project, &e.Payload); err != nil {
 			return err
+		}
+		if c.split == "" || at < c.split {
+			if seed++; seed > c.seed {
+				return fmt.Errorf(c.seedOver, c.seed)
+			}
+		} else if window++; window > c.window {
+			return fmt.Errorf("기간 안 선점 이벤트가 상한(%d)을 넘었다 - 기간을 좁혀라", c.window)
 		}
 		t, err := parseTime(at)
 		if err != nil {
@@ -223,7 +278,8 @@ func readClaimEvents(ctx context.Context, q Reader, query string, args []any, li
 func (s *Store) ClaimHolderAt(ctx context.Context, project, itemID string, at time.Time) (string, error) {
 	fold := newClaimFold(map[string]bool{itemID: true})
 	before := fmtTime(at.UTC().Truncate(time.Microsecond).Add(time.Microsecond))
-	if err := readClaimEvents(ctx, s.db, claimSeedSQL, []any{project, before}, TimelineSeedRows, "선점 이력", fold.step); err != nil {
+	c := claimRowCap{seed: TimelineSeedRows, seedOver: "선점 이력이 상한(%d)을 넘었다"}
+	if err := readClaimHistory(ctx, s.db, project, before, c, fold.step); err != nil {
 		return "", fmt.Errorf("선점 이력 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(itemID, 64), err)
 	}
 	return fold.open[itemID].SessionID, nil
@@ -236,11 +292,14 @@ type TimelineQuery struct {
 	Start, End time.Time
 }
 
-// TimelineLanding 은 기간 안의 랜딩 성공 보고 하나다(lane.report mode ok · 롤백 아님 · project = 이 프로젝트).
+// TimelineLanding 은 기간 안에 ok 로 닫힌 랜딩 줄 행 하나다(RowID 는 줄 행 id, At 은 닫힌 때 left_at). Items 는 그 순간 그 세션이 쥔 거른
+// 카드다 - 접기가 (at, id) 차례로 그 자리를 지날 때 잡는다(사후 시각 조인이 아니다). 두 표는 id 를 나누지 않으므로 같은 마이크로초의
+// 이벤트보다 랜딩이 먼저다(land → finish 차례).
 type TimelineLanding struct {
-	EventID   int64
+	RowID     int64
 	At        time.Time
 	SessionID string
+	Items     []string
 }
 
 // TimelineJudgment 는 기간 안의 판단 하나와 그것이 걸린 카드들(Items - 거른 카드 중)이다. Title · Body 는 앞 judgmentLineRead 글자다.
@@ -257,9 +316,9 @@ type TimelineJudgment struct {
 }
 
 // TimelineRead 는 타임라인 한 장의 원장 재료를 **한 읽기 트랜잭션**에서 읽은 것이다. Spans 는 기간과 겹치는 구간(이 프로젝트 모든 카드 -
-// 거른 카드 밖은 서비스가 「읽은 장 밖」으로 센다), Landings
-// 는 기간 안의 랜딩 성공 보고(SpansErr 와 같은 축 - 같은 창 읽기), Judgments 는 최신 먼저다. 축 실패는 그 축의 오류 칸이다. Sessions 는
-// 구간 · 판단 · 랜딩이 가리킨 세션의 행이다(없는 세션은 Found 거짓).
+// 거른 카드 밖은 서비스가 「읽은 장 밖」으로 센다), Landings 는 기간 안에 ok 로 닫힌 랜딩(SpansErr 와 같은 축 - 같은 접기), Judgments 는
+// 최신 먼저다. 축 실패는 그 축의 오류 칸이다. Sessions 는 거른 카드의 구간 · 카드를 쥔 랜딩 · 판단이 가리킨 세션의 행이다(없는 세션은 Found
+// 거짓).
 type TimelineRead struct {
 	Spans        []ClaimSpan
 	Landings     []TimelineLanding
@@ -269,8 +328,9 @@ type TimelineRead struct {
 	Sessions     map[string]BoardSession
 }
 
-// Timeline 은 타임라인 한 장을 읽는다: 창 앞 이력(seed) → 창 안 이벤트를 접어 구간 · 랜딩(보조 축 timeline_spans) → 판단(보조 축
-// timeline_judgments) → 가리킨 세션. 기간 끝은 원장 표기로 정확해야 한다(ExactStamp - 아니면 PeriodBoundError).
+// Timeline 은 타임라인 한 장을 읽는다: ok 로 닫힌 랜딩 줄 행 → 선점 이력(창 앞 · 창 안 - 문장 하나)을 접으며 랜딩 자리에서 그 세션의 카드를
+// 잡아 구간 · 랜딩(보조 축 timeline_spans) → 판단(보조 축 timeline_judgments) → 가리킨 세션. 기간 끝은 원장 표기로 정확해야 한다(ExactStamp -
+// 아니면 PeriodBoundError).
 func (s *Store) Timeline(ctx context.Context, in TimelineQuery) (TimelineRead, error) {
 	for _, b := range []struct {
 		name string
@@ -293,23 +353,28 @@ func (s *Store) Timeline(ctx context.Context, in TimelineQuery) (TimelineRead, e
 		aside := &Tx{tx: q, ctx: ctx, s: s}
 		serr, err := s.readAside(aside, AxisTimelineSpans, func() error {
 			out.Spans, out.Landings = nil, nil
+			landings, err := readTimelineLandings(ctx, q, in.Project, start, end)
+			if err != nil {
+				return err
+			}
 			fold := newClaimFold(nil) // 모든 카드를 접는다 - 읽은 장 밖 카드의 구간은 서비스가 센다
-			if err := readClaimEvents(ctx, q, claimSeedSQL, []any{in.Project, start}, TimelineSeedRows, "기간 앞 선점 이력", fold.step); err != nil {
+			next := 0
+			land := func(upto *time.Time) { // upto 와 같거나 앞의 랜딩을 지금 접은 상태로 잡는다(nil 이면 남은 것 전부)
+				for ; next < len(landings) && (upto == nil || !landings[next].At.After(*upto)); next++ {
+					l := landings[next]
+					l.Items = fold.heldBy(l.SessionID, keep)
+					out.Landings = append(out.Landings, l)
+				}
+			}
+			c := claimRowCap{split: start, seed: TimelineSeedRows, window: TimelineWindowRows,
+				seedOver: "창 앞 선점 이력이 상한(%d)을 넘었다 - 기간을 좁혀도 줄지 않는다(그 프로젝트의 선점 이력 길이다)"}
+			if err := readClaimHistory(ctx, q, in.Project, end, c, func(e claimEvent) error {
+				land(&e.At)
+				return fold.step(e)
+			}); err != nil {
 				return err
 			}
-			if err := readClaimEvents(ctx, q, timelineWindowSQL, []any{in.Project, start, end}, TimelineWindowRows, "기간 안 이벤트",
-				func(e claimEvent) error {
-					if e.Kind != LandingReportKind {
-						return fold.step(e)
-					}
-					if landed, err := landingOK(e, in.Project); err != nil || !landed {
-						return err
-					}
-					out.Landings = append(out.Landings, TimelineLanding{EventID: e.ID, At: e.At, SessionID: e.SessionID})
-					return nil
-				}); err != nil {
-				return err
-			}
+			land(nil)
 			out.Spans = spansInWindow(fold.spans(), in.Start)
 			return nil
 		})
@@ -336,7 +401,9 @@ func (s *Store) Timeline(ctx context.Context, in TimelineQuery) (TimelineRead, e
 			}
 		}
 		for _, l := range out.Landings {
-			ids[l.SessionID] = true
+			if len(l.Items) > 0 { // 거른 카드를 안 쥔 랜딩은 세기만 한다
+				ids[l.SessionID] = true
+			}
 		}
 		for _, j := range out.Judgments {
 			ids[j.SessionID] = true
@@ -350,14 +417,26 @@ func (s *Store) Timeline(ctx context.Context, in TimelineQuery) (TimelineRead, e
 	return out, nil
 }
 
-// landingOK 는 창 안 lane.report 한 행이 이 프로젝트의 랜딩 성공인가다(mode ok · 롤백 아님 · project 가 이 프로젝트 - 창 문장은 NULL
-// project 행도 함께 읽는다).
-func landingOK(e claimEvent, project string) (bool, error) {
-	mode, _, err := payloadTopString(e.Payload, "mode")
-	if err != nil {
-		return false, fmt.Errorf("랜딩 보고 payload 해석 실패(id=%d): %w", e.ID, err)
-	}
-	return e.Project == project && mode == "ok" && !PayloadRolledBack(e.Payload), nil
+// readTimelineLandings 는 프로젝트 project 의 기간 [start, end) 안에 ok 로 닫힌 랜딩 줄 행이다(닫힌 때 · id 순, Items 는 비었다 - 접기가
+// 채운다). 행이 TimelineLandingRows 를 넘으면 오류다.
+func readTimelineLandings(ctx context.Context, q Reader, project, start, end string) ([]TimelineLanding, error) {
+	var out []TimelineLanding
+	args := []any{project, string(model.LandingLeftOK), start, end, TimelineLandingRows + 1}
+	err := eachRow(ctx, q, timelineLandingsSQL, args, "기간 안 랜딩 줄 행", func(r *rowSet) error {
+		if len(out) >= TimelineLandingRows {
+			return fmt.Errorf("기간 안 랜딩 줄 행이 상한(%d)을 넘었다 - 기간을 좁혀라", TimelineLandingRows)
+		}
+		row, err := scanLandingRow(r)
+		if err != nil {
+			return err
+		}
+		if row.LeftAt == nil { // 질의가 left_at 범위로 거르므로 없다 - 있으면 표의 CHECK 가 깨진 것이다
+			return fmt.Errorf("ok 로 닫힌 줄 행 %d 의 left_at 이 비었다", row.ID)
+		}
+		out = append(out, TimelineLanding{RowID: row.ID, At: *row.LeftAt, SessionID: row.SessionID})
+		return nil
+	})
+	return out, err
 }
 
 // spansInWindow 는 구간 중 기간 시작 start 뒤까지 이어지는 것(열렸거나 끝이 start 보다 늦다)이다. 창 끝 뒤의 행은 안 읽었으므로 모든

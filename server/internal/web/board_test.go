@@ -329,8 +329,16 @@ var boardChecklistSixth = []boardRow{
 var boardChecklistSeventh = []boardRow{
 	{"타임라인: 머리 단추 · 기간 칸(줄 · 기간 · 확대 · 축소 · 이전 · 다음 · 지금) · 기간까지 실은 질의", []string{`data-page="timeline"`, `id="timeline"`,
 		`id="timebar"`, `id="trows"`, `id="tspan"`, `id="tzin"`, `id="tzout"`, `id="tprev"`, `id="tnext"`, `id="tnow"`, `"ui/timeline.json?"`,
-		"P.zoomSpan(S.tspan, -1)", "P.shiftEnd(S.tend, S.tspan, -1, tlNow())", "P.periodRefused(r)", "P.spanOptions(S.tspan)"},
+		"setPeriod(P.zoomSpan(pd().span, -1), pd().end)", "setPeriod(pd().span, P.shiftEnd(pd().end, pd().span, -1, tlNow()))", "P.periodRefused(r)",
+		"P.spanOptions(pd.span)", "S.tperiod = P.periodPairs(span, end)", "setPeriod(P.TL_SPAN, \"\")", "P.periodOf(S.tperiod)",
+		"quiet: function () { return P.pastWindow(S); }"},
 		[]string{"start", "end", "live", "at", "labels", "viewer"}},
+	{"표 · 타임라인 머리 하나(갈래 고르기 · 거르기 줄 · 꼬리표 · 실패 줄 · 갈래 꺼짐 줄) · 열린 막대 글 · 안 보임 ≠ 없음", []string{
+		"function paintCardsHead(v, box, failures)", `if (off) add(box, el("div", "bad-text", off));`,
+		`paintCardsHead(v, box, P.screenFailures(v.failures, "table", cols, S.sort))`,
+		`paintCardsHead(v, box, P.screenFailures(v.failures, "timeline"))`, "P.openBarText(live)", "tlBarEl(c.x, project, v.live)",
+		"emptyLine(P.timelineEmptyText(v))"},
+		[]string{"point_cards", "branches"}},
 	{"줄 = 카드 · 세션 · 사람(다시 읽지 않는다) · 막대 · 점 · 안 그린 것 줄", []string{"P.timelineRows(v, S.trows)",
 		"P.timelineLayout(g.rows, v.start, v.end, slots)", "P.timeTicks(v.start, v.end, slots", "P.timelineNotes(v, g.idle)", "td.colSpan = c.w",
 		"name.rowSpan = r.lanes.length", `"화면(세션 없음)"`, `"계정 미확인"`, `"계정 없음"`},
@@ -338,6 +346,8 @@ var boardChecklistSeventh = []boardRow{
 			"items", "judgment_kind", "act", "line", "author", "found", "label", "machine", "account", "title", "failures"}},
 	{"점 → 카드 상세의 판단 전문(강조 · 내려가기) · 「+n」 목록 · 저장된 타임라인 보기", []string{"openPoint(project, p, row.item)",
 		`openItem(project, id, p.kind === "landing" ? "" : p.key)`, `je.setAttribute("data-jid", j.ID)`, "focusJudgment()", `"이 자리의 점 "`,
+		"S.tlPick = P.repickPoints(S.tlPick, r.body, sent.query)", "S.boardFrom = sent.query", "from: S.boardFrom",
+		"S.tlPick.from === S.boardFrom", "S.recover = null; S.tlPick = null;",
 		`P.screenFailures(v.failures, "timeline")`, `t.kind === "kanban" || t.kind === "timeline" ? t.kind : "table"`},
 		[]string{"key", "kind", "points"}},
 }

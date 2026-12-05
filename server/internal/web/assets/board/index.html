@@ -608,11 +608,14 @@ var FDPure = (function () {
   //   401: 멈춘다(onState 의 login). 숨은 탭: 폴링 · 사건 읽기를 건너뛰고 visible() 때 곧바로 읽는다.
   //   start 는 새 세대다(프로젝트 바꿈 - load 안에서 불러도 된다): 앞 세대의 읽기 답은 이 세대의 실패 수 · 다시 읽기를 건드리지 않는다.
   //   project 가 비면(아직 고를 프로젝트가 없다) SSE 없이 폴링만 한다 - load 가 프로젝트 목록을 다시 읽는다.
-  // env: setTimeout · clearTimeout · EventSource(없으면 null) · ssePath(project) · load() → Promise<{status}> · hidden() · onState(s).
+  //   quiet(): 사건 읽기를 쉰다(끝을 준 지난 타임라인 창 - 새 사건은 창 끝 뒤의 일이다). 사건 · 다시 열림의 읽기를 건너뛰고 폴링만 돈다.
+  // env: setTimeout · clearTimeout · EventSource(없으면 null) · ssePath(project) · load() → Promise<{status}> · hidden() · onState(s) ·
+  // quiet()(없으면 늘 사건으로 읽는다).
   function makeRefresher(env) {
     var es = null, sse = "none", poll = null, bounce = null, inflight = false, again = false,
         fails = 0, stopped = false, missed = false, gen = 0;
     function interval() { return fails > 0 ? backoff(fails) : (sse === "open" ? 60000 : 30000); }
+    function quiet() { return !!(env.quiet && env.quiet()); }
     function report() { env.onState({ sse: sse, fails: fails, next: stopped ? 0 : interval(), login: stopped }); }
     function clear(t) { if (t !== null) env.clearTimeout(t); return null; }
     function schedule() {
@@ -645,7 +648,7 @@ var FDPure = (function () {
       Promise.resolve().then(env.load).then(function (r) { settle(g, r && r.status); }, function () { settle(g, 0); });
     }
     function event() {
-      if (fails > 0 || bounce !== null) return;
+      if (fails > 0 || bounce !== null || quiet()) return;
       bounce = env.setTimeout(function () {
         bounce = null;
         if (env.hidden()) { missed = true; return; }
@@ -687,7 +690,7 @@ var FDPure = (function () {
             var back = sse === "closed";
             sse = "open";
             schedule();
-            if (back && fails === 0) reload();
+            if (back && fails === 0 && !quiet()) reload();
           };
           es.onmessage = event;
           es.onerror = function () { if (sse !== "closed") { sse = "closed"; schedule(); } };
@@ -1762,17 +1765,16 @@ var FDPure = (function () {
   var TAB_MINE = "@mine", TAB_ALL = "@all";
   var FIXED_TABS = [{ id: TAB_MINE, name: "내 차례", fixed: true }, { id: TAB_ALL, name: "전체", fixed: true }];
   // viewState 는 주소 쌍에서 그리기 칸을 읽는다(거르기는 filterState): {group(칸반 열 안 묶기), tgroup(표 묶기 ≤ 2), cols, sort, tab, trows ·
-  // tspan · tend(타임라인 줄 묶기 · 기간 길이 · 끝 - 빈 끝은 실시간)}. 같은 group 키를 화면이 가른다(표 화면이면 표 묶기, 타임라인은 안 읽고, 그
-  // 밖은 칸반 열 안 묶기). cols · groups 는 서버 목록(view_columns · view_groups) - 모르는 값은 버린다. 기간 길이는 꼴(spanMs)만 보고 범위 ·
-  // 끝 시각의 판정은 서버가 한다(400 bad_period - periodRefused).
+  // tperiod(타임라인 줄 묶기 · 기간 쌍)}. 같은 group 키를 화면이 가른다(표 화면이면 표 묶기, 타임라인은 안 읽고, 그 밖은 칸반 열 안 묶기). cols ·
+  // groups 는 서버 목록(view_columns · view_groups) - 모르는 값은 버린다. 기간 쌍은 주소의 span · end 원문을 차례 그대로 담는다(되풀이 · 빈 값 ·
+  // 꼴 밖도 접지 않는다 - 판정은 서버 한 곳이고, 거절은 400 bad_period → [기본 기간으로] 길이다, periodRefused).
   function viewState(pairs, page, cols, groups) {
-    var st = { group: "", tgroup: [], cols: [], sort: null, tab: "", trows: TL_ROWS[0], tspan: TL_SPAN, tend: "" }, first = true;
+    var st = { group: "", tgroup: [], cols: [], sort: null, tab: "", trows: TL_ROWS[0], tperiod: [] }, first = true;
     (pairs || []).forEach(function (kv) {
       var k = kv[0], v = kv[1], d, key;
       if (k === "group" && page === "timeline") return;
       if (k === "rows") { if (TL_ROWS.indexOf(v) >= 0) st.trows = v; return; }
-      if (k === "span") { if (spanMs(v)) st.tspan = v; return; }
-      if (k === "end") { st.tend = v; return; }
+      if (k === "span" || k === "end") { st.tperiod.push([k, v]); return; }
       if (k === "group") {
         if (page !== "table") { if (first) st.group = groupOf(v); first = false; } // 칸반은 첫 값 하나(열 안 묶기 - 갈래 · 부모만)
         else if ((groups || []).indexOf(v) >= 0 && st.tgroup.indexOf(v) < 0 && st.tgroup.length < 2) st.tgroup.push(v);
@@ -1790,11 +1792,9 @@ var FDPure = (function () {
   // 같은 뜻이다).
   function viewParams(s, page) {
     var out = [];
-    if (page === "timeline") { // 기본값(카드 줄 · 7일 · 실시간)은 안 적는다
+    if (page === "timeline") { // 기본 줄(카드)은 안 적고, 기간 쌍은 받은 그대로(단추가 고른 기간은 periodPairs 의 정규형이다)
       if (s.trows && s.trows !== TL_ROWS[0]) out.push(["rows", s.trows]);
-      if (s.tspan && s.tspan !== TL_SPAN) out.push(["span", s.tspan]);
-      if (s.tend) out.push(["end", s.tend]);
-      return out;
+      return out.concat((s.tperiod || []).map(function (kv) { return [kv[0], kv[1]]; }));
     }
     if (page !== "table") {
       if (s.group) out.push(["group", s.group]);
@@ -1814,12 +1814,12 @@ var FDPure = (function () {
   }
   // readAddress 는 주소 쌍 pairs 를 화면 상태 칸으로 읽는다(addressPairs 의 역 - 처음 주소 · 서버 키 표를 읽은 뒤 다시 읽기 · 탭 누름이 이 하나를
   // 지난다): 화면(page) · 거르기(filterState) · 그리기 칸(viewState) · 탭. lists = {keys: filter_keys, cols: view_columns, groups: view_groups}.
-  var ADDRESS_FIELDS = ["page", "mine", "q", "label", "branch", "assignee", "extra", "group", "tgroup", "cols", "sort", "tab", "trows", "tspan", "tend"];
+  var ADDRESS_FIELDS = ["page", "mine", "q", "label", "branch", "assignee", "extra", "group", "tgroup", "cols", "sort", "tab", "trows", "tperiod"];
   function readAddress(pairs, lists) {
     var pg = (pairs || []).filter(function (kv) { return kv[0] === "page"; })[0], page = pageOf(pg ? pg[1] : "");
     var f = filterState(pairs, lists.keys, page), v = viewState(pairs, page, lists.cols, lists.groups);
     return { page: page, mine: f.mine, q: f.q, label: f.label, branch: f.branch, assignee: f.assignee, extra: f.extra, group: v.group,
-      tgroup: v.tgroup, cols: v.cols, sort: v.sort, tab: v.tab, trows: v.trows, tspan: v.tspan, tend: v.tend };
+      tgroup: v.tgroup, cols: v.cols, sort: v.sort, tab: v.tab, trows: v.trows, tperiod: v.tperiod };
   }
   // addressKey 는 주소 쌍 ps 의 맞대기 꼴이다(sameAddress): 화면 칸 tab · item · done 과 타임라인의 줄 · 기간(rows · span · end - 저장된 보기에
   // 안 싣는 칸이라 바꿔도 「바뀜」이 아니다)은 빼고, 묶기 · 열(group · col)은 차례 그대로의 목록(차례가
@@ -2021,10 +2021,27 @@ var FDPure = (function () {
     to = base + (dir < 0 ? -1 : 1) * (spanMs(sp) || spanMs(TL_SPAN)) / 2;
     return !isFinite(to) || Math.floor(to / 1000) >= Math.floor(nowMs / 1000) ? "" : stampOf(to);
   }
-  // timelineQuery 는 타임라인 읽기의 질의 글이다: 프로젝트 · 거르기 쌍(칸반 · 표와 같은 filterPairs) · 기간 길이 · 끝(실시간이면 안 싣는다). 끝남 장
-  // 수(done)는 싣지 않는다(서버가 끝남 500장 고정 - done 을 거절한다). 줄 묶기(rows)는 화면 칸이라 질의가 아니다(바꿔도 다시 읽지 않는다).
+  // periodOf 는 기간 쌍 pairs(주소 차례의 span · end 원문)가 칸 · 단추에 그리는 기간이다: {span(첫 span 이 꼴(spanMs)이면 그것, 아니면 기본),
+  // end(첫 end 원문 - 없으면 실시간 "")}. 판정이 아니다 - 쌍은 그대로 질의에 실리고 되풀이 · 빈 값 · 꼴 밖은 서버가 400 으로 돌려준다.
+  function periodOf(pairs) {
+    var span = null, end = null;
+    (pairs || []).forEach(function (kv) {
+      if (kv[0] === "span" && span === null) span = kv[1];
+      if (kv[0] === "end" && end === null) end = kv[1];
+    });
+    return { span: span !== null && spanMs(span) ? span : TL_SPAN, end: end === null ? "" : end };
+  }
+  // periodPairs 는 화면 단추가 고른 기간(길이 span · 끝 end)의 정규형 쌍이다: 기본 길이 · 실시간(빈 끝)은 안 적는다.
+  function periodPairs(span, end) {
+    return (span && span !== TL_SPAN ? [["span", span]] : []).concat(end ? [["end", end]] : []);
+  }
+  // pastWindow 는 화면 상태 s 가 끝을 준 지난 타임라인 창인가다 - 그러면 SSE 사건으로 다시 읽지 않고 폴링만 한다(makeRefresher 의 quiet).
+  function pastWindow(s) { return s.page === "timeline" && (s.tperiod || []).some(function (kv) { return kv[0] === "end"; }); }
+  // timelineQuery 는 타임라인 읽기의 질의 글이다: 프로젝트 · 거르기 쌍(칸반 · 표와 같은 filterPairs) · 기간 쌍(tperiod - 원문 그대로, 없으면 서버
+  // 기본 7일 · 실시간). 끝남 장 수(done)는 싣지 않는다(서버가 끝남 500장 고정 - done 을 거절한다). 줄 묶기(rows)는 화면 칸이라 질의가 아니다(바꿔도
+  // 다시 읽지 않는다).
   function timelineQuery(s) {
-    return encodePairs([["project", s.project]].concat(filterPairs(s, true), [["span", s.tspan || TL_SPAN]], s.tend ? [["end", s.tend]] : []));
+    return encodePairs([["project", s.project]].concat(filterPairs(s, true), s.tperiod || []));
   }
   // periodRefused 는 답 r 이 기간 거절(400 bad_period - 원장을 읽기 전)인가다 - 그러면 타임라인 대신 거절 글과 [기본 기간]을 보인다.
   function periodRefused(r) { return !!r && r.status === 400 && !!(r.body && r.body.error) && r.body.error.code === "bad_period"; }
@@ -2034,7 +2051,9 @@ var FDPure = (function () {
     verified: "확인", draft: "초안" };
   var ACT_SHORT = { choose: "고름", done: "했어", move: "옮김", note: "댓글" };
   var END_KINDS = { "item.finish": "마무리", "claim.reclaim": "회수", "web.claim.reclaim": "화면 회수", "claim.leave": "놓음", "web.item.drop": "폐기",
-    "item.claim": "다른 세션이 넘겨받음" };
+    "item.claim": "앞 반납 기록 없이 다음 선점" }; // item.claim 끝은 이상 신호다 - 놓기 · 마무리 · 회수 없이 다른 세션이 선점했다
+  // openBarText 는 열린 막대(창 끝까지 닫히지 않은 구간)의 글이다: 실시간 창이면 지금도 쥐고 있고, 끝을 준 지난 창이면 그 뒤는 이 창이 모른다.
+  function openBarText(live) { return live ? "지금도 쥐고 있다" : "기간 끝까지 쥐었다(그 뒤는 이 창 밖)"; }
   // pointLabel 은 점 칩의 글이다: 랜딩 · 사람 동작(고름 · 했어 · 옮김 · 댓글) · 판단 종류(결정 · 넘김 …). 모르는 종류는 그 이름 그대로.
   function pointLabel(p) {
     if (p.kind === "landing") return "랜딩";
@@ -2177,15 +2196,39 @@ var FDPure = (function () {
     }
     return out;
   }
-  // timelineNotes 는 타임라인 응답 v 의 「안 그린 것」 줄이다(안 보임 ≠ 없음): 표시 상한으로 뺀 앞쪽 막대 · 점, 읽은 장 밖 카드, 거른 카드에 안 걸린
-  // 랜딩, 기간 안에 일이 없는 카드(idle - 카드 줄만).
+  // TL_AXES 는 타임라인의 막대 · 점 축이다(실패 줄 axis - 구간 · 랜딩, 판단 · 사람 동작). timelinePartial 은 응답 v 가 기간 안 일을 다 그리지 못했는가다:
+  // 표시 상한 · 쌍 상한으로 뺐거나(omitted) 그 축을 못 읽었다. 그러면 줄이 없는 카드를 「활동 없음」으로 단정하지 않는다(안 보임 ≠ 없음).
+  var TL_AXES = ["timeline_spans", "timeline_judgments"];
+  function timelinePartial(v) {
+    var o = (v && v.omitted) || {};
+    return !!(o.spans || o.points || o.point_cards) || ((v && v.failures) || []).some(function (f) { return TL_AXES.indexOf(f.axis) >= 0; });
+  }
+  // timelineNotes 는 타임라인 응답 v 의 「안 그린 것」 줄이다(안 보임 ≠ 없음): 표시 상한 · 쌍 상한으로 뺀 앞쪽 막대 · 점(빠진 카드 쌍), 읽은 장 밖
+  // 카드, 거른 카드에 안 걸린 랜딩, 줄을 짓지 않은 카드(idle - 카드 줄만, 다 그렸을 때만 「활동 없음」이라 말한다).
   function timelineNotes(v, idle) {
     var o = (v && v.omitted) || {}, out = [];
-    if (o.spans || o.points) out.push("앞쪽 막대 " + (o.spans || 0) + "개 · 점 " + (o.points || 0) + "개는 표시 상한으로 뺐다 - 기간을 좁혀라.");
+    if (o.spans || o.points) out.push("앞쪽 막대 " + (o.spans || 0) + "개 · 점 " + (o.points || 0) + "개" + (o.point_cards ? "(점에 걸린 카드 " +
+      o.point_cards + "쌍)" : "") + "는 표시 상한으로 뺐다 - 기간을 좁혀라.");
     if (o.outside_read) out.push("읽은 장 밖 카드 " + o.outside_read + "장(끝남 500장 밖 · 옮김 · 읽은 뒤 생김)의 구간은 그리지 않았다.");
     if (o.landings_unmatched) out.push("그 시각 그 세션이 거른 카드를 쥐지 않은 랜딩 " + o.landings_unmatched + "건은 그리지 않았다.");
-    if (idle) out.push("기간 안에 선점 · 판단 · 랜딩이 없는 카드 " + idle + "장은 줄을 짓지 않았다.");
+    if (idle) out.push(timelinePartial(v) ? "표시된 활동이 없는 카드 " + idle + "장은 줄을 짓지 않았다(빼거나 못 읽은 일이 있다 - 활동이 없다는 뜻이 아니다)." :
+      "기간 안에 선점 · 판단 · 랜딩이 없는 카드 " + idle + "장은 줄을 짓지 않았다.");
     return out;
+  }
+  // timelineEmptyText 는 그릴 줄이 없는 타임라인 응답 v 의 빈 줄 글이다: 거른 카드가 없다 · 다 그렸는데 없다 · 빼거나 못 읽어서 안 보인다(단정 안 함).
+  function timelineEmptyText(v) {
+    if (!((v && v.cards) || []).length) return "거르기에 맞는 카드가 없다.";
+    if (timelinePartial(v)) return "표시할 것이 없다 - 활동이 없다는 뜻이 아니다(위 줄: 빼거나 못 읽은 것).";
+    return "이 기간에 거른 카드의 선점 · 판단 · 랜딩이 없다.";
+  }
+  // repickPoints 는 편 점 목록 pick({project, from - 그 목록을 그린 답의 질의, item, points})을 새로 그린 답 v(그 답의 질의 from)에 맞춘 것이다:
+  // 질의가 다르면 닫고(null), 같으면(갱신) 점 열쇠로 새 답의 점을 다시 찾는다 - 사라진 점은 빠지고, 다 사라지면 닫힌다. 옛 답의 점을 들고 있지 않는다.
+  function repickPoints(pick, v, from) {
+    if (!pick || pick.from !== from) return null;
+    var by = {};
+    ((v && v.points) || []).forEach(function (p) { by[p.key] = p; });
+    var points = pick.points.map(function (p) { return by[p.key]; }).filter(Boolean);
+    return points.length ? Object.assign({}, pick, { points: points }) : null;
   }
 
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
@@ -2225,9 +2268,11 @@ var FDPure = (function () {
            saveRefusal: saveRefusal, updateBody: updateBody, writeAt: writeAt, writeSpot: writeSpot, TABLE_AXES: TABLE_AXES, screenFailures: screenFailures,
            afterVal: afterVal, pageName: pageName, TL_ZOOM: TL_ZOOM, TL_SPAN: TL_SPAN, TL_ROWS: TL_ROWS, TL_ROW_NAMES: TL_ROW_NAMES,
            TL_SLOTS: TL_SLOTS, TL_TICKS: TL_TICKS, spanMs: spanMs, spanText: spanText, spanOptions: spanOptions, zoomSpan: zoomSpan,
-           shiftEnd: shiftEnd, timelineQuery: timelineQuery, periodRefused: periodRefused, pointLabel: pointLabel, endKindText: endKindText,
+           shiftEnd: shiftEnd, periodOf: periodOf, periodPairs: periodPairs, pastWindow: pastWindow, timelineQuery: timelineQuery,
+           periodRefused: periodRefused, pointLabel: pointLabel, endKindText: endKindText, openBarText: openBarText,
            sessionName: sessionName, timelineRows: timelineRows, placeOf: placeOf, barPlace: barPlace, packLanes: packLanes,
-           stackPoints: stackPoints, laneCells: laneCells, timelineLayout: timelineLayout, timeTicks: timeTicks, timelineNotes: timelineNotes };
+           stackPoints: stackPoints, laneCells: laneCells, timelineLayout: timelineLayout, timeTicks: timeTicks, timelinePartial: timelinePartial,
+           timelineNotes: timelineNotes, timelineEmptyText: timelineEmptyText, repickPoints: repickPoints };
 })();
 "fd:pure:end";
 
@@ -2250,10 +2295,11 @@ var FDPure = (function () {
             // (주소 sort=key · -key), viewCols · viewGroups · filterSingle = 서버 키 표(projects.json), narrow = 폰 너비(카드 목록으로 접힘),
             // boardPage = S.board 를 읽은 화면(칸반 · 표 - 응답 꼴이 달라 화면을 바꾸면 비운다).
             tgroup: A0.tgroup, cols: A0.cols, sort: A0.sort, viewCols: [], viewGroups: [], filterSingle: [], narrow: false, boardPage: "",
-            // 타임라인 화면(주소 page=timeline): trows = 줄 묶기(주소 rows - card · session · person), tspan = 기간 길이(주소 span), tend = 기간
-            // 끝(주소 end - 빈 글이면 실시간), tlPick = 「+n」으로 묶인 점 목록을 편 자리({project, query - 편 때의 질의, item, points}),
-            // focusJ = 점을 눌러 연 상세에서 강조할 판단 id, focusScroll = 그 판단으로 아직 안 내려갔다(첫 그리기에서 한 번만 내려간다).
-            trows: A0.trows, tspan: A0.tspan, tend: A0.tend, tlPick: null, focusJ: "", focusScroll: false,
+            // 타임라인 화면(주소 page=timeline): trows = 줄 묶기(주소 rows - card · session · person), tperiod = 기간 쌍(주소 span · end 원문을
+            // 차례 그대로 - 칸 · 단추는 P.periodOf 로 읽고 P.periodPairs 로 쓴다), tlPick = 「+n」으로 묶인 점 목록을 편 자리({project, from - 그린
+            // 답의 질의, item, points}), boardFrom = 지금 그린 카드 답(S.board)의 질의(loadBoard 가 적는다), focusJ = 점을 눌러 연 상세에서
+            // 강조할 판단 id, focusScroll = 그 판단으로 아직 안 내려갔다(첫 그리기에서 한 번만 내려간다).
+            trows: A0.trows, tperiod: A0.tperiod, tlPick: null, boardFrom: "", focusJ: "", focusScroll: false,
             // 보기 탭: tab = 지금 탭(주소 tab - @mine · @all · 보기 id), views = 마지막으로 읽은 views.json(실패면 {error}), seqV = 그 읽기 순번,
             // tabPanel = 편 탭 칸 하나({kind: save · rename · delete · manage, project, t: 그린 때의 보기(본 rev), d: 탭 관리 초안}).
             tab: A0.tab, views: null, seqV: 0, tabPanel: null,
@@ -2689,17 +2735,23 @@ var FDPure = (function () {
       return r.kind === "group" ? el("div", "group-title lvl" + r.level, groupHeadEls(r)) : cardEl(r.card, now);
     }));
   }
+  // paintCardsHead 는 표 · 타임라인의 머리 하나다: 갈래 고르기 · 주소 거르기 줄 · 꼬리표 보기 · 실패 줄(failures - 그 화면이 고른 줄), 화면 box 맨
+  // 위의 갈래 거르기 꺼짐 줄(P.branchFilterOff - 꺼진 채로 모든 카드를 보인다고 말한다). 칸반은 갈래 머리(renderBranches)가 그 줄까지 그린다.
+  function paintCardsHead(v, box, failures) {
+    var off = P.branchFilterOff(v, S.branch);
+    renderBranchSelect(v, branchesOn(v));
+    renderFilterBar();
+    renderLabels(v.labels);
+    renderFailures(failures, $("notice"));
+    if (off) add(box, el("div", "bad-text", off));
+  }
   function renderTable() {
     var v = S.board, box = clear($("table"));
     if (!v) return;
-    var x = P.tableCtx(v), cols = P.tableCols(S.cols, S.viewCols), rows = P.tableRows(v.cards, S, x), off = P.branchFilterOff(v, S.branch);
-    renderBranchSelect(v, branchesOn(v));
+    var x = P.tableCtx(v), cols = P.tableCols(S.cols, S.viewCols), rows = P.tableRows(v.cards, S, x);
+    paintCardsHead(v, box, P.screenFailures(v.failures, "table", cols, S.sort));
     renderSummary(v, !(v.viewer && v.viewer.account));
-    renderFilterBar();
-    renderLabels(v.labels);
-    renderFailures(P.screenFailures(v.failures, "table", cols, S.sort), $("notice"));
     paintTableBar();
-    if (off) add(box, el("div", "bad-text", off));
     add(box, el("div", "sub", "카드 " + v.cards.length + "장 · 대기 " + v.counts.waiting + " · 사람 차례 " + v.counts.owner + " · 진행 중 " +
       v.counts.running + " · 끝남 " + v.counts.done + (S.tgroup.length ? " · 묶기 " + S.tgroup.map(P.colName).join(" > ") : "")));
     if (!v.cards.length) add(box, emptyLine("거르기에 맞는 카드가 없다."));
@@ -2749,16 +2801,13 @@ var FDPure = (function () {
     paintTimeBar(v);
     if (!v) return;
     var g = P.timelineRows(v, S.trows), slots = P.TL_SLOTS[tlNarrow()];
-    renderBranchSelect(v, branchesOn(v));
-    renderFilterBar();
-    renderLabels(v.labels);
-    renderFailures(P.screenFailures(v.failures, "timeline"), $("notice"));
+    paintCardsHead(v, box, P.screenFailures(v.failures, "timeline"));
     if (S.mine && !(v.viewer && v.viewer.account)) add(box, noAccountEl("div"));
     add(box, el("div", "sub", "카드 " + v.cards.length + "장 · 막대 " + v.spans.length + " · 점 " + v.points.length + " · " + P.TL_ROW_NAMES[S.trows] +
       " 줄 " + g.rows.length));
     P.timelineNotes(v, g.idle).forEach(function (t) { add(box, el("div", "hint", t)); });
-    if (S.tlPick && S.tlPick.query === P.boardPath(S)) add(box, tlPickEl(S.tlPick)); // 편 때의 질의(프로젝트 · 거르기 · 기간)일 때만
-    if (!g.rows.length) { add(box, emptyLine("이 기간에 거른 카드의 선점 · 판단 · 랜딩이 없다.")); return; }
+    if (S.tlPick && S.tlPick.from === S.boardFrom) add(box, tlPickEl(S.tlPick)); // 지금 그린 답에서 편 목록만(새 답은 P.repickPoints 가 맞춘다)
+    if (!g.rows.length) { add(box, emptyLine(P.timelineEmptyText(v))); return; }
     add(box, el("div", "tlwrap", tlTableEl(P.timelineLayout(g.rows, v.start, v.end, slots), v, slots)));
   }
   // tlTableEl 은 칸 자리(P.timelineLayout)를 표로 짓는다: 머리 줄은 눈금(P.timeTicks), 줄마다 막대 줄들 · 점 줄들(칸은 colspan). 넓은 화면은 줄
@@ -2784,7 +2833,7 @@ var FDPure = (function () {
         if (named && n === 0) add(tr, name);
         lane.cells.forEach(function (c) {
           var td = el("td", c.gap ? "" : lane.kind === "bar" ? "tl-bar" : "tl-pt",
-            c.gap ? null : lane.kind === "bar" ? tlBarEl(c.x, project) : tlPointEl(c.x, project, r.row));
+            c.gap ? null : lane.kind === "bar" ? tlBarEl(c.x, project, v.live) : tlPointEl(c.x, project, r.row));
           td.colSpan = c.w;
           add(tr, td);
         });
@@ -2793,11 +2842,12 @@ var FDPure = (function () {
     });
     return t;
   }
-  // tlBarEl 은 선점 막대다(글 = 카드 줄이면 쥔 세션, 그 밖은 카드 id). title 에 카드 · 세션 · 시작 ~ 끝(끝 종류)을 싣고, 누르면 그 카드 상세를 연다.
-  function tlBarEl(x, project) {
+  // tlBarEl 은 선점 막대다(글 = 카드 줄이면 쥔 세션, 그 밖은 카드 id). title 에 카드 · 세션 · 시작 ~ 끝(끝 종류 - 열린 막대는 창이 실시간 live 인가로
+  // P.openBarText)을 싣고, 누르면 그 카드 상세를 연다.
+  function tlBarEl(x, project, live) {
     var b = x.b, e = btn("tlb" + (b.end ? "" : " open") + (x.cutStart ? " cut" : ""), b.label, function () { openItem(project, b.item); });
     e.title = (b.title ? b.title + " · " : "") + b.item + " · 세션 " + b.session + " · " + fmtAt(b.start) + " ~ " +
-      (b.end ? fmtAt(b.end) + " (" + P.endKindText(b.end_kind) + ")" : "지금도 쥐고 있다");
+      (b.end ? fmtAt(b.end) + " (" + P.endKindText(b.end_kind) + ")" : P.openBarText(live));
     return e;
   }
   // tlPointText 는 점 하나의 한 줄 글이다(시각 · 종류 · 카드 · 판단 한 줄).
@@ -2805,13 +2855,13 @@ var FDPure = (function () {
     return fmtAt(p.at) + " · " + P.pointLabel(p) + " · " + (p.items || []).join(", ") + (p.line ? " · " + p.line : "");
   }
   // tlPointEl 은 점 칩이다(P.pointLabel - 결정은 강조, 그 자리에 묶인 점이 있으면 「+n」). 하나면 누를 때 그 점의 카드 상세를 열고(openPoint), 묶였으면
-  // 그 자리의 점 목록을 편다(S.tlPick).
+  // 그 자리의 점 목록을 편다(S.tlPick - 지금 그린 답의 질의 S.boardFrom 에 묶는다).
   function tlPointEl(x, project, row) {
     var p = x.p, more = x.more || [], all = [p].concat(more);
     var cls = "tlp" + (p.kind === "landing" ? " land" : p.kind === "human" ? " human" : p.judgment_kind === "decision" ? " dec" : "");
     var e = btn(cls, P.pointLabel(p) + (more.length ? " +" + more.length : ""), function () {
       if (!more.length) { openPoint(project, p, row.item); return; }
-      S.tlPick = { project: project, query: P.boardPath(S), item: row.item, points: all };
+      S.tlPick = { project: project, from: S.boardFrom, item: row.item, points: all };
       renderTimeline();
     });
     e.title = all.map(tlPointText).join("\n");
@@ -2831,12 +2881,18 @@ var FDPure = (function () {
   // paintTimeBar 는 타임라인 칸(줄 · 기간 · 확대 · 축소 · 이전 · 다음 · 지금)을 상태에 맞추고 그린 답 v 의 기간 글을 쓴다(v 가 없으면 비운다).
   function paintTimeBar(v) {
     if ($("trows").value !== S.trows) $("trows").value = S.trows;
-    fillOptions($("tspan"), P.spanOptions(S.tspan), S.tspan, 0);
-    $("tzin").disabled = P.zoomSpan(S.tspan, -1) === S.tspan;
-    $("tzout").disabled = P.zoomSpan(S.tspan, 1) === S.tspan;
-    $("tnext").disabled = !S.tend;
-    $("tnow").disabled = !S.tend;
+    var pd = P.periodOf(S.tperiod);
+    fillOptions($("tspan"), P.spanOptions(pd.span), pd.span, 0);
+    $("tzin").disabled = P.zoomSpan(pd.span, -1) === pd.span;
+    $("tzout").disabled = P.zoomSpan(pd.span, 1) === pd.span;
+    $("tnext").disabled = !pd.end;
+    $("tnow").disabled = !pd.end;
     $("twin").textContent = v && v.start ? fmtAt(v.start) + " ~ " + fmtAt(v.end) + (v.live ? " · 실시간" : "") : "";
+  }
+  // setPeriod 는 화면 단추 · 칸이 고른 기간(길이 span · 끝 end)이다: 기간 쌍을 정규형(P.periodPairs)으로 다시 쓰고 새 창을 읽는다.
+  function setPeriod(span, end) {
+    S.tperiod = P.periodPairs(span, end);
+    timelineChanged();
   }
   // timelineChanged 는 기간(길이 · 끝)이 바뀐 뒤다: 주소 · 칸을 맞추고 새 창으로 바로 읽는다(늦게 온 옛 창의 답은 P.boardFresh 가 버린다).
   function timelineChanged() {
@@ -3821,12 +3877,15 @@ var FDPure = (function () {
       if (r.status === 200) {
         S.board = r.body;
         S.boardPage = S.page;
+        S.tlPick = P.repickPoints(S.tlPick, r.body, sent.query); // 편 「+n」 목록은 새 답에 맞춘다(질의가 다르면 닫고, 같으면 점 열쇠로 다시 찾는다)
+        S.boardFrom = sent.query;
         S.boardQ = P.filterKey(S); // 서버가 받아 준 거르기(보기 저장의 관문 - P.saveRefusal)
         S.refused = "";
         if ($("notice").getAttribute("data-kind") === "read") $("notice").hidden = true;
         renderCards();
       } else if (P.filterRefused(r)) { // 거르기 거절 - 칸반 · 표 대신 거절 글과 [거르기 지우기](옛 거르기의 카드를 새 거르기처럼 두지 않는다)
         S.board = null;
+        S.tlPick = null;
         S.boardQ = P.filterKey(S);
         S.refused = errText(r);
         clearCardViews();
@@ -3835,11 +3894,10 @@ var FDPure = (function () {
         return { status: 200, refused: true }; // 거절은 서버의 답이다 - 읽기 실패 · 물러남으로 세지 않는다(같은 질의는 같은 거절, 거르기를 바꾸면 requery)
       } else if (S.page === "timeline" && P.periodRefused(r)) { // 기간 거절(주소에 적은 꼴 밖 span · end) - 기본 기간으로 돌아갈 단추와 함께
         S.board = null;
+        S.tlPick = null;
         clearCardViews();
         showNotice("기간을 못 읽었다: " + errText(r), true, "read", btn("", "기본 기간(" + P.spanText(P.TL_SPAN) + " · 지금)으로", function () {
-          S.tspan = P.TL_SPAN;
-          S.tend = "";
-          timelineChanged();
+          setPeriod(P.TL_SPAN, "");
         }));
         return { status: 200, refused: true };
       } else if (r.status !== 401) {
@@ -4090,7 +4148,7 @@ var FDPure = (function () {
   // 표 답에는 없고, 타임라인 답은 막대 · 점이다 - 다른 꼴의 답으로 그리지 않는다).
   function enterPage(was) {
     paintPage();
-    if (was !== S.page) S.recover = null;
+    if (was !== S.page) { S.recover = null; S.tlPick = null; } // 편 「+n」 목록은 그 화면의 답에 묶였다
     if (P.cardsPage(S.page) && S.board && S.boardPage !== S.page) {
       S.board = null;
       clearCardViews();
@@ -4579,6 +4637,7 @@ var FDPure = (function () {
       return S.page === "progress" ? loadProgress() : S.page === "decisions" ? loadDecisions() : S.page === "subprojects" ? loadSubs() : loadBoard();
     },
     hidden: function () { return document.visibilityState === "hidden"; },
+    quiet: function () { return P.pastWindow(S); }, // 끝을 준 지난 타임라인 창은 폴링만
     onState: renderStatus
   });
 
@@ -4669,12 +4728,13 @@ var FDPure = (function () {
     });
     $("tdir").addEventListener("click", function () { if (S.sort) { S.sort = { key: S.sort.key, desc: !S.sort.desc }; viewChanged(); } });
     $("trows").addEventListener("change", function () { S.trows = $("trows").value; S.tlPick = null; syncURL(); renderTimeline(); }); // 다시 읽지 않는다
-    $("tspan").addEventListener("change", function () { S.tspan = $("tspan").value; timelineChanged(); });
-    $("tzin").addEventListener("click", function () { S.tspan = P.zoomSpan(S.tspan, -1); timelineChanged(); });
-    $("tzout").addEventListener("click", function () { S.tspan = P.zoomSpan(S.tspan, 1); timelineChanged(); });
-    $("tprev").addEventListener("click", function () { S.tend = P.shiftEnd(S.tend, S.tspan, -1, tlNow()); timelineChanged(); });
-    $("tnext").addEventListener("click", function () { S.tend = P.shiftEnd(S.tend, S.tspan, 1, tlNow()); timelineChanged(); });
-    $("tnow").addEventListener("click", function () { S.tend = ""; timelineChanged(); });
+    var pd = function () { return P.periodOf(S.tperiod); }; // 단추는 지금 그린 기간에서 옮긴다(꼴 밖 원문이면 기본 길이 · 지금에서)
+    $("tspan").addEventListener("change", function () { setPeriod($("tspan").value, pd().end); });
+    $("tzin").addEventListener("click", function () { setPeriod(P.zoomSpan(pd().span, -1), pd().end); });
+    $("tzout").addEventListener("click", function () { setPeriod(P.zoomSpan(pd().span, 1), pd().end); });
+    $("tprev").addEventListener("click", function () { setPeriod(pd().span, P.shiftEnd(pd().end, pd().span, -1, tlNow())); });
+    $("tnext").addEventListener("click", function () { setPeriod(pd().span, P.shiftEnd(pd().end, pd().span, 1, tlNow())); });
+    $("tnow").addEventListener("click", function () { setPeriod(pd().span, ""); });
     paintTimeBar(null);
     var narrow = window.matchMedia ? window.matchMedia("(max-width: 640px)") : null; // 폰 너비: 표 대신 카드 목록 · 타임라인은 반 칸 · 줄 이름 위
     S.narrow = !!(narrow && narrow.matches);
