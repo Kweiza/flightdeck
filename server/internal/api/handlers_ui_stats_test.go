@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -75,7 +76,9 @@ func (u uiEnv) statsTilesMatch(t *testing.T, name string, vs, vw map[string]any)
 //
 //   - V1: w1 진입 T1 → 「사람 차례로 옮김」 노트(T1 - 진입 자신의 자취, 안 센다) · 댓글 T1+10분(600초), h2 진입 T2 → 댓글 T2+60분(3600초), w1 다시
 //     진입 T3 → 세션 노트 T3+30초(사람 아님) · 댓글 T3+1분(60초), h1 진입 T2+1시간 → 답 없음. 답한 셋 [60, 600, 3600] 의 p50 = 600 ·
-//     p90 = 600 + 0.8·3000 = 3000 (스펙 V1 정의를 손으로 센 값). 다른 프로젝트의 같은 이름 카드(w1) 진입 · 응답은 0 이다.
+//     p90 = 600 + 0.8·3000 = 3000 (스펙 V1 정의를 손으로 센 값). 다른 프로젝트의 같은 이름 카드(w1) 진입 · 응답은 0 이다. 카드는 기간 시작
+//     전에 만든 것으로 둔다(생성 시각 앞의 진입은 그 카드의 차례가 아니다 - P1). h1 은 지금 사람 차례 열이라 그 마지막 진입(고정 자료가 만들 때
+//     남긴 것)은 「지금 기다림」이고 앞 진입은 「답 없이 끝남」이다.
 //   - 랜딩: 오늘 r1 을 쥔 세션의 ok 줄 행 하나(r1 에 걸림), 어제 쥔 것 없던 때의 ok 줄 행 하나(안 걸림), 남의 프로젝트 줄 행은 안 셈.
 //   - 판단(어제): 사람 동작 4(옮김 1 · 댓글 3), decision 1(세션 노트), blocked 1(h2 - 마지막 판단이라 막힘 타일 1).
 func TestUIStatsV1AndCharts(t *testing.T) {
@@ -104,6 +107,9 @@ func TestUIStatsV1AndCharts(t *testing.T) {
 	}
 	realEntries, _ := strconv.Atoi(u.rawCell("SELECT count(*) FROM event WHERE project = " + sqlLit(testProject) +
 		" AND kind = 'item.human_turn' AND at >= " + stamp(b[0])))
+	if realEntries < 1 {
+		t.Fatalf("고정 자료에 사람 차례 카드(h1)의 진입이 없다")
+	}
 	into := board.MovePrefix + board.ColumnNames[board.ColumnHuman]
 	enter(testProject, "w1", t1)
 	judge(testProject, "w1", model.JudgmentDecision, board.NoteTitle(into), into, "", t1)
@@ -120,6 +126,7 @@ func TestUIStatsV1AndCharts(t *testing.T) {
 		u.adm), "남의 w1")
 	enter(uiOther, "w1", t1.Add(time.Minute))
 	comment(uiOther, "w1", t1.Add(2*time.Minute))
+	u.rawExec("UPDATE item SET created_at = " + stamp(b[0].Add(-time.Hour)) + " WHERE id IN ('w1', 'h1', 'h2')") // 기간 앞에 만든 카드
 	judge(uiOther, "w1", model.JudgmentBlocked, "남의 막힘", "남", "", t1.Add(3*time.Minute))
 	u.rawExec("INSERT INTO landing_queue (project, session_id, enqueued_at, left_at, left_kind) VALUES (" + sqlLit(testProject) + ", " +
 		sqlLit(u.admSess) + ", " + stamp(t1) + ", " + stamp(t1.Add(time.Second)) + ", 'ok')")
@@ -139,8 +146,11 @@ func TestUIStatsV1AndCharts(t *testing.T) {
 	}
 	turns, _ := v["turns"].(map[string]any)
 	if turns["answered"] != float64(3) || turns["p50"] != float64(600) || turns["p90"] != float64(3000) ||
-		turns["entries"] != float64(4+realEntries) || turns["unanswered"] != float64(1+realEntries) {
-		t.Fatalf("V1 %v - 답 3 · p50 600 · p90 3000 · 진입 %d 여야 한다", turns, 4+realEntries)
+		turns["entries"] != float64(4+realEntries) || turns["waiting"] != float64(1) || turns["unanswered"] != float64(realEntries) {
+		t.Fatalf("V1 %v - 답 3 · p50 600 · p90 3000 · 진입 %d · 기다림 1(h1) · 끝남 %d 여야 한다", turns, 4+realEntries, realEntries)
+	}
+	if v["outside_read"] != float64(0) {
+		t.Errorf("끝남이 안 잘린 프로젝트의 읽은 장 밖 %v - 0 이어야 한다", v["outside_read"])
 	}
 	days, _ := turns["days"].([]any)
 	if y := days[1].(map[string]any); y["n"] != float64(3) || y["p90"] != float64(3000) {
@@ -257,7 +267,116 @@ func TestUIStatsRefusalsAndScope(t *testing.T) {
 			t.Errorf("0 장 거르기 타일 %v", tl)
 		}
 	}
-	if f := u.statsOf(t, testProject, ""); f["landings"] != nil {
-		t.Fatalf("카드가 있는 거르기가 상한 1 에서 구간 축을 안 넘었다 - 대조가 비었다: %v", f["failures"])
+	// P3: 기간 안 ok 랜딩 행이 0 이면(끝남도 안 잘림) 선점 이력을 접지 않는다 - 창 안 선점 이력이 상한(1)을 넘어도 랜딩은 0 이고 실패 줄이 없다.
+	if f := u.statsOf(t, testProject, ""); !jsonEqual(f["landings"], map[string]any{"days": zeros(service.StatsDaysDefault), "unmatched": 0.0}) ||
+		f["failures"] != nil {
+		t.Fatalf("랜딩 0 · 상한 1 = 랜딩 %v · 실패 %v - 접지 않고 0 이어야 한다", f["landings"], f["failures"])
+	}
+	// 랜딩 행이 있으면 접어야 하고(카드에 잡는다) 상한에서 그 축이 실패한다 - 잡을 수 없는 랜딩을 0 으로 세지 않는다.
+	u.rawExec("INSERT INTO landing_queue (project, session_id, enqueued_at, left_at, left_kind) VALUES (" + sqlLit(testProject) + ", " +
+		sqlLit(u.admSess) + ", " + sqlLit(time.Now().Add(-time.Minute).UTC().Format("2006-01-02T15:04:05.000000Z")) + ", " +
+		sqlLit(time.Now().Add(-time.Second).UTC().Format("2006-01-02T15:04:05.000000Z")) + ", 'ok')")
+	f := u.statsOf(t, testProject, "")
+	if fs, _ := f["failures"].([]any); f["landings"] != nil || len(fs) != 1 || fs[0].(map[string]any)["axis"] != store.AxisTimelineSpans {
+		t.Fatalf("랜딩 하나 · 상한 1 = 랜딩 %v · 실패 %v - 랜딩 null + 구간 축 실패여야 한다", f["landings"], f["failures"])
+	}
+}
+
+// zeros 는 JSON 으로 읽은 0 n 개다.
+func zeros(n int) []any {
+	out := make([]any, n)
+	for i := range out {
+		out[i] = 0.0
+	}
+	return out
+}
+
+// P1: 카드를 다른 프로젝트로 옮기고 같은 id 로 새로 만들면 옛 카드의 진입은 이 프로젝트 원장에 남는다 - 새 카드의 첫 댓글과 짝이 되면 새 카드가
+// 사람 차례에 든 적 없이 V1 표본이 생긴다. 새 카드의 생성 시각 앞 진입은 짝에서 빠진다(진입 · 답 수가 고정 자료 그대로).
+func TestUIStatsReusedIDDoesNotPairTheOldTurn(t *testing.T) {
+	u := newUIEnv(t)
+	stamp := func(at time.Time) string { return sqlLit(at.UTC().Format("2006-01-02T15:04:05.000000Z")) }
+	before := u.statsOf(t, testProject, "&days=3")["turns"].(map[string]any)
+	u.okBody(t, u.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "re1", "title": "옛 re1", "body": "옛 일"},
+		u.adm), "옛 re1")
+	u.rawExec("INSERT INTO event (at, project, kind, payload) VALUES (" + stamp(time.Now().Add(-time.Hour)) + ", " + sqlLit(testProject) +
+		", 'item.human_turn', " + sqlLit(`{"item":"re1","tx":"committed"}`) + ")")
+	u.rawExec("UPDATE item SET created_at = " + stamp(time.Now().Add(-2*time.Hour)) + " WHERE project = " + sqlLit(testProject) + " AND id = 're1'")
+	u.okBody(t, u.write(http.MethodPost, "/api/v1/items/re1/move", map[string]any{"project": testProject, "session_id": u.admSess, "to": uiOther},
+		u.adm), "옮기기")
+	u.okBody(t, u.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "id": "re1", "title": "새 re1", "body": "새 일"},
+		u.adm), "새 re1")
+	if _, err := u.st.AddJudgment(t.Context(), model.Judgment{ID: "jre1", Project: testProject, Kind: model.JudgmentDecision,
+		Title: board.NoteTitle(board.CommentTitle), Body: "새 카드에 단 댓글", At: time.Now(),
+		Links: []model.JudgmentLink{{TargetKind: "item", TargetID: "re1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	after := u.statsOf(t, testProject, "&days=3")["turns"].(map[string]any)
+	if after["entries"] != before["entries"] || after["answered"] != before["answered"] || after["p90"] != before["p90"] {
+		t.Fatalf("같은 id 를 다시 만든 뒤 V1 %v - 옛 카드의 진입이 새 카드의 댓글과 짝이 됐다(앞 %v)", after, before)
+	}
+}
+
+// P7: 끝남이 500 장에서 잘린 프로젝트에서 잘린 카드(가장 옛 끝남)가 기간 안에 선점 구간을 가졌으면 그 수를 outside_read 로 싣는다 - 타임라인의
+// omitted.outside_read 와 같은 수(같은 함수)다. 끝남이 잘리지 않은 프로젝트는 0 이다(TestUIStatsV1AndCharts).
+func TestUIStatsCountsCardsOutsideTheDoneRead(t *testing.T) {
+	u := newUIEnv(t)
+	stamp := func(at time.Time) string { return sqlLit(at.UTC().Format("2006-01-02T15:04:05.000000Z")) }
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	u.rawExec("INSERT INTO item (project, id, title, body, state, created_at, closed_at) SELECT " + sqlLit(testProject) +
+		", 'old' || i, '옛 일 ' || i, '본문', 'done', " + stamp(old) + ", to_char((" + stamp(old) + "::timestamptz + i * interval '1 minute') AT TIME ZONE 'UTC', " +
+		`'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM generate_series(1, 501) AS i`)
+	// 가장 옛 끝남 old1 은 읽은 장(끝남 최근 500 장) 밖이다 - 어제 그 카드를 쥔 선점 구간 하나
+	yesterday := time.Now().Add(-20 * time.Hour)
+	u.rawExec("INSERT INTO event (at, project, session_id, kind, payload) VALUES (" + stamp(yesterday) + ", " + sqlLit(testProject) + ", " +
+		sqlLit(u.admSess) + ", 'item.claim', " + sqlLit(`{"item":"old1"}`) + ")")
+	u.rawExec("INSERT INTO event (at, project, session_id, kind, payload) VALUES (" + stamp(yesterday.Add(time.Hour)) + ", " + sqlLit(testProject) + ", " +
+		sqlLit(u.admSess) + ", 'item.finish', " + sqlLit(`{"item":"old1"}`) + ")")
+	v := u.statsOf(t, testProject, "&days=3")
+	tl := u.okBody(t, u.do(http.MethodGet, "/ui/timeline.json?project="+testProject+"&span=3d", nil, u.aliceWeb), "timeline")
+	om, _ := tl["omitted"].(map[string]any)
+	if v["outside_read"] != float64(1) || om["outside_read"] != v["outside_read"] {
+		t.Fatalf("읽은 장 밖 대시보드 %v · 타임라인 %v - 둘 다 1 이어야 한다(old1)", v["outside_read"], om["outside_read"])
+	}
+	if fs, _ := v["failures"].([]any); len(fs) != 0 {
+		t.Errorf("실패 줄 %v", fs)
+	}
+	// 끝남이 잘렸으면 랜딩이 0 이어도 접는다(밖 카드를 세려면) - 그 접기가 상한에 걸리면 밖 수는 null(모름)이고 랜딩 0 은 0 이다.
+	was := store.TimelineWindowRows
+	store.TimelineWindowRows = 1
+	defer func() { store.TimelineWindowRows = was }()
+	c := u.statsOf(t, testProject, "&days=3")
+	if fs, _ := c["failures"].([]any); c["outside_read"] != nil || c["landings"] == nil || len(fs) != 1 ||
+		fs[0].(map[string]any)["axis"] != store.AxisTimelineSpans {
+		t.Fatalf("접기 상한 = 밖 %v · 랜딩 %v · 실패 %v - 밖 null · 랜딩 0 · 구간 축 실패여야 한다", c["outside_read"], c["landings"], fs)
+	}
+}
+
+// P15: 보드 그림(/ui/img/)만 200 · 304 에 하루 캐시(private, max-age=86400 - 이름이 고정이고 ETag 가 내용에서 나온다)를 싣는다. 무인증 401 과
+// 없는 그림 404 는 화면 머리의 no-store 그대로다(로그인 전 401 을 하루 캐시하지 않는다). 그 밖의 화면 읽기도 no-store 그대로다.
+func TestUIImagesAreCachedOnlyWhenServed(t *testing.T) {
+	u := newUIEnv(t)
+	u.withScreen() // 그림은 화면(web)이 낸다 - 조립 서버처럼 같은 게이트 사슬 뒤 폴백
+	ok := u.do(http.MethodGet, "/ui/img/empty.png", nil, u.aliceWeb)
+	if ok.Code != http.StatusOK || ok.Header().Get("Cache-Control") != "private, max-age=86400" || ok.Header().Get("ETag") == "" ||
+		ok.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("그림 = %d %v", ok.Code, ok.Header())
+	}
+	again := u.do(http.MethodGet, "/ui/img/empty.png", nil, u.aliceWeb, withHeader("If-None-Match", ok.Header().Get("ETag")))
+	if again.Code != http.StatusNotModified || again.Header().Get("Cache-Control") != "private, max-age=86400" {
+		t.Errorf("같은 ETag = %d %q - 304 · 하루 캐시여야 한다", again.Code, again.Header().Get("Cache-Control"))
+	}
+	for _, c := range []struct {
+		name string
+		w    *httptest.ResponseRecorder
+		code int
+	}{
+		{"무인증", u.do(http.MethodGet, "/ui/img/empty.png", nil), http.StatusUnauthorized},
+		{"없는 그림", u.do(http.MethodGet, "/ui/img/nope.png", nil, u.aliceWeb), http.StatusNotFound},
+		{"대시보드 읽기", u.do(http.MethodGet, "/ui/stats.json?project="+testProject, nil, u.aliceWeb), http.StatusOK},
+	} {
+		if c.w.Code != c.code || c.w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s = %d %q - %d · no-store 여야 한다", c.name, c.w.Code, c.w.Header().Get("Cache-Control"), c.code)
+		}
 	}
 }

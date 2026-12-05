@@ -93,7 +93,11 @@ type DashboardView struct {
 	Branches   *KanbanBranches `json:"branches"`
 	Period     DashboardPeriod `json:"period"`
 	// Cards 는 거른 카드 집합(id · 열)이다 - 네 보기가 같은 집합을 낸다는 시험의 좌표다.
-	Cards       []DashboardCard       `json:"cards"`
+	Cards []DashboardCard `json:"cards"`
+	// OutsideRead 는 기간 안 선점 구간이 있지만 읽은 장(끝남 KanbanDoneMax 장) 밖이라 활동(사람 차례 · 판단 · 랜딩)을 세지 않은 카드 수다
+	// (타임라인 omitted.outside_read 와 같은 셈 - outsideReadCards). 끝남이 잘리지 않았으면 0 이고(옮긴 카드는 이 프로젝트의 카드가 아니다),
+	// 잘렸는데 구간 축을 못 읽었으면 null(모름)이다.
+	OutsideRead *int                  `json:"outside_read"`
 	Tiles       []DashboardTile       `json:"tiles"`
 	Blocked     *DashboardBlocked     `json:"blocked"`
 	Turns       *TurnLatency          `json:"turns"`
@@ -104,7 +108,7 @@ type DashboardView struct {
 	Derived
 }
 
-// DashboardPeriod 는 기간이다: [Start, End) - Start 는 시간대 TZ 의 자정, End 는 지금. DayStarts 는 날마다의 이름(YYYY-MM-DD, 그 시간대)이고
+// DashboardPeriod 는 기간이다: [Start, End) - Start 는 시간대 TZ 에서 첫날의 첫 순간(보통 자정 - StatsDayBounds), End 는 지금. DayStarts 는 날마다의 이름(YYYY-MM-DD, 그 시간대)이고
 // 차트의 날 배열이 같은 길이 · 같은 차례다.
 type DashboardPeriod struct {
 	Days      int       `json:"days"`
@@ -152,11 +156,13 @@ type DashboardBlockedCard struct {
 	Line   string    `json:"line"`
 }
 
-// TurnLatency 는 사람 차례 응답 시간(지표 V1)이다: 기간 안 진입 수 · 답한 수 · 아직 답 없는 수, 답한 것의 p50 · p90(초, 답이 없으면 null), 진입
-// 날마다의 같은 셈(Days - period.day_starts 와 같은 차례).
+// TurnLatency 는 사람 차례 응답 시간(지표 V1)이다: 기간 안 진입 수(Entries = Answered + Waiting + Unanswered) · 답한 수 · 지금 기다리는 수(답
+// 없고, 그 카드의 마지막 진입이고, 카드가 지금 사람 차례 열이다) · 답 없이 끝난 수(그 밖의 답 없음 - 다음 진입 · 사람 밖에서 끝남), 답한 것의
+// p50 · p90(초, 답이 없으면 null - 기다리는 것은 백분위에 안 든다), 진입 날마다의 같은 셈(Days - period.day_starts 와 같은 차례).
 type TurnLatency struct {
 	Entries    int       `json:"entries"`
 	Answered   int       `json:"answered"`
+	Waiting    int       `json:"waiting"`
 	Unanswered int       `json:"unanswered"`
 	P50        *float64  `json:"p50"`
 	P90        *float64  `json:"p90"`
@@ -229,8 +235,8 @@ type DashboardSubprojects struct {
 	Unknown int  `json:"unknown"`
 }
 
-// Dashboard 는 대시보드 한 장을 낸다: 같은 거르기의 카드 집합(shapeDashboard - 건강 · 마지막 판단만 읽는다) → 기간 [tz 의 오늘 자정 -
-// (days-1)일, 지금)의 원장 재료(store.Dashboard - 한 읽기 트랜잭션, 거른 카드가 없으면 안 읽는다) → 타일 · 차트.
+// Dashboard 는 대시보드 한 장을 낸다: 같은 거르기의 카드 집합(shapeDashboard - 건강 · 마지막 판단만 읽는다) → 기간 [tz 의 (오늘 - (days-1))
+// 날 첫 순간, 지금)의 원장 재료(store.Dashboard - 한 읽기 트랜잭션, 거른 카드가 없거나 창이 비면 안 읽는다) → 타일 · 차트.
 func (s *Service) Dashboard(ctx context.Context, in DashboardInput) (DashboardView, error) {
 	days, loc := in.Days, in.Zone
 	if days < 1 || days > StatsDaysMax {
@@ -250,9 +256,15 @@ func (s *Service) Dashboard(ctx context.Context, in DashboardInput) (DashboardVi
 	for _, c := range q.view.Cards {
 		ids = append(ids, c.ID)
 	}
+	// closedCut: 끝남이 KanbanDoneMax 장에서 잘렸다 - 읽은 장 밖 카드를 세려면 구간(선점 이력 접기)이 있어야 한다. 안 잘렸으면 구간은 랜딩을
+	// 카드에 잡는 데만 쓴다(랜딩 행이 0 이면 접지 않는다).
+	closedCut := q.snap.ClosedTotal > len(q.snap.Closed)
 	var read store.DashboardRead
-	if len(ids) > 0 { // 거른 카드가 없으면 셀 것이 없다 - 원장의 기간 읽기(창 앞 선점 이력 접기)를 돌리지 않는다
-		if read, err = s.st.Dashboard(ctx, store.TimelineQuery{Project: q.view.Project, Items: ids, Start: bounds[0], End: end}); err != nil {
+	// 거른 카드가 없으면 셀 것이 없고, 창이 비었으면(days=1 이고 마이크로초로 자른 지금이 오늘의 첫 순간 - [자정, 자정)) 셀 때가 없다 - 원장의
+	// 기간 읽기를 돌리지 않는다(빈 창은 거절이 아니라 0 이다).
+	if len(ids) > 0 && bounds[0].Before(end) {
+		in := store.TimelineQuery{Project: q.view.Project, Items: ids, Start: bounds[0], End: end, FoldOnlyWithLandings: !closedCut}
+		if read, err = s.st.Dashboard(ctx, in); err != nil {
 			return DashboardView{}, err
 		}
 	}
@@ -266,6 +278,7 @@ func (s *Service) Dashboard(ctx context.Context, in DashboardInput) (DashboardVi
 	}
 	health := s.kanbanHealth(ctx, q.view.Project, q.snap, q.axes.HealthBy, q.d)
 	view := dashboardCompose(q.view.Cards, read, bounds, now, q.snap.Structure, health)
+	view.OutsideRead = dashboardOutside(read, boardReadSet(q.snap), closedCut)
 	view.Project, view.At, view.Viewer, view.Filter = q.view.Project, now, q.view.Viewer, q.view.Filter
 	view.Unresolved, view.Labels, view.Branches = q.view.Unresolved, q.view.Labels, q.view.Branches
 	view.Period = DashboardPeriod{Days: days, TZ: loc.String(), Start: bounds[0], End: end, DayStarts: dayNames(bounds)}
@@ -274,15 +287,30 @@ func (s *Service) Dashboard(ctx context.Context, in DashboardInput) (DashboardVi
 	return view, nil
 }
 
-// StatsDayBounds 는 지금 now 가 든 날까지 days 날의 경계(days+1 개)다: b[i] 는 시간대 loc 에서 (오늘 - (days-1) + i) 날의 자정이고 b[days] 는
-// 내일 자정이다. 자정은 달력으로 짓는다(24시간 더하기가 아니다 - 서머타임의 23 · 25시간 날도 그날이 그날이다). 순수 함수다.
+// StatsDayBounds 는 지금 now 가 든 날까지 days 날의 경계(days+1 개)다: b[i] 는 시간대 loc 에서 (오늘 - (days-1) + i) 날의 첫 순간이고 b[days] 는
+// 내일의 첫 순간이다. 날은 달력으로 짓는다(24시간 더하기가 아니다 - 서머타임의 23 · 25시간 날도 그날이 그날이다). 첫 순간은 보통 자정이고,
+// 자정이 없는 날(dayStart)은 그 전환 시각이다. 순수 함수다.
 func StatsDayBounds(now time.Time, days int, loc *time.Location) []time.Time {
 	y, m, d := now.In(loc).Date()
 	out := make([]time.Time, days+1)
 	for i := range out {
-		out[i] = time.Date(y, m, d-(days-1)+i, 0, 0, 0, 0, loc)
+		out[i] = dayStart(y, m, d-(days-1)+i, loc)
 	}
 	return out
+}
+
+// dayStart 는 시간대 loc 에서 달력 날 (y, m, d)(넘친 d 는 time.Date 처럼 정규화한다)의 첫 순간이다. 자정에 서머타임이 시작해 0시가 1시로 뛰는
+// 날(America/Santiago 9월 · America/Havana 3월)에는 그날 0시가 없다 - time.Date 는 없는 시각을 앞 오프셋으로 읽어 **전날 23시**를 낸다.
+// 그러면 날짜가 목표와 어긋나므로 그 순간의 시간대 구간 끝(ZoneBounds - 다음 전환, 곧 그날의 첫 순간)으로 바로잡는다. 순수 함수다.
+func dayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
+	wy, wm, wd := time.Date(y, m, d, 12, 0, 0, 0, time.UTC).Date() // 목표 날(달력 셈은 시간대와 무관하다)
+	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	if ty, tm, td := t.Date(); ty != wy || tm != wm || td != wd {
+		if _, next := t.ZoneBounds(); !next.IsZero() {
+			t = next
+		}
+	}
+	return t
 }
 
 // StatsDayIndex 는 시각 t 가 든 날의 차례다(경계 bounds - StatsDayBounds, [b[i], b[i+1]) 이면 i). 기간 밖이면 -1 이다. 순수 함수다.
@@ -294,7 +322,7 @@ func StatsDayIndex(bounds []time.Time, t time.Time) int {
 	return i
 }
 
-// dayNames 는 경계의 날 이름(YYYY-MM-DD, 경계의 시간대)이다 - 마지막 경계(내일 자정)는 뺀다.
+// dayNames 는 경계의 날 이름(YYYY-MM-DD, 경계의 시간대 - 경계가 그날의 첫 순간이라 그날이다)이다 - 마지막 경계(내일)는 뺀다.
 func dayNames(bounds []time.Time) []string {
 	out := make([]string, 0, len(bounds)-1)
 	for _, b := range bounds[:len(bounds)-1] {
@@ -314,13 +342,17 @@ func dashboardCompose(cards []KanbanCard, read store.DashboardRead, bounds []tim
 	if st != nil && st.JudgmentErr == nil {
 		v.Blocked = dashboardBlockedCards(cards)
 	}
-	if read.SpansErr == nil {
+	if read.LandingsErr == nil { // 랜딩 행 0 은 선점 이력 접기가 실패해도 0 이다(store.TimelineRead.LandingsErr)
 		v.Landings = landingDays(read.Landings, bounds)
 	}
 	if read.JudgmentsErr == nil {
 		v.Judgments = judgmentDays(read.Judgments, bounds)
 		if read.TurnsErr == nil {
-			v.Turns = TurnLatencyOf(HumanTurnWaits(turnEntries(read.Turns), turnResponses(read.Judgments)), bounds)
+			born, human := map[string]time.Time{}, map[string]bool{}
+			for _, c := range cards {
+				born[c.ID], human[c.ID] = c.CreatedAt, c.Column == board.ColumnHuman
+			}
+			v.Turns = TurnLatencyOf(HumanTurnWaits(turnEntries(read.Turns, born), turnResponses(read.Judgments)), bounds, human)
 		}
 	}
 	v.Machines = dashboardMachines(cards, now)
@@ -468,9 +500,12 @@ type TurnWait struct {
 	Wait     time.Duration
 }
 
-// HumanTurnWaits 는 지표 V1(사람 차례 응답 지연)이다: 진입 기록마다 같은 카드의 응답 노트 중 진입 시각과 같거나 늦고 그 카드의 다음 진입보다
-// 이른 첫 것까지의 기다림. 다음 진입 전에 응답이 없으면 답 없음이다(사람 밖에서 - 세션이 꼬리표를 옮겨 - 끝난 차례는 답으로 안 센다: 스펙
-// 부록의 하한 정의와 같다). 결과는 진입 차례(시각, 같으면 Seq)다. 순수 함수다.
+// HumanTurnWaits 는 지표 V1(사람 차례 응답 지연)이다: 진입 기록마다 **다음 진입 전의 첫 사람 노트**까지의 기다림 - 같은 카드의 응답 노트 중
+// 진입 시각과 같거나 늦고 그 카드의 다음 진입보다 이른 첫 것이다. 차례가 이미 끝난 뒤(세션이 꼬리표를 옮겨 사람 차례를 나간 뒤)의 노트도 다음
+// 진입 전이면 응답으로 센다 - 차례에서 나간 기록이 같은 Tx 로 남지 않아 가를 수 없다(그 기다림은 노트까지 길어진다). 다음 진입 전에 노트가
+// 없으면 답 없음이다. 스펙 부록의 기준선 정의(status:owner 가 생긴 꼬리표 기록 → 같은 항목의 첫 [fdboard] 판단)와 뼈대는 같고, 진입은 꼬리표
+// 쓰기와 같은 Tx 의 진입 기록, 응답은 「다음 진입 전」으로 묶고 「사람 차례로 옮김」 노트(진입 자신의 자취)를 뺀다는 것이 다르다. 결과는 진입
+// 차례(시각, 같으면 Seq)다. 순수 함수다.
 func HumanTurnWaits(entries []TurnEntry, notes []TurnNote) []TurnWait {
 	es := slices.Clone(entries)
 	sort.SliceStable(es, func(a, b int) bool {
@@ -508,19 +543,29 @@ func HumanTurnWaits(entries []TurnEntry, notes []TurnNote) []TurnWait {
 	return out
 }
 
-// TurnLatencyOf 는 기다림들을 기간 bounds 의 진입 날마다 · 전체로 센다(백분위는 답한 것만, 초). 순수 함수다.
-func TurnLatencyOf(waits []TurnWait, bounds []time.Time) *TurnLatency {
+// TurnLatencyOf 는 기다림들(HumanTurnWaits - 진입 차례)을 기간 bounds 의 진입 날마다 · 전체로 센다(백분위는 답한 것만, 초). human 은 지금 사람
+// 차례 열에 있는 카드다: 그 카드의 마지막 진입이 답 없으면 「지금 기다림」(Waiting), 그 밖의 답 없음은 「답 없이 끝남」(Unanswered)이다. 순수
+// 함수다.
+func TurnLatencyOf(waits []TurnWait, bounds []time.Time, human map[string]bool) *TurnLatency {
 	out := &TurnLatency{Days: make([]TurnDay, len(bounds)-1)}
+	last := map[string]int{} // 카드마다 마지막 진입의 차례(waits 는 진입 차례다)
+	for i, w := range waits {
+		last[w.Item] = i
+	}
 	var all []float64
 	perDay := make([][]float64, len(bounds)-1)
-	for _, w := range waits {
+	for k, w := range waits {
 		i := StatsDayIndex(bounds, w.Entered)
 		if i < 0 {
 			continue
 		}
 		out.Entries++
 		if !w.Answered {
-			out.Unanswered++
+			if human[w.Item] && last[w.Item] == k {
+				out.Waiting++
+			} else {
+				out.Unanswered++
+			}
 			continue
 		}
 		out.Answered++
@@ -549,10 +594,15 @@ func Percentile(xs []float64, p float64) *float64 {
 	return &v
 }
 
-// turnEntries 는 원장의 진입 기록을 V1 입력으로 옮긴다.
-func turnEntries(rs []store.HumanTurnEntry) []TurnEntry {
+// turnEntries 는 원장의 진입 기록을 V1 입력으로 옮긴다. 카드의 지금 생성 시각 born 보다 앞선 진입은 뺀다 - 같은 좌표(project/id)의 옛 카드를
+// 옮기고 다시 만들면 옛 카드의 진입이 이 프로젝트 원장에 남는데, 그것은 새 카드의 차례가 아니다(새 카드의 첫 노트와 짝이 되면 V1 표본을 지어
+// 낸다). 만들며 사람 차례로 든 카드의 진입은 생성과 같은 Tx 라 생성 시각과 같거나 늦다.
+func turnEntries(rs []store.HumanTurnEntry, born map[string]time.Time) []TurnEntry {
 	out := make([]TurnEntry, 0, len(rs))
 	for _, r := range rs {
+		if r.At.Before(born[r.Item]) {
+			continue
+		}
 		out = append(out, TurnEntry{Item: r.Item, At: r.At, Seq: r.ID})
 	}
 	return out
@@ -570,6 +620,19 @@ func turnResponses(js []store.TimelineJudgment) []TurnNote {
 		}
 	}
 	return out
+}
+
+// dashboardOutside 는 읽은 장 밖 카드 수(DashboardView.OutsideRead)다: 끝남이 잘리지 않았으면(closedCut 거짓) 0, 잘렸는데 구간 축을 못
+// 읽었으면 nil(모름), 그 밖은 outsideReadCards(타임라인과 같은 셈)다. 순수 함수다.
+func dashboardOutside(read store.DashboardRead, readSet map[string]bool, closedCut bool) *int {
+	n := 0
+	if closedCut {
+		if read.SpansErr != nil {
+			return nil
+		}
+		n = outsideReadCards(read.Spans, readSet)
+	}
+	return &n
 }
 
 // dashboardMachines 는 거른 진행 중 카드의 작업 기기를 신호 나이로 가른다(지금 now 기준).

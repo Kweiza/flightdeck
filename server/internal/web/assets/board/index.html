@@ -228,6 +228,7 @@ main.dash.stale { opacity: .5; }
         background: var(--card); min-width: 0; }
 button.tile { cursor: pointer; }
 button.tile:hover, button.tile:focus-visible { border-color: var(--accent); }
+button.tile:disabled { cursor: progress; border-color: var(--line); }
 .tile img { width: 40px; height: 40px; flex: none; }
 .tile .tn { font-size: 24px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .tile .tname { color: var(--dim); font-size: 13px; }
@@ -658,13 +659,21 @@ var FDPure = (function () {
   //   start 는 새 세대다(프로젝트 바꿈 - load 안에서 불러도 된다): 앞 세대의 읽기 답은 이 세대의 실패 수 · 다시 읽기를 건드리지 않는다.
   //   project 가 비면(아직 고를 프로젝트가 없다) SSE 없이 폴링만 한다 - load 가 프로젝트 목록을 다시 읽는다.
   //   quiet(): 사건 읽기를 쉰다(끝을 준 지난 타임라인 창 - 새 사건은 창 끝 뒤의 일이다). 사건 · 다시 열림의 읽기를 건너뛰고 폴링만 돈다.
+  //   eventGap(): 사건 읽기의 최소 간격(ms - 대시보드 30 초, 없거나 0 이면 300 ms 묶음 그대로). 사건 묶음 타이머는 마지막 읽기 시작(now())에서
+  //   그 간격이 지난 뒤(300 ms 보다 이르지 않게)에 돈다. 묶음이 돌 때 사건 뒤에 다른 읽기(폴링 · requery · 다시 열림)가 이미 시작됐으면 그
+  //   읽기가 사건을 덮었으니 건너뛴다(읽기 차례 수로 잰다 - 시계와 무관). 폴링 간격은 그대로다.
   // env: setTimeout · clearTimeout · EventSource(없으면 null) · ssePath(project) · load() → Promise<{status}> · hidden() · onState(s) ·
-  // quiet()(없으면 늘 사건으로 읽는다).
+  // quiet()(없으면 늘 사건으로 읽는다) · eventGap() · now()(없으면 간격 없음).
   function makeRefresher(env) {
     var es = null, sse = "none", poll = null, bounce = null, inflight = false, again = false,
-        fails = 0, stopped = false, missed = false, gen = 0;
+        fails = 0, stopped = false, missed = false, gen = 0, reads = 0, lastRead = -Infinity;
     function interval() { return fails > 0 ? backoff(fails) : (sse === "open" ? 60000 : 30000); }
     function quiet() { return !!(env.quiet && env.quiet()); }
+    function now() { return env.now ? env.now() : 0; }
+    function eventWait() {
+      var gap = env.eventGap ? env.eventGap() : 0;
+      return gap > 0 ? Math.max(300, lastRead + gap - now()) : 300;
+    }
     function report() { env.onState({ sse: sse, fails: fails, next: stopped ? 0 : interval(), login: stopped }); }
     function clear(t) { if (t !== null) env.clearTimeout(t); return null; }
     function schedule() {
@@ -693,16 +702,20 @@ var FDPure = (function () {
       if (inflight) { again = true; return; }
       inflight = true;
       missed = false;
+      reads++;
+      lastRead = now();
       var g = gen;
       Promise.resolve().then(env.load).then(function (r) { settle(g, r && r.status); }, function () { settle(g, 0); });
     }
     function event() {
       if (fails > 0 || bounce !== null || quiet()) return;
+      var armed = reads;
       bounce = env.setTimeout(function () {
         bounce = null;
+        if (reads > armed) return; // 사건 뒤에 시작한 읽기(폴링 · 다시 열림)가 이미 덮었다
         if (env.hidden()) { missed = true; return; }
         reload();
-      }, 300);
+      }, eventWait());
     }
     function close() {
       if (es) { es.onopen = null; es.onmessage = null; es.onerror = null; es.close(); es = null; }
@@ -2291,6 +2304,9 @@ var FDPure = (function () {
   // DASH_DAYS 는 기간 칸의 보기(날 수), DASH_DAYS_DEFAULT 는 주소에 days 가 없을 때의 서버 기본값(service.StatsDaysDefault), DASH_DAYS_MAX 는 서버
   // 상한(service.StatsDaysMax)이다.
   var DASH_DAYS = [7, 14, 30, 90], DASH_DAYS_DEFAULT = 14, DASH_DAYS_MAX = 90;
+  // DASH_EVENT_GAP 은 대시보드의 SSE 사건 읽기 최소 간격(ms)이다(makeRefresher 의 eventGap - 차트는 날 단위라 사건마다 다시 셀 까닭이 적다,
+  // 폴링은 그대로).
+  var DASH_EVENT_GAP = 30000;
   var DASH_NO_SAVE = "대시보드는 보기로 저장하지 않는다(저장된 보기에 대시보드 종류가 없다) - 칸반 · 표 · 타임라인 화면에서 저장한다.";
   // DASH_IMAGES 는 대시보드가 싣는 그림 이름이다(ui/img/<이름>.png - 서버 web 꾸러미가 싣는 파일 목록과 같다, Go 시험이 맞댄다).
   var DASH_IMAGES = ["tile-open", "tile-running", "tile-human", "tile-blocked", "empty"];
@@ -2330,6 +2346,22 @@ var FDPure = (function () {
   }
   // tileCount 는 타일 수의 글이다(null 은 「미확인」 - 0 이 아니다).
   function tileCount(t) { return t.count === null || t.count === undefined ? UNKNOWN : String(t.count); }
+  // tileLive 는 그린 질의 drawn 의 타일을 지금 눌러도 되는가다: 그 질의의 답이 지금 그린 답(s.boardFrom)이고 새로 보낼 질의(boardPath)도 그
+  // 질의다. 거르기 · 기간을 바꾼 직후(새 답을 읽는 중 - 흐림)에는 거짓이다 - 옛 거르기의 타일이 옛 표를 열지 않게.
+  function tileLive(drawn, s) { return !!drawn && drawn === s.boardFrom && boardPath(s) === drawn; }
+  // dashUiCarry 는 대시보드를 다시 그릴 때 옮길 화면 상태다: 그린 질의 drawn 과 새 답의 질의 from 이 같으면(같은 질의의 갱신 - SSE · 폴링 ·
+  // 너비) 펼친 「표로 보기」 열쇠 · 초점 열쇠(ui)를 그대로, 다르면 비운다(다른 거르기의 표를 펴 두지 않는다).
+  function dashUiCarry(drawn, from, ui) {
+    if (!drawn || drawn !== from || !ui) return { open: [], focus: "" };
+    return { open: (ui.open || []).slice(), focus: ui.focus || "" };
+  }
+  // outsideLine 은 읽은 장 밖 카드(service.DashboardView.OutsideRead - 끝남 500장 밖 · 옮김 · 읽은 뒤 생김, 타임라인 omitted.outside_read 와
+  // 같은 셈)의 글이다: 0 이거나 칸이 없으면(옛 서버) null, null 이면 「미확인」(구간 축 실패 - 0 이 아니다).
+  function outsideLine(v) {
+    if (!v || v.outside_read === undefined || v.outside_read === 0) return null;
+    if (v.outside_read === null) return "읽은 장 밖 카드 수 " + UNKNOWN + " - 끝남 500장 밖 카드의 활동을 셌는지 모른다(위 실패 줄).";
+    return "읽은 장 밖 카드 " + v.outside_read + "장(끝남 500장 밖 · 옮김 · 읽은 뒤 생김)의 활동(사람 차례 · 판단 · 랜딩)은 세지 않았다.";
+  }
   // statsEmpty 는 대시보드 답 v 가 그 거르기에 카드가 한 장도 없는 것인가다(빈 상태 그림 - 수 0 은 「모름」이 아니라 「없음」이다).
   // emptyFixes 는 그 빈 상태의 처방이다: 내 차례가 켜졌으면 "all"(전체 보기 - 거르기 지우기는 내 차례를 안 끈다), 서버가 받은 거르기(v.filter)에
   // 프로젝트 · 차례 말고 키가 있으면 "clear"(거르기 지우기). 거르지 않은 프로젝트의 빈 상태는 처방이 없다.
@@ -2382,7 +2414,7 @@ var FDPure = (function () {
       "Q" + r1(x + w) + "," + r1(y + h) + " " + r1(x + w - k) + "," + r1(y + h) + "H" + r1(x) + "Z";
   }
   // stackSegs 는 날 하나의 쌓은 조각이다(계열 차례 그대로 아래부터, 0 은 뺀다): 조각 사이를 gap 만큼 띄우고(아래 조각의 위를 깎는다 - 합의 높이는
-  // 그대로) 맨 위 조각만 데이터 끝이 둥글다. 조각마다 {i(계열 차례), y, h, top}.
+  // 그대로, 틈은 그 조각 높이의 반까지) 맨 위 조각만 데이터 끝이 둥글다. 조각마다 {i(계열 차례), y, h, top}.
   function stackSegs(counts, max, f) {
     var base = f.h - f.b, ph = f.h - f.t - f.b, out = [];
     (counts || []).forEach(function (n, i) {
@@ -2391,9 +2423,9 @@ var FDPure = (function () {
       out.push({ i: i, y: y, h: h, top: false });
       base = y;
     });
-    out.forEach(function (sg, j) { // 위에 조각이 있으면 위를 gap 만큼 깎는다(아래 끝은 그대로 - 바닥에 붙는다)
-      if (j === out.length - 1) return;
-      var g = Math.min(CHART.gap, sg.h);
+    out.forEach(function (sg, j) { // 위에 조각이 있으면 위를 gap 만큼 깎는다(아래 끝은 그대로 - 바닥에 붙는다). 틈은 조각 높이의 반을 넘지
+      if (j === out.length - 1) return;   // 않는다 - 작은 조각(1건 · 99건의 1)이 틈에 먹혀 0 이 되지 않게
+      var g = Math.min(CHART.gap, sg.h / 2);
       sg.y += g;
       sg.h -= g;
     });
@@ -2435,10 +2467,21 @@ var FDPure = (function () {
     return [{ key: "p50", c: 0, vals: days.map(function (d) { return num(d.p50); }) },
       { key: "p90", c: 1, vals: days.map(function (d) { return num(d.p90); }) }];
   }
-  // turnLine 은 V1 차트의 요약 줄이다(기간 전체). 답이 하나도 없으면 백분위 대신 「답 없음」.
+  // turnLine 은 V1 차트의 요약 줄이다(기간 전체). 답 없는 차례는 「지금 기다림」(그 카드가 지금 사람 차례 열이고 마지막 진입 - 백분위에 안 든다)과
+  // 「답 없이 끝남」으로 가른다(기다림 칸이 없는 옛 답이면 「답 없음」 하나). 답이 하나도 없으면 백분위 대신 「답 없음」.
   function turnLine(t) {
-    return "진입 " + t.entries + " · 답 " + t.answered + " · 답 없음 " + t.unanswered + " · 전체 p50 " + durText(num(t.p50)) +
-      " · p90 " + durText(num(t.p90));
+    var w = num(t.waiting);
+    return "진입 " + t.entries + " · 답 " + t.answered + (w === null ? " · 답 없음 " + t.unanswered : " · 지금 기다림 " + w + " · 답 없이 끝남 " +
+      t.unanswered) + " · 전체 p50 " + durText(num(t.p50)) + " · p90 " + durText(num(t.p90));
+  }
+  // CHART_AXES 는 차트마다 그 재료를 읽는 축 이름이다(서버 실패 줄 axis - store.AxisDashboardTurns · AxisTimelineJudgments · AxisTimelineSpans,
+  // Go 시험이 맞댄다). chartWhy 는 차트 kind 가 「미확인」인 까닭 줄이다(그 축의 실패 줄 detail - 「기간을 좁혀라」 같은 처방을 차트 자리에서 보인다).
+  var CHART_AXES = { turns: ["dashboard_turns", "timeline_judgments"], landings: ["timeline_spans"], judgments: ["timeline_judgments"] };
+  function chartWhy(kind, v) {
+    var axes = CHART_AXES[kind] || [];
+    return ((v && v.failures) || []).filter(function (f) { return axes.indexOf(f.axis) >= 0; }).map(function (f) {
+      return f.axis + ": " + (f.detail || "까닭이 안 왔다");
+    });
   }
   // seriesClass 는 판단 계열의 색 슬롯 클래스다(계열 차례 고정 - 「그 밖」은 회색). seriesName 은 그 이름이다(모르는 계열은 키 그대로).
   function seriesClass(key, i) { return key === "other" ? "co" : "c" + i; }
@@ -2474,19 +2517,32 @@ var FDPure = (function () {
         return [d].concat(v.judgments.days[i].map(String));
       }) };
     }
+    if (kind === "stale") { // 넷째 차트는 날이 아니라 지금 값 두 덩이다 - 덩이마다 항목 · 수(모름 · 정의 없음은 그 글)
+      var rows = [];
+      staleGroups(v).forEach(function (g) {
+        if (!g.rows) { rows.push([g.name, g.text, "-"]); return; }
+        g.rows.forEach(function (r) { rows.push([g.name, r.name, String(r.n)]); });
+      });
+      return { head: ["묶음", "항목", "수"], rows: rows };
+    }
     return null;
   }
   // staleGroups 는 넷째 차트의 두 덩이다(단위가 달라 축을 나누지 않는다): 기기(신호 기준 - 기기 관측 전의 대리) · 서브 프로젝트 낡음. 덩이마다
-  // {title, rows: [{name, n}] | null, text(rows 가 없을 때 글), notes}. 서브 프로젝트 칸이 null 이면 모름(실패 줄), 정의가 없으면 그 글이다.
+  // {name(짧은 이름 - 표), title, rows: [{name, n}] | null, text(rows 가 없을 때 글), notes}. 기기 칸이 답에 없으면(꼴 밖 · 다른 판 서버) 그 덩이만
+  // 모름이다(0 대로 그리지 않는다). 서브 프로젝트 칸이 null 이면 모름(실패 줄), 정의가 없으면 그 글이다.
   function staleGroups(v) {
-    var m = v.machines || {}, sp = v.subprojects, notes = [];
-    var stale = (m.list || []).filter(function (x) { return x.state === "stale"; }).map(function (x) { return x.machine; });
-    if (stale.length) notes.push("낡은 기기: " + stale.slice(0, 5).join(", ") + (stale.length > 5 ? " 외 " + (stale.length - 5) + "대" : ""));
-    if (m.cards_unknown) notes.push("기기 이름을 모르는 진행 중 카드 " + m.cards_unknown + "장");
-    if (m.more) notes.push("목록 밖 기기 " + m.more + "대");
-    var machines = { title: "작업 기기(신호 기준, " + (m.threshold_s || 0) + "초 넘으면 낡음)", notes: notes,
-      rows: [{ name: "낡음", n: m.stale || 0 }, { name: "신호 없음", n: m.unknown || 0 }, { name: "신선", n: m.fresh || 0 }] };
-    var subs = { title: "서브 프로젝트 낡음", notes: [], rows: null, text: "" };
+    var m = v.machines, sp = v.subprojects, notes = [], machines;
+    if (!m || typeof m !== "object") {
+      machines = { name: "작업 기기", title: "작업 기기(신호 기준)", notes: [], rows: null, text: UNKNOWN + " - 답에 기기 칸이 없다(서버 판이 다르다)." };
+    } else {
+      var stale = (m.list || []).filter(function (x) { return x.state === "stale"; }).map(function (x) { return x.machine; });
+      if (stale.length) notes.push("낡은 기기: " + stale.slice(0, 5).join(", ") + (stale.length > 5 ? " 외 " + (stale.length - 5) + "대" : ""));
+      if (m.cards_unknown) notes.push("기기 이름을 모르는 진행 중 카드 " + m.cards_unknown + "장");
+      if (m.more) notes.push("목록 밖 기기 " + m.more + "대");
+      machines = { name: "작업 기기", title: "작업 기기(신호 기준, " + (m.threshold_s || 0) + "초 넘으면 낡음)", notes: notes,
+        rows: [{ name: "낡음", n: m.stale || 0 }, { name: "신호 없음", n: m.unknown || 0 }, { name: "신선", n: m.fresh || 0 }] };
+    }
+    var subs = { name: "서브 프로젝트", title: "서브 프로젝트 낡음", notes: [], rows: null, text: "" };
     if (sp === null || sp === undefined) subs.text = UNKNOWN + " - 낡음을 못 읽었다(위 실패 줄).";
     else if (!sp.defined) subs.text = "서브 프로젝트 정의가 없다 - 잴 것이 없다.";
     else subs.rows = [{ name: "경고", n: sp.warn }, { name: "아직 없음", n: sp.pending }, { name: "미확인", n: sp.unknown }];
@@ -2516,7 +2572,8 @@ var FDPure = (function () {
            branchOptions: branchOptions, branchNames: branchNames, branchChips: branchChips, childText: childText, parentText: parentText,
            familyChips: familyChips, groupOf: groupOf, groupInColumn: groupInColumn, parentChoices: parentChoices, parentBody: parentBody,
            parentDoneText: parentDoneText, familyOpen: familyOpen, branchFilterOff: branchFilterOff, coordGroups: coordGroups, coordAt: coordAt,
-           keyFor: keyFor, settleSent: settleSent,
+           keyFor: keyFor, settleSent: settleSent, tileLive: tileLive, dashUiCarry: dashUiCarry, outsideLine: outsideLine, chartWhy: chartWhy,
+           DASH_EVENT_GAP: DASH_EVENT_GAP,
            observeText: observeText, signalText: signalText, closeDeclText: closeDeclText,
            PREVIEW_WHY: PREVIEW_WHY, previewPlan: previewPlan, previewNotes: previewNotes, previewHint: previewHint,
            previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt,
@@ -2811,6 +2868,7 @@ var FDPure = (function () {
     clear($("timeline"));
     $("twin").textContent = "";
     clear($("dashboard")).classList.remove("stale");
+    $("dashboard").removeAttribute("data-from");
     $("dwin").textContent = "";
   }
   // hideBranches 는 갈래 머리(#branchbar)와 갈래 거르기 칸을 걷고 숨긴다 - 프로젝트를 바꾼 즉시 · 진행 · 결정 화면으로 옮길 때(#branchbar 의
@@ -4165,8 +4223,8 @@ var FDPure = (function () {
     if (!S.project) return Promise.resolve({ status: 200 });
     ++S.seqB;
     var sent = P.boardSent(S);
-    // 질의를 바꿨으면(날 수 · 거르기) 새 답이 올 때까지 앞 그림을 흐리게 둔다(다시 그리면 걷힌다 - 같은 질의의 갱신은 흐리지 않는다)
-    if (S.page === "dashboard" && S.board && S.boardFrom !== sent.query) $("dashboard").classList.add("stale");
+    // 질의를 바꿨으면(날 수 · 거르기) 새 답이 올 때까지 앞 그림을 흐리게 두고 타일을 막는다(다시 그리면 걷힌다 - 같은 질의의 갱신은 흐리지 않는다)
+    if (S.page === "dashboard" && S.board && S.boardFrom !== sent.query) dimDashboard();
     return getJSON(sent.query).then(function (r) {
       if (!P.boardFresh(sent, S)) return { status: r.status }; // 늦게 온 옛 답(다른 프로젝트 · 거르기 · 끝남 장 수 · 화면을 바꾸기 전 질의)은 그리지 않는다
       if (r.status === 200) {
@@ -4410,8 +4468,8 @@ var FDPure = (function () {
     if (kids !== undefined) add(e, kids);
     return e;
   }
-  // imgEl 은 대시보드 그림 하나다(P.DASH_IMAGES 의 이름만 - 같은 출처의 ui/img 파일). 이름마다 요소를 한 번 짓고 다시 그릴 때 옮겨 쓴다(그림
-  // 응답은 캐시 금지라 새 요소면 읽기마다 다시 받는다 - 한 화면에 이름마다 한 번만 쓴다). 그림은 꾸밈이라 대체 글이 비었다(수 · 이름은 글로 있다).
+  // imgEl 은 대시보드 그림 하나다(P.DASH_IMAGES 의 이름만 - 같은 출처의 ui/img 파일, 응답은 하루 캐시 · ETag). 이름마다 요소를 한 번 짓고 다시
+  // 그릴 때 옮겨 쓴다(한 화면에 이름마다 한 번만 쓴다 - 다시 그려도 그림을 새로 풀지 않는다). 그림은 꾸밈이라 대체 글이 비었다(수 · 이름은 글로 있다).
   var dashImgs = {};
   function imgEl(name) {
     if (P.DASH_IMAGES.indexOf(name) < 0) return null;
@@ -4443,9 +4501,34 @@ var FDPure = (function () {
     if (S.dperiod && S.dperiod.length) return btn("", "기본 기간(" + P.DASH_DAYS_DEFAULT + "일)으로", function () { setDashDays(P.DASH_DAYS_DEFAULT); });
     return btn("", "UTC 날 경계로", function () { S.tz = ""; if (S.project) R.requery(); });
   }
+  // dimDashboard 는 새 질의를 읽는 동안의 대시보드다: 앞 그림을 흐리게 두고 타일을 막는다(옛 거르기의 타일이 옛 표를 열지 않게 - 누름 판정
+  // P.tileLive 와 두 겹).
+  function dimDashboard() {
+    var box = $("dashboard");
+    box.classList.add("stale");
+    Array.prototype.forEach.call(box.querySelectorAll("button.tile"), function (b) { b.disabled = true; });
+  }
+  // dashUiNow 는 그린 대시보드 box 의 화면 상태다: 펼친 「표로 보기」 · 초점 요소의 열쇠(data-dk). dashUiPut 은 그 상태를 새로 그린 box 에 입힌다
+  // (같은 열쇠의 요소가 없으면 버린다).
+  function dashUiNow(box) {
+    var open = [], a = document.activeElement, f = a && a !== document.body && box.contains(a) && a.closest ? a.closest("[data-dk]") : null;
+    Array.prototype.forEach.call(box.querySelectorAll("details[data-dk]"), function (d) { if (d.open) open.push(d.getAttribute("data-dk")); });
+    return { open: open, focus: f ? f.getAttribute("data-dk") : "" };
+  }
+  function dashUiPut(box, ui) {
+    Array.prototype.forEach.call(box.querySelectorAll("[data-dk]"), function (e) {
+      var k = e.getAttribute("data-dk");
+      if (e.tagName === "DETAILS" && ui.open.indexOf(k) >= 0) e.open = true;
+      if (k === ui.focus && !e.disabled) e.focus();
+    });
+  }
+  function dk(e, key) { if (e) e.setAttribute("data-dk", key); return e; }
   function renderDashboard() {
-    var v = S.board, box = clear($("dashboard"));
-    box.classList.remove("stale");
+    var v = S.board, box = $("dashboard");
+    // 같은 질의의 갱신(SSE · 폴링 · 너비)이면 펼친 표 · 초점을 옮긴다(P.dashUiCarry) - 다시 짓는다고 읽던 표가 닫히지 않게
+    var carry = P.dashUiCarry(box.getAttribute("data-from"), S.boardFrom, dashUiNow(box));
+    clear(box).classList.remove("stale");
+    box.setAttribute("data-from", v ? S.boardFrom || "" : "");
     paintDashBar(v);
     if (!v) return;
     paintCardsHead(v, box, v.failures); // 대시보드는 그리는 축만 읽는다 - 실패 줄을 거르지 않는다
@@ -4456,28 +4539,32 @@ var FDPure = (function () {
       }))));
       return;
     }
-    var project = S.project;
-    add(box, el("div", "tiles", v.tiles.map(function (t) { return tileEl(t, project); })));
+    var project = S.project, drawn = S.boardFrom, outside = P.outsideLine(v);
+    add(box, el("div", "tiles", v.tiles.map(function (t) { return tileEl(t, drawn); })));
+    if (outside) add(box, el("p", v.outside_read === null ? "notice bad" : "notice", outside));
     if (v.blocked && v.blocked.cards.length) add(box, blockedEl(v.blocked, project, v.at));
     add(box, el("div", "charts", [turnChart(v), landingChart(v), judgmentChart(v), staleChart(v)]));
+    dashUiPut(box, carry);
   }
-  // tileEl 은 타일 하나다: 그림 · 수(모름이면 「미확인」) · 이름. 갈 표가 있으면(P.tileAddress) 누르는 단추이고, 누르면 그린 때의 프로젝트에서만 연다.
-  function tileEl(t, project) {
+  // tileEl 은 타일 하나다: 그림 · 수(모름이면 「미확인」) · 이름. 갈 표가 있으면(P.tileAddress - 이 타일을 그린 답의 질의) 누르는 단추이고, 누르면
+  // 그린 질의 drawn 이 아직 지금 질의일 때만 연다(P.tileLive - 거르기를 바꾸고 새 답을 읽는 중이면 막는다).
+  function tileEl(t, drawn) {
     var addr = P.tileAddress(t), kids = [imgEl("tile-" + t.key), el("div", "", [el("div", "tn", P.tileCount(t)), el("div", "tname", P.TILE_NAMES[t.key])])];
     if (!addr) return el("div", "tile", kids);
-    var b = btn("tile", kids, function () { if (project === S.project) openAddress(addr); });
+    var b = btn("tile", kids, function () { if (P.tileLive(drawn, S)) openAddress(addr); });
     b.title = P.TILE_HINTS[t.key] + " - 표 보기로 연다";
-    return b;
+    return dk(b, "tile:" + t.key);
   }
   // blockedEl 은 막힌 카드 목록이다(막힘 거르기 키가 없어 대시보드가 직접 늘어놓는다 - 누르면 카드 상세).
   function blockedEl(b, project, now) {
     var rows = b.cards.map(function (c) {
-      return el("div", "bline", [openerEl({ project: project, id: c.id }, c.title), el("span", "hint", c.line + " · " + P.ago(c.at, now))]);
+      return el("div", "bline", [dk(openerEl({ project: project, id: c.id }, c.title), "card:" + c.id), el("span", "hint", c.line + " · " + P.ago(c.at, now))]);
     });
     return el("div", "chart", [el("h3", "", "막힌 카드 " + (b.cards.length + b.more) + "장")].concat(rows, [b.more ? el("div", "hint", "그 밖 " + b.more + "장") : null])); // add 는 평평한 목록만 받는다
   }
-  // chartBox 는 차트 한 칸이다: 제목 · 범례(계열 둘 이상) · 그림 · 요약 줄 · 표로 보기. 칸의 축을 못 읽었으면(null) 그림 대신 「미확인」 글이다.
-  function chartBox(title, legend, body, lines, table) {
+  // chartBox 는 차트 kind 한 칸이다: 제목 · 범례(계열 둘 이상) · 그림 · 요약 줄 · 표로 보기(열쇠 table:kind - 같은 질의의 갱신에 펼침이 남는다).
+  // 칸의 축을 못 읽었으면(null) 그림 대신 「미확인」 글이다.
+  function chartBox(kind, title, legend, body, lines, table) {
     var kids = [el("h3", "", title)];
     if (legend && legend.length) kids.push(el("div", "legend", legend.map(function (l) { return el("span", "", [el("span", "sw " + l.c), l.name]); })));
     kids.push(body);
@@ -4485,11 +4572,14 @@ var FDPure = (function () {
     if (table) {
       var tb = el("table", "", [el("thead", "", el("tr", "", table.head.map(function (h) { return el("th", "", h); }))),
         el("tbody", "", table.rows.map(function (r) { return el("tr", "", r.map(function (x) { return el("td", "", x); })); }))]);
-      kids.push(el("details", "", [el("summary", "", "표로 보기"), tb]));
+      kids.push(dk(el("details", "", [dk(el("summary", "", "표로 보기"), "sum:" + kind), tb]), "table:" + kind));
     }
     return el("div", "chart", kids);
   }
-  function unknownChart(title) { return chartBox(title, null, el("div", "unk", P.UNKNOWN + " - 이 차트의 재료를 못 읽었다(위 실패 줄)."), null, null); }
+  // unknownChart 는 재료를 못 읽은 차트다: 「미확인」과 그 재료 축의 실패 까닭(P.chartWhy - 「기간을 좁혀라」 같은 처방)을 그 자리에 싣는다.
+  function unknownChart(kind, title, v) {
+    return chartBox(kind, title, null, el("div", "unk", P.UNKNOWN + " - 이 차트의 재료를 못 읽었다."), P.chartWhy(kind, v), null);
+  }
   // dayAxis 는 날 축이다: 머리카락 격자(눈금마다) · 왼쪽 눈금 글 · 아래 날 글(P.dayLabeled - 겹치지 않게 듬성).
   function dayAxis(svg, f, bands, max, ticks, fmt, days) {
     ticks.forEach(function (k) {
@@ -4533,7 +4623,7 @@ var FDPure = (function () {
   // turnChart 는 사람 차례 응답 시간(V1) p50 · p90 선 둘이다(같은 단위 - 축 하나). 선 2 · 점 8(바탕 고리 2) · 오른쪽 끝 이름표 · 범례.
   function turnChart(v) {
     var title = "사람 차례 응답 시간(진입 날마다 p50 · p90)";
-    if (!v.turns) return unknownChart(title);
+    if (!v.turns) return unknownChart("turns", title, v);
     var f = dashFrame(), days = v.period.day_starts, bands = P.dayBands(days.length, f), ss = P.turnSeries(v.turns);
     var top = 0;
     ss.forEach(function (sr) { sr.vals.forEach(function (x) { if (x !== null && x > top) top = x; }); });
@@ -4551,12 +4641,12 @@ var FDPure = (function () {
       ends.forEach(function (p, i) { add(svg, svgEl("text", { x: P.r1(p.x + 7), y: P.r1(p.y + 4) }, "lbl", ss[i].key)); });
     }
     tipLayer(svg, f, bands, function (i) { return P.chartTip("turns", v, i); }, true);
-    return chartBox(title, ss.map(function (sr) { return { c: "c" + sr.c, name: sr.key }; }), svg, [P.turnLine(v.turns)], P.chartTable("turns", v));
+    return chartBox("turns", title, ss.map(function (sr) { return { c: "c" + sr.c, name: sr.key }; }), svg, [P.turnLine(v.turns)], P.chartTable("turns", v));
   }
   // landingChart 는 날마다 랜딩 수 막대다(계열 하나 - 범례 없이 제목이 이름).
   function landingChart(v) {
     var title = "날마다 랜딩(ok 로 닫힌 줄)";
-    if (!v.landings) return unknownChart(title);
+    if (!v.landings) return unknownChart("landings", title, v);
     var f = dashFrame(), days = v.period.day_starts, bands = P.dayBands(days.length, f), ns = v.landings.days;
     var max = P.niceMax(Math.max.apply(null, ns.concat([0]))), svg = chartSvg(f, title), total = 0;
     dayAxis(svg, f, bands, max, P.axisTicks(max, true), String, days);
@@ -4568,12 +4658,12 @@ var FDPure = (function () {
     });
     tipLayer(svg, f, bands, function (i) { return P.chartTip("landings", v, i); }, false);
     var lines = ["랜딩 " + total + (v.landings.unmatched ? " · 거른 카드에 안 걸린 랜딩 " + v.landings.unmatched : "")];
-    return chartBox(title, null, svg, lines, P.chartTable("landings", v));
+    return chartBox("landings", title, null, svg, lines, P.chartTable("landings", v));
   }
   // judgmentChart 는 날마다 판단 수를 계열(종류)별로 쌓은 막대다(조각 사이 틈 2 · 맨 위만 둥근 끝, 계열이 넷을 넘어 범례만).
   function judgmentChart(v) {
     var title = "날마다 판단(종류별)";
-    if (!v.judgments) return unknownChart(title);
+    if (!v.judgments) return unknownChart("judgments", title, v);
     var j = v.judgments, f = dashFrame(), days = v.period.day_starts, bands = P.dayBands(days.length, f), total = 0;
     var sums = j.days.map(function (c) { return c.reduce(function (a, b) { return a + b; }, 0); });
     var max = P.niceMax(Math.max.apply(null, sums.concat([0]))), svg = chartSvg(f, title);
@@ -4587,9 +4677,10 @@ var FDPure = (function () {
     });
     tipLayer(svg, f, bands, function (i) { return P.chartTip("judgments", v, i); }, false);
     var legend = j.series.map(function (k, i) { return { c: P.seriesClass(k, i), name: P.seriesName(k) }; });
-    return chartBox(title, legend, svg, ["판단 " + total], P.chartTable("judgments", v));
+    return chartBox("judgments", title, legend, svg, ["판단 " + total], P.chartTable("judgments", v));
   }
-  // staleChart 는 지금 값 두 덩이(기기 · 서브 프로젝트)의 가로 막대다(덩이마다 제 축 - 단위가 다르다). 막대 끝에 수(글 색).
+  // staleChart 는 지금 값 두 덩이(기기 · 서브 프로젝트)의 가로 막대다(덩이마다 제 축 - 단위가 다르다). 막대 끝에 수(글 색). 다른 차트처럼
+  // 「표로 보기」가 있다(SVG 안 수는 보조기기에 안 읽힌다 - 같은 수를 표로).
   function staleChart(v) {
     var title = "낡은 관측 기기 · 서브 프로젝트 낡음(지금)", kids = [];
     P.staleGroups(v).forEach(function (g) {
@@ -4606,7 +4697,7 @@ var FDPure = (function () {
       kids.push(svg);
       g.notes.forEach(function (t) { kids.push(el("div", "hint", t)); });
     });
-    return chartBox(title, null, el("div", "", kids), null, null);
+    return chartBox("stale", title, null, el("div", "", kids), null, P.chartTable("stale", v));
   }
   // syncURL 은 지금 상태를 주소 줄에 적는다(P.addressPairs - P.readAddress 의 역: 프로젝트 · 거르기 · 그리기 칸 · 화면 · 결정 거르기, 그리고 탭 ·
   // 카드). 탭 줄의 「바뀜」이 이 주소로 재므로 탭 줄도 여기서 다시 그린다.
@@ -5141,6 +5232,8 @@ var FDPure = (function () {
     },
     hidden: function () { return document.visibilityState === "hidden"; },
     quiet: function () { return P.pastWindow(S); }, // 끝을 준 지난 타임라인 창은 폴링만
+    eventGap: function () { return S.page === "dashboard" ? P.DASH_EVENT_GAP : 0; }, // 대시보드의 사건 읽기는 30 초에 한 번까지(폴링은 그대로)
+    now: function () { return Date.now(); },
     onState: renderStatus
   });
 

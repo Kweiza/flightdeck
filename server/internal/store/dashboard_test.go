@@ -9,7 +9,7 @@ import (
 
 // 대시보드 원장 읽기(store.Dashboard)를 잰다: 타임라인과 같은 랜딩 · 판단 본체 + 사람 차례 진입.
 
-// 진입은 이 프로젝트 · 창 [100s, 200s) 안 · 거른 카드의 것만 id 순이다. 남의 프로젝트의 같은 이름 카드 · 창 앞 · 창 끝(반열림) · 거른 카드
+// 진입은 이 프로젝트 · 창 [100s, 200s) 안 · 거른 카드의 것만이다(차례는 서비스가 다시 센다 - 여기는 집합으로 잰다). 남의 프로젝트의 같은 이름 카드 · 창 앞 · 창 끝(반열림) · 거른 카드
 // 밖 · 다른 종류(사람 동작)는 안 든다. 랜딩 · 판단은 타임라인 읽기와 같은 값이다(같은 본체).
 func TestDashboardReadsTurnsOfOneProject(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
@@ -34,11 +34,9 @@ func TestDashboardReadsTurnsOfOneProject(t *testing.T) {
 		for _, e := range got.Turns {
 			turns = append(turns, e.Item+"@"+strconv.Itoa(int(e.At.Sub(f.t0).Seconds())))
 		}
+		slices.Sort(turns)
 		if want := []string{"a@100", "b@150"}; !slices.Equal(turns, want) {
 			t.Fatalf("진입 %v - 기대 %v", turns, want)
-		}
-		if got.Turns[0].ID >= got.Turns[1].ID {
-			t.Errorf("진입이 id 순이 아니다: %+v", got.Turns)
 		}
 		tl, err := s.Timeline(ctx, in)
 		if err != nil {
@@ -90,6 +88,49 @@ func TestDashboardTurnsAxisFailsAlone(t *testing.T) {
 		bad.End = bad.End.Add(1) // 나노초 - 원장 표기로 정확하지 않다
 		if _, err := s.Dashboard(ctx, bad); err == nil {
 			t.Fatal("정확하지 않은 기간 끝을 받았다")
+		}
+	})
+}
+
+// P3: 구간을 랜딩 잡기에만 쓰는 읽기(FoldOnlyWithLandings - 대시보드)는 기간 안 ok 랜딩 행이 0 이면 선점 이력을 접지 않는다 - 창 앞 이력이 상한을
+// 넘어도 랜딩은 0(실패 아님)이다. 타임라인 읽기(0 값)는 그대로 접고 상한에서 구간 축이 실패하지만, 랜딩 행 0 을 읽었으므로 랜딩만의 실패
+// (LandingsErr)는 없다. 랜딩 행이 있으면 둘 다 접고 둘 다 실패다(잡을 수 없는 랜딩을 0 으로 세지 않는다).
+func TestDashboardSkipsTheFoldWithoutLandings(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		f := newTimelineFixture(t, s)
+		f.event(t, 10, "p", "s1", "item.claim", `{"item":"a"}`) // 창 앞 이력 둘 - 상한 1 을 넘는다
+		f.event(t, 20, "p", "s2", "item.claim", `{"item":"b"}`)
+		f.judgment(t, 110, "p", "j1", "decision", "결정", "본문", "/a")
+		in := TimelineQuery{Project: "p", Items: []string{"a", "b"}, Start: f.at(100), End: f.at(200)}
+		was := TimelineSeedRows
+		TimelineSeedRows = 1
+		defer func() { TimelineSeedRows = was }()
+
+		dash := in
+		dash.FoldOnlyWithLandings = true
+		got, err := s.Dashboard(ctx, dash)
+		if err != nil || got.SpansErr != nil || got.LandingsErr != nil || got.Spans != nil || got.Landings != nil || len(got.Judgments) != 1 {
+			t.Fatalf("랜딩 0 · 접기 건너뜀 = %v · 구간 %v · 랜딩 %v · %+v - 실패 없이 랜딩 0 이어야 한다", err, got.SpansErr, got.LandingsErr, got.Spans)
+		}
+		tl, err := s.Timeline(ctx, in)
+		if err != nil || tl.SpansErr == nil || tl.LandingsErr != nil {
+			t.Fatalf("타임라인 = %v · 구간 %v · 랜딩 %v - 늘 접어 상한에서 구간 축이 실패하고 랜딩(행 0)은 실패가 아니다", err, tl.SpansErr, tl.LandingsErr)
+		}
+		folded, err := s.Dashboard(ctx, in) // 끝남이 잘린 대시보드(구간이 필요하다)도 타임라인과 같다
+		if err != nil || folded.SpansErr == nil || folded.LandingsErr != nil {
+			t.Fatalf("늘 접는 대시보드 = %v · %v · %v", err, folded.SpansErr, folded.LandingsErr)
+		}
+
+		f.landing(t, 120, "p", "s1", "ok")
+		got, err = s.Dashboard(ctx, dash)
+		if err != nil || got.SpansErr == nil || got.LandingsErr == nil || got.Landings != nil {
+			t.Fatalf("랜딩 행 하나 = %v · 구간 %v · 랜딩 %v - 접어야 하고 상한에서 둘 다 실패여야 한다", err, got.SpansErr, got.LandingsErr)
+		}
+		TimelineSeedRows = was
+		got, err = s.Dashboard(ctx, dash)
+		if err != nil || got.SpansErr != nil || got.LandingsErr != nil || len(got.Landings) != 1 || !slices.Equal(got.Landings[0].Items, []string{"a"}) {
+			t.Fatalf("상한 안 = %v · %+v - 랜딩 하나가 a 에 걸려야 한다", err, got.Landings)
 		}
 	})
 }

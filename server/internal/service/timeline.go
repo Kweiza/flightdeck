@@ -222,15 +222,36 @@ func (s *Service) Timeline(ctx context.Context, in TimelineInput) (TimelineView,
 	if read.JudgmentsErr != nil {
 		q.d.fail(store.AxisTimelineJudgments, read.JudgmentsErr)
 	}
-	readSet := make(map[string]bool, len(q.snap.Items)+len(q.snap.Closed))
-	for _, it := range append(append([]model.Item(nil), q.snap.Items...), q.snap.Closed...) {
-		readSet[it.ID] = true
-	}
-	view := timelineCompose(q.view.Cards, readSet, read, q.accounts)
+	view := timelineCompose(q.view.Cards, boardReadSet(q.snap), read, q.accounts)
 	view.Project, view.At, view.Start, view.End, view.Span, view.Live = q.view.Project, now, start, end, timelineSpanText(in.Span), live
 	view.Viewer, view.Filter, view.Unresolved, view.Labels, view.Branches = q.view.Viewer, q.view.Filter, q.view.Unresolved, q.view.Labels, q.view.Branches
 	view.Derived = q.d.result(now)
 	return view, nil
+}
+
+// boardReadSet 은 스냅숏이 읽은 장(거르기 전 열린 카드 + 끝남 KanbanDoneMax 장)의 카드 id 집합이다. 타임라인 · 대시보드가 「읽은 장 밖」을
+// 이것으로 가른다.
+func boardReadSet(snap store.BoardSnapshot) map[string]bool {
+	out := make(map[string]bool, len(snap.Items)+len(snap.Closed))
+	for _, it := range snap.Items {
+		out[it.ID] = true
+	}
+	for _, it := range snap.Closed {
+		out[it.ID] = true
+	}
+	return out
+}
+
+// outsideReadCards 는 기간과 겹치는 구간 spans 가 있지만 읽은 장(readSet) 밖인 카드의 수다(끝남 KanbanDoneMax 장 밖 · 옮긴 카드 · 읽은 뒤 생긴
+// 카드 - 카드 행이 없어 거르기를 잴 수 없다). 타임라인의 omitted.outside_read 와 대시보드의 outside_read 가 이 하나로 센다. 순수 함수다.
+func outsideReadCards(spans []store.ClaimSpan, readSet map[string]bool) int {
+	outside := map[string]bool{}
+	for _, sp := range spans {
+		if !readSet[sp.Item] {
+			outside[sp.Item] = true
+		}
+	}
+	return len(outside)
 }
 
 // timelineCompose 는 거른 카드 cards · 읽은 장(readSet - 거르기 전 카드 id) · 원장의 기간 읽기 · 계정으로 타임라인을 짜맞춘다. 순수 함수다.
@@ -246,16 +267,12 @@ func timelineCompose(cards []KanbanCard, readSet map[string]bool, read store.Tim
 		v.Cards = append(v.Cards, TimelineCard{ID: c.ID, Title: title, Column: c.Column, State: c.State})
 		matched[c.ID] = true
 	}
-	outside := map[string]bool{}
 	for _, sp := range read.Spans {
-		switch {
-		case matched[sp.Item]:
+		if matched[sp.Item] {
 			v.Spans = append(v.Spans, TimelineSpan{Item: sp.Item, Session: sp.SessionID, Start: sp.Start, End: sp.End, EndKind: sp.EndKind})
-		case !readSet[sp.Item]:
-			outside[sp.Item] = true
 		}
 	}
-	v.Omitted.OutsideRead = len(outside)
+	v.Omitted.OutsideRead = outsideReadCards(read.Spans, readSet)
 	for _, l := range read.Landings {
 		if len(l.Items) == 0 {
 			v.Omitted.LandingsUnmatched++

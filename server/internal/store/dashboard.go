@@ -18,13 +18,16 @@ const AxisDashboardTurns = "dashboard_turns"
 // 시험이 경계를 재려고 줄인다.
 var DashboardTurnRows = 20_000
 
-// humanTurnWindowSQL 은 프로젝트의 사람 차례 진입 기록 중 기간 [start, end) 안의 것이다(id 순 - 이벤트 추가는 전역 쓰기 잠금 아래라 id 가
-// 커밋 순서다). kind 는 글자 그대로 적는다(부분 인덱스 · 일반 계획 규칙 - humanTurnEntrySQL 의 ★). 항목은 Go 가 payload 에서 읽는다.
-// 기존 색인(event_by_project_kind 의 (project, kind) 범위 또는 event_by_kind 의 (kind, at) 창 범위)을 탄다 - 진입은 카드가 사람 차례에
-// 들어갈 때 하나라 드물다(TestEventPlanStatementsHoldTheirPlan).
+// humanTurnWindowSQL 은 프로젝트의 사람 차례 진입 기록 중 기간 [start, end) 안의 것이다. kind 는 글자 그대로 적는다(부분 인덱스 · 일반
+// 계획 규칙 - humanTurnEntrySQL 의 ★). 항목은 Go 가 payload 에서 읽는다.
+//
+// ★ 차례를 SQL 에 묻지 않는다(ORDER BY 없음). id 순서를 받으려면 (project, kind, id) 색인을 타야 하는데, 그 범위는 그 프로젝트의 진입 이력
+// 전부라 창 안 행이 0 이어도 옛 행을 다 훑는다. 차례가 없으면 계획이 event_by_kind 의 (kind, at) 창 범위를 탄다(TestEventPlanStatementsHoldTheirPlan
+// · TestHumanTurnWindowSkipsOldRows). LIMIT 은 상한 + 1 이라 넘으면 축 실패다 - 일부만 읽은 순서를 쓰지 않는다. 차례는 서비스가
+// (시각, id)로 다시 센다(service.HumanTurnWaits).
 const humanTurnWindowSQL = `SELECT id, at, payload FROM event
 	WHERE project = ? AND kind = 'item.human_turn' AND at >= ? AND at < ?
-	ORDER BY id LIMIT ?`
+	LIMIT ?`
 
 // HumanTurnEntry 는 카드 하나가 사람 차례에 들어간 기록 하나다(EventItemHumanTurn - 꼬리표 쓰기와 같은 Tx).
 type HumanTurnEntry struct {
@@ -34,7 +37,7 @@ type HumanTurnEntry struct {
 }
 
 // DashboardRead 는 대시보드 한 장의 원장 재료를 **한 읽기 트랜잭션**에서 읽은 것이다: 타임라인 재료(Landings · Judgments 와 그 축 실패 -
-// Sessions 는 안 읽는다)와 거른 카드의 사람 차례 진입(Turns, id 순 - 못 읽으면 TurnsErr).
+// Sessions 는 안 읽는다)와 거른 카드의 사람 차례 진입(Turns, 차례 없음 - 못 읽으면 TurnsErr).
 type DashboardRead struct {
 	TimelineRead
 	Turns    []HumanTurnEntry
@@ -72,7 +75,7 @@ func (s *Store) Dashboard(ctx context.Context, in TimelineQuery) (DashboardRead,
 	return out, nil
 }
 
-// readHumanTurnEntries 는 프로젝트 project 의 기간 [start, end) 안 사람 차례 진입 중 거른 카드(keep)의 것이다(id 순). 행이
+// readHumanTurnEntries 는 프로젝트 project 의 기간 [start, end) 안 사람 차례 진입 중 거른 카드(keep)의 것이다(차례 없음). 행이
 // DashboardTurnRows 를 넘거나 payload 의 항목을 못 읽으면 오류다 - 어느 카드의 진입인지 모르는 행을 빼고 세면 「없음」으로 접는 것이다.
 func readHumanTurnEntries(ctx context.Context, q Reader, project string, keep map[string]bool, start, end string) ([]HumanTurnEntry, error) {
 	var out []HumanTurnEntry

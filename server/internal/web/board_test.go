@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // getBoard 는 처리기에서 보드 페이지(GET /)를 받는다. 보드 문서는 서비스를 안 부른다 - 원장 없이 선다.
@@ -361,16 +363,16 @@ var boardChecklistEighth = []boardRow{
 	{"대시보드: 머리 단추 · 날 수 칸 · 날 수 · 시간대까지 실은 질의 · 기간 거절 · 보기로 저장 안 함", []string{`data-page="dashboard"`, `id="dashboard"`,
 		`id="dashbar"`, `id="ddays"`, `id="dwin"`, `"ui/stats.json?"`, "P.dashDayOptions(d)", "S.dperiod = P.dashPeriodPairs(days)",
 		"dperiod: A0.dperiod, tz: browserZone()", `(S.page === "timeline" || S.page === "dashboard") && P.periodRefused(r)`, "dashResetBtn()",
-		"P.DASH_NO_SAVE", `$("dashboard").classList.add("stale")`},
+		"P.DASH_NO_SAVE", `if (S.page === "dashboard" && S.board && S.boardFrom !== sent.query) dimDashboard();`, `box.classList.add("stale");`},
 		[]string{"period", "days", "tz", "start", "day_starts", "viewer", "labels", "branches", "failures"}},
 	{"타일 넷(그림 · 수 · 이름) → 그 거르기의 표 · 모름 ≠ 0 · 빈 상태 그림 · 막힌 카드 목록", []string{"P.tileAddress(t)", "openAddress(addr)",
-		"if (project === S.project) openAddress(addr)", "P.tileCount(t)", `imgEl("tile-" + t.key)`, `imgEl("empty")`, "P.statsEmpty(v)", "P.emptyFixes(v, S.mine)",
+		"if (P.tileLive(drawn, S)) openAddress(addr)", "P.tileCount(t)", `imgEl("tile-" + t.key)`, `imgEl("empty")`, "P.statsEmpty(v)", "P.emptyFixes(v, S.mine)",
 		`"ui/img/" + name + ".png"`, "openerEl({ project: project, id: c.id }, c.title)", "paintCardsHead(v, box, v.failures)"},
 		[]string{"tiles", "key", "count", "query", "cards", "blocked", "more", "title", "line", "at"}},
 	{"차트 넷: 사람 차례 응답(p50 · p90 선) · 날마다 랜딩(막대) · 날마다 판단(종류별 쌓기) · 낡은 기기 · 서브 프로젝트(가로 막대) · 툴팁 · 표로 보기 · 모름",
 		[]string{"P.turnSeries(v.turns)", "P.linePath(pts)", "P.barPath(b.cx - b.bw / 2, y, b.bw, f.h - f.b - y, P.CHART.round)",
 			"P.stackSegs(c, max, f)", "P.staleGroups(v)", "P.hbarPath(f.l, y, w, bh, P.CHART.round)", `P.chartTip("turns", v, i)`,
-			`P.chartTable("judgments", v)`, `"표로 보기"`, "unknownChart(title)", "createElementNS(SVGNS, tag)", ".c0 { --c: var(--s0); }",
+			`P.chartTable("judgments", v)`, `"표로 보기"`, `unknownChart("turns", title, v)`, "createElementNS(SVGNS, tag)", ".c0 { --c: var(--s0); }",
 			"--s0:#257de0", "--s0:#338ced"},
 		[]string{"turns", "entries", "answered", "unanswered", "p50", "p90", "n", "landings", "unmatched", "judgments", "series", "machines",
 			"threshold_s", "stale", "fresh", "unknown", "cards_unknown", "list", "machine", "state", "subprojects", "defined", "warn", "pending"}},
@@ -379,6 +381,38 @@ var boardChecklistEighth = []boardRow{
 }
 
 func TestBoardChecklistEighthPass(t *testing.T) { checkBoardRows(t, boardChecklistEighth) }
+
+// boardChecklistEighthFix 는 8차(대시보드) 리뷰 고침의 몫이다: 흐린 타일 막기 · 같은 질의 갱신의 펼침 · 초점 · 읽은 장 밖 줄 · 넷째 차트 표 · 못 읽은
+// 차트의 까닭 · 지금 기다림 · 사건 읽기 간격.
+var boardChecklistEighthFix = []boardRow{
+	{"흐린 동안 타일을 막고(그린 질의로만 연다) 같은 질의의 갱신은 펼친 표 · 초점을 옮긴다", []string{"function dimDashboard()",
+		`box.querySelectorAll("button.tile"), function (b) { b.disabled = true; }`, `P.dashUiCarry(box.getAttribute("data-from"), S.boardFrom, dashUiNow(box))`,
+		"dashUiPut(box, carry);", `dk(b, "tile:" + t.key)`, `"table:" + kind`, `"sum:" + kind`}, nil},
+	{"읽은 장 밖 줄 · 넷째 차트 표 · 못 읽은 차트의 까닭 · 지금 기다림", []string{"P.outsideLine(v)", `P.chartTable("stale", v)`, "P.chartWhy(kind, v)",
+		"P.turnLine(v.turns)"}, []string{"outside_read", "waiting"}},
+	{"대시보드 사건 읽기 30 초 간격(폴링 그대로)", []string{`eventGap: function () { return S.page === "dashboard" ? P.DASH_EVENT_GAP : 0; }`,
+		"now: function () { return Date.now(); }"}, nil},
+}
+
+func TestBoardChecklistEighthFixPass(t *testing.T) { checkBoardRows(t, boardChecklistEighthFix) }
+
+// TestBoardChartAxesAreTheStoreAxes 는 보드 스크립트의 CHART_AXES(차트마다 재료 축 이름 - 못 읽은 차트의 까닭 줄을 고른다)가 서버의 축 이름
+// 상수와 같은지 잰다(이름이 갈리면 「미확인」 차트에 까닭이 조용히 빠진다).
+func TestBoardChartAxesAreTheStoreAxes(t *testing.T) {
+	m := regexp.MustCompile(`var CHART_AXES = (\{[^}]*\});`).FindStringSubmatch(scriptOf(t, getBoard(t).Body.String()))
+	if m == nil {
+		t.Fatal("보드 스크립트에 CHART_AXES 가 없다")
+	}
+	var got map[string][]string
+	if err := json.Unmarshal([]byte(regexp.MustCompile(`(\w+):`).ReplaceAllString(m[1], `"$1":`)), &got); err != nil {
+		t.Fatalf("CHART_AXES 를 못 읽었다(%v): %s", err, m[1])
+	}
+	want := map[string][]string{"turns": {store.AxisDashboardTurns, store.AxisTimelineJudgments}, "landings": {store.AxisTimelineSpans},
+		"judgments": {store.AxisTimelineJudgments}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CHART_AXES %v - 서버 축 이름 %v 와 같아야 한다", got, want)
+	}
+}
 
 // TestBoardImagesAreTheScriptList 는 보드 그림의 허용 목록을 잰다: 이 꾸러미가 싣는 PNG(BoardImageDir)와 보드 스크립트의 DASH_IMAGES 가 같은
 // 이름 집합이고, GET /ui/img/<이름>.png 가 그 PNG 를 image/png · ETag 로 내며(같은 ETag 면 304), 목록 밖 이름 · 꼴 밖 경로는 404 다(경로를
@@ -416,14 +450,19 @@ func TestBoardImagesAreTheScriptList(t *testing.T) {
 			rec.Body.Len() != len(img.body) || rec.Header().Get("ETag") != img.etag {
 			t.Fatalf("GET %s.png = %d %q %d바이트 ETag %q", n, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len(), rec.Header().Get("ETag"))
 		}
-		if rec := get("/ui/img/"+n+".png", http.Header{"If-None-Match": {img.etag}}); rec.Code != http.StatusNotModified {
-			t.Errorf("같은 ETag 의 GET %s.png = %d - 304 여야 한다", n, rec.Code)
+		if rec.Header().Get("Cache-Control") != BoardImageCache {
+			t.Errorf("GET %s.png 의 캐시 머리 %q - %q 여야 한다(304 길이 쓰이게)", n, rec.Header().Get("Cache-Control"), BoardImageCache)
+		}
+		if rec := get("/ui/img/"+n+".png", http.Header{"If-None-Match": {img.etag}}); rec.Code != http.StatusNotModified ||
+			rec.Header().Get("Cache-Control") != BoardImageCache {
+			t.Errorf("같은 ETag 의 GET %s.png = %d %q - 304 · 하루 캐시여야 한다", n, rec.Code, rec.Header().Get("Cache-Control"))
 		}
 	}
 	for _, bad := range []string{"/ui/img/nope.png", "/ui/img/tile-open", "/ui/img/tile-open.PNG", "/ui/img/tile-open.png.png", "/ui/img/.png",
 		"/ui/img/%2e%2e%2fweb.go", "/ui/img/..%2fboard.go"} {
 		rec := get(bad, nil)
-		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "web.go") || strings.Contains(rec.Body.String(), "nope") {
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "web.go") || strings.Contains(rec.Body.String(), "nope") ||
+			rec.Header().Get("Cache-Control") == BoardImageCache {
 			t.Errorf("GET %s = %d %.80q - 404 여야 하고 경로를 되비추지 않아야 한다", bad, rec.Code, rec.Body.String())
 		}
 	}

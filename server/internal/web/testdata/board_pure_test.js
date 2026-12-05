@@ -249,7 +249,7 @@ function harness(opts) {
     onState: (s) => states.push(J(s)),
   };
   const h = {
-    r: P.makeRefresher(env), timers, loads, states, sources,
+    r: P.makeRefresher(env), env, timers, loads, states, sources,
     pending: () => [...timers.values()].map((t) => t.ms).sort((a, b) => a - b),
     fire: (ms) => {
       const hit = [...timers.entries()].find(([, t]) => t.ms === ms);
@@ -2339,6 +2339,131 @@ test("대시보드 차트 축 · 막대 · 선: 끝 값 1·2·5×10^k, 눈금은
   assert.deepEqual([null, 0, 59, 600, 3600, 5400, 7170].map(P.durText), ["답 없음", "0초", "59초", "10분", "1시간", "1시간 30분", "2시간"]);
   assert.deepEqual([0, 119, 120, 7199, 7200].map((x) => P.durUnit(x).name), ["초", "초", "분", "분", "시간"]);
   assert.ok(P.tipWidth(["가나"]) > P.tipWidth(["ab"]));
+});
+
+// ---- 대시보드 리뷰 고침(P5 · P6 · P7 · P9 · P10 · P11 · P13 · P14 · P16) ----
+test("P5 타일: 그린 질의가 지금 그린 답이고 지금 보낼 질의일 때만 연다 - 거르기 · 날 수를 바꾼 직후(새 답 읽는 중)는 막는다", () => {
+  const s = { project: "p", seqB: 1, ...st0, page: "dashboard", dperiod: [], tz: "UTC" };
+  const drawn = P.boardPath(s);
+  assert.equal(P.tileLive(drawn, { ...s, boardFrom: drawn }), true);
+  assert.equal(P.tileLive(drawn, { ...s, boardFrom: drawn, label: "x" }), false, "거르기를 바꾼 직후");
+  assert.equal(P.tileLive(drawn, { ...s, boardFrom: drawn, dperiod: [["days", "7"]] }), false, "날 수를 바꾼 직후");
+  const next = P.boardPath({ ...s, label: "x" });
+  assert.equal(P.tileLive(drawn, { ...s, label: "x", boardFrom: next }), false, "새 답이 그려진 뒤 옛 타일");
+  assert.equal(P.tileLive(next, { ...s, label: "x", boardFrom: next }), true);
+  assert.equal(P.tileLive("", { ...s, boardFrom: "" }), false);
+  assert.equal(P.tileLive(drawn, { ...s, page: "table", boardFrom: drawn }), false, "다른 화면");
+});
+
+test("P6 같은 질의의 갱신은 펼친 표 · 초점 열쇠를 옮기고, 다른 질의 · 첫 그림은 비운다", () => {
+  const ui = { open: ["table:turns", "table:stale"], focus: "sum:turns" };
+  assert.deepEqual(J(P.dashUiCarry("ui/stats.json?project=p", "ui/stats.json?project=p", ui)), ui);
+  assert.deepEqual(J(P.dashUiCarry("ui/stats.json?project=p", "ui/stats.json?project=p&label=x", ui)), { open: [], focus: "" });
+  assert.deepEqual(J(P.dashUiCarry(null, "ui/stats.json?project=p", ui)), { open: [], focus: "" });
+  assert.deepEqual(J(P.dashUiCarry("q", "q", null)), { open: [], focus: "" });
+  const kept = P.dashUiCarry("q", "q", ui);
+  kept.open.push("x");
+  assert.equal(ui.open.length, 2, "옮긴 목록이 원래 상태를 바꿨다");
+});
+
+test("P7 읽은 장 밖 줄: 0 · 옛 서버(칸 없음)는 줄 없음, n 은 세지 않은 카드 수, null 은 미확인", () => {
+  assert.equal(P.outsideLine(dashView({ outside_read: 0 })), null);
+  assert.equal(P.outsideLine(dashView()), null);
+  assert.equal(P.outsideLine(null), null);
+  assert.equal(P.outsideLine(dashView({ outside_read: 3 })), "읽은 장 밖 카드 3장(끝남 500장 밖 · 옮김 · 읽은 뒤 생김)의 활동(사람 차례 · 판단 · 랜딩)은 세지 않았다.");
+  assert.ok(P.outsideLine(dashView({ outside_read: null })).startsWith("읽은 장 밖 카드 수 " + P.UNKNOWN));
+});
+
+test("P9 · P10 넷째 차트: 기기 칸이 없으면 그 덩이만 미확인(0 대 아님), 표로 보기는 덩이 · 항목 · 수", () => {
+  for (const machines of [undefined, null, "x"]) {
+    const [m, sp] = J(P.staleGroups(dashView({ machines })));
+    assert.equal(m.rows, null, String(machines));
+    assert.ok(m.text.startsWith(P.UNKNOWN), String(machines));
+    assert.deepEqual(sp.rows, [{ name: "경고", n: 1 }, { name: "아직 없음", n: 0 }, { name: "미확인", n: 2 }], "서브 프로젝트는 그대로");
+  }
+  assert.deepEqual(J(P.chartTable("stale", dashView())), { head: ["묶음", "항목", "수"], rows: [["작업 기기", "낡음", "1"], ["작업 기기", "신호 없음", "0"],
+    ["작업 기기", "신선", "2"], ["서브 프로젝트", "경고", "1"], ["서브 프로젝트", "아직 없음", "0"], ["서브 프로젝트", "미확인", "2"]] });
+  const t = J(P.chartTable("stale", dashView({ machines: undefined, subprojects: null })));
+  assert.deepEqual(t.rows.map((r) => [r[0], r[2]]), [["작업 기기", "-"], ["서브 프로젝트", "-"]]);
+  assert.ok(t.rows.every((r) => r[1].startsWith(P.UNKNOWN)));
+  assert.deepEqual(J(P.chartTable("stale", dashView({ subprojects: { defined: false, warn: 0, pending: 0, unknown: 0 } }))).rows[3],
+    ["서브 프로젝트", "서브 프로젝트 정의가 없다 - 잴 것이 없다.", "-"]);
+});
+
+test("P11 쌓기: 1건 · 99건 같은 작은 조각도 틈에 먹혀 0 이 되지 않는다(틈은 조각 높이의 반까지) - 바닥 · 합의 높이 그대로", () => {
+  const f = P.CHART.wide, base = f.h - f.b, ph = f.h - f.t - f.b;
+  for (const counts of [[1, 99], [99, 1], [1, 1, 98], [1, 0, 99]]) {
+    const segs = J(P.stackSegs(counts, 100, f));
+    assert.equal(segs.length, counts.filter((n) => n > 0).length, JSON.stringify(counts));
+    for (const sg of segs) {
+      const full = counts[sg.i] / 100 * ph;
+      assert.ok(sg.h > 0 && sg.h >= full / 2 - 1e-9, JSON.stringify(counts) + " 조각 " + sg.i + " 높이 " + sg.h);
+    }
+    assert.ok(Math.abs(segs[0].y + segs[0].h - base) < 1e-9, "바닥");
+    assert.ok(Math.abs(segs[segs.length - 1].y - (base - ph)) < 1e-9, "합의 높이");
+  }
+  const big = J(P.stackSegs([50, 50], 100, f));
+  assert.ok(Math.abs(big[1].y + big[1].h + P.CHART.gap - big[0].y) < 1e-9, "큰 조각 사이는 gap 그대로");
+});
+
+test("P13 V1 요약: 지금 기다림과 답 없이 끝남을 가른다(칸이 없는 옛 답은 「답 없음」 하나)", () => {
+  assert.equal(P.turnLine({ entries: 5, answered: 2, waiting: 1, unanswered: 2, p50: 600, p90: 3000 }),
+    "진입 5 · 답 2 · 지금 기다림 1 · 답 없이 끝남 2 · 전체 p50 10분 · p90 50분");
+  assert.equal(P.turnLine({ entries: 3, answered: 2, unanswered: 1, p50: 600, p90: 3000 }), "진입 3 · 답 2 · 답 없음 1 · 전체 p50 10분 · p90 50분");
+});
+
+test("P14 못 읽은 차트의 까닭: 그 차트 재료 축의 실패 detail 만(다른 축 · 실패 없음은 빈 목록)", () => {
+  const failures = [{ axis: "dashboard_turns", detail: "기간 안 사람 차례 진입이 상한(20000)을 넘었다 - 기간을 좁혀라" },
+    { axis: "timeline_spans", detail: "창 앞 선점 이력이 상한을 넘었다" }, { axis: "worktrees", detail: "가짜 저장소" }, { axis: "timeline_judgments" }];
+  const v = dashView({ failures });
+  assert.deepEqual(J(P.chartWhy("turns", v)), ["dashboard_turns: 기간 안 사람 차례 진입이 상한(20000)을 넘었다 - 기간을 좁혀라",
+    "timeline_judgments: 까닭이 안 왔다"]);
+  assert.deepEqual(J(P.chartWhy("landings", v)), ["timeline_spans: 창 앞 선점 이력이 상한을 넘었다"]);
+  assert.deepEqual(J(P.chartWhy("judgments", v)), ["timeline_judgments: 까닭이 안 왔다"]);
+  assert.deepEqual(J(P.chartWhy("turns", dashView())), []);
+  assert.deepEqual(J(P.chartWhy("stale", v)), []);
+});
+
+test("P16 대시보드 사건 읽기는 마지막 읽기에서 30 초 뒤(300 ms 보다 이르지 않게), 그 사이 시작한 읽기가 있으면 건너뛴다 - 폴링은 그대로", async () => {
+  let clock = 1000000, gap = P.DASH_EVENT_GAP;
+  const h = harness();
+  const r = P.makeRefresher(Object.assign({}, h.env, { eventGap: () => gap, now: () => clock }));
+  r.start("p");
+  await flush();
+  await h.answer(200); // 읽기 시작 = clock
+  h.sources[0].onopen();
+  clock += 1000;
+  h.sources[0].onmessage();
+  assert.deepEqual(h.pending(), [29000, 60000], "마지막 읽기 1 초 뒤 사건 - 29 초 기다림");
+  h.sources[0].onmessage();
+  assert.deepEqual(h.pending(), [29000, 60000], "뒤 사건이 타이머를 되감지 않는다");
+  clock += 29000;
+  h.fire(29000);
+  await flush();
+  assert.equal(h.loads.length, 1, "간격이 지나면 한 번 읽는다");
+  await h.answer(200);
+  clock += 40000;
+  h.sources[0].onmessage();
+  assert.deepEqual(h.pending(), [300, 60000], "간격이 이미 지났으면 300 ms 묶음");
+  h.fire(300);
+  await flush();
+  await h.answer(200);
+  // 묶음을 기다리는 사이 폴링이 읽으면 그 읽기가 사건을 덮었다 - 묶음은 건너뛴다
+  clock += 1000;
+  h.sources[0].onmessage();
+  assert.deepEqual(h.pending(), [29000, 60000]);
+  clock += 1000;
+  h.fire(60000);
+  await flush();
+  assert.equal(h.loads.length, 1, "폴링은 그대로 돈다");
+  await h.answer(200);
+  h.fire(29000);
+  await flush();
+  assert.equal(h.loads.length, 0, "폴링이 덮은 사건 묶음이 또 읽었다");
+  // 간격이 없는 화면(칸반 · 표 · 타임라인)은 300 ms 그대로
+  gap = 0;
+  h.sources[0].onmessage();
+  assert.deepEqual(h.pending(), [300, 60000]);
 });
 
 (async () => {

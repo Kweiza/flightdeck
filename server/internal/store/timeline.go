@@ -286,10 +286,13 @@ func (s *Store) ClaimHolderAt(ctx context.Context, project, itemID string, at ti
 }
 
 // TimelineQuery 는 타임라인 한 장의 원장 읽기다: 프로젝트 Project 의 카드 Items(거른 카드 id)의 기간 [Start, End) 구간 · 판단 · 랜딩.
+// FoldOnlyWithLandings 가 참이면 구간은 랜딩을 카드에 잡는 데만 쓴다(대시보드): 기간 안 ok 로 닫힌 랜딩 행이 0이면 선점 이력을 접지 않는다
+// (Spans nil · 실패 아님 - 셀 랜딩이 없다). 0 값(거짓)은 타임라인이다 - 구간을 그리므로 늘 접는다.
 type TimelineQuery struct {
-	Project    string
-	Items      []string
-	Start, End time.Time
+	Project              string
+	Items                []string
+	Start, End           time.Time
+	FoldOnlyWithLandings bool
 }
 
 // TimelineLanding 은 기간 안에 ok 로 닫힌 랜딩 줄 행 하나다(RowID 는 줄 행 id, At 은 닫힌 때 left_at). Items 는 그 순간 그 세션이 쥔 거른
@@ -322,12 +325,14 @@ func (j TimelineJudgment) Note() model.Judgment {
 
 // TimelineRead 는 타임라인 한 장의 원장 재료를 **한 읽기 트랜잭션**에서 읽은 것이다. Spans 는 기간과 겹치는 구간(이 프로젝트 모든 카드 -
 // 거른 카드 밖은 서비스가 「읽은 장 밖」으로 센다), Landings 는 기간 안에 ok 로 닫힌 랜딩(SpansErr 와 같은 축 - 같은 접기), Judgments 는
-// 최신 먼저다. 축 실패는 그 축의 오류 칸이다. Sessions 는 거른 카드의 구간 · 카드를 쥔 랜딩 · 판단이 가리킨 세션의 행이다(없는 세션은 Found
-// 거짓).
+// 최신 먼저다. 축 실패는 그 축의 오류 칸이다. LandingsErr 는 랜딩만의 실패다: 보통 SpansErr 와 같고, 랜딩 행을 읽어 0 이었으면 접기가
+// 실패해도 nil 이다(잡을 랜딩이 없다 - 랜딩 0 은 0 이다). Sessions 는 거른 카드의 구간 · 카드를 쥔 랜딩 · 판단이 가리킨 세션의 행이다(없는
+// 세션은 Found 거짓).
 type TimelineRead struct {
 	Spans        []ClaimSpan
 	Landings     []TimelineLanding
 	SpansErr     error
+	LandingsErr  error
 	Judgments    []TimelineJudgment
 	JudgmentsErr error
 	Sessions     map[string]BoardSession
@@ -397,16 +402,20 @@ func (in TimelineQuery) keep() map[string]bool {
 // readTimelineAxes 는 기간 안 원장 재료를 읽기 트랜잭션 q 에서 읽는다: ok 로 닫힌 랜딩 줄 행 → 선점 이력(창 앞 · 창 안 - 문장 하나)을 접으며
 // 랜딩 자리에서 그 세션의 거른 카드(keep)를 잡아 구간 · 랜딩(보조 축 timeline_spans) → 판단(보조 축 timeline_judgments). 타임라인과
 // 대시보드(Dashboard - 날마다 랜딩 · 판단 수)가 이 하나를 부른다: 랜딩의 정본(ok 로 닫힌 줄 행)과 카드 잡기가 두 벌이 되지 않게. 축 실패는
-// 그 축의 오류 칸이고, 저장점 자체의 실패 · 취소만 반환 오류다(readAside).
+// 그 축의 오류 칸이고, 저장점 자체의 실패 · 취소만 반환 오류다(readAside). in.FoldOnlyWithLandings 면 랜딩 행 0 에서 접기를 건너뛴다.
 func (s *Store) readTimelineAxes(aside *Tx, q *txConn, in TimelineQuery, keep map[string]bool) (TimelineRead, error) {
 	ctx := aside.ctx
 	start, end := fmtTime(in.Start), fmtTime(in.End)
 	var out TimelineRead
+	noLandings := false // 랜딩 행을 읽었고 0 이다 - 접기가 실패해도 랜딩은 0 이다
 	serr, err := s.readAside(aside, AxisTimelineSpans, func() error {
 		out.Spans, out.Landings = nil, nil
 		landings, err := readTimelineLandings(ctx, q, in.Project, start, end)
 		if err != nil {
 			return err
+		}
+		if noLandings = len(landings) == 0; noLandings && in.FoldOnlyWithLandings {
+			return nil // 잡을 랜딩이 없고 구간은 안 그린다 - 창 앞 선점 이력(상한이 있는 긴 읽기)을 접지 않는다
 		}
 		fold := newClaimFold(nil) // 모든 카드를 접는다 - 읽은 장 밖 카드의 구간은 서비스가 센다
 		next := 0
@@ -434,6 +443,9 @@ func (s *Store) readTimelineAxes(aside *Tx, q *txConn, in TimelineQuery, keep ma
 	}
 	if serr != nil {
 		out.Spans, out.Landings, out.SpansErr = nil, nil, fmt.Errorf("선점 구간 · 랜딩 읽기 실패: %w", serr)
+		if !noLandings {
+			out.LandingsErr = out.SpansErr
+		}
 	}
 	jerr, err := s.readAside(aside, AxisTimelineJudgments, func() (rerr error) {
 		out.Judgments, rerr = readTimelineJudgments(ctx, q, in.Project, in.Items, start, end)

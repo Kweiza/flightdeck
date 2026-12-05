@@ -40,6 +40,10 @@ const (
 	// planHumanTurnByItem: event 를 event_human_turn_by_item(증분 023)의 (project, kind, 항목) 범위로만 읽고 id 순서를 인덱스에서
 	// 받는다(정렬 단계가 없다 - LIMIT 1 이 범위 끝 한 행에서 멈춘다). 사람 차례 기록(humanTurnOf)이다.
 	planHumanTurnByItem
+	// planWindowOnly: event 를 읽는 색인 마디 **모두**가 시각 창(at 하한)으로 자른 범위다 - 창 범위와 (project, kind) 범위를 비트맵으로 겹친
+	// 계획(BitmapAnd)도 아니다(그 (project, kind) 쪽이 그 프로젝트의 그 종류 이력 전부를 훑는다). 대시보드의 사람 차례 진입 창
+	// (humanTurnWindowSQL)이다.
+	planWindowOnly
 	// planClaimHistory: event 를 event_by_project_kind 의 범위로만 읽는다 - 이 프로젝트(project = $n)의 선점 종류 범위와 project 가 NULL 인
 	// 옛 회수 행(project IS NULL)의 회수 종류 범위다(종류 없는 (project) 범위 · 다른 인덱스 · 표 훑기가 아니다). 선점 이력(claimHistorySQL -
 	// ClaimHolderAt · 타임라인이 같은 문장 - 타임라인은 기간 끝까지 읽고 Go 가 기간 시작으로 가른다)이다.
@@ -71,7 +75,7 @@ var eventPlanStatements = []eventPlanStatement{
 	{"ConversationLifecycle 카드 셋", convFinishesSQL("?,?,?"), "'p03', 's3', 's23', 's43', " + planWindowStart, planWindow, true},
 	{"선점 이력(ClaimHolderAt · 타임라인)", claimHistorySQL, "'p03', '2026-01-02T00:00:00.000000Z', 250001", planClaimHistory, false},
 	{"사람 차례 진입 창(대시보드)", humanTurnWindowSQL, "'p03', " + planWindowStart + ", '2026-01-02T00:00:00.000000Z', 20001",
-		planProjectKindOrWindow, false},
+		planWindowOnly, false},
 }
 
 // seedProjectKindEvents 는 프로젝트 스물에 걸친 합성 이벤트를 넣는다: 대부분 세션 박동 · 처방이고 마무리 · 추가는 드물다.
@@ -108,6 +112,9 @@ type planNode struct {
 	Index     string     `json:"Index Name"`
 	IndexCond string     `json:"Index Cond"`
 	Plans     []planNode `json:"Plans"`
+	// EXPLAIN ANALYZE 만 채운다: 마디가 낸 행 수 · 거름으로 버린 행 수(색인이 실제로 몇 행을 훑었나).
+	ActualRows float64 `json:"Actual Rows"`
+	Filtered   float64 `json:"Rows Removed by Filter"`
 }
 
 func (n planNode) walk(f func(planNode)) {
@@ -188,6 +195,12 @@ func pgPlanFault(root planNode, want eventPlan) string {
 				bad = append(bad, n.Type+" "+n.Index+" 가 (이 프로젝트 · NULL, 선점 종류) 범위가 아니다: "+n.IndexCond)
 			}
 		}
+	case planWindowOnly:
+		for _, n := range idx {
+			if !pgWindowRange(n) {
+				bad = append(bad, n.Type+" "+n.Index+" 가 창 범위가 아니다(그 종류 이력을 훑는다): "+n.IndexCond)
+			}
+		}
 	case planProjectKindOrWindow:
 		for _, n := range idx {
 			if !pgProjectKindRange(n) && !pgWindowRange(n) {
@@ -265,6 +278,8 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 			pk("((project = $1) AND (kind = ANY ('{item.claim,item.finish}'::text[])))"),
 			pk("((project IS NULL) AND (kind = ANY ('{claim.reclaim,web.claim.reclaim}'::text[])))"),
 		}})}},
+		planWindowOnly: {Type: "Limit", Plans: []planNode{heap(planNode{Type: "Bitmap Index Scan", Index: "event_by_kind",
+			IndexCond: "((kind = 'item.human_turn'::text) AND (at >= $2) AND (at < $3))"})}},
 		planWindow: {Type: "Sort", Plans: []planNode{heap(planNode{Type: "BitmapAnd", Plans: []planNode{
 			pk("((project = $1) AND (kind = 'item.finish'::text))"),
 			{Type: "Bitmap Index Scan", Index: "event_by_session", IndexCond: "((session_id = $2) AND (at >= $3))"},
@@ -296,6 +311,12 @@ func TestEventPlanJudgesCatchTheBadShapes(t *testing.T) {
 			IndexCond: "((kind = ANY ('{item.claim}'::text[])) AND (at < $2))"}), planClaimHistory},
 		{"선점 이력의 NULL 범위를 종류 없이", heap(planNode{Type: "BitmapOr", Plans: []planNode{
 			pk("((project = $1) AND (kind = ANY ('{item.claim}'::text[])))"), pk("((project IS NULL))")}}), planClaimHistory},
+		{"창 범위와 (project, kind) 범위의 비트맵 겹침", heap(planNode{Type: "BitmapAnd", Plans: []planNode{
+			pk("((project = $1) AND (kind = 'item.human_turn'::text))"),
+			{Type: "Bitmap Index Scan", Index: "event_by_kind", IndexCond: "((kind = 'item.human_turn'::text) AND (at >= $2) AND (at < $3))"}}}),
+			planWindowOnly},
+		{"창 없이 (project, kind, id) 차례", planNode{Type: "Limit", Plans: []planNode{{Type: "Index Scan", Index: "event_by_project_kind",
+			IndexCond: "((project = $1) AND (kind = 'item.human_turn'::text))"}}}, planWindowOnly},
 		{"항목 범위를 다시 정렬", planNode{Type: "Sort", Plans: []planNode{{Type: "Index Scan", Index: "event_human_turn_by_item",
 			IndexCond: "((project = $1) AND (kind = 'item.human_act'::text) AND (((payload)::json ->> 'item'::text) = $2))"}}},
 			planHumanTurnByItem},
@@ -370,5 +391,82 @@ func TestEventPlanStatementsAreListed(t *testing.T) {
 		if !seenSite[at] {
 			t.Errorf("자리 목록이 낡았다: %s(%s)에 그 꼴의 조각이 없다", at, clip(why, 40))
 		}
+	}
+}
+
+// TestHumanTurnWindowSkipsOldRows 는 대시보드의 사람 차례 진입 창(humanTurnWindowSQL)이 **오래된 진입만 많은** 프로젝트에서 그 이력을 훑지 않는지
+// 실제 실행(EXPLAIN ANALYZE)으로 잰다: 한 프로젝트에 창 앞 진입 3만 행 · 창 안 3 행, 남의 프로젝트 창 안 5 행. 맞춤 계획(값을 아는 계획)과
+// 일반 계획(서버가 여섯 번째 실행부터 쓸 수 있는 계획) 모두 event 를 읽는 색인 마디가 창 안 행 수 언저리만 내고 거름으로 버리는 행도 그만큼이다
+// - (project, kind, id) 차례를 받으려 그 프로젝트의 진입 이력을 다 훑으면 3만 행이 나온다.
+func TestHumanTurnWindowSkipsOldRows(t *testing.T) {
+	ctx := context.Background()
+	s := newPGStore(t, lockTimeout)
+	pgExec(t, s, `
+	INSERT INTO event(at, project, kind, payload)
+	SELECT to_char(timestamp '2025-01-01' + i * interval '10 second', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'old', 'item.human_turn',
+	       '{"item":"i' || (i % 300) || '","tx":"committed"}'
+	FROM generate_series(1, 30000) AS i;
+	INSERT INTO event(at, project, kind, payload)
+	SELECT to_char(timestamp '2025-01-01' + i * interval '10 second', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'p' || (i % 20), 'session.beat', '{}'
+	FROM generate_series(1, 30000) AS i;
+	INSERT INTO event(at, project, kind, payload)
+	SELECT to_char(timestamp '2026-06-01' + i * interval '1 hour', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), CASE WHEN i <= 3 THEN 'old' ELSE 'p' || i END,
+	       'item.human_turn', '{"item":"w' || i || '","tx":"committed"}'
+	FROM generate_series(1, 8) AS i;
+	ANALYZE event;`)
+	c, err := s.db.raw.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	simple := pgx.QueryExecModeSimpleProtocol
+	bound, err := enginePG.bind(humanTurnWindowSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ExecContext(ctx, "PREPARE turnwin AS "+bound, simple); err != nil {
+		t.Fatalf("PREPARE: %v", err)
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		t.Run(mode, func(t *testing.T) {
+			if _, err := c.ExecContext(ctx, "SET plan_cache_mode = "+mode, simple); err != nil {
+				t.Fatal(err)
+			}
+			var raw string
+			if err := c.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE turnwin('old', '2026-06-01T00:00:00.000000Z', "+
+				"'2026-06-02T00:00:00.000000Z', 20001)", simple).Scan(&raw); err != nil {
+				t.Fatalf("EXPLAIN: %v", err)
+			}
+			var plans []struct {
+				Plan planNode `json:"Plan"`
+			}
+			if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
+				t.Fatalf("계획을 못 읽었다(%v): %s", err, raw)
+			}
+			rows, read := 0.0, 0
+			plans[0].Plan.walk(func(n planNode) {
+				if n.Type == "Seq Scan" && n.Relation == "event" {
+					t.Errorf("event 를 Seq Scan 으로 읽는다")
+				}
+				if strings.HasPrefix(n.Index, "event_") {
+					read++
+					if !strings.Contains(n.IndexCond, "(at >= ") {
+						t.Errorf("%s %s 가 창 범위가 아니다: %s", n.Type, n.Index, n.IndexCond)
+					}
+					if n.ActualRows > 20 {
+						t.Errorf("%s %s 가 %v 행을 냈다 - 창 안 행(8) 언저리여야 한다(옛 이력을 훑는다)", n.Type, n.Index, n.ActualRows)
+					}
+				}
+				if n.Filtered > 20 {
+					t.Errorf("%s 가 거름으로 %v 행을 버렸다 - 옛 이력을 읽고 거른다", n.Type, n.Filtered)
+				}
+				if n.Type == "Limit" || n.Type == "Seq Scan" || n.Relation == "event" {
+					rows = max(rows, n.ActualRows)
+				}
+			})
+			if read == 0 || rows != 3 {
+				t.Fatalf("색인 마디 %d · 낸 행 %v - 창 안 이 프로젝트 행 3 이어야 한다:\n%s", read, rows, raw)
+			}
+		})
 	}
 }
