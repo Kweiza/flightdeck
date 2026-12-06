@@ -31,15 +31,16 @@ Point to WSL and nothing more; never talk as if setup succeeded — neither hook
 
 ## 4. Show the commands, get approval, then run
 
-Put the plan's commands **on screen verbatim**, get approval, then run them. Say so for anything marked
-`[관리자 권한]` (admin rights): the user must know what goes onto their own machine, and why.
-**Never run what is marked `[직접]` (by hand)**: the person types it in their own terminal (a password or a
-browser approval is involved). When they say it is done, run `fd setup` again. Do not invent commands
-the plan does not have; not knowing the distro is no reason to take shots at package managers.
+Put the plan's commands **on screen verbatim**, get approval, then run them. Say so for anything marked `[관리자 권한]` (admin
+rights): the user must know what goes onto their own machine, and why. **Never run what is marked `[직접]` (by hand)**: the
+person types it in their own terminal (a password or a browser approval is involved). When they say it is done, run `fd setup`
+again. Do not invent commands the plan does not have; not knowing the distro is no reason to take shots at package managers.
 
 An `인증` (auth) line of `거절` (rejected) or `확인 못 함` (unconfirmed) is not ready, whatever else says.
-`■ 계정 단계로 옮길 때` (when moving to the accounts stage) is advice, not a to-do: relay it and run none
-of it until the person asks. The order is the README's "Moving to the accounts stage".
+`■ 계정 단계로 옮길 때` (when moving to the accounts stage) is advice, not a to-do: relay it and run none of it until
+the person asks. The order is the README's "Moving to the accounts stage". `■ 보드 알림 초인종(fd agent)` (the board
+notification doorbell) is apart from the verdict: show its `$ fd agent install` and its why (a user service on this
+machine), run it only after approval, and relay its last line (`AGENT_READY …` or `AGENT_INSTALL_FAILED: …`) as is.
 
 ## 5. Save and confirm
 
@@ -54,9 +55,8 @@ hooks and MCP see this value). MCP reads the environment once at startup; withou
 
 ## 6. If this repo is a root that holds other repos
 
-Only when the user says so — **never scan** (sub-directories that look like repos include worktrees and
-other people's clones). Ask which repos it manages, write the block into the root's `.flightdeck.yaml`,
-and relay the three silent failures:
+Only when the user says so — **never scan** (sub-directories that look like repos include worktrees and other people's
+clones). Ask which repos it manages, write the block into the root's `.flightdeck.yaml`, and relay the three silent failures:
 
 ```yaml
 workspace:

@@ -826,6 +826,7 @@ func (a *App) runSetup(ctx context.Context, args []string, out io.Writer) int {
 	// Ready 의 뜻이 갈린다 — codex 가 안 깔린 것은 fd 가 못 도는 것이 아니다.
 	if st.OS != "windows" {
 		fmt.Fprint(out, RenderCodexSetup(a.observeCodex()))
+		fmt.Fprint(out, RenderAgentSetup(observeAgentHealth(ctx, a.env, false), st.HeldDevice))
 		fmt.Fprintf(out, "\n설정 파일  %s (%s)\n", path, pathSrc)
 	}
 	return 0

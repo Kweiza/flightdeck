@@ -775,12 +775,43 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     `judge.SentChip`)를 칩으로, 머리 「보낸 알림: 안 읽힘 a장 · 전달 대기 b장」은 **카드 단위**로 센다. 어느 기기 · 세션이 받았는지는 안 낸다.
     열린 대상은 최근 500 까지 읽고 넘으면 `clipped`(머리에 「최근 것만 셈」), 못 읽으면 `sent` 가 null 과 실패 한 줄(`sent`)이다 - 칩 0 을
     「안 읽힌 것 없음」으로 접지 않는다. 계정 없는 주체는 보낸 사람이 아니라 null 이다.
-  - **fd agent**(`cmd/fd/agent.go` · `agent_stream.go` · `agent_files.go` · `doorbell.go`, `fd agent run` 앞에서 돌기 · `fd agent status`):
+  - **fd agent**(`cmd/fd/agent.go` · `agent_stream.go` · `agent_files.go` · `doorbell.go` · `agent_service*.go`, `fd agent install` · `uninstall` ·
+    `run` · `status` · `selfcheck`):
     원장 초인종을 이 기기의 받는 세션 소켓에 울리는 상주 프로세스다. 상태 폴더(`FD_STATE_DIR`, 없으면 `~/.flightdeck` - 설정 파일 자리)의
     `agent/lock` 을 파일 잠금으로 잡고(못 잡으면 1), agent id 는 `agent/id`(처음 한 번 128비트 무작위), run id 는 서버 항목의 agent 를 띄울 때마다(토큰
     교체 포함) 무작위다(파일에 안 쓴다 - 스트림 다시 붙기는 같은 run · 세대를 쓴다). 설정의 서버 항목 가운데 그 origin 에 계정 기기 토큰(`fdd_`)이 묶인 것마다 따로 돈다 - 한 서버의 실패가 다른 서버를 안 막고,
-    설정 · 토큰 파일이 바뀌면 바뀐 항목 · 멈춘 항목을 다시 띄운다. 실행 파일이 바뀌면 깨끗이 끝낸다(다시 띄우기는 손이다 - 설치 ·
-    SessionStart 배너 · 자동 재기동은 다음 카드). 유닉스 밖에서는 안 돈다(소켓 객체를 못 잰다).
+    설정 · 토큰 파일이 바뀌면 바뀐 항목 · 멈춘 항목을 다시 띄운다. 실행 파일이 바뀌면 깨끗이 끝낸다(다시 띄우기는 아래 「사용자 서비스」가
+    맡는다). 유닉스 밖에서는 안 돈다(소켓 객체를 못 잰다).
+    - 사용자 서비스(`agent_service.go` 자리 · 렌더 · 기록, `agent_service_install.go` install · uninstall · 판 넘김, `agent_service_ctl.go`
+      launchctl · systemctl 부르기, `agent_service_health.go` 문구, 판 규칙은 순수 `judge/plugin_version.go`): `fd agent install` 이 macOS
+      LaunchAgent(`~/Library/LaunchAgents/<라벨>.plist`, 기본 라벨 `com.<사용자>.flightdeck-agent`, RunAtLoad · KeepAlive · ThrottleInterval 30 ·
+      ProcessType Standard · Umask 077, 로그 `~/Library/Logs/<라벨>.log`) 또는 systemd `--user` 단위(`flightdeck-agent.service`,
+      `Restart=always` · `RestartSec=30` · `StartLimitIntervalSec=0` · `SuccessExitStatus=75`, linger 는 사람 몫)를 건다. 서비스 자리는
+      `~/.local/state/flightdeck/agent-service`(`FD_STATE_DIR` 이 있으면 `-<상태 실경로 sha256 앞 8 hex>` - 라벨 끝도 같다)이고 그 안에
+      `launch`(install 만 쓰는 고정 진입 스크립트, 머리 `# flightdeck agent launch v1`) · `root`(검증된 플러그인 루트) · `next`(후보 - 훅만
+      쓴다) · `next.failed`(검증에 진 (루트, 판)) · `service.json`(깔림 기록) · `.lock` 이 있다. 서비스 환경은 HOME · PATH(`/usr/bin:/bin:/usr/sbin:/sbin`
+      + go 디렉토리 맨 뒤)와 허용 목록(`FD_STATE_DIR` · `FD_ADDR` · TLS · 평문 동의 · `FD_LOG` · 언어 · `SSL_CERT_*`)만 싣는다 - `FD_TOKEN` ·
+      프록시 · `CLAUDE_PLUGIN_*` 은 안 싣는다. 제어 문자를 품은 값은 정의 파일에 못 싣고 거절한다.
+    - launch 는 `root` 판의 `bin/fd agent selfcheck`(기동 판정 `agentStartCheck` 그대로 - 첫 줄 `fd agent selfcheck ok `)를 지나야
+      `agent run --service` 로 exec 한다. root 가 깨졌거나 지면 `next` 를 같은 selfcheck 로 재고 지나면 `--service --promote`(agent 가 서비스
+      잠금 아래 자기 루트를 root 로 쓴다), 둘 다 지면 한 줄 · 60초 자고 1 - 곧 죽는 판도 60초에 한 번으로 묶인다. 서비스 모드는 agent 잠금을
+      남(손 agent)이 쥐면 1 로 끝나지 않고 5초마다 다시 잡는다. 잠금을 잡은 뒤에만 `agent/run`(pid · 루트 · 판 · 빌드 - 표시 전용, 서버 상태
+      `<서버>.json` 과 이름 무리가 다르다)을 쓴다.
+    - 판 넘김: SessionStart 훅이 네트워크 전에 `judge.AgentRootAdvance` 로 자기 루트를 `next` 로 낼지 가른다 - 깔렸고 · 고정(`--pin`) ·
+      `--dev` 가 아니고 · 내 루트가 성하고 체크아웃(조상 어디든 `.git`) · 고아(`.orphaned_at`) · 이미 진 판이 아니고, 가리키는 판보다
+      높을 때(가리키는 판이 깨졌거나 체크아웃이면 판과 무관하게)만이다. 도는 agent 의 selfwatch 가 30초 틱마다 `next` 를 보고 그 판의
+      selfcheck 를 자식으로(제 프로세스 그룹 · 120초 · 출력 4 KiB) 돌려 지나면 잠금 아래 `next` 가 **잰 값 그대로일 때만** root 로 바꾸고
+      75 로 끝난다(서비스가 새 판으로 다시 띄운다). 지면 `next.failed` 를 쓰고 옛 판으로 계속 - 같은 (루트, 판)은 다시 안 잰다. 판 규칙
+      (꼴 N.N.N · 마디 숫자 비교 · 고아 뺌)은 `judge.ParsePluginVersion` · `ComparePluginVersion` · `PickPluginVersion` 하나이고, Go 를 못
+      부르는 codex 진입점 `assets/fd-hook` 의 셸 사본은 한 표 시험(`TestPluginPickRuleSharedWithFdHook`)이 묶는다. 로그는 틱마다 8 MiB 를
+      넘으면 비운다.
+    - install: 먼저 쓰기 없이 잰다(플랫폼 · 플러그인 루트 · 체크아웃은 `--dev` · 고아와 낮은 판은 `--pin` · 상태 폴더가 `~/.flightdeck` ·
+      `~/.flightdeck-ledger` 아래면 거절 · 렌더 · 관리자 준비 · 서비스 환경으로 selfcheck 실행). 그다음 서비스 자리 잠금 아래 기록 → launch →
+      root → 후보 · 실패 기록 정리 → 정의 파일 순으로 **바이트가 다를 때만** 쓴다(기록 먼저 - 중간에 져도 uninstall 이 걷는다). 정의가
+      바뀌었거나 안 올라 있으면 올리고, root 만 바뀌었으면 다시 띄우고(-k), 아무것도 안 바뀌었으면 그대로 둔다. 준비 관문은 관리자 pid =
+      `agent/run` 의 pid ∧ 서비스 실행 ∧ 이번 install 뒤 기동(그대로면 같은 pid)이고 60초 안에 `AGENT_READY label=… root=<판> pid=…[ (그대로)]`,
+      아니면 `AGENT_INSTALL_FAILED: <까닭>` 이다. uninstall 은 기록의 정의 자리가 지금 규칙의 자리와 다르면 아무것도 안 지우고 거절하고,
+      내리고 · 정의 파일과 서비스 자리를 지운다 - 정체(id · salt) · 서버별 상태 · 받는 곳 · 로그는 남긴다. 안 깔렸으면 `AGENT_NOT_INSTALLED`(0).
     - 차지: gen 0 은 그 서버에 대한 실행의 첫 PUT 과 409 `agent_superseded` 뒤에만이다(prev_gen = 상태 파일의 gen, 없으면 0). 결과 불명(전송
       오류 · 기한 · 제품 꼴 아닌 5xx · 읽지 못한 200)의 재시도만 같은 요청 그대로(같은 run · seq · 본문 · 멱등 키 - 서버가 같은 세대로 재생)이고,
       성공하면 세대를 곧 상태 파일에 쓴다. 200 이라도 stale 이면 차지가 아니다(새 run 으로 다시 차지). 409 `agent_conflict` 는 retry_after_s 를
@@ -843,7 +874,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
       은 받는 곳 등록(v 2 - cc · 원장 세션 id · 소켓 · 소켓 객체 (dev, ino) · 모드 · 프로젝트 · 워크트리 · 띄운 자리 · attended · 차례) 또는 끝
       표지, `.tick` 은 훅의 차례 번호, `.lock` 은 그 폴더 잠금이다. `<상태>/agent/<서버 이름>.json` 은 서버별 상태(gen · 커서 · 미확인 · 울린
       기록 · live)이고 쓰는 길은 서버마다 고루틴 하나다. 실제 출처 · 계정 · 기기에 묶어 어긋나면 gen · 커서 · 기록을 버린다.
-    - 받는 곳 등록(훅 SessionStart · UserPromptSubmit, `/clear` 의 SessionEnd 는 끝 표지): 조정 세션(`coordinatorSkip` - 하네스 claude · 사람이
+    - 받는 곳 등록(훅 SessionStart · UserPromptSubmit, SessionEnd 는 사유와 무관하게 끝 표지): 조정 세션(`coordinatorSkip` - 하네스 claude · 사람이
       연 세션 · 소켓 있음)이고 설정에 서버 항목이 있을 때만 적는다(`FD_URL` 만으로는 안 적는다 - 서버 이름이 폴더 이름이다). 소켓 객체를 못
       재거나 원장 세션 id 를 모르면 등록하지 않는다. 보드 설정 폴더와 무관하고, 원장의 `PUT /sessions/{id}/inbox`(옛 Python 보드 몫 - 보드를
       걷을 때까지 그대로)와 따로다. **차례표**: 훅은 stdin 을 읽은 직후 · 네트워크 전에 폴더 잠금 아래 `.tick` 을 하나 올려 자기 차례 k 를
@@ -852,9 +883,15 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
       등록을 못 민다), SessionEnd 는 F 를 끝 표지로(F 가 없어도 - 늦은 프롬프트가 되살리지 못하게). 남의 cc 파일은 교체 말고는 안 건드리고,
       어느 등록의 이벤트인지 증명 못 하면 지금 등록을 둔다. 잠금을 200 ms 안에 못 잡으면 그 훅은 받는 곳을 안 고친다(잠금 없이 덮지 않는다 -
       훅은 fail-open). agent 는 확정 죽음이 1시간 지난 등록(잰 때와 내용이 같을 때만)과 1시간 지난 끝 표지를 지운다.
-    - `fd agent status` 는 잠금이 잡히면 「fd agent 꺼짐 - 초인종이 안 간다(fd agent run 으로 띄운다)」와 종료 1, 아니면 서버마다 연결 · 붙은
-      때 · gen · 미보고 · 영구 소멸 · 미확인 · 세션 수(64 넘어 뺀 수) · 경고 한 줄이다. `fd doctor` 의 이 머신 절이 같은 잠금 판정으로 꺼짐
-      줄(`!`) 또는 켜짐 한 줄을 낸다(폴더 · 파일을 만들지 않는다).
+    - 건강 문구는 관측 한 벌(`agentHealthFacts` - 잠금 · `agent/run` · 깔림 기록 · root · next · next.failed · launch 머리 · 캐시의 설치본 판,
+      네트워크 없음)과 순수 함수 하나(`agentHealthLines`)다: `fd agent status` 머리 · `fd doctor` 이 머신 절(`!` 는 경고) · `fd setup` 의
+      「■ 보드 알림 초인종(fd agent)」 절(기기 토큰을 쥔 서버일 때)이 같은 줄을 낸다. 첫 줄은 켜짐(서비스 라벨 · 판 / 손으로 띄움) 또는
+      꺼짐(안 깔림 「fd agent 꺼짐 - 초인종이 안 간다(fd agent install 로 사용자 서비스에 건다)」 / 깔렸는데 안 돈다(로그 자리) / 정의
+      파일만 남음)이고, 뒤에 가리키는 판 깨짐 · launch 틀 낡음 · `--dev` · `--pin` · 새 판 검증 실패 · 판 넘김 대기 · 「agent 판 < 설치본 판」
+      (그 설치본이 이미 진 판이면 안 낸다)이 붙는다. SessionStart 배너 꼬리(`agentBannerTail`)는 받는 세션 ∧ 기기 토큰 ∧ 꺼짐일 때만
+      한 마디이고, 깔림 + 꺼짐이면 그때만 관리자에게 1초 기한으로 물어 「다시 뜨는 중」과 「깔렸는데 안 돈다」를 가른다. `fd agent status` 는
+      꺼졌으면 종료 1, 켜졌으면 뒤에 서버마다 연결 · 붙은 때 · gen · 미보고 · 영구 소멸 · 미확인 · 세션 수(64 넘어 뺀 수) · 경고 한 줄이다.
+      어느 자리도 폴더 · 파일을 만들지 않는다(안 깐 기기에 흔적을 안 남긴다).
   - **표면**(인가는 순수 판정 `service.CanUseNotifications` 하나 - 계정에 묶인 기기 토큰만, 질의 · 경로 · 본문을 보기 **전에** 모든 새
     경로가 거친다. 그 밖은 403 `notification_forbidden`. 거는 자리는 미들웨어 `withNotifyGate` 다 - 인증 뒤 · URL 관문 · 멱등 앞에서
     `api.NotifySurface`(/notifications 아래 전부 - 시도 결과 보고 포함, 기기 스트림 /stream, 기기 API /devices/self 아래 전부, view 키가 있는
@@ -1530,7 +1567,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
 **무응답·나이·pid 에서 죽음을 추론하지 않는다** — 그런 자리는 이 도구 어디에도 없다.
 
 - `fd close` / `fd finish --close` — 사람이 "끝났다"고 말한 것
-- `SessionEnd` 훅(matcher `clear`) — /clear 로 그 대화가 떠난 것(§6)
+- `SessionEnd` 훅(사유 `clear` 만 - matcher 는 없고 코드가 거른다) — /clear 로 그 대화가 떠난 것(§6)
 - **서버의 카드 파생(2026-09-17)** — 카드의 워크트리가 `git worktree list` 에서 빠지고 서버
   파일시스템에서도 없는 것. 원장에 `event(kind='session.close.worktree_gone')` 로 남는다
   (아래 「셋째 경로」 — 오판을 막는 제약 여덟이 전부 서야 닫힌다)
@@ -2402,12 +2439,12 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 
 | 이벤트 | matcher | 하는 일 |
 |---|---|---|
-| `SessionStart` | `startup\|resume\|clear\|compact\|fork` | `fd session open` → `additionalContext` 에 보드 요약 + 내 선점 + 미확인 결과 + **서버 상태 배너**. 사람이 연 세션이면 `PUT /sessions/{id}/inbox`(받는 곳, 보드 설정 폴더가 있을 때만, §3 `session_inbox`)와 fd agent 가 읽는 로컬 받는 곳 `<상태>/sessions/<서버 이름>/<cc>.json`(설정에 서버 항목이 있을 때, 보드 설정 폴더와 무관 - 차례는 stdin 직후 · 네트워크 전에 받는다, §3 「알림 원장」의 「fd agent」) |
+| `SessionStart` | `startup\|resume\|clear\|compact\|fork` | `fd session open` → `additionalContext` 에 보드 요약 + 내 선점 + 미확인 결과 + **서버 상태 배너**. 사람이 연 세션이면 `PUT /sessions/{id}/inbox`(받는 곳, 보드 설정 폴더가 있을 때만, §3 `session_inbox`)와 fd agent 가 읽는 로컬 받는 곳 `<상태>/sessions/<서버 이름>/<cc>.json`(설정에 서버 항목이 있을 때, 보드 설정 폴더와 무관 - 차례는 stdin 직후 · 네트워크 전에 받는다, §3 「알림 원장」의 「fd agent」). 같은 자리(네트워크 전)에서 fd agent 서비스가 깔렸으면 이 판을 판 넘김 후보(`next`)로 적고, 기기 토큰으로 붙은 받는 세션이면 fd agent 가 꺼졌을 때 첫 줄 꼬리를 단다(같은 절의 「사용자 서비스」) |
 | `UserPromptSubmit` | — | `fd beat --kind prompt` (2초 타임아웃) + 미확인 알림 주입 + 받는 곳의 권한 모드 · 띄운 자리 관측 고쳐 적기(위와 같은 조건, 받는 곳이 다른 세션 행으로 옮겨 가면 관측이 함께 간다) + 로컬 받는 곳 갱신(같은 소켓의 산 등록은 못 민다) |
 | `PostToolUse` | `Edit\|Write\|NotebookEdit` | `async` `fd beat --kind tool --path <file>` — **미커밋 발자국의 유일한 원천** |
 | `PreCompact` | — | `async` `fd note --draft` — 압축으로 판단이 날아가는 것만 막는다 |
 | `Stop` | — | `fd hook stop` → 처방(발화 5조건, 전이 1회) 주입 + 라이프사이클 단계면 decision:block(대화 단위 판정 · 방벽은 stop_hook_active). **fail-open, 3초** |
-| `SessionEnd` | `clear` | `async` `fd hook session-end` → 떠나는 대화의 카드를 닫는다. **선점이 있으면 안 닫는다**. 로컬 받는 곳은 끝 사유와 무관하게 끝 표지로 닫는다(늦은 프롬프트가 되살리지 못하게) |
+| `SessionEnd` | — | `async` `fd hook session-end` → 로컬 받는 곳을 끝 사유와 무관하게 끝 표지로 닫는다(늦은 프롬프트가 되살리지 못하게). 사유가 `clear` 일 때만 떠나는 대화의 카드를 닫는다(코드가 거른다). **선점이 있으면 안 닫는다** |
 | `PreToolUse` | `Agent` | `fd hook worker-card` → 작업자 지시에 `fd:<id>`(또는 `fd:none`)가 없거나 카드 기록 · 꼬리표를 못 달면 **거절**(permissionDecision deny), 있으면 `status:running` + 닫는 줄 꼬리글(updatedInput). **유일하게 막는 훅**이다 |
 | `SubagentStop` | — | `fd hook worker-close` → 작업자 마지막 말의 `FD_FINISH`·`FD_OWNER`·`FD_BLOCKED` 로 finish · 꼬리표 · 막힘 판단, 그 작업자를 띄운 호출에 이 세션이 기록한 카드만. 결과는 systemMessage + 설정 폴더 로그. 줄 규약은 board/README 「작업자 카드 훅」 |
 
@@ -2419,7 +2456,7 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 여섯째 조건을 더하는 사람에게 빨간불이 날 자리가 한 군데도 없다 — 그래서 이 숫자는
 넷에서 다섯으로 갈 때 그랬듯 다음에도 조용히 표류할 수 있다.
 
-**`SessionEnd` 로 세션 종료를 감지하지 않는다 — 못 한다.** 설치본 **2.1.221·2.1.222 바이너리 실측**:
+**`SessionEnd` 로 세션 종료를 감지하지 않는다 — 믿을 수 없다.** 설치본 **2.1.221·2.1.222 바이너리 실측**:
 `executeSessionEndHooks` 를 부르는 자리는 번들 전체에 `o3t("clear", …)`(`clearConversation`)와
 `o3t("resume", …)`(돌고 있는 REPL 의 대화 갈아타기) **둘뿐**이다. zod 열거값의 나머지 넷
 (`logout`·`prompt_input_exit`·`other`·`bypass_permissions_disabled`)은 **아무도 안 쏜다**
@@ -2427,13 +2464,20 @@ Host 이름(모드와 상관없이 비었으면 「적은 이름 없음」) · �
 훅 이벤트 31종에도 프로세스 종료를 알리는 것이 없다. 세션 종료를 신뢰성 있게 감지할 수단이 없다는
 것이 §4 가 생존 판정 기구를 안 만드는 이유이기도 하다.
 
-그래서 이 훅의 쓰임은 **하나뿐**이다: /clear 로 떠나는 대화의 카드를 닫는 것. 그 판정은 되돌릴 수
-있다(§4). **matcher 를 넓히면 안 된다** — 안 쏘는 사유를 넣으면 "잡고 있다"는 착각만 생기고,
-`resume` 은 **`/fork` 도 같은 사유로 오므로** 원본 카드를 닫는 것이 옳은지 별도 판단이 필요하다.
+**2.1.337 바이너리 실측(2026-12-06)**: `executeSessionEndHooks` 를 부르는 자리가 `clear` · `resume`(/fork 포함)에
+더해 **정상 종료 경로**(`prompt_input_exit` 따위 종료 사유)로 늘었다. 그래도 종료 사유의 훅은 `async` 라
+프로세스가 끝나며 잘릴 수 있다 - 종료 감지의 근거로는 여전히 못 쓴다.
+
+그래서 이 훅의 쓰임은 **둘**이다. ① 카드: /clear 로 떠나는 대화의 카드를 닫는 것 - 그 판정은 되돌릴 수
+있다(§4). 카드를 닫는 사유는 **`clear` 하나**다 — `resume` 은 **`/fork` 도 같은 사유로 오므로** 원본 카드를
+닫는 것이 옳은지 별도 판단이 필요하고, 종료 사유는 잘릴 수 있어 "닫았다"는 착각만 남긴다.
 (2.1.240 에서도 `SessionEnd` 의 `reason` 열거는 **다섯 그대로**이고 `fork` 가 없다 — 아래 문단이
-`SessionStart` 에 더한 그 값과 **다른 축**이다. 이 훅의 폭은 여전히 `clear` 하나다.)
-`cmd/fd/plugin_test.go` 의 `TestHooksJSONIsWiredAsDesigned` 가 그 폭을 붙들고 있고,
-`hookSessionEnd` 가 `reason` 을 코드에서 한 번 더 본다(matcher 가 바뀌는 날의 이중 방어).
+`SessionStart` 에 더한 그 값과 **다른 축**이다.) ② 로컬 받는 곳의 끝 표지: 「그 cc 가 이 프로세스를
+떠났다」는 clear · resume · 종료 모두에 맞으므로 **사유를 안 가린다**(최선 노력 - 잘리면 fd agent 의 소켓 재기가
+받친다, §3 「알림 원장」의 「fd agent」). 그래서 hooks.json 은 matcher 를 **안 둔다**(`fd agent install` 이 들어온 판부터, 그 전에는
+`clear`). 카드 쪽 폭은 `hookSessionEnd` 가 `reason == clear` 로 혼자 붙든다 - 이 갈래가 유일한 거름이다.
+`cmd/fd/plugin_test.go` 의 `TestHooksJSONIsWiredAsDesigned` 가 matcher 없음을, `TestSessionEndEndMarkerEveryReason` 이
+사유마다 끝 표지 · `clear` 만 카드 닫힘을 붙든다.
 
 **`SessionStart` 의 `fork` 는 2.1.240 에서 들어왔다 — 이 표가 한 판 낡아 있었다.**
 **2.1.240 바이너리 실측**: `hook_event_name:Ht("SessionStart")` 옆의 `source:Dr([…])` 와

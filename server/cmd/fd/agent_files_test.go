@@ -424,7 +424,7 @@ func TestAgentStatus(t *testing.T) {
 		code := run([]string{"agent", "status"}, envOf(r.env), strings.NewReader(""), &out, &errb)
 		return code, out.String()
 	}
-	if code, out := status(); code != 1 || out != agentOffLine+"\n" {
+	if code, out := status(); code != 1 || out != agentOffNotInstalled+"\n" {
 		t.Fatalf("꺼진 status = %d %q", code, out)
 	}
 	s := r.sock("a.sock")
@@ -448,7 +448,7 @@ func TestAgentStatus(t *testing.T) {
 		}
 	}
 	r.stop()
-	if code, out := status(); code != 1 || !strings.Contains(out, agentOffLine) {
+	if code, out := status(); code != 1 || !strings.Contains(out, agentOffNotInstalled) {
 		t.Fatalf("끝난 뒤 status = %d %q", code, out)
 	}
 	line := agentStatusLine("x", agentState{Gen: 3, Rang: []rangRecord{{Reported: reportedNo}, {Reported: reportedGone}, {Reported: reportedYes}},
@@ -462,8 +462,8 @@ func TestAgentStatus(t *testing.T) {
 func TestDoctorAgentOff(t *testing.T) {
 	h := newHarness(t)
 	_, out := h.run("", "doctor")
-	if !strings.Contains(out, agentOffLine) {
-		t.Fatalf("fd agent 가 꺼졌는데 doctor 에 %q 가 없다:\n%s", agentOffLine, out)
+	if !strings.Contains(out, agentOffNotInstalled) {
+		t.Fatalf("fd agent 가 꺼졌는데 doctor 에 %q 가 없다:\n%s", agentOffNotInstalled, out)
 	}
 	if _, err := os.Lstat(filepath.Join(h.state, agentDirName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("doctor 의 꺼짐 판정이 agent 폴더를 만들었다")
@@ -474,7 +474,7 @@ func TestDoctorAgentOff(t *testing.T) {
 	}
 	defer release()
 	_, out = h.run("", "doctor")
-	if strings.Contains(out, agentOffLine) || !strings.Contains(out, "fd agent 켜짐") {
+	if strings.Contains(out, agentOffNotInstalled) || !strings.Contains(out, "fd agent 켜짐") {
 		t.Fatalf("fd agent 가 도는데 doctor 가 꺼짐을 냈다:\n%s", out)
 	}
 }

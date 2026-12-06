@@ -80,8 +80,8 @@ func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
 		// ★ Stop 은 async 면 안 된다 — 이 훅의 출력이 곧 처방 배달이고, async 는
 		//   그 출력의 운명을 안 정해 준다(설계 §6).
 		"Stop": {"", false},
-		// ★ SessionEnd 는 **clear 만** 받는다. 아래 단정이 그 폭을 붙들고 있다.
-		"SessionEnd": {"clear", true},
+		// ★ SessionEnd 는 **모든 사유**를 받는다(matcher 없음). 아래 단정이 그 폭을 붙들고 있다.
+		"SessionEnd": {"", true},
 		// ★ 작업자 훅 둘은 async 면 안 된다 — worker-card 의 출력이 곧 거절 · 꼬리글이고,
 		//   worker-close 의 systemMessage 가 닫기 실패를 조정 세션에 보이는 길이다.
 		"PreToolUse":   {"Agent", false},
@@ -93,28 +93,18 @@ func TestHooksJSONIsWiredAsDesigned(t *testing.T) {
 
 	// ★★ SessionEnd 의 폭을 여기서 못박는다. **이 단정이 이 파일에서 가장 중요하다.**
 	//
-	// 앞선 판은 SessionEnd 를 통째로 금지했고 그 사유는 "세션 종료를 신뢰성 있게 감지할
-	// 수단이 없다"였다. **그 전제는 지금도 참이다** — 설치본 2.1.221·2.1.222 를 뜯어 보면
-	// executeSessionEndHooks 를 부르는 자리가 `o3t("clear", …)` 와 `o3t("resume", …)` 둘뿐이고,
-	// logout·prompt_input_exit·other·bypass_permissions_disabled 는 zod 열거값에만 있고
-	// 아무도 안 쏜다. 훅 이벤트 31종에도 프로세스 종료를 알리는 것이 없다.
+	// 이 훅은 죽음을 감지하지 않는다. 하는 일은 둘이다: ① 로컬 받는 곳의 끝 표지(「그 cc 가 이 프로세스를 떠났다」 - fd agent 가 그
+	// 소켓으로 울리지 않게) ② /clear 로 떠나는 대화의 카드를 닫기(되돌릴 수 있다 - Tx.OpenSession 이 닫힌 카드를 되살린다).
 	//
-	// 바뀐 것은 **쓰임**이다. 이 훅은 죽음을 감지하지 않는다. /clear 로 떠나는 대화의 카드를
-	// 닫을 뿐이고, 그 판정은 되돌릴 수 있다(Tx.OpenSession 이 닫힌 카드를 되살린다).
-	//
-	// 그래서 matcher 를 넓히면 안 된다:
-	//   · logout·prompt_input_exit·other — 아무도 안 쏜다. 넣으면 "잡고 있다"는 착각만 생긴다
-	//     (prompt_input_exit 옆에는 "Session keeps running. Use /stop to end it." 이 박혀 있다)
-	//   · resume — **/fork 도 같은 사유로 온다.** fork 에서 원본 카드를 닫는 것이 옳은지는
-	//     별도 판단이고 지금 그 근거가 없다
+	// ①은 모든 사유에 맞다: clear · resume(/fork 포함 - 소켓은 프로세스를 따르고 대화가 갈렸다) · 2.1.337 부터 쏘는 정상 종료 사유.
+	// 그래서 matcher 를 안 둔다. ②는 코드가 clear 만 본다(hookSessionEnd) - matcher 가 넓으니 그 갈래가 유일한 거름이고,
+	// TestSessionEndEndMarkerEveryReason 이 사유마다 끝 표지 · clear 만 카드 닫힘을 잰다.
 	se := hf.Hooks["SessionEnd"]
 	if len(se) != 1 {
 		t.Fatalf("SessionEnd 그룹이 %d개다 — 하나여야 한다", len(se))
 	}
-	if se[0].Matcher != "clear" {
-		t.Fatalf("SessionEnd 의 matcher 가 %q 다 — clear 하나여야 한다. "+
-			"이 훅은 프로세스 종료를 못 잡는다(사유 넷은 아무도 안 쏘고, resume 은 /fork 와 공유한다)",
-			se[0].Matcher)
+	if se[0].Matcher != "" {
+		t.Fatalf("SessionEnd 의 matcher 가 %q 다 — 없어야 한다(받는 곳 끝 표지는 모든 사유에 맞고, 카드 닫기는 코드가 clear 만 본다)", se[0].Matcher)
 	}
 
 	for ev, w := range want {

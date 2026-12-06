@@ -34,6 +34,9 @@ import (
 //
 // FD_TEST_CLOCK_FILE · FD_TEST_PLAN_DROP 은 실기동 시험용 끼움 자리(시계 · 계획 신호 버리기)다. 빌드 꼬리표 fdlivetest 로 지은
 // fd serve 만 읽고 보통 빌드에는 안 실린다 - 하네스가 고정할 축이 아니다(없는 값이 보통 빌드와 같다).
+//
+// SSL_CERT_FILE · SSL_CERT_DIR · XDG_CONFIG_HOME 은 fd agent install 만 읽는다 - 앞 둘은 사용자 서비스 환경에 옮겨 싣는 값(허용 목록,
+// 서비스가 이 기기 인증서 설정을 그대로 받게), 뒤는 systemd 사용자 단위 자리다. 하네스는 안 고정한다 - 없으면 시스템 인증서 · ~/.config 다.
 var knownEnvAxes = []string{
 	"CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_SESSION_ATTENDED",
 	"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CONFIG_DIR",
@@ -41,7 +44,7 @@ var knownEnvAxes = []string{
 	"CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
 	"FD_ADDR", "FD_ALLOWED_HOSTS", "FD_AUTH", "FD_BACKUP_DIR", "FD_DB", "FD_DUMP_TIMEOUT", "FD_FOLLOWUP_SINK", "FD_INSECURE_HTTP", "FD_LANG", "FD_LEDGER", "FD_LOG", "FD_PLUGIN_ROOT", "FD_PROJECT", "FD_SESSION", "FD_STATE_DIR",
 	"FD_TEST_CLOCK_FILE", "FD_TEST_PG", "FD_TEST_PLAN_DROP", "FD_TIMEOUT", "FD_TLS", "FD_TLS_CERT", "FD_TLS_KEY", "FD_TOKEN", "FD_TRUSTED_PROXY", "FD_URL", "FD_WORKTREE",
-	"HOME", "PATH", "USER", "XDG_STATE_HOME",
+	"HOME", "PATH", "SSL_CERT_DIR", "SSL_CERT_FILE", "USER", "XDG_CONFIG_HOME", "XDG_STATE_HOME",
 }
 
 // ★ 이 시험의 핵심. 축을 푸는 것 자체보다 **푸는 순간 열리는 문**이 위험하다.

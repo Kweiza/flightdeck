@@ -17,9 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/buildinfo"
 	"github.com/kweiza/flightdeck/internal/filelock"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -37,9 +39,11 @@ import (
 //   - 미확인 맞추기(GET /api/v1/notifications?state=unacked): 모든 ready · resync 곧, 그 밖은 5분마다 - 세션 목록 · 시도와 무관하게 돈다.
 //   - 스트림(GET /api/v1/stream, agent_stream.go)은 힌트다: 정본은 미완료 시도 목록과 미확인 목록이다.
 //
-// ★ 다시 띄우기는 손이다(사용자 서비스 · 터미널). 실행 파일이 바뀌면 깨끗이 끝낸다.
+// ★ 다시 띄우기는 사용자 서비스(`fd agent install` - agent_service*.go)다: 서비스 모드(`--service`)는 실행 파일이 바뀌거나 새 판 후보가
+//   검증을 지나면 75 로 끝나고, 관리자(launchd · systemd)가 진입 스크립트(launch)로 검증된 판을 다시 띄운다. 손 `fd agent run` 은 실행
+//   파일이 바뀌면 0 으로 끝난다(다시 띄우기는 손).
 
-const agentHelp = "fd agent run · fd agent status"
+const agentHelp = "fd agent run · status · install [--label L] [--pin] [--dev] [--print] · uninstall · selfcheck"
 
 // agentKnobs 는 fd agent 의 시간 · 한도와 끼움 자리다. 운영은 defaultAgentKnobs 이고, 시험이 줄인 값 · 가짜 시계 · 막히는 연결을 끼운다.
 type agentKnobs struct {
@@ -56,7 +60,8 @@ type agentKnobs struct {
 	ProbeBudget   time.Duration // 한 훑기의 소켓 재기 예산(3초)
 	CacheFresh    time.Duration // 못 잰 세션을 지난 관측 그대로 싣는 창(60초)
 	DeadClean     time.Duration // 확정 죽음 · 끝 표지를 지우기까지(1시간)
-	SelfWatch     time.Duration // 실행 파일 바뀜을 재는 주기(30초)
+	SelfWatch     time.Duration // 실행 파일 바뀜 · 서비스 모드의 새 판 후보를 재는 주기(30초)
+	LockRetry     time.Duration // 서비스 모드가 남이 쥔 agent 잠금을 다시 재는 주기(5초)
 	UnreportedCap int           // 미보고 기록의 발송 용량(1,000) - 차면 새 울림을 멈추고 보고부터
 	AuditKeep     int           // 끝난 기록을 감사용으로 남기는 수(1,000)
 	NoByte        func(pingS int64) time.Duration
@@ -64,6 +69,8 @@ type agentKnobs struct {
 	Wall          func() time.Time // 벽시계(단조 값 없음)
 	Mono          func() time.Time // 단조 시계
 	Dial          ringDialer
+	// Verify 는 서비스 모드의 새 판 후보 검증이다(nil 이면 그 판의 `bin/fd agent selfcheck` 자식 - runRootSelfcheck).
+	Verify func(ctx context.Context, root string) (string, error)
 }
 
 func defaultAgentKnobs() agentKnobs {
@@ -71,7 +78,7 @@ func defaultAgentKnobs() agentKnobs {
 		Tick: 5 * time.Second, Rescan: 60 * time.Second, Reconcile: 5 * time.Minute, Disabled: 10 * time.Minute,
 		APITimeout: 5 * time.Second, FirstRetry: judge.AgentFirstRetry, RingMargin: 10 * time.Second,
 		LineGap: judge.DoorbellLineGap, BatchGap: judge.DoorbellBatchGap, Collect: judge.DoorbellCollect, ProbeBudget: probeBudget,
-		CacheFresh: 60 * time.Second, DeadClean: time.Hour, SelfWatch: 30 * time.Second,
+		CacheFresh: 60 * time.Second, DeadClean: time.Hour, SelfWatch: 30 * time.Second, LockRetry: 5 * time.Second,
 		UnreportedCap: 1000, AuditKeep: 1000,
 		NoByte:  judge.NoByteTimeout,
 		Backoff: func(in judge.BackoffIn) time.Duration { return judge.Backoff(in, rand.Float64()) },
@@ -90,15 +97,40 @@ func runAgent(ctx context.Context, args []string, env func(string) (string, bool
 	root := agentRoot(env, homeDir(env))
 	switch args[0] {
 	case "run":
+		var opts agentRunOpts
+		for _, a := range args[1:] {
+			switch a {
+			case "--service":
+				opts.service = true
+			case "--promote":
+				opts.promote = true
+			default:
+				fmt.Fprintln(out, "모르는 인자다: "+agentHelp)
+				return 2
+			}
+		}
+		if opts.promote && !opts.service {
+			fmt.Fprintln(out, "--promote 는 --service 와 함께만 쓴다(진입 스크립트 몫)")
+			return 2
+		}
+		opts.watchSelf = true
+		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return agentRun(ctx, env, root, out, log, defaultAgentKnobs(), opts)
+	case "status":
 		if len(args) > 1 {
 			fmt.Fprintln(out, "모르는 인자다: "+agentHelp)
 			return 2
 		}
-		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return agentRun(ctx, env, root, out, log, defaultAgentKnobs(), true)
-	case "status":
-		return agentStatus(root, out)
+		return agentStatus(env, root, out)
+	case "selfcheck":
+		if len(args) > 1 {
+			fmt.Fprintln(out, "모르는 인자다: "+agentHelp)
+			return 2
+		}
+		return agentSelfcheck(env, root, out)
+	case "install", "uninstall":
+		return runAgentService(ctx, args[0], args[1:], env, out)
 	}
 	fmt.Fprintln(out, "모르는 하위 명령이다: "+agentHelp)
 	return 2
@@ -143,66 +175,136 @@ func agentOff(root string) bool {
 	return true
 }
 
-// agentOffLine 은 fd doctor · status 의 꺼짐 한 줄이다.
-const agentOffLine = "fd agent 꺼짐 - 초인종이 안 간다(fd agent run 으로 띄운다)"
+// agentRunOpts 는 fd agent 실행의 갈래다.
+type agentRunOpts struct {
+	watchSelf bool // 실행 파일이 바뀌면 끝낸다(서비스 모드는 새 판 후보도 잰다)
+	service   bool // 사용자 서비스가 띄웠다(launch) - 잠금을 기다리고, 판 넘김을 하고, 기동 실패는 60초를 채우고 끝낸다
+	promote   bool // launch 가 next 를 재고 띄웠다 - 자기 판을 root 로 올린다
+}
 
-// agentRun 은 `fd agent run` 이다. 잠금을 못 잡으면 1 로 끝난다. watchSelf 가 참이면 실행 파일이 바뀔 때 깨끗이 끝낸다.
-func agentRun(ctx context.Context, env func(string) (string, bool), root string, out io.Writer, log *slog.Logger, k agentKnobs, watchSelf bool) int {
-	if !agentSupported {
-		fmt.Fprintln(out, "이 플랫폼에서는 fd agent 가 초인종(유닉스 소켓)을 울리지 못한다")
+// agentRun 은 `fd agent run` 이다. 손 실행은 잠금을 1초 다시 시도한 뒤 못 잡으면 1, 서비스 모드는 잡을 때까지 기다린다(손으로 띄운 agent 가
+// 끝나면 넘겨받는다). 끝남 코드: 신호 0 · 오류 1 · 서비스 모드의 판 넘김 · 실행 파일 바뀜 75.
+func agentRun(ctx context.Context, env func(string) (string, bool), root string, out io.Writer, log *slog.Logger, k agentKnobs, opts agentRunOpts) int {
+	start := time.Now()
+	fail := func(msg string) int {
+		fmt.Fprintln(out, msg)
+		if opts.service { // 곧 죽는 기동을 관리자의 다시 띄우기와 엮어 분당 한 번으로 묶는다
+			sleepCtx(ctx, launchSleepS*time.Second-time.Since(start))
+		}
 		return 1
 	}
-	release, held, err := agentLock(root, true)
+	if err := agentStartCheck(root); err != nil {
+		return fail("fd agent 를 띄우지 못했다: " + err.Error())
+	}
+	var svc *agentSvc
+	if opts.service {
+		svc = newAgentSvc(env, homeDir(env), log)
+		if k.Verify != nil {
+			svc.verify = k.Verify
+		}
+		if opts.promote {
+			svc.promoteSelf()
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var moved atomic.Bool
+	if opts.watchSelf {
+		go agentSelfWatch(ctx, cancel, k.SelfWatch, log, svc, &moved)
+	}
+	exit := func() int {
+		if opts.service && moved.Load() {
+			return exitMoved
+		}
+		return 0
+	}
+	release, err := agentLockWait(ctx, root, opts.service, k.LockRetry, log)
 	if err != nil {
-		fmt.Fprintln(out, "fd agent 잠금을 못 잡았다: "+err.Error())
-		return 1
+		return fail("fd agent 잠금을 못 잡았다: " + err.Error())
 	}
-	if !held {
+	if release == nil {
+		if ctx.Err() != nil {
+			return exit()
+		}
 		fmt.Fprintln(out, "다른 fd agent 가 이 상태 폴더에서 이미 돈다 - 하나만 띄운다(fd agent status 로 본다)")
 		return 1
 	}
 	defer release()
 	top, err := openPrivDir(root)
 	if err != nil {
-		fmt.Fprintln(out, "fd agent 상태 폴더를 못 쓴다: "+err.Error())
-		return 1
+		return fail("fd agent 상태 폴더를 못 쓴다: " + err.Error())
 	}
 	defer top.close()
 	dir, err := top.sub(agentDirName)
 	if err != nil {
-		fmt.Fprintln(out, "fd agent 상태 폴더를 못 쓴다: "+err.Error())
-		return 1
+		return fail("fd agent 상태 폴더를 못 쓴다: " + err.Error())
 	}
 	defer dir.close()
 	id, err := agentSecret(dir, "id")
-	if err == nil {
-		var salt string
-		if salt, err = agentSecret(dir, "salt"); err == nil {
-			ctx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			if watchSelf {
-				go agentSelfWatch(ctx, cancel, k.SelfWatch, log)
-			}
-			r := &agentRunner{get: env, home: homeDir(env), root: root, top: top, dir: dir, id: id, salt: salt, log: log, k: k}
-			r.supervise(ctx)
-			return 0
-		}
+	if err != nil {
+		return fail("fd agent 를 띄우지 못했다: " + err.Error())
 	}
-	fmt.Fprintln(out, "fd agent 를 띄우지 못했다: "+err.Error())
-	return 1
+	salt, err := agentSecret(dir, "salt")
+	if err != nil {
+		return fail("fd agent 를 띄우지 못했다: " + err.Error())
+	}
+	writeRunInfo(dir, env, opts.service, log)
+	r := &agentRunner{get: env, home: homeDir(env), root: root, top: top, dir: dir, id: id, salt: salt, log: log, k: k}
+	r.supervise(ctx)
+	return exit()
 }
 
-// agentSelfWatch 는 이 실행 파일이 바뀌면 cancel 로 깨끗이 끝낸다(다시 띄우기는 손 - 서비스 관리자 · 터미널).
-func agentSelfWatch(ctx context.Context, cancel context.CancelFunc, every time.Duration, log *slog.Logger) {
-	if !selfWatchSupported() {
-		return
+// agentLockWait 는 agent 잠금을 잡는다. 손 실행은 1초(그사이 SessionStart 훅의 꺼짐 재기가 잠깐 쥘 수 있다), 서비스 모드는 retry(5초)마다 끝없이
+// 다시 잰다(로그 한 번). 못 잡고 끝나면 release 가 nil 이다.
+func agentLockWait(ctx context.Context, root string, service bool, retry time.Duration, log *slog.Logger) (func(), error) {
+	every, budget := 100*time.Millisecond, time.Second
+	if service {
+		every = retry
 	}
+	start, logged := time.Now(), false
+	for {
+		release, held, err := agentLock(root, true)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			return release, nil
+		}
+		if !service && time.Since(start) >= budget {
+			return nil, nil
+		}
+		if service && !logged {
+			log.Info("다른 fd agent 가 이 상태 폴더를 쥐고 있다 - 그것이 끝나면 넘겨받는다")
+			logged = true
+		}
+		if !sleepCtx(ctx, every) {
+			return nil, nil
+		}
+	}
+}
+
+// writeRunInfo 는 잠금을 잡은 뒤 run(표시 전용)을 쓴다. 못 써도 띄우기는 계속한다.
+func writeRunInfo(dir *privDir, env func(string) (string, bool), service bool, log *slog.Logger) {
+	mine := myPluginRoot(env)
+	b, _ := json.Marshal(agentRunInfo{V: 1, PID: os.Getpid(), Root: mine, Version: pluginVersionAt(mine), Build: buildinfo.Short(buildinfo.Self()),
+		Service: service, StartedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+	if err := dir.writeAtomic(agentRunFile, append(b, '\n')); err != nil {
+		log.Warn("agent/run 을 못 썼다", "error", err.Error())
+	}
+}
+
+// agentSelfWatch 는 틱마다 이 실행 파일이 바뀌었는지 재고(바뀌면 끝낸다), 서비스 모드면 로그 상한과 새 판 후보도 잰다(검증을 지나 root 를
+// 바꿨으면 끝낸다). 서비스 모드에서 끝낸 까닭은 moved 에 남는다(종료 코드 75).
+func agentSelfWatch(ctx context.Context, cancel context.CancelFunc, every time.Duration, log *slog.Logger, svc *agentSvc, moved *atomic.Bool) {
+	var start ExeID
 	exe, err := os.Executable()
-	if err != nil {
-		return
+	watchExe := err == nil && selfWatchSupported()
+	if watchExe {
+		if start, _, err = resolveStartID(exeIDOfPath, exe); err != nil {
+			watchExe = false
+		}
 	}
-	start, _, err := resolveStartID(exeIDOfPath, exe)
-	if err != nil {
+	if !watchExe && svc == nil {
 		return
 	}
 	t := time.NewTicker(every)
@@ -213,9 +315,21 @@ func agentSelfWatch(ctx context.Context, cancel context.CancelFunc, every time.D
 			return
 		case <-t.C:
 		}
-		now, serr := exeIDOfPath(exe)
-		if act, why := Decide(start, now, ExeID{}, serr); act == ActVerify {
-			log.Info("fd agent 실행 파일이 바뀌었다 - 끝낸다(다시 띄우기는 손이다)", "reason", why)
+		if watchExe {
+			now, serr := exeIDOfPath(exe)
+			if act, why := Decide(start, now, ExeID{}, serr); act == ActVerify {
+				log.Info("fd agent 실행 파일이 바뀌었다 - 끝낸다", "reason", why, "service", svc != nil)
+				moved.Store(true)
+				cancel()
+				return
+			}
+		}
+		if svc == nil {
+			continue
+		}
+		rotateAgentLog(os.Stderr, agentLogMax)
+		if svc.step(ctx) {
+			moved.Store(true)
 			cancel()
 			return
 		}
@@ -1953,13 +2067,23 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 
 // ── fd agent status ──
 
-// agentStatus 는 `fd agent status` 다. 잠금이 잡히면 꺼짐(종료 1), 아니면 서버마다 한 줄.
-func agentStatus(root string, out io.Writer) int {
-	if agentOff(root) {
-		fmt.Fprintln(out, agentOffLine)
+// agentStatus 는 `fd agent status` 다. 머리에 켜짐 · 꺼짐과 서비스의 사정(agentHealthLines - doctor 와 같은 줄), 켜졌으면 서버마다 한 줄.
+// 꺼졌으면 종료 1.
+func agentStatus(env func(string) (string, bool), root string, out io.Writer) int {
+	f := observeAgentHealth(context.Background(), env, false)
+	for i, l := range agentHealthLines(f) {
+		prefix := ""
+		if i > 0 {
+			prefix = "  "
+		}
+		if l.Warn && i > 0 {
+			prefix = "  ! "
+		}
+		fmt.Fprintln(out, prefix+l.Text)
+	}
+	if !f.Running {
 		return 1
 	}
-	fmt.Fprintln(out, "fd agent 켜짐")
 	dir := filepath.Join(root, agentDirName)
 	for _, name := range agentStateFiles(dir) {
 		b, err := readPrivateFile(agentStatePath(dir, name), agentFileMax)

@@ -1518,11 +1518,9 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 	// 이 자리를 거쳐 오는데(07e5df4), 워크트리 불일치 알림을 본 사람이 여기를 못 보면
 	// 자기 셸 채널의 워크트리만 보고 MCP 의 것은 못 본다. 그 불일치가 불일치의 전부인데.
 	fmt.Fprintf(out, "  창 비콘 %s (%s)\n", a.beaconDir, a.beaconSrc)
-	// fd agent 꺼짐은 fd agent status 와 같은 잠금 판정이다(폴더 · 파일을 만들지 않는다).
-	if agentOff(agentRoot(a.env, homeDir(a.env))) {
-		fmt.Fprintln(out, "  ! "+agentOffLine)
-	} else {
-		fmt.Fprintln(out, "  fd agent 켜짐(fd agent status 로 서버마다 본다)")
+	// fd agent 는 fd agent status 와 같은 줄이다(agentHealthLines - 잠금 판정 · 서비스 기록, 폴더 · 파일을 만들지 않는다).
+	for _, l := range agentHealthLines(observeAgentHealth(context.Background(), a.env, false)) {
+		fmt.Fprintln(out, "  "+map[bool]string{true: "! ", false: ""}[l.Warn]+l.Text)
 	}
 	// ★ 주소·토큰도 **어디서 읽었는지**를 찍는다. machineSrc 가 그 선례다 —
 	// 값이 예상과 다를 때 "왜 저 값인가"에 답할 자리가 없으면 /proc 을 뒤지게 된다.

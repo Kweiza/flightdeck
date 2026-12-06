@@ -165,8 +165,8 @@ fd pick <item-id>                 # claim
 fd finish <item-id> --outcome done --body "why · rejected · not done · verified"
 fd land && git merge --ff-only "$BRANCH"
 fd inbox                          # board notifications for your account (see "Board notifications" below)
-fd agent run                      # ring board notifications to this device's sessions (runs in the foreground, see "Session doorbell" below)
-fd agent status                   # whether fd agent runs · connection per server
+fd agent install                  # set up fd agent, which rings board notifications to this device's sessions, as a user service (once, see "Session doorbell" below)
+fd agent status                   # whether fd agent runs · service · version · connection per server
 fd doctor                         # actually measure this machine and the server
 ```
 
@@ -395,23 +395,41 @@ opened) as one doorbell line. The server picks which session to ring, per accoun
 line to the session's socket and reports the result back to the server.
 
 ```bash
-fd agent run             # runs in the foreground (ends on Ctrl-C · SIGTERM); keep it open in a terminal
-fd agent status          # whether it runs · per server: connection · generation · unreported · unacknowledged · sessions (ends with 1 when off)
+fd agent install         # set it up as a user service (macOS LaunchAgent · Linux systemd --user); running it again only fixes what changed
+fd agent status          # whether it runs · service · version · per server: connection · generation · unreported · unacknowledged · sessions (ends with 1 when off)
+fd agent uninstall       # stop the service and remove its definition (keeps identity · state · receivers · log)
+fd agent run             # run it in the foreground without a service (ends on Ctrl-C · SIGTERM)
 ```
 
-- **Starting it is manual for now.** Keep `fd agent run` open in a terminal, or run that command as a user service you set up by
-  hand (a LaunchAgent on macOS, `systemd --user` on Linux). Installation and automatic restart come in a later version. When its
-  executable changes (a plugin or binary update) the agent exits cleanly, so start it again - a service's own restart setting
-  covers that.
+- **Install once and it runs by itself.** `fd agent install` sets up a user service that starts at login and after a reboot and
+  restarts within 30 seconds when it dies - on macOS `~/Library/LaunchAgents/com.<user>.flightdeck-agent.plist` (log
+  `~/Library/Logs/<label>.log`), on Linux `~/.config/systemd/user/flightdeck-agent.service` (log
+  `journalctl --user -u flightdeck-agent`). It needs no admin rights. It ends with one line, `AGENT_READY label=… root=<version> pid=…`
+  or `AGENT_INSTALL_FAILED: <reason>`. When the definition and the launch script are unchanged it writes nothing and leaves the
+  running agent alone (`(그대로)`, unchanged). On macOS the service shows up as `sh` under System Settings › General › Login Items
+  (the launch script runs under `/bin/sh`). To keep it running after you log out on Linux, turn on `loginctl enable-linger` yourself.
+- **It follows the plugin version.** The service runs the plugin version that `root` points to in
+  `~/.local/state/flightdeck/agent-service/` (`agent-service-<hash>` when `FD_STATE_DIR` is set). Opening a session of a newer
+  version makes the SessionStart hook write that version as the candidate (`next`); within 30 seconds the running agent runs that
+  version's `fd agent selfcheck` on the side, and when it passes it moves `root` and exits (the service starts the new version).
+  When it fails the agent keeps running the old version and status · doctor print "새 판 … 이 검증에 졌다" (the new version failed
+  its check) - the same version is not checked again (`fd agent install` in a session of that version checks it again). The version
+  only moves up, and when the version it points to was removed, a hook of any version offers its own. `--pin` pins the version (also
+  needed to go back to a lower one) and `--dev` installs a repository checkout as is (the version does not move). When its
+  executable changes the agent exits too and the service starts it again.
 - One agent per state folder (`FD_STATE_DIR`, otherwise `~/.flightdeck`). A second one ends with 1 and "다른 fd agent 가 이 상태
   폴더에서 이미 돈다" (another fd agent already runs on this state folder). It runs separately for every server entry in the
   settings that has an account device token (`fd login`) - not on a shared-token or no-auth ledger. One server's failure does not
   hold up another, and when `fd login` · `fd logout` change a token it reconnects or stops that server. It runs on macOS and Linux
   only (on Windows it ends with that reason). `FD_LOG=debug` gives a detailed log. For a plain `http` server off loopback it uses
   that address's plaintext consent as is ("Self-hosting without a certificate").
-- **`fd agent status` and `fd doctor` say "off" the same way**: "fd agent 꺼짐 - 초인종이 안 간다(fd agent run 으로 띄운다)" (fd agent
-  is off - no doorbell goes out; start it with fd agent run). doctor prints it in the machine section with `!`, and "fd agent 켜짐(fd
-  agent status 로 서버마다 본다)" when it is on. When on, status prints one line per server: connection (when stopped, the reason - a
+- **`fd agent status`, `fd doctor` and the session banner report "off" the same way**: when not installed, "fd agent 꺼짐 - 초인종이
+  안 간다(fd agent install 로 사용자 서비스에 건다)" (fd agent is off - no doorbell goes out; set it up as a user service with fd agent
+  install); when installed but not running, "서비스 … 이 깔렸는데 안 돈다(로그 …)" (the service is installed but not running, with the
+  log location); when only the definition file is left, its location and install · uninstall. doctor prints these in the machine
+  section with `!`, and "fd agent 켜짐 - 서비스 <label> · 판 <version>" when it is on. The first line of SessionStart for a receiving
+  session attached with a device token also gets a short "off" · "restarting" tail. `fd setup` points to `fd agent install` in its
+  "■ 보드 알림 초인종(fd agent)" (board notification doorbell) section. When on, status prints one line per server: connection (when stopped, the reason - a
   revoked token means `fd login` again) · when it connected · gen · unreported · permanently gone · unacknowledged · sessions (how
   many were left out above 64) · warning (that sessions the server refused - such as a session of another device on the same
   account - were left out of the list, unreadable receiver files and the like).
@@ -421,7 +439,7 @@ fd agent status          # whether it runs · per server: connection · generati
   `FD_STATE_DIR`) · the settings (`config.json`) have a **server entry** (`FD_URL` alone is not enough - the server name is the
   folder name) · a **person opened** the Claude Code session (`CLAUDE_CODE_SESSION_ATTENDED=1` - not `claude -p`, SDK workers or
   other harnesses) · `CLAUDE_CODE_MESSAGING_SOCKET` is a real socket. If the server is unreachable and the ledger session id is
-  unknown, nothing is written and the next prompt writes it. `/clear` leaves an end marker, and the agent removes a dead session's
+  unknown, nothing is written and the next prompt writes it. When the session ends (SessionEnd - `/clear` · exit · resume, whatever the reason) it leaves an end marker, and the agent removes a dead session's
   file after an hour. Folders are 0700, files 0600, and someone else's file or a symlink is not read. The board settings folder
   plays no part.
 - **What rings**: every 60 seconds (right away when a receiver file changes) the agent checks whether each session is alive with a

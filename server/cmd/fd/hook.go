@@ -40,10 +40,9 @@ type HookPayload struct {
 	// (inbox.go 의 inboxMode, 보드 초인종의 봉투 갈래를 고르는 데만 쓴다).
 	PermissionMode string `json:"permission_mode"`
 	// Reason 은 SessionEnd 가 **끝나는 이유**로 주는 값이다. 시작하는 것의 이름이 아니다.
-	// ★ clear 와 resume 말고는 아무도 안 쏜다 — 설치본 2.1.221·2.1.222 를 뜯어 확인했다
-	// (executeSessionEndHooks 호출부가 그 둘뿐이고, logout·prompt_input_exit·other·
-	// bypass_permissions_disabled 는 zod 열거값에만 있다). 그래서 이 훅으로는 프로세스
-	// 종료를 못 잡는다. 그 한계는 DESIGN.md 가 말한다.
+	// ★ 2.1.221·2.1.222 는 clear 와 resume 에만 쐈고, 2.1.337 은 정상 종료 경로(prompt_input_exit 등)에서도 쏜다(바이너리 실측).
+	// 종료 사유의 SessionEnd 는 async 라 프로세스가 끝나며 잘릴 수 있다 - 최선 노력이다. 카드 닫기는 hookSessionEnd 가 clear 만 본다.
+	// 그 경계는 DESIGN.md 「SessionEnd」 문단이 말한다.
 	Reason string `json:"reason"`
 	// StopHookActive 는 지금 이 호출 자체가 **Stop 훅의 주입이 만든 턴**의 끝에서
 	// 왔다는 뜻이다. hookStop 이 이것을 확인 없이 넘기면 무한 루프다(hookStop 주석 참고).
@@ -304,6 +303,12 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	a.bindHookCWD(p)
 	turn := a.receiverTurn(p) // 받는 곳 차례는 네트워크 전에 받는다(agent_files.go 의 regTakeTick)
 	defer turn.close()
+	// fd agent 서비스의 판 넘김 후보와 꺼짐 꼬리도 네트워크 전이다 - 느린 서버의 훅 기한에 잘리지 않게(로컬 파일 · 잠금뿐).
+	advanceAgentService(a.env, homeDir(a.env), a.log)
+	agentTail := ""
+	if turn.k != 0 && isDeviceToken(a.cli.Token) {
+		agentTail = agentBannerTail(observeAgentHealth(ctx, a.env, true), true, true)
+	}
 	mode := a.modeOnce(ctx, p)
 	a.cli.Flush(ctx)
 
@@ -529,6 +534,7 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 			in.FirstLineTail += subprojectBannerTail(v.SubprojectHealth) // 캐시된 보드의 낡음은 지금 경고가 아니다
 		}
 	}
+	in.FirstLineTail += agentTail
 	emitContext(out, "SessionStart", a.lang.Text(RenderSessionStart(in)))
 }
 
@@ -870,16 +876,15 @@ func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.Signal
 	return res.Session.ID, !stale
 }
 
-// hookSessionEnd 는 /clear 로 떠나는 대화의 카드를 닫는다.
+// hookSessionEnd 는 떠나는 대화의 받는 곳을 끝 표지로 닫고, /clear 면 그 카드를 닫는다.
 //
-// ★ reason 은 **끝나는 이유**이지 시작하는 것의 이름이 아니다. 설치본 2.1.221·2.1.222 실측:
-// executeSessionEndHooks 를 부르는 자리는 `o3t("clear", …)`(clearConversation)와
-// `o3t("resume", …)`(돌고 있는 REPL 의 대화 갈아타기) 둘뿐이고, 프로세스 종료를 알리는 훅
-// 이벤트는 31종 어디에도 없다. **그래서 이 훅으로 창을 닫고 나간 세션은 못 잡는다.**
+// ★ reason 은 **끝나는 이유**이지 시작하는 것의 이름이 아니다. 2.1.221·2.1.222 는 `clear`(clearConversation)와
+// `resume`(돌고 있는 REPL 의 대화 갈아타기 · /fork)에만 쐈고, 2.1.337 은 정상 종료 경로에도 쏜다(바이너리 실측). hooks.json 은
+// matcher 를 안 둔다 - 받는 곳의 끝 표지(「그 cc 가 이 프로세스를 떠났다」)는 모든 사유에 맞다. 종료 사유의 훅은 async 라 프로세스가
+// 끝나며 잘릴 수 있어 최선 노력이고, fd agent 의 소켓 재기가 뒤를 받친다.
 //
-// ★ **clear 만 본다.** hooks.json 의 matcher 가 이미 거르지만 여기서 한 번 더 본다 —
-// matcher 가 바뀌거나 플랫폼이 다른 사유를 쏘기 시작한 날, 이 갈래가 없으면 살아 있는
-// 세션이 조용히 닫힌다. resume 은 **/fork 도 같은 사유로 오므로** 일부러 뺐다.
+// ★ **카드는 clear 만 닫는다.** matcher 가 넓으니 이 갈래가 유일한 거름이다 - 없으면 살아 있는 세션(resume · /fork 는 같은 프로세스가
+// 계속 산다)과 정상 종료한 세션의 카드가 조용히 닫힌다.
 //
 // ★ 이것이 안전한 것은 store 의 "열면 살아난다"(Tx.OpenSession)가 있기 때문이다.
 // clear 직후 SessionStart 가 같은 카드를 rekey 로 이어받고 그 OpenSession 이 되살린다.

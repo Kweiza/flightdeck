@@ -152,8 +152,8 @@ fd pick <item-id>                 # 선점
 fd finish <item-id> --outcome done --body "왜 · 기각한 것 · 안 한 것 · 확인한 것"
 fd land && git merge --ff-only "$BRANCH"
 fd inbox                          # 내 계정의 보드 알림(아래 「보드 알림」)
-fd agent run                      # 보드 알림을 이 기기의 세션에 울린다(앞에서 돈다, 아래 「세션 초인종」)
-fd agent status                   # fd agent 가 도는지 · 서버마다 연결
+fd agent install                  # 보드 알림을 이 기기의 세션에 울리는 fd agent 를 사용자 서비스로 건다(한 번, 아래 「세션 초인종」)
+fd agent status                   # fd agent 가 도는지 · 서비스 · 판 · 서버마다 연결
 fd doctor                         # 이 머신과 서버의 상태를 실제로 잰다
 ```
 
@@ -343,27 +343,41 @@ Claude Code 세션)에 초인종 한 줄로 알리는 상주 프로세스다. �
 세션 소켓에 한 줄을 쓴 뒤 결과를 서버에 보고한다.
 
 ```bash
-fd agent run             # 앞에서 돈다(Ctrl-C · SIGTERM 으로 끝난다). 터미널 하나에 띄워 둔다
-fd agent status          # 도는지 · 서버마다 연결 · 세대 · 미보고 · 미확인 · 세션 수(꺼졌으면 1 로 끝난다)
+fd agent install         # 사용자 서비스로 건다(macOS LaunchAgent · Linux systemd --user). 다시 쳐도 바뀐 것만 고친다
+fd agent status          # 도는지 · 서비스 · 판 · 서버마다 연결 · 세대 · 미보고 · 미확인 · 세션 수(꺼졌으면 1 로 끝난다)
+fd agent uninstall       # 서비스를 내리고 정의 파일을 지운다(정체 · 상태 · 받는 곳 · 로그는 남긴다)
+fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTERM 으로 끝난다)
 ```
 
-- **띄우기는 지금 손이다.** 터미널 하나에 `fd agent run` 을 띄워 두거나, 그 명령을 손으로 건 사용자 서비스(macOS 의 LaunchAgent · Linux 의
-  `systemd --user`)로 돌린다. 설치와 자동 재기동은 다음 판에 들어온다. 실행 파일이 바뀌면(플러그인 · 바이너리 갱신) agent 는 깨끗이
-  끝나므로 다시 띄운다 - 서비스로 걸었으면 그 서비스의 다시 띄우기 설정이 맡는다.
+- **한 번 깔면 저절로 돈다.** `fd agent install` 은 로그인 · 재부팅 때 뜨고 죽으면 30초 안에 다시 띄우는 사용자 서비스를 건다 - macOS 는
+  `~/Library/LaunchAgents/com.<사용자>.flightdeck-agent.plist`(로그 `~/Library/Logs/<라벨>.log`), Linux 는
+  `~/.config/systemd/user/flightdeck-agent.service`(로그 `journalctl --user -u flightdeck-agent`). 관리자 권한은 안 쓴다. 끝에
+  `AGENT_READY label=… root=<판> pid=…` 또는 `AGENT_INSTALL_FAILED: <까닭>` 한 줄을 낸다. 정의 파일 · 진입 스크립트가 같으면 다시 안
+  쓰고 도는 agent 도 그대로다(`(그대로)`). macOS 는 시스템 설정 › 일반 › 로그인 항목에 이 서비스가 `sh` 로 보인다(진입 스크립트를 `/bin/sh`
+  로 돌린다). Linux 에서 로그아웃 뒤에도 돌리려면 `loginctl enable-linger` 는 사람이 켠다.
+- **판을 따라간다.** 서비스는 `~/.local/state/flightdeck/agent-service/`(`FD_STATE_DIR` 이 있으면 `agent-service-<해시>`)의 `root` 가
+  가리키는 플러그인 판을 탄다. 새 판의 세션을 열면 SessionStart 훅이 그 판을 후보(`next`)로 적고, 도는 agent 가 30초 안에 그 판의
+  `fd agent selfcheck` 를 따로 돌려 지나면 `root` 를 옮기고 끝난다(서비스가 새 판으로 다시 띄운다). 지면 옛 판으로 계속 돌고
+  status · doctor 가 「새 판 … 이 검증에 졌다」를 낸다 - 같은 판은 다시 안 잰다(그 판의 세션에서 `fd agent install` 이 다시 잰다).
+  판은 올라가는 쪽으로만 옮기고, 가리키는 판이 지워졌으면 아무 판의 훅이나 후보를 낸다. `--pin` 은 판을 고정하고(낮은 판으로
+  되돌릴 때도 필요하다), `--dev` 는 저장소 체크아웃을 그대로 건다(판을 안 옮긴다). 실행 파일이 바뀌어도 agent 는 끝나고 서비스가 다시 띄운다.
 - 상태 폴더(`FD_STATE_DIR`, 없으면 `~/.flightdeck`) 하나에 agent 하나다. 둘째는 「다른 fd agent 가 이 상태 폴더에서 이미 돈다」로 1 로
   끝난다. 설정의 서버 항목 가운데 계정 기기 토큰(`fd login`)이 있는 것마다 따로 돈다 - 공용 토큰 · 무인증 원장에서는 안 돈다. 한 서버의
   실패가 다른 서버를 막지 않고, `fd login` · `fd logout` 으로 토큰이 바뀌면 그 서버를 다시 붙거나 멈춘다. macOS · Linux 에서만 돈다(Windows 에서는
   그 사유로 끝난다). 자세한 로그는 `FD_LOG=debug` 다. 루프백 밖 평문 `http` 서버면 그 주소의 평문 동의(「자체 구축(인증서 없이)」)를 그대로
   쓴다.
-- **꺼졌는지는 `fd agent status` 와 `fd doctor` 가 같은 말로 낸다**: 「fd agent 꺼짐 - 초인종이 안 간다(fd agent run 으로 띄운다)」(doctor 는
-  이 머신 절에 `!` 와 함께, 켜졌으면 「fd agent 켜짐(fd agent status 로 서버마다 본다)」). 켜졌으면 status 가 서버마다 한 줄을 낸다: 연결
+- **꺼졌는지는 `fd agent status` · `fd doctor` · 세션 배너가 같은 사정을 낸다**: 안 깔렸으면 「fd agent 꺼짐 - 초인종이 안 간다(fd agent
+  install 로 사용자 서비스에 건다)」, 깔렸는데 안 돌면 「서비스 … 이 깔렸는데 안 돈다(로그 …)」, 정의 파일만 남았으면 그 자리와 install ·
+  uninstall 을 짚는다(doctor 는 이 머신 절에 `!` 와 함께, 켜졌으면 「fd agent 켜짐 - 서비스 <라벨> · 판 <판>」). 기기 토큰으로 붙은 받는
+  세션의 SessionStart 첫 줄 꼬리에도 꺼짐 · 다시 뜨는 중이 한 마디로 붙는다. `fd setup` 은 「■ 보드 알림 초인종(fd agent)」 절에서
+  `fd agent install` 을 짚는다. 켜졌으면 status 가 서버마다 한 줄을 낸다: 연결
   (멈췄으면 그 까닭 - 토큰이 철회됐으면 `fd login` 으로 다시 받는다) · 붙은 때 · gen · 미보고 · 영구 소멸 · 미확인 · 세션 수(64 넘어 뺀 수) ·
   경고(서버가 거절한 세션 - 같은 계정 다른 기기의 세션 따위 - 을 목록에서 뺐으면 그 사실, 읽지 못한 받는 곳 파일 따위).
 - **받는 곳 파일**: fd 훅(SessionStart · UserPromptSubmit)이 세션을 연 김에 `<상태 폴더>/sessions/<서버 이름>/<세션 id>.json` 에 그 세션의
   받는 곳을 적고, agent 는 그 파일로 서버가 고른 세션을 소켓에 잇는다. 넷이 모두 맞을 때만 적는다: 훅과 agent 가 **같은 상태 폴더**(같은
   `FD_STATE_DIR`) · 설정(`config.json`)에 **서버 항목**이 있음(`FD_URL` 만으로는 안 적는다 - 서버 이름이 폴더 이름이다) · **사람이 연**
   Claude Code 세션(`CLAUDE_CODE_SESSION_ATTENDED=1` - `claude -p` · SDK 작업자 · 다른 하네스는 안 적는다) · `CLAUDE_CODE_MESSAGING_SOCKET`
-  이 실제 소켓. 서버에 못 닿아 원장 세션 id 를 모르면 안 적고 다음 프롬프트가 다시 적는다. `/clear` 는 끝 표지를 남기고, 죽은 세션의
+  이 실제 소켓. 서버에 못 닿아 원장 세션 id 를 모르면 안 적고 다음 프롬프트가 다시 적는다. 세션이 끝나면(SessionEnd - `/clear` · 종료 · resume, 사유를 가리지 않는다) 끝 표지를 남기고, 죽은 세션의
   파일은 agent 가 한 시간 뒤 지운다. 폴더는 0700, 파일은 0600 이고 남의 것 · 심볼릭은 읽지 않는다. 보드 설정 폴더와는 무관하다.
 - **무엇이 울리나**: agent 는 60초마다(받는 곳 파일이 바뀌면 곧) 소켓에 아무것도 쓰지 않는 연결로 세션이 살아 있는지 재고, 살아 있는 세션
   목록을 서버에 맡긴다. 서버가 그 카드의 받는 세션 사다리(board/README 「세션에 알림」의 ① ~ ⑤)에서 살아 있는 첫 칸을 고르면 agent 가 그

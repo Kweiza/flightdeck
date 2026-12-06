@@ -649,7 +649,7 @@ func (r *agentRig) start() {
 	r.cancel, r.done = cancel, make(chan int, 1)
 	log := slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	k := r.k
-	go func() { r.done <- agentRun(ctx, envOf(r.env), r.root, r.out, log, k, false) }()
+	go func() { r.done <- agentRun(ctx, envOf(r.env), r.root, r.out, log, k, agentRunOpts{}) }()
 }
 
 func (r *agentRig) stop() {

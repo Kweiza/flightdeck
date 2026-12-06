@@ -67,9 +67,13 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd inbox [--project P] [--json]        내 계정의 미확인 보드 알림 · 돌아온 카드 · 최근 사람 노트(계정 기기 토큰만,
                                           캐시를 안 쓴다). 처리 흔적(note · pick · amend · finish)이 알림을 저절로 확인한다
   fd inbox ack <id>                       알림 하나를 손으로 확인한다
+  fd agent install [--label L] [--pin] [--dev] [--print]
+                                          fd agent 를 사용자 서비스(macOS launchd · Linux systemd --user)로 건다 - 로그인 ·
+                                          재부팅 뒤 저절로 뜨고, 플러그인 판이 오르면 새 판을 재고 넘어간다(--pin 고정 · --dev 체크아웃)
+  fd agent uninstall                      서비스를 걷는다(정체 · 서버별 상태 · 받는 곳 · 로그는 남긴다)
   fd agent run                            원장 초인종을 이 기기의 받는 세션에 울린다(앞에서 돈다 - 계정 기기 토큰이 있는
-                                          서버 항목마다. 실행 파일이 바뀌면 끝난다 - 다시 띄우기는 손이다)
-  fd agent status                         fd agent 가 도는지 · 서버마다 연결 · 세대 · 미보고 · 미확인 · 세션 수
+                                          서버 항목마다. 실행 파일이 바뀌면 끝난다 - 서비스는 install 로 건다)
+  fd agent status                         fd agent 가 도는지 · 서비스 · 서버마다 연결 · 세대 · 미보고 · 미확인 · 세션 수
   fd parent <item-id> <부모> | <item-id> --none
                                           카드의 부모를 바꾸거나 뗀다(계정 기기 토큰만 - 자식이 있는 부모면 그 뿌리 밑으로 편다)
   fd amend <item-id> --title/--body/--path … --reason <사유>
