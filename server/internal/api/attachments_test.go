@@ -17,6 +17,7 @@ import (
 	"runtime"
 	rtmetrics "runtime/metrics"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +25,9 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/blob"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/screen"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 첨부 표면을 실제 사슬 · 실제 연결(httptest.Server)로 잰다. 스펙 6.3 U-ATT 의 이 카드 몫 성공 기준이 줄마다 여기 단정으로 있다:
@@ -273,7 +276,7 @@ func TestCitingOthersUnreferencedSHA(t *testing.T) {
 	if w.Code != http.StatusCreated && w.Code != http.StatusOK {
 		t.Fatalf("카드 쓰기 %d %s", w.Code, w.Body.String())
 	}
-	if got := w.Header().Get(HeaderAttachmentRefs); got != "added=0; refused="+sha+":unavailable" {
+	if got := w.Header().Get(HeaderAttachmentRefs); got != "added=0; refused=1; first="+sha+":unavailable" {
 		t.Fatalf("결과 머리 %q", got)
 	}
 	if n := e.rawCount("attachment_ref"); n != 0 {
@@ -432,10 +435,13 @@ func TestNonUploadBodiesKeepTheCap(t *testing.T) {
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("1 MiB + 1 판단 %d %s", resp.StatusCode, out)
 	}
-	for _, p := range []string{"/api/v1/attachments/" + strings.Repeat("a", 64) + "/x", "/api/v1/attachments/refs/"} {
-		resp, _ := e.req(t, http.MethodPut, p, e.tokA, strings.NewReader(pad), int64(len(pad)), "Idempotency-Key", "k-"+p)
-		if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK {
-			t.Fatalf("%s 가 상한 넘는 본문을 받았다(%d)", p, resp.StatusCode)
+	// 올리기 처리기에 안 닿는 경로(깊은 마디 · 꼬리 / · 빈 마디)는 유효 멱등 키를 달아도 정확히 413 이다 - 404 · 405 로 지나가지 않는다.
+	sha64 := strings.Repeat("a", 64)
+	for _, p := range []string{"/api/v1/attachments/" + sha64 + "/x", "/api/v1/attachments/refs/", "/api/v1/attachments/" + sha64 + "/",
+		"/api/v1/attachments//" + sha64} {
+		resp, out := e.req(t, http.MethodPut, p, e.tokA, strings.NewReader(pad), int64(len(pad)), "Idempotency-Key", "k-"+p)
+		if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(out, "body_too_large") {
+			t.Errorf("%s: 상한 넘는 본문 = %d %s (want 413 body_too_large)", p, resp.StatusCode, out)
 		}
 	}
 	for _, c := range []struct {
@@ -447,6 +453,11 @@ func TestNonUploadBodiesKeepTheCap(t *testing.T) {
 		{http.MethodPost, "/api/v1/attachments/" + strings.Repeat("a", 64), false},
 		{http.MethodPut, "/api/v1/attachments/", false},
 		{http.MethodPut, "/api/v1/attachments/a/b", false},
+		{http.MethodPut, "/api/v1/attachments/" + strings.Repeat("a", 64) + "/", false},
+		{http.MethodPut, "/api/v1/attachments//" + strings.Repeat("a", 64), false},
+		{http.MethodPut, "//api/v1/attachments/" + strings.Repeat("a", 64), false},
+		{http.MethodPut, "/api/v1/attachments/.", false},
+		{http.MethodPut, "/api/v1/attachments/..", false},
 		{http.MethodPut, "/api/v1/items/a", false},
 		{http.MethodPut, "/api/v1/attachments%2Fa", false},
 	} {
@@ -562,6 +573,34 @@ func TestStalledAndSlowUploadsAreCut(t *testing.T) {
 	}
 }
 
+// 멈춘 송신은 끊긴 뒤 답(408 attachment_timeout, 연결 닫음)을 받는다 - 남은 본문이 작으면 서버가 응답 머리 앞에서 그것을 버리려 읽는데,
+// 본문 읽기 기한을 풀어 두면 그 읽기가 멈춘 송신을 영영 기다려 답도 연결도 안 끝난다.
+func TestStalledUploadIsAnswered(t *testing.T) {
+	oldIdle := uploadIdle
+	uploadIdle = 300 * time.Millisecond
+	t.Cleanup(func() { uploadIdle = oldIdle })
+	e := newAttEnv(t, blob.DefaultLimits)
+	body := pngBody(1000, 7)
+	conn, err := net.Dial("tcp", e.ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "PUT /api/v1/attachments/%s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", hexSHA(body), e.tokA, len(body))
+	if _, err := conn.Write(body[:600]); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("멈춘 송신이 답을 못 받았다(서버가 남은 본문을 기한 없이 기다린다): %v", err)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusRequestTimeout || !strings.Contains(string(out), service.CodeTimeout) || !resp.Close {
+		t.Fatalf("멈춘 송신 %d close=%v %s", resp.StatusCode, resp.Close, out)
+	}
+}
+
 // 드레인 통지는 도는 올리기를 곧바로 끊고 503 attachment_draining 을 낸다(바이트 0).
 func TestDrainCutsUploads(t *testing.T) {
 	e := newAttEnv(t, blob.DefaultLimits)
@@ -640,6 +679,135 @@ func TestUploadStreamsWithoutBuffering(t *testing.T) {
 	}
 }
 
+// 결과 머리는 거절 수와 무관하게 유계다(개수 + 앞 표본) - 커진 머리를 앞단 프록시가 거절하면 이미 커밋된 쓰기가 실패로 보인다. 전체 목록은
+// 복구 길의 JSON 이 낸다.
+func TestAttachmentRefsHeaderIsBounded(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	sess := e.openSessionWith("cc-a", map[string]any{"machine_id": "m-a"}, bearer(e.tokA))
+	var lines []string
+	for i := 0; i < 70; i++ {
+		lines = append(lines, fmt.Sprintf("그림: att:sha256:%064x 없는 것.png", 0xbeef00+i))
+	}
+	w := e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "session_id": sess, "id": "many",
+		"title": "t", "body": strings.Join(lines, "\n")}, bearer(e.tokA))
+	if w.Code != http.StatusCreated && w.Code != http.StatusOK {
+		t.Fatalf("카드 쓰기 %d %s", w.Code, w.Body.String())
+	}
+	got := w.Header().Get(HeaderAttachmentRefs)
+	if !strings.HasPrefix(got, "added=0; refused=70; first=") || strings.Count(got, ":") != AttachmentRefsHeaderSample || len(got) > 512 {
+		t.Fatalf("결과 머리(%d 바이트) %q", len(got), got)
+	}
+	w = e.write(http.MethodPost, "/api/v1/attachments/refs", map[string]any{"project": testProject, "item_id": "many"}, bearer(e.tokA))
+	var res struct {
+		Refused []map[string]string `json:"refused"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || w.Code != http.StatusOK || len(res.Refused) != 70 {
+		t.Fatalf("복구 길의 거절 목록 %d 개 %d %v", len(res.Refused), w.Code, err)
+	}
+	many := make([]store.AttachmentRefusal, 5000)
+	for i := range many {
+		many[i] = store.AttachmentRefusal{SHA: strings.Repeat("f", 64), Code: store.RefOverLimit}
+	}
+	if v := AttachmentRefsHeader(true, 3, many); len(v) > 512 || !strings.Contains(v, "refused=5000") {
+		t.Fatalf("5000 거절의 머리 %d 바이트", len(v))
+	}
+}
+
+// 앞 512 바이트(종류 재기)를 처리기가 먼저 읽은 뒤 본문에 다시 잇는다 - 경계 둘레(511 · 512 · 513 바이트)의 올리기가 HTTP 로 올라가 GET 으로
+// 바이트 그대로 돌아온다(앞 바이트가 빠지거나 두 번 들어가면 크기 · 해시가 어긋난다).
+func TestUploadAroundSniffBoundaryRoundTrips(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	e.seedProject(t)
+	for _, n := range []int{blob.SniffLen - 1, blob.SniffLen, blob.SniffLen + 1} {
+		body := pngBody(n, byte(n))
+		sha := hexSHA(body)
+		if resp, out := e.put(t, e.tokA, body); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("%d 바이트 올리기 %d %s", n, resp.StatusCode, out)
+		}
+		e.cite(t, fmt.Sprintf("edge-%d", n), sha)
+		resp, got := e.req(t, http.MethodGet, "/att/"+sha, e.tokA, nil, 0)
+		if resp.StatusCode != http.StatusOK || got != string(body) {
+			t.Fatalf("%d 바이트 GET %d (%d 바이트 · 같음 %v)", n, resp.StatusCode, len(got), got == string(body))
+		}
+	}
+}
+
+// 드레인 통지 뒤의 새 올리기는 본문 전에 503 attachment_draining 이다 - 이미 올린 바이트의 빠른 200 도 내지 않는다(볼륨 잠금을 곧 놓을
+// 서버가 새 일을 받지 않는다).
+func TestDrainRefusesNewUploads(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	body := pngBody(3000, 9)
+	if resp, _ := e.put(t, e.tokA, body); resp.StatusCode != http.StatusCreated {
+		t.Fatal(resp.StatusCode)
+	}
+	e.srv.Drain()
+	resp, out := e.put(t, e.tokA, body)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(out, service.CodeDraining) {
+		t.Fatalf("드레인 뒤 올리기 %d %s", resp.StatusCode, out)
+	}
+}
+
+// 읽기 기한은 본문이 실제로 끝날 때(EOF)까지다: 선언한 바이트를 다 보냈지만 끝 표시(HTTP/2 END_STREAM)를 안 보내는 송신은 기한에서 끊긴다
+// (408 attachment_timeout) - 선언한 크기에서 기한을 풀면 저장기의 넘침 재기 읽기가 자리를 영영 쥔다.
+func TestUploadDeadlineHoldsUntilEndOfStream(t *testing.T) {
+	oldIdle := uploadIdle
+	uploadIdle = 300 * time.Millisecond
+	t.Cleanup(func() { uploadIdle = oldIdle })
+	e := newAttEnv(t, blob.DefaultLimits)
+	ts := httptest.NewUnstartedServer(e.h)
+	ts.EnableHTTP2 = true
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	body := pngBody(5000, 4)
+	pr := &withheldEnd{b: body, block: make(chan struct{})} // 다 보내고 끝 표시는 안 보낸다
+	t.Cleanup(func() { _ = pr.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r, _ := http.NewRequestWithContext(ctx, http.MethodPut, ts.URL+"/api/v1/attachments/"+hexSHA(body), pr)
+	r.ContentLength = int64(len(body))
+	r.Header.Set("Authorization", "Bearer "+e.tokA)
+	resp, err := ts.Client().Do(r)
+	if err != nil {
+		t.Fatalf("끝 표시 없는 올리기가 기한에서 안 끊겼다: %v", err)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.ProtoMajor != 2 || resp.StatusCode != http.StatusRequestTimeout || !strings.Contains(string(out), service.CodeTimeout) {
+		t.Fatalf("HTTP/%d %d %s", resp.ProtoMajor, resp.StatusCode, out)
+	}
+	waitFor(t, "끊긴 올리기가 자리에서 빠진다", 10*time.Second, func() bool { return e.files(t, "tmp") == 0 && e.files(t, "sha256") == 0 })
+}
+
+// withheldEnd 는 본문 바이트를 다 내준 뒤 끝(EOF)을 block 이 닫힐 때까지 미루는 송신이다. HTTP/2 전송은 선언 길이만큼 읽으면 마지막 조각을
+// 보내기 전에 한 번 더 읽어 끝을 확인하는데, 그 읽기에 (0, nil) 을 한 번 주면 마지막 조각까지 보내고 END_STREAM 없이 다음 읽기에서 선다 -
+// 서버는 선언한 바이트를 다 받고 끝 표시만 못 받는다(끝을 미루기만 하는 파이프는 마지막 조각까지 붙들어 이 갈래에 안 닿는다). Close 가 미룬
+// 끝을 푼다 - 전송은 응답 본문을 닫을 때 요청 본문을 닫고 그 쓰기가 끝나기를 기다린다.
+type withheldEnd struct {
+	b      []byte
+	paused bool
+	block  chan struct{}
+	once   sync.Once
+}
+
+func (w *withheldEnd) Close() error {
+	w.once.Do(func() { close(w.block) })
+	return nil
+}
+
+func (w *withheldEnd) Read(p []byte) (int, error) {
+	if len(w.b) > 0 {
+		n := copy(p, w.b)
+		w.b = w.b[n:]
+		return n, nil
+	}
+	if !w.paused {
+		w.paused = true
+		return 0, nil
+	}
+	<-w.block
+	return 0, io.EOF
+}
+
 func mp4Head() []byte {
 	b := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '2'}
 	return append(b, make([]byte, 40)...)
@@ -653,3 +821,37 @@ func (zeroReader) Read(p []byte) (int, error) {
 }
 
 func jsonBytes(v any) ([]byte, error) { return json.Marshal(v) }
+
+// TestAdminShowsAttachmentUsage 는 관리 화면 설정 표가 첨부 사용량(서로 다른 바이트의 합 - 전체 상한과 맞대는 값)을 보인다는 것이다:
+// 올리기 전 0, 올린 뒤 그 크기다.
+func TestAdminShowsAttachmentUsage(t *testing.T) {
+	e := newAccountEnv(t)
+	att := e.svc.OpenAttachments(context.Background(), t.TempDir(), blob.DefaultLimits)
+	if !att.Health().OK {
+		t.Fatalf("첨부를 못 열었다: %+v", att.Health())
+	}
+	t.Cleanup(att.Close)
+	e.srv.opt.Attachments = att
+	ts := httptest.NewServer(e.h)
+	t.Cleanup(ts.Close)
+	usage := func() string {
+		t.Helper()
+		for _, s := range view[screen.Admin](t, e.page(AdminPath, e.adminCookie)).Settings {
+			if s.Name == "첨부 사용량" {
+				return s.Value
+			}
+		}
+		return "(줄이 없다)"
+	}
+	if got := usage(); got != "0 바이트" {
+		t.Fatalf("올리기 전 사용량 %q - 0 바이트여야 한다", got)
+	}
+	ae := &attEnv{env: e.env, ts: ts, att: att, tokA: e.device("m-admin", e.admin.AccountID)}
+	body := pngBody(70000, 9)
+	if resp, out := ae.put(t, ae.tokA, body); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("PUT %d %s", resp.StatusCode, out)
+	}
+	if got := usage(); got != "70000 바이트" {
+		t.Fatalf("올린 뒤 사용량 %q - 70000 바이트여야 한다", got)
+	}
+}

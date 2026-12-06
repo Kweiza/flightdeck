@@ -754,7 +754,7 @@ run `fd login <server>`.
   name, address and time, and which device the token will attach to (a new device, or replacing an existing one).
 - `/admin` - opens only for an admin's web sign-in (not with an admin's device token). Issue and revoke invite links; change an
   account's role, disable it or issue a password reset link; revoke devices; remove a project (count first, then confirm). Server
-  settings are read-only (the attachment limits and whether attachments are running show here too).
+  settings are read-only (the attachment limits, whether attachments are running and attachment usage show here too).
 
 An issued invite or reset link is shown **once** on the result page. Copy it and hand it to the recipient yourself (the server does
 not send mail yet). If the admin opens that link and submits it, the link is used up, so only copy it. Demoting or disabling an admin
@@ -1311,14 +1311,22 @@ The server side of attaching images, videos and files to card and judgment bodie
 - **Body line.** One line shaped `그림: att:sha256:<64 lowercase hex> original-name.png` (`그림` image · `영상` video · `파일`
   file). Every path that writes a body (MCP, REST, CLI, hooks, screens) reads these lines and makes references - nothing else to
   do. A reference is made only for bytes you uploaded, or bytes a card or judgment you can see already references. The write
-  response header `Fd-Attachment-Refs` reports the result. For lines that did not take, upload the bytes and then refill with
-  `POST /api/v1/attachments/refs` (`{"project", "item_id"}` or `{"judgment_id"}`) - the body is not sent again.
+  response header `Fd-Attachment-Refs` reports the result: `added=<n>`, and when lines did not take
+  `; refused=<k>; first=<sha>:<code>,…` (the first 4 only - the refill below returns every refusal as JSON). The reason codes are
+  `unavailable` (no bytes, or you cannot see them) · `account_required` · `over_limit` (64 per body) · `store_unavailable`
+  (attachments are stopped - the body is still saved). For lines that did not take, upload the bytes (or wait for attachments to run
+  again) and then refill with `POST /api/v1/attachments/refs` (`{"project", "item_id"}` or `{"judgment_id"}`) - the body is not
+  sent again. While attachments are stopped this request is 503.
 - **Who sees them.** Only active accounts (web sign-in, device token). The shared token and no authentication can neither upload
   nor view. The download address is `<server>/att/<sha256>`, and it opens only while you can see a card or judgment that
   references those bytes (even the uploader gets 404 when nothing references them).
 - **Place.** compose uses `~/.flightdeck/attachments` (container `/data/attachments`) - no new volume. The `LEDGER` file at the top
   of the place identifies the ledger that uses it (the same value as the ledger identity in the pre-upgrade dump name).
 - **Limits.** The `FD_ATTACH_*` variables in "Configuration" above. Over one item's limit is 413; over the server total is 507.
+  When only the bytes of an attachment you uploaded were lost, uploading the same file again is accepted even with the server
+  full (it adds nothing). The amount in use is "첨부 사용량" (attachment usage) on `/admin`.
+- **Deadlines.** The body must keep coming within 60 seconds per read and finish within 30 minutes overall - otherwise 408
+  `attachment_timeout`. While the server is going down a new upload is 503 `attachment_draining` (upload again a little later).
 - **Reverse proxy.** With a proxy in front, keep it from collecting the body first and raise its size limit. For nginx:
 
   ```nginx
@@ -1338,18 +1346,19 @@ The server side of attaching images, videos and files to card and judgment bodie
 
 ### When attachments stop
 
-The server stays up and only attachments stop (upload and download answer 503 `attachment_store_unavailable`). The reason is in
-one ERROR line of the server log. The server does not fix `LEDGER` by itself - recording another ledger's bytes as this ledger's
-would mix in someone else's attachments.
+The server stays up and only attachments stop (upload and download answer 503 `attachment_store_unavailable`; references in body
+writes are refused as `store_unavailable` and the body is saved). The reason is in one ERROR line of the server log. The server
+does not fix `LEDGER` by itself - recording another ledger's bytes as this ledger's would mix in someone else's attachments. After
+fixing, restart the server (only `attachment_store_locked` clears by itself - the server retries every 5 seconds).
 
 | Reason code | Meaning | Fix |
 |---|---|---|
 | `attachment_store_mismatch` | `LEDGER` belongs to another ledger | Another ledger's place is mounted, or the ledger was restored to another cluster or another database name. Mount the right place. If the bytes are this ledger's, stop the server, write the "this ledger is …" value from the ERROR line as one line into `LEDGER`, then start it |
-| `attachment_store_unmarked` | Not empty and no `LEDGER` | Nobody knows which ledger the bytes belong to. If they are this ledger's, write `LEDGER` as above; otherwise mount an empty place |
-| `attachment_store_empty` | The ledger has attachment rows but the place is empty | The volume is not mounted - check the mount and `FD_ATTACH_DIR`. If you accept the bytes are lost, write `LEDGER` into the empty place and start (lost attachments are 404, and uploading the same file again fills them back) |
-| `attachment_store_locked` | Another process holds the same place | Two servers use the same place. Stop one |
+| `attachment_store_unmarked` | Not empty and no `LEDGER` | Nobody knows which ledger the bytes belong to. If they are this ledger's, write the "this ledger is …" value from the ERROR line into `LEDGER`; otherwise mount an empty place |
+| `attachment_store_empty` | The ledger has attachment rows but the place is empty | The volume is not mounted - check the mount and `FD_ATTACH_DIR`. If you accept the bytes are lost, write the "this ledger is …" value from the ERROR line into `LEDGER` in the empty place and start (lost attachments are 404, and uploading the same file again fills them back) |
+| `attachment_store_locked` | Another process holds the same place | Two servers use the same place. Stop one - the other takes the place again within 5 seconds (no restart needed) |
 | `attachment_store_unsupported` | This platform has no file locks | Run on Linux or macOS |
-| `attachment_store_io` | Could not create or read the place, or could not read the ledger identity | Check the place's permissions (`FD_UID`) and the disk |
+| `attachment_store_io` | Could not create or read the place, could not read the ledger identity, or the file lock call failed | Check the place's permissions (`FD_UID`), the disk and the file system (does it support locks) |
 
 ### Attachment backup and restore
 

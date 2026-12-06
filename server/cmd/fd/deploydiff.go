@@ -523,6 +523,19 @@ var deployLedgerEnv = map[string][]string{
 	"flightdeck": {"FD_ATTACH_DIR", "FD_DB", "FD_LEDGER", "PGPASSFILE"},
 }
 
+// deployEnvIntroduced 는 서비스마다 「이 판들에서 처음 실린 원장 환경 키」와 그 키의 compose 고정값이다. 도는 컨테이너(옛 판)에 그 키가
+// 없고 다음 렌더가 꼭 그 값이면 같다고 친다 - 그 키를 처음 싣는 갱신이 맞대기에서 서지 않게. 값이 다르거나 도는 쪽에도 있으면 그대로 맞댄다.
+// FD_ATTACH_DIR 의 값은 이미 묶인 /data 아래라 그 자리는 /data 마운트 맞대기가 진다(마운트가 바뀌면 거기서 선다).
+var deployEnvIntroduced = map[string]map[string]string{
+	"flightdeck": {"FD_ATTACH_DIR": "/data/attachments"},
+}
+
+// envIntroduced 는 도는 쪽에 없는 키 k 를 다음 렌더가 처음 싣는 고정값(b)으로 들이는가다. 순수 함수다.
+func envIntroduced(svc, k string, inRunning bool, next string) bool {
+	want, ok := deployEnvIntroduced[svc][k]
+	return ok && !inRunning && next == want
+}
+
 type inspectedContainer struct {
 	Config struct {
 		Env    []string          `json:"Env"`
@@ -707,7 +720,7 @@ func deployDiff(running []inspectedContainer, next renderedDeploy) []string {
 		for _, k := range unionKeys(was.env, will.env) {
 			a, inA := was.env[k]
 			b, inB := will.env[k]
-			if a != b || inA != inB {
+			if (a != b || inA != inB) && !(inB && envIntroduced(svc, k, inA, b)) {
 				diffs = append(diffs, svc+": 환경 "+k)
 			}
 		}

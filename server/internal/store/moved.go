@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/kweiza/flightdeck/internal/durable"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/durable"
 	"github.com/kweiza/flightdeck/internal/shellq"
 	"github.com/kweiza/flightdeck/internal/store/pg"
 )

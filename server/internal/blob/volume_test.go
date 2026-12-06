@@ -6,12 +6,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kweiza/flightdeck/internal/durable"
 )
 
 func shaOf(b []byte) string {
@@ -119,7 +123,8 @@ func TestPutReplacesExistingWithVerifiedBytes(t *testing.T) {
 	}
 }
 
-func TestPutDropsQuarantinedCopy(t *testing.T) {
+// Put 은 격리본을 안 건드린다 - 행이 안 서는 올리기(철회 · 용량)가 복구본을 앗지 않게. 행 커밋이 확정된 뒤 DropOrphans 가 지운다.
+func TestPutKeepsQuarantinedCopyUntilDropOrphans(t *testing.T) {
 	v, dir := openTest(t)
 	body := []byte("orphaned once")
 	sha := shaOf(body)
@@ -129,8 +134,146 @@ func TestPutDropsQuarantinedCopy(t *testing.T) {
 	if err := v.Put(context.Background(), sha, bytes.NewReader(body), int64(len(body))); err != nil {
 		t.Fatal(err)
 	}
+	if n := dirCount(t, filepath.Join(dir, "orphan")); n != 1 {
+		t.Fatalf("Put 이 격리본을 건드렸다(남은 %d 개)", n)
+	}
+	if err := v.DropOrphans(sha); err != nil {
+		t.Fatal(err)
+	}
 	if n := dirCount(t, filepath.Join(dir, "orphan")); n != 0 {
-		t.Fatalf("격리본 %d 개가 남았다", n)
+		t.Fatalf("DropOrphans 뒤 격리본 %d 개가 남았다", n)
+	}
+}
+
+// shaPair 는 sha 의 앞 두 글자(첫 디렉토리)가 같고 둘째 디렉토리가 다른 두 본문이다.
+func shaPair(t *testing.T, tag string) ([]byte, []byte) {
+	t.Helper()
+	first := []byte(tag + "-0")
+	for i := 1; i < 100000; i++ {
+		b := []byte(fmt.Sprintf("%s-%d", tag, i))
+		if s, f := shaOf(b), shaOf(first); s[:2] == f[:2] && s[2:4] != f[2:4] {
+			return first, b
+		}
+	}
+	t.Fatal("짝을 못 찾았다")
+	return nil, nil
+}
+
+// 「디렉토리가 있다」는 「그 이름이 부모에 굳었다」가 아니다: 부모 fsync 가 실패한 디렉토리는 다음 올리기가 부모를 다시 굳힌 뒤에만 쓴다(남의
+// 올리기가 막 만들고 아직 못 굳힌 디렉토리도 같은 갈래다 - 확인은 굳힘이 성공한 뒤에만 적는다).
+func TestPutResyncsParentAfterFailedSync(t *testing.T) {
+	v, _ := openTest(t)
+	base := filepath.Join(v.Root(), "sha256")
+	one, two := shaPair(t, "resync")
+	var calls []string
+	failed := false
+	syncDir = func(p string) error {
+		calls = append(calls, p)
+		if p == base && !failed {
+			failed = true
+			return errors.New("꾸민 fsync 실패")
+		}
+		return durable.SyncDir(p)
+	}
+	t.Cleanup(func() { syncDir = durable.SyncDir })
+	if err := v.Put(context.Background(), shaOf(one), bytes.NewReader(one), int64(len(one))); err == nil {
+		t.Fatal("부모 fsync 실패를 삼켰다")
+	}
+	if _, err := v.Stat(shaOf(one)); !errors.Is(err, ErrNotFound) {
+		t.Fatal("부모를 못 굳힌 디렉토리에 바이트를 놓았다")
+	}
+	calls = nil
+	if err := v.Put(context.Background(), shaOf(two), bytes.NewReader(two), int64(len(two))); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(calls, base) {
+		t.Fatalf("이미 보이는(굳힘 실패한) 디렉토리를 부모를 다시 굳히지 않고 썼다: %v", calls)
+	}
+	calls = nil
+	if err := v.Put(context.Background(), shaOf(one), bytes.NewReader(one), int64(len(one))); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(calls, base) {
+		t.Fatalf("굳힘을 확인한 디렉토리의 부모를 또 굳혔다: %v", calls)
+	}
+}
+
+// Walk 는 제자리를 한 번 훑는다: 디렉토리마다 한 번 읽고, 이름 차례로 많아야 batch 개씩 넘기며, 묶음 사이에 취소를 본다.
+func TestWalkOnePassBatchesAndCancel(t *testing.T) {
+	v, dir := openTest(t)
+	var want []string
+	dirs := map[string]bool{}
+	for i := 0; i < 7; i++ {
+		b := []byte(fmt.Sprintf("walk-%d", i))
+		s := shaOf(b)
+		if err := v.Put(context.Background(), s, bytes.NewReader(b), int64(len(b))); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, s)
+		dirs[s[:2]], dirs[s[:2]+"/"+s[2:4]] = true, true
+	}
+	slices.Sort(want)
+	// 꼴이 아닌 이름 · 제자리가 아닌 파일은 건너뛴다.
+	if err := writeFile(filepath.Join(dir, "sha256", want[0][:2], want[0][2:4], "README"), []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(filepath.Join(dir, "sha256", want[0][:2], want[0][2:4], strings.Repeat("f", 64)), []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	readDir = func(p string) ([]os.DirEntry, error) { reads++; return os.ReadDir(p) }
+	t.Cleanup(func() { readDir = os.ReadDir })
+	var got []string
+	err := v.Walk(context.Background(), 3, func(b []string) error {
+		if len(b) > 3 {
+			t.Errorf("묶음 %d 개(상한 3)", len(b))
+		}
+		got = append(got, b...)
+		return nil
+	})
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("Walk = %v, %v; want %v", got, err, want)
+	}
+	if reads != 1+len(dirs) {
+		t.Fatalf("디렉토리 읽기 %d 번(한 번 훑기면 %d)", reads, 1+len(dirs))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	err = v.Walk(ctx, 2, func([]string) error { calls++; cancel(); return nil })
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("묶음 사이 취소 = %v (묶음 %d 번)", err, calls)
+	}
+	// 묶음이 하나도 차지 않아도 디렉토리마다 취소를 본다 - 취소된 훑기는 남은 디렉토리를 읽지 않는다.
+	reads, calls = 0, 0
+	err = v.Walk(ctx, 100, func([]string) error { calls++; return nil })
+	if !errors.Is(err, context.Canceled) || calls != 0 || reads > 2 {
+		t.Fatalf("취소된 훑기 = %v (묶음 %d 번 · 디렉토리 읽기 %d 번)", err, calls, reads)
+	}
+	// 한 디렉토리 안에서도 묶음을 넘기기 전마다 취소를 본다.
+	dense, ddir := openTest(t)
+	leaf := filepath.Join(ddir, "sha256", "ab", "cd")
+	if err := os.MkdirAll(leaf, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := writeFile(filepath.Join(leaf, fmt.Sprintf("abcd%060x", i)), []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dctx, dcancel := context.WithCancel(context.Background())
+	calls = 0
+	err = dense.Walk(dctx, 2, func([]string) error { calls++; dcancel(); return nil })
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("한 디렉토리 안 묶음 사이 취소 = %v (묶음 %d 번)", err, calls)
+	}
+}
+
+// 잠금 호출의 실제 오류(ENOLCK · ENOTSUP · EIO)는 「남이 쥐었다」가 아니다 - 처방이 「서버 하나를 멈춘다」로 엉뚱해진다.
+func TestOpenVolumeLockErrorIsIO(t *testing.T) {
+	tryLock = func(*os.File) (bool, error) { return false, errors.New("꾸민 잠금 오류") }
+	t.Cleanup(func() { tryLock = filelockTryLock })
+	if _, err := OpenVolume(t.TempDir(), "ledger-a", noRows); codeOf(err) != CodeIO {
+		t.Fatalf("잠금 오류 = %v, want %s", err, CodeIO)
 	}
 }
 
@@ -169,8 +312,8 @@ func TestOpenVolumeMarker(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, "sha256", "ab"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := OpenVolume(dir, "ledger-a", noRows); codeOf(err) != CodeUnmarked {
-			t.Fatalf("err = %v, want %s", err, CodeUnmarked)
+		if _, err := OpenVolume(dir, "ledger-a", noRows); codeOf(err) != CodeUnmarked || !strings.Contains(err.Error(), "이 원장은 ledger-a") {
+			t.Fatalf("err = %v, want %s(고칠 때 적을 원장 식별을 싣는다)", err, CodeUnmarked)
 		}
 		if _, err := os.Stat(filepath.Join(dir, LedgerFile)); err == nil {
 			t.Fatal("남의 자리에 표지를 적었다")
@@ -179,8 +322,8 @@ func TestOpenVolumeMarker(t *testing.T) {
 	t.Run("원장에 행이 있는데 자리가 비면 안 연다", func(t *testing.T) {
 		dir := t.TempDir()
 		_, err := OpenVolume(dir, "ledger-a", func() (bool, error) { return true, nil })
-		if codeOf(err) != CodeEmpty {
-			t.Fatalf("err = %v, want %s", err, CodeEmpty)
+		if codeOf(err) != CodeEmpty || !strings.Contains(err.Error(), "이 원장은 ledger-a") {
+			t.Fatalf("err = %v, want %s(고칠 때 적을 원장 식별을 싣는다)", err, CodeEmpty)
 		}
 		if _, err := os.Stat(filepath.Join(dir, LedgerFile)); err == nil {
 			t.Fatal("볼륨이 안 붙은 자리를 이 원장 것으로 적었다")
@@ -276,9 +419,47 @@ func TestQuarantineRestoreDrop(t *testing.T) {
 	if n := dirCount(t, filepath.Join(dir, "orphan")); n != 0 {
 		t.Fatalf("격리본 %d 개가 남았다", n)
 	}
-	list, err := v.List("", 10)
-	if err != nil || len(list) != 1 || list[0] != sha {
-		t.Fatalf("List = %v, %v", list, err)
+	var list []string
+	if err := v.Walk(context.Background(), 10, func(b []string) error { list = append(list, b...); return nil }); err != nil ||
+		len(list) != 1 || list[0] != sha {
+		t.Fatalf("Walk = %v, %v", list, err)
+	}
+}
+
+// 제자리 파일이 있어도 해시가 맞을 때만 격리본을 버린다 - 부분 복원으로 깨진 제자리는 검증된 격리본으로 바꾼다(정상본을 잃지 않는다).
+func TestRestoreOrphanReplacesCorruptInPlace(t *testing.T) {
+	v, dir := openTest(t)
+	body := []byte("the good bytes")
+	sha := shaOf(body)
+	if err := v.Put(context.Background(), sha, bytes.NewReader(body), int64(len(body))); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Quarantine(sha, time.Unix(100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(v.path(sha), []byte("partial")); err != nil {
+		t.Fatal(err)
+	}
+	orph, _ := v.Orphans()
+	if ok, err := v.RestoreOrphan(orph[0]); err != nil || !ok {
+		t.Fatalf("깨진 제자리에서 RestoreOrphan = %v, %v; want 되돌림", ok, err)
+	}
+	if got, _ := os.ReadFile(v.path(sha)); !bytes.Equal(got, body) {
+		t.Fatalf("깨진 제자리를 남기고 정상 격리본을 버렸다: %q", got)
+	}
+	if n := dirCount(t, filepath.Join(dir, "orphan")); n != 0 {
+		t.Fatalf("격리본 %d 개가 남았다", n)
+	}
+	// 제자리가 맞으면 격리본만 버린다.
+	if err := writeFile(filepath.Join(dir, "orphan", sha+"-200"), body); err != nil {
+		t.Fatal(err)
+	}
+	orph, _ = v.Orphans()
+	if ok, err := v.RestoreOrphan(orph[0]); err != nil || ok {
+		t.Fatalf("맞는 제자리에서 RestoreOrphan = %v, %v; want 격리본만 버림", ok, err)
+	}
+	if n := dirCount(t, filepath.Join(dir, "orphan")); n != 0 {
+		t.Fatal("맞는 제자리인데 격리본이 남았다")
 	}
 }
 
@@ -333,3 +514,6 @@ func TestDeleteAndOpenMissing(t *testing.T) {
 }
 
 func writeFile(p string, b []byte) error { return os.WriteFile(p, b, 0o600) }
+
+// filelockTryLock 은 tryLock 의 운영 값이다(시험이 바꾼 뒤 되돌린다).
+var filelockTryLock = tryLock

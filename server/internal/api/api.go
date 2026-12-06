@@ -259,10 +259,13 @@ func (s *server) resolveRoute(r *http.Request) string {
 //
 // ★ 허브에도 드레인을 표시한다(Hub.Drain) - 열린 스트림은 끝 표시를 받고(select 에 앉은 처리기는 그 신호로, 쓰기에서 막힌 처리기는 관문이
 // 당긴 기한으로 나온다), 그 뒤의 등록 · 승격은 머리 전에 503 이다.
+// ★ 첨부에도 드레인을 표시한다(service.Attachments.Drain) - 그 뒤 새 올리기는 본문 전에 503 attachment_draining 이고, 진행 중인 올리기는
+// 끝까지 간다(볼륨 잠금은 그것들이 끝난 뒤 Close 가 푼다).
 func (s *server) Drain() {
 	s.drainOnce.Do(func() {
 		close(s.draining)
 		s.hub.Drain()
+		s.opt.Attachments.Drain()
 	})
 }
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -136,19 +137,28 @@ func ParseSize(s string) (int64, error) {
 		}
 	}
 	u = strings.TrimSpace(u)
-	if u == "" || strings.HasPrefix(u, "-") || strings.HasPrefix(u, "+") {
+	// 십진 숫자(소수점 하나까지)만 받는다 - ParseFloat 는 NaN · Inf · 16진 · 지수 꼴도 받는데, NaN 은 아래 범위 비교를 모두 지나 정수 변환이
+	// 플랫폼마다 다른 값이 된다(못 읽는 값이 조용히 기동을 지난다).
+	if !sizeRE.MatchString(u) {
 		return 0, fmt.Errorf("크기 꼴이 아니다(예: 20GiB · 200MiB · 1048576)")
 	}
 	f, err := strconv.ParseFloat(u, 64)
-	if err != nil || f < 0 {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
 		return 0, fmt.Errorf("크기 꼴이 아니다(예: 20GiB · 200MiB · 1048576)")
 	}
 	v := f * float64(mult)
 	if v >= 1<<62 {
 		return 0, fmt.Errorf("크기가 너무 크다")
 	}
-	return int64(v), nil
+	n := int64(v)
+	if n < 0 || n >= 1<<62 {
+		return 0, fmt.Errorf("크기가 범위 밖이다")
+	}
+	return n, nil
 }
+
+// sizeRE 는 ParseSize 가 받는 숫자 꼴이다(접미를 뗀 뒤).
+var sizeRE = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 
 func clip(s string, n int) string {
 	r := []rune(s)

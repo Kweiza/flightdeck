@@ -10,9 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -34,16 +34,26 @@ import (
 type Volume struct {
 	root string
 	lock *os.File
+	// dirs 는 이름이 부모에 굳은 것(부모 fsync 성공)을 이 볼륨에서 확인한 디렉토리다 - 이미 보이는 디렉토리도 여기 없으면 부모를 다시
+	// 굳힌 뒤에 쓴다(남의 올리기가 막 만들고 아직 못 굳힌 디렉토리 · 부모 fsync 가 실패한 디렉토리에 바이트를 놓고 201 을 내지 않게).
+	dirs sync.Map
 }
+
+// 시험의 끼움 자리다(운영은 그대로 - 같은 꾸러미 시험만 바꾼다): 디렉토리 굳히기 · 디렉토리 읽기 · 볼륨 잠금.
+var (
+	syncDir = durable.SyncDir
+	readDir = os.ReadDir
+	tryLock = filelock.TryLock
+)
 
 // 볼륨을 못 연 갈래의 코드다(/healthz 의 attachments.code · 503 attachment_store_unavailable 의 까닭). 서버는 뜨고 첨부만 멈춘다.
 const (
-	CodeLocked      = "attachment_store_locked"      // 다른 프로세스가 같은 자리의 볼륨 잠금을 쥐었다
+	CodeLocked      = "attachment_store_locked"      // 다른 프로세스가 같은 자리의 볼륨 잠금을 쥐었다(잠금 호출의 실제 오류는 CodeIO)
 	CodeUnsupported = "attachment_store_unsupported" // 이 플랫폼은 파일 잠금이 없다 - 잠금 없는 볼륨은 안 연다
 	CodeMismatch    = "attachment_store_mismatch"    // LEDGER 가 다른 원장의 것이다
 	CodeUnmarked    = "attachment_store_unmarked"    // LEDGER 없이 비어 있지 않다
 	CodeEmpty       = "attachment_store_empty"       // 원장에 첨부 행이 있는데 자리가 비었다(볼륨이 안 붙은 기동)
-	CodeIO          = "attachment_store_io"          // 자리를 만들거나 읽지 못했다
+	CodeIO          = "attachment_store_io"          // 자리를 만들거나 읽지 못했다 · 볼륨 잠금 호출이 실패했다
 )
 
 // OpenError 는 볼륨을 못 연 까닭이다. Code 는 위 상수 가운데 하나다.
@@ -80,13 +90,16 @@ func OpenVolume(root, ledgerID string, hasRows func() (bool, error)) (*Volume, e
 	if err != nil {
 		return nil, &OpenError{Code: CodeIO, Err: fmt.Errorf("볼륨 잠금 파일을 못 열었다: %w", err)}
 	}
-	ok, err := filelock.TryLock(lf)
-	if err != nil || !ok {
+	// 「남이 쥐었다」(ok 거짓)와 잠금 호출의 실제 오류(ENOLCK · ENOTSUP · EIO)를 가른다 - 앞은 서버가 둘이라는 뜻이고(기다리면 풀린다),
+	// 뒤는 자리 · 파일 시스템을 고칠 일이다.
+	ok, err := tryLock(lf)
+	switch {
+	case err != nil:
 		_ = lf.Close()
-		if err == nil {
-			err = errors.New("다른 프로세스가 이 첨부 자리를 쥐고 있다")
-		}
-		return nil, &OpenError{Code: CodeLocked, Err: err}
+		return nil, &OpenError{Code: CodeIO, Err: fmt.Errorf("볼륨 잠금을 못 걸었다: %w", err)}
+	case !ok:
+		_ = lf.Close()
+		return nil, &OpenError{Code: CodeLocked, Err: errors.New("다른 프로세스가 이 첨부 자리를 쥐고 있다")}
 	}
 	v := &Volume{root: real, lock: lf}
 	if err := v.claim(ledgerID, hasRows); err != nil {
@@ -94,7 +107,7 @@ func OpenVolume(root, ledgerID string, hasRows func() (bool, error)) (*Volume, e
 		return nil, err
 	}
 	for _, d := range []string{"sha256", "tmp", "orphan"} {
-		if err := mkdirSynced(real, filepath.Join(real, d)); err != nil {
+		if err := v.ensureDir(real, filepath.Join(real, d)); err != nil {
 			v.Close()
 			return nil, &OpenError{Code: CodeIO, Err: err}
 		}
@@ -120,7 +133,7 @@ func (v *Volume) claim(ledgerID string, hasRows func() (bool, error)) error {
 	}
 	for _, e := range ents {
 		if e.Name() != ".lock" && !strings.HasPrefix(e.Name(), ".LEDGER-") {
-			return &OpenError{Code: CodeUnmarked, Err: errors.New("표지 없이 비어 있지 않다 - 어느 원장의 바이트인지 모른다")}
+			return &OpenError{Code: CodeUnmarked, Err: fmt.Errorf("표지 없이 비어 있지 않다 - 어느 원장의 바이트인지 모른다(이 원장은 %s)", ledgerID)}
 		}
 	}
 	rows, err := hasRows()
@@ -128,7 +141,7 @@ func (v *Volume) claim(ledgerID string, hasRows func() (bool, error)) error {
 		return &OpenError{Code: CodeIO, Err: fmt.Errorf("원장의 첨부 행을 못 셌다: %w", err)}
 	}
 	if rows {
-		return &OpenError{Code: CodeEmpty, Err: errors.New("원장에 첨부 행이 있는데 자리가 비었다 - 볼륨이 안 붙었거나 다른 자리다")}
+		return &OpenError{Code: CodeEmpty, Err: fmt.Errorf("원장에 첨부 행이 있는데 자리가 비었다 - 볼륨이 안 붙었거나 다른 자리다(이 원장은 %s)", ledgerID)}
 	}
 	return writeMarker(v.root, ledgerID)
 }
@@ -154,7 +167,7 @@ func writeMarker(root, id string) error {
 	if err := os.Link(tmp.Name(), filepath.Join(root, LedgerFile)); err != nil {
 		return &OpenError{Code: CodeIO, Err: fmt.Errorf("표지를 못 붙였다: %w", err)}
 	}
-	if err := durable.SyncDir(root); err != nil {
+	if err := syncDir(root); err != nil {
 		return &OpenError{Code: CodeIO, Err: err}
 	}
 	return nil
@@ -182,7 +195,8 @@ const copyBuf = 256 << 10
 
 // Put 은 Store.Put 이다. 본문을 tmp 로 흘리며 크기 · 해시를 재고, 맞을 때만 fsync → 제자리 rename → 부모 디렉토리 fsync 를 한다. 이미 같은
 // 자리에 파일이 있어도 믿지 않고 방금 검증한 tmp 로 갈음한다(같은 내용이라 열린 읽기는 옛 inode 로 끝까지 간다). 실패하면 tmp 를 지우고
-// 자리 변화 0 이다. 끝나면 같은 sha 의 격리본을 지운다.
+// 자리 변화 0 이다. 같은 sha 의 격리본은 건드리지 않는다 - 행 커밋이 확정된 뒤에 부른 쪽이 DropOrphans 로 지운다(행이 안 서면 격리본이
+// 그대로 복구본으로 남는다).
 func (v *Volume) Put(ctx context.Context, sha string, r io.Reader, size int64) error {
 	if !ValidSHA(sha) {
 		return ErrBadSHA
@@ -220,17 +234,14 @@ func (v *Volume) Put(ctx context.Context, sha string, r io.Reader, size int64) e
 		return spaceErr(err)
 	}
 	dst := v.path(sha)
-	if err := mkdirSynced(filepath.Join(v.root, "sha256"), filepath.Dir(dst)); err != nil {
+	if err := v.ensureDir(filepath.Join(v.root, "sha256"), filepath.Dir(dst)); err != nil {
 		return spaceErr(err)
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		return spaceErr(err)
 	}
 	placed = true
-	if err := durable.SyncDir(filepath.Dir(dst)); err != nil {
-		return err
-	}
-	return v.dropOrphans(sha)
+	return syncDir(filepath.Dir(dst))
 }
 
 // spaceErr 는 디스크 참을 ErrNoSpace 로 옮긴다.
@@ -241,21 +252,31 @@ func spaceErr(err error) error {
 	return err
 }
 
-// mkdirSynced 는 dir 까지 없는 디렉토리를 만들고, 새로 만든 디렉토리마다 그 부모를 fsync 한다. base 는 이미 있는 위쪽이다.
-func mkdirSynced(base, dir string) error {
-	if _, err := os.Stat(dir); err == nil {
+// ensureDir 는 base 아래 dir 까지 디렉토리를 만들고, 각 디렉토리의 이름이 부모에 굳었음(부모 fsync 성공)을 확인한 뒤에만 돌아온다. 이미
+// 있는 디렉토리도 이 볼륨이 굳힘을 확인한 적이 없으면 부모를 다시 굳힌다 - 「있다」는 「굳었다」가 아니다(다른 올리기가 막 만들고 아직 못
+// 굳혔거나, 그 fsync 가 실패했다). 확인은 디렉토리마다 한 번이고 성공한 뒤에만 적는다. base 는 이미 굳은 위쪽이다.
+func (v *Volume) ensureDir(base, dir string) error {
+	if dir == base {
+		return nil
+	}
+	if _, ok := v.dirs.Load(dir); ok {
 		return nil
 	}
 	parent := filepath.Dir(dir)
-	if dir != base && parent != dir {
-		if err := mkdirSynced(base, parent); err != nil {
-			return err
-		}
+	if parent == dir {
+		return fmt.Errorf("%s 는 첨부 자리 %s 아래가 아니다", dir, base)
+	}
+	if err := v.ensureDir(base, parent); err != nil {
+		return err
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	return durable.SyncDir(parent)
+	if err := syncDir(parent); err != nil {
+		return err
+	}
+	v.dirs.Store(dir, struct{}{})
+	return nil
 }
 
 // Open 은 Store.Open 이다. 일반 파일만 연다.
@@ -311,7 +332,7 @@ func (v *Volume) Delete(sha string) error {
 		}
 		return err
 	}
-	return durable.SyncDir(filepath.Dir(p))
+	return syncDir(filepath.Dir(p))
 }
 
 // SweepTmp 는 tmp 에서 olderThan 보다 오래된 파일을 지운다(죽은 프로세스가 남긴 올리기). 나이로만 지운다 - 도는 올리기의 tmp 는 그
@@ -335,27 +356,63 @@ func (v *Volume) SweepTmp(now time.Time, olderThan time.Duration) (int, error) {
 	return n, nil
 }
 
-// List 는 제자리의 바이트 sha 를 정렬해 많아야 limit 개 낸다(after 보다 큰 것부터 - 쪽 넘기기). 꼴이 아닌 이름은 건너뛴다.
-func (v *Volume) List(after string, limit int) ([]string, error) {
-	var out []string
-	err := filepath.WalkDir(filepath.Join(v.root, "sha256"), func(p string, d fs.DirEntry, err error) error {
+// Walk 는 제자리 바이트의 sha 를 이름 차례로 **한 번** 훑으며 많아야 batch 개씩 fn 에 넘긴다. 디렉토리마다 한 번만 읽으므로 메모리는
+// 디렉토리 하나와 묶음 하나다. 묶음을 넘기기 전 · 디렉토리마다 ctx 를 본다 - 취소되면 ctx.Err() 로 돌아온다. fn 이 받은 조각은 다음 묶음에
+// 다시 쓰인다(붙들지 않는다). 꼴이 아닌 이름 · 제자리가 아닌 파일은 건너뛴다.
+func (v *Volume) Walk(ctx context.Context, batch int, fn func([]string) error) error {
+	if batch < 1 {
+		batch = 1
+	}
+	base := filepath.Join(v.root, "sha256")
+	buf := make([]string, 0, batch)
+	flush := func() error {
+		if len(buf) == 0 {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := fn(buf)
+		buf = buf[:0]
+		return err
+	}
+	top, err := readDir(base)
+	if err != nil {
+		return err
+	}
+	for _, a := range top {
+		if !a.IsDir() || len(a.Name()) != 2 {
+			continue
+		}
+		mid, err := readDir(filepath.Join(base, a.Name()))
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			return nil
+		for _, b := range mid {
+			if !b.IsDir() || len(b.Name()) != 2 {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			leaf, err := readDir(filepath.Join(base, a.Name(), b.Name()))
+			if err != nil {
+				return err
+			}
+			for _, e := range leaf {
+				name := e.Name()
+				if !ValidSHA(name) || !e.Type().IsRegular() || name[0:2] != a.Name() || name[2:4] != b.Name() {
+					continue
+				}
+				if buf = append(buf, name); len(buf) == batch {
+					if err := flush(); err != nil {
+						return err
+					}
+				}
+			}
 		}
-		name := d.Name()
-		if ValidSHA(name) && d.Type().IsRegular() && name > after && p == v.path(name) {
-			out = append(out, name)
-		}
-		return nil
-	})
-	sort.Strings(out)
-	if len(out) > limit {
-		out = out[:limit]
 	}
-	return out, err
+	return flush()
 }
 
 // Orphan 은 격리본 하나다.
@@ -379,10 +436,10 @@ func (v *Volume) Quarantine(sha string, at time.Time) error {
 		}
 		return err
 	}
-	if err := durable.SyncDir(filepath.Dir(dst)); err != nil {
+	if err := syncDir(filepath.Dir(dst)); err != nil {
 		return err
 	}
-	return durable.SyncDir(filepath.Dir(src))
+	return syncDir(filepath.Dir(src))
 }
 
 // Orphans 는 격리본 목록이다(꼴이 아닌 이름은 건너뛴다).
@@ -413,11 +470,19 @@ func (v *Volume) DropOrphan(o Orphan) error {
 }
 
 // RestoreOrphan 은 원장에 행이 다시 생긴 격리본을 제자리로 되돌린다. 해시를 다시 재고 맞을 때만이다 - 틀린 격리본은 지운다(그 sha 의 다음
-// 올리기가 메운다). 제자리에 이미 파일이 있으면 격리본만 지운다. 되돌렸는가를 낸다.
+// 올리기가 메운다). 제자리에 이미 파일이 있으면 그 해시가 맞을 때만 격리본을 버리고, 틀리면(부분 복원 · 손상) 검증된 격리본으로 바꾼다 -
+// 정상본을 버리고 손상본을 남기지 않는다. 되돌렸는가(제자리를 격리본으로 채웠는가)를 낸다.
 func (v *Volume) RestoreOrphan(o Orphan) (bool, error) {
 	src := filepath.Join(v.root, "orphan", o.name)
+	dst := v.path(o.SHA)
 	if _, err := v.Stat(o.SHA); err == nil {
-		return false, v.DropOrphan(o)
+		good, err := fileHashIs(dst, o.SHA)
+		if err != nil {
+			return false, err
+		}
+		if good {
+			return false, v.DropOrphan(o)
+		}
 	}
 	ok, err := fileHashIs(src, o.SHA)
 	if err != nil {
@@ -426,21 +491,24 @@ func (v *Volume) RestoreOrphan(o Orphan) (bool, error) {
 	if !ok {
 		return false, v.DropOrphan(o)
 	}
-	dst := v.path(o.SHA)
-	if err := mkdirSynced(filepath.Join(v.root, "sha256"), filepath.Dir(dst)); err != nil {
+	if err := v.ensureDir(filepath.Join(v.root, "sha256"), filepath.Dir(dst)); err != nil {
 		return false, err
 	}
 	if err := os.Rename(src, dst); err != nil {
 		return false, err
 	}
-	if err := durable.SyncDir(filepath.Dir(dst)); err != nil {
+	if err := syncDir(filepath.Dir(dst)); err != nil {
 		return true, err
 	}
-	return true, durable.SyncDir(filepath.Dir(src))
+	return true, syncDir(filepath.Dir(src))
 }
 
-// dropOrphans 는 sha 의 격리본을 모두 지운다(방금 검증한 바이트가 제자리에 섰다).
-func (v *Volume) dropOrphans(sha string) error {
+// DropOrphans 는 sha 의 격리본을 모두 지운다. 그 sha 의 행 커밋이 확정되고 검증된 바이트가 제자리에 선 뒤에만 부른다(Put 은 안 지운다 -
+// 행이 안 서는 올리기가 복구본을 앗지 않게).
+func (v *Volume) DropOrphans(sha string) error {
+	if !ValidSHA(sha) {
+		return ErrBadSHA
+	}
 	matches, err := filepath.Glob(filepath.Join(v.root, "orphan", sha+"-*"))
 	if err != nil {
 		return err

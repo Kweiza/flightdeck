@@ -29,6 +29,7 @@ import (
 
 	_ "modernc.org/sqlite" // 순수 Go 드라이버. CGO_ENABLED=0 에서 돌아야 한다
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store/pg"
 )
@@ -151,11 +152,26 @@ type Store struct {
 	// commitFault 는 시험의 끼움 자리다: 커밋이 **성공한 뒤** 불려 오류를 내면 그 커밋을 「보냈는데 답을 못 받았다」로 꾸민다(운영은 nil).
 	// 커밋 결과 불명 갈래(끊기는 보수적으로 · 깨움은 헛깨움)를 재는 길이 이것뿐이다.
 	commitFault func() error
+	// attGate 는 첨부 관문이다(SetAttachmentGate).
+	attGate atomic.Pointer[func() string]
 }
 
 // SetCommitFault 는 commitFault 를 단다(nil 이면 뗀다) - 다른 꾸러미의 시험이 커밋 결과 불명 갈래(첨부 바이트를 두는 길 등)를 꾸미는
 // 자리다. 운영은 부르지 않는다. 쓰기가 없는 동안에만 바꾼다(잠그지 않는다).
 func (s *Store) SetCommitFault(fn func() error) { s.commitFault = fn }
+
+// SetAttachmentGate 는 첨부 관문을 단다: gate 가 빈 글이 아닌 까닭 코드를 내는 동안 본문의 att: 줄은 참조가 안 되고 거절 결과
+// (RefStoreUnavailable)로 간다 - 볼륨이 멈춘 서버가 읽을 수 없는 첨부를 더 잇지 않게. 첨부 자리를 정한 서버(service.OpenAttachments)가
+// 단다. 달지 않으면 원장만으로 참조를 채운다.
+func (s *Store) SetAttachmentGate(gate func() string) { s.attGate.Store(&gate) }
+
+// attachmentStop 은 첨부 관문의 지금 까닭 코드다(빈 글이면 참조를 채운다).
+func (s *Store) attachmentStop() string {
+	if g := s.attGate.Load(); g != nil && *g != nil {
+		return (*g)()
+	}
+	return ""
+}
 
 // Tx 는 진행 중인 쓰기 트랜잭션이다.
 //
@@ -210,6 +226,8 @@ type Tx struct {
 	attRefs *AttachmentRefReport
 	// uncertain 은 결말이 커밋 결과 불명이었는가다(finish 가 적는다 - TxSettled 가 읽는다).
 	uncertain bool
+	// attActor 는 att: 줄을 처리한 이 Tx 의 지금 주체다(attachment.go 의 attachActor - Tx 마다 한 번 읽는다).
+	attActor *auth.Principal
 }
 
 type pendingEvent struct {

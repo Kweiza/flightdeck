@@ -25,9 +25,13 @@ import (
 // 단다. 클라이언트는 401 · 403 · 429 · 5xx 를 먼저 해석하고, 이 머리가 없는 404 만 「첨부를 모르는 옛 서버」로 읽는다.
 const HeaderAttachments = "Fd-Attachments"
 
-// HeaderAttachmentRefs 는 본문 쓰기의 참조 결과 머리다: `added=<n>` 뒤에 거절이 있으면 `; refused=<sha>:<code>,…`. att: 줄을 처리한 쓰기가
-// 커밋됐을 때만 실린다. 멱등 재생 응답에는 없다(모름) - 클라이언트는 POST /api/v1/attachments/refs 로 다시 잰다.
+// HeaderAttachmentRefs 는 본문 쓰기의 참조 결과 머리다: `added=<n>` 뒤에 거절이 있으면 `; refused=<k>; first=<sha>:<code>,…`(first 는 앞
+// AttachmentRefsHeaderSample 개). 크기가 유계다 - 거절 목록 전부는 POST /api/v1/attachments/refs 의 JSON 이 낸다(머리가 커지면 앞단 프록시가
+// 이미 커밋된 쓰기의 응답을 버린다). att: 줄을 처리한 쓰기가 커밋됐을 때만 실린다. 멱등 재생 응답에는 없다(모름).
 const HeaderAttachmentRefs = "Fd-Attachment-Refs"
+
+// AttachmentRefsHeaderSample 은 결과 머리에 싣는 거절 표본의 최대 수다.
+const AttachmentRefsHeaderSample = 4
 
 // 본문 읽기 기한: 읽기마다 무진척 상한, 올리기 전체 상한. 시험이 줄인다(멈춘 송신 · 느린 송신을 끊는가).
 var (
@@ -35,15 +39,19 @@ var (
 	uploadTotal = 30 * time.Minute
 )
 
-// JudgeStreamUpload 는 이 요청이 스트리밍 올리기(멱등 본문 읽기 밖)인가다. 순수 함수다. `PUT /api/v1/attachments/<한 마디>` 만 참이다 -
-// 마디 꼴(64 소문자 hex)은 처리기가 본문을 읽기 전에 잰다(400 bad_sha256). 깊은 마디 · 꼬리 `/` · 다른 메서드는 거짓이다(1 MiB 상한 그대로).
-// 경로는 mux 와 같이 이스케이프된 꼴을 마디로 나눈다(pathSegments).
+// uploadPrefix 는 올리기 경로의 앞이다(mux 의 `PUT /api/v1/attachments/{sha}` 와 같은 글).
+const uploadPrefix = "/api/v1/attachments/"
+
+// JudgeStreamUpload 는 이 요청이 스트리밍 올리기(멱등 본문 읽기 밖)인가다. 순수 함수다. mux 가 실제로 올리기 처리기로 보내는 꼴 - 이스케이프된
+// 경로가 정확히 `/api/v1/attachments/<한 마디>` - 만 참이다: 빈 마디(`//`) · 꼬리 `/` · 깊은 마디 · `.` · `..`(mux 가 정리해 다른 곳으로
+// 돌린다) · 다른 메서드는 거짓이다(1 MiB 상한 그대로). 마디 꼴(64 소문자 hex)은 처리기가 본문을 읽기 전에 잰다(400 bad_sha256).
+// ★ 빈 조각을 버리는 pathSegments 로 재지 않는다 - 그러면 꼬리 `/` · `//` 가 붙은, 처리기에 안 닿는 경로까지 면제된다.
 func JudgeStreamUpload(method, escapedPath string) bool {
-	if method != http.MethodPut {
+	if method != http.MethodPut || !strings.HasPrefix(escapedPath, uploadPrefix) {
 		return false
 	}
-	seg := pathSegments(escapedPath)
-	return len(seg) == 4 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "attachments" && seg[3] != ""
+	seg := escapedPath[len(uploadPrefix):]
+	return seg != "" && seg != "." && seg != ".." && !strings.Contains(seg, "/")
 }
 
 // AttachmentSurface 는 첨부 경로 묶음인가다(능력 머리를 다는 자리). 순수 함수다.
@@ -75,18 +83,20 @@ func (s *server) withAttachmentRefs(next http.Handler) http.Handler {
 	})
 }
 
-// AttachmentRefsHeader 는 참조 결과를 머리 값으로 옮긴다. 순수 함수다. 알릴 것이 없으면 빈 글이다.
+// AttachmentRefsHeader 는 참조 결과를 머리 값으로 옮긴다. 순수 함수다. 알릴 것이 없으면 빈 글이다. 거절은 개수와 앞 표본만 싣는다 - 값의
+// 길이가 거절 수와 무관하게 유계다.
 func AttachmentRefsHeader(seen bool, added int, refused []store.AttachmentRefusal) string {
 	if !seen {
 		return ""
 	}
 	v := "added=" + strconv.Itoa(added)
 	if len(refused) > 0 {
-		parts := make([]string, 0, len(refused))
-		for _, x := range refused {
+		sample := refused[:min(len(refused), AttachmentRefsHeaderSample)]
+		parts := make([]string, 0, len(sample))
+		for _, x := range sample {
 			parts = append(parts, x.SHA+":"+x.Code)
 		}
-		v += "; refused=" + strings.Join(parts, ",")
+		v += "; refused=" + strconv.Itoa(len(refused)) + "; first=" + strings.Join(parts, ",")
 	}
 	return v
 }
@@ -152,7 +162,7 @@ func (s *server) handlePutAttachment(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, fmt.Errorf("올리기 본문 읽기 기한을 못 걸었다: %w", err))
 		return
 	}
-	body := &uploadBody{r: r.Body, rc: rc, size: r.ContentLength, end: time.Now().Add(uploadTotal)}
+	body := &uploadBody{r: r.Body, rc: rc, end: time.Now().Add(uploadTotal)}
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
@@ -180,13 +190,16 @@ func (s *server) handlePutAttachment(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, status, res)
 }
 
-// uploadBody 는 올리기 본문이다: 읽기마다 기한을 다시 걸고(멈춘 송신 끊기), 선언한 크기를 다 읽으면 기한을 푼다(본문 뒤 연결 배경 읽기가
-// 요청 문맥을 끊지 않게). 드레인 표시가 서면 더 읽지 않는다.
+// uploadBody 는 올리기 본문이다: 읽기마다 기한을 다시 걸고(멈춘 송신 끊기), 본문이 실제로 끝나면(EOF) 기한을 푼다(본문 뒤 연결 배경 읽기가
+// 요청 문맥을 끊지 않게). 선언한 크기를 다 받았다고 풀지 않는다 - 저장기는 넘침을 재려 한 번 더 읽고, 끝 표시가 따로 오는 연결(HTTP/2 의
+// END_STREAM)에서는 그 읽기가 기한 없이 자리를 쥔다. 읽기 오류(기한 · 끊김 · 드레인)로 끝나면 기한을 지금으로 둔다 - HTTP/1.1 서버는 처리기
+// 뒤 응답 머리를 쓰기 전에 남은 본문(256 KiB 아래)을 버리려 읽는데, 기한을 풀면 멈춘 송신이 그 읽기에서 응답과 연결을 영영 쥔다(곧바로
+// 실패하면 서버가 응답을 쓰고 연결을 닫는다). 드레인 표시가 서면 더 읽지 않는다.
 type uploadBody struct {
 	r       io.Reader
 	rc      *http.ResponseController
-	size, n int64
 	end     time.Time
+	done    error // 본문을 끝낸 EOF · 오류(그 뒤로는 읽지 않고 같은 것을 낸다)
 	drained atomic.Bool
 }
 
@@ -194,19 +207,24 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 	if b.drained.Load() {
 		return 0, errUploadDraining
 	}
-	if b.n < b.size {
-		dl := time.Now().Add(uploadIdle)
-		if dl.After(b.end) {
-			dl = b.end
-		}
-		if err := b.rc.SetReadDeadline(dl); err != nil {
-			return 0, err
-		}
+	if b.done != nil {
+		return 0, b.done
+	}
+	dl := time.Now().Add(uploadIdle)
+	if dl.After(b.end) {
+		dl = b.end
+	}
+	if err := b.rc.SetReadDeadline(dl); err != nil {
+		return 0, err
 	}
 	n, err := b.r.Read(p)
-	b.n += int64(n)
-	if b.n >= b.size {
-		_ = b.rc.SetReadDeadline(time.Time{})
+	if err != nil {
+		b.done = err
+		end := time.Now() // 오류로 끝났다 - 연결을 다시 못 쓴다
+		if errors.Is(err, io.EOF) {
+			end = time.Time{}
+		}
+		_ = b.rc.SetReadDeadline(end)
 	}
 	return n, err
 }

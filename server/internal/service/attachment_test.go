@@ -64,7 +64,7 @@ func newAttFix(t *testing.T, lim blob.Limits) *attFix {
 		`INSERT INTO machine(id, hostname, first_seen, last_seen, account_id, name, token_hash) VALUES ('m-b', 'm-b', `+at+`, `+at+`, 'b', 'm-b', 'h-b')`)
 	dir := t.TempDir()
 	att := svc.OpenAttachments(context.Background(), dir, lim)
-	if att.vol == nil {
+	if _, err := att.current(); err != nil {
 		t.Fatalf("첨부를 못 열었다: %+v", att.Health())
 	}
 	t.Cleanup(att.Close)
@@ -231,9 +231,9 @@ func TestUploadQuotaBeforeAndAfterBody(t *testing.T) {
 	}
 	// 끝 판정: 본문 뒤 · 행 Tx 앞에 다른 바이트가 행을 차지하면 행 Tx 가 507 이고 이 바이트는 지운다.
 	small, late := pngOf(300, 2), pngOf(200, 9)
-	f.att.afterPut = func(sha string) {
+	f.att.seam = onAt(seamAfterPut, func(sha string) {
 		if sha == shaHex(small) {
-			f.att.afterPut = nil
+			f.att.seam = nil
 			if err := f.st.Tx(as(attB), func(x *store.Tx) error {
 				_, err := x.PutAttachment(store.AttachmentRow{SHA: shaHex(late), Size: 200, Mime: "image/png"}, 600, 1000)
 				return err
@@ -241,7 +241,7 @@ func TestUploadQuotaBeforeAndAfterBody(t *testing.T) {
 				t.Error(err)
 			}
 		}
-	}
+	})
 	_, err = f.upload(attA, small)
 	if st, code := codeOf(err); st != http.StatusInsufficientStorage || code != CodeQuota {
 		t.Fatalf("끝 용량 = %v", err)
@@ -256,7 +256,7 @@ func TestUploadQuotaCountsInFlight(t *testing.T) {
 	f := newAttFix(t, blob.Limits{Image: 1000, Video: 1000, File: 1000, Total: 1000})
 	one, two := pngOf(600, 1), pngOf(600, 2)
 	hold, release := make(chan struct{}), make(chan struct{})
-	f.att.afterPut = func(string) { close(hold); <-release }
+	f.att.seam = onAt(seamAfterPut, func(string) { close(hold); <-release })
 	var wg sync.WaitGroup
 	var firstErr error
 	wg.Add(1)
@@ -283,12 +283,12 @@ func TestUploadSlotsPerAccount(t *testing.T) {
 	release := make(chan struct{})
 	// 몫 안의 올리기만 붙잡는다 - 몫을 넘은 올리기가 자리를 얻으면(상한이 안 걸리면) 곧바로 끝나 아래 단정이 빨갛다.
 	var entered atomic.Int32
-	f.att.afterPut = func(string) {
+	f.att.seam = onAt(seamAfterPut, func(string) {
 		if entered.Add(1) <= AttachSlotsPerAccount {
 			held.Done()
 			<-release
 		}
-	}
+	})
 	var wg sync.WaitGroup
 	for i := 0; i < AttachSlotsPerAccount; i++ {
 		wg.Add(1)
@@ -300,7 +300,7 @@ func TestUploadSlotsPerAccount(t *testing.T) {
 	if !errors.As(err, &ae) || ae.Code != CodeBusy || ae.RetryAfter != 5 {
 		t.Fatalf("계정 몫을 넘은 올리기 = %v", err)
 	}
-	f.att.afterPut = nil
+	f.att.seam = nil
 	if _, err := f.upload(attB, pngOf(1000, 98)); err != nil {
 		t.Fatalf("다른 계정은 자리가 있다: %v", err)
 	}
@@ -312,9 +312,9 @@ func TestUploadSlotsPerAccount(t *testing.T) {
 func TestUploadRevokedMidwayDropsBytes(t *testing.T) {
 	f := newAttFix(t, blob.DefaultLimits)
 	body := pngOf(2000, 4)
-	f.att.afterPut = func(string) {
+	f.att.seam = onAt(seamAfterPut, func(string) {
 		rawExec(t, f.st, `UPDATE machine SET revoked_at = '2026-01-02T00:00:00.000000Z' WHERE id = 'm-a'`)
-	}
+	})
 	if _, err := f.upload(attA, body); !errors.Is(err, auth.ErrActorGone) {
 		t.Fatalf("철회 뒤 = %v", err)
 	}
@@ -510,7 +510,7 @@ func TestSweepTmpAndOrphans(t *testing.T) {
 	}
 	// 행 없는 바이트(덤프 복원 뒤 남은 것) 하나와, 행은 있는데 격리된 것 하나.
 	lost, back := pngOf(700, 1), pngOf(700, 2)
-	vol, _ := f.att.vol, 0
+	vol, _ := f.att.current()
 	for _, b := range [][]byte{lost, back} {
 		if err := vol.Put(ctx, shaHex(b), bytes.NewReader(b), int64(len(b))); err != nil {
 			t.Fatal(err)
@@ -570,5 +570,14 @@ func TestRefillTargets(t *testing.T) {
 		return err
 	}()); st != http.StatusForbidden {
 		t.Fatalf("공용 토큰 다시 채우기 = %d", st)
+	}
+}
+
+// onAt 은 끼움 하나(p 틈에서만 fn)를 seam 꼴로 싼다.
+func onAt(p seamPoint, fn func(sha string)) func(seamPoint, string) {
+	return func(at seamPoint, sha string) {
+		if at == p {
+			fn(sha)
+		}
 	}
 }

@@ -30,6 +30,9 @@ const (
 	RefAccountRequired = "account_required"
 	// RefOverLimit 은 본문 하나의 참조 상한(board.AttachmentRefsMax)을 넘은 sha 다.
 	RefOverLimit = "over_limit"
+	// RefStoreUnavailable 은 첨부 자리가 멈춘 서버의 쓰기다(Store.SetAttachmentGate) - 본문은 그대로 가고 참조는 안 만든다. 자리가 돌아온
+	// 뒤 POST /api/v1/attachments/refs 로 다시 채운다.
+	RefStoreUnavailable = "store_unavailable"
 )
 
 // AttachmentRefusal 은 참조가 안 된 첨부 줄 하나다.
@@ -100,18 +103,19 @@ func (t *Tx) fillAttachmentRefs(tg attachTarget, body string) error {
 	}
 	rep := t.attachReport()
 	rep.Seen = true
-	p := t.principal()
-	if p.AccountID != "" {
-		now, err := t.ActorNow(p, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		p = now
+	p, err := t.attachActor()
+	if err != nil {
+		return err
 	}
 	for _, sha := range over {
 		rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: sha, Code: RefOverLimit})
 	}
+	stop := t.s.attachmentStop()
 	for _, r := range refs {
+		if stop != "" {
+			rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: r.SHA, Code: RefStoreUnavailable})
+			continue
+		}
 		if !auth.AccountPrincipal(p) {
 			rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: r.SHA, Code: RefAccountRequired})
 			continue
@@ -135,6 +139,34 @@ func (t *Tx) fillAttachmentRefs(tg attachTarget, body string) error {
 		rep.Added++
 	}
 	return nil
+}
+
+// attachActor 는 att: 줄을 처리하는 쓰기의 지금 주체다: 계정 주체면 **지금** 자격을 다시 읽는다(ActorNow) - 요청을 받은 뒤 기기 철회 · 계정
+// 끄기 · 로그아웃이 먼저 커밋됐으면 auth.ErrActorGone(그 쓰기 전체를 거절, 롤백). Tx 마다 한 번 읽는다(전역 쓰기 잠금 안이라 값이 안 바뀐다).
+func (t *Tx) attachActor() (auth.Principal, error) {
+	if t.attActor != nil {
+		return *t.attActor, nil
+	}
+	p := t.principal()
+	if p.AccountID != "" {
+		now, err := t.ActorNow(p, time.Now().UTC())
+		if err != nil {
+			return auth.Principal{}, err
+		}
+		p = now
+	}
+	t.attActor = &p
+	return p, nil
+}
+
+// recheckAttachmentActor 는 본문에 att: 줄이 있으면 지금 자격을 다시 읽는다(attachActor). 참조를 다시 채우지 않는 쓰기(본문이 그대로인
+// 개정)도 끊긴 자격이면 거절한다 - 「끊긴 자격의 att: 쓰기는 전체 거절」이 본문 바뀜과 무관하게 선다.
+func (t *Tx) recheckAttachmentActor(body string) error {
+	if refs, over := board.AttachmentRefsOf(body); len(refs) == 0 && len(over) == 0 {
+		return nil
+	}
+	_, err := t.attachActor()
+	return err
 }
 
 // attachReport 는 이 Tx 의 참조 결과다(커밋되면 ctx 의 모음으로 옮긴다).
@@ -282,10 +314,11 @@ func (s *Store) MarkUnreferenced(ctx context.Context, at time.Time, limit int) (
 	return n, err
 }
 
-// ExpiredAttachments 는 모든 행이 cutoff 이전에 표시된 sha 후보다(읽기 - 지우기는 DeleteUnreferenced 가 다시 잰다).
+// ExpiredAttachments 는 참조가 없고 모든 행이 cutoff 이전에 표시된 sha 후보다(읽기 - 지우기는 DeleteUnreferenced 가 다시 잰다). 표시가
+// 만료됐는데 참조가 있는 깨진 행(손 고침 · 덤프)은 후보에서 뺀다 - 그런 행이 묶음을 다 차지해 진짜로 지울 것이 영영 밀리지 않게.
 func (s *Store) ExpiredAttachments(ctx context.Context, cutoff time.Time, limit int) ([]string, error) {
-	return s.shaList(ctx, `SELECT sha256 FROM attachment GROUP BY sha256
-		HAVING bool_and(unref_at IS NOT NULL AND unref_at <= ?) ORDER BY sha256 LIMIT ?`, fmtTime(cutoff), limit)
+	return s.shaList(ctx, `SELECT a.sha256 FROM attachment a WHERE NOT EXISTS (SELECT 1 FROM attachment_ref r WHERE r.sha256 = a.sha256)
+		GROUP BY a.sha256 HAVING bool_and(a.unref_at IS NOT NULL AND a.unref_at <= ?) ORDER BY a.sha256 LIMIT ?`, fmtTime(cutoff), limit)
 }
 
 func (s *Store) shaList(ctx context.Context, q string, args ...any) ([]string, error) {

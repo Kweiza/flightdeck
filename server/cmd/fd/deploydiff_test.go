@@ -352,6 +352,41 @@ func TestDeployDiffComparesTheServeCommandLedger(t *testing.T) {
 	}
 }
 
+// TestDeployDiffAdmitsTheFirstAttachDir 는 FD_ATTACH_DIR 를 처음 싣는 갱신이 서지 않는다는 것이다: 옛 판 inspect(그 키가 없다)와
+// compose 고정값(/data/attachments)을 싣는 렌더는 같다(0). 렌더 값이 다르거나, 도는 쪽에 이미 있는데 값이 다르거나, 도는 쪽에만 있으면
+// (내림) 그대로 다르다(1) - 줄은 칸 이름뿐이다.
+func TestDeployDiffAdmitsTheFirstAttachDir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	str := func(s string) *string { return &s }
+	for _, tc := range []struct {
+		name    string
+		running []string
+		render  *string
+		rc      int
+	}{
+		{"옛 판에 없고 렌더가 고정값", nil, str("/data/attachments"), 0},
+		{"둘 다 고정값", []string{"FD_ATTACH_DIR=/data/attachments"}, str("/data/attachments"), 0},
+		{"옛 판에 없고 렌더가 다른 자리", nil, str("/data/other-attach"), 1},
+		{"옛 판에 없고 렌더가 빈 값", nil, str(""), 1},
+		{"도는 쪽이 다른 자리", []string{"FD_ATTACH_DIR=/data/other-attach"}, str("/data/attachments"), 1},
+		{"도는 쪽에만 있다", []string{"FD_ATTACH_DIR=/data/attachments"}, nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := deployCase{runningEnv: tc.running}
+			if tc.render != nil {
+				c.env = map[string]*string{"FD_ATTACH_DIR": tc.render}
+			}
+			rc, out := runDeployCase(t, c)
+			if rc != tc.rc || (tc.rc == 1) != strings.Contains(out, "flightdeck: 환경 FD_ATTACH_DIR") {
+				t.Fatalf("rc=%d(기대 %d):\n%s", rc, tc.rc, out)
+			}
+			if strings.Contains(out, "other-attach") {
+				t.Fatalf("칸 이름 말고 값을 냈다:\n%s", out)
+			}
+		})
+	}
+}
+
 // routeHex 는 커널이 경로 표의 주소 칸에 찍는 꼴이다: 네트워크 순서의 32비트를 이 기계의 바이트 순서로 읽어 %08X.
 func routeHex(a netip.Addr) string {
 	b := a.As4()

@@ -629,7 +629,8 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	return serveUnderLock(ctx, lock, log, func(ctx context.Context) int {
 		// 계획기는 잠금의 문맥으로 돈다 - 잠금을 잃거나 내려가면 함께 선다(서버 둘이 한 원장을 계획하지 않는다).
 		go planner.Run(ctx)
-		// 첨부 쓸기도 잠금 아래에서만 돈다. 듣기가 끝나면 쓸기를 세우고 끝나기를 기다린다 - 그 뒤에야 볼륨 잠금을 푼다(att.Close).
+		// 첨부 쓸기도 잠금 아래에서만 돈다(잠김으로 뜬 볼륨을 다시 잡는 것도 이 고루틴이다). 듣기가 끝나면 쓸기를 세우고 끝나기를 기다린다 -
+		// 그 뒤 att.Close 가 진행 중인 올리기의 커밋 · 파일 정리까지 기다린 뒤에야 볼륨 잠금을 푼다(상한을 넘으면 풀지 않고 프로세스 종료에 맡긴다).
 		sweepCtx, stopSweep := context.WithCancel(ctx)
 		sweepDone := make(chan struct{})
 		first, every := attachSweepTimes(env)

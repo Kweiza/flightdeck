@@ -44,7 +44,9 @@ func TestParseSizeUnits(t *testing.T) {
 			t.Errorf("ParseSize(%q) = %d, %v; want %d", c.in, got, err, c.want)
 		}
 	}
-	for _, bad := range []string{"", "-1", "+3", "abc", "12X", "M", "99999999999T"} {
+	// NaN · Inf · 16진 · 지수 꼴은 ParseFloat 가 받지만 크기가 아니다 - NaN 은 범위 비교를 모두 지나 정수 변환이 플랫폼마다 다르다.
+	for _, bad := range []string{"", "-1", "+3", "abc", "12X", "M", "99999999999T", "nan", "NaN", "NaNG", "inf", "+Inf", "Infinity",
+		"0x10", "1e3", "1.", ".5", "1_000"} {
 		if _, err := ParseSize(bad); err == nil {
 			t.Errorf("ParseSize(%q) 가 오류를 안 냈다", bad)
 		}

@@ -1,7 +1,7 @@
 package blob
 
 import (
-	"bytes"
+	"encoding/binary"
 	"net/http"
 	"strings"
 )
@@ -15,7 +15,8 @@ const SniffLen = 512
 // ★ 형식은 정보다 - 내려받기의 Content-Type 은 저장한 형식을 닫힌 표(InlineType)로 다시 고른다. 여기서 「그림 · 영상」으로 보는 것은
 // 브라우저가 실행하지 않는 형식뿐이다(SVG 는 XML 글이라 파일이다).
 // ★ QuickTime(.mov - macOS 화면 녹화)은 net/http 가 못 알아본다(mp4 서명은 ftyp 브랜드가 mp4 로 시작할 때만) - ftyp 브랜드 `qt  ` 와
-// ftyp 없이 시작하는 옛 꼴(moov · mdat · wide · free · skip · pnot 원자)을 여기서 직접 영상으로 판정한다.
+// ftyp 없이 시작하는 옛 꼴(moov · mdat · wide · free · skip · pnot 원자)을 여기서 직접 영상으로 판정한다. 원자 구조로 확정할 때만이다
+// (quickTime) - 확정 못 하는 머리는 영상 상한 · 인라인을 받지 않고 일반 파일로 간다.
 func Sniff(head []byte) (Class, string) {
 	if len(head) > SniffLen {
 		head = head[:SniffLen]
@@ -41,32 +42,64 @@ func ClassOf(mime string) Class {
 	return ClassFile
 }
 
-// quickTime 은 앞 바이트가 QuickTime 파일의 머리인가다.
+// qtTop 은 ftyp 뒤(또는 ftyp 없는 옛 꼴의 맨 앞)에 오는 QuickTime 맨 위 원자 이름이다.
+var qtTop = map[string]bool{"moov": true, "mdat": true, "wide": true, "free": true, "skip": true, "pnot": true}
+
+// quickTime 은 앞 바이트가 QuickTime 파일의 머리인가다 - **구조로 확정할 때만** 참이다. 앞 바이트 안에 보이는 원자(상자 - [크기 4][이름 4]
+// [크기가 1 이면 64비트 크기 8])를 차례로 걸으며 잰다(QuickTime File Format 「Atoms」):
+//   - 크기는 머리 길이 이상이다(0 은 「파일 끝까지」 - 마지막 원자). 64비트 크기 칸이 앞 바이트 밖이면 확정 못 한다.
+//   - 맨 앞이 ftyp 면 그 상자 전체가 앞 바이트 안에 있고(브랜드를 다 읽는다) 주 브랜드가 `qt  ` 이거나, 주 브랜드가 mp4 가 아니고 호환 브랜드에
+//     `qt  ` 가 있다(mp4 주 브랜드는 net/http 가 mp4 로 판정한다).
+//   - ftyp 아닌 원자는 모두 qtTop 의 이름이다(ftyp 는 맨 앞에만).
+//   - 보이는 원자를 다 걸었는데 앞 바이트가 원자 중간에서 끝났다면, 그것이 파일 끝(앞 바이트 < SniffLen)일 때는 깨진 파일이다.
+//
+// 하나라도 어긋나면 거짓이다 - 원자 이름만 맞는 다른 파일 · 깨진 머리는 일반 파일(내려받기 · 파일 상한)로 간다.
 func quickTime(h []byte) bool {
-	if len(h) < 12 {
-		return false
+	off := 0
+	for off+8 <= len(h) {
+		size := uint64(binary.BigEndian.Uint32(h[off:]))
+		typ := string(h[off+4 : off+8])
+		hdr := uint64(8)
+		if size == 1 {
+			if off+16 > len(h) {
+				return false
+			}
+			size, hdr = binary.BigEndian.Uint64(h[off+8:]), 16
+		}
+		switch {
+		case off == 0 && typ == "ftyp":
+			if hdr != 8 || size < 16 || size > uint64(len(h)) || (size-8)%4 != 0 || !qtBrand(h[8:size]) {
+				return false
+			}
+		case !qtTop[typ]:
+			return false
+		}
+		if size == 0 { // 파일 끝까지 - 마지막 원자다
+			return true
+		}
+		if size < hdr {
+			return false
+		}
+		if size >= uint64(len(h)-off) {
+			return true // 이 원자가 앞 바이트 밖까지 간다 - 보이는 원자는 다 맞다
+		}
+		off += int(size)
 	}
-	switch string(h[4:8]) {
-	case "moov", "mdat", "wide", "free", "skip", "pnot":
+	// 원자 경계에서 끝났거나(파일 끝 · 512 경계) 다음 원자 머리가 잘렸다 - 잘린 머리는 512 경계일 때만 「안 보임」이다.
+	return off > 0 && (off == len(h) || len(h) >= SniffLen)
+}
+
+// qtBrand 는 ftyp 상자의 브랜드 칸(주 브랜드 4 · 판 4 · 호환 브랜드 4 …)이 QuickTime 인가다.
+func qtBrand(b []byte) bool {
+	major := string(b[0:4])
+	switch {
+	case major == "qt  ":
 		return true
-	case "ftyp":
-	default:
+	case strings.HasPrefix(major, "mp4"):
 		return false
 	}
-	// ftyp 상자: [크기 4][ftyp][주 브랜드 4][판 4][호환 브랜드 4 …]. 주 브랜드나 호환 브랜드에 `qt  ` 가 있고 mp4 브랜드가 주 브랜드가
-	// 아니면 QuickTime 이다(mp4 주 브랜드에 qt 호환을 실은 파일은 net/http 가 mp4 로 판정한다).
-	size := int(h[0])<<24 | int(h[1])<<16 | int(h[2])<<8 | int(h[3])
-	if size < 16 || size > len(h) {
-		size = len(h)
-	}
-	if bytes.Equal(h[8:12], []byte("qt  ")) {
-		return true
-	}
-	if bytes.HasPrefix(h[8:12], []byte("mp4")) {
-		return false
-	}
-	for i := 16; i+4 <= size; i += 4 {
-		if bytes.Equal(h[i:i+4], []byte("qt  ")) {
+	for i := 8; i+4 <= len(b); i += 4 {
+		if string(b[i:i+4]) == "qt  " {
 			return true
 		}
 	}

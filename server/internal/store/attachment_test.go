@@ -205,6 +205,63 @@ func TestFillAttachmentRefsRefusesGoneActor(t *testing.T) {
 	})
 }
 
+// 첨부 줄이 있는 본문의 개정은 본문이 그대로여도(제목만 바꿈) 지금 자격을 먼저 다시 읽는다 - 끊긴 자격이면 개정 전체가 롤백된다. 첨부 줄이
+// 없는 본문의 개정은 이 재검사를 타지 않는다(옛 동작 그대로).
+func TestAmendSameBodyRechecksActor(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		attLedger(t, s)
+		sha := attSHA(1)
+		putAtt(t, s, devA, sha, 10)
+		if _, err := addItemAs(t, s, devA, "p", "it", refLine(sha)); err != nil {
+			t.Fatal(err)
+		}
+		mustItem(t, s, "p", "plain")
+		sess := mustSession(t, s, "p", "cc-1")
+		pgExec(t, s, `UPDATE machine SET revoked_at = ? WHERE id = 'm-a'`, fmtTime(authT0))
+		amend := func(id string) error {
+			return s.Tx(as(devA), func(x *Tx) error {
+				_, err := x.AmendItem("p", id, AmendPatch{Title: strp("새 제목"), Reason: "제목만"}, sess.ID)
+				return err
+			})
+		}
+		if err := amend("it"); !errors.Is(err, auth.ErrActorGone) {
+			t.Fatalf("철회된 기기의 같은 본문 개정 = %v", err)
+		}
+		if it, err := s.GetItem(context.Background(), "p", "it"); err != nil || it.Title == "새 제목" {
+			t.Fatalf("끊긴 자격의 개정이 섰다: %q %v", it.Title, err)
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM item_revision WHERE project = 'p' AND item_id = 'it'`); n != 0 {
+			t.Fatalf("끊긴 자격의 개정 이력 %d 행", n)
+		}
+		if err := amend("plain"); err != nil {
+			t.Fatalf("첨부 줄 없는 본문의 개정 = %v", err)
+		}
+	})
+}
+
+// 첨부 관문이 까닭 코드를 내는 동안(볼륨이 멈춘 서버) 본문은 그대로 서고 att: 줄은 참조가 안 된다 - store_unavailable 거절 결과다.
+func TestAttachmentGateRefusesRefs(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		attLedger(t, s)
+		sha := attSHA(1)
+		putAtt(t, s, devA, sha, 10)
+		stop := "attachment_store_mismatch"
+		s.SetAttachmentGate(func() string { return stop })
+		rep, err := addItemAs(t, s, devA, "p", "gated", refLine(sha))
+		if err != nil {
+			t.Fatalf("관문이 본문 쓰기를 세웠다: %v", err)
+		}
+		if _, added, refused := rep.Snapshot(); added != 0 || len(refused) != 1 || refused[0] != (AttachmentRefusal{SHA: sha, Code: RefStoreUnavailable}) ||
+			refCount(t, s, sha) != 0 {
+			t.Fatalf("멈춘 동안 참조 결과 %d %+v (행 %d)", added, refused, refCount(t, s, sha))
+		}
+		stop = ""
+		if err := s.Tx(as(devA), func(x *Tx) error { return x.RefillAttachmentRefs("p", "gated", "") }); err != nil || refCount(t, s, sha) != 1 {
+			t.Fatalf("관문이 열린 뒤 다시 채우기 = %v (행 %d)", err, refCount(t, s, sha))
+		}
+	})
+}
+
 // 롤백된 Tx 의 참조 결과는 요청의 모음에 안 들어간다.
 func TestAttachmentReportOnlyOnCommit(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
@@ -320,6 +377,10 @@ func TestAttachmentMarkReviveDelete(t *testing.T) {
 		pgExec(t, s, `UPDATE attachment SET unref_at = ? WHERE sha256 = ?`, fmtTime(t0), revived)
 		if n, unsure, err := s.DeleteUnreferenced(ctx, revived, cutoff); err != nil || unsure || n != 0 || refCount(t, s, revived) != 1 {
 			t.Fatalf("표시가 만료인 참조된 sha 지우기 = %d %v %v", n, unsure, err)
+		}
+		// 그런 깨진 행은 후보에서도 빠진다 - 매 회차 묶음을 다 차지해 진짜로 지울 것을 영영 밀지 않게.
+		if exp, err := s.ExpiredAttachments(ctx, cutoff, 1); err != nil || slices.Contains(exp, revived) {
+			t.Fatalf("참조된 sha 가 지우기 후보다: %v %v", exp, err)
 		}
 		// 결과 불명 커밋: 지운 행 수는 내되 uncertain 이라 부른 쪽이 바이트를 둔다.
 		putAtt(t, s, devA, attSHA(4), 10)

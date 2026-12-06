@@ -1,10 +1,9 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"github.com/kweiza/flightdeck/internal/blob"
-	"github.com/kweiza/flightdeck/internal/service"
 	"net/http"
 	"net/url"
 	"path"
@@ -13,9 +12,11 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/blob"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/mail"
 	"github.com/kweiza/flightdeck/internal/screen"
+	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -515,7 +516,7 @@ func (s *server) handleAdminScreen(w http.ResponseWriter, r *http.Request) {
 // adminView 는 관리 화면 한 장의 값이다(읽기만).
 func (s *server) adminView(r *http.Request, p auth.Principal) (screen.Admin, error) {
 	ctx := r.Context()
-	v := screen.Admin{Base: rel(r, "/"), Key: s.adminKey(), SelfID: p.AccountID, Settings: s.adminSettings()}
+	v := screen.Admin{Base: rel(r, "/"), Key: s.adminKey(), SelfID: p.AccountID, Settings: s.adminSettings(r.Context())}
 	accounts, err := s.st.ListAccounts(ctx)
 	if err != nil {
 		return v, err
@@ -557,7 +558,7 @@ func (s *server) adminView(r *http.Request, p auth.Principal) (screen.Admin, err
 }
 
 // adminSettings 는 서버 설정의 읽기 전용 표다. 이 화면은 설정을 바꾸지 않는다 - 값은 서버를 띄운 환경이 정한다.
-func (s *server) adminSettings() []screen.AdminSetting {
+func (s *server) adminSettings(ctx context.Context) []screen.AdminSetting {
 	mailer := "화면에 보이기(메일을 안 보낸다 - 링크를 관리자가 직접 전한다)"
 	if _, ok := s.opt.Mailer.(mail.Screen); !ok {
 		mailer = "메일로 보낸다(실패하면 화면에 보인다)"
@@ -570,6 +571,7 @@ func (s *server) adminSettings() []screen.AdminSetting {
 	return append(out,
 		screen.AdminSetting{Name: "링크 전하기", Value: mailer},
 		attachmentSetting(s.attachments().Limits(), s.attachments().Health()),
+		attachmentUsageSetting(s.attachments().Usage(ctx)),
 		screen.AdminSetting{Name: "요청 본문 상한", Value: strconv.FormatInt(s.opt.MaxBodyBytes, 10) + " 바이트"},
 		screen.AdminSetting{Name: "시도 한도", Value: fmt.Sprintf("요청자마다 분당 %d회 · 계정마다 분당 %d회", attemptPerMinute, attemptTargetPerMinute)},
 	)
@@ -586,6 +588,18 @@ func attachmentSetting(l blob.Limits, h service.AttachmentHealth) screen.AdminSe
 		note = "첨부가 멈췄다(" + h.Code + ") - " + note
 	}
 	return screen.AdminSetting{Name: "첨부 상한", Value: v, Note: note}
+}
+
+// attachmentUsageSetting 은 관리 화면 설정 표의 첨부 사용량 줄이다(서로 다른 바이트의 합 - 전체 상한 FD_ATTACH_QUOTA 와 맞대는 값). 순수 함수다.
+func attachmentUsageSetting(used int64, err error) screen.AdminSetting {
+	if err != nil {
+		return screen.AdminSetting{Name: "첨부 사용량", Value: "못 읽었다", Note: "원장을 읽지 못했다 - 서버 로그를 본다"}
+	}
+	v := strconv.FormatInt(used, 10) + " 바이트"
+	if used >= blob.MiB {
+		v += fmt.Sprintf(" (%.1f MiB)", float64(used)/float64(blob.MiB))
+	}
+	return screen.AdminSetting{Name: "첨부 사용량", Value: v, Note: "서로 다른 첨부 바이트의 합 - 전체 상한(FD_ATTACH_QUOTA)과 맞댄다"}
 }
 
 // sizeText 는 바이트 수를 MiB · GiB 로 보인다(나누어떨어지지 않으면 바이트).

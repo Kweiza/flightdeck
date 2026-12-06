@@ -91,6 +91,11 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 	}
 	out.After = after
 	out.Changed = amendChanged(before, after)
+	// 첨부 줄이 있는 본문의 개정은 본문이 그대로여도(제목 · 경로만 바꿈) 지금 자격을 **먼저** 다시 읽는다 - 요청을 받은 뒤 끊긴 자격(기기
+	// 철회 · 계정 끄기)이면 개정 전체를 거절한다. 참조 채우기(아래)는 본문이 바뀐 때만이다 - 자격 재검사와 본문 바뀜은 다른 축이다.
+	if err := t.recheckAttachmentActor(after.Body); err != nil {
+		return out, err
+	}
 
 	// 개정 번호를 먼저 뽑는다. nextItemRev 는 item_revision 만 보므로 UPDATE 와 순서가
 	// 무관하고, 아래 INSERT 가 그 값을 필요로 한다 — 이 순서의 이유는 그것뿐이다.
