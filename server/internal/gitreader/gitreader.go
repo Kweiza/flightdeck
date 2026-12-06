@@ -185,6 +185,9 @@ func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...strin
 	full := append([]string{"-C", dir}, args...)
 	cmd := exec.CommandContext(killCtx, r.gitBin, full...)
 	cmd.Env = gitEnv(os.Environ())
+	if lim.bareEnv {
+		cmd.Env = gitEnv(withoutGitVars(os.Environ()))
+	}
 	// 문맥이 끝나면(시간 상한 · 넘침) 손자까지 그룹으로 죽이고, 직접 자식이 스스로 끝나도 거두기 전에 그룹을 한 번 죽인다(유닉스,
 	// proc_unix.go). 그래도 파이프를 쥔 것이 남으면 Wait 가 이만큼만 기다리고 돌아온다.
 	grp := ownGroup(cmd)

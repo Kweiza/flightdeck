@@ -17,6 +17,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/blob"
 	"github.com/kweiza/flightdeck/internal/buildinfo"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -250,6 +251,10 @@ type Client struct {
 	// 갈아 쓰는 값이 매번 **같다** — 세션이 서로 섞이는 사고는 원리적으로 안 난다.
 	// 그것이 이 자리를 지금 고치지 않기로 한 이유다. 다만 찢김은 그와 별개로 남는다.
 	Session string
+
+	// attach 는 첨부 바꾸기 자리다(App.wireAttach 가 꽂는다 - nil 이면 바꾸지 않는다). attachLimits 는 서버 종류 상한의 기억이다(한 번 묻는다).
+	attach       *attachWiring
+	attachLimits *blob.Limits
 }
 
 // newClient 는 클라이언트를 조립한다.
@@ -337,24 +342,35 @@ func requestTimeout(ctx context.Context, httpTimeout time.Duration, now time.Tim
 // ★ hdr 은 이 요청에만 더할 머리다(스트림의 Last-Event-ID 등). 자격증명 · 멱등 키 · 표지는 덮지 못한다.
 func (c *Client) open(ctx context.Context, method, path string, body any, idem string, hdr http.Header) (*http.Response, error) {
 	var rdr io.Reader
+	size, ctype := int64(-1), ""
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("요청 직렬화 실패: %w", err)
 		}
-		rdr = bytes.NewReader(buf)
+		rdr, size, ctype = bytes.NewReader(buf), int64(len(buf)), "application/json"
 	}
+	return c.send(ctx, c.HTTP, method, path, rdr, size, ctype, idem, hdr)
+}
+
+// send 는 open 의 전송 몸통이다: 본문 rdr(size 바이트 - 음수면 모름)을 형식 ctype 으로 hc 에 실어 보낸다. 자격증명 · 평문 거절 · 리다이렉트 ·
+// 결과 모름 판정이 이 한 자리다 - JSON 요청(open)과 첨부 올리기(attachServer.Put - 기한 없는 hc 사본 · 원 바이트)가 같이 쓴다.
+func (c *Client) send(ctx context.Context, hc *http.Client, method, path string, rdr io.Reader, size int64, ctype, idem string,
+	hdr http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, rdr)
 	if err != nil {
 		return nil, fmt.Errorf("요청 생성 실패: %w", err)
+	}
+	if rdr != nil && size >= 0 {
+		req.ContentLength = size
 	}
 	for k, vs := range hdr {
 		for _, v := range vs {
 			req.Header.Add(k, v)
 		}
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
 	}
 	// 보내기 전에 거절한다 - 서버가 평문 요청을 거절해도 이 헤더 · 본문은 이미 망을 건넌 뒤다(CredentialTransportRefusal). 실을 것이
 	// 없는 요청은 무자격증명 GET /healthz 하나다(fd doctor 의 첫 조회 - 서버 상태 · 전송 모드만 읽는다). 그 밖은 토큰이 없어도 작업
@@ -372,7 +388,7 @@ func (c *Client) open(ctx context.Context, method, path string, body any, idem s
 	if method != http.MethodGet && method != http.MethodHead {
 		req.Header.Set(model.HeaderRing, model.RingLedger)
 	}
-	if d := requestTimeout(ctx, c.HTTP.Timeout, time.Now()); d >= time.Millisecond {
+	if d := requestTimeout(ctx, hc.Timeout, time.Now()); d >= time.Millisecond {
 		// 서버가 부가 표시의 하위 기한을 이 기한 안으로 줄인다(세션 열기의 배너 갈래 - api.ClientTimeoutHeader).
 		req.Header.Set(api.ClientTimeoutHeader, strconv.FormatInt(d.Milliseconds(), 10))
 	}
@@ -380,7 +396,7 @@ func (c *Client) open(ctx context.Context, method, path string, body any, idem s
 	// 연결로 다시 보내도(멱등 키가 있는 요청) 한 번 쓰였으면 참으로 남는다.
 	var wrote atomic.Bool
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{WroteHeaders: func() { wrote.Store(true) }}))
-	resp, err := c.HTTP.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		// 리다이렉트 거절(checkRedirect)은 *url.Error 에 싸여 오는데 그 꼴은 미도달로 읽힌다(Unreachable). 풀어서 낸다 -
 		// 미도달로 접으면 쓰기가 아웃박스에 쌓여 같은 거절만 재생된다.
@@ -407,9 +423,15 @@ func (c *Client) open(ctx context.Context, method, path string, body any, idem s
 // 판단은 파생 불가한 유일한 자산이고 추가 전용이라, 삼켜진 노트는 영영 안 보인다.
 // 그리고 판별할 방법이 하나도 없다: 응답 문구도 판단 id 도 첫 호출과 글자 그대로 같다.
 func (c *Client) do(ctx context.Context, method, path string, body any, idem string) ([]byte, bool, error) {
+	raw, replayed, _, err := c.doH(ctx, method, path, body, idem)
+	return raw, replayed, err
+}
+
+// doH 는 do 에 응답 머리를 더해 낸다(쓰기의 첨부 참조 결과 머리 - Write).
+func (c *Client) doH(ctx context.Context, method, path string, body any, idem string) ([]byte, bool, http.Header, error) {
 	resp, err := c.open(ctx, method, path, body, idem, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	defer resp.Body.Close()
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -422,14 +444,14 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 		// 알아보는 토큰 전부: 기기 · 세션 · 로그인 코드 · 초대 · 재설정).
 		raw = []byte(auth.RedactTokens(string(raw)))
 		if Unreachable(nil, resp.StatusCode) {
-			return nil, false, upstreamError(resp.StatusCode, raw)
+			return nil, false, nil, upstreamError(resp.StatusCode, raw)
 		}
-		return nil, false, parseAPIError(resp.StatusCode, path, raw)
+		return nil, false, nil, parseAPIError(resp.StatusCode, path, raw)
 	}
 	if rerr != nil {
-		return nil, false, fmt.Errorf("%w: 응답 본문 읽기 실패: %v", ErrOutcomeUnknown, rerr)
+		return nil, false, nil, fmt.Errorf("%w: 응답 본문 읽기 실패: %v", ErrOutcomeUnknown, rerr)
 	}
-	return raw, resp.Header.Get("Idempotency-Replayed") == "true", nil
+	return raw, resp.Header.Get("Idempotency-Replayed") == "true", resp.Header, nil
 }
 
 // Read 는 읽기 요청이다. 성공하면 캐시하고, **미도달이면 캐시를 배너와 함께** 낸다.
@@ -497,16 +519,45 @@ type WriteResult struct {
 	Replayed bool
 	Mode     OfflineMode
 	Reason   string // Sent=false 일 때 무엇을 했고 왜인지. 항상 채운다
+	// Attach 는 이 쓰기의 첨부 바꾸기 결과다(바꿀 줄이 없었거나 자동 첨부가 꺼졌으면 nil). 꼬리(CLI · MCP · 닫기 훅)가 이것으로 짓는다.
+	Attach *AttachReport
 }
 
+// Write 는 쓰기 하나를 보낸다. ★ **첨부 바꾸기의 한 자리다**(스펙 4.6.1): 본문 칸을 가진 요청(attachBodied)은 직렬화 **전에** 그 칸의
+// 그림 · 영상 · 파일 줄을 바꾸고(attachPrepare), 바꾼 바이트로 멱등 키 · POST · 아웃박스 적재를 한다. MCP 넷 · CLI · 닫기 훅이 모두
+// 이 함수를 지난다.
 func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteResult, error) {
+	body, pw, err := c.attachPrepare(ctx, cmd, path, body)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	res, err := c.post(ctx, cmd, path, body, pw)
+	if pw != nil {
+		pw.finish(res, err)
+		res.Attach = pw.report
+	}
+	return res, err
+}
+
+func (c *Client) post(ctx context.Context, cmd, path string, body any, pw *preparedWrite) (WriteResult, error) {
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return WriteResult{}, fmt.Errorf("요청 직렬화 실패: %w", err)
 	}
-	key := c.KeyFor(cmd, path, buf)
+	var key string
+	if pw != nil && pw.raw != nil {
+		buf, key = pw.raw, pw.idem // 같은 논리 쓰기의 첫 바꾸기 결과를 그대로(설계 B4)
+	} else {
+		key = c.KeyFor(cmd, path, buf)
+	}
+	if pw != nil {
+		pw.remember(buf, key)
+	}
 
-	raw, replayed, err := c.do(ctx, http.MethodPost, path, body, key)
+	raw, replayed, hdr, err := c.doH(ctx, http.MethodPost, path, json.RawMessage(buf), key)
+	if pw != nil && err == nil {
+		pw.refs = hdr.Get(api.HeaderAttachmentRefs)
+	}
 	if err == nil {
 		if replayed {
 			// 같은 키가 이미 있었다 = 이 호출은 아무것도 새로 만들지 않았다.
@@ -603,12 +654,17 @@ func (c *Client) flushBound(ctx context.Context) ReplayResult {
 		if ok, why := JudgeReplayBinding(e, server, principal); !ok {
 			return &ReplayBindingMismatch{Reason: why}
 		}
-		var body any
-		if uerr := json.Unmarshal(e.Body, &body); uerr != nil {
+		if !json.Valid(e.Body) {
 			// 해석 불가한 줄은 보낼 수 없다. 버리지 않고 남긴 채 사유를 올린다.
-			return fmt.Errorf("본문 해석 실패: %w", uerr)
+			return fmt.Errorf("본문 해석 실패: JSON 이 아니다")
 		}
-		_, _, err := c.do(ctx, http.MethodPost, e.Path, body, e.Key)
+		// 자동 첨부가 켜졌는데 줄에 바꾸지 않은 첨부 줄(로컬 경로)이 있으면 보내지 않고 남긴다 - 재생은 다른 프로세스 · 세션이라 그 경로를
+		// 판정할 뿌리가 없고, 그대로 보내면 로컬 경로가 서버로 간다(옛 판 · 꺼짐 때 쌓인 줄).
+		if why := c.attachHoldsReplay(e.Body); why != "" {
+			return &ReplayBindingMismatch{Reason: why}
+		}
+		// 원 바이트를 그대로 보낸다 - any 로 풀어 다시 직렬화하면 키를 지은 바이트와 달라질 수 있다(설계 B4).
+		_, _, err := c.do(ctx, http.MethodPost, e.Path, json.RawMessage(e.Body), e.Key)
 		return err
 	})
 }

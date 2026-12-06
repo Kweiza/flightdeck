@@ -957,7 +957,7 @@ func (s *Service) ReleaseLane(ctx context.Context, in LaneReleaseInput) (TxOutco
 			j, err := t.AddJudgment(model.Judgment{
 				Project: project, At: now, Kind: model.JudgmentDecision,
 				Title: fmt.Sprintf("랜딩 줄 행 회수: %s", clip(target.SessionID, 64)),
-				Body:  laneReleaseBody(now, target, queue, holdLine, signalLine, ActorLine(who, claimed), reason),
+				Body:  laneReleaseBody(now, target, queue, holdLine, signalLine, ActorLine(who, claimed), OneLine(reason)),
 				// 세션에 건다 — 항목이 아니라 세션이 이 회수의 좌표다.
 				Links: []model.JudgmentLink{{TargetKind: "session", TargetID: target.SessionID}},
 			})

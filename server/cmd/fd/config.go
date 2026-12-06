@@ -219,6 +219,10 @@ type ServerEntry struct {
 	Account     string   `json:"account,omitempty"`
 	DeviceName  string   `json:"device_name,omitempty"`
 	AttachRoots []string `json:"attach_roots"`
+	// AttachFor 는 AttachRoots 를 허가한 목적지다(AttachDest - 허가 당시 이 항목 주소의 origin + 경로). 실제 요청 주소의 같은 꼴과 글자 그대로
+	// 같을 때만 그 뿌리를 쓴다 - 항목 주소를 바꾸거나(fd setup --url) FD_URL 로 덮으면 허가가 따라가지 않는다(스펙 4.6.1 · 설계 B1).
+	// 비면 허가가 없다(옛 판이 설정을 다시 쓰면 이 칸이 빠진다 - 닫힌 쪽).
+	AttachFor string `json:"attach_roots_for,omitempty"`
 }
 
 // RepoBinding 은 저장소 하나(git 공통 디렉토리)를 서버의 프로젝트에 묶은 것이다(`fd project register` 의 클라이언트 반쪽).
@@ -997,6 +1001,7 @@ func ResolveEndpointFor(get func(string) (string, bool), home, commonDir string)
 		return ep
 	}
 	name := cfg.Servers[owner].Name
+	ep.AttachRoots, ep.AttachWhy = AttachRootsFor(cfg.Servers[owner], ep.URL)
 	tf, found, tWhy, twarn := cfg.TokenFor(path, name, origin)
 	ep.Warn = joinWarn(ep.Warn, twarn)
 	switch {
@@ -1032,6 +1037,39 @@ type Endpoint struct {
 	// PlaintextConsent 는 이 주소(URL)를 덮는 이 기기의 평문 동의다(Config.PlaintextConsentAt). 영값이면 없다 - 원격 평문 http 로는
 	// 비밀을 안 싣는다(옛 탈출구 FD_INSECURE_HTTP 가 아니면).
 	PlaintextConsent PlaintextConsent
+	// AttachRoots 는 이 요청이 가는 서버 항목(토큰을 고른 그 항목)의 첨부 허용 폴더다 - 허가 목적지가 요청 주소와 같을 때만(AttachRootsFor).
+	// FD_TOKEN 으로 덮었거나 항목이 안 갈리면 비어 있다. AttachWhy 는 뿌리가 있는데 안 쓴 까닭이다(fd doctor).
+	AttachRoots []string
+	AttachWhy   string
+}
+
+// AttachDest 는 허가 목적지의 꼴이다: 주소의 origin + 경로(끝 / 뺌). 순수 함수다.
+func AttachDest(raw string) (string, bool) {
+	o, ok := OriginOf(raw)
+	if !ok {
+		return "", false
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	return o + strings.TrimRight(u.EscapedPath(), "/"), true
+}
+
+// AttachRootsFor 는 서버 항목 e 의 첨부 허용 폴더를 요청 주소 reqURL 로 쓸 수 있으면 그 목록을, 아니면 빈 목록과 까닭을 낸다. 순수 함수다.
+func AttachRootsFor(e ServerEntry, reqURL string) ([]string, string) {
+	if len(e.AttachRoots) == 0 {
+		return nil, ""
+	}
+	dest, ok := AttachDest(reqURL)
+	switch {
+	case strings.TrimSpace(e.AttachFor) == "":
+		return nil, "서버 " + e.Name + " 의 attach_roots 에 허가 목적지(attach_roots_for)가 없어 안 쓴다 - fd attach --allow <폴더> 로 다시 허가해라"
+	case !ok || e.AttachFor != dest:
+		return nil, "서버 " + e.Name + " 의 attach_roots 는 다른 목적지(" + clip(e.AttachFor, 120) + ")에 준 허가라 이 요청 주소(" +
+			clip(dest, 120) + ")에는 안 쓴다 - 맞으면 fd attach --allow 로 다시 허가해라"
+	}
+	return append([]string(nil), e.AttachRoots...), ""
 }
 
 // ConfigPath 는 설정 파일 자리를 고른다. 순수 함수다.

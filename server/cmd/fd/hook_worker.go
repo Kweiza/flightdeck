@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kweiza/flightdeck/internal/board"
 	"io"
 	"os"
 	"path/filepath"
@@ -463,6 +464,7 @@ func (a *App) hookWorkerCard(ctx context.Context, raw []byte, out io.Writer) {
 		return
 	}
 	a.bindProject(resolveProject(a.env, root))
+	a.hookCC = strings.TrimSpace(p.SessionID) // 이 닫기의 쓰기는 그 세션 몫이다(첨부 허용 뿌리 - attachCC)
 	sess := []string{}
 	if s := strings.TrimSpace(p.SessionID); s != "" {
 		sess = []string{"--cc-session", s}
@@ -535,8 +537,8 @@ func SplitWorkerFollowups(item, raw string) (cards string, deferred []string) {
 	for _, f := range arr {
 		var s string
 		if json.Unmarshal(f, &s) == nil {
-			if s = strings.TrimSpace(s); s != "" {
-				deferred = append(deferred, runeHead(s, 200))
+			if line := followupLine(s, ""); line != "" {
+				deferred = append(deferred, line)
 			}
 			continue
 		}
@@ -558,12 +560,8 @@ func SplitWorkerFollowups(item, raw string) (cards string, deferred []string) {
 		if strings.TrimSpace(title) == "" {
 			title, _ = o["id"].(string)
 		}
-		line := strings.TrimSpace(title)
-		if b := strings.TrimSpace(body); b != "" && b != line {
-			line += ": " + b
-		}
-		if line != "" {
-			deferred = append(deferred, runeHead(line, 200))
+		if line := followupLine(title, body); line != "" {
+			deferred = append(deferred, line)
 		}
 	}
 	if len(keep) == 0 {
@@ -578,9 +576,52 @@ func SplitWorkerFollowups(item, raw string) (cards string, deferred []string) {
 	return strings.TrimSpace(b.String()), deferred
 }
 
-// deferredFollowupBody 는 미룬 후속을 본문에 붙일 꼴이다.
+// followupLine 은 미룬 후속 한 줄이다: 「제목: 본문」(200 룬). ★ 본문이 여러 줄이거나 첨부 규약 줄(그림 · 영상 · 파일)을 품으면 제목
+// 뒤에서 줄을 바꿔 그 줄 경계를 둔다 - 「제목: 그림: /경로」로 붙이면 규약 줄이 아니게 돼 쓰기 감싸개의 첨부 바꾸기가 못 보고 로컬 경로가
+// 글로 나간다. 자르기는 규약 줄 가운데를 안 자른다(그 줄 앞에서 끊는다).
+func followupLine(title, body string) string {
+	line := strings.TrimSpace(title)
+	if b := strings.TrimSpace(body); b != "" && b != line {
+		if strings.ContainsAny(b, "\r\n") || len(board.MediaDirectives(b)) > 0 {
+			line += "\n" + b
+		} else {
+			line += ": " + b
+		}
+	}
+	return clipOutsideDirectives(line, 200)
+}
+
+// clipOutsideDirectives 는 앞 n 글자로 자르되 첨부 규약 줄 가운데에서 끊기면 그 줄 앞에서 끊는다.
+func clipOutsideDirectives(s string, n int) string {
+	head := runeHead(s, n)
+	if len(head) == len(s) {
+		return s
+	}
+	cut := len(head)
+	for _, d := range board.MediaDirectives(s) {
+		if d.Key < cut && cut < d.ValEnd {
+			cut = d.Key
+			break
+		}
+	}
+	return strings.TrimRight(s[:cut], " \t\r\n")
+}
+
+// deferredFollowupBody 는 미룬 후속을 본문에 붙일 꼴이다. 첫 줄이 첨부 규약 줄인 후속은 「- 」 머리 뒤에서 줄을 바꾼다(머리가 붙으면 규약
+// 줄이 아니다 - followupLine 의 ★).
 func deferredFollowupBody(item string, lines []string) string {
-	return "미룬 후속(카드 안 만듦, " + item + "):\n- " + strings.Join(lines, "\n- ")
+	var b strings.Builder
+	b.WriteString("미룬 후속(카드 안 만듦, " + item + "):")
+	for _, l := range lines {
+		b.WriteString("\n-")
+		if ds := board.MediaDirectives(l); len(ds) > 0 && strings.TrimSpace(l[:ds[0].Key]) == "" {
+			b.WriteString("\n")
+		} else {
+			b.WriteString(" ")
+		}
+		b.WriteString(l)
+	}
+	return b.String()
 }
 
 // workerConventionWord 는 닫는 줄의 낱말이다. 말에 이것이 있는데 규약 꼴로 맞은 줄이 없으면
@@ -660,6 +701,7 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 	ctx, cancel := context.WithTimeout(ctx, workerCloseBudget)
 	defer cancel()
 	a.bindProject(resolveProject(a.env, root))
+	a.hookCC = strings.TrimSpace(p.SessionID) // 이 닫기의 쓰기는 그 세션 몫이다(첨부 허용 뿌리 - attachCC)
 	sess := []string{}
 	if s := strings.TrimSpace(p.SessionID); s != "" {
 		sess = []string{"--cc-session", s}
@@ -747,6 +789,10 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 			}
 		} else {
 			add(item+": finish "+outcome+" 실패 "+runeHead(o, 300)+labelNote, false)
+		}
+		// 첨부 결과(밑이름 · 사유만 - 결과 줄은 로그 · systemMessage 로 간다)
+		if t := attachTailOf(a.cli.takeAttach(), false); t != "" {
+			add(item+": "+strings.ReplaceAll(t, "\n", " / "), true)
 		}
 	}
 

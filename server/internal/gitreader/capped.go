@@ -23,7 +23,12 @@ var (
 var errCapReached = errors.New("출력 상한에 닿았다")
 
 // limits 는 git 한 번의 흐름별 출력 상한(바이트)이다. 0 이면 그 흐름은 다 읽는다(run).
-type limits struct{ stdout, stderr int64 }
+type limits struct {
+	stdout, stderr int64
+	// bareEnv 면 부모 환경의 GIT_* 를 **전부** 지운다(이름 목록이 아니라 접두로) - 세션이 댄 저장소에서 부르는 판정(CheckIgnore)이 바깥
+	// GIT_DIR · GIT_WORK_TREE · GIT_INDEX_FILE 같은 값에 끌려가지 않게.
+	bareEnv bool
+}
 
 // 상한 있는 실행의 상한들이다.
 const (

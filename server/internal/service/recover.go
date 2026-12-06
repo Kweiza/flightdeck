@@ -273,7 +273,7 @@ func (s *Service) DropItem(ctx context.Context, in DropInput) (TxOutcome[DropRes
 				Project: in.Project, Kind: model.JudgmentDecision,
 				Title: "항목 폐기: " + in.ItemID,
 				Body: fmt.Sprintf("서버 보드에서 항목을 폐기했다.\n항목: %s\n그때 상태: %s\n사유: %s\n%s\n%s",
-					in.ItemID, now.State, reason, claimLine, ActorLine(p, "")),
+					in.ItemID, now.State, OneLine(reason), claimLine, ActorLine(p, "")),
 				Links: []model.JudgmentLink{{TargetKind: "item", TargetID: in.ItemID}},
 			})
 			if err != nil {

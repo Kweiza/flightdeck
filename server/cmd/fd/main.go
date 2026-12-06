@@ -80,6 +80,12 @@ const usage = `fd — flightdeck 클라이언트/서버
                                           이미 있는 항목의 제목·본문·경로를 제자리에서 고친다
                                           (고칠 수 있는 축은 이 셋뿐이다). --reason 은 필수이고
                                           개정 이력에 남는다. 오프라인에서는 거절된다
+  fd attach <경로> [--item <id>] [--kind 그림|영상|파일]
+                                          파일 하나를 첨부로 올리고 참조 줄을 낸다(--item 이면 그 항목의
+                                          못 올림 줄을 바꿀 명령까지 - 자동으로 고쳐 쓰지 않는다)
+  fd attach --allow <폴더> | --disallow <폴더> [--server <서버>]
+                                          그 서버 항목의 첨부 허용 폴더(attach_roots)를 고친다. 자동 첨부는
+                                          FD_ATTACH=1 일 때만 쓰기 본문의 그림 · 영상 · 파일 줄을 올린다
   fd after cut <item-id> --item <dep>     걸린 선행 하나를 끊는다(--job·--sha 도 된다).
                                           선행이 폐기됐거나 sha 가 해석 불가일 때의 **유일한 탈출구**
   fd land [--ok|--fail <사유>|--leave <사유>]
@@ -178,6 +184,11 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		log.Warn("클라이언트 초기화 경고", "reason", app.notice)
 	}
 
+	// ★ 사람 셸 명령의 첨부 꼬리는 여기 한 자리에서 찍는다(쓰기 명령마다 찍으면 아웃박스 · 거절 갈래에서 빠진다). mcp · hook 은 stdout 이
+	// JSON 계약이라 각자 자기 결과에 싣는다(mcpsrv 꼬리 · 닫기 훅 결과 줄).
+	if args[0] != "mcp" && args[0] != "hook" {
+		defer app.printAttachTail(stdout)
+	}
 	switch args[0] {
 	case "mcp":
 		// ★ MCP 는 자기 이름의 로거를 **새로 만든다.** 기존 로거에 덧칠하면
@@ -190,7 +201,8 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 			return 0 // ★ fail-open. 인자가 틀려도 세션을 막지 않는다
 		}
 		return app.runHook(ctx, args[1], stdin, stdout)
-
+	case "attach":
+		return app.runAttach(ctx, args[1:], stdout)
 	case "status":
 		return app.runStatus(ctx, args[1:], stdout)
 	case "open":

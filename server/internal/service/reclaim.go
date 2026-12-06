@@ -215,7 +215,7 @@ func (s *Service) Reclaim(ctx context.Context, in ReclaimInput) (TxOutcome[Claim
 			body := fmt.Sprintf("사람이 선점을 회수했다.\n항목: %s\n점유자: %s\n선점 시각: %s (나이 %s)\n%s\n사유: %s\n%s\n"+
 				"★ 회수는 자동 만료가 아니다 — 사람이 위 관측을 보고 판정한 것이다.",
 				itemID, holder, live.At.Format(time.RFC3339), now.Sub(live.At).Round(time.Second),
-				obsSignal, reason, ActorLine(who, claimed))
+				obsSignal, OneLine(reason), ActorLine(who, claimed))
 
 			j, err := t.AddJudgment(model.Judgment{
 				Project: project, Kind: model.JudgmentDecision, At: now,
@@ -361,7 +361,7 @@ func (s *Service) LeaveClaim(ctx context.Context, in LeaveInput) (ClaimLeaveResu
 		body := fmt.Sprintf("세션이 자기 선점을 놓았다.\n항목: %s\n세션: %s\n시각: %s\n사유: %s\n"+
 			"★ 항목은 open 으로 돌아갔다 — id·이력·`after` 참조가 그대로 산다. 다음 pick 이 집을 수 있다.\n"+
 			"★ 이것은 회수가 아니다. 본인이 놓은 것이라 죽음을 판정한 사람이 없고, 신호 나이 관측도 없다.",
-			strings.Join(targets, ", "), sessionID, now.Format(time.RFC3339), reason)
+			strings.Join(targets, ", "), sessionID, now.Format(time.RFC3339), OneLine(reason))
 
 		links := make([]model.JudgmentLink, 0, len(targets))
 		for _, id := range targets {

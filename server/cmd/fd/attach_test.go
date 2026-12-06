@@ -1,0 +1,205 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/kweiza/flightdeck/internal/attach"
+	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/board"
+)
+
+func attachTestClient(t *testing.T, h http.Handler) *Client {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c, _ := newServerClient(srv.URL, "", "", "", "", false, 0, quietLogger())
+	return c
+}
+
+// TestAttachServerReadsCapabilityAfterStatus 는 서버 왕복의 판정 순서다(설계 「HEAD 오류 머리」): 401 · 403 · 429 · 5xx 를 능력 머리보다
+// 먼저 읽고, 능력 머리 없는 응답(화면 대체 200 포함)은 「첨부를 모르는 서버」이지 「있음」이 아니며, 상한 조회가 없는 0.88.0(능력 머리 +
+// 404)은 기본 상한이다.
+func TestAttachServerReadsCapabilityAfterStatus(t *testing.T) {
+	ctx := context.Background()
+	old := attachTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK) // 옛 서버의 화면 대체
+	}))
+	if _, err := (&attachServer{c: old}).Limits(ctx); !errors.Is(err, attach.ErrOldServer) {
+		t.Fatalf("옛 서버 상한: %v", err)
+	}
+	if ok, err := (&attachServer{c: old}).Head(ctx, strings.Repeat("a", 64)); ok || !errors.Is(err, attach.ErrOldServer) {
+		t.Fatalf("머리 없는 200 이 「있음」으로 읽혔다: %v %v", ok, err)
+	}
+	v088 := attachTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Fd-Attachments", "1")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	if l, err := (&attachServer{c: v088}).Limits(ctx); err != nil || l != blob.DefaultLimits {
+		t.Fatalf("0.88.0 상한: %+v %v", l, err)
+	}
+	gate := attachTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "3")
+		w.Header().Set("Fd-Attachment-Error", "attachment_busy")
+		w.WriteHeader(http.StatusServiceUnavailable) // 능력 머리 없는 앞단 503 도 상태가 먼저다
+	}))
+	_, err := (&attachServer{c: gate}).Head(ctx, strings.Repeat("a", 64))
+	var se *attach.ServerError
+	if !errors.As(err, &se) || se.Status != 503 || se.Code != "attachment_busy" || se.RetryAfter.Seconds() != 3 {
+		t.Fatalf("503: %v", err)
+	}
+}
+
+func TestFollowupLinesKeepDirectiveBoundaries(t *testing.T) {
+	_, deferred := SplitWorkerFollowups("w", `[{"title":"더 할 일","body":"그림: /tmp/x.png"}, "그림: /tmp/y.png"]`)
+	body := deferredFollowupBody("w", deferred)
+	d := board.DirectivesOf(body, board.Bases{})
+	if len(d.Images) != 2 || d.Images[0] != "/tmp/x.png" || d.Images[1] != "/tmp/y.png" {
+		t.Fatalf("후속의 첨부 줄이 규약 줄로 안 남았다(바꾸기가 못 본다):\n%s", body)
+	}
+	long := strings.Repeat("가", 190) + "\n그림: /tmp/" + strings.Repeat("z", 40) + ".png"
+	if l := followupLine(long, ""); strings.Contains(l, "/tmp/") {
+		t.Fatalf("자르기가 첨부 줄 가운데를 잘라 경로 조각을 남겼다: %q", l)
+	}
+	if l := followupLine("문구 다듬기", "잔손질"); l != "문구 다듬기: 잔손질" {
+		t.Fatalf("한 줄 후속 꼴이 바뀌었다: %q", l)
+	}
+}
+
+func TestAttachTailShowsPathsOnlyLocally(t *testing.T) {
+	r := &AttachReport{Target: "it-1", Sent: true, Refs: "added=1; refused=1; first=" + strings.Repeat("a", 64) + ":unavailable",
+		Entries: []attach.Entry{
+			{Kind: "그림", Name: "a.png", Local: "/secret/dir/a.png", SHA: strings.Repeat("a", 64), Outcome: attach.Uploaded},
+			{Kind: "그림", Name: "b c.png", Local: "/secret/dir/b c.png", Outcome: attach.Failed, Reason: attach.ReasonOutside},
+		}}
+	local, remote := r.Tail(true), r.Tail(false)
+	if !strings.Contains(local, "fd attach '/secret/dir/b c.png' --item it-1") || !strings.Contains(local, "참조 거절 1") {
+		t.Fatalf("이 기기 꼬리:\n%s", local)
+	}
+	if strings.Contains(remote, "/secret") || !strings.Contains(remote, "못 올림: b c.png - "+attach.ReasonOutside) {
+		t.Fatalf("MCP · 훅 꼬리에 원경로가 실렸다:\n%s", remote)
+	}
+}
+
+func TestReplayHoldsRawAttachmentLinesWhenOn(t *testing.T) {
+	c := &Client{attach: &attachWiring{on: true}}
+	if why := c.attachHoldsReplay([]byte(`{"body":"그림: /Users/x/a.png"}`)); why == "" {
+		t.Fatal("켜짐에서 원경로 줄을 재생하려 했다")
+	}
+	if why := c.attachHoldsReplay([]byte(`{"body":"그림: att:sha256:` + strings.Repeat("b", 64) + ` a.png"}`)); why != "" {
+		t.Fatal("바꾼 줄을 막았다")
+	}
+	if why := c.attachHoldsReplay([]byte(`{"body":"x","followups":[{"body":"파일: /a/b.txt"}]}`)); why == "" {
+		t.Fatal("후속 본문의 원경로 줄을 놓쳤다")
+	}
+	c.attach.on = false
+	if why := c.attachHoldsReplay([]byte(`{"body":"그림: /Users/x/a.png"}`)); why != "" {
+		t.Fatal("꺼짐은 오늘처럼 보낸다")
+	}
+}
+
+func TestAttachCCProvesTheSession(t *testing.T) {
+	const cc = "0b3c1f9e-1111-4222-8333-444455556666"
+	mk := func(env map[string]string) *App {
+		return &App{env: envOf(env)}
+	}
+	a := mk(map[string]string{"CLAUDE_CODE_SESSION_ID": cc})
+	if got, why := a.attachCC(); got != cc || why != "" {
+		t.Fatalf("환경: %q %q", got, why)
+	}
+	a.hookCC = "99999999-1111-4222-8333-444455556666"
+	if got, _ := a.attachCC(); got != "" {
+		t.Fatal("훅 세션과 환경이 다른데 스크래치를 줬다")
+	}
+	a = mk(map[string]string{"FD_SESSION": "s1", "CLAUDE_CODE_SESSION_ID": cc})
+	if got, _ := a.attachCC(); got != "" {
+		t.Fatal("FD_SESSION 인데 cc 를 입증했다고 봤다")
+	}
+	a = mk(map[string]string{"CLAUDE_CODE_SESSION_ID": "not-a-uuid"})
+	if got, _ := a.attachCC(); got != "" {
+		t.Fatal("cc 꼴이 아닌 값을 받았다")
+	}
+	a = mk(map[string]string{})
+	a.flagCC = cc
+	if got, _ := a.attachCC(); got != cc {
+		t.Fatal("--cc-session 만 있으면 그것이다")
+	}
+}
+
+// TestBodyWireTypesAreAttachBodied 는 감사다: cmd/fd 비시험 소스의 이름 있는 구조체 중 글 본문 칸(`json:"body"` 이 string · *string)을 가진
+// 것은 모두 첨부 바꾸기를 지난다(mapBodies 를 가진다). 새 본문 요청이 바꾸기 밖으로 새면 빨강이다. 예외는 사유와 함께 적는다.
+func TestBodyWireTypesAreAttachBodied(t *testing.T) {
+	except := map[string]string{
+		"followupReq": "finishReq.mapBodies 가 Followups[i].Body 를 함께 바꾼다",
+	}
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withBody := map[string]bool{}
+	mapped := map[string]bool{}
+	for _, p := range pkgs {
+		for _, f := range p.Files {
+			for _, d := range f.Decls {
+				switch d := d.(type) {
+				case *ast.FuncDecl:
+					if d.Recv != nil && d.Name.Name == "mapBodies" && len(d.Recv.List) == 1 {
+						if id, ok := d.Recv.List[0].Type.(*ast.Ident); ok {
+							mapped[id.Name] = true
+						}
+					}
+				case *ast.GenDecl:
+					for _, sp := range d.Specs {
+						ts, ok := sp.(*ast.TypeSpec)
+						if !ok {
+							continue
+						}
+						st, ok := ts.Type.(*ast.StructType)
+						if !ok {
+							continue
+						}
+						for _, fl := range st.Fields.List {
+							if fl.Tag == nil || !strings.Contains(fl.Tag.Value, `json:"body"`) {
+								continue
+							}
+							switch ty := fl.Type.(type) {
+							case *ast.Ident:
+								withBody[ts.Name.Name] = withBody[ts.Name.Name] || ty.Name == "string"
+							case *ast.StarExpr:
+								if id, ok := ty.X.(*ast.Ident); ok && id.Name == "string" {
+									withBody[ts.Name.Name] = true
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	n := 0
+	for name, ok := range withBody {
+		if !ok {
+			continue
+		}
+		n++
+		if !mapped[name] && except[name] == "" {
+			t.Errorf("%s 는 글 본문 칸을 가졌는데 첨부 바꾸기(mapBodies)를 안 지난다", name)
+		}
+	}
+	if n < 5 {
+		t.Fatalf("본문 칸 구조체를 %d 개만 찾았다 - 재는 쪽이 자리를 잃었다", n)
+	}
+	fr := finishReq{Followups: []followupReq{{Body: "x"}}}
+	if got := fr.mapBodies(func(string) string { return "y" }).(finishReq); got.Followups[0].Body != "y" {
+		t.Fatal("finishReq.mapBodies 가 후속 본문을 안 바꾼다 - followupReq 예외가 거짓이다")
+	}
+}

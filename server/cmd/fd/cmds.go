@@ -1531,6 +1531,9 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 	for _, line := range PlaintextConsentLines(a.cli.URL, a.cli.Endpoint.PlaintextConsent, a.cli.AllowInsecureHTTP) {
 		fmt.Fprintln(out, line)
 	}
+	for _, line := range a.attachDoctorLines() {
+		fmt.Fprintln(out, line)
+	}
 	fmt.Fprintf(out, "  프로젝트 %s · 주 저장소 %s · 워크트리 %s\n", a.proj.ID, a.proj.Path, a.proj.Worktree)
 	fmt.Fprintf(out, "  좌표 판정: %s\n", a.proj.Detail)
 	// 처방 채널은 부재를 기본값으로 접지 않는다 — 2026-08-04 에 실측한 사실 그대로 찍는다
@@ -1971,6 +1974,9 @@ func (a *App) hasSessionAxis(fromFlag string) bool {
 }
 
 func (a *App) sessionID(ctx context.Context, fromFlag string) (string, error) {
+	if s := strings.TrimSpace(fromFlag); s != "" {
+		a.flagCC = s // 이 쓰기의 세션 cc(첨부 허용 뿌리 - attachCC)
+	}
 	if v, ok := a.env("FD_SESSION"); ok && strings.TrimSpace(v) != "" {
 		return strings.TrimSpace(v), nil
 	}

@@ -29,6 +29,12 @@ import (
 //
 // *service.Service 가 이것을 만족한다(같은 머신에서 DB 를 직접 여는 경로 — 시험이 쓴다).
 // 운영 배선은 cmd/fd 의 REST 구현이다.
+// AttachNoter 는 직전 쓰기의 첨부 결과 줄을 내는(내고 비우는) 백엔드다(선택 - cmd/fd 의 REST 백엔드가 단다). 모든 응답 꼬리(tail)가 한
+// 자리에서 묻는다 - 쓰기 도구 넷(add · amend · note · finish)이 따로 붙이지 않는다.
+type AttachNoter interface {
+	AttachNote() string
+}
+
 type Backend interface {
 	OpenSession(ctx context.Context, in service.OpenSessionInput) (service.SessionResult, error)
 	Beat(ctx context.Context, sessionID string, kind model.SignalKind, paths []string) error

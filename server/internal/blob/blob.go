@@ -167,3 +167,43 @@ func clip(s string, n int) string {
 	}
 	return string(r[:n]) + "…"
 }
+
+// HeaderLimits 는 종류 상한을 알리는 응답 머리다(GET /api/v1/attachments). 비밀이 아니고 sha · 주체와 무관한 서버 설정값이다.
+const HeaderLimits = "Fd-Attachment-Limits"
+
+// FormatLimits 는 종류 상한을 머리 값 `image=<n>; video=<n>; file=<n>` 으로 짓는다. 순수 함수다. ParseLimits 와 한 쌍이다(왕복 시험).
+func FormatLimits(l Limits) string {
+	return "image=" + strconv.FormatInt(l.Image, 10) + "; video=" + strconv.FormatInt(l.Video, 10) + "; file=" + strconv.FormatInt(l.File, 10)
+}
+
+// ParseLimitsHeader 는 FormatLimits 가 지은 값을 읽는다. 순수 함수다. 세 종류가 모두 1 이상의 정수로 있어야 ok 다(하나라도 모르면 부르는
+// 쪽이 기본 상한을 쓴다). Total 은 싣지 않는다(0).
+func ParseLimitsHeader(v string) (Limits, bool) {
+	var l Limits
+	seen := 0
+	for _, part := range strings.Split(v, ";") {
+		k, val, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			return Limits{}, false
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64)
+		if err != nil || n < 1 {
+			return Limits{}, false
+		}
+		switch strings.TrimSpace(k) {
+		case "image":
+			l.Image = n
+		case "video":
+			l.Video = n
+		case "file":
+			l.File = n
+		default:
+			continue
+		}
+		seen++
+	}
+	if seen != 3 || l.Image == 0 || l.Video == 0 || l.File == 0 {
+		return Limits{}, false
+	}
+	return l, true
+}

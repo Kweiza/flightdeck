@@ -2528,6 +2528,9 @@ type TailInput struct {
 	// Notify 는 주체 계정의 미확인 알림 셈이다(알림 원장 - /notices · board 응답의 notify 칸). nil 은 칸이 없다(옛 서버 · 무계정) - 줄도
 	// 없다. Unread 면 셈을 못 읽었다.
 	Notify *service.NotifyTail
+
+	// Attach 는 이 호출의 쓰기가 첨부 줄을 바꾼 결과 줄이다(AttachNoter - 밑이름 · 사유만, 로컬 경로 없음). 비면 줄이 없다.
+	Attach string
 }
 
 // overlapsUnreadNote 는 OverlapsUnread 의 공통 경고문이다. 0건 줄과 N건 덧붙임이 같은 문구를 쓴다.
@@ -2608,6 +2611,9 @@ func NotifyTailLine(n *service.NotifyTail) string {
 func RenderTail(in TailInput) string {
 	var lines []string
 	lines = append(lines, "── 꼬리 ──")
+	if in.Attach != "" {
+		lines = append(lines, in.Attach)
+	}
 	if l := NotifyTailLine(in.Notify); l != "" {
 		lines = append(lines, l)
 	}

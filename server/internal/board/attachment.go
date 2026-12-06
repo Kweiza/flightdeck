@@ -49,3 +49,36 @@ func AttachmentRefsOf(body string) (refs []AttachmentRef, over []string) {
 	}
 	return refs, over
 }
+
+// MediaDirective 는 본문 안 그림 · 영상 · 파일 규약 줄 하나의 자리다(바이트 위치). Key 는 머리 낱말의 시작, ValStart · ValEnd 는 값(앞뒤
+// 공백류를 뺀 것)이다. 값이 다음 줄에 있는 꼴(머리 뒤 줄바꿈)이면 Key 와 ValStart 사이에 줄바꿈이 든다.
+type MediaDirective struct {
+	Kind                  string
+	Key, ValStart, ValEnd int
+}
+
+// MediaDirectives 는 본문의 그림 · 영상 · 파일 규약 줄을 DirectivesOf 와 **같은 매치**(directiveRE)로 찾아 적힌 순서대로 낸다. 순수 함수다.
+// 기기 쪽 첨부 바꾸기가 이것으로 후보를 찾는다 - 보드가 그림으로 그리는 줄과 바꾸는 줄이 한 정규식에서 나와야 바꾸지 않은 로컬 경로가
+// 보드에 안 남는다.
+func MediaDirectives(body string) []MediaDirective {
+	var out []MediaDirective
+	for _, m := range directiveRE.FindAllStringSubmatchIndex(body, -1) {
+		switch k := body[m[2]:m[3]]; k {
+		case "그림", "영상", "파일":
+			out = append(out, MediaDirective{Kind: k, Key: m[2], ValStart: m[4], ValEnd: m[5]})
+		}
+	}
+	return out
+}
+
+// attachmentValueRE 는 규약 줄 값 하나가 첨부 참조 꼴인가다(attachmentRE 의 값 몫).
+var attachmentValueRE = regexp.MustCompile(`^att:sha256:([0-9a-f]{64})(?:` + spaceClass + `+(.*?))?$`)
+
+// AttachmentValue 는 규약 줄 값 v 가 첨부 참조(`att:sha256:<64 hex>[ 이름]`)면 sha 와 이름을 낸다. 순수 함수다.
+func AttachmentValue(v string) (sha, name string, ok bool) {
+	m := attachmentValueRE.FindStringSubmatch(v)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}

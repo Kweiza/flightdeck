@@ -85,3 +85,17 @@ func TestLimitsForAndMax(t *testing.T) {
 		t.Fatalf("Max = %d, want 9", l.Max())
 	}
 }
+
+func TestLimitsHeaderRoundTrip(t *testing.T) {
+	for _, l := range []Limits{DefaultLimits, {Image: 1, Video: 2, File: 3}, {Image: 5 * GiB, Video: 1 << 40, File: 7}} {
+		got, ok := ParseLimitsHeader(FormatLimits(l))
+		if !ok || got.Image != l.Image || got.Video != l.Video || got.File != l.File {
+			t.Fatalf("왕복이 깨졌다: %+v → %q → %+v", l, FormatLimits(l), got)
+		}
+	}
+	for _, bad := range []string{"", "image=1; video=2", "image=0; video=2; file=3", "image=x; video=2; file=3", "image=1;video=2;file=-3"} {
+		if _, ok := ParseLimitsHeader(bad); ok {
+			t.Fatalf("%q 를 받았다", bad)
+		}
+	}
+}

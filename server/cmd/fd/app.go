@@ -69,6 +69,8 @@ type App struct {
 	host   string
 	stdin  io.Reader // note·finish 의 본문이 여기서 온다. os.Stdin 을 본문에 박으면 시험이 못 준다
 	now    func() time.Time
+	// hookCC · flagCC 는 이 실행이 받은 세션 cc 다(훅 페이로드 · --cc-session). 첨부 허용 뿌리(세션 스크래치)를 정하는 attachCC 가 읽는다.
+	hookCC, flagCC string
 }
 
 func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin io.Reader) *App {
@@ -125,6 +127,7 @@ func newApp(env func(string) (string, bool), log *slog.Logger, cwd string, stdin
 		stdin:      stdin,
 		now:        func() time.Time { return time.Now().UTC() },
 	}
+	a.wireAttach(cli)
 	return a
 }
 
@@ -140,6 +143,7 @@ func (a *App) bindProject(p ProjectCoord) {
 	}
 	cli := newClientFor(a.sd, a.env, homeDir(a.env), p.CommonDir, a.log)
 	cli.Session = a.cli.Session
+	a.wireAttach(cli)
 	a.cli, a.cliRepo = cli, p.CommonDir
 	if w := strings.TrimSpace(cli.Endpoint.Warn); w != "" && !strings.Contains(a.notice, w) {
 		a.notice = strings.TrimSpace(a.notice + " · " + w)
@@ -164,6 +168,9 @@ func homeDir(get func(string) (string, bool)) string {
 // ★ **인자로 만들지 않는다**(설계 §13). MCP stdio 서버 환경의 CLAUDE_CODE_SESSION_ID 이고
 // 훅은 stdin 페이로드의 session_id 다. 파생 가능한 값에 파라미터를 두면 틀린 값이 들어온다.
 func (a *App) ccSessionID(fromHook string) string {
+	if s := strings.TrimSpace(fromHook); s != "" {
+		a.hookCC = s
+	}
 	cc, _ := a.sessionAxis(fromHook, "이 명령")
 	return cc
 }
@@ -198,6 +205,18 @@ func (a *App) sessionAxis(fromHook, what string) (cc, why string) {
 		return "", r
 	}
 	return sid, ""
+}
+
+// claudeSessionEnv 는 Claude 하네스의 세션 환경 이름이다.
+const claudeSessionEnv = mcpsrv.EnvSessionID
+
+// sessionEnvFor 는 선언된 하네스의 세션 환경 이름이다(선언이 없으면 빈 글).
+func sessionEnvFor(harness string) string { return mcpsrv.SessionEnvFor(harness) }
+
+// probeSessionEnv 는 선언 없이 세션 환경을 훑는다: (값, 이름, 부딪힘 까닭). sessionAxis 와 같은 판정(mcpsrv.ProbeSession) 하나다.
+func probeSessionEnv(get func(string) (string, bool)) (string, string, string) {
+	sid, picked, found := mcpsrv.ProbeSession(get)
+	return sid, picked, mcpsrv.HarnessConflictReason(found, "첨부", picked)
 }
 
 // sessionEnvName 은 이 실행이 세션 id 를 찾는 환경변수 이름이다.

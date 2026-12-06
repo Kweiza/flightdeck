@@ -1293,6 +1293,9 @@ func (s *Server) withTail(ctx context.Context, body string, o tailOpts) string {
 // tail 은 모든 응답에 붙는 꼬리다 — 미확인 알림 · 겹침 · 정체 배너.
 func (s *Server) tail(ctx context.Context, o tailOpts) string {
 	in := TailInput{Banner: s.id.Banner(), Now: s.now()}
+	if an, ok := s.be.(AttachNoter); ok {
+		in.Attach = an.AttachNote()
+	}
 	o.overlap.Apply(&in)
 	if o.haveNote {
 		// 이 도구가 이미 읽어 온 것이다. 같은 값을 다시 부르지 않는다.

@@ -2118,6 +2118,7 @@ POST   /ui/parent                   (접두 밖: 카드 상세의 부모 묶기 
 GET    /ui/subprojects.json?project POST   /ui/subprojects  (접두 밖: 갈래 관리 화면의 데이터 · 정의 쓰기 - 읽기는 GET /projects/{id}/subprojects 와 같은 한 스냅숏(Subprojects)을 칸반 머리 꼴로, 쓰기는 REST 와 같은 ReviseSubprojects(set · rm · ack · revert)에 본 개정 번호 필수(409) · 개정 행 멱등. 아래 「서버 보드」의 「갈래 관리 화면」)
 PUT    /attachments/{sha}           (계정 기기 토큰만: 첨부 바이트 올리기 - 스트리밍이라 1 MiB 본문 상한 밖은 이 경로 하나(`JudgeStreamUpload`), 경로 sha256 과 본문이 맞을 때만 저장. 201 저장 · 200 이 주체가 이미 올렸다(본문을 안 읽는다). 아래 「첨부」)
 HEAD   /attachments/{sha}           (계정 기기 토큰만: 다시 올릴 필요가 없으면 200, 아니면 404 - 없음 · 남의 것 · 바이트 없음이 한 답. 아래 「첨부」)
+GET    /attachments                 (종류 상한을 sha 없이 알린다 - 머리 `Fd-Attachment-Limits` · JSON 같은 값. 기기 쪽 첨부가 상한 초과 파일을 HEAD · PUT 없이 거른다. 아래 「첨부」)
 POST   /attachments/refs            (계정 기기 토큰만: 저장된 카드 · 판단 본문으로 참조 채우기만 다시 돌린다 - 거절된 첨부를 올린 뒤의 복구 길. 아래 「첨부」)
 GET    /att/{sha}                   (접두 밖 · 화면 경로: 첨부 내려받기 - 쿠키 · Bearer 둘 다, 볼 수 있는 카드 · 판단이 그 바이트를 참조할 때만. 아래 「첨부」)
 GET    /metrics
@@ -3416,7 +3417,7 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 
 카드 · 판단 본문의 그림 · 영상 · 파일이다. 바이트는 디스크의 첨부 볼륨(`internal/blob`)에, 누가 올렸나 · 어디서 보이나는 원장(`attachment` ·
 `attachment_ref`, 증분 032)에 있다. 첨부 서비스(`service.Attachments`)가 둘을 잇는 순서 · 잠금 · 한도를 쥔다. 클라이언트(`fd` 의 올리기 ·
-본문 줄 바꾸기)와 보드의 그리기는 이 표면 위에 다음으로 선다.
+본문 줄 바꾸기)는 아래 「기기 쪽 첨부」, 보드의 그리기는 이 표면 위에 다음으로 선다.
 
 - **자리.** `FD_ATTACH_DIR`(compose 는 `/data/attachments` - 이미 묶인 `~/.flightdeck` 아래라 새 볼륨이 없다). 비면 첨부가 꺼진다
   (`attachments_off`) - 컨테이너 밖 손 기동이 운영 자리에 다른 원장의 표지를 먼저 적지 않게 기본 자리를 두지 않는다. 꼴:
@@ -3480,7 +3481,10 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   `text/plain; charset=utf-8` 내려받기, 그 밖(SVG · HTML · PDF …)은 `application/octet-stream` 내려받기다. 모든 응답에 nosniff ·
   `default-src 'none'; sandbox` · CORP same-origin · no-referrer · `private, no-cache`(매번 권한을 잰다) · ETag `"sha256-<hex>"`.
 - **능력 머리.** 첨부 경로 묶음의 모든 응답(게이트 401 · 한도 429 포함)에 `Fd-Attachments: 1` 이다 - 사슬 맨 앞(`withAttachmentMark`)이
-  단다. 클라이언트는 401 · 403 · 429 · 5xx 를 먼저 해석하고, 이 머리 없는 404 만 「첨부를 모르는 옛 서버」로 읽는다.
+  단다. 클라이언트는 401 · 403 · 429 · 5xx 를 먼저 해석하고, 이 머리 없는 응답만 「첨부를 모르는 옛 서버」로 읽는다(머리 없는 200 도 「있음」이
+  아니다 - 옛 서버의 화면 대체). 첨부 오류 응답은 본문 JSON 과 같은 까닭 코드를 `Fd-Attachment-Error` 머리에도 싣는다(본문 없는 HEAD 의
+  507 · 503 까닭을 클라이언트가 가른다). 상한은 `GET /api/v1/attachments` 가 낸다(`Fd-Attachment-Limits: image=<n>; video=<n>; file=<n>` 머리 +
+  같은 JSON, 계정 주체만) - 이 길이 없는 서버(능력 머리 + 404)면 클라이언트는 기본 상한을 쓴다.
 - **지우기 쓸기**(서버 잠금 아래 1시간마다, `Attachments.SweepOnce`): 죽은 tmp(2시간) 지우기 → 참조 없는 행에 표시(전역 쓰기 잠금 아래
   다시 재며) → 모든 행이 7일 전에 표시된 sha 를 sha 잠금(TryLock) 아래 한 문장으로 지우고(참조 없음 ∧ 살아 있는 행 없음), 지운 행이
   있고 커밋이 확정일 때만 바이트를 지운다(후보 질의도 참조 있는 sha 를 거른다). HEAD 200 · PUT 이 짚은 sha 는 1시간 건너뛴다(HEAD 200
@@ -3494,9 +3498,43 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 - **백업 · 복원.** 원장 덤프는 행 · 참조를, 볼륨 사본은 바이트를 갖는다 - 둘을 함께 떠야 한다(README 「첨부」의 절차와 한쪽만
   되살렸을 때 잃는 것). 판단 원장(JSONL)의 되쓰기는 참조를 안 만든다 - 되살린 뒤 복구 길로 다시 채운다.
 
+### 기기 쪽 첨부 - 본문 줄 바꾸기 (2026-12-06)
+
+`fd` 가 쓰기 본문의 `그림|영상|파일: <로컬 경로>` 줄을 보내기 전에 올리고 `att:` 줄로 바꾼다. 스위치 `FD_ATTACH=1` 뒤에 있다(기본 꺼짐 -
+꺼짐이면 보내는 바이트가 이 판 전과 같다). 판정은 `internal/attach`(OS · 서버를 모르는 순수 판정 + 끼움 자리), 배선은 `cmd/fd/attach.go`.
+
+- **한 자리.** `Client.Write` 가 직렬화 **전에** `attachBodied`(addReq · noteReq · finishReq 와 그 후속 · amendReq - 본문 칸 지도 ·
+  대상 항목)를 구현한 요청만 바꾸고, 바꾼 바이트로 멱등 키 · POST · 아웃박스 적재를 한다. MCP 넷 · CLI · 작업자 닫기 훅이 모두 여기를
+  지난다(따로 바꾸는 입구가 없다). 후보 줄은 보드 파서와 같은 정규식(`board.MediaDirectives` - `directiveRE` 의 그림 · 영상 · 파일)이고,
+  값이 다음 줄인 꼴도 한 줄로 바꾼다(그대로 두면 보드가 다음 줄의 로컬 경로를 그린다). 그대로 두는 값: `att:` 줄 · `(못 올림:` · 값 전체가
+  http(s) 주소. amend 는 지금 본문을 다시 읽어(`ReadFresh`) 거기 글자 그대로 있던 줄을 다중집합으로 두고 새 줄만 바꾼다 - 못 읽으면
+  보내지 않고 오류다.
+- **허용 뿌리 = 그 쓰기를 하는 세션 몫.** (나) Claude 임시 뿌리 `/tmp/claude-<euid>`(디렉토리 · 주인 euid · 그룹 · 남 쓰기 없음일 때만)의
+  `<slug>/<cc>` 아래, cc 는 그 쓰기의 세션 id(UUID 꼴)다 - 훅 페이로드 > `--cc-session` > Claude 세션 환경 순이고 서로 다르거나
+  `FD_SESSION` · Claude 아닌 하네스면 (나) 없음. 다른 cc 아래는 (다)보다 먼저 `다른 세션 스크래치` 로 거절한다. (다) 그 요청이 가는
+  서버 항목의 `attach_roots` - 허가할 때의 목적지(`attach_roots_for` = origin + 기준 경로, `AttachDest`)와 지금 요청 주소가 같을 때만 쓴다
+  (설정을 옮겨도 다른 서버로 안 샌다). `FD_TOKEN` 덮어쓰기면 없음. 홈 · `/` 같은 넓은 뿌리는 버린다. (가) 묶인 저장소는 칸만 있고 비었다
+  (등록 판이 채운다). 비교는 실경로 마디 단위이고 뿌리 신원(dev · ino)을 쓰는 순간 다시 잰다.
+- **같은 핸들.** `O_NOFOLLOW | O_NONBLOCK` 으로 열고 fstat(일반 파일 · nlink 1), 실경로는 핸들에서(darwin `F_GETPATH`, linux
+  `/proc/self/fd`, 그 밖 OS 는 `이 OS 에서는 못 올림`). 판정은 적힌 경로와 실경로 둘 다에 보드 `file_denied` 와 같은 규칙(`attach.Denied` -
+  Python 대조 시험)을 건다. 판정한 핸들에서 상태 자리(`attach-tmp`, 0700)에 곧바로 지운 사본을 뜨고, 뜬 뒤 fstat 이 같아야 한다 - sniff ·
+  해시 · PUT 이 모두 그 사본을 읽는다(판정 뒤 바꿔치기가 서버로 못 간다). 스크래치 안 git 저장소는 `GIT_*` 를 걷은 `check-ignore` 로 잰다.
+  어휘 거르기가 먼저라 모든 뿌리 밖 경로는 열지도 않는다.
+- **서버 왕복.** 상한 조회(클라이언트당 한 번) → HEAD(이 주체가 이미 올렸으면 200 - 본문 0 바이트) → `Expect: 100-continue` PUT(전체 기한은
+  예산, 30초 무진척이면 끊음). 일시 오류는 두 번까지 다시, 401 · 403 · 507 · 429 · 503 · 옛 서버 · 못 닿음이면 그 쓰기의 남은 줄은 왕복 없이
+  못 올림이다. 사유는 고정 표(`attach.Reason*`)에서만 - 서버 message · 로컬 경로를 본문에 안 싣는다. 한 쓰기 서로 다른 sha 64개를 넘는 줄은
+  `한 쓰기 첨부 64개 넘음`.
+- **논리 쓰기 짝(B4).** 바꾼 결과를 `attach-writes/<sha256(cmd · 경로 · 세션 · 원문)>.json`(`{idem, body, at, entries}`, 24시간)에 POST **전에**
+  적고, 같은 논리 쓰기를 다시 하면(응답 유실 뒤 새 프로세스) 그 키 · 바이트를 그대로 보낸다 - 판단이 하나다. 멱등 키가 안정한 명령(`IdempotencyStable`)만이다.
+  아웃박스 재생은 저장된 원 바이트(`json.RawMessage`)를 보내고, 켜짐에서 원경로 줄이 남은 줄은 재생하지 않고 보류한다.
+- **꼬리.** `WriteResult.Attach` 하나가 셋의 꼬리를 짓는다: CLI 는 `main` 한 자리에서 찍고 못 올린 파일마다 `fd attach '<경로>' --item` 을,
+  MCP(`mcpsrv.AttachNoter`) · 닫기 훅(결과 줄, 줄바꿈은 ` / `)은 밑이름만 낸다.
+- **서버가 짓는 판단 본문(I2).** 서버가 요청 글 칸(사유 등)을 판단 본문에 끼우는 자리는 `service.OneLine` 으로 줄을 접는다 - 기기가 안 본 글이
+  규약 줄을 세우지 못한다. 작업자 닫기 훅의 후속 합치기는 규약 줄을 줄 경계 그대로 두고, 자르기가 규약 줄 가운데를 안 자른다.
+
 ### CLI `bin/fd`
 
-`status open beat note next pick add finish close move label assign inbox parent amend show after land lane claim project alloc setup login logout whoami doctor agent admin migrate import export`
+`status open beat note next pick add finish close move label assign inbox parent amend attach show after land lane claim project alloc setup login logout whoami doctor agent admin migrate import export`
 
 **`serve`·`mcp`·`hook` 처럼 사람이 직접 안 부르는 서브명령이 이 목록 밖에 있다.**
 `selfcheck` 가 그중 하나다 — 자동 갱신 축이 새 바이너리를 **자식으로 돌려 검증**할 때만 쓴다(§7).

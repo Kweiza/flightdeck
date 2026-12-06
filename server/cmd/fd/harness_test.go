@@ -46,6 +46,8 @@ type harness struct {
 	home    string // unpinnedEnv 가 쓰는 **가짜 홈**. 진짜 홈을 건드리지 않기 위한 자리다
 	// wrap 은 다음 up() 부터 서버 핸들러를 감싼다(응답만 잃는 길 따위를 흉내 낸다). nil 이면 그대로다.
 	wrap func(http.Handler) http.Handler
+	// att 는 다음 up() 부터 서버에 꽂는 첨부 서비스다(nil 이면 첨부 자리 없음 - attachments_off).
+	att *service.Attachments
 }
 
 // newHarness 는 실물 store + internal/api + internal/web 을 한 주소에 붙인다. 원장은 운영과 같은 엔진(Postgres)이다
@@ -219,7 +221,7 @@ func (h *harness) up() {
 	h.t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	handler := buildHandler(h.svc, web.New(h.svc, web.WithLogger(quiet)),
-		api.Options{Log: quiet, Token: h.token, AuthMode: h.mode})
+		api.Options{Log: quiet, Token: h.token, AuthMode: h.mode, Attachments: h.att})
 	var served http.Handler = handler
 	if h.wrap != nil {
 		served = h.wrap(handler)

@@ -855,3 +855,22 @@ func TestAdminShowsAttachmentUsage(t *testing.T) {
 		t.Fatalf("올린 뒤 사용량 %q - 70000 바이트여야 한다", got)
 	}
 }
+
+// TestAttachmentLimitsRouteAndErrorHeader 는 기기 쪽이 sha 없이 상한을 아는 길(GET /api/v1/attachments - 머리 · JSON 같은 값)과, 본문
+// 없는 HEAD 의 거절에도 코드 머리(Fd-Attachment-Error)가 실리는지 잰다.
+func TestAttachmentLimitsRouteAndErrorHeader(t *testing.T) {
+	lim := blob.Limits{Image: 11, Video: 22, File: 33, Total: blob.GiB}
+	e := newAttEnv(t, lim)
+	resp, body := e.req(t, http.MethodGet, "/api/v1/attachments", e.tokA, nil, 0)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get(HeaderAttachments) != "1" {
+		t.Fatalf("상한 조회 %d %s", resp.StatusCode, body)
+	}
+	got, ok := blob.ParseLimitsHeader(resp.Header.Get(blob.HeaderLimits))
+	if !ok || got.Image != 11 || got.Video != 22 || got.File != 33 || !strings.Contains(body, `"video":22`) {
+		t.Fatalf("상한 머리 %q 본문 %s", resp.Header.Get(blob.HeaderLimits), body)
+	}
+	resp, _ = e.req(t, http.MethodHead, "/api/v1/attachments/"+strings.Repeat("a", 64), sharedToken, nil, 0)
+	if resp.StatusCode != http.StatusForbidden || resp.Header.Get(HeaderAttachmentError) != "attachment_account_only" {
+		t.Fatalf("HEAD 거절의 코드 머리: %d %q", resp.StatusCode, resp.Header.Get(HeaderAttachmentError))
+	}
+}

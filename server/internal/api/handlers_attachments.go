@@ -124,13 +124,40 @@ func (w *refsWriter) Write(b []byte) (int, error) {
 }
 func (w *refsWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// attachFail 은 첨부 거절을 쓴다(Retry-After 가 있으면 머리로).
+// HeaderAttachmentError 는 첨부 거절의 오류 코드 머리다(attachFail). HEAD 응답에는 본문이 없어 코드를 머리로만 나른다 - 클라이언트는
+// 코드 허용 목록으로만 문구를 짓는다(서버 글을 안 싣는다).
+const HeaderAttachmentError = "Fd-Attachment-Error"
+
+// attachFail 은 첨부 거절을 쓴다(Retry-After 가 있으면 머리로, 오류 코드는 늘 머리로).
 func (s *server) attachFail(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *service.AttachmentError
-	if errors.As(err, &ae) && ae.RetryAfter > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(ae.RetryAfter))
+	if errors.As(err, &ae) {
+		if ae.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(ae.RetryAfter))
+		}
+		if ae.Code != "" {
+			w.Header().Set(HeaderAttachmentError, ae.Code)
+		}
 	}
 	s.fail(w, r, err)
+}
+
+// AttachmentLimits 는 GET /api/v1/attachments 의 응답이다: 종류 상한(머리 blob.HeaderLimits 와 같은 값).
+type AttachmentLimits struct {
+	Image int64 `json:"image"`
+	Video int64 `json:"video"`
+	File  int64 `json:"file"`
+}
+
+// handleAttachmentLimits 는 GET /api/v1/attachments 다: 종류 상한을 sha 없이 알린다(기기 쪽이 상한 초과 파일을 HEAD · PUT 없이 거른다).
+// 존재 · 주체와 무관한 설정값만 싣는다. 첨부 자리가 꺼졌어도 상한은 알린다 - 올리기 거절은 HEAD · PUT 이 코드로 낸다.
+func (s *server) handleAttachmentLimits(w http.ResponseWriter, r *http.Request) {
+	l := s.attachments().Limits()
+	if l.Max() <= 0 {
+		l = blob.DefaultLimits
+	}
+	w.Header().Set(blob.HeaderLimits, blob.FormatLimits(l))
+	s.writeJSON(w, r, http.StatusOK, AttachmentLimits{Image: l.Image, Video: l.Video, File: l.File})
 }
 
 // attachments 는 첨부 서비스다. 배선 안 된 조립은 첨부 자리가 없는 서비스다(attachments_off - 참조 채우기 복구는 원장만으로 돈다).
