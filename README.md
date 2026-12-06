@@ -1354,34 +1354,52 @@ follow-ups · amend, through MCP, the CLI and the worker close hook alike) and t
 default for now** - only with `FD_ATTACH=1` are lines rewritten; when off, the same bytes as before are sent.
 
 - **Which files.** Only files inside folders that belong to the session doing the write: that Claude session's scratch (under
-  `/tmp/claude-<uid>/<…>/<session id>/` - another session's scratch is refused as `다른 세션 스크래치`), and the server entry's
-  allowed folders (`attach_roots`, set with `fd attach --allow <folder>`). Allowed folders are used only for writes going to the server
-  address they were granted for (`attach_roots_for`) - after moving the config to another server or changing the address, grant them
-  again (`fd doctor` points this out). Overly broad folders such as home or `/` are ignored. Writes sent with `FD_TOKEN` (the shared
-  token) do not use allowed folders.
+  `/tmp/claude-<uid>/<…>/<session id>/`), and the server entry's allowed folders (`attach_roots`, set with `fd attach --allow <folder>`).
+  Everything under the Claude temp folder (`/tmp/claude-<uid>`) is a guarded zone - a run that cannot prove its session (`FD_SESSION`,
+  CLI outside a session, another harness) or another session's scratch cannot upload from it even when an allowed folder covers it
+  (`세션을 몰라 스크래치 허용 없음` · `다른 세션 스크래치`).
+- **Allowed folders.** `fd attach --allow <folder>` records, on the server entry whose token this run's requests use, the folder, the
+  server address it was granted for (`attach_roots_for`) and the folder's identity (`attach_roots_id`). The folder is not used for
+  writes to another server, after the address changes, or after the folder was removed and recreated or its link target changed -
+  grant it again (`fd doctor` points this out). `--disallow` also removes folders written as `~/…`. The config is read again for every
+  write, so a running MCP follows a revocation from its next write. If a config file (`config.json` · `servers.json`) is owned by
+  someone else or writable by group or others, allowed folders are not used (`chmod 600`). Overly broad folders such as home, `/`,
+  volume or mount roots cannot be granted. Writes sent with `FD_TOKEN` (the shared token) do not use allowed folders.
 - **What is refused.** Symbolic links (last segment), hard links, non-regular files (FIFOs, devices), empty files, hidden paths,
-  secret-looking names (the board's rules), extensions that cannot be shown, files ignored by a git repository inside the scratch, and
-  files over the kind's limit. The decision uses the real path of the opened file handle, and the uploaded bytes are a copy taken from
-  that same handle (swapping the path after the decision cannot send another file).
+  secret-looking names (the board's rules - with overlapping allowed folders the upper folder's view counts too, and for the scratch the
+  segment that comes from the working folder's name is not checked), extensions that cannot be shown, files ignored by a git repository
+  inside the scratch (refused when that cannot be decided), files over the kind's limit, and files past the 1 GiB copy total of one
+  write. The decision uses the real path of the opened file handle, and the uploaded bytes are a copy taken from that same handle
+  (swapping the path after the decision cannot send another file). Attachment requests do not follow redirects.
 - **Result.** A line that could not be uploaded becomes `그림: (못 올림: a.png, 허용 폴더 밖)` - the local path never goes to the server.
-  The write itself always goes. One tail line `첨부: 새로 올림 n · 이미 있음 n · 못 올림 n` reports the result (the CLI also prints a
-  command to upload each failed file again). Uploading the same bytes a second time ends with one HEAD (0 body bytes).
-- **Retrying.** Repeating the same write within 24 hours after its response was lost sends the first rewrite as it was (same
-  idempotency key, same bytes) - no second judgment is made. A line that became `(못 올림: …, 서버에 닿지 않음)` because the server was
-  unreachable in between goes as it is too - fix it with `fd attach <path> --item <id>`.
-- **`fd attach <path> [--item <id>] [--kind 그림|영상|파일]`.** Uploads one file under the same rules and prints its `att:` line. With
-  `--item` it also prints the `fd amend` command that replaces the card's failed line (it does not rewrite the card itself).
-  `--allow` · `--disallow <folder> [--server <name>]` edit the allowed folders.
-- **Time limit.** All uploads of one write must finish within `FD_ATTACH_TIMEOUT` (default 120 seconds, inside the request time
-  limit); lines past it are `시간 초과`. When the server answers 401 · 403 · 507 · 429 · 503 or does not know attachments, the remaining
-  lines become failed lines without further round trips.
+  Lines already in the `att:` · `(못 올림:` forms are rebuilt too: the name keeps only its base name and the reason only a fixed text.
+  The write itself always goes. The tail is `첨부: 새로 올림 n · 이미 있음 n · 못 올림 n` plus one line per file. Failures that may pass on
+  a retry (unreachable, time limit, busy and so on) get a command to upload again (in the CLI with the original path, target, project
+  and kind); policy refusals get the way to fix them. Judgments (note · finish) cannot be rewritten, so leave the new reference line in a
+  new note. Uploading the same bytes a second time ends with one HEAD (0 body bytes).
+- **Retrying.** Repeating the same write (same server, principal and original text) within 24 hours after its response was lost sends
+  the first rewrite as it was (same idempotency key, same bytes) - no second judgment is made. When two arrive at once, the one recorded
+  first wins. If that record cannot be saved, the write is not sent and fails. So a file overwritten at the same path and written again
+  with the same text within 24 hours sends the old sha - change the text or use `fd attach`.
+- **`fd attach <path> [--item <id>] [--kind 그림|영상|파일] [--project p]`.** Uploads one file under the same rules and prints its `att:`
+  line (one path only - a path with a line break is refused). With `--item` it also prints the `fd amend` command (with the project)
+  that replaces the card's failed line (it does not rewrite the card itself). `--allow` · `--disallow <folder> [--server <name>]` edit
+  the allowed folders.
+- **amend.** The current body is read with the same project, card and session; lines already there stay as they are and only new
+  lines are rewritten. If the current body is unknown, nothing is changed.
+- **Time limit.** All uploads of one write (copy and hash included) must finish within `FD_ATTACH_TIMEOUT` (default 120 seconds,
+  inside the request time limit); lines past it are `시간 초과`. When the server answers 401 · 403 · 507 · 429 · 503 or does not know
+  attachments, the remaining lines become failed lines without further round trips.
 - **Threat model.** It stops files leaking by mistake, to another server, or from another session. A hostile process running as the
   same user (forging the session id, copying files) is out of scope. Path comparison does not change case or Unicode normalization -
   a differing form is refused.
 - **Old servers.** A write to a server that does not know attachments has its lines rewritten to `서버가 첨부를 모름`. To turn the
-  feature off, unset `FD_ATTACH`.
-- **Outbox.** When on, old outbox entries that still hold raw path lines are held instead of replayed (the decision cannot be made in
-  another process).
+  feature off, unset `FD_ATTACH`. When off, even the worker close hook's follow-up merging sends the same bytes as the previous version.
+- **Outbox.** When on, an old outbox entry that still holds raw path lines is held on its own (the decision cannot be made in another
+  process) - the other entries for the same server keep going and the hold does not count as a replay try. `fd doctor` lists the held
+  keys, and `fd attach --send-held <key>` sends that one entry as it is (only when you choose to let its local path text reach the server).
+- **Limit.** A `그림: /path` line right after another convention line with an empty value (`사람:` and so on) is read as that line's
+  value, as by the board and server, and is not rewritten (the board does not draw it as an image either) - put a blank line between.
 
 ### When attachments stop
 

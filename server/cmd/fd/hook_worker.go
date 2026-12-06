@@ -528,7 +528,7 @@ func followupBlocks(v string) bool {
 // "blocks" 칸은 떼고 넘긴다. 문자열 후속과 blocks 가 없거나 다른 객체는 「제목: 본문」 한 줄로 미룬다.
 // 카드 객체에 id 가 없으면 「<item>-fu<N>」을 붙인다 - 서버는 id 없는 후속을 거절하고 finish 전체가 실패한다.
 // JSON 이 아니면 그대로 돌려준다 - finish 가 그 자리에서 거절하고 항목은 열린 채로 남는다(결과 줄에 「실패」로 보인다).
-func SplitWorkerFollowups(item, raw string) (cards string, deferred []string) {
+func SplitWorkerFollowups(item, raw string, attachOn bool) (cards string, deferred []string) {
 	var arr []json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &arr); err != nil {
 		return raw, nil
@@ -537,7 +537,7 @@ func SplitWorkerFollowups(item, raw string) (cards string, deferred []string) {
 	for _, f := range arr {
 		var s string
 		if json.Unmarshal(f, &s) == nil {
-			if line := followupLine(s, ""); line != "" {
+			if line := followupLine(s, "", attachOn); line != "" {
 				deferred = append(deferred, line)
 			}
 			continue
@@ -560,7 +560,7 @@ func SplitWorkerFollowups(item, raw string) (cards string, deferred []string) {
 		if strings.TrimSpace(title) == "" {
 			title, _ = o["id"].(string)
 		}
-		if line := followupLine(title, body); line != "" {
+		if line := followupLine(title, body, attachOn); line != "" {
 			deferred = append(deferred, line)
 		}
 	}
@@ -579,8 +579,17 @@ func SplitWorkerFollowups(item, raw string) (cards string, deferred []string) {
 // followupLine 은 미룬 후속 한 줄이다: 「제목: 본문」(200 룬). ★ 본문이 여러 줄이거나 첨부 규약 줄(그림 · 영상 · 파일)을 품으면 제목
 // 뒤에서 줄을 바꿔 그 줄 경계를 둔다 - 「제목: 그림: /경로」로 붙이면 규약 줄이 아니게 돼 쓰기 감싸개의 첨부 바꾸기가 못 보고 로컬 경로가
 // 글로 나간다. 자르기는 규약 줄 가운데를 안 자른다(그 줄 앞에서 끊는다).
-func followupLine(title, body string) string {
+//
+// ★ 자동 첨부가 꺼졌으면(attachOn 거짓) 기준 판(0.88.0)과 **같은 바이트**를 낸다(P11) - 꺼짐은 오늘과 같은 요청이라는 약속이고, 같은
+// 후속을 다시 부른 훅의 본문 · 멱등 키가 판 사이에 갈리지 않게.
+func followupLine(title, body string, attachOn bool) string {
 	line := strings.TrimSpace(title)
+	if !attachOn {
+		if b := strings.TrimSpace(body); b != "" && b != line {
+			line += ": " + b
+		}
+		return runeHead(line, 200)
+	}
 	if b := strings.TrimSpace(body); b != "" && b != line {
 		if strings.ContainsAny(b, "\r\n") || len(board.MediaDirectives(b)) > 0 {
 			line += "\n" + b
@@ -609,7 +618,10 @@ func clipOutsideDirectives(s string, n int) string {
 
 // deferredFollowupBody 는 미룬 후속을 본문에 붙일 꼴이다. 첫 줄이 첨부 규약 줄인 후속은 「- 」 머리 뒤에서 줄을 바꾼다(머리가 붙으면 규약
 // 줄이 아니다 - followupLine 의 ★).
-func deferredFollowupBody(item string, lines []string) string {
+func deferredFollowupBody(item string, lines []string, attachOn bool) string {
+	if !attachOn {
+		return "미룬 후속(카드 안 만듦, " + item + "):\n- " + strings.Join(lines, "\n- ")
+	}
 	var b strings.Builder
 	b.WriteString("미룬 후속(카드 안 만듦, " + item + "):")
 	for _, l := range lines {
@@ -756,7 +768,7 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 		follow := ""
 		var deferred []string
 		if fm := workerFollowRe.FindStringSubmatchIndex(body); fm != nil {
-			follow, deferred = SplitWorkerFollowups(item, body[fm[2]:fm[3]])
+			follow, deferred = SplitWorkerFollowups(item, body[fm[2]:fm[3]], attachOn(a.env))
 			body = body[:fm[0]] + body[fm[1]:]
 		}
 		body = strings.TrimSpace(body)
@@ -765,7 +777,7 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 			continue
 		}
 		if len(deferred) > 0 {
-			body += "\n\n" + deferredFollowupBody(item, deferred)
+			body += "\n\n" + deferredFollowupBody(item, deferred, attachOn(a.env))
 		}
 		if !allowed(item) {
 			continue
@@ -847,7 +859,7 @@ func (a *App) sinkDeferred(call func(func(*App, context.Context, []string, io.Wr
 	if sink == "" || !ValidWorkerCardID(sink) {
 		return n + "(finish 본문에만, FD_FOLLOWUP_SINK 없음)", true
 	}
-	code, o := call((*App).runNote, deferredFollowupBody(item, lines), "--kind", "not-done", "--item", sink, "--body", "-")
+	code, o := call((*App).runNote, deferredFollowupBody(item, lines, attachOn(a.env)), "--kind", "not-done", "--item", sink, "--body", "-")
 	if code != 0 {
 		return n + "(" + sink + " 에 적기 실패 " + runeHead(o, 160) + ", finish 본문에는 있음)", false
 	}

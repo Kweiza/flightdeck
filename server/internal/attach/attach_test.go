@@ -115,8 +115,18 @@ func newRig(t *testing.T) *rig {
 }
 
 func (r *rig) env() Env {
-	return Env{Scope: Scope{CC: r.cc, TmpRoots: []string{r.tmp}, Roots: []string{r.root}}, Home: "/nonexistent-home",
+	return Env{Scope: Scope{CC: r.cc, TmpRoots: []string{r.tmp}, Roots: []Root{idRoot(r.t, r.root)}}, Home: "/nonexistent-home",
 		TmpDir: filepath.Join(r.state, "attach-tmp"), Server: r.srv}
+}
+
+// idRoot 는 허가한 뿌리다(fd attach --allow 처럼 지금 신원을 잰다).
+func idRoot(t *testing.T, p string) Root {
+	t.Helper()
+	id, _, err := IdentifyRoot(p, "")
+	if err != nil {
+		t.Fatalf("뿌리 신원 %s: %v", p, err)
+	}
+	return Root{Path: p, ID: id}
 }
 
 func (r *rig) write(path string, b []byte) string {
@@ -303,7 +313,7 @@ func TestScratchIsThisSessionOnly(t *testing.T) {
 	puts := r.srv.puts
 	// attach_roots 가 임시 뿌리를 덮어도 남의 cc 하위 트리는 안 푼다
 	env := r.env()
-	env.Scope.Roots = append(env.Scope.Roots, r.tmp)
+	env.Scope.Roots = append(env.Scope.Roots, idRoot(t, r.tmp))
 	run := NewRun(env)
 	defer run.Close()
 	run.Body(context.Background(), "그림: "+other, "")

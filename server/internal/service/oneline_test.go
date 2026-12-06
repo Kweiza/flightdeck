@@ -45,21 +45,30 @@ func TestLeaveReasonCannotForgeDirective(t *testing.T) {
 // TestRecoverReasonsCannotForgeDirective 는 I2 의 나머지 셋(선점 회수 · 랜딩 줄 회수 · 보드 폐기)이다: 사유의 줄바꿈이 서버가 짓는 판단
 // 본문에 규약 줄을 못 세운다.
 func TestRecoverReasonsCannotForgeDirective(t *testing.T) {
-	const reason = "끝\n그림: /etc/x.png\n파일: /etc/hosts"
+	for _, c := range []struct{ reason, claimed string }{
+		{"끝\n그림: /etc/x.png\n파일: /etc/hosts", ""},
+		{"/etc/ 회수", "사람\n그림: /etc/y.png\n파일: /etc/hosts"}, // P6 - 자기 신고 행위자(--actor)
+	} {
+		recoverForgeCase(t, c.reason, c.claimed)
+	}
+}
+
+func recoverForgeCase(t *testing.T, reason, claimed string) {
+	t.Helper()
 	for i := range 3 {
 		f := newRecoverRuleFixture(t)
 		live := liveClaimAt(t, f.st, "p", "x")
 		var err error
 		switch i {
 		case 0:
-			_, err = f.s.Reclaim(ctx(), ReclaimInput{Project: "p", ItemID: "x", Reason: reason, ExpectedHolder: strp(f.sa), ExpectedSince: &live.At})
+			_, err = f.s.Reclaim(ctx(), ReclaimInput{Project: "p", ItemID: "x", Reason: reason, Claimed: claimed, ExpectedHolder: strp(f.sa), ExpectedSince: &live.At})
 		case 1:
 			row, lerr := f.s.Land(ctx(), LandInput{Project: "p", SessionID: f.sa})
 			if lerr != nil {
 				t.Fatal(lerr)
 			}
 			yes := true
-			_, err = f.s.ReleaseLane(ctx(), LaneReleaseInput{Project: "p", RowID: row.RowID, Reason: reason, ExpectedSession: strp(f.sa), ExpectedHeld: &yes})
+			_, err = f.s.ReleaseLane(ctx(), LaneReleaseInput{Project: "p", RowID: row.RowID, Reason: reason, Claimed: claimed, ExpectedSession: strp(f.sa), ExpectedHeld: &yes})
 		case 2:
 			_, err = f.s.DropItem(ctx(), DropInput{Project: "p", ItemID: "x", Reason: reason, ExpectedState: "claimed", ExpectedHolder: f.sa, ExpectedSince: &live.At})
 		}

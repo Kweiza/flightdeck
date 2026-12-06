@@ -109,6 +109,13 @@ type ReplayBindingMismatch struct{ Reason string }
 
 func (e *ReplayBindingMismatch) Error() string { return e.Reason }
 
+// ReplayAttachHeld 는 줄에 바꾸지 않은 첨부 줄(로컬 경로)이 있어 자동 첨부가 켜진 지금 재생하지 않았다는 뜻이다(P15). 보내지 않았다.
+// ReplayBindingMismatch 와 달리 **그 줄만** 남기고 같은 묶음의 뒤 줄은 계속 본다 - 횟수도 안 센다. fd attach --send-held 가 그 줄 하나를
+// 원문 그대로 보낸다.
+type ReplayAttachHeld struct{ Reason string }
+
+func (e *ReplayAttachHeld) Error() string { return e.Reason }
+
 // JudgeReplayBinding 은 줄 하나를 지금 자격증명(server · principal - OutboxBinding)으로 자동 재생해도 되는가다. 순수 함수다.
 //
 // ★ 왜 묶는가: 서버의 멱등 키는 주체마다 따로다(api.ScopeIdempotencyKey). A 의 토큰으로 보낸 판단이 서버에 커밋되고 응답만
@@ -192,6 +199,10 @@ func JudgeReplayFailure(err error, tries int) ReplayVerdict {
 	var mismatch *ReplayBindingMismatch
 	if errors.As(err, &mismatch) {
 		return ReplayVerdict{Reason: mismatch.Reason}
+	}
+	var attHeld *ReplayAttachHeld
+	if errors.As(err, &attHeld) {
+		return ReplayVerdict{Reason: attHeld.Reason}
 	}
 	// ★ **미도달은 횟수에 안 센다. 순서가 여기서 중요하다.**
 	// 서버가 꺼져 있는 동안 명령을 다섯 번 돌리는 것은 완전히 정상이고, 그 다섯 번은
@@ -1233,8 +1244,8 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 	if len(entries) == 0 {
 		return ReplayResult{Detail: "대기 중인 판단이 없다"}, nil
 	}
-	sent, rejected, held, left := 0, 0, 0, 0
-	stopReason, rejectReason, holdReason := "", "", ""
+	sent, rejected, held, attHeld, left := 0, 0, 0, 0, 0
+	stopReason, rejectReason, holdReason, attReason := "", "", "", ""
 	// done 은 **내가 실제로 처리한** 줄이다(보냈거나 격리했다). 아래 병합이 이것만 뺀다.
 	// bumped 는 시도 횟수를 올려야 하는 줄이다 — 묶음마다 멈추는 자리가 하나씩이다. 둘 다 키는 entryRef 다.
 	done, bumped := map[string]bool{}, map[string]bool{}
@@ -1252,6 +1263,16 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 			sent++
 			done[entryRef(e)] = true
 			recovered[bindingOf(e)] = e
+			continue
+		}
+		// ★ 첨부 보류 줄은 그 줄만 남기고 묶음을 안 세운다(ReplayAttachHeld - 횟수도 안 센다).
+		var ah *ReplayAttachHeld
+		if errors.As(err, &ah) {
+			attHeld++
+			left++
+			if attReason == "" {
+				attReason = ah.Reason
+			}
 			continue
 		}
 		// ★ 자격증명이 다른 줄은 보내지 않았다 - 그 묶음만 세우고 다른 묶음은 계속 본다(위 주석).
@@ -1315,6 +1336,14 @@ func (o *Outbox) Replay(ctx context.Context, send func(context.Context, OutboxEn
 	}
 	if held > 0 {
 		hold := fmt.Sprintf("%d건은 다른 자격증명에 묶여 보류했다: %s", held, holdReason)
+		if stopReason == "" {
+			stopReason = hold
+		} else {
+			stopReason += " · " + hold
+		}
+	}
+	if attHeld > 0 {
+		hold := fmt.Sprintf("%d건은 첨부 줄 때문에 따로 보류했다: %s", attHeld, attReason)
 		if stopReason == "" {
 			stopReason = hold
 		} else {

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kweiza/flightdeck/internal/attach"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -80,6 +82,9 @@ type Config struct {
 	// Unreadable 는 이 설정으로는 어느 서버에도 보내지 않는 사유다(비면 보낸다 - 파일에 안 쓴다). 저장소 묶기(servers.json)가 있는데 못
 	// 읽었으면 채운다(readConfig) - 묶기를 모르는 채 config.json 의 첫 서버로 보내면 다른 서버에 묶인 저장소의 판단이 그리로 간다.
 	Unreadable string
+	// AttachUnsafe 는 설정 파일(config.json · servers.json)을 이 사용자 말고도 쓸 수 있거나(주인 다름 · 그룹/남 쓰기) 그것을 못 잰 까닭이다.
+	// 비어 있지 않으면 첨부 허가(attach_roots)만 안 쓴다 - 그 파일을 고칠 수 있는 사람이 이 기기의 올리기 범위를 넓히지 못하게(P2).
+	AttachUnsafe string
 }
 
 // serversFile 은 servers.json 의 꼴이다. servers[0] 의 주소는 적지 않는다(config.json 의 url 이 그 자리다).
@@ -223,6 +228,9 @@ type ServerEntry struct {
 	// 같을 때만 그 뿌리를 쓴다 - 항목 주소를 바꾸거나(fd setup --url) FD_URL 로 덮으면 허가가 따라가지 않는다(스펙 4.6.1 · 설계 B1).
 	// 비면 허가가 없다(옛 판이 설정을 다시 쓰면 이 칸이 빠진다 - 닫힌 쪽).
 	AttachFor string `json:"attach_roots_for,omitempty"`
+	// AttachIDs 는 허가 때 잰 각 뿌리의 신원(attach.RootID - 「장치:inode」)이다. 키는 AttachRoots 의 그 글자다. 신원이 없거나 지금 연
+	// 디렉토리와 다르면 그 뿌리를 안 쓴다(허가 뒤 폴더 · 링크 대상 교체 - P8). 옛 판이 설정을 다시 쓰면 이 칸이 빠진다(닫힌 쪽).
+	AttachIDs map[string]string `json:"attach_roots_id,omitempty"`
 }
 
 // RepoBinding 은 저장소 하나(git 공통 디렉토리)를 서버의 프로젝트에 묶은 것이다(`fd project register` 의 클라이언트 반쪽).
@@ -524,8 +532,8 @@ func LoadConfig(path string) (cfg Config, found bool, warn string) {
 // 보낸다(묶기가 깨졌을 때와 같다 - ResolveEndpointFor) - 그때 토큰은 FD_TOKEN 뿐이다(어느 항목의 토큰인지 모른다).
 // 판 1 만 있는 머신(servers.json 없음)의 깨진 config.json 은 옛 판처럼 환경변수와 기본값으로 간다 - 어길 묶기가 없다.
 func readConfig(path string) (cfg Config, found bool, warn string, broken bool) {
-	v1, f1, w1, b1 := readFileOf(path, "설정 파일 config.json", func(b []byte) (configV1, error) { return ParseConfigV1(b) })
-	sf, f2, w2, b2 := readFileOf(ServersPath(path), "서버 목록 servers.json", ParseServersFile)
+	v1, f1, w1, b1, u1 := readFileOf(path, "설정 파일 config.json", func(b []byte) (configV1, error) { return ParseConfigV1(b) })
+	sf, f2, w2, b2, u2 := readFileOf(ServersPath(path), "서버 목록 servers.json", ParseServersFile)
 	warn = joinWarn(w1, w2)
 	if b1 || b2 {
 		cfg = Config{Schema: ConfigSchema}
@@ -537,6 +545,7 @@ func readConfig(path string) (cfg Config, found bool, warn string, broken bool) 
 		return cfg, false, joinWarn(warn, "이번 실행은 어느 서버에도 보내지 않는다(FD_URL 로 정하지 않는 한)"), true
 	}
 	cfg = ComposeConfig(v1, sf, f2)
+	cfg.AttachUnsafe = joinWarn(u1, u2)
 	if jerr := JudgeServerEntries(cfg.Servers); jerr != nil {
 		warn = joinWarn(warn, "설정 파일의 서버 항목이 어긋난다("+clip(jerr.Error(), 300)+") - 그 주소로 가는 요청은 고른 항목의 토큰만 싣는다")
 	}
@@ -544,7 +553,7 @@ func readConfig(path string) (cfg Config, found bool, warn string, broken bool) 
 	// 사고는 아니라 Unreadable 로 막지 않는다. 쓰기는 그 파일을 덮지 않는다(broken).
 	// ★ 그룹 · 남이 쓸 수 있는 동의 파일도 못 읽은 것과 같다(plaintextFileWritableByOthers) - 토큰 파일을 못 읽는 다른 사용자가 이 기기의
 	// 평문 전송을 허락할 수 있다. 꼴이 멀쩡해도 근거로 쓰지 않고, 쓰기도 덮지 않는다(chmod 600 을 처방한다).
-	pf, f3, w3, b3 := readFileOf(PlaintextConsentPath(path), "평문 동의 plaintext-consent.json", ParsePlaintextFile)
+	pf, f3, w3, b3, _ := readFileOf(PlaintextConsentPath(path), "평문 동의 plaintext-consent.json", ParsePlaintextFile)
 	if f3 && !b3 {
 		if why := plaintextFileWritableByOthers(PlaintextConsentPath(path), tokenFilePermsMeaningful); why != "" {
 			w3, b3 = joinWarn(w3, why), true
@@ -560,25 +569,54 @@ func readConfig(path string) (cfg Config, found bool, warn string, broken bool) 
 }
 
 // readFileOf 는 설정 파일 하나를 읽는다. 없으면 found 거짓 · 경고 없음, 있는데 못 읽었거나 해석하지 못했으면 broken 참 · 경고다. 넓은
-// 권한은 경고다.
-func readFileOf[T any](path, what string, parse func([]byte) (T, error)) (v T, found bool, warn string, broken bool) {
-	b, err := os.ReadFile(path)
+// 권한은 경고다. ★ 연 핸들 하나로 fstat · 읽기를 한다 - unsafe 는 그 핸들의 주인이 이 사용자가 아니거나 그룹 · 남이 쓸 수 있거나 그것을
+// 못 잰 까닭이다(권한 비트가 뜻이 없는 플랫폼은 재지 않는다). 부르는 쪽은 그 파일의 첨부 허가만 버린다(Config.AttachUnsafe).
+func readFileOf[T any](path, what string, parse func([]byte) (T, error)) (v T, found bool, warn string, broken bool, unsafe string) {
+	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return v, false, "", false
+			return v, false, "", false, ""
 		}
-		return v, false, fmt.Sprintf("%s 을 못 읽었다(%s): %s", what, clip(path, 200), clip(err.Error(), 200)), true
+		return v, false, fmt.Sprintf("%s 을 못 읽었다(%s): %s", what, clip(path, 200), clip(err.Error(), 200)), true, ""
 	}
-	if fi, serr := os.Stat(path); serr == nil {
+	defer f.Close()
+	fi, serr := f.Stat()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return v, false, fmt.Sprintf("%s 을 못 읽었다(%s): %s", what, clip(path, 200), clip(err.Error(), 200)), true, ""
+	}
+	if serr == nil {
 		if perm := fi.Mode().Perm(); perm&0o077 != 0 {
 			warn = fmt.Sprintf("%s 권한이 %04o 다(%s) — chmod 600 %s", what, perm, clip(path, 200), clip(path, 200))
 		}
 	}
+	unsafe = configWritableByOthers(fi, serr, what, tokenFilePermsMeaningful)
 	v, err = parse(b)
 	if err != nil {
-		return v, false, joinWarn(warn, fmt.Sprintf("%s 을 해석하지 못했다(%s): %s", what, clip(path, 200), clip(err.Error(), 200))), true
+		return v, false, joinWarn(warn, fmt.Sprintf("%s 을 해석하지 못했다(%s): %s", what, clip(path, 200), clip(err.Error(), 200))), true, unsafe
 	}
-	return v, true, warn, false
+	return v, true, warn, false, unsafe
+}
+
+// configWritableByOthers 는 읽은 핸들의 fstat 으로 그 설정 파일을 이 사용자 말고도 쓸 수 있으면(주인 다름 · 그룹/남 쓰기) 그 까닭이다.
+// 못 재면 쓸 수 있다고 본다(닫힌 쪽). 순수 함수다.
+func configWritableByOthers(fi os.FileInfo, serr error, what string, meaningful bool) string {
+	if !meaningful {
+		return ""
+	}
+	if serr != nil {
+		return what + " 의 주인 · 권한을 못 쟀다 - 첨부 허용 폴더(attach_roots)를 안 쓴다"
+	}
+	_, uid, ok := statOwner(fi)
+	switch {
+	case !ok:
+		return what + " 의 주인을 못 쟀다 - 첨부 허용 폴더(attach_roots)를 안 쓴다"
+	case uid != myUID():
+		return what + " 의 주인이 이 사용자가 아니다 - 첨부 허용 폴더(attach_roots)를 안 쓴다"
+	case fi.Mode().Perm()&0o022 != 0:
+		return fmt.Sprintf("%s 를 그룹 · 남이 쓸 수 있다(%04o) - 첨부 허용 폴더(attach_roots)를 안 쓴다(chmod 600)", what, fi.Mode().Perm())
+	}
+	return ""
 }
 
 // plaintextFileWritableByOthers 는 평문 동의 파일을 그룹 · 남이 쓸 수 있으면 그 사유다(빈 글이면 이 사용자만 쓴다). 권한 비트가 누가
@@ -1001,7 +1039,8 @@ func ResolveEndpointFor(get func(string) (string, bool), home, commonDir string)
 		return ep
 	}
 	name := cfg.Servers[owner].Name
-	ep.AttachRoots, ep.AttachWhy = AttachRootsFor(cfg.Servers[owner], ep.URL)
+	ep.AttachServer = name
+	ep.AttachRoots, ep.AttachWhy = attachRootsIn(cfg, name, ep.URL)
 	tf, found, tWhy, twarn := cfg.TokenFor(path, name, origin)
 	ep.Warn = joinWarn(ep.Warn, twarn)
 	switch {
@@ -1039,8 +1078,11 @@ type Endpoint struct {
 	PlaintextConsent PlaintextConsent
 	// AttachRoots 는 이 요청이 가는 서버 항목(토큰을 고른 그 항목)의 첨부 허용 폴더다 - 허가 목적지가 요청 주소와 같을 때만(AttachRootsFor).
 	// FD_TOKEN 으로 덮었거나 항목이 안 갈리면 비어 있다. AttachWhy 는 뿌리가 있는데 안 쓴 까닭이다(fd doctor).
-	AttachRoots []string
+	AttachRoots []attach.Root
 	AttachWhy   string
+	// AttachServer 는 그 서버 항목(토큰을 고른 항목)의 이름이다. 쓰기마다 설정을 다시 읽어 이 항목의 지금 허가를 쓴다(철회 반영 - P7).
+	// FD_TOKEN 으로 덮었거나 항목이 안 갈리면 비어 있다(허가 없음).
+	AttachServer string
 }
 
 // AttachDest 는 허가 목적지의 꼴이다: 주소의 origin + 경로(끝 / 뺌). 순수 함수다.
@@ -1056,8 +1098,9 @@ func AttachDest(raw string) (string, bool) {
 	return o + strings.TrimRight(u.EscapedPath(), "/"), true
 }
 
-// AttachRootsFor 는 서버 항목 e 의 첨부 허용 폴더를 요청 주소 reqURL 로 쓸 수 있으면 그 목록을, 아니면 빈 목록과 까닭을 낸다. 순수 함수다.
-func AttachRootsFor(e ServerEntry, reqURL string) ([]string, string) {
+// AttachRootsFor 는 서버 항목 e 의 첨부 허용 폴더를 요청 주소 reqURL 로 쓸 수 있으면 그 목록(허가 때 신원과 함께)을, 아니면 빈 목록과
+// 까닭을 낸다. 순수 함수다.
+func AttachRootsFor(e ServerEntry, reqURL string) ([]attach.Root, string) {
 	if len(e.AttachRoots) == 0 {
 		return nil, ""
 	}
@@ -1069,7 +1112,37 @@ func AttachRootsFor(e ServerEntry, reqURL string) ([]string, string) {
 		return nil, "서버 " + e.Name + " 의 attach_roots 는 다른 목적지(" + clip(e.AttachFor, 120) + ")에 준 허가라 이 요청 주소(" +
 			clip(dest, 120) + ")에는 안 쓴다 - 맞으면 fd attach --allow 로 다시 허가해라"
 	}
-	return append([]string(nil), e.AttachRoots...), ""
+	out := make([]attach.Root, 0, len(e.AttachRoots))
+	for _, r := range e.AttachRoots {
+		out = append(out, attach.Root{Path: r, ID: e.AttachIDs[r]})
+	}
+	return out, ""
+}
+
+// attachRootsIn 은 설정 cfg 의 서버 항목 name 의 지금 허가다(그 항목이 없으면 없음). 설정 파일을 남이 쓸 수 있으면 허가를 안 쓴다(P2).
+func attachRootsIn(cfg Config, name, reqURL string) ([]attach.Root, string) {
+	i := cfg.Server(name)
+	if name == "" || i < 0 {
+		return nil, ""
+	}
+	if len(cfg.Servers[i].AttachRoots) > 0 && cfg.AttachUnsafe != "" {
+		return nil, cfg.AttachUnsafe
+	}
+	return AttachRootsFor(cfg.Servers[i], reqURL)
+}
+
+// AttachRootsNow 는 서버 항목 name 의 지금 허가를 설정 파일에서 **다시 읽어** 낸다 - 쓰기마다 부른다(도는 MCP 도 철회 · 재허가를 그
+// 다음 쓰기에서 따른다, P7). 설정을 못 읽으면 허가 없음이다.
+func AttachRootsNow(get func(string) (string, bool), home, name, reqURL string) ([]attach.Root, string) {
+	if name == "" {
+		return nil, ""
+	}
+	path, _ := ConfigPath(get, home)
+	cfg, _, _, broken := readConfig(path)
+	if broken {
+		return nil, "설정을 못 읽어 첨부 허용 폴더(attach_roots)를 안 쓴다"
+	}
+	return attachRootsIn(cfg, name, reqURL)
 }
 
 // ConfigPath 는 설정 파일 자리를 고른다. 순수 함수다.

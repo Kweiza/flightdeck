@@ -59,49 +59,64 @@ func TestAttachServerReadsCapabilityAfterStatus(t *testing.T) {
 }
 
 func TestFollowupLinesKeepDirectiveBoundaries(t *testing.T) {
-	_, deferred := SplitWorkerFollowups("w", `[{"title":"더 할 일","body":"그림: /tmp/x.png"}, "그림: /tmp/y.png"]`)
-	body := deferredFollowupBody("w", deferred)
+	_, deferred := SplitWorkerFollowups("w", `[{"title":"더 할 일","body":"그림: /tmp/x.png"}, "그림: /tmp/y.png"]`, true)
+	body := deferredFollowupBody("w", deferred, true)
 	d := board.DirectivesOf(body, board.Bases{})
 	if len(d.Images) != 2 || d.Images[0] != "/tmp/x.png" || d.Images[1] != "/tmp/y.png" {
 		t.Fatalf("후속의 첨부 줄이 규약 줄로 안 남았다(바꾸기가 못 본다):\n%s", body)
 	}
 	long := strings.Repeat("가", 190) + "\n그림: /tmp/" + strings.Repeat("z", 40) + ".png"
-	if l := followupLine(long, ""); strings.Contains(l, "/tmp/") {
+	if l := followupLine(long, "", true); strings.Contains(l, "/tmp/") {
 		t.Fatalf("자르기가 첨부 줄 가운데를 잘라 경로 조각을 남겼다: %q", l)
 	}
-	if l := followupLine("문구 다듬기", "잔손질"); l != "문구 다듬기: 잔손질" {
+	if l := followupLine("문구 다듬기", "잔손질", true); l != "문구 다듬기: 잔손질" {
 		t.Fatalf("한 줄 후속 꼴이 바뀌었다: %q", l)
 	}
 }
 
 func TestAttachTailShowsPathsOnlyLocally(t *testing.T) {
-	r := &AttachReport{Target: "it-1", Sent: true, Refs: "added=1; refused=1; first=" + strings.Repeat("a", 64) + ":unavailable",
+	r := &AttachReport{Target: "it-1", Project: "pj", Sent: true, Refs: "added=1; refused=1; first=" + strings.Repeat("a", 64) + ":unavailable",
 		Entries: []attach.Entry{
 			{Kind: "그림", Name: "a.png", Local: "/secret/dir/a.png", SHA: strings.Repeat("a", 64), Outcome: attach.Uploaded},
-			{Kind: "그림", Name: "b c.png", Local: "/secret/dir/b c.png", Outcome: attach.Failed, Reason: attach.ReasonOutside},
+			{Kind: "그림", Name: "b c.png", Local: "/secret/dir/b c.png", Outcome: attach.Failed, Reason: attach.ReasonUnreachable},
+			{Kind: "파일", Name: "d.txt", Local: "/secret/dir/d.txt", Outcome: attach.Failed, Reason: attach.ReasonOutside},
 		}}
 	local, remote := r.Tail(true), r.Tail(false)
-	if !strings.Contains(local, "fd attach '/secret/dir/b c.png' --item it-1") || !strings.Contains(local, "참조 거절 1") {
+	// 일시 실패만 「다시:」 - 원래 대상 · 프로젝트 · 종류를 싣는다(P14 · minor). 정책 거절은 「고칠 길」이고 다시 명령이 없다.
+	if !strings.Contains(local, "다시: fd attach '/secret/dir/b c.png' --kind 그림 --item it-1 --project pj") || !strings.Contains(local, "참조 거절 1") ||
+		strings.Contains(local, "fd attach /secret/dir/d.txt") || !strings.Contains(local, "고칠 길:") || !strings.Contains(local, "a.png: 새로 올림") {
 		t.Fatalf("이 기기 꼬리:\n%s", local)
 	}
-	if strings.Contains(remote, "/secret") || !strings.Contains(remote, "못 올림: b c.png - "+attach.ReasonOutside) {
+	if strings.Contains(remote, "/secret") || !strings.Contains(remote, "b c.png: 못 올림 - "+attach.ReasonUnreachable) {
 		t.Fatalf("MCP · 훅 꼬리에 원경로가 실렸다:\n%s", remote)
+	}
+	// 판단은 --item 없이 「새 note 로 참조 줄」
+	r.Judgment = true
+	if l := r.Tail(true); strings.Contains(l, "--item") || !strings.Contains(l, "새 note 로") {
+		t.Fatalf("판단 꼬리:\n%s", l)
+	}
+	// 이번 응답 머리가 있으면 짝을 다시 썼어도 그 머리가 먼저다
+	r.Reused, r.Refs = true, "added=0; refused=2"
+	if l := r.Tail(false); !strings.Contains(l, "참조 거절 2") {
+		t.Fatalf("응답 머리 우선:\n%s", l)
 	}
 }
 
+func heldEntry(b string) OutboxEntry { return OutboxEntry{Key: "k", Body: []byte(b)} }
+
 func TestReplayHoldsRawAttachmentLinesWhenOn(t *testing.T) {
 	c := &Client{attach: &attachWiring{on: true}}
-	if why := c.attachHoldsReplay([]byte(`{"body":"그림: /Users/x/a.png"}`)); why == "" {
+	if why := c.attachHoldsReplay(heldEntry(`{"body":"그림: /Users/x/a.png"}`)); why == "" {
 		t.Fatal("켜짐에서 원경로 줄을 재생하려 했다")
 	}
-	if why := c.attachHoldsReplay([]byte(`{"body":"그림: att:sha256:` + strings.Repeat("b", 64) + ` a.png"}`)); why != "" {
+	if why := c.attachHoldsReplay(heldEntry(`{"body":"그림: att:sha256:` + strings.Repeat("b", 64) + ` a.png"}`)); why != "" {
 		t.Fatal("바꾼 줄을 막았다")
 	}
-	if why := c.attachHoldsReplay([]byte(`{"body":"x","followups":[{"body":"파일: /a/b.txt"}]}`)); why == "" {
+	if why := c.attachHoldsReplay(heldEntry(`{"body":"x","followups":[{"body":"파일: /a/b.txt"}]}`)); why == "" {
 		t.Fatal("후속 본문의 원경로 줄을 놓쳤다")
 	}
 	c.attach.on = false
-	if why := c.attachHoldsReplay([]byte(`{"body":"그림: /Users/x/a.png"}`)); why != "" {
+	if why := c.attachHoldsReplay(heldEntry(`{"body":"그림: /Users/x/a.png"}`)); why != "" {
 		t.Fatal("꺼짐은 오늘처럼 보낸다")
 	}
 }

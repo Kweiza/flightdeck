@@ -3531,6 +3531,20 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   MCP(`mcpsrv.AttachNoter`) · 닫기 훅(결과 줄, 줄바꿈은 ` / `)은 밑이름만 낸다.
 - **서버가 짓는 판단 본문(I2).** 서버가 요청 글 칸(사유 등)을 판단 본문에 끼우는 자리는 `service.OneLine` 으로 줄을 접는다 - 기기가 안 본 글이
   규약 줄을 세우지 못한다. 작업자 닫기 훅의 후속 합치기는 규약 줄을 줄 경계 그대로 두고, 자르기가 규약 줄 가운데를 안 자른다.
+- **리뷰 고침(2026-12-06).** ① Claude 임시 뿌리는 cc 와 무관하게 늘 「지키는 구역」이다(`prepared.scratch` - 어휘 꼴 · 실경로 둘 다): cc 를
+  모르거나 · 뿌리 주인 · 권한을 입증 못 했거나 · 남의 cc 면 그 안은 어떤 `attach_roots` 로도 안 풀리고, 남의 cc 는 열기 전에 끝난다.
+  ② 거절 규칙은 적힌 경로 · 실경로 각각에 맞은 **모든** 뿌리 바탕(`prepared.bases` - 스크래치는 `<꼴>/<slug>/<cc>`)으로 따로 돌린다 - 겹친
+  뿌리의 위 뿌리 금지 마디가 안 풀리고, slug(작업 폴더 이름)는 안 본다. ③ 설정 파일은 연 핸들의 주인 · 권한을 재 남이 쓸 수 있으면 허가만
+  버리고(`Config.AttachUnsafe`), 허가는 폴더 신원(`attach_roots_id`)까지 맞아야 쓰며, 쓰기마다 설정을 다시 읽는다(`AttachRootsNow` - 철회가
+  도는 MCP 에도). `--allow` 기본 대상은 토큰을 고른 항목(`Endpoint.AttachServer`). ④ 받은 `att:` · `(못 올림:` 줄도 엄격 꼴로 다시 짓는다
+  (`attach.Normalize`). ⑤ 짝은 목적지 · 주체(`OutboxBinding`)를 논리 키 · 레코드에 묶고 `link(2)` 로 첫 짝만 원자 확정한다 - 진 쪽은 이긴
+  짝을 보내고, 확정 · 저장 실패면 보내지 않는다. ⑥ 서버의 `ActorLine` 자기 신고도 `OneLine`. ⑦ 꺼짐의 닫기 훅 후속 합치기는 이전 판 바이트.
+  ⑧ `.git` 탐색 오류는 「판정 못 함」, `check-ignore` 인자는 `./` 머리(마법 pathspec 차단). ⑨ 사본은 unlink 실패면 버리고, 64 판정 · 사본
+  합계 예산(1 GiB)이 사본 전이며, 서버 결과 뒤 곧 닫고, 복사 · 해시가 쓰기 기한을 본다. ⑩ `fd attach` 는 본문 파서 없이 `Run.One`. ⑪ 원경로
+  아웃박스 줄은 `ReplayAttachHeld` 로 그 줄만 보류(묶음 계속 · 횟수 안 셈, doctor 가 키, `fd attach --send-held <키>`). ⑫ 첨부 요청은
+  리다이렉트를 안 따른다. ⑬ 꼬리는 파일별 결과 · 이번 응답 머리 우선 · 「다시:」는 일시 실패에만(원 대상 · 프로젝트 · 종류).
+  입구 감사(`TestWriteEntriesPassTheAttachWrapper`)는 타입 정보로 `*Client` 의 Write · do · doH · open · send 호출 자리를 모두 찾아(거쳐 가는
+  층은 부르는 자리까지 따라간다) 본문 형 · `"body"` 키 map 을 잰다.
 
 ### CLI `bin/fd`
 

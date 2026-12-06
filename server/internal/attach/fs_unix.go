@@ -85,3 +85,6 @@ func openErrReason(err error) string {
 }
 
 func euid() uint32 { return uint32(os.Geteuid()) }
+
+// notExist 는 「없음」 오류(ENOENT · ENOTDIR)인가다 - 그 밖의 탐색 오류(권한 등)와 가른다.
+func notExist(err error) bool { return errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) }

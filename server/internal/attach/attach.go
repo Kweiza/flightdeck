@@ -22,6 +22,9 @@ import (
 	"github.com/kweiza/flightdeck/internal/board"
 )
 
+// DefaultCopyBudget 은 한 쓰기의 사본 바이트 합계 기본 상한이다(1 GiB).
+const DefaultCopyBudget int64 = 1 << 30
+
 // Server 는 첨부 서버 왕복이다. 오류는 아래 갈래(ErrOldServer · ErrUnreachable · ErrUnknown · ErrRefused · *ServerError)로 낸다.
 type Server interface {
 	// Limits 는 종류 상한이다(sha 를 안 보낸다). 첨부를 아는 서버인데 상한을 모르면(0.88.0) blob.DefaultLimits 와 nil.
@@ -91,6 +94,8 @@ type Env struct {
 	// Deadline 은 이 쓰기의 올리기 전체 기한이다(영값이면 문맥 기한만).
 	Deadline   time.Time
 	OpenBudget time.Duration // 파일 하나 열기 예산(0 이면 2초)
+	// CopyBudget 은 한 쓰기에서 비공개 사본으로 뜰 바이트 합계 상한이다(0 이면 DefaultCopyBudget). 넘는 파일은 사본 전에 못 올림.
+	CopyBudget int64
 	Log        *slog.Logger
 }
 
@@ -128,6 +133,7 @@ type Run struct {
 	limits  *blob.Limits
 	limErr  error
 	stopped string // 이 쓰기의 남은 서버 왕복을 멈춘 사유
+	copied  int64  // 이 쓰기에서 사본으로 뜬 바이트(CopyBudget)
 	entries []Entry
 }
 
@@ -135,6 +141,9 @@ type Run struct {
 func NewRun(env Env) *Run {
 	if env.OpenBudget <= 0 {
 		env.OpenBudget = 2 * time.Second
+	}
+	if env.CopyBudget <= 0 {
+		env.CopyBudget = DefaultCopyBudget
 	}
 	if env.Log == nil {
 		env.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -158,7 +167,7 @@ func (r *Run) Close() {
 // Candidates 는 본문에 바꿀 줄이 있는가다(경로 꼴 값이 하나라도). 순수 함수다 - 바꿀 것이 없으면 아무 일도 안 한다(GET · 열기 0).
 func Candidates(body string) bool {
 	for _, d := range board.MediaDirectives(body) {
-		if classify(body[d.ValStart:d.ValEnd]) == valuePath {
+		if k := classify(body[d.ValStart:d.ValEnd]); k == valuePath || k == valueFix {
 			return true
 		}
 	}
@@ -191,6 +200,9 @@ func (r *Run) Body(ctx context.Context, body, keep string) string {
 		case kept[span] > 0:
 			kept[span]--
 			continue
+		case classify(val) == valueFix:
+			fixed, _ := Normalize(val)
+			line = d.Kind + ": " + fixed // 받은 참조 · 못 올림 줄 속 이름 · 사유를 엄격 꼴로(P4)
 		case classify(val) != valuePath:
 			if !strings.ContainsAny(span, "\r\n") {
 				continue
@@ -210,31 +222,67 @@ func (r *Run) Body(ctx context.Context, body, keep string) string {
 // rewrite 는 경로 값 줄 하나를 바꾼 줄이다.
 func (r *Run) rewrite(ctx context.Context, kind, val string, refs map[string]bool) string {
 	name := BaseName(unquote(strings.TrimSpace(val)))
-	fail := func(local, why string) string {
-		r.entries = append(r.entries, Entry{Kind: kind, Name: name, Local: local, Outcome: Failed, Reason: why})
-		return FailLine(kind, name, why)
-	}
-	if !osSupported {
-		return fail("", ReasonOS)
-	}
 	path, ok := expandPath(val, r.env.Home)
 	if !ok {
-		return fail("", ReasonNotAbsolute)
+		if !osSupported {
+			return r.failed(kind, name, "", ReasonOS)
+		}
+		return r.failed(kind, name, "", ReasonNotAbsolute)
+	}
+	line, _ := r.upload(ctx, kind, name, path, refs)
+	return line
+}
+
+// One 은 파일 하나를 올린 줄과 그 결과다(fd attach - 본문 파서를 거치지 않는다, P14). path 는 절대 경로 하나다(줄바꿈 든 값은 거절).
+func (r *Run) One(ctx context.Context, kind, path string) (string, Entry) {
+	name := BaseName(path)
+	switch {
+	case strings.ContainsAny(path, "\r\n"):
+		r.failed(kind, name, "", ReasonNotAbsolute)
+	case !strings.HasPrefix(path, "/"):
+		r.failed(kind, name, "", ReasonNotAbsolute)
+	default:
+		r.upload(ctx, kind, name, cleanPath(path), map[string]bool{})
+	}
+	e := r.entries[len(r.entries)-1]
+	if e.Outcome == Failed {
+		return FailLine(kind, e.Name, e.Reason), e
+	}
+	return RefLine(kind, e.SHA, e.Name), e
+}
+
+func (r *Run) failed(kind, name, local, why string) string {
+	r.entries = append(r.entries, Entry{Kind: kind, Name: name, Local: local, Outcome: Failed, Reason: why})
+	return FailLine(kind, name, why)
+}
+
+// upload 는 절대 경로 path 하나를 판정 · 올린 줄이다. ★ 서로 다른 sha 64개 판정은 사본 **전에** 한다(아직 판정 안 한 경로는 열지도
+// 않는다 - P13), 사본은 서버 결과가 나오면 곧바로 닫는다.
+func (r *Run) upload(ctx context.Context, kind, name, path string, refs map[string]bool) (string, bool) {
+	if !osSupported {
+		return r.failed(kind, name, path, ReasonOS), false
+	}
+	if _, seen := r.local[path]; !seen && len(refs) >= board.AttachmentRefsMax {
+		return r.failed(kind, name, path, ReasonOverCount), false
 	}
 	l := r.localOf(ctx, path)
 	if l.reason != "" {
-		return fail(path, l.reason)
+		return r.failed(kind, name, path, l.reason), false
 	}
 	if !refs[l.sha] && len(refs) >= board.AttachmentRefsMax {
-		return fail(path, ReasonOverCount)
+		return r.failed(kind, name, path, ReasonOverCount), false
 	}
 	s := r.serverOf(ctx, l)
+	if l.snap != nil {
+		_ = l.snap.Close()
+		l.snap = nil
+	}
 	if s.reason != "" {
-		return fail(path, s.reason)
+		return r.failed(kind, name, path, s.reason), false
 	}
 	refs[l.sha] = true
 	r.entries = append(r.entries, Entry{Kind: kind, Name: name, Local: path, SHA: l.sha, Class: l.class, Outcome: s.outcome})
-	return RefLine(kind, l.sha, name)
+	return RefLine(kind, l.sha, name), true
 }
 
 func (r *Run) localOf(ctx context.Context, path string) *localResult {
@@ -253,14 +301,17 @@ func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 		r.prep = prepare(r.env.Scope, r.env.Home)
 	}
 	p := r.prep
-	if !p.lexicallyInside(path) {
-		if inRepo(path) {
+	if ok, why := p.lexical(path); !ok {
+		switch {
+		case why != "":
+			return &localResult{reason: why}
+		case inRepo(path):
 			return &localResult{reason: ReasonRepo}
 		}
 		return &localResult{reason: ReasonOutside}
 	}
-	if why := Denied(path, p.allForms()); why != "" {
-		return &localResult{reason: deniedReason(why)}
+	if why := r.denied(path, false); why != "" {
+		return &localResult{reason: why}
 	}
 	if seamBeforeOpen != nil {
 		seamBeforeOpen(path)
@@ -290,11 +341,15 @@ func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 	if why != "" {
 		return &localResult{reason: why}
 	}
-	if why := Denied(real, m.prefixes); why != "" {
-		return &localResult{reason: deniedReason(why)}
+	if why := r.denied(real, true); why != "" {
+		return &localResult{reason: why}
 	}
 	if m.kind != rootAttach {
-		if wt := gitWorktree(real, m.base); wt != "" {
+		wt, werr := gitWorktree(real, m.base)
+		if werr != nil {
+			return &localResult{reason: ReasonIgnoreUnsure}
+		}
+		if wt != "" {
 			if r.env.Ignore == nil {
 				return &localResult{reason: ReasonIgnoreUnsure}
 			}
@@ -320,10 +375,19 @@ func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 	if st.size > lim.Max() {
 		return &localResult{reason: overReason(lim, "")}
 	}
-	snap, err := snapshot(f, st, r.env.TmpDir)
+	if r.copied+st.size > r.env.CopyBudget {
+		return &localResult{reason: ReasonCopyBudget}
+	}
+	r.copied += st.size
+	cctx, cancel := r.localCtx(ctx)
+	defer cancel()
+	snap, err := snapshot(cctx, f, st, r.env.TmpDir)
 	if err != nil {
-		if errors.Is(err, errChanged) {
+		switch {
+		case errors.Is(err, errChanged):
 			return &localResult{reason: ReasonChanged}
+		case cctx.Err() != nil:
+			return &localResult{reason: ReasonTimeout}
 		}
 		return &localResult{reason: ReasonNoCopy}
 	}
@@ -342,11 +406,48 @@ func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 		return &localResult{reason: overReason(lim, class)}
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(snap, 0, st.size)); err != nil {
+	if _, err := io.Copy(h, ctxReader{cctx, io.NewSectionReader(snap, 0, st.size)}); err != nil {
 		_ = snap.Close()
+		if cctx.Err() != nil {
+			return &localResult{reason: ReasonTimeout}
+		}
 		return &localResult{reason: ReasonNoCopy}
 	}
 	return &localResult{sha: hex.EncodeToString(h.Sum(nil)), class: class, size: st.size, snap: snap}
+}
+
+// denied 는 경로 x(적힌 꼴 · 실경로)를 맞은 모든 뿌리 바탕으로 거절 규칙에 돌린 고정 사유다(빈 글 = 통과). 두 경로가 같은 바탕
+// 짓기(prepared.bases)를 지난다(P3).
+func (r *Run) denied(x string, real bool) string {
+	bases, why := r.prep.bases(x, real)
+	if why != "" {
+		return why
+	}
+	if d := deniedUnder(x, bases); d != "" {
+		return deniedReason(d)
+	}
+	return ""
+}
+
+// localCtx 는 로컬 복사 · 해시의 문맥이다: 쓰기 문맥 + 이 쓰기의 올리기 전체 기한(P13 - 큰 파일 복사가 닫기 훅 예산을 먹지 않게).
+func (r *Run) localCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if r.env.Deadline.IsZero() {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, r.env.Deadline)
+}
+
+// ctxReader 는 읽을 때마다 문맥을 보는 reader 다(복사 · 해시가 기한 · 취소에 멈춘다).
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(b []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(b)
 }
 
 // open 은 열기를 예산 안에서 한다(망 자리 등에서 멈추면 시간 초과 - 늦게 열린 핸들은 닫는다).

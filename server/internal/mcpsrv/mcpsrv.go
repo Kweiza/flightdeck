@@ -527,6 +527,13 @@ func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage
 		res = textResult(fmt.Sprintf("도구 %q 가 표에는 있는데 디스패치에 없다 — 서버 결함이다", clip(name, 64)), true)
 	}
 
+	// ★ 꼬리를 안 붙이고 끝난 갈래(쓰기 오류 등)의 첨부 결과는 이 응답에 싣는다 - 남겨 두면 다음 무관한 도구 응답에 붙는다(m7).
+	if an, ok := s.be.(AttachNoter); ok {
+		if n := an.AttachNote(); n != "" {
+			res.Content = append(res.Content, contentBlock{Type: "text", Text: n})
+		}
+	}
+
 	s.log.InfoContext(ctx, "도구 호출",
 		"mode", name, "session_id", clip(sessionID, 64), "project", s.id.ProjectID,
 		"status", map[bool]string{true: "error", false: "ok"}[res.IsError],

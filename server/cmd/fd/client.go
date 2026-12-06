@@ -255,6 +255,8 @@ type Client struct {
 	// attach 는 첨부 바꾸기 자리다(App.wireAttach 가 꽂는다 - nil 이면 바꾸지 않는다). attachLimits 는 서버 종류 상한의 기억이다(한 번 묻는다).
 	attach       *attachWiring
 	attachLimits *blob.Limits
+	// sendHeld 는 첨부 보류를 이번 재생에서 풀 아웃박스 줄 하나의 키다(fd attach --send-held).
+	sendHeld string
 }
 
 // newClient 는 클라이언트를 조립한다.
@@ -551,7 +553,9 @@ func (c *Client) post(ctx context.Context, cmd, path string, body any, pw *prepa
 		key = c.KeyFor(cmd, path, buf)
 	}
 	if pw != nil {
-		pw.remember(buf, key)
+		if buf, key, err = pw.commit(buf, key); err != nil {
+			return WriteResult{}, err
+		}
 	}
 
 	raw, replayed, hdr, err := c.doH(ctx, http.MethodPost, path, json.RawMessage(buf), key)
@@ -659,9 +663,10 @@ func (c *Client) flushBound(ctx context.Context) ReplayResult {
 			return fmt.Errorf("본문 해석 실패: JSON 이 아니다")
 		}
 		// 자동 첨부가 켜졌는데 줄에 바꾸지 않은 첨부 줄(로컬 경로)이 있으면 보내지 않고 남긴다 - 재생은 다른 프로세스 · 세션이라 그 경로를
-		// 판정할 뿌리가 없고, 그대로 보내면 로컬 경로가 서버로 간다(옛 판 · 꺼짐 때 쌓인 줄).
-		if why := c.attachHoldsReplay(e.Body); why != "" {
-			return &ReplayBindingMismatch{Reason: why}
+		// 판정할 뿌리가 없고, 그대로 보내면 로컬 경로가 서버로 간다(옛 판 · 꺼짐 때 쌓인 줄). ★ 그 줄만 따로 보류한다(묶음을 안 세운다 -
+		// P15): 보낼 수 없는 줄이라 앞뒤 순서를 지킬 까닭이 없고, 세우면 같은 서버의 정상 줄까지 사람이 풀 때까지 멈춘다.
+		if why := c.attachHoldsReplay(e); why != "" {
+			return &ReplayAttachHeld{Reason: why}
 		}
 		// 원 바이트를 그대로 보낸다 - any 로 풀어 다시 직렬화하면 키를 지은 바이트와 달라질 수 있다(설계 B4).
 		_, _, err := c.do(ctx, http.MethodPost, e.Path, json.RawMessage(e.Body), e.Key)

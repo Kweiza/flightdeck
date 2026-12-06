@@ -2,6 +2,7 @@ package attach
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -16,37 +17,40 @@ const FailPrefix = "(못 올림:"
 
 // 사유 표. 본문에 실리는 글은 이것뿐이다(상한 사유만 종류 · 숫자가 붙는다).
 const (
-	ReasonNotAbsolute  = "절대 경로가 아님"
-	ReasonOutside      = "허용 폴더 밖"
-	ReasonRepo         = "등록 전 저장소"
-	ReasonNoSession    = "세션을 몰라 스크래치 허용 없음"
-	ReasonOtherSession = "다른 세션 스크래치"
-	ReasonSymlink      = "기호 링크"
-	ReasonNotRegular   = "일반 파일이 아님"
-	ReasonHardLink     = "하드 링크"
-	ReasonMissing      = "파일이 없음"
-	ReasonUnreadable   = "읽을 수 없음"
-	ReasonNoRealPath   = "실제 경로를 못 읽음"
-	ReasonHidden       = "숨김 경로"
-	ReasonSecret       = "비밀 꼴 이름"
-	ReasonExtension    = "보여 줄 수 없는 확장자"
-	ReasonIgnored      = "git 이 무시하는 파일"
-	ReasonIgnoreUnsure = "git 무시 판정을 못 함"
-	ReasonEmpty        = "빈 파일"
-	ReasonChanged      = "올리는 사이 파일이 바뀜"
-	ReasonTimeout      = "시간 초과"
-	ReasonOS           = "이 OS 에서는 못 올림"
-	ReasonOverCount    = "한 쓰기 첨부 64개 넘음"
-	ReasonNoCopy       = "사본을 못 뜸"
-	ReasonOldServer    = "서버가 첨부를 모름"
-	ReasonUnreachable  = "서버에 닿지 않음"
-	ReasonAuth         = "인증 거절"
-	ReasonAccountOnly  = "계정 기기 토큰이 아님(fd login)"
-	ReasonQuota        = "서버 첨부 용량이 참"
-	ReasonServerOff    = "서버 첨부를 못 씀"
-	ReasonBusy         = "서버가 바쁨"
-	ReasonRefused      = "이 서버로 보내지 않음"
-	ReasonRateLimited  = "서버가 요청을 줄이라 함"
+	ReasonNotAbsolute     = "절대 경로가 아님"
+	ReasonOutside         = "허용 폴더 밖"
+	ReasonRepo            = "등록 전 저장소"
+	ReasonNoSession       = "세션을 몰라 스크래치 허용 없음"
+	ReasonOtherSession    = "다른 세션 스크래치"
+	ReasonScratchUnproven = "스크래치 뿌리를 확인 못 함"
+	ReasonSymlink         = "기호 링크"
+	ReasonNotRegular      = "일반 파일이 아님"
+	ReasonHardLink        = "하드 링크"
+	ReasonMissing         = "파일이 없음"
+	ReasonUnreadable      = "읽을 수 없음"
+	ReasonNoRealPath      = "실제 경로를 못 읽음"
+	ReasonHidden          = "숨김 경로"
+	ReasonSecret          = "비밀 꼴 이름"
+	ReasonExtension       = "보여 줄 수 없는 확장자"
+	ReasonIgnored         = "git 이 무시하는 파일"
+	ReasonIgnoreUnsure    = "git 무시 판정을 못 함"
+	ReasonEmpty           = "빈 파일"
+	ReasonChanged         = "올리는 사이 파일이 바뀜"
+	ReasonTimeout         = "시간 초과"
+	ReasonOS              = "이 OS 에서는 못 올림"
+	ReasonOverCount       = "한 쓰기 첨부 64개 넘음"
+	ReasonNoCopy          = "사본을 못 뜸"
+	ReasonOldServer       = "서버가 첨부를 모름"
+	ReasonUnreachable     = "서버에 닿지 않음"
+	ReasonAuth            = "인증 거절"
+	ReasonAccountOnly     = "계정 기기 토큰이 아님(fd login)"
+	ReasonQuota           = "서버 첨부 용량이 참"
+	ReasonServerOff       = "서버 첨부를 못 씀"
+	ReasonBusy            = "서버가 바쁨"
+	ReasonRefused         = "이 서버로 보내지 않음"
+	ReasonRateLimited     = "서버가 요청을 줄이라 함"
+	ReasonCopyBudget      = "한 쓰기 복사 예산 넘음"
+	ReasonHandWritten     = "손으로 적은 못 올림 줄"
 )
 
 // nameMax 는 이름의 룬 상한이다(board.AttachmentNameMax 와 같다).
@@ -89,23 +93,72 @@ type valueKind int
 
 const (
 	valuePath valueKind = iota // 바꿀 것(경로든 아니든 - 절대 경로가 아니면 못 올림)
-	valueRef                   // 이미 첨부 참조
-	valueFail                  // 이미 못 올림 줄
+	valueRef                   // 이미 첨부 참조(이름이 밑이름 꼴)
+	valueFail                  // 이미 못 올림 줄(엄격 꼴 - 밑이름 + 고정 사유)
 	valueURL                   // 값 전체가 외부 URL
+	valueFix                   // 참조 · 못 올림 꼴이지만 이름 · 사유가 엄격 꼴이 아니다 - 다시 짓는다(P4)
 )
 
 // classify 는 값 v 의 갈래다. 순수 함수다.
 func classify(v string) valueKind {
 	switch {
-	case strings.HasPrefix(v, FailPrefix):
-		return valueFail
-	case isRef(v):
+	case strings.HasPrefix(v, FailPrefix), isRef(v):
+		if fixed, _ := Normalize(v); fixed != v {
+			return valueFix
+		}
+		if strings.HasPrefix(v, FailPrefix) {
+			return valueFail
+		}
 		return valueRef
 	case isURL(v):
 		return valueURL
 	}
 	return valuePath
 }
+
+// Normalize 는 받은 참조 · 못 올림 값을 엄격 꼴로 다시 지은 값이다(그 꼴이 아니면 ok=false, 값 그대로). 순수 함수다. ★ 받은 줄 속
+// 이름 칸이 경로여도 본문에 경로가 안 남게 한다: 참조 이름은 BaseName, 못 올림은 「밑이름, 고정 사유」 - 사유가 표에 없으면
+// 「손으로 적은 못 올림 줄」(P4).
+func Normalize(v string) (string, bool) {
+	if sha, name, ok := board.AttachmentValue(v); ok {
+		if name == "" {
+			return v, true
+		}
+		return "att:sha256:" + sha + " " + BaseName(name), true
+	}
+	inner, ok := strings.CutPrefix(v, FailPrefix)
+	if !ok {
+		return v, false
+	}
+	inner = strings.TrimSuffix(strings.TrimSpace(inner), ")")
+	name, reason := inner, ""
+	if i := strings.LastIndex(inner, ", "); i >= 0 {
+		name, reason = inner[:i], strings.TrimSpace(inner[i+2:])
+	}
+	if !KnownReason(reason) {
+		reason = ReasonHandWritten
+	}
+	return FailPrefix + " " + BaseName(strings.TrimSpace(name)) + ", " + reason + ")", true
+}
+
+// reasonSet 은 고정 사유 표다(본문에 실리는 사유는 이것과 아래 두 꼴뿐이다).
+var reasonSet = func() map[string]bool {
+	m := map[string]bool{}
+	for _, r := range []string{ReasonNotAbsolute, ReasonOutside, ReasonRepo, ReasonNoSession, ReasonOtherSession, ReasonScratchUnproven,
+		ReasonSymlink, ReasonNotRegular, ReasonHardLink, ReasonMissing, ReasonUnreadable, ReasonNoRealPath, ReasonHidden, ReasonSecret,
+		ReasonExtension, ReasonIgnored, ReasonIgnoreUnsure, ReasonEmpty, ReasonChanged, ReasonTimeout, ReasonOS, ReasonOverCount, ReasonNoCopy,
+		ReasonOldServer, ReasonUnreachable, ReasonAuth, ReasonAccountOnly, ReasonQuota, ReasonServerOff, ReasonBusy, ReasonRefused,
+		ReasonRateLimited, ReasonCopyBudget, ReasonHandWritten} {
+		m[r] = true
+	}
+	return m
+}()
+
+// dynReasonRE 는 숫자가 붙는 사유 꼴이다(상한 초과 · 서버 오류).
+var dynReasonRE = regexp.MustCompile(`^(?:상한 초과\((?:그림|영상|파일|가장 큰 종류) [0-9]+ (?:MiB|바이트)\)|서버 오류 [0-9]{3})$`)
+
+// KnownReason 은 r 이 고정 사유 표의 글인가다. 순수 함수다.
+func KnownReason(r string) bool { return reasonSet[r] || dynReasonRE.MatchString(r) }
 
 func isRef(v string) bool { _, _, ok := board.AttachmentValue(v); return ok }
 

@@ -135,7 +135,7 @@ func JudgeLoginServerName(cfg Config, rawURL, flagName string) (string, error) {
 func UpsertServer(cfg Config, e ServerEntry) Config {
 	cfg.Servers = append([]ServerEntry(nil), cfg.Servers...)
 	if i := cfg.Server(e.Name); i >= 0 {
-		e.AttachRoots, e.AttachFor = cfg.Servers[i].AttachRoots, cfg.Servers[i].AttachFor
+		e.AttachRoots, e.AttachFor, e.AttachIDs = cfg.Servers[i].AttachRoots, cfg.Servers[i].AttachFor, cfg.Servers[i].AttachIDs
 		cfg.Servers[i] = e
 		return cfg
 	}

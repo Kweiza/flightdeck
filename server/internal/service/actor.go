@@ -38,7 +38,8 @@ func ActorLine(p auth.Principal, claimed string) string {
 		fmt.Fprintf(&b, "행위자: %s.", p.Label())
 	}
 	if c := strings.TrimSpace(claimed); c != "" {
-		fmt.Fprintf(&b, " 자기 신고: %s(요청 본문이 적은 이름이라 행위자가 아니다).", claimed)
+		// ★ 자기 신고는 요청 글 칸이다 - 줄을 접어 판단 본문에 규약 줄(그림 · 파일)을 못 세우게 한다(OneLine, P6).
+		fmt.Fprintf(&b, " 자기 신고: %s(요청 본문이 적은 이름이라 행위자가 아니다).", OneLine(claimed))
 	}
 	b.WriteString(" 세션이 아니라 사람이 한 일이라 judgment.session_id 는 비어 있다.")
 	return b.String()
