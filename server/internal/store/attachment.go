@@ -1,0 +1,380 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
+)
+
+// 첨부 원장(증분 032 - attachment · attachment_ref). 바이트는 디스크(internal/blob)에 있고, 이 파일은 「누가 올렸나」 · 「어느 카드 · 판단이
+// 참조하나」 · 지우기 표시를 다룬다.
+//
+// ★ 참조 행을 만드는 자리는 Tx.fillAttachmentRefs 하나이고, 본문을 쓰는 세 작성자(AddItem · AmendItem · AddJudgment)가 끝에서 부른다 -
+// MCP · REST · CLI · 훅 · 화면이 따로 할 일이 없다(파라미터가 아니다). attachment_source_audit_test.go 가 소스로 잠근다.
+// ★ 「참조가 있으면 첨부 행이 있다」는 FK 가 아니라 잠금 규율이다: 참조 INSERT(fillAttachmentRefs)와 첨부 DELETE(DeleteUnreferenced)가 둘 다
+// 전역 쓰기 잠금 안에서 서로를 다시 읽는다.
+
+// 참조 거절 코드(쓰기 응답 머리 Fd-Attachment-Refs · 복구 길 응답의 code).
+const (
+	// RefUnavailable 은 그 sha 의 첨부가 없거나 이 주체가 올리지도 볼 수도 없다 - 둘을 한 답으로 낸다(남의 미참조 바이트 존재를 안 알린다).
+	RefUnavailable = "unavailable"
+	// RefAccountRequired 는 계정 없는 주체(공용 토큰 · 무인증)의 쓰기다 - 본문은 그대로 가고 참조는 안 만든다.
+	RefAccountRequired = "account_required"
+	// RefOverLimit 은 본문 하나의 참조 상한(board.AttachmentRefsMax)을 넘은 sha 다.
+	RefOverLimit = "over_limit"
+)
+
+// AttachmentRefusal 은 참조가 안 된 첨부 줄 하나다.
+type AttachmentRefusal struct {
+	SHA  string `json:"sha256"`
+	Code string `json:"code"`
+}
+
+// AttachmentRefReport 는 커밋된 쓰기들이 본문의 att: 줄을 처리한 결과다. Seen 은 att: 줄을 처리한 쓰기가 있었는가다(없으면 알릴 것이 없다).
+type AttachmentRefReport struct {
+	mu      sync.Mutex
+	Seen    bool
+	Added   int
+	Refused []AttachmentRefusal
+}
+
+func (r *AttachmentRefReport) merge(o *AttachmentRefReport) {
+	if r == nil || o == nil || !o.Seen {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Seen = true
+	r.Added += o.Added
+	r.Refused = append(r.Refused, o.Refused...)
+}
+
+// Snapshot 은 지금까지 모은 결과의 사본이다.
+func (r *AttachmentRefReport) Snapshot() (seen bool, added int, refused []AttachmentRefusal) {
+	if r == nil {
+		return false, 0, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.Seen, r.Added, append([]AttachmentRefusal(nil), r.Refused...)
+}
+
+type attachReportKey struct{}
+
+// WithAttachmentReport 는 이 요청의 쓰기들이 커밋한 참조 결과를 모을 자리를 ctx 에 싣는다(api 가 응답 머리로 옮긴다). 롤백된 쓰기의 결과는
+// 안 모인다 - Tx 가 커밋된 뒤에만 옮긴다(Tx.finish).
+func WithAttachmentReport(ctx context.Context) (context.Context, *AttachmentRefReport) {
+	r := &AttachmentRefReport{}
+	return context.WithValue(ctx, attachReportKey{}, r), r
+}
+
+func attachReportOf(ctx context.Context) *AttachmentRefReport {
+	r, _ := ctx.Value(attachReportKey{}).(*AttachmentRefReport)
+	return r
+}
+
+// attachTarget 은 참조의 대상이다: 항목(Project · ItemID) 또는 판단(JudgmentID · 판단 행의 Project 사본).
+type attachTarget struct {
+	Project, ItemID, JudgmentID string
+}
+
+// fillAttachmentRefs 는 본문의 첨부 줄을 참조 행으로 만든다. 본문을 쓴 그 Tx(전역 쓰기 잠금) 안에서 부른다.
+//
+//   - 본문에 att: 줄이 없으면 질의 0 이다.
+//   - 계정 주체면 **지금** 자격을 다시 읽는다(ActorNow) - 요청을 받은 뒤 기기 철회 · 계정 끄기 · 로그아웃이 먼저 커밋됐으면 그 쓰기 전체를
+//     거절한다(auth.ErrActorGone → 401, 롤백). 살아 있는 주체의 sha 별 부족은 본문을 지키고 그 줄만 참조가 안 된다(결과로 알린다).
+//   - 판정은 judge.AttachmentAccess(UseRef) 하나다. 참조를 만들면 그 sha 의 지우기 표시를 같은 잠금 아래 지운다(되살아남).
+//   - 고친 본문에서 줄이 빠져도 옛 참조는 남긴다 - 개정 이력이 옛 본문을 보이므로 그 첨부도 보여야 한다.
+func (t *Tx) fillAttachmentRefs(tg attachTarget, body string) error {
+	refs, over := board.AttachmentRefsOf(body)
+	if len(refs) == 0 && len(over) == 0 {
+		return nil
+	}
+	rep := t.attachReport()
+	rep.Seen = true
+	p := t.principal()
+	if p.AccountID != "" {
+		now, err := t.ActorNow(p, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		p = now
+	}
+	for _, sha := range over {
+		rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: sha, Code: RefOverLimit})
+	}
+	for _, r := range refs {
+		if !auth.AccountPrincipal(p) {
+			rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: r.SHA, Code: RefAccountRequired})
+			continue
+		}
+		f, err := attachmentFacts(t.ctx, t.tx, r.SHA, p.AccountID)
+		if err != nil {
+			return err
+		}
+		if !judge.AttachmentAccess(judge.UseRef, p, f) {
+			rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: r.SHA, Code: RefUnavailable})
+			continue
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO attachment_ref(sha256, project, item_id, judgment_id, name, created_at)
+			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			r.SHA, nullStr(tg.Project), nullStr(tg.ItemID), nullStr(tg.JudgmentID), r.Name, fmtTime(nowStamp())); err != nil {
+			return fmt.Errorf("첨부 참조 쓰기 실패(sha=%s…): %w", r.SHA[:12], err)
+		}
+		if _, err := t.tx.ExecContext(t.ctx, `UPDATE attachment SET unref_at = NULL WHERE sha256 = ? AND unref_at IS NOT NULL`, r.SHA); err != nil {
+			return fmt.Errorf("첨부 지우기 표시 풀기 실패(sha=%s…): %w", r.SHA[:12], err)
+		}
+		rep.Added++
+	}
+	return nil
+}
+
+// attachReport 는 이 Tx 의 참조 결과다(커밋되면 ctx 의 모음으로 옮긴다).
+func (t *Tx) attachReport() *AttachmentRefReport {
+	if t.attRefs == nil {
+		t.attRefs = &AttachmentRefReport{}
+	}
+	return t.attRefs
+}
+
+// attachmentFacts 는 판정 재료를 한 질의로 읽는다(사실을 단계마다 끊어 읽으면 응답 시간이 남의 바이트 유무를 가른다). 모두 키 색인이다.
+// 참조의 프로젝트는 자르지 않고 모두 읽는다 - 프로젝트 수만큼이다.
+func attachmentFacts(ctx context.Context, q Reader, sha, account string) (judge.AttachmentFacts, error) {
+	var f judge.AttachmentFacts
+	var projects string
+	err := q.QueryRowContext(ctx, `SELECT
+		EXISTS (SELECT 1 FROM attachment WHERE sha256 = ?),
+		EXISTS (SELECT 1 FROM attachment WHERE sha256 = ? AND uploaded_by = ?),
+		COALESCE((SELECT string_agg(DISTINCT COALESCE(project, ''), chr(31)) FROM attachment_ref WHERE sha256 = ?), chr(30))`,
+		sha, sha, account, sha).Scan(&f.Stored, &f.Mine, &projects)
+	if err != nil {
+		return f, fmt.Errorf("첨부 사실 읽기 실패: %w", err)
+	}
+	if projects != "\x1e" {
+		f.Projects = strings.Split(projects, "\x1f")
+	}
+	return f, nil
+}
+
+// AttachmentFacts 는 HEAD · GET 의 판정 재료다(읽기 - 아무것도 안 쓴다). Present 는 부른 쪽이 볼륨에서 잰다.
+func (s *Store) AttachmentFacts(ctx context.Context, sha, account string) (judge.AttachmentFacts, error) {
+	return attachmentFacts(ctx, s.db, sha, account)
+}
+
+// ActorNow 는 주체의 지금 사실을 읽어 지금 주체로 갈음한다(읽기 - Tx.ActorNow 의 단발 판). 쓰지 않는 길(본문을 안 읽는 첨부 200)이 지금
+// 자격을 다시 잰다.
+func (s *Store) ActorNow(ctx context.Context, p auth.Principal, now time.Time) (auth.Principal, error) {
+	f, err := readActorFact(ctx, s.db, p)
+	if err != nil {
+		return auth.Principal{}, err
+	}
+	return auth.JudgeActorNow(p, f, now)
+}
+
+// AttachmentRow 는 올린 바이트 하나의 행 재료다.
+type AttachmentRow struct {
+	SHA     string
+	Size    int64
+	Mime    string
+	Machine string
+}
+
+// ErrAttachmentQuota 는 이 바이트를 더하면 서버 전체 첨부 용량을 넘는다는 것이다(507).
+var ErrAttachmentQuota = errors.New("서버 전체 첨부 용량을 넘는다")
+
+// ErrAttachmentNoAccount 는 계정 없는 주체가 첨부 행을 쓰려 했다는 것이다.
+var ErrAttachmentNoAccount = errors.New("첨부는 계정의 것이다 - 계정 기기 토큰으로 올려라")
+
+// PutAttachment 는 (sha, 주체 계정) 행을 넣는다. 쓰기 Tx 안에서:
+//
+//  1. 지금 자격을 다시 읽는다(올리는 사이 기기 철회 · 계정 끄기면 auth.ErrActorGone - 행 0).
+//  2. 그 sha 의 첫 행이 있으면 size · mime 을 그 행에서 복사한다(같은 바이트의 행끼리 갈리지 않는다).
+//  3. 첫 행이면 used + size 가 quota 를 넘는지 잰다(넘으면 ErrAttachmentQuota). used 는 부른 쪽이 용량 잠금 아래 읽은 쓴 양이다 - 합을 전역
+//     잠금 안에서 세지 않는다(그 질의는 첨부 수에 비례한다). 그 잠금이 이 프로세스의 첨부 행 넣기를 모두 줄 세우고(볼륨 잠금이 프로세스를
+//     하나로 묶는다) 지우기는 줄이기만 하므로 정확하거나 보수적이다.
+//
+// first 는 이 sha 의 첫 행이었는가다(쓴 양이 size 만큼 늘었다).
+func (t *Tx) PutAttachment(a AttachmentRow, used, quota int64) (first bool, err error) {
+	p := t.principal()
+	if p.AccountID == "" {
+		return false, ErrAttachmentNoAccount
+	}
+	if _, err := t.ActorNow(p, time.Now().UTC()); err != nil {
+		return false, err
+	}
+	size, mime, found, err := firstAttachment(t.ctx, t.tx, a.SHA)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		first, size, mime = true, a.Size, a.Mime
+		if used+size > quota {
+			return false, ErrAttachmentQuota
+		}
+	}
+	if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO attachment(sha256, uploaded_by, uploaded_machine, size, mime, created_at)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		a.SHA, p.AccountID, nullStr(p.MachineID), size, mime, fmtTime(nowStamp())); err != nil {
+		return false, fmt.Errorf("첨부 행 쓰기 실패: %w", err)
+	}
+	return first, nil
+}
+
+// AttachmentUsed 는 쓴 양(서로 다른 바이트의 size 합)이다. 읽기다.
+func (s *Store) AttachmentUsed(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(sum(s), 0) FROM (SELECT max(size) AS s FROM attachment GROUP BY sha256) u`).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("첨부 쓴 양 읽기 실패: %w", err)
+	}
+	return n, nil
+}
+
+// HasAttachments 는 원장에 첨부 행이 하나라도 있는가다(볼륨 열기의 「빈 자리」 판정).
+func (s *Store) HasAttachments(ctx context.Context) (bool, error) {
+	var ok bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM attachment)`).Scan(&ok); err != nil {
+		return false, fmt.Errorf("첨부 행 읽기 실패: %w", err)
+	}
+	return ok, nil
+}
+
+// AttachmentStored 는 그 sha 의 첨부 행이 하나라도 있는가다(고아 쓸기).
+func (s *Store) AttachmentStored(ctx context.Context, sha string) (bool, error) {
+	var ok bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM attachment WHERE sha256 = ?)`, sha).Scan(&ok); err != nil {
+		return false, fmt.Errorf("첨부 행 읽기 실패: %w", err)
+	}
+	return ok, nil
+}
+
+// MarkUnreferenced 는 참조가 없는 첨부 행에 지우기 표시(unref_at = at)를 단다. 후보는 읽기로 고르고(많아야 limit 개), 표시는 전역 쓰기
+// 잠금 안에서 sha 마다 「표시 안 됨 ∧ 참조 없음」을 다시 재며 단다. 단 sha 수를 낸다.
+func (s *Store) MarkUnreferenced(ctx context.Context, at time.Time, limit int) (int, error) {
+	shas, err := s.shaList(ctx, `SELECT DISTINCT a.sha256 FROM attachment a WHERE a.unref_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM attachment_ref r WHERE r.sha256 = a.sha256) ORDER BY a.sha256 LIMIT ?`, limit)
+	if err != nil || len(shas) == 0 {
+		return 0, err
+	}
+	n := 0
+	err = s.Tx(ctx, func(t *Tx) error {
+		n = 0
+		for _, sha := range shas {
+			res, err := t.tx.ExecContext(t.ctx, `UPDATE attachment SET unref_at = ? WHERE sha256 = ? AND unref_at IS NULL
+				AND NOT EXISTS (SELECT 1 FROM attachment_ref WHERE sha256 = ?)`, fmtTime(at), sha, sha)
+			if err != nil {
+				return fmt.Errorf("첨부 지우기 표시 실패: %w", err)
+			}
+			if k, _ := res.RowsAffected(); k > 0 {
+				n++
+			}
+		}
+		return nil
+	})
+	return n, err
+}
+
+// ExpiredAttachments 는 모든 행이 cutoff 이전에 표시된 sha 후보다(읽기 - 지우기는 DeleteUnreferenced 가 다시 잰다).
+func (s *Store) ExpiredAttachments(ctx context.Context, cutoff time.Time, limit int) ([]string, error) {
+	return s.shaList(ctx, `SELECT sha256 FROM attachment GROUP BY sha256
+		HAVING bool_and(unref_at IS NOT NULL AND unref_at <= ?) ORDER BY sha256 LIMIT ?`, fmtTime(cutoff), limit)
+}
+
+func (s *Store) shaList(ctx context.Context, q string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("첨부 후보 읽기 실패: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		out = append(out, sha)
+	}
+	return out, rows.Err()
+}
+
+// DeleteUnreferenced 는 그 sha 의 첨부 행을 **한 문장으로** 지운다 - 참조가 없고 살아 있는 행(표시 없음 · cutoff 뒤 표시)이 하나도 없을 때만.
+// 지운 행 수와 커밋 결과가 불명인가를 낸다. 부른 쪽은 지운 행 > 0 이고 결과가 확정일 때만 바이트를 지운다.
+func (s *Store) DeleteUnreferenced(ctx context.Context, sha string, cutoff time.Time) (deleted int64, uncertain bool, err error) {
+	uncertain, err = s.TxSettled(ctx, func(t *Tx) error {
+		res, err := t.tx.ExecContext(t.ctx, `DELETE FROM attachment WHERE sha256 = ?
+			AND NOT EXISTS (SELECT 1 FROM attachment_ref WHERE sha256 = ?)
+			AND NOT EXISTS (SELECT 1 FROM attachment b WHERE b.sha256 = ? AND (b.unref_at IS NULL OR b.unref_at > ?))`,
+			sha, sha, sha, fmtTime(cutoff))
+		if err != nil {
+			return fmt.Errorf("첨부 행 지우기 실패: %w", err)
+		}
+		deleted, _ = res.RowsAffected()
+		return nil
+	})
+	return deleted, uncertain, err
+}
+
+// TxSettled 는 Tx 이고, 실패가 「커밋을 보냈는데 답을 못 받았다」(결과 불명 - DB 는 커밋했을 수 있다)인가를 함께 낸다. 쓰기 뒤에 디스크를
+// 만지는 길(첨부 행 ↔ 바이트)이 결과 불명이면 바이트를 그대로 둔다.
+func (s *Store) TxSettled(ctx context.Context, fn func(*Tx) error) (uncertain bool, err error) {
+	t, err := s.txRun(ctx, fn)
+	return t.uncertain, err
+}
+
+// RefillAttachmentRefs 는 저장된 본문으로 참조 채우기를 다시 돌린다(본문 재전송 없는 복구 - 지운 첨부를 다시 올린 뒤). 대상은 항목(project ·
+// itemID) 또는 판단(judgmentID) 하나다. 없으면 NotFound 다.
+func (t *Tx) RefillAttachmentRefs(project, itemID, judgmentID string) error {
+	if judgmentID != "" {
+		var proj sql.NullString
+		var body string
+		err := t.tx.QueryRowContext(t.ctx, `SELECT project, body FROM judgment WHERE id = ?`, judgmentID).Scan(&proj, &body)
+		if errors.Is(err, sql.ErrNoRows) {
+			return notFound(NFJudgment, "", judgmentID)
+		}
+		if err != nil {
+			return fmt.Errorf("판단 본문 읽기 실패: %w", err)
+		}
+		return t.fillAttachmentRefs(attachTarget{Project: proj.String, JudgmentID: judgmentID}, body)
+	}
+	it, err := t.GetItem(project, itemID)
+	if err != nil {
+		return err
+	}
+	return t.fillAttachmentRefs(attachTarget{Project: project, ItemID: itemID}, it.Body)
+}
+
+// LedgerID 는 이 원장의 식별이다(ledgerIDSQL - 판올림 전 덤프 이름의 <원장>과 같은 값). 첨부 볼륨의 LEDGER 표지가 이것과 맞아야 한다.
+// 같은 클러스터 · 같은 이름으로 되살린 원장은 같은 값이다(그 바이트를 그대로 쓴다).
+func (s *Store) LedgerID(ctx context.Context) (string, error) {
+	led, err := readLedgerFacts(ctx, s.db)
+	if err != nil {
+		return "", err
+	}
+	return led.ID, nil
+}
+
+// AttachmentInfo 는 그 sha 의 첫 행의 크기 · 형식이다(없으면 ok 거짓). 읽기다.
+func (s *Store) AttachmentInfo(ctx context.Context, sha string) (size int64, mime string, ok bool, err error) {
+	return firstAttachment(ctx, s.db, sha)
+}
+
+// firstAttachment 는 그 sha 의 첫 행(만든 순서)의 크기 · 형식이다 - 같은 바이트의 행끼리 이 값을 나눠 쓴다(PutAttachment 가 복사한다).
+func firstAttachment(ctx context.Context, q Reader, sha string) (size int64, mime string, ok bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT size, mime FROM attachment WHERE sha256 = ? ORDER BY created_at, uploaded_by LIMIT 1`, sha).
+		Scan(&size, &mime)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
+	}
+	if err != nil {
+		return 0, "", false, fmt.Errorf("첨부 행 읽기 실패: %w", err)
+	}
+	return size, mime, true, nil
+}

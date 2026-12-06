@@ -1,0 +1,275 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 첨부 표면(설계 「첨부」): PUT · HEAD /api/v1/attachments/{sha256} · POST /api/v1/attachments/refs · GET /att/{sha256}.
+//
+// ★ PUT 은 스트리밍이다 - 멱등 미들웨어의 본문 읽기(1 MiB 상한)를 건너뛰는 경로는 JudgeStreamUpload 하나가 고른다. 다른 모든 경로 · 메서드의
+// 1 MiB 상한은 그대로다.
+
+// HeaderAttachments 는 첨부 표면의 능력 머리다. 사슬 맨 앞(withAttachmentMark)이 첨부 경로 묶음의 모든 응답(게이트 401 · 한도 429 포함)에
+// 단다. 클라이언트는 401 · 403 · 429 · 5xx 를 먼저 해석하고, 이 머리가 없는 404 만 「첨부를 모르는 옛 서버」로 읽는다.
+const HeaderAttachments = "Fd-Attachments"
+
+// HeaderAttachmentRefs 는 본문 쓰기의 참조 결과 머리다: `added=<n>` 뒤에 거절이 있으면 `; refused=<sha>:<code>,…`. att: 줄을 처리한 쓰기가
+// 커밋됐을 때만 실린다. 멱등 재생 응답에는 없다(모름) - 클라이언트는 POST /api/v1/attachments/refs 로 다시 잰다.
+const HeaderAttachmentRefs = "Fd-Attachment-Refs"
+
+// 본문 읽기 기한: 읽기마다 무진척 상한, 올리기 전체 상한. 시험이 줄인다(멈춘 송신 · 느린 송신을 끊는가).
+var (
+	uploadIdle  = 60 * time.Second
+	uploadTotal = 30 * time.Minute
+)
+
+// JudgeStreamUpload 는 이 요청이 스트리밍 올리기(멱등 본문 읽기 밖)인가다. 순수 함수다. `PUT /api/v1/attachments/<한 마디>` 만 참이다 -
+// 마디 꼴(64 소문자 hex)은 처리기가 본문을 읽기 전에 잰다(400 bad_sha256). 깊은 마디 · 꼬리 `/` · 다른 메서드는 거짓이다(1 MiB 상한 그대로).
+// 경로는 mux 와 같이 이스케이프된 꼴을 마디로 나눈다(pathSegments).
+func JudgeStreamUpload(method, escapedPath string) bool {
+	if method != http.MethodPut {
+		return false
+	}
+	seg := pathSegments(escapedPath)
+	return len(seg) == 4 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "attachments" && seg[3] != ""
+}
+
+// AttachmentSurface 는 첨부 경로 묶음인가다(능력 머리를 다는 자리). 순수 함수다.
+func AttachmentSurface(escapedPath string) bool {
+	seg := pathSegments(escapedPath)
+	return (len(seg) >= 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "attachments") || (len(seg) >= 1 && seg[0] == "att")
+}
+
+// withAttachmentMark 는 첨부 경로 묶음의 모든 응답에 능력 머리를 단다 - 처리기 앞 층의 응답(401 · 403 · 429 · 503)에도 실리게 사슬 맨 앞이다.
+func (s *server) withAttachmentMark(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if AttachmentSurface(r.URL.EscapedPath()) {
+			w.Header().Set(HeaderAttachments, "1")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// withAttachmentRefs 는 쓰기 요청에 참조 결과 모음을 싣고, 응답 머리를 쓰는 순간 모인 결과를 Fd-Attachment-Refs 로 단다. 롤백된 쓰기의
+// 결과는 모이지 않는다(store 가 커밋 뒤에만 옮긴다).
+func (s *server) withAttachmentRefs(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isWrite(r.Method) || JudgeStreamUpload(r.Method, r.URL.EscapedPath()) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, rep := store.WithAttachmentReport(r.Context())
+		next.ServeHTTP(&refsWriter{ResponseWriter: w, rep: rep}, r.WithContext(ctx))
+	})
+}
+
+// AttachmentRefsHeader 는 참조 결과를 머리 값으로 옮긴다. 순수 함수다. 알릴 것이 없으면 빈 글이다.
+func AttachmentRefsHeader(seen bool, added int, refused []store.AttachmentRefusal) string {
+	if !seen {
+		return ""
+	}
+	v := "added=" + strconv.Itoa(added)
+	if len(refused) > 0 {
+		parts := make([]string, 0, len(refused))
+		for _, x := range refused {
+			parts = append(parts, x.SHA+":"+x.Code)
+		}
+		v += "; refused=" + strings.Join(parts, ",")
+	}
+	return v
+}
+
+type refsWriter struct {
+	http.ResponseWriter
+	rep  *store.AttachmentRefReport
+	done bool
+}
+
+func (w *refsWriter) mark() {
+	if w.done {
+		return
+	}
+	w.done = true
+	if v := AttachmentRefsHeader(w.rep.Snapshot()); v != "" {
+		w.ResponseWriter.Header().Set(HeaderAttachmentRefs, v)
+	}
+}
+
+func (w *refsWriter) WriteHeader(code int) { w.mark(); w.ResponseWriter.WriteHeader(code) }
+func (w *refsWriter) Write(b []byte) (int, error) {
+	w.mark()
+	return w.ResponseWriter.Write(b)
+}
+func (w *refsWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// attachFail 은 첨부 거절을 쓴다(Retry-After 가 있으면 머리로).
+func (s *server) attachFail(w http.ResponseWriter, r *http.Request, err error) {
+	var ae *service.AttachmentError
+	if errors.As(err, &ae) && ae.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(ae.RetryAfter))
+	}
+	s.fail(w, r, err)
+}
+
+// attachments 는 첨부 서비스다. 배선 안 된 조립은 첨부 자리가 없는 서비스다(attachments_off - 참조 채우기 복구는 원장만으로 돈다).
+func (s *server) attachments() *service.Attachments {
+	if s.opt.Attachments != nil {
+		return s.opt.Attachments
+	}
+	if s.svc != nil {
+		return s.svc.OffAttachments()
+	}
+	return service.OffAttachments(nil)
+}
+
+// errUploadDraining 은 드레인 통지로 끊은 올리기다.
+var errUploadDraining = errors.New("서버가 내려가는 중이라 올리기를 끊었다")
+
+// handlePutAttachment 는 PUT /api/v1/attachments/{sha256} 이다. 본문은 256 KiB 버퍼 하나로 흐르고(어디에도 모이지 않는다), 읽기마다
+// 60초 무진척 · 전체 30분 기한이 걸리며, 드레인 통지면 곧바로 끊는다.
+func (s *server) handlePutAttachment(w http.ResponseWriter, r *http.Request) {
+	att := s.attachments()
+	sha := r.PathValue("sha")
+	if e := service.JudgeUploadStart(principal(r), sha, r.ContentLength, att.Limits()); e != nil {
+		s.attachFail(w, r, e)
+		return
+	}
+	rc := http.NewResponseController(w)
+	if err := rc.SetReadDeadline(time.Now().Add(uploadIdle)); err != nil {
+		// 기한을 못 거는 연결로는 본문을 읽지 않는다(멈춘 송신이 자리를 영영 쥔다) - 닫힌 쪽이다.
+		s.fail(w, r, fmt.Errorf("올리기 본문 읽기 기한을 못 걸었다: %w", err))
+		return
+	}
+	body := &uploadBody{r: r.Body, rc: rc, size: r.ContentLength, end: time.Now().Add(uploadTotal)}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-s.draining:
+			body.drained.Store(true)
+			_ = rc.SetReadDeadline(time.Now())
+		case <-stop:
+		}
+	}()
+	res, err := att.Upload(r.Context(), sha, r.ContentLength, body)
+	if err != nil {
+		if body.drained.Load() {
+			s.attachFail(w, r, &service.AttachmentError{Status: http.StatusServiceUnavailable, Code: service.CodeDraining, RetryAfter: 2,
+				Message: "서버가 내려가는 중이라 올리기를 끊었다 - 다시 올려라"})
+			return
+		}
+		s.attachFail(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if res.Stored {
+		status = http.StatusCreated
+	}
+	s.writeJSON(w, r, status, res)
+}
+
+// uploadBody 는 올리기 본문이다: 읽기마다 기한을 다시 걸고(멈춘 송신 끊기), 선언한 크기를 다 읽으면 기한을 푼다(본문 뒤 연결 배경 읽기가
+// 요청 문맥을 끊지 않게). 드레인 표시가 서면 더 읽지 않는다.
+type uploadBody struct {
+	r       io.Reader
+	rc      *http.ResponseController
+	size, n int64
+	end     time.Time
+	drained atomic.Bool
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	if b.drained.Load() {
+		return 0, errUploadDraining
+	}
+	if b.n < b.size {
+		dl := time.Now().Add(uploadIdle)
+		if dl.After(b.end) {
+			dl = b.end
+		}
+		if err := b.rc.SetReadDeadline(dl); err != nil {
+			return 0, err
+		}
+	}
+	n, err := b.r.Read(p)
+	b.n += int64(n)
+	if b.n >= b.size {
+		_ = b.rc.SetReadDeadline(time.Time{})
+	}
+	return n, err
+}
+
+// handleHeadAttachment 는 HEAD /api/v1/attachments/{sha256} 이다: 200 = 다시 올릴 필요 없음, 404 = 올려라.
+func (s *server) handleHeadAttachment(w http.ResponseWriter, r *http.Request) {
+	if err := s.attachments().Head(r.Context(), r.PathValue("sha")); err != nil {
+		s.attachFail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleRefillAttachments 는 POST /api/v1/attachments/refs 다: 저장된 본문으로 참조 채우기만 다시 돌린다.
+func (s *server) handleRefillAttachments(w http.ResponseWriter, r *http.Request) {
+	var req service.RefillRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		s.writeError(w, r, badRequest(service.CodeBadRefTarget, "본문이 {project, item_id} 또는 {judgment_id} JSON 이 아니다", ""))
+		return
+	}
+	res, err := s.attachments().Refill(r.Context(), req)
+	if err != nil {
+		s.attachFail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, res)
+}
+
+// handleGetAtt 는 GET /att/{sha256} 이다(HEAD 도 같다). 권한(게이트 401 · 판정 404)이 ETag · Range 처리보다 먼저다 - 철회 뒤의 조건부
+// 요청도 304 · 206 이 아니라 401 이다. 형식은 닫힌 표(blob.InlineType)로만 고르고, 표 밖은 내려받기다.
+func (s *server) handleGetAtt(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	o, err := s.attachments().Open(r.Context(), sha)
+	if err != nil {
+		s.attachFail(w, r, err)
+		return
+	}
+	defer o.File.Close()
+	ct, inline := blob.InlineType(o.Mime)
+	h := w.Header()
+	for k, v := range AttachmentHeaders(sha, ct, inline) {
+		h.Set(k, v)
+	}
+	http.ServeContent(w, r, "", time.Time{}, o.File)
+}
+
+// AttachmentHeaders 는 내려받기 응답의 머리다. 순수 함수다. 모든 응답에 nosniff · sandbox CSP · 같은 출처 CORP · no-referrer · 매번 다시 묻기
+// (private, no-cache - 서버가 매번 권한을 잰다) · 내용 주소 ETag 를 싣는다. 인라인이 아니면 내려받기로만 열린다.
+func AttachmentHeaders(sha, contentType string, inline bool) map[string]string {
+	disp := "inline"
+	if !inline {
+		disp = `attachment; filename="att-` + sha[:12] + `"`
+	}
+	return map[string]string{
+		"Content-Type":                 contentType,
+		"Content-Disposition":          disp,
+		"X-Content-Type-Options":       "nosniff",
+		"Content-Security-Policy":      "default-src 'none'; sandbox",
+		"Cross-Origin-Resource-Policy": "same-origin",
+		"Referrer-Policy":              "no-referrer",
+		"Cache-Control":                "private, no-cache",
+		"ETag":                         `"sha256-` + sha + `"`,
+	}
+}

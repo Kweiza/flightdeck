@@ -377,6 +377,12 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// ★ 스트리밍 올리기(PUT /api/v1/attachments/<한 마디>)는 본문을 여기서 안 읽는다 - 내용 주소라 같은 sha 를 두 번 올려도 같은
+		//   결과이고(키가 필요 없다), 본문은 처리기가 버퍼 하나로 흘린다. 그 밖의 모든 쓰기는 아래 1 MiB 상한 그대로다.
+		if JudgeStreamUpload(r.Method, r.URL.EscapedPath()) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		raw := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 		v := JudgeIdempotencyKey(r.Method, raw)
 		if v.Bad != nil {

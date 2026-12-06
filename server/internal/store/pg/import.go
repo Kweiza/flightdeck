@@ -438,7 +438,7 @@ func PGOnlyAt(v int) []Table {
 }
 
 // pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql ·
-// 031_doorbell_attempt.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
+// 031_doorbell_attempt.sql · 032_attachment.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
 // 거절한다), 시도의 session_id · machine_id 는 FK 없는 기록 칸이지만 세션 · 기기를 이름으로 가리킨다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
@@ -463,6 +463,10 @@ var pgOnly = []Table{
 	{Name: "notification_attempt", Since: 31, Cols: []Column{ident(num("id")), ref(nn(num("notification_id"))), ref(nn(txt("account_id"))),
 		nn(num("round")), nn(num("rung")), ref(nn(txt("session_id"))), ref(nn(txt("machine_id"))), nn(txt("chosen_at")), nn(num("lease")),
 		nn(num("holder_gen")), nn(txt("leased_at")), nn(txt("expires_at")), txt("outcome"), txt("why"), txt("settled_at")}},
+	{Name: "attachment", Since: 32, Cols: []Column{key(txt("sha256")), key(txt("uploaded_by")), ref(txt("uploaded_machine")), nn(num("size")),
+		nn(txt("mime")), nn(txt("created_at")), txt("unref_at")}},
+	{Name: "attachment_ref", Since: 32, Cols: []Column{ref(nn(txt("sha256"))), ref(txt("project")), ref(txt("item_id")),
+		ref(txt("judgment_id")), nn(txt("name")), nn(txt("created_at"))}},
 }
 
 // Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는

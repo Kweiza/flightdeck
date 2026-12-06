@@ -42,11 +42,11 @@ func TestDownStepsLowerOnlyAdditiveSteps(t *testing.T) {
 		"session.launch_rel", "session.attended", "item.parent_project", "item.parent_id",
 		"session.launched_at", "session.launched_rel", "session.launched_attended"}
 	wantTables := []string{"project_subproject", "project_subproject_revision", "board_view", "board_view_pref", "notification", "notification_target",
-		"device_report", "device_session", "notification_attempt"}
-	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31}) || !slices.Equal(index, wantIdx) ||
+		"device_report", "device_session", "notification_attempt", "attachment", "attachment_ref"}
+	if !slices.Equal(downable, []int{19, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32}) || !slices.Equal(index, wantIdx) ||
 		!slices.Equal(tables, wantTables) || !slices.Equal(cols, wantCols) ||
-		SchemaVersion != 31 {
-		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31] · %v · %v) - 내림 · 이관 판 범위가 바뀐다",
+		SchemaVersion != 32 {
+		t.Fatalf("내릴 수 있는 증분이 %v(인덱스 %v, 새 표 %v, 칸 %v, 판 %d) 다(기대 [19 23 24 25 26 27 28 29 30 31 32] · %v · %v) - 내림 · 이관 판 범위가 바뀐다",
 			downable, index, tables, cols, SchemaVersion, wantIdx, wantCols)
 	}
 

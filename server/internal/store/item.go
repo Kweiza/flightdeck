@@ -224,7 +224,7 @@ func (t *Tx) AddItem(it model.Item) error {
 				clip(it.Project, 64), clip(it.ID, 64), i+1, err)
 		}
 	}
-	return nil
+	return t.fillAttachmentRefs(attachTarget{Project: it.Project, ItemID: it.ID}, it.Body)
 }
 
 // AddItem 은 단발 트랜잭션으로 감싼 것이다.

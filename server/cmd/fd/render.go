@@ -138,6 +138,7 @@ func RenderHealth(h healthzResponse, reachable bool, url string) string {
 	for _, line := range ledgerBackupLines(h) {
 		fmt.Fprintf(&b, "\n    %s", line)
 	}
+	fmt.Fprintf(&b, "\n    %s", attachmentsLine(h))
 	// ★ 단계 · 전송을 함께 찍는다. 「토큰이 설정돼 있다」만으로는 그 토큰이 어디서나 통하는지(전환 단계) 부트스트랩에만
 	// 통하는지(계정 단계) 모른다. 옛 서버는 단계 칸을 안 내므로 「?」, 전송 칸은 「미확인」이다(transportModeLine).
 	fmt.Fprintf(&b, "\n    인증: 단계 %s · 토큰 설정 %v", orUnknown(h.AuthMode), h.Auth.TokenSet)
@@ -336,4 +337,20 @@ func orUnknown(v string) string {
 		return "?"
 	}
 	return v
+}
+
+// attachmentsLine 은 첨부 축 한 줄이다. 순수 함수다. 꺼짐(FD_ATTACH_DIR 없음 · 용량 0)과 멈춤(볼륨을 못 열었다)을 가른다 - 멈춤은
+// 고칠 것이 있고(README 「첨부」 절), 꺼짐은 고를 것이다. 축이 없는 옛 서버는 그 사실을 말한다(ledgerBackupLines 와 같은 갈래).
+func attachmentsLine(h healthzResponse) string {
+	a := h.Attachments
+	switch {
+	case a.OK:
+		return "첨부  돈다"
+	case a.Code == "":
+		return "첨부  축을 안 냈다 - 이 축을 알리기 전 판일 수 있다"
+	case a.Code == "attachments_off":
+		return "첨부  꺼져 있다(FD_ATTACH_DIR 이 없거나 FD_ATTACH_QUOTA=0)"
+	default:
+		return "첨부  **멈췄다** - " + clip(a.Code, 60) + " · 서버 로그의 ERROR 한 줄과 README 「첨부」 절을 본다"
+	}
 }

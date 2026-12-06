@@ -691,6 +691,8 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_URL` | session | Server address (default `http://127.0.0.1:7420`; with `FD_ADDR` · `FD_TLS` in the same environment it targets that server) |
 | `FD_INSECURE_HTTP` | session | The old escape hatch. `1` sends the token to any plain `http` address beyond loopback (no range check, through an environment proxy; by default it is refused before sending). The new path is plaintext consent per server address - `fd login` asks for that address ("Self-hosting without a certificate" below). `fd doctor` says when it is set |
 | `FD_STATE_DIR` | session | Put the state files (outbox, caches, machine id) in one place. The receiver files of `fd agent` and the hooks (`sessions/` · `agent/`) live here too - the hooks and the agent need the same value for the doorbell to arrive (see "Session doorbell" above) |
+| `FD_ATTACH_DIR` | server | Where attachment bytes live ("Attachments" below). compose gives `/data/attachments` (host `~/.flightdeck/attachments`). Empty turns attachments off - `fd serve` outside the container has no default place |
+| `FD_ATTACH_QUOTA` · `FD_ATTACH_IMAGE_MAX` · `FD_ATTACH_VIDEO_MAX` · `FD_ATTACH_FILE_MAX` | server | Attachment limits: total server capacity (the sum of distinct bytes) · one image · one video · one file (default 20GiB · 20MiB · 200MiB · 10MiB; write `200MiB` · `1.5G` · a byte count). An unreadable value refuses to start. `FD_ATTACH_QUOTA=0` turns off new uploads only (viewing stays) |
 | `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the login page (the board is still Korean); the session side covers the CLI, hooks and MCP replies |
 
 The traps behind each one are in [Running the server](docs/server.md).
@@ -752,7 +754,7 @@ run `fd login <server>`.
   name, address and time, and which device the token will attach to (a new device, or replacing an existing one).
 - `/admin` - opens only for an admin's web sign-in (not with an admin's device token). Issue and revoke invite links; change an
   account's role, disable it or issue a password reset link; revoke devices; remove a project (count first, then confirm). Server
-  settings are read-only (the attachment cap shows 「미적용」, not enforced).
+  settings are read-only (the attachment limits and whether attachments are running show here too).
 
 An issued invite or reset link is shown **once** on the result page. Copy it and hand it to the recipient yourself (the server does
 not send mail yet). If the admin opens that link and submits it, the link is used up, so only copy it. Demoting or disabling an admin
@@ -1300,6 +1302,79 @@ only a start-up warning). Before deleting the line, bind the publish to loopback
 - Each person changes their password (a password reset link issued on `/admin`). Every other screen sign-in of that account (the session
   cookies from the plaintext days) ends.
 - If the shared token ever crossed the network in the clear, rotate it (steps 7 and 8 of "Moving to the accounts stage").
+
+## Attachments
+
+The server side of attaching images, videos and files to card and judgment bodies. This version covers the server surface
+(upload, ask, download, reference); turning a file into a body line with `fd` and drawing it on the board come in a later version.
+
+- **Body line.** One line shaped `그림: att:sha256:<64 lowercase hex> original-name.png` (`그림` image · `영상` video · `파일`
+  file). Every path that writes a body (MCP, REST, CLI, hooks, screens) reads these lines and makes references - nothing else to
+  do. A reference is made only for bytes you uploaded, or bytes a card or judgment you can see already references. The write
+  response header `Fd-Attachment-Refs` reports the result. For lines that did not take, upload the bytes and then refill with
+  `POST /api/v1/attachments/refs` (`{"project", "item_id"}` or `{"judgment_id"}`) - the body is not sent again.
+- **Who sees them.** Only active accounts (web sign-in, device token). The shared token and no authentication can neither upload
+  nor view. The download address is `<server>/att/<sha256>`, and it opens only while you can see a card or judgment that
+  references those bytes (even the uploader gets 404 when nothing references them).
+- **Place.** compose uses `~/.flightdeck/attachments` (container `/data/attachments`) - no new volume. The `LEDGER` file at the top
+  of the place identifies the ledger that uses it (the same value as the ledger identity in the pre-upgrade dump name).
+- **Limits.** The `FD_ATTACH_*` variables in "Configuration" above. Over one item's limit is 413; over the server total is 507.
+- **Reverse proxy.** With a proxy in front, keep it from collecting the body first and raise its size limit. For nginx:
+
+  ```nginx
+  location /api/v1/attachments/ {
+      client_max_body_size 200m;     # at least FD_ATTACH_VIDEO_MAX
+      proxy_request_buffering off;   # do not land 200 MiB on the proxy's disk first
+      proxy_read_timeout 1800s;      # the server's whole-upload deadline (30 minutes)
+      proxy_pass http://127.0.0.1:7420;
+  }
+  ```
+
+  Caddy is `request_body { max_size 200MB }` (it does not collect the body). A server listening directly has nothing to do.
+- **Checking.** The "attachments" line of `fd doctor` and `attachments` in `/healthz` (`{"ok":true}`). Off is `attachments_off`;
+  stopped is one of the reason codes below.
+- **Keeping.** There is no way yet to delete a referenced attachment. An attachment with no reference is deleted by the server
+  itself after 7 days.
+
+### When attachments stop
+
+The server stays up and only attachments stop (upload and download answer 503 `attachment_store_unavailable`). The reason is in
+one ERROR line of the server log. The server does not fix `LEDGER` by itself - recording another ledger's bytes as this ledger's
+would mix in someone else's attachments.
+
+| Reason code | Meaning | Fix |
+|---|---|---|
+| `attachment_store_mismatch` | `LEDGER` belongs to another ledger | Another ledger's place is mounted, or the ledger was restored to another cluster or another database name. Mount the right place. If the bytes are this ledger's, stop the server, write the "this ledger is …" value from the ERROR line as one line into `LEDGER`, then start it |
+| `attachment_store_unmarked` | Not empty and no `LEDGER` | Nobody knows which ledger the bytes belong to. If they are this ledger's, write `LEDGER` as above; otherwise mount an empty place |
+| `attachment_store_empty` | The ledger has attachment rows but the place is empty | The volume is not mounted - check the mount and `FD_ATTACH_DIR`. If you accept the bytes are lost, write `LEDGER` into the empty place and start (lost attachments are 404, and uploading the same file again fills them back) |
+| `attachment_store_locked` | Another process holds the same place | Two servers use the same place. Stop one |
+| `attachment_store_unsupported` | This platform has no file locks | Run on Linux or macOS |
+| `attachment_store_io` | Could not create or read the place, or could not read the ledger identity | Check the place's permissions (`FD_UID`) and the disk |
+
+### Attachment backup and restore
+
+Ledger dumps (daily dumps, pre-upgrade dumps) hold only attachment rows and references; the bytes live only in the attachment
+place. **Take the dump first, then copy the place** - referenced bytes are never deleted, so in this order every reference in
+the dump has its bytes in the copy.
+
+```bash
+rsync -a ~/.flightdeck/attachments/ /var/backups/flightdeck/attachments/   # after the daily dump. The same sha is the same content
+```
+
+To restore, restore the ledger from the dump (the restore in "Daily dumps of a Postgres ledger") and put the attachment place back
+from that copy. Restoring to the same cluster and the same database name keeps `LEDGER` matching. Another cluster or another name
+stops with `attachment_store_mismatch`; fix it per the table above.
+
+What restoring only one side loses:
+
+- **Only the ledger (DB dump)**: bytes uploaded after the dump stay in the place but have no row - the server quarantines them
+  within a day and deletes them after 7 days (uploading the same file again in between brings them back). A row in the dump whose
+  bytes are not in the place is 404 - uploading the same file again fills it back.
+- **Only the judgment ledger (`/ledger` JSONL)**: judgments come back but attachment rows and references do not (that ledger has
+  no attachments). The bytes in the place have no row, so they are quarantined and deleted after 7 days. Within that time the
+  uploader uploads the same file again, and `POST /api/v1/attachments/refs` refills the references per card and judgment.
+- **Only the bytes (attachment place)**: nothing is lost while the ledger is as it is now. Attachments uploaded after the copy
+  are 404 - uploading again fills them back.
 
 ## Postgres ledger
 
@@ -2026,7 +2101,7 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The nine versions above the import version change no existing records - version 23 is one index, version
+  version knows". The ten versions above the import version change no existing records - version 23 is one index, version
   24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
   existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
   index, version 26 is two NULL columns on sessions (the launch place, and whether a person opened the session), version 27
@@ -2034,15 +2109,19 @@ switched the selection file on), go back to the old version with "Stopped before
   for the server board's saved views and tab positions, version 29 is the two new tables of the board notification ledger
   (notifications and their receiving accounts), version 30 is three NULL columns on sessions (the launch record - when, where,
   and whether a person opened it) and their partial index, version 31 is the three new tables of the session doorbell (device
-  occupancy, device session observations, notification delivery tries). Lower in
+  occupancy, device session observations, notification delivery tries), version 32 is the two new tables of attachments
+  (attachments and attachment references). Lower in
   this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
-  version 31 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 30 for an old version that
-  knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 31 first clears the two
+  version 32 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 31 for an old version that
+  knows 31, 30 for one that knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Version 32 is lowered only while both attachment tables are
+  empty - once any attachment was uploaded it stops without changing anything and the refusal names the dump way back (there is
+  no path that deletes only the attachment rows). Lowering leaves the attachment bytes on disk alone. A version 31 binary does
+  not open a version 32 ledger. Lowering version 31 first clears the two
   tables of device occupancy and device session observations in the same transaction - they are a 120-second observation, and
   after raising again the next list from `fd agent` (every 60 seconds) fills them back. The delivery-try table is lowered only
   while it is empty and **no try number was ever issued** - once the ledger's doorbell has rung even once it stops without

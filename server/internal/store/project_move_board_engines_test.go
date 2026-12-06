@@ -186,6 +186,9 @@ func TestMoveItemDefersForeignKeys(t *testing.T) {
 		// 알림 하나와 그 대상(증분 029 - 둘 다 카드 좌표를 갖는다). 받는 계정은 만든 계정이다(쥔 세션은 반납했다).
 		addAccount(t, s, "acc-move", auth.RoleMember)
 		pgExec(t, s, `UPDATE item SET created_by = ? WHERE project = ? AND id = ?`, "acc-move", "from", "it")
+		// 카드 본문의 첨부 참조(증분 032 - 카드 좌표를 갖는다). 첨부 행 FK 는 없다.
+		pgExec(t, s, `INSERT INTO attachment_ref(sha256, project, item_id, name, created_at) VALUES (?, ?, ?, '', ?)`,
+			strings.Repeat("ab", 32), "from", "it", fmtTime(time.Now().UTC()))
 		if err := s.Tx(ctx, func(x *Tx) error {
 			rec, e := x.Notify(NotifyWrite{Project: "from", ItemID: "it", Kind: "comment"})
 			if e == nil && (rec == nil || rec.Targets != 1) {

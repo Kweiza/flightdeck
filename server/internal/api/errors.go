@@ -80,6 +80,12 @@ func ClassifyError(err error) Classified {
 		return Classified{Status: http.StatusOK, Code: "ok", Message: "오류가 없다"}
 	}
 
+	// 첨부 표면의 확정 거절(service.AttachmentError) - 상태 · 코드를 그대로 옮긴다.
+	var att *service.AttachmentError
+	if errors.As(err, &att) {
+		return Classified{Status: att.Status, Code: att.Code, Message: att.Message, Current: att.Current}
+	}
+
 	// 검색어가 상한보다 길다. 질의를 돌리기 전에 거절한 입력 오류라 400 이다.
 	var longSearch *store.SearchQueryTooLongError
 	if errors.As(err, &longSearch) {

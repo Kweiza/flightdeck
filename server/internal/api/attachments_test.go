@@ -1,0 +1,655 @@
+package api
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	rtmetrics "runtime/metrics"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/service"
+)
+
+// 첨부 표면을 실제 사슬 · 실제 연결(httptest.Server)로 잰다. 스펙 6.3 U-ATT 의 이 카드 몫 성공 기준이 줄마다 여기 단정으로 있다:
+//   - 200 MiB 올리기 동안 서버 메모리 증가 ≤ 64 MB(TestUploadStreamsWithoutBuffering)
+//   - 판단 쓰기 1 MiB + 1 은 그대로 413(TestNonUploadBodiesKeepTheCap)
+//   - 남의 sha HEAD 404 · 내 것 200(TestHeadOnlyForUploaderOrViewer)
+//   - 남의 미참조 sha 를 인용한 쓰기의 참조 0 · GET 404(TestCitingOthersUnreferencedSHA)
+//   - 내려받기: 무로그인 401 · 끈 계정 401 · 참조 없음 404 · 다른 서버 토큰 401(TestGetAttGate)
+//   - 해시 어긋남 거절(TestUploadHashMismatch) · 같은 주체 둘째 올리기 0 바이트(TestSecondUploadSendsNoBody) · 용량 507(TestQuota507)
+
+type attEnv struct {
+	*env
+	ts         *httptest.Server
+	att        *service.Attachments
+	dir        string
+	tokA, tokB string
+	accA       string
+}
+
+func newAttEnv(t *testing.T, lim blob.Limits) *attEnv {
+	t.Helper()
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	a := e.bootstrapOn("owner").AccountID
+	e.member("b")
+	tokA, tokB := e.device("m-a", a), e.device("m-b", "b")
+	dir := t.TempDir()
+	att := e.svc.OpenAttachments(context.Background(), dir, lim)
+	if !att.Health().OK {
+		t.Fatalf("첨부를 못 열었다: %+v", att.Health())
+	}
+	t.Cleanup(att.Close)
+	e.srv.opt.Attachments = att
+	ts := httptest.NewServer(e.h)
+	t.Cleanup(ts.Close)
+	return &attEnv{env: e, ts: ts, att: att, dir: dir, tokA: tokA, tokB: tokB, accA: a}
+}
+
+func pngBody(n int, fill byte) []byte {
+	b := bytes.Repeat([]byte{fill}, n)
+	copy(b, "\x89PNG\r\n\x1a\n")
+	return b
+}
+
+func hexSHA(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// req 는 실제 연결로 요청 하나를 보낸다. 본문은 다 읽어 닫는다.
+func (e *attEnv) req(t *testing.T, method, path, tok string, body io.Reader, size int64, hdr ...string) (*http.Response, string) {
+	t.Helper()
+	r, err := http.NewRequest(method, e.ts.URL+path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		r.ContentLength = size
+	}
+	if tok != "" {
+		r.Header.Set("Authorization", "Bearer "+tok)
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		r.Header.Set(hdr[i], hdr[i+1])
+	}
+	resp, err := e.ts.Client().Do(r)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	return resp, string(b)
+}
+
+func (e *attEnv) put(t *testing.T, tok string, body []byte) (*http.Response, string) {
+	t.Helper()
+	return e.req(t, http.MethodPut, "/api/v1/attachments/"+hexSHA(body), tok, bytes.NewReader(body), int64(len(body)))
+}
+
+func (e *attEnv) files(t *testing.T, sub string) int {
+	t.Helper()
+	n := 0
+	_ = filepath.WalkDir(filepath.Join(e.dir, sub), func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			n++
+		}
+		return nil
+	})
+	return n
+}
+
+// cite 는 계정 a 로 본문에 sha 를 인용한 카드를 원장에 직접 쓴다(참조 채우기는 store 의 작성자 안이다).
+func (e *attEnv) cite(t *testing.T, id, sha string) {
+	t.Helper()
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: e.accA, MachineID: "m-a"})
+	if err := e.st.AddItem(ctx, model.Item{Project: testProject, ID: id, Title: id, Body: "그림: att:sha256:" + sha, Paths: []string{"x/"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *attEnv) seedProject(t *testing.T) {
+	t.Helper()
+	e.openSessionWith("cc-att", map[string]any{"machine_id": "m-a"}, bearer(e.tokA))
+}
+
+func TestUploadThenHeadThenGet(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	e.seedProject(t)
+	body := pngBody(70000, 3)
+	sha := hexSHA(body)
+	resp, out := e.put(t, e.tokA, body)
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(out, `"class":"image"`) || resp.Header.Get(HeaderAttachments) != "1" {
+		t.Fatalf("PUT %d %s", resp.StatusCode, out)
+	}
+	if resp, _ := e.req(t, http.MethodHead, "/api/v1/attachments/"+sha, e.tokA, nil, 0); resp.StatusCode != http.StatusOK {
+		t.Fatalf("내 HEAD %d", resp.StatusCode)
+	}
+	e.cite(t, "it", sha)
+	resp, got := e.req(t, http.MethodGet, "/att/"+sha, e.tokB, nil, 0)
+	if resp.StatusCode != http.StatusOK || got != string(body) {
+		t.Fatalf("GET %d (%d 바이트)", resp.StatusCode, len(got))
+	}
+	for k, v := range AttachmentHeaders(sha, "image/png", true) {
+		if resp.Header.Get(k) != v {
+			t.Errorf("머리 %s = %q, want %q", k, resp.Header.Get(k), v)
+		}
+	}
+	// 범위 · 조건부: 권한을 지난 뒤에만 206 · 304.
+	resp, got = e.req(t, http.MethodGet, "/att/"+sha, e.tokB, nil, 0, "Range", "bytes=0-9")
+	if resp.StatusCode != http.StatusPartialContent || got != string(body[:10]) {
+		t.Fatalf("범위 %d %q", resp.StatusCode, got)
+	}
+	resp, _ = e.req(t, http.MethodGet, "/att/"+sha, e.tokB, nil, 0, "If-None-Match", `"sha256-`+sha+`"`)
+	if resp.StatusCode != http.StatusNotModified {
+		t.Fatalf("조건부 %d", resp.StatusCode)
+	}
+	// 화면 쿠키도 받는다(/att/ 는 화면 경로다).
+	cookie := e.webSession(e.accA)
+	r, _ := http.NewRequest(http.MethodGet, e.ts.URL+"/att/"+sha, nil)
+	cookie(r)
+	if resp, err := e.ts.Client().Do(r); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("쿠키 GET %v %v", resp, err)
+	}
+}
+
+func TestAttachmentHeadersPerType(t *testing.T) {
+	sha := strings.Repeat("ab", 32)
+	for _, c := range []struct {
+		mime, ct, disp string
+	}{
+		{"image/png", "image/png", "inline"},
+		{"video/quicktime", "video/quicktime", "inline"},
+		{"text/plain; charset=utf-8", "text/plain; charset=utf-8", `attachment; filename="att-abababababab"`},
+		{"text/html; charset=utf-8", "application/octet-stream", `attachment; filename="att-abababababab"`},
+		{"image/svg+xml", "application/octet-stream", `attachment; filename="att-abababababab"`},
+	} {
+		ct, inline := blob.InlineType(c.mime)
+		h := AttachmentHeaders(sha, ct, inline)
+		if h["Content-Type"] != c.ct || h["Content-Disposition"] != c.disp || h["X-Content-Type-Options"] != "nosniff" ||
+			h["Content-Security-Policy"] != "default-src 'none'; sandbox" || h["Cache-Control"] != "private, no-cache" ||
+			h["Cross-Origin-Resource-Policy"] != "same-origin" || h["Referrer-Policy"] != "no-referrer" {
+			t.Errorf("%s: %v", c.mime, h)
+		}
+	}
+}
+
+func TestGetAttGate(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	e.seedProject(t)
+	body := []byte("plain text attachment\n")
+	sha := hexSHA(body)
+	if resp, out := e.put(t, e.tokA, body); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("PUT %d %s", resp.StatusCode, out)
+	}
+	// 참조 없음: 올린 사람에게도 404.
+	if resp, _ := e.req(t, http.MethodGet, "/att/"+sha, e.tokA, nil, 0); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("참조 없는 GET %d", resp.StatusCode)
+	}
+	e.cite(t, "it", sha)
+	resp, _ := e.req(t, http.MethodGet, "/att/"+sha, e.tokA, nil, 0)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" ||
+		!strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("글 GET %d %v", resp.StatusCode, resp.Header)
+	}
+	other, err := auth.NewToken(auth.DeviceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tok := range map[string]string{"무로그인": "", "다른 서버의 토큰": other} {
+		resp, _ := e.req(t, http.MethodGet, "/att/"+sha, tok, nil, 0)
+		if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get(HeaderAttachments) != "1" {
+			t.Errorf("%s GET %d (능력 머리 %q)", name, resp.StatusCode, resp.Header.Get(HeaderAttachments))
+		}
+	}
+	// 끈 계정: 권한이 ETag 보다 먼저다 - 조건부 요청도 304 가 아니라 401.
+	e.rawExec("UPDATE account SET disabled_at = '2026-01-01T00:00:00.000000Z' WHERE id = 'b'")
+	if resp, _ := e.req(t, http.MethodGet, "/att/"+sha, e.tokB, nil, 0, "If-None-Match", `"sha256-`+sha+`"`); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("끈 계정의 조건부 GET %d", resp.StatusCode)
+	}
+	e.rawExec("UPDATE machine SET revoked_at = '2026-01-01T00:00:00.000000Z' WHERE id = 'm-a'")
+	if resp, _ := e.req(t, http.MethodGet, "/att/"+sha, e.tokA, nil, 0, "Range", "bytes=0-3"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("철회된 기기의 범위 GET %d", resp.StatusCode)
+	}
+	if resp, _ := e.req(t, http.MethodGet, "/att/NOTASHA", e.tokB, nil, 0); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("끈 계정의 엉뚱한 sha %d (게이트가 먼저)", resp.StatusCode)
+	}
+}
+
+func TestHeadOnlyForUploaderOrViewer(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	e.seedProject(t)
+	body := pngBody(3000, 9)
+	sha := hexSHA(body)
+	if resp, _ := e.put(t, e.tokA, body); resp.StatusCode != http.StatusCreated {
+		t.Fatal(resp.StatusCode)
+	}
+	head := func(tok, sha string) int {
+		resp, _ := e.req(t, http.MethodHead, "/api/v1/attachments/"+sha, tok, nil, 0)
+		return resp.StatusCode
+	}
+	if head(e.tokB, sha) != http.StatusNotFound || head(e.tokB, hexSHA([]byte("없음"))) != http.StatusNotFound {
+		t.Fatal("남의 sha · 없는 sha 의 HEAD 가 404 로 같지 않다")
+	}
+	if head(e.tokA, sha) != http.StatusOK {
+		t.Fatal("올린 사람의 HEAD 가 200 이 아니다")
+	}
+	if head(sharedToken, sha) != http.StatusForbidden {
+		t.Fatal("공용 토큰의 HEAD 가 403 이 아니다")
+	}
+	e.cite(t, "it", sha)
+	if head(e.tokB, sha) != http.StatusOK {
+		t.Fatal("보이는 참조가 생긴 뒤 남의 HEAD 가 200 이 아니다")
+	}
+}
+
+// 남이 올린 참조 없는 sha 를 인용한 쓰기(REST)는 본문은 서고 참조 0, 결과 머리가 그 sha 를 unavailable 로 알리며, GET 은 404 다.
+func TestCitingOthersUnreferencedSHA(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	sess := e.openSessionWith("cc-a", map[string]any{"machine_id": "m-a"}, bearer(e.tokA))
+	body := pngBody(2000, 4)
+	sha := hexSHA(body)
+	if resp, _ := e.put(t, e.tokB, body); resp.StatusCode != http.StatusCreated {
+		t.Fatal(resp.StatusCode)
+	}
+	w := e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "session_id": sess, "id": "steal",
+		"title": "t", "body": "그림: att:sha256:" + sha + " 남의 것.png"}, bearer(e.tokA))
+	if w.Code != http.StatusCreated && w.Code != http.StatusOK {
+		t.Fatalf("카드 쓰기 %d %s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get(HeaderAttachmentRefs); got != "added=0; refused="+sha+":unavailable" {
+		t.Fatalf("결과 머리 %q", got)
+	}
+	if n := e.rawCount("attachment_ref"); n != 0 {
+		t.Fatalf("참조 %d 행", n)
+	}
+	if resp, _ := e.req(t, http.MethodGet, "/att/"+sha, e.tokA, nil, 0); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("인용한 쪽의 GET %d", resp.StatusCode)
+	}
+	// 내 것을 인용하면 1, 복구 길은 같은 결과를 다시 낸다(행은 안 는다).
+	mine := pngBody(2000, 5)
+	if resp, _ := e.put(t, e.tokA, mine); resp.StatusCode != http.StatusCreated {
+		t.Fatal(resp.StatusCode)
+	}
+	w = e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "session_id": sess, "id": "mine",
+		"title": "t", "body": "그림: att:sha256:" + hexSHA(mine)}, bearer(e.tokA))
+	if got := w.Header().Get(HeaderAttachmentRefs); got != "added=1" {
+		t.Fatalf("내 것 결과 머리 %q (%d)", got, w.Code)
+	}
+	w = e.write(http.MethodPost, "/api/v1/attachments/refs", map[string]any{"project": testProject, "item_id": "steal"}, bearer(e.tokA))
+	if w.Code != http.StatusOK || w.Body.String() != `{"added":0,"refused":[{"sha256":"`+sha+`","code":"unavailable"}]}` ||
+		w.Header().Get(HeaderAttachments) != "1" {
+		t.Fatalf("인용한 쪽의 다시 채우기 %d %q", w.Code, w.Body.String())
+	}
+	// 그 바이트를 올린 사람이 다시 채우면 참조가 선다(올린 사람이 붙이는 길) - 그 뒤로는 카드를 볼 수 있는 누구나 연다.
+	w = e.write(http.MethodPost, "/api/v1/attachments/refs", map[string]any{"project": testProject, "item_id": "steal"}, bearer(e.tokB))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"added":1`) {
+		t.Fatalf("올린 사람의 다시 채우기 %d %s", w.Code, w.Body.String())
+	}
+	if resp, _ := e.req(t, http.MethodGet, "/att/"+sha, e.tokA, nil, 0); resp.StatusCode != http.StatusOK {
+		t.Fatalf("참조가 선 뒤 GET %d", resp.StatusCode)
+	}
+	// att: 줄 없는 쓰기에는 머리가 없다.
+	w = e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "session_id": sess, "id": "plain",
+		"title": "t", "body": "그냥"}, bearer(e.tokA))
+	if _, ok := w.Header()[HeaderAttachmentRefs]; ok {
+		t.Fatal("att: 줄 없는 쓰기에 결과 머리가 실렸다")
+	}
+}
+
+func TestUploadHashMismatch(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	body := pngBody(4000, 1)
+	other := pngBody(4000, 2)
+	resp, out := e.req(t, http.MethodPut, "/api/v1/attachments/"+hexSHA(body), e.tokA, bytes.NewReader(other), int64(len(other)))
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(out, service.CodeHashMismatch) {
+		t.Fatalf("해시 어긋남 %d %s", resp.StatusCode, out)
+	}
+	if e.files(t, "sha256") != 0 || e.files(t, "tmp") != 0 {
+		t.Fatalf("어긋난 본문이 자리에 남았다(sha256 %d · tmp %d)", e.files(t, "sha256"), e.files(t, "tmp"))
+	}
+	for name, c := range map[string]struct {
+		path string
+		code string
+		want int
+	}{
+		"꼴 아닌 sha": {"/api/v1/attachments/ABC", service.CodeBadSHA, http.StatusBadRequest},
+		"대문자 sha":  {"/api/v1/attachments/" + strings.ToUpper(hexSHA(body)), service.CodeBadSHA, http.StatusBadRequest},
+	} {
+		resp, out := e.req(t, http.MethodPut, c.path, e.tokA, bytes.NewReader(body), int64(len(body)))
+		if resp.StatusCode != c.want || !strings.Contains(out, c.code) {
+			t.Errorf("%s %d %s", name, resp.StatusCode, out)
+		}
+	}
+}
+
+// countingReader 는 읽힌 바이트를 센다.
+type countingReader struct {
+	r io.Reader
+	n atomic.Int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+// 같은 주체의 둘째 올리기는 본문을 0 바이트 보낸다: 서버가 본문을 안 읽고 200 을 내면 Expect: 100-continue 클라이언트는 본문을 안 보낸다.
+func TestSecondUploadSendsNoBody(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	body := pngBody(300000, 6)
+	if resp, _ := e.put(t, e.tokA, body); resp.StatusCode != http.StatusCreated {
+		t.Fatal(resp.StatusCode)
+	}
+	tr := &http.Transport{ExpectContinueTimeout: 10 * time.Second}
+	defer tr.CloseIdleConnections()
+	cr := &countingReader{r: bytes.NewReader(body)}
+	r, _ := http.NewRequest(http.MethodPut, e.ts.URL+"/api/v1/attachments/"+hexSHA(body), cr)
+	r.ContentLength = int64(len(body))
+	r.Header.Set("Authorization", "Bearer "+e.tokA)
+	r.Header.Set("Expect", "100-continue")
+	resp, err := (&http.Client{Transport: tr}).Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || cr.n.Load() != 0 {
+		t.Fatalf("둘째 올리기 %d %s (보낸 본문 %d 바이트)", resp.StatusCode, out, cr.n.Load())
+	}
+	// 다른 주체는 본문을 다 보낸다(201) - 남이 올렸는지가 안 드러난다.
+	cr = &countingReader{r: bytes.NewReader(body)}
+	r, _ = http.NewRequest(http.MethodPut, e.ts.URL+"/api/v1/attachments/"+hexSHA(body), cr)
+	r.ContentLength = int64(len(body))
+	r.Header.Set("Authorization", "Bearer "+e.tokB)
+	r.Header.Set("Expect", "100-continue")
+	resp, err = (&http.Client{Transport: tr}).Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || cr.n.Load() != int64(len(body)) {
+		t.Fatalf("남의 올리기 %d (보낸 %d)", resp.StatusCode, cr.n.Load())
+	}
+}
+
+func TestQuota507(t *testing.T) {
+	e := newAttEnv(t, blob.Limits{Image: blob.MiB, Video: blob.MiB, File: blob.MiB, Total: blob.MiB})
+	if resp, _ := e.put(t, e.tokA, pngBody(700000, 1)); resp.StatusCode != http.StatusCreated {
+		t.Fatal(resp.StatusCode)
+	}
+	resp, out := e.put(t, e.tokB, pngBody(700000, 2))
+	if resp.StatusCode != http.StatusInsufficientStorage || !strings.Contains(out, service.CodeQuota) {
+		t.Fatalf("용량 %d %s", resp.StatusCode, out)
+	}
+	// 종류 상한 · 길이 없음 · 빈 본문.
+	resp, out = e.put(t, e.tokA, pngBody(int(blob.MiB)+1, 3))
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(out, service.CodeTooLarge) {
+		t.Fatalf("상한 %d %s", resp.StatusCode, out)
+	}
+	resp, out = e.req(t, http.MethodPut, "/api/v1/attachments/"+hexSHA(nil), e.tokA, bytes.NewReader(nil), 0)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(out, service.CodeEmpty) {
+		t.Fatalf("빈 본문 %d %s", resp.StatusCode, out)
+	}
+	if e.files(t, "tmp") != 0 {
+		t.Fatal("거절 뒤 tmp 가 남았다")
+	}
+}
+
+// 판단 · 카드 쓰기의 1 MiB 본문 상한은 그대로다 - 스트리밍 면제는 PUT /api/v1/attachments/<한 마디> 하나다.
+func TestNonUploadBodiesKeepTheCap(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	sess := e.openSessionWith("cc-a", map[string]any{"machine_id": "m-a"}, bearer(e.tokA))
+	pad := strings.Repeat("x", int(e.srv.opt.MaxBodyBytes)+1)
+	body, err := jsonBytes(map[string]any{"project": testProject, "session_id": sess, "kind": "decision", "title": "t", "body": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 정확히 MaxBodyBytes + 1 바이트인 JSON 본문.
+	raw := strings.Replace(string(body), `"body":""`, `"body":"`+pad[:int(e.srv.opt.MaxBodyBytes)+1-len(body)]+`"`, 1)
+	if int64(len(raw)) != e.srv.opt.MaxBodyBytes+1 {
+		t.Fatalf("본문 %d 바이트(want %d)", len(raw), e.srv.opt.MaxBodyBytes+1)
+	}
+	resp, out := e.req(t, http.MethodPost, "/api/v1/judgments", e.tokA, strings.NewReader(raw), int64(len(raw)),
+		"Idempotency-Key", "k-big", "Content-Type", "application/json")
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("1 MiB + 1 판단 %d %s", resp.StatusCode, out)
+	}
+	for _, p := range []string{"/api/v1/attachments/" + strings.Repeat("a", 64) + "/x", "/api/v1/attachments/refs/"} {
+		resp, _ := e.req(t, http.MethodPut, p, e.tokA, strings.NewReader(pad), int64(len(pad)), "Idempotency-Key", "k-"+p)
+		if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK {
+			t.Fatalf("%s 가 상한 넘는 본문을 받았다(%d)", p, resp.StatusCode)
+		}
+	}
+	for _, c := range []struct {
+		method, path string
+		want         bool
+	}{
+		{http.MethodPut, "/api/v1/attachments/" + strings.Repeat("a", 64), true},
+		{http.MethodPut, "/api/v1/attachments/x", true},
+		{http.MethodPost, "/api/v1/attachments/" + strings.Repeat("a", 64), false},
+		{http.MethodPut, "/api/v1/attachments/", false},
+		{http.MethodPut, "/api/v1/attachments/a/b", false},
+		{http.MethodPut, "/api/v1/items/a", false},
+		{http.MethodPut, "/api/v1/attachments%2Fa", false},
+	} {
+		if got := JudgeStreamUpload(c.method, c.path); got != c.want {
+			t.Errorf("JudgeStreamUpload(%s %s) = %v", c.method, c.path, got)
+		}
+	}
+}
+
+// 능력 머리는 첨부 경로 묶음의 처리기 앞 응답(게이트 401 · 한도 429)에도 실린다 - 클라이언트는 이 머리 없는 404 만 옛 서버로 읽는다.
+func TestCapabilityHeaderOnEveryAttachmentResponse(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.RatePerMinute = 1; o.Burst = 1 })
+	ts := httptest.NewServer(e.h)
+	defer ts.Close()
+	get := func(path string) *http.Response {
+		resp, err := ts.Client().Head(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp
+	}
+	first := get("/api/v1/attachments/" + strings.Repeat("a", 64))
+	second := get("/att/" + strings.Repeat("a", 64))
+	if first.StatusCode != http.StatusUnauthorized || second.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("전제: %d · %d", first.StatusCode, second.StatusCode)
+	}
+	for _, r := range []*http.Response{first, second} {
+		if r.Header.Get(HeaderAttachments) != "1" {
+			t.Errorf("%d 응답에 능력 머리가 없다", r.StatusCode)
+		}
+	}
+	if !AttachmentSurface("/api/v1/attachments") || AttachmentSurface("/api/v1/items") || AttachmentSurface("/attic") {
+		t.Fatal("첨부 경로 묶음 판정이 어긋났다")
+	}
+}
+
+// 올리는 중 연결이 끊기면 tmp 도 예약도 안 남는다 - 용량을 꽉 채운 다음 올리기가 507 이 아니다.
+func TestDroppedUploadLeavesNothing(t *testing.T) {
+	size := int64(blob.MiB)
+	e := newAttEnv(t, blob.Limits{Image: size, Video: size, File: size, Total: size})
+	body := pngBody(int(size), 7)
+	conn, err := net.Dial("tcp", e.ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "PUT /api/v1/attachments/%s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", hexSHA(body), e.tokA, size)
+	if _, err := conn.Write(body[:100000]); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "tmp 가 생긴다", 10*time.Second, func() bool { return e.files(t, "tmp") == 1 })
+	_ = conn.Close()
+	waitFor(t, "끊긴 올리기의 tmp 가 지워진다", 10*time.Second, func() bool { return e.files(t, "tmp") == 0 })
+	waitFor(t, "끊긴 올리기의 예약이 풀려 꽉 찬 올리기가 선다", 10*time.Second, func() bool {
+		resp, _ := e.put(t, e.tokA, body)
+		return resp.StatusCode == http.StatusCreated
+	})
+}
+
+// 멈춘 송신(무진척 기한)과 느린 송신(전체 기한)은 서버가 끊는다 - 끊긴 올리기는 tmp 를 지우고 예약 · 자리를 놓아, 같은 sha 를 곧바로
+// 다시 올릴 수 있다. 기한이 안 걸리면 멈춘 클라이언트 하나가 자리와 예약을 영영 쥔다.
+func TestStalledAndSlowUploadsAreCut(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		idle, total time.Duration
+		trickle     bool
+	}{
+		{"멈춘 송신", 300 * time.Millisecond, time.Minute, false},
+		{"느린 송신", 5 * time.Second, 700 * time.Millisecond, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			oldIdle, oldTotal := uploadIdle, uploadTotal
+			uploadIdle, uploadTotal = c.idle, c.total
+			t.Cleanup(func() { uploadIdle, uploadTotal = oldIdle, oldTotal })
+			size := int64(blob.MiB)
+			e := newAttEnv(t, blob.Limits{Image: size, Video: size, File: size, Total: size})
+			body := pngBody(int(size), 6)
+			conn, err := net.Dial("tcp", e.ts.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			fmt.Fprintf(conn, "PUT /api/v1/attachments/%s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", hexSHA(body), e.tokA, size)
+			if _, err := conn.Write(body[:100000]); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "tmp 가 생긴다", 10*time.Second, func() bool { return e.files(t, "tmp") == 1 })
+			if c.trickle {
+				stop := make(chan struct{})
+				defer close(stop)
+				go func() {
+					for i := 100000; i < len(body); i += 100 {
+						select {
+						case <-stop:
+							return
+						case <-time.After(100 * time.Millisecond):
+						}
+						if _, err := conn.Write(body[i : i+100]); err != nil {
+							return
+						}
+					}
+				}()
+			}
+			waitFor(t, "기한이 올리기를 끊어 tmp 가 지워진다", 10*time.Second, func() bool { return e.files(t, "tmp") == 0 })
+			if n := e.files(t, "sha256"); n != 0 {
+				t.Fatalf("끊긴 올리기가 제자리에 %d 개를 남겼다", n)
+			}
+			// 짧은 기한 그대로 다시 올린다(1 MiB 는 기한 안에 끝난다) - 기한 값은 서버가 끝난 뒤(Cleanup)에만 되돌린다.
+			if resp, out := e.put(t, e.tokA, body); resp.StatusCode != http.StatusCreated {
+				t.Fatalf("끊긴 뒤 같은 sha 다시 올리기 %d %s - 예약 · 자리가 안 풀렸다", resp.StatusCode, out)
+			}
+		})
+	}
+}
+
+// 드레인 통지는 도는 올리기를 곧바로 끊고 503 attachment_draining 을 낸다(바이트 0).
+func TestDrainCutsUploads(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	body := pngBody(int(blob.MiB), 8)
+	conn, err := net.Dial("tcp", e.ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "PUT /api/v1/attachments/%s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n", hexSHA(body), e.tokA, len(body))
+	if _, err := conn.Write(body[:100000]); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "tmp 가 생긴다", 10*time.Second, func() bool { return e.files(t, "tmp") == 1 })
+	e.srv.Drain()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(out), service.CodeDraining) || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("드레인 %d %s", resp.StatusCode, out)
+	}
+	waitFor(t, "드레인한 올리기가 자리에서 빠진다", 10*time.Second, func() bool { return e.files(t, "tmp") == 0 && e.files(t, "sha256") == 0 })
+}
+
+// 200 MiB 올리기 동안 프로세스 힙 증가가 64 MB 를 안 넘는다 - 본문은 256 KiB 버퍼 하나로 흐르고 어디에도 모이지 않는다(멱등 미들웨어의
+// 본문 읽기를 건너뛴다). 클라이언트도 같은 프로세스라 그 몫까지 센다(보수적이다).
+func TestUploadStreamsWithoutBuffering(t *testing.T) {
+	if testing.Short() {
+		t.Skip("200 MiB")
+	}
+	size := 200 * blob.MiB
+	e := newAttEnv(t, blob.DefaultLimits)
+	src := func() io.Reader {
+		return io.MultiReader(bytes.NewReader(mp4Head()), io.LimitReader(zeroReader{}, size-int64(len(mp4Head()))))
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, src()); err != nil {
+		t.Fatal(err)
+	}
+	sha := hex.EncodeToString(h.Sum(nil))
+	sample := []rtmetrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	heap := func() uint64 { rtmetrics.Read(sample); return sample[0].Value.Uint64() }
+	runtime.GC()
+	base := heap()
+	var peak atomic.Uint64
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tk := time.NewTicker(2 * time.Millisecond)
+		defer tk.Stop()
+		for {
+			if v := heap(); v > peak.Load() {
+				peak.Store(v)
+			}
+			select {
+			case <-stop:
+				return
+			case <-tk.C:
+			}
+		}
+	}()
+	resp, out := e.req(t, http.MethodPut, "/api/v1/attachments/"+sha, e.tokA, src(), size)
+	close(stop)
+	<-done
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(out, `"class":"video"`) {
+		t.Fatalf("200 MiB 올리기 %d %s", resp.StatusCode, out)
+	}
+	grow := int64(peak.Load()) - int64(base)
+	t.Logf("힙 기준 %d MiB · 최고 %d MiB · 증가 %d MiB", base>>20, peak.Load()>>20, grow>>20)
+	if grow > 64<<20 {
+		t.Fatalf("200 MiB 올리기 동안 힙이 %d MiB 늘었다(상한 64 MB)", grow>>20)
+	}
+}
+
+func mp4Head() []byte {
+	b := []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0, 'i', 's', 'o', 'm', 'm', 'p', '4', '2'}
+	return append(b, make([]byte, 40)...)
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func jsonBytes(v any) ([]byte, error) { return json.Marshal(v) }

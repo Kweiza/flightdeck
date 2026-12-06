@@ -524,6 +524,11 @@ var catalog = [][2]string{
 	{"저널: 세대를 쌓았다", "journal: added a generation"},
 	{"저널: 쌓을 새 세대가 없다", "journal: no new generation to add"},
 	{"이 서버는 판단 원장 백업 축을 배선하지 않았다", "this server does not wire the judgment-ledger backup axis"},
+	{"첨부  돈다", "attachments  running"},
+	{"첨부  축을 안 냈다 - 이 축을 알리기 전 판일 수 있다", "attachments  axis not reported - the build may predate this axis"},
+	{"첨부  꺼져 있다(FD_ATTACH_DIR 이 없거나 FD_ATTACH_QUOTA=0)", "attachments  off (no FD_ATTACH_DIR, or FD_ATTACH_QUOTA=0)"},
+	{"첨부  **멈췄다** - ", "attachments  **stopped** - "},
+	{" · 서버 로그의 ERROR 한 줄과 README 「첨부」 절을 본다", " · see the ERROR line in the server log and the README section on attachments"},
 	{"  프로젝트별 git 도달성은 서버 표면에 없다 — 이 도구는 그 축을 재지 않았다.", "  Per-project git reachability is not on the server surface — this tool did not measure that axis."},
 
 	// 워크스페이스 명부의 건강(service.RosterHealth.Line) — 보드 배너와 doctor 가 같은 줄을 낸다.

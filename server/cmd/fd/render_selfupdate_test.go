@@ -208,3 +208,41 @@ func TestRenderHealthCarriesLedgerBackup(t *testing.T) {
 		}
 	}
 }
+
+// 첨부 축은 네 갈래를 서로 다른 말로 낸다 - 꺼짐(고를 것)과 멈춤(고칠 것)이 한 말이면 사람이 멈춘 첨부를 끈 것으로 읽는다.
+func TestAttachmentsLineSeparatesOffFromStopped(t *testing.T) {
+	cases := []struct {
+		name    string
+		ok      bool
+		code    string
+		want    []string
+		notWant []string
+	}{
+		{"돈다", true, "", []string{"돈다"}, []string{"멈췄다", "꺼져"}},
+		{"옛 서버라 축이 없다", false, "", []string{"이 축을 알리기 전 판일 수 있다"}, []string{"돈다"}},
+		{"꺼짐", false, "attachments_off", []string{"꺼져 있다", "FD_ATTACH_DIR"}, []string{"멈췄다"}},
+		{"멈춤", false, "attachment_store_mismatch", []string{"**멈췄다**", "attachment_store_mismatch", "ERROR"}, []string{"꺼져"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var h healthzResponse
+			h.OK, h.APIVersion, h.DBOK = true, "1", true
+			h.Attachments.OK, h.Attachments.Code = c.ok, c.code
+			line := attachmentsLine(h)
+			for _, w := range append([]string{"첨부  "}, c.want...) {
+				if !strings.Contains(line, w) {
+					t.Errorf("%q 가 없다: %s", w, line)
+				}
+			}
+			for _, nw := range c.notWant {
+				if strings.Contains(line, nw) {
+					t.Errorf("%q 가 있으면 안 된다: %s", nw, line)
+				}
+			}
+			// RenderHealth 가 그 줄을 실제로 낸다 - 순수 함수만 재면 배선이 빠져도 초록이다.
+			if out := RenderHealth(h, true, "http://x"); !strings.Contains(out, line) {
+				t.Errorf("화면에 첨부 줄이 없다:\n%s", out)
+			}
+		})
+	}
+}

@@ -104,6 +104,9 @@ func (t *Tx) AddJudgment(j model.Judgment) (model.Judgment, error) {
 				clip(j.ID, 64), clip(l.TargetKind, 32), clip(l.TargetID, 64))
 		}
 	}
+	if err := t.fillAttachmentRefs(attachTarget{Project: j.Project, JudgmentID: j.ID}, j.Body); err != nil {
+		return j, err
+	}
 	// 카드에 건 세션의 판단은 처리 흔적이다 - 그 세션의 계정 몫 알림을 확인으로 친다(같은 Tx). 링크의 프로젝트가 비면 판단의 프로젝트다.
 	// 흔적의 주체 · 시각은 이 판단 행의 작성자(author 와 같은 주체)와 판단 시각이다.
 	if j.SessionID != "" {

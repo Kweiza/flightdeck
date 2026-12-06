@@ -152,6 +152,12 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 	if err := affectedOne(res, NFItem, project, itemID); err != nil {
 		return out, err
 	}
+	// 고친 본문의 첨부 줄을 참조로(바뀐 때만 - 같은 본문은 이미 채웠다). 옛 참조는 남긴다(개정 이력이 옛 본문을 보인다).
+	if after.Body != before.Body {
+		if err := t.fillAttachmentRefs(attachTarget{Project: project, ItemID: itemID}, after.Body); err != nil {
+			return out, err
+		}
+	}
 	// 개정은 처리 흔적이다 - 그 세션의 계정 몫 알림을 확인으로 친다(같은 Tx). 주체는 이 개정 행의 작성자와 같은 주체다.
 	if err := t.NotifyTrace(TraceBy{Principal: t.principal(), At: revAt}, project, itemID, sessionID, AckRevision, ""); err != nil {
 		return out, err

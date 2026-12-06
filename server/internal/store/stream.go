@@ -207,6 +207,10 @@ func (t *Tx) prepare() {
 // DeferredFlushBudget)가 뒤다 - 흘리기 뒤에 끊으면 철회가 커밋된 뒤 몇 초 동안 옛 스트림이 산다. 예약 이벤트의 tx_outcome 은 결과 불명을
 // 실패로 적는 옛 뜻 그대로다.
 func (t *Tx) finish(o txOutcome) {
+	t.uncertain = o == outcomeUnknown
+	if o == outcomeCommitted {
+		attachReportOf(t.ctx).merge(t.attRefs)
+	}
 	if o != outcomeRolledBack {
 		t.signal(o == outcomeUnknown)
 	}

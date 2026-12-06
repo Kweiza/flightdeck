@@ -421,14 +421,14 @@ func TestAdminRevokeInviteIsNotFoundOrIdempotent(t *testing.T) {
 	if v := view[screen.Admin](t, e.page(AdminPath+"?notice=<script>", e.adminCookie)); v.Notice != "" {
 		t.Fatalf("목록 밖 notice 가 화면에 실렸다: %q", v.Notice)
 	}
-	var cap string
+	var cap screen.AdminSetting
 	for _, s := range adm.Settings {
 		if s.Name == "첨부 상한" {
-			cap = s.Value
+			cap = s
 		}
 	}
-	if cap != "미적용" {
-		t.Fatalf("첨부 상한 설정 %q", cap)
+	if cap.Value != "그림 20 MiB · 영상 200 MiB · 파일 10 MiB · 전체 20 GiB" || !strings.Contains(cap.Note, "첨부가 꺼져 있다") {
+		t.Fatalf("첨부 상한 설정 %+v - 첨부 자리 없는 서버는 기본 상한과 「꺼져 있다」를 보여야 한다", cap)
 	}
 }
 

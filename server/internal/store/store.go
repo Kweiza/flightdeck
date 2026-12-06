@@ -35,7 +35,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 31
+const SchemaVersion = 32
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -153,6 +153,10 @@ type Store struct {
 	commitFault func() error
 }
 
+// SetCommitFault 는 commitFault 를 단다(nil 이면 뗀다) - 다른 꾸러미의 시험이 커밋 결과 불명 갈래(첨부 바이트를 두는 길 등)를 꾸미는
+// 자리다. 운영은 부르지 않는다. 쓰기가 없는 동안에만 바꾼다(잠그지 않는다).
+func (s *Store) SetCommitFault(fn func() error) { s.commitFault = fn }
+
 // Tx 는 진행 중인 쓰기 트랜잭션이다.
 //
 // ★ **직렬성: DB 전체에서 쓰기 트랜잭션 하나씩이다**(engine.go 의 begin). READ COMMITTED 로 열고 첫 문장으로 전역
@@ -202,6 +206,10 @@ type Tx struct {
 	streamsCut   int
 	// settles 는 COMMIT 직전에 건 끝 보류의 풀기다(prepare) - 결말이 정해진 뒤 finish 가 한 번 부른다.
 	settles []func()
+	// attRefs 는 이 Tx 의 참조 채우기 결과다(attachment.go) - 커밋되면 ctx 의 모음(WithAttachmentReport)으로 옮긴다.
+	attRefs *AttachmentRefReport
+	// uncertain 은 결말이 커밋 결과 불명이었는가다(finish 가 적는다 - TxSettled 가 읽는다).
+	uncertain bool
 }
 
 type pendingEvent struct {
@@ -1374,7 +1382,14 @@ const parentRelease = "자식 카드마다 `fd parent <항목> --none` - 닫힌 
 // 서버 보드의 저장된 보기 · 탭 자리(증분 028)는 설정이지만 남의 개인 보기는 관리자도 못 지우므로(있음을 안 알린다) 관리자가 비울 길이 없다 -
 // 보기가 남은 원장의 되돌리기는 판올림 전 덤프다.
 var downTableLoss = map[string]downLoss{"board_view": boardViewLoss, "board_view_pref": boardViewLoss,
-	"notification": notificationLoss, "notification_target": notificationLoss, "notification_attempt": notificationLoss}
+	"notification": notificationLoss, "notification_target": notificationLoss, "notification_attempt": notificationLoss,
+	"attachment": attachmentLoss, "attachment_ref": attachmentLoss}
+
+// attachmentLoss 는 첨부 원장(증분 032)의 내림 문구다. 첨부 행 · 참조를 지우는 관리 길은 아직 없다(참조된 바이트는 사실상 영구 - 관리자 지우기는
+// 후속) - 행이 남은 원장의 되돌리기는 판올림 전 덤프다. 디스크의 바이트는 내림이 건드리지 않는다.
+var attachmentLoss = downLoss{What: "첨부 · 첨부 참조 기록을",
+	Way: "첨부만 지우는 길은 없다. 되돌리려면 판올림 전 덤프로 `fd migrate --rollback`(덤프 자리 FD_BACKUP_DIR · --backup-dir, " +
+		"그 덤프 뒤의 쓰기를 잃는다) - 디스크의 첨부 바이트는 그대로 남는다"}
 
 // downLoss 는 내림이 잃는 것(What)과 되돌리는 길(Way)이다.
 type downLoss struct{ What, Way string }

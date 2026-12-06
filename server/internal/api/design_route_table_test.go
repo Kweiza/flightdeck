@@ -200,7 +200,7 @@ func documentedRoutes(t *testing.T) map[string]int {
 			"§6 의 REST 표를 여는 코드펜스에 그 표식을 달아라(닫는 펜스는 그대로 ```).", routeFence)
 	}
 
-	re := regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE)((?:\|(?:GET|POST|PUT|PATCH|DELETE))*)\s+(/\S*)`)
+	re := regexp.MustCompile(`\b(GET|HEAD|POST|PUT|PATCH|DELETE)((?:\|(?:GET|HEAD|POST|PUT|PATCH|DELETE))*)\s+(/\S*)`)
 	out := map[string]int{}
 	for i := start; i < len(lines); i++ {
 		if strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {

@@ -419,8 +419,8 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 		t.Fatalf("관리 화면 %d %s", resp.StatusCode, page)
 	}
 	secretHeaders(resp, "관리 화면")
-	if !strings.Contains(page, "미적용") {
-		t.Error("관리 화면의 설정 표에 첨부 상한 「미적용」이 없다")
+	if !strings.Contains(page, "그림 20 MiB · 영상 200 MiB · 파일 10 MiB · 전체 20 GiB") || !strings.Contains(page, "첨부가 꺼져 있다") {
+		t.Error("관리 화면의 설정 표에 첨부 상한(기본값 · 꺼짐)이 없다")
 	}
 	mode, relay := "off", "relay_header 0"
 	if rig.plaintext {

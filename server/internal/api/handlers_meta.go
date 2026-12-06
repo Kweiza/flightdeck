@@ -62,6 +62,8 @@ type HealthzBody struct {
 	SelfUpdate SelfUpdateStatus `json:"self_update"`
 	// LedgerBackup 은 매시간 판단 원장 백업이 실제로 돌고 있는가다.
 	LedgerBackup LedgerBackupStatus `json:"ledger_backup"`
+	// Attachments 는 첨부가 도는가와, 멈췄으면 그 까닭 코드다(attachments_off · attachment_store_* - 수 · 경로는 안 싣는다).
+	Attachments service.AttachmentHealth `json:"attachments"`
 	// HumanAct 는 이 서버가 사람 동작 한 요청(POST /api/v1/items/{id}/act)을 받는가다 - 능력 표지라 늘 참이다. 칸반 보드가 이 칸으로
 	// 길을 고른다: 참이면 /act 하나, 칸이 없는(옛 서버) 정상 응답일 때만 옛 두 요청 길(/label · /judgments). 상태가 아니라 판의
 	// 능력이라 무인증 응답에 실어도 원장의 무엇도 알리지 않는다.
@@ -258,6 +260,7 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		lb = s.opt.LedgerBackup()
 	}
 	body := HealthzOf(h, s.opt.Token != "", s.opt.AuthMode, s.opt.TLS.Mode, buildinfo.Self(), su, lb)
+	body.Attachments = s.attachments().Health()
 	status := http.StatusOK
 	if !body.OK {
 		status = http.StatusServiceUnavailable

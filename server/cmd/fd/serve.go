@@ -18,6 +18,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/blob"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -219,6 +220,9 @@ type authConfig struct {
 	// (auth.JudgeLedgerMode)이 「되돌리기를 명시했다」와 「값이 빠진 기동 길로 떴다」를 이것으로 가른다.
 	ModeExplicit bool
 	TLS          auth.TLSPolicy
+	// Attach 는 첨부 상한이다(FD_ATTACH_QUOTA · FD_ATTACH_*_MAX - blob.ParseLimits). 인증 설정은 아니지만 같은 기동 판정(judgeServeStart)이
+	// 읽어야 deploy-diff 가 내리기 전에 같은 함수로 잰다 - 그래서 이 묶음에 싣는다.
+	Attach blob.Limits
 }
 
 // readAuthConfig 는 FD_TOKEN · FD_AUTH · FD_TLS · FD_TLS_CERT · FD_TLS_KEY · FD_TRUSTED_PROXY · FD_ALLOWED_HOSTS 를 듣는 주소(addr)와 함께
@@ -288,7 +292,7 @@ func refuseStart(code string, fields []string, err error) *startRefusal {
 }
 
 // judgeServeStart 는 fd serve 가 원장을 열기 전에 거는 기동 판정 전부다 - 토큰 · 인증 단계 · 전송 정책 · 무인증 노출
-// (readAuthConfig)과 듣는 주소(auth.JudgeBind). 순수 함수다. 거절이면 *startRefusal 이고, 뜨되 알릴 경고는 bind.Warn 이다.
+// (readAuthConfig), 첨부 상한(blob.ParseLimits)과 듣는 주소(auth.JudgeBind). 순수 함수다. 거절이면 *startRefusal 이고, 뜨되 알릴 경고는 bind.Warn 이다.
 //
 // ★ deploy-diff 가 **같은 함수**를 갱신의 최종 렌더 환경(다음에 실제로 뜰 값)으로 돌린다. 포트 · 마운트 · 원장 환경이 같아도
 // 인증 · 전송 칸 하나(FD_TLS=proxy 인데 FD_TRUSTED_PROXY 가 빠진 선택 파일)가 새 서버를 세우면, 옛 서버를 내린 뒤에야 선다.
@@ -297,6 +301,9 @@ func judgeServeStart(env func(string) (string, bool), addr string) (authConfig, 
 	ac, err := readAuthConfig(env, addr)
 	if err != nil {
 		return authConfig{}, auth.BindVerdict{}, err
+	}
+	if ac.Attach, err = blob.ParseLimits(func(k string) string { v, _ := env(k); return v }); err != nil {
+		return authConfig{}, auth.BindVerdict{}, refuseStart("attach", []string{blob.EnvQuota, blob.EnvImageMax, blob.EnvVideoMax, blob.EnvFileMax}, err)
 	}
 	v := auth.JudgeBind(addr, ac.TLS, ac.Mode)
 	if v.Refuse {
@@ -566,7 +573,13 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	// ★ 잡을 핸들러보다 먼저 만든다 — api.Options.LedgerBackup 콜백이 이 잡의 State() 를
 	//   물으므로 조립 시점에 이미 있어야 한다(감시기와 같은 이유).
 	ledgerJob := newLedgerBackupJob(log, st, LedgerOutDir(env, home, inContainer), ledgerBackupInterval)
-	handler := buildHandler(svc, webH, serveAPIOptions(token, opts.rate, log, ac, watcher, ledgerJob, screenOpts))
+	// ★ 첨부 자리는 서버 잠금 뒤에 연다(볼륨 잠금은 그 아래 - 서버 잠금 → 볼륨 잠금 순). 못 열면 서버는 뜨고 첨부만 멈춘다(/healthz 의
+	//   attachments.code). 볼륨 잠금은 쓸기가 선 뒤에 푼다(아래 defer 는 lock.Release 보다 먼저 돈다).
+	att := svc.OpenAttachments(context.Background(), attachDir(env), ac.Attach)
+	defer att.Close()
+	apiOpt := serveAPIOptions(token, opts.rate, log, ac, watcher, ledgerJob, screenOpts)
+	apiOpt.Attachments = att
+	handler := buildHandler(svc, webH, apiOpt)
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -616,8 +629,32 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	return serveUnderLock(ctx, lock, log, func(ctx context.Context) int {
 		// 계획기는 잠금의 문맥으로 돈다 - 잠금을 잃거나 내려가면 함께 선다(서버 둘이 한 원장을 계획하지 않는다).
 		go planner.Run(ctx)
-		return serveWithWatcher(ctx, ln, handler, log, watcher)
+		// 첨부 쓸기도 잠금 아래에서만 돈다. 듣기가 끝나면 쓸기를 세우고 끝나기를 기다린다 - 그 뒤에야 볼륨 잠금을 푼다(att.Close).
+		sweepCtx, stopSweep := context.WithCancel(ctx)
+		sweepDone := make(chan struct{})
+		first, every := attachSweepTimes(env)
+		go func() { defer close(sweepDone); att.RunSweeper(sweepCtx, first, every) }()
+		code := serveWithWatcher(ctx, ln, handler, log, watcher)
+		stopSweep()
+		<-sweepDone
+		return code
 	})
+}
+
+// attachDir 는 첨부 바이트 자리다(FD_ATTACH_DIR). 비면 첨부가 꺼진 서버다 - 컨테이너 밖에는 기본 자리가 없다(compose.yaml 만 정한다:
+// 같은 맥의 손 기동이 운영 자리 ~/.flightdeck/attachments 에 다른 원장의 표지를 먼저 적지 않게).
+func attachDir(env func(string) (string, bool)) string {
+	v, _ := env("FD_ATTACH_DIR")
+	return strings.TrimSpace(v)
+}
+
+// attachSweepTimes 는 첫 첨부 쓸기까지의 시간(1분)과 간격(service.AttachSweepEvery)이다. 시험 빌드의 실기동은 FD_TEST_ATTACH_SWEEP 로 둘
+// 다 줄인다(service.LiveAttachSweep - 운영 빌드는 그 값을 안 읽는다).
+func attachSweepTimes(env func(string) (string, bool)) (first, every time.Duration) {
+	if d := service.LiveAttachSweep(env); d > 0 {
+		return d, d
+	}
+	return time.Minute, service.AttachSweepEvery
 }
 
 // newServeWatcher 는 runServe 의 감시기 조립이다. 두 줄짜리인데도 **밖으로 뺀 이유는

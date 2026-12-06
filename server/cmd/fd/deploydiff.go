@@ -515,12 +515,12 @@ func renderedServe(entrypoint, command []string, env func(string) (string, bool)
 // deployServices 는 맞대는 서비스다 - 늘 도는 셋.
 var deployServices = []string{"db", "db-backup", "flightdeck"}
 
-// deployLedgerEnv 는 서비스마다 맞대는 원장 환경 키다: 어느 원장(DB · 계정 · 비밀번호 파일)과 원장 기록 자리를 고르는 키.
+// deployLedgerEnv 는 서비스마다 맞대는 원장 환경 키다: 어느 원장(DB · 계정 · 비밀번호 파일)과 원장 기록 자리 · 첨부 바이트 자리를 고르는 키.
 // 이미지가 심는 키(PATH · PG_VERSION …)는 렌더에 없어 맞대지 않는다.
 var deployLedgerEnv = map[string][]string{
 	"db":         {"POSTGRES_DB"},
 	"db-backup":  {"FD_DB_BACKUP_DIR", "PGDATABASE", "PGHOST", "PGPASSFILE", "PGPORT", "PGUSER"},
-	"flightdeck": {"FD_DB", "FD_LEDGER", "PGPASSFILE"},
+	"flightdeck": {"FD_ATTACH_DIR", "FD_DB", "FD_LEDGER", "PGPASSFILE"},
 }
 
 type inspectedContainer struct {

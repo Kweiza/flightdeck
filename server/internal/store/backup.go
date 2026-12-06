@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/kweiza/flightdeck/internal/durable"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -756,10 +757,10 @@ func quarantineBackups(path, why string, at time.Time) (string, error) {
 			return dir, fmt.Errorf("판올림 전 사본 %q 을 %q 로 옮기지 못했다(앞의 것은 옮겼다): %w", clip(f, 200), clip(dir, 200), err)
 		}
 	}
-	if err := syncDir(dir); err != nil {
+	if err := durable.SyncDir(dir); err != nil {
 		return dir, fmt.Errorf("판올림 전 사본을 옮긴 디렉토리 %q 를 굳히지 못했다: %w", clip(dir, 200), err)
 	}
-	if err := syncDir(filepath.Dir(path)); err != nil {
+	if err := durable.SyncDir(filepath.Dir(path)); err != nil {
 		return dir, fmt.Errorf("판올림 전 사본을 옮긴 뒤 %q 의 디렉토리를 굳히지 못했다: %w", clip(path, 200), err)
 	}
 	return dir, nil

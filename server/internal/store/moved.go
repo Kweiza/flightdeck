@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kweiza/flightdeck/internal/durable"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -196,7 +197,7 @@ func reserveMovedMark(from string) (*movedMark, error) {
 }
 
 // publish 는 커밋한 이관의 표지를 남긴다: 잡아 둔 임시 파일에 note 를 쓰고 굳힌 뒤 표지 이름으로 바꾸고 디렉토리를 굳힌다
-// (syncDir). 디렉토리를 굳히기 전에는 전원이 나가면 이름이 사라질 수 있다.
+// (durable.SyncDir). 디렉토리를 굳히기 전에는 전원이 나가면 이름이 사라질 수 있다.
 func (m *movedMark) publish(note movedNote) error {
 	raw, err := json.MarshalIndent(note, "", "  ")
 	if err != nil {
@@ -219,7 +220,7 @@ func (m *movedMark) publish(note movedNote) error {
 	if err := os.Rename(m.tmp, m.path); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(m.path))
+	return durable.SyncDir(filepath.Dir(m.path))
 }
 
 // release 는 잡아 둔 임시 파일을 지운다. 표지 이름으로 바꾼 뒤면 지울 것이 없다.

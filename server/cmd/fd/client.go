@@ -735,6 +735,11 @@ type healthzResponse struct {
 		Route   string `json:"route"`
 		Journal string `json:"journal"`
 	} `json:"ledger_backup"`
+	// Attachments 는 첨부 축이다(internal/service.AttachmentHealth 와 같은 모양). 옛 서버는 칸이 없어 OK=false · Code="" 로 온다.
+	Attachments struct {
+		OK   bool   `json:"ok"`
+		Code string `json:"code"`
+	} `json:"attachments"`
 	SelfUpdate struct {
 		Watching bool   `json:"watching"`
 		Reason   string `json:"reason"`

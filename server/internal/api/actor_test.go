@@ -353,7 +353,7 @@ func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 	}
 
 	for _, tg := range targets {
-		concrete := strings.NewReplacer("{id}", "x", "{name}", "x", "{key}", "x").Replace(tg.path)
+		concrete := strings.NewReplacer("{id}", "x", "{name}", "x", "{key}", "x", "{sha}", "x").Replace(tg.path)
 		if strings.ContainsAny(concrete, "{}") {
 			t.Fatalf("%s 의 경로 자리를 못 채웠다 - 감사 시험의 치환표에 그 이름을 더해라", tg.route)
 		}

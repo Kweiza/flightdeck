@@ -126,7 +126,9 @@ func (e *MoveRefusedError) Error() string {
 //
 // ★ notification · notification_target(증분 029)도 카드 좌표를 갖는다 - 대상 행의 좌표는 알림 행의 사본이라(열린 대상 색인) 둘을
 // 함께 옮겨야 옮긴 뒤의 흔적이 그 알림을 확인한다. 옮긴 자리(P)에 같은 id 의 새 카드가 생겨도 옛 알림은 Q 에 있다.
-var itemKeyedTables = []string{"item_after", "claim", "job", "item_revision", "notification", "notification_target"}
+// ★ attachment_ref(증분 032)의 항목 참조도 카드 좌표를 갖는다 - 옮긴 카드의 첨부가 옮긴 자리에서 보이게 함께 옮긴다(판단 참조는 판단의 프로젝트라
+// 안 옮긴다 - item_id 가 NULL 인 행은 이 문장에 안 걸린다).
+var itemKeyedTables = []string{"item_after", "claim", "job", "item_revision", "notification", "notification_target", "attachment_ref"}
 
 // itemKeyedMove 는 딸린 표 tbl 의 행을 옮기는 문장이다(인자: 새 프로젝트 · 옛 프로젝트 · 항목). 표 이름을 이어 짓는 문장이라 원장 칸
 // 관문의 꼴 시험이 이것으로 완성문을 잰다.

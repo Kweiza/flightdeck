@@ -249,6 +249,7 @@ var projectRefTables = []string{
 	"change_set",
 	"notification_target",
 	"notification",
+	"attachment_ref",
 	"item",
 	"judgment",
 	"project_subproject_revision",

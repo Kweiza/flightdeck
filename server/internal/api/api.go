@@ -109,6 +109,10 @@ type Options struct {
 	// Mailer 는 초대 · 재설정 링크를 사람에게 전하는 길이다. nil 이면 mail.Screen(메일을 안 보내고 링크를 화면에 한 번 보인다)이다 -
 	// 배선이 빠져도 링크가 어디로도 새지 않는 쪽이 기본값이다.
 	Mailer mail.Mailer
+
+	// Attachments 는 첨부 저장 · 열람의 서비스다(service.OpenAttachments - fd serve 가 볼륨을 열어 넘긴다). nil 이면 첨부 자리가 없는
+	// 서버다(바이트 길은 503 attachments_off).
+	Attachments *service.Attachments
 }
 
 // LoginView 는 로그인 폼을 그리는 데 필요한 것 전부다(screen.Login - web 과 같은 꼴 하나다).
@@ -482,6 +486,12 @@ func (s *server) routes() *http.ServeMux {
 	// 카드의 부모를 바꾸거나 뗀다(사람 전용 - MCP 도구 없음). 계정 주체만(service.CanSetItemParent), 멱등은 업무 트랜잭션.
 	mux.HandleFunc("POST /api/v1/items/{id}/parent", s.handleItemParent)
 
+	// 첨부(handlers_attachments.go). PUT 은 스트리밍이라 멱등 본문 읽기 밖이다(JudgeStreamUpload). /att/ 는 화면 경로라 쿠키로도 읽는다.
+	mux.HandleFunc("PUT /api/v1/attachments/{sha}", s.handlePutAttachment)
+	mux.HandleFunc("HEAD /api/v1/attachments/{sha}", s.handleHeadAttachment)
+	mux.HandleFunc("POST /api/v1/attachments/refs", s.handleRefillAttachments)
+	mux.HandleFunc("GET /att/{sha}", s.handleGetAtt)
+
 	// 화면·알림·진단.
 	mux.HandleFunc("GET /api/v1/dashboard.json", s.handleDashboard)
 	// 서버 보드의 화면 데이터(handlers_ui.go). 화면 경로(/ui/ - JudgeScreenPath)라 쿠키로 읽는다. 페이지(GET /)는 Fallback(web)이 낸다.
@@ -569,6 +579,7 @@ func (s *server) routes() *http.ServeMux {
 //	              그래서 맨 바깥이다(꼴 판정은 아래 secretShape)
 //	screenHeaders — 서버 보드(/ui/* · 보드 페이지 "/")면 어느 층의 응답이든 no-store · nosniff(보드 페이지는 COOP · COEP 도)를
 //	              단다(ScreenHeaders) - 재생 · 401 · 출처 403 · 전송 거절도 처리기를 안 타므로 그 앞이다
+//	attachmentMark - 첨부 경로 묶음이면 어느 층의 응답이든 능력 머리 Fd-Attachments 를 단다(같은 까닭으로 앞이다)
 //	requestID  — 상관키를 만든다. 401·429 응답에도 실린다
 //	 transport — 403. FD_TLS=proxy 의 신뢰 프록시 밖 연결, plaintext-private 의 범위 밖 피어 · 전달 머리 · 받지 않는 Host
 //	             (auth.JudgeTransport). 자격증명을 보기 전이다. 로그 줄은 이유마다 인계철선 하나(계수가 정본). 처리기를 타는
@@ -591,7 +602,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withSecretPaths(s.withScreenHeaders(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withRecover(s.withRelativeLocation(h)))))))))))))))
+	return s.withSecretPaths(s.withScreenHeaders(s.withAttachmentMark(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withAttachmentRefs(s.withRecover(s.withRelativeLocation(h)))))))))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.

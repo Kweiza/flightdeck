@@ -3,6 +3,8 @@ package api
 import (
 	"errors"
 	"fmt"
+	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/service"
 	"net/http"
 	"net/url"
 	"path"
@@ -567,10 +569,34 @@ func (s *server) adminSettings() []screen.AdminSetting {
 	out = append(out, transportSettings(s.opt.TLS, s.met.transportRefused())...)
 	return append(out,
 		screen.AdminSetting{Name: "링크 전하기", Value: mailer},
-		screen.AdminSetting{Name: "첨부 상한", Value: "미적용", Note: "이 판은 첨부를 받지 않는다"},
+		attachmentSetting(s.attachments().Limits(), s.attachments().Health()),
 		screen.AdminSetting{Name: "요청 본문 상한", Value: strconv.FormatInt(s.opt.MaxBodyBytes, 10) + " 바이트"},
 		screen.AdminSetting{Name: "시도 한도", Value: fmt.Sprintf("요청자마다 분당 %d회 · 계정마다 분당 %d회", attemptPerMinute, attemptTargetPerMinute)},
 	)
+}
+
+// attachmentSetting 은 관리 화면 설정 표의 첨부 줄이다. 순수 함수다. 값은 서버를 띄운 환경이 정한다(FD_ATTACH_*) - 이 화면은 읽기만 한다.
+func attachmentSetting(l blob.Limits, h service.AttachmentHealth) screen.AdminSetting {
+	v := fmt.Sprintf("그림 %s · 영상 %s · 파일 %s · 전체 %s", sizeText(l.Image), sizeText(l.Video), sizeText(l.File), sizeText(l.Total))
+	note := "FD_ATTACH_IMAGE_MAX · FD_ATTACH_VIDEO_MAX · FD_ATTACH_FILE_MAX · FD_ATTACH_QUOTA"
+	switch {
+	case h.Code == service.CodeAttachmentsOff:
+		note = "첨부가 꺼져 있다(FD_ATTACH_DIR 이 없거나 FD_ATTACH_QUOTA=0) - " + note
+	case !h.OK:
+		note = "첨부가 멈췄다(" + h.Code + ") - " + note
+	}
+	return screen.AdminSetting{Name: "첨부 상한", Value: v, Note: note}
+}
+
+// sizeText 는 바이트 수를 MiB · GiB 로 보인다(나누어떨어지지 않으면 바이트).
+func sizeText(n int64) string {
+	switch {
+	case n > 0 && n%blob.GiB == 0:
+		return strconv.FormatInt(n/blob.GiB, 10) + " GiB"
+	case n > 0 && n%blob.MiB == 0:
+		return strconv.FormatInt(n/blob.MiB, 10) + " MiB"
+	}
+	return strconv.FormatInt(n, 10) + " 바이트"
 }
 
 // transportSettings 는 관리 화면 설정 표의 전송 세 줄이다: 전송 모드(FD_TLS) · 받는 Host 이름(FD_ALLOWED_HOSTS) · 이유별 전송 거절 수.

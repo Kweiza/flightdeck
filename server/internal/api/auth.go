@@ -112,7 +112,10 @@ func screenRoute(path, escaped string) bool {
 // 리터럴로 따로 적었다. 그 둘이 갈리면 "쿠키를 인정하는 경로"와 "출처를 대조하는 경로"가
 // 어긋나고, 그 틈은 **쿠키는 통하는데 CSRF 대조는 안 하는 경로**라 정확히 이 설계가
 // 막으려던 구멍이다. 한 자리에 두면 갈릴 수가 없다 - 새 화면 접두(/ui/)도 여기 하나에 더해 두 판정이 함께 받는다.
-var screenPathPrefixes = []string{"/actions/", "/ui/"}
+//
+// ★ /att/ 는 첨부 내려받기(GET /att/{sha} - 보드가 그림 · 영상으로 문다)다. 쿠키로 읽어야 하므로 여기 있다 - 그 아래 쓰기 라우트는 없고,
+// 생기면 출처 대조를 자동으로 탄다.
+var screenPathPrefixes = []string{"/actions/", "/ui/", "/att/"}
 
 // hasScreenPrefix 는 경로가 화면 경로 뿌리 아래인가다. 순수 함수다. screenRoute 하나가 본다(JudgeScreenPath · JudgeScreenWrite).
 func hasScreenPrefix(path string) bool {

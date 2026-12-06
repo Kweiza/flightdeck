@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kweiza/flightdeck/internal/durable"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -112,7 +113,7 @@ func writeRewriteRecord(from string, cells []rewrittenCell, at time.Time) (strin
 	if err != nil {
 		return "", fmt.Errorf("기록 파일에 이름을 붙이지 못했다: %w", err)
 	}
-	if err := syncDir(dir); err != nil {
+	if err := durable.SyncDir(dir); err != nil {
 		return name, fmt.Errorf("기록 파일 %s 에 붙인 이름을 굳히지 못했다(디렉토리 fsync): %w", clip(name, 200), err)
 	}
 	return name, nil
