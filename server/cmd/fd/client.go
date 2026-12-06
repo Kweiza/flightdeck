@@ -279,33 +279,41 @@ func newClientFor(sd StateDir, get func(string) (string, bool), home, commonDir 
 	for _, d := range LegacyOutboxDirs(get, home, ob.Dir()) {
 		legacy = append(legacy, newOutboxAt(d).withLogger(log))
 	}
-	consent := ep.PlaintextConsent.URL
-	hc, pinWarn := newHTTPClient(timeout, ep.PinCert, plaintextRoute(url, consent))
+	insecure, _ := get(InsecureHTTPEnv)
+	cfgPath, _ := ConfigPath(get, home)
+	c, pinWarn := newServerClient(url, token, ep.PlaintextConsent.URL, ep.PinCert, cfgPath, strings.TrimSpace(insecure) == "1", timeout, log)
 	if pinWarn != "" {
 		ep.Warn = strings.TrimSpace(ep.Warn + " " + pinWarn)
 	}
 	if ep.Refuse != "" {
 		// 저장소 묶기가 깨졌다(ResolveEndpointFor) - 아무 서버에도 안 보낸다. 미도달이 아니라 전송 거절이라 쓰기는 거절로 끝나고
 		// 아웃박스 재생은 횟수를 안 먹고 남긴다(JudgeReplayFailure). 묶기를 고치면 다음 실행이 보낸다.
-		hc.Transport = refusingTransport{reason: ep.Refuse}
+		c.HTTP.Transport = refusingTransport{reason: ep.Refuse}
 		ep.Warn = joinWarn(ep.Warn, ep.Refuse)
 	}
-	insecure, _ := get(InsecureHTTPEnv)
-	cfgPath, _ := ConfigPath(get, home)
+	c.Endpoint = ep // 출처를 들고 있는다 - fd doctor · fd setup 이 '왜 저 주소인가'를 찍는다
+	c.Cache, c.Outbox, c.Legacy = newCache(sd), ob, legacy
+	return c
+}
+
+// newServerClient 는 서버 하나로 자격증명을 싣는 클라이언트의 전송 몫이다: 주소 · 토큰 · 평문 동의(설정 파일 cfgPath 에서 읽은 동의 - 보낼
+// 때마다 철회를 다시 잰다, liveConsent) · 고정 인증서 · 기한(0 이면 없음)으로 짓는다. pinWarn 은 고정 인증서를 못 읽은 까닭이다(그때 전송은
+// 거절로 지었다).
+//
+// ★ 일반 CLI(newClientFor)와 fd agent(기기 API · 스트림)가 이 한 자리로 짓는다 - 동의 감시를 한쪽만 빠뜨리면 오래 도는 agent 가 사람이 거둔
+// 동의로 평문 요청을 계속 싣는다.
+func newServerClient(url, token, consent, pinCert, cfgPath string, insecure bool, timeout time.Duration, log *slog.Logger) (*Client, string) {
+	hc, pinWarn := newHTTPClient(timeout, pinCert, plaintextRoute(url, consent))
 	return &Client{
-		Endpoint:          ep, // 출처를 들고 있는다 — fd doctor·fd setup 이 '왜 저 주소인가'를 찍는다
 		URL:               url,
 		Token:             token,
-		AllowInsecureHTTP: strings.TrimSpace(insecure) == "1",
+		AllowInsecureHTTP: insecure,
 		PlaintextConsent:  consent,
 		consentWatch:      newConsentWatch(cfgPath),
 		HTTP:              hc,
-		Cache:             newCache(sd),
-		Outbox:            ob,
-		Legacy:            legacy,
 		Log:               log,
 		Now:               func() time.Time { return time.Now().UTC() },
-	}
+	}, pinWarn
 }
 
 // requestTimeout 은 이 요청이 실제로 갖는 기한이다. 순수 함수다: HTTP 클라이언트 제한 httpTimeout(0 은 없음)과 ctx 기한의 남은 몫 중

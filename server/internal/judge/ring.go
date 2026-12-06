@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -20,10 +21,11 @@ import (
 // 트랜잭션에서 다시 읽은 사실을 넣는다. 판정은 여기 하나다(입구마다 다시 짓지 않는다).
 //
 // ★ 409 는 두 갈래뿐이다: 요청 (agent, gen) 이 지금 점유가 아님(agent_superseded - 세대 비교)과 같은 임대의 상충 끝값(attempt_settled).
-// 보고 항목의 임대(gen, lease)가 행과 어긋나는 것은 409 가 아니라 그 항목의 stale 이다 - 옛 세대 · 옛 임대는 새 임대를 못 바꾼다.
+// 보고 항목의 임대(gen, lease)나 논리 키(알림 난 때 · 회차 · 세션)가 행과 어긋나는 것은 409 가 아니라 그 항목의 stale 이다 - 옛 세대 ·
+// 옛 임대 · 덤프 복원 전의 시도는 새 임대를 못 바꾼다.
 
 // DeviceRefusal 은 기기 API(세션 목록 PUT · 시도 GET · 시도 결과 보고)와 원장 발송 표지의 거절 하나다. 코드 하나에 HTTP 상태 하나이고
-// (DeviceStatus), Current 는 응답의 error.current(model.AgentConflictDetail · model.AttemptsDetail - 없으면 nil)다. 판정 · store · api 가
+// (DeviceStatus), Current 는 응답의 error.current(model.AgentConflictDetail · model.AttemptsDetail · model.SessionsDetail - 없으면 nil)다. 판정 · store · api 가
 // 이 한 타입으로 나른다(errors.As). 거절은 늘 쓰기 0 이다.
 type DeviceRefusal struct {
 	Code    string
@@ -72,10 +74,46 @@ func ConflictRefusal(retryAfterS int64) *DeviceRefusal {
 		Reason: fmt.Sprintf("이 기기는 다른 fd agent 실행이 맡고 있다 - %d초 뒤 다시 차지한다", retryAfterS)}
 }
 
-// SessionForbiddenRefusal 은 세션 목록에 이 기기의 것이 아닌 세션이 n 개 있다는 403 session_forbidden 이다(목록 전부 0행).
-func SessionForbiddenRefusal(n int) *DeviceRefusal {
-	return &DeviceRefusal{Code: model.CodeSessionForbidden,
-		Reason: fmt.Sprintf("세션 목록의 세션 %d 개가 이 기기의 것이 아니다 - 목록은 이 기기에서 연 세션만 싣는다(아무것도 안 바꿨다)", n)}
+// SessionForbiddenRefusal 은 세션 목록에 같은 계정의 다른 기기 세션 ids 가 있다는 403 session_forbidden 이다(목록 전부 0행). error.current 가
+// 그 세션들을 짚는다(SessionsDetail). 남의 계정 세션은 여기 안 온다 - 원장에 없는 세션처럼 200 unknown 이다(있음을 알리지 않는다).
+func SessionForbiddenRefusal(ids []string) *DeviceRefusal {
+	return &DeviceRefusal{Code: model.CodeSessionForbidden, Current: sessionsDetail(ids),
+		Reason: fmt.Sprintf("세션 목록의 세션 %d 개가 이 기기의 것이 아니다 - 목록은 이 기기에서 연 세션만 싣는다(아무것도 안 바꿨다)", len(ids))}
+}
+
+// BadSessionsRefusal 은 세션 ids 하나하나가 까닭인 400 bad_sessions 다(꼴 틀림 · 겹침 · 관측 되감김 - why 는 첫 까닭). error.current 가 그
+// 세션들을 짚는다. 목록 전체의 꼴(agent · run · gen · prev_gen · seq · sessions 칸)이 틀린 거절은 짚을 세션이 없어 이것을 안 쓴다.
+func BadSessionsRefusal(why string, ids []string) *DeviceRefusal {
+	return &DeviceRefusal{Code: model.CodeBadSessions, Current: sessionsDetail(ids),
+		Reason: fmt.Sprintf("세션 목록의 꼴이 틀렸다(세션 %d 개, error.current.sessions): %s", len(ids), why)}
+}
+
+// SessionRefMax 는 세션 거절 본문(model.SessionsDetail)에 싣는 세션 id 하나의 바이트 상한이다. 세션 id 꼴의 상한(128)보다 커서, 잘린 값은
+// 맞는 세션 id 와 겹치지 않는다.
+const SessionRefMax = 256
+
+// SessionRef 는 세션 id 를 거절 본문에 싣는 꼴이다. 순수 함수다. 깨진 UTF-8 바이트는 하나마다 U+FFFD 로(JSON 이 글을 실을 때와 같다), 그리고
+// SessionRefMax 바이트를 넘으면 글자 경계에서 자른다 - 세션 id 꼴 안의 값은 그대로다. agent 는 제 세션 id 에 이 함수를 씌워 본문의 값과 맞댄다.
+func SessionRef(id string) string {
+	var b strings.Builder
+	for _, r := range id { // 깨진 바이트는 range 가 하나마다 utf8.RuneError 로 낸다
+		if b.Len()+utf8.RuneLen(r) > SessionRefMax {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// sessionsDetail 은 세션 ids 를 요청 차례 · 겹침 없이 SessionRef 꼴로 싣는 error.current 다.
+func sessionsDetail(ids []string) model.SessionsDetail {
+	out := model.SessionsDetail{Sessions: []string{}}
+	for _, id := range ids {
+		if ref := SessionRef(id); !slices.Contains(out.Sessions, ref) {
+			out.Sessions = append(out.Sessions, ref)
+		}
+	}
+	return out
 }
 
 // DeviceCodes 는 기기 API 거절 코드 전부다(정렬 - 시험이 표와 맞댄다).
@@ -262,6 +300,21 @@ func ObsRewound(prev *DeviceSessionState, o model.DeviceSessionObs, gen int64) b
 	return prev != nil && prev.ObsGen == gen && o.Obs < prev.Obs
 }
 
+// CheckObsRewind 는 세션 목록 적용(⑤) 전의 되감김 검사다: 기기의 지금 관측 행 have(세션 id → 행)에 대해 세대 gen 의 목록 obs 가운데 관측
+// 번호가 되감긴 세션을 모두 짚는 400 bad_sessions 다(없으면 nil). 순수 함수다.
+func CheckObsRewind(have map[string]DeviceSessionState, obs []model.DeviceSessionObs, gen int64) *DeviceRefusal {
+	var ids []string
+	for _, o := range obs {
+		if prev, ok := have[o.ID]; ok && ObsRewound(&prev, o, gen) {
+			ids = append(ids, o.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return BadSessionsRefusal("obs 가 같은 세대의 앞 관측보다 작다(되감김)", ids)
+}
+
 // ObserveSession 은 세션 목록 적용(⑤)의 세션 하나다: 지금 행 prev(없으면 nil)에 관측 o 를 세대 gen · 서버 시각 now 로 얹은 다음 행과,
 // 관측 열쇠가 올랐는가다. 순수 함수다(되감김은 ObsRewound 가 먼저 거른다).
 //   - 관측: 새 행 ∨ obs_gen ≠ gen ∨ obs > 행.obs → (gen, obs) 와 observed_at = now(관측 오름). 같은 열쇠는 그대로(캐시 재전송 - 생존을
@@ -308,10 +361,10 @@ var (
 	sessionID = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z_.-]{0,127}$`)
 )
 
-// CheckSessionsPut 은 세션 목록 PUT 의 꼴(①)이다. 순수 함수다 - 서비스가 쓰기 Tx 앞에서, store 가 Tx 안에서 같은 함수를 부른다. 위에서부터
-// 첫 거절에서 멈춘다: agent · run 32 hex, gen ≥ 0, gen = 0 이면 prev_gen ≥ 0 필수 · gen > 0 이면 prev_gen 없음, seq ≥ 1, sessions 있음
-// (빈 목록은 `[]`) → 넘치면 too_many_sessions(부분 갈음 없음) → 세션마다 id 꼴 · 겹침 · reg 16 hex · obs ≥ 1 · launch_rel 정규형.
-// 거절은 bad_sessions · too_many_sessions 다. nil 이면 지난다.
+// CheckSessionsPut 은 세션 목록 PUT 의 꼴(①)이다. 순수 함수다 - 서비스가 쓰기 Tx 앞에서, store 가 Tx 안에서 같은 함수를 부른다. 목록 전체의
+// 꼴은 위에서부터 첫 거절에서 멈춘다: agent · run 32 hex, gen ≥ 0, gen = 0 이면 prev_gen ≥ 0 필수 · gen > 0 이면 prev_gen 없음, seq ≥ 1,
+// sessions 있음(빈 목록은 `[]`) → 넘치면 too_many_sessions(부분 갈음 없음). 그다음 세션마다 id 꼴 · 겹침 · reg 16 hex · obs ≥ 1 · launch_rel
+// 정규형을 끝까지 보고 틀린 세션을 모두 짚는다(BadSessionsRefusal). 거절은 bad_sessions · too_many_sessions 다. nil 이면 지난다.
 func CheckSessionsPut(req model.DeviceSessionsPut) *DeviceRefusal {
 	bad := func(why string) *DeviceRefusal {
 		return &DeviceRefusal{Code: model.CodeBadSessions, Reason: "세션 목록의 꼴이 틀렸다: " + why}
@@ -336,26 +389,42 @@ func CheckSessionsPut(req model.DeviceSessionsPut) *DeviceRefusal {
 			Reason: fmt.Sprintf("세션이 %d 개다 - 한 번에 %d 개까지 싣는다(아무것도 안 바꿨다)", len(req.Sessions), model.DeviceSessionsMax)}
 	}
 	seen := make(map[string]bool, len(req.Sessions))
+	var first string
+	var ids []string
 	for i, s := range req.Sessions {
-		at := fmt.Sprintf("sessions[%d]", i)
-		switch {
-		case !sessionID.MatchString(s.ID):
-			return bad(at + ".id 가 세션 id 꼴이 아니다")
-		case seen[s.ID]:
-			return bad(at + ".id 가 앞 항목과 겹친다")
-		case !hex16.MatchString(s.Reg):
-			return bad(at + ".reg 는 16자리 소문자 16진수다")
-		case s.Obs < 1:
-			return bad(at + ".obs 는 1 이상이다")
-		}
+		why := sessionObsWhy(s, seen[s.ID])
 		seen[s.ID] = true
-		if v := s.LaunchRel.Ptr(); v != nil {
-			if _, err := CanonicalLaunchRel(*v); err != nil {
-				return bad(at + ".launch_rel: " + err.Error())
+		if why != "" {
+			if first == "" {
+				first = fmt.Sprintf("sessions[%d]%s", i, why)
 			}
+			ids = append(ids, s.ID)
 		}
 	}
+	if len(ids) > 0 {
+		return BadSessionsRefusal(first, ids)
+	}
 	return nil
+}
+
+// sessionObsWhy 는 세션 관측 하나의 꼴이 틀린 까닭이다(맞으면 빈 글). dup 은 앞 항목에 같은 id 가 있었나다.
+func sessionObsWhy(s model.DeviceSessionObs, dup bool) string {
+	switch {
+	case !sessionID.MatchString(s.ID):
+		return ".id 가 세션 id 꼴이 아니다"
+	case dup:
+		return ".id 가 앞 항목과 겹친다"
+	case !hex16.MatchString(s.Reg):
+		return ".reg 는 16자리 소문자 16진수다"
+	case s.Obs < 1:
+		return ".obs 는 1 이상이다"
+	}
+	if v := s.LaunchRel.Ptr(); v != nil {
+		if _, err := CanonicalLaunchRel(*v); err != nil {
+			return ".launch_rel: " + err.Error()
+		}
+	}
+	return ""
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -366,8 +435,8 @@ func CheckSessionsPut(req model.DeviceSessionsPut) *DeviceRefusal {
 var reportOutcomes = []string{model.OutcomeDelivered, model.OutcomeUnknown, model.OutcomeFailed}
 
 // CheckAttemptReport 는 시도 결과 보고의 꼴이다. 순수 함수다 - 쓰기 Tx 앞에서 거른다. agent 32 hex · gen ≥ 1 · 항목 1~16 개를 보고, 항목
-// 차례로 id · gen · lease ≥ 1 과 끝값(delivered · unknown · failed)이 틀리면 bad_report, 까닭이 그 끝값의 목록 밖이면 bad_why, 앞 항목과
-// id 가 겹치면 dup_attempt 다. nil 이면 지난다.
+// 차례로 id · gen · lease ≥ 1, 논리 키(created_at 이 정확히 model.StampLayout · round ≥ 1 · session 있음)와 끝값(delivered · unknown ·
+// failed)이 틀리면 bad_report, 까닭이 그 끝값의 목록 밖이면 bad_why, 앞 항목과 id 가 겹치면 dup_attempt 다. nil 이면 지난다.
 func CheckAttemptReport(rep model.AttemptReport) *DeviceRefusal {
 	bad := func(why string) *DeviceRefusal {
 		return &DeviceRefusal{Code: model.CodeBadReport, Reason: "시도 결과 보고의 꼴이 틀렸다: " + why}
@@ -388,6 +457,8 @@ func CheckAttemptReport(rep model.AttemptReport) *DeviceRefusal {
 		switch {
 		case a.ID < 1 || a.Gen < 1 || a.Lease < 1:
 			return bad(at + " 의 id · gen · lease 는 1 이상이다")
+		case !stampExact(a.CreatedAt) || a.Round < 1 || a.Session == "":
+			return bad(at + " 의 논리 키(created_at · round · session)는 GET attempts 가 준 값 그대로다(created_at 은 " + model.StampLayout + " 꼴)")
 		case !slices.Contains(reportOutcomes, a.Outcome):
 			return bad(at + ".outcome 은 delivered · unknown · failed 하나다")
 		case !RingWhy(a.Outcome, a.Why):
@@ -398,6 +469,13 @@ func CheckAttemptReport(rep model.AttemptReport) *DeviceRefusal {
 		seen[a.ID] = true
 	}
 	return nil
+}
+
+// stampExact 는 s 가 원장 시각 표기(model.StampLayout - UTC · 마이크로초 6자리 고정) 그대로인가다. 읽은 시각을 다시 찍어 같은 글이어야
+// 한다 - 고정 자리 레이아웃도 시(15)는 한 자리를 받으므로 읽기만으로는 꼴을 못 박는다.
+func stampExact(s string) bool {
+	t, err := time.Parse(model.StampLayout, s)
+	return err == nil && t.Format(model.StampLayout) == s
 }
 
 // ReportedAttempt 는 보고 항목 하나가 가리킨 시도의 원장 사실이다. Found 가 거짓이면 그 id 의 행이 없다.
@@ -441,9 +519,18 @@ func CanReportAttempt(p auth.Principal, notification int64, a ReportedAttempt, h
 	return ReportAllowed
 }
 
-// AttemptLease 는 시도 행의 지금 임대와 끝값이다(Outcome 빈 글 = planned).
+// AttemptKey 는 시도의 논리 키다: 알림이 난 때(model.StampLayout 글 그대로) · 회차 · 세션. 시도 · 알림 번호와 세대 · 임대는 덤프 복원
+// 뒤 다시 쓰일 수 있지만 이 셋은 다른 시도와 겹치지 않는다 - 기기는 GET attempts 가 준 값을 보고에 그대로 되싣는다.
+type AttemptKey struct {
+	CreatedAt string
+	Round     int
+	Session   string
+}
+
+// AttemptLease 는 시도 행의 지금 임대 · 논리 키와 끝값이다(Outcome 빈 글 = planned).
 type AttemptLease struct {
 	HolderGen, Lease int64
+	Key              AttemptKey
 	Outcome          string
 }
 
@@ -453,7 +540,7 @@ type Transition int
 const (
 	TransitionSettled   Transition = iota + 1 // 이번에 끝값을 적는다
 	TransitionUnchanged                       // 같은 임대 · 같은 끝값이 이미 있다(쓰기 0)
-	TransitionStale                           // 임대(gen, lease)가 지금 행과 다르다(쓰기 0)
+	TransitionStale                           // 임대(gen, lease) 또는 논리 키가 지금 행과 다르다(쓰기 0)
 	TransitionConflict                        // 같은 임대에 다른 끝값이 이미 있다 - 409 attempt_settled(묶음 전부 0행)
 )
 
@@ -472,10 +559,12 @@ func (t Transition) Result() string {
 
 // AttemptTransition 은 지금 행 cur 에 보고 항목 item 이 무엇인가다. 순수 함수다.
 //   - 항목 (gen, lease) ≠ 행 (holder_gen, lease) → Stale(옛 세대 · 옛 임대는 새 임대를 못 바꾼다).
+//   - 항목 논리 키(created_at · round · session) ≠ 행의 것 → Stale(같은 번호 · 같은 임대라도 다른 시도다 - 덤프 복원 뒤 다시 쓰인 번호에
+//     옛 결과가 와도 새 행을 닫지 않는다). 끝값을 보기 전이다 - 다른 시도의 끝값은 상충이 아니다.
 //   - planned · expired → Settled(기한 · 철회로 끝낸 임대의 늦은 보고도 받는다).
 //   - failed · delivered · unknown · skipped → 같은 끝값 Unchanged, 다른 끝값 Conflict.
 func AttemptTransition(cur AttemptLease, item model.AttemptReportItem) Transition {
-	if item.Gen != cur.HolderGen || item.Lease != cur.Lease {
+	if item.Gen != cur.HolderGen || item.Lease != cur.Lease || ReportKey(item) != cur.Key {
 		return TransitionStale
 	}
 	switch cur.Outcome {
@@ -487,7 +576,12 @@ func AttemptTransition(cur AttemptLease, item model.AttemptReportItem) Transitio
 	return TransitionConflict
 }
 
-// ReportedRow 는 보고 항목 하나가 가리킨 시도의 원장 사실과 임대다.
+// ReportKey 는 보고 항목이 실은 논리 키다.
+func ReportKey(item model.AttemptReportItem) AttemptKey {
+	return AttemptKey{CreatedAt: item.CreatedAt, Round: item.Round, Session: item.Session}
+}
+
+// ReportedRow 는 보고 항목 하나가 가리킨 시도의 원장 사실과 임대 · 논리 키다.
 type ReportedRow struct {
 	ReportedAttempt
 	Lease AttemptLease

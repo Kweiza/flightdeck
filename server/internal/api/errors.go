@@ -154,8 +154,8 @@ func ClassifyError(err error) Classified {
 	}
 
 	// 원장 초인종의 거절(judge.DeviceRefusal - 원장 발송 표지 · 기기 API 의 꼴 · 소유권 · 점유 · 번호 · 보고). 코드 하나에 상태 하나이고
-	// (judge.DeviceStatus), 판정이 실은 지금 표지(agent_conflict 의 retry_after_s · attempt_forbidden · attempt_settled 의 시도 id)를
-	// error.current 로 낸다. 늘 쓰기 0 이다.
+	// (judge.DeviceStatus), 판정이 실은 지금 표지(agent_conflict 의 retry_after_s · attempt_forbidden · attempt_settled 의 시도 id ·
+	// session_forbidden · bad_sessions 의 세션 id)를 error.current 로 낸다. 늘 쓰기 0 이다.
 	var device *judge.DeviceRefusal
 	if errors.As(err, &device) {
 		c := Classified{Status: device.Status(), Code: device.Code, Message: device.Reason, Guidance: deviceGuidance[device.Code]}
@@ -536,8 +536,8 @@ func ClassifyError(err error) Classified {
 var deviceGuidance = map[string]string{
 	model.CodeBadRing:          "Fd-Ring 머리는 ledger 하나만 싣는다. 원장이 울리지 않게 하려면 머리를 빼라.",
 	model.CodeTooManySessions:  "세션 목록은 한 번에 64 개까지다. 최근에 쓴 등록 64 개만 싣고 나머지는 다음 PUT 에 돌린다.",
-	model.CodeBadSessions:      "agent · run(32자리 16진수) · gen · prev_gen · seq · 세션마다 id · reg · obs 꼴을 고쳐 보낸다. 관측 번호는 같은 세대에서 되감지 않는다.",
-	model.CodeSessionForbidden: "세션 목록에는 이 기기에서 연 세션만 싣는다. 다른 기기 세션의 등록은 그 기기의 fd agent 가 맡는다.",
+	model.CodeBadSessions:      "agent · run(32자리 16진수) · gen · prev_gen · seq · 세션마다 id · reg · obs 꼴을 고쳐 보낸다. 관측 번호는 같은 세대에서 되감지 않는다. 세션이 까닭이면 error.current.sessions 가 그 세션을 짚는다 - 그것만 빼고 다시 보낸다.",
+	model.CodeSessionForbidden: "세션 목록에는 이 기기에서 연 세션만 싣는다. error.current.sessions 의 세션은 같은 계정 다른 기기의 것이다 - 빼고 다시 보낸다(그 등록은 그 기기의 fd agent 가 맡는다).",
 	model.CodeAgentConflict:    "같은 기기를 다른 fd agent 실행이 맡고 있다. error.current.retry_after_s 뒤 같은 prev_gen 으로 다시 차지한다.",
 	model.CodeAgentSuperseded:  "이 (agent, gen) 은 지금 점유가 아니다. 손에 든 시도를 버리고 gen 0 · prev_gen 으로 다시 차지한다.",
 	model.CodeSeqConflict:      "같은 seq 에 다른 목록이 이미 적혔다. seq 를 올려 보낸다.",
@@ -545,7 +545,7 @@ var deviceGuidance = map[string]string{
 	model.CodeAttemptSettled:   "error.current.attempts 의 시도는 같은 임대에 다른 끝값이 이미 적혔다. 그 시도는 끝으로 친다.",
 	model.CodeDupAttempt:       "보고 묶음에 같은 시도 id 가 두 번 있다. 시도마다 한 번만 싣는다.",
 	model.CodeBadWhy:           "끝값마다 받는 까닭(why) 목록 안의 값만 싣는다. delivered 는 why 를 싣지 않는다.",
-	model.CodeBadReport:        "agent(32자리 16진수) · gen · attempts(1~16 개, 시도마다 id · gen · lease · outcome)를 고쳐 보낸다.",
+	model.CodeBadReport:        "agent(32자리 16진수) · gen · attempts(1~16 개, 시도마다 id · gen · lease · created_at · round · session · outcome)를 고쳐 보낸다. created_at · round · session 은 GET attempts 가 준 값 그대로 싣는다.",
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -129,10 +129,12 @@ func (p *Planner) sweep(ctx context.Context) {
 
 // scan 은 계정 account(비면 모두)의 쌍을 (알림, 계정) 열쇠로 store.PairScanMax 씩 끝까지 읽어 쌍마다 다시 잰다. 쪽마다 읽기 스냅숏 하나다.
 //
-// ★ planned 가 남은 쌍도 읽는다(WithPlanned): 세션 목록 PUT 이 그 세션을 빼거나 기기가 철회되면 그 planned 를 곧바로 끝내고 다음 칸을
-// 골라야 한다 - 기한(90초)까지 기다리면 「그 칸 세션을 끄면 곧바로 아래 칸」이 깨진다. 끝난 쌍은 판정이 가른다(쓸 행 없음).
+// ★ planned 가 남은 쌍도 읽는다(store.PendingPairsIn): 세션 목록 PUT 이 그 세션을 빼거나 기기가 철회되면(두 Tx 모두 그 planned 의 계정에 계획
+// 신호를 싣는다) 그 planned 를 곧바로 끝내고 다음 칸을 골라야 한다 - 기한(90초)까지 기다리면 「그 칸 세션을 끄면 곧바로 아래 칸」이
+// 깨진다. 끝난 쌍은 판정이 가른다(쓸 행 없음). 계정 끄기는 계획 신호를 싣지 않는다 - 후보 경계가 계정 상태를 안 보므로 다시 재도 바뀔
+// 것이 없고, 꺼진 계정의 기기는 목록 PUT · 시도 GET 이 문 앞에서 막혀 관측이 끊기므로 그 planned 는 기한 · 생존 끝(늦어도 120초)에 끝난다.
 func (p *Planner) scan(ctx context.Context, account string) {
-	q := store.PairScan{Account: account, Limit: store.PairScanMax, WithPlanned: true}
+	q := store.PairScan{Account: account, Limit: store.PairScanMax}
 	for ctx.Err() == nil {
 		var page []store.PairKey
 		err := p.s.st.ReadTx(ctx, func(r store.Reader) error {
@@ -265,15 +267,15 @@ func (p *Planner) material(ctx context.Context, r store.Reader, k store.PairKey,
 	if m.Target.Acked || m.Target.Handled {
 		return in, true, nil
 	}
-	cands, err := p.s.deviceLadder(ctx, r, m.Project, m.Item, k.Account, &in)
+	cands, err := p.s.deviceLadder(ctx, r, m.Project, m.Item, k.Account, now, &in)
 	if err != nil {
 		return judge.PlanInput{}, false, err
 	}
 	for _, c := range cands {
 		in.Sessions[c.Session.ID] = judge.PlanSession{Machine: c.Session.MachineID, ObservedAt: c.Obs.ObservedAt, InBounds: true}
 	}
-	// planned 시도의 세션이 후보 범위 밖으로 갔으면(다른 프로젝트 · 카드 열쇠 바뀜) 그 세션의 목록 · 경계를 따로 읽는다 - 범위 밖이라고
-	// 「목록에 없음」으로 접으면 아직 사는 임대를 끊는다.
+	// planned 시도의 세션이 후보에 없으면(관측이 끊겼다 · 다른 프로젝트 · 카드 열쇠 바뀜) 그 세션의 목록 · 경계 · 관측을 따로 읽는다 -
+	// 후보에 없다고 「목록에 없음」으로 접으면 끊긴 관측(lapsed)을 철회(withdrawn)로 적고, 범위만 바뀐 아직 사는 임대를 끊는다.
 	var outside []string
 	for _, a := range m.Attempts {
 		if _, ok := in.Sessions[a.Session]; a.Outcome == "" && !ok {
@@ -290,13 +292,15 @@ func (p *Planner) material(ctx context.Context, r store.Reader, k store.PairKey,
 	return in, true, nil
 }
 
-// deviceLadder 는 카드 (project, item) 의 받는 계정 account 몫 사다리를 in.Ladder 에 채우고 그 후보(기기 세션 관측)를 낸다.
+// deviceLadder 는 카드 (project, item) 의 받는 계정 account 몫 사다리를 in.Ladder 에 채우고 그 후보(서버 지금 now 에 살아 있는 기기 세션
+// 관측)를 낸다.
 //
 // ★ 카드 상세의 「알림이 갈 칸」(cardRoute → ladderRead)과 같은 재료다: 카드 세션 열쇠(CardSessionKeysIn) · 갈래 재료(doorbellBranches -
-// 못 읽으면 ① · ⑤ 만) · judge.DoorbellLadder 하나. 후보 범위는 계정 · 기기 경계(DeviceCandidatesIn) 안에서 카드 프로젝트 · 그 루트 ·
-// 카드 직접 키(띄운 · 만든 · 선점 세션) · 카드 세션의 정확한 (기계, cc) 의 합이다 - 다른 프로젝트로 간 같은 세션도 ① 에 선다. 후보가
-// 상한을 넘으면 오류다(자르지 않는다). 카드가 지워졌으면 빈 카드다(프로젝트 칸만).
-func (s *Service) deviceLadder(ctx context.Context, r store.Reader, project, item, account string, in *judge.PlanInput) ([]store.DeviceCandidate, error) {
+// 못 읽으면 ① · ⑤ 만) · judge.DoorbellLadder 하나. 후보 범위는 계정 · 기기 경계(DeviceCandidatesIn) 안에서 살아 있는 세션 가운데 카드
+// 프로젝트 · 그 루트 · 카드 직접 키(띄운 · 만든 · 선점 세션) · 카드 세션의 정확한 (기계, cc) 의 합이다 - 다른 프로젝트로 간 같은 세션도
+// ① 에 서고, 관측이 끊긴 직접 키는 보조 키를 가리지 않는다. 후보가 상한을 넘으면 오류다(자르지 않는다). 카드가 지워졌으면 빈 카드다(프로젝트 칸만).
+func (s *Service) deviceLadder(ctx context.Context, r store.Reader, project, item, account string, now time.Time,
+	in *judge.PlanInput) ([]store.DeviceCandidate, error) {
 	card, keys, err := cardSessionsIn(ctx, r, project, item)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -304,7 +308,7 @@ func (s *Service) deviceLadder(ctx context.Context, r store.Reader, project, ite
 	case err != nil:
 		return nil, err
 	}
-	q := store.DeviceCandidateQuery{Account: account, Project: project}
+	q := store.DeviceCandidateQuery{Account: account, Project: project, Now: now}
 	for _, id := range cardSessionIDs(card) {
 		if id != "" {
 			q.Sessions = append(q.Sessions, id)

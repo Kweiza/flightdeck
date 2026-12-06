@@ -31,7 +31,7 @@ import (
 // regRig 는 받는 곳 폴더 하나와 차례 · 적용을 부르는 자리다(훅의 receiverTurn · registerReceiver 가 부르는 그 함수들).
 type regRig struct {
 	t   *testing.T
-	dir string
+	dir *privDir
 }
 
 func newRegRig(t *testing.T, root string) *regRig {
@@ -40,6 +40,7 @@ func newRegRig(t *testing.T, root string) *regRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(dir.close)
 	return &regRig{t: t, dir: dir}
 }
 
@@ -121,7 +122,7 @@ func TestHookRegLateKeepsNewer(t *testing.T) {
 func TestHookRegLockSkip(t *testing.T) {
 	g := newRegRig(t, t.TempDir())
 	s := newFakeSock(t, filepath.Join(shortDir(t), "s.sock"))
-	f, err := os.OpenFile(filepath.Join(g.dir, ".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(g.dir.join(".lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +141,7 @@ func TestHookRegLockSkip(t *testing.T) {
 	if _, err := regApply(g.dir, regEventStart, 1, sessionReg{CC: "cc-a", FdSession: "sess-a", Socket: s.path, SockID: &id}, time.Now()); !errors.Is(err, errDirLockBusy) {
 		t.Fatalf("잠금이 잡혀 있는데 적용 = %v, errDirLockBusy 여야 한다", err)
 	}
-	if _, err := os.Lstat(filepath.Join(g.dir, "cc-a.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(g.dir.join("cc-a.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("잠금 없이 받는 곳을 썼다")
 	}
 	filelock.Unlock(f)
@@ -222,7 +223,7 @@ func TestHookRegTombstone(t *testing.T) {
 	r.f.setAttempts(testAttempt(1, 100, "sess-a", "cc-a", "card-a"))
 	r.start()
 	waitFor(t, 5*time.Second, "오래된 끝 표지 청소", func() bool {
-		_, err := os.Lstat(filepath.Join(g.dir, "cc-old.json"))
+		_, err := os.Lstat(g.dir.join("cc-old.json"))
 		return errors.Is(err, os.ErrNotExist)
 	})
 	waitFor(t, 5*time.Second, "끝난 세션의 시도는 not_local", r.failedWith(1, model.WhyNotLocal))
@@ -252,10 +253,10 @@ func TestHookRegOneSocketOne(t *testing.T) {
 			t.Fatalf("%s(%s) 종료코드 %d: %s", event, cc, code, out)
 		}
 	}
-	g := &regRig{t: t, dir: filepath.Join(h.state, sessionsDirName, agentTestServer)}
 	id, _ := sockIDAt(s.path)
 
 	hook("cc-one", "session-start", map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
+	g := newRegRig(t, h.state)
 	regs := g.regs()
 	one := regs["cc-one"]
 	if len(regs) != 1 || one.FdSession == "" || one.Socket != s.path || one.SockID == nil || *one.SockID != id || one.Tick != 1 {
@@ -335,7 +336,7 @@ func TestAgentFilePerms(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sess, "cc-wide.json"), wide, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	regs, bad, err := listRegs(sess)
+	regs, bad, err := listRegs(r.regDir())
 	if err != nil || len(regs) != 1 || strings.Join(bad, ",") != "cc-link.json,cc-wide.json" {
 		t.Fatalf("받는 곳 = %d 개 · 못 읽음 %v (%v), cc-a 하나와 심볼릭 · 넓은 권한 둘이어야 한다", len(regs), bad, err)
 	}
@@ -349,7 +350,7 @@ func TestAgentFilePerms(t *testing.T) {
 		t.Fatal(err)
 	}
 	origin, _ := OriginOf(r.f.srv.URL)
-	if st, why := loadAgentState(r.stateDir(), agentTestServer, origin, agentTestAccount, agentTestMachine); st.Gen != 0 || why == "" {
+	if st, why := loadAgentState(r.stateH(), agentTestServer, origin, agentTestAccount, agentTestMachine); st.Gen != 0 || why == "" {
 		t.Fatalf("심볼릭 상태 파일을 따라갔다(gen %d, 까닭 %q)", st.Gen, why)
 	}
 	// 내 폴더가 넓으면 좁히고, 심볼릭 폴더는 거절한다.
@@ -373,11 +374,12 @@ func TestAgentFilePerms(t *testing.T) {
 // 살아 있는 세션이 64 를 넘으면 written_at 최근 64 만 싣고(status 에 뺀 수), 줄면 뺐던 세션이 다음 PUT 에 돌아온다.
 func TestAgentSessionCap65(t *testing.T) {
 	r := newAgentRig(t)
-	s := r.sock("a.sock")
 	dir := r.regDir()
-	id, _ := sockIDAt(s.path)
 	base := time.Now().Add(-time.Hour)
 	for i := 0; i < 65; i++ {
+		// 세션마다 제 소켓이다 - 한 소켓 경로의 산 등록은 가장 늦은 차례 하나만 주인이라 목록에 오른다.
+		s := r.sock(fmt.Sprintf("s%02d.sock", i))
+		id, _ := sockIDAt(s.path)
 		reg := sessionReg{V: regVersion, CC: fmt.Sprintf("cc-%02d", i), FdSession: fmt.Sprintf("sess-%02d", i), Socket: s.path, SockID: &id,
 			Tick: int64(i + 1), StartTick: int64(i + 1), WrittenAt: base.Add(time.Duration(i) * time.Second).UTC().Format(model.StampLayout)}
 		if err := writeReg(dir, reg); err != nil {
@@ -403,7 +405,7 @@ func TestAgentSessionCap65(t *testing.T) {
 		t.Fatalf("status 줄 %q 에 뺀 수가 없다", line)
 	}
 	n := len(r.f.putsCopy())
-	if err := os.Remove(filepath.Join(dir, "cc-64.json")); err != nil {
+	if err := os.Remove(dir.join("cc-64.json")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 3*time.Second, "줄어든 뒤 PUT", func() bool { return len(r.f.putsCopy()) > n })
@@ -569,11 +571,11 @@ func TestRingLineResults(t *testing.T) {
 	s := newFakeSock(t, filepath.Join(dir, "ok.sock"))
 	line := []byte("{\"type\":\"user\"}\n")
 	soon := func() time.Time { return time.Now().Add(5 * time.Second) }
-	if res, why := ringLine(context.Background(), dialUnix, s.path, line, soon()); res != ringDelivered || why != "" {
+	if res, why := ringLine(context.Background(), dialUnix, s.path, line, soon(), nil); res != ringDelivered || why != "" {
 		t.Fatalf("산 소켓 = %s %s, delivered 여야 한다", res, why)
 	}
 	waitFor(t, 2*time.Second, "받은 줄", func() bool { return len(s.lines()) == 1 && s.lines()[0] == string(line) })
-	if res, why := ringLine(context.Background(), dialUnix, filepath.Join(dir, "none.sock"), line, soon()); res != ringFailed || why != model.WhyDeadNoSocket {
+	if res, why := ringLine(context.Background(), dialUnix, filepath.Join(dir, "none.sock"), line, soon(), nil); res != ringFailed || why != model.WhyDeadNoSocket {
 		t.Fatalf("없는 소켓 = %s %s, failed dead_no_socket 이어야 한다", res, why)
 	}
 	refused := filepath.Join(dir, "ref.sock")
@@ -583,7 +585,7 @@ func TestRingLineResults(t *testing.T) {
 	}
 	ln.(*net.UnixListener).SetUnlinkOnClose(false)
 	ln.Close()
-	if res, why := ringLine(context.Background(), dialUnix, refused, line, soon()); res != ringFailed || why != model.WhyDeadRefused {
+	if res, why := ringLine(context.Background(), dialUnix, refused, line, soon(), nil); res != ringFailed || why != model.WhyDeadRefused {
 		t.Fatalf("거절 소켓 = %s %s, failed dead_refused 여야 한다", res, why)
 	}
 	pipe := func(ctx context.Context, _ string) (net.Conn, error) {
@@ -591,15 +593,15 @@ func TestRingLineResults(t *testing.T) {
 		t.Cleanup(func() { srv.Close() })
 		return c, nil
 	}
-	if res, why := ringLine(context.Background(), pipe, "x", line, time.Now().Add(100*time.Millisecond)); res != ringUnknown || why != model.WhyWriteTimeout {
+	if res, why := ringLine(context.Background(), pipe, "x", line, time.Now().Add(100*time.Millisecond), nil); res != ringUnknown || why != model.WhyWriteTimeout {
 		t.Fatalf("안 읽는 받는 쪽 = %s %s, unknown write_timeout 이어야 한다", res, why)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if res, _ := ringLine(ctx, dialUnix, s.path, line, soon()); res != ringUntried {
+	if res, _ := ringLine(ctx, dialUnix, s.path, line, soon(), nil); res != ringUntried {
 		t.Fatalf("취소된 문맥 = %s, untried 여야 한다", res)
 	}
-	if res, _ := ringLine(context.Background(), dialUnix, s.path, line, time.Now().Add(-time.Second)); res != ringUntried {
+	if res, _ := ringLine(context.Background(), dialUnix, s.path, line, time.Now().Add(-time.Second), nil); res != ringUntried {
 		t.Fatalf("기한 지난 줄 = %s, untried 여야 한다", res)
 	}
 }

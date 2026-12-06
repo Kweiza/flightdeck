@@ -77,6 +77,13 @@ type AttemptsDetail struct {
 	Attempts []int64 `json:"attempts"`
 }
 
+// SessionsDetail 은 403 session_forbidden · 400 bad_sessions 의 error.current 다. 요청이 실은 세션 id 가운데 거절의 까닭이 된 것만,
+// 자기 계정 범위에서 싣는다(남의 계정 세션은 원장에 없는 세션처럼 다룬다 - 있음을 알리지 않는다). 목록 전체의 꼴이 틀린 거절(agent · run ·
+// gen 따위)에는 없다. agent 는 짚인 세션만 빼고 곧 다시 보낸다.
+type SessionsDetail struct {
+	Sessions []string `json:"sessions"`
+}
+
 // 시도의 끝값(notification_attempt.outcome CHECK 와 같은 글). planned 는 끝값이 없는 상태(NULL)다.
 const (
 	OutcomeDelivered = "delivered" // 줄을 끝까지 썼다(수신 확인은 아니다)
@@ -175,19 +182,24 @@ type AttemptReport struct {
 }
 
 // AttemptReportItem 은 시도 하나의 결과다. Gen · Lease 는 GET attempts 가 준 임대 그대로, Outcome 은 delivered · unknown · failed 하나.
+// CreatedAt · Round · Session 은 그 시도의 논리 키(GET attempts 가 준 알림 created_at · 회차 · 세션 그대로)다 - 서버는 같은 쓰기 Tx 에서
+// 지금 행과 맞대고, 어긋나면 그 항목을 stale 로 돌려준다(쓰기 0). 덤프 복원 뒤 번호가 다시 쓰여도 옛 결과가 새 행을 닫지 못하게 한다.
 type AttemptReportItem struct {
-	ID      int64  `json:"id"`
-	Gen     int64  `json:"gen"`
-	Lease   int64  `json:"lease"`
-	Outcome string `json:"outcome"`
-	Why     string `json:"why,omitempty"`
+	ID        int64  `json:"id"`
+	Gen       int64  `json:"gen"`
+	Lease     int64  `json:"lease"`
+	CreatedAt string `json:"created_at"` // StampLayout 그대로
+	Round     int    `json:"round"`
+	Session   string `json:"session"`
+	Outcome   string `json:"outcome"`
+	Why       string `json:"why,omitempty"`
 }
 
 // 보고 항목 하나의 결과(AttemptReportResult.Result).
 const (
 	ReportSettled   = "settled"   // 이번에 끝값을 적었다
 	ReportUnchanged = "unchanged" // 같은 임대 · 같은 끝값이 이미 있다(쓰기 0)
-	ReportStale     = "stale"     // 임대(gen, lease)가 지금 행과 다르다(쓰기 0)
+	ReportStale     = "stale"     // 임대(gen, lease) 또는 논리 키(created_at · round · session)가 지금 행과 다르다(쓰기 0)
 )
 
 // AttemptReportResults 는 보고의 200 응답이다.

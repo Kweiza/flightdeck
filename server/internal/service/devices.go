@@ -10,7 +10,8 @@ import (
 )
 
 // 기기 API - fd agent 가 원장 초인종을 맡는 세 표면이다(모두 계정 기기 토큰만, 기기는 토큰에서만 읽는다).
-//   - PUT  /api/v1/devices/self/sessions: 세션 목록(생존 · 관측 · 점유). 순서 ① 꼴 → ② 세션마다 CanActOnSession → ③ 점유 → ④ 번호 → ⑤ 적용.
+//   - PUT  /api/v1/devices/self/sessions: 세션 목록(생존 · 관측 · 점유). 순서 ① 꼴 → ② 자기 계정 세션마다 CanActOnSession → ③ 점유 →
+//     ④ 번호 → ⑤ 적용. 거절은 까닭이 된 세션을 error.current 로 짚는다(model.SessionsDetail).
 //   - GET  /api/v1/devices/self/attempts: 이 기기가 지금 울릴 시도(읽기 전용).
 //   - POST /api/v1/notifications/{id}/delivered: 시도 결과 보고(수신 확인이 아니다).
 //
@@ -71,19 +72,20 @@ func (s *Service) PutDeviceSessions(ctx context.Context, req model.DeviceSession
 		for i, o := range req.Sessions {
 			ids[i] = o.ID
 		}
-		owners, err := t.DeviceSessionOwners(ids)
+		owners, err := t.DeviceSessionOwners(p.AccountID, ids)
 		if err != nil {
 			return err
 		}
-		// ② 세션마다 소유권 - 원장에 없는 세션은 판정할 것이 없다(응답의 unknown). 하나라도 남의 것이면 목록 전부 0행이다.
-		foreign := 0
+		// ② 세션마다 소유권 - 자기 계정 범위만 본다: 원장에 없는 세션과 남의 계정 세션은 판정할 것이 없다(응답의 unknown - 남의 계정 세션의
+		// 있음을 알리지 않는다). 같은 계정 다른 기기의 세션이 하나라도 있으면 목록 전부 0행이고 그 세션들을 짚는다.
+		var foreign []string
 		for _, id := range ids {
 			if o, ok := owners[id]; ok && !CanActOnSession(p, o.Session).OK {
-				foreign++
+				foreign = append(foreign, id)
 			}
 		}
-		if foreign > 0 {
-			s.log.WarnContext(ctx, "세션 목록을 거절했다(남의 기기 세션)", "sessions", foreign, "principal", p.Label())
+		if len(foreign) > 0 {
+			s.log.WarnContext(ctx, "세션 목록을 거절했다(같은 계정 다른 기기 세션)", "sessions", len(foreign), "principal", p.Label())
 			return judge.SessionForbiddenRefusal(foreign)
 		}
 		out, err = t.PutDeviceSessions(store.DevicePut{Machine: p.MachineID, Account: p.AccountID, Req: req, At: at})

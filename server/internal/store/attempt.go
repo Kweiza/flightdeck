@@ -113,33 +113,25 @@ func PairMaterialIn(ctx context.Context, r Reader, key PairKey) (PairMaterial, e
 const PairScanMax = 50
 
 // PairScan 은 대기 쌍 한 쪽 읽기다. Account 가 비면 모든 계정, After 는 배타 경계((알림, 계정) 열쇠 차례), Limit 이 0 이면 PairScanMax.
-// WithPlanned 가 거짓이면 planned 시도가 남은 쌍을 뺀다.
 type PairScan struct {
-	Account     string
-	After       PairKey
-	Limit       int
-	WithPlanned bool
+	Account string
+	After   PairKey
+	Limit   int
 }
 
-// PendingPairsIn 은 계획이 다시 볼 쌍을 (알림, 계정) 오름으로 한 쪽 읽는다: 원장 발송(ring_by ledger)이고 대상이 열려 있는 쌍. 끝났는지(회차 ·
-// 창 · 소진)는 판정이 가르므로 여기서는 거르지 않는다(넓은 쪽). 한 쪽이 Limit 보다 짧으면 끝이다.
+// PendingPairsIn 은 계획이 다시 볼 쌍을 (알림, 계정) 오름으로 한 쪽 읽는다: 원장 발송(ring_by ledger)이고 대상이 열려 있거나 planned 시도가
+// 남은 쌍. 끝났는지(회차 · 창 · 소진)는 판정이 가르므로 여기서는 거르지 않는다(넓은 쪽). 한 쪽이 Limit 보다 짧으면 끝이다.
 //
-// ★ WithPlanned 면 대상이 닫혔어도 planned 시도가 남은 쌍을 함께 낸다 - 확인 · 처리됨은 계획 신호를 안 내므로, 재기동으로 때 더미를 잃은
-// 뒤 그 planned 를 closed 로 끝낼 자리가 훑기뿐이다.
+// ★ 대상이 닫혔어도 planned 시도가 남은 쌍을 함께 낸다 - 확인 · 처리됨은 계획 신호를 안 내므로, 재기동으로 때 더미를 잃은 뒤 그 planned 를
+// closed 로 끝낼 자리가 훑기뿐이다. 열린 쌍의 planned 도 낸다 - 세션 목록 PUT · 기기 철회의 계정 신호가 그 planned 를 곧바로 끝내야 한다.
 func PendingPairsIn(ctx context.Context, r Reader, q PairScan) ([]PairKey, error) {
 	limit := q.Limit
 	if limit <= 0 {
 		limit = PairScanMax
 	}
-	const open = `t.acked_at IS NULL AND t.handled_at IS NULL`
-	const planned = `EXISTS (SELECT 1 FROM notification_attempt a WHERE a.notification_id = t.notification_id AND
-			a.account_id = t.account_id AND a.outcome IS NULL)`
-	where := `n.ring_by = ? AND (t.notification_id, t.account_id) > (?, ?)`
-	if q.WithPlanned {
-		where += ` AND (` + open + ` OR ` + planned + `)`
-	} else {
-		where += ` AND ` + open + ` AND NOT ` + planned
-	}
+	where := `n.ring_by = ? AND (t.notification_id, t.account_id) > (?, ?) AND (t.acked_at IS NULL AND t.handled_at IS NULL OR
+		EXISTS (SELECT 1 FROM notification_attempt a WHERE a.notification_id = t.notification_id AND a.account_id = t.account_id AND
+			a.outcome IS NULL))`
 	args := []any{model.RingLedger, q.After.Notification, q.After.Account}
 	if q.Account != "" {
 		where += ` AND t.account_id = ?`
@@ -286,6 +278,15 @@ func (t *Tx) PlanAttempts(p AttemptPlan) (AttemptPlanned, error) {
 	now := atStamp(p.At)
 	stamp, expires := fmtTime(now), fmtTime(now.Add(model.AttemptLeaseSeconds*time.Second))
 	key := []any{p.Key.Notification, p.Key.Account}
+	gens := map[string]int64{} // 기기마다 지금 점유 세대(한 계획 안에서 한 번 읽는다)
+	holderGen := func(machine string) (int64, error) {
+		if g, ok := gens[machine]; ok {
+			return g, nil
+		}
+		g, err := t.holderGen(machine)
+		gens[machine] = g
+		return g, err
+	}
 	for _, e := range p.Plan.Expire {
 		if !judge.RingWhy(model.OutcomeExpired, e.Why) {
 			return out, fmt.Errorf("시도 %d 를 끝낼 까닭 %q 이 expired 의 허용 목록 밖이다", e.ID, clip(e.Why, 32))
@@ -297,20 +298,21 @@ func (t *Tx) PlanAttempts(p AttemptPlan) (AttemptPlanned, error) {
 		}
 	}
 	for _, c := range p.Plan.Relet {
-		gen, err := t.holderGen(c.Machine)
+		gen, err := holderGen(c.Machine)
 		if err != nil {
 			return out, err
 		}
+		// 칸도 다시 적는다 - 세션이 칸을 옮긴 뒤(직접 열쇠를 잃음)의 재임대면 행의 칸이 그 회차에 실제로 고른 칸이어야 한다.
 		if err := t.execOne(fmt.Sprintf("시도 %d 다시 내기", c.ID), `UPDATE notification_attempt SET lease = lease + 1, holder_gen = ?,
-			leased_at = ?, expires_at = ?, outcome = NULL, why = NULL, settled_at = NULL
+			rung = ?, leased_at = ?, expires_at = ?, outcome = NULL, why = NULL, settled_at = NULL
 			WHERE id = ? AND notification_id = ? AND account_id = ? AND machine_id = ? AND outcome IN ('failed', 'expired')`,
-			append([]any{gen, stamp, expires, c.ID}, append(key, c.Machine)...)...); err != nil {
+			append([]any{gen, c.Rung, stamp, expires, c.ID}, append(key, c.Machine)...)...); err != nil {
 			return out, err
 		}
 		out.IDs, out.Machines = append(out.IDs, c.ID), append(out.Machines, c.Machine)
 	}
 	for _, c := range p.Plan.New {
-		gen, err := t.holderGen(c.Machine)
+		gen, err := holderGen(c.Machine)
 		if err != nil {
 			return out, err
 		}
@@ -321,7 +323,7 @@ func (t *Tx) PlanAttempts(p AttemptPlan) (AttemptPlanned, error) {
 		out.IDs, out.Machines = append(out.IDs, id), append(out.Machines, c.Machine)
 	}
 	if c := p.Plan.Skip; c != nil {
-		gen, err := t.holderGen(c.Machine)
+		gen, err := holderGen(c.Machine)
 		if err != nil {
 			return out, err
 		}
@@ -386,8 +388,8 @@ type AttemptSettle struct {
 // SettleAttempts 는 시도 결과 보고를 판정하고(judge.JudgeReport - 묶음 전체를 쓰기 전에) 받은 항목만 적는다.
 //   - 꼴 → *judge.DeviceRefusal(bad_report · bad_why · dup_attempt). 계정 갈래(남의 알림 · 남의 시도 · 없는 시도) → ErrNotFound(NFNotification).
 //     기기 갈래 → attempt_forbidden, 점유 갈래 → agent_superseded, 상충 끝값 → attempt_settled(*judge.DeviceRefusal). 어느 거절이든 쓰기 0 이다.
-//   - 받으면 settled 항목만 쓴다(stale · unchanged 는 쓰기 0). 행마다 같은 임대 · 끝나지 않은 상태를 문장 조건으로 다시 걸고 바뀐 행이
-//     하나가 아니면 오류(Tx 되감김)다.
+//   - 받으면 settled 항목만 쓴다(stale · unchanged 는 쓰기 0 - 임대(gen, lease)나 논리 키(알림 난 때 · 회차 · 세션)가 지금 행과 다르면
+//     stale 이다). 행마다 같은 임대 · 회차 · 세션 · 끝나지 않은 상태를 문장 조건으로 다시 걸고 바뀐 행이 하나가 아니면 오류(Tx 되감김)다.
 //   - settled 가 하나라도 있으면 커밋 뒤 이 계정에 계획 신호를 낸다.
 func (t *Tx) SettleAttempts(w AttemptSettle) (model.AttemptReportResults, error) {
 	if r := judge.CheckAttemptReport(w.Report); r != nil {
@@ -404,12 +406,13 @@ func (t *Tx) SettleAttempts(w AttemptSettle) (model.AttemptReportResults, error)
 		ids[i] = a.ID
 	}
 	ph, args := inList(ids)
-	if err := eachRow(t.ctx, t.tx, `SELECT id, notification_id, account_id, machine_id, holder_gen, lease, coalesce(outcome, '')
-		FROM notification_attempt WHERE id IN `+ph, args, "보고한 시도", func(rs *rowSet) error {
+	if err := eachRow(t.ctx, t.tx, `SELECT a.id, a.notification_id, a.account_id, a.machine_id, a.holder_gen, a.lease, n.created_at,
+		a.round, a.session_id, coalesce(a.outcome, '') FROM notification_attempt a JOIN notification n ON n.id = a.notification_id
+		WHERE a.id IN `+ph, args, "보고한 시도", func(rs *rowSet) error {
 		var id int64
 		row := judge.ReportedRow{ReportedAttempt: judge.ReportedAttempt{Found: true}}
-		if err := rs.Scan(&id, &row.Notification, &row.Account, &row.Machine, &row.Lease.HolderGen, &row.Lease.Lease,
-			&row.Lease.Outcome); err != nil {
+		if err := rs.Scan(&id, &row.Notification, &row.Account, &row.Machine, &row.Lease.HolderGen, &row.Lease.Lease, &row.Lease.Key.CreatedAt,
+			&row.Lease.Key.Round, &row.Lease.Key.Session, &row.Lease.Outcome); err != nil {
 			return err
 		}
 		in.Rows[id] = row
@@ -431,8 +434,8 @@ func (t *Tx) SettleAttempts(w AttemptSettle) (model.AttemptReportResults, error)
 	stamp := fmtTime(atStamp(w.At))
 	for _, s := range v.Settle {
 		if err := t.execOne(fmt.Sprintf("시도 %d 결과 적기", s.ID), `UPDATE notification_attempt SET outcome = ?, why = ?, settled_at = ?
-			WHERE id = ? AND holder_gen = ? AND lease = ? AND (outcome IS NULL OR outcome = 'expired')`,
-			s.Outcome, nullStr(s.Why), stamp, s.ID, s.Gen, s.Lease); err != nil {
+			WHERE id = ? AND holder_gen = ? AND lease = ? AND round = ? AND session_id = ? AND (outcome IS NULL OR outcome = 'expired')`,
+			s.Outcome, nullStr(s.Why), stamp, s.ID, s.Gen, s.Lease, s.Round, s.Session); err != nil {
 			return model.AttemptReportResults{}, err
 		}
 	}

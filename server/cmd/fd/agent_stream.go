@@ -18,8 +18,9 @@ import (
 
 // fd agent 의 스트림(GET /api/v1/stream) - 새 알림 · 계획 다시 읽기 신호를 받는 빠른 길(힌트)이다.
 //
-// ★ 기존 CLI 요청(전체 기한 5초 · 본문 끝까지 읽기)을 쓰지 않는 따로 된 스트리밍 요청이다 - 같은 짓기(newHTTPClient)로 TLS · 출처 ·
-// 프록시 판정만 같이 쓴다. 대신 무바이트 기한(max(45초, 2 · ping_s + 5초))으로 반쯤 열린 연결을 끊는다.
+// ★ 기존 CLI 요청(전체 기한 5초 · 본문 끝까지 읽기)을 쓰지 않는 따로 된 스트리밍 요청이다 - 같은 짓기(newServerClient)로 TLS · 출처 ·
+// 프록시 · 평문 동의 판정만 같이 쓴다. 대신 무바이트 기한(max(45초, 2 · ping_s + 5초))으로 반쯤 열린 연결을 끊는다. 응답 머리와 오류
+// 본문(200 아님)에는 따로 ready 전 무바이트 기한을 둔다 - 200 본문의 수명만 무제한이다.
 // ★ **빈 줄까지 받은 완전한 프레임만** 반영한다(id · retry · data). 빈 줄 전에 끊긴 프레임은 버린다 - 커서가 안 움직인다.
 // ★ 커서는 (서버, 계정)의 것이다 - 상태 파일이 출처 · 계정 · 기기에 묶여 있어 계정이 바뀌면 버려진다. 저장은 5초마다 · 끝날 때.
 
@@ -187,6 +188,11 @@ func (s *serverAgent) connectOnce(ctx context.Context) connOutcome {
 	}
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// ★ 응답 머리 · 오류 본문은 기한 안에 끝나야 한다(ready 전 무바이트 기한) - 연결만 받고 머리를 안 보내거나 오류 본문을 끝내지 않는 앞단에
+	// 다시 붙기가 멈추지 않게. http.Client.Timeout 은 200 본문의 수명까지 자르므로 쓰지 않고, 이 연결의 문맥을 기한에 끊는다.
+	limit := s.k.NoByte(0)
+	deadline := time.AfterFunc(limit, cancel)
+	defer deadline.Stop()
 	resp, err := s.stream.open(rctx, http.MethodGet, "/api/v1/stream", nil, "", hdr)
 	if err != nil {
 		var refused *TransportRefusal
@@ -197,6 +203,7 @@ func (s *serverAgent) connectOnce(ctx context.Context) connOutcome {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		deadline.Reset(limit) // 오류 본문은 머리를 받은 때부터 다시 같은 기한 안에
 		resp.Body = io.NopCloser(io.LimitReader(resp.Body, sseFrameMax))
 		rep, _ := readReply(resp)
 		var hz judge.AgentHealthz
@@ -206,7 +213,11 @@ func (s *serverAgent) connectOnce(ctx context.Context) connOutcome {
 		return connOutcome{verdict: judge.AgentVerdict(rep.Status, rep.Code, rep.Kind, rep.HasRA, hz), code: rep.Code,
 			retryAfter: rep.RetryAfter}
 	}
-	return s.readStream(ctx, cancel, resp.Body)
+	if !deadline.Stop() {
+		return connOutcome{verdict: judge.AgentBackoff} // 머리를 받은 바로 그때 기한이 지났다 - 문맥이 이미 끊겼다
+	}
+	// 읽기는 이 연결의 문맥(rctx)을 본다 - 바깥 문맥을 보면 메인 루프가 프레임을 남긴 채 끝날 때 읽기 고루틴이 agent 가 끝날 때까지 남는다.
+	return s.readStream(rctx, cancel, resp.Body)
 }
 
 // healthz 는 스트림 경로가 404 일 때 같은 서버의 /healthz 를 읽는다(옛 서버 판별의 둘째 근거).
@@ -249,6 +260,7 @@ type frameOrErr struct {
 }
 
 // readStream 은 200 스트림을 끝까지 읽는다. 프레임은 읽는 고루틴이 보내고, 여기서 틱(커서 저장 · 시계 뜀)과 무바이트 기한을 함께 본다.
+// ctx 는 이 연결의 문맥이다(cancel 이 끊는다) - 읽기 고루틴도 이것을 보고 연결과 함께 끝난다.
 func (s *serverAgent) readStream(ctx context.Context, cancel context.CancelFunc, body io.Reader) (out connOutcome) {
 	out.verdict = judge.AgentOK
 	bw := &byteWatch{r: body}
@@ -380,7 +392,7 @@ func (s *serverAgent) onReady(v int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.conn = &connScope{id: s.connSeq, ctx: ctx, cancel: cancel}
 	s.st.Live.Connected, s.st.Live.Since, s.st.Live.StreamV = true, s.stamp(), v
-	s.st.Live.Warn = ""
+	s.st.Live.Warn, s.warnKey = "", ""
 	s.mu.Unlock()
 	s.persist(false)
 	signal1(s.wakeUnacked)

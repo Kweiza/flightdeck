@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,16 +25,12 @@ import (
 // seedState 는 이 서버의 상태 파일을 미리 쓴다(실제 출처 · 계정 · 기기에 묶인다).
 func (r *agentRig) seedState(gen int64, rang ...rangRecord) {
 	r.t.Helper()
-	dir, err := privateDir(r.root, agentDirName)
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	origin, _ := OriginOf(r.f.srv.URL)
 	if rang == nil {
 		rang = []rangRecord{}
 	}
 	st := agentState{V: agentStateVersion, Origin: origin, Account: agentTestAccount, Machine: agentTestMachine, Gen: gen, Rang: rang}
-	if err := saveAgentState(dir, agentTestServer, st); err != nil {
+	if err := saveAgentState(r.stateH(), agentTestServer, st); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -549,7 +544,7 @@ func TestAgentRecordThenCrash(t *testing.T) {
 	// 울리고 기록 전에 죽었다면(기록 없음) 다음 실행은 다시 운다 - 최소 한 번.
 	st := r.state()
 	st.Rang = []rangRecord{}
-	if err := saveAgentState(r.stateDir(), agentTestServer, st); err != nil {
+	if err := saveAgentState(r.stateH(), agentTestServer, st); err != nil {
 		t.Fatal(err)
 	}
 	r.f.setAttempts(a1)
@@ -601,7 +596,7 @@ func TestAgentUnreportedCap(t *testing.T) {
 				yes++
 			}
 		}
-		return yes == 3
+		return yes >= 3 // 밀린 셋이 보고되면 곧 나머지도 울려 보고될 수 있다
 	})
 	c.write(planText)
 	waitFor(t, 5*time.Second, "나머지 울림", func() bool { return len(s.lines()) == 5 })
@@ -631,7 +626,7 @@ func TestAgentGoneConfirmed(t *testing.T) {
 		}
 		r.f.noteFn = func(id int64) *fakeReply {
 			if id == 200 { // 알림은 있고 그 시도는 내 것이 아니다
-				return jsonReply(http.StatusOK, map[string]any{"id": 200, "kind": "comment"})
+				return jsonReply(http.StatusOK, map[string]any{"notification": map[string]any{"id": 200, "kind": "comment"}})
 			}
 			return fdErrReply(http.StatusNotFound, "not_found", nil) // 알림이 사라졌다
 		}
@@ -762,6 +757,7 @@ func TestAgentStaleRegistration(t *testing.T) {
 // resync 는 미확인 맞추기만 깨운다 - 시도 회수 · 울림은 없다(미확인 목록에 원장 알림이 있어도).
 func TestAgentResyncRingsNothing(t *testing.T) {
 	r := newAgentRig(t)
+	r.k.Rescan = time.Hour // 유효한 PUT 마다 회수가 깨므로 주기 PUT 을 멈춰 resync 만 잰다
 	s := r.sock("a.sock")
 	r.register("cc-a", "sess-a", s)
 	r.f.set(func() {
@@ -783,26 +779,44 @@ func TestAgentResyncRingsNothing(t *testing.T) {
 	}
 }
 
-// 지운 카드(마지막 자식)의 알림은 스트림이 다시 내도(초기 재생 · 깨움) 시도 목록에 없으면 안 울린다. 다시 붙을 때 회수는 첫 쪽부터다.
+// 지운 카드(마지막 자식)의 알림은 스트림이 다시 내도(초기 재생 · 깨움) 시도 목록에 없으면 안 울린다. 시도 목록이 실제로 낸 시도는 한 번
+// 울고, 같은 임대로 다시 내면(보고를 받고도 서버가 아직 낸다) 안 울리고 보고만 하며, 카드를 지운 뒤 다시 붙어 스트림이 그 알림을 다시 내도
+// 울림은 그대로 하나다. 다시 붙을 때 회수는 첫 쪽부터다. 「없음」은 시간이 아니라 시도 루프의 다음 바퀴 신호(settle)로 잰다.
 func TestAgentDeletedLastCardNoRering(t *testing.T) {
 	r := newAgentRig(t)
 	s := r.sock("a.sock")
 	r.register("cc-a", "sess-a", s)
+	r.f.setAttempts(testAttempt(1, 4, "sess-a", "cc-a", "card"))
 	r.f.set(func() {
 		r.f.readyFn = func(n int, last string) string {
 			return readyText(model.DeviceStreamV, 4, 20) + notifyText(3, model.RingLedger) + notifyText(4, model.RingLedger)
 		}
+		r.f.reportFn = func(_ int, rep fakeReport) *fakeReply { // 받았다고 답하지만 시도는 계속 낸다(같은 임대)
+			var res model.AttemptReportResults
+			for _, it := range rep.Body.Attempts {
+				res.Results = append(res.Results, model.AttemptReportResult{ID: it.ID, Result: model.ReportUnchanged})
+			}
+			return jsonReply(http.StatusOK, res)
+		}
 	})
 	r.start()
 	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 3*time.Second, "첫 회수", func() bool { return r.f.fetchCount() >= 1 })
+	waitFor(t, 5*time.Second, "실제 시도의 울림 · 보고", func() bool { return len(s.lines()) == 1 && len(r.f.reportsCopy()) >= 1 })
+	n := len(r.f.reportsCopy())
+	r.settle(c)
+	r.settle(c)
+	if got := len(s.lines()); got != 1 || len(r.f.reportsCopy()) <= n {
+		t.Fatalf("같은 임대로 다시 낸 시도: 받은 줄 %d · 보고 %d → %d - 안 울리고(한 줄) 다시 보고만 해야 한다", got, n, len(r.f.reportsCopy()))
+	}
+	r.f.setAttempts() // 카드를 지웠다 - 시도 목록에서 빠진다
 	c.write(notifyText(5, model.RingLedger))
-	waitFor(t, 3*time.Second, "깨움 뒤 회수", func() bool { return r.f.fetchCount() >= 2 })
-	n := r.f.fetchCount()
+	r.settle(c)
 	c.close()
-	r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 3*time.Second, "다시 붙은 뒤 회수", func() bool { return r.f.fetchCount() > n })
-	hold(t, 200*time.Millisecond, "지운 카드는 안 울린다", func() bool { return len(s.lines()) == 0 && len(r.f.reportsCopy()) == 0 })
+	c2 := r.f.nextConn(t, 5*time.Second)
+	r.settle(c2)
+	if got := len(s.lines()); got != 1 {
+		t.Fatalf("지운 카드를 스트림이 다시 낸 뒤 받은 줄 %d - 처음 한 줄 그대로여야 한다: %q", got, s.heads(t))
+	}
 	for _, q := range r.f.fetchesCopy() {
 		if q.Get("after") != "0" {
 			t.Fatalf("회수가 첫 쪽부터가 아니다: %v", q)
@@ -978,18 +992,32 @@ func TestAgentPendingWriteCancel(t *testing.T) {
 	})
 }
 
-// 카드 20장 · 시도 20: 받은 줄이 20건 각각을 #번호(요약 줄) 또는 카드(낱줄)로 정확히 한 번 지목하고, 보고는 시도 20 모두 delivered 다.
+// 카드 20장 · 시도 20: 받은 줄(실제 소켓에 쓴 글)이 20건 각각을 정확히 한 번 지목하고, 줄마다 번호 · 프로젝트 · 카드가 그 시도의 것과
+// 맞는다 - 요약 줄은 「#<알림> 댓글 <p>/<카드>」(좌표를 못 실으면 「#<알림> 댓글」), 낱줄은 「댓글 <카드> (프로젝트 <p>)」(좌표를 못 실으면
+// 「#<알림>」을 남긴다). 제품이 받는 대문자 · 81~100자 카드 id 는 그대로 싣는다. 보고는 시도 20 모두 delivered 다.
 func TestAgentBacklog20Named(t *testing.T) {
 	r := newAgentRig(t)
 	s := r.sock("a.sock")
 	r.register("cc-a", "sess-a", s)
+	long := "card-05-" + strings.Repeat("x", 82) // 90자 - 제품은 100자까지 받는다
+	cards := map[int64]string{3: "Card-03-UPPER", 5: long, 7: "bad card 07", 17: "bad card 17", 18: "CARD-18"}
+	projects := map[int64]string{9: "Proj X", 19: "Proj 19"}
+	byNote := map[int64]model.DeviceAttempt{}
 	var as []model.DeviceAttempt
 	for i := int64(1); i <= 20; i++ {
-		a := testAttempt(i, 500+i, "sess-a", "cc-a", fmt.Sprintf("card-%02d", i))
+		card := fmt.Sprintf("card-%02d", i)
+		if c, ok := cards[i]; ok {
+			card = c
+		}
+		a := testAttempt(i, 500+i, "sess-a", "cc-a", card)
+		if p, ok := projects[i]; ok {
+			a.Project = p
+		}
 		if i <= 14 {
 			a.AgeS = 1000 // 오래된 것 14 - 요약 몫
 		}
 		as = append(as, a)
+		byNote[a.Notification] = a
 	}
 	r.f.setAttempts(as...)
 	r.start()
@@ -1003,24 +1031,59 @@ func TestAgentBacklog20Named(t *testing.T) {
 	if len(heads) != 6 {
 		t.Fatalf("받은 줄 %d, 요약 하나 + 낱줄 다섯이어야 한다: %q", len(heads), heads)
 	}
+	shown := func(a model.DeviceAttempt) bool {
+		return !strings.Contains(a.Item, " ") && !strings.Contains(a.Project, " ")
+	}
 	named := map[int64]int{}
-	noteRe, cardRe := regexp.MustCompile(`#(\d+)`), regexp.MustCompile(`card-(\d+)`)
+	const plain, sumHead = "[fd 보드 알림] 보드에 변경 있음: ", "[fd 보드 알림] 기다리던 보드 알림 "
 	for _, h := range heads {
-		if strings.HasPrefix(h, "[fd 보드 알림] 기다리던 보드 알림 ") {
-			for _, m := range noteRe.FindAllStringSubmatch(h, -1) {
-				n, _ := strconv.ParseInt(m[1], 10, 64)
-				named[n-500]++
+		if rest, ok := strings.CutPrefix(h, sumHead); ok {
+			_, items, _ := strings.Cut(rest, "건: ")
+			for _, it := range strings.Split(items, ", ") {
+				var n int64
+				if _, err := fmt.Sscanf(it, "#%d", &n); err != nil {
+					t.Fatalf("요약 항목 %q 에 #번호가 없다", it)
+				}
+				a, ok := byNote[n]
+				if !ok {
+					t.Fatalf("요약 항목 %q 의 번호가 시도에 없다", it)
+				}
+				want := fmt.Sprintf("#%d 댓글", n)
+				if shown(a) {
+					want += " " + a.Project + "/" + a.Item
+				}
+				if it != want {
+					t.Fatalf("요약 항목 = %q, 시도 %d(프로젝트 %q · 카드 %q)의 것은 %q 여야 한다", it, a.ID, a.Project, a.Item, want)
+				}
+				named[n]++
 			}
 			continue
 		}
-		for _, m := range cardRe.FindAllStringSubmatch(h, -1) {
-			n, _ := strconv.ParseInt(m[1], 10, 64)
-			named[n]++
+		var a model.DeviceAttempt
+		for _, c := range byNote {
+			if want := plain + "댓글 " + c.Item + " (프로젝트 " + c.Project + ")"; shown(c) && h == want ||
+				!shown(c) && strings.Contains(h, fmt.Sprintf("#%d", c.Notification)) {
+				a = c
+			}
 		}
+		if a.ID == 0 {
+			t.Fatalf("낱줄 %q 가 어느 시도도 지목하지 않는다", h)
+		}
+		want := plain + "댓글 " + a.Item + " (프로젝트 " + a.Project + ")"
+		switch {
+		case strings.Contains(a.Item, " "):
+			want = fmt.Sprintf("%s댓글 #%d (프로젝트 %s)", plain, a.Notification, a.Project)
+		case !shown(a):
+			want = fmt.Sprintf("%s댓글 %s #%d", plain, a.Item, a.Notification)
+		}
+		if h != want {
+			t.Fatalf("낱줄 = %q, 시도 %d(프로젝트 %q · 카드 %q)의 것은 %q 여야 한다", h, a.ID, a.Project, a.Item, want)
+		}
+		named[a.Notification]++
 	}
 	for i := int64(1); i <= 20; i++ {
-		if named[i] != 1 {
-			t.Fatalf("시도 %d 가 받은 줄에서 %d 번 지목됐다, 한 번이어야 한다: %q", i, named[i], heads)
+		if named[500+i] != 1 {
+			t.Fatalf("시도 %d 가 받은 줄에서 %d 번 지목됐다, 한 번이어야 한다: %q", i, named[500+i], heads)
 		}
 	}
 }

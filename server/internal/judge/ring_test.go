@@ -1,12 +1,14 @@
 package judge
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -250,41 +252,110 @@ func TestCheckSessionsPut(t *testing.T) {
 	if r := CheckSessionsPut(full); r != nil {
 		t.Errorf("상한 %d 개를 거절했다: %v", model.DeviceSessionsMax, r)
 	}
+	// 세션 하나가 까닭인 거절은 error.current 에 그 세션들(요청 순서 · 겹침 없이)을 짚고, 목록 전체의 꼴은 짚지 않는다(아래 표의 named).
+	two := func(r *model.DeviceSessionsPut) {
+		r.Sessions = append(r.Sessions, model.DeviceSessionObs{ID: "s2", Reg: "0123456789abcdef", Obs: 1},
+			model.DeviceSessionObs{ID: "s3", Reg: "0123456789abcdef", Obs: 1})
+	}
 	for _, c := range []struct {
-		name string
-		mod  func(*model.DeviceSessionsPut)
-		code string
+		name  string
+		mod   func(*model.DeviceSessionsPut)
+		code  string
+		named []string
 	}{
-		{"agent 꼴", func(r *model.DeviceSessionsPut) { r.Agent = "A" + agentA[1:] }, model.CodeBadSessions},
-		{"run 꼴", func(r *model.DeviceSessionsPut) { r.Run = run1[:31] }, model.CodeBadSessions},
-		{"gen 음수", func(r *model.DeviceSessionsPut) { r.Gen = -1 }, model.CodeBadSessions},
-		{"차지에 prev 없음", func(r *model.DeviceSessionsPut) { r.PrevGen = nil }, model.CodeBadSessions},
-		{"차지에 prev 음수", func(r *model.DeviceSessionsPut) { r.PrevGen = ptr(int64(-1)) }, model.CodeBadSessions},
-		{"유지에 prev", func(r *model.DeviceSessionsPut) { r.Gen = 2 }, model.CodeBadSessions},
-		{"seq 0", func(r *model.DeviceSessionsPut) { r.Seq = 0 }, model.CodeBadSessions},
-		{"sessions null", func(r *model.DeviceSessionsPut) { r.Sessions = nil }, model.CodeBadSessions},
-		{"65개", func(r *model.DeviceSessionsPut) { r.Sessions = many.Sessions }, model.CodeTooManySessions},
-		{"id 꼴", func(r *model.DeviceSessionsPut) { r.Sessions[0].ID = "-s" }, model.CodeBadSessions},
-		{"id 겹침", func(r *model.DeviceSessionsPut) { r.Sessions = append(r.Sessions, r.Sessions[0]) }, model.CodeBadSessions},
-		{"reg 꼴", func(r *model.DeviceSessionsPut) { r.Sessions[0].Reg = "0123" }, model.CodeBadSessions},
-		{"obs 0", func(r *model.DeviceSessionsPut) { r.Sessions[0].Obs = 0 }, model.CodeBadSessions},
+		{"agent 꼴", func(r *model.DeviceSessionsPut) { r.Agent = "A" + agentA[1:] }, model.CodeBadSessions, nil},
+		{"세션 둘의 꼴 - 둘 다 짚는다", func(r *model.DeviceSessionsPut) {
+			two(r)
+			r.Sessions[1].Obs, r.Sessions[2].Reg = 0, "x"
+		}, model.CodeBadSessions, []string{"s2", "s3"}},
+		{"겹친 id 는 한 번", func(r *model.DeviceSessionsPut) {
+			two(r)
+			r.Sessions[2].ID = "s2"
+		}, model.CodeBadSessions, []string{"s2"}},
+		{"긴 id 는 잘라 짚는다", func(r *model.DeviceSessionsPut) { r.Sessions[0].ID = strings.Repeat("가", 200) }, model.CodeBadSessions,
+			[]string{SessionRef(strings.Repeat("가", 200))}},
+		{"run 꼴", func(r *model.DeviceSessionsPut) { r.Run = run1[:31] }, model.CodeBadSessions, nil},
+		{"gen 음수", func(r *model.DeviceSessionsPut) { r.Gen = -1 }, model.CodeBadSessions, nil},
+		{"차지에 prev 없음", func(r *model.DeviceSessionsPut) { r.PrevGen = nil }, model.CodeBadSessions, nil},
+		{"차지에 prev 음수", func(r *model.DeviceSessionsPut) { r.PrevGen = ptr(int64(-1)) }, model.CodeBadSessions, nil},
+		{"유지에 prev", func(r *model.DeviceSessionsPut) { r.Gen = 2 }, model.CodeBadSessions, nil},
+		{"seq 0", func(r *model.DeviceSessionsPut) { r.Seq = 0 }, model.CodeBadSessions, nil},
+		{"sessions null", func(r *model.DeviceSessionsPut) { r.Sessions = nil }, model.CodeBadSessions, nil},
+		{"65개", func(r *model.DeviceSessionsPut) { r.Sessions = many.Sessions }, model.CodeTooManySessions, nil},
+		{"id 꼴", func(r *model.DeviceSessionsPut) { r.Sessions[0].ID = "-s" }, model.CodeBadSessions, []string{"-s"}},
+		{"id 겹침", func(r *model.DeviceSessionsPut) { r.Sessions = append(r.Sessions, r.Sessions[0]) }, model.CodeBadSessions, []string{"s1"}},
+		{"reg 꼴", func(r *model.DeviceSessionsPut) { r.Sessions[0].Reg = "0123" }, model.CodeBadSessions, []string{"s1"}},
+		{"obs 0", func(r *model.DeviceSessionsPut) { r.Sessions[0].Obs = 0 }, model.CodeBadSessions, []string{"s1"}},
 		{"launch_rel 꼴", func(r *model.DeviceSessionsPut) { r.Sessions[0].LaunchRel = model.OptString{Set: true, V: "../x"} },
-			model.CodeBadSessions},
+			model.CodeBadSessions, []string{"s1"}},
 	} {
 		req := ok()
 		c.mod(&req)
 		r := CheckSessionsPut(req)
 		if r == nil || r.Code != c.code {
 			t.Errorf("%s: %v, 기대 %s", c.name, r, c.code)
+			continue
 		}
+		switch d, ok := r.Current.(model.SessionsDetail); {
+		case c.named == nil && r.Current != nil:
+			t.Errorf("%s: 목록 전체의 거절이 세션을 짚었다 %v", c.name, r.Current)
+		case c.named != nil && (!ok || !slices.Equal(d.Sessions, c.named)):
+			t.Errorf("%s: 짚은 세션 %v, 기대 %q", c.name, r.Current, c.named)
+		}
+	}
+}
+
+// 세션 권한 거절(403 session_forbidden)은 짚은 세션을 요청 순서대로 한 번씩, SessionRef 꼴로 싣는다.
+func TestSessionForbiddenRefusal(t *testing.T) {
+	long := strings.Repeat("s", SessionRefMax+10)
+	r := SessionForbiddenRefusal([]string{"s2", "s1", "s2", long})
+	if r == nil || r.Code != model.CodeSessionForbidden {
+		t.Fatalf("거절 %v", r)
+	}
+	d, ok := r.Current.(model.SessionsDetail)
+	if want := []string{"s2", "s1", SessionRef(long)}; !ok || !slices.Equal(d.Sessions, want) {
+		t.Fatalf("짚은 세션 %v, 기대 %q", r.Current, want)
+	}
+}
+
+// reportStamp 는 보고 시험의 알림 난 때다(원장 표기 model.StampLayout 그대로).
+const reportStamp = "2026-12-01T12:00:00.000000Z"
+
+// SessionRef 는 세션 id 를 거절 본문에 실을 꼴로 바꾼다: 세션 id 꼴 안의 값은 그대로, 깨진 UTF-8 은 JSON 이 하듯 바이트마다 U+FFFD,
+// SessionRefMax 바이트를 넘으면 글자 경계에서 자른다 - 잘린 값은 세션 id 꼴의 상한(128)보다 길어 맞는 id 와 겹치지 않는다.
+func TestSessionRef(t *testing.T) {
+	valid := strings.Repeat("a", 128)
+	long := strings.Repeat("가", 200) // 600 바이트
+	for _, c := range []struct{ in, want string }{
+		{"s1", "s1"},
+		{valid, valid},
+		{"a\xffb\xfe", "a\ufffdb\ufffd"},
+		{long, strings.Repeat("가", SessionRefMax/3)},
+	} {
+		got := SessionRef(c.in)
+		if got != c.want {
+			t.Errorf("SessionRef(%q) = %q, 기대 %q", c.in, got, c.want)
+		}
+		if len(got) > SessionRefMax || !utf8.ValidString(got) {
+			t.Errorf("SessionRef(%q) = %d 바이트 · 유효 UTF-8 %v", c.in, len(got), utf8.ValidString(got))
+		}
+	}
+	// JSON 을 거쳐도 같은 값이다(서버가 해석한 글 = 기기가 보낸 글의 JSON 꼴) - 기기는 제 id 에 SessionRef 를 씌워 맞댄다.
+	b, _ := json.Marshal("a\xffb")
+	var back string
+	if err := json.Unmarshal(b, &back); err != nil || SessionRef(back) != SessionRef("a\xffb") {
+		t.Errorf("JSON 을 거친 값 %q, SessionRef %q", back, SessionRef("a\xffb"))
+	}
+	if r := SessionRef(long); len(r) <= 128 {
+		t.Errorf("잘린 값이 세션 id 꼴의 상한(128) 안이다: %d 바이트", len(r))
 	}
 }
 
 func TestCheckAttemptReport(t *testing.T) {
 	ok := func() model.AttemptReport {
 		return model.AttemptReport{Agent: agentA, Gen: 1, Attempts: []model.AttemptReportItem{
-			{ID: 1, Gen: 1, Lease: 1, Outcome: model.OutcomeDelivered},
-			{ID: 2, Gen: 1, Lease: 2, Outcome: model.OutcomeFailed, Why: model.WhyDeadRefused},
+			{ID: 1, Gen: 1, Lease: 1, CreatedAt: reportStamp, Round: 1, Session: "s1", Outcome: model.OutcomeDelivered},
+			{ID: 2, Gen: 1, Lease: 2, CreatedAt: reportStamp, Round: 2, Session: "s2", Outcome: model.OutcomeFailed, Why: model.WhyDeadRefused},
 		}}
 	}
 	if r := CheckAttemptReport(ok()); r != nil {
@@ -295,7 +366,8 @@ func TestCheckAttemptReport(t *testing.T) {
 	}
 	var many []model.AttemptReportItem
 	for i := range model.AttemptReportMax + 1 {
-		many = append(many, model.AttemptReportItem{ID: int64(i + 1), Gen: 1, Lease: 1, Outcome: model.OutcomeDelivered})
+		many = append(many, model.AttemptReportItem{ID: int64(i + 1), Gen: 1, Lease: 1, CreatedAt: reportStamp, Round: 1, Session: "s1",
+			Outcome: model.OutcomeDelivered})
 	}
 	for _, c := range []struct {
 		name string
@@ -309,6 +381,12 @@ func TestCheckAttemptReport(t *testing.T) {
 		{"id 0", func(r *model.AttemptReport) { r.Attempts[0].ID = 0 }, model.CodeBadReport},
 		{"항목 gen 0", func(r *model.AttemptReport) { r.Attempts[0].Gen = 0 }, model.CodeBadReport},
 		{"lease 0", func(r *model.AttemptReport) { r.Attempts[0].Lease = 0 }, model.CodeBadReport},
+		{"created_at 없음", func(r *model.AttemptReport) { r.Attempts[1].CreatedAt = "" }, model.CodeBadReport},
+		{"created_at 소수 3자리", func(r *model.AttemptReport) { r.Attempts[0].CreatedAt = "2026-12-01T12:00:00.000Z" }, model.CodeBadReport},
+		{"created_at 시 한 자리", func(r *model.AttemptReport) { r.Attempts[0].CreatedAt = "2026-12-01T9:00:00.000000Z" }, model.CodeBadReport},
+		{"created_at 시간대", func(r *model.AttemptReport) { r.Attempts[0].CreatedAt = "2026-12-01T12:00:00.000000+09:00" }, model.CodeBadReport},
+		{"round 0", func(r *model.AttemptReport) { r.Attempts[1].Round = 0 }, model.CodeBadReport},
+		{"session 빔", func(r *model.AttemptReport) { r.Attempts[1].Session = "" }, model.CodeBadReport},
 		{"expired 보고", settle(model.OutcomeExpired, model.WhyLease), model.CodeBadReport},
 		{"skipped 보고", settle(model.OutcomeSkipped, model.WhyActor), model.CodeBadReport},
 		{"delivered 에 까닭", func(r *model.AttemptReport) { r.Attempts[0].Why = model.WhyTimeout }, model.CodeBadWhy},
@@ -330,10 +408,19 @@ func TestCheckAttemptReport(t *testing.T) {
 }
 
 func TestAttemptTransition(t *testing.T) {
+	key := AttemptKey{CreatedAt: reportStamp, Round: 2, Session: "s1"}
 	item := func(gen, lease int64, outcome string) model.AttemptReportItem {
-		return model.AttemptReportItem{ID: 1, Gen: gen, Lease: lease, Outcome: outcome}
+		return model.AttemptReportItem{ID: 1, Gen: gen, Lease: lease, CreatedAt: key.CreatedAt, Round: key.Round, Session: key.Session,
+			Outcome: outcome}
 	}
-	cur := func(outcome string) AttemptLease { return AttemptLease{HolderGen: 3, Lease: 2, Outcome: outcome} }
+	cur := func(outcome string) AttemptLease {
+		return AttemptLease{HolderGen: 3, Lease: 2, Key: key, Outcome: outcome}
+	}
+	rekey := func(f func(*model.AttemptReportItem)) model.AttemptReportItem {
+		it := item(3, 2, model.OutcomeDelivered)
+		f(&it)
+		return it
+	}
 	for _, c := range []struct {
 		name string
 		cur  AttemptLease
@@ -343,6 +430,11 @@ func TestAttemptTransition(t *testing.T) {
 		{"stale gen", cur(""), item(2, 2, model.OutcomeDelivered), TransitionStale},
 		{"stale lease", cur(""), item(3, 1, model.OutcomeDelivered), TransitionStale},
 		{"stale 는 끝난 행에도", cur(model.OutcomeDelivered), item(3, 3, model.OutcomeFailed), TransitionStale},
+		// 임대(gen, lease)가 맞아도 논리 키가 다르면 다른 시도다(덤프 복원 뒤 번호 재사용) - 칸마다 따로 잰다.
+		{"stale 난 때", cur(""), rekey(func(i *model.AttemptReportItem) { i.CreatedAt = "2026-12-01T12:00:00.000001Z" }), TransitionStale},
+		{"stale 회차", cur(""), rekey(func(i *model.AttemptReportItem) { i.Round = 1 }), TransitionStale},
+		{"stale 세션", cur(""), rekey(func(i *model.AttemptReportItem) { i.Session = "s2" }), TransitionStale},
+		{"논리 키 다름은 상충보다 먼저", cur(model.OutcomeFailed), rekey(func(i *model.AttemptReportItem) { i.Round = 1 }), TransitionStale},
 		{"planned → delivered", cur(""), item(3, 2, model.OutcomeDelivered), TransitionSettled},
 		{"planned → failed", cur(""), item(3, 2, model.OutcomeFailed), TransitionSettled},
 		{"expired 늦은 보고 받음", cur(model.OutcomeExpired), item(3, 2, model.OutcomeUnknown), TransitionSettled},
@@ -402,7 +494,7 @@ func TestJudgeReport(t *testing.T) {
 	dev := auth.Principal{Kind: auth.KindDevice, AccountID: "a", MachineID: "m"}
 	row := func(machine, account string, gen, lease int64, outcome string) ReportedRow {
 		return ReportedRow{ReportedAttempt: ReportedAttempt{Found: true, Notification: 7, Account: account, Machine: machine},
-			Lease: AttemptLease{HolderGen: gen, Lease: lease, Outcome: outcome}}
+			Lease: AttemptLease{HolderGen: gen, Lease: lease, Key: AttemptKey{CreatedAt: reportStamp, Round: 1, Session: "s1"}, Outcome: outcome}}
 	}
 	rows := map[int64]ReportedRow{
 		1: row("m", "a", 3, 1, ""), 2: row("m", "a", 3, 1, model.OutcomeDelivered), 3: row("m", "a", 3, 2, ""),
@@ -414,8 +506,17 @@ func TestJudgeReport(t *testing.T) {
 			Holder: &DeviceReportRow{Agent: agentA, Run: run1, Gen: 3}}
 	}
 	it := func(id, lease int64, outcome string) model.AttemptReportItem {
-		return model.AttemptReportItem{ID: id, Gen: 3, Lease: lease, Outcome: outcome}
+		return model.AttemptReportItem{ID: id, Gen: 3, Lease: lease, CreatedAt: reportStamp, Round: 1, Session: "s1", Outcome: outcome}
 	}
+	t.Run("논리 키가 다른 항목은 stale - 같은 묶음의 유효 항목은 적는다", func(t *testing.T) {
+		other := it(6, 1, model.OutcomeDelivered)
+		other.CreatedAt = "2026-12-02T12:00:00.000000Z"
+		v := JudgeReport(in(it(1, 1, model.OutcomeDelivered), other))
+		want := []model.AttemptReportResult{{ID: 1, Result: model.ReportSettled}, {ID: 6, Result: model.ReportStale}}
+		if v.NotFound || v.Refusal != nil || !slices.Equal(v.Results, want) || len(v.Settle) != 1 || v.Settle[0].ID != 1 {
+			t.Fatalf("판정 %+v, 기대 결과 %v · 적을 항목 1", v, want)
+		}
+	})
 	t.Run("유효 항목만", func(t *testing.T) {
 		v := JudgeReport(in(it(1, 1, model.OutcomeDelivered), it(2, 1, model.OutcomeDelivered), it(3, 1, model.OutcomeFailed),
 			it(6, 1, model.OutcomeUnknown)))

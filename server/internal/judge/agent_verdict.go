@@ -126,6 +126,14 @@ func AgentVerdict(status int, code, bodyKind string, retryAfter bool, hz AgentHe
 	return AgentBackoff
 }
 
+// AgentOutcomeUnknown 은 상태를 받은 기기 API 쓰기 응답이 「결과 불명」인가다 - 참이면 서버(앱)가 그 요청을 적용했는지 모르니 같은 본문 ·
+// 같은 멱등 키로 다시 보낸다(서버가 같은 결과로 재생한다). 순수 함수다. 앞단(프록시 · 게이트웨이)이 낸 5xx 만 불명이다. fd 오류 꼴은 앱이
+// 내린 판정(쓰기 0)이라 5xx 라도 확정이고, 2xx · 4xx 도 확정이다 - 다음 요청은 지금 상태로 새로 짓는다. 상태를 못 받은 것(끊김 · 기한)은
+// 부르는 쪽이 이미 불명으로 안다.
+func AgentOutcomeUnknown(status int, bodyKind string) bool {
+	return status >= 500 && bodyKind != BodyFdError
+}
+
 // 백오프 · 무바이트 상수.
 const (
 	AgentFirstRetry     = 2 * time.Second  // 첫 ready 전의 retry(서버 ready 의 retry_ms 가 오면 그것)

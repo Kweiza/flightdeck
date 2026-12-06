@@ -416,6 +416,13 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Pri
 			fmtTime(now), nullStr(who.AccountID), machineID); err != nil {
 			return fmt.Errorf("기기 철회 실패: %w", err)
 		}
+		// 그 기기에 planned 가 걸린 계정은 커밋 뒤 계획을 다시 잰다 - 철회한 기기는 후보 경계 밖이라 그 planned 를 곧바로 끝내고 다음 칸으로
+		// 간다(임대 기한까지 기다리지 않는다).
+		accts, err := t.plannedAccountsOn(machineID)
+		if err != nil {
+			return err
+		}
+		t.planAccounts(accts)
 		r.Changed = true
 		t.LogEvent("machine.revoke", "", "", map[string]any{"machine_id": machineID, "account_id": account.String, "by": who.AccountID})
 		return nil

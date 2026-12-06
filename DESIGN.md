@@ -685,7 +685,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     고른 세션 · 그 기기(FK 없는 기록 칸 - `actor_session` 과 같은 규율) · 고른 때 · 임대(`lease` 번호 · `holder_gen` = 낸 때 그 기기의 점유 세대 ·
     `leased_at` · `expires_at` = 낸 때 + 90초) · 끝값 `outcome`(NULL 이 planned, 끝값은 delivered · unknown · failed · expired · skipped) · 까닭
     `why` · `settled_at`(끝값과 짝 CHECK). (알림, 계정, 회차, 세션)은 한 번이다(UNIQUE) - 같은 회차에 같은 세션을 다시 울리면 새 행이 아니라
-    같은 id 를 다시 임대한다(lease + 1 · 지금 세대 · 새 기한 · 끝값 비움). 시도는 대상 CASCADE 로만 지워진다. `settled_at` 은 서버가 끝값을
+    같은 id 를 다시 임대한다(lease + 1 · 지금 세대 · 새 기한 · 그때 고른 칸 · 끝값 비움). 시도는 대상 CASCADE 로만 지워진다. `settled_at` 은 서버가 끝값을
     정한 서버 시각이다(delivered · unknown · failed 는 보고를 받아들인 때, expired 는 계획 · PUT Tx 가 끝낸 때, skipped 는 쓴 때). 까닭은
     끝값마다 허용 목록이다(`judge.RingWhy`): failed = dead_no_socket · dead_refused · timeout · stale_registration · not_local · cc_mismatch,
     unknown = write_timeout · write_broken, expired = lease · withdrawn · lapsed · superseded · closed, skipped = actor, delivered = 없음.
@@ -693,7 +693,8 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     `judge.AttemptTransition` 하나다: planned 는 보고 (gen, lease) = 행이면 그 끝값, 서버가 기한 → lease · 목록에서 빠짐 → withdrawn · 관측
     120초 넘음 → lapsed · 점유 바뀜 → superseded(PUT Tx) · 대상 닫힘 → closed 로 끝낸다. expired 는 같은 임대의 늦은 보고를 받는다.
     failed · delivered · unknown · skipped 에 같은 임대의 같은 끝값은 unchanged, 다른 끝값은 409 `attempt_settled`(묶음 전부 0행)다. 보고
-    (gen, lease) 가 행의 지금 (holder_gen, lease) 와 다르면 그 항목만 stale(쓰기 0 - 옛 세대 · 옛 임대는 새 임대를 못 바꾼다). **409 는 두
+    (gen, lease) 가 행의 지금 (holder_gen, lease) 와 다르면 그 항목만 stale(쓰기 0 - 옛 세대 · 옛 임대는 새 임대를 못 바꾼다)이고, 임대가 같아도 보고의
+    논리 키(알림 created_at · 회차 · 세션)가 행과 다르면 stale 이다(덤프 복원 뒤 번호가 다시 쓰여도 옛 결과가 새 행을 못 닫는다). **409 는 두
     갈래뿐**이다: 요청 (agent, gen) 이 지금 점유가 아님(`agent_superseded`)과 같은 임대의 상충 끝값(`attempt_settled`). 이미 낸 다음 칸 시도는
     거두지 않는다(울렸을 수 있다). 소켓 받는 쪽이 시도 키를 안 보므로 인계 · 충돌 경계의 정확히 한 번은 약속하지 않는다 - 최소 한 번에
     같은 상태 폴더의 로컬 기록이 중복을 지운다.
@@ -701,22 +702,26 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     서버 시계로 고른다. 기기 시계는 서버로 안 간다(fd agent 는 `expires_in_ms` · `age_s` 와 자기 단조 시계만 쓴다). 상수: 임대 90초 · 생존
     120초 · 다시 울림 15분 · 회차 3(첫 울림 포함 - 같은 회차의 재임대 · 다음 칸은 안 센다) · 창 24시간 · 소진 lease 10 · 쉼 15분. 살아 있음 =
     세션 목록에 있음 ∧ 지금 − observed_at ≤ 120초 ∧ 후보 경계 안(세션 계정 = 대상 계정 · 기기 안 철회 · 세션 done 아님). 캐시 재전송은
-    observed_at 을 안 올리므로 생존을 못 늘린다. 한 쌍은 위에서부터 판정한다: 대상이 닫혔으면 planned 전부 closed 로 끝 → planned 마다 기한 ·
+    observed_at 을 안 올리므로 생존을 못 늘린다. 후보는 서버 시계로 살아 있는 세션을 먼저 거른 뒤 상한 · 직접 키 우선을
+    적용한다(관측이 끊긴 직접 키는 같은 (기계, cc) 의 보조 키를 가리지 않고 상한에도 안 센다 - planned 시도의 세션이 후보에 없으면 그 세션의
+    목록 · 경계 · 관측을 따로 읽어 lapsed · withdrawn 을 가른다). 한 쌍은 위에서부터 판정한다: 대상이 닫혔으면 planned 전부 closed 로 끝 → planned 마다 기한 ·
     목록에서 빠짐 · 생존 끊김이면 끝냄 → 마지막 회차에 delivered · unknown 이 있으면 회차 끝이고, 다음 회차는 그 가운데 **가장 이른
     settled_at + 15분**(앞선 failed 는 기준이 아니다)이며 회차 3 이거나 그때가 알림 + 24시간 이후면 타이머 없이 끝 → planned 가 남았으면 그
     기한 · 그 세션 생존 끝 가운데 이른 때까지 기다림 → skipped 가 있으면 끝 → 그 밖은 그 회차에서 칸을 고른다. 칸 고르기는 둘째 회차부터
     창(알림 + 24시간) 안에서만이고 **첫 회차는 창이 없다**: 칸 순으로 새것(살아 있고 그 회차에 시도 없음)이나 superseded 로 끝난 시도의
     다시가 있는 첫 칸 → 없으면 그 밖 다시(failed · expired 이고 그 뒤 **새 실제 관측**이 있음 - failed 는 끝난 때보다, expired 는 임대를 낸
     때보다 뒤 - 이고 lease < 10 이거나, 첫 회차에서 관측이 끝난 때 + 15분 이후)가 있는 첫 칸 → 없으면 「전달 대기」(타이머 없음 - 세션 목록
-    PUT 의 신호 · 훑기가 깨운다). 고른 칸에서 `actor_session` 을 뺀 세션마다 새 시도(lease 1) 또는 같은 id 재임대이고, 빼고 나서 비면
-    skipped(actor) 한 줄로 끝이다(그 세션이 받는 쪽이라 아래 칸으로 안 간다). 그래서 그 칸 세션을 끄면 failed 즉시 · 기기를 끄면 기한 90초 ·
+    PUT 의 신호 · 훑기가 깨운다). 행동한 세션(`actor_session`)은 후보로 세지 않고, 고른 칸의 후보마다 새 시도(lease 1) 또는 같은 id
+    재임대다. 그 회차에 실제 수신자를 고른 적 없는 칸에 살아 있는 세션이 행동한 세션뿐이면 그 칸이 골리고 skipped(actor) 한 줄로 끝이다(그
+    세션이 받는 쪽이라 아래 칸으로 안 간다). 그 칸의 실제 수신자가 실패 · 만료한 뒤 행동한 세션만 남았으면 그 칸은 지나가 아래 칸을 고른다. 그래서 그 칸 세션을 끄면 failed 즉시 · 기기를 끄면 기한 90초 ·
     관측이 끊기면 observed_at + 120초 가운데 먼저 오는 때에 아래 칸으로 간다. 첫 회차의 소진은 속도 제한일 뿐 포기가 아니다 - 쉼 뒤의 새
     실제 관측마다 같은 id 를 하나씩 다시 내 첫 전달이 창 · 소진으로 버려지지 않는다. 사다리는 `judge.DoorbellLadder` 하나이고 재료는 카드
     상세의 「알림이 갈 칸」과 같다(카드 세션 열쇠 · 갈래 재료 - 못 읽으면 ① · ⑤ 만). 다른 것은 후보 하나다: 받는 곳 행(소켓) 대신 받는
     계정의 기기 세션 관측이 후보를 세우고, 범위는 계정 · 기기 경계 안에서 카드 프로젝트 · 그 루트 · 카드 직접 키(띄운 · 만든 · 선점 세션) ·
     카드 세션의 정확한 (기계, cc) 의 합이며(다른 프로젝트로 간 같은 세션도 ①), 256 을 넘으면 자르지 않고 오류다
     (`TestPlannerCandidatesMatchCardPreview`). 깨움은 셋이다: 커밋 뒤 계정 계획 신호(`CommitSignal.Plan` - ledger 알림을 쓴 Tx · 끝값을 적은
-    보고 Tx · 차지로 세대가 바뀌었거나 구성원 · 관측이 바뀐 목록 PUT Tx), 메모리 때 더미(PlanNext 의 다음 때 - 한 번 기다리는 상한이 30초라
+    보고 Tx · 차지로 세대가 바뀌었거나 구성원 · 관측이 바뀐 목록 PUT Tx · 그 기기에 planned 가 걸린 계정의 기기 철회 Tx - 계정 끄기는
+    싣지 않는다: 그 기기는 문 앞에서 막혀 관측이 끊기므로 planned 가 늦어도 120초에 끝난다), 메모리 때 더미(PlanNext 의 다음 때 - 한 번 기다리는 상한이 30초라
     서버 시계가 뛰어도 곧 다시 잰다), 5분 훑기(기동 때 한 번, (알림, 계정) 열쇠로 50 쌍씩 끝까지 - 신호를 잃었거나 재기동으로 더미가 빈 것을
     거둔다). 쌍마다 잠금 밖 스냅숏에서 PlanNext → 쓸 행이 없으면 때만 잡고, 있으면 쓰기 Tx 하나에서 전역 잠금 아래 같은 읽기 함수(`…In`)로
     **다시 읽고** 다시 재서 적는다. 계획은 늘 자기 Tx 라 계획 실패가 사람 동작을 되감지 않는다(실패한 쌍은 다음 훑기가 다시 본다). 커밋 뒤
@@ -731,14 +736,16 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     - `PUT /devices/self/sessions` `{agent, run, gen, prev_gen?, seq, sessions:[{id, reg, obs, launch_rel?, attended?}]}` → `{gen, accepted,
       unknown, alive_s: 120, stale, unchanged}`. 앞 단계가 거절하면 뒤를 안 본다: ① 꼴(`judge.CheckSessionsPut` - agent · run 32 hex, gen = 0
       이면 prev_gen ≥ 0 필수 · gen > 0 이면 prev_gen 없음, seq ≥ 1, 64 넘으면 400 `too_many_sessions` - 부분 갈음 없음, 꼴 틀림 · id 겹침 ·
-      obs < 1 은 400 `bad_sessions`) ② 세션마다 `CanActOnSession` - 하나라도 남의 기기 세션이면 403 `session_forbidden`, 전부 0행 ③ 점유
+      obs < 1 은 400 `bad_sessions` - 특정 세션이 까닭이면 `error.current.sessions` 가 그 id 들이다) ② 세션마다 `CanActOnSession` - 같은 계정
+      다른 기기의 세션이 하나라도면 403 `session_forbidden`(전부 0행, `error.current.sessions` 가 그 id 들), 남의 계정 세션은 원장에 없는 세션과
+      같이 `unknown`(있음을 알리지 않는다) ③ 점유
       (`judge.ChargeOccupancy`): gen 0 은 차지다 - 행과 같은 (agent, run) 이면 차지 재생(세대 그대로), 행 없음 → prev_gen + 1, 같은 agent 이고
       prev_gen = 행.gen → 뒤 실행 행.gen + 1, 그 밖(다른 agent · 같은 agent 옛 실행의 늦은 차지)은 행이 120초 안에 보고했으면 409
       `agent_conflict`(`error.current.retry_after_s`) 아니면 넘겨받아 행.gen + 1. 새 세대면 행을 갈고 그 기기의 옛 세대 planned 를
       expired(superseded)로 끝내며 목록을 통째 적용한다(옛 실행의 관측 열쇠는 obs_gen 이 달라 새 관측이 된다). gen > 0 은 (agent, run, gen) 이
       행과 같아야 한다(아니면 409 `agent_superseded`) ④ 번호(같은 세대): seq 가 행보다 작으면 200 `stale: true`(쓰기 0 - reported_at · 관측
       불변), 같고 지문도 같으면 200 `unchanged: true`, 같은데 지문이 다르면 409 `seq_conflict`, 크면 적용 ⑤ 적용: 같은 obs_gen 에서 obs 가
-      되감기면 400 `bad_sessions`, 아니면 reported_at = 지금 · 기기 집합 통째 갈음(빠진 세션의 planned 는 계획이 withdrawn 으로 끝낸다),
+      되감기면 400 `bad_sessions`(`error.current.sessions` 가 그 세션들), 아니면 reported_at = 지금 · 기기 집합 통째 갈음(빠진 세션의 planned 는 계획이 withdrawn 으로 끝낸다),
       세션마다 새 행 · 세대 바뀜 · obs 오름이면 `(obs_gen, obs) = (G, obs)` · observed_at = 지금(**관측 오름**), 같은 열쇠면 그대로(**캐시
       재전송**). 관측 칸은 reg 가 바뀌었거나 새 행이면 요청 값으로 통째(생략 · null → NULL), 같은 reg 면 생략은 있던 값 · null 은 NULL · 값은
       값이다. 원장에 없는 세션 id 는 `unknown` 으로 돌려주고 안 적는다. 응답에 소켓 · 모드 칸은 없다(`TestDeviceAPINoSocketKeys`).
@@ -747,9 +754,10 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
       이 계정 · planned · holder_gen = 지금 세대 · 기한 안 · 대상 열림 · ring_by ledger 인 시도를 id 오름으로 낸다. 항목은 `{id, gen, lease,
       notification, created_at, age_s, round, rung, session, cc, kind, project, item, expires_in_ms}` 이고 created_at · notification · round ·
       session 이 fd agent 로컬 기록의 논리 키다.
-    - `POST /notifications/{id}/delivered` = **시도 결과 보고**(수신 확인이 아니다) `{agent, gen, attempts:[{id, gen, lease, outcome, why}]}` →
+    - `POST /notifications/{id}/delivered` = **시도 결과 보고**(수신 확인이 아니다) `{agent, gen, attempts:[{id, gen, lease, created_at, round,
+      session, outcome, why}]}` →
       `{results:[{id, result: settled|unchanged|stale}]}`. 항목은 1~16, outcome 은 delivered(줄을 끝까지 씀) · unknown(쓰다 끊김) · failed(한
-      바이트도 안 감) 셋이고, 꼴 틀림은 400 `bad_report` · 까닭이 목록 밖은 400 `bad_why` · 같은 id 둘은 400 `dup_attempt` 다. 같은 쓰기 Tx
+      바이트도 안 감) 셋이고, 논리 키(created_at · round · session - GET attempts 가 준 그대로)는 필수다. 꼴 틀림은 400 `bad_report` · 까닭이 목록 밖은 400 `bad_why` · 같은 id 둘은 400 `dup_attempt` 다. 같은 쓰기 Tx
       에서 묶음 전체를 쓰기 **전에** 이 순서로 잰다(`judge.JudgeReport`, 항목의 인가는 순수 `CanReportAttempt` 하나): ① 계정 - 경로 알림이 내
       계정 대상이 아님 · 시도가 그 (알림, 내 계정)의 것이 아님 · 없는 시도는 가르지 않고 404 `not_found` ② 시도의 기기 ≠ 토큰 기기 → 403
       `attempt_forbidden` ③ 요청 (agent, gen) ≠ 지금 점유 → 409 `agent_superseded` ④ 항목마다 전이(위 「시도 원장」) - 상충이 하나라도면 409
@@ -769,15 +777,19 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
     「안 읽힌 것 없음」으로 접지 않는다. 계정 없는 주체는 보낸 사람이 아니라 null 이다.
   - **fd agent**(`cmd/fd/agent.go` · `agent_stream.go` · `agent_files.go` · `doorbell.go`, `fd agent run` 앞에서 돌기 · `fd agent status`):
     원장 초인종을 이 기기의 받는 세션 소켓에 울리는 상주 프로세스다. 상태 폴더(`FD_STATE_DIR`, 없으면 `~/.flightdeck` - 설정 파일 자리)의
-    `agent/lock` 을 파일 잠금으로 잡고(못 잡으면 1), agent id 는 `agent/id`(처음 한 번 128비트 무작위), run id 는 실행마다 무작위다(파일에
-    안 쓴다). 설정의 서버 항목 가운데 그 origin 에 계정 기기 토큰(`fdd_`)이 묶인 것마다 따로 돈다 - 한 서버의 실패가 다른 서버를 안 막고,
+    `agent/lock` 을 파일 잠금으로 잡고(못 잡으면 1), agent id 는 `agent/id`(처음 한 번 128비트 무작위), run id 는 서버 항목의 agent 를 띄울 때마다(토큰
+    교체 포함) 무작위다(파일에 안 쓴다 - 스트림 다시 붙기는 같은 run · 세대를 쓴다). 설정의 서버 항목 가운데 그 origin 에 계정 기기 토큰(`fdd_`)이 묶인 것마다 따로 돈다 - 한 서버의 실패가 다른 서버를 안 막고,
     설정 · 토큰 파일이 바뀌면 바뀐 항목 · 멈춘 항목을 다시 띄운다. 실행 파일이 바뀌면 깨끗이 끝낸다(다시 띄우기는 손이다 - 설치 ·
     SessionStart 배너 · 자동 재기동은 다음 카드). 유닉스 밖에서는 안 돈다(소켓 객체를 못 잰다).
-    - 차지: gen 0 은 그 서버에 대한 실행의 첫 PUT 과 409 `agent_superseded` 뒤에만이다(prev_gen = 상태 파일의 gen, 없으면 0). 응답 전
-      재시도는 같은 요청 그대로(같은 run · seq · 본문 - 서버가 같은 세대로 재생), 성공하면 세대를 곧 상태 파일에 쓴다. 409 `agent_conflict` 는
-      retry_after_s 뒤 같은 prev_gen 으로 다시. 스트림 다시 붙기 · 시계 뜀 · 401 뒤 복귀는 차지가 아니다 - 지금 gen 으로 seq + 1 이다.
-    - 스트림: 기존 CLI 요청(전체 기한 5초 · 본문 끝까지 읽기)이 아닌 따로 된 스트리밍 요청이다(TLS · 출처 대조 · 환경 프록시 판정만 같이
-      쓴다). 빈 줄까지 받은 완전한 프레임만 반영하고(CRLF · LF, 프레임 · 줄 64 KiB 넘으면 끊고 백오프), 커서는 (서버, 계정)의 것이라 5초마다 ·
+    - 차지: gen 0 은 그 서버에 대한 실행의 첫 PUT 과 409 `agent_superseded` 뒤에만이다(prev_gen = 상태 파일의 gen, 없으면 0). 결과 불명(전송
+      오류 · 기한 · 제품 꼴 아닌 5xx · 읽지 못한 200)의 재시도만 같은 요청 그대로(같은 run · seq · 본문 · 멱등 키 - 서버가 같은 세대로 재생)이고,
+      성공하면 세대를 곧 상태 파일에 쓴다. 200 이라도 stale 이면 차지가 아니다(새 run 으로 다시 차지). 409 `agent_conflict` 는 retry_after_s 를
+      기다린 뒤 소켓을 다시 훑은 목록으로 같은 prev_gen 차지다. 그 밖의 확정 거절(400 · 403 · 409 `seq_conflict` 따위)은 그 본문을 버린다 -
+      `error.current.sessions` 가 짚은 세션(보낸 것만, 제 id 에 `judge.SessionRef` 를 씌워 맞댄다)은 그 등록이 사라질 때까지 목록에서 빼고 곧
+      다시 보내며, 뺀 사실은 status 경고 칸 · 로그에 한 번 올리고 PUT 이 받아들여지면 걷는다. 스트림 다시 붙기 · 시계 뜀 · 401 뒤 복귀는 차지가 아니다 - 지금 gen 으로 seq + 1 이다.
+    - 스트림: 기존 CLI 요청(전체 기한 5초 · 본문 끝까지 읽기)이 아닌 따로 된 스트리밍 요청이다(TLS · 출처 대조 · 환경 프록시 · 요청마다
+      다시 재는 평문 동의는 CLI 와 같은 짓기 `newServerClient` 하나다). 응답 머리와 200 아닌 오류 본문은 무바이트 기한 안에 와야 하고 200 본문에는
+      수명 제한이 없다. 빈 줄까지 받은 완전한 프레임만 반영하고(CRLF · LF, 프레임 · 줄 64 KiB 넘으면 끊고 백오프), 커서는 (서버, 계정)의 것이라 5초마다 ·
       끝날 때 저장한다. 무바이트 max(45초, 2 · ping_s + 5초)면 끊고 다시 붙고, 5초 틱에서 벽시계 경과 − 단조 경과 > 5초(잠자기 · 시계 뜀)면
       손에 든 시도를 버리고 곧 다시 붙는다. 백오프는 retry_ms + U(0, b), b = min(60초 − retry_ms, 1초 · 2^n)(ready 뒤 60초 넘게 산 연결이면
       n = 0), 429 · 503 은 Retry-After + 지터. 응답 갈래는 순수 `judge.AgentVerdict` 하나다: 제품 401 `credential_revoked` ·
@@ -786,37 +798,48 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
       토큰으로 곧 다시 붙는다. 옛 서버는 정상 제품 `/healthz` 에 `device_stream_v` 가 없고 스트림 경로가 제품 404(평문 fallback 고정 글 ·
       JSON `no_route`)일 때만 「스트림 없음」(미확인 맞추기만 5분마다)이고, 제품 꼴 아닌 404 는 표지가 있으면 경로 · 프록시 경고 + 백오프,
       없거나 판별 불가면 백오프다.
-    - 두 조회는 따로 돈다: ① 미확인 맞추기(`GET /notifications?state=unacked` 를 `more` 가 거짓일 때까지) - 모든 ready(v 1 · 2) · resync 에 곧,
+    - 두 조회는 따로 돈다: ① 미확인 맞추기(`GET /notifications?state=unacked` 를 `more` 가 거짓일 때까지 - 끝까지 읽었을 때만 완료로 적는다) - 모든 ready(v 1 · 2) · resync 에 곧,
       그 뒤 5분마다. 세션 목록 PUT 의 결과(충돌 · 장애)와 무관하다. 결과는 상태 파일의 수 · 최근 50개와 `fd agent status` 의 수에만 실린다 -
-      울리지 않고, 오프라인 `fd inbox` 대체 표시도 없다. ② 시도 회수(v 2 만, `GET attempts` 를 after 0 부터 `more` 거짓까지) - 이 연결
-      세대의 유효한 PUT(200 - 적용 · unchanged · stale) 뒤 곧 · plan · notify(ledger) 프레임 · 5분, 진행 중엔 하나(쌓인 신호는 끝난 뒤 한 번
+      울리지 않고, 오프라인 `fd inbox` 대체 표시도 없다. ② 시도 회수(v 2 만, `GET attempts` 를 after 0 부터 `more` 거짓까지) - 같은 연결의
+      유효한 PUT(200 - 적용 · unchanged, stale 은 아님)마다 곧 · plan · notify(ledger) 프레임 · 5분, 진행 중엔 하나(쌓인 신호는 끝난 뒤 한 번
       더). **울림은 ② 의 시도만**이다 - notify(outside) · 모르는 kind 는 무시한다.
     - 세션 목록: 60초마다 · 받는 곳 목록(이름 · mtime)이 바뀌면(5초 틱) · failed 뒤 곧 받는 곳 파일을 훑어 소켓을 잰다. Lstat 으로 소켓 아님 ·
       없음 · (dev, ino) 바뀜이면 connect 없이 확정 죽음, 같으면 1초 기한 connect 뒤 쓰지 않고 닫는다 - 성공이 **실제 관측**(그 세션의 obs + 1),
       거절 · ENOENT 는 확정 죽음, 기한은 모름이다. 동시 8 · 한 훑기 3초 예산이고, 못 잰 것 · 모름은 지난 실제 관측이 60초 안이면 그 obs
-      그대로 싣고(캐시 - 서버에서 관측이 안 오른다) 아니면 뺀다. 훑기마다 PUT(seq + 1). 살아 있는 세션이 64 를 넘으면 written_at 최근 64 만
+      그대로 싣고(캐시 - 서버에서 관측이 안 오른다) 아니면 뺀다. 훑기마다 PUT(seq + 1). 같은 소켓 경로에 산 등록이 둘이면(교체 도중 죽은 흔적) 더 늦은 차례 하나만 그 소켓의 주인이라 나머지는 싣지 않는다.
+      스트림 연결 범위가 없는 동안의 PUT 은 관측 번호를 올리지 않는다(캐시 - 서버의 생존이 120초에 저절로 끊긴다). 살아 있는 세션이 64 를 넘으면 written_at 최근 64 만
       싣고 뺀 수를 status 에 낸다(줄면 다음 PUT 에 돌아온다). reg 는 cc · 소켓 객체를 기기 소금(`agent/salt`)으로 감은 16 hex 다.
     - 시도 처리(한 서버 안에서 한 번에 회수분 하나): 로컬 기록 `rang` 의 열쇠는 attempt id 이고 대조는 논리 키 (created_at, notification,
       round, session) 와 임대 (gen, lease) 다. 같은 id 기록이 없거나 논리 키가 다르면(덤프 복원 뒤 번호가 다시 났다 - 중복은 허용, 유실은 없다)
       울린다. 논리 키 · 임대가 같으면 안 울리고 기록 값을 다시 보고한다. 논리 키가 같고 임대가 새것이면 기록이 delivered · unknown 일 때 그
       값을 새 임대로 보고하고, failed 면 다시 울린다(새 관측 뒤의 새 임대라 나간 것이 없다). 울릴 것은 로컬 기한(요청 시작 단조 시각 +
-      expires_in − 10초) 안에서 등록을 찾고(없음 → failed `not_local` · cc 다름 → `cc_mismatch` · 소켓 객체 바뀜 → `stale_registration`) 세션마다
-      접어 쓴다. 결과는 기록한 **뒤** 보고한다(울리고 기록 전에 죽으면 다시 운다 - 최소 한 번). 보고 응답: 200 이면 settled · unchanged · stale
+      expires_in − 10초) 안에서 등록을 찾고(없음 → failed `not_local` · cc 다름 → `cc_mismatch` · 소켓 객체 바뀜 · 같은 소켓 경로에 더 늦은
+      차례의 남의 산 등록 → `stale_registration`) 세션마다 접어 쓴다. 줄마다 연결한 뒤 · 쓰기 직전에 소유 세대(cc · 소켓 · 소켓 객체 · 처음
+      등록한 차례)를 다시 재고, 바뀌었으면 그 줄은 쓰지 않고 failed `stale_registration` 이다. 결과는 상태 파일에 저장된 **뒤**에만 보고한다
+      (울리고 기록 전에 죽으면 다시 운다 - 최소 한 번, 저장이 실패하면 보고하지 않는다). 보고 항목은 기록의 논리 키(created_at · round ·
+      session)를 싣는다. 보고 응답: 200 이면 settled · unchanged · stale
       모두 보고 끝, 403 `attempt_forbidden` · 409 `attempt_settled` 면 본문의 시도만 끝(나머지는 다시 보낸다), 409 `agent_superseded` 면 다시
       차지(기록은 그대로 - 차지 뒤 stale 로 받힌다), 404 는 묶음을 하나씩 갈라 하나짜리 404 를 같은 토큰의 `GET /notifications/{id}` 로 확인해
-      제품 404 · 200 이면 영구 소멸(gone)로 닫고 그 밖(401 · 403 · 5xx · 끊김 · 제품 꼴 아닌 404)은 일시 실패로 둔다. 끝난 기록은 감사용으로
-      최근 1,000 을 두고, 미보고만 발송 용량 1,000 에 센다(차면 새 울림을 멈추고 보고부터 · status 경고).
+      제품 `not_found` 이거나 제품 본문의 `notification.id` 가 그 번호인 200 이면 영구 소멸(gone)로 닫고 그 밖(401 · 403 · 5xx · 끊김 · 제품
+      꼴 아닌 404 · 프록시 화면 · 다른 본문)은 일시 실패로 둔다. 일시 실패(전송 · 5xx · 429)는 Retry-After 를 지키는 타이머로 시도 처리를
+      깨워 다시 보고하고, 제품의 확정 4xx 거절은 그 알림만 넘기며(다음 알림의 보고를 막지 않는다) 같은 기록이 3번 거절되면 `rejected` 로 뺀다. 끝난 기록은 감사용으로
+      최근 1,000 을 두고, 미보고만 발송 용량 1,000 에 센다(결과 종류와 관계없이 - 등록 없는 세션 몫까지 - 기록 전에 먼저 잡고, 차면 새 울림을
+      멈추고 보고부터 · status 경고).
     - 울리기(순수 `judge/doorbell_text.go` + 부작용 `cmd/fd/doorbell.go`): 옛 Python 보드의 첫 줄 꼴 · 봉투 · 와이어 한 줄을 옮겼고 받는 법
       문장만 `fd inbox` 로 바꿨다(board/README 「세션에 알림」). 낱줄은 「[fd 보드 알림] 보드에 변경 있음: <이름> <카드> (프로젝트 <p>)」
       (둘째 회차부터 끝에 「 - 다시 알림」), 요약 줄은 「[fd 보드 알림] 기다리던 보드 알림 m건: #<알림> <이름> <p>/<카드>, …」(번호는 늘 싣고,
-      꼴 검사를 못 지난 id 는 좌표를 뺀다)이다. 접기(`judge.FoldBatch`): 세션마다 손에 든 시도를 (created_at, id) 순으로 늘어놓고 15분 넘은
+      꼴 검사를 못 지난 id 는 좌표를 뺀다)이다. 낱줄도 이름 · 카드 · 프로젝트 가운데 하나라도 못 실으면 `#<알림>` 을 싣는다. 카드 id 표시는
+      제품의 카드 id 규칙(1~100자, 대문자 허용 - `judge.SafeItemID`)을 따른다. 접기(`judge.FoldBatch`): 세션마다 손에 든 시도를 (created_at, id) 순으로 늘어놓고 15분 넘은
       것이 둘 이상이면 그것 전부가 요약 몫, 낱줄은 그 밖에서 가장 새로운 다섯(나머지는 요약 몫), 요약 줄은 묶음마다 하나이고 항목 예산
-      2,048 바이트에 든 만큼 싣는다(넘친 것은 버리지 않고 다음 묶음). 한 묶음 ≤ 6줄 · 줄 사이 250 ms · 같은 세션 다음 묶음은 5초 뒤. 실제로 쓴
+      2,048 바이트에 든 만큼 싣는다(넘친 것은 버리지 않고 다음 묶음). 한 묶음 ≤ 6줄 · 줄 사이 250 ms · 같은 세션 다음 묶음은 5초 뒤. 한가한 세션(앞 묶음 끝 + 5초가 지남)은 첫
+      울릴 시도를 손에 든 뒤 모음 창 1.5초(`judge.DoorbellCollect`) 동안 더 회수해 그때 손에 든 것을 한 묶음으로 쓴다 - 가까이 친 동작이 다음
+      묶음의 5초로 밀리지 않게. 간격 5초는 묶음 사이에만 걸린다. 실제로 쓴
       줄의 시도만 그 줄의 결과로 보고하고(요약 줄은 그 항목 전부), 한 줄이 failed 면 남은 줄은 안 쓴다(서버가 기한 · 철회로 다시 고른다).
       connect · write 마다 남은 몫(2초 상한)으로 기한을 다시 걸고 연결 세대 취소를 따른다. 결과는 failed · delivered · unknown · untried(쓰기
       직전 기한 - 보고 안 함) 넷이다.
     - 로컬 파일(`agent_files.go` 한 벌 - 폴더 0700 · 파일 0600, 읽기는 O_NOFOLLOW 로 열고 fstat 으로 정규 파일 · 내 uid · 크기 상한, 부모 폴더는
-      Lstat 으로 심볼릭 · 남의 uid 거절 · 내 것이 넓으면 좁힘, 쓰기는 호출마다 다른 임시 이름 → rename): `<상태>/sessions/<서버 이름>/<cc>.json`
+      Lstat 으로 심볼릭 · 남의 uid 거절 · 내 것이 넓으면 좁힘, 쓰기는 호출마다 다른 임시 이름 → rename. 유닉스에서는 띄울 때 잰 상태 폴더 핸들에서 openat 꼴로 내려가 읽고 · 쓰고 · 지운다 -
+      도는 사이 경로가 다른 폴더로 바뀌어도 따라가지 않는다): `<상태>/sessions/<서버 이름>/<cc>.json`
       은 받는 곳 등록(v 2 - cc · 원장 세션 id · 소켓 · 소켓 객체 (dev, ino) · 모드 · 프로젝트 · 워크트리 · 띄운 자리 · attended · 차례) 또는 끝
       표지, `.tick` 은 훅의 차례 번호, `.lock` 은 그 폴더 잠금이다. `<상태>/agent/<서버 이름>.json` 은 서버별 상태(gen · 커서 · 미확인 · 울린
       기록 · live)이고 쓰는 길은 서버마다 고루틴 하나다. 실제 출처 · 계정 · 기기에 묶어 어긋나면 gen · 커서 · 기록을 버린다.
@@ -880,7 +903,7 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
   - **상한**: 목록 200 · 새 수신함 알림 20 · returned 50 · 노트 30 · ask 의 띄움 기록 읽기 1,024 행(넘으면 오류 - 접지 않는다). 미확인
     수는 부분 색인 COUNT 다. 원장 초인종: 세션 목록 PUT 64(넘으면 400 - 부분 갈음 없음) · 보고 16 · 시도 한 쪽 100 · 계획 후보 256(넘으면
     오류) · 훑기 50 쌍씩 끝까지 · 보낸 쪽 집계의 열린 대상 500 · 임대 90초 · 생존 120초 · 소진 lease 10 · 쉼 15분 · 회차 3 · 창 24시간(첫 회차
-    없음). fd agent: 미보고 1,000 · 받는 곳 파일 16 KiB · 프레임 64 KiB · 소켓 훑기 3초 · 묶음 6줄 · 요약 2,048 바이트.
+    없음). fd agent: 미보고 1,000 · 받는 곳 파일 16 KiB · 프레임 64 KiB · 소켓 훑기 3초 · 묶음 6줄 · 모음 창 1.5초 · 요약 2,048 바이트 · 확정 거절 3번.
   - **기기 스트림**(`GET /api/v1/stream`, 2026-12-06, `api/handlers_stream.go`): 새 알림을 그 계정의 기기에 알리는 빠른 길(힌트)이다.
     정본은 원장의 행이고 받는 쪽은 붙을 때마다 · 주기로 미확인 전체(`GET /notifications?state=unacked`)로 맞춘다. 스트림 자체는 스키마를
     안 바꿨다. 판 2(2026-12-06)가 원장 초인종의 plan 프레임을 더했다(아래 와이어 · 위 「계획」).

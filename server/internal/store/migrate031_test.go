@@ -165,6 +165,28 @@ func TestMigrate031(t *testing.T) {
 	})
 }
 
+// 031 의 꼴: 세대 칸(관측 세대 · 임대 세대)은 1 이상이고(서버가 내는 점유 세대가 1 부터다), 기기 세션 관측은 세션 열쇠 하나로 찾는
+// 색인이 있다(세션 행이 지워질 때의 CASCADE · 세션 목록 PUT 의 주인 읽기). 관측 시각 색인은 없다 - 후보 읽기는 세션 · 기기 열쇠로 좁힌
+// 뒤 시각을 거른다.
+func TestDoorbellShape(t *testing.T) {
+	_, s := ledgerAtVersion(t, SchemaVersion)
+	sess, n := bellLedger(t, s)
+	mustPlan(t, s, PairKey{Notification: n, Account: "a"}, judge.Plan{New: []judge.PlanChoice{choice(1, sess)}}, bellT0)
+	for _, q := range []string{
+		`UPDATE device_session SET obs_gen = 0`,
+		`UPDATE notification_attempt SET holder_gen = 0`,
+	} {
+		if _, err := s.db.ExecContext(context.Background(), q); err == nil || !strings.Contains(err.Error(), "23514") {
+			t.Errorf("%q: %v(기대 CHECK 거절)", q, err)
+		}
+	}
+	got := scanStrings(t, s, `SELECT regexp_replace(indexdef, '^.* USING ', '') FROM pg_indexes WHERE tablename = 'device_session'
+		ORDER BY 1`)
+	if want := []string{"btree (machine_id, session_id)", "btree (session_id)"}; !slices.Equal(got, want) {
+		t.Fatalf("기기 세션 색인 %q(기대 %q)", got, want)
+	}
+}
+
 // 앱 역할(서버가 붙는 역할)은 새 표 셋에 읽기 · 쓰기 · 지우기를 하고, 시도 번호를 되감거나 표를 비우거나 꼴을 바꾸지 못한다. 세션 목록
 // PUT · 계획 · 보고 · 기기 시도 목록이 앱 역할로 끝까지 돈다.
 func TestAttemptAppRole(t *testing.T) {

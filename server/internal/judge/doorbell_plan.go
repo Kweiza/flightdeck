@@ -217,17 +217,20 @@ func (in PlanInput) choose(p Plan, atts []PlanAttempt, r int) Plan {
 		return p
 	}
 
-	// 회차 r 의 세션별 시도(회차 · 세션마다 한 행이다).
+	// 회차 r 의 세션별 시도(회차 · 세션마다 한 행이다)와, 그 회차에 실제 수신자를 고른 적이 있는 칸 번호. skipped 가 있는 회차는 여기 안
+	// 온다(PlanNext 가 먼저 끝낸다) - 회차 r 의 행은 모두 실제 수신자의 것이다.
 	had := map[string]PlanAttempt{}
+	triedRung := map[int]bool{}
 	for _, a := range atts {
 		if a.Round == r {
 			had[a.Session] = a
+			triedRung[a.Rung] = true
 		}
 	}
 
-	// 칸마다 후보: 살아 있는 세션 가운데 새것, 또는 다시 낼 수 있는 failed · expired 시도의 세션. 행동한 세션은 시도를 받지 않으므로
-	// (칸을 고른 뒤 빼고 skipped 로 끝낸다) 그 회차에 그 세션의 행이 있으면 더 고를 것이 없다.
-	rungs := make([][]planCand, len(in.Ladder))
+	// 칸마다 후보: 행동한 세션 밖의 살아 있는 세션 가운데 새것, 또는 다시 낼 수 있는 failed · expired 시도의 세션. 행동한 세션은 시도를
+	// 받지 않으므로 후보로 세지 않고 그 칸에 살아 있는지만 적는다.
+	rungs := make([]planRungCands, len(in.Ladder))
 	for i, rg := range in.Ladder {
 		for _, si := range rg.Sessions {
 			s := si.SessionID
@@ -235,38 +238,44 @@ func (in PlanInput) choose(p Plan, atts []PlanAttempt, r int) Plan {
 			if !ok {
 				continue
 			}
+			if s == in.ActorSession {
+				rungs[i].actor = &planCand{session: s, live: live}
+				continue
+			}
 			a, tried := had[s]
 			switch {
 			case !tried:
-				rungs[i] = append(rungs[i], planCand{session: s, live: live})
-			case s != in.ActorSession && canRelet(a, live, r):
-				rungs[i] = append(rungs[i], planCand{session: s, live: live, again: &a})
+				rungs[i].cands = append(rungs[i].cands, planCand{session: s, live: live})
+			case canRelet(a, live, r):
+				rungs[i].cands = append(rungs[i].cands, planCand{session: s, live: live, again: &a})
 			}
 		}
+		rungs[i].actorOnly = rungs[i].actor != nil && len(rungs[i].cands) == 0 && !triedRung[rg.Rung]
 	}
 
-	// 칸 순으로 새것이나 superseded 로 끝난 시도의 다시가 있는 첫 칸을 고른다 - 소비 안 된 위 칸(failed · 기한 만료)을 다시 내주느라 살아
-	// 있는 아래 칸이 밀리지 않게. 없으면 칸 순으로 그 밖 다시가 있는 첫 칸. 그것도 없으면 전달 대기다(타이머 없음).
-	pick := slices.IndexFunc(rungs, func(cs []planCand) bool {
-		return slices.ContainsFunc(cs, func(c planCand) bool { return c.again == nil || c.again.Why == model.WhySuperseded })
+	// 칸 순으로 새것이나 superseded 로 끝난 시도의 다시가 있는 첫 칸, 또는 그 회차에 고른 적 없는 칸인데 살아 있는 세션이 행동한 세션뿐인
+	// 첫 칸을 고른다 - 소비 안 된 위 칸(failed · 기한 만료)을 다시 내주느라 살아 있는 아래 칸이 밀리지 않게. 그 칸의 실제 수신자가 실패 ·
+	// 만료한 뒤 행동한 세션만 남은 칸은 고르지 않고 지나간다. 없으면 칸 순으로 그 밖 다시가 있는 첫 칸. 그것도 없으면 전달 대기다(타이머 없음).
+	pick := slices.IndexFunc(rungs, func(rc planRungCands) bool {
+		return rc.actorOnly || slices.ContainsFunc(rc.cands, func(c planCand) bool { return c.again == nil || c.again.Why == model.WhySuperseded })
 	})
 	if pick < 0 {
-		pick = slices.IndexFunc(rungs, func(cs []planCand) bool { return len(cs) > 0 })
+		pick = slices.IndexFunc(rungs, func(rc planRungCands) bool { return len(rc.cands) > 0 })
 	}
 	if pick < 0 {
 		p.State = PlanIdle
 		return p
 	}
 
-	// 고른 칸의 후보에서 행동한 세션을 뺀 세션마다 새 시도 또는 같은 id 재임대를 낸다. 다음 때는 그 임대들의 기한(지금 + 90초)과 생존 끝
-	// (관측 + 120초) 가운데 가장 이른 때다. 빼고 나서 비면 그 칸은 행동한 세션뿐이었다 - skipped(actor) 한 줄로 끝낸다.
+	// 고른 칸이 행동한 세션뿐이면 skipped(actor) 한 줄로 끝낸다 - 그 세션이 받는 쪽이라 아래 칸으로 안 간다. 아니면 후보마다 새 시도 또는
+	// 같은 id 재임대를 낸다. 다음 때는 그 임대들의 기한(지금 + 90초)과 생존 끝(관측 + 120초) 가운데 가장 이른 때다.
 	rung := in.Ladder[pick].Rung
-	var actor *planCand
-	for _, c := range rungs[pick] {
-		if c.session == in.ActorSession {
-			actor = &c
-			continue
-		}
+	if rc := rungs[pick]; rc.actorOnly {
+		p.Skip = &PlanChoice{Round: r, Rung: rung, Session: rc.actor.session, Machine: rc.actor.live.Machine}
+		p.State = PlanDone
+		return p
+	}
+	for _, c := range rungs[pick].cands {
 		ch := PlanChoice{Round: r, Rung: rung, Session: c.session, Machine: c.live.Machine}
 		if c.again == nil {
 			p.New = append(p.New, ch)
@@ -276,13 +285,16 @@ func (in PlanInput) choose(p Plan, atts []PlanAttempt, r int) Plan {
 		}
 		p.WakeAt = earlier(p.WakeAt, earlier(in.Now.Add(attemptLease), lapseAt(c.live.ObservedAt)))
 	}
-	if actor != nil && len(p.New) == 0 && len(p.Relet) == 0 {
-		p.Skip = &PlanChoice{Round: r, Rung: rung, Session: actor.session, Machine: actor.live.Machine}
-		p.State = PlanDone
-		return p
-	}
 	p.State = PlanRinging
 	return p
+}
+
+// planRungCands 는 칸 하나의 고르기 재료다: 행동한 세션 밖의 후보, 그 칸에 살아 있는 행동한 세션(없으면 nil), 그 회차에 그 칸 번호로 실제
+// 수신자를 고른 적이 없는데 살아 있는 세션이 행동한 세션뿐인가.
+type planRungCands struct {
+	cands     []planCand
+	actor     *planCand
+	actorOnly bool
 }
 
 // expireWhy 는 planned 시도 a 를 지금 끝낼 까닭이다(끝내지 않으면 빈 글). 기한 → 목록에서 빠짐 → 살아 있지 않음 순서로 본다.

@@ -303,6 +303,7 @@ func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io
 func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer) {
 	a.bindHookCWD(p)
 	turn := a.receiverTurn(p) // 받는 곳 차례는 네트워크 전에 받는다(agent_files.go 의 regTakeTick)
+	defer turn.close()
 	mode := a.modeOnce(ctx, p)
 	a.cli.Flush(ctx)
 
@@ -619,6 +620,7 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 	defer cancel()
 	a.bindHookCWD(p)
 	turn := a.receiverTurn(p) // 받는 곳 차례는 네트워크 전에 받는다
+	defer turn.close()
 	sess, fresh := a.beatFromHook(ctx, p, model.SignalPrompt, nil)
 	if sess == "" {
 		return
@@ -885,7 +887,9 @@ func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.Signal
 func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 	// 받는 곳은 끝 사유와 무관하게 끝 표지로 닫는다 - 그 cc 의 대화가 이 프로세스에서 끝났다(늦은 프롬프트가 되살리지 못하게).
 	a.bindHookCWD(p)
-	a.registerReceiver(ctx, a.receiverTurn(p), regEventEnd, "", nil)
+	turn := a.receiverTurn(p)
+	defer turn.close()
+	a.registerReceiver(ctx, turn, regEventEnd, "", nil)
 	if p.Reason != "clear" {
 		a.log.Debug("session-end: clear 가 아니라 카드는 안 닫는다", "reason", clip(p.Reason, 40))
 		return

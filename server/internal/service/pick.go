@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -273,33 +272,9 @@ type BundleMember struct {
 // ★ 이 값은 **셸 명령과 git ref 두 소비자**에게 그대로 간다(pick 이 워크트리 준비 명령을 낸다).
 // 가드는 소비 계층에 둬야 한다 — 생성부에서만 막으면 이관·수입 경로로 들어온 id 가 그대로 샌다.
 // 그래서 여기서 한 번, AddItem 에서 한 번, 명령을 만들 때 한 번 본다.
-func ValidateItemID(id string) error {
-	switch {
-	case strings.TrimSpace(id) == "":
-		return errors.New("항목 id 가 비었다")
-	case len(id) > 100:
-		return fmt.Errorf("항목 id 가 %d자다 — 브랜치 이름으로도 쓰이므로 100자 이하여야 한다", len(id))
-	case strings.HasPrefix(id, "-"):
-		return fmt.Errorf("항목 id %q 가 '-' 로 시작한다 — git 과 셸이 옵션으로 읽는다", clip(id, 64))
-	case strings.HasPrefix(id, "."), strings.HasSuffix(id, "."):
-		return fmt.Errorf("항목 id %q 가 '.' 로 시작하거나 끝난다 — git ref 규칙 위반이다", clip(id, 64))
-	case strings.Contains(id, ".."):
-		return fmt.Errorf("항목 id %q 에 '..' 가 있다 — git ref 규칙 위반이고 경로 탈출 통로다", clip(id, 64))
-	}
-	for _, r := range id {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		case r == '-', r == '_', r == '.', r == '/':
-		default:
-			if unicode.IsControl(r) {
-				return fmt.Errorf("항목 id 에 제어문자가 있다(%q)", clip(id, 64))
-			}
-			return fmt.Errorf("항목 id %q 에 쓸 수 없는 문자 %q 가 있다 — "+
-				"[A-Za-z0-9._/-] 만 쓴다(브랜치 이름·디렉토리 이름·셸 인자로 그대로 나간다)", clip(id, 64), string(r))
-		}
-	}
-	return nil
-}
+//
+// 규칙 본문은 judge.ItemIDError 하나다 - 초인종 글의 카드 id 표시(judge.SafeItemID)도 같은 규칙을 쓴다.
+func ValidateItemID(id string) error { return judge.ItemIDError(id) }
 
 // WorktreeDir 는 항목 하나가 쓸 워크트리 상대 경로다. 순수 함수다.
 func WorktreeDir(itemID string) string { return path.Join(".flightdeck", "worktrees", itemID) }

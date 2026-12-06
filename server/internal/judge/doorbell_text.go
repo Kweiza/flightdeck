@@ -13,8 +13,8 @@ import (
 )
 
 // 초인종 글 - fd agent 가 받는 세션 소켓에 쓰는 한 줄의 순수 규칙이다(옛 Python 보드 board/session_inbox.py 의 글 · 봉투 · 와이어 한 줄을
-// 옮겼다). 싣는 것은 고정 문장 + 꼴 검사(SafeID)를 지난 카드 · 프로젝트 id + 알림 종류의 이름 + 알림 번호뿐이다 - 받는 세션은 이 글로
-// 명령을 짓지 않고 fd inbox 로 직접 읽는다.
+// 옮겼다). 싣는 것은 고정 문장 + 꼴 검사를 지난 카드 id(SafeItemID) · 프로젝트 id(SafeID) + 알림 종류의 이름 + 알림 번호뿐이다 - 받는
+// 세션은 이 글로 명령을 짓지 않고 fd inbox 로 직접 읽는다.
 //
 // ★ 받는 법 문장만 옛 글과 다르다(보드 수신함 → fd inbox). 첫 줄의 꼴 · 봉투 · 와이어 꼴은 옛 글 그대로다 - 받는 Claude Code 가 그
 // 봉투 꼴로 권한 갈래(from-mode)를 읽는다.
@@ -39,16 +39,33 @@ const (
 	DoorbellSingles       = 5    // 한 묶음의 낱줄 상한(요약 줄 하나와 합쳐 6줄)
 	DoorbellLineGap       = 250 * time.Millisecond
 	DoorbellBatchGap      = 5 * time.Second // 같은 세션의 다음 묶음까지
+	// DoorbellCollect 는 한가한 세션이 첫 울릴 시도를 손에 든 뒤 같은 세션의 근접 시도를 더 모으는 창이다. 같은 세션에 잇달아 난 동작(카드
+	// 둘을 1초 안 차로)이 묶음 간격(5초)에 걸려 둘째가 5초 넘게 밀리지 않게, 둘째의 시도가 첫째보다 늦게 계획돼도 창 안에 들게 한다. 동작 →
+	// 시도 지연(서버 계획 · 전역 잠금 · plan 신호 · 회수)은 보통 0.5초 안팎이고 꼬리가 1.5초 남짓이라, 둘째가 창을 놓치려면 두 지연의 차가
+	// 창을 넘어야 해 거의 다 한 묶음이 된다. 낱 알림도 이만큼 늦는다(5초 기준 안). 창을 더 넓히면 놓침은 줄지만 모든 알림이 그만큼 늦어,
+	// 놓침 몇 건보다 그 값이 크다고 보고 1.5초로 둔다.
+	DoorbellCollect = 1500 * time.Millisecond
 )
 
 var doorbellSafeID = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,79}$`)
 
-// SafeID 는 꼴 검사를 지난 id, 아니면 빈 글이다. 순수 함수다. 대문자 · 빈칸 · 줄바꿈 · 기호 · `..` 가 섞인 id 는 초인종에 싣지 않는다.
+// SafeID 는 꼴 검사를 지난 프로젝트 id, 아니면 빈 글이다. 순수 함수다. 대문자 · 빈칸 · 줄바꿈 · 기호 · `..` 가 섞인 id 는 초인종에 싣지
+// 않는다.
 func SafeID(v string) string {
 	if doorbellSafeID.MatchString(v) && !strings.Contains(v, "..") {
 		return v
 	}
 	return ""
+}
+
+// SafeItemID 는 제품이 받는 꼴의 카드 id, 아니면 빈 글이다. 순수 함수다. 규칙은 카드를 만들 때의 검사와 같은 ItemIDError 하나다 -
+// [A-Za-z0-9._/-] 1~100자, `-` 로 시작하지 않고, `.` 로 시작 · 끝나지 않고, `..` 가 없다(빈칸 · 줄바꿈 · 꺾쇠 · 따옴표가 없어 초인종에
+// 그대로 실어도 된다). 제품이 받은 카드를 초인종이 익명으로 만들지 않는다.
+func SafeItemID(v string) string {
+	if ItemIDError(v) != nil {
+		return ""
+	}
+	return v
 }
 
 var doorbellActions = map[string]string{
@@ -65,18 +82,29 @@ var doorbellActions = map[string]string{
 // DoorbellAction 은 알림 종류의 이름이다. 모르는 종류면 빈 글이다(이름 없이 낸다).
 func DoorbellAction(kind string) string { return doorbellActions[kind] }
 
-// DoorbellSingle 은 알림 하나의 낱줄(첫 줄)이다. 순수 함수다. 카드 id 와 이름이 둘 다 있을 때만 「: <이름> <카드>」, 프로젝트 id 가 꼴을
-// 지나면 「 (프로젝트 <p>)」, 회차 2 이상이면 끝에 「 - 다시 알림」.
-func DoorbellSingle(kind, project, item string, round int) string {
-	pid, iid, name := SafeID(project), SafeID(item), DoorbellAction(kind)
+// DoorbellSingle 은 알림 하나의 낱줄(첫 줄)이다. 순수 함수다. 이름이 있으면 「: <이름>」, 그 뒤 카드 id 가 꼴을 지나면 「 <카드>」, 프로젝트
+// id 가 꼴을 지나면 「 (프로젝트 <p>)」, 회차 2 이상이면 끝에 「 - 다시 알림」. 이름 · 카드 · 프로젝트 가운데 하나라도 못 실으면 좌표 대신
+// 「#<알림>」을 남긴다 - 받는 세션이 fd inbox 에서 그 알림을 찾을 수 있게(요약 줄 항목과 같은 번호).
+func DoorbellSingle(a model.DeviceAttempt) string {
+	pid, iid, name := SafeID(a.Project), SafeItemID(a.Item), DoorbellAction(a.Kind)
+	var parts []string
+	if name != "" {
+		parts = append(parts, name)
+		if iid != "" {
+			parts = append(parts, iid)
+		}
+	}
+	if (name == "" || iid == "" || pid == "") && a.Notification > 0 {
+		parts = append(parts, fmt.Sprintf("#%d", a.Notification))
+	}
 	head := doorbellHead
-	if iid != "" && name != "" {
-		head += ": " + name + " " + iid
+	if len(parts) > 0 {
+		head += ": " + strings.Join(parts, " ")
 	}
 	if pid != "" {
 		head += " (프로젝트 " + pid + ")"
 	}
-	if round >= 2 {
+	if a.Round >= 2 {
 		head += doorbellRepeat
 	}
 	return head
@@ -89,7 +117,7 @@ func doorbellSummaryItem(a model.DeviceAttempt) string {
 	if name := DoorbellAction(a.Kind); name != "" {
 		parts = append(parts, name)
 	}
-	if pid, iid := SafeID(a.Project), SafeID(a.Item); pid != "" && iid != "" {
+	if pid, iid := SafeID(a.Project), SafeItemID(a.Item); pid != "" && iid != "" {
 		parts = append(parts, pid+"/"+iid)
 	}
 	return strings.Join(parts, " ")
@@ -198,7 +226,7 @@ func FoldBatch(held []model.DeviceAttempt) DoorbellFold {
 		out.Carry = summary[take:]
 	}
 	for _, a := range rest {
-		out.Lines = append(out.Lines, DoorbellLine{Head: DoorbellSingle(a.Kind, a.Project, a.Item, a.Round),
+		out.Lines = append(out.Lines, DoorbellLine{Head: DoorbellSingle(a),
 			Attempts: []model.DeviceAttempt{a}})
 	}
 	return out

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -88,9 +90,26 @@ func (f *bellFixture) mustPut(t *testing.T, tok string, body map[string]any) map
 	return f.e.okBody(t, f.put(tok, body), "세션 목록 PUT")
 }
 
+// report 는 tok 기기의 시도 결과 보고다. 논리 키(created_at · round · session)를 안 실은 항목에는 원장 행의 것을 싣는다 - 기기가 GET
+// attempts 가 준 값을 되싣는 것과 같다. 원장에 없는 id 에는 꼴만 맞는 자리 값을 싣는다(그 항목은 행 없음으로 갈린다).
 func (f *bellFixture) report(tok string, n int64, gen int64, items []map[string]any, opts ...reqOpt) *httptest.ResponseRecorder {
+	keyed := make([]map[string]any, len(items))
+	for i, it := range items {
+		keyed[i] = maps.Clone(it)
+		if _, ok := it["created_at"]; ok {
+			continue
+		}
+		row := f.e.rawCell(fmt.Sprintf(`SELECT coalesce((SELECT n.created_at || ' ' || a.round || ' ' || a.session_id FROM notification_attempt a
+			JOIN notification n ON n.id = a.notification_id WHERE a.id = %d), '')`, it["id"]))
+		created, round, sess := time.Now().UTC().Format(model.StampLayout), "1", "s-none"
+		if parts := strings.Fields(row); len(parts) == 3 {
+			created, round, sess = parts[0], parts[1], parts[2]
+		}
+		r, _ := strconv.Atoi(round)
+		keyed[i]["created_at"], keyed[i]["round"], keyed[i]["session"] = created, r, sess
+	}
 	return f.e.write(http.MethodPost, "/api/v1/notifications/"+strconv.FormatInt(n, 10)+"/delivered",
-		map[string]any{"agent": bellAgent, "gen": gen, "attempts": items}, append([]reqOpt{bearer(tok), ringLedger()}, opts...)...)
+		map[string]any{"agent": bellAgent, "gen": gen, "attempts": keyed}, append([]reqOpt{bearer(tok), ringLedger()}, opts...)...)
 }
 
 // item 은 보고 항목 하나다(failed 는 까닭이 있어야 한다 - 소켓 없음으로 싣는다).
@@ -235,6 +254,9 @@ func TestDeviceRoutesAuth(t *testing.T) {
 	wantErr(t, "점유 아님(목록)", f.e.do(http.MethodGet, "/api/v1/devices/self/attempts?agent="+bellAgent+"&gen=7", nil, bearer(f.kim)),
 		http.StatusConflict, model.CodeAgentSuperseded)
 	wantErr(t, "묶음 중복", f.report(f.kim, n, 1, []map[string]any{ok[0], ok[0]}), http.StatusBadRequest, model.CodeDupAttempt)
+	unkeyed := item(a, 1, 1, model.OutcomeDelivered)
+	unkeyed["created_at"], unkeyed["round"], unkeyed["session"] = "", 1, f.sk1
+	wantErr(t, "논리 키 없음", f.report(f.kim, n, 1, []map[string]any{unkeyed}), http.StatusBadRequest, model.CodeBadReport)
 	if got := f.attemptRows(); !slices.Equal(got, before) {
 		t.Fatalf("거절이 시도 행을 바꿨다: %v → %v", before, got)
 	}
@@ -245,6 +267,78 @@ func TestDeviceRoutesAuth(t *testing.T) {
 	}
 	if got := results(t, f.report(f.kim, n, 1, ok)); !slices.Equal(got, []string{model.ReportSettled}) {
 		t.Fatalf("보고 결과 %v", got)
+	}
+}
+
+// 세션 목록 PUT 의 거절은 까닭이 된 세션을 error.current.sessions 로 짚는다(agent 가 그것만 빼고 곧 다시 보낸다): 403 은 같은 계정 다른
+// 기기의 세션, 400 은 꼴이 틀리거나 관측이 되감긴 세션(긴 id 는 judge.SessionRef 로 잘라). 남의 계정 세션은 짚지 않고 200 unknown 이다
+// (원장에 없는 세션처럼 - 있음을 알리지 않는다). 목록 전체의 꼴(run 따위)은 짚을 세션이 없다. 거절은 모두 쓰기 0 이다.
+func TestPutSessionsNamesSessions(t *testing.T) {
+	f := newBellFixture(t, nil, nil)
+	f.e.rawExec(`INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at, harness, attended)
+		VALUES ('sess-k9', ` + sqlLit(testProject) + `, 'm-kim2', '/w/k9', 'cc-k9', 'active', ` + sqlLit(time.Now().UTC().Format(model.StampLayout)) +
+		`, 'claude', true), ('sess-l1', ` + sqlLit(testProject) + `, 'm-lee', '/w/l1', 'cc-l1', 'active', ` +
+		sqlLit(time.Now().UTC().Format(model.StampLayout)) + `, 'claude', true)`)
+	sessionsOf := func(cur map[string]any) []string {
+		var out []string
+		xs, _ := cur["sessions"].([]any)
+		for _, x := range xs {
+			v, _ := x.(string)
+			out = append(out, v)
+		}
+		return out
+	}
+	rows := func() string {
+		return f.e.rawCell(`SELECT (SELECT count(*) FROM device_report) || '/' || (SELECT count(*) FROM device_session)`)
+	}
+
+	cur := wantErr(t, "다른 기기 세션", f.put(f.kim, sessionsBody(bellRun1, 0, 0, 1, f.sk1, "sess-k9", "sess-l1")), http.StatusForbidden,
+		model.CodeSessionForbidden)
+	if got := sessionsOf(cur); !slices.Equal(got, []string{"sess-k9"}) {
+		t.Fatalf("403 이 짚은 세션 %v, want [sess-k9]", got)
+	}
+	if got := rows(); got != "0/0" {
+		t.Fatalf("403 인데 행 %s", got)
+	}
+
+	body := f.mustPut(t, f.kim, sessionsBody(bellRun1, 0, 0, 1, f.sk1, "sess-l1"))
+	if xs, _ := body["unknown"].([]any); len(xs) != 1 || xs[0] != "sess-l1" || body["accepted"] != float64(1) {
+		t.Fatalf("남의 계정 세션 PUT %v(기대 unknown [sess-l1] · accepted 1)", body)
+	}
+	if got := rows(); got != "1/1" {
+		t.Fatalf("남의 계정 세션을 적었다: 행 %s", got)
+	}
+
+	long := strings.Repeat("x", 300)
+	bad := sessionsBody(bellRun1, 1, 0, 2, f.sk1, f.sk2, "bad id", long)
+	bad["sessions"].([]map[string]any)[1]["reg"] = "x"
+	cur = wantErr(t, "세션 꼴", f.put(f.kim, bad), http.StatusBadRequest, model.CodeBadSessions)
+	if got, want := sessionsOf(cur), []string{f.sk2, "bad id", judge.SessionRef(long)}; !slices.Equal(got, want) || len(got[2]) >= len(long) {
+		t.Fatalf("400 이 짚은 세션 %q, want %q", got, want)
+	}
+	whole := sessionsBody(bellRun1, 1, 0, 2, f.sk1)
+	whole["run"] = "x"
+	if cur = wantErr(t, "목록 꼴", f.put(f.kim, whole), http.StatusBadRequest, model.CodeBadSessions); cur != nil {
+		t.Fatalf("목록 전체의 꼴이 세션을 짚었다: %v", cur)
+	}
+
+	obs := func(seq int64, n int) map[string]any {
+		b := sessionsBody(bellRun1, 1, 0, seq, f.sk1, f.sk2)
+		for _, s := range b["sessions"].([]map[string]any) {
+			if s["id"] == f.sk2 {
+				s["obs"] = n
+			}
+		}
+		return b
+	}
+	f.mustPut(t, f.kim, obs(3, 5))
+	before := f.e.rawCell(`SELECT string_agg(session_id || ' ' || obs || ' ' || observed_at, '|' ORDER BY session_id) FROM device_session`)
+	cur = wantErr(t, "관측 되감김", f.put(f.kim, obs(4, 2)), http.StatusBadRequest, model.CodeBadSessions)
+	if got := sessionsOf(cur); !slices.Equal(got, []string{f.sk2}) {
+		t.Fatalf("되감김이 짚은 세션 %v, want [%s]", got, f.sk2)
+	}
+	if after := f.e.rawCell(`SELECT string_agg(session_id || ' ' || obs || ' ' || observed_at, '|' ORDER BY session_id) FROM device_session`); after != before {
+		t.Fatalf("400 인데 관측 행이 바뀌었다: %s → %s", before, after)
 	}
 }
 
@@ -319,47 +413,68 @@ func TestReportReplayReauth(t *testing.T) {
 	}
 }
 
-// 보고가 전역 쓰기 잠금을 기다리는 사이 그 기기 토큰이 바뀌면(문 앞 게이트는 옛 토큰으로 지났다) 잠금 안의 재판정이 401 이고 행은 그대로다.
-func TestReportTokenSwapInLock(t *testing.T) {
-	f := newBellFixture(t, nil, nil)
-	n := f.note(t, f.kim, "c1", true)
-	f.mustPut(t, f.kim, sessionsBody(bellRun1, 0, 0, 1, f.sk1))
-	a := f.plantAttempt(t, n, "kim", f.sk1, "m-kim", 1, 1, 1, 1, "")
-	before := f.attemptRows()
+// 보고가 전역 쓰기 잠금을 기다리는 사이 주체의 사실이 바뀌면(문 앞 게이트는 옛 사실로 지났다) 잠금 안의 재판정이 지금 사실로 가른다:
+// 토큰 교체 · 계정 끄기는 401 이고 행은 그대로다. 역할 바꾸기는 알림 인가(service.CanUseNotifications - 계정 기기 토큰인가만 본다)를
+// 바꾸지 않으므로 보고가 선다 - 잠금 안의 재판정은 다시 읽은 주체(역할만 새로 읽는다)로 같은 인가를 다시 잰다.
+func TestReportFactsChangeInLock(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(f *bellFixture) string
+		want   int
+	}{
+		{"토큰 교체", func(f *bellFixture) string {
+			fresh, err := auth.NewToken(auth.DeviceToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return "UPDATE machine SET token_hash = " + sqlLit(auth.Hash(fresh)) + " WHERE id = 'm-kim'"
+		}, http.StatusUnauthorized},
+		{"계정 끄기", func(*bellFixture) string {
+			return "UPDATE account SET disabled_at = " + sqlLit(time.Now().UTC().Format(model.StampLayout)) + " WHERE id = 'kim'"
+		}, http.StatusUnauthorized},
+		{"역할 바꾸기", func(*bellFixture) string {
+			return "UPDATE account SET role = " + sqlLit(auth.RoleAdmin) + " WHERE id = 'kim'"
+		}, http.StatusOK},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newBellFixture(t, nil, nil)
+			n := f.note(t, f.kim, "c1", true)
+			f.mustPut(t, f.kim, sessionsBody(bellRun1, 0, 0, 1, f.sk1))
+			a := f.plantAttempt(t, n, "kim", f.sk1, "m-kim", 1, 1, 1, 1, "")
+			before := f.attemptRows()
 
-	held, release, txDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
-		txDone <- f.e.st.Tx(context.Background(), func(*store.Tx) error {
-			close(held)
-			<-release
-			return nil
-		})
-	}()
-	<-held
-	got := make(chan *httptest.ResponseRecorder, 1)
-	go func() { got <- f.report(f.kim, n, 1, []map[string]any{item(a, 1, 1, model.OutcomeDelivered)}) }()
-	deadline := time.Now().Add(10 * time.Second)
-	for f.e.rawCell(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`) == "0" {
-		if time.Now().After(deadline) {
+			held, release, txDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			go func() {
+				txDone <- f.e.st.Tx(context.Background(), func(*store.Tx) error {
+					close(held)
+					<-release
+					return nil
+				})
+			}()
+			<-held
+			got := make(chan *httptest.ResponseRecorder, 1)
+			go func() { got <- f.report(f.kim, n, 1, []map[string]any{item(a, 1, 1, model.OutcomeDelivered)}) }()
+			deadline := time.Now().Add(10 * time.Second)
+			for f.e.rawCell(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`) == "0" {
+				if time.Now().After(deadline) {
+					close(release)
+					t.Fatal("보고가 전역 잠금을 기다리지 않았다")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			f.e.rawExec(c.change(f))
 			close(release)
-			t.Fatal("보고가 전역 잠금을 기다리지 않았다")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	fresh, err := auth.NewToken(auth.DeviceToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.e.rawExec("UPDATE machine SET token_hash = " + sqlLit(auth.Hash(fresh)) + " WHERE id = 'm-kim'")
-	close(release)
-	if err := <-txDone; err != nil {
-		t.Fatal(err)
-	}
-	if w := <-got; w.Code != http.StatusUnauthorized {
-		t.Fatalf("잠금 안 토큰 교체 뒤 보고 = %d %s", w.Code, w.Body.String())
-	}
-	if rows := f.attemptRows(); !slices.Equal(rows, before) {
-		t.Fatalf("401 인데 행이 바뀌었다: %v → %v", before, rows)
+			if err := <-txDone; err != nil {
+				t.Fatal(err)
+			}
+			w := <-got
+			if w.Code != c.want {
+				t.Fatalf("잠금 안 %s 뒤 보고 = %d %s(기대 %d)", c.name, w.Code, w.Body.String(), c.want)
+			}
+			if rows := f.attemptRows(); (c.want == http.StatusOK) == slices.Equal(rows, before) {
+				t.Fatalf("%d 인데 행: %v → %v", w.Code, before, rows)
+			}
+		})
 	}
 }
 
@@ -487,7 +602,14 @@ func TestNotificationDeliveryFields(t *testing.T) {
 		}
 		return d["state"]
 	}
-	if m := byID[nDel]; m["ring_by"] != model.RingLedger || state(nDel) != model.DeliveryDelivered || m["delivered_at"] != settled ||
+	// delivered_at 은 시각(RFC 3339)이라 소수부 끝 0 을 떼어 낸다 - 글이 아니라 순간을 맞댄다.
+	sameInstant := func(v any, stamp string) bool {
+		s, _ := v.(string)
+		a, errA := time.Parse(time.RFC3339Nano, s)
+		b, errB := time.Parse(model.StampLayout, stamp)
+		return errA == nil && errB == nil && a.Equal(b)
+	}
+	if m := byID[nDel]; m["ring_by"] != model.RingLedger || state(nDel) != model.DeliveryDelivered || !sameInstant(m["delivered_at"], settled) ||
 		m["delivered_rung"] != float64(3) {
 		t.Fatalf("전달된 항목 %v (settled %s)", m, settled)
 	}

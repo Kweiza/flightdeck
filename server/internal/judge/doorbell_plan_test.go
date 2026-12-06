@@ -410,6 +410,64 @@ func TestPlanNext(t *testing.T) {
 	})
 }
 
+// 행동한 세션이 선 칸: 그 회차에 그 칸 번호로 실제 수신자를 고른 적이 없고 살아 있는 후보가 행동한 세션뿐이면 skipped(actor) 로 끝이고,
+// 그 칸의 실제 수신자가 실패 · 만료한 뒤 행동한 세션만 남았으면 다음 칸으로 간다. 다음 계획의 행 · 상태와, 그 계획을 적용한 뒤의 받는 쪽 전달
+// 상태(Delivery)를 함께 잰다 - 실제 수신자가 실패했는데 「없음」(행동한 세션뿐)을 보이지 않는다.
+func TestPlanActorRung(t *testing.T) {
+	now := planAt(time.Minute)
+	sent := planAt(10 * time.Second)
+	failedS2 := planEnd(planHeld(1, 1, 1, "s2", 1, sent), model.OutcomeFailed, model.WhyDeadRefused, planAt(11*time.Second))
+	deliveredS2 := planEnd(planHeld(1, 1, 1, "s2", 1, sent), model.OutcomeDelivered, "", planAt(11*time.Second))
+	shared := []Rung{planRung(1, "s2", "sa"), planRung(2, "s3")}
+	// applied 는 계획 p 를 적용한 뒤의 시도들이다(새 시도 · skipped 는 다음 id, 끝값은 지금).
+	applied := func(atts []PlanAttempt, p Plan) []PlanAttempt {
+		out := append([]PlanAttempt{}, atts...)
+		next := int64(len(atts) + 1)
+		for _, c := range p.New {
+			out = append(out, planHeld(next, c.Round, c.Rung, c.Session, 1, now))
+			next++
+		}
+		if c := p.Skip; c != nil {
+			out = append(out, planEnd(planHeld(next, c.Round, c.Rung, c.Session, 1, now), model.OutcomeSkipped, model.WhyActor, now))
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name     string
+		ladder   []Rung
+		obs      map[string]time.Time
+		atts     []PlanAttempt
+		rows     string
+		state    PlanState
+		wake     time.Time
+		delivery string
+	}{
+		{"같은 칸 수신자 실패 뒤 - 다음 칸", shared, map[string]time.Time{"sa": now, "s2": planAt(5 * time.Second), "s3": now},
+			[]PlanAttempt{failedS2}, "new 0 r1/2 s3@m-s3", PlanRinging, now.Add(attemptLease), model.DeliveryRinging},
+		{"같은 칸 수신자 실패 뒤 새 관측 - 아래 칸 새것이 먼저", shared, map[string]time.Time{"sa": now, "s2": now, "s3": now},
+			[]PlanAttempt{failedS2}, "new 0 r1/2 s3@m-s3", PlanRinging, now.Add(attemptLease), model.DeliveryRinging},
+		{"같은 칸 수신자 실패 뒤 아래 칸 없음 - 전달 대기", shared[:1], map[string]time.Time{"sa": now, "s2": planAt(5 * time.Second)},
+			[]PlanAttempt{failedS2}, "", PlanIdle, time.Time{}, model.DeliveryWaiting},
+		{"처음부터 행동 세션뿐 - skipped", []Rung{planRung(1, "sa"), planRung(2, "s3")}, map[string]time.Time{"sa": now, "s3": now},
+			nil, "skip 0 r1/1 sa@m-sa", PlanDone, time.Time{}, model.DeliveryNone},
+		{"위 칸 실패 뒤 다음 칸이 행동 세션뿐 - skipped", []Rung{planRung(1, "s2"), planRung(2, "sa"), planRung(3, "s3")},
+			map[string]time.Time{"sa": now, "s2": planAt(5 * time.Second), "s3": now}, []PlanAttempt{failedS2}, "skip 0 r1/2 sa@m-sa",
+			PlanDone, time.Time{}, model.DeliveryNone},
+		{"같은 칸 수신자 첫 계획 - 행동 세션 빼고", shared, map[string]time.Time{"sa": now, "s2": now, "s3": now}, nil,
+			"new 0 r1/1 s2@m-s2", PlanRinging, now.Add(attemptLease), model.DeliveryRinging},
+		{"같은 칸 수신자 성공 - 다음 회차를 기다림", shared, map[string]time.Time{"sa": now, "s2": now, "s3": now},
+			[]PlanAttempt{deliveredS2}, "", PlanWaiting, planAt(11*time.Second + DoorbellRepeatAfter), model.DeliveryDelivered},
+	} {
+		in := planIn(now, c.ladder, planLives(c.obs), c.atts...)
+		in.ActorSession = "sa"
+		p := PlanNext(in)
+		planCheck(t, c.name, p, c.rows, c.state, c.wake)
+		if d := Delivery(model.RingLedger, in.Target, applied(c.atts, p), now).Delivery; d == nil || d.State != c.delivery {
+			t.Errorf("%s: 적용 뒤 전달 상태 %+v, 기대 %s", c.name, d, c.delivery)
+		}
+	}
+}
+
 func TestDelivery(t *testing.T) {
 	l := planAt(30 * time.Second)
 	held := func(id int64, round, rung int) PlanAttempt {

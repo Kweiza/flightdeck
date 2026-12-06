@@ -99,6 +99,7 @@ type fakeDevice struct {
 	attempts []model.DeviceAttempt
 	settled  map[int64]bool
 	keys     map[string][]string // 쓰기의 Idempotency-Key(메서드 + 경로마다 받은 차례대로)
+	altToken string              // agentTestToken 말고도 받는 토큰(토큰 교체 시험 - 비면 없다)
 
 	streamFn   func(n int, r *http.Request) *fakeReply // nil 응답이면 스트림을 연다
 	readyFn    func(n int, last string) string
@@ -151,8 +152,9 @@ func (f *fakeDevice) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if write {
 		f.keys[r.Method+" "+r.URL.Path] = append(f.keys[r.Method+" "+r.URL.Path], key)
 	}
+	alt := f.altToken
 	f.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer "+agentTestToken {
+	if bearer := r.Header.Get("Authorization"); bearer != "Bearer "+agentTestToken && (alt == "" || bearer != "Bearer "+alt) {
 		f.reply(w, fdErrReply(http.StatusUnauthorized, "credential_unknown", nil))
 		return
 	}
@@ -584,6 +586,7 @@ func newAgentRig(t *testing.T) *agentRig {
 	k.APITimeout = 3 * time.Second
 	k.LineGap = time.Millisecond
 	k.BatchGap = 5 * time.Millisecond
+	k.Collect = 0 // 모음 창 없음 - 창을 재는 시험만 켠다
 	k.SelfWatch = time.Hour
 	k.NoByte = func(pingS int64) time.Duration {
 		r.mu.Lock()
@@ -699,12 +702,24 @@ func (r *agentRig) sock(name string) *fakeSock {
 	return newFakeSock(r.t, filepath.Join(r.sockDir, name))
 }
 
-func (r *agentRig) regDir() string {
+func (r *agentRig) regDir() *privDir {
 	r.t.Helper()
 	dir, err := regFolder(r.root, agentTestServer)
 	if err != nil {
 		r.t.Fatalf("받는 곳 폴더: %v", err)
 	}
+	r.t.Cleanup(dir.close)
+	return dir
+}
+
+// stateH 는 agent 폴더의 핸들이다(없으면 만든다 - 상태 파일을 미리 쓰거나 읽는 자리).
+func (r *agentRig) stateH() *privDir {
+	r.t.Helper()
+	dir, err := openPrivDir(r.root, agentDirName)
+	if err != nil {
+		r.t.Fatalf("agent 폴더: %v", err)
+	}
+	r.t.Cleanup(dir.close)
 	return dir
 }
 

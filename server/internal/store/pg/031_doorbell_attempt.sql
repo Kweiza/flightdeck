@@ -12,13 +12,15 @@
 --   ▸ launch_rel · attended 는 그 세션 등록의 띄운 자리 · 사람이 연 세션 관측이다(026 의 session 칸과 같은 꼴 - 라우팅 힌트이지 권한
 --     근거가 아니다).
 --   ▸ 두 생존 표는 기기 · 세션이 지워지면 함께 지워진다(ON DELETE CASCADE). 내림은 행이 있어도 지운다 - 다음 목록 PUT 이 다시 채운다.
+--   ▸ 세션 열쇠 색인(device_session_by_session)은 세션 행이 지워질 때의 CASCADE 와 세션 id 로 찾는 읽기(후보 · 주인)가 쓴다. 관측
+--     시각 색인은 두지 않는다 - 후보 읽기는 세션 · 기기 열쇠로 좁힌 뒤 생존 창을 거른다.
 -- ★ notification_attempt 는 (알림, 받는 계정) 하나를 세션 하나에 울리려는 시도다. 쓰는 자리는 계획 Tx(새 시도 · 재임대 · 끝내기 ·
 --   skipped)와 시도 결과 보고 Tx 둘이다(store 의 Tx.PlanAttempts · Tx.SettleAttempts).
 --   ▸ round 는 회차(첫 울림이 1), rung 은 사다리 칸(1~5)이다. 9 는 구조 상한이고 회차 수의 규칙은 서버 판정에 있다.
 --   ▸ session_id · machine_id 는 고른 세션과 그 기기의 기록 칸이다 - FK 가 없다(actor_session 과 같은 규율: 세션 · 기기 행이 지워져도
 --     시도 기록은 대상이 남는 동안 남는다).
 --   ▸ (lease, holder_gen, leased_at, expires_at) 은 임대다. 같은 id 를 다시 내면 lease 가 오르고 holder_gen 은 그때 그 기기의 점유
---     세대다. 보고는 (holder_gen, lease) 가 맞을 때만 그 행을 바꾼다 - 옛 세대 · 옛 임대의 보고는 새 임대를 못 바꾼다.
+--     세대다(점유 세대처럼 1 부터 - obs_gen 도 같다). 보고는 (holder_gen, lease) 가 맞을 때만 그 행을 바꾼다 - 옛 세대 · 옛 임대의 보고는 새 임대를 못 바꾼다.
 --   ▸ outcome NULL 이 planned(임대 중)다. 끝값과 settled_at(서버가 끝값을 정한 서버 시각)은 짝이다. why 는 끝값의 까닭이다(허용
 --     목록은 서버 판정 judge.RingWhy).
 --   ▸ (알림, 계정, 회차, 세션)은 한 번이다(UNIQUE) - 같은 회차 같은 세션에 두 시도를 내지 않는다.
@@ -47,14 +49,14 @@ CREATE TABLE device_session (
   reg         text    NOT NULL CHECK (reg ~ '^[0-9a-f]{16}$'),
   launch_rel  text,
   attended    boolean,
-  obs_gen     bigint  NOT NULL,
+  obs_gen     bigint  NOT NULL CHECK (obs_gen >= 1),
   obs         bigint  NOT NULL CHECK (obs >= 1),
   observed_at text    NOT NULL,
   PRIMARY KEY (machine_id, session_id),
   CONSTRAINT device_session_launch_rel_shape CHECK (launch_rel IS NULL OR launch_rel ~ '^([^/[:cntrl:]]+(/[^/[:cntrl:]]+)*)?$')
 );
 
-CREATE INDEX device_session_observed ON device_session(observed_at, session_id);
+CREATE INDEX device_session_by_session ON device_session(session_id);
 
 CREATE TABLE notification_attempt (
   id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -66,7 +68,7 @@ CREATE TABLE notification_attempt (
   machine_id      text   NOT NULL,
   chosen_at       text   NOT NULL,
   lease           bigint NOT NULL CHECK (lease >= 1),
-  holder_gen      bigint NOT NULL,
+  holder_gen      bigint NOT NULL CHECK (holder_gen >= 1),
   leased_at       text   NOT NULL,
   expires_at      text   NOT NULL,
   outcome         text   CHECK (outcome IN ('delivered', 'unknown', 'failed', 'expired', 'skipped')),

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -112,8 +113,25 @@ func mustPlan(t *testing.T, s *Store, key PairKey, p judge.Plan, at time.Time) A
 	return out
 }
 
+// settleReport 는 보고 하나를 쓰기 Tx 하나로 적는다. 논리 키를 안 실은 항목(created_at · round · session 모두 빔)에는 원장 행의 것을
+// 싣는다 - 기기가 GET attempts 가 준 값을 되싣는 것과 같다. 원장에 없는 id 에는 꼴만 맞는 자리 값을 싣는다(그 항목은 행 없음으로 갈린다).
 func settleReport(s *Store, p auth.Principal, n int64, rep model.AttemptReport, at time.Time) (model.AttemptReportResults, error) {
 	var out model.AttemptReportResults
+	rep.Attempts = slices.Clone(rep.Attempts)
+	for i, it := range rep.Attempts {
+		if it.CreatedAt != "" || it.Round != 0 || it.Session != "" {
+			continue
+		}
+		err := s.db.QueryRowContext(context.Background(), `SELECT n.created_at, a.round, a.session_id FROM notification_attempt a
+			JOIN notification n ON n.id = a.notification_id WHERE a.id = ?`, it.ID).Scan(&it.CreatedAt, &it.Round, &it.Session)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			it.CreatedAt, it.Round, it.Session = fmtTime(bellT0), 1, "s-none"
+		case err != nil:
+			return out, err
+		}
+		rep.Attempts[i] = it
+	}
 	err := s.Tx(context.Background(), func(tx *Tx) error {
 		var err error
 		out, err = tx.SettleAttempts(AttemptSettle{Principal: p, Notification: n, Report: rep, At: at})
@@ -232,11 +250,15 @@ func TestSettleAttempts(t *testing.T) {
 	})
 	t.Run("재임대 뒤 옛 임대 보고는 stale", func(t *testing.T) {
 		at3 := at2.Add(time.Minute)
-		re := mustPlan(t, s, key, judge.Plan{Relet: []judge.PlanChoice{{ID: a2, Round: 1, Rung: 1, Session: f.sa2.ID, Machine: "m-a"}}}, at3)
+		// 세션이 칸을 옮겼으면(직접 열쇠를 잃어 보조 열쇠 칸) 재임대가 그 칸을 행에 적는다 - 다음 계획이 그 회차에 고른 칸을 맞게 센다.
+		if r := attemptOf(t, s, a2); r.Rung != 1 {
+			t.Fatalf("처음 칸 %d", r.Rung)
+		}
+		re := mustPlan(t, s, key, judge.Plan{Relet: []judge.PlanChoice{{ID: a2, Round: 1, Rung: 2, Session: f.sa2.ID, Machine: "m-a"}}}, at3)
 		if !slices.Equal(re.IDs, []int64{a2}) {
 			t.Fatalf("재임대 %+v", re)
 		}
-		if r := attemptOf(t, s, a2); r.Lease != 2 || r.HolderGen != 1 || r.Outcome != "" || r.Why != "" || !r.SettledAt.IsZero() ||
+		if r := attemptOf(t, s, a2); r.Rung != 2 || r.Lease != 2 || r.HolderGen != 1 || r.Outcome != "" || r.Why != "" || !r.SettledAt.IsZero() ||
 			!r.LeasedAt.Equal(at3) || !r.ExpiresAt.Equal(at3.Add(90*time.Second)) || !r.ChosenAt.Equal(at) {
 			t.Fatalf("재임대 행 %+v", r)
 		}
@@ -397,6 +419,80 @@ func TestSettleMixedZeroRows(t *testing.T) {
 	}
 }
 
+// 보고의 논리 키(알림 난 때 · 회차 · 세션)가 지금 행과 다르면 임대(gen, lease)가 맞아도 그 항목은 stale 이고 행은 그대로다(신호 없음).
+// 첫 갈래는 덤프 복원 뒤 꼴이다: 같은 알림 번호를 새 알림이 다시 쓰고 같은 시도 번호 · 세대 · 임대가 그 새 알림의 시도를 가리키는데,
+// 기기에 남은 옛 결과(옛 알림의 난 때)가 늦게 온다. 같은 묶음의 맞는 항목은 적는다.
+func TestSettleLogicalKey(t *testing.T) {
+	s := newStore(t)
+	f := doorbellAccounts(t, s)
+	key := PairKey{Notification: f.n, Account: "a"}
+	at := bellT0.Add(time.Second)
+	ids := mustPlan(t, s, key, judge.Plan{New: []judge.PlanChoice{choice(1, f.sa), choice(1, f.sa2)}}, at).IDs
+	sig := listen(t, s)
+	keyed := func(id int64, created string, round int, sess string) model.AttemptReportItem {
+		it := item(id, 1, 1, model.OutcomeDelivered, "")
+		it.CreatedAt, it.Round, it.Session = created, round, sess
+		return it
+	}
+	old := fmtTime(bellT0)
+	reborn := fmtTime(bellT0.Add(time.Hour))
+	pgExec(t, s, `UPDATE notification SET created_at = ? WHERE id = ?`, reborn, f.n)
+	for _, c := range []struct {
+		name string
+		it   model.AttemptReportItem
+	}{
+		{"복원 뒤 다시 쓰인 번호 - 옛 알림의 난 때", keyed(ids[0], old, 1, f.sa.ID)},
+		{"회차 다름", keyed(ids[0], reborn, 2, f.sa.ID)},
+		{"세션 다름", keyed(ids[0], reborn, 1, f.sa2.ID)},
+	} {
+		before := attemptLedger(t, s)
+		res, err := settleReport(s, f.pa, f.n, report(agentX, 1, c.it), at.Add(time.Second))
+		if err != nil || !slices.Equal(res.Results, []model.AttemptReportResult{{ID: ids[0], Result: model.ReportStale}}) {
+			t.Fatalf("%s: %+v, %v(기대 stale)", c.name, res, err)
+		}
+		if !slices.Equal(attemptLedger(t, s), before) {
+			t.Fatalf("%s: stale 인데 행이 바뀌었다", c.name)
+		}
+	}
+	if got, _ := sig.take(); len(got) != 0 {
+		t.Fatalf("stale 뿐인 보고가 신호를 냈다: %+v", got)
+	}
+	res, err := settleReport(s, f.pa, f.n, report(agentX, 1, keyed(ids[0], reborn, 1, f.sa.ID), keyed(ids[1], old, 1, f.sa2.ID)), at.Add(time.Second))
+	if err != nil || !slices.Equal(res.Results, []model.AttemptReportResult{{ID: ids[0], Result: model.ReportSettled},
+		{ID: ids[1], Result: model.ReportStale}}) {
+		t.Fatalf("맞는 키 + 옛 키 묶음: %+v, %v", res, err)
+	}
+	if a, b := attemptOf(t, s, ids[0]), attemptOf(t, s, ids[1]); a.Outcome != model.OutcomeDelivered || b.Outcome != "" {
+		t.Fatalf("맞는 키만 적어야 한다: %+v · %+v", a, b)
+	}
+}
+
+// 기기 철회는 그 기기에 planned 가 걸린 계정에 계획 신호를 낸다 - 계획이 곧바로 그 planned 를 끝내고(경계 밖) 다음 칸을 고른다(기한까지
+// 기다리지 않는다). 이미 철회된 기기를 다시 철회하면 바뀐 것이 없어 신호도 없다.
+func TestRevokeSignalsPlan(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	f := doorbellAccounts(t, s)
+	mustPlan(t, s, PairKey{Notification: f.n, Account: "a"}, judge.Plan{New: []judge.PlanChoice{choice(1, f.sa), choice(1, f.sx)}},
+		bellT0.Add(time.Second))
+	sig := listen(t, s)
+	revoke := func() {
+		t.Helper()
+		if _, err := s.RevokeMachine(ctx, "m-a2", auth.Principal{}, func(auth.Principal, string) error { return nil },
+			At(bellT0.Add(2*time.Second))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revoke()
+	if got, _ := sig.take(); len(got) != 1 || !slices.Equal(got[0].Plan, []string{"a"}) {
+		t.Fatalf("철회 뒤 신호 %+v(기대 계정 a 계획 신호)", got)
+	}
+	revoke()
+	if got, _ := sig.take(); len(got) != 1 || len(got[0].Plan) != 0 {
+		t.Fatalf("다시 철회한 뒤 신호 %+v(기대 계획 신호 없음)", got)
+	}
+}
+
 // stale 과 settled 가 섞인 묶음은 유효 항목(settled)만 적는다.
 func TestSettleStaleAndSettled(t *testing.T) {
 	s := newStore(t)
@@ -530,13 +626,14 @@ func TestDeviceAttemptsPage(t *testing.T) {
 		sql  string
 		args []any
 		now  time.Time
+		gen  int64
 	}{
-		{"기한 지남", "", nil, at.Add(90 * time.Second)},
-		{"대상 닫힘", `UPDATE notification_target SET acked_at = ?, ack_via = 'manual' WHERE account_id = 'a'`, []any{fmtTime(at)}, q.Now},
-		{"밖 발송", `UPDATE notification SET ring_by = 'outside' WHERE id = ?`, []any{f.n}, q.Now},
+		{"기한 지남", "", nil, at.Add(90 * time.Second), 0},
+		{"대상 닫힘", `UPDATE notification_target SET acked_at = ?, ack_via = 'manual' WHERE account_id = 'a'`, []any{fmtTime(at)}, q.Now, 0},
+		{"밖 발송", `UPDATE notification SET ring_by = 'outside' WHERE id = ?`, []any{f.n}, q.Now, 0},
 		{"끝난 시도", `UPDATE notification_attempt SET outcome = 'failed', why = 'timeout', settled_at = ? WHERE machine_id = 'm-a'`,
-			[]any{fmtTime(at)}, q.Now},
-		{"옛 세대 임대", `UPDATE notification_attempt SET holder_gen = 0 WHERE machine_id = 'm-a'`, nil, q.Now},
+			[]any{fmtTime(at)}, q.Now, 0},
+		{"옛 세대 임대", `UPDATE device_report SET gen = gen + 1 WHERE machine_id = 'm-a'`, nil, q.Now, q.Gen + 1},
 	} {
 		err := s.Tx(ctx, func(tx *Tx) error {
 			if c.sql != "" {
@@ -546,6 +643,9 @@ func TestDeviceAttemptsPage(t *testing.T) {
 			}
 			cq := q
 			cq.Now = c.now
+			if c.gen != 0 {
+				cq.Gen = c.gen
+			}
 			page, err := DeviceAttemptsIn(ctx, tx.tx, cq)
 			if err != nil || len(page.Attempts) != 0 {
 				t.Errorf("%s: %+v, %v", c.name, page, err)
@@ -575,7 +675,7 @@ func TestDeviceAttemptsPage(t *testing.T) {
 	}
 }
 
-// 계획이 다시 볼 쌍은 열린 원장 발송 대상을 (알림, 계정) 열쇠로 끝까지 읽고, planned 가 남은 쌍은 WithPlanned 일 때만 낸다.
+// 계획이 다시 볼 쌍은 열린 원장 발송 대상과 planned 가 남은 쌍(대상이 닫혔어도)을 (알림, 계정) 열쇠로 끝까지 읽는다.
 func TestPendingPairs(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
@@ -603,14 +703,20 @@ func TestPendingPairs(t *testing.T) {
 		}
 	}
 	key := func(n int64, a string) string { return fmt.Sprintf("%d/%s", n, a) }
-	if got, want := all(PairScan{Limit: 1, WithPlanned: true}), []string{key(f.n, "a"), key(f.n, "b"), key(n2, "a")}; !slices.Equal(got, want) {
-		t.Fatalf("훑기 %v(기대 %v - 밖 발송 %d · 닫힌 대상은 빠진다)", got, want, outside)
+	if got, want := all(PairScan{Limit: 1}), []string{key(f.n, "a"), key(f.n, "b"), key(n2, "a")}; !slices.Equal(got, want) {
+		t.Fatalf("훑기 %v(기대 %v - 밖 발송 %d · planned 없는 닫힌 대상은 빠진다)", got, want, outside)
 	}
-	if got, want := all(PairScan{Limit: 2}), []string{key(f.n, "b"), key(n2, "a")}; !slices.Equal(got, want) {
-		t.Fatalf("planned 뺀 훑기 %v(기대 %v)", got, want)
-	}
-	if got, want := all(PairScan{Account: "a", Limit: PairScanMax}), []string{key(n2, "a")}; !slices.Equal(got, want) {
+	if got, want := all(PairScan{Account: "a", Limit: PairScanMax}), []string{key(f.n, "a"), key(n2, "a")}; !slices.Equal(got, want) {
 		t.Fatalf("계정 a 대기 쌍 %v(기대 %v)", got, want)
+	}
+	// planned 가 남은 쌍은 대상이 닫혀도 낸다(그 planned 를 closed 로 끝낼 자리).
+	pgExec(t, s, `UPDATE notification_target SET acked_at = ?, ack_via = 'manual' WHERE notification_id = ? AND account_id = 'a'`, fmtTime(bellT0), f.n)
+	if got, want := all(PairScan{Account: "a", Limit: PairScanMax}), []string{key(f.n, "a"), key(n2, "a")}; !slices.Equal(got, want) {
+		t.Fatalf("닫힌 대상의 planned 쌍 %v(기대 %v)", got, want)
+	}
+	pgExec(t, s, `UPDATE notification_target SET acked_at = ?, ack_via = 'manual' WHERE notification_id = ? AND account_id = 'a'`, fmtTime(bellT0), n2)
+	if got, want := all(PairScan{Account: "a", Limit: PairScanMax}), []string{key(f.n, "a")}; !slices.Equal(got, want) {
+		t.Fatalf("planned 없는 닫힌 대상은 빠진다 %v(기대 %v)", got, want)
 	}
 }
 

@@ -52,6 +52,7 @@ type agentKnobs struct {
 	RingMargin    time.Duration // 로컬 기한 = 요청 시작 + expires_in − 이것(10초)
 	LineGap       time.Duration // 한 묶음의 줄 사이(250 ms)
 	BatchGap      time.Duration // 같은 세션 다음 묶음까지(5초)
+	Collect       time.Duration // 한가한 세션이 첫 울릴 시도를 든 뒤 더 모으는 창(1.5초, 0 이하면 창 없음)
 	ProbeBudget   time.Duration // 한 훑기의 소켓 재기 예산(3초)
 	CacheFresh    time.Duration // 못 잰 세션을 지난 관측 그대로 싣는 창(60초)
 	DeadClean     time.Duration // 확정 죽음 · 끝 표지를 지우기까지(1시간)
@@ -69,7 +70,7 @@ func defaultAgentKnobs() agentKnobs {
 	return agentKnobs{
 		Tick: 5 * time.Second, Rescan: 60 * time.Second, Reconcile: 5 * time.Minute, Disabled: 10 * time.Minute,
 		APITimeout: 5 * time.Second, FirstRetry: judge.AgentFirstRetry, RingMargin: 10 * time.Second,
-		LineGap: judge.DoorbellLineGap, BatchGap: judge.DoorbellBatchGap, ProbeBudget: probeBudget,
+		LineGap: judge.DoorbellLineGap, BatchGap: judge.DoorbellBatchGap, Collect: judge.DoorbellCollect, ProbeBudget: probeBudget,
 		CacheFresh: 60 * time.Second, DeadClean: time.Hour, SelfWatch: 30 * time.Second,
 		UnreportedCap: 1000, AuditKeep: 1000,
 		NoByte:  judge.NoByteTimeout,
@@ -161,22 +162,30 @@ func agentRun(ctx context.Context, env func(string) (string, bool), root string,
 		return 1
 	}
 	defer release()
-	dir := filepath.Join(root, agentDirName)
+	top, err := openPrivDir(root)
+	if err != nil {
+		fmt.Fprintln(out, "fd agent 상태 폴더를 못 쓴다: "+err.Error())
+		return 1
+	}
+	defer top.close()
+	dir, err := top.sub(agentDirName)
+	if err != nil {
+		fmt.Fprintln(out, "fd agent 상태 폴더를 못 쓴다: "+err.Error())
+		return 1
+	}
+	defer dir.close()
 	id, err := agentSecret(dir, "id")
 	if err == nil {
 		var salt string
 		if salt, err = agentSecret(dir, "salt"); err == nil {
-			var run string
-			if run, err = newRunID(); err == nil {
-				ctx, cancel := context.WithCancel(ctx)
-				defer cancel()
-				if watchSelf {
-					go agentSelfWatch(ctx, cancel, k.SelfWatch, log)
-				}
-				r := &agentRunner{get: env, home: homeDir(env), root: root, dir: dir, id: id, salt: salt, run: run, log: log, k: k}
-				r.supervise(ctx)
-				return 0
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if watchSelf {
+				go agentSelfWatch(ctx, cancel, k.SelfWatch, log)
 			}
+			r := &agentRunner{get: env, home: homeDir(env), root: root, top: top, dir: dir, id: id, salt: salt, log: log, k: k}
+			r.supervise(ctx)
+			return 0
 		}
 	}
 	fmt.Fprintln(out, "fd agent 를 띄우지 못했다: "+err.Error())
@@ -215,13 +224,13 @@ func agentSelfWatch(ctx context.Context, cancel context.CancelFunc, every time.D
 
 // agentRunner 는 상태 폴더 하나의 fd agent 실행이다.
 type agentRunner struct {
-	get       func(string) (string, bool)
-	home      string
-	root, dir string
-	id, salt  string
-	run       string // 이 실행의 차지 키(파일에 안 쓴다)
-	log       *slog.Logger
-	k         agentKnobs
+	get      func(string) (string, bool)
+	home     string
+	root     string
+	top, dir *privDir // 상태 폴더 · 그 아래 agent 폴더 - 띄울 때 재고 연 핸들(상태 · 받는 곳 파일은 이 폴더 안에서만 다룬다)
+	id, salt string
+	log      *slog.Logger
+	k        agentKnobs
 }
 
 // serverSpec 은 서버 항목 하나에서 fd agent 가 쓰는 것이다(설정 · 토큰 파일에서 읽는다).
@@ -373,18 +382,24 @@ type serverAgent struct {
 	spec     serverSpec
 	k        agentKnobs
 	log      *slog.Logger
-	api      *Client // 기기 API(전체 기한 APITimeout)
-	stream   *Client // 스트림(기한 없음 - TLS · 출처 · 프록시 판정은 같은 짓기)
-	regDir   string
+	api      *Client  // 기기 API(전체 기한 APITimeout)
+	stream   *Client  // 스트림(전체 기한 없음 - TLS · 출처 · 프록시 · 평문 동의 판정은 같은 짓기)
+	regDir   *privDir // 받는 곳 폴더 - run 이 재고 연 핸들(도는 사이 경로가 바뀌어도 이 폴더만 본다)
 	stopSelf context.CancelFunc
 	saveCh   chan chan error
 
-	mu         sync.Mutex
-	st         agentState
-	gen        int64 // 지금 점유 세대(charged 일 때만 뜻이 있다)
-	charged    bool
-	seq        int64
-	chargeReq  *model.DeviceSessionsPut // 응답을 못 받은 차지(같은 요청 그대로 다시 보낸다)
+	mu  sync.Mutex
+	st  agentState
+	gen int64 // 지금 점유 세대(charged 일 때만 뜻이 있다)
+	// runID 는 이 서버 agent 의 차지 키다(파일에 안 쓴다). 서버 agent 를 새로 띄울 때마다(토큰 교체 포함) 새로 짓는다 - 같은 run 을 다른 서버
+	// agent 가 이어 쓰면 서버는 옛 실행의 재생으로 보고 그 run 의 앞선 번호로 stale 만 준다. 스트림 다시 붙기는 같은 run · 세대를 쓴다.
+	runID     string
+	charged   bool
+	seq       int64
+	chargeReq *model.DeviceSessionsPut // 결과 불명인 차지(같은 요청 그대로 다시 보낸다 - 확정 응답을 받으면 비운다)
+	// excluded 는 서버가 확정 거절(403 session_forbidden · 400 bad_sessions)에서 짚은 세션이다(세션 id → 그 등록 지문). 그 등록이 사라질
+	// 때까지 목록에서 뺀다 - 같은 세션이 새로 등록하면 다른 등록이라 다시 싣는다.
+	excluded   map[string]string
 	streamV    int
 	conn       *connScope
 	connSeq    int64
@@ -394,25 +409,30 @@ type serverAgent struct {
 	regSig     string
 	stopped    string
 	warned     map[string]bool
+	warnKey    string // status 경고 칸(st.Live.Warn)을 지금 쓴 까닭(warnOnce 의 key - 걷기가 그 까닭의 경고만 걷는다)
 	reportWait time.Time
-	// batchEnd 는 세션마다 마지막으로 줄을 쓴 때다 - 같은 세션의 다음 묶음은 회수분이 달라도 BatchGap 뒤에 쓴다. 기다리는 동안 그 세션만
-	// 미루고(다른 세션 · 다음 회수는 안 막는다) 때가 되면 다시 회수한다. 시도 처리 고루틴 하나만 쓴다.
-	batchEnd map[string]time.Time
+	// reportFails 는 잇단 보고 실패 수(백오프의 n)다 - 막힘 없이 끝난 보고 차례에서 0 으로 돌아간다.
+	reportFails int
+	// recGen 은 기록을 바꾼 차례(record 마다 하나), savedGen 은 상태 파일에 다 쓰인 마지막 차례다 - 보고는 둘이 같을 때만 한다(기록 → 보고).
+	recGen, savedGen int64
+	// batchEnd 는 세션마다 마지막으로 줄을 쓴 때다 - 같은 세션의 다음 묶음은 회수분이 달라도 BatchGap 뒤에 쓴다. ringAt 은 세션마다 정한
+	// 다음 묶음의 때다(ringDue). 기다리는 동안 그 세션만 미루고(다른 세션 · 다음 회수는 안 막는다) 때가 되면 다시 회수한다. 시도 처리
+	// 고루틴 하나만 쓴다.
+	batchEnd, ringAt map[string]time.Time
 
 	wakePut, wakeFetch, wakeUnacked chan struct{}
 }
 
 func newServerAgent(r *agentRunner, sp serverSpec, stopSelf context.CancelFunc) *serverAgent {
-	route := plaintextRoute(sp.URL, sp.Consent)
-	hcAPI, _ := newHTTPClient(r.k.APITimeout, sp.PinCert, route)
-	hcStream, _ := newHTTPClient(0, sp.PinCert, route)
-	api := &Client{URL: sp.URL, Token: sp.Token, AllowInsecureHTTP: sp.Insecure, PlaintextConsent: sp.Consent, HTTP: hcAPI, Log: r.log,
-		Now: func() time.Time { return time.Now().UTC() }}
-	stream := *api
-	stream.HTTP = hcStream
-	s := &serverAgent{r: r, spec: sp, k: r.k, log: r.log.With("server", sp.Name), api: api, stream: &stream, stopSelf: stopSelf,
-		saveCh: make(chan chan error, 16), obs: map[string]*obsRec{}, dead: map[string]deadRec{}, warned: map[string]bool{},
-		batchEnd: map[string]time.Time{}, wakePut: make(chan struct{}, 1), wakeFetch: make(chan struct{}, 1), wakeUnacked: make(chan struct{}, 1)}
+	// 기기 API 와 스트림은 일반 CLI 와 같은 길(newServerClient)로 짓는다 - 전송 직전 평문 동의를 다시 재는 것까지 같다. 스트림만 전체 기한이
+	// 없다(머리 · 오류 본문 기한은 connectOnce, 본문은 무바이트 기한).
+	cfgPath, _ := ConfigPath(r.get, r.home)
+	api, _ := newServerClient(sp.URL, sp.Token, sp.Consent, sp.PinCert, cfgPath, sp.Insecure, r.k.APITimeout, r.log)
+	stream, _ := newServerClient(sp.URL, sp.Token, sp.Consent, sp.PinCert, cfgPath, sp.Insecure, 0, r.log)
+	s := &serverAgent{r: r, spec: sp, k: r.k, log: r.log.With("server", sp.Name), api: api, stream: stream, stopSelf: stopSelf,
+		saveCh: make(chan chan error, 16), obs: map[string]*obsRec{}, dead: map[string]deadRec{}, excluded: map[string]string{}, warned: map[string]bool{},
+		batchEnd: map[string]time.Time{}, ringAt: map[string]time.Time{}, wakePut: make(chan struct{}, 1), wakeFetch: make(chan struct{}, 1),
+		wakeUnacked: make(chan struct{}, 1)}
 	st, why := loadAgentState(r.dir, sp.Name, sp.Origin, sp.Account, sp.Machine)
 	if why != "" {
 		s.log.Info("fd agent: "+why, "reason", why)
@@ -430,13 +450,23 @@ func signal1(ch chan struct{}) {
 
 // run 은 서버 하나의 고루틴들을 띄우고 모두 끝나면 마지막 상태를 쓴다.
 func (s *serverAgent) run(ctx context.Context) {
-	dir, err := regFolder(s.r.root, s.spec.Name)
+	dir, err := regFolderIn(s.r.top, s.spec.Name)
 	if err != nil {
 		s.stop("받는 곳 폴더를 못 쓴다: " + err.Error())
 		<-ctx.Done()
 		return
 	}
 	s.regDir = dir
+	defer dir.close()
+	run, err := newRunID()
+	if err != nil {
+		s.stop("차지 키(run)를 못 지었다: " + err.Error())
+		<-ctx.Done()
+		return
+	}
+	s.mu.Lock()
+	s.runID = run
+	s.mu.Unlock()
 	writerDone := make(chan struct{})
 	go func() { defer close(writerDone); s.writer() }()
 	s.mu.Lock()
@@ -467,10 +497,15 @@ func (s *serverAgent) writer() {
 		snap.Rang = append([]rangRecord(nil), s.st.Rang...)
 		snap.Unacked.Recent = append([]unackedNote(nil), s.st.Unacked.Recent...)
 		snap.Live.At = s.stamp()
+		gen := s.recGen
 		s.mu.Unlock()
 		err := saveAgentState(s.r.dir, s.spec.Name, snap)
 		if err != nil {
 			s.log.Warn("fd agent: 상태 파일을 못 썼다", "error", err.Error())
+		} else {
+			s.mu.Lock()
+			s.savedGen = max(s.savedGen, gen)
+			s.mu.Unlock()
 		}
 		if done != nil {
 			done <- err
@@ -513,11 +548,22 @@ func (s *serverAgent) isStopped() bool {
 	return s.stopped != ""
 }
 
-// 다른 실행이 이 기기를 쥐고 있을 때(409 agent_conflict)의 경고다 - 차지에 성공하면 걷는다(putAccepted).
+// 세션 목록 PUT 의 경고들이다. 충돌 · 거절은 유효한 PUT 이 걷고(putAccepted), 뺀 세션은 그 등록이 다 사라지면 걷는다(forgetEndedLocked).
 const (
+	// 다른 실행이 이 기기를 쥐고 있다(409 agent_conflict).
 	warnConflictKey = "conflict"
 	warnConflict    = "다른 fd agent 가 이 기기를 쥐고 있다 - 기다린 뒤 다시 차지한다"
+	// 서버가 확정 거절에서 짚은 세션을 목록에서 뺐다.
+	warnExcludedKey = "excluded"
+	warnExcluded    = "서버가 받지 않는 세션(남의 기기 · 꼴 틀림)을 목록에서 뺐다 - 그 받는 곳이 사라지면 걷힌다"
+	// 세션 목록의 확정 거절(문제 세션을 안 짚었다) - 까닭은 상태 숫자마다(putRefusedWarn).
+	warnPutKey = "put_"
 )
+
+// putRefusedWarn 은 세션 목록 확정 거절의 status 경고다. 서버 글은 싣지 않는다(상태 숫자만 - 코드는 로그에).
+func putRefusedWarn(status int) string {
+	return fmt.Sprintf("세션 목록이 거절됐다(상태 %d) - 다음 훑기에 새 목록으로 다시 보낸다", status)
+}
 
 // warnOnce 는 같은 까닭의 경고를 로그에 한 번만 내고, status 가 읽는 경고 칸을 고친다.
 func (s *serverAgent) warnOnce(key, msg string, args ...any) {
@@ -525,7 +571,7 @@ func (s *serverAgent) warnOnce(key, msg string, args ...any) {
 	seen := s.warned[key]
 	s.warned[key] = true
 	changed := s.st.Live.Warn != msg
-	s.st.Live.Warn = msg
+	s.st.Live.Warn, s.warnKey = msg, key
 	s.mu.Unlock()
 	if !seen {
 		s.log.Warn("fd agent: "+msg, args...)
@@ -533,6 +579,21 @@ func (s *serverAgent) warnOnce(key, msg string, args ...any) {
 	if changed {
 		s.persist(false) // status 가 경고를 읽는다
 	}
+}
+
+// clearWarnLocked 는 match 가 참인 까닭의 경고를 걷는다: 한 번만 내기 표지를 지우고(다음에는 다시 알린다), status 경고 칸이 그 까닭의 것이면
+// 비운다. 경고 칸을 비웠으면 참이다(부르는 쪽이 상태를 쓴다).
+func (s *serverAgent) clearWarnLocked(match func(key string) bool) bool {
+	for k := range s.warned {
+		if match(k) {
+			delete(s.warned, k)
+		}
+	}
+	if s.warnKey == "" || !match(s.warnKey) {
+		return false
+	}
+	s.st.Live.Warn, s.warnKey = "", ""
+	return true
 }
 
 // stopFor 는 응답 갈래가 서버를 멈추는 것이면 멈추고 참이다.
@@ -616,120 +677,250 @@ func (s *serverAgent) sessionsLoop(ctx context.Context) {
 
 // regSignature 는 받는 곳 폴더 목록(이름 · 수정 시각)의 지문이다 - 바뀌면 틱에서 곧 훑는다.
 func (s *serverAgent) regSignature() string {
-	ents, err := os.ReadDir(s.regDir)
+	names, err := s.regDir.names()
 	if err != nil {
 		return ""
 	}
 	var b strings.Builder
-	for _, e := range ents {
-		if !strings.HasSuffix(e.Name(), ".json") {
+	for _, name := range names {
+		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		if fi, err := e.Info(); err == nil {
-			fmt.Fprintf(&b, "%s|%d;", e.Name(), fi.ModTime().UnixNano())
+		if fi, err := s.regDir.stat(name); err == nil {
+			fmt.Fprintf(&b, "%s|%d;", name, fi.ModTime().UnixNano())
 		}
 	}
 	return b.String()
 }
 
-// scanAndPut 은 받는 곳을 훑어 세션 목록을 PUT 한다. 차지 · 409 를 이 안에서 처리한다(한 번에 많아야 세 번 보낸다).
+// putTries 는 훑기 한 번에 세션 목록을 보내는 상한이다 - 충돌 기다림 · 밀려남 · 짚인 세션 빼기 · stale 차지는 같은 훑기 안에서 곧 다시 보낸다.
+const putTries = 4
+
+// scanAndPut 은 받는 곳을 훑어 세션 목록을 PUT 한다. 차지 · 409 · 거절을 이 안에서 처리한다(한 번에 많아야 putTries 번 보낸다).
+//
+// ★ 같은 본문을 다시 보내는 것은 결과 불명인 차지뿐이다(상태를 못 받음 · 앞단 5xx · 본문을 못 읽은 200 - judge.AgentOutcomeUnknown): 서버가
+// 적용했을 수 있어 같은 run · seq · 본문 · 멱등 키로 재생해 같은 세대를 받는다. 상태를 받은 거절은 확정(쓰기 0)이라 다음 요청은 지금 목록으로
+// 새로 짓는다 - 409 agent_conflict 는 기다린 뒤 다시 훑고(그사이 사라진 소켓을 싣지 않게), 문제 세션을 짚은 403 · 400 은 그 세션만 빼고 곧
+// 다시, 그 밖은 다음 훑기에. 옛 목록을 늦게 다시 보내면 서버는 받아들인 지금을 관측 시각으로 적는다.
 func (s *serverAgent) scanAndPut(ctx context.Context) {
-	sessions := s.scanSessions(ctx)
-	for range 3 {
+	var sessions []model.DeviceSessionObs
+	scanned := false
+	for range putTries {
 		s.mu.Lock()
 		connID := s.connSeq
 		req := s.chargeReq
-		if req == nil || s.charged {
-			s.seq++
-			req = &model.DeviceSessionsPut{Agent: s.r.id, Run: s.r.run, Seq: s.seq, Sessions: sessions}
-			if s.charged {
-				req.Gen = s.gen
-			} else {
-				prev := s.st.Gen
-				req.PrevGen = &prev
-				s.chargeReq = req
-			}
-		}
 		s.mu.Unlock()
+		if req == nil {
+			if !scanned {
+				sessions, scanned = s.scanSessions(ctx), true
+			}
+			req = s.nextPut(sessions)
+		}
 		rep, err := s.call(ctx, http.MethodPut, "/api/v1/devices/self/sessions", req)
 		if err != nil {
-			// 응답을 잃었다 - 차지면 chargeReq 를 그대로 둔다(같은 요청 그대로 다시 보내 서버가 같은 세대로 재생한다). 다음 훑기(60초)까지
-			// 기다리면 그동안 이 기기가 시도를 회수하지 못하므로, 첫 retry 뒤에 곧 다시 보낸다.
+			// 상태를 못 받았다 - 차지면 chargeReq 를 그대로 둔다. 다음 훑기(60초)까지 기다리면 그동안 이 기기가 시도를 회수하지 못하므로 첫
+			// retry 뒤에 곧 다시 보낸다.
 			s.log.Debug("fd agent: 세션 목록을 못 보냈다", "error", err.Error())
-			time.AfterFunc(s.k.FirstRetry, func() { signal1(s.wakePut) })
+			s.putSoon(s.k.FirstRetry)
 			return
 		}
-		switch v := s.verdict(rep); v {
-		case judge.AgentOK:
+		v := s.verdict(rep)
+		if v == judge.AgentOK {
 			var res model.DeviceSessionsResult
 			if json.Unmarshal(rep.Body, &res) != nil {
+				s.putSoon(s.k.FirstRetry) // 200 인데 본문을 못 읽었다 - 결과 불명이다
 				return
 			}
-			s.putAccepted(req, res, connID)
-			return
-		case judge.AgentConflict:
-			s.mu.Lock()
-			s.chargeReq = nil // 거절(쓰기 0) - 다음 차지는 새 본문이어도 된다
-			s.mu.Unlock()
-			var d model.AgentConflictDetail
-			_ = json.Unmarshal(rep.Current, &d)
-			wait := time.Duration(max(d.RetryAfterS, 1)) * time.Second
-			s.warnOnce(warnConflictKey, warnConflict, "retry_after_s", d.RetryAfterS)
-			if !sleepCtx(ctx, wait) {
-				return
+			if s.putAccepted(req, res, connID) || req.Gen != 0 {
+				return // 유효하다 · 또는 옛 번호(쓰기 0 - 다음 훑기가 새 번호로 보낸다)
 			}
-		case judge.AgentRecharge:
-			s.superseded() // 이 자리에서 곧 다시 차지한다(다음 차례)
-		default:
-			if !s.stopFor(v, rep.Code) {
-				s.log.Warn("fd agent: 세션 목록이 거절됐다", "status", rep.Status, "code", clip(rep.Code, 40))
-			}
+			s.renewRun(req)
+			continue
+		}
+		if s.stopFor(v, rep.Code) {
 			return
 		}
+		if judge.AgentOutcomeUnknown(rep.Status, rep.Kind) {
+			s.putSoon(max(s.k.FirstRetry, rep.RetryAfter))
+			return
+		}
+		s.settleCharge(req) // 확정 거절(쓰기 0) - 같은 본문을 다시 보내지 않는다
+		switch v {
+		case judge.AgentConflict:
+			var d model.AgentConflictDetail
+			_ = json.Unmarshal(rep.Current, &d)
+			s.warnOnce(warnConflictKey, warnConflict, "retry_after_s", d.RetryAfterS)
+			if !sleepCtx(ctx, time.Duration(max(d.RetryAfterS, 1))*time.Second) {
+				return
+			}
+			scanned = false // 기다린 끝에 다시 훑은 목록으로 차지한다
+			continue
+		case judge.AgentRecharge:
+			s.superseded() // 이 자리에서 곧 다시 차지한다(다음 차례)
+			continue
+		}
+		if named := s.excludeNamed(req, rep); len(named) > 0 {
+			sessions = withoutSessions(sessions, named) // 그 세션만 빼고 곧 다시 보낸다
+			continue
+		}
+		s.warnOnce(fmt.Sprintf("%s%d", warnPutKey, rep.Status), putRefusedWarn(rep.Status), "code", clip(rep.Code, 40))
+		return
 	}
+	s.putSoon(s.k.FirstRetry) // 상한을 다 썼다 - 다음 훑기(60초)를 기다리지 않는다
 }
 
-// putAccepted 는 200 PUT 이다(적용 · unchanged · stale 모두 유효). 차지면 세대를 상태 파일에 곧 쓰고(시도 처리 전), 이 연결 세대에 시도
-// 처리 범위를 연 뒤 회수를 깨운다.
-func (s *serverAgent) putAccepted(req *model.DeviceSessionsPut, res model.DeviceSessionsResult, connID int64) {
+// putSoon 은 d 뒤에 세션 목록을 다시 깨운다.
+func (s *serverAgent) putSoon(d time.Duration) {
+	time.AfterFunc(d, func() { signal1(s.wakePut) })
+}
+
+// nextPut 은 지금 점유로 다음 세션 목록 요청을 짓는다(seq + 1). 차지면 chargeReq 로 둔다 - 결과 불명이면 이 요청 그대로 다시 보낸다.
+func (s *serverAgent) nextPut(sessions []model.DeviceSessionObs) *model.DeviceSessionsPut {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq++
+	req := &model.DeviceSessionsPut{Agent: s.r.id, Run: s.runID, Seq: s.seq, Sessions: sessions}
+	if s.charged {
+		req.Gen = s.gen
+		return req
+	}
+	prev := s.st.Gen
+	req.PrevGen = &prev
+	s.chargeReq = req
+	return req
+}
+
+// settleCharge 는 req 의 응답이 확정됐다는 것이다 - 그 차지를 다시 보내지 않는다.
+func (s *serverAgent) settleCharge(req *model.DeviceSessionsPut) {
+	s.mu.Lock()
+	if s.chargeReq == req {
+		s.chargeReq = nil
+	}
+	s.mu.Unlock()
+}
+
+// renewRun 은 stale 인 차지 뒤다: 서버의 이 run 이 이 서버 agent 가 모르는 더 큰 번호로 앞서 있어(같은 run 을 다른 서버 agent 가 썼다) 이
+// run 으로는 차지가 서지 않는다 - 새 run 을 지어 다음 차지가 새 실행이 되게 한다.
+func (s *serverAgent) renewRun(req *model.DeviceSessionsPut) {
+	run, err := newRunID()
+	s.mu.Lock()
+	if s.chargeReq == req {
+		s.chargeReq = nil
+	}
+	if err == nil {
+		s.runID = run
+	}
+	s.mu.Unlock()
+	s.log.Info("fd agent: 차지가 옛 번호(stale)로 받혔다 - 새 run 으로 다시 차지한다")
+}
+
+// excludeNamed 는 확정 거절(403 session_forbidden · 400 bad_sessions)이 error.current(model.SessionsDetail)로 짚은 세션을 그 등록이 사라질
+// 때까지 목록에서 빼고(status 경고 한 번), 뺀 세션 id 를 낸다. 요청에 실은 세션만 받는다 - 요청에 없는 id 는 서버 글이라 버린다. 짚은 것이
+// 없으면(옛 서버 · 목록 전체의 꼴) 빈 것이다.
+func (s *serverAgent) excludeNamed(req *model.DeviceSessionsPut, rep agentReply) map[string]bool {
+	if rep.Kind != judge.BodyFdError || rep.Code != model.CodeSessionForbidden && rep.Code != model.CodeBadSessions {
+		return nil
+	}
+	var d model.SessionsDetail
+	if json.Unmarshal(rep.Current, &d) != nil {
+		return nil
+	}
+	// 서버는 세션 id 를 judge.SessionRef 꼴로 싣는다(깨진 UTF-8 · 상한 넘는 id 는 바뀐다) - 보낸 id 에 같은 함수를 씌워 맞댄다.
+	sent := make(map[string][]model.DeviceSessionObs, len(req.Sessions))
+	for _, o := range req.Sessions {
+		ref := judge.SessionRef(o.ID)
+		sent[ref] = append(sent[ref], o)
+	}
+	named := map[string]bool{}
+	s.mu.Lock()
+	for _, ref := range d.Sessions {
+		for _, o := range sent[ref] {
+			s.excluded[o.ID] = o.Reg
+			named[o.ID] = true
+		}
+	}
+	s.mu.Unlock()
+	if len(named) > 0 {
+		s.warnOnce(warnExcludedKey, warnExcluded, "sessions", len(named), "status", rep.Status, "code", clip(rep.Code, 40))
+	}
+	return named
+}
+
+// withoutSessions 는 목록에서 drop 의 세션을 뺀 새 목록이다(빈 목록도 nil 이 아니다 - 세션이 없으면 []).
+func withoutSessions(list []model.DeviceSessionObs, drop map[string]bool) []model.DeviceSessionObs {
+	out := make([]model.DeviceSessionObs, 0, len(list))
+	for _, o := range list {
+		if !drop[o.ID] {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// putAccepted 는 200 PUT 이다. 유효하면(적용 · unchanged) 참이다. stale(옛 번호 - 서버는 쓰지 않았다)은 유효하지 않다: 차지였어도 차지로
+// 치지 않고 범위 · 회수 · 관측 번호를 건드리지 않는다.
+//
+// 유효하면: 차지는 세대를 상태 파일에 곧 쓰고(시도 처리 전), 충돌 · 거절 경고를 걷고, 서버에 적힌 목록이 뺀 세션의 관측 번호를 걷는다(서버가
+// 그 행을 지웠다 - 다시 나타나 1 부터 세어도 되감김이 아니다). 그리고 이 연결 세대의 시도 처리 범위를 연 뒤(없으면) 회수를 깨운다 - 같은
+// 연결의 유효한 PUT 마다다(plan 신호 · 회수 하나를 잃어도 다음 PUT 이 임대 90초 안에 다시 회수한다).
+func (s *serverAgent) putAccepted(req *model.DeviceSessionsPut, res model.DeviceSessionsResult, connID int64) bool {
+	if res.Stale {
+		return false
+	}
 	s.mu.Lock()
 	charge := req.Gen == 0
 	if charge {
-		s.gen, s.charged, s.chargeReq = res.Gen, true, nil
+		s.gen, s.charged = res.Gen, true
 		s.st.Gen = res.Gen
-		// 차지했으니 「다른 agent 가 쥐고 있다」는 더 참이 아니다 - status 경고 칸과 한 번만 내기 표지를 걷는다(다음 충돌은 다시 알린다).
-		if s.warned[warnConflictKey] {
-			delete(s.warned, warnConflictKey)
-			if s.st.Live.Warn == warnConflict {
-				s.st.Live.Warn = ""
-			}
+		if s.chargeReq == req {
+			s.chargeReq = nil
+		}
+	}
+	// 받아들여졌으니 「다른 agent 가 쥐고 있다」 · 「세션 목록이 거절됐다」는 더 참이 아니다(다음 충돌 · 거절은 다시 알린다).
+	cleared := s.clearWarnLocked(func(k string) bool { return k == warnConflictKey || strings.HasPrefix(k, warnPutKey) })
+	sent := make(map[string]bool, len(req.Sessions))
+	for _, o := range req.Sessions {
+		sent[o.ID] = true
+	}
+	for id := range s.obs {
+		if !sent[id] {
+			delete(s.obs, id)
 		}
 	}
 	s.mu.Unlock()
 	if charge {
 		if err := s.persist(true); err != nil {
-			return
+			return true
 		}
 		s.log.Info("fd agent: 차지했다", "gen", res.Gen)
+	} else if cleared {
+		s.persist(false)
 	}
 	if len(res.Unknown) > 0 {
 		s.log.Debug("fd agent: 원장에 없는 세션", "count", len(res.Unknown))
 	}
 	s.mu.Lock()
-	opened := false
-	if s.conn != nil && s.conn.id == connID && s.conn.ctx.Err() == nil && s.scope == nil {
-		ctx, cancel := context.WithCancel(s.conn.ctx)
-		s.scope = &connScope{id: connID, ctx: ctx, cancel: cancel}
-		opened = true
+	wake := false
+	if s.charged && s.conn != nil && s.conn.id == connID && s.conn.ctx.Err() == nil {
+		if s.scope == nil {
+			ctx, cancel := context.WithCancel(s.conn.ctx)
+			s.scope = &connScope{id: connID, ctx: ctx, cancel: cancel}
+		}
+		wake = true
 	}
 	s.mu.Unlock()
-	if opened {
+	if wake {
 		signal1(s.wakeFetch)
 	}
+	return true
 }
 
 // scanSessions 는 받는 곳을 훑어 이번 PUT 의 세션 목록을 짓는다: 소켓을 재어 실제 관측이면 관측 번호를 올리고, 못 잰 것 · 모름은 지난
-// 실제 관측이 CacheFresh 안이면 그 번호 그대로(캐시), 아니면 뺀다. 64 넘으면 written_at 최근 64 만 싣는다.
+// 실제 관측이 CacheFresh 안이면 그 번호 그대로(캐시), 아니면 뺀다. 64 넘으면 written_at 최근 64 만 싣는다. 서버가 짚어 뺀 세션은 재지도
+// 싣지도 않고, 사라진 등록의 몫(확정 죽음 표지 · 뺀 세션)은 여기서 걷는다.
+//
+// ★ 스트림 연결 범위가 없는 동안은 관측 번호를 올리지 않는다(지난 번호 그대로 = 캐시 재전송 - 서버의 생존이 120초에 저절로 끊긴다). 연결이
+// 없으면 이 기기는 시도를 회수하지 못하는데 생존을 늘리면 계획기가 이 기기 세션을 골라 임대 90초씩 헛돈다. 목록 갈음 · 점유는 그대로다.
 func (s *serverAgent) scanSessions(ctx context.Context) []model.DeviceSessionObs {
 	sig := s.regSignature()
 	regs, bad, err := listRegs(s.regDir)
@@ -742,7 +933,6 @@ func (s *serverAgent) scanSessions(ctx context.Context) []model.DeviceSessionObs
 	now := s.k.Mono()
 	wall := s.k.Wall()
 	var live []sessionReg
-	var targets []probeTarget
 	for _, r := range regs {
 		if r.ended() {
 			if at, err := time.Parse(model.StampLayout, r.WrittenAt); err == nil && wall.Sub(at) >= s.k.DeadClean {
@@ -754,8 +944,23 @@ func (s *serverAgent) scanSessions(ctx context.Context) []model.DeviceSessionObs
 			continue
 		}
 		live = append(live, r)
+	}
+	s.mu.Lock()
+	if err == nil {
+		s.forgetEndedLocked(live, bad)
+	}
+	connected := s.conn != nil && s.conn.ctx.Err() == nil
+	var probe []sessionReg
+	var targets []probeTarget
+	for _, r := range live {
+		// 그 소켓의 주인이 아닌 등록은 무쓰기 연결이 남의 듣는 이에 닿아도 살아 있다고 알리지 않는다(울릴 등록 고르기와 같은 주인 규칙).
+		if s.excludedLocked(r) || socketTaken(live, r) {
+			continue
+		}
+		probe = append(probe, r)
 		targets = append(targets, probeTarget{Socket: r.Socket, SockID: r.SockID})
 	}
+	s.mu.Unlock()
 	results := probeSockets(ctx, s.k.Dial, targets, s.k.ProbeBudget)
 	type pick struct {
 		reg sessionReg
@@ -763,17 +968,22 @@ func (s *serverAgent) scanSessions(ctx context.Context) []model.DeviceSessionObs
 	}
 	picked := map[string]pick{}
 	s.mu.Lock()
-	for i, r := range live {
+	for i, r := range probe {
 		o := s.obs[r.FdSession]
 		switch results[i] {
 		case probeAlive:
 			delete(s.dead, r.CC)
-			if o == nil {
-				o = &obsRec{}
-				s.obs[r.FdSession] = o
+			switch {
+			case connected:
+				if o == nil {
+					o = &obsRec{}
+					s.obs[r.FdSession] = o
+				}
+				o.n++
+				o.last = now
+			case o == nil:
+				continue // 연결 범위 밖에서 처음 본 세션 - 실을 관측 번호가 없다
 			}
-			o.n++
-			o.last = now
 		case probeDead:
 			fp := r.fingerprint()
 			d, ok := s.dead[r.CC]
@@ -836,6 +1046,49 @@ func (s *serverAgent) scanSessions(ctx context.Context) []model.DeviceSessionObs
 	s.mu.Unlock()
 	s.persist(false)
 	return out
+}
+
+// excludedLocked 는 등록 r 이 서버가 짚어 뺀 그 등록인가다.
+func (s *serverAgent) excludedLocked(r sessionReg) bool {
+	fp, ok := s.excluded[r.FdSession]
+	return ok && r.SockID != nil && fp == regFingerprint(s.r.salt, r.CC, *r.SockID)
+}
+
+// forgetEndedLocked 는 사라진 등록의 몫을 걷는다(받는 곳 폴더를 읽었을 때만 - 못 읽으면 모른다): 확정 죽음 표지(cc 마다)와 서버가 짚어 뺀
+// 세션. 뺀 세션이 다 걷히면 그 status 경고도 걷는다(훑기 끝의 상태 쓰기가 싣는다). 관측 번호는 여기서 걷지 않는다 - 서버가 그 행을 지운
+// 뒤(그 세션을 뺀 목록이 적힌 뒤 - putAccepted)에 걷어야 다시 나타나 1 부터 세어도 되감김이 아니다.
+//
+// ★ 읽지 못한 등록 파일(unread - listRegs 의 bad, "<cc>.json")은 사라진 것이 아니다: 그 cc 의 죽음 표지는 남기고, 어느 세션의 것인지
+// 모르니 뺀 세션은 그런 파일이 하나라도 있으면 걷지 않는다(걷으면 다시 읽힐 때 같은 거절을 되풀이한다).
+func (s *serverAgent) forgetEndedLocked(live []sessionReg, unread []string) {
+	ccs := make(map[string]bool, len(live)+len(unread))
+	regs := make(map[string]bool, len(live))
+	for _, r := range live {
+		ccs[r.CC] = true
+		if r.SockID != nil {
+			regs[r.FdSession+"\n"+regFingerprint(s.r.salt, r.CC, *r.SockID)] = true
+		}
+	}
+	for _, name := range unread {
+		ccs[strings.TrimSuffix(name, ".json")] = true
+	}
+	for cc := range s.dead {
+		if !ccs[cc] {
+			delete(s.dead, cc)
+		}
+	}
+	if len(unread) > 0 {
+		return
+	}
+	had := len(s.excluded)
+	for id, fp := range s.excluded {
+		if !regs[id+"\n"+fp] {
+			delete(s.excluded, id)
+		}
+	}
+	if had > 0 && len(s.excluded) == 0 {
+		s.clearWarnLocked(func(k string) bool { return k == warnExcludedKey })
+	}
 }
 
 // ── 기기 API 호출 ──
@@ -925,7 +1178,7 @@ type heldAttempt struct {
 func (s *serverAgent) attemptsLoop(ctx context.Context) {
 	t := time.NewTicker(s.k.Reconcile)
 	defer t.Stop()
-	gap := time.NewTimer(time.Hour) // 묶음 간격으로 미룬 세션의 다음 회수
+	gap := time.NewTimer(time.Hour) // 미룬 세션의 다음 회수 · 미룬 보고의 다음 차례
 	gap.Stop()
 	defer gap.Stop()
 	for {
@@ -937,19 +1190,23 @@ func (s *serverAgent) attemptsLoop(ctx context.Context) {
 		case <-gap.C:
 		}
 		gap.Stop()
+		var next time.Duration
 		if scope := s.currentScope(); scope != nil {
-			if d := s.processAttempts(scope); d > 0 {
-				gap.Reset(d)
-			}
+			next = s.processAttempts(scope)
 		}
-		s.reportPending(ctx)
+		if d := s.reportPending(ctx); d > 0 && (next == 0 || d < next) {
+			next = d
+		}
+		if next > 0 {
+			gap.Reset(next)
+		}
 	}
 }
 
 // processAttempts 는 시도를 끝까지 회수해(after = 0 부터 more = false 까지) 울릴 것 · 기록 값을 다시 보고할 것으로 가르고 울린다.
-// 세션마다 이번 회수에서는 한 묶음만 쓴다. 앞 묶음에서 BatchGap 이 안 지난 세션과 접기의 남은 몫은 울리지 않고 두며(기록이 없어 서버에
-// 임대로 남은 채 다음 회수에 다시 읽힌다) 그 가장 이른 때까지의 대기를 돌려준다(없으면 0). 한 세션의 간격이 다른 세션 울림과 회수를
-// 막지 않는다.
+// 세션마다 이번 회수에서는 한 묶음만 쓴다. 묶음의 때(ringDue - 한가한 세션은 모음 창 끝, 아니면 앞 묶음 끝 + BatchGap)가 안 된 세션과
+// 접기의 남은 몫은 울리지 않고 두며(기록이 없어 서버에 임대로 남은 채 다음 회수에 다시 읽힌다) 그 가장 이른 때까지의 대기를 돌려준다(없으면
+// 0). 한 세션의 대기가 다른 세션 울림과 회수를 막지 않는다.
 func (s *serverAgent) processAttempts(scope *connScope) time.Duration {
 	held, ok := s.fetchAttempts(scope.ctx)
 	if !ok || len(held) == 0 {
@@ -957,24 +1214,46 @@ func (s *serverAgent) processAttempts(scope *connScope) time.Duration {
 	}
 	var toRing []heldAttempt
 	s.mu.Lock()
+	left := s.k.UnreportedCap - s.unreportedLocked() // 다시 보고로 돌리는 것도 미보고 용량을 쓴다
+	capped := false
+	// again 은 기록 i 를 시도 h 의 임대로 다시 보고하게 돌린다. 미보고가 아니던 기록을 되돌릴 용량이 없으면 그대로 둔다(서버에 임대로 남아
+	// 다음 회수에 다시 읽힌다). 새 임대면 거절 수도 새로 센다.
+	again := func(i int, h heldAttempt) {
+		r := &s.st.Rang[i]
+		if r.Reported != reportedNo {
+			if left <= 0 {
+				capped = true
+				return
+			}
+			left--
+		}
+		if r.Gen != h.Gen || r.Lease != h.Lease {
+			r.Gen, r.Lease, r.Rejects = h.Gen, h.Lease, 0
+		}
+		r.Reported = reportedNo
+		s.recGen++
+	}
 	for _, h := range held {
 		i := s.recordIndexLocked(h.ID)
 		switch {
 		case i < 0 || !s.st.Rang[i].sameKey(h.DeviceAttempt):
 			toRing = append(toRing, h) // 기록 없음 · 논리 키 다름(덤프 복원 - 중복 허용, 유실 없음) → 울린다
 		case s.st.Rang[i].Gen == h.Gen && s.st.Rang[i].Lease == h.Lease:
-			s.st.Rang[i].Reported = reportedNo // 같은 임대의 재생 - 안 울리고 기록 값을 다시 보고한다
+			// 같은 임대의 재생 - 안 울리고 기록 값을 다시 보고한다. 거듭 거절로 뺀 기록은 그대로 둔다(같은 보고는 또 거절된다).
+			if s.st.Rang[i].Reported != reportedRejected {
+				again(i, h)
+			}
 		case s.st.Rang[i].Outcome == ringDelivered || s.st.Rang[i].Outcome == ringUnknown:
-			s.st.Rang[i].Gen, s.st.Rang[i].Lease, s.st.Rang[i].Reported = h.Gen, h.Lease, reportedNo // 새 임대 - 그 값을 새 임대로 보고
+			again(i, h) // 새 임대 - 그 값을 새 임대로 보고
 		default:
 			toRing = append(toRing, h) // failed 의 새 임대 - 새 관측 뒤라 다시 울린다
 		}
 	}
 	s.mu.Unlock()
-	if err := s.persist(true); err != nil {
-		return 0
+	if capped {
+		s.room(1) // 경고만 - 용량이 비면 다음 회수가 되돌린다
 	}
-	if len(toRing) == 0 || s.capReached(1) {
+	if err := s.persist(true); err != nil {
 		return 0
 	}
 	bySession := map[string][]heldAttempt{}
@@ -984,6 +1263,14 @@ func (s *serverAgent) processAttempts(scope *connScope) time.Duration {
 			order = append(order, h.Session)
 		}
 		bySession[h.Session] = append(bySession[h.Session], h)
+	}
+	for sess := range s.ringAt {
+		if _, ok := bySession[sess]; !ok {
+			delete(s.ringAt, sess) // 그 세션의 울릴 시도가 없어졌다(보고됨 · 기한 · 철회) - 다음 것은 새로 잰다
+		}
+	}
+	if len(toRing) == 0 || s.room(1) == 0 {
+		return 0
 	}
 	sort.Strings(order)
 	failed := false
@@ -998,14 +1285,15 @@ func (s *serverAgent) processAttempts(scope *connScope) time.Duration {
 		if scope.ctx.Err() != nil {
 			return 0
 		}
-		if wait := s.batchWait(sess); wait > 0 {
+		if wait := time.Until(s.ringDue(sess)); wait > 0 {
 			later(wait)
 			continue
 		}
-		f, carry := s.ringSession(scope.ctx, bySession[sess])
+		delete(s.ringAt, sess)
+		f, again := s.ringSession(scope.ctx, bySession[sess])
 		failed = failed || f
-		if carry {
-			later(max(s.batchWait(sess), time.Millisecond))
+		if again {
+			later(max(time.Until(s.ringDue(sess)), time.Millisecond))
 		}
 	}
 	if failed {
@@ -1066,19 +1354,28 @@ func (s *serverAgent) liveHeld(hs []heldAttempt) []heldAttempt {
 	return out
 }
 
-// ringSession 은 세션 하나의 울릴 시도 중 한 묶음을 울린다: 등록 찾기 → 묶음 접기 → 줄마다 울리고 기록. failed 는 한 줄이라도 failed
-// 인지, carry 는 접기가 다음 묶음으로 넘긴 몫이 있는지다(그 몫은 기록 없이 두어 BatchGap 뒤 회수에서 다시 접는다).
-func (s *serverAgent) ringSession(ctx context.Context, held []heldAttempt) (failed, carry bool) {
+// ringSession 은 세션 하나의 울릴 시도 중 한 묶음을 울린다: 등록 찾기 → 묶음 접기 → 줄마다 (연결 → 등록 주인 대조 → 쓰기) 하고 기록.
+// failed 는 한 줄이라도 failed 인지, again 은 다음 묶음으로 넘긴 몫(접기의 남은 몫 · 못 잰 등록 · 안 쓴 줄)이 있어 곧 다시 회수할지다(그
+// 몫은 기록 없이 두어 다음 묶음의 때에 다시 접는다).
+func (s *serverAgent) ringSession(ctx context.Context, held []heldAttempt) (failed, again bool) {
 	held = s.liveHeld(held)
 	if len(held) == 0 {
 		return false, false
 	}
-	reg, why := s.findReg(held[0].Session, held[0].CC)
+	reg, why, err := s.findReg(held[0].Session, held[0].CC)
+	if err != nil {
+		return false, true // 폴더 잠금을 기한 안에 못 잡았다 - 울리지 않고 곧 다시 잰다
+	}
 	if why != "" {
-		for _, h := range held {
+		// 등록이 없어도 기록은 미보고 용량을 쓴다 - 든 만큼만 failed 로 기록하고 나머지는 기록 없이 둔다(서버에 임대로 남는다). 기록을 상태
+		// 파일에 못 쓰면 보고하지 않는다(reportPending 이 쓰인 뒤에만 보낸다).
+		n := s.room(len(held))
+		for _, h := range held[:n] {
 			s.record(h, ringFailed, why)
 		}
-		_ = s.persist(true)
+		if n == 0 || s.persist(true) != nil {
+			return false, false
+		}
 		return true, false
 	}
 	byID := map[int64]heldAttempt{}
@@ -1093,8 +1390,8 @@ func (s *serverAgent) ringSession(ctx context.Context, held []heldAttempt) (fail
 		if i > 0 && !sleepCtx(ctx, s.k.LineGap) {
 			return false, false
 		}
-		if s.capReached(len(line.Attempts)) {
-			return false, false
+		if s.room(len(line.Attempts)) < len(line.Attempts) {
+			return false, false // 이 줄의 시도를 다 기록할 용량이 없다 - 울리지 않는다
 		}
 		deadline := byID[line.Attempts[0].ID].deadline
 		for _, a := range line.Attempts {
@@ -1106,9 +1403,10 @@ func (s *serverAgent) ringSession(ctx context.Context, held []heldAttempt) (fail
 		if err != nil {
 			return false, false
 		}
-		res, why := ringLine(ctx, s.k.Dial, reg.Socket, wire, deadline)
+		// 줄마다 연결한 뒤 쓰기 직전에 등록 주인을 다시 잰다 - 묶음 도중 같은 소켓을 다른 세션이 차지했으면 그 줄은 쓰지 않는다.
+		res, why := ringLine(ctx, s.k.Dial, reg.Socket, wire, deadline, s.stillOwner(reg))
 		if res == ringUntried {
-			return false, false // 한 바이트도 안 썼다 - 보고하지 않는다(서버가 기한 · 철회로 다시 고른다)
+			return false, ctx.Err() == nil // 한 바이트도 안 썼다 - 보고하지 않는다(다시 잰다 · 서버가 기한 · 철회로 다시 고른다)
 		}
 		if res != ringFailed {
 			s.batchEnd[session] = time.Now() // 바이트가 나갔다 - 다음 묶음은 여기서 BatchGap 뒤
@@ -1126,14 +1424,21 @@ func (s *serverAgent) ringSession(ctx context.Context, held []heldAttempt) (fail
 	return false, len(fold.Carry) > 0
 }
 
-// batchWait 는 같은 세션의 앞 묶음이 끝난 때부터 BatchGap 이 지날 때까지 남은 대기다(없거나 지났으면 0) - 접기의 남은 몫이든 다음
-// 회수분이든 같은 규칙이다. 기다리지 않는다.
-func (s *serverAgent) batchWait(session string) time.Duration {
-	end, ok := s.batchEnd[session]
-	if !ok {
-		return 0
+// ringDue 는 세션의 다음 묶음을 울릴 때다. 한 번 정하면 그 세션을 울릴 때까지 지킨다:
+//   - 앞 묶음 끝 + BatchGap 이 아직 안 지났으면(한가하지 않음) 그 끝 - 그 사이 온 것 · 접기의 남은 몫은 모음 창 없이 그때 한 묶음으로 간다.
+//   - 한가하면 지금 + Collect(모음 창) - 창 끝에 다시 회수해 그 사이 온 같은 세션의 근접 시도를 같은 묶음에 모은다. 묶음 사이 간격(5초)은
+//     묶음과 묶음 사이에만 걸린다.
+func (s *serverAgent) ringDue(session string) time.Time {
+	if at, ok := s.ringAt[session]; ok {
+		return at
 	}
-	return max(end.Add(s.k.BatchGap).Sub(time.Now()), 0)
+	now := time.Now()
+	at := now.Add(s.k.Collect)
+	if end, ok := s.batchEnd[session]; ok && end.Add(s.k.BatchGap).After(now) {
+		at = end.Add(s.k.BatchGap)
+	}
+	s.ringAt[session] = at
+	return at
 }
 
 // pruneBatchEnd 는 BatchGap 이 지난 세션 기록을 지운다(사라진 세션의 기록이 쌓이지 않게).
@@ -1146,33 +1451,47 @@ func (s *serverAgent) pruneBatchEnd() {
 	}
 }
 
-// findReg 는 시도의 세션 · cc 로 받는 곳 등록을 찾는다. 없으면 not_local, cc 가 다르면 cc_mismatch, 그 경로의 소켓 객체가 등록과
-// 다르면 stale_registration 이다.
-func (s *serverAgent) findReg(session, cc string) (sessionReg, string) {
-	regs, _, err := listRegs(s.regDir)
+// findReg 는 시도의 세션 · cc 로 받는 곳 등록을 찾는다(regFor). 폴더 잠금 아래에서 읽는다 - 훅의 등록 교체(새 등록 쓰기와 옛 등록 지우기,
+// 같은 잠금 안)의 가운데를 안 읽는다. 그 경로의 소켓 객체가 등록과 다르면 stale_registration 이다. 폴더를 못 읽으면 not_local, 잠금을
+// 기한 안에 못 잡으면 errDirLockBusy 다(울리지 않고 다음 회수에 다시 잰다).
+func (s *serverAgent) findReg(session, cc string) (sessionReg, string, error) {
+	var reg sessionReg
+	why := model.WhyNotLocal
+	err := withDirLock(s.regDir, regLockBudget, func() error {
+		if regs, _, err := listRegs(s.regDir); err == nil {
+			reg, why = regFor(regs, session, cc)
+		}
+		return nil
+	})
+	if errors.Is(err, errDirLockBusy) {
+		return sessionReg{}, "", err
+	}
 	if err != nil {
-		return sessionReg{}, model.WhyNotLocal
+		return sessionReg{}, model.WhyNotLocal, nil
 	}
-	var found *sessionReg
-	for i := range regs {
-		r := regs[i]
-		if r.ended() || r.FdSession != session {
-			continue
+	if why != "" {
+		return sessionReg{}, why, nil
+	}
+	if id, ok := sockIDAt(reg.Socket); !ok || reg.SockID == nil || id != *reg.SockID {
+		return sessionReg{}, model.WhyStaleRegistration, nil
+	}
+	return reg, "", nil
+}
+
+// stillOwner 는 묶음을 시작할 때 고른 등록 reg 가 지금도 그 소켓의 주인인가를 줄마다 연결한 뒤 · 쓰기 직전에 잰다(ringLine 의 대조). 주인
+// (cc · 소켓 · 객체 · 처음 등록한 차례)이 바뀌었거나 등록이 사라졌으면 failed stale_registration - 그 줄은 쓰지 않는다. 잠금을 못 잡으면
+// 쓰지 않고 untried 다(기록 없이 다음 회수에 다시 잰다).
+func (s *serverAgent) stillOwner(reg sessionReg) ringCheck {
+	return func() (string, string) {
+		cur, why, err := s.findReg(reg.FdSession, reg.CC)
+		switch {
+		case err != nil:
+			return ringUntried, ""
+		case why != "" || cur.regOwner() != reg.regOwner():
+			return ringFailed, model.WhyStaleRegistration
 		}
-		if found == nil || (r.CC == cc && found.CC != cc) || (r.CC == cc) == (found.CC == cc) && r.WrittenAt > found.WrittenAt {
-			found = &r
-		}
+		return "", ""
 	}
-	switch {
-	case found == nil:
-		return sessionReg{}, model.WhyNotLocal
-	case found.CC != cc:
-		return sessionReg{}, model.WhyCCMismatch
-	}
-	if id, ok := sockIDAt(found.Socket); !ok || found.SockID == nil || id != *found.SockID {
-		return sessionReg{}, model.WhyStaleRegistration
-	}
-	return *found, ""
 }
 
 // record 는 울린 결과를 기록한다(같은 시도 id 의 옛 기록은 갈음). 끝난 기록은 감사용으로 최근 AuditKeep 개만 남긴다.
@@ -1185,6 +1504,7 @@ func (s *serverAgent) record(h heldAttempt, outcome, why string) {
 		s.st.Rang = append(s.st.Rang[:i], s.st.Rang[i+1:]...)
 	}
 	s.st.Rang = append(s.st.Rang, rec)
+	s.recGen++
 	s.trimLocked()
 }
 
@@ -1197,16 +1517,19 @@ func (s *serverAgent) recordIndexLocked(id int64) int {
 	return -1
 }
 
-// capReached 는 줄 하나(n 건)를 더 울리면 미보고 기록이 발송 용량을 넘는가다. 넘으면 새 울림을 멈추고 보고부터 한다(status 경고).
-func (s *serverAgent) capReached(n int) bool {
+// room 은 n 건을 더 기록해도 미보고가 발송 용량(UnreportedCap)을 안 넘는 만큼이다(0~n). 모자라면 새 기록을 멈추고 보고부터 한다(status
+// 경고). 결과 종류(울림 · 등록 없음 · 다시 보고)와 관계없이 미보고를 늘리는 기록은 이것을 먼저 거친다 - 기록하는 고루틴은 시도 처리 하나라
+// 잰 뒤 기록까지 미보고를 늘리는 다른 쓰기가 끼지 않는다.
+func (s *serverAgent) room(n int) int {
 	s.mu.Lock()
 	unreported := s.unreportedLocked()
 	s.mu.Unlock()
-	if unreported+n <= s.k.UnreportedCap {
-		return false
+	left := max(s.k.UnreportedCap-unreported, 0)
+	if left >= n {
+		return n
 	}
 	s.warnOnce("cap_unreported", fmt.Sprintf("미보고 기록이 %d 건이라 새 울림을 멈추고 보고부터 한다", unreported))
-	return true
+	return left
 }
 
 func (s *serverAgent) unreportedLocked() int {
@@ -1239,13 +1562,36 @@ func (s *serverAgent) trimLocked() {
 
 // ── 보고 ──
 
-// reportPending 은 미보고 기록을 알림마다 16 개씩 보고한다. 일시 실패 뒤에는 백오프 동안 쉰다.
-func (s *serverAgent) reportPending(ctx context.Context) {
+// reportStep 은 알림 하나의 보고 결과다(report 의 값).
+type reportStep int
+
+const (
+	reportNext  reportStep = iota // 이 묶음은 끝났다(받음 · 끝 표지 · 영구 소멸) - 다음으로
+	reportLater                   // 이 알림만 안 됐다(확정 거절 · 확인 못 함) - 다음 알림으로 넘어가고 백오프 뒤 다시
+	reportHalt                    // 일시 실패 · 밀려남 · 멈춤 - 이번 보고 차례를 멈춘다
+)
+
+// reportPending 은 미보고 기록을 알림마다 16 개씩 보고하고, 다음 보고 차례까지의 대기를 돌려준다(없으면 0 - 시도 루프가 그 대기 뒤 깨운다).
+//
+//   - 기록이 상태 파일에 다 쓰였을 때만 보고한다(기록 → 보고). 못 쓰면 백오프 뒤 다시 쓴다.
+//   - 일시 실패(전송 · 5xx · 429 · 앞단 4xx)는 서버 전체의 사정이라 이번 차례를 멈추고 백오프한다(429 · 503 의 Retry-After 를 지킨다).
+//   - 한 알림의 확정 거절 · 확인 못 함은 그 알림만 남기고 다음 알림으로 넘어간다 - 맨 앞 기록 하나가 뒤 알림의 보고를 막지 않는다.
+func (s *serverAgent) reportPending(ctx context.Context) time.Duration {
 	s.mu.Lock()
-	if !s.charged || time.Now().Before(s.reportWait) {
+	if !s.charged || s.unreportedLocked() == 0 {
 		s.mu.Unlock()
-		return
+		return 0
 	}
+	if wait := time.Until(s.reportWait); wait > 0 {
+		s.mu.Unlock()
+		return wait
+	}
+	unsaved := s.recGen > s.savedGen
+	s.mu.Unlock()
+	if unsaved && s.persist(true) != nil {
+		return s.reportBackoff(agentReply{})
+	}
+	s.mu.Lock()
 	byNote := map[int64][]rangRecord{}
 	var notes []int64
 	for _, r := range s.st.Rang {
@@ -1259,41 +1605,64 @@ func (s *serverAgent) reportPending(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	sort.Slice(notes, func(i, j int) bool { return notes[i] < notes[j] })
+	later := false
 	for _, n := range notes {
 		recs := byNote[n]
 		for len(recs) > 0 {
 			k := min(len(recs), model.AttemptReportMax)
-			if !s.report(ctx, n, recs[:k]) {
-				return
+			switch s.report(ctx, n, recs[:k]) {
+			case reportHalt:
+				s.mu.Lock()
+				wait := time.Until(s.reportWait)
+				s.mu.Unlock()
+				return max(wait, time.Millisecond) // 남은 기록이 있다 - 0 이면 아무도 다시 안 깨운다
+			case reportLater:
+				later = true
 			}
 			recs = recs[k:]
 		}
 	}
+	if later {
+		return s.reportBackoff(agentReply{})
+	}
+	s.mu.Lock()
+	s.reportFails = 0
+	s.mu.Unlock()
+	return 0
 }
 
-// report 는 알림 하나의 시도 결과 묶음을 보고한다. 거짓이면 이번 보고 차례를 멈춘다(일시 실패 · 밀려남 · 멈춤).
-func (s *serverAgent) report(ctx context.Context, note int64, recs []rangRecord) bool {
+// reportRejectMax 는 같은 기록의 보고가 제품의 확정 거절(4xx 오류 본문)을 받는 횟수의 상한이다. 한 번의 거절은 경합(점유가 바뀐 직후 ·
+// 서버 판올림 중)일 수 있어 백오프 뒤 두 번 더 보내 보고, 세 번 다 거절이면 이 서버가 그 기록을 받지 않는 것이다 - 끝 표지(rejected)로
+// 빼 미보고 용량을 영원히 쥐지 않게 한다.
+const reportRejectMax = 3
+
+// report 는 알림 하나의 시도 결과 묶음을 보고한다. 항목마다 그 시도의 임대와 논리 키(알림 created_at · 회차 · 세션)를 기록 그대로 싣는다 -
+// 서버가 지금 행과 맞대 어긋나면 stale 로 돌려준다(덤프 복원 뒤 같은 번호의 새 행을 옛 결과로 닫지 않는다).
+func (s *serverAgent) report(ctx context.Context, note int64, recs []rangRecord) reportStep {
 	s.mu.Lock()
 	gen := s.gen
 	s.mu.Unlock()
 	items := make([]model.AttemptReportItem, len(recs))
 	for i, r := range recs {
-		items[i] = model.AttemptReportItem{ID: r.Attempt, Gen: r.Gen, Lease: r.Lease, Outcome: r.Outcome, Why: r.Why}
+		items[i] = model.AttemptReportItem{ID: r.Attempt, Gen: r.Gen, Lease: r.Lease, CreatedAt: r.CreatedAt, Round: r.Round, Session: r.Session,
+			Outcome: r.Outcome, Why: r.Why}
 	}
 	path := "/api/v1/notifications/" + strconv.FormatInt(note, 10) + "/delivered"
 	rep, err := s.call(ctx, http.MethodPost, path, model.AttemptReport{Agent: s.r.id, Gen: gen, Attempts: items})
 	if err != nil {
-		s.reportBackoff()
-		return false
+		s.reportBackoff(agentReply{})
+		return reportHalt
 	}
 	v := s.verdict(rep)
 	switch {
 	case v == judge.AgentOK:
 		var res model.AttemptReportResults
 		if json.Unmarshal(rep.Body, &res) != nil {
-			s.reportBackoff()
-			return false
+			s.reportBackoff(rep)
+			return reportHalt
 		}
+		// settled · unchanged · stale 모두 서버가 받은 것이다. stale 은 그 결과가 지금 행의 것이 아니라는 뜻이라(옛 임대 · 덤프 복원 뒤
+		// 다른 논리 키) 그 기록은 끝내고, 지금 행은 회수가 새 임대 · 새 논리 키로 다시 준다(새 논리 키면 다시 운다).
 		ok := map[int64]bool{}
 		for _, r := range res.Results {
 			if r.Result == model.ReportSettled || r.Result == model.ReportUnchanged || r.Result == model.ReportStale {
@@ -1306,7 +1675,7 @@ func (s *serverAgent) report(ctx context.Context, note int64, recs []rangRecord)
 			}
 			return ""
 		})
-		return true
+		return reportNext
 	case rep.Code == model.CodeAttemptForbidden || rep.Code == model.CodeAttemptSettled:
 		var d model.AttemptsDetail
 		_ = json.Unmarshal(rep.Current, &d)
@@ -1327,56 +1696,134 @@ func (s *serverAgent) report(ctx context.Context, note int64, recs []rangRecord)
 			}
 			return ""
 		})
-		if len(rest) == len(recs) || len(rest) == 0 {
-			return len(rest) == 0 // 본문이 아무것도 안 지목하면 같은 묶음을 되풀이하지 않는다
+		switch len(rest) {
+		case 0:
+			return reportNext
+		case len(recs): // 본문이 아무것도 안 지목했다 - 같은 묶음을 곧 되풀이하지 않고 확정 거절로 센다
+			s.rejectReports(recs, rep.Code)
+			return reportLater
 		}
 		return s.report(ctx, note, rest)
 	case v == judge.AgentRecharge:
 		s.recharge()
-		return false
+		return reportHalt
 	case rep.Status == http.StatusNotFound && rep.Kind == judge.BodyFdError && rep.Code == "not_found":
 		if len(recs) > 1 {
+			step := reportNext
 			for _, r := range recs {
-				if !s.report(ctx, note, []rangRecord{r}) {
-					return false
+				switch s.report(ctx, note, []rangRecord{r}) {
+				case reportHalt:
+					return reportHalt
+				case reportLater:
+					step = reportLater
 				}
 			}
-			return true
+			return step
 		}
 		return s.confirmGone(ctx, recs[0])
-	}
-	if !s.stopFor(v, rep.Code) {
+	case s.stopFor(v, rep.Code):
+		return reportHalt
+	case reportRefused(rep):
 		s.log.Warn("fd agent: 보고가 거절됐다", "status", rep.Status, "code", clip(rep.Code, 40))
-		s.reportBackoff()
+		s.rejectReports(recs, rep.Code)
+		return reportLater
+	}
+	s.log.Warn("fd agent: 보고를 못 했다 - 백오프 뒤 다시", "status", rep.Status, "code", clip(rep.Code, 40))
+	s.reportBackoff(rep)
+	return reportHalt
+}
+
+// reportRefused 는 보고 응답이 그 묶음에 대한 제품의 확정 거절인가다 - 제품 오류 본문의 400 · 404 · 409 · 410 · 413 · 422(본문 꼴 · 대상의
+// 거절). 401 · 403 은 자격 · 권한(계정 · 기기 전체의 사정), 408 · 429 · 5xx 와 제품 꼴 아닌 응답(앞단)은 일시 실패다.
+func reportRefused(rep agentReply) bool {
+	if rep.Kind != judge.BodyFdError {
+		return false
+	}
+	switch rep.Status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusGone, http.StatusRequestEntityTooLarge,
+		http.StatusUnprocessableEntity:
+		return true
 	}
 	return false
 }
 
-// confirmGone 은 하나짜리 404 를 같은 토큰의 알림 조회로 확인한다. 제품 404 not_found(알림이 사라짐) · 200(알림은 있고 그 시도는 내 것이
-// 아님)이면 영구 소멸(gone), 그 밖(401 · 403 · 5xx · 끊김 · 제품 꼴 아닌 404)은 일시 실패로 두고 백오프한다.
-func (s *serverAgent) confirmGone(ctx context.Context, r rangRecord) bool {
+// rejectReports 는 제품이 확정 거절한 보고의 기록마다 거절 수를 하나 올리고, reportRejectMax 에 닿은 기록은 끝 표지(rejected)로 뺀다.
+func (s *serverAgent) rejectReports(recs []rangRecord, code string) {
+	ended := 0
+	s.mu.Lock()
+	for _, r := range recs {
+		if i := s.sameRecordLocked(r); i >= 0 {
+			s.st.Rang[i].Rejects++
+			if s.st.Rang[i].Rejects >= reportRejectMax {
+				s.st.Rang[i].Reported = reportedRejected
+				ended++
+			}
+		}
+	}
+	s.trimLocked()
+	s.mu.Unlock()
+	if ended > 0 {
+		s.log.Warn("fd agent: 보고가 거듭 거절된 기록을 뺐다", "count", ended, "code", clip(code, 40))
+	}
+	s.persist(false)
+}
+
+// confirmGone 은 하나짜리 404 를 같은 토큰의 알림 조회로 확인한다. 제품 404 not_found(알림이 사라짐) 또는 제품 응답의 notification.id 가
+// 그 알림 번호인 200(알림은 있고 그 시도는 내 것이 아님)만 영구 소멸(gone)의 증거다. 그 밖의 200(앞단 안내 HTML · 다른 알림의 본문 · 꼴
+// 틀림)은 그 알림만 미보고로 두고 다음 알림으로 넘어가며, 401 · 403 · 5xx · 끊김 · 제품 꼴 아닌 404 는 일시 실패로 백오프한다.
+func (s *serverAgent) confirmGone(ctx context.Context, r rangRecord) reportStep {
 	rep, err := s.call(ctx, http.MethodGet, "/api/v1/notifications/"+strconv.FormatInt(r.Notification, 10), nil)
-	gone := err == nil && (rep.Status == http.StatusOK ||
-		rep.Status == http.StatusNotFound && rep.Kind == judge.BodyFdError && rep.Code == "not_found")
-	if !gone {
-		s.reportBackoff()
-		return false
+	switch {
+	case err != nil:
+		s.reportBackoff(agentReply{})
+		return reportHalt
+	case rep.Status == http.StatusNotFound && rep.Kind == judge.BodyFdError && rep.Code == "not_found":
+	case rep.Status == http.StatusOK:
+		if !sameNotification(rep.Body, r.Notification) {
+			s.log.Warn("fd agent: 알림 조회가 그 알림의 본문이 아니다 - 미보고로 둔다", "notification", r.Notification)
+			return reportLater
+		}
+	default:
+		s.reportBackoff(rep)
+		return reportHalt
 	}
 	stamp := s.stamp()
 	s.mu.Lock()
-	if i := s.recordIndexLocked(r.Attempt); i >= 0 && s.st.Rang[i].Reported == reportedNo {
+	if i := s.sameRecordLocked(r); i >= 0 && s.st.Rang[i].Reported == reportedNo {
 		s.st.Rang[i].Reported, s.st.Rang[i].GoneAt = reportedGone, stamp
 	}
 	s.trimLocked()
 	s.mu.Unlock()
 	s.persist(false)
-	return true
+	return reportNext
 }
 
-func (s *serverAgent) reportBackoff() {
+// sameNotification 은 알림 조회 200 의 본문이 제품 응답({"notification":{"id":…}})이고 그 id 가 want 인가다. 순수 함수다.
+func sameNotification(body []byte, want int64) bool {
+	var v struct {
+		Notification *struct {
+			ID int64 `json:"id"`
+		} `json:"notification"`
+	}
+	return json.Unmarshal(body, &v) == nil && v.Notification != nil && v.Notification.ID == want
+}
+
+// reportBackoff 는 다음 보고 차례를 미루고 그 대기를 돌려준다 - 429 · 503 에 Retry-After 가 있으면 그만큼(+ 지터, 줄이지 않는다), 아니면
+// 잇단 실패 수의 백오프다. 시도 루프가 그 대기 뒤 깨어 다시 보고한다(조용한 기기에서도 5분 주기를 기다리지 않는다).
+func (s *serverAgent) reportBackoff(rep agentReply) time.Duration {
+	in := judge.BackoffIn{Retry: s.k.FirstRetry}
+	if rep.HasRA && (rep.Status == http.StatusTooManyRequests || rep.Status == http.StatusServiceUnavailable) {
+		in.RetryAfter = rep.RetryAfter
+	}
 	s.mu.Lock()
-	s.reportWait = time.Now().Add(s.k.Backoff(judge.BackoffIn{Retry: s.k.FirstRetry, Fails: 1}))
+	s.reportFails++
+	in.Fails = s.reportFails
 	s.mu.Unlock()
+	wait := s.k.Backoff(in)
+	s.mu.Lock()
+	s.reportWait = time.Now().Add(wait)
+	s.mu.Unlock()
+	return wait
 }
 
 // markReported 는 recs 가운데 to 가 빈 글이 아닌 것의 보고 상태를 바꾼다(같은 임대의 기록만 - 그 사이 다시 울려 바뀐 기록은 안 건드린다).
@@ -1387,14 +1834,21 @@ func (s *serverAgent) markReported(recs []rangRecord, to func(rangRecord) string
 		if v == "" {
 			continue
 		}
-		if i := s.recordIndexLocked(r.Attempt); i >= 0 && s.st.Rang[i].Gen == r.Gen && s.st.Rang[i].Lease == r.Lease &&
-			s.st.Rang[i].RangAt == r.RangAt {
+		if i := s.sameRecordLocked(r); i >= 0 {
 			s.st.Rang[i].Reported = v
 		}
 	}
 	s.trimLocked()
 	s.mu.Unlock()
 	s.persist(false)
+}
+
+// sameRecordLocked 는 r 과 같은 기록(같은 시도 · 같은 임대 · 같은 울린 때)의 자리다. 그 사이 다시 울려 바뀌었으면 -1 이다.
+func (s *serverAgent) sameRecordLocked(r rangRecord) int {
+	if i := s.recordIndexLocked(r.Attempt); i >= 0 && s.st.Rang[i].Gen == r.Gen && s.st.Rang[i].Lease == r.Lease && s.st.Rang[i].RangAt == r.RangAt {
+		return i
+	}
+	return -1
 }
 
 // ── 미확인 맞추기 ──
@@ -1414,15 +1868,23 @@ func (s *serverAgent) unackedLoop(ctx context.Context) {
 	}
 }
 
-// unackedRecent 는 상태 파일에 남기는 미확인 알림 수다.
-const unackedRecent = 50
+// unackedRecent 는 상태 파일에 남기는 미확인 알림 수다. unackedPagesMax 는 맞추기 한 번에 읽는 쪽 상한이다(쪽당 200).
+const (
+	unackedRecent   = 50
+	unackedPagesMax = 1000
+)
 
-// reconcileUnacked 는 미확인 목록을 next 가 빌 때까지(more = false) 읽어 수와 최근 50 개를 상태 파일에 남긴다. 울리지 않는다.
+// reconcileUnacked 는 미확인 목록을 more = false 까지 읽어 수와 최근 50 개를 상태 파일에 남긴다. 울리지 않는다. 끝까지 못 읽었으면(쪽 상한 ·
+// more 인데 다음 자리 없음 · 실패) 완료(수 · 잰 때)를 쓰지 않는다 - 덜 읽은 수가 맞춘 수처럼 보이지 않게.
 func (s *serverAgent) reconcileUnacked(ctx context.Context) {
 	var notes []unackedNote
 	count := -1
 	before := int64(0)
-	for page := 0; page < 1000; page++ {
+	for page := 0; ; page++ {
+		if page == unackedPagesMax {
+			s.log.Warn("fd agent: 미확인 목록을 쪽 상한까지 읽고도 끝나지 않았다 - 완료로 적지 않는다", "pages", page)
+			return
+		}
 		q := url.Values{"state": {"unacked"}, "limit": {"200"}}
 		if before > 0 {
 			q.Set("before", strconv.FormatInt(before, 10))
@@ -1459,8 +1921,12 @@ func (s *serverAgent) reconcileUnacked(ctx context.Context) {
 				notes = append(notes, unackedNote{ID: n.ID, Kind: n.Kind, RingBy: n.RingBy, Delivery: n.Delivery})
 			}
 		}
-		if !list.More || list.Next <= 0 {
+		if !list.More {
 			break
+		}
+		if list.Next <= 0 {
+			s.log.Debug("fd agent: 미확인 목록이 더 있다는데 다음 자리가 없다 - 완료로 적지 않는다")
+			return
 		}
 		before = list.Next
 	}

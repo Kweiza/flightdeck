@@ -111,3 +111,31 @@ func TestBackoff(t *testing.T) {
 		}
 	}
 }
+
+// 결과 불명은 앞단의 5xx 뿐이다: fd 오류 꼴은 5xx 라도 앱의 확정 판정, 2xx · 4xx(앞단의 것 포함)도 확정이다.
+func TestAgentOutcomeUnknown(t *testing.T) {
+	cases := []struct {
+		status int
+		kind   string
+		want   bool
+	}{
+		{502, BodyOther, true},
+		{504, BodyOther, true},
+		{500, BodyOther, true},
+		{503, BodyOther, true},
+		{503, BodyFdError, false},
+		{500, BodyFdError, false},
+		{499, BodyOther, false},
+		{429, BodyOther, false},
+		{403, BodyFdError, false},
+		{400, BodyFdError, false},
+		{409, BodyFdError, false},
+		{404, BodyPlainNotFound, false},
+		{200, BodyOther, false},
+	}
+	for _, c := range cases {
+		if got := AgentOutcomeUnknown(c.status, c.kind); got != c.want {
+			t.Errorf("AgentOutcomeUnknown(%d, %s) = %v, %v 여야 한다", c.status, c.kind, got, c.want)
+		}
+	}
+}

@@ -204,8 +204,11 @@ func TestPutSessions(t *testing.T) {
 		refusedPut(t, holdReq(agentY, runX1, 7, 6, many...), t7, model.CodeTooManySessions)
 		refusedPut(t, holdReq(agentY, runX1, 7, 6, obsOf(f.sa.ID, "zz", 1)), t7, model.CodeBadSessions)
 	})
-	t.Run("같은 세대의 obs 되감김은 400 쓰기 0", func(t *testing.T) {
-		refusedPut(t, holdReq(agentY, runX1, 7, 6, obsOf(f.sa.ID, regA, 2), obsOf(sa2.ID, regA, 1)), t7, model.CodeBadSessions)
+	t.Run("같은 세대의 obs 되감김은 400 쓰기 0 - 되감긴 세션만 짚는다", func(t *testing.T) {
+		r := refusedPut(t, holdReq(agentY, runX1, 7, 6, obsOf(f.sa.ID, regA, 2), obsOf(sa2.ID, regA, 1)), t7, model.CodeBadSessions)
+		if d, ok := r.Current.(model.SessionsDetail); !ok || !slices.Equal(d.Sessions, []string{f.sa.ID}) {
+			t.Fatalf("되감김이 짚은 세션 %v(기대 %s)", r.Current, f.sa.ID)
+		}
 	})
 	t.Run("관측 오름은 observed_at 을 서버 지금으로 · 캐시 재전송은 그대로", func(t *testing.T) {
 		at := t7.Add(30 * time.Second)
@@ -285,9 +288,24 @@ func TestPutSessions(t *testing.T) {
 		}
 		planSignal(t, "a", "b")
 	})
-	t.Run("남의 기기 세션은 소유권 관문을 안 지난 호출이라 오류 · 쓰기 0", func(t *testing.T) {
+	t.Run("남의 계정 세션은 원장에 없는 세션처럼 unknown · 안 적는다", func(t *testing.T) {
+		r := mustPut(t, holdReq(agentY, runX1, 7, 15, obsOf(f.sa.ID, regA, 4), obsOf(f.sb.ID, regA, 1)), t7.Add(115*time.Second))
+		if r.Accepted != 1 || !slices.Equal(r.Unknown, []string{f.sb.ID}) {
+			t.Fatalf("남의 계정 세션 %+v(기대 unknown)", r)
+		}
+		if got := observed(t, s, "m-a"); len(got) != 1 || got[f.sa.ID].Obs != 4 {
+			t.Fatalf("관측 행 %v", got)
+		}
+		planSignal(t)
+	})
+	t.Run("같은 계정 남의 기기 세션은 소유권 관문을 안 지난 호출이라 오류 · 쓰기 0", func(t *testing.T) {
+		addDevice(t, s, "m-a2", "a", true)
+		other, _, err := s.OpenSessionAs(ctx, "p", "m-a2", "/w/x", "cc-x", "", model.HarnessClaude, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
 		before := presence(t, s)
-		if _, err := put(holdReq(agentY, runX1, 7, 15, obsOf(f.sb.ID, regA, 1)), t7.Add(120*time.Second)); err == nil ||
+		if _, err := put(holdReq(agentY, runX1, 7, 16, obsOf(other.ID, regA, 1)), t7.Add(120*time.Second)); err == nil ||
 			deviceRefusalCode(err) != "" {
 			t.Fatalf("남의 기기 세션: %v", err)
 		}
@@ -320,30 +338,41 @@ func TestPutSessions(t *testing.T) {
 		}
 		sig.take()
 	})
-	t.Run("세션 소유 재료는 세션의 기기 · 계정이다", func(t *testing.T) {
-		var got map[string]DeviceSessionOwner
-		if err := s.Tx(ctx, func(tx *Tx) error {
-			var err error
-			got, err = tx.DeviceSessionOwners([]string{f.sa.ID, f.sb.ID, "nope"})
-			return err
-		}); err != nil {
-			t.Fatal(err)
+	t.Run("세션 소유 재료는 그 계정 세션의 기기 · 계정이다 - 남의 계정 · 없는 세션은 빠진다", func(t *testing.T) {
+		owners := func(account string) map[string]DeviceSessionOwner {
+			var got map[string]DeviceSessionOwner
+			if err := s.Tx(ctx, func(tx *Tx) error {
+				var err error
+				got, err = tx.DeviceSessionOwners(account, []string{f.sa.ID, f.sb.ID, "nope"})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return got
 		}
-		if len(got) != 2 || got[f.sa.ID].Session.MachineID != "m-a" || got[f.sa.ID].Account != "a" ||
-			got[f.sb.ID].Session.MachineID != "m-b" || got[f.sb.ID].Account != "b" {
-			t.Fatalf("세션 소유 재료 %+v", got)
+		if got := owners("a"); len(got) != 1 || got[f.sa.ID].Session.MachineID != "m-a" || got[f.sa.ID].Account != "a" {
+			t.Fatalf("계정 a 의 세션 소유 재료 %+v", got)
+		}
+		if got := owners("b"); len(got) != 1 || got[f.sb.ID].Session.MachineID != "m-b" || got[f.sb.ID].Account != "b" {
+			t.Fatalf("계정 b 의 세션 소유 재료 %+v", got)
+		}
+		if got := owners(""); len(got) != 0 {
+			t.Fatalf("계정 없는 물음 %+v", got)
 		}
 	})
 }
 
-// 받는 세션 후보는 계정 · 기기 경계(관측 행 · 세션 계정 = 대상 계정 · 기기 안 철회 · 세션 done 아님) 안에서 범위(프로젝트 · 직접 키 ·
-// 정확한 (기기, cc))에 드는 세션을 세션 id 순으로 낸다.
+// 받는 세션 후보는 계정 · 기기 경계(관측 행 · 세션 계정 = 대상 계정 · 기기 안 철회 · 세션 done 아님) 안에서 서버 시계로 살아 있는(관측 +
+// 120초 안) 세션 가운데 범위(프로젝트 · 직접 키 · 정확한 (기기, cc))에 드는 것을 세션 id 순으로 낸다.
 func TestDeviceCandidates(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	f := doorbellAccounts(t, s)
 	ids := func(t *testing.T, q DeviceCandidateQuery) []string {
 		t.Helper()
+		if q.Now.IsZero() {
+			q.Now = bellT0.Add(time.Second)
+		}
 		cs, err := DeviceCandidatesIn(ctx, s.db, q)
 		if err != nil {
 			t.Fatal(err)
@@ -373,6 +402,26 @@ func TestDeviceCandidates(t *testing.T) {
 	}
 	if got := ids(t, DeviceCandidateQuery{Account: "a"}); len(got) != 0 {
 		t.Fatalf("범위 없음 %v", got)
+	}
+	// 생존은 서버 시계로 먼저 거른다: 관측 + 120초 그 순간까지는 살아 있고, 그 뒤는 후보가 아니다.
+	if got, want := ids(t, DeviceCandidateQuery{Account: "a", Project: "p", Now: bellT0.Add(120 * time.Second)}), sorted(f.sa.ID, f.sa2.ID, f.sx.ID); !slices.Equal(got, want) {
+		t.Fatalf("생존 창 끝 순간 %v(기대 %v)", got, want)
+	}
+	if got := ids(t, DeviceCandidateQuery{Account: "a", Project: "p", Now: bellT0.Add(120*time.Second + time.Microsecond)}); len(got) != 0 {
+		t.Fatalf("생존 창 뒤 후보 %v", got)
+	}
+	// 오래된 관측은 상한(DoorbellCandidateMax)에 안 센다 - 살아 있는 후보만 센다.
+	stale := fmtTime(bellT0.Add(-time.Hour))
+	pgExec(t, s, `INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at)
+		SELECT 'old-' || lpad(g::text, 4, '0'), 'p', 'm-a', '/w/old' || g, 'cc-old' || g, 'active', ? FROM generate_series(1, ?) g`,
+		stale, DoorbellCandidateMax+1)
+	pgExec(t, s, `INSERT INTO device_session(machine_id, session_id, reg, obs_gen, obs, observed_at)
+		SELECT 'm-a', id, ?, 1, 1, ? FROM session WHERE id LIKE 'old-%'`, regA, stale)
+	if got, want := ids(t, DeviceCandidateQuery{Account: "a", Project: "p"}), sorted(f.sa.ID, f.sa2.ID, f.sx.ID); !slices.Equal(got, want) {
+		t.Fatalf("오래된 관측 %d 개 뒤 후보 %v(기대 %v)", DoorbellCandidateMax+1, got, want)
+	}
+	if _, err := DeviceCandidatesIn(ctx, s.db, DeviceCandidateQuery{Account: "a", Project: "p"}); err == nil {
+		t.Fatal("서버 지금 없는 후보 읽기를 받았다")
 	}
 	pgExec(t, s, `UPDATE machine SET revoked_at = ? WHERE id = 'm-a2'`, fmtTime(bellT0))
 	pgExec(t, s, `UPDATE session SET state = 'done' WHERE id = ?`, f.sa2.ID)

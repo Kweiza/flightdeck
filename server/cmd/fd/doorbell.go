@@ -43,9 +43,13 @@ func stepWait(deadline, now time.Time) time.Duration {
 	return left
 }
 
+// ringCheck 는 연결한 뒤 · 쓰기 직전에 부르는 대조다. 빈 result 면 쓴다. 아니면 쓰지 않고 그 결과(failed 와 까닭 · untried)로 끝낸다.
+type ringCheck func() (result, why string)
+
 // ringLine 은 소켓 path 에 줄 하나를 쓴다. connect · write 마다 남은 몫(2초 상한)으로 기한을 다시 걸고, ctx 취소(연결 세대 바뀜 ·
-// 밀려남)를 따른다 - 대기 중 connect 는 곧 끝나고(untried), 쓰는 중이면 연결을 닫아 끊는다(unknown).
-func ringLine(ctx context.Context, dial ringDialer, path string, line []byte, deadline time.Time) (result, why string) {
+// 밀려남)를 따른다 - 대기 중 connect 는 곧 끝나고(untried), 쓰는 중이면 연결을 닫아 끊는다(unknown). check 가 있으면 연결한 뒤 쓰기 직전에
+// 부른다(받는 곳 등록의 주인이 그 사이 바뀌었으면 한 바이트도 안 쓴다).
+func ringLine(ctx context.Context, dial ringDialer, path string, line []byte, deadline time.Time, check ringCheck) (result, why string) {
 	wait := stepWait(deadline, time.Now())
 	if ctx.Err() != nil || wait <= 0 {
 		return ringUntried, ""
@@ -60,7 +64,12 @@ func ringLine(ctx context.Context, dial ringDialer, path string, line []byte, de
 		return ringFailed, dialWhy(err)
 	}
 	defer conn.Close()
-	wait = stepWait(deadline, time.Now()) // connect 가 쓴 만큼 줄어든 남은 몫
+	if check != nil {
+		if res, why := check(); res != "" {
+			return res, why
+		}
+	}
+	wait = stepWait(deadline, time.Now()) // connect · 대조가 쓴 만큼 줄어든 남은 몫
 	if ctx.Err() != nil || wait <= 0 {
 		return ringUntried, ""
 	}

@@ -122,9 +122,17 @@ func (f *planFixture) put(t *testing.T, run string, gen, prev, seq int64, obs ma
 	return out
 }
 
-// report 는 bob 기기의 시도 결과 보고 하나다.
+// report 는 bob 기기의 시도 결과 보고 하나다. 항목마다 원장 행의 논리 키(알림 난 때 · 회차 · 세션)를 싣는다 - 기기가 GET attempts 가 준
+// 값을 되싣는 것과 같다.
 func (f *planFixture) report(t *testing.T, n int64, gen int64, items ...model.AttemptReportItem) []string {
 	t.Helper()
+	for i := range items {
+		it := &items[i]
+		if err := f.st.DB().QueryRow(`SELECT n.created_at, a.round, a.session_id FROM notification_attempt a
+			JOIN notification n ON n.id = a.notification_id WHERE a.id = $1`, it.ID).Scan(&it.CreatedAt, &it.Round, &it.Session); err != nil {
+			t.Fatalf("시도 %d 의 논리 키: %v", it.ID, err)
+		}
+	}
 	out, err := f.s.ReportAttempts(ledger(bobDevice()), n, model.AttemptReport{Agent: planAgent, Gen: gen, Attempts: items})
 	if err != nil {
 		t.Fatalf("보고: %v", err)
@@ -326,6 +334,30 @@ func TestPlannerFlow(t *testing.T) {
 	}
 }
 
+// 기기를 철회하면 그 기기에 걸린 planned 는 기한(90초)을 기다리지 않고 곧바로 끝난다: 철회 Tx 가 그 시도의 계정에 계획 신호를 싣고,
+// 계획은 철회한 기기의 세션을 후보 경계 밖(살아 있지 않음)으로 보아 lapsed 로 끝낸다. 그 기기의 다른 세션도 경계 밖이라 새 시도는 없다.
+func TestPlannerRevoke(t *testing.T) {
+	f := newPlanFixture(t)
+	f.put(t, planRun1, 0, 0, 1, map[string]int64{f.sb1: 1, f.sb2: 1})
+	f.settle()
+	if _, err := actResult(f.s.HumanAct(ledger(asAccount("alice", auth.RoleMember)), choose("d", "A", f.seen(t, "d")))); err != nil {
+		t.Fatal(err)
+	}
+	n := f.lastNotification(t)
+	f.settle()
+	if got, want := f.attempts(t, n), []string{"1/1/sb1/1//"}; !slices.Equal(got, want) {
+		t.Fatalf("철회 전 시도 %v, want %v", got, want)
+	}
+	owner := auth.Principal{Kind: auth.KindWeb, AccountID: "owner", Role: auth.RoleAdmin}
+	if _, err := f.st.RevokeMachine(ctx(), "mb", owner, func(auth.Principal, string) error { return nil }, f.clk.now); err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	if got, want := f.attempts(t, n), []string{"1/1/sb1/1/expired/lapsed"}; !slices.Equal(got, want) {
+		t.Fatalf("철회 뒤 시도 %v, want %v(기한 전에 곧바로 끝난다)", got, want)
+	}
+}
+
 // 같은 목록의 새 관측(obs 오름)은 계획 신호를 내고, 캐시 재전송(같은 obs · 다음 seq)은 안 낸다.
 func TestPlannerObsWakes(t *testing.T) {
 	f := newPlanFixture(t)
@@ -428,10 +460,12 @@ func TestPlannerRestart(t *testing.T) {
 	c, cancel := context.WithCancel(ctx())
 	done := make(chan struct{})
 	go func() { again.Run(c); close(done) }()
-	// 열린 대상은 기한 지난 ① 을 끝내고 아직 사는 ⑤ 의 새 세션으로 간다(관측 91초 - 생존 120초 안).
+	// 열린 대상은 기한 지난 ① 을 끝내고 아직 사는 ⑤ 의 새 세션으로 간다(관측 91초 - 생존 120초 안). 닫힌 대상은 planned 를 closed 로
+	// 끝낸다. 훑기는 쌍을 하나씩 적으므로 둘 다 적힐 때까지 기다린 뒤 멈춘다 - 앞 쌍만 보고 멈추면 뒤 쌍을 적기 전에 문맥이 끝날 수 있다.
 	wantOpen := []string{"1/1/sb1/1/expired/lease", "1/5/sb2/1//"}
+	wantClosed := []string{"1/5/sb1/1/expired/closed", "1/5/sb2/1/expired/closed"}
 	deadline := time.Now().Add(10 * time.Second)
-	for !slices.Equal(f.attempts(t, nOpen), wantOpen) && time.Now().Before(deadline) {
+	for !(slices.Equal(f.attempts(t, nOpen), wantOpen) && slices.Equal(f.attempts(t, nClosed), wantClosed)) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
@@ -439,8 +473,8 @@ func TestPlannerRestart(t *testing.T) {
 	if got := f.attempts(t, nOpen); !slices.Equal(got, wantOpen) {
 		t.Fatalf("기동 훑기 뒤 열린 대상 %v, want %v", got, wantOpen)
 	}
-	if got, want := f.attempts(t, nClosed), []string{"1/5/sb1/1/expired/closed", "1/5/sb2/1/expired/closed"}; !slices.Equal(got, want) {
-		t.Fatalf("기동 훑기 뒤 닫힌 대상 %v, want %v", got, want)
+	if got := f.attempts(t, nClosed); !slices.Equal(got, wantClosed) {
+		t.Fatalf("기동 훑기 뒤 닫힌 대상 %v, want %v", got, wantClosed)
 	}
 }
 
@@ -518,7 +552,7 @@ func TestPlannerCandidatesMatchCardPreview(t *testing.T) {
 		}
 		preview = shape(judge.DoorbellLadder(in))
 		var pin judge.PlanInput
-		if _, err := f.s.deviceLadder(ctx(), r, "p", "d", "bob", &pin); err != nil {
+		if _, err := f.s.deviceLadder(ctx(), r, "p", "d", "bob", f.clk.now(), &pin); err != nil {
 			return err
 		}
 		plan = shape(pin.Ladder)
@@ -532,16 +566,74 @@ func TestPlannerCandidatesMatchCardPreview(t *testing.T) {
 	}
 }
 
-// 세션 목록에 남의 기기 세션이 하나라도 있으면 목록 전부 403 session_forbidden 이고 쓰기 0 이다(점유 · 관측 행 모두).
-func TestPutDeviceSessionsForeignSession403(t *testing.T) {
+// 사다리는 서버 시계로 살아 있는 후보로 짓는다: 관측이 끊긴 카드 직접 키(카드를 만든 세션)는 ① 의 보조 키(같은 기기 · 같은 cc - 다른
+// 프로젝트에서 다시 연 세션)를 가리지 않는다. 그 직접 키에 걸린 planned 는 따로 읽은 관측으로 lapsed 로 끝낸다(목록에 있으니 withdrawn 이
+// 아니다).
+func TestPlannerStaleDirectKey(t *testing.T) {
 	f := newPlanFixture(t)
-	_, err := f.s.PutDeviceSessions(bobDevice(), model.DeviceSessionsPut{Agent: planAgent, Run: planRun1, PrevGen: new(int64), Seq: 1,
-		Sessions: []model.DeviceSessionObs{{ID: f.sb1, Reg: planReg, Obs: 1}, {ID: f.sess, Reg: planReg, Obs: 1}}})
+	if err := f.st.UpsertProject(ctx(), model.Project{ID: "q", Path: "/q", DefaultBranch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	resumed, _, err := f.st.OpenSession(ctx(), "q", "mb", "/q/ccb1", "ccb1", "ccb1", time.Time{}) // sb1 과 같은 기기 · 같은 cc
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.names[resumed.ID] = "resumed"
+	f.put(t, planRun1, 0, 0, 1, map[string]int64{f.sb1: 1, f.sb2: 1, resumed.ID: 1})
+	// sb1 만 관측이 끊긴다(캐시 재전송) - 나머지는 이어 간다. 그 60초 뒤의 동작은 아직 사는 직접 키 sb1 에 간다(임대 기한 150초).
+	f.clk.add(60 * time.Second)
+	f.put(t, planRun1, 1, 0, 2, map[string]int64{f.sb1: 1, f.sb2: 2, resumed.ID: 2})
+	f.settle()
+	alice := asAccount("alice", auth.RoleMember)
+	if _, err := actResult(f.s.HumanAct(ledger(alice), choose("d", "A", f.seen(t, "d")))); err != nil {
+		t.Fatal(err)
+	}
+	n := f.lastNotification(t)
+	f.settle()
+	if got, want := f.attempts(t, n), []string{"1/1/sb1/1//"}; !slices.Equal(got, want) {
+		t.Fatalf("직접 키가 살아 있을 때 %v, want %v(직접 키 먼저)", got, want)
+	}
+	// 첫 관측 121초 뒤 sb1 은 살아 있지 않다(임대 기한 전) - 때 더미가 깨운다.
+	f.clk.add(61 * time.Second)
+	f.p.dueNow(ctx())
+	f.settle()
+	if got, want := f.attempts(t, n), []string{"1/1/sb1/1/expired/lapsed", "1/1/resumed/1//"}; !slices.Equal(got, want) {
+		t.Fatalf("직접 키의 관측이 끊긴 뒤 %v, want %v", got, want)
+	}
+}
+
+// 세션 목록의 세션은 자기 계정 범위만 본다: 남의 계정 세션은 원장에 없는 세션처럼 200 unknown 이고 안 적는다(있음을 알리지 않는다).
+// 같은 계정 다른 기기의 세션이 하나라도 있으면 목록 전부 403 session_forbidden 이고 error.current 가 그 세션만 짚는다(쓰기 0).
+func TestPutDeviceSessionsScope(t *testing.T) {
+	f := newPlanFixture(t)
+	if err := f.st.UpsertMachine(ctx(), model.Machine{ID: "mb2", Hostname: "hb2"}); err != nil {
+		t.Fatal(err)
+	}
+	rawExec(t, f.st, `UPDATE machine SET account_id = 'bob', token_hash = 'th-b2' WHERE id = 'mb2'`)
+	twin := f.open(t, "mb2", "p", "ccb9") // bob 의 다른 기기 세션
+	req := func(ids ...string) model.DeviceSessionsPut {
+		r := model.DeviceSessionsPut{Agent: planAgent, Run: planRun1, PrevGen: new(int64), Seq: 1, Sessions: []model.DeviceSessionObs{}}
+		for _, id := range ids {
+			r.Sessions = append(r.Sessions, model.DeviceSessionObs{ID: id, Reg: planReg, Obs: 1})
+		}
+		return r
+	}
+	_, err := f.s.PutDeviceSessions(bobDevice(), req(f.sb1, twin, f.sess))
 	var refusal *judge.DeviceRefusal
 	if !errors.As(err, &refusal) || refusal.Code != model.CodeSessionForbidden || refusal.Status() != 403 {
-		t.Fatalf("남의 세션 PUT = %v", err)
+		t.Fatalf("다른 기기 세션 PUT = %v", err)
+	}
+	if d, ok := refusal.Current.(model.SessionsDetail); !ok || !slices.Equal(d.Sessions, []string{twin}) {
+		t.Fatalf("403 이 짚은 세션 %v, want [%s](남의 계정 세션은 안 짚는다)", refusal.Current, twin)
 	}
 	if n := countRows(t, f.st, `SELECT (SELECT count(*) FROM device_report) + (SELECT count(*) FROM device_session)`); n != 0 {
 		t.Fatalf("거절인데 %d 행을 썼다", n)
+	}
+	out, err := f.s.PutDeviceSessions(bobDevice(), req(f.sb1, f.sess))
+	if err != nil || out.Accepted != 1 || !slices.Equal(out.Unknown, []string{f.sess}) {
+		t.Fatalf("남의 계정 세션 PUT = %+v, %v(기대 accepted 1 · unknown [alice 세션])", out, err)
+	}
+	if n := countRows(t, f.st, `SELECT count(*) FROM device_session WHERE session_id = $1`, f.sess); n != 0 {
+		t.Fatalf("남의 계정 세션을 %d 행 적었다", n)
 	}
 }

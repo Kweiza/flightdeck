@@ -427,11 +427,15 @@ func coordinatorBannerTail(place *service.LaunchPlace, told string) string {
 // - 네트워크가 느린 훅의 늦은 쓰기가 그 사이 같은 소켓에 등록한 새 세션을 덮지 않게 차례로 가른다(regApply).
 // ★ 잠금을 못 잡으면 그 훅은 받는 곳을 안 고친다(잠금 없이 덮지 않는다 - 한 줄 기록). 훅은 fail-open 이다.
 
-// receiverTurn 은 이 훅의 받는 곳 차례다. 적을 세션이 아니면(조정 세션 아님 · cc 꼴 · 서버 항목 없음 · 잠금 실패) 빈 값이다.
+// receiverTurn 은 이 훅의 받는 곳 차례다. 적을 세션이 아니면(조정 세션 아님 · cc 꼴 · 서버 항목 없음 · 잠금 실패) 빈 값이다. dir 은
+// 차례를 받은 받는 곳 폴더의 핸들이다(고치기도 그 폴더에 한다) - 훅이 끝날 때 close 한다.
 type receiverTurn struct {
-	dir, cc, socket string
-	k               int64
+	dir        *privDir
+	cc, socket string
+	k          int64
 }
+
+func (t receiverTurn) close() { t.dir.close() }
 
 func (a *App) receiverTurn(p HookPayload) receiverTurn {
 	if !agentSupported {
@@ -450,6 +454,7 @@ func (a *App) receiverTurn(p HookPayload) receiverTurn {
 	}
 	k, err := regTakeTick(dir)
 	if err != nil {
+		dir.close()
 		a.log.Warn("받는 곳 차례를 못 받았다 - 이 훅은 받는 곳을 안 고친다", "error", err.Error())
 		return receiverTurn{}
 	}

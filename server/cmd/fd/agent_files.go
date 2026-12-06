@@ -31,9 +31,10 @@ import (
 // <상태> 는 FD_STATE_DIR, 없으면 ~/.flightdeck 다 - 설정 파일과 같은 자리(ConfigPath)다. 응답 캐시의 채널 사다리(CLAUDE_PLUGIN_DATA ·
 // XDG_STATE_HOME)를 타면 훅(Claude Code 가 그 환경을 준다)과 사람이 띄운 agent 가 다른 폴더를 보게 된다.
 //
-// ★ 읽기는 심볼릭을 안 따라가고(O_NOFOLLOW) 연 뒤에 잰다(fstat): 정규 파일 · 내 uid · 남에게 안 열림 · 크기 상한. 부모 폴더는 Lstat 로
-// 디렉터리 · 심볼릭 아님 · 내 uid · 0700 - 내 것이 넓으면 좁히고, 남의 것 · 심볼릭이면 거절한다. 쓰기(writeFileAtomic - 호출마다 다른 임시
-// 이름 → rename) 앞에도 같은 폴더 검사를 한다.
+// ★ 읽기는 심볼릭을 안 따라가고(O_NOFOLLOW) 연 뒤에 잰다(fstat): 정규 파일 · 내 uid · 남에게 안 열림 · 크기 상한. 폴더는 마디마다
+// 심볼릭을 안 따라가고 연 뒤에 잰다: 디렉터리 · 내 uid · 0700 - 내 것이 넓으면 좁히고, 남의 것 · 심볼릭이면 거절한다. 잰 폴더는 핸들
+// (privDir)로 쥐고, 그 안의 읽기 · 쓰기(호출마다 다른 임시 이름 → 같은 폴더 안 rename) · 지우기는 그 핸들 기준이다 - 오래 도는 agent 는
+// 띄울 때 잰 폴더에만 쓰고, 그 사이 경로가 다른 폴더로 바뀌어도 바뀐 경로를 따라가지 않는다.
 
 // sockID 는 소켓 객체 하나의 (dev, ino)다. 같은 경로에 새로 만든 소켓은 다른 값이다.
 type sockID struct {
@@ -59,50 +60,99 @@ func agentRoot(get func(string) (string, bool), home string) string {
 	return filepath.Dir(p)
 }
 
-// ensurePrivateDir 는 dir 하나가 쓸 만한 폴더인가를 재고, 없으면 0700 으로 만든다. 심볼릭 · 디렉터리 아님 · 남의 uid 는 거절, 내 것이
-// 넓으면(그룹 · 남에게 열림) 0700 으로 좁힌다.
-func ensurePrivateDir(dir string) error {
-	fi, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("폴더를 못 만들었다(%s): %w", clip(dir, 200), err)
-		}
-		if fi, err = os.Lstat(dir); err != nil {
-			return fmt.Errorf("폴더를 못 쟀다(%s): %w", clip(dir, 200), err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("폴더를 못 쟀다(%s): %w", clip(dir, 200), err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return fmt.Errorf("%s 가 폴더가 아니다(심볼릭 · 파일) - 따라가지 않는다", clip(dir, 200))
-	}
-	if _, uid, ok := statOwner(fi); ok && uid != myUID() {
-		return fmt.Errorf("%s 의 주인이 이 사용자가 아니다 - 쓰지 않는다", clip(dir, 200))
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return fmt.Errorf("%s 를 0700 으로 못 좁혔다: %w", clip(dir, 200), err)
-		}
-	}
-	return nil
+// privDir 는 잰 뒤 연 폴더 하나다. 그 안의 일(read · writeAtomic · remove · names)은 이 핸들 기준이다(유닉스는 openat 꼴 - 플랫폼 몫).
+// path 는 연 때의 경로로, 알림 · 오류 문구에만 쓴다(이 경로로 다시 찾지 않는다).
+type privDir struct {
+	f    *os.File
+	path string
 }
 
-// privateDir 는 root 아래 parts 를 차례로 재고(없으면 만들고) 마지막 폴더를 낸다. root 자신도 잰다.
-func privateDir(root string, parts ...string) (string, error) {
+// join 은 d 아래 name 의 경로다(문구용). d 가 nil 이면 name 이 경로다.
+func (d *privDir) join(name string) string {
+	if d == nil {
+		return name
+	}
+	return filepath.Join(d.path, name)
+}
+
+func (d *privDir) close() {
+	if d != nil {
+		d.f.Close()
+	}
+}
+
+// openPrivDir 는 root 를 재고(없으면 0700 으로 만들고) 연 뒤, 그 아래 parts 를 sub 로 내려가 마지막 폴더를 연다.
+func openPrivDir(root string, parts ...string) (*privDir, error) {
 	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
-		return "", fmt.Errorf("상태 폴더의 부모를 못 만들었다: %w", err)
+		return nil, fmt.Errorf("상태 폴더의 부모를 못 만들었다: %w", err)
 	}
-	p := root
-	if err := ensurePrivateDir(p); err != nil {
-		return "", err
+	d, err := ensureDirAt(nil, root)
+	if err != nil || len(parts) == 0 {
+		return d, err
 	}
+	defer d.close()
+	return d.sub(parts...)
+}
+
+// sub 는 d 아래 parts(하나 이상)를 마디마다 재고(없으면 0700 으로 만들고) 마지막 폴더를 연다. 다음 마디는 앞 마디의 핸들 기준으로 연다
+// (재고 나서 경로가 바뀌어도 잰 폴더 안에서 내려간다). d 는 그대로 둔다.
+func (d *privDir) sub(parts ...string) (*privDir, error) {
+	cur := d
 	for _, part := range parts {
-		p = filepath.Join(p, part)
-		if err := ensurePrivateDir(p); err != nil {
-			return "", err
+		next, err := ensureDirAt(cur, part)
+		if cur != d {
+			cur.close()
+		}
+		if err != nil {
+			return nil, err
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// ensureDirAt 은 at 아래 폴더 name 하나를 재고(없으면 0700 으로 만든다) 연다. 심볼릭 · 디렉터리 아님 · 남의 uid 는 거절, 내 것이 넓으면
+// (그룹 · 남에게 열림) 0700 으로 좁힌다(연 핸들에 - fchmod).
+func ensureDirAt(at *privDir, name string) (*privDir, error) {
+	path := at.join(name)
+	if err := mkdirAt(at, name); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("폴더를 못 만들었다(%s): %w", clip(path, 200), err)
+	}
+	f, err := openDirAt(at, name)
+	if err != nil {
+		return nil, fmt.Errorf("%s 를 폴더로 못 열었다(심볼릭 · 파일은 따라가지 않는다): %w", clip(path, 200), err)
+	}
+	d := &privDir{f: f, path: path}
+	fi, err := f.Stat()
+	if err != nil {
+		d.close()
+		return nil, fmt.Errorf("폴더를 못 쟀다(%s): %w", clip(path, 200), err)
+	}
+	if !fi.IsDir() {
+		d.close()
+		return nil, fmt.Errorf("%s 가 폴더가 아니다 - 따라가지 않는다", clip(path, 200))
+	}
+	if _, uid, ok := statOwner(fi); ok && uid != myUID() {
+		d.close()
+		return nil, fmt.Errorf("%s 의 주인이 이 사용자가 아니다 - 쓰지 않는다", clip(path, 200))
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		if err := f.Chmod(0o700); err != nil {
+			d.close()
+			return nil, fmt.Errorf("%s 를 0700 으로 못 좁혔다: %w", clip(path, 200), err)
 		}
 	}
-	return p, nil
+	return d, nil
+}
+
+// privateDir 는 root 아래 parts 를 재고(없으면 만들고) 마지막 폴더의 경로를 낸다(쥐지 않는 짧은 쓰임 - 잠금 파일 자리).
+func privateDir(root string, parts ...string) (string, error) {
+	d, err := openPrivDir(root, parts...)
+	if err != nil {
+		return "", err
+	}
+	d.close()
+	return d.path, nil
 }
 
 // errNotPrivate 는 열었는데 쓸 만한 파일이 아닌 것이다(정규 파일 아님 · 남의 uid · 넓은 권한 · 상한 넘음).
@@ -114,6 +164,20 @@ func readPrivateFile(path string, max int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readOpened(f, path, max)
+}
+
+// read 는 d 안의 name 을 심볼릭을 안 따라가고 열어 잰 뒤 읽는다(readPrivateFile 과 같은 잼). 없으면 os.ErrNotExist 로 풀린다.
+func (d *privDir) read(name string, max int64) ([]byte, error) {
+	f, err := d.open(name, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	return readOpened(f, name, max)
+}
+
+// readOpened 는 연 파일 f 를 잰 뒤 읽고 닫는다: 정규 파일 · 내 uid · 남에게 안 열림 · 크기 상한.
+func readOpened(f *os.File, path string, max int64) ([]byte, error) {
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
@@ -138,11 +202,11 @@ func readPrivateFile(path string, max int64) ([]byte, error) {
 // withDirLock 은 dir 의 .lock 을 budget 안에 잡고 fn 을 부른다. 못 잡으면 errDirLockBusy 다(잠금 없이 덮지 않는다).
 var errDirLockBusy = errors.New("폴더 잠금을 기한 안에 못 잡았다")
 
-func withDirLock(dir string, budget time.Duration, fn func() error) error {
+func withDirLock(d *privDir, budget time.Duration, fn func() error) error {
 	if !filelock.Supported {
 		return errDirLockBusy
 	}
-	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_RDWR|os.O_CREATE|agentOpenFlags, 0o600)
+	f, err := d.open(".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return fmt.Errorf("폴더 잠금 파일을 못 열었다: %w", err)
 	}
@@ -163,6 +227,72 @@ func withDirLock(dir string, budget time.Duration, fn func() error) error {
 	}
 	defer filelock.Unlock(f)
 	return fn()
+}
+
+// open 은 d 안의 name 을 연다(심볼릭을 안 따라가고, FIFO 에 막히지 않는다).
+func (d *privDir) open(name string, flag int, perm os.FileMode) (*os.File, error) {
+	return openAt(d, name, flag|agentOpenFlags, perm)
+}
+
+// writeAtomic 은 d 안의 name 을 data 로 바꾼다 - 같은 폴더에 호출마다 다른 임시 이름(0600, 없을 때만 만든다)으로 쓰고 rename 한다.
+func (d *privDir) writeAtomic(name string, data []byte) error {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return err
+	}
+	tmp := "." + name + ".tmp-" + hex.EncodeToString(raw[:])
+	f, err := d.open(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("임시 파일을 못 만들었다(%s): %w", clip(d.path, 200), err)
+	}
+	_, werr := f.Write(data)
+	if werr == nil {
+		werr = f.Chmod(0o600)
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = renameAt(d, tmp, name)
+	}
+	if werr != nil {
+		_ = removeAt(d, tmp)
+		return fmt.Errorf("못 썼다(%s): %w", clip(d.join(name), 200), werr)
+	}
+	return nil
+}
+
+// remove 는 d 안의 name 을 지운다. 없던 것은 오류가 아니다.
+func (d *privDir) remove(name string) error {
+	if err := removeAt(d, name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// names 는 d 안의 이름 전부다(이름 순).
+func (d *privDir) names() ([]string, error) {
+	f, err := d.open(".", os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	out, err := f.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// stat 은 d 안의 name 을 심볼릭을 안 따라가고 열어 잰 것이다(열 수 없는 소켓 따위는 오류).
+func (d *privDir) stat(name string) (os.FileInfo, error) {
+	f, err := d.open(name, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Stat()
 }
 
 // ── 받는 곳 등록 ──
@@ -206,18 +336,28 @@ func (r sessionReg) fingerprint() string {
 	return fmt.Sprintf("%d|%d|%s|%s", r.Tick, r.EndedTick, s, r.WrittenAt)
 }
 
-// regFolder 는 서버 하나의 받는 곳 폴더다(없으면 만든다).
-func regFolder(root, server string) (string, error) {
+// regFolderIn 은 상태 폴더 top 아래 서버 하나의 받는 곳 폴더를 재고(없으면 만든다) 연다. 다 쓰면 close 한다.
+func regFolderIn(top *privDir, server string) (*privDir, error) {
 	if err := JudgeServerName(server); err != nil {
-		return "", err
+		return nil, err
 	}
-	return privateDir(root, sessionsDirName, server)
+	return top.sub(sessionsDirName, server)
+}
+
+// regFolder 는 상태 폴더 경로 root 를 열어 regFolderIn 을 부른다(짧게 도는 훅의 자리).
+func regFolder(root, server string) (*privDir, error) {
+	top, err := openPrivDir(root)
+	if err != nil {
+		return nil, err
+	}
+	defer top.close()
+	return regFolderIn(top, server)
 }
 
 // readReg 는 받는 곳 파일 하나를 읽는다. 이름이 cc 와 맞지 않거나 꼴이 틀리면 오류다.
-func readReg(dir, cc string) (sessionReg, error) {
+func readReg(dir *privDir, cc string) (sessionReg, error) {
 	var r sessionReg
-	b, err := readPrivateFile(filepath.Join(dir, cc+".json"), regFileMax)
+	b, err := dir.read(cc+".json", regFileMax)
 	if err != nil {
 		return r, err
 	}
@@ -230,28 +370,28 @@ func readReg(dir, cc string) (sessionReg, error) {
 	return r, nil
 }
 
-func writeReg(dir string, r sessionReg) error {
+func writeReg(dir *privDir, r sessionReg) error {
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(dir, r.CC+".json"), b)
+	return dir.writeAtomic(r.CC+".json", b)
 }
 
 // listRegs 는 폴더의 받는 곳 파일 전부다(이름 순). 못 읽은 파일은 bad 에 이름만 싣는다.
-func listRegs(dir string) (regs []sessionReg, bad []string, err error) {
-	ents, err := os.ReadDir(dir)
+func listRegs(dir *privDir) (regs []sessionReg, bad []string, err error) {
+	names, err := dir.names()
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, e := range ents {
-		cc, ok := strings.CutSuffix(e.Name(), ".json")
+	for _, name := range names {
+		cc, ok := strings.CutSuffix(name, ".json")
 		if !ok || !ccShape.MatchString(cc) {
 			continue
 		}
 		r, rerr := readReg(dir, cc)
 		if rerr != nil {
-			bad = append(bad, e.Name())
+			bad = append(bad, name)
 			continue
 		}
 		regs = append(regs, r)
@@ -260,11 +400,10 @@ func listRegs(dir string) (regs []sessionReg, bad []string, err error) {
 }
 
 // regTakeTick 은 훅의 차례 k 를 받는다 - 폴더 잠금 아래 .tick 을 하나 올린다. stdin 을 읽은 직후 · 네트워크 전에 부른다.
-func regTakeTick(dir string) (int64, error) {
+func regTakeTick(dir *privDir) (int64, error) {
 	var k int64
 	err := withDirLock(dir, regLockBudget, func() error {
-		path := filepath.Join(dir, ".tick")
-		b, err := readPrivateFile(path, 64)
+		b, err := dir.read(".tick", 64)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 		case err != nil:
@@ -275,7 +414,7 @@ func regTakeTick(dir string) (int64, error) {
 			}
 		}
 		k++
-		return writeFileAtomic(path, []byte(strconv.FormatInt(k, 10)))
+		return dir.writeAtomic(".tick", []byte(strconv.FormatInt(k, 10)))
 	})
 	return k, err
 }
@@ -306,7 +445,7 @@ const (
 //	④ 끝: F 를 끝 표지 {ended_tick: k} 로(없어도 쓴다 - 늦은 프롬프트가 되살리지 못하게).
 //
 // 남의 cc 파일은 ② · ③ 의 교체 말고는 건드리지 않는다.
-func regApply(dir, event string, k int64, reg sessionReg, now time.Time) (string, error) {
+func regApply(dir *privDir, event string, k int64, reg sessionReg, now time.Time) (string, error) {
 	var out string
 	err := withDirLock(dir, regLockBudget, func() error {
 		old, oerr := readReg(dir, reg.CC)
@@ -357,7 +496,7 @@ func regApply(dir, event string, k int64, reg sessionReg, now time.Time) (string
 		out = regWritten
 		if replace {
 			out = regReplaced
-			if err := os.Remove(filepath.Join(dir, peer.CC+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := dir.remove(peer.CC + ".json"); err != nil {
 				return err
 			}
 		}
@@ -367,7 +506,7 @@ func regApply(dir, event string, k int64, reg sessionReg, now time.Time) (string
 }
 
 // regPeer 는 폴더에서 같은 소켓 경로의 남의 등록이다(불변식상 많아야 하나 - 여럿이면 가장 늦은 차례). 끝 표지는 안 센다.
-func regPeer(dir, cc, socket string) (*sessionReg, error) {
+func regPeer(dir *privDir, cc, socket string) (*sessionReg, error) {
 	regs, _, err := listRegs(dir)
 	if err != nil {
 		return nil, err
@@ -385,6 +524,57 @@ func regPeer(dir, cc, socket string) (*sessionReg, error) {
 	return peer, nil
 }
 
+// regOwner 는 등록의 소유 세대다 - 같은 cc 가 같은 소켓 경로 · 같은 소켓 객체로 처음 등록한 차례(start_tick)까지. 제 프롬프트의 갱신(tick ·
+// written_at · 모드)으로는 안 바뀌고, 다른 세션이 그 소켓을 차지하거나 같은 세션이 새 소켓 객체로 다시 등록하면 바뀐다.
+func (r sessionReg) regOwner() string {
+	s := ""
+	if r.SockID != nil {
+		s = fmt.Sprintf("%d:%d", r.SockID.Dev, r.SockID.Ino)
+	}
+	return fmt.Sprintf("%s|%s|%s|%d", r.CC, r.Socket, s, r.StartTick)
+}
+
+// regFor 는 시도의 세션 · cc 로 고른 받는 곳 등록이다. 순수 함수다. 같은 세션의 산 등록 가운데 cc 가 같은 것, 그 안에서 written_at 이
+// 늦은 것을 고른다. 없으면 not_local, cc 가 다르면 cc_mismatch, 같은 소켓 경로에 더 늦은 차례의 남의 산 등록이 있으면(그 소켓의 지금 주인이
+// 아니다) stale_registration 이다.
+//
+// ★ 소켓의 주인은 같은 경로의 산 등록 가운데 가장 늦은 차례(tick) 하나다. 차례는 폴더 잠금 아래 하나씩 오르고 교체(regApply ② · ③)는 늘
+// 더 늦은 차례가 하므로, 새 주인 파일이 놓이는 rename 한 번이 주인 바뀜의 원자 단위다 - 옛 등록 지우기가 그 뒤에 오거나(같은 잠금 안)
+// 중간에 죽어 둘 다 남아도 주인은 하나로 읽힌다.
+func regFor(regs []sessionReg, session, cc string) (sessionReg, string) {
+	var found *sessionReg
+	for i := range regs {
+		r := regs[i]
+		if r.ended() || r.FdSession != session {
+			continue
+		}
+		if found == nil || (r.CC == cc && found.CC != cc) || (r.CC == cc) == (found.CC == cc) && r.WrittenAt > found.WrittenAt {
+			found = &r
+		}
+	}
+	switch {
+	case found == nil:
+		return sessionReg{}, model.WhyNotLocal
+	case found.CC != cc:
+		return sessionReg{}, model.WhyCCMismatch
+	}
+	if socketTaken(regs, *found) {
+		return sessionReg{}, model.WhyStaleRegistration
+	}
+	return *found, ""
+}
+
+// socketTaken 은 같은 소켓 경로에 reg 보다 늦은 차례의 남의 산 등록이 있는가다 - 그러면 reg 는 그 소켓의 지금 주인이 아니다(교체 도중
+// 죽어 둘 다 남은 꼴). 순수 함수다. 울릴 등록 고르기(regFor)와 세션 목록 훑기가 이 하나로 주인을 가른다.
+func socketTaken(regs []sessionReg, reg sessionReg) bool {
+	for _, r := range regs {
+		if !r.ended() && r.CC != reg.CC && r.Socket == reg.Socket && r.Tick > reg.Tick {
+			return true
+		}
+	}
+	return false
+}
+
 func sameSockID(a, b *sockID) bool {
 	return a != nil && b != nil && *a == *b
 }
@@ -400,14 +590,14 @@ func sockIDAt(path string) (sockID, bool) {
 }
 
 // regRemoveIf 는 cc 의 파일이 아직 fp 와 같은 내용일 때만 지운다(폴더 잠금 아래 - agent 의 청소).
-func regRemoveIf(dir, cc, fp string) (bool, error) {
+func regRemoveIf(dir *privDir, cc, fp string) (bool, error) {
 	removed := false
 	err := withDirLock(dir, regLockBudget, func() error {
 		r, err := readReg(dir, cc)
 		if err != nil || r.fingerprint() != fp {
 			return nil
 		}
-		if err := os.Remove(filepath.Join(dir, cc+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := dir.remove(cc + ".json"); err != nil {
 			return err
 		}
 		removed = true
@@ -420,9 +610,9 @@ func regRemoveIf(dir, cc, fp string) (bool, error) {
 
 // agentSecret 은 agent 폴더의 비밀 하나(id · salt - 16 바이트 무작위의 32 hex)다. 처음 한 번 만들고(0600) 그 뒤는 읽기만 한다. agent 잠금을
 // 쥔 채 부른다.
-func agentSecret(dir, name string) (string, error) {
-	path := filepath.Join(dir, name)
-	b, err := readPrivateFile(path, 256)
+func agentSecret(dir *privDir, name string) (string, error) {
+	path := dir.join(name)
+	b, err := dir.read(name, 256)
 	if err == nil {
 		v := strings.TrimSpace(string(b))
 		if isHex32(v) {
@@ -438,7 +628,7 @@ func agentSecret(dir, name string) (string, error) {
 		return "", err
 	}
 	v := hex.EncodeToString(raw[:])
-	if err := writeFileAtomic(path, []byte(v)); err != nil {
+	if err := dir.writeAtomic(name, []byte(v)); err != nil {
 		return "", err
 	}
 	return v, nil
@@ -475,6 +665,7 @@ const (
 	reportedGone      = "gone"      // 알림 · 시도가 서버에서 사라졌다(확인함)
 	reportedConflict  = "conflict"  // 같은 임대에 다른 끝값이 이미 있다(409 attempt_settled)
 	reportedForbidden = "forbidden" // 이 기기의 시도가 아니다(403 attempt_forbidden)
+	reportedRejected  = "rejected"  // 제품이 같은 기록의 보고를 거듭 확정 거절했다(reportRejectMax 번 - 4xx 오류 본문)
 )
 
 // rangRecord 는 울린(또는 못 울린) 시도 하나의 로컬 기록이다. 열쇠는 Attempt, 대조는 논리 키(CreatedAt, Notification, Round, Session)와
@@ -492,6 +683,7 @@ type rangRecord struct {
 	RangAt       string `json:"rang_at"`
 	Reported     string `json:"reported"`
 	GoneAt       string `json:"gone_at,omitempty"`
+	Rejects      int    `json:"rejects,omitempty"` // 이 기록의 보고를 제품이 확정 거절한 수(reportRejectMax 에 닿으면 rejected)
 }
 
 func (r rangRecord) sameKey(a model.DeviceAttempt) bool {
@@ -543,9 +735,9 @@ const agentStateVersion = 1
 func agentStatePath(dir, server string) string { return filepath.Join(dir, server+".json") }
 
 // loadAgentState 는 서버 하나의 상태를 읽는다. 없거나 · 못 읽거나 · 묶음(출처 · 계정 · 기기)이 다르면 새 상태(묶음만 채운)다.
-func loadAgentState(dir, server, origin, account, machine string) (agentState, string) {
+func loadAgentState(dir *privDir, server, origin, account, machine string) (agentState, string) {
 	fresh := agentState{V: agentStateVersion, Origin: origin, Account: account, Machine: machine, Rang: []rangRecord{}}
-	b, err := readPrivateFile(agentStatePath(dir, server), agentFileMax)
+	b, err := dir.read(server+".json", agentFileMax)
 	if errors.Is(err, os.ErrNotExist) {
 		return fresh, ""
 	}
@@ -565,12 +757,12 @@ func loadAgentState(dir, server, origin, account, machine string) (agentState, s
 	return st, ""
 }
 
-func saveAgentState(dir, server string, st agentState) error {
+func saveAgentState(dir *privDir, server string, st agentState) error {
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(agentStatePath(dir, server), b)
+	return dir.writeAtomic(server+".json", b)
 }
 
 // agentStateFiles 는 agent 폴더의 서버 상태 파일 이름(서버 이름) 전부다(이름 순).
