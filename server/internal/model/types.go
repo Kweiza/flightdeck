@@ -766,8 +766,10 @@ type BoardViewPref struct {
 
 // Notification 은 알림 원장(증분 029)의 알림 하나를 **받는 계정 하나의 눈으로** 본 것이다(그 계정의 대상 행과 알림 행을 이은 것).
 //   - Title 은 카드의 지금 제목이고(읽을 때 잇는다), Actor 는 동작한 계정의 로그인이다(전환 주체면 빈 글).
-//   - DeliveredAt 은 이 판에서 늘 null 이다 - 원장이 아직 울리지 않아(ring_by outside) 전달을 **재지 않는다**. 「전달 대기」로도
-//     「전달됨」으로도 읽지 않는다. 원장이 울리는 판이 시도 행에서 채운다.
+//   - RingBy 는 누가 울리나다(RingLedger · RingOutside). 전달 칸(DeliveredAt · DeliveredRung · Delivery)은 받는 계정 자기 몫의 시도
+//     행에서 판정이 낸다(judge.Delivery): DeliveredAt 은 그 계정 몫 delivered 가운데 가장 이른 끝난 때(서버 시각), DeliveredRung 은 그
+//     시도의 칸이다 - 둘 다 delivered 가 없으면 null 이다(unknown 은 「전달 불명」이라 안 채운다). Delivery 는 전달 상태이고 ring_by
+//     outside 면 null 이다(원장이 울리지 않아 **재지 않는다** - 「전달 대기」로도 「전달됨」으로도 읽지 않는다).
 //   - 확인(acked_*)은 받는 계정의 처리 흔적 · 손 확인, 처리됨(handled_*)은 다른 계정의 선점 · 누군가의 닫기다. 미확인은 둘 다 빈 것이다.
 type Notification struct {
 	ID          int64      `json:"id"`
@@ -779,11 +781,15 @@ type Notification struct {
 	Actor       string     `json:"actor"`
 	CreatedAt   time.Time  `json:"created_at"`
 	JudgmentID  string     `json:"judgment_id"`
+	RingBy      string     `json:"ring_by"`
 	DeliveredAt *time.Time `json:"delivered_at"`
-	AckedAt     *time.Time `json:"acked_at"`
-	AckVia      string     `json:"ack_via"`
-	HandledAt   *time.Time `json:"handled_at"`
-	HandledVia  string     `json:"handled_via"`
+	// DeliveredRung · Delivery 는 위 RingBy 설명의 전달 칸이다.
+	DeliveredRung *int       `json:"delivered_rung"`
+	Delivery      *Delivery  `json:"delivery"`
+	AckedAt       *time.Time `json:"acked_at"`
+	AckVia        string     `json:"ack_via"`
+	HandledAt     *time.Time `json:"handled_at"`
+	HandledVia    string     `json:"handled_via"`
 	// HandledSession 은 처리됨을 친 쓰기의 세션이다(세션 없는 닫기 - 화면 폐기 · 서버 닫기면 빈 글). 「닫힘」을 누가 했는지 가른다.
 	HandledSession string `json:"handled_session,omitempty"`
 }

@@ -27,8 +27,9 @@ func (s *server) withNotifyGate(next http.Handler) http.Handler {
 	})
 }
 
-// NotifySurface 는 요청이 알림 원장의 새 표면인가다: /api/v1/notifications 아래 전부, 기기 SSE /api/v1/stream, 그리고 view 키가 있는
-// /api/v1/inbox. 순수 함수다.
+// NotifySurface 는 요청이 알림 원장의 새 표면인가다: /api/v1/notifications 아래 전부(시도 결과 보고 포함), 기기 SSE /api/v1/stream,
+// 기기 API /api/v1/devices/self 아래 전부, 그리고 view 키가 있는 /api/v1/inbox. 순수 함수다. 기기 목록 · 철회(/api/v1/devices ·
+// /api/v1/devices/{id}/revoke)는 알림 표면이 아니다(관리자 · 계정의 기기 관리).
 // 경로는 mux 와 같이 이스케이프된 꼴을 마디로 나눠 마디만 푼다(pathSegments). view 키는 질의를 엄격히 못 읽어도 찾는다 - 깨진 질의의
 // 400 이 인가 앞에 나가지 않게(키 이름만 보고, 값은 핸들러가 잰다).
 func NotifySurface(escapedPath, rawQuery string) bool {
@@ -37,6 +38,8 @@ func NotifySurface(escapedPath, rawQuery string) bool {
 	case len(seg) >= 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "notifications":
 		return true
 	case len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "stream":
+		return true
+	case len(seg) >= 4 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "devices" && seg[3] == "self":
 		return true
 	case len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "inbox":
 		for _, part := range strings.FieldsFunc(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {

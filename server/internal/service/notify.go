@@ -154,6 +154,9 @@ func (s *Service) ListNotifications(ctx context.Context, q NotifyListQuery) (Not
 		if len(ns) > q.Limit {
 			ns, out.More = ns[:q.Limit], true
 		}
+		if err := s.withDelivery(ctx, r, account, ns); err != nil {
+			return err
+		}
 		out.Notifications = ns
 		if out.More {
 			out.Next = ns[len(ns)-1].ID
@@ -176,10 +179,50 @@ func (s *Service) GetNotification(ctx context.Context, id int64) (model.Notifica
 	var n model.Notification
 	err = s.st.ReadTx(ctx, func(r store.Reader) error {
 		var e error
-		n, e = store.NotificationIn(ctx, r, account, id)
-		return e
+		if n, e = store.NotificationIn(ctx, r, account, id); e != nil {
+			return e
+		}
+		return s.withDeliveryOne(ctx, r, account, &n)
 	})
 	return n, err
+}
+
+// withDeliveryOne 은 알림 하나의 전달 칸을 제자리에서 채운다(withDelivery 의 하나짜리).
+func (s *Service) withDeliveryOne(ctx context.Context, r store.Reader, account string, n *model.Notification) error {
+	one := []model.Notification{*n}
+	if err := s.withDelivery(ctx, r, account, one); err != nil {
+		return err
+	}
+	*n = one[0]
+	return nil
+}
+
+// withDelivery 는 받는 계정 account 몫 알림 ns 의 전달 칸(DeliveredAt · DeliveredRung · Delivery)을 같은 읽는 면 r 에서 그 계정 몫 시도로
+// 채운다(judge.Delivery 하나 - 제자리에서 고친다). 시각은 서버 시계다.
+func (s *Service) withDelivery(ctx context.Context, r store.Reader, account string, ns []model.Notification) error {
+	if len(ns) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(ns))
+	for i, n := range ns {
+		ids[i] = n.ID
+	}
+	mat, err := store.NotificationAttemptsIn(ctx, r, account, ids)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	for i := range ns {
+		n := &ns[i]
+		res := judge.Delivery(n.RingBy, judge.PlanTarget{CreatedAt: n.CreatedAt, Acked: n.AckedAt != nil, Handled: n.HandledAt != nil},
+			store.PlanAttemptsOf(mat[n.ID].Attempts), now)
+		n.DeliveredAt, n.DeliveredRung, n.Delivery = res.DeliveredAt, nil, res.Delivery
+		if res.DeliveredAt != nil {
+			rung := res.DeliveredRung
+			n.DeliveredRung = &rung
+		}
+	}
+	return nil
 }
 
 // NotifyAckResult 는 손 확인의 답이다. Unchanged 는 이미 확인 · 처리됨이라 안 바꿨다는 것이다(지금 값을 그대로 싣는다).
@@ -205,6 +248,9 @@ func (s *Service) AckNotification(ctx context.Context, id int64) (NotifyAckResul
 		}
 		n, changed, err := t.AckNotification(now.AccountID, id, s.now())
 		if err != nil {
+			return err
+		}
+		if err := s.withDeliveryOne(ctx, t.Reader(), now.AccountID, &n); err != nil {
 			return err
 		}
 		out = NotifyAckResult{Notification: n, Unchanged: !changed}
@@ -291,6 +337,9 @@ func (s *Service) InboxNotify(ctx context.Context, project string) (InboxNotific
 			return err
 		}
 		out.Notifications.Items = ns[:min(len(ns), InboxNotifyMax)] // 하나 더 읽은 것(더 있음 표지)은 버린다 - 수는 Unacked 가 말한다
+		if err := s.withDelivery(ctx, r, account, out.Notifications.Items); err != nil {
+			return err
+		}
 		if out.Notifications.Unacked, err = store.UnackedCountIn(ctx, r, account, projects); err != nil {
 			return err
 		}

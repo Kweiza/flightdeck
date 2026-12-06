@@ -47,6 +47,9 @@ func TestNotificationRoutes(t *testing.T) {
 		{"POST /notifications/{id}/ack", http.MethodPost, "/api/v1/notifications/" + id + "/ack"},
 		{"GET /inbox", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&view=notifications"},
 		{"GET /stream", http.MethodGet, "/api/v1/stream"},
+		{"PUT /devices/self/sessions", http.MethodPut, "/api/v1/devices/self/sessions"},
+		{"GET /devices/self/attempts", http.MethodGet, "/api/v1/devices/self/attempts?agent=x&gen=nope"},
+		{"POST /notifications/{id}/delivered", http.MethodPost, "/api/v1/notifications/" + id + "/delivered"},
 	}
 	covered := map[string]bool{}
 	for _, c := range shared403 {

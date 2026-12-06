@@ -669,7 +669,7 @@ func TestNotifyListsMatchTheChecks(t *testing.T) {
 		}{
 			{"notification", "kind", sorted(judge.NotifyKinds...)},
 			{"notification", "rule", sorted(judge.NotifyRules...)},
-			{"notification", "ring_by", []string{"ledger", RingOutside}},
+			{"notification", "ring_by", []string{model.RingLedger, model.RingOutside}},
 			{"notification_target", "ack_via", sorted(AckJudgment, AckRevision, AckClaim, AckRelease, AckClose, AckManual)},
 			{"notification_target", "handled_via", sorted(HandledClaim, HandledClose)},
 		} {
@@ -721,6 +721,25 @@ func TestMigrations029And030AddOnlyTheirObjects(t *testing.T) {
 // 칸(session.launched_*)은 24시간 휘발 기록이라 내림이 먼저 비우고 내린다 - 세션 행은 그대로이고 다시 올리면 그 칸은 NULL 이다(다음
 // 세션 열기가 다시 쓴다). 알림 번호를 낸 적이 있으면 표가 비었어도(카드 삭제의 CASCADE) 그 번호를 대고 거절하며 아무것도 안 바꾼다(R2 -
 // 다시 올리면 옛 화면의 #번호가 새 알림을 친다).
+// mustRefuseDown 은 원장 path 를 판 to 로 내리는 것이 거절되고(사유에 want 가 다 있고) 판 · 카탈로그가 그대로인지 잰다.
+func mustRefuseDown(t *testing.T, path string, s *Store, to int, want ...string) {
+	t.Helper()
+	before := catalogSnapshot(t, s)
+	v := pgCount(t, s, `SELECT max(version) FROM schema_version`)
+	err := MigrateTo(context.Background(), path, to, quietLog())
+	if err == nil {
+		t.Fatal("내렸다")
+	}
+	for _, w := range append(want, "아무것도 바꾸지 않았다") {
+		if !strings.Contains(err.Error(), w) {
+			t.Fatalf("사유에 %q 가 없다: %v", w, err)
+		}
+	}
+	if got := pgCount(t, s, `SELECT max(version) FROM schema_version`); got != v || !slices.Equal(catalogSnapshot(t, s), before) {
+		t.Fatalf("거절했는데 원장이 바뀌었다(판 %d → %d)", v, got)
+	}
+}
+
 func TestMigrateDownClearsLaunchesAndRefusesIssuedNotifications(t *testing.T) {
 	ctx := context.Background()
 	_, fresh28 := ledgerAtVersion(t, 28)
@@ -744,23 +763,6 @@ func TestMigrateDownClearsLaunchesAndRefusesIssuedNotifications(t *testing.T) {
 		t.Fatal("다시 올린 판 30 이 처음과 다르다")
 	}
 
-	refused := func(t *testing.T, path string, s *Store, to int, want ...string) {
-		t.Helper()
-		before := catalogSnapshot(t, s)
-		v := pgCount(t, s, `SELECT max(version) FROM schema_version`)
-		err := MigrateTo(ctx, path, to, quietLog())
-		if err == nil {
-			t.Fatal("내렸다")
-		}
-		for _, w := range append(want, "아무것도 바꾸지 않았다") {
-			if !strings.Contains(err.Error(), w) {
-				t.Fatalf("사유에 %q 가 없다: %v", w, err)
-			}
-		}
-		if got := pgCount(t, s, `SELECT max(version) FROM schema_version`); got != v || !slices.Equal(catalogSnapshot(t, s), before) {
-			t.Fatalf("거절했는데 원장이 바뀌었다(판 %d → %d)", v, got)
-		}
-	}
 	t.Run("띄움 기록은 비우고 내린다", func(t *testing.T) {
 		pgExec(t, s, `UPDATE session SET launched_at = ?, launched_rel = 'sub', launched_attended = true WHERE cc_session_id = 'cc-null'`,
 			fmtTime(time.Now().UTC()))
@@ -794,6 +796,6 @@ func TestMigrateDownClearsLaunchesAndRefusesIssuedNotifications(t *testing.T) {
 		if n := pgCount(t, s, `SELECT count(*) FROM notification`); n != 0 {
 			t.Fatalf("전제: 표가 비어야 한다(%d)", n)
 		}
-		refused(t, path, s, 28, "번호를 낸 적이 있다", "notification.id 마지막 1")
+		mustRefuseDown(t, path, s, 28, "번호를 낸 적이 있다", "notification.id 마지막 1")
 	})
 }

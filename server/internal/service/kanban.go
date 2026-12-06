@@ -171,6 +171,8 @@ type KanbanView struct {
 	BoardQueryView
 	// SubprojectHealth 는 서브 프로젝트 낡음과 그 한 줄이다(정의가 없으면 null - 갈래 거르기 머리의 건강 줄).
 	SubprojectHealth *KanbanHealth `json:"subproject_health"`
+	// Sent 는 보는 계정이 보낸 원장 알림의 전달 집계다(카드 칩 · 머리 한 줄 - kanban_sent.go). 계정 없는 주체 · 못 읽음이면 null 이다.
+	Sent *KanbanSent `json:"sent"`
 }
 
 // Kanban 은 프로젝트 하나의 거르지 않은 칸반 한 장을 낸다. done 은 끝남 열에 실을 장 수다(KanbanDone 으로 접는다).
@@ -190,6 +192,7 @@ func (s *Service) KanbanQuery(ctx context.Context, in BoardQueryInput) (KanbanVi
 	view.SubprojectHealth = s.kanbanHealth(ctx, project, q.snap, q.axes.HealthBy, q.d)
 	s.branchCoordinators(ctx, project, q.branchView, q.snap.Sessions, q.accounts, q.d)
 	s.setUnfilled(project, q.owed)
+	view.Sent = s.kanbanSent(ctx, project, q.view.At, q.d)
 	view.Derived = q.d.result(q.view.At)
 	return view, nil
 }

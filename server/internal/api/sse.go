@@ -278,19 +278,20 @@ func (g *frameGate) bye(w io.Writer, line string) {
 // 허브 - 주체별 열린 스트림 목록
 // ─────────────────────────────────────────────────────────────────────────────
 
-// subKind 는 구독의 종류다. Publish 는 화면만, Wake 는 기기만, 끊기(Cut)는 셋 다 받는다.
+// subKind 는 구독의 종류다. Publish 는 화면만, Wake · WakePlan 은 기기만, 끊기(Cut)는 셋 다 받는다.
 type subKind uint8
 
 const (
 	subScreen    subKind = iota // 화면 /events - Publish 를 받는다
 	subCandidate                // 승격 전 기기 스트림 - 끊기만 받는다(기기 상한 셈 · 밀기 · 깨움에 안 든다)
-	subDevice                   // 기기 /api/v1/stream - Wake 를 받는다
+	subDevice                   // 기기 /api/v1/stream - Wake · WakePlan 을 받는다
 )
 
 // Sub 는 구독자 하나다.
 type Sub struct {
 	ch      chan []byte    // 화면 구독의 프레임(Publish)
 	wake    chan time.Time // 기기 구독의 깨움(크기 1 - 겹치면 하나로, 먼저 온 신호의 시각이 남는다)
+	plan    chan struct{}  // 기기 구독의 계획 깨움(크기 1 - 깨움과 따로, 겹치면 하나로)
 	project string         // 빈 문자열이면 전 프로젝트
 	owner   StreamOwner
 	kind    subKind
@@ -420,7 +421,7 @@ func (h *Hub) Candidate(owner StreamOwner) (*Sub, error) {
 		return nil, errStreamFull
 	}
 	h.cands++
-	return h.add(&Sub{wake: make(chan time.Time, 1), owner: owner, kind: subCandidate, cand: true}), nil
+	return h.add(&Sub{wake: make(chan time.Time, 1), plan: make(chan struct{}, 1), owner: owner, kind: subCandidate, cand: true}), nil
 }
 
 // Promote 는 재인가를 지난 후보를 기기 구독으로 올리고 민 수를 낸다. **잠금 안에서** 후보가 아직 살아 있는지(그사이 끊기거나 드레인이 끝
@@ -530,6 +531,21 @@ func (h *Hub) Wake(accounts []string, at time.Time) {
 		if s.kind == subDevice && slices.Contains(accounts, s.owner.Account) {
 			select {
 			case s.wake <- at:
+			default:
+			}
+		}
+	}
+}
+
+// WakePlan 은 기기들의 기기 구독에 「계획 다시 읽기」를 알린다(새 시도 · 재임대를 쓴 계획 Tx 의 커밋 뒤). 알림 깨움(Wake)과 따로 된
+// 크기 1 채널이라 둘이 서로를 접지 않는다. 막지 않는다 - 커밋 길에서 불린다(Wake 와 같은 규칙).
+func (h *Hub) WakePlan(machines []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.subs {
+		if s.kind == subDevice && slices.Contains(machines, s.owner.Machine) {
+			select {
+			case s.plan <- struct{}{}:
 			default:
 			}
 		}

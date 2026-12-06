@@ -253,7 +253,7 @@ func TestSessionWriteRoutesAreAllInTheOwnershipTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	structs := map[string]*ast.StructType{}
+	structs := bodyStructs(t, fset)
 	funcs := map[string]*ast.FuncDecl{}
 	var routesFn *ast.FuncDecl
 	for _, f := range files {
@@ -270,10 +270,6 @@ func TestSessionWriteRoutesAreAllInTheOwnershipTable(t *testing.T) {
 		}
 		ast.Inspect(af, func(n ast.Node) bool {
 			switch x := n.(type) {
-			case *ast.TypeSpec:
-				if st, ok := x.Type.(*ast.StructType); ok {
-					structs[x.Name.Name] = st
-				}
 			case *ast.FuncDecl:
 				funcs[x.Name.Name] = x
 				if x.Name.Name == "routes" {
@@ -303,8 +299,8 @@ func TestSessionWriteRoutesAreAllInTheOwnershipTable(t *testing.T) {
 			}
 			if un, ok := call.Args[2].(*ast.UnaryExpr); ok {
 				if id, ok := un.X.(*ast.Ident); ok {
-					if _, st := resolveDecodeTarget(fn, id.Name, structs); st != nil {
-						for _, tag := range jsonTagsOf(st, structs, map[string]bool{}) {
+					if owner, st := resolveDecodeTarget(fn, id.Name, structs); st != nil {
+						for _, tag := range bodyTags(owner, st, structs) {
 							found = found || tag == "session_id"
 						}
 					}
@@ -431,11 +427,18 @@ func TestForbiddenResponsesAreNotReplayed(t *testing.T) {
 }
 
 // apiGraph 는 api 꾸러미의 함수 그래프다(service 그래프로 s.svc 호출을 잇는다) - 소스에서 라우트의 도달을 재는 감사들이 같이 쓴다.
+// 쓰기 표적은 원장 쓰기 전체다.
 func apiGraph(t *testing.T) *authzaudit.Graph {
+	t.Helper()
+	return apiGraphOver(t, authzaudit.LoadStore)
+}
+
+// apiGraphOver 는 apiGraph 의 한 몸이다 - 쓰기 표적(store 의 어느 메서드에 닿으면 「쓴다」로 칠지)을 load 가 정한다.
+func apiGraphOver(t *testing.T, load func(root string) (*authzaudit.Store, error)) *authzaudit.Graph {
 	t.Helper()
 	dir := apiSourceDir(t)
 	root := authzaudit.Root(filepath.Join(dir, "api.go"))
-	st, err := authzaudit.LoadStore(root)
+	st, err := load(root)
 	if err != nil {
 		t.Fatal(err)
 	}

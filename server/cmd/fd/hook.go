@@ -301,9 +301,9 @@ func (a *App) runHook(ctx context.Context, event string, stdin io.Reader, out io
 
 // hookSessionStart 는 보드 요약 + 내 선점 + 미확인 + **서버 상태 배너**를 낸다.
 func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer) {
-	if strings.TrimSpace(p.CWD) != "" {
-		a.bindProject(resolveProject(a.env, p.CWD))
-	}
+	a.bindHookCWD(p)
+	turn := a.receiverTurn(p) // 받는 곳 차례는 네트워크 전에 받는다(agent_files.go 의 regTakeTick)
+	mode := a.modeOnce(ctx, p)
 	a.cli.Flush(ctx)
 
 	in := SessionStartInput{
@@ -466,7 +466,8 @@ func (a *App) hookSessionStart(ctx context.Context, p HookPayload, out io.Writer
 	// 받는 곳(보드 초인종의 배달 주소)을 그 카드에 적는다. 캐시로 연 카드는 서버가 안 닿으니 건너뛴다(inbox.go).
 	told := inboxSkipped
 	if err == nil && !stale {
-		told = a.tellInbox(ctx, in.SessionID, p)
+		told = a.tellInbox(ctx, in.SessionID, mode)
+		a.registerReceiver(ctx, turn, regEventStart, in.SessionID, mode)
 	}
 
 	// 비콘에 이번 cc 와 그 카드를 적어 둔다. 다음 전환에서 이 값이 rekey 의 대상이 된다.
@@ -616,6 +617,8 @@ const userPromptBudget = 4 * time.Second
 func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) {
 	ctx, cancel := context.WithTimeout(ctx, userPromptBudget)
 	defer cancel()
+	a.bindHookCWD(p)
+	turn := a.receiverTurn(p) // 받는 곳 차례는 네트워크 전에 받는다
 	sess, fresh := a.beatFromHook(ctx, p, model.SignalPrompt, nil)
 	if sess == "" {
 		return
@@ -625,7 +628,9 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 	// ★ 이번 호출에서 서버가 새로 확인한 세션 행에만 적는다(SessionStart 와 같다). 캐시에서 꺼낸 행은 cc 하나로만 찾은 것이라 다른
 	//   워크트리의 행일 수 있다 - 그 행에 이 cwd 기준 관측과 소켓을 적으면 짝이 어긋난다. 다음 프롬프트가 다시 적는다.
 	if fresh {
-		defer a.tellInbox(ctx, sess, p)
+		mode := a.modeOnce(ctx, p)
+		defer a.tellInbox(ctx, sess, mode)
+		defer a.registerReceiver(ctx, turn, regEventPrompt, sess, mode)
 	}
 	notes, err := a.recentNotes(ctx)
 	if err != nil {
@@ -650,6 +655,7 @@ func (a *App) hookUserPrompt(ctx context.Context, p HookPayload, out io.Writer) 
 // 여기서 거르는 이유는 좌표계다 — 무시 여부는 그 경로가 든 트리만 답할 수 있고,
 // 그 트리를 아는 것은 서버가 아니라 이 프로세스다.
 func (a *App) hookPostTool(ctx context.Context, p HookPayload) {
+	a.bindHookCWD(p)
 	_, _ = a.beatFromHook(ctx, p, model.SignalTool, DropIgnoredPaths(a.log, EditedPaths(p.ToolInput, p.CWD)))
 }
 
@@ -666,9 +672,7 @@ func (a *App) hookPreCompact(ctx context.Context, p HookPayload) {
 	// 프로세스의 cwd 와 페이로드의 cwd 가 갈리고, 좌표를 다시 안 풀면 이 초안이
 	// **엉뚱한 카드**로 간다. 압축 직전 초안은 그 대화가 컨텍스트를 잃기 직전에 남기는
 	// 마지막 기록이라 가장 나쁜 자리에서 어긋난다 — 복귀한 세션이 자기 카드에서 못 찾는다.
-	if strings.TrimSpace(p.CWD) != "" {
-		a.bindProject(resolveProject(a.env, p.CWD))
-	}
+	a.bindHookCWD(p)
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
 		a.log.Warn("pre-compact: 세션 id 를 못 읽어 초안을 남기지 못했다")
@@ -771,9 +775,7 @@ func (a *App) hookStop(ctx context.Context, p HookPayload, perr error, out io.Wr
 			"first", liveWorkName(p))
 		return
 	}
-	if strings.TrimSpace(p.CWD) != "" {
-		a.bindProject(resolveProject(a.env, p.CWD))
-	}
+	a.bindHookCWD(p)
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
 		a.log.Warn("stop: 세션 id 를 못 읽어 처방을 못 냈다")
@@ -841,12 +843,9 @@ func liveWorkName(p HookPayload) string {
 	return ""
 }
 
-// beatFromHook 은 신호 하나를 남기고 세션 id 를 돌려준다. 실패하면 빈 문자열이다. fresh 는 그 세션 행을 이번 호출에서 서버가 새로
+// beatFromHook 은 신호 하나를 남기고 세션 id 를 돌려준다(부르는 쪽이 bindHookCWD 를 먼저 한다). 실패하면 빈 문자열이다. fresh 는 그 세션 행을 이번 호출에서 서버가 새로
 // 확인했는가다(거짓이면 미도달이라 캐시에서 꺼낸 행 - cc 하나로 찾은 것이라 지금 cwd 의 행이 아닐 수 있다).
 func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.SignalKind, paths []string) (id string, fresh bool) {
-	if strings.TrimSpace(p.CWD) != "" {
-		a.bindProject(resolveProject(a.env, p.CWD))
-	}
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
 		a.log.Warn("훅에 세션 id 가 없다", "mode", string(kind))
@@ -884,12 +883,12 @@ func (a *App) beatFromHook(ctx context.Context, p HookPayload, kind model.Signal
 // clear 직후 SessionStart 가 같은 카드를 rekey 로 이어받고 그 OpenSession 이 되살린다.
 // 그 안전핀 없이 여기만 넣으면 살아서 일하는 세션이 보드에서 사라진다.
 func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
+	// 받는 곳은 끝 사유와 무관하게 끝 표지로 닫는다 - 그 cc 의 대화가 이 프로세스에서 끝났다(늦은 프롬프트가 되살리지 못하게).
+	a.bindHookCWD(p)
+	a.registerReceiver(ctx, a.receiverTurn(p), regEventEnd, "", nil)
 	if p.Reason != "clear" {
-		a.log.Debug("session-end: clear 가 아니라 아무것도 안 한다", "reason", clip(p.Reason, 40))
+		a.log.Debug("session-end: clear 가 아니라 카드는 안 닫는다", "reason", clip(p.Reason, 40))
 		return
-	}
-	if strings.TrimSpace(p.CWD) != "" {
-		a.bindProject(resolveProject(a.env, p.CWD))
 	}
 	cc := a.ccSessionID(p.SessionID)
 	if cc == "" {
@@ -920,3 +919,11 @@ func (a *App) hookSessionEnd(ctx context.Context, p HookPayload) {
 
 var _ = service.APIVersion // 훅도 같은 계약 버전을 쓴다
 var _ = time.Second
+
+// bindHookCWD 는 훅 페이로드의 cwd 로 프로젝트 좌표와 클라이언트를 다시 정한다(cwd 가 없으면 그대로). 모든 훅이 세션 좌표 · 받는 곳
+// 차례 앞에서 한 번 부른다 - 규율이 git worktree add 를 지시하므로 대화는 도중에 트리를 옮긴다.
+func (a *App) bindHookCWD(p HookPayload) {
+	if strings.TrimSpace(p.CWD) != "" {
+		a.bindProject(resolveProject(a.env, p.CWD))
+	}
+}

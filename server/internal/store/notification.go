@@ -19,7 +19,10 @@ import (
 //     계정마다 대상 행을 넣는다. 동작이 되감기면 알림도 없다(409 · 끼운 실패 → 0, 성공 → 정확히 그 몫).
 //   - NotifyTrace: 처리 흔적(판단 · 개정 · 선점 · 자기 선점 놓기 · 닫기)이 그 카드의 열린 대상을 확인 · 처리됨으로 친다.
 //   - AckNotification: 받는 계정의 손 확인(`fd inbox ack <id>`).
-// 어느 세션을 깨울지는 여기 없다 - 원장은 이 판에서 울리지 않는다(ring_by outside, 지금 Python 보드가 자기 동작을 곧바로 운다).
+// 어느 세션을 깨울지는 여기 없다. 누가 울리나(ring_by)는 알림을 쓸 때 정해 끝까지 안 바뀐다: 요청 문맥의 원장 발송 표지
+// (model.RingOf - API 미들웨어 한 자리가 서버 보드 쓰기와 표지를 실은 REST 쓰기에 ledger 를 싣는다)를 읽는 자리는 Notify 하나다.
+// ledger 알림은 원장이 계획하고(시도 원장 - attempt.go) fd agent 가 울린다. outside 알림은 원장이 울리지 않는다(옛 Python 보드가 자기
+// 동작을 곧바로 운다 - 표지 없는 길 · 서버 안 호출).
 
 // 확인 · 처리됨의 길(notification_target.ack_via · handled_via - 증분 029 의 CHECK 와 같은 목록).
 const (
@@ -33,9 +36,6 @@ const (
 	HandledClaim = "claim"
 	HandledClose = "close"
 )
-
-// RingOutside 는 원장이 울리지 않는 알림의 ring_by 다(이 판의 모든 알림).
-const RingOutside = "outside"
 
 // NotifyLaunchWindow 는 사람이 맡긴 일(ask)의 받는 계정을 세우는 띄움 기록의 창이다(「24시간 안에 조정 세션을 띄운 계정」).
 const NotifyLaunchWindow = 24 * time.Hour
@@ -116,12 +116,13 @@ func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
 	if at.IsZero() {
 		at = time.Now()
 	}
+	ring := model.RingOf(t.ctx)
 	var id int64
 	if err := t.tx.QueryRowContext(t.ctx, `
 		INSERT INTO notification(project, item_id, kind, rule, actor, actor_session, judgment_id, ring_by, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
-		w.Project, w.ItemID, w.Kind, rule, nullStr(w.Actor), nullStr(w.ActorSession), nullStr(w.JudgmentID), RingOutside,
+		w.Project, w.ItemID, w.Kind, rule, nullStr(w.Actor), nullStr(w.ActorSession), nullStr(w.JudgmentID), ring,
 		fmtTime(atStamp(at))).Scan(&id); err != nil {
 		return nil, fmt.Errorf("알림 쓰기 실패(project=%q item=%q kind=%s): %w", clip(w.Project, 64), clip(w.ItemID, 64), w.Kind, err)
 	}
@@ -137,7 +138,11 @@ func (t *Tx) Notify(w NotifyWrite) (*NotifyRecord, error) {
 		}
 	}
 	// 받는 계정의 열린 기기 스트림을 커밋 뒤에 깨운다(stream.go) - 번호를 전역 잠금 안에서 냈으니 깨운 스트림이 읽는 「커서 뒤」에 이 행이 있다.
+	// 원장이 울릴 알림이면 그 계정들의 계획도 커밋 뒤에 깨운다(첫 회차를 고른다).
 	t.wakeAccounts(accounts)
+	if ring == model.RingLedger {
+		t.planAccounts(accounts)
+	}
 	return &NotifyRecord{ID: id, Targets: len(accounts)}, nil
 }
 
@@ -301,7 +306,7 @@ type NotifyQuery struct {
 const NotifyTitleRunes = 120
 
 var notificationCols = `n.id, n.project, n.item_id, coalesce(left(i.title, ` + fmt.Sprint(NotifyTitleRunes) + `), ''), n.kind, n.rule,
-	coalesce(a.login, ''), n.created_at, coalesce(n.judgment_id, ''), t.acked_at, coalesce(t.ack_via, ''), t.handled_at,
+	coalesce(a.login, ''), n.created_at, coalesce(n.judgment_id, ''), n.ring_by, t.acked_at, coalesce(t.ack_via, ''), t.handled_at,
 	coalesce(t.handled_via, ''), coalesce(t.handled_session, '')`
 
 const notificationFrom = ` FROM notification_target t JOIN notification n ON n.id = t.notification_id
@@ -311,7 +316,7 @@ func scanNotification(sc interface{ Scan(...any) error }) (model.Notification, e
 	var n model.Notification
 	var created string
 	var acked, handled sql.NullString
-	if err := sc.Scan(&n.ID, &n.Project, &n.Item, &n.Title, &n.Kind, &n.Rule, &n.Actor, &created, &n.JudgmentID,
+	if err := sc.Scan(&n.ID, &n.Project, &n.Item, &n.Title, &n.Kind, &n.Rule, &n.Actor, &created, &n.JudgmentID, &n.RingBy,
 		&acked, &n.AckVia, &handled, &n.HandledVia, &n.HandledSession); err != nil {
 		return n, err
 	}
@@ -453,8 +458,8 @@ type withExtra struct {
 
 func (w withExtra) Scan(dst ...any) error { return w.rs.Scan(append(dst, w.extra...)...) }
 
-// inList 는 `(?, ?, …)` 와 그 값이다.
-func inList(vs []string) (string, []any) {
+// inList 는 `(?, ?, …)` 와 그 값이다(글 · 번호 목록이 같이 쓴다). vs 가 비면 안 된다 - 빈 IN 은 부르는 쪽이 먼저 거른다.
+func inList[T string | int64](vs []T) (string, []any) {
 	args := make([]any, len(vs))
 	for i, v := range vs {
 		args[i] = v

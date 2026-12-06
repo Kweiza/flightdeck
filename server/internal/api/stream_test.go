@@ -319,7 +319,7 @@ func TestDeviceStreamWire(t *testing.T) {
 	}
 
 	kim, ready := f.open(t, f.kim)
-	want := fmt.Sprintf("retry: 2000\nid: %d\ndata: {\"kind\":\"ready\",\"v\":1,\"cursor\":%d,\"ping_s\":7,\"retry_ms\":2000}\n", n1, n1)
+	want := fmt.Sprintf("retry: 2000\nid: %d\ndata: {\"kind\":\"ready\",\"v\":2,\"cursor\":%d,\"ping_s\":7,\"retry_ms\":2000}\n", n1, n1)
 	if ready.raw != want {
 		t.Fatalf("ready = %q\n기대 %q", ready.raw, want)
 	}

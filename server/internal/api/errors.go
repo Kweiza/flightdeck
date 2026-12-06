@@ -9,6 +9,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -150,6 +151,25 @@ func ClassifyError(err error) Classified {
 			Message:  notifyForbidden.Error(),
 			Guidance: "알림은 계정의 것이다. 계정 기기 토큰(fd login)으로 읽고 친다 - 공용 토큰 · 무인증 · 화면 쿠키로는 못 읽는다.",
 		}
+	}
+
+	// 원장 초인종의 거절(judge.DeviceRefusal - 원장 발송 표지 · 기기 API 의 꼴 · 소유권 · 점유 · 번호 · 보고). 코드 하나에 상태 하나이고
+	// (judge.DeviceStatus), 판정이 실은 지금 표지(agent_conflict 의 retry_after_s · attempt_forbidden · attempt_settled 의 시도 id)를
+	// error.current 로 낸다. 늘 쓰기 0 이다.
+	var device *judge.DeviceRefusal
+	if errors.As(err, &device) {
+		c := Classified{Status: device.Status(), Code: device.Code, Message: device.Reason, Guidance: deviceGuidance[device.Code]}
+		if device.Current != nil {
+			c.Current = device.Current
+		}
+		return c
+	}
+
+	// 기기 시도 목록 물음이 틀렸다(agent · gen · after · limit). 읽기 전의 거절이다.
+	var deviceQuery *service.DeviceQueryError
+	if errors.As(err, &deviceQuery) {
+		return badRequest("bad_query", deviceQuery.Error(), "agent 는 상태 폴더의 id, gen 은 세션 목록 PUT 이 준 세대, after 는 앞 쪽의 마지막 id, "+
+			"limit 은 1 이상 100 이하다. 인자마다 한 번 실어라.")
 	}
 
 	// 알림 목록 물음이 틀렸다(state · limit · before). 읽기 전의 거절이다.
@@ -510,6 +530,22 @@ func ClassifyError(err error) Classified {
 		Guidance: "이 응답의 request_id 로 로그를 찾아라 — 응답에는 내부 좌표를 싣지 않는다.",
 		Internal: true,
 	}
+}
+
+// deviceGuidance 는 원장 초인종 거절 코드마다의 처방이다(judge.DeviceCodes 전부 - 시험이 전수를 맞댄다).
+var deviceGuidance = map[string]string{
+	model.CodeBadRing:          "Fd-Ring 머리는 ledger 하나만 싣는다. 원장이 울리지 않게 하려면 머리를 빼라.",
+	model.CodeTooManySessions:  "세션 목록은 한 번에 64 개까지다. 최근에 쓴 등록 64 개만 싣고 나머지는 다음 PUT 에 돌린다.",
+	model.CodeBadSessions:      "agent · run(32자리 16진수) · gen · prev_gen · seq · 세션마다 id · reg · obs 꼴을 고쳐 보낸다. 관측 번호는 같은 세대에서 되감지 않는다.",
+	model.CodeSessionForbidden: "세션 목록에는 이 기기에서 연 세션만 싣는다. 다른 기기 세션의 등록은 그 기기의 fd agent 가 맡는다.",
+	model.CodeAgentConflict:    "같은 기기를 다른 fd agent 실행이 맡고 있다. error.current.retry_after_s 뒤 같은 prev_gen 으로 다시 차지한다.",
+	model.CodeAgentSuperseded:  "이 (agent, gen) 은 지금 점유가 아니다. 손에 든 시도를 버리고 gen 0 · prev_gen 으로 다시 차지한다.",
+	model.CodeSeqConflict:      "같은 seq 에 다른 목록이 이미 적혔다. seq 를 올려 보낸다.",
+	model.CodeAttemptForbidden: "error.current.attempts 의 시도는 다른 기기의 것이다. 그 시도는 보고하지 않는다.",
+	model.CodeAttemptSettled:   "error.current.attempts 의 시도는 같은 임대에 다른 끝값이 이미 적혔다. 그 시도는 끝으로 친다.",
+	model.CodeDupAttempt:       "보고 묶음에 같은 시도 id 가 두 번 있다. 시도마다 한 번만 싣는다.",
+	model.CodeBadWhy:           "끝값마다 받는 까닭(why) 목록 안의 값만 싣는다. delivered 는 why 를 싣지 않는다.",
+	model.CodeBadReport:        "agent(32자리 16진수) · gen · attempts(1~16 개, 시도마다 id · gen · lease · outcome)를 고쳐 보낸다.",
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

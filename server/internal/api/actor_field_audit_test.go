@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -41,29 +40,17 @@ func TestWriteBodiesCarryNoActorOrObservationFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	structs := map[string]*ast.StructType{}
+	structs := bodyStructs(t, fset)
 	var parsed []*ast.File
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		af, err := parser.ParseFile(fset, f, src, 0)
+		af, err := parser.ParseFile(fset, f, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		parsed = append(parsed, af)
-		ast.Inspect(af, func(n ast.Node) bool {
-			if ts, ok := n.(*ast.TypeSpec); ok {
-				if st, ok := ts.Type.(*ast.StructType); ok {
-					structs[ts.Name.Name] = st
-				}
-			}
-			return true
-		})
 	}
 
 	sites, fields := 0, 0
@@ -100,7 +87,7 @@ func TestWriteBodiesCarryNoActorOrObservationFields(t *testing.T) {
 				if st == nil {
 					t.Fatalf("%s: decode 대상 %s 의 구조체를 못 찾았다 - 감사가 이 본문을 못 본다", fset.Position(call.Pos()), id.Name)
 				}
-				for _, tag := range jsonTagsOf(st, structs, map[string]bool{}) {
+				for _, tag := range bodyTags(owner, st, structs) {
 					fields++
 					why, forbidden := forbiddenWriteFields[tag]
 					if !forbidden {
@@ -134,7 +121,39 @@ func TestWriteBodiesCarryNoActorOrObservationFields(t *testing.T) {
 	}
 }
 
-// resolveDecodeTarget 은 함수 안 `var <name> T` 의 구조체와 그 이름(이름 있는 타입이면 타입 이름, 이름 없는 구조체면 함수 이름)이다.
+// bodyStructs 는 본문 타입이 될 수 있는 구조체 전부다: 이 패키지의 것은 이름 그대로, 와이어 계약 패키지(model)의 것은 「model.이름」.
+// 기기 API 처럼 본문 타입이 model 에 있으면 그 칸도 감사가 본다.
+func bodyStructs(t *testing.T, fset *token.FileSet) map[string]*ast.StructType {
+	t.Helper()
+	structs := map[string]*ast.StructType{}
+	for _, d := range []struct{ dir, prefix string }{{apiSourceDir(t), ""}, {filepath.Join(apiSourceDir(t), "..", "model"), "model."}} {
+		files, err := filepath.Glob(filepath.Join(d.dir, "*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%s 를 못 훑었다(%d 파일): %v", d.dir, len(files), err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			af, err := parser.ParseFile(fset, f, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(af, func(n ast.Node) bool {
+				if ts, ok := n.(*ast.TypeSpec); ok {
+					if st, ok := ts.Type.(*ast.StructType); ok {
+						structs[d.prefix+ts.Name.Name] = st
+					}
+				}
+				return true
+			})
+		}
+	}
+	return structs
+}
+
+// resolveDecodeTarget 은 함수 안 `var <name> T` 의 구조체와 그 이름(이름 있는 타입이면 타입 이름 - model 의 것이면 「model.이름」, 이름
+// 없는 구조체면 함수 이름)이다.
 func resolveDecodeTarget(fn *ast.FuncDecl, name string, structs map[string]*ast.StructType) (string, *ast.StructType) {
 	var owner string
 	var out *ast.StructType
@@ -152,6 +171,11 @@ func resolveDecodeTarget(fn *ast.FuncDecl, name string, structs map[string]*ast.
 				owner, out = fn.Name.Name, ty
 			case *ast.Ident:
 				owner, out = ty.Name, structs[ty.Name]
+			case *ast.SelectorExpr:
+				if pkg, ok := ty.X.(*ast.Ident); ok {
+					owner = pkg.Name + "." + ty.Sel.Name
+					out = structs[owner]
+				}
 			}
 		}
 		return true
@@ -159,8 +183,17 @@ func resolveDecodeTarget(fn *ast.FuncDecl, name string, structs map[string]*ast.
 	return owner, out
 }
 
-// jsonTagsOf 는 구조체(와 그 칸이 가리키는 이 패키지의 구조체)의 json 이름 전부다.
-func jsonTagsOf(st *ast.StructType, structs map[string]*ast.StructType, seen map[string]bool) []string {
+// bodyTags 는 본문 타입 owner(resolveDecodeTarget 의 이름)의 구조체 st 와 그 칸이 가리키는 구조체의 json 이름 전부다. model 구조체 안의
+// 칸 타입은 「model.이름」으로 찾는다(bodyStructs).
+func bodyTags(owner string, st *ast.StructType, structs map[string]*ast.StructType) []string {
+	pkg := ""
+	if i := strings.LastIndex(owner, "."); i >= 0 {
+		pkg = owner[:i+1]
+	}
+	return jsonTagsIn(st, pkg, structs, map[string]bool{})
+}
+
+func jsonTagsIn(st *ast.StructType, pkg string, structs map[string]*ast.StructType, seen map[string]bool) []string {
 	var out []string
 	for _, f := range st.Fields.List {
 		if f.Tag != nil {
@@ -181,14 +214,20 @@ func jsonTagsOf(st *ast.StructType, structs map[string]*ast.StructType, seen map
 			}
 			break
 		}
+		key, inPkg := "", pkg
 		switch x := ty.(type) {
 		case *ast.StructType:
-			out = append(out, jsonTagsOf(x, structs, seen)...)
+			out = append(out, jsonTagsIn(x, pkg, structs, seen)...)
 		case *ast.Ident:
-			if inner, ok := structs[x.Name]; ok && !seen[x.Name] {
-				seen[x.Name] = true
-				out = append(out, jsonTagsOf(inner, structs, seen)...)
+			key = pkg + x.Name
+		case *ast.SelectorExpr:
+			if p, ok := x.X.(*ast.Ident); ok {
+				key, inPkg = p.Name+"."+x.Sel.Name, p.Name+"."
 			}
+		}
+		if inner, ok := structs[key]; ok && key != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, jsonTagsIn(inner, inPkg, structs, seen)...)
 		}
 	}
 	return out

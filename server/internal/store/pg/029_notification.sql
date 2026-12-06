@@ -2,14 +2,16 @@
 --
 -- ★ notification 은 사람 동작 하나가 낸 알림 하나다(쓰기 Tx 안에서 그 동작과 함께 커밋된다 - store 의 Tx.Notify 한 자리). 받는 계정은
 --   쓸 때 고정하고(judge.NotifyRecipients - rule 이 고른 줄이다) notification_target 행으로 남는다. 받는 세션은 여기 없다: 어느 세션을
---   깨울지는 울릴 때마다 사다리가 고르고, 그 시도 행은 원장이 울리기 시작하는 판이 더한다.
+--   깨울지는 울릴 때마다 사다리가 고르고, 그 시도 행은 증분 031 의 notification_attempt 다.
 --   ▸ id 는 identity 다. 사람이 `fd inbox ack <id>` 로 치는 번호라 되감기면 옛 화면의 번호가 새 알림을 친다 - 그래서 내림은 표가 비고
 --     **번호를 한 번도 낸 적이 없을 때만** 선다(store 의 downRefusal 이 identity 시퀀스의 is_called 를 잰다).
 --   ▸ kind 는 그 동작이다(comment · choose · done · move · add · ask · assign · children_closed). rule 은 받는 계정을 고른 줄이다.
 --   ▸ actor 는 동작한 계정(전환 주체면 NULL), actor_session 은 세션이 낸 알림(마지막 자식을 닫은 finish)의 그 세션이다 - 울릴 때 그
 --     세션만 빼려는 기록 칸이라 FK 가 없다(세션 행이 옮겨지거나 지워져도 알림은 남는다). judgment_id 는 그 동작이 남긴 노트다.
---   ▸ ring_by 는 누가 울리나다: 'outside' 는 원장이 울리지 않는다(지금 Python 보드가 자기 동작을 곧바로 운다), 'ledger' 는 원장이
---     울리는 판의 몫이다. 이 판은 'outside' 만 쓴다 - 쓸 때 정해 끝까지 안 바뀌므로 판이 바뀌어도 한 알림을 두 쪽이 울리지 않는다.
+--   ▸ ring_by 는 누가 울리나다: 'outside' 는 원장이 울리지 않는다(옛 Python 보드가 자기 동작을 곧바로 운다), 'ledger' 는 원장이
+--     계획하고 fd agent 가 울린다(증분 031 의 시도 원장). 값은 요청의 원장 발송 표지(서버 보드 쓰기 · 표지를 실은 REST 쓰기 = ledger,
+--     그 밖 outside)로 쓸 때 정해 끝까지 안 바뀐다 - 판이 바뀌어도 한 알림을 두 쪽이 울리지 않는다. 이 증분만 오른 판(30)은 'outside'
+--     만 썼다.
 -- ★ notification_target 은 (알림, 받는 계정) 하나다. project · item_id 는 알림 행의 사본이다 - 열린 대상 부분 색인(카드 · 계정)으로
 --   흔적의 자동 확인이 전역 쓰기 잠금 안에서 그 카드의 열린 대상만 짚는다. 쓰는 자리는 Tx.Notify 하나이고 fd move 는 두 표를 함께
 --   옮긴다(store 의 itemKeyedTables).

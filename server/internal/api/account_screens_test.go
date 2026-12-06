@@ -854,6 +854,11 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		{http.MethodGet, uiStatsPath, replayAsIs},
 		{http.MethodGet, "/ui/progress.json", replayAsIs},
 		{http.MethodGet, "/ui/board.json", replayAsIs},
+		// 기기 API 의 쓰기 둘은 업무가 멱등 정본이다(미들웨어가 아무 응답도 안 남긴다). 시도 목록 GET 은 멱등 키를 안 탄다.
+		{http.MethodPut, "/api/v1/devices/self/sessions", replayDeviceAPI},
+		{http.MethodPost, "/api/v1/notifications/7/delivered", replayDeviceAPI},
+		{http.MethodPost, "/api/v1/notifications/7/ack", replayAsIs},
+		{http.MethodGet, "/api/v1/devices/self/attempts", replayAsIs},
 	} {
 		r := httptest.NewRequest(c.method, c.target, nil)
 		_, pattern := e.srv.mux.Handler(r)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -20,6 +21,8 @@ import (
 //
 //   - 첫 프레임은 늘 ready(`retry: 2000` · `id: C0` · {kind, v, cursor, ping_s, retry_ms}) - C0 은 검증 · 정규화한 Last-Event-ID, 없으면 머리.
 //   - 그다음 resync(cursor_ahead · backlog) · 초기 재생 notify 들 · 없음 중 하나, 그 뒤는 깨움마다 notify({id, kind, project, item, ring_by}).
+//   - 계획 깨움(Hub.WakePlan - 이 기기에 새 시도 · 재임대)마다 `data: {"kind":"plan"}` - **id 줄이 없다**(알림 커서를 안 움직이는 「시도
+//     목록 다시 읽기」 힌트, 정본은 GET /api/v1/devices/self/attempts). notify 와 같은 인가 관문(emit)을 지난다.
 //   - `: ping` 20초(Options.Heartbeat), 끝은 `: bye <사유>`(보장하지 않는다).
 //   - 커서는 계정 자기 번호 공간이고 **새 알림 전용**이다. 다른 계정의 대상 · 내용 · 전역 머리를 내지 않는다.
 
@@ -43,8 +46,8 @@ const (
 	StreamDBSlotsDefault = 2
 	// StreamWriteTimeoutDefault 는 프레임 하나(Write + Flush)의 쓰기 기한 기본값이다.
 	StreamWriteTimeoutDefault = 10 * time.Second
-	// streamVersion 은 ready.v - agent 의 기능 확인이다(시도 커서가 오면 2).
-	streamVersion = 1
+	// streamVersion 은 ready.v · /healthz device_stream_v - agent 의 기능 확인이다(2: plan 프레임 · 기기 API).
+	streamVersion = model.DeviceStreamV
 )
 
 // 스트림 끝 사유 - 지표 라벨(device_stream_closes_total{reason})과 기기 스트림의 `: bye <사유>` 가 이 글을 그대로 쓴다. 자격증명 갈래
@@ -57,6 +60,9 @@ const (
 	reasonWrite    = "write"
 	reasonDB       = "db"
 )
+
+// streamEventKinds 는 기기 스트림이 ready 뒤에 내는 데이터 프레임 종류 전부다(/metrics 의 device_stream_events_total 라벨 - 늘 다 낸다).
+var streamEventKinds = []string{model.StreamFrameNotify, model.StreamFrameResync, model.StreamFramePlan}
 
 // streamCloseReasons 는 기기 스트림 닫힘의 라벨 전부다(/metrics 가 늘 다 낸다).
 var streamCloseReasons = []string{reasonClient, store.EndRevoked, store.EndReplaced, store.EndReauth, reasonEvicted, reasonDraining,
@@ -101,6 +107,19 @@ type notifyFrame struct {
 	Item    string `json:"item"`
 	RingBy  string `json:"ring_by"`
 }
+
+type planFrame struct {
+	Kind string `json:"kind"`
+}
+
+// planBytes 는 plan 프레임이다 - id 줄이 없다(알림 커서를 안 움직인다).
+var planBytes = func() []byte {
+	b, err := EncodeSSE("", planFrame{Kind: model.StreamFramePlan})
+	if err != nil {
+		panic(err) // 고정 꼴이라 일어나지 않는다
+	}
+	return b
+}()
 
 type resyncFrame struct {
 	Kind   string `json:"kind"`
@@ -389,6 +408,7 @@ type deviceStream struct {
 	lastAuth time.Time
 	missed   int    // 잇단 DB 실패 수(재인가 · 쪽 읽기) - 둘이면 bye db. 재인가 성공만 되돌린다
 	pending  bool   // 재인가 · 쪽 읽기를 못 해 미룬 전송이 있다 - 다음 박자에 커서부터 다시 읽는다
+	planDue  bool   // 재인가를 못 해 아직 못 낸 plan 프레임이 있다 - 다음 박자에 낸다(여럿은 하나로)
 	resync   []byte // 아직 못 낸 resync 프레임(초기 갈래)
 	woke     time.Time
 	why      string
@@ -417,7 +437,7 @@ func (ds *deviceStream) initial(ctx context.Context, last int64, hasLast bool) (
 		c0 = last
 	}
 	pingS := int64((ds.s.opt.Heartbeat + time.Second - 1) / time.Second)
-	ready, err := encodeFrame(streamRetry, frameID(c0), readyFrame{Kind: "ready", V: streamVersion, Cursor: c0, PingS: pingS,
+	ready, err := encodeFrame(streamRetry, frameID(c0), readyFrame{Kind: model.StreamFrameReady, V: streamVersion, Cursor: c0, PingS: pingS,
 		RetryMS: streamRetry.Milliseconds()})
 	if err != nil {
 		return nil, nil, err
@@ -434,7 +454,7 @@ func (ds *deviceStream) initial(ctx context.Context, last int64, hasLast bool) (
 	}
 	ds.cursor = head
 	if reason != "" {
-		if ds.resync, err = EncodeSSE(frameID(head), resyncFrame{Kind: "resync", Cursor: head, Reason: reason}); err != nil {
+		if ds.resync, err = EncodeSSE(frameID(head), resyncFrame{Kind: model.StreamFrameResync, Cursor: head, Reason: reason}); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -442,7 +462,7 @@ func (ds *deviceStream) initial(ctx context.Context, last int64, hasLast bool) (
 }
 
 func notifyOf(n store.StreamNote) ([]byte, error) {
-	return EncodeSSE(frameID(n.ID), notifyFrame{ID: n.ID, Kind: "notify", Project: n.Project, Item: n.Item, RingBy: n.RingBy})
+	return EncodeSSE(frameID(n.ID), notifyFrame{ID: n.ID, Kind: model.StreamFrameNotify, Project: n.Project, Item: n.Item, RingBy: n.RingBy})
 }
 
 // frame 은 프레임 하나를 프레임 관문으로 쓴다. 스트림이 끝났으면(끝 표시 · 쓰기 실패) 작별을 시도하고 거짓이다.
@@ -487,7 +507,7 @@ func (ds *deviceStream) deliver(ctx context.Context, rows []store.StreamNote) bo
 			return alive
 		}
 		ds.resync = nil
-		ds.s.met.streamEvent("resync")
+		ds.s.met.streamEvent(model.StreamFrameResync)
 	}
 	for _, n := range rows {
 		f, err := notifyOf(n)
@@ -501,7 +521,7 @@ func (ds *deviceStream) deliver(ctx context.Context, rows []store.StreamNote) bo
 			return alive
 		}
 		ds.cursor = n.ID
-		ds.s.met.streamEvent("notify")
+		ds.s.met.streamEvent(model.StreamFrameNotify)
 		if !ds.woke.IsZero() {
 			ds.s.met.streamFlushed(time.Since(ds.woke))
 			ds.woke = time.Time{}
@@ -545,6 +565,13 @@ func (ds *deviceStream) loop(ctx context.Context) {
 			if ds.pending && ds.fresh() && !ds.pump(ctx) {
 				return
 			}
+			if ds.planDue && ds.fresh() && !ds.plan(ctx) {
+				return
+			}
+		case <-ds.sub.plan:
+			if !ds.plan(ctx) {
+				return
+			}
 		case at := <-ds.sub.wake:
 			// 깨움을 먼저 뺐다(select) - 읽는 사이 커밋된 것은 다음 깨움이 남아 있다.
 			if ds.woke.IsZero() {
@@ -558,6 +585,17 @@ func (ds *deviceStream) loop(ctx context.Context) {
 }
 
 var heartbeatPing = []byte(": ping\n\n")
+
+// plan 은 plan 프레임 하나를 인가 관문(emit) 뒤에 쓴다. 관문이 미루면 planDue 로 남겨 다음 박자에 낸다. 거짓이면 스트림이 끝났다.
+func (ds *deviceStream) plan(ctx context.Context) bool {
+	ds.planDue = true
+	sent, alive := ds.emit(ctx, planBytes)
+	if sent {
+		ds.planDue = false
+		ds.s.met.streamEvent(model.StreamFramePlan)
+	}
+	return alive
+}
 
 // fresh 는 마지막 성공 인가가 재인가 주기 안인가다.
 func (ds *deviceStream) fresh() bool { return time.Since(ds.lastAuth) < ds.s.opt.Heartbeat }

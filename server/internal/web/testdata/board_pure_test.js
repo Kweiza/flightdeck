@@ -1145,6 +1145,20 @@ test("종료 선언 수: 못 읽음 · 0건은 0 이다(칸반 칩을 안 단다
   assert.equal(P.closeDeclCount({ Done: 1 }), 1);
 });
 
+test("보낸 쪽 칩: 서버가 접은 상태 하나를 글 칩으로, 머리는 카드 장 수로 말한다(셀 것이 없거나 못 읽었으면 없다)", () => {
+  const sent = { unread: 1, waiting: 2, cards: { a: "waiting", b: "unknown", c: "unread", d: "delivered" }, clipped: false };
+  assert.deepEqual(J(P.sentChip(sent, "a")), { t: "전달 대기", cls: "bad" });
+  assert.deepEqual(J(P.sentChip(sent, "b")), { t: "전달 불명", cls: "turn" });
+  assert.deepEqual(J(P.sentChip(sent, "c")), { t: "안 읽힘", cls: "turn" });
+  assert.equal(P.sentChip(sent, "d"), null);
+  assert.equal(P.sentChip(sent, "z"), null);
+  assert.equal(P.sentChip(null, "a"), null);
+  assert.equal(P.sentHead(sent), "보낸 알림: 안 읽힘 1장 · 전달 대기 2장");
+  assert.equal(P.sentHead({ ...sent, clipped: true }), "보낸 알림: 안 읽힘 1장 · 전달 대기 2장 (최근 것만 셈)");
+  assert.equal(P.sentHead({ unread: 0, waiting: 0, cards: { b: "unknown" } }), "");
+  assert.equal(P.sentHead(null), "");
+});
+
 test("종료 선언: 못 읽음과 0건을 가르고, 수는 하한으로 말한다", () => {
   const now = "2026-12-04T01:10:00Z";
   assert.match(P.closeDeclText(null, now), /못 읽음/);

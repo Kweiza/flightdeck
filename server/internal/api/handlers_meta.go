@@ -74,8 +74,9 @@ type HealthzBody struct {
 	// 그 판정 없이 선점을 승인한다. 집는 fd(CLI · MCP 백엔드)의 경고는 이 칸이 아니라 선점 응답 자신의 같은 이름 표지로 판정한다
 	// (service.PickResult.OpenChildrenJudged - 선점 뒤 따로 읽으면 그 사이 배포로 다른 서버를 잰다). 이 칸은 진단용으로 남긴다.
 	PickOpenChildren bool `json:"pick_open_children"`
-	// DeviceStreamV 는 이 서버의 기기 스트림(GET /api/v1/stream) 판이다 - ready.v 와 같은 수, 능력 표지라 늘 낸다. agent 는 옛 서버를 이 칸이
-	// **없는** 정상 healthz 와 제품 고유 404 가 함께일 때만 「스트림 없음」으로 가른다(일반 프록시 404 · 판별 불가는 백오프).
+	// DeviceStreamV 는 이 서버의 기기 스트림(GET /api/v1/stream) 판이다 - ready.v 와 같은 수, 능력 표지라 늘 낸다(2 부터 plan 프레임과 기기
+	// API - 세션 목록 · 시도 목록 · 시도 결과 보고). agent 는 옛 서버를 이 칸이 **없는** 정상 healthz 와 제품 고유 404 가 함께일 때만
+	// 「스트림 없음」으로 가른다(일반 프록시 404 · 판별 불가는 백오프).
 	DeviceStreamV int `json:"device_stream_v"`
 }
 

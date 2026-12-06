@@ -9,7 +9,8 @@
 //     증분을 같은 판 번호 · 같은 뜻으로 여기에도 싣는다(019 가 그 첫째, 020 이 계정 · 행위자 칸, 021 이 암호 재설정 링크
 //     표, 022 가 항목 담당자 칸이다) - 두 판이 갈리면 store 의 시험이 빨갛다. SQLite 판은 22 에서 멈췄고(이관 판), 그 위
 //     증분(023 - 사람 차례 기록의 인덱스, 024 - 서브 프로젝트 정의 · 개정 이력의 새 표 둘, 025 - 항목의 서브 프로젝트 고정 칸과
-//     정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸, 027 - 항목의 부모 칸, 028 - 서버 보드의 저장된 보기 · 탭 순서 표 둘, 029 - 알림 · 알림 대상 표 둘, 030 - 세션의 띄움 기록 칸)은
+//     정의 지우기의 고정 셈 칸, 026 - 세션의 띄운 자리 · 사람이 연 세션 칸, 027 - 항목의 부모 칸, 028 - 서버 보드의 저장된 보기 · 탭 순서 표 둘, 029 - 알림 · 알림 대상 표 둘, 030 - 세션의 띄움 기록 칸,
+//     031 - 원장 초인종의 기기 점유 · 기기 세션 관측 · 시도 원장 표 셋)은
 //     Postgres 에만 오른다.
 //     인덱스만 더한 증분(IndexOnly)은 이관 판 범위(ImportFloor · ImportCeiling)와 기록을 잃지 않는 내림의 바탕이다. 이관 밖의
 //     새 표만 더한 증분(NewTablesOnly)과 기존 표에 NULL 칸만 더한 증분(NewColumnsOnly)은 판 범위의 위쪽(ImportCeiling)과, 그 표가
@@ -91,6 +92,9 @@ var stepNotification string
 //go:embed 030_session_launched.sql
 var stepSessionLaunched string
 
+//go:embed 031_doorbell_attempt.sql
+var stepDoorbellAttempt string
+
 // Step 은 기준선 위 증분 하나다. 이전 실행기(store 의 pgMigrations)와 시험 원판(Latest)이 같은 목록을 싣는다.
 type Step struct {
 	To   int    // 적용 뒤의 판
@@ -112,6 +116,7 @@ var Steps = []Step{
 	{To: 28, Name: "서버 보드 저장된 보기 · 사람마다 탭 순서", SQL: stepBoardView},
 	{To: 29, Name: "알림 · 알림 대상", SQL: stepNotification},
 	{To: 30, Name: "세션 띄움 기록 칸", SQL: stepSessionLaunched},
+	{To: 31, Name: "기기 점유 · 기기 세션 관측 · 알림 시도", SQL: stepDoorbellAttempt},
 }
 
 // IndexOnly 는 증분 SQL 이 인덱스를 더하기만 하는가와, 그렇다면 더한 인덱스의 이름(적힌 순서)이다. 순수 함수다. 판 범위의 아래쪽

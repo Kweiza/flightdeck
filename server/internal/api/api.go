@@ -354,7 +354,7 @@ func newServer(svc *service.Service, opt Options) *server {
 }
 
 // onCommit 은 원장 쓰기의 커밋 뒤 신호를 허브로 옮긴다: 끝난 자격증명의 열린 스트림을 끊고(먼저) 새 알림을 받은 계정의 기기 스트림을
-// 깨운다. 끊은 수를 돌려준다(철회 응답의 streams_cut). 커밋 길에서 불리므로 막지 않는다 - 허브 잠금 안의 순회와 막지 않는 보내기뿐이다.
+// 깨우고, 새 시도 · 재임대를 받은 기기의 스트림에 계획 다시 읽기를 알린다(계정 계획 신호 CommitSignal.Plan 은 계획기가 따로 듣는다). 끊은 수를 돌려준다(철회 응답의 streams_cut). 커밋 길에서 불리므로 막지 않는다 - 허브 잠금 안의 순회와 막지 않는 보내기뿐이다.
 func (s *server) onCommit(sig store.CommitSignal) int {
 	if s.dropSignal != nil && s.dropSignal(sig) {
 		return 0
@@ -365,6 +365,9 @@ func (s *server) onCommit(sig store.CommitSignal) int {
 	}
 	if len(sig.Wake) > 0 {
 		s.hub.Wake(sig.Wake, sig.At)
+	}
+	if len(sig.WakePlan) > 0 {
+		s.hub.WakePlan(sig.WakePlan)
 	}
 	return n
 }
@@ -419,6 +422,10 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/notifications", s.handleListNotifications)
 	mux.HandleFunc("GET /api/v1/notifications/{id}", s.handleGetNotification)
 	mux.HandleFunc("POST /api/v1/notifications/{id}/ack", s.handleAckNotification)
+	// 기기 API - fd agent 의 원장 초인종(handlers_device.go). 모두 계정 기기 토큰만, 기기는 토큰에서만.
+	mux.HandleFunc("POST /api/v1/notifications/{id}/delivered", s.handleReportAttempts)
+	mux.HandleFunc("PUT /api/v1/devices/self/sessions", s.handlePutDeviceSessions)
+	mux.HandleFunc("GET /api/v1/devices/self/attempts", s.handleDeviceAttempts)
 	// 기기 SSE(handlers_stream.go) - 계정 기기 토큰만. 새 알림을 그 계정의 기기에 알리는 빠른 길이고 정본은 위 목록이다.
 	mux.HandleFunc("GET /api/v1/stream", s.handleStream)
 
@@ -584,7 +591,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withSecretPaths(s.withScreenHeaders(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withIdempotency(s.withRecover(s.withRelativeLocation(h))))))))))))))
+	return s.withSecretPaths(s.withScreenHeaders(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withRecover(s.withRelativeLocation(h)))))))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.

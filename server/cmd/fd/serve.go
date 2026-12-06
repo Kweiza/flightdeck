@@ -549,7 +549,14 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	// ★ 화면(보드)은 워크트리 미커밋 관측의 보관본을 쓰고 뒤에서 새로 읽는다, 요청마다 카드 수만큼
 	//   git 을 다시 돌면 보드가 카드 수에 비례해 느려진다(service/derive_cache.go 머리말의 실측).
 	//   판정 자리(pick · amend · finish)는 이 설정과 무관하게 언제나 지금 읽는다.
-	svc := service.New(st, log, service.WithScreenSnapshots(service.ScreenRefreshAfter, service.ScreenMaxAge, service.ScreenWait))
+	// 실기동 끼움(시계 · 계획 신호 유실)은 시험 빌드에만 있다 - 운영 빌드의 LiveTestSeams 는 아무것도 안 낸다.
+	liveSvc, livePlan := service.LiveTestSeams(env)
+	svc := service.New(st, log, append([]service.Option{service.WithScreenSnapshots(service.ScreenRefreshAfter, service.ScreenMaxAge,
+		service.ScreenWait)}, liveSvc...)...)
+	// ★ 원장 초인종 계획기 - 커밋 뒤 계정 계획 신호를 받아 (알림, 계정) 쌍마다 다음 시도를 고른다. 신호는 리스너를 열기 전부터 받고(쌓인
+	// 계정은 Run 이 처음 돌 때 비운다), 도는 것은 서버 잠금 아래뿐이다(아래 serveUnderLock).
+	planner := service.NewPlanner(svc, livePlan...)
+	st.OnCommit(planner.OnCommit)
 	// 화면 옵션 한 벌 - 보드와 계정 화면이 함께 쓴다(serveAPIOptions 의 screenOpts).
 	screenOpts := serveScreenOptions(log, env, ac)
 	webH := web.New(svc, screenOpts...)
@@ -607,6 +614,8 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 
 	// ★ 쥔 서버 잠금을 잃으면(Postgres 연결이 끊겼다) 요청을 더 받지 않고 내려간다(serveUnderLock).
 	return serveUnderLock(ctx, lock, log, func(ctx context.Context) int {
+		// 계획기는 잠금의 문맥으로 돈다 - 잠금을 잃거나 내려가면 함께 선다(서버 둘이 한 원장을 계획하지 않는다).
+		go planner.Run(ctx)
 		return serveWithWatcher(ctx, ln, handler, log, watcher)
 	})
 }

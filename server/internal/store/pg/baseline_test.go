@@ -521,11 +521,11 @@ func TestAppRoleIsDMLOnly(t *testing.T) {
 	}
 
 	// ② 시퀀스 권한이 없어도 identity 칼럼은 번호를 받는다. 번호를 되감는 것(setval)은 못 한다.
-	//    시퀀스는 identity 칼럼 여섯(pick_eval · resource_hold · event · landing_queue 의 id, item_after.seq, 증분 029 의 notification.id)의
-	//    것이다.
+	//    시퀀스는 identity 칼럼 일곱(pick_eval · resource_hold · event · landing_queue 의 id, item_after.seq, 증분 029 의 notification.id,
+	//    증분 031 의 notification_attempt.id)의 것이다.
 	const seqs = `FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S'`
-	if n := count(t, db, "SELECT count(*) "+seqs); n != 6 {
-		t.Errorf("시퀀스가 %d 개다, identity 칼럼 여섯의 것 6 개여야 한다", n)
+	if n := count(t, db, "SELECT count(*) "+seqs); n != 7 {
+		t.Errorf("시퀀스가 %d 개다, identity 칼럼 일곱의 것 7 개여야 한다", n)
 	}
 	if n := count(t, db, "SELECT count(*) "+seqs+` AND (has_sequence_privilege('`+pg.AppRole+`', c.oid, 'USAGE')
 		OR has_sequence_privilege('`+pg.AppRole+`', c.oid, 'UPDATE'))`); n != 0 {

@@ -280,7 +280,7 @@ func renderStream(b *strings.Builder, s StreamMetrics) {
 	}
 	b.WriteString("# HELP flightdeck_device_stream_events_total 기기 스트림이 낸 프레임 수(종류별)\n")
 	b.WriteString("# TYPE flightdeck_device_stream_events_total counter\n")
-	for _, k := range []string{"notify", "resync"} {
+	for _, k := range streamEventKinds {
 		fmt.Fprintf(b, "flightdeck_device_stream_events_total{kind=%q} %d\n", k, s.Events[k])
 	}
 	b.WriteString("# HELP flightdeck_device_stream_signal_flush_seconds 커밋 뒤 신호에서 그 깨움이 낸 첫 프레임 flush 까지(행 커밋 → flush 가 아니다)\n")

@@ -772,6 +772,12 @@
   "Stale": true
  },
  "project": "cp",
+ "sent": {
+  "cards": {},
+  "clipped": false,
+  "unread": 0,
+  "waiting": 0
+ },
  "subproject_health": {
   "base_rev": 0,
   "items": [

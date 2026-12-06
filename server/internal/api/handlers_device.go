@@ -2,10 +2,14 @@ package api
 
 import (
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -228,4 +232,103 @@ func timePtr(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 기기 API - fd agent 가 원장 초인종을 맡는 세 표면(service 의 devices.go)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+//   - PUT  /api/v1/devices/self/sessions: 세션 목록 {agent, run, gen, prev_gen?, seq, sessions:[{id, reg, obs, launch_rel?, attended?}]}
+//     → 200 {gen, accepted, unknown, alive_s, stale, unchanged}.
+//   - GET  /api/v1/devices/self/attempts?agent&gen&after&limit: 이 기기가 지금 울릴 시도 → 200 {attempts, more}.
+//   - POST /api/v1/notifications/{id}/delivered: 시도 결과 보고 {agent, gen, attempts:[{id, gen, lease, outcome, why}]} → 200 {results}.
+//
+// ★ 셋 다 계정 기기 토큰만이다 - 알림 표면과 같은 인가가 멱등 · 본문 · 질의 앞에서 먼저 건다(withNotifyGate · NotifySurface). 기기는
+// 경로 · 본문이 아니라 토큰에서만 읽는다(경로의 self). 응답에 소켓 · 모드 칸은 없다.
+// ★ 미들웨어 멱등 표는 이 쓰기 둘의 응답을 남기지 않는다(replayDeviceAPI) - 같은 키의 재시도도 처음부터 다시 지나 지금 자격 · 소유권 ·
+// 점유를 다시 잰 뒤 업무 멱등(unchanged)에 닿는다.
+
+// 기기 API 의 재생 규칙이 맞대는 라우트 패턴이다(routes 의 등록 글자와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes).
+const (
+	deviceSessionsPattern = "PUT /api/v1/devices/self/sessions"
+	attemptReportPattern  = "POST /api/v1/notifications/{id}/delivered"
+)
+
+// handlePutDeviceSessions 는 세션 목록 PUT 이다.
+func (s *server) handlePutDeviceSessions(w http.ResponseWriter, r *http.Request) {
+	if !s.requireNotifications(w, r) {
+		return
+	}
+	var req model.DeviceSessionsPut
+	if !s.decode(w, r, &req) {
+		return
+	}
+	out, err := s.svc.PutDeviceSessions(r.Context(), req)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+}
+
+// handleDeviceAttempts 는 이 기기의 미완료 시도 한 쪽이다. 질의는 엄격히 읽는다 - 깨진 쌍 · 같은 인자 둘 · 정수 아님은 400 bad_query 다
+// (r.URL.Query() 는 깨진 쌍을 말없이 버려 깨진 after 가 첫 쪽으로 바뀐다).
+func (s *server) handleDeviceAttempts(w http.ResponseWriter, r *http.Request) {
+	if !s.requireNotifications(w, r) {
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.fail(w, r, &service.DeviceQueryError{Reason: "질의 문자열을 해석할 수 없다(깨진 퍼센트 인코딩 · ';' 등)"})
+		return
+	}
+	for _, k := range []string{"agent", "gen", "after", "limit"} {
+		if len(q[k]) > 1 {
+			s.fail(w, r, &service.DeviceQueryError{Reason: "질의 인자 " + k + " 가 둘 이상이다"})
+			return
+		}
+	}
+	ask := service.DeviceAttemptsAsk{Agent: q.Get("agent")}
+	var limit int64
+	for _, f := range []struct {
+		name string
+		dst  *int64
+	}{{"gen", &ask.Gen}, {"after", &ask.After}, {"limit", &limit}} {
+		if raw := q.Get(f.name); raw != "" {
+			v, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				s.fail(w, r, &service.DeviceQueryError{Reason: "질의 인자 " + f.name + " 가 정수가 아니다"})
+				return
+			}
+			*f.dst = v
+		}
+	}
+	ask.Limit = int(min(max(limit, -1), int64(model.AttemptsPageMax)+1)) // 범위 판정은 서비스가 한다(넘친 값을 접지 않고 거절)
+	out, err := s.svc.DeviceAttempts(r.Context(), ask)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+}
+
+// handleReportAttempts 는 시도 결과 보고다. 경로의 번호가 정수가 아니면 없는 알림과 같은 404 다.
+func (s *server) handleReportAttempts(w http.ResponseWriter, r *http.Request) {
+	if !s.requireNotifications(w, r) {
+		return
+	}
+	id, ok := s.notificationID(w, r)
+	if !ok {
+		return
+	}
+	var rep model.AttemptReport
+	if !s.decode(w, r, &rep) {
+		return
+	}
+	out, err := s.svc.ReportAttempts(r.Context(), id, rep)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 }

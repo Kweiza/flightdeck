@@ -142,6 +142,26 @@ func structsWithSessionID(files []*ast.File, prefix string, out map[string]bool)
 // 「쓴다」는 본문이 (같은 꾸러미 호출을 따라) 쓰는 SQL(INSERT · UPDATE · DELETE)에 닿는다는 것이다. 이름으로 고르지 않는다 - Exec
 // 로 재면 읽기 트랜잭션을 여는 문장(SET TRANSACTION READ ONLY)까지 쓰기가 된다.
 func LoadStore(root string) (*Store, error) {
+	return loadStore(root, nil, nil)
+}
+
+// LoadStoreReaching 은 store 꾸러미에서 메서드 target 에 (같은 꾸러미 호출을 따라) 닿는 공개 메서드를 Writes 로 담은 Store 다. 원장 쓰기
+// 전체 대신 특정 쓰기 자리(예: 알림 행을 쓰는 Notify)에 닿는 처리기를 api · service 그래프로 잴 때 Load 에 넘긴다 - store 안에서만 부르는
+// 길(항목 닫기 → 닫을 차례 → Notify)도 잡힌다.
+//
+// except 의 메서드는 닿음을 잇지 않는다(그 자신도 Writes 에 안 든다). 이름으로 잇는 그래프는 인자를 안 보므로, 운영 호출부가 target 에
+// 안 닿는 갈래로만 부르는 메서드(예: 여는 상태만 쓰는 호출부가 하나뿐인 상태 쓰기)가 그 호출부 전부를 target 에 닿는 것으로 부풀린다 - 부르는
+// 쪽이 까닭과 함께 넘기고, 그 메서드를 부르는 처리기가 실제로 target 에 안 닿는지는 동작 시험이 잰다.
+func LoadStoreReaching(root, target string, except ...string) (*Store, error) {
+	block := map[string]bool{}
+	for _, m := range except {
+		block[m] = true
+	}
+	return loadStore(root, map[string]bool{target: true}, block)
+}
+
+// loadStore 는 두 Load 의 한 몸이다. seed 가 nil 이면 쓰는 SQL 을 품은 함수가 씨앗이다. block 의 함수는 씨앗에서 번지지 않는다.
+func loadStore(root string, seed, block map[string]bool) (*Store, error) {
 	fset := token.NewFileSet()
 	files, err := parseDir(fset, filepath.Join(root, "internal", "store"))
 	if err != nil {
@@ -214,6 +234,9 @@ func LoadStore(root string) (*Store, error) {
 			})
 		}
 	}
+	if seed != nil {
+		direct = seed
+	}
 	writes := map[string]bool{}
 	for k := range direct {
 		writes[k] = true
@@ -221,7 +244,7 @@ func LoadStore(root string) (*Store, error) {
 	for changed := true; changed; {
 		changed = false
 		for name, cs := range calls {
-			if writes[name] {
+			if writes[name] || block[name] {
 				continue
 			}
 			for c := range cs {

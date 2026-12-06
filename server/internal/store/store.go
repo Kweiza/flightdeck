@@ -35,7 +35,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 30
+const SchemaVersion = 31
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -193,10 +193,13 @@ type Tx struct {
 	// 그래서 버퍼에 모아 **커밋·롤백이 끝난 뒤** 별도 커넥션으로 흘린다. 두 성질을 다 지킨다.
 	deferred []pendingEvent
 
-	// wake · ends 는 커밋 뒤 신호의 재료다(stream.go): 알림 대상을 넣은 계정, 끝낸 자격증명. streamsCut 은 그 신호로 끊긴 스트림 수다.
-	wake       map[string]struct{}
-	ends       []CredentialEnd
-	streamsCut int
+	// wake · ends · plan · planMachines 는 커밋 뒤 신호의 재료다(stream.go): 알림 대상을 넣은 계정, 끝낸 자격증명, 계획을 다시 잴 계정,
+	// 새 planned 를 쓴 기기. streamsCut 은 그 신호로 끊긴 스트림 수다.
+	wake         map[string]struct{}
+	ends         []CredentialEnd
+	plan         map[string]struct{}
+	planMachines map[string]struct{}
+	streamsCut   int
 	// settles 는 COMMIT 직전에 건 끝 보류의 풀기다(prepare) - 결말이 정해진 뒤 finish 가 한 번 부른다.
 	settles []func()
 }
@@ -788,6 +791,10 @@ func (t *Tx) flushDeferred(committed bool) {
 // Ctx 는 이 트랜잭션이 물고 있는 컨텍스트다.
 func (t *Tx) Ctx() context.Context { return t.ctx }
 
+// Reader 는 이 쓰기 트랜잭션 안의 읽는 면이다(읽기만 - 쓰기는 Tx 메서드로만 한다). 잠금 밖에서 읽고 판정한 일을 잠금 아래 **같은 읽기
+// 함수**(…In)로 다시 읽어 다시 판정하는 쓰기(초인종 계획)가 받는다 - 읽기를 두 벌로 짓지 않게.
+func (t *Tx) Reader() Reader { return t.tx }
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 마이그레이션 — 판정은 순수 함수, 실행만 여기
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1283,8 +1290,17 @@ func downBody(ctx context.Context, tx *txConn, from int, steps []Migration) erro
 			return fmt.Errorf("내릴 표(%s)를 잠그지 못했다: %w", strings.Join(locks, ", "), err)
 		}
 	}
-	// 휘발 기록 칸은 잃을 것이 거의 없어(downVolatileColumns) 재기 전에 이 Tx 에서 비운다 - 다른 거절이 나면 함께 되감긴다.
+	// 휘발 기록 칸 · 생존 표는 잃을 것이 거의 없어(downVolatileColumns · downVolatileTables) 재기 전에 이 Tx 에서 비운다 - 다른 거절이
+	// 나면 함께 되감긴다.
 	for _, d := range plan {
+		for _, t := range d.add.Tables {
+			if _, ok := downVolatileTables[t]; !ok {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+inLedger(t)); err != nil {
+				return fmt.Errorf("생존 표 %s 를 비우지 못했다: %w", t, err)
+			}
+		}
 		for _, c := range d.add.Columns {
 			if _, ok := downVolatileColumns[c.Table+"."+c.Col.Name]; !ok {
 				continue
@@ -1330,6 +1346,16 @@ var downVolatileColumns = map[string]string{
 
 const launchVolatile = "24시간 창의 띄움 기록 - 다음 세션 열기가 다시 적는다"
 
+// downVolatileTables 는 새 표 가운데 내림이 **먼저 비우고** 내리는 생존 표와 그 까닭이다. 기기 점유 · 기기 세션 관측(증분 031)은 120초
+// 생존 창 안에서만 뜻이 있는 관측이라 비워도 잃는 것은 그 창의 생존뿐이다 - 다시 올린 뒤 fd agent 의 다음 목록 PUT(60초마다)이 다시 채운다.
+// 같은 증분의 시도 원장(notification_attempt)은 여기 없다 - 기기의 로컬 기록이 그 번호를 열쇠로 쓴다(downTableLoss).
+var downVolatileTables = map[string]string{
+	"device_report":  presenceVolatile,
+	"device_session": presenceVolatile,
+}
+
+const presenceVolatile = "120초 생존 창의 관측 - fd agent 의 다음 목록 PUT 이 다시 채운다"
+
 // downColumnRelease 는 더한 칸 가운데 사람이 값을 비울 길이 있는 칸과 그 명령이다(내림 거절 문구가 댄다). 개정 행의 칸(추가 전용)은
 // 비울 길이 없어 없다.
 var downColumnRelease = map[string]string{
@@ -1348,7 +1374,7 @@ const parentRelease = "자식 카드마다 `fd parent <항목> --none` - 닫힌 
 // 서버 보드의 저장된 보기 · 탭 자리(증분 028)는 설정이지만 남의 개인 보기는 관리자도 못 지우므로(있음을 안 알린다) 관리자가 비울 길이 없다 -
 // 보기가 남은 원장의 되돌리기는 판올림 전 덤프다.
 var downTableLoss = map[string]downLoss{"board_view": boardViewLoss, "board_view_pref": boardViewLoss,
-	"notification": notificationLoss, "notification_target": notificationLoss}
+	"notification": notificationLoss, "notification_target": notificationLoss, "notification_attempt": notificationLoss}
 
 // downLoss 는 내림이 잃는 것(What)과 되돌리는 길(Way)이다.
 type downLoss struct{ What, Way string }
@@ -1357,9 +1383,9 @@ var boardViewLoss = downLoss{What: "저장된 보기 · 탭 자리를",
 	Way: "보기는 저마다 주인(개인) · 만든 사람이나 관리자(공용)가 화면에서만 지운다 - 남의 개인 보기를 비울 관리 길은 없다. " +
 		"되돌리려면 판올림 전 덤프로 `fd migrate --rollback`(덤프 자리 FD_BACKUP_DIR · --backup-dir, 그 덤프 뒤의 쓰기를 잃는다)"}
 
-// notificationLoss 는 알림 원장(증분 029)의 내림 문구다. 알림을 지우는 관리 길은 없다(카드 · 프로젝트를 지우면 함께 지워진다) -
-// 알림이 남은 원장, 또는 번호를 낸 적이 있는 원장의 되돌리기는 판올림 전 덤프다.
-var notificationLoss = downLoss{What: "알림 · 받는 계정 · 확인 기록을",
+// notificationLoss 는 알림 원장(증분 029 · 031)의 내림 문구다. 알림 · 시도를 지우는 관리 길은 없다(카드 · 프로젝트를 지우면 함께
+// 지워진다) - 알림 · 시도가 남은 원장, 또는 번호를 낸 적이 있는 원장의 되돌리기는 판올림 전 덤프다.
+var notificationLoss = downLoss{What: "알림 · 받는 계정 · 확인 · 전달 시도 기록을",
 	Way: "알림만 지우는 길은 없다. 되돌리려면 판올림 전 덤프로 `fd migrate --rollback`(덤프 자리 FD_BACKUP_DIR · --backup-dir, " +
 		"그 덤프 뒤의 쓰기를 잃는다)"}
 

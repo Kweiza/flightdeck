@@ -44,9 +44,9 @@ func seedAttribution(t *testing.T, s *Store) {
 	}
 }
 
-func scanStrings(t *testing.T, s *Store, q string) []string {
+func scanStrings(t *testing.T, s *Store, q string, args ...any) []string {
 	t.Helper()
-	rows, err := s.db.QueryContext(context.Background(), q)
+	rows, err := s.db.QueryContext(context.Background(), q, args...)
 	if err != nil {
 		t.Fatalf("%s: %v", q, err)
 	}

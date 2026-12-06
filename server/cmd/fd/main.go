@@ -67,6 +67,9 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd inbox [--project P] [--json]        내 계정의 미확인 보드 알림 · 돌아온 카드 · 최근 사람 노트(계정 기기 토큰만,
                                           캐시를 안 쓴다). 처리 흔적(note · pick · amend · finish)이 알림을 저절로 확인한다
   fd inbox ack <id>                       알림 하나를 손으로 확인한다
+  fd agent run                            원장 초인종을 이 기기의 받는 세션에 울린다(앞에서 돈다 - 계정 기기 토큰이 있는
+                                          서버 항목마다. 실행 파일이 바뀌면 끝난다 - 다시 띄우기는 손이다)
+  fd agent status                         fd agent 가 도는지 · 서버마다 연결 · 세대 · 미보고 · 미확인 · 세션 수
   fd parent <item-id> <부모> | <item-id> --none
                                           카드의 부모를 바꾸거나 뗀다(계정 기기 토큰만 - 자식이 있는 부모면 그 뿌리 밑으로 편다)
   fd amend <item-id> --title/--body/--path … --reason <사유>
@@ -140,6 +143,9 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 		// ★ App 을 만들지 않는다. 이 명령은 재기동 검증의 피험자라, 서버 도달·세션 열기
 		// 같은 축이 끼면 그 축의 실패가 "새 판이 고장났다"로 오독된다.
 		return runSelfcheck(args[1:], env, stdout)
+	case "agent":
+		// ★ App 을 만들지 않는다. agent 는 저장소 좌표 · 세션 축과 무관하게 설정의 서버 항목 전부를 돈다.
+		return runAgent(ctx, args[1:], env, stdout, log)
 	case "deploy-diff":
 		// 갱신 사슬이 내리기 전에 새 판의 migrate 컨테이너로 부른다 - 원장 · 서버에 안 붙는다.
 		return runDeployDiff(args[1:], stdin, stdout)

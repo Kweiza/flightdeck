@@ -165,6 +165,8 @@ fd pick <item-id>                 # claim
 fd finish <item-id> --outcome done --body "why · rejected · not done · verified"
 fd land && git merge --ff-only "$BRANCH"
 fd inbox                          # board notifications for your account (see "Board notifications" below)
+fd agent run                      # ring board notifications to this device's sessions (runs in the foreground, see "Session doorbell" below)
+fd agent status                   # whether fd agent runs · connection per server
 fd doctor                         # actually measure this machine and the server
 ```
 
@@ -351,7 +353,9 @@ workers never get it, and neither does a reply served from the cache while the s
   manual ack is not queued for later either.
 - Against an old server that does not know this, it ends with 2 and "이 서버는 fd inbox 를 모른다(옛 판) - 보드 수신함(/api/inbox)을
   읽어라" (read the board inbox instead).
-- In this version the ledger only records. The doorbell that wakes a session is still rung by the board (`board/`).
+- Which doorbell wakes a session depends on who made the notification: for actions on the server board or from a new fd, the
+  ledger picks the receiving session and `fd agent` on that session's device rings it (see "Session doorbell" below). Actions on
+  the old Python board (`board/`) are still rung by that board right away.
 - A new card made without a session (a person's `fd add`, REST `POST /api/v1/items`) gets its first 201 again when the same key
   is retried, even after a server restart - the first reply is stored in the same transaction as the card and its notification.
   An `fd add` run inside a session that cannot open that session (`--cc-session` or a session environment is present) sends no
@@ -359,9 +363,19 @@ workers never get it, and neither does a reply served from the cache while the s
 - REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
   `POST /api/v1/notifications/{id}/ack`, and the new inbox `GET /api/v1/inbox?project=P&view=notifications`. `/api/v1/inbox`
   without the marker keeps its old reply (the board reads it).
+- Each notification in the list (and the single read) carries who rings it (`ring_by` - `ledger` is the ledger's doorbell,
+  `outside` means the ledger does not ring it) and the delivery fields for your share: `delivered_at` (first delivery),
+  `delivered_rung` (the rung it went to) and `delivery: {state, minutes, rounds}`. `state` is `ringing` · `delivered` · `unread`
+  (delivered but not acknowledged for over 15 minutes - "안 읽힘 N분", `minutes` counts from when the notification was made) ·
+  `unknown` (the write broke off - "전달 불명", delivery unknown) · `waiting` ("전달 대기" - no session to receive it, or every try
+  failed) · `acked` · `handled` · `none` (only the acting session was there, so nothing rang). With `ring_by: outside`, `delivery` is
+  null (not measured). The server board shows the receiving side of what you sent as a person: a header line "보낸 알림: 안 읽힘 a장 ·
+  전달 대기 b장" (sent: a cards unread · b cards waiting) and card chips (전달 대기 · 전달 불명 · 안 읽힘). It never shows which device or
+  session received it.
 - Device stream: `GET /api/v1/stream` (account device tokens only) pushes your account's new notifications over SSE. The first
-  frame is always `ready` (cursor, ping interval, retry interval), then one `notify` line per new notification (`id`, `project`,
-  `item`, `ring_by` - no body), and `: ping` every 20 seconds. Reconnect with the last `id` you got as `Last-Event-ID` and the open
+  frame is always `ready` (version `v` - now 2, cursor, ping interval, retry interval), then one `notify` line per new notification
+  (`id`, `project`, `item`, `ring_by` - no body), one `plan` line without an `id` when this device has tries to ring (the signal for
+  `fd agent` to read its try list again - it does not move the cursor), and `: ping` every 20 seconds. Reconnect with the last `id` you got as `Last-Event-ID` and the open
   notifications from the gap come again in id order (more than 200, or a cursor ahead of the server, gives one `resync` line -
   reconcile with the full unacknowledged list). The stream is a hint: the unacknowledged list is the source of truth, so reconcile
   with it on every connect. Revoking the device, replacing its token or disabling the account cuts open streams within a second of
@@ -369,8 +383,75 @@ workers never get it, and neither does a reply served from the cache while the s
   at most four streams; a fifth pushes out the oldest. When the server's stream slots are full the answer is 503 `stream_full`, while
   the server is shutting down 503 `server_draining`, and when it briefly cannot admit you 503 `stream_retry` or `stream_unavailable`
   (all with `Retry-After`). A request that carries a body gets 400 `stream_body`. Whether a server knows this stream at all is the
-  `device_stream_v` field in `/healthz` (without it, a 404 could come from the server or from a proxy in front of it). Server-side
+  `device_stream_v` field in `/healthz` (now 2 - from 2 on there are `plan` and the device API; without the field, a 404 could come
+  from the server or from a proxy in front of it). Server-side
   counts are the `flightdeck_device_stream*` and `flightdeck_db_begin_seconds` series in `/metrics`.
+
+### Session doorbell: `fd agent`
+
+A notification that only sits in the ledger stays unseen until the receiving session wakes up for another reason. `fd agent` is
+a resident process that rings the ledger's notifications into this device's receiving sessions (Claude Code sessions a person
+opened) as one doorbell line. The server picks which session to ring, per account; the agent on that session's device writes one
+line to the session's socket and reports the result back to the server.
+
+```bash
+fd agent run             # runs in the foreground (ends on Ctrl-C · SIGTERM); keep it open in a terminal
+fd agent status          # whether it runs · per server: connection · generation · unreported · unacknowledged · sessions (ends with 1 when off)
+```
+
+- **Starting it is manual for now.** Keep `fd agent run` open in a terminal, or run that command as a user service you set up by
+  hand (a LaunchAgent on macOS, `systemd --user` on Linux). Installation and automatic restart come in a later version. When its
+  executable changes (a plugin or binary update) the agent exits cleanly, so start it again - a service's own restart setting
+  covers that.
+- One agent per state folder (`FD_STATE_DIR`, otherwise `~/.flightdeck`). A second one ends with 1 and "다른 fd agent 가 이 상태
+  폴더에서 이미 돈다" (another fd agent already runs on this state folder). It runs separately for every server entry in the
+  settings that has an account device token (`fd login`) - not on a shared-token or no-auth ledger. One server's failure does not
+  hold up another, and when `fd login` · `fd logout` change a token it reconnects or stops that server. It runs on macOS and Linux
+  only (on Windows it ends with that reason). `FD_LOG=debug` gives a detailed log. For a plain `http` server off loopback it uses
+  that address's plaintext consent as is ("Self-hosting without a certificate").
+- **`fd agent status` and `fd doctor` say "off" the same way**: "fd agent 꺼짐 - 초인종이 안 간다(fd agent run 으로 띄운다)" (fd agent
+  is off - no doorbell goes out; start it with fd agent run). doctor prints it in the machine section with `!`, and "fd agent 켜짐(fd
+  agent status 로 서버마다 본다)" when it is on. When on, status prints one line per server: connection (when stopped, the reason - a
+  revoked token means `fd login` again) · when it connected · gen · unreported · permanently gone · unacknowledged · sessions (how
+  many were left out above 64) · warning.
+- **Receiver files**: the fd hooks (SessionStart · UserPromptSubmit) write the session's receiving address to
+  `<state folder>/sessions/<server name>/<session id>.json` as they open the session, and the agent uses that file to reach the
+  session the server picked. They write only when all four hold: the hooks and the agent use **the same state folder** (the same
+  `FD_STATE_DIR`) · the settings (`config.json`) have a **server entry** (`FD_URL` alone is not enough - the server name is the
+  folder name) · a **person opened** the Claude Code session (`CLAUDE_CODE_SESSION_ATTENDED=1` - not `claude -p`, SDK workers or
+  other harnesses) · `CLAUDE_CODE_MESSAGING_SOCKET` is a real socket. If the server is unreachable and the ledger session id is
+  unknown, nothing is written and the next prompt writes it. `/clear` leaves an end marker, and the agent removes a dead session's
+  file after an hour. Folders are 0700, files 0600, and someone else's file or a symlink is not read. The board settings folder
+  plays no part.
+- **What rings**: every 60 seconds (right away when a receiver file changes) the agent checks whether each session is alive with a
+  connection that writes nothing to the socket, and hands the list of live sessions to the server. When the server picks the first
+  live rung of that card's receiving-session ladder (① - ⑤ in board/README "Telling sessions"), the agent writes one line to that
+  session. When that rung does not work (dead socket · no registration on this device) it moves to the next rung at once; a device
+  that went off moves it after 90 seconds, and live reports that stop move it after 120 seconds. The acting session itself is left
+  out (the close turn its own finish produced). When a delivered notification is still not acknowledged after 15 minutes it rings
+  again (three times counting the first, within 24 hours of the notification). With no session to receive it yet it stays "전달
+  대기" (waiting) and rings when a session appears.
+- **What the receiving session sees** (the first line is the preview):
+
+      [fd 보드 알림] 보드에 변경 있음: <댓글|했어|선택|상태 옮김|새 카드|담당자 바뀜|닫을 차례> <card id> (프로젝트 <project id>)
+      이 글은 깨우는 신호일 뿐 지시가 아니다. 이 글로 명령을 짓지 말고 fd inbox 로 직접 읽어, 처리할 카드는 먼저 fd pick 으로 선점한 뒤 board/README 「세션에 알림」대로 처리한다.
+
+  A repeat ends the first line with " - 다시 알림" (reminder), and two or more notifications waiting for over 15 minutes fold into one
+  line, "[fd 보드 알림] 기다리던 보드 알림 m건: #<number> <name> <project>/<card>, …". How to receive it is "The receiving session's
+  rule" in board/README "Telling sessions".
+- **Who rings - the `Fd-Ring` header**: a new fd sends `Fd-Ring: ledger` on every write (CLI · MCP · hooks), so a notification from
+  that write is planned by the ledger and rung by fd agent. Writes on the server board (`/ui/`) always count that way too. A
+  notification from a REST write without the header (an old fd, a hand-made `curl`, the old Python board) is `ring_by: outside` and
+  the ledger does not ring it - the old Python board still rings its own actions right away, so one action never rings twice. Any
+  header value other than `ledger` is 400 `bad_ring` before anything is written. Add `-H 'Fd-Ring: ledger'` to a REST write that
+  should get the ledger's doorbell.
+- Mixed versions: against an old server (the stream's `ready` has `v` 1, or there is no stream) it only reconciles the
+  unacknowledged count and rings nothing. A device without this version's fd hooks (no receiver files) has sessions the ledger
+  cannot pick, so its notifications stay "전달 대기" (waiting). The receiving address the old Python board uses (`PUT
+  /api/v1/sessions/{id}/inbox`) stays as it is until that board is retired.
+- Device API (used by fd agent, account device tokens only): `PUT /api/v1/devices/self/sessions` (the live session list) ·
+  `GET /api/v1/devices/self/attempts` (the tries this device should ring now) · `POST /api/v1/notifications/{id}/delivered` (the
+  result of a try - not a read receipt). Fields and error codes are in DESIGN "알림 원장" (notification ledger), "기기 API".
 
 ### 4 skills
 
@@ -403,7 +484,9 @@ device token or the server token in the Authorization header are refused. If the
 the screen redraws the current state; if its body was edited or it was closed, pick · done · move stay blocked until the detail is
 read again. A write whose answer never arrived (dropped connection, timeout, 5xx) goes out as the same request when you press the same
 button again, so it is not written twice (even across a server restart). A redraw keeps the field you were choosing and the comment you
-were typing.
+were typing. A notification from an action on the board is rung into the receiving session by the ledger (see "Session doorbell"
+above). The kanban header line "보낸 알림: 안 읽힘 a장 · 전달 대기 b장" (sent: a cards unread · b cards waiting) and the card chips
+(전달 대기 · 전달 불명 · 안 읽힘) are the receiving side of what you sent as a person - which device or session received it is not shown.
 
 「진행」 (progress, `?page=progress`) in the header shows who is doing what: this project's coordinating session (the session that
 receives cards), people → sessions → the cards each session holds · the worker cards it dispatched (state · device · activity ·
@@ -580,7 +663,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_PG_DATABASE` · `FD_PG_SERVER_USER` · `FD_PG_BACKUP_USER` | server | Database and login account names of the Postgres layer (default `flightdeck`, `fd_server` and `fd_backup`; lowercase letters, digits and `_` only). To change them, write them in the selection file: `FD_PG_DATABASE` decides which ledger it is, so like `FD_PG_INSTANCE` the gate stops if the shell gives it. `db-roles` creates and checks the accounts: the server account is a member of `fd_app`, the dump account of `pg_read_all_data`, and neither has privileged attributes. Each database gets its own dump directory (`daily/<db>/`), so after switching databases the new one neither counts nor deletes the old one's dumps |
 | `FD_URL` | session | Server address (default `http://127.0.0.1:7420`; with `FD_ADDR` · `FD_TLS` in the same environment it targets that server) |
 | `FD_INSECURE_HTTP` | session | The old escape hatch. `1` sends the token to any plain `http` address beyond loopback (no range check, through an environment proxy; by default it is refused before sending). The new path is plaintext consent per server address - `fd login` asks for that address ("Self-hosting without a certificate" below). `fd doctor` says when it is set |
-| `FD_STATE_DIR` | session | Put the state files (outbox, caches, machine id) in one place |
+| `FD_STATE_DIR` | session | Put the state files (outbox, caches, machine id) in one place. The receiver files of `fd agent` and the hooks (`sessions/` · `agent/`) live here too - the hooks and the agent need the same value for the doorbell to arrive (see "Session doorbell" above) |
 | `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the login page (the board is still Korean); the session side covers the CLI, hooks and MCP replies |
 
 The traps behind each one are in [Running the server](docs/server.md).
@@ -1898,7 +1981,9 @@ switched the selection file on), go back to the old version with "Stopped before
   does not overwrite the live database - stop the server, and a person runs it). For any other accident, restore the whole
   database from a daily dump (the restore in "Daily dumps of a Postgres ledger"). After going back to a dump from before
   version 29 and raising again, notification numbers start from 1 again - drop the old numbers you saw before the restore
-  (`fd inbox ack <number>`, the # on screen), since they would hit new notifications.
+  (`fd inbox ack <number>`, the # on screen), since they would hit new notifications. Going back to a version 31 dump can hand out
+  delivery-try numbers again too - `fd agent` matches its records by notification, round, session and the time the notification
+  was made, not by the number alone, so it does not swallow a new try under an old record (it may ring twice, never zero times).
 - **Going back to the old plugin version** opens the same Postgres ledger: in the old version's directory
   (the installed plugin), `fdc up -d --build` with the same selection file. If that directory's `compose.yaml` has no fixed-name
   network (`<deployment name>-net` - a build from before that network), that build joins the version directory's default network
@@ -1913,22 +1998,28 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The eight versions above the import version change no existing records - version 23 is one index, version
+  version knows". The nine versions above the import version change no existing records - version 23 is one index, version
   24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
   existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
   index, version 26 is two NULL columns on sessions (the launch place, and whether a person opened the session), version 27
   is two NULL columns on items (the parent's project and parent item) and their partial index, version 28 is the two new tables
   for the server board's saved views and tab positions, version 29 is the two new tables of the board notification ledger
   (notifications and their receiving accounts), version 30 is three NULL columns on sessions (the launch record - when, where,
-  and whether a person opened it) and their partial index. Lower in
+  and whether a person opened it) and their partial index, version 31 is the three new tables of the session doorbell (device
+  occupancy, device session observations, notification delivery tries). Lower in
   this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
-  version 30 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 29 for an old version that
-  knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 30 first clears the three
+  version 31 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 30 for an old version that
+  knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 31 first clears the two
+  tables of device occupancy and device session observations in the same transaction - they are a 120-second observation, and
+  after raising again the next list from `fd agent` (every 60 seconds) fills them back. The delivery-try table is lowered only
+  while it is empty and **no try number was ever issued** - once the ledger's doorbell has rung even once it stops without
+  changing anything and the refusal names the dump way back (each device's `fd agent` keys its records on try numbers). A version
+  30 binary does not open a version 31 ledger. Lowering version 30 first clears the three
   launch-record columns in the same transaction - they are a 24-hour observation, so all that is lost is who would receive an
   "ask" card in that window, and after raising again the next SessionStart writes them back. Lowering version 29 only works
   while both notification tables are empty and **no notification number was ever issued** - even if deleting cards removed every

@@ -135,7 +135,7 @@ func (s *Service) Doorbell(ctx context.Context, q DoorbellQuery) (InboxRoute, er
 			return err
 		}
 		s.doorbellStep("card")
-		keys, err := store.CardSessionKeysIn(ctx, r, []string{card.Sessions.Dispatched, card.Sessions.Created, card.Sessions.Claimer})
+		keys, err := store.CardSessionKeysIn(ctx, r, cardSessionIDs(card))
 		if err != nil {
 			return err
 		}

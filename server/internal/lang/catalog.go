@@ -390,6 +390,9 @@ var catalog = [][2]string{
 	{"  바이너리 캐시 ", "  binary cache "},
 	{"  머신 ", "  machine "},
 	{"  창 비콘 ", "  window beacon "},
+	// fd agent 켜짐 · 꺼짐(runDoctor 한 줄 · fd agent status 의 꺼짐 줄 - cmd/fd 의 agentOffLine).
+	{"fd agent 꺼짐 - 초인종이 안 간다(fd agent run 으로 띄운다)", "fd agent off - doorbells are not rung (start it with fd agent run)"},
+	{"  fd agent 켜짐(fd agent status 로 서버마다 본다)", "  fd agent on (fd agent status shows each server)"},
 	{"  서버 주소 ", "  server URL "},
 	{"    인증: 단계 {w} · 토큰 설정 {w}", "    auth: mode {1} · token set {2}"},
 	{"계정 단계다(FD_AUTH=accounts) - 기기 토큰 · 화면 로그인만 받는다. FD_TOKEN 은 관리자가 0명일 때의 /admin/bootstrap 에만 통한다", "accounts stage (FD_AUTH=accounts) - only device tokens and screen sign-ins are accepted. FD_TOKEN works only on /admin/bootstrap while there are no admins"},

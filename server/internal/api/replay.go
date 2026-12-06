@@ -57,6 +57,10 @@ const (
 	// replayUIView 는 서버 보드의 저장된 보기 · 탭 자리 쓰기다(/ui/views · /ui/view-prefs). 업무 트랜잭션 멱등이다(txLedgerRule) - 같은 키의
 	// 재시도는 서비스가 지금 계정 관문(RequireActor · permitView)을 지난 뒤 첫 응답 바이트를 낸다. 기록은 보드 이름 공간이다(BoardIdemKey).
 	replayUIView
+	// replayDeviceAPI 는 기기 API 의 쓰기 둘이다(세션 목록 PUT · 시도 결과 보고). 미들웨어의 멱등 표는 이 라우트의 응답을 아무것도 남기지
+	// 않는다(KeepIdemResponse) - 멱등은 업무가 정본이다(같은 번호 · 같은 본문 → unchanged, 같은 임대 · 같은 끝값 → unchanged). 같은 키의
+	// 재시도는 처음부터 다시 지나 지금 자격 · 소유권 · 점유(보고의 ①~③)를 다시 잰다.
+	replayDeviceAPI
 )
 
 // 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
@@ -105,6 +109,8 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replaySubprojectPin
 	case itemParentPattern:
 		return replayItemParent
+	case deviceSessionsPattern, attemptReportPattern:
+		return replayDeviceAPI
 	case "/":
 		if method == http.MethodPost && urlPath == screen.ProjectViewPath {
 			return replayNeedsAdmin

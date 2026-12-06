@@ -416,7 +416,7 @@ func inboxCandidates(ctx context.Context, q Reader, machineID *string, project s
 		where, args = `s.machine_id = ? AND `+where, append([]any{*machineID}, args...)
 	}
 	args = append(args, project, project)
-	scope := `s.project = ? OR s.project IN (SELECT root_project FROM project_member WHERE member_project = ?)`
+	scope := sessionProjectScope
 	if len(ccs) > 0 {
 		scope += ` OR s.cc_session_id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(ccs)), ",") + `)`
 		for _, c := range ccs {
@@ -454,6 +454,10 @@ func inboxCandidates(ctx context.Context, q Reader, machineID *string, project s
 	}
 	return out, nil
 }
+
+// sessionProjectScope 는 세션 s 가 프로젝트(인자 둘 - 같은 프로젝트 이름)의 것이거나 그 프로젝트가 멤버인 워크스페이스 루트의 것인가다 -
+// 받는 세션 후보(옛 등록 · 기기 세션)의 프로젝트 범위 하나.
+const sessionProjectScope = `s.project = ? OR s.project IN (SELECT root_project FROM project_member WHERE member_project = ?)`
 
 // prefixScan 은 앞 칸 몇 개를 먼저 받고 나머지를 scanSession 에 넘기는 Scan 이음매다.
 type prefixScan struct {

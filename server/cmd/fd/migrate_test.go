@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -592,16 +593,16 @@ func TestImportJudgmentsRefusesSchemaVersionMismatch(t *testing.T) {
 	mustContain(t, "거절 문구", out, "되쓰기 거절", "스키마")
 }
 
-// 판 30(세션의 띄움 기록 칸 - 판 29 는 알림 원장 표)에서 뜬 판단 export 는 manifest 에 실제 판 30 을 싣고, 서브 프로젝트 표를 담지
-// 않으며, 판 29 를 아는 바이너리의 되쓰기 관문(같은 JudgeRestoreSchema - 이 판이 바꾸지 않은 함수)은 그것을 실제 두 판(30 · 29)으로
-// 거절한다 - 원장 일곱 표에는 알림 표가 없어 알림이 실리지 않지만(세션의 띄움 기록 칸은 실린다), 되쓰기는 매니페스트 판이 바이너리
-// 판과 같을 때만 받는다. 위 시험(SchemaVersion+1)은 일반 꼴이고 이것은 섞인 판 배포에서 실제로 마주치는 쌍이다. 판이 오르면 첫
-// 단정이 먼저 깨진다 - 새 판의 export 와 바로 아래 판의 거절로 옮기라는 표지다.
-func TestJudgmentExportOfSchema30IsRefusedBySchema29(t *testing.T) {
-	const withSubprojects, below = 30, 29
-	if store.SchemaVersion != withSubprojects {
+// 판 31(초인종 시도 원장 · 기기 세션 표 - 판 30 은 세션의 띄움 기록 칸)에서 뜬 판단 export 는 manifest 에 실제 판 31 을 싣고, 서브
+// 프로젝트 표를 담지 않으며, 판 30 을 아는 바이너리의 되쓰기 관문(같은 JudgeRestoreSchema - 이 판이 바꾸지 않은 함수)은 그것을 실제 두
+// 판(31 · 30)으로 거절한다 - 원장 일곱 표에는 시도 원장 · 기기 세션 표가 없어 실리지 않지만, 되쓰기는 매니페스트 판이 바이너리 판과 같을
+// 때만 받는다. 위 시험(SchemaVersion+1)은 일반 꼴이고 이것은 섞인 판 배포에서 실제로 마주치는 쌍이다. 판이 오르면 첫 단정이 먼저
+// 깨진다 - 새 판의 export 와 바로 아래 판의 거절로 옮기라는 표지다.
+func TestJudgmentExportOfSchema31IsRefusedBySchema30(t *testing.T) {
+	const current, below = 31, 30
+	if store.SchemaVersion != current {
 		t.Fatalf("코드 판이 %d 다 - 이 시험은 판 %d 의 export 를 잰다(새 판의 export · 바로 아래 판의 거절로 옮겨라)",
-			store.SchemaVersion, withSubprojects)
+			store.SchemaVersion, current)
 	}
 	h := newHarness(t)
 	if rc, out := h.run("", "note", "--kind", "decision", "--body", "판단"); rc != 0 {
@@ -619,8 +620,8 @@ func TestJudgmentExportOfSchema30IsRefusedBySchema29(t *testing.T) {
 		t.Fatalf("원장 판 읽기: %v", err)
 	}
 	_ = db.Close()
-	if recorded != withSubprojects {
-		t.Fatalf("원본 원장의 기록된 판이 %d 다(%d 이어야 한다 - 띄움 기록 칸이 있는 판)", recorded, withSubprojects)
+	if recorded != current {
+		t.Fatalf("원본 원장의 기록된 판이 %d 다(%d 이어야 한다 - 시도 원장 표가 있는 판)", recorded, current)
 	}
 
 	outDir := filepath.Join(t.TempDir(), "ledger-out")
@@ -635,8 +636,8 @@ func TestJudgmentExportOfSchema30IsRefusedBySchema29(t *testing.T) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("manifest 파싱 실패: %v", err)
 	}
-	if v, ok := raw["schema_version"].(float64); !ok || int(v) != withSubprojects {
-		t.Fatalf("manifest 의 schema_version = %v - 판 %d 이어야 한다:\n%s", raw["schema_version"], withSubprojects, body)
+	if v, ok := raw["schema_version"].(float64); !ok || int(v) != current {
+		t.Fatalf("manifest 의 schema_version = %v - 판 %d 이어야 한다:\n%s", raw["schema_version"], current, body)
 	}
 	ents, err := os.ReadDir(outDir)
 	if err != nil {
@@ -656,10 +657,10 @@ func TestJudgmentExportOfSchema30IsRefusedBySchema29(t *testing.T) {
 	if refuse == nil {
 		t.Fatalf("판 %d 바이너리의 관문이 판 %d export 를 받았다", below, m.SchemaVersion)
 	}
-	if msg := refuse.Error(); !strings.Contains(msg, "스키마 30 판에서 떴는데 이 바이너리는 29 를 안다") {
+	if msg := refuse.Error(); !strings.Contains(msg, fmt.Sprintf("스키마 %d 판에서 떴는데 이 바이너리는 %d 를 안다", current, below)) {
 		t.Fatalf("거절 사유가 실제 두 판을 대지 않는다: %s", msg)
 	}
-	// 대조: 같은 export 를 판 30 인 이 바이너리는 되쓴다 - 거절은 판 차이 때문이지 export 가 깨져서가 아니다.
+	// 대조: 같은 export 를 판 31 인 이 바이너리는 되쓴다 - 거절은 판 차이 때문이지 export 가 깨져서가 아니다.
 	fresh := storetest.NewBare(t, "")
 	if rc, out := h.run("", "import", "--judgments", "--from", outDir, "--db", fresh, "--apply"); rc != 0 {
 		t.Fatalf("같은 판의 되쓰기가 실패했다(rc=%d):\n%s", rc, out)

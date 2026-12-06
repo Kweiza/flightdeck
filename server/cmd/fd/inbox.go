@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/gitreader"
@@ -348,7 +349,7 @@ const (
 // ★ 아웃박스에 싣지 않는다(a.cli.Write 가 아니라 do). 서버가 닿지 않을 때 줄 세워 뒀다가 나중에 재생하면
 // 그 사이 끝난 세션의 소켓이 되살아난다. 다음 프롬프트가 지금 값을 다시 적는 것이 맞다.
 // ★ 이 프로세스의 로컬 관측(launchObservation)을 소켓과 함께 싣는다 - 받는 곳이 다른 세션 행으로 옮겨 가면 띄운 자리도 같이 간다.
-func (a *App) tellInbox(ctx context.Context, sessionID string, p HookPayload) string {
+func (a *App) tellInbox(ctx context.Context, sessionID string, mode func() string) string {
 	sock, why := a.inboxSkip()
 	switch {
 	case why == "no_home" || why == "no_board":
@@ -362,7 +363,7 @@ func (a *App) tellInbox(ctx context.Context, sessionID string, p HookPayload) st
 	}
 	obs := a.launchObservation(ctx)
 	_, _, err := a.cli.do(ctx, http.MethodPut, "/api/v1/sessions/"+urlPath(sessionID)+"/inbox",
-		inboxReq{Socket: sock, Mode: a.inboxMode(ctx, p), LaunchObserved: obs.Observed, LaunchRel: obs.Rel, Attended: obs.Attended},
+		inboxReq{Socket: sock, Mode: mode(), LaunchObserved: obs.Observed, LaunchRel: obs.Rel, Attended: obs.Attended},
 		FreshKey(a.cli.Session))
 	if err == nil {
 		return inboxRegistered
@@ -414,4 +415,73 @@ func coordinatorBannerTail(place *service.LaunchPlace, told string) string {
 		recv = "이 기계에 보드 없음"
 	}
 	return " · 이 세션: " + role + "(" + recv + ")"
+}
+
+// ── 로컬 받는 곳(fd agent 가 읽는다) ──
+//
+// 훅은 원장 PUT inbox(옛 Python 보드 몫 - 위)와 따로, 이 기기의 상태 폴더에 그 세션의 받는 곳을 적는다:
+// <상태>/sessions/<서버 이름>/<cc>.json(agent_files.go). fd agent 가 그 파일로 시도의 세션을 소켓에 잇는다. 보드 설정 폴더 유무와 무관하고,
+// 조정 세션(coordinatorSkip 을 지난 세션)만 적는다.
+//
+// ★ 차례(.tick)는 stdin 을 읽은 직후 · 네트워크 전에 받고(receiverTurn), 쓰기는 세션 좌표를 받은 뒤 다시 잠금을 잡고 한다(registerReceiver)
+// - 네트워크가 느린 훅의 늦은 쓰기가 그 사이 같은 소켓에 등록한 새 세션을 덮지 않게 차례로 가른다(regApply).
+// ★ 잠금을 못 잡으면 그 훅은 받는 곳을 안 고친다(잠금 없이 덮지 않는다 - 한 줄 기록). 훅은 fail-open 이다.
+
+// receiverTurn 은 이 훅의 받는 곳 차례다. 적을 세션이 아니면(조정 세션 아님 · cc 꼴 · 서버 항목 없음 · 잠금 실패) 빈 값이다.
+type receiverTurn struct {
+	dir, cc, socket string
+	k               int64
+}
+
+func (a *App) receiverTurn(p HookPayload) receiverTurn {
+	if !agentSupported {
+		return receiverTurn{}
+	}
+	sock, why := coordinatorSkip(a.env, a.harness)
+	cc := a.ccSessionID(p.SessionID)
+	server := a.cli.Endpoint.Server
+	if why != "" || !ccShape.MatchString(cc) || server == "" {
+		return receiverTurn{}
+	}
+	dir, err := regFolder(agentRoot(a.env, homeDir(a.env)), server)
+	if err != nil {
+		a.log.Warn("받는 곳 폴더를 못 쓴다 - 이 훅은 받는 곳을 안 고친다", "error", err.Error())
+		return receiverTurn{}
+	}
+	k, err := regTakeTick(dir)
+	if err != nil {
+		a.log.Warn("받는 곳 차례를 못 받았다 - 이 훅은 받는 곳을 안 고친다", "error", err.Error())
+		return receiverTurn{}
+	}
+	return receiverTurn{dir: dir, cc: cc, socket: sock, k: k}
+}
+
+// registerReceiver 는 차례 t 로 받는 곳을 고친다(event: regEventStart · regEventPrompt · regEventEnd). fdSession 은 원장 세션 id, mode 는
+// 권한 모드를 한 번만 재는 자리다(끝 표지는 둘 다 안 쓴다). 소켓 객체를 못 재면 등록하지 않는다.
+func (a *App) registerReceiver(ctx context.Context, t receiverTurn, event, fdSession string, mode func() string) {
+	if t.k == 0 {
+		return
+	}
+	reg := sessionReg{CC: t.cc}
+	if event != regEventEnd {
+		id, ok := sockIDAt(t.socket)
+		if !ok || fdSession == "" {
+			a.log.Debug("받는 곳을 등록하지 않는다", "why", "no_socket_or_session")
+			return
+		}
+		obs := a.launchObservation(ctx)
+		reg = sessionReg{CC: t.cc, FdSession: fdSession, Socket: t.socket, SockID: &id, Mode: mode(), Project: a.proj.ID,
+			Worktree: a.proj.Worktree, LaunchObserved: obs.Observed, LaunchRel: obs.Rel, Attended: obs.Attended}
+	}
+	res, err := regApply(t.dir, event, t.k, reg, a.now())
+	if err != nil {
+		a.log.Warn("받는 곳을 못 고쳤다", "error", err.Error())
+		return
+	}
+	a.log.Debug("받는 곳", "result", res, "tick", t.k)
+}
+
+// modeOnce 는 이 훅의 권한 모드를 한 번만 재는 자리다(원장 받는 곳과 로컬 받는 곳이 같은 값을 쓴다 - ps 를 두 번 돌리지 않는다).
+func (a *App) modeOnce(ctx context.Context, p HookPayload) func() string {
+	return sync.OnceValue(func() string { return a.inboxMode(ctx, p) })
 }

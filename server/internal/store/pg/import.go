@@ -437,7 +437,9 @@ func PGOnlyAt(v int) []Table {
 	return out
 }
 
-// pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql)이 정본이다.
+// pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql ·
+// 031_doorbell_attempt.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
+// 거절한다), 시도의 session_id · machine_id 는 FK 없는 기록 칸이지만 세션 · 기기를 이름으로 가리킨다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
 		nn(txt("created_at")), nn(txt("updated_at"))}},
@@ -454,6 +456,13 @@ var pgOnly = []Table{
 	{Name: "notification_target", Since: 29, Cols: []Column{key(num("notification_id")), key(txt("account_id")), ref(nn(txt("project"))),
 		ref(nn(txt("item_id"))), txt("acked_at"), txt("ack_via"), ref(txt("acked_session")), txt("handled_at"), txt("handled_via"),
 		ref(txt("handled_session"))}},
+	{Name: "device_report", Since: 31, Cols: []Column{key(txt("machine_id")), ref(nn(txt("agent_id"))), ref(nn(txt("run_id"))),
+		nn(num("gen")), nn(num("seq")), nn(txt("body_sha")), nn(txt("reported_at"))}},
+	{Name: "device_session", Since: 31, Cols: []Column{key(txt("machine_id")), key(txt("session_id")), ref(nn(txt("reg"))),
+		ref(txt("launch_rel")), Column{Name: "attended", Kind: Bool}, nn(num("obs_gen")), nn(num("obs")), nn(txt("observed_at"))}},
+	{Name: "notification_attempt", Since: 31, Cols: []Column{ident(num("id")), ref(nn(num("notification_id"))), ref(nn(txt("account_id"))),
+		nn(num("round")), nn(num("rung")), ref(nn(txt("session_id"))), ref(nn(txt("machine_id"))), nn(txt("chosen_at")), nn(num("lease")),
+		nn(num("holder_gen")), nn(txt("leased_at")), nn(txt("expires_at")), txt("outcome"), txt("why"), txt("settled_at")}},
 }
 
 // Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는

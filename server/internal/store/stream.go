@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// 커밋 뒤 신호와 기기 스트림의 읽기(GET /api/v1/stream). 쓰기 트랜잭션이 신호 재료를 모으고(새 알림을 받은 계정 · 끝낸 자격증명), runTx 의 끝
+// 커밋 뒤 신호와 기기 스트림의 읽기(GET /api/v1/stream). 쓰기 트랜잭션이 신호 재료를 모으고(새 알림을 받은 계정 · 끝낸 자격증명 · 계획을
+// 다시 잴 계정 · 새 임대를 받은 기기), runTx 의 끝
 // 갈래가 **예약 이벤트 흘리기보다 먼저** 듣는 이(api 의 허브)에게 넘긴다. 신호는 「다시 읽어라 · 이 주체의 열린 스트림을 닫아라」일 뿐 데이터가
 // 아니다 - 정본은 원장의 행이다.
 
@@ -61,6 +62,12 @@ type CommitSignal struct {
 	Wake []string
 	// Ends 는 이 Tx 가 끝낸 자격증명이다.
 	Ends []CredentialEnd
+	// Plan 은 이 Tx 뒤 계획(어느 세션에 울릴지)을 다시 잴 계정이다(정렬 · 중복 없음): ledger 알림을 쓴 Tx 의 받는 계정, 끝값을 적은
+	// (settled 항목이 있는) 보고 Tx 의 계정, 세션 목록 PUT 이 구성원을 바꾸거나 · 관측을 하나라도 올리거나 · 차지로 세대를 바꾼 기기의
+	// 계정(그 기기에서 끝낸 시도의 계정 포함). 계획 Tx 자신은 싣지 않는다(제 신호로 다시 돌지 않게).
+	Plan []string
+	// WakePlan 은 이 Tx 가 새 planned(새 시도 · 같은 id 재임대)를 쓴 기기다(정렬 · 중복 없음) - 그 기기의 스트림에 「계획 다시 읽기」.
+	WakePlan []string
 	// Uncertain 은 커밋 결과를 모른다는 것이다(커밋 왕복 중 네트워크 · 문맥 끝). 그래도 낸다: 끊기는 보수적으로(다시 붙으면 게이트가 가른다),
 	// 깨움은 헛깨움으로(스트림이 다시 읽는다).
 	Uncertain bool
@@ -145,12 +152,39 @@ func (t *Tx) EndCredential(e CredentialEnd) { t.ends = append(t.ends, e) }
 
 // wakeAccounts 는 이 Tx 가 알림 대상을 넣은 계정을 적는다(Notify).
 func (t *Tx) wakeAccounts(accounts []string) {
-	if t.wake == nil {
-		t.wake = map[string]struct{}{}
+	addSignal(&t.wake, accounts)
+}
+
+// planAccounts 는 이 Tx 뒤 계획을 다시 잴 계정을 적는다(CommitSignal.Plan). 빈 글은 건너뛴다.
+func (t *Tx) planAccounts(accounts []string) {
+	addSignal(&t.plan, accounts)
+}
+
+// wakePlanMachines 는 이 Tx 가 새 planned 를 쓴 기기를 적는다(CommitSignal.WakePlan). 빈 글은 건너뛴다.
+func (t *Tx) wakePlanMachines(machines []string) {
+	addSignal(&t.planMachines, machines)
+}
+
+func addSignal(set *map[string]struct{}, ids []string) {
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if *set == nil {
+			*set = map[string]struct{}{}
+		}
+		(*set)[id] = struct{}{}
 	}
-	for _, a := range accounts {
-		t.wake[a] = struct{}{}
+}
+
+// sortedKeys 는 신호 집합의 정렬된 목록이다(비었으면 nil).
+func sortedKeys(set map[string]struct{}) []string {
+	var out []string
+	for k := range set {
+		out = append(out, k)
 	}
+	slices.Sort(out)
+	return out
 }
 
 // prepare 는 COMMIT 을 보내기 직전에 runTx 가 부른다: 이 Tx 가 끝낸 자격증명이 있으면 보류 듣는 이들을 부르고 풀기를 쥔다(끝 보류).
@@ -184,14 +218,11 @@ func (t *Tx) finish(o txOutcome) {
 
 // signal 은 모은 재료를 듣는 이에게 넘긴다. 재료가 없으면 부르지 않는다.
 func (t *Tx) signal(uncertain bool) {
-	if len(t.wake) == 0 && len(t.ends) == 0 {
+	if len(t.wake) == 0 && len(t.ends) == 0 && len(t.plan) == 0 && len(t.planMachines) == 0 {
 		return
 	}
-	sig := CommitSignal{Ends: t.ends, Uncertain: uncertain, At: time.Now()}
-	for a := range t.wake {
-		sig.Wake = append(sig.Wake, a)
-	}
-	slices.Sort(sig.Wake)
+	sig := CommitSignal{Ends: t.ends, Uncertain: uncertain, At: time.Now(), Wake: sortedKeys(t.wake), Plan: sortedKeys(t.plan),
+		WakePlan: sortedKeys(t.planMachines)}
 	t.s.listeners.mu.Lock()
 	fns := slices.Clone(t.s.listeners.fns)
 	t.s.listeners.mu.Unlock()

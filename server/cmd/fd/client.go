@@ -19,6 +19,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/buildinfo"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // REST 클라이언트 — **모든 서브명령이 이것만 쓴다.**
@@ -319,26 +320,30 @@ func requestTimeout(ctx context.Context, httpTimeout time.Duration, now time.Tim
 	return d
 }
 
-// do 는 요청 하나를 보낸다. 미도달은 ErrUnreachable 로, 상태코드 거절은 APIError 로 가른다.
-// do 는 요청 하나를 보낸다. 세 번째 반환값은 **서버가 이 요청을 재생으로 접었는가**다.
+// open 은 요청 하나를 보내고 상태를 받은 응답을 그대로 낸다(본문은 부르는 쪽이 읽고 닫는다). **이 클라이언트의 모든 요청이 지나는
+// 전송 한 자리다** - do(CLI · MCP 중계 · 훅)와 fd agent(기기 API · 스트림)가 같이 쓴다. 상태를 못 받은 실패는 셋으로 가른다: 보내기 전
+// 거절(TransportRefusal), 머리를 쓰기 전 실패(ErrUnreachable), 머리를 쓴 뒤 응답을 잃음(ErrOutcomeUnknown).
 //
-// ★ 이 값을 버리면 안 된다. 쓰기 중 일부는 **내용 해시**로 멱등 키를 만들므로
-// (같은 세션이 같은 본문을 두 번 쓰면 같은 키가 된다) 서버가 첫 응답을 그대로 돌려준다.
-// 그 사실을 안 나르면 도구가 "저장했다"고 말하는데 원장에는 아무것도 안 늘어난다 —
-// 판단은 파생 불가한 유일한 자산이고 추가 전용이라, 삼켜진 노트는 영영 안 보인다.
-// 그리고 판별할 방법이 하나도 없다: 응답 문구도 판단 id 도 첫 호출과 글자 그대로 같다.
-func (c *Client) do(ctx context.Context, method, path string, body any, idem string) ([]byte, bool, error) {
+// ★ 쓰기(GET · HEAD 밖)에는 늘 원장 발송 표지(model.HeaderRing: ledger)를 싣는다 - 새 fd 바이너리의 쓰기가 낸 알림은 원장이 계획하고
+// fd agent 가 울린다(옛 Python 보드가 아니라). 옛 서버는 모르는 머리를 버린다.
+// ★ hdr 은 이 요청에만 더할 머리다(스트림의 Last-Event-ID 등). 자격증명 · 멱등 키 · 표지는 덮지 못한다.
+func (c *Client) open(ctx context.Context, method, path string, body any, idem string, hdr http.Header) (*http.Response, error) {
 	var rdr io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
-			return nil, false, fmt.Errorf("요청 직렬화 실패: %w", err)
+			return nil, fmt.Errorf("요청 직렬화 실패: %w", err)
 		}
 		rdr = bytes.NewReader(buf)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, rdr)
 	if err != nil {
-		return nil, false, fmt.Errorf("요청 생성 실패: %w", err)
+		return nil, fmt.Errorf("요청 생성 실패: %w", err)
+	}
+	for k, vs := range hdr {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -348,13 +353,16 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 	// 데이터(경로의 프로젝트 · 항목, 본문의 판단 · 로그인 비밀, 응답의 원장)를 싣는다.
 	carries := !(c.Token == "" && method == http.MethodGet && path == healthzPath)
 	if why := CredentialTransportRefusal(c.URL, carries, c.AllowInsecureHTTP, c.liveConsent()); why != "" {
-		return nil, false, &TransportRefusal{Reason: why}
+		return nil, &TransportRefusal{Reason: why}
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
 	if idem != "" {
 		req.Header.Set("Idempotency-Key", idem)
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		req.Header.Set(model.HeaderRing, model.RingLedger)
 	}
 	if d := requestTimeout(ctx, c.HTTP.Timeout, time.Now()); d >= time.Millisecond {
 		// 서버가 부가 표시의 하위 기한을 이 기한 안으로 줄인다(세션 열기의 배너 갈래 - api.ClientTimeoutHeader).
@@ -372,12 +380,28 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idem str
 		// 시도는 서버에 닿아 반영됐을 수 있으니 결과 모름이다. 리다이렉트 거절은 서버가 답(3xx)을 낸 뒤라 그 요청을 안 했다는 확정이다.
 		var refused *TransportRefusal
 		if errors.As(err, &refused) && !(refused.AtDial && wrote.Load()) {
-			return nil, false, refused
+			return nil, refused
 		}
 		if wrote.Load() {
-			return nil, false, fmt.Errorf("%w: %s: %v", ErrOutcomeUnknown, clip(c.URL+path, 200), err)
+			return nil, fmt.Errorf("%w: %s: %v", ErrOutcomeUnknown, clip(c.URL+path, 200), err)
 		}
-		return nil, false, fmt.Errorf("%w: %s: %v", ErrUnreachable, clip(c.URL+path, 200), err)
+		return nil, fmt.Errorf("%w: %s: %v", ErrUnreachable, clip(c.URL+path, 200), err)
+	}
+	return resp, nil
+}
+
+// do 는 요청 하나를 보낸다. 미도달은 ErrUnreachable 로, 상태코드 거절은 APIError 로 가른다.
+// do 는 요청 하나를 보낸다. 세 번째 반환값은 **서버가 이 요청을 재생으로 접었는가**다.
+//
+// ★ 이 값을 버리면 안 된다. 쓰기 중 일부는 **내용 해시**로 멱등 키를 만들므로
+// (같은 세션이 같은 본문을 두 번 쓰면 같은 키가 된다) 서버가 첫 응답을 그대로 돌려준다.
+// 그 사실을 안 나르면 도구가 "저장했다"고 말하는데 원장에는 아무것도 안 늘어난다 —
+// 판단은 파생 불가한 유일한 자산이고 추가 전용이라, 삼켜진 노트는 영영 안 보인다.
+// 그리고 판별할 방법이 하나도 없다: 응답 문구도 판단 id 도 첫 호출과 글자 그대로 같다.
+func (c *Client) do(ctx context.Context, method, path string, body any, idem string) ([]byte, bool, error) {
+	resp, err := c.open(ctx, method, path, body, idem, nil)
+	if err != nil {
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))

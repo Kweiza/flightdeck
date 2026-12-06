@@ -54,6 +54,10 @@ type CardSession struct {
 }
 
 // LadderCandidate 는 받는 곳이 적힌 세션 하나다(그 기계의 닫히지 않은 세션). Inbox 가 응답에 그대로 나간다.
+//
+// ★ Observed 는 소켓 없이 닿는 후보다 - 원장 초인종의 계획은 받는 곳 행이 아니라 기기 세션 관측(fd agent 가 맡긴 세션 목록)에서 후보를
+// 짓는다. 소켓은 그 기기의 로컬 등록에만 있고(원장에 안 온다) 닿음은 관측이 말한다. 그때 Inbox 는 세션 id · cc 만 싣고 Attended ·
+// LaunchRel 은 관측의 값이다. 칸 판정은 받는 곳 후보와 같은 한 벌이다.
 type LadderCandidate struct {
 	Inbox     model.SessionInbox
 	Project   string
@@ -62,6 +66,7 @@ type LadderCandidate struct {
 	Harness   string
 	Attended  *bool
 	LaunchRel *string
+	Observed  bool
 }
 
 // LadderInput 은 사다리 재료다.
@@ -92,7 +97,8 @@ type Rung struct {
 func DoorbellLadder(in LadderInput) []Rung {
 	cands := make([]LadderCandidate, 0, len(in.Candidates))
 	for _, c := range in.Candidates {
-		v := CoordinatorWhy(CoordinatorInput{Source: CoordRegistered, Harness: c.Harness, Attended: c.Attended, HasSocket: c.Inbox.Socket != ""})
+		v := CoordinatorWhy(CoordinatorInput{Source: CoordRegistered, Harness: c.Harness, Attended: c.Attended,
+			HasSocket: c.Inbox.Socket != "" || c.Observed})
 		if v.OK() {
 			cands = append(cands, c)
 		}

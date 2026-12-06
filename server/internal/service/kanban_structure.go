@@ -268,11 +268,7 @@ func coordKey(c *ProgressCoordinator) string {
 func (s *Service) cardRoute(ctx context.Context, project, itemID string, d *derive) *ProgressCoordinator {
 	var out *ProgressCoordinator
 	err := s.st.ReadTx(ctx, func(r store.Reader) error {
-		card, err := store.DoorbellCardIn(ctx, r, project, itemID)
-		if err != nil {
-			return err
-		}
-		keys, err := store.CardSessionKeysIn(ctx, r, []string{card.Sessions.Dispatched, card.Sessions.Created, card.Sessions.Claimer})
+		card, keys, err := cardSessionsIn(ctx, r, project, itemID)
 		if err != nil {
 			return err
 		}

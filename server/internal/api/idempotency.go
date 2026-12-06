@@ -322,12 +322,14 @@ func JudgeIdemMatch(stored, current string) IdemMatch {
 //   - 부모 판정 거절(judge.IsParentCode - 판정 표의 코드 전부: 부모 없음 · 워크스페이스 밖 · 자식 있음 · 부모를 선행으로 …): 안 남긴다 -
 //     아무것도 쓰지 않은 거절이고 원장 상태에 기댄다. 남기면 부모 카드를 만든 뒤(또는 선행을 끊은 뒤) 같은 키의 재시도(CLI 의 add 는
 //     본문으로 키를 고정한다)가 옛 404 · 409 를 재생한다. 어느 라우트의 것이든 같은 판정 표의 코드다.
+//   - 기기 API 의 쓰기 둘(replayDeviceAPI - 세션 목록 PUT · 시도 결과 보고): 어느 응답도 안 남긴다 - 멱등은 업무가 정본이고(같은 번호 ·
+//     같은 본문, 같은 임대 · 같은 끝값 → unchanged), 남긴 응답을 재생하면 철회 · 점유 바뀜 뒤에도 옛 성공이 나간다.
 //   - 그 밖(2xx · 다른 4xx): 남긴다.
 //
 // code 는 오류 응답 본문의 code 다(RecordedErrorCode, 오류 본문이 아니면 빈 글).
 func KeepIdemResponse(rule replayRule, status int, code string) bool {
 	switch {
-	case rule == replaySubprojectWrite, txLedgerRule(rule):
+	case rule == replaySubprojectWrite, rule == replayDeviceAPI, txLedgerRule(rule):
 		return false
 	case status >= http.StatusInternalServerError:
 		return false

@@ -15,6 +15,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -336,6 +337,24 @@ func (rec *bodyRecorder) Write(b []byte) (int, error) {
 }
 
 func (rec *bodyRecorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
+
+// withRing 은 원장 발송 표지(누가 울리나)를 정하는 **한 자리**다 - 처리기 앞에서 judge.RingByEntry 로 정해 요청 문맥에 싣는다
+// (model.WithRing). 읽는 자리는 알림을 쓰는 store 의 Tx.Notify 하나다(사람 동작 · 새 카드 · 담당자 · 닫을 차례가 모두 그것으로 쓴다).
+//   - 서버 보드(`/ui/`)의 쓰기는 늘 ledger 다(원장이 계획하고 fd agent 가 울린다).
+//   - `/api/v1` 쓰기는 머리 Fd-Ring 이 `ledger` 면 ledger, 없으면 outside(옛 fd · 옛 Python 보드 - 그 보드가 자기 동작을 곧바로 운다),
+//     그 밖 값이면 처리기 전에 400 bad_ring 이다(쓰기 0 · 멱등 기록 0 - 멱등보다 앞이다).
+//
+// ★ 머리가 여럿이면 `,` 로 이어 판정에 넘긴다 - 값 하나만 받으므로 둘이면 거절이다(어느 쪽을 믿을지 고르지 않는다).
+func (s *server) withRing(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ring, err := judge.RingByEntry(r.Method, r.URL.Path, strings.Join(r.Header.Values(model.HeaderRing), ","))
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(model.WithRing(r.Context(), ring)))
+	})
+}
 
 // withIdempotency 는 쓰기 재시도를 같은 결과로 접는다.
 //
