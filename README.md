@@ -405,15 +405,20 @@ fd agent run             # run it in the foreground without a service (ends on C
   restarts within 30 seconds when it dies - on macOS `~/Library/LaunchAgents/com.<user>.flightdeck-agent.plist` (log
   `~/Library/Logs/<label>.log`), on Linux `~/.config/systemd/user/flightdeck-agent.service` (log
   `journalctl --user -u flightdeck-agent`). It needs no admin rights. It ends with one line, `AGENT_READY label=… root=<version> pid=…`
-  or `AGENT_INSTALL_FAILED: <reason>`. When the definition and the launch script are unchanged it writes nothing and leaves the
-  running agent alone (`(그대로)`, unchanged). On macOS the service shows up as `sh` under System Settings › General › Login Items
+  or `AGENT_INSTALL_FAILED: <reason>`. It rewrites only what changed, and when the version to run and the definition are unchanged
+  (including pinning, unpinning and a launch script update) it leaves the running agent alone (`(그대로)`, unchanged). When an
+  `fd agent run` started by hand (an older version included) is running, the service waits for it to end and install ends with
+  "손으로 띄운 agent(pid N)가 돈다 - 내리면 서비스가 이어받는다" (an agent started by hand, pid N, is running - stop it and the service
+  takes over). When the definition path holds a file this service did not write (such as a service set up by hand earlier), install
+  refuses instead of overwriting it. On macOS the service shows up as `sh` under System Settings › General › Login Items
   (the launch script runs under `/bin/sh`). To keep it running after you log out on Linux, turn on `loginctl enable-linger` yourself.
 - **It follows the plugin version.** The service runs the plugin version that `root` points to in
   `~/.local/state/flightdeck/agent-service/` (`agent-service-<hash>` when `FD_STATE_DIR` is set). Opening a session of a newer
   version makes the SessionStart hook write that version as the candidate (`next`); within 30 seconds the running agent runs that
   version's `fd agent selfcheck` on the side, and when it passes it moves `root` and exits (the service starts the new version).
   When it fails the agent keeps running the old version and status · doctor print "새 판 … 이 검증에 졌다" (the new version failed
-  its check) - the same version is not checked again (`fd agent install` in a session of that version checks it again). The version
+  its check) - the same version is not checked again (`fd agent install` in a session of that version checks it again), and moving
+  to a higher version clears that record. The version
   only moves up, and when the version it points to was removed, a hook of any version offers its own. `--pin` pins the version (also
   needed to go back to a lower one) and `--dev` installs a repository checkout as is (the version does not move). When its
   executable changes the agent exits too and the service starts it again.

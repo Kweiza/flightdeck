@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/buildinfo"
@@ -206,6 +207,9 @@ func decideNext(mine, next, nextVersion string, failed agentFailRec, readErr err
 }
 
 // promoteSelf 는 launch 가 next 를 selfcheck 로 잰 뒤 `--promote` 로 띄운 실행이 자기 루트(= launch 가 잰 값)를 root 로 쓰는 자리다.
+// ★ 잠금 아래 다시 읽고 정한다: launch 가 잰 뒤 이 자리까지(빌드가 끼면 수십 초) 사람이 install 로 다른 판을 root 로 썼을 수 있다. 그 root 는
+// install 이 서비스 환경으로 잰 값이라 덮지 않는다(install 이 곧 다시 띄워 그 판으로 넘긴다). 그래서 쓰는 것은 next 가 아직 나일 때, 또는
+// root 가 여전히 깨졌을 때뿐이다(그사이 훅이 더 높은 후보를 냈어도 깨진 root 를 두면 다음 띄움이 그 후보 하나에 걸린다).
 func (s *agentSvc) promoteSelf() {
 	if s.mine == "" {
 		return
@@ -215,20 +219,48 @@ func (s *agentSvc) promoteSelf() {
 		return
 	}
 	defer d.close()
+	wrote := false
 	err = withDirLock(d, svcLockWait, func() error {
+		n, nerr := d.readLine(svcNext)
+		cur, rerr := d.readLine(svcRoot)
+		if cur == s.mine || !(nerr == nil && n == s.mine) && rerr == nil && observeRoot(cur, s.home).Healthy {
+			return nil
+		}
 		if err := d.writeAtomic(svcRoot, []byte(s.mine+"\n")); err != nil {
 			return err
 		}
-		if n, err := d.readLine(svcNext); err == nil && n == s.mine {
-			_ = d.remove(svcNext)
+		wrote = true
+		if nerr == nil && n == s.mine {
+			if err := d.remove(svcNext); err != nil {
+				return err
+			}
 		}
-		return nil
+		return clearFailedUpTo(d, pluginVersionAt(s.mine))
 	})
-	if err != nil {
+	switch {
+	case err != nil:
 		s.log.Warn("fd agent 가 자기 판을 root 로 못 올렸다 - 다음 띄움에도 launch 가 후보를 다시 잰다", "error", err.Error())
-		return
+	case wrote:
+		s.log.Info("fd agent 가 후보 판을 root 로 올렸다(launch 가 root 를 못 띄웠다)", "root", s.mine)
+	default:
+		s.log.Info("fd agent 는 root 를 안 바꾼다 - 그사이 다른 판이 root 가 됐다", "root", s.mine)
 	}
-	s.log.Info("fd agent 가 후보 판을 root 로 올렸다(launch 가 root 를 못 띄웠다)", "root", s.mine)
+}
+
+// clearFailedUpTo 는 root 를 판 v 로 올린 자리(서비스 잠금 아래 - step · promoteSelf · install)에서 v 이하 판의 검증 실패 기록을 지운다.
+// root 보다 높지 않은 판의 실패는 지난 일이다 - 남기면 건강 줄이 「그 판의 세션에서 install」을 짚고, 그 처방은 install 의 「더 높은 판을 돈다
+// - 내리려면 --pin」으로 판을 내리는 길이 된다(건강 줄도 root 보다 높은 실패만 낸다 - failedAboveRoot). 판을 못 읽는 기록도 지운다.
+func clearFailedUpTo(d *privDir, v string) error {
+	f := readFailRec(d)
+	if f.V != 1 {
+		return nil
+	}
+	if fv, ok := judge.ParsePluginVersion(f.Version); ok {
+		if rv, rok := judge.ParsePluginVersion(v); !rok || judge.ComparePluginVersion(fv, rv) > 0 {
+			return nil
+		}
+	}
+	return d.remove(svcFailed)
 }
 
 // step 은 selfwatch 한 틱이다. 후보가 새 판이면 그 판의 selfcheck 로 재고, 통과면 잠금 아래 next 를 다시 읽어 **검증한 그 값과 같을 때만**
@@ -261,8 +293,13 @@ func (s *agentSvc) step(ctx context.Context) bool {
 		if err := d.writeAtomic(svcRoot, []byte(next+"\n")); err != nil {
 			return err
 		}
-		_ = d.remove(svcNext)
 		moved = true
+		if err := d.remove(svcNext); err != nil {
+			s.log.Warn("fd agent 후보를 못 지웠다 - 다음 틱에 같은 판이라 다시 안 잰다", "error", err.Error())
+		}
+		if err := clearFailedUpTo(d, version); err != nil {
+			s.log.Warn("fd agent 지난 검증 실패 기록을 못 지웠다 - 건강 줄은 root 보다 높은 실패만 낸다", "error", err.Error())
+		}
 		return nil
 	})
 	switch {
@@ -302,6 +339,8 @@ type agentInstaller struct {
 	out       io.Writer
 	goDir     func() string
 	selfcheck func(ctx context.Context, root string, env []envKV) error
+	holder    func(ctx context.Context, root string) int // agent 잠금 주인 pid(agentLockHolder - 시험이 끼운다)
+	underLock func()                                     // 시험 끼움 자리: 서비스 잠금을 쥔 채 쓰기 앞에서 부른다(nil 이면 없음)
 	now       func() time.Time
 	ready     time.Duration
 	poll      time.Duration
@@ -323,7 +362,8 @@ func newAgentInstaller(get func(string) (string, bool), out io.Writer) *agentIns
 			_, err := runRootSelfcheck(ctx, root, kv)
 			return err
 		},
-		now: time.Now, ready: agentReadyBudget, poll: 200 * time.Millisecond}
+		holder: agentLockHolder,
+		now:    time.Now, ready: agentReadyBudget, poll: 200 * time.Millisecond}
 }
 
 type agentInstallReq struct {
@@ -388,7 +428,8 @@ func (in *agentInstaller) install(ctx context.Context, req agentInstallReq) int 
 		label = defaultAgentLabel(in.goos, in.user, suffix)
 	}
 	unit, logp := agentUnitPaths(in.goos, in.get, in.home, label)
-	spec := agentUnitSpec{Label: label, Dir: dir, Log: logp, Env: agentServiceEnv(in.get, in.home, in.goDir())}
+	goDir := in.goDir()
+	spec := agentUnitSpec{Label: label, Dir: dir, Log: logp, Env: agentServiceEnv(in.get, in.home, goDir)}
 	unitBytes, err := in.render(spec)
 	if err != nil {
 		return fail(err.Error())
@@ -416,6 +457,9 @@ func (in *agentInstaller) install(ctx context.Context, req agentInstallReq) int 
 	defer d.close()
 	var ch installChange
 	if err := withDirLock(d, svcLockWait, func() error {
+		if in.underLock != nil {
+			in.underLock()
+		}
 		var werr error
 		ch, werr = in.writeFiles(ctx, d, req, side, label, unit, logp, unitBytes, launchBytes)
 		return werr
@@ -444,7 +488,14 @@ func (in *agentInstaller) install(ctx context.Context, req agentInstallReq) int 
 	if err != nil {
 		return fail(err.Error())
 	}
-	return in.awaitReady(ctx, label, logp, side.Version, start, !ch.any() && loaded && pid0 > 0, pid0)
+	// 「그대로」는 도는 agent 를 바꿀 일이 없을 때다: root(띄울 판) · 정의가 그대로면 기록(--pin 걸기 · 풀기 · --dev)과 launch 틀은 다음
+	// 띄움부터 쓰이므로 도는 실행을 기다릴 것이 없다(kickstart · start 는 도는 것을 그대로 둔다).
+	same := !ch.root && !ch.unit && loaded && pid0 > 0
+	code := in.awaitReady(ctx, label, logp, side.Version, start, same, pid0)
+	if code == 0 && goDir == "" {
+		fmt.Fprintln(in.out, "  서비스 PATH 에 go 가 없다 - 캐시가 지워져 바이너리를 다시 지어야 할 때 서비스가 못 짓는다(go 를 PATH 에 두고 다시 fd agent install)")
+	}
+	return code
 }
 
 func (in *agentInstaller) loginItemsHint() string {
@@ -460,6 +511,9 @@ func (in *agentInstaller) writeFiles(ctx context.Context, d *privDir, req agentI
 	var ch installChange
 	mine := side.Path
 	mv, _ := judge.ParsePluginVersion(side.Version)
+	if err := unitOwnedOrAbsent(in.goos, unit, d.join(svcLaunch)); err != nil {
+		return ch, err
+	}
 	if cur, err := d.readLine(svcRoot); err == nil && cur != mine {
 		cs := observeRoot(cur, in.home)
 		if cv, ok := judge.ParsePluginVersion(cs.Version); ok && cs.Healthy && !cs.Checkout && judge.ComparePluginVersion(cv, mv) > 0 && !req.Pin {
@@ -472,7 +526,7 @@ func (in *agentInstaller) writeFiles(ctx context.Context, d *privDir, req agentI
 		if err := in.ctl.Unload(ctx, old.Label); err != nil {
 			return ch, err
 		}
-		if u, _ := agentUnitPaths(in.goos, in.get, in.home, old.Label); u == old.Unit {
+		if u, _ := agentUnitPaths(in.goos, in.get, in.home, old.Label); u == old.Unit && unitOwnedOrAbsent(in.goos, old.Unit, d.join(svcLaunch)) == nil {
 			if err := os.Remove(old.Unit); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return ch, err
 			}
@@ -498,8 +552,8 @@ func (in *agentInstaller) writeFiles(ctx context.Context, d *privDir, req agentI
 	if ch.root, err = d.writeIfChanged(svcRoot, []byte(mine+"\n")); err != nil {
 		return ch, err
 	}
-	// 후보 정리: 고정이면 next 를 지우고, 아니면 내 판 이하인 후보를 지운다(더 높은 후보는 도는 agent 가 잰다). 사람이 깐 판의 실패 기록 ·
-	// 고정 때의 실패 기록은 지운다 - 사람이 다시 잰 것이다.
+	// 후보 정리: 고정이면 next 를 지우고, 아니면 내 판 이하인 후보를 지운다(더 높은 후보는 도는 agent 가 잰다). 실패 기록은 고정이면 지우고,
+	// 아니면 내 판 이하의 것을 지운다(clearFailedUpTo - 사람이 깐 판 자체의 실패도 여기 든다, 사람이 다시 잰 것이다).
 	if n, err := d.readLine(svcNext); err == nil {
 		nv, ok := judge.ParsePluginVersion(pluginVersionAt(n))
 		if req.Pin || n == mine || !ok || judge.ComparePluginVersion(nv, mv) <= 0 {
@@ -508,10 +562,12 @@ func (in *agentInstaller) writeFiles(ctx context.Context, d *privDir, req agentI
 			}
 		}
 	}
-	if f := readFailRec(d); req.Pin || f.names(mine, side.Version) {
+	if req.Pin {
 		if err := d.remove(svcFailed); err != nil {
 			return ch, err
 		}
+	} else if err := clearFailedUpTo(d, side.Version); err != nil {
+		return ch, err
 	}
 	if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
 		return ch, err
@@ -520,6 +576,19 @@ func (in *agentInstaller) writeFiles(ctx context.Context, d *privDir, req agentI
 		return ch, err
 	}
 	return ch, nil
+}
+
+// unitOwnedOrAbsent 는 정의 자리 unit 이 비었거나 이 서비스 자리의 launch 를 부르는 정의(우리가 쓴 것)일 때 nil 이다 - 남의 파일(다른 앱 ·
+// 라벨 오타 · 손으로 건 옛 서비스)이면 덮거나 지우지 않는다. 못 읽어도(심볼릭 · 특수 파일) 남의 것으로 본다.
+func unitOwnedOrAbsent(goos, unit, launch string) error {
+	b, err := readFileCapped(unit, svcFileMax)
+	switch {
+	case errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR): // 조상이 폴더가 아니면 그 자리에 파일이 있을 수 없다
+		return nil
+	case err == nil && unitCallsLaunch(goos, b, launch):
+		return nil
+	}
+	return fmt.Errorf("정의 자리(%s)에 이 서비스가 쓰지 않은 파일이 있다 - 덮거나 지우지 않는다(다른 --label 을 쓰거나, 손으로 건 서비스면 내리고 그 파일을 치운 뒤 다시)", clip(unit, 200))
 }
 
 // writeFileIfChanged 는 path 를 바이트가 다를 때만 같은 폴더의 임시 파일(0600) → rename 으로 바꾼다.
@@ -562,33 +631,53 @@ func readRunInfo(root string) (agentRunInfo, bool) {
 }
 
 // awaitReady 는 준비 관문이다: 관리자가 pid 를 내고 ∧ 잠금이 쥐어져 있고 ∧ agent/run 의 pid 가 그 pid 이고 ∧ (그대로가 아니면) 이번 install
-// 뒤에 띄운 실행이어야 준비다. 손으로 띄운 agent 가 잠금을 쥐면 서비스는 그것이 끝나기를 기다린다 - 그 말을 하고 0 이다.
+// 뒤에 띄운 실행이어야 준비다. 잠금 주인은 doctor · status 와 같은 whoHoldsAgent 로 가른다 - 손으로 띄운 agent(기록 전 옛 판은 agent/run 을
+// 안 쓴다 - OS 가 말한 잠금 주인으로 짚는다)가 쥐었으면 서비스는 그것이 끝나기를 기다린다: 그 말을 하고 0 이다(두 번 잇달아 같은 pid 로 볼 때만 -
+// 잠깐 여는 진단 · 바뀌는 중을 오판하지 않게). 기한까지 누가 쥐었는지 못 재면 그 말을 하고 0, 쥔 이가 없으면 실패다.
 func (in *agentInstaller) awaitReady(ctx context.Context, label, logp, version string, start time.Time, same bool, pid0 int) int {
 	root := agentRoot(in.get, in.home)
 	deadline := in.now().Add(in.ready)
+	lastHand, lastUnknown := 0, 0 // 앞 재기에서 본 손 agent pid · 누군지 모르는 채 본 관리자 pid
 	for {
 		loaded, pid, err := in.ctl.State(ctx, label)
 		run, runOK := readRunInfo(root)
 		held := !agentOff(root)
-		if err == nil && loaded && pid > 0 && held && runOK {
-			started, perr := time.Parse(time.RFC3339Nano, run.StartedAt)
-			fresh := perr == nil && !started.Before(start.Truncate(time.Second))
-			if run.PID == pid && run.Service && (fresh || same && pid == pid0) {
-				tail := ""
-				if same && pid == pid0 {
-					tail = " (그대로)"
-				}
-				fmt.Fprintf(in.out, "AGENT_READY label=%s root=%s pid=%d%s\n", label, version, pid, tail)
-				in.noServerHint()
-				return 0
+		hand, unknown := 0, 0
+		if err == nil && loaded && pid > 0 && held {
+			holder := 0
+			if !(runOK && run.PID == pid) { // 기록이 관리자 pid 를 짚으면 묻지 않는다(늘 지나는 길에 lsof 를 안 부른다)
+				holder = in.holder(ctx, root)
 			}
-			if !run.Service && run.PID != pid {
-				fmt.Fprintf(in.out, "AGENT_READY label=%s root=%s pid=%d - 손으로 띄운 fd agent(pid %d)가 잠금을 쥐고 있다, 그것이 끝나면 서비스가 넘겨받는다\n",
-					label, version, pid, run.PID)
-				return 0
+			switch kind, hp := whoHoldsAgent(held, run, runOK, holder, pid); kind {
+			case holderService:
+				started, perr := time.Parse(time.RFC3339Nano, run.StartedAt)
+				fresh := perr == nil && !started.Before(start.Truncate(time.Second))
+				if runOK && run.PID == pid && run.Service && (fresh || same && pid == pid0) {
+					tail := ""
+					if same && pid == pid0 {
+						tail = " (그대로)"
+					}
+					fmt.Fprintf(in.out, "AGENT_READY label=%s root=%s pid=%d%s\n", label, orVersion(run.Version, version), pid, tail)
+					in.noServerHint()
+					return 0
+				}
+			case holderHand:
+				if hp == lastHand {
+					fmt.Fprintf(in.out, "AGENT_READY label=%s root=%s pid=%d - %s\n", label, version, pid, agentHandHolds(hp))
+					return 0
+				}
+				hand = hp
+			case holderUnknown:
+				unknown = pid
 			}
 		}
+		lastHand, lastUnknown = hand, unknown
 		if in.now().After(deadline) {
+			if lastUnknown > 0 {
+				fmt.Fprintf(in.out, "AGENT_READY label=%s root=%s pid=%d - 다른 fd agent 가 이 상태 폴더를 쥐고 있다(누군지 못 쟀다 - 옛 판 손 실행일 수 있다), 내리면 서비스가 이어받는다\n",
+					label, version, lastUnknown)
+				return 0
+			}
 			where := logp
 			if where == "" {
 				where = "journalctl --user -u " + label
@@ -601,6 +690,14 @@ func (in *agentInstaller) awaitReady(ctx context.Context, label, logp, version s
 			return 1
 		}
 	}
+}
+
+// orVersion 은 도는 실행이 적은 판(읽히면)이고, 아니면 fallback 이다 - 준비 줄은 실제로 뜬 판을 찍는다(그사이 다른 판이 root 가 됐을 수 있다).
+func orVersion(v, fallback string) string {
+	if _, ok := judge.ParsePluginVersion(v); ok {
+		return v
+	}
+	return fallback
 }
 
 // noServerHint 는 울릴 서버(계정 기기 토큰 fdd_)가 아직 없을 때 한 줄이다.
@@ -643,6 +740,10 @@ func (in *agentInstaller) uninstall(ctx context.Context) int {
 	if !haveRec && uerr != nil {
 		fmt.Fprintln(in.out, "AGENT_NOT_INSTALLED")
 		return 0
+	}
+	if err := unitOwnedOrAbsent(in.goos, unit, filepath.Join(dir, svcLaunch)); err != nil {
+		fmt.Fprintln(in.out, "AGENT_UNINSTALL_FAILED: "+err.Error()+" - 아무것도 안 지웠다")
+		return 1
 	}
 	var left []string
 	step := func(what string, err error) {

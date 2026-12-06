@@ -352,13 +352,16 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
 - **한 번 깔면 저절로 돈다.** `fd agent install` 은 로그인 · 재부팅 때 뜨고 죽으면 30초 안에 다시 띄우는 사용자 서비스를 건다 - macOS 는
   `~/Library/LaunchAgents/com.<사용자>.flightdeck-agent.plist`(로그 `~/Library/Logs/<라벨>.log`), Linux 는
   `~/.config/systemd/user/flightdeck-agent.service`(로그 `journalctl --user -u flightdeck-agent`). 관리자 권한은 안 쓴다. 끝에
-  `AGENT_READY label=… root=<판> pid=…` 또는 `AGENT_INSTALL_FAILED: <까닭>` 한 줄을 낸다. 정의 파일 · 진입 스크립트가 같으면 다시 안
-  쓰고 도는 agent 도 그대로다(`(그대로)`). macOS 는 시스템 설정 › 일반 › 로그인 항목에 이 서비스가 `sh` 로 보인다(진입 스크립트를 `/bin/sh`
+  `AGENT_READY label=… root=<판> pid=…` 또는 `AGENT_INSTALL_FAILED: <까닭>` 한 줄을 낸다. 바뀐 파일만 다시 쓰고, 띄울 판과 정의 파일이
+  그대로면(`--pin` 걸기 · 풀기, 진입 스크립트 갱신 포함) 도는 agent 도 그대로다(`(그대로)`). 손으로 띄운 `fd agent run`(예전 판 포함)이 돌고
+  있으면 서비스는 그것이 끝나기를 기다리고, install 은 「손으로 띄운 agent(pid N)가 돈다 - 내리면 서비스가 이어받는다」로 끝난다 - 그 pid 를
+  내리면 된다. 정의 파일 자리에 이 서비스가 쓰지 않은 파일(손으로 건 옛 서비스 따위)이 있으면 덮지 않고 거절한다. macOS 는 시스템 설정 › 일반 › 로그인 항목에 이 서비스가 `sh` 로 보인다(진입 스크립트를 `/bin/sh`
   로 돌린다). Linux 에서 로그아웃 뒤에도 돌리려면 `loginctl enable-linger` 는 사람이 켠다.
 - **판을 따라간다.** 서비스는 `~/.local/state/flightdeck/agent-service/`(`FD_STATE_DIR` 이 있으면 `agent-service-<해시>`)의 `root` 가
   가리키는 플러그인 판을 탄다. 새 판의 세션을 열면 SessionStart 훅이 그 판을 후보(`next`)로 적고, 도는 agent 가 30초 안에 그 판의
   `fd agent selfcheck` 를 따로 돌려 지나면 `root` 를 옮기고 끝난다(서비스가 새 판으로 다시 띄운다). 지면 옛 판으로 계속 돌고
-  status · doctor 가 「새 판 … 이 검증에 졌다」를 낸다 - 같은 판은 다시 안 잰다(그 판의 세션에서 `fd agent install` 이 다시 잰다).
+  status · doctor 가 「새 판 … 이 검증에 졌다」를 낸다 - 같은 판은 다시 안 잰다(그 판의 세션에서 `fd agent install` 이 다시 잰다). 그보다 높은
+  판으로 넘어가면 그 기록은 지워진다.
   판은 올라가는 쪽으로만 옮기고, 가리키는 판이 지워졌으면 아무 판의 훅이나 후보를 낸다. `--pin` 은 판을 고정하고(낮은 판으로
   되돌릴 때도 필요하다), `--dev` 는 저장소 체크아웃을 그대로 건다(판을 안 옮긴다). 실행 파일이 바뀌어도 agent 는 끝나고 서비스가 다시 띄운다.
 - 상태 폴더(`FD_STATE_DIR`, 없으면 `~/.flightdeck`) 하나에 agent 하나다. 둘째는 「다른 fd agent 가 이 상태 폴더에서 이미 돈다」로 1 로

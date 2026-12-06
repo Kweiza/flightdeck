@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -424,7 +425,8 @@ func TestAgentStatus(t *testing.T) {
 		code := run([]string{"agent", "status"}, envOf(r.env), strings.NewReader(""), &out, &errb)
 		return code, out.String()
 	}
-	if code, out := status(); code != 1 || out != agentOffNotInstalled+"\n" {
+	offLine := agentOffLineHere()
+	if code, out := status(); code != 1 || out != offLine+"\n" {
 		t.Fatalf("꺼진 status = %d %q", code, out)
 	}
 	s := r.sock("a.sock")
@@ -448,7 +450,7 @@ func TestAgentStatus(t *testing.T) {
 		}
 	}
 	r.stop()
-	if code, out := status(); code != 1 || !strings.Contains(out, agentOffNotInstalled) {
+	if code, out := status(); code != 1 || !strings.Contains(out, offLine) {
 		t.Fatalf("끝난 뒤 status = %d %q", code, out)
 	}
 	line := agentStatusLine("x", agentState{Gen: 3, Rang: []rangRecord{{Reported: reportedNo}, {Reported: reportedGone}, {Reported: reportedYes}},
@@ -458,12 +460,20 @@ func TestAgentStatus(t *testing.T) {
 	}
 }
 
+// agentOffLineHere 는 이 플랫폼에서 안 깔린 기기의 꺼짐 줄이다 - 서비스 관리자가 없는 유닉스(BSD 등)는 install 을 짚지 않는다.
+func agentOffLineHere() string {
+	if ctlFor(runtime.GOOS) == nil {
+		return agentOffNoService
+	}
+	return agentOffNotInstalled
+}
+
 // fd doctor 는 같은 잠금 판정으로 fd agent 꺼짐 한 줄을 낸다(켜져 있으면 켜짐).
 func TestDoctorAgentOff(t *testing.T) {
 	h := newHarness(t)
 	_, out := h.run("", "doctor")
-	if !strings.Contains(out, agentOffNotInstalled) {
-		t.Fatalf("fd agent 가 꺼졌는데 doctor 에 %q 가 없다:\n%s", agentOffNotInstalled, out)
+	if !strings.Contains(out, agentOffLineHere()) {
+		t.Fatalf("fd agent 가 꺼졌는데 doctor 에 %q 가 없다:\n%s", agentOffLineHere(), out)
 	}
 	if _, err := os.Lstat(filepath.Join(h.state, agentDirName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("doctor 의 꺼짐 판정이 agent 폴더를 만들었다")
@@ -474,8 +484,14 @@ func TestDoctorAgentOff(t *testing.T) {
 	}
 	defer release()
 	_, out = h.run("", "doctor")
-	if strings.Contains(out, agentOffNotInstalled) || !strings.Contains(out, "fd agent 켜짐") {
+	if strings.Contains(out, agentOffLineHere()) || !strings.Contains(out, "fd agent 켜짐") {
 		t.Fatalf("fd agent 가 도는데 doctor 가 꺼짐을 냈다:\n%s", out)
+	}
+	// 띄운 기록(agent/run) 없이 잠금을 쥔 실행(기록 전 옛 판의 손 agent)은 OS 가 말한 잠금 주인 pid 로 짚는다(linux /proc/locks · darwin lsof)
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		if want := fmt.Sprintf("fd agent 켜짐 - 손으로 띄움(pid %d ", os.Getpid()); !strings.Contains(out, want) {
+			t.Fatalf("기록 없는 잠금 주인을 doctor 가 짚지 않았다(%q 가 없다):\n%s", want, out)
+		}
 	}
 }
 

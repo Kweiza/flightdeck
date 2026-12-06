@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,7 +25,7 @@ import (
 // 넘어가게 하는 자리 · 파일 · 렌더의 한 벌이다(install · uninstall 은 agent_service_install.go, 관리자 부르기는 agent_service_ctl.go).
 //
 //	~/.local/state/flightdeck/agent-service[-<상태 실경로 sha256 앞 8 hex>]/   (0700)
-//	    launch        진입 스크립트(install 만 쓴다, 0700) - 서비스 정의는 판과 무관하게 늘 `/bin/sh <자리>/launch` 를 부른다
+//	    launch        진입 스크립트(install 만 쓴다, 0600 - 실행 비트 없이 정의가 `/bin/sh <자리>/launch` 로 부른다, 판과 무관하게 늘 같다)
 //	    root          검증된 플러그인 루트 한 줄(launch 가 탄다) - install · 승격(agent 의 판 넘김 · launch 의 next 승격)만 쓴다
 //	    next          후보 플러그인 루트 한 줄 - SessionStart 훅만 쓴다(검증 전 값, launch 는 root 가 깨졌을 때만 재고 탄다)
 //	    next.failed   검증에 진 후보 {v, root, version, at, why} - 같은 (루트, 판)은 다시 안 잰다
@@ -107,9 +108,22 @@ func agentStateRefusal(get func(string) (string, bool), home string) error {
 	}
 	real := realLoose(root)
 	for _, base := range []string{".flightdeck", ".flightdeck-ledger"} {
+		refuse := fmt.Errorf("FD_STATE_DIR(%s)가 ~/%s 아래다 - 그 자리는 서버 컨테이너가 쓰기로 물어, 서비스가 exec 할 바이너리를 거기 짓지 않는다", clip(root, 200), base)
 		for _, b := range []string{filepath.Join(home, base), realLoose(filepath.Join(home, base))} {
 			if real == b || strings.HasPrefix(real, b+string(filepath.Separator)) {
-				return fmt.Errorf("FD_STATE_DIR(%s)가 ~/%s 아래다 - 그 자리는 서버 컨테이너가 쓰기로 물어, 서비스가 exec 할 바이너리를 거기 짓지 않는다", clip(root, 200), base)
+				return refuse
+			}
+		}
+		// ★ 철자가 달라도 같은 폴더면 거절한다 - 대소문자를 가리지 않는 파일시스템(macOS APFS 기본)에서 ~/.FlightDeck 은 ~/.flightdeck 인데
+		// 실경로 풀기는 대소문자를 바로잡지 않아 위의 글자 비교를 지난다. 있는 조상마다 같은 파일(장치 · inode)인지 잰다.
+		if bi, err := os.Stat(filepath.Join(home, base)); err == nil {
+			for p := real; ; p = filepath.Dir(p) {
+				if pi, err := os.Stat(p); err == nil && os.SameFile(pi, bi) {
+					return refuse
+				}
+				if filepath.Dir(p) == p {
+					break
+				}
 			}
 		}
 	}
@@ -246,7 +260,7 @@ func renderLaunchd(s agentUnitSpec) ([]byte, error) {
 	w("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")
 	w("<plist version=\"1.0\">\n<dict>\n")
 	w("\t<key>Label</key>\n\t<string>%s</string>\n", xmlText(s.Label))
-	w("\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/sh</string>\n\t\t<string>%s</string>\n\t</array>\n", xmlText(filepath.Join(s.Dir, svcLaunch)))
+	w("\t<key>ProgramArguments</key>\n\t<array>\n%s\t</array>\n", launchdProgram(filepath.Join(s.Dir, svcLaunch)))
 	w("\t<key>EnvironmentVariables</key>\n\t<dict>\n")
 	for _, kv := range s.Env {
 		w("\t\t<key>%s</key>\n\t\t<string>%s</string>\n", xmlText(kv.K), xmlText(kv.V))
@@ -280,7 +294,7 @@ func renderSystemd(s agentUnitSpec) ([]byte, error) {
 	}
 	var b strings.Builder
 	b.WriteString("[Unit]\nDescription=flightdeck agent (board notification doorbell)\nStartLimitIntervalSec=0\n\n[Service]\nType=simple\n")
-	fmt.Fprintf(&b, "ExecStart=/bin/sh %s\n", systemdQuote(filepath.Join(s.Dir, svcLaunch), true))
+	b.WriteString(systemdExec(filepath.Join(s.Dir, svcLaunch)))
 	fmt.Fprintf(&b, "WorkingDirectory=%s\n", strings.ReplaceAll(s.Dir, "%", "%%"))
 	for _, kv := range s.Env {
 		fmt.Fprintf(&b, "Environment=%s\n", systemdQuote(kv.K+"="+kv.V, false))
@@ -289,9 +303,42 @@ func renderSystemd(s agentUnitSpec) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
+// launchdProgram · systemdExec 는 정의 파일에서 launch 를 부르는 줄이다 - 렌더와 「우리가 쓴 정의인가」(unitCallsLaunch)가 이 한 벌을 쓴다.
+func launchdProgram(launch string) string {
+	return "\t\t<string>/bin/sh</string>\n\t\t<string>" + xmlText(launch) + "</string>\n"
+}
+
+func systemdExec(launch string) string {
+	return "ExecStart=/bin/sh " + systemdQuote(launch, true) + "\n"
+}
+
+// unitCallsLaunch 는 정의 파일 b 가 이 서비스 자리의 launch 를 부르는가다(우리가 쓴 표지) - install · uninstall 이 남의 정의(다른 앱 ·
+// 라벨 오타 · 손으로 건 옛 서비스)를 덮거나 지우지 않게 쓰기 전에 잰다. 순수 함수다.
+func unitCallsLaunch(goos string, b []byte, launch string) bool {
+	if goos == "darwin" {
+		return bytes.Contains(b, []byte("<array>\n"+launchdProgram(launch)+"\t</array>\n"))
+	}
+	return bytes.Contains(b, []byte("\n"+systemdExec(launch)))
+}
+
+// readFileCapped 는 path 를 심볼릭을 안 따라가고 열어 정규 파일일 때만 max 바이트까지 읽는다(정의 파일 · /proc/locks - 주인 · 권한은 안 본다).
+func readFileCapped(path string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|agentOpenFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s 가 정규 파일이 아니다", clip(path, 200))
+	}
+	return io.ReadAll(io.LimitReader(f, max))
+}
+
 // renderLaunch 는 진입 스크립트(v1)다. root 의 판을 그 판의 selfcheck 로 재고(빌드 실패로 bin/fd 가 0 · 무출력을 내도 첫 줄 계약으로 진다)
 // 통과면 exec 한다. root 가 깨졌거나 지면 next 를 같은 selfcheck 로 재고 통과면 승격을 맡겨(--promote) exec 한다. 둘 다 지면 한 줄 남기고
 // sleepS 초 쉰 뒤 1 - 관리자가 다시 부른다. 외부 명령은 date · sleep 둘(PATH 는 정의가 /usr/bin:/bin 을 준다).
+// ★ 통과 기준은 Go 쪽 검증(runRootSelfcheck)과 같다: 종료 0 ∧ **stdout** 첫 줄이 계약 머리. stderr 는 판정에 안 섞고 서비스 로그로 흘린다 -
+// 섞으면 경고 한 줄을 stderr 로 내는 판을 Go 는 올리고 launch 는 매번 거절해 영구 고리에 빠진다.
 func renderLaunch(dir string, sleepS int) ([]byte, error) {
 	if !filepath.IsAbs(dir) || !plainValue(dir) {
 		return nil, fmt.Errorf("서비스 자리가 절대경로가 아니거나 제어 문자를 품었다(%q)", clip(dir, 200))
@@ -307,8 +354,9 @@ pick() {
   IFS= read -r r < "$d/$1" 2>/dev/null
   case "$r" in /*) ;; *) return 1 ;; esac
   if [ ! -x "$r/bin/fd" ]; then say "$1 판에 실행 파일이 없다($r)"; return 1; fi
-  out=$("$r/bin/fd" agent selfcheck 2>&1)
-  case "$out" in "` + selfcheckOK + `"*) return 0 ;; esac
+  if out=$("$r/bin/fd" agent selfcheck); then
+    case "$out" in "` + selfcheckOK + `"*) return 0 ;; esac
+  fi
   say "$1 판이 selfcheck 에 졌다($r): ${out%%"$nl"*}"
   return 1
 }

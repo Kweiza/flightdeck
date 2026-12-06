@@ -792,25 +792,33 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
       쓴다) · `next.failed`(검증에 진 (루트, 판)) · `service.json`(깔림 기록) · `.lock` 이 있다. 서비스 환경은 HOME · PATH(`/usr/bin:/bin:/usr/sbin:/sbin`
       + go 디렉토리 맨 뒤)와 허용 목록(`FD_STATE_DIR` · `FD_ADDR` · TLS · 평문 동의 · `FD_LOG` · 언어 · `SSL_CERT_*`)만 싣는다 - `FD_TOKEN` ·
       프록시 · `CLAUDE_PLUGIN_*` 은 안 싣는다. 제어 문자를 품은 값은 정의 파일에 못 싣고 거절한다.
-    - launch 는 `root` 판의 `bin/fd agent selfcheck`(기동 판정 `agentStartCheck` 그대로 - 첫 줄 `fd agent selfcheck ok `)를 지나야
-      `agent run --service` 로 exec 한다. root 가 깨졌거나 지면 `next` 를 같은 selfcheck 로 재고 지나면 `--service --promote`(agent 가 서비스
-      잠금 아래 자기 루트를 root 로 쓴다), 둘 다 지면 한 줄 · 60초 자고 1 - 곧 죽는 판도 60초에 한 번으로 묶인다. 서비스 모드는 agent 잠금을
+    - launch 는 `root` 판의 `bin/fd agent selfcheck`(기동 판정 `agentStartCheck` 그대로 - 종료 0 ∧ stdout 첫 줄 `fd agent selfcheck ok `,
+      Go 쪽 검증 `runRootSelfcheck` 와 같은 기준이고 stderr 는 판정에 안 섞고 서비스 로그로 흘린다)를 지나야 `agent run --service` 로 exec 한다.
+      root 가 깨졌거나 지면 `next` 를 같은 selfcheck 로 재고 지나면 `--service --promote`(agent 가 서비스 잠금 아래 다시 읽어 next 가 아직 자기거나
+      root 가 깨졌을 때만 자기 루트를 root 로 쓴다 - 그사이 install 이 쓴 성한 root 는 덮지 않는다), 둘 다 지면 한 줄 · 60초 자고 1 - 곧 죽는 판도 60초에 한 번으로 묶인다. 서비스 모드는 agent 잠금을
       남(손 agent)이 쥐면 1 로 끝나지 않고 5초마다 다시 잡는다. 잠금을 잡은 뒤에만 `agent/run`(pid · 루트 · 판 · 빌드 - 표시 전용, 서버 상태
       `<서버>.json` 과 이름 무리가 다르다)을 쓴다.
     - 판 넘김: SessionStart 훅이 네트워크 전에 `judge.AgentRootAdvance` 로 자기 루트를 `next` 로 낼지 가른다 - 깔렸고 · 고정(`--pin`) ·
       `--dev` 가 아니고 · 내 루트가 성하고 체크아웃(조상 어디든 `.git`) · 고아(`.orphaned_at`) · 이미 진 판이 아니고, 가리키는 판보다
       높을 때(가리키는 판이 깨졌거나 체크아웃이면 판과 무관하게)만이다. 도는 agent 의 selfwatch 가 30초 틱마다 `next` 를 보고 그 판의
       selfcheck 를 자식으로(제 프로세스 그룹 · 120초 · 출력 4 KiB) 돌려 지나면 잠금 아래 `next` 가 **잰 값 그대로일 때만** root 로 바꾸고
-      75 로 끝난다(서비스가 새 판으로 다시 띄운다). 지면 `next.failed` 를 쓰고 옛 판으로 계속 - 같은 (루트, 판)은 다시 안 잰다. 판 규칙
+      75 로 끝난다(서비스가 새 판으로 다시 띄운다). 지면 `next.failed` 를 쓰고 옛 판으로 계속 - 같은 (루트, 판)은 다시 안 잰다. 승격(판 넘김 ·
+      `--promote` · install)은 새 root 판 이하의 실패 기록을 지우고, status · doctor 는 root 보다 높은 판의 실패만 낸다 - 같거나 낮은 판에
+      「그 판에서 install」을 짚으면 install 의 「더 높은 판을 돈다 - 내리려면 --pin」으로 판을 내리는 길이 된다. 판 규칙
       (꼴 N.N.N · 마디 숫자 비교 · 고아 뺌)은 `judge.ParsePluginVersion` · `ComparePluginVersion` · `PickPluginVersion` 하나이고, Go 를 못
       부르는 codex 진입점 `assets/fd-hook` 의 셸 사본은 한 표 시험(`TestPluginPickRuleSharedWithFdHook`)이 묶는다. 로그는 틱마다 8 MiB 를
       넘으면 비운다.
     - install: 먼저 쓰기 없이 잰다(플랫폼 · 플러그인 루트 · 체크아웃은 `--dev` · 고아와 낮은 판은 `--pin` · 상태 폴더가 `~/.flightdeck` ·
-      `~/.flightdeck-ledger` 아래면 거절 · 렌더 · 관리자 준비 · 서비스 환경으로 selfcheck 실행). 그다음 서비스 자리 잠금 아래 기록 → launch →
-      root → 후보 · 실패 기록 정리 → 정의 파일 순으로 **바이트가 다를 때만** 쓴다(기록 먼저 - 중간에 져도 uninstall 이 걷는다). 정의가
-      바뀌었거나 안 올라 있으면 올리고, root 만 바뀌었으면 다시 띄우고(-k), 아무것도 안 바뀌었으면 그대로 둔다. 준비 관문은 관리자 pid =
-      `agent/run` 의 pid ∧ 서비스 실행 ∧ 이번 install 뒤 기동(그대로면 같은 pid)이고 60초 안에 `AGENT_READY label=… root=<판> pid=…[ (그대로)]`,
-      아니면 `AGENT_INSTALL_FAILED: <까닭>` 이다. uninstall 은 기록의 정의 자리가 지금 규칙의 자리와 다르면 아무것도 안 지우고 거절하고,
+      `~/.flightdeck-ledger` 아래면 거절(철자가 달라도 같은 폴더면 - 있는 조상마다 같은 파일인지 잰다) · 렌더 · 관리자 준비 · 서비스 환경으로
+      selfcheck 실행). 그다음 서비스 자리 잠금 아래, 정의 자리에 이 서비스 자리의 launch 를 부르지 않는 남의 파일이 있으면 쓰기 0 으로 거절하고
+      (uninstall 도 안 지운다), 기록 → launch → root → 후보 · 실패 기록 정리 → 정의 파일 순으로 **바이트가 다를 때만** 쓴다(기록 먼저 - 중간에
+      져도 uninstall 이 걷는다). 정의가 바뀌었거나 안 올라 있으면 올리고, root 만 바뀌었으면 다시 띄우고(-k), root · 정의가 그대로면(기록 ·
+      launch 만 바뀐 `--pin` 걸기 · 풀기 · 틀 갱신 포함) 도는 agent 를 그대로 둔다. 준비 관문은 관리자 pid = `agent/run` 의 pid ∧ 서비스 실행 ∧
+      이번 install 뒤 기동(그대로면 같은 pid)이고 60초 안에 `AGENT_READY label=… root=<뜬 판> pid=…[ (그대로)]`, 아니면
+      `AGENT_INSTALL_FAILED: <까닭>` 이다. 잠금 주인은 doctor · status 첫 줄과 같은 순수 `whoHoldsAgent`(OS 가 말한 잠금 주인 - linux
+      `/proc/locks` · darwin `lsof` - · 관리자 pid · `agent/run`)로 가른다: 손으로 띄운 agent(기록을 안 쓰는 옛 판 포함)가 쥐었으면 두 번 잇달아
+      같은 pid 로 볼 때 「손으로 띄운 agent(pid N)가 돈다 - 내리면 서비스가 이어받는다」를 단 `AGENT_READY`, 누군지 못 재면 기한에 그 말로 0,
+      쥔 이가 없으면 실패다. uninstall 은 기록의 정의 자리가 지금 규칙의 자리와 다르면 아무것도 안 지우고 거절하고,
       내리고 · 정의 파일과 서비스 자리를 지운다 - 정체(id · salt) · 서버별 상태 · 받는 곳 · 로그는 남긴다. 안 깔렸으면 `AGENT_NOT_INSTALLED`(0).
     - 차지: gen 0 은 그 서버에 대한 실행의 첫 PUT 과 409 `agent_superseded` 뒤에만이다(prev_gen = 상태 파일의 gen, 없으면 0). 결과 불명(전송
       오류 · 기한 · 제품 꼴 아닌 5xx · 읽지 못한 200)의 재시도만 같은 요청 그대로(같은 run · seq · 본문 · 멱등 키 - 서버가 같은 세대로 재생)이고,

@@ -41,6 +41,10 @@ func ctlRun(ctx context.Context, name string, args ...string) (string, error) {
 	w := &tailCap{max: 8 << 10}
 	cmd.Stdout, cmd.Stderr = w, w
 	err := cmd.Run()
+	if err != nil && ctx.Err() != nil {
+		// 기한에 죽인 명령의 종료(ExitError)를 「명령이 답한 실패」와 섞지 않는다 - State 는 ExitError 를 「그런 서비스 없음」으로 읽는다.
+		return w.String(), fmt.Errorf("%s %s: %v 안에 안 끝났다(%w)", name, strings.Join(args, " "), ctlTimeout, ctx.Err())
+	}
 	if err != nil {
 		return w.String(), fmt.Errorf("%s %s: %w(%s)", name, strings.Join(args, " "), err, clip(strings.TrimSpace(w.String()), 200))
 	}
