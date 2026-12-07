@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -378,7 +380,28 @@ func TestUIAssetsAreCachedOnlyWhenServed(t *testing.T) {
 		}
 		misses = append(misses,
 			miss{"무인증 " + a.path, u.do(http.MethodGet, a.path, nil), http.StatusUnauthorized},
-			miss{"없는 파일 " + a.missing, u.do(http.MethodGet, a.missing, nil, u.aliceWeb), http.StatusNotFound})
+			miss{"없는 파일 " + a.missing, u.do(http.MethodGet, a.missing, nil, u.aliceWeb), http.StatusNotFound},
+			miss{"If-Match 불일치 " + a.path, u.do(http.MethodGet, a.path, nil, u.aliceWeb, withHeader("If-Match", `"0000"`)), http.StatusPreconditionFailed},
+			miss{"못 맞추는 Range " + a.path, u.do(http.MethodGet, a.path, nil, u.aliceWeb, withHeader("Range", "bytes=99999999-")),
+				http.StatusRequestedRangeNotSatisfiable})
+		// 정리되지 않은 자산 경로: mux 의 정규화 301 이 정리한 경로를 Location · 본문에 되비추기 전에 고정 본문 404 로 끊는다(인증 뒤).
+		dir, file := path.Split(a.path)
+		for _, bad := range []string{
+			dir + "/" + file, dir + "/missing" + path.Ext(file), dir + "./" + file, dir + "x/../" + file, a.path + "/",
+			dir + "%2e%2e/" + path.Base(dir) + "/" + file, dir + "x%2F..%2F" + file,
+		} {
+			w := u.do(http.MethodGet, bad, nil, u.aliceWeb)
+			if w.Code != http.StatusNotFound || w.Header().Get("Location") != "" || w.Header().Get("Cache-Control") != "no-store" ||
+				strings.Contains(w.Body.String(), file) || strings.Contains(w.Body.String(), "missing") {
+				t.Errorf("비정규 %s = %d Location %q 캐시 %q 본문 %.120q - 고정 본문 404 · Location 없음 · no-store 여야 한다", bad, w.Code,
+					w.Header().Get("Location"), w.Header().Get("Cache-Control"), w.Body.String())
+			}
+			misses = append(misses, miss{"무인증 비정규 " + bad, u.do(http.MethodGet, bad, nil), http.StatusUnauthorized})
+		}
+		// 뿌리 앞 `//` 는 화면 경로가 아니라 쿠키를 안 받는다(401) - 그 판정이 mux 보다 앞이라 역시 Location 이 없다.
+		if w := u.do(http.MethodGet, "/"+a.path, nil, u.aliceWeb); w.Code != http.StatusUnauthorized || w.Header().Get("Location") != "" {
+			t.Errorf("/%s = %d Location %q - 401 · Location 없음이어야 한다", a.path, w.Code, w.Header().Get("Location"))
+		}
 	}
 	misses = append(misses, miss{"대시보드 읽기", u.do(http.MethodGet, "/ui/stats.json?project="+testProject, nil, u.aliceWeb), http.StatusOK})
 	for _, c := range misses {

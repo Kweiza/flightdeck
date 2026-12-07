@@ -1,6 +1,9 @@
 package web
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -458,22 +462,10 @@ func TestBoardImagesAreTheScriptList(t *testing.T) {
 	}
 	get := getter(New(nil))
 	for _, n := range names {
-		img, ok := boardImages.byName[n]
-		if !ok {
+		if _, ok := boardImages.byName[n]; !ok {
 			t.Fatalf("스크립트의 그림 %q 가 꾸러미에 없다", n)
 		}
-		rec := get("/ui/img/"+n+".png", nil)
-		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || !strings.HasPrefix(rec.Body.String(), "\x89PNG\r\n\x1a\n") ||
-			rec.Body.Len() != len(img.body) || rec.Header().Get("ETag") != img.etag {
-			t.Fatalf("GET %s.png = %d %q %d바이트 ETag %q", n, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len(), rec.Header().Get("ETag"))
-		}
-		if rec.Header().Get("Cache-Control") != BoardAssetCache {
-			t.Errorf("GET %s.png 의 캐시 머리 %q - %q 여야 한다(304 길이 쓰이게)", n, rec.Header().Get("Cache-Control"), BoardAssetCache)
-		}
-		if rec := get("/ui/img/"+n+".png", http.Header{"If-None-Match": {img.etag}}); rec.Code != http.StatusNotModified ||
-			rec.Header().Get("Cache-Control") != BoardAssetCache {
-			t.Errorf("같은 ETag 의 GET %s.png = %d %q - 304 · 하루 캐시여야 한다", n, rec.Code, rec.Header().Get("Cache-Control"))
-		}
+		checkAssetServed(t, get, BoardImageDir, "/ui/img/", n+".png", "image/png", "\x89PNG\r\n\x1a\n")
 	}
 	for _, bad := range []string{"/ui/img/nope.png", "/ui/img/tile-open", "/ui/img/tile-open.PNG", "/ui/img/tile-open.png.png", "/ui/img/.png",
 		"/ui/img/%2e%2e%2fweb.go", "/ui/img/..%2fboard.go"} {
@@ -485,6 +477,48 @@ func TestBoardImagesAreTheScriptList(t *testing.T) {
 	}
 	if rec := get("/ui/img/tile-open.png", nil); rec.Code != http.StatusOK {
 		t.Fatal("타일 그림을 못 낸다")
+	}
+}
+
+// checkAssetServed 는 보드 파일 하나(dir 에 실린 file, 라우트 route+file)의 응답을 처리기 밖에서 잰다: 200 본문이 꾸러미 파일과 같은 바이트이고
+// (magic 으로 시작), ETag 가 **응답 바이트에서 따로 잰** 값(sha256 앞 12바이트 hex)이며, 하루 캐시다. 그 ETag 면 304 · 하루 캐시, 다른 ETag
+// 면 200 · 온 본문이다. 성공이 아닌 조건부 · 범위 응답(If-Match 불일치 412, 못 맞추는 Range 416)은 하루 캐시가 아니라 no-store 다.
+func checkAssetServed(t *testing.T, get func(string, http.Header) *httptest.ResponseRecorder, dir, route, file, contentType, magic string) {
+	t.Helper()
+	want, err := files.ReadFile(dir + "/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := route + file
+	rec := get(p, nil)
+	sum := sha256.Sum256(rec.Body.Bytes())
+	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != contentType || !strings.HasPrefix(rec.Body.String(), magic) ||
+		!bytes.Equal(rec.Body.Bytes(), want) || rec.Header().Get("ETag") != etag || rec.Header().Get("Cache-Control") != BoardAssetCache {
+		t.Fatalf("GET %s = %d %q %d바이트(꾸러미 %d) ETag %q(본문에서 잰 값 %q) 캐시 %q", p, rec.Code, rec.Header().Get("Content-Type"),
+			rec.Body.Len(), len(want), rec.Header().Get("ETag"), etag, rec.Header().Get("Cache-Control"))
+	}
+	if rec := get(p, http.Header{"If-None-Match": {etag}}); rec.Code != http.StatusNotModified || rec.Header().Get("Cache-Control") != BoardAssetCache {
+		t.Errorf("같은 ETag 의 GET %s = %d %q - 304 · 하루 캐시여야 한다", p, rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if rec := get(p, http.Header{"If-None-Match": {`"0000"`}}); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), want) ||
+		rec.Header().Get("Cache-Control") != BoardAssetCache {
+		t.Errorf("다른 ETag 의 GET %s = %d %d바이트 %q - 200 · 온 본문 · 하루 캐시여야 한다", p, rec.Code, rec.Body.Len(), rec.Header().Get("Cache-Control"))
+	}
+	for _, c := range []struct {
+		hdr  http.Header
+		code int
+	}{
+		{http.Header{"If-Match": {`"0000"`}}, http.StatusPreconditionFailed},
+		{http.Header{"Range": {"bytes=99999999-"}}, http.StatusRequestedRangeNotSatisfiable},
+	} {
+		if rec := get(p, c.hdr); rec.Code != c.code || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("GET %s %v = %d %q - %d · no-store 여야 한다(오류 응답을 하루 캐시하지 않는다)", p, c.hdr, rec.Code, rec.Header().Get("Cache-Control"), c.code)
+		}
+	}
+	if rec := get(p, http.Header{"Range": {"bytes=0-3"}}); rec.Code != http.StatusPartialContent || rec.Body.String() != magic[:4] ||
+		rec.Header().Get("Cache-Control") != BoardAssetCache {
+		t.Errorf("GET %s Range 0-3 = %d %q %q - 206 · 앞 4바이트 · 하루 캐시여야 한다", p, rec.Code, rec.Body.String(), rec.Header().Get("Cache-Control"))
 	}
 }
 
@@ -519,21 +553,11 @@ func TestBoardFontsAreServed(t *testing.T) {
 	get := getter(New(nil))
 	for _, m := range faces {
 		n := m[1]
-		f, ok := boardFonts.byName[n]
-		if !ok {
+		if _, ok := boardFonts.byName[n]; !ok {
 			t.Fatalf("스타일의 글꼴 %q 가 꾸러미에 없다", n)
 		}
 		mustContain(t, doc, fontPreload(n), "글꼴 preload 가 없다")
-		rec := get("/ui/font/"+n+".woff2", nil)
-		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" || !strings.HasPrefix(rec.Body.String(), "wOF2") ||
-			rec.Body.Len() != len(f.body) || rec.Header().Get("ETag") != f.etag || rec.Header().Get("Cache-Control") != BoardAssetCache {
-			t.Fatalf("GET %s.woff2 = %d %q %d바이트 ETag %q 캐시 %q", n, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len(),
-				rec.Header().Get("ETag"), rec.Header().Get("Cache-Control"))
-		}
-		if rec := get("/ui/font/"+n+".woff2", http.Header{"If-None-Match": {f.etag}}); rec.Code != http.StatusNotModified ||
-			rec.Header().Get("Cache-Control") != BoardAssetCache {
-			t.Errorf("같은 ETag 의 GET %s.woff2 = %d %q - 304 · 하루 캐시여야 한다", n, rec.Code, rec.Header().Get("Cache-Control"))
-		}
+		checkAssetServed(t, get, BoardFontDir, "/ui/font/", n+".woff2", "font/woff2", "wOF2")
 	}
 	for _, bad := range []string{"/ui/font/nope.woff2", "/ui/font/OFL.txt", "/ui/font/OFL", "/ui/font/.woff2", "/ui/font/WantedSansVariable",
 		"/ui/font/WantedSansVariable.WOFF2", "/ui/font/WantedSansVariable.woff2.woff2", "/ui/font/%2e%2e%2fweb.go", "/ui/font/..%2fboard.go",
@@ -550,9 +574,11 @@ func TestBoardFontsAreServed(t *testing.T) {
 	}
 }
 
-// TestBoardRulesUseTokens 는 보드 스타일의 색 값이 토큰 덩이(:root[data-board] {…}) 한 곳에만 있는지 잰다: 덩이 밖 선언에 #색 · rgb() · hsl()
-// 값이 0이다. 밝은 판을 붙이는 날 토큰 덩이 하나만 갈아 끼우면 되게 하는 약속이다. 문서 원본(템플릿)을 잰다 - 공용 palette 는 계정 화면 몫이라
-// 템플릿 호출 한 줄로만 들어온다.
+// TestBoardRulesUseTokens 는 보드 스타일의 색 · 글자 크기 · 여백 값이 토큰 덩이(:root[data-board] {…}) 한 곳에만 있는지 잰다: 덩이 밖 선언에
+// #색 · rgb() · hsl() 값이 0이고, 글자 크기(font-size · font 줄임)의 px 가 0이며, 여백(margin · padding · gap · scroll-padding)의 px 는
+// 가는 맞춤(boardHairlineMaxPx 이하 - 테두리 · 겹침 보정)만 남는다. 그리고 덩이에 선언한 토큰은 모두 규칙이 쓴다 - 아직 쓸 자리가 없는 것은
+// boardTokensForLaterCards 에 그 카드와 함께 이름을 적는다. 밝은 판 · 글자 단계를 바꾸는 날 토큰 덩이 하나만 갈아 끼우면 되게 하는 약속이다.
+// 문서 원본(템플릿)을 잰다 - 공용 palette 는 계정 화면 몫이라 템플릿 호출 한 줄로만 들어온다.
 func TestBoardRulesUseTokens(t *testing.T) {
 	src, err := files.ReadFile(BoardFile)
 	if err != nil {
@@ -573,11 +599,100 @@ func TestBoardRulesUseTokens(t *testing.T) {
 	if len(decls) < 100 {
 		t.Fatalf("선언 덩이 %d개 - 스타일을 못 읽었다", len(decls))
 	}
+	fontPx := regexp.MustCompile(`\bfont(?:-size)?\s*:[^;}]*?\d+(?:\.\d+)?px`)
+	spaceDecl := regexp.MustCompile(`\b(?:margin|padding|gap|row-gap|column-gap|scroll-padding)(?:-[a-z]+)?\s*:\s*([^;}]*)`)
+	px := regexp.MustCompile(`(?:^|[^\w.-])-?(\d+(?:\.\d+)?)px`)
 	for _, d := range decls {
+		if strings.Contains(d, "font-family:") && strings.Contains(d, "src:") {
+			continue // @font-face 는 규칙이 아니라 글꼴 선언이다
+		}
 		if c := color.FindString(d); c != "" {
 			t.Errorf("토큰 덩이 밖 선언에 색 값 %q 가 있다: %.120s", c, d)
 		}
+		if f := fontPx.FindString(d); f != "" {
+			t.Errorf("토큰 덩이 밖 선언에 글자 크기 px %q 가 있다 - var(--fs-…) 를 쓴다: %.120s", f, d)
+		}
+		for _, m := range spaceDecl.FindAllStringSubmatch(d, -1) {
+			for _, v := range px.FindAllStringSubmatch(m[1], -1) {
+				if n, _ := strconv.ParseFloat(v[1], 64); n > boardHairlineMaxPx {
+					t.Errorf("토큰 덩이 밖 여백 %q 에 %spx 가 있다 - var(--sp-…) · --edge-x · --col-gap 을 쓴다(가는 맞춤 %vpx 이하만 예외): %.120s",
+						m[0], v[1], boardHairlineMaxPx, d)
+				}
+			}
+		}
 	}
+	declared := regexp.MustCompile(`(--[a-z0-9-]+)\s*:`).FindAllStringSubmatch(tok.FindString(style), -1)
+	if len(declared) < 40 {
+		t.Fatalf("토큰 덩이의 선언 %d개 - 덩이를 못 읽었다", len(declared))
+	}
+	for _, m := range declared {
+		used := strings.Contains(rest, "var("+m[1]+")") || strings.Contains(rest, "var("+m[1]+",")
+		later, reserved := boardTokensForLaterCards[m[1]]
+		switch {
+		case !used && !reserved:
+			t.Errorf("토큰 %s 를 선언했는데 덩이 밖 규칙이 안 쓴다 - 규칙에 잇거나, 쓸 카드가 따로 있으면 boardTokensForLaterCards 에 적는다", m[1])
+		case used && reserved:
+			t.Errorf("토큰 %s 를 이제 규칙이 쓴다 - boardTokensForLaterCards 에서 뺀다(%s)", m[1], later)
+		}
+	}
+}
+
+// TestBoardTextLinksAreUnderlined 는 글 링크(카드 상세 본문 .md a 를 품은 한 규칙)가 늘 밑줄이고 밑줄 색이 글 색(currentColor)인지 잰다: 링크 글
+// (--ink-2)과 둘레 본문(--ink)은 색만으로 3:1 이 안 되므로(WCAG 1.4.1) 밑줄이 링크를 가른다 - 장식 선 색이면 어두운 판에서 밑줄이 안 보인다.
+// 그리고 다른 규칙이 그 링크의 밑줄을 걷거나(text-decoration: none) 밑줄 색을 덮지 않는다.
+func TestBoardTextLinksAreUnderlined(t *testing.T) {
+	src, err := files.ReadFile(BoardFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	style, _ := inlineBlock(string(src), "style")
+	style = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(style, "")
+	links := []string{"nav.links a", ".notice a", ".md a", ".qa a", ".quick a", ".pv a"}
+	var main int
+	for _, m := range regexp.MustCompile(`([^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(style, -1) {
+		sel, body := strings.TrimSpace(m[1]), m[2]
+		hit := false
+		for _, part := range strings.Split(sel, ",") {
+			part = strings.TrimSpace(part)
+			for _, l := range links {
+				if rest, ok := strings.CutPrefix(part, l); ok && (rest == "" || !strings.ContainsAny(rest[:1], "abcdefghijklmnopqrstuvwxyz0123456789-_")) {
+					hit = true
+				}
+			}
+		}
+		if !hit {
+			continue
+		}
+		if strings.Contains(sel, ".md a") && strings.Contains(body, "text-decoration: underline") {
+			main++
+			if !strings.Contains(body, "text-decoration-color: currentColor") {
+				t.Errorf("글 링크 규칙의 밑줄 색이 currentColor 가 아니다: %.200s", body)
+			}
+			continue
+		}
+		if regexp.MustCompile(`text-decoration(?:-line)?:\s*none|text-decoration-color:`).MatchString(body) {
+			t.Errorf("글 링크(%s)의 밑줄을 걷거나 밑줄 색을 덮는 규칙이 있다: %.200s", sel, body)
+		}
+	}
+	if main != 1 {
+		t.Fatalf("상세 본문 링크(.md a)를 품은 밑줄 규칙 %d개 - 하나여야 한다", main)
+	}
+}
+
+// boardHairlineMaxPx 는 토큰 덩이 밖 여백에 남아도 되는 px 의 위끝이다: 1 · 2 · 3px 은 4 단위 여백이 아니라 테두리 두께 · 겹침 · 기준선 보정(칩 안
+// 위아래, 타임라인 칸, 숨김 글의 -1px)이다.
+const boardHairlineMaxPx = 3
+
+// boardTokensForLaterCards 는 토큰 덩이에 선언만 있고 아직 쓰는 규칙이 없는 토큰과, 그것을 쓸 카드다. 그 카드가 규칙에 이으면 여기서 뺀다
+// (시험이 둘 다 잰다 - 이어졌는데 남아 있으면 빨갛다).
+var boardTokensForLaterCards = map[string]string{
+	"--amber-dim": "board-rd-05 결정 서랍 - 추천 보기 번호 테두리",
+	"--amber-why": "board-rd-05 결정 서랍 - 추천 까닭 글",
+	"--fs-q":      "board-rd-05 결정 서랍 - 결정 질문",
+	"--fs-wait":   "board-rd-07 내 차례 행 - 기다림 수",
+	"--row":       "board-rd-07 내 차례 행 - 행 높이",
+	"--row-mini":  "board-rd-07 내 차례 행 - 아래 판 행 높이",
+	"--r-slot":    "board-rd-07 내 차례 행 - 상태 칸 모서리",
 }
 
 // boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 · 갈래 관리 · 타임라인 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).

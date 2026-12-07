@@ -79,7 +79,7 @@ const (
 // 자리다)는 no-store · nosniff, 보드 페이지는 교차 출처 격리(COOP same-origin · COEP require-corp - 스펙 「서버 보드」 4.7)를 더한다.
 // 그 밖의 경로는 nil 이다(각 화면 · REST 가 정한다).
 func ScreenHeaders(path string) http.Header {
-	if path != "/" && !strings.HasPrefix(path, "/ui/") {
+	if path != "/" && !strings.HasPrefix(path, uiPathPrefix) {
 		return nil
 	}
 	h := http.Header{}
@@ -97,6 +97,34 @@ func (s *server) withScreenHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for k, v := range ScreenHeaders(r.URL.Path) {
 			w.Header()[k] = v
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// JudgeScreenPathShape 는 이 경로가 서버 보드의 화면 경로(/ui/ 아래)이거나 정리하면 그리 되는 꼴인가(screen)와, 그렇다면 정리할 것이 없는
+// 꼴인가(canonical)다. 순수 함수다. decoded 는 푼 경로(r.URL.Path), escaped 는 이스케이프된 경로(r.URL.EscapedPath)다. 판정은
+// JudgeSecretPath 와 같은 한 길(judgePathUnder)이다. 뿌리는 /ui/ 하나다 - 그 밖(/actions/ · 보드 뿌리 `//`)의 mux 정규화 리다이렉트는
+// withRelativeLocation 이 상대화해 접두 안에 착지시키는 계약이고(TestMuxRedirectLocationIsRelative), /ui/ 는 그 리다이렉트가 쓸 데가
+// 없는 자리다(문서가 아니라 데이터 · 파일이고, 보드 스크립트는 정리된 경로만 문다).
+func JudgeScreenPathShape(decoded, escaped string) (screen, canonical bool) {
+	return judgePathUnder(decoded, escaped, func(q string) bool { return strings.HasPrefix(q, uiPathPrefix) })
+}
+
+// uiPathPrefix 는 서버 보드 화면 경로(데이터 · 쓰기 · 그림 · 글꼴)의 뿌리다 - screenPathPrefixes 의 한 원소와 같은 값이다.
+const uiPathPrefix = "/ui/"
+
+// withScreenPathShape 는 정리되지 않은 /ui/ 경로(`/ui/font//x.woff2` · `/ui/./img/x.png` · `/ui/x/../font/…` · 끝 `/`)를 고정 본문 404 로 끊는다.
+// 그냥 두면 mux 가 정리한 경로로 301 을 내며 그 경로를 Location · 본문에 되비춘다 - 화면 404(web 의 notFound · handleUnmatched)가 경로를
+// 되비추지 않는 규율이 그 갈래에서만 깨진다. no-store 를 여기서도 단다: 정리하면 /ui/ 가 되는 꼴(`/x/../ui/…`)은 푼 경로가 /ui/ 로 시작하지 않아 ScreenHeaders 가 안 단다.
+//
+// ★ 인증(withAuth) **안쪽**이다 - 무인증 요청은 꼴과 무관하게 401 이고, 경로 꼴로 그 앞의 판정을 앞지르지 않는다.
+func (s *server) withScreenPathShape(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if screen, canonical := JudgeScreenPathShape(r.URL.Path, r.URL.EscapedPath()); screen && !canonical {
+			w.Header().Set("Cache-Control", "no-store")
+			s.writeError(w, r, Classified{Status: http.StatusNotFound, Code: "no_route", Message: "그런 화면 경로가 없다(정리된 경로만 받는다)"})
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

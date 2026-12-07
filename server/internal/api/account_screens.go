@@ -54,17 +54,24 @@ func secretPageHeaders(h http.Header) {
 // `/invite/…` 로 간다) 푼 경로를 정리한 값(`/x/invite/…`)만 보면 그 리다이렉트를 놓친다. 경로 가운데의 같은 이름 마디
 // (`/api/v1/counters/reset/…`)는 어느 눈으로도 뿌리가 안 되므로 그 라우트를 건드리지 않는다.
 func JudgeSecretPath(decoded, escaped string) (secret, canonical bool) {
-	rooted := func(q string) bool {
+	return judgePathUnder(decoded, escaped, func(q string) bool {
 		return strings.HasPrefix(q, InvitePathPrefix) || strings.HasPrefix(q, ResetPathPrefix)
-	}
+	})
+}
+
+// judgePathUnder 는 경로가 rooted 가 고르는 뿌리 아래이거나 정리하면 그리 되는 꼴인가(under)와, 그렇다면 정리할 것이 없는 꼴인가
+// (canonical)다. 순수 함수다. 비밀 경로(JudgeSecretPath)와 화면 경로(JudgeScreenPathShape)가 같은 두 눈으로 잰다 - 푼 경로를 정리한 것과,
+// mux 처럼 이스케이프된 경로를 먼저 정리한 뒤 푼 것이다(mux 는 `%2F` 를 품은 마디를 한 마디로 보고 `..` 로 걷어 낸다).
+func judgePathUnder(decoded, escaped string, rooted func(string) bool) (under, canonical bool) {
 	muxView, err := url.PathUnescape(path.Clean(escaped))
 	if err != nil {
-		return true, false // 풀 수 없는 꼴은 비밀로 보고 끊는다 - 어느 라우트로 갈지 이 판정이 모른다
+		return true, false // 풀 수 없는 꼴은 뿌리 아래로 보고 끊는다 - 어느 라우트로 갈지 이 판정이 모른다
 	}
 	if !rooted(decoded) && !rooted(path.Clean(decoded)) && !rooted(muxView) {
 		return false, true
 	}
 	// 정규화 여부는 푼 경로로 잰다: 이스케이프된 경로의 날 `.` · `..` · `//` 는 풀어도 그대로 남으므로, mux 가 정리할 꼴이면 푼 경로도 정리된다.
+	// 끝 `/` 도 정리할 거리다(path.Clean 이 걷는다) - 두 뿌리 아래 라우트에는 `/` 로 끝나는 것이 없다.
 	return true, path.Clean(decoded) == decoded
 }
 

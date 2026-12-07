@@ -115,7 +115,7 @@ func screenRoute(path, escaped string) bool {
 //
 // ★ /att/ 는 첨부 내려받기(GET /att/{sha} - 보드가 그림 · 영상으로 문다)다. 쿠키로 읽어야 하므로 여기 있다 - 그 아래 쓰기 라우트는 없고,
 // 생기면 출처 대조를 자동으로 탄다.
-var screenPathPrefixes = []string{"/actions/", "/ui/", "/att/"}
+var screenPathPrefixes = []string{"/actions/", uiPathPrefix, "/att/"}
 
 // hasScreenPrefix 는 경로가 화면 경로 뿌리 아래인가다. 순수 함수다. screenRoute 하나가 본다(JudgeScreenPath · JudgeScreenWrite).
 func hasScreenPrefix(path string) bool {

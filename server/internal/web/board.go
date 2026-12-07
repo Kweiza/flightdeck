@@ -161,9 +161,10 @@ func (h *handler) serveImage(w http.ResponseWriter, r *http.Request) { h.serveAs
 // serveFont 는 GET /ui/font/{name} 이다(serveAsset - 실린 woff2 만).
 func (h *handler) serveFont(w http.ResponseWriter, r *http.Request) { h.serveAsset(w, r, boardFonts) }
 
-// serveAsset 은 name 이 「<실린 이름><set.ext>」면 그 파일(조건부 요청은 ETag 로 304), 그 밖은 404 다(경로를 되비추지 않는다 - notFound).
-// nosniff 와 캐시 금지 머리는 앞선 화면 머리(api.ScreenHeaders)가 /ui/* 모두에 달고, 파일을 낼 때(200 · 304)만 여기서 캐시 머리를
-// BoardAssetCache 로 덮는다 - 무인증 401 · 없는 파일 404 는 처리기를 안 타거나 덮기 전이라 no-store 그대로다(로그인 전 401 을 캐시하지 않는다).
+// serveAsset 은 name 이 「<실린 이름><set.ext>」면 그 파일(조건부 요청은 ETag 로 304, Range 는 206), 그 밖은 404 다(경로를 되비추지 않는다 -
+// notFound). nosniff 와 캐시 금지 머리는 앞선 화면 머리(api.ScreenHeaders)가 /ui/* 모두에 단다. 캐시 머리는 상태가 정해지는 자리
+// (assetCacheWriter)에서 고른다 - 파일을 낸 응답(200 · 206 · 304)만 BoardAssetCache, 조건 · 범위가 안 맞은 오류(412 · 416)는 no-store 다.
+// 무인증 401 · 없는 파일 404 는 처리기를 안 타거나 이 길 밖이라 no-store 그대로다(로그인 전 401 을 캐시하지 않는다).
 func (h *handler) serveAsset(w http.ResponseWriter, r *http.Request, set boardAssetSet) {
 	name, ok := strings.CutSuffix(r.PathValue("name"), set.ext)
 	a, found := set.byName[name]
@@ -173,6 +174,34 @@ func (h *handler) serveAsset(w http.ResponseWriter, r *http.Request, set boardAs
 	}
 	w.Header().Set("Content-Type", set.contentType)
 	w.Header().Set("ETag", a.etag)
-	w.Header().Set("Cache-Control", BoardAssetCache)
-	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(a.body))
+	http.ServeContent(&assetCacheWriter{ResponseWriter: w}, r, "", time.Time{}, bytes.NewReader(a.body))
 }
+
+// assetCacheWriter 는 상태 코드가 정해질 때 캐시 머리를 단다: 파일을 낸 응답(200 · 206 · 304)은 BoardAssetCache, 그 밖은 no-store.
+// http.ServeContent 가 오류 응답에서 Cache-Control 을 지우므로(앞선 화면 머리의 no-store 까지) 오류 쪽도 여기서 다시 단다.
+type assetCacheWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (c *assetCacheWriter) WriteHeader(code int) {
+	if !c.wrote {
+		c.wrote = true
+		switch code {
+		case http.StatusOK, http.StatusPartialContent, http.StatusNotModified:
+			c.Header().Set("Cache-Control", BoardAssetCache)
+		default:
+			c.Header().Set("Cache-Control", "no-store")
+		}
+	}
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *assetCacheWriter) Write(b []byte) (int, error) {
+	if !c.wrote {
+		c.WriteHeader(http.StatusOK)
+	}
+	return c.ResponseWriter.Write(b)
+}
+
+func (c *assetCacheWriter) Unwrap() http.ResponseWriter { return c.ResponseWriter }
