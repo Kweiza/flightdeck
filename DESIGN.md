@@ -3102,14 +3102,19 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   - 카드의 `blocked`(bool): 막힘 판정은 `service.cardBlocked` 하나다(대시보드 막힘 타일 · 막힌 카드와 같은 판정 - 끝나지 않았고 마지막 판단이
     `blocked`). 그래서 칸반(`board.json`)도 마지막 판단 축(`BoardAxes.LastJudgment`)을 읽는다(카드의 `last_judgment` 도 실린다). 축을 못 읽었으면
     `null` + 실패 한 줄 `last_judgment`, 안 읽는 보기(타임라인)는 실패 없이 `null`.
-  - 카드의 `turn_at` · `back_at` - 사람 차례 열 카드의 기다림이 시작된 때다. 둘로 가른다(같은 키에 두 뜻을 싣지 않는다 - 07 의 기다림 칸은
-    할 일이면 `turn_at`, 돌아간 것이면 `back_at` 에서 잰다).
+  - 카드의 `turn_at` · `back_at` - 사람 차례 열 카드의 기다림이 시작된 때다. 둘로 가른다(같은 키에 두 뜻을 싣지 않는다 - 할 일의 기다림은
+    `turn_at`, 돌아간 것의 기다림은 `back_at` 에서 잰다).
     - `turn_at`: 할 일(`owner_state` todo) 카드가 마지막으로 사람 차례에 들어간 시각(원장의 `item.human_turn` 진입 기록). 돌아간 카드에는
       싣지 않는다(`null`). 선점됐다가 꼬리표 그대로 풀린 카드는 꼬리표가 안 바뀌어 새 진입이 없으니 선점 전의 그 진입 그대로다(차례는 꼬리표가
       정한다 - 선점 동안은 진행 중 열이라 `null`).
     - `back_at`: 돌아간(`owner_state` back - `human-done` · `human-ask`) 카드가 조정자에게 돌아간 때. 마지막 진입 **뒤**(id 순) 마지막 사람
       동작 기록(`item.human_act` - 고르기 · 했어 노트와 같은 Tx)의 시각, 그 기록이 없으면(꼬리표만 바꿔 돌려보냈다) 마지막 진입 시각, 진입도
       없으면(보드에서 맡긴 새 일 · 배포 전 카드) 생성 시각이다 - 기록 없는 대체는 돌아간 때의 하한이다(`humanTurnTimes`). 할 일 카드에는 `null`.
+    - 프로젝트를 옮긴 카드: 기록은 이벤트의 프로젝트로 찾으므로 이동(`carryHumanTurn` - 이동과 같은 Tx)이 새 프로젝트에 이 카드의 기록을
+      잇고, 그 기록이 새 프로젝트에서 이 카드 세대의 경계다(id 순 - 그 앞의 같은 id 기록은 거기 살다 떠난 다른 카드의 것이라 안 읽는다).
+      사람 차례면 진입을 새로 남기고, 옛 동작이 있으면 **옛 시각 그대로** 잇는다. 사람 차례가 아니고 옛 동작도 없는데 옛 진입이나 새
+      프로젝트의 같은 id 옛 기록이 있으면 이름 모를 동작(`carried`) 하나로 경계를 긋되, 시각은 옛 프로젝트에서 읽던 대체(마지막 진입, 없으면
+      생성 시각)다. 그래서 옮긴 카드의 `back_at` 은 옮기기 전과 같고, 새 프로젝트의 남의 시각을 채택하지 않는다.
     - 읽기: 스냅숏이 사람 차례 열 카드 id 만 묶어 같은 읽기 Tx 에서 한 번 읽는다(`store.readLastHumanTurns` - 500 장 묶음마다 문장 하나, 카드마다
       `event_human_turn_by_item` 범위 끝 한 행씩 진입 · 동작 둘: 사람 차례 세대 `humanTurnOf` 와 같은 범위 · 같은 「진입 id 뒤」 규칙).
       대시보드의 창 읽기(`readHumanTurnEntries`)를 쓰지 않는 까닭은 마지막 진입의 하한을 몰라 창이 없고, 창 문장의 상한이 프로젝트 진입
@@ -3120,8 +3125,12 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
     한 꼴 `BoardCardLine`). `blocked` 는 마지막 판단의 시각 · 줄(축을 모르면 `null`), `running` 은 진행 중 열 카드(시각은 작업 세션의 마지막
     신호, 없으면 선점 시각, 선점도 없으면(꼬리표만 진행 중) 생성 시각 · 줄은 요약), `answered` 는 돌아간 카드(시각은 `back_at` · 줄은 마지막
     판단 한 줄 - 사람 차례 축을 못 읽어 `back_at` 을 모르면 `null`).
-  - `glance` · `counts.blocked` 는 칸반 한 장(`board.json`)만 싣는다(`boardShape.glance` - 내 차례 화면이 쓴다). 질의 한 장(`/ui/query.json`)은
-    `glance` 가 `null` 이고 `counts.blocked` 키가 없다(안 짓는다 - 실패가 아니다). 카드의 `blocked` 는 마지막 판단 축을 읽는 보기 모두에 실린다.
+  - `glance` · `counts.blocked` 는 칸반 한 장(`board.json` - `KanbanView.Glance`)만 싣는다(`boardShape.glance` - 내 차례 화면이 쓴다). 질의 한
+    장(`/ui/query.json`)에는 두 키가 없다(안 짓는다 - 실패가 아니다). 카드의 `blocked` 는 마지막 판단 축을 읽는 보기 모두에 실린다. 목록은
+    거르기 전 카드를 한 번 돌며 목록마다 앞 5장과 수만 쥔다(`lineTop` - 대시보드 막힌 카드와 같은 것).
+  - 마지막 판단 축의 시간 상한: 카드마다 걸린 판단을 판단 시각으로 줄 세워 한 행을 고르므로(`judgment_link_by_target` 에 시각이 없다) 판단이
+    아주 많은 카드는 그 수만큼 읽는다. 그래서 이 축의 문장마다 시간 상한(`lastJudgmentBudget` 2초 - `statement_timeout` 을 그 보조 축
+    저장점 안에서만)을 걸고, 넘으면 이 축만 실패한다(실패 한 줄 `last_judgment` - 막힘 · `counts.blocked` 를 모른다).
 - **칸반 화면 주소**(순수 덩이 `filterState` · `filterParams` · `viewAddress` · `boardFresh`): 주소 → 거르기 상태 → 주소가 고정점이다. 머리 칸
   (검색 · 꼬리표 · 갈래 · 담당자)은 값 하나일 때만 머리 칸이고, 되풀이한 머리 칸 키와 머리 칸 밖 키(`column` · `author` · `parent` …)는 「주소
   거르기: 키=값 [끄기] … [거르기 지우기]」 칩으로 보이며 그대로 질의에 싣는다(조용히 버리지 않는다). 내 차례 기본값(켬)은 거르기 키가 하나도

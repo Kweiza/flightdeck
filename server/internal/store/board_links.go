@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -99,9 +102,11 @@ func (s *Store) readBoardLinks(aside *Tx, q dbtx, project string, cards []model.
 	if !axes.LastJudgment {
 		return out, nil
 	}
-	jerr, err := s.readAside(aside, AxisLastJudgment, func() (rerr error) {
-		out.LastJudgments, rerr = readLastJudgments(aside.ctx, q, project, cards)
-		return rerr
+	jerr, err := s.readAside(aside, AxisLastJudgment, func() error {
+		return withStatementBudget(aside.ctx, q, lastJudgmentBudget, func() (rerr error) {
+			out.LastJudgments, rerr = readLastJudgments(aside.ctx, q, project, cards)
+			return rerr
+		})
 	})
 	if err != nil {
 		return BoardLinks{}, err
@@ -111,6 +116,37 @@ func (s *Store) readBoardLinks(aside *Tx, q dbtx, project string, cards []model.
 	}
 	return out, nil
 }
+
+// lastJudgmentBudget 은 마지막 판단 축 문장 하나(카드 묶음 하나)의 시간 상한이다. 카드마다 걸린 판단을 판단 시각으로 줄 세워 한 행을
+// 고르므로(judgment_link_by_target 에는 시각이 없다) 판단이 몇만 건 걸린 카드는 그 수만큼 읽는다 - 넘으면 이 축만 실패한다(실패 한 줄
+// last_judgment · 막힘을 모른다). 칸반 · 표 · 대시보드 한 장이 그 카드 하나에 서지 않는다. 시험이 경계를 재려고 줄인다.
+var lastJudgmentBudget = 2 * time.Second
+
+// withStatementBudget 은 fn 의 문장마다 시간 상한 d 를 건다(statement_timeout 을 이 트랜잭션에만 - set_config 의 is_local). fn 이 끝나면
+// 앞 값으로 되돌린다. fn 이 실패하면 되돌리지 않는다 - 부른 쪽의 보조 축 저장점(readAside)이 되감으며 설정도 함께 되돌아간다(Postgres 는
+// 되감긴 하위 트랜잭션의 설정 변경을 버린다). 상한을 넘은 오류는 그 상한을 말한다.
+func withStatementBudget(ctx context.Context, q dbtx, d time.Duration, fn func() error) error {
+	var prev string
+	if err := q.QueryRowContext(ctx, `SELECT current_setting('statement_timeout')`).Scan(&prev); err != nil {
+		return fmt.Errorf("문장 시간 상한 읽기 실패: %w", err)
+	}
+	if _, err := q.ExecContext(ctx, `SELECT set_config('statement_timeout', ?, true)`, millis(max(d, time.Millisecond))); err != nil { // 0 은 「상한 없음」이다
+		return fmt.Errorf("문장 시간 상한 걸기 실패: %w", err)
+	}
+	if err := fn(); err != nil {
+		if pe := (*pgconn.PgError)(nil); errors.As(err, &pe) && pe.Code == pgQueryCanceled {
+			return fmt.Errorf("시간 상한(%s)을 넘었다: %w", d, err)
+		}
+		return err
+	}
+	if _, err := q.ExecContext(ctx, `SELECT set_config('statement_timeout', ?, true)`, prev); err != nil {
+		return fmt.Errorf("문장 시간 상한 되돌리기 실패: %w", err)
+	}
+	return nil
+}
+
+// pgQueryCanceled 는 문장이 시간 상한(statement_timeout)으로 끊긴 SQLSTATE 다.
+const pgQueryCanceled = "57014"
 
 // readBoardAfterAxis 는 선행 축(선행 좌표 → 막히는 카드 · 요약)이다 - readBoardLinks 의 앞 두 저장점.
 func (s *Store) readBoardAfterAxis(aside *Tx, q dbtx, project string, cards []model.Item, scope FamilyScope) (BoardLinks, error) {

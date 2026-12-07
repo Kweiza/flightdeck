@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -195,6 +196,12 @@ func TestLastHumanTurnsPerCardInOneQuery(t *testing.T) {
 		}
 		if _, n := read(nil); n != 0 {
 			t.Fatalf("사람 차례 카드가 없는데 질의 %d 번", n)
+		}
+		// 있는 기록의 빈 시각은 기록 부재(SQL NULL - 위 a 의 동작 · d 의 진입)와 다르다 - 축 오류다(그 카드를 「기록 없음」으로 접지 않는다).
+		pgExec(t, s, `INSERT INTO event (at, project, kind, payload) VALUES ('', 'p', ?, '{"item":"e","tx":"committed"}')`, EventItemHumanAct)
+		err := s.ReadTx(ctx, func(q Reader) error { _, err := readLastHumanTurns(ctx, q, "p", []string{"a", "e"}); return err })
+		if err == nil || !strings.Contains(err.Error(), "시각이 비었다") {
+			t.Fatalf("빈 시각의 동작 기록 = %v - 축 오류여야 한다", err)
 		}
 	})
 }

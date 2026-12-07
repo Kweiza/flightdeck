@@ -185,6 +185,9 @@ type KanbanViewer struct {
 // (갈래 집계 · 낡음 건강 줄)를 더한 것이다. Counts 의 done 은 원장의 닫힌 항목 전체 수다(실은 장 수가 아니다).
 type KanbanView struct {
 	BoardQueryView
+	// Glance 는 거르기 전 카드의 한눈 목록이다(BoardGlance - 내 차례로 걸러도 상태 띠 · 아래 판이 전체를 말한다). 칸반 한 장(board.json)만
+	// 싣는다(boardShape.glance) - 질의 한 장(/ui/query.json)에는 키가 없다.
+	Glance *BoardGlance `json:"glance"`
 	// SubprojectHealth 는 서브 프로젝트 낡음과 그 한 줄이다(정의가 없으면 null - 갈래 거르기 머리의 건강 줄).
 	SubprojectHealth *KanbanHealth `json:"subproject_health"`
 	// Sent 는 보는 계정이 보낸 원장 알림의 전달 집계다(카드 칩 · 머리 한 줄 - kanban_sent.go). 계정 없는 주체 · 못 읽음이면 null 이다.
@@ -204,7 +207,7 @@ func (s *Service) KanbanQuery(ctx context.Context, in BoardQueryInput) (KanbanVi
 		return KanbanView{}, err
 	}
 	project := q.view.Project
-	view := KanbanView{BoardQueryView: q.view}
+	view := KanbanView{BoardQueryView: q.view, Glance: q.glance}
 	view.SubprojectHealth = s.kanbanHealth(ctx, project, q.snap, q.axes.HealthBy, q.d)
 	s.branchCoordinators(ctx, project, q.branchView, q.snap.Sessions, q.accounts, q.d)
 	s.setUnfilled(project, q.owed)

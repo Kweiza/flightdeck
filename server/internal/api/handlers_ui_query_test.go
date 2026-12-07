@@ -145,6 +145,13 @@ func TestUIQueryFiltersMatchTheOldScreen(t *testing.T) {
 		if _, ok := vb["counts"].(map[string]any)[service.CountBlocked]; !ok {
 			t.Errorf("%s: board.json counts 에 %s 가 없다", c.name, service.CountBlocked)
 		}
+		// 한눈(glance)도 칸반 한 장만이다 - query.json 에는 키 자체가 없다(null 이 아니다).
+		if _, ok := vq["glance"]; ok {
+			t.Errorf("%s: query.json 에 glance 키가 실렸다", c.name)
+		}
+		if _, ok := vb["glance"].(map[string]any); !ok {
+			t.Errorf("%s: board.json 의 glance = %v - 한눈 목록이어야 한다", c.name, vb["glance"])
+		}
 		for _, k := range []string{"counts", "labels", "done_read"} {
 			wantQ := all[k]
 			if k == "counts" {

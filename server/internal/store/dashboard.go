@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"time"
@@ -92,8 +93,9 @@ type LastHumanTurn struct {
 // event_human_turn_by_item(증분 023)의 (project, kind, 항목) 범위 끝 한 행씩 읽는다 - 사람 차례 세대(humanTurnEntrySQL ·
 // humanTurnActSQL)와 같은 범위 · 같은 「진입 id 뒤」 규칙을 묶음 한 문장으로 돈다(카드마다 문장이 아니다). 창(humanTurnWindowSQL)으로 읽지
 // 않는 까닭: 마지막 진입이 언제인지 몰라 창의 하한이 없고, 창 문장의 상한은 그 프로젝트 진입 전부를 세어 오래 산 프로젝트에서 축이 실패한다.
-// 두 기록이 다 없는 카드(배포 전 카드 · 보드에서 맡긴 새 일)는 행이 없다.
-const lastHumanTurnsSQL = `SELECT t.item, COALESCE(e.at, ''), COALESCE(a.at, '') FROM unnest(?::text[]) AS t(item)
+// 두 기록이 다 없는 카드(배포 전 카드 · 보드에서 맡긴 새 일)는 행이 없다. 한쪽 기록이 없으면 그 칸은 SQL NULL 이다(기록 부재) - 있는
+// 행의 빈 시각과 가른다(recordTime).
+const lastHumanTurnsSQL = `SELECT t.item, e.at, a.at FROM unnest(?::text[]) AS t(item)
 	LEFT JOIN LATERAL (SELECT id, at FROM event
 		WHERE project = ? AND kind = 'item.human_turn' AND (payload::json ->> 'item') = t.item
 		ORDER BY id DESC LIMIT 1) e ON true
@@ -112,16 +114,17 @@ func readLastHumanTurns(ctx context.Context, q Reader, project string, ids []str
 		args := []any{ids[:n:n], project, project}
 		ids = ids[n:]
 		if err := eachRow(ctx, q, lastHumanTurnsSQL, args, "카드의 마지막 사람 차례 진입 · 동작", func(r *rowSet) error {
-			var item, entry, act string
+			var item string
+			var entry, act sql.NullString
 			if err := r.Scan(&item, &entry, &act); err != nil {
 				return err
 			}
 			var lt LastHumanTurn
 			var err error
-			if lt.Entry, err = parseTime(entry); err != nil {
+			if lt.Entry, err = recordTime(entry); err != nil {
 				return fmt.Errorf("카드 %s 의 사람 차례 진입 시각: %w", clip(item, 64), err)
 			}
-			if lt.Act, err = parseTime(act); err != nil {
+			if lt.Act, err = recordTime(act); err != nil {
 				return fmt.Errorf("카드 %s 의 사람 동작 시각: %w", clip(item, 64), err)
 			}
 			out[item] = lt
@@ -131,6 +134,18 @@ func readLastHumanTurns(ctx context.Context, q Reader, project string, ids []str
 		}
 	}
 	return out, nil
+}
+
+// recordTime 은 LEFT JOIN 한 기록 칸의 시각이다: SQL NULL 은 기록 부재(영 시각), 있는 기록의 빈 시각은 오류다(부재로 접지 않는다 -
+// 그 카드의 순서를 지어 내지 않고 축을 실패시킨다). 순수 함수다.
+func recordTime(ns sql.NullString) (time.Time, error) {
+	if !ns.Valid {
+		return time.Time{}, nil
+	}
+	if ns.String == "" {
+		return time.Time{}, fmt.Errorf("기록이 있는데 시각이 비었다")
+	}
+	return parseTime(ns.String)
 }
 
 // readHumanTurnEntries 는 프로젝트 project 의 기간 [start, end) 안 사람 차례 진입 중 거른 카드(keep)의 것이다(차례 없음). 행이

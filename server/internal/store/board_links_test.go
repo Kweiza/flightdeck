@@ -260,3 +260,79 @@ func TestBoardDependentsBounded(t *testing.T) {
 		}
 	})
 }
+
+// TestLastJudgmentBudget 은 마지막 판단 축의 시간 상한(lastJudgmentBudget · withStatementBudget)을 잰다:
+//
+//   - 판단이 몇만 건 걸린 카드가 상한을 넘으면 그 축만 실패한다(JudgmentErr 가 상한을 말하고 LastJudgments 는 nil) - 스냅숏 · 카드 ·
+//     같은 Tx 의 뒤 축(사람 차례 시각)은 선다.
+//   - 상한은 그 축에만 걸린다: 넘어 되감긴 뒤에도, 넘지 않고 끝난 뒤에도 그 Tx 의 statement_timeout 은 앞 값이다.
+//   - 상한 안이면 같은 판정이다(가장 늦은 판단).
+func TestLastJudgmentBudget(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		seed(t, s, "p")
+		for _, id := range []string{"a", "b"} {
+			if err := s.AddItem(ctx, model.Item{Project: "p", ID: id, Title: id, Body: "본문"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pgExec(t, s, `INSERT INTO judgment(id, project, at, kind, title, body)
+			SELECT 'j' || lpad(i::text, 6, '0'), 'p', to_char(timestamp '2026-01-01' + i * interval '1 second', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+			       CASE WHEN i = 50000 THEN 'blocked' ELSE 'decision' END, 't', repeat('본문', 50)
+			FROM generate_series(1, 50000) i`)
+		pgExec(t, s, `INSERT INTO judgment_link(judgment_id, target_kind, target_id) SELECT 'j' || lpad(i::text, 6, '0'), 'item', 'a' FROM generate_series(1, 50000) i`)
+		pgExec(t, s, `ANALYZE judgment; ANALYZE judgment_link`)
+		axes := BoardAxes{Structure: true, Scope: func(context.Context, ScopeReader, string) (bool, error) { return true, nil }, LastJudgment: true,
+			HumanTurns: true}
+
+		snap, err := s.BoardSnapshot(ctx, "p", 30, axes)
+		mustSnap(t, "상한 안", err)
+		if l := snap.Structure.LastJudgments["a"]; snap.Structure.JudgmentErr != nil || l.ID != "j050000" || l.Kind != model.JudgmentBlocked {
+			t.Fatalf("상한 안 = %+v · %v - 가장 늦은 판단 j050000 이어야 한다", l, snap.Structure.JudgmentErr)
+		}
+
+		defer func(b time.Duration) { lastJudgmentBudget = b }(lastJudgmentBudget)
+		lastJudgmentBudget = time.Millisecond
+		snap, err = s.BoardSnapshot(ctx, "p", 30, axes)
+		mustSnap(t, "상한 넘음", err)
+		if e := snap.Structure.JudgmentErr; e == nil || !strings.Contains(e.Error(), "시간 상한") || snap.Structure.LastJudgments != nil ||
+			snap.Structure.HumanTurnsErr != nil || len(snap.Items) != 2 {
+			t.Fatalf("상한 넘음 = %v · %v · 사람 차례 %v · 카드 %d - 마지막 판단만 상한 실패여야 한다", e, snap.Structure.LastJudgments,
+				snap.Structure.HumanTurnsErr, len(snap.Items))
+		}
+
+		// 상한은 그 축에만 걸리고 되돌아간다(넘어 되감긴 뒤 · 넘지 않고 끝난 뒤 둘 다).
+		show := func(q *txConn) string {
+			t.Helper()
+			var v string
+			if err := q.QueryRowContext(ctx, `SHOW statement_timeout`).Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		if err := s.readTx(ctx, func(q *txConn) error {
+			aside := &Tx{tx: q, ctx: ctx, s: s}
+			before := show(q)
+			aerr, err := s.readAside(aside, "slow", func() error {
+				return withStatementBudget(ctx, q, 20*time.Millisecond, func() error {
+					_, err := q.ExecContext(ctx, `SELECT pg_sleep(0.5)`)
+					return err
+				})
+			})
+			if err != nil || aerr == nil || !strings.Contains(aerr.Error(), "시간 상한") || show(q) != before {
+				t.Errorf("넘은 축 = %v · %v · 뒤 설정 %q - 축 실패이고 설정은 %q 여야 한다", err, aerr, show(q), before)
+			}
+			inside := ""
+			aerr, err = s.readAside(aside, "fast", func() error {
+				return withStatementBudget(ctx, q, 1500*time.Millisecond, func() error { inside = show(q); return nil })
+			})
+			if err != nil || aerr != nil || inside != "1500ms" || show(q) != before {
+				t.Errorf("안 넘은 축 = %v · %v · 안 %q · 뒤 %q - 안은 1500ms, 뒤는 %q 여야 한다", err, aerr, inside, show(q), before)
+			}
+			_, err = q.ExecContext(ctx, `SELECT pg_sleep(0.05)`)
+			return err
+		}); err != nil {
+			t.Fatalf("상한 뒤 문장: %v", err)
+		}
+	})
+}

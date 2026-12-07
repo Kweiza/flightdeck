@@ -412,24 +412,24 @@ func tileQuery(f board.Filter, cols []string) *string {
 	return &q
 }
 
-// dashboardBlockedCards 는 막힌 카드 목록이다(마지막 판단이 늦은 것부터, 같으면 id 순).
+// dashboardBlockedCards 는 막힌 카드 목록이다(마지막 판단이 늦은 것부터, 같으면 id 순 - 앞 dashboardBlockedShown 장과 나머지 수).
 func dashboardBlockedCards(cards []KanbanCard) *DashboardBlocked {
-	lines := blockedLines(cards)
-	out := &DashboardBlocked{Cards: lines[:min(len(lines), dashboardBlockedShown)]}
-	out.More = len(lines) - len(out.Cards)
-	return out
-}
-
-// blockedLines 는 막힌 카드(cardBlocked)의 한 줄이다: 마지막 판단의 시각 · 줄, 그 시각이 늦은 것부터(같으면 id 순 - newestLines). 대시보드의
-// 막힌 카드와 칸반 한눈의 막힘이 이 하나를 쓴다. 순수 함수다.
-func blockedLines(cards []KanbanCard) []BoardCardLine {
-	out := []BoardCardLine{}
+	top := newLineTop(dashboardBlockedShown)
 	for _, c := range cards {
-		if cardBlocked(c) {
-			out = append(out, cardLineOf(c, c.LastJudgment.At, c.LastJudgment.Line))
+		if l, ok := blockedLine(c); ok {
+			top.push(l)
 		}
 	}
-	return newestLines(out)
+	return &DashboardBlocked{Cards: top.lines, More: top.total - len(top.lines)}
+}
+
+// blockedLine 은 막힌 카드(cardBlocked)의 한 줄이다: 마지막 판단의 시각 · 줄. 막히지 않았으면 거짓이다. 대시보드의 막힌 카드와 칸반
+// 한눈의 막힘이 이 하나를 쓴다. 순수 함수다.
+func blockedLine(c KanbanCard) (BoardCardLine, bool) {
+	if !cardBlocked(c) {
+		return BoardCardLine{}, false
+	}
+	return cardLineOf(c, c.LastJudgment.At, c.LastJudgment.Line), true
 }
 
 // cardLineOf 는 카드 c 의 한 줄(시각 at · 줄 line)이다 - 제목은 timelineTitleRunes 에서 자른다. 순수 함수다.
@@ -438,15 +438,34 @@ func cardLineOf(c KanbanCard, at time.Time, line string) BoardCardLine {
 	return BoardCardLine{ID: c.ID, Title: title, Column: c.Column, At: at, Line: line}
 }
 
-// newestLines 는 한 줄들을 시각이 늦은 것부터(같으면 id 순) 늘어놓는다(제자리 정렬 · 그대로 돌려준다).
-func newestLines(ls []BoardCardLine) []BoardCardLine {
-	sort.SliceStable(ls, func(a, b int) bool {
-		if !ls[a].At.Equal(ls[b].At) {
-			return ls[a].At.After(ls[b].At)
-		}
-		return ls[a].ID < ls[b].ID
-	})
-	return ls
+// newerLine 은 한 줄 a 가 b 보다 앞에 서는가다: 시각이 늦은 것부터, 같으면 id 순. 순수 함수다.
+func newerLine(a, b BoardCardLine) bool {
+	if !a.At.Equal(b.At) {
+		return a.At.After(b.At)
+	}
+	return a.ID < b.ID
+}
+
+// lineTop 은 한 줄 목록의 앞 limit 장(newerLine 순)과 넣은 전체 수(total)다. 넣을 때마다 제자리에 끼워 limit 장만 쥔다 - 후보 전부를
+// 쥐고 줄 세우지 않는다. lines 는 비어도 빈 목록이다(JSON []).
+type lineTop struct {
+	limit, total int
+	lines        []BoardCardLine
+}
+
+func newLineTop(limit int) *lineTop { return &lineTop{limit: limit, lines: []BoardCardLine{}} }
+
+// push 는 한 줄 l 을 넣는다.
+func (t *lineTop) push(l BoardCardLine) {
+	t.total++
+	i := sort.Search(len(t.lines), func(i int) bool { return newerLine(l, t.lines[i]) })
+	if i >= t.limit {
+		return
+	}
+	t.lines = slices.Insert(t.lines, i, l)
+	if len(t.lines) > t.limit {
+		t.lines = t.lines[:t.limit]
+	}
 }
 
 // landingDays 는 날마다 랜딩 수다: 거른 카드를 쥔 랜딩 행 하나가 그 닫힌 날에 1(타임라인의 랜딩 점 하나와 같다), 안 쥔 행은 Unmatched.

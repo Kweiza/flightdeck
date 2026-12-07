@@ -251,7 +251,7 @@ func lastEventAt(t *testing.T, st *store.Store, kind, id string) time.Time {
 //     기록 없이 꼬리표만 돌려보낸 카드의 back_at 은 마지막 진입, 진입도 없이 돌아간 것(보드에서 맡긴 새 일)은 생성 시각이다.
 //   - running: 시각은 작업 세션의 마지막 신호 → 선점 시각 → 생성 시각 순으로 대체한다(신호 · 선점 · 생성 시각이 서로 엇갈린 카드 셋).
 //   - 선점됐다가 꼬리표 그대로 풀린 사람 차례 카드: 선점 동안은 진행 중 열이라 turn_at 이 null, 풀리면 선점 전의 그 진입이다.
-//   - 사람 차례 축 · 한눈은 칸반 한 장(board.json)만 읽는다: 질의 한 장(/ui/query.json)은 turn_at · back_at · glance 가 null 이고
+//   - 사람 차례 축 · 한눈은 칸반 한 장(board.json)만 읽는다: 질의 한 장(/ui/query.json)은 turn_at · back_at 이 null 이고 glance ·
 //     counts.blocked 키가 없다.
 func TestKanbanGlanceTimes(t *testing.T) {
 	s, st := newSvc(t)
@@ -361,16 +361,16 @@ func TestKanbanGlanceTimes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := q.Counts[CountBlocked]; ok || q.Glance != nil {
-		t.Errorf("질의 한 장: counts %v · glance %+v - counts.blocked 키 · glance 가 없어야 한다", q.Counts, q.Glance)
+	if _, ok := q.Counts[CountBlocked]; ok {
+		t.Errorf("질의 한 장: counts %v - counts.blocked 키가 없어야 한다", q.Counts)
 	}
 	for _, c := range q.Cards {
 		if c.TurnAt != nil || c.BackAt != nil {
 			t.Errorf("질의 한 장의 %s turn_at = %v · back_at = %v - 칸반만 읽는다", c.ID, c.TurnAt, c.BackAt)
 		}
 	}
-	if raw, _ := json.Marshal(q); !strings.Contains(string(raw), `"glance":null`) {
-		t.Errorf("질의 한 장 응답에 glance 가 null 로 실리지 않았다")
+	if raw, _ := json.Marshal(q); strings.Contains(string(raw), `"glance"`) {
+		t.Errorf("질의 한 장 응답에 glance 키가 실렸다 - 칸반 한 장만 싣는다")
 	}
 
 	// 선점됐다가 꼬리표 그대로 풀린 사람 차례 카드.
@@ -383,5 +383,98 @@ func TestKanbanGlanceTimes(t *testing.T) {
 	}
 	if _, cards := kanban(); cards["cr"].Column != board.ColumnHuman || cards["cr"].TurnAt == nil || !cards["cr"].TurnAt.Equal(crEntry) {
 		t.Errorf("풀린 cr: 열 %s · turn_at %v - 사람 차례 열 · 선점 전 진입 %v", cards["cr"].Column, cards["cr"].TurnAt, crEntry)
+	}
+}
+
+// TestKanbanBackAtAfterMove 는 다른 프로젝트로 옮긴 돌아간 카드의 back_at 이 옮기기 전과 같은지 잰다(store 의 carryHumanTurn). 대상
+// 프로젝트에는 같은 id 로 살다 떠난 옛 카드의 기록(진입 · 동작, 옮긴 카드의 것보다 늦은 시각)이 남아 있다 - 그 시각을 채택하면 안 된다.
+//
+//   - mv: 「했어」로 돌려보낸 카드 - 옛 동작의 시각 그대로(이동 시각이 아니다).
+//   - lb: 동작 없이 꼬리표만 돌려보낸 카드 - 옛 진입 시각.
+//   - nw: 진입 · 동작 없이 돌아간 카드(보드에서 맡긴 새 일) - 생성 시각.
+func TestKanbanBackAtAfterMove(t *testing.T) {
+	s, st := newSvc(t)
+	projectRow(t, st, "p")
+	projectRow(t, st, "q")
+	rawExec(t, st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('alice', 'alice', 'alice', 'member', '2026-01-01T00:00:00.000000Z')`)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	add := func(id string, born time.Time, labels ...string) {
+		t.Helper()
+		if err := st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: "제목 " + id, Body: "요약 " + id, Labels: labels,
+			Assignee: "alice", CreatedAt: born}); err != nil {
+			t.Fatalf("항목 %s: %v", id, err)
+		}
+	}
+	back := func(id string) {
+		t.Helper()
+		if err := st.SetLabels(ctx(), "p", id, []string{judge.StatusHumanDone}, ""); err != nil {
+			t.Fatalf("꼬리표 %s: %v", id, err)
+		}
+	}
+	add("mv", now.Add(-3*time.Hour), judge.StatusHuman)
+	mvAct := recordAct(t, st, "mv")
+	back("mv")
+	add("lb", now.Add(-2*time.Hour), judge.StatusHuman)
+	lbEntry := lastEventAt(t, st, store.EventItemHumanTurn, "lb")
+	back("lb")
+	nwBorn := now.Add(-time.Hour)
+	add("nw", nwBorn, judge.StatusHumanAsk)
+	later := "'" + now.Add(time.Hour).Format("2006-01-02T15:04:05.000000Z") + "'"
+	for _, id := range []string{"mv", "lb", "nw"} { // q 에 같은 id 로 살다 떠난 옛 카드의 기록
+		rawExec(t, st, `INSERT INTO event(at, project, kind, payload) VALUES (`+later+`, 'q', 'item.human_turn', '{"item":"`+id+`","tx":"committed"}')`,
+			`INSERT INTO event(at, project, kind, payload) VALUES (`+later+`, 'q', 'item.human_act', '{"item":"`+id+`","mode":"done","tx":"committed"}')`)
+	}
+	for _, id := range []string{"mv", "lb", "nw"} {
+		if _, err := st.MoveItem(ctx(), store.MoveWrite{Project: "p", ItemID: id, To: "q"}); err != nil {
+			t.Fatalf("옮기기 %s: %v", id, err)
+		}
+	}
+	v, err := s.KanbanQuery(ctx(), BoardQueryInput{Filter: board.Filter{Project: "q"}, Done: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := map[string]KanbanCard{}
+	for _, c := range v.Cards {
+		cards[c.ID] = c
+	}
+	for id, want := range map[string]time.Time{"mv": mvAct, "lb": lbEntry, "nw": nwBorn} {
+		if c, ok := cards[id]; !ok || c.HumanState != board.HumanBack || c.BackAt == nil || !c.BackAt.Equal(want) {
+			t.Errorf("옮긴 %s: 상태 %q · back_at %v - 옮기기 전 값 %v 여야 한다", id, c.HumanState, c.BackAt, want)
+		}
+	}
+	ids := []string{}
+	for _, l := range v.Glance.Answered {
+		ids = append(ids, l.ID)
+	}
+	if want := []string{"lb", "mv", "nw"}; !slices.Equal(ids, want) {
+		t.Errorf("glance.answered = %v - 옮기기 전 시각으로 늦은 것부터 %v", ids, want)
+	}
+}
+
+// TestLineTopKeepsNewestFirst 는 한눈 · 대시보드 막힌 카드의 앞 몇 장(lineTop)이 후보 전부를 줄 세운 앞 몇 장과 같고 수는 전부인지 잰다
+// (시각이 같은 줄은 id 순).
+func TestLineTopKeepsNewestFirst(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	var all []BoardCardLine
+	top := newLineTop(glanceShown)
+	for i := range 40 {
+		l := BoardCardLine{ID: fmt.Sprintf("c%02d", (i*17)%40), At: base.Add(time.Duration((i*7)%13) * time.Minute)}
+		all = append(all, l)
+		top.push(l)
+	}
+	slices.SortStableFunc(all, func(a, b BoardCardLine) int {
+		if newerLine(a, b) {
+			return -1
+		}
+		if newerLine(b, a) {
+			return 1
+		}
+		return 0
+	})
+	if !slices.Equal(top.lines, all[:glanceShown]) || top.total != 40 {
+		t.Fatalf("앞 %d 장 = %+v (수 %d) - %+v (수 40)", glanceShown, top.lines, top.total, all[:glanceShown])
+	}
+	if empty := newLineTop(glanceShown); empty.lines == nil || empty.total != 0 {
+		t.Fatalf("빈 목록 = %#v - 빈 목록(JSON [])이어야 한다", empty.lines)
 	}
 }
