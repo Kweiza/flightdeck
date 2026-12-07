@@ -191,9 +191,9 @@ dialog.lightbox img { display: block; max-width: calc(100vw - 48px); max-height:
 .j, .rev { border-top: 1px solid var(--line); padding: var(--sp-2) 0; }
 .j .jt { font-weight: 600; overflow-wrap: anywhere; }
 .rev { font-size: var(--fs-sub); }
-/* 상세: 작업 중 한 줄(신호 끊김은 막힘 색), 낮춘 단추(.link - 글 링크 꼴), 접힌 덩이(자세히 · 옮기기 · 담당 · 폐기)는 밑줄 요약 */
+/* 상세: 작업 중 한 줄(신호 끊김 · 미확인은 막힘 색), 낮춘 단추(.link - 글 링크 꼴), 접힌 덩이(자세히 · 옮기기 · 담당 · 부모 · 폐기)는 밑줄 요약 */
 #detail .work { font-size: var(--fs-act); color: var(--run); margin: var(--sp-2) 0; }
-#detail .work.bad-text { color: var(--stop); }
+#detail .work.bad-text, #detail .work.unk { color: var(--stop); } /* 신호 끊김 · 신호 미확인은 정상(달리는) 색이 아니다 */
 button.link { background: none; border-color: transparent; color: var(--ink-2); font-weight: 600; text-decoration: underline;
               text-decoration-color: currentColor; text-underline-offset: 4px; padding-left: 0; padding-right: 0; }
 details.fold { margin-top: var(--sp-4); border-top: 1px solid var(--line); padding-top: var(--sp-2); }
@@ -776,14 +776,18 @@ var FDPure = (function () {
   // STALE_SIGNAL 은 작업 중 카드의 신호가 끊겼다고 보는 문턱(초)이다. 작업 세션은 도구를 쓸 때마다 신호를 내므로 30분 조용하면 멈췄을 가능성이 크다.
   var STALE_SIGNAL = 1800;
   // workLine 은 작업 중 카드의 한 줄이다(상세의 행동 묶음 자리): {t, stale}. 신호가 STALE_SIGNAL 넘게 없으면 「신호 끊김 · 40분」(stale),
-  // 아니면 「작업 중 · 신호 3분 전」(띄운 작업자는 「작업자에게 맡김」). 신호 시각이 없으면 머리만. 작업자가 없으면 null.
+  // 아니면 「작업 중 · 신호 3분 전」(띄운 작업자는 「작업자에게 맡김」). 신호 시각이 없거나 못 읽으면 「작업 중 · 신호 미확인」(unk - 정상 색이 아니다:
+  // 신호를 못 본 것은 살아 있다는 뜻이 아니다). 작업자가 없으면 null.
   function workLine(w, now) {
     if (!w) return null;
     var head = w.dispatched ? "작업자에게 맡김" : "작업 중", s = w.signal_at ? (Date.parse(now) - Date.parse(w.signal_at)) / 1000 : NaN;
-    if (!isFinite(s)) return { t: head, stale: false };
-    if (s > STALE_SIGNAL) return { t: "신호 끊김 · " + since(w.signal_at, now), stale: true };
-    return { t: head + " · 신호 " + ago(w.signal_at, now), stale: false };
+    if (!isFinite(s)) return { t: head + " · 신호 " + UNKNOWN, stale: false, unk: true };
+    if (s > STALE_SIGNAL) return { t: "신호 끊김 · " + since(w.signal_at, now), stale: true, unk: false };
+    return { t: head + " · 신호 " + ago(w.signal_at, now), stale: false, unk: false };
   }
+  // turnText 는 보는 사람의 차례 칩 글이다(칸반 카드 · 상세 행동 묶음 머리가 같이 쓴다): 「내 할 일」(담당자가 나인 사람 차례) ·
+  // 「나에게 돌아옴」(내가 만든 카드가 조정자 차례로 돌아왔다) · 빈 글. 판정은 서버(board.MyTurn)다.
+  function turnText(t) { return t === "todo" ? "내 할 일" : t === "back" ? "나에게 돌아옴" : ""; }
 
   // groupCards 는 카드를 열 · 사람 차례 묶음으로 가른다(거르기는 서버가 했다 - boardQuery 의 질의로 board.Filter 가 고른 카드다). mine 이면 열을
   // 보지 않고 내 차례(my_turn)인 것만 남겨 my_turn 으로 가른다 - 판정은 서버가 했다(board.MyTurn, 열과 무관). 그래서 선점돼 진행 중 열에 있는
@@ -2869,7 +2873,7 @@ var FDPure = (function () {
   }
 
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
-           ago: ago, since: since, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
+           ago: ago, since: since, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, turnText: turnText, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
            queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, filterCount: filterCount, statusLine: statusLine,
            withoutExtra: withoutExtra, dropKey: dropKey, clearedFilters: clearedFilters, filterRefused: filterRefused, unfiltered: unfiltered,
            assigneeOptions: assigneeOptions, labelOptions: labelOptions, optionsSig: optionsSig, backoff: backoff, makeRefresher: makeRefresher,
@@ -2962,7 +2966,7 @@ var FDPure = (function () {
             // busy = 쓰기 하나가 나가 있음, confirm = 고르기 확정 줄(그때 본 표지와 함께), drafts · picks = 카드별(P.cardKey) 쓰다 만 댓글 ·
             // 고른 값(옮길 열 · 담당자 - 다시 그려도 되살린다), commentBox = 다시 그려도 붙여 쓰는 댓글 칸, drag = 끌기 시작 때 묶어 둔 카드
             // 표지(P.dragOf), boardStale = 끄는 동안 미룬 칸반 다시 그리기.
-            // folds = 상세의 접힌 덩이(「자세히」 · 「옮기기 · 담당 · 폐기」)를 편 채인지(카드 키|덩이 - 다시 그려도 그대로).
+            // folds = 상세의 접힌 덩이(「자세히」 · 「옮기기 · 담당 · 부모 · 폐기」)를 편 채인지(카드 키|덩이 - 다시 그려도 그대로).
             detail: null, folds: {}, accounts: [], busy: false, confirm: null, drafts: {}, picks: {}, commentBox: null, drag: null, boardStale: false,
             // 진행 화면: page = 칸반 | 진행(주소 page), progress · judgments = 마지막으로 그린 진행 · 판단 목록, jq = 판단 검색어, seqP = 진행 읽기
             // 순번, recover = 펼친 회수 칸(그 대상 · 사유 칸 - 대상은 편 때 묶은 본 상태 그대로 보낸다).
@@ -3231,8 +3235,7 @@ var FDPure = (function () {
       add(b, el("div", "owner-line", "사람: " + c.owner[0] + (c.owner.length > 1 ? " 외 " + (c.owner.length - 1) + "줄" : "")));
     }
     var chips = el("div", "chips");
-    if (c.my_turn === "todo") add(chips, chip("내 할 일", "turn"));
-    if (c.my_turn === "back") add(chips, chip("나에게 돌아옴", "turn"));
+    if (P.turnText(c.my_turn)) add(chips, chip(P.turnText(c.my_turn), "turn"));
     if (c.decision && c.decision.recommended) add(chips, chip("추천: " + c.decision.recommended, "rec"));
     if (c.choices && c.choices.length) add(chips, chip("선택 " + c.choices.length));
     if (c.images && c.images.length) add(chips, chip("그림 " + c.images.length));
@@ -4422,16 +4425,17 @@ var FDPure = (function () {
   }
   // drawDetail 은 상세 한 장이다. 순서는 사람이 이 카드를 연 까닭부터: 제목 → 행동 묶음(#detail-act: 결정 · 선택 · 할 일 · 바로 가기 · 했어 ·
   // 작업 중 한 줄) → 미리보기(#detail-preview) → 첨부 → 본문 → 판단 → 댓글 → 「자세히」(id · 사람 · 갈래 · 가족 · 알림이 갈 칸 · 종료 선언 ·
-  // 닫은 까닭 · 경로 · 커밋 · 판단 표면 · 개정 이력 - 있는 것만) → 「옮기기 · 담당 · 폐기」(드문 쓰기 자리 넷). 빈 절은 그리지 않는다.
+  // 닫은 까닭 · 경로 · 커밋 · 판단 표면 · 개정 이력 - 있는 것만) → 「옮기기 · 담당 · 부모 · 폐기」(드문 쓰기 자리 넷). 빈 절은 그리지 않는다.
   function drawDetail(v) {
     var c = v.card, it = v.item, head = clear($("detail-head")), top = clear($("detail-act")), body = clear($("detail-body")),
         now = v.at || (S.board && S.board.at), key = P.cardKey(v.project, c.id);
     S.placed = {};
     var view = v.view || {};
     add(head, el("h2", "", c.title));
-    add(head, el("div", "sub", [el("span", "", COLS[c.column] || c.column), c.state === "done" || c.state === "dropped" ? el("span", "", STATES[c.state]) : null]));
+    add(head, el("div", "sub", [el("span", "", COLS[c.column] || c.column), c.state === "dropped" ? el("span", "", STATES[c.state]) : null])); // 끝남 열의 끝남은 열 이름이 이미 말한다
 
     var picks = P.choicesOf(c), chosen = view.chosen || (c.decision && c.decision.chosen);
+    if (P.turnText(c.my_turn)) add(top, el("div", "chips", chip(P.turnText(c.my_turn), "turn"))); // 왜 내가 이 카드를 여는가 - 행동 묶음의 머리
     if (c.decision) add(top, section("결정", decisionEl(c.decision, chosen, picks)));
     else if (picks.length) add(top, section("선택", choicesEl(picks, chosen)));
     if (c.owner && c.owner.length) {
@@ -4440,23 +4444,23 @@ var FDPure = (function () {
     var qa = P.quickLinks(c, location.href);
     if (qa.length) add(top, el("div", "quick", [el("span", "sub", "바로 가기")].concat(qa.map(qaEl))));
     var wl = P.workLine(c.people.worker, now);
-    if (wl) add(top, el("div", "work" + (wl.stale ? " bad-text" : ""), wl.t));
+    if (wl) add(top, el("div", "work" + (wl.stale ? " bad-text" : wl.unk ? " unk" : ""), wl.t));
     add(top, slot("act")); // 고르기 · 했어는 열이 아니라 표지로 가린다(선점된 사람 차례 카드도 된다 - canAct)
     drawPreview(v);
 
     if (v.media && v.media.length) add(body, section("첨부 (" + v.media.length + ")", mediaList(v.media)));
     else if (!v.media && failed(v, "attachments")) add(body, section("첨부", el("div", "bad-text", "첨부 참조를 못 읽어 보기를 못 그린다 - 아래 못 읽은 축을 보라.")));
     if (it.Body) add(body, section("본문", md(it.Body)));
-    if (v.judgments.length) add(body, section("판단 (" + v.judgments.length + ")", judgmentsEl(v, now)));
+    if (v.judgments.length) add(body, section("판단 (" + v.judgments.length + ")", cardJudgmentsEl(v, now)));
     add(body, slot("comment"));
     add(body, foldEl("dmore", "자세히", key + "|more", moreEls(v, now)));
-    var acts = foldEl("dacts", "옮기기 · 담당 · 폐기", key + "|acts", [slot("move"), slot("assignee"), slot("parent"), slot("drop")]);
+    var acts = foldEl("dacts", "옮기기 · 담당 · 부모 · 폐기", key + "|acts", [slot("move"), slot("assignee"), slot("parent"), slot("drop")]);
     add(body, acts);
     renderFailures(v.failures, body);
     fillWrites(v);
     acts.hidden = !acts.querySelector("[data-write] > *"); // 쓸 수 있는 것이 하나도 없으면 메뉴째 안 보인다
   }
-  // foldEl 은 상세의 접힌 덩이(「자세히」 · 「옮기기 · 담당 · 폐기」)다. 편 채로 두었으면 다시 그려도(SSE 다시 읽기 · 쓰기 뒤) 편 채다 - 쓰던 사유 칸 ·
+  // foldEl 은 상세의 접힌 덩이(「자세히」 · 「옮기기 · 담당 · 부모 · 폐기」)다. 편 채로 두었으면 다시 그려도(SSE 다시 읽기 · 쓰기 뒤) 편 채다 - 쓰던 사유 칸 ·
   // 고른 값이 접힌 덩이 안에 갇히지 않는다.
   function foldEl(cls, title, k, kids) {
     var d = el("details", "fold " + cls, el("summary", "", title));
@@ -4465,14 +4469,14 @@ var FDPure = (function () {
     d.addEventListener("toggle", function () { S.folds[k] = d.open; });
     return d;
   }
-  // judgmentsEl 은 판단 목록이다: 머리는 「결정 · 3분 전 · 쓴 사람」(종류 한국어 P.kindText, 쓴 사람은 알 때만). 표면은 「자세히」에.
-  function judgmentsEl(v, now) {
+  // cardJudgmentsEl 은 상세의 판단 목록이다(운영 「판단」 화면의 judgmentsEl 과 다른 것 - 이름이 겹치면 뒤의 것이 앞의 것을 덮는다): 머리는 「결정 · 3분 전 · 쓴 사람」(종류 한국어 P.kindText, 쓴 사람을 모르면 「미확인」 - 안 보임은 없음이 아니다). 표면은 「자세히」에.
+  function cardJudgmentsEl(v, now) {
     var js = el("div");
     v.judgments.forEach(function (j) {
       var je = el("div", "j" + (S.focusJ && j.ID === S.focusJ ? " focus" : ""), [
         el("div", "jt", j.Title || "(제목 없음)"),
         el("div", "sub", [el("span", "", P.kindText(j.Kind)), el("span", "", P.ago(j.At, now) || fmtAt(j.At)),
-          j.author ? el("span", "", P.personLabel(j.author)) : null, j.act ? chip("보드 " + j.act, "turn") : null]),
+          el("span", "", j.author ? P.personLabel(j.author) : unknown()), j.act ? chip("보드 " + j.act, "turn") : null]),
         j.Body ? md(j.Body) : null,
         j.media && j.media.length ? mediaList(j.media) : null
       ]);
@@ -5478,7 +5482,7 @@ var FDPure = (function () {
       if (name === "choose" && w.choose) add(s, chooseEl(v, s.getAttribute("data-choice")));
       if (name === "comment" && w.comment) add(s, commentEl(v));
       if (name === "parent" && w.parent) add(s, parentEl(v));
-      if (name === "drop" && w.drop) add(s, [el("h3", "sec", "폐기"), recoverEl(P.dropTarget(v), "폐기", "이 카드를 버린다")]);
+      if (name === "drop" && w.drop) add(s, [el("h3", "sec", "폐기"), recoverEl(P.dropTarget(v), "폐기", "이 카드를 버린다" + (v.claim ? " - 살아 있는 선점도 함께 닫는다" : ""))]);
     });
   }
   // actEl 은 행동 묶음의 단추 줄이다: 했어 · 댓글 쓰기(아래 댓글 칸으로). 강조 단추는 하나 - 사람: 카드면 했어가 강조, 결정 · 선택 카드는 고르기가

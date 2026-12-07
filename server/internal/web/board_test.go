@@ -535,14 +535,17 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 
 // TestBoardDetailOrder 는 상세 한 장의 순서를 drawDetail 몸의 호출 자리 글로 잰다: 행동 묶음(#detail-act - 결정 · 선택 · 할 일 · 작업 중 한 줄 ·
 // slot("act"))이 본문보다 앞이고, 「자세히」 덩이가 댓글 뒤이며, 드문 쓰기 자리 넷(옮기기 · 담당 · 부모 · 폐기)은 「자세히」 뒤 접힌 덩이 하나 안이다.
-// 행동 묶음 자리는 문서에서도 미리보기보다 앞이다. 빈 절 · 해명 문장은 다시 들어오지 않는다.
+// 행동 묶음 자리는 문서에서도 미리보기보다 앞이다. 빈 절 · 해명 문장은 다시 들어오지 않는다. 쓰기 자리 찾기 · 메뉴 숨김 · 편 상태 · 「못 읽음」 줄 ·
+// 단추 동작은 호출 자리 글로 못박는다.
 func TestBoardDetailOrder(t *testing.T) {
 	doc := getBoard(t).Body.String()
 	script := scriptOf(t, doc)
 	body := fnBody(t, script, "drawDetail")
-	order := []string{`clear($("detail-act"))`, `add(top, section("결정"`, `P.workLine(c.people.worker, now)`, `add(top, slot("act"))`,
-		`add(body, section("본문"`, `add(body, section("판단 ("`, `add(body, slot("comment"))`, `add(body, foldEl("dmore", "자세히"`,
-		`foldEl("dacts", "옮기기 · 담당 · 폐기", key + "|acts", [slot("move"), slot("assignee"), slot("parent"), slot("drop")])`, "fillWrites(v);"}
+	order := []string{`clear($("detail-act"))`, `add(top, el("div", "chips", chip(P.turnText(c.my_turn), "turn")))`, `add(top, section("결정"`,
+		`P.workLine(c.people.worker, now)`, `add(top, el("div", "work" + (wl.stale ? " bad-text" : wl.unk ? " unk" : ""), wl.t))`, `add(top, slot("act"))`,
+		`add(body, section("본문"`, `add(body, section("판단 (" + v.judgments.length + ")", cardJudgmentsEl(v, now)))`, `add(body, slot("comment"))`, `add(body, foldEl("dmore", "자세히"`,
+		`foldEl("dacts", "옮기기 · 담당 · 부모 · 폐기", key + "|acts", [slot("move"), slot("assignee"), slot("parent"), slot("drop")])`, "fillWrites(v);",
+		`acts.hidden = !acts.querySelector("[data-write] > *");`}
 	last := -1
 	for _, m := range order {
 		k := strings.Index(body, m)
@@ -568,6 +571,42 @@ func TestBoardDetailOrder(t *testing.T) {
 	}
 	if a := fnBody(t, script, "actEl"); !strings.Contains(a, `picking ? wbtn("고르지 않고 돌려보내기"`) || !strings.Contains(a, `c.owner && c.owner.length ? "primary" : ""`) {
 		t.Error("결정 · 선택 카드의 했어를 낮추고 사람: 카드에서만 강조하는 자리가 없다")
+	}
+	// 호출 자리 글로 못박는 동작들 - 한 글자라도 바뀌면(자리 되돌리기 · 숨김 고정 · 편 상태 버리기 · 못 읽음 줄 지우기 · 단추 동작 바꾸기) 빨갛다.
+	sites := []struct{ fn, want, why string }{
+		{"fillWrites", `$("detail").querySelectorAll("[data-write]")`, "쓰기 자리를 상세 전체에서 찾지 않는다 - 행동 묶음(#detail-act)의 고르기 · 했어가 빈다"},
+		{"fillWrites", `recoverEl(P.dropTarget(v), "폐기", "이 카드를 버린다" + (v.claim ? " - 살아 있는 선점도 함께 닫는다" : ""))`, "폐기 확정 줄이 선점이 있을 때 함께 닫힌다고 말하지 않는다"},
+		{"foldEl", `d.open = !!S.folds[k];`, "접힌 덩이가 다시 그릴 때 편 상태를 되살리지 않는다"},
+		{"foldEl", `d.addEventListener("toggle", function () { S.folds[k] = d.open; });`, "접힌 덩이의 편 상태를 적어 두지 않는다"},
+		{"moreEls", `} else if (!sp && failed(v, "subproject")) out.push(section("갈래", unread("갈래")));`, "「자세히」가 못 읽은 갈래를 말하지 않는다"},
+		{"moreEls", `var decl = P.closeDeclText(c.close_declared, now);`, "「자세히」가 종료 선언 글(못 읽음 포함)을 P.closeDeclText 로 짓지 않는다"},
+		{"moreEls", `if (decl) out.push(section("종료 선언", el("div", "warn", decl)));`, "「자세히」가 종료 선언(못 읽음 포함)을 그리지 않는다"},
+		{"closeDeclText", `if (!d) return "종료 선언 " + UNKNOWN + "(못 읽음)";`, "못 읽은 종료 선언이 빈 글(없음)로 빠진다"},
+		{"familyEl", `if (!f) return unread("가족");`, "못 읽은 가족이 「못 읽음」 줄 없이 빠진다"},
+		{"actEl", `wbtn("고르지 않고 돌려보내기", function () { act(v, "done", {}, "고르지 않고 돌려보냈다 - 조정자 차례로 돌아갔다."); }, "link")`, "낮춘 돌려보내기 단추가 했어(done)를 보내지 않는다"},
+		{"actEl", `wbtn("했어", function () { act(v, "done", {}, "했어를 남겼다 - 조정자 차례로 돌아갔다."); }`, "했어 단추가 done 을 보내지 않는다"},
+		{"actEl", `btn("link", "댓글 쓰기", function () { if (S.commentBox) { S.commentBox.ta.scrollIntoView({ block: "center" }); S.commentBox.ta.focus(); } })`, "댓글 쓰기가 댓글 칸으로 초점을 옮기지 않는다"},
+		{"cardJudgmentsEl", `el("span", "", j.author ? P.personLabel(j.author) : unknown())`, "판단 쓴 사람을 모를 때 「미확인」이 아니라 아무것도 안 그린다"},
+		{"drawDetail", `el("span", "", COLS[c.column] || c.column), c.state === "dropped" ? el("span", "", STATES[c.state]) : null]));`, "끝난 카드 머리의 상태 글이 버림일 때만이 아니다(「끝남 끝남」)"},
+	}
+	for _, x := range sites {
+		if !strings.Contains(fnBody(t, script, x.fn), x.want) {
+			t.Errorf("%s: %s (%s 가 없다)", x.fn, x.why, x.want)
+		}
+	}
+	// 한 스크립트 안 같은 이름 함수 둘은 뒤의 것이 앞의 것을 말없이 덮는다(상세의 판단 목록이 운영 「판단」 화면의 judgmentsEl 을 덮은 적이 있다).
+	seen := map[string]bool{}
+	for _, m := range regexp.MustCompile(`\n  function ([A-Za-z0-9_$]+)\(`).FindAllStringSubmatch(script, -1) {
+		if seen[m[1]] {
+			t.Errorf("스크립트에 함수 %s 가 둘이다 - 뒤의 것이 앞의 것을 덮는다", m[1])
+		}
+		seen[m[1]] = true
+	}
+	if len(seen) < 100 {
+		t.Errorf("함수 머리를 %d 개만 찾았다 - 찾는 꼴이 어긋났다", len(seen))
+	}
+	if strings.Count(body, "fillWrites(v);") != 1 || strings.Count(body, "acts.hidden") != 1 {
+		t.Error("drawDetail 이 쓰기 자리를 한 번 채운 뒤 그 결과로만 메뉴를 숨겨야 한다")
 	}
 	for _, gone := range []string{"부모도 자식도 없다", "고친 적이 없다", `"판단이 없다."`, "본문이 없다.", "끝남은 조정자가", "본 부모 · 본 개정을 함께 보낸다",
 		"사람이 할 일 (사람:)", "열린 · 선점 카드를 버린다", "없다 - 닫으려다", `id="detail-status"`, "선점이 없어 status:running", "structSections"} {

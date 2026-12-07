@@ -700,7 +700,8 @@ var jsCatalog = [][2]string{
 	{"번 - ", "x - retrying in "},
 	{"초 뒤 다시", " s"},
 	// 카드 상세의 접힌 덩이 · 행동 묶음 단추(board-rd-04) - 글 하나가 곧 단추 · 요약이다.
-	{"옮기기 · 담당 · 폐기", "Move · assign · drop"},
+	{"옮기기 · 담당 · 부모 · 폐기", "Move · assign · parent · drop"},
+	{" - 살아 있는 선점도 함께 닫는다", " - also closes the live claim"},
 	{"고르지 않고 돌려보내기", "Send back without choosing"},
 	{"이 카드를 버린다", "Drops this card"},
 	{"댓글 쓰기", "Write a comment"},
