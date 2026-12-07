@@ -672,6 +672,14 @@ var catalog = [][2]string{
 	{"기기 승인", "Approve a device"},
 	{"관리", "Admin"},
 	{"칸반", "Board"},
+	// 보드 머리 · 도구 줄의 메뉴 이름(board-rd-02) - 낱말이라 맨 끝이다. 「결정 기록」은 「보기」 · 「기록」 조각보다 앞이다.
+	{"카드 찾기", "Find cards"},
+	{"결정 기록", "Decision log"},
+	{"운영 · ", "Ops · "},
+	{"운영", "Ops"},
+	{"계정", "Account"},
+	{"거르기", "Filter"},
+	{"보기", "View"},
 	// 로그인 화면의 낱말 둘 — 맨 끝이어야 한다(위 머리말).
 	{"토큰", "Token"},
 	{"들어간다", "Sign in"},
@@ -686,4 +694,10 @@ var jsCatalog = [][2]string{
 	{"자동 갱신 실패 — 표시된 데이터가 낡았을 수 있다. 연결·로그인을 확인하라. ", "Auto-refresh failed — the data shown may be stale. Check the connection and login. Retrying in "},
 	{"초 뒤 다시 시도한다.", " s."},
 	{"이 브라우저는 제자리 데이터 갱신을 지원하지 않는다 — 정적 화면을 그대로 둔다.", "This browser cannot refresh data in place — keeping the static page."},
+	// 보드 머리의 상태 글(P.statusLine) - 끊김 · 실패일 때만 보인다.
+	{"실시간 끊김 - ", "Live updates lost - "},
+	{"초마다 다시 읽는다", " s polling"},
+	{"읽기 실패 ", "Read failed "},
+	{"번 - ", "x - retrying in "},
+	{"초 뒤 다시", " s"},
 }

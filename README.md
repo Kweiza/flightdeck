@@ -28,7 +28,7 @@ The same board is also served at the server address <http://localhost:7420> as t
 
 ![flightdeck dashboard](docs/images/dashboard.png)
 
-<sub>The old dashboard page, captured from a demo server loaded with synthetic data (`my-app`). The server board's 「진행」 (progress) page now shows the same sections (claimed work · lanes · blocks · judgments).</sub>
+<sub>The old dashboard page, captured from a demo server loaded with synthetic data (`my-app`). The 「진행」 (progress) page in the server board's 「운영」 (ops) menu now shows the same sections (claimed work · lanes · blocks · judgments).</sub>
 
 > **flightdeck speaks Korean by default. Set `FD_LANG=en` for English.** The board (`fd status`),
 > pick/land replies and overlap prescriptions then come out in English; lines the translation table
@@ -503,7 +503,7 @@ of the MCP instructions. Install, configuration and the full convention: [board/
 browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card carries its author and
 assignee, and a running card also carries the working account · device · branch · signal age. A field the ledger does not have is
 shown as 「미확인」 (unknown). The first screen is "my turn" (human-turn cards assigned to you - claimed running ones too - and cards
-you created that came back) and widens with 「전체 보기」 (show all) or `?view=all`. Clicking a card opens its body, decision bundle, full
+you created that came back) and widens with 「전체」 (all) in the 「보기」 (view) menu or `?view=all`. Clicking a card opens its body, decision bundle, full
 judgments and revision history. You can act right there: pick an option (with one more confirm - also on a card that has only a
 `선택:` line and no decision bundle), press 「했어」 (done), comment (⌘/Ctrl+Enter), move a card between columns (drag on the kanban or
 the detail menu; done is closed by the coordinator), change the assignee, and hand work to the coordinating session with 「새 카드」
@@ -523,7 +523,16 @@ syllables, Latin and punctuation; it is embedded in the binary and served only b
 server). Characters outside the subset fall back to the system Korean font. The licence sits next to the font at
 `server/internal/web/assets/board/font/OFL.txt`.
 
-「진행」 (progress, `?page=progress`) in the header shows who is doing what: this project's coordinating session (the session that
+The header is one row: project · three page tabs (칸반 kanban · 표 table · 대시보드 dashboard) · 「카드 찾기」 (find cards) · 「새 카드」 (new
+card) · 「운영」 (ops) · 「계정」 (account). The ops menu holds the timeline · progress · decision log · branches pages and project pin ·
+archive (admins only); the account menu holds the viewer · device approval · admin · log out. On an ops page the menu name shows that page,
+as in 「운영 · 진행」. Above the kanban, table, timeline and dashboard a tool row has the 「보기」 (view) menu, named after the current tab
+(view tabs · save view · manage tabs), and the 「거르기」 (filter) menu, with the number of active filters (label · branch · assignee · column
+grouping · address filter chips). Only one menu is open at a time, and Esc or a click outside closes it. The refresh status shows in the
+header as a red line only when a read fails or live updates are lost. At phone width the header takes two rows (project · new card · ops ·
+account / the three tabs · find cards).
+
+「진행」 (progress, `?page=progress`) in the ops menu shows who is doing what: this project's coordinating session (the session that
 receives cards), people → sessions → the cards each session holds · the worker cards it dispatched (state · device · activity ·
 age of each signal kind · branch · latest judgment - a worker that dispatched its own workers carries them underneath), every live claim
 (outside the window too - with finish declarations that rolled back; the declarations also stay on the kanban card and the card detail, so
@@ -535,7 +544,7 @@ arrived stays in the header notice line, where 「결과 확인」 (check result
 twice, even after a reload removed the row. A project named in the address that does not exist is not swapped for another one; the
 screen says it cannot be found. The old address `/dashboard` forwards to this page.
 
-「결정」 (decisions, `?page=decisions`) in the header lists the chosen project's decisions (`kind=decision` judgments), newest first, 30 at a
+「결정 기록」 (decision log, `?page=decisions`) in the ops menu lists the chosen project's decisions (`kind=decision` judgments), newest first, 30 at a
 time. Filter by search text (fragments of title · body, all of them - closest first when present) · card id · author (an account, or
 「계정 없음」 - no account) · period (two dates, end date included); the filters stay in the address. Each row carries the author · the
 surface · for a superseded decision the id of the judgment that superseded it · the linked cards (click to open the detail), and the body
@@ -545,7 +554,7 @@ gives way to a hint to narrow the filters. When calling the data route (`GET /ui
 instants (fractions down to microseconds), and the `+` of a time-zone offset must be sent as `%2B` (sent as is, it becomes a space and the
 answer is 400 `bad_period`).
 
-For a project with subprojects (`fd project sub`) the kanban header gains a branch filter (all branches · project share · each subproject ·
+For a project with subprojects (`fd project sub`) the 「거르기」 (filter) menu gains a branch filter (all branches · project share · each subproject ·
 each member, with open card counts) and a branch row: the one-line subproject staleness (the same words as `fd doctor`), shadowed
 definitions · cards pinned to a deleted name, and each branch's coordinator session (the session that receives that branch's notices - and
 where they escalate when there is none; branches that reach the same session share one group). Card heads carry branch chips (pinned · spanning · pinned to a deleted name) and family chips
@@ -560,8 +569,8 @@ candidates). If someone changed the parent or the body in the meantime, it does 
 The kanban's search · label · branch · assignee (all · me · none · each account) · my-turn filters run on the server - the kanban read
 (`GET /ui/board.json`) takes filter keys (`branch` · `column` · `assignee` · `author` · `worker` · `machine` · `label` · `parent` · `from` ·
 `to` · `q` · `turn`), and an unknown key is a 400. Put filter keys in the address (`?assignee=@me&label=bug`) and the kanban opens filtered.
-Keys the header controls do not have, or a key given more than once, show above the kanban as "주소 거르기: key=value [끄기]" chips with a
-[거르기 지우기] button, and a malformed value shows the server's refusal and [거르기 지우기] in place of the kanban. Labels and machine names
+Keys the filter controls do not have, or a key given more than once, show in the filter menu as "주소 거르기: key=value [끄기]" chips with a
+[거르기 지우기] button, and a malformed value shows the server's refusal and [거르기 지우기] in place of the kanban (the filter menu opens by itself). Labels and machine names
 match the ledger text as is (an `@ops` label can be picked too), tabs and newlines in the search turn into spaces, and one value is at
 most 200 bytes. After a filter change, a late answer to the previous query is not drawn.
 `GET /ui/query.json` returns the same filtered set without the kanban header, and the saved-view routes (`GET /ui/views.json` ·
@@ -578,7 +587,7 @@ apart and always sort and group last. The parent cell, a parent group's head and
 or a count, never a title. Clicking a row opens the card detail. On a phone-width screen the table folds into a card list. Columns, sort and
 grouping stay in the address (`col` · `sort` · `group`).
 
-「타임라인」 (timeline, `?page=timeline`) in the header lays the same filtered cards' activity in a period on a time axis: the spans in
+「타임라인」 (timeline, `?page=timeline`) in the ops menu lays the same filtered cards' activity in a period on a time axis: the spans in
 which a session held a card (bars - the right edge is dashed when the span was not closed by the window's end; in a live window that
 means it is still held), judgments, what people did on the screen (고름 choose · 했어 done · 옮김 move · 댓글 comment) and landings that
 finished ok (points). Rows are cards, sessions or people (switching rows does not read
@@ -608,7 +617,7 @@ filters from the kanban, the table or the timeline). The same read as JSON is
 `GET /ui/stats.json?project=<project>&days=14&tz=America/New_York` (the kanban's filter keys, days `days` and time zone `tz`). Details are in
 DESIGN "서버 보드", "대시보드".
 
-The tab bar above the kanban, the table and the timeline holds 「내 차례」 (my turn, the first tab) · 「전체」 (all) · saved views · 「보기 저장」 (save
+The tab bar in the 「보기」 (view) menu above the kanban, the table, the timeline and the dashboard holds 「내 차례」 (my turn, the first tab) · 「전체」 (all) · saved views · 「보기 저장」 (save
 view) · 「탭 관리」 (manage tabs). Save the current screen under a name as just for you or shared (everyone who sees the project); a tab
 brings back its filters · page · columns · sort · grouping. Change something on a tab and 「바뀜」 (changed) appears with 「되돌리기」 (revert)
 and 「이 보기에 저장」 (save into this view). 「이 보기에 저장」 overwrites only the settings you changed on this screen and keeps the rest
@@ -619,7 +628,7 @@ overwriting. If the tab positions changed in the meantime, the screen reads the 
 the timeline holds only the filter and opens as a timeline (rows and period live only in the address, so zooming and moving do not
 mark it 「바뀜」). Details are in DESIGN "서버 보드", "표 보기 · 보기 탭 줄" and "타임라인".
 
-「갈래」 (branches, `?page=subprojects`) in the header is where you view and edit the subproject definitions. The 「갈래 관리」 (manage
+「갈래」 (branches, `?page=subprojects`) in the ops menu is where you view and edit the subproject definitions. The 「갈래 관리」 (manage
 branches) link in the project table of the admin page (`/admin`) leads here too (`/projects/<project>/subprojects`). Each subproject shows
 its scope · open card count (pinned count) · coordinator session · its own staleness; members and the project share show their open count and
 coordinator session (the roster is the committed file, so it cannot be edited here). [서브 프로젝트 더하기] (add) · [범위 고치기] (edit the

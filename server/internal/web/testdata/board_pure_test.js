@@ -225,6 +225,24 @@ test("주소 거르기 칩: 키=값 글, [끄기]는 그 칩만, 머리 칸을 �
   assert.deepEqual(extra, [["column", "done"], ["label", "a"], ["label", "b"]]); // 새 목록이다(고치지 않는다)
 });
 
+test("filterCount 는 거르기 메뉴에 접힌 켜진 거르기 수다 - 꼬리표 · 갈래 · 담당자 칸과 주소 칩만, 찾기 · 내 차례 · 묶기는 안 센다", () => {
+  const off = { q: "", label: "", branch: "", assignee: "", extra: [], mine: false, group: "" };
+  assert.equal(P.filterCount(off), 0);
+  assert.equal(P.filterCount({ ...off, extra: null }), 0);
+  assert.equal(P.filterCount({ ...off, label: "ui" }), 1);
+  assert.equal(P.filterCount({ ...off, branch: "b1", assignee: "kim" }), 2);
+  assert.equal(P.filterCount({ ...off, label: "ui", extra: [["column", "done"], ["label", "a"]] }), 3);
+  assert.equal(P.filterCount({ ...off, q: "찾기", mine: true, group: "parent" }), 0);
+  assert.equal(P.filterCount(P.clearedFilters()), 0);
+});
+
+test("statusLine 은 잘 돌면 빈 글, 읽기 실패 · 실시간 끊김일 때만 한 줄이다", () => {
+  for (const sse of ["open", "none", "connecting"]) assert.equal(P.statusLine({ sse, fails: 0, next: 30000 }), "", sse);
+  assert.equal(P.statusLine({ sse: "closed", fails: 0, next: 30000 }), "실시간 끊김 - 30초마다 다시 읽는다");
+  assert.equal(P.statusLine({ sse: "open", fails: 2, next: 60000 }), "읽기 실패 2번 - 60초 뒤 다시");
+  assert.equal(P.statusLine({ sse: "closed", fails: 1, next: 4500 }), "읽기 실패 1번 - 5초 뒤 다시"); // 실패가 끊김보다 앞이다
+});
+
 test("filterRefused 는 칸반 읽기의 거르기 400 만 고른다", () => {
   for (const code of ["bad_filter", "filter_unknown_key", "filter_needs_account", "bad_query"]) {
     assert.equal(P.filterRefused({ status: 400, body: { error: { code } } }), true, code);

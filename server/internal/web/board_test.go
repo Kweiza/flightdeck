@@ -284,7 +284,7 @@ var boardChecklistFourth = []boardRow{
 	{"부모로 묶기 · 떼기(본 부모 · 본 개정, 409 면 다시 읽기)", []string{`slot("parent")`, `"이 카드를 아래로 묶기"`, `"부모에서 떼기"`, `"ui/parent"`,
 		"parentBody", "parentChoices", "candSource", "loadCands", `"후보 읽기"`, "expected_parent", "parent_mismatch", "rev_mismatch"},
 		[]string{"Parent", "rev", "after", "flattened_from", "unchanged", "item"}},
-	{"폰 너비(머리 거르기 반씩 · 칩 줄바꿈)", []string{"header.top select.kanban-only { flex: 1 1 40%; min-width: 0; }", ".chip { white-space: normal;"}, nil},
+	{"폰 너비(거르기 메뉴 칸 한 줄씩 · 칩 줄바꿈)", []string{"#filter-menu select { width: 100%; }", ".chip { white-space: normal;"}, nil},
 }
 
 // boardChecklistFifth 는 점검표의 5차(갈래 관리 화면) 몫이다. 열린 수 · 낡음 · 조정 세션 · 이력은 서버가 판정해 싣고 화면은 이름으로 맞대
@@ -425,6 +425,62 @@ var boardChecklistAttach = []boardRow{
 }
 
 func TestBoardChecklistAttachPass(t *testing.T) { checkBoardRows(t, boardChecklistAttach) }
+
+// boardChecklistRedesign 은 점검표의 9차(출발표 다시 짓기) 몫이다. 머리 한 줄 · 메뉴 넷(운영 · 계정 · 보기 · 거르기) · 끊김만 보이는 상태 글 ·
+// 폰 머리 두 줄.
+var boardChecklistRedesign = []boardRow{
+	{"머리 한 줄 · 메뉴 넷", []string{`id="ops-menu"`, `id="account-menu"`, `id="filter-menu"`, `id="view-menu"`, `placeholder="카드 찾기"`,
+		`<h1 class="vh">`, "function wireMenus()", "closeMenus("}, nil},
+	{"접힌 메뉴의 요약 글(지금 보기 · 켜진 거르기 수 · 운영 화면 이름)", []string{"P.filterCount(S)", `"운영 · " + opsName`, `id="view-name"`}, nil},
+	{"상태 글은 끊김 · 실패만", []string{"P.statusLine(s)", "#status:empty { display: none; }"}, nil},
+	{"폰 머리 두 줄", []string{`header.top::after { content: ""; flex: 1 1 100%; order: 4; }`}, nil},
+}
+
+func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardChecklistRedesign) }
+
+// TestBoardMenusHoldTheirEntries 는 메뉴로 옮긴 진입로가 그 메뉴 덩이 안에 모두 있는지 잰다(문서를 <details id="…"> … </details> 로 잘라 찾는다):
+// 운영 화면 넷의 data-page 와 핀 · 보관 쓰기 자리, 계정 링크 · 로그아웃, 보기 탭 · 보기 칸, 거르기 칸 넷 · 주소 거르기 줄. 머리 탭은 셋뿐이다 -
+// 운영 화면 진입로가 메뉴 밖에서 사라지거나 머리로 새지 않게.
+func TestBoardMenusHoldTheirEntries(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	menu := func(id string) string {
+		i := strings.Index(doc, `<details id="`+id+`"`)
+		if i < 0 {
+			t.Fatalf("메뉴 %s 가 없다", id)
+		}
+		j := strings.Index(doc[i:], "</details>")
+		if j < 0 {
+			t.Fatalf("메뉴 %s 가 안 닫혔다", id)
+		}
+		return doc[i : i+j]
+	}
+	want := map[string][]string{
+		"ops-menu":     {`data-page="timeline"`, `data-page="progress"`, `data-page="decisions"`, `data-page="subprojects"`, `data-write="project-view"`},
+		"account-menu": {`id="viewer"`, `href="device"`, `href="admin"`, `action="logout"`},
+		"view-menu":    {`id="tabs"`, `id="mine"`, `id="tablist"`, `id="tab-panel"`},
+		"filter-menu":  {`id="label"`, `id="branch"`, `id="assignee"`, `id="group"`, `id="filterbar"`},
+	}
+	for id, marks := range want {
+		m := menu(id)
+		for _, w := range marks {
+			if !strings.Contains(m, w) {
+				t.Errorf("메뉴 %s 안에 %s 가 없다", id, w)
+			}
+		}
+	}
+	pages := regexp.MustCompile(`(?s)<span class="pages"[^>]*>(.*?)</span>`).FindStringSubmatch(doc)
+	if pages == nil {
+		t.Fatal("머리 탭(.pages)이 없다")
+	}
+	got := regexp.MustCompile(`data-page="(\w+)"`).FindAllStringSubmatch(pages[1], -1)
+	var names []string
+	for _, g := range got {
+		names = append(names, g[1])
+	}
+	if strings.Join(names, ",") != "kanban,table,dashboard" {
+		t.Errorf("머리 탭 = %v, 바라는 것 칸반 · 표 · 대시보드 셋", names)
+	}
+}
 
 // TestBoardChartAxesAreTheStoreAxes 는 보드 스크립트의 CHART_AXES(차트마다 재료 축 이름 - 못 읽은 차트의 까닭 줄을 고른다)가 서버의 축 이름
 // 상수와 같은지 잰다(이름이 갈리면 「미확인」 차트에 까닭이 조용히 빠진다).
