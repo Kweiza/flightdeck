@@ -438,6 +438,24 @@ var boardChecklistRedesign = []boardRow{
 
 func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardChecklistRedesign) }
 
+// boardChecklistGlance 는 9차의 한눈 몫이다: 기다림(사람 차례 진입 시각) · 막힘 · 하는 중 · 방금 반영을 거르기 전 카드에서 서버가 싣는다
+// (service.BoardGlance · KanbanCard 의 turn_at · blocked · counts.blocked). 화면(상태 띠 · 내 차례 행 · 아래 판)은 아직 이 칸을 안 읽는다 -
+// 그 화면이 들어오면 표지를 더하고 이 행을 checkBoardRows 로 옮긴다. 그때까지는 서버 응답의 칸만 잰다.
+var boardChecklistGlance = []boardRow{
+	{"한눈: 기다림 · 막힘 · 하는 중 · 방금 반영", nil, []string{"turn_at", "blocked", "glance", "running", "answered"}},
+}
+
+func TestBoardChecklistGlanceKeys(t *testing.T) {
+	keys := boardJSONKeys(t)
+	for _, row := range boardChecklistGlance {
+		for _, f := range row.fields {
+			if !keys[f] {
+				t.Errorf("[%s] 서버 응답에 칸 %q 가 없다", row.row, f)
+			}
+		}
+	}
+}
+
 // fnBody 는 보드 스크립트의 바깥 함수(두 칸 들여쓴 function name(…) { … }) 몸이다 - 표지를 함수 선언이 아니라 그 함수 안의 호출 자리 글로
 // 재려고 쓴다(선언만 남고 호출이 빠진 배선이 초록이지 않게).
 func fnBody(t *testing.T, script, name string) string {
@@ -834,6 +852,7 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	p := &board.Person{ID: "a", Login: "a", Name: "A", Disabled: true}
 	brief := &model.ItemBrief{ItemRef: model.ItemRef{Project: "p", Item: "par"}, Title: "t", State: model.ItemOpen}
+	yes := true
 	card := service.KanbanCard{
 		Card: board.Card{ID: "x", Decision: &board.Decision{Options: []board.Option{{Name: "A"}}, Judges: []board.Judge{{Who: "w"}}},
 			ClosedAt: &at, Directives: board.Directives{Commits: []board.Commit{{SHA: "abc"}}}},
@@ -845,7 +864,9 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 			OutOfScope: true}, {Job: "j"}, {SHA: "abc"}},
 		Blocks:       &service.KanbanBlocks{Items: []model.ItemBrief{*brief}, Total: 2, Hidden: 1},
 		LastJudgment: &service.KanbanJudgmentLine{ID: "j", Kind: model.JudgmentHandoff, Line: "l", At: at},
+		Blocked:      &yes, TurnAt: &at,
 	}
+	line := []service.BoardCardLine{{ID: "x", Title: "t", Column: board.ColumnRunning, At: at, Line: "l"}}
 	media := []service.KanbanMedia{{Media: board.Media{Kind: "그림", State: board.MediaAtt, SHA: "s", Name: "n", Text: "t"}, Class: "image", Mime: "m", Size: 1}}
 	card.Thumbs = media
 	rel, zero := "", 0
@@ -854,6 +875,7 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 	failures := service.Derived{Failures: []service.DerivedFailure{{Axis: "branch"}}}
 	v := []any{
 		service.KanbanView{BoardQueryView: service.BoardQueryView{Cards: []service.KanbanCard{card}, Derived: failures,
+			Counts: map[string]int{service.CountBlocked: 1}, Glance: service.BoardGlance{Blocked: line, Running: line, Answered: line},
 			Branches: &service.KanbanBranches{Branches: []service.KanbanBranch{{Text: "t", Coordinator: &zero}},
 				Coordinators: []*service.ProgressCoordinator{coord}, ProjectCoordinator: &zero, Notes: []string{"n"}}},
 			SubprojectHealth: &service.KanbanHealth{Line: "l"}},
@@ -878,7 +900,7 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 			JudgmentKind: model.JudgmentDecision, Act: "note", Items: []string{"x"}}}, Sessions: []service.TimelineSession{{}}, People: []board.Person{*p},
 			Branches: &service.KanbanBranches{}, Derived: failures},
 		service.DashboardView{Period: service.DashboardPeriod{DayStarts: []string{"2026-01-02"}}, Cards: []service.DashboardCard{{}},
-			Tiles: []service.DashboardTile{{}}, Blocked: &service.DashboardBlocked{Cards: []service.DashboardBlockedCard{{}}},
+			Tiles: []service.DashboardTile{{}}, Blocked: &service.DashboardBlocked{Cards: []service.BoardCardLine{{}}},
 			Turns: &service.TurnLatency{Days: []service.TurnDay{{}}}, Landings: &service.DashboardLandings{Days: []int{0}},
 			Judgments: &service.DashboardJudgments{Series: []string{"x"}, Days: [][]int{{0}}},
 			Machines:  service.DashboardMachines{List: []service.DashboardMachine{{SignalAt: &at}}}, Subprojects: &service.DashboardSubprojects{},

@@ -76,6 +76,7 @@
  },
  "cards": [
   {
+   "blocked": false,
    "choices": [],
    "claimed": false,
    "close_declared": {
@@ -133,10 +134,12 @@
    "summary": "기다리는 일",
    "thumbs": null,
    "title": "w1 제목",
+   "turn_at": null,
    "updated_at": "<time>",
    "videos": []
   },
   {
+   "blocked": false,
    "choices": [
     "A",
     "B"
@@ -225,10 +228,12 @@
    "summary": "무엇으로 할까?",
    "thumbs": null,
    "title": "h1",
+   "turn_at": "<time>",
    "updated_at": "<time>",
    "videos": []
   },
   {
+   "blocked": false,
    "choices": [],
    "claimed": false,
    "close_declared": {
@@ -288,10 +293,12 @@
    "summary": "돌아간 일",
    "thumbs": null,
    "title": "h2 제목",
+   "turn_at": null,
    "updated_at": "<time>",
    "videos": []
   },
   {
+   "blocked": false,
    "choices": [],
    "claimed": true,
    "close_declared": {
@@ -360,10 +367,12 @@
    "summary": "도는 일",
    "thumbs": null,
    "title": "r1 제목",
+   "turn_at": null,
    "updated_at": "<time>",
    "videos": []
   },
   {
+   "blocked": false,
    "choices": [],
    "claimed": false,
    "close_declared": {
@@ -425,10 +434,12 @@
    "summary": "본문",
    "thumbs": null,
    "title": "wc 제목",
+   "turn_at": null,
    "updated_at": "<time>",
    "videos": []
   },
   {
+   "blocked": false,
    "choices": [],
    "claimed": false,
    "close_declared": {
@@ -489,10 +500,12 @@
    "summary": "본문",
    "thumbs": null,
    "title": "par 제목",
+   "turn_at": null,
    "updated_at": "<time>",
    "videos": []
   },
   {
+   "blocked": false,
    "choices": [],
    "claimed": false,
    "close_declared": {
@@ -555,10 +568,12 @@
    "summary": "본문",
    "thumbs": null,
    "title": "k1 제목",
+   "turn_at": null,
    "updated_at": "<time>",
    "videos": []
   },
   {
+   "blocked": false,
    "choices": [],
    "claimed": false,
    "close_declared": {
@@ -616,10 +631,12 @@
    "summary": "본문",
    "thumbs": null,
    "title": "loose 제목",
+   "turn_at": null,
    "updated_at": "<time>",
    "videos": []
   },
   {
+   "blocked": false,
    "choices": [],
    "claimed": false,
    "close_declared": null,
@@ -676,10 +693,12 @@
    "summary": "본문",
    "thumbs": null,
    "title": "k2 제목",
+   "turn_at": null,
    "updated_at": "<time>",
    "videos": []
   },
   {
+   "blocked": false,
    "choices": [],
    "claimed": false,
    "close_declared": null,
@@ -731,11 +750,13 @@
    "summary": "끝난 일",
    "thumbs": null,
    "title": "d1 제목",
+   "turn_at": null,
    "updated_at": "<time>",
    "videos": []
   }
  ],
  "counts": {
+  "blocked": 0,
   "done": 2,
   "owner": 2,
   "running": 1,
@@ -780,6 +801,27 @@
   "ObservedAt": "<time>",
   "Source": "db",
   "Stale": true
+ },
+ "glance": {
+  "answered": [
+   {
+    "at": "<time>",
+    "column": "owner",
+    "id": "h2",
+    "line": "",
+    "title": "h2 제목"
+   }
+  ],
+  "blocked": [],
+  "running": [
+   {
+    "at": "<time>",
+    "column": "running",
+    "id": "r1",
+    "line": "도는 일",
+    "title": "r1 제목"
+   }
+  ]
  },
  "project": "cp",
  "sent": {

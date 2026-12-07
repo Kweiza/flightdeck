@@ -70,8 +70,15 @@ type KanbanCard struct {
 	// 장(board.json)과 카드 상세(item.json)의 카드는 싣지 않는다(null - 상세는 판단 · 가족 전문을 따로 싣는다).
 	Blocks *KanbanBlocks `json:"blocks"`
 	// LastJudgment 는 이 카드에 걸린 가장 늦은 판단 한 줄이다(상세 판단 전문의 첫 판단과 같은 판정). 판단이 없으면 null, 축을 못 읽었으면
-	// null 이고 실패 한 줄(last_judgment)이다. 칸반 한 장과 카드 상세의 카드는 싣지 않는다(null).
+	// null 이고 실패 한 줄(last_judgment)이다. 칸반 한 장 · 표 · 대시보드가 읽는다(막힘의 재료). 타임라인과 카드 상세의 카드는 싣지 않는다(null).
 	LastJudgment *KanbanJudgmentLine `json:"last_judgment"`
+	// Blocked 는 막혔는가다(cardBlocked - 대시보드 막힘 타일과 같은 판정: 끝나지 않았고 마지막 판단이 blocked). 마지막 판단 축을 안 읽은
+	// 보기(타임라인)와 못 읽은 때(실패 한 줄 last_judgment)는 null 이다(「모름 ≠ 막히지 않음」).
+	Blocked *bool `json:"blocked"`
+	// TurnAt 은 사람 차례 열 카드가 마지막으로 사람 차례에 들어간 시각이다(원장의 진입 기록 - store.readLastHumanTurns, 지금 카드의 생성
+	// 뒤 것만 - turnOfCard). 사람 차례 열이 아니거나 진입 기록이 없거나(배포 전 카드) 축을 못 읽었으면(실패 한 줄 turn_at) null 이다.
+	// 칸반 한 장(board.json)만 읽는다.
+	TurnAt *time.Time `json:"turn_at"`
 	// Thumbs 는 칸반 카드의 그림 썸네일이다(본문 그림 줄 가운데 이 카드의 참조가 있고 저장된 바이트가 그림인 것, 앞 KanbanThumbsMax 개 -
 	// kanbanThumbs). 칸반 한 장(board.json)만 싣는다. 없으면 null, 참조 대조를 못 읽었으면 null 이고 실패 한 줄(attachments)이다.
 	Thumbs []KanbanMedia `json:"thumbs"`

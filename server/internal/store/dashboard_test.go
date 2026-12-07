@@ -134,3 +134,54 @@ func TestDashboardSkipsTheFoldWithoutLandings(t *testing.T) {
 		}
 	})
 }
+
+// 칸반의 마지막 사람 차례 진입(readLastHumanTurns)은 카드마다 그 프로젝트 · 그 카드의 가장 늦은 진입이고(남의 프로젝트 · 다른 종류는 안
+// 든다, 진입 없는 카드는 키가 없다), 질의 수는 카드 수가 아니라 묶음(boardLinkBatch) 수다 - 카드가 늘어도 묶음 하나면 질의 하나다.
+func TestLastHumanTurnsPerCardInOneQuery(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		f := newTimelineFixture(t, s)
+		f.event(t, 100, "p", "", EventItemHumanTurn, `{"item":"a","tx":"committed"}`)
+		f.event(t, 300, "p", "", EventItemHumanTurn, `{"item":"a","tx":"committed"}`) // a 의 마지막
+		f.event(t, 200, "p", "", EventItemHumanTurn, `{"item":"b","tx":"committed"}`)
+		f.event(t, 400, "q", "", EventItemHumanTurn, `{"item":"b","tx":"committed"}`) // 남의 프로젝트
+		f.event(t, 500, "p", "", EventItemHumanAct, `{"item":"b","tx":"committed"}`)  // 다른 종류
+		read := func(ids []string) (map[string]int, int) {
+			t.Helper()
+			var got map[string]int
+			qc := &queryCounter{}
+			if err := s.ReadTx(ctx, func(q Reader) error {
+				qc.Reader = q
+				m, err := readLastHumanTurns(ctx, qc, "p", ids)
+				got = map[string]int{}
+				for k, v := range m {
+					got[k] = int(v.Sub(f.t0).Seconds())
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return got, qc.n
+		}
+		few, n1 := read([]string{"a", "b", "c"})
+		if few["a"] != 300 || few["b"] != 200 || len(few) != 2 {
+			t.Fatalf("마지막 진입 = %v - a@300 · b@200 이어야 한다", few)
+		}
+		many := []string{"a", "b"}
+		for i := range 60 {
+			many = append(many, "n"+strconv.Itoa(i))
+		}
+		got, n2 := read(many)
+		if len(got) != 2 || n1 != 1 || n2 != 1 {
+			t.Fatalf("카드 3 → 62 장: 질의 %d → %d, 값 %v - 둘 다 질의 하나여야 한다", n1, n2, got)
+		}
+		defer func(b int) { boardLinkBatch = b }(boardLinkBatch)
+		boardLinkBatch = 25
+		if got, n := read(many); len(got) != 2 || n != 3 {
+			t.Fatalf("묶음 25 에 카드 62 장 = 질의 %d, 값 %v - 질의 셋이어야 한다", n, got)
+		}
+		if _, n := read(nil); n != 0 {
+			t.Fatalf("사람 차례 카드가 없는데 질의 %d 번", n)
+		}
+	})
+}

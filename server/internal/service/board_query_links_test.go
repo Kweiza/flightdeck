@@ -191,7 +191,8 @@ func TestBoardQueryLinksAreBounded(t *testing.T) {
 //   - 끝난 카드는 아무것도 막지 않는다(선행 판정 judge.ItemDepSatisfied 와 같은 규칙 - 빈 목록), 버린 카드는 막히는 카드를 그대로 센다.
 //   - 마지막 판단 한 줄은 토큰 꼴을 가린 뒤 자른다(제목 없는 판단의 본문 첫 줄에 붙여 넣은 토큰이 응답에 없다).
 //   - 원래 선행 좌표(item_after)를 못 읽으면 카드마다 after · blocks 가 null 이고 실패 한 줄 after 다 - 질의 전체는 선다(빈 목록으로 지어 내지 않는다).
-//   - 칸반 한 장(KanbanQuery)은 표 전용 축을 안 읽는다: after · blocks · last_judgment 가 늘 null 이고, 그 원장 표를 못 읽어도 실패 줄이 없다.
+//   - 칸반 한 장(KanbanQuery)은 표 전용 축(선행 · 막히는 카드)을 안 읽는다: after · blocks 가 늘 null 이고, 그 원장 표를 못 읽어도 그 실패 줄이
+//     없다. 마지막 판단은 막힘의 재료라 칸반도 읽는다(못 읽으면 실패 한 줄 last_judgment - TestKanbanGlance).
 func TestBoardQueryLinksAxes(t *testing.T) {
 	s, st := newSvc(t)
 	projectRow(t, st, "p")
@@ -267,22 +268,22 @@ func TestBoardQueryLinksAxes(t *testing.T) {
 		t.Errorf("w1 = %s - after 가 null 로 실려야 한다(빈 목록 금지)", raw)
 	}
 
-	// 칸반 한 장은 표 전용 축을 안 읽는다 - item_after · judgment_link 를 못 읽는 원장에서도 실패 줄이 없고 칸은 null 이다.
-	if _, err := st.DB().ExecContext(ctx(), `ALTER TABLE judgment_link RENAME TO judgment_link_hidden`); err != nil {
-		t.Fatal(err)
-	}
+	// 칸반 한 장은 표 전용 축을 안 읽는다 - item_after 를 못 읽는 원장에서도 그 실패 줄이 없고 칸은 null 이다(마지막 판단은 선다).
 	k, err := s.KanbanQuery(ctx(), q)
 	if err != nil || len(k.Cards) != 4 {
 		t.Fatalf("칸반 = %v, 카드 %d 장", err, len(k.Cards))
 	}
 	for _, f := range k.Failures {
 		if f.Axis == store.AxisAfter || f.Axis == store.AxisLastJudgment {
-			t.Errorf("칸반 실패 줄 %+v - 칸반은 표 전용 축을 안 읽는다", f)
+			t.Errorf("칸반 실패 줄 %+v - 칸반은 표 전용 축을 안 읽고, 마지막 판단은 읽었다", f)
 		}
 	}
 	for _, c := range k.Cards {
-		if c.After != nil || c.Blocks != nil || c.LastJudgment != nil {
-			t.Errorf("칸반 카드 %s: after %+v · blocks %+v · 판단 %+v - 늘 null 이어야 한다", c.ID, c.After, c.Blocks, c.LastJudgment)
+		if c.After != nil || c.Blocks != nil || c.Blocked == nil {
+			t.Errorf("칸반 카드 %s: after %+v · blocks %+v · 막힘 %v - 선행 칸은 늘 null, 막힘은 읽은 값이어야 한다", c.ID, c.After, c.Blocks, c.Blocked)
 		}
+	}
+	if j := cardsOf(k.BoardQueryView)["w1"].LastJudgment; j == nil {
+		t.Error("칸반 카드 w1 의 마지막 판단이 없다 - 칸반도 그 축을 읽는다")
 	}
 }

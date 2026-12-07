@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -71,6 +72,44 @@ func (s *Store) Dashboard(ctx context.Context, in TimelineQuery) (DashboardRead,
 	})
 	if err != nil {
 		return DashboardRead{}, err
+	}
+	return out, nil
+}
+
+// AxisHumanTurns 는 칸반 카드의 마지막 사람 차례 진입 시각 축 이름이다(BoardAxes.HumanTurns - 실패하면 그 축만 빈다).
+const AxisHumanTurns = "turn_at"
+
+// lastHumanTurnsSQL 은 카드 id 묶음(첫 자리표시) 각각의 **마지막** 사람 차례 진입 시각이다. 카드마다 event_human_turn_by_item(증분 023)의
+// (project, kind, 항목) 범위 끝 한 행을 읽는다 - 사람 차례 세대(humanTurnEntrySQL)와 같은 범위를 묶음 한 문장으로 돈다(카드마다 문장이
+// 아니다). 창(humanTurnWindowSQL)으로 읽지 않는 까닭: 마지막 진입이 언제인지 몰라 창의 하한이 없고, 창 문장의 상한은 그 프로젝트 진입 전부를
+// 세어 오래 산 프로젝트에서 축이 실패한다. 진입 기록이 없는 카드(배포 전 카드)는 행이 없다.
+const lastHumanTurnsSQL = `SELECT t.item, e.at FROM unnest(?::text[]) AS t(item) CROSS JOIN LATERAL (SELECT at FROM event
+		WHERE project = ? AND kind = 'item.human_turn' AND (payload::json ->> 'item') = t.item
+		ORDER BY id DESC LIMIT 1) e`
+
+// readLastHumanTurns 는 프로젝트 project 의 카드 ids 마다 마지막 사람 차례 진입 시각이다(진입 기록이 없는 카드는 키가 없다). 묶음
+// (boardLinkBatch - 마지막 판단과 같은 묶음)마다 문장 하나다.
+func readLastHumanTurns(ctx context.Context, q Reader, project string, ids []string) (map[string]time.Time, error) {
+	out := map[string]time.Time{}
+	ids = slices.Sorted(slices.Values(ids)) // 질의 순서를 고정한다(같은 입력에 같은 질의)
+	for len(ids) > 0 {
+		n := min(len(ids), boardLinkBatch)
+		args := []any{ids[:n:n], project}
+		ids = ids[n:]
+		if err := eachRow(ctx, q, lastHumanTurnsSQL, args, "카드의 마지막 사람 차례 진입", func(r *rowSet) error {
+			var item, at string
+			if err := r.Scan(&item, &at); err != nil {
+				return err
+			}
+			t, err := parseTime(at)
+			if err != nil {
+				return fmt.Errorf("카드 %s 의 사람 차례 진입 시각: %w", clip(item, 64), err)
+			}
+			out[item] = t
+			return nil
+		}); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

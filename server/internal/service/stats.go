@@ -143,12 +143,13 @@ type DashboardTile struct {
 // DashboardBlocked 는 막힌 카드 목록이다(마지막 판단이 늦은 것부터 dashboardBlockedShown 장, More 는 나머지 수). 막힘에는 거르기 키가 없어
 // 타일이 표에서 그 카드만 고를 수 없다 - 대시보드가 직접 늘어놓는다.
 type DashboardBlocked struct {
-	Cards []DashboardBlockedCard `json:"cards"`
-	More  int                    `json:"more"`
+	Cards []BoardCardLine `json:"cards"`
+	More  int             `json:"more"`
 }
 
-// DashboardBlockedCard 는 막힌 카드 한 장이다(제목은 timelineTitleRunes 에서 자른다).
-type DashboardBlockedCard struct {
+// BoardCardLine 은 카드 한 장의 한 줄이다(대시보드의 막힌 카드 · 칸반 한눈 목록 - cardLineOf 가 짓고, 제목은 timelineTitleRunes 에서
+// 자른다). At · Line 의 뜻은 싣는 목록이 정한다.
+type BoardCardLine struct {
 	ID     string    `json:"id"`
 	Title  string    `json:"title"`
 	Column string    `json:"column"`
@@ -413,29 +414,39 @@ func tileQuery(f board.Filter, cols []string) *string {
 
 // dashboardBlockedCards 는 막힌 카드 목록이다(마지막 판단이 늦은 것부터, 같으면 id 순).
 func dashboardBlockedCards(cards []KanbanCard) *DashboardBlocked {
-	var hit []KanbanCard
+	lines := blockedLines(cards)
+	out := &DashboardBlocked{Cards: lines[:min(len(lines), dashboardBlockedShown)]}
+	out.More = len(lines) - len(out.Cards)
+	return out
+}
+
+// blockedLines 는 막힌 카드(cardBlocked)의 한 줄이다: 마지막 판단의 시각 · 줄, 그 시각이 늦은 것부터(같으면 id 순 - newestLines). 대시보드의
+// 막힌 카드와 칸반 한눈의 막힘이 이 하나를 쓴다. 순수 함수다.
+func blockedLines(cards []KanbanCard) []BoardCardLine {
+	out := []BoardCardLine{}
 	for _, c := range cards {
 		if cardBlocked(c) {
-			hit = append(hit, c)
+			out = append(out, cardLineOf(c, c.LastJudgment.At, c.LastJudgment.Line))
 		}
 	}
-	sort.SliceStable(hit, func(a, b int) bool {
-		ja, jb := hit[a].LastJudgment, hit[b].LastJudgment
-		if !ja.At.Equal(jb.At) {
-			return ja.At.After(jb.At)
+	return newestLines(out)
+}
+
+// cardLineOf 는 카드 c 의 한 줄(시각 at · 줄 line)이다 - 제목은 timelineTitleRunes 에서 자른다. 순수 함수다.
+func cardLineOf(c KanbanCard, at time.Time, line string) BoardCardLine {
+	title, _ := cutRunes(c.Title, timelineTitleRunes)
+	return BoardCardLine{ID: c.ID, Title: title, Column: c.Column, At: at, Line: line}
+}
+
+// newestLines 는 한 줄들을 시각이 늦은 것부터(같으면 id 순) 늘어놓는다(제자리 정렬 · 그대로 돌려준다).
+func newestLines(ls []BoardCardLine) []BoardCardLine {
+	sort.SliceStable(ls, func(a, b int) bool {
+		if !ls[a].At.Equal(ls[b].At) {
+			return ls[a].At.After(ls[b].At)
 		}
-		return hit[a].ID < hit[b].ID
+		return ls[a].ID < ls[b].ID
 	})
-	out := &DashboardBlocked{Cards: []DashboardBlockedCard{}}
-	for i, c := range hit {
-		if i >= dashboardBlockedShown {
-			out.More = len(hit) - i
-			break
-		}
-		title, _ := cutRunes(c.Title, timelineTitleRunes)
-		out.Cards = append(out.Cards, DashboardBlockedCard{ID: c.ID, Title: title, Column: c.Column, At: c.LastJudgment.At, Line: c.LastJudgment.Line})
-	}
-	return out
+	return ls
 }
 
 // landingDays 는 날마다 랜딩 수다: 거른 카드를 쥔 랜딩 행 하나가 그 닫힌 날에 1(타임라인의 랜딩 점 하나와 같다), 안 쥔 행은 Unmatched.
@@ -600,13 +611,17 @@ func Percentile(xs []float64, p float64) *float64 {
 func turnEntries(rs []store.HumanTurnEntry, born map[string]time.Time) []TurnEntry {
 	out := make([]TurnEntry, 0, len(rs))
 	for _, r := range rs {
-		if r.At.Before(born[r.Item]) {
+		if !turnOfCard(r.At, born[r.Item]) {
 			continue
 		}
 		out = append(out, TurnEntry{Item: r.Item, At: r.At, Seq: r.ID})
 	}
 	return out
 }
+
+// turnOfCard 는 진입 시각 at 이 생성 시각 born 인 지금 카드의 진입인가다(turnEntries 의 까닭 - 같은 좌표 옛 카드의 진입은 아니다). 칸반의
+// 마지막 진입(KanbanCard.TurnAt)도 이 하나로 가린다. 순수 함수다.
+func turnOfCard(at, born time.Time) bool { return !at.Before(born) }
 
 // turnResponses 는 기간 안 판단 중 사람의 응답 노트(board.TurnResponse)를 그것이 걸린 카드마다 V1 입력으로 옮긴다.
 func turnResponses(js []store.TimelineJudgment) []TurnNote {
