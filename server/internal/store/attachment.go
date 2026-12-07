@@ -459,12 +459,12 @@ func (s *Store) AttachmentsOf(ctx context.Context, project string, itemIDs, judg
 	return out, nil
 }
 
-// ActiveItems 는 그 프로젝트의 열린 · 선점된 항목이다(만든 순 - 칸반 목록 BoardSnapshot 과 같은 술어). fd attach --backfill 의 대상 고르기가
-// 읽는다. 읽기다.
-func (s *Store) ActiveItems(ctx context.Context, project string) ([]model.Item, error) {
+// ActiveItemsAfter 는 그 프로젝트의 열린 · 선점된 항목 가운데 id 가 after 보다 뒤인 것을 id 순으로 limit 개까지 낸다(fd attach --backfill 의
+// 대상 목록 - 안정 커서). 커서가 id 라 그사이 항목이 더해지거나 닫혀도 이미 낸 항목을 다시 내거나 건너뛰지 않는다. 읽기다.
+func (s *Store) ActiveItemsAfter(ctx context.Context, project, after string, limit int) ([]model.Item, error) {
 	var out []model.Item
-	err := eachRow(ctx, s.db, `SELECT `+itemCols+` FROM item WHERE project = ? AND state IN ('open','claimed') ORDER BY created_at, id`,
-		[]any{project}, "열린 · 선점된 항목", func(r *rowSet) error {
+	err := eachRow(ctx, s.db, `SELECT `+itemCols+` FROM item WHERE project = ? AND state IN ('open','claimed') AND id > ? ORDER BY id LIMIT ?`,
+		[]any{project, after, limit}, "열린 · 선점된 항목", func(r *rowSet) error {
 			it, err := scanItem(r)
 			if err != nil {
 				return err
@@ -472,6 +472,50 @@ func (s *Store) ActiveItems(ctx context.Context, project string) ([]model.Item, 
 			out = append(out, it)
 			return nil
 		})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// BodyWriter 는 항목 본문을 쓴 주체 하나다: 만든 계정(item.created_by)과 본문을 바꾼 개정의 계정(item_revision.author), 그 쓰기를 한 세션의
+// 기기(세션이 없었으면 빈 글 - 기기를 모른다). 계정이 비면 계정을 모르는 쓰기다(계정 단계 전의 공용 토큰 · 무인증).
+type BodyWriter struct {
+	ItemID  string
+	Account string
+	Login   string
+	Machine string
+}
+
+// BodyWriters 는 그 프로젝트 항목들의 본문을 쓴 주체들이다(항목마다 만든 쓰기 먼저, 그다음 개정 순). 개정 행은 고치기 **직전** 값을 담으므로
+// 개정 r 이 본문을 바꿨는가는 r 의 본문과 그다음 개정의 본문(마지막이면 지금 본문)이 다른가다 - 제목 · 경로만 고친 개정은 본문을 쓴 주체가
+// 아니다. 읽기다(fd attach --backfill 이 남이 쓴 본문의 경로로 이 기기 파일을 올리지 않게 고르는 재료).
+func (s *Store) BodyWriters(ctx context.Context, project string, itemIDs []string) ([]BodyWriter, error) {
+	if len(itemIDs) == 0 {
+		return nil, nil
+	}
+	var out []BodyWriter
+	err := eachRow(ctx, s.db, `SELECT w.item_id, COALESCE(w.account, ''), COALESCE(a.login, ''), COALESCE(se.machine_id, '')
+		FROM (
+			SELECT i.id AS item_id, i.created_by AS account, i.created_session AS sess, 0 AS rev
+			  FROM item i WHERE i.project = ? AND i.id = ANY(?::text[])
+			UNION ALL
+			SELECT r.item_id, r.author, r.session_id, r.rev
+			  FROM (SELECT item_id, rev, author, session_id, body, LEAD(body) OVER (PARTITION BY item_id ORDER BY rev) AS next_body
+			          FROM item_revision WHERE project = ? AND item_id = ANY(?::text[])) r
+			  JOIN item i ON i.project = ? AND i.id = r.item_id
+			 WHERE r.body IS DISTINCT FROM COALESCE(r.next_body, i.body)
+		) w
+		LEFT JOIN account a ON a.id = w.account
+		LEFT JOIN session se ON se.id = w.sess
+		ORDER BY w.item_id, w.rev`, []any{project, itemIDs, project, itemIDs, project}, "본문을 쓴 주체", func(r *rowSet) error {
+		var w BodyWriter
+		if err := r.Scan(&w.ItemID, &w.Account, &w.Login, &w.Machine); err != nil {
+			return err
+		}
+		out = append(out, w)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}

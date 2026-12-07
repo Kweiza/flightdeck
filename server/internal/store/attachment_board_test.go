@@ -5,7 +5,9 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -46,7 +48,7 @@ func TestConditionalAmend(t *testing.T) {
 	})
 }
 
-// AttachmentsOf 는 항목 · 판단 참조를 낸다. 첨부 행이 없는 참조는 Stored 거짓이다. ActiveItems 는 열린 · 선점된 항목만이다.
+// AttachmentsOf 는 항목 · 판단 참조를 낸다. 첨부 행이 없는 참조는 Stored 거짓이다. ActiveItemsAfter 는 열린 · 선점된 항목만 id 순 커서로 낸다.
 func TestAttachmentsOfAndActiveItems(t *testing.T) {
 	onLedger(t, func(t *testing.T, s *Store) {
 		attLedger(t, s)
@@ -84,13 +86,81 @@ func TestAttachmentsOfAndActiveItems(t *testing.T) {
 		}
 		mustItem(t, s, "p", "closed")
 		pgExec(t, s, `UPDATE item SET state = 'done' WHERE project='p' AND id='closed'`)
-		its, err := s.ActiveItems(context.Background(), "p")
-		ids := []string{}
-		for _, it := range its {
-			ids = append(ids, it.ID)
+		mustItem(t, s, "p", "it2")
+		ids := func(after string, limit int) []string {
+			its, err := s.ActiveItemsAfter(context.Background(), "p", after, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := []string{}
+			for _, it := range its {
+				out = append(out, it.ID)
+			}
+			return out
 		}
-		if err != nil || !slices.Equal(ids, []string{"it"}) {
-			t.Fatalf("열린 항목 = %v %v", ids, err)
+		if got := ids("", 10); !slices.Equal(got, []string{"it", "it2"}) {
+			t.Fatalf("열린 항목 = %v", got)
+		}
+		if got := ids("", 1); !slices.Equal(got, []string{"it"}) {
+			t.Fatalf("첫 쪽 = %v", got)
+		}
+		if got := ids("it", 1); !slices.Equal(got, []string{"it2"}) {
+			t.Fatalf("커서 뒤 쪽 = %v", got)
+		}
+		if got := ids("it2", 10); len(got) != 0 {
+			t.Fatalf("끝 뒤 = %v", got)
+		}
+	})
+}
+
+// BodyWriters 는 만든 쓰기와 본문을 바꾼 개정의 계정 · 기기다. 제목만 고친 개정은 본문을 쓴 주체가 아니고, 세션 없이 쓴 것은 기기가 빈다.
+func TestBodyWriters(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		attLedger(t, s)
+		open := func(p auth.Principal, cc string) string {
+			sess, _, err := s.OpenSession(as(p), "p", p.MachineID, "/w/"+cc, cc, "", time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return sess.ID
+		}
+		sa, sb := open(devA, "cc-a"), open(devB, "cc-b")
+		add := func(id, sess string) {
+			if err := s.AddItem(as(devA), model.Item{Project: "p", ID: id, Title: id, Body: "본문 " + id, Paths: []string{"x/"}, CreatedSession: sess}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		amend := func(p auth.Principal, id, sess string, patch AmendPatch) {
+			patch.Reason = "r"
+			if err := s.Tx(as(p), func(x *Tx) error { _, err := x.AmendItem("p", id, patch, sess); return err }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		add("w1", sa)
+		amend(devB, "w1", sb, AmendPatch{Body: strp("남이 고친 본문")})
+		amend(devA, "w1", sa, AmendPatch{Title: strp("제목만")})
+		add("w2", "")
+		amend(devB, "w2", sb, AmendPatch{Title: strp("남이 제목만")})
+		add("w3", sa)
+		ws, err := s.BodyWriters(context.Background(), "p", []string{"w1", "w2", "w3", "없음"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string][]string{}
+		for _, w := range ws {
+			got[w.ItemID] = append(got[w.ItemID], w.Account+"@"+w.Machine)
+		}
+		want := map[string][]string{"w1": {"a@m-a", "b@m-b"}, "w2": {"a@"}, "w3": {"a@m-a"}}
+		for id, w := range want {
+			if !slices.Equal(got[id], w) {
+				t.Errorf("%s 쓴 주체 = %v, want %v", id, got[id], w)
+			}
+		}
+		if len(got) != len(want) {
+			t.Errorf("쓴 주체 항목 = %v", got)
+		}
+		if ws, err := s.BodyWriters(context.Background(), "q", []string{"w1"}); err != nil || len(ws) != 0 {
+			t.Fatalf("다른 프로젝트 = %+v %v", ws, err)
 		}
 	})
 }

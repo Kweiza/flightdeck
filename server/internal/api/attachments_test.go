@@ -149,7 +149,7 @@ func TestUploadThenHeadThenGet(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || got != string(body) {
 		t.Fatalf("GET %d (%d 바이트)", resp.StatusCode, len(got))
 	}
-	for k, v := range AttachmentHeaders(sha, "image/png", true) {
+	for k, v := range AttachmentHeaders(sha, "image/png") {
 		if resp.Header.Get(k) != v {
 			t.Errorf("머리 %s = %q, want %q", k, resp.Header.Get(k), v)
 		}
@@ -179,12 +179,13 @@ func TestAttachmentHeadersPerType(t *testing.T) {
 	}{
 		{"image/png", "image/png", "inline"},
 		{"video/quicktime", "video/quicktime", "inline"},
-		{"text/plain; charset=utf-8", "text/plain; charset=utf-8", `attachment; filename="att-abababababab"`},
+		{"text/plain; charset=utf-8", "text/plain; charset=utf-8", `attachment; filename="att-abababababab.txt"`},
+		{"text/plain; charset=utf-16le", "text/plain; charset=utf-16le", `attachment; filename="att-abababababab.txt"`},
+		{"application/pdf", "application/octet-stream", `attachment; filename="att-abababababab.pdf"`},
 		{"text/html; charset=utf-8", "application/octet-stream", `attachment; filename="att-abababababab"`},
 		{"image/svg+xml", "application/octet-stream", `attachment; filename="att-abababababab"`},
 	} {
-		ct, inline := blob.InlineType(c.mime)
-		h := AttachmentHeaders(sha, ct, inline)
+		h := AttachmentHeaders(sha, c.mime)
 		if h["Content-Type"] != c.ct || h["Content-Disposition"] != c.disp || h["X-Content-Type-Options"] != "nosniff" ||
 			h["Content-Security-Policy"] != "default-src 'none'; sandbox" || h["Cache-Control"] != "private, no-cache" ||
 			h["Cross-Origin-Resource-Policy"] != "same-origin" || h["Referrer-Policy"] != "no-referrer" {

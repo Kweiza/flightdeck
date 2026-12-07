@@ -292,20 +292,21 @@ func (s *server) handleGetAtt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer o.File.Close()
-	ct, inline := blob.InlineType(o.Mime)
 	h := w.Header()
-	for k, v := range AttachmentHeaders(sha, ct, inline) {
+	for k, v := range AttachmentHeaders(sha, o.Mime) {
 		h.Set(k, v)
 	}
 	http.ServeContent(w, r, "", time.Time{}, o.File)
 }
 
-// AttachmentHeaders 는 내려받기 응답의 머리다. 순수 함수다. 모든 응답에 nosniff · sandbox CSP · 같은 출처 CORP · no-referrer · 매번 다시 묻기
-// (private, no-cache - 서버가 매번 권한을 잰다) · 내용 주소 ETag 를 싣는다. 인라인이 아니면 내려받기로만 열린다.
-func AttachmentHeaders(sha, contentType string, inline bool) map[string]string {
+// AttachmentHeaders 는 저장된 형식 mime 인 sha 의 내려받기 응답 머리다. 순수 함수다. 형식은 닫힌 표(blob.InlineType)로만 고르고, 모든 응답에
+// nosniff · sandbox CSP · 같은 출처 CORP · no-referrer · 매번 다시 묻기(private, no-cache - 서버가 매번 권한을 잰다) · 내용 주소 ETag 를
+// 싣는다. 인라인이 아니면 내려받기로만 열리고, 파일 이름은 `att-<sha 앞 12>` 에 잰 형식의 확장자(blob.DownloadExt - 닫힌 표)다.
+func AttachmentHeaders(sha, mime string) map[string]string {
+	contentType, inline := blob.InlineType(mime)
 	disp := "inline"
 	if !inline {
-		disp = `attachment; filename="att-` + sha[:12] + `"`
+		disp = `attachment; filename="att-` + sha[:12] + blob.DownloadExt(mime) + `"`
 	}
 	return map[string]string{
 		"Content-Type":                 contentType,
@@ -319,16 +320,15 @@ func AttachmentHeaders(sha, contentType string, inline bool) map[string]string {
 	}
 }
 
-// handleLegacyItems 는 GET /api/v1/attachments/legacy/items?project= 다: 그 프로젝트의 열린 · 선점된 항목 가운데 본문에 이관 전 로컬 경로
-// 줄이 남은 것과 본문 · 본문 해시(fd attach --backfill 의 대상과 조건부 개정의 기대값). 읽기다. 마디 둘이라 HEAD /api/v1/attachments/{sha}
-// (마디 하나)와 겹치지 않는다. 이 라우트와 조건부 개정(expected_body_sha256)은 같은 판에 들어왔다 - 클라이언트는 이것이 404 면 덮을 수 있는
-// 옛 서버로 보고 쓰지 않는다.
+// handleLegacyItems 는 GET /api/v1/attachments/legacy/items?project=&after= 다: 그 프로젝트의 열린 · 선점된 항목 가운데 본문에 이관 전
+// 로컬 경로 줄이 남은 것의 한 쪽 - 본문 · 본문 해시(조건부 개정의 기대값) · 본문을 쓴 주체(fd attach --backfill 의 대상 고르기). after 는
+// 앞 쪽의 next 다(안정 커서, 비면 처음부터). 읽기다. 마디 둘이라 HEAD /api/v1/attachments/{sha}(마디 하나)와 겹치지 않는다.
 func (s *server) handleLegacyItems(w http.ResponseWriter, r *http.Request) {
 	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 항목인지 없이는 좌표가 없다.")
 	if !ok {
 		return
 	}
-	res, err := s.svc.LegacyAttachmentItems(r.Context(), project)
+	res, err := s.svc.LegacyAttachmentItems(r.Context(), project, r.URL.Query().Get("after"))
 	if err != nil {
 		s.fail(w, r, err)
 		return

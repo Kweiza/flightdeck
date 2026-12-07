@@ -73,6 +73,8 @@ func sessionWriteCases() []sessionWriteCase {
 		{"POST /api/v1/items/{id}/after/cut", http.MethodPost, fixed(item + "/after/cut"), withSess(map[string]any{"dep": map[string]any{"item": "dep-1"}})},
 		{"POST /api/v1/items/{id}/label", http.MethodPost, fixed(item + "/label"), withSess(map[string]any{"add": []string{"stolen"}})},
 		{"POST /api/v1/items/{id}/amend", http.MethodPost, fixed(item + "/amend"), withSess(map[string]any{"title": "남이 고친 제목", "reason": "남"})},
+		{"POST /api/v1/items/{id}/amend/conditional", http.MethodPost, fixed(item + "/amend/conditional"), withSess(map[string]any{
+			"body": "남이 고친 본문", "reason": "남", "expected_body_sha256": strings.Repeat("a", 64)})},
 		{"POST /api/v1/judgments", http.MethodPost, fixed("/api/v1/judgments"), withSess(map[string]any{"kind": "decision", "title": "남의 판단", "body": "b"})},
 		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "acquire"})},
 		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "report", "kind": "ok"})},

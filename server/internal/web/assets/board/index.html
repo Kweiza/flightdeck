@@ -404,11 +404,14 @@ var FDPure = (function () {
   // mdInline 은 한 줄 안의 꾸밈이다: 코드 · 링크 · 굵게 · 기울임 · 맨 주소. 결과는 마디 배열이다(DOM 을 짓는 쪽이 textContent 로만 넣는다).
   //   ★ 정규식은 부를 때마다 새로 짓는다 - 굵게 · 링크 속을 되불러 읽으므로, 하나를 함께 쓰면 안쪽 부름이 바깥의 lastIndex 를 되감아
   //     바깥 고리가 끝나지 않는다(굵게 한 번에 탭이 멎는다).
-  var INLINE = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+?)\*\*|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])|\*([^*\s][^*]*?)\*/;
+  //   ★ 링크 갈래는 글 칸에 `[` 를, 주소 칸에 `(` 를 받지 않는다 - 받으면 `[[[[…` · `[a]([a](…` 에서 자리마다 줄 끝까지 훑고 되감아 제곱
+  //     시간이다(8만 자에 10초). 이 함수 하나가 카드 본문 · 판단 · md 첨부를 다 그린다.
+  var INLINE = /`([^`]+)`|\[([^\[\]]+)\]\(([^()\s]+)\)|\*\*([^*]+?)\*\*|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])|\*([^*\s][^*]*?)\*/;
   function mdInline(s) {
     var out = [], last = 0, m, re = new RegExp(INLINE.source, "g");
     s = String(s == null ? "" : s);
     while ((m = re.exec(s)) !== null) {
+      mdSpend(2);
       if (m.index > last) out.push({ t: "text", v: s.slice(last, m.index) });
       if (m[1] !== undefined) {
         out.push({ t: "code", v: m[1] });
@@ -429,12 +432,13 @@ var FDPure = (function () {
     return out;
   }
 
-  // lines 는 문단 안 줄들을 줄바꿈 마디로 잇는다.
+  // lines 는 문단 안 줄들을 줄바꿈 마디로 잇는다. 한 배열에 밀어 넣는다(줄마다 이어 붙인 사본을 새로 지으면 줄 수의 제곱이다).
   function lines(ls) {
     var out = [];
     ls.forEach(function (l, i) {
-      if (i > 0) out.push({ t: "br" });
-      out = out.concat(mdInline(l));
+      if (i > 0) { mdSpend(1); out.push({ t: "br" }); }
+      var kids = mdInline(l);
+      for (var k = 0; k < kids.length; k++) out.push(kids[k]);
     });
     return out;
   }
@@ -452,9 +456,34 @@ var FDPure = (function () {
   function starts(l) { return FENCE.test(l) || HEAD.test(l) || RULE.test(l) || QUOTE.test(l) || ITEM.test(l) || ROW.test(l); }
 
   // mdTree 는 마크다운 한 덩이의 블록 마디 배열이다(제목 · 문단 · 목록 · 코드 · 인용 · 표 · 가로줄). 순수 함수다 - HTML 을 짓지 않는다.
+  // 예산(MD_MAX_LINES 줄 · MD_MAX_NODES 마디 · MD_MAX_DEPTH 인용 깊이)을 넘으면 평문 한 덩이(pre)다 - 아무 계정이나 붙인 md 첨부 · 본문 하나로
+  // 보드 탭이 멎지 않게(md 첨부는 저절로 펼쳐진다).
+  var MD_MAX_LINES = 5000, MD_MAX_NODES = 20000, MD_MAX_DEPTH = 8, MD_OVER = { over: true }, mdLeft = -1;
+  // mdSpend 는 마디 n 개를 예산에서 뺀다(mdTree 밖의 부름 - mdInline 직접 - 은 예산이 없다).
+  function mdSpend(n) {
+    if (mdLeft < 0) return;
+    mdLeft -= n;
+    if (mdLeft < 0) { mdLeft = 0; throw MD_OVER; }
+  }
   function mdTree(src) {
-    var ls = String(src == null ? "" : src).replace(/\r\n?/g, "\n").split("\n"), out = [], i = 0, m;
+    var text = String(src == null ? "" : src), ls = text.replace(/\r\n?/g, "\n").split("\n");
+    if (ls.length > MD_MAX_LINES) return [{ t: "pre", v: text, plain: true }];
+    var saved = mdLeft;
+    mdLeft = MD_MAX_NODES;
+    try {
+      return mdBlocks(ls, 0);
+    } catch (e) {
+      if (e !== MD_OVER) throw e;
+      return [{ t: "pre", v: text, plain: true }];
+    } finally {
+      mdLeft = saved;
+    }
+  }
+  function mdBlocks(ls, depth) {
+    if (depth > MD_MAX_DEPTH) throw MD_OVER;
+    var out = [], i = 0, m;
     while (i < ls.length) {
+      mdSpend(1);
       var l = ls[i];
       if (!l.trim()) { i++; continue; }
       if ((m = FENCE.exec(l)) !== null) {
@@ -470,7 +499,7 @@ var FDPure = (function () {
       if (QUOTE.test(l)) {
         var q = [];
         while (i < ls.length && QUOTE.test(ls[i])) { q.push(ls[i].replace(QUOTE, "")); i++; }
-        out.push({ t: "quote", kids: mdTree(q.join("\n")) });
+        out.push({ t: "quote", kids: mdBlocks(q, depth + 1) });
         continue;
       }
       if ((m = ITEM.exec(l)) !== null) {
@@ -521,18 +550,25 @@ var FDPure = (function () {
   // mediaPlan 은 첨부 줄 하나(service.KanbanMedia)를 어떻게 그릴지다: image · video(인라인 - 서버가 인라인으로 내는 형식만) · md · text(글 -
   // 열 때 읽는다, tail 이면 끝 ATT_TAIL_LINES 줄) · download(SVG · HTML · PDF · 이진 - 내려받기 링크만) · link(외부 주소) · note(글 칩). 바이트를
   // 부르는 갈래는 서버가 그 대상의 참조를 확인한 att 줄뿐이다.
+  // ATT_DOC_EXTS 는 문서 꼴 확장자다: 이름의 **어느** 확장자 마디에든(대소문자 무시 - `a.SvG` · `report.html.md`) 있으면 그림 · 영상 · 글로
+  // 잰 바이트라도 펼치지 않고 내려받기만이다. 보안 경계는 서버 머리(nosniff · sandbox · 닫힌 형식 표)이고 이것은 표시 선택이다 - 상세와 칸반
+  // 썸네일이 이 한 판정(mediaPlan)을 지난다.
   var ATT_DOC_EXTS = ["svg", "svgz", "html", "htm", "xhtml", "xml"];
+  function docName(name) {
+    var parts = String(name == null ? "" : name).toLowerCase().split(".").slice(1);
+    for (var i = 0; i < parts.length; i++) if (ATT_DOC_EXTS.indexOf(parts[i].trim()) >= 0) return true;
+    return false;
+  }
   function mediaPlan(m) {
     m = m || {};
     var href = m.state === "att" ? attHref(m.sha) : "";
     switch (m.state) {
       case "att":
         if (!href) break;
+        if (docName(m.name)) return { view: "download", href: href };
         if (m.class === "image") return { view: "image", href: href };
         if (m.class === "video") return { view: "video", href: href };
         var e = extOf(m.name);
-        // 문서 꼴 이름(svg · html · xml)은 글로 보이더라도 늘 내려받기다 - 보드 안에서 그 바이트를 어떤 꼴로도 펼치지 않는다.
-        if (ATT_DOC_EXTS.indexOf(e) >= 0) return { view: "download", href: href };
         if (String(m.mime || "").indexOf("text/plain") === 0) {
           var big = !(m.size <= ATT_WHOLE_MAX);
           if ((e === "md" || e === "markdown") && !big) return { view: "md", href: href };
@@ -559,11 +595,43 @@ var FDPure = (function () {
     if (ls.length && ls[ls.length - 1] === "") ls.pop();
     return ls.slice(Math.max(0, ls.length - n)).join("\n");
   }
-  // rangeCut 은 응답이 파일 앞에서 잘렸나다(206 이고 Content-Range 시작이 0 이 아님 - 꼴을 못 읽으면 잘린 쪽으로 본다).
-  function rangeCut(status, contentRange) {
-    if (status !== 206) return false;
-    var m = /^bytes (\d+)-/.exec(String(contentRange == null ? "" : contentRange));
-    return !m || Number(m[1]) > 0;
+  // rangeOf 는 끝 읽기(Range: bytes=-cap) 응답의 판정이다: 206 이면 Content-Range 가 `bytes a-b/전체` 꼴이고 길이(b-a+1)가 cap 이하일 때만 받는다
+  // (cut = 앞이 잘림, start = a). 200 이면 서버(또는 앞의 프록시)가 Range 를 안 받은 것이다 - whole 로 받되 읽는 쪽이 cap 에서 끊는다(큰 파일은
+  // 펼치지 않는다). 그 밖은 거절이다.
+  function rangeOf(status, contentRange, cap) {
+    if (status === 200) return { ok: true, cut: false, start: 0, whole: true };
+    if (status !== 206) return { ok: false, why: "HTTP " + status };
+    var m = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(String(contentRange == null ? "" : contentRange).trim());
+    if (!m) return { ok: false, why: "범위 응답의 Content-Range 꼴이 틀렸다" };
+    var a = Number(m[1]), b = Number(m[2]);
+    if (b < a || b - a + 1 > cap) return { ok: false, why: "범위 응답이 요청한 크기보다 크다" };
+    return { ok: true, cut: a > 0, start: a, whole: false };
+  }
+  // readCapped 는 응답 본문(r.body 의 읽개)을 cap 바이트까지만 읽는다. 넘는 조각이 오면 읽기를 끊고(cancel) 거절한다 - 큰 파일을 펼치지 않는다.
+  function readCapped(r, cap) {
+    var rd = r.body.getReader(), parts = [], n = 0;
+    function pump() {
+      return rd.read().then(function (x) {
+        if (x.done) {
+          var all = new Uint8Array(n), at = 0;
+          parts.forEach(function (c) { all.set(c, at); at += c.length; });
+          return all;
+        }
+        n += x.value.length;
+        if (n > cap) {
+          rd.cancel();
+          throw new Error("받는 상한(" + sizeText(cap) + ")보다 커서 펼치지 않는다 - 내려받기로 보라");
+        }
+        parts.push(x.value);
+        return pump();
+      });
+    }
+    return pump();
+  }
+  // charsetOf 는 글 응답의 문자 집합이다(닫힌 표 - 서버 blob.InlineType 과 같은 셋, 그 밖은 utf-8).
+  function charsetOf(contentType) {
+    var m = /charset=(utf-16le|utf-16be)/i.exec(String(contentType == null ? "" : contentType));
+    return m ? m[1].toLowerCase() : "utf-8";
   }
 
   // personLabel 은 사람 칸 하나의 글이다(이름 - 없으면 로그인 - 없으면 id). 칸이 비면 빈 글이다(부르는 쪽이 「미확인」 · 「없음」을 가린다).
@@ -2700,7 +2768,8 @@ var FDPure = (function () {
            durUnit: durUnit, durText: durText, turnSeries: turnSeries, turnLine: turnLine, seriesClass: seriesClass, seriesName: seriesName,
            chartTip: chartTip, chartTable: chartTable, staleGroups: staleGroups, tipWidth: tipWidth,
            ATT_TAIL_LINES: ATT_TAIL_LINES, ATT_TAIL_BYTES: ATT_TAIL_BYTES, ATT_WHOLE_MAX: ATT_WHOLE_MAX, attHref: attHref, sizeText: sizeText,
-           mediaLabel: mediaLabel, mediaPlan: mediaPlan, tailLines: tailLines, rangeCut: rangeCut };
+           mediaLabel: mediaLabel, mediaPlan: mediaPlan, tailLines: tailLines, rangeOf: rangeOf, charsetOf: charsetOf, readCapped: readCapped,
+           MD_MAX_LINES: MD_MAX_LINES, MD_MAX_NODES: MD_MAX_NODES, MD_MAX_DEPTH: MD_MAX_DEPTH };
 })();
 "fd:pure:end";
 
@@ -2827,8 +2896,13 @@ var FDPure = (function () {
         v.controls = true;
         v.preload = "metadata";
         v.playsInline = true;
+        var fig = el("figure", "att", [v, el("figcaption", "sub", label)]);
+        // 못 받거나(401 · 404) 이 브라우저가 못 여는 형식이면 빈 재생기 대신 글과 내려받기 링크다(그림의 onerror 와 같은 자리).
+        v.addEventListener("error", function () {
+          if (v.parentNode) v.parentNode.replaceChild(el("div", "bad-text", ["영상을 못 연다(참조할 수 없거나 이 브라우저가 못 여는 형식): " + label + " ", dlA(p.href)]), v);
+        });
         v.src = p.href;
-        return el("figure", "att", [v, el("figcaption", "sub", label)]);
+        return fig;
       }
       case "md": case "text": {
         var d = el("details", "att"), box = el("div");
@@ -2852,18 +2926,24 @@ var FDPure = (function () {
   }
   // fillText 는 글 첨부를 읽어 채운다: tail 이면 끝 P.ATT_TAIL_BYTES 바이트만(Range - 206) 받아 끝 P.ATT_TAIL_LINES 줄, md 면 보드의
   // 마크다운 나무(문자열을 HTML 로 안 읽는다 · 그림 문법 없음 = 원격 자원 0), 그 밖은 글 그대로.
+  // 받는 바이트는 늘 상한(tail 이면 P.ATT_TAIL_BYTES, 아니면 P.ATT_WHOLE_MAX)에서 끊는다 - 프록시가 Range 를 무시하고 200 으로 파일 전체를 줘도
+  // 그만큼만 읽고 넘으면 펼치지 않는다. 문자 집합은 응답 머리의 닫힌 표(P.charsetOf)다.
   function fillText(box, p) {
     add(box, el("div", "empty", "읽는 중"));
-    var opt = { credentials: "same-origin", cache: "no-cache" };
+    var opt = { credentials: "same-origin", cache: "no-cache" }, cap = p.tail ? P.ATT_TAIL_BYTES : P.ATT_WHOLE_MAX;
     if (p.tail) opt.headers = { Range: "bytes=-" + P.ATT_TAIL_BYTES };
     fetch(p.href, opt).then(function (r) {
       if (!r.ok) throw new Error(r.status === 404 ? "참조할 수 없는 첨부" : r.status === 401 ? "로그인이 풀렸다" : "HTTP " + r.status);
-      var cut = P.rangeCut(r.status, r.headers.get("Content-Range"));
-      return r.text().then(function (t) {
+      var rg = p.tail ? P.rangeOf(r.status, r.headers.get("Content-Range"), cap) : { ok: true, cut: false, start: 0 };
+      if (!rg.ok) throw new Error(rg.why);
+      var cs = P.charsetOf(r.headers.get("Content-Type"));
+      return P.readCapped(r, cap).then(function (bytes) {
+        if (cs !== "utf-8" && rg.start % 2 === 1) bytes = bytes.subarray(1); // UTF-16 끝 읽기가 홀수 자리에서 시작하면 한 바이트 밀린다
+        var t = new TextDecoder(cs).decode(bytes);
         clear(box);
         if (p.view === "md") { add(box, md(t)); return; }
         if (p.tail) add(box, el("div", "sub", "끝 " + P.ATT_TAIL_LINES + "줄"));
-        add(box, el("pre", "", p.tail ? P.tailLines(t, P.ATT_TAIL_LINES, cut) : t));
+        add(box, el("pre", "", p.tail ? P.tailLines(t, P.ATT_TAIL_LINES, rg.cut) : t));
       });
     }).catch(function (e) {
       clear(box);
@@ -2990,9 +3070,10 @@ var FDPure = (function () {
     var head = structChips(c);
     if (head) add(b, head);
     if (c.summary) add(b, el("div", "sum", c.summary));
-    if (c.thumbs && c.thumbs.length) { // 서버가 이 카드의 참조를 확인한 그림만 앞 3장(service.kanbanThumbs) - 보이는 카드만 받는다(lazy)
-      add(b, el("div", "thumbs", c.thumbs.map(function (m) { return picEl(P.attHref(m.sha), P.mediaLabel(m), false); })));
-    }
+    // 서버가 이 카드의 참조를 확인한 그림만 앞 3장(service.kanbanThumbs) - 보이는 카드만 받는다(lazy). 상세와 같은 판정(P.mediaPlan)이 그림이라고
+    // 한 것만 그린다(문서 꼴 이름은 내려받기라 썸네일 없음).
+    var pics = (c.thumbs || []).filter(function (m) { return P.mediaPlan(m).view === "image"; });
+    if (pics.length) add(b, el("div", "thumbs", pics.map(function (m) { return picEl(P.attHref(m.sha), P.mediaLabel(m), false); })));
     add(b, peopleRow(c));
     if (c.people.worker) add(b, workerRow(c, now));
     if (c.owner_state === "todo" && c.owner && c.owner.length) {

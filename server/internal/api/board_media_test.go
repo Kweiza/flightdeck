@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -87,7 +88,8 @@ func TestBoardMediaAndThumbs(t *testing.T) {
 	}
 }
 
-// backfill 목록은 열린 · 선점된 항목 가운데 옛 경로 줄이 있는 것만, 본문 해시와 함께 낸다(읽기 - 쓰기 0).
+// backfill 목록은 열린 · 선점된 항목 가운데 옛 경로 줄이 있는 것만, 본문 해시 · 본문을 쓴 주체와 함께 쪽 단위로 낸다(읽기 - 쓰기 0). 없는
+// 프로젝트는 404 다(빈 목록으로 접지 않는다).
 func TestLegacyItemsRoute(t *testing.T) {
 	e := newEnv(t, nil)
 	sess := e.openSession("cc-1")
@@ -97,43 +99,112 @@ func TestLegacyItemsRoute(t *testing.T) {
 	if _, err := e.st.DB().Exec(`UPDATE item SET state = 'done' WHERE project = $1 AND id = 'shut'`, testProject); err != nil {
 		t.Fatal(err)
 	}
+	writes := func() (n [4]int64) {
+		if err := e.st.DB().QueryRow(`SELECT (SELECT count(*) FROM event), (SELECT count(*) FROM item_revision), (SELECT count(*) FROM session),
+			(SELECT count(*) FROM item)`).Scan(&n[0], &n[1], &n[2], &n[3]); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := writes()
 	w := e.do(http.MethodGet, "/api/v1/attachments/legacy/items?project="+testProject, nil)
 	var got service.LegacyItems
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
 		t.Fatalf("legacy %d %s", w.Code, w.Body.String())
 	}
-	if len(got.Items) != 1 || got.Items[0].ID != "old" || got.Items[0].BodySHA256 != store.BodyDigest("그림: ~/shots/a.png") {
+	if len(got.Items) != 1 || got.Items[0].ID != "old" || got.Items[0].BodySHA256 != store.BodyDigest("그림: ~/shots/a.png") ||
+		len(got.Items[0].Writers) != 1 || got.Next != "" {
 		t.Fatalf("legacy 목록 = %+v", got)
 	}
 	if w.Header().Get(HeaderAttachments) != "1" {
 		t.Error("첨부 능력 머리가 없다")
 	}
+	if after := writes(); after != before {
+		t.Fatalf("읽기가 썼다: 이벤트 · 개정 · 세션 · 항목 %v → %v", before, after)
+	}
+	if w := e.do(http.MethodGet, "/api/v1/attachments/legacy/items?project=no-such-project", nil); w.Code != http.StatusNotFound ||
+		strings.Contains(w.Body.String(), "no_route") {
+		t.Fatalf("없는 프로젝트 %d %s", w.Code, w.Body.String())
+	}
 }
 
-// 조건부 개정은 기대가 어긋나면 409 와 그 코드이고 본문이 그대로다.
-func TestAmendConditionsAre409(t *testing.T) {
+// 목록은 쪽 바이트 상한에서 끊고 next 커서로 이어 읽는다 - 쪽을 다 이으면 빠짐 · 겹침 없이 전부다.
+func TestLegacyItemsPages(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-1")
+	fill := strings.Repeat("가", 300000) // 90만 바이트 - 다섯이면 쪽 상한(4 MiB)을 넘는다
+	want := []string{}
+	for i := 0; i < 6; i++ {
+		id := "big-" + string(rune('a'+i))
+		e.addItemIn(t, testProject, sess, id, map[string]any{"body": "파일: /tmp/x.log\n" + fill})
+		want = append(want, id)
+	}
+	var ids []string
+	after, pages := "", 0
+	for {
+		q := "/api/v1/attachments/legacy/items?project=" + testProject
+		if after != "" {
+			q += "&after=" + after
+		}
+		w := e.do(http.MethodGet, q, nil)
+		var page service.LegacyItems
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil {
+			t.Fatalf("쪽 %d: %d", pages, w.Code)
+		}
+		pages++
+		for _, it := range page.Items {
+			ids = append(ids, it.ID)
+		}
+		if page.Next == "" {
+			break
+		}
+		if w.Body.Len() > 8<<20 || pages > 5 {
+			t.Fatalf("쪽이 끊기지 않는다(%d 바이트, %d 쪽)", w.Body.Len(), pages)
+		}
+		after = page.Next
+	}
+	if pages < 2 || strings.Join(ids, ",") != strings.Join(want, ",") {
+		t.Fatalf("쪽 %d, 항목 %v", pages, ids)
+	}
+}
+
+// 조건부 개정은 전용 경로다: 기대가 어긋나면 409 와 그 코드이고 본문이 그대로, 기대 해시가 없거나 꼴이 틀리면 400, 맞으면 고친다.
+func TestConditionalAmendRoute(t *testing.T) {
 	e := newEnv(t, nil)
 	sess := e.openSession("cc-1")
 	e.addItemIn(t, testProject, sess, "c1", nil)
-	w := e.write(http.MethodPost, "/api/v1/items/c1/amend", map[string]any{
-		"project": testProject, "session_id": sess, "body": "덮기", "reason": "r",
-		"expected_body_sha256": store.BodyDigest("다른 본문"), "expected_open": true,
-	})
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), store.AmendBodyChanged) {
+	post := func(body map[string]any) *httptest.ResponseRecorder {
+		return e.write(http.MethodPost, "/api/v1/items/c1/amend/conditional", body)
+	}
+	base := func(sha string) map[string]any {
+		return map[string]any{"project": testProject, "session_id": sess, "body": "덮기", "reason": "r", "expected_body_sha256": sha}
+	}
+	if w := post(base(store.BodyDigest("다른 본문"))); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), store.AmendBodyChanged) {
 		t.Fatalf("해시 다름 %d %s", w.Code, w.Body.String())
+	}
+	for _, b := range []map[string]any{base(""), base("ABC"), {"project": testProject, "session_id": sess, "reason": "r",
+		"expected_body_sha256": store.BodyDigest("c1 본문")}} {
+		if w := post(b); w.Code != http.StatusBadRequest {
+			t.Fatalf("조건 없는 요청 %v → %d %s", b, w.Code, w.Body.String())
+		}
 	}
 	if _, err := e.st.DB().Exec(`UPDATE item SET state = 'done' WHERE project = $1 AND id = 'c1'`, testProject); err != nil {
 		t.Fatal(err)
 	}
-	w = e.write(http.MethodPost, "/api/v1/items/c1/amend", map[string]any{
-		"project": testProject, "session_id": sess, "body": "덮기", "reason": "r",
-		"expected_body_sha256": store.BodyDigest("c1 본문"), "expected_open": true,
-	})
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), store.AmendItemClosed) {
+	if w := post(base(store.BodyDigest("c1 본문"))); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), store.AmendItemClosed) {
 		t.Fatalf("닫힘 %d %s", w.Code, w.Body.String())
 	}
 	it, err := e.st.GetItem(context.Background(), testProject, "c1")
 	if err != nil || it.Body != "c1 본문" {
 		t.Fatalf("본문이 바뀌었다: %+v %v", it, err)
+	}
+	if _, err := e.st.DB().Exec(`UPDATE item SET state = 'open' WHERE project = $1 AND id = 'c1'`, testProject); err != nil {
+		t.Fatal(err)
+	}
+	if w := post(base(store.BodyDigest("c1 본문"))); w.Code != http.StatusOK {
+		t.Fatalf("조건 맞음 %d %s", w.Code, w.Body.String())
+	}
+	if it, _ := e.st.GetItem(context.Background(), testProject, "c1"); it.Body != "덮기" {
+		t.Fatalf("조건이 맞았는데 안 고쳤다: %q", it.Body)
 	}
 }

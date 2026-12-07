@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,8 +31,8 @@ import (
 // 올리기는 internal/attach 가, 전송은 Client.send 가, 허용 뿌리 재료(세션 cc · 서버 항목 attach_roots)는 App 이 댄다.
 
 const (
-	// attachSwitchEnv 는 자동 첨부 스위치다. 기본은 켜짐이고 "0" 이면 끈다(되돌리기 손잡이 - 꺼짐은 바꾸기 0 · 요청 0, 옛 바이트 그대로).
-	// 서버 보드가 att: 를 그리는 판(이 판)에서 기본을 켰다.
+	// attachSwitchEnv 는 자동 첨부 스위치다. 켜는 값(attachSwitch)일 때만 바꾼다 - 기본(꺼짐)은 오늘과 같은 바이트를 보낸다. 옛 Python 보드는
+	// att: 줄을 못 그리고, 묶인 저장소가 비어 저장소 파일 줄은 「못 올림」이 되어 경로가 본문에서 사라진다 - 그 둘이 풀린 뒤에 기본을 켠다.
 	attachSwitchEnv = "FD_ATTACH"
 	// attachTimeoutEnv 는 한 쓰기의 올리기 전체 예산이다(기본 120초 - 훅 기한 안에서는 그보다 짧아진다).
 	attachTimeoutEnv = "FD_ATTACH_TIMEOUT"
@@ -43,10 +44,23 @@ const (
 	attachLimitsPath = "/api/v1/attachments"
 )
 
-// attachOn 은 자동 첨부가 켜졌는가다: FD_ATTACH 가 "0"(앞뒤 공백 뺌)일 때만 꺼짐, 없음 · 빈 값 · 그 밖은 켜짐.
-func attachOn(get func(string) (string, bool)) bool {
+// attachSwitch 는 FD_ATTACH 값의 뜻이다(앞뒤 공백 · 대소문자 무시): 1 · true · on · yes 면 켜짐, 0 · false · off · no · 없음 · 빈 값이면 꺼짐,
+// 그 밖은 모르는 값이라 꺼짐이다(닫힌 쪽 - known 거짓, doctor 가 알린다). 순수 함수다.
+func attachSwitch(get func(string) (string, bool)) (on, known bool) {
 	v, _ := get(attachSwitchEnv)
-	return strings.TrimSpace(v) != "0"
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "on", "yes":
+		return true, true
+	case "", "0", "false", "off", "no":
+		return false, true
+	}
+	return false, false
+}
+
+// attachOn 은 자동 첨부가 켜졌는가다(attachSwitch).
+func attachOn(get func(string) (string, bool)) bool {
+	on, _ := attachSwitch(get)
+	return on
 }
 
 func attachBudget(get func(string) (string, bool)) time.Duration {
@@ -86,6 +100,11 @@ type AttachReport struct {
 	// ScopeWhy 는 세션 cc 를 못 정한 까닭이다(진단 - 스크래치 허용이 없던 까닭).
 	ScopeWhy string
 }
+
+// attachSettled 는 본문 글 칸이 이미 첨부 판정을 마친 쓰기 요청이다(fd attach --backfill 의 조건부 개정 - 그 실행의 --root 로만 판정했다).
+// attachBodied 가 아니므로 Write 가 다시 바꾸지 않는다. 입구 감사(TestWriteEntriesPassTheAttachWrapper)가 본문 칸 있는 Write 본문에 둘 중
+// 하나를 요구한다.
+type attachSettled interface{ attachSettled() }
 
 // attachBodied 는 본문 글 칸을 가진 쓰기 요청이다. 첨부 바꾸기는 이 칸만 고친다(값 사본을 낸다 - 받은 값을 안 고친다).
 type attachBodied interface {
@@ -874,7 +893,7 @@ func (a *App) attachCC() (string, string) {
 // ── fd attach ────────────────────────────────────────────────────────────────
 
 const attachHelp = "fd attach <경로> [--item <id>] [--kind 그림|영상|파일] [--project p]  |  fd attach --allow <폴더> | --disallow <폴더> [--server <서버>]" +
-	"  |  fd attach --send-held <키>  |  fd attach --backfill --root <폴더>… [--project p] [--apply]"
+	"  |  fd attach --send-held <키>  |  fd attach --backfill --root <폴더>… [--project p] [--item <id> [--body-sha <앞자리>]] [--apply]"
 
 // runAttach 는 `fd attach` 다: 파일 하나를 자동 첨부와 같은 판정 · 올리기로 올리고 참조 줄을 낸다. --item 이면 그 항목 본문에서 바꿀 줄을
 // 찾아 고칠 명령을 낸다 - amend 에 기대 본문 조건이 없어 자동으로 고쳐 쓰지 않는다(설계 B6). --allow · --disallow 는 서버 항목의 허용
@@ -893,19 +912,24 @@ func (a *App) runAttach(ctx context.Context, args []string, out io.Writer) int {
 	var roots stringList
 	fs.Var(&roots, "root", "--backfill 이 올려도 되는 폴더(반복 지정 가능 - 이 실행에 준 폴더만 쓴다)")
 	apply := fs.Bool("apply", false, "--backfill 이 실제로 올리고 고친다(없으면 목록만)")
+	bodySHA := fs.String("body-sha", "", "--backfill --item 의 남이 쓴 본문을 고칠 때 마른 실행이 찍은 본문 해시 앞자리(본 것을 올린다)")
 	path, rest := TakeFirstPositional(args)
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
+	var set []string
+	fs.Visit(func(f *flag.Flag) { set = append(set, f.Name) })
 	if *backfill {
-		if path != "" || fs.NArg() > 0 {
-			fmt.Fprintln(out, "--backfill 은 경로를 받지 않는다(대상은 열린 항목 본문의 줄이다) - 올려도 되는 폴더는 --root 로 줘라")
+		o := backfillOpts{project: *project, roots: roots, apply: *apply, session: *session, item: strings.TrimSpace(*item),
+			bodySHA: strings.ToLower(strings.TrimSpace(*bodySHA))}
+		if why := backfillArgsRefusal(set, path != "" || fs.NArg() > 0, o); why != "" {
+			fmt.Fprintln(out, why)
 			return 2
 		}
-		return a.runBackfill(ctx, out, backfillOpts{project: *project, roots: roots, apply: *apply, session: *session})
+		return a.runBackfill(ctx, out, o)
 	}
-	if *apply || len(roots) > 0 {
-		fmt.Fprintln(out, "--apply · --root 는 --backfill 과만 쓴다:\n  "+attachHelp)
+	if *apply || len(roots) > 0 || *bodySHA != "" {
+		fmt.Fprintln(out, "--apply · --root · --body-sha 는 --backfill 과만 쓴다:\n  "+attachHelp)
 		return 2
 	}
 	if *allow != "" || *disallow != "" {
@@ -1099,7 +1123,7 @@ func (a *App) runAttachRoots(out io.Writer, allow, disallow, server string) int 
 	}
 	fmt.Fprintln(out, msg+" (서버 항목 "+name+")")
 	if !attachOn(a.env) {
-		fmt.Fprintln(out, "자동 첨부는 꺼져 있다("+attachSwitchEnv+"=0 - 지우면 쓰기 본문의 줄을 올린다). fd attach <경로> 는 늘 된다.")
+		fmt.Fprintln(out, "자동 첨부는 꺼져 있다("+attachSwitchEnv+"=1 일 때만 쓰기 본문의 줄을 올린다). fd attach <경로> 는 늘 된다.")
 	}
 	return 0
 }
@@ -1143,11 +1167,16 @@ func (a *App) runSendHeld(ctx context.Context, out io.Writer, key string) int {
 
 // attachDoctorLines 는 fd doctor 의 첨부 줄이다: 스위치, 이 세션 몫 허용 뿌리(쓸 수 있는 수 · 뺀 까닭), 서버 항목 attach_roots 를 안 쓴 까닭.
 func (a *App) attachDoctorLines() []string {
-	state := "꺼짐(" + attachSwitchEnv + "=0 - 지우면 쓰기 본문의 그림 · 영상 · 파일 줄을 올린다)"
-	if attachOn(a.env) {
-		state = "켜짐(기본 - 끄려면 " + attachSwitchEnv + "=0)"
+	state := "꺼짐(" + attachSwitchEnv + "=1 일 때만 쓰기 본문의 그림 · 영상 · 파일 줄을 올린다)"
+	on, known := attachSwitch(a.env)
+	if on {
+		state = "켜짐"
 	}
 	lines := []string{"  자동 첨부 " + state}
+	if !known {
+		v, _ := a.env(attachSwitchEnv)
+		lines = append(lines, "  ! "+attachSwitchEnv+"="+clip(strings.TrimSpace(v), 40)+" 를 모른다 - 꺼짐으로 본다(켜려면 1 · true · on · yes)")
+	}
 	if a.cli.attach == nil {
 		return lines
 	}

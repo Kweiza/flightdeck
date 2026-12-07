@@ -694,7 +694,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_STATE_DIR` | session | Put the state files (outbox, caches, machine id) in one place. The receiver files of `fd agent` and the hooks (`sessions/` · `agent/`) live here too - the hooks and the agent need the same value for the doorbell to arrive (see "Session doorbell" above) |
 | `FD_ATTACH_DIR` | server | Where attachment bytes live ("Attachments" below). compose gives `/data/attachments` (host `~/.flightdeck/attachments`). Empty turns attachments off - `fd serve` outside the container has no default place |
 | `FD_ATTACH_QUOTA` · `FD_ATTACH_IMAGE_MAX` · `FD_ATTACH_VIDEO_MAX` · `FD_ATTACH_FILE_MAX` | server | Attachment limits: total server capacity (the sum of distinct bytes) · one image · one video · one file (default 20GiB · 20MiB · 200MiB · 10MiB; write `200MiB` · `1.5G` · a byte count). An unreadable value refuses to start. `FD_ATTACH_QUOTA=0` turns off new uploads only (viewing stays) |
-| `FD_ATTACH` · `FD_ATTACH_TIMEOUT` | session | uploads the image · video · file lines of write bodies and turns them into `att:` lines (on by default, `0` turns it off, "Uploading from this device" below) · the time limit for all uploads of one write (default `120s`) |
+| `FD_ATTACH` · `FD_ATTACH_TIMEOUT` | session | `1` · `true` · `on` · `yes` uploads the image · video · file lines of write bodies and turns them into `att:` lines (off by default - `0` · `false` · `off` · `no` and unknown values are off too, "Uploading from this device" below) · the time limit for all uploads of one write (default `120s`) |
 | `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the login page (the board is still Korean); the session side covers the CLI, hooks and MCP replies |
 
 The traps behind each one are in [Running the server](docs/server.md).
@@ -1350,8 +1350,11 @@ on the board" below) and fixing pre-migration bodies ("Fixing old bodies" below)
 ### Uploading from this device
 
 Before sending a write, `fd` uploads the files on the `그림: /path` · `영상:` · `파일:` lines of its body (add · note · finish and its
-follow-ups · amend, through MCP, the CLI and the worker close hook alike) and turns them into `att:sha256:…` lines. **It is on by
-default** - `FD_ATTACH=0` turns it off; when off, the same bytes as the previous version are sent.
+follow-ups · amend, through MCP, the CLI and the worker close hook alike) and turns them into `att:sha256:…` lines. **It is off by
+default for now** - only with `FD_ATTACH=1` (or `true` · `on` · `yes`, case-insensitive) are lines rewritten; when off, the same bytes as
+before are sent. When on, path lines outside the allowed folders (and, while no repositories are bound yet, repository file lines too)
+become a base name and a reason, and the path does not stay in the body - and the old board cannot draw `att:` lines. So the default turns
+on only after the board has moved to the server board and repository files can be uploaded.
 
 - **Which files.** Only files inside folders that belong to the session doing the write: that Claude session's scratch (under
   `/tmp/claude-<uid>/<…>/<session id>/`), and the server entry's allowed folders (`attach_roots`, set with `fd attach --allow <folder>`).
@@ -1394,11 +1397,11 @@ default** - `FD_ATTACH=0` turns it off; when off, the same bytes as the previous
   same user (forging the session id, copying files) is out of scope. Path comparison does not change case or Unicode normalization -
   a differing form is refused.
 - **Old servers.** A write to a server that does not know attachments has its lines rewritten to `서버가 첨부를 모름`. To turn the
-  feature off, set `FD_ATTACH=0`. When off, even the worker close hook's follow-up merging sends the same bytes as the previous version.
+  feature off, unset `FD_ATTACH` (`0` works too). When off, even the worker close hook's follow-up merging sends the same bytes as the previous version.
 - **Outbox.** When on, an old outbox entry that still holds raw path lines is held on its own (the decision cannot be made in another
   process) - the other entries for the same server keep going and the hold does not count as a replay try. `fd doctor` lists the held
   keys, and `fd attach --send-held <key>` sends that one entry as it is (only when you choose to let its local path text reach the server).
-  To send them all as they are, replay once with `FD_ATTACH=0`.
+  To send them all as they are, turn `FD_ATTACH` off (unset or `0`) and replay once.
 - **Limit.** A `그림: /path` line right after another convention line with an empty value (`사람:` and so on) is read as that line's
   value, as by the board and server, and is not rewritten (the board does not draw it as an image either) - put a blank line between.
 
@@ -1410,10 +1413,17 @@ Everyone looking at the same card sees the same list - the bytes are always judg
 - **Images** are a grid the browser scales down (the server makes no thumbnails); a click opens the original in a box, and from there in a
   new tab. Kanban cards show up to the first 3 images the card references, small.
 - **Videos** are a player. Fetching uses range requests (206), so playback starts after the first part and seeking fetches only that range.
+- **A video** that cannot be fetched or that this browser cannot play shows a note and a download link instead of an empty player.
 - **Text** (what the server judged `text/plain`) is a folded section. `.log` and text over 1 MiB fetch only the last 256 KiB and show the last
-  200 lines; `.md` is drawn with the board's markdown (no remote images). The first text is unfolded.
-- **Download only**: SVG · HTML · XML names, PDF and every other format. The server too serves them with `Content-Disposition: attachment` ·
-  `nosniff` · a `sandbox` CSP, so they never open as a document on the board's origin.
+  200 lines; `.md` is drawn with the board's markdown (no remote images). The first text is unfolded. Received bytes stop at 256 KiB for a
+  tail read and 1 MiB for a whole read - even if a proxy in front ignores the range request and sends the whole file, no more is read and
+  nothing is unfolded (range answers have their `Content-Range` checked). UTF-16 text is read in that character set. Markdown over 5000 lines ·
+  20000 nodes · 8 nested quotes (card bodies too) is shown as plain text.
+- **Download only**: a name with `svg` · `html` · `htm` · `xhtml` · `xml` in any of its extensions (case-insensitive, `a.SvG` ·
+  `report.html.md`) is never unfolded, even when the bytes were judged an image or text (kanban thumbnails go through the same judgment). PDF
+  and every other format are downloads too. The server too serves them with `Content-Disposition: attachment` · `nosniff` · a `sandbox` CSP,
+  so they never open as a document on the board's origin. The downloaded file name is `att-<first 12 of the sha>` plus the extension of the
+  judged format (`.txt` · `.pdf` · `.zip` · `.gz`) - the written name is not used.
 - **Line display.** An `att:` line without a reference or without bytes shows as "참조할 수 없는 첨부" (attachment that cannot be referenced),
   a `(못 올림: …)` line as its name and reason, and a pre-migration local path line as "이관 전 로컬 경로(서버에 없음)" (pre-migration local path,
   not on the server) - that path is never requested. When attachment references cannot be read, the board says so instead of "no attachments".
@@ -1426,18 +1436,36 @@ device, the owner runs this once:
 ```bash
 fd attach --backfill --root <folder> [--root <folder>…] [--project p]          # dry run: only shows what would be uploaded and fixed
 fd attach --backfill --root <folder> [--root <folder>…] [--project p] --apply  # uploads and fixes
+fd attach --backfill --root <folder> --item <id>                               # looks at one body someone else wrote (dry run)
+fd attach --backfill --root <folder> --item <id> --body-sha <prefix> --apply   # fixes only that body as seen
 ```
 
 - **Targets** are only the bodies of the project's open and claimed cards. Closed cards and judgments stay as they are (the revision history
   keeps showing the old body).
+- **By default only bodies you wrote.** A card is fixed only when the write that created it and every revision that changed its body were
+  this account (and, when the writing device is known, this device). The rest show only as "skipped: a body someone else wrote (who)" - uploaded
+  bytes are visible to every account on the server, and a path already showing in a body is no consent to publish that file. Look at someone
+  else's body one at a time with `--item <id>` (dry run) and fix it only by also passing the body hash prefix printed there as `--body-sha`
+  (if the body changed in between, it is refused - look again).
+- **`~/` is the HOME of whoever runs it.** A `~/Desktop/shot.png` someone else wrote points not to their file but to the file of the same
+  name on this device.
 - **Uploaded files** are only files inside the folders given to this run with `--root`, judged as automatic attachments are (links · hidden ·
   secret-looking names · extensions · limits). Lines outside those folders or that failed to upload **stay exactly as written** - they are not
-  turned into failure lines, so give more folders and run again. Folders that are too wide, such as home or `/`, are refused.
-- **The dry run** (default) writes nothing to the server (attachment HEAD · PUT 0, fixes 0) - it reads only the target list and the limits.
+  turned into failure lines, so give more folders and run again. Folders that are too wide, such as home or `/`, and hidden folders right under
+  HOME (`~/.config` · `~/.ssh` and below) are refused.
+- **Options that do not go with it** (`--server` · `--kind` · `--allow` …) are refused before anything is read (exit code 2). The target server
+  is the current connection, and the first output line shows that server and the project.
+- **The dry run** (default) writes nothing to the server (attachment HEAD · PUT 0, fixes 0) - it reads only the target list, who you are and
+  the limits.
 - **Fixing is conditional.** A card is fixed only when the body hash and open state read with the list are still the same at the moment of the
-  write. If someone edited or closed it in between, the answer is 409 (`amend_body_changed` · `amend_item_closed`), nothing is overwritten and
-  the card is reported - run again to judge against the current body. Against an old server that does not know these conditions, it stops
-  before fixing anything. The revision reason is recorded as `첨부 backfill: …`.
+  write (a dedicated route, `POST /api/v1/items/{id}/amend/conditional`). If someone edited or closed it in between, the answer is 409
+  (`amend_body_changed` · `amend_item_closed`), nothing is overwritten and the card is reported - run again to judge against the current body.
+  Against an old server that does not know this route it stops at the list, and if the server went back to an old version after the list was
+  read the fix fails (nothing is overwritten - the uploaded bytes have no reference and the server deletes them after 7 days). The body sent
+  for the fix does not go through automatic attachments again (files outside `--root` do not leave through the usual allowances). The revision
+  reason is recorded as `첨부 backfill: …`.
+- **Exit codes**: 0 = everything fixed or only expected skips (outside the folders · missing files · someone else's body), 1 = transfer
+  failures (auth · quota · network · server - "못 올림(다시 할 것)" per line) · not overwritten · the chosen item could not be done, 2 = arguments.
 
 ### When attachments stop
 

@@ -2093,6 +2093,7 @@ POST   /items/{id}/move             (고칠 수 있는 축은 프로젝트 하�
 POST   /items/{id}/label            (고칠 수 있는 축은 꼬리표 하나뿐 — 본문·제목은 아래 amend 가, 선행은 여전히 §11 이 "안 만든다"로 판정했다)
 POST   /items/{id}/assign           (담당자를 바꾼다 — 소유자·관리자·그 카드의 지금 담당자만, 공용 토큰·무인증은 거절. 행위자는 토큰에서)
 POST   /items/{id}/amend            (제목·본문·경로를 제자리에서 고친다 — 준 것만 고치고 응답은 실제 변화분 + 개정 번호를 낸다. 옛 값은 item_revision 에 쌓인다, §11)
+POST   /items/{id}/amend/conditional (조건부 개정 - fd attach --backfill 전용: 열린 · 선점된 항목의 본문을 지금 본문 해시가 expected_body_sha256 일 때만 바꾼다, 어긋나면 409. 옛 서버에 없는 경로라 거기 닿은 쓰기는 404 다. 아래 「첨부」)
 POST   /items/{id}/act              (칸반의 사람 동작 하나 — 고르기·했어·옮기기·댓글. 화면이 본 표지(GET /items/{id} 의 view, dashboard.json 의 open_marks)를 기대값으로 받아 쓰기 잠금 아래에서 맞대고, 꼬리표와 판단 노트를 한 Tx 에 쓴다. 차례 세대는 스키마 칸이 아니라 원장 이벤트 둘에서 파생한다 - 꼬리표 쓰기가 카드를 사람 차례에 넣으면 같은 Tx 에 `item.human_turn`, 고르기·했어 노트를 쓰면(옛 길 `/judgments` 도) 같은 Tx 에 `item.human_act`(그 노트의 판단 id 를 싣고, 고른 보기는 그 노트에서 읽는다). 순서 축은 event.id(전역 쓰기 잠금 아래의 커밋 순서)다. 두 기록은 증분 023 의 부분 인덱스 `event_human_turn_by_item`(project, kind, payload 의 item, id)으로 항목 키 하나의 마지막 행을 바로 찾는다. 진입 기록이 없는 배포 전 카드에 세션 없는 고르기 노트가 있으면 이미 고른 것으로 본다. 멱등 기록은 카드 부모와 같은 업무 Tx 안이다 - 꼬리표 · 노트 · 멱등 기록이 한 Tx, 재생은 지금 주체 · 담당자 관문 뒤 첫 응답 바이트, 거절은 어느 층에도 안 남는다. board/README 「사람 동작」)
 POST   /landing                     (줄 서기·보고·이탈 셋이 한 표면 — 셋 다 자기 줄 행 하나를 다룬다)
 POST   /landing/rows/{id}/release   (물린 줄 행을 사람이 회수 — 남의 점유를 끊는 일이라 위와 갈랐다)
@@ -2120,7 +2121,7 @@ PUT    /attachments/{sha}           (계정 기기 토큰만: 첨부 바이트 �
 HEAD   /attachments/{sha}           (계정 기기 토큰만: 다시 올릴 필요가 없으면 200, 아니면 404 - 없음 · 남의 것 · 바이트 없음이 한 답. 아래 「첨부」)
 GET    /attachments                 (종류 상한을 sha 없이 알린다 - 머리 `Fd-Attachment-Limits` · JSON 같은 값. 기기 쪽 첨부가 상한 초과 파일을 HEAD · PUT 없이 거른다. 아래 「첨부」)
 POST   /attachments/refs            (계정 기기 토큰만: 저장된 카드 · 판단 본문으로 참조 채우기만 다시 돌린다 - 거절된 첨부를 올린 뒤의 복구 길. 아래 「첨부」)
-GET    /attachments/legacy/items    (읽기: 열린 · 선점된 항목 가운데 이관 전 로컬 경로 줄이 남은 것과 본문 · 본문 해시 - fd attach --backfill 전용. 아래 「첨부」)
+GET    /attachments/legacy/items    (읽기: 열린 · 선점된 항목 가운데 이관 전 로컬 경로 줄이 남은 것과 본문 · 본문 해시 · 본문을 쓴 주체, 쪽 단위(after · next) - fd attach --backfill 전용. 아래 「첨부」)
 GET    /att/{sha}                   (접두 밖 · 화면 경로: 첨부 내려받기 - 쿠키 · Bearer 둘 다, 볼 수 있는 카드 · 판단이 그 바이트를 참조할 때만. 아래 「첨부」)
 GET    /metrics
 GET|POST /login                     POST   /logout       (화면 로그인: 로그인 이름 · 암호나 로그인 코드, 전환 단계면 FD_TOKEN 도 - 아래 ★. 모든 갈래가 시도 한도 뒤다)
@@ -3479,7 +3480,9 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 - **내려받기**(`GET /att/{sha}`). 화면 경로(`screenPathPrefixes`)라 쿠키와 Bearer 를 둘 다 받는다. 게이트가 무로그인 · 끈 계정 · 모르는
   토큰(다른 서버의 것)을 401 로 내고, 판정이 ETag · Range 보다 먼저다(철회 뒤의 조건부 요청도 304 가 아니라 401). 형식은 저장한 형식을
   닫힌 표(`blob.InlineType`)로 다시 골라 그림(png · jpeg · gif · webp) · 영상(mp4 · webm · quicktime)만 인라인이다. 글은
-  `text/plain; charset=utf-8` 내려받기, 그 밖(SVG · HTML · PDF …)은 `application/octet-stream` 내려받기다. 모든 응답에 nosniff ·
+  `text/plain; charset=<utf-16le · utf-16be · 그 밖은 utf-8>` 내려받기(문자 집합도 닫힌 표), 그 밖(SVG · HTML · PDF …)은
+  `application/octet-stream` 내려받기다. 내려받기 파일 이름은 `att-<sha 앞 12>` 에 잰 형식의 확장자(`blob.DownloadExt` - `.txt` · `.pdf` ·
+  `.zip` · `.gz` 닫힌 표, 문서로 열리는 꼴은 없음)다. 모든 응답에 nosniff ·
   `default-src 'none'; sandbox` · CORP same-origin · no-referrer · `private, no-cache`(매번 권한을 잰다) · ETag `"sha256-<hex>"`.
 - **능력 머리.** 첨부 경로 묶음의 모든 응답(게이트 401 · 한도 429 포함)에 `Fd-Attachments: 1` 이다 - 사슬 맨 앞(`withAttachmentMark`)이
   단다. 클라이언트는 401 · 403 · 429 · 5xx 를 먼저 해석하고, 이 머리 없는 응답만 「첨부를 모르는 옛 서버」로 읽는다(머리 없는 200 도 「있음」이
@@ -3501,8 +3504,10 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 
 ### 기기 쪽 첨부 - 본문 줄 바꾸기 (2026-12-06)
 
-`fd` 가 쓰기 본문의 `그림|영상|파일: <로컬 경로>` 줄을 보내기 전에 올리고 `att:` 줄로 바꾼다. 기본 켜짐이고 `FD_ATTACH=0` 이 끈다
-(`attachOn` - 꺼짐이면 보내는 바이트가 자동 첨부 전과 같다. 아래 「보드 첨부 보기 · backfill」에서 기본이 뒤집혔다). 판정은 `internal/attach`(OS · 서버를 모르는 순수 판정 + 끼움 자리), 배선은 `cmd/fd/attach.go`.
+`fd` 가 쓰기 본문의 `그림|영상|파일: <로컬 경로>` 줄을 보내기 전에 올리고 `att:` 줄로 바꾼다. 스위치 `FD_ATTACH` 뒤에 있다(기본 꺼짐 -
+`attachSwitch`: `1` · `true` · `on` · `yes` 만 켜짐, `0` · `false` · `off` · `no` · 없음은 꺼짐, 모르는 값도 꺼짐이고 doctor 가 알린다. 꺼짐이면
+보내는 바이트가 이 판 전과 같다). 기본을 켜는 것은 옛 Python 보드(`att:` 줄을 못 그린다)를 서버 보드로 바꾸고 (가) 묶인 저장소가 생긴 뒤다 -
+그 전에 켜면 저장소 파일 줄이 「못 올림」이 되어 경로가 본문에서 사라진다. 판정은 `internal/attach`(OS · 서버를 모르는 순수 판정 + 끼움 자리), 배선은 `cmd/fd/attach.go`.
 
 - **한 자리.** `Client.Write` 가 직렬화 **전에** `attachBodied`(addReq · noteReq · finishReq 와 그 후속 · amendReq - 본문 칸 지도 ·
   대상 항목)를 구현한 요청만 바꾸고, 바꾼 바이트로 멱등 키 · POST · 아웃박스 적재를 한다. MCP 넷 · CLI · 작업자 닫기 훅이 모두 여기를
@@ -3558,18 +3563,36 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   질의하지 않는다.
 - **그리기(보드 JS).** 순수 덩이 `mediaPlan` 이 줄 하나를 image · video · md · text(tail) · download · link · note 로 정하고(node 시험),
   DOM 쪽은 `el` 로만 짓는다(innerHTML 없음). 그림은 `<img loading=lazy>` 를 브라우저가 줄인다 - 서버 썸네일은 디코드 메모리 · 형식 · 저장 ·
-  쓸기가 따라와 만들지 않는다. 영상은 `<video preload=metadata>`(브라우저의 Range → 206). 글은 `text/plain` 일 때만: `.log` · 1MiB 초과는
-  `Range: bytes=-262144` 로 끝만 받아 끝 200줄(앞이 잘린 206 이면 첫 조각 줄을 버린다), `.md` 는 보드 마크다운 나무. svg · html · xml 이름과
-  그 밖 형식은 내려받기 링크뿐이다. CSP 에 `media-src 'self'` 를 더했다.
-- **조건부 개정.** `POST /items/{id}/amend` 에 `expected_body_sha256`(지금 본문의 sha256 hex)와 `expected_open` 을 더했다. 판정은 쓰기
-  Tx 안 `GetItem` 직후 - 어긋나면 `AmendConditionError` 로 아무것도 안 쓰고 409 `amend_body_changed` · `amend_item_closed` 다. 칸을 안 주면
-  이전과 같다.
-- **`fd attach --backfill`.** `GET /attachments/legacy/items`(열린 · 선점된 항목 가운데 legacy 줄이 있는 것, 본문 · `body_sha256`)를 읽고,
-  항목마다 `attach.Run.Backfill` 로 경로 줄만 바꾼다(받은 att · 못 올림 줄은 다시 짓지 않고, 못 올린 경로 줄은 원문 그대로 - 다시 돌릴 수
-  있다). 허용 뿌리는 이 실행의 `--root` 뿐(`attach.IdentifyRoot` - 넓은 뿌리 거절), 세션 스크래치 · `attach_roots` 는 안 쓴다. 마른 실행이
-  기본이고 그때 첨부 서버는 `dryServer`(상한만 실제로 묻고 HEAD · PUT 0, 고치기 0). `--apply` 면 바뀐 본문을 조건부 개정으로 보낸다. 목록
-  라우트와 조건 칸이 같은 판에 들어왔다 - 목록이 404(`no_route`)면 조건을 모르는 옛 서버라 쓰기 전에 멈춘다(옛 서버는 모르는 JSON 칸을
-  버려 덮어쓴다).
+  쓸기가 따라와 만들지 않는다. 영상은 `<video preload=metadata>`(브라우저의 Range → 206), 못 열면(`error`) 글과 내려받기 링크. 글은
+  `text/plain` 일 때만: `.log` · 1MiB 초과는 `Range: bytes=-262144` 로 끝만 받아 끝 200줄(`rangeOf` - 206 이면 `Content-Range` 꼴과 길이를
+  재고, 앞이 잘렸으면 첫 조각 줄을 버린다), `.md` 는 보드 마크다운 나무. 받는 바이트는 늘 상한(끝 256KiB · 전체 1MiB)에서 끊는다
+  (`readCapped` - Range 를 무시한 200 이 파일 전체를 줘도 넘으면 읽기를 끊고 펼치지 않는다). 문자 집합은 응답 머리의 닫힌 표(`charsetOf`).
+  이름의 어느 확장자 마디에든 svg · svgz · html · htm · xhtml · xml 이 있으면(대소문자 무시) 형식과 상관없이 내려받기다(`docName` - 칸반
+  썸네일도 `mediaPlan` 을 지난다). 그 밖 형식도 내려받기 링크뿐이다. 이 이름 판정은 표시 선택이고 보안 경계는 서버 머리다. CSP 에
+  `media-src 'self'` 를 더했다.
+- **마크다운 예산.** `mdTree` 는 5000줄 · 마디 2만 · 인용 8겹(`MD_MAX_*`)을 넘으면 평문 한 덩이(pre)다. 줄 잇기는 한 배열에 밀어 넣고(줄마다
+  사본이면 제곱), 링크 갈래는 글 칸에 `[` · 주소 칸에 `(` 를 받지 않는다(받으면 `[[[[…` 에서 제곱 - 8만 자에 10초). 카드 본문 · 판단 · md
+  첨부가 이 한 함수다.
+- **조건부 개정.** 전용 경로 `POST /items/{id}/amend/conditional`(본문 · 사유 · `expected_body_sha256` - 지금 본문의 sha256 hex, 열림은 늘
+  조건)이다. 일반 `amend` 에 조건 칸을 얹지 않은 까닭: 옛 서버는 모르는 JSON 칸을 버리고 덮는다 - 전용 경로면 옛 서버(목록을 읽은 뒤 되돌아간
+  서버 포함)에 닿은 쓰기가 404 로 실패한다. 판정은 쓰기 Tx 안 `GetItem` 직후(전역 쓰기 잠금 아래 다시 읽은 행) - 어긋나면
+  `AmendConditionError` 로 아무것도 안 쓰고 409 `amend_body_changed` · `amend_item_closed` 다. 시험이 앞선 개정이 잠금을 쥔 사이 들어온
+  조건부 개정이 그 커밋 뒤 본문으로 재는지를 잰다.
+- **`fd attach --backfill`.** `GET /attachments/legacy/items`(열린 · 선점된 항목 가운데 legacy 줄이 있는 것, 본문 · `body_sha256` · 본문을 쓴
+  주체 `writers`)를 쪽 단위로 끝까지 읽는다(id 순 안정 커서 `after` · `next`, 쪽 본문 4MiB 상한 - 한 항목은 늘 싣는다, 없는 프로젝트는 404).
+  쓴 주체는 만든 쓰기(`item.created_by` · `created_session` 의 기기)와 본문을 바꾼 개정(`item_revision.author` · 그 세션의 기기 - 개정 행은
+  고치기 전 값이라 다음 개정 · 지금 본문과 다를 때만)이다(`Store.BodyWriters`). 클라이언트가 `whoami` 와 맞대(`planBackfill` - 순수 함수)
+  모두가 이 계정(기기를 알면 이 기기)일 때만 기본 대상이고, 나머지는 「건너뜀: 남이 쓴 본문(누구)」 - 그 파일은 HEAD · PUT 0 이다. 남의 본문은
+  `--item <id>` 로 하나씩, 마른 실행이 찍은 본문 해시 앞자리(`--body-sha`)를 줄 때만 고친다. 까닭: 붙은 바이트는 그 서버의 모든 계정 주체가
+  읽고(`CanView`), `~/` 는 돌리는 사람의 HOME 으로 펴져 남이 적은 경로가 이 기기 파일을 가리킨다. 항목마다 `attach.Run.Backfill` 로 경로 줄만
+  바꾼다(받은 att · 못 올림 줄은 다시 짓지 않고, 못 올린 경로 줄은 원문 그대로 - 다시 돌릴 수 있다). 허용 뿌리는 이 실행의 `--root` 뿐
+  (`attach.IdentifyRoot` - 넓은 뿌리 · HOME 바로 밑 숨김 폴더 거절, 같은 판정 `rootRefusal` 을 `attach_roots` 도 지난다), 세션 스크래치 ·
+  `attach_roots` 는 안 쓴다. 마른 실행이 기본이고 그때 첨부 서버는 `dryServer`(상한만 실제로 묻고 HEAD · PUT 0, 고치기 0). `--apply` 면 바뀐
+  본문을 조건부 개정으로 보낸다 - 요청 형(`backfillAmendReq`)은 `attachSettled` 라 `Client.Write` 의 자동 첨부를 다시 지나지 않는다(지나면 그사이
+  바뀐 본문과 안 맞는 남은 경로 줄을 평소 허용으로 올린다 - 409 는 개정만 막지 앞선 PUT 을 못 막는다). 입구 감사가 본문 칸 있는 Write 본문에
+  `attachBodied` 나 `attachSettled` 를 요구한다. 같이 못 쓰는 플래그는 목록 전에 2, 결과 줄의 경로 · 이름 · 사유는 `clip`(C0 · DEL · C1)을
+  지난다. 끝 코드는 예상한 건너뜀(폴더 밖 · 파일 없음 · 남의 본문)이면 0, 전송 실패(`attach.Retryable` - 인증 · 용량 · 닿지 않음 · 서버 ·
+  시간)나 409(상태와 코드가 함께 맞을 때만 「덮지 않음」) · 고른 항목을 못 함이면 1 이다.
 
 ### CLI `bin/fd`
 

@@ -145,37 +145,88 @@ func (s *Service) kanbanThumbs(ctx context.Context, project string, cards []Kanb
 }
 
 // LegacyItem 은 이관 전 로컬 경로 줄이 남은 열린 · 선점된 항목 하나다(fd attach --backfill 의 대상). BodySHA256 은 이 본문의
-// store.BodyDigest 다 - 고칠 때 조건부 개정(expected_body_sha256)으로 그대로 보낸다.
+// store.BodyDigest 다 - 고칠 때 조건부 개정(expected_body_sha256)으로 그대로 보낸다. Writers 는 이 본문을 쓴 주체들(만든 쓰기 · 본문을 바꾼
+// 개정)이다 - 클라이언트가 자기(whoami)와 맞대 남이 쓴 본문의 경로로 자기 기기 파일을 올리지 않게 한다.
 type LegacyItem struct {
 	ID         string          `json:"id"`
 	State      model.ItemState `json:"state"`
 	Title      string          `json:"title"`
 	Body       string          `json:"body"`
 	BodySHA256 string          `json:"body_sha256"`
+	Writers    []BodyWriter    `json:"writers"`
 }
 
-// LegacyItems 는 GET /api/v1/attachments/legacy/items 의 응답이다.
+// BodyWriter 는 본문을 쓴 주체 하나다(store.BodyWriter). Account 가 비면 계정을 모르는 쓰기, Machine 이 비면 세션 없이 쓴 것(기기를 모른다)이다.
+type BodyWriter struct {
+	Account string `json:"account"`
+	Login   string `json:"login,omitempty"`
+	Machine string `json:"machine,omitempty"`
+}
+
+// LegacyItems 는 GET /api/v1/attachments/legacy/items 의 응답 한 쪽이다. Next 가 비지 않으면 다음 쪽이 있다(after=Next 로 이어 읽는다).
 type LegacyItems struct {
 	Project string       `json:"project"`
 	Items   []LegacyItem `json:"items"`
+	Next    string       `json:"next,omitempty"`
 }
 
-// LegacyAttachmentItems 는 그 프로젝트의 열린 · 선점된 항목 가운데 본문에 이관 전 로컬 경로 줄(board.MediaLegacy)이 있는 것이다. 닫힌 항목 ·
-// 판단은 안 낸다(backfill 이 고치지 않는다). 읽기다 - 세션 · 항목 · 이벤트를 쓰지 않는다.
-func (s *Service) LegacyAttachmentItems(ctx context.Context, project string) (LegacyItems, error) {
+// legacyPageBytes 는 legacy 목록 한 쪽의 본문 · 제목 바이트 상한이다(넘는 항목에서 쪽을 끊는다 - 한 항목은 늘 싣는다). 클라이언트의 응답
+// 읽기 상한(16 MiB)보다 넉넉히 작다. legacyScan 은 원장에서 한 번에 읽는 항목 수다.
+const (
+	legacyPageBytes = 4 << 20
+	legacyScan      = 200
+)
+
+// LegacyAttachmentItems 는 그 프로젝트의 열린 · 선점된 항목 가운데 본문에 이관 전 로컬 경로 줄(board.MediaLegacy)이 있는 것의 한 쪽이다
+// (id 순, after 뒤부터 - 안정 커서). 닫힌 항목 · 판단은 안 낸다(backfill 이 고치지 않는다). 없는 프로젝트는 404 다(빈 목록으로 접지 않는다 -
+// 이름 오타가 「고칠 것 0개」로 끝나지 않게). 읽기다 - 세션 · 항목 · 이벤트를 쓰지 않는다.
+func (s *Service) LegacyAttachmentItems(ctx context.Context, project, after string) (LegacyItems, error) {
 	p, err := s.GateTargetProject(ctx, "", project)
 	if err != nil {
 		return LegacyItems{}, err
 	}
-	its, err := s.st.ActiveItems(ctx, p)
-	if err != nil {
+	if _, err := s.st.GetProject(ctx, p); err != nil {
 		return LegacyItems{}, err
 	}
 	out := LegacyItems{Project: p, Items: []LegacyItem{}}
-	for _, it := range its {
-		if board.HasLegacyMedia(it.Body) {
+	size, cursor := 0, after
+scan:
+	for {
+		its, err := s.st.ActiveItemsAfter(ctx, p, cursor, legacyScan)
+		if err != nil {
+			return LegacyItems{}, err
+		}
+		for _, it := range its {
+			cursor = it.ID
+			if !board.HasLegacyMedia(it.Body) {
+				continue
+			}
 			out.Items = append(out.Items, LegacyItem{ID: it.ID, State: it.State, Title: it.Title, Body: it.Body,
-				BodySHA256: store.BodyDigest(it.Body)})
+				BodySHA256: store.BodyDigest(it.Body), Writers: []BodyWriter{}})
+			if size += len(it.Body) + len(it.Title); size >= legacyPageBytes {
+				out.Next = cursor
+				break scan
+			}
+		}
+		if len(its) < legacyScan {
+			break
+		}
+	}
+	if len(out.Items) == 0 {
+		return out, nil
+	}
+	ids := make([]string, len(out.Items))
+	at := map[string]int{}
+	for i, it := range out.Items {
+		ids[i], at[it.ID] = it.ID, i
+	}
+	ws, err := s.st.BodyWriters(ctx, p, ids)
+	if err != nil {
+		return LegacyItems{}, err
+	}
+	for _, w := range ws {
+		if i, ok := at[w.ItemID]; ok {
+			out.Items[i].Writers = append(out.Items[i].Writers, BodyWriter{Account: w.Account, Login: w.Login, Machine: w.Machine})
 		}
 	}
 	return out, nil

@@ -116,13 +116,39 @@ func BroadRoot(real, homeReal string) bool {
 	return false
 }
 
+// HiddenHomeRoot 는 뿌리가 HOME 바로 밑 숨김 폴더(`~/.config` · `~/.ssh` · `~/.aws` 등 - 설정 · 열쇠 자리)이거나 그 아래인가다. 순수 함수다.
+// 거절 규칙(deny.go)은 뿌리 **아래** 조각만 보므로 뿌리 자체가 그런 폴더면 그 안의 토큰 파일(`gh/hosts.yml` 등)이 숨김 조각 없이 통과한다 -
+// 그래서 뿌리로 받지 않는다. 작업자 워크트리 · 스크린숏 자리(dotAllowed - `.claude` 등)는 거절 규칙과 같이 뺀다.
+func HiddenHomeRoot(real, homeReal string) bool {
+	if homeReal == "" || !within(real, homeReal) {
+		return false
+	}
+	segs := segsUnder(real, homeReal)
+	return len(segs) > 0 && strings.HasPrefix(segs[0], ".") && !dotAllowed[segs[0]]
+}
+
+// refusedRoot 는 사람이 고른 뿌리를 받지 않는 까닭이다: why 는 허가 때(IdentifyRoot)의 거절 글, note 는 쓸 때(prepare) 뺀 뿌리의 진단 줄이다.
+type refusedRoot struct{ why, note string }
+
+// rootRefusal 은 사람이 고른 뿌리(attach_roots · backfill 의 --root)로 받지 않는 까닭이다(받으면 nil). 허가 때(IdentifyRoot)와 쓸 때(prepare)가
+// 이 한 판정을 지난다.
+func rootRefusal(real, homeReal string) *refusedRoot {
+	switch {
+	case BroadRoot(real, homeReal):
+		return &refusedRoot{"너무 넓은 폴더다(/ · 마디 하나 · HOME 이나 그 위 · 볼륨 뿌리)", "너무 넓은 attach_roots 를 뺐다"}
+	case HiddenHomeRoot(real, homeReal):
+		return &refusedRoot{"HOME 바로 밑 숨김 폴더(설정 · 열쇠 자리)이거나 그 아래다", "HOME 바로 밑 숨김 폴더인 attach_roots 를 뺐다"}
+	}
+	return nil
+}
+
 // RootID 는 디렉토리 신원 「장치:inode」다(허가 때 · 판정 때 같은 꼴).
 func RootID(dev, ino uint64) string {
 	return strconv.FormatUint(dev, 10) + ":" + strconv.FormatUint(ino, 10)
 }
 
 // IdentifyRoot 는 허가할 폴더를 열어(기호 링크를 따른다 - attach_roots 는 사람이 고른 폴더다) 신원(RootID)과 실경로를 낸다. 디렉토리가
-// 아니거나 너무 넓으면(BroadRoot) 거절한다. fd attach --allow 가 이 값을 설정에 적고, 판정은 그 신원이 지금 연 디렉토리와 같을 때만
+// 아니거나 받지 않는 뿌리(rootRefusal - 너무 넓음 · HOME 밑 숨김 폴더)면 거절한다. fd attach --allow 가 이 값을 설정에 적고, 판정은 그 신원이 지금 연 디렉토리와 같을 때만
 // 그 뿌리를 쓴다(허가 뒤 링크 대상 · 디렉토리 교체는 다시 허가해야 산다).
 func IdentifyRoot(path, home string) (id, real string, err error) {
 	g, ok := expandPath(path, home)
@@ -142,8 +168,8 @@ func IdentifyRoot(path, home string) (id, real string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if BroadRoot(real, homeRealOf(home)) {
-		return "", "", errors.New("너무 넓은 폴더다(/ · 마디 하나 · HOME 이나 그 위 · 볼륨 뿌리)")
+	if no := rootRefusal(real, homeRealOf(home)); no != nil {
+		return "", "", errors.New(no.why)
 	}
 	return RootID(st.dev, st.ino), real, nil
 }
@@ -200,8 +226,8 @@ func prepare(sc Scope, home string) *prepared {
 		switch {
 		case kind == rootTmp && (st.uid != euid() || st.perm&0o022 != 0):
 			return g, r, "주인 · 권한이 안 맞는 임시 뿌리를 뺐다(그 아래는 지키는 구역으로만 남는다)"
-		case kind == rootAttach && BroadRoot(real, homeReal):
-			return g, nil, "너무 넓은 attach_roots 를 뺐다"
+		case kind == rootAttach && rootRefusal(real, homeReal) != nil:
+			return g, nil, rootRefusal(real, homeReal).note
 		case kind == rootAttach && id == "":
 			return g, nil, "허가 신원이 없는 attach_roots 를 뺐다(fd attach --allow 로 다시 허가해라)"
 		case kind == rootAttach && id != RootID(st.dev, st.ino):

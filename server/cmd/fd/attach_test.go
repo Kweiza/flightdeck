@@ -150,7 +150,8 @@ func TestAttachCCProvesTheSession(t *testing.T) {
 }
 
 // TestBodyWireTypesAreAttachBodied 는 감사다: cmd/fd 비시험 소스의 이름 있는 구조체 중 글 본문 칸(`json:"body"` 이 string · *string)을 가진
-// 것은 모두 첨부 바꾸기를 지난다(mapBodies 를 가진다). 새 본문 요청이 바꾸기 밖으로 새면 빨강이다. 예외는 사유와 함께 적는다.
+// 것은 모두 첨부 바꾸기를 지나거나(mapBodies 를 가진다) 판정을 마친 본문이다(attachSettled 를 가진다 - backfill 의 조건부 개정). 새 본문
+// 요청이 둘 밖으로 새면 빨강이다. 예외는 사유와 함께 적는다.
 func TestBodyWireTypesAreAttachBodied(t *testing.T) {
 	except := map[string]string{
 		"followupReq": "finishReq.mapBodies 가 Followups[i].Body 를 함께 바꾼다",
@@ -162,14 +163,16 @@ func TestBodyWireTypesAreAttachBodied(t *testing.T) {
 	}
 	withBody := map[string]bool{}
 	mapped := map[string]bool{}
+	settled := map[string]bool{}
 	for _, p := range pkgs {
 		for _, f := range p.Files {
 			for _, d := range f.Decls {
 				switch d := d.(type) {
 				case *ast.FuncDecl:
-					if d.Recv != nil && d.Name.Name == "mapBodies" && len(d.Recv.List) == 1 {
+					if d.Recv != nil && len(d.Recv.List) == 1 {
 						if id, ok := d.Recv.List[0].Type.(*ast.Ident); ok {
-							mapped[id.Name] = true
+							mapped[id.Name] = mapped[id.Name] || d.Name.Name == "mapBodies"
+							settled[id.Name] = settled[id.Name] || d.Name.Name == "attachSettled"
 						}
 					}
 				case *ast.GenDecl:
@@ -206,8 +209,8 @@ func TestBodyWireTypesAreAttachBodied(t *testing.T) {
 			continue
 		}
 		n++
-		if !mapped[name] && except[name] == "" {
-			t.Errorf("%s 는 글 본문 칸을 가졌는데 첨부 바꾸기(mapBodies)를 안 지난다", name)
+		if !mapped[name] && !settled[name] && except[name] == "" {
+			t.Errorf("%s 는 글 본문 칸을 가졌는데 첨부 바꾸기(mapBodies)를 안 지나고 판정을 마친 본문(attachSettled)도 아니다", name)
 		}
 	}
 	if n < 5 {

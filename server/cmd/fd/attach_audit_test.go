@@ -16,7 +16,8 @@ import (
 // TestWriteEntriesPassTheAttachWrapper 는 입구 감사다(P16 - 이름이 아니라 호출 자리로): cmd/fd 비시험 소스의 *Client 전송 호출을 타입으로
 // 모두 찾아,
 //
-//	(a) Write 로 가는 본문 형은 글 본문 칸(`json:"body"`)이 있으면 첨부 바꾸기(attachBodied)를 지난다,
+//	(a) Write 로 가는 본문 형은 글 본문 칸(`json:"body"`)이 있으면 첨부 바꾸기(attachBodied)를 지나거나, 판정을 마친 본문(attachSettled -
+//	    backfill 의 조건부 개정)이다,
 //	(b) Write 를 안 거치는 직행 호출(do · doH · open)의 본문은 글 본문 칸이 있는 형도 `"body"` 키를 가진 map 도 아니다 - 예외는 바꾼 뒤의
 //	    바이트를 보내는 두 자리(post · flushBound)뿐이다,
 //	(c) 원 바이트 전송(send)은 open 과 첨부 올리기(attachServer.Put · Limits · Head)뿐이다.
@@ -39,6 +40,7 @@ func TestWriteEntriesPassTheAttachWrapper(t *testing.T) {
 	pkg, _ := conf.Check("main", fset, files, info)
 	client := pkg.Scope().Lookup("Client").Type()
 	bodied := pkg.Scope().Lookup("attachBodied").Type().Underlying().(*types.Interface)
+	settled := pkg.Scope().Lookup("attachSettled").Type().Underlying().(*types.Interface)
 	rawExempt := map[string]bool{"post": true, "flushBound": true}
 	sendOK := map[string]bool{"open": true, "Put": true, "Limits": true, "Head": true}
 	counts := map[string]int{}
@@ -85,8 +87,8 @@ func TestWriteEntriesPassTheAttachWrapper(t *testing.T) {
 			return
 		}
 		if write {
-			if hasBodyField(tv.Type) && !types.Implements(tv.Type, bodied) {
-				t.Errorf("%s: Write 본문 %s 는 글 본문 칸이 있는데 첨부 바꾸기(attachBodied)를 안 지난다", where, tv.Type)
+			if hasBodyField(tv.Type) && !types.Implements(tv.Type, bodied) && !types.Implements(tv.Type, settled) {
+				t.Errorf("%s: Write 본문 %s 는 글 본문 칸이 있는데 첨부 바꾸기(attachBodied)를 안 지나고 판정을 마친 본문(attachSettled)도 아니다", where, tv.Type)
 			}
 			if mapHasBodyKey(arg) || mapVarHasBodyKey(fn, arg) {
 				t.Errorf("%s: Write 본문이 \"body\" 키를 가진 map 이다(바꾸기가 못 본다)", where)

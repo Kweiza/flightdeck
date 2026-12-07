@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/blob"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -679,11 +680,6 @@ type amendRequest struct {
 	Body      *string   `json:"body" nul:"text"`
 	Paths     *[]string `json:"paths"`
 	Reason    string    `json:"reason" nul:"text"`
-	// ExpectedBodySHA256 · ExpectedOpen 은 조건부 개정이다: 지금 본문의 sha256(hex) · 열림이 다르면 409 이고 쓰기 0 이다. 비었으면 옛 동작이다.
-	// ★ 옛 서버는 이 칸을 모른 채 버리고 덮는다 - 그래서 이 칸을 쓰는 쪽(fd attach --backfill)은 같은 판에만 있는 읽기
-	//   (GET /api/v1/attachments/legacy/items)가 404 면 쓰기 전에 멈춘다.
-	ExpectedBodySHA256 string `json:"expected_body_sha256,omitempty"`
-	ExpectedOpen       bool   `json:"expected_open,omitempty"`
 }
 
 func (s *server) handleAmendItem(w http.ResponseWriter, r *http.Request) {
@@ -696,9 +692,43 @@ func (s *server) handleAmendItem(w http.ResponseWriter, r *http.Request) {
 		Project: req.Project, SessionID: req.SessionID,
 		ItemID: r.PathValue("id"),
 		Title:  req.Title, Body: req.Body, Paths: req.Paths,
-		Reason:           req.Reason,
-		ExpectBodySHA256: req.ExpectedBodySHA256, ExpectOpen: req.ExpectedOpen,
+		Reason: req.Reason,
 	})
+	s.amended(w, r, req.Project, req.SessionID, res, err)
+}
+
+// conditionalAmendRequest 는 POST /api/v1/items/{id}/amend/conditional 의 본문이다: 열린 · 선점된 항목의 본문을, 지금 본문의 sha256(hex)이
+// expected_body_sha256 일 때만 바꾼다(fd attach --backfill). 어긋나면 409(amend_body_changed · amend_item_closed)이고 쓰기 0 이다.
+// ★ 일반 amend 에 조건 칸을 얹지 않고 **전용 경로**로 둔다: 이 경로를 모르는 옛 서버에 닿은 쓰기는 404(no_route)로 실패한다. 조건 칸이면 옛
+// 서버가 모르는 칸을 버리고 덮는다 - 목록을 새 서버에서 읽은 뒤 옛 판으로 되돌아간 서버에도 덮지 않는다.
+type conditionalAmendRequest struct {
+	Project            string  `json:"project"`
+	SessionID          string  `json:"session_id"`
+	Body               *string `json:"body" nul:"text"`
+	Reason             string  `json:"reason" nul:"text"`
+	ExpectedBodySHA256 string  `json:"expected_body_sha256"`
+}
+
+func (s *server) handleConditionalAmend(w http.ResponseWriter, r *http.Request) {
+	var req conditionalAmendRequest
+	if !s.decode(w, r, &req) {
+		return
+	}
+	infoFrom(r.Context()).setSession(req.SessionID)
+	if req.Body == nil || !blob.ValidSHA(req.ExpectedBodySHA256) {
+		s.writeError(w, r, badRequest("bad_conditional_amend", "본문(body)과 기대 본문 해시(expected_body_sha256 - 소문자 hex 64자)가 다 있어야 한다",
+			"지금 본문을 읽어 그 store.BodyDigest 를 실어라 - 조건 없는 개정은 POST /api/v1/items/{id}/amend 다."))
+		return
+	}
+	res, err := s.svc.AmendItem(r.Context(), service.AmendInput{
+		Project: req.Project, SessionID: req.SessionID, ItemID: r.PathValue("id"),
+		Body: req.Body, Reason: req.Reason, ExpectBodySHA256: req.ExpectedBodySHA256, ExpectOpen: true,
+	})
+	s.amended(w, r, req.Project, req.SessionID, res, err)
+}
+
+// amended 는 개정 두 경로(조건 없음 · 조건부)의 응답이다.
+func (s *server) amended(w http.ResponseWriter, r *http.Request, project, sessionID string, res service.AmendResult, err error) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -706,7 +736,7 @@ func (s *server) handleAmendItem(w http.ResponseWriter, r *http.Request) {
 	// ★ SSE 알림용이다. 원장 행 자체는 store 가 트랜잭션 안에서 남긴다(item.amend) —
 	// before 를 아는 것이 거기뿐이기 때문이다. 여기서 다시 publish 하면 같은 사실이
 	// 원장에 두 줄이 되므로, 이 호출은 **알림 축만** 태운다.
-	s.publish(r, "item.amend", req.Project, req.SessionID, map[string]any{
+	s.publish(r, "item.amend", project, sessionID, map[string]any{
 		"item": clip(res.Item.ID, 100), "rev": res.Rev, "changed": res.Changed,
 	})
 	s.writeJSON(w, r, http.StatusOK, res)

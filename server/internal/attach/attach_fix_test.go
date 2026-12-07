@@ -249,6 +249,31 @@ func TestGitProbeErrorIsUnsure(t *testing.T) {
 	}
 }
 
+// TestHiddenHomeRoots 는 HOME 바로 밑 숨김 폴더(설정 · 열쇠 자리)와 그 아래를 뿌리로 받지 않는지다(작업자 자리 .claude 는 받는다). 허가
+// (IdentifyRoot)도 거절한다.
+func TestHiddenHomeRoots(t *testing.T) {
+	for _, c := range []struct {
+		p    string
+		want bool
+	}{
+		{"/Users/me/.config", true}, {"/Users/me/.config/gh", true}, {"/Users/me/.ssh", true}, {"/Users/me/.aws/x", true},
+		{"/Users/me/.claude/shots", false}, {"/Users/me/shots", false}, {"/Users/me/w/.hidden/x", false}, {"/srv/.config", false},
+		{"/Users/me", false},
+	} {
+		if got := HiddenHomeRoot(c.p, "/Users/me"); got != c.want {
+			t.Errorf("HiddenHomeRoot(%q) = %v", c.p, got)
+		}
+	}
+	home := t.TempDir()
+	cfg := filepath.Join(home, ".config", "gh")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := IdentifyRoot(cfg, home); err == nil || !strings.Contains(err.Error(), "숨김") {
+		t.Fatalf("~/.config/gh 를 허가했다: %v", err)
+	}
+}
+
 // TestBroadMountRoots 는 minor 다: Linux 마운트 뿌리도 넓은 뿌리다.
 func TestBroadMountRoots(t *testing.T) {
 	for _, p := range []string{"/mnt/usb", "/media/disk", "/run/media/me/disk", "/home/me", "/Volumes/X"} {

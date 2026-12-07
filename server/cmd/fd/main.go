@@ -84,11 +84,12 @@ const usage = `fd — flightdeck 클라이언트/서버
                                           파일 하나를 첨부로 올리고 참조 줄을 낸다(--item 이면 그 항목의
                                           못 올림 줄을 바꿀 명령까지 - 자동으로 고쳐 쓰지 않는다)
   fd attach --allow <폴더> | --disallow <폴더> [--server <서버>]
-                                          그 서버 항목의 첨부 허용 폴더(attach_roots)를 고친다. 자동 첨부(쓰기
-                                          본문의 그림 · 영상 · 파일 줄 올리기)는 기본 켜짐이고 FD_ATTACH=0 이면 끈다
-  fd attach --backfill --root <폴더>… [--project p] [--apply]
+                                          그 서버 항목의 첨부 허용 폴더(attach_roots)를 고친다. 자동 첨부는
+                                          FD_ATTACH=1 일 때만 쓰기 본문의 그림 · 영상 · 파일 줄을 올린다
+  fd attach --backfill --root <폴더>… [--project p] [--item <id> [--body-sha <앞자리>]] [--apply]
                                           열린 항목 본문의 이관 전 로컬 경로 줄을 --root 안 파일만 올려 att: 줄로
-                                          고친다. 기본은 마른 실행(목록만), 고칠 때는 읽은 본문이 그대로일 때만
+                                          고친다. 기본은 마른 실행(목록만), 자기가 쓴 본문만 - 남이 쓴 본문은
+                                          --item 으로 하나씩, 본 본문 해시(--body-sha)를 줄 때만 고친다
   fd after cut <item-id> --item <dep>     걸린 선행 하나를 끊는다(--job·--sha 도 된다).
                                           선행이 폐기됐거나 sha 가 해석 불가일 때의 **유일한 탈출구**
   fd land [--ok|--fail <사유>|--leave <사유>]

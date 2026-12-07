@@ -108,14 +108,35 @@ func qtBrand(b []byte) bool {
 
 // InlineType 은 내려받기(GET /att)가 실을 Content-Type 과 인라인 여부다. 순수 함수다. 닫힌 표다:
 //   - 그림 png · jpeg · gif · webp, 영상 mp4 · webm · quicktime → 그 형식 그대로 인라인
-//   - 글(text/plain 꼴) → `text/plain; charset=utf-8` 이고 내려받기(앞 512 바이트로 글 전체가 안전한 글인지 확정 못 한다)
+//   - 글(text/plain 꼴) → `text/plain; charset=<utf-16le · utf-16be · 그 밖은 utf-8>` 이고 내려받기(앞 512 바이트로 글 전체가 안전한 글인지
+//     확정 못 한다). 문자 집합도 닫힌 표다 - 잰 값이 UTF-16 BOM 이면 그것을 실어 보드 글 보기가 깨지지 않게 한다.
 //   - 그 밖(SVG · HTML · XML · PDF · 이진 · 모르는 값) → `application/octet-stream` 내려받기
 func InlineType(mime string) (contentType string, inline bool) {
 	if _, ok := mediaTypes[mime]; ok {
 		return mime, true
 	}
 	if strings.HasPrefix(mime, "text/plain") {
+		for _, cs := range textCharsets {
+			if strings.Contains(mime, "charset="+cs) {
+				return "text/plain; charset=" + cs, false
+			}
+		}
 		return "text/plain; charset=utf-8", false
 	}
 	return "application/octet-stream", false
+}
+
+// textCharsets 는 글 내려받기가 utf-8 밖으로 싣는 문자 집합이다(http.DetectContentType 이 BOM 으로 내는 값).
+var textCharsets = []string{"utf-16le", "utf-16be"}
+
+// downloadExts 는 내려받기 파일 이름에 붙이는 확장자의 닫힌 표다(잰 형식에서만 고른다 - 적힌 이름은 쓰지 않는다). 표 밖은 확장자가 없다.
+// 문서로 열리는 꼴(html · svg · xml)은 표에 없다 - 내려받은 파일을 눌러도 브라우저 문서로 열리지 않게.
+var downloadExts = map[string]string{"application/pdf": ".pdf", "application/zip": ".zip", "application/x-gzip": ".gz"}
+
+// DownloadExt 는 저장된 형식 mime 으로 고른 내려받기 확장자다(글은 .txt). 순수 함수다.
+func DownloadExt(mime string) string {
+	if strings.HasPrefix(mime, "text/plain") {
+		return ".txt"
+	}
+	return downloadExts[mime]
 }

@@ -461,6 +461,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/v1/items/{id}/act", s.handleHumanAct)
 	// 본문 제자리 수정. 축은 title·body·paths 셋뿐이다 — handlers_items.go 의 amendRequest 참고.
 	mux.HandleFunc("POST /api/v1/items/{id}/amend", s.handleAmendItem)
+	// 조건부 개정(fd attach --backfill 전용) - 지금 본문 해시가 기대값일 때만. 옛 서버에는 이 경로가 없어 쓰기가 404 로 실패한다.
+	mux.HandleFunc("POST /api/v1/items/{id}/amend/conditional", s.handleConditionalAmend)
 	// 선행 절단. DELETE 가 아니라 POST 인 이유는 handlers_items.go 의 cutAfterRequest 에 있다.
 	mux.HandleFunc("POST /api/v1/items/{id}/after/cut", s.handleCutAfter)
 

@@ -113,7 +113,9 @@ func TestInlineTypeClosedTable(t *testing.T) {
 		{"video/quicktime", "video/quicktime", true},
 		{"video/webm", "video/webm", true},
 		{"text/plain; charset=utf-8", "text/plain; charset=utf-8", false},
-		{"text/plain; charset=utf-16le", "text/plain; charset=utf-8", false},
+		{"text/plain; charset=utf-16le", "text/plain; charset=utf-16le", false},
+		{"text/plain; charset=utf-16be", "text/plain; charset=utf-16be", false},
+		{"text/plain; charset=koi8-r", "text/plain; charset=utf-8", false},
 		{"text/html; charset=utf-8", "application/octet-stream", false},
 		{"text/xml; charset=utf-8", "application/octet-stream", false},
 		{"image/svg+xml", "application/octet-stream", false},
@@ -123,6 +125,18 @@ func TestInlineTypeClosedTable(t *testing.T) {
 		ct, inline := InlineType(c.mime)
 		if ct != c.ct || inline != c.inline {
 			t.Errorf("InlineType(%q) = (%q, %v), want (%q, %v)", c.mime, ct, inline, c.ct, c.inline)
+		}
+	}
+}
+
+func TestDownloadExtClosedTable(t *testing.T) {
+	for mime, want := range map[string]string{
+		"text/plain; charset=utf-8": ".txt", "text/plain; charset=utf-16le": ".txt", "application/pdf": ".pdf", "application/zip": ".zip",
+		"application/x-gzip": ".gz", "text/html; charset=utf-8": "", "image/svg+xml": "", "text/xml; charset=utf-8": "", "": "",
+		"application/octet-stream": "",
+	} {
+		if got := DownloadExt(mime); got != want {
+			t.Errorf("DownloadExt(%q) = %q, want %q", mime, got, want)
 		}
 	}
 }

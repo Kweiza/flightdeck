@@ -331,7 +331,24 @@ type amendReq struct {
 	Body      *string   `json:"body"`
 	Paths     *[]string `json:"paths"`
 	Reason    string    `json:"reason"`
-	// ExpectedBodySHA256 · ExpectedOpen 은 조건부 개정이다(fd attach --backfill 만 채운다 - 비면 옛 바이트 그대로 나간다).
-	ExpectedBodySHA256 string `json:"expected_body_sha256,omitempty"`
-	ExpectedOpen       bool   `json:"expected_open,omitempty"`
 }
+
+// conditionalAmendPath 는 POST /api/v1/items/{id}/amend/conditional 의 경로다(조건부 개정 - fd attach --backfill 전용). 이 경로를 모르는 옛
+// 서버는 404 로 거절한다(조건 칸을 버리고 덮는 길이 없다).
+func conditionalAmendPath(itemID string) string {
+	return amendPath(itemID) + "/conditional"
+}
+
+// backfillAmendReq 는 조건부 개정의 본문이다: 지금 본문의 store.BodyDigest 가 ExpectedBodySHA256 일 때만 Body 로 바꾼다(열린 · 선점된 항목만).
+// ★ attachBodied 가 아니라 attachSettled 다 - Body 는 backfill 이 그 실행의 --root 로만 판정 · 올리기를 마친 값이다. 보내는 길에 자동 첨부가
+// 남은 경로 줄을 평소 허용(세션 스크래치 · attach_roots)으로 다시 판정하면 --root 밖 파일이 나간다(그사이 본문이 바뀌어 409 가 나도 바이트는
+// 이미 서버에 있다).
+type backfillAmendReq struct {
+	Project            string `json:"project"`
+	SessionID          string `json:"session_id"`
+	Body               string `json:"body"`
+	Reason             string `json:"reason"`
+	ExpectedBodySHA256 string `json:"expected_body_sha256"`
+}
+
+func (backfillAmendReq) attachSettled() {}

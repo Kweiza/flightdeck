@@ -5,8 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // TestAmendRefusesEmptyPatch 는 축을 하나도 안 준 요청을 거절하는지 본다.
@@ -446,5 +448,48 @@ func TestAmendWithoutPathsSkipsTheCoordinateGate(t *testing.T) {
 	// 안 준 축은 그대로 있어야 한다 — 나쁜 좌표계인 채로.
 	if len(res.Item.Paths) != 1 || res.Item.Paths[0] != `legacy\windows\x.go` {
 		t.Fatalf("생략한 paths 축이 움직였다: %v", res.Item.Paths)
+	}
+}
+
+// TestConditionalAmendJudgesInsideTheWriteTx 는 조건부 개정의 판정이 쓰기 Tx 안(전역 쓰기 잠금 아래 다시 읽은 행)인지를 못박는다: 앞선 개정 A 가
+// 잠금을 쥔 채 아직 커밋하지 않은 사이 B(같은 옛 본문 해시를 기대)가 들어오면, B 는 A 의 커밋을 기다렸다가 바뀐 본문으로 재고 409 다. 판정이
+// Tx 밖(잠금 전 커밋된 값 읽기)이면 B 는 그 사이 옛 본문으로 판정을 마치고 A 를 덮는다.
+func TestConditionalAmendJudgesInsideTheWriteTx(t *testing.T) {
+	s, st := newSvc(t)
+	mustAddItem(t, st, model.Item{Project: "p1", ID: "i1", Title: "제목", Body: "원래"})
+	held, release, doneA := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		doneA <- st.Tx(ctx(), func(x *store.Tx) error {
+			first := "앞선 개정"
+			_, err := x.AmendItem("p1", "i1", store.AmendPatch{Body: &first, Reason: "a"}, "")
+			close(held)
+			<-release
+			return err
+		})
+	}()
+	<-held
+	doneB := make(chan error, 1)
+	go func() {
+		body := "조건부"
+		_, err := s.AmendItem(ctx(), AmendInput{Project: "p1", ItemID: "i1", Body: &body, Reason: "b",
+			ExpectBodySHA256: store.BodyDigest("원래"), ExpectOpen: true})
+		doneB <- err
+	}()
+	time.Sleep(300 * time.Millisecond) // 판정이 Tx 밖이면 B 가 이 사이 커밋된 옛 본문(원래)으로 판정을 마친다
+	select {
+	case err := <-doneB:
+		t.Fatalf("B 가 A 의 쓰기 잠금을 안 기다렸다: %v", err)
+	default:
+	}
+	close(release)
+	if err := <-doneA; err != nil {
+		t.Fatal(err)
+	}
+	var ce *store.AmendConditionError
+	if err := <-doneB; !errors.As(err, &ce) || ce.Code != store.AmendBodyChanged {
+		t.Fatalf("B = %v, want %s", err, store.AmendBodyChanged)
+	}
+	if it, err := st.GetItem(ctx(), "p1", "i1"); err != nil || it.Body != "앞선 개정" {
+		t.Fatalf("본문 = %q %v - A 를 덮었다", it.Body, err)
 	}
 }

@@ -37,7 +37,9 @@ test("mdInline 은 코드 · 굵게 · 기울임 · 링크 · 맨 주소를 마�
   assert.deepEqual(J(P.mdInline("[문서](https://a.example/d)")),
     [{ t: "a", href: "https://a.example/d", kids: [{ t: "text", v: "문서" }] }]);
   // 걸면 안 되는 주소는 글로만 남는다.
-  assert.deepEqual(J(P.mdInline("[눌러](javascript:alert(1))")), [{ t: "text", v: "눌러 (javascript:alert(1)" }, { t: "text", v: ")" }]);
+  assert.deepEqual(J(P.mdInline("[눌러](javascript:alert)")), [{ t: "text", v: "눌러 (javascript:alert)" }]);
+  // 주소 칸은 `(` 를 받지 않아(제곱 시간 막기) 괄호 든 주소는 링크로 안 읽고 글 그대로다.
+  assert.deepEqual(J(P.mdInline("[눌러](javascript:alert(1))")), [{ t: "text", v: "[눌러](javascript:alert(1))" }]);
   assert.deepEqual(J(P.mdInline("보라 https://a.example/x.")),
     [{ t: "text", v: "보라 " }, { t: "a", href: "https://a.example/x", kids: [{ t: "text", v: "https://a.example/x" }] }, { t: "text", v: "." }]);
 });
@@ -55,6 +57,37 @@ test("mdTree 는 블록을 가르고 코드 덩이는 글 그대로 둔다", () 
   assert.deepEqual(tree[7].rows, [[[{ t: "text", v: "1" }], [{ t: "text", v: "2" }]]]);
   assert.deepEqual(J(P.mdTree("")), []);
   assert.deepEqual(J(P.mdTree(null)), []);
+});
+
+test("마크다운은 선형 시간이고 예산(줄 · 마디 · 인용 깊이)을 넘으면 평문 한 덩이다", () => {
+  const timed = (name, src, ms) => {
+    const t0 = Date.now();
+    const tree = P.mdTree(src);
+    const took = Date.now() - t0;
+    assert.ok(took < ms, name + " 가 " + took + "ms 걸렸다");
+    return tree;
+  };
+  // 링크 갈래가 `[` 를 다시 받으면 8만 자에 10초(제곱)였다.
+  timed("[ 8만", "[".repeat(80000), 1000);
+  timed("[a]( 2만", "[a](".repeat(20000), 1000);
+  timed("[a 2만", "[a".repeat(40000) + "](x)", 1000);
+  // 줄이 많은 한 문단(줄마다 이어 붙인 사본이면 제곱)과 깊은 인용.
+  const para = timed("한 문단 4천 줄", Array.from({ length: 4000 }, (_, i) => "줄 *" + i + "*").join("\n"), 1000);
+  assert.equal(para.length, 1);
+  const deep = timed("인용 2천 겹", ">".repeat(2000) + " 깊다", 1000);
+  assert.deepEqual(J(deep), [{ t: "pre", v: ">".repeat(2000) + " 깊다", plain: true }]);
+  // 예산 안의 인용 깊이는 그대로 나무다.
+  assert.equal(J(P.mdTree(">".repeat(P.MD_MAX_DEPTH) + " 됨"))[0].t, "quote");
+  // 줄 예산 · 마디 예산을 넘으면 평문.
+  const many = Array.from({ length: P.MD_MAX_LINES + 1 }, () => "a").join("\n");
+  assert.deepEqual(J(P.mdTree(many)), [{ t: "pre", v: many, plain: true }]);
+  const nodes = "*a* ".repeat(P.MD_MAX_NODES);
+  assert.deepEqual(J(P.mdTree(nodes)), [{ t: "pre", v: nodes, plain: true }]);
+  // 1 MiB 짜리 md(첨부 상한)도 멎지 않는다.
+  timed("1 MiB", ("# 제목\n\n[링크](https://a.example/x) **굵게** `코드` 그리고 *기울임*\n\n").repeat(16000).slice(0, 1 << 20), 2000);
+  // 예산은 그 부름 하나의 것이다 - 넘은 뒤에도 다음 부름은 새 예산이고, mdTree 밖의 mdInline 은 예산이 없다.
+  assert.equal(J(P.mdTree("보통 글"))[0].t, "p");
+  assert.equal(P.mdInline("*a* ".repeat(P.MD_MAX_NODES)).length > P.MD_MAX_NODES, true);
 });
 
 // ---- 사람 축 · 거르기 ----
@@ -2495,10 +2528,16 @@ test("mediaPlan 은 서버가 참조를 확인한 att 줄만 바이트를 부르
   for (const mime of ["text/xml; charset=utf-8", "text/html; charset=utf-8", "application/pdf", "application/octet-stream", "image/svg+xml"]) {
     assert.deepEqual(att({ class: "file", mime, name: "x.bin", size: 5 }), { view: "download", href: "att/" + sha }, mime);
   }
-  // 서버가 text/plain 으로 잰 svg · html 도 이름이 문서 꼴이면 펼치지 않고 내려받기다.
-  for (const name of ["evil.svg", "page.HTML", "a.htm", "feed.xml"]) {
+  // 서버가 text/plain 으로 잰 svg · html 도 이름이 문서 꼴이면 펼치지 않고 내려받기다 - 이름의 어느 확장자 마디든, 대소문자 무시.
+  for (const name of ["evil.svg", "page.HTML", "a.htm", "feed.xml", "report.html.md", "a.XHTML.txt", "b.svg .log", ".svg"]) {
     assert.deepEqual(att({ class: "file", mime: "text/plain; charset=utf-8", name, size: 5 }), { view: "download", href: "att/" + sha }, name);
   }
+  // 그림 · 영상으로 잰 바이트도 문서 꼴 이름이면 내려받기다(칸반 썸네일도 이 판정을 지난다).
+  assert.deepEqual(att({ kind: "그림", class: "image", mime: "image/png", name: "drawing.SvG" }), { view: "download", href: "att/" + sha });
+  assert.deepEqual(att({ kind: "영상", class: "video", mime: "video/mp4", name: "clip.html.mp4" }), { view: "download", href: "att/" + sha });
+  // 문서 꼴이 아닌 마디는 그대로(svg 가 밑이름이거나 확장자 일부).
+  assert.deepEqual(att({ kind: "그림", class: "image", mime: "image/png", name: "svg.png" }), { view: "image", href: "att/" + sha });
+  assert.deepEqual(att({ kind: "그림", class: "image", mime: "image/png", name: "a.svgx.png" }), { view: "image", href: "att/" + sha });
   // 참조 없음 · 깨진 sha · 모르는 갈래는 바이트를 안 부른다.
   assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "unreferenced", sha, name: "x.png" })), { view: "note", text: "참조할 수 없는 첨부: x.png", bad: true });
   assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "att", sha: "../x", class: "image" })), { view: "note", text: "참조할 수 없는 첨부", bad: true });
@@ -2510,7 +2549,7 @@ test("mediaPlan 은 서버가 참조를 확인한 att 줄만 바이트를 부르
   assert.equal(P.mediaLabel({ kind: "그림", name: "a.png", size: 2048 }), "그림 a.png (2 KiB)");
 });
 
-test("tailLines · rangeCut 은 끝 Range 응답의 잘린 첫 줄을 버리고 끝 n 줄을 낸다", () => {
+test("tailLines 는 끝 Range 응답의 잘린 첫 줄을 버리고 끝 n 줄을 낸다", () => {
   const lines = Array.from({ length: 450 }, (_, i) => "줄" + i);
   const tail = P.tailLines("잘린조각\n" + lines.join("\n") + "\n", 200, true).split("\n");
   assert.equal(tail.length, 200);
@@ -2521,10 +2560,43 @@ test("tailLines · rangeCut 은 끝 Range 응답의 잘린 첫 줄을 버리고 
   assert.equal(P.tailLines("조각\na\nb\n", 200, true), "a\nb");
   assert.equal(P.tailLines("첫\na\nb\n", 200, false), "첫\na\nb");
   assert.equal(P.tailLines("한 줄", 200, false), "한 줄");
-  assert.equal(P.rangeCut(206, "bytes 1000-2000/2001"), true);
-  assert.equal(P.rangeCut(206, "bytes 0-99/100"), false);
-  assert.equal(P.rangeCut(206, null), true);
-  assert.equal(P.rangeCut(200, "bytes 5-9/10"), false);
+});
+
+test("rangeOf 는 끝 읽기 206 의 Content-Range 를 재고, 200(Range 무시)은 상한에서 끊어 읽을 전체로, 그 밖은 거절한다", () => {
+  const cap = P.ATT_TAIL_BYTES;
+  assert.deepEqual(J(P.rangeOf(206, "bytes 1000-2000/2001", cap)), { ok: true, cut: true, start: 1000, whole: false });
+  assert.deepEqual(J(P.rangeOf(206, "bytes 0-99/100", cap)), { ok: true, cut: false, start: 0, whole: false });
+  assert.deepEqual(J(P.rangeOf(206, "bytes 5-9/*", cap)), { ok: true, cut: true, start: 5, whole: false });
+  for (const bad of [null, "", "bytes 1-", "items 0-9/10", "bytes 9-1/10", "bytes 0-" + cap + "/" + (cap + 1)]) {
+    assert.equal(P.rangeOf(206, bad, cap).ok, false, String(bad));
+  }
+  assert.deepEqual(J(P.rangeOf(200, "bytes 5-9/10", cap)), { ok: true, cut: false, start: 0, whole: true });
+  assert.equal(P.rangeOf(416, null, cap).ok, false);
+  assert.equal(P.charsetOf("text/plain; charset=utf-8"), "utf-8");
+  assert.equal(P.charsetOf("text/plain; charset=UTF-16LE"), "utf-16le");
+  assert.equal(P.charsetOf("text/plain; charset=utf-16be"), "utf-16be");
+  assert.equal(P.charsetOf("text/plain; charset=koi8-r"), "utf-8");
+  assert.equal(P.charsetOf(null), "utf-8");
+});
+
+test("readCapped 는 상한까지 모아 돌려주고, 넘는 조각이 오면 읽기를 끊고(cancel) 거절한다", async () => {
+  const reader = (sizes) => {
+    const st = { reads: 0, cancelled: false };
+    const chunks = sizes.map((n, i) => new Uint8Array(n).fill(i + 1));
+    st.r = { body: { getReader: () => ({
+      read: () => { st.reads++; return Promise.resolve(chunks.length ? { done: false, value: chunks.shift() } : { done: true }); },
+      cancel: () => { st.cancelled = true; return Promise.resolve(); },
+    }) } };
+    return st;
+  };
+  const ok = reader([3, 4, 3]);
+  const got = await P.readCapped(ok.r, 10);
+  assert.deepEqual(Array.from(got), [1, 1, 1, 2, 2, 2, 2, 3, 3, 3]);
+  assert.equal(ok.cancelled, false);
+  const big = reader([6, 6, 6, 6]);
+  await assert.rejects(P.readCapped(big.r, 10), /받는 상한\(10 B\)보다 커서 펼치지 않는다/);
+  assert.equal(big.cancelled, true);
+  assert.equal(big.reads, 2, "상한을 넘은 조각에서 멈춘다 - 나머지를 안 읽는다");
 });
 
 (async () => {

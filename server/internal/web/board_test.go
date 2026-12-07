@@ -403,12 +403,16 @@ var boardChecklistAttach = []boardRow{
 		[]string{"mediaList(v.media)", "mediaList(j.media)", `i.loading = "lazy";`, `lightbox(href, label)`, `"새 탭에서 열기"`, `v.preload = "metadata";`,
 			"v.playsInline = true;", `lbox.showModal();`},
 		[]string{"media", "state", "sha", "class", "mime", "size", "kind", "name"}},
-	{"글 첨부: 열 때 읽기 · 첫 파일만 열림 · 끝 200줄(Range 끝 바이트) · md 는 보드 마크다운 나무 · 못 읽음", []string{
-		`opt.headers = { Range: "bytes=-" + P.ATT_TAIL_BYTES };`, "P.tailLines(t, P.ATT_TAIL_LINES, cut)", `P.rangeCut(r.status, r.headers.get("Content-Range"))`,
+	{"글 첨부: 열 때 읽기 · 첫 파일만 열림 · 끝 200줄(Range 끝 바이트 - 206 · Content-Range 검증) · 받는 바이트 상한 · 문자 집합 · md 는 보드 마크다운 나무 · 못 읽음", []string{
+		`opt.headers = { Range: "bytes=-" + P.ATT_TAIL_BYTES };`, "P.tailLines(t, P.ATT_TAIL_LINES, rg.cut)",
+		`P.rangeOf(r.status, r.headers.get("Content-Range"), cap)`, "return P.readCapped(r, cap).then(", "rd.cancel();",
+		`new TextDecoder(cs).decode(bytes)`, `P.charsetOf(r.headers.get("Content-Type"))`,
 		`if (p.view === "md") { add(box, md(t)); return; }`, `"못 읽음: "`, `d.addEventListener("toggle"`}, nil},
+	{"영상 못 읽음: 빈 재생기 대신 글 + 내려받기", []string{`v.addEventListener("error"`, `"영상을 못 연다(참조할 수 없거나 이 브라우저가 못 여는 형식): "`}, nil},
 	{"내려받기 · 글 칩(참조할 수 없는 첨부 · 못 올림 · 이관 전 로컬 경로)", []string{`a.setAttribute("download", "");`, `"참조할 수 없는 첨부"`,
 		`"이관 전 로컬 경로(서버에 없음): "`, `"못 올림: "`}, nil},
-	{"칸반 카드 썸네일(서버가 참조를 확인한 그림 앞 3장)", []string{"c.thumbs.map(", ".card .thumbs img"}, []string{"thumbs"}},
+	{"칸반 카드 썸네일(서버가 참조를 확인한 그림 앞 3장 - 상세와 같은 판정 P.mediaPlan)", []string{
+		`(c.thumbs || []).filter(function (m) { return P.mediaPlan(m).view === "image"; })`, ".card .thumbs img"}, []string{"thumbs"}},
 }
 
 func TestBoardChecklistAttachPass(t *testing.T) { checkBoardRows(t, boardChecklistAttach) }

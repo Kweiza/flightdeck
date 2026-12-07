@@ -712,10 +712,10 @@ func gitOut(dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// clip 은 외부에서 온 문자열을 자르고 제어문자를 걷어낸다(로그 주입 방지).
+// clip 은 외부에서 온 문자열을 자르고 제어문자(C0 · DEL · C1)를 걷어낸다(로그 · 단말 주입 방지).
 func clip(s string, n int) string {
 	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) { // C0 · DEL · C1(0x9b 는 CSI 다 - 단말이 제어 순서로 읽는다)
 			return ' '
 		}
 		return r
