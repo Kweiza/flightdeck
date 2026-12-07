@@ -699,4 +699,10 @@ var jsCatalog = [][2]string{
 	{"읽기 실패 ", "Read failed "},
 	{"번 - ", "x - retrying in "},
 	{"초 뒤 다시", " s"},
+	// 카드 상세의 접힌 덩이 · 행동 묶음 단추(board-rd-04) - 글 하나가 곧 단추 · 요약이다.
+	{"옮기기 · 담당 · 폐기", "Move · assign · drop"},
+	{"고르지 않고 돌려보내기", "Send back without choosing"},
+	{"이 카드를 버린다", "Drops this card"},
+	{"댓글 쓰기", "Write a comment"},
+	{"자세히", "Details"},
 }

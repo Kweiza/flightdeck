@@ -943,6 +943,33 @@ test("quickLinks: 열 수 있는 미리보기 · 링크: · 주소가 지어진 
   assert.deepEqual(J(P.quickLinks({}, page)), []);
 });
 
+// ---- 카드 상세의 작업 중 한 줄 · 판단 머리 ----
+test("workLine 은 작업 중 카드의 한 줄이다 - 신호가 문턱을 넘게 끊기면 「신호 끊김 · 길이」", () => {
+  const now = "2026-01-02T00:00:00Z";
+  assert.equal(P.workLine(null, now), null);
+  assert.deepEqual(J(P.workLine({ signal_at: "2026-01-01T23:57:00Z" }, now)), { t: "작업 중 · 신호 3분 전", stale: false });
+  assert.deepEqual(J(P.workLine({ dispatched: true, signal_at: "2026-01-01T23:59:50Z" }, now)), { t: "작업자에게 맡김 · 신호 10초 전", stale: false });
+  assert.deepEqual(J(P.workLine({}, now)), { t: "작업 중", stale: false });
+  assert.deepEqual(J(P.workLine({ signal_at: "모름" }, now)), { t: "작업 중", stale: false });
+  // 문턱(P.STALE_SIGNAL 초) 그 자리는 아직 작업 중, 넘으면 끊김
+  const at = (s) => new Date(Date.parse(now) - s * 1000).toISOString();
+  assert.equal(J(P.workLine({ signal_at: at(P.STALE_SIGNAL) }, now)).stale, false);
+  assert.deepEqual(J(P.workLine({ signal_at: at(P.STALE_SIGNAL + 1) }, now)), { t: "신호 끊김 · 30분", stale: true });
+  assert.deepEqual(J(P.workLine({ dispatched: true, signal_at: "2026-01-01T21:20:00Z" }, now)), { t: "신호 끊김 · 2시간", stale: true });
+  assert.equal(P.since("2026-01-01T23:20:00Z", now), "40분");
+  assert.equal(P.since("x", now), "");
+});
+
+test("kindText 는 판단 종류의 한국어 이름이다 - 모르는 종류는 그대로, 비면 「판단」", () => {
+  assert.equal(P.kindText("decision"), "결정");
+  assert.equal(P.kindText("handoff"), "넘김");
+  assert.equal(P.kindText("blocked"), "막힘");
+  assert.equal(P.kindText("새종류"), "새종류");
+  assert.equal(P.kindText(""), "판단");
+  assert.equal(P.kindText(undefined), "판단");
+  assert.equal(P.pointLabel({ kind: "judgment", judgment_kind: "rejected" }), P.kindText("rejected"));
+});
+
 // ---- 결정 화면 ----
 test("결정 거르기: 주소 줄 쌍과 오가고, 계정 없음은 약속 계정 id 가 아니라 따로 싣는다", () => {
   const f = { q: "배포 창", card: "x-1", author: "a:al", from: "2026-01-05", to: "2026-01-09", offset: 60 };

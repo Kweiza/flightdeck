@@ -533,6 +533,50 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 	}
 }
 
+// TestBoardDetailOrder 는 상세 한 장의 순서를 drawDetail 몸의 호출 자리 글로 잰다: 행동 묶음(#detail-act - 결정 · 선택 · 할 일 · 작업 중 한 줄 ·
+// slot("act"))이 본문보다 앞이고, 「자세히」 덩이가 댓글 뒤이며, 드문 쓰기 자리 넷(옮기기 · 담당 · 부모 · 폐기)은 「자세히」 뒤 접힌 덩이 하나 안이다.
+// 행동 묶음 자리는 문서에서도 미리보기보다 앞이다. 빈 절 · 해명 문장은 다시 들어오지 않는다.
+func TestBoardDetailOrder(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	script := scriptOf(t, doc)
+	body := fnBody(t, script, "drawDetail")
+	order := []string{`clear($("detail-act"))`, `add(top, section("결정"`, `P.workLine(c.people.worker, now)`, `add(top, slot("act"))`,
+		`add(body, section("본문"`, `add(body, section("판단 ("`, `add(body, slot("comment"))`, `add(body, foldEl("dmore", "자세히"`,
+		`foldEl("dacts", "옮기기 · 담당 · 폐기", key + "|acts", [slot("move"), slot("assignee"), slot("parent"), slot("drop")])`, "fillWrites(v);"}
+	last := -1
+	for _, m := range order {
+		k := strings.Index(body, m)
+		if k <= last {
+			t.Errorf("drawDetail 순서: %s 가 앞 것보다 앞이거나 없다(%d <= %d)", m, k, last)
+		}
+		if k >= 0 {
+			last = k
+		}
+	}
+	if i, j := strings.Index(doc, `id="detail-act"`), strings.Index(doc, `id="detail-preview"`); i < 0 || i > j {
+		t.Errorf("문서에서 행동 묶음 자리(#detail-act)가 미리보기보다 앞이 아니다(%d, %d)", i, j)
+	}
+	more := fnBody(t, script, "moreEls")
+	for _, m := range []string{`row("id"`, `row("작성자"`, `row("담당자"`, "workerParts(w, u, now)", `section("갈래"`, `section("가족", fam)`,
+		`section("알림이 갈 칸"`, `section("종료 선언"`, `section("닫은 까닭"`, `section("경로"`, `section("커밋"`, `section("판단 표면"`, `section("개정 이력 ("`} {
+		if !strings.Contains(more, m) {
+			t.Errorf("「자세히」(moreEls) 안에 %s 가 없다", m)
+		}
+	}
+	if !strings.Contains(fnBody(t, script, "familyEl"), "return box.firstChild ? box : null;") {
+		t.Error("빈 가족에 familyEl 이 null 을 내지 않는다 - 빈 절이 그려진다")
+	}
+	if a := fnBody(t, script, "actEl"); !strings.Contains(a, `picking ? wbtn("고르지 않고 돌려보내기"`) || !strings.Contains(a, `c.owner && c.owner.length ? "primary" : ""`) {
+		t.Error("결정 · 선택 카드의 했어를 낮추고 사람: 카드에서만 강조하는 자리가 없다")
+	}
+	for _, gone := range []string{"부모도 자식도 없다", "고친 적이 없다", `"판단이 없다."`, "본문이 없다.", "끝남은 조정자가", "본 부모 · 본 개정을 함께 보낸다",
+		"사람이 할 일 (사람:)", "열린 · 선점 카드를 버린다", "없다 - 닫으려다", `id="detail-status"`, "선점이 없어 status:running", "structSections"} {
+		if strings.Contains(doc, gone) {
+			t.Errorf("상세에서 지운 글 %q 가 남았다", gone)
+		}
+	}
+}
+
 // TestBoardMenusHoldTheirEntries 는 메뉴로 옮긴 진입로가 그 메뉴 덩이 안에 모두 있는지 잰다(문서를 <details id="…"> … </details> 로 잘라 찾는다):
 // 운영 화면 넷의 data-page 와 핀 · 보관 쓰기 자리, 계정 링크 · 로그아웃, 보기 탭 · 보기 칸, 거르기 칸 넷 · 주소 거르기 줄. 머리 탭은 셋뿐이다 -
 // 운영 화면 진입로가 메뉴 밖에서 사라지거나 머리로 새지 않게.
