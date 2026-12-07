@@ -99,6 +99,9 @@ details.menu > summary.on { text-decoration: underline; text-decoration-color: v
 #view-menu .panel { margin: var(--sp-1) 0 0; max-width: none; }
 /* 도구 줄(카드 화면 넷): 보기 · 거르기 메뉴. 상태 띠는 board-rd-07 이 이 줄 왼쪽에 단다 */
 .tools { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); align-items: center; margin: var(--sp-2) var(--edge-x) 0; font-size: var(--fs-act); }
+/* 「내 차례」 칸반은 다른 열을 숨기므로 전체 수 한 줄과 [전체 보기]를 도구 줄에 둔다(board-rd-07 의 상태 띠가 이 자리를 받는다) */
+#mine-sum { color: var(--ink-2); font-size: var(--fs-sub); }
+#mine-sum button { margin-left: var(--sp-2); }
 .notice { margin: var(--sp-2) var(--sp-3); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-sub); color: var(--ink-2); }
 .notice.bad { color: var(--stop); border-color: var(--stop); }
 /* 머리 안의 알림 줄 - 머리와 함께 붙어 있어 긴 진행 화면 아래쪽에서 누른 쓰기의 결과도 보인다 */
@@ -355,16 +358,16 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   main.subs .wbar > button { flex: 1 1 auto; }
 }
 @media (max-width: 640px) {
-  /* 폰 머리 두 줄: 프로젝트 · 새 카드 · 운영 · 계정 / 탭 셋 · 카드 찾기. 펼친 메뉴는 머리(도구 줄) 아래 전체 폭 */
+  /* 폰 머리 두 줄: 프로젝트 · 탭 셋 / 카드 찾기 · 새 카드 · 운영 · 계정. 빈칸(.grow)이 한 줄 폭을 차지해 둘째 줄을 연다 - 문서 순서 그대로라
+     Tab 순서가 보이는 순서다(order 를 안 쓴다). 펼친 메뉴는 머리(도구 줄) 아래 전체 폭 */
   header.top { gap: 0 var(--sp-3); padding-top: var(--sp-1); }
   #project { flex: 1 1 0; min-width: 0; max-width: none; padding-left: 0; }
-  header.top .grow { display: none; }
-  header.top .pages { order: 5; height: 42px; min-height: 0; }
-  header.top #q { order: 6; flex: 1 1 0; min-width: 0; width: auto; }
+  header.top .grow { flex: 1 1 100%; }
+  header.top .pages { height: 42px; min-height: 0; }
+  header.top #q { flex: 1 1 0; min-width: 0; width: auto; }
   header.top [data-write="add"] button, details.menu > summary { min-height: 44px; }
   details.menu { position: static; }
   .tools { position: relative; }
-  header.top::after { content: ""; flex: 1 1 100%; order: 4; } /* 둘째 줄을 연다 */
   .mpanel { left: var(--sp-2); right: var(--sp-2); max-width: none; }
   #view-menu .mpanel, #filter-menu .mpanel { left: 0; right: 0; min-width: 0; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -389,7 +392,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   <input id="q" class="kanban-only" type="search" maxlength="200" placeholder="카드 찾기" title="제목 · id · 요약 · 커밋 · 꼬리표 · 할 일에서 찾는다" aria-label="카드 찾기">
   <div data-write="add"></div>
   <details id="ops-menu" class="menu">
-    <summary>운영</summary>
+    <summary>운영<span id="ops-name"></span></summary>
     <div class="mpanel" role="group" aria-label="운영">
       <button type="button" data-page="timeline" aria-pressed="false">타임라인</button><button type="button" data-page="progress" aria-pressed="false">진행</button><button type="button" data-page="decisions" aria-pressed="false">결정 기록</button><button type="button" data-page="subprojects" aria-pressed="false">갈래</button>
       <div data-write="project-view"></div>
@@ -429,6 +432,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
       <div id="filterbar" class="fbar" hidden aria-label="주소 거르기"></div>
     </div>
   </details>
+  <span id="mine-sum" class="kanban-view" hidden></span>
 </div>
 <div id="sent" class="kanban-only kanban-view" hidden aria-label="보낸 알림"></div>
 <div id="branchbar" class="kanban-only kanban-view" hidden aria-label="갈래"></div>
@@ -3256,6 +3260,7 @@ var FDPure = (function () {
       sec.querySelector(".n").textContent = "";
     });
     $("more-done").hidden = true;
+    $("mine-sum").hidden = true;
     hideBranches();
   }
   // clearCardViews 는 카드 화면 셋(칸반 · 표 · 타임라인)의 그린 것을 모두 걷는다 - 프로젝트를 바꾼 즉시 · 거르기 거절 · 다른 화면 꼴의 답을 버릴 때.
@@ -3311,6 +3316,7 @@ var FDPure = (function () {
       fillCards(box, g[col], now, "없다.", names);
     });
     paintMore($("more-done"), v);
+    paintMineSum(v);
     var sentLine = P.sentHead(v.sent), sentEl = $("sent");
     sentEl.textContent = sentLine;
     sentEl.hidden = !sentLine;
@@ -3320,6 +3326,14 @@ var FDPure = (function () {
     renderFailures(P.screenFailures(v.failures, "kanban"), $("notice"));
   }
 
+  // paintMineSum 은 「내 차례」 칸반의 전체 수 한 줄(대기 · 진행 중 · 끝남 - 숨은 열의 수)과 [전체 보기]다. 전체 보기에서는 열 머리에 수가 있어 숨긴다.
+  function paintMineSum(v) {
+    var s = clear($("mine-sum"));
+    s.hidden = !S.mine;
+    if (!S.mine) return;
+    add(s, [el("span", "", "전체: 대기 " + v.counts.waiting + " · 진행 중 " + v.counts.running + " · 끝남 " + v.counts.done),
+      btn("", "전체 보기", function () { setMine(false); })]);
+  }
   // paintMore 는 끝남 「더 보기」 단추 b 를 응답 v 에 맞춘다(칸반 · 표가 같이 쓴다): 거르기 전에 읽은 끝남 장 수(서버 done_read)로 센다 - 거른
   // 칸반 · 표에서도 원장의 장을 센다. 내 차례 · 다 읽음 · 상한 500 이면 숨긴다.
   function paintMore(b, v) {
@@ -3668,7 +3682,7 @@ var FDPure = (function () {
   function renderTabs() {
     var vs = S.views, cur = P.currentTab(S, vs), list = clear($("tablist")), t = cur.tab, base = cur.base;
     $("mine").setAttribute("aria-pressed", cur.id === P.TAB_MINE ? "true" : "false");
-    paintMenuHeads(cur);
+    paintViewName(cur);
     var tabBtn = function (x, suffix) {
       var b = btn("tab", x.name + (x.personal ? " (나만)" : "") + suffix, function () { applyTab(x); });
       b.setAttribute("aria-pressed", cur.id === x.id ? "true" : "false");
@@ -4628,9 +4642,11 @@ var FDPure = (function () {
         S.board = null;
         S.tlPick = null;
         S.boardQ = P.filterKey(S);
+        var firstRefusal = !S.refused;
         S.refused = errText(r);
         clearCardViews();
         renderFilterBar();
+        if (firstRefusal) $("filter-menu").open = true; // 거절 글 · 빠져나올 단추가 접힌 메뉴 안에 갇히지 않게 - 처음 거절될 때만(같은 거절의 갱신마다 억지로 열지 않는다)
         return { status: 200, refused: true }; // 거절은 서버의 답이다 - 읽기 실패 · 물러남으로 세지 않는다(같은 질의는 같은 거절, 거르기를 바꾸면 requery)
       } else if ((S.page === "timeline" || S.page === "dashboard") && P.periodRefused(r)) { // 기간 거절(주소에 적은 꼴 밖 span · end · days, 서버가
         S.board = null;                                                                      // 못 읽는 시간대) - 기본으로 돌아갈 단추와 함께
@@ -5115,20 +5131,24 @@ var FDPure = (function () {
       b.setAttribute("aria-pressed", on ? "true" : "false");
       if (on && b.closest("#ops-menu")) opsName = b.textContent;
     });
-    var ops = $("ops-menu").querySelector("summary"); // 운영 화면에 있으면 요약 글이 그 화면 이름을 보인다(머리 탭은 셋뿐이다)
-    ops.textContent = opsName ? "운영 · " + opsName : "운영";
-    ops.classList.toggle("on", !!opsName);
-    closeMenus(null);
+    $("ops-name").textContent = opsName ? " · " + opsName : ""; // 운영 화면에 있으면 요약이 그 화면 이름을 보인다(머리 탭은 셋뿐이다) - 「운영」 글은 문서 몫(영어 화면이 옮긴다)
+    $("ops-menu").querySelector("summary").classList.toggle("on", !!opsName);
+    closeMenus(null); // 메뉴 안 화면 단추로 바꿨으면 메뉴를 접고 초점을 요약으로
   }
-  // closeMenus 는 머리 · 도구 줄의 펼친 메뉴(details.menu)를 keep 말고 모두 접는다 - 메뉴는 한 번에 하나만 열린다.
+  // closeMenus 는 머리 · 도구 줄의 펼친 메뉴(details.menu)를 keep 말고 모두 접는다 - 메뉴는 한 번에 하나만 열린다. 접는 메뉴가 초점을 품었으면
+  // 그 요약으로 초점을 옮긴다(접힌 판 안에 남은 초점은 BODY 로 떨어진다) - Esc · 메뉴 안 화면 단추 · 다른 메뉴 열기가 이 한 길을 지난다.
   function closeMenus(keep) {
-    Array.prototype.forEach.call(document.querySelectorAll("details.menu[open]"), function (d) { if (d !== keep) d.open = false; });
+    Array.prototype.forEach.call(document.querySelectorAll("details.menu[open]"), function (d) {
+      if (d === keep) return;
+      var held = d.contains(document.activeElement);
+      d.open = false;
+      if (held) d.querySelector("summary").focus();
+    });
   }
-  // paintMenuHeads 는 접힌 두 메뉴의 요약 글이다: 보기 = 지금 탭 이름(cur - P.currentTab), 거르기 = 켜진 거르기 수(P.filterCount, 0 이면 안 적음).
-  function paintMenuHeads(cur) {
-    var t = cur.tab || cur.base, n = P.filterCount(S);
+  // paintViewName 은 접힌 「보기」 메뉴의 요약 글이다: 지금 탭 이름(cur - P.currentTab). 「거르기」 요약의 수는 renderFilterBar 가 적는다.
+  function paintViewName(cur) {
+    var t = cur.tab || cur.base;
     $("view-name").textContent = t ? " · " + t.name + (cur.changed ? " (바뀜)" : "") : "";
-    $("filter-n").textContent = n ? " " + n : "";
   }
   // setPage 는 칸반 · 표 · 진행 · 결정 · 갈래 화면을 바꾼다(주소 page) - 바꾼 화면을 새 질의로 한 번 다시 읽는다(R.requery - 칸반 · 표는 경로가
   // 다른 질의다, 옛 화면의 늦은 답은 P.boardFresh 가 버린다).
@@ -5195,9 +5215,9 @@ var FDPure = (function () {
     $("timeline").hidden = !!S.refused;
     $("dashboard").hidden = !!S.refused;
     bar.hidden = !S.refused && !chips.length;
-    $("filter-n").textContent = P.filterCount(S) ? " " + P.filterCount(S) : "";
+    var n = P.filterCount(S); // 거르기 상태가 바뀌는 길(refilter · paintFilters · 프로젝트 바꾸기 · 거절)은 모두 여기를 지난다
+    $("filter-n").textContent = n ? " " + n : "";
     if (bar.hidden) return;
-    if (S.refused) { closeMenus($("filter-menu")); $("filter-menu").open = true; } // 거절 글 · 빠져나올 단추가 접힌 메뉴 안에 갇히지 않게
     if (S.refused) add(bar, el("span", "bad-text", "거르기를 못 풀었다: " + S.refused + " - 카드를 그리지 않았다."));
     if (chips.length) add(bar, el("span", "", "주소 거르기:"));
     chips.forEach(function (text, i) {
@@ -5687,8 +5707,8 @@ var FDPure = (function () {
     loadViews();
   }
 
-  // wireMenus 는 details 메뉴(운영 · 계정 · 보기 · 거르기)의 키 · 바깥 누름이다: 하나를 열면 나머지를 접고, Esc 는 열린 메뉴를 접고 그 요약으로
-  // 초점을 돌리며(상세 닫기보다 먼저), 메뉴 밖을 누르면 접는다. 메뉴 안 화면 단추는 paintPage 가 접는다.
+  // wireMenus 는 details 메뉴(운영 · 계정 · 보기 · 거르기)의 키 · 바깥 누름이다: 하나를 열면 나머지를 접고, Esc 는 열린 메뉴를 접으며(상세 닫기보다
+  // 먼저, 초점은 closeMenus 가 요약으로 돌린다), 메뉴 밖을 누르면 접는다. 메뉴 안 화면 단추는 paintPage 가 접는다.
   function wireMenus() {
     Array.prototype.forEach.call(document.querySelectorAll("details.menu"), function (d) {
       d.addEventListener("toggle", function () { if (d.open) closeMenus(d); });
@@ -5696,13 +5716,11 @@ var FDPure = (function () {
     document.addEventListener("keydown", function (e) {
       var open = document.querySelector("details.menu[open]");
       if (e.key !== "Escape" || !open) return;
-      e.stopImmediatePropagation();
-      open.open = false;
-      open.querySelector("summary").focus();
+      e.stopImmediatePropagation(); closeMenus(null); // 상세 닫기 Esc 보다 먼저 - 열린 메뉴만 접는다
     });
     document.addEventListener("click", function (e) {
       var open = document.querySelector("details.menu[open]");
-      if (open && e.composedPath().indexOf(open) < 0) open.open = false; // 누른 뒤 다시 그려 떨어진 단추도 그 메뉴 안이다(경로는 누른 때의 것)
+      if (open && e.composedPath().indexOf(open) < 0) closeMenus(null); // 누른 뒤 다시 그려 떨어진 단추도 그 메뉴 안이다(경로는 누른 때의 것)
     });
   }
 

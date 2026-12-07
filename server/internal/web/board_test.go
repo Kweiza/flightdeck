@@ -430,13 +430,90 @@ func TestBoardChecklistAttachPass(t *testing.T) { checkBoardRows(t, boardCheckli
 // 폰 머리 두 줄.
 var boardChecklistRedesign = []boardRow{
 	{"머리 한 줄 · 메뉴 넷", []string{`id="ops-menu"`, `id="account-menu"`, `id="filter-menu"`, `id="view-menu"`, `placeholder="카드 찾기"`,
-		`<h1 class="vh">`, "function wireMenus()", "closeMenus("}, nil},
-	{"접힌 메뉴의 요약 글(지금 보기 · 켜진 거르기 수 · 운영 화면 이름)", []string{"P.filterCount(S)", `"운영 · " + opsName`, `id="view-name"`}, nil},
+		`<h1 class="vh">`}, nil},
+	{"접힌 메뉴의 요약 글(지금 보기 · 켜진 거르기 수 · 운영 화면 이름)", []string{"P.filterCount(S)", `<summary>운영<span id="ops-name"></span></summary>`, `id="view-name"`}, nil},
 	{"상태 글은 끊김 · 실패만", []string{"P.statusLine(s)", "#status:empty { display: none; }"}, nil},
-	{"폰 머리 두 줄", []string{`header.top::after { content: ""; flex: 1 1 100%; order: 4; }`}, nil},
+	{"내 차례의 전체 수 · 전체 보기(도구 줄)", []string{`<span id="mine-sum" class="kanban-view" hidden></span>`}, nil},
 }
 
 func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardChecklistRedesign) }
+
+// fnBody 는 보드 스크립트의 바깥 함수(두 칸 들여쓴 function name(…) { … }) 몸이다 - 표지를 함수 선언이 아니라 그 함수 안의 호출 자리 글로
+// 재려고 쓴다(선언만 남고 호출이 빠진 배선이 초록이지 않게).
+func fnBody(t *testing.T, script, name string) string {
+	t.Helper()
+	i := strings.Index(script, "\n  function "+name+"(")
+	if i < 0 {
+		t.Fatalf("스크립트에 함수 %s 가 없다", name)
+	}
+	j := strings.Index(script[i+1:], "\n  }\n")
+	if j < 0 {
+		t.Fatalf("함수 %s 가 안 닫혔다", name)
+	}
+	return script[i : i+1+j]
+}
+
+// TestBoardMenuWiringCallSites 는 메뉴 배선을 호출 자리로 잰다: init 이 wireMenus 를 부르고, Esc 는 상세 닫기보다 먼저 멈추고 closeMenus 를
+// 지나며, closeMenus 가 초점을 품은 메뉴를 접을 때 초점을 요약으로 옮기고, 화면을 바꾸면(paintPage) 메뉴를 접고, 거르기 거절은 처음 한 번만
+// 거르기 메뉴를 열며, 보기 요약 · 거르기 수 · 내 차례 전체 수가 제자리에서 그려진다. 운영 요약의 「운영」은 문서 글이라 영어 화면이 옮긴다.
+// 폰 머리는 order 없이 빈칸이 둘째 줄을 연다(문서 순서 = Tab 순서 = 보이는 순서).
+func TestBoardMenuWiringCallSites(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	script := scriptOf(t, doc)
+	want := map[string][]string{
+		"init":            {"\n    wireMenus();\n"},
+		"wireMenus":       {"e.stopImmediatePropagation(); closeMenus(null);"},
+		"closeMenus":      {"var held = d.contains(document.activeElement);", `if (held) d.querySelector("summary").focus();`},
+		"paintPage":       {"\n    closeMenus(null);", `$("ops-name").textContent = `},
+		"loadBoard":       {"var firstRefusal = !S.refused;", `if (firstRefusal) $("filter-menu").open = true;`},
+		"renderTabs":      {"\n    paintViewName(cur);\n"},
+		"renderFilterBar": {`$("filter-n").textContent = n ? " " + n : "";`},
+		"renderBoard":     {"\n    paintMineSum(v);\n"},
+		"clearBoard":      {`$("mine-sum").hidden = true;`},
+	}
+	for fn, marks := range want {
+		body := fnBody(t, script, fn)
+		for _, m := range marks {
+			if !strings.Contains(body, m) {
+				t.Errorf("함수 %s 안에 호출 자리 %q 가 없다", fn, m)
+			}
+		}
+	}
+	if n := strings.Count(script, `$("filter-n")`); n != 1 {
+		t.Errorf("거르기 수(#filter-n)를 쓰는 자리 = %d, 바라는 것 하나(renderFilterBar)", n)
+	}
+	if n := strings.Count(fnBody(t, script, "renderFilterBar"), "filter-menu"); n != 0 {
+		t.Errorf("renderFilterBar 가 거르기 메뉴를 연다(%d) - 갱신마다 억지로 열린다, 거절이 처음 올 때(loadBoard)만 연다", n)
+	}
+	if strings.Contains(script, `"운영`) {
+		t.Error("스크립트가 「운영」 글을 짓는다 - 스크립트 글은 영어 화면에서 안 옮겨진다, 문서의 요약 글을 두고 #ops-name 만 채운다")
+	}
+	if en := getBoard(t, WithLang(lang.English)).Body.String(); !strings.Contains(en, `<summary>Ops<span id="ops-name"></span></summary>`) {
+		t.Error("영어 화면의 운영 요약이 Ops 가 아니다")
+	}
+	i := strings.Index(doc, "@media (max-width: 640px) {\n") // 줄로 열린 폰 덩이(토큰 한 줄짜리 덩이 말고)
+	if i < 0 {
+		t.Fatal("폰 너비 규칙이 없다")
+	}
+	phone := doc[i : i+strings.Index(doc[i:], "\n}\n")]
+	if !strings.Contains(phone, "header.top .grow { flex: 1 1 100%; }") {
+		t.Error("폰 머리 두 줄: 빈칸(.grow)이 한 줄 폭으로 둘째 줄을 열지 않는다")
+	}
+	for _, ln := range strings.Split(phone, "\n") {
+		if regexp.MustCompile(`[\s;{]order:`).MatchString(ln) {
+			t.Errorf("폰 너비 규칙이 order 로 순서를 바꾼다 - Tab 순서가 보이는 순서와 갈린다: %s", strings.TrimSpace(ln))
+		}
+	}
+	head := doc[strings.Index(doc, `<header class="top">`):strings.Index(doc, "</header>")]
+	last := -1
+	for _, m := range []string{`id="project"`, `class="pages"`, `class="grow"`, `id="q"`, `data-write="add"`, `id="ops-menu"`, `id="account-menu"`} {
+		k := strings.Index(head, m)
+		if k <= last {
+			t.Errorf("머리 문서 순서: %s 가 앞 것보다 앞이거나 없다(%d <= %d) - 프로젝트 · 탭 셋 / 찾기 · 새 카드 · 운영 · 계정", m, k, last)
+		}
+		last = k
+	}
+}
 
 // TestBoardMenusHoldTheirEntries 는 메뉴로 옮긴 진입로가 그 메뉴 덩이 안에 모두 있는지 잰다(문서를 <details id="…"> … </details> 로 잘라 찾는다):
 // 운영 화면 넷의 data-page 와 핀 · 보관 쓰기 자리, 계정 링크 · 로그아웃, 보기 탭 · 보기 칸, 거르기 칸 넷 · 주소 거르기 줄. 머리 탭은 셋뿐이다 -

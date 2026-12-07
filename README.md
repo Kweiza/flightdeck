@@ -503,7 +503,8 @@ of the MCP instructions. Install, configuration and the full convention: [board/
 browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card carries its author and
 assignee, and a running card also carries the working account · device · branch · signal age. A field the ledger does not have is
 shown as 「미확인」 (unknown). The first screen is "my turn" (human-turn cards assigned to you - claimed running ones too - and cards
-you created that came back) and widens with 「전체」 (all) in the 「보기」 (view) menu or `?view=all`. Clicking a card opens its body, decision bundle, full
+you created that came back) and widens with 「전체」 (all) in the 「보기」 (view) menu, the
+[전체 보기] (show all) button next to the total waiting · running · done counts on the tools row, or `?view=all`. Clicking a card opens its body, decision bundle, full
 judgments and revision history. You can act right there: pick an option (with one more confirm - also on a card that has only a
 `선택:` line and no decision bundle), press 「했어」 (done), comment (⌘/Ctrl+Enter), move a card between columns (drag on the kanban or
 the detail menu; done is closed by the coordinator), change the assignee, and hand work to the coordinating session with 「새 카드」
