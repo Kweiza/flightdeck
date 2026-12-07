@@ -54,14 +54,14 @@ func newBoardDoc(l lang.Lang, plaintext bool) boardDoc {
 // BoardCSP 는 보드 문서의 Content-Security-Policy 다. 인라인 스크립트 · 스타일이 한 덩이씩이 아니면 죽는다(기동 때 - 요청 때가 아니라).
 //
 // ★ connect-src 'self' - 읽기 · SSE · 글 첨부 읽기(att/<sha>)는 같은 출처뿐이다. form-action 'self' - 로그아웃 폼. img-src · media-src 'self' -
-// 그림은 이 서버의 ui/img(serveImage)와 첨부(att/<sha>), 영상은 첨부뿐이다. default-src 'none' 이라 글꼴은 안 불린다.
+// 그림은 이 서버의 ui/img(serveImage)와 첨부(att/<sha>), 영상은 첨부뿐이다. font-src 'self' - 글꼴은 이 서버의 ui/font(serveFont)뿐이다.
 // ★ frame-src http: https: - 카드의 미리보기 틀(규약 줄 `미리보기:` 의 주소는 프로젝트마다 다른 서버라 원천을 못 박는다). data: · blob: ·
 // javascript: 는 원천 목록 밖이다. 틀은 보드 스크립트의 한 자리(frameEl)만 짓고 sandbox 를 늘 달며, 사람이 [여기서 열기]를 누른 뒤에만 싣는다.
 // 교차 출처 격리(COOP · COEP)는 그대로다 - 보드가 보안 문맥(TLS · 루프백)이면 미리보기 서버가 COEP 와 Cross-Origin-Resource-Policy: cross-origin 을
 // 보내야 틀이 열린다(평문 사설망 보드는 브라우저가 격리 머리를 무시한다 - README 「서버 보드」).
 func BoardCSP(doc []byte) string {
 	return "default-src 'none'; script-src " + inlineHash(string(doc), "script") + "; style-src " + inlineHash(string(doc), "style") +
-		"; connect-src 'self'; img-src 'self'; media-src 'self'; frame-src http: https:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		"; connect-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; frame-src http: https:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 }
 
 // inlineHash 는 문서 안 <tag> 덩이 하나의 CSP 원천값(`'sha256-…'`)이다. 덩이가 없거나 둘 이상이면 죽는다.
@@ -106,53 +106,73 @@ func (h *handler) board(w http.ResponseWriter, r *http.Request) {
 // DASH_IMAGES 와 시험이 맞댄다.
 const BoardImageDir = "assets/board/img"
 
-// boardImage 는 그림 한 장이다(내용 · 내용에서 잰 ETag).
-type boardImage struct {
+// BoardFontDir 은 보드 글꼴의 자리다(files 안 - Wanted Sans 서브셋 woff2 와 그 라이선스 OFL.txt). 실린 woff2 가 곧 허용 목록이다 - 보드
+// 스타일의 @font-face 와 시험이 맞댄다. 글꼴은 같은 출처에서만 낸다(BoardCSP 의 font-src 'self') - 바깥 CDN 은 사설망 · 오프라인에서 첫
+// 그리기를 붙잡고, 보드를 열 때마다 바깥에 접속 흔적을 남긴다.
+const BoardFontDir = "assets/board/font"
+
+// boardAsset 은 보드가 내는 파일 하나다(내용 · 내용에서 잰 ETag).
+type boardAsset struct {
 	body []byte
 	etag string
 }
 
-// boardImages 는 그림 이름(확장자를 뺀) → 그림이다. 기동 때 한 번 읽는다(못 읽으면 죽는다 - 요청 때가 아니라).
-var boardImages = loadBoardImages()
-
-func loadBoardImages() map[string]boardImage {
-	ents, err := files.ReadDir(BoardImageDir)
-	if err != nil {
-		panic("보드 그림 자리를 못 읽었다: " + err.Error())
-	}
-	out := map[string]boardImage{}
-	for _, e := range ents {
-		name, ok := strings.CutSuffix(e.Name(), ".png")
-		if !ok || e.IsDir() {
-			continue
-		}
-		b, err := files.ReadFile(BoardImageDir + "/" + e.Name())
-		if err != nil {
-			panic("보드 그림을 못 읽었다: " + err.Error())
-		}
-		sum := sha256.Sum256(b)
-		out[name] = boardImage{body: b, etag: `"` + hex.EncodeToString(sum[:12]) + `"`}
-	}
-	return out
+// boardAssetSet 은 한 자리에 실린 한 꼴의 파일 묶음이다: 이름(확장자를 뺀) → 파일, 그리고 그 꼴의 확장자 · Content-Type.
+type boardAssetSet struct {
+	ext, contentType string
+	byName           map[string]boardAsset
 }
 
-// BoardImageCache 는 보드 그림의 캐시 머리다: 이름이 고정이고 내용은 바이너리에 실려 판을 올릴 때만 바뀐다 - 하루 동안 다시 묻지 않고, 그 뒤엔
-// ETag(내용에서 잰 값)로 묻는다(304). 사람마다의 화면이라 공유 캐시에는 안 둔다(private).
+// boardImages · boardFonts 는 기동 때 한 번 읽는다(못 읽으면 죽는다 - 요청 때가 아니라).
+var (
+	boardImages = loadAssets(BoardImageDir, ".png", "image/png")
+	boardFonts  = loadAssets(BoardFontDir, ".woff2", "font/woff2")
+)
+
+// loadAssets 는 dir 에 실린 ext 꼴 파일을 모두 읽는다. 다른 꼴(글꼴 곁의 OFL.txt 같은) · 하위 자리는 내지 않는다.
+func loadAssets(dir, ext, contentType string) boardAssetSet {
+	ents, err := files.ReadDir(dir)
+	if err != nil {
+		panic("보드 파일 자리 " + dir + " 를 못 읽었다: " + err.Error())
+	}
+	set := boardAssetSet{ext: ext, contentType: contentType, byName: map[string]boardAsset{}}
+	for _, e := range ents {
+		name, ok := strings.CutSuffix(e.Name(), ext)
+		if !ok || name == "" || e.IsDir() {
+			continue
+		}
+		b, err := files.ReadFile(dir + "/" + e.Name())
+		if err != nil {
+			panic("보드 파일 " + e.Name() + " 를 못 읽었다: " + err.Error())
+		}
+		sum := sha256.Sum256(b)
+		set.byName[name] = boardAsset{body: b, etag: `"` + hex.EncodeToString(sum[:12]) + `"`}
+	}
+	return set
+}
+
+// BoardImageCache 는 보드 그림 · 글꼴의 캐시 머리다: 이름이 고정이고 내용은 바이너리에 실려 판을 올릴 때만 바뀐다 - 하루 동안 다시 묻지 않고,
+// 그 뒤엔 ETag(내용에서 잰 값)로 묻는다(304). 사람마다의 화면이라 공유 캐시에는 안 둔다(private).
 const BoardImageCache = "private, max-age=86400"
 
-// serveImage 는 GET /ui/img/{name} 이다: name 이 「<실린 그림 이름>.png」면 그 PNG(조건부 요청은 ETag 로 304), 그 밖은 404 다(경로를 되비추지
-// 않는다 - notFound). nosniff 와 캐시 금지 머리는 앞선 화면 머리(api.ScreenHeaders)가 /ui/* 모두에 달고, 그림을 낼 때(200 · 304)만 여기서
-// 캐시 머리를 BoardImageCache 로 덮는다 - 무인증 401 · 없는 그림 404 는 처리기를 안 타거나 덮기 전이라 no-store 그대로다(로그인 전 401 을
-// 캐시하지 않는다).
-func (h *handler) serveImage(w http.ResponseWriter, r *http.Request) {
-	name, ok := strings.CutSuffix(r.PathValue("name"), ".png")
-	img, found := boardImages[name]
+// serveImage 는 GET /ui/img/{name} 이다(serveAsset - 실린 PNG 만).
+func (h *handler) serveImage(w http.ResponseWriter, r *http.Request) { h.serveAsset(w, r, boardImages) }
+
+// serveFont 는 GET /ui/font/{name} 이다(serveAsset - 실린 woff2 만).
+func (h *handler) serveFont(w http.ResponseWriter, r *http.Request) { h.serveAsset(w, r, boardFonts) }
+
+// serveAsset 은 name 이 「<실린 이름><set.ext>」면 그 파일(조건부 요청은 ETag 로 304), 그 밖은 404 다(경로를 되비추지 않는다 - notFound).
+// nosniff 와 캐시 금지 머리는 앞선 화면 머리(api.ScreenHeaders)가 /ui/* 모두에 달고, 파일을 낼 때(200 · 304)만 여기서 캐시 머리를
+// BoardImageCache 로 덮는다 - 무인증 401 · 없는 파일 404 는 처리기를 안 타거나 덮기 전이라 no-store 그대로다(로그인 전 401 을 캐시하지 않는다).
+func (h *handler) serveAsset(w http.ResponseWriter, r *http.Request, set boardAssetSet) {
+	name, ok := strings.CutSuffix(r.PathValue("name"), set.ext)
+	a, found := set.byName[name]
 	if !ok || !found {
 		h.notFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("ETag", img.etag)
+	w.Header().Set("Content-Type", set.contentType)
+	w.Header().Set("ETag", a.etag)
 	w.Header().Set("Cache-Control", BoardImageCache)
-	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(img.body))
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(a.body))
 }

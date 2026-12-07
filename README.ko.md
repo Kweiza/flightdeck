@@ -438,6 +438,11 @@ fd agent run             # 서비스 없이 앞에서 돌린다(Ctrl-C · SIGTER
 「세션 초인종」). 칸반 머리의 「보낸 알림: 안 읽힘 a장 · 전달 대기 b장」과 카드 칩(전달 대기 · 전달 불명 · 안 읽힘)이 내가 사람으로 보낸
 알림의 받는 쪽 상태다 - 어느 기기 · 세션이 받았는지는 안 낸다.
 
+서버 보드는 어두운 판 하나로 그린다(밝기 단추는 없다). 글꼴은 [Wanted Sans](https://github.com/wanteddev/wanted-sans)(SIL OFL 1.1)를
+KS X 1001 한글 2,350자 · 라틴 · 문장부호로 자른 가변 woff2 서브셋이고, 바이너리에 실려 같은 서버의 `GET /ui/font/<이름>.woff2` 로만 나간다
+(바깥 CDN 을 부르지 않는다 - 사설망 · 오프라인에서도 같은 글꼴이고, 보드를 열어도 바깥에 접속 흔적이 남지 않는다). 서브셋 밖 글자는 시스템 한글
+글꼴로 그린다. 라이선스는 글꼴 곁의 `server/internal/web/assets/board/font/OFL.txt` 다.
+
 머리의 「진행」(`?page=progress`)은 누가 무엇을 하고 있는지를 낸다: 이 프로젝트의 조정 세션(카드를 받을 세션), 사람 → 세션 →
 그 세션이 쥔 카드 · 띄운 작업자 카드의 묶음(상태 · 기기 · 활동 · 신호 종류마다의 나이 · 브랜치 · 최근 판단 - 작업자가 다시 띄운 작업자는
 그 밑에), 살아 있는 선점 전부(창 밖 포함 - 닫으려다 롤백된 종료 선언도. 종료 선언은 칸반 카드 · 카드 상세에도 남아 회수 뒤에도 보인다),
@@ -2323,3 +2328,5 @@ flightdeck 은 플러그인 모음 [kweiza-cc-plugins](https://github.com/Kweiza
 ## 라이선스
 
 MIT — [LICENSE](LICENSE) 를 보라.
+
+서버 보드에 실린 글꼴 Wanted Sans 는 SIL Open Font License 1.1 이다 — [OFL.txt](server/internal/web/assets/board/font/OFL.txt).

@@ -109,7 +109,7 @@ func TestBoardCSPMatchesServedInlineBlocks(t *testing.T) {
 			script, _ := inlineBlock(doc, "script")
 			style, _ := inlineBlock(doc, "style")
 			for _, want := range []string{"script-src " + cspSource(script) + ";", "style-src " + cspSource(style) + ";",
-				"default-src 'none'", "connect-src 'self'", "; img-src 'self'; media-src 'self';", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'",
+				"default-src 'none'", "connect-src 'self'", "; img-src 'self'; media-src 'self'; font-src 'self';", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'",
 				"; frame-src http: https:;"} {
 				if !strings.Contains(csp, want) {
 					t.Errorf("lang=%v plain=%v: CSP %q 에 %q 가 없다", l, plain, csp, want)
@@ -137,8 +137,13 @@ func TestBoardScriptBuildsNoMarkupFromStrings(t *testing.T) {
 		"setAttribute(\"style\"", ".style.", "DOMParser", "srcdoc"} {
 		mustNotContain(t, script, bad, "문자열이 HTML · 코드로 읽히는 길이다")
 	}
+	// <link> 는 실린 글꼴의 preload 하나씩만 허락한다(같은 출처 ui/font - TestBoardFontsAreServed). 그것을 걷은 문서에 <link> 가 없다.
+	selfContained := doc
+	for n := range boardFonts.byName {
+		selfContained = strings.Replace(selfContained, fontPreload(n), "", 1)
+	}
 	for _, bad := range []string{" style=\"", "<svg", "<img", "<link", "<iframe", " src=\"", "cdn"} {
-		mustNotContain(t, doc, bad, "보드 문서는 자족적이고 그림을 코드로 대신 그리지 않는다")
+		mustNotContain(t, selfContained, bad, "보드 문서는 자족적이고 그림을 코드로 대신 그리지 않는다")
 	}
 	// 미리보기 틀을 짓는 자리는 frameEl 하나이고 거기서 sandbox · 리퍼러 막기를 단다 - sandbox 없는 틀을 짓는 길이 스크립트에 없다.
 	if n := strings.Count(script, `"iframe"`); n != 1 {
@@ -211,7 +216,7 @@ var boardChecklist = []boardRow{
 		"refused: true }", `id="filterbar"`, "renderFilterBar", "R.requery()", "filter_keys", "P.unfiltered(S.board)", "setTimeout(refilter, 300)"},
 		[]string{"commits", "sha", "filter", "labels", "done_read"}},
 	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil},
-	{"폰 너비 · 밝기", []string{"@media (max-width: 900px)", `id="theme"`, `"data-theme"`, "fd-board-theme"}, nil},
+	{"폰 너비 · 어두운 판 고정", []string{"@media (max-width: 900px)", "data-board", `data-theme="dark"`, "color-scheme: dark"}, nil},
 	{"상세: 본문 마크다운 · 닫은 까닭 · 경로 · 판단 전문 · 개정 이력", []string{"mdTree", `"본문"`, `"닫은 까닭"`, `"경로"`, `"판단 ("`, `"개정 이력 ("`},
 		[]string{"item", "Body", "CloseReason", "Paths", "judgments", "revisions", "Title", "Kind", "At", "Rev", "Reason", "Changed", "via", "act"}},
 	{"사람 축 · 내 차례", []string{`"미확인"`, `id="mine"`, `"view", "all"`, "계정 없는 로그인이라 담당자로 거르지 않는다"},
@@ -448,21 +453,12 @@ func TestBoardImagesAreTheScriptList(t *testing.T) {
 	if err := json.Unmarshal([]byte("["+m[1]+"]"), &names); err != nil {
 		t.Fatal(err)
 	}
-	if len(names) != 5 || len(boardImages) != len(names) {
-		t.Fatalf("스크립트 그림 %v · 실린 그림 %d장 - 타일 넷 · 빈 상태 하나여야 하고 같은 집합이어야 한다", names, len(boardImages))
+	if len(names) != 5 || len(boardImages.byName) != len(names) {
+		t.Fatalf("스크립트 그림 %v · 실린 그림 %d장 - 타일 넷 · 빈 상태 하나여야 하고 같은 집합이어야 한다", names, len(boardImages.byName))
 	}
-	h := New(nil)
-	get := func(path string, hdr http.Header) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		for k, v := range hdr {
-			req.Header[k] = v
-		}
-		h.ServeHTTP(rec, req)
-		return rec
-	}
+	get := getter(New(nil))
 	for _, n := range names {
-		img, ok := boardImages[n]
+		img, ok := boardImages.byName[n]
 		if !ok {
 			t.Fatalf("스크립트의 그림 %q 가 꾸러미에 없다", n)
 		}
@@ -489,6 +485,98 @@ func TestBoardImagesAreTheScriptList(t *testing.T) {
 	}
 	if rec := get("/ui/img/tile-open.png", nil); rec.Code != http.StatusOK {
 		t.Fatal("타일 그림을 못 낸다")
+	}
+}
+
+// getter 는 h 에 머리(hdr)를 단 GET 하나를 보내는 함수다.
+func getter(h http.Handler) func(path string, hdr http.Header) *httptest.ResponseRecorder {
+	return func(path string, hdr http.Header) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for k, v := range hdr {
+			req.Header[k] = v
+		}
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+}
+
+// fontPreload 는 실린 글꼴 name 의 preload 줄이다(보드 머리에 하나씩).
+func fontPreload(name string) string {
+	return `<link rel="preload" href="ui/font/` + name + `.woff2" as="font" type="font/woff2" crossorigin>`
+}
+
+// TestBoardFontsAreServed 는 보드 글꼴의 허용 목록을 잰다: 이 꾸러미가 싣는 woff2(BoardFontDir)와 보드 스타일의 @font-face url · 머리의 preload
+// 가 같은 이름 집합이고, GET /ui/font/<이름>.woff2 가 그 woff2 를 font/woff2 · ETag 로 내며(같은 ETag 면 304), 목록 밖 이름 · 꼴 밖 경로는 404 다
+// (경로를 되비추지 않는다 - 라이선스 OFL.txt 도 글꼴 라우트로는 안 나간다). OFL.txt 는 글꼴 곁에 실려 있어야 한다(SIL OFL 1.1 의 조건).
+func TestBoardFontsAreServed(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	style, _ := inlineBlock(doc, "style")
+	faces := regexp.MustCompile(`@font-face \{[^}]*url\("ui/font/([^"]+)\.woff2"\)`).FindAllStringSubmatch(style, -1)
+	if len(faces) == 0 || len(faces) != len(boardFonts.byName) {
+		t.Fatalf("@font-face %d개 · 실린 글꼴 %d벌 - 같은 집합이어야 한다", len(faces), len(boardFonts.byName))
+	}
+	get := getter(New(nil))
+	for _, m := range faces {
+		n := m[1]
+		f, ok := boardFonts.byName[n]
+		if !ok {
+			t.Fatalf("스타일의 글꼴 %q 가 꾸러미에 없다", n)
+		}
+		mustContain(t, doc, fontPreload(n), "글꼴 preload 가 없다")
+		rec := get("/ui/font/"+n+".woff2", nil)
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" || !strings.HasPrefix(rec.Body.String(), "wOF2") ||
+			rec.Body.Len() != len(f.body) || rec.Header().Get("ETag") != f.etag || rec.Header().Get("Cache-Control") != BoardImageCache {
+			t.Fatalf("GET %s.woff2 = %d %q %d바이트 ETag %q 캐시 %q", n, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len(),
+				rec.Header().Get("ETag"), rec.Header().Get("Cache-Control"))
+		}
+		if rec := get("/ui/font/"+n+".woff2", http.Header{"If-None-Match": {f.etag}}); rec.Code != http.StatusNotModified ||
+			rec.Header().Get("Cache-Control") != BoardImageCache {
+			t.Errorf("같은 ETag 의 GET %s.woff2 = %d %q - 304 · 하루 캐시여야 한다", n, rec.Code, rec.Header().Get("Cache-Control"))
+		}
+	}
+	for _, bad := range []string{"/ui/font/nope.woff2", "/ui/font/OFL.txt", "/ui/font/OFL", "/ui/font/.woff2", "/ui/font/WantedSansVariable",
+		"/ui/font/WantedSansVariable.WOFF2", "/ui/font/WantedSansVariable.woff2.woff2", "/ui/font/%2e%2e%2fweb.go", "/ui/font/..%2fboard.go",
+		"/ui/img/WantedSansVariable.woff2", "/ui/font/empty.png"} {
+		rec := get(bad, nil)
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "web.go") || strings.Contains(rec.Body.String(), "nope") ||
+			rec.Header().Get("Cache-Control") == BoardImageCache {
+			t.Errorf("GET %s = %d %.80q - 404 여야 하고 경로를 되비추지 않아야 한다", bad, rec.Code, rec.Body.String())
+		}
+	}
+	ofl, err := files.ReadFile(BoardFontDir + "/OFL.txt")
+	if err != nil || !strings.Contains(string(ofl), "SIL Open Font License, Version 1.1") || !strings.Contains(string(ofl), "Wanted Sans") {
+		t.Fatalf("글꼴 곁 OFL.txt 가 꾸러미에 없거나 OFL 1.1 이 아니다: %v", err)
+	}
+}
+
+// TestBoardRulesUseTokens 는 보드 스타일의 색 값이 토큰 덩이(:root[data-board] {…}) 한 곳에만 있는지 잰다: 덩이 밖 선언에 #색 · rgb() · hsl()
+// 값이 0이다. 밝은 판을 붙이는 날 토큰 덩이 하나만 갈아 끼우면 되게 하는 약속이다. 문서 원본(템플릿)을 잰다 - 공용 palette 는 계정 화면 몫이라
+// 템플릿 호출 한 줄로만 들어온다.
+func TestBoardRulesUseTokens(t *testing.T) {
+	src, err := files.ReadFile(BoardFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	style, ok := inlineBlock(string(src), "style")
+	if !ok {
+		t.Fatal("보드 원본에 <style> 덩이가 없다")
+	}
+	style = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(style, "")
+	tok := regexp.MustCompile(`:root\[data-board\] \{[^}]*\}`)
+	if n := len(tok.FindAllString(style, -1)); n < 1 || !strings.Contains(tok.FindString(style), "--ground:") {
+		t.Fatalf("토큰 덩이(:root[data-board] {…} - --ground 를 품은)가 없다(%d)", n)
+	}
+	rest := tok.ReplaceAllString(style, "")
+	color := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?)\(`)
+	decls := regexp.MustCompile(`\{[^{}]*\}`).FindAllString(rest, -1)
+	if len(decls) < 100 {
+		t.Fatalf("선언 덩이 %d개 - 스타일을 못 읽었다", len(decls))
+	}
+	for _, d := range decls {
+		if c := color.FindString(d); c != "" {
+			t.Errorf("토큰 덩이 밖 선언에 색 값 %q 가 있다: %.120s", c, d)
+		}
 	}
 }
 

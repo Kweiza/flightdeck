@@ -516,6 +516,13 @@ were typing. A notification from an action on the board is rung into the receivi
 above). The kanban header line "보낸 알림: 안 읽힘 a장 · 전달 대기 b장" (sent: a cards unread · b cards waiting) and the card chips
 (전달 대기 · 전달 불명 · 안 읽힘) are the receiving side of what you sent as a person - which device or session received it is not shown.
 
+The server board is drawn in a single dark scheme (there is no light/dark toggle). Its font is
+[Wanted Sans](https://github.com/wanteddev/wanted-sans) (SIL OFL 1.1), a variable woff2 subset cut to the 2,350 KS X 1001 Hangul
+syllables, Latin and punctuation; it is embedded in the binary and served only by the same server at `GET /ui/font/<name>.woff2`
+(no external CDN - the font is the same on a private network or offline, and opening the board leaves no trace on an outside
+server). Characters outside the subset fall back to the system Korean font. The licence sits next to the font at
+`server/internal/web/assets/board/font/OFL.txt`.
+
 「진행」 (progress, `?page=progress`) in the header shows who is doing what: this project's coordinating session (the session that
 receives cards), people → sessions → the cards each session holds · the worker cards it dispatched (state · device · activity ·
 age of each signal kind · branch · latest judgment - a worker that dispatched its own workers carries them underneath), every live claim
@@ -2771,3 +2778,6 @@ shas that the docs and code comments cite, live in that repository.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+The Wanted Sans font bundled with the server board is under the SIL Open Font License 1.1 — see
+[OFL.txt](server/internal/web/assets/board/font/OFL.txt).
