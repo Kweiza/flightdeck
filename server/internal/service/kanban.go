@@ -75,10 +75,16 @@ type KanbanCard struct {
 	// Blocked 는 막혔는가다(cardBlocked - 대시보드 막힘 타일과 같은 판정: 끝나지 않았고 마지막 판단이 blocked). 마지막 판단 축을 안 읽은
 	// 보기(타임라인)와 못 읽은 때(실패 한 줄 last_judgment)는 null 이다(「모름 ≠ 막히지 않음」).
 	Blocked *bool `json:"blocked"`
-	// TurnAt 은 사람 차례 열 카드가 마지막으로 사람 차례에 들어간 시각이다(원장의 진입 기록 - store.readLastHumanTurns, 지금 카드의 생성
-	// 뒤 것만 - turnOfCard). 사람 차례 열이 아니거나 진입 기록이 없거나(배포 전 카드) 축을 못 읽었으면(실패 한 줄 turn_at) null 이다.
-	// 칸반 한 장(board.json)만 읽는다.
+	// TurnAt 은 사람 차례 열의 할 일(owner_state todo) 카드가 마지막으로 사람 차례에 들어간 시각이다(원장의 진입 기록 - store.readLastHumanTurns,
+	// 지금 카드의 생성 뒤 것만 - turnOfCard). 선점됐다가 꼬리표 그대로 풀린 카드는 새 진입이 없으니 선점 전의 그 진입 그대로다(차례는
+	// 꼬리표가 정한다 - 선점 동안은 진행 중 열이라 null). 할 일이 아니거나 진입 기록이 없거나(배포 전 카드) 축을 못 읽었으면(실패 한 줄
+	// turn_at) null 이다. 칸반 한 장(board.json)만 읽는다.
 	TurnAt *time.Time `json:"turn_at"`
+	// BackAt 은 사람 차례 열의 돌아간(owner_state back - human-done · human-ask) 카드가 조정자에게 돌아간 때다: 마지막 진입 뒤 마지막 사람
+	// 동작(고르기 · 했어) 시각, 그 기록이 없으면 마지막 진입, 그것도 없으면 생성 시각(humanTurnTimes - 기록 없는 대체는 하한이다). 한눈
+	// answered 의 시각과 같은 값이고, 돌아간 카드의 기다림(조정자 차례)은 이것에서 잰다. 돌아간 것이 아니거나 축을 못 읽었으면 null 이다.
+	// 칸반 한 장(board.json)만 읽는다.
+	BackAt *time.Time `json:"back_at"`
 	// Thumbs 는 칸반 카드의 그림 썸네일이다(본문 그림 줄 가운데 이 카드의 참조가 있고 저장된 바이트가 그림인 것, 앞 KanbanThumbsMax 개 -
 	// kanbanThumbs). 칸반 한 장(board.json)만 싣는다. 없으면 null, 참조 대조를 못 읽었으면 null 이고 실패 한 줄(attachments)이다.
 	Thumbs []KanbanMedia `json:"thumbs"`

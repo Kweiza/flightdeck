@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/service"
 )
 
 // 서버 보드의 거르기 · 질의(board.json · query.json - service.BoardQuery 하나)를 잰다.
@@ -133,9 +135,23 @@ func TestUIQueryFiltersMatchTheOldScreen(t *testing.T) {
 			t.Errorf("%s: query.json(done=500) %v · timeline.json %v · stats.json %v - 옛 화면 뜻 %v", c.name, wide, gotTimeline, gotStats, want)
 		}
 		u.statsTilesMatch(t, c.name, vs, vw)
+		// counts.blocked 는 칸반 한 장만 싣는다(한눈 - service.boardShape.glance) - 질의 한 장의 counts 는 그 키를 뺀 같은 값이다.
+		allCounts := map[string]any{}
+		for k, n := range all["counts"].(map[string]any) {
+			if k != service.CountBlocked {
+				allCounts[k] = n
+			}
+		}
+		if _, ok := vb["counts"].(map[string]any)[service.CountBlocked]; !ok {
+			t.Errorf("%s: board.json counts 에 %s 가 없다", c.name, service.CountBlocked)
+		}
 		for _, k := range []string{"counts", "labels", "done_read"} {
-			if !jsonEqual(vb[k], all[k]) || !jsonEqual(vq[k], all[k]) {
-				t.Errorf("%s: 거르기 전 값 %s 가 바뀌었다: %v · %v - %v", c.name, k, vb[k], vq[k], all[k])
+			wantQ := all[k]
+			if k == "counts" {
+				wantQ = allCounts
+			}
+			if !jsonEqual(vb[k], all[k]) || !jsonEqual(vq[k], wantQ) {
+				t.Errorf("%s: 거르기 전 값 %s 가 바뀌었다: %v · %v - %v · %v", c.name, k, vb[k], vq[k], all[k], wantQ)
 			}
 		}
 		// query.json 은 칸반 머리(낡음 건강 · 조정 세션 줄)를 안 읽는다 - 갈래 집계(거르기 보기 · 묶음 이름)만 board.json 과 같고, 조정 세션

@@ -438,11 +438,11 @@ var boardChecklistRedesign = []boardRow{
 
 func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardChecklistRedesign) }
 
-// boardChecklistGlance 는 9차의 한눈 몫이다: 기다림(사람 차례 진입 시각) · 막힘 · 하는 중 · 방금 반영을 거르기 전 카드에서 서버가 싣는다
-// (service.BoardGlance · KanbanCard 의 turn_at · blocked · counts.blocked). 화면(상태 띠 · 내 차례 행 · 아래 판)은 아직 이 칸을 안 읽는다 -
+// boardChecklistGlance 는 9차의 한눈 몫이다: 기다림(할 일은 사람 차례 진입 시각 turn_at, 돌아간 것은 돌아간 때 back_at) · 막힘 · 하는 중 ·
+// 방금 반영을 거르기 전 카드에서 서버가 싣는다(service.BoardGlance · KanbanCard 의 turn_at · back_at · blocked · counts.blocked). 화면(상태 띠 · 내 차례 행 · 아래 판)은 아직 이 칸을 안 읽는다 -
 // 그 화면이 들어오면 표지를 더하고 이 행을 checkBoardRows 로 옮긴다. 그때까지는 서버 응답의 칸만 잰다.
 var boardChecklistGlance = []boardRow{
-	{"한눈: 기다림 · 막힘 · 하는 중 · 방금 반영", nil, []string{"turn_at", "blocked", "glance", "running", "answered"}},
+	{"한눈: 기다림 · 막힘 · 하는 중 · 방금 반영", nil, []string{"turn_at", "back_at", "blocked", "glance", "running", "answered"}},
 }
 
 func TestBoardChecklistGlanceKeys(t *testing.T) {
@@ -864,7 +864,7 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 			OutOfScope: true}, {Job: "j"}, {SHA: "abc"}},
 		Blocks:       &service.KanbanBlocks{Items: []model.ItemBrief{*brief}, Total: 2, Hidden: 1},
 		LastJudgment: &service.KanbanJudgmentLine{ID: "j", Kind: model.JudgmentHandoff, Line: "l", At: at},
-		Blocked:      &yes, TurnAt: &at,
+		Blocked:      &yes, TurnAt: &at, BackAt: &at,
 	}
 	line := []service.BoardCardLine{{ID: "x", Title: "t", Column: board.ColumnRunning, At: at, Line: "l"}}
 	media := []service.KanbanMedia{{Media: board.Media{Kind: "그림", State: board.MediaAtt, SHA: "s", Name: "n", Text: "t"}, Class: "image", Mime: "m", Size: 1}}
@@ -875,7 +875,7 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 	failures := service.Derived{Failures: []service.DerivedFailure{{Axis: "branch"}}}
 	v := []any{
 		service.KanbanView{BoardQueryView: service.BoardQueryView{Cards: []service.KanbanCard{card}, Derived: failures,
-			Counts: map[string]int{service.CountBlocked: 1}, Glance: service.BoardGlance{Blocked: line, Running: line, Answered: line},
+			Counts: map[string]int{service.CountBlocked: 1}, Glance: &service.BoardGlance{Blocked: line, Running: line, Answered: line},
 			Branches: &service.KanbanBranches{Branches: []service.KanbanBranch{{Text: "t", Coordinator: &zero}},
 				Coordinators: []*service.ProgressCoordinator{coord}, ProjectCoordinator: &zero, Notes: []string{"n"}}},
 			SubprojectHealth: &service.KanbanHealth{Line: "l"}},

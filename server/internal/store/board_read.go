@@ -79,8 +79,8 @@ type BoardAxes struct {
 	// 판단(표의 「마지막 판단」 칸 · 칸반과 대시보드의 막힘 - 같은 읽기)을 읽는가다.
 	Links        bool
 	LastJudgment bool
-	// HumanTurns 는 사람 차례 열 카드(열린 · 선점 항목 중 board.Column 이 사람 차례인 것)마다 마지막 사람 차례 진입 시각을 읽는가다(칸반
-	// 카드의 turn_at - readLastHumanTurns). 칸반 머리만 읽는다.
+	// HumanTurns 는 사람 차례 열 카드(열린 · 선점 항목 중 board.Column 이 사람 차례인 것)마다 마지막 사람 차례 진입과 그 뒤 마지막 사람
+	// 동작 시각을 읽는가다(칸반 카드의 turn_at · back_at - readLastHumanTurns). 칸반 머리만 읽는다.
 	HumanTurns bool
 }
 
@@ -103,9 +103,9 @@ type BoardStructure struct {
 	Branch BranchRead
 	// BoardLinks 는 선행 · 막히는 카드 · 마지막 판단 축이다(board_links.go - 표의 선행 칩 · 마지막 판단 한 줄).
 	BoardLinks
-	// HumanTurns 는 사람 차례 열 카드 id → 마지막 사람 차례 진입 시각이다(BoardAxes.HumanTurns 로 물었을 때만 - 안 물었으면 nil, 진입 기록이
-	// 없는 카드는 키가 없다). 못 읽으면 nil 이고 HumanTurnsErr 가 찬다(「진입 없음」이 아니라 「모른다」).
-	HumanTurns    map[string]time.Time
+	// HumanTurns 는 사람 차례 열 카드 id → 사람 차례 시각(LastHumanTurn)이다(BoardAxes.HumanTurns 로 물었을 때만 - 안 물었으면 nil, 진입 ·
+	// 동작 기록이 다 없는 카드는 키가 없다). 못 읽으면 nil 이고 HumanTurnsErr 가 찬다(「기록 없음」이 아니라 「모른다」).
+	HumanTurns    map[string]LastHumanTurn
 	HumanTurnsErr error
 	// Health 는 서브 프로젝트 낡음의 원장 재료다(정의가 있고 갈래 재료를 읽었을 때만 - 스냅숏의 마지막 질의들).
 	Health *HealthRead
@@ -254,7 +254,7 @@ func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project strin
 			return nil, err
 		}
 		if terr != nil {
-			out.HumanTurns, out.HumanTurnsErr = nil, fmt.Errorf("사람 차례 진입 시각 읽기 실패: %w", terr)
+			out.HumanTurns, out.HumanTurnsErr = nil, fmt.Errorf("사람 차례 진입 · 동작 시각 읽기 실패: %w", terr)
 		}
 	}
 	if !axes.Health || out.Branch.Err != nil || len(out.Branch.Source.Defs) == 0 {

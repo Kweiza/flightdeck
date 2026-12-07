@@ -29,8 +29,8 @@ type BoardQueryInput struct {
 // BoardQueryView 는 거른 카드 집합 한 장이다.
 //
 // Counts 는 거르기 전 열마다의 수(끝남은 원장의 닫힌 항목 전체 수 - 칸반 머리와 같은 뜻), Matched 는 읽은 카드 중 거르기에 맞은 열마다의
-// 수다(끝남은 읽은 장 안에서). Counts 의 blocked(CountBlocked)는 거르기 전 막힌 카드 수다 - 마지막 판단 축을 안 읽은 보기(타임라인)와
-// 못 읽은 때(실패 한 줄 last_judgment)는 키가 없다(「모름」을 0 으로 접지 않는다). DoneRead 는 거르기 전에 읽은 끝남 장 수(「더 보기」의 재료), Labels 는 거르기 전 카드의 꼬리표 중 꼬리표 거르기
+// 수다(끝남은 읽은 장 안에서). Counts 의 blocked(CountBlocked)는 거르기 전 막힌 카드 수다 - 칸반 한 장(board.json)만 싣고
+// (boardShape.glance), 마지막 판단 축을 못 읽은 때(실패 한 줄 last_judgment)는 키가 없다(「모름」을 0 으로 접지 않는다). DoneRead 는 거르기 전에 읽은 끝남 장 수(「더 보기」의 재료), Labels 는 거르기 전 카드의 꼬리표 중 꼬리표 거르기
 // 꼴을 지나는 것 전부(글자 순 - 꼬리표 거르기의 보기, board.FilterValueOK - 보인 꼬리표는 고르면 거른다)다. Unresolved 는 이번 답에 적용하지 못한 거르기 키다: 갈래 축을 못 읽었거나(실패 한 줄 subproject) 갈래가 없는
 // 프로젝트면 branch 를 거르지 않고 여기에 싣는다(안 보임 ≠ 없음 - 화면이 「갈래 거르기 꺼짐」을 말한다).
 type BoardQueryView struct {
@@ -48,8 +48,9 @@ type BoardQueryView struct {
 	// subproject)이다. 조정 세션 줄(coordinators · project_coordinator · 갈래의 coordinator)은 칸반 머리(KanbanQuery)만 채운다 - 질의 한 장
 	// (/ui/query.json)에서는 늘 null 이다(안 읽는다 - 실패가 아니다).
 	Branches *KanbanBranches `json:"branches"`
-	// Glance 는 거르기 전 카드의 한눈 목록이다(BoardGlance - 내 차례로 걸러도 상태 띠 · 아래 판이 전체를 말한다).
-	Glance BoardGlance  `json:"glance"`
+	// Glance 는 거르기 전 카드의 한눈 목록이다(BoardGlance - 내 차례로 걸러도 상태 띠 · 아래 판이 전체를 말한다). 칸반 한 장(board.json)만
+	// 싣는다(boardShape.glance) - 질의 한 장(/ui/query.json)에서는 null 이다(안 짓는다 - 실패가 아니다).
+	Glance *BoardGlance `json:"glance"`
 	Cards  []KanbanCard `json:"cards"`
 	Derived
 }
@@ -60,13 +61,15 @@ const CountBlocked = "blocked"
 // glanceShown 은 한눈 목록마다 싣는 카드 수 상한이다(수는 Counts 가 상한 없이 말한다).
 const glanceShown = 5
 
-// BoardGlance 는 거르기 전 카드의 한눈 목록 셋이다. 목록마다 시각이 늦은 것부터 앞 glanceShown 장이다(newestLines).
+// BoardGlance 는 거르기 전 카드의 한눈 목록 셋이다. 목록마다 시각이 늦은 것부터(같으면 id 순) 앞 glanceShown 장이다(newestLines).
 //
-//   - Blocked: 막힌 카드(blockedLines - 대시보드 막힌 카드와 같은 판정 · 같은 줄: 시각 · 줄은 마지막 판단의 것). 마지막 판단 축을 안 읽었거나
-//     못 읽었으면 null 이다(실패 한 줄 last_judgment - 빈 목록 「막힘 없음」으로 지어 내지 않는다).
-//   - Running: 진행 중 열 카드. 시각은 작업 세션의 마지막 신호(People.Worker.SignalAt), 그것이 없으면 카드를 고친 때이고, 줄은 카드 요약이다.
-//   - Answered: 사람 차례 열에서 조정자에게 돌아간 카드(owner_state back - 사람이 고르기 · 했어로 반영했다). 시각은 카드를 고친 때(꼬리표를
-//     쓴 때)이고, 줄은 마지막 판단 한 줄(사람 노트)이다 - 그 축을 안 읽었거나 못 읽었으면 빈 줄이다.
+//   - Blocked: 막힌 카드(blockedLines - 대시보드 막힌 카드와 같은 판정 · 같은 줄: 시각 · 줄은 마지막 판단의 것). 마지막 판단 축을 못
+//     읽었으면 null 이다(실패 한 줄 last_judgment - 빈 목록 「막힘 없음」으로 지어 내지 않는다).
+//   - Running: 진행 중 열 카드. 시각은 작업 세션의 마지막 신호(People.Worker.SignalAt), 그것이 없으면 선점 시각(store.BoardClaim.At), 선점도
+//     없으면(꼬리표만 진행 중) 생성 시각이고, 줄은 카드 요약이다.
+//   - Answered: 사람 차례 열에서 조정자에게 돌아간 카드(owner_state back). 시각은 카드의 back_at(KanbanCard.BackAt - 돌아간 때)이고, 줄은
+//     마지막 판단 한 줄(사람 노트)이다 - 그 축을 못 읽었으면 빈 줄이다. 사람 차례 축을 못 읽어 back_at 을 모르면 null 이다(실패 한 줄
+//     turn_at - 순서를 지어 내지 않는다).
 type BoardGlance struct {
 	Blocked  []BoardCardLine `json:"blocked"`
 	Running  []BoardCardLine `json:"running"`
@@ -74,8 +77,8 @@ type BoardGlance struct {
 }
 
 // boardGlanceOf 는 거르기 전 카드 cards 의 한눈 목록이다. blocked 는 그 카드들의 막힌 줄 전부(blockedLines)이고, nil 이면 마지막 판단 축을
-// 모른다(Blocked 가 null). 순수 함수다.
-func boardGlanceOf(cards []KanbanCard, blocked []BoardCardLine) BoardGlance {
+// 모른다(Blocked 가 null). claims 는 살아 있는 선점(진행 중 시각의 대체)이다. 순수 함수다.
+func boardGlanceOf(cards []KanbanCard, blocked []BoardCardLine, claims map[string]store.BoardClaim) BoardGlance {
 	g := BoardGlance{Running: []BoardCardLine{}, Answered: []BoardCardLine{}}
 	if blocked != nil {
 		g.Blocked = blocked[:min(len(blocked), glanceShown)]
@@ -83,22 +86,57 @@ func boardGlanceOf(cards []KanbanCard, blocked []BoardCardLine) BoardGlance {
 	for _, c := range cards {
 		switch {
 		case c.Column == board.ColumnRunning:
-			at := c.UpdatedAt
+			at := c.CreatedAt
 			if w := c.People.Worker; w != nil && w.SignalAt != nil {
 				at = *w.SignalAt
+			} else if cl, ok := claims[c.ID]; ok {
+				at = cl.At
 			}
 			g.Running = append(g.Running, cardLineOf(c, at, c.Summary))
-		case c.Column == board.ColumnHuman && c.HumanState == board.HumanBack:
+		case c.Column == board.ColumnHuman && c.HumanState == board.HumanBack && g.Answered != nil:
+			if c.BackAt == nil {
+				g.Answered = nil // 돌아간 때를 모른다(사람 차례 축 실패) - 순서를 지어 내지 않는다
+				continue
+			}
 			line := ""
 			if c.LastJudgment != nil {
 				line = c.LastJudgment.Line
 			}
-			g.Answered = append(g.Answered, cardLineOf(c, c.UpdatedAt, line))
+			g.Answered = append(g.Answered, cardLineOf(c, *c.BackAt, line))
 		}
 	}
 	g.Running = newestLines(g.Running)[:min(len(g.Running), glanceShown)]
-	g.Answered = newestLines(g.Answered)[:min(len(g.Answered), glanceShown)]
+	if g.Answered != nil {
+		g.Answered = newestLines(g.Answered)[:min(len(g.Answered), glanceShown)]
+	}
 	return g
+}
+
+// humanTurnTimes 는 사람 차례 열 카드의 turn_at · back_at 이다(lt · ok - 사람 차례 축이 읽은 그 카드의 기록, born - 지금 카드의 생성 시각).
+// 생성보다 앞선 기록(같은 좌표 옛 카드의 것)은 버린다(turnOfCard). 순수 함수다.
+//
+//   - 할 일(HumanTodo): turnAt 은 마지막 진입 시각, 없으면 nil(배포 전 카드). backAt 은 nil.
+//   - 돌아간 것(HumanBack): backAt 은 마지막 진입 뒤 마지막 사람 동작(고르기 · 했어) 시각, 동작 기록이 없으면(꼬리표만 바꿔 돌려보냈다)
+//     마지막 진입 시각, 진입도 없으면(보드에서 맡긴 새 일 · 배포 전 카드) 생성 시각이다 - 기록이 없는 대체는 돌아간 때의 하한이다.
+//     turnAt 은 nil.
+func humanTurnTimes(state string, lt store.LastHumanTurn, ok bool, born time.Time) (turnAt, backAt *time.Time) {
+	valid := func(at time.Time) bool { return ok && !at.IsZero() && turnOfCard(at, born) }
+	switch state {
+	case board.HumanTodo:
+		if valid(lt.Entry) {
+			return &lt.Entry, nil
+		}
+	case board.HumanBack:
+		at := born
+		switch {
+		case valid(lt.Act):
+			at = lt.Act
+		case valid(lt.Entry):
+			at = lt.Entry
+		}
+		return nil, &at
+	}
+	return nil, nil
 }
 
 // BoardQuery 는 프로젝트 하나의 거른 카드 집합을 낸다(/ui/query.json). 칸반 머리가 없으니 낡음(건강) 축은 안 읽고, 표 전용 축(선행 · 막히는
@@ -116,7 +154,7 @@ func (s *Service) BoardQuery(ctx context.Context, in BoardQueryInput) (BoardQuer
 type boardShape int
 
 const (
-	// shapeKanban: 칸반 머리 - 낡음(건강) · 마지막 판단(막힘) · 사람 차례 진입(turn_at) 축을 읽고 표 전용 축(선행 · 막히는 카드)은 안 읽는다.
+	// shapeKanban: 칸반 머리 - 낡음(건강) · 마지막 판단(막힘) · 사람 차례 시각(turn_at · back_at) 축을 읽고 표 전용 축(선행 · 막히는 카드)은 안 읽는다.
 	shapeKanban boardShape = iota
 	// shapeTable: 질의 한 장(/ui/query.json · 표) - 표 전용 축(선행 · 막히는 카드 · 마지막 판단)을 읽는다.
 	shapeTable
@@ -137,6 +175,9 @@ func (sh boardShape) axes(base store.BoardAxes) store.BoardAxes {
 	return base
 }
 
+// glance 는 모양이 한눈(BoardQueryView.Glance · counts.blocked)을 짓는가다 - 칸반 한 장만(내 차례 화면의 상태 띠 · 아래 판이 쓴다).
+func (sh boardShape) glance() bool { return sh == shapeKanban }
+
 // sessionBranches 는 모양이 작업 중 세션의 git 브랜치 칸을 그리는가다(칸반 · 표 - 타임라인 · 대시보드는 그 칸이 없다).
 func (sh boardShape) sessionBranches() bool { return sh == shapeKanban || sh == shapeTable }
 
@@ -153,7 +194,7 @@ type boardQuery struct {
 
 // buildBoardQuery 는 질의 한 장을 짓는다: 계정 없는 주체의 @me 거절(400 filter_needs_account - 원장을 읽기 전) → 열람 관문 → 한 읽기
 // 스냅숏 → 카드마다 칸반 카드(열 · 표지 · 사람 축 · 내 차례 · 갈래 · 가족 · 선행)를 짓고 거르기 전 수를 센 뒤 거르기. 같은 스냅숏에서 모양(shape)이
-// 그리는 축만 읽는다: 칸반은 낡음 축(store.BoardAxes.Health) · 마지막 판단(막힘) · 사람 차례 진입(turn_at)을 읽고 표 전용 축(선행 · 막히는
+// 그리는 축만 읽는다: 칸반은 낡음 축(store.BoardAxes.Health) · 마지막 판단(막힘) · 사람 차례 시각(turn_at · back_at)을 읽고 표 전용 축(선행 · 막히는
 // 카드)은 안 읽는다(칸반은 그 칸을 그리지 않는다 - after · blocks 는 늘 null 이고 그 축의 실패 줄도 없다). 표(질의 한 장)는 건강 · 진입 대신 표
 // 전용 축을 읽는다. 타임라인은 둘 다 안 읽고 세션 브랜치(git 파생)도 안
 // 돌린다(작업 중 사용자의 브랜치 칸이 빈다 - 타임라인은 그 칸을 그리지 않는다). 대시보드는 건강과 마지막 판단만(boardShape.axes).
@@ -181,7 +222,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 	now := s.now()
 	d := &derive{}
 	var links store.BoardLinks
-	var turns map[string]time.Time
+	var turns map[string]store.LastHumanTurn
 	if st := snap.Structure; st != nil {
 		// 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만 - show 의 가족과 같은 겉말(scopeSafe)이다.
 		if st.FamilyErr != nil {
@@ -244,9 +285,8 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 			kc.Blocked = &blocked
 		}
 		if c.Column == board.ColumnHuman && turns != nil {
-			if at, ok := turns[it.ID]; ok && turnOfCard(at, it.CreatedAt) {
-				kc.TurnAt = &at
-			}
+			lt, ok := turns[it.ID]
+			kc.TurnAt, kc.BackAt = humanTurnTimes(c.HumanState, lt, ok, it.CreatedAt)
 		}
 		var at *judge.SubprojectAttach
 		if a, ok := attach[it.ID]; ok {
@@ -257,7 +297,9 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 			owed[a]++
 		}
 		view.Counts[c.Column]++
-		all = append(all, kc)
+		if shape.glance() {
+			all = append(all, kc)
+		}
 		if c.Column == board.ColumnDone {
 			view.DoneRead++
 		}
@@ -278,12 +320,15 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 	for _, it := range snap.Closed {
 		add(it, nil)
 	}
-	var blocked []BoardCardLine // nil = 마지막 판단 축을 안 읽었거나 못 읽었다(모름)
-	if links.LastJudgments != nil {
-		blocked = blockedLines(all)
-		view.Counts[CountBlocked] = len(blocked)
+	if shape.glance() {
+		var blocked []BoardCardLine // nil = 마지막 판단 축을 못 읽었다(모름)
+		if links.LastJudgments != nil {
+			blocked = blockedLines(all)
+			view.Counts[CountBlocked] = len(blocked)
+		}
+		g := boardGlanceOf(all, blocked, snap.Claims)
+		view.Glance = &g
 	}
-	view.Glance = boardGlanceOf(all, blocked)
 	if snap.ClosedTotal > view.Counts[board.ColumnDone] {
 		view.Counts[board.ColumnDone] = snap.ClosedTotal
 	}

@@ -77,7 +77,9 @@ func TestKanbanGlance(t *testing.T) {
 	add("h1", judge.StatusHuman)
 	setLabels("h1")
 	setLabels("h1", judge.StatusHuman) // 두 번째 진입
-	add("ans", judge.StatusHumanDone)
+	add("ans", judge.StatusHuman)      // 사람 차례 → 했어(동작 기록 · human-done): 진입 기록이 있어도 turn_at 은 null, back_at 은 동작 시각
+	setLabels("ans", judge.StatusHumanDone)
+	ansAt := recordAct(t, st, "ans")
 	// 옮겨 와 다시 만든 카드: 원장의 진입이 지금 카드의 생성보다 앞서면(같은 좌표 옛 카드의 진입) 그 카드의 차례가 아니다(turnOfCard).
 	add("re", judge.StatusHuman)
 	rawExec(t, st, `UPDATE item SET created_at = '2099-01-01T00:00:00.000000Z' WHERE project = 'p' AND id = 're'`)
@@ -92,15 +94,7 @@ func TestKanbanGlance(t *testing.T) {
 	if _, err := st.DB().ExecContext(ctx(), `UPDATE item SET state = 'done', close_reason = '끝', closed_at = created_at WHERE project = 'p' AND id = 'fin'`); err != nil {
 		t.Fatal(err)
 	}
-	var lastRaw string
-	if err := st.DB().QueryRowContext(ctx(), `SELECT at FROM event WHERE project = 'p' AND kind = 'item.human_turn' AND payload::json ->> 'item' = 'h1'
-		ORDER BY id DESC LIMIT 1`).Scan(&lastRaw); err != nil {
-		t.Fatal(err)
-	}
-	last, err := time.Parse(time.RFC3339Nano, lastRaw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	last := lastEventAt(t, st, store.EventItemHumanTurn, "h1")
 	var entries int
 	if err := st.DB().QueryRowContext(ctx(), `SELECT count(*) FROM event WHERE project = 'p' AND kind = 'item.human_turn' AND payload::json ->> 'item' = 'h1'`).Scan(&entries); err != nil || entries != 2 {
 		t.Fatalf("h1 의 진입 기록 %d 개(%v) - 둘이어야 한다", entries, err)
@@ -135,8 +129,8 @@ func TestKanbanGlance(t *testing.T) {
 		if len(v.Glance.Running) != 5 || !slices.Contains([]string{"r0", "r1", "r2", "r3", "r4", "r5"}, v.Glance.Running[0].ID) {
 			t.Errorf("turn=%q: glance.running = %v - 진행 중 열에서 5장", in.Filter.Turn, ids(v.Glance.Running))
 		}
-		if got := ids(v.Glance.Answered); !slices.Equal(got, []string{"ans"}) {
-			t.Errorf("turn=%q: glance.answered = %v - 돌아간 카드 ans 하나", in.Filter.Turn, got)
+		if got := ids(v.Glance.Answered); !slices.Equal(got, []string{"ans"}) || !v.Glance.Answered[0].At.Equal(ansAt) {
+			t.Errorf("turn=%q: glance.answered = %+v - 돌아간 카드 ans 하나, 시각은 동작 %v", in.Filter.Turn, v.Glance.Answered, ansAt)
 		}
 		if in.Filter.Turn == board.FilterMine {
 			if len(v.Cards) >= 16 {
@@ -158,8 +152,16 @@ func TestKanbanGlance(t *testing.T) {
 		}
 		for _, id := range []string{"b0", "r0", "ans", "fin", "re"} {
 			if cards[id].TurnAt != nil {
-				t.Errorf("%s turn_at = %v - 사람 차례(할 일) 진입이 없거나 생성 앞 진입뿐인 카드는 null", id, cards[id].TurnAt)
+				t.Errorf("%s turn_at = %v - 할 일이 아니거나(돌아간 카드도) 생성 앞 진입뿐인 카드는 null", id, cards[id].TurnAt)
 			}
+		}
+		for id, c := range cards {
+			if (id == "ans") != (c.BackAt != nil) {
+				t.Errorf("%s back_at = %v - 돌아간 카드 ans 만 싣는다", id, c.BackAt)
+			}
+		}
+		if c := cards["ans"]; c.BackAt == nil || !c.BackAt.Equal(ansAt) {
+			t.Errorf("ans back_at = %v - 동작 시각 %v", c.BackAt, ansAt)
 		}
 	}
 
@@ -210,8 +212,176 @@ func TestKanbanGlance(t *testing.T) {
 		t.Errorf("진입 축 실패: 실패 %+v · counts %v", v.Failures, v.Counts)
 	}
 	for _, c := range v.Cards {
-		if c.TurnAt != nil {
-			t.Errorf("진입 축 실패에 %s turn_at = %v - null 이어야 한다", c.ID, c.TurnAt)
+		if c.TurnAt != nil || c.BackAt != nil {
+			t.Errorf("진입 축 실패에 %s turn_at = %v · back_at = %v - null 이어야 한다", c.ID, c.TurnAt, c.BackAt)
 		}
+	}
+	if v.Glance.Answered != nil {
+		t.Errorf("진입 축 실패에 glance.answered = %v - 돌아간 때를 모르니 null 이어야 한다", ids(v.Glance.Answered))
+	}
+}
+
+// recordAct 는 카드 id 에 사람 동작(했어) 기록을 남기고(서비스의 노트 길과 같은 store.Tx.RecordHumanAct) 그 기록의 시각을 돌려준다.
+func recordAct(t *testing.T, st *store.Store, id string) time.Time {
+	t.Helper()
+	if err := st.Tx(ctx(), func(tx *store.Tx) error { return tx.RecordHumanAct("p", id, "", board.ActDone) }); err != nil {
+		t.Fatalf("동작 %s: %v", id, err)
+	}
+	return lastEventAt(t, st, store.EventItemHumanAct, id)
+}
+
+// lastEventAt 은 카드 id 의 kind 기록 가운데 마지막 것의 시각이다.
+func lastEventAt(t *testing.T, st *store.Store, kind, id string) time.Time {
+	t.Helper()
+	var raw string
+	if err := st.DB().QueryRowContext(ctx(), `SELECT at FROM event WHERE project = 'p' AND kind = $1 AND payload::json ->> 'item' = $2
+		ORDER BY id DESC LIMIT 1`, kind, id).Scan(&raw); err != nil {
+		t.Fatalf("%s 의 %s 기록: %v", id, kind, err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// TestKanbanGlanceTimes 는 한눈 목록과 사람 차례 시각이 만든 순이 아니라 반영 · 작업 순으로 서는지 잰다:
+//
+//   - answered: a0..a5 를 차례로 만들고 a1..a5, 마지막에 a0 을 「했어」로 돌려보내면 [a0 a5 a4 a3 a2] 다(만든 순이면 a0 이 빠진다). 동작
+//     기록 없이 꼬리표만 돌려보낸 카드의 back_at 은 마지막 진입, 진입도 없이 돌아간 것(보드에서 맡긴 새 일)은 생성 시각이다.
+//   - running: 시각은 작업 세션의 마지막 신호 → 선점 시각 → 생성 시각 순으로 대체한다(신호 · 선점 · 생성 시각이 서로 엇갈린 카드 셋).
+//   - 선점됐다가 꼬리표 그대로 풀린 사람 차례 카드: 선점 동안은 진행 중 열이라 turn_at 이 null, 풀리면 선점 전의 그 진입이다.
+//   - 사람 차례 축 · 한눈은 칸반 한 장(board.json)만 읽는다: 질의 한 장(/ui/query.json)은 turn_at · back_at · glance 가 null 이고
+//     counts.blocked 키가 없다.
+func TestKanbanGlanceTimes(t *testing.T) {
+	s, st := newSvc(t)
+	projectRow(t, st, "p")
+	rawExec(t, st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('alice', 'alice', 'alice', 'member', '2026-01-01T00:00:00.000000Z')`)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	ago := func(m int) time.Time { return now.Add(-time.Duration(m) * time.Minute) }
+	add := func(id string, born time.Time, labels ...string) {
+		t.Helper()
+		if err := st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: "제목 " + id, Body: "요약 " + id, Labels: labels,
+			Assignee: "alice", CreatedAt: born}); err != nil {
+			t.Fatalf("항목 %s: %v", id, err)
+		}
+	}
+	setLabels := func(id string, labels ...string) {
+		t.Helper()
+		if err := st.SetLabels(ctx(), "p", id, labels, ""); err != nil {
+			t.Fatalf("꼬리표 %s: %v", id, err)
+		}
+	}
+	add("ask", ago(500), judge.StatusHumanAsk) // 진입 · 동작 기록 없이 돌아간 것
+	add("lbl", ago(400), judge.StatusHuman)
+	setLabels("lbl", judge.StatusHumanDone) // 동작 기록 없이 꼬리표만
+	lblEntry := lastEventAt(t, st, store.EventItemHumanTurn, "lbl")
+	for i := range 6 {
+		add(fmt.Sprintf("a%d", i), ago(300-i), judge.StatusHuman)
+	}
+	var a0 time.Time
+	for _, i := range []int{1, 2, 3, 4, 5, 0} { // 먼저 만든 a0 을 마지막에 돌려보낸다
+		id := fmt.Sprintf("a%d", i)
+		setLabels(id, judge.StatusHumanDone)
+		a0 = recordAct(t, st, id)
+	}
+	add("cr", ago(200), judge.StatusHuman)
+	crEntry := lastEventAt(t, st, store.EventItemHumanTurn, "cr")
+
+	// 진행 중 셋: rs 는 신호(1분 전) · 선점(60분 전) · 생성(30분 전), rc 는 신호 없이 선점(10분 전) · 생성(95분 전), rn 은 꼬리표만(생성 90분 전).
+	// 신호를 무시하면 rs 가, 선점을 무시하면 rc 가, 정렬을 빼면(만든 순 rc · rn · rs) 순서가 어긋난다.
+	stamp := func(at time.Time) string { return "'" + at.Format("2006-01-02T15:04:05.000000Z") + "'" }
+	rawExec(t, st, `INSERT INTO machine(id, hostname, first_seen, last_seen) VALUES ('m', 'm', `+stamp(ago(999))+`, `+stamp(ago(999))+`)`,
+		`INSERT INTO session(id, project, machine_id, worktree, cc_session_id, opened_at) VALUES ('s1', 'p', 'm', '/w1', 'c1', `+stamp(ago(999))+`)`,
+		`INSERT INTO session(id, project, machine_id, worktree, cc_session_id, opened_at) VALUES ('s2', 'p', 'm', '/w2', 'c2', `+stamp(ago(999))+`)`,
+		`INSERT INTO signal(session_id, kind, at) VALUES ('s1', 'tool', `+stamp(ago(1))+`)`)
+	add("rc", ago(95))
+	add("rn", ago(90), judge.StatusRunning)
+	add("rs", ago(30))
+	claim := func(id, sid string, at time.Time) {
+		t.Helper()
+		if _, err := st.ClaimItem(ctx(), "p", id, sid, at); err != nil {
+			t.Fatalf("선점 %s: %v", id, err)
+		}
+	}
+	claim("rs", "s1", ago(60))
+	claim("rc", "s2", ago(10))
+
+	ids := func(ls []BoardCardLine) []string {
+		var out []string
+		for _, l := range ls {
+			out = append(out, l.ID)
+		}
+		return out
+	}
+	full := BoardQueryInput{Filter: board.Filter{Project: "p"}, Done: 30}
+	kanban := func() (KanbanView, map[string]KanbanCard) {
+		t.Helper()
+		v, err := s.KanbanQuery(ctx(), full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range v.Failures { // 선점 세션의 git 파생(없는 경로)은 이 시험의 축이 아니다
+			if f.Axis == store.AxisHumanTurns || f.Axis == store.AxisLastJudgment {
+				t.Errorf("실패 줄 = %+v", f)
+			}
+		}
+		cards := map[string]KanbanCard{}
+		for _, c := range v.Cards {
+			cards[c.ID] = c
+		}
+		return v, cards
+	}
+	v, cards := kanban()
+	if got, want := ids(v.Glance.Answered), []string{"a0", "a5", "a4", "a3", "a2"}; !slices.Equal(got, want) {
+		t.Errorf("glance.answered = %v - 돌려보낸 순(늦은 것부터) %v", got, want)
+	}
+	if l := v.Glance.Answered; len(l) > 0 && !l[0].At.Equal(a0) {
+		t.Errorf("glance.answered[0] 시각 = %v - a0 의 동작 %v", l[0].At, a0)
+	}
+	for id, want := range map[string]time.Time{"a0": a0, "lbl": lblEntry, "ask": ago(500)} {
+		if c := cards[id]; c.BackAt == nil || !c.BackAt.Equal(want) || c.TurnAt != nil {
+			t.Errorf("%s back_at = %v · turn_at = %v - back_at %v · turn_at null 이어야 한다", id, c.BackAt, c.TurnAt, want)
+		}
+	}
+	if c := cards["cr"]; c.TurnAt == nil || !c.TurnAt.Equal(crEntry) || c.BackAt != nil {
+		t.Errorf("cr turn_at = %v · back_at = %v - 진입 %v · null", c.TurnAt, c.BackAt, crEntry)
+	}
+	if got, want := ids(v.Glance.Running), []string{"rs", "rc", "rn"}; !slices.Equal(got, want) {
+		t.Errorf("glance.running = %v - 신호 → 선점 → 생성 시각으로 %v", got, want)
+	}
+	for i, want := range []time.Time{ago(1), ago(10), ago(90)} {
+		if l := v.Glance.Running; i < len(l) && !l[i].At.Equal(want) {
+			t.Errorf("glance.running[%d] (%s) 시각 = %v - %v", i, l[i].ID, l[i].At, want)
+		}
+	}
+
+	// 질의 한 장(/ui/query.json)은 사람 차례 축 · 한눈을 안 싣는다.
+	q, err := s.BoardQuery(ctx(), full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := q.Counts[CountBlocked]; ok || q.Glance != nil {
+		t.Errorf("질의 한 장: counts %v · glance %+v - counts.blocked 키 · glance 가 없어야 한다", q.Counts, q.Glance)
+	}
+	for _, c := range q.Cards {
+		if c.TurnAt != nil || c.BackAt != nil {
+			t.Errorf("질의 한 장의 %s turn_at = %v · back_at = %v - 칸반만 읽는다", c.ID, c.TurnAt, c.BackAt)
+		}
+	}
+	if raw, _ := json.Marshal(q); !strings.Contains(string(raw), `"glance":null`) {
+		t.Errorf("질의 한 장 응답에 glance 가 null 로 실리지 않았다")
+	}
+
+	// 선점됐다가 꼬리표 그대로 풀린 사람 차례 카드.
+	claim("cr", "s2", ago(5))
+	if _, cards := kanban(); cards["cr"].Column != board.ColumnRunning || cards["cr"].TurnAt != nil {
+		t.Errorf("선점된 cr: 열 %s · turn_at %v - 진행 중 열 · null", cards["cr"].Column, cards["cr"].TurnAt)
+	}
+	if err := st.ReleaseClaim(ctx(), "p", "cr", "s2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cards := kanban(); cards["cr"].Column != board.ColumnHuman || cards["cr"].TurnAt == nil || !cards["cr"].TurnAt.Equal(crEntry) {
+		t.Errorf("풀린 cr: 열 %s · turn_at %v - 사람 차례 열 · 선점 전 진입 %v", cards["cr"].Column, cards["cr"].TurnAt, crEntry)
 	}
 }

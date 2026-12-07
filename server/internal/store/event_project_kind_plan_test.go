@@ -39,7 +39,7 @@ const (
 	planProjectKindOrWindow
 	// planHumanTurnByItem: event 를 event_human_turn_by_item(증분 023)의 (project, kind, 항목) 범위로만 읽고 id 순서를 인덱스에서
 	// 받는다(정렬 단계가 없다 - LIMIT 1 이 범위 끝 한 행에서 멈춘다). 사람 차례 기록(humanTurnOf)과, 카드 묶음마다 그 범위 끝을 읽는
-	// 마지막 진입(lastHumanTurnsSQL - 항목 값이 자리표시가 아니라 묶음의 열 t.item)이다.
+	// 마지막 진입 · 그 뒤 동작(lastHumanTurnsSQL - 항목 값이 자리표시가 아니라 묶음의 열 t.item)이다.
 	planHumanTurnByItem
 	// planWindowOnly: event 를 읽는 색인 마디 **모두**가 시각 창(at 하한)으로 자른 범위다 - 창 범위와 (project, kind) 범위를 비트맵으로 겹친
 	// 계획(BitmapAnd)도 아니다(그 (project, kind) 쪽이 그 프로젝트의 그 종류 이력 전부를 훑는다). 대시보드의 사람 차례 진입 창
@@ -71,7 +71,7 @@ var eventPlanStatements = []eventPlanStatement{
 	{"QueueReproduction 추가", reproAddsSQL, "'p03', 1", planProjectKindFromID, false},
 	{"사람 차례 진입(humanTurnOf)", humanTurnEntrySQL, "'p03', 'i63'", planHumanTurnByItem, false},
 	{"사람 차례 동작(humanTurnOf)", humanTurnActSQL, "'p03', 'i63', 1", planHumanTurnByItem, false},
-	{"마지막 사람 차례 진입(칸반 turn_at)", lastHumanTurnsSQL, "ARRAY['i63','i64'], 'p03'", planHumanTurnByItem, false},
+	{"마지막 사람 차례 진입 · 동작(칸반 turn_at · back_at)", lastHumanTurnsSQL, "ARRAY['i63','i64'], 'p03', 'p03'", planHumanTurnByItem, false},
 	{"AckReach", ackReachSQL, "chr(31), 'p03'" + strings.Repeat(", "+planWindowStart, 4), planProjectKindOrWindow, false},
 	{"ConversationLifecycle 카드 하나", convFinishesSQL("?"), "'p03', 's3', " + planWindowStart, planWindow, true},
 	{"ConversationLifecycle 카드 셋", convFinishesSQL("?,?,?"), "'p03', 's3', 's23', 's43', " + planWindowStart, planWindow, true},
