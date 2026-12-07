@@ -47,7 +47,9 @@ header.top form { margin: 0; }
 input, select, button { font: inherit; color: inherit; background: var(--slot); border: 1px solid var(--edge);
                         border-radius: var(--r-btn); padding: 3px 8px; }
 button { cursor: pointer; background: var(--panel); color: var(--ink); font-weight: 700; }
-button[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
+/* 눌린 단추: 호박 테두리 · 글에 더해 굵은 밑줄 - 색을 못 가려도 모양으로 구분한다(WCAG 1.4.1) */
+button[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); text-decoration: underline; text-decoration-thickness: 2px;
+                              text-underline-offset: 4px; }
 nav.links { display: flex; gap: 8px; }
 /* 글 링크: 밑줄 보조 글 */
 nav.links a, .notice a, .md a, .qa a, .quick a, .pv a { color: var(--ink-2); text-decoration: underline; text-decoration-color: var(--line-2);
@@ -199,6 +201,8 @@ main.tlv { padding: 6px 12px 40px; }
 table.tl { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 640px; font-size: 11px; }
 table.tl col.tl-name { width: 180px; }
 .tl th, .tl td { padding: 1px 0; overflow: hidden; }
+/* 칸이 넘침을 자르므로(overflow: hidden) 초점 고리를 바깥(2px)이 아니라 안쪽에 그려 잘리지 않게 한다 */
+.tl :focus-visible { outline-offset: -2px; }
 .tl thead th { text-align: left; font-weight: 400; color: var(--ink-2); white-space: nowrap; border-left: 1px solid var(--line); padding: 0 0 2px 3px; }
 .tl thead th.tl-name { border-left: 0; }
 .tl th.tl-name { text-align: left; vertical-align: top; padding: 3px 6px 3px 0; font-size: 12px; white-space: normal; overflow-wrap: anywhere;

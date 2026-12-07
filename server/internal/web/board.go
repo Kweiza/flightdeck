@@ -151,9 +151,9 @@ func loadAssets(dir, ext, contentType string) boardAssetSet {
 	return set
 }
 
-// BoardImageCache 는 보드 그림 · 글꼴의 캐시 머리다: 이름이 고정이고 내용은 바이너리에 실려 판을 올릴 때만 바뀐다 - 하루 동안 다시 묻지 않고,
+// BoardAssetCache 는 보드 그림 · 글꼴의 캐시 머리다: 이름이 고정이고 내용은 바이너리에 실려 판을 올릴 때만 바뀐다 - 하루 동안 다시 묻지 않고,
 // 그 뒤엔 ETag(내용에서 잰 값)로 묻는다(304). 사람마다의 화면이라 공유 캐시에는 안 둔다(private).
-const BoardImageCache = "private, max-age=86400"
+const BoardAssetCache = "private, max-age=86400"
 
 // serveImage 는 GET /ui/img/{name} 이다(serveAsset - 실린 PNG 만).
 func (h *handler) serveImage(w http.ResponseWriter, r *http.Request) { h.serveAsset(w, r, boardImages) }
@@ -163,7 +163,7 @@ func (h *handler) serveFont(w http.ResponseWriter, r *http.Request) { h.serveAss
 
 // serveAsset 은 name 이 「<실린 이름><set.ext>」면 그 파일(조건부 요청은 ETag 로 304), 그 밖은 404 다(경로를 되비추지 않는다 - notFound).
 // nosniff 와 캐시 금지 머리는 앞선 화면 머리(api.ScreenHeaders)가 /ui/* 모두에 달고, 파일을 낼 때(200 · 304)만 여기서 캐시 머리를
-// BoardImageCache 로 덮는다 - 무인증 401 · 없는 파일 404 는 처리기를 안 타거나 덮기 전이라 no-store 그대로다(로그인 전 401 을 캐시하지 않는다).
+// BoardAssetCache 로 덮는다 - 무인증 401 · 없는 파일 404 는 처리기를 안 타거나 덮기 전이라 no-store 그대로다(로그인 전 401 을 캐시하지 않는다).
 func (h *handler) serveAsset(w http.ResponseWriter, r *http.Request, set boardAssetSet) {
 	name, ok := strings.CutSuffix(r.PathValue("name"), set.ext)
 	a, found := set.byName[name]
@@ -173,6 +173,6 @@ func (h *handler) serveAsset(w http.ResponseWriter, r *http.Request, set boardAs
 	}
 	w.Header().Set("Content-Type", set.contentType)
 	w.Header().Set("ETag", a.etag)
-	w.Header().Set("Cache-Control", BoardImageCache)
+	w.Header().Set("Cache-Control", BoardAssetCache)
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(a.body))
 }

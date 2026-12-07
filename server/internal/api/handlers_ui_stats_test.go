@@ -352,29 +352,36 @@ func TestUIStatsCountsCardsOutsideTheDoneRead(t *testing.T) {
 	}
 }
 
-// P15: 보드 그림(/ui/img/)만 200 · 304 에 하루 캐시(private, max-age=86400 - 이름이 고정이고 ETag 가 내용에서 나온다)를 싣는다. 무인증 401 과
-// 없는 그림 404 는 화면 머리의 no-store 그대로다(로그인 전 401 을 하루 캐시하지 않는다). 그 밖의 화면 읽기도 no-store 그대로다.
-func TestUIImagesAreCachedOnlyWhenServed(t *testing.T) {
+// P15: 보드 그림(/ui/img/) · 글꼴(/ui/font/)만 200 · 304 에 하루 캐시(private, max-age=86400 - 이름이 고정이고 ETag 가 내용에서 나온다)를
+// 싣는다. 무인증 401 과 없는 파일 404 는 화면 머리의 no-store 그대로다(로그인 전 401 을 하루 캐시하지 않는다). 그 밖의 화면 읽기도 no-store 그대로다.
+func TestUIAssetsAreCachedOnlyWhenServed(t *testing.T) {
 	u := newUIEnv(t)
-	u.withScreen() // 그림은 화면(web)이 낸다 - 조립 서버처럼 같은 게이트 사슬 뒤 폴백
-	ok := u.do(http.MethodGet, "/ui/img/empty.png", nil, u.aliceWeb)
-	if ok.Code != http.StatusOK || ok.Header().Get("Cache-Control") != "private, max-age=86400" || ok.Header().Get("ETag") == "" ||
-		ok.Header().Get("X-Content-Type-Options") != "nosniff" {
-		t.Fatalf("그림 = %d %v", ok.Code, ok.Header())
-	}
-	again := u.do(http.MethodGet, "/ui/img/empty.png", nil, u.aliceWeb, withHeader("If-None-Match", ok.Header().Get("ETag")))
-	if again.Code != http.StatusNotModified || again.Header().Get("Cache-Control") != "private, max-age=86400" {
-		t.Errorf("같은 ETag = %d %q - 304 · 하루 캐시여야 한다", again.Code, again.Header().Get("Cache-Control"))
-	}
-	for _, c := range []struct {
+	u.withScreen() // 그림 · 글꼴은 화면(web)이 낸다 - 조립 서버처럼 같은 게이트 사슬 뒤 폴백
+	type miss struct {
 		name string
 		w    *httptest.ResponseRecorder
 		code int
-	}{
-		{"무인증", u.do(http.MethodGet, "/ui/img/empty.png", nil), http.StatusUnauthorized},
-		{"없는 그림", u.do(http.MethodGet, "/ui/img/nope.png", nil, u.aliceWeb), http.StatusNotFound},
-		{"대시보드 읽기", u.do(http.MethodGet, "/ui/stats.json?project="+testProject, nil, u.aliceWeb), http.StatusOK},
+	}
+	var misses []miss
+	for _, a := range []struct{ path, missing, contentType string }{
+		{"/ui/img/empty.png", "/ui/img/nope.png", "image/png"},
+		{"/ui/font/WantedSansVariable.woff2", "/ui/font/nope.woff2", "font/woff2"},
 	} {
+		ok := u.do(http.MethodGet, a.path, nil, u.aliceWeb)
+		if ok.Code != http.StatusOK || ok.Header().Get("Cache-Control") != "private, max-age=86400" || ok.Header().Get("ETag") == "" ||
+			ok.Header().Get("X-Content-Type-Options") != "nosniff" || ok.Header().Get("Content-Type") != a.contentType {
+			t.Fatalf("%s = %d %v", a.path, ok.Code, ok.Header())
+		}
+		again := u.do(http.MethodGet, a.path, nil, u.aliceWeb, withHeader("If-None-Match", ok.Header().Get("ETag")))
+		if again.Code != http.StatusNotModified || again.Header().Get("Cache-Control") != "private, max-age=86400" {
+			t.Errorf("%s 같은 ETag = %d %q - 304 · 하루 캐시여야 한다", a.path, again.Code, again.Header().Get("Cache-Control"))
+		}
+		misses = append(misses,
+			miss{"무인증 " + a.path, u.do(http.MethodGet, a.path, nil), http.StatusUnauthorized},
+			miss{"없는 파일 " + a.missing, u.do(http.MethodGet, a.missing, nil, u.aliceWeb), http.StatusNotFound})
+	}
+	misses = append(misses, miss{"대시보드 읽기", u.do(http.MethodGet, "/ui/stats.json?project="+testProject, nil, u.aliceWeb), http.StatusOK})
+	for _, c := range misses {
 		if c.w.Code != c.code || c.w.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("%s = %d %q - %d · no-store 여야 한다", c.name, c.w.Code, c.w.Header().Get("Cache-Control"), c.code)
 		}

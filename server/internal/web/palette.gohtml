@@ -9,10 +9,7 @@
 :root { color-scheme: light dark; --bg:#fbfbfa; --fg:#1c1b19; --dim:#5f5c56; --line:#e0ddd6;
         --card:#ffffff; --warn:#8a5a00; --crit:#8f1d1d; --ok:#1f6b3a; --accent:#2f5fb3;
         --s0:#257de0; --s1:#f47230; --s2:#00b894; --s3:#f2a600; --s4:#ee7fac; --so:#8b8f97; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { {{template "palette-dark"}} }
-}
-:root[data-theme="light"] { color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root { {{template "palette-dark"}} } }
 :root[data-theme="dark"] { color-scheme: dark; {{template "palette-dark"}} }
 {{end}}
 {{define "palette-dark"}}--bg:#16181c; --fg:#e6e4e0; --dim:#9a978f; --line:#2c3037; --card:#1c1f24;

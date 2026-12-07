@@ -216,7 +216,7 @@ var boardChecklist = []boardRow{
 		"refused: true }", `id="filterbar"`, "renderFilterBar", "R.requery()", "filter_keys", "P.unfiltered(S.board)", "setTimeout(refilter, 300)"},
 		[]string{"commits", "sha", "filter", "labels", "done_read"}},
 	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil},
-	{"폰 너비 · 어두운 판 고정", []string{"@media (max-width: 900px)", "data-board", `data-theme="dark"`, "color-scheme: dark"}, nil},
+	{"폰 너비 · 어두운 판 고정", []string{"@media (max-width: 900px)", `<html lang="ko" data-board data-theme="dark">`}, nil},
 	{"상세: 본문 마크다운 · 닫은 까닭 · 경로 · 판단 전문 · 개정 이력", []string{"mdTree", `"본문"`, `"닫은 까닭"`, `"경로"`, `"판단 ("`, `"개정 이력 ("`},
 		[]string{"item", "Body", "CloseReason", "Paths", "judgments", "revisions", "Title", "Kind", "At", "Rev", "Reason", "Changed", "via", "act"}},
 	{"사람 축 · 내 차례", []string{`"미확인"`, `id="mine"`, `"view", "all"`, "계정 없는 로그인이라 담당자로 거르지 않는다"},
@@ -467,11 +467,11 @@ func TestBoardImagesAreTheScriptList(t *testing.T) {
 			rec.Body.Len() != len(img.body) || rec.Header().Get("ETag") != img.etag {
 			t.Fatalf("GET %s.png = %d %q %d바이트 ETag %q", n, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len(), rec.Header().Get("ETag"))
 		}
-		if rec.Header().Get("Cache-Control") != BoardImageCache {
-			t.Errorf("GET %s.png 의 캐시 머리 %q - %q 여야 한다(304 길이 쓰이게)", n, rec.Header().Get("Cache-Control"), BoardImageCache)
+		if rec.Header().Get("Cache-Control") != BoardAssetCache {
+			t.Errorf("GET %s.png 의 캐시 머리 %q - %q 여야 한다(304 길이 쓰이게)", n, rec.Header().Get("Cache-Control"), BoardAssetCache)
 		}
 		if rec := get("/ui/img/"+n+".png", http.Header{"If-None-Match": {img.etag}}); rec.Code != http.StatusNotModified ||
-			rec.Header().Get("Cache-Control") != BoardImageCache {
+			rec.Header().Get("Cache-Control") != BoardAssetCache {
 			t.Errorf("같은 ETag 의 GET %s.png = %d %q - 304 · 하루 캐시여야 한다", n, rec.Code, rec.Header().Get("Cache-Control"))
 		}
 	}
@@ -479,7 +479,7 @@ func TestBoardImagesAreTheScriptList(t *testing.T) {
 		"/ui/img/%2e%2e%2fweb.go", "/ui/img/..%2fboard.go"} {
 		rec := get(bad, nil)
 		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "web.go") || strings.Contains(rec.Body.String(), "nope") ||
-			rec.Header().Get("Cache-Control") == BoardImageCache {
+			rec.Header().Get("Cache-Control") == BoardAssetCache {
 			t.Errorf("GET %s = %d %.80q - 404 여야 하고 경로를 되비추지 않아야 한다", bad, rec.Code, rec.Body.String())
 		}
 	}
@@ -526,12 +526,12 @@ func TestBoardFontsAreServed(t *testing.T) {
 		mustContain(t, doc, fontPreload(n), "글꼴 preload 가 없다")
 		rec := get("/ui/font/"+n+".woff2", nil)
 		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" || !strings.HasPrefix(rec.Body.String(), "wOF2") ||
-			rec.Body.Len() != len(f.body) || rec.Header().Get("ETag") != f.etag || rec.Header().Get("Cache-Control") != BoardImageCache {
+			rec.Body.Len() != len(f.body) || rec.Header().Get("ETag") != f.etag || rec.Header().Get("Cache-Control") != BoardAssetCache {
 			t.Fatalf("GET %s.woff2 = %d %q %d바이트 ETag %q 캐시 %q", n, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len(),
 				rec.Header().Get("ETag"), rec.Header().Get("Cache-Control"))
 		}
 		if rec := get("/ui/font/"+n+".woff2", http.Header{"If-None-Match": {f.etag}}); rec.Code != http.StatusNotModified ||
-			rec.Header().Get("Cache-Control") != BoardImageCache {
+			rec.Header().Get("Cache-Control") != BoardAssetCache {
 			t.Errorf("같은 ETag 의 GET %s.woff2 = %d %q - 304 · 하루 캐시여야 한다", n, rec.Code, rec.Header().Get("Cache-Control"))
 		}
 	}
@@ -540,7 +540,7 @@ func TestBoardFontsAreServed(t *testing.T) {
 		"/ui/img/WantedSansVariable.woff2", "/ui/font/empty.png"} {
 		rec := get(bad, nil)
 		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "web.go") || strings.Contains(rec.Body.String(), "nope") ||
-			rec.Header().Get("Cache-Control") == BoardImageCache {
+			rec.Header().Get("Cache-Control") == BoardAssetCache {
 			t.Errorf("GET %s = %d %.80q - 404 여야 하고 경로를 되비추지 않아야 한다", bad, rec.Code, rec.Body.String())
 		}
 	}
