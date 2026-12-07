@@ -331,4 +331,7 @@ type amendReq struct {
 	Body      *string   `json:"body"`
 	Paths     *[]string `json:"paths"`
 	Reason    string    `json:"reason"`
+	// ExpectedBodySHA256 · ExpectedOpen 은 조건부 개정이다(fd attach --backfill 만 채운다 - 비면 옛 바이트 그대로 나간다).
+	ExpectedBodySHA256 string `json:"expected_body_sha256,omitempty"`
+	ExpectedOpen       bool   `json:"expected_open,omitempty"`
 }

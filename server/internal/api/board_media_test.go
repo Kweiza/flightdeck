@@ -1,0 +1,139 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 보드 첨부 보기: 카드 상세(ui/item.json)의 media 가 줄 갈래(att · 참조 없음 · 옛 경로 · 못 올림)를 내고, 칸반(ui/board.json)의 thumbs 가
+// 그 카드가 참조한 그림만 낸다. 같은 카드를 보는 두 사람은 같은 media 를 받는다(뷰어 축이 아니다).
+func TestBoardMediaAndThumbs(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	e.seedProject(t)
+	png := pngBody(5000, 7)
+	sha := hexSHA(png)
+	if resp, out := e.put(t, e.tokA, png); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("PUT %d %s", resp.StatusCode, out)
+	}
+	vid := append(mp4Head(), make([]byte, 2000)...)
+	if resp, out := e.put(t, e.tokA, vid); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("PUT 영상 %d %s", resp.StatusCode, out)
+	}
+	ghost := strings.Repeat("b", 64)
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindDevice, AccountID: e.accA, MachineID: "m-a"})
+	body := "그림: att:sha256:" + sha + " 화면.png\n그림: att:sha256:" + ghost + " 없음.png\n그림: att:sha256:" + hexSHA(vid) + " 영상인데그림줄.mp4\n그림: /tmp/old/a.png\n파일: (못 올림: big.zip, 상한 초과)"
+	if err := e.st.AddItem(ctx, model.Item{Project: testProject, ID: "med", Title: "med", Body: body, Paths: []string{"x/"}}); err != nil {
+		t.Fatal(err)
+	}
+	media := func(web reqOpt) []service.KanbanMedia {
+		w := e.do(http.MethodGet, "/ui/item.json?project="+testProject+"&id=med", nil, web)
+		var v struct{ Media []service.KanbanMedia }
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+			t.Fatalf("item.json %d %s", w.Code, w.Body.String())
+		}
+		return v.Media
+	}
+	got := media(e.webSession(e.accA))
+	want := []struct{ state, class, name string }{
+		{"att", "image", "화면.png"}, {service.MediaUnreferenced, "", "없음.png"}, {"att", "video", "영상인데그림줄.mp4"}, {"legacy", "", ""}, {"failed", "", "big.zip"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("media %+v", got)
+	}
+	for i, w := range want {
+		if got[i].State != w.state || string(got[i].Class) != w.class || (w.name != "" && got[i].Name != w.name) {
+			t.Errorf("media[%d] = %+v, want %+v", i, got[i], w)
+		}
+	}
+	if got[0].Size != int64(len(png)) || got[0].Mime != "image/png" {
+		t.Errorf("att 줄의 저장 사실 = %+v", got[0])
+	}
+	if got[3].Text != "/tmp/old/a.png" {
+		t.Errorf("옛 경로 줄 = %+v", got[3])
+	}
+	if other := media(e.webSession("b")); len(other) != len(got) || other[0] != got[0] || other[1] != got[1] {
+		t.Errorf("두 사람이 다른 media 를 받았다: %+v / %+v", got, other)
+	}
+	w := e.do(http.MethodGet, "/ui/board.json?project="+testProject, nil, e.webSession(e.accA))
+	var b struct {
+		Cards []struct {
+			ID     string
+			Thumbs []service.KanbanMedia
+		}
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &b) != nil {
+		t.Fatalf("board.json %d", w.Code)
+	}
+	found := false
+	for _, c := range b.Cards {
+		if c.ID == "med" {
+			found = true
+			if len(c.Thumbs) != 1 || c.Thumbs[0].SHA != sha {
+				t.Errorf("썸네일 = %+v (참조 있고 바이트가 그림인 것 하나여야)", c.Thumbs)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("칸반에 카드가 없다")
+	}
+}
+
+// backfill 목록은 열린 · 선점된 항목 가운데 옛 경로 줄이 있는 것만, 본문 해시와 함께 낸다(읽기 - 쓰기 0).
+func TestLegacyItemsRoute(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-1")
+	e.addItemIn(t, testProject, sess, "old", map[string]any{"body": "그림: ~/shots/a.png"})
+	e.addItemIn(t, testProject, sess, "new", map[string]any{"body": "그림: att:sha256:" + strings.Repeat("c", 64)})
+	e.addItemIn(t, testProject, sess, "shut", map[string]any{"body": "영상: /tmp/v.mp4"})
+	if _, err := e.st.DB().Exec(`UPDATE item SET state = 'done' WHERE project = $1 AND id = 'shut'`, testProject); err != nil {
+		t.Fatal(err)
+	}
+	w := e.do(http.MethodGet, "/api/v1/attachments/legacy/items?project="+testProject, nil)
+	var got service.LegacyItems
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("legacy %d %s", w.Code, w.Body.String())
+	}
+	if len(got.Items) != 1 || got.Items[0].ID != "old" || got.Items[0].BodySHA256 != store.BodyDigest("그림: ~/shots/a.png") {
+		t.Fatalf("legacy 목록 = %+v", got)
+	}
+	if w.Header().Get(HeaderAttachments) != "1" {
+		t.Error("첨부 능력 머리가 없다")
+	}
+}
+
+// 조건부 개정은 기대가 어긋나면 409 와 그 코드이고 본문이 그대로다.
+func TestAmendConditionsAre409(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-1")
+	e.addItemIn(t, testProject, sess, "c1", nil)
+	w := e.write(http.MethodPost, "/api/v1/items/c1/amend", map[string]any{
+		"project": testProject, "session_id": sess, "body": "덮기", "reason": "r",
+		"expected_body_sha256": store.BodyDigest("다른 본문"), "expected_open": true,
+	})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), store.AmendBodyChanged) {
+		t.Fatalf("해시 다름 %d %s", w.Code, w.Body.String())
+	}
+	if _, err := e.st.DB().Exec(`UPDATE item SET state = 'done' WHERE project = $1 AND id = 'c1'`, testProject); err != nil {
+		t.Fatal(err)
+	}
+	w = e.write(http.MethodPost, "/api/v1/items/c1/amend", map[string]any{
+		"project": testProject, "session_id": sess, "body": "덮기", "reason": "r",
+		"expected_body_sha256": store.BodyDigest("c1 본문"), "expected_open": true,
+	})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), store.AmendItemClosed) {
+		t.Fatalf("닫힘 %d %s", w.Code, w.Body.String())
+	}
+	it, err := e.st.GetItem(context.Background(), testProject, "c1")
+	if err != nil || it.Body != "c1 본문" {
+		t.Fatalf("본문이 바뀌었다: %+v %v", it, err)
+	}
+}

@@ -258,7 +258,7 @@ func TestWorkerCloseOffSwitchKeepsBaseBytes(t *testing.T) {
 	}
 
 	r := newAttRig(t)
-	delete(r.h.env, attachSwitchEnv)
+	r.h.env[attachSwitchEnv] = "0"
 	repo := fdRepo(t, true)
 	r.h.addItem("w-1")
 	tu := r.h.launch(repo, "fd:w-1 하라")

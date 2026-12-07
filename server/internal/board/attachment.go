@@ -82,3 +82,83 @@ func AttachmentValue(v string) (sha, name string, ok bool) {
 	}
 	return m[1], m[2], true
 }
+
+// 보드가 그리는 첨부 줄의 갈래(MediaOf). 화면 · fd attach --backfill 의 대상 고르기가 이 한 판정을 쓴다.
+const (
+	MediaAtt    = "att"    // 첨부 참조(sha · 이름) - 서버가 대상의 참조 행을 대조해 unreferenced 로 바꿀 수 있다
+	MediaFailed = "failed" // 기기 쪽이 못 올린 줄 `(못 올림: 이름, 사유)` - 표시 글만
+	MediaURL    = "url"    // 값 전체가 http(s) 주소
+	MediaLegacy = "legacy" // 이관 전 로컬 경로(`/` · `~/` 로 시작) - 바이트가 서버에 없다
+	MediaText   = "text"   // 그 밖의 글
+)
+
+// FailedPrefix 는 기기 쪽이 못 올린 줄 값의 머리다(internal/attach 의 FailPrefix 와 같은 글 - attach 가 이 꾸러미를 쓰므로 여기가 정본이다).
+const FailedPrefix = "(못 올림:"
+
+// Media 는 본문의 그림 · 영상 · 파일 규약 줄 하나를 보드가 그릴 꼴로 가른 것이다. Text 는 갈래마다 보일 글이다(failed 는 사유, legacy 는
+// 적힌 경로, url 은 주소, text 는 값 그대로).
+type Media struct {
+	Kind  string `json:"kind"`
+	State string `json:"state"`
+	SHA   string `json:"sha,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Text  string `json:"text,omitempty"`
+}
+
+// MediaOf 는 본문의 그림 · 영상 · 파일 규약 줄을 적힌 순서대로 가른다. 순수 함수다. 줄은 MediaDirectives(보드 규약 파서 · 기기 쪽 바꾸기와
+// 같은 매치)로 찾는다 - 보드가 그리는 줄과 backfill 이 고치는 줄이 한 정규식에서 나온다.
+func MediaOf(body string) []Media {
+	ds := MediaDirectives(body)
+	out := make([]Media, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, MediaValue(d.Kind, body[d.ValStart:d.ValEnd]))
+	}
+	return out
+}
+
+// MediaValue 는 규약 줄 값 하나의 갈래다. 순수 함수다.
+func MediaValue(kind, v string) Media {
+	m := Media{Kind: kind, State: MediaText, Text: v}
+	if sha, name, ok := AttachmentValue(v); ok {
+		return Media{Kind: kind, State: MediaAtt, SHA: sha, Name: name}
+	}
+	if inner, ok := strings.CutPrefix(v, FailedPrefix); ok {
+		inner = strings.TrimSuffix(strip(inner), ")")
+		name, why := inner, ""
+		if i := strings.LastIndex(inner, ", "); i >= 0 {
+			name, why = inner[:i], strip(inner[i+2:])
+		}
+		return Media{Kind: kind, State: MediaFailed, Name: strip(name), Text: why}
+	}
+	if isHTTP(v) && !strings.ContainsFunc(v, isSpace) {
+		m.State = MediaURL
+		return m
+	}
+	if p := Unquote(strip(v)); strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~/") {
+		m.State, m.Text = MediaLegacy, p
+	}
+	return m
+}
+
+// HasLegacyMedia 는 본문에 이관 전 로컬 경로 줄이 하나라도 있는가다(fd attach --backfill 의 대상). 순수 함수다.
+func HasLegacyMedia(body string) bool {
+	for _, m := range MediaOf(body) {
+		if m.State == MediaLegacy {
+			return true
+		}
+	}
+	return false
+}
+
+// Unquote 는 앞뒤가 짝 맞는 따옴표(" ' `) 하나를 벗긴다. 순수 함수다. 기기 쪽 바꾸기(internal/attach)와 보드의 갈래가 이 하나를 쓴다.
+func Unquote(v string) string {
+	if len(v) >= 2 {
+		switch q := v[0]; q {
+		case '"', '\'', '`':
+			if v[len(v)-1] == q {
+				return v[1 : len(v)-1]
+			}
+		}
+	}
+	return v
+}

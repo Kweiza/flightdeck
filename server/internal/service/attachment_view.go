@@ -1,0 +1,182 @@
+package service
+
+import (
+	"context"
+
+	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/store"
+)
+
+// 보드의 첨부 보기 재료(스펙 4.7 카드 상세 「첨부」 · 4.6.2). 줄 갈래는 board.MediaOf 하나이고, 여기서는 att 줄을 **그 대상의 참조 행**과
+// 맞대 바이트를 부를 수 있는 줄(att)과 못 부르는 줄(unreferenced)을 가른다. 권한은 아니다 - 바이트는 늘 GET /att 가 다시 판정한다.
+
+// MediaUnreferenced 는 att 줄인데 그 대상(카드 본문 · 판단)의 참조 행이 없거나 첨부 행이 없는 것이다(「참조할 수 없는 첨부」).
+const MediaUnreferenced = "unreferenced"
+
+// axisAttachments 는 첨부 참조 대조의 파생 축이다(못 읽으면 첨부 칸이 null - 「첨부 없음」이 아니다).
+const axisAttachments = "attachments"
+
+// KanbanThumbsMax 는 칸반 카드 하나에 싣는 그림 썸네일의 최대 수다(옛 Python 보드와 같다).
+const KanbanThumbsMax = 3
+
+// KanbanMedia 는 보드가 그릴 첨부 줄 하나다. att 면 Class · Mime · Size 가 저장된 바이트의 것이다.
+type KanbanMedia struct {
+	board.Media
+	Class blob.Class `json:"class,omitempty"`
+	Mime  string     `json:"mime,omitempty"`
+	Size  int64      `json:"size,omitempty"`
+}
+
+// mediaRefs 는 대상마다 참조한 sha → 참조 행이다.
+type mediaRefs struct {
+	items     map[string]map[string]store.AttachmentRefRow
+	judgments map[string]map[string]store.AttachmentRefRow
+}
+
+func indexMediaRefs(rows []store.AttachmentRefRow) mediaRefs {
+	m := mediaRefs{items: map[string]map[string]store.AttachmentRefRow{}, judgments: map[string]map[string]store.AttachmentRefRow{}}
+	for _, r := range rows {
+		at, key := m.items, r.ItemID
+		if r.JudgmentID != "" {
+			at, key = m.judgments, r.JudgmentID
+		}
+		if at[key] == nil {
+			at[key] = map[string]store.AttachmentRefRow{}
+		}
+		at[key][r.SHA] = r
+	}
+	return m
+}
+
+// MediaFor 는 본문 body 의 첨부 줄을 그 대상의 참조(refs - 그 대상이 참조한 sha → 행)와 맞댄 꼴이다. 순수 함수다. 늘 빈 목록이지 null 이
+// 아니다.
+func MediaFor(body string, refs map[string]store.AttachmentRefRow) []KanbanMedia {
+	ms := board.MediaOf(body)
+	out := make([]KanbanMedia, 0, len(ms))
+	for _, m := range ms {
+		km := KanbanMedia{Media: m}
+		if m.State == board.MediaAtt {
+			if r, ok := refs[m.SHA]; ok && r.Stored {
+				km.Class, km.Mime, km.Size = blob.ClassOf(r.Mime), r.Mime, r.Size
+			} else {
+				km.State = MediaUnreferenced
+			}
+		}
+		out = append(out, km)
+	}
+	return out
+}
+
+// hasAtt 는 본문에 att 줄이 있는가다(없으면 참조 대조 질의를 안 한다).
+func hasAtt(body string) bool {
+	for _, m := range board.MediaOf(body) {
+		if m.State == board.MediaAtt {
+			return true
+		}
+	}
+	return false
+}
+
+// itemMedia 는 카드 상세의 첨부 재료다: 카드 본문 · 판단마다. att 줄이 없으면 질의 없이 빈 대조로 짓는다. 못 읽으면 ok 거짓과 실패 한 줄이다.
+func (s *Service) itemMedia(ctx context.Context, project string, it model.Item, js []model.Judgment, d *derive) (mediaRefs, bool) {
+	var jids []string
+	need := hasAtt(it.Body)
+	for _, j := range js {
+		if hasAtt(j.Body) {
+			jids = append(jids, j.ID)
+		}
+	}
+	if !need && len(jids) == 0 {
+		return indexMediaRefs(nil), true
+	}
+	var items []string
+	if need {
+		items = []string{it.ID}
+	}
+	rows, err := s.st.AttachmentsOf(ctx, project, items, jids)
+	if err != nil {
+		d.fail(axisAttachments, err)
+		return mediaRefs{}, false
+	}
+	return indexMediaRefs(rows), true
+}
+
+// kanbanThumbs 는 칸반 카드마다 썸네일(본문 그림 줄 가운데 그 카드의 참조가 있고 저장된 바이트가 그림인 것, 앞 KanbanThumbsMax 개)을 채운다.
+// 못 읽으면 썸네일 칸이 null 로 남고 실패 한 줄이다.
+func (s *Service) kanbanThumbs(ctx context.Context, project string, cards []KanbanCard, d *derive) {
+	var ids []string
+	for _, c := range cards {
+		for _, v := range c.Images {
+			if board.MediaValue("그림", v).State == board.MediaAtt {
+				ids = append(ids, c.ID)
+				break
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	rows, err := s.st.AttachmentsOf(ctx, project, ids, nil)
+	if err != nil {
+		d.fail(axisAttachments, err)
+		return
+	}
+	refs := indexMediaRefs(rows)
+	for i := range cards {
+		var thumbs []KanbanMedia
+		for _, v := range cards[i].Images {
+			if len(thumbs) == KanbanThumbsMax {
+				break
+			}
+			m := board.MediaValue("그림", v)
+			if m.State != board.MediaAtt {
+				continue
+			}
+			r, ok := refs.items[cards[i].ID][m.SHA]
+			if !ok || !r.Stored || blob.ClassOf(r.Mime) != blob.ClassImage {
+				continue
+			}
+			thumbs = append(thumbs, KanbanMedia{Media: m, Class: blob.ClassImage, Mime: r.Mime, Size: r.Size})
+		}
+		cards[i].Thumbs = thumbs
+	}
+}
+
+// LegacyItem 은 이관 전 로컬 경로 줄이 남은 열린 · 선점된 항목 하나다(fd attach --backfill 의 대상). BodySHA256 은 이 본문의
+// store.BodyDigest 다 - 고칠 때 조건부 개정(expected_body_sha256)으로 그대로 보낸다.
+type LegacyItem struct {
+	ID         string          `json:"id"`
+	State      model.ItemState `json:"state"`
+	Title      string          `json:"title"`
+	Body       string          `json:"body"`
+	BodySHA256 string          `json:"body_sha256"`
+}
+
+// LegacyItems 는 GET /api/v1/attachments/legacy/items 의 응답이다.
+type LegacyItems struct {
+	Project string       `json:"project"`
+	Items   []LegacyItem `json:"items"`
+}
+
+// LegacyAttachmentItems 는 그 프로젝트의 열린 · 선점된 항목 가운데 본문에 이관 전 로컬 경로 줄(board.MediaLegacy)이 있는 것이다. 닫힌 항목 ·
+// 판단은 안 낸다(backfill 이 고치지 않는다). 읽기다 - 세션 · 항목 · 이벤트를 쓰지 않는다.
+func (s *Service) LegacyAttachmentItems(ctx context.Context, project string) (LegacyItems, error) {
+	p, err := s.GateTargetProject(ctx, "", project)
+	if err != nil {
+		return LegacyItems{}, err
+	}
+	its, err := s.st.ActiveItems(ctx, p)
+	if err != nil {
+		return LegacyItems{}, err
+	}
+	out := LegacyItems{Project: p, Items: []LegacyItem{}}
+	for _, it := range its {
+		if board.HasLegacyMedia(it.Body) {
+			out.Items = append(out.Items, LegacyItem{ID: it.ID, State: it.State, Title: it.Title, Body: it.Body,
+				BodySHA256: store.BodyDigest(it.Body)})
+		}
+	}
+	return out, nil
+}

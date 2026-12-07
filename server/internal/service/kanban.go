@@ -72,6 +72,9 @@ type KanbanCard struct {
 	// LastJudgment 는 이 카드에 걸린 가장 늦은 판단 한 줄이다(상세 판단 전문의 첫 판단과 같은 판정). 판단이 없으면 null, 축을 못 읽었으면
 	// null 이고 실패 한 줄(last_judgment)이다. 칸반 한 장과 카드 상세의 카드는 싣지 않는다(null).
 	LastJudgment *KanbanJudgmentLine `json:"last_judgment"`
+	// Thumbs 는 칸반 카드의 그림 썸네일이다(본문 그림 줄 가운데 이 카드의 참조가 있고 저장된 바이트가 그림인 것, 앞 KanbanThumbsMax 개 -
+	// kanbanThumbs). 칸반 한 장(board.json)만 싣는다. 없으면 null, 참조 대조를 못 읽었으면 null 이고 실패 한 줄(attachments)이다.
+	Thumbs []KanbanMedia `json:"thumbs"`
 }
 
 // KanbanAfter 는 선행 조건 하나다 - Item · Job · SHA 셋 중 정확히 하나가 찬다. 카드 선행이면 프로젝트를 늘 채운다(원장의 「빈 값 = 같은
@@ -193,6 +196,7 @@ func (s *Service) KanbanQuery(ctx context.Context, in BoardQueryInput) (KanbanVi
 	s.branchCoordinators(ctx, project, q.branchView, q.snap.Sessions, q.accounts, q.d)
 	s.setUnfilled(project, q.owed)
 	view.Sent = s.kanbanSent(ctx, project, q.view.At, q.d)
+	s.kanbanThumbs(ctx, project, view.Cards, q.d)
 	view.Derived = q.d.result(q.view.At)
 	return view, nil
 }
@@ -204,6 +208,8 @@ type KanbanJudgment struct {
 	Author *board.Person `json:"author"`
 	Via    string        `json:"via"`
 	Act    string        `json:"act"`
+	// Media 는 이 판단 본문의 첨부 줄이다(MediaFor - 이 판단의 참조와 맞댄 꼴). 참조 대조를 못 읽었으면 null 이고 실패 한 줄(attachments)이다.
+	Media []KanbanMedia `json:"media"`
 }
 
 // KanbanRevision 은 개정 이력 한 줄이다(고친 계정 - nil 이면 미확인).
@@ -231,6 +237,9 @@ type KanbanItemView struct {
 	Family *model.ItemFamily `json:"family"`
 	// Route 는 이 카드의 「알림이 갈 칸」이다(받는 세션 사다리 첫 칸 - 다른 스냅숏 · 표시 전용). 못 읽었으면 null 이고 실패 한 줄(route)이다.
 	Route *ProgressCoordinator `json:"route"`
+	// Media 는 카드 본문의 첨부 줄이다(MediaFor - 이 카드의 참조와 맞댄 꼴, 적힌 순서). 참조 대조를 못 읽었으면 null 이고 실패 한 줄
+	// (attachments)이다 - 「첨부 없음」으로 지어 내지 않는다.
+	Media []KanbanMedia `json:"media"`
 	Derived
 }
 
@@ -298,10 +307,17 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 		}
 		out.Card.CloseDeclared = closeDeclaredOf(decls, it.ID, err == nil)
 	}
+	refs, mediaOK := s.itemMedia(ctx, project, it, res.Judgments, d)
+	if mediaOK {
+		out.Media = MediaFor(it.Body, refs.items[it.ID])
+	}
 	for _, j := range res.Judgments {
 		a := ppl.JudgmentAuthors[j.ID]
-		out.Judgments = append(out.Judgments, KanbanJudgment{Judgment: j, Author: board.PersonOf(accounts, a.Author), Via: a.Via,
-			Act: board.HumanNoteAct(j)})
+		kj := KanbanJudgment{Judgment: j, Author: board.PersonOf(accounts, a.Author), Via: a.Via, Act: board.HumanNoteAct(j)}
+		if mediaOK {
+			kj.Media = MediaFor(j.Body, refs.judgments[j.ID])
+		}
+		out.Judgments = append(out.Judgments, kj)
 	}
 	for _, r := range res.Revisions {
 		out.Revisions = append(out.Revisions, KanbanRevision{ItemRevision: r, Author: board.PersonOf(accounts, ppl.RevisionAuthors[r.Rev])})

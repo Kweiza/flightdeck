@@ -109,7 +109,7 @@ func TestBoardCSPMatchesServedInlineBlocks(t *testing.T) {
 			script, _ := inlineBlock(doc, "script")
 			style, _ := inlineBlock(doc, "style")
 			for _, want := range []string{"script-src " + cspSource(script) + ";", "style-src " + cspSource(style) + ";",
-				"default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'",
+				"default-src 'none'", "connect-src 'self'", "; img-src 'self'; media-src 'self';", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'",
 				"; frame-src http: https:;"} {
 				if !strings.Contains(csp, want) {
 					t.Errorf("lang=%v plain=%v: CSP %q 에 %q 가 없다", l, plain, csp, want)
@@ -396,6 +396,23 @@ var boardChecklistEighthFix = []boardRow{
 
 func TestBoardChecklistEighthFixPass(t *testing.T) { checkBoardRows(t, boardChecklistEighthFix) }
 
+// boardChecklistAttach 는 카드 상세 · 칸반의 첨부 보기 몫이다(스펙 4.7 · 4.6.2). 줄 갈래와 참조 대조는 서버(board.MediaOf · service.MediaFor ·
+// kanbanThumbs)가 하고, 화면은 그릴 꼴(P.mediaPlan)만 고른다. 바이트는 그림 · 영상 요소 · fetch · 내려받기 링크로만 부른다.
+var boardChecklistAttach = []boardRow{
+	{"상세 첨부: 그림 썸네일(lazy) · 누르면 원본 상자(새 탭 · 닫기) · 영상(metadata · Range 는 브라우저) · 판단마다 첨부",
+		[]string{"mediaList(v.media)", "mediaList(j.media)", `i.loading = "lazy";`, `lightbox(href, label)`, `"새 탭에서 열기"`, `v.preload = "metadata";`,
+			"v.playsInline = true;", `lbox.showModal();`},
+		[]string{"media", "state", "sha", "class", "mime", "size", "kind", "name"}},
+	{"글 첨부: 열 때 읽기 · 첫 파일만 열림 · 끝 200줄(Range 끝 바이트) · md 는 보드 마크다운 나무 · 못 읽음", []string{
+		`opt.headers = { Range: "bytes=-" + P.ATT_TAIL_BYTES };`, "P.tailLines(t, P.ATT_TAIL_LINES, cut)", `P.rangeCut(r.status, r.headers.get("Content-Range"))`,
+		`if (p.view === "md") { add(box, md(t)); return; }`, `"못 읽음: "`, `d.addEventListener("toggle"`}, nil},
+	{"내려받기 · 글 칩(참조할 수 없는 첨부 · 못 올림 · 이관 전 로컬 경로)", []string{`a.setAttribute("download", "");`, `"참조할 수 없는 첨부"`,
+		`"이관 전 로컬 경로(서버에 없음): "`, `"못 올림: "`}, nil},
+	{"칸반 카드 썸네일(서버가 참조를 확인한 그림 앞 3장)", []string{"c.thumbs.map(", ".card .thumbs img"}, []string{"thumbs"}},
+}
+
+func TestBoardChecklistAttachPass(t *testing.T) { checkBoardRows(t, boardChecklistAttach) }
+
 // TestBoardChartAxesAreTheStoreAxes 는 보드 스크립트의 CHART_AXES(차트마다 재료 축 이름 - 못 읽은 차트의 까닭 줄을 고른다)가 서버의 축 이름
 // 상수와 같은지 잰다(이름이 갈리면 「미확인」 차트에 까닭이 조용히 빠진다).
 func TestBoardChartAxesAreTheStoreAxes(t *testing.T) {
@@ -489,6 +506,8 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		Blocks:       &service.KanbanBlocks{Items: []model.ItemBrief{*brief}, Total: 2, Hidden: 1},
 		LastJudgment: &service.KanbanJudgmentLine{ID: "j", Kind: model.JudgmentHandoff, Line: "l", At: at},
 	}
+	media := []service.KanbanMedia{{Media: board.Media{Kind: "그림", State: board.MediaAtt, SHA: "s", Name: "n", Text: "t"}, Class: "image", Mime: "m", Size: 1}}
+	card.Thumbs = media
 	rel, zero := "", 0
 	coord := &service.ProgressCoordinator{Rung: 2, Subproject: "w", Degraded: true,
 		Sessions: []service.ProgressCoordSession{{Project: "p", LaunchRel: &rel, Account: p}}}
@@ -501,7 +520,8 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		service.KanbanItemView{Card: card, View: &board.View{}, Derived: failures, Route: coord,
 			Item:      model.Item{Parent: &brief.ItemRef},
 			Family:    &model.ItemFamily{Parent: brief, OutOfScope: 1, Children: []model.ItemBrief{*brief}, Truncated: true},
-			Judgments: []service.KanbanJudgment{{Author: p}}, Revisions: []service.KanbanRevision{{ItemRevision: model.ItemRevision{Changed: []string{"x"}}}}},
+			Media:     media,
+			Judgments: []service.KanbanJudgment{{Author: p, Media: media}}, Revisions: []service.KanbanRevision{{ItemRevision: model.ItemRevision{Changed: []string{"x"}}}}},
 		service.HumanActResult{View: board.View{}}, service.AssignResult{}, service.ProjectViewResult{}, []board.Person{*p},
 		service.ItemParentResult{After: &brief.ItemRef, FlattenedFrom: &brief.ItemRef},
 		service.DecisionsView{Results: []service.DecisionRow{{JudgmentRow: service.JudgmentRow{Author: p, SupersededBy: "x"},

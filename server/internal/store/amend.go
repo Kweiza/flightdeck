@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +37,38 @@ type AmendPatch struct {
 	Reason string
 	// At 은 개정 시각이다(서비스 시계 - 개정 행의 at 과 개정 흔적의 시각). 영값이면 지금이다.
 	At time.Time
+	// ExpectBodySHA256 은 기대 본문 조건이다: 비지 않으면 지금 본문의 BodyDigest 가 이 값일 때만 고친다(아니면 AmendConditionError -
+	// 쓰기 0). 본문 전체를 보내는 쓰기(fd attach --backfill)가 그사이 남이 고친 본문을 덮지 않게 한다.
+	ExpectBodySHA256 string
+	// ExpectOpen 이면 항목이 아직 열린 · 선점된 상태일 때만 고친다(닫힌 항목은 그대로 둔다는 약속 - backfill).
+	ExpectOpen bool
+}
+
+// AmendConditionError 는 조건부 개정(AmendPatch 의 Expect*)이 지금 원장과 안 맞아 아무것도 안 쓴 거절이다. Code 는 응답 코드다.
+type AmendConditionError struct {
+	Code    string
+	Project string
+	ID      string
+}
+
+// 조건부 개정의 거절 코드.
+const (
+	AmendBodyChanged = "amend_body_changed"
+	AmendItemClosed  = "amend_item_closed"
+)
+
+func (e *AmendConditionError) Error() string {
+	if e.Code == AmendItemClosed {
+		return fmt.Sprintf("항목 %s/%s 가 이미 닫혀 고치지 않았다", clip(e.Project, 64), clip(e.ID, 64))
+	}
+	return fmt.Sprintf("항목 %s/%s 의 본문이 그사이 바뀌어 고치지 않았다(덮지 않는다)", clip(e.Project, 64), clip(e.ID, 64))
+}
+
+// BodyDigest 는 본문의 기대값 꼴이다: UTF-8 바이트의 sha256 소문자 hex. 순수 함수다. 목록(legacy 읽기)이 낸 값과 조건부 개정이 다시 잰 값이
+// 이 하나다.
+func BodyDigest(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:])
 }
 
 // AmendRecord 는 고친 결과다.
@@ -78,6 +112,13 @@ func (t *Tx) AmendItem(project, itemID string, p AmendPatch, sessionID string) (
 		return out, err
 	}
 	out.Before = before
+	// 조건은 전역 쓰기 잠금 아래 방금 다시 읽은 행으로 잰다 - 읽기와 쓰기 사이에 남의 개정 · 닫기가 끼지 않는다.
+	if p.ExpectOpen && before.State != model.ItemOpen && before.State != model.ItemClaimed {
+		return out, &AmendConditionError{Code: AmendItemClosed, Project: project, ID: itemID}
+	}
+	if p.ExpectBodySHA256 != "" && BodyDigest(before.Body) != p.ExpectBodySHA256 {
+		return out, &AmendConditionError{Code: AmendBodyChanged, Project: project, ID: itemID}
+	}
 
 	after := before
 	if p.Title != nil {

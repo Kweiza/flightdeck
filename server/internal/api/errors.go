@@ -206,6 +206,13 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 조건부 개정(expected_body_sha256 · expected_open)이 지금 원장과 안 맞았다. 아무것도 쓰기 전의 거절이다.
+	var amendCond *store.AmendConditionError
+	if errors.As(err, &amendCond) {
+		return Classified{Status: http.StatusConflict, Code: amendCond.Code, Message: amendCond.Error(),
+			Guidance: "지금 본문을 다시 읽고 다시 판단해라 - 남이 고친 본문 · 닫힌 항목을 덮지 않는다."}
+	}
+
 	// 사람 동작(service.HumanAct)의 거절 셋. 모두 아무것도 쓰기 전이다. 코드는 서비스가 정한 것 그대로다(service.Code*).
 	var actBad *service.HumanActBadRequestError
 	if errors.As(err, &actBad) {

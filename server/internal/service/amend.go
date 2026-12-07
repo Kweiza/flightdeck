@@ -24,6 +24,9 @@ type AmendInput struct {
 	Body      *string
 	Paths     *[]string
 	Reason    string
+	// ExpectBodySHA256 · ExpectOpen 은 조건부 개정이다(store.AmendPatch 의 같은 칸 - 쓰기 Tx 안에서 잰다). 비었으면 옛 동작이다.
+	ExpectBodySHA256 string
+	ExpectOpen       bool
 }
 
 // AmendResult 는 고친 결과다.
@@ -140,6 +143,7 @@ func (s *Service) AmendItem(ctx context.Context, in AmendInput) (AmendResult, er
 		//   store.AmendItem 이 원문을 저장하기로 이미 결정했다(store/amend.go:64-65).
 		rec, e = t.AmendItem(in.Project, in.ItemID, store.AmendPatch{
 			Title: in.Title, Body: in.Body, Paths: in.Paths, Reason: in.Reason, At: s.now(),
+			ExpectBodySHA256: in.ExpectBodySHA256, ExpectOpen: in.ExpectOpen,
 		}, in.SessionID)
 		return e
 	})

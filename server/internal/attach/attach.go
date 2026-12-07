@@ -177,6 +177,15 @@ func Candidates(body string) bool {
 // Body 는 본문 하나를 바꾼다. keep 은 지금 본문(amend 의 개정 전 본문)이다 - 그 본문에 있던 규약 줄 글자 그대로의 줄은 있던 횟수만큼
 // 그대로 둔다(다중집합). 서로 다른 첨부 sha 는 본문 하나에 board.AttachmentRefsMax 개까지다(넘는 새 줄은 못 올림).
 func (r *Run) Body(ctx context.Context, body, keep string) string {
+	return r.body(ctx, body, keep, false)
+}
+
+// Backfill 은 이관 전 본문 하나를 바꾼다(fd attach --backfill): Body 와 같은 줄 찾기 · 판정 · 올리기인데 **경로 값 줄만** 다루고, 못 올린
+// 경로 줄은 글자 그대로 둔다(못 올림 줄로 안 바꾼다 - 그 기기에 없는 파일 · 허용 밖은 다른 기기 · 다른 허용으로 다시 할 수 있게). 참조 ·
+// 못 올림 · URL 줄과 머리-콜론 줄바꿈 꼴의 비경로 줄은 안 건드린다.
+func (r *Run) Backfill(ctx context.Context, body string) string { return r.body(ctx, body, "", true) }
+
+func (r *Run) body(ctx context.Context, body, keep string, backfill bool) string {
 	ds := board.MediaDirectives(body)
 	if len(ds) == 0 {
 		return body
@@ -200,6 +209,8 @@ func (r *Run) Body(ctx context.Context, body, keep string) string {
 		case kept[span] > 0:
 			kept[span]--
 			continue
+		case backfill && classify(val) != valuePath:
+			continue
 		case classify(val) == valueFix:
 			fixed, _ := Normalize(val)
 			line = d.Kind + ": " + fixed // 받은 참조 · 못 올림 줄 속 이름 · 사유를 엄격 꼴로(P4)
@@ -210,6 +221,9 @@ func (r *Run) Body(ctx context.Context, body, keep string) string {
 			line = d.Kind + ": " + val // 머리-콜론 줄바꿈 꼴은 한 줄로 접는다(보드 · 서버가 한 줄 꼴만 참조로 읽는다)
 		default:
 			line = r.rewrite(ctx, d.Kind, val, refs)
+			if backfill && r.entries[len(r.entries)-1].Outcome == Failed {
+				continue
+			}
 		}
 		b.WriteString(body[last:d.Key])
 		b.WriteString(line)

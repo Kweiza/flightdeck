@@ -2120,6 +2120,7 @@ PUT    /attachments/{sha}           (계정 기기 토큰만: 첨부 바이트 �
 HEAD   /attachments/{sha}           (계정 기기 토큰만: 다시 올릴 필요가 없으면 200, 아니면 404 - 없음 · 남의 것 · 바이트 없음이 한 답. 아래 「첨부」)
 GET    /attachments                 (종류 상한을 sha 없이 알린다 - 머리 `Fd-Attachment-Limits` · JSON 같은 값. 기기 쪽 첨부가 상한 초과 파일을 HEAD · PUT 없이 거른다. 아래 「첨부」)
 POST   /attachments/refs            (계정 기기 토큰만: 저장된 카드 · 판단 본문으로 참조 채우기만 다시 돌린다 - 거절된 첨부를 올린 뒤의 복구 길. 아래 「첨부」)
+GET    /attachments/legacy/items    (읽기: 열린 · 선점된 항목 가운데 이관 전 로컬 경로 줄이 남은 것과 본문 · 본문 해시 - fd attach --backfill 전용. 아래 「첨부」)
 GET    /att/{sha}                   (접두 밖 · 화면 경로: 첨부 내려받기 - 쿠키 · Bearer 둘 다, 볼 수 있는 카드 · 판단이 그 바이트를 참조할 때만. 아래 「첨부」)
 GET    /metrics
 GET|POST /login                     POST   /logout       (화면 로그인: 로그인 이름 · 암호나 로그인 코드, 전환 단계면 FD_TOKEN 도 - 아래 ★. 모든 갈래가 시도 한도 뒤다)
@@ -3500,8 +3501,8 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 
 ### 기기 쪽 첨부 - 본문 줄 바꾸기 (2026-12-06)
 
-`fd` 가 쓰기 본문의 `그림|영상|파일: <로컬 경로>` 줄을 보내기 전에 올리고 `att:` 줄로 바꾼다. 스위치 `FD_ATTACH=1` 뒤에 있다(기본 꺼짐 -
-꺼짐이면 보내는 바이트가 이 판 전과 같다). 판정은 `internal/attach`(OS · 서버를 모르는 순수 판정 + 끼움 자리), 배선은 `cmd/fd/attach.go`.
+`fd` 가 쓰기 본문의 `그림|영상|파일: <로컬 경로>` 줄을 보내기 전에 올리고 `att:` 줄로 바꾼다. 기본 켜짐이고 `FD_ATTACH=0` 이 끈다
+(`attachOn` - 꺼짐이면 보내는 바이트가 자동 첨부 전과 같다. 아래 「보드 첨부 보기 · backfill」에서 기본이 뒤집혔다). 판정은 `internal/attach`(OS · 서버를 모르는 순수 판정 + 끼움 자리), 배선은 `cmd/fd/attach.go`.
 
 - **한 자리.** `Client.Write` 가 직렬화 **전에** `attachBodied`(addReq · noteReq · finishReq 와 그 후속 · amendReq - 본문 칸 지도 ·
   대상 항목)를 구현한 요청만 바꾸고, 바꾼 바이트로 멱등 키 · POST · 아웃박스 적재를 한다. MCP 넷 · CLI · 작업자 닫기 훅이 모두 여기를
@@ -3545,6 +3546,30 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   리다이렉트를 안 따른다. ⑬ 꼬리는 파일별 결과 · 이번 응답 머리 우선 · 「다시:」는 일시 실패에만(원 대상 · 프로젝트 · 종류).
   입구 감사(`TestWriteEntriesPassTheAttachWrapper`)는 타입 정보로 `*Client` 의 Write · do · doH · open · send 호출 자리를 모두 찾아(거쳐 가는
   층은 부르는 자리까지 따라간다) 본문 형 · `"body"` 키 map 을 잰다.
+
+### 보드 첨부 보기 · backfill (2026-12-07)
+
+- **줄 갈래 하나.** `board.MediaOf` 가 본문의 그림 · 영상 · 파일 줄을 `att` · `failed` · `url` · `legacy`(값이 `/` · `~/` 로 시작) · `text` 로
+  가른다. 기기 쪽(`attach.FailPrefix` · `unquote`)도 같은 상수 · 함수를 쓴다. 서버(`service.MediaFor`)는 `att` 줄을 **그 대상**(카드 본문 ·
+  판단)의 참조 행(`Store.AttachmentsOf` - `attachment_ref` LEFT JOIN 첫 `attachment` 행)과 맞대, 참조와 바이트가 있으면 class · mime · size 를
+  싣고 아니면 `unreferenced` 다. 뷰어 축이 없다 - 같은 카드는 누구에게나 같은 목록이고, 바이트 권한은 늘 `/att` 가 다시 잰다.
+- **실리는 자리.** `ui/item.json` 의 `media`(카드)와 판단마다 `media`, `ui/board.json` 카드의 `thumbs`(참조 · 바이트가 있고 class 가 image 인
+  그림 줄 앞 3개). 참조 질의가 실패하면 그 칸은 null 과 파생 축 `attachments` 실패 한 줄이다(「첨부 없음」과 갈린다). att 줄이 없으면
+  질의하지 않는다.
+- **그리기(보드 JS).** 순수 덩이 `mediaPlan` 이 줄 하나를 image · video · md · text(tail) · download · link · note 로 정하고(node 시험),
+  DOM 쪽은 `el` 로만 짓는다(innerHTML 없음). 그림은 `<img loading=lazy>` 를 브라우저가 줄인다 - 서버 썸네일은 디코드 메모리 · 형식 · 저장 ·
+  쓸기가 따라와 만들지 않는다. 영상은 `<video preload=metadata>`(브라우저의 Range → 206). 글은 `text/plain` 일 때만: `.log` · 1MiB 초과는
+  `Range: bytes=-262144` 로 끝만 받아 끝 200줄(앞이 잘린 206 이면 첫 조각 줄을 버린다), `.md` 는 보드 마크다운 나무. svg · html · xml 이름과
+  그 밖 형식은 내려받기 링크뿐이다. CSP 에 `media-src 'self'` 를 더했다.
+- **조건부 개정.** `POST /items/{id}/amend` 에 `expected_body_sha256`(지금 본문의 sha256 hex)와 `expected_open` 을 더했다. 판정은 쓰기
+  Tx 안 `GetItem` 직후 - 어긋나면 `AmendConditionError` 로 아무것도 안 쓰고 409 `amend_body_changed` · `amend_item_closed` 다. 칸을 안 주면
+  이전과 같다.
+- **`fd attach --backfill`.** `GET /attachments/legacy/items`(열린 · 선점된 항목 가운데 legacy 줄이 있는 것, 본문 · `body_sha256`)를 읽고,
+  항목마다 `attach.Run.Backfill` 로 경로 줄만 바꾼다(받은 att · 못 올림 줄은 다시 짓지 않고, 못 올린 경로 줄은 원문 그대로 - 다시 돌릴 수
+  있다). 허용 뿌리는 이 실행의 `--root` 뿐(`attach.IdentifyRoot` - 넓은 뿌리 거절), 세션 스크래치 · `attach_roots` 는 안 쓴다. 마른 실행이
+  기본이고 그때 첨부 서버는 `dryServer`(상한만 실제로 묻고 HEAD · PUT 0, 고치기 0). `--apply` 면 바뀐 본문을 조건부 개정으로 보낸다. 목록
+  라우트와 조건 칸이 같은 판에 들어왔다 - 목록이 404(`no_route`)면 조건을 모르는 옛 서버라 쓰기 전에 멈춘다(옛 서버는 모르는 JSON 칸을
+  버려 덮어쓴다).
 
 ### CLI `bin/fd`
 

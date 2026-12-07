@@ -268,7 +268,7 @@ func TestAttachE2ECLI(t *testing.T) {
 func TestAttachE2EOffSwitchSendsBytesAsToday(t *testing.T) {
 	r := newAttRig(t)
 	p := r.file(t, r.root, "a.png", pngBytes(100, 1))
-	delete(r.h.env, attachSwitchEnv)
+	r.h.env[attachSwitchEnv] = "0"
 	if code, o := r.h.run("그림: "+p, "add", "--id", "att-off", "--title", "t", "--body", "-"); code != 0 || strings.Contains(o, "첨부:") {
 		t.Fatalf("꺼짐인데 바꿨다(%d):\n%s", code, o)
 	}

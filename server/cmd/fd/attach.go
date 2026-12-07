@@ -30,8 +30,8 @@ import (
 // 올리기는 internal/attach 가, 전송은 Client.send 가, 허용 뿌리 재료(세션 cc · 서버 항목 attach_roots)는 App 이 댄다.
 
 const (
-	// attachSwitchEnv 는 자동 첨부 스위치다. "1" 일 때만 바꾼다 - 기본(꺼짐)은 오늘과 같은 바이트를 보낸다(옛 Python 보드가 로컬 경로를
-	// 그리므로, 보드가 att: 를 읽는 판이 기본을 켠다).
+	// attachSwitchEnv 는 자동 첨부 스위치다. 기본은 켜짐이고 "0" 이면 끈다(되돌리기 손잡이 - 꺼짐은 바꾸기 0 · 요청 0, 옛 바이트 그대로).
+	// 서버 보드가 att: 를 그리는 판(이 판)에서 기본을 켰다.
 	attachSwitchEnv = "FD_ATTACH"
 	// attachTimeoutEnv 는 한 쓰기의 올리기 전체 예산이다(기본 120초 - 훅 기한 안에서는 그보다 짧아진다).
 	attachTimeoutEnv = "FD_ATTACH_TIMEOUT"
@@ -43,9 +43,10 @@ const (
 	attachLimitsPath = "/api/v1/attachments"
 )
 
+// attachOn 은 자동 첨부가 켜졌는가다: FD_ATTACH 가 "0"(앞뒤 공백 뺌)일 때만 꺼짐, 없음 · 빈 값 · 그 밖은 켜짐.
 func attachOn(get func(string) (string, bool)) bool {
 	v, _ := get(attachSwitchEnv)
-	return strings.TrimSpace(v) == "1"
+	return strings.TrimSpace(v) != "0"
 }
 
 func attachBudget(get func(string) (string, bool)) time.Duration {
@@ -873,7 +874,7 @@ func (a *App) attachCC() (string, string) {
 // ── fd attach ────────────────────────────────────────────────────────────────
 
 const attachHelp = "fd attach <경로> [--item <id>] [--kind 그림|영상|파일] [--project p]  |  fd attach --allow <폴더> | --disallow <폴더> [--server <서버>]" +
-	"  |  fd attach --send-held <키>"
+	"  |  fd attach --send-held <키>  |  fd attach --backfill --root <폴더>… [--project p] [--apply]"
 
 // runAttach 는 `fd attach` 다: 파일 하나를 자동 첨부와 같은 판정 · 올리기로 올리고 참조 줄을 낸다. --item 이면 그 항목 본문에서 바꿀 줄을
 // 찾아 고칠 명령을 낸다 - amend 에 기대 본문 조건이 없어 자동으로 고쳐 쓰지 않는다(설계 B6). --allow · --disallow 는 서버 항목의 허용
@@ -888,8 +889,23 @@ func (a *App) runAttach(ctx context.Context, args []string, out io.Writer) int {
 	server := fs.String("server", "", "허용 폴더를 고칠 서버 항목(비면 지금 요청이 가는 항목)")
 	session := fs.String("cc-session", "", "Claude Code 세션 id")
 	sendHeld := fs.String("send-held", "", "첨부 줄 때문에 보류한 아웃박스 줄 하나(키)를 원문 그대로 보낸다")
+	backfill := fs.Bool("backfill", false, "열린 항목 본문의 이관 전 로컬 경로 줄을 올려 att: 줄로 고친다(기본은 마른 실행)")
+	var roots stringList
+	fs.Var(&roots, "root", "--backfill 이 올려도 되는 폴더(반복 지정 가능 - 이 실행에 준 폴더만 쓴다)")
+	apply := fs.Bool("apply", false, "--backfill 이 실제로 올리고 고친다(없으면 목록만)")
 	path, rest := TakeFirstPositional(args)
 	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+	if *backfill {
+		if path != "" || fs.NArg() > 0 {
+			fmt.Fprintln(out, "--backfill 은 경로를 받지 않는다(대상은 열린 항목 본문의 줄이다) - 올려도 되는 폴더는 --root 로 줘라")
+			return 2
+		}
+		return a.runBackfill(ctx, out, backfillOpts{project: *project, roots: roots, apply: *apply, session: *session})
+	}
+	if *apply || len(roots) > 0 {
+		fmt.Fprintln(out, "--apply · --root 는 --backfill 과만 쓴다:\n  "+attachHelp)
 		return 2
 	}
 	if *allow != "" || *disallow != "" {
@@ -1083,7 +1099,7 @@ func (a *App) runAttachRoots(out io.Writer, allow, disallow, server string) int 
 	}
 	fmt.Fprintln(out, msg+" (서버 항목 "+name+")")
 	if !attachOn(a.env) {
-		fmt.Fprintln(out, "자동 첨부는 꺼져 있다("+attachSwitchEnv+"=1 일 때만 쓰기 본문의 줄을 올린다). fd attach <경로> 는 늘 된다.")
+		fmt.Fprintln(out, "자동 첨부는 꺼져 있다("+attachSwitchEnv+"=0 - 지우면 쓰기 본문의 줄을 올린다). fd attach <경로> 는 늘 된다.")
 	}
 	return 0
 }
@@ -1127,9 +1143,9 @@ func (a *App) runSendHeld(ctx context.Context, out io.Writer, key string) int {
 
 // attachDoctorLines 는 fd doctor 의 첨부 줄이다: 스위치, 이 세션 몫 허용 뿌리(쓸 수 있는 수 · 뺀 까닭), 서버 항목 attach_roots 를 안 쓴 까닭.
 func (a *App) attachDoctorLines() []string {
-	state := "꺼짐(" + attachSwitchEnv + "=1 일 때만 쓰기 본문의 그림 · 영상 · 파일 줄을 올린다)"
+	state := "꺼짐(" + attachSwitchEnv + "=0 - 지우면 쓰기 본문의 그림 · 영상 · 파일 줄을 올린다)"
 	if attachOn(a.env) {
-		state = "켜짐"
+		state = "켜짐(기본 - 끄려면 " + attachSwitchEnv + "=0)"
 	}
 	lines := []string{"  자동 첨부 " + state}
 	if a.cli.attach == nil {
@@ -1150,7 +1166,7 @@ func (a *App) attachDoctorLines() []string {
 	}
 	if held := a.cli.heldEntries(); len(held) > 0 {
 		lines = append(lines, fmt.Sprintf("  ! 첨부 줄(로컬 경로) 때문에 보류한 아웃박스 줄 %d건 - 같은 서버의 다른 줄은 나간다. 하나씩 원문 그대로 보내려면 "+
-			"fd attach --send-held <키>:", len(held)))
+			"fd attach --send-held <키>(로컬 경로 글이 서버로 간다), 한꺼번에는 "+attachSwitchEnv+"=0 으로 한 번 재생:", len(held)))
 		for _, e := range held {
 			lines = append(lines, "    "+clip(e.Key, 80))
 		}

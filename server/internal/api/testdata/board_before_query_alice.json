@@ -131,6 +131,7 @@
     "why": "no_paths"
    },
    "summary": "기다리는 일",
+   "thumbs": null,
    "title": "w1 제목",
    "updated_at": "<time>",
    "videos": []
@@ -222,6 +223,7 @@
     "why": "no_paths"
    },
    "summary": "무엇으로 할까?",
+   "thumbs": null,
    "title": "h1",
    "updated_at": "<time>",
    "videos": []
@@ -284,6 +286,7 @@
     "why": "no_paths"
    },
    "summary": "돌아간 일",
+   "thumbs": null,
    "title": "h2 제목",
    "updated_at": "<time>",
    "videos": []
@@ -355,6 +358,7 @@
     "why": "no_paths"
    },
    "summary": "도는 일",
+   "thumbs": null,
    "title": "r1 제목",
    "updated_at": "<time>",
    "videos": []
@@ -419,6 +423,7 @@
     "why": "inside"
    },
    "summary": "본문",
+   "thumbs": null,
    "title": "wc 제목",
    "updated_at": "<time>",
    "videos": []
@@ -482,6 +487,7 @@
     "why": "outside"
    },
    "summary": "본문",
+   "thumbs": null,
    "title": "par 제목",
    "updated_at": "<time>",
    "videos": []
@@ -547,6 +553,7 @@
     "why": "outside"
    },
    "summary": "본문",
+   "thumbs": null,
    "title": "k1 제목",
    "updated_at": "<time>",
    "videos": []
@@ -607,6 +614,7 @@
     "why": "outside"
    },
    "summary": "본문",
+   "thumbs": null,
    "title": "loose 제목",
    "updated_at": "<time>",
    "videos": []
@@ -666,6 +674,7 @@
     "why": "outside"
    },
    "summary": "본문",
+   "thumbs": null,
    "title": "k2 제목",
    "updated_at": "<time>",
    "videos": []
@@ -720,6 +729,7 @@
     "why": "no_paths"
    },
    "summary": "끝난 일",
+   "thumbs": null,
    "title": "d1 제목",
    "updated_at": "<time>",
    "videos": []

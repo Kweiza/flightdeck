@@ -12,6 +12,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // 첨부 원장(증분 032 - attachment · attachment_ref). 바이트는 디스크(internal/blob)에 있고, 이 파일은 「누가 올렸나」 · 「어느 카드 · 판단이
@@ -410,4 +411,69 @@ func firstAttachment(ctx context.Context, q Reader, sha string) (size int64, mim
 		return 0, "", false, fmt.Errorf("첨부 행 읽기 실패: %w", err)
 	}
 	return size, mime, true, nil
+}
+
+// AttachmentRefRow 는 대상(항목 · 판단) 하나가 참조하는 첨부 하나다. Stored 가 거짓이면 참조 행만 있고 첨부 행이 없다(깨진 참조 - GET 404).
+type AttachmentRefRow struct {
+	ItemID     string // 항목 참조면 항목 id(그 프로젝트), 아니면 빈 글
+	JudgmentID string // 판단 참조면 판단 id, 아니면 빈 글
+	SHA        string
+	Name       string
+	Stored     bool
+	Size       int64
+	Mime       string
+}
+
+// AttachmentsOf 는 그 프로젝트 항목들(itemIDs)과 판단들(judgmentIDs)이 참조하는 첨부다(보드의 첨부 보기 - 참조 대조 재료). 읽기다. 색인
+// (project, item_id, sha256) · (judgment_id, sha256) 를 타고, 크기 · 형식은 그 sha 의 첫 첨부 행(firstAttachment 와 같은 순서)이다.
+func (s *Store) AttachmentsOf(ctx context.Context, project string, itemIDs, judgmentIDs []string) ([]AttachmentRefRow, error) {
+	if len(itemIDs) == 0 && len(judgmentIDs) == 0 {
+		return nil, nil
+	}
+	if itemIDs == nil {
+		itemIDs = []string{}
+	}
+	if judgmentIDs == nil {
+		judgmentIDs = []string{}
+	}
+	var out []AttachmentRefRow
+	err := eachRow(ctx, s.db, `SELECT r.item_id, r.judgment_id, r.sha256, r.name, a.size, a.mime FROM attachment_ref r
+		LEFT JOIN LATERAL (SELECT size, mime FROM attachment WHERE sha256 = r.sha256 ORDER BY created_at, uploaded_by LIMIT 1) a ON true
+		WHERE (r.project = ? AND r.item_id = ANY(?::text[])) OR r.judgment_id = ANY(?::text[])
+		ORDER BY r.item_id, r.judgment_id, r.sha256`, []any{project, itemIDs, judgmentIDs}, "첨부 참조",
+		func(r *rowSet) error {
+			var item, judgment, mime sql.NullString
+			var size sql.NullInt64
+			var row AttachmentRefRow
+			if err := r.Scan(&item, &judgment, &row.SHA, &row.Name, &size, &mime); err != nil {
+				return err
+			}
+			row.ItemID, row.JudgmentID = item.String, judgment.String
+			row.Stored, row.Size, row.Mime = size.Valid, size.Int64, mime.String
+			out = append(out, row)
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ActiveItems 는 그 프로젝트의 열린 · 선점된 항목이다(만든 순 - 칸반 목록 BoardSnapshot 과 같은 술어). fd attach --backfill 의 대상 고르기가
+// 읽는다. 읽기다.
+func (s *Store) ActiveItems(ctx context.Context, project string) ([]model.Item, error) {
+	var out []model.Item
+	err := eachRow(ctx, s.db, `SELECT `+itemCols+` FROM item WHERE project = ? AND state IN ('open','claimed') ORDER BY created_at, id`,
+		[]any{project}, "열린 · 선점된 항목", func(r *rowSet) error {
+			it, err := scanItem(r)
+			if err != nil {
+				return err
+			}
+			out = append(out, it)
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }

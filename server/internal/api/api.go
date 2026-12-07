@@ -494,6 +494,7 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("HEAD /api/v1/attachments/{sha}", s.handleHeadAttachment)
 	mux.HandleFunc("POST /api/v1/attachments/refs", s.handleRefillAttachments)
 	mux.HandleFunc("GET /api/v1/attachments", s.handleAttachmentLimits)
+	mux.HandleFunc("GET /api/v1/attachments/legacy/items", s.handleLegacyItems)
 	mux.HandleFunc("GET /att/{sha}", s.handleGetAtt)
 
 	// 화면·알림·진단.

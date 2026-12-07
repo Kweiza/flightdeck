@@ -93,6 +93,18 @@ aside#detail[hidden] { display: none; }
 .md a { color: var(--accent); }
 .md ul, .md ol { padding-left: 20px; margin: 6px 0; }
 .opt { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; background: var(--card); }
+.atts { display: flex; flex-direction: column; gap: 6px; }
+.att-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.att { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.att-pic { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0; cursor: zoom-in; display: block; }
+.att-pic img { display: block; max-width: 220px; max-height: 160px; object-fit: contain; border-radius: 6px; }
+.att video { display: block; max-width: 100%; max-height: 360px; border-radius: 6px; background: var(--card); }
+.att details summary { cursor: pointer; }
+.att pre { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px; overflow: auto; white-space: pre; max-height: 480px; margin: 4px 0; }
+.card .thumbs { display: flex; gap: 4px; margin-top: 4px; }
+.card .thumbs img { width: 64px; height: 48px; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); }
+dialog.lightbox { max-width: calc(100vw - 24px); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+dialog.lightbox img { display: block; max-width: calc(100vw - 48px); max-height: calc(100vh - 96px); }
 .opt.rec { border-color: var(--ok); }
 .opt.chosen { border-color: var(--accent); }
 .opt .oname { font-weight: 600; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
@@ -484,6 +496,74 @@ var FDPure = (function () {
       out.push({ t: "p", kids: lines(para) });
     }
     return out;
+  }
+
+  // ---- 첨부 보기(스펙 4.7 카드 상세 「첨부」): 줄 갈래는 서버(board.MediaOf · service.MediaFor)가 했다 - 여기는 그릴 꼴만 고른다 ----
+  // ATT_TAIL_LINES 는 글 파일의 끝 줄 수, ATT_TAIL_BYTES 는 끝을 읽을 때 받는 바이트(Range: bytes=-N), ATT_WHOLE_MAX 는 전체를 받는 크기 상한이다
+  // (넘으면 끝 줄만 - 옛 Python 보드와 같은 1 MiB).
+  var ATT_TAIL_LINES = 200, ATT_TAIL_BYTES = 262144, ATT_WHOLE_MAX = 1048576, SHA_HEX = /^[0-9a-f]{64}$/;
+  // attHref 는 첨부 바이트의 상대 주소다(sha 꼴이 아니면 빈 글 - 서버 글로 주소를 짓지 않는다).
+  function attHref(sha) { return SHA_HEX.test(String(sha == null ? "" : sha)) ? "att/" + sha : ""; }
+  function extOf(name) { var m = /\.([^.\/\\]+)$/.exec(String(name == null ? "" : name)); return m ? m[1].toLowerCase() : ""; }
+  // sizeText 는 바이트 수의 짧은 글이다.
+  function sizeText(n) {
+    if (!(n > 0)) return "";
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return Math.round(n / 102.4) / 10 + " KiB";
+    return Math.round(n / 104857.6) / 10 + " MiB";
+  }
+  // mediaLabel 은 첨부 줄 하나의 이름 글이다(종류 · 이름 · 크기).
+  function mediaLabel(m) {
+    m = m || {};
+    var sz = sizeText(m.size);
+    return (m.kind || "파일") + " " + (m.name || "이름 없음") + (sz ? " (" + sz + ")" : "");
+  }
+  // mediaPlan 은 첨부 줄 하나(service.KanbanMedia)를 어떻게 그릴지다: image · video(인라인 - 서버가 인라인으로 내는 형식만) · md · text(글 -
+  // 열 때 읽는다, tail 이면 끝 ATT_TAIL_LINES 줄) · download(SVG · HTML · PDF · 이진 - 내려받기 링크만) · link(외부 주소) · note(글 칩). 바이트를
+  // 부르는 갈래는 서버가 그 대상의 참조를 확인한 att 줄뿐이다.
+  var ATT_DOC_EXTS = ["svg", "svgz", "html", "htm", "xhtml", "xml"];
+  function mediaPlan(m) {
+    m = m || {};
+    var href = m.state === "att" ? attHref(m.sha) : "";
+    switch (m.state) {
+      case "att":
+        if (!href) break;
+        if (m.class === "image") return { view: "image", href: href };
+        if (m.class === "video") return { view: "video", href: href };
+        var e = extOf(m.name);
+        // 문서 꼴 이름(svg · html · xml)은 글로 보이더라도 늘 내려받기다 - 보드 안에서 그 바이트를 어떤 꼴로도 펼치지 않는다.
+        if (ATT_DOC_EXTS.indexOf(e) >= 0) return { view: "download", href: href };
+        if (String(m.mime || "").indexOf("text/plain") === 0) {
+          var big = !(m.size <= ATT_WHOLE_MAX);
+          if ((e === "md" || e === "markdown") && !big) return { view: "md", href: href };
+          return { view: "text", href: href, tail: e === "log" || big };
+        }
+        return { view: "download", href: href };
+      case "failed":
+        return { view: "note", text: "못 올림: " + (m.name || "이름 없음") + (m.text ? " - " + m.text : ""), bad: true };
+      case "legacy":
+        return { view: "note", text: "이관 전 로컬 경로(서버에 없음): " + (m.text || "") };
+      case "url":
+        var u = safeHref(m.text);
+        if (u) return { view: "link", href: u, text: m.text };
+        return { view: "note", text: m.text || "" };
+      case "text":
+        return { view: "note", text: m.text || "" };
+    }
+    return { view: "note", text: "참조할 수 없는 첨부" + (m.name ? ": " + m.name : ""), bad: true };
+  }
+  // tailLines 는 글의 끝 n 줄이다. cut 이면(앞이 잘린 Range 응답) 첫 줄 조각을 버린다. 끝 빈 줄 하나는 줄로 안 센다.
+  function tailLines(text, n, cut) {
+    var ls = String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n");
+    if (cut && ls.length > 1) ls.shift();
+    if (ls.length && ls[ls.length - 1] === "") ls.pop();
+    return ls.slice(Math.max(0, ls.length - n)).join("\n");
+  }
+  // rangeCut 은 응답이 파일 앞에서 잘렸나다(206 이고 Content-Range 시작이 0 이 아님 - 꼴을 못 읽으면 잘린 쪽으로 본다).
+  function rangeCut(status, contentRange) {
+    if (status !== 206) return false;
+    var m = /^bytes (\d+)-/.exec(String(contentRange == null ? "" : contentRange));
+    return !m || Number(m[1]) > 0;
   }
 
   // personLabel 은 사람 칸 하나의 글이다(이름 - 없으면 로그인 - 없으면 id). 칸이 비면 빈 글이다(부르는 쪽이 「미확인」 · 「없음」을 가린다).
@@ -2618,7 +2698,9 @@ var FDPure = (function () {
            tileAddress: tileAddress, tileCount: tileCount, statsEmpty: statsEmpty, emptyFixes: emptyFixes, CHART: CHART, niceMax: niceMax, axisTicks: axisTicks,
            dayBands: dayBands, yOf: yOf, r1: r1, barPath: barPath, hbarPath: hbarPath, stackSegs: stackSegs, linePath: linePath, dayTick: dayTick, dayLabeled: dayLabeled,
            durUnit: durUnit, durText: durText, turnSeries: turnSeries, turnLine: turnLine, seriesClass: seriesClass, seriesName: seriesName,
-           chartTip: chartTip, chartTable: chartTable, staleGroups: staleGroups, tipWidth: tipWidth };
+           chartTip: chartTip, chartTable: chartTable, staleGroups: staleGroups, tipWidth: tipWidth,
+           ATT_TAIL_LINES: ATT_TAIL_LINES, ATT_TAIL_BYTES: ATT_TAIL_BYTES, ATT_WHOLE_MAX: ATT_WHOLE_MAX, attHref: attHref, sizeText: sizeText,
+           mediaLabel: mediaLabel, mediaPlan: mediaPlan, tailLines: tailLines, rangeCut: rangeCut };
 })();
 "fd:pure:end";
 
@@ -2708,6 +2790,104 @@ var FDPure = (function () {
     a.rel = "noopener noreferrer";
     a.target = "_blank";
     return a;
+  }
+  // ---- 첨부 보기: 바이트는 <img> · <video> · fetch · 내려받기 링크로만 부른다(문서로 안 띄운다 - 서버가 nosniff · sandbox CSP 를 단다) ----
+  // mediaList 는 첨부 줄 목록이다(그림은 앞 줄에 모아 썸네일로, 나머지는 적힌 순서). 글 파일은 첫 것만 열린 채 시작한다.
+  function mediaList(ms) {
+    var pics = [], rest = [], firstText = true;
+    (ms || []).forEach(function (m) {
+      var p = P.mediaPlan(m);
+      if (p.view === "image") { pics.push(picEl(p.href, P.mediaLabel(m), true)); return; }
+      var open = firstText && (p.view === "text" || p.view === "md");
+      if (open) firstText = false;
+      rest.push(mediaEl(m, p, open));
+    });
+    return el("div", "atts", [pics.length ? el("div", "att-grid", pics) : null].concat(rest));
+  }
+  // picEl 은 그림 하나다(브라우저가 축소한다 - 서버 썸네일 없음). zoom 이면 누를 때 원본 상자를 연다. 못 받으면(404 · 401) 그 자리를 글로 바꾼다.
+  function picEl(href, label, zoom) {
+    var i = el("img");
+    i.loading = "lazy";
+    i.decoding = "async";
+    i.alt = label;
+    i.title = label;
+    i.addEventListener("error", function () {
+      var gone = el("span", "bad-text att", "참조할 수 없는 첨부: " + label), at = zoom ? i.parentNode : i;
+      if (at && at.parentNode) at.parentNode.replaceChild(gone, at);
+    });
+    i.src = href;
+    if (!zoom) return i;
+    return btn("att-pic", i, function () { lightbox(href, label); });
+  }
+  function mediaEl(m, p, open) {
+    var label = P.mediaLabel(m), kind = m.kind || "파일";
+    switch (p.view) {
+      case "video": {
+        var v = el("video");
+        v.controls = true;
+        v.preload = "metadata";
+        v.playsInline = true;
+        v.src = p.href;
+        return el("figure", "att", [v, el("figcaption", "sub", label)]);
+      }
+      case "md": case "text": {
+        var d = el("details", "att"), box = el("div");
+        add(d, [el("summary", "", [label + " ", dlA(p.href)]), box]);
+        d.addEventListener("toggle", function () { if (d.open && !box.firstChild) fillText(box, p); });
+        if (open) d.open = true;
+        return d;
+      }
+      case "download": return el("div", "att", [label + " ", dlA(p.href)]);
+      case "link": return el("div", "att", [kind + ": ", extA(p.href, p.text)]);
+    }
+    return el("div", "att" + (p.bad ? " bad-text" : " sub"), kind + ": " + p.text);
+  }
+  // dlA 는 내려받기 링크다(서버가 Content-Disposition: attachment 로 낸다 - 문서로 열리지 않는다).
+  function dlA(href) {
+    var a = el("a", "", "내려받기");
+    a.href = href;
+    a.setAttribute("download", "");
+    a.rel = "noopener noreferrer";
+    return a;
+  }
+  // fillText 는 글 첨부를 읽어 채운다: tail 이면 끝 P.ATT_TAIL_BYTES 바이트만(Range - 206) 받아 끝 P.ATT_TAIL_LINES 줄, md 면 보드의
+  // 마크다운 나무(문자열을 HTML 로 안 읽는다 · 그림 문법 없음 = 원격 자원 0), 그 밖은 글 그대로.
+  function fillText(box, p) {
+    add(box, el("div", "empty", "읽는 중"));
+    var opt = { credentials: "same-origin", cache: "no-cache" };
+    if (p.tail) opt.headers = { Range: "bytes=-" + P.ATT_TAIL_BYTES };
+    fetch(p.href, opt).then(function (r) {
+      if (!r.ok) throw new Error(r.status === 404 ? "참조할 수 없는 첨부" : r.status === 401 ? "로그인이 풀렸다" : "HTTP " + r.status);
+      var cut = P.rangeCut(r.status, r.headers.get("Content-Range"));
+      return r.text().then(function (t) {
+        clear(box);
+        if (p.view === "md") { add(box, md(t)); return; }
+        if (p.tail) add(box, el("div", "sub", "끝 " + P.ATT_TAIL_LINES + "줄"));
+        add(box, el("pre", "", p.tail ? P.tailLines(t, P.ATT_TAIL_LINES, cut) : t));
+      });
+    }).catch(function (e) {
+      clear(box);
+      add(box, el("div", "bad-text", "못 읽음: " + e.message));
+    });
+  }
+  // lightbox 는 그림 원본 상자다(dialog 하나를 다시 쓴다). 새 탭은 같은 첨부 주소다(sandbox CSP - 그 탭에서 스크립트가 안 돈다).
+  var lbox = null;
+  function lightbox(href, label) {
+    if (!lbox) {
+      lbox = el("dialog", "lightbox");
+      document.body.appendChild(lbox);
+      lbox.addEventListener("click", function (e) { if (e.target === lbox) lbox.close(); });
+    }
+    var big = el("img");
+    big.alt = label;
+    big.src = href;
+    var tab = el("a", "btn", "새 탭에서 열기");
+    tab.href = href;
+    tab.target = "_blank";
+    tab.rel = "noopener noreferrer";
+    clear(lbox);
+    add(lbox, [big, el("div", "wbar", [tab, btn("", "닫기", function () { lbox.close(); })])]);
+    lbox.showModal();
   }
   // frameEl 은 미리보기 틀이다 - 문서에서 틀을 짓는 자리는 이것 하나이고, 부르는 자리는 drawPreview 의 [여기서 열기] click 처리기 하나다(시험이
   // 잰다). sandbox 는 상단 이동 · 같은 출처 탈출 · 팝업을 안 준다(보드를 밀어내지 못하고, 틀 안 화면이 새 창을 띄우지 못한다), allow 는 스레드
@@ -2810,6 +2990,9 @@ var FDPure = (function () {
     var head = structChips(c);
     if (head) add(b, head);
     if (c.summary) add(b, el("div", "sum", c.summary));
+    if (c.thumbs && c.thumbs.length) { // 서버가 이 카드의 참조를 확인한 그림만 앞 3장(service.kanbanThumbs) - 보이는 카드만 받는다(lazy)
+      add(b, el("div", "thumbs", c.thumbs.map(function (m) { return picEl(P.attHref(m.sha), P.mediaLabel(m), false); })));
+    }
     add(b, peopleRow(c));
     if (c.people.worker) add(b, workerRow(c, now));
     if (c.owner_state === "todo" && c.owner && c.owner.length) {
@@ -4056,11 +4239,8 @@ var FDPure = (function () {
         return el("li", "", h ? extA(h, x.sha) : x.sha);
       }))));
     }
-    var att = el("div", "chips");
-    if (c.images && c.images.length) add(att, chip("그림 " + c.images.length));
-    if (c.videos && c.videos.length) add(att, chip("영상 " + c.videos.length));
-    if (c.files && c.files.length) add(att, chip("파일 " + c.files.length));
-    if (att.firstChild) add(body, section("첨부 (수만 - 보기는 뒤 판)", att));
+    if (v.media && v.media.length) add(body, section("첨부 (" + v.media.length + ")", mediaList(v.media)));
+    else if (!v.media && failed(v, "attachments")) add(body, section("첨부", el("div", "bad-text", "첨부 참조를 못 읽어 보기를 못 그린다 - 아래 못 읽은 축을 보라.")));
 
     var js = el("div");
     if (!v.judgments.length) add(js, el("div", "empty", "판단이 없다."));
@@ -4070,7 +4250,8 @@ var FDPure = (function () {
         el("div", "jt", j.Title || "(제목 없음)"),
         el("div", "sub", [el("span", "", j.Kind), el("span", "", fmtAt(j.At)), el("span", "", ["쓴 사람 ", author]),
           el("span", "", "표면 " + (j.via || "모름")), j.act ? chip("보드 " + j.act, "turn") : null]),
-        j.Body ? md(j.Body) : null
+        j.Body ? md(j.Body) : null,
+        j.media && j.media.length ? mediaList(j.media) : null
       ]));
       je.setAttribute("data-jid", j.ID);
     });

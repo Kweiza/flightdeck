@@ -12,8 +12,8 @@ import (
 // 줄 꼴(설계 「줄 문법」): 바꾼 줄은 `<머리>: att:sha256:<hex> <이름>` 이거나 `<머리>: (못 올림: <이름>, <사유>)` 다. 이름은 적힌 값의 밑이름
 // (`/` · `\` 둘 다 구분자)만 싣고, 사유는 아래 고정 표에서만 온다 - 로컬 경로 · 디렉토리 · 서버 글이 본문에 안 나간다.
 
-// FailPrefix 는 못 올림 값의 머리다.
-const FailPrefix = "(못 올림:"
+// FailPrefix 는 못 올림 값의 머리다(정본은 board.FailedPrefix - 보드가 같은 글로 가른다).
+const FailPrefix = board.FailedPrefix
 
 // 사유 표. 본문에 실리는 글은 이것뿐이다(상한 사유만 종류 · 숫자가 붙는다).
 const (
@@ -171,18 +171,8 @@ func isURL(v string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// unquote 는 앞뒤가 짝 맞는 따옴표(" ' `) 하나를 벗긴다.
-func unquote(v string) string {
-	if len(v) >= 2 {
-		switch q := v[0]; q {
-		case '"', '\'', '`':
-			if v[len(v)-1] == q {
-				return v[1 : len(v)-1]
-			}
-		}
-	}
-	return v
-}
+// unquote 는 앞뒤가 짝 맞는 따옴표 하나를 벗긴다(board.Unquote - 보드의 갈래와 한 규칙).
+func unquote(v string) string { return board.Unquote(v) }
 
 // expandPath 는 값을 경로로 편다: 따옴표 벗김 → `~/` 를 home 으로. 절대 경로(`/` 시작)가 아니면 ok=false.
 func expandPath(v, home string) (string, bool) {

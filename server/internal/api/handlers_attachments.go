@@ -318,3 +318,20 @@ func AttachmentHeaders(sha, contentType string, inline bool) map[string]string {
 		"ETag":                         `"sha256-` + sha + `"`,
 	}
 }
+
+// handleLegacyItems 는 GET /api/v1/attachments/legacy/items?project= 다: 그 프로젝트의 열린 · 선점된 항목 가운데 본문에 이관 전 로컬 경로
+// 줄이 남은 것과 본문 · 본문 해시(fd attach --backfill 의 대상과 조건부 개정의 기대값). 읽기다. 마디 둘이라 HEAD /api/v1/attachments/{sha}
+// (마디 하나)와 겹치지 않는다. 이 라우트와 조건부 개정(expected_body_sha256)은 같은 판에 들어왔다 - 클라이언트는 이것이 404 면 덮을 수 있는
+// 옛 서버로 보고 쓰지 않는다.
+func (s *server) handleLegacyItems(w http.ResponseWriter, r *http.Request) {
+	project, ok := s.requireQuery(w, r, "project", "어느 프로젝트의 항목인지 없이는 좌표가 없다.")
+	if !ok {
+		return
+	}
+	res, err := s.svc.LegacyAttachmentItems(r.Context(), project)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, res)
+}

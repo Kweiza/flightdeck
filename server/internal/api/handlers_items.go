@@ -679,6 +679,11 @@ type amendRequest struct {
 	Body      *string   `json:"body" nul:"text"`
 	Paths     *[]string `json:"paths"`
 	Reason    string    `json:"reason" nul:"text"`
+	// ExpectedBodySHA256 · ExpectedOpen 은 조건부 개정이다: 지금 본문의 sha256(hex) · 열림이 다르면 409 이고 쓰기 0 이다. 비었으면 옛 동작이다.
+	// ★ 옛 서버는 이 칸을 모른 채 버리고 덮는다 - 그래서 이 칸을 쓰는 쪽(fd attach --backfill)은 같은 판에만 있는 읽기
+	//   (GET /api/v1/attachments/legacy/items)가 404 면 쓰기 전에 멈춘다.
+	ExpectedBodySHA256 string `json:"expected_body_sha256,omitempty"`
+	ExpectedOpen       bool   `json:"expected_open,omitempty"`
 }
 
 func (s *server) handleAmendItem(w http.ResponseWriter, r *http.Request) {
@@ -691,7 +696,8 @@ func (s *server) handleAmendItem(w http.ResponseWriter, r *http.Request) {
 		Project: req.Project, SessionID: req.SessionID,
 		ItemID: r.PathValue("id"),
 		Title:  req.Title, Body: req.Body, Paths: req.Paths,
-		Reason: req.Reason,
+		Reason:           req.Reason,
+		ExpectBodySHA256: req.ExpectedBodySHA256, ExpectOpen: req.ExpectedOpen,
 	})
 	if err != nil {
 		s.fail(w, r, err)

@@ -2480,6 +2480,53 @@ test("P16 대시보드 사건 읽기는 마지막 읽기에서 30 초 뒤(300 ms
   assert.deepEqual(h.pending(), [300, 60000]);
 });
 
+// ---- 첨부 보기 ----
+test("mediaPlan 은 서버가 참조를 확인한 att 줄만 바이트를 부르고, 형식마다 그림 · 영상 · md · 글(끝 줄) · 내려받기로 가른다", () => {
+  const sha = "a".repeat(64), att = (o) => J(P.mediaPlan(Object.assign({ kind: "파일", state: "att", sha }, o)));
+  assert.deepEqual(att({ kind: "그림", class: "image", mime: "image/png" }), { view: "image", href: "att/" + sha });
+  assert.deepEqual(att({ kind: "영상", class: "video", mime: "video/mp4" }), { view: "video", href: "att/" + sha });
+  assert.deepEqual(att({ class: "file", mime: "text/plain; charset=utf-8", name: "a.md", size: 10 }), { view: "md", href: "att/" + sha });
+  assert.deepEqual(att({ class: "file", mime: "text/plain; charset=utf-8", name: "a.MARKDOWN", size: P.ATT_WHOLE_MAX }), { view: "md", href: "att/" + sha });
+  // 1 MiB 를 넘는 md 는 렌더하지 않고 끝 줄만, .log 는 늘 끝 줄, 작은 글은 전체.
+  assert.deepEqual(att({ class: "file", mime: "text/plain; charset=utf-8", name: "a.md", size: P.ATT_WHOLE_MAX + 1 }), { view: "text", href: "att/" + sha, tail: true });
+  assert.deepEqual(att({ class: "file", mime: "text/plain; charset=utf-8", name: "run.log", size: 5 }), { view: "text", href: "att/" + sha, tail: true });
+  assert.deepEqual(att({ class: "file", mime: "text/plain; charset=utf-8", name: "a.json", size: 5 }), { view: "text", href: "att/" + sha, tail: false });
+  // SVG · HTML · PDF · 이진은 내려받기만(서버도 octet-stream + attachment 로 낸다).
+  for (const mime of ["text/xml; charset=utf-8", "text/html; charset=utf-8", "application/pdf", "application/octet-stream", "image/svg+xml"]) {
+    assert.deepEqual(att({ class: "file", mime, name: "x.bin", size: 5 }), { view: "download", href: "att/" + sha }, mime);
+  }
+  // 서버가 text/plain 으로 잰 svg · html 도 이름이 문서 꼴이면 펼치지 않고 내려받기다.
+  for (const name of ["evil.svg", "page.HTML", "a.htm", "feed.xml"]) {
+    assert.deepEqual(att({ class: "file", mime: "text/plain; charset=utf-8", name, size: 5 }), { view: "download", href: "att/" + sha }, name);
+  }
+  // 참조 없음 · 깨진 sha · 모르는 갈래는 바이트를 안 부른다.
+  assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "unreferenced", sha, name: "x.png" })), { view: "note", text: "참조할 수 없는 첨부: x.png", bad: true });
+  assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "att", sha: "../x", class: "image" })), { view: "note", text: "참조할 수 없는 첨부", bad: true });
+  assert.deepEqual(J(P.mediaPlan({ kind: "영상", state: "failed", name: "녹화.mov", text: "허용 폴더 밖" })), { view: "note", text: "못 올림: 녹화.mov - 허용 폴더 밖", bad: true });
+  assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "legacy", text: "/tmp/a.png" })), { view: "note", text: "이관 전 로컬 경로(서버에 없음): /tmp/a.png" });
+  assert.deepEqual(J(P.mediaPlan({ kind: "파일", state: "url", text: "https://a.example/x" })), { view: "link", href: "https://a.example/x", text: "https://a.example/x" });
+  assert.deepEqual(J(P.mediaPlan({ kind: "파일", state: "url", text: "javascript:alert(1)" })), { view: "note", text: "javascript:alert(1)" });
+  assert.equal(P.attHref("A".repeat(64)), "");
+  assert.equal(P.mediaLabel({ kind: "그림", name: "a.png", size: 2048 }), "그림 a.png (2 KiB)");
+});
+
+test("tailLines · rangeCut 은 끝 Range 응답의 잘린 첫 줄을 버리고 끝 n 줄을 낸다", () => {
+  const lines = Array.from({ length: 450 }, (_, i) => "줄" + i);
+  const tail = P.tailLines("잘린조각\n" + lines.join("\n") + "\n", 200, true).split("\n");
+  assert.equal(tail.length, 200);
+  assert.equal(tail[0], "줄250");
+  assert.equal(tail[199], "줄449");
+  assert.equal(P.tailLines("a\r\nb\r\nc", 2, false), "b\nc");
+  // 줄이 n 보다 적어도 잘린 응답의 첫 조각은 버리고, 안 잘린 응답은 첫 줄을 둔다.
+  assert.equal(P.tailLines("조각\na\nb\n", 200, true), "a\nb");
+  assert.equal(P.tailLines("첫\na\nb\n", 200, false), "첫\na\nb");
+  assert.equal(P.tailLines("한 줄", 200, false), "한 줄");
+  assert.equal(P.rangeCut(206, "bytes 1000-2000/2001"), true);
+  assert.equal(P.rangeCut(206, "bytes 0-99/100"), false);
+  assert.equal(P.rangeCut(206, null), true);
+  assert.equal(P.rangeCut(200, "bytes 5-9/10"), false);
+});
+
 (async () => {
   for (const [name, f] of tests) {
     try {
