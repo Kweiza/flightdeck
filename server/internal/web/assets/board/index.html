@@ -384,9 +384,17 @@ main.tlv .panel .cardline { display: block; width: 100%; }
 .group-title.lvl1 { margin-left: var(--sp-3); }
 main.progress { padding: var(--sp-1) var(--edge-x) var(--sp-10); max-width: 1100px; }
 main.progress[hidden] { display: none; }
-main.progress h2 { font-size: var(--fs-th); margin: var(--sp-5) 0 var(--sp-2); border-bottom: 1px solid var(--line); padding-bottom: 3px; }
-main.progress h3 { font-size: var(--fs-th); margin: var(--sp-3) 0 var(--sp-1); color: var(--ink-2); }
 main.progress input[type="search"] { width: 100%; max-width: 420px; box-sizing: border-box; }
+/* 운영 화면(진행 · 결정 기록)의 판: 내 차례 아래 판(.gpanel)과 같은 머리(이름 · 수), 줄은 판 안의 평평한 행(선 하나로 가른다) */
+main.progress > .gpanel, main.decisions > .gpanel { margin-top: var(--sp-4); }
+.gpanel .prow { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; margin: 0; padding: var(--sp-3) var(--sp-5); }
+.gpanel .prow:last-child { border-bottom: 0; }
+.gpanel > .empty, .gpanel > .note, .gpanel > .pbar, #dlist > .empty { padding: var(--sp-3) var(--sp-5); margin: 0; }
+.gpanel > .group-title { padding: var(--sp-3) var(--sp-5) 0; margin: 0; }
+.gpanel .prow .slot { height: 26px; min-width: 64px; font-size: var(--fs-th); }
+.gpanel .prow details > summary { cursor: pointer; color: var(--ink-2); font-size: var(--fs-sub); margin-top: var(--sp-1); }
+main.progress .note { font-size: var(--fs-sub); color: var(--ink-2); overflow-wrap: anywhere; }
+.ophealth { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); padding: var(--sp-3) 0 0; font-size: var(--fs-sub); color: var(--ink-2); }
 .prow { border: 1px solid var(--line); border-radius: 8px; background: var(--raise); padding: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0; }
 .prow .line { display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); align-items: baseline; font-size: var(--fs-sub); }
 .prow .line .who { font-weight: 600; overflow-wrap: anywhere; }
@@ -410,11 +418,13 @@ main.progress input[type="search"] { width: 100%; max-width: 420px; box-sizing: 
 /* 결정 화면(?page=decisions) - 거르기 칸은 문서의 고정 요소다(다시 그려도 치던 글 · 커서가 남는다), 목록만 다시 그린다 */
 main.decisions { padding: var(--sp-1) var(--edge-x) var(--sp-10); max-width: 1100px; }
 main.decisions[hidden] { display: none; }
-.dfilters { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin: var(--sp-3) 0 var(--sp-2); }
-.dfilters input[type="search"] { flex: 1 1 260px; min-width: 0; }
-.dfilters #dcard { width: 11em; }
-.dfilters label { font-size: var(--fs-sub); color: var(--ink-2); display: inline-flex; gap: var(--sp-1); align-items: center; }
-#dsummary { margin: var(--sp-1) 0; }
+.dfilters { position: relative; display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); align-items: center; margin: var(--sp-3) 0 var(--sp-2); }
+.dfilters input[type="search"] { flex: 0 1 420px; min-width: 0; }
+/* 결정 「거르기」 메뉴: 칸 이름 · 칸 두 칸 격자(label 은 상자 없이 격자에 풀린다), 맨 아래 거르기 지우기 */
+#dfilter-panel { left: 0; right: auto; display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: var(--sp-2) var(--sp-3);
+                 min-width: 320px; font-size: var(--fs-sub); color: var(--ink-2); }
+#dfilter-panel > label { display: contents; }
+#dfilter-panel > button { grid-column: 1 / -1; }
 /* 갈래 관리 화면(?page=subprojects) - 줄은 진행 화면의 .prow, 편집 칸은 .confirm. 범위 · 경로는 줄바꿈한다 */
 main.subs { padding: var(--sp-1) var(--edge-x) var(--sp-10); max-width: 1100px; }
 main.subs[hidden] { display: none; }
@@ -472,9 +482,8 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   .lower { grid-template-columns: minmax(0, 1fr); }
   #detail { width: 100%; border-left: 0; }
   .chip { white-space: normal; overflow-wrap: anywhere; }
-  .dfilters #dcard, .dfilters select { flex: 1 1 40%; min-width: 0; }
-  .dfilters label { flex: 1 1 40%; }
-  .dfilters label input { flex: 1; min-width: 0; }
+  .dfilters input[type="search"] { flex: 1 1 0; }
+  #dfilter-panel input, #dfilter-panel select { min-height: 44px; }
   main.subs .wbar > button { flex: 1 1 auto; }
 }
 @media (max-width: 640px) {
@@ -521,7 +530,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   .trow .go button { height: 44px; flex: 1; }
   .mini { grid-template-columns: 84px minmax(0, 1fr) auto; column-gap: var(--sp-3); padding: var(--sp-1) var(--sp-4); }
   .mpanel { left: var(--sp-2); right: var(--sp-2); max-width: none; }
-  #view-menu .mpanel, #filter-menu .mpanel, #table-menu .mpanel { left: 0; right: 0; min-width: 0; }
+  #view-menu .mpanel, #filter-menu .mpanel, #table-menu .mpanel, #dfilter-panel { left: 0; right: 0; min-width: 0; }
   #tablebar { min-width: 0; }
   #tablebar select, #tdir { min-height: 44px; }
   #tcols { display: none; } /* 폰의 표는 칸반 카드 목록이다(narrowEl) - 고를 열이 없다 */
@@ -639,17 +648,21 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
     <button id="more-done" class="more" type="button" hidden>더 보기 30장</button></section>
 </main>
 <main id="progress" class="progress" hidden aria-label="진행"></main>
-<main id="decisions" class="decisions" hidden aria-label="결정">
+<main id="decisions" class="decisions" hidden aria-label="결정 기록">
   <div class="dfilters" role="search">
     <input id="dq" type="search" placeholder="결정 찾기 - 제목 · 본문(낱말을 모두 품는 것)" aria-label="결정 찾기">
-    <input id="dcard" type="text" placeholder="카드 id" aria-label="걸린 카드 id 로 거르기">
-    <select id="dauthor" aria-label="쓴 사람으로 거르기"><option value="">쓴 사람 전부</option></select>
-    <label>시작 <input id="dfrom" type="date"></label>
-    <label>끝 <input id="dto" type="date"></label>
-    <button id="dclear" type="button">거르기 지우기</button>
+    <details id="dfilter-menu" class="menu">
+      <summary>거르기<span id="dfilter-n"></span></summary>
+      <div id="dfilter-panel" class="mpanel" aria-label="결정 거르기">
+        <label>카드 <input id="dcard" type="text" placeholder="카드 id" aria-label="걸린 카드 id 로 거르기"></label>
+        <label>쓴 사람 <select id="dauthor" aria-label="쓴 사람으로 거르기"><option value="">쓴 사람 전부</option></select></label>
+        <label>시작 <input id="dfrom" type="date"></label>
+        <label>끝 <input id="dto" type="date"></label>
+        <button id="dclear" type="button">거르기 지우기</button>
+      </div>
+    </details>
   </div>
-  <div id="dsummary" class="sub"></div>
-  <div id="dlist"></div>
+  <section class="gpanel"><h3>결정 <span id="dsummary" class="n"></span></h3><div id="dlist"></div></section>
   <div class="wbar"><button id="dprev" type="button" disabled>앞 쪽</button><button id="dnext" type="button" disabled>다음 쪽</button><span id="dcap" class="hint" hidden></span></div>
 </main>
 <main id="subs" class="subs" hidden aria-label="갈래"></main>
@@ -2146,6 +2159,8 @@ var FDPure = (function () {
     if (f.to) out.push(["dto", f.to]);
     return out;
   }
+  // decisionFolded 는 결정 기록 「거르기」 메뉴에 접힌 켜진 거르기 수다(카드 · 쓴 사람 · 시작 · 끝 - 검색 칸은 밖에 보인다).
+  function decisionFolded(f) { return decisionParams(f).filter(function (p) { return p[0] !== "dq"; }).length; }
   // decisionCheck 는 보내기 전에 사람에게 먼저 말할 거르기 오류다(없으면 빈 글). 판정은 서버가 다시 한다(400 bad_period).
   function decisionCheck(f) {
     if (f.from && !dayAt(f.from)) return "시작 날짜를 읽을 수 없다.";
@@ -2895,6 +2910,74 @@ var FDPure = (function () {
   }
   // kindText 는 판단 종류의 한국어 이름이다(점 칩 · 상세의 판단 머리). 모르는 종류는 그 이름 그대로, 비면 「판단」.
   function kindText(k) { return JUDGMENT_SHORT[k] || k || "판단"; }
+  // judgmentSlot 은 운영 화면 판단 줄의 상태 칸 {t, cls} 다(글은 kindText): 막힘 · 기각은 빨강(stop), 물음은 호박(사람이 답할 것), 그 밖(넘김 ·
+  // 결정 …)은 보조 글(read).
+  function judgmentSlot(k) {
+    return { t: kindText(k), cls: k === "blocked" || k === "rejected" ? "stop" : k === "ask" ? "" : "read" };
+  }
+  // judgmentView 는 판단 한 줄의 그릴 값이다(결정 기록 · 진행 화면의 판단 목록 · 막힘 · 물음이 같이 쓴다). 줄에는 제목 · 쓴 사람 · 정정됨만 둔다 -
+  // 쓴 사람은 응답에 그 칸이 있을 때만(막힘 · 물음은 판단 원형이라 칸이 없다 - 빈 글), 칸이 null 이면 「계정 없음」. 표면 · 세션 · 판단 id · 정정한
+  // 판단 id(내부 값)는 「자세히」 안의 more 다 - 표면을 모르면 「미확인」.
+  function judgmentView(r) {
+    var more = [];
+    if ("via" in r) more.push("표면 " + (r.via || UNKNOWN));
+    if (r.SessionID) more.push("세션 " + r.SessionID);
+    more.push("판단 " + r.ID);
+    if (r.superseded_by) more.push("정정한 판단 " + r.superseded_by);
+    return { title: r.Title || "(제목 없음)", who: "author" in r ? (r.author ? personLabel(r.author) : "계정 없음") : "",
+             fixed: !!r.superseded_by, more: more, clipped: !!r.clipped };
+  }
+  // linkedCards 는 판단이 건 카드 줄이다({id, title, project, here} - 결정 기록 응답의 cards 와 같은 꼴): 응답에 cards 가 있으면 그것(서버가 제목을
+  // 찾으려다 못 찾았으면 「미확인」), 없으면 링크(Links)의 카드 대상을 편다 - 대상 프로젝트가 다르면 here=false(누르지 않는다), 제목은 titles(이
+  // 프로젝트 카드 id → 제목 - 진행 한 장이 우연히 아는 것)에서, 모르면 빈 글(id 만 그린다 - 찾아본 적이 없으니 미확인이라 하지 않는다).
+  function linkedCards(r, project, titles) {
+    if (r.cards) return r.cards.map(function (c) { return { id: c.id, title: c.title || UNKNOWN, project: c.project, here: c.here }; });
+    return (r.Links || []).filter(function (l) { return l.TargetKind === "item"; }).map(function (l) {
+      var p = l.TargetProject || project, here = p === project;
+      return { id: l.TargetID, title: here && titles[l.TargetID] || "", project: p, here: here };
+    });
+  }
+  // progressTitles 는 진행 한 장이 아는 카드 제목(id → 제목)이다: 선점 · 세션의 선점 · 띄운 작업자 카드(사슬 전부). 막힘 · 물음 줄이 건 카드를 id
+  // 대신 제목으로 그린다.
+  function progressTitles(v) {
+    var t = {};
+    var put = function (id, title) { if (id && title) t[id] = title; };
+    var workers = function (ws) { (ws || []).forEach(function (w) { put(w.card.id, w.card.title); workers(w.workers); }); };
+    (v.claims || []).forEach(function (c) { put(c.item, c.title); });
+    (v.people || []).forEach(function (g) {
+      g.sessions.forEach(function (s) { (s.claimed || []).forEach(function (c) { put(c.id, c.title); }); workers(s.workers); });
+    });
+    return t;
+  }
+  // stopRows 는 진행 화면 맨 위 「막힘 · 물음」 판이다: rows(막힘 먼저 - {kind, j}) · unread(못 읽은 축의 이름 - 0 으로 접지 않는다).
+  function stopRows(v) {
+    var out = { rows: [], unread: [] };
+    [["blocked", v.blocked], ["ask", v.asks]].forEach(function (k) {
+      if (k[1] == null) { out.unread.push(kindText(k[0])); return; }
+      k[1].forEach(function (j) { out.rows.push({ kind: k[0], j: j }); });
+    });
+    return out;
+  }
+  // opsShown 은 운영 화면 곁 절(발자국 · 쥐어진 자원 · 탈락 사유 · 잡 · 스냅숏)을 어떻게 그릴지다: 못 읽었으면(null) "unread"(못 읽었다 한 줄),
+  // 0 · 빈 목록이면 "skip"(절째 안 그린다 - 빈 지표와 그 해명을 늘어놓지 않는다), 있으면 "show". x 는 목록이나 수다.
+  function opsShown(x) {
+    if (x == null) return "unread";
+    return (typeof x === "number" ? x : x.length) ? "show" : "skip";
+  }
+  // healthParts 는 진행 화면 머리 한 줄(API · DB · 디스크)의 조각 {t, cls} 다. 디스크를 못 쟀으면 해명 꼬리 없이 「디스크 미확인」(빨강 - 0% 가
+  // 아니다), 잰 값은 서버 글 그대로(여유 % · 넘은 문턱).
+  function healthParts(hz) {
+    return [{ t: "API " + (hz.api_version || UNKNOWN), cls: "" },
+      hz.db_ok ? { t: "DB 정상", cls: "" } : { t: "DB 실패: " + (hz.db_error || UNKNOWN), cls: "bad-text" },
+      hz.disk.level === "unknown" ? { t: "디스크 " + UNKNOWN, cls: "lvl-unknown" } : { t: hz.disk.text, cls: "lvl-" + hz.disk.level }];
+  }
+  // outsideSessionsLine 은 창 밖 세션 수 한 줄이다(「창 120분 밖 세션 3개 · 가장 오래된 신호 2일 전」 - n 수 · sec 창 길이(초) · oldest 가장 오래된
+  // 신호). 0 이면 빈 글 - 안 그린다. 틀은 리터럴 통째(N · W)다.
+  function outsideSessionsLine(n, sec, oldest, now) {
+    if (!n) return "";
+    return nOf(n === 1 ? "창 W 밖 세션 1개" : "창 W 밖 세션 N개", n).replace("W", Math.round(sec / 60) + UNIT.m) +
+      (oldest ? nOf(" · 가장 오래된 신호 N", ago(oldest, now)) : "");
+  }
   function endKindText(k) { return END_KINDS[k] || k || ""; }
   // sessionName 은 세션 칸 f(없으면 id 만)의 이름이다: 붙인 이름이 있으면 그것, 없으면 id.
   function sessionName(f, id) { return (f && f.label) || id; }
@@ -3360,7 +3443,9 @@ var FDPure = (function () {
            observeText: observeText, signalText: signalText, closeDeclText: closeDeclText,
            PREVIEW_WHY: PREVIEW_WHY, previewPlan: previewPlan, previewNotes: previewNotes, previewHint: previewHint,
            previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt,
-           decisionFilter: decisionFilter, decisionParams: decisionParams, decisionCheck: decisionCheck, decisionURL: decisionURL,
+           decisionFilter: decisionFilter, decisionParams: decisionParams, decisionFolded: decisionFolded, decisionCheck: decisionCheck,
+           judgmentSlot: judgmentSlot, judgmentView: judgmentView, linkedCards: linkedCards, progressTitles: progressTitles, stopRows: stopRows,
+           opsShown: opsShown, healthParts: healthParts, outsideSessionsLine: outsideSessionsLine, decisionURL: decisionURL,
            decisionPager: decisionPager, DECISION_CAPPED: DECISION_CAPPED, decisionPageText: decisionPageText, authorChoices: authorChoices,
            decisionCount: decisionCount, scopeLines: scopeLines, subTarget: subTarget, subBody: subBody, subFormStale: subFormStale,
            subFill: subFill, subRows: subRows, memberRows: memberRows, looseDrift: looseDrift, subsSummary: subsSummary, scopeText: scopeText,
@@ -4497,7 +4582,7 @@ var FDPure = (function () {
       .concat(signalEls(f, now)));
     P.observeText(f).forEach(function (o) { add(line, el("span", o.bad ? "bad-text" : "", o.t)); });
     var out = [line];
-    if (f.note) out.push(el("div", "note", "최근 판단(" + f.note.kind + " · " + P.ago(f.note.at, now) + "): " + f.note.title));
+    if (f.note) out.push(el("div", "note", "최근 판단(" + P.kindText(f.note.kind) + " · " + P.ago(f.note.at, now) + "): " + f.note.title));
     return out;
   }
   // coordBox 는 조정 세션 줄 하나다: 사다리 첫 칸의 글(P.ladderText - from 은 읽기 시작한 칸)과 그 칸의 세션들(세션 줄 · 띄운 자리 · 계정).
@@ -4549,7 +4634,7 @@ var FDPure = (function () {
   // jqBox 는 판단 검색 칸 하나다 - 다시 그려도 같은 칸을 붙인다(치던 글 · 커서가 갱신에 안 날아가게).
   var jqBox = el("input");
   jqBox.type = "search";
-  jqBox.placeholder = "판단 검색 - 비우면 최근 handoff · decision";
+  jqBox.placeholder = "판단 검색 - 비우면 최근 넘김 · 결정";
   jqBox.setAttribute("aria-label", "판단 검색");
   jqBox.addEventListener("change", function () { if (S.jq !== jqBox.value) { S.jq = jqBox.value; loadJudgments(); } });
   jqBox.addEventListener("keydown", function (e) { if (e.key === "Enter") { S.jq = jqBox.value; loadJudgments(); } });
@@ -4597,45 +4682,54 @@ var FDPure = (function () {
     drawProgress();
     focusBack(mark);
   }
+  // drawProgress 는 진행 화면이다 - 출발표 판(.gpanel: 머리 이름 · 수, 줄은 판 안의 평평한 행). 맨 위는 머리 한 줄(API · DB · 디스크)과 「막힘 · 물음」
+  // 판, 그 아래 조정 세션 · 진행 현황 · 선점 · 회수 · 레인 · 판단 · 기록. 곁 절(탈락 사유 · 잡 · 스냅숏 · 발자국 · 쥐어진 자원)은 P.opsShown -
+  // 비었으면 절째 안 그리고, 못 읽었으면 「못 읽었다」 한 줄이다.
   function drawProgress() {
     var v = S.progress, box = clear($("progress"));
     S.placed = {};
     if (!v) { add(box, S.missing ? el("div", "empty bad-text", missingText(S.missing)) : emptyLine("읽는 중...")); return; }
-    var now = v.at;
+    var now = v.at, project = v.project, titles = P.progressTitles(v), st = P.stopRows(v);
+    var jrow = function (j, kind, body) { return judgmentRowEl(project, j, { slot: P.judgmentSlot(kind), now: now, titles: titles, body: body }); };
 
-    add(box, h2("조정 세션"));
-    add(box, coordBox(v.coordinator, 3, "", v.project, now, "조정 세션 줄", false));
+    add(box, el("div", "ophealth", P.healthParts(v.health).map(function (p) { return el("span", p.cls, p.t); })));
+    add(box, panelEl("막힘 · 물음", st.rows.length, st.unread.map(unread).concat(
+      st.rows.length || st.unread.length ? [] : [emptyLine("막힘 · 물음 판단이 없다.")],
+      st.rows.map(function (x) { return jrow(x.j, x.kind, true); }))));
 
-    add(box, h2("진행 현황"));
-    if (!v.people.length) add(box, emptyLine("창 안 세션 · 선점 · 띄운 작업자가 없다."));
+    add(box, panelEl("조정 세션", null, coordBox(v.coordinator, 3, "", project, now, "조정 세션 줄", false)));
+
+    var people = [];
+    if (!v.people.length) people.push(emptyLine("창 안 세션 · 선점 · 띄운 작업자가 없다."));
     v.people.forEach(function (g) {
-      add(box, el("h3", "", g.account ? P.personLabel(g.account) : "계정 미확인"));
+      people.push(el("div", "group-title", g.account ? P.personLabel(g.account) : "계정 미확인"));
       g.sessions.forEach(function (ss) {
         var row = el("div", "prow", sessLine(ss, now)), kids = el("div", "kids");
-        ss.claimed.forEach(function (c) { add(kids, cardLine(v.project, c.id, c.title, [" · 선점 " + ageOf(c.since, now, P.UNKNOWN)])); });
-        add(kids, workerEls(v.project, ss.workers, now));
+        ss.claimed.forEach(function (c) { add(kids, cardLine(project, c.id, c.title, [" · 선점 " + ageOf(c.since, now, P.UNKNOWN)])); });
+        add(kids, workerEls(project, ss.workers, now));
         if (kids.firstChild) add(row, kids);
-        add(box, row);
+        people.push(row);
       });
     });
-    add(box, el("div", "note", "창 " + Math.round(v.window_sec / 60) + P.UNIT.m + " 밖 세션 " + v.out_of_window + "개" +
-      (v.oldest_outside ? "(가장 오래된 신호 " + P.ago(v.oldest_outside, now) + ")" : "") + " - 창은 표시 구간이지 생존 판정이 아니다."));
+    var foot = P.opsShown(v.footless);
+    if (foot === "unread") people.push(unread("발자국"));
+    else if (foot === "show") people.push(el("div", "prow", el("div", "line", [el("span", "who", "발자국 없는 세션"), el("span", "mono", v.footless.join(", "))])));
+    var out = P.outsideSessionsLine(v.out_of_window, v.window_sec, v.oldest_outside, now);
+    if (out) people.push(el("div", "note", out));
+    add(box, panelEl("진행 현황", null, people));
 
-    add(box, h2("선점 · 회수 (" + v.claims.length + ")"));
-    if (!v.claims.length) add(box, emptyLine("살아 있는 선점이 없다."));
-    v.claims.forEach(function (c) {
+    add(box, panelEl("선점 · 회수", v.claims.length, v.claims.length ? v.claims.map(function (c) {
       var decl = P.closeDeclText(c.close_declared, now);
-      add(box, el("div", "prow", [cardLine(v.project, c.item, c.title),
+      return el("div", "prow", [cardLine(project, c.item, c.title),
         el("div", "line", [el("span", "mono", sessName(c.session)), stateChip(c.session), el("span", "", "선점 " + P.ago(c.since, now))]
           .concat(signalEls(c.session, now), P.observeText(c.session).map(function (o) { return el("span", o.bad ? "bad-text" : "", o.t); }))),
         decl ? el("div", "warn", decl) : null,
-        recoverEl(P.claimTarget(v.project, c), "회수")]));
-    });
+        recoverEl(P.claimTarget(project, c), "회수")]);
+    }) : emptyLine("살아 있는 선점이 없다.")));
 
-    add(box, h2("레인"));
-    var lanes = P.laneRows(v.lane);
-    if (lanes === null) add(box, unread("레인"));
-    else if (!lanes.length) add(box, emptyLine("레인에 줄이 없다."));
+    var lane = [], lanes = P.laneRows(v.lane), held = P.opsShown(v.held);
+    if (lanes === null) lane.push(unread("레인"));
+    else if (!lanes.length) lane.push(emptyLine("레인에 줄이 없다."));
     (lanes || []).forEach(function (r) {
       var row = el("div", "prow", el("div", "line", [el("span", "who mono", r.resource),
         r.holder ? el("span", "", "점유 " + r.holder.session_id + " · " + P.ago(r.holder.acquired_at, now)) : el("span", "", "점유 없음")]));
@@ -4644,84 +4738,85 @@ var FDPure = (function () {
       r.rows.forEach(function (e) {
         add(kids, el("div", "", [el("div", "line", [el("span", "", "#" + e.pos), el("span", "mono", "줄 행 " + e.row_id + " · " + e.session_id),
           el("span", "", e.holding ? "점유 중" : "대기 " + P.ago(e.enqueued_at, now)), el("span", "", "신호 " + ageOf(e.last_signal_at, now, "없음"))]),
-          recoverEl(P.laneTarget(v.project, e), "줄 회수")]));
+          recoverEl(P.laneTarget(project, e), "줄 회수")]));
       });
       if (kids.firstChild) add(row, kids);
-      add(box, row);
+      lane.push(row);
     });
-    if (v.held === null) add(box, unread("쥐어진 자원"));
-    else if (v.held.length) add(box, el("div", "prow", [el("div", "line", el("span", "who", "쥐어진 자원(레인 밖 점유 · 잡)"))].concat(v.held.map(function (h) {
+    if (held === "unread") lane.push(unread("쥐어진 자원"));
+    else if (held === "show") lane.push(el("div", "prow", [el("div", "line", el("span", "who", "쥐어진 자원(레인 밖 점유 · 잡)"))].concat(v.held.map(function (h) {
       return el("div", "line", [el("span", "mono", h.Resource), el("span", "mono", h.SessionID || "잡 " + h.JobID), el("span", "", P.ago(h.AcquiredAt, now))]);
     }))));
-    if (v.footless === null) add(box, unread("발자국"));
-    else if (v.footless.length) add(box, el("div", "note", "발자국 없는 창 안 세션(경로 축에서 아무도 안 막는다): " + v.footless.join(", ")));
+    add(box, panelEl("레인", null, lane));
 
-    add(box, h2("막힘 · 요청"));
-    [["막힘", v.blocked], ["요청", v.asks]].forEach(function (k) {
-      if (k[1] === null) { add(box, unread(k[0])); return; }
-      if (!k[1].length) { add(box, emptyLine(k[0] + " 판단이 없다.")); return; }
-      k[1].forEach(function (j) {
-        add(box, el("div", "prow", [el("div", "line", [chip(k[0], k[0] === "막힘" ? "bad" : "turn"), el("span", "who", j.Title || "(제목 없음)"),
-          el("span", "mono", j.SessionID || ""), el("span", "", P.ago(j.At, now))]), j.Body ? md(j.Body) : null]));
-      });
-    });
-    var hz = v.health;
-    add(box, el("div", "prow", el("div", "line", [el("span", "", "API " + (hz.api_version || P.UNKNOWN)),
-      el("span", hz.db_ok ? "" : "bad-text", hz.db_ok ? "DB 정상" : "DB 실패: " + (hz.db_error || P.UNKNOWN)),
-      el("span", "lvl-" + hz.disk.level, hz.disk.text)])));
+    add(box, panelEl("판단 · 기록", null, [el("div", "pbar", jqBox)].concat(judgmentsEl(project, now, titles))));
 
-    add(box, h2("판단 · 기록"));
-    add(box, [jqBox, el("div", "", judgmentsEl())]);
-
-    add(box, el("h3", "", "탈락 사유 분포"));
-    var rj = v.rejections;
-    if (rj === null) add(box, unread("탈락 사유"));
-    else if (!rj.evals) add(box, emptyLine("추천 판정 기록이 없다 - 분포 0 이 아니라 기록 0 이다."));
-    else {
-      add(box, el("div", "note", "판정 " + rj.evals + "번(추천 " + rj.picked + " · 적격 0 " + rj.none + ") · 탈락 줄 " + rj.total +
-        " · 순위 밖 " + rj.not_top + "(거르는 축이 아니다)"));
-      rj.reasons.forEach(function (r) {
-        add(box, el("div", "line", [el("span", "mono", r.reason), el("span", "", r.count + "건"), el("span", "mono", r.items.join(", ")),
+    var rj = v.rejections, rjs = P.opsShown(rj === null ? null : rj.evals);
+    if (rjs === "unread") add(box, panelEl("탈락 사유 분포", null, unread("탈락 사유")));
+    else if (rjs === "show") {
+      add(box, panelEl("탈락 사유 분포", rj.total, [el("div", "note", "판정 " + rj.evals + "번(추천 " + rj.picked + " · 적격 0 " + rj.none + ") · 탈락 줄 " + rj.total +
+        " · 순위 밖 " + rj.not_top + "(거르는 축이 아니다)")].concat(rj.reasons.map(function (r) {
+        return el("div", "prow", el("div", "line", [el("span", "mono", r.reason), el("span", "", r.count + "건"), el("span", "mono", r.items.join(", ")),
           el("span", "note", r.example || "")]));
-      });
+      }))));
     }
-    add(box, el("h3", "", "미확인 결과(잡)"));
-    if (v.jobs === null) add(box, unread("잡"));
-    else if (!v.jobs.length) add(box, emptyLine("확인 안 된 끝난 잡이 없다(잡 러너가 아직 없다)."));
-    else v.jobs.forEach(function (j) {
-      add(box, el("div", "line", [el("span", "mono", j.id), el("span", "", j.kind + " · " + j.state + (j.fail_kind ? " · " + j.fail_kind : "")),
+    var jobs = P.opsShown(v.jobs);
+    if (jobs === "unread") add(box, panelEl("미확인 결과(잡)", null, unread("잡")));
+    else if (jobs === "show") add(box, panelEl("미확인 결과(잡)", v.jobs.length, v.jobs.map(function (j) {
+      return el("div", "prow", el("div", "line", [el("span", "mono", j.id), el("span", "", j.kind + " · " + j.state + (j.fail_kind ? " · " + j.fail_kind : "")),
         el("span", "mono", j.item_id || ""), el("span", "", j.ended_at ? P.ago(j.ended_at, now) : "")]));
-    });
-    add(box, el("h3", "", "스냅숏"));
-    var sn = v.snapshots;
-    if (sn === null) add(box, unread("스냅숏"));
-    else if (!sn.rows.length) add(box, emptyLine("보관된 스냅숏이 없다."));
-    else sn.rows.forEach(function (r) {
-      add(box, el("div", "prow", [el("div", "line", [el("span", "who mono", r.key), el("span", "", r.value),
+    })));
+    var sn = v.snapshots, sns = P.opsShown(sn === null ? null : sn.rows);
+    if (sns === "unread") add(box, panelEl("스냅숏", null, unread("스냅숏")));
+    else if (sns === "show") add(box, panelEl("스냅숏", sn.rows.length, sn.rows.map(function (r) {
+      return el("div", "prow", [el("div", "line", [el("span", "who mono", r.key), el("span", "", r.value),
         chip(r.verdict.state === "current" ? "지금 것" : r.verdict.state === "stale" ? "낡음" : "대조 못 함", r.verdict.state === "current" ? "rec" : "bad")]),
-        el("div", "note", r.verdict.reason)]));
-    });
+        el("div", "note", r.verdict.reason)]);
+    })));
     renderFailures(v.failures, box);
   }
-  function judgmentsEl() {
+  // panelEl 은 운영 화면의 판 하나다(내 차례 아래 판 .gpanel 과 같은 머리: 이름 · 수 - n 이 null 이면 수를 안 단다). kids 는 판 안의 줄들이다.
+  function panelEl(name, n, kids) {
+    return add(el("section", "gpanel", el("h3", "", [name, n === null ? null : el("span", "n", String(n))])), kids);
+  }
+  // judgmentsEl 은 진행 화면 「판단 · 기록」의 줄들이다(검색 결과 또는 최근 넘김 · 결정 - 줄은 judgmentRowEl, 종류는 상태 칸).
+  function judgmentsEl(project, now, titles) {
     var j = S.judgments;
-    if (!j) return emptyLine("읽는 중...");
-    if (j.error) return el("div", "empty bad-text", "판단을 못 읽었다: " + j.error);
-    if (!j.results.length) return emptyLine(j.query ? "「" + j.query + "」 에 맞는 판단이 없다." : "최근 handoff · decision 판단이 없다.");
-    var out = j.results.map(function (r) {
-      var row = el("div", "prow", el("div", "line", [chip(r.Kind), el("span", "who", r.Title || "(제목 없음)"), el("span", "mono", r.ID),
-        el("span", "", fmtAt(r.At)), r.superseded_by ? chip("정정됨 → " + r.superseded_by, "bad") : null]));
-      if (r.Body) add(row, el("details", "", [el("summary", "", "본문"), md(r.Body)])); // 검색이 본문에서 맞았어도 읽을 수 있게
-      return row;
-    });
+    if (!j) return [emptyLine("읽는 중...")];
+    if (j.error) return [el("div", "empty bad-text", "판단을 못 읽었다: " + j.error)];
+    if (!j.results.length) return [emptyLine(j.query ? "「" + j.query + "」 에 맞는 판단이 없다." : "최근 넘김 · 결정 판단이 없다.")];
+    var out = j.results.map(function (r) { return judgmentRowEl(project, r, { slot: P.judgmentSlot(r.Kind), now: now, titles: titles }); });
     var fails = el("div");
     renderFailures(j.failures, fails); // 정정 여부(역참조)를 못 읽었으면 그렇게 말한다
     return out.concat(fails.firstChild ? [fails] : []);
   }
-
-  // ---- 결정 화면(ui/decisions.json) - 고른 프로젝트의 결정(decision 판단) 한 쪽. 거르기 칸은 문서의 고정 요소, 목록만 다시 그린다 ----
+  // judgmentRowEl 은 판단 한 줄이다(P.judgmentView - 결정 기록 · 진행 화면의 판단 목록 · 막힘 · 물음이 같이 쓴다): 위 줄은 상태 칸(o.slot) · 제목 ·
+  // 때(o.now 가 있으면 나이, 없으면 시각 - 시각은 늘 title 에) · 쓴 사람 · 정정됨, 그 아래 걸린 카드 줄(P.linkedCards - 이 프로젝트 카드는 누르면
+  // 서랍), o.body 면 본문을 줄 아래 그대로, 끝에 「자세히」(본문 · 표면 · 세션 · 판단 id · 잘림). 펼친 상태는 판단 id 로 붙든다(다시 그려도 펼친 채).
+  function judgmentRowEl(project, r, o) {
+    var x = P.judgmentView(r), at = el("span", "", o.now ? P.ago(r.At, o.now) : fmtAt(r.At));
+    at.title = fmtAt(r.At);
+    var row = el("div", "prow", el("div", "line", [o.slot ? slotEl(o.slot) : null, el("span", "who", x.title), at,
+      x.who ? el("span", "", ["쓴 사람 ", x.who]) : null, x.fixed ? chip("정정됨", "bad") : null]));
+    var cards = P.linkedCards(r, project, o.titles || {});
+    if (cards.length) {
+      add(row, el("div", "line", ["카드"].concat(cards.map(function (c) {
+        return c.here ? cardLine(project, c.id, c.title) : el("span", "mono", c.project + " / " + c.id);
+      }))));
+    }
+    if (o.body && r.Body) add(row, md(r.Body));
+    var det = el("details", "", [el("summary", "", "자세히"), !o.body && r.Body ? md(r.Body) : null,
+      x.clipped ? chip("일부만 - 제목 300 · 본문 4000자까지") : null, el("div", "note mono", x.more.join(" · "))]);
+    det.open = !!S.openBodies[r.ID];
+    det.addEventListener("toggle", function () { if (det.open) S.openBodies[r.ID] = true; else delete S.openBodies[r.ID]; });
+    return add(row, det);
+  }
+  // ---- 결정 기록(ui/decisions.json) - 고른 프로젝트의 결정(decision 판단) 한 쪽. 거르기 칸은 문서의 고정 요소, 목록만 다시 그린다 ----
+  // 검색 칸만 밖에 보이고 나머지 거르기(카드 · 쓴 사람 · 시작 · 끝)는 「거르기」 메뉴 안이다 - 요약에 켜진 수(P.decisionFolded).
   function renderDecisions() {
-    var d = S.decisions, box = clear($("dlist")), sum = clear($("dsummary"));
+    var d = S.decisions, box = clear($("dlist")), sum = clear($("dsummary")), folded = P.decisionFolded(S.dec);
+    $("dfilter-n").textContent = folded ? " " + folded : "";
+    $("dfilter-menu").querySelector("summary").classList.toggle("on", !!folded);
     if (!d || d.authors) renderAuthorChoices(d && d.authors); // 못 읽었으면 앞 보기를 둔다
     renderPager(S.project && d ? P.decisionPager(d, S.dec.offset, S.decStep) : null);
     if (!S.project) { add(box, S.missing ? el("div", "empty bad-text", missingText(S.missing)) : emptyLine("읽는 중...")); return; }
@@ -4731,7 +4826,7 @@ var FDPure = (function () {
     if (!d.results.length && !d.total) {
       add(box, emptyLine(P.decisionParams(S.dec).length ? "거르기에 맞는 결정이 없다." : "이 프로젝트에 결정(decision 판단)이 없다."));
     }
-    d.results.forEach(function (r) { add(box, decisionRowEl(d.project, r)); });
+    d.results.forEach(function (r) { add(box, judgmentRowEl(d.project, r, {})); });
     renderFailures(d.failures, box); // 정정 여부(역참조)를 못 읽었으면 그렇게 말한다
   }
   // renderPager 는 쪽 단추다(P.decisionPager - 읽는 중이면 pg 가 null 이라 둘 다 닫는다). 단추 글은 쪽 크기(응답의 limit)로 짓고, 상한에 닿으면
@@ -4745,23 +4840,6 @@ var FDPure = (function () {
     $("dnext").hidden = !!pg && pg.capped;
     $("dcap").hidden = !pg || !pg.capped;
     $("dcap").textContent = pg && pg.capped ? P.DECISION_CAPPED : "";
-  }
-  // decisionRowEl 은 결정 한 줄이다. 걸린 카드는 이 프로젝트 카드면 그릴 때의 (project, id)로 상세를 열고(cardLine), 남의 프로젝트 카드는 글이다.
-  // 본문은 접혀 있고 펼친 상태는 판단 id 로 붙든다(갱신에 다시 그려도 펼친 채).
-  function decisionRowEl(project, r) {
-    var row = el("div", "prow", el("div", "line", [el("span", "who", r.Title || "(제목 없음)"), el("span", "", fmtAt(r.At)),
-      el("span", "", ["쓴 사람 ", r.author ? P.personLabel(r.author) : "계정 없음"]), el("span", "note", "표면 " + (r.via || "모름")),
-      el("span", "mono", r.ID), r.superseded_by ? chip("정정됨 → " + r.superseded_by, "bad") : null,
-      r.clipped ? chip("일부만 - 제목 300 · 본문 4000자까지") : null]));
-    if (r.cards.length) {
-      add(row, el("div", "line", ["카드"].concat(r.cards.map(function (c) {
-        return c.here ? cardLine(project, c.id, c.title || P.UNKNOWN) : el("span", "mono", c.project + " / " + c.id);
-      }))));
-    }
-    var det = el("details", "", [el("summary", "", "본문"), md(r.Body)]);
-    det.open = !!S.openBodies[r.ID];
-    det.addEventListener("toggle", function () { if (det.open) S.openBodies[r.ID] = true; else delete S.openBodies[r.ID]; });
-    return add(row, det);
   }
   // renderAuthorChoices 는 쓴 사람 보기를 맞춘다(P.authorChoices - 보기가 같으면 손대지 않는다: 펼친 고르기 칸이 닫히지 않게).
   function renderAuthorChoices(authors) {

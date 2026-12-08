@@ -677,6 +677,12 @@ var catalog = [][2]string{
 	{"칸반", "Board"},
 	// 보드 머리 · 도구 줄의 메뉴 이름(board-rd-02) - 낱말이라 맨 끝이다. 「결정 기록」은 「보기」 · 「기록」 조각보다 앞이다.
 	{"카드 찾기", "Find cards"},
+	// 결정 기록의 「거르기」 메뉴 칸(board-rd-11) - 긴 이름(「쓴 사람 전부」 · 「거르기 지우기」 · 「결정 거르기」)이 그 조각보다 앞이다.
+	{"쓴 사람 전부", "All authors"},
+	{"쓴 사람", "Author"},
+	{"거르기 지우기", "Clear filters"},
+	{"결정 거르기", "Decision filters"},
+	{"카드 id", "Card id"},
 	{"결정 기록", "Decision log"},
 	{"운영", "Ops"},
 	{"계정", "Account"},
@@ -814,4 +820,25 @@ var jsCatalog = [][2]string{
 	{`"거르기 밖 N"`, `"N outside the filter"`},
 	{`"날"`, `"Day"`},
 	{`"답"`, `"Answered"`},
+	// 운영 화면 진행 · 결정 기록(board-rd-11) - 판 이름 · 판단 줄(judgmentView 의 「자세히」 조각) · 머리 한 줄 · 창 밖 세션 틀(N · W - 하나는 리터럴이
+	// 따로다).
+	{`"막힘 · 물음"`, `"Blocked · Asks"`},
+	{`"막힘 · 물음 판단이 없다."`, `"No blocked or ask judgments."`},
+	{`"최근 넘김 · 결정 판단이 없다."`, `"No recent handoff or decision judgments."`},
+	{`"판단 검색 - 비우면 최근 넘김 · 결정"`, `"Search judgments - empty shows recent handoffs · decisions"`},
+	{`"발자국 없는 세션"`, `"Sessions without a footprint"`},
+	{`"정정됨"`, `"Corrected"`},
+	{`"쓴 사람 "`, `"Author "`},
+	{`"계정 없음"`, `"No account"`},
+	{`"(제목 없음)"`, `"(no title)"`},
+	{`"표면 "`, `"Via "`},
+	{`"세션 "`, `"Session "`},
+	{`"판단 "`, `"Judgment "`},
+	{`"정정한 판단 "`, `"Corrected by "`},
+	{`"DB 정상"`, `"DB ok"`},
+	{`"DB 실패: "`, `"DB failed: "`},
+	{`"디스크 "`, `"Disk "`},
+	{`"창 W 밖 세션 1개"`, `"1 session outside the W window"`},
+	{`"창 W 밖 세션 N개"`, `"N sessions outside the W window"`},
+	{`" · 가장 오래된 신호 N"`, `" · oldest signal N"`},
 }

@@ -255,7 +255,8 @@ var boardChecklistThird = []boardRow{
 		[]string{"results", "total", "offset", "authors", "count", "person", "superseded_by", "clipped", "via", "author"}},
 	{"결정 쪽: 쪽 크기 · 상한은 응답으로, 상한이면 좁히라는 안내", []string{`id="dcap"`, "decisionPager", "DECISION_CAPPED", "renderPager", "decStep"},
 		[]string{"limit", "offset_max"}},
-	{"결정 줄: 걸린 카드 · 본문 펼침", []string{"decisionRowEl", "openBodies", `"본문"`}, []string{"cards", "here", "title", "project", "Body", "ID"}},
+	{"결정 줄: 걸린 카드 · 본문 펼침", []string{"judgmentRowEl(d.project, r, {})", "openBodies", `el("summary", "", "자세히")`, "P.linkedCards(r, project"},
+		[]string{"cards", "here", "title", "project", "Body", "ID"}},
 	{"카드 → 결정", []string{`"이 카드의 결정 보기 ("`, "showCardDecisions", "decisionCount"}, []string{"judgments", "Kind", "Project"}},
 	{"미리보기 틀 · 새 탭 · 못 여는 까닭", []string{"frameEl", "previewPlan", `id="detail-preview"`, `"새 탭에서 열기"`, `"여기서 열기"`,
 		"Cross-Origin-Resource-Policy: cross-origin", "PREVIEW_WHY", "previewHint", "self.crossOriginIsolated", "previewMissingText"},
@@ -264,7 +265,7 @@ var boardChecklistThird = []boardRow{
 		"chip(notes.label", "notes.banner), frameEl(plan.url)", "notes.sameHost ? el(", "x.warn ?"}, nil},
 	{"링크: · 커밋 링크(바로 가기 - 칸반 카드 · 상세)", []string{"quickLinks", `"바로 가기"`, `"cardbox"`, `"qa"`},
 		[]string{"links", "name", "url", "commits", "sha"}},
-	{"폰 너비(결정 거르기)", []string{".dfilters label { flex: 1 1 40%; }"}, nil},
+	{"폰 너비(결정 거르기)", []string{"#dfilter-panel input, #dfilter-panel select { min-height: 44px; }", "#table-menu .mpanel, #dfilter-panel { left: 0; right: 0; min-width: 0; }"}, nil},
 }
 
 // boardChecklistFourth 는 점검표의 4차(갈래 · 서브태스크 구조) 몫이다. 갈래 · 낡음 · 사다리 · 닫을 차례는 서버가 판정해 싣는다 - 화면은 고르고
@@ -1494,6 +1495,65 @@ func TestBoardImagesAreDoubleDensity(t *testing.T) {
 		}
 		if cfg.Width != wh[0] || cfg.Height != wh[1] {
 			t.Errorf("%s.png = %d×%d, 바라는 것 %d×%d", name, cfg.Width, cfg.Height, wh[0], wh[1])
+		}
+	}
+}
+
+// TestBoardOpsPlain 은 운영 화면 진행 · 결정 기록이 출발표 판 꼴이고 해명 문장 · 빈 지표를 늘어놓지 않는지다: 지운 글이 없고, 곁 절은 P.opsShown 으로
+// 그리며(비면 안 그림 · 못 읽으면 한 줄), 판단 줄 셋(결정 기록 · 판단 목록 · 막힘 · 물음)이 judgmentRowEl 하나를 쓰고, 결정 거르기는 검색만 밖에 두고
+// 나머지 칸을 메뉴에 접는다(칸은 그대로 있다). 영어 화면에서 새 순수 함수가 한국어 글을 짓지 않는다.
+func TestBoardOpsPlain(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	script := scriptOf(t, doc)
+	for _, gone := range []string{"창은 표시 구간이지 생존 판정이 아니다", "경로 축에서 아무도 안 막는다): ", "분포 0 이 아니라 기록 0 이다",
+		"확인 안 된 끝난 잡이 없다", "보관된 스냅숏이 없다", "비우면 최근 handoff", "최근 handoff · decision", `"표면 " + (r.via || "모름")`,
+		"function decisionRowEl", "chip(r.Kind)", "이 축은 지금 관측되지 않는다", `h2("막힘 · 요청")`} {
+		if strings.Contains(doc, gone) {
+			t.Errorf("운영 화면의 옛 글 · 꼴 %q 이 남았다", gone)
+		}
+	}
+	for fn, want := range map[string]string{
+		"drawProgress":    `panelEl("막힘 · 물음", st.rows.length`,
+		"judgmentsEl":     "judgmentRowEl(project, r, { slot: P.judgmentSlot(r.Kind)",
+		"renderDecisions": "judgmentRowEl(d.project, r, {})",
+		"judgmentRowEl":   "P.judgmentView(r)",
+		"sessLine":        "P.kindText(f.note.kind)",
+	} {
+		if !strings.Contains(fnBody(t, script, fn), want) {
+			t.Errorf("%s 에 %s 가 없다", fn, want)
+		}
+	}
+	// 막힘 · 물음 판이 진행 화면 맨 위(조정 세션보다 앞)다
+	dp := fnBody(t, script, "drawProgress")
+	if a, b := strings.Index(dp, `"막힘 · 물음"`), strings.Index(dp, `"조정 세션"`); a < 0 || b < 0 || a > b {
+		t.Error("막힘 · 물음 판이 조정 세션보다 앞에 있지 않다")
+	}
+	for _, axis := range []string{"v.footless", "v.held", "rj.evals", "v.jobs", "sn.rows"} {
+		if !strings.Contains(dp, "P.opsShown("+axis) && !strings.Contains(dp, "P.opsShown(rj === null ? null : "+axis) &&
+			!strings.Contains(dp, "P.opsShown(sn === null ? null : "+axis) {
+			t.Errorf("곁 절 %s 를 P.opsShown 으로 가르지 않는다", axis)
+		}
+	}
+	at := strings.Index(doc, `<details id="dfilter-menu" class="menu">`)
+	if at < 0 {
+		t.Fatal("결정 거르기 메뉴가 없다")
+	}
+	menu := doc[at : at+strings.Index(doc[at:], `</details>`)]
+	for _, id := range []string{`id="dcard"`, `id="dauthor"`, `id="dfrom"`, `id="dto"`, `id="dclear"`} {
+		if !strings.Contains(menu, id) {
+			t.Errorf("결정 거르기 메뉴에 %s 가 없다", id)
+		}
+	}
+	if strings.Contains(menu, `id="dq"`) {
+		t.Error("결정 검색 칸이 메뉴 안에 접혔다 - 검색은 밖에 보인다")
+	}
+	enScript := scriptOf(t, getBoard(t, WithLang(lang.English)).Body.String())
+	lit := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+	for _, fn := range []string{"judgmentSlot", "judgmentView", "healthParts", "outsideSessionsLine"} {
+		for _, l := range lit.FindAllString(fnBody(t, enScript, fn), -1) {
+			if lang.HasHangul(l) {
+				t.Errorf("영어 화면의 %s 가 한국어 글 %s 를 짓는다 - 언어 표(jsCatalog)에 리터럴 통째로 더한다", fn, l)
+			}
 		}
 	}
 }

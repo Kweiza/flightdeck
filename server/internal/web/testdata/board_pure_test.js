@@ -3200,6 +3200,98 @@ test("readCapped 는 상한까지 모아 돌려주고, 넘는 조각이 오면 �
   assert.equal(big.reads, 2, "상한을 넘은 조각에서 멈춘다 - 나머지를 안 읽는다");
 });
 
+// ---- 운영 화면: 진행 · 결정 기록(board-rd-11) ----
+test("judgmentSlot 은 판단 종류의 상태 칸이다 - 막힘 · 기각은 빨강, 물음은 호박, 그 밖은 보조 글", () => {
+  assert.deepEqual(J(P.judgmentSlot("blocked")), { t: "막힘", cls: "stop" });
+  assert.deepEqual(J(P.judgmentSlot("rejected")), { t: "기각", cls: "stop" });
+  assert.deepEqual(J(P.judgmentSlot("ask")), { t: "물음", cls: "" });
+  assert.deepEqual(J(P.judgmentSlot("handoff")), { t: "넘김", cls: "read" });
+  assert.deepEqual(J(P.judgmentSlot("decision")), { t: "결정", cls: "read" });
+  assert.deepEqual(J(E.judgmentSlot("blocked")), { t: "Blocked", cls: "stop" });
+});
+
+test("judgmentView 는 줄에 제목 · 쓴 사람 · 정정됨만, 표면 · 세션 · id 는 「자세히」 안 - 쓴 사람 칸이 없으면 빈 글, null 이면 계정 없음", () => {
+  const r = { ID: "J1", Title: "고름", author: null, via: "web", superseded_by: "J2", clipped: true };
+  const x = J(P.judgmentView(r));
+  assert.equal(x.title, "고름");
+  assert.equal(x.who, "계정 없음");
+  assert.equal(x.fixed, true);
+  assert.equal(x.clipped, true);
+  assert.deepEqual(x.more, ["표면 web", "판단 J1", "정정한 판단 J2"]);
+  // 판단 원형(막힘 · 물음): 쓴 사람 · 표면 칸이 없다 - 「계정 없음」 · 「표면 미확인」으로 지어 내지 않는다. 세션은 자세히 안.
+  const b = J(P.judgmentView({ ID: "J3", Title: "", SessionID: "S1" }));
+  assert.equal(b.who, "");
+  assert.equal(b.title, "(제목 없음)");
+  assert.equal(b.fixed, false);
+  assert.deepEqual(b.more, ["세션 S1", "판단 J3"]);
+  // 표면 칸이 비면 모름이다(없음이 아니다).
+  assert.deepEqual(J(P.judgmentView({ ID: "J4", via: "", author: { login: "kim" } })).more, ["표면 미확인", "판단 J4"]);
+  assert.equal(P.judgmentView({ ID: "J4", via: "", author: { login: "kim" } }).who, P.personLabel({ login: "kim" }));
+  const e = J(E.judgmentView({ ID: "J5", SessionID: "S", via: "", author: null, superseded_by: "J6" }));
+  assert.deepEqual(e.more, ["Via unknown", "Session S", "Judgment J5", "Corrected by J6"]);
+  assert.equal(e.who, "No account");
+});
+
+test("linkedCards 는 응답 cards 가 있으면 그것(못 찾은 제목은 미확인), 없으면 카드 링크를 펴고 제목은 아는 것만(모르면 빈 글) - 남의 프로젝트는 here=false", () => {
+  const cards = [{ id: "a", title: "A", project: "p", here: true }, { id: "b", title: "", project: "q", here: false }];
+  assert.deepEqual(J(P.linkedCards({ cards: cards, Links: [{ TargetKind: "item", TargetID: "z" }] }, "p", {})),
+    [{ id: "a", title: "A", project: "p", here: true }, { id: "b", title: "미확인", project: "q", here: false }]);
+  const got = J(P.linkedCards({ Links: [{ TargetKind: "item", TargetID: "a" }, { TargetKind: "session", TargetID: "S" },
+    { TargetKind: "item", TargetID: "b", TargetProject: "q" }, { TargetKind: "item", TargetID: "c", TargetProject: "p" }] }, "p", { a: "제목 A", b: "남의 것" }));
+  assert.deepEqual(got, [{ id: "a", title: "제목 A", project: "p", here: true }, { id: "b", title: "", project: "q", here: false },
+    { id: "c", title: "", project: "p", here: true }]);
+  assert.deepEqual(J(P.linkedCards({}, "p", {})), []);
+});
+
+test("progressTitles 는 선점 · 세션의 선점 · 띄운 작업자 사슬의 카드 제목을 모은다", () => {
+  const v = { claims: [{ item: "a", title: "A" }, { item: "x", title: "" }],
+    people: [{ sessions: [{ claimed: [{ id: "b", title: "B" }], workers: [{ card: { id: "c", title: "C" }, workers: [{ card: { id: "d", title: "D" } }] }] },
+      { claimed: null }] }] };
+  assert.deepEqual(J(P.progressTitles(v)), { a: "A", b: "B", c: "C", d: "D" });
+  assert.deepEqual(J(P.progressTitles({})), {});
+});
+
+test("stopRows 는 막힘 먼저 물음 뒤, 못 읽은 축(null)은 줄 0 이 아니라 unread 이름이다", () => {
+  const s = J(P.stopRows({ blocked: [{ ID: "1" }], asks: [{ ID: "2" }, { ID: "3" }] }));
+  assert.deepEqual(s.rows.map((r) => r.kind + r.j.ID), ["blocked1", "ask2", "ask3"]);
+  assert.deepEqual(s.unread, []);
+  const u = J(P.stopRows({ blocked: null, asks: [] }));
+  assert.deepEqual(u, { rows: [], unread: ["막힘"] });
+  assert.deepEqual(J(P.stopRows({ blocked: [], asks: null })).unread, ["물음"]);
+});
+
+test("opsShown 은 곁 절을 못 읽음 · 안 그림 · 그림으로 가른다 - 0 · 빈 목록은 안 그린다", () => {
+  assert.equal(P.opsShown(null), "unread");
+  assert.equal(P.opsShown(undefined), "unread");
+  assert.equal(P.opsShown([]), "skip");
+  assert.equal(P.opsShown(0), "skip");
+  assert.equal(P.opsShown(["s"]), "show");
+  assert.equal(P.opsShown(3), "show");
+});
+
+test("healthParts 는 API · DB · 디스크 조각 - 못 잰 디스크는 해명 없이 「디스크 미확인」, 잰 값은 서버 글", () => {
+  assert.deepEqual(J(P.healthParts({ api_version: "1", db_ok: true, disk: { level: "unknown", text: "디스크 여유를 못 쟀다 — 해명" } })),
+    [{ t: "API 1", cls: "" }, { t: "DB 정상", cls: "" }, { t: "디스크 미확인", cls: "lvl-unknown" }]);
+  assert.deepEqual(J(P.healthParts({ db_ok: false, db_error: "", disk: { level: "warn", text: "디스크 여유 9.0% — 주의(15%) 아래다" } })),
+    [{ t: "API 미확인", cls: "" }, { t: "DB 실패: 미확인", cls: "bad-text" }, { t: "디스크 여유 9.0% — 주의(15%) 아래다", cls: "lvl-warn" }]);
+  assert.deepEqual(J(E.healthParts({ api_version: "1", db_ok: true, disk: { level: "unknown", text: "" } })).map((p) => p.t), ["API 1", "DB ok", "Disk unknown"]);
+});
+
+test("outsideSessionsLine 은 창 밖 세션이 0 이면 빈 글(안 그림), 있으면 창 길이 · 수 · 가장 오래된 신호 - 해명 꼬리 없음", () => {
+  const now = "2026-01-02T00:00:00Z";
+  assert.equal(P.outsideSessionsLine(0, 7200, null, now), "");
+  assert.equal(P.outsideSessionsLine(3, 7200, "2026-01-01T22:00:00Z", now), "창 120분 밖 세션 3개 · 가장 오래된 신호 2시간 전");
+  assert.equal(P.outsideSessionsLine(1, 7200, null, now), "창 120분 밖 세션 1개");
+  assert.equal(E.outsideSessionsLine(1, 7200, null, now), "1 session outside the 120m window");
+  assert.equal(E.outsideSessionsLine(2, 7200, "2026-01-01T23:00:00Z", now), "2 sessions outside the 120m window · oldest signal 1h ago");
+});
+
+test("decisionFolded 는 메뉴에 접힌 켜진 거르기 수다 - 검색은 밖이라 안 센다", () => {
+  assert.equal(P.decisionFolded({ q: "x", card: "", author: "", from: "", to: "", offset: 0 }), 0);
+  assert.equal(P.decisionFolded({ q: "", card: "c", author: "n", from: "2026-01-01", to: "", offset: 3 }), 3);
+  assert.equal(P.decisionFolded({ q: "x", card: "c", author: "a:kim", from: "2026-01-01", to: "2026-01-02", offset: 0 }), 4);
+});
+
 (async () => {
   for (const [name, f] of tests) {
     try {
