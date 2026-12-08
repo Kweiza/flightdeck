@@ -118,15 +118,19 @@ func (l *reportLog) before(note, other int64) int {
 
 // 보고가 일시 실패(5xx · 끊김 · 429)하면 다음 깨움(plan · 5분)을 기다리지 않고 백오프 타이머로 시도 루프를 깨워 다시 보고한다. 429 의
 // Retry-After 는 지킨다(그보다 이르게 다시 보내지 않는다).
+//
+// ★ 「곧」은 시간의 위 문턱으로 재지 않는다 - 받침의 다른 깨움(훑기 · 맞추기)을 한 시간으로 미뤄 두었으므로 다시 보고가 천장(agentWait)
+// 안에 온 것 자체가 백오프 타이머가 깨웠다는 것이다. 위 문턱을 두면 부하에서 타이머 깨움이 늦은 것만으로 졌다. 아래 문턱(백오프 ·
+// 기한 · Retry-After 전에 안 보냈다)은 부하가 키우기만 하므로 남긴다.
 func TestAgentReportRetrySoon(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		first    *fakeReply
-		min, max time.Duration // 첫 보고가 닿은 때부터 둘째 보고까지
+		name  string
+		first *fakeReply
+		min   time.Duration // 첫 보고가 닿은 때부터 둘째 보고까지의 아래 문턱
 	}{
-		{"5xx", &fakeReply{status: http.StatusServiceUnavailable, ctype: "text/plain", body: "down"}, 250 * time.Millisecond, 1500 * time.Millisecond},
-		{"cut", &fakeReply{status: http.StatusOK, ctype: "application/json", body: "{}", delay: 1500 * time.Millisecond}, 1200 * time.Millisecond, 2500 * time.Millisecond},
-		{"429", &fakeReply{status: http.StatusTooManyRequests, ctype: "text/plain", body: "slow", hdr: http.Header{"Retry-After": {"2"}}}, 1950 * time.Millisecond, 3200 * time.Millisecond},
+		{"5xx", &fakeReply{status: http.StatusServiceUnavailable, ctype: "text/plain", body: "down"}, 250 * time.Millisecond},
+		{"cut", &fakeReply{status: http.StatusOK, ctype: "application/json", body: "{}", delay: 1500 * time.Millisecond}, 1200 * time.Millisecond},
+		{"429", &fakeReply{status: http.StatusTooManyRequests, ctype: "text/plain", body: "slow", hdr: http.Header{"Retry-After": {"2"}}}, 1950 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newAgentRig(t)
@@ -150,8 +154,8 @@ func TestAgentReportRetrySoon(t *testing.T) {
 			r.start()
 			waitFor(t, "일시 실패 뒤 다시 보고", func() bool { return len(log.times()) >= 2 })
 			at := log.times()
-			if d := at[1].Sub(at[0]); d < tc.min || d > tc.max {
-				t.Fatalf("일시 실패(%s) 뒤 %v 만에 다시 보고했다 - %v ~ %v 사이여야 한다", tc.name, d, tc.min, tc.max)
+			if d := at[1].Sub(at[0]); d < tc.min {
+				t.Fatalf("일시 실패(%s) 뒤 %v 만에 다시 보고했다 - %v 뒤여야 한다", tc.name, d, tc.min)
 			}
 		})
 	}

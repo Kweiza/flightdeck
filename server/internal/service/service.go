@@ -247,7 +247,7 @@ type Service struct {
 	// replyBudget 은 land 차례 · finish 의 응답 기한이다(서비스에 들어온 때부터, subproject_tail.go). 시험만 줄인다.
 	replyBudget time.Duration
 
-	// launchBudget 은 세션 열기 응답의 배너 갈래 읽기 상한이다(launchPlaceBudget, subproject_branch.go). 시험만 줄인다.
+	// launchBudget 은 세션 열기 응답의 배너 갈래 읽기 상한이다(launchPlaceBudget, subproject_branch.go). 시험만 바꾼다(WithLaunchBudget).
 	launchBudget time.Duration
 }
 
@@ -326,6 +326,16 @@ func WithReplyBudget(d time.Duration) Option {
 	return func(s *Service) {
 		if d > 0 {
 			s.replyBudget = d
+		}
+	}
+}
+
+// WithLaunchBudget 은 세션 열기 응답의 배너 갈래 읽기 상한(launchPlaceBudget)을 바꾼다 - 바깥 패키지(cmd/fd) 시험이 이 상한을 길게 두고
+// 클라이언트 기한(FD-Client-Timeout-Ms)이 읽기를 끊는지 재게 한다. 0 이하는 무시한다.
+func WithLaunchBudget(d time.Duration) Option {
+	return func(s *Service) {
+		if d > 0 {
+			s.launchBudget = d
 		}
 	}
 }

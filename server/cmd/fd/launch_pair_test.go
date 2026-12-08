@@ -11,6 +11,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
+	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
 )
 
 // 행의 소켓과 그 소켓을 분류하는 관측(launch_rel · attended)이 늘 한 프로세스의 것인가를 실제 훅 · 실제 HTTP 로 잰다.
@@ -281,10 +286,24 @@ func TestLaunchRelIgnoresInheritedGitCommonDirOnBothSides(t *testing.T) {
 	}
 }
 
-// 짧은 클라이언트 기한(FD_TIMEOUT=500ms)에 정의 표가 잠겨 있어도 세션 열기 성공 응답이 그 기한 안에 와서 받는 곳 적기(소켓 등록)까지
-// 이어진다 - CLI 가 자기 기한을 요청 머리에 싣고 서버가 배너 갈래 읽기를 그 절반 안에서 끊는다. 고정 1초면 훅이 먼저 만료된다.
+// 클라이언트 기한(FD_TIMEOUT)이 서버의 배너 갈래 읽기 상한보다 짧고 정의 표가 잠겨 있어도 세션 열기 성공 응답이 그 기한 안에 와서 받는
+// 곳 적기(소켓 등록)까지 이어진다 - CLI 가 자기 기한을 요청 머리에 싣고 서버가 배너 갈래 읽기를 그 절반 안에서 끊는다. 고정 상한만
+// 쓰면 훅이 먼저 만료된다.
+//
+// ★ 운영 값 그대로(상한 1초 · 훅 기한 500ms)면 끊은 뒤 응답 몫이 250ms 라 부하에서 응답 하나가 그만큼 늦은 것만으로 졌다. 그래서 서버
+// 상한(노브 WithLaunchBudget)을 launchBudgetCeiling 으로 늘려 상한이 머리를 가리지 못하게 하고, 클라이언트 기한은 원장의 잠금 기다림 상한
+// (store.LockTimeout - 잠긴 읽기는 머리가 없어도 그때 끊긴다)의 9할로 둔다. 머리를 따르면 그 절반에서 끊겨 나머지 절반이 응답 몫이고,
+// 머리를 무시하면 읽기는 잠금 상한에서야 끊겨 클라이언트 기한을 반드시 넘긴다(부하는 이 변이 쪽을 늦출 뿐이다).
+const shortClientTimeout = store.LockTimeout * 9 / 10
+
+// launchBudgetCeiling 은 이 시험이 서버의 배너 갈래 읽기 상한에 거는 값이다 - 클라이언트 기한 · 잠금 상한보다 길어 그 둘을 가리지 않는다.
+const launchBudgetCeiling = time.Minute
+
 func TestShortClientTimeoutStillRegistersTheSocketWhileDefinitionsAreLocked(t *testing.T) {
-	h := newHarness(t)
+	h := newHarnessAt(t, "", freshstore.NewPostgres(t), service.WithLaunchBudget(launchBudgetCeiling))
+	if shortClientTimeout >= min(launchBudgetCeiling, store.LockTimeout) {
+		t.Fatalf("클라이언트 기한 %v 이 서버 상한 %v · 잠금 상한 %v 보다 짧아야 머리를 무시한 변이가 진다", shortClientTimeout, launchBudgetCeiling, store.LockTimeout)
+	}
 	px := newHookProxy(t, h)
 	r, _ := launchWithBoard(t, h, px.srv.URL)
 	var opened atomic.Int32
@@ -305,7 +324,7 @@ func TestShortClientTimeoutStillRegistersTheSocketWhileDefinitionsAreLocked(t *t
 		t.Fatal(err)
 	}
 	env := inboxEnv(h, map[string]string{"CLAUDE_PROJECT_DIR": filepath.Join(r.root, "board"), "FD_URL": px.srv.URL,
-		"FD_TIMEOUT": "500ms", EnvMessagingSocket: "/tmp/fd-launch-test/short.sock"})
+		"FD_TIMEOUT": shortClientTimeout.String(), EnvMessagingSocket: "/tmp/fd-launch-test/short.sock"})
 	code, out := h.runEnv(env, hookPayload("SessionStart", "cc-short", r.root), "hook", "session-start", "--harness", "claude")
 	_ = lock.Rollback()
 	if code != 0 {

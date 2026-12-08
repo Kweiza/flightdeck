@@ -64,8 +64,9 @@ func TestDoctorReportsWhereTheAddressCameFrom(t *testing.T) {
 	env := h.unpinnedEnv(nil)
 	delete(env, "FD_URL")
 
-	// 이름이 안 풀리는 주소다 - 곧바로 미도달이다. 응답 없는 IP(블랙홀)를 가리키면 doctor 가 클라이언트 제한 시간(하네스 30초)을 다 기다린다.
-	if code, out := h.runEnv(env, "", "setup", "--url", "http://doctor-src:7420"); code != 0 {
+	// 이름이 안 풀리는 주소다(RFC 6761 의 .invalid - 검색 도메인을 붙여 풀리는 일도 없다) - 곧바로 미도달이다. 응답 없는 IP(블랙홀)를
+	// 가리키면 doctor 가 클라이언트 제한 시간(하네스 30초)을 다 기다린다.
+	if code, out := h.runEnv(env, "", "setup", "--url", "http://doctor-src.invalid:7420"); code != 0 {
 		t.Fatalf("저장 실패:\n%s", out)
 	}
 	// ★ 종료코드를 단정하지 않는다. 일부러 없는 주소를 가리켰으니 doctor 가 미도달로

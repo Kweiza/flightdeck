@@ -1805,15 +1805,14 @@ func TestAgentLockHolderLive(t *testing.T) {
 	release()
 }
 
-// liveLockHolder 는 잠금 주인 재기(lockHolderRun)를 실제 명령 그대로, 제품 기한(ctlTimeout) 없이 부르게 끼운다(부르는 쪽 ctx 와 시험
-// -timeout 만 남는다). darwin lsof 는 모든 프로세스를 훑어 부하에서 수 초, 드물게 1분 넘게도 걸린다 - 잠금 주인을 OS 가 말하는지 재는 시험이
-// 그 늦음을 「모름」으로 읽어 지지 않게 한다. 기한 넘김의 갈래(모름)는 순수 함수(whoHoldsAgent)의 시험이 잰다.
+// liveLockHolder 는 잠금 주인 재기(lockHolderRun)를 제품과 같은 실행 · 출력 처리(ctlRunWithin)로 부르되 기한만 시험 -timeout 보다 길게
+// 끼운다. darwin lsof 는 모든 프로세스를 훑어 부하에서 수 초, 드물게 1분 넘게도 걸린다 - 잠금 주인을 OS 가 말하는지 재는 시험이 그 늦음을
+// 「모름」으로 읽어 지지 않게 한다. 기한 넘김의 갈래(모름)는 순수 함수(whoHoldsAgent)의 시험이 잰다.
 func liveLockHolder(t *testing.T) {
 	t.Helper()
 	old := lockHolderRun
 	lockHolderRun = func(ctx context.Context, name string, args ...string) (string, error) {
-		out, err := exec.CommandContext(ctx, name, args...).Output()
-		return string(out), err
+		return ctlRunWithin(ctx, time.Hour, name, args...)
 	}
 	t.Cleanup(func() { lockHolderRun = old })
 }

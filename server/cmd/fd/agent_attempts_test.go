@@ -437,10 +437,15 @@ func TestAgentFoldCarryNextBatch(t *testing.T) {
 	}
 }
 
-// 한 세션의 묶음 간격은 그 세션만 늦춘다: 같은 회수분에 든 다른 세션 시도는 곧 울리고, 미룬 세션은 간격이 지나면 다시 회수해 울린다.
+// 한 세션의 묶음 간격은 그 세션만 늦춘다: 같은 회수분에 든 다른 세션 시도는 곧 울리고, 미룬 세션은 그 회수분에서 안 울린다(간격이
+// 지나면 다시 회수해 울리는 것은 TestAgentBatchGapAcrossFetches 가 잰다).
+//
+// ★ 간격을 천장(agentWait)으로 둔다 - 「b 가 간격의 절반 안에 울렸다」를 시간으로 재면 부하에서 b 의 울림이 늦은 것만으로 졌다. 간격이
+// 천장이면 a 의 둘째 묶음은 시험 안에 못 오므로 b 가 울린 것 자체가 「a 의 간격을 안 기다렸다」이고, 기다리게 바꾼 변이는 b 의 울림을
+// 천장까지 못 본다.
 func TestAgentBatchGapOtherSession(t *testing.T) {
 	r := newAgentRig(t)
-	r.k.BatchGap = 1500 * time.Millisecond
+	r.k.BatchGap = agentWait
 	sa, sb := r.sock("a.sock"), r.sock("b.sock")
 	r.register("cc-a", "sess-a", sa)
 	r.register("cc-b", "sess-b", sb)
@@ -451,19 +456,13 @@ func TestAgentBatchGapOtherSession(t *testing.T) {
 	c := r.f.nextConn(t)
 	waitFor(t, "a 의 첫 묶음 보고", func() bool { return r.f.reported()[1].Outcome == model.OutcomeDelivered })
 	r.f.set(func() { r.f.attempts = append(r.f.attempts, a2, b1) })
-	sent := time.Now()
 	c.write(planText)
-	waitFor(t, "b 의 울림", func() bool { return len(sb.times()) == 1 })
-	if d := sb.times()[0].Sub(sent); d > r.k.BatchGap/2 {
-		t.Fatalf("다른 세션 b 가 plan 뒤 %v 만에 울렸다 - a 의 묶음 간격 %v 을 기다리면 안 된다", d, r.k.BatchGap)
+	waitFor(t, "b 의 울림 · 보고", func() bool { return len(sb.times()) == 1 && r.f.reported()[3].Outcome == model.OutcomeDelivered })
+	if n := len(sa.times()); n != 1 {
+		t.Fatalf("a 가 묶음 간격(%v) 안에 줄 %d 개를 받았다 - 첫 묶음 하나여야 한다: %q", r.k.BatchGap, n, sa.lines())
 	}
-	waitFor(t, "a 의 둘째 묶음 보고", func() bool { return r.f.reported()[2].Outcome == model.OutcomeDelivered })
-	at := sa.times()
-	if len(at) != 2 {
-		t.Fatalf("a 가 받은 줄 %d 개, 둘이어야 한다: %q", len(at), sa.lines())
-	}
-	if gap := at[1].Sub(at[0]); gap < r.k.BatchGap-50*time.Millisecond {
-		t.Fatalf("a 의 둘째 묶음이 첫 묶음 %v 뒤에 왔다 - %v 뒤여야 한다", gap, r.k.BatchGap)
+	if _, ok := r.f.reported()[2]; ok {
+		t.Fatalf("a 의 간격 안에 a 의 둘째 시도를 보고했다: %+v", r.f.reported()[2])
 	}
 }
 
@@ -940,13 +939,11 @@ func TestAgentPendingWriteCancel(t *testing.T) {
 		a := testAttempt(1, 100, "sess-a", "cc-a", "card-1")
 		a.Lease = 2
 		r.f.setAttempts(a)
-		t0 := time.Now()
 		c.close()
+		// 「곧」은 시간 문턱이 아니라 끝난 까닭으로 잰다: 세대가 끝나 취소되면 Canceled 이고, 세대에 안 묶였으면 connect 는 제 기한(걸음 상한
+		// ringStepCap · 줄의 로컬 기한)에 DeadlineExceeded 로 끝난다. 시간으로 재면 부하에서 취소 전달이 늦은 것만으로 졌다.
 		if err := waitChan(t, returned, "끊긴 뒤 막힌 connect 가 끝난다"); !errors.Is(err, context.Canceled) {
-			t.Fatalf("막힌 connect 가 %v 로 끝났다, 취소여야 한다", err)
-		}
-		if d := time.Since(t0); d > time.Second {
-			t.Fatalf("연결 세대가 끝난 뒤 %s 만에야 connect 가 끝났다", d)
+			t.Fatalf("막힌 connect 가 %v 로 끝났다, 연결 세대의 취소여야 한다", err)
 		}
 		waitFor(t, "다시 붙은 뒤 새 임대 보고", func() bool { return r.f.reported()[1].Lease == 2 })
 		for _, rep := range r.f.reportsCopy() {

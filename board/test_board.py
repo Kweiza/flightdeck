@@ -17,6 +17,11 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# WAIT 는 「곧 끝난다」를 기다리는 자식 프로세스(bash · node)의 한 천장이다. 끝난 순간 돌아오므로 초록 시험의 시간은 안 늘고, 천장은 못
+# 끝난 시험이 지는 데만 걸린다. 몇십 초를 자리마다 박으면 같은 맥에서 시험이 겹친 부하(파이썬 · 셸 기동이 수 초씩 밀린다)에서 늦음을 실패로
+# 읽는다. 「얼마 안에」가 계약인 자리는 그 노브를 줄여 재고 이 천장을 쓰지 않는다(InstallReady 의 TRIES).
+WAIT = 60
+
 
 def load_board(**env):
     """환경을 주고 board 를 새로 읽는다(설정은 읽을 때 정해진다)."""
@@ -591,6 +596,10 @@ class InstallReady(unittest.TestCase):
 
     START = "# 보드 /healthz 를 **한 응답으로** 판정한다"
     END = 'owners=$owners fd=$principal"'
+    # TRIES 는 덩이가 /healthz 를 되묻는 횟수(install.sh 의 hztries, 운영 50)를 시험에서 줄인 값이다. 운영 수 그대로면 200 이 아닌 답
+    # 하나에 대역 curl · 파이썬 판정이 50 번 떠서, 부하에서 파이썬 기동이 늘어지면 한 번의 덩이가 자식 기한을 넘겼다. 되묻기 계약(200 이
+    # 올 때까지 정해진 수만큼)은 이 수로 잰다(self.calls).
+    TRIES = 3
 
     @classmethod
     def setUpClass(cls):
@@ -617,10 +626,21 @@ class InstallReady(unittest.TestCase):
                       "printf '%s' \"$b\"; if [ -z \"$c\" ]; then printf '\\n000'; return 7; fi; printf '\\n%s' \"$c\"; }\n"
                       "lsof() { printf 'COMMAND PID USER FD TYPE DEVICE SIZE NODE NAME\\npy 1 u 3u IPv4 0 0t0 TCP 127.0.0.1:%s (LISTEN)\\n' \"${3#-iTCP:}\"; }\n"
                       "sleep() { :; }\npy=" + sys.executable +
-                      "\nport=7430 lport=7431 label=L here=/x hosts= owners=1 log=/dev/null\n" + self.block + "\n")
-            p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
-            self.calls = int(open(env["CALLS"]).read().strip() or 0)
+                      "\nport=7430 lport=7431 label=L here=/x hosts= owners=1 log=/dev/null hztries=%d\n" % self.TRIES + self.block + "\n")
+            p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=WAIT)
+            with open(env["CALLS"]) as f:
+                self.calls = int(f.read().strip() or 0)
         return p.returncode, p.stdout, p.stderr
+
+    def test_install_asks_fifty_times_outside_the_judged_block(self):
+        """되묻기 횟수는 판정 덩이 밖(설치 머리)에서 정한다 - 덩이 안에 두면 시험이 줄인 수를 덩이가 덮어 운영 수로 돈다. 운영 수는 50 번
+        (0.2초 간격, 보드가 뜨기를 약 10초 기다린다)이다."""
+        with open(os.path.join(HERE, "install.sh")) as f:
+            src = f.read()
+        self.assertIn("\nhztries=50\n", src)
+        self.assertLess(src.index("\nhztries=50\n"), src.index(self.START))
+        self.assertNotIn("hztries=", self.block)
+        self.assertIn('seq 1 "$hztries"', self.block)
 
     def hz(self, principal=None, mode=None, fd_error=None, ok=True, convention="human"):
         d = {"ok": ok, "fd": ok}
@@ -697,6 +717,7 @@ class InstallReady(unittest.TestCase):
         code, out, err = self.run_block(("", None))
         self.assertEqual(code, 1, out)
         self.assertIn("= 000 · 보드 /healthz 를 못 읽었다", err)
+        self.assertEqual(self.calls, self.TRIES, "연결 실패를 hztries 번 되묻고 판정해야 한다")
         for body in (self.hz(), self.hz("device; rm -rf /", "transition")):
             code, out, err = self.run_block((body, 200))
             self.assertEqual(code, 0, (body, err))
@@ -729,6 +750,7 @@ class InstallReady(unittest.TestCase):
             code, out, err = self.run_block((self.hz("unknown", "unknown", fd_error, ok=False), 502))
             self.assertEqual(code, 1, fd_error)
             self.assertIn("= 502 · " + want, err, fd_error)
+            self.assertEqual(self.calls, self.TRIES, (fd_error, "200 이 아닌 답을 hztries 번 되묻고 판정해야 한다"))
             if fd_error != "fd_unreachable":
                 self.assertNotIn("떠 있는지", err, fd_error)
 
@@ -756,14 +778,14 @@ class InstallReady(unittest.TestCase):
                 os.chmod(path, 0o755)
             env = {"PATH": bin_ + ":/usr/bin:/bin:/usr/sbin:/sbin", "HOME": d, "CALLS": calls, "BOARD_PYTHON": sys.executable,
                    "FAKE_HZ": json.dumps({"ok": True, "fd": True, "convention": "human", "fd_principal": "device", "fd_auth_mode": "accounts"})}
-            p = subprocess.run(["bash", os.path.join(HERE, "install.sh"), "--check"], env=env, capture_output=True, text=True, timeout=60)
+            p = subprocess.run(["bash", os.path.join(HERE, "install.sh"), "--check"], env=env, capture_output=True, text=True, timeout=WAIT)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertTrue(p.stdout.strip().startswith("BOARD_READY "), p.stdout)
             self.assertFalse(os.path.exists(calls), open(calls).read() if os.path.exists(calls) else "")
             self.assertFalse(os.path.exists(os.path.join(d, "Library", "LaunchAgents")), "plist 를 썼다")
             self.assertFalse(os.path.exists(os.path.join(d, ".config")), "접근 설정을 썼다")
             env["FAKE_HZ"] = json.dumps({"ok": True, "fd": True, "fd_principal": "device", "fd_auth_mode": "accounts"})
-            p = subprocess.run(["bash", os.path.join(HERE, "install.sh"), "--check"], env=env, capture_output=True, text=True, timeout=60)
+            p = subprocess.run(["bash", os.path.join(HERE, "install.sh"), "--check"], env=env, capture_output=True, text=True, timeout=WAIT)
             self.assertEqual(p.returncode, 1, p.stdout)
             self.assertIn("꼬리표 규약 human", p.stderr)
 
@@ -1370,12 +1392,12 @@ class BoardScript(unittest.TestCase):
                 % (", ".join(names), "\n".join(js_piece(self.html, h) for h in heads), returns))
 
     def node(self, code, *args):
-        """code 를 임시 파일로 써 node 로 돌리고(제한 30초) 마지막 줄의 JSON 을 돌려준다."""
+        """code 를 임시 파일로 써 node 로 돌리고(천장 WAIT) 마지막 줄의 JSON 을 돌려준다."""
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "piece.js")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(code)
-            p = subprocess.run([NODE, path] + list(args), cwd=d, capture_output=True, encoding="utf-8", timeout=30)
+            p = subprocess.run([NODE, path] + list(args), cwd=d, capture_output=True, encoding="utf-8", timeout=WAIT)
         self.assertEqual(p.returncode, 0, "node 가 실패했다:\n" + p.stderr)
         self.assertTrue(p.stdout.strip(), "node 가 답 없이 끝났다(장면의 약속이 풀리지 않음)")
         return json.loads(p.stdout.strip().splitlines()[-1])

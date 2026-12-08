@@ -26,6 +26,8 @@ label="${BOARD_LABEL:-com.$(id -un).flightdeck-board}"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 py="${BOARD_PYTHON:-/usr/bin/python3}"
 log="$HOME/Library/Logs/flightdeck-board.log"
+# hztries 는 보드가 /healthz 에 답하기를 기다리며 묻는 횟수다(0.2초 간격, 약 10초) - 아래 판정 덩이가 쓴다. 시험은 이 수를 줄여 그 수로 잰다.
+hztries=50
 mode="${1:-install}"
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -141,7 +143,7 @@ else:
     print(code, "read", name(d.get("fd_principal")) or "unknown", name(d.get("fd_auth_mode")) or "unknown", name(d.get("fd_error")) or "-",
           name(d.get("fd_whoami_error")) or "-", name(d.get("convention")) or "-")'
 hz=""
-for _ in $(seq 1 50); do
+for _ in $(seq 1 "$hztries"); do
   hz="$( { curl -s -w '\n%{http_code}' "http://127.0.0.1:$lport/healthz" || true; } | "$py" -I -c "$hzjudge" 2>/dev/null || true)"
   [ "${hz%% *}" = "200" ] && break
   sleep 0.2

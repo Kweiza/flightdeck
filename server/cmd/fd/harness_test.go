@@ -48,6 +48,8 @@ type harness struct {
 	wrap func(http.Handler) http.Handler
 	// att 는 다음 up() 부터 서버에 꽂는 첨부 서비스다(nil 이면 첨부 자리 없음 - attachments_off).
 	att *service.Attachments
+	// svcOpts 는 openStore 가 서비스를 열 때마다 거는 노브다(newHarnessAt).
+	svcOpts []service.Option
 }
 
 // newHarness 는 실물 store + internal/api + internal/web 을 한 주소에 붙인다. 원장은 운영과 같은 엔진(Postgres)이다
@@ -64,8 +66,8 @@ func newHarnessAuth(t *testing.T, token string) *harness {
 	return newHarnessAt(t, token, freshstore.NewPostgres(t))
 }
 
-// newHarnessAt 은 원장 자리 db 위에 하네스를 세운다. 판 적용은 openStore 가 한다.
-func newHarnessAt(t *testing.T, token, db string) *harness {
+// newHarnessAt 은 원장 자리 db 위에 하네스를 세운다. 판 적용은 openStore 가 한다. opts 는 서비스를 열 때마다(재기동 포함) 건다.
+func newHarnessAt(t *testing.T, token, db string, opts ...service.Option) *harness {
 	t.Helper()
 	dir := t.TempDir()
 	hs := &harness{
@@ -75,6 +77,7 @@ func newHarnessAt(t *testing.T, token, db string) *harness {
 		db:      db,
 		project: "testproj",
 		home:    filepath.Join(dir, "home"),
+		svcOpts: opts,
 	}
 	hs.openStore()
 	t.Cleanup(hs.closeStore) // srv.Close 보다 **먼저** 등록한다 — 정리는 LIFO 라 나중에 돈다
@@ -125,7 +128,7 @@ func (h *harness) openStore() {
 		h.t.Fatalf("DB 를 못 열었다(%s): %v", h.db, err)
 	}
 	h.st = st
-	h.svc = service.New(st, quietLogger())
+	h.svc = service.New(st, quietLogger(), h.svcOpts...)
 }
 
 // ledgerTableContaining 은 원장(Postgres)의 표 가운데 행 글에 needle 이 든 첫 표의 이름을 낸다. 없으면 빈 글이다.

@@ -199,14 +199,19 @@ func (a *App) launchObservation(ctx context.Context) launchObs {
 }
 
 // launchRel 은 CLAUDE_PROJECT_DIR(이 Claude Code 를 띄운 폴더)의 띄운 자리를 잰다(measureLaunchRel - 세션 워크트리와 띄운 폴더를 같은
-// git 실행기 launchGitOut 으로). 못 재면 nil 이고(관측 실패) 사유는 Debug 로만 남긴다 - 원문 경로는 로그에 싣지 않는다.
-func (a *App) launchRel(ctx context.Context) *string {
+// git 실행기 launchGitOut 으로). 못 재면 nil 이고(관측 실패) 사유는 Debug 로만 남긴다 - 원문 경로는 로그에 싣지 않는다. 기한은
+// launchGitBudget 이다(launchRelWithin).
+func (a *App) launchRel(ctx context.Context) *string { return a.launchRelWithin(ctx, launchGitBudget) }
+
+// launchRelWithin 은 launchRel 의 몸이다 - 기한 budget 만 인자다. 운영은 launchRel 하나로만 부르고, 시험은 기한이 아닌 것(환경)을 잴 때
+// 기한을 길게 주어 같은 길을 탄다.
+func (a *App) launchRelWithin(ctx context.Context, budget time.Duration) *string {
 	dir, _ := a.env("CLAUDE_PROJECT_DIR")
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(a.proj.Worktree) == "" {
 		a.log.Debug("띄운 자리를 못 쟀다", "why", "no_launch_dir_or_session_worktree")
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, launchGitBudget)
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	rel, why := measureLaunchRel(ctx, launchGitOut, a.proj.Worktree, dir, filepath.EvalSymlinks)
 	if why != "" {

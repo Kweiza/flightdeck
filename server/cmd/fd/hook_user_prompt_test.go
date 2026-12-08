@@ -75,6 +75,17 @@ func TestUserPromptBudgetFitsTheHookTimeout(t *testing.T) {
 	}
 }
 
+// TestHookLocalWaitsFitTheUserPromptBudget 는 user-prompt 훅이 네트워크 밖에서 기다리는 상한들(받는 곳 폴더 잠금 regLockBudget, 띄운
+// 자리 git 의 기한 launchGitBudget 과 그 뒤 파이프 대기 launchGitWaitDelay)의 합이 훅의 네트워크 예산(userPromptBudget)보다 짧은지
+// 상수로 잰다. 그 기다림들을 재는 시험은 부하에서 늦음을 실패로 읽지 않게 시간의 위 문턱을 안 두므로, 상한이 훅 예산을 넘게 바뀌는 것은
+// 여기서 막는다.
+func TestHookLocalWaitsFitTheUserPromptBudget(t *testing.T) {
+	if local := regLockBudget + launchGitBudget + launchGitWaitDelay; local >= userPromptBudget {
+		t.Fatalf("훅의 로컬 기다림 상한 합 %v(폴더 잠금 %v · git %v · 파이프 %v)이 user-prompt 예산 %v 을 다 먹는다",
+			local, regLockBudget, launchGitBudget, launchGitWaitDelay, userPromptBudget)
+	}
+}
+
 // 서버가 느리면 **하네스보다 먼저** 조용히 물러난다.
 func TestHookUserPromptGivesUpBeforeTheHarnessDoes(t *testing.T) {
 	mux := http.NewServeMux()

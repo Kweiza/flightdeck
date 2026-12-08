@@ -34,7 +34,13 @@ const ctlTimeout = 10 * time.Second
 
 // ctlRun 은 관리자 명령 하나를 부른다. 출력(stdout · stderr 합침)은 8 KiB 에서 자른다 - 오류 문구에는 앞 200 자만 싣는다.
 func ctlRun(ctx context.Context, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, ctlTimeout)
+	return ctlRunWithin(ctx, ctlTimeout, name, args...)
+}
+
+// ctlRunWithin 은 ctlRun 의 몸이다 - 기한 limit 만 인자다(출력 상한 · 파이프 대기 · 기한 넘김과 명령 실패를 가르는 오류는 같다). 운영은
+// ctlRun 하나로 부르고, 시험은 기한이 아닌 것(명령의 답)을 잴 때 기한을 길게 주어 같은 출력 처리를 탄다.
+func ctlRunWithin(ctx context.Context, limit time.Duration, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 2 * time.Second
@@ -43,7 +49,7 @@ func ctlRun(ctx context.Context, name string, args ...string) (string, error) {
 	err := cmd.Run()
 	if err != nil && ctx.Err() != nil {
 		// 기한에 죽인 명령의 종료(ExitError)를 「명령이 답한 실패」와 섞지 않는다 - State 는 ExitError 를 「그런 서비스 없음」으로 읽는다.
-		return w.String(), fmt.Errorf("%s %s: %v 안에 안 끝났다(%w)", name, strings.Join(args, " "), ctlTimeout, ctx.Err())
+		return w.String(), fmt.Errorf("%s %s: %v 안에 안 끝났다(%w)", name, strings.Join(args, " "), limit, ctx.Err())
 	}
 	if err != nil {
 		return w.String(), fmt.Errorf("%s %s: %w(%s)", name, strings.Join(args, " "), err, clip(strings.TrimSpace(w.String()), 200))

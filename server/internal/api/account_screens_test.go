@@ -31,15 +31,25 @@ type accountEnv struct {
 	adminCookie string
 }
 
-func newAccountEnv(t *testing.T) *accountEnv {
+func newAccountEnv(t *testing.T, opts ...func(*Options)) *accountEnv {
 	t.Helper()
 	e := newEnv(t, func(o *Options) {
 		o.Token = sharedToken
 		o.AuthMode = auth.ModeAccounts
 		o.Screens = viewScreens()
+		for _, opt := range opts {
+			opt(o)
+		}
 	})
 	g := e.bootstrapOn("admin")
 	return &accountEnv{env: e, admin: g, adminCookie: e.exchange(g.LoginCode)}
+}
+
+// stoppedClock 은 api 시계를 지금 한 점에 세운다. 시도 한도의 버킷 수를 세는 시험이 쓴다 - 흐르는 시계면 시도 사이(암호 해시가 한 번에
+// 수십 ms, 부하에서 수백 ms)에 버킷이 다시 차서, 한도에 닿는 시도 수가 기계의 빠르기에 따라 갈린다.
+func stoppedClock(o *Options) {
+	at := time.Now().UTC()
+	o.Clock = func() time.Time { return at }
 }
 
 // form 은 화면 폼 하나를 쿠키(빈 글이면 없이)로 낸다. 브라우저처럼 HTML 을 받는다.
@@ -436,7 +446,7 @@ func TestAdminRevokeInviteIsNotFoundOrIdempotent(t *testing.T) {
 // 대상 버킷은 선착순이 아니다 - 한 주소가 남의 로그인 이름으로 버킷을 다 비워도 주인의 다른 주소는 몫으로 통과하고, 몫 전체가 바닥나면
 // 그때 막힌다(fairPool).
 func TestPasswordAttemptLimitsPerRequesterAndTarget(t *testing.T) {
-	e := newAccountEnv(t)
+	e := newAccountEnv(t, stoppedClock)
 	try := func(remote, login string) int {
 		r := loginPost(t, "/login", url.Values{"login": {login}, "password": {"wrong password!"}, "next": {"/"}})
 		r.RemoteAddr = remote
@@ -607,7 +617,7 @@ func TestAttemptTargetShareKeepsTheOwnerIn(t *testing.T) {
 // 쪽도 한도를 쓰고, 그 뒤의 멀쩡한 시도는 429 다. 앞선 판은 파싱이 먼저라 깨진 본문이 한도에 안 걸렸다. 본문 상한(MaxBodyBytes)을
 // 넘은 폼도 「폼을 못 읽었다」 거절이고 같은 한도를 쓴다.
 func TestLoginCountsMalformedBodiesBeforeParsing(t *testing.T) {
-	e := newAccountEnv(t)
+	e := newAccountEnv(t, stoppedClock)
 	post := func(body string) int {
 		r := loginPost(t, "/login", nil)
 		r.Body = io.NopCloser(strings.NewReader(body))
@@ -958,7 +968,7 @@ func TestAdminDisableNeedsAnExplicitValue(t *testing.T) {
 // TestInviteLinkHasItsOwnAttemptLimit 는 같은 링크를 주소를 바꿔 가며 두드려도 링크마다 한도가 서는지 본다(LinkTarget). 대상 겹은
 // 선착순이 아니라 버킷이 바닥나면 주소마다 몫이 있다 - 링크 하나의 통과는 버킷 + 몫 전체를 못 넘는다.
 func TestInviteLinkHasItsOwnAttemptLimit(t *testing.T) {
-	e := newAccountEnv(t)
+	e := newAccountEnv(t, stoppedClock)
 	tok := e.invite(auth.RoleMember)
 	refused, tries := 0, attemptTargetBurst+attemptTargetShareTotalBurst+1
 	for i := 0; i < tries; i++ {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -131,12 +132,16 @@ func TestHookRegLockSkip(t *testing.T) {
 	if ok, err := filelock.TryLock(f); !ok || err != nil {
 		t.Fatalf("다른 훅의 잠금을 못 흉내 냈다: %v %v", ok, err)
 	}
+	// 기다림의 위 문턱은 시간으로 재지 않는다(부하에서 잠자기가 늘어진 것만으로 졌다) - 기한이 없으면 안 돌아오므로 천장(agentWait)에서
+	// 지고, 기한 전에 그만두면 아래 문턱에서 진다. 훅 예산에 드는지는 TestHookLocalWaitsFitTheUserPromptBudget 가 상수로 잰다.
 	t0 := time.Now()
-	if _, err := regTakeTick(g.dir); !errors.Is(err, errDirLockBusy) {
+	took := make(chan error, 1)
+	go func() { _, err := regTakeTick(g.dir); took <- err }()
+	if err := waitChan(t, took, "잠긴 폴더의 차례 잡기가 기한에 그만둔다"); !errors.Is(err, errDirLockBusy) {
 		t.Fatalf("잠금이 잡혀 있는데 차례 = %v, errDirLockBusy 여야 한다", err)
 	}
-	if d := time.Since(t0); d < regLockBudget-20*time.Millisecond || d > time.Second {
-		t.Fatalf("잠금 기다림 %s, 기한(%s) 언저리여야 한다", d, regLockBudget)
+	if d := time.Since(t0); d < regLockBudget-20*time.Millisecond {
+		t.Fatalf("잠금 기다림 %s, 기한(%s) 전에 그만뒀다", d, regLockBudget)
 	}
 	id, _ := sockIDAt(s.path)
 	if _, err := regApply(g.dir, regEventStart, 1, sessionReg{CC: "cc-a", FdSession: "sess-a", Socket: s.path, SockID: &id}, time.Now()); !errors.Is(err, errDirLockBusy) {
@@ -498,6 +503,10 @@ func TestDoctorAgentOff(t *testing.T) {
 
 // 소켓 재기: 쓰지 않는 connect 가 서면 살아 있음, 거절 · 없음 · 소켓 아님 · 객체 바뀜은 확정 죽음, 막히는 connect 는 모름이다. 죽은
 // 소켓 셋이 connect 에서 막혀도 한 훑기는 3초 예산 안에 끝난다(동시 8, connect 하나 1초).
+//
+// ★ 「얼마 안에」는 걸린 시간의 위 문턱이 아니라 connect 마다 받은 기한으로 잰다 - 막히는 connect 가 받은 남은 몫이 connect 하나의 기한 ·
+// 훑기 예산을 넘지 않으면 그 안에 끝난다. 걸린 시간을 위로 재면 부하에서 고루틴 깨움이 늦은 것만으로 졌다. 아래 문턱(기한 전에 안
+// 끊었다)은 부하가 키우기만 하므로 남긴다.
 func TestProbeDeadSocketsBudget(t *testing.T) {
 	dir := shortDir(t)
 	alive := newFakeSock(t, filepath.Join(dir, "alive.sock"))
@@ -531,15 +540,42 @@ func TestProbeDeadSocketsBudget(t *testing.T) {
 	}
 	var mu sync.Mutex
 	dials := 0
+	var hangLeft []time.Duration // 막히는 connect 마다 받은 기한의 남은 몫
 	dial := func(ctx context.Context, path string) (net.Conn, error) {
 		mu.Lock()
 		dials++
 		mu.Unlock()
 		if hang[path] {
+			dl, ok := ctx.Deadline()
+			left := time.Until(dl)
+			if !ok {
+				left = time.Duration(math.MaxInt64)
+			}
+			mu.Lock()
+			hangLeft = append(hangLeft, left)
+			mu.Unlock()
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
 		return dialUnix(ctx, path)
+	}
+	// probe 는 한 훑기를 돌리고 막히는 connect 가 받은 기한의 가장 큰 남은 몫을 함께 낸다. 기한이 아예 없으면 훑기가 안 끝나므로 천장
+	// (agentWait)에서 진다.
+	probe := func(targets []probeTarget, budget time.Duration) ([]string, time.Duration) {
+		t.Helper()
+		mu.Lock()
+		hangLeft = nil
+		mu.Unlock()
+		done := make(chan []string, 1)
+		go func() { done <- probeSockets(context.Background(), dial, targets, budget) }()
+		got := waitChan(t, done, "소켓 재기가 끝난다")
+		mu.Lock()
+		defer mu.Unlock()
+		var most time.Duration
+		for _, l := range hangLeft {
+			most = max(most, l)
+		}
+		return got, most
 	}
 	targets := []probeTarget{
 		{Socket: alive.path, SockID: id(alive.path)},
@@ -548,7 +584,7 @@ func TestProbeDeadSocketsBudget(t *testing.T) {
 		{Socket: plain, SockID: id(plain)},
 		{Socket: moved.path, SockID: &movedID},
 	}
-	got := probeSockets(context.Background(), dial, append(targets, hangs...), probeBudget)
+	got, _ := probe(append(targets, hangs...), probeBudget)
 	wantRes := []string{probeAlive, probeDead, probeDead, probeDead, probeDead, probeUnknown, probeUnknown, probeUnknown}
 	if strings.Join(got, ",") != strings.Join(wantRes, ",") {
 		t.Fatalf("소켓 재기 = %v, %v 여야 한다", got, wantRes)
@@ -561,19 +597,21 @@ func TestProbeDeadSocketsBudget(t *testing.T) {
 	}
 	// 막히는 죽은 소켓 셋: 3초 예산 안(connect 하나의 기한 1초)에 끝난다.
 	t0 := time.Now()
-	got = probeSockets(context.Background(), dial, hangs, probeBudget)
-	if d := time.Since(t0); d > probeBudget || d < probeConnectWait-50*time.Millisecond {
-		t.Fatalf("막히는 소켓 셋 재기 %s, connect 기한(%s) 언저리 · 예산(%s) 안이어야 한다", d, probeConnectWait, probeBudget)
+	_, left := probe(hangs, probeBudget)
+	if d := time.Since(t0); d < probeConnectWait-50*time.Millisecond {
+		t.Fatalf("막히는 소켓 셋 재기 %s, connect 기한(%s) 전에 끊었다", d, probeConnectWait)
+	}
+	if left > probeConnectWait {
+		t.Fatalf("막히는 connect 가 남은 몫 %s 의 기한을 받았다 - connect 하나의 기한(%s) 안이어야 한다", left, probeConnectWait)
 	}
 	// 예산이 다하면 못 잰 것은 모름이다(동시 8 을 넘는 막힘).
 	var many []probeTarget
 	for i := 0; i < 20; i++ {
 		many = append(many, hangs[i%3])
 	}
-	t0 = time.Now()
-	got = probeSockets(context.Background(), dial, many, 300*time.Millisecond)
-	if d := time.Since(t0); d > time.Second {
-		t.Fatalf("예산 300ms 의 재기가 %s 걸렸다", d)
+	got, left = probe(many, 300*time.Millisecond)
+	if left > 300*time.Millisecond {
+		t.Fatalf("예산 300ms 의 재기에서 막히는 connect 가 남은 몫 %s 의 기한을 받았다 - 예산을 넘는다", left)
 	}
 	for i, v := range got {
 		if v != probeUnknown {

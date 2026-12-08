@@ -64,11 +64,12 @@ func TestLaunchRelGitDropsRepoEnvironment(t *testing.T) {
 	for _, k := range scrubbed {
 		t.Setenv(k, "/elsewhere")
 	}
-	// 기한(launchGitBudget)을 씌우는 launchRel 말고 그 안의 재기를 부른다 - 여기서 재는 것은 환경이고, 부하에서 셸 git 둘이 2초를 넘겨
-	// 관측 실패(nil)로 떨어지면 환경을 못 잰다. 기한 갈래는 TestLaunchRelGitDoesNotWaitForAPipeHolder 가 잰다.
-	rel, why := measureLaunchRel(context.Background(), launchGitOut, "/", "/", filepath.EvalSymlinks)
+	// launchRel 과 같은 길(launchRelWithin - 환경 · 실행기 배선)을 타되 기한은 천장(agentWait)으로 준다 - 여기서 재는 것은 환경이고,
+	// 운영 기한(launchGitBudget)이면 부하에서 셸 git 둘이 2초를 넘겨 관측 실패(nil)로 떨어져 환경을 못 잰다. 기한 갈래는
+	// TestLaunchRelGitDoesNotWaitForAPipeHolder 가 운영 launchRel 로 잰다.
+	rel := launchApp().launchRelWithin(context.Background(), agentWait)
 	if rel == nil || *rel != "board" {
-		t.Fatalf("가짜 git 으로 잰 띄운 자리 = %v(%s), board 여야 한다", rel, why)
+		t.Fatalf("가짜 git 으로 잰 띄운 자리 = %v, board 여야 한다", rel)
 	}
 	raw, err := os.ReadFile(envOut)
 	if err != nil {
