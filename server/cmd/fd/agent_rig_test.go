@@ -351,13 +351,13 @@ func (f *fakeDevice) serveReport(w http.ResponseWriter, r *http.Request) {
 }
 
 // nextConn 은 다음 스트림 연결(ready 를 쓴 뒤)이다.
-func (f *fakeDevice) nextConn(t *testing.T, d time.Duration) *streamConn {
+func (f *fakeDevice) nextConn(t *testing.T) *streamConn {
 	t.Helper()
 	select {
 	case c := <-f.conns:
 		return c
-	case <-time.After(d):
-		t.Fatalf("스트림 연결을 %s 안에 못 받았다(지금까지 %d 번)", d, f.nconn.Load())
+	case <-time.After(agentWait):
+		t.Fatalf("스트림 연결을 %s 안에 못 받았다(지금까지 %d 번)", agentWait, f.nconn.Load())
 		return nil
 	}
 }
@@ -483,7 +483,7 @@ func newFakeSock(t *testing.T, path string) *fakeSock {
 			accepted := time.Now()
 			go func() {
 				defer c.Close()
-				_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+				_ = c.SetReadDeadline(time.Now().Add(agentWait))
 				b, _ := io.ReadAll(c)
 				if len(b) > 0 {
 					s.mu.Lock()
@@ -575,15 +575,17 @@ type agentRig struct {
 func newAgentRig(t *testing.T) *agentRig {
 	t.Helper()
 	f := newFakeDevice(t)
+	// 무바이트 기한은 기본으로 안 걸린다(한 시간) - 가짜 서버는 ping 을 안 보내서, 짧으면 부하로 시험이 늘어진 사이 스트림이 끊기고 다시 붙어
+	// (ready 가 경고 칸을 비우고 · 쓴 프레임이 죽은 연결로 간다) 시험이 잰 것과 다른 길을 탄다. 그 기한을 재는 시험만 줄인다.
 	r := &agentRig{t: t, f: f, root: t.TempDir(), home: t.TempDir(), clock: &fakeClock{}, sockDir: shortDir(t),
-		backoffWait: 10 * time.Millisecond, noByteWait: 5 * time.Second, logs: &lockedBuffer{}, out: &lockedBuffer{}}
+		backoffWait: 10 * time.Millisecond, noByteWait: time.Hour, logs: &lockedBuffer{}, out: &lockedBuffer{}}
 	r.env = map[string]string{"FD_STATE_DIR": r.root, "HOME": r.home}
 	r.saveConfig(agentTestAccount)
 	k := defaultAgentKnobs()
 	k.Tick = 20 * time.Millisecond
 	k.Rescan = 250 * time.Millisecond
 	k.Reconcile = time.Hour
-	k.APITimeout = 3 * time.Second
+	k.APITimeout = agentWait / 3 // 기한을 재는 시험만 줄인다 - 부하에서 가짜 서버의 한 답이 몇 초 걸려도 그 요청을 실패로 치지 않게
 	k.LineGap = time.Millisecond
 	k.BatchGap = 5 * time.Millisecond
 	k.Collect = 0 // 모음 창 없음 - 창을 재는 시험만 켠다
@@ -659,8 +661,8 @@ func (r *agentRig) stop() {
 	r.cancel()
 	select {
 	case <-r.done:
-	case <-time.After(15 * time.Second):
-		r.t.Errorf("fd agent 가 15초 안에 안 끝났다")
+	case <-time.After(agentWait):
+		r.t.Errorf("fd agent 가 %s 안에 안 끝났다", agentWait)
 	}
 	r.cancel = nil
 }
@@ -748,12 +750,18 @@ func testAttempt(id, note int64, session, cc, item string) model.DeviceAttempt {
 		AgeS:      30, Round: 1, Rung: 1, Session: session, CC: cc, Kind: "comment", Project: "proj", Item: item, ExpiresInMS: 60_000}
 }
 
-func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
+// agentWait 는 「곧 된다」를 기다리는 모든 자리(waitFor · waitChan · nextConn · 받침의 읽기 · 멈춤)의 한 천장이다. 된 순간 돌아오므로 초록
+// 시험의 시간은 안 늘고, 천장은 못 된 시험이 지는 데만 걸린다. 자리마다 몇 초를 박으면 같은 맥에서 시험이 겹친 부하(lsof · 고루틴 깨움이
+// 수 초씩 밀린다)에서 「늦음」을 「안 됨」으로 읽어 회차마다 다른 시험이 진다. 「얼마 안에」 자체가 제품 계약인 자리(무바이트 · 요청 기한 ·
+// 재보고 간격)는 그 노브를 시험이 직접 줄여 재고, 이 천장을 쓰지 않는다.
+const agentWait = time.Minute
+
+func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	end := time.Now().Add(d)
+	end := time.Now().Add(agentWait)
 	for !cond() {
 		if time.Now().After(end) {
-			t.Fatalf("%s - %s 안에 안 됐다", what, d)
+			t.Fatalf("%s - %s 안에 안 됐다", what, agentWait)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

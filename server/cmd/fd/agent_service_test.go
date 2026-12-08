@@ -820,7 +820,7 @@ func TestAgentServiceRunExits75(t *testing.T) {
 		if code != exitMoved || readSvc(t, d, svcRoot) != r87 {
 			t.Fatalf("서비스 agent 종료 %d · root %q, 75 · %q 여야 한다", code, readSvc(t, d, svcRoot), r87)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(agentWait):
 		t.Fatal("서비스 agent 가 판 넘김으로 안 끝났다")
 	}
 }
@@ -848,7 +848,7 @@ func TestAgentServiceWaitsForLock(t *testing.T) {
 		t.Fatal("잠금을 잡기 전에 agent/run 을 썼다")
 	}
 	release()
-	waitFor(t, 5*time.Second, "넘겨받기", func() bool {
+	waitFor(t, "넘겨받기", func() bool {
 		ri, ok := readRunInfo(r.root)
 		return ok && ri.PID == os.Getpid() && ri.Service
 	})
@@ -1790,6 +1790,7 @@ func TestAgentLockHolderLive(t *testing.T) {
 	default:
 		t.Skip("이 플랫폼은 잠금 주인을 안 잰다")
 	}
+	liveLockHolder(t)
 	state := t.TempDir()
 	if got := agentLockHolder(context.Background(), state); got != 0 {
 		t.Fatalf("잠금 파일이 없는데 주인 %d", got)
@@ -1802,6 +1803,19 @@ func TestAgentLockHolderLive(t *testing.T) {
 		t.Fatalf("잠금 주인 = %d, 이 프로세스 %d 여야 한다", got, os.Getpid())
 	}
 	release()
+}
+
+// liveLockHolder 는 잠금 주인 재기(lockHolderRun)를 실제 명령 그대로, 제품 기한(ctlTimeout) 없이 부르게 끼운다(부르는 쪽 ctx 와 시험
+// -timeout 만 남는다). darwin lsof 는 모든 프로세스를 훑어 부하에서 수 초, 드물게 1분 넘게도 걸린다 - 잠금 주인을 OS 가 말하는지 재는 시험이
+// 그 늦음을 「모름」으로 읽어 지지 않게 한다. 기한 넘김의 갈래(모름)는 순수 함수(whoHoldsAgent)의 시험이 잰다.
+func liveLockHolder(t *testing.T) {
+	t.Helper()
+	old := lockHolderRun
+	lockHolderRun = func(ctx context.Context, name string, args ...string) (string, error) {
+		out, err := exec.CommandContext(ctx, name, args...).Output()
+		return string(out), err
+	}
+	t.Cleanup(func() { lockHolderRun = old })
 }
 
 // 받는 곳 끝 표지는 모든 사유에, 카드 닫기는 clear 만(matcher 를 없앤 뒤 코드가 유일한 거름이다).

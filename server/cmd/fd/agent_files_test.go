@@ -110,7 +110,7 @@ func TestHookRegLateKeepsNewer(t *testing.T) {
 	}
 	r.f.setAttempts(testAttempt(1, 100, "sess-b", "cc-b", "card-b"), testAttempt(2, 101, "sess-a", "cc-a", "card-a"))
 	r.start()
-	waitFor(t, 5*time.Second, "B delivered · A not_local", func() bool {
+	waitFor(t, "B delivered · A not_local", func() bool {
 		got := r.f.reported()
 		return got[1].Outcome == model.OutcomeDelivered && got[2].Outcome == model.OutcomeFailed && got[2].Why == model.WhyNotLocal
 	})
@@ -223,11 +223,11 @@ func TestHookRegTombstone(t *testing.T) {
 	}
 	r.f.setAttempts(testAttempt(1, 100, "sess-a", "cc-a", "card-a"))
 	r.start()
-	waitFor(t, 5*time.Second, "오래된 끝 표지 청소", func() bool {
+	waitFor(t, "오래된 끝 표지 청소", func() bool {
 		_, err := os.Lstat(g.dir.join("cc-old.json"))
 		return errors.Is(err, os.ErrNotExist)
 	})
-	waitFor(t, 5*time.Second, "끝난 세션의 시도는 not_local", r.failedWith(1, model.WhyNotLocal))
+	waitFor(t, "끝난 세션의 시도는 not_local", r.failedWith(1, model.WhyNotLocal))
 	if regs := g.regs(); len(regs) != 2 {
 		t.Fatalf("갓 쓴 끝 표지까지 지웠다: %+v", regs)
 	}
@@ -288,7 +288,7 @@ func TestHookRegOneSocketOne(t *testing.T) {
 func TestAgentSecondExits(t *testing.T) {
 	r := newAgentRig(t)
 	r.start()
-	r.f.nextConn(t, 5*time.Second)
+	r.f.nextConn(t)
 	var out, errb bytes.Buffer
 	done := make(chan int, 1)
 	go func() { done <- run([]string{"agent", "run"}, envOf(r.env), strings.NewReader(""), &out, &errb) }()
@@ -297,7 +297,7 @@ func TestAgentSecondExits(t *testing.T) {
 		if code != 1 || !strings.Contains(out.String(), "이미 돈다") {
 			t.Fatalf("둘째 fd agent run = %d %q, 1 과 「이미 돈다」여야 한다", code, out.String())
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(agentWait):
 		t.Fatal("둘째 fd agent run 이 안 끝났다")
 	}
 }
@@ -308,8 +308,8 @@ func TestAgentFilePerms(t *testing.T) {
 	s := r.sock("a.sock")
 	r.register("cc-a", "sess-a", s)
 	r.start()
-	r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 3*time.Second, "차지 저장", func() bool { return r.state().Gen == 1 })
+	r.f.nextConn(t)
+	waitFor(t, "차지 저장", func() bool { return r.state().Gen == 1 })
 	r.stop()
 	sess := filepath.Join(r.root, sessionsDirName, agentTestServer)
 	for path, mode := range map[string]os.FileMode{
@@ -396,12 +396,12 @@ func TestAgentSessionCap65(t *testing.T) {
 		return false
 	}
 	r.start()
-	waitFor(t, 5*time.Second, "첫 PUT", func() bool { return len(r.f.putsCopy()) >= 1 })
+	waitFor(t, "첫 PUT", func() bool { return len(r.f.putsCopy()) >= 1 })
 	p := r.f.putsCopy()[0]
 	if len(p.Sessions) != model.DeviceSessionsMax || has(p, "sess-00") || !has(p, "sess-64") {
 		t.Fatalf("첫 PUT 세션 %d 개(sess-00 있음 %v), 가장 오래된 하나를 뺀 64 여야 한다", len(p.Sessions), has(p, "sess-00"))
 	}
-	waitFor(t, 3*time.Second, "뺀 수 저장", func() bool { st := r.state(); return st.Live.Excluded == 1 && st.Live.Sessions == 64 })
+	waitFor(t, "뺀 수 저장", func() bool { st := r.state(); return st.Live.Excluded == 1 && st.Live.Sessions == 64 })
 	if line := agentStatusLine(agentTestServer, r.state()); !strings.Contains(line, "세션 64(64 넘어 뺀 1)") {
 		t.Fatalf("status 줄 %q 에 뺀 수가 없다", line)
 	}
@@ -409,12 +409,12 @@ func TestAgentSessionCap65(t *testing.T) {
 	if err := os.Remove(dir.join("cc-64.json")); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 3*time.Second, "줄어든 뒤 PUT", func() bool { return len(r.f.putsCopy()) > n })
+	waitFor(t, "줄어든 뒤 PUT", func() bool { return len(r.f.putsCopy()) > n })
 	p = r.f.putsCopy()[n]
 	if len(p.Sessions) != model.DeviceSessionsMax || !has(p, "sess-00") || has(p, "sess-64") {
 		t.Fatalf("줄어든 뒤 PUT 세션 %d 개, 뺐던 sess-00 이 돌아와야 한다", len(p.Sessions))
 	}
-	waitFor(t, 3*time.Second, "뺀 수 0", func() bool { return r.state().Live.Excluded == 0 })
+	waitFor(t, "뺀 수 0", func() bool { return r.state().Live.Excluded == 0 })
 }
 
 // fd agent status: 꺼짐이면 한 줄과 종료 1, 켜짐이면 서버마다 연결 · 세대 · 미보고 · 영구 소멸 · 미확인 · 세션 수.
@@ -438,7 +438,7 @@ func TestAgentStatus(t *testing.T) {
 		}
 	})
 	r.start()
-	waitFor(t, 5*time.Second, "보고 · 미확인 저장", func() bool {
+	waitFor(t, "보고 · 미확인 저장", func() bool {
 		st := r.state()
 		rec, _ := r.record(1)
 		return rec.Reported == reportedYes && st.Unacked.Count == 3 && st.Live.Connected
@@ -470,6 +470,7 @@ func agentOffLineHere() string {
 
 // fd doctor 는 같은 잠금 판정으로 fd agent 꺼짐 한 줄을 낸다(켜져 있으면 켜짐).
 func TestDoctorAgentOff(t *testing.T) {
+	liveLockHolder(t)
 	h := newHarness(t)
 	_, out := h.run("", "doctor")
 	if !strings.Contains(out, agentOffLineHere()) {
@@ -590,7 +591,7 @@ func TestRingLineResults(t *testing.T) {
 	if res, why := ringLine(context.Background(), dialUnix, s.path, line, soon(), nil); res != ringDelivered || why != "" {
 		t.Fatalf("산 소켓 = %s %s, delivered 여야 한다", res, why)
 	}
-	waitFor(t, 2*time.Second, "받은 줄", func() bool { return len(s.lines()) == 1 && s.lines()[0] == string(line) })
+	waitFor(t, "받은 줄", func() bool { return len(s.lines()) == 1 && s.lines()[0] == string(line) })
 	if res, why := ringLine(context.Background(), dialUnix, filepath.Join(dir, "none.sock"), line, soon(), nil); res != ringFailed || why != model.WhyDeadNoSocket {
 		t.Fatalf("없는 소켓 = %s %s, failed dead_no_socket 이어야 한다", res, why)
 	}

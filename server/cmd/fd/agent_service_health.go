@@ -155,9 +155,7 @@ func agentLockHolder(ctx context.Context, root string) int {
 		}
 		return holderFromProcLocks(string(b), id.Dev, id.Ino)
 	case "darwin":
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second) // 보통 0.2초 - 넘으면 모름(doctor · status · setup 만 부른다, 훅 배너는 안 부른다)
-		defer cancel()
-		out, err := ctlRun(ctx, "/usr/sbin/lsof", "-nP", "-w", "-Fp", "--", path)
+		out, err := lockHolderRun(ctx, "/usr/sbin/lsof", "-nP", "-w", "-Fp", "--", path)
 		if err != nil {
 			return 0
 		}
@@ -165,6 +163,11 @@ func agentLockHolder(ctx context.Context, root string) int {
 	}
 	return 0
 }
+
+// lockHolderRun 은 잠금 주인을 묻는 외부 명령(darwin lsof)을 부르는 자리다. 기한은 관리자 명령과 같은 ctlTimeout 하나다(doctor · status ·
+// setup · install 준비 관문만 부른다, 훅 배너는 안 부른다). lsof 는 모든 프로세스의 열린 파일을 훑어서 한가하면 0.2초지만 CPU 가 밀리면 수 초,
+// 드물게 그보다 오래 걸린다 - 넘으면 모름(0)이다. 시험은 이 자리를 기한 없는 실제 lsof 로 바꿔 낀다(기한이 아니라 lsof 의 답을 잰다).
+var lockHolderRun = ctlRun
 
 // holderFromProcLocks 는 /proc/locks 에서 (dev, ino) 파일의 FLOCK 쓰기 잠금 주인 pid 다(기다리는 줄 「->」는 뺀다, 둘 이상이면 0). dev 는
 // linux 의 dev_t(st_dev) 다. 순수 함수다.

@@ -102,8 +102,8 @@ func TestAgentTokenSwapNewRun(t *testing.T) {
 	occ := &occupancy{}
 	r.f.set(func() { r.f.putFn = func(_ int, p model.DeviceSessionsPut) *fakeReply { return occ.reply(p) } })
 	r.start()
-	r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "차지 뒤 번호가 몇 번 오름", func() bool { return r.state().Gen == 1 && len(r.f.putsCopy()) >= 4 })
+	r.f.nextConn(t)
+	waitFor(t, "차지 뒤 번호가 몇 번 오름", func() bool { return r.state().Gen == 1 && len(r.f.putsCopy()) >= 4 })
 	oldRun := r.f.putsCopy()[0].Run
 	const alt = "fdd_" + "AltTokenAltTokenAltTokenAltTokenAltTokenAlt"
 	r.f.set(func() { r.f.altToken = alt })
@@ -113,7 +113,7 @@ func TestAgentTokenSwapNewRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	var first model.DeviceSessionsPut
-	waitFor(t, 5*time.Second, "토큰 교체 뒤 새 run 의 PUT", func() bool {
+	waitFor(t, "토큰 교체 뒤 새 run 의 PUT", func() bool {
 		for _, p := range r.f.putsCopy() {
 			if p.Run != oldRun {
 				first = p
@@ -128,8 +128,8 @@ func TestAgentTokenSwapNewRun(t *testing.T) {
 	if n := occ.staleCount(); n != 0 {
 		t.Fatalf("토큰 교체 뒤 새 서버 agent 가 옛 run 으로 보내 stale 을 %d 번 받았다 - 서버 agent 마다 새 run 이어야 한다", n)
 	}
-	waitFor(t, 5*time.Second, "새 run 의 차지 세대 저장", func() bool { return r.state().Gen == 2 })
-	waitFor(t, 5*time.Second, "새 세대로 시도 회수", func() bool {
+	waitFor(t, "새 run 의 차지 세대 저장", func() bool { return r.state().Gen == 2 })
+	waitFor(t, "새 세대로 시도 회수", func() bool {
 		for _, q := range r.f.fetchesCopy() {
 			if q.Get("gen") == "2" {
 				return true
@@ -152,7 +152,7 @@ func TestAgentStaleChargeNotCharged(t *testing.T) {
 		}
 	})
 	r.start()
-	waitFor(t, 5*time.Second, "첫 차지 응답", func() bool { return len(r.f.putsCopy()) >= 1 })
+	waitFor(t, "첫 차지 응답", func() bool { return len(r.f.putsCopy()) >= 1 })
 	hold(t, 700*time.Millisecond, "stale 인 차지는 차지가 아니다(세대 저장 · 시도 회수 없음)", func() bool {
 		return r.state().Gen == 0 && r.f.fetchCount() == 0
 	})
@@ -184,7 +184,7 @@ func TestAgentPutRefusalExcludesNamed(t *testing.T) {
 		}
 	})
 	r.start()
-	waitFor(t, 2*time.Second, "짚인 세션을 빼고 곧 다시 차지", func() bool { return r.state().Gen == 1 })
+	waitFor(t, "짚인 세션을 빼고 곧 다시 차지", func() bool { return r.state().Gen == 1 })
 	puts := r.f.putsCopy()
 	last := puts[len(puts)-1]
 	if !carries(last, "sess-a") || carries(last, "sess-b") {
@@ -203,7 +203,7 @@ func TestAgentPutRefusalExcludesNamed(t *testing.T) {
 	n := len(r.f.putsCopy())
 	hold(t, 300*time.Millisecond, "뺀 뒤에는 더 보내지 않는다(다음 훑기까지)", func() bool { return len(r.f.putsCopy()) == n })
 	r.register("cc-c", "sess-c", r.sock("c.sock"))
-	waitFor(t, 3*time.Second, "다른 세션이 늘어 다시 훑기", func() bool { return carries(r.f.putsCopy()[len(r.f.putsCopy())-1], "sess-c") })
+	waitFor(t, "다른 세션이 늘어 다시 훑기", func() bool { return carries(r.f.putsCopy()[len(r.f.putsCopy())-1], "sess-c") })
 	for _, p := range r.f.putsCopy()[n:] {
 		if carries(p, "sess-b") {
 			t.Fatalf("뺀 세션을 그 등록이 남아 있는데 다시 실었다: %s", putJSON(p))
@@ -213,10 +213,10 @@ func TestAgentPutRefusalExcludesNamed(t *testing.T) {
 	if err := r.regDir().remove("cc-b.json"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 3*time.Second, "등록이 사라지면 경고가 걷힌다", func() bool { return r.state().Live.Warn == "" })
+	waitFor(t, "등록이 사라지면 경고가 걷힌다", func() bool { return r.state().Live.Warn == "" })
 	n = len(r.f.putsCopy())
 	r.register("cc-b2", "sess-b", r.sock("b2.sock"))
-	waitFor(t, 3*time.Second, "새로 등록한 세션은 다시 싣는다", func() bool {
+	waitFor(t, "새로 등록한 세션은 다시 싣는다", func() bool {
 		for _, p := range r.f.putsCopy()[n:] {
 			if carries(p, "sess-b") {
 				return true
@@ -230,7 +230,6 @@ func TestAgentPutRefusalExcludesNamed(t *testing.T) {
 // 경고 로그는 한 번이고 status 경고 칸에 오른다.
 func TestAgentPutRefusalNoRepeat(t *testing.T) {
 	r := newAgentRig(t)
-	r.noByteWait = time.Hour // 다시 붙기(ready 가 경고 칸을 비운다) 없이 받아들인 PUT 만이 거절 경고를 걷는지 잰다
 	r.register("cc-a", "sess-a", r.sock("a.sock"))
 	var accept atomic.Bool
 	r.f.set(func() {
@@ -242,7 +241,7 @@ func TestAgentPutRefusalNoRepeat(t *testing.T) {
 		}
 	})
 	r.start()
-	waitFor(t, 5*time.Second, "다음 훑기들", func() bool { return len(r.f.putsCopy()) >= 3 })
+	waitFor(t, "다음 훑기들", func() bool { return len(r.f.putsCopy()) >= 3 })
 	puts := r.f.putsCopy()
 	for i := 1; i < len(puts); i++ {
 		if putJSON(puts[i]) == putJSON(puts[i-1]) {
@@ -257,7 +256,7 @@ func TestAgentPutRefusalNoRepeat(t *testing.T) {
 		t.Fatalf("같은 확정 거절의 경고 로그 %d 번, 한 번이어야 한다", n)
 	}
 	accept.Store(true)
-	waitFor(t, 5*time.Second, "받아들여지면 거절 경고가 걷힌다", func() bool { st := r.state(); return st.Gen == 1 && st.Live.Warn == "" })
+	waitFor(t, "받아들여지면 거절 경고가 걷힌다", func() bool { st := r.state(); return st.Gen == 1 && st.Live.Warn == "" })
 }
 
 // 결과 불명(앞단의 5xx)만 같은 본문 · 같은 키로 곧 다시 보낸다. 명시적 409 agent_conflict 는 retry_after_s 를 기다린 뒤 다시 훑은 목록으로
@@ -279,7 +278,7 @@ func TestAgentPutReplayOnlyUnknown(t *testing.T) {
 			}
 		})
 		r.start()
-		waitFor(t, 5*time.Second, "충돌 뒤 다시 차지", func() bool { return len(r.f.putsCopy()) >= 2 })
+		waitFor(t, "충돌 뒤 다시 차지", func() bool { return len(r.f.putsCopy()) >= 2 })
 		p0, p1 := r.f.putsCopy()[0], r.f.putsCopy()[1]
 		if !carries(p0, "sess-a") {
 			t.Fatalf("첫 차지 = %s, sess-a 를 실어야 한다", putJSON(p0))
@@ -302,12 +301,12 @@ func TestAgentPutReplayOnlyUnknown(t *testing.T) {
 			}
 		})
 		r.start()
-		waitFor(t, 3*time.Second, "결과 불명 뒤 곧 다시", func() bool { return len(r.f.putsCopy()) >= 2 })
+		waitFor(t, "결과 불명 뒤 곧 다시", func() bool { return len(r.f.putsCopy()) >= 2 })
 		puts, keys := r.f.putsCopy(), r.f.keysCopy("PUT /api/v1/devices/self/sessions")
 		if putJSON(puts[0]) != putJSON(puts[1]) || keys[0] != keys[1] {
 			t.Fatalf("결과 불명의 재전송이 같은 본문 · 같은 키가 아니다:\n%s %q\n%s %q", putJSON(puts[0]), keys[0], putJSON(puts[1]), keys[1])
 		}
-		waitFor(t, 3*time.Second, "재생한 차지의 세대 저장", func() bool { return r.state().Gen == 1 })
+		waitFor(t, "재생한 차지의 세대 저장", func() bool { return r.state().Gen == 1 })
 	})
 	t.Run("fd5xx", func(t *testing.T) {
 		r := newAgentRig(t)
@@ -321,7 +320,7 @@ func TestAgentPutReplayOnlyUnknown(t *testing.T) {
 			}
 		})
 		r.start()
-		waitFor(t, 5*time.Second, "다음 훑기의 차지", func() bool { return len(r.f.putsCopy()) >= 2 })
+		waitFor(t, "다음 훑기의 차지", func() bool { return len(r.f.putsCopy()) >= 2 })
 		if p0, p1 := r.f.putsCopy()[0], r.f.putsCopy()[1]; p1.Gen != 0 || p1.Seq == p0.Seq {
 			t.Fatalf("fd 꼴 503 뒤 차지 = %s, 새 번호의 차지여야 한다(앞 %s)", putJSON(p1), putJSON(p0))
 		}
@@ -350,14 +349,14 @@ func TestAgentEveryValidPutWakesFetch(t *testing.T) {
 		return n
 	}
 	r.start()
-	r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "유효한 PUT 마다 회수", func() bool { return rounds() >= 4 })
+	r.f.nextConn(t)
+	waitFor(t, "유효한 PUT 마다 회수", func() bool { return rounds() >= 4 })
 	stale.Store(true)
 	mark := len(r.f.putsCopy())
-	waitFor(t, 3*time.Second, "stale PUT 하나", func() bool { return len(r.f.putsCopy()) >= mark+2 })
+	waitFor(t, "stale PUT 하나", func() bool { return len(r.f.putsCopy()) >= mark+2 })
 	base := rounds()
 	n := len(r.f.putsCopy())
-	waitFor(t, 3*time.Second, "stale PUT 둘 더", func() bool { return len(r.f.putsCopy()) >= n+2 })
+	waitFor(t, "stale PUT 둘 더", func() bool { return len(r.f.putsCopy()) >= n+2 })
 	if got := rounds(); got != base {
 		t.Fatalf("stale PUT 뒤 회수가 %d → %d 로 늘었다 - stale 은 유효한 PUT 이 아니다", base, got)
 	}
@@ -384,7 +383,7 @@ func TestAgentUnackedIncompleteNotDone(t *testing.T) {
 				}
 			})
 			r.start()
-			waitFor(t, 30*time.Second, "끝까지 못 읽고 멈춤", func() bool { return r.f.unackedCount() >= tc.pages })
+			waitFor(t, "끝까지 못 읽고 멈춤", func() bool { return r.f.unackedCount() >= tc.pages })
 			hold(t, 300*time.Millisecond, "끝까지 못 읽은 맞추기는 완료가 아니다", func() bool {
 				st := r.state()
 				return st.Unacked.At == "" && st.Unacked.Count == 0
@@ -409,17 +408,17 @@ func TestAgentDisconnectedPutKeepsObs(t *testing.T) {
 		}
 	})
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "연결된 동안 관측 오름", func() bool {
+	c := r.f.nextConn(t)
+	waitFor(t, "연결된 동안 관측 오름", func() bool {
 		puts := r.f.putsCopy()
 		return len(puts) >= 2 && obsOf(puts[len(puts)-1], "sess-a") >= 2
 	})
 	refuse.Store(true)
 	c.close()
-	waitFor(t, 3*time.Second, "끊김 반영", func() bool { return !r.state().Live.Connected })
+	waitFor(t, "끊김 반영", func() bool { return !r.state().Live.Connected })
 	r.register("cc-b", "sess-b", r.sock("b.sock")) // 연결 범위 밖에서 처음 보는 세션 - 실을 관측 번호가 없다
 	mark := len(r.f.putsCopy())
-	waitFor(t, 5*time.Second, "끊긴 동안 PUT 셋", func() bool { return len(r.f.putsCopy()) >= mark+3 })
+	waitFor(t, "끊긴 동안 PUT 셋", func() bool { return len(r.f.putsCopy()) >= mark+3 })
 	puts := r.f.putsCopy()[mark:]
 	base := obsOf(puts[0], "sess-a")
 	for i, p := range puts {
@@ -434,8 +433,8 @@ func TestAgentDisconnectedPutKeepsObs(t *testing.T) {
 		}
 	}
 	refuse.Store(false)
-	r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "다시 붙으면 관측 오름 · 새 세션 실음", func() bool {
+	r.f.nextConn(t)
+	waitFor(t, "다시 붙으면 관측 오름 · 새 세션 실음", func() bool {
 		ps := r.f.putsCopy()
 		return obsOf(ps[len(ps)-1], "sess-a") > base && carries(ps[len(ps)-1], "sess-b")
 	})
@@ -456,7 +455,7 @@ func TestAgentStreamHeadDeadline(t *testing.T) {
 	})
 	t0 := time.Now()
 	r.start()
-	r.f.nextConn(t, 5*time.Second)
+	r.f.nextConn(t)
 	if d := time.Since(t0); d < 250*time.Millisecond {
 		t.Fatalf("머리 기한(300ms) 전(%s)에 다시 붙었다", d)
 	}
@@ -531,7 +530,7 @@ func TestAgentStreamErrorBodyDeadline(t *testing.T) {
 		if out.verdict != judge.AgentBackoff {
 			t.Fatalf("끝없는 503 본문의 갈래 = %s, 백오프여야 한다", out.verdict)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(agentWait):
 		t.Fatal("오류 상태의 끝없는 본문을 기한 뒤에도 끊지 않았다 - 다시 붙기가 멈춘다")
 	}
 
@@ -546,7 +545,7 @@ func TestAgentStreamErrorBodyDeadline(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(agentWait):
 		t.Fatal("정상 스트림이 끝 문맥에도 안 끝났다")
 	}
 }
@@ -587,7 +586,7 @@ func TestAgentStreamReaderEndsWithConn(t *testing.T) {
 			t.Fatalf("연결 %d 이 시계 뜀이 아닌 까닭으로 끝났다: %+v", i, out)
 		}
 	}
-	waitFor(t, 3*time.Second, fmt.Sprintf("읽기 고루틴이 연결과 함께 끝남(전 %d)", before), func() bool { return readerGoroutines() <= before })
+	waitFor(t, fmt.Sprintf("읽기 고루틴이 연결과 함께 끝남(전 %d)", before), func() bool { return readerGoroutines() <= before })
 }
 
 // fd agent 의 클라이언트(기기 API · 스트림)도 전송 직전 평문 동의를 다시 잰다 - 일반 CLI 와 같은 길이다. 동의를 거두면 다음 요청이 안 나간다.

@@ -43,21 +43,21 @@ func TestAgentFrameCut(t *testing.T) {
 		}
 	})
 	r.start()
-	c1 := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 3*time.Second, "CRLF ready 의 id 5 가 커서가 된다", r.cursorIs(5))
+	c1 := r.f.nextConn(t)
+	waitFor(t, "CRLF ready 의 id 5 가 커서가 된다", r.cursorIs(5))
 	// 빈 줄 없이 끊긴 notify(id 9) - 프레임이 끝나지 않았다.
 	c1.write("id: 9\ndata: {\"id\":9,\"kind\":\"notify\",\"project\":\"proj\",\"item\":\"card\",\"ring_by\":\"outside\"}\n")
 	time.Sleep(50 * time.Millisecond)
 	c1.close()
-	c2 := r.f.nextConn(t, 5*time.Second)
+	c2 := r.f.nextConn(t)
 	if c2.lastID != "5" {
 		t.Fatalf("다시 붙을 때 Last-Event-ID = %q, 5 여야 한다(빈 줄 전에 끊긴 프레임이 커서를 움직였다)", c2.lastID)
 	}
 	c2.write(notifyText(9, model.RingOutside))
-	waitFor(t, 3*time.Second, "끝난 프레임(id 9)은 커서가 된다", r.cursorIs(9))
+	waitFor(t, "끝난 프레임(id 9)은 커서가 된다", r.cursorIs(9))
 	// 64 KiB 를 넘는 프레임 - 끊고 다시 붙되 커서는 그대로다.
 	c2.write("id: 12\ndata: \"" + strings.Repeat("x", sseFrameMax+16) + "\"\n\n")
-	c3 := r.f.nextConn(t, 5*time.Second)
+	c3 := r.f.nextConn(t)
 	if c3.lastID != "9" {
 		t.Fatalf("상한을 넘은 프레임 뒤 Last-Event-ID = %q, 9 여야 한다", c3.lastID)
 	}
@@ -72,7 +72,7 @@ func TestAgentStreamOutlivesPing(t *testing.T) {
 	r.k.APITimeout = 150 * time.Millisecond
 	r.noByteWait = 400 * time.Millisecond
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
+	c := r.f.nextConn(t)
 	for end := time.Now().Add(900 * time.Millisecond); time.Now().Before(end); {
 		c.write(": ping\n\n")
 		time.Sleep(50 * time.Millisecond)
@@ -87,22 +87,22 @@ func TestAgentStreamOutlivesPing(t *testing.T) {
 	}
 	select {
 	case <-c.gone:
-	case <-time.After(3 * time.Second):
+	case <-time.After(agentWait):
 		t.Fatal("ping 이 끊긴 뒤 무바이트 기한으로 안 끊었다")
 	}
-	r.f.nextConn(t, 5*time.Second)
+	r.f.nextConn(t)
 }
 
 // 커서는 상태 파일에 남아 다음 실행이 Last-Event-ID 로 낸다. bad_last_event_id 면 버리고, 계정이 바뀌면 버린다.
 func TestAgentLastEventID(t *testing.T) {
 	r := newAgentRig(t)
 	r.start()
-	c1 := r.f.nextConn(t, 5*time.Second)
+	c1 := r.f.nextConn(t)
 	if c1.hasLast {
 		t.Fatalf("첫 실행이 Last-Event-ID %q 를 냈다", c1.lastID)
 	}
 	c1.write(notifyText(7, model.RingOutside))
-	waitFor(t, 3*time.Second, "커서 7 저장", r.cursorIs(7))
+	waitFor(t, "커서 7 저장", r.cursorIs(7))
 	r.stop()
 
 	r.f.set(func() {
@@ -114,22 +114,22 @@ func TestAgentLastEventID(t *testing.T) {
 		}
 	})
 	r.start()
-	c2 := r.f.nextConn(t, 5*time.Second)
+	c2 := r.f.nextConn(t)
 	if c2.lastID != "7" {
 		t.Fatalf("다음 실행의 Last-Event-ID = %q, 7 이어야 한다", c2.lastID)
 	}
 	c2.close() // 셋째는 400 bad_last_event_id
-	c4 := r.f.nextConn(t, 5*time.Second)
+	c4 := r.f.nextConn(t)
 	if c4.hasLast {
 		t.Fatalf("bad_last_event_id 뒤에도 Last-Event-ID %q 를 냈다 - 커서를 버려야 한다", c4.lastID)
 	}
 	c4.write(notifyText(11, model.RingOutside))
-	waitFor(t, 3*time.Second, "커서 11 저장", r.cursorIs(11))
+	waitFor(t, "커서 11 저장", r.cursorIs(11))
 	r.stop()
 
 	r.saveConfig("acct-other")
 	r.start()
-	c5 := r.f.nextConn(t, 5*time.Second)
+	c5 := r.f.nextConn(t)
 	if c5.hasLast {
 		t.Fatalf("계정이 바뀌었는데 Last-Event-ID %q 를 냈다", c5.lastID)
 	}
@@ -150,7 +150,7 @@ func TestAgentReconnect60(t *testing.T) {
 		}
 	})
 	r.start()
-	c4 := r.f.nextConn(t, 5*time.Second)
+	c4 := r.f.nextConn(t)
 	b := r.backoffsCopy()
 	if len(b) != 3 {
 		t.Fatalf("503 셋 뒤 백오프 %d 번, 셋이어야 한다: %+v", len(b), b)
@@ -160,16 +160,16 @@ func TestAgentReconnect60(t *testing.T) {
 			t.Fatalf("백오프 %d 의 입력 = %+v, 실패 수 %d · retry %s(첫 ready 전) · 산 시간 0 이어야 한다", i, in, i, judge.AgentFirstRetry)
 		}
 	}
-	waitFor(t, 3*time.Second, "ready 반영(PUT)", func() bool { return len(r.f.putsCopy()) >= 1 })
+	waitFor(t, "ready 반영(PUT)", func() bool { return len(r.f.putsCopy()) >= 1 })
 	r.clock.mono.Add(int64(61 * time.Second)) // ready 뒤 61초 산 연결
 	c4.close()
-	c5 := r.f.nextConn(t, 5*time.Second)
+	c5 := r.f.nextConn(t)
 	b = r.backoffsCopy()
 	if len(b) != 4 || b[3].Fails != 0 || b[3].Lived < 61*time.Second || b[3].Retry != 3*time.Second {
 		t.Fatalf("오래 산 연결 뒤 백오프 입력 = %+v, 실패 수 0 · 산 시간 ≥ 61초 · retry 3초(ready)여야 한다", b)
 	}
 	c5.close()
-	r.f.nextConn(t, 5*time.Second)
+	r.f.nextConn(t)
 	b = r.backoffsCopy()
 	if len(b) != 5 || b[4].Fails != 1 || b[4].Lived >= time.Minute {
 		t.Fatalf("짧게 산 연결 뒤 백오프 입력 = %+v, 실패 수 1 이어야 한다", b)
@@ -184,17 +184,17 @@ func TestAgentNoByte45(t *testing.T) {
 	r := newAgentRig(t)
 	r.noByteWait = 150 * time.Millisecond
 	r.start()
-	c1 := r.f.nextConn(t, 5*time.Second)
+	c1 := r.f.nextConn(t)
 	t0 := time.Now()
 	select {
 	case <-c1.gone:
-	case <-time.After(3 * time.Second):
+	case <-time.After(agentWait):
 		t.Fatal("바이트가 안 오는데 무바이트 기한으로 안 끊었다")
 	}
 	if d := time.Since(t0); d < 120*time.Millisecond {
 		t.Fatalf("무바이트 기한 전(%s)에 끊었다", d)
 	}
-	r.f.nextConn(t, 5*time.Second)
+	r.f.nextConn(t)
 	r.mu.Lock()
 	got := append([]int64(nil), r.noBytes...)
 	r.mu.Unlock()
@@ -225,8 +225,8 @@ func TestAgentClockJump(t *testing.T) {
 	})
 	r.setDial(blockOnce(&armed, entered, returned))
 	r.start()
-	r.f.nextConn(t, 5*time.Second)
-	waitChan(t, entered, 5*time.Second, "울리기 connect 가 막혔다")
+	r.f.nextConn(t)
+	waitChan(t, entered, "울리기 connect 가 막혔다")
 	a := testAttempt(1, 100, "sess-a", "cc-a", "card-1")
 	a.Lease = 2
 	r.f.setAttempts(a)
@@ -237,11 +237,11 @@ func TestAgentClockJump(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("막힌 connect 가 %v 로 끝났다, 취소여야 한다(시계 뜀이 손의 시도를 버린다)", err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("시계 뜀 뒤 1초 안에 막힌 connect 가 안 끝났다")
+	case <-time.After(agentWait):
+		t.Fatal("시계 뜀 뒤 막힌 connect 가 안 끝났다")
 	}
-	r.f.nextConn(t, 2*time.Second)
-	waitFor(t, 5*time.Second, "새 임대(2)의 delivered 보고", func() bool {
+	r.f.nextConn(t)
+	waitFor(t, "새 임대(2)의 delivered 보고", func() bool {
 		it, ok := r.f.reported()[1]
 		return ok && it.Lease == 2 && it.Outcome == model.OutcomeDelivered
 	})
@@ -277,13 +277,13 @@ func blockOnce(armed *atomic.Bool, entered chan<- struct{}, returned chan<- erro
 	}
 }
 
-func waitChan[T any](t *testing.T, ch <-chan T, d time.Duration, what string) T {
+func waitChan[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 	select {
 	case v := <-ch:
 		return v
-	case <-time.After(d):
-		t.Fatalf("%s - %s 안에 안 됐다", what, d)
+	case <-time.After(agentWait):
+		t.Fatalf("%s - %s 안에 안 됐다", what, agentWait)
 	}
 	var zero T
 	return zero
@@ -313,11 +313,11 @@ func TestAgent401Reasons(t *testing.T) {
 				r.f.streamFn = func(int, *http.Request) *fakeReply { return tc.reply }
 			})
 			r.start()
-			waitFor(t, 5*time.Second, "첫 스트림 요청", func() bool { return r.f.nconn.Load() >= 1 })
+			waitFor(t, "첫 스트림 요청", func() bool { return r.f.nconn.Load() >= 1 })
 			t0 := time.Now()
 			switch tc.want {
 			case "stop":
-				waitFor(t, 3*time.Second, "멈춤 표시", func() bool { return r.state().Live.Stopped != "" })
+				waitFor(t, "멈춤 표시", func() bool { return r.state().Live.Stopped != "" })
 				hold(t, 300*time.Millisecond, "멈춘 서버는 다시 붙지 않는다", func() bool { return r.f.nconn.Load() == 1 })
 				if st := r.state().Live.Stopped; !strings.Contains(st, tc.code) {
 					t.Fatalf("멈춘 까닭 %q 에 코드가 없다", st)
@@ -326,9 +326,9 @@ func TestAgent401Reasons(t *testing.T) {
 					t.Fatalf("멈춘 서버에 PUT %d 번", len(puts))
 				}
 				r.saveConfig(agentTestAccount) // 토큰 파일이 바뀌면 다시 띄운다
-				waitFor(t, 3*time.Second, "토큰 파일이 바뀐 뒤 다시 붙기", func() bool { return r.f.nconn.Load() >= 2 })
+				waitFor(t, "토큰 파일이 바뀐 뒤 다시 붙기", func() bool { return r.f.nconn.Load() >= 2 })
 			case "disabled":
-				waitFor(t, 3*time.Second, "다시 묻기", func() bool { return r.f.nconn.Load() >= 2 })
+				waitFor(t, "다시 묻기", func() bool { return r.f.nconn.Load() >= 2 })
 				if d := time.Since(t0); d < 350*time.Millisecond {
 					t.Fatalf("계정 꺼짐 뒤 %s 만에 다시 물었다 - 꺼짐 주기(%s)를 기다려야 한다", d, r.k.Disabled)
 				}
@@ -339,7 +339,7 @@ func TestAgent401Reasons(t *testing.T) {
 					t.Fatalf("계정 꺼짐이 백오프를 탔다: %+v", b)
 				}
 			case "warn":
-				waitFor(t, 3*time.Second, "백오프 뒤 다시 붙기", func() bool { return r.f.nconn.Load() >= 3 })
+				waitFor(t, "백오프 뒤 다시 붙기", func() bool { return r.f.nconn.Load() >= 3 })
 				if st := r.state(); st.Live.Stopped != "" || !strings.Contains(st.Live.Warn, "제품 코드 없이") {
 					t.Fatalf("코드 없는 401 의 상태 = %+v, 멈춤 없이 경고여야 한다", st.Live)
 				}
@@ -355,15 +355,15 @@ func TestAgent401Reasons(t *testing.T) {
 func TestAgentRoleReconnect(t *testing.T) {
 	r := newAgentRig(t)
 	r.start()
-	c1 := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 3*time.Second, "첫 PUT", func() bool { return len(r.f.putsCopy()) >= 1 })
+	c1 := r.f.nextConn(t)
+	waitFor(t, "첫 PUT", func() bool { return len(r.f.putsCopy()) >= 1 })
 	c1.write(": bye reauth\n\n")
 	c1.close()
-	c2 := r.f.nextConn(t, 2*time.Second)
+	c2 := r.f.nextConn(t)
 	if c2.auth != c1.auth || c2.auth != "Bearer "+agentTestToken {
 		t.Fatal("다시 붙을 때 같은 기기 토큰을 안 실었다")
 	}
-	waitFor(t, 3*time.Second, "다시 붙은 뒤 PUT", func() bool { return len(r.f.putsCopy()) >= 2 })
+	waitFor(t, "다시 붙은 뒤 PUT", func() bool { return len(r.f.putsCopy()) >= 2 })
 	puts := r.f.putsCopy()
 	if puts[0].Gen != 0 || puts[1].Gen != 1 || puts[1].PrevGen != nil || puts[1].Seq != puts[0].Seq+1 || puts[1].Run != puts[0].Run {
 		t.Fatalf("PUT = %+v, 첫째만 차지(gen 0)이고 둘째는 gen 1 · seq + 1 · 같은 run 이어야 한다", puts)
@@ -408,8 +408,8 @@ func TestAgentOldServer(t *testing.T) {
 			r.start()
 			switch tc.want {
 			case "no_stream":
-				waitFor(t, 3*time.Second, "스트림 없음 경고", func() bool { return strings.Contains(r.state().Live.Warn, "스트림이 없다") })
-				waitFor(t, 3*time.Second, "미확인 맞추기 둘", func() bool { return r.f.unackedCount() >= 2 })
+				waitFor(t, "스트림 없음 경고", func() bool { return strings.Contains(r.state().Live.Warn, "스트림이 없다") })
+				waitFor(t, "미확인 맞추기 둘", func() bool { return r.f.unackedCount() >= 2 })
 				if b := r.backoffsCopy(); len(b) != 0 {
 					t.Fatalf("옛 서버가 백오프를 탔다(긴 주기여야 한다): %+v", b)
 				}
@@ -417,13 +417,13 @@ func TestAgentOldServer(t *testing.T) {
 					t.Fatalf("옛 서버에 스트림을 %d 번 물었다 - 긴 주기여야 한다", n)
 				}
 			case "path":
-				waitFor(t, 3*time.Second, "경로 경고", func() bool { return strings.Contains(r.state().Live.Warn, "프록시") })
-				waitFor(t, 3*time.Second, "백오프 뒤 다시", func() bool { return r.f.nconn.Load() >= 3 })
+				waitFor(t, "경로 경고", func() bool { return strings.Contains(r.state().Live.Warn, "프록시") })
+				waitFor(t, "백오프 뒤 다시", func() bool { return r.f.nconn.Load() >= 3 })
 				if b := r.backoffsCopy(); len(b) < 2 {
 					t.Fatalf("경로 경고가 백오프를 안 탔다: %+v", b)
 				}
 			case "backoff":
-				waitFor(t, 3*time.Second, "백오프 뒤 다시", func() bool { return r.f.nconn.Load() >= 3 })
+				waitFor(t, "백오프 뒤 다시", func() bool { return r.f.nconn.Load() >= 3 })
 				if w := r.state().Live.Warn; strings.Contains(w, "스트림이 없다") || strings.Contains(w, "프록시") {
 					t.Fatalf("판별 불가인데 경고 %q - 백오프만이어야 한다", w)
 				}
@@ -465,7 +465,7 @@ func TestAgentRetryAfter(t *testing.T) {
 		}
 	})
 	r.start()
-	r.f.nextConn(t, 5*time.Second)
+	r.f.nextConn(t)
 	b := r.backoffsCopy()
 	if len(b) != 3 || b[0].RetryAfter != 7*time.Second || b[1].RetryAfter != 3*time.Second || b[2].RetryAfter != 0 {
 		t.Fatalf("백오프 입력 = %+v, Retry-After 7초 · 3초 · 없음이어야 한다", b)

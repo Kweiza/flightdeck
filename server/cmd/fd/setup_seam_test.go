@@ -64,13 +64,14 @@ func TestDoctorReportsWhereTheAddressCameFrom(t *testing.T) {
 	env := h.unpinnedEnv(nil)
 	delete(env, "FD_URL")
 
-	if code, out := h.runEnv(env, "", "setup", "--url", "http://10.0.0.5:7420"); code != 0 {
+	// 이름이 안 풀리는 주소다 - 곧바로 미도달이다. 응답 없는 IP(블랙홀)를 가리키면 doctor 가 클라이언트 제한 시간(하네스 30초)을 다 기다린다.
+	if code, out := h.runEnv(env, "", "setup", "--url", "http://doctor-src:7420"); code != 0 {
 		t.Fatalf("저장 실패:\n%s", out)
 	}
 	// ★ 종료코드를 단정하지 않는다. 일부러 없는 주소를 가리켰으니 doctor 가 미도달로
 	// 0이 아닌 코드를 내는 것이 **옳은 동작**이다 — 여기서 보는 것은 출처 줄이다.
 	_, out := h.runEnv(env, "", "doctor")
-	for _, want := range []string{"10.0.0.5", "config.json"} {
+	for _, want := range []string{"doctor-src", "config.json"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("doctor 출력에 %q 가 없다:\n%s", want, out)
 		}

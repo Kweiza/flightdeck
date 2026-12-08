@@ -29,7 +29,7 @@ func (r *agentRig) settle(c *streamConn) {
 	r.t.Helper()
 	n := r.f.fetchCount()
 	c.write(planText)
-	waitFor(r.t, 5*time.Second, "시도 루프의 다음 바퀴", func() bool { return r.f.fetchCount() > n })
+	waitFor(r.t, "시도 루프의 다음 바퀴", func() bool { return r.f.fetchCount() > n })
 }
 
 // 하나짜리 보고가 제품 404 인 뒤의 확인 조회는 제품 응답의 notification.id 가 요청 번호와 맞는 200(또는 제품 not_found)만 영구 소멸의
@@ -53,8 +53,8 @@ func TestAgentGoneNeedsProductBody(t *testing.T) {
 				r.f.noteFn = func(int64) *fakeReply { return tc.reply }
 			})
 			r.start()
-			c := r.f.nextConn(t, 5*time.Second)
-			waitFor(t, 5*time.Second, "확인 조회", func() bool {
+			c := r.f.nextConn(t)
+			waitFor(t, "확인 조회", func() bool {
 				r.f.mu.Lock()
 				defer r.f.mu.Unlock()
 				return len(r.f.noteGets) >= 1
@@ -100,6 +100,22 @@ func (l *reportLog) of(note int64) []fakeReport {
 	return out
 }
 
+// before 는 note 의 보고가 other 의 첫 보고보다 앞서 몇 번 닿았는가다(other 가 아직이면 지금까지 전부).
+func (l *reportLog) before(note, other int64) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, r := range l.rep {
+		if r.Note == other {
+			break
+		}
+		if r.Note == note {
+			n++
+		}
+	}
+	return n
+}
+
 // 보고가 일시 실패(5xx · 끊김 · 429)하면 다음 깨움(plan · 5분)을 기다리지 않고 백오프 타이머로 시도 루프를 깨워 다시 보고한다. 429 의
 // Retry-After 는 지킨다(그보다 이르게 다시 보내지 않는다).
 func TestAgentReportRetrySoon(t *testing.T) {
@@ -132,7 +148,7 @@ func TestAgentReportRetrySoon(t *testing.T) {
 				}
 			})
 			r.start()
-			waitFor(t, 6*time.Second, "일시 실패 뒤 다시 보고", func() bool { return len(log.times()) >= 2 })
+			waitFor(t, "일시 실패 뒤 다시 보고", func() bool { return len(log.times()) >= 2 })
 			at := log.times()
 			if d := at[1].Sub(at[0]); d < tc.min || d > tc.max {
 				t.Fatalf("일시 실패(%s) 뒤 %v 만에 다시 보고했다 - %v ~ %v 사이여야 한다", tc.name, d, tc.min, tc.max)
@@ -159,12 +175,13 @@ func TestAgentReportSkipsRejected(t *testing.T) {
 		}
 	})
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "거절된 알림 뒤 알림의 보고", func() bool { rec, _ := r.record(2); return rec.Reported == reportedYes })
-	if n := len(log.of(100)); n != 1 {
-		t.Fatalf("뒤 알림이 보고될 때 앞 알림의 보고가 %d 번이다 - 첫 거절에서 다음 알림으로 넘어가야 한다", n)
+	c := r.f.nextConn(t)
+	waitFor(t, "거절된 알림 뒤 알림의 보고", func() bool { rec, _ := r.record(2); return rec.Reported == reportedYes })
+	// 닿은 차례로 잰다 - 기록 파일의 보고함은 서버 답 뒤에 쓰여서, 그것을 본 때에는 다음 바퀴가 앞 알림을 이미 다시 보냈을 수 있다.
+	if n := log.before(100, 200); n != 1 {
+		t.Fatalf("뒤 알림의 보고보다 앞 알림의 보고가 %d 번 먼저 닿았다 - 첫 거절에서 다음 알림으로 넘어가야 한다", n)
 	}
-	waitFor(t, 5*time.Second, "거듭 거절된 기록의 끝 표지", func() bool { rec, _ := r.record(1); return rec.Reported == reportedRejected })
+	waitFor(t, "거듭 거절된 기록의 끝 표지", func() bool { rec, _ := r.record(1); return rec.Reported == reportedRejected })
 	r.settle(c)
 	r.settle(c)
 	if n := len(log.of(100)); n != reportRejectMax {
@@ -185,10 +202,20 @@ func TestAgentRestoreUnreportedStale(t *testing.T) {
 	r.f.setAttempts(now)
 	// 옛 기록의 stale 처리를 다 잴 때까지 시도 GET 은 실패한다 - 새 시도가 그 기록을 먼저 갈아 stale 처리를 가리지 않게.
 	var open atomic.Bool
+	// 울림은 agent 쪽 쓰기로 센다(소켓 재기의 connect 는 안 쓴다) - 가짜 소켓의 받은 줄(s.lines)은 읽는 고루틴이 EOF 뒤에 적어서, 울린
+	// 뒤 나간 보고가 그보다 먼저 가짜 서버에 닿을 수 있다.
+	var rung atomic.Int32
+	r.setDial(func(ctx context.Context, path string) (net.Conn, error) {
+		conn, err := dialUnix(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		return &hookConn{Conn: conn, onWrite: func() { rung.Add(1) }}, nil
+	})
 	type seen struct {
-		item  model.AttemptReportItem
-		lines int
-		res   string
+		item model.AttemptReportItem
+		rung int32
+		res  string
 	}
 	var mu sync.Mutex
 	var items []seen
@@ -209,7 +236,7 @@ func TestAgentRestoreUnreportedStale(t *testing.T) {
 					r.f.settled[it.ID] = true
 				}
 				mu.Lock()
-				items = append(items, seen{it, len(s.lines()), result})
+				items = append(items, seen{it, rung.Load(), result})
 				mu.Unlock()
 				res.Results = append(res.Results, model.AttemptReportResult{ID: it.ID, Result: result})
 			}
@@ -217,21 +244,21 @@ func TestAgentRestoreUnreportedStale(t *testing.T) {
 		}
 	})
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "옛 미보고 결과의 보고", func() bool { mu.Lock(); defer mu.Unlock(); return len(items) >= 1 })
+	c := r.f.nextConn(t)
+	waitFor(t, "옛 미보고 결과의 보고", func() bool { mu.Lock(); defer mu.Unlock(); return len(items) >= 1 })
 	mu.Lock()
 	first := items[0]
 	mu.Unlock()
 	if first.item.CreatedAt != old.CreatedAt || first.item.Round != old.Round || first.item.Session != old.Session || first.res != model.ReportStale {
 		t.Fatalf("옛 미보고 결과의 보고 = %+v(%s), 옛 논리 키(%s · %d · %s)를 실어 stale 이어야 한다", first.item, first.res, old.CreatedAt, old.Round, old.Session)
 	}
-	waitFor(t, 3*time.Second, "stale 받은 옛 기록이 보고됨으로", func() bool {
+	waitFor(t, "stale 받은 옛 기록이 보고됨으로", func() bool {
 		rec, _ := r.record(1)
 		return rec.CreatedAt == old.CreatedAt && rec.Reported == reportedYes
 	})
 	open.Store(true)
 	c.write(planText)
-	waitFor(t, 10*time.Second, "새 시도의 울림 · 보고", func() bool {
+	waitFor(t, "새 시도의 울림 · 보고", func() bool {
 		rec, _ := r.record(1)
 		return rec.CreatedAt == now.CreatedAt && rec.Reported == reportedYes
 	})
@@ -241,7 +268,7 @@ func TestAgentRestoreUnreportedStale(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	for _, it := range items {
-		if it.item.CreatedAt == now.CreatedAt && it.lines == 0 {
+		if it.item.CreatedAt == now.CreatedAt && it.rung == 0 {
 			t.Fatalf("새 논리 키의 보고 %+v 가 울리기 전에 나갔다 - 옛 결과를 새 키로 보고했다", it.item)
 		}
 	}
@@ -268,8 +295,8 @@ func TestAgentCapReservedNotLocal(t *testing.T) {
 		}
 	})
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "첫 회수", func() bool { return r.f.fetchCount() >= 1 })
+	c := r.f.nextConn(t)
+	waitFor(t, "첫 회수", func() bool { return r.f.fetchCount() >= 1 })
 	r.settle(c)
 	unrep, local := 0, 0
 	for _, rec := range r.state().Rang {
@@ -331,8 +358,8 @@ func TestAgentSaveFailNoReport(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(r.stateDir(), 0o700) })
 	r.f.setAttempts(testAttempt(1, 100, "sess-a", "cc-a", "card-1"), testAttempt(2, 200, "sess-missing", "cc-x", "card-2"))
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "울림", func() bool { return len(s.lines()) == 1 })
+	c := r.f.nextConn(t)
+	waitFor(t, "울림", func() bool { return len(s.lines()) == 1 })
 	r.settle(c)
 	if n := len(r.f.reportsCopy()); n != 0 {
 		t.Fatalf("상태 파일을 못 쓴 채 보고 %d 번 - 기록을 못 쓰면 보고하지 않아야 한다", n)
@@ -341,13 +368,15 @@ func TestAgentSaveFailNoReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.settle(c)
-	waitFor(t, 3*time.Second, "쓰기가 되살아난 뒤 보고", func() bool {
+	waitFor(t, "쓰기가 되살아난 뒤 보고", func() bool {
 		rep := r.f.reported()
 		return rep[1].Outcome == model.OutcomeDelivered && rep[2].Outcome == model.OutcomeFailed
 	})
-	if rec, ok := r.record(1); !ok || rec.Reported != reportedYes {
-		t.Fatalf("되살아난 뒤 기록 = %+v (있음 %v)", rec, ok)
-	}
+	// 기록의 「보고함」은 서버 답을 받은 뒤에 쓴다 - 가짜 서버가 보고를 본 순간에는 아직 미보고일 수 있어 그 쓰기까지 기다린다.
+	waitFor(t, "되살아난 뒤 기록의 보고함", func() bool {
+		rec, ok := r.record(1)
+		return ok && rec.Reported == reportedYes
+	})
 }
 
 // lineSession 은 받은 줄(와이어 한 줄)의 session_id 다.
@@ -403,13 +432,13 @@ func TestAgentRegSwapMidBatch(t *testing.T) {
 		}}, nil
 	})
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "A 둘째 시도의 보고", func() bool { _, ok := r.f.reported()[2]; return ok })
+	c := r.f.nextConn(t)
+	waitFor(t, "A 둘째 시도의 보고", func() bool { _, ok := r.f.reported()[2]; return ok })
 	if it := r.f.reported()[2]; it.Outcome != model.OutcomeFailed || it.Why != model.WhyStaleRegistration {
 		t.Fatalf("등록이 B 로 넘어간 뒤 A 둘째 시도의 보고 = %+v, failed stale_registration 이어야 한다", it)
 	}
 	c.write(planText)
-	waitFor(t, 5*time.Second, "B 시도의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
+	waitFor(t, "B 시도의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
 	per := map[string][]string{}
 	for _, l := range s.lines() {
 		per[lineSession(t, l)] = append(per[lineSession(t, l)], doorbellHeadOf(t, l))
@@ -432,15 +461,15 @@ func TestAgentCollectWindow(t *testing.T) {
 	a1, a2, a3 := testAttempt(1, 100, "sess-a", "cc-a", "card-1"), testAttempt(2, 101, "sess-a", "cc-a", "card-2"),
 		testAttempt(3, 102, "sess-a", "cc-a", "card-3")
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "첫 회수", func() bool { return r.f.fetchCount() >= 1 })
+	c := r.f.nextConn(t)
+	waitFor(t, "첫 회수", func() bool { return r.f.fetchCount() >= 1 })
 	r.f.setAttempts(a1)
 	t0 := time.Now()
 	c.write(planText)
 	time.Sleep(200 * time.Millisecond) // 둘째 동작은 200 ms 뒤(단정이 아니라 동작 간격이다)
 	r.f.set(func() { r.f.attempts = append(r.f.attempts, a2) })
 	c.write(planText)
-	waitFor(t, 5*time.Second, "둘의 보고", func() bool {
+	waitFor(t, "둘의 보고", func() bool {
 		rep := r.f.reported()
 		return rep[1].Outcome == model.OutcomeDelivered && rep[2].Outcome == model.OutcomeDelivered
 	})
@@ -456,7 +485,7 @@ func TestAgentCollectWindow(t *testing.T) {
 	}
 	r.f.set(func() { r.f.attempts = append(r.f.attempts, a3) })
 	c.write(planText)
-	waitFor(t, 5*time.Second, "셋째의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
+	waitFor(t, "셋째의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
 	at = s.times()
 	if d := at[2].Sub(at[1]); d < r.k.BatchGap-50*time.Millisecond || d > r.k.BatchGap+300*time.Millisecond {
 		t.Fatalf("묶음 뒤에 온 셋째가 앞 줄 %v 뒤에 왔다 - 간격 %v 끝에 곧(모음 창 없이)이어야 한다", d, r.k.BatchGap)
@@ -471,8 +500,8 @@ func TestAgentDirSwapNoFollow(t *testing.T) {
 	r.register("cc-a", "sess-a", s)
 	r.f.setAttempts(testAttempt(1, 100, "sess-a", "cc-a", "card-1"))
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "첫 보고", func() bool { return r.f.reported()[1].Outcome == model.OutcomeDelivered })
+	c := r.f.nextConn(t)
+	waitFor(t, "첫 보고", func() bool { return r.f.reported()[1].Outcome == model.OutcomeDelivered })
 	regPath := filepath.Join(r.root, sessionsDirName, agentTestServer)
 	swapped := []string{r.stateDir(), regPath}
 	for _, p := range swapped {
@@ -485,7 +514,7 @@ func TestAgentDirSwapNoFollow(t *testing.T) {
 	}
 	r.f.setAttempts(testAttempt(2, 200, "sess-a", "cc-a", "card-2"))
 	r.settle(c)
-	waitFor(t, 5*time.Second, "둘째 보고", func() bool { return r.f.reported()[2].Outcome != "" })
+	waitFor(t, "둘째 보고", func() bool { return r.f.reported()[2].Outcome != "" })
 	for _, p := range swapped {
 		ents, err := os.ReadDir(p)
 		if err != nil {
@@ -591,13 +620,13 @@ func TestAgentRegRestartMidBatch(t *testing.T) {
 		}}, nil
 	})
 	r.start()
-	c := r.f.nextConn(t, 5*time.Second)
-	waitFor(t, 5*time.Second, "둘째 시도의 보고", func() bool { _, ok := r.f.reported()[2]; return ok })
+	c := r.f.nextConn(t)
+	waitFor(t, "둘째 시도의 보고", func() bool { _, ok := r.f.reported()[2]; return ok })
 	if it := r.f.reported()[2]; it.Outcome != model.OutcomeFailed || it.Why != model.WhyStaleRegistration {
 		t.Fatalf("다시 시작한 뒤 묶음 가운데 둘째 시도의 보고 = %+v, failed stale_registration 이어야 한다", it)
 	}
 	c.write(planText)
-	waitFor(t, 5*time.Second, "새 세대 시도의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
+	waitFor(t, "새 세대 시도의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
 	heads := s.heads(t)
 	if len(heads) != 2 || !strings.Contains(heads[0], "card-1") || !strings.Contains(heads[1], "card-3") {
 		t.Fatalf("받은 줄 = %q, card-1 · card-3 두 줄이어야 한다", heads)

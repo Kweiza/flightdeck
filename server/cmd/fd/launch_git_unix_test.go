@@ -18,15 +18,19 @@ import (
 
 // 띄운 자리를 재는 git 한 번의 실행 규율(환경 · 파이프 대기)을 가짜 git 으로 잰다(유닉스 셸 스크립트).
 
+// launchFakeGitHold 는 가짜 git 의 손자가 출력 파이프를 쥐는 시간이다. 파이프 대기를 못 끊으면 재기가 이만큼 걸리므로, 시험은 그 절반을
+// 문턱으로 잰다 - 기한(launchGitBudget) 자체를 문턱으로 쓰면 부하에서 git 이 늦게 뜬 것만으로 기한을 살짝 넘겨 진다.
+const launchFakeGitHold = time.Minute
+
 // launchFakeGit 은 PATH 앞에 둔 가짜 git 이다: 받은 환경을 envOut 에 적고 공통 디렉토리 common 과 prefix board/ 를 낸 뒤, hold 면 출력
-// 파이프를 쥔 손자(sleep)를 남기고 먼저 끝난다(그 pid 는 pidOut).
+// 파이프를 쥔 손자(sleep launchFakeGitHold)를 남기고 먼저 끝난다(그 pid 는 pidOut).
 func launchFakeGit(t *testing.T, common string, hold bool) (envOut, pidOut string) {
 	t.Helper()
 	dir := t.TempDir()
 	envOut, pidOut = filepath.Join(dir, "env"), filepath.Join(dir, "pid")
 	script := "#!/bin/sh\nenv > '" + envOut + "'\nprintf '%s\\nboard/\\n' '" + common + "'\n"
 	if hold {
-		script += "sleep 5 &\necho $! > '" + pidOut + "'\n"
+		script += "sleep " + strconv.Itoa(int(launchFakeGitHold.Seconds())) + " &\necho $! > '" + pidOut + "'\n"
 	}
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -60,9 +64,11 @@ func TestLaunchRelGitDropsRepoEnvironment(t *testing.T) {
 	for _, k := range scrubbed {
 		t.Setenv(k, "/elsewhere")
 	}
-	rel := launchApp().launchRel(context.Background())
+	// 기한(launchGitBudget)을 씌우는 launchRel 말고 그 안의 재기를 부른다 - 여기서 재는 것은 환경이고, 부하에서 셸 git 둘이 2초를 넘겨
+	// 관측 실패(nil)로 떨어지면 환경을 못 잰다. 기한 갈래는 TestLaunchRelGitDoesNotWaitForAPipeHolder 가 잰다.
+	rel, why := measureLaunchRel(context.Background(), launchGitOut, "/", "/", filepath.EvalSymlinks)
 	if rel == nil || *rel != "board" {
-		t.Fatalf("가짜 git 으로 잰 띄운 자리 = %v, board 여야 한다", rel)
+		t.Fatalf("가짜 git 으로 잰 띄운 자리 = %v(%s), board 여야 한다", rel, why)
 	}
 	raw, err := os.ReadFile(envOut)
 	if err != nil {
@@ -89,8 +95,8 @@ func TestLaunchRelGitDoesNotWaitForAPipeHolder(t *testing.T) {
 	launchFakeGit(t, common, true)
 	start := time.Now()
 	rel := launchApp().launchRel(context.Background())
-	if took := time.Since(start); took > launchGitBudget {
-		t.Fatalf("파이프를 쥔 손자를 %v 기다렸다 - WaitDelay(%v) 안에 돌아와야 한다", took, launchGitWaitDelay)
+	if took := time.Since(start); took > launchFakeGitHold/2 {
+		t.Fatalf("파이프를 쥔 손자를 %v 기다렸다 - 기한(%v)과 WaitDelay(%v) 뒤에 돌아와야 한다", took, launchGitBudget, launchGitWaitDelay)
 	}
 	if rel != nil {
 		t.Fatalf("파이프 대기를 끊은 결과 = %q, 관측 실패(nil)여야 한다", *rel)
