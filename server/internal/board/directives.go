@@ -18,7 +18,6 @@ package board
 
 import (
 	"net/url"
-	"regexp"
 	"strings"
 )
 
@@ -56,14 +55,6 @@ type Directives struct {
 	Owner          []string `json:"owner"`           // 사람: (옛 줄 머리 소유자: 도 같게) - 담당자가 할 일
 	Choices        []string `json:"choices"`         // 선택: 의 보기(| 로 가른다)
 }
-
-// directiveRE 는 줄 하나가 규약 줄인가의 옛 꼴이다 - 요약(Summary)이 줄마다 잰다. 본문의 규약 줄 해석은 scanLines(줄 경계 · 코드 덩이 ·
-// 값이 다음 줄인 꼴을 한 번에 가른다) 하나다.
-var directiveRE = regexp.MustCompile(`(?m)^` + spaceClass + `*(미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택)` + spaceClass +
-	`*:` + spaceClass + `*(.+?)` + spaceClass + `*$`)
-
-// isDirectiveLine 은 줄 하나가 규약 줄인가다(요약에서 뺀다).
-func isDirectiveLine(line string) bool { return directiveRE.MatchString(line) }
 
 // DirectivesOf 는 본문의 규약 줄을 모은다. 모르는 줄 머리는 본문 그대로다. 순수 함수다. 코드 덩이 안의 규약 꼴 줄은 예시 글이라 안 모은다.
 func DirectivesOf(body string, b Bases) Directives {

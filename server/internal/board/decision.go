@@ -70,11 +70,17 @@ func BareChoice(name string) string {
 
 // section 은 결정 꼴 머리 하나와 그 절 글이다. name 은 보기 절만 쓴다. at 은 이 절이 가져간 줄(splitLines(body) 의 번호 - 머리 · 절 글,
 // 「보기:」 목록의 첫 보기는 그 「보기:」 줄까지)이다. 절 안의 규약 줄(값이 다음 줄인 꼴은 그 값 줄까지)은 절 글도 아니고 at 에도 없다(규약
-// 줄은 제 판정 - directivesOf).
+// 줄은 제 판정 - directivesOf). fenced 는 lines 와 짝으로, 그 줄이 코드 덩이 안인가다(scanLines 의 판정 - 판정자 줄은 코드 덩이 밖만).
 type section struct {
 	kind, name string
 	lines      []string
+	fenced     []bool
 	at         []int
+}
+
+func (s *section) add(line string, fenced bool) {
+	s.lines = append(s.lines, line)
+	s.fenced = append(s.fenced, fenced)
 }
 
 func (s *section) text() string { return strip(strings.Join(s.lines, "\n")) }
@@ -92,7 +98,7 @@ func sectionsOf(bl *bodyLines) []*section {
 		line := bl.text(li)
 		if bl.fenced[li] {
 			if cur != nil {
-				cur.lines = append(cur.lines, line)
+				cur.add(line, true)
 				cur.at = append(cur.at, li)
 			}
 			continue
@@ -125,11 +131,12 @@ func sectionsOf(bl *bodyLines) []*section {
 			}
 			cur = &section{kind: kind, name: name, at: []int{li}}
 			if rest != "" {
-				cur.lines = []string{rest}
+				cur.add(rest, false)
 			}
 			out = append(out, cur)
 		case item != nil:
-			cur = &section{kind: sectionOption, name: item[1], lines: []string{item[2]}, at: []int{li}}
+			cur = &section{kind: sectionOption, name: item[1], at: []int{li}}
+			cur.add(item[2], false)
 			if listHead >= 0 {
 				cur.at = append([]int{listHead}, cur.at...)
 				listHead = -1
@@ -138,7 +145,7 @@ func sectionsOf(bl *bodyLines) []*section {
 		case strings.HasPrefix(strip(line), "## ") || strings.HasPrefix(strip(line), "### "):
 			cur, optionList, listHead = nil, false, -1 // 꼴 밖의 머리가 나오면 그 절은 끝난다
 		case cur != nil:
-			cur.lines = append(cur.lines, line)
+			cur.add(line, false)
 			cur.at = append(cur.at, li)
 		}
 	}
@@ -199,12 +206,11 @@ func decisionOf(bl *bodyLines, choices []string) (*Decision, []int) {
 			d.Recommended = opt.Name
 		}
 	}
-	rec := ""
-	if r := firstOf(secs, sectionRecommend); r != nil {
-		rec = r.text()
+	r := firstOf(secs, sectionRecommend)
+	if r != nil {
 		drawn = append(drawn, r)
 	}
-	d.Judges, d.Split, d.Recommendation = judgesOf(rec, names)
+	d.Judges, d.Split, d.Recommendation = judgesOf(r, names)
 	var at []int
 	for _, s := range drawn {
 		at = append(at, s.at...)
@@ -214,13 +220,20 @@ func decisionOf(bl *bodyLines, choices []string) (*Decision, []int) {
 
 // judgesOf 는 추천 절의 판정자 줄(Claude: … / Codex: …)과 그 줄이 처음 이름 댄 보기, 갈림, 판정자 줄을 뺀 나머지 글이다. 판정자(Who)는
 // 콜론 앞 전체다(「Claude 1차」 · 「Claude 최종」이 표에서 한 이름으로 접히지 않는다) - Who 와 Text 가 그 줄(목록 머리 · 앞뒤 공백 밖)을 다 싣는다.
-// 같은 자리에서 시작하는 이름이 둘이면(한 이름이 다른 이름의 앞머리) 글자 순서로 앞선 것이다.
-func judgesOf(text string, names []string) ([]Judge, bool, string) {
+// 같은 자리에서 시작하는 이름이 둘이면(한 이름이 다른 이름의 앞머리) 글자 순서로 앞선 것이다. 코드 덩이 안의 줄(rec.fenced)은 판정자 꼴이어도
+// 예시 글이라 나머지 글에 남는다. 추천 절이 없으면(rec 가 nil) 판정자도 나머지 글도 없다.
+func judgesOf(rec *section, names []string) ([]Judge, bool, string) {
 	judges := []Judge{}
+	if rec == nil {
+		return judges, false, ""
+	}
 	var rest []string
 	picks := map[string]bool{}
-	for _, line := range splitLines(text) {
-		m := judgeRE.FindStringSubmatch(line)
+	for i, line := range rec.lines {
+		var m []string
+		if !rec.fenced[i] {
+			m = judgeRE.FindStringSubmatch(line)
+		}
 		if m == nil {
 			rest = append(rest, line)
 			continue
@@ -237,6 +250,7 @@ func judgesOf(text string, names []string) ([]Judge, bool, string) {
 		}
 	}
 	split := len(picks) > 1
+	text := rec.text()
 	for _, w := range splitWords {
 		split = split || strings.Contains(text, w)
 	}

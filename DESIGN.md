@@ -3653,7 +3653,7 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 
 - **한 자리.** `Client.Write` 가 직렬화 **전에** `attachBodied`(addReq · noteReq · finishReq 와 그 후속 · amendReq - 본문 칸 지도 ·
   대상 항목)를 구현한 요청만 바꾸고, 바꾼 바이트로 멱등 키 · POST · 아웃박스 적재를 한다. MCP 넷 · CLI · 작업자 닫기 훅이 모두 여기를
-  지난다(따로 바꾸는 입구가 없다). 후보 줄은 보드 파서와 같은 정규식(`board.MediaDirectives` - `directiveRE` 의 그림 · 영상 · 파일)이고,
+  지난다(따로 바꾸는 입구가 없다). 후보 줄은 보드 파서와 같은 정규식(`board.MediaDirectives` - `scanLines` 규약 줄의 그림 · 영상 · 파일)이고,
   값이 다음 줄인 꼴도 한 줄로 바꾼다(그대로 두면 보드가 다음 줄의 로컬 경로를 그린다). 그대로 두는 값: `att:` 줄 · `(못 올림:` · 값 전체가
   http(s) 주소. amend 는 지금 본문을 다시 읽어(`ReadFresh`) 거기 글자 그대로 있던 줄을 다중집합으로 두고 새 줄만 바꾼다 - 못 읽으면
   보내지 않고 오류다.

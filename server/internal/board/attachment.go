@@ -19,7 +19,7 @@ const AttachmentRefsMax = 64
 // AttachmentNameMax 는 참조 이름의 룬 상한이다(넘으면 자른다 - 이름은 표시용이다).
 const AttachmentNameMax = 200
 
-// attachmentRE 는 첨부 참조 줄이다. 규약 줄(directiveRE)과 달리 **한 줄**이다: 값은 같은 줄에 있어야 하고 다음 줄을 값으로 읽지 않는다 -
+// attachmentRE 는 첨부 참조 줄이다. 규약 줄(scanLines 의 directiveLineRE)과 달리 **한 줄**이다: 값은 같은 줄에 있어야 하고 다음 줄을 값으로 읽지 않는다 -
 // 다음 줄로 넘는 규칙을 따르면 빈 `그림:` 줄 뒤 아무 줄의 att: 글자가 참조가 된다. 서버 참조 채우기 · 기기 쪽 바꾸기 · 보드 그리기가 이
 // 한 꼴을 쓴다(그 밖 꼴의 att: 글자는 참조가 아니다).
 var attachmentRE = regexp.MustCompile(`^` + spaceClass + `*(그림|영상|파일)` + spaceClass + `*:` + spaceClass +

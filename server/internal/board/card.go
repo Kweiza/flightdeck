@@ -83,10 +83,17 @@ func InHumanTurnState(column, humanState string) bool {
 	return column != ColumnDone && humanState != ""
 }
 
-// Summary 는 본문의 요약 한 줄이다: 규약 줄과 장부 머리 줄이 아닌 첫 줄(앞뒤 공백을 걷고 200자까지). 순수 함수다.
-func Summary(body string) string {
-	for _, line := range splitLines(body) {
-		if line = strip(line); line != "" && !isDirectiveLine(line) && !strings.HasPrefix(line, artifactLedgerHead) {
+// Summary 는 본문의 요약 한 줄이다: 규약 줄이 차지한 줄 · 코드 덩이 안의 줄 · 장부 머리 줄이 아닌 첫 줄(앞뒤 공백을 걷고 200자까지). 순수 함수다.
+func Summary(body string) string { return summaryOf(scanLines(body)) }
+
+// summaryOf 는 Summary 를 본문 한 번의 줄 해석(scanLines) 위에서 잰다 - 규약 줄 · 결정 꼴 · 본문 나머지와 같은 줄 경계 · 코드 덩이 문맥이다.
+// 규약 줄은 키 줄부터 값 줄까지 빠진다(빈 `그림:` 다음 줄의 경로도). 코드 덩이는 울타리 줄까지 통째로 예시 글이라 요약이 아니다.
+func summaryOf(bl *bodyLines) string {
+	for i := range bl.spans {
+		if bl.owned[i] || bl.fenced[i] {
+			continue
+		}
+		if line := strip(bl.text(i)); line != "" && !strings.HasPrefix(line, artifactLedgerHead) {
 			return ClipRunes(line, summaryRunes)
 		}
 	}
@@ -175,7 +182,7 @@ func cardFrom(it model.Item, claimed bool, p *parsed) Card {
 		}
 		c.Summary = ClipRunes(first, summaryRunes)
 	} else {
-		c.Summary = Summary(it.Body)
+		c.Summary = summaryOf(p.lines)
 	}
 	set := canonSet(it.Labels)
 	for _, l := range it.Labels {

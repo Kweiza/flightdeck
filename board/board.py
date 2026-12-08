@@ -117,8 +117,8 @@ MOVE_PREFIX = "소유자: 옮김 -> "  # 상태 옮기기가 남기는 노트 �
 COMMENT_TITLE = "소유자 댓글"  # 댓글 노트의 제목(머리 뒤)
 COLUMN_NAMES = {"waiting": "대기", "owner": "사람 차례", "running": "진행 중"}  # 옮기기 노트가 적는 열 이름
 
-DIRECTIVE_RE = re.compile(r"^\s*(미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택)\s*:\s*(.+?)\s*$", re.M)  # 소유자: 는 사람: 의 옛 이름
-DIRECTIVE_LINE_RE = re.compile(r"^\s*(미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택)\s*:\s*(.*?)\s*$")  # 줄 하나에만 건다
+# 소유자: 는 사람: 의 옛 이름. 줄 하나에만 건다 - 규약 줄 · 결정 꼴 · 요약이 scan_lines 한 벌로 이것을 쓴다.
+DIRECTIVE_LINE_RE = re.compile(r"^\s*(미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택)\s*:\s*(.*?)\s*$")
 SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 
 
@@ -292,7 +292,7 @@ def bare_choice(name):
 
 
 def decision_sections(body):
-    """본문을 결정 꼴 머리로 나눈다 -> [(머리, 보기 이름 또는 None, 내용 줄)]. 규약 줄은 내용에서 뺀다.
+    """본문을 결정 꼴 머리로 나눈다 -> [(머리, 보기 이름 또는 None, 내용 글, [(내용 줄, 코드 덩이 안인가)])]. 규약 줄은 내용에서 뺀다.
 
     머리는 두 꼴을 같게 읽는다: 「### 질문」 · 「### 보기: 이름」 머리 줄, 또는 줄 맨 앞의 「질문: 내용」 ·
     「보기:」(아래 「- 이름: 설명」 목록이 보기 하나씩, 들여 쓴 이음 줄은 그 보기 본문) 줄.
@@ -304,7 +304,7 @@ def decision_sections(body):
             continue  # 규약 줄(값이 다음 줄이면 그 줄까지)은 절 글이 아니다 - 한 줄씩 다시 재지 않는다
         if fenced[li]:
             if cur is not None:
-                cur[2].append(line)  # 코드 덩이 안은 머리가 아니라 그 절의 글이다
+                cur[2].append((line, True))  # 코드 덩이 안은 머리가 아니라 그 절의 글이다
             continue
         m, c = DECISION_HEAD_RE.match(line.strip()), COLON_HEAD_RE.match(line)
         item = OPTION_ITEM_RE.match(line) if option_list else None
@@ -314,24 +314,30 @@ def decision_sections(body):
                 kind, name = "보기", name if m else (rest or None)
                 rest = ""
             option_list = c is not None and kind == "보기" and name is None
-            cur = None if option_list else (kind, name, [rest] if rest else [])
+            cur = None if option_list else (kind, name, [(rest, False)] if rest else [])
             if cur:
                 out.append(cur)
         elif item:
-            cur = ("보기", item.group(1), [item.group(2)])
+            cur = ("보기", item.group(1), [(item.group(2), False)])
             out.append(cur)
         elif line.strip().startswith("## ") or line.strip().startswith("### "):
             cur, option_list = None, False  # 꼴 밖의 머리가 나오면 그 절은 끝난다
         elif cur is not None:
-            cur[2].append(line)
-    return [(k, n, "\n".join(ls).strip()) for k, n, ls in out]
+            cur[2].append((line, False))
+    return [(k, n, section_text(ls), ls) for k, n, ls in out]
 
 
-def judges_of(text, names):
-    """추천 절의 판정자 줄(Claude: … / Codex: …)과 그 줄이 처음 이름 댄 보기. 갈림 여부를 함께 낸다."""
-    judges, rest = [], []
-    for line in text.splitlines():
-        m = JUDGE_RE.match(line)
+def section_text(rows):
+    """절의 내용 줄 [(줄, 코드 덩이 안인가)] -> 앞뒤 공백을 걷은 글."""
+    return "\n".join(line for line, _ in rows).strip()
+
+
+def judges_of(rows, names):
+    """추천 절의 판정자 줄(Claude: … / Codex: …)과 그 줄이 처음 이름 댄 보기. 갈림 여부를 함께 낸다.
+    rows 는 절의 내용 줄 [(줄, 코드 덩이 안인가)]다 - 코드 덩이 안의 판정자 꼴 줄은 예시 글이라 나머지 글에 남는다(Go 판 judgesOf 와 같다)."""
+    judges, rest, text = [], [], section_text(rows)
+    for line, fenced in rows:
+        m = None if fenced else JUDGE_RE.match(line)
         if not m:
             rest.append(line)
             continue
@@ -349,8 +355,8 @@ def decision_of(body, choices):
     보기 이름은 선택: 줄의 보기와 「(추천)」을 뗀 채로 맞대고, 버튼이 보낼 값(choice)은 선택: 줄의 원문이다.
     """
     secs = decision_sections(body)
-    question = next((t for k, _, t in secs if k == "질문"), None)
-    opts = [(n, t) for k, n, t in secs if k == "보기"]
+    question = next((t for k, _, t, _ in secs if k == "질문"), None)
+    opts = [(n, t) for k, n, t, _ in secs if k == "보기"]
     if question is None or not opts:
         return None
     by_bare = {bare_choice(c): c for c in choices}
@@ -359,10 +365,10 @@ def decision_of(body, choices):
         raw = by_bare.get(bare_choice(name), "")
         options.append({"name": bare_choice(name), "body": text, "choice": raw,
                         "recommended": name.strip().endswith(RECOMMEND_MARK) or raw.endswith(RECOMMEND_MARK)})
-    rec_text = next((t for k, _, t in secs if k == "추천"), "")
-    judges, split, rec_rest = judges_of(rec_text, [o["name"] for o in options])
+    rec_rows = next((rows for k, _, _, rows in secs if k == "추천"), [])
+    judges, split, rec_rest = judges_of(rec_rows, [o["name"] for o in options])
     rec = next((o["name"] for o in options if o["recommended"]), "")
-    return {"question": question, "background": next((t for k, _, t in secs if k == "배경"), ""),
+    return {"question": question, "background": next((t for k, _, t, _ in secs if k == "배경"), ""),
             "options": options, "recommendation": rec_rest, "judges": judges, "split": split,
             "recommended": rec, "chosen": ""}
 
@@ -405,9 +411,12 @@ def chosen_of(judgments, labels):
 
 
 def summary_of(body):
-    for line in (body or "").splitlines():
+    """요약 한 줄: 규약 줄이 차지한 줄(빈 `그림:` 다음 줄의 값까지) · 코드 덩이 안의 줄 · 장부 머리 줄이 아닌 첫 줄, 앞뒤 공백을 걷고 200자.
+    줄 해석은 scan_lines 한 벌이다(Go 판 summaryOf 와 같다)."""
+    lines, fenced, owned, _ = scan_lines(body)
+    for li, line in enumerate(lines):
         line = line.strip()
-        if line and not DIRECTIVE_RE.match(line) and not line.startswith("(Artifact 장부"):
+        if line and not owned[li] and not fenced[li] and not line.startswith("(Artifact 장부"):
             return line[:200]
     return ""
 
