@@ -1,0 +1,1066 @@
+"use strict";
+// 보드 그리기 시험이다. Go 시험(board_test.go 의 TestBoardDrawJS)이 렌더한 보드 문서와 그 인라인 스크립트를 파일로 쓰고 넘긴다:
+// node board_draw_test.js <문서> <스크립트> <영어 문서> <영어 스크립트>. 시험마다 가짜 문서(board_dom.js)에 문서 body 를 짓고 스크립트 전체를
+// 돌린 뒤(init 까지 - 읽기는 끝나지 않는 fetch 라 아무것도 그리지 않는다), 스크립트 닫힘 안의 이름(S · 그리는 함수)을 D("이름") 으로 집어
+// 대표 응답으로 그리고 지은 나무를 단정한다. 끝에 「OK <수>」 한 줄을 찍는다.
+const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const { Document, Ev, parseBody } = require("./board_dom.js");
+
+const PAGES = {
+  ko: { html: fs.readFileSync(process.argv[2], "utf8"), script: fs.readFileSync(process.argv[3], "utf8") },
+  en: { html: fs.readFileSync(process.argv[4], "utf8"), script: fs.readFileSync(process.argv[5], "utf8") },
+};
+// HOOK 은 스크립트 닫힘 끝(init 부르기 바로 앞)에 넣는 시험 문이다: 닫힘 안 이름을 읽고 바꾸는 직접 eval 하나. 제품 코드는 그대로다.
+const TAIL = "\n  init();\n})();";
+const HOOK = "\n  globalThis.__fdIn = function (src) { return eval(src); };";
+
+// LANG 은 화면 도우미(kanban · table · …)가 세우는 문서다 - 영어 화면 시험이 같은 도우미로 영어 문서를 그린다.
+let LANG = "ko";
+function boot(lang) {
+  const page = PAGES[lang || "ko"];
+  const doc = new Document();
+  const body = /<body[^>]*>([\s\S]*)<\/body>/.exec(page.html);
+  assert.ok(body, "문서에 body 가 없다");
+  parseBody(doc, body[1]);
+  const at = page.script.lastIndexOf(TAIL);
+  assert.ok(at > 0 && at + TAIL.length >= page.script.trimEnd().length, "스크립트 끝이 「init(); })();」 가 아니다 - 시험 문을 넣을 자리가 없다");
+  const src = page.script.slice(0, at) + HOOK + page.script.slice(at);
+  const timers = [];
+  const ctx = {
+    document: doc, URL, URLSearchParams, TextDecoder, console,
+    location: { search: "", href: "http://board.test/", hostname: "board.test" },
+    history: { replaceState() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: () => new Promise(() => {}), // 읽기는 끝나지 않는다 - 그리기는 시험이 부른다
+    setTimeout: (f) => { timers.push(f); return timers.length; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+    crypto: { getRandomValues: (b) => b },
+  };
+  vm.createContext(ctx);
+  ctx.window = vm.runInContext("this", ctx);
+  doc.defaultView = ctx.window;
+  vm.runInContext(src, ctx, { filename: "board-script.js" });
+  const D = (s) => ctx.__fdIn(s);
+  return { doc, D, S: D("S"), P: D("P"), $: (id) => doc.getElementById(id), timers };
+}
+
+// ---- 나무 읽기 도우미 ----
+const all = (root, sel) => root.querySelectorAll(sel);
+const one = (root, sel) => {
+  const e = root.querySelector(sel);
+  assert.ok(e, "「" + sel + "」 가 없다");
+  return e;
+};
+const texts = (root, sel) => all(root, sel).map((e) => e.textContent);
+const kids = (root, sel) => root.children.filter((e) => e.matches(sel)); // 바로 아래 자식만
+const cls = (e) => e.getAttribute("class") || "";
+const HANGUL = /[ㄱ-ㆎ가-힣]/;
+
+const tests = [];
+const test = (name, f) => tests.push([name, f]);
+
+test("가짜 문서가 선다 - init 이 돌고 고정 요소가 있다", () => {
+  const { $, S } = boot();
+  assert.equal(S.page, "kanban");
+  assert.ok($("board") && $("strip") && $("detail"));
+  assert.equal(all($("strip"), "button").length, 6);
+});
+
+// ---- 칸반 · 내 차례 ----
+const NOW = "2026-01-02T12:00:00Z";
+const card = (o) => Object.assign({ project: "p", title: "", summary: "", column: "waiting", state: "open", owner_state: "", my_turn: "", labels: [],
+  status_labels: [], owner: [], commits: [], people: {}, created_at: "2026-01-02T11:00:00Z" }, o);
+function boardV(cards, o) {
+  return Object.assign({ project: "p", at: NOW, cards, labels: [], failures: [], done_read: 0, viewer: { account: { id: "me" } },
+    counts: { mine: 1, owner: 2, blocked: 1, running: 1, waiting: 1, done: 0, answered: 1 },
+    glance: { running: [{ id: "r1", title: "도는 일", at: "2026-01-02T11:58:00Z" }], blocked: [{ id: "b1", title: "막힌 일", line: "키 없음", at: "2026-01-02T10:00:00Z" }],
+      answered: [{ id: "a1", title: "돌아간 일", at: "2026-01-02T11:00:00Z" }], my_answered: [] } }, o || {});
+}
+const KCARDS = [
+  card({ id: "w1", title: "대기 하나", column: "waiting", summary: "요약 글" }),
+  card({ id: "h1", title: "고를 것", column: "owner", owner_state: "todo", my_turn: "todo", turn_at: "2026-01-02T10:00:00Z",
+    choices: ["가", "나"], links: [{ name: "문서", url: "https://a.example/d" }] }),
+  card({ id: "h2", title: "남의 할 일", column: "owner", owner_state: "todo", owner: ["화면 봐 줘", "둘째"], blocked: true,
+    people: { assignee: { id: "u2", login: "bo", name: "보라" } } }),
+  card({ id: "h3", title: "돌아간 것", column: "owner", owner_state: "back", my_turn: "back", back_at: "2026-01-02T11:00:00Z" }),
+  card({ id: "r1", title: "도는 일", column: "running", mark: { rev: 1, column: "running" }, people: { worker: { signal_at: "2026-01-02T11:58:00Z" } } }),
+  card({ id: "d1", title: "끝난 일", column: "done", state: "done", closed_at: "2026-01-01T12:00:00Z" }),
+];
+function kanban(o) {
+  const b = boot(LANG);
+  b.S.project = "p";
+  b.S.mine = !!(o && o.mine);
+  b.S.board = boardV(KCARDS);
+  b.D("renderBoard")();
+  return b;
+}
+const col = (b, k) => one(b.$("board"), 'section.col[data-col="' + k + '"]');
+
+test("전체 칸반: 열마다 카드 · 수, 사람 차례 열은 할 일 묶음과 「Claude 가 받아 감」 접힘", () => {
+  const b = kanban();
+  assert.equal(b.$("mine-view").hidden, true);
+  assert.equal(one(col(b, "waiting"), ".n").textContent, "1");
+  assert.equal(one(col(b, "owner"), ".n").textContent, "2");
+  assert.deepEqual(texts(col(b, "waiting"), "button.card .title"), ["대기 하나"]);
+  const owner = col(b, "owner");
+  assert.equal(one(owner, ".group-title").textContent, "할 일");
+  assert.deepEqual(all(owner, ".cards > .cards button.card, .cards > .cards .cardbox > button.card").map((e) => e.getAttribute("data-id")), ["h1", "h2"]);
+  const fold = one(owner, "details.backfold");
+  assert.equal(one(fold, "summary").textContent, "Claude 가 받아 감 1");
+  assert.deepEqual(all(fold, "button.card").map((e) => e.getAttribute("data-id")), ["h3"]);
+  assert.equal(fold.open, false);
+  fold.open = true;
+  fold.dispatchEvent(new Ev("toggle", { bubbles: false }));
+  assert.equal(b.S.backOpen, true, "편 접힘이 다시 그려도 남게 S.backOpen 에 적는다");
+  b.D("renderBoard")();
+  assert.equal(one(col(b, "owner"), "details.backfold").open, true);
+  assert.deepEqual(all(col(b, "done"), "button.card").map((e) => e.getAttribute("data-id")), ["d1"]);
+});
+
+test("cardEl: 상태 칸 · 때 · 제목 · 다음 행동 · 작업 줄 · 담당 · 칩, 끝남 카드는 제목 · 때만, 누르면 그 카드 서랍", () => {
+  const b = kanban();
+  const h1 = one(b.$("board"), 'button.card[data-id="h1"]');
+  assert.ok(cls(h1).split(" ").indexOf("todo") >= 0, "내 차례 카드는 my_turn 클래스");
+  assert.equal(one(h1, ".ctop .slot").textContent, "고를 것");
+  assert.equal(one(h1, ".ctop .when").textContent, "기다림 2시간");
+  assert.equal(one(h1, ".ctop .when .vh").textContent, "기다림 ");
+  assert.equal(one(h1, ".title").textContent, "고를 것");
+  assert.equal(one(h1, ".act em").textContent, "2개 보기 중 하나");
+  // 바로 가기 링크는 카드 단추 밖 붙은 줄이다(단추 안에 링크를 못 넣는다)
+  const box = h1.parentNode;
+  assert.equal(cls(box), "cardbox");
+  const a = one(box, ".qa a");
+  assert.equal(a.textContent, "문서");
+  assert.equal(a.href, "https://a.example/d");
+  assert.equal(a.rel, "noopener noreferrer");
+  assert.equal(h1.querySelector("a"), null);
+  const h2 = one(b.$("board"), 'button.card[data-id="h2"]');
+  assert.equal(one(h2, ".slot").textContent, "할 일");
+  assert.equal(one(h2, ".act").textContent, "화면 봐 줘 외 1줄");
+  assert.equal(one(h2, ".who").textContent, "담당 보라");
+  assert.deepEqual(texts(h2, ".chips .chip"), ["막힘"]);
+  assert.equal(cls(one(h2, ".chips .chip")), "chip bad");
+  const r1 = one(b.$("board"), 'button.card[data-id="r1"]');
+  assert.equal(one(r1, ".slot").textContent, "작업 중");
+  assert.equal(cls(one(r1, ".slot")), "slot run");
+  assert.equal(one(r1, ".work").textContent, "작업 중 · 신호 2분 전");
+  assert.equal(r1.draggable, true, "데스크톱 칸반 카드는 끈다");
+  const d1 = one(b.$("board"), 'button.card[data-id="d1"]');
+  assert.ok(cls(d1).indexOf("done") >= 0);
+  assert.equal(d1.querySelector(".slot"), null);
+  assert.equal(one(d1, ".ctop .title").textContent, "끝난 일");
+  assert.equal(one(d1, ".when").textContent, "1일 전");
+  h2.click();
+  assert.equal(b.S.item, "h2");
+  assert.equal(b.$("detail").hidden, false);
+});
+
+test("내 차례: 행 표 · 기다림 · 열기 단추(접근 이름) · 행 누름, 아래 판 둘의 머리 수 · 줄 · 「외 N장」", () => {
+  const b = kanban({ mine: true });
+  assert.equal(b.$("mine-view").hidden, false);
+  assert.ok(all(b.$("board"), "section.col").every((s) => s.hidden), "내 차례는 열 대신 행 표");
+  const rows = all(b.$("mine-rows"), "li.trow");
+  assert.deepEqual(rows.map((r) => r.getAttribute("data-id")), ["h1"]);
+  const r = rows[0];
+  assert.equal(one(r, ".wait").textContent, "기다림 2시간");
+  assert.equal(one(r, ".wait").getAttribute("data-at"), "2026-01-02T10:00:00Z");
+  assert.equal(one(r, ".sc .slot").textContent, "고를 것");
+  assert.equal(one(r, ".tt").textContent, "고를 것");
+  assert.equal(one(r, ".act em").textContent, "2개 보기 중 하나");
+  assert.deepEqual(texts(r, ".go a"), ["문서"]);
+  const open = one(r, ".go button.primary");
+  assert.equal(open.textContent, "열기");
+  assert.equal(open.getAttribute("aria-label"), "열기: 고를 것");
+  assert.equal(b.$("mine-table").hidden, false);
+  assert.equal(b.$("mine-empty").hidden, true);
+  assert.equal(b.$("mine-note").hidden, true, "계정 있는 로그인은 안내 줄이 없다");
+  // 링크 누름은 행을 열지 않는다, 행 누름(열기 단추에서 올라온 누름)은 연다
+  one(r, ".go a").click();
+  assert.equal(b.S.item, "");
+  open.click();
+  assert.equal(b.S.item, "h1");
+
+  const run = b.$("glance-run"), stop = b.$("glance-stop");
+  assert.equal(run.hidden, false);
+  assert.equal(one(run, "h2 .n").textContent, "1");
+  const m = one(run, "button.mini");
+  assert.equal(m.getAttribute("data-id"), "r1");
+  assert.equal(one(m, ".slot").textContent, "작업 중");
+  assert.equal(one(m, ".mt").textContent, "도는 일");
+  assert.equal(one(m, ".r").textContent, "2분 전");
+  assert.equal(one(stop, "h2 .n").textContent, "2");
+  assert.deepEqual(all(stop, "button.mini").map((e) => e.getAttribute("data-id")), ["b1", "a1"]);
+  assert.equal(one(stop, 'button.mini[data-id="b1"] .ml').textContent, " · 키 없음");
+  assert.equal(one(stop, 'button.mini[data-id="b1"] .r').textContent, "2시간");
+  one(stop, 'button.mini[data-id="a1"]').click();
+  assert.equal(b.S.item, "a1");
+});
+
+test("아래 판: 목록이 잘리면 「외 N장」이 그 열로 · 막힘 표로 가고, 못 읽은 목록은 모름 줄, 줄 없는 판은 숨는다", () => {
+  const b = boot();
+  b.S.project = "p";
+  b.S.mine = true;
+  b.S.board = boardV([], { counts: { mine: 0, owner: 0, blocked: 3, running: 4, waiting: 0, done: 0, answered: 0 },
+    glance: { running: [{ id: "r1", title: "도는 일", at: NOW }], blocked: null, answered: [], my_answered: [] } });
+  b.D("renderBoard")();
+  assert.equal(b.$("mine-table").hidden, true);
+  assert.equal(b.$("mine-empty").hidden, false);
+  assert.ok(b.$("mine-empty").querySelector("img"), "빈 내 차례는 빈 그림");
+  const run = b.$("glance-run");
+  assert.equal(one(run, "h2 .n").textContent, "1 / 4");
+  const more = one(run, "button.mini.more");
+  assert.equal(more.textContent, "외 3장 보기");
+  const stop = b.$("glance-stop");
+  assert.equal(stop.hidden, false);
+  assert.equal(one(stop, "h2 .n").textContent, "", "전체를 모르면 머리 수가 없다");
+  assert.equal(one(stop, ".mini.unk").textContent, "막힘 미확인 - 못 읽었다(위 실패 줄)");
+  more.click();
+  assert.equal(b.S.stripCol, "running", "「외 N장」은 그 열 띠를 누른 것과 같다");
+  assert.equal(b.S.mine, false);
+  // 판에 줄이 없으면 숨는다
+  b.S.mine = true;
+  b.S.board = boardV([], { glance: { running: [], blocked: [], answered: [], my_answered: [] }, counts: { mine: 0, running: 0, blocked: 0, answered: 0 } });
+  b.D("renderBoard")();
+  assert.equal(b.$("glance-run").hidden, true);
+  assert.equal(b.$("glance-stop").hidden, true);
+});
+
+test("상태 띠: 수 · 흐림 · 눌림, 열 띠를 누르면 전체 보기의 그 열이 눌리고 막힘은 내 차례로", () => {
+  const b = kanban({ mine: true });
+  const s = (k) => one(b.$("strip"), 'button[data-strip="' + k + '"]');
+  assert.equal(one(s("mine"), "b").textContent, "1");
+  assert.equal(one(s("done"), "b").textContent, "0");
+  assert.ok(s("done").classList.contains("zero"));
+  assert.ok(!s("mine").classList.contains("zero"));
+  assert.equal(s("mine").getAttribute("aria-pressed"), "true");
+  assert.equal(s("blocked").getAttribute("aria-pressed"), null);
+  s("waiting").click();
+  assert.equal(b.S.mine, false);
+  assert.equal(b.S.stripCol, "waiting");
+  b.S.board = boardV(KCARDS);
+  b.D("renderBoard")();
+  assert.equal(s("waiting").getAttribute("aria-pressed"), "true");
+  assert.equal(s("mine").getAttribute("aria-pressed"), "false");
+  assert.ok(col(b, "waiting").classList.contains("picked"));
+  s("blocked").click();
+  assert.equal(b.S.mine, true);
+});
+
+// ---- 표 ----
+const TCOLS = ["title", "column", "assignee", "branch", "parent", "after", "last_judgment", "updated_at", "age"];
+const TDEF = ["column", "title", "assignee", "parent", "after", "last_judgment", "updated_at"]; // 기본 열(갈래 없는 프로젝트)
+const TCARDS = [
+  // 모름: 가족 · 선행 · 마지막 판단을 못 읽었다(null · undefined) - 칸은 「미확인」이지 빈칸이 아니다
+  card({ id: "t1", title: "막힌 할 일", column: "owner", owner_state: "todo", owner: ["키"], blocked: true, family: null, after: null,
+    updated_at: "2026-01-02T11:50:00Z" }),
+  // 없음: 가족 · 선행 · 마지막 판단이 없다 - 그 셋은 빈칸, 담당자 없음은 「없음」
+  card({ id: "t2", title: "도는 일", column: "running", family: { children: { total: 0, open: 0 } }, after: [], blocks: { total: 0, items: [], hidden: 0 },
+    last_judgment: null, updated_at: "2026-01-01T12:00:00Z" }),
+];
+function table(o) {
+  const b = boot(LANG);
+  Object.assign(b.S, { project: "p", page: "table", viewCols: TCOLS.slice(), viewGroups: ["column", "assignee"], boardPage: "table" }, o || {});
+  b.S.board = boardV(TCARDS, { failures: [{ axis: "subproject_health" }] });
+  b.D("renderTable")();
+  return b;
+}
+const cell = (b, id, k) => one(b.$("table"), 'tr[data-id="' + id + '"] td.c-' + k);
+
+test("표 칸: 상태 칸(열 이름 title · 막힘 칩) · 미확인과 빈칸을 가른다 · 없음 · 상대 시각(절대는 title) · 수 칸", () => {
+  const b = table();
+  const s = cell(b, "t1", "column");
+  assert.equal(one(s, ".slot").textContent, "할 일");
+  assert.equal(one(s, ".slot").title, "사람 차례");
+  assert.deepEqual(texts(s, ".chip"), ["막힘"]);
+  assert.equal(cell(b, "t2", "column").querySelector(".chip"), null);
+  // t1: 가족 · 마지막 판단은 미확인, 선행은 좌표 칩이 미확인을 말한다
+  assert.equal(one(cell(b, "t1", "parent"), ".unk").textContent, "미확인");
+  assert.equal(one(cell(b, "t1", "last_judgment"), ".unk").textContent, "미확인");
+  assert.deepEqual(texts(cell(b, "t1", "after"), ".chip"), ["선행 미확인", "막히는 것 미확인"]);
+  // t2: 가족 · 선행 · 마지막 판단은 빈칸, 담당자는 「없음」
+  for (const k of ["parent", "after", "last_judgment"]) assert.equal(cell(b, "t2", k).textContent, "", k);
+  assert.equal(one(cell(b, "t2", "assignee"), ".hint").textContent, "없음");
+  const at = one(cell(b, "t1", "updated_at"), "span");
+  assert.equal(at.textContent, "10분 전");
+  assert.ok(/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(at.title), "절대 시각은 title: " + at.title);
+  assert.equal(cls(cell(b, "t1", "updated_at")), "c-updated_at num");
+  assert.equal(cls(cell(b, "t1", "assignee")), "c-assignee");
+  assert.equal(b.$("notice").hidden, false, "못 읽은 축 줄");
+});
+
+test("표 여는 단추: 글은 제목 · 접근 이름 「열기: 제목」 · title 은 id · 초점 열쇠 card:id, 제목 없는 열이면 앞 칸이 id 단추, 줄 누름도 연다", () => {
+  const b = table();
+  const o = one(cell(b, "t1", "title"), "button.opener");
+  assert.equal(o.textContent, "막힌 할 일");
+  assert.equal(o.getAttribute("aria-label"), "열기: 막힌 할 일");
+  assert.equal(o.title, "t1");
+  assert.equal(o.getAttribute("data-dk"), "card:t1");
+  o.click();
+  assert.equal(b.S.item, "t1");
+  b.S.item = "";
+  cell(b, "t2", "assignee").click();
+  assert.equal(b.S.item, "t2", "줄의 빈 칸 누름도 연다");
+  const c = table({ cols: ["column", "assignee"] });
+  assert.deepEqual(texts(c.$("table"), "thead th").slice(0, 1), ["카드"]);
+  const lead = one(c.$("table"), 'tr[data-id="t1"] td button.opener.mono');
+  assert.equal(lead.textContent, "t1");
+  assert.equal(lead.getAttribute("data-dk"), "card:t1");
+  assert.equal(lead.getAttribute("aria-label"), "열기: t1");
+});
+
+test("표 머리: 정렬 단추 · aria-sort · 누르면 오름 → 내림, 수 열 머리는 num, 묶음 머리 줄, 표 칸 메뉴의 방향 · 켜진 수", () => {
+  const b = table();
+  const ths = all(b.$("table"), "thead th");
+  assert.deepEqual(ths.map((t) => one(t, "button.sorth").textContent), TDEF.map((k) => b.P.colName(k)));
+  assert.ok(ths.every((t) => t.getAttribute("aria-sort") === "none" && t.scope === "col"));
+  assert.equal(cls(ths[TDEF.indexOf("updated_at")]), "num");
+  assert.equal(cls(ths[TDEF.indexOf("assignee")]), "");
+  assert.equal(b.$("tdir").disabled, true);
+  const sortBtn = () => one(b.$("table"), 'button.sorth[data-dk="sort:updated_at"]');
+  sortBtn().click();
+  assert.deepEqual(JSON.parse(JSON.stringify(b.S.sort)), { key: "updated_at", desc: false });
+  assert.equal(sortBtn().textContent, "바뀐 시각 (오름)");
+  assert.equal(sortBtn().parentNode.getAttribute("aria-sort"), "ascending");
+  assert.deepEqual(all(b.$("table"), "tbody tr.crow").map((r) => r.getAttribute("data-id")), ["t2", "t1"]);
+  assert.equal(b.$("tdir").disabled, false);
+  assert.equal(b.$("tdir").textContent, "오름");
+  assert.equal(b.$("tdir").getAttribute("aria-label"), "정렬 방향: 오름");
+  assert.equal(b.$("table-n").textContent, " 1");
+  assert.ok(one(b.$("table-menu"), "summary").classList.contains("on"));
+  b.$("tdir").click();
+  assert.equal(sortBtn().parentNode.getAttribute("aria-sort"), "descending");
+  assert.equal(b.$("tdir").getAttribute("aria-label"), "정렬 방향: 내림");
+  const g = table({ tgroup: ["column"] });
+  const heads = all(g.$("table"), "tr.grow th");
+  assert.deepEqual(heads.map((h) => h.textContent), ["열: 사람 차례 · 1장", "열: 진행 중 · 1장"]);
+  assert.equal(heads[0].colSpan, TDEF.length);
+  assert.equal(heads[0].scope, "colgroup");
+});
+
+// mediaBlocks 는 문서 CSS 에서 @media query 덩이들의 속이다(괄호 짝으로 자른다). 가짜 문서는 CSS 를 안 풀므로, 그리기가 기대는 폰 규칙만 글로 잰다.
+function mediaBlocks(html, query) {
+  const css = (/<style[^>]*>([\s\S]*?)<\/style>/.exec(html) || [])[1] || "", head = "@media " + query + " {", out = [];
+  for (let i = css.indexOf(head); i >= 0; i = css.indexOf(head, i + 1)) {
+    let d = 0, j = i + head.length - 1;
+    for (; j < css.length; j++) { if (css[j] === "{") d++; else if (css[j] === "}" && --d === 0) break; }
+    out.push(css.slice(i + head.length, j));
+  }
+  return out;
+}
+
+test("표: 폰 너비(640px)는 카드 목록이라 열 고르기 칸을 CSS 가 숨긴다 - narrowEl 과 같은 문턱", () => {
+  const phone = mediaBlocks(PAGES.ko.html, "(max-width: 640px)");
+  assert.ok(phone.length, "폰 너비 @media 가 없다");
+  assert.ok(phone.some((b) => /(^|\n)\s*#tcols \{ display: none; \}/.test(b)), "폰 너비 덩이에 #tcols { display: none; } 이 없다");
+  assert.ok(/matchMedia\("\(max-width: 640px\)"\)/.test(PAGES.ko.script), "표를 카드 목록으로 접는 문턱이 CSS 와 같은 640px 가 아니다");
+});
+
+test("표: 폰 너비는 칸반 카드 목록, 카드가 없으면 빈 줄, 열 고르기 칸이 켜진 열을 표시한다", () => {
+  const n = table({ narrow: true });
+  assert.equal(n.$("table").querySelector("table"), null);
+  assert.deepEqual(all(n.$("table"), ".cards button.card").map((e) => e.getAttribute("data-id")), ["t1", "t2"]);
+  const b = table();
+  const boxes = all(b.$("tcol-list"), "input");
+  assert.deepEqual(boxes.map((x) => x.value), TCOLS);
+  assert.deepEqual(boxes.filter((x) => x.checked).map((x) => x.value), TCOLS.filter((k) => TDEF.indexOf(k) >= 0));
+  boxes[TCOLS.indexOf("age")].checked = true;
+  boxes[TCOLS.indexOf("age")].dispatchEvent(new Ev("change"));
+  assert.ok(b.S.cols.indexOf("age") >= 0);
+  assert.ok(b.$("table").querySelector("td.c-age"));
+  b.S.board = boardV([]);
+  b.D("renderTable")();
+  assert.equal(one(b.$("table"), ".empty").textContent, "거르기에 맞는 카드가 없다.");
+});
+
+// ---- 타임라인 ----
+const TL_AT = "2026-01-02T06:00:00Z";
+function tlV(o) {
+  const pt = (k, kind) => ({ key: k, kind: "judgment", judgment_kind: kind, at: TL_AT, items: ["c1"], line: "줄 " + k, session: "s1" });
+  return Object.assign({ project: "p", at: NOW, start: "2026-01-01T12:00:00Z", end: NOW, live: true, failures: [],
+    cards: [card({ id: "c1", title: "첫 카드" }), card({ id: "c2", title: "빈 카드" })],
+    sessions: [{ id: "s1", label: "세션1", found: true, machine: "m1" }],
+    spans: [{ item: "c1", session: "s1", start: "2026-01-01T18:00:00Z", end: null }],
+    // 같은 자리에 점 다섯 - 점 칸 줄(3)을 넘는 것은 마지막 점에 「+n」으로 묶인다
+    points: [pt("j1", "decision"), pt("j2", "handoff"), pt("j3", "handoff"), pt("j4", "handoff"), pt("j5", "handoff")],
+    omitted: { spans: 2 } }, o || {});
+}
+function timeline(o, v) {
+  const b = boot(LANG);
+  Object.assign(b.S, { project: "p", page: "timeline", boardPage: "timeline" }, o || {});
+  b.S.board = v || tlV();
+  b.D("renderTimeline")();
+  return b;
+}
+
+test("타임라인 판: 머리는 줄 묶기 이름 · 줄 수, 안 그린 것 줄(순서 그대로) 다음 표, 눈금은 P.timeTicks 의 글 · 칸", () => {
+  const b = timeline();
+  const pan = one(b.$("timeline"), "section.gpanel");
+  assert.equal(one(pan, "h2").firstChild.textContent, "카드");
+  assert.equal(one(pan, "h2 .n").textContent, "1");
+  const v = b.S.board;
+  assert.deepEqual(texts(pan, ".note"), ["표시 상한으로 뺌: 막대 2개 - 기간을 좁혀라", "줄 없는 카드 1장 - 활동 미확인"]);
+  const t = one(pan, ".tlwrap table.tl");
+  assert.equal(all(t, "colgroup col").length, 97);
+  const ths = all(t, "thead th");
+  assert.equal(ths[0].textContent, "카드");
+  assert.equal(cls(ths[0]), "tl-name");
+  const ticks = JSON.parse(JSON.stringify(b.P.timeTicks(v.start, v.end, 96, 8)));
+  assert.deepEqual(ths.slice(1).map((h) => h.textContent), ticks.map((k) => k.text));
+  assert.ok(ticks.every((k) => k.text), "눈금 글이 빈 것이 없다");
+  assert.deepEqual(ths.slice(1).map((h) => h.colSpan), ticks.map((k) => k.w));
+  const name = one(t, "tbody th.tl-name");
+  assert.equal(name.scope, "row");
+  assert.equal(one(name, "div").textContent, "첫 카드");
+  assert.equal(one(name, ".sub").textContent, "c1");
+  assert.equal(name.rowSpan, all(t, "tbody tr").length);
+  assert.ok(all(t, "tbody tr").pop().classList.contains("tl-last"));
+  // 칸 너비 합은 줄마다 칸 수다
+  for (const tr of all(t, "tbody tr")) {
+    const w = all(tr, "td").reduce((a, td) => a + td.colSpan, 0);
+    assert.equal(w, 96);
+  }
+});
+
+test("타임라인 막대 · 점: 막대 글 · title · 누름, 점 하나는 그 판단을 강조해 열고, 「+n」은 점 목록 판을 편다 · 닫는다", () => {
+  const b = timeline();
+  const bar = one(b.$("timeline"), "button.tlb");
+  assert.equal(bar.textContent, "세션1");
+  assert.ok(bar.classList.contains("open"));
+  assert.ok(bar.title.indexOf("첫 카드 · c1 · 세션 s1") === 0, bar.title);
+  assert.ok(bar.title.endsWith("지금도 쥐고 있다"), bar.title);
+  bar.click();
+  assert.equal(b.S.item, "c1", "막대를 누르면 그 카드 서랍");
+  b.S.item = "";
+  const pts = all(b.$("timeline"), "button.tlp");
+  assert.equal(pts[0].textContent, "결정");
+  assert.ok(pts[0].classList.contains("dec"));
+  const plus = pts.filter((p) => / \+\d+$/.test(p.textContent));
+  assert.equal(plus.length, 1, "묶인 점 칩 하나");
+  assert.ok(plus[0].title.split("\n").length > 1, "묶인 점은 title 에 점마다 한 줄");
+  pts[0].click();
+  assert.equal(b.S.item, "c1");
+  assert.equal(b.S.focusJ, "j1");
+  const n = Number(/\+(\d+)$/.exec(plus[0].textContent)[1]);
+  plus[0].click();
+  assert.ok(b.S.tlPick, "편 점 목록");
+  const pans = all(b.$("timeline"), "section.gpanel");
+  assert.equal(pans.length, 2);
+  assert.equal(one(pans[0], "h2").firstChild.textContent, "이 자리의 점");
+  assert.equal(one(pans[0], "h2 .n").textContent, String(n + 1));
+  const rows = all(pans[0], ".prow button.cardline");
+  assert.equal(rows.length, n + 1);
+  b.S.item = "";
+  rows[rows.length - 1].click();
+  assert.equal(b.S.item, "c1");
+  assert.equal(b.S.focusJ, b.S.tlPick.points[n].key);
+  one(pans[0], ".pbar button").click();
+  assert.equal(b.S.tlPick, null);
+  assert.equal(all(b.$("timeline"), "section.gpanel").length, 1);
+});
+
+test("타임라인: 줄이 없으면 표 대신 빈 줄 글, 폰은 줄 이름이 막대 위 한 줄", () => {
+  const e = timeline({}, tlV({ spans: [], points: [], omitted: {} }));
+  assert.equal(e.$("timeline").querySelector("table"), null);
+  assert.equal(one(e.$("timeline"), ".gpanel .empty").textContent, "이 기간에 거른 카드의 선점 · 판단 · 랜딩이 없다.");
+  assert.equal(one(e.$("timeline"), "h2 .n").textContent, "0");
+  assert.equal(e.$("timeline").querySelector(".note"), null, "다 그렸으면 줄 없는 카드를 말하지 않는다");
+  const n = timeline({ narrow: true });
+  const t = one(n.$("timeline"), "table.tl");
+  assert.equal(t.querySelector("col.tl-name"), null);
+  assert.equal(all(t, "thead th").length, 4);
+  const lab = one(t, "tr.tl-label th");
+  assert.equal(lab.colSpan, 48);
+  assert.equal(one(lab, "div").textContent, "첫 카드");
+});
+
+// ---- 진행 ----
+const AGO10 = "2026-01-02T11:50:00Z";
+function progV(o) {
+  const sess = { id: "s1", label: "", found: true, state: "active", machine_name: "m1", signals: { prompt: AGO10 }, in_span: null };
+  return Object.assign({ project: "p", at: NOW, failures: [],
+    health: { api_version: "1.0", db_ok: true, disk: { level: "ok", text: "디스크 여유 50%" } },
+    blocked: [{ ID: "jb", Kind: "blocked", Title: "키가 없다", Body: "**본문** 글", At: AGO10, Links: [{ TargetKind: "item", TargetID: "k1" }] }],
+    asks: [],
+    coordinator: { rung: 3, sessions: [] },
+    people: [{ account: { id: "u1", login: "al", name: "앨리스" }, sessions: [Object.assign({ claimed: [{ id: "k1", title: "선점 카드", since: AGO10 }], workers: [] }, sess)] }],
+    footless: ["s9"], out_of_window: 2, window_sec: 7200, oldest_outside: "2026-01-01T12:00:00Z",
+    claims: [{ item: "k1", title: "선점 카드", holder: "s1", since: AGO10, session: sess, close_declared: { Done: 0, Dropped: 0 } }],
+    lane: { resources: [{ resource: "main", holder: { session_id: "s1", acquired_at: AGO10 }, entries: [{ row_id: 7, session_id: "s1", enqueued_at: AGO10 }] }] },
+    held: [], rejections: { evals: 0 }, jobs: [], snapshots: { rows: [] } }, o || {});
+}
+const JUDG = { ID: "j1", Kind: "decision", Title: "정한 것", At: AGO10, Body: "결정 본문", via: "web", author: { id: "u1", login: "al", name: "앨리스" },
+  superseded_by: "j9", SessionID: "s1", Links: [{ TargetKind: "item", TargetID: "k1" }, { TargetKind: "item", TargetID: "x1", TargetProject: "q" }] };
+function progress(v, o) {
+  const b = boot(LANG);
+  Object.assign(b.S, { project: "p", page: "progress" }, o || {});
+  b.S.progress = v || progV();
+  b.S.judgments = { results: [JUDG], query: "", failures: [] };
+  b.D("drawProgress")();
+  return b;
+}
+const panel = (root, name) => {
+  const p = all(root, "section.gpanel").filter((s) => one(s, "h2").firstChild.textContent === name)[0];
+  assert.ok(p, "판 「" + name + "」 가 없다");
+  return p;
+};
+const panelN = (p) => { const n = p.querySelector("h2 .n"); return n ? n.textContent : null; };
+
+test("진행: 머리 한 줄과 판 차례 · 판 머리는 h2(이름 · 수)", () => {
+  const b = progress();
+  assert.deepEqual(texts(b.$("progress"), ".ophealth span"), ["API 1.0", "DB 정상", "디스크 여유 50%"]);
+  assert.deepEqual(all(b.$("progress"), "section.gpanel").map((s) => one(s, "h2").firstChild.textContent),
+    ["막힘 · 물음", "조정 세션", "진행 현황", "선점 · 회수", "레인", "판단 · 기록"]);
+  assert.ok(all(b.$("progress"), "section.gpanel").every((s) => s.firstChild.tagName === "H2"));
+  const bad = progress(progV({ health: { api_version: "", db_ok: false, db_error: "끊김", disk: { level: "unknown" } } }));
+  const hs = all(bad.$("progress"), ".ophealth span");
+  assert.deepEqual(hs.map((h) => h.textContent), ["API 미확인", "DB 실패: 끊김", "디스크 미확인"]);
+  assert.deepEqual(hs.map(cls), ["", "bad-text", "lvl-unknown"]);
+});
+
+test("진행 막힘 · 물음 판: 수 · 상태 칸 · 제목 · 걸린 카드(진행이 아는 제목) · 본문 인라인 · 「자세히」 펼침 유지, 못 읽은 축은 줄로 · 수 없음, 비면 빈 글", () => {
+  const b = progress();
+  const p = panel(b.$("progress"), "막힘 · 물음");
+  assert.equal(panelN(p), "1");
+  const row = one(p, ".prow");
+  assert.equal(one(row, ".line .slot").textContent, "막힘");
+  assert.equal(cls(one(row, ".line .slot")), "slot stop");
+  assert.equal(one(row, ".line .who").textContent, "키가 없다");
+  assert.equal(all(row, ".line span").filter((s) => s.title)[0].textContent, "10분 전");
+  const line = one(row, "button.cardline");
+  assert.equal(line.textContent, "k1 선점 카드");
+  const body = all(row, ".md").filter((m) => m.parentNode === row);
+  assert.equal(body.length, 1, "본문은 줄 아래 그대로");
+  assert.equal(one(body[0], "strong").textContent, "본문");
+  const det = one(row, "details");
+  assert.equal(one(det, "summary").textContent, "자세히");
+  assert.equal(det.open, false);
+  assert.equal(det.querySelector(".md"), null, "본문을 인라인으로 그렸으면 「자세히」에 또 싣지 않는다");
+  det.open = true;
+  det.dispatchEvent(new Ev("toggle", { bubbles: false }));
+  assert.equal(b.S.openBodies.jb, true);
+  b.D("drawProgress")();
+  assert.equal(one(panel(b.$("progress"), "막힘 · 물음"), "details").open, true, "다시 그려도 펼친 채");
+  one(panel(b.$("progress"), "막힘 · 물음"), "button.cardline").click();
+  assert.equal(b.S.item, "k1");
+
+  const u = progress(progV({ blocked: null }));
+  const up = panel(u.$("progress"), "막힘 · 물음");
+  assert.equal(panelN(up), null, "한 축이라도 못 읽었으면 수를 안 단다");
+  assert.deepEqual(texts(up, ".empty"), ["막힘 - 못 읽었다(아래 「못 읽은 축」)."]);
+  assert.ok(one(up, ".empty").classList.contains("bad-text"));
+  const e = progress(progV({ blocked: [] }));
+  const ep = panel(e.$("progress"), "막힘 · 물음");
+  assert.equal(panelN(ep), "0");
+  assert.deepEqual(texts(ep, ".empty"), ["막힘 · 물음 판단이 없다."]);
+});
+
+test("진행 현황 · 선점 · 레인: 계정 묶음 · 세션 줄 · 선점 카드 줄, 발자국 · 창 밖 세션 줄, 회수 · 줄 회수 단추가 사유 칸을 편다", () => {
+  const b = progress();
+  const pp = panel(b.$("progress"), "진행 현황");
+  assert.equal(panelN(pp), null);
+  assert.equal(one(pp, ".group-title").textContent, "앨리스");
+  assert.equal(one(pp, ".prow .line .who").textContent, "s1");
+  assert.equal(one(pp, ".prow .kids button.cardline").textContent, "k1 선점 카드 · 선점 10분 전");
+  const foot = all(pp, ".prow").filter((r) => r.textContent.indexOf("발자국 없는 세션") === 0);
+  assert.equal(foot.length, 1);
+  assert.equal(one(foot[0], ".mono").textContent, "s9");
+  assert.deepEqual(kids(pp, ".note").map((e) => e.textContent), ["창 120분 밖 세션 2개 · 가장 오래된 신호 1일 전"]);
+  const cp = panel(b.$("progress"), "선점 · 회수");
+  assert.equal(panelN(cp), "1");
+  assert.equal(one(cp, "button.cardline").textContent, "k1 선점 카드");
+  const rec = one(cp, ".wbar button.wbtn");
+  assert.equal(rec.textContent, "회수");
+  rec.click();
+  assert.equal(b.S.recover.key, "reclaim\n" + b.P.cardKey("p", "k1"));
+  const cp2 = panel(b.$("progress"), "선점 · 회수");
+  const ta = one(cp2, ".confirm textarea");
+  assert.equal(ta.getAttribute("aria-label"), "회수 사유");
+  assert.deepEqual(texts(cp2, ".confirm .wbar button"), ["회수 확정", "접기"]);
+  all(cp2, ".confirm .wbar button")[1].click();
+  assert.equal(b.S.recover, null);
+  assert.equal(panel(b.$("progress"), "선점 · 회수").querySelector("textarea"), null);
+  const lp = panel(b.$("progress"), "레인");
+  assert.equal(one(lp, ".line .who").textContent, "main");
+  const lr = all(lp, "button.wbtn").filter((x) => x.textContent === "줄 회수");
+  assert.equal(lr.length, 1);
+  lr[0].click();
+  assert.equal(b.S.recover.key, "lane\np\n7");
+  // 곁 절: 발자국 · 쥐어진 자원을 못 읽으면 「못 읽었다」, 비면 절째 없다
+  const u = progress(progV({ footless: null, held: null, lane: null, out_of_window: 0 }));
+  const up = panel(u.$("progress"), "진행 현황");
+  assert.deepEqual(texts(up, ".empty.bad-text"), ["발자국 - 못 읽었다(아래 「못 읽은 축」)."]);
+  assert.equal(kids(up, ".note").length, 0, "창 밖 세션이 0 이면 그 줄이 없다");
+  assert.deepEqual(texts(panel(u.$("progress"), "레인"), ".empty.bad-text"), ["레인 - 못 읽었다(아래 「못 읽은 축」).", "쥐어진 자원 - 못 읽었다(아래 「못 읽은 축」)."]);
+});
+
+test("판단 줄(진행 판단 · 기록): 상태 칸 · 쓴 사람 · 정정됨 · 걸린 카드(이 프로젝트만 누름) · 「자세히」의 시각 · 표면 · 세션 · 판단 id", () => {
+  const b = progress();
+  const p = panel(b.$("progress"), "판단 · 기록");
+  assert.ok(one(p, ".pbar input[type=search]"));
+  const row = one(p, ".prow");
+  assert.equal(one(row, ".slot").textContent, "결정");
+  assert.equal(cls(one(row, ".slot")), "slot read");
+  assert.equal(one(row, ".who").textContent, "정한 것");
+  assert.ok(all(row, ".line span").some((s) => s.textContent === "쓴 사람 앨리스"));
+  assert.deepEqual(texts(row, ".chip.bad"), ["정정됨"]);
+  const cards = all(row, ".line")[1];
+  assert.equal(cards.firstChild.textContent, "카드");
+  assert.equal(one(cards, "button.cardline").textContent, "k1 선점 카드");
+  assert.deepEqual(kids(cards, ".mono").map((e) => e.textContent), ["q / x1"]);
+  const det = one(row, "details");
+  assert.equal(one(det, ".md").textContent, "결정 본문", "본문은 「자세히」 안");
+  const more = one(det, ".note.mono").textContent.split(" · ");
+  assert.ok(/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(more[0]), "나이로 그린 줄은 절대 시각도 「자세히」에");
+  assert.deepEqual(more.slice(1), ["표면 web", "세션 s1", "판단 j1", "정정한 판단 j9"]);
+});
+
+test("결정 기록: 거르기 수 · on, 쪽 글, 줄은 상태 칸 없이 시각, 빈 결과 · 거른 빈 결과 · 실패 글, 「거르기 지우기」는 메뉴 안 넷만", () => {
+  const b = boot();
+  Object.assign(b.S, { project: "p", page: "decisions" });
+  Object.assign(b.S.dec, { q: "찾기", card: "k1" });
+  b.S.decisions = { project: "p", total: 1, offset: 0, limit: 50, results: [JUDG], authors: [], failures: [] };
+  b.D("renderDecisions")();
+  assert.equal(b.$("dfilter-n").textContent, " 1");
+  assert.ok(one(b.$("dfilter-menu"), "summary").classList.contains("on"));
+  assert.equal(b.$("dsummary").textContent, b.P.decisionPageText(1, 0, 1));
+  const row = one(b.$("dlist"), ".prow");
+  assert.equal(row.querySelector(".slot"), null);
+  assert.ok(/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(all(row, ".line span").filter((s) => s.title)[0].textContent));
+  assert.equal(one(row, ".who").textContent, "정한 것");
+  b.S.decisions = { project: "p", total: 0, offset: 0, results: [], authors: [], failures: [] };
+  b.D("renderDecisions")();
+  assert.equal(one(b.$("dlist"), ".empty").textContent, "거르기에 맞는 결정이 없다.");
+  b.$("dclear").click();
+  assert.equal(b.S.dec.card, "");
+  assert.equal(b.S.dec.q, "찾기", "메뉴 밖 검색 칸은 둔다");
+  b.S.dec.q = "";
+  b.S.decisions = { project: "p", total: 0, offset: 0, results: [], authors: [], failures: [] };
+  b.D("renderDecisions")();
+  assert.equal(b.$("dfilter-n").textContent, "");
+  assert.ok(!one(b.$("dfilter-menu"), "summary").classList.contains("on"));
+  assert.equal(one(b.$("dlist"), ".empty").textContent, "이 프로젝트에 결정(decision 판단)이 없다.");
+  b.S.decisions = { error: "끊김" };
+  b.D("renderDecisions")();
+  assert.equal(one(b.$("dlist"), ".empty.bad-text").textContent, "결정을 못 읽었다: 끊김");
+});
+
+// ---- 갈래 정의 ----
+function subsV(o) {
+  return Object.assign({ project: "p", at: NOW, rev: 3, root: "/ws", failures: [], shadowed: [],
+    subprojects: [{ name: "web", paths: ["web/"] }], members: [{ id: "m1", path: "libs/m1" }],
+    branches: { branches: [{ kind: "subproject", name: "web", text: "web", open: 2, pinned: 1, coordinator: 0 }, { kind: "member", name: "m1", text: "m1", open: 1, coordinator: 0 }],
+      coordinators: [{ rung: 3, sessions: [] }], project_share_open: 4, project_coordinator: 0, notes: ["가려진 정의가 있다"] },
+    health: { line: "서브 프로젝트 낡음 1건", warn: 1, unknown: 0,
+      items: [{ kind: "stale", subproject: "web", level: "warn" }, { kind: "loose", level: "info" }], texts: ["web 범위가 낡았다", "이름 없는 낡음"] },
+    history: [{ rev: 3, op: "ack", name: "", at: AGO10, reason: "기준 확인", via: "web", author_login: "al" },
+      { rev: 2, op: "set", name: "web", before: null, after: ["web/"], at: AGO10, reason: "처음 정함", via: "cli" }],
+    history_more: true, history_open: "" }, o || {});
+}
+function subs(v) {
+  const b = boot(LANG);
+  Object.assign(b.S, { project: "p", page: "subprojects" });
+  b.S.subs = v || subsV();
+  b.D("drawSubs")();
+  return b;
+}
+
+test("갈래 화면 머리: 개정 · 루트 한 줄(비면 없다), 낡음 한 줄은 경고면 붉게, 서버 알림 줄", () => {
+  const b = subs();
+  assert.deepEqual(texts(b.$("subs"), ".ophealth span"), ["개정 3", "워크스페이스 루트 /ws"]);
+  const top = kids(b.$("subs"), "div");
+  assert.deepEqual(top.slice(1, 3).map((e) => [cls(e), e.textContent]), [["bad-text", "서브 프로젝트 낡음 1건"], ["bad-text", "가려진 정의가 있다"]]);
+  const z = subs(subsV({ rev: 0, root: "", health: { line: "낡음 없음", warn: 0, unknown: 0, items: [], texts: [] } }));
+  assert.equal(z.$("subs").querySelector(".ophealth"), null);
+  assert.equal(cls(kids(z.$("subs"), "div")[0]), "note");
+});
+
+test("서브 프로젝트 판: 수 · 더하기 · 확인(ack, 줄이 있을 때만) · 이름 없는 낡음 · 줄(칩 · 범위 · 조정 세션 · 낡음 · 고치기 · 지우기), 없으면 한 줄", () => {
+  const b = subs();
+  const p = panel(b.$("subs"), "서브 프로젝트");
+  assert.equal(panelN(p), "1");
+  assert.deepEqual(texts(kids(p, ".pbar")[0], "button"), ["서브 프로젝트 더하기", "확인(ack)"]);
+  const loose = kids(p, ".prow")[0];
+  assert.deepEqual(texts(loose, ".chip"), ["아직 없음"]);
+  assert.ok(loose.textContent.indexOf("이름 없는 낡음") >= 0);
+  const row = kids(p, ".prow")[1];
+  assert.equal(one(row, ".who").textContent, "web");
+  assert.deepEqual(texts(kids(row, ".line")[0], ".chip"), ["열린 2", "고정 1"]);
+  assert.equal(one(row, ".scope").textContent, "범위: web/");
+  assert.equal(one(kids(row, ".prow")[0], ".who").textContent, "서브 프로젝트 web 조정 세션 없음 → 프로젝트 조정 세션으로 올림");
+  const drift = all(row, ".line").filter((l) => l.querySelector(".lvl-warn"))[0];
+  assert.deepEqual([one(drift, ".chip").textContent, one(drift, ".lvl-warn").textContent], ["낡음", "web 범위가 낡았다"]);
+  assert.deepEqual(texts(kids(row, ".wbar")[0], "button"), ["범위 고치기", "지우기"]);
+  kids(row, ".wbar")[0].firstChild.click();
+  assert.equal(b.S.subForm.t.kind, "edit");
+  const form = one(panel(b.$("subs"), "서브 프로젝트"), ".confirm");
+  assert.equal(one(form, "strong").textContent, "「web」 범위 고치기 - 범위 전체를 이 목록으로 바꾼다");
+  assert.equal(form.querySelectorAll("textarea").length, 2);
+  assert.deepEqual(texts(form, ".wbar button"), ["고치기", "접기"]);
+  all(form, ".wbar button")[1].click();
+  assert.equal(b.S.subForm, null);
+  one(panel(b.$("subs"), "서브 프로젝트"), ".pbar button").click();
+  assert.equal(b.S.subForm.t.kind, "add");
+
+  const e = subs(subsV({ subprojects: [], health: null, branches: { branches: [], coordinators: [], notes: [] }, members: [] }));
+  const ep = panel(e.$("subs"), "서브 프로젝트");
+  assert.equal(panelN(ep), "0");
+  assert.deepEqual(texts(ep, ".pbar button"), ["서브 프로젝트 더하기"]);
+  assert.deepEqual(texts(ep, ".empty"), ["서브 프로젝트가 없다"]);
+  assert.equal(all(e.$("subs"), "section.gpanel").filter((s) => one(s, "h2").firstChild.textContent === "멤버 · 프로젝트 몫").length, 0,
+    "멤버도 갈래도 없으면 멤버 판이 없다");
+});
+
+test("멤버 · 프로젝트 몫 판: 멤버 수 · 줄(경로 · 열린 · 명부 파일에서만 고친다 · 조정 세션) · 프로젝트 몫 줄, 멤버가 없어도 갈래가 있으면 선다", () => {
+  const b = subs();
+  const p = panel(b.$("subs"), "멤버 · 프로젝트 몫");
+  assert.equal(panelN(p), "1");
+  const m = kids(p, ".prow")[0];
+  assert.equal(one(m, ".who").textContent, "멤버 m1");
+  assert.equal(one(m, ".scope").textContent, "libs/m1");
+  assert.deepEqual(texts(kids(m, ".line")[0], ".chip"), ["열린 1"]);
+  assert.equal(one(m, ".note").textContent, "명부 파일에서만 고친다");
+  assert.equal(one(kids(m, ".prow")[0], ".who").textContent, "프로젝트 조정 세션");
+  const share = kids(p, ".prow")[1];
+  assert.equal(one(share, ".who").textContent, "프로젝트 몫");
+  assert.deepEqual(texts(share, ".chip"), ["열린 4"]);
+  const nm = subs(subsV({ members: [] }));
+  const np = panel(nm.$("subs"), "멤버 · 프로젝트 몫");
+  assert.equal(panelN(np), "0");
+  assert.equal(kids(np, ".prow").length, 1);
+});
+
+test("개정 이력 판: 수(잘렸으면 +) · 사슬 어긋남은 붉은 첫 줄 · 개정 줄(누가 · 어디서 · 사유) · set 만 되돌리기 · 더 오래된 개정 줄", () => {
+  const b = subs(subsV({ history_open: "개정 2 가 없다" }));
+  const p = panel(b.$("subs"), "개정 이력");
+  assert.equal(panelN(p), "2+");
+  const first = p.children[1];
+  assert.equal(cls(first), "bad-text");
+  assert.equal(first.textContent, "이력 사슬이 지금 정의와 안 맞는다: 개정 2 가 없다");
+  const rows = kids(p, ".prow");
+  assert.equal(rows.length, 2);
+  assert.deepEqual(texts(kids(rows[0], ".line")[0], "span"), ["개정 3", b.D("fmtAt")(AGO10), "확인(ack)"]);
+  assert.deepEqual(texts(kids(rows[0], ".line")[1], "span"), ["누가 al", "어디서 웹"]);
+  assert.equal(kids(rows[0], "div.note")[0].textContent, "사유: 기준 확인");
+  assert.equal(rows[0].querySelector("button"), null, "ack 는 되돌릴 앞 값이 없다");
+  assert.deepEqual(texts(rows[1], "button"), ["이 개정 앞으로 되돌리기"]);
+  assert.equal(one(rows[1], ".line span").textContent, "개정 2");
+  assert.equal(kids(rows[1], ".line")[1].firstChild.textContent, "누가 미확인");
+  rows[1].querySelector("button").click();
+  assert.equal(b.S.subForm.t.kind, "revert");
+  assert.equal(b.S.subForm.t.revert, 2);
+  const last = p.lastChild;
+  assert.equal(last.textContent, "더 오래된 개정은 fd project sub ls --history 로 본다.");
+  const n = subs(subsV({ history_more: false }));
+  const np = panel(n.$("subs"), "개정 이력");
+  assert.equal(panelN(np), "2");
+  assert.equal(kids(np, ".note").length, 0);
+  assert.equal(kids(np, ".bad-text").length, 0, "사슬이 맞으면 경고 줄이 없다");
+  const none = subs(subsV({ history: [], history_more: false }));
+  assert.equal(all(none.$("subs"), "section.gpanel").filter((s) => one(s, "h2").firstChild.textContent === "개정 이력").length, 0);
+});
+
+// ---- 대시보드 ----
+function dashV(o) {
+  return Object.assign({ project: "p", at: NOW, failures: [], filter: { project: "p" }, cards: [card({ id: "a1" })], outside_read: 0,
+    tiles: [{ key: "open", count: 3, query: "project=p" }, { key: "running", count: null }],
+    period: { day_starts: ["2026-01-01", "2026-01-02"], tz: "UTC" },
+    turns: { entries: 3, answered: 2, waiting: 1, unanswered: 0, p50: 90, p90: 3000, days: [{ n: 1, p50: 60, p90: 60 }, { n: 1, p50: 120, p90: 3000 }] },
+    landings: { days: [1, 2], unmatched: 0 },
+    judgments: { series: ["decision", "other"], days: [[1, 0], [2, 1]] },
+    machines: { list: [], stale: 0, unknown: 0, fresh: 1, threshold_s: 120 }, subprojects: { defined: false },
+    blocked: { cards: [{ id: "b1", title: "막힌 일", line: "키 없음", at: AGO10 }], more: 2 } }, o || {});
+}
+function dash(v, o) {
+  const b = boot(LANG);
+  Object.assign(b.S, { project: "p", page: "dashboard", boardPage: "dashboard" }, o || {});
+  b.S.boardFrom = b.P.boardPath(b.S);
+  b.S.board = v || dashV();
+  b.D("renderDashboard")();
+  return b;
+}
+const chartOf = (b, title) => {
+  const c = all(b.$("dashboard"), ".chart").filter((x) => one(x, "h2").textContent === title)[0];
+  assert.ok(c, "차트 「" + title + "」 가 없다");
+  return c;
+};
+
+test("대시보드 타일: 수 · 이름 · 갈 표가 있으면 단추(title · 초점 열쇠 · 누르면 표), 모르면 「미확인」, 그린 질의가 아니면 안 연다", () => {
+  const b = dash();
+  const tiles = all(b.$("dashboard"), ".tiles > *");
+  assert.equal(tiles.length, 2);
+  assert.equal(tiles[0].tagName, "BUTTON");
+  assert.equal(one(tiles[0], ".tn").textContent, "3");
+  assert.equal(one(tiles[0], ".tname").textContent, "열림");
+  assert.equal(tiles[0].title, "끝나지 않은 카드 - 표 보기로 연다");
+  assert.equal(tiles[0].getAttribute("data-dk"), "tile:open");
+  assert.ok(tiles[0].querySelector("img"));
+  assert.equal(tiles[1].tagName, "DIV");
+  assert.equal(one(tiles[1], ".tn").textContent, "미확인");
+  b.S.boardFrom = "다른 질의";
+  tiles[0].click();
+  assert.equal(b.S.page, "dashboard", "새 답을 읽는 중의 타일은 옛 표를 열지 않는다");
+  b.S.boardFrom = b.P.boardPath(b.S);
+  tiles[0].click();
+  assert.equal(b.S.page, "table");
+});
+
+test("대시보드 막힌 카드 · 차트 셋: 판 머리는 h2, 막힌 카드 줄은 여는 단추(초점 열쇠) · 그 밖 N장, 넷째 판은 볼 것이 있을 때만", () => {
+  const b = dash();
+  const bl = chartOf(b, "막힌 카드 3장");
+  const o = one(bl, ".bline button.opener");
+  assert.equal(o.getAttribute("aria-label"), "열기: 막힌 일");
+  assert.equal(o.getAttribute("data-dk"), "card:b1");
+  assert.equal(one(bl, ".bline .hint").textContent, "키 없음 · 10분 전");
+  assert.equal(kids(bl, ".hint")[0].textContent, "그 밖 2장");
+  o.click();
+  assert.equal(b.S.item, "b1");
+  const charts = one(b.$("dashboard"), ".charts");
+  assert.deepEqual(charts.children.map((c) => c.firstChild.tagName + " " + c.firstChild.textContent),
+    ["H2 사람 차례 응답 시간", "H2 날마다 끝낸 일", "H2 날마다 판단(종류별)"]);
+  const s = dash(dashV({ machines: { list: [{ machine: "m9", state: "stale" }], stale: 1, unknown: 0, fresh: 0, threshold_s: 120 } }));
+  assert.equal(one(s.$("dashboard"), ".charts").children.length, 4);
+  assert.equal(one(s.$("dashboard"), ".charts").children[3].firstChild.textContent, "낡은 관측 기기 · 서브 프로젝트 낡음(지금)");
+  const nb = dash(dashV({ blocked: { cards: [], more: 0 } }));
+  assert.equal(all(nb.$("dashboard"), ".chart").length, 3);
+});
+
+test("응답 시간 차트: 범례 · 끝 이름표는 화면 이름(보통 · 늦을 때), 요약 줄, 표로 보기(초점 · 펼침 열쇠), 답이 없으면 그림 없이 수 줄, 못 읽으면 미확인", () => {
+  const b = dash();
+  const c = chartOf(b, "사람 차례 응답 시간");
+  assert.deepEqual(texts(c, ".legend > span"), ["보통", "늦을 때"]);
+  assert.deepEqual(all(c, ".legend .sw").map(cls), ["sw c0", "sw c1"]);
+  const svg = one(c, "svg");
+  assert.equal(svg.getAttribute("role"), "img");
+  assert.equal(svg.getAttribute("aria-label"), "사람 차례 응답 시간");
+  assert.deepEqual(texts(svg, "text.lbl"), ["보통", "늦을 때"]);
+  assert.equal(all(svg, "path.ln").length, 2);
+  assert.deepEqual(kids(c, ".hint").map((e) => e.textContent), [b.P.turnLine(b.S.board.turns)]);
+  const det = one(c, "details");
+  assert.equal(det.getAttribute("data-dk"), "table:turns");
+  assert.equal(one(det, "summary").textContent, "표로 보기");
+  assert.equal(one(det, "summary").getAttribute("data-dk"), "sum:turns");
+  assert.deepEqual(texts(det, "th"), ["날", "답", "보통", "늦을 때"]);
+  const n = dash(dashV({ turns: { entries: 5, answered: 0, waiting: 5, unanswered: 0, p50: null, p90: null, days: [{ n: 0 }, { n: 0 }] } }));
+  const nc = chartOf(n, "사람 차례 응답 시간");
+  assert.equal(nc.querySelector("svg"), null);
+  assert.deepEqual(texts(nc, ".hint"), ["아직 답한 것이 없다", "진입 5 · 답 0 · 지금 기다림 5 · 답 없이 끝남 0"]);
+  const u = dash(dashV({ turns: null, failures: [{ axis: "dashboard_turns", detail: "기간을 좁혀라" }] }));
+  const uc = chartOf(u, "사람 차례 응답 시간");
+  assert.equal(one(uc, ".unk").textContent, "미확인 - 이 차트의 재료를 못 읽었다.");
+  assert.deepEqual(texts(uc, ".hint"), ["dashboard_turns: 기간을 좁혀라"]);
+  const j = chartOf(b, "날마다 판단(종류별)");
+  assert.deepEqual(texts(j, ".legend > span"), ["결정", "그 밖"]);
+  assert.deepEqual(texts(j, ".hint"), ["판단 4"]);
+  assert.deepEqual(texts(chartOf(b, "날마다 끝낸 일"), ".hint"), ["끝낸 일 3"]);
+});
+
+test("대시보드: 빈 거르기는 빈 그림 · 거르기 지우기(거른 것이 있을 때만), 날 경계 칩은 브라우저와 다를 때만, 저장 단추 · 해명이 없다", () => {
+  const e = dash(dashV({ cards: [], filter: { project: "p", label: "x" } }));
+  const em = one(e.$("dashboard"), ".dempty");
+  assert.equal(kids(em, "div")[0].textContent, "이 거르기에 카드가 없다 - 셀 것이 없다.");
+  assert.deepEqual(texts(em, "button"), ["거르기 지우기"]);
+  assert.equal(e.$("dashboard").querySelector(".tiles"), null);
+  const e2 = dash(dashV({ cards: [] }));
+  assert.equal(one(e2.$("dashboard"), ".dempty").querySelector("button"), null);
+  const zone = e.D("browserZone")();
+  const same = dash(dashV({ period: { day_starts: ["2026-01-01", "2026-01-02"], tz: zone } }));
+  assert.equal(same.$("dzone").hidden, !!zone);
+  const other = dash(dashV({ period: { day_starts: ["2026-01-01", "2026-01-02"], tz: "Etc/Other" } }));
+  assert.equal(other.$("dzone").hidden, false);
+  assert.equal(other.$("dzone").textContent, "날 경계 Etc/Other");
+  // 보기 탭 줄: 칸반이면 「보기 저장」이 있고, 대시보드면 저장 단추도 해명 글도 없다
+  const k = boot();
+  Object.assign(k.S, { project: "p", views: { project: "p", can_write: true, views: [], order: [], hidden: [] } });
+  k.D("renderTabs")();
+  assert.ok(texts(k.$("tablist"), "button").indexOf("보기 저장") >= 0);
+  k.S.page = "dashboard";
+  k.D("renderTabs")();
+  assert.deepEqual(texts(k.$("tablist"), "button").filter((t) => t === "보기 저장" || t === "탭 관리"), []);
+  assert.equal(k.$("tablist").querySelector(".hint"), null);
+});
+
+// ---- 카드 서랍: 고르기 · 확정 줄 ----
+function detailV() {
+  return { project: "p", at: NOW, judgments: [], media: [], failures: [], revisions: [], item: { State: "open", Parent: "" }, claim: null,
+    view: { human_state: "todo", acted: false, column: "owner", rev: 1, turn: "t1", chosen: "" },
+    card: card({ id: "k1", title: "고를 카드", column: "owner", owner_state: "todo",
+      decision: { question: "무엇으로?", recommendation: "가가 낫다", judges: [], split: false,
+        options: [{ name: "가 안", choice: "가", recommended: true, body: "가 설명" }, { name: "나 안", choice: "나" }, { name: "짝 없음", choice: "" }] } }) };
+}
+function detail(o) {
+  const b = boot(LANG);
+  Object.assign(b.S, { project: "p", item: "k1" }, o || {});
+  b.D("showDetail")();
+  b.S.detail = detailV();
+  b.D("renderDetail")(b.S.detail);
+  return b;
+}
+const key = (b, k) => b.doc.dispatchEvent(new Ev("keydown", { key: k, bubbles: true }));
+const opts = (b) => all(b.$("detail-act"), ".opt");
+
+test("서랍 결정: 보기 번호 · 추천 · 짝 없는 보기 · 고르기 자리, 「이것으로 고르기」 → 확정 줄(확정 · 취소), 취소하면 접힌다", () => {
+  const b = detail();
+  assert.equal(one(b.$("detail-head"), ".dslot .slot").textContent, "고를 것");
+  assert.equal(b.$("detail-title").textContent, "고를 카드");
+  const os = opts(b);
+  assert.deepEqual(os.map((o) => o.firstChild.textContent), ["1", "2", ""]);
+  assert.ok(os[0].classList.contains("rec"));
+  assert.deepEqual(texts(os[0], ".oname .chip"), ["추천"]);
+  assert.equal(one(os[0], ".why").textContent, "가가 낫다");
+  assert.equal(one(os[2], ".hint").textContent, "고를 수 없음 - 선택: 줄에 이 이름이 없다");
+  assert.equal(os[2].querySelector("[data-write]"), null);
+  assert.equal(one(os[1], '[data-write="choose"]').getAttribute("data-choice"), "나");
+  one(os[1], '[data-write="choose"] button').click();
+  assert.equal(b.S.confirm.choice, "나");
+  const cf = one(opts(b)[1], ".confirm");
+  assert.equal(one(cf, "strong").textContent, "「나」 로 확정한다");
+  assert.deepEqual(texts(cf, "button"), ["확정", "취소"]);
+  assert.ok(one(cf, "button.primary").textContent === "확정");
+  assert.equal(b.doc.activeElement, one(cf, "button.primary"), "확정 단추에 초점");
+  assert.equal(opts(b)[0].querySelector(".confirm"), null, "확정 줄은 고른 보기 하나에만");
+  all(cf, "button")[1].click();
+  assert.equal(b.S.confirm, null);
+  assert.equal(b.$("detail").querySelector(".confirm"), null);
+});
+
+test("서랍 키: 숫자 키는 그 번째 보기의 확정 줄, Esc 는 확정 줄만 접고 다음 Esc 가 서랍을 닫는다", () => {
+  const b = detail();
+  key(b, "1");
+  assert.equal(b.S.confirm.choice, "가");
+  assert.ok(one(opts(b)[0], ".confirm"));
+  key(b, "9");
+  assert.equal(b.S.confirm.choice, "가", "범위 밖 숫자는 아무것도 안 한다");
+  key(b, "Escape");
+  assert.equal(b.S.confirm, null);
+  assert.equal(b.$("detail").hidden, false, "첫 Esc 는 확정 줄만");
+  assert.equal(b.S.item, "k1");
+  key(b, "Escape");
+  assert.equal(b.$("detail").hidden, true);
+  assert.equal(b.S.item, "");
+  key(b, "2");
+  assert.equal(b.S.confirm, null, "닫힌 서랍은 숫자 키를 안 받는다");
+});
+
+test("폰 서랍: 아래 띠가 추천 보기를 올리고, 보기 이름 단추가 띠 보기를 바꾸며(aria-pressed), 띠 단추가 확정 줄이 된다", () => {
+  const b = detail({ narrow: true });
+  const bar = b.$("pick-bar");
+  assert.equal(bar.hidden, false);
+  assert.equal(one(bar, ".sel").textContent, "추천이 골라져 있다");
+  assert.equal(one(bar, "button.primary").textContent, "「가 안」 로 고르기");
+  const names = opts(b).slice(0, 2).map((o) => one(o, "button.oname"));
+  assert.deepEqual(names.map((n) => n.getAttribute("aria-pressed")), ["true", "false"]);
+  assert.equal(opts(b)[2].querySelector("button.oname"), null, "짝 없는 보기는 누를 이름이 없다");
+  names[1].click();
+  assert.equal(one(b.$("pick-bar"), ".sel").textContent, "고른 보기");
+  assert.equal(one(b.$("pick-bar"), "button.primary").textContent, "「나 안」 로 고르기");
+  assert.deepEqual(opts(b).slice(0, 2).map((o) => one(o, "button.oname").getAttribute("aria-pressed")), ["false", "true"]);
+  one(b.$("pick-bar"), "button.primary").click();
+  assert.equal(b.S.confirm.choice, "나");
+  assert.equal(one(b.$("pick-bar"), ".confirm strong").textContent, "「나」 로 확정한다");
+  const wide = detail();
+  assert.equal(opts(wide)[0].querySelector("button.oname"), null, "넓은 화면의 보기 카드는 띠를 안 바꾼다(띠는 CSS 가 숨긴다)");
+});
+
+// ---- 화면 바꾸기 · 거르기 줄 ----
+test("화면 바꾸기: 운영 화면이면 요약에 그 이름 · on, 화면 자리 셋의 숨김, 대시보드는 「내 차례」 탭을 숨긴다", () => {
+  const b = boot();
+  const go = (p) => one(b.doc.body, 'button[data-page="' + p + '"]').click();
+  go("progress");
+  assert.equal(b.S.page, "progress");
+  assert.equal(b.$("progress").hidden, false);
+  assert.equal(b.$("decisions").hidden, true);
+  assert.equal(b.$("ops-name").textContent, " · 진행");
+  assert.ok(one(b.$("ops-menu"), "summary").classList.contains("on"));
+  assert.equal(one(b.doc.body, 'button[data-page="progress"]').getAttribute("aria-pressed"), "true");
+  assert.equal(b.doc.body.getAttribute("data-page"), "progress");
+  go("dashboard");
+  assert.equal(b.$("mine").hidden, true);
+  assert.equal(b.$("progress").hidden, true);
+  assert.equal(b.$("ops-name").textContent, "");
+  assert.ok(!one(b.$("ops-menu"), "summary").classList.contains("on"));
+  go("kanban");
+  assert.equal(b.$("mine").hidden, false);
+});
+
+test("주소 거르기 줄: 칩 · 끄기 · 거르기 지우기, 대시보드에서는 turn 칩을 숨긴다, 거절이면 칸반 대신 거절 글", () => {
+  const b = boot();
+  Object.assign(b.S, { extra: [["author", "al"], ["turn", "mine"]] });
+  b.D("renderFilterBar")();
+  const bar = b.$("filterbar");
+  assert.equal(bar.hidden, false);
+  assert.deepEqual(texts(bar, ".chip"), ["author=al", "turn=mine"]);
+  assert.deepEqual(texts(bar, "button"), ["끄기", "끄기", "거르기 지우기"]);
+  assert.equal(b.$("filter-n").textContent, " 2");
+  all(bar, "button")[0].click();
+  assert.deepEqual(JSON.parse(JSON.stringify(b.S.extra)), [["turn", "mine"]]);
+  b.S.page = "dashboard";
+  b.D("renderFilterBar")();
+  assert.equal(b.$("filterbar").hidden, true, "대시보드의 turn 칩은 질의에서 빠져 숨긴다");
+  b.S.page = "kanban";
+  b.S.refused = "모르는 키";
+  b.D("renderFilterBar")();
+  assert.equal(b.$("board").hidden, true);
+  assert.equal(one(b.$("filterbar"), ".bad-text").textContent, "거르기를 못 풀었다: 모르는 키 - 카드를 그리지 않았다.");
+  b.$("filterbar").lastChild.click();
+  assert.equal(b.S.extra.length, 0);
+});
+
+// ---- 영어 화면 ----
+// strings 는 응답 x 의 글 잎 전부다(사람 · 서버가 쓴 글 - 영어 화면에도 그대로 나온다). 마크다운 글은 강조 표지로 갈린 조각도 넣는다.
+function strings(x, out) {
+  if (typeof x === "string") out.push(x, ...x.split(/[*`]+/));
+  else if (x && typeof x === "object") Object.values(x).forEach((y) => strings(y, out));
+  return out;
+}
+// leftHangul 은 box 가 그린 글(글 마디 · title · aria-label · placeholder)에서 응답의 글을 지운 뒤 한글이 남은 조각이다 - 그리는 쪽 리터럴이
+// 언어 표를 안 거쳤다는 뜻이다.
+function leftHangul(box, data) {
+  const ds = strings(data, []).filter((s) => s.length).sort((a, b) => b.length - a.length);
+  const strip = (t) => ds.reduce((acc, d) => acc.split(d).join(""), t);
+  const out = [];
+  const walk = (n) => {
+    if (n.nodeType === 3) { if (HANGUL.test(strip(n.data))) out.push(n.data); return; }
+    for (const a of ["title", "aria-label", "placeholder"]) {
+      const v = n.getAttribute(a);
+      if (v && HANGUL.test(strip(v))) out.push(a + "=" + v);
+    }
+    n.childNodes.forEach(walk);
+  };
+  walk(box);
+  return out;
+}
+const english = (f) => { LANG = "en"; try { return f(); } finally { LANG = "ko"; } };
+
+test("영어 화면: 그린 화면마다 응답의 글을 빼면 한글이 남지 않는다(칸반 · 내 차례 · 표 · 타임라인 · 진행 · 갈래 · 대시보드 · 서랍)", () => {
+  const cases = [
+    ["칸반", () => kanban(), (b) => b.$("board")],
+    ["내 차례", () => kanban({ mine: true }), (b) => b.$("board")],
+    ["표", () => table({ tgroup: ["column"] }), (b) => b.$("table")],
+    ["타임라인", () => timeline(), (b) => b.$("timeline")],
+    ["진행", () => progress(progV({ asks: null })), (b) => b.$("progress")],
+    ["갈래", () => subs(subsV({ history_open: "x" })), (b) => b.$("subs")],
+    ["대시보드", () => dash(dashV({ machines: { list: [{ machine: "m9", state: "stale" }], stale: 1, unknown: 0, fresh: 0, threshold_s: 120 } })), (b) => b.$("dashboard")],
+    ["서랍", () => detail({ narrow: true }), (b) => b.$("detail")],
+  ];
+  const bad = [];
+  for (const [name, make, boxOf] of cases) {
+    const b = english(make);
+    assert.ok(boxOf(b).childNodes.length, name + " 이 그려지지 않았다");
+    const data = [b.S.board, b.S.progress, b.S.judgments, b.S.subs, b.S.detail];
+    leftHangul(boxOf(b), data).forEach((t) => bad.push(name + ": " + t));
+  }
+  assert.deepEqual(bad, []);
+});
+
+(async () => {
+  for (const [name, f] of tests) {
+    try {
+      await f();
+    } catch (e) {
+      console.error("FAIL " + name + "\n" + (e && e.stack || e));
+      process.exit(1);
+    }
+  }
+  console.log("OK " + tests.length);
+})();

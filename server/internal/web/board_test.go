@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1311,6 +1312,35 @@ func TestBoardPureJS(t *testing.T) {
 	t.Logf("%s", strings.TrimSpace(string(out)))
 }
 
+// TestBoardDrawJS 는 보드 스크립트 전체를 가짜 문서(testdata/board_dom.js) 위에서 node 로 돌려 그리는 함수가 지은 나무(꼴 · 클래스 · 글 · aria ·
+// 누름)를 단정한다(testdata/board_draw_test.js). 순수 덩이 시험과 같은 길이다 - 렌더한 문서(한국어 · 영어)를 파일로 쓰고 넘긴다. node 가 없으면 건너뛴다.
+func TestBoardDrawJS(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node 가 없다 - 보드 그리기 시험을 못 돌린다")
+	}
+	dir := t.TempDir()
+	write := func(name, s string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	ko, en := getBoard(t).Body.String(), getBoard(t, WithLang(lang.English)).Body.String()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute) // 그리기가 멎으면(끝없는 되풀이) 패키지 시한 대신 여기서 끊는다
+	defer cancel()
+	out, err := exec.CommandContext(ctx, node, filepath.Join("testdata", "board_draw_test.js"),
+		write("page.html", ko), write("script.js", scriptOf(t, ko)), write("page_en.html", en), write("script_en.js", scriptOf(t, en))).CombinedOutput()
+	if err != nil {
+		t.Fatalf("보드 그리기 시험이 실패했다(%v):\n%s", err, out)
+	}
+	if !regexp.MustCompile(`(?m)^OK [1-9]\d*$`).Match(out) {
+		t.Fatalf("보드 그리기 시험 출력에 OK 줄이 없다:\n%s", out)
+	}
+	t.Logf("%s", strings.TrimSpace(string(out)))
+}
+
 // TestBoardMineViewEnglish 는 영어 화면(FD_LANG=en)의 내 차례 화면이다: 문서 글(띠 · 띠 이름 · 표 머리 · 판 이름 · 빈 글)이 줄째 영어이고(앞 조각
 // 규칙이 먼저 맞아 반쪽 줄로 되돌아가지 않는다), 스크립트가 짓는 글(상태 칸 · 기다림 칸 · 다음 행동 · 열기 · 아래 판의 모름 줄 · 외 N장)의 리터럴에
 // 한글이 남지 않는다. 대기(열 - Queued)와 기다림(행의 기다린 길이 - Waiting)은 다른 말이다.
@@ -1446,11 +1476,8 @@ func TestBoardDashboardPlain(t *testing.T) {
 		}
 	}
 	for fn, want := range map[string]string{
-		"statsQuery":      `filterPairs(s, true).filter(function (kv) { return kv[0] !== "turn"; })`,
-		"renderDashboard": "P.staleShown(v) ? staleChart(v) : null",
-		"turnChart":       "if (P.turnNone(v.turns)) return chartBox(",
-		"landingChart":    "P.landingLine(total, v.landings.unmatched)",
-		"workLine":        `nOf("신호 끊김 · N", since(w.signal_at, now))`,
+		"statsQuery": `filterPairs(s, true).filter(function (kv) { return kv[0] !== "turn"; })`,
+		"workLine":   `nOf("신호 끊김 · N", since(w.signal_at, now))`, // 넷째 판 조건 · 답 없는 응답 시간 · 끝낸 일 줄은 그리기 시험이 잰다
 	} {
 		if !strings.Contains(fnBody(t, script, fn), want) {
 			t.Errorf("%s 에 %s 가 없다", fn, want)
@@ -1515,25 +1542,11 @@ func TestBoardOpsPlain(t *testing.T) {
 			t.Errorf("운영 화면의 옛 글 · 꼴 %q 이 남았다", gone)
 		}
 	}
-	for fn, want := range map[string]string{
-		"drawProgress":    `panelEl("막힘 · 물음", st.n,`,
-		"judgmentsEl":     "judgmentRowEl(project, r, { slot: P.judgmentSlot(r.Kind)",
-		"renderDecisions": "judgmentRowEl(d.project, r, {})",
-		"judgmentRowEl":   "P.judgmentView(r)",
-		"sessLine":        "P.kindText(f.note.kind)",
-		// 판 · 차트 머리는 h2 다(board-rd-13 - 문서 구조의 절 머리). CSS(.gpanel h2)와 짝은 점검표가 잰다.
-		"panelEl":  `el("section", "gpanel", el("h2", "", [name`,
-		"chartBox": `var kids = [el("h2", "", title)];`,
-	} {
-		if !strings.Contains(fnBody(t, script, fn), want) {
-			t.Errorf("%s 에 %s 가 없다", fn, want)
-		}
+	// 판 차례(막힘 · 물음이 맨 위) · 판 머리 h2 · 판단 줄 꼴은 그리기 시험(TestBoardDrawJS)이 그린 나무로 잰다. CSS(.gpanel h2)와 짝은 점검표가 잰다.
+	if !strings.Contains(fnBody(t, script, "sessLine"), "P.kindText(f.note.kind)") {
+		t.Error("sessLine 에 P.kindText(f.note.kind) 가 없다")
 	}
-	// 막힘 · 물음 판이 진행 화면 맨 위(조정 세션보다 앞)다
 	dp := fnBody(t, script, "drawProgress")
-	if a, b := strings.Index(dp, `"막힘 · 물음"`), strings.Index(dp, `"조정 세션"`); a < 0 || b < 0 || a > b {
-		t.Error("막힘 · 물음 판이 조정 세션보다 앞에 있지 않다")
-	}
 	for _, axis := range []string{"v.footless", "v.held", "rj.evals", "v.jobs", "sn.rows"} {
 		if !strings.Contains(dp, "P.opsShown("+axis) && !strings.Contains(dp, "P.opsShown(rj === null ? null : "+axis) &&
 			!strings.Contains(dp, "P.opsShown(sn === null ? null : "+axis) {
@@ -1578,19 +1591,7 @@ func TestBoardOpsTimelineSubsPlain(t *testing.T) {
 			t.Errorf("타임라인 · 갈래의 옛 글 · 꼴 %q 이 남았다", gone)
 		}
 	}
-	for fn, want := range map[string][]string{
-		"renderTimeline": {"panelEl(P.TL_ROW_NAMES[S.trows], g.rows.length", "P.timelineNotes(v, g.idle)", "emptyLine(P.timelineEmptyText(v))"},
-		"tlPickEl":       {`panelEl("이 자리의 점", pick.points.length`},
-		"drawSubs": {"P.subsHead(v)", `panelEl("서브 프로젝트", rows.length`, `emptyLine("서브 프로젝트가 없다")`, `panelEl("멤버 · 프로젝트 몫", members.length`,
-			"if (P.subHistoryShown(v))", `panelEl("개정 이력", P.subHistoryCount(v)`},
-	} {
-		body := fnBody(t, script, fn)
-		for _, w := range want {
-			if !strings.Contains(body, w) {
-				t.Errorf("%s 에 %s 가 없다", fn, w)
-			}
-		}
-	}
+	// 판 꼴(이름 · 수 · 줄 · 빈 줄 글 · 이력 판의 조건)은 그리기 시험(TestBoardDrawJS)이 그린 나무로 잰다.
 	if strings.Contains(fnBody(t, script, "drawSubs"), "h2(") {
 		t.Error("갈래 화면이 아직 h2 절 머리를 쓴다 - 판(panelEl) 머리로 옮긴다")
 	}
