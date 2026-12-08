@@ -88,7 +88,7 @@ const (
 	MediaAtt    = "att"    // 첨부 참조(sha · 이름) - 서버가 대상의 참조 행을 대조해 unreferenced 로 바꿀 수 있다
 	MediaFailed = "failed" // 기기 쪽이 못 올린 줄 `(못 올림: 이름, 사유)` - 표시 글만
 	MediaURL    = "url"    // 값 전체가 http(s) 주소
-	MediaLegacy = "legacy" // 이관 전 로컬 경로(`/` · `~/` 로 시작) - 바이트가 서버에 없다
+	MediaLegacy = "legacy" // 이관 전 로컬 경로(isLocalPath - `/` · `~` · `\` · 드라이브 · file: 로 시작) - 바이트가 서버에 없다
 	MediaText   = "text"   // 그 밖의 글
 )
 
@@ -135,7 +135,7 @@ func MediaValue(kind, v string) Media {
 		m.State = MediaURL
 		return m
 	}
-	if p := Unquote(strip(v)); strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~/") {
+	if p := Unquote(strip(v)); isLocalPath(p) {
 		name := baseName(p)
 		m.State, m.Name, m.Text = MediaLegacy, name, LegacyText(kind, name)
 	}
@@ -170,6 +170,20 @@ func baseName(p string) string {
 		p = p[i+1:]
 	}
 	return strip(p)
+}
+
+// isLocalPath 는 값이 어느 기기의 로컬 경로 꼴인가다: `/` · `\`(UNC) · `~`(`~/` · `~someone/`) · 드라이브(`C:\` · `C:/`) · `file:` 주소.
+// 이 꼴은 text 갈래로 통째 그리지 않고 밑이름만 낸다 - 손으로 적은 다른 기기의 홈 경로 · 계정 이름도 화면에 안 샌다.
+func isLocalPath(p string) bool {
+	switch {
+	case strings.HasPrefix(p, "/"), strings.HasPrefix(p, `\`):
+		return true
+	case strings.HasPrefix(p, "~"):
+		return strings.ContainsAny(p, `/\`)
+	case len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') && (p[0]|0x20 >= 'a' && p[0]|0x20 <= 'z'):
+		return true
+	}
+	return len(p) >= 5 && strings.EqualFold(p[:5], "file:")
 }
 
 // HasLegacyMedia 는 본문에 이관 전 로컬 경로 줄이 하나라도 있는가다(fd attach --backfill 의 대상). 순수 함수다.

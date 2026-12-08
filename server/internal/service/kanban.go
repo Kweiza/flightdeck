@@ -226,6 +226,9 @@ type KanbanJudgment struct {
 	Act    string        `json:"act"`
 	// Media 는 이 판단 본문의 첨부 줄이다(MediaFor - 이 판단의 참조와 맞댄 꼴). 참조 대조를 못 읽었으면 null 이고 실패 한 줄(attachments)이다.
 	Media []KanbanMedia `json:"media"`
+	// BodyRest 는 이 판단 본문에서 첨부 줄을 뺀 나머지다(board.MediaRest) - 첨부 줄은 Media 로 한 번만 그린다(경로 · 못 올림 원문이 본문에 또
+	// 안 나온다). 빈 글이면 본문이 없다.
+	BodyRest string `json:"body_rest"`
 }
 
 // KanbanRevision 은 개정 이력 한 줄이다(고친 계정 - nil 이면 미확인).
@@ -333,7 +336,8 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	}
 	for _, j := range res.Judgments {
 		a := ppl.JudgmentAuthors[j.ID]
-		kj := KanbanJudgment{Judgment: j, Author: board.PersonOf(accounts, a.Author), Via: a.Via, Act: board.HumanNoteAct(j)}
+		kj := KanbanJudgment{Judgment: j, Author: board.PersonOf(accounts, a.Author), Via: a.Via, Act: board.HumanNoteAct(j),
+			BodyRest: board.MediaRest(j.Body)}
 		if mediaOK {
 			kj.Media = MediaFor(j.Body, refs.judgments[j.ID])
 		}

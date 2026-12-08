@@ -4645,7 +4645,7 @@ var FDPure = (function () {
         el("div", "jt", j.Title || "(제목 없음)"),
         el("div", "sub", [el("span", "", P.kindText(j.Kind)), el("span", "", P.ago(j.At, now) || fmtAt(j.At)),
           el("span", "", j.author ? P.personLabel(j.author) : unknown()), j.act ? chip("보드 " + j.act, "turn") : null]),
-        j.Body ? md(j.Body) : null,
+        j.body_rest ? md(j.body_rest) : null, // 첨부 줄을 뺀 본문(서버 board.MediaRest) - 첨부 줄은 아래 목록에 한 번만
         j.media && j.media.length ? mediaList(j.media) : null
       ]);
       je.setAttribute("data-jid", j.ID);

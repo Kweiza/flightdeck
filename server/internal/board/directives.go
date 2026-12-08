@@ -68,12 +68,31 @@ func isDirectiveLine(line string) bool { return directiveRE.MatchString(line) }
 
 // DirectivesOf 는 본문의 규약 줄을 모은다. 모르는 줄 머리는 본문 그대로다. 순수 함수다.
 func DirectivesOf(body string, b Bases) Directives {
+	d, _ := directivesScan(body, b)
+	return d
+}
+
+// directiveHit 는 규약 줄 매치 하나의 바이트 자리 [start, end) 와 그 줄이 보드의 제 자리에 **다 그려지는가**다. 선택: 줄은 그 값(choices)이
+// 결정 묶음의 보기와 짝지어질 때만 그려지므로 BodyRest 가 결정과 맞대 정한다(drawn 은 결정 없는 판의 답이다).
+type directiveHit struct {
+	key        string
+	start, end int
+	drawn      bool
+	choices    []string
+}
+
+// directivesScan 은 DirectivesOf 에 더해 매치마다 자리와 그려지는가를 낸다(적힌 순서 - 자리가 오름차순이다). 모은 값과 뺄 자리가 한 해석에서
+// 나온다: 그려지지 않는 값(http 아닌 링크, sha 아닌 커밋 · sha 뒤 덧말)의 줄은 본문 나머지에 남는다.
+func directivesScan(body string, b Bases) (Directives, []directiveHit) {
 	d := Directives{Previews: []string{}, PreviewMissing: []string{}, Images: []string{}, Videos: []string{}, Files: []string{},
 		Links: []Link{}, Commits: []Commit{}, Owner: []string{}, Choices: []string{}}
-	for _, m := range directiveRE.FindAllStringSubmatch(body, -1) {
-		key, val := m[1], m[2]
+	ms := directiveRE.FindAllStringSubmatchIndex(body, -1)
+	hits := make([]directiveHit, 0, len(ms))
+	for _, m := range ms {
+		key, val := body[m[2]:m[3]], body[m[4]:m[5]]
+		h := directiveHit{key: key, start: m[0], end: m[1], drawn: true}
 		switch key {
-		case "미리보기":
+		case "미리보기": // 전체 주소를 못 지은 값도 미리보기 자리에 까닭과 함께 그려진다
 			if u := PreviewURL(val, b.Preview); u != "" {
 				d.Previews = append(d.Previews, u)
 			} else {
@@ -90,27 +109,48 @@ func DirectivesOf(body string, b Bases) Directives {
 			if i := strings.LastIndex(val, "|"); i >= 0 {
 				name, u = val[:i], val[i+1:]
 			}
+			h.drawn = false
 			if u = strip(u); isHTTP(u) {
 				if name = strip(name); name == "" {
 					name = u
 				}
 				d.Links = append(d.Links, Link{Name: name, URL: u})
+				h.drawn = true
 			}
 		case "커밋":
-			for _, sha := range shasOf(val) {
+			shas := shasOf(val)
+			for _, sha := range shas {
 				d.Commits = append(d.Commits, commitOf(sha, b.Repo))
 			}
+			h.drawn = onlyShas(val, len(shas))
 		case "사람", "소유자":
 			d.Owner = append(d.Owner, val)
 		case "선택":
 			for _, c := range strings.Split(val, "|") {
 				if c = strip(c); c != "" {
 					d.Choices = append(d.Choices, c)
+					h.choices = append(h.choices, c)
 				}
 			}
+			h.drawn = len(h.choices) > 0
+		}
+		hits = append(hits, h)
+	}
+	return d, hits
+}
+
+// onlyShas 는 커밋 줄 값이 sha(n 개)와 그 사이 공백 · 쉼표뿐인가다 - 덧말(「(리버트됨)」 · 「아직 없음」)이 있으면 그 줄은 다 그려지지 않는다.
+func onlyShas(val string, n int) bool {
+	toks := strings.FieldsFunc(val, func(r rune) bool { return isSpace(r) || r == ',' })
+	if n == 0 || len(toks) != n {
+		return false
+	}
+	for _, t := range toks {
+		if s := shasOf(t); len(s) != 1 || s[0] != t {
+			return false
 		}
 	}
-	return d
+	return true
 }
 
 func commitOf(sha, remote string) Commit {

@@ -68,29 +68,22 @@ func BareChoice(name string) string {
 	return name
 }
 
-// section 은 결정 꼴 머리 하나와 그 절 글이다. name 은 보기 절만 쓴다.
+// section 은 결정 꼴 머리 하나와 그 절 글이다. name 은 보기 절만 쓴다. at 은 이 절이 가져간 줄(splitLines(body) 의 번호 - 머리 · 절 글,
+// 「보기:」 목록의 첫 보기는 그 「보기:」 줄까지)이다. 절 안의 규약 줄은 절 글도 아니고 at 에도 없다(규약 줄은 제 판정 - BodyRest).
 type section struct {
 	kind, name string
 	lines      []string
+	at         []int
 }
 
 func (s *section) text() string { return strip(strings.Join(s.lines, "\n")) }
 
 // sectionsOf 는 본문을 결정 꼴 머리로 나눈다. 규약 줄은 절 글에서 뺀다. 각 절은 다음 `##` · `###` 머리까지다.
 func sectionsOf(body string) []*section {
-	secs, _ := sectionLines(body)
-	return secs
-}
-
-// sectionLines 는 sectionsOf 에 더해 splitLines(body) 의 줄마다 결정 꼴(머리 · 「보기:」 목록 · 절 글)이 가져간 줄인가를 낸다(BodyRest 가
-// 그 줄을 본문 나머지에서 뺀다 - 결정 묶음을 읽는 판정과 빼는 판정이 이 한 걸음이다). 절 안의 규약 줄도 가져간 줄이다.
-func sectionLines(body string) ([]*section, []bool) {
 	var out []*section
 	var cur *section
-	optionList := false // 「보기:」 줄 아래 「- 이름: 설명」 목록 안
-	lines := splitLines(body)
-	used := make([]bool, len(lines))
-	for li, line := range lines {
+	optionList, listHead := false, -1 // 「보기:」 줄 아래 「- 이름: 설명」 목록 안 · 그 「보기:」 줄(아직 보기에 안 붙었으면)
+	for li, line := range splitLines(body) {
 		m, c := decisionHeadRE.FindStringSubmatch(strip(line)), colonHeadRE.FindStringSubmatch(line)
 		var item []string
 		if optionList {
@@ -111,40 +104,42 @@ func sectionLines(body string) ([]*section, []bool) {
 				}
 				rest = ""
 			}
-			used[li] = true
 			optionList = c != nil && kind == sectionOption && name == ""
-			cur = nil
-			if !optionList {
-				cur = &section{kind: kind, name: name}
-				if rest != "" {
-					cur.lines = []string{rest}
-				}
-				out = append(out, cur)
+			cur, listHead = nil, -1
+			if optionList {
+				listHead = li
+				continue
 			}
+			cur = &section{kind: kind, name: name, at: []int{li}}
+			if rest != "" {
+				cur.lines = []string{rest}
+			}
+			out = append(out, cur)
 		case item != nil:
-			used[li] = true
-			cur = &section{kind: sectionOption, name: item[1], lines: []string{item[2]}}
+			cur = &section{kind: sectionOption, name: item[1], lines: []string{item[2]}, at: []int{li}}
+			if listHead >= 0 {
+				cur.at = append([]int{listHead}, cur.at...)
+				listHead = -1
+			}
 			out = append(out, cur)
 		case strings.HasPrefix(strip(line), "## ") || strings.HasPrefix(strip(line), "### "):
-			cur, optionList = nil, false // 꼴 밖의 머리가 나오면 그 절은 끝난다
-		case cur != nil:
-			used[li] = true
-			if !isDirectiveLine(line) {
-				cur.lines = append(cur.lines, line)
-			}
+			cur, optionList, listHead = nil, false, -1 // 꼴 밖의 머리가 나오면 그 절은 끝난다
+		case cur != nil && !isDirectiveLine(line):
+			cur.lines = append(cur.lines, line)
+			cur.at = append(cur.at, li)
 		}
 	}
-	return out, used
+	return out
 }
 
-// firstText 는 kind 인 첫 절의 글이다. 없으면 ok 가 거짓이다.
-func firstText(secs []*section, kind string) (string, bool) {
+// firstOf 는 kind 인 첫 절이다(없으면 nil). 결정 묶음은 종류마다 첫 절만 그린다(보기는 모두).
+func firstOf(secs []*section, kind string) *section {
 	for _, s := range secs {
 		if s.kind == kind {
-			return s.text(), true
+			return s
 		}
 	}
-	return "", false
+	return nil
 }
 
 // DecisionOf 는 결정 꼴이 있으면 그 묶음, 없으면 nil 이다. 순수 함수다. 질문 절과 보기 절 하나 이상이 있어야 결정 카드다.
@@ -152,17 +147,34 @@ func firstText(secs []*section, kind string) (string, bool) {
 // 보기 이름은 선택: 줄의 보기(choices)와 「(추천)」을 뗀 채로 맞대고, 버튼이 보낼 값(Choice)은 선택: 줄의 원문이다. 같은
 // 이름의 선택: 보기가 둘이면 뒤의 것이다.
 func DecisionOf(body string, choices []string) *Decision {
+	d, _ := decisionOf(body, choices)
+	return d
+}
+
+// decisionOf 는 DecisionOf 에 더해 그 묶음이 **실제로 그린** 절(질문 · 배경 · 추천은 종류마다 첫 절, 보기는 모두)이 가져간 줄 번호를 낸다 -
+// BodyRest 가 그 줄만 본문 나머지에서 뺀다. 그린 것과 뺄 것이 한 판정에서 나온다(둘째 질문 · 배경 · 추천 절은 안 그려지니 본문에 남는다).
+func decisionOf(body string, choices []string) (*Decision, []int) {
 	secs := sectionsOf(body)
-	question, opts, ok := decisionShape(secs)
-	if !ok {
-		return nil
+	q := firstOf(secs, sectionQuestion)
+	var opts []*section
+	for _, s := range secs {
+		if s.kind == sectionOption {
+			opts = append(opts, s)
+		}
 	}
+	if q == nil || len(opts) == 0 {
+		return nil, nil
+	}
+	drawn := append([]*section{q}, opts...)
 	byBare := make(map[string]string, len(choices))
 	for _, c := range choices {
 		byBare[BareChoice(c)] = c
 	}
-	d := &Decision{Question: question, Options: make([]Option, 0, len(opts))}
-	d.Background, _ = firstText(secs, sectionBackground)
+	d := &Decision{Question: q.text(), Options: make([]Option, 0, len(opts))}
+	if bg := firstOf(secs, sectionBackground); bg != nil {
+		d.Background = bg.text()
+		drawn = append(drawn, bg)
+	}
 	names := make([]string, 0, len(opts))
 	for _, o := range opts {
 		raw := byBare[BareChoice(o.name)]
@@ -174,20 +186,17 @@ func DecisionOf(body string, choices []string) *Decision {
 			d.Recommended = opt.Name
 		}
 	}
-	rec, _ := firstText(secs, sectionRecommend)
-	d.Judges, d.Split, d.Recommendation = judgesOf(rec, names)
-	return d
-}
-
-// decisionShape 는 절들이 결정 카드 꼴인가다(질문 절과 보기 절 하나 이상) - DecisionOf 와 BodyRest 가 같은 판정을 쓴다.
-func decisionShape(secs []*section) (question string, opts []*section, ok bool) {
-	question, ok = firstText(secs, sectionQuestion)
-	for _, s := range secs {
-		if s.kind == sectionOption {
-			opts = append(opts, s)
-		}
+	rec := ""
+	if r := firstOf(secs, sectionRecommend); r != nil {
+		rec = r.text()
+		drawn = append(drawn, r)
 	}
-	return question, opts, ok && len(opts) > 0
+	d.Judges, d.Split, d.Recommendation = judgesOf(rec, names)
+	var at []int
+	for _, s := range drawn {
+		at = append(at, s.at...)
+	}
+	return d, at
 }
 
 // judgesOf 는 추천 절의 판정자 줄(Claude: … / Codex: …)과 그 줄이 처음 이름 댄 보기, 갈림, 판정자 줄을 뺀 나머지 글이다.

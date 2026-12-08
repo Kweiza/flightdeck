@@ -442,6 +442,8 @@ var boardChecklistRedesign = []boardRow{
 	{"짝 없는 보기: 고를 수 없음", []string{`"고를 수 없음 - 선택: 줄에 이 이름이 없다"`}, []string{"options", "choice"}},
 	{"본문은 규약 줄 · 결정 묶음을 뺀 나머지만(서버 board.BodyRest) · 커밋은 「자세히」 안 짧은 sha 하나", []string{`section("본문", md(v.body_rest))`,
 		"P.shortSha(x.sha)"}, []string{"body_rest", "commits"}},
+	{"판단 본문도 첨부 줄을 뺀 나머지만(서버 board.MediaRest) - 첨부 줄은 첨부 목록에 한 번", []string{"j.body_rest ? md(j.body_rest) : null"},
+		[]string{"body_rest", "media"}},
 }
 
 func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardChecklistRedesign) }

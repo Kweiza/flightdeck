@@ -66,13 +66,20 @@ func TestMediaFailedSaysOwnerWordsOnce(t *testing.T) {
 		{"그림", "(못 올림: , 빈 파일)", "", "그림을 못 가져왔다", MediaFailed},
 		{"그림", `"/home/someone/shots/a.png"`, "a.png", "그림이 서버에 없다 · a.png", MediaLegacy},
 		{"파일", "~/notes/dir/", "dir", "파일이 서버에 없다 · dir", MediaLegacy},
+		{"그림", `C:\Users\someone\shots\a.png`, "a.png", "그림이 서버에 없다 · a.png", MediaLegacy},
+		{"그림", "c:/Users/someone/a.png", "a.png", "그림이 서버에 없다 · a.png", MediaLegacy},
+		{"그림", `\\host\someone\a.png`, "a.png", "그림이 서버에 없다 · a.png", MediaLegacy},
+		{"그림", "file:///home/someone/a.png", "a.png", "그림이 서버에 없다 · a.png", MediaLegacy},
+		{"영상", "FILE:///home/someone/b.mp4", "b.mp4", "영상이 서버에 없다 · b.mp4", MediaLegacy},
+		{"그림", "~someone/a.png", "a.png", "그림이 서버에 없다 · a.png", MediaLegacy},
+		{"그림", "캡처 예정", "", "캡처 예정", MediaText},
 	}
 	for _, c := range cases {
 		m := MediaValue(c.kind, c.value)
 		if m.State != c.state || m.Name != c.name || m.Text != c.text {
 			t.Errorf("MediaValue(%q, %q) = %+v, want state %s name %q text %q", c.kind, c.value, m, c.state, c.name, c.text)
 		}
-		for _, leak := range []string{"등록 전 저장소", "허용 폴더 밖", "someone", "못 올림"} {
+		for _, leak := range []string{"등록 전 저장소", "허용 폴더 밖", "someone", "Users", "home", "file:", "못 올림"} {
 			if strings.Contains(m.Name+m.Text, leak) {
 				t.Errorf("MediaValue(%q) 보일 글에 %q 가 샌다: %+v", c.value, leak, m)
 			}
