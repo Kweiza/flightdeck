@@ -17,6 +17,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/ledgermark"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -417,7 +418,7 @@ func TestAttachmentsOffAndStopped(t *testing.T) {
 	}
 	// 다른 원장의 표지가 있는 자리는 안 연다 - 서버는 뜨고 첨부만 503 attachment_store_unavailable(까닭 코드).
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, blob.LedgerFile), []byte("other-ledger\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ledgermark.File), []byte("other-ledger\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stopped := svc.OpenAttachments(context.Background(), dir, blob.DefaultLimits)

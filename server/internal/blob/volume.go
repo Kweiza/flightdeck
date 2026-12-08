@@ -18,6 +18,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/durable"
 	"github.com/kweiza/flightdeck/internal/filelock"
+	"github.com/kweiza/flightdeck/internal/ledgermark"
 )
 
 // Volume 은 디렉토리 하나에 바이트를 두는 Store 다. 꼴:
@@ -64,9 +65,6 @@ type OpenError struct {
 
 func (e *OpenError) Error() string { return e.Code + ": " + e.Err.Error() }
 func (e *OpenError) Unwrap() error { return e.Err }
-
-// LedgerFile 은 신원 표지의 이름이다.
-const LedgerFile = "LEDGER"
 
 // OpenVolume 은 root 를 첨부 자리로 연다. ledgerID 는 이 서버 원장의 식별이고, hasRows 는 원장에 첨부 행이 하나라도 있는가다(빈 자리를 첫
 // 설치로 볼지 「볼륨이 안 붙은 기존 원장」으로 볼지 가른다). 실패는 *OpenError 다.
@@ -117,22 +115,22 @@ func OpenVolume(root, ledgerID string, hasRows func() (bool, error)) (*Volume, e
 
 // claim 은 표지를 판정한다. 잠금을 쥔 뒤에만 부른다.
 func (v *Volume) claim(ledgerID string, hasRows func() (bool, error)) error {
-	b, err := os.ReadFile(filepath.Join(v.root, LedgerFile))
+	present, err := ledgermark.Check(v.root, ledgerID)
+	var mis *ledgermark.MismatchError
 	switch {
-	case err == nil:
-		if got := strings.TrimSpace(string(b)); got != ledgerID {
-			return &OpenError{Code: CodeMismatch, Err: fmt.Errorf("이 자리는 다른 원장(%s)의 것이다 - 이 원장은 %s", clip(got, 32), ledgerID)}
-		}
+	case errors.As(err, &mis):
+		return &OpenError{Code: CodeMismatch, Err: fmt.Errorf("이 자리는 다른 원장(%s)의 것이다 - 이 원장은 %s", clip(mis.Found, 32), ledgerID)}
+	case err != nil:
+		return &OpenError{Code: CodeIO, Err: err}
+	case present:
 		return nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return &OpenError{Code: CodeIO, Err: fmt.Errorf("표지를 못 읽었다: %w", err)}
 	}
 	ents, err := os.ReadDir(v.root)
 	if err != nil {
 		return &OpenError{Code: CodeIO, Err: fmt.Errorf("첨부 자리를 못 읽었다: %w", err)}
 	}
 	for _, e := range ents {
-		if e.Name() != ".lock" && !strings.HasPrefix(e.Name(), ".LEDGER-") {
+		if e.Name() != ".lock" && !ledgermark.IsTemp(e.Name()) {
 			return &OpenError{Code: CodeUnmarked, Err: fmt.Errorf("표지 없이 비어 있지 않다 - 어느 원장의 바이트인지 모른다(이 원장은 %s)", ledgerID)}
 		}
 	}
@@ -146,9 +144,9 @@ func (v *Volume) claim(ledgerID string, hasRows func() (bool, error)) error {
 	return writeMarker(v.root, ledgerID)
 }
 
-// writeMarker 는 표지를 원자적으로 만든다(durable.CreateOnce - 판단 원장 백업 자리의 표지와 한 벌).
+// writeMarker 는 표지를 원자적으로 만든다(ledgermark.Create - 판단 원장 백업 자리의 표지와 한 벌).
 func writeMarker(root, id string) error {
-	if err := durable.CreateOnce(root, LedgerFile, []byte(id+"\n")); err != nil {
+	if err := ledgermark.Create(root, id); err != nil {
 		return &OpenError{Code: CodeIO, Err: fmt.Errorf("표지를 못 붙였다: %w", err)}
 	}
 	return nil

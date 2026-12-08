@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/ledger"
+	"github.com/kweiza/flightdeck/internal/ledgermark"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/store/storetest/freshstore"
@@ -33,25 +34,26 @@ func TestLedgerOutDir(t *testing.T) {
 		vars      map[string]string
 		home      string
 		inDataDir bool
-		want      string
+		want      ledger.Spot
 	}{
-		{"FD_LEDGER 가 이긴다", map[string]string{"FD_LEDGER": "/mnt/backup"}, "/home/u", true, "/mnt/backup"},
-		{"컨테이너면 /ledger", nil, "/home/u", true, "/ledger"},
-		{"호스트면 홈 아래", nil, "/home/u", false, "/home/u/.flightdeck-ledger"},
-		{"공백은 없는 것으로 본다", map[string]string{"FD_LEDGER": "   "}, "/home/u", false, "/home/u/.flightdeck-ledger"},
+		// 정한 자리(FD_LEDGER)만 Named 다 - 표지 없는 옛 백업은 그 자리에서만 이어받는다.
+		{"FD_LEDGER 가 이긴다", map[string]string{"FD_LEDGER": "/mnt/backup"}, "/home/u", true, ledger.Spot{Dir: "/mnt/backup", Named: true}},
+		{"컨테이너면 /ledger", nil, "/home/u", true, ledger.Spot{Dir: "/ledger"}},
+		{"호스트면 홈 아래", nil, "/home/u", false, ledger.Spot{Dir: "/home/u/.flightdeck-ledger"}},
+		{"공백은 없는 것으로 본다", map[string]string{"FD_LEDGER": "   "}, "/home/u", false, ledger.Spot{Dir: "/home/u/.flightdeck-ledger"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if got := LedgerOutDir(env(c.vars), c.home, c.inDataDir); got != c.want {
-				t.Errorf("자리가 %q 다 — %q 를 기대한다", got, c.want)
+				t.Errorf("자리가 %+v 다 — %+v 를 기대한다", got, c.want)
 			}
 		})
 	}
 	// ★ DB 자리와 같으면 분리가 통째로 무의미하다. 기본값끼리 겹치지 않는 것을 못박는다.
 	db := DefaultDBPath(env(nil), "/home/u", true)
 	out := LedgerOutDir(env(nil), "/home/u", true)
-	if filepath.Dir(db) == out {
-		t.Errorf("원장 자리가 DB 디렉토리와 같다(%s) — 볼륨 하나가 죽으면 둘 다 잃는다", out)
+	if filepath.Dir(db) == out.Dir {
+		t.Errorf("원장 자리가 DB 디렉토리와 같다(%s) — 볼륨 하나가 죽으면 둘 다 잃는다", out.Dir)
 	}
 }
 
@@ -111,7 +113,7 @@ func TestLedgerBackupOnceWritesThenSkipsThenWrites(t *testing.T) {
 
 	out := filepath.Join(t.TempDir(), "ledger")
 
-	_, wrote, err := ledgerBackupOnce(ctx, st, out, "2026-08-10T00:00:00.000000Z")
+	_, wrote, err := ledgerBackupOnce(ctx, st, ledger.Spot{Dir: out}, "2026-08-10T00:00:00.000000Z")
 	if err != nil {
 		t.Fatalf("첫 회차 실패: %v", err)
 	}
@@ -123,7 +125,7 @@ func TestLedgerBackupOnceWritesThenSkipsThenWrites(t *testing.T) {
 	}
 
 	// 같은 DB · 다른 시각 — 데이터가 그대로이므로 건너뛴다.
-	_, wrote, err = ledgerBackupOnce(ctx, st, out, "2026-08-10T01:00:00.000000Z")
+	_, wrote, err = ledgerBackupOnce(ctx, st, ledger.Spot{Dir: out}, "2026-08-10T01:00:00.000000Z")
 	if err != nil {
 		t.Fatalf("둘째 회차 실패: %v", err)
 	}
@@ -137,7 +139,7 @@ func TestLedgerBackupOnceWritesThenSkipsThenWrites(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("판단 저장 실패: %v", err)
 	}
-	_, wrote, err = ledgerBackupOnce(ctx, st, out, "2026-08-10T02:00:00.000000Z")
+	_, wrote, err = ledgerBackupOnce(ctx, st, ledger.Spot{Dir: out}, "2026-08-10T02:00:00.000000Z")
 	if err != nil {
 		t.Fatalf("셋째 회차 실패: %v", err)
 	}
@@ -193,7 +195,7 @@ func TestLedgerBackupJobRemembersItsLastTick(t *testing.T) {
 	}
 
 	out := filepath.Join(t.TempDir(), "ledger")
-	j := newLedgerBackupJob(quietLog(), st, out, time.Hour)
+	j := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: out}, time.Hour)
 
 	// 아직 안 돌았다.
 	if s := ledgerBackupStatusOf(j.State()); s.LastAt != nil || s.Outcome != "" {
@@ -221,7 +223,7 @@ func TestLedgerBackupJobRemembersItsLastTick(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("x"), 0o600); err != nil {
 		t.Fatalf("픽스처 실패: %v", err)
 	}
-	j2 := newLedgerBackupJob(quietLog(), st, bad, time.Hour)
+	j2 := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: bad}, time.Hour)
 	j2.tick(ctx, at)
 	s2 := ledgerBackupStatusOf(j2.State())
 	if s2.Outcome != "failed" {
@@ -237,7 +239,7 @@ func TestServeAPIOptionsWiresLedgerBackup(t *testing.T) {
 	if serveAPIOptions("tok", 60, quietLog(), authConfig{}, nil, nil, nil).LedgerBackup != nil {
 		t.Error("잡이 없는데 콜백이 달렸다 — api 가 '배선 안 됨'을 못 말하게 된다")
 	}
-	j := newLedgerBackupJob(quietLog(), nil, "/ledger", time.Hour)
+	j := newLedgerBackupJob(quietLog(), nil, ledger.Spot{Dir: "/ledger"}, time.Hour)
 	opt := serveAPIOptions("tok", 60, quietLog(), authConfig{}, nil, j, nil)
 	if opt.LedgerBackup == nil {
 		t.Fatal("잡이 있는데 콜백이 안 달렸다 — /healthz 가 이 축을 영영 못 낸다")
@@ -342,7 +344,7 @@ func TestLedgerBackupJobPushesToJournalEvenWhenFilesUnchanged(t *testing.T) {
 	at := time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC)
 
 	// ① 먼저 파일만 만들어 둔다 — 이 기능이 붙기 전 판이 정확히 이 모양이다.
-	if _, _, err := ledgerBackupOnce(ctx, st, out, "2026-08-10T04:00:00.000000Z"); err != nil {
+	if _, _, err := ledgerBackupOnce(ctx, st, ledger.Spot{Dir: out}, "2026-08-10T04:00:00.000000Z"); err != nil {
 		t.Fatalf("사전 회차 실패: %v", err)
 	}
 	repo := filepath.Join(out, journalRepoName)
@@ -351,7 +353,7 @@ func TestLedgerBackupJobPushesToJournalEvenWhenFilesUnchanged(t *testing.T) {
 	}
 
 	// ② 잡의 회차 — 파일은 안 바뀌지만(unchanged) 저널은 첫 세대를 쌓아야 한다.
-	j := newLedgerBackupJob(quietLog(), st, out, time.Hour)
+	j := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: out}, time.Hour)
 	j.tick(ctx, at)
 	s := ledgerBackupStatusOf(j.State())
 	if s.Outcome != "unchanged" {
@@ -466,7 +468,7 @@ func TestLedgerBackupBytesMatchTheEncodedSource(t *testing.T) {
 		t.Fatalf("되쓰기: %v", err)
 	}
 	dir := t.TempDir()
-	if _, wrote, err := ledgerBackupOnce(ctx, st, dir, at); err != nil || !wrote {
+	if _, wrote, err := ledgerBackupOnce(ctx, st, ledger.Spot{Dir: dir}, at); err != nil || !wrote {
 		t.Fatalf("회차: wrote=%v err=%v", wrote, err)
 	}
 	for _, f := range slices.Sorted(maps.Keys(want)) {
@@ -516,55 +518,71 @@ func snapshotDir(t *testing.T, dir string) map[string][]byte {
 	return out
 }
 
-// 호스트의 기본 자리(홈 아래)를 운영 원장이 이미 쓰고 있으면, 다른 원장으로 뜬 serve 의 회차는 거기에 한 바이트도 안 쓰고
-// 저널에도 안 쌓으며 회차 실패로 남는다. 운영 원장의 회차는 그대로 돈다. 표지 없는 앞선 백업(이 표지가 생기기 전 판)은 그
-// 원장이 이어받고 남은 못 이어받는다.
+// 호스트의 기본 자리(홈 아래)를 운영 원장이 정한 자리(FD_LEDGER=/ledger 를 묶은 그 호스트 자리)로 쓰고 있으면, 다른 원장으로 뜬 serve 의
+// 회차는 거기에 한 바이트도 안 쓰고 저널에도 안 쌓으며 회차 실패로 남는다. 운영 원장의 회차는 그대로 돈다. 표지 없는 앞선 백업(이
+// 표지가 생기기 전 판)은 정한 자리의 그 원장만 이어받는다 - 기본 자리로 뜬 serve 는 운영보다 먼저 떠도 못 잡는다.
 //
-// ★ 홈은 스크래치다(t.Setenv HOME) - 실제 홈 아래 백업 자리를 읽지도 쓰지도 않는다.
+// ★ 홈은 스크래치다(HOME · USERPROFILE) - 실제 홈 아래 백업 자리를 읽지도 쓰지도 않는다.
 func TestLedgerBackupRefusesAnotherLedgersHomeDir(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	h, err := os.UserHomeDir()
 	if err != nil || h != home {
 		t.Fatalf("홈이 스크래치가 아니다(%q, %v) - 실제 홈을 건드릴 수 있어 멈춘다", h, err)
 	}
-	out := LedgerOutDir(func(string) (string, bool) { return "", false }, h, false)
-	if !strings.HasPrefix(out, home+string(filepath.Separator)) {
-		t.Fatalf("백업 자리 %q 가 스크래치 홈 밖이다", out)
+	implicit := LedgerOutDir(func(string) (string, bool) { return "", false }, h, false)
+	if implicit.Named || !strings.HasPrefix(implicit.Dir, home+string(filepath.Separator)) {
+		t.Fatalf("기본 자리 %+v 가 스크래치 홈 밖이거나 정한 자리로 읽혔다", implicit)
 	}
+	out := implicit.Dir
+	named := ledger.Spot{Dir: out, Named: true} // 운영 컨테이너가 FD_LEDGER=/ledger 로 묶은 바로 그 호스트 자리
 
-	open := func(body string) *store.Store {
-		st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog())
+	open := func(body string) (*store.Store, string) {
+		st, url := freshstore.OpenOn(t, freshstore.Postgres, quietLog())
 		if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := st.AddJudgment(ctx, model.Judgment{Project: "p", Kind: model.JudgmentDecision, Body: body}); err != nil {
 			t.Fatal(err)
 		}
-		return st
+		return st, url
 	}
-	prod, other := open("운영 판단"), open("시험 판단")
+	prod, _ := open("운영 판단")
+	other, otherURL := open("시험 판단")
+	prodID, _ := prod.LedgerID(ctx)
+	otherID, _ := other.LedgerID(ctx)
 	at := time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC)
 
 	// 표지가 생기기 전 판의 운영 자리: 파일과 저널은 있는데 표지가 없다.
-	prodJob := newLedgerBackupJob(quietLog(), prod, out, time.Hour)
+	prodJob := newLedgerBackupJob(quietLog(), prod, named, time.Hour)
 	prodJob.tick(ctx, at)
 	if s := prodJob.State(); s.outcome != "wrote" || s.journal != "committed" {
 		t.Fatalf("운영 첫 회차: %+v", s)
 	}
-	if err := os.Remove(filepath.Join(out, ledger.IdentityFile)); err != nil {
+	if err := os.Remove(filepath.Join(out, ledgermark.File)); err != nil {
 		t.Fatalf("표지 없는 옛 자리를 만들지 못했다: %v", err)
 	}
 
-	refused := func(when string) {
+	refused := func(when string, spot ledger.Spot, want error) {
 		t.Helper()
 		before, commits := snapshotDir(t, out), journalCommits(t, out)
-		j := newLedgerBackupJob(quietLog(), other, out, time.Hour)
+		j := newLedgerBackupJob(quietLog(), other, spot, time.Hour)
 		j.tick(ctx, at.Add(time.Hour))
 		s := j.State()
-		if s.outcome != "failed" || !strings.Contains(s.detail, "다른 원장") {
-			t.Errorf("%s: 다른 원장의 회차가 %q(%q) 다 - 거절이어야 한다", when, s.outcome, s.detail)
+		if s.outcome != "failed" || !strings.Contains(s.detail, want.Error()) {
+			t.Errorf("%s: 다른 원장의 회차가 %q(%q) 다 - %q 거절이어야 한다", when, s.outcome, s.detail, want)
+		}
+		// 처방 문구에 원장 식별 · 접속 URL · DB 이름이 실리지 않는다(/healthz 의 detail 로 나간다).
+		dbName := otherURL[strings.LastIndex(otherURL, "/")+1:]
+		if i := strings.IndexByte(dbName, '?'); i >= 0 {
+			dbName = dbName[:i]
+		}
+		for _, secret := range []string{prodID, otherID, otherURL, dbName} {
+			if secret != "" && strings.Contains(s.detail, secret) {
+				t.Errorf("%s: 문구에 %q 가 실렸다: %q", when, secret, s.detail)
+			}
 		}
 		if s.journal != "" {
 			t.Errorf("%s: 거절한 회차가 저널을 밀었다(%q)", when, s.journal)
@@ -578,20 +596,21 @@ func TestLedgerBackupRefusesAnotherLedgersHomeDir(t *testing.T) {
 			t.Errorf("%s: 저널 커밋이 %d → %d", when, commits, got)
 		}
 	}
-	refused("표지 없는 운영 자리")
+	refused("표지 없는 운영 자리 · 기본 자리로 뜬 serve", implicit, ledger.ErrImplicit)
+	refused("표지 없는 운영 자리 · FD_LEDGER 로 그 자리를 겨눈 serve", named, ledger.ErrForeign)
 
 	// 운영 원장은 제 앞선 백업을 이어받는다(표지를 적고 그대로 돈다).
 	prodJob.tick(ctx, at.Add(2*time.Hour))
 	if s := prodJob.State(); s.outcome != "unchanged" {
 		t.Fatalf("운영이 제 옛 자리를 못 이어받았다: %+v", s)
 	}
-	mark, err := os.ReadFile(filepath.Join(out, ledger.IdentityFile))
-	prodID, _ := prod.LedgerID(ctx)
+	mark, err := os.ReadFile(filepath.Join(out, ledgermark.File))
 	if err != nil || strings.TrimSpace(string(mark)) != prodID {
 		t.Fatalf("이어받은 자리의 표지가 운영 원장 것이 아니다(%q, %v)", mark, err)
 	}
 
-	refused("운영 표지가 선 자리")
+	refused("운영 표지가 선 자리 · 기본 자리", implicit, ledger.ErrForeign)
+	refused("운영 표지가 선 자리 · 정한 자리", named, ledger.ErrForeign)
 
 	// 운영의 다음 회차는 그대로 쓴다.
 	if _, err := prod.AddJudgment(ctx, model.Judgment{Project: "p", Kind: model.JudgmentDecision, Body: "운영 둘째"}); err != nil {

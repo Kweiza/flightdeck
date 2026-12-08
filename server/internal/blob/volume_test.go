@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/durable"
+	"github.com/kweiza/flightdeck/internal/ledgermark"
 )
 
 func shaOf(b []byte) string {
@@ -285,7 +286,7 @@ func TestOpenVolumeMarker(t *testing.T) {
 			t.Fatal(err)
 		}
 		v.Close()
-		b, _ := os.ReadFile(filepath.Join(dir, LedgerFile))
+		b, _ := os.ReadFile(filepath.Join(dir, ledgermark.File))
 		if strings.TrimSpace(string(b)) != "ledger-a" {
 			t.Fatalf("표지 = %q", b)
 		}
@@ -302,7 +303,7 @@ func TestOpenVolumeMarker(t *testing.T) {
 		if _, err := OpenVolume(dir, "ledger-b", noRows); codeOf(err) != CodeMismatch {
 			t.Fatalf("err = %v, want %s", err, CodeMismatch)
 		}
-		b, _ := os.ReadFile(filepath.Join(dir, LedgerFile))
+		b, _ := os.ReadFile(filepath.Join(dir, ledgermark.File))
 		if strings.TrimSpace(string(b)) != "ledger-a" {
 			t.Fatalf("표지를 자동으로 바꿨다: %q", b)
 		}
@@ -315,7 +316,7 @@ func TestOpenVolumeMarker(t *testing.T) {
 		if _, err := OpenVolume(dir, "ledger-a", noRows); codeOf(err) != CodeUnmarked || !strings.Contains(err.Error(), "이 원장은 ledger-a") {
 			t.Fatalf("err = %v, want %s(고칠 때 적을 원장 식별을 싣는다)", err, CodeUnmarked)
 		}
-		if _, err := os.Stat(filepath.Join(dir, LedgerFile)); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, ledgermark.File)); err == nil {
 			t.Fatal("남의 자리에 표지를 적었다")
 		}
 	})
@@ -325,7 +326,7 @@ func TestOpenVolumeMarker(t *testing.T) {
 		if codeOf(err) != CodeEmpty || !strings.Contains(err.Error(), "이 원장은 ledger-a") {
 			t.Fatalf("err = %v, want %s(고칠 때 적을 원장 식별을 싣는다)", err, CodeEmpty)
 		}
-		if _, err := os.Stat(filepath.Join(dir, LedgerFile)); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, ledgermark.File)); err == nil {
 			t.Fatal("볼륨이 안 붙은 자리를 이 원장 것으로 적었다")
 		}
 	})

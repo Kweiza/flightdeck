@@ -42,18 +42,19 @@ const ledgerBackupInterval = time.Hour
 // 이 함수가 사는 것은 **마운트를 가를 수 있는 자리**이지 분리 그 자체가 아니다.
 //
 // ★ 컨테이너 밖 기본(홈 아래)은 운영 컨테이너가 /ledger 로 묶은 자리와 같을 수 있다. 자리 이름으로는 그 둘을 못 가르므로
-// 여기서 막지 않고, 회차가 쓰기 전에 자리의 정체 표지를 이 원장과 맞댄다(ledgerBackupOnce → ledger.ClaimDir).
-func LedgerOutDir(get func(string) (string, bool), home string, dataDirExists bool) string {
+// 여기서 막지 않고, 회차가 쓰기 전에 자리의 정체 표지를 이 원장과 맞댄다(ledgerBackupOnce → ledger.ClaimDir). FD_LEDGER 로 정한
+// 자리만 Named 다 - 표지 없는 옛 백업을 이어받는 것은 그 자리에서만이다(운영 컨테이너는 compose 가 FD_LEDGER=/ledger 로 정한다).
+func LedgerOutDir(get func(string) (string, bool), home string, dataDirExists bool) ledger.Spot {
 	if v, ok := get("FD_LEDGER"); ok && strings.TrimSpace(v) != "" {
-		return filepath.Clean(v)
+		return ledger.Spot{Dir: filepath.Clean(v), Named: true}
 	}
 	if dataDirExists {
-		return "/ledger"
+		return ledger.Spot{Dir: "/ledger"}
 	}
 	if strings.TrimSpace(home) != "" {
-		return filepath.Join(home, ".flightdeck-ledger")
+		return ledger.Spot{Dir: filepath.Join(home, ".flightdeck-ledger")}
 	}
-	return filepath.Join(os.TempDir(), "flightdeck-ledger")
+	return ledger.Spot{Dir: filepath.Join(os.TempDir(), "flightdeck-ledger")}
 }
 
 // ledgerDataUnchanged 는 이 회차의 데이터 파일이 자리의 것과 바이트 동일한지 본다.
@@ -93,7 +94,7 @@ func ledgerDataUnchanged(files map[string][]byte, dir string) bool {
 // READ ONLY)을 보고 쓰기를 세우지 않는다. 산출물 바이트가 두 엔진에서 같은 것은 TestLedgerBackupBytesMatchAcrossEngines
 // 가 잰다. 매일 덤프(pg_dump)는 이 잡이 아니라 compose 의 db-backup 서비스다 - 이 잡은 일곱 표의 결정적 산출물이고,
 // 덤프는 원장 전체의 복원 수단이다.
-func ledgerBackupOnce(ctx context.Context, st *store.Store, outDir, at string) (map[string][]byte, bool, error) {
+func ledgerBackupOnce(ctx context.Context, st *store.Store, spot ledger.Spot, at string) (map[string][]byte, bool, error) {
 	dump, err := st.ReadLedger(ctx)
 	if err != nil {
 		return nil, false, err
@@ -104,17 +105,17 @@ func ledgerBackupOnce(ctx context.Context, st *store.Store, outDir, at string) (
 	if err != nil {
 		return nil, false, err
 	}
-	if err := ledger.ClaimDir(outDir, id, dump); err != nil {
+	if err := ledger.ClaimDir(spot, id, dump); err != nil {
 		return nil, false, err
 	}
 	files, _, err := ledger.Encode(dump, store.SchemaVersion, at)
 	if err != nil {
 		return nil, false, err
 	}
-	if ledgerDataUnchanged(files, outDir) {
+	if ledgerDataUnchanged(files, spot.Dir) {
 		return files, false, nil
 	}
-	if _, err := ledger.Write(files, outDir); err != nil {
+	if _, err := ledger.Write(files, spot.Dir); err != nil {
 		return nil, false, err
 	}
 	return files, true, nil
@@ -137,6 +138,7 @@ type ledgerBackupState struct {
 type ledgerBackupJob struct {
 	log   *slog.Logger
 	st    *store.Store
+	spot  ledger.Spot
 	route string
 	every time.Duration
 
@@ -144,9 +146,9 @@ type ledgerBackupJob struct {
 	state ledgerBackupState
 }
 
-func newLedgerBackupJob(log *slog.Logger, st *store.Store, route string, every time.Duration) *ledgerBackupJob {
-	return &ledgerBackupJob{log: log, st: st, route: route, every: every,
-		state: ledgerBackupState{route: route}}
+func newLedgerBackupJob(log *slog.Logger, st *store.Store, spot ledger.Spot, every time.Duration) *ledgerBackupJob {
+	return &ledgerBackupJob{log: log, st: st, spot: spot, route: spot.Dir, every: every,
+		state: ledgerBackupState{route: spot.Dir}}
 }
 
 // State 는 마지막 회차의 관측이다. 잠금 밖으로 값을 복사해 낸다.
@@ -186,7 +188,7 @@ func ledgerBackupStatusOf(s ledgerBackupState) api.LedgerBackupStatus {
 
 // tick 은 한 회차를 돌고 그 결과를 기억한다.
 func (j *ledgerBackupJob) tick(ctx context.Context, at time.Time) {
-	files, wrote, err := ledgerBackupOnce(ctx, j.st, j.route, at.UTC().Truncate(time.Microsecond).Format(stampLayout))
+	files, wrote, err := ledgerBackupOnce(ctx, j.st, j.spot, at.UTC().Truncate(time.Microsecond).Format(stampLayout))
 	next := ledgerBackupState{lastAt: at, route: j.route}
 	switch {
 	case err != nil:
