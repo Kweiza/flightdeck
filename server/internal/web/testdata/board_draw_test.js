@@ -480,7 +480,8 @@ function progV(o) {
   const sess = { id: "s1", label: "", found: true, state: "active", machine_name: "m1", signals: { prompt: AGO10 }, in_span: null };
   return Object.assign({ project: "p", at: NOW, failures: [],
     health: { api_version: "1.0", db_ok: true, disk: { level: "ok", text: "디스크 여유 50%" } },
-    blocked: [{ ID: "jb", Kind: "blocked", Title: "키가 없다", Body: "**본문** 글", At: AGO10, Links: [{ TargetKind: "item", TargetID: "k1" }] }],
+    blocked: [{ ID: "jb", Kind: "blocked", Title: "키가 없다", Body: "**본문** 글", At: AGO10, Links: [{ TargetKind: "item", TargetID: "k1" }],
+      cards: [{ id: "k1", title: "서버가 준 제목", project: "p", here: true }] }],
     asks: [],
     coordinator: { rung: 3, sessions: [] },
     people: [{ account: { id: "u1", login: "al", name: "앨리스" }, sessions: [Object.assign({ claimed: [{ id: "k1", title: "선점 카드", since: AGO10 }], workers: [] }, sess)] }],
@@ -490,7 +491,8 @@ function progV(o) {
     held: [], rejections: { evals: 0 }, jobs: [], snapshots: { rows: [] } }, o || {});
 }
 const JUDG = { ID: "j1", Kind: "decision", Title: "정한 것", At: AGO10, Body: "결정 본문", via: "web", author: { id: "u1", login: "al", name: "앨리스" },
-  superseded_by: "j9", SessionID: "s1", Links: [{ TargetKind: "item", TargetID: "k1" }, { TargetKind: "item", TargetID: "x1", TargetProject: "q" }] };
+  superseded_by: "j9", SessionID: "s1", Links: [{ TargetKind: "item", TargetID: "k1" }, { TargetKind: "item", TargetID: "x1", TargetProject: "q" }],
+  cards: [{ id: "k1", title: "판단 목록 제목", project: "p", here: true }, { id: "x1", title: "", project: "q", here: false }] };
 function progress(v, o) {
   const b = boot(LANG);
   Object.assign(b.S, { project: "p", page: "progress" }, o || {});
@@ -518,7 +520,7 @@ test("진행: 머리 한 줄과 판 차례 · 판 머리는 h2(이름 · 수)", 
   assert.deepEqual(hs.map(cls), ["", "bad-text", "lvl-unknown"]);
 });
 
-test("진행 막힘 · 물음 판: 수 · 상태 칸 · 제목 · 걸린 카드(진행이 아는 제목) · 본문 인라인 · 「자세히」 펼침 유지, 못 읽은 축은 줄로 · 수 없음, 비면 빈 글", () => {
+test("진행 막힘 · 물음 판: 수 · 상태 칸 · 제목 · 걸린 카드(응답 cards 의 제목) · 본문 인라인 · 「자세히」 펼침 유지, 못 읽은 축은 줄로 · 수 없음, 비면 빈 글", () => {
   const b = progress();
   const p = panel(b.$("progress"), "막힘 · 물음");
   assert.equal(panelN(p), "1");
@@ -528,7 +530,7 @@ test("진행 막힘 · 물음 판: 수 · 상태 칸 · 제목 · 걸린 카드(
   assert.equal(one(row, ".line .who").textContent, "키가 없다");
   assert.equal(all(row, ".line span").filter((s) => s.title)[0].textContent, "10분 전");
   const line = one(row, "button.cardline");
-  assert.equal(line.textContent, "k1 선점 카드");
+  assert.equal(line.textContent, "k1 서버가 준 제목", "제목은 응답 cards 의 것이다(진행 한 장이 아는 「선점 카드」가 아니다)");
   const body = all(row, ".md").filter((m) => m.parentNode === row);
   assert.equal(body.length, 1, "본문은 줄 아래 그대로");
   assert.equal(one(body[0], "strong").textContent, "본문");
@@ -553,6 +555,25 @@ test("진행 막힘 · 물음 판: 수 · 상태 칸 · 제목 · 걸린 카드(
   const ep = panel(e.$("progress"), "막힘 · 물음");
   assert.equal(panelN(ep), "0");
   assert.deepEqual(texts(ep, ".empty"), ["막힘 · 물음 판단이 없다."]);
+
+  // 걸린 카드: 서버가 제목을 못 찾은 이 프로젝트 카드는 「미확인」(누르면 서랍), 진행 한 장이 그 카드를 알아도 채우지 않는다 · 남의 프로젝트는
+  // 누르지 않는 좌표 · 건 카드가 없으면 카드 줄이 없다 · cards 가 없는 응답(모름)은 「카드 미확인」 한 줄이고 링크를 펴지 않는다.
+  const jb = (id, cards, links) => Object.assign({ ID: id, Kind: "blocked", Title: id, At: AGO10, Links: links || [] }, cards === undefined ? {} : { cards: cards });
+  const c = progress(progV({ asks: [
+    jb("j-unk", [{ id: "k1", title: "", project: "p", here: true }, { id: "x1", title: "", project: "q", here: false }]),
+    jb("j-none", []),
+    jb("j-gone", undefined, [{ TargetKind: "item", TargetID: "k1" }])] }));
+  const rows = kids(panel(c.$("progress"), "막힘 · 물음"), ".prow");
+  const at = (id) => rows.filter((r) => one(r, ".line .who").textContent === id)[0];
+  const unk = all(at("j-unk"), ".line")[1];
+  assert.equal(unk.firstChild.textContent, "카드");
+  assert.deepEqual(texts(unk, "button.cardline"), ["k1 미확인"]);
+  assert.deepEqual(kids(unk, ".mono").map((x) => x.textContent), ["q / x1"]);
+  assert.equal(all(at("j-none"), ".line").length, 1, "건 카드가 없으면 카드 줄이 없다(미확인이 아니다)");
+  assert.equal(all(at("j-none"), "button.cardline").length, 0);
+  const gone = all(at("j-gone"), ".line")[1];
+  assert.deepEqual([gone.firstChild.textContent, one(gone, ".unk").textContent], ["카드", "미확인"]);
+  assert.equal(all(at("j-gone"), "button.cardline").length, 0, "cards 가 없으면 링크를 펴서 그리지 않는다");
 });
 
 test("진행 현황 · 선점 · 레인: 계정 묶음 · 세션 줄 · 선점 카드 줄, 발자국 · 창 밖 세션 줄, 회수 · 줄 회수 단추가 사유 칸을 편다", () => {
@@ -606,7 +627,7 @@ test("판단 줄(진행 판단 · 기록): 상태 칸 · 쓴 사람 · 정정됨
   assert.deepEqual(texts(row, ".chip.bad"), ["정정됨"]);
   const cards = all(row, ".line")[1];
   assert.equal(cards.firstChild.textContent, "카드");
-  assert.equal(one(cards, "button.cardline").textContent, "k1 선점 카드");
+  assert.equal(one(cards, "button.cardline").textContent, "k1 판단 목록 제목", "판단 목록도 응답 cards 의 제목이다");
   assert.deepEqual(kids(cards, ".mono").map((e) => e.textContent), ["q / x1"]);
   const det = one(row, "details");
   assert.equal(one(det, ".md").textContent, "결정 본문", "본문은 「자세히」 안");

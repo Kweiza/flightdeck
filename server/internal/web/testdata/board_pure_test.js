@@ -3300,23 +3300,14 @@ test("judgmentView 는 줄에 제목 · 쓴 사람 · 정정됨만, 표면 · �
   assert.equal(e.who, "No account");
 });
 
-test("linkedCards 는 응답 cards 가 있으면 그것(못 찾은 제목은 미확인), 없으면 카드 링크를 펴고 제목은 아는 것만(모르면 빈 글) - 남의 프로젝트는 here=false", () => {
+test("linkedCards 는 응답 cards 그대로(못 찾은 제목은 미확인), 링크는 보지 않는다 - cards 가 없으면 null(모름), [] 이면 빈 줄", () => {
   const cards = [{ id: "a", title: "A", project: "p", here: true }, { id: "b", title: "", project: "q", here: false }];
-  assert.deepEqual(J(P.linkedCards({ cards: cards, Links: [{ TargetKind: "item", TargetID: "z" }] }, "p", {})),
+  assert.deepEqual(J(P.linkedCards({ cards: cards, Links: [{ TargetKind: "item", TargetID: "z" }] })),
     [{ id: "a", title: "A", project: "p", here: true }, { id: "b", title: "미확인", project: "q", here: false }]);
-  const got = J(P.linkedCards({ Links: [{ TargetKind: "item", TargetID: "a" }, { TargetKind: "session", TargetID: "S" },
-    { TargetKind: "item", TargetID: "b", TargetProject: "q" }, { TargetKind: "item", TargetID: "c", TargetProject: "p" }] }, "p", { a: "제목 A", b: "남의 것" }));
-  assert.deepEqual(got, [{ id: "a", title: "제목 A", project: "p", here: true }, { id: "b", title: "", project: "q", here: false },
-    { id: "c", title: "", project: "p", here: true }]);
-  assert.deepEqual(J(P.linkedCards({}, "p", {})), []);
-});
-
-test("progressTitles 는 선점 · 세션의 선점 · 띄운 작업자 사슬의 카드 제목을 모은다", () => {
-  const v = { claims: [{ item: "a", title: "A" }, { item: "x", title: "" }],
-    people: [{ sessions: [{ claimed: [{ id: "b", title: "B" }], workers: [{ card: { id: "c", title: "C" }, workers: [{ card: { id: "d", title: "D" } }] }] },
-      { claimed: null }] }] };
-  assert.deepEqual(J(P.progressTitles(v)), { a: "A", b: "B", c: "C", d: "D" });
-  assert.deepEqual(J(P.progressTitles({})), {});
+  assert.equal(P.linkedCards({ Links: [{ TargetKind: "item", TargetID: "a" }] }), null, "cards 없는 응답은 링크를 펴지 않고 모름이다");
+  assert.equal(P.linkedCards({}), null);
+  assert.deepEqual(J(P.linkedCards({ cards: [] })), []);
+  assert.equal(P.progressTitles, undefined, "진행 한 장이 아는 제목으로 채우던 우회는 걷혔다");
 });
 
 test("stopRows 는 막힘 먼저 물음 뒤, 못 읽은 축(null)은 줄 0 이 아니라 unread 이름이다", () => {

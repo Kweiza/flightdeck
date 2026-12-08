@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -295,5 +296,120 @@ func TestCloseDeclarationStaysOnTheCardAfterReclaim(t *testing.T) {
 	}
 	if d := item.Card.CloseDeclared; d == nil || d.Count() != 1 {
 		t.Errorf("회수 뒤 카드 상세의 종료 선언 = %+v, 바라는 것 1건", d)
+	}
+}
+
+// TestProgressNotesCarryTheirCards - 막힘 · 물음 판단은 건 카드 줄(cards - 결정 기록과 같은 DecisionCard 꼴)을 싣는다. 제목은 이미 읽은
+// 스냅숏(열린 · 선점 · 최근 닫힌 카드 한 장)에서만 오고, 카드마다 더 묻지 않는다 - 원장에 있지만 스냅숏 밖인 닫힌 카드는 빈 제목(화면
+// 「미확인」)이다(질의를 하나라도 더하면 제목이 차서 빨개진다). 남의 프로젝트 카드는 같은 id 의 이 프로젝트 제목을 받지 않고 Here 거짓, 건
+// 카드가 없는 판단은 [](null 이 아니다 - 없음 ≠ 모름).
+func TestProgressNotesCarryTheirCards(t *testing.T) {
+	s, st := newSvc(t)
+	repo := newRepo(t)
+	sess := openSession(t, s, "p", repo, repo, "cc-p", "트랙").Session
+	repoQ := newRepo(t)
+	openSession(t, s, "q", repoQ, repoQ, "cc-q", "트랙")
+	for _, id := range []string{"k1", "c-old", "c-new"} {
+		addItem(t, s, "p", id, nil, nil)
+	}
+	addItem(t, s, "q", "k1", nil, nil)
+	addItem(t, s, "q", "q-only", nil, nil)
+	rawExec(t, st, // 닫힌 카드 둘 - 스냅숏은 가장 최근 한 장(c-new)만 읽는다
+		`UPDATE item SET state = 'done', closed_at = '2026-01-01T00:00:00.000000Z' WHERE project = 'p' AND id = 'c-old'`,
+		`UPDATE item SET state = 'done', closed_at = '2026-01-02T00:00:00.000000Z' WHERE project = 'p' AND id = 'c-new'`)
+	at := time.Now().UTC()
+	for _, j := range []model.Judgment{
+		{ID: "jb", Project: "p", SessionID: sess.ID, At: at, Kind: model.JudgmentBlocked, Title: "막혔다", Body: "키", Links: []model.JudgmentLink{
+			{TargetKind: "item", TargetID: "k1"}, {TargetKind: "item", TargetID: "q-only", TargetProject: "q"}, {TargetKind: "item", TargetID: "c-old"},
+			{TargetKind: "item", TargetID: "c-new", TargetProject: "p"}, {TargetKind: "session", TargetID: sess.ID}}},
+		{ID: "ja", Project: "p", SessionID: sess.ID, At: at, Kind: model.JudgmentAsk, Title: "물음", Body: "무엇"},
+		// 남의 프로젝트의 같은 id(q/k1) - p/k1 의 제목이 붙으면 안 된다(한 판단은 같은 id 를 두 프로젝트로 못 건다 - 링크 열쇠)
+		{ID: "jq", Project: "p", SessionID: sess.ID, At: at.Add(-time.Second), Kind: model.JudgmentAsk, Title: "남의 카드 물음", Body: "q",
+			Links: []model.JudgmentLink{{TargetKind: "item", TargetID: "k1", TargetProject: "q"}}},
+	} {
+		if _, err := st.AddJudgment(ctx(), j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := s.Progress(ctx(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Blocked) != 1 || v.Blocked[0].ID != "jb" || len(v.Asks) != 2 || v.Asks[0].ID != "ja" || v.Asks[1].ID != "jq" {
+		t.Fatalf("막힘 %+v 물음 %+v - jb 하나 · ja jq 둘", v.Blocked, v.Asks)
+	}
+	if got := v.Asks[1].Cards; !slices.Equal(got, []DecisionCard{{Project: "q", ID: "k1"}}) {
+		t.Errorf("남의 프로젝트 같은 id 카드 %+v - 제목 없이 Here 거짓", got)
+	}
+	want := []DecisionCard{{Project: "p", ID: "c-new", Title: "c-new 제목", Here: true}, {Project: "p", ID: "c-old", Here: true},
+		{Project: "p", ID: "k1", Title: "k1 제목", Here: true}, {Project: "q", ID: "q-only", Here: false}} // 링크 순서(store 정렬) 그대로
+	if got := v.Blocked[0].Cards; !slices.Equal(got, want) {
+		t.Errorf("막힘의 카드 %+v\n기대 %+v", got, want)
+	}
+	if v.Asks[0].Cards == nil || len(v.Asks[0].Cards) != 0 {
+		t.Errorf("건 카드 없는 물음의 카드 %#v - [] 여야 한다(null 은 못 읽음)", v.Asks[0].Cards)
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shape struct {
+		Blocked []map[string]json.RawMessage `json:"blocked"`
+		Asks    []map[string]json.RawMessage `json:"asks"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		t.Fatal(err)
+	}
+	if c := string(shape.Asks[0]["cards"]); c != "[]" {
+		t.Errorf("물음 응답의 cards = %s - [] 여야 한다", c)
+	}
+	var cards []map[string]any
+	if err := json.Unmarshal(shape.Blocked[0]["cards"], &cards); err != nil || len(cards) != len(want) {
+		t.Fatalf("막힘 응답의 cards = %s (%v)", shape.Blocked[0]["cards"], err)
+	}
+	for _, k := range []string{"project", "id", "title", "here"} {
+		if _, ok := cards[0][k]; !ok {
+			t.Errorf("막힘 응답의 카드에 %q 칸이 없다: %v", k, cards[0])
+		}
+	}
+	for _, k := range []string{"ID", "Title", "Links"} { // 판단 원형 칸은 그대로다(화면 judgmentView 가 읽는다)
+		if _, ok := shape.Blocked[0][k]; !ok {
+			t.Errorf("막힘 응답에 판단 칸 %q 이 없다", k)
+		}
+	}
+	if strings.Contains(string(shape.Blocked[0]["cards"]), "q-only 제목") {
+		t.Error("남의 프로젝트 카드 제목이 진행 응답에 샜다")
+	}
+	// 막힘 · 물음이 없는 프로젝트는 [] 다 - null 은 화면에서 「못 읽었다」 줄이다.
+	vq, err := s.Progress(ctx(), "q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rq, err := json.Marshal(vq); err != nil || !strings.Contains(string(rq), `"blocked":[]`) || !strings.Contains(string(rq), `"asks":[]`) {
+		t.Errorf("막힘 · 물음 없는 진행 응답의 blocked · asks 가 [] 가 아니다(%v)", err)
+	}
+}
+
+// TestJudgmentsCarryTheirCards - 진행 화면 판단 목록(Judgments)도 같은 cards 를 싣는다(결정 기록과 한 벌 - judgmentRows). 제목은 그 쪽이 함께
+// 읽은 항목 제목(닫힌 카드 포함)이고, 남의 프로젝트 카드는 제목 없이 Here 거짓이다.
+func TestJudgmentsCarryTheirCards(t *testing.T) {
+	s, st := decisionsFixture(t)
+	rawExec(t, st, `UPDATE item SET state = 'done', closed_at = '2026-01-01T00:00:00.000000Z' WHERE project = 'p' AND id = 'c1'`)
+	v, err := s.Judgments(ctx(), "p", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]DecisionCard{}
+	for _, r := range v.Results {
+		got[r.ID] = r.Cards
+	}
+	if c := got["d-old"]; !slices.Equal(c, []DecisionCard{{Project: "p", ID: "c1", Title: "c1 제목", Here: true}}) {
+		t.Errorf("d-old 의 카드 %+v - 닫힌 이 프로젝트 카드도 제목을 싣는다", c)
+	}
+	if c := got["d-new"]; !slices.Equal(c, []DecisionCard{{Project: "q", ID: "c1"}}) {
+		t.Errorf("d-new 의 카드 %+v - 남의 프로젝트 c1 은 제목 없이 Here 거짓", c)
+	}
+	if c, ok := got["h-p"]; !ok || c == nil || len(c) != 0 {
+		t.Errorf("건 카드 없는 넘김의 카드 %#v(있음 %v) - [] 여야 한다", c, ok)
 	}
 }

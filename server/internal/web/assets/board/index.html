@@ -2995,27 +2995,11 @@ var FDPure = (function () {
     return { title: r.Title || "(제목 없음)", who: "author" in r ? (r.author ? personLabel(r.author) : "계정 없음") : "",
              fixed: !!r.superseded_by, more: more, clipped: !!r.clipped };
   }
-  // linkedCards 는 판단이 건 카드 줄이다({id, title, project, here} - 결정 기록 응답의 cards 와 같은 꼴): 응답에 cards 가 있으면 그것(서버가 제목을
-  // 찾으려다 못 찾았으면 「미확인」), 없으면 링크(Links)의 카드 대상을 편다 - 대상 프로젝트가 다르면 here=false(누르지 않는다), 제목은 titles(이
-  // 프로젝트 카드 id → 제목 - 진행 한 장이 우연히 아는 것)에서, 모르면 빈 글(id 만 그린다 - 찾아본 적이 없으니 미확인이라 하지 않는다).
-  function linkedCards(r, project, titles) {
-    if (r.cards) return r.cards.map(function (c) { return { id: c.id, title: c.title || UNKNOWN, project: c.project, here: c.here }; });
-    return (r.Links || []).filter(function (l) { return l.TargetKind === "item"; }).map(function (l) {
-      var p = l.TargetProject || project, here = p === project;
-      return { id: l.TargetID, title: here && titles[l.TargetID] || "", project: p, here: here };
-    });
-  }
-  // progressTitles 는 진행 한 장이 아는 카드 제목(id → 제목)이다: 선점 · 세션의 선점 · 띄운 작업자 카드(사슬 전부). 막힘 · 물음 줄이 건 카드를 id
-  // 대신 제목으로 그린다.
-  function progressTitles(v) {
-    var t = {};
-    var put = function (id, title) { if (id && title) t[id] = title; };
-    var workers = function (ws) { (ws || []).forEach(function (w) { put(w.card.id, w.card.title); workers(w.workers); }); };
-    (v.claims || []).forEach(function (c) { put(c.item, c.title); });
-    (v.people || []).forEach(function (g) {
-      g.sessions.forEach(function (s) { (s.claimed || []).forEach(function (c) { put(c.id, c.title); }); workers(s.workers); });
-    });
-    return t;
+  // linkedCards 는 판단이 건 카드 줄이다({id, title, project, here}): 응답의 cards(결정 기록 · 판단 목록 · 막힘 · 물음이 같은 꼴 - 서버가 이미 읽은
+  // 카드에서 제목을 채운다) 그대로이고, 서버가 제목을 못 찾은 카드는 「미확인」이다. 응답에 cards 가 없으면 null(모름 - 건 카드가 없는 [] 와 가른다).
+  function linkedCards(r) {
+    if (!r.cards) return null;
+    return r.cards.map(function (c) { return { id: c.id, title: c.title || UNKNOWN, project: c.project, here: c.here }; });
   }
   // stopRows 는 진행 화면 맨 위 「막힘 · 물음」 판이다: rows(막힘 먼저 - {kind, j}) · unread(못 읽은 축의 이름 - 0 으로 접지 않는다) · n(판 머리
   // 수 - 한 축이라도 못 읽었으면 null: 「막힘 · 물음 0」 아래 「못 읽었다」 줄이 서지 않게, 수를 모르면 수를 안 단다).
@@ -3559,7 +3543,7 @@ var FDPure = (function () {
            PREVIEW_WHY: PREVIEW_WHY, previewPlan: previewPlan, previewNotes: previewNotes, previewHint: previewHint,
            previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt,
            decisionFilter: decisionFilter, decisionParams: decisionParams, decisionFolded: decisionFolded, decisionUnfolded: decisionUnfolded, decisionCheck: decisionCheck,
-           judgmentSlot: judgmentSlot, judgmentView: judgmentView, linkedCards: linkedCards, progressTitles: progressTitles, stopRows: stopRows,
+           judgmentSlot: judgmentSlot, judgmentView: judgmentView, linkedCards: linkedCards, stopRows: stopRows,
            opsShown: opsShown, healthParts: healthParts, outsideSessionsLine: outsideSessionsLine, decisionURL: decisionURL,
            decisionPager: decisionPager, DECISION_CAPPED: DECISION_CAPPED, decisionPageText: decisionPageText, authorChoices: authorChoices,
            decisionCount: decisionCount, scopeLines: scopeLines, subTarget: subTarget, subBody: subBody, subFormStale: subFormStale,
@@ -4812,8 +4796,8 @@ var FDPure = (function () {
     var v = S.progress, box = clear($("progress"));
     S.placed = {};
     if (!v) { add(box, S.missing ? el("div", "empty bad-text", missingText(S.missing)) : emptyLine("읽는 중...")); return; }
-    var now = v.at, project = v.project, titles = P.progressTitles(v), st = P.stopRows(v);
-    var jrow = function (j, kind, body) { return judgmentRowEl(project, j, { slot: P.judgmentSlot(kind), now: now, titles: titles, body: body }); };
+    var now = v.at, project = v.project, st = P.stopRows(v);
+    var jrow = function (j, kind, body) { return judgmentRowEl(project, j, { slot: P.judgmentSlot(kind), now: now, body: body }); };
 
     add(box, el("div", "ophealth", P.healthParts(v.health).map(function (p) { return el("span", p.cls, p.t); })));
     add(box, panelEl("막힘 · 물음", st.n, st.unread.map(unread).concat(
@@ -4872,7 +4856,7 @@ var FDPure = (function () {
     }))));
     add(box, panelEl("레인", null, lane));
 
-    add(box, panelEl("판단 · 기록", null, [el("div", "pbar", jqBox)].concat(judgmentsEl(project, now, titles))));
+    add(box, panelEl("판단 · 기록", null, [el("div", "pbar", jqBox)].concat(judgmentsEl(project, now))));
 
     var rj = v.rejections, rjs = P.opsShown(rj === null ? null : rj.evals);
     if (rjs === "unread") add(box, panelEl("탈락 사유 분포", null, unread("탈락 사유")));
@@ -4903,26 +4887,27 @@ var FDPure = (function () {
     return add(el("section", "gpanel", el("h2", "", [name, n === null ? null : el("span", "n", String(n))])), kids);
   }
   // judgmentsEl 은 진행 화면 「판단 · 기록」의 줄들이다(검색 결과 또는 최근 넘김 · 결정 - 줄은 judgmentRowEl, 종류는 상태 칸).
-  function judgmentsEl(project, now, titles) {
+  function judgmentsEl(project, now) {
     var j = S.judgments;
     if (!j) return [emptyLine("읽는 중...")];
     if (j.error) return [el("div", "empty bad-text", "판단을 못 읽었다: " + j.error)];
     if (!j.results.length) return [emptyLine(j.query ? "「" + j.query + "」 에 맞는 판단이 없다." : "최근 넘김 · 결정 판단이 없다.")];
-    var out = j.results.map(function (r) { return judgmentRowEl(project, r, { slot: P.judgmentSlot(r.Kind), now: now, titles: titles }); });
+    var out = j.results.map(function (r) { return judgmentRowEl(project, r, { slot: P.judgmentSlot(r.Kind), now: now }); });
     var fails = el("div");
     renderFailures(j.failures, fails); // 정정 여부(역참조)를 못 읽었으면 그렇게 말한다
     return out.concat(fails.firstChild ? [fails] : []);
   }
   // judgmentRowEl 은 판단 한 줄이다(P.judgmentView - 결정 기록 · 진행 화면의 판단 목록 · 막힘 · 물음이 같이 쓴다): 위 줄은 상태 칸(o.slot) · 제목 ·
-  // 때(o.now 가 있으면 나이, 없으면 시각 - 시각은 늘 title 에) · 쓴 사람 · 정정됨, 그 아래 걸린 카드 줄(P.linkedCards - 이 프로젝트 카드는 누르면
+  // 때(o.now 가 있으면 나이, 없으면 시각 - 시각은 늘 title 에) · 쓴 사람 · 정정됨, 그 아래 걸린 카드 줄(P.linkedCards - 모르면 「미확인」 한 줄, 이 프로젝트 카드는 누르면
   // 서랍), o.body 면 본문을 줄 아래 그대로, 끝에 「자세히」(본문 · 표면 · 세션 · 판단 id · 잘림). 펼친 상태는 판단 id 로 붙든다(다시 그려도 펼친 채).
   function judgmentRowEl(project, r, o) {
     var x = P.judgmentView(r), at = el("span", "", o.now ? P.ago(r.At, o.now) : fmtAt(r.At));
     at.title = fmtAt(r.At);
     var row = el("div", "prow", el("div", "line", [o.slot ? slotEl(o.slot) : null, el("span", "who", x.title), at,
       x.who ? el("span", "", ["쓴 사람 ", x.who]) : null, x.fixed ? chip("정정됨", "bad") : null]));
-    var cards = P.linkedCards(r, project, o.titles || {});
-    if (cards.length) {
+    var cards = P.linkedCards(r);
+    if (cards === null) add(row, el("div", "line", ["카드", unknown()]));
+    else if (cards.length) {
       add(row, el("div", "line", ["카드"].concat(cards.map(function (c) {
         return c.here ? cardLine(project, c.id, c.title) : el("span", "mono", c.project + " / " + c.id);
       }))));

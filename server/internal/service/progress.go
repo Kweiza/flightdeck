@@ -116,8 +116,8 @@ type ProgressView struct {
 	Lane          *LaneView            `json:"lane"`
 	Held          []model.ResourceHold `json:"held"`
 	Footless      []string             `json:"footless"` // 창 안인데 발자국이 없는 세션 id(경로 축에서 아무도 안 막는다)
-	Blocked       []model.Judgment     `json:"blocked"`
-	Asks          []model.Judgment     `json:"asks"`
+	Blocked       []LinkedJudgment     `json:"blocked"`
+	Asks          []LinkedJudgment     `json:"asks"`
 	Jobs          []ProgressJob        `json:"jobs"`
 	Rejections    *RejectionStats      `json:"rejections"`
 	Snapshots     *ProgressSnapshots   `json:"snapshots"`
@@ -146,8 +146,11 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 	hz := s.Health(ctx)
 	view := ProgressView{Project: project, At: now, Viewer: viewer, WindowSec: int64(bv.Window / time.Second),
 		Health:      ProgressHealth{APIVersion: hz.APIVersion, DBOK: hz.DBOK, DBError: hz.DBError, Disk: JudgeDisk(hz.DiskKnown, hz.DiskFreePct)},
-		OutOfWindow: bv.OutOfWindow, Lane: bv.Lane, Held: orEmpty(bv.Held), Blocked: orEmpty(bv.Blocked), Asks: orEmpty(bv.Asks),
-		Footless: []string{}}
+		OutOfWindow: bv.OutOfWindow, Lane: bv.Lane, Held: orEmpty(bv.Held), Footless: []string{}}
+	// 막힘 · 물음이 건 카드의 제목은 이미 읽은 스냅숏(이 프로젝트의 열린 · 선점 · 최근 닫힌 카드)에서만 찾는다 - 카드마다 묻지 않는다. 스냅숏 밖
+	// 카드(오래전에 닫힌 것 · 지워진 것)는 빈 제목(화면 「미확인」)이고, 남의 프로젝트 카드는 제목을 찾지 않는다(DecisionCards).
+	titles := snapshotTitles(snap)
+	view.Blocked, view.Asks = linkJudgments(project, bv.Blocked, titles), linkJudgments(project, bv.Asks, titles)
 	if !bv.OldestOutside.IsZero() {
 		o := bv.OldestOutside
 		view.OldestOutside = &o
@@ -476,10 +479,38 @@ func (s *Service) progressRecords(ctx context.Context, project string, view *Pro
 	view.Snapshots = sn
 }
 
+// LinkedJudgment 는 판단 하나와 그것이 거는 카드 줄이다(DecisionCards). 결정 기록 · 판단 목록(JudgmentRow) · 진행 화면의 막힘 · 물음이 이
+// 꼴 하나로 카드를 낸다 - 화면은 cards 만 그린다(건 카드가 없으면 [], 제목을 못 찾은 이 프로젝트 카드는 빈 제목).
+type LinkedJudgment struct {
+	model.Judgment
+	Cards []DecisionCard `json:"cards"`
+}
+
+// linkJudgments 는 판단들에 건 카드를 붙인다. 순수 함수다(질의 없음 - titles 는 부르는 쪽이 이미 읽은 이 프로젝트 항목 id → 제목). 비어도
+// [] 다(null 은 「못 읽음」 자리다).
+func linkJudgments(project string, js []model.Judgment, titles map[string]string) []LinkedJudgment {
+	out := make([]LinkedJudgment, 0, len(js))
+	for _, j := range js {
+		out = append(out, LinkedJudgment{Judgment: j, Cards: DecisionCards(project, j.Links, titles)})
+	}
+	return out
+}
+
+// snapshotTitles 는 스냅숏이 읽은 카드(열린 · 선점 · 닫힌 최근)의 id → 제목이다. 순수 함수다. 스냅숏은 한 프로젝트의 행만 읽는다.
+func snapshotTitles(snap store.BoardSnapshot) map[string]string {
+	out := make(map[string]string, len(snap.Items)+len(snap.Closed))
+	for _, list := range [][]model.Item{snap.Items, snap.Closed} {
+		for _, it := range list {
+			out[it.ID] = it.Title
+		}
+	}
+	return out
+}
+
 // JudgmentRow 는 판단 목록 한 줄이다. SupersededBy 는 이 판단을 정정한 새 판단 id 다(없으면 빈 글 - 역참조를 못 읽었으면 Failures 한 줄).
 // Author 는 judgment.author 의 계정(nil 이면 쓴 사람 칸이 빈 판단 - 계정 없는 주체가 썼다), Via 는 어느 표면이 썼나(KanbanJudgment 와 같은 꼴).
 type JudgmentRow struct {
-	model.Judgment
+	LinkedJudgment
 	SupersededBy string        `json:"superseded_by,omitempty"`
 	Author       *board.Person `json:"author"`
 	Via          string        `json:"via"`
@@ -521,7 +552,7 @@ func (s *Service) Judgments(ctx context.Context, project, q string) (JudgmentsVi
 	return out, nil
 }
 
-// judgmentRows 는 판단 목록 한 쪽을 화면 줄로 옮긴다: 정정 표식 · 쓴 사람 · 표면. 진행 화면 판단 절(Judgments)과 결정 화면(Decisions)이
+// judgmentRows 는 판단 목록 한 쪽을 화면 줄로 옮긴다: 건 카드(제목은 그 쪽이 함께 읽은 page.Items) · 정정 표식 · 쓴 사람 · 표면. 진행 화면 판단 절(Judgments)과 결정 화면(Decisions)이
 // 이 한 벌을 쓴다. 정정 표식(SupersededBy)을 못 읽으면 표식 없는 목록과 Failures 한 줄이다 - 표식 없는 목록이 목록 없는 것보다 낫다.
 func (s *Service) judgmentRows(ctx context.Context, project string, page store.JudgmentPage, accounts map[string]board.Person, d *derive) []JudgmentRow {
 	out := make([]JudgmentRow, 0, len(page.Judgments))
@@ -532,9 +563,9 @@ func (s *Service) judgmentRows(ctx context.Context, project string, page store.J
 			d.fail("superseded", err)
 		}
 	}
-	for _, j := range page.Judgments {
+	for _, j := range linkJudgments(project, page.Judgments, page.Items) {
 		a := page.Authors[j.ID]
-		out = append(out, JudgmentRow{Judgment: j, SupersededBy: by[j.ID], Author: board.PersonOf(accounts, a.Author), Via: a.Via})
+		out = append(out, JudgmentRow{LinkedJudgment: j, SupersededBy: by[j.ID], Author: board.PersonOf(accounts, a.Author), Via: a.Via})
 	}
 	return out
 }

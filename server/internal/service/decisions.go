@@ -47,11 +47,10 @@ type DecisionCard struct {
 	Here    bool   `json:"here"`
 }
 
-// DecisionRow 는 결정 목록 한 줄이다. Clipped 면 제목이나 본문이 잘렸다.
+// DecisionRow 는 결정 목록 한 줄이다(건 카드는 JudgmentRow 의 cards). Clipped 면 제목이나 본문이 잘렸다.
 type DecisionRow struct {
 	JudgmentRow
-	Cards   []DecisionCard `json:"cards"`
-	Clipped bool           `json:"clipped"`
+	Clipped bool `json:"clipped"`
 }
 
 // DecisionAuthor 는 쓴 사람 거르기의 보기 하나다. ID 가 빈 글이면 「계정 없음」(쓴 사람 칸이 빈 판단)이다. Person 은 그 계정 행이다(못
@@ -97,7 +96,7 @@ func (s *Service) Decisions(ctx context.Context, in DecisionQuery) (DecisionsVie
 	view := DecisionsView{Project: project, Total: page.Total, Offset: in.Offset, Limit: DecisionPageSize, OffsetMax: DecisionOffsetMax,
 		Results: make([]DecisionRow, 0, len(page.Judgments)), Authors: DecisionAuthors(page.AuthorCounts, accounts)}
 	for _, r := range s.judgmentRows(ctx, project, page, accounts, d) {
-		row := DecisionRow{JudgmentRow: r, Cards: DecisionCards(project, r.Links, page.Items)}
+		row := DecisionRow{JudgmentRow: r}
 		var cutTitle, cutBody bool
 		row.Title, cutTitle = cutRunes(row.Title, decisionTitleRunes)
 		row.Body, cutBody = cutRunes(row.Body, decisionBodyRunes)
@@ -109,7 +108,8 @@ func (s *Service) Decisions(ctx context.Context, in DecisionQuery) (DecisionsVie
 }
 
 // DecisionCards 는 판단 링크 가운데 카드(item) 링크를 결정 줄의 카드로 옮긴다. 순수 함수다. 링크의 빈 프로젝트는 판단 자신의 프로젝트다
-// (model.JudgmentLink.TargetProject). titles 는 이 프로젝트 항목 id → 제목이다(store.JudgmentPage.Items).
+// (model.JudgmentLink.TargetProject). titles 는 부르는 쪽이 이미 읽은 이 프로젝트 항목 id → 제목이다(판단 목록은 store.JudgmentPage.Items,
+// 진행 화면은 칸반 스냅숏 - snapshotTitles). 남의 프로젝트 카드는 titles 를 보지 않는다(같은 id 의 이 프로젝트 제목이 붙지 않게).
 func DecisionCards(project string, links []model.JudgmentLink, titles map[string]string) []DecisionCard {
 	out := []DecisionCard{}
 	for _, l := range links {
