@@ -745,6 +745,13 @@ def check_bind(addr):
 
 SECRET_WORDS = ("key", "secret", "token", "credential", "password", "passwd", "private", "auth",  # 조각 안 어디든(serviceAccountKey 도), 오탐은 감수
                 "netrc", "pgpass", "npmrc", "pypirc")  # 자격 파일류
+# 보이지 않는 글자 · 서식 글자(유니코드 15 의 Cf 전부)의 명시 목록(fd 첨부 invisibleRanges 와 한 벌 - 대조 시험이 맞댄다). unicodedata 를 안 쓰는
+# 까닭: 보드가 도는 3.9 는 유니코드 13 이라 U+0890 · U+0891 · U+13439..1343F 를 Cf 로 모른다. 이 목록을 지운 꼴에서도 이름 규칙을 잰다(s<U+200B>ecret).
+INVISIBLE_RANGES = ((0x00AD, 0x00AD), (0x0600, 0x0605), (0x061C, 0x061C), (0x06DD, 0x06DD), (0x070F, 0x070F), (0x0890, 0x0891),
+                    (0x08E2, 0x08E2), (0x180E, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064), (0x2066, 0x206F),
+                    (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3),
+                    (0x1D173, 0x1D17A), (0xE0001, 0xE0001), (0xE0020, 0xE007F))
+_INVISIBLE = dict.fromkeys(c for lo, hi in INVISIBLE_RANGES for c in range(lo, hi + 1))  # str.translate 가 지우는 표
 # 여러 조각 낱말은 조각 사이 a-z0-9 아닌 글자를 건너뛴다(id_rsa.txt · ID-RSA.md). ssh 키 이름은 앞이 처음이거나 a-z0-9 아닌 글자일 때만(android-rsa.md 통과).
 SECRET_JOINED = re.compile(r"(?:^|[^a-z0-9])id[^a-z0-9]*(?:rsa|dsa|ecdsa|ed25519)|service[^a-z0-9]*account|admin[^a-z0-9]*sdk"
                            r"|kube[^a-z0-9]*config")
@@ -756,7 +763,8 @@ SECRET_HEAD = re.compile(rb"-----BEGIN (?:[A-Z0-9]{1,10} ){0,4}PRIVATE KEY(?: BL
                          rb"|---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----"
                          rb"|PuTTY-User-Key-File-[0-9]{1,3}:"
                          rb"|AGE-SECRET-KEY-1[0-9A-Z]{58}"
-                         rb"|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy][ \t]{0,4}[=:][ \t]{0,4}[\"']?[A-Za-z0-9/+]{40}")
+                         rb"|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy][\"'\x60]?[ \t\r\n]{0,32}[=:][ \t\r\n]{0,32}[\"'\x60]?"
+                         rb"[A-Za-z0-9/+]{40}")  # aws: JSON · YAML · export · 마크다운 백틱 꼴, 공백은 \s 말고 묶음(\v 차이)으로 32 까지(읽는 폭)
 HEAD_LEN = 512
 HEAD_SCAN_LEN = HEAD_LEN + 128
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
@@ -767,9 +775,21 @@ def ascii_lower(s):
     return s.translate(_ASCII_LOWER)
 
 
+def strip_invisible(s):
+    """INVISIBLE_RANGES 의 글자를 지운다(fd 첨부 stripInvisible 과 한 벌). 판정에만 쓴다(사유 글은 원래 조각)."""
+    return s.translate(_INVISIBLE)
+
+
 def secret_name(part):
-    """경로 조각 하나가 비밀 꼴 이름인가(fd 첨부 secretName 과 한 벌)."""
+    """경로 조각 하나가 비밀 꼴 이름인가(fd 첨부 secretName 과 한 벌). 원래 꼴과 보이지 않는 글자를 지운 꼴을 둘 다 재고 하나라도
+    걸리면 비밀 꼴이다 - 지운 꼴은 낱말 사이에 숨긴 글자(s<U+200B>ecret)를, 원래 꼴은 그 글자가 ssh 키 이름의 앞 경계 노릇을 하던 것
+    (x<U+200B>id_rsa)을 잡는다(닫힌 쪽)."""
     p = ascii_lower(part)
+    return _secret_form(p) or _secret_form(strip_invisible(p))
+
+
+def _secret_form(p):
+    """ASCII 소문자로 바꾼 조각 하나에 세 규칙(낱말 · 여러 조각 낱말 · 점 조각 토큰)을 잰다(fd 첨부 secretForm)."""
     return (any(w in p for w in SECRET_WORDS) or SECRET_JOINED.search(p) is not None
             or any(t in SECRET_TOKENS for t in p.split(".")[1:]))
 

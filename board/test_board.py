@@ -109,6 +109,23 @@ class Files(unittest.TestCase):
                      "\u212aey.png", "\u0130D_RSA.txt"):  # 오탐이던 이름 · 비ASCII 대문자는 낱말이 되지 않는다(ASCII 만 소문자)
             self.assertEqual(B.file_denied("/r/" + name), "", name)
 
+    def test_secret_name_invisible(self):
+        # 보이지 않는 글자(Cf)를 지운 꼴에서 낱말 · 토큰 · 여러 조각 낱말을 잰다(U+0890 · U+1343F 는 3.9 의 unicodedata 가 Cf 로 모른다),
+        # 원래 꼴도 잰다(x<U+200B>id_rsa 의 그 글자는 앞 경계). 사유 글은 원래 조각이다.
+        for name in ("s\u200becret.txt", "k\u00adey.png", "to\u200dken.md", "pass\ufeffword.txt", "au\u2060th.json",
+                     "cred\u0890ential.md", "se\U0001343Fcret.txt", "pri\U000E0020vate.png", "cert.pe\u200bm.txt", "id_r\u200bsa.txt",
+                     "x\u200bid_rsa.txt"):
+            self.assertEqual(B.file_denied("/r/" + name), "비밀 꼴 이름: " + name, name)
+        for name in ("\u200bnotes.md", "emoji\u200d.png", "make-your\u00ad-first-card.md", "android\u200b-rsa.md", "env\u200b.ts"):
+            self.assertEqual(B.file_denied("/r/" + name), "", name)
+
+    def test_invisible_covers_cf(self):
+        # 명시 목록이 이 파이썬의 unicodedata Cf 를 다 덮는다(새 유니코드가 Cf 를 더하면 빨갛다 - Go 목록과 함께 늘린다)
+        import unicodedata
+        cf = [c for c in range(0x110000) if unicodedata.category(chr(c)) == "Cf"]
+        self.assertTrue(cf)
+        self.assertEqual([("U+%04X" % c) for c in cf if B.strip_invisible(chr(c))], [], unicodedata.unidata_version)
+
     def test_overlapping_roots_check_each(self):
         keep = B.ROOT_PREFIXES
         B.ROOT_PREFIXES = ["/data/keyboard-shots", "/data"]
@@ -126,6 +143,26 @@ class Files(unittest.TestCase):
         self.assertFalse(B.secret_head(b"a" * 512 + b"-----BEGIN PRIVATE KEY-----"))  # 512 뒤 시작
         self.assertFalse(B.secret_head(b"-----BEGIN CERTIFICATE-----\n"))
         self.assertFalse(B.secret_head(b"AWS_SECRET_ACCESS_KEY=$X\n"))  # 이름만
+        v = b"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"  # 40자 값 꼴(문서 예시 값)
+        for head in (b'{"AWS_SECRET_ACCESS_KEY": "' + v + b'"}',  # JSON: 이름 뒤 닫는 따옴표
+                     b'{\n  "aws_secret_access_key" : "' + v + b'"\n}',
+                     b'{"Aws_Secret_Access_Key":"' + v + b'"}',  # 대소문자 섞임
+                     b"default:\n  aws_secret_access_key: " + v + b"\n",  # YAML
+                     b"aws_secret_access_key: '" + v + b"'\n",
+                     b"export AWS_SECRET_ACCESS_KEY=" + v + b"\n",  # export
+                     b'export aws_SECRET_access_KEY="' + v + b'"\n',
+                     b'"aws_secret_access_key":\r\n' + b" " * 30 + b'"' + v + b'"',  # 줄바꿈을 낀 공백
+                     b"`AWS_SECRET_ACCESS_KEY`: `" + v + b"`",  # 마크다운 백틱
+                     b"a" * 511 + b'aws_secret_access_key"' + b" " * 32 + b"=" + b" " * 32 + b'"' + v,  # 가장 긴 꼴(128)이 511 에서
+                     '{"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}'.encode("utf-16")):
+            self.assertTrue(B.secret_head(head), head)
+        for head in (b'{"AWS_SECRET_ACCESS_KEY": "<your secret access key>"}',  # 값 없는 설명 문서
+                     "AWS_SECRET_ACCESS_KEY: 비밀 접근 키(값은 여기 적지 않는다)\n".encode(),
+                     b'export AWS_SECRET_ACCESS_KEY="${AWS_SECRET}"\n',
+                     b"| AWS_SECRET_ACCESS_KEY | 40 |\n",
+                     b'{"aws_secret_access_key": "' + v[:39] + b'"}',  # 39자
+                     b'aws_secret_access_key"' + b" " * 33 + b"= " + v):  # 공백 상한(32)을 넘는다
+            self.assertFalse(B.secret_head(head), head)
 
     def test_symlink_escape(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:

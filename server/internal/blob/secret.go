@@ -11,18 +11,23 @@ import (
 // HeadLen 은 표지가 **시작**할 수 있는 앞 바이트 수다(Sniff 와 같은 512).
 const HeadLen = SniffLen
 
-// HeadMarkerMax 는 가장 긴 표지의 바이트 수 상한이다(아래 식의 모든 갈래가 길이를 묶는다 - 가장 긴 것이 BEGIN 갈래 77).
+// HeadMarkerMax 는 가장 긴 표지의 바이트 수 상한이다(아래 식의 모든 갈래가 길이를 묶는다 - 가장 긴 것이 aws 갈래 128: 이름 21 ·
+// 따옴표 1 · 공백 32 · 구분 1 · 공백 32 · 따옴표 1 · 값 40, 다음이 BEGIN 갈래 77).
 const HeadMarkerMax = 128
 
 // HeadScanLen 은 SecretHead 가 읽는 폭이다: HeadLen 안에서 시작한 표지를 끝까지 보도록 HeadLen + HeadMarkerMax.
 const HeadScanLen = HeadLen + HeadMarkerMax
 
 // secretHeadRE 는 개인 키 · 비밀 값 표지다. 대소문자 무시는 ASCII 글자 묶음으로 적는다(정규식 엔진의 유니코드 접기 차이를 없앤다).
+// aws 갈래는 이름 뒤 닫는 따옴표와 줄바꿈을 낀 공백을 받는다(JSON "AWS_SECRET_ACCESS_KEY": "…" · YAML · export 꼴, 따옴표에는 마크다운
+// 백틱 \x60 도 든다 - 보드가 보이는 글은 대개 마크다운이다). 공백은 \s 가 아니라 글자 묶음으로 적고(\v 를 Go 는 \s 에 안 넣고 파이썬은
+// 넣는다) 32 로 묶는다(읽는 폭 HeadMarkerMax). 값 40자가 붙을 때만 거절한다.
 var secretHeadRE = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]{1,10} ){0,4}PRIVATE KEY(?: BLOCK)?-----` +
 	`|---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----` +
 	`|PuTTY-User-Key-File-[0-9]{1,3}:` +
 	`|AGE-SECRET-KEY-1[0-9A-Z]{58}` +
-	`|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy][ \t]{0,4}[=:][ \t]{0,4}["']?[A-Za-z0-9/+]{40}`)
+	`|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]["'\x60]?[ \t\r\n]{0,32}[=:][ \t\r\n]{0,32}["'\x60]?` +
+	`[A-Za-z0-9/+]{40}`)
 
 // SecretHead 는 내용 앞 바이트가 개인 키 · 비밀 값 꼴인가다. 순수 함수다. 앞 HeadScanLen 바이트만 보고, 표지가 HeadLen 안에서 시작해야
 // 한다. UTF-16 꼴(글자마다 NUL)을 잡으려고 NUL 을 뺀 머리로 한 번 더 잰다. 부르는 쪽은 min(크기, HeadScanLen) 을 다 읽어 넘긴다.

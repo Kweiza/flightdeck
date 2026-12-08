@@ -10,6 +10,7 @@ import (
 // 같은 말뭉치에 돌려 판정 글을 맞댄다 - 한쪽을 고치면 다른 쪽도 고친다. 내용 머리 판정은 blob.SecretHead 다.
 
 // secretWords 는 board.py SECRET_WORDS 다: ASCII 소문자로 바꾼 조각 안 어디든 부분 문자열(serviceAccountKey 도 - 오탐은 감수).
+// 보이지 않는 글자를 지운 꼴에서도 잰다(s<U+200B>ecret.txt). 보이는 구분자(_ · - · 점)는 지우지 않는다(오탐을 늘린다).
 var secretWords = []string{"key", "secret", "token", "credential", "password", "passwd", "private", "auth",
 	"netrc", "pgpass", "npmrc", "pypirc"}
 
@@ -37,9 +38,37 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-// secretName 은 board.py secret_name(part) 다: 경로 조각 하나가 비밀 꼴 이름인가. 순수 함수다.
+// invisibleRanges 는 board.py INVISIBLE_RANGES 다: 보이지 않는 글자 · 서식 글자(유니코드 15 의 Cf 범주 전부 - U+00AD · U+200B..200F ·
+// U+2060.. · U+FEFF · 태그 글자 등)를 명시 목록으로 박는다. unicode.Cf · unicodedata 를 그대로 쓰지 않는 까닭: 보드가 도는 파이썬 3.9 는
+// 유니코드 13 이라 U+0890 · U+0891 · U+13439..1343F 를 Cf 로 모른다(두 판의 판정이 갈린다). 대조 시험이 두 목록을 맞대고, 두 판의
+// 시험이 각자 런타임의 Cf 를 다 덮는지 잰다(유니코드가 Cf 를 더하면 빨갛다 - 두 목록을 함께 늘린다).
+var invisibleRanges = [][2]rune{{0x00AD, 0x00AD}, {0x0600, 0x0605}, {0x061C, 0x061C}, {0x06DD, 0x06DD}, {0x070F, 0x070F},
+	{0x0890, 0x0891}, {0x08E2, 0x08E2}, {0x180E, 0x180E}, {0x200B, 0x200F}, {0x202A, 0x202E}, {0x2060, 0x2064}, {0x2066, 0x206F},
+	{0xFEFF, 0xFEFF}, {0xFFF9, 0xFFFB}, {0x110BD, 0x110BD}, {0x110CD, 0x110CD}, {0x13430, 0x1343F}, {0x1BCA0, 0x1BCA3},
+	{0x1D173, 0x1D17A}, {0xE0001, 0xE0001}, {0xE0020, 0xE007F}}
+
+// stripInvisible 은 board.py strip_invisible 이다: invisibleRanges 의 글자를 지운다. 순수 함수다. 판정에만 쓴다(사유 글은 원래 조각).
+func stripInvisible(s string) string {
+	return strings.Map(func(r rune) rune {
+		for _, rg := range invisibleRanges {
+			if rg[0] <= r && r <= rg[1] {
+				return -1
+			}
+		}
+		return r
+	}, s)
+}
+
+// secretName 은 board.py secret_name(part) 다: 경로 조각 하나가 비밀 꼴 이름인가. 순수 함수다. 원래 꼴과 보이지 않는 글자를 지운 꼴을
+// 둘 다 재고 하나라도 걸리면 비밀 꼴이다 - 지운 꼴은 낱말 사이에 숨긴 글자(s<U+200B>ecret)를, 원래 꼴은 그 글자가 ssh 키 이름의 앞
+// 경계 노릇을 하던 것(x<U+200B>id_rsa)을 잡는다(닫힌 쪽).
 func secretName(part string) bool {
 	p := asciiLower(part)
+	return secretForm(p) || secretForm(stripInvisible(p))
+}
+
+// secretForm 은 ASCII 소문자로 바꾼 조각 하나에 세 규칙(낱말 · 여러 조각 낱말 · 점 조각 토큰)을 잰다.
+func secretForm(p string) bool {
 	for _, w := range secretWords {
 		if strings.Contains(p, w) {
 			return true

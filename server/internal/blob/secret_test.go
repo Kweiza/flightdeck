@@ -20,6 +20,12 @@ func utf16le(s string) string {
 
 const awsValue = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" // 40자 base64 꼴(문서 예시 값)
 
+// awsLongest 는 aws 갈래가 받는 가장 긴 꼴이다(이름 · 닫는 따옴표 · 공백 32 · 구분 · 공백 32 · 여는 따옴표 · 값 = 128 바이트).
+var awsLongest = "aws_secret_access_key\"" + strings.Repeat(" ", 32) + "=" + strings.Repeat(" ", 32) + "\"" + awsValue
+
+// beginLongest 는 BEGIN 갈래가 받는 가장 긴 꼴이다(77 바이트).
+const beginLongest = "-----BEGIN ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ PRIVATE KEY BLOCK-----"
+
 // secretHeads 는 내용 머리 말뭉치다(표 · 대조 시험이 같이 쓴다). want 는 손으로 박은 판정이다.
 var secretHeads = []struct {
 	head string
@@ -40,6 +46,30 @@ var secretHeads = []struct {
 	{"aws_secret_access_key:\"" + awsValue + "\"", true},
 	{"aws_secret_access_key = " + awsValue[:39] + "\n", false}, // 값 꼴이 아니다(39자)
 	{"export AWS_SECRET_ACCESS_KEY=$X  # 이름만", false},          // 변수 이름만
+	// aws: JSON(이름 뒤 닫는 따옴표) · YAML · export · 따옴표 · 대소문자 섞임 · 줄바꿈을 낀 공백
+	{`{"AWS_SECRET_ACCESS_KEY": "` + awsValue + `"}`, true},
+	{"{\n  \"aws_secret_access_key\" : \"" + awsValue + "\"\n}", true},
+	{`{"Aws_Secret_Access_Key":"` + awsValue + `"}`, true},
+	{"{'aws_secret_access_key': '" + awsValue + "'}", true}, // 파이썬 dict 꼴
+	{"default:\n  aws_secret_access_key: " + awsValue + "\n", true},
+	{"aws_secret_access_key: '" + awsValue + "'\n", true},
+	{"export AWS_SECRET_ACCESS_KEY=" + awsValue + "\n", true},
+	{"export aws_SECRET_access_KEY=\"" + awsValue + "\"\n", true},
+	{"aws_secret_access_key\t=\t" + awsValue, true},
+	{"\"aws_secret_access_key\":\r\n" + strings.Repeat(" ", 30) + "\"" + awsValue + "\"", true},
+	{awsLongest, true},
+	{"aws_secret_access_key\"" + strings.Repeat(" ", 33) + "= " + awsValue, false}, // 공백 상한(32)을 넘는다 - 읽는 폭을 묶는 상한
+	{"aws_secret_access_key =" + strings.Repeat(" ", 33) + awsValue, false},
+	// aws 통과: 값 없는 설명 문서
+	{`{"AWS_SECRET_ACCESS_KEY": "<your secret access key>"}`, false},
+	{"AWS_SECRET_ACCESS_KEY: 비밀 접근 키(값은 여기 적지 않는다)\n", false},
+	{"export AWS_SECRET_ACCESS_KEY=\"${AWS_SECRET}\"\n", false},
+	{"| AWS_SECRET_ACCESS_KEY | 40자 비밀 키 |\n", false},
+	{"`AWS_SECRET_ACCESS_KEY`: `" + awsValue + "`", true}, // 마크다운 백틱
+	{"`aws_secret_access_key` = " + awsValue, true},
+	{"`AWS_SECRET_ACCESS_KEY`: 비밀 접근 키\n", false},
+	{"aws_secret_access_key = ``" + awsValue, false}, // 따옴표는 하나만
+	{`{"aws_secret_access_key": "` + awsValue[:39] + `"}`, false},
 	{"-----BEGIN PUBLIC KEY-----\n", false},
 	{"-----BEGIN CERTIFICATE-----\n", false},
 	{"-----BEGIN rsa private key-----\n", false}, // PEM 머리는 대문자뿐
@@ -55,6 +85,10 @@ var secretHeads = []struct {
 	{strings.Repeat("a", 512) + "-----BEGIN PRIVATE KEY-----", false},
 	{strings.Repeat("a", 560) + "-----BEGIN PRIVATE KEY-----", false},                             // 읽는 폭 안이어도 512 뒤 시작
 	{strings.Repeat("\x00", 20) + strings.Repeat("a", 500) + "-----BEGIN PRIVATE KEY-----", true}, // NUL 을 빼면 512 안
+	// 가장 긴 표지(aws 128 · BEGIN 77)가 HeadLen-1 에서 시작해도 끝까지 읽힌다
+	{strings.Repeat("a", 511) + awsLongest, true},
+	{strings.Repeat("a", 511) + beginLongest, true},
+	{utf16le("{\"AWS_SECRET_ACCESS_KEY\": \"" + awsValue + "\"}"), true},
 }
 
 // TestSecretHeadTable 은 손으로 박은 판정을 잰다.
@@ -64,12 +98,13 @@ func TestSecretHeadTable(t *testing.T) {
 			t.Errorf("%q: %v, 기대 %v", c.head, got, c.want)
 		}
 	}
-	if HeadScanLen < HeadLen+77 { // 가장 긴 갈래(BEGIN · 낱말 넷)가 HeadLen-1 에서 시작해도 끝까지 읽힌다
-		t.Fatalf("읽는 폭 %d 이 가장 긴 표지를 못 덮는다", HeadScanLen)
+	for _, m := range []string{awsLongest, beginLongest} { // 가장 긴 갈래가 HeadLen-1 에서 시작해도 끝까지 읽힌다
+		if len(m) > HeadMarkerMax || HeadScanLen < HeadLen-1+len(m) {
+			t.Fatalf("읽는 폭 %d(표지 상한 %d) 이 가장 긴 표지(%d 바이트)를 못 덮는다", HeadScanLen, HeadMarkerMax, len(m))
+		}
 	}
-	long := strings.Repeat("a", 511) + "-----BEGIN ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ PRIVATE KEY BLOCK-----"
-	if !SecretHead([]byte(long)) {
-		t.Fatal("가장 긴 표지가 511 에서 시작하면 잡아야 한다")
+	if len(awsLongest) != 128 || len(beginLongest) != 77 {
+		t.Fatalf("가장 긴 표지 길이: aws %d · BEGIN %d", len(awsLongest), len(beginLongest))
 	}
 }
 
@@ -84,7 +119,6 @@ func TestSecretHeadMatchesBoardPy(t *testing.T) {
 	for _, c := range secretHeads {
 		heads = append(heads, []byte(c.head))
 	}
-	heads = append(heads, []byte(strings.Repeat("a", 511)+"-----BEGIN ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ ABCDEFGHIJ PRIVATE KEY BLOCK-----"))
 	in, _ := json.Marshal(map[string]any{"heads": heads}) // []byte 는 base64 로 간다
 	cmd := exec.Command(py, "-I", "-B", "-c", `
 import base64, json, sys

@@ -73,14 +73,15 @@ list card the first line of the question and a "추천: name" chip.
 - Local paths are served only under the allowed roots (`BOARD_FILE_ROOTS`, default `~/Developments` · `/private/tmp/claude-<uid>`),
   judged by realpath; a symlink that leaves them is 403. Only known text · image · video extensions (`TEXT_TYPES` · `MEDIA_TYPES`).
   Hidden path segments (except `.claude` · `.playwright-mcp`, so `.certs` · `.env` · `.git` · `.ssh` are refused) and
-  secret-looking names (with the segment ASCII-lowercased: (1) key · secret · token · credential · password · passwd · private ·
+  secret-looking names (with the segment ASCII-lowercased, measured both as is and with invisible format characters removed -
+  Unicode Cf such as U+200B · U+00AD, so `s<U+200B>ecret.txt` too: (1) key · secret · token · credential · password · passwd · private ·
   auth · netrc · pgpass · npmrc · pypirc anywhere, false positives accepted; (2) id_rsa · id_dsa · id_ecdsa · id_ed25519 even with
   characters outside a-z0-9 in between, when it starts the segment or follows such a character (so `id_rsa.txt` and `ID-RSA.md` but not
   android-rsa.md), and service account · admin sdk · kube config anywhere with such characters in between; (3) a dot-separated piece other than the first that is env ·
   dotenv · pem · p8 · p12 · pfx · jks · keystore · ppk · kdbx, so `prod.env.json` and `cert.pem.txt` but not env.ts or vite-env.d.ts),
   and secret-looking contents (a private key header starting within the first 512 bytes - `-----BEGIN … PRIVATE KEY-----`, SSH2, PuTTY,
-  age - or `aws_secret_access_key` with a 40-character value, UTF-16 too; the head is measured on the opened handle and the same handle
-  is served) are 403. A Host that is not one of the board's names
+  age - or `aws_secret_access_key` with a 40-character value, in JSON · YAML · export · quoted · backtick forms, any case, UTF-16
+  too; the head is measured on the opened handle and the same handle is served) are 403. A Host that is not one of the board's names
   (127.0.0.1 · localhost · `BOARD_HOSTS`) is 421.
 - Preview iframes: the board runs cross-origin isolated (COOP same-origin, COEP credentialless) so threaded Godot works,
   so a preview server must send `Cross-Origin-Embedder-Policy` and `Cross-Origin-Resource-Policy: cross-origin`.

@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // TestDeniedMatchesBoardPy 는 거절 규칙이 board/board.py 의 file_denied 와 **한 벌**인지 같은 말뭉치로 맞댄다(파이썬이 없으면 실패 -
@@ -42,6 +44,14 @@ func TestDeniedMatchesBoardPy(t *testing.T) {
 		"/tmp/claude-1000/x/make-your-first-card.md", "/tmp/claude-1000/x/5sec-retry.log", "/tmp/claude-1000/x/android-rsa.md",
 		"/tmp/claude-1000/x/internet-rc.md", "/tmp/claude-1000/x/\u0130D_RSA.txt", "/tmp/claude-1000/x/\u212Aey.png",
 		"/tmp/claude-1000/x/a.G\u0130F", "/tmp/claude-1000/x/\u0130.env.json", "/data/keyboard-shots/b.png", "/data/x/b.png",
+		// 보이지 않는 글자를 끼운 낱말 · 토큰 · 여러 조각 낱말(지운 꼴로 잰다), 앞 경계 노릇(원래 꼴로 잰다), 파이썬 3.9 가 Cf 로 모르는
+		// 글자(U+0890 · U+1343F), 태그 글자, 그리고 지워도 낱말이 안 되는 이름
+		"/tmp/claude-1000/x/s\u200becret.txt", "/tmp/claude-1000/x/k\u00adey.png", "/tmp/claude-1000/x/to\u200dken.md",
+		"/tmp/claude-1000/x/pass\ufeffword.txt", "/tmp/claude-1000/x/au\u2060th.json", "/tmp/claude-1000/x/cred\u0890ential.md",
+		"/tmp/claude-1000/x/se\U0001343Fcret.txt", "/tmp/claude-1000/x/pri\U000E0020vate.png", "/tmp/claude-1000/x/cert.pe\u200bm.txt",
+		"/tmp/claude-1000/x/id_r\u200bsa.txt", "/tmp/claude-1000/x/x\u200bid_rsa.txt", "/tmp/claude-1000/s\u200becret/a.png",
+		"/tmp/claude-1000/x/\u200bnotes.md", "/tmp/claude-1000/x/emoji\u200d.png", "/tmp/claude-1000/x/make-your\u00ad-first-card.md",
+		"/tmp/claude-1000/x/android\u200b-rsa.md", "/tmp/claude-1000/x/env\u200b.ts",
 	}
 	in, _ := json.Marshal(map[string]any{"prefixes": prefixes, "paths": corpus})
 	script := `
@@ -67,26 +77,52 @@ print(json.dumps([board.file_denied(p) for p in req["paths"]], ensure_ascii=Fals
 			t.Errorf("%s: Go %q · board.py %q", p, got, want[i])
 		}
 	}
-	// 표도 맞댄다(확장자 허용 목록)
+	// 표도 맞댄다(확장자 허용 목록 · 보이지 않는 글자 목록)
 	tbl := exec.Command(py, "-I", "-B", "-c", `
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import board
-print(json.dumps(sorted(list(board.TEXT_TYPES) + list(board.MEDIA_TYPES))))
+print(json.dumps({"exts": sorted(list(board.TEXT_TYPES) + list(board.MEDIA_TYPES)), "invisible": board.INVISIBLE_RANGES}))
 `, filepath.Join("..", "..", "..", "board"))
 	raw, err := tbl.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var exts []string
-	_ = json.Unmarshal(raw, &exts)
-	if len(exts) != len(knownExt) {
-		t.Fatalf("확장자 표 수가 다르다: Go %d · board.py %d", len(knownExt), len(exts))
+	var tables struct {
+		Exts      []string
+		Invisible [][2]rune
 	}
-	for _, e := range exts {
+	if err := json.Unmarshal(raw, &tables); err != nil {
+		t.Fatalf("파이썬 표를 못 읽었다(%v): %s", err, raw)
+	}
+	if len(tables.Exts) != len(knownExt) {
+		t.Fatalf("확장자 표 수가 다르다: Go %d · board.py %d", len(knownExt), len(tables.Exts))
+	}
+	for _, e := range tables.Exts {
 		if !knownExt[e] {
 			t.Fatalf("board.py 의 %s 가 Go 표에 없다", e)
 		}
+	}
+	if !slices.Equal(tables.Invisible, invisibleRanges) {
+		t.Fatalf("보이지 않는 글자 목록이 다르다: Go %X · board.py %X", invisibleRanges, tables.Invisible)
+	}
+}
+
+// TestInvisibleCoversCf 는 보이지 않는 글자 목록이 이 Go 의 유니코드 Cf(서식) 범주를 다 덮는지 잰다 - Go 가 새 유니코드로 Cf 를 더하면
+// 빨갛다(두 판의 목록을 함께 늘린다). 파이썬 쪽은 test_board.py 가 그 런타임의 unicodedata 로 같은 것을 잰다.
+func TestInvisibleCoversCf(t *testing.T) {
+	n := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		n++
+		if stripInvisible(string(r)) != "" {
+			t.Errorf("U+%04X 는 Cf 인데 목록에 없다(유니코드 %s)", r, unicode.Version)
+		}
+	}
+	if n == 0 {
+		t.Fatal("Cf 글자를 하나도 못 셌다")
 	}
 }
 
@@ -142,6 +178,24 @@ func TestDeniedTable(t *testing.T) {
 		{"/tmp/claude-1000/x/\u212Aey.png", ""},
 		{"/tmp/claude-1000/x/\u0130D_RSA.txt", ""},
 		{"/tmp/claude-1000/x/a.G\u0130F", "보여 줄 수 있는 확장자가 아님: .g\u0130f"},
+		// 보이지 않는 글자(Cf): 지운 꼴에서 낱말 · 토큰 · 여러 조각 낱말을 잰다, 사유 글은 원래 조각
+		{"/tmp/claude-1000/x/s\u200becret.txt", "비밀 꼴 이름: s\u200becret.txt"},       // 폭 없는 공백
+		{"/tmp/claude-1000/x/k\u00adey.png", "비밀 꼴 이름: k\u00adey.png"},             // 소프트 하이픈
+		{"/tmp/claude-1000/x/to\u200dken.md", "비밀 꼴 이름: to\u200dken.md"},           // 폭 없는 이음
+		{"/tmp/claude-1000/x/pass\ufeffword.txt", "비밀 꼴 이름: pass\ufeffword.txt"},   // BOM
+		{"/tmp/claude-1000/x/au\u2060th.json", "비밀 꼴 이름: au\u2060th.json"},         // 낱말 이음
+		{"/tmp/claude-1000/x/cred\u0890ential.md", "비밀 꼴 이름: cred\u0890ential.md"}, // 유니코드 14 Cf(파이썬 3.9 는 모른다)
+		{"/tmp/claude-1000/x/se\U0001343Fcret.txt", "비밀 꼴 이름: se\U0001343Fcret.txt"},
+		{"/tmp/claude-1000/x/pri\U000E0020vate.png", "비밀 꼴 이름: pri\U000E0020vate.png"}, // 태그 글자
+		{"/tmp/claude-1000/x/cert.pe\u200bm.txt", "비밀 꼴 이름: cert.pe\u200bm.txt"},       // 토큰
+		{"/tmp/claude-1000/x/id_r\u200bsa.txt", "비밀 꼴 이름: id_r\u200bsa.txt"},           // 여러 조각 낱말
+		{"/tmp/claude-1000/x/x\u200bid_rsa.txt", "비밀 꼴 이름: x\u200bid_rsa.txt"},         // 원래 꼴: 그 글자가 앞 경계
+		{"/tmp/claude-1000/s\u200becret/a.png", "비밀 꼴 이름: s\u200becret"},               // 디렉터리 조각
+		{"/tmp/claude-1000/x/\u200bnotes.md", ""},                                      // 지워도 낱말이 안 된다
+		{"/tmp/claude-1000/x/emoji\u200d.png", ""},
+		{"/tmp/claude-1000/x/make-your\u00ad-first-card.md", ""},
+		{"/tmp/claude-1000/x/android\u200b-rsa.md", ""},
+		{"/tmp/claude-1000/x/env\u200b.ts", ""}, // 토큰 자리 규칙(첫 조각 아님)은 그대로
 	}
 	for _, c := range cases {
 		if got := Denied(c.path, prefixes); got != c.want {
