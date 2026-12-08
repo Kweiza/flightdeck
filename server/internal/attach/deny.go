@@ -4,57 +4,57 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-
-	"github.com/kweiza/flightdeck/internal/blob"
 )
 
-// 거절 규칙은 board/board.py 의 file_denied · secret_head 를 옮긴 **한 벌**이다(표와 판정 순서가 같다). 대조 시험(deny_py_test.go)이 그 파이썬 함수를
-// 같은 말뭉치에 돌려 판정 글을 맞댄다 - 한쪽을 고치면 다른 쪽도 고친다.
+// 거절 규칙은 board/board.py 의 file_denied 를 옮긴 **한 벌**이다(표와 판정 순서가 같다). 대조 시험(deny_py_test.go)이 그 파이썬 함수를
+// 같은 말뭉치에 돌려 판정 글을 맞댄다 - 한쪽을 고치면 다른 쪽도 고친다. 내용 머리 판정은 blob.SecretHead 다.
 
-// secretWords 는 board.py SECRET_WORDS 다: 조각을 소문자로 바꿔 a-z0-9 만 남긴 꼴 안 어디든(오탐은 감수). 대소문자 · _ · - · 점 ·
-// 보이지 않는 글자로 이름을 비틀어도(ID-RSA.txt · id_rsa.txt · id.rsa.png) 같은 낱말로 잡힌다.
+// secretWords 는 board.py SECRET_WORDS 다: ASCII 소문자로 바꾼 조각 안 어디든 부분 문자열(serviceAccountKey 도 - 오탐은 감수).
 var secretWords = []string{"key", "secret", "token", "credential", "password", "passwd", "private", "auth",
-	"idrsa", "iddsa", "idecdsa", "ided25519",
-	"netrc", "pgpass", "npmrc", "pypirc", "kubeconfig", "serviceaccount", "adminsdk"}
+	"netrc", "pgpass", "npmrc", "pypirc"}
 
-// secretTokens 는 board.py SECRET_TOKENS 다: a-z0-9 아닌 글자로 자른 낱말 하나로 선 것만(prod.env.txt · cert.pem.png 는 거절, environment 는
-// 통과).
+// secretJoined 는 board.py SECRET_JOINED 다: 여러 조각 낱말은 조각 사이 a-z0-9 아닌 글자(_ · - · 점 · 보이지 않는 글자)를 건너뛰어 잰다
+// (id_rsa.txt · ID-RSA.md · id.ed25519.png). ssh 키 이름은 앞이 처음이거나 a-z0-9 아닌 글자일 때만(android-rsa.md 는 통과).
+var secretJoined = regexp.MustCompile(`(?:^|[^a-z0-9])id[^a-z0-9]*(?:rsa|dsa|ecdsa|ed25519)|service[^a-z0-9]*account|admin[^a-z0-9]*sdk` +
+	`|kube[^a-z0-9]*config`)
+
+// secretTokens 는 board.py SECRET_TOKENS 다: 점으로 자른 조각 가운데 **첫 조각이 아닌** 것이 이것과 같을 때만(prod.env.json ·
+// cert.pem.txt · a.p12.png 는 거절, env.ts · vite-env.d.ts · live-p8.sh 는 통과). 이름이 점으로 시작하면(.env) 숨김이 먼저 막는다.
 var secretTokens = map[string]bool{"env": true, "dotenv": true, "pem": true, "p8": true, "p12": true, "pfx": true, "jks": true,
 	"keystore": true, "ppk": true, "kdbx": true}
 
 // dotAllowed 는 board.py DOT_ALLOWED 다(작업자 워크트리 · 스크린숏이 사는 숨김 조각).
 var dotAllowed = map[string]bool{".claude": true, ".playwright-mcp": true}
 
-// nonAlnum 은 a-z0-9 아닌 글자다(board.py 의 [^a-z0-9] - 소문자로 바꾼 뒤에 쓴다).
-var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
+// asciiLower 는 board.py ascii_lower 다: A-Z 만 소문자로(İ · K(켈빈) 같은 비ASCII 는 그대로 - 두 언어의 유니코드 소문자 규칙 차이를 없앤다).
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
 
 // secretName 은 board.py secret_name(part) 다: 경로 조각 하나가 비밀 꼴 이름인가. 순수 함수다.
 func secretName(part string) bool {
-	p := strings.ToLower(part)
-	squash := nonAlnum.ReplaceAllString(p, "")
+	p := asciiLower(part)
 	for _, w := range secretWords {
-		if strings.Contains(squash, w) {
+		if strings.Contains(p, w) {
 			return true
 		}
 	}
-	for _, t := range nonAlnum.Split(p, -1) {
+	if secretJoined.MatchString(p) {
+		return true
+	}
+	segs := strings.Split(p, ".")
+	for _, t := range segs[1:] {
 		if secretTokens[t] {
 			return true
 		}
 	}
 	return false
-}
-
-// secretHead 는 board.py SECRET_HEAD 다(같은 식 - 대조 시험이 맞댄다).
-var secretHead = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-[0-9]+:|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]`)
-
-// SecretHead 는 board.py secret_head(head) 다: 내용 앞 바이트(많아야 blob.SniffLen)가 개인 키 · 자격 꼴인가. 이름을 바꿔 붙인 키
-// 파일을 잡는다. 순수 함수다.
-func SecretHead(head []byte) bool {
-	if len(head) > blob.SniffLen {
-		head = head[:blob.SniffLen]
-	}
-	return secretHead.Match(head)
 }
 
 // TextTypes · MediaTypes 는 board.py TEXT_TYPES · MEDIA_TYPES 의 확장자다(값 형식은 보드 몫이라 여기서는 이름만 쓴다).
@@ -98,24 +98,36 @@ func SortPrefixes(ps []string) []string {
 	return out
 }
 
-// Denied 는 board.py file_denied(path) 다: 거절이면 사유 글, 통과면 빈 글. 순수 함수다. prefixes 는 board.py ROOT_PREFIXES 처럼 길이
-// 내림차순인 뿌리 꼴들이다(SortPrefixes) - 뿌리 자체의 조각(우리가 정한 값)은 안 보고 그 아래 조각만 본다.
+// Denied 는 board.py file_denied(path) 다: 거절이면 사유 글, 통과면 빈 글. 순수 함수다. prefixes 는 뿌리 꼴들이다 - 뿌리 자체의
+// 조각(우리가 정한 값)은 안 보고 그 아래 조각만 본다. 겹친 뿌리면 맞은 뿌리**마다** 따로 재고 하나라도 거절이면 거절이다(위 뿌리 기준도 -
+// 맞은 뿌리가 없으면 전체 경로로 잰다, 닫힌 쪽). 사유는 prefixes 순서로 처음 거절한 것이다.
 func Denied(path string, prefixes []string) string {
-	ext := strings.ToLower(pyExt(path))
+	ext := asciiLower(pyExt(path))
 	if !knownExt[ext] {
 		if ext == "" {
 			return "보여 줄 수 있는 확장자가 아님: (없음)"
 		}
 		return "보여 줄 수 있는 확장자가 아님: " + ext
 	}
+	matched := false
 	for _, root := range prefixes {
 		if strings.HasPrefix(path, root+"/") {
-			path = path[len(root):]
-			break
+			matched = true
+			if why := deniedParts(path[len(root):]); why != "" {
+				return why
+			}
 		}
 	}
-	for _, part := range strings.Split(path, "/") {
-		p := strings.ToLower(part)
+	if matched {
+		return ""
+	}
+	return deniedParts(path)
+}
+
+// deniedParts 는 뿌리를 뗀 나머지 조각들의 숨김 · 비밀 꼴 판정이다(board.py denied_parts).
+func deniedParts(rest string) string {
+	for _, part := range strings.Split(rest, "/") {
+		p := asciiLower(part)
 		if p == "" {
 			continue
 		}

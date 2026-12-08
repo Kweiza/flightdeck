@@ -537,6 +537,8 @@ func TestSecretFilesRefusedOnEveryEntry(t *testing.T) {
 		{".env 계열", r.write(filepath.Join(r.root, "prod.env.json"), []byte("{}\n")), ReasonSecret},
 		{"키 확장자 낱말", r.write(filepath.Join(r.root, "cert.pem.txt"), []byte("plain words\n")), ReasonSecret},
 		{"이름을 바꾼 키", r.write(filepath.Join(r.root, "notes.txt"), key), ReasonSecretContent},
+		{"UTF-16 키", r.write(filepath.Join(r.root, "wide.txt"), utf16Bytes(string(key))), ReasonSecretContent},
+		{"512 경계에 걸친 키", r.write(filepath.Join(r.root, "straddle.txt"), append(bytes.Repeat([]byte("a"), 500), key...)), ReasonSecretContent},
 	}
 	entries := map[string]func(path string) Entry{
 		"Body": func(p string) Entry { _, ents := r.run("파일: " + p); return ents[0] },
@@ -569,4 +571,46 @@ func TestSecretFilesRefusedOnEveryEntry(t *testing.T) {
 	if _, ents := r.run("파일: " + plain); ents[0].Outcome == Failed {
 		t.Fatalf("평범한 글이 거절됐다: %+v", ents[0])
 	}
+}
+
+// shortReader 는 앞 n 바이트만 내고 오류를 내는 ReaderAt 이다(사본을 다 못 읽은 꼴).
+type shortReader struct {
+	b   []byte
+	n   int
+	err error
+}
+
+func (s shortReader) ReadAt(p []byte, off int64) (int, error) {
+	k := copy(p, s.b[off:min(int64(len(s.b)), int64(s.n))])
+	if k < len(p) {
+		return k, s.err
+	}
+	return k, nil
+}
+
+// TestReadHeadRefusesShortRead 는 사본 머리를 다 못 읽으면(짧은 읽기 · 읽기 오류) 판정하지 않고 거절하는지 잰다 - 버린 오류가 앞 몇 바이트만
+// 보고 키 머리를 놓치는 꼴.
+func TestReadHeadRefusesShortRead(t *testing.T) {
+	data := bytes.Repeat([]byte("a"), 1000)
+	if h, ok := readHead(shortReader{b: data, n: 1000}, 1000); !ok || len(h) != blob.HeadScanLen {
+		t.Fatalf("다 읽힌 머리: ok=%v len=%d", ok, len(h))
+	}
+	if h, ok := readHead(shortReader{b: data[:10], n: 10, err: io.EOF}, 10); !ok || len(h) != 10 {
+		t.Fatalf("작은 파일은 크기만큼: ok=%v len=%d", ok, len(h))
+	}
+	if _, ok := readHead(shortReader{b: data, n: 100, err: io.EOF}, 1000); ok {
+		t.Fatal("크기보다 짧게 끝난 사본을 받아들였다")
+	}
+	if _, ok := readHead(shortReader{b: data, n: 0, err: io.ErrUnexpectedEOF}, 1000); ok {
+		t.Fatal("읽기 오류(0 바이트)를 버렸다")
+	}
+}
+
+// utf16Bytes 는 s(ASCII) 를 BOM 붙은 UTF-16 LE 바이트로 바꾼다.
+func utf16Bytes(s string) []byte {
+	out := []byte{0xff, 0xfe}
+	for _, c := range []byte(s) {
+		out = append(out, c, 0)
+	}
+	return out
 }

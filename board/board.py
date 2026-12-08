@@ -23,6 +23,7 @@ import json
 import mimetypes
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -743,38 +744,50 @@ def check_bind(addr):
 
 
 SECRET_WORDS = ("key", "secret", "token", "credential", "password", "passwd", "private", "auth",  # 조각 안 어디든(serviceAccountKey 도), 오탐은 감수
-                "idrsa", "iddsa", "idecdsa", "ided25519",  # ssh 개인 키(id_rsa.txt · ID-RSA · id_ed25519_work 도)
-                "netrc", "pgpass", "npmrc", "pypirc", "kubeconfig", "serviceaccount", "adminsdk")  # 자격 파일류
-SECRET_TOKENS = {"env", "dotenv", "pem", "p8", "p12", "pfx", "jks", "keystore", "ppk", "kdbx"}  # 낱말 하나로 선 것(prod.env.txt · cert.pem.png)
+                "netrc", "pgpass", "npmrc", "pypirc")  # 자격 파일류
+# 여러 조각 낱말은 조각 사이 a-z0-9 아닌 글자를 건너뛴다(id_rsa.txt · ID-RSA.md). ssh 키 이름은 앞이 처음이거나 a-z0-9 아닌 글자일 때만(android-rsa.md 통과).
+SECRET_JOINED = re.compile(r"(?:^|[^a-z0-9])id[^a-z0-9]*(?:rsa|dsa|ecdsa|ed25519)|service[^a-z0-9]*account|admin[^a-z0-9]*sdk"
+                           r"|kube[^a-z0-9]*config")
+# 점으로 자른 조각 가운데 첫 조각이 아닌 것이 이것이면(prod.env.json · cert.pem.txt), env.ts · vite-env.d.ts 는 통과
+SECRET_TOKENS = {"env", "dotenv", "pem", "p8", "p12", "pfx", "jks", "keystore", "ppk", "kdbx"}
 DOT_ALLOWED = {".claude", ".playwright-mcp"}  # 작업자 워크트리 · 스크린숏이 사는 곳
-SECRET_HEAD = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-[0-9]+:|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]")
-SNIFF_LEN = 512  # 내용 머리로 재는 앞 바이트 수(fd 첨부의 blob.SniffLen 과 같다)
+# 내용 머리 비밀 꼴(fd 첨부 blob.SecretHead 와 한 벌 - 대조 시험이 맞댄다). 표지는 앞 HEAD_LEN 안에서 시작하고, 읽는 폭은 가장 긴 표지까지.
+SECRET_HEAD = re.compile(rb"-----BEGIN (?:[A-Z0-9]{1,10} ){0,4}PRIVATE KEY(?: BLOCK)?-----"
+                         rb"|---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----"
+                         rb"|PuTTY-User-Key-File-[0-9]{1,3}:"
+                         rb"|AGE-SECRET-KEY-1[0-9A-Z]{58}"
+                         rb"|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy][ \t]{0,4}[=:][ \t]{0,4}[\"']?[A-Za-z0-9/+]{40}")
+HEAD_LEN = 512
+HEAD_SCAN_LEN = HEAD_LEN + 128
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def ascii_lower(s):
+    """A-Z 만 소문자로(İ 같은 비ASCII 는 그대로 - fd 첨부의 Go 판과 같은 결과를 내려고)."""
+    return s.translate(_ASCII_LOWER)
 
 
 def secret_name(part):
-    """경로 조각 하나가 비밀 꼴 이름인가. 낱말은 a-z0-9 만 남긴 꼴에서 찾고(대소문자 · _ · - · 점 · 보이지 않는 글자로 못 비켜 간다),
-    토큰은 a-z0-9 아닌 글자로 자른 낱말 하나로 선 것만 본다(environment 는 통과, prod.env.txt 는 거절)."""
-    p = part.lower()
-    squash = re.sub(r"[^a-z0-9]", "", p)
-    return any(w in squash for w in SECRET_WORDS) or any(t in SECRET_TOKENS for t in re.split(r"[^a-z0-9]+", p))
+    """경로 조각 하나가 비밀 꼴 이름인가(fd 첨부 secretName 과 한 벌)."""
+    p = ascii_lower(part)
+    return (any(w in p for w in SECRET_WORDS) or SECRET_JOINED.search(p) is not None
+            or any(t in SECRET_TOKENS for t in p.split(".")[1:]))
 
 
 def secret_head(head):
-    """내용 앞 바이트(많아야 SNIFF_LEN)가 개인 키 · 자격 꼴인가. 이름을 바꿔 붙인 키 파일을 잡는다."""
-    return SECRET_HEAD.search(head[:SNIFF_LEN]) is not None
+    """내용 앞 바이트가 개인 키 · 비밀 값 꼴인가(fd 첨부 blob.SecretHead 와 한 벌). 앞 HEAD_SCAN_LEN 만 보고 표지는 HEAD_LEN 안에서
+    시작해야 한다. UTF-16 꼴(글자마다 NUL)은 NUL 을 뺀 머리로 한 번 더 잰다."""
+    head = head[:HEAD_SCAN_LEN]
+    for b in (head, head.replace(b"\0", b"")):
+        m = SECRET_HEAD.search(b)
+        if m and m.start() < HEAD_LEN:
+            return True
+    return False
 
 
-def file_denied(path):
-    """허용 목록: 아는 글 · 그림 · 영상 확장자만, 숨김 조각(.git · .certs · .env · .ssh 등) 금지, 비밀 꼴 이름 금지."""
-    ext = os.path.splitext(path)[1].lower()
-    if ext not in TEXT_TYPES and ext not in MEDIA_TYPES:
-        return "보여 줄 수 있는 확장자가 아님: %s" % (ext or "(없음)")
-    for root in ROOT_PREFIXES:  # 뿌리 자체(/private/tmp/… 의 private 등)는 우리가 정한 값이라 그 아래 조각만 본다
-        if path.startswith(root + os.sep):
-            path = path[len(root):]
-            break
-    for part in path.split(os.sep):
-        p = part.lower()
+def denied_parts(rest):
+    for part in rest.split(os.sep):
+        p = ascii_lower(part)
         if not p:
             continue
         if p.startswith(".") and p not in DOT_ALLOWED:
@@ -784,31 +797,70 @@ def file_denied(path):
     return ""
 
 
-def file_policy(raw):
-    """(실제 경로, '') 또는 (None, 까닭). 허용 뿌리 판정은 realpath 로(기호 링크 탈출 금지)."""
+def file_denied(path):
+    """허용 목록: 아는 글 · 그림 · 영상 확장자만, 숨김 조각(.git · .certs · .env · .ssh 등) 금지, 비밀 꼴 이름 금지.
+    뿌리 자체(/private/tmp/… 의 private 등)는 우리가 정한 값이라 그 아래 조각만 보고, 겹친 뿌리면 맞은 뿌리마다 따로 잰다(fd 첨부 Denied 와 같게)."""
+    ext = ascii_lower(os.path.splitext(path)[1])
+    if ext not in TEXT_TYPES and ext not in MEDIA_TYPES:
+        return "보여 줄 수 있는 확장자가 아님: %s" % (ext or "(없음)")
+    matched = False
+    for root in ROOT_PREFIXES:
+        if path.startswith(root + os.sep):
+            matched = True
+            why = denied_parts(path[len(root):])
+            if why:
+                return why
+    return "" if matched else denied_parts(path)
+
+
+def file_open(raw):
+    """(실제 경로, 연 파일, '') 또는 (None, None, 까닭). 허용 뿌리 판정은 realpath 로(기호 링크 탈출 금지). 파일은 한 번만 열고
+    (끝 마디 기호 링크 · FIFO 에 안 막히게 O_NOFOLLOW · O_NONBLOCK) 그 핸들로 일반 파일인지 · 내용 머리를 잰다 - 부르는 쪽은 같은
+    핸들로 본문을 낸다(머리를 잰 뒤 경로를 바꿔치기해도 다른 파일이 안 나간다)."""
     if not raw:
-        return None, "path 가 없음"
+        return None, None, "path 가 없음"
     p = os.path.expanduser(raw)
     if not os.path.isabs(p):
-        return None, "절대 경로만"
+        return None, None, "절대 경로만"
     norm = os.path.normpath(p)
     real = os.path.realpath(norm)
     for candidate in (norm, real):
         why = file_denied(candidate)
         if why:
-            return None, why
+            return None, None, why
     if not any(real == r or real.startswith(r + os.sep) for r in FILE_ROOTS):
-        return None, "허용 뿌리(%s) 밖" % ", ".join(FILE_ROOTS)
-    if not os.path.isfile(real):
-        return None, "파일이 없음"
+        return None, None, "허용 뿌리(%s) 밖" % ", ".join(FILE_ROOTS)
     try:
-        with open(real, "rb") as f:
-            head = f.read(SNIFF_LEN)
+        fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return None, None, "파일이 없음"
     except OSError:
-        return None, "읽을 수 없음"
+        return None, None, "읽을 수 없음"
+    f = os.fdopen(fd, "rb")
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            f.close()
+            return None, None, "파일이 없음"
+        want = min(os.fstat(fd).st_size, HEAD_SCAN_LEN)
+        head = os.pread(fd, want, 0)
+        if len(head) != want:
+            f.close()
+            return None, None, "읽을 수 없음"
+    except OSError:
+        f.close()
+        return None, None, "읽을 수 없음"
     if secret_head(head):
-        return None, "비밀 꼴 내용"
-    return real, ""
+        f.close()
+        return None, None, "비밀 꼴 내용"
+    return real, f, ""
+
+
+def file_policy(raw):
+    """(실제 경로, '') 또는 (None, 까닭) - file_open 의 판정만(핸들은 닫는다)."""
+    real, f, why = file_open(raw)
+    if f:
+        f.close()
+    return real, why
 
 
 TEXT_TYPES = {".md": "text/markdown", ".markdown": "text/markdown", ".log": "text/plain", ".txt": "text/plain",
@@ -847,16 +899,15 @@ def parse_range(header, size):
     return start, end
 
 
-def tail_bytes(path, lines):
-    """파일 끝 lines 줄(바이트). 큰 로그도 끝에서부터만 읽는다."""
-    with open(path, "rb") as f:
-        f.seek(0, os.SEEK_END)
-        pos, buf = f.tell(), b""
-        while pos > 0 and buf.count(b"\n") <= lines:
-            step = min(CHUNK, pos)
-            pos -= step
-            f.seek(pos)
-            buf = f.read(step) + buf
+def tail_bytes(f, lines):
+    """연 파일 f 의 끝 lines 줄(바이트). 큰 로그도 끝에서부터만 읽는다."""
+    f.seek(0, os.SEEK_END)
+    pos, buf = f.tell(), b""
+    while pos > 0 and buf.count(b"\n") <= lines:
+        step = min(CHUNK, pos)
+        pos -= step
+        f.seek(pos)
+        buf = f.read(step) + buf
     return b"\n".join(buf.split(b"\n")[-(lines + 1):])
 
 
@@ -1591,15 +1642,19 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(404, err("not_found", path))
 
     def serve_file(self, q, head=False):
-        real, why = file_policy(q.get("path", ""))
-        if not real:
+        real, f, why = file_open(q.get("path", ""))
+        if not f:
             code = 404 if why == "파일이 없음" else (400 if why in ("path 가 없음", "절대 경로만") else 403)
             return self.send(code, err("file_refused", why))
+        with f:  # 판정한 그 핸들로만 낸다(경로를 다시 열지 않는다)
+            self.send_open_file(f, real, q, head)
+
+    def send_open_file(self, f, real, q, head):
         ctype = content_type_of(real)
         if q.get("tail"):
-            data = tail_bytes(real, max(1, min(int(q["tail"]), 5000)))
+            data = tail_bytes(f, max(1, min(int(q["tail"]), 5000)))
             return self.send(200, b"" if head else data, ctype)
-        size = os.path.getsize(real)
+        size = os.fstat(f.fileno()).st_size
         rng = parse_range(self.headers.get("Range"), size)
         if rng == "bad":
             self.send_response(416)
@@ -1623,18 +1678,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if head:
             return
-        with open(real, "rb") as f:
-            f.seek(start)
-            left = length
-            try:
-                while left > 0:
-                    chunk = f.read(min(CHUNK, left))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    left -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # 영상 탐색 중 브라우저가 끊는 것은 정상
+        f.seek(start)
+        left = length
+        try:
+            while left > 0:
+                chunk = f.read(min(CHUNK, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # 영상 탐색 중 브라우저가 끊는 것은 정상
 
     def do_POST(self):
         path, q = self.query()

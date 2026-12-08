@@ -29,6 +29,14 @@ func TestFinalVerdictMatchesBoardPyFilePolicy(t *testing.T) {
 	}
 	// 이름은 평범한데 내용 머리가 개인 키인 파일(board.py file_policy 도 머리를 읽는다)
 	keyed := r.write(filepath.Join(r.root, "x", "renamed.md"), []byte("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n"))
+	// UTF-16(글자마다 NUL) 키, 512 경계에 걸친 키(512 안에서 시작), 512 뒤에서 시작하는 키(통과)
+	u16 := []byte{0xff, 0xfe}
+	for _, c := range []byte("-----BEGIN OPENSSH PRIVATE KEY-----\n") {
+		u16 = append(u16, c, 0)
+	}
+	wide := r.write(filepath.Join(r.root, "x", "wide.txt"), u16)
+	straddle := r.write(filepath.Join(r.root, "x", "straddle.txt"), []byte(strings.Repeat("a", 500)+"-----BEGIN PRIVATE KEY-----\n"))
+	late := r.write(filepath.Join(r.root, "x", "late.txt"), []byte(strings.Repeat("a", 512)+"-----BEGIN PRIVATE KEY-----\n"))
 	// 중간 마디 링크: vis → .cache(적힌 경로는 숨김 아님 · 실경로는 숨김), up → 뿌리 밖
 	if err := os.Symlink(filepath.Join(r.root, ".cache"), filepath.Join(r.root, "vis")); err != nil {
 		t.Fatal(err)
@@ -42,7 +50,7 @@ func TestFinalVerdictMatchesBoardPyFilePolicy(t *testing.T) {
 		paths = append(paths, filepath.Join(r.root, f))
 	}
 	paths = append(paths, filepath.Join(r.root, "vis", "in.png"), filepath.Join(r.root, "up", "o.png"), filepath.Join(r.outside, "o.png"),
-		filepath.Join(r.root, "x", "..", "a.png"), keyed)
+		filepath.Join(r.root, "x", "..", "a.png"), keyed, wide, straddle, late)
 	in, _ := json.Marshal(map[string]any{"root": r.root, "paths": paths})
 	script := `
 import json, sys

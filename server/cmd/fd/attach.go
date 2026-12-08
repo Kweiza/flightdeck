@@ -733,7 +733,7 @@ func (r *AttachReport) Tail(local bool) string {
 		head += " (같은 요청의 첫 결과를 그대로 보냈다 - 다시 올리지 않았다)"
 	}
 	lines := []string{head}
-	retry, fix := false, false
+	retry, fix, secretBody := false, false, false
 	for _, e := range r.Entries {
 		switch e.Outcome {
 		case attach.Uploaded, attach.Present:
@@ -742,6 +742,10 @@ func (r *AttachReport) Tail(local bool) string {
 		}
 		lines = append(lines, "  "+e.Name+": 못 올림 - "+e.Reason)
 		if e.Local == "" {
+			continue
+		}
+		if e.Reason == attach.ReasonSecretContent {
+			secretBody = true // 옮겨도 같은 내용이라 「옮겨 올려라」가 길이 아니다
 			continue
 		}
 		if !retryable(e.Reason) {
@@ -762,6 +766,9 @@ func (r *AttachReport) Tail(local bool) string {
 	if fix {
 		lines = append(lines, "  고칠 길: 허용 폴더 밖이면 그 폴더를 fd attach --allow <폴더> 로 허가하고, 숨김 · 비밀 꼴 이름 · 확장자 · 링크 · "+
 			"다른 세션 파일이면 이 세션 스크래치나 허가한 폴더에 일반 파일로 옮긴 뒤 fd attach 로 올려라")
+	}
+	if secretBody {
+		lines = append(lines, "  비밀 꼴 내용: 파일 앞부분이 개인 키 · 비밀 값 꼴이라 어디로 옮겨도 못 올린다 - 그 값을 뺀 사본만 올려라")
 	}
 	if failed > 0 && r.ScopeWhy != "" {
 		lines = append(lines, "  (세션 스크래치 허용 없음: "+clip(r.ScopeWhy, 160)+")")

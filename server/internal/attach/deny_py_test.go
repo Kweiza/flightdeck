@@ -16,7 +16,7 @@ func TestDeniedMatchesBoardPy(t *testing.T) {
 	if err != nil {
 		t.Fatal("python3 가 없다 - 거절 규칙 대조를 못 한다")
 	}
-	prefixes := SortPrefixes([]string{"/private/tmp/claude-1000", "/tmp/claude-1000", "/data/keyboard-shots"})
+	prefixes := SortPrefixes([]string{"/private/tmp/claude-1000", "/tmp/claude-1000", "/data/keyboard-shots", "/data"}) // /data 는 겹친 위 뿌리
 	corpus := []string{
 		"/tmp/claude-1000/slug/cc/a.png", "/tmp/claude-1000/slug/cc/.hidden/a.png", "/tmp/claude-1000/.claude/a.png",
 		"/tmp/claude-1000/x/.playwright-mcp/s.png", "/tmp/claude-1000/x/API_Key.png", "/tmp/claude-1000/x/my.Token.md",
@@ -37,6 +37,11 @@ func TestDeniedMatchesBoardPy(t *testing.T) {
 		"/tmp/claude-1000/x/pypirc.toml", "/tmp/claude-1000/x/kubeconfig.yaml", "/tmp/claude-1000/x/service-account.json",
 		"/tmp/claude-1000/x/firebase-adminsdk-x1.json", "/tmp/claude-1000/x/pemmican.png", "/tmp/claude-1000/x/idea.md",
 		"/tmp/claude-1000/x/rsa-notes.md", "/tmp/claude-1000/x/p12x.png",
+		// 오탐이던 이름(통과해야 한다) · 비ASCII 대소문자(ASCII 만 소문자) · 겹친 뿌리
+		"/tmp/claude-1000/x/env.ts", "/tmp/claude-1000/x/vite-env.d.ts", "/tmp/claude-1000/x/P12-싱크.md", "/tmp/claude-1000/x/live-p8.sh",
+		"/tmp/claude-1000/x/make-your-first-card.md", "/tmp/claude-1000/x/5sec-retry.log", "/tmp/claude-1000/x/android-rsa.md",
+		"/tmp/claude-1000/x/internet-rc.md", "/tmp/claude-1000/x/\u0130D_RSA.txt", "/tmp/claude-1000/x/\u212Aey.png",
+		"/tmp/claude-1000/x/a.G\u0130F", "/tmp/claude-1000/x/\u0130.env.json", "/data/keyboard-shots/b.png", "/data/x/b.png",
 	}
 	in, _ := json.Marshal(map[string]any{"prefixes": prefixes, "paths": corpus})
 	script := `
@@ -86,7 +91,7 @@ print(json.dumps(sorted(list(board.TEXT_TYPES) + list(board.MEDIA_TYPES))))
 }
 
 // TestDeniedTable 은 거절 규칙의 갈래마다 기대 판정을 손으로 박는다 - 대조 시험은 두 판이 **같이** 틀리면 못 잡는다. 줄마다 한 갈래(낱말 ·
-// 낱말 정규화 · 토큰 · 숨김 · 통과)만 걸리게 골랐다.
+// 여러 조각 낱말 · 토큰 · 숨김 · 통과 · ASCII 소문자 · 겹친 뿌리)만 걸리게 골랐다.
 func TestDeniedTable(t *testing.T) {
 	prefixes := SortPrefixes([]string{"/tmp/claude-1000"})
 	cases := []struct{ path, want string }{
@@ -98,12 +103,16 @@ func TestDeniedTable(t *testing.T) {
 		{"/tmp/claude-1000/x/id_ed25519_work.txt", "비밀 꼴 이름: id_ed25519_work.txt"},
 		{"/tmp/claude-1000/x/id_ecdsa.png", "비밀 꼴 이름: id_ecdsa.png"},
 		{"/tmp/claude-1000/x/id_dsa.png", "비밀 꼴 이름: id_dsa.png"},
-		{"/tmp/claude-1000/x/prod.env.json", "비밀 꼴 이름: prod.env.json"}, // 토큰 env
-		{"/tmp/claude-1000/x/dotenv.txt", "비밀 꼴 이름: dotenv.txt"},
-		{"/tmp/claude-1000/x/environment.md", ""}, // 낱말 안의 env 는 통과
-		{"/tmp/claude-1000/x/.env.txt", "숨김 경로 조각: .env.txt"},
-		{"/tmp/claude-1000/x/cert.pem.txt", "비밀 꼴 이름: cert.pem.txt"}, // 토큰 pem(끝이 아니어도)
-		{"/tmp/claude-1000/x/pemmican.png", ""},
+		{"/tmp/claude-1000/x/service-account.json", "비밀 꼴 이름: service-account.json"},
+		{"/tmp/claude-1000/x/firebase-adminsdk-1.json", "비밀 꼴 이름: firebase-adminsdk-1.json"},
+		{"/tmp/claude-1000/x/kube_config.yaml", "비밀 꼴 이름: kube_config.yaml"},
+		{"/tmp/claude-1000/x/netrc.txt", "비밀 꼴 이름: netrc.txt"},
+		{"/tmp/claude-1000/x/pgpass.txt", "비밀 꼴 이름: pgpass.txt"},
+		{"/tmp/claude-1000/x/npmrc.txt", "비밀 꼴 이름: npmrc.txt"},
+		{"/tmp/claude-1000/x/pypirc.toml", "비밀 꼴 이름: pypirc.toml"},
+		{"/tmp/claude-1000/x/api_token.png", "비밀 꼴 이름: api_token.png"}, // 옛 낱말
+		{"/tmp/claude-1000/x/prod.env.json", "비밀 꼴 이름: prod.env.json"}, // 토큰 env(첫 조각 아님)
+		{"/tmp/claude-1000/x/cert.pem.txt", "비밀 꼴 이름: cert.pem.txt"},   // 토큰 pem
 		{"/tmp/claude-1000/x/a.p8.png", "비밀 꼴 이름: a.p8.png"},
 		{"/tmp/claude-1000/x/a.p12.png", "비밀 꼴 이름: a.p12.png"},
 		{"/tmp/claude-1000/x/a.pfx.png", "비밀 꼴 이름: a.pfx.png"},
@@ -111,86 +120,43 @@ func TestDeniedTable(t *testing.T) {
 		{"/tmp/claude-1000/x/a.keystore.png", "비밀 꼴 이름: a.keystore.png"},
 		{"/tmp/claude-1000/x/a.ppk.txt", "비밀 꼴 이름: a.ppk.txt"},
 		{"/tmp/claude-1000/x/a.kdbx.json", "비밀 꼴 이름: a.kdbx.json"},
-		{"/tmp/claude-1000/x/netrc.txt", "비밀 꼴 이름: netrc.txt"},
-		{"/tmp/claude-1000/x/pgpass.txt", "비밀 꼴 이름: pgpass.txt"},
-		{"/tmp/claude-1000/x/npmrc.txt", "비밀 꼴 이름: npmrc.txt"},
-		{"/tmp/claude-1000/x/pypirc.toml", "비밀 꼴 이름: pypirc.toml"},
-		{"/tmp/claude-1000/x/kubeconfig.yaml", "비밀 꼴 이름: kubeconfig.yaml"},
-		{"/tmp/claude-1000/x/service-account.json", "비밀 꼴 이름: service-account.json"},
-		{"/tmp/claude-1000/x/firebase-adminsdk-1.json", "비밀 꼴 이름: firebase-adminsdk-1.json"},
-		{"/tmp/claude-1000/x/api_token.png", "비밀 꼴 이름: api_token.png"}, // 옛 낱말
-		{"/tmp/claude-1000/env/a.png", "비밀 꼴 이름: env"},                 // 디렉터리 조각도 본다
+		{"/tmp/claude-1000/x/a.dotenv.txt", "비밀 꼴 이름: a.dotenv.txt"},
+		{"/tmp/claude-1000/x.pem/a.png", "비밀 꼴 이름: x.pem"}, // 디렉터리 조각도 본다
+		{"/tmp/claude-1000/x/.env.txt", "숨김 경로 조각: .env.txt"},
+		{"/tmp/claude-1000/x/.env.local.json", "숨김 경로 조각: .env.local.json"},
+		// 통과 표(오탐이던 이름)
+		{"/tmp/claude-1000/x/env.ts", ""},
+		{"/tmp/claude-1000/x/vite-env.d.ts", ""},
+		{"/tmp/claude-1000/x/P12-싱크.md", ""},
+		{"/tmp/claude-1000/x/live-p8.sh", ""},
+		{"/tmp/claude-1000/x/dotenv.txt", ""},
+		{"/tmp/claude-1000/env/a.png", ""},
+		{"/tmp/claude-1000/x/environment.md", ""},
+		{"/tmp/claude-1000/x/pemmican.png", ""},
+		{"/tmp/claude-1000/x/make-your-first-card.md", ""},
+		{"/tmp/claude-1000/x/5sec-retry.log", ""},
+		{"/tmp/claude-1000/x/android-rsa.md", ""},
+		{"/tmp/claude-1000/x/internet-rc.md", ""},
+		{"/tmp/claude-1000/x/idea.md", ""},
+		// ASCII 만 소문자: 비ASCII 대문자는 낱말 · 확장자가 되지 않는다(두 판이 같은 결과)
+		{"/tmp/claude-1000/x/\u212Aey.png", ""},
+		{"/tmp/claude-1000/x/\u0130D_RSA.txt", ""},
+		{"/tmp/claude-1000/x/a.G\u0130F", "보여 줄 수 있는 확장자가 아님: .g\u0130f"},
 	}
 	for _, c := range cases {
 		if got := Denied(c.path, prefixes); got != c.want {
 			t.Errorf("%q: %q, 기대 %q", c.path, got, c.want)
 		}
 	}
-}
-
-// secretHeads 는 내용 머리 말뭉치다(대조 · 표 시험이 같이 쓴다). want 는 손으로 박은 판정이다.
-var secretHeads = []struct {
-	head string
-	want bool
-}{
-	{"-----BEGIN RSA PRIVATE KEY-----\nMIIE", true},
-	{"-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl", true},
-	{"-----BEGIN PRIVATE KEY-----\n", true},
-	{"-----BEGIN ENCRYPTED PRIVATE KEY-----\n", true},
-	{"-----BEGIN EC PRIVATE KEY-----\n", true},
-	{"-----BEGIN PGP PRIVATE KEY BLOCK-----\n", true},
-	{"\xef\xbb\xbfnotes\n\n-----BEGIN DSA PRIVATE KEY-----\n", true}, // 머리 안 어디든
-	{"PuTTY-User-Key-File-3: ssh-ed25519\n", true},
-	{"[default]\nAWS_Secret_Access_Key = x\n", true},
-	{"-----BEGIN PUBLIC KEY-----\n", false},
-	{"-----BEGIN CERTIFICATE-----\n", false},
-	{"-----BEGIN rsa private key-----\n", false}, // PEM 머리는 대문자뿐
-	{"\x89PNG\r\n\x1a\n-----BEGIN", false},
-	{"", false},
-	{"aws_secret_access_ke", false},
-	{"aws_\u017fecret_access_key", false},                             // 긴 s - 유니코드 접기로 넓히지 않는다(board.py 와 같게)
-	{strings.Repeat("a", 500) + "-----BEGIN PRIVATE KEY-----", false}, // 머리(512 바이트) 밖에서 끝난다
-	{strings.Repeat("a", 485) + "-----BEGIN PRIVATE KEY-----", true},  // 512 바이트 안에서 끝난다
-}
-
-// TestSecretHeadTable 은 손으로 박은 판정을 잰다.
-func TestSecretHeadTable(t *testing.T) {
-	for _, c := range secretHeads {
-		if got := SecretHead([]byte(c.head)); got != c.want {
-			t.Errorf("%q: %v, 기대 %v", c.head, got, c.want)
-		}
+	// 겹친 뿌리: 아래 뿌리 기준으로는 통과여도 위 뿌리 기준 조각(keyboard-shots 의 key)이 걸리면 거절이다
+	over := SortPrefixes([]string{"/data", "/data/keyboard-shots"})
+	if got := Denied("/data/keyboard-shots/b.png", over); got != "비밀 꼴 이름: keyboard-shots" {
+		t.Errorf("겹친 뿌리: %q", got)
 	}
-}
-
-// TestSecretHeadMatchesBoardPy 는 내용 머리 판정이 board.py secret_head 와 한 벌인지 같은 말뭉치(바이트 그대로)로 맞댄다.
-func TestSecretHeadMatchesBoardPy(t *testing.T) {
-	py, err := exec.LookPath("python3")
-	if err != nil {
-		t.Fatal("python3 가 없다 - 내용 머리 대조를 못 한다")
+	if got := Denied("/data/keyboard-shots/b.png", []string{"/data/keyboard-shots"}); got != "" {
+		t.Errorf("뿌리 하나: %q", got)
 	}
-	heads := [][]byte{}
-	for _, c := range secretHeads {
-		heads = append(heads, []byte(c.head))
-	}
-	in, _ := json.Marshal(heads) // []byte 는 base64 로 간다
-	cmd := exec.Command(py, "-I", "-B", "-c", `
-import base64, json, sys
-sys.path.insert(0, sys.argv[1])
-import board
-print(json.dumps([board.secret_head(base64.b64decode(h)) for h in json.load(sys.stdin)]))
-`, filepath.Join("..", "..", "..", "board"))
-	cmd.Stdin = strings.NewReader(string(in))
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("board.py 를 못 돌렸다: %v", err)
-	}
-	var want []bool
-	if err := json.Unmarshal(out, &want); err != nil || len(want) != len(heads) {
-		t.Fatalf("파이썬 답을 못 읽었다(%v): %s", err, out)
-	}
-	for i, h := range heads {
-		if got := SecretHead(h); got != want[i] {
-			t.Errorf("%q: Go %v · board.py %v", h, got, want[i])
-		}
+	if got := Denied("/elsewhere/key/b.png", over); got != "비밀 꼴 이름: key" { // 맞은 뿌리가 없으면 전체 경로
+		t.Errorf("뿌리 밖: %q", got)
 	}
 }

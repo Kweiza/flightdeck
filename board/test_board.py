@@ -100,17 +100,32 @@ class Files(unittest.TestCase):
         self.assertIn("확장자", B.file_denied("/r/notes.pdf"))
 
     def test_secret_name_variants(self):
-        for name in ("id_rsa.txt", "ID_RSA.TXT", "id-ed25519.md", "id.ecdsa.png", "id\u200b_rsa.txt", "prod.env.json", "env_prod.yaml",
-                     "cert.pem.txt", "a.p12.png", "putty.ppk.txt", "netrc.txt", "kubeconfig.yaml", "service-account.json"):
+        for name in ("id_rsa.txt", "ID_RSA.TXT", "id-ed25519.md", "id.ecdsa.png", "id\u200b_rsa.txt", "prod.env.json", "cert.pem.txt",
+                     "a.p12.png", "putty.ppk.txt", "netrc.txt", "kube_config.yaml", "service-account.json", "firebase-adminsdk-1.json"):
             self.assertIn("비밀", B.file_denied("/r/" + name), name)
-        for name in ("environment.md", "pemmican.png", "idea.md", "rsa-notes.md"):
+        self.assertIn("숨김", B.file_denied("/r/.env.local.json"))
+        for name in ("environment.md", "pemmican.png", "idea.md", "rsa-notes.md", "env.ts", "vite-env.d.ts", "P12-싱크.md", "live-p8.sh",
+                     "make-your-first-card.md", "5sec-retry.log", "android-rsa.md", "internet-rc.md", "dotenv.txt",
+                     "\u212aey.png", "\u0130D_RSA.txt"):  # 오탐이던 이름 · 비ASCII 대문자는 낱말이 되지 않는다(ASCII 만 소문자)
             self.assertEqual(B.file_denied("/r/" + name), "", name)
+
+    def test_overlapping_roots_check_each(self):
+        keep = B.ROOT_PREFIXES
+        B.ROOT_PREFIXES = ["/data/keyboard-shots", "/data"]
+        try:
+            self.assertIn("keyboard-shots", B.file_denied("/data/keyboard-shots/b.png"))  # 위 뿌리 기준 조각도 잰다
+            self.assertEqual(B.file_denied("/data/x/b.png"), "")
+        finally:
+            B.ROOT_PREFIXES = keep
 
     def test_secret_head(self):
         self.assertTrue(B.secret_head(b"-----BEGIN OPENSSH PRIVATE KEY-----\n"))
         self.assertTrue(B.secret_head(b"PuTTY-User-Key-File-3: ssh-rsa\n"))
+        self.assertTrue(B.secret_head("-----BEGIN RSA PRIVATE KEY-----".encode("utf-16")))  # UTF-16
+        self.assertTrue(B.secret_head(b"a" * 500 + b"-----BEGIN PRIVATE KEY-----"))  # 512 경계 걸침
+        self.assertFalse(B.secret_head(b"a" * 512 + b"-----BEGIN PRIVATE KEY-----"))  # 512 뒤 시작
         self.assertFalse(B.secret_head(b"-----BEGIN CERTIFICATE-----\n"))
-        self.assertFalse(B.secret_head(b"a" * 500 + b"-----BEGIN PRIVATE KEY-----"))  # 머리 밖
+        self.assertFalse(B.secret_head(b"AWS_SECRET_ACCESS_KEY=$X\n"))  # 이름만
 
     def test_symlink_escape(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
@@ -786,6 +801,35 @@ class Http(unittest.TestCase):
 
     def refusal(self, r):
         return json.loads(r.data)["error"]["message"]
+
+    def test_file_is_served_from_the_judged_handle(self):
+        """머리를 잰 뒤 경로를 바꿔치기해도(키 파일로) 판정한 그 핸들의 바이트가 나간다 - 본문 · Range · tail 모두. 키 파일을 바로 부르면 403."""
+        with tempfile.TemporaryDirectory() as root:
+            shot, key = os.path.join(root, "shot.txt"), os.path.join(root, "k.txt")
+            keep = B.FILE_ROOTS, B.ROOT_PREFIXES, B.file_open
+            B.FILE_ROOTS, B.ROOT_PREFIXES = B.roots_of(root)
+            real_open = B.file_open
+
+            def swapping(raw):
+                got = real_open(raw)
+                with open(key, "wb") as f:
+                    f.write(b"-----BEGIN RSA PRIVATE KEY-----\nSECRET\n")
+                os.replace(key, shot)  # 판정 뒤 같은 경로를 키 파일로
+                return got
+
+            owner = {"Tailscale_User_Login": OWNER, "Cookie": "fdboard=" + SECRET}
+            try:
+                for q, extra, want in (("", {}, b"line1\nline2\n"), ("", {"Range": "bytes=0-4"}, b"line1"), ("&tail=1", {}, b"line2\n")):
+                    with open(shot, "wb") as f:
+                        f.write(b"line1\nline2\n")
+                    B.file_open = swapping
+                    r = self.call(self.pub, "/file?path=" + urllib.parse.quote(shot) + q, **owner, **extra)
+                    B.file_open = real_open
+                    self.assertEqual(r.data, want, (q, extra))
+                r = self.call(self.pub, "/file?path=" + urllib.parse.quote(shot), **owner)  # 지금 그 경로는 키 파일이다
+                self.assertEqual((r.status, self.refusal(r)), (403, "비밀 꼴 내용"))
+            finally:
+                B.FILE_ROOTS, B.ROOT_PREFIXES, B.file_open = keep
 
     def test_public_spoofed_loopback_host_gets_403_and_no_cookie(self):
         r = self.call(self.pub, "/")

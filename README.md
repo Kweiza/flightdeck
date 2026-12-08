@@ -1422,7 +1422,7 @@ on only after the board has moved to the server board and repository files can b
 - **What is refused.** Symbolic links (last segment), hard links, non-regular files (FIFOs, devices), empty files, hidden paths,
   secret-looking names (the board's rules - with overlapping allowed folders the upper folder's view counts too, and for the scratch the
   segment that comes from the working folder's name is not checked - variants such as `id_rsa.txt` · `prod.env.json` are caught too),
-  files whose copy starts (first 512 bytes) with a private key header (`비밀 꼴 내용`, the board's rule), extensions that cannot be shown, files ignored by a git repository
+  files whose copy has a private key or secret value header starting within the first 512 bytes (`비밀 꼴 내용`, UTF-16 too, the board's rule), extensions that cannot be shown, files ignored by a git repository
   inside the scratch (refused when that cannot be decided), files over the kind's limit, and files past the 1 GiB copy total of one
   write. The decision uses the real path of the opened file handle, and the uploaded bytes are a copy taken from that same handle
   (swapping the path after the decision cannot send another file). Attachment requests do not follow redirects.
@@ -1508,7 +1508,7 @@ fd attach --backfill --root <folder> --item <id> --body-sha <prefix> --apply   #
 - **`~/` is the HOME of whoever runs it.** A `~/Desktop/shot.png` someone else wrote points not to their file but to the file of the same
   name on this device.
 - **Uploaded files** are only files inside the folders given to this run with `--root`, judged as automatic attachments are (links · hidden ·
-  secret-looking names · extensions · limits). Lines outside those folders or that failed to upload **stay exactly as written** - they are not
+  secret-looking names · secret-looking contents · extensions · limits). Lines outside those folders or that failed to upload **stay exactly as written** - they are not
   turned into failure lines, so give more folders and run again. Folders that are too wide, such as home or `/`, and hidden folders right under
   HOME (`~/.config` · `~/.ssh` and below) are refused.
 - **Options that do not go with it** (`--server` · `--kind` · `--allow` …) are refused before anything is read (exit code 2). The target server

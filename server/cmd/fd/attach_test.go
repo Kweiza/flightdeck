@@ -233,3 +233,20 @@ func TestRefusalReasonsHaveNoRetry(t *testing.T) {
 		t.Fatal("받침: 닿지 않음은 다시 할 실패다")
 	}
 }
+
+// TestSecretContentTailHasItsOwnLine 은 「비밀 꼴 내용」 거절이 「옮겨 올려라」(고칠 길) · 「다시:」 대신 그 사유 전용 한 줄을 내는지 잰다 -
+// 옮겨도 같은 내용이다. 이름 거절은 고칠 길을 그대로 낸다(받침).
+func TestSecretContentTailHasItsOwnLine(t *testing.T) {
+	r := &AttachReport{Target: "it-1", Entries: []attach.Entry{
+		{Kind: "파일", Name: "notes.txt", Local: "/s/notes.txt", Outcome: attach.Failed, Reason: attach.ReasonSecretContent}}}
+	for _, local := range []bool{true, false} {
+		l := r.Tail(local)
+		if !strings.Contains(l, "어디로 옮겨도 못 올린다") || strings.Contains(l, "고칠 길") || strings.Contains(l, "다시") {
+			t.Fatalf("비밀 꼴 내용 꼬리(local=%v):\n%s", local, l)
+		}
+	}
+	r.Entries[0].Reason = attach.ReasonSecret
+	if l := r.Tail(true); !strings.Contains(l, "고칠 길") || strings.Contains(l, "어디로 옮겨도") {
+		t.Fatalf("비밀 꼴 이름 꼬리:\n%s", l)
+	}
+}

@@ -329,19 +329,6 @@ func (p *prepared) bases(x string, real bool) ([]string, string) {
 	return dedup(out), ""
 }
 
-// deniedUnder 는 경로 x 를 바탕마다 따로 거절 규칙에 돌린다 - 하나라도 거절이면 그 사유다(바탕이 없으면 전체 경로로 잰다 - 닫힌 쪽).
-func deniedUnder(x string, bases []string) string {
-	if len(bases) == 0 {
-		return Denied(x, nil)
-	}
-	for _, b := range bases {
-		if why := Denied(x, []string{b}); why != "" {
-			return why
-		}
-	}
-	return ""
-}
-
 // live 는 뿌리가 연 때의 그것인가다: 지금 실경로의 (장치, inode)가 연 핸들의 것과 같아야 한다.
 func (r root) live() bool {
 	st, err := lstatPath(r.real)

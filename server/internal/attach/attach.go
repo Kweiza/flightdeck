@@ -412,13 +412,16 @@ func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 		_ = snap.Close()
 		return &localResult{reason: ReasonChanged}
 	}
-	head := make([]byte, blob.SniffLen)
-	n, _ := snap.ReadAt(head, 0)
-	if SecretHead(head[:n]) { // 이름을 바꾼 키 파일 - 올릴 바이트(사본) 머리로 잰다
+	head, ok := readHead(snap, st.size)
+	if !ok {
+		_ = snap.Close()
+		return &localResult{reason: ReasonNoCopy}
+	}
+	if blob.SecretHead(head) { // 이름을 바꾼 키 파일
 		_ = snap.Close()
 		return &localResult{reason: ReasonSecretContent}
 	}
-	class, _ := blob.Sniff(head[:n])
+	class, _ := blob.Sniff(head)
 	if st.size > lim.For(class) {
 		_ = snap.Close()
 		return &localResult{reason: overReason(lim, class)}
@@ -434,6 +437,16 @@ func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 	return &localResult{sha: hex.EncodeToString(h.Sum(nil)), class: class, size: st.size, snap: snap}
 }
 
+// readHead 는 올릴 바이트(사본)의 머리 min(size, blob.HeadScanLen) 을 **다** 읽는다 - 못 읽으면 false(못 읽은 머리로 비밀 꼴 · 종류를
+// 재지 않는다).
+func readHead(r io.ReaderAt, size int64) ([]byte, bool) {
+	head := make([]byte, min(size, int64(blob.HeadScanLen)))
+	if n, _ := r.ReadAt(head, 0); n != len(head) { // io.ReaderAt: n == len 이면 오류는 nil · EOF 뿐이다
+		return nil, false
+	}
+	return head, true
+}
+
 // denied 는 경로 x(적힌 꼴 · 실경로)를 맞은 모든 뿌리 바탕으로 거절 규칙에 돌린 고정 사유다(빈 글 = 통과). 두 경로가 같은 바탕
 // 짓기(prepared.bases)를 지난다(P3).
 func (r *Run) denied(x string, real bool) string {
@@ -441,7 +454,7 @@ func (r *Run) denied(x string, real bool) string {
 	if why != "" {
 		return why
 	}
-	if d := deniedUnder(x, bases); d != "" {
+	if d := Denied(x, bases); d != "" { // 맞은 뿌리마다 따로 잰다(겹친 뿌리면 위 뿌리 기준도 - P3)
 		return deniedReason(d)
 	}
 	return ""
