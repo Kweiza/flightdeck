@@ -91,7 +91,15 @@ details.menu > summary.on { text-decoration: underline; text-decoration-color: v
 .mpanel .logout button { width: 100%; }
 #filter-menu select { width: 100%; }
 #filter-menu .fbar { margin: var(--sp-1) 0 0; }
-#view-menu .mpanel, #filter-menu .mpanel { left: 0; right: auto; }
+#view-menu .mpanel, #filter-menu .mpanel, #table-menu .mpanel { left: 0; right: auto; }
+/* 표 칸 메뉴(#tablebar): 칸 이름 · 고르기 · 방향 세 칸 격자(묶기 둘 · 정렬과 방향), 그 아래 열 고르기(두 줄 칸). 칸 이름 글은 label 안이라 누르면
+   그 고르기로 간다(label 은 상자 없이 격자에 풀린다) */
+#tablebar { display: grid; grid-template-columns: max-content minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2) var(--sp-3);
+            min-width: 320px; font-size: var(--fs-sub); color: var(--ink-2); }
+#tablebar > label, #tablebar .tsort, #tablebar .tsort > label { display: contents; }
+#tg1, #tg2 { grid-column: span 2; }
+#tcols { grid-column: 1 / -1; border: 0; border-top: 1px solid var(--line); margin: var(--sp-1) 0 0; padding: var(--sp-2) 0 0; min-width: 0; }
+#tcols legend { padding: 0 0 var(--sp-1); color: var(--ink-3); font-size: var(--fs-th); font-weight: 600; }
 #view-menu .mpanel { min-width: 320px; }
 #view-menu nav.tabs { margin: 0; }
 #view-menu .panel { margin: var(--sp-1) 0 0; max-width: none; }
@@ -318,24 +326,31 @@ body:not([data-page="dashboard"]) .dashboard-view { display: none; }
 /* 보기 탭 줄(#tabs): 첫 탭 「내 차례」(#mine) · 전체 · 저장된 보기 · 바뀜 · 쓰기 단추. 탭은 글 단추다(눌린 탭은 강조 테두리) */
 nav.tabs { margin: var(--sp-2) var(--edge-x) 0; display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; font-size: var(--fs-sub); }
 #tablist { display: contents; }
-.colpick { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); padding: var(--sp-1) 0; }
+.colpick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-1) var(--sp-3); }
 .colpick label { display: inline-flex; gap: var(--sp-1); align-items: center; }
-#tcols > summary { cursor: pointer; color: var(--ink-2); }
-/* 표(?page=table): 줄 하나가 카드 하나, 묶음 머리 줄은 카드 바탕색. 진행 막대는 브라우저 기본 progress(색 · 도형을 짓지 않는다) */
-main.tablev { padding: var(--sp-2) var(--edge-x) var(--sp-10); overflow-x: auto; }
-table.cardtable { border-collapse: collapse; width: 100%; font-size: var(--fs-sub); }
-.cardtable th, .cardtable td { border-bottom: 1px solid var(--line); padding: var(--sp-1) var(--sp-2); text-align: left; vertical-align: top; }
-.cardtable thead th { white-space: nowrap; }
-.cardtable .sorth { border: 0; background: none; padding: 0; font-weight: 600; color: var(--ink-3); }
+/* 표(?page=table) - 출발표 행 꼴: 올림 판 위 머리(12.5 흐림) · 행 48 · 상태 칸 열(열 키 - P.slotOf) · 때는 오른쪽 맞춤 표 숫자. 묶음 머리 줄은 판
+   바탕. 진행 막대는 브라우저 기본 progress(색 · 도형을 짓지 않는다) */
+main.tablev { padding: var(--sp-3) var(--edge-x) var(--sp-10); overflow-x: auto; }
+table.cardtable { border-collapse: separate; border-spacing: 0; width: 100%; font-size: var(--fs-sub); background: var(--raise); border-radius: var(--r-card); }
+.cardtable th, .cardtable td { border-bottom: 1px solid var(--line); padding: var(--sp-2) var(--sp-3); text-align: left; vertical-align: middle; }
+.cardtable td { height: var(--row-mini); }
+.cardtable tbody tr:last-child > * { border-bottom: 0; }
+.cardtable thead th { height: 40px; white-space: nowrap; font-size: var(--fs-th); font-weight: 600; color: var(--ink-3); border-bottom-color: var(--line-2); }
+.cardtable .sorth { border: 0; background: none; padding: 0; font: inherit; color: inherit; }
+.cardtable .sorth:hover { color: var(--ink); }
+.cardtable th[aria-sort="ascending"], .cardtable th[aria-sort="descending"] { color: var(--ink); }
+.cardtable .num { text-align: right; white-space: nowrap; }
 .cardtable tr.crow { cursor: pointer; }
-.cardtable tr.crow:hover td { background: var(--raise); }
-.cardtable tr.grow th { background: var(--raise); font-weight: 600; }
+.cardtable tr.crow:hover td { background: var(--panel); }
+.cardtable tr.grow th { height: 36px; background: var(--panel); color: var(--ink-2); font-size: var(--fs-th); font-weight: 600; }
 .cardtable tr.grow th.lvl1 { padding-left: var(--sp-6); font-weight: 500; }
-.cardtable tr.crow.lvl1 > td:first-child { padding-left: var(--sp-4); }
+.cardtable tr.crow.lvl1 > td:first-child { padding-left: var(--sp-5); }
 .cardtable tr.crow.lvl2 > td:first-child { padding-left: var(--sp-8); }
 .cardtable .opener, .chart .opener { border: 0; background: none; padding: 0; text-align: left; font-weight: 600; overflow-wrap: anywhere; }
-.cardtable .opener .mono, .chart .opener .mono { font-weight: 400; color: var(--ink-2); margin-left: var(--sp-2); }
-.cardtable td.c-title { min-width: 200px; }
+.cardtable .opener { font-size: var(--fs-body); font-weight: 700; color: var(--ink); }
+.cardtable .opener.mono { font-family: var(--mono); font-size: var(--fs-th); font-weight: 400; color: var(--ink-2); }
+.cardtable td.c-title { min-width: 220px; }
+.cardtable td.c-column { width: 1%; }
 .cardtable td .chips { margin-top: 0; }
 progress { vertical-align: middle; width: 80px; }
 /* 타임라인(?page=timeline): 기간을 같은 너비 칸(col)으로 나눈 표 - 막대 · 점은 colspan 자리의 글 단추다(테두리만 - 그림 · 인라인 스타일 없음,
@@ -504,7 +519,10 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   .trow .go button { height: 44px; flex: 1; }
   .mini { grid-template-columns: 84px minmax(0, 1fr) auto; column-gap: var(--sp-3); padding: var(--sp-1) var(--sp-4); }
   .mpanel { left: var(--sp-2); right: var(--sp-2); max-width: none; }
-  #view-menu .mpanel, #filter-menu .mpanel { left: 0; right: 0; min-width: 0; }
+  #view-menu .mpanel, #filter-menu .mpanel, #table-menu .mpanel { left: 0; right: 0; min-width: 0; }
+  #tablebar { min-width: 0; }
+  #tablebar select, #tdir { min-height: 44px; }
+  #tcols { display: none; } /* 폰의 표는 칸반 카드 목록이다(narrowEl) - 고를 열이 없다 */
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .charts { grid-template-columns: minmax(0, 1fr); }
   .tile { padding: var(--sp-2); gap: var(--sp-2); }
@@ -574,16 +592,18 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
       <div id="filterbar" class="fbar" hidden aria-label="주소 거르기"></div>
     </div>
   </details>
+  <details id="table-menu" class="menu table-view">
+    <summary>표 칸</summary>
+    <div id="tablebar" class="mpanel" aria-label="표 칸">
+      <label>묶기 <select id="tg1" aria-label="첫째 묶기"><option value="">묶지 않음</option></select></label>
+      <label>둘째 묶기 <select id="tg2" aria-label="둘째 묶기"><option value="">둘째 묶기 없음</option></select></label>
+      <div class="tsort"><label>정렬 <select id="tsort" aria-label="정렬 열"><option value="">서버 순서</option></select></label><button id="tdir" type="button" aria-label="정렬 방향">오름</button></div>
+      <fieldset id="tcols"><legend>열 고르기</legend><div id="tcol-list" class="colpick"></div></fieldset>
+    </div>
+  </details>
 </div>
 <div id="sent" class="kanban-only kanban-view" hidden aria-label="보낸 알림"></div>
 <div id="branchbar" class="kanban-only kanban-view" hidden aria-label="갈래"></div>
-<div id="tablebar" class="fbar table-view" aria-label="표 칸">
-  <label>묶기 <select id="tg1" aria-label="첫째 묶기"><option value="">묶지 않음</option></select></label>
-  <select id="tg2" aria-label="둘째 묶기"><option value="">둘째 묶기 없음</option></select>
-  <label>정렬 <select id="tsort" aria-label="정렬 열"><option value="">서버 순서</option></select></label>
-  <button id="tdir" type="button" aria-label="정렬 방향">오름</button>
-  <details id="tcols"><summary>열 고르기</summary><div id="tcol-list" class="colpick"></div></details>
-</div>
 <main id="table" class="tablev table-view" aria-label="표"></main>
 <div id="timebar" class="fbar timeline-view" aria-label="타임라인 칸">
   <label>줄 <select id="trows" aria-label="줄 묶기"><option value="card">카드</option><option value="session">세션</option><option value="person">사람</option></select></label>
@@ -2349,8 +2369,9 @@ var FDPure = (function () {
   var COLUMN_NAMES = { waiting: "대기", owner: "사람 차례", running: "진행 중", done: "끝남" };
   var COLUMN_ORDER = ["waiting", "owner", "running", "done"];
   var STATE_NAMES = { open: "열림", claimed: "선점됨", done: "끝남", dropped: "버림" };
-  // DEFAULT_COLS 는 주소에 열(col)이 없을 때의 표 열이다(서버 열 목록 view_columns 안의 것만 쓴다).
-  var DEFAULT_COLS = ["title", "column", "assignee", "branch", "parent", "after", "last_judgment", "updated_at"];
+  // DEFAULT_COLS 는 주소에 열(col)이 없을 때의 표 열이다(서버 열 목록 view_columns 안의 것만 쓴다 - 갈래는 갈래 정의가 있을 때만, tableCols).
+  // 출발표 행과 같은 차례다: 상태 칸(열) → 카드 → 나머지 → 때.
+  var DEFAULT_COLS = ["column", "title", "assignee", "branch", "parent", "after", "last_judgment", "updated_at"];
   // 칸 값 하나: {r: 0 앎 · 1 없음 · 2 미확인, v: 정렬 값(수 · 글 · 수 목록), t: 글, g: 묶음 머리 글(없으면 t), id: 묶음 열쇠, self: 부모 묶음의
   // 부모 카드 자신}. 없음(그 칸이 비어 있음이 사실)과 미확인(그 축을 못 읽었다 · 칸이 비어 뜻을 모른다)을 늘 가른다.
   var NONE = { r: 1, v: 0, t: "없음", id: "" }, UNK = { r: 2, v: 0, t: UNKNOWN, id: "" };
@@ -2361,12 +2382,8 @@ var FDPure = (function () {
     return !w ? NONE : t ? known(t, t) : UNK;
   }
   function timeVal(at, t) { var x = Date.parse(at || ""); return isFinite(x) ? known(x, t === undefined ? at : t, at) : UNK; }
-  function columnVal(c) {
-    var v = known(COLUMN_ORDER.indexOf(c.column), (COLUMN_NAMES[c.column] || c.column) +
-      (c.column === "owner" ? (c.owner_state === "back" ? " · 돌아감" : " · 할 일") : ""), c.column);
-    v.g = COLUMN_NAMES[c.column] || c.column;
-    return v;
-  }
+  // columnVal 은 열 값이다(정렬 · 묶기 - 칸 글은 상태 칸 slotOf 가 그린다).
+  function columnVal(c) { return known(COLUMN_ORDER.indexOf(c.column), COLUMN_NAMES[c.column] || c.column, c.column); }
   // ageVal 은 관측 나이다(작업 중 세션의 마지막 신호 - 칸반 카드의 「신호 N분 전」). 정렬 값은 신호 시각의 음수라 오름이 최근 신호 먼저다.
   function ageVal(c, x) {
     var w = c.people && c.people.worker, at = w && w.signal_at, t = Date.parse(at || "");
@@ -2428,12 +2445,12 @@ var FDPure = (function () {
     worker: { name: "작업 중 사용자", of: function (c) { return c.people.worker ? personVal(c.people.worker.account, UNK) : NONE; } },
     machine: { name: "기기", of: function (c) { return workerVal(c, function (w) { return w.machine; }); } },
     git_branch: { name: "브랜치", of: function (c) { return workerVal(c, function (w) { return w.branch; }); } },
-    age: { name: "관측 나이", of: ageVal },
+    age: { name: "관측 나이", of: ageVal, num: true },
     branch: { name: "갈래", of: branchVal },
     parent: { name: "부모 · 자식", of: parentVal },
     after: { name: "선행", of: afterVal },
     last_judgment: { name: "마지막 판단", of: judgmentVal },
-    updated_at: { name: "바뀐 시각", of: function (c) { return timeVal(c.updated_at); } },
+    updated_at: { name: "바뀐 시각", of: function (c) { return timeVal(c.updated_at); }, num: true },
     label: { name: "꼬리표", many: labelVals }
   };
   // tableCtx 는 칸 값을 읽는 데 필요한 응답 v 의 사실이다: 서버 시각(나이), 갈래 이름(branchNames - 갈래 없는 프로젝트면 null), 실패 축.
@@ -2515,18 +2532,23 @@ var FDPure = (function () {
     walk(cards || [], 0);
     return rows;
   }
-  // tableCols 는 그릴 열이다: 고른 열 cols 중 서버 목록 server 에 있는 것, 하나도 없으면 기본 열(DEFAULT_COLS).
-  function tableCols(cols, server) {
+  // tableCols 는 그릴 열이다: 고른 열 cols 중 서버 목록 server 에 있는 것, 하나도 없으면 기본 열(DEFAULT_COLS). 기본 열의 갈래는 갈래 정의가
+  // 있는 프로젝트(branched - tableCtx 의 names)만이다: 정의가 없으면 모든 줄이 「프로젝트 몫」인 열이다. 고른 열의 갈래는 그대로 그린다.
+  function tableCols(cols, server, branched) {
     var ok = function (k) { return (server || []).indexOf(k) >= 0 && !!VALS[k] && !VALS[k].many; };
     var out = (cols || []).filter(ok);
-    return out.length ? out : DEFAULT_COLS.filter(ok);
+    return out.length ? out : DEFAULT_COLS.filter(function (k) { return ok(k) && (branched || k !== "branch"); });
   }
-  // toggleCol 은 열 key 를 켜고 끈 뒤의 열이다(켜면 끝에 붙고 끄면 빠진다 - 마지막 한 열은 못 끈다).
-  function toggleCol(cols, key, server) {
-    var cur = tableCols(cols, server);
+  // toggleCol 은 열 key 를 켜고 끈 뒤의 열이다(켜면 끝에 붙고 끄면 빠진다 - 마지막 한 열은 못 끈다). 지금 열은 tableCols 와 같은 기본이다.
+  function toggleCol(cols, key, server, branched) {
+    var cur = tableCols(cols, server, branched);
     if (cur.indexOf(key) >= 0) return cur.length > 1 ? cur.filter(function (k) { return k !== key; }) : cur;
-    return tableCols(cur.concat([key]), server);
+    return tableCols(cur.concat([key]), server, branched);
   }
+  // NONE_BLANK 는 「없음」을 빈칸으로 두는 표 칸이다(가족 · 선행 · 마지막 판단 - 대부분의 카드가 없음이라 그 글이 열을 채워 읽을 것을 가린다).
+  // noneText 는 칸 key 의 없음 글이다(그 밖 칸은 「없음」 - 담당자 없음은 할 일이 비었다는 뜻이다). 미확인은 늘 「미확인」이다(모름 ≠ 없음).
+  var NONE_BLANK = ["parent", "after", "last_judgment"];
+  function noneText(key) { return NONE_BLANK.indexOf(key) >= 0 ? "" : "없음"; }
   // nextSort 는 열 머리 key 를 누른 뒤의 정렬이다: 다른 키 → 오름, 오름 → 내림, 내림 → 끔(서버 순서).
   function nextSort(sort, key) {
     if (!sort || sort.key !== key) return { key: key, desc: false };
@@ -3329,7 +3351,7 @@ var FDPure = (function () {
            subStale: subStale, subDraftStill: subDraftStill, cardsPage: cardsPage, boardPath: boardPath,
            COLUMN_NAMES: COLUMN_NAMES, STATE_NAMES: STATE_NAMES, DEFAULT_COLS: DEFAULT_COLS, VALS: VALS, tableCtx: tableCtx,
            valuesOf: valuesOf, cmpVal: cmpVal, sortCards: sortCards, groupRows: groupRows, colName: colName, groupText: groupText, progressOf: progressOf,
-           tableRows: tableRows, tableCols: tableCols, toggleCol: toggleCol, nextSort: nextSort, afterCounts: afterCounts,
+           tableRows: tableRows, tableCols: tableCols, toggleCol: toggleCol, noneText: noneText, nextSort: nextSort, afterCounts: afterCounts,
            afterChips: afterChips, TAB_MINE: TAB_MINE, TAB_ALL: TAB_ALL, FIXED_TABS: FIXED_TABS, viewState: viewState,
            viewParams: viewParams, addressPairs: addressPairs, ADDRESS_FIELDS: ADDRESS_FIELDS, readAddress: readAddress, sameAddress: sameAddress, tabPage: tabPage, tabAddress: tabAddress,
            tabsOf: tabsOf, currentTab: currentTab, specFilter: specFilter, viewSpecOf: viewSpecOf, prefsDraft: prefsDraft,
@@ -3999,38 +4021,40 @@ var FDPure = (function () {
     return p;
   }
   function chipEls(xs) { return xs.map(function (x) { var e = chip(x.t, x.cls); e.title = x.t; return e; }); }
-  // cellEls 는 카드 c 의 열 k 칸이다. 값 판정(앎 · 없음 · 미확인)은 정렬 · 묶기와 같은 P.valuesOf 하나다.
+  // cellEls 는 카드 c 의 열 k 칸이다. 값 판정(앎 · 없음 · 미확인)은 정렬 · 묶기와 같은 P.valuesOf 하나다. 열 칸은 상태 칸(P.slotOf - 칸반 · 내 차례와
+  // 같은 글), 없음은 P.noneText(가족 · 선행 · 마지막 판단은 빈칸), 바뀐 시각은 상대 시각(절대 시각은 title).
   function cellEls(c, k, x) {
-    if (k === "title") return openerEl(c, c.title);
+    if (k === "title") return dk(openerEl(c, c.title), "card:" + c.id);
+    if (k === "column") return slotEl(P.slotOf(c));
     var v = P.valuesOf(c, k, x)[0], g;
-    if (k === "after") return v.r === 1 ? el("span", "hint", "없음") : el("div", "chips", chipEls(P.afterChips(c, x))); // 미확인이어도 좌표 칩은 그린다
+    var none = function () { var t = P.noneText(k); return t ? el("span", "hint", t) : ""; };
+    if (k === "after") return v.r === 1 ? none() : el("div", "chips", chipEls(P.afterChips(c, x))); // 미확인이어도 좌표 칩은 그린다
     if (v.r === 2) return unknown();
     if (k === "parent") {
       g = P.progressOf(c.state, c.family.children);
-      return v.r === 1 && !g ? el("span", "hint", "없음") : el("div", "chips", chipEls(P.familyChips(c)).concat(g ? [progressEl(g)] : []));
+      return v.r === 1 && !g ? none() : el("div", "chips", chipEls(P.familyChips(c)).concat(g ? [progressEl(g)] : []));
     }
-    if (v.r === 1) return el("span", "hint", "없음");
-    if (k === "updated_at") return fmtAt(c.updated_at);
+    if (v.r === 1) return none();
+    if (k === "updated_at") { g = el("span", "", P.ago(c.updated_at, x.now)); g.title = fmtAt(c.updated_at); return g; }
     if (k === "last_judgment") return [v.t, el("span", "hint", " · " + P.ago(c.last_judgment.at, x.now))];
     return v.t;
   }
-  // openerEl 은 줄의 여는 단추다(제목 칸 - 제목이 없는 열 고르기면 첫 칸에 id 만). 그린 때의 (project, id) 를 연다.
+  // openerEl 은 줄의 여는 단추다(제목 - id 는 서랍 「자세히」에 있다. 제목이 없는 열 고르기의 첫 칸은 id 만). 그린 때의 (project, id) 를 연다.
   function openerEl(c, title) {
-    var b = btn("opener", [title || "", el("span", "mono", c.id)], function (e) { e.stopPropagation(); openItem(c.project, c.id); });
-    return b;
+    return btn(title ? "opener" : "opener mono", title || c.id, function (e) { e.stopPropagation(); openItem(c.project, c.id); });
   }
   function groupHeadEls(r) { return [r.text + " · " + r.n + "장"].concat(r.prog ? [" ", progressEl(r.prog)] : []); } // add 는 평평한 목록만 받는다
   function tableEl(rows, cols, x) {
     var t = el("table", "cardtable"), head = el("tr"), body = el("tbody"), lead = cols.indexOf("title") < 0;
     if (lead) add(head, el("th", "", "카드"));
     cols.forEach(function (k) {
-      var on = S.sort && S.sort.key === k, th = el("th");
+      var on = S.sort && S.sort.key === k, th = el("th", P.VALS[k].num ? "num" : "");
       th.scope = "col";
       th.setAttribute("aria-sort", on ? (S.sort.desc ? "descending" : "ascending") : "none");
-      add(th, btn("sorth", P.colName(k) + (on ? (S.sort.desc ? " (내림)" : " (오름)") : ""), function () {
+      add(th, dk(btn("sorth", P.colName(k) + (on ? (S.sort.desc ? " (내림)" : " (오름)") : ""), function () {
         S.sort = P.nextSort(S.sort, k);
         viewChanged();
-      }));
+      }), "sort:" + k));
       add(head, th);
     });
     add(t, el("thead", "", head));
@@ -4044,8 +4068,8 @@ var FDPure = (function () {
       }
       var c = r.card, tr = el("tr", "crow" + (r.level ? " lvl" + r.level : ""));
       tr.setAttribute("data-id", c.id);
-      if (lead) add(tr, el("td", "", openerEl(c, "")));
-      cols.forEach(function (k) { add(tr, el("td", "c-" + k, cellEls(c, k, x))); });
+      if (lead) add(tr, el("td", "", dk(openerEl(c, ""), "card:" + c.id)));
+      cols.forEach(function (k) { add(tr, el("td", "c-" + k + (P.VALS[k].num ? " num" : ""), cellEls(c, k, x))); });
       tr.addEventListener("click", function (e) { if (!(e.target.closest && e.target.closest("a, button"))) openItem(c.project, c.id); });
       add(body, tr);
     });
@@ -4069,21 +4093,23 @@ var FDPure = (function () {
     if (S.mine && !(v.viewer && v.viewer.account)) add(box, noAccountEl("div"));
   }
   function renderTable() {
-    var v = S.board, box = clear($("table"));
+    var v = S.board, box = $("table"), ui = boxUiNow(box); // 정렬 머리 · 여는 단추의 초점은 다시 그린 표로 옮긴다(boxUiPut)
+    clear(box);
     if (!v) return;
-    var x = P.tableCtx(v), cols = P.tableCols(S.cols, S.viewCols), rows = P.tableRows(v.cards, S, x);
+    var x = P.tableCtx(v), cols = P.tableCols(S.cols, S.viewCols, tableBranched()), rows = P.tableRows(v.cards, S, x);
     paintCardsHead(v, box, P.screenFailures(v.failures, "table", cols, S.sort));
     paintTableBar();
-    add(box, el("div", "sub", "카드 " + v.cards.length + "장 · 대기 " + v.counts.waiting + " · 사람 차례 " + v.counts.owner + " · 진행 중 " +
-      v.counts.running + " · 끝남 " + v.counts.done + (S.tgroup.length ? " · 묶기 " + S.tgroup.map(P.colName).join(" > ") : "")));
     if (!v.cards.length) add(box, emptyLine("거르기에 맞는 카드가 없다."));
     else add(box, S.narrow ? narrowEl(rows, cardCtx(v)) : tableEl(rows, cols, x));
     add(box, paintMore(btn("more", "", moreDone), v));
+    boxUiPut(box, ui);
   }
-  // paintTableBar 는 표 칸(묶기 둘 · 정렬 · 방향 · 열 고르기)을 상태에 맞춘다. 보기는 서버 키 표(view_groups · view_columns)로 채운다.
+  // tableBranched 는 표의 기본 열에 갈래를 넣는가다(마지막 답의 갈래 정의 - P.tableCtx 의 names, 답이 없으면 아니다).
+  function tableBranched() { return !!P.tableCtx(S.board).names; }
+  // paintTableBar 는 표 칸 메뉴(묶기 둘 · 정렬 · 방향 · 열 고르기)를 상태에 맞춘다. 보기는 서버 키 표(view_groups · view_columns)로 채운다.
   function paintTableBar() {
     var opt = function (k) { return { value: k, label: P.colName(k) }; }, gs = S.viewGroups.map(opt), cs = S.viewCols.map(opt);
-    var on = P.tableCols(S.cols, S.viewCols), box = $("tcol-list"), sig = P.optionsSig(cs);
+    var on = P.tableCols(S.cols, S.viewCols, tableBranched()), box = $("tcol-list"), sig = P.optionsSig(cs);
     fillOptions($("tg1"), gs, S.tgroup[0] || "");
     fillOptions($("tg2"), gs.filter(function (o) { return o.value !== S.tgroup[0]; }), S.tgroup[1] || "");
     $("tg2").disabled = !S.tgroup[0];
@@ -4096,7 +4122,7 @@ var FDPure = (function () {
         var cb = el("input");
         cb.type = "checkbox";
         cb.value = o.value;
-        cb.addEventListener("change", function () { S.cols = P.toggleCol(S.cols, o.value, S.viewCols); viewChanged(); });
+        cb.addEventListener("change", function () { S.cols = P.toggleCol(S.cols, o.value, S.viewCols, tableBranched()); viewChanged(); });
         add(box, el("label", "", [cb, o.label]));
       });
       box.setAttribute("data-sig", sig);
@@ -5640,14 +5666,14 @@ var FDPure = (function () {
     box.classList.add("stale");
     Array.prototype.forEach.call(box.querySelectorAll("button.tile"), function (b) { b.disabled = true; });
   }
-  // dashUiNow 는 그린 대시보드 box 의 화면 상태다: 펼친 「표로 보기」 · 초점 요소의 열쇠(data-dk). dashUiPut 은 그 상태를 새로 그린 box 에 입힌다
-  // (같은 열쇠의 요소가 없으면 버린다).
-  function dashUiNow(box) {
+  // boxUiNow 는 그린 화면 box(대시보드 · 표)의 화면 상태다: 펼친 「표로 보기」 · 초점 요소의 열쇠(data-dk). boxUiPut 은 그 상태를 새로 그린 box 에
+  // 입힌다(같은 열쇠의 요소가 없으면 버린다) - 다시 짓는다고 누른 단추(정렬 머리 · 타일)의 초점이 문서 맨 앞으로 떨어지지 않게.
+  function boxUiNow(box) {
     var open = [], a = document.activeElement, f = a && a !== document.body && box.contains(a) && a.closest ? a.closest("[data-dk]") : null;
     Array.prototype.forEach.call(box.querySelectorAll("details[data-dk]"), function (d) { if (d.open) open.push(d.getAttribute("data-dk")); });
     return { open: open, focus: f ? f.getAttribute("data-dk") : "" };
   }
-  function dashUiPut(box, ui) {
+  function boxUiPut(box, ui) {
     Array.prototype.forEach.call(box.querySelectorAll("[data-dk]"), function (e) {
       var k = e.getAttribute("data-dk");
       if (e.tagName === "DETAILS" && ui.open.indexOf(k) >= 0) e.open = true;
@@ -5658,7 +5684,7 @@ var FDPure = (function () {
   function renderDashboard() {
     var v = S.board, box = $("dashboard");
     // 같은 질의의 갱신(SSE · 폴링 · 너비)이면 펼친 표 · 초점을 옮긴다(P.dashUiCarry) - 다시 짓는다고 읽던 표가 닫히지 않게
-    var carry = P.dashUiCarry(box.getAttribute("data-from"), S.boardFrom, dashUiNow(box));
+    var carry = P.dashUiCarry(box.getAttribute("data-from"), S.boardFrom, boxUiNow(box));
     clear(box).classList.remove("stale");
     box.setAttribute("data-from", v ? S.boardFrom || "" : "");
     paintDashBar(v);
@@ -5675,7 +5701,7 @@ var FDPure = (function () {
     if (outside) add(box, el("p", v.outside_read === null ? "notice bad" : "notice", outside));
     if (v.blocked && v.blocked.cards.length) add(box, blockedEl(v.blocked, project, v.at));
     add(box, el("div", "charts", [turnChart(v), landingChart(v), judgmentChart(v), staleChart(v)]));
-    dashUiPut(box, carry);
+    boxUiPut(box, carry);
   }
   // tileEl 은 타일 하나다: 그림 · 수(모름이면 「미확인」) · 이름. 갈 표가 있으면(P.tileAddress - 이 타일을 그린 답의 질의) 누르는 단추이고, 누르면
   // 그린 질의 drawn 이 아직 지금 질의일 때만 연다(P.tileLive - 거르기를 바꾸고 새 답을 읽는 중이면 막는다).

@@ -314,9 +314,14 @@ var boardChecklistFifth = []boardRow{
 // 묶기 · 열 고르기는 화면 한 곳(P.tableRows · tableCols)이 한다. 보기 · 탭 쓰기는 본 rev · prefs_rev 를 싣는다(write 한 길).
 var boardChecklistSixth = []boardRow{
 	{"표: 열 고르기 · 정렬 · 두 단계 묶기(화면 한 곳, 키 표는 서버)", []string{`data-page="table"`, `id="table"`, `id="tablebar"`, `id="tg1"`, `id="tg2"`,
-		`id="tsort"`, `id="tdir"`, `id="tcols"`, "P.tableRows(v.cards, S, x)", "P.tableCols(S.cols, S.viewCols)", "P.nextSort(S.sort, k)",
-		"P.toggleCol(S.cols, o.value, S.viewCols)", `"aria-sort"`, "view_columns", "view_groups", "query: boardPath(s)", `"ui/query.json?"`},
+		`id="tsort"`, `id="tdir"`, `id="tcols"`, "P.tableRows(v.cards, S, x)", "P.tableCols(S.cols, S.viewCols, tableBranched())", "P.nextSort(S.sort, k)",
+		"P.toggleCol(S.cols, o.value, S.viewCols, tableBranched())", `"aria-sort"`, "view_columns", "view_groups", "query: boardPath(s)", `"ui/query.json?"`},
 		[]string{"cards", "column", "updated_at", "labels", "counts", "done_read"}},
+	{"표 출발표 꼴: 표 칸 메뉴 하나 · 상태 칸 열 · 없음 빈칸 · 숫자 오른쪽 · 기본 갈래 열은 정의가 있을 때만", []string{`<details id="table-menu" class="menu table-view">`,
+		`if (k === "column") return slotEl(P.slotOf(c));`, "P.noneText(k)", `P.VALS[k].num ? "num" : ""`, "!!P.tableCtx(S.board).names",
+		".cardtable td { height: var(--row-mini); }", ".cardtable .num { text-align: right;",
+		`"sort:" + k`, "boxUiPut(box, ui);"},
+		[]string{"cards", "branches"}},
 	{"부모 진행 막대 · 선행 칩 · 마지막 판단 한 줄(모름 ≠ 없음)", []string{`el("progress")`, "P.progressOf(c.state, c.family.children)", "P.afterChips(c, x)",
 		"P.familyChips(c)", `"마지막 판단"`, `"막히는 것 "`, "P.tableCtx(v)"},
 		[]string{"family", "children", "after", "blocks", "items", "total", "hidden", "out_of_scope", "missing", "last_judgment", "line", "kind", "at", "failures"}},
@@ -396,8 +401,8 @@ func TestBoardChecklistEighthPass(t *testing.T) { checkBoardRows(t, boardCheckli
 // 차트의 까닭 · 지금 기다림 · 사건 읽기 간격.
 var boardChecklistEighthFix = []boardRow{
 	{"흐린 동안 타일을 막고(그린 질의로만 연다) 같은 질의의 갱신은 펼친 표 · 초점을 옮긴다", []string{"function dimDashboard()",
-		`box.querySelectorAll("button.tile"), function (b) { b.disabled = true; }`, `P.dashUiCarry(box.getAttribute("data-from"), S.boardFrom, dashUiNow(box))`,
-		"dashUiPut(box, carry);", `dk(b, "tile:" + t.key)`, `"table:" + kind`, `"sum:" + kind`}, nil},
+		`box.querySelectorAll("button.tile"), function (b) { b.disabled = true; }`, `P.dashUiCarry(box.getAttribute("data-from"), S.boardFrom, boxUiNow(box))`,
+		"boxUiPut(box, carry);", `dk(b, "tile:" + t.key)`, `"table:" + kind`, `"sum:" + kind`}, nil},
 	{"읽은 장 밖 줄 · 넷째 차트 표 · 못 읽은 차트의 까닭 · 지금 기다림", []string{"P.outsideLine(v)", `P.chartTable("stale", v)`, "P.chartWhy(kind, v)",
 		"P.turnLine(v.turns)"}, []string{"outside_read", "waiting"}},
 	{"대시보드 사건 읽기 30 초 간격(폴링 그대로)", []string{`eventGap: function () { return S.page === "dashboard" ? P.DASH_EVENT_GAP : 0; }`,

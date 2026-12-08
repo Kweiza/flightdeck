@@ -2199,13 +2199,43 @@ test("부모로 묶기: 부모 카드가 자식과 한 묶음의 머리이고 �
 
 test("열 고르기: 서버 목록 안의 것만, 비면 기본 열, 켜면 끝에 붙고 끄면 빠지며 마지막 한 열은 못 끈다", () => {
   const C = LISTS.cols;
-  assert.deepEqual(J(P.tableCols([], C)), J(P.DEFAULT_COLS).filter((k) => C.includes(k)));
-  assert.deepEqual(J(P.tableCols(["모름", "label", "title"], C)), ["title"]);
-  assert.deepEqual(J(P.toggleCol(["title"], "after", C)), ["title", "after"]);
-  assert.deepEqual(J(P.toggleCol(["title", "after"], "title", C)), ["after"]);
-  assert.deepEqual(J(P.toggleCol(["after"], "after", C)), ["after"]);
-  assert.deepEqual(J(P.toggleCol([], "machine", C)), [...J(P.DEFAULT_COLS), "machine"]);
-  assert.deepEqual(J(P.tableCols(["title"], [])), []); // 서버 목록을 아직 못 읽었다 - 아는 체하지 않는다
+  assert.deepEqual(J(P.tableCols([], C, true)), J(P.DEFAULT_COLS).filter((k) => C.includes(k)));
+  assert.deepEqual(J(P.tableCols(["모름", "label", "title"], C, true)), ["title"]);
+  assert.deepEqual(J(P.toggleCol(["title"], "after", C, true)), ["title", "after"]);
+  assert.deepEqual(J(P.toggleCol(["title", "after"], "title", C, true)), ["after"]);
+  assert.deepEqual(J(P.toggleCol(["after"], "after", C, true)), ["after"]);
+  assert.deepEqual(J(P.toggleCol([], "machine", C, true)), [...J(P.DEFAULT_COLS), "machine"]);
+  assert.deepEqual(J(P.tableCols(["title"], [], true)), []); // 서버 목록을 아직 못 읽었다 - 아는 체하지 않는다
+  // 기본 차례는 출발표 행과 같다: 상태 칸(열) → 제목 → … → 바뀐 시각
+  assert.deepEqual(J(P.DEFAULT_COLS).slice(0, 2), ["column", "title"]);
+  assert.equal(J(P.DEFAULT_COLS).at(-1), "updated_at");
+});
+
+test("열 고르기: 갈래 정의가 없는 프로젝트는 기본 열에 갈래가 없다(모든 줄이 「프로젝트 몫」) - 고른 갈래 열은 그대로, 켜고 끄기도 같은 기본에서", () => {
+  const C = LISTS.cols;
+  const plain = J(P.tableCols([], C, false));
+  assert.ok(!plain.includes("branch"), "갈래 정의 없는 기본 열에 갈래가 있다");
+  assert.deepEqual(plain, J(P.DEFAULT_COLS).filter((k) => C.includes(k) && k !== "branch"));
+  assert.ok(J(P.tableCols([], C, true)).includes("branch"), "갈래 정의가 있는데 기본 열에 갈래가 없다");
+  assert.deepEqual(J(P.tableCols([], C)), plain); // 모르면(답 전) 정의가 없는 쪽이다
+  assert.deepEqual(J(P.tableCols(["title", "branch"], C, false)), ["title", "branch"]); // 사람이 고른 열은 지운다고 하지 않는다
+  assert.deepEqual(J(P.toggleCol([], "branch", C, false)), [...plain, "branch"]); // 기본에서 켜면 끝에 붙는다
+  assert.deepEqual(J(P.toggleCol([], "assignee", C, false)), plain.filter((k) => k !== "assignee"));
+  // 갈래 정의는 답의 갈래 목록(tableCtx 의 names)이다
+  assert.equal(P.tableCtx({ at: NOW, failures: [], branches: null }).names, null);
+  assert.equal(P.tableCtx({ at: NOW, failures: [], branches: { branches: [] } }).names, null);
+});
+
+test("표 칸의 없음: 가족 · 선행 · 마지막 판단은 빈칸, 그 밖 칸(담당자 · 작업자 · 기기)은 「없음」 - 미확인은 이 규칙 밖이다(늘 미확인)", () => {
+  for (const k of ["parent", "after", "last_judgment"]) assert.equal(P.noneText(k), "", k + " 의 없음이 빈칸이 아니다");
+  for (const k of ["assignee", "worker", "machine", "git_branch", "age", "branch", "author"]) assert.equal(P.noneText(k), "없음", k);
+  assert.equal(E.noneText("assignee"), "none");
+  assert.equal(E.noneText("parent"), "");
+});
+
+test("표 칸의 숫자 열: 바뀐 시각 · 관측 나이만 오른쪽 맞춤(num) - 글 칸은 왼쪽", () => {
+  const nums = Object.keys(P.VALS).filter((k) => P.VALS[k].num).sort();
+  assert.deepEqual(nums, ["age", "updated_at"]);
 });
 
 test("정렬 머리 단추: 다른 열 → 오름, 오름 → 내림, 내림 → 끔(서버 순서)", () => {

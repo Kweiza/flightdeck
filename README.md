@@ -590,11 +590,12 @@ most 200 bytes. After a filter change, a late answer to the previous query is no
 `POST /ui/views` · `POST /ui/view-prefs` - shared and personal views, each person's tab order · hidden tabs) store views. Value shapes and
 refusal codes are in DESIGN "서버 보드", "거르기 · 질의 · 저장된 보기".
 
-「표」 (table, `?page=table`) in the header lists the same filtered cards one per row. 「열 고르기」 (choose columns) turns columns on and off
+「표」 (table, `?page=table`) in the header lists the same filtered cards one per row (the first cell is the same status slot as the board). 「열 고르기」 (choose columns) in the 「표 칸」 (table) menu turns columns on and off
 (title · column · assignee · author · working user · device · branch · signal age · subproject branch · parent and children · predecessors ·
 last judgment · updated at), clicking a column head sorts ascending → descending → off, and two group selects group up to two levels
-(column · subproject branch · assignee · author · working user · device · parent · label). 「없음」 (none) and 「미확인」 (unknown) are drawn
-apart and always sort and group last. The parent cell, a parent group's head and the card detail carry a child progress bar
+(column · subproject branch · assignee · author · working user · device · parent · label). The subproject-branch column is a default only when the
+project defines branches. 「없음」 (none) and 「미확인」 (unknown) are drawn apart (none is a blank cell for parent, predecessors and last judgment)
+and always sort and group last. The parent cell, a parent group's head and the card detail carry a child progress bar
 (the closed share - its text says what is left, `하위 N개 남음`); the predecessor cell shows what blocks this card (`← title · state`) and what this card blocks
 (`→ title`); the last-judgment cell shows one line of the latest judgment. Cards of a project outside your read scope show only a coordinate
 or a count, never a title. Clicking a row opens the card detail. On a phone-width screen the table folds into a card list. Columns, sort and
