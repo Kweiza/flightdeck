@@ -103,9 +103,9 @@ type BoardStructure struct {
 	Branch BranchRead
 	// BoardLinks 는 선행 · 막히는 카드 · 마지막 판단 축이다(board_links.go - 표의 선행 칩 · 마지막 판단 한 줄).
 	BoardLinks
-	// HumanTurns 는 사람 차례 상태의 카드 id → 사람 차례 시각(LastHumanTurn)이다(BoardAxes.HumanTurns 로 물었을 때만 - 안 물었으면 nil, 진입 ·
+	// HumanTurns 는 사람 차례 상태의 카드 id → 사람 차례 두 기록의 원문(HumanTurnStamps - 해석은 그 사슬이 카드마다 한다)이다(BoardAxes.HumanTurns 로 물었을 때만 - 안 물었으면 nil, 진입 ·
 	// 동작 기록이 다 없는 카드는 키가 없다). 못 읽으면 nil 이고 HumanTurnsErr 가 찬다(「기록 없음」이 아니라 「모른다」).
-	HumanTurns    map[string]LastHumanTurn
+	HumanTurns    map[string]HumanTurnStamps
 	HumanTurnsErr error
 	// Health 는 서브 프로젝트 낡음의 원장 재료다(정의가 있고 갈래 재료를 읽었을 때만 - 스냅숏의 마지막 질의들).
 	Health *HealthRead

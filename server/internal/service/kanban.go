@@ -78,7 +78,7 @@ type KanbanCard struct {
 	// judgments)는 null 이다(「모름 ≠ 막히지 않음」).
 	Blocked *bool `json:"blocked"`
 	// TurnAt 은 할 일(owner_state todo) 카드가 마지막으로 사람 차례에 들어간 시각이다(원장의 진입 기록 - store.readLastHumanTurns, 지금 카드의
-	// 생성 뒤 것만 - turnOfCard). 열과 무관하다(board.InHumanTurnState - 차례는 꼬리표가 정한다): 선점돼 진행 중 열에 있는 할 일도, 꼬리표 그대로
+	// 생성 뒤 것만 - store.RecordOfCard). 열과 무관하다(board.InHumanTurnState - 차례는 꼬리표가 정한다): 선점돼 진행 중 열에 있는 할 일도, 꼬리표 그대로
 	// 풀린 카드도 선점 전의 그 진입 그대로다. 할 일이 아니거나 닫혔거나 진입 기록이 없거나(배포 전 카드) 축을 못 읽었으면(실패 한 줄 turn_at)
 	// null 이다. 칸반 한 장(board.json)만 읽는다.
 	TurnAt *time.Time `json:"turn_at"`
@@ -87,6 +87,11 @@ type KanbanCard struct {
 	// answered 의 시각과 같은 값이고, 돌아간 카드의 기다림(조정자 차례)은 이것에서 잰다. 돌아간 것이 아니거나 축을 못 읽었으면 null 이다.
 	// 칸반 한 장(board.json)만 읽는다.
 	BackAt *time.Time `json:"back_at"`
+	// AtUnknown 은 turn_at · back_at 을 원장 기록으로 확정하지 못했는가다: 그 카드의 쓰는 기록이 있는데 시각을 못 읽었거나(빈 글 · 망가진 글)
+	// 지금 뒤이거나, 이동이 옛 시각을 못 읽고 하한을 실은 기록(at_unknown 표지)을 이어 받았다. 그때 할 일의 turn_at 은 null(「진입 없음」이
+	// 아니라 「모름」), 돌아간 것의 back_at 은 다음 하한이다(store.HumanTurnStamps 사슬). 망가진 시각 하나로 축 전체(turn_at)를 실패시키지
+	// 않고 그 카드만 가리려고 카드마다 싣는다 - 키가 없으면(false) 확정한 값이거나 축을 안 읽었다(그때는 실패 한 줄 turn_at · null 이 말한다).
+	AtUnknown bool `json:"at_unknown,omitempty"`
 	// Thumbs 는 칸반 카드의 그림 썸네일이다(본문 그림 줄 가운데 이 카드의 참조가 있고 저장된 바이트가 그림인 것, 앞 KanbanThumbsMax 개 -
 	// kanbanThumbs). 칸반 한 장(board.json)만 싣는다. 없으면 null, 참조 대조를 못 읽었으면 null 이고 실패 한 줄(attachments)이다.
 	Thumbs []KanbanMedia `json:"thumbs"`

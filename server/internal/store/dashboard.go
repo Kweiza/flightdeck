@@ -81,33 +81,29 @@ func (s *Store) Dashboard(ctx context.Context, in TimelineQuery) (DashboardRead,
 // 빈다).
 const AxisHumanTurns = "turn_at"
 
-// LastHumanTurn 은 카드 하나의 사람 차례 시각이다: Entry 는 마지막 사람 차례 진입(item.human_turn), Act 는 그 진입 뒤(진입이 없으면
-// 처음부터)의 마지막 사람 동작(item.human_act - 고르기 · 했어 노트). 사람 차례 세대(humanTurnOf)와 같은 두 기록 · 같은 범위다. 기록이
-// 없으면 영(zero) 시각이다.
-type LastHumanTurn struct {
-	Entry time.Time
-	Act   time.Time
-}
-
-// lastHumanTurnsSQL 은 카드 id 묶음(첫 자리표시) 각각의 **마지막** 사람 차례 진입 시각과 그 뒤 마지막 사람 동작 시각이다. 카드마다
+// lastHumanTurnsSQL 은 카드 id 묶음(첫 자리표시) 각각의 **마지막** 사람 차례 진입 시각과 그 뒤 마지막 사람 동작 시각 · payload 다. 카드마다
 // event_human_turn_by_item(증분 023)의 (project, kind, 항목) 범위 끝 한 행씩 읽는다 - 사람 차례 세대(humanTurnEntrySQL ·
 // humanTurnActSQL)와 같은 범위 · 같은 「진입 id 뒤」 규칙을 묶음 한 문장으로 돈다(카드마다 문장이 아니다). 창(humanTurnWindowSQL)으로 읽지
 // 않는 까닭: 마지막 진입이 언제인지 몰라 창의 하한이 없고, 창 문장의 상한은 그 프로젝트 진입 전부를 세어 오래 산 프로젝트에서 축이 실패한다.
 // 두 기록이 다 없는 카드(배포 전 카드 · 보드에서 맡긴 새 일)는 행이 없다. 한쪽 기록이 없으면 그 칸은 SQL NULL 이다(기록 부재) - 있는
 // 행의 빈 시각과 가른다(recordTime).
-const lastHumanTurnsSQL = `SELECT t.item, e.at, a.at FROM unnest(?::text[]) AS t(item)
+const lastHumanTurnsSQL = `SELECT t.item, e.at, a.at, a.payload FROM unnest(?::text[]) AS t(item)
 	LEFT JOIN LATERAL (SELECT id, at FROM event
 		WHERE project = ? AND kind = 'item.human_turn' AND (payload::json ->> 'item') = t.item
 		ORDER BY id DESC LIMIT 1) e ON true
-	LEFT JOIN LATERAL (SELECT at FROM event
+	LEFT JOIN LATERAL (SELECT at, payload FROM event
 		WHERE project = ? AND kind = 'item.human_act' AND (payload::json ->> 'item') = t.item AND id > COALESCE(e.id, 0)
 		ORDER BY id DESC LIMIT 1) a ON true
 	WHERE e.at IS NOT NULL OR a.at IS NOT NULL`
 
-// readLastHumanTurns 는 프로젝트 project 의 카드 ids 마다 사람 차례 시각(LastHumanTurn)이다(두 기록이 다 없는 카드는 키가 없다). 묶음
-// (boardLinkBatch - 마지막 판단과 같은 묶음)마다 문장 하나다.
-func readLastHumanTurns(ctx context.Context, q Reader, project string, ids []string) (map[string]LastHumanTurn, error) {
-	out := map[string]LastHumanTurn{}
+// readLastHumanTurns 는 프로젝트 project 의 카드 ids 마다 사람 차례 두 기록의 원문(HumanTurnStamps)이다(두 기록이 다 없는 카드는 키가
+// 없다). 묶음(boardLinkBatch - 마지막 판단과 같은 묶음)마다 문장 하나다.
+//
+// ★ 시각을 여기서 해석하지 않는다 - 카드 상태에 따라 쓰는 고리만 사슬(HumanTurnStamps.TurnAt · BackAt)이 해석한다. 망가진 시각 하나가
+// 프로젝트 전체 축(turn_at)을 실패시키면, 그 고리를 안 쓰는 카드(동작이 성한 돌아간 카드의 옛 진입 · 이동 경계 앞 기록)와 남의
+// 카드까지 시각을 잃는다. 못 읽은 시각은 그 카드 하나의 「모름」이다(service 의 KanbanCard.AtUnknown).
+func readLastHumanTurns(ctx context.Context, q Reader, project string, ids []string) (map[string]HumanTurnStamps, error) {
+	out := map[string]HumanTurnStamps{}
 	ids = slices.Sorted(slices.Values(ids)) // 질의 순서를 고정한다(같은 입력에 같은 질의)
 	for len(ids) > 0 {
 		n := min(len(ids), boardLinkBatch)
@@ -115,19 +111,13 @@ func readLastHumanTurns(ctx context.Context, q Reader, project string, ids []str
 		ids = ids[n:]
 		if err := eachRow(ctx, q, lastHumanTurnsSQL, args, "카드의 마지막 사람 차례 진입 · 동작", func(r *rowSet) error {
 			var item string
-			var entry, act sql.NullString
-			if err := r.Scan(&item, &entry, &act); err != nil {
+			var st HumanTurnStamps
+			var payload sql.NullString
+			if err := r.Scan(&item, &st.Entry, &st.Act, &payload); err != nil {
 				return err
 			}
-			var lt LastHumanTurn
-			var err error
-			if lt.Entry, err = recordTime(entry); err != nil {
-				return fmt.Errorf("카드 %s 의 사람 차례 진입 시각: %w", clip(item, 64), err)
-			}
-			if lt.Act, err = recordTime(act); err != nil {
-				return fmt.Errorf("카드 %s 의 사람 동작 시각: %w", clip(item, 64), err)
-			}
-			out[item] = lt
+			st.ActAtUnknown = payload.Valid && atUnknownMarked(payload.String)
+			out[item] = st
 			return nil
 		}); err != nil {
 			return nil, err

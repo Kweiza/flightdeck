@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
-	"time"
 )
 
 // 대시보드 원장 읽기(store.Dashboard)를 잰다: 타임라인과 같은 랜딩 · 판단 본체 + 사람 차례 진입.
@@ -154,9 +153,13 @@ func TestLastHumanTurnsPerCardInOneQuery(t *testing.T) {
 		f.event(t, 550, "p", "", EventItemHumanAct, `{"item":"b","tx":"committed"}`)  // b 의 마지막 동작
 		f.event(t, 600, "q", "", EventItemHumanAct, `{"item":"b","tx":"committed"}`)  // 남의 프로젝트
 		f.event(t, 700, "p", "", EventItemHumanAct, `{"item":"d","tx":"committed"}`)  // 진입 없이 동작만
-		sec := func(at time.Time) int {
-			if at.IsZero() {
+		sec := func(ns sql.NullString) int {
+			if !ns.Valid {
 				return -1
+			}
+			at, err := parseTime(ns.String)
+			if err != nil {
+				t.Fatalf("시각 원문 %q: %v", ns.String, err)
 			}
 			return int(at.Sub(f.t0).Seconds())
 		}
@@ -197,11 +200,19 @@ func TestLastHumanTurnsPerCardInOneQuery(t *testing.T) {
 		if _, n := read(nil); n != 0 {
 			t.Fatalf("사람 차례 카드가 없는데 질의 %d 번", n)
 		}
-		// 있는 기록의 빈 시각은 기록 부재(SQL NULL - 위 a 의 동작 · d 의 진입)와 다르다 - 축 오류다(그 카드를 「기록 없음」으로 접지 않는다).
-		pgExec(t, s, `INSERT INTO event (at, project, kind, payload) VALUES ('', 'p', ?, '{"item":"e","tx":"committed"}')`, EventItemHumanAct)
-		err := s.ReadTx(ctx, func(q Reader) error { _, err := readLastHumanTurns(ctx, q, "p", []string{"a", "e"}); return err })
-		if err == nil || !strings.Contains(err.Error(), "시각이 비었다") {
-			t.Fatalf("빈 시각의 동작 기록 = %v - 축 오류여야 한다", err)
+		// 있는 기록의 빈 · 망가진 시각은 축 오류가 아니라 그 카드의 원문이다(해석은 사슬이 카드마다 한다 - 남의 카드 a 는 그대로 선다).
+		// 빈 글은 기록 부재(SQL NULL - 위 a 의 동작 · d 의 진입)와 다르게 실린다. 동작의 at_unknown 표지는 그 행의 payload 에서 읽는다.
+		pgExec(t, s, `INSERT INTO event (at, project, kind, payload) VALUES ('망가짐', 'p', ?, '{"item":"e","tx":"committed"}')`, EventItemHumanTurn)
+		pgExec(t, s, `INSERT INTO event (at, project, kind, payload) VALUES ('', 'p', ?, '{"item":"e","tx":"committed","at_unknown":true}')`, EventItemHumanAct)
+		var m map[string]HumanTurnStamps
+		if err := s.ReadTx(ctx, func(q Reader) (err error) { m, err = readLastHumanTurns(ctx, q, "p", []string{"a", "e"}); return err }); err != nil {
+			t.Fatalf("망가진 시각의 카드가 있는 묶음 = %v - 축 오류가 아니어야 한다", err)
+		}
+		if e := m["e"]; e != (HumanTurnStamps{Entry: sql.NullString{String: "망가짐", Valid: true}, Act: sql.NullString{String: "", Valid: true}, ActAtUnknown: true}) {
+			t.Errorf("e 의 원문 = %+v - 진입 「망가짐」 · 동작 빈 글(NULL 아님) · at_unknown 표지", e)
+		}
+		if a := m["a"]; sec(a.Entry) != 300 || a.Act.Valid || a.ActAtUnknown {
+			t.Errorf("a 의 원문 = %+v - 망가진 남의 카드와 무관하게 진입 300 · 동작 없음", a)
 		}
 	})
 }

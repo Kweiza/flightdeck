@@ -152,31 +152,28 @@ func (b *glanceBuilder) view(counts map[string]int) BoardGlance {
 	return g
 }
 
-// humanTurnTimes 는 사람 차례 상태의 카드(board.InHumanTurnState - 열과 무관)의 turn_at · back_at 이다(lt · ok - 사람 차례 축이 읽은 그 카드의 기록, born - 지금 카드의 생성 시각).
-// 생성보다 앞선 기록(같은 좌표 옛 카드의 것)은 버린다(turnOfCard). 순수 함수다.
+// humanTurnTimes 는 사람 차례 상태의 카드(board.InHumanTurnState - 열과 무관)의 turn_at · back_at 이다(st - 사람 차례 축이 읽은 그 카드의
+// 두 기록 원문, 없으면 영 값, born - 지금 카드의 생성 시각, now - 읽는 때). 해석은 쓰는 쪽(이동)과 같은 사슬 하나다(store.HumanTurnStamps -
+// 쓰는 고리만 해석하고, 생성 앞 기록은 옛 카드의 것이라 버리고, 지금 뒤 · 못 읽은 시각은 건너뛰며 unknown 을 세운다). 순수 함수다.
 //
-//   - 할 일(HumanTodo): turnAt 은 마지막 진입 시각, 없으면 nil(배포 전 카드). backAt 은 nil.
+//   - 할 일(HumanTodo): turnAt 은 마지막 진입 시각, 쓸 진입이 없으면 nil(배포 전 카드 - unknown 이면 「없음」이 아니라 「못 읽음」).
+//     backAt 은 nil.
 //   - 돌아간 것(HumanBack): backAt 은 마지막 진입 뒤 마지막 사람 동작(고르기 · 했어) 시각, 동작 기록이 없으면(꼬리표만 바꿔 돌려보냈다)
 //     마지막 진입 시각, 진입도 없으면(보드에서 맡긴 새 일 · 배포 전 카드) 생성 시각이다 - 기록이 없는 대체는 돌아간 때의 하한이다.
-//     turnAt 은 nil.
-func humanTurnTimes(state string, lt store.LastHumanTurn, ok bool, born time.Time) (turnAt, backAt *time.Time) {
-	valid := func(at time.Time) bool { return ok && !at.IsZero() && turnOfCard(at, born) }
+//     unknown 이면 그 하한을 고른 까닭이 「못 읽음」이다. turnAt 은 nil.
+func humanTurnTimes(state string, st store.HumanTurnStamps, born, now time.Time) (turnAt, backAt *time.Time, unknown bool) {
 	switch state {
 	case board.HumanTodo:
-		if valid(lt.Entry) {
-			return &lt.Entry, nil
+		at, unk := st.TurnAt(born, now)
+		if at.IsZero() {
+			return nil, nil, unk
 		}
+		return &at, nil, unk
 	case board.HumanBack:
-		at := born
-		switch {
-		case valid(lt.Act):
-			at = lt.Act
-		case valid(lt.Entry):
-			at = lt.Entry
-		}
-		return nil, &at
+		at, unk := st.BackAt(born, now)
+		return nil, &at, unk
 	}
-	return nil, nil
+	return nil, nil, false
 }
 
 // BoardQuery 는 프로젝트 하나의 거른 카드 집합을 낸다(/ui/query.json). 칸반 머리가 없으니 낡음(건강) 축은 안 읽고, 표 전용 축(선행 · 막히는
@@ -263,7 +260,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 	now := s.now()
 	d := &derive{}
 	var links store.BoardLinks
-	var turns map[string]store.LastHumanTurn
+	var turns map[string]store.HumanTurnStamps
 	if st := snap.Structure; st != nil {
 		// 범위 판정 실패의 원문(확인 못 한 프로젝트 이름)은 로그에만 - show 의 가족과 같은 겉말(scopeSafe)이다.
 		if st.FamilyErr != nil {
@@ -327,8 +324,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 			judgeCard(&kc, l, ok)
 		}
 		if turns != nil && board.InHumanTurnState(c.Column, c.HumanState) { // 열과 무관 - 선점돼 진행 중 열에 있는 할 일도 진입 시각을 싣는다
-			lt, ok := turns[it.ID]
-			kc.TurnAt, kc.BackAt = humanTurnTimes(c.HumanState, lt, ok, it.CreatedAt)
+			kc.TurnAt, kc.BackAt, kc.AtUnknown = humanTurnTimes(c.HumanState, turns[it.ID], it.CreatedAt, now)
 		}
 		var at *judge.SubprojectAttach
 		if a, ok := attach[it.ID]; ok {

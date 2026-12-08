@@ -630,17 +630,13 @@ func Percentile(xs []float64, p float64) *float64 {
 func turnEntries(rs []store.HumanTurnEntry, born map[string]time.Time) []TurnEntry {
 	out := make([]TurnEntry, 0, len(rs))
 	for _, r := range rs {
-		if !turnOfCard(r.At, born[r.Item]) {
+		if !store.RecordOfCard(r.At, born[r.Item]) {
 			continue
 		}
 		out = append(out, TurnEntry{Item: r.Item, At: r.At, Seq: r.ID})
 	}
 	return out
 }
-
-// turnOfCard 는 진입 시각 at 이 생성 시각 born 인 지금 카드의 진입인가다(turnEntries 의 까닭 - 같은 좌표 옛 카드의 진입은 아니다). 칸반의
-// 마지막 진입(KanbanCard.TurnAt)도 이 하나로 가린다. 순수 함수다.
-func turnOfCard(at, born time.Time) bool { return !at.Before(born) }
 
 // turnResponses 는 기간 안 판단 중 사람의 응답 노트(board.TurnResponse)를 그것이 걸린 카드마다 V1 입력으로 옮긴다.
 func turnResponses(js []store.TimelineJudgment) []TurnNote {

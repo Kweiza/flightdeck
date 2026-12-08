@@ -82,7 +82,7 @@ func TestKanbanGlance(t *testing.T) {
 	add("ans", judge.StatusHuman)      // 사람 차례 → 했어(동작 기록 · human-done): 진입 기록이 있어도 turn_at 은 null, back_at 은 동작 시각
 	setLabels("ans", judge.StatusHumanDone)
 	ansAt := recordAct(t, st, "ans")
-	// 옮겨 와 다시 만든 카드: 원장의 진입이 지금 카드의 생성보다 앞서면(같은 좌표 옛 카드의 진입) 그 카드의 차례가 아니다(turnOfCard).
+	// 옮겨 와 다시 만든 카드: 원장의 진입이 지금 카드의 생성보다 앞서면(같은 좌표 옛 카드의 진입) 그 카드의 차례가 아니다(store.RecordOfCard).
 	add("re", judge.StatusHuman)
 	rawExec(t, st, `UPDATE item SET created_at = '2099-01-01T00:00:00.000000Z' WHERE project = 'p' AND id = 're'`)
 	for i := range 6 {
@@ -543,83 +543,156 @@ func TestKanbanBackAtAfterMove(t *testing.T) {
 	}
 }
 
-// TestKanbanBackAtAfterMoveWithBrokenStamps 는 옛 사람 차례 기록의 시각 칸이 망가진 카드도 옮겨지는지, 그 카드의 back_at 이 무엇이
-// 되는지 잰다(store 의 carryHumanTurn · humanTurnStamps.backAt - 망가진 기록은 그 카드의 마지막 진입 · 동작이다). 경계는 이어 남긴 기록의 id 라 시각이 없어도 그어진다. back_at 은 못
-// 읽은 고리를 건너뛴 다음 하한(동작 → 진입 → 생성 시각)이고, 이어 남긴 기록에는 at_unknown 이 붙어 「기록 없음」으로 고른 하한과 갈린다:
+// TestKanbanBackAtAfterMoveWithBrokenStamps 는 사람 차례 기록의 시각 칸이 망가졌거나 범위 밖인 카드를 옮기고 읽을 때, 쓰는 쪽(store 의
+// carryHumanTurn)과 읽는 쪽(칸반 turn_at · back_at)이 같은 사슬(store.HumanTurnStamps)로 그 카드 하나만 「모름」으로 가리는지 잰다. 망가진
+// 기록은 시험 PG 에 직접 덧붙인다(event 는 추가 전용이라 그 카드의 마지막 기록이 된다). p 에서 q 로 옮기는 돌아간 카드:
 //
-//   - ok: 시각이 성한 「했어」 카드 - 옛 동작 시각, at_unknown 없음(대조군).
-//   - ba: 동작 시각이 망가졌다 - 옛 진입 시각, at_unknown.
-//   - be: 동작 시각은 빈 글, 진입 시각도 망가졌다 - 생성 시각, at_unknown.
-//   - en: 동작 없이 꼬리표만 돌려보냈고 진입 시각이 망가졌다 - 생성 시각, at_unknown.
+//   - ok: 시각이 성한 「했어」 카드 - 옛 동작 시각, 표지 없음(대조군).
+//   - ba: 동작 시각이 망가졌다 - 옛 진입 시각, 모름.
+//   - be: 동작 시각은 빈 글, 진입 시각도 망가졌다 - 생성 시각, 모름.
+//   - en: 동작 없이 꼬리표만 돌려보냈고 진입 시각이 망가졌다 - 생성 시각, 모름.
+//   - ao: 진입은 망가졌고 그 뒤 동작은 성하다 - 그 동작 시각, 표지 없음(쓰지 않는 고리는 해석하지 않는다).
+//   - fu: 동작 시각이 2099년 - 지금 뒤라 채택하지 않고 옛 진입 시각, 모름.
+//   - pe: 동작 없이 진입 시각이 생성 앞 - 옛 카드의 기록이라 생성 시각, 표지 없음. q 에 남은 같은 id 옛 기록(범위 안 시각)도 채택하지 않는다.
+//
+// 이어서: en 을 q 에서 p 로 되옮겨도(p 에 그 카드의 망가진 옛 진입이 경계 앞에 남는다) p 의 사람 차례 축은 서고 p 에 남은 카드의 시각이
+// 그대로다. ba · ok 를 q 에서 r 로 한 번 더 옮기면 표지가 그대로 이어진다(ba 만). p 에 남은 할 일 카드의 진입이 망가지면 그 카드만 turn_at
+// null · 모름이고 축은 실패하지 않는다.
 func TestKanbanBackAtAfterMoveWithBrokenStamps(t *testing.T) {
 	s, st := newSvc(t)
-	projectRow(t, st, "p")
-	projectRow(t, st, "q")
+	for _, p := range []string{"p", "q", "r"} {
+		projectRow(t, st, p)
+	}
 	rawExec(t, st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('alice', 'alice', 'alice', 'member', '2026-01-01T00:00:00.000000Z')`)
 	now := time.Now().UTC().Truncate(time.Microsecond)
+	stamp := func(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000000Z") }
+	moved := []string{"ok", "ba", "be", "en", "ao", "fu", "pe"}
 	born := map[string]time.Time{}
 	entry := map[string]time.Time{}
 	acted := map[string]time.Time{}
-	for i, id := range []string{"ok", "ba", "be", "en"} {
-		born[id] = now.Add(-time.Duration(4-i) * time.Hour)
+	add := func(i int, id string) {
+		t.Helper()
+		born[id] = now.Add(-time.Duration(10-i) * time.Hour)
 		if err := st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: "제목 " + id, Body: "요약 " + id, Labels: []string{judge.StatusHuman},
 			Assignee: "alice", CreatedAt: born[id]}); err != nil {
 			t.Fatalf("항목 %s: %v", id, err)
 		}
 		entry[id] = lastEventAt(t, st, store.EventItemHumanTurn, id)
-		if id != "en" {
+	}
+	for i, id := range moved {
+		add(i, id)
+		if id != "en" && id != "pe" {
 			acted[id] = recordAct(t, st, id)
 		}
 		if err := st.SetLabels(ctx(), "p", id, []string{judge.StatusHumanDone}, ""); err != nil {
 			t.Fatalf("꼬리표 %s: %v", id, err)
 		}
 	}
-	// event 는 추가 전용이라(트리거) 망가진 시각의 기록을 그 카드의 마지막 기록으로 덧붙인다.
-	broken := func(kind, id, at, mode string) {
+	add(7, "st") // p 에 남는 할 일 - 성함
+	add(8, "tb") // p 에 남는 할 일 - 진입이 망가진다
+	ev := func(project, kind, id, at, mode string) {
 		t.Helper()
 		payload := `{"item":"` + id + `","tx":"committed"}`
 		if mode != "" {
 			payload = `{"item":"` + id + `","judgment":"","mode":"` + mode + `","tx":"committed"}`
 		}
-		if _, err := st.DB().ExecContext(ctx(), `INSERT INTO event(at, project, kind, payload) VALUES ($1, 'p', $2, $3)`, at, kind, payload); err != nil {
+		if _, err := st.DB().ExecContext(ctx(), `INSERT INTO event(at, project, kind, payload) VALUES ($1, $2, $3, $4)`, at, project, kind, payload); err != nil {
 			t.Fatal(err)
 		}
 	}
-	broken(store.EventItemHumanAct, "ba", "어제쯤", board.ActDone)
-	broken(store.EventItemHumanTurn, "be", "2026-13-45T99:00:00Z", "")
-	broken(store.EventItemHumanAct, "be", "", board.ActDone)
-	broken(store.EventItemHumanTurn, "en", "망가짐", "")
-	for _, id := range []string{"ok", "ba", "be", "en"} {
-		if _, err := st.MoveItem(ctx(), store.MoveWrite{Project: "p", ItemID: id, To: "q"}); err != nil {
-			t.Fatalf("옮기기 %s: %v - 옛 기록 시각이 망가져도 이동은 선다", id, err)
+	ev("p", store.EventItemHumanAct, "ba", "어제쯤", board.ActDone)
+	ev("p", store.EventItemHumanTurn, "be", "2026-13-45T99:00:00Z", "")
+	ev("p", store.EventItemHumanAct, "be", "", board.ActDone)
+	ev("p", store.EventItemHumanTurn, "en", "망가짐", "")
+	ev("p", store.EventItemHumanTurn, "ao", "망가짐", "")
+	acted["ao"] = now.Add(-10 * time.Minute)
+	ev("p", store.EventItemHumanAct, "ao", stamp(acted["ao"]), board.ActDone)
+	ev("p", store.EventItemHumanAct, "fu", "2099-01-01T00:00:00.000000Z", board.ActDone)
+	ev("p", store.EventItemHumanTurn, "pe", stamp(born["pe"].Add(-time.Hour)), "")
+	ev("q", store.EventItemHumanTurn, "pe", stamp(now.Add(-30*time.Minute)), "") // q 에 같은 id 로 살다 떠난 옛 카드
+	ev("q", store.EventItemHumanAct, "pe", stamp(now.Add(-20*time.Minute)), board.ActDone)
+	ev("p", store.EventItemHumanTurn, "tb", "망가짐", "")
+	move := func(from, to string, ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			if _, err := st.MoveItem(ctx(), store.MoveWrite{Project: from, ItemID: id, To: to}); err != nil {
+				t.Fatalf("옮기기 %s %s → %s: %v - 옛 기록 시각이 망가져도 이동은 선다", id, from, to, err)
+			}
 		}
 	}
-	v, err := s.KanbanQuery(ctx(), BoardQueryInput{Filter: board.Filter{Project: "q"}, Done: 30})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cards := map[string]KanbanCard{}
-	for _, c := range v.Cards {
-		cards[c.ID] = c
+	kanban := func(project string) map[string]KanbanCard {
+		t.Helper()
+		v, err := s.KanbanQuery(ctx(), BoardQueryInput{Filter: board.Filter{Project: project}, Done: 30})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range v.Failures {
+			if f.Axis == store.AxisHumanTurns {
+				t.Errorf("%s 의 사람 차례 축 실패 %+v - 망가진 시각은 그 카드만 가린다", project, f)
+			}
+		}
+		cards := map[string]KanbanCard{}
+		for _, c := range v.Cards {
+			cards[c.ID] = c
+		}
+		return cards
 	}
 	type want struct {
 		at      time.Time
 		unknown bool
 	}
-	for id, w := range map[string]want{"ok": {acted["ok"], false}, "ba": {entry["ba"], true}, "be": {born["be"], true}, "en": {born["en"], true}} {
-		if c, ok := cards[id]; !ok || c.HumanState != board.HumanBack || c.BackAt == nil || !c.BackAt.Equal(w.at) {
-			t.Errorf("옮긴 %s: 상태 %q · back_at %v - %v 여야 한다", id, c.HumanState, c.BackAt, w.at)
-		}
+	// carried 는 project 에 이어 남긴 카드 id 의 동작 기록이 한 행이고, 그 at_unknown 표지가 unknown 과 맞는지 잰다 - 키가 있는가와 값이
+	// JSON 불리언 true 인가를 따로 단정한다(->> 는 문자열 "true" 와 불리언을, 키 없음과 null 을 못 가른다).
+	carried := func(project, id string, unknown bool) {
+		t.Helper()
 		var rows int
-		var unknown sql.NullString
-		if err := st.DB().QueryRowContext(ctx(), `SELECT count(*), max(payload::json ->> 'at_unknown') FROM event
-			WHERE project = 'q' AND kind = $1 AND payload::json ->> 'item' = $2`, store.EventItemHumanAct, id).Scan(&rows, &unknown); err != nil {
+		var has bool
+		var typ, val sql.NullString
+		if err := st.DB().QueryRowContext(ctx(), `SELECT count(*), bool_or(payload::jsonb ? 'at_unknown'),
+			max(jsonb_typeof(payload::jsonb -> 'at_unknown')), max((payload::jsonb -> 'at_unknown')::text) FROM event
+			WHERE project = $1 AND kind = $2 AND payload::json ->> 'item' = $3`, project, store.EventItemHumanAct, id).Scan(&rows, &has, &typ, &val); err != nil {
 			t.Fatal(err)
 		}
-		if rows != 1 || unknown.Valid != w.unknown || w.unknown && unknown.String != "true" {
-			t.Errorf("옮긴 %s 의 이어 남긴 동작 기록: %d 행 · at_unknown %v - 한 행 · at_unknown %v 여야 한다", id, rows, unknown, w.unknown)
+		if rows != 1 || has != unknown || unknown && (typ.String != "boolean" || val.String != "true") {
+			t.Errorf("%s 에 이어 남긴 %s 의 동작 기록: %d 행 · 키 %v · 꼴 %v · 값 %v - 한 행 · 키 %v(있으면 불리언 true)", project, id, rows, has, typ, val, unknown)
 		}
 	}
+	check := func(project string, cards map[string]KanbanCard, wants map[string]want) {
+		t.Helper()
+		for id, w := range wants {
+			c, ok := cards[id]
+			if !ok || c.HumanState != board.HumanBack || c.BackAt == nil || !c.BackAt.Equal(w.at) || c.AtUnknown != w.unknown {
+				t.Errorf("%s 의 %s: 상태 %q · back_at %v · at_unknown %v - %v · %v 여야 한다", project, id, c.HumanState, c.BackAt, c.AtUnknown, w.at, w.unknown)
+			}
+			carried(project, id, w.unknown)
+		}
+	}
+
+	move("p", "q", moved...)
+	q := map[string]want{"ok": {acted["ok"], false}, "ba": {entry["ba"], true}, "be": {born["be"], true}, "en": {born["en"], true},
+		"ao": {acted["ao"], false}, "fu": {entry["fu"], true}}
+	check("q", kanban("q"), q)
+	if c := kanban("q")["pe"]; c.BackAt == nil || !c.BackAt.Equal(born["pe"]) || c.AtUnknown {
+		t.Errorf("q 의 pe: back_at %v · at_unknown %v - 생성 시각 %v · false(생성 앞 진입 · q 의 옛 카드 기록을 채택하지 않는다)", c.BackAt, c.AtUnknown, born["pe"])
+	}
+
+	p := kanban("p")
+	if c := p["st"]; c.TurnAt == nil || !c.TurnAt.Equal(entry["st"]) || c.AtUnknown {
+		t.Errorf("p 의 st: turn_at %v · at_unknown %v - 진입 %v · false", c.TurnAt, c.AtUnknown, entry["st"])
+	}
+	if c := p["tb"]; c.TurnAt != nil || !c.AtUnknown {
+		t.Errorf("p 의 tb: turn_at %v · at_unknown %v - 진입을 못 읽어 null · 모름", c.TurnAt, c.AtUnknown)
+	}
+
+	move("q", "p", "en") // P → Q → P: p 에 en 의 망가진 옛 진입이 경계 앞에 남는다
+	p = kanban("p")
+	check("p", p, map[string]want{"en": {born["en"], true}})
+	if c := p["st"]; c.TurnAt == nil || !c.TurnAt.Equal(entry["st"]) {
+		t.Errorf("왕복 뒤 p 의 st: turn_at %v - 진입 %v 그대로여야 한다", c.TurnAt, entry["st"])
+	}
+
+	move("q", "r", "ba", "ok") // 두 번째 이동에도 표지가 이어진다(ba 만)
+	check("r", kanban("r"), map[string]want{"ba": {entry["ba"], true}, "ok": {acted["ok"], false}})
 }
 
 // TestLineTopKeepsNewestFirst 는 한눈 · 대시보드 막힌 카드의 앞 몇 장(lineTop)이 후보 전부를 줄 세운 앞 몇 장과 같고 수는 전부인지 잰다

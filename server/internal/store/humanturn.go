@@ -99,43 +99,99 @@ func humanTurnOf(ctx context.Context, q Reader, project, itemID string) (model.H
 	return out, err
 }
 
-// humanTurnStamps 는 사람 차례 두 기록(마지막 진입 · 그 뒤 마지막 동작)의 시각 원문이다(기록이 없으면 NULL). 세대 판정은 시각을 안
-// 보므로 해석은 쓰는 쪽(carryHumanTurn)만 한다(backAt) - 시각 칸이 망가져도 고르기 · 했어의 세대 판정은 선다.
-type humanTurnStamps struct{ entry, act sql.NullString }
+// HumanTurnStamps 는 카드 하나의 사람 차례 두 기록(마지막 진입 · 그 진입 뒤 마지막 동작)의 시각 원문이다(기록이 없으면 NULL) -
+// 쓰는 쪽(carryHumanTurn)과 읽는 쪽(readLastHumanTurns → 칸반 turn_at · back_at)이 같은 두 문장 규칙으로 읽고, 해석은 둘 다 이 값의
+// 사슬(TurnAt · BackAt - humanTurnChain) 하나로 한다. 세대 판정은 시각을 안 보므로 시각 칸이 망가져도 고르기 · 했어의 세대 판정은 선다.
+// ActAtUnknown 은 동작 기록 payload 의 at_unknown 표지다(이동이 옛 시각을 못 읽어 하한을 싣고 남긴 기록 - atUnknownMarked).
+type HumanTurnStamps struct {
+	Entry, Act   sql.NullString
+	ActAtUnknown bool
+}
 
 // found 는 두 기록 중 하나라도 있는가다.
-func (s humanTurnStamps) found() bool { return s.entry.Valid || s.act.Valid }
+func (s HumanTurnStamps) found() bool { return s.Entry.Valid || s.Act.Valid }
 
-// backAt 은 이 기록들로 읽는 「돌아간 때」다 - 마지막 동작, 없으면 마지막 진입, 둘 다 없으면 born(카드 생성 시각)이다. 앞 것은 뒤 것의
-// 뒤에 오므로 사슬의 어느 고리든 돌아간 때의 하한이다(칸반 back_at 의 대체 - service.humanTurnTimes 와 같은 사슬). 있는 기록의 시각을
-// 못 읽으면(recordTime 오류 - 빈 시각 · 망가진 글) 그 고리를 건너뛰고 다음 하한으로 가며 unknown 을 세운다: 시각은 경계(event.id)가
-// 아니라 표시에만 쓰이므로 그 때문에 이동을 거절하지 않고, 「기록 없음」으로 고른 하한과 「못 읽음」으로 고른 하한을 가른다. 순수 함수다.
-func (s humanTurnStamps) backAt(born time.Time) (at time.Time, unknown bool) {
-	for _, ns := range []sql.NullString{s.act, s.entry} {
-		t, err := recordTime(ns)
+// TurnAt 은 할 일 카드가 마지막으로 사람 차례에 들어간 때다(칸반 turn_at): 마지막 진입 하나만 쓴다(동작은 안 본다 - 안 쓰는 고리는
+// 해석하지 않는다). 없으면 영 시각이다. unknown 이면 진입 기록은 있는데 그 시각을 믿을 수 없다(못 읽음 · 지금 뒤) - 「기록 없음」과 가른다.
+// born 은 지금 카드의 생성 시각, now 는 읽는 때다. 순수 함수다.
+func (s HumanTurnStamps) TurnAt(born, now time.Time) (at time.Time, unknown bool) {
+	return humanTurnChain(born, now, turnLink{s.Entry, false})
+}
+
+// BackAt 은 돌아간 카드가 조정자에게 돌아간 때다(칸반 back_at · 이동이 이어 남기는 동작의 시각): 마지막 동작, 못 쓰면 마지막 진입, 그것도
+// 못 쓰면 born 이다. 앞 것은 뒤 것의 뒤에 오므로 사슬의 어느 고리든 돌아간 때의 하한이고, 늘 시각을 낸다. unknown 이면 고른 하한이
+// 「기록 없음」이 아니라 「못 읽음」 때문이다(이어 받은 at_unknown 표지 포함). 순수 함수다.
+func (s HumanTurnStamps) BackAt(born, now time.Time) (at time.Time, unknown bool) {
+	at, unknown = humanTurnChain(born, now, turnLink{s.Act, s.ActAtUnknown}, turnLink{s.Entry, false})
+	if at.IsZero() {
+		at = born
+	}
+	return at, unknown
+}
+
+// turnLink 는 사슬의 고리 하나다: 기록 칸의 시각 원문과, 그 기록 자신이 「옛 시각을 못 읽고 넣은 하한」이라는 표지다.
+type turnLink struct {
+	stamp   sql.NullString
+	unknown bool
+}
+
+// humanTurnChain 은 사람 차례 시각 사슬이다 - 고리를 앞에서부터 보고 처음으로 쓸 수 있는 고리의 시각을 낸다(없으면 영 시각). 고리마다:
+//
+//   - 기록 없음(SQL NULL): 다음 고리로 간다(unknown 을 세우지 않는다).
+//   - 시각을 못 읽음(빈 글 · 망가진 글 - recordTime 오류): unknown 을 세우고 다음 고리로 간다.
+//   - 지금(now) 뒤: 아직 오지 않은 때다(2099 같은 망가진 값) - unknown 을 세우고 다음 고리로 간다.
+//   - 생성(born) 앞: 같은 좌표에 살다 떠난 옛 카드의 기록이다(RecordOfCard) - 이 카드의 기록이 아니니 「없음」으로 다음 고리로 간다.
+//     옛 카드의 기록인지 망가진 이른 시각인지는 원장으로 가를 수 없어 「없음」 쪽으로 접는다 - 그래도 다음 고리가 하한이라 순서를 지어 내지 않는다.
+//   - 그 밖: 그 시각을 쓴다. 그 고리의 표지(at_unknown)를 unknown 에 잇는다(이동이 하한을 싣고 남긴 기록은 다음 이동에서도 「모름」이다).
+//
+// 앞 고리를 못 써서 뒤 고리로 가더라도 그 뒤 고리는 해석한다 - 쓰지 않는 고리(앞에서 이미 시각을 고른 뒤)는 해석하지 않는다: 망가진
+// 옛 기록이 그 뒤에 남은 성한 기록을 가리지 않는다. 경계(이동이 이어 남긴 기록)는 event.id 로 SQL 이 가른다(진입 뒤 동작만 - 경계 앞의
+// 진입은 경계 동작이 성하면 안 읽힌다). 순수 함수다.
+func humanTurnChain(born, now time.Time, links ...turnLink) (at time.Time, unknown bool) {
+	for _, l := range links {
+		t, err := recordTime(l.stamp)
 		switch {
 		case err != nil:
 			unknown = true
-		case !t.IsZero():
-			return t, unknown
+		case t.IsZero():
+		case t.After(now):
+			unknown = true
+		case !RecordOfCard(t, born):
+		default:
+			return t, unknown || l.unknown
 		}
 	}
-	return born, unknown
+	return time.Time{}, unknown
 }
 
-// humanTurnRecords 는 humanTurnOf 의 몸이다 - 세대와 함께 그 두 기록의 시각 원문(humanTurnStamps)을 낸다. 이동의 잇기(carryHumanTurn)가
-// 옛 시각을 새 프로젝트로 옮기는 데 쓴다(쓰기 Tx 의 원장 칸 관문을 지나는 한 항목 문장 둘 - 묶음 문장이 아니다).
-func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (model.HumanTurn, humanTurnStamps, error) {
-	var out model.HumanTurn
-	var at humanTurnStamps
-	fail := func(what string, err error) (model.HumanTurn, humanTurnStamps, error) {
-		return model.HumanTurn{}, humanTurnStamps{}, fmt.Errorf("사람 차례 %s 조회 실패(project=%q item=%q): %w", what, clip(project, 64), clip(itemID, 64), err)
+// RecordOfCard 는 시각 at 의 사람 차례 기록이 생성 시각 born 인 지금 카드의 것인가다 - 같은 좌표(project/id)의 옛 카드를 옮기고 다시
+// 만들면 옛 카드의 기록이 그 프로젝트 원장에 남는데, 그것은 새 카드의 것이 아니다. 만들며 사람 차례로 든 카드의 진입은 생성과 같은 Tx
+// 라 생성 시각과 같거나 늦다. 사슬(humanTurnChain)과 대시보드의 진입 창(service.turnEntries)이 이 하나로 가린다. 순수 함수다.
+func RecordOfCard(at, born time.Time) bool { return !at.Before(born) }
+
+// atUnknownMarked 는 동작 기록 payload 의 at_unknown 표지가 섰는가다(recordHumanActAt 이 JSON 불리언 true 로 쓴다). 키가 있는데 값이
+// false 가 아니면(문자열 · null 같은 남이 쓴 꼴, payload 를 못 읽음 포함) 섰다고 본다 - 「모름」을 「앎」으로 접지 않는 쪽이다. 순수 함수다.
+func atUnknownMarked(payload string) bool {
+	raw, ok, err := payloadTopRaw(payload, "at_unknown")
+	if err != nil {
+		return true
 	}
-	if err := q.QueryRowContext(ctx, humanTurnEntrySQL, project, itemID).Scan(&out.Turn, &at.entry); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	return ok && string(raw) != "false"
+}
+
+// humanTurnRecords 는 humanTurnOf 의 몸이다 - 세대와 함께 그 두 기록의 시각 원문(HumanTurnStamps)을 낸다. 이동의 잇기(carryHumanTurn)가
+// 옛 시각을 새 프로젝트로 옮기는 데 쓴다(쓰기 Tx 의 원장 칸 관문을 지나는 한 항목 문장 둘 - 묶음 문장이 아니다).
+func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (model.HumanTurn, HumanTurnStamps, error) {
+	var out model.HumanTurn
+	var at HumanTurnStamps
+	fail := func(what string, err error) (model.HumanTurn, HumanTurnStamps, error) {
+		return model.HumanTurn{}, HumanTurnStamps{}, fmt.Errorf("사람 차례 %s 조회 실패(project=%q item=%q): %w", what, clip(project, 64), clip(itemID, 64), err)
+	}
+	if err := q.QueryRowContext(ctx, humanTurnEntrySQL, project, itemID).Scan(&out.Turn, &at.Entry); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fail("진입 기록", err)
 	}
 	var payload string
-	switch err := q.QueryRowContext(ctx, humanTurnActSQL, project, itemID, out.Turn).Scan(&payload, &at.act); {
+	switch err := q.QueryRowContext(ctx, humanTurnActSQL, project, itemID, out.Turn).Scan(&payload, &at.Act); {
 	case errors.Is(err, sql.ErrNoRows):
 		if out.Turn != 0 {
 			return out, at, nil
@@ -149,6 +205,7 @@ func humanTurnRecords(ctx context.Context, q Reader, project, itemID string) (mo
 	case err != nil:
 		return fail("동작 기록", err)
 	}
+	at.ActAtUnknown = atUnknownMarked(payload)
 	out.Acted = model.HumanActCarried // 동작 이름을 못 읽은 기록도 「남았다」다 - 차례를 다시 열지 않는 쪽으로 접는다
 	if mode, ok, _ := payloadTopString(payload, "mode"); ok && mode != "" {
 		out.Acted = mode
@@ -215,8 +272,9 @@ func legacyChoiceNote(ctx context.Context, q Reader, project, itemID string) (*m
 //     동작(이름 모름 - model.HumanActCarried) 하나로 경계를 긋는다. 시각은 옛 프로젝트에서 읽던 back_at 의 재료(마지막 진입, 없으면
 //     카드 생성 시각 - 기록 없는 대체와 같은 하한)다 - 새 프로젝트의 남의 기록 시각을 채택하지 않는다.
 //
-// 옛 기록의 시각을 못 읽어도 이동은 선다(humanTurnStamps.backAt - 다음 하한으로 가고 이어 남긴 기록에 at_unknown 을 단다). 경계는
-// 이 기록의 id 이지 시각이 아니다.
+// 이어 남기는 시각은 칸반 back_at 과 같은 사슬(HumanTurnStamps.BackAt - 이동 시각까지)이다. 옛 기록의 시각을 못 읽거나 범위 밖이어도
+// 이동은 선다(다음 하한으로 가고 이어 남긴 기록에 at_unknown 을 단다). 옛 동작이 이미 at_unknown 이었으면 그 표지도 잇는다 - 두 번
+// 옮겨도 「모름」이 「앎」이 되지 않는다. 경계는 이 기록의 id 이지 시각이 아니다.
 func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 	it, err := t.GetItem(toProject, itemID)
 	if err != nil {
@@ -246,6 +304,6 @@ func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 	if old.Note != nil {
 		note = old.Note.ID // 이긴 노트를 그대로 가리킨다 - 옮긴 뒤에도 고른 보기가 같다
 	}
-	at, unknown := oldAt.backAt(it.CreatedAt)
+	at, unknown := oldAt.BackAt(it.CreatedAt, time.Now().UTC())
 	return t.recordHumanActAt(at, unknown, toProject, itemID, note, act)
 }
