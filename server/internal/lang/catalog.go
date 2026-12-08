@@ -755,6 +755,11 @@ var boardCatalog = [][2]string{
 	{"새 카드", "New card"},
 	{"다음 쪽", "Next page"},
 	{"앞 쪽", "Previous page"},
+	// 계정 메뉴의 밝기 단추 셋
+	{"밝기", "Theme"},
+	{"시스템", "System"},
+	{"밝게", "Light"},
+	{"어둡게", "Dark"},
 }
 
 // boardWords 는 보드 문서의 낱말(화면 단추 · 타임라인 도구 · 결정 기록 머리 · 쪽 단추)이다 - 일반 표 **뒤**에 돈다(Lang.BoardHTML): 낱말 규칙은

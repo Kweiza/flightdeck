@@ -3,13 +3,14 @@
      ★ --s0~--s4 · --so 는 차트 계열 슬롯이다(고정 차례 - 계열 색은 계열을 따르고 차례를 따르지 않는다, --so 는 「그 밖」 회색). 밝음 · 어두움
        값은 따로 고른 것이고 차트 바탕(--card)에서 색 구별 · 색각 이상 구별을 잰 값이다(밝음은 대비가 3:1 아래라 차트마다 표로 보기를 둔다).
      ★ 어두운 값은 palette-dark 한 벌이다. 시스템 설정(prefers-color-scheme)과 :root 의 data-theme 이 그 한 벌을 함께 부른다. 보드는
-       data-theme="dark" 를 정적으로 달아 차트 슬롯만 여기서 읽고, 나머지 색은 보드 스타일의 토큰 덩이(:root[data-board])가 정한다.
-       data-theme 이 없는 화면(계정 화면)은 시스템 설정을 따른다. */}}
+       data-theme 을 늘 실제 판(light · dark - 스크립트가 고른 판 또는 시스템 설정으로 단다)으로 달아 차트 슬롯만 여기서 읽고, 나머지 색은 보드
+       스타일의 토큰 덩이(:root[data-board] · 밝은 판 덩이)가 정한다. 시스템이 어두워도 보드에서 밝게를 고르면(data-theme="light") 밝은 값이다 -
+       그래서 시스템 설정 덩이는 data-theme="light" 를 비켜 간다. data-theme 이 없는 화면(계정 화면)은 시스템 설정을 따른다. */}}
 {{define "palette"}}
 :root { color-scheme: light dark; --bg:#fbfbfa; --fg:#1c1b19; --dim:#5f5c56; --line:#e0ddd6;
         --card:#ffffff; --warn:#8a5a00; --crit:#8f1d1d; --ok:#1f6b3a; --accent:#2f5fb3;
         --s0:#257de0; --s1:#f47230; --s2:#00b894; --s3:#f2a600; --s4:#ee7fac; --so:#8b8f97; }
-@media (prefers-color-scheme: dark) { :root { {{template "palette-dark"}} } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { {{template "palette-dark"}} } }
 :root[data-theme="dark"] { color-scheme: dark; {{template "palette-dark"}} }
 {{end}}
 {{define "palette-dark"}}--bg:#16181c; --fg:#e6e4e0; --dim:#9a978f; --line:#2c3037; --card:#1c1f24;

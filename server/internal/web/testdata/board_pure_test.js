@@ -1211,6 +1211,14 @@ test("colOn 은 폰 칸반에 보이는 열이다 - 열 탭이 고른 열(phoneC
   assert.equal(P.colOn({ mine: true, phoneCol: "" }), "");
 });
 
+test("themeOf 는 그릴 판이다 - 고른 판(저장 값 light · dark)이 먼저, 그 밖(없음 · 빈 값 · 모르는 값)은 시스템 설정 · themeChoice 는 눌린 밝기 단추", () => {
+  const cases = [[null, true, "light"], [null, false, "dark"], ["light", false, "light"], ["dark", true, "dark"], ["x", true, "light"], ["", false, "dark"],
+    [undefined, true, "light"], ["Light", false, "dark"], ["system", true, "light"]];
+  for (const [stored, sys, want] of cases) assert.equal(P.themeOf(stored, sys), want, JSON.stringify([stored, sys]));
+  assert.deepEqual([null, undefined, "", "x", "system", "LIGHT", "light", "dark"].map((v) => P.themeChoice(v)),
+    ["system", "system", "system", "system", "system", "system", "light", "dark"]);
+});
+
 test("stripPress · stripReset: 폰 열 탭은 열만 바꾸고 거르기를 두며, 거르기가 바뀌어도 고른 열을 지킨다", () => {
   const P2 = (k, s, phone) => J(P.stripPress(k, s, phone));
   // 폰 · 전체 보기(거르기 · 저장된 보기를 켠 채): 열 탭은 탭을 안 바꾸고(tab null - 거르기를 안 지운다) 보이는 열만.

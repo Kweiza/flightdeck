@@ -7,16 +7,22 @@
 <link rel="preload" href="ui/font/WantedSansVariable.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 {{template "palette"}}
-/* 출발표 토큰 - 보드 색 · 글꼴 · 글자 · 여백은 이 한 덩이에서만 정한다(덩이 밖 규칙은 var(--…) 만 쓴다 - TestBoardRulesUseTokens). 보드는 어두운 판
-   하나다(html 의 data-board · data-theme="dark" 를 정적으로 단다). 계정 화면은 data-board 가 없어 palette 그대로고, 차트 계열 슬롯(--s0~--s4 · --so)만
-   palette 의 어두운 값을 쓴다. 대비: --ink-3 는 올림 판에서 5.1:1 이상, --edge 는 입력 · 단추 경계 3:1(WCAG 1.4.11), 선(--line · --line-2)은 장식이다 */
+/* 출발표 토큰 - 보드 색 · 글꼴 · 글자 · 여백은 이 덩이에서만 정한다(덩이 밖 규칙은 var(--…) 만 쓴다 - TestBoardRulesUseTokens). 판은 둘이다: 이 덩이가
+   어두운 판이고, 아래 밝은 판 덩이([data-theme="light"])가 같은 색 토큰 이름 집합만 다시 정한다(글자 · 여백은 한 벌). html 의 data-theme 은 정적으로
+   "dark" 이고 스크립트가 맨 먼저 실제 판으로 갈아 단다(P.themeOf - 고른 판 fd-board-theme, 없으면 시스템 설정). 계정 화면은 data-board 가 없어
+   palette 그대로고, 차트 계열 슬롯(--s0~--s4 · --so)은 palette 가 data-theme 을 따라 낸다. 호박은 둘이다: --amber 는 글 · 선(초점 · 눌림 · 내 차례 글),
+   --amber-fill 은 면(강조 단추 · 글 고름 - 경계는 테두리 --amber 가 진다). 대비(두 판 모두 - TestBoardThemeContrast): 글은 모든 바탕에서 4.5:1,
+   --amber · --edge 경계는 3:1(WCAG 1.4.11), 선(--line · --line-2)은 장식이다. 그림 주소(--img-*)도 판마다 이 덩이에 있다(.dimg) */
 :root[data-board] {
   color-scheme: dark;
   --ground:#0E1216; --panel:#151A20; --raise:#1B2129; --slot:#090C0F;
   --line:#232A33; --line-2:#2E3640; --edge:#606C7A;
   --ink:#ECEFF3; --ink-2:#A4AFBB; --ink-3:#8592A0;
-  --amber:#FFB81C; --amber-ink:#1A1300; --amber-dim:#3A2C08; --amber-bg:#1E1C14; --amber-why:#E8D3A0;
+  --amber:#FFB81C; --amber-fill:#FFB81C; --amber-ink:#1A1300; --amber-dim:#3A2C08; --amber-bg:#1E1C14; --amber-why:#E8D3A0;
   --run:#4FD1A5; --stop:#FF5F52;
+  --scrim:rgba(9,12,15,.62); --shadow:rgba(9,12,15,.6);
+  --img-tile-open:url("ui/img/tile-open.png"); --img-tile-running:url("ui/img/tile-running.png");
+  --img-tile-human:url("ui/img/tile-human.png"); --img-tile-blocked:url("ui/img/tile-blocked.png"); --img-empty:url("ui/img/empty.png");
   --sans:"Wanted Sans","Apple SD Gothic Neo","Noto Sans KR",sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,monospace;
   --fs-strip:24px; --fs-h1:23px; --fs-wait:20px; --fs-q:17px; --fs-opt:16.5px;
@@ -27,6 +33,19 @@
   --drawer:620px;
   --r-slot:4px; --r-btn:6px; --r-card:8px;
 }
+/* 밝은 판(낮 화면): 바탕 < 판 < 올림 순서로 위로 올수록 밝다(어두운 판과 같은 층). 홈(--slot)은 바탕보다 한 단 짙은 눌린 칸이다. 글 호박은 흰 바탕에서도
+   4.5:1 인 짙은 호박(#975A00), 면 호박은 한 단 깊은 밝은 호박(#F5AC12)이다. 서랍 뒤 깔개 · 그림자는 바탕을 섞으면 밝게 깔려서 따로 정한다 */
+:root[data-board][data-theme="light"] {
+  color-scheme: light;
+  --ground:#F2F4F6; --panel:#F9FAFB; --raise:#FFFFFF; --slot:#E7EBEF;
+  --line:#DCE1E6; --line-2:#C9D0D7; --edge:#76818D;
+  --ink:#12171D; --ink-2:#47525E; --ink-3:#5B6774;
+  --amber:#975A00; --amber-fill:#F5AC12; --amber-ink:#1A1300; --amber-dim:#E3BC6A; --amber-bg:#FFF5DE; --amber-why:#6B4800;
+  --run:#08734F; --stop:#B8241A;
+  --scrim:rgba(18,23,29,.38); --shadow:rgba(18,23,29,.16);
+  --img-tile-open:url("ui/img/tile-open.light.png"); --img-tile-running:url("ui/img/tile-running.light.png");
+  --img-tile-human:url("ui/img/tile-human.light.png"); --img-tile-blocked:url("ui/img/tile-blocked.light.png"); --img-empty:url("ui/img/empty.light.png");
+}
 @media (max-width: 640px) { :root[data-board] { --edge-x:16px; --fs-h1:21px; --fs-title:17px; } }
 /* Wanted Sans(SIL OFL 1.1, 곁의 OFL.txt) - KS X 1001 한글 · 라틴 · 문장부호로 자른 가변(400~800) 서브셋을 이 서버의 ui/font 에서만 낸다.
    서브셋 밖 글자는 --sans 의 다음 글꼴로 떨어진다 */
@@ -34,7 +53,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; font: 500 var(--fs-body)/1.45 var(--sans); background: var(--ground); color: var(--ink);
        font-variant-numeric: tabular-nums; word-break: keep-all; -webkit-font-smoothing: antialiased; }
-::selection { background: var(--amber); color: var(--amber-ink); }
+::selection { background: var(--amber-fill); color: var(--amber-ink); }
 /* 초점: 누를 것 모두 호박 2px 테두리(테두리 색만 바뀌던 것을 갈음한다) */
 :focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 /* 머리 한 줄(52): 프로젝트 · 화면 탭 셋 · 빈칸 · 카드 찾기 · 새 카드 · 운영 · 계정. 드문 것(운영 화면 · 핀 · 보관 · 계정 링크)은 details 메뉴에 접는다.
@@ -85,6 +104,9 @@ details.menu > summary.on { text-decoration: underline; text-decoration-color: v
 .mpanel > button:hover, .mpanel [data-write] button:hover, .mpanel .logout button:hover { background: var(--raise); }
 .mpanel [data-write="project-view"] { display: flex; flex-direction: column; border-top: 1px solid var(--line); padding-top: var(--sp-1); margin-top: var(--sp-1); }
 .mpanel #viewer { padding: var(--sp-1) var(--sp-3); color: var(--ink-3); }
+/* 밝기(계정 메뉴 - 하루 한두 번 바꾸는 것이라 접힌 메뉴에 둔다): 이름 · 단추 셋(시스템 · 밝게 · 어둡게) 한 줄, 고른 것은 눌린 단추 꼴(aria-pressed) */
+.mpanel .themes { display: flex; align-items: center; gap: var(--sp-1); padding: var(--sp-1) var(--sp-3); font-size: var(--fs-sub); }
+.mpanel .themes span { flex: 1; margin-right: var(--sp-2); color: var(--ink-2); }
 .mpanel nav.links { flex-direction: column; gap: 0; }
 .mpanel nav.links a { padding: var(--sp-2) var(--sp-3); }
 .mpanel .logout { border-top: 1px solid var(--line); padding-top: var(--sp-1); }
@@ -230,9 +252,9 @@ section.col.picked h2 { color: var(--amber); } /* 띠로 고른 열(데스크톱
 /* 상세 서랍(대화 상자): 머리 띠(닫기) · 바닥 띠(자세히 · 드문 쓰기로 가는 글 링크)는 고정, 가운데(.dscroll)만 스크롤한다. 뒤는 #detail-dim 이
    어둡게 깐다(누르면 닫힘 - 서랍이 숨으면 같이 숨는다) */
 #detail { position: fixed; top: 0; right: 0; bottom: 0; width: min(var(--drawer), 100%); background: var(--panel); border-left: 1px solid var(--line-2);
-               box-shadow: -24px 0 48px color-mix(in srgb, var(--slot) 60%, transparent); z-index: 5; display: flex; flex-direction: column; }
+               box-shadow: -24px 0 48px var(--shadow); z-index: 5; display: flex; flex-direction: column; }
 #detail[hidden] { display: none; }
-#detail-dim { position: fixed; inset: 0; z-index: 4; background: color-mix(in srgb, var(--slot) 62%, transparent); }
+#detail-dim { position: fixed; inset: 0; z-index: 4; background: var(--scrim); }
 #detail[hidden] + #detail-dim { display: none; }
 .dhead { flex: none; display: flex; gap: var(--sp-3); align-items: center; justify-content: flex-end; min-height: 56px; padding: 0 var(--sp-6);
          border-bottom: 1px solid var(--line); }
@@ -300,7 +322,7 @@ details.fold[hidden] { display: none; }
 details.fold > summary { cursor: pointer; color: var(--ink-2); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; padding: var(--sp-1) 0; }
 [data-write]:empty { display: none; }
 button:disabled { opacity: .5; cursor: default; }
-button.primary { background: var(--amber); border-color: var(--amber); color: var(--amber-ink); }
+button.primary { background: var(--amber-fill); border-color: var(--amber); color: var(--amber-ink); }
 .wbar { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin: var(--sp-2) 0; }
 textarea { font: inherit; color: inherit; background: var(--slot); border: 1px solid var(--edge); border-radius: 6px; padding: var(--sp-2) var(--sp-2);
            width: 100%; min-height: 64px; resize: vertical; }
@@ -435,7 +457,7 @@ main.subs .scope { font-size: var(--fs-sub); overflow-wrap: anywhere; }
 main.subs .confirm input[type="text"] { flex: 1 1 200px; min-width: 0; }
 main.subs .confirm textarea { flex: 1 1 100%; }
 /* 대시보드(?page=dashboard): 타일 넷(누르면 그 거르기의 표) · 차트 넷. 표시 · 막대 · 선의 색은 계열 슬롯(palette 의 --s0~--s4 · 그 밖 --so -
-   어두운 값 - dataviz 검사기로 차트 바탕을 잰 값)이고 글은 글 색(--ink · --ink-2)이다. 그림(아이콘 · 빈 상태)은 ui/img 의 파일뿐이다 */
+   판마다 palette 의 값 - dataviz 검사기로 차트 바탕을 잰 값)이고 글은 글 색(--ink · --ink-2)이다. 그림(아이콘 · 빈 상태)은 ui/img 의 파일뿐이다(.dimg) */
 main.dash { padding: var(--sp-2) var(--edge-x) var(--sp-10); display: flex; flex-direction: column; gap: var(--sp-3); }
 main.dash.stale { opacity: .5; }
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
@@ -445,7 +467,7 @@ main.dash.stale { opacity: .5; }
 button.tile { cursor: pointer; }
 button.tile:hover { border-color: var(--edge); }
 button.tile:disabled { cursor: progress; border-color: var(--line); }
-.tile img { width: 32px; height: 32px; flex: none; } /* 그림은 64px(2배) - 32px 로 그린다 */
+.tile .dimg { width: 32px; height: 32px; flex: none; } /* 그림은 64px(2배) - 32px 로 그린다 */
 .tile .tn { font-size: var(--fs-strip); font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .tile .tname { color: var(--ink-2); font-size: var(--fs-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* 이름은 한 줄 */
 .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
@@ -473,7 +495,14 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 .chart details th:first-child, .chart details td:first-child { text-align: left; }
 .chart .bline { display: flex; flex-wrap: wrap; gap: 2px var(--sp-2); align-items: baseline; padding: 3px 0; border-top: 1px solid var(--line); font-size: var(--fs-sub); }
 .dempty { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); padding: var(--sp-6) var(--sp-3); color: var(--ink-2); text-align: center; }
-.dempty img { width: 320px; max-width: 80%; height: auto; } /* 그림은 640×480(2배) - 320×240 으로 그린다 */
+.dempty .dimg { width: 320px; max-width: 80%; aspect-ratio: 4 / 3; } /* 그림은 640×480(2배) - 320×240 으로 그린다 */
+/* 대시보드 그림(imgEl)은 배경 그림 자리다: 주소는 판마다 토큰 덩이의 --img-<이름>이라 판이 바뀌면 그림도 따라 바뀐다. 크기는 자리(.tile · .dempty)가 정한다 */
+.dimg { display: inline-block; background: var(--img) center / contain no-repeat; }
+.dimg.tile-open { --img: var(--img-tile-open); }
+.dimg.tile-running { --img: var(--img-tile-running); }
+.dimg.tile-human { --img: var(--img-tile-human); }
+.dimg.tile-blocked { --img: var(--img-tile-blocked); }
+.dimg.empty { --img: var(--img-empty); }
 @media (max-width: 900px) {
   /* 폰 칸반: 띠가 곧 열 탭 - 한 번에 한 열(.on - P.colOn, 첫 열은 사람 차례). 끌어 옮기기는 없다(서랍의 「옮기기」). 문턱은 P.PHONE_MAX 와 같다.
      띠는 줄을 바꿔 탭 여섯이 다 보인다(가로로 밀어야 보이는 탭이 없다) */
@@ -546,144 +575,6 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   .tl tr.tl-label > th.tl-name { border-bottom: 0; padding: var(--sp-2) var(--sp-3) 0 var(--sp-5); }
 }
 </style>
-</head>
-<body>
-<header class="top">
-  <h1 class="vh">flightdeck 보드</h1>
-  {{if plaintext}}<strong id="plaintext" class="plain" role="note" title="{{template "plaintextWhy"}}" aria-describedby="plaintext-why">{{template "plaintextLabel"}}</strong><span id="plaintext-why" class="vh">{{template "plaintextWhy"}}</span>{{end}}
-  <select id="project" aria-label="프로젝트"></select>
-  <span class="pages" role="group" aria-label="화면">
-    <button type="button" data-page="kanban" aria-pressed="true">칸반</button><button type="button" data-page="table" aria-pressed="false">표</button><button type="button" data-page="dashboard" aria-pressed="false">대시보드</button>
-  </span>
-  <span class="grow"></span>
-  <input id="q" class="kanban-only" type="search" maxlength="200" placeholder="카드 찾기" title="제목 · id · 요약 · 커밋 · 꼬리표 · 할 일에서 찾는다" aria-label="카드 찾기">
-  <div data-write="add"></div>
-  <details id="ops-menu" class="menu">
-    <summary>운영<span id="ops-name"></span></summary>
-    <div class="mpanel" role="group" aria-label="운영">
-      <button type="button" data-page="timeline" aria-pressed="false">타임라인</button><button type="button" data-page="progress" aria-pressed="false">진행</button><button type="button" data-page="decisions" aria-pressed="false">결정 기록</button><button type="button" data-page="subprojects" aria-pressed="false">갈래</button>
-      <div data-write="project-view"></div>
-    </div>
-  </details>
-  <details id="account-menu" class="menu">
-    <summary>계정</summary>
-    <div class="mpanel" role="group" aria-label="계정">
-      <span id="viewer"></span>
-      <nav class="links">
-        <a id="link-device" href="device" hidden>기기 승인</a>
-        <a id="link-admin" href="admin" hidden>관리</a>
-      </nav>
-      <form class="logout" method="post" action="logout"><button type="submit">로그아웃</button></form>
-    </div>
-  </details>
-  <span id="status" role="status" aria-live="polite"></span>
-  <p id="notice" class="notice" hidden></p>
-  <p id="pending" class="notice bad" hidden role="status" aria-live="polite"></p>
-</header>
-<div id="add-panel" class="panel" hidden aria-label="새 카드"></div>
-<div id="tools" class="tools kanban-only">
-  <nav id="strip" class="strip kanban-view" aria-label="상태 띠">
-    <button type="button" data-strip="mine" aria-pressed="false">내 차례 <b></b></button>
-    <button type="button" data-strip="owner" aria-pressed="false">사람 차례 <b></b></button>
-    <button type="button" data-strip="blocked">막힘 <b></b></button>
-    <button type="button" data-strip="running" aria-pressed="false">진행 중 <b></b></button>
-    <button type="button" data-strip="waiting" aria-pressed="false">대기 <b></b></button>
-    <button type="button" data-strip="done" aria-pressed="false">끝남 <b></b></button>
-  </nav>
-  <details id="view-menu" class="menu">
-    <summary>보기<span id="view-name"></span></summary>
-    <div class="mpanel">
-      <nav id="tabs" class="tabs" aria-label="보기 탭"><button id="mine" type="button" aria-pressed="true">내 차례</button><span id="tablist"></span></nav>
-      <div id="tab-panel" class="panel" hidden aria-label="보기 칸"></div>
-    </div>
-  </details>
-  <details id="filter-menu" class="menu">
-    <summary>거르기<span id="filter-n"></span></summary>
-    <div class="mpanel">
-      <select id="label" aria-label="꼬리표 거르기"><option value="">꼬리표 전부</option></select>
-      <select id="branch" aria-label="갈래 거르기" hidden><option value="">갈래 전부</option></select>
-      <select id="assignee" aria-label="담당자 거르기"><option value="">담당자 전부</option></select>
-      <select id="group" class="kanban-view" aria-label="열 안 묶기"><option value="">묶지 않음</option><option value="branch">갈래로 묶기</option><option value="parent">부모로 묶기</option></select>
-      <div id="filterbar" class="fbar" hidden aria-label="주소 거르기"></div>
-    </div>
-  </details>
-  <details id="table-menu" class="menu table-view">
-    <summary>표 칸<span id="table-n"></span></summary>
-    <div id="tablebar" class="mpanel" aria-label="표 칸">
-      <label>묶기 <select id="tg1" aria-label="첫째 묶기"><option value="">묶지 않음</option></select></label>
-      <label>둘째 묶기 <select id="tg2" aria-label="둘째 묶기"><option value="">둘째 묶기 없음</option></select></label>
-      <div class="tsort"><label>정렬 <select id="tsort" aria-label="정렬 열"><option value="">서버 순서</option></select></label><button id="tdir" type="button" aria-label="정렬 방향: 오름">오름</button></div>
-      <fieldset id="tcols"><legend>열 고르기</legend><div id="tcol-list" class="colpick"></div></fieldset>
-    </div>
-  </details>
-</div>
-<div id="sent" class="kanban-only kanban-view" hidden aria-label="보낸 알림"></div>
-<div id="branchbar" class="kanban-only kanban-view" hidden aria-label="갈래"></div>
-<main id="table" class="tablev table-view" aria-label="표"></main>
-<div id="timebar" class="fbar timeline-view" aria-label="타임라인 칸">
-  <label>줄 <select id="trows" aria-label="줄 묶기"><option value="card">카드</option><option value="session">세션</option><option value="person">사람</option></select></label>
-  <label>기간 <select id="tspan" aria-label="기간 길이"></select></label>
-  <button id="tzin" type="button">확대</button><button id="tzout" type="button">축소</button>
-  <button id="tprev" type="button">이전</button><button id="tnext" type="button">다음</button><button id="tnow" type="button">지금</button>
-  <span id="twin" class="sub"></span>
-</div>
-<main id="timeline" class="tlv timeline-view" aria-label="타임라인"></main>
-<div id="dashbar" class="fbar dashboard-view" aria-label="대시보드 칸">
-  <label>기간 <select id="ddays" aria-label="기간 날 수"></select></label>
-  <span id="dzone" class="chip" hidden></span>
-</div>
-<main id="dashboard" class="dash dashboard-view" aria-label="대시보드"></main>
-<main id="board" class="board kanban-only kanban-view">
-  <div id="mine-view" class="mineview" hidden>
-    <p id="mine-note" hidden></p>
-    <div id="mine-table" class="rtable">
-      <div class="thead" aria-hidden="true"><span>기다림</span><span>할 것</span><span>카드</span><span>다음 행동</span><span></span></div>
-      <ol id="mine-rows" aria-label="내 차례"></ol>
-    </div>
-    <div id="mine-empty" class="dempty" hidden><span>지금 내 차례가 없다</span></div>
-    <div class="lower">
-      <section id="glance-run" class="gpanel" hidden><h2>Claude 가 하는 중 <span class="n"></span></h2><div class="glist"></div></section>
-      <section id="glance-stop" class="gpanel" hidden><h2>막힘 · 방금 한 것 <span class="n"></span></h2><div class="glist"></div></section>
-    </div>
-  </div>
-  <section class="col" data-col="waiting"><h2>대기 <span class="n"></span></h2><div class="cards"></div></section>
-  <section class="col" data-col="owner"><h2><span class="name">사람 차례</span> <span class="n"></span></h2><div class="cards"></div></section>
-  <section class="col" data-col="running"><h2>진행 중 <span class="n"></span></h2><div class="cards"></div></section>
-  <section class="col" data-col="done"><h2>끝남 <span class="n"></span></h2><div class="cards"></div>
-    <button id="more-done" class="more" type="button" hidden>더 보기 30장</button></section>
-</main>
-<main id="progress" class="progress" hidden aria-label="진행"></main>
-<main id="decisions" class="decisions" hidden aria-label="결정 기록">
-  <div class="dfilters" role="search">
-    <input id="dq" type="search" placeholder="결정 찾기 - 제목 · 본문(낱말을 모두 품는 것)" aria-label="결정 찾기">
-    <details id="dfilter-menu" class="menu">
-      <summary>거르기<span id="dfilter-n"></span></summary>
-      <div id="dfilter-panel" class="mpanel" role="group" aria-label="결정 거르기">
-        <label>카드 <input id="dcard" type="text" placeholder="카드 id" aria-label="걸린 카드 id 로 거르기"></label>
-        <label>쓴 사람 <select id="dauthor" aria-label="쓴 사람으로 거르기"><option value="">쓴 사람 전부</option></select></label>
-        <label>시작 <input id="dfrom" type="date"></label>
-        <label>끝 <input id="dto" type="date"></label>
-        <button id="dclear" type="button">거르기 지우기</button>
-      </div>
-    </details>
-  </div>
-  <section class="gpanel"><h2>결정 <span id="dsummary" class="n"></span></h2><div id="dlist"></div></section>
-  <div class="wbar"><button id="dprev" type="button" disabled>앞 쪽</button><button id="dnext" type="button" disabled>다음 쪽</button><span id="dcap" class="hint" hidden></span></div>
-</main>
-<main id="subs" class="subs" hidden aria-label="갈래"></main>
-<div id="detail" hidden role="dialog" aria-modal="true" aria-labelledby="detail-title" aria-label="카드 상세" tabindex="-1">
-  <div class="dhead"><button id="detail-close" type="button">닫기</button></div>
-  <div class="dscroll">
-    <p id="detail-notice" class="notice" hidden role="status" aria-live="polite"></p>
-    <div id="detail-head"></div>
-    <div id="detail-act"></div>
-    <div id="detail-preview"></div>
-    <div id="detail-body"></div>
-  </div>
-  <div id="detail-foot" class="dfoot"></div>
-  <div id="pick-bar" role="group" aria-label="고르기" hidden></div>
-</div>
-<div id="detail-dim"></div>
 <script>
 "use strict";
 // 순수 덩이: 문서를 모른다. node 시험(testdata/board_pure_test.js)이 두 표지 문장 사이만 떼어 돈다 - 주석은 템플릿이 지우므로 표지는 문장이다.
@@ -1116,6 +1007,14 @@ var FDPure = (function () {
   }
   // PHONE_MAX 는 폰 칸반(열 탭 - 한 번에 한 열, 끌어 옮기기 없음)의 너비 문턱(px)이다 - CSS 의 그 @media 와 같은 수(시험이 맞댄다).
   var PHONE_MAX = 900;
+  // themeChoice 는 저장 값 stored(브라우저의 fd-board-theme - 「계정」 메뉴의 밝기 단추가 쓴다)가 고른 판이다: "light" · "dark" 면 그것, 그 밖(없음 ·
+  // 빈 값 · 모르는 값)은 "system"(시스템 설정을 따른다). themeOf 는 실제로 그릴 판(html 의 data-theme)이다: 고른 판이 있으면 그것, 시스템이면
+  // systemLight(prefers-color-scheme: light)에 따라 "light" · "dark".
+  function themeChoice(stored) { return stored === "light" || stored === "dark" ? stored : "system"; }
+  function themeOf(stored, systemLight) {
+    var c = themeChoice(stored);
+    return c !== "system" ? c : systemLight ? "light" : "dark";
+  }
   // colOn 은 폰 칸반에 보이는 열이다(s.phoneCol - 폰에서 고른 열 탭, 없으면 사람 차례). 폰은 이 열 하나만 보인다(띠가 곧 열 탭). 고른 열은 거르기와
   // 따로다 - 거르기 · 탭이 바뀌어도 남는다(stripReset). 내 차례 화면이면 빈 글(열이 없다).
   function colOn(s) { return s.mine ? "" : s.phoneCol || "owner"; }
@@ -3238,7 +3137,8 @@ var FDPure = (function () {
   // DASH_EVENT_GAP 은 대시보드의 SSE 사건 읽기 최소 간격(ms)이다(makeRefresher 의 eventGap - 차트는 날 단위라 사건마다 다시 셀 까닭이 적다,
   // 폴링은 그대로).
   var DASH_EVENT_GAP = 30000;
-  // DASH_IMAGES 는 대시보드가 싣는 그림 이름이다(ui/img/<이름>.png - 서버 web 꾸러미가 싣는 파일 목록과 같다, Go 시험이 맞댄다).
+  // DASH_IMAGES 는 대시보드가 싣는 그림 이름이다(판마다 ui/img/<이름>.png · <이름>.light.png - 서버 web 꾸러미가 싣는 파일 목록 · 토큰 덩이의 --img-<이름>
+  // · .dimg 규칙과 같다, Go 시험이 맞댄다).
   var DASH_IMAGES = ["tile-open", "tile-running", "tile-human", "tile-blocked", "empty"];
   var TILE_NAMES = { open: "열림", running: "진행 중", human: "사람 차례", blocked: "막힘" };
   var TILE_HINTS = { open: "끝나지 않은 카드", running: "작업자가 쥔 카드", human: "사람이 답할 차례인 카드",
@@ -3520,7 +3420,7 @@ var FDPure = (function () {
 
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
            UNIT: UNIT, ago: ago, since: since, focusSig: focusSig, focusPick: focusPick, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, slotOf: slotOf, cardView: cardView, cardWhen: cardWhen,
-           cardChips: cardChips, CARD_CHIPS: CARD_CHIPS, labelChip: labelChip, colOn: colOn, PHONE_MAX: PHONE_MAX, assigneeNote: assigneeNote, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
+           cardChips: cardChips, CARD_CHIPS: CARD_CHIPS, labelChip: labelChip, colOn: colOn, PHONE_MAX: PHONE_MAX, themeChoice: themeChoice, themeOf: themeOf, assigneeNote: assigneeNote, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
            mineRows: mineRows, rowView: rowView, STRIP_KEYS: STRIP_KEYS, stripView: stripView, stripTarget: stripTarget, stripPress: stripPress, stripReset: stripReset, blockedAddress: blockedAddress,
            GLANCE_UNK: GLANCE_UNK, glancePanels: glancePanels, stripCounts: stripCounts, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
            queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, extraShown: extraShown, mineTabShown: mineTabShown, dayZoneText: dayZoneText, filterCount: filterCount, statusLine: statusLine,
@@ -3582,6 +3482,14 @@ var FDPure = (function () {
 
 (function () {
   var P = FDPure;
+  // 판(P.themeOf)은 맨 먼저 정한다 - 문서의 정적 data-theme="dark" 를 실제 판으로 갈아 단다. 이 스크립트는 머리(head)에 있어 몸(body)을 읽기 전에
+  // 돈다 - 브라우저는 몸 전에 그리지 않으므로 판이 첫 그리기보다 먼저다(몸 끝 스크립트는 부하에서 파서가 쉬는 틈에 어두운 판을 한 번 그렸다). 화면
+  // 짓기(init)는 몸을 다 읽은 뒤다. themePick = 고른 판의 저장 값(fd-board-theme - 0.90 전 「밝기」 토글과 같은 키 · 값), themeSys = 시스템 설정(밝음).
+  var THEME_KEY = "fd-board-theme";
+  var themeSys = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+  var themePick = null;
+  try { themePick = localStorage.getItem(THEME_KEY); } catch (e) { /* 못 읽으면 시스템 설정을 따른다 */ }
+  applyTheme();
   var COLS = P.COLUMN_NAMES, STATES = P.STATE_NAMES;
   var $ = function (id) { return document.getElementById(id); };
   var params = new URLSearchParams(location.search), addrPairs = [];
@@ -4062,7 +3970,7 @@ var FDPure = (function () {
     $("mine-table").hidden = !rows.length;
     var empty = $("mine-empty");
     empty.hidden = !!rows.length;
-    if (!rows.length && !empty.querySelector("img")) empty.insertBefore(imgEl("empty"), empty.firstChild);
+    if (!rows.length && !empty.querySelector(".dimg")) empty.insertBefore(imgEl("empty"), empty.firstChild);
     paintGlance(v);
   }
   // rowEl 은 내 차례 출발표 행 하나다(그림은 P.rowView): 기다림 · 상태 칸 · 제목 · 다음 행동 · 바로 가기 링크 · 「열기」(행에서 바로 쓰지 않는다 -
@@ -5836,19 +5744,13 @@ var FDPure = (function () {
     if (kids !== undefined) add(e, kids);
     return e;
   }
-  // imgEl 은 대시보드 그림 하나다(P.DASH_IMAGES 의 이름만 - 같은 출처의 ui/img 파일, 응답은 하루 캐시 · ETag). 이름마다 요소를 한 번 짓고 다시
-  // 그릴 때 옮겨 쓴다(한 화면에 이름마다 한 번만 쓴다 - 다시 그려도 그림을 새로 풀지 않는다). 그림은 꾸밈이라 대체 글이 비었다(수 · 이름은 글로 있다).
-  var dashImgs = {};
+  // imgEl 은 대시보드 그림 하나다(P.DASH_IMAGES 의 이름만): 배경 그림 자리(.dimg <이름>)이고 주소는 판마다 토큰 덩이의 --img-<이름>이다(같은 출처의
+  // ui/img 파일 - 하루 캐시 · ETag). 판을 바꾸면 CSS 가 그림을 갈아 끼운다(여기는 판을 모른다). 그림은 꾸밈이라 읽지 않는다(수 · 이름은 글로 있다).
   function imgEl(name) {
     if (P.DASH_IMAGES.indexOf(name) < 0) return null;
-    if (!dashImgs[name]) {
-      var i = el("img");
-      i.src = "ui/img/" + name + ".png";
-      i.alt = "";
-      i.decoding = "async";
-      dashImgs[name] = i;
-    }
-    return dashImgs[name];
+    var i = el("span", "dimg " + name);
+    i.setAttribute("aria-hidden", "true");
+    return i;
   }
   function dashFrame() { return P.CHART[S.narrow ? "narrow" : "wide"]; }
   // paintDashBar 는 기간 칸(날 수)을 상태에 맞춘다(기간 글은 없다 - 칸이 곧 기간이다). 그린 답 v 의 날 경계가 브라우저 시간대와 다를 때만 그 칩을
@@ -6708,6 +6610,29 @@ var FDPure = (function () {
     loadViews();
   }
 
+  // applyTheme 은 고른 판(themePick)과 시스템 설정(themeSys)으로 문서의 data-theme 과 밝기 단추(계정 메뉴)의 눌림을 맞춘다. 판이 바뀌면 토큰 덩이가
+  // 바뀌어 색 · 그림이 CSS 로 따라온다 - 다시 그릴 것이 없다. 시스템 설정이 바뀔 때도 이것을 부른다(고른 판이 있으면 그대로다 - P.themeOf).
+  function applyTheme() {
+    var on = P.themeChoice(themePick);
+    document.documentElement.setAttribute("data-theme", P.themeOf(themePick, !!(themeSys && themeSys.matches)));
+    Array.prototype.forEach.call(document.querySelectorAll("button[data-theme-pick]"), function (b) {
+      b.setAttribute("aria-pressed", String(b.getAttribute("data-theme-pick") === on));
+    });
+  }
+  // setTheme 은 밝기 단추 하나다: 시스템이면 저장 값을 지우고(시스템 설정을 따라간다), 밝게 · 어둡게면 그 값을 적는다. 저장을 못 해도 이 창은 고른 판이다.
+  function setTheme(pick) {
+    themePick = pick === "light" || pick === "dark" ? pick : null;
+    try {
+      if (themePick) localStorage.setItem(THEME_KEY, themePick); else localStorage.removeItem(THEME_KEY);
+    } catch (e) { /* 이 창에서만 고른 판이 선다 */ }
+    applyTheme();
+  }
+  // onMedia 는 미디어 질의 mq(없으면 아무것도 안 한다)가 바뀔 때 f 를 부른다(옛 브라우저는 addListener).
+  function onMedia(mq, f) {
+    if (!mq) return;
+    if (mq.addEventListener) mq.addEventListener("change", f); else if (mq.addListener) mq.addListener(f);
+  }
+
   // wireMenus 는 details 메뉴(운영 · 계정 · 보기 · 거르기)의 키 · 바깥 누름이다: 하나를 열면 나머지를 접고, Esc 는 열린 메뉴를 접으며(상세 닫기보다
   // 먼저, 초점은 closeMenus 가 요약으로 돌린다), 메뉴 밖을 누르면 접는다. 메뉴 안 화면 단추는 paintPage 가 접는다.
   function wireMenus() {
@@ -6770,22 +6695,25 @@ var FDPure = (function () {
     // 폰 칸반 너비(P.PHONE_MAX - CSS 와 같은 문턱): 한 열 탭 · 끌어 옮기기 없음. 창 크기 · 회전으로 바뀌면 칸반을 다시 그린다(끌기 · 띠 눌림이 따른다).
     var phone = window.matchMedia ? window.matchMedia("(max-width: " + P.PHONE_MAX + "px)") : null;
     S.phone = !!(phone && phone.matches);
-    if (phone) {
-      var onPhone = function (e) { S.phone = e.matches; if (S.page === "kanban") renderBoard(); };
-      if (phone.addEventListener) phone.addEventListener("change", onPhone); else if (phone.addListener) phone.addListener(onPhone);
-    }
+    var onPhone = function (e) { S.phone = e.matches; if (S.page === "kanban") renderBoard(); };
+    onMedia(phone, onPhone);
     var narrow = window.matchMedia ? window.matchMedia("(max-width: 640px)") : null; // 폰 너비: 표 대신 카드 목록 · 타임라인은 반 칸 · 줄 이름 위
     S.narrow = !!(narrow && narrow.matches);
-    if (narrow) {
-      var onNarrow = function (e) {
-        S.narrow = e.matches;
-        if (S.page === "table") renderTable();
-        if (S.page === "timeline") renderTimeline();
-        if (S.page === "dashboard") renderDashboard();
-        if (S.detail) renderDetail(S.detail); // 폰 띠 · 보기 이름 단추(pickBar)는 너비를 따른다
-      };
-      if (narrow.addEventListener) narrow.addEventListener("change", onNarrow); else if (narrow.addListener) narrow.addListener(onNarrow);
-    }
+    var onNarrow = function (e) {
+      S.narrow = e.matches;
+      if (S.page === "table") renderTable();
+      if (S.page === "timeline") renderTimeline();
+      if (S.page === "dashboard") renderDashboard();
+      if (S.detail) renderDetail(S.detail); // 폰 띠 · 보기 이름 단추(pickBar)는 너비를 따른다
+    };
+    onMedia(narrow, onNarrow);
+    // 밝기: 계정 메뉴의 단추 셋(P.themeChoice 의 셋 - 판은 스크립트 맨 앞에서 달았고 여기서 단추 눌림을 그린다)과 시스템 설정의 바뀜(고른 판이
+    // 없을 때만 판이 바뀐다 - P.themeOf)
+    Array.prototype.forEach.call(document.querySelectorAll("button[data-theme-pick]"), function (b) {
+      b.addEventListener("click", function () { setTheme(b.getAttribute("data-theme-pick")); });
+    });
+    applyTheme();
+    onMedia(themeSys, applyTheme);
     $("project").addEventListener("change", function () { enterProject($("project").value, false); renderProjectView(); });
     wireDrops();
     $("more-done").addEventListener("click", moreDone);
@@ -6819,8 +6747,147 @@ var FDPure = (function () {
 
     R.start(""); // 고른 프로젝트가 없다 - 갱신 한 벌이 프로젝트 목록부터 읽는다(loadProjects - 실패 · 빈 목록이면 다시)
   }
-  init();
+  document.addEventListener("DOMContentLoaded", init); // 스크립트는 머리에 있다 - 몸을 다 읽은 뒤에 짓는다
 })();
 </script>
+</head>
+<body>
+<header class="top">
+  <h1 class="vh">flightdeck 보드</h1>
+  {{if plaintext}}<strong id="plaintext" class="plain" role="note" title="{{template "plaintextWhy"}}" aria-describedby="plaintext-why">{{template "plaintextLabel"}}</strong><span id="plaintext-why" class="vh">{{template "plaintextWhy"}}</span>{{end}}
+  <select id="project" aria-label="프로젝트"></select>
+  <span class="pages" role="group" aria-label="화면">
+    <button type="button" data-page="kanban" aria-pressed="true">칸반</button><button type="button" data-page="table" aria-pressed="false">표</button><button type="button" data-page="dashboard" aria-pressed="false">대시보드</button>
+  </span>
+  <span class="grow"></span>
+  <input id="q" class="kanban-only" type="search" maxlength="200" placeholder="카드 찾기" title="제목 · id · 요약 · 커밋 · 꼬리표 · 할 일에서 찾는다" aria-label="카드 찾기">
+  <div data-write="add"></div>
+  <details id="ops-menu" class="menu">
+    <summary>운영<span id="ops-name"></span></summary>
+    <div class="mpanel" role="group" aria-label="운영">
+      <button type="button" data-page="timeline" aria-pressed="false">타임라인</button><button type="button" data-page="progress" aria-pressed="false">진행</button><button type="button" data-page="decisions" aria-pressed="false">결정 기록</button><button type="button" data-page="subprojects" aria-pressed="false">갈래</button>
+      <div data-write="project-view"></div>
+    </div>
+  </details>
+  <details id="account-menu" class="menu">
+    <summary>계정</summary>
+    <div class="mpanel" role="group" aria-label="계정">
+      <span id="viewer"></span>
+      <div class="themes" role="group" aria-labelledby="theme-name"><span id="theme-name">밝기</span><button type="button" data-theme-pick="system" aria-pressed="false">시스템</button><button type="button" data-theme-pick="light" aria-pressed="false">밝게</button><button type="button" data-theme-pick="dark" aria-pressed="false">어둡게</button></div>
+      <nav class="links">
+        <a id="link-device" href="device" hidden>기기 승인</a>
+        <a id="link-admin" href="admin" hidden>관리</a>
+      </nav>
+      <form class="logout" method="post" action="logout"><button type="submit">로그아웃</button></form>
+    </div>
+  </details>
+  <span id="status" role="status" aria-live="polite"></span>
+  <p id="notice" class="notice" hidden></p>
+  <p id="pending" class="notice bad" hidden role="status" aria-live="polite"></p>
+</header>
+<div id="add-panel" class="panel" hidden aria-label="새 카드"></div>
+<div id="tools" class="tools kanban-only">
+  <nav id="strip" class="strip kanban-view" aria-label="상태 띠">
+    <button type="button" data-strip="mine" aria-pressed="false">내 차례 <b></b></button>
+    <button type="button" data-strip="owner" aria-pressed="false">사람 차례 <b></b></button>
+    <button type="button" data-strip="blocked">막힘 <b></b></button>
+    <button type="button" data-strip="running" aria-pressed="false">진행 중 <b></b></button>
+    <button type="button" data-strip="waiting" aria-pressed="false">대기 <b></b></button>
+    <button type="button" data-strip="done" aria-pressed="false">끝남 <b></b></button>
+  </nav>
+  <details id="view-menu" class="menu">
+    <summary>보기<span id="view-name"></span></summary>
+    <div class="mpanel">
+      <nav id="tabs" class="tabs" aria-label="보기 탭"><button id="mine" type="button" aria-pressed="true">내 차례</button><span id="tablist"></span></nav>
+      <div id="tab-panel" class="panel" hidden aria-label="보기 칸"></div>
+    </div>
+  </details>
+  <details id="filter-menu" class="menu">
+    <summary>거르기<span id="filter-n"></span></summary>
+    <div class="mpanel">
+      <select id="label" aria-label="꼬리표 거르기"><option value="">꼬리표 전부</option></select>
+      <select id="branch" aria-label="갈래 거르기" hidden><option value="">갈래 전부</option></select>
+      <select id="assignee" aria-label="담당자 거르기"><option value="">담당자 전부</option></select>
+      <select id="group" class="kanban-view" aria-label="열 안 묶기"><option value="">묶지 않음</option><option value="branch">갈래로 묶기</option><option value="parent">부모로 묶기</option></select>
+      <div id="filterbar" class="fbar" hidden aria-label="주소 거르기"></div>
+    </div>
+  </details>
+  <details id="table-menu" class="menu table-view">
+    <summary>표 칸<span id="table-n"></span></summary>
+    <div id="tablebar" class="mpanel" aria-label="표 칸">
+      <label>묶기 <select id="tg1" aria-label="첫째 묶기"><option value="">묶지 않음</option></select></label>
+      <label>둘째 묶기 <select id="tg2" aria-label="둘째 묶기"><option value="">둘째 묶기 없음</option></select></label>
+      <div class="tsort"><label>정렬 <select id="tsort" aria-label="정렬 열"><option value="">서버 순서</option></select></label><button id="tdir" type="button" aria-label="정렬 방향: 오름">오름</button></div>
+      <fieldset id="tcols"><legend>열 고르기</legend><div id="tcol-list" class="colpick"></div></fieldset>
+    </div>
+  </details>
+</div>
+<div id="sent" class="kanban-only kanban-view" hidden aria-label="보낸 알림"></div>
+<div id="branchbar" class="kanban-only kanban-view" hidden aria-label="갈래"></div>
+<main id="table" class="tablev table-view" aria-label="표"></main>
+<div id="timebar" class="fbar timeline-view" aria-label="타임라인 칸">
+  <label>줄 <select id="trows" aria-label="줄 묶기"><option value="card">카드</option><option value="session">세션</option><option value="person">사람</option></select></label>
+  <label>기간 <select id="tspan" aria-label="기간 길이"></select></label>
+  <button id="tzin" type="button">확대</button><button id="tzout" type="button">축소</button>
+  <button id="tprev" type="button">이전</button><button id="tnext" type="button">다음</button><button id="tnow" type="button">지금</button>
+  <span id="twin" class="sub"></span>
+</div>
+<main id="timeline" class="tlv timeline-view" aria-label="타임라인"></main>
+<div id="dashbar" class="fbar dashboard-view" aria-label="대시보드 칸">
+  <label>기간 <select id="ddays" aria-label="기간 날 수"></select></label>
+  <span id="dzone" class="chip" hidden></span>
+</div>
+<main id="dashboard" class="dash dashboard-view" aria-label="대시보드"></main>
+<main id="board" class="board kanban-only kanban-view">
+  <div id="mine-view" class="mineview" hidden>
+    <p id="mine-note" hidden></p>
+    <div id="mine-table" class="rtable">
+      <div class="thead" aria-hidden="true"><span>기다림</span><span>할 것</span><span>카드</span><span>다음 행동</span><span></span></div>
+      <ol id="mine-rows" aria-label="내 차례"></ol>
+    </div>
+    <div id="mine-empty" class="dempty" hidden><span>지금 내 차례가 없다</span></div>
+    <div class="lower">
+      <section id="glance-run" class="gpanel" hidden><h2>Claude 가 하는 중 <span class="n"></span></h2><div class="glist"></div></section>
+      <section id="glance-stop" class="gpanel" hidden><h2>막힘 · 방금 한 것 <span class="n"></span></h2><div class="glist"></div></section>
+    </div>
+  </div>
+  <section class="col" data-col="waiting"><h2>대기 <span class="n"></span></h2><div class="cards"></div></section>
+  <section class="col" data-col="owner"><h2><span class="name">사람 차례</span> <span class="n"></span></h2><div class="cards"></div></section>
+  <section class="col" data-col="running"><h2>진행 중 <span class="n"></span></h2><div class="cards"></div></section>
+  <section class="col" data-col="done"><h2>끝남 <span class="n"></span></h2><div class="cards"></div>
+    <button id="more-done" class="more" type="button" hidden>더 보기 30장</button></section>
+</main>
+<main id="progress" class="progress" hidden aria-label="진행"></main>
+<main id="decisions" class="decisions" hidden aria-label="결정 기록">
+  <div class="dfilters" role="search">
+    <input id="dq" type="search" placeholder="결정 찾기 - 제목 · 본문(낱말을 모두 품는 것)" aria-label="결정 찾기">
+    <details id="dfilter-menu" class="menu">
+      <summary>거르기<span id="dfilter-n"></span></summary>
+      <div id="dfilter-panel" class="mpanel" role="group" aria-label="결정 거르기">
+        <label>카드 <input id="dcard" type="text" placeholder="카드 id" aria-label="걸린 카드 id 로 거르기"></label>
+        <label>쓴 사람 <select id="dauthor" aria-label="쓴 사람으로 거르기"><option value="">쓴 사람 전부</option></select></label>
+        <label>시작 <input id="dfrom" type="date"></label>
+        <label>끝 <input id="dto" type="date"></label>
+        <button id="dclear" type="button">거르기 지우기</button>
+      </div>
+    </details>
+  </div>
+  <section class="gpanel"><h2>결정 <span id="dsummary" class="n"></span></h2><div id="dlist"></div></section>
+  <div class="wbar"><button id="dprev" type="button" disabled>앞 쪽</button><button id="dnext" type="button" disabled>다음 쪽</button><span id="dcap" class="hint" hidden></span></div>
+</main>
+<main id="subs" class="subs" hidden aria-label="갈래"></main>
+<div id="detail" hidden role="dialog" aria-modal="true" aria-labelledby="detail-title" aria-label="카드 상세" tabindex="-1">
+  <div class="dhead"><button id="detail-close" type="button">닫기</button></div>
+  <div class="dscroll">
+    <p id="detail-notice" class="notice" hidden role="status" aria-live="polite"></p>
+    <div id="detail-head"></div>
+    <div id="detail-act"></div>
+    <div id="detail-preview"></div>
+    <div id="detail-body"></div>
+  </div>
+  <div id="detail-foot" class="dfoot"></div>
+  <div id="pick-bar" role="group" aria-label="고르기" hidden></div>
+</div>
+<div id="detail-dim"></div>
 </body>
 </html>

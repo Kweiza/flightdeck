@@ -529,7 +529,10 @@ were typing. A notification from an action on the board is rung into the receivi
 above). The line "보낸 알림: 안 읽힘 a장 · 전달 대기 b장" (sent: a cards unread · b cards waiting - above the kanban in the all view, below the panels in my turn) and the card chips
 (전달 대기 · 전달 불명 · 안 읽힘) are the receiving side of what you sent as a person - which device or session received it is not shown.
 
-The server board is drawn in a single dark scheme (there is no light/dark toggle). Its font is
+The server board has two schemes (dark · light). Pick one with the theme buttons in the account menu (시스템 system · 밝게 light ·
+어둡게 dark); the choice stays in that browser (`fd-board-theme`). System (the default) follows the device setting, and an open board
+switches as soon as the setting changes. The 「my turn」 amber is the first thing the eye lands on in both schemes, and text keeps 4.5:1
+or more against its background in both. Its font is
 [Wanted Sans](https://github.com/wanteddev/wanted-sans) (SIL OFL 1.1), a variable woff2 subset cut to the 2,350 KS X 1001 Hangul
 syllables, Latin and punctuation; it is embedded in the binary and served only by the same server at `GET /ui/font/<name>.woff2`
 (no external CDN - the font is the same on a private network or offline, and opening the board leaves no trace on an outside
@@ -538,7 +541,7 @@ server). Characters outside the subset fall back to the system Korean font. The 
 
 The header is one row: project · three page tabs (칸반 kanban · 표 table · 대시보드 dashboard) · 「카드 찾기」 (find cards) · 「새 카드」 (new
 card) · 「운영」 (ops) · 「계정」 (account). The ops menu holds the timeline · progress · decision log · branches pages and project pin ·
-archive (admins only); the account menu holds the viewer · device approval · admin · log out. On an ops page the menu name shows that page,
+archive (admins only); the account menu holds the viewer · theme · device approval · admin · log out. On an ops page the menu name shows that page,
 as in 「운영 · 진행」. Above the kanban, table, timeline and dashboard a tool row has the 「보기」 (view) menu, named after the current tab
 (view tabs · save view · manage tabs), and the 「거르기」 (filter) menu, with the number of active filters (label · branch · assignee · column
 grouping · address filter chips). Only one menu is open at a time, and Esc or a click outside closes it. The refresh status shows in the
