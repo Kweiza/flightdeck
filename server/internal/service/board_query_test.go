@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -539,6 +540,85 @@ func TestKanbanBackAtAfterMove(t *testing.T) {
 	}
 	if want := []string{"lb", "mv", "nw"}; !slices.Equal(ids, want) {
 		t.Errorf("glance.answered = %v - 옮기기 전 시각으로 늦은 것부터 %v", ids, want)
+	}
+}
+
+// TestKanbanBackAtAfterMoveWithBrokenStamps 는 옛 사람 차례 기록의 시각 칸이 망가진 카드도 옮겨지는지, 그 카드의 back_at 이 무엇이
+// 되는지 잰다(store 의 carryHumanTurn · humanTurnStamps.backAt - 망가진 기록은 그 카드의 마지막 진입 · 동작이다). 경계는 이어 남긴 기록의 id 라 시각이 없어도 그어진다. back_at 은 못
+// 읽은 고리를 건너뛴 다음 하한(동작 → 진입 → 생성 시각)이고, 이어 남긴 기록에는 at_unknown 이 붙어 「기록 없음」으로 고른 하한과 갈린다:
+//
+//   - ok: 시각이 성한 「했어」 카드 - 옛 동작 시각, at_unknown 없음(대조군).
+//   - ba: 동작 시각이 망가졌다 - 옛 진입 시각, at_unknown.
+//   - be: 동작 시각은 빈 글, 진입 시각도 망가졌다 - 생성 시각, at_unknown.
+//   - en: 동작 없이 꼬리표만 돌려보냈고 진입 시각이 망가졌다 - 생성 시각, at_unknown.
+func TestKanbanBackAtAfterMoveWithBrokenStamps(t *testing.T) {
+	s, st := newSvc(t)
+	projectRow(t, st, "p")
+	projectRow(t, st, "q")
+	rawExec(t, st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('alice', 'alice', 'alice', 'member', '2026-01-01T00:00:00.000000Z')`)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	born := map[string]time.Time{}
+	entry := map[string]time.Time{}
+	acted := map[string]time.Time{}
+	for i, id := range []string{"ok", "ba", "be", "en"} {
+		born[id] = now.Add(-time.Duration(4-i) * time.Hour)
+		if err := st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: "제목 " + id, Body: "요약 " + id, Labels: []string{judge.StatusHuman},
+			Assignee: "alice", CreatedAt: born[id]}); err != nil {
+			t.Fatalf("항목 %s: %v", id, err)
+		}
+		entry[id] = lastEventAt(t, st, store.EventItemHumanTurn, id)
+		if id != "en" {
+			acted[id] = recordAct(t, st, id)
+		}
+		if err := st.SetLabels(ctx(), "p", id, []string{judge.StatusHumanDone}, ""); err != nil {
+			t.Fatalf("꼬리표 %s: %v", id, err)
+		}
+	}
+	// event 는 추가 전용이라(트리거) 망가진 시각의 기록을 그 카드의 마지막 기록으로 덧붙인다.
+	broken := func(kind, id, at, mode string) {
+		t.Helper()
+		payload := `{"item":"` + id + `","tx":"committed"}`
+		if mode != "" {
+			payload = `{"item":"` + id + `","judgment":"","mode":"` + mode + `","tx":"committed"}`
+		}
+		if _, err := st.DB().ExecContext(ctx(), `INSERT INTO event(at, project, kind, payload) VALUES ($1, 'p', $2, $3)`, at, kind, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken(store.EventItemHumanAct, "ba", "어제쯤", board.ActDone)
+	broken(store.EventItemHumanTurn, "be", "2026-13-45T99:00:00Z", "")
+	broken(store.EventItemHumanAct, "be", "", board.ActDone)
+	broken(store.EventItemHumanTurn, "en", "망가짐", "")
+	for _, id := range []string{"ok", "ba", "be", "en"} {
+		if _, err := st.MoveItem(ctx(), store.MoveWrite{Project: "p", ItemID: id, To: "q"}); err != nil {
+			t.Fatalf("옮기기 %s: %v - 옛 기록 시각이 망가져도 이동은 선다", id, err)
+		}
+	}
+	v, err := s.KanbanQuery(ctx(), BoardQueryInput{Filter: board.Filter{Project: "q"}, Done: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := map[string]KanbanCard{}
+	for _, c := range v.Cards {
+		cards[c.ID] = c
+	}
+	type want struct {
+		at      time.Time
+		unknown bool
+	}
+	for id, w := range map[string]want{"ok": {acted["ok"], false}, "ba": {entry["ba"], true}, "be": {born["be"], true}, "en": {born["en"], true}} {
+		if c, ok := cards[id]; !ok || c.HumanState != board.HumanBack || c.BackAt == nil || !c.BackAt.Equal(w.at) {
+			t.Errorf("옮긴 %s: 상태 %q · back_at %v - %v 여야 한다", id, c.HumanState, c.BackAt, w.at)
+		}
+		var rows int
+		var unknown sql.NullString
+		if err := st.DB().QueryRowContext(ctx(), `SELECT count(*), max(payload::json ->> 'at_unknown') FROM event
+			WHERE project = 'q' AND kind = $1 AND payload::json ->> 'item' = $2`, store.EventItemHumanAct, id).Scan(&rows, &unknown); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 1 || unknown.Valid != w.unknown || w.unknown && unknown.String != "true" {
+			t.Errorf("옮긴 %s 의 이어 남긴 동작 기록: %d 행 · at_unknown %v - 한 행 · at_unknown %v 여야 한다", id, rows, unknown, w.unknown)
+		}
 	}
 }
 

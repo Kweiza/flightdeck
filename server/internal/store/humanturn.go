@@ -61,13 +61,18 @@ func (t *Tx) logHumanTurnEntry(project, itemID string, before, after []string) e
 // RecordHumanAct 는 사람 동작(고르기 · 했어) 노트 judgmentID 가 항목에 남았다는 기록을 같은 트랜잭션에 넣는다. 어떤 노트가 사람
 // 동작인지는 부른 쪽(service 의 board.HumanNoteAct)이 가린다.
 func (t *Tx) RecordHumanAct(project, itemID, judgmentID, act string) error {
-	return t.recordHumanActAt(time.Now(), project, itemID, judgmentID, act)
+	return t.recordHumanActAt(time.Now(), false, project, itemID, judgmentID, act)
 }
 
 // recordHumanActAt 은 RecordHumanAct 의 몸이다(기록 시각 at). 이동의 잇기(carryHumanTurn)가 옛 기록의 시각을 그대로 싣는다 - 차례의
-// 순서는 event.id 이고 시각은 「그 동작이 언제였나」(back_at)만 말한다.
-func (t *Tx) recordHumanActAt(at time.Time, project, itemID, judgmentID, act string) error {
-	body, err := humanTurnPayload(itemID, map[string]any{"judgment": judgmentID, "mode": act})
+// 순서는 event.id 이고 시각은 「그 동작이 언제였나」(back_at)만 말한다. atUnknown 이면 at 은 옛 시각을 못 읽어 대신 넣은 하한이다 -
+// payload 의 at_unknown 이 그 사실을 행에 남긴다(「기록 없음」으로 넣은 하한과 가른다).
+func (t *Tx) recordHumanActAt(at time.Time, atUnknown bool, project, itemID, judgmentID, act string) error {
+	fields := map[string]any{"judgment": judgmentID, "mode": act}
+	if atUnknown {
+		fields["at_unknown"] = true
+	}
+	body, err := humanTurnPayload(itemID, fields)
 	if err != nil {
 		return err
 	}
@@ -95,23 +100,27 @@ func humanTurnOf(ctx context.Context, q Reader, project, itemID string) (model.H
 }
 
 // humanTurnStamps 는 사람 차례 두 기록(마지막 진입 · 그 뒤 마지막 동작)의 시각 원문이다(기록이 없으면 NULL). 세대 판정은 시각을 안
-// 보므로 해석은 쓰는 쪽(carryHumanTurn)만 한다(times) - 시각 칸이 망가져도 고르기 · 했어의 세대 판정은 선다.
+// 보므로 해석은 쓰는 쪽(carryHumanTurn)만 한다(backAt) - 시각 칸이 망가져도 고르기 · 했어의 세대 판정은 선다.
 type humanTurnStamps struct{ entry, act sql.NullString }
 
 // found 는 두 기록 중 하나라도 있는가다.
 func (s humanTurnStamps) found() bool { return s.entry.Valid || s.act.Valid }
 
-// times 는 두 기록의 시각이다(없으면 영 시각, 있는 기록의 빈 시각은 오류 - recordTime).
-func (s humanTurnStamps) times() (LastHumanTurn, error) {
-	var lt LastHumanTurn
-	var err error
-	if lt.Entry, err = recordTime(s.entry); err != nil {
-		return LastHumanTurn{}, fmt.Errorf("사람 차례 진입 시각: %w", err)
+// backAt 은 이 기록들로 읽는 「돌아간 때」다 - 마지막 동작, 없으면 마지막 진입, 둘 다 없으면 born(카드 생성 시각)이다. 앞 것은 뒤 것의
+// 뒤에 오므로 사슬의 어느 고리든 돌아간 때의 하한이다(칸반 back_at 의 대체 - service.humanTurnTimes 와 같은 사슬). 있는 기록의 시각을
+// 못 읽으면(recordTime 오류 - 빈 시각 · 망가진 글) 그 고리를 건너뛰고 다음 하한으로 가며 unknown 을 세운다: 시각은 경계(event.id)가
+// 아니라 표시에만 쓰이므로 그 때문에 이동을 거절하지 않고, 「기록 없음」으로 고른 하한과 「못 읽음」으로 고른 하한을 가른다. 순수 함수다.
+func (s humanTurnStamps) backAt(born time.Time) (at time.Time, unknown bool) {
+	for _, ns := range []sql.NullString{s.act, s.entry} {
+		t, err := recordTime(ns)
+		switch {
+		case err != nil:
+			unknown = true
+		case !t.IsZero():
+			return t, unknown
+		}
 	}
-	if lt.Act, err = recordTime(s.act); err != nil {
-		return LastHumanTurn{}, fmt.Errorf("사람 동작 시각: %w", err)
-	}
-	return lt, nil
+	return born, unknown
 }
 
 // humanTurnRecords 는 humanTurnOf 의 몸이다 - 세대와 함께 그 두 기록의 시각 원문(humanTurnStamps)을 낸다. 이동의 잇기(carryHumanTurn)가
@@ -205,6 +214,9 @@ func legacyChoiceNote(ctx context.Context, q Reader, project, itemID string) (*m
 //   - 사람 차례가 아니고 옛 동작도 없는데 옛 프로젝트에 진입 기록이 있거나 새 프로젝트에 같은 id 의 옛 기록이 있으면, 이어 남긴
 //     동작(이름 모름 - model.HumanActCarried) 하나로 경계를 긋는다. 시각은 옛 프로젝트에서 읽던 back_at 의 재료(마지막 진입, 없으면
 //     카드 생성 시각 - 기록 없는 대체와 같은 하한)다 - 새 프로젝트의 남의 기록 시각을 채택하지 않는다.
+//
+// 옛 기록의 시각을 못 읽어도 이동은 선다(humanTurnStamps.backAt - 다음 하한으로 가고 이어 남긴 기록에 at_unknown 을 단다). 경계는
+// 이 기록의 id 이지 시각이 아니다.
 func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 	it, err := t.GetItem(toProject, itemID)
 	if err != nil {
@@ -213,10 +225,6 @@ func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 	old, oldAt, err := humanTurnRecords(t.ctx, t.tx, fromProject, itemID)
 	if err != nil {
 		return err
-	}
-	lt, err := oldAt.times()
-	if err != nil {
-		return fmt.Errorf("옮길 카드 %s 의 %w", clip(itemID, 64), err)
 	}
 	_, stale, err := humanTurnRecords(t.ctx, t.tx, toProject, itemID)
 	if err != nil {
@@ -231,18 +239,13 @@ func (t *Tx) carryHumanTurn(fromProject, itemID, toProject string) error {
 	if old.Acted == "" && (human || !oldAt.found() && !stale.found()) {
 		return nil // 이을 동작이 없고, 진입이 경계이거나 끊을 옛 기록 · 옮길 옛 시각이 없다
 	}
-	act, note, at := old.Acted, "", it.CreatedAt
+	act, note := old.Acted, ""
 	if act == "" {
 		act = model.HumanActCarried
 	}
 	if old.Note != nil {
 		note = old.Note.ID // 이긴 노트를 그대로 가리킨다 - 옮긴 뒤에도 고른 보기가 같다
 	}
-	switch {
-	case !lt.Act.IsZero():
-		at = lt.Act
-	case !lt.Entry.IsZero():
-		at = lt.Entry
-	}
-	return t.recordHumanActAt(at, toProject, itemID, note, act)
+	at, unknown := oldAt.backAt(it.CreatedAt)
+	return t.recordHumanActAt(at, unknown, toProject, itemID, note, act)
 }
