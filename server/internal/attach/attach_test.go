@@ -524,3 +524,49 @@ func TestBroadAttachRootIsIgnored(t *testing.T) {
 		t.Fatal("넓은 뿌리를 버린 것을 doctor 가 못 짚는다")
 	}
 }
+
+// TestSecretFilesRefusedOnEveryEntry 는 넓힌 비밀 꼴(이름 꼴 변형 · 이름을 바꾼 키 내용)이 자동 첨부(Body) · 수동 fd attach(One) ·
+// backfill 세 입구 모두에서 거절되고 서버에 한 바이트도 안 가는지 잰다. 같은 판(내용 머리만 다른 평범한 글)은 올라가야 한다 - 거절이
+// 판 탓이 아님을 보인다.
+func TestSecretFilesRefusedOnEveryEntry(t *testing.T) {
+	r := newRig(t)
+	key := []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n")
+	cases := []struct{ name, path, want string }{
+		{"id_rsa.txt", r.write(filepath.Join(r.root, "id_rsa.txt"), []byte("plain words\n")), ReasonSecret},
+		{"대문자 · 구분자", r.write(filepath.Join(r.root, "ID-ED25519.md"), []byte("plain words\n")), ReasonSecret},
+		{".env 계열", r.write(filepath.Join(r.root, "prod.env.json"), []byte("{}\n")), ReasonSecret},
+		{"키 확장자 낱말", r.write(filepath.Join(r.root, "cert.pem.txt"), []byte("plain words\n")), ReasonSecret},
+		{"이름을 바꾼 키", r.write(filepath.Join(r.root, "notes.txt"), key), ReasonSecretContent},
+	}
+	entries := map[string]func(path string) Entry{
+		"Body": func(p string) Entry { _, ents := r.run("파일: " + p); return ents[0] },
+		"One": func(p string) Entry {
+			run := NewRun(r.env())
+			defer run.Close()
+			_, e := run.One(context.Background(), "파일", p)
+			return e
+		},
+		"Backfill": func(p string) Entry {
+			run := NewRun(r.env())
+			defer run.Close()
+			if out := run.Backfill(context.Background(), "파일: "+p); out != "파일: "+p {
+				t.Fatalf("backfill 이 못 올린 줄을 바꿨다: %q", out)
+			}
+			return run.Entries()[0]
+		},
+	}
+	for entry, call := range entries {
+		for _, c := range cases {
+			if e := call(c.path); e.Outcome != Failed || e.Reason != c.want {
+				t.Errorf("%s · %s: %+v, 기대 %q", entry, c.name, e, c.want)
+			}
+		}
+	}
+	if r.srv.heads != 0 || r.srv.puts != 0 || r.srv.putBytes != 0 {
+		t.Fatalf("비밀 꼴인데 서버에 갔다: HEAD %d · PUT %d · 바이트 %d", r.srv.heads, r.srv.puts, r.srv.putBytes)
+	}
+	plain := r.write(filepath.Join(r.root, "notes2.txt"), append([]byte("plain words\n"), key[5:]...)) // 머리 꼴이 깨진 같은 바이트
+	if _, ents := r.run("파일: " + plain); ents[0].Outcome == Failed {
+		t.Fatalf("평범한 글이 거절됐다: %+v", ents[0])
+	}
+}

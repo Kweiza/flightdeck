@@ -1,21 +1,61 @@
 package attach
 
 import (
+	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/kweiza/flightdeck/internal/blob"
 )
 
-// 거절 규칙은 board/board.py 의 file_denied 를 옮긴 **한 벌**이다(표 넷과 판정 순서가 같다). 대조 시험(deny_py_test.go)이 그 파이썬 함수를
+// 거절 규칙은 board/board.py 의 file_denied · secret_head 를 옮긴 **한 벌**이다(표와 판정 순서가 같다). 대조 시험(deny_py_test.go)이 그 파이썬 함수를
 // 같은 말뭉치에 돌려 판정 글을 맞댄다 - 한쪽을 고치면 다른 쪽도 고친다.
 
-// secretWords 는 board.py SECRET_WORDS 다(조각 안 어디든 - 오탐은 감수).
-var secretWords = []string{"key", "secret", "token", "credential", "password", "passwd", "private", "auth"}
+// secretWords 는 board.py SECRET_WORDS 다: 조각을 소문자로 바꿔 a-z0-9 만 남긴 꼴 안 어디든(오탐은 감수). 대소문자 · _ · - · 점 ·
+// 보이지 않는 글자로 이름을 비틀어도(ID-RSA.txt · id_rsa.txt · id.rsa.png) 같은 낱말로 잡힌다.
+var secretWords = []string{"key", "secret", "token", "credential", "password", "passwd", "private", "auth",
+	"idrsa", "iddsa", "idecdsa", "ided25519",
+	"netrc", "pgpass", "npmrc", "pypirc", "kubeconfig", "serviceaccount", "adminsdk"}
+
+// secretTokens 는 board.py SECRET_TOKENS 다: a-z0-9 아닌 글자로 자른 낱말 하나로 선 것만(prod.env.txt · cert.pem.png 는 거절, environment 는
+// 통과).
+var secretTokens = map[string]bool{"env": true, "dotenv": true, "pem": true, "p8": true, "p12": true, "pfx": true, "jks": true,
+	"keystore": true, "ppk": true, "kdbx": true}
 
 // dotAllowed 는 board.py DOT_ALLOWED 다(작업자 워크트리 · 스크린숏이 사는 숨김 조각).
 var dotAllowed = map[string]bool{".claude": true, ".playwright-mcp": true}
 
-// secretSuffixes 는 비밀 꼴 확장자다.
-var secretSuffixes = []string{".pem", ".p12", ".jks", ".keystore"}
+// nonAlnum 은 a-z0-9 아닌 글자다(board.py 의 [^a-z0-9] - 소문자로 바꾼 뒤에 쓴다).
+var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
+
+// secretName 은 board.py secret_name(part) 다: 경로 조각 하나가 비밀 꼴 이름인가. 순수 함수다.
+func secretName(part string) bool {
+	p := strings.ToLower(part)
+	squash := nonAlnum.ReplaceAllString(p, "")
+	for _, w := range secretWords {
+		if strings.Contains(squash, w) {
+			return true
+		}
+	}
+	for _, t := range nonAlnum.Split(p, -1) {
+		if secretTokens[t] {
+			return true
+		}
+	}
+	return false
+}
+
+// secretHead 는 board.py SECRET_HEAD 다(같은 식 - 대조 시험이 맞댄다).
+var secretHead = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-[0-9]+:|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]`)
+
+// SecretHead 는 board.py secret_head(head) 다: 내용 앞 바이트(많아야 blob.SniffLen)가 개인 키 · 자격 꼴인가. 이름을 바꿔 붙인 키
+// 파일을 잡는다. 순수 함수다.
+func SecretHead(head []byte) bool {
+	if len(head) > blob.SniffLen {
+		head = head[:blob.SniffLen]
+	}
+	return secretHead.Match(head)
+}
 
 // TextTypes · MediaTypes 는 board.py TEXT_TYPES · MEDIA_TYPES 의 확장자다(값 형식은 보드 몫이라 여기서는 이름만 쓴다).
 var (
@@ -82,19 +122,7 @@ func Denied(path string, prefixes []string) string {
 		if strings.HasPrefix(p, ".") && !dotAllowed[p] {
 			return "숨김 경로 조각: " + part
 		}
-		secret := false
-		for _, w := range secretWords {
-			if strings.Contains(p, w) {
-				secret = true
-				break
-			}
-		}
-		for _, s := range secretSuffixes {
-			if strings.HasSuffix(p, s) {
-				secret = true
-			}
-		}
-		if secret {
+		if secretName(part) {
 			return "비밀 꼴 이름: " + part
 		}
 	}

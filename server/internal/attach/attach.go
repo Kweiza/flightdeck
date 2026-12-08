@@ -309,7 +309,7 @@ func (r *Run) localOf(ctx context.Context, path string) *localResult {
 }
 
 // judgeLocal 은 파일 하나의 로컬 판정이다: 어휘 거름 → 적힌 경로 거절 규칙 → O_NOFOLLOW 열기 → fstat(일반 파일 · nlink 1) → 핸들 실경로로
-// 뿌리 판정 · 거절 규칙 → (스크래치 안 저장소면) git 무시 → 상한 → 비공개 사본 → 같은 핸들 다시 fstat → 종류 · 해시. 서버 왕복은 없다.
+// 뿌리 판정 · 거절 규칙 → (스크래치 안 저장소면) git 무시 → 상한 → 비공개 사본 → 같은 핸들 다시 fstat → 사본 머리 비밀 꼴 → 종류 · 해시. 서버 왕복은 없다.
 func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 	if r.prep == nil {
 		r.prep = prepare(r.env.Scope, r.env.Home)
@@ -414,6 +414,10 @@ func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 	}
 	head := make([]byte, blob.SniffLen)
 	n, _ := snap.ReadAt(head, 0)
+	if SecretHead(head[:n]) { // 이름을 바꾼 키 파일 - 올릴 바이트(사본) 머리로 잰다
+		_ = snap.Close()
+		return &localResult{reason: ReasonSecretContent}
+	}
 	class, _ := blob.Sniff(head[:n])
 	if st.size > lim.For(class) {
 		_ = snap.Close()

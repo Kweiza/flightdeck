@@ -221,3 +221,15 @@ func TestBodyWireTypesAreAttachBodied(t *testing.T) {
 		t.Fatal("finishReq.mapBodies 가 후속 본문을 안 바꾼다 - followupReq 예외가 거짓이다")
 	}
 }
+
+// TestRefusalReasonsHaveNoRetry 는 거절 규칙의 사유(이름 · 내용 머리 · 숨김)가 「다시:」 명령을 안 내는지 잰다 - 다시 해도 같은 답이다.
+func TestRefusalReasonsHaveNoRetry(t *testing.T) {
+	for _, r := range []string{attach.ReasonSecret, attach.ReasonSecretContent, attach.ReasonHidden, attach.ReasonExtension} {
+		if retryable(r) {
+			t.Errorf("%q 가 다시 할 실패로 읽힌다", r)
+		}
+	}
+	if !retryable(attach.ReasonUnreachable) {
+		t.Fatal("받침: 닿지 않음은 다시 할 실패다")
+	}
+}

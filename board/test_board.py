@@ -99,6 +99,19 @@ class Files(unittest.TestCase):
         self.assertIn("비밀", B.file_denied("/r/serviceAccountKey.json"))
         self.assertIn("확장자", B.file_denied("/r/notes.pdf"))
 
+    def test_secret_name_variants(self):
+        for name in ("id_rsa.txt", "ID_RSA.TXT", "id-ed25519.md", "id.ecdsa.png", "id\u200b_rsa.txt", "prod.env.json", "env_prod.yaml",
+                     "cert.pem.txt", "a.p12.png", "putty.ppk.txt", "netrc.txt", "kubeconfig.yaml", "service-account.json"):
+            self.assertIn("비밀", B.file_denied("/r/" + name), name)
+        for name in ("environment.md", "pemmican.png", "idea.md", "rsa-notes.md"):
+            self.assertEqual(B.file_denied("/r/" + name), "", name)
+
+    def test_secret_head(self):
+        self.assertTrue(B.secret_head(b"-----BEGIN OPENSSH PRIVATE KEY-----\n"))
+        self.assertTrue(B.secret_head(b"PuTTY-User-Key-File-3: ssh-rsa\n"))
+        self.assertFalse(B.secret_head(b"-----BEGIN CERTIFICATE-----\n"))
+        self.assertFalse(B.secret_head(b"a" * 500 + b"-----BEGIN PRIVATE KEY-----"))  # 머리 밖
+
     def test_symlink_escape(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
             inside = os.path.join(root, "shot.png")
@@ -116,6 +129,10 @@ class Files(unittest.TestCase):
                 self.assertTrue(why)
                 self.assertEqual(B.file_policy("shot.png"), (None, "절대 경로만"))
                 self.assertEqual(B.file_policy(os.path.join(root, "none.png")), (None, "파일이 없음"))
+                keyed = os.path.join(root, "notes.txt")  # 이름은 평범한데 내용이 개인 키
+                with open(keyed, "wb") as f:
+                    f.write(b"-----BEGIN RSA PRIVATE KEY-----\nMIIE\n")
+                self.assertEqual(B.file_policy(keyed), (None, "비밀 꼴 내용"))
             finally:
                 B.FILE_ROOTS, B.ROOT_PREFIXES = keep
 

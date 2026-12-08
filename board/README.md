@@ -73,8 +73,12 @@ list card the first line of the question and a "추천: name" chip.
 - Local paths are served only under the allowed roots (`BOARD_FILE_ROOTS`, default `~/Developments` · `/private/tmp/claude-<uid>`),
   judged by realpath; a symlink that leaves them is 403. Only known text · image · video extensions (`TEXT_TYPES` · `MEDIA_TYPES`).
   Hidden path segments (except `.claude` · `.playwright-mcp`, so `.certs` · `.env` · `.git` · `.ssh` are refused) and
-  secret-looking names (key · secret · token · credential · password · passwd · private · auth anywhere in a segment,
-  false positives accepted; `*.pem` · `*.p12` · `*.jks`) are 403. A Host that is not one of the board's names
+  secret-looking names (key · secret · token · credential · password · passwd · private · auth, the ssh key names id_rsa · id_dsa ·
+  id_ecdsa · id_ed25519 and the credential file names netrc · pgpass · npmrc · pypirc · kubeconfig · serviceaccount · adminsdk anywhere
+  in a segment once it is lowercased and reduced to a-z0-9, so `id_rsa.txt` and `ID-RSA.md` too, false positives accepted; and a segment
+  with a word - split on anything outside a-z0-9 - that is env · dotenv · pem · p8 · p12 · pfx · jks · keystore · ppk · kdbx, so
+  `prod.env.json` and `cert.pem.txt` but not environment.md), and files whose first 512 bytes hold a private key header
+  (`-----BEGIN … PRIVATE KEY-----`, a PuTTY key, `aws_secret_access_key`) are 403. A Host that is not one of the board's names
   (127.0.0.1 · localhost · `BOARD_HOSTS`) is 421.
 - Preview iframes: the board runs cross-origin isolated (COOP same-origin, COEP credentialless) so threaded Godot works,
   so a preview server must send `Cross-Origin-Embedder-Policy` and `Cross-Origin-Resource-Policy: cross-origin`.

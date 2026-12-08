@@ -785,8 +785,8 @@ func (r *AttachReport) retryCmd(kind, path string) string {
 var policyReasons = map[string]bool{
 	attach.ReasonNotAbsolute: true, attach.ReasonOutside: true, attach.ReasonRepo: true, attach.ReasonNoSession: true,
 	attach.ReasonOtherSession: true, attach.ReasonScratchUnproven: true, attach.ReasonSymlink: true, attach.ReasonNotRegular: true,
-	attach.ReasonHardLink: true, attach.ReasonHidden: true, attach.ReasonSecret: true, attach.ReasonExtension: true,
-	attach.ReasonIgnored: true, attach.ReasonEmpty: true, attach.ReasonOS: true, attach.ReasonOldServer: true,
+	attach.ReasonHardLink: true, attach.ReasonHidden: true, attach.ReasonSecret: true, attach.ReasonSecretContent: true,
+	attach.ReasonExtension: true, attach.ReasonIgnored: true, attach.ReasonEmpty: true, attach.ReasonOS: true, attach.ReasonOldServer: true,
 }
 
 // retryable 은 그 사유가 다시 하면 될 수 있는 실패인가다. 순수 함수다.

@@ -31,6 +31,7 @@ const (
 	ReasonNoRealPath      = "실제 경로를 못 읽음"
 	ReasonHidden          = "숨김 경로"
 	ReasonSecret          = "비밀 꼴 이름"
+	ReasonSecretContent   = "비밀 꼴 내용"
 	ReasonExtension       = "보여 줄 수 없는 확장자"
 	ReasonIgnored         = "git 이 무시하는 파일"
 	ReasonIgnoreUnsure    = "git 무시 판정을 못 함"
@@ -146,7 +147,7 @@ var reasonSet = func() map[string]bool {
 	m := map[string]bool{}
 	for _, r := range []string{ReasonNotAbsolute, ReasonOutside, ReasonRepo, ReasonNoSession, ReasonOtherSession, ReasonScratchUnproven,
 		ReasonSymlink, ReasonNotRegular, ReasonHardLink, ReasonMissing, ReasonUnreadable, ReasonNoRealPath, ReasonHidden, ReasonSecret,
-		ReasonExtension, ReasonIgnored, ReasonIgnoreUnsure, ReasonEmpty, ReasonChanged, ReasonTimeout, ReasonOS, ReasonOverCount, ReasonNoCopy,
+		ReasonSecretContent, ReasonExtension, ReasonIgnored, ReasonIgnoreUnsure, ReasonEmpty, ReasonChanged, ReasonTimeout, ReasonOS, ReasonOverCount, ReasonNoCopy,
 		ReasonOldServer, ReasonUnreachable, ReasonAuth, ReasonAccountOnly, ReasonQuota, ReasonServerOff, ReasonBusy, ReasonRefused,
 		ReasonRateLimited, ReasonCopyBudget, ReasonHandWritten} {
 		m[r] = true

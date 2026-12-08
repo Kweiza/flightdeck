@@ -45,7 +45,7 @@ func TestRetryableReasons(t *testing.T) {
 			t.Errorf("%q 는 다시 할 사유다", r)
 		}
 	}
-	for _, r := range []string{ReasonOutside, ReasonMissing, ReasonHidden, ReasonSecret, ReasonExtension, ReasonSymlink, ReasonEmpty,
+	for _, r := range []string{ReasonOutside, ReasonMissing, ReasonHidden, ReasonSecret, ReasonSecretContent, ReasonExtension, ReasonSymlink, ReasonEmpty,
 		ReasonUnreadable, ReasonOS, "상한 초과(그림 20 MiB)"} {
 		if !KnownReason(r) || Retryable(r) {
 			t.Errorf("%q 는 예상한 건너뜀이다", r)

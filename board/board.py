@@ -742,8 +742,26 @@ def check_bind(addr):
                      "바깥에는 tailscale serve 로만 낸다" % addr)
 
 
-SECRET_WORDS = ("key", "secret", "token", "credential", "password", "passwd", "private", "auth")  # 조각 안 어디든(serviceAccountKey 도), 오탐은 감수
+SECRET_WORDS = ("key", "secret", "token", "credential", "password", "passwd", "private", "auth",  # 조각 안 어디든(serviceAccountKey 도), 오탐은 감수
+                "idrsa", "iddsa", "idecdsa", "ided25519",  # ssh 개인 키(id_rsa.txt · ID-RSA · id_ed25519_work 도)
+                "netrc", "pgpass", "npmrc", "pypirc", "kubeconfig", "serviceaccount", "adminsdk")  # 자격 파일류
+SECRET_TOKENS = {"env", "dotenv", "pem", "p8", "p12", "pfx", "jks", "keystore", "ppk", "kdbx"}  # 낱말 하나로 선 것(prod.env.txt · cert.pem.png)
 DOT_ALLOWED = {".claude", ".playwright-mcp"}  # 작업자 워크트리 · 스크린숏이 사는 곳
+SECRET_HEAD = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-[0-9]+:|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy]")
+SNIFF_LEN = 512  # 내용 머리로 재는 앞 바이트 수(fd 첨부의 blob.SniffLen 과 같다)
+
+
+def secret_name(part):
+    """경로 조각 하나가 비밀 꼴 이름인가. 낱말은 a-z0-9 만 남긴 꼴에서 찾고(대소문자 · _ · - · 점 · 보이지 않는 글자로 못 비켜 간다),
+    토큰은 a-z0-9 아닌 글자로 자른 낱말 하나로 선 것만 본다(environment 는 통과, prod.env.txt 는 거절)."""
+    p = part.lower()
+    squash = re.sub(r"[^a-z0-9]", "", p)
+    return any(w in squash for w in SECRET_WORDS) or any(t in SECRET_TOKENS for t in re.split(r"[^a-z0-9]+", p))
+
+
+def secret_head(head):
+    """내용 앞 바이트(많아야 SNIFF_LEN)가 개인 키 · 자격 꼴인가. 이름을 바꿔 붙인 키 파일을 잡는다."""
+    return SECRET_HEAD.search(head[:SNIFF_LEN]) is not None
 
 
 def file_denied(path):
@@ -761,7 +779,7 @@ def file_denied(path):
             continue
         if p.startswith(".") and p not in DOT_ALLOWED:
             return "숨김 경로 조각: %s" % part
-        if any(w in p for w in SECRET_WORDS) or p.endswith((".pem", ".p12", ".jks", ".keystore")):
+        if secret_name(part):
             return "비밀 꼴 이름: %s" % part
     return ""
 
@@ -783,6 +801,13 @@ def file_policy(raw):
         return None, "허용 뿌리(%s) 밖" % ", ".join(FILE_ROOTS)
     if not os.path.isfile(real):
         return None, "파일이 없음"
+    try:
+        with open(real, "rb") as f:
+            head = f.read(SNIFF_LEN)
+    except OSError:
+        return None, "읽을 수 없음"
+    if secret_head(head):
+        return None, "비밀 꼴 내용"
     return real, ""
 
 
