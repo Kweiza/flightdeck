@@ -31,7 +31,18 @@ func isLineBreak(r rune) bool {
 
 // splitLines 는 Python str.splitlines() 다(끊는 글자는 버린다). 빈 글은 줄 0개, 끝의 끊음 하나는 빈 줄을 안 만든다.
 func splitLines(s string) []string {
-	var out []string
+	spans := lineSpans(s)
+	out := make([]string, 0, len(spans))
+	for _, sp := range spans {
+		out = append(out, s[sp[0]:sp[1]])
+	}
+	return out
+}
+
+// lineSpans 는 splitLines 의 줄마다 s 안의 바이트 자리 [시작, 끝)이다(끊는 글자는 끝 밖). 같은 줄 나눔을 자리로 낸다 - 정규식 매치 자리와
+// 줄을 맞댈 때 쓴다(BodyRest).
+func lineSpans(s string) [][2]int {
+	var out [][2]int
 	start := 0
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
@@ -39,14 +50,14 @@ func splitLines(s string) []string {
 		if !isLineBreak(r) {
 			continue
 		}
-		out = append(out, s[start:i-n])
+		out = append(out, [2]int{start, i - n})
 		if r == '\r' && i < len(s) && s[i] == '\n' {
 			i++
 		}
 		start = i
 	}
 	if start < len(s) {
-		out = append(out, s[start:])
+		out = append(out, [2]int{start, len(s)})
 	}
 	return out
 }

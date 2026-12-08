@@ -58,8 +58,16 @@ func TestBoardMediaAndThumbs(t *testing.T) {
 	if got[0].Size != int64(len(png)) || got[0].Mime != "image/png" {
 		t.Errorf("att 줄의 저장 사실 = %+v", got[0])
 	}
-	if got[3].Text != "/tmp/old/a.png" {
+	// 옛 경로 · 못 올림 줄은 밑이름과 소유자 말 한 줄만 싣는다(경로 · 기기 쪽 사유는 화면에 안 나간다).
+	if got[3].Name != "a.png" || got[3].Text != "그림이 서버에 없다 · a.png" {
 		t.Errorf("옛 경로 줄 = %+v", got[3])
+	}
+	if got[4].Name != "big.zip" || got[4].Text != "파일을 못 가져왔다 · big.zip" {
+		t.Errorf("못 올림 줄 = %+v", got[4])
+	}
+	// 첨부 줄은 「첨부」 절에만 그려진다 - 규약 줄뿐인 본문의 나머지(body_rest)는 비어 본문 절이 같은 실패를 또 말하지 않는다.
+	if w := e.do(http.MethodGet, "/ui/item.json?project="+testProject+"&id=med", nil, e.webSession(e.accA)); !strings.Contains(w.Body.String(), `"body_rest":""`) {
+		t.Errorf("규약 줄뿐인 본문의 body_rest 가 비지 않았다: %s", w.Body.String())
 	}
 	if other := media(e.webSession("b")); len(other) != len(got) || other[0] != got[0] || other[1] != got[1] {
 		t.Errorf("두 사람이 다른 media 를 받았다: %+v / %+v", got, other)

@@ -53,3 +53,33 @@ func TestAttachmentRefsOfCapAndName(t *testing.T) {
 		t.Fatalf("참조 없는 본문 = %v %v", refs, over)
 	}
 }
+
+// TestMediaFailedSaysOwnerWordsOnce 는 첨부 실패 · 이관 전 줄의 보일 글을 잰다: 소유자 말 한 줄(「그림을 못 가져왔다 · 이름」)이고, 기기 쪽 사유
+// (「등록 전 저장소」 같은 판정 글)와 이 기기 경로(홈 · 계정 이름)는 싣지 않는다 - 이름은 밑이름뿐이다.
+func TestMediaFailedSaysOwnerWordsOnce(t *testing.T) {
+	cases := []struct {
+		kind, value, name, text, state string
+	}{
+		{"그림", "(못 올림: tile-human.png, 등록 전 저장소)", "tile-human.png", "그림을 못 가져왔다 · tile-human.png", MediaFailed},
+		{"파일", "(못 올림: /home/someone/work/log.txt, 허용 폴더 밖)", "log.txt", "파일을 못 가져왔다 · log.txt", MediaFailed},
+		{"영상", `(못 올림: C:\Users\someone\clip.mp4, 파일이 없음)`, "clip.mp4", "영상을 못 가져왔다 · clip.mp4", MediaFailed},
+		{"그림", "(못 올림: , 빈 파일)", "", "그림을 못 가져왔다", MediaFailed},
+		{"그림", `"/home/someone/shots/a.png"`, "a.png", "그림이 서버에 없다 · a.png", MediaLegacy},
+		{"파일", "~/notes/dir/", "dir", "파일이 서버에 없다 · dir", MediaLegacy},
+	}
+	for _, c := range cases {
+		m := MediaValue(c.kind, c.value)
+		if m.State != c.state || m.Name != c.name || m.Text != c.text {
+			t.Errorf("MediaValue(%q, %q) = %+v, want state %s name %q text %q", c.kind, c.value, m, c.state, c.name, c.text)
+		}
+		for _, leak := range []string{"등록 전 저장소", "허용 폴더 밖", "someone", "못 올림"} {
+			if strings.Contains(m.Name+m.Text, leak) {
+				t.Errorf("MediaValue(%q) 보일 글에 %q 가 샌다: %+v", c.value, leak, m)
+			}
+		}
+	}
+	sha := shaN(9)
+	if m := MediaValue("그림", "att:sha256:"+sha+" /home/someone/a.png"); m.Name != "a.png" {
+		t.Errorf("att 줄 이름이 밑이름이 아니다: %+v", m)
+	}
+}

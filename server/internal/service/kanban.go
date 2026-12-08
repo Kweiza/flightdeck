@@ -256,6 +256,9 @@ type KanbanItemView struct {
 	// Media 는 카드 본문의 첨부 줄이다(MediaFor - 이 카드의 참조와 맞댄 꼴, 적힌 순서). 참조 대조를 못 읽었으면 null 이고 실패 한 줄
 	// (attachments)이다 - 「첨부 없음」으로 지어 내지 않는다.
 	Media []KanbanMedia `json:"media"`
+	// BodyRest 는 본문에서 규약 줄과 결정 묶음을 뺀 나머지다(board.BodyRest) - 상세의 「본문」 절이 이것만 그린다(규약 줄 · 결정 묶음은 제
+	// 자리에 따로 그려진다). 빈 글이면 본문 절이 없다.
+	BodyRest string `json:"body_rest"`
 	Derived
 }
 
@@ -300,7 +303,8 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	out := KanbanItemView{Project: project, At: now, Item: it, View: res.View, Viewer: viewer, Family: res.Family,
 		Card: KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID),
 			Family: kanbanFamilyFrom(it.State, res.Family), After: kanbanAfters(project, it.After, nil)},
-		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions))}
+		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions)),
+		BodyRest: board.BodyRest(it.Body)}
 	if res.Subproject != nil {
 		out.Card.Subproject = kanbanAttach(*res.Subproject)
 	}

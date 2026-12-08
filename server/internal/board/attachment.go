@@ -95,8 +95,8 @@ const (
 // FailedPrefix 는 기기 쪽이 못 올린 줄 값의 머리다(internal/attach 의 FailPrefix 와 같은 글 - attach 가 이 꾸러미를 쓰므로 여기가 정본이다).
 const FailedPrefix = "(못 올림:"
 
-// Media 는 본문의 그림 · 영상 · 파일 규약 줄 하나를 보드가 그릴 꼴로 가른 것이다. Text 는 갈래마다 보일 글이다(failed 는 사유, legacy 는
-// 적힌 경로, url 은 주소, text 는 값 그대로).
+// Media 는 본문의 그림 · 영상 · 파일 규약 줄 하나를 보드가 그릴 꼴로 가른 것이다. Text 는 갈래마다 보일 글이다(failed · legacy 는 소유자 말
+// 한 줄 - FailedText · LegacyText, url 은 주소, text 는 값 그대로). Name 은 밑이름뿐이다(baseName - 홈 경로 같은 이 기기 경로를 화면에 안 낸다).
 type Media struct {
 	Kind  string `json:"kind"`
 	State string `json:"state"`
@@ -120,24 +120,56 @@ func MediaOf(body string) []Media {
 func MediaValue(kind, v string) Media {
 	m := Media{Kind: kind, State: MediaText, Text: v}
 	if sha, name, ok := AttachmentValue(v); ok {
-		return Media{Kind: kind, State: MediaAtt, SHA: sha, Name: name}
+		return Media{Kind: kind, State: MediaAtt, SHA: sha, Name: baseName(name)}
 	}
 	if inner, ok := strings.CutPrefix(v, FailedPrefix); ok {
-		inner = strings.TrimSuffix(strip(inner), ")")
-		name, why := inner, ""
-		if i := strings.LastIndex(inner, ", "); i >= 0 {
-			name, why = inner[:i], strip(inner[i+2:])
+		// 사유(`, 등록 전 저장소` 같은 기기 쪽 판정 글)는 소유자가 못 알아듣는 말이라 화면에 안 싣는다 - 본문 원문에는 그대로 있다.
+		name := strings.TrimSuffix(strip(inner), ")")
+		if i := strings.LastIndex(name, ", "); i >= 0 {
+			name = name[:i]
 		}
-		return Media{Kind: kind, State: MediaFailed, Name: strip(name), Text: why}
+		name = baseName(name)
+		return Media{Kind: kind, State: MediaFailed, Name: name, Text: FailedText(kind, name)}
 	}
 	if isHTTP(v) && !strings.ContainsFunc(v, isSpace) {
 		m.State = MediaURL
 		return m
 	}
 	if p := Unquote(strip(v)); strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~/") {
-		m.State, m.Text = MediaLegacy, p
+		name := baseName(p)
+		m.State, m.Name, m.Text = MediaLegacy, name, LegacyText(kind, name)
 	}
 	return m
+}
+
+// 첨부 실패 · 이관 전 줄의 소유자 말이다. 종류(그림 · 영상 · 파일)는 모두 받침으로 끝나 조사가 「을」 · 「이」 하나다.
+const (
+	failedSay = "을 못 가져왔다"
+	legacySay = "이 서버에 없다"
+	saySep    = " · "
+)
+
+// FailedText 는 기기 쪽이 못 올린 첨부 줄의 보일 글이다: 「그림을 못 가져왔다 · a.png」(이름이 없으면 앞 마디만). 순수 함수다.
+func FailedText(kind, name string) string { return sayWith(kind+failedSay, name) }
+
+// LegacyText 는 이관 전 로컬 경로 줄(바이트가 서버에 없다)의 보일 글이다: 「그림이 서버에 없다 · shot.png」. 순수 함수다.
+func LegacyText(kind, name string) string { return sayWith(kind+legacySay, name) }
+
+func sayWith(say, name string) string {
+	if name == "" {
+		return say
+	}
+	return say + saySep + name
+}
+
+// baseName 은 경로의 마지막 마디다(`/` · `\` 어느 쪽으로 갈라도 - 앞뒤 공백 · 짝 따옴표 · 끝 구분자는 걷는다). 순수 함수다. 보드는 이름만
+// 그린다 - 손으로 적은 줄의 홈 경로 · 계정 이름이 화면에 새지 않는다.
+func baseName(p string) string {
+	p = strings.TrimRight(Unquote(strip(p)), `/\`)
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		p = p[i+1:]
+	}
+	return strip(p)
 }
 
 // HasLegacyMedia 는 본문에 이관 전 로컬 경로 줄이 하나라도 있는가다(fd attach --backfill 의 대상). 순수 함수다.

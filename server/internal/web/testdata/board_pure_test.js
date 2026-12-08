@@ -1027,12 +1027,18 @@ test("quickLinks: 열 수 있는 미리보기 · 링크: · 주소가 지어진 
     { kind: "preview", label: "미리보기 3", href: "http://g.example/b", warn: "" }, // 혼합이라 틀은 아니지만 새 탭 링크는 된다
     { kind: "link", label: "문서", href: "https://docs.example/x" },
     { kind: "link", label: "https://y.example/", href: "https://y.example/" },
-    { kind: "commit", label: "커밋 012345678", href: "https://github.com/o/r/commit/0123456789abcdef" }
+    { kind: "commit", label: "커밋 0123456", href: "https://github.com/o/r/commit/0123456789abcdef" }
   ]);
   assert.deepEqual(J(P.quickLinks({ previews: ["https://g.example/"] }, page)), [{ kind: "preview", label: "미리보기", href: "https://g.example/", warn: "" }]);
   // 같은 호스트 다른 포트의 미리보기는 바로 가기에도 경고 글이 실린다(링크의 title).
   assert.match(P.quickLinks({ previews: ["https://board.example:9000/"] }, page)[0].warn, /^보드와 같은 호스트다/);
   assert.deepEqual(J(P.quickLinks({}, page)), []);
+});
+
+test("shortSha: 커밋은 앞 7자(git 짧은 sha), 빈 값은 빈 글", () => {
+  assert.equal(P.shortSha("0123456789abcdef0123456789abcdef01234567"), "0123456");
+  assert.equal(P.shortSha("abc12"), "abc12");
+  assert.equal(P.shortSha(null), "");
 });
 
 // ---- 카드 상세의 작업 중 한 줄 · 판단 머리 ----
@@ -2687,8 +2693,11 @@ test("mediaPlan 은 서버가 참조를 확인한 att 줄만 바이트를 부르
   // 참조 없음 · 깨진 sha · 모르는 갈래는 바이트를 안 부른다.
   assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "unreferenced", sha, name: "x.png" })), { view: "note", text: "참조할 수 없는 첨부: x.png", bad: true });
   assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "att", sha: "../x", class: "image" })), { view: "note", text: "참조할 수 없는 첨부", bad: true });
-  assert.deepEqual(J(P.mediaPlan({ kind: "영상", state: "failed", name: "녹화.mov", text: "허용 폴더 밖" })), { view: "note", text: "못 올림: 녹화.mov - 허용 폴더 밖", bad: true });
-  assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "legacy", text: "/tmp/a.png" })), { view: "note", text: "이관 전 로컬 경로(서버에 없음): /tmp/a.png" });
+  // 못 올림 · 이관 전 줄은 서버가 지은 소유자 말 한 줄을 그대로 그린다(종류 머리를 또 안 붙인다 - whole).
+  assert.deepEqual(J(P.mediaPlan({ kind: "영상", state: "failed", name: "녹화.mov", text: "영상을 못 가져왔다 · 녹화.mov" })),
+    { view: "note", text: "영상을 못 가져왔다 · 녹화.mov", bad: true, whole: true });
+  assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "legacy", name: "a.png", text: "그림이 서버에 없다 · a.png" })),
+    { view: "note", text: "그림이 서버에 없다 · a.png", whole: true });
   assert.deepEqual(J(P.mediaPlan({ kind: "파일", state: "url", text: "https://a.example/x" })), { view: "link", href: "https://a.example/x", text: "https://a.example/x" });
   assert.deepEqual(J(P.mediaPlan({ kind: "파일", state: "url", text: "javascript:alert(1)" })), { view: "note", text: "javascript:alert(1)" });
   assert.equal(P.attHref("A".repeat(64)), "");

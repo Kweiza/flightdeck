@@ -418,8 +418,9 @@ var boardChecklistAttach = []boardRow{
 		`new TextDecoder(cs).decode(bytes)`, `P.charsetOf(r.headers.get("Content-Type"))`,
 		`if (p.view === "md") { add(box, md(t)); return; }`, `"못 읽음: "`, `d.addEventListener("toggle"`}, nil},
 	{"영상 못 읽음: 빈 재생기 대신 글 + 내려받기", []string{`v.addEventListener("error"`, `"영상을 못 연다(참조할 수 없거나 이 브라우저가 못 여는 형식): "`}, nil},
-	{"내려받기 · 글 칩(참조할 수 없는 첨부 · 못 올림 · 이관 전 로컬 경로)", []string{`a.setAttribute("download", "");`, `"참조할 수 없는 첨부"`,
-		`"이관 전 로컬 경로(서버에 없음): "`, `"못 올림: "`}, nil},
+	{"내려받기 · 글 칩(참조할 수 없는 첨부 · 못 올림 · 이관 전 로컬 경로 - 못 올림 · 이관 전은 서버가 지은 소유자 말 한 줄 board.FailedText · LegacyText)",
+		[]string{`a.setAttribute("download", "");`, `"참조할 수 없는 첨부"`, `return { view: "note", text: m.text || "", bad: true, whole: true };`,
+			`return { view: "note", text: m.text || "", whole: true };`, `p.whole ? p.text : kind + ": " + p.text`}, []string{"text"}},
 	{"칸반 카드 썸네일(서버가 참조를 확인한 그림 앞 3장 - 상세와 같은 판정 P.mediaPlan)", []string{
 		`(c.thumbs || []).filter(function (m) { return P.mediaPlan(m).view === "image"; })`, ".card .thumbs img"}, []string{"thumbs"}},
 }
@@ -439,6 +440,8 @@ var boardChecklistRedesign = []boardRow{
 	{"결정 숫자 키 · 폰 아래 띠", []string{`<div id="pick-bar" role="group" aria-label="고르기" hidden></div>`, "P.detailKey(", "P.barChoice(", "P.pickBarView(",
 		"env(safe-area-inset-bottom)", `" · 숫자 키로 고른다"`}, nil},
 	{"짝 없는 보기: 고를 수 없음", []string{`"고를 수 없음 - 선택: 줄에 이 이름이 없다"`}, []string{"options", "choice"}},
+	{"본문은 규약 줄 · 결정 묶음을 뺀 나머지만(서버 board.BodyRest) · 커밋은 「자세히」 안 짧은 sha 하나", []string{`section("본문", md(v.body_rest))`,
+		"P.shortSha(x.sha)"}, []string{"body_rest", "commits"}},
 }
 
 func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardChecklistRedesign) }
@@ -593,6 +596,9 @@ func TestBoardDetailOrder(t *testing.T) {
 		{"actEl", `btn("link", "댓글 쓰기", function () { if (S.commentBox) { S.commentBox.ta.scrollIntoView({ block: "center" }); S.commentBox.ta.focus(); } })`, "댓글 쓰기가 댓글 칸으로 초점을 옮기지 않는다"},
 		{"cardJudgmentsEl", `el("span", "", j.author ? P.personLabel(j.author) : unknown())`, "판단 쓴 사람을 모를 때 「미확인」이 아니라 아무것도 안 그린다"},
 		{"drawDetail", `el("span", "", COLS[c.column] || c.column), c.state === "dropped" ? el("span", "", STATES[c.state]) : null]));`, "끝난 카드 머리의 상태 글이 버림일 때만이 아니다(「끝남 끝남」)"},
+		{"drawDetail", `if (v.body_rest) add(body, section("본문", md(v.body_rest)));`, "본문 절이 규약 줄 · 결정 묶음을 뺀 나머지(서버 body_rest)가 아니라 원문을 또 그린다"},
+		{"drawDetail", `P.quickLinks(c, location.href).filter(function (q) { return q.kind !== "commit"; })`, "상세 머리 바로 가기에 커밋이 남아 「자세히」 커밋과 두 번 나온다"},
+		{"moreEls", `var t = P.shortSha(x.sha), a = h ? extA(h, t) : el("span", "", t);`, "「자세히」 커밋이 7자 짧은 sha 가 아니다"},
 	}
 	for _, x := range sites {
 		if !strings.Contains(fnBody(t, script, x.fn), x.want) {

@@ -24,12 +24,12 @@ func TestMediaOfSortsEveryLineShape(t *testing.T) {
 	got := MediaOf(body)
 	want := []Media{
 		{Kind: "그림", State: MediaAtt, SHA: a, Name: "화면.png"},
-		{Kind: "영상", State: MediaFailed, Name: "녹화.mov", Text: "허용 폴더 밖"},
+		{Kind: "영상", State: MediaFailed, Name: "녹화.mov", Text: "영상을 못 가져왔다 · 녹화.mov"},
 		{Kind: "파일", State: MediaURL, Text: "https://example.com/log.txt"},
-		{Kind: "그림", State: MediaLegacy, Text: "/tmp/x/shot.png"},
-		{Kind: "파일", State: MediaLegacy, Text: "~/notes/a b.md"},
+		{Kind: "그림", State: MediaLegacy, Name: "shot.png", Text: "그림이 서버에 없다 · shot.png"},
+		{Kind: "파일", State: MediaLegacy, Name: "a b.md", Text: "파일이 서버에 없다 · a b.md"},
 		{Kind: "영상", State: MediaText, Text: "상대/경로.mp4"},
-		{Kind: "그림", State: MediaLegacy, Text: "/abs/next-line.png"},
+		{Kind: "그림", State: MediaLegacy, Name: "next-line.png", Text: "그림이 서버에 없다 · next-line.png"},
 		{Kind: "파일", State: MediaText, Text: "https://example.com/a b"},
 	}
 	if !reflect.DeepEqual(got, want) {

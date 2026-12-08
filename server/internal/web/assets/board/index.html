@@ -733,10 +733,10 @@ var FDPure = (function () {
           return { view: "text", href: href, tail: e === "log" || big };
         }
         return { view: "download", href: href };
-      case "failed":
-        return { view: "note", text: "못 올림: " + (m.name || "이름 없음") + (m.text ? " - " + m.text : ""), bad: true };
+      case "failed": // 글은 서버가 지은 소유자 말 한 줄이다(board.FailedText · LegacyText - 종류 · 밑이름까지 든 「그림을 못 가져왔다 · a.png」)
+        return { view: "note", text: m.text || "", bad: true, whole: true };
       case "legacy":
-        return { view: "note", text: "이관 전 로컬 경로(서버에 없음): " + (m.text || "") };
+        return { view: "note", text: m.text || "", whole: true };
       case "url":
         var u = safeHref(m.text);
         if (u) return { view: "link", href: u, text: m.text };
@@ -1747,6 +1747,8 @@ var FDPure = (function () {
   }
   // quickLinks 는 카드의 바로 가기다: 열 수 있는 미리보기(previewPlan 의 link - warn 은 같은 호스트 경고 글) · 링크: 줄(safeHref) · 주소가 지어진
   // 커밋(safeHref). 열 수 없는 것은 싣지 않는다(sha 글 · 못 여는 까닭은 상세의 커밋 · 미리보기 절이 말한다). 칸반 카드 아래 줄과 상세 머리가 이 한 벌을 쓴다.
+  // shortSha 는 커밋 sha 의 보일 글이다(앞 7자 - git 짧은 sha). 바로 가기 · 상세 「자세히」의 커밋이 이 하나를 쓴다.
+  function shortSha(sha) { return String(sha == null ? "" : sha).slice(0, 7); }
   function quickLinks(c, page) {
     var out = [], previews = c.previews || [];
     previews.forEach(function (raw, i) {
@@ -1759,7 +1761,7 @@ var FDPure = (function () {
     });
     (c.commits || []).forEach(function (x) {
       var h = safeHref(x.url);
-      if (h) out.push({ kind: "commit", label: "커밋 " + String(x.sha).slice(0, 9), href: h });
+      if (h) out.push({ kind: "commit", label: "커밋 " + shortSha(x.sha), href: h });
     });
     return out;
   }
@@ -3019,7 +3021,7 @@ var FDPure = (function () {
            durUnit: durUnit, durText: durText, turnSeries: turnSeries, turnLine: turnLine, seriesClass: seriesClass, seriesName: seriesName,
            chartTip: chartTip, chartTable: chartTable, staleGroups: staleGroups, tipWidth: tipWidth,
            ATT_TAIL_LINES: ATT_TAIL_LINES, ATT_TAIL_BYTES: ATT_TAIL_BYTES, ATT_WHOLE_MAX: ATT_WHOLE_MAX, attHref: attHref, sizeText: sizeText,
-           mediaLabel: mediaLabel, mediaPlan: mediaPlan, tailLines: tailLines, rangeOf: rangeOf, charsetOf: charsetOf, readCapped: readCapped,
+           mediaLabel: mediaLabel, mediaPlan: mediaPlan, shortSha: shortSha, tailLines: tailLines, rangeOf: rangeOf, charsetOf: charsetOf, readCapped: readCapped,
            MD_MAX_LINES: MD_MAX_LINES, MD_MAX_NODES: MD_MAX_NODES, MD_MAX_DEPTH: MD_MAX_DEPTH };
 })();
 "fd:pure:end";
@@ -3166,7 +3168,7 @@ var FDPure = (function () {
       case "download": return el("div", "att", [label + " ", dlA(p.href)]);
       case "link": return el("div", "att", [kind + ": ", extA(p.href, p.text)]);
     }
-    return el("div", "att" + (p.bad ? " bad-text" : " sub"), kind + ": " + p.text);
+    return el("div", "att" + (p.bad ? " bad-text" : " sub"), p.whole ? p.text : kind + ": " + p.text);
   }
   // dlA 는 내려받기 링크다(서버가 Content-Disposition: attachment 로 낸다 - 문서로 열리지 않는다).
   function dlA(href) {
@@ -4553,7 +4555,7 @@ var FDPure = (function () {
   // 작업 중 한 줄) → 미리보기(#detail-preview) → 첨부 → 본문 → 판단 → 댓글 → 「자세히」(id · 사람 · 갈래 · 가족 · 알림이 갈 칸 · 종료 선언 ·
   // 닫은 까닭 · 경로 · 커밋 · 판단 표면 · 개정 이력 - 있는 것만) → 「옮기기 · 담당 · 부모 · 폐기」(드문 쓰기 자리 넷). 빈 절은 그리지 않는다.
   function drawDetail(v) {
-    var c = v.card, it = v.item, head = clear($("detail-head")), top = clear($("detail-act")), body = clear($("detail-body")),
+    var c = v.card, head = clear($("detail-head")), top = clear($("detail-act")), body = clear($("detail-body")),
         now = v.at || (S.board && S.board.at), key = P.cardKey(v.project, c.id);
     S.placed = {};
     var view = v.view || {};
@@ -4570,7 +4572,8 @@ var FDPure = (function () {
     if (c.owner && c.owner.length) {
       add(top, section("할 일", el("ul", "", c.owner.map(function (o) { return el("li", "", inlineEls(P.mdInline(o))); }))));
     }
-    var qa = P.quickLinks(c, location.href);
+    // 상세의 커밋은 「자세히」 안 한 곳에만 둔다(짧은 sha 링크) - 머리 바로 가기에서는 뺀다.
+    var qa = P.quickLinks(c, location.href).filter(function (q) { return q.kind !== "commit"; });
     if (qa.length) add(top, el("div", "quick", [el("span", "sub", "바로 가기")].concat(qa.map(qaEl))));
     var wl = P.workLine(c.people.worker, now);
     if (wl) add(top, el("div", "work" + (wl.stale ? " bad-text" : wl.unk ? " unk" : ""), wl.t));
@@ -4579,7 +4582,7 @@ var FDPure = (function () {
 
     if (v.media && v.media.length) add(body, section("첨부 (" + v.media.length + ")", mediaList(v.media)));
     else if (!v.media && failed(v, "attachments")) add(body, section("첨부", el("div", "bad-text", "첨부 참조를 못 읽어 보기를 못 그린다 - 아래 못 읽은 축을 보라.")));
-    if (it.Body) add(body, section("본문", md(it.Body)));
+    if (v.body_rest) add(body, section("본문", md(v.body_rest))); // 규약 줄 · 결정 묶음을 뺀 나머지(서버 board.BodyRest) - 제 자리에 그려진 것을 또 안 그린다
     if (v.judgments.length) add(body, section("판단 (" + v.judgments.length + ")", cardJudgmentsEl(v, now)));
     add(body, slot("comment"));
     add(body, foldEl("dmore", "자세히", key + "|more", moreEls(v, now)));
@@ -4687,7 +4690,9 @@ var FDPure = (function () {
     if (c.commits && c.commits.length) { // 링크는 서버가 등록의 원격 주소로 지은 것만(board.CommitURL) - 못 지었으면 sha 글이다
       out.push(section("커밋", el("ul", "mono", c.commits.map(function (x) {
         var h = P.safeHref(x.url);
-        return el("li", "", h ? extA(h, x.sha) : x.sha);
+        var t = P.shortSha(x.sha), a = h ? extA(h, t) : el("span", "", t);
+        a.title = x.sha;
+        return el("li", "", a);
       }))));
     }
     var via = v.judgments.filter(function (j) { return j.via; });
