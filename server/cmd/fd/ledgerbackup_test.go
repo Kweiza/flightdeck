@@ -480,3 +480,125 @@ func TestLedgerBackupBytesMatchTheEncodedSource(t *testing.T) {
 		}
 	}
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 컨테이너 밖 serve 가 남의 원장 백업 자리를 덮지 않는다
+// ─────────────────────────────────────────────────────────────────────────────
+
+// journalCommits 는 저널 커밋 수다(저널이 없으면 0).
+func journalCommits(t *testing.T, out string) int {
+	t.Helper()
+	repo := filepath.Join(out, journalRepoName)
+	if _, err := os.Stat(repo); os.IsNotExist(err) {
+		return 0
+	}
+	return len(gitLog(t, repo))
+}
+
+// snapshotDir 는 dir 의 원장 파일 바이트다(저널 · 표지 밖).
+func snapshotDir(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = b
+	}
+	return out
+}
+
+// 호스트의 기본 자리(홈 아래)를 운영 원장이 이미 쓰고 있으면, 다른 원장으로 뜬 serve 의 회차는 거기에 한 바이트도 안 쓰고
+// 저널에도 안 쌓으며 회차 실패로 남는다. 운영 원장의 회차는 그대로 돈다. 표지 없는 앞선 백업(이 표지가 생기기 전 판)은 그
+// 원장이 이어받고 남은 못 이어받는다.
+//
+// ★ 홈은 스크래치다(t.Setenv HOME) - 실제 홈 아래 백업 자리를 읽지도 쓰지도 않는다.
+func TestLedgerBackupRefusesAnotherLedgersHomeDir(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	h, err := os.UserHomeDir()
+	if err != nil || h != home {
+		t.Fatalf("홈이 스크래치가 아니다(%q, %v) - 실제 홈을 건드릴 수 있어 멈춘다", h, err)
+	}
+	out := LedgerOutDir(func(string) (string, bool) { return "", false }, h, false)
+	if !strings.HasPrefix(out, home+string(filepath.Separator)) {
+		t.Fatalf("백업 자리 %q 가 스크래치 홈 밖이다", out)
+	}
+
+	open := func(body string) *store.Store {
+		st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog())
+		if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AddJudgment(ctx, model.Judgment{Project: "p", Kind: model.JudgmentDecision, Body: body}); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	prod, other := open("운영 판단"), open("시험 판단")
+	at := time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC)
+
+	// 표지가 생기기 전 판의 운영 자리: 파일과 저널은 있는데 표지가 없다.
+	prodJob := newLedgerBackupJob(quietLog(), prod, out, time.Hour)
+	prodJob.tick(ctx, at)
+	if s := prodJob.State(); s.outcome != "wrote" || s.journal != "committed" {
+		t.Fatalf("운영 첫 회차: %+v", s)
+	}
+	if err := os.Remove(filepath.Join(out, ledger.IdentityFile)); err != nil {
+		t.Fatalf("표지 없는 옛 자리를 만들지 못했다: %v", err)
+	}
+
+	refused := func(when string) {
+		t.Helper()
+		before, commits := snapshotDir(t, out), journalCommits(t, out)
+		j := newLedgerBackupJob(quietLog(), other, out, time.Hour)
+		j.tick(ctx, at.Add(time.Hour))
+		s := j.State()
+		if s.outcome != "failed" || !strings.Contains(s.detail, "다른 원장") {
+			t.Errorf("%s: 다른 원장의 회차가 %q(%q) 다 - 거절이어야 한다", when, s.outcome, s.detail)
+		}
+		if s.journal != "" {
+			t.Errorf("%s: 거절한 회차가 저널을 밀었다(%q)", when, s.journal)
+		}
+		after := snapshotDir(t, out)
+		if !maps.EqualFunc(before, after, bytes.Equal) {
+			t.Errorf("%s: 거절한 회차가 자리 파일을 바꿨다: 앞 %v · 뒤 %v", when,
+				slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
+		}
+		if got := journalCommits(t, out); got != commits {
+			t.Errorf("%s: 저널 커밋이 %d → %d", when, commits, got)
+		}
+	}
+	refused("표지 없는 운영 자리")
+
+	// 운영 원장은 제 앞선 백업을 이어받는다(표지를 적고 그대로 돈다).
+	prodJob.tick(ctx, at.Add(2*time.Hour))
+	if s := prodJob.State(); s.outcome != "unchanged" {
+		t.Fatalf("운영이 제 옛 자리를 못 이어받았다: %+v", s)
+	}
+	mark, err := os.ReadFile(filepath.Join(out, ledger.IdentityFile))
+	prodID, _ := prod.LedgerID(ctx)
+	if err != nil || strings.TrimSpace(string(mark)) != prodID {
+		t.Fatalf("이어받은 자리의 표지가 운영 원장 것이 아니다(%q, %v)", mark, err)
+	}
+
+	refused("운영 표지가 선 자리")
+
+	// 운영의 다음 회차는 그대로 쓴다.
+	if _, err := prod.AddJudgment(ctx, model.Judgment{Project: "p", Kind: model.JudgmentDecision, Body: "운영 둘째"}); err != nil {
+		t.Fatal(err)
+	}
+	prodJob.tick(ctx, at.Add(3*time.Hour))
+	if s := prodJob.State(); s.outcome != "wrote" || s.journal != "committed" {
+		t.Fatalf("운영 회차가 막혔다: %+v", s)
+	}
+}

@@ -146,29 +146,10 @@ func (v *Volume) claim(ledgerID string, hasRows func() (bool, error)) error {
 	return writeMarker(v.root, ledgerID)
 }
 
-// writeMarker 는 표지를 원자적으로 만든다: 임시 파일에 쓰고 굳힌 뒤 link(있으면 실패) → 디렉토리 fsync.
+// writeMarker 는 표지를 원자적으로 만든다(durable.CreateOnce - 판단 원장 백업 자리의 표지와 한 벌).
 func writeMarker(root, id string) error {
-	tmp, err := os.CreateTemp(root, ".LEDGER-*")
-	if err != nil {
-		return &OpenError{Code: CodeIO, Err: err}
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(id + "\n"); err != nil {
-		_ = tmp.Close()
-		return &OpenError{Code: CodeIO, Err: err}
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return &OpenError{Code: CodeIO, Err: err}
-	}
-	if err := tmp.Close(); err != nil {
-		return &OpenError{Code: CodeIO, Err: err}
-	}
-	if err := os.Link(tmp.Name(), filepath.Join(root, LedgerFile)); err != nil {
+	if err := durable.CreateOnce(root, LedgerFile, []byte(id+"\n")); err != nil {
 		return &OpenError{Code: CodeIO, Err: fmt.Errorf("표지를 못 붙였다: %w", err)}
-	}
-	if err := syncDir(root); err != nil {
-		return &OpenError{Code: CodeIO, Err: err}
 	}
 	return nil
 }

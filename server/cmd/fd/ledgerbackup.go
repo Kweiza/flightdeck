@@ -40,6 +40,9 @@ const ledgerBackupInterval = time.Hour
 // 시점에" 로 접어 뒀고 그 시점이 여기다. 다만 정직하게 적는다 — 기본값은 DB 와 같은
 // 디스크의 형제 디렉토리다. 진짜 분리는 FD_LEDGER 를 다른 매체로 겨눠야 성립한다.
 // 이 함수가 사는 것은 **마운트를 가를 수 있는 자리**이지 분리 그 자체가 아니다.
+//
+// ★ 컨테이너 밖 기본(홈 아래)은 운영 컨테이너가 /ledger 로 묶은 자리와 같을 수 있다. 자리 이름으로는 그 둘을 못 가르므로
+// 여기서 막지 않고, 회차가 쓰기 전에 자리의 정체 표지를 이 원장과 맞댄다(ledgerBackupOnce → ledger.ClaimDir).
 func LedgerOutDir(get func(string) (string, bool), home string, dataDirExists bool) string {
 	if v, ok := get("FD_LEDGER"); ok && strings.TrimSpace(v) != "" {
 		return filepath.Clean(v)
@@ -93,6 +96,15 @@ func ledgerDataUnchanged(files map[string][]byte, dir string) bool {
 func ledgerBackupOnce(ctx context.Context, st *store.Store, outDir, at string) (map[string][]byte, bool, error) {
 	dump, err := st.ReadLedger(ctx)
 	if err != nil {
+		return nil, false, err
+	}
+	// ★ 자리의 주인을 **어떤 쓰기보다 먼저** 잰다(데이터 파일 · 저널 둘 다 이 뒤다 - 오류면 files 가 nil 이라 tick 이 저널을
+	//   안 민다). 다른 원장의 자리면 쓰지 않고 회차 실패로 남긴다(ledger.ClaimDir).
+	id, err := st.LedgerID(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := ledger.ClaimDir(outDir, id, dump); err != nil {
 		return nil, false, err
 	}
 	files, _, err := ledger.Encode(dump, store.SchemaVersion, at)
