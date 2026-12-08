@@ -55,7 +55,7 @@ header.top form { margin: 0; }
 .grow { flex: 1; }
 /* 단추 무게: 보조(기본) = 판 바탕 + 경계 테두리 · 굵게, 강조(.primary) = 호박 꽉 찬 하나. 입력칸은 홈 바탕 */
 input, select, button { font: inherit; color: inherit; background: var(--slot); border: 1px solid var(--edge);
-                        border-radius: var(--r-btn); padding: 3px var(--sp-2); }
+                        border-radius: var(--r-btn); padding: var(--sp-1) var(--sp-2); }
 button { cursor: pointer; background: var(--panel); color: var(--ink); font-weight: 700; }
 /* 눌린 단추: 호박 테두리 · 글에 더해 굵은 밑줄 - 색을 못 가려도 모양으로 구분한다(WCAG 1.4.1) */
 button[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); text-decoration: underline; text-decoration-thickness: 2px;
@@ -158,7 +158,7 @@ main.board.mine { display: block; padding-top: 0; }
 #mine-empty { background: var(--raise); border-radius: 0 var(--r-card) var(--r-card) var(--r-card); }
 .lower { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--sp-4); margin-top: var(--sp-4); align-items: start; }
 .gpanel { background: var(--panel); border-radius: var(--r-card); }
-.gpanel h3 { height: 44px; display: flex; align-items: center; margin: 0; padding: 0 var(--sp-5); font-size: var(--fs-th); color: var(--ink-3); font-weight: 600;
+.gpanel h2 { height: 44px; display: flex; align-items: center; margin: 0; padding: 0 var(--sp-5); font-size: var(--fs-th); color: var(--ink-3); font-weight: 600;
              border-bottom: 1px solid var(--line); }
 .mini { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; column-gap: var(--sp-5); align-items: center; width: 100%; min-height: var(--row-mini);
         padding: var(--sp-1) var(--sp-5); background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left;
@@ -171,7 +171,7 @@ button.mini:hover { background: var(--raise); }
 .mini .r { text-align: right; white-space: nowrap; }
 .mini.unk { display: block; color: var(--stop); }
 .mini.more { display: block; color: var(--ink-2); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
-.gpanel h3 .n { margin-left: var(--sp-2); font-weight: 400; }
+.gpanel h2 .n { margin-left: var(--sp-2); font-weight: 400; }
 section.col { min-width: 0; }
 section.col[hidden] { display: none; }
 section.col h2 { font-size: var(--fs-th); margin: 0 0 var(--sp-2); display: flex; gap: var(--sp-2); align-items: baseline; color: var(--ink-2); }
@@ -450,7 +450,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 .tile .tname { color: var(--ink-2); font-size: var(--fs-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* 이름은 한 줄 */
 .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
 .chart { border: 1px solid var(--line-2); border-radius: var(--r-card); background: var(--raise); padding: var(--sp-2) var(--sp-3); min-width: 0; }
-.chart h3 { font-size: var(--fs-th); margin: 0 0 2px; }
+.chart h2 { font-size: var(--fs-th); margin: 0 0 2px; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 .chart .grid { stroke: var(--line); stroke-width: 1; }
 .chart .ax { fill: var(--ink-3); font-size: var(--fs-dense); }
@@ -641,8 +641,8 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
     </div>
     <div id="mine-empty" class="dempty" hidden><span>지금 내 차례가 없다</span></div>
     <div class="lower">
-      <section id="glance-run" class="gpanel" hidden><h3>Claude 가 하는 중 <span class="n"></span></h3><div class="glist"></div></section>
-      <section id="glance-stop" class="gpanel" hidden><h3>막힘 · 방금 한 것 <span class="n"></span></h3><div class="glist"></div></section>
+      <section id="glance-run" class="gpanel" hidden><h2>Claude 가 하는 중 <span class="n"></span></h2><div class="glist"></div></section>
+      <section id="glance-stop" class="gpanel" hidden><h2>막힘 · 방금 한 것 <span class="n"></span></h2><div class="glist"></div></section>
     </div>
   </div>
   <section class="col" data-col="waiting"><h2>대기 <span class="n"></span></h2><div class="cards"></div></section>
@@ -666,7 +666,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
       </div>
     </details>
   </div>
-  <section class="gpanel"><h3>결정 <span id="dsummary" class="n"></span></h3><div id="dlist"></div></section>
+  <section class="gpanel"><h2>결정 <span id="dsummary" class="n"></span></h2><div id="dlist"></div></section>
   <div class="wbar"><button id="dprev" type="button" disabled>앞 쪽</button><button id="dnext" type="button" disabled>다음 쪽</button><span id="dcap" class="hint" hidden></span></div>
 </main>
 <main id="subs" class="subs" hidden aria-label="갈래"></main>
@@ -1269,8 +1269,8 @@ var FDPure = (function () {
   // 실시간 끊김(열렸던 SSE 가 닫혀 폴링으로 버틴다)일 때만 글이 있고 늘 bad 다. 로그인 끝남은 renderStatus 가 따로 다룬다.
   function statusLine(s) {
     var sec = Math.round(s.next / 1000);
-    if (s.fails) return "읽기 실패 " + s.fails + "번 - " + sec + "초 뒤 다시";
-    if (s.sse === "closed") return "실시간 끊김 - " + sec + "초마다 다시 읽는다";
+    if (s.fails) return nOf("읽기 실패 N번", s.fails) + " - " + nOf("N 뒤 다시", sec + UNIT.s);
+    if (s.sse === "closed") return "실시간 끊김 - " + nOf("N마다 다시 읽는다", sec + UNIT.s);
     return "";
   }
   // filterParams 는 화면 주소에 적을 거르기 쌍이다 - filterState 의 역이다(내 차례는 늘 명시한다: 켜면 turn=mine, 끄면 view=all). 칸반 화면이
@@ -2356,10 +2356,10 @@ var FDPure = (function () {
     if (r.session_id) t += " " + r.session_id;
     return r.machine ? t + " · 기기 " + r.machine : t;
   }
-  // historyText 는 개정 한 줄의 무엇이다: 이름 앞 범위 → 뒤 범위(set · rm), ack 는 범위를 안 바꾼 기준 확인이다.
+  // historyText 는 개정 한 줄의 무엇이다: 이름 앞 범위 → 뒤 범위(set · rm), ack 는 이름 하나다(범위를 안 바꾼 기준 확인 - 해명은 달지 않는다).
   var OP_NAMES = { set: "범위 정함", rm: "지움", ack: "확인(ack)" };
   function historyText(r) {
-    if (r.op === "ack") return "확인(ack) - 범위는 그대로, 그때 기본 브랜치 최상위를 아는 것으로 쳤다";
+    if (r.op === "ack") return OP_NAMES.ack;
     return (OP_NAMES[r.op] || r.op) + " " + r.name + ": " + scopeText(r.before) + " → " + scopeText(r.after);
   }
   // revertPlan 은 이력 줄 r 을 되돌리면 무엇이 되나다(ack 는 되돌릴 앞 값이 없어 null): 지금 범위(같은 한 장의 정의 - 없으면 null) → 되돌린 뒤
@@ -3152,7 +3152,7 @@ var FDPure = (function () {
   // timelineEmptyText 는 그릴 줄이 없는 타임라인 응답 v 의 빈 줄 글이다: 거른 카드가 없다 · 다 그렸는데 없다 · 빼거나 못 읽어서 안 보인다(단정 안 함).
   function timelineEmptyText(v) {
     if (!((v && v.cards) || []).length) return "거르기에 맞는 카드가 없다.";
-    if (timelinePartial(v)) return "표시할 것이 없다 - 활동이 없다는 뜻이 아니다(위 줄: 빼거나 못 읽은 것).";
+    if (timelinePartial(v)) return "표시할 것이 없다 - 활동이 없다는 뜻이 아니다.";
     return "이 기간에 거른 카드의 선점 · 판단 · 랜딩이 없다.";
   }
   // repickPoints 는 편 점 목록 pick({project, from - 그 목록을 그린 답의 질의, item, points})을 새로 그린 답 v(그 답의 질의 from)에 맞춘 것이다:
@@ -3408,10 +3408,10 @@ var FDPure = (function () {
       machines = { name: "작업 기기", title: "작업 기기(신호 기준)", notes: [], rows: null, bad: true, text: UNKNOWN + " - 답에 기기 칸이 없다(서버 판이 다르다)." };
     } else {
       var stale = (m.list || []).filter(function (x) { return x.state === "stale"; }).map(function (x) { return x.machine; });
-      if (stale.length) notes.push("낡은 기기: " + stale.slice(0, 5).join(", ") + (stale.length > 5 ? " 외 " + (stale.length - 5) + "대" : ""));
-      if (m.cards_unknown) notes.push("기기 이름을 모르는 진행 중 카드 " + m.cards_unknown + "장");
-      if (m.more) notes.push("목록 밖 기기 " + m.more + "대");
-      machines = { name: "작업 기기", title: "작업 기기(신호 기준, " + (m.threshold_s || 0) + UNIT.s + " 넘으면 낡음)", notes: notes,
+      if (stale.length) notes.push("낡은 기기: " + stale.slice(0, 5).join(", ") + (stale.length > 5 ? " " + nOf("외 N대", stale.length - 5) : ""));
+      if (m.cards_unknown) notes.push(nOf("기기 이름을 모르는 진행 중 카드 N장", m.cards_unknown));
+      if (m.more) notes.push(nOf("목록 밖 기기 N대", m.more));
+      machines = { name: "작업 기기", title: nOf("작업 기기(신호 기준, N 넘으면 낡음)", (m.threshold_s || 0) + UNIT.s), notes: notes,
         bad: (m.stale || 0) + (m.unknown || 0) + (m.cards_unknown || 0) > 0, rows: [{ name: "낡음", n: m.stale || 0 }, { name: "신호 없음", n: m.unknown || 0 }, { name: "신선", n: m.fresh || 0 }] };
     }
     var subs = { name: "서브 프로젝트", title: "서브 프로젝트 낡음", notes: [], rows: null, text: "", bad: false };
@@ -4025,7 +4025,7 @@ var FDPure = (function () {
     paintPanel($("glance-stop"), p.stop, project);
   }
   function paintPanel(sec, panel, project) {
-    sec.querySelector("h3 .n").textContent = panel.head;
+    sec.querySelector("h2 .n").textContent = panel.head;
     add(clear(sec.querySelector(".glist")), panel.rows.map(function (r) { return miniEl(r, project); }));
     sec.hidden = !panel.rows.length;
   }
@@ -4601,18 +4601,16 @@ var FDPure = (function () {
   }
   // coordBox 는 조정 세션 줄 하나다: 사다리 첫 칸의 글(P.ladderText - from 은 읽기 시작한 칸)과 그 칸의 세션들(세션 줄 · 띄운 자리 · 계정).
   // 진행 화면의 조정 세션 · 칸반 갈래 머리 · 카드 상세의 「알림이 갈 칸」이 이 하나를 쓴다. 못 읽었으면 「못 읽었다」 한 줄이다(what).
-  // 줄 아래에 「받는 곳은 모든 기기의 세션에서 고른다」를 늘 단다(세 자리 한 벌) - 지금 초인종은 보드가 도는 기계의 후보만 보므로, 다른 기계의
-  // 세션이 이 칸에 보여도 실제 알림은 다른 칸으로 갈 수 있다.
   function coordBox(c, from, sub, project, now, what, withAccount) {
     var t = P.ladderText(c, from, sub);
     if (t === null) return unread(what);
     return add(el("div", "prow", el("div", "line", el("span", "who", t))), coordSessions(c, project, now, withAccount));
   }
-  // coordSessions 는 조정 세션 줄의 세션들(세션 줄 · 띄운 자리 · 계정)과 후보 범위 안내 한 줄이다.
+  // coordSessions 는 조정 세션 줄의 세션들(세션 줄 · 띄운 자리 · 계정)이다.
   function coordSessions(c, project, now, withAccount) {
     return (c.sessions || []).map(function (f) {
       return el("div", "kids", sessLine(f, now).concat(el("div", "note", P.launchText(f, project, withAccount))));
-    }).concat(el("div", "note", "받는 곳은 모든 기기의 세션에서 고른다(계정 축은 알림 단계에서 더한다)."));
+    });
   }
   // cardLine 은 카드 한 줄이다 - 누르면 그릴 때의 (project, id) 카드를 연다(P.openFor - 프로젝트를 바꾼 뒤 남은 줄은 안 연다).
   function cardLine(project, id, title, extra) {
@@ -4791,7 +4789,7 @@ var FDPure = (function () {
   }
   // panelEl 은 운영 화면의 판 하나다(내 차례 아래 판 .gpanel 과 같은 머리: 이름 · 수 - n 이 null 이면 수를 안 단다). kids 는 판 안의 줄들이다.
   function panelEl(name, n, kids) {
-    return add(el("section", "gpanel", el("h3", "", [name, n === null ? null : el("span", "n", String(n))])), kids);
+    return add(el("section", "gpanel", el("h2", "", [name, n === null ? null : el("span", "n", String(n))])), kids);
   }
   // judgmentsEl 은 진행 화면 「판단 · 기록」의 줄들이다(검색 결과 또는 최근 넘김 · 결정 - 줄은 judgmentRowEl, 종류는 상태 칸).
   function judgmentsEl(project, now, titles) {
@@ -5016,7 +5014,7 @@ var FDPure = (function () {
   }
   // subFormAt 은 대상 t 의 편집 칸이 열려 있으면 그 칸이다(한 번에 하나 - S.subForm).
   function subFormAt(t) { return S.subForm && S.subForm.t.key === t.key ? subFormEl(S.subForm) : null; }
-  var SUB_SEND = { add: "더하기", edit: "고치기", rm: "지우기", ack: "확인", revert: "되돌리기" };
+  var SUB_SEND = { add: "더하기", edit: "고치기", rm: "지우기", ack: "확인(ack)", revert: "되돌리기" };
   function subFormEl(f) {
     var t = f.t, v = S.subs, label = f.label || [], what = { add: "서브 프로젝트 더하기", edit: "「" + t.name + "」 범위 고치기 - 범위 전체를 이 목록으로 바꾼다",
       rm: "「" + t.name + "」 지우기 - 고정된 카드는 자동으로 읽힌다(고정은 남는다)",
@@ -5462,7 +5460,7 @@ var FDPure = (function () {
         S.tlPick = null;
         clearCardViews();
         showNotice("기간을 못 읽었다: " + errText(r), true, "read", S.page === "dashboard" ? dashResetBtn() :
-          btn("", "기본 기간(" + P.spanText(P.TL_SPAN) + " · 지금)으로", function () { setPeriod(P.TL_SPAN, ""); }));
+          btn("", nOf("기본 기간(N · 지금)으로", P.spanText(P.TL_SPAN)), function () { setPeriod(P.TL_SPAN, ""); }));
         return { status: 200, refused: true };
       } else if (r.status !== 401) {
         showNotice(P.pageName(S.page) + " 카드를 못 읽었다: " + errText(r), true, "read");
@@ -5757,7 +5755,7 @@ var FDPure = (function () {
   // dashResetBtn 은 기간 거절의 되돌림 단추다: 주소의 날 수가 있으면(꼴 밖) 기본 날 수로, 없으면 거절은 시간대다(서버가 못 읽는 브라우저 시간대) - 날
   // 경계를 UTC 로 센다.
   function dashResetBtn() {
-    if (S.dperiod && S.dperiod.length) return btn("", "기본 기간(" + P.DASH_DAYS_DEFAULT + P.UNIT.d + ")으로", function () { setDashDays(P.DASH_DAYS_DEFAULT); });
+    if (S.dperiod && S.dperiod.length) return btn("", nOf("기본 기간(N)으로", P.DASH_DAYS_DEFAULT + P.UNIT.d), function () { setDashDays(P.DASH_DAYS_DEFAULT); });
     return btn("", "UTC 날 경계로", function () { S.tz = ""; if (S.project) R.requery(); });
   }
   // dimDashboard 는 새 질의를 읽는 동안의 대시보드다: 앞 그림을 흐리게 두고 타일을 막는다(옛 거르기의 타일이 옛 표를 열지 않게 - 누름 판정
@@ -5817,12 +5815,12 @@ var FDPure = (function () {
     var rows = b.cards.map(function (c) {
       return el("div", "bline", [dk(openerEl({ project: project, id: c.id }, c.title), "card:" + c.id), el("span", "hint", c.line + " · " + P.ago(c.at, now))]);
     });
-    return el("div", "chart", [el("h3", "", "막힌 카드 " + (b.cards.length + b.more) + "장")].concat(rows, [b.more ? el("div", "hint", "그 밖 " + b.more + "장") : null])); // add 는 평평한 목록만 받는다
+    return el("div", "chart", [el("h2", "", "막힌 카드 " + (b.cards.length + b.more) + "장")].concat(rows, [b.more ? el("div", "hint", "그 밖 " + b.more + "장") : null])); // add 는 평평한 목록만 받는다
   }
   // chartBox 는 차트 kind 한 칸이다: 제목 · 범례(계열 둘 이상) · 그림 · 요약 줄 · 표로 보기(열쇠 table:kind - 같은 질의의 갱신에 펼침이 남는다).
   // 칸의 축을 못 읽었으면(null) 그림 대신 「미확인」 글이다.
   function chartBox(kind, title, legend, body, lines, table) {
-    var kids = [el("h3", "", title)];
+    var kids = [el("h2", "", title)];
     if (legend && legend.length) kids.push(el("div", "legend", legend.map(function (l) { return el("span", "", [el("span", "sw " + l.c), l.name]); })));
     kids.push(body);
     (lines || []).forEach(function (t) { kids.push(el("div", "hint", t)); });

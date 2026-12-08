@@ -545,12 +545,14 @@ grouping · address filter chips). Only one menu is open at a time, and Esc or a
 header as a red line only when a read fails or live updates are lost. At phone width the header takes two rows (project · new card · ops ·
 account / the three tabs · find cards).
 
-「진행」 (progress, `?page=progress`) in the ops menu shows who is doing what: this project's coordinating session (the session that
+「진행」 (progress, `?page=progress`) in the ops menu shows who is doing what: at the top a one-line server health (API version · DB · disk)
+and blocked · asks (open blocked · ask judgments - what a person should see first), then this project's coordinating session (the session that
 receives cards), people → sessions → the cards each session holds · the worker cards it dispatched (state · device · activity ·
 age of each signal kind · branch · latest judgment - a worker that dispatched its own workers carries them underneath), every live claim
 (outside the window too - with finish declarations that rolled back; the declarations also stay on the kanban card and the card detail, so
-they survive a reclaim), the lane queues, blocked · ask judgments and server health, judgment search (with the body to unfold) ·
-rejection-reason distribution · snapshots. Reclaiming a claim · releasing a lane row, and dropping an item from the card detail, take a
+they survive a reclaim), the lane queues, judgment search (with the body to unfold) · rejection-reason distribution · snapshots. Every
+panel carries its name and count in its head; an empty side panel (rejection reasons · unconfirmed results · snapshots · holds outside the
+lane · sessions without a footprint) is not drawn, and one that could not be read is a single "could not read" line. Reclaiming a claim · releasing a lane row, and dropping an item from the card detail, take a
 reason (4-2000 characters) and send the state you saw when you pressed the button (holding session · time, the row's session, the card's
 state · claim) - if it changed in the meantime nothing happens and the screen redraws the current state. A write whose answer never
 arrived stays in the header notice line, where 「결과 확인」 (check result) sends the same request with the same key again - it is not done
@@ -559,9 +561,9 @@ screen says it cannot be found. The old address `/dashboard` forwards to this pa
 
 「결정 기록」 (decision log, `?page=decisions`) in the ops menu lists the chosen project's decisions (`kind=decision` judgments), newest first, 30 at a
 time. Filter by search text (fragments of title · body, all of them - closest first when present) · card id · author (an account, or
-「계정 없음」 - no account) · period (two dates, end date included); the filters stay in the address. Each row carries the author · the
-surface · for a superseded decision the id of the judgment that superseded it · the linked cards (click to open the detail), and the body
-unfolds. 「이 카드의 결정 보기」 (this card's decisions) in the card detail opens the decisions screen filtered to that card. Filtering by a
+「계정 없음」 - no account) · period (two dates, end date included); the filters stay in the address. Each row carries the kind · title · author · 「정정됨」 (corrected) for a
+superseded decision · the linked cards (click to open the detail); the surface · judgment id · id of the superseding judgment sit under the
+row's 「자세히」 (details), and the body unfolds (the same row as the progress page's judgments). 「이 카드의 결정 보기」 (this card's decisions) in the card detail opens the decisions screen filtered to that card. Filtering by a
 card or account that does not exist says so instead of showing zero rows. Paging reaches the first 100,000 rows - past that, 「다음」 (next)
 gives way to a hint to narrow the filters. When calling the data route (`GET /ui/decisions.json`) by hand, `from` · `to` are RFC 3339
 instants (fractions down to microseconds), and the `+` of a time-zone offset must be sent as `%2B` (sent as is, it becomes a space and the
@@ -611,8 +613,10 @@ When nearby points overflow, 「+n」 opens the list of points at that spot. Row
 when the address's period cannot be read (malformed, repeated or empty) the timeline gives way to the reason and 「기본 기간으로」 (back to
 the default period). A past period with an explicit end is refreshed by polling only, not by change notices. Spans are folded from
 the claim, finish, reclaim, leave and drop records. One page carries up to 2,000 bars and 2,000 points (20,000 point-card pairs); past
-that the open bars and the latest are kept and the screen says how many were left out - and then it does not call cards without a row
-idle. The same read as JSON is
+that the open bars and the latest are kept and the rest left out. The line above the timeline says only what was **not drawn** (how many
+the caps left out · cards outside the read page · landings not tied to a filtered card), not how much was drawn - and when something was
+left out or could not be read, a card without a row is "activity unknown", not idle. Periods of 7 days or more label the ticks with dates
+only. The same read as JSON is
 `GET /ui/timeline.json?project=<project>&span=7d` (the kanban's filter keys, period `span` and end `end`).
 
 「대시보드」 (dashboard, `?page=dashboard`) in the header counts the same filtered cards as four tiles and charts. It never filters by
@@ -684,8 +688,15 @@ same-origin requests, frame or no frame.
 
 Commit links are built by the server from the project registration's remote address (`remote_url` - github.com · gitlab.com); a token · user
 name in that address never reaches the screen. Without a remote address, for an unknown host, a path with percent-encoding, or a web page
-address (`…/-/tree/main`), only the sha text shows. Nothing overflows sideways at phone width (390px). The board screen is Korean only for
-now (even with `FD_LANG=en`).
+address (`…/-/tree/main`), only the sha text shows. Nothing overflows sideways at phone width (390px). With `FD_LANG=en` on the server, the board's
+header · menus · strip · drawer and ops pages are all English - what stays Korean is user text (card titles, judgments) and a few words the
+server writes into the data (an attachment's 「그림이 서버에 없다」 - image not on the server, the 「소유자 선택」 - owner choice - note of a decision
+chosen on the screen).
+
+The board works from the keyboard alone: document order is Tab order (header → status strip → rows); the card drawer is a dialog, so focus
+cycles inside it and Esc closes it and returns focus to where it was opened. In a decision card's drawer the number keys (1-9) bring up that
+option's confirm line (they do not write - ignored inside inputs and while composing Hangul). Menus are `<details>`, opened with Enter ·
+Space and folded with Esc. There is no motion (no transitions or animations).
 
 ## codex
 
@@ -728,7 +739,7 @@ The server reads environment variables through compose; sessions read `~/.flight
 | `FD_ATTACH_DIR` | server | Where attachment bytes live ("Attachments" below). compose gives `/data/attachments` (host `~/.flightdeck/attachments`). Empty turns attachments off - `fd serve` outside the container has no default place |
 | `FD_ATTACH_QUOTA` · `FD_ATTACH_IMAGE_MAX` · `FD_ATTACH_VIDEO_MAX` · `FD_ATTACH_FILE_MAX` | server | Attachment limits: total server capacity (the sum of distinct bytes) · one image · one video · one file (default 20GiB · 20MiB · 200MiB · 10MiB; write `200MiB` · `1.5G` · a byte count). An unreadable value refuses to start. `FD_ATTACH_QUOTA=0` turns off new uploads only (viewing stays) |
 | `FD_ATTACH` · `FD_ATTACH_TIMEOUT` | session | `1` · `true` · `on` · `yes` uploads the image · video · file lines of write bodies and turns them into `att:` lines (off by default - `0` · `false` · `off` · `no` and unknown values are off too, "Uploading from this device" below) · the time limit for all uploads of one write (default `120s`) |
-| `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the login page (the board is still Korean); the session side covers the CLI, hooks and MCP replies |
+| `FD_LANG` | server · session | Output language. `en` for English (default Korean). The server side covers the login page and the server board; the session side covers the CLI, hooks and MCP replies |
 
 The traps behind each one are in [Running the server](docs/server.md).
 
@@ -800,7 +811,7 @@ a minute.
 `FD_LANG=en` translates **at the output boundary**: the board (`fd status`), add · next · pick · note ·
 finish · show, land, the tail and Stop prescriptions are covered first. A line the table
 (`server/internal/lang/catalog.go`) does not cover stays in Korean as a whole — no half-translated
-lines. The login page translates only its heading, guidance and field names. `fd doctor`, the account pages (sign-up, setting a password,
+lines. The login page translates only its heading, guidance and field names. The server board translates both its document text and its script text. `fd doctor`, the account pages (sign-up, setting a password,
 device approval, admin) and rarer diagnostics are still Korean.
 
 ## Moving to the accounts stage

@@ -246,6 +246,9 @@ test("statusLine 은 잘 돌면 빈 글, 읽기 실패 · 실시간 끊김일 �
   assert.equal(P.statusLine({ sse: "closed", fails: 0, next: 30000 }), "실시간 끊김 - 30초마다 다시 읽는다");
   assert.equal(P.statusLine({ sse: "open", fails: 2, next: 60000 }), "읽기 실패 2번 - 60초 뒤 다시");
   assert.equal(P.statusLine({ sse: "closed", fails: 1, next: 4500 }), "읽기 실패 1번 - 5초 뒤 다시"); // 실패가 끊김보다 앞이다
+  // 영어 화면: 틀 리터럴(N) + 단위 표(UNIT)라 수 · 단위가 한 꼴이다
+  assert.equal(E.statusLine({ sse: "closed", fails: 0, next: 30000 }), "Live updates lost - polling every 30s");
+  assert.equal(E.statusLine({ sse: "open", fails: 2, next: 60000 }), "Read failed 2x - retrying in 60s");
 });
 
 test("filterRefused 는 칸반 읽기의 거르기 400 만 고른다", () => {
@@ -2070,7 +2073,7 @@ test("개정 이력 글: 앞 → 뒤 · 어디서, 없던 이름 · 빈 범위�
   assert.equal(P.historyText({ op: "set", name: "web", before: null, after: ["web"] }), "범위 정함 web: (없음) → web");
   assert.equal(P.historyText({ op: "set", name: "web", before: ["web"], after: ["web", "docs"] }), "범위 정함 web: web → web, docs");
   assert.equal(P.historyText({ op: "rm", name: "web", before: ["web"], after: null }), "지움 web: web → (없음)");
-  assert.match(P.historyText({ op: "ack", before: null, after: null }), /^확인\(ack\) - 범위는 그대로/);
+  assert.equal(P.historyText({ op: "ack", before: null, after: null }), "확인(ack)"); // 이름 하나 - 해명은 달지 않는다
   assert.equal(P.viaText({ via: "web" }), "웹");
   assert.equal(P.viaText({ via: "session", session_id: "s1", machine: "mac" }), "세션 s1 · 기기 mac");
   assert.equal(P.viaText({ via: "cli", machine: "mac" }), "CLI · 기기 mac");
@@ -2939,6 +2942,11 @@ test("대시보드 빈 상태 · 차트 표 · 툴팁 · 넷째 차트 덩이: �
   const many = J(P.staleGroups(dashView({ machines: { threshold_s: 120, stale: 7, fresh: 0, unknown: 0, cards_unknown: 0, more: 3,
     list: ["a", "b", "c", "d", "e", "f", "g"].map((x) => ({ machine: x, state: "stale" })) } })))[0];
   assert.deepEqual(many.notes, ["낡은 기기: a, b, c, d, e 외 2대", "목록 밖 기기 3대"]);
+  // 영어 화면: 문턱 · 수는 틀 리터럴(N)에 단위 표(UNIT)로 넣는다 - 한 · 영이 섞이지 않는다
+  const enMany = J(E.staleGroups(dashView({ machines: { threshold_s: 120, stale: 7, fresh: 0, unknown: 0, cards_unknown: 2, more: 3,
+    list: ["a", "b", "c", "d", "e", "f", "g"].map((x) => ({ machine: x, state: "stale" })) } })))[0];
+  assert.equal(enMany.title, "Work machines (by signal, stale after 120s)");
+  assert.deepEqual(enMany.notes, ["Stale machines: a, b, c, d, e +2 more", "2 running cards with an unknown machine", "3 machines outside the list"]);
 });
 
 test("대시보드 차트 축 · 막대 · 선: 끝 값 1·2·5×10^k, 눈금은 셈 축이면 정수만, 띠는 고루 · 막대 폭 상한, 쌓은 조각 사이 틈 · 맨 위만 둥근 끝, 빈 날은 끊긴 선", () => {
