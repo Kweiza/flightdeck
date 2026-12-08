@@ -13,7 +13,7 @@
    palette 그대로고, 차트 계열 슬롯(--s0~--s4 · --so)은 palette 가 data-theme 을 따라 낸다. 호박은 둘이다: --amber 는 글 · 선(초점 · 눌림 · 내 차례 글),
    --amber-fill 은 면(강조 단추 · 글 고름 - 경계는 테두리 --amber 가 진다). 대비(두 판 모두 - TestBoardThemeContrast): 규칙이 바탕으로 까는 토큰
    모두 × 글 색 토큰 모두가 4.5:1(시험이 규칙에서 뽑는다 - 짝을 좁히는 것은 까닭을 단 예외뿐), --amber · --edge 경계는 3:1(WCAG 1.4.11), 선(--line ·
-   --line-2)은 장식이라 바탕으로 깔지 않는다(표 행 올림은 --hover). 상태 셋(--amber · --run · --stop)은 적록 색각에서도 갈린다. 그림 주소(--img-*)도
+   --line-2)은 장식이라 바탕으로 깔지 않는다(표 행 · 메뉴 항목 올림은 --hover). 상태 셋(--amber · --run · --stop)은 적록 색각에서도 갈린다. 그림 주소(--img-*)도
    판마다 이 덩이에 있다(.dimg) */
 :root[data-board] {
   color-scheme: dark;
@@ -105,7 +105,7 @@ details.menu > summary.on { text-decoration: underline; text-decoration-color: v
           background: var(--panel); border: 1px solid var(--line-2); border-radius: var(--r-card); padding: var(--sp-2);
           display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-1); }
 .mpanel > button, .mpanel [data-write] button, .mpanel .logout button { text-align: left; background: none; border-color: transparent; padding: var(--sp-2) var(--sp-3); }
-.mpanel > button:hover, .mpanel [data-write] button:hover, .mpanel .logout button:hover { background: var(--raise); }
+.mpanel > button:hover, .mpanel [data-write] button:hover, .mpanel .logout button:hover { background: var(--hover); }
 .mpanel [data-write="project-view"] { display: flex; flex-direction: column; border-top: 1px solid var(--line); padding-top: var(--sp-1); margin-top: var(--sp-1); }
 .mpanel #viewer { padding: var(--sp-1) var(--sp-3); color: var(--ink-3); }
 /* 밝기(계정 메뉴 - 하루 한두 번 바꾸는 것이라 접힌 메뉴에 둔다): 이름 · 단추 셋(시스템 · 밝게 · 어둡게) 한 줄, 고른 것은 눌린 단추 꼴(aria-pressed) */
@@ -190,7 +190,7 @@ main.board.mine { display: block; padding-top: 0; }
         padding: var(--sp-1) var(--sp-5); background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left;
         font-size: var(--fs-act); font-weight: 500; }
 .mini:last-child { border-bottom: 0; }
-button.mini:hover { background: var(--raise); }
+button.mini:hover { background: var(--hover); }
 .mini .slot { height: 26px; min-width: 72px; font-size: var(--fs-th); }
 .mini .mt { overflow-wrap: anywhere; }
 .mini .ml, .mini .r { color: var(--ink-3); }
@@ -6725,6 +6725,10 @@ var FDPure = (function () {
     onMedia(themeSys, applyTheme);
     window.addEventListener("storage", function (e) {
       if (e.key === THEME_KEY || e.key === null) { themePick = storedTheme(); applyTheme(); }
+    });
+    // 뒤로 · 앞으로 캐시(bfcache)에서 돌아온 탭은 잠든 사이의 storage 사건을 못 받았다 - 돌아올 때 저장 값을 다시 읽는다
+    window.addEventListener("pageshow", function (e) {
+      if (e.persisted) { themePick = storedTheme(); applyTheme(); }
     });
     $("project").addEventListener("change", function () { enterProject($("project").value, false); renderProjectView(); });
     wireDrops();

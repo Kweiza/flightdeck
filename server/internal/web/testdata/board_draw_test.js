@@ -21,7 +21,7 @@ const HOOK = "\n  globalThis.__fdIn = function (src) { return eval(src); };";
 let LANG = "ko";
 // browserOf 는 판 시험의 브라우저다: 저장소(Map - stored 가 있으면 fd-board-theme 에 넣고, broken 이면 읽기 · 쓰기가 던진다)와 매체 질의
 // (prefers-color-scheme: light 는 light, 그 밖은 늘 아님 - flip(v) 이 시스템 밝음을 바꾸고 change 를 보낸다). env 가 없으면(다른 시험) 매체 질의가
-// 없는 브라우저 · 늘 빈 저장소다. 창(window)의 사건은 boot 가 받아 두고 fire(종류, 사건)가 보낸다(다른 탭의 저장 - storage).
+// 없는 브라우저 · 늘 빈 저장소다. 창(window)의 사건은 boot 가 받아 두고 fire(종류, 사건)가 보낸다(다른 탭의 저장 - storage, 캐시 복귀 - pageshow).
 function browserOf(env) {
   if (!env) return { localStorage: { getItem: () => null, setItem() {} } };
   const store = new Map(env.stored === undefined || env.stored === null ? [] : [["fd-board-theme", env.stored]]);
@@ -154,6 +154,15 @@ test("판: 시스템 설정이 바뀌면 고른 판이 없을 때만 따라가�
   b.fire("storage", { key: null });
   assert.equal(themeOn(b), "dark", "다른 탭이 저장소를 지우면 시스템 설정(어두움)으로 돌아온다");
   assert.deepEqual(themePressed(b), ["system"]);
+  // 뒤로 · 앞으로 캐시에서 돌아온 탭(pageshow persisted)은 잠든 사이의 storage 를 못 받았다 - 저장 값을 다시 읽는다. 처음 연 쪽(persisted 아님)은 그대로
+  b.store.set("fd-board-theme", "light");
+  b.fire("pageshow", { persisted: false });
+  assert.equal(themeOn(b), "dark", "캐시 복귀가 아닌 pageshow 는 판을 다시 읽지 않는다");
+  b.fire("pageshow", { persisted: true });
+  assert.equal(themeOn(b), "light", "캐시에서 돌아온 탭이 잠든 사이 고른 판을 따른다");
+  assert.deepEqual(themePressed(b), ["light"]);
+  b.store.clear();
+  b.fire("storage", { key: null });
   // 저장소를 못 쓰는 브라우저: 시스템 설정으로 열고, 고른 판은 이 창에서 선다
   const n = boot("ko", { stored: "dark", light: true, broken: true });
   assert.equal(themeOn(n), "light");

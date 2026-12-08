@@ -532,7 +532,7 @@ above). The line "보낸 알림: 안 읽힘 a장 · 전달 대기 b장" (sent: a
 The server board has two schemes (dark · light). Pick one with the theme buttons in the account menu (시스템 system · 밝게 light ·
 어둡게 dark); the choice stays in that browser (`fd-board-theme`). System (the default) follows the device setting, and an open board
 switches as soon as the setting changes. Picking in one tab switches the browser's other open tabs too. The 「my turn」 amber is the
-first thing the eye lands on in both schemes, text keeps 4.5:1 or more against every background it sits on in both, and the my-turn,
+first thing the eye lands on in both schemes, text keeps 4.5:1 or more against every background it sits on in both (disabled buttons aside), and the my-turn,
 running and blocked colors stay apart for red-green color blindness. Its font is
 [Wanted Sans](https://github.com/wanteddev/wanted-sans) (SIL OFL 1.1), a variable woff2 subset cut to the 2,350 KS X 1001 Hangul
 syllables, Latin and punctuation; it is embedded in the binary and served only by the same server at `GET /ui/font/<name>.woff2`
