@@ -370,7 +370,7 @@ workers never get it, and neither does a reply served from the cache while the s
   (delivered but not acknowledged for over 15 minutes - "안 읽힘 N분", `minutes` counts from when the notification was made) ·
   `unknown` (the write broke off - "전달 불명", delivery unknown) · `waiting` ("전달 대기" - no session to receive it, or every try
   failed) · `acked` · `handled` · `none` (only the acting session was there, so nothing rang). With `ring_by: outside`, `delivery` is
-  null (not measured). The server board shows the receiving side of what you sent as a person: a header line "보낸 알림: 안 읽힘 a장 ·
+  null (not measured). The server board shows the receiving side of what you sent as a person: a line under the kanban "보낸 알림: 안 읽힘 a장 ·
   전달 대기 b장" (sent: a cards unread · b cards waiting) and card chips (전달 대기 · 전달 불명 · 안 읽힘). It never shows which device or
   session received it.
 - Device stream: `GET /api/v1/stream` (account device tokens only) pushes your account's new notifications over SSE. The first
@@ -502,9 +502,12 @@ of the MCP instructions. Install, configuration and the full convention: [board/
 **Server board.** The server serves the same kanban at its root (`/`) - nothing to install; open the server address in a
 browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card carries its author and
 assignee, and a running card also carries the working account · device · branch · signal age. A field the ledger does not have is
-shown as 「미확인」 (unknown). The first screen is "my turn" (human-turn cards assigned to you - claimed running ones too - and cards
-you created that came back) and widens with 「전체」 (all) in the 「보기」 (view) menu, the
-[전체 보기] (show all) button next to the total waiting · running · done counts on the tools row, or `?view=all`. Clicking a card opens its body, decision bundle, full
+shown as 「미확인」 (unknown). The first screen is "my turn": the human-turn cards assigned to you (claimed running ones too), longest
+waiting first, one row each (wait · status slot 「고를 것 · 할 일 · 읽을 것」 (to pick · to do · to read) · title · next action · 「열기」
+(open)), and two panels below show the whole project before filters - 「Claude 가 하는 중」 (Claude is working on) and 「막힘 · 방금 한 것」
+(blocked · just done; cards you created that came back appear there as 「반영됨」 (answered)). The status strip on the tools row (my turn ·
+blocked · running · waiting · done - a count it cannot know reads 「미확인」) takes you to that view (a column goes to that column of the
+all view); 「전체」 (all) in the 「보기」 (view) menu or `?view=all` widens it too. Clicking a card opens its body, decision bundle, full
 judgments and revision history. You can act right there: pick an option (with one more confirm - also on a card that has only a
 `선택:` line and no decision bundle), press 「했어」 (done), comment (⌘/Ctrl+Enter), move a card between columns (drag on the kanban or
 the detail menu; done is closed by the coordinator), change the assignee, and hand work to the coordinating session with 「새 카드」
@@ -514,7 +517,7 @@ the screen redraws the current state; if its body was edited or it was closed, p
 read again. A write whose answer never arrived (dropped connection, timeout, 5xx) goes out as the same request when you press the same
 button again, so it is not written twice (even across a server restart). A redraw keeps the field you were choosing and the comment you
 were typing. A notification from an action on the board is rung into the receiving session by the ledger (see "Session doorbell"
-above). The kanban header line "보낸 알림: 안 읽힘 a장 · 전달 대기 b장" (sent: a cards unread · b cards waiting) and the card chips
+above). The line under the kanban "보낸 알림: 안 읽힘 a장 · 전달 대기 b장" (sent: a cards unread · b cards waiting) and the card chips
 (전달 대기 · 전달 불명 · 안 읽힘) are the receiving side of what you sent as a person - which device or session received it is not shown.
 
 The server board is drawn in a single dark scheme (there is no light/dark toggle). Its font is

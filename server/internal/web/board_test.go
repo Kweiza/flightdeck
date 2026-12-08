@@ -434,7 +434,11 @@ var boardChecklistRedesign = []boardRow{
 		`<h1 class="vh">`}, nil},
 	{"접힌 메뉴의 요약 글(지금 보기 · 켜진 거르기 수 · 운영 화면 이름)", []string{"P.filterCount(S)", `<summary>운영<span id="ops-name"></span></summary>`, `id="view-name"`}, nil},
 	{"상태 글은 끊김 · 실패만", []string{"P.statusLine(s)", "#status:empty { display: none; }"}, nil},
-	{"내 차례의 전체 수 · 전체 보기(도구 줄)", []string{`<span id="mine-sum" class="kanban-view" hidden></span>`}, nil},
+	{"상태 띠: 내 차례 · 막힘 · 진행 중 · 대기 · 끝남(도구 줄 - 누르면 그 보기로)", []string{`<nav id="strip" class="strip kanban-view" aria-label="상태 띠">`,
+		`data-strip="mine"`, `data-strip="blocked"`, `data-strip="running"`, `data-strip="waiting"`, `data-strip="done"`, "P.stripCounts(v)"}, []string{"counts"}},
+	{"내 차례 출발표 행 · 상태 칸 · 빈 내 차례", []string{`<ol id="mine-rows" aria-label="내 차례"></ol>`, "P.mineRows(v.cards)", "P.slotOf(c)", "P.nextAction(c)",
+		`<div id="mine-empty" class="dempty" hidden><span>지금 내 차례가 없다</span></div>`, `imgEl("empty")`, ".slot.stop { color: var(--stop); }"},
+		[]string{"turn_at", "my_turn"}},
 	{"상세 서랍: 대화 상자 · 어둡게 깔기 · 머리 · 바닥 띠 고정", []string{`role="dialog" aria-modal="true" aria-labelledby="detail-title"`, `<div id="detail-dim"></div>`,
 		`id="detail-foot"`, "--drawer:620px;", `#detail[hidden] + #detail-dim { display: none; }`}, nil},
 	{"결정 숫자 키 · 폰 아래 띠", []string{`<div id="pick-bar" role="group" aria-label="고르기" hidden></div>`, "P.detailKey(", "P.barChoice(", "P.pickBarView(",
@@ -449,15 +453,24 @@ var boardChecklistRedesign = []boardRow{
 func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardChecklistRedesign) }
 
 // boardChecklistGlance 는 한눈의 서버 칸이다: 기다림(할 일은 사람 차례 진입 시각 turn_at, 돌아간 것은 돌아간 때 back_at) · 막힘 · 하는 중 ·
-// 방금 반영을 거르기 전 카드에서 서버가 싣는다(service.BoardGlance · KanbanCard 의 turn_at · back_at · blocked · counts.blocked). 이 시험은
-// 서버 응답의 칸만 잰다(화면 표지는 재지 않는다).
+// 방금 반영을 거르기 전 카드에서 서버가 싣는다(service.BoardGlance · KanbanCard 의 turn_at · back_at · blocked · counts.blocked). 화면 표지는
+// 상태 띠 · 행의 기다림 · 아래 판 둘이다. back_at 은 화면이 직접 안 읽고(돌아간 것은 행이 아니라 아래 판 answered 의 시각이 말한다) 서버 칸만
+// 재므로 checkBoardRows(스크립트가 칸을 읽는가) 대신 이 시험이 문서 표지와 응답 칸을 따로 잰다.
 var boardChecklistGlance = []boardRow{
-	{"한눈: 기다림 · 막힘 · 하는 중 · 방금 반영", nil, []string{"turn_at", "back_at", "blocked", "glance", "running", "answered"}},
+	{"한눈: 기다림 · 막힘 · 하는 중 · 방금 반영", []string{`id="strip"`, "rowEl(c, now, turnUnk)", "P.waitText(c.turn_at, now)",
+		"list(g && g.running,", "list(g && g.blocked,", "list(g && g.answered,", `<section id="glance-run" class="gpanel" hidden><h3>Claude 가 하는 중</h3>`,
+		`<section id="glance-stop" class="gpanel" hidden><h3>막힘 · 방금 한 것</h3>`}, []string{"turn_at", "back_at", "blocked", "glance", "running", "answered"}},
 }
 
 func TestBoardChecklistGlanceKeys(t *testing.T) {
 	keys := boardJSONKeys(t)
+	doc := getBoard(t).Body.String()
 	for _, row := range boardChecklistGlance {
+		for _, m := range row.marks {
+			if !strings.Contains(doc, m) {
+				t.Errorf("[%s] 보드 문서에 표지 %s 가 없다", row.row, m)
+			}
+		}
 		for _, f := range row.fields {
 			if !keys[f] {
 				t.Errorf("[%s] 서버 응답에 칸 %q 가 없다", row.row, f)
@@ -489,15 +502,20 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 	doc := getBoard(t).Body.String()
 	script := scriptOf(t, doc)
 	want := map[string][]string{
-		"init":            {"\n    wireMenus();\n"},
 		"wireMenus":       {"e.stopImmediatePropagation(); closeMenus(null);"},
 		"closeMenus":      {"var held = d.contains(document.activeElement);", `if (held) d.querySelector("summary").focus();`},
 		"paintPage":       {"\n    closeMenus(null);", `$("ops-name").textContent = `},
 		"loadBoard":       {"var firstRefusal = !S.refused;", `if (firstRefusal) $("filter-menu").open = true;`},
 		"renderTabs":      {"\n    paintViewName(cur);\n"},
 		"renderFilterBar": {`$("filter-n").textContent = n ? " " + n : "";`},
-		"renderBoard":     {"\n    paintMineSum(v);\n"},
-		"clearBoard":      {`$("mine-sum").hidden = true;`},
+		"renderBoard":     {"\n    if (S.mine) paintMine(v);\n", "\n    paintStrip(v);\n", "\n    stripGo();"},
+		"clearBoard":      {"\n    paintStrip(null);\n", `$("mine-view").hidden = true;`},
+		"init":            {"\n    wireMenus();\n", `stripPick(b.getAttribute("data-strip"));`},
+		"stripPick":       {"applyTab(P.FIXED_TABS[0]);", "setMine(false);", "stripGo();"},
+		"paintMine":       {"rowEl(c, now, turnUnk)", "\n    paintGlance(v);", `failed(v, "turn_at")`},
+		"paintGlance":     {`paintPanel($("glance-run"), list(g && g.running,`, `paintPanel($("glance-stop"), list(g && g.blocked,`},
+		"rowEl":           {"P.waitText(c.turn_at, now)", "slotEl(P.slotOf(c))", "P.nextAction(c)", `btn("primary", "열기", open)`},
+		"drawDetail":      {`add(head, el("div", "dslot", slotEl(P.slotOf(c))));`},
 	}
 	for fn, marks := range want {
 		body := fnBody(t, script, fn)
@@ -512,6 +530,14 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 	}
 	if n := strings.Count(fnBody(t, script, "renderFilterBar"), "filter-menu"); n != 0 {
 		t.Errorf("renderFilterBar 가 거르기 메뉴를 연다(%d) - 갱신마다 억지로 열린다, 거절이 처음 올 때(loadBoard)만 연다", n)
+	}
+	if strings.Contains(fnBody(t, script, "drawDetail"), "P.turnText(") {
+		t.Error("서랍 머리가 차례 칩(P.turnText)을 그린다 - 서랍 머리는 상태 칸(P.slotOf) 하나다")
+	}
+	for _, gone := range []string{"내가 할 일 (담당자가 나)", "나에게 돌아온 것 (내가 만든 카드)", "mine-sum", "paintMineSum"} {
+		if strings.Contains(doc, gone) {
+			t.Errorf("내 차례 화면의 옛 소제목 · 전체 수 줄 %q 이 남았다 - 상태 띠 · 행 표 · 아래 판이 대신한다", gone)
+		}
 	}
 	if strings.Contains(script, `"운영`) {
 		t.Error("스크립트가 「운영」 글을 짓는다 - 스크립트 글은 영어 화면에서 안 옮겨진다, 문서의 요약 글을 두고 #ops-name 만 채운다")
@@ -551,7 +577,7 @@ func TestBoardDetailOrder(t *testing.T) {
 	doc := getBoard(t).Body.String()
 	script := scriptOf(t, doc)
 	body := fnBody(t, script, "drawDetail")
-	order := []string{`clear($("detail-act"))`, `add(top, el("div", "chips", chip(P.turnText(c.my_turn), "turn")))`, `add(top, section("결정"`,
+	order := []string{`clear($("detail-act"))`, `add(top, section("결정"`,
 		`P.workLine(c.people.worker, now)`, `add(top, el("div", "work" + (wl.stale ? " bad-text" : wl.unk ? " unk" : ""), wl.t))`, `add(top, slot("act"))`,
 		`add(body, section("본문"`, `add(body, section("판단 (" + v.judgments.length + ")", cardJudgmentsEl(v, now)))`, `add(body, slot("comment"))`, `add(body, foldEl("dmore", "자세히"`,
 		`foldEl("dacts", "옮기기 · 담당 · 부모 · 폐기", key + "|acts", [slot("move"), slot("assignee"), slot("parent"), slot("drop")])`, "fillWrites(v);",
@@ -1008,11 +1034,7 @@ const boardHairlineMaxPx = 3
 
 // boardTokensForLaterCards 는 토큰 덩이에 선언만 있고 아직 쓰는 규칙이 없는 토큰과, 그것을 쓸 카드다. 그 카드가 규칙에 이으면 여기서 뺀다
 // (시험이 둘 다 잰다 - 이어졌는데 남아 있으면 빨갛다).
-var boardTokensForLaterCards = map[string]string{
-	"--fs-wait":  "board-rd-07 내 차례 행 - 기다림 수",
-	"--row":      "board-rd-07 내 차례 행 - 행 높이",
-	"--row-mini": "board-rd-07 내 차례 행 - 아래 판 행 높이",
-}
+var boardTokensForLaterCards = map[string]string{}
 
 // boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 · 갈래 관리 · 타임라인 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).
 func boardJSONKeys(t *testing.T) map[string]bool {

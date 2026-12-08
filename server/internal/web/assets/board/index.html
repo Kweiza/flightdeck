@@ -97,9 +97,18 @@ details.menu > summary.on { text-decoration: underline; text-decoration-color: v
 #view-menu .panel { margin: var(--sp-1) 0 0; max-width: none; }
 /* 도구 줄(카드 화면 넷): 보기 · 거르기 메뉴. 상태 띠는 board-rd-07 이 이 줄 왼쪽에 단다 */
 .tools { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); align-items: center; margin: var(--sp-2) var(--edge-x) 0; font-size: var(--fs-act); }
-/* 「내 차례」 칸반은 다른 열을 숨기므로 전체 수 한 줄과 [전체 보기]를 도구 줄에 둔다(board-rd-07 의 상태 띠가 이 자리를 받는다) */
-#mine-sum { color: var(--ink-2); font-size: var(--fs-sub); }
-#mine-sum button { margin-left: var(--sp-2); }
+/* 상태 띠(#strip): 내 차례 · 막힘 · 진행 중 · 대기 · 끝남 - 누르면 그 보기로. 고른 띠는 올림 바탕 + 호박 글(눌림은 aria-pressed - 밑줄은 판에 붙은
+   탭 모양이 대신한다). 수를 모르면 「미확인」, 막힘 0 은 흐림 */
+.tools { align-items: flex-end; }
+.strip { display: flex; gap: 2px; flex: 0 1 auto; min-width: 0; overflow-x: auto; margin-right: auto; }
+.strip button { display: flex; align-items: baseline; gap: var(--sp-2); flex: none; height: 56px; padding: 0 var(--sp-5); background: var(--panel); border: 0;
+                border-radius: var(--r-btn) var(--r-btn) 0 0; color: var(--ink-2); font-weight: 600; }
+.strip button b { font-size: var(--fs-strip); font-weight: 800; color: var(--ink); line-height: 56px; }
+.strip button[aria-pressed="true"] { background: var(--raise); color: var(--amber); text-decoration: none; }
+.strip button[aria-pressed="true"] b { color: var(--amber); }
+.strip button[data-strip="blocked"] b { color: var(--stop); }
+.strip button.zero b { color: var(--ink-3); }
+.strip button:hover { color: var(--ink); }
 .notice { margin: var(--sp-2) var(--sp-3); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-sub); color: var(--ink-2); }
 .notice.bad { color: var(--stop); border-color: var(--stop); }
 /* 머리 안의 알림 줄 - 머리와 함께 붙어 있어 긴 진행 화면 아래쪽에서 누른 쓰기의 결과도 보인다 */
@@ -107,7 +116,50 @@ header.top .notice { flex: 1 1 100%; order: 10; margin: 0 0 var(--sp-2); }
 #pending .line { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); align-items: baseline; }
 #sent { margin: var(--sp-2) var(--edge-x) 0; font-size: var(--fs-sub); color: var(--ink-2); display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); align-items: center; }
 main.board { display: grid; grid-template-columns: repeat(4, minmax(230px, 1fr)); gap: var(--col-gap); padding: var(--sp-3) var(--edge-x); align-items: start; }
-main.board.mine { grid-template-columns: minmax(280px, 760px); }
+main.board.mine { display: block; padding-top: 0; }
+/* 내 차례 출발표: 행 표(기다림 · 상태 칸 · 카드 · 다음 행동 · 단추)가 띠에 붙고, 아래 판 둘(하는 중 · 막힘 / 방금 한 것) */
+.rtable { background: var(--raise); border-radius: 0 var(--r-card) var(--r-card) var(--r-card); }
+.rtable[hidden], .mineview[hidden], .gpanel[hidden], #mine-note[hidden], .dempty[hidden] { display: none; }
+.rtable .thead, .trow { display: grid; grid-template-columns: 96px 104px minmax(0, 1.1fr) minmax(0, 1.4fr) 240px; align-items: center;
+                        column-gap: var(--col-gap); padding: 0 var(--sp-5); }
+.rtable .thead { height: 40px; color: var(--ink-3); font-size: var(--fs-th); font-weight: 600; border-bottom: 1px solid var(--line-2); }
+.rtable .thead span:first-child { text-align: right; }
+#mine-rows { list-style: none; margin: 0; padding: 0; }
+.trow { min-height: var(--row); padding-top: var(--sp-2); padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); cursor: pointer; }
+.trow:last-child { border-bottom: 0; }
+.trow .wait { text-align: right; font-size: var(--fs-wait); font-weight: 700; }
+.trow .wait small { font-size: var(--fs-th); color: var(--ink-3); font-weight: 600; margin-left: 2px; }
+.trow .wait small.unk { color: var(--stop); }
+.trow .tt { font-weight: 700; font-size: var(--fs-title); overflow-wrap: anywhere; }
+.trow .act { color: var(--ink-2); font-size: var(--fs-act); line-height: 1.45; overflow-wrap: anywhere; }
+.trow .act em { font-style: normal; color: var(--amber); font-weight: 700; }
+.trow .act a { color: var(--ink-2); text-decoration: underline; text-underline-offset: 4px; }
+.trow .go { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); justify-content: flex-end; align-items: center; }
+.trow .go a { color: var(--ink-2); font-weight: 600; font-size: var(--fs-act); text-decoration: underline; text-underline-offset: 4px; white-space: nowrap; }
+.trow .go button { height: 36px; padding: 0 var(--sp-4); white-space: nowrap; }
+/* 상태 칸(1.4): 어두운 홈 안의 색 글 - 글이 뜻을 말하고 색은 거든다 */
+.slot { display: inline-flex; align-items: center; justify-content: center; height: 30px; min-width: 76px; padding: 0 var(--sp-3); background: var(--slot);
+        border: 1px solid var(--line-2); border-radius: var(--r-slot); color: var(--amber); font-weight: 700; font-size: var(--fs-sub); white-space: nowrap; }
+.slot.read { color: var(--ink-2); }
+.slot.run { color: var(--run); }
+.slot.stop { color: var(--stop); }
+.slot.dim { color: var(--ink-3); }
+#mine-note { margin: 0 0 var(--sp-2); font-size: var(--fs-sub); }
+#mine-empty { background: var(--raise); border-radius: 0 var(--r-card) var(--r-card) var(--r-card); }
+.lower { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--sp-4); margin-top: var(--sp-4); align-items: start; }
+.gpanel { background: var(--panel); border-radius: var(--r-card); }
+.gpanel h3 { height: 44px; display: flex; align-items: center; margin: 0; padding: 0 var(--sp-5); font-size: var(--fs-th); color: var(--ink-3); font-weight: 600;
+             border-bottom: 1px solid var(--line); }
+.mini { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; column-gap: var(--sp-5); align-items: center; width: 100%; min-height: var(--row-mini);
+        padding: var(--sp-1) var(--sp-5); background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left;
+        font-size: var(--fs-act); font-weight: 500; }
+.mini:last-child { border-bottom: 0; }
+button.mini:hover { background: var(--raise); }
+.mini .slot { height: 26px; min-width: 72px; font-size: var(--fs-th); }
+.mini .mt { overflow-wrap: anywhere; }
+.mini .ml, .mini .r { color: var(--ink-3); }
+.mini .r { text-align: right; white-space: nowrap; }
+.mini.unk { display: block; color: var(--stop); }
 section.col { min-width: 0; }
 section.col[hidden] { display: none; }
 section.col h2 { font-size: var(--fs-th); margin: 0 0 var(--sp-2); display: flex; gap: var(--sp-2); align-items: baseline; color: var(--ink-2); }
@@ -160,6 +212,7 @@ section.col h2 .n { font-weight: 400; }
 .dscroll { flex: 1 1 auto; overflow: auto; padding: var(--sp-5) var(--sp-6) var(--sp-8); }
 .dfoot { flex: none; display: flex; gap: var(--sp-4); align-items: center; padding: var(--sp-2) var(--sp-6); border-top: 1px solid var(--line); background: var(--slot); }
 .dfoot:empty, #pick-bar { display: none; }
+#detail .dslot { margin-bottom: var(--sp-1); }
 #detail h2:focus { outline: none; } /* 제목은 누를 것이 아니다(tabindex -1) - 열 때 초점이 놓이는 자리일 뿐이다 */
 #detail h2 { font-size: var(--fs-h1); line-height: 1.3; font-weight: 800; letter-spacing: -0.015em; margin: var(--sp-2) 0 2px; overflow-wrap: anywhere; }
 #detail h3.sec { font-size: var(--fs-th); color: var(--ink-3); margin: var(--sp-4) 0 var(--sp-2); border-bottom: 1px solid var(--line); padding-bottom: 2px; }
@@ -376,7 +429,8 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 @media (max-width: 900px) {
   main.board { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 0 var(--edge-x); }
   main.board > section.col { flex: 0 0 86vw; scroll-snap-align: start; }
-  main.board.mine > section.col { flex-basis: 100%; }
+  main.board.mine { display: block; }
+  .lower { grid-template-columns: minmax(0, 1fr); }
   #detail { width: 100%; border-left: 0; }
   .chip { white-space: normal; overflow-wrap: anywhere; }
   .dfilters #dcard, .dfilters select { flex: 1 1 40%; min-width: 0; }
@@ -410,7 +464,22 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   #pick-bar > button.primary { flex: 1; min-height: 50px; font-size: var(--fs-title); }
   #pick-bar > .confirm { flex: 1; margin: 0; }
   details.menu { position: static; }
-  .tools { position: relative; }
+  .tools { position: relative; flex-wrap: nowrap; gap: var(--sp-2); margin-top: var(--sp-1); }
+  /* 폰: 띠는 가로로 밀고(남는 폭) 보기 · 거르기 요약은 띠 줄 오른쪽 - 첫 행이 머리 · 띠 바로 아래에 온다. 행은 칸이 쌓인 카드 꼴 */
+  .strip { flex: 1 1 auto; }
+  #view-name.fixed { display: none; }
+  .strip button { height: 48px; padding: 0 var(--sp-3); }
+  .strip button b { font-size: var(--fs-wait); line-height: 48px; }
+  .tools details.menu > summary { padding-left: 0; padding-right: 0; }
+  .rtable .thead { display: none; }
+  .trow { grid-template-columns: auto 1fr; grid-template-areas: "sc wait" "tt tt" "act act" "go go"; row-gap: var(--sp-2); padding: var(--sp-4); }
+  .trow .wait { grid-area: wait; font-size: var(--fs-body); }
+  .trow .sc { grid-area: sc; }
+  .trow .tt { grid-area: tt; margin-top: var(--sp-1); }
+  .trow .act { grid-area: act; }
+  .trow .go { grid-area: go; justify-content: flex-start; margin-top: var(--sp-2); }
+  .trow .go button { height: 44px; flex: 1; }
+  .mini { grid-template-columns: 84px minmax(0, 1fr) auto; column-gap: var(--sp-3); padding: var(--sp-1) var(--sp-4); }
   .mpanel { left: var(--sp-2); right: var(--sp-2); max-width: none; }
   #view-menu .mpanel, #filter-menu .mpanel { left: 0; right: 0; min-width: 0; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -458,6 +527,13 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 </header>
 <div id="add-panel" class="panel" hidden aria-label="새 카드"></div>
 <div id="tools" class="tools kanban-only">
+  <nav id="strip" class="strip kanban-view" aria-label="상태 띠">
+    <button type="button" data-strip="mine" aria-pressed="false">내 차례 <b></b></button>
+    <button type="button" data-strip="blocked">막힘 <b></b></button>
+    <button type="button" data-strip="running" aria-pressed="false">진행 중 <b></b></button>
+    <button type="button" data-strip="waiting" aria-pressed="false">대기 <b></b></button>
+    <button type="button" data-strip="done" aria-pressed="false">끝남 <b></b></button>
+  </nav>
   <details id="view-menu" class="menu">
     <summary>보기<span id="view-name"></span></summary>
     <div class="mpanel">
@@ -475,9 +551,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
       <div id="filterbar" class="fbar" hidden aria-label="주소 거르기"></div>
     </div>
   </details>
-  <span id="mine-sum" class="kanban-view" hidden></span>
 </div>
-<div id="sent" class="kanban-only kanban-view" hidden aria-label="보낸 알림"></div>
 <div id="branchbar" class="kanban-only kanban-view" hidden aria-label="갈래"></div>
 <div id="tablebar" class="fbar table-view" aria-label="표 칸">
   <label>묶기 <select id="tg1" aria-label="첫째 묶기"><option value="">묶지 않음</option></select></label>
@@ -501,12 +575,25 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 </div>
 <main id="dashboard" class="dash dashboard-view" aria-label="대시보드"></main>
 <main id="board" class="board kanban-only kanban-view">
+  <div id="mine-view" class="mineview" hidden>
+    <p id="mine-note" hidden></p>
+    <div id="mine-table" class="rtable">
+      <div class="thead" aria-hidden="true"><span>기다림</span><span>할 것</span><span>카드</span><span>다음 행동</span><span></span></div>
+      <ol id="mine-rows" aria-label="내 차례"></ol>
+    </div>
+    <div id="mine-empty" class="dempty" hidden><span>지금 내 차례가 없다</span></div>
+    <div class="lower">
+      <section id="glance-run" class="gpanel" hidden><h3>Claude 가 하는 중</h3><div class="glist"></div></section>
+      <section id="glance-stop" class="gpanel" hidden><h3>막힘 · 방금 한 것</h3><div class="glist"></div></section>
+    </div>
+  </div>
   <section class="col" data-col="waiting"><h2>대기 <span class="n"></span></h2><div class="cards"></div></section>
   <section class="col" data-col="owner"><h2><span class="name">사람 차례</span> <span class="n"></span></h2><div class="cards"></div></section>
   <section class="col" data-col="running"><h2>진행 중 <span class="n"></span></h2><div class="cards"></div></section>
   <section class="col" data-col="done"><h2>끝남 <span class="n"></span></h2><div class="cards"></div>
     <button id="more-done" class="more" type="button" hidden>더 보기 30장</button></section>
 </main>
+<div id="sent" class="kanban-only kanban-view" hidden aria-label="보낸 알림"></div>
 <main id="progress" class="progress" hidden aria-label="진행"></main>
 <main id="decisions" class="decisions" hidden aria-label="결정">
   <div class="dfilters" role="search">
@@ -826,9 +913,57 @@ var FDPure = (function () {
     if (s > STALE_SIGNAL) return { t: "신호 끊김 · " + since(w.signal_at, now), stale: true, unk: false };
     return { t: head + " · 신호 " + ago(w.signal_at, now), stale: false, unk: false };
   }
-  // turnText 는 보는 사람의 차례 칩 글이다(칸반 카드 · 상세 행동 묶음 머리가 같이 쓴다): 「내 할 일」(담당자가 나인 사람 차례) ·
+  // turnText 는 보는 사람의 차례 칩 글이다(전체 보기 칸반 카드 - 서랍 머리는 상태 칸 P.slotOf 다): 「내 할 일」(담당자가 나인 사람 차례) ·
   // 「나에게 돌아옴」(내가 만든 카드가 조정자 차례로 돌아왔다) · 빈 글. 판정은 서버(board.MyTurn)다.
   function turnText(t) { return t === "todo" ? "내 할 일" : t === "back" ? "나에게 돌아옴" : ""; }
+
+  // slotOf 는 카드 c 의 상태 칸 {t, cls} 다(내 차례 행 · 서랍 머리가 같이 쓴다 - 칸 글이 늘 뜻을 말하고 색은 거들 뿐이다). 사람 차례 열은 할
+  // 것의 꼴로(결정 묶음이나 선택: 줄 → 고를 것, 사람: 줄 → 할 일, 그 밖 읽을 것, 돌아간 것 → 반영됨), 그 밖 열은 막힘(서버 blocked - 모르면
+  // null 이라 막힘이 아니다) · 작업 중 · 대기 · 끝남 · 버림. cls: "" 호박 · read 보조 글 · run 작업 중 · stop 막힘 · dim 흐림.
+  function slotOf(c) {
+    if (c.state === "dropped") return { t: "버림", cls: "stop" };
+    if (c.column === "done") return { t: "끝남", cls: "dim" };
+    if (c.column === "owner") {
+      if (c.owner_state === "back") return { t: "반영됨", cls: "read" };
+      if (c.decision || (c.choices && c.choices.length)) return { t: "고를 것", cls: "" };
+      if (c.owner && c.owner.length) return { t: "할 일", cls: "" };
+      return { t: "읽을 것", cls: "read" };
+    }
+    if (c.blocked === true) return { t: "막힘", cls: "stop" };
+    if (c.column === "running") return { t: "작업 중", cls: "run" };
+    return { t: "대기", cls: "dim" };
+  }
+  // waitText 는 at 부터 서버 시각 now 까지 기다린 길이의 수 · 단위 {n, unit} 이다(「2」 · 「시간」 - since 와 같은 경계). at 이 없거나 못 재면 null 이다
+  // (부르는 쪽이 빈 칸 · 「미확인」을 가린다 - 0 으로 바꾸지 않는다).
+  function waitText(at, now) {
+    var m = /^([0-9]+)(.+)$/.exec(at ? since(at, now) : "");
+    return m ? { n: m[1], unit: m[2] } : null;
+  }
+  // nextAction 은 내 차례 행의 다음 행동 {em, t} 다: em 은 호박 강조 조각(결정의 추천 · 고를 보기 수), t 는 그 뒤 보조 글. 결정이면 「추천 X」(추천이
+  // 없으면 「보기 N개 중 하나」) · 「의견 갈림」(갈렸을 때) 또는 「추천 없음」, 선택: 줄만 있으면 「보기 N개 중 하나」, 사람: 줄이면 첫 줄, 그 밖은 요약.
+  function nextAction(c) {
+    var d = c.decision;
+    if (d) {
+      var n = (d.options || []).length;
+      return { em: d.recommended ? "추천 " + d.recommended : n ? "보기 " + n + "개 중 하나" : "", t: d.split ? "의견 갈림" : d.recommended ? "" : "추천 없음" };
+    }
+    if (c.choices && c.choices.length) return { em: "보기 " + c.choices.length + "개 중 하나", t: "" };
+    if (c.owner && c.owner.length) return { em: "", t: c.owner[0] };
+    return { em: "", t: c.summary || "" };
+  }
+  // mineRows 는 내 차례 행 표의 카드다: 내 할 일(my_turn todo)만, 오래 기다린 것(turn_at 이른 것)부터 - 진입 시각이 없는 카드는 뒤에, 같으면 서버
+  // 순서. 돌아간 것(my_turn back)은 행이 아니라 아래 판 「방금 한 것」(glance.answered)이 말한다.
+  function mineRows(cards) {
+    var at = function (c) { var t = c.turn_at ? Date.parse(c.turn_at) : NaN; return isFinite(t) ? t : Infinity; };
+    return groupCards(cards, true).todo.map(function (c, i) { return { c: c, i: i, at: at(c) }; })
+      .sort(function (a, b) { return a.at === b.at ? a.i - b.i : a.at < b.at ? -1 : 1; }).map(function (x) { return x.c; });
+  }
+  // stripCounts 는 상태 띠의 수다: 내 차례(지금 받은 카드의 내 할 일 - mineRows 와 같은 셈) · 막힘(counts.blocked - 마지막 판단 축을 못 읽어 키가
+  // 없으면 null, 0 으로 바꾸지 않는다) · 진행 중 · 대기 · 끝남(거르기 전 열의 수).
+  function stripCounts(v) {
+    var k = v.counts || {}, num = function (x) { return typeof x === "number" ? x : null; };
+    return { mine: mineRows(v.cards).length, blocked: num(k.blocked), running: num(k.running), waiting: num(k.waiting), done: num(k.done) };
+  }
 
   // groupCards 는 카드를 열 · 사람 차례 묶음으로 가른다(거르기는 서버가 했다 - boardQuery 의 질의로 board.Filter 가 고른 카드다). mine 이면 열을
   // 보지 않고 내 차례(my_turn)인 것만 남겨 my_turn 으로 가른다 - 판정은 서버가 했다(board.MyTurn, 열과 무관). 그래서 선점돼 진행 중 열에 있는
@@ -2973,7 +3108,8 @@ var FDPure = (function () {
   }
 
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
-           ago: ago, since: since, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, turnText: turnText, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
+           ago: ago, since: since, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, turnText: turnText, slotOf: slotOf, waitText: waitText, nextAction: nextAction, mineRows: mineRows,
+           stripCounts: stripCounts, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
            queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, filterCount: filterCount, statusLine: statusLine,
            withoutExtra: withoutExtra, dropKey: dropKey, clearedFilters: clearedFilters, filterRefused: filterRefused, unfiltered: unfiltered,
            assigneeOptions: assigneeOptions, labelOptions: labelOptions, optionsSig: optionsSig, backoff: backoff, makeRefresher: makeRefresher,
@@ -3069,6 +3205,8 @@ var FDPure = (function () {
             // 표지(P.dragOf), boardStale = 끄는 동안 미룬 칸반 다시 그리기.
             // folds = 상세의 접힌 덩이(「자세히」 · 「옮기기 · 담당 · 부모 · 폐기」)를 편 채인지(카드 키|덩이 - 다시 그려도 그대로).
             detail: null, folds: {}, accounts: [], busy: false, confirm: null, drafts: {}, picks: {}, commentBox: null, drag: null, boardStale: false,
+            // 상태 띠: stripCol = 전체 보기에서 띠로 고른 열(눌림), stripGo = 다음 그리기 뒤 한 번 스크롤할 자리(막힘 판 · 열).
+            stripCol: "", stripGo: "",
             // 진행 화면: page = 칸반 | 진행(주소 page), progress · judgments = 마지막으로 그린 진행 · 판단 목록, jq = 판단 검색어, seqP = 진행 읽기
             // 순번, recover = 펼친 회수 칸(그 대상 · 사유 칸 - 대상은 편 때 묶은 본 상태 그대로 보낸다).
             page: A0.page, progress: null, judgments: null, jq: "", seqP: 0, seqJ: 0, recover: null,
@@ -3393,7 +3531,9 @@ var FDPure = (function () {
       sec.querySelector(".n").textContent = "";
     });
     $("more-done").hidden = true;
-    $("mine-sum").hidden = true;
+    clear($("mine-rows"));
+    $("mine-view").hidden = true;
+    paintStrip(null);
     hideBranches();
   }
   // clearCardViews 는 카드 화면 셋(칸반 · 표 · 타임라인)의 그린 것을 모두 걷는다 - 프로젝트를 바꾼 즉시 · 거르기 거절 · 다른 화면 꼴의 답을 버릴 때.
@@ -3423,23 +3563,23 @@ var FDPure = (function () {
     // 오지 않는다. 데이터(S.board)는 이미 새것이고, 끌기가 끝나면(dragend) 한 번 그린다.
     if (S.drag) { S.boardStale = true; return; }
     var byBranch = branchesOn(v), names = byBranch ? P.branchNames(v.branches) : null;
-    var g = P.groupCards(v.cards, S.mine), now = v.at; // 카드는 서버가 거른 것이다(P.boardQuery)
+    var g = P.groupCards(v.cards, false), now = v.at; // 카드는 서버가 거른 것이다(P.boardQuery)
     var board = $("board");
     board.classList.toggle("mine", S.mine);
-    var noAccount = !(v.viewer && v.viewer.account);
+    $("mine-view").hidden = !S.mine;
+    if (S.mine) paintMine(v);
     Array.prototype.forEach.call(board.querySelectorAll("section.col"), function (sec) {
       var col = sec.getAttribute("data-col"), box = sec.querySelector(".cards");
-      sec.hidden = S.mine && col !== "owner";
+      sec.hidden = S.mine;
+      if (S.mine) { clear(box); return; } // 내 차례는 열 대신 행 표(paintMine)다
       if (col === "owner") {
-        sec.querySelector(".name").textContent = S.mine ? "내 차례" : COLS.owner;
-        sec.querySelector(".n").textContent = S.mine ? String(g.todo.length + g.back.length) : String(v.counts.owner);
+        sec.querySelector(".n").textContent = String(v.counts.owner);
         clear(box);
-        if (S.mine && noAccount) add(box, noAccountEl("div"));
-        add(box, el("div", "group-title", S.mine ? "내가 할 일 (담당자가 나)" : "할 일 (담당자 차례)"));
+        add(box, el("div", "group-title", "할 일 (담당자 차례)"));
         var todo = el("div", "cards");
-        fillCards(todo, g.todo, now, S.mine ? "지금 내가 할 일이 없다." : "없다.", names);
+        fillCards(todo, g.todo, now, "없다.", names);
         add(box, todo);
-        add(box, el("div", "group-title", S.mine ? "나에게 돌아온 것 (내가 만든 카드)" : "돌아간 것 (조정자 차례)"));
+        add(box, el("div", "group-title", "돌아간 것 (조정자 차례)"));
         var back = el("div", "cards");
         fillCards(back, g.back, now, "없다.", names);
         add(box, back);
@@ -3449,7 +3589,7 @@ var FDPure = (function () {
       fillCards(box, g[col], now, "없다.", names);
     });
     paintMore($("more-done"), v);
-    paintMineSum(v);
+    paintStrip(v);
     var sentLine = P.sentHead(v.sent), sentEl = $("sent");
     sentEl.textContent = sentLine;
     sentEl.hidden = !sentLine;
@@ -3457,16 +3597,92 @@ var FDPure = (function () {
     renderLabels(v.labels);
     renderBranches(v, byBranch);
     renderFailures(P.screenFailures(v.failures, "kanban"), $("notice"));
+    stripGo(); // 띠가 보기를 바꿨으면 새 답을 그린 지금 그 자리로
   }
 
-  // paintMineSum 은 「내 차례」 칸반의 전체 수 한 줄(대기 · 진행 중 · 끝남 - 숨은 열의 수)과 [전체 보기]다. 전체 보기에서는 열 머리에 수가 있어 숨긴다.
-  function paintMineSum(v) {
-    var s = clear($("mine-sum"));
-    s.hidden = !S.mine;
-    if (!S.mine) return;
-    add(s, [el("span", "", "전체: 대기 " + v.counts.waiting + " · 진행 중 " + v.counts.running + " · 끝남 " + v.counts.done),
-      btn("", "전체 보기", function () { setMine(false); })]);
+  // ---- 내 차례: 상태 띠 · 출발표 행 · 아래 판 둘 ----
+  // paintStrip 은 상태 띠(#strip)의 수와 눌림이다(v 가 없으면 - 프로젝트를 바꾼 즉시 - 수를 비운다). 수를 모르면(막힘 축 실패) 「미확인」이고 0 으로
+  // 바꾸지 않는다. 막힘 0 은 흐리게. 「내 차례」 눌림은 보기 메뉴의 「내 차례」와 같은 S.mine 하나를 읽고, 열 띠는 전체 보기에서 고른 열이다.
+  function paintStrip(v) {
+    var n = v ? P.stripCounts(v) : null;
+    Array.prototype.forEach.call($("strip").querySelectorAll("button"), function (b) {
+      var k = b.getAttribute("data-strip"), x = n ? n[k] : null;
+      b.querySelector("b").textContent = !n ? "" : x === null ? P.UNKNOWN : String(x);
+      b.classList.toggle("zero", x === 0);
+      if (b.hasAttribute("aria-pressed")) b.setAttribute("aria-pressed", String(k === "mine" ? S.mine : !S.mine && S.stripCol === k));
+    });
   }
+  // stripPick 은 띠 key 를 누른 뒤다: 「내 차례」는 첫 탭(applyTab - #mine 과 같은 일), 「막힘」은 내 차례 화면의 아래 판 「막힘 · 방금 한 것」으로,
+  // 열 띠는 다른 거르기를 둔 채 전체 보기로 바꿔 그 열로 간다. 보기를 바꿔야 하면 새 답을 그린 뒤(renderBoard → stripGo) 옮긴다.
+  function stripPick(key) {
+    var mine = key === "mine" || key === "blocked";
+    S.stripCol = mine ? "" : key;
+    S.stripGo = key === "mine" ? "" : key;
+    if (key === "mine" || mine !== S.mine) {
+      if (mine) applyTab(P.FIXED_TABS[0]); else setMine(false);
+      return;
+    }
+    paintStrip(S.board);
+    stripGo();
+  }
+  // stripGo 는 띠가 고른 자리(막힘 판 · 열)로 스크롤하고 그 자리를 한 번 비운다(갱신마다 다시 끌려가지 않게).
+  function stripGo() {
+    var key = S.stripGo;
+    S.stripGo = "";
+    if (!key) return;
+    var to = key === "blocked" ? $("glance-stop") : $("board").querySelector('section.col[data-col="' + key + '"]');
+    if (to && !to.hidden) to.scrollIntoView({ block: "start", inline: "start" });
+  }
+  // paintMine 은 내 차례 화면이다: 계정 없는 로그인 안내 · 행 표(P.mineRows - 오래 기다린 것부터) 또는 빈 그림 · 아래 판 둘.
+  function paintMine(v) {
+    var now = v.at, rows = P.mineRows(v.cards), turnUnk = failed(v, "turn_at"), note = $("mine-note");
+    clear(note);
+    note.hidden = !!(v.viewer && v.viewer.account);
+    if (!note.hidden) add(note, noAccountEl("span"));
+    add(clear($("mine-rows")), rows.map(function (c) { return rowEl(c, now, turnUnk); }));
+    $("mine-table").hidden = !rows.length;
+    var empty = $("mine-empty");
+    empty.hidden = !!rows.length;
+    if (!rows.length && !empty.querySelector("img")) empty.insertBefore(imgEl("empty"), empty.firstChild);
+    paintGlance(v);
+  }
+  // rowEl 은 내 차례 출발표 행 하나다: 기다림(P.waitText(c.turn_at, now) - 진입 기록이 없으면 빈 칸, 사람 차례 축을 못 읽었으면 「미확인」) · 상태 칸 ·
+  // 제목 · 다음 행동 · 바로 가기 링크 · 「열기」(행에서 바로 쓰지 않는다 - 고르기 · 했어는 서랍에서). 행 아무 데나 눌러도 서랍이 열린다(링크 빼고).
+  function rowEl(c, now, turnUnk) {
+    var w = P.waitText(c.turn_at, now), a = P.nextAction(c), open = function () { openItem(c.project, c.id); };
+    var row = el("li", "trow", [
+      el("span", "wait", w ? [el("span", "vh", "기다림 "), w.n, el("small", "", w.unit)] : el("small", turnUnk ? "unk" : "", turnUnk ? P.UNKNOWN : "")),
+      el("span", "sc", slotEl(P.slotOf(c))),
+      el("span", "tt", c.title),
+      el("span", "act", [a.em ? el("em", "", a.em) : null, a.em && a.t ? " · " : null].concat(a.t ? inlineEls(P.mdInline(a.t)) : [])),
+      el("span", "go", P.quickLinks(c, location.href).map(qaEl).concat([btn("primary", "열기", open)]))
+    ]);
+    row.setAttribute("data-id", c.id);
+    row.addEventListener("click", function (e) { if (!e.target.closest("a, button")) open(); });
+    return row;
+  }
+  function slotEl(s) { return el("span", "slot" + (s.cls ? " " + s.cls : ""), s.t); }
+  // paintGlance 는 아래 판 둘이다(거르기 전 한눈 - 서버 glance): 「Claude 가 하는 중」(glance.running) · 「막힘 · 방금 한 것」(glance.blocked 막힘 ·
+  // glance.answered 반영됨). 목록을 모르면(null - 축 실패) 그 자리에 「미확인」 한 줄, 비면 줄이 없고 판에 줄이 하나도 없으면 판째 안 그린다.
+  function paintGlance(v) {
+    var g = v.glance, now = v.at, list = function (xs, s, when, what) {
+      if (!g || xs === null || xs === undefined) return [el("div", "mini unk", [what + " " + P.UNKNOWN + " - 못 읽었다(위 실패 줄)"])];
+      return xs.map(function (l) { return miniEl(l, s, when(l.at, now)); });
+    };
+    paintPanel($("glance-run"), list(g && g.running, { t: "작업 중", cls: "run" }, P.ago, "하는 중"));
+    paintPanel($("glance-stop"), list(g && g.blocked, { t: "막힘", cls: "stop" }, P.since, "막힘")
+      .concat(list(g && g.answered, { t: "반영됨", cls: "read" }, P.ago, "방금 한 것")));
+  }
+  function paintPanel(sec, rows) {
+    add(clear(sec.querySelector(".glist")), rows);
+    sec.hidden = !rows.length;
+  }
+  // miniEl 은 아래 판 한 줄이다: 상태 칸 · 제목(· 줄) · 시각. 누르면 그 카드 서랍.
+  function miniEl(l, s, when) {
+    return btn("mini", [el("span", "", slotEl(s)), el("span", "mt", [l.title, l.line ? el("span", "ml", " · " + l.line) : null]), el("span", "r", when)],
+      function () { openItem(S.project, l.id); });
+  }
+
   // paintMore 는 끝남 「더 보기」 단추 b 를 응답 v 에 맞춘다(칸반 · 표가 같이 쓴다): 거르기 전에 읽은 끝남 장 수(서버 done_read)로 센다 - 거른
   // 칸반 · 표에서도 원장의 장을 센다. 내 차례 · 다 읽음 · 상한 500 이면 숨긴다.
   function paintMore(b, v) {
@@ -4564,11 +4780,11 @@ var FDPure = (function () {
     var title = el("h2", "", c.title);
     title.id = "detail-title"; // 서랍(role=dialog)의 이름 · 열 때 초점이 가는 자리
     title.tabIndex = -1;
+    add(head, el("div", "dslot", slotEl(P.slotOf(c)))); // 상태 칸 - 왜 내가 이 카드를 여는가(고를 것 · 할 일 · 읽을 것 …)
     add(head, title);
     add(head, el("div", "sub", [el("span", "", COLS[c.column] || c.column), c.state === "dropped" ? el("span", "", STATES[c.state]) : null])); // 끝남 열의 끝남은 열 이름이 이미 말한다
 
     var picks = P.choicesOf(c), chosen = view.chosen || (c.decision && c.decision.chosen), bar = pickBar(v, picks);
-    if (P.turnText(c.my_turn)) add(top, el("div", "chips", chip(P.turnText(c.my_turn), "turn"))); // 왜 내가 이 카드를 여는가 - 행동 묶음의 머리
     if (c.decision) add(top, section("결정", decisionEl(c.decision, chosen, picks, bar)));
     else if (picks.length) add(top, section("선택", choicesEl(picks, chosen, bar)));
     if (c.owner && c.owner.length) {
@@ -5433,7 +5649,9 @@ var FDPure = (function () {
   // paintViewName 은 접힌 「보기」 메뉴의 요약 글이다: 지금 탭 이름(cur - P.currentTab). 「거르기」 요약의 수는 renderFilterBar 가 적는다.
   function paintViewName(cur) {
     var t = cur.tab || cur.base;
-    $("view-name").textContent = t ? " · " + t.name + (cur.changed ? " (바뀜)" : "") : "";
+    var n = $("view-name");
+    n.textContent = t ? " · " + t.name + (cur.changed ? " (바뀜)" : "") : "";
+    n.classList.toggle("fixed", !!t && !!t.fixed && !cur.changed); // 고정 탭(내 차례 · 전체)은 상태 띠가 이미 말한다 - 폰은 숨겨 띠 폭을 남긴다
   }
   // setPage 는 칸반 · 표 · 진행 · 결정 · 갈래 화면을 바꾼다(주소 page) - 바꾼 화면을 새 질의로 한 번 다시 읽는다(R.requery - 칸반 · 표는 경로가
   // 다른 질의다, 옛 화면의 늦은 답은 P.boardFresh 가 버린다).
@@ -6037,6 +6255,9 @@ var FDPure = (function () {
     });
     paintPage();
     $("mine").addEventListener("click", function () { applyTab(P.FIXED_TABS[0]); }); // 첫 탭 「내 차례」(칸반 · 내 차례 · 다른 거르기 없음)
+    Array.prototype.forEach.call($("strip").querySelectorAll("button"), function (b) {
+      b.addEventListener("click", function () { stripPick(b.getAttribute("data-strip")); });
+    });
     $("q").value = S.q;
     // 검색은 0.3 초 모아 한 번 읽는다(글자마다 읽지 않는다). 꼬리표 · 갈래 · 담당자는 고르는 즉시 다시 읽는다.
     // 머리 칸을 고르면 그 칸이 키를 맡는다(headPick - 같은 키의 주소 거르기 칩을 걷는다).

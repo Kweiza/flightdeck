@@ -1067,6 +1067,69 @@ test("turnText 는 보는 사람의 차례 칩 글이다 - 할 일 · 돌아옴 
   assert.equal(P.turnText(undefined), "");
 });
 
+test("slotOf 는 상태 칸 표(계획 1.4) 그대로다 - 사람 차례는 할 것의 꼴, 막힘은 서버 blocked 가 참일 때만", () => {
+  const S = (c) => J(P.slotOf(c));
+  assert.deepEqual(S({ column: "owner", owner_state: "todo", decision: { options: [] } }), { t: "고를 것", cls: "" });
+  assert.deepEqual(S({ column: "owner", owner_state: "todo", choices: ["A", "B"] }), { t: "고를 것", cls: "" });
+  assert.deepEqual(S({ column: "owner", owner_state: "todo", owner: ["키 갱신"] }), { t: "할 일", cls: "" });
+  assert.deepEqual(S({ column: "owner", owner_state: "todo", choices: [], owner: [] }), { t: "읽을 것", cls: "read" });
+  assert.deepEqual(S({ column: "owner", owner_state: "back", decision: {} }), { t: "반영됨", cls: "read" });
+  assert.deepEqual(S({ column: "running", blocked: false }), { t: "작업 중", cls: "run" });
+  assert.deepEqual(S({ column: "running", blocked: null }), { t: "작업 중", cls: "run" }); // 모름은 막힘이 아니다
+  assert.deepEqual(S({ column: "running", blocked: true }), { t: "막힘", cls: "stop" });
+  assert.deepEqual(S({ column: "waiting", blocked: true }), { t: "막힘", cls: "stop" });
+  assert.deepEqual(S({ column: "waiting" }), { t: "대기", cls: "dim" });
+  assert.deepEqual(S({ column: "done", state: "done" }), { t: "끝남", cls: "dim" });
+  assert.deepEqual(S({ column: "done", state: "dropped", blocked: true }), { t: "버림", cls: "stop" });
+  assert.deepEqual(S({ column: "owner", owner_state: "todo", owner: ["x"], blocked: true }), { t: "할 일", cls: "" }); // 내 차례가 먼저 말한다
+});
+
+test("waitText 는 기다린 길이의 수 · 단위다 - 분 · 시간 · 일 경계, 없거나 못 재면 null(0 이 아니다)", () => {
+  const now = "2026-01-02T00:00:00Z", at = (s) => new Date(Date.parse(now) - s * 1000).toISOString();
+  assert.deepEqual(J(P.waitText(at(30), now)), { n: "30", unit: "초" });
+  assert.deepEqual(J(P.waitText(at(59 * 60 + 59), now)), { n: "59", unit: "분" });
+  assert.deepEqual(J(P.waitText(at(3600), now)), { n: "1", unit: "시간" });
+  assert.deepEqual(J(P.waitText(at(86399), now)), { n: "23", unit: "시간" });
+  assert.deepEqual(J(P.waitText(at(86400 * 3), now)), { n: "3", unit: "일" });
+  assert.equal(P.waitText(null, now), null);
+  assert.equal(P.waitText(undefined, now), null);
+  assert.equal(P.waitText("x", now), null);
+});
+
+test("nextAction 은 행의 다음 행동이다 - 결정(추천 · 갈림 · 추천 없음) · 선택 · 사람 첫 줄 · 요약 · 빈 것", () => {
+  const A = (c) => J(P.nextAction(c));
+  assert.deepEqual(A({ decision: { recommended: "2,500원", split: true, options: [{}, {}] } }), { em: "추천 2,500원", t: "의견 갈림" });
+  assert.deepEqual(A({ decision: { recommended: "둔다", split: false, options: [{}] } }), { em: "추천 둔다", t: "" });
+  assert.deepEqual(A({ decision: { recommended: "", options: [{}, {}, {}] } }), { em: "보기 3개 중 하나", t: "추천 없음" });
+  assert.deepEqual(A({ decision: { recommended: "", options: [] } }), { em: "", t: "추천 없음" });
+  assert.deepEqual(A({ choices: ["A", "B"], owner: ["x"] }), { em: "보기 2개 중 하나", t: "" });
+  assert.deepEqual(A({ choices: [], owner: ["첫 줄", "둘째"], summary: "요약" }), { em: "", t: "첫 줄" });
+  assert.deepEqual(A({ summary: "요약" }), { em: "", t: "요약" });
+  assert.deepEqual(A({}), { em: "", t: "" });
+});
+
+test("mineRows 는 내 할 일만, 오래 기다린 것부터 - 진입 시각 없는 카드는 뒤, 같으면 서버 순서", () => {
+  const cards = [
+    { id: "a", my_turn: "todo", turn_at: "2026-01-01T10:00:00Z" },
+    { id: "b", my_turn: "back", turn_at: null },
+    { id: "c", my_turn: "todo", turn_at: null },
+    { id: "d", my_turn: "todo", turn_at: "2026-01-01T08:00:00Z" },
+    { id: "e", my_turn: "", turn_at: "2026-01-01T01:00:00Z" },
+    { id: "f", my_turn: "todo", turn_at: "2026-01-01T10:00:00Z" },
+    { id: "g", my_turn: "todo" },
+  ];
+  assert.deepEqual(J(P.mineRows(cards).map((c) => c.id)), ["d", "a", "f", "c", "g"]);
+  assert.deepEqual(J(P.mineRows(null)), []);
+});
+
+test("stripCounts 는 띠의 수다 - 막힘 키가 없으면(축 실패) null, 0 으로 바꾸지 않는다", () => {
+  const cards = [{ my_turn: "todo" }, { my_turn: "back" }, { my_turn: "todo" }, { my_turn: "" }];
+  assert.deepEqual(J(P.stripCounts({ cards, counts: { waiting: 13, owner: 6, running: 4, done: 6, blocked: 0 } })),
+    { mine: 2, blocked: 0, running: 4, waiting: 13, done: 6 });
+  assert.deepEqual(J(P.stripCounts({ cards: [], counts: { waiting: 1, owner: 0, running: 0, done: 0 } })),
+    { mine: 0, blocked: null, running: 0, waiting: 1, done: 0 });
+});
+
 test("kindText 는 판단 종류의 한국어 이름이다 - 모르는 종류는 그대로, 비면 「판단」", () => {
   assert.equal(P.kindText("decision"), "결정");
   assert.equal(P.kindText("handoff"), "넘김");
