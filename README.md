@@ -615,18 +615,21 @@ that the open bars and the latest are kept and the screen says how many were lef
 idle. The same read as JSON is
 `GET /ui/timeline.json?project=<project>&span=7d` (the kanban's filter keys, period `span` and end `end`).
 
-「대시보드」 (dashboard, `?page=dashboard`) in the header counts the same filtered cards as four tiles and four charts. The tiles are
-open · running · human turn · blocked (open cards whose last judgment is blocked); clicking a tile opens the table view with that filter
+「대시보드」 (dashboard, `?page=dashboard`) in the header counts the same filtered cards as four tiles and charts. It never filters by
+my turn - the numbers are always for the whole project (it takes filters such as label and assignee only). The tiles are a small picture,
+a number and a name for open · running · human turn · blocked (open cards whose last judgment is blocked); clicking a tile opens the table view with that filter
 (blocked opens the open cards sorted by latest judgment, and the dashboard lists the blocked cards itself). Tiles cannot be clicked
 while a read is in flight (the previous picture is dimmed). The charts are the human-turn response time (from entering the human turn to
-the first choose, done, comment or move to another column on that card by a person before the next entry; p50 and p90 per entry day; turns
-still waiting in the human column and turns that ended without an answer are counted separately) · landings per day (landings that
-finished ok) · judgments per day by kind · machines with a stale signal and subproject drift counts right now. The period is 7 · 14
+the first choose, done, comment or move to another column on that card by a person before the next entry; typical (p50) and slow (p90)
+per entry day; turns still waiting in the human column and turns that ended without an answer are counted separately; with no answer in
+the period a single line 「아직 답한 것이 없다」 (no answers yet) replaces the empty chart) · work finished per day (landings that finished
+ok) · judgments per day by kind. The panel of machines with a stale signal and subproject drift counts right now appears only when
+there is something to look at (stale, no signal, warnings, unknown). The period is 7 · 14
 (default) · 30 · 90 days and days begin at the first instant of the day in the browser's time zone (after the jump on days without a
 midnight). The numbers are counted on read. A chart that could not be read shows 「미확인」 (unknown) and a failure line, not zero. When done
 cards exceed the read page (500), a line gives the count of cards outside it and says their activity was not counted. Hovering a chart
 (tapping on a phone) shows that day's numbers, and 「표로 보기」 (as a table) shows the same numbers as a table (an open table stays open when
-the same filter is read again). Change notifications re-read at most once every 30 seconds. The dashboard is not saved as a view (save
+the same filter is read again). Change notifications re-read at most once every 30 seconds. The dashboard has no save-view buttons (save
 filters from the kanban, the table or the timeline). The same read as JSON is
 `GET /ui/stats.json?project=<project>&days=14&tz=America/New_York` (the kanban's filter keys, days `days` and time zone `tz`). Details are in
 DESIGN "서버 보드", "대시보드".

@@ -376,12 +376,12 @@ func TestBoardChecklistSeventhPass(t *testing.T) { checkBoardRows(t, boardCheckl
 // stackSegs · linePath)이 한다. 그림은 ui/img 의 파일뿐이다(serveImage - 이름 목록은 TestBoardImagesAreTheScriptList).
 var boardChecklistEighth = []boardRow{
 	{"대시보드: 머리 단추 · 날 수 칸 · 날 수 · 시간대까지 실은 질의 · 기간 거절 · 보기로 저장 안 함", []string{`data-page="dashboard"`, `id="dashboard"`,
-		`id="dashbar"`, `id="ddays"`, `id="dwin"`, `"ui/stats.json?"`, "P.dashDayOptions(d)", "S.dperiod = P.dashPeriodPairs(days)",
+		`id="dashbar"`, `id="ddays"`, `"ui/stats.json?"`, "P.dashDayOptions(d)", "S.dperiod = P.dashPeriodPairs(days)",
 		"dperiod: A0.dperiod, tz: browserZone()", `(S.page === "timeline" || S.page === "dashboard") && P.periodRefused(r)`, "dashResetBtn()",
-		"P.DASH_NO_SAVE", `if (S.page === "dashboard" && S.board && S.boardFrom !== sent.query) dimDashboard();`, `box.classList.add("stale");`},
+		`if (S.page === "dashboard") return;`, `if (S.page === "dashboard" && S.board && S.boardFrom !== sent.query) dimDashboard();`, `box.classList.add("stale");`},
 		[]string{"period", "days", "tz", "start", "day_starts", "viewer", "labels", "branches", "failures"}},
 	{"타일 넷(그림 · 수 · 이름) → 그 거르기의 표 · 모름 ≠ 0 · 빈 상태 그림 · 막힌 카드 목록", []string{"P.tileAddress(t)", "openAddress(addr)",
-		"if (P.tileLive(drawn, S)) openAddress(addr)", "P.tileCount(t)", `imgEl("tile-" + t.key)`, `imgEl("empty")`, "P.statsEmpty(v)", "P.emptyFixes(v, S.mine)",
+		"if (P.tileLive(drawn, S)) openAddress(addr)", "P.tileCount(t)", `imgEl("tile-" + t.key)`, `imgEl("empty")`, "P.statsEmpty(v)", "P.emptyClears(v)",
 		`"ui/img/" + name + ".png"`, "openerEl({ project: project, id: c.id }, c.title)", "paintCardsHead(v, box, v.failures)"},
 		[]string{"tiles", "key", "count", "query", "cards", "blocked", "more", "title", "line", "at"}},
 	{"차트 넷: 사람 차례 응답(p50 · p90 선) · 날마다 랜딩(막대) · 날마다 판단(종류별 쌓기) · 낡은 기기 · 서브 프로젝트(가로 막대) · 툴팁 · 표로 보기 · 모름",
@@ -1427,6 +1427,54 @@ func TestBoardAllColumnsCards(t *testing.T) {
 			if lang.HasHangul(l) {
 				t.Errorf("영어 화면의 %s 가 한국어 글 %s 를 짓는다 - 언어 표(jsCatalog)에 리터럴 통째로 더한다", fn, l)
 			}
+		}
+	}
+}
+
+// TestBoardDashboardPlain 은 대시보드 글 정리다(board-rd-10): 늘 보이던 해명(보기로 저장 안 함 줄 · 기간 글)이 없고, 질의는 차례 쌍을 빼며(늘 프로젝트
+// 전체), 응답 시간은 답이 없으면 한 줄 · 넷째 판은 볼 것이 있을 때만 그린다. 영어 화면에서 작업 줄 · 단위 표 · 대시보드 새 글의 리터럴에 한글이 없다.
+func TestBoardDashboardPlain(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	script := scriptOf(t, doc)
+	for _, gone := range []string{"DASH_NO_SAVE", `id="dwin"`, `$("dwin")`, "날마다 랜딩", "p50 · p90)", "전체 p50", "~ 지금 · 날 경계", "P.emptyFixes(", `"전체 보기", function () { setMine(false); }`} {
+		if strings.Contains(doc, gone) {
+			t.Errorf("대시보드의 옛 글 · 칸 %q 이 남았다", gone)
+		}
+	}
+	for fn, want := range map[string]string{
+		"statsQuery":      `filterPairs(s, true).filter(function (kv) { return kv[0] !== "turn"; })`,
+		"renderDashboard": "P.staleShown(v) ? staleChart(v) : null",
+		"turnChart":       "if (P.turnNone(v.turns)) return chartBox(",
+		"landingChart":    "P.landingLine(total, v.landings.unmatched)",
+		"workLine":        `nOf("신호 끊김 · N", since(w.signal_at, now))`,
+	} {
+		if !strings.Contains(fnBody(t, script, fn), want) {
+			t.Errorf("%s 에 %s 가 없다", fn, want)
+		}
+	}
+	// 단위 글은 표(UNIT) 하나다 - 길이를 짓는 함수가 단위 리터럴을 따로 쓰지 않는다
+	unitLit := regexp.MustCompile(`"(초|분|시간|일| 전)"`)
+	for _, fn := range []string{"ago", "since", "spanText", "dashDayOptions", "durUnit", "durText", "staleGroups", "dashResetBtn"} {
+		if l := unitLit.FindString(fnBody(t, script, fn)); l != "" {
+			t.Errorf("%s 가 단위 리터럴 %s 를 따로 쓴다 - UNIT 표를 읽는다", fn, l)
+		}
+	}
+	if !strings.Contains(script, `var UNIT = { s: "초", m: "분", h: "시간", d: "일", ago: " 전" };`) {
+		t.Error("단위 표 UNIT 이 없다")
+	}
+	enScript := scriptOf(t, getBoard(t, WithLang(lang.English)).Body.String())
+	lit := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+	for _, fn := range []string{"workLine", "since", "ago", "durUnit", "durText", "turnLine", "turnChart", "landingChart"} {
+		for _, l := range lit.FindAllString(fnBody(t, enScript, fn), -1) {
+			if lang.HasHangul(l) {
+				t.Errorf("영어 화면의 %s 가 한국어 글 %s 를 짓는다 - 언어 표(jsCatalog)에 리터럴 통째로 더한다", fn, l)
+			}
+		}
+	}
+	for _, want := range []string{`var UNIT = { s: "s", m: "m", h: "h", d: "d", ago: " ago" };`, `var TURN_NAMES = { p50: "Typical", p90: "Slow" };`,
+		`var TURN_NONE = "No answers yet";`} {
+		if !strings.Contains(enScript, want) {
+			t.Errorf("영어 화면 스크립트에 %s 가 없다", want)
 		}
 	}
 }

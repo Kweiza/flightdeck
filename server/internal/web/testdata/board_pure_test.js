@@ -1412,6 +1412,33 @@ test("영어 화면의 최종 표시값 - 시간 글(since · ago · 기다림 �
   assert.equal(E.assigneeNote({ column: "owner", owner_state: "todo", people: { assignee: null, unfilled: ["assignee"] } }, null), "Assignee unknown");
 });
 
+test("영어 화면의 작업 줄 · 단위 표 · 대시보드 글 - 틀 리터럴 통째로 옮겨 한글이 안 남는다", () => {
+  const now = "2026-01-02T00:00:00Z";
+  // 작업 줄(workLine): 신호 때 · 끊김 · 미확인 · 맡김
+  assert.equal(E.workLine({ signal_at: "2026-01-01T23:57:00Z" }, now).t, "Working · signal 3m ago");
+  assert.equal(E.workLine({ dispatched: true, signal_at: "2026-01-01T23:59:50Z" }, now).t, "Handed to a worker · signal 10s ago");
+  assert.equal(E.workLine({ signal_at: "2026-01-01T21:20:00Z" }, now).t, "Signal lost · 2h");
+  assert.equal(E.workLine({}, now).t, "Working · signal unknown");
+  // 단위 표(UNIT) 하나가 since · durText · 축 단위 · 기간 칸을 다 옮긴다
+  assert.deepEqual(J(E.UNIT), { s: "s", m: "m", h: "h", d: "d", ago: " ago" });
+  assert.deepEqual([E.durText(30), E.durText(600), E.durText(7260), E.durText(null)], ["30s", "10m", "2h 1m", "no answer"]);
+  assert.deepEqual([E.durUnit(60).name, E.durUnit(600).name, E.durUnit(9000).name], ["s", "m", "h"]);
+  assert.deepEqual(J(E.dashDayOptions(14)).map((o) => o.label), ["7d", "14d", "30d", "90d"]);
+  assert.deepEqual([E.spanText("6h"), E.spanText("7d")], ["6h", "7d"]);
+  // 대시보드 응답 시간 · 끝낸 일 (수는 틀의 N - 하나 · 여럿이 같은 꼴)
+  assert.equal(E.turnLine({ entries: 1, answered: 1, waiting: 0, unanswered: 0, p50: 600, p90: 600 }),
+    "1 entered · 1 answered · 0 waiting now · 0 ended unanswered · Typical 10m · Slow 10m");
+  assert.equal(E.turnLine({ entries: 3, answered: 2, unanswered: 1, p50: 600, p90: 3000 }), "3 entered · 2 answered · 1 unanswered · Typical 10m · Slow 50m");
+  assert.equal(E.TURN_NONE, "No answers yet");
+  assert.equal(E.landingLine(3, 1), "3 finished · 1 outside the filter");
+  const v = dashView();
+  assert.deepEqual(J(E.chartTip("turns", v, 1)), ["1/1", "2 answered", "Typical 10m", "Slow 50m"]);
+  assert.deepEqual(J(E.chartTip("turns", v, 0)), ["12/31", "No answered turns"]);
+  assert.deepEqual(J(E.chartTip("landings", v, 2)), ["1/2", "1 finished"]);
+  assert.deepEqual(J(E.chartTable("turns", v)).head, ["Day", "Answered", "Typical", "Slow"]);
+  assert.deepEqual(J(E.chartTable("landings", v)).head, ["Day", "Finished"]);
+});
+
 test("kindText 는 판단 종류의 한국어 이름이다 - 모르는 종류는 그대로, 비면 「판단」", () => {
   assert.equal(P.kindText("decision"), "결정");
   assert.equal(P.kindText("handoff"), "넘김");
@@ -2758,7 +2785,7 @@ const dashView = (o = {}) => ({
   ...o,
 });
 
-test("대시보드 질의: 거르기 쌍(칸반과 같은 filterPairs) · 날 수 쌍(원문 그대로) · 시간대만 싣고 done · 묶기 · 기간(span · end)은 안 싣는다", () => {
+test("대시보드 질의: 거르기 쌍(칸반과 같은 filterPairs - 차례 쌍 turn 만 뺀다) · 날 수 쌍(원문 그대로) · 시간대만 싣고 done · 묶기 · 기간(span · end)은 안 싣는다", () => {
   const s = { project: "p/1", done: 90, seqB: 1, ...st0, mine: false, label: "ui", extra: [["column", "done"]], page: "dashboard", group: "branch",
     tperiod: [["span", "1d"]], dperiod: [["days", "7"]], tz: "Asia/Seoul" };
   assert.equal(P.boardPath(s), "ui/stats.json?project=p%2F1&label=ui&column=done&days=7&tz=Asia%2FSeoul");
@@ -2770,7 +2797,10 @@ test("대시보드 질의: 거르기 쌍(칸반과 같은 filterPairs) · 날 �
   const kq = P.queryPairs(P.boardQuery(s)).filter((kv) => kv[0] !== "done");
   const dq = P.queryPairs(P.statsQuery(s)).filter((kv) => kv[0] !== "days" && kv[0] !== "tz");
   assert.deepEqual(J(dq), J(kq));
-  assert.equal(P.statsQuery({ ...s, mine: true }).indexOf("turn=mine") >= 0, true);
+  // 대시보드는 늘 프로젝트 전체다(G12): 내 차례를 켜도 · 주소 거르기에 차례 쌍이 있어도 질의는 같다(칸반 질의만 turn 을 싣는다)
+  assert.equal(P.statsQuery({ ...s, mine: true }), P.statsQuery(s));
+  assert.equal(P.statsQuery({ ...s, extra: [["turn", "human"], ["column", "done"]] }), P.statsQuery(s));
+  assert.ok(P.boardQuery({ ...s, mine: true }).indexOf("turn=mine") >= 0);
   // 주소 → 상태: 묶기는 안 읽고 날 수 원문을 담으며, 상태 → 주소가 그대로 되돌린다(days 는 「바뀜」 맞대기에서 빠진다)
   const addr = J(P.readAddress([["page", "dashboard"], ["group", "branch"], ["days", "30"]], LISTS));
   assert.deepEqual([addr.page, addr.group, addr.dperiod], ["dashboard", "", [["days", "30"]]]);
@@ -2785,9 +2815,10 @@ test("대시보드 늦은 답: 날 수 · 시간대 · 거르기 · 화면을 �
   const sent = J(P.boardSent(s));
   assert.equal(P.boardFresh(sent, s), true);
   assert.equal(P.boardFresh(sent, { ...s, done: 60 }), true); // 끝남 장 수는 대시보드 질의에 없다
-  for (const d of [{ dperiod: [["days", "7"]] }, { tz: "Asia/Seoul" }, { label: "x" }, { mine: false }, { page: "table" }, { page: "timeline" }, { project: "q" }, { seqB: 4 }]) {
+  for (const d of [{ dperiod: [["days", "7"]] }, { tz: "Asia/Seoul" }, { label: "x" }, { page: "table" }, { page: "timeline" }, { project: "q" }, { seqB: 4 }]) {
     assert.equal(P.boardFresh(sent, { ...s, ...d }), false, JSON.stringify(d));
   }
+  assert.equal(P.boardFresh(sent, { ...s, mine: !s.mine }), true); // 내 차례는 대시보드 질의에 없다 - 켜고 꺼도 같은 답이다
   assert.equal(P.boardFresh(J(P.boardSent({ ...s, page: "kanban" })), s), false);
 });
 
@@ -2805,7 +2836,7 @@ test("대시보드 날 수 칸: 주소 쌍 → 칸 값(꼴 밖은 0 - 서버가 
   assert.deepEqual(J(P.dashPeriodPairs(30)), [["days", "30"]]);
   assert.equal(P.dashDaysOf(P.dashPeriodPairs(90)), 90);
   // 대시보드는 보기로 저장하지 않는다(저장된 보기에 대시보드 종류가 없다 - 칸반 보기로 접지 않는다)
-  assert.equal(J(P.viewSpecOf({ ...st0, page: "dashboard", dperiod: [] }, viewFixture.single)).error, P.DASH_NO_SAVE);
+  assert.equal(J(P.viewSpecOf({ ...st0, page: "dashboard", dperiod: [] }, viewFixture.single)).error, "대시보드는 보기로 저장하지 않는다.");
   assert.equal(J(P.viewSpecOf({ ...st0, page: "timeline", tperiod: [] }, viewFixture.single)).error, undefined);
 });
 
@@ -2843,26 +2874,26 @@ test("대시보드 빈 상태 · 차트 표 · 툴팁 · 넷째 차트 덩이: �
   assert.equal(P.statsEmpty(dashView()), false);
   assert.equal(P.statsEmpty(null), false);
   assert.equal(P.statsEmpty(dashView({ cards: null })), false); // 카드를 못 읽은 답은 빈 것이 아니다
-  // 빈 상태의 처방: 내 차례면 전체 보기, 프로젝트 · 차례 밖 거르기가 있으면 거르기 지우기, 거르지 않은 빈 프로젝트는 없음
-  assert.deepEqual(J(P.emptyFixes({ filter: { project: "p" } }, false)), []);
-  assert.deepEqual(J(P.emptyFixes({ filter: { project: "p", turn: "mine" } }, true)), ["all"]);
-  assert.deepEqual(J(P.emptyFixes({ filter: { project: "p", label: ["x"] } }, false)), ["clear"]);
-  assert.deepEqual(J(P.emptyFixes({ filter: { project: "p", turn: "mine", column: ["done"] } }, true)), ["all", "clear"]);
-  assert.deepEqual(J(P.emptyFixes(null, false)), []);
+  // 빈 상태의 처방: 프로젝트 밖 거르기가 있으면 거르기 지우기, 거르지 않은 빈 프로젝트는 없음(내 차례로 거르지 않으니 전체 보기도 없다)
+  assert.equal(P.emptyClears({ filter: { project: "p" } }), false);
+  assert.equal(P.emptyClears({ filter: { project: "p", label: ["x"] } }), true);
+  assert.equal(P.emptyClears({ filter: { project: "p", column: ["done"] } }), true);
+  assert.equal(P.emptyClears({}), false);
+  assert.equal(P.emptyClears(null), false);
   const v = dashView();
-  assert.deepEqual(J(P.chartTable("turns", v)), { head: ["날", "답", "p50", "p90"], rows: [["2025-12-31", "0", "답 없음", "답 없음"],
+  assert.deepEqual(J(P.chartTable("turns", v)), { head: ["날", "답", "보통", "늦을 때"], rows: [["2025-12-31", "0", "답 없음", "답 없음"],
     ["2026-01-01", "2", "10분", "50분"], ["2026-01-02", "0", "답 없음", "답 없음"]] });
-  assert.deepEqual(J(P.chartTable("landings", v)).rows, [["2025-12-31", "0"], ["2026-01-01", "2"], ["2026-01-02", "1"]]);
+  assert.deepEqual(J(P.chartTable("landings", v)), { head: ["날", "끝낸 일"], rows: [["2025-12-31", "0"], ["2026-01-01", "2"], ["2026-01-02", "1"]] });
   assert.deepEqual(J(P.chartTable("judgments", v)).head, ["날", "결정", "넘김", "막힘", "물음", "사람 동작", "그 밖"]);
   assert.equal(P.chartTable("turns", dashView({ turns: null })), null);
   assert.equal(P.chartTable("landings", dashView({ landings: null })), null);
   assert.deepEqual(J(P.chartTip("turns", v, 0)), ["12/31", "답한 차례 없음"]);
-  assert.deepEqual(J(P.chartTip("turns", v, 1)), ["1/1", "답 2", "p50 10분", "p90 50분"]);
+  assert.deepEqual(J(P.chartTip("turns", v, 1)), ["1/1", "답 2", "보통 10분", "늦을 때 50분"]);
   assert.deepEqual(J(P.chartTip("judgments", v, 1)), ["1/1", "결정 1", "막힘 2", "그 밖 1", "합 4"]);
-  assert.deepEqual(J(P.chartTip("landings", v, 2)), ["1/2", "랜딩 1"]);
-  assert.equal(P.turnLine(v.turns), "진입 3 · 답 2 · 답 없음 1 · 전체 p50 10분 · p90 50분");
-  assert.equal(P.turnLine({ entries: 1, answered: 0, unanswered: 1, p50: null, p90: null }), "진입 1 · 답 0 · 답 없음 1 · 전체 p50 답 없음 · p90 답 없음");
-  assert.deepEqual(J(P.turnSeries(v.turns)).map((s) => [s.key, s.c, s.vals]), [["p50", 0, [null, 600, null]], ["p90", 1, [null, 3000, null]]]);
+  assert.deepEqual(J(P.chartTip("landings", v, 2)), ["1/2", "끝낸 일 1"]);
+  assert.equal(P.turnLine(v.turns), "진입 3 · 답 2 · 답 없음 1 · 보통 10분 · 늦을 때 50분");
+  assert.equal(P.turnLine({ entries: 1, answered: 0, unanswered: 1, p50: null, p90: null }), "진입 1 · 답 0 · 답 없음 1 · 보통 답 없음 · 늦을 때 답 없음");
+  assert.deepEqual(J(P.turnSeries(v.turns)).map((s) => [s.key, s.name, s.c, s.vals]), [["p50", "보통", 0, [null, 600, null]], ["p90", "늦을 때", 1, [null, 3000, null]]]);
   assert.deepEqual(v.judgments.series.map((k, i) => P.seriesClass(k, i)), ["c0", "c1", "c2", "c3", "c4", "co"]);
   assert.equal(P.seriesName("새종류"), "새종류");
   const [m, sp] = J(P.staleGroups(v));
@@ -2989,8 +3020,39 @@ test("P11 쌓기: 1건 · 99건 같은 작은 조각도 틈에 먹혀 0 이 되�
 
 test("P13 V1 요약: 지금 기다림과 답 없이 끝남을 가른다(칸이 없는 옛 답은 「답 없음」 하나)", () => {
   assert.equal(P.turnLine({ entries: 5, answered: 2, waiting: 1, unanswered: 2, p50: 600, p90: 3000 }),
-    "진입 5 · 답 2 · 지금 기다림 1 · 답 없이 끝남 2 · 전체 p50 10분 · p90 50분");
-  assert.equal(P.turnLine({ entries: 3, answered: 2, unanswered: 1, p50: 600, p90: 3000 }), "진입 3 · 답 2 · 답 없음 1 · 전체 p50 10분 · p90 50분");
+    "진입 5 · 답 2 · 지금 기다림 1 · 답 없이 끝남 2 · 보통 10분 · 늦을 때 50분");
+  assert.equal(P.turnLine({ entries: 3, answered: 2, unanswered: 1, p50: 600, p90: 3000 }), "진입 3 · 답 2 · 답 없음 1 · 보통 10분 · 늦을 때 50분");
+  assert.equal(P.turnLine({ entries: 3, answered: 2, waiting: 0, unanswered: 1, p50: 7260, p90: 30 }), "진입 3 · 답 2 · 지금 기다림 0 · 답 없이 끝남 1 · 보통 2시간 1분 · 늦을 때 30초");
+});
+
+test("B4 · B5 응답 시간이 빈 차트 대신 한 줄인 때 · 끝낸 일 요약", () => {
+  // 답이 하나도 없으면(기다림만 있어도) 차트 대신 「아직 답한 것이 없다」 - 답이 하나라도 있으면 차트다
+  assert.equal(P.turnNone({ entries: 4, answered: 0, waiting: 4, unanswered: 0 }), true);
+  assert.equal(P.turnNone({ entries: 4, answered: 1, waiting: 3, unanswered: 0 }), false);
+  assert.equal(P.turnNone({ entries: 0, answered: 0, unanswered: 0 }), true);
+  assert.equal(P.turnNone(null), true);
+  assert.equal(P.TURN_NONE, "아직 답한 것이 없다");
+  // 끝낸 일 줄: 합 · 거른 카드에 안 걸린 수(0 이면 안 쓴다)
+  assert.equal(P.landingLine(3, 1), "끝낸 일 3 · 거르기 밖 1");
+  assert.equal(P.landingLine(0, 0), "끝낸 일 0");
+  assert.equal(P.landingLine(2, undefined), "끝낸 일 2");
+});
+
+test("B6 넷째 판(낡은 기기 · 서브 프로젝트)은 볼 것이 있을 때만 - 다 신선 · 정의 없음이면 판째 안 그린다, 모름은 볼 것이다", () => {
+  const fresh = { threshold_s: 120, stale: 0, fresh: 2, unknown: 0, cards_unknown: 0, list: [], more: 4 };
+  const none = { defined: false, warn: 0, pending: 0, unknown: 0 }, clean = { defined: true, warn: 0, pending: 0, unknown: 0 };
+  assert.equal(P.staleShown(dashView({ machines: fresh, subprojects: none })), false);
+  assert.equal(P.staleShown(dashView({ machines: fresh, subprojects: clean })), false);
+  assert.equal(P.staleShown(dashView({ machines: { ...fresh, fresh: 0 }, subprojects: none })), false); // 기기가 하나도 없다 - 볼 것이 없다
+  // 기기 덩이: 낡음 · 신호 없음 · 기기 모를 카드 · 칸 없음(모름) 하나만으로도 그린다
+  for (const m of [{ ...fresh, stale: 1 }, { ...fresh, unknown: 1 }, { ...fresh, cards_unknown: 1 }, undefined]) {
+    assert.equal(P.staleShown(dashView({ machines: m, subprojects: none })), true, JSON.stringify(m));
+  }
+  // 서브 프로젝트 덩이: 경고 · 아직 없음 · 미확인 · 못 읽음(null) 하나만으로도 그린다
+  for (const sp of [{ ...clean, warn: 1 }, { ...clean, pending: 1 }, { ...clean, unknown: 1 }, null]) {
+    assert.equal(P.staleShown(dashView({ machines: fresh, subprojects: sp })), true, JSON.stringify(sp));
+  }
+  assert.equal(P.staleShown(dashView()), true);
 });
 
 test("P14 못 읽은 차트의 까닭: 그 차트 재료 축의 실패 detail 만(다른 축 · 실패 없음은 빈 목록)", () => {
