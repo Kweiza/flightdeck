@@ -76,6 +76,13 @@ func HumanState(labels []string) string {
 	return ""
 }
 
+// InHumanTurnState 는 열린 카드가 사람 차례 상태(할 일 · 돌아간 것 - HumanState)에 있는가다. 열과 무관하다 - 선점돼 진행 중 열에 있는 카드도
+// 꼬리표가 차례를 정한다(MyTurn 과 같은 판정). 닫힌 카드는 아니다. 순수 함수다. 사람 차례 시각을 읽는 자리(store 의 읽을 카드 고르기 ·
+// service 의 turn_at · back_at)가 이 하나로 같은 카드를 고른다.
+func InHumanTurnState(column, humanState string) bool {
+	return column != ColumnDone && humanState != ""
+}
+
 // Summary 는 본문의 요약 한 줄이다: 규약 줄과 장부 머리 줄이 아닌 첫 줄(앞뒤 공백을 걷고 200자까지). 순수 함수다.
 func Summary(body string) string {
 	for _, line := range splitLines(body) {

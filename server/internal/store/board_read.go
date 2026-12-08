@@ -79,7 +79,7 @@ type BoardAxes struct {
 	// 판단(표의 「마지막 판단」 칸 · 칸반과 대시보드의 막힘 - 같은 읽기)을 읽는가다.
 	Links        bool
 	LastJudgment bool
-	// HumanTurns 는 사람 차례 열 카드(열린 · 선점 항목 중 board.Column 이 사람 차례인 것)마다 마지막 사람 차례 진입과 그 뒤 마지막 사람
+	// HumanTurns 는 사람 차례 상태의 카드(열린 · 선점 항목 중 board.InHumanTurnState - 선점돼 진행 중 열에 있어도)마다 마지막 사람 차례 진입과 그 뒤 마지막 사람
 	// 동작 시각을 읽는가다(칸반 카드의 turn_at · back_at - readLastHumanTurns). 칸반 머리만 읽는다.
 	HumanTurns bool
 }
@@ -103,7 +103,7 @@ type BoardStructure struct {
 	Branch BranchRead
 	// BoardLinks 는 선행 · 막히는 카드 · 마지막 판단 축이다(board_links.go - 표의 선행 칩 · 마지막 판단 한 줄).
 	BoardLinks
-	// HumanTurns 는 사람 차례 열 카드 id → 사람 차례 시각(LastHumanTurn)이다(BoardAxes.HumanTurns 로 물었을 때만 - 안 물었으면 nil, 진입 ·
+	// HumanTurns 는 사람 차례 상태의 카드 id → 사람 차례 시각(LastHumanTurn)이다(BoardAxes.HumanTurns 로 물었을 때만 - 안 물었으면 nil, 진입 ·
 	// 동작 기록이 다 없는 카드는 키가 없다). 못 읽으면 nil 이고 HumanTurnsErr 가 찬다(「기록 없음」이 아니라 「모른다」).
 	HumanTurns    map[string]LastHumanTurn
 	HumanTurnsErr error
@@ -194,9 +194,9 @@ func (s *Store) BoardSnapshot(ctx context.Context, project string, doneLimit int
 		if out.Accounts, err = readBoardAccounts(ctx, q); err != nil || !axes.Structure {
 			return err
 		}
-		var human []string // 사람 차례 열 카드(닫힌 카드는 그 열이 아니다 - 열린 · 선점 목록만 본다)
+		var human []string // 사람 차례 상태의 카드(열과 무관 - board.InHumanTurnState, 닫힌 카드는 아니다 - 열린 · 선점 목록만 본다)
 		for _, it := range out.Items {
-			if _, claimed := out.Claims[it.ID]; axes.HumanTurns && board.Column(it, claimed) == board.ColumnHuman {
+			if _, claimed := out.Claims[it.ID]; axes.HumanTurns && board.InHumanTurnState(board.Column(it, claimed), board.HumanState(it.Labels)) {
 				human = append(human, it.ID)
 			}
 		}
@@ -210,7 +210,7 @@ func (s *Store) BoardSnapshot(ctx context.Context, project string, doneLimit int
 }
 
 // readBoardStructure 는 칸반 카드 cards 의 구조 축을 읽기 트랜잭션 q 의 끝에서 읽는다: 가족(자식 셈 · 부모 요약) → 갈래 재료 → 선행 ·
-// 막히는 카드 → 마지막 판단 → 사람 차례 진입(human - 사람 차례 열 카드 id) → (정의가 있으면) 건강. 가족 · 갈래 · 진입은 보조 축
+// 막히는 카드 → 마지막 판단 → 사람 차례 진입(human - 사람 차례 상태의 카드 id, board.InHumanTurnState) → (정의가 있으면) 건강. 가족 · 갈래 · 진입은 보조 축
 // 저장점(readAside)이라 실패해도 뒤 축이 이어 읽고, 건강은 문장 기한(statement_timeout)을 거는 마지막 질의들이다(OpenSnapshot 과 같은
 // 순서 규칙).
 func (s *Store) readBoardStructure(ctx context.Context, q *txConn, project string, cards []model.Item, human []string,

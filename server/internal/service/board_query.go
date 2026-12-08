@@ -29,8 +29,9 @@ type BoardQueryInput struct {
 // BoardQueryView 는 거른 카드 집합 한 장이다.
 //
 // Counts 는 거르기 전 열마다의 수(끝남은 원장의 닫힌 항목 전체 수 - 칸반 머리와 같은 뜻), Matched 는 읽은 카드 중 거르기에 맞은 열마다의
-// 수다(끝남은 읽은 장 안에서). Counts 의 blocked(CountBlocked)는 거르기 전 막힌 카드 수다 - 칸반 한 장(board.json)만 싣고
-// (boardShape.glance), 마지막 판단 축을 못 읽은 때(실패 한 줄 last_judgment)는 키가 없다(「모름」을 0 으로 접지 않는다). DoneRead 는 거르기 전에 읽은 끝남 장 수(「더 보기」의 재료), Labels 는 거르기 전 카드의 꼬리표 중 꼬리표 거르기
+// 수다(끝남은 읽은 장 안에서). Counts 의 blocked(CountBlocked)는 거르기 전 막힌 카드 수, mine(CountMine)은 거르기 전 내 할 일 수,
+// answered(CountAnswered)는 거르기 전 돌아간 카드 수다 - 셋 다 칸반 한 장(board.json)만 싣고(boardShape.glance), 그 축을 못 읽은 때(실패 한 줄
+// last_judgment · turn_at)는 키가 없다(「모름」을 0 으로 접지 않는다). DoneRead 는 거르기 전에 읽은 끝남 장 수(「더 보기」의 재료), Labels 는 거르기 전 카드의 꼬리표 중 꼬리표 거르기
 // 꼴을 지나는 것 전부(글자 순 - 꼬리표 거르기의 보기, board.FilterValueOK - 보인 꼬리표는 고르면 거른다)다. Unresolved 는 이번 답에 적용하지 못한 거르기 키다: 갈래 축을 못 읽었거나(실패 한 줄 subproject) 갈래가 없는
 // 프로젝트면 branch 를 거르지 않고 여기에 싣는다(안 보임 ≠ 없음 - 화면이 「갈래 거르기 꺼짐」을 말한다).
 type BoardQueryView struct {
@@ -55,6 +56,13 @@ type BoardQueryView struct {
 // CountBlocked 는 Counts 의 막힌 카드 수 키다(열 넷과 나란한 키 - 열이 아니다).
 const CountBlocked = "blocked"
 
+// CountMine 은 Counts 의 내 할 일 수 키다(거르기 전 카드 중 보는 사람의 my_turn 이 todo 인 것 - 상태 띠 「내 차례」 수).
+// CountAnswered 는 Counts 의 돌아간 카드 수 키다(한눈 answered 의 전체 수 - 사람 차례 축을 못 읽어 돌아간 때를 모르면 키가 없다).
+const (
+	CountMine     = "mine"
+	CountAnswered = "answered"
+)
+
 // glanceShown 은 한눈 목록마다 싣는 카드 수 상한이다(수는 Counts 가 상한 없이 말한다).
 const glanceShown = 5
 
@@ -78,6 +86,7 @@ type BoardGlance struct {
 // 줄 세우지 않는다). blocked 가 nil 이면 마지막 판단 축을 모르고, answered 가 nil 이면 돌아간 때를 모른다.
 type glanceBuilder struct {
 	blocked, running, answered *lineTop
+	mine                       int // 내 할 일(my_turn todo) 수
 	claims                     map[string]store.BoardClaim
 }
 
@@ -92,6 +101,9 @@ func newGlance(judged bool, claims map[string]store.BoardClaim) *glanceBuilder {
 
 // add 는 거르기 전 카드 c 하나를 한눈에 넣는다.
 func (b *glanceBuilder) add(c KanbanCard) {
+	if c.MyTurn == board.HumanTodo {
+		b.mine++
+	}
 	if l, ok := blockedLine(c); ok && b.blocked != nil {
 		b.blocked.push(l)
 	}
@@ -117,20 +129,20 @@ func (b *glanceBuilder) add(c KanbanCard) {
 	}
 }
 
-// view 는 지은 한눈과 막힌 카드 수다(마지막 판단 축을 모르면 nil).
-func (b *glanceBuilder) view() (BoardGlance, *int) {
+// view 는 지은 한눈과, 그 수를 counts 에 싣는다(CountMine · CountBlocked · CountAnswered - 축을 모르는 수는 키가 없다).
+func (b *glanceBuilder) view(counts map[string]int) BoardGlance {
 	g := BoardGlance{Running: b.running.lines}
-	var blocked *int
+	counts[CountMine] = b.mine
 	if b.blocked != nil {
-		g.Blocked, blocked = b.blocked.lines, &b.blocked.total
+		g.Blocked, counts[CountBlocked] = b.blocked.lines, b.blocked.total
 	}
 	if b.answered != nil {
-		g.Answered = b.answered.lines
+		g.Answered, counts[CountAnswered] = b.answered.lines, b.answered.total
 	}
-	return g, blocked
+	return g
 }
 
-// humanTurnTimes 는 사람 차례 열 카드의 turn_at · back_at 이다(lt · ok - 사람 차례 축이 읽은 그 카드의 기록, born - 지금 카드의 생성 시각).
+// humanTurnTimes 는 사람 차례 상태의 카드(board.InHumanTurnState - 열과 무관)의 turn_at · back_at 이다(lt · ok - 사람 차례 축이 읽은 그 카드의 기록, born - 지금 카드의 생성 시각).
 // 생성보다 앞선 기록(같은 좌표 옛 카드의 것)은 버린다(turnOfCard). 순수 함수다.
 //
 //   - 할 일(HumanTodo): turnAt 은 마지막 진입 시각, 없으면 nil(배포 전 카드). backAt 은 nil.
@@ -306,7 +318,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 			blocked := cardBlocked(kc)
 			kc.Blocked = &blocked
 		}
-		if c.Column == board.ColumnHuman && turns != nil {
+		if turns != nil && board.InHumanTurnState(c.Column, c.HumanState) { // 열과 무관 - 선점돼 진행 중 열에 있는 할 일도 진입 시각을 싣는다
 			lt, ok := turns[it.ID]
 			kc.TurnAt, kc.BackAt = humanTurnTimes(c.HumanState, lt, ok, it.CreatedAt)
 		}
@@ -344,10 +356,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 	}
 	var g *BoardGlance
 	if glance != nil {
-		v, blocked := glance.view()
-		if blocked != nil { // 마지막 판단 축을 모르면 키가 없다
-			view.Counts[CountBlocked] = *blocked
-		}
+		v := glance.view(view.Counts)
 		g = &v
 	}
 	if snap.ClosedTotal > view.Counts[board.ColumnDone] {

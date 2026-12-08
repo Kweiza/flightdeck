@@ -766,8 +766,10 @@
   }
  ],
  "counts": {
+  "answered": 1,
   "blocked": 0,
   "done": 2,
+  "mine": 1,
   "owner": 2,
   "running": 1,
   "waiting": 5

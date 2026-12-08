@@ -435,8 +435,8 @@ var boardChecklistRedesign = []boardRow{
 	{"접힌 메뉴의 요약 글(지금 보기 · 켜진 거르기 수 · 운영 화면 이름)", []string{"P.filterCount(S)", `<summary>운영<span id="ops-name"></span></summary>`, `id="view-name"`}, nil},
 	{"상태 글은 끊김 · 실패만", []string{"P.statusLine(s)", "#status:empty { display: none; }"}, nil},
 	{"상태 띠: 내 차례 · 막힘 · 진행 중 · 대기 · 끝남(도구 줄 - 누르면 그 보기로)", []string{`<nav id="strip" class="strip kanban-view" aria-label="상태 띠">`,
-		`data-strip="mine"`, `data-strip="blocked"`, `data-strip="running"`, `data-strip="waiting"`, `data-strip="done"`, "P.stripCounts(v)"}, []string{"counts"}},
-	{"내 차례 출발표 행 · 상태 칸 · 빈 내 차례", []string{`<ol id="mine-rows" aria-label="내 차례"></ol>`, "P.mineRows(v.cards)", "P.slotOf(c)", "P.nextAction(c)",
+		`data-strip="mine"`, `data-strip="blocked"`, `data-strip="running"`, `data-strip="waiting"`, `data-strip="done"`, "P.stripView(v, S)"}, []string{"counts"}},
+	{"내 차례 출발표 행 · 상태 칸 · 빈 내 차례", []string{`<ol id="mine-rows" aria-label="내 차례"></ol>`, "P.mineRows(v.cards)", "P.slotOf(c)", "P.rowView(c, now, turnUnk, location.href)",
 		`<div id="mine-empty" class="dempty" hidden><span>지금 내 차례가 없다</span></div>`, `imgEl("empty")`, ".slot.stop { color: var(--stop); }"},
 		[]string{"turn_at", "my_turn"}},
 	{"상세 서랍: 대화 상자 · 어둡게 깔기 · 머리 · 바닥 띠 고정", []string{`role="dialog" aria-modal="true" aria-labelledby="detail-title"`, `<div id="detail-dim"></div>`,
@@ -457,9 +457,9 @@ func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardCheck
 // 상태 띠 · 행의 기다림 · 아래 판 둘이다. back_at 은 화면이 직접 안 읽고(돌아간 것은 행이 아니라 아래 판 answered 의 시각이 말한다) 서버 칸만
 // 재므로 checkBoardRows(스크립트가 칸을 읽는가) 대신 이 시험이 문서 표지와 응답 칸을 따로 잰다.
 var boardChecklistGlance = []boardRow{
-	{"한눈: 기다림 · 막힘 · 하는 중 · 방금 반영", []string{`id="strip"`, "rowEl(c, now, turnUnk)", "P.waitText(c.turn_at, now)",
-		"list(g && g.running,", "list(g && g.blocked,", "list(g && g.answered,", `<section id="glance-run" class="gpanel" hidden><h3>Claude 가 하는 중</h3>`,
-		`<section id="glance-stop" class="gpanel" hidden><h3>막힘 · 방금 한 것</h3>`}, []string{"turn_at", "back_at", "blocked", "glance", "running", "answered"}},
+	{"한눈: 기다림 · 막힘 · 하는 중 · 방금 반영", []string{`id="strip"`, "rowEl(c, now, turnUnk)", `P.waitCell(w.getAttribute("data-at"), now, unk)`,
+		"P.glancePanels(v)", `<section id="glance-run" class="gpanel" hidden><h3>Claude 가 하는 중 <span class="n"></span></h3>`,
+		`<section id="glance-stop" class="gpanel" hidden><h3>막힘 · 방금 한 것 <span class="n"></span></h3>`}, []string{"turn_at", "back_at", "blocked", "glance", "running", "answered"}},
 }
 
 func TestBoardChecklistGlanceKeys(t *testing.T) {
@@ -505,17 +505,28 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 		"wireMenus":       {"e.stopImmediatePropagation(); closeMenus(null);"},
 		"closeMenus":      {"var held = d.contains(document.activeElement);", `if (held) d.querySelector("summary").focus();`},
 		"paintPage":       {"\n    closeMenus(null);", `$("ops-name").textContent = `},
-		"loadBoard":       {"var firstRefusal = !S.refused;", `if (firstRefusal) $("filter-menu").open = true;`},
+		"loadBoard":       {"var firstRefusal = !S.refused;", `if (firstRefusal) $("filter-menu").open = true;`, "S.boardRecv = Date.now();"},
 		"renderTabs":      {"\n    paintViewName(cur);\n"},
 		"renderFilterBar": {`$("filter-n").textContent = n ? " " + n : "";`},
-		"renderBoard":     {"\n    if (S.mine) paintMine(v);\n", "\n    paintStrip(v);\n", "\n    stripGo();"},
-		"clearBoard":      {"\n    paintStrip(null);\n", `$("mine-view").hidden = true;`},
-		"init":            {"\n    wireMenus();\n", `stripPick(b.getAttribute("data-strip"));`},
-		"stripPick":       {"applyTab(P.FIXED_TABS[0]);", "setMine(false);", "stripGo();"},
-		"paintMine":       {"rowEl(c, now, turnUnk)", "\n    paintGlance(v);", `failed(v, "turn_at")`},
-		"paintGlance":     {`paintPanel($("glance-run"), list(g && g.running,`, `paintPanel($("glance-stop"), list(g && g.blocked,`},
-		"rowEl":           {"P.waitText(c.turn_at, now)", "slotEl(P.slotOf(c))", "P.nextAction(c)", `btn("primary", "열기", open)`},
-		"drawDetail":      {`add(head, el("div", "dslot", slotEl(P.slotOf(c))));`},
+		"renderBoard": {"\n    if (S.mine) paintMine(v);\n", "\n    paintStrip(v);\n", "\n    stripGo();", "var mark = focusMark();", "\n    focusBack(mark);\n    stripGo();",
+			`if (S.mine) $("mine-view").appendChild(sentEl); else $("branchbar").parentNode.insertBefore(sentEl, $("branchbar"));`},
+		"clearBoard": {"\n    paintStrip(null);\n", `$("mine-view").hidden = true;`},
+		"init":       {"\n    wireMenus();\n", `stripPick(b.getAttribute("data-strip"));`, "setInterval(tickWaits, 60000);"},
+		// 띠 누름 한 규칙(P.stripTarget): 고정 탭을 연 뒤(adoptAddress 가 옛 열을 비운다) 눌린 열 · 갈 자리를 둔다 - 순서는 아래 따로 잰다.
+		"stripPick":    {"var t = P.stripTarget(key);", "applyTab(P.FIXED_TABS[t.tab]);", "S.stripCol = t.col;", "S.stripGo = t.go;"},
+		"stripGo":      {"var key = S.stripGo;\n    S.stripGo = \"\";\n    if (!key) return;"},
+		"adoptAddress": {`S.stripCol = "";`},
+		"refilter":     {`S.stripCol = "";`},
+		"paintStrip":   {"var view = P.stripView(v, S);", `b.querySelector("b").textContent = x.b;`, `b.classList.toggle("zero", x.zero);`, `if (x.pressed !== null) b.setAttribute("aria-pressed", String(x.pressed));`},
+		"paintMine":    {"rowEl(c, now, turnUnk)", "\n    paintGlance(v);", `failed(v, "turn_at")`, "P.liveNow(v.at, S.boardRecv, Date.now())", `note.hidden = !!(v.viewer && v.viewer.account);`, `$("mine-table").hidden = !rows.length;`},
+		"tickWaits":    {"P.liveNow(v.at, S.boardRecv, Date.now())", `fillWait(w, P.waitCell(w.getAttribute("data-at"), now, unk));`},
+		"rowEl": {"P.rowView(c, now, turnUnk, location.href)", "fillWait(wait, r.wait);", "slotEl(r.slot)", `a.em ? el("em", "", a.em) : null`, "r.links.map(qaEl).concat([open])",
+			`open.setAttribute("aria-label", r.open);`, `row.addEventListener("click", function (e) { if (!e.target.closest("a")) openItem(project, c.id); });`},
+		"paintGlance": {"var p = P.glancePanels(v), project = v.project;", `paintPanel($("glance-run"), p.run, project);`, `paintPanel($("glance-stop"), p.stop, project);`},
+		"paintPanel":  {`sec.querySelector("h3 .n").textContent = panel.head;`, "panel.rows.map(function (r) { return miniEl(r, project); })", "sec.hidden = !panel.rows.length;"},
+		"miniEl":      {"function () { openItem(project, r.id); }", `b.setAttribute("data-id", r.id);`, "if (project !== S.project) return;", "openAddress(P.blockedAddress(project));", "stripPick(r.go);"},
+		"cardEl":      {`"사람: " + P.ownerFirst(c.owner)`},
+		"drawDetail":  {`add(head, el("div", "dslot", slotEl(P.slotOf(c))));`},
 	}
 	for fn, marks := range want {
 		body := fnBody(t, script, fn)
@@ -530,6 +541,15 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 	}
 	if n := strings.Count(fnBody(t, script, "renderFilterBar"), "filter-menu"); n != 0 {
 		t.Errorf("renderFilterBar 가 거르기 메뉴를 연다(%d) - 갱신마다 억지로 열린다, 거절이 처음 올 때(loadBoard)만 연다", n)
+	}
+	if s := fnBody(t, script, "stripPick"); strings.Index(s, "applyTab(") > strings.Index(s, "S.stripCol = t.col;") {
+		t.Error("stripPick 이 눌린 열을 탭 열기보다 먼저 둔다 - 탭을 열며(adoptAddress) 지워진다")
+	}
+	if n := strings.Count(fnBody(t, script, "rowEl"), "btn("); n != 0 {
+		t.Errorf("rowEl 의 단추가 제 동작을 단다(%d) - 여는 길은 행의 누름 하나다(단추 누름이 행으로 올라온다, 두 번 열지 않게)", n)
+	}
+	if !strings.Contains(doc, `{ box: "board", homes: "[data-id]" }`) {
+		t.Error("칸반(#board)의 초점 집(data-id)이 없다 - SSE 다시 그리기가 행 · 아래 판 · 카드의 초점을 잃는다")
 	}
 	if strings.Contains(fnBody(t, script, "drawDetail"), "P.turnText(") {
 		t.Error("서랍 머리가 차례 칩(P.turnText)을 그린다 - 서랍 머리는 상태 칸(P.slotOf) 하나다")
@@ -1264,4 +1284,43 @@ func TestBoardPureJS(t *testing.T) {
 		t.Fatalf("보드 순수 덩이 시험 출력에 OK 줄이 없다:\n%s", out)
 	}
 	t.Logf("%s", strings.TrimSpace(string(out)))
+}
+
+// TestBoardMineViewEnglish 는 영어 화면(FD_LANG=en)의 내 차례 화면이다: 문서 글(띠 · 띠 이름 · 표 머리 · 판 이름 · 빈 글)이 줄째 영어이고(앞 조각
+// 규칙이 먼저 맞아 반쪽 줄로 되돌아가지 않는다), 스크립트가 짓는 글(상태 칸 · 기다림 칸 · 다음 행동 · 열기 · 아래 판의 모름 줄 · 외 N장)의 리터럴에
+// 한글이 남지 않는다. 대기(열 - Queued)와 기다림(행의 기다린 길이 - Waiting)은 다른 말이다.
+func TestBoardMineViewEnglish(t *testing.T) {
+	en := getBoard(t, WithLang(lang.English)).Body.String()
+	for _, want := range []string{
+		`<nav id="strip" class="strip kanban-view" aria-label="Status">`,
+		`data-strip="mine" aria-pressed="false">My turn <b></b>`, `data-strip="blocked">Blocked <b></b>`, `data-strip="running" aria-pressed="false">Running <b></b>`,
+		`data-strip="waiting" aria-pressed="false">Queued <b></b>`, `data-strip="done" aria-pressed="false">Done <b></b>`,
+		`<span>Waiting</span><span>To do</span><span>Card</span><span>Next</span>`, `<ol id="mine-rows" aria-label="My turn"></ol>`,
+		`<span>Nothing is your turn now</span>`, `<h3>Claude is working on <span class="n"></span></h3>`, `<h3>Blocked · just done <span class="n"></span></h3>`,
+	} {
+		if !strings.Contains(en, want) {
+			t.Errorf("영어 화면에 %s 가 없다", want)
+		}
+	}
+	for _, block := range [][2]string{{`<nav id="strip"`, "</nav>"}, {`<div id="mine-view"`, `<section class="col"`}} {
+		i := strings.Index(en, block[0])
+		if j := strings.Index(en[i:], block[1]); i < 0 || j < 0 || lang.HasHangul(en[i:i+j]) {
+			t.Errorf("영어 화면의 %s 덩이에 한글이 남았다", block[0])
+		}
+	}
+	script := scriptOf(t, en)
+	lit := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+	for _, fn := range []string{"slotOf", "ownerFirst", "waitCell", "nextAction", "rowView", "glancePanels", "rowEl", "fillWait", "miniEl"} {
+		for _, l := range lit.FindAllString(fnBody(t, script, fn), -1) {
+			if lang.HasHangul(l) {
+				t.Errorf("영어 화면의 %s 가 한국어 글 %s 를 짓는다 - 언어 표(jsCatalog)에 리터럴 통째로 더한다", fn, l)
+			}
+		}
+	}
+	for _, want := range []string{`{ t: "Working", cls: "run" }`, `unit: "just now"`, `"Open: " + c.title`, `"Recommended: " + d.recommended`, `nOf("N options, pick one", n)`,
+		`nOf("+N more", owner.length - 1)`, `nOf("+N more", more)`, `blocked: "Blocked: unknown - could not read (see the failure line above)"`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("영어 화면 스크립트에 %s 가 없다", want)
+		}
+	}
 }

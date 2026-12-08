@@ -145,6 +145,7 @@ main.board.mine { display: block; padding-top: 0; }
 .slot.stop { color: var(--stop); }
 .slot.dim { color: var(--ink-3); }
 #mine-note { margin: 0 0 var(--sp-2); font-size: var(--fs-sub); }
+#mine-view #sent { margin: var(--sp-4) 0 0; } /* 내 차례에서는 아래 판 밑(renderBoard 가 옮긴다) */
 #mine-empty { background: var(--raise); border-radius: 0 var(--r-card) var(--r-card) var(--r-card); }
 .lower { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--sp-4); margin-top: var(--sp-4); align-items: start; }
 .gpanel { background: var(--panel); border-radius: var(--r-card); }
@@ -160,6 +161,8 @@ button.mini:hover { background: var(--raise); }
 .mini .ml, .mini .r { color: var(--ink-3); }
 .mini .r { text-align: right; white-space: nowrap; }
 .mini.unk { display: block; color: var(--stop); }
+.mini.more { display: block; color: var(--ink-2); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+.gpanel h3 .n { margin-left: var(--sp-2); font-weight: 400; }
 section.col { min-width: 0; }
 section.col[hidden] { display: none; }
 section.col h2 { font-size: var(--fs-th); margin: 0 0 var(--sp-2); display: flex; gap: var(--sp-2); align-items: baseline; color: var(--ink-2); }
@@ -552,6 +555,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
     </div>
   </details>
 </div>
+<div id="sent" class="kanban-only kanban-view" hidden aria-label="보낸 알림"></div>
 <div id="branchbar" class="kanban-only kanban-view" hidden aria-label="갈래"></div>
 <div id="tablebar" class="fbar table-view" aria-label="표 칸">
   <label>묶기 <select id="tg1" aria-label="첫째 묶기"><option value="">묶지 않음</option></select></label>
@@ -583,8 +587,8 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
     </div>
     <div id="mine-empty" class="dempty" hidden><span>지금 내 차례가 없다</span></div>
     <div class="lower">
-      <section id="glance-run" class="gpanel" hidden><h3>Claude 가 하는 중</h3><div class="glist"></div></section>
-      <section id="glance-stop" class="gpanel" hidden><h3>막힘 · 방금 한 것</h3><div class="glist"></div></section>
+      <section id="glance-run" class="gpanel" hidden><h3>Claude 가 하는 중 <span class="n"></span></h3><div class="glist"></div></section>
+      <section id="glance-stop" class="gpanel" hidden><h3>막힘 · 방금 한 것 <span class="n"></span></h3><div class="glist"></div></section>
     </div>
   </div>
   <section class="col" data-col="waiting"><h2>대기 <span class="n"></span></h2><div class="cards"></div></section>
@@ -593,7 +597,6 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   <section class="col" data-col="done"><h2>끝남 <span class="n"></span></h2><div class="cards"></div>
     <button id="more-done" class="more" type="button" hidden>더 보기 30장</button></section>
 </main>
-<div id="sent" class="kanban-only kanban-view" hidden aria-label="보낸 알림"></div>
 <main id="progress" class="progress" hidden aria-label="진행"></main>
 <main id="decisions" class="decisions" hidden aria-label="결정">
   <div class="dfilters" role="search">
@@ -917,14 +920,15 @@ var FDPure = (function () {
   // 「나에게 돌아옴」(내가 만든 카드가 조정자 차례로 돌아왔다) · 빈 글. 판정은 서버(board.MyTurn)다.
   function turnText(t) { return t === "todo" ? "내 할 일" : t === "back" ? "나에게 돌아옴" : ""; }
 
-  // slotOf 는 카드 c 의 상태 칸 {t, cls} 다(내 차례 행 · 서랍 머리가 같이 쓴다 - 칸 글이 늘 뜻을 말하고 색은 거들 뿐이다). 사람 차례 열은 할
-  // 것의 꼴로(결정 묶음이나 선택: 줄 → 고를 것, 사람: 줄 → 할 일, 그 밖 읽을 것, 돌아간 것 → 반영됨), 그 밖 열은 막힘(서버 blocked - 모르면
-  // null 이라 막힘이 아니다) · 작업 중 · 대기 · 끝남 · 버림. cls: "" 호박 · read 보조 글 · run 작업 중 · stop 막힘 · dim 흐림.
+  // slotOf 는 카드 c 의 상태 칸 {t, cls} 다(내 차례 행 · 서랍 머리가 같이 쓴다 - 칸 글이 늘 뜻을 말하고 색은 거들 뿐이다). 끝남 · 버림이 먼저고,
+  // 그다음 사람 차례 상태(owner_state - 열보다 먼저: 선점돼 진행 중 열에 있는 내 할 일도 할 것의 꼴이다)는 할 것의 꼴로(돌아간 것 → 반영됨, 결정
+  // 묶음이나 선택: 줄 → 고를 것, 사람: 줄 → 할 일, 그 밖 읽을 것), 그 밖은 막힘(서버 blocked - 모르면 null 이라 막힘이 아니다) · 작업 중 · 대기.
+  // cls: "" 호박 · read 보조 글 · run 작업 중 · stop 막힘 · dim 흐림.
   function slotOf(c) {
     if (c.state === "dropped") return { t: "버림", cls: "stop" };
     if (c.column === "done") return { t: "끝남", cls: "dim" };
-    if (c.column === "owner") {
-      if (c.owner_state === "back") return { t: "반영됨", cls: "read" };
+    if (c.owner_state === "back") return { t: "반영됨", cls: "read" };
+    if (c.owner_state === "todo" || c.column === "owner") {
       if (c.decision || (c.choices && c.choices.length)) return { t: "고를 것", cls: "" };
       if (c.owner && c.owner.length) return { t: "할 일", cls: "" };
       return { t: "읽을 것", cls: "read" };
@@ -933,36 +937,123 @@ var FDPure = (function () {
     if (c.column === "running") return { t: "작업 중", cls: "run" };
     return { t: "대기", cls: "dim" };
   }
-  // waitText 는 at 부터 서버 시각 now 까지 기다린 길이의 수 · 단위 {n, unit} 이다(「2」 · 「시간」 - since 와 같은 경계). at 이 없거나 못 재면 null 이다
-  // (부르는 쪽이 빈 칸 · 「미확인」을 가린다 - 0 으로 바꾸지 않는다).
-  function waitText(at, now) {
-    var m = /^([0-9]+)(.+)$/.exec(at ? since(at, now) : "");
-    return m ? { n: m[1], unit: m[2] } : null;
+  // ownerFirst 는 사람: 줄 목록의 첫 줄과 나머지 줄 수다(「키 갱신 외 2줄」 - 칸반 카드의 사람 줄 · 내 차례 행의 다음 행동이 같이 쓴다). 없으면 빈 글.
+  // 수가 든 글은 틀 한 리터럴(「외 N줄」)의 N 을 바꿔 짓는다 - 영어 화면은 리터럴을 통째로 옮기므로(언어 표 jsCatalog) 조각이 다른 글과 안 엉킨다.
+  function nOf(tpl, n) { return tpl.replace("N", String(n)); }
+  function ownerFirst(owner) {
+    return owner && owner.length ? owner[0] + (owner.length > 1 ? " " + nOf("외 N줄", owner.length - 1) : "") : "";
+  }
+  // waitCell 은 내 차례 행의 기다림 칸 {n, unit, cls} 다: at(turn_at)부터 서버 시각 now 까지 - 1분 미만은 「방금」(n 빈 글), 그 위는 수 · 단위
+  // (「2」 · 「시간」 - since 와 같은 경계). at 이 없거나 못 재면 빈 칸이고, 사람 차례 축을 못 읽었으면(unk) 「미확인」(cls unk)이다 - 0 으로 바꾸지 않는다.
+  function waitCell(at, now, unk) {
+    var s = at ? (Date.parse(now) - Date.parse(at)) / 1000 : NaN, m;
+    if (!isFinite(s)) return unk ? { n: "", unit: UNKNOWN, cls: "unk" } : { n: "", unit: "", cls: "" };
+    if (s < 60) return { n: "", unit: "방금", cls: "" };
+    m = /^([0-9]+)(.+)$/.exec(since(at, now));
+    return { n: m[1], unit: m[2], cls: "" };
+  }
+  // liveNow 는 받은 응답의 서버 시각 at 에 받은 뒤 흐른 시간(recv → nowMs, 브라우저 시계 - 음수는 0)을 더한 지금의 서버 시각이다. 기다림이 다음
+  // 갱신까지 받은 때에 멈추지 않게 한다(행을 그릴 때 · 1분마다 기다림 칸만 다시 그릴 때). at · recv 를 못 읽으면 at 그대로.
+  function liveNow(at, recv, nowMs) {
+    var t = Date.parse(at);
+    return isFinite(t) && isFinite(recv) ? new Date(t + Math.max(0, nowMs - recv)).toISOString() : at;
   }
   // nextAction 은 내 차례 행의 다음 행동 {em, t} 다: em 은 호박 강조 조각(결정의 추천 · 고를 보기 수), t 는 그 뒤 보조 글. 결정이면 「추천 X」(추천이
-  // 없으면 「보기 N개 중 하나」) · 「의견 갈림」(갈렸을 때) 또는 「추천 없음」, 선택: 줄만 있으면 「보기 N개 중 하나」, 사람: 줄이면 첫 줄, 그 밖은 요약.
+  // 없으면 「N개 보기 중 하나」) · 「의견 갈림」(갈렸을 때) 또는 「추천 없음」, 선택: 줄만 있으면 「N개 보기 중 하나」, 사람: 줄이면 첫 줄(외 N줄), 그 밖은 요약.
   function nextAction(c) {
     var d = c.decision;
     if (d) {
       var n = (d.options || []).length;
-      return { em: d.recommended ? "추천 " + d.recommended : n ? "보기 " + n + "개 중 하나" : "", t: d.split ? "의견 갈림" : d.recommended ? "" : "추천 없음" };
+      return { em: d.recommended ? "추천 " + d.recommended : n ? nOf("N개 보기 중 하나", n) : "", t: d.split ? "의견 갈림" : d.recommended ? "" : "추천 없음" };
     }
-    if (c.choices && c.choices.length) return { em: "보기 " + c.choices.length + "개 중 하나", t: "" };
-    if (c.owner && c.owner.length) return { em: "", t: c.owner[0] };
+    if (c.choices && c.choices.length) return { em: nOf("N개 보기 중 하나", c.choices.length), t: "" };
+    if (c.owner && c.owner.length) return { em: "", t: ownerFirst(c.owner) };
     return { em: "", t: c.summary || "" };
   }
-  // mineRows 는 내 차례 행 표의 카드다: 내 할 일(my_turn todo)만, 오래 기다린 것(turn_at 이른 것)부터 - 진입 시각이 없는 카드는 뒤에, 같으면 서버
-  // 순서. 돌아간 것(my_turn back)은 행이 아니라 아래 판 「방금 한 것」(glance.answered)이 말한다.
+  // mineRows 는 내 차례 행 표의 카드다: 내 할 일(my_turn todo - 열과 무관, 선점돼 진행 중인 것도)만, 오래 기다린 것(turn_at 이른 것)부터 - 진입
+  // 시각이 없는 카드는 뒤에, 같으면 서버 순서. 내 돌아간 것(my_turn back)은 행이 아니라 아래 판 「방금 한 것」(glancePanels)이 말한다.
   function mineRows(cards) {
     var at = function (c) { var t = c.turn_at ? Date.parse(c.turn_at) : NaN; return isFinite(t) ? t : Infinity; };
     return groupCards(cards, true).todo.map(function (c, i) { return { c: c, i: i, at: at(c) }; })
       .sort(function (a, b) { return a.at === b.at ? a.i - b.i : a.at < b.at ? -1 : 1; }).map(function (x) { return x.c; });
   }
-  // stripCounts 는 상태 띠의 수다: 내 차례(지금 받은 카드의 내 할 일 - mineRows 와 같은 셈) · 막힘(counts.blocked - 마지막 판단 축을 못 읽어 키가
-  // 없으면 null, 0 으로 바꾸지 않는다) · 진행 중 · 대기 · 끝남(거르기 전 열의 수).
+  // rowView 는 내 차례 출발표 행 하나의 그림이다: 기다림 칸(waitCell) · 상태 칸(slotOf) · 제목 · 다음 행동(nextAction) · 바로 가기(quickLinks -
+  // 쪽 주소 page) · 「열기」 단추의 접근 이름(「열기: 제목」 - 행마다 단추 이름이 달라야 화면 읽기에서 가린다).
+  function rowView(c, now, unk, page) {
+    return { wait: waitCell(c.turn_at, now, unk), slot: slotOf(c), title: c.title, act: nextAction(c), links: quickLinks(c, page), open: "열기: " + c.title };
+  }
+  // STRIP_KEYS 는 상태 띠의 차례다. stripView 는 띠 하나하나의 그림 {b 수 글, zero, pressed} 다. 수는 모두 거르기 전 수다(서버 counts - 내 차례
+  // mine · 막힘 blocked · 진행 중 · 대기 · 끝남): 띠는 지금 거르기와 무관하게 프로젝트의 지금을 말하고, 누르면 거르기 없는 고정 탭으로 간다
+  // (stripTarget - 그래서 누른 뒤 보이는 수가 띠의 수다). 키가 없으면(그 축을 못 읽음) 「미확인」이고 0 으로 바꾸지 않는다. v 가 없으면(프로젝트를
+  // 바꾼 즉시) 빈 글. pressed: 내 차례는 s.mine(보기 메뉴의 「내 차례」와 같은 하나), 열 띠는 전체 보기에서 띠로 고른 열(s.stripCol), 막힘은 null
+  // (보기가 아니라 판으로 가는 길 - aria-pressed 가 없다).
+  var STRIP_KEYS = ["mine", "blocked", "running", "waiting", "done"];
+  function stripView(v, s) {
+    var n = v ? stripCounts(v) : null, out = {};
+    STRIP_KEYS.forEach(function (key) {
+      var x = n ? n[key] : null;
+      out[key] = { b: !n ? "" : x === null ? UNKNOWN : String(x), zero: x === 0,
+        pressed: key === "blocked" ? null : key === "mine" ? !!s.mine : !s.mine && s.stripCol === key };
+    });
+    return out;
+  }
+  // stripTarget 은 띠 key(또는 아래 판의 「외 N장」이 가는 열 owner · running)를 누른 뒤 갈 곳이다 - 한 규칙: 띠의 수가 거르기 전 수이므로 거르기
+  // 없는 고정 탭으로 간다(내 차례 · 막힘은 첫 탭 「내 차례」, 열은 둘째 탭 「전체」). go 는 새 답을 그린 뒤 한 번 스크롤할 자리(막힘 판 · 열), col 은
+  // 눌린 열 띠.
+  function stripTarget(key) {
+    var mine = key === "mine" || key === "blocked";
+    return { tab: mine ? 0 : 1, go: key === "mine" ? "" : key, col: mine ? "" : key };
+  }
+  // blockedAddress 는 아래 판 「막힘 외 N장」이 여는 주소 쌍이다 - 대시보드 막힘 타일과 같은 표(열린 카드 표를 마지막 판단 늦은 차례로 - tileAddress).
+  // 막힘 거르기 키가 없어서다.
+  function blockedAddress(project) {
+    return tileAddress({ key: "blocked", query: encodePairs([["project", project], ["column", "waiting"], ["column", "running"], ["column", "owner"]]) });
+  }
+  // glancePanels 는 내 차례 아래 판 둘의 그림 {run, stop} 이다(거르기 전 한눈 - 서버 glance · counts, 내 돌아간 카드는 받은 카드 v.cards 에서):
+  //   run  「Claude 가 하는 중」: glance.running(시각은 ago - 신호 · 선점 · 생성), 전체 counts.running.
+  //   stop 「막힘 · 방금 한 것」: glance.blocked(since - 막힌 지 얼마, 전체 counts.blocked) · 반영됨(내가 만든 카드 중 돌아간 것 전부 - my_turn back,
+  //        늦은 것부터 - 다음에 glance.answered 의 남은 것, ago, 전체 counts.answered). 내 돌아간 카드는 프로젝트 전체 최근 5장에 묻혀 사라지지 않는다.
+  // 판 {head, rows}: head 는 판 머리의 「보인 수 / 전체」(다 보이면 전체 수, 전체를 모르면 빈 글). 줄 꼴: 카드 {id, title, line, slot, when} · 모름
+  // {unk, t}(그 목록을 못 읽었다 - 빈 목록으로 접지 않는다) · 더 {more, t, go}(목록이 잘렸다 - 나머지 수와 그리 가는 길: 열 running · owner 는
+  // stripTarget, blocked 는 blockedAddress). 줄이 없는 판은 그리지 않는다(부르는 쪽).
+  var GLANCE_UNK = { run: "하는 중 미확인 - 못 읽었다(위 실패 줄)", blocked: "막힘 미확인 - 못 읽었다(위 실패 줄)", answered: "방금 한 것 미확인 - 못 읽었다(위 실패 줄)" };
+  function glancePanels(v) {
+    var g = v.glance || {}, k = v.counts || {}, now = v.at;
+    var total = function (key) { return typeof k[key] === "number" ? k[key] : null; };
+    var lines = function (xs, slot, when) {
+      return xs.map(function (l) { return { id: l.id, title: l.title, line: l.line || "", slot: slot, when: l.at ? when(l.at, now) : "" }; });
+    };
+    var list = function (xs, n, slot, when, unk, go) {
+      if (!xs) return { rows: [{ unk: true, t: unk }], shown: 0, total: null };
+      var rows = lines(xs, slot, when), more = n === null ? 0 : n - xs.length;
+      return { rows: more > 0 ? rows.concat([{ more: true, t: nOf("외 N장 보기", more), go: go }]) : rows, shown: xs.length, total: n };
+    };
+    var at = function (l) { var t = l.at ? Date.parse(l.at) : NaN; return isFinite(t) ? t : -Infinity; };
+    var mine = (v.cards || []).filter(function (c) { return c.my_turn === "back"; })
+      .map(function (c) { return { id: c.id, title: c.title, line: c.last_judgment ? c.last_judgment.line : "", at: c.back_at }; })
+      .sort(function (a, b) { return at(b) - at(a); });
+    var seen = {};
+    mine.forEach(function (l) { seen[l.id] = true; });
+    var back = { t: "반영됨", cls: "read" }, answered;
+    if (g.answered) answered = list(mine.concat(g.answered.filter(function (l) { return !seen[l.id]; })), total("answered"), back, ago, "", "owner");
+    else answered = { rows: lines(mine, back, ago).concat([{ unk: true, t: GLANCE_UNK.answered }]), shown: mine.length, total: null };
+    var run = list(g.running, total("running"), { t: "작업 중", cls: "run" }, ago, GLANCE_UNK.run, "running");
+    var blocked = list(g.blocked, total("blocked"), { t: "막힘", cls: "stop" }, since, GLANCE_UNK.blocked, "blocked");
+    var head = function (ls) {
+      var shown = 0, all = 0;
+      for (var i = 0; i < ls.length; i++) {
+        if (ls[i].total === null) return "";
+        shown += ls[i].shown;
+        all += ls[i].total;
+      }
+      return shown < all ? shown + " / " + all : String(all);
+    };
+    return { run: { head: head([run]), rows: run.rows }, stop: { head: head([blocked, answered]), rows: blocked.rows.concat(answered.rows) } };
+  }
+  // stripCounts 는 상태 띠의 수다(stripView 의 재료 - 거르기 전 counts 의 다섯 키, 키가 없으면 null).
   function stripCounts(v) {
     var k = v.counts || {}, num = function (x) { return typeof x === "number" ? x : null; };
-    return { mine: mineRows(v.cards).length, blocked: num(k.blocked), running: num(k.running), waiting: num(k.waiting), done: num(k.done) };
+    return { mine: num(k.mine), blocked: num(k.blocked), running: num(k.running), waiting: num(k.waiting), done: num(k.done) };
   }
 
   // groupCards 는 카드를 열 · 사람 차례 묶음으로 가른다(거르기는 서버가 했다 - boardQuery 의 질의로 board.Filter 가 고른 카드다). mine 이면 열을
@@ -3108,8 +3199,9 @@ var FDPure = (function () {
   }
 
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
-           ago: ago, since: since, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, turnText: turnText, slotOf: slotOf, waitText: waitText, nextAction: nextAction, mineRows: mineRows,
-           stripCounts: stripCounts, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
+           ago: ago, since: since, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, turnText: turnText, slotOf: slotOf, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
+           mineRows: mineRows, rowView: rowView, STRIP_KEYS: STRIP_KEYS, stripView: stripView, stripTarget: stripTarget, blockedAddress: blockedAddress,
+           GLANCE_UNK: GLANCE_UNK, glancePanels: glancePanels, stripCounts: stripCounts, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
            queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, filterCount: filterCount, statusLine: statusLine,
            withoutExtra: withoutExtra, dropKey: dropKey, clearedFilters: clearedFilters, filterRefused: filterRefused, unfiltered: unfiltered,
            assigneeOptions: assigneeOptions, labelOptions: labelOptions, optionsSig: optionsSig, backoff: backoff, makeRefresher: makeRefresher,
@@ -3205,8 +3297,9 @@ var FDPure = (function () {
             // 표지(P.dragOf), boardStale = 끄는 동안 미룬 칸반 다시 그리기.
             // folds = 상세의 접힌 덩이(「자세히」 · 「옮기기 · 담당 · 부모 · 폐기」)를 편 채인지(카드 키|덩이 - 다시 그려도 그대로).
             detail: null, folds: {}, accounts: [], busy: false, confirm: null, drafts: {}, picks: {}, commentBox: null, drag: null, boardStale: false,
-            // 상태 띠: stripCol = 전체 보기에서 띠로 고른 열(눌림), stripGo = 다음 그리기 뒤 한 번 스크롤할 자리(막힘 판 · 열).
-            stripCol: "", stripGo: "",
+            // 상태 띠: stripCol = 전체 보기에서 띠로 고른 열(눌림), stripGo = 다음 그리기 뒤 한 번 스크롤할 자리(막힘 판 · 열). boardRecv = 칸반 답을
+            // 받은 때(브라우저 시계 - P.liveNow).
+            stripCol: "", stripGo: "", boardRecv: NaN,
             // 진행 화면: page = 칸반 | 진행(주소 page), progress · judgments = 마지막으로 그린 진행 · 판단 목록, jq = 판단 검색어, seqP = 진행 읽기
             // 순번, recover = 펼친 회수 칸(그 대상 · 사유 칸 - 대상은 편 때 묶은 본 상태 그대로 보낸다).
             page: A0.page, progress: null, judgments: null, jq: "", seqP: 0, seqJ: 0, recover: null,
@@ -3471,7 +3564,7 @@ var FDPure = (function () {
     add(b, peopleRow(c));
     if (c.people.worker) add(b, workerRow(c, now));
     if (c.owner_state === "todo" && c.owner && c.owner.length) {
-      add(b, el("div", "owner-line", "사람: " + c.owner[0] + (c.owner.length > 1 ? " 외 " + (c.owner.length - 1) + "줄" : "")));
+      add(b, el("div", "owner-line", "사람: " + P.ownerFirst(c.owner)));
     }
     var chips = el("div", "chips");
     if (P.turnText(c.my_turn)) add(chips, chip(P.turnText(c.my_turn), "turn"));
@@ -3562,6 +3655,7 @@ var FDPure = (function () {
     // 끄는 동안(SSE 다시 읽기)에는 칸반을 다시 짓지 않는다 - 끌던 카드 요소가 문서에서 빠지면 브라우저가 끌기를 취소해 놓기(drop)가
     // 오지 않는다. 데이터(S.board)는 이미 새것이고, 끌기가 끝나면(dragend) 한 번 그린다.
     if (S.drag) { S.boardStale = true; return; }
+    var mark = focusMark(); // 다시 지어지는 카드 · 행 · 아래 판 줄의 초점(같은 카드 id 의 같은 단추로 돌려준다)
     var byBranch = branchesOn(v), names = byBranch ? P.branchNames(v.branches) : null;
     var g = P.groupCards(v.cards, false), now = v.at; // 카드는 서버가 거른 것이다(P.boardQuery)
     var board = $("board");
@@ -3593,37 +3687,35 @@ var FDPure = (function () {
     var sentLine = P.sentHead(v.sent), sentEl = $("sent");
     sentEl.textContent = sentLine;
     sentEl.hidden = !sentLine;
+    // 보낸 알림 줄 하나의 자리: 내 차례는 아래 판 밑(첫 행을 밀어내리지 않게), 전체 보기는 칸반 위(가장 긴 열 밑에 묻히지 않게).
+    if (S.mine) $("mine-view").appendChild(sentEl); else $("branchbar").parentNode.insertBefore(sentEl, $("branchbar"));
     renderFilterBar();
     renderLabels(v.labels);
     renderBranches(v, byBranch);
     renderFailures(P.screenFailures(v.failures, "kanban"), $("notice"));
+    focusBack(mark);
     stripGo(); // 띠가 보기를 바꿨으면 새 답을 그린 지금 그 자리로
   }
 
   // ---- 내 차례: 상태 띠 · 출발표 행 · 아래 판 둘 ----
-  // paintStrip 은 상태 띠(#strip)의 수와 눌림이다(v 가 없으면 - 프로젝트를 바꾼 즉시 - 수를 비운다). 수를 모르면(막힘 축 실패) 「미확인」이고 0 으로
-  // 바꾸지 않는다. 막힘 0 은 흐리게. 「내 차례」 눌림은 보기 메뉴의 「내 차례」와 같은 S.mine 하나를 읽고, 열 띠는 전체 보기에서 고른 열이다.
+  // paintStrip 은 상태 띠(#strip)의 수 · 흐림 · 눌림이다 - 판정은 P.stripView(거르기 전 수, 모르면 「미확인」, v 가 없으면 빈 글).
   function paintStrip(v) {
-    var n = v ? P.stripCounts(v) : null;
+    var view = P.stripView(v, S);
     Array.prototype.forEach.call($("strip").querySelectorAll("button"), function (b) {
-      var k = b.getAttribute("data-strip"), x = n ? n[k] : null;
-      b.querySelector("b").textContent = !n ? "" : x === null ? P.UNKNOWN : String(x);
-      b.classList.toggle("zero", x === 0);
-      if (b.hasAttribute("aria-pressed")) b.setAttribute("aria-pressed", String(k === "mine" ? S.mine : !S.mine && S.stripCol === k));
+      var x = view[b.getAttribute("data-strip")];
+      b.querySelector("b").textContent = x.b;
+      b.classList.toggle("zero", x.zero);
+      if (x.pressed !== null) b.setAttribute("aria-pressed", String(x.pressed));
     });
   }
-  // stripPick 은 띠 key 를 누른 뒤다: 「내 차례」는 첫 탭(applyTab - #mine 과 같은 일), 「막힘」은 내 차례 화면의 아래 판 「막힘 · 방금 한 것」으로,
-  // 열 띠는 다른 거르기를 둔 채 전체 보기로 바꿔 그 열로 간다. 보기를 바꿔야 하면 새 답을 그린 뒤(renderBoard → stripGo) 옮긴다.
+  // stripPick 은 띠 key(또는 아래 판 「외 N장」의 열)를 누른 뒤다: 거르기 없는 고정 탭(P.stripTarget)을 열고(applyTab - 주소를 새로 삼으며
+  // adoptAddress 가 옛 띠 열을 비운다) 그 뒤에 눌린 열 · 갈 자리를 둔다. 새 답을 그린 뒤(renderBoard → stripGo) 그리로 옮긴다.
   function stripPick(key) {
-    var mine = key === "mine" || key === "blocked";
-    S.stripCol = mine ? "" : key;
-    S.stripGo = key === "mine" ? "" : key;
-    if (key === "mine" || mine !== S.mine) {
-      if (mine) applyTab(P.FIXED_TABS[0]); else setMine(false);
-      return;
-    }
+    var t = P.stripTarget(key);
+    applyTab(P.FIXED_TABS[t.tab]);
+    S.stripCol = t.col;
+    S.stripGo = t.go;
     paintStrip(S.board);
-    stripGo();
   }
   // stripGo 는 띠가 고른 자리(막힘 판 · 열)로 스크롤하고 그 자리를 한 번 비운다(갱신마다 다시 끌려가지 않게).
   function stripGo() {
@@ -3633,9 +3725,10 @@ var FDPure = (function () {
     var to = key === "blocked" ? $("glance-stop") : $("board").querySelector('section.col[data-col="' + key + '"]');
     if (to && !to.hidden) to.scrollIntoView({ block: "start", inline: "start" });
   }
-  // paintMine 은 내 차례 화면이다: 계정 없는 로그인 안내 · 행 표(P.mineRows - 오래 기다린 것부터) 또는 빈 그림 · 아래 판 둘.
+  // paintMine 은 내 차례 화면이다: 계정 없는 로그인 안내 · 행 표(P.mineRows - 오래 기다린 것부터) 또는 빈 그림 · 아래 판 둘. 시각은 받은 뒤 흐른
+  // 시간을 더한 서버 시각이다(P.liveNow - 기다림이 받은 때에 멈추지 않게, 1분마다 기다림 칸만 다시 그린다 - tickWaits).
   function paintMine(v) {
-    var now = v.at, rows = P.mineRows(v.cards), turnUnk = failed(v, "turn_at"), note = $("mine-note");
+    var now = P.liveNow(v.at, S.boardRecv, Date.now()), rows = P.mineRows(v.cards), turnUnk = failed(v, "turn_at"), note = $("mine-note");
     clear(note);
     note.hidden = !!(v.viewer && v.viewer.account);
     if (!note.hidden) add(note, noAccountEl("span"));
@@ -3646,41 +3739,67 @@ var FDPure = (function () {
     if (!rows.length && !empty.querySelector("img")) empty.insertBefore(imgEl("empty"), empty.firstChild);
     paintGlance(v);
   }
-  // rowEl 은 내 차례 출발표 행 하나다: 기다림(P.waitText(c.turn_at, now) - 진입 기록이 없으면 빈 칸, 사람 차례 축을 못 읽었으면 「미확인」) · 상태 칸 ·
-  // 제목 · 다음 행동 · 바로 가기 링크 · 「열기」(행에서 바로 쓰지 않는다 - 고르기 · 했어는 서랍에서). 행 아무 데나 눌러도 서랍이 열린다(링크 빼고).
+  // rowEl 은 내 차례 출발표 행 하나다(그림은 P.rowView): 기다림 · 상태 칸 · 제목 · 다음 행동 · 바로 가기 링크 · 「열기」(행에서 바로 쓰지 않는다 -
+  // 고르기 · 했어는 서랍에서). 여는 길은 행의 누름 하나다 - 「열기」 단추는 제 동작이 없고 누름이 행으로 올라온다(키보드 Enter · Space 도), 링크만
+  // 빼고. 기다림 칸은 진입 시각(data-at)을 품어 tickWaits 가 그 칸만 다시 그린다.
   function rowEl(c, now, turnUnk) {
-    var w = P.waitText(c.turn_at, now), a = P.nextAction(c), open = function () { openItem(c.project, c.id); };
+    var r = P.rowView(c, now, turnUnk, location.href), project = c.project, a = r.act;
+    var wait = el("span", "wait"), open = el("button", "primary", "열기");
+    wait.setAttribute("data-at", c.turn_at || "");
+    fillWait(wait, r.wait);
+    open.type = "button";
+    open.setAttribute("aria-label", r.open);
     var row = el("li", "trow", [
-      el("span", "wait", w ? [el("span", "vh", "기다림 "), w.n, el("small", "", w.unit)] : el("small", turnUnk ? "unk" : "", turnUnk ? P.UNKNOWN : "")),
-      el("span", "sc", slotEl(P.slotOf(c))),
-      el("span", "tt", c.title),
+      wait,
+      el("span", "sc", slotEl(r.slot)),
+      el("span", "tt", r.title),
       el("span", "act", [a.em ? el("em", "", a.em) : null, a.em && a.t ? " · " : null].concat(a.t ? inlineEls(P.mdInline(a.t)) : [])),
-      el("span", "go", P.quickLinks(c, location.href).map(qaEl).concat([btn("primary", "열기", open)]))
+      el("span", "go", r.links.map(qaEl).concat([open]))
     ]);
     row.setAttribute("data-id", c.id);
-    row.addEventListener("click", function (e) { if (!e.target.closest("a, button")) open(); });
+    row.addEventListener("click", function (e) { if (!e.target.closest("a")) openItem(project, c.id); });
     return row;
   }
+  // fillWait 는 기다림 칸 box 를 P.waitCell 그림 w 로 채운다(수가 있으면 화면 읽기용 「기다림」 · 수 · 단위, 없으면 단위 글 하나 - 방금 · 미확인 · 빈 칸).
+  function fillWait(box, w) {
+    add(clear(box), w.n ? [el("span", "vh", "기다림 "), w.n, el("small", "", w.unit)] : el("small", w.cls, w.unit));
+  }
+  // tickWaits 는 1분마다 내 차례 행의 기다림 칸만 다시 그린다(받은 뒤 흐른 시간 - P.liveNow). 행 · 초점 · 서랍은 건드리지 않는다.
+  function tickWaits() {
+    var v = S.board;
+    if (!v || !S.mine || $("mine-view").hidden) return;
+    var now = P.liveNow(v.at, S.boardRecv, Date.now()), unk = failed(v, "turn_at");
+    Array.prototype.forEach.call($("mine-rows").querySelectorAll(".trow .wait"), function (w) {
+      fillWait(w, P.waitCell(w.getAttribute("data-at"), now, unk));
+    });
+  }
   function slotEl(s) { return el("span", "slot" + (s.cls ? " " + s.cls : ""), s.t); }
-  // paintGlance 는 아래 판 둘이다(거르기 전 한눈 - 서버 glance): 「Claude 가 하는 중」(glance.running) · 「막힘 · 방금 한 것」(glance.blocked 막힘 ·
-  // glance.answered 반영됨). 목록을 모르면(null - 축 실패) 그 자리에 「미확인」 한 줄, 비면 줄이 없고 판에 줄이 하나도 없으면 판째 안 그린다.
+  // paintGlance 는 아래 판 둘이다(그림은 P.glancePanels - 거르기 전 한눈 · 내 돌아간 카드 · 모름 줄 · 「외 N장」). 줄이 하나도 없는 판은 안 그린다.
+  // 누름은 그린 때의 프로젝트에 묶는다(프로젝트를 바꾼 뒤 남은 줄은 열지 않는다 - openItem 의 P.openFor).
   function paintGlance(v) {
-    var g = v.glance, now = v.at, list = function (xs, s, when, what) {
-      if (!g || xs === null || xs === undefined) return [el("div", "mini unk", [what + " " + P.UNKNOWN + " - 못 읽었다(위 실패 줄)"])];
-      return xs.map(function (l) { return miniEl(l, s, when(l.at, now)); });
-    };
-    paintPanel($("glance-run"), list(g && g.running, { t: "작업 중", cls: "run" }, P.ago, "하는 중"));
-    paintPanel($("glance-stop"), list(g && g.blocked, { t: "막힘", cls: "stop" }, P.since, "막힘")
-      .concat(list(g && g.answered, { t: "반영됨", cls: "read" }, P.ago, "방금 한 것")));
+    var p = P.glancePanels(v), project = v.project;
+    paintPanel($("glance-run"), p.run, project);
+    paintPanel($("glance-stop"), p.stop, project);
   }
-  function paintPanel(sec, rows) {
-    add(clear(sec.querySelector(".glist")), rows);
-    sec.hidden = !rows.length;
+  function paintPanel(sec, panel, project) {
+    sec.querySelector("h3 .n").textContent = panel.head;
+    add(clear(sec.querySelector(".glist")), panel.rows.map(function (r) { return miniEl(r, project); }));
+    sec.hidden = !panel.rows.length;
   }
-  // miniEl 은 아래 판 한 줄이다: 상태 칸 · 제목(· 줄) · 시각. 누르면 그 카드 서랍.
-  function miniEl(l, s, when) {
-    return btn("mini", [el("span", "", slotEl(s)), el("span", "mt", [l.title, l.line ? el("span", "ml", " · " + l.line) : null]), el("span", "r", when)],
-      function () { openItem(S.project, l.id); });
+  // miniEl 은 아래 판 한 줄이다: 카드 줄(상태 칸 · 제목(· 줄) · 시각 - 누르면 그 카드 서랍, data-id 로 닫은 뒤 초점이 돌아온다) · 모름 줄 · 「외 N장」
+  // (누르면 나머지가 보이는 곳 - 열은 stripPick, 막힘은 막힘 표).
+  function miniEl(r, project) {
+    if (r.unk) return el("div", "mini unk", r.t);
+    if (r.more) {
+      return btn("mini more", r.t, function () {
+        if (project !== S.project) return; // 프로젝트를 바꾼 뒤 남은 줄
+        if (r.go === "blocked") openAddress(P.blockedAddress(project)); else stripPick(r.go);
+      });
+    }
+    var b = btn("mini", [el("span", "", slotEl(r.slot)), el("span", "mt", [r.title, r.line ? el("span", "ml", " · " + r.line) : null]), el("span", "r", r.when)],
+      function () { openItem(project, r.id); });
+    b.setAttribute("data-id", r.id);
+    return b;
   }
 
   // paintMore 는 끝남 「더 보기」 단추 b 를 응답 v 에 맞춘다(칸반 · 표가 같이 쓴다): 거르기 전에 읽은 끝남 장 수(서버 done_read)로 센다 - 거른
@@ -4291,15 +4410,19 @@ var FDPure = (function () {
   jqBox.addEventListener("keydown", function (e) { if (e.key === "Enter") { S.jq = jqBox.value; loadJudgments(); } });
 
   // focusMark · focusBack 은 다시 그리기 앞뒤로 치던 칸의 포커스 · 커서를 지킨다(다시 그리기는 칸을 떼었다 붙인다 - 떼면 포커스가 풀린다).
-  // 칸은 다시 붙여 그대로 되살린다. 상세 서랍 안의 단추 · select · summary 는 새로 지어지므로 그 집(쓰기 자리 data-write · data-choice, 접힌 덩이,
-  // 폰 보기 카드 data-opt, 폰 띠, 바닥 띠 - FOCUS_HOMES)과 집 안 같은 꼴의 몇 번째 · 글로 다시 찾는다(focusFind). 못 찾으면 그대로 두고 keepFocusIn 이 제목으로 들인다.
-  var FOCUS_HOMES = "[data-write], [data-opt], details.fold, #pick-bar, #detail-foot";
+  // 칸은 다시 붙여 그대로 되살린다. 새로 지어지는 단추 · select · summary 는 그 집과 집 안 같은 꼴의 몇 번째 · 글로 다시 찾는다(focusFind). 집은
+  // 자리마다 다르다(FOCUS_AREAS): 상세 서랍은 쓰기 자리 data-write · data-choice, 접힌 덩이, 폰 보기 카드 data-opt, 폰 띠, 바닥 띠 - 못 찾으면
+  // 그대로 두고 keepFocusIn 이 제목으로 들인다. 칸반(#board - 카드 · 내 차례 행 · 아래 판 줄)은 카드 id(data-id)다 - SSE 다시 그리기 뒤에도 같은
+  // 카드의 같은 단추(「열기」 등)에 초점이 남는다.
+  var FOCUS_AREAS = [{ box: "detail", homes: "[data-write], [data-opt], details.fold, #pick-bar, #detail-foot" }, { box: "board", homes: "[data-id]" }];
   function focusMark() {
-    var a = document.activeElement, box = $("detail"), home;
+    var a = document.activeElement, area, home;
     if (!a) return null;
     if (a.tagName === "TEXTAREA" || a.tagName === "INPUT") return { el: a, a: a.selectionStart, b: a.selectionEnd };
-    if (box.hidden || !box.contains(a) || !/^(BUTTON|SELECT|SUMMARY)$/.test(a.tagName) || !(home = a.closest(FOCUS_HOMES))) return null;
-    return { el: a, home: homeSig(home), tag: a.tagName, nth: sameIn(home, a.tagName).indexOf(a), text: a.textContent };
+    if (!/^(BUTTON|SELECT|SUMMARY)$/.test(a.tagName)) return null;
+    area = FOCUS_AREAS.filter(function (x) { var box = $(x.box); return !box.hidden && box.contains(a); })[0];
+    if (!area || !(home = a.closest(area.homes))) return null;
+    return { el: a, area: area, home: homeSig(home), tag: a.tagName, nth: sameIn(home, a.tagName).indexOf(a), text: a.textContent };
   }
   function focusBack(m) {
     if (!m || document.activeElement === m.el) return;
@@ -4309,13 +4432,16 @@ var FDPure = (function () {
     t.focus();
     try { t.setSelectionRange(m.a, m.b); } catch (e) { /* 커서를 못 두는 칸 */ }
   }
+  // homeSig 는 집의 이름이다. 카드 id 집은 꼴(className)까지 - 같은 카드가 행과 아래 판에 함께 있어도 누른 그 자리로 돌아간다.
   function homeSig(x) {
     return x.id ? "#" + x.id : x.hasAttribute("data-write") ? "w:" + x.getAttribute("data-write") + "\n" + (x.getAttribute("data-choice") || "") :
-      x.hasAttribute("data-opt") ? "o:" + x.getAttribute("data-opt") : "c:" + x.className;
+      x.hasAttribute("data-opt") ? "o:" + x.getAttribute("data-opt") : x.hasAttribute("data-id") ? "i:" + x.getAttribute("data-id") + "\n" + x.className :
+      "c:" + x.className;
   }
-  function sameIn(home, tag) { return Array.prototype.slice.call(home.querySelectorAll(tag)); }
+  // sameIn 은 집 home 안(집 자신 포함 - 칸반 카드 · 아래 판 줄은 집이 곧 단추다)의 tag 꼴 요소다.
+  function sameIn(home, tag) { return (home.tagName === tag ? [home] : []).concat(Array.prototype.slice.call(home.querySelectorAll(tag))); }
   function focusFind(m) {
-    var home = Array.prototype.filter.call($("detail").querySelectorAll(FOCUS_HOMES), function (x) { return homeSig(x) === m.home; })[0], same;
+    var home = Array.prototype.filter.call($(m.area.box).querySelectorAll(m.area.homes), function (x) { return homeSig(x) === m.home; })[0], same;
     if (!home) return null;
     same = sameIn(home, m.tag);
     if (same[m.nth] && same[m.nth].textContent === m.text) return same[m.nth];
@@ -5084,6 +5210,7 @@ var FDPure = (function () {
       if (!P.boardFresh(sent, S)) return { status: r.status }; // 늦게 온 옛 답(다른 프로젝트 · 거르기 · 끝남 장 수 · 화면을 바꾸기 전 질의)은 그리지 않는다
       if (r.status === 200) {
         S.board = r.body;
+        S.boardRecv = Date.now(); // 받은 때(브라우저 시계) - 기다림은 서버 시각 at 에 그 뒤 흐른 시간을 더해 잰다(P.liveNow)
         S.boardPage = S.page;
         S.tlPick = P.repickPoints(S.tlPick, r.body, sent.query); // 편 「+n」 목록은 새 답에 맞춘다(질의가 다르면 닫고, 같으면 점 열쇠로 다시 찾는다)
         S.boardFrom = sent.query;
@@ -5618,7 +5745,11 @@ var FDPure = (function () {
   }
   // lists 는 주소를 읽을 서버 키 표다(projects.json). adoptAddress 는 P.readAddress 가 읽은 칸을 상태로 삼는다.
   function lists() { return { keys: S.filterKeys, cols: S.viewCols, groups: S.viewGroups }; }
-  function adoptAddress(st) { P.ADDRESS_FIELDS.forEach(function (k) { S[k] = st[k]; }); }
+  // 주소를 새로 삼으면 띠로 고른 열(눌림)은 비운다 - 다른 길(보기 메뉴 · 탭 · 뒤로)로 전체 보기에 와도 옛 열 띠가 눌린 채 남지 않게(stripPick 은 그 뒤에 둔다).
+  function adoptAddress(st) {
+    P.ADDRESS_FIELDS.forEach(function (k) { S[k] = st[k]; });
+    S.stripCol = "";
+  }
   // paintPage 는 지금 화면(S.page)을 문서에 입힌다 - 칸반 몫(.kanban-only)을 가리고 진행 · 결정 · 갈래 자리를 펴며 머리 단추의 눌림을 맞춘다.
   function paintPage() {
     document.body.setAttribute("data-page", S.page);
@@ -5691,6 +5822,7 @@ var FDPure = (function () {
   var qTimer = null;
   function refilter() {
     clearTimeout(qTimer);
+    S.stripCol = ""; // 거르기를 바꾸면 띠로 고른 열(거르기 없는 전체 보기)이 아니다
     syncURL();
     renderFilterBar();
     if (S.project) R.requery();
@@ -6258,6 +6390,7 @@ var FDPure = (function () {
     Array.prototype.forEach.call($("strip").querySelectorAll("button"), function (b) {
       b.addEventListener("click", function () { stripPick(b.getAttribute("data-strip")); });
     });
+    setInterval(tickWaits, 60000); // 내 차례 행의 기다림 칸만 1분마다(받은 뒤 흐른 시간 - 다음 갱신까지 멈추지 않게)
     $("q").value = S.q;
     // 검색은 0.3 초 모아 한 번 읽는다(글자마다 읽지 않는다). 꼬리표 · 갈래 · 담당자는 고르는 즉시 다시 읽는다.
     // 머리 칸을 고르면 그 칸이 키를 맡는다(headPick - 같은 키의 주소 거르기 칩을 걷는다).

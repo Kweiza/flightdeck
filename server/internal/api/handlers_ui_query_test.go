@@ -135,15 +135,18 @@ func TestUIQueryFiltersMatchTheOldScreen(t *testing.T) {
 			t.Errorf("%s: query.json(done=500) %v · timeline.json %v · stats.json %v - 옛 화면 뜻 %v", c.name, wide, gotTimeline, gotStats, want)
 		}
 		u.statsTilesMatch(t, c.name, vs, vw)
-		// counts.blocked 는 칸반 한 장만 싣는다(한눈 - service.boardShape.glance) - 질의 한 장의 counts 는 그 키를 뺀 같은 값이다.
+		// counts.blocked · mine · answered 는 칸반 한 장만 싣는다(한눈 - service.boardShape.glance) - 질의 한 장의 counts 는 그 키들을 뺀 같은 값이다.
+		glanceCounts := []string{service.CountBlocked, service.CountMine, service.CountAnswered}
 		allCounts := map[string]any{}
 		for k, n := range all["counts"].(map[string]any) {
-			if k != service.CountBlocked {
+			if !slices.Contains(glanceCounts, k) {
 				allCounts[k] = n
 			}
 		}
-		if _, ok := vb["counts"].(map[string]any)[service.CountBlocked]; !ok {
-			t.Errorf("%s: board.json counts 에 %s 가 없다", c.name, service.CountBlocked)
+		for _, k := range glanceCounts {
+			if _, ok := vb["counts"].(map[string]any)[k]; !ok {
+				t.Errorf("%s: board.json counts 에 %s 가 없다", c.name, k)
+			}
 		}
 		// 한눈(glance)도 칸반 한 장만이다 - query.json 에는 키 자체가 없다(null 이 아니다).
 		if _, ok := vq["glance"]; ok {
