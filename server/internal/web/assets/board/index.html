@@ -446,8 +446,10 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 .dempty { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); padding: var(--sp-6) var(--sp-3); color: var(--ink-2); text-align: center; }
 .dempty img { width: 320px; max-width: 80%; height: auto; } /* 그림은 640×480(2배) - 320×240 으로 그린다 */
 @media (max-width: 900px) {
-  /* 폰 칸반: 띠가 곧 열 탭 - 한 번에 한 열(.on - P.colOn, 첫 열은 사람 차례). 끌어 옮기기는 없다(서랍의 「옮기기」) */
+  /* 폰 칸반: 띠가 곧 열 탭 - 한 번에 한 열(.on - P.colOn, 첫 열은 사람 차례). 끌어 옮기기는 없다(서랍의 「옮기기」). 문턱은 P.PHONE_MAX 와 같다.
+     띠는 줄을 바꿔 탭 여섯이 다 보인다(가로로 밀어야 보이는 탭이 없다) */
   main.board { display: block; }
+  .strip { flex-wrap: wrap; overflow-x: visible; }
   main.board > section.col:not(.on) { display: none; }
   .strip button[data-strip="owner"] { display: flex; }
   .lower { grid-template-columns: minmax(0, 1fr); }
@@ -484,9 +486,10 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   #pick-bar > button.primary { flex: 1; min-height: 50px; font-size: var(--fs-title); }
   #pick-bar > .confirm { flex: 1; margin: 0; }
   details.menu { position: static; }
-  .tools { position: relative; flex-wrap: nowrap; gap: var(--sp-2); margin-top: var(--sp-1); }
-  /* 폰: 띠는 가로로 밀고(남는 폭) 보기 · 거르기 요약은 띠 줄 오른쪽 - 첫 행이 머리 · 띠 바로 아래에 온다. 행은 칸이 쌓인 카드 꼴 */
-  .strip { flex: 1 1 auto; }
+  .tools { position: relative; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-1); }
+  /* 폰: 띠는 한 줄 폭 전체에서 줄을 바꾸고(두 줄 - 탭 여섯이 다 보인다) 보기 · 거르기 요약은 그 아래 오른쪽 - 첫 행이 머리 · 띠 바로 아래에 온다.
+     행은 칸이 쌓인 카드 꼴 */
+  .strip { flex: 1 1 100%; margin-right: 0; }
   #view-name.fixed { display: none; }
   .strip button { height: 48px; padding: 0 var(--sp-3); }
   .strip button b { font-size: var(--fs-wait); line-height: 48px; }
@@ -971,6 +974,19 @@ var FDPure = (function () {
     var t = Date.parse(at);
     return isFinite(t) && isFinite(recv) ? new Date(t + Math.max(0, nowMs - recv)).toISOString() : at;
   }
+  // focusSig 는 다시 그리기 뒤 초점을 돌려줄 집의 이름이다(h - 집 요소의 속성 표 {id, write, choice, opt, card(data-id), cls, panel(아래 판 id)} -
+  // 없는 속성은 null). 카드 id 집은 꼴(className)과 판 id 까지 - 같은 카드가 행 · 아래 판 둘에 함께 있어도 누른 그 자리로 돌아간다.
+  function focusSig(h) {
+    return h.id ? "#" + h.id : h.write !== null ? "w:" + h.write + "\n" + (h.choice || "") : h.opt !== null ? "o:" + h.opt :
+      h.card !== null ? "i:" + h.card + "\n" + h.cls + "\n" + (h.panel || "") : "c:" + h.cls;
+  }
+  // focusPick 은 다시 지은 집 안 같은 꼴 요소의 글 texts 가운데 초점을 돌려줄 자리다(없으면 -1): 집이 곧 그 단추면(self - 칸반 카드 · 아래 판 줄)
+  // 집 그 자체다 - 집 이름(카드 id · 판)이 같은 카드를 말하고, 단추 글의 상대 시각(「1분 전」 → 「2분 전」)은 대조하지 않는다. 아니면 같은 몇
+  // 번째(nth)의 글이 같을 때 그것, 아니면 글이 같은 첫 것.
+  function focusPick(texts, nth, text, self) {
+    if (self) return texts.length ? 0 : -1;
+    return texts[nth] === text ? nth : texts.indexOf(text);
+  }
   // nextAction 은 내 차례 행 · 칸반 카드의 다음 행동 {em, t} 다: em 은 호박 강조 조각(결정의 추천 · 고를 보기 수), t 는 그 뒤 보조 글. 결정이면 「추천 X」(추천이
   // 없으면 「N개 보기 중 하나」) · 「의견 갈림」(갈렸을 때) 또는 「추천 없음」, 선택: 줄만 있으면 「N개 보기 중 하나」, 사람: 줄이면 첫 줄(외 N줄), 그 밖은 요약.
   function nextAction(c) {
@@ -996,35 +1012,39 @@ var FDPure = (function () {
     return { wait: waitCell(c.turn_at, now, unk), slot: slotOf(c), title: c.title, act: nextAction(c), links: quickLinks(c, page), open: "열기: " + c.title };
   }
   // cardView 는 전체 칸반 카드 한 장의 그림이다(출발표 카드 - 행 rowView 와 같은 재료): 위 줄은 상태 칸(slotOf)과 오른쪽 때(cardWhen), 그 아래
-  // 제목 · 다음 행동(nextAction - 사람: 줄이 제목 바로 아래, 돌아간 것은 마지막 판단 줄) · 작업 줄(workLine - 작업자가 있을 때) · 남이 맡았을 때만
-  // 「담당 OO」(otherAssignee) · 칩 둘까지(cardChips). 끝남 카드는 제목 · 때 · 버림만이다(done - 행동이 끝난 카드에 다음 행동은 없다).
-  // unk 는 사람 차례 축(turn_at)을 못 읽었는가, viewer 는 보는 사람(v.viewer), sent 는 보낸 알림 집계(칸반만 - 아니면 null)다.
+  // 제목 · 다음 행동(nextAction - 사람: 줄이 제목 바로 아래, 돌아간 것은 마지막 판단 줄) · 작업 줄(workLine - 작업자가 있을 때) · 담당 한 마디
+  // (assigneeNote - 내 담당이면 없다) · 칩 둘까지(cardChips). 끝남 카드는 제목 · 때 · 버림과 가족 칩(familyChips - 「후속 N개 열림」: 닫힌 일 뒤에
+  // 남은 일)만이다(done - 행동이 끝난 카드에 다음 행동은 없다). unk 는 사람 차례 축(turn_at)을 못 읽었는가, viewer 는 보는 사람(v.viewer), sent 는
+  // 보낸 알림 집계(칸반만 - 아니면 null)다.
   function cardView(c, now, unk, viewer, sent) {
     var when = cardWhen(c, now, unk);
-    if (c.column === "done") return { done: true, title: c.title, when: when, dropped: c.state === "dropped" };
+    if (c.column === "done") return { done: true, title: c.title, when: when, dropped: c.state === "dropped", family: familyChips(c) };
     return { done: false, title: c.title, when: when, slot: slotOf(c),
              act: c.owner_state === "back" ? { em: "", t: c.last_judgment ? c.last_judgment.line || "" : "" } : nextAction(c),
-             work: workLine(c.people && c.people.worker, now), who: otherAssignee(c, viewer), chips: cardChips(c, sent) };
+             work: workLine(c.people && c.people.worker, now), who: assigneeNote(c, viewer), chips: cardChips(c, sent) };
   }
-  // cardWhen 은 칸반 카드 위 줄 오른쪽의 때 {t, wait, cls} 다(열 차례 - slotOf 와 같은 차례): 끝남은 닫힌 때부터(「3일 전」), 돌아간 것은 돌아간
-  // 때부터, 사람 차례 할 일은 기다림(waitCell - 「2시간」 · 방금 · 축을 못 읽었으면 미확인, wait 참이면 화면 읽기에 「기다림」을 붙인다), 대기는
-  // 만든 때부터. 진행 중은 빈 글이다 - 작업 줄(workLine)이 신호 때를 말한다.
+  // cardWhen 은 칸반 카드 위 줄 오른쪽의 때 {t, sr, cls} 다(열 차례 - slotOf 와 같은 차례): 끝남은 닫힌 때부터(「3일 전」), 돌아간 것은 돌아간
+  // 때부터, 사람 차례 할 일은 기다림(waitCell - 「2시간」 · 방금 · 축을 못 읽었으면 미확인 - 수가 있으면 sr 「기다림 」을 화면 읽기에 앞세운다:
+  // 「2시간」만으로는 무엇의 길이인지 모른다), 대기는 만든 때부터. 진행 중은 빈 글이다 - 작업 줄(workLine)이 신호 때를 말한다.
   function cardWhen(c, now, unk) {
     var w;
-    if (c.column === "done") return { t: ago(c.closed_at, now), wait: false, cls: "" };
-    if (c.owner_state === "back") return { t: ago(c.back_at, now), wait: false, cls: "" };
+    if (c.column === "done") return { t: ago(c.closed_at, now), sr: "", cls: "" };
+    if (c.owner_state === "back") return { t: ago(c.back_at, now), sr: "", cls: "" };
     if (c.owner_state === "todo" || c.column === "owner") {
       w = waitCell(c.turn_at, now, unk);
-      return { t: w.n + w.unit, wait: !!w.n, cls: w.cls };
+      return { t: w.n + w.unit, sr: w.n ? "기다림 " : "", cls: w.cls };
     }
-    if (c.column === "waiting") return { t: ago(c.created_at, now), wait: false, cls: "" };
-    return { t: "", wait: false, cls: "" };
+    if (c.column === "waiting") return { t: ago(c.created_at, now), sr: "", cls: "" };
+    return { t: "", sr: "", cls: "" };
   }
-  // otherAssignee 는 카드의 담당자가 보는 사람이 아닐 때만 「담당 OO」다(나면 · 담당이 없으면 빈 글 - 내 카드에 내 이름은 일을 안 한다). 계정 없는
-  // 로그인은 누가 나인지 모르므로 담당자가 있으면 늘 말한다.
-  function otherAssignee(c, viewer) {
-    var a = c.people && c.people.assignee, me = viewer && viewer.account;
-    return a && !(me && me.id === a.id) ? "담당 " + personLabel(a) : "";
+  // assigneeNote 는 카드의 담당 한 마디다 - 내 담당이면 빈 글(내 카드에 내 이름은 일을 안 한다): 남이 맡았으면 「담당 OO」(어느 카드든), 사람 차례
+  // 할 일(돌아간 것은 조정자 몫이라 빼고)에 담당이 없으면 「담당 없음」, 원장에서 못 읽었으면(people.unfilled 의 assignee) 「담당 미확인」 - 없음과
+  // 모름을 가른다. 계정 없는 로그인은 누가 나인지 모르므로 담당자가 있으면 늘 말한다.
+  function assigneeNote(c, viewer) {
+    var p = c.people || {}, a = p.assignee, me = viewer && viewer.account;
+    if (a) return me && me.id === a.id ? "" : "담당 " + personLabel(a);
+    if (c.owner_state === "back" || !(c.owner_state === "todo" || c.column === "owner")) return "";
+    return (p.unfilled || []).indexOf("assignee") >= 0 ? "담당 " + UNKNOWN : "담당 없음";
   }
   // CARD_CHIPS 는 칸반 카드 칩의 상한이다. cardChips 는 그 칩 {t, cls} 의 앞 CARD_CHIPS 개다 - 차례: 막힘(상태 칸이 이미 막힘이면 빼고 - 사람 차례
   // 카드가 막혔을 때만 칩이 말한다) · 종료 선언 N · 다시 볼 날(labelChip) · 보낸 알림(sentChip). 버림은 끝남 카드가 따로 그린다(cardView 의 dropped).
@@ -1043,21 +1063,24 @@ var FDPure = (function () {
     var m = /^fires:(\d{4}-\d{2}-\d{2})$/.exec(l || "");
     return m ? { t: nOf("N 다시 봄", dayTick(m[1])), cls: "" } : null;
   }
-  // colOn 은 전체 보기 칸반에서 띠가 고른 열이다(s.stripCol - 고른 것이 없으면 사람 차례). 폰은 이 열 하나만 보인다(띠가 곧 열 탭 - 첫 열은 사람
-  // 차례). 내 차례 화면이면 빈 글(열이 없다).
-  function colOn(s) { return s.mine ? "" : s.stripCol || "owner"; }
-  // STRIP_KEYS 는 상태 띠의 차례다. stripView 는 띠 하나하나의 그림 {b 수 글, zero, pressed} 다. 수는 모두 거르기 전 수다(서버 counts - 내 차례
+  // PHONE_MAX 는 폰 칸반(열 탭 - 한 번에 한 열, 끌어 옮기기 없음)의 너비 문턱(px)이다 - CSS 의 그 @media 와 같은 수(시험이 맞댄다).
+  var PHONE_MAX = 900;
+  // colOn 은 폰 칸반에 보이는 열이다(s.phoneCol - 폰에서 고른 열 탭, 없으면 사람 차례). 폰은 이 열 하나만 보인다(띠가 곧 열 탭). 고른 열은 거르기와
+  // 따로다 - 거르기 · 탭이 바뀌어도 남는다(stripReset). 내 차례 화면이면 빈 글(열이 없다).
+  function colOn(s) { return s.mine ? "" : s.phoneCol || "owner"; }
+  // STRIP_KEYS 는 상태 띠의 차례다. stripView(v, s, phone) 는 띠 하나하나의 그림 {b 수 글, zero, pressed} 다. 수는 모두 거르기 전 수다(서버 counts - 내 차례
   // mine · 막힘 blocked · 진행 중 · 대기 · 끝남): 띠는 지금 거르기와 무관하게 프로젝트의 지금을 말하고, 누르면 거르기 없는 고정 탭으로 간다
   // (stripTarget - 그래서 누른 뒤 보이는 수가 띠의 수다). 키가 없으면(그 축을 못 읽음) 「미확인」이고 0 으로 바꾸지 않는다. v 가 없으면(프로젝트를
-  // 바꾼 즉시) 빈 글. pressed: 내 차례는 s.mine(보기 메뉴의 「내 차례」와 같은 하나), 열 띠는 전체 보기에서 보이는 열(colOn - 띠로 고른 열, 없으면
-  // 사람 차례), 막힘은 null(보기가 아니라 판으로 가는 길 - aria-pressed 가 없다). 사람 차례 띠(owner)는 폰에서만 보인다(데스크톱은 열 넷이 다 보인다).
+  // 바꾼 즉시) 빈 글. pressed: 내 차례는 s.mine(보기 메뉴의 「내 차례」와 같은 하나), 열 띠는 폰이면 보이는 열(colOn - 열 탭), 데스크톱이면 띠로
+  // 고른 열(s.stripCol - 머리 강조), 막힘은 null(보기가 아니라 판으로 가는 길 - aria-pressed 가 없다). 사람 차례 띠(owner)는 폰에서만 보인다(데스크톱은
+  // 열 넷이 다 보인다).
   var STRIP_KEYS = ["mine", "owner", "blocked", "running", "waiting", "done"];
-  function stripView(v, s) {
+  function stripView(v, s, phone) {
     var n = v ? stripCounts(v) : null, out = {};
     STRIP_KEYS.forEach(function (key) {
       var x = n ? n[key] : null;
       out[key] = { b: !n ? "" : x === null ? UNKNOWN : String(x), zero: x === 0,
-        pressed: key === "blocked" ? null : key === "mine" ? !!s.mine : colOn(s) === key };
+        pressed: key === "blocked" ? null : key === "mine" ? !!s.mine : phone ? colOn(s) === key : !s.mine && s.stripCol === key };
     });
     return out;
   }
@@ -1068,14 +1091,28 @@ var FDPure = (function () {
     var mine = key === "mine" || key === "blocked";
     return { tab: mine ? 0 : 1, go: key === "mine" ? "" : key, col: mine ? "" : key };
   }
+  // stripPress 는 띠 key 를 누른 뒤의 상태 {tab(고정 탭 차례 - null 이면 탭을 안 바꾼다), stripCol, phoneCol, go} 다(s 는 지금 상태, phone 은 폰
+  // 너비인가). 폰의 열 띠(사람 차례 · 진행 중 · 대기 · 끝남)는 열 탭이다 - 보이는 열(phoneCol)만 바꾸고 거르기 · 저장된 보기는 둔다(거른 결과를
+  // 다른 열에서도 본다). 내 차례 화면(열이 없다)에서 누른 열 띠 · 그 밖의 띠 · 데스크톱은 거르기 없는 고정 탭으로 간다(stripTarget) - 고른 열이
+  // 있으면 폰의 열도 그 열이다.
+  var COL_STRIPS = { owner: true, running: true, waiting: true, done: true };
+  function stripPress(key, s, phone) {
+    var col = COL_STRIPS[key] ? key : "", t;
+    if (phone && col && !s.mine) return { tab: null, stripCol: s.stripCol, phoneCol: col, go: "" };
+    t = stripTarget(key);
+    return { tab: t.tab, stripCol: t.col, phoneCol: col || s.phoneCol, go: t.go };
+  }
+  // stripReset 은 거르기 · 주소가 바뀐 뒤의 띠 열 {stripCol, phoneCol} 이다: 데스크톱의 띠 열(거르기 없는 전체 보기에서 누른 표지)은 비우고, 폰의
+  // 고른 열은 지킨다(열 탭은 거르기와 따로다).
+  function stripReset(s) { return { stripCol: "", phoneCol: s.phoneCol }; }
   // blockedAddress 는 아래 판 「막힘 외 N장」이 여는 주소 쌍이다 - 대시보드 막힘 타일과 같은 표(열린 카드 표를 마지막 판단 늦은 차례로 - tileAddress).
   // 막힘 거르기 키가 없어서다.
   function blockedAddress(project) {
     return tileAddress({ key: "blocked", query: encodePairs([["project", project], ["column", "waiting"], ["column", "running"], ["column", "owner"]]) });
   }
-  // glancePanels 는 내 차례 아래 판 둘의 그림 {run, stop} 이다(거르기 전 한눈 - 서버 glance · counts, 내 돌아간 카드는 받은 카드 v.cards 에서):
+  // glancePanels 는 내 차례 아래 판 둘의 그림 {run, stop} 이다(모두 거르기 전 한눈 - 서버 glance · counts, 검색 · 거르기가 판을 바꾸지 않는다):
   //   run  「Claude 가 하는 중」: glance.running(시각은 ago - 신호 · 선점 · 생성), 전체 counts.running.
-  //   stop 「막힘 · 방금 한 것」: glance.blocked(since - 막힌 지 얼마, 전체 counts.blocked) · 반영됨(내가 만든 카드 중 돌아간 것 전부 - my_turn back,
+  //   stop 「막힘 · 방금 한 것」: glance.blocked(since - 막힌 지 얼마, 전체 counts.blocked) · 반영됨(내가 만든 카드 중 돌아간 것 - glance.my_answered,
   //        늦은 것부터 - 다음에 glance.answered 의 남은 것, ago, 전체 counts.answered). 내 돌아간 카드는 프로젝트 전체 최근 5장에 묻혀 사라지지 않는다.
   // 판 {head, rows}: head 는 판 머리의 「보인 수 / 전체」(다 보이면 전체 수, 전체를 모르면 빈 글). 줄 꼴: 카드 {id, title, line, slot, when} · 모름
   // {unk, t}(그 목록을 못 읽었다 - 빈 목록으로 접지 않는다) · 더 {more, t, go}(목록이 잘렸다 - 나머지 수와 그리 가는 길: 열 running · owner 는
@@ -1092,15 +1129,9 @@ var FDPure = (function () {
       var rows = lines(xs, slot, when), more = n === null ? 0 : n - xs.length;
       return { rows: more > 0 ? rows.concat([{ more: true, t: nOf("외 N장 보기", more), go: go }]) : rows, shown: xs.length, total: n };
     };
-    var at = function (l) { var t = l.at ? Date.parse(l.at) : NaN; return isFinite(t) ? t : -Infinity; };
-    var mine = (v.cards || []).filter(function (c) { return c.my_turn === "back"; })
-      .map(function (c) { return { id: c.id, title: c.title, line: c.last_judgment ? c.last_judgment.line : "", at: c.back_at }; })
-      .sort(function (a, b) { return at(b) - at(a); });
-    var seen = {};
-    mine.forEach(function (l) { seen[l.id] = true; });
-    var back = { t: "반영됨", cls: "read" }, answered;
-    if (g.answered) answered = list(mine.concat(g.answered.filter(function (l) { return !seen[l.id]; })), total("answered"), back, ago, "", "owner");
-    else answered = { rows: lines(mine, back, ago).concat([{ unk: true, t: GLANCE_UNK.answered }]), shown: mine.length, total: null };
+    var mine = g.answered ? g.my_answered || [] : null, seen = new Set((mine || []).map(function (l) { return l.id; }));
+    var answered = list(mine && mine.concat(g.answered.filter(function (l) { return !seen.has(l.id); })), total("answered"),
+      { t: "반영됨", cls: "read" }, ago, GLANCE_UNK.answered, "owner");
     var run = list(g.running, total("running"), { t: "작업 중", cls: "run" }, ago, GLANCE_UNK.run, "running");
     var blocked = list(g.blocked, total("blocked"), { t: "막힘", cls: "stop" }, since, GLANCE_UNK.blocked, "blocked");
     var head = function (ls) {
@@ -1827,10 +1858,11 @@ var FDPure = (function () {
   // childText 는 자식 셈 n 의 글이다 - 남은 일을 말한다: 열린 부모는 「하위 N개 남음」(다 닫혔으면 「하위 모두 닫힘」), 닫힌 부모는 「후속 N개 열림」
   // (다 닫혔으면 「후속 모두 닫힘」). 자식이 없으면 "".
   function closedState(st) { return st === "done" || st === "dropped"; }
+  // 하나는 리터럴을 따로 둔다(「하위 1개 남음」) - 영어 화면이 단수 꼴(1 subtask left)로 옮긴다.
   function childText(state, n) {
     if (!n || !n.total) return "";
-    if (closedState(state)) return n.open ? nOf("후속 N개 열림", n.open) : "후속 모두 닫힘";
-    return n.open ? nOf("하위 N개 남음", n.open) : "하위 모두 닫힘";
+    if (closedState(state)) return n.open === 1 ? "후속 1개 열림" : n.open ? nOf("후속 N개 열림", n.open) : "후속 모두 닫힘";
+    return n.open === 1 ? "하위 1개 남음" : n.open ? nOf("하위 N개 남음", n.open) : "하위 모두 닫힘";
   }
   // parentText 는 부모 요약 f 의 글이다(범위 밖 · 원장에 없음은 글로 - 좌표를 지어 내지 않는다). 부모가 없으면 "".
   function parentText(f) {
@@ -3265,9 +3297,9 @@ var FDPure = (function () {
   }
 
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
-           ago: ago, since: since, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, slotOf: slotOf, cardView: cardView, cardWhen: cardWhen,
-           cardChips: cardChips, CARD_CHIPS: CARD_CHIPS, labelChip: labelChip, colOn: colOn, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
-           mineRows: mineRows, rowView: rowView, STRIP_KEYS: STRIP_KEYS, stripView: stripView, stripTarget: stripTarget, blockedAddress: blockedAddress,
+           ago: ago, since: since, focusSig: focusSig, focusPick: focusPick, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, slotOf: slotOf, cardView: cardView, cardWhen: cardWhen,
+           cardChips: cardChips, CARD_CHIPS: CARD_CHIPS, labelChip: labelChip, colOn: colOn, PHONE_MAX: PHONE_MAX, assigneeNote: assigneeNote, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
+           mineRows: mineRows, rowView: rowView, STRIP_KEYS: STRIP_KEYS, stripView: stripView, stripTarget: stripTarget, stripPress: stripPress, stripReset: stripReset, blockedAddress: blockedAddress,
            GLANCE_UNK: GLANCE_UNK, glancePanels: glancePanels, stripCounts: stripCounts, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
            queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, filterCount: filterCount, statusLine: statusLine,
            withoutExtra: withoutExtra, dropKey: dropKey, clearedFilters: clearedFilters, filterRefused: filterRefused, unfiltered: unfiltered,
@@ -3367,6 +3399,8 @@ var FDPure = (function () {
             // 상태 띠: stripCol = 전체 보기에서 띠로 고른 열(눌림), stripGo = 다음 그리기 뒤 한 번 스크롤할 자리(막힘 판 · 열). boardRecv = 칸반 답을
             // 받은 때(브라우저 시계 - P.liveNow).
             stripCol: "", stripGo: "", boardRecv: NaN, backOpen: false,
+            // phoneCol = 폰 칸반의 열 탭이 고른 열(P.colOn - 거르기와 따로), phone = 폰 칸반 너비인가(P.PHONE_MAX - init 의 matchMedia 가 맞춘다).
+            phoneCol: "", phone: false,
             // 진행 화면: page = 칸반 | 진행(주소 page), progress · judgments = 마지막으로 그린 진행 · 판단 목록, jq = 판단 검색어, seqP = 진행 읽기
             // 순번, recover = 펼친 회수 칸(그 대상 · 사유 칸 - 대상은 편 때 묶은 본 상태 그대로 보낸다).
             page: A0.page, progress: null, judgments: null, jq: "", seqP: 0, seqJ: 0, recover: null,
@@ -3607,15 +3641,18 @@ var FDPure = (function () {
   function cardCtx(v) {
     return { now: v.at, unk: failed(v, "turn_at"), viewer: v.viewer || null, sent: S.page === "kanban" ? v.sent || null : null };
   }
-  // cardEl 은 전체 칸반(· 폰 표 목록) 카드 한 장이다(그림은 P.cardView): 위 줄 상태 칸 · 때, 제목, 다음 행동, 작업 줄, 「담당 OO」, 썸네일, 갈래 ·
-  // 가족 칩, 칩 둘. 끝남 카드는 제목 · 때 · 버림만. 바로 가기 링크는 카드 단추 밖 붙은 줄(.qa)이다 - 단추 안에 링크를 못 넣는다.
+  // cardEl 은 전체 칸반(· 폰 표 목록) 카드 한 장이다(그림은 P.cardView): 위 줄 상태 칸 · 때, 제목, 다음 행동, 작업 줄, 담당 한 마디, 썸네일, 갈래 ·
+  // 가족 칩, 칩 둘. 끝남 카드는 제목 · 때 · 버림 · 가족 칩만. 바로 가기 링크는 카드 단추 밖 붙은 줄(.qa)이다 - 단추 안에 링크를 못 넣는다.
   function cardEl(c, cx) {
     var v = P.cardView(c, cx.now, cx.unk, cx.viewer, cx.sent);
     var b = el("button", "card" + (c.my_turn ? " " + c.my_turn : "") + (v.done ? " done" : ""));
     b.type = "button";
     b.setAttribute("data-id", c.id);
     b.addEventListener("click", function () { openItem(c.project, c.id); });
-    if (v.done) return add(b, [el("div", "ctop", [el("span", "title", v.title), whenEl(v.when)]), v.dropped ? el("div", "chips", chip("버림", "bad")) : null]);
+    if (v.done) {
+      return add(b, [el("div", "ctop", [el("span", "title", v.title), whenEl(v.when)]), v.dropped ? el("div", "chips", chip("버림", "bad")) : null,
+                     chipsEl(v.family)]);
+    }
     add(b, [el("div", "ctop", [slotEl(v.slot), whenEl(v.when)]), el("div", "title", v.title)]);
     if (v.act.em || v.act.t) add(b, el("div", "act", actEls(v.act, false)));
     if (v.work) add(b, el("div", "work" + (v.work.stale ? " bad-text" : v.work.unk ? " unk" : ""), v.work.t));
@@ -3626,7 +3663,7 @@ var FDPure = (function () {
     if (pics.length) add(b, el("div", "thumbs", pics.map(function (m) { return picEl(P.attHref(m.sha), P.mediaLabel(m), false); })));
     add(b, structChips(c));
     if (v.chips.length) add(b, el("div", "chips", v.chips.map(function (x) { return chip(x.t, x.cls); })));
-    if (S.page === "kanban" && !S.mine && c.mark && !phoneWide()) {
+    if (S.page === "kanban" && !S.mine && c.mark && !S.phone) {
       // 끌어 옮기기(데스크톱 칸반만 - 폰은 한 열만 보여 놓을 열이 없고 서랍의 「옮기기」를 쓴다, 표의 폰 카드 목록에도 놓을 열이 없다): 데이터는 끌기
       // 시작 때 묶는다 - 이 카드를 그린 칸반의 프로젝트와 그때 본 표지(P.dragOf). 놓는 사이 칸반이 다시 그려지거나 프로젝트를 바꿔도 사람이 끈 카드의
       // 것을 싣는다(지금 고른 프로젝트 S.project 를 싣지 않는다).
@@ -3644,18 +3681,17 @@ var FDPure = (function () {
     var qa = P.quickLinks(c, location.href);
     return qa.length ? el("div", "cardbox", [b, el("div", "qa", qa.map(qaEl))]) : b;
   }
-  // phoneWide 는 폰 칸반 너비(열 탭 - CSS 의 max-width: 900px 와 같은 문턱)인가다.
-  function phoneWide() { return !!(window.matchMedia && window.matchMedia("(max-width: 900px)").matches); }
-  // whenEl 은 카드 위 줄 오른쪽의 때(P.cardWhen 그림)다 - 기다림이면 화면 읽기에 「기다림」을 붙인다.
-  function whenEl(w) { return el("span", "when" + (w.cls ? " " + w.cls : ""), w.wait ? [el("span", "vh", "기다림 "), w.t] : w.t); }
+  // whenEl 은 카드 위 줄 오른쪽의 때(P.cardWhen 그림)다 - 화면 읽기 글(sr - 기다림)이 있으면 숨겨 앞세운다.
+  function whenEl(w) { return el("span", "when" + (w.cls ? " " + w.cls : ""), w.sr ? [el("span", "vh", w.sr), w.t] : w.t); }
   // actEls 는 다음 행동 a({em, t} - P.nextAction)의 조각이다: 호박 강조 · 「 · 」 · 보조 글. rich 면 보조 글의 마크다운 링크를 건다(행 - 카드는 단추라
   // 안에 링크를 못 넣어 글 그대로).
   function actEls(a, rich) {
     return [a.em ? el("em", "", a.em) : null, a.em && a.t ? " · " : null].concat(a.t ? (rich ? inlineEls(P.mdInline(a.t)) : [a.t]) : []);
   }
   // structChips 는 카드 머리의 갈래 · 가족 칩 줄이다(P.branchChips · familyChips - 글은 서버 판정 그대로). 칩이 없으면 null.
-  function structChips(c) {
-    var xs = P.branchChips(c).concat(P.familyChips(c));
+  function structChips(c) { return chipsEl(P.branchChips(c).concat(P.familyChips(c))); }
+  // chipsEl 은 구조 칩 xs({t, cls})의 줄이다(잘릴 수 있어 글 전체를 title 로도 단다). 칩이 없으면 null.
+  function chipsEl(xs) {
     if (!xs.length) return null;
     return el("div", "chips", xs.map(function (x) { var e = chip(x.t, x.cls); e.title = x.t; return e; }));
   }
@@ -3719,7 +3755,7 @@ var FDPure = (function () {
     Array.prototype.forEach.call(board.querySelectorAll("section.col"), function (sec) {
       var col = sec.getAttribute("data-col"), box = sec.querySelector(".cards");
       sec.hidden = S.mine;
-      // 폰은 띠가 고른 열(P.colOn - 없으면 사람 차례) 하나만 보인다(.on), 데스크톱은 띠로 고른 열 머리만 강조한다(.picked).
+      // 폰은 열 탭이 고른 열(P.colOn - 없으면 사람 차례) 하나만 보인다(.on), 데스크톱은 띠로 고른 열 머리만 강조한다(.picked).
       sec.classList.toggle("on", col === on);
       sec.classList.toggle("picked", col === S.stripCol);
       if (S.mine) { clear(box); return; } // 내 차례는 열 대신 행 표(paintMine)다
@@ -3764,7 +3800,7 @@ var FDPure = (function () {
   // ---- 내 차례: 상태 띠 · 출발표 행 · 아래 판 둘 ----
   // paintStrip 은 상태 띠(#strip)의 수 · 흐림 · 눌림이다 - 판정은 P.stripView(거르기 전 수, 모르면 「미확인」, v 가 없으면 빈 글).
   function paintStrip(v) {
-    var view = P.stripView(v, S);
+    var view = P.stripView(v, S, S.phone);
     Array.prototype.forEach.call($("strip").querySelectorAll("button"), function (b) {
       var x = view[b.getAttribute("data-strip")];
       b.querySelector("b").textContent = x.b;
@@ -3772,14 +3808,16 @@ var FDPure = (function () {
       if (x.pressed !== null) b.setAttribute("aria-pressed", String(x.pressed));
     });
   }
-  // stripPick 은 띠 key(또는 아래 판 「외 N장」의 열)를 누른 뒤다: 거르기 없는 고정 탭(P.stripTarget)을 열고(applyTab - 주소를 새로 삼으며
-  // adoptAddress 가 옛 띠 열을 비운다) 그 뒤에 눌린 열 · 갈 자리를 둔다. 새 답을 그린 뒤(renderBoard → stripGo) 그리로 옮긴다.
+  // stripPick 은 띠 key(또는 아래 판 「외 N장」의 열)를 누른 뒤다(판정은 P.stripPress): 폰의 열 탭이면 보이는 열만 바꿔 다시 그린다(거르기 ·
+  // 탭은 그대로 - 다시 읽지 않는다). 아니면 거르기 없는 고정 탭을 열고(applyTab - 주소를 새로 삼으며 adoptAddress 가 옛 띠 열을 비운다) 그 뒤에
+  // 눌린 열 · 갈 자리를 둔다. 새 답을 그린 뒤(renderBoard → stripGo) 그리로 옮긴다.
   function stripPick(key) {
-    var t = P.stripTarget(key);
-    applyTab(P.FIXED_TABS[t.tab]);
-    S.stripCol = t.col;
-    S.stripGo = t.go;
-    paintStrip(S.board);
+    var a = P.stripPress(key, S, S.phone);
+    if (a.tab !== null) applyTab(P.FIXED_TABS[a.tab]);
+    S.stripCol = a.stripCol;
+    S.phoneCol = a.phoneCol;
+    S.stripGo = a.go;
+    if (a.tab === null) renderBoard(); else paintStrip(S.board);
   }
   // stripGo 는 띠가 고른 자리(막힘 판 · 열)로 스크롤하고 그 자리를 한 번 비운다(갱신마다 다시 끌려가지 않게).
   function stripGo() {
@@ -4486,7 +4524,7 @@ var FDPure = (function () {
     if (!/^(BUTTON|SELECT|SUMMARY)$/.test(a.tagName)) return null;
     area = FOCUS_AREAS.filter(function (x) { var box = $(x.box); return !box.hidden && box.contains(a); })[0];
     if (!area || !(home = a.closest(area.homes))) return null;
-    return { el: a, area: area, home: homeSig(home), tag: a.tagName, nth: sameIn(home, a.tagName).indexOf(a), text: a.textContent };
+    return { el: a, area: area, home: homeSig(home), tag: a.tagName, nth: sameIn(home, a.tagName).indexOf(a), text: a.textContent, self: home === a };
   }
   function focusBack(m) {
     if (!m || document.activeElement === m.el) return;
@@ -4496,11 +4534,11 @@ var FDPure = (function () {
     t.focus();
     try { t.setSelectionRange(m.a, m.b); } catch (e) { /* 커서를 못 두는 칸 */ }
   }
-  // homeSig 는 집의 이름이다. 카드 id 집은 꼴(className)까지 - 같은 카드가 행과 아래 판에 함께 있어도 누른 그 자리로 돌아간다.
+  // homeSig 는 집의 이름이다(P.focusSig - 집 요소의 속성 표, 아래 판 줄은 그 판 id 까지).
   function homeSig(x) {
-    return x.id ? "#" + x.id : x.hasAttribute("data-write") ? "w:" + x.getAttribute("data-write") + "\n" + (x.getAttribute("data-choice") || "") :
-      x.hasAttribute("data-opt") ? "o:" + x.getAttribute("data-opt") : x.hasAttribute("data-id") ? "i:" + x.getAttribute("data-id") + "\n" + x.className :
-      "c:" + x.className;
+    var pan = x.closest(".gpanel");
+    return P.focusSig({ id: x.id, write: x.getAttribute("data-write"), choice: x.getAttribute("data-choice"), opt: x.getAttribute("data-opt"),
+                        card: x.getAttribute("data-id"), cls: x.className, panel: pan ? pan.id : "" });
   }
   // sameIn 은 집 home 안(집 자신 포함 - 칸반 카드 · 아래 판 줄은 집이 곧 단추다)의 tag 꼴 요소다.
   function sameIn(home, tag) { return (home.tagName === tag ? [home] : []).concat(Array.prototype.slice.call(home.querySelectorAll(tag))); }
@@ -4508,8 +4546,7 @@ var FDPure = (function () {
     var home = Array.prototype.filter.call($(m.area.box).querySelectorAll(m.area.homes), function (x) { return homeSig(x) === m.home; })[0], same;
     if (!home) return null;
     same = sameIn(home, m.tag);
-    if (same[m.nth] && same[m.nth].textContent === m.text) return same[m.nth];
-    return same.filter(function (x) { return x.textContent === m.text; })[0] || null;
+    return same[P.focusPick(same.map(function (x) { return x.textContent; }), m.nth, m.text, m.self)] || null;
   }
 
   function renderProgress() {
@@ -5809,10 +5846,16 @@ var FDPure = (function () {
   }
   // lists 는 주소를 읽을 서버 키 표다(projects.json). adoptAddress 는 P.readAddress 가 읽은 칸을 상태로 삼는다.
   function lists() { return { keys: S.filterKeys, cols: S.viewCols, groups: S.viewGroups }; }
-  // 주소를 새로 삼으면 띠로 고른 열(눌림)은 비운다 - 다른 길(보기 메뉴 · 탭 · 뒤로)로 전체 보기에 와도 옛 열 띠가 눌린 채 남지 않게(stripPick 은 그 뒤에 둔다).
+  // 주소를 새로 삼으면 데스크톱의 띠 열(눌림)은 비운다 - 다른 길(보기 메뉴 · 탭 · 뒤로)로 전체 보기에 와도 옛 열 띠가 눌린 채 남지 않게(stripPick 은
+  // 그 뒤에 둔다). 폰의 고른 열은 지킨다(P.stripReset).
   function adoptAddress(st) {
     P.ADDRESS_FIELDS.forEach(function (k) { S[k] = st[k]; });
-    S.stripCol = "";
+    resetStripCols();
+  }
+  function resetStripCols() {
+    var r = P.stripReset(S);
+    S.stripCol = r.stripCol;
+    S.phoneCol = r.phoneCol;
   }
   // paintPage 는 지금 화면(S.page)을 문서에 입힌다 - 칸반 몫(.kanban-only)을 가리고 진행 · 결정 · 갈래 자리를 펴며 머리 단추의 눌림을 맞춘다.
   function paintPage() {
@@ -5886,7 +5929,7 @@ var FDPure = (function () {
   var qTimer = null;
   function refilter() {
     clearTimeout(qTimer);
-    S.stripCol = ""; // 거르기를 바꾸면 띠로 고른 열(거르기 없는 전체 보기)이 아니다
+    resetStripCols(); // 거르기를 바꾸면 띠로 고른 열(거르기 없는 전체 보기)이 아니다 - 폰의 고른 열은 남는다
     syncURL();
     renderFilterBar();
     if (S.project) R.requery();
@@ -6488,6 +6531,13 @@ var FDPure = (function () {
     paintTimeBar(null);
     $("ddays").addEventListener("change", function () { setDashDays(Number($("ddays").value)); });
     paintDashBar(null);
+    // 폰 칸반 너비(P.PHONE_MAX - CSS 와 같은 문턱): 한 열 탭 · 끌어 옮기기 없음. 창 크기 · 회전으로 바뀌면 칸반을 다시 그린다(끌기 · 띠 눌림이 따른다).
+    var phone = window.matchMedia ? window.matchMedia("(max-width: " + P.PHONE_MAX + "px)") : null;
+    S.phone = !!(phone && phone.matches);
+    if (phone) {
+      var onPhone = function (e) { S.phone = e.matches; if (S.page === "kanban") renderBoard(); };
+      if (phone.addEventListener) phone.addEventListener("change", onPhone); else if (phone.addListener) phone.addListener(onPhone);
+    }
     var narrow = window.matchMedia ? window.matchMedia("(max-width: 640px)") : null; // 폰 너비: 표 대신 카드 목록 · 타임라인은 반 칸 · 줄 이름 위
     S.narrow = !!(narrow && narrow.matches);
     if (narrow) {

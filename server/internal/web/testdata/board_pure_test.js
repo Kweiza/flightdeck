@@ -1,6 +1,7 @@
 "use strict";
 // 보드 페이지(assets/board/index.html)의 순수 덩이(fd:pure:start ~ fd:pure:end) 시험이다. Go 시험(board_test.go 의 TestBoardPureJS)이
-// 그 덩이와 스크립트 전체를 떼어 파일로 쓰고 이 파일에 넘긴다: node board_pure_test.js <덩이 파일> <스크립트 전체 파일>. 스크립트 전체는
+// 그 덩이와 스크립트 전체를 떼어 파일로 쓰고 이 파일에 넘긴다: node board_pure_test.js <덩이 파일> <스크립트 전체 파일> <보기 질의 표>
+// <영어 화면의 덩이 파일>. 스크립트 전체는
 // 돌리지 않고 구문만 잰다(문서 없이 못 돈다 - 순수 덩이 밖의 구문 오류가 페이지를 통째로 세우는 것을 막는다). 끝에 「OK <수>」 한 줄을 찍는다.
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -11,6 +12,10 @@ new vm.Script(fs.readFileSync(process.argv[3], "utf8"), { filename: "board-scrip
 const ctx = vm.createContext({ URL });
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 const P = ctx.FDPure;
+// 영어 화면(FD_LANG=en - 언어 표가 리터럴을 옮긴 문서)의 같은 덩이다: 최종 표시값(함수가 돌려준 글)을 잰다.
+const enCtx = vm.createContext({ URL });
+vm.runInContext(fs.readFileSync(process.argv[5], "utf8"), enCtx);
+const E = enCtx.FDPure;
 const J = (x) => JSON.parse(JSON.stringify(x)); // 다른 realm 의 배열 · 객체를 이 realm 의 값으로
 
 const tests = [];
@@ -1170,17 +1175,22 @@ test("stripCounts · stripView 는 띠다 - 모두 거르기 전 수(counts), �
   assert.deepEqual(J(P.stripCounts({ cards: [{ my_turn: "todo" }], counts: { waiting: 1, owner: 0, running: 0, done: 0 } })),
     { mine: null, owner: 0, blocked: null, running: 0, waiting: 1, done: 0 }); // 받은 카드에서 세지 않는다(거른 뒤 수가 아니다)
   assert.deepEqual(J(P.STRIP_KEYS), ["mine", "owner", "blocked", "running", "waiting", "done"]);
-  const V = (v, s) => J(P.stripView(v, s));
+  const V = (v, s, phone) => J(P.stripView(v, s, !!phone));
   assert.deepEqual(V({ counts }, { mine: true, stripCol: "" }), {
     mine: { b: "2", zero: false, pressed: true }, owner: { b: "6", zero: false, pressed: false }, blocked: { b: "0", zero: true, pressed: null },
     running: { b: "4", zero: false, pressed: false }, waiting: { b: "13", zero: false, pressed: false }, done: { b: "6", zero: false, pressed: false } });
-  // 전체 보기에서 보이는 열(colOn - 띠로 고른 열, 없으면 사람 차례)만 눌린다. 내 차례 화면이면 열 띠는 눌리지 않는다.
-  const all = V({ counts }, { mine: false, stripCol: "running" });
+  // 데스크톱: 띠로 고른 열(stripCol)만 눌린다. 폰: 보이는 열(colOn - 열 탭 phoneCol, 없으면 사람 차례)이 눌린다 - 두 상태는 따로다.
+  // 내 차례 화면이면 열 띠는 눌리지 않는다.
+  const all = V({ counts }, { mine: false, stripCol: "running", phoneCol: "waiting" });
   assert.deepEqual([all.mine.pressed, all.owner.pressed, all.running.pressed, all.waiting.pressed, all.done.pressed], [false, false, true, false, false]);
-  const first = V({ counts }, { mine: false, stripCol: "" });
+  const ph = V({ counts }, { mine: false, stripCol: "running", phoneCol: "waiting" }, true);
+  assert.deepEqual([ph.owner.pressed, ph.running.pressed, ph.waiting.pressed], [false, false, true]);
+  const first = V({ counts }, { mine: false, stripCol: "", phoneCol: "" }, true);
   assert.deepEqual([first.mine.pressed, first.owner.pressed, first.running.pressed], [false, true, false]); // 폰 첫 열은 사람 차례
+  assert.equal(V({ counts }, { mine: false, stripCol: "", phoneCol: "" }).owner.pressed, false); // 데스크톱은 고른 열이 없다
   assert.equal(V({ counts }, { mine: true, stripCol: "running" }).running.pressed, false);
-  assert.equal(V({ counts }, { mine: true, stripCol: "" }).owner.pressed, false);
+  assert.equal(V({ counts }, { mine: true, stripCol: "", phoneCol: "running" }, true).running.pressed, false);
+  assert.equal(V({ counts }, { mine: true, stripCol: "" }, true).owner.pressed, false);
   // 축을 못 읽은 수(키 없음)는 미확인 - 0 · 흐림이 아니다.
   const unk = V({ counts: { waiting: 0, owner: 0, running: 0, done: 0 } }, { mine: true, stripCol: "" });
   assert.deepEqual(unk.blocked, { b: P.UNKNOWN, zero: false, pressed: null });
@@ -1190,11 +1200,34 @@ test("stripCounts · stripView 는 띠다 - 모두 거르기 전 수(counts), �
   assert.deepEqual(V(null, { mine: false, stripCol: "" }).running, { b: "", zero: false, pressed: false });
 });
 
-test("colOn 은 전체 보기에서 보이는 열이다 - 띠로 고른 열, 없으면 사람 차례, 내 차례 화면이면 열이 없다", () => {
-  assert.equal(P.colOn({ mine: false, stripCol: "" }), "owner");
-  assert.equal(P.colOn({ mine: false, stripCol: "done" }), "done");
-  assert.equal(P.colOn({ mine: true, stripCol: "done" }), "");
-  assert.equal(P.colOn({ mine: true, stripCol: "" }), "");
+test("colOn 은 폰 칸반에 보이는 열이다 - 열 탭이 고른 열(phoneCol), 없으면 사람 차례, 내 차례 화면이면 열이 없다, 데스크톱 띠 열과 무관", () => {
+  assert.equal(P.colOn({ mine: false, phoneCol: "", stripCol: "" }), "owner");
+  assert.equal(P.colOn({ mine: false, phoneCol: "done", stripCol: "" }), "done");
+  assert.equal(P.colOn({ mine: false, phoneCol: "", stripCol: "running" }), "owner");
+  assert.equal(P.colOn({ mine: true, phoneCol: "done" }), "");
+  assert.equal(P.colOn({ mine: true, phoneCol: "" }), "");
+});
+
+test("stripPress · stripReset: 폰 열 탭은 열만 바꾸고 거르기를 두며, 거르기가 바뀌어도 고른 열을 지킨다", () => {
+  const P2 = (k, s, phone) => J(P.stripPress(k, s, phone));
+  // 폰 · 전체 보기(거르기 · 저장된 보기를 켠 채): 열 탭은 탭을 안 바꾸고(tab null - 거르기를 안 지운다) 보이는 열만.
+  const filtered = { mine: false, phoneCol: "", stripCol: "", q: "배포", tab: "v1" };
+  for (const k of ["owner", "running", "waiting", "done"]) {
+    assert.deepEqual(P2(k, filtered, true), { tab: null, stripCol: "", phoneCol: k, go: "" }, k);
+  }
+  assert.equal(filtered.q, "배포"); // 상태를 고치지 않는다(부르는 쪽이 받은 값만 둔다)
+  // 그 열이 colOn 이다 - 거르기가 열을 정해도(column=running) 고른 열이 보인다.
+  const s1 = { ...filtered, ...P2("running", filtered, true) };
+  assert.equal(P.colOn(s1), "running");
+  // 거르기를 바꾸면(stripReset - refilter · 주소 삼기) 데스크톱 띠 열은 비고 폰 열은 남는다.
+  assert.deepEqual(J(P.stripReset({ ...s1, stripCol: "done" })), { stripCol: "", phoneCol: "running" });
+  assert.equal(P.colOn({ ...s1, ...J(P.stripReset(s1)), q: "다른 검색" }), "running");
+  // 폰이라도 내 차례 화면(열이 없다)의 열 띠 · 내 차례 · 막힘 띠는 고정 탭으로 간다(stripTarget) - 열 띠면 폰 열도 그 열.
+  assert.deepEqual(P2("waiting", { mine: true, phoneCol: "done", stripCol: "" }, true), { tab: 1, stripCol: "waiting", phoneCol: "waiting", go: "waiting" });
+  assert.deepEqual(P2("mine", s1, true), { tab: 0, stripCol: "", phoneCol: "running", go: "" });
+  assert.deepEqual(P2("blocked", s1, true), { tab: 0, stripCol: "", phoneCol: "running", go: "blocked" });
+  // 데스크톱은 열 띠도 고정 탭(전체 - 띠의 수가 거르기 전 수다)이고 그 열이 띠 열 · 폰 열이다.
+  assert.deepEqual(P2("done", filtered, false), { tab: 1, stripCol: "done", phoneCol: "done", go: "done" });
 });
 
 test("labelChip 은 fires 날만 「M/D 다시 봄」이고 tickler · 그 밖 꼬리표 · 꼴이 틀린 날은 카드에 안 보인다", () => {
@@ -1222,19 +1255,19 @@ test("cardChips 는 칩 둘까지다 - 차례 막힘 · 종료 선언 · 다시 
     [{ t: "종료 선언 1", cls: "bad" }, { t: "12/14 다시 봄", cls: "" }]);
 });
 
-test("cardWhen 은 카드 위 줄 오른쪽의 때다 - 할 일은 기다림, 돌아간 것 · 끝남 · 대기는 나이, 진행 중은 빈칸", () => {
+test("cardWhen 은 카드 위 줄 오른쪽의 때다 - 할 일은 기다림(화면 읽기 글 「기다림 」이 앞선다), 돌아간 것 · 끝남 · 대기는 나이, 진행 중은 빈칸", () => {
   const now = "2026-01-02T00:00:00Z", W = (c, unk) => J(P.cardWhen(c, now, unk));
-  assert.deepEqual(W({ column: "owner", owner_state: "todo", turn_at: "2026-01-01T22:00:00Z" }), { t: "2시간", wait: true, cls: "" });
-  assert.deepEqual(W({ column: "running", owner_state: "todo", turn_at: "2026-01-01T23:20:00Z" }), { t: "40분", wait: true, cls: "" }); // 선점된 할 일도 기다림
-  assert.deepEqual(W({ column: "owner", owner_state: "todo", turn_at: "2026-01-01T23:59:30Z" }), { t: "방금", wait: false, cls: "" });
-  assert.deepEqual(W({ column: "owner", owner_state: "todo", turn_at: null }, true), { t: P.UNKNOWN, wait: false, cls: "unk" });
-  assert.deepEqual(W({ column: "owner", owner_state: "todo", turn_at: null }, false), { t: "", wait: false, cls: "" });
-  assert.deepEqual(W({ column: "owner", owner_state: "back", back_at: "2026-01-01T23:57:00Z", turn_at: "2025-12-01T00:00:00Z" }), { t: "3분 전", wait: false, cls: "" });
-  assert.deepEqual(W({ column: "done", state: "done", closed_at: "2025-12-30T00:00:00Z", created_at: "2025-01-01T00:00:00Z" }), { t: "3일 전", wait: false, cls: "" });
+  assert.deepEqual(W({ column: "owner", owner_state: "todo", turn_at: "2026-01-01T22:00:00Z" }), { t: "2시간", sr: "기다림 ", cls: "" });
+  assert.deepEqual(W({ column: "running", owner_state: "todo", turn_at: "2026-01-01T23:20:00Z" }), { t: "40분", sr: "기다림 ", cls: "" }); // 선점된 할 일도 기다림
+  assert.deepEqual(W({ column: "owner", owner_state: "todo", turn_at: "2026-01-01T23:59:30Z" }), { t: "방금", sr: "", cls: "" });
+  assert.deepEqual(W({ column: "owner", owner_state: "todo", turn_at: null }, true), { t: P.UNKNOWN, sr: "", cls: "unk" });
+  assert.deepEqual(W({ column: "owner", owner_state: "todo", turn_at: null }, false), { t: "", sr: "", cls: "" });
+  assert.deepEqual(W({ column: "owner", owner_state: "back", back_at: "2026-01-01T23:57:00Z", turn_at: "2025-12-01T00:00:00Z" }), { t: "3분 전", sr: "", cls: "" });
+  assert.deepEqual(W({ column: "done", state: "done", closed_at: "2025-12-30T00:00:00Z", created_at: "2025-01-01T00:00:00Z" }), { t: "3일 전", sr: "", cls: "" });
   assert.deepEqual(W({ column: "done", state: "dropped", owner_state: "todo", turn_at: "2026-01-01T22:00:00Z", closed_at: "2026-01-01T23:00:00Z" }),
-    { t: "1시간 전", wait: false, cls: "" }); // 끝남이 먼저
-  assert.deepEqual(W({ column: "waiting", created_at: "2025-12-25T00:00:00Z" }), { t: "8일 전", wait: false, cls: "" });
-  assert.deepEqual(W({ column: "running", created_at: "2025-12-25T00:00:00Z" }), { t: "", wait: false, cls: "" });
+    { t: "1시간 전", sr: "", cls: "" }); // 끝남이 먼저
+  assert.deepEqual(W({ column: "waiting", created_at: "2025-12-25T00:00:00Z" }), { t: "8일 전", sr: "", cls: "" });
+  assert.deepEqual(W({ column: "running", created_at: "2025-12-25T00:00:00Z" }), { t: "", sr: "", cls: "" });
 });
 
 test("cardView 는 전체 칸반 카드 한 장이다 - 상태 칸 · 때 · 다음 행동 · 작업 줄 · 남의 담당 · 칩, 끝남은 제목 · 때 · 버림만", () => {
@@ -1243,15 +1276,23 @@ test("cardView 는 전체 칸반 카드 한 장이다 - 상태 칸 · 때 · 다
   // 사람 차례 결정 카드: 추천이 다음 행동, 내 담당이면 담당 줄 없음.
   const dec = V({ column: "owner", owner_state: "todo", turn_at: "2026-01-01T23:00:00Z", decision: { recommended: "B", split: true, options: [{}, {}] },
     people: { assignee: { id: "u1", login: "me", name: "나" } }, labels: ["status:human"] });
-  assert.deepEqual(dec, { done: false, title: "제목", when: { t: "1시간", wait: true, cls: "" }, slot: { t: "고를 것", cls: "" },
+  assert.deepEqual(dec, { done: false, title: "제목", when: { t: "1시간", sr: "기다림 ", cls: "" }, slot: { t: "고를 것", cls: "" },
     act: { em: "추천 B", t: "의견 갈림" }, work: null, who: "", chips: [] });
   // 사람: 줄 카드 - 첫 줄이 제목 바로 아래(다음 행동), 남이 맡았으면 「담당 OO」.
   const hum = V({ column: "owner", owner_state: "todo", owner: ["키 갱신", "둘째"], summary: "요약", people: { assignee: { id: "u2", login: "kim", name: "김" } } });
   assert.deepEqual([hum.slot.t, hum.act, hum.who], ["할 일", { em: "", t: "키 갱신 외 1줄" }, "담당 김"]);
-  // 계정 없는 로그인은 누가 나인지 모른다 - 담당자가 있으면 늘 말한다. 담당이 없으면 빈 글.
+  // 계정 없는 로그인은 누가 나인지 모른다 - 담당자가 있으면 늘 말한다. 사람 차례가 아닌 카드에 담당이 없으면 빈 글.
   assert.equal(V({ column: "waiting", people: { assignee: { id: "u1", login: "me" } } }, null).who, "담당 me");
   assert.equal(V({ column: "waiting", people: { assignee: { id: "u1", login: "me" } } }, { account: null }).who, "담당 me");
   assert.equal(V({ column: "waiting", people: { assignee: null } }).who, "");
+  // 사람 차례 할 일의 담당: 없음 ≠ 모름 - 담당이 없으면 「담당 없음」, 원장에서 못 읽었으면(unfilled assignee) 「담당 미확인」, 내 담당이면 빈 글.
+  // 선점돼 진행 중 열에 있는 할 일도 같다. 돌아간 것은 조정자 몫이라 말하지 않는다.
+  assert.equal(V({ column: "owner", owner_state: "todo", people: { assignee: null, unfilled: [] } }).who, "담당 없음");
+  assert.equal(V({ column: "owner", owner_state: "todo", people: { assignee: null, unfilled: ["author", "assignee"] } }).who, "담당 " + P.UNKNOWN);
+  assert.equal(V({ column: "running", owner_state: "todo", people: { assignee: null } }).who, "담당 없음");
+  assert.equal(V({ column: "owner", owner_state: "todo", people: { assignee: { id: "u1", login: "me" } } }).who, "");
+  assert.equal(V({ column: "owner", owner_state: "back", people: { assignee: null } }).who, "");
+  assert.equal(V({ column: "waiting", people: { assignee: null, unfilled: ["assignee"] } }).who, "");
   // 진행 중: 작업 줄(workLine 그대로), 때는 빈칸, 다음 행동은 요약.
   const run = V({ column: "running", summary: "타일 고치기", people: { worker: { signal_at: "2026-01-01T23:57:00Z" } } });
   assert.deepEqual([run.slot, run.when.t, run.act, run.work], [{ t: "작업 중", cls: "run" }, "", { em: "", t: "타일 고치기" },
@@ -1261,9 +1302,11 @@ test("cardView 는 전체 칸반 카드 한 장이다 - 상태 칸 · 때 · 다
   const back = V({ column: "owner", owner_state: "back", decision: { recommended: "B", options: [{}] }, last_judgment: { line: "고름: B" } });
   assert.deepEqual([back.slot.t, back.act], ["반영됨", { em: "", t: "고름: B" }]);
   assert.deepEqual(V({ column: "owner", owner_state: "back" }).act, { em: "", t: "" });
-  // 끝남: 제목 · 때 · 버림만(다음 행동 · 작업 줄 · 담당 · 칩 없음).
+  // 끝남: 제목 · 때 · 버림 · 가족 칩만(다음 행동 · 작업 줄 · 담당 · 칩 없음). 닫힌 부모의 「후속 N개 열림」은 끝남 카드에도 남는다(닫힌 일 뒤에 남은 일).
   assert.deepEqual(V({ column: "done", state: "dropped", closed_at: "2025-12-30T00:00:00Z", summary: "x", people: { assignee: { id: "u2", login: "kim" } } }),
-    { done: true, title: "제목", when: { t: "3일 전", wait: false, cls: "" }, dropped: true });
+    { done: true, title: "제목", when: { t: "3일 전", sr: "", cls: "" }, dropped: true, family: [] });
+  assert.deepEqual(V({ column: "done", state: "done", closed_at: "2025-12-30T00:00:00Z", family: { children: { open: 2, total: 3 } } }).family,
+    [{ t: "후속 2개 열림", cls: "" }]);
   assert.equal(V({ column: "done", state: "done", closed_at: "2025-12-30T00:00:00Z" }).dropped, false);
   // 칩은 cardChips 그대로(보낸 알림 집계를 넘긴다).
   assert.deepEqual(V({ column: "waiting", labels: ["fires:2026-12-14"] }, me, { cards: { a: "waiting" } }).chips,
@@ -1283,19 +1326,25 @@ test("blockedAddress 는 막힘 「외 N장」의 길이다 - 대시보드 막�
     ["sort", "-last_judgment"], ["page", "table"]]);
 });
 
-test("glancePanels 는 아래 판 둘이다 - 시각 · 모름 줄 · 잘린 목록의 외 N장 · 판 머리 수 · 내 돌아간 카드는 받은 카드에서", () => {
+test("glancePanels 는 아래 판 둘이다 - 시각 · 모름 줄 · 잘린 목록의 외 N장 · 판 머리 수 · 내 돌아간 카드는 거르기 전 glance.my_answered 에서", () => {
   const now = "2026-01-02T00:00:00Z", at = (m) => new Date(Date.parse(now) - m * 60000).toISOString();
   const line = (id, m, l) => ({ id, title: "제목 " + id, column: "x", at: at(m), line: l || "" });
   const v = {
     at: now, counts: { running: 7, blocked: 2, answered: 9 },
-    glance: { running: [line("r1", 3, "요약")], blocked: [line("b1", 120, "막힘 줄"), line("b2", 5)], answered: [line("o1", 1, "남의 것"), line("m1", 9)] },
-    cards: [
-      { id: "m1", title: "제목 m1", my_turn: "back", back_at: at(9), last_judgment: { line: "내 노트" } },
-      { id: "m2", title: "제목 m2", my_turn: "back", back_at: at(600), last_judgment: null }, // 프로젝트 최근 5장 밖의 내 카드
-      { id: "t1", title: "제목 t1", my_turn: "todo", turn_at: at(1) },
-    ],
+    glance: { running: [line("r1", 3, "요약")], blocked: [line("b1", 120, "막힘 줄"), line("b2", 5)], answered: [line("o1", 1, "남의 것"), line("m1", 9, "내 노트")],
+      my_answered: [line("m1", 9, "내 노트"), line("m2", 600)] }, // m2 는 프로젝트 최근 5장 밖의 내 카드
+    cards: [],
   };
   const p = J(P.glancePanels(v));
+  // 판은 받은(거른) 카드와 무관하다 - 검색어가 내 카드를 거른 답(cards 에 다른 카드 · 빈 목록)에서도 줄 id 가 같다.
+  const ids = (x) => x.stop.rows.concat(x.run.rows).map((r) => r.id || r.t);
+  for (const cards of [[{ id: "zz", title: "딴 카드", my_turn: "back", back_at: at(1) }], [{ id: "m1", my_turn: "back", back_at: at(9) }]]) {
+    assert.deepEqual(ids(J(P.glancePanels({ ...v, cards }))), ids(p));
+  }
+  // 이미 본 id 는 Set 으로 거른다 - Object 원형의 이름(constructor · toString)인 id 도 남의 카드로 한 번 보인다.
+  const proto = J(P.glancePanels({ at: now, counts: { running: 0, blocked: 0, answered: 2 }, glance: { running: [], blocked: [], answered: [line("constructor", 1), line("toString", 2)], my_answered: [] } }));
+  assert.deepEqual(proto.stop.rows.map((r) => r.id), ["constructor", "toString"]);
+  assert.equal(proto.stop.head, "2");
   assert.deepEqual(p.run, { head: "1 / 7", rows: [
     { id: "r1", title: "제목 r1", line: "요약", slot: { t: "작업 중", cls: "run" }, when: "3분 전" },
     { more: true, t: "외 6장 보기", go: "running" }] });
@@ -1312,15 +1361,55 @@ test("glancePanels 는 아래 판 둘이다 - 시각 · 모름 줄 · 잘린 목
   assert.equal(full.run.head, "1");
   assert.equal(full.run.rows.length, 1);
   assert.deepEqual(full.stop, { head: "0", rows: [] });
-  // 목록을 못 읽었으면(null) 모름 줄 - 빈 목록으로 접지 않는다. 전체를 모르면 머리가 빈 글이다. 내 돌아간 카드는 그래도 보인다.
-  const unk = J(P.glancePanels({ at: now, counts: { running: 0 }, glance: { running: [], blocked: null, answered: null }, cards: v.cards }));
-  assert.deepEqual(unk.stop.rows.map((r) => r.unk ? r.t : r.id), [P.GLANCE_UNK.blocked, "m1", "m2", P.GLANCE_UNK.answered]);
+  // 목록을 못 읽었으면(null) 모름 줄 - 빈 목록으로 접지 않는다. 전체를 모르면 머리가 빈 글이다. 돌아간 때를 모르면 내 것도 모름이다(서버가
+  // my_answered 도 null - 순서를 지어 내지 않는다).
+  const unk = J(P.glancePanels({ at: now, counts: { running: 0 }, glance: { running: [], blocked: null, answered: null, my_answered: null } }));
+  assert.deepEqual(unk.stop.rows.map((r) => r.unk ? r.t : r.id), [P.GLANCE_UNK.blocked, P.GLANCE_UNK.answered]);
   assert.equal(unk.stop.head, "");
   assert.deepEqual(unk.run, { head: "0", rows: [] });
   // 한눈이 통째로 없으면 셋 다 모름이다.
   const none = J(P.glancePanels({ at: now, counts: {}, cards: [] }));
   assert.deepEqual(none.run.rows, [{ unk: true, t: P.GLANCE_UNK.run }]);
   assert.deepEqual(none.stop.rows.map((r) => r.t), [P.GLANCE_UNK.blocked, P.GLANCE_UNK.answered]);
+});
+
+test("focusSig · focusPick: 아래 판 줄 · 칸반 카드의 초점은 판 id + 카드 id 로 돌아온다 - 상대 시각 글이 바뀌어도", () => {
+  const h = (o) => ({ id: "", write: null, choice: null, opt: null, card: null, cls: "", panel: "", ...o });
+  const run = P.focusSig(h({ card: "a", cls: "mini", panel: "glance-run" })), stop = P.focusSig(h({ card: "a", cls: "mini", panel: "glance-stop" }));
+  assert.notEqual(run, stop); // 같은 카드가 두 판에 있어도 누른 그 판으로
+  assert.notEqual(P.focusSig(h({ card: "a", cls: "card" })), P.focusSig(h({ card: "b", cls: "card" })));
+  assert.equal(P.focusSig(h({ id: "x", card: "a" })), "#x");
+  assert.equal(P.focusSig(h({ write: "note", choice: "B" })), "w:note\nB");
+  assert.equal(P.focusSig(h({ opt: "2" })), "o:2");
+  // 집이 곧 단추(self)면 글을 대조하지 않는다 - 「막힘 · 제목 · 1분 전」이 「2분 전」이 되어도 그 단추다.
+  assert.equal(P.focusPick(["반영됨제목2분 전"], 0, "반영됨제목1분 전", true), 0);
+  assert.equal(P.focusPick([], 0, "x", true), -1);
+  // 집 안의 단추(행의 「열기」 · 서랍 단추)는 같은 자리의 같은 글, 아니면 같은 글의 첫 것, 없으면 -1.
+  assert.equal(P.focusPick(["링크", "열기"], 1, "열기", false), 1);
+  assert.equal(P.focusPick(["열기", "링크"], 1, "열기", false), 0);
+  assert.equal(P.focusPick(["링크"], 1, "열기", false), -1);
+});
+
+test("영어 화면의 최종 표시값 - 시간 글(since · ago · 기다림 · 아래 판 · 카드 때)이 영어 관례(2m · 2m ago)이고, 하나는 단수, 담당 없음 · 미확인", () => {
+  const now = "2026-01-02T00:00:00Z", m2 = "2026-01-01T23:58:00Z";
+  assert.equal(E.since(m2, now), "2m");
+  assert.equal(E.ago(m2, now), "2m ago");
+  assert.equal(E.ago("2026-01-01T21:00:00Z", now), "3h ago");
+  assert.equal(E.ago("2025-12-30T00:00:00Z", now), "3d ago");
+  assert.equal(E.since("2026-01-01T23:59:30Z", now), "30s");
+  assert.deepEqual(J(E.waitCell(m2, now, false)), { n: "2", unit: "m", cls: "" });
+  assert.deepEqual(J(E.waitCell("2026-01-01T23:59:30Z", now, false)), { n: "", unit: "just now", cls: "" });
+  assert.deepEqual(J(E.cardWhen({ column: "owner", owner_state: "todo", turn_at: m2 }, now, false)), { t: "2m", sr: "Waiting ", cls: "" });
+  assert.equal(E.cardWhen({ column: "owner", owner_state: "back", back_at: m2 }, now, false).t, "2m ago");
+  const g = J(E.glancePanels({ at: now, counts: { running: 1, blocked: 1, answered: 1 },
+    glance: { running: [{ id: "r", title: "r", at: m2 }], blocked: [{ id: "b", title: "b", at: m2 }], answered: [{ id: "a", title: "a", at: m2 }], my_answered: [] } }));
+  assert.deepEqual([g.run.rows[0].when, g.stop.rows[0].when, g.stop.rows[1].when], ["2m ago", "2m", "2m ago"]);
+  assert.equal(E.childText("open", { open: 1, total: 2 }), "1 subtask left");
+  assert.equal(E.childText("open", { open: 3, total: 4 }), "3 subtasks left");
+  assert.equal(E.childText("done", { open: 1, total: 2 }), "1 follow-up open");
+  assert.equal(E.childText("done", { open: 2, total: 2 }), "2 follow-ups open");
+  assert.equal(E.assigneeNote({ column: "owner", owner_state: "todo", people: { assignee: null, unfilled: [] } }, null), "No assignee");
+  assert.equal(E.assigneeNote({ column: "owner", owner_state: "todo", people: { assignee: null, unfilled: ["assignee"] } }, null), "Assignee unknown");
 });
 
 test("kindText 는 판단 종류의 한국어 이름이다 - 모르는 종류는 그대로, 비면 「판단」", () => {

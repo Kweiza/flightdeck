@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -400,6 +401,80 @@ func TestKanbanGlanceTimes(t *testing.T) {
 	if _, cards := kanban(); cards["cr"].Column != board.ColumnHuman || cards["cr"].TurnAt == nil || !cards["cr"].TurnAt.Equal(crEntry) {
 		t.Errorf("풀린 cr: 열 %s · turn_at %v - 사람 차례 열 · 선점 전 진입 %v", cards["cr"].Column, cards["cr"].TurnAt, crEntry)
 	}
+
+	// 선점된 돌아간 카드(진행 중 열 - 화면은 열과 무관하게 my_turn back 「반영됨」): 시각 · 목록 · 수가 같은 판정(board.InHumanTurnState)이다 -
+	// 사람 차례 열에서만 세면 화면의 줄은 있는데 수가 빠진다.
+	claim("a0", "s2", ago(2))
+	v, cards = kanban()
+	if c := cards["a0"]; c.Column != board.ColumnRunning || c.MyTurn != board.HumanBack || c.BackAt == nil || !c.BackAt.Equal(a0) {
+		t.Errorf("선점된 a0: 열 %s · my_turn %q · back_at %v - 진행 중 열 · back · 돌려보낸 때 %v", c.Column, c.MyTurn, c.BackAt, a0)
+	}
+	if n := v.Counts[CountAnswered]; n != 8 {
+		t.Errorf("선점된 a0: counts.answered = %d - 열과 무관하게 돌아간 카드 전부 8", n)
+	}
+	if got, want := ids(v.Glance.Answered), []string{"a0", "a5", "a4", "a3", "a2"}; !slices.Equal(got, want) {
+		t.Errorf("선점된 a0: glance.answered = %v - 진행 중 열이어도 돌려보낸 순 %v", got, want)
+	}
+	if got := ids(v.Glance.MyAnswered); !slices.Equal(got, ids(v.Glance.Answered)) { // 계정 없는 주체: 돌아간 카드 전부가 「내 것」(board.MyTurn)
+		t.Errorf("선점된 a0: glance.my_answered = %v - 계정 없는 주체는 answered 와 같다 %v", got, ids(v.Glance.Answered))
+	}
+	if !slices.Contains(ids(v.Glance.Running), "a0") {
+		t.Errorf("선점된 a0: glance.running = %v - 진행 중 목록에도 그대로 든다(따로 센다)", ids(v.Glance.Running))
+	}
+}
+
+// TestKanbanGlanceMyAnswered 는 내 돌아간 카드(glance.my_answered)가 거르기 전에 서버에서 모이는지 잰다: 남의 최근 반환 6장과 더 오래된 내 반환
+// 1장이 있을 때, 내 카드와 맞지 않는 검색어로 걸러도 my_answered 는 [내 카드]이고(answered 의 앞 5장에는 없다), 검색 전후에 한눈이 같다.
+func TestKanbanGlanceMyAnswered(t *testing.T) {
+	s, st := newSvc(t)
+	projectRow(t, st, "p")
+	rawExec(t, st, `INSERT INTO account(id, login, display_name, role, created_at) VALUES ('alice', 'alice', 'alice', 'admin', '2026-01-01T00:00:00.000000Z')`,
+		`INSERT INTO account(id, login, display_name, role, created_at) VALUES ('bob', 'bob', 'bob', 'member', '2026-01-01T00:00:00.000000Z')`)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	add := func(id, title string, born time.Time) {
+		t.Helper()
+		if err := st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: title, Body: "요약", Labels: []string{judge.StatusHumanAsk},
+			CreatedAt: born}); err != nil {
+			t.Fatalf("항목 %s: %v", id, err)
+		}
+	}
+	add("mine", "내 오래된 반환", now.Add(-10*time.Hour)) // 진입 · 동작 없이 돌아간 것 - back_at 은 생성 시각(남의 것보다 이르다)
+	for i := range 6 {
+		add(fmt.Sprintf("o%d", i), fmt.Sprintf("남의 배포 %d", i), now.Add(-time.Duration(i+1)*time.Minute))
+	}
+	rawExec(t, st, `UPDATE item SET created_by = 'bob' WHERE project = 'p'`, `UPDATE item SET created_by = 'alice' WHERE project = 'p' AND id = 'mine'`)
+	alice := asAccount("alice", auth.RoleAdmin)
+	glance := func(q ...string) (BoardGlance, map[string]int, int) {
+		t.Helper()
+		v, err := s.KanbanQuery(alice, BoardQueryInput{Filter: board.Filter{Project: "p", Q: q}, Done: 30})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *v.Glance, v.Counts, len(v.Cards)
+	}
+	ids := func(ls []BoardCardLine) []string {
+		out := []string{}
+		for _, l := range ls {
+			out = append(out, l.ID)
+		}
+		return out
+	}
+	all, counts, n := glance()
+	searched, sCounts, sn := glance("배포")
+	if sn >= n || sn != 6 {
+		t.Fatalf("검색 「배포」가 카드 %d / %d 장 - 남의 6장만 남아야 한다(이 시험은 내 카드를 거른 답을 잰다)", sn, n)
+	}
+	if got := ids(searched.MyAnswered); !slices.Equal(got, []string{"mine"}) {
+		t.Errorf("검색 뒤 glance.my_answered = %v - 거르기 전 내 반환 [mine]", got)
+	}
+	if slices.Contains(ids(searched.Answered), "mine") || len(searched.Answered) != 5 {
+		t.Errorf("glance.answered = %v - 프로젝트 최근 5장(남의 것)이라 mine 이 없다(그래서 my_answered 가 따로다)", ids(searched.Answered))
+	}
+	if !slices.Equal(ids(all.MyAnswered), ids(searched.MyAnswered)) || !slices.Equal(ids(all.Answered), ids(searched.Answered)) ||
+		counts[CountAnswered] != 7 || sCounts[CountAnswered] != 7 {
+		t.Errorf("검색 전후 한눈이 다르다: my %v / %v · answered %v / %v · 수 %d / %d", ids(all.MyAnswered), ids(searched.MyAnswered),
+			ids(all.Answered), ids(searched.Answered), counts[CountAnswered], sCounts[CountAnswered])
+	}
 }
 
 // TestKanbanBackAtAfterMove 는 다른 프로젝트로 옮긴 돌아간 카드의 back_at 이 옮기기 전과 같은지 잰다(store 의 carryHumanTurn). 대상
@@ -492,5 +567,60 @@ func TestLineTopKeepsNewestFirst(t *testing.T) {
 	}
 	if empty := newLineTop(glanceShown); empty.lines == nil || empty.total != 0 {
 		t.Fatalf("빈 목록 = %#v - 빈 목록(JSON [])이어야 한다", empty.lines)
+	}
+}
+
+// TestKanbanItemBlocked 는 카드 상세(item.json)의 막힘이 목록과 같은 판정(judgeCard)인지 잰다: 마지막 판단이 blocked 인 대기 카드는 목록 · 상세
+// 모두 blocked 참이고 마지막 판단 줄이 같다(막힘 판에서 연 서랍이 「대기」로 말하지 않는다). 막힘 뒤 다른 판단이 걸리면 둘 다 거짓, 판단이 없으면
+// 거짓이다(판단을 못 읽은 상세는 judgeCard 를 부르지 않아 null 이다 - 그 축만 따로 끊을 길이 없어 여기서는 재지 않는다: 판단 링크 표를 숨기면
+// 상세가 통째로 실패한다).
+func TestKanbanItemBlocked(t *testing.T) {
+	s, st := newSvc(t)
+	projectRow(t, st, "p")
+	for _, id := range []string{"w", "un", "plain"} {
+		if err := st.AddItem(ctx(), model.Item{Project: "p", ID: id, Title: "제목 " + id, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+	judgeItem := func(id string, kind model.JudgmentKind, minute int) {
+		t.Helper()
+		if _, err := st.AddJudgment(ctx(), model.Judgment{Project: "p", Kind: kind, Title: string(kind) + " " + id, Body: "본문",
+			At: base.Add(time.Duration(minute) * time.Minute), Links: []model.JudgmentLink{{TargetKind: "item", TargetID: id}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	judgeItem("w", model.JudgmentBlocked, 1)
+	judgeItem("un", model.JudgmentBlocked, 1)
+	judgeItem("un", model.JudgmentDecision, 2) // 막힘 뒤 결정 - 더는 막히지 않았다
+	v, err := s.KanbanQuery(ctx(), BoardQueryInput{Filter: board.Filter{Project: "p"}, Done: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := map[string]KanbanCard{}
+	for _, c := range v.Cards {
+		list[c.ID] = c
+	}
+	for id, want := range map[string]bool{"w": true, "un": false, "plain": false} {
+		item, err := s.KanbanItem(ctx(), "p", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, l := item.Card, list[id]
+		if c.Column != board.ColumnWaiting || c.Blocked == nil || *c.Blocked != want || l.Blocked == nil || *l.Blocked != *c.Blocked {
+			show := func(b *bool) string {
+				if b == nil {
+					return "null"
+				}
+				return fmt.Sprint(*b)
+			}
+			t.Errorf("%s: 상세 열 %s · blocked %s, 목록 blocked %s - 둘 다 %v 여야 한다", id, c.Column, show(c.Blocked), show(l.Blocked), want)
+		}
+		if (c.LastJudgment == nil) != (l.LastJudgment == nil) || c.LastJudgment != nil && *c.LastJudgment != *l.LastJudgment {
+			t.Errorf("%s: 상세 마지막 판단 %+v - 목록 %+v 와 같아야 한다", id, c.LastJudgment, l.LastJudgment)
+		}
+		if raw, _ := json.Marshal(item); want && !strings.Contains(string(raw), `"blocked":true`) {
+			t.Errorf("%s: 상세 응답에 \"blocked\":true 가 없다 - 서랍의 상태 칸(P.slotOf)이 「대기」로 그린다", id)
+		}
 	}
 }

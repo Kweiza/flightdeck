@@ -825,6 +825,15 @@
    }
   ],
   "blocked": [],
+  "my_answered": [
+   {
+    "at": "<time>",
+    "column": "owner",
+    "id": "h2",
+    "line": "",
+    "title": "h2 제목"
+   }
+  ],
   "running": [
    {
     "at": "<time>",

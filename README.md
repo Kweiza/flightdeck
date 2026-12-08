@@ -502,14 +502,17 @@ of the MCP instructions. Install, configuration and the full convention: [board/
 **Server board.** The server serves the same kanban at its root (`/`) - nothing to install; open the server address in a
 browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card shows a status slot and the wait (human turn) or age
 on its top line, then the title, the next action (the first `사람:` line · a decision's recommendation), a work line ("작업 중 · 신호 3분 전" -
-red once the signal stops), 「담당 OO」 only when someone else owns it, and at most two chips (blocked · close declaration · 「12/14 다시 봄」
-(revisit) for a `fires:` date · sent notices). Author · id · times · other labels sit in the card detail's 「자세히」 (details). A done card is
-its title · "3일 전" · a dropped mark only, and the returned cards of the human-turn column fold below as 「Claude 가 받아 감 N」 (taken by
-Claude). On a phone-width screen the status strip is a column tab bar - one column at a time, human turn first - and cards move with the
-drawer's 「옮기기」 (move). The first screen is "my turn": the human-turn cards assigned to you (claimed running ones too), longest
+red once the signal stops), one assignee note (「담당 OO」 when someone else owns it, 「담당 없음」 (no assignee) on a human-turn to-do
+with nobody assigned, 「담당 미확인」 (assignee unknown) when the ledger could not be read - nothing when it is yours), and at most two chips
+(blocked · close declaration · 「12/14 다시 봄」 (revisit) for a `fires:` date · sent notices). Author · id · times · other labels sit in the
+card detail's 「자세히」 (details). A done card is its title · "3일 전" · a dropped mark and its family chip (the 「후속 N개 열림」 follow-ups
+still open after it closed) only, and the returned cards of the human-turn column fold below as 「Claude 가 받아 감 N」 (taken by Claude).
+On a phone-width screen the status strip is a column tab bar (it wraps onto two lines so every tab shows) - one column at a time, human turn
+first; a column tab only switches the column and keeps the filters and saved view, and changing a filter keeps the chosen column - and
+cards move with the drawer's 「옮기기」 (move). The first screen is "my turn": the human-turn cards assigned to you (claimed running ones too), longest
 waiting first, one row each (wait · status slot 「고를 것 · 할 일 · 읽을 것」 (to pick · to do · to read) · title · next action · 「열기」
 (open)), and two panels below show the whole project before filters - 「Claude 가 하는 중」 (Claude is working on) and 「막힘 · 방금 한 것」
-(blocked · just done; every card you created that came back appears there as 「반영됨」 (answered)). A clipped list shows
+(blocked · just done; the cards you created that came back come first as 「반영됨」 (answered), whatever the search or filter). A clipped list shows
 "shown / total" in the panel header and a 「외 N장 보기」 (N more) line that leads to the rest. The status strip on the tools row (my turn ·
 blocked · running · waiting · done) counts **before filters**, regardless of the current filter (a count it cannot know reads 「미확인」), and
 pressing it goes to that view without filters (my turn and blocked to "my turn", a column to that column of "all"); 「전체」 (all) in the
@@ -2806,6 +2809,3 @@ MIT — see [LICENSE](LICENSE).
 
 The Wanted Sans font bundled with the server board is under the SIL Open Font License 1.1 — see
 [OFL.txt](server/internal/web/assets/board/font/OFL.txt).
-
-The server board images (the four dashboard tiles and the empty "My turn" picture in `server/internal/web/assets/board/img/`) were
-made with FLUX.2 [klein] 4B (Apache-2.0).

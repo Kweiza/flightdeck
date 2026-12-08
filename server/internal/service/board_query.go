@@ -73,26 +73,30 @@ const glanceShown = 5
 //     읽었으면 null 이다(실패 한 줄 last_judgment - 빈 목록 「막힘 없음」으로 지어 내지 않는다).
 //   - Running: 진행 중 열 카드. 시각은 작업 세션의 마지막 신호(People.Worker.SignalAt), 그것이 없으면 선점 시각(store.BoardClaim.At), 선점도
 //     없으면(꼬리표만 진행 중) 생성 시각이고, 줄은 카드 요약이다.
-//   - Answered: 사람 차례 열에서 조정자에게 돌아간 카드(owner_state back). 시각은 카드의 back_at(KanbanCard.BackAt - 돌아간 때)이고, 줄은
-//     마지막 판단 한 줄(사람 노트)이다 - 그 축을 못 읽었으면 빈 줄이다. 사람 차례 축을 못 읽어 back_at 을 모르면 null 이다(실패 한 줄
-//     turn_at - 순서를 지어 내지 않는다).
+//   - Answered: 조정자에게 돌아간 카드(owner_state back - board.InHumanTurnState, 열과 무관: 선점돼 진행 중 열에 있어도 든다 - 화면의 「반영됨」
+//     과 같은 판정이다). 시각은 카드의 back_at(KanbanCard.BackAt - 돌아간 때)이고, 줄은 마지막 판단 한 줄(사람 노트)이다 - 그 축을 못 읽었으면
+//     빈 줄이다. 사람 차례 축을 못 읽어 back_at 을 모르면 null 이다(실패 한 줄 turn_at - 순서를 지어 내지 않는다).
+//   - MyAnswered: Answered 가운데 보는 사람의 것(my_turn back - 내가 만든 카드)이다. 시각 · 줄 · 차례가 Answered 와 같고, 프로젝트 전체 최근
+//     glanceShown 장에 묻혀도 내 것은 따로 앞 glanceShown 장이 실린다(아래 판 「방금 한 것」이 내 것부터 - 거르기와 무관하다). Answered 가
+//     null 이면 이것도 null 이다.
 type BoardGlance struct {
-	Blocked  []BoardCardLine `json:"blocked"`
-	Running  []BoardCardLine `json:"running"`
-	Answered []BoardCardLine `json:"answered"`
+	Blocked    []BoardCardLine `json:"blocked"`
+	Running    []BoardCardLine `json:"running"`
+	Answered   []BoardCardLine `json:"answered"`
+	MyAnswered []BoardCardLine `json:"my_answered"`
 }
 
 // glanceBuilder 는 거르기 전 카드를 한 장씩 받아 한눈 목록을 짓는다 - 목록마다 앞 glanceShown 장과 수(lineTop)만 쥔다(카드 전부를 쥐고
-// 줄 세우지 않는다). blocked 가 nil 이면 마지막 판단 축을 모르고, answered 가 nil 이면 돌아간 때를 모른다.
+// 줄 세우지 않는다). blocked 가 nil 이면 마지막 판단 축을 모르고, answered(· myAnswered)가 nil 이면 돌아간 때를 모른다.
 type glanceBuilder struct {
-	blocked, running, answered *lineTop
-	mine                       int // 내 할 일(my_turn todo) 수
-	claims                     map[string]store.BoardClaim
+	blocked, running, answered, myAnswered *lineTop
+	mine                                   int // 내 할 일(my_turn todo) 수
+	claims                                 map[string]store.BoardClaim
 }
 
 // newGlance 는 빈 한눈이다. judged 는 마지막 판단 축을 읽었는가, claims 는 살아 있는 선점(진행 중 시각의 대체)이다.
 func newGlance(judged bool, claims map[string]store.BoardClaim) *glanceBuilder {
-	b := &glanceBuilder{running: newLineTop(glanceShown), answered: newLineTop(glanceShown), claims: claims}
+	b := &glanceBuilder{running: newLineTop(glanceShown), answered: newLineTop(glanceShown), myAnswered: newLineTop(glanceShown), claims: claims}
 	if judged {
 		b.blocked = newLineTop(glanceShown)
 	}
@@ -107,8 +111,7 @@ func (b *glanceBuilder) add(c KanbanCard) {
 	if l, ok := blockedLine(c); ok && b.blocked != nil {
 		b.blocked.push(l)
 	}
-	switch {
-	case c.Column == board.ColumnRunning:
+	if c.Column == board.ColumnRunning {
 		at := c.CreatedAt
 		if w := c.People.Worker; w != nil && w.SignalAt != nil {
 			at = *w.SignalAt
@@ -116,16 +119,23 @@ func (b *glanceBuilder) add(c KanbanCard) {
 			at = cl.At
 		}
 		b.running.push(cardLineOf(c, at, c.Summary))
-	case c.Column == board.ColumnHuman && c.HumanState == board.HumanBack && b.answered != nil:
-		if c.BackAt == nil {
-			b.answered = nil // 돌아간 때를 모른다(사람 차례 축 실패) - 순서를 지어 내지 않는다
-			return
-		}
-		line := ""
-		if c.LastJudgment != nil {
-			line = c.LastJudgment.Line
-		}
-		b.answered.push(cardLineOf(c, *c.BackAt, line))
+	}
+	// 돌아간 것은 열과 무관하다(차례는 꼬리표가 정한다 - 선점돼 진행 중 열에 있는 돌아간 카드도 화면은 「반영됨」이다): 진행 중 목록과 따로 센다.
+	if c.HumanState != board.HumanBack || !board.InHumanTurnState(c.Column, c.HumanState) || b.answered == nil {
+		return
+	}
+	if c.BackAt == nil {
+		b.answered, b.myAnswered = nil, nil // 돌아간 때를 모른다(사람 차례 축 실패) - 순서를 지어 내지 않는다
+		return
+	}
+	line := ""
+	if c.LastJudgment != nil {
+		line = c.LastJudgment.Line
+	}
+	l := cardLineOf(c, *c.BackAt, line)
+	b.answered.push(l)
+	if c.MyTurn == board.HumanBack {
+		b.myAnswered.push(l)
 	}
 }
 
@@ -137,7 +147,7 @@ func (b *glanceBuilder) view(counts map[string]int) BoardGlance {
 		g.Blocked, counts[CountBlocked] = b.blocked.lines, b.blocked.total
 	}
 	if b.answered != nil {
-		g.Answered, counts[CountAnswered] = b.answered.lines, b.answered.total
+		g.Answered, g.MyAnswered, counts[CountAnswered] = b.answered.lines, b.myAnswered.lines, b.answered.total
 	}
 	return g
 }
@@ -314,9 +324,7 @@ func (s *Service) buildBoardQuery(ctx context.Context, in BoardQueryInput, shape
 		}
 		if links.LastJudgments != nil {
 			l, ok := links.LastJudgments[it.ID]
-			kc.LastJudgment = kanbanJudgmentLine(l, ok)
-			blocked := cardBlocked(kc)
-			kc.Blocked = &blocked
+			judgeCard(&kc, l, ok)
 		}
 		if turns != nil && board.InHumanTurnState(c.Column, c.HumanState) { // 열과 무관 - 선점돼 진행 중 열에 있는 할 일도 진입 시각을 싣는다
 			lt, ok := turns[it.ID]

@@ -191,7 +191,7 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	if js, jerr := s.st.JudgmentsForItem(ctx, in.Project, in.ItemID); jerr != nil {
 		s.log.WarnContext(ctx, "걸린 판단을 못 읽었다 — 항목 본문은 그대로 낸다",
 			"project", clip(in.Project, 64), "item", clip(in.ItemID, 64), "error", jerr.Error())
-		d.fail("judgments", jerr)
+		d.fail(axisJudgments, jerr)
 	} else {
 		res.Judgments = js
 	}
@@ -199,6 +199,9 @@ func (s *Service) ShowItem(ctx context.Context, in ShowInput) (ShowResult, error
 	res.Derived = d.result(now)
 	return res, nil
 }
+
+// axisJudgments 는 show · 카드 상세의 걸린 판단 축 이름이다(못 읽으면 Failures 한 줄 - 카드 상세는 그때 막힘을 모른다).
+const axisJudgments = "judgments"
 
 // 열람 범위 - 다른 카드의 좌표 · 제목 · 상태를 응답에 싣기 **전에**(직렬화 전) 그 좌표의 프로젝트마다 거는 판정이다(store.FamilyScope).
 //

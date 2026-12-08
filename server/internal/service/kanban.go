@@ -70,10 +70,12 @@ type KanbanCard struct {
 	// 장(board.json)과 카드 상세(item.json)의 카드는 싣지 않는다(null - 상세는 판단 · 가족 전문을 따로 싣는다).
 	Blocks *KanbanBlocks `json:"blocks"`
 	// LastJudgment 는 이 카드에 걸린 가장 늦은 판단 한 줄이다(상세 판단 전문의 첫 판단과 같은 판정). 판단이 없으면 null, 축을 못 읽었으면
-	// null 이고 실패 한 줄(last_judgment)이다. 칸반 한 장 · 표 · 대시보드가 읽는다(막힘의 재료). 타임라인과 카드 상세의 카드는 싣지 않는다(null).
+	// null 이고 실패 한 줄(last_judgment · 상세는 judgments)이다. 칸반 한 장 · 표 · 대시보드 · 카드 상세가 싣는다(막힘의 재료 - judgeCard).
+	// 타임라인의 카드는 싣지 않는다(null).
 	LastJudgment *KanbanJudgmentLine `json:"last_judgment"`
-	// Blocked 는 막혔는가다(cardBlocked - 대시보드 막힘 타일과 같은 판정: 끝나지 않았고 마지막 판단이 blocked). 마지막 판단 축을 안 읽은
-	// 보기(타임라인)와 못 읽은 때(실패 한 줄 last_judgment)는 null 이다(「모름 ≠ 막히지 않음」).
+	// Blocked 는 막혔는가다(cardBlocked - 대시보드 막힘 타일과 같은 판정: 끝나지 않았고 마지막 판단이 blocked). 카드 상세도 같은 판정이다
+	// (judgeCard - 막힘 판에서 연 카드의 서랍도 「막힘」). 마지막 판단 축을 안 읽은 보기(타임라인)와 못 읽은 때(실패 한 줄 last_judgment ·
+	// judgments)는 null 이다(「모름 ≠ 막히지 않음」).
 	Blocked *bool `json:"blocked"`
 	// TurnAt 은 할 일(owner_state todo) 카드가 마지막으로 사람 차례에 들어간 시각이다(원장의 진입 기록 - store.readLastHumanTurns, 지금 카드의
 	// 생성 뒤 것만 - turnOfCard). 열과 무관하다(board.InHumanTurnState - 차례는 꼬리표가 정한다): 선점돼 진행 중 열에 있는 할 일도, 꼬리표 그대로
@@ -172,6 +174,15 @@ func kanbanJudgmentLine(l store.BoardJudgmentLine, ok bool) *KanbanJudgmentLine 
 		return nil
 	}
 	return &KanbanJudgmentLine{ID: l.ID, Kind: l.Kind, Line: board.JudgmentLine(auth.RedactTokens(l.Title), auth.RedactTokens(l.Body)), At: l.At}
+}
+
+// judgeCard 는 카드 kc 에 마지막 판단(l · ok - 판단이 없으면 ok 거짓)과 그것으로 판정한 막힘(cardBlocked)을 싣는다 - 칸반 · 표 · 대시보드 카드
+// (마지막 판단 축)와 카드 상세(판단 전문의 첫 판단)가 이 하나를 지난다: 목록에서 막힌 카드는 상세에서도 막혔다. 판단을 못 읽었으면 부르지
+// 않는다(둘 다 null - 「모름 ≠ 막히지 않음」).
+func judgeCard(kc *KanbanCard, l store.BoardJudgmentLine, ok bool) {
+	kc.LastJudgment = kanbanJudgmentLine(l, ok)
+	blocked := cardBlocked(*kc)
+	kc.Blocked = &blocked
 }
 
 // KanbanViewer 는 화면을 보는 주체다. Account 가 nil 이면 계정 없는 주체(전환 단계의 공용 토큰 · 무인증)이거나 그 계정 행을 못 찾았다 -
@@ -311,6 +322,16 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 		BodyRest: rest}
 	if res.Subproject != nil {
 		out.Card.Subproject = kanbanAttach(*res.Subproject)
+	}
+	if !slices.ContainsFunc(res.Failures, func(f DerivedFailure) bool { return f.Axis == axisJudgments }) {
+		// 판단 전문(최신 먼저 - 마지막 판단 축과 같은 판정 · 같은 차례)의 첫 판단으로 목록과 같은 막힘을 싣는다(judgeCard).
+		var l store.BoardJudgmentLine
+		ok := len(res.Judgments) > 0
+		if ok {
+			j := res.Judgments[0]
+			l = store.BoardJudgmentLine{ID: j.ID, Kind: j.Kind, At: j.At, Title: j.Title, Body: j.Body}
+		}
+		judgeCard(&out.Card, l, ok)
 	}
 	if out.Route = s.cardRoute(ctx, project, it.ID, d); out.Route != nil {
 		if err := s.addSessions(ctx, ppl.Sessions, out.Route.sessionIDs()); err != nil {

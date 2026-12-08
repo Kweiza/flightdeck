@@ -436,7 +436,7 @@ var boardChecklistRedesign = []boardRow{
 	{"접힌 메뉴의 요약 글(지금 보기 · 켜진 거르기 수 · 운영 화면 이름)", []string{"P.filterCount(S)", `<summary>운영<span id="ops-name"></span></summary>`, `id="view-name"`}, nil},
 	{"상태 글은 끊김 · 실패만", []string{"P.statusLine(s)", "#status:empty { display: none; }"}, nil},
 	{"상태 띠: 내 차례 · 막힘 · 진행 중 · 대기 · 끝남(도구 줄 - 누르면 그 보기로)", []string{`<nav id="strip" class="strip kanban-view" aria-label="상태 띠">`,
-		`data-strip="mine"`, `data-strip="blocked"`, `data-strip="running"`, `data-strip="waiting"`, `data-strip="done"`, "P.stripView(v, S)"}, []string{"counts"}},
+		`data-strip="mine"`, `data-strip="blocked"`, `data-strip="running"`, `data-strip="waiting"`, `data-strip="done"`, "P.stripView(v, S, S.phone)"}, []string{"counts"}},
 	{"내 차례 출발표 행 · 상태 칸 · 빈 내 차례", []string{`<ol id="mine-rows" aria-label="내 차례"></ol>`, "P.mineRows(v.cards)", "P.slotOf(c)", "P.rowView(c, now, turnUnk, location.href)",
 		`<div id="mine-empty" class="dempty" hidden><span>지금 내 차례가 없다</span></div>`, `imgEl("empty")`, ".slot.stop { color: var(--stop); }"},
 		[]string{"turn_at", "my_turn"}},
@@ -517,11 +517,11 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 		"clearBoard": {"\n    paintStrip(null);\n", `$("mine-view").hidden = true;`},
 		"init":       {"\n    wireMenus();\n", `stripPick(b.getAttribute("data-strip"));`, "setInterval(tickWaits, 60000);"},
 		// 띠 누름 한 규칙(P.stripTarget): 고정 탭을 연 뒤(adoptAddress 가 옛 열을 비운다) 눌린 열 · 갈 자리를 둔다 - 순서는 아래 따로 잰다.
-		"stripPick":    {"var t = P.stripTarget(key);", "applyTab(P.FIXED_TABS[t.tab]);", "S.stripCol = t.col;", "S.stripGo = t.go;"},
+		"stripPick":    {"var a = P.stripPress(key, S, S.phone);", "if (a.tab !== null) applyTab(P.FIXED_TABS[a.tab]);", "S.stripCol = a.stripCol;", "S.stripGo = a.go;"},
 		"stripGo":      {"var key = S.stripGo;\n    S.stripGo = \"\";\n    if (!key) return;"},
-		"adoptAddress": {`S.stripCol = "";`},
-		"refilter":     {`S.stripCol = "";`},
-		"paintStrip":   {"var view = P.stripView(v, S);", `b.querySelector("b").textContent = x.b;`, `b.classList.toggle("zero", x.zero);`, `if (x.pressed !== null) b.setAttribute("aria-pressed", String(x.pressed));`},
+		"adoptAddress": {"resetStripCols();"},
+		"refilter":     {"resetStripCols();"},
+		"paintStrip":   {"var view = P.stripView(v, S, S.phone);", `b.querySelector("b").textContent = x.b;`, `b.classList.toggle("zero", x.zero);`, `if (x.pressed !== null) b.setAttribute("aria-pressed", String(x.pressed));`},
 		"paintMine":    {"rowEl(c, now, turnUnk)", "\n    paintGlance(v);", `failed(v, "turn_at")`, "P.liveNow(v.at, S.boardRecv, Date.now())", `note.hidden = !!(v.viewer && v.viewer.account);`, `$("mine-table").hidden = !rows.length;`},
 		"tickWaits":    {"P.liveNow(v.at, S.boardRecv, Date.now())", `fillWait(w, P.waitCell(w.getAttribute("data-at"), now, unk));`},
 		"rowEl": {"P.rowView(c, now, turnUnk, location.href)", "fillWait(wait, r.wait);", "slotEl(r.slot)", "actEls(a, true)", "r.links.map(qaEl).concat([open])",
@@ -532,7 +532,7 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 		"actEls":      {`a.em ? el("em", "", a.em) : null`, "rich ? inlineEls(P.mdInline(a.t)) : [a.t]"},
 		// 전체 칸반 카드(board-rd-08): 그림은 P.cardView 하나, 다음 행동은 행과 같은 actEls(카드는 단추라 링크 없이), 끝남은 버림만, 끌기는 데스크톱만.
 		"cardEl": {"var v = P.cardView(c, cx.now, cx.unk, cx.viewer, cx.sent);", "slotEl(v.slot), whenEl(v.when)", "actEls(v.act, false)", `chip("버림", "bad")`,
-			"structChips(c)", "v.chips.map(function (x) { return chip(x.t, x.cls); })", "!phoneWide()", "P.quickLinks(c, location.href)"},
+			"structChips(c)", "v.chips.map(function (x) { return chip(x.t, x.cls); })", "!S.phone", "P.quickLinks(c, location.href)"},
 		"backFold":   {"fold.open = S.backOpen;", `fold.addEventListener("toggle", function () { S.backOpen = fold.open; });`},
 		"drawDetail": {`add(head, el("div", "dslot", slotEl(P.slotOf(c))));`},
 	}
@@ -550,7 +550,7 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 	if n := strings.Count(fnBody(t, script, "renderFilterBar"), "filter-menu"); n != 0 {
 		t.Errorf("renderFilterBar 가 거르기 메뉴를 연다(%d) - 갱신마다 억지로 열린다, 거절이 처음 올 때(loadBoard)만 연다", n)
 	}
-	if s := fnBody(t, script, "stripPick"); strings.Index(s, "applyTab(") > strings.Index(s, "S.stripCol = t.col;") {
+	if s := fnBody(t, script, "stripPick"); strings.Index(s, "applyTab(") > strings.Index(s, "S.stripCol = a.stripCol;") {
 		t.Error("stripPick 이 눌린 열을 탭 열기보다 먼저 둔다 - 탭을 열며(adoptAddress) 지워진다")
 	}
 	if n := strings.Count(fnBody(t, script, "rowEl"), "btn("); n != 0 {
@@ -1262,19 +1262,27 @@ func TestBoardPureJS(t *testing.T) {
 		t.Skip("node 가 없다 - 보드 스크립트의 순수 덩이 시험을 못 돌린다")
 	}
 	script := scriptOf(t, getBoard(t).Body.String())
-	_, rest, ok := strings.Cut(script, `"fd:pure:start";`)
-	pure, _, ok2 := strings.Cut(rest, `"fd:pure:end";`)
-	if !ok || !ok2 {
-		t.Fatal("보드 스크립트에 순수 덩이 표지 문장(fd:pure:start · fd:pure:end)이 없다")
+	pureOf := func(script string) string {
+		_, rest, ok := strings.Cut(script, `"fd:pure:start";`)
+		pure, _, ok2 := strings.Cut(rest, `"fd:pure:end";`)
+		if !ok || !ok2 {
+			t.Fatal("보드 스크립트에 순수 덩이 표지 문장(fd:pure:start · fd:pure:end)이 없다")
+		}
+		return pure
 	}
+	pure := pureOf(script)
+	enPure := pureOf(scriptOf(t, getBoard(t, WithLang(lang.English)).Body.String())) // 영어 화면의 최종 표시값을 잰다
 	for _, bad := range []string{"document", "window", "location", "localStorage", "fetch("} {
 		if strings.Contains(pure, bad) {
 			t.Fatalf("순수 덩이가 %s 를 안다 - 문서 없이 돌아야 한다", bad)
 		}
 	}
 	dir := t.TempDir()
-	file, whole := filepath.Join(dir, "pure.js"), filepath.Join(dir, "script.js")
+	file, whole, enFile := filepath.Join(dir, "pure.js"), filepath.Join(dir, "script.js"), filepath.Join(dir, "pure_en.js")
 	if err := os.WriteFile(file, []byte(pure), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(enFile, []byte(enPure), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(whole, []byte(script), 0o600); err != nil {
@@ -1284,7 +1292,7 @@ func TestBoardPureJS(t *testing.T) {
 	if err := os.WriteFile(queries, viewQueryFixture(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, filepath.Join("testdata", "board_pure_test.js"), file, whole, queries).CombinedOutput()
+	out, err := exec.Command(node, filepath.Join("testdata", "board_pure_test.js"), file, whole, queries, enFile).CombinedOutput()
 	if err != nil {
 		t.Fatalf("보드 순수 덩이 시험이 실패했다(%v):\n%s", err, out)
 	}
@@ -1354,14 +1362,44 @@ func TestBoardAllColumnsCards(t *testing.T) {
 	if !strings.Contains(doc, `.strip button[data-strip="owner"] { display: none; }`) {
 		t.Error("사람 차례 띠가 데스크톱에서도 보인다 - 데스크톱은 열 넷이 다 보인다")
 	}
-	i := strings.Index(doc, "@media (max-width: 900px) {\n")
+	// 폰 문턱은 하나다: 스크립트의 P.PHONE_MAX(끌기 · 열 탭 판정 - matchMedia)와 CSS 의 폰 칸반 @media 가 같은 수다.
+	m := regexp.MustCompile(`var PHONE_MAX = (\d+);`).FindStringSubmatch(script)
+	if m == nil {
+		t.Fatal("스크립트에 폰 문턱 PHONE_MAX 가 없다")
+	}
+	if !strings.Contains(script, `window.matchMedia("(max-width: " + P.PHONE_MAX + "px)")`) || strings.Contains(script, `"(max-width: 900px)"`) {
+		t.Error("폰 판정이 P.PHONE_MAX 로 matchMedia 를 짓지 않는다 - 문턱을 따로 적었다")
+	}
+	if !strings.Contains(script, `addEventListener("change", onPhone)`) {
+		t.Error("폰 문턱을 넘나들 때(창 크기 · 회전) 칸반을 다시 그리지 않는다 - 끌기 여부가 옛 값으로 남는다")
+	}
+	i := strings.Index(doc, "@media (max-width: "+m[1]+"px) {\n")
 	if i < 0 {
-		t.Fatal("폰 칸반 규칙(900px)이 없다")
+		t.Fatalf("폰 칸반 규칙(@media max-width %spx - PHONE_MAX)이 없다", m[1])
 	}
 	phone := doc[i : i+strings.Index(doc[i:], "\n}\n")]
-	for _, want := range []string{"main.board > section.col:not(.on) { display: none; }", `.strip button[data-strip="owner"] { display: flex; }`} {
+	for _, want := range []string{"main.board > section.col:not(.on) { display: none; }", `.strip button[data-strip="owner"] { display: flex; }`,
+		".strip { flex-wrap: wrap; overflow-x: visible; }"} {
 		if !strings.Contains(phone, want) {
-			t.Errorf("폰 칸반 규칙에 %s 가 없다 - 띠가 열 탭이어야 한다(한 번에 한 열)", want)
+			t.Errorf("폰 칸반 규칙에 %s 가 없다 - 띠가 열 탭이어야 한다(한 번에 한 열, 탭 여섯이 다 보인다)", want)
+		}
+	}
+	// 숨은 화면 읽기 글(기다림)은 P.cardWhen 의 sr 그대로 · 끝남 카드는 가족 칩(P.cardView 의 family)을 그린다 · 폰 열 탭은 P.stripPress 로.
+	if !strings.Contains(fnBody(t, script, "whenEl"), `w.sr ? [el("span", "vh", w.sr), w.t] : w.t`) {
+		t.Error("카드 때의 숨은 화면 읽기 글(기다림)을 그리지 않는다")
+	}
+	if !strings.Contains(card, "chipsEl(v.family)") {
+		t.Error("끝남 카드가 가족 칩(후속 N개 열림)을 그리지 않는다")
+	}
+	pick := fnBody(t, script, "stripPick")
+	for _, want := range []string{"P.stripPress(key, S, S.phone)", "if (a.tab !== null) applyTab(", "S.phoneCol = a.phoneCol;"} {
+		if !strings.Contains(pick, want) {
+			t.Errorf("띠 누름이 %s 를 하지 않는다 - 폰 열 탭은 열만 바꾸고 거르기를 둔다", want)
+		}
+	}
+	for _, fn := range []string{"refilter", "adoptAddress"} {
+		if b := fnBody(t, script, fn); !strings.Contains(b, "resetStripCols();") || strings.Contains(b, "S.stripCol = \"\"") {
+			t.Errorf("%s 가 띠 열을 P.stripReset 으로 맞추지 않는다 - 거르기가 바뀌어도 폰의 고른 열은 남는다", fn)
 		}
 	}
 	if strings.Contains(phone, "scroll-snap") {
@@ -1379,7 +1417,7 @@ func TestBoardAllColumnsCards(t *testing.T) {
 	}
 	enScript := scriptOf(t, en)
 	lit := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
-	for _, fn := range []string{"cardView", "cardWhen", "otherAssignee", "cardChips", "labelChip", "childText", "colOn", "cardEl", "whenEl", "actEls", "backFold"} {
+	for _, fn := range []string{"cardView", "cardWhen", "assigneeNote", "cardChips", "labelChip", "childText", "colOn", "cardEl", "whenEl", "actEls", "backFold"} {
 		for _, l := range lit.FindAllString(fnBody(t, enScript, fn), -1) {
 			if lang.HasHangul(l) {
 				t.Errorf("영어 화면의 %s 가 한국어 글 %s 를 짓는다 - 언어 표(jsCatalog)에 리터럴 통째로 더한다", fn, l)
