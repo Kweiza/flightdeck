@@ -24,9 +24,7 @@
   --fs-dense:11px; /* 계획 단계 밖 하나: 칸 폭에 묶인 그림 글(타임라인 칸 · 차트 축 · 값) - 읽는 글이 아니라 그림의 눈금이다 */
   --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px; --sp-8:32px; --sp-10:40px;
   --row:64px; --row-mini:48px; --edge-x:24px; --col-gap:20px;
-  /* 서랍 폭: 계획 값은 620 이다. 지금 상세(aside#detail)는 아직 서랍이 아니라 보기 카드 · dl 두 칸 · 미리보기 틀이 760 에 맞춰진 판이라 지금 쓰는
-     760 을 두고, 서랍 카드(board-rd-05)가 머리 · 바닥 띠 · 어둡게 깔기와 함께 620 으로 바꾼다 */
-  --drawer:760px;
+  --drawer:620px;
   --r-slot:4px; --r-btn:6px; --r-card:8px;
 }
 @media (max-width: 640px) { :root[data-board] { --edge-x:16px; --fs-h1:21px; --fs-title:17px; } }
@@ -150,10 +148,19 @@ section.col h2 .n { font-weight: 400; }
 .mono, code, pre { font-family: var(--mono); font-size: var(--fs-th); }
 .more { width: 100%; margin-top: var(--sp-2); }
 .empty { color: var(--ink-2); font-size: var(--fs-sub); padding: var(--sp-2) 2px; }
-aside#detail { position: fixed; top: 0; right: 0; bottom: 0; width: min(var(--drawer), 100%); background: var(--panel);
-               border-left: 1px solid var(--line-2); overflow: auto; z-index: 5; padding: var(--sp-3) var(--sp-4) var(--sp-10); }
+/* 상세 서랍(대화 상자): 머리 띠(닫기) · 바닥 띠(자세히 · 드문 쓰기로 가는 글 링크)는 고정, 가운데(.dscroll)만 스크롤한다. 뒤는 #detail-dim 이
+   어둡게 깐다(누르면 닫힘 - 서랍이 숨으면 같이 숨는다) */
+aside#detail { position: fixed; top: 0; right: 0; bottom: 0; width: min(var(--drawer), 100%); background: var(--panel); border-left: 1px solid var(--line-2);
+               box-shadow: -24px 0 48px color-mix(in srgb, var(--slot) 60%, transparent); z-index: 5; display: flex; flex-direction: column; }
 aside#detail[hidden] { display: none; }
-.dhead { display: flex; gap: var(--sp-2); align-items: center; position: sticky; top: -10px; background: var(--panel); padding: var(--sp-1) 0; }
+#detail-dim { position: fixed; inset: 0; z-index: 4; background: color-mix(in srgb, var(--slot) 62%, transparent); }
+#detail[hidden] + #detail-dim { display: none; }
+.dhead { flex: none; display: flex; gap: var(--sp-3); align-items: center; justify-content: flex-end; min-height: 56px; padding: 0 var(--sp-6);
+         border-bottom: 1px solid var(--line); }
+.dscroll { flex: 1 1 auto; overflow: auto; padding: var(--sp-5) var(--sp-6) var(--sp-8); }
+.dfoot { flex: none; display: flex; gap: var(--sp-4); align-items: center; padding: var(--sp-2) var(--sp-6); border-top: 1px solid var(--line); background: var(--slot); }
+.dfoot:empty, #pick-bar { display: none; }
+#detail h2:focus { outline: none; } /* 제목은 누를 것이 아니다(tabindex -1) - 열 때 초점이 놓이는 자리일 뿐이다 */
 #detail h2 { font-size: var(--fs-h1); line-height: 1.3; font-weight: 800; letter-spacing: -0.015em; margin: var(--sp-2) 0 2px; overflow-wrap: anywhere; }
 #detail h3.sec { font-size: var(--fs-th); color: var(--ink-3); margin: var(--sp-4) 0 var(--sp-2); border-bottom: 1px solid var(--line); padding-bottom: 2px; }
 #detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px var(--sp-3); margin: 0; font-size: var(--fs-sub); }
@@ -184,10 +191,20 @@ dialog.lightbox img { display: block; max-width: calc(100vw - 48px); max-height:
 .opt.rec { border-color: var(--amber); background: var(--amber-bg); }
 .opt.chosen { border-color: var(--ink); }
 .opt .oname { font-size: var(--fs-opt); font-weight: 800; display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); align-items: center; }
+/* 결정 · 선택 보기: 번호 칸(숫자 키 · 짝 없는 보기는 빈 칸) · 이름 · 설명 · (추천이면) 까닭 · 고르기. 확정 줄은 보기 폭 전체로 */
+.opt.num { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; column-gap: var(--sp-3); align-items: start; }
+.opt.num > [data-write="choose"]:has(.confirm) { grid-column: 1 / -1; }
+.opt .key { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; background: var(--slot); border: 1px solid var(--line-2);
+            border-radius: var(--r-slot); font-weight: 800; color: var(--ink-2); }
+.opt.rec .key { color: var(--amber); border-color: var(--amber-dim); }
+.opt .md, .opt .hint { color: var(--ink-2); font-size: var(--fs-act); }
+.opt .why, .opt .why .md, .why { color: var(--amber-why); }
+.dq { font-size: var(--fs-q); line-height: 1.7; font-weight: 500; }
+#detail dl.jg { font-size: var(--fs-act); row-gap: var(--sp-1); }
+#detail dl.jg dt { color: var(--ink-3); }
+#detail dl.jg .say { color: var(--ink-2); }
 .band { border-radius: 6px; padding: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0; border: 1px solid var(--line); }
-.band.rec { border-color: var(--amber); }
 .band.chosen { border-color: var(--ink); }
-.band.split { border-color: var(--amber); color: var(--amber); }
 .j, .rev { border-top: 1px solid var(--line); padding: var(--sp-2) 0; }
 .j .jt { font-weight: 600; overflow-wrap: anywhere; }
 .rev { font-size: var(--fs-sub); }
@@ -375,6 +392,21 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   header.top #q { flex: 1 1 0; min-width: 0; width: auto; }
   header.top [data-write="add"] button, details.menu > summary, details.fold > summary { min-height: 44px; }
   .hint.kbd { display: none; }
+  /* 폰 서랍: 바닥 띠 대신 아래 띠(#pick-bar - 고를 수 있는 결정 · 선택 카드만, 추천이 미리 골라짐). 보기 안 고르기 단추는 숨기고 보기 카드를 누르면
+     띠의 보기가 바뀐다 */
+  .dhead { padding: 0 var(--sp-4); min-height: 48px; }
+  .dscroll { padding: var(--sp-4) var(--sp-4) var(--sp-8); }
+  .dfoot { display: none; }
+  .opt.num { grid-template-columns: 30px minmax(0, 1fr); }
+  .opt.num > [data-write="choose"] { display: none; }
+  .opt.pickable { cursor: pointer; }
+  .opt.barpick { border-color: var(--amber); }
+  #pick-bar { flex: none; display: flex; gap: var(--sp-3); align-items: center; background: var(--slot); border-top: 1px solid var(--line-2);
+              padding: var(--sp-3) var(--sp-4) calc(var(--sp-3) + env(safe-area-inset-bottom)); }
+  #pick-bar[hidden] { display: none; }
+  #pick-bar > .sel { flex: none; max-width: 30%; font-size: var(--fs-th); color: var(--ink-3); line-height: 1.3; }
+  #pick-bar > button.primary { flex: 1; min-height: 50px; font-size: var(--fs-title); }
+  #pick-bar > .confirm { flex: 1; margin: 0; }
   details.menu { position: static; }
   .tools { position: relative; }
   .mpanel { left: var(--sp-2); right: var(--sp-2); max-width: none; }
@@ -488,14 +520,19 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   <div class="wbar"><button id="dprev" type="button" disabled>앞 쪽</button><button id="dnext" type="button" disabled>다음 쪽</button><span id="dcap" class="hint" hidden></span></div>
 </main>
 <main id="subs" class="subs" hidden aria-label="갈래"></main>
-<aside id="detail" hidden aria-label="카드 상세">
+<aside id="detail" hidden role="dialog" aria-modal="true" aria-labelledby="detail-title" aria-label="카드 상세" tabindex="-1">
   <div class="dhead"><button id="detail-close" type="button">닫기</button></div>
-  <p id="detail-notice" class="notice" hidden role="status" aria-live="polite"></p>
-  <div id="detail-head"></div>
-  <div id="detail-act"></div>
-  <div id="detail-preview"></div>
-  <div id="detail-body"></div>
+  <div class="dscroll">
+    <p id="detail-notice" class="notice" hidden role="status" aria-live="polite"></p>
+    <div id="detail-head"></div>
+    <div id="detail-act"></div>
+    <div id="detail-preview"></div>
+    <div id="detail-body"></div>
+  </div>
+  <div id="detail-foot" class="dfoot"></div>
+  <div id="pick-bar" role="group" aria-label="고르기" hidden></div>
 </aside>
+<div id="detail-dim"></div>
 <script>
 "use strict";
 // 순수 덩이: 문서를 모른다. node 시험(testdata/board_pure_test.js)이 두 표지 문장 사이만 떼어 돈다 - 주석은 템플릿이 지우므로 표지는 문장이다.
@@ -1117,6 +1154,34 @@ var FDPure = (function () {
   function choicesOf(c) {
     if (c.decision) return (c.decision.options || []).filter(function (o) { return !!o.choice; }).map(function (o) { return o.choice; });
     return (c.choices || []).slice();
+  }
+
+  // keyChoice 는 상세 서랍에서 친 숫자 키 e 가 고를 값이다: 1~9 가 picks(P.choicesOf - 보기 번호와 같은 순서)의 그 번째다. 범위 밖 · 한글 조합 중 ·
+  // ⌘ · Ctrl · Alt 와 함께 친 키 · 입력칸(input · textarea · select · 편집 영역)에서 친 키는 null - 쓰던 글자를 고르기로 가로채지 않는다.
+  function keyChoice(e, picks) {
+    var t = e && e.target;
+    if (!e || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || !/^[1-9]$/.test(e.key || "")) return null;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ""))) return null;
+    return picks[Number(e.key) - 1] || null;
+  }
+
+  // judgeSay 는 판정자 줄에서 고른 보기 이름(j.pick) 뒤에 붙일 말이다 - 줄이 그 이름으로 시작하면 이름과 이어 붙임표(· : , -)를 떼어 「2,500원 ·
+  // 2,500원 - …」처럼 이름이 두 번 나오지 않게 한다. 이름만 있는 줄 · 빈 줄은 "".
+  function judgeSay(j) {
+    var t = (j.text || "").trim();
+    if (j.pick && t.indexOf(j.pick) === 0) t = t.slice(j.pick.length).replace(/^[\s·:,.\-–—]+/, "");
+    return t === j.pick ? "" : t;
+  }
+
+  // barChoice 는 폰 아래 띠에 올릴 보기다: 사람이 보기 카드를 눌러 고른 것(picked) → 추천 보기 → 첫 보기. 고를 수 있는 값(picks)만 오른다 - 선택: 줄과
+  // 짝 없는 보기(o.choice 빈 것)는 추천이어도 띠에 오르지 않는다. 결정 묶음 없이 선택: 줄만 있는 카드(d 없음)는 줄의 값이 곧 이름이다. 고를 것이
+  // 없으면 null. 돌려주는 것: { choice: 보낼 값, name: 띠 글, rec: 추천인가, picked: 사람이 고른 것인가 }.
+  function barChoice(d, picks, picked) {
+    var opts = d ? (d.options || []).filter(function (o) { return !!o.choice && picks.indexOf(o.choice) >= 0; })
+      : picks.map(function (p) { return { name: p, choice: p }; });
+    var mine = opts.filter(function (o) { return !!picked && o.choice === picked; })[0],
+        o = mine || opts.filter(function (x) { return x.recommended; })[0] || opts[0];
+    return o ? { choice: o.choice, name: o.name, rec: !!o.recommended, picked: !!mine } : null;
   }
 
   // cardKey 는 화면이 카드마다 붙드는 것(댓글 초안 · 고른 값 · 확정 줄)의 열쇠다 - 프로젝트와 id 둘 다다(다른 프로젝트의 같은 id 카드에
@@ -2877,7 +2942,7 @@ var FDPure = (function () {
            queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, filterCount: filterCount, statusLine: statusLine,
            withoutExtra: withoutExtra, dropKey: dropKey, clearedFilters: clearedFilters, filterRefused: filterRefused, unfiltered: unfiltered,
            assigneeOptions: assigneeOptions, labelOptions: labelOptions, optionsSig: optionsSig, backoff: backoff, makeRefresher: makeRefresher,
-           requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, cardKey: cardKey,
+           requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, keyChoice: keyChoice, barChoice: barChoice, judgeSay: judgeSay, cardKey: cardKey,
            dragOf: dragOf, canDrop: canDrop, resetForProject: resetForProject, pickValue: pickValue, draftAfterSend: draftAfterSend,
            newKey: newKey, makeKeyBook: makeKeyBook, outcome: outcome, adoptCurrent: adoptCurrent, nextView: nextView,
            isSubmitKey: isSubmitKey, pageOf: pageOf, pickProject: pickProject, openFor: openFor, pendingOf: pendingOf, pendingPut: pendingPut,
@@ -4422,6 +4487,14 @@ var FDPure = (function () {
     var mark = focusMark();
     drawDetail(v);
     focusBack(mark);
+    keepFocusIn();
+  }
+  // keepFocusIn 은 서랍(대화 상자)이 열려 있는데 초점이 서랍 밖에 있으면(다시 그리기가 누른 단추를 떼었다 · 처음 열었다) 제목으로 들인다 - 스크롤은
+  // 그대로다. 서랍 안에 있던 초점은 건드리지 않는다.
+  function keepFocusIn() {
+    var box = $("detail"), t = $("detail-title");
+    if (box.hidden || !t || (box.contains(document.activeElement) && document.activeElement !== box)) return;
+    t.focus({ preventScroll: true });
   }
   // drawDetail 은 상세 한 장이다. 순서는 사람이 이 카드를 연 까닭부터: 제목 → 행동 묶음(#detail-act: 결정 · 선택 · 할 일 · 바로 가기 · 했어 ·
   // 작업 중 한 줄) → 미리보기(#detail-preview) → 첨부 → 본문 → 판단 → 댓글 → 「자세히」(id · 사람 · 갈래 · 가족 · 알림이 갈 칸 · 종료 선언 ·
@@ -4431,13 +4504,16 @@ var FDPure = (function () {
         now = v.at || (S.board && S.board.at), key = P.cardKey(v.project, c.id);
     S.placed = {};
     var view = v.view || {};
-    add(head, el("h2", "", c.title));
+    var title = el("h2", "", c.title);
+    title.id = "detail-title"; // 서랍(role=dialog)의 이름 · 열 때 초점이 가는 자리
+    title.tabIndex = -1;
+    add(head, title);
     add(head, el("div", "sub", [el("span", "", COLS[c.column] || c.column), c.state === "dropped" ? el("span", "", STATES[c.state]) : null])); // 끝남 열의 끝남은 열 이름이 이미 말한다
 
-    var picks = P.choicesOf(c), chosen = view.chosen || (c.decision && c.decision.chosen);
+    var picks = P.choicesOf(c), chosen = view.chosen || (c.decision && c.decision.chosen), bar = pickBar(v, picks);
     if (P.turnText(c.my_turn)) add(top, el("div", "chips", chip(P.turnText(c.my_turn), "turn"))); // 왜 내가 이 카드를 여는가 - 행동 묶음의 머리
-    if (c.decision) add(top, section("결정", decisionEl(c.decision, chosen, picks)));
-    else if (picks.length) add(top, section("선택", choicesEl(picks, chosen)));
+    if (c.decision) add(top, section("결정", decisionEl(c.decision, chosen, picks, bar)));
+    else if (picks.length) add(top, section("선택", choicesEl(picks, chosen, bar)));
     if (c.owner && c.owner.length) {
       add(top, section("할 일", el("ul", "", c.owner.map(function (o) { return el("li", "", inlineEls(P.mdInline(o))); }))));
     }
@@ -4459,6 +4535,44 @@ var FDPure = (function () {
     renderFailures(v.failures, body);
     fillWrites(v);
     acts.hidden = !acts.querySelector("[data-write] > *"); // 쓸 수 있는 것이 하나도 없으면 메뉴째 안 보인다
+    drawFoot(acts);
+    drawPickBar(v, bar);
+  }
+  // drawFoot 는 서랍 바닥 띠다: 「자세히」 · 「옮기기 · 담당 · 부모 · 폐기」로 가는 글 링크(그 메뉴가 숨었으면 - 쓸 것이 없으면 - 그 링크도 없다).
+  function drawFoot(acts) {
+    add(clear($("detail-foot")), [btn("link", "자세히", function () { openFold("dmore"); }),
+      acts.hidden ? null : btn("link", "옮기기 · 담당 · 부모 · 폐기", function () { openFold("dacts"); })]);
+  }
+  // openFold 는 바닥 띠의 글 링크가 본문 끝의 접힌 덩이(cls)를 펴고 그리로 내려가 요약에 초점을 둔다 - 덩이는 하나다(띠는 가는 길일 뿐).
+  function openFold(cls) {
+    var d = $("detail").querySelector("details.fold." + cls);
+    if (!d) return;
+    d.open = true;
+    d.scrollIntoView({ block: "start" });
+    d.querySelector("summary").focus({ preventScroll: true });
+  }
+  // pickBar 는 상세 v 의 보기를 고를 수 있을 때(P.slotsOf 의 choose - 사람 차례 · 열림 · 다시 읽는 중 아님)의 띠 보기(P.barChoice)와 보기 카드를 눌러
+  // 띠 보기를 바꾸는 길이다. 못 고르면 null - 띠도 숫자 키 안내도 없다. 띠가 숨은 넓은 화면에서는 보기 카드 누름이 아무것도 안 한다.
+  function pickBar(v, picks) {
+    var key = P.cardKey(v.project, v.card.id), b = P.slotsOf(v).choose ? P.barChoice(v.card.decision, picks, pickOf(key).bar) : null;
+    if (!b) return null;
+    b.pick = function (choice) {
+      if (getComputedStyle($("pick-bar")).display === "none") return;
+      pickOf(key).bar = choice;
+      S.confirm = null;
+      renderDetail(v);
+    };
+    return b;
+  }
+  // drawPickBar 는 폰 아래 띠(#pick-bar)다: 띠 보기 b 의 「「이름」 로 고르기」 강조 단추 하나 - 누르면 그 자리가 확정 줄(confirmEl)이 된다. 확정 단계와
+  // 개정 대조(S.confirm 의 rev · turn)는 보기 안 고르기와 같은 길(startConfirm · confirming)이다. 고를 수 없는 카드에는 띠가 없다.
+  function drawPickBar(v, b) {
+    var box = clear($("pick-bar")), cf = S.confirm;
+    box.hidden = !b;
+    if (!b) return;
+    if (cf && confirming(v, cf.choice)) { add(box, confirmEl(v, cf.choice)); return; }
+    add(box, [el("span", "sel", b.picked ? "고른 보기" : b.rec ? "추천이 골라져 있다" : "첫 보기가 골라져 있다"),
+      wbtn("「" + b.name + "」 로 고르기", function () { startConfirm(v, b.choice); }, "primary")]);
   }
   // foldEl 은 상세의 접힌 덩이(「자세히」 · 「옮기기 · 담당 · 부모 · 폐기」)다. 편 채로 두었으면 다시 그려도(SSE 다시 읽기 · 쓰기 뒤) 편 채다 - 쓰던 사유 칸 ·
   // 고른 값이 접힌 덩이 안에 갇히지 않는다.
@@ -4608,45 +4722,55 @@ var FDPure = (function () {
     clear($("detail-act"));
     clear($("detail-preview"));
     clear($("detail-body"));
+    clear($("detail-foot"));
+    clear($("pick-bar")).hidden = true;
     S.previewSig = "";
   }
 
-  function decisionEl(d, chosen, picks) {
-    var box = el("div");
-    add(box, el("div", "md", [el("strong", "", "질문"), md(d.question)]));
-    if (d.background) add(box, el("div", "md", [el("strong", "", "배경"), md(d.background)]));
+  // decisionEl 은 결정 묶음이다: 질문 → 배경 → 보기(번호 칸 · 추천 까닭은 추천 보기 안) → 판정자(dl - 갈렸으면 머리에 「의견 갈림」) → 고름 띠.
+  // 추천 보기가 없는데 추천 글만 있으면 그 글을 보기 뒤 「추천」 절에 둔다(글을 잃지 않는다). bar 는 P.barChoice + pick(pickBar) 또는 null(못 고름).
+  function decisionEl(d, chosen, picks, bar) {
+    var box = el("div"), q = md(d.question), split = d.split ? "의견 갈림" : "";
+    q.classList.add("dq");
+    add(box, q);
+    if (d.background) add(box, section("배경", md(d.background)));
+    add(box, optsHead(bar));
     d.options.forEach(function (o) {
-      var picked = chosen && (o.choice === chosen || o.name === chosen);
-      var opt = el("div", "opt" + (o.recommended ? " rec" : "") + (picked ? " chosen" : ""));
-      add(opt, el("div", "oname", [o.name, o.recommended ? chip("추천", "rec") : null, picked ? chip("고름", "turn") : null]));
-      if (o.body) add(opt, md(o.body));
-      if (picks.indexOf(o.choice) >= 0) add(opt, slot("choose", { "data-choice": o.choice })); // 선택: 짝 없는 보기는 글만(P.choicesOf)
-      add(box, opt);
+      var n = picks.indexOf(o.choice) + 1; // 선택: 짝 없는 보기(o.choice 빈 것)는 0 - 번호 · 고르기 없이 글만(P.choicesOf)
+      add(box, optEl(o, n, chosen, bar, o.recommended && d.recommendation ? el("div", "why", md(d.recommendation)) : null));
     });
-    if (d.recommended || d.recommendation) {
-      var band = el("div", "band rec", [el("strong", "", "추천" + (d.recommended ? ": " + d.recommended : ""))]);
-      if (d.recommendation) add(band, md(d.recommendation));
-      add(box, band);
-    }
+    if (d.recommendation && !d.options.some(function (o) { return o.recommended; })) add(box, section("추천", el("div", "why", md(d.recommendation))));
     if (d.judges && d.judges.length) {
-      add(box, el("ul", "", d.judges.map(function (j) {
-        return el("li", "", [el("strong", "", j.who), j.pick ? " - " + j.pick : null, j.text && j.text !== j.pick ? ": " + j.text : null]);
-      })));
-    }
-    if (d.split) add(box, el("div", "band split", "판정자 의견이 갈렸다."));
+      var dl = el("dl", "jg");
+      d.judges.forEach(function (j) {
+        var say = P.judgeSay(j);
+        add(dl, [el("dt", "", j.who), el("dd", "", [j.pick || null, say ? el("span", "say", (j.pick ? " · " : "") + say) : null])]);
+      });
+      add(box, section("판정자" + (split ? " · " + split : ""), dl));
+    } else if (split) add(box, el("h3", "sec", split));
     if (chosen) add(box, el("div", "band chosen", "고름: " + chosen));
     return box;
   }
-  // choicesEl 은 결정 묶음 없이 선택: 줄만 있는 카드의 보기다 - 보기마다 고르기 자리(Python 보드와 같다).
-  function choicesEl(picks, chosen) {
-    var box = el("div");
-    picks.forEach(function (ch) {
-      var picked = chosen === ch;
-      add(box, el("div", "opt" + (picked ? " chosen" : ""), [el("div", "oname", [ch, picked ? chip("고름", "turn") : null]),
-        slot("choose", { "data-choice": ch })]));
-    });
+  // choicesEl 은 결정 묶음 없이 선택: 줄만 있는 카드의 보기다 - 줄의 값이 곧 보기 이름이고, 보기마다 번호 칸 · 고르기 자리(Python 보드와 같다).
+  function choicesEl(picks, chosen, bar) {
+    var box = el("div", "", optsHead(bar));
+    picks.forEach(function (ch, i) { add(box, optEl({ name: ch, choice: ch }, i + 1, chosen, bar, null)); });
     if (chosen) add(box, el("div", "band chosen", "고름: " + chosen));
     return box;
+  }
+  // optsHead 는 보기 머리다 - 고를 수 있으면 넓은 화면에 「숫자 키로 고른다」(폰은 .hint.kbd 가 숨는다).
+  function optsHead(bar) { return el("h3", "sec", ["보기", bar ? el("span", "hint kbd", " · 숫자 키로 고른다") : null]); }
+  // optEl 은 보기 하나다: 번호 칸(n - 숫자 키 · 0 이면 빈 칸) · 이름(추천 · 고름 칩) · 설명 · 까닭(why) · 고르기 자리. 짝 없는 보기는 「고를 수 없음」
+  // 한 줄로 왜 단추가 없는지 말한다. 고를 수 있으면(bar) 보기 카드를 누르는 것이 폰 띠의 보기 바꾸기다(링크 · 단추 누름은 제 일을 한다).
+  function optEl(o, n, chosen, bar, why) {
+    var picked = !!chosen && (o.choice === chosen || o.name === chosen), on = !!bar && n > 0;
+    var opt = el("div", "opt num" + (o.recommended ? " rec" : "") + (picked ? " chosen" : "") + (on ? " pickable" : "") + (on && bar.choice === o.choice ? " barpick" : ""), [
+      n ? el("span", "key", String(n)) : el("span"),
+      el("div", "", [el("div", "oname", [o.name, o.recommended ? chip("추천", "rec") : null, picked ? chip("고름", "turn") : null]),
+        o.body ? md(o.body) : null, why, n ? null : el("div", "hint", "고를 수 없음 - 선택: 줄에 이 이름이 없다")])]);
+    if (n) add(opt, slot("choose", { "data-choice": o.choice }));
+    if (on) opt.addEventListener("click", function (e) { if (!(e.target.closest && e.target.closest("a, button"))) bar.pick(o.choice); });
+    return opt;
   }
 
   // ---- 읽기 ----
@@ -4881,9 +5005,11 @@ var FDPure = (function () {
     S.focusScroll = !!jid;
     S.item = id;
     syncURL();
+    if ($("detail").hidden) S.opener = document.activeElement; // 닫을 때 초점을 돌려줄 자리(서랍 안 가족 링크로 옮겨 다니면 처음 연 자리 그대로)
     $("detail").hidden = false;
     clearDetail();
     add($("detail-body"), el("div", "empty", "읽는 중..."));
+    $("detail").focus({ preventScroll: true }); // 읽는 동안은 서랍 자체에 - 다 그리면 제목으로(keepFocusIn)
     loadItem();
   }
   // focusJudgment 는 점을 눌러 연 상세의 첫 그리기 뒤 강조한 판단으로 내려간다(한 번만 - 갱신으로 다시 그려도 사람이 내린 자리를 안 뺏는다). 그
@@ -4896,6 +5022,7 @@ var FDPure = (function () {
     $("detail-body").insertBefore(el("p", "notice bad", "고른 판단(" + S.focusJ + ")이 이 카드 상세에 없다."), $("detail-body").firstChild);
   }
   function closeItem() {
+    var id = S.item;
     S.item = "";
     S.focusJ = "";
     S.detail = null;
@@ -4903,6 +5030,40 @@ var FDPure = (function () {
     S.seqI++;
     hideDetail();
     syncURL();
+    focusOpener(id);
+  }
+  // focusOpener 는 서랍을 닫은 뒤 초점을 연 자리로 돌린다. 그 단추가 그사이 다시 그려져 떨어졌으면 지금 그린 같은 카드(칸반 카드 · 표 줄의 단추)로.
+  function focusOpener(id) {
+    var o = S.opener, hit;
+    S.opener = null;
+    if (o && o !== document.body && document.body.contains(o)) { o.focus(); return; }
+    hit = id && Array.prototype.filter.call(document.querySelectorAll("[data-id]"), function (x) { return x.getAttribute("data-id") === id; })[0];
+    if (hit && hit.tagName !== "BUTTON") hit = hit.querySelector("button");
+    if (hit) hit.focus();
+  }
+  // trapTab 은 서랍(대화 상자) 안에서 Tab 이 돌게 한다: 마지막 다음은 처음, 처음 앞은 마지막. 보이는(접히지 않은) 누를 것만 센다.
+  function trapTab(e, box) {
+    var f = Array.prototype.filter.call(box.querySelectorAll("a[href], button, input, select, textarea, summary, iframe, [tabindex]"), function (x) {
+      return !x.disabled && x.tabIndex >= 0 && x.getClientRects().length > 0;
+    }), a = document.activeElement, out = !box.contains(a) || a === box;
+    if (!f.length) { e.preventDefault(); box.focus(); return; }
+    if (e.shiftKey && (out || a === f[0])) { e.preventDefault(); f[f.length - 1].focus(); }
+    else if (!e.shiftKey && (out || a === f[f.length - 1])) { e.preventDefault(); f[0].focus(); }
+  }
+  // wireDetail 은 상세 서랍의 닫기 · 키다: 닫기 단추 · 어둡게 깐 바깥(#detail-dim) 누름 · Esc 는 닫고(초점은 연 자리로 - closeItem), Tab 은 서랍 안에서
+  // 돌며(trapTab), 고를 수 있는 결정 · 선택 카드면 숫자 키(P.keyChoice)가 그 보기의 확정 줄을 띄운다 - 바로 쓰지 않는다(확정은 Enter · 단추).
+  function wireDetail() {
+    $("detail-close").addEventListener("click", closeItem);
+    $("detail-dim").addEventListener("click", closeItem);
+    document.addEventListener("keydown", function (e) {
+      var box = $("detail"), v = S.detail, choice;
+      if (box.hidden || document.querySelector("dialog[open]")) return; // 첨부 그림 상자가 떠 있으면 그 상자의 키다
+      if (e.key === "Escape") { closeItem(); return; }
+      if (e.key === "Tab") { trapTab(e, box); return; }
+      if (!v || !P.slotsOf(v).choose || !(choice = P.keyChoice(e, P.choicesOf(v.card)))) return;
+      e.preventDefault();
+      startConfirm(v, choice);
+    });
   }
   function hideDetail() {
     $("detail-notice").hidden = true;
@@ -5589,18 +5750,28 @@ var FDPure = (function () {
       });
     })]);
   }
+  // chooseEl 은 보기 안 고르기 자리다: 「이것으로 고르기」 → 확정 줄(startConfirm). 숫자 키 · 폰 띠도 같은 확정 줄로 온다 - 바로 쓰지 않는다.
   function chooseEl(v, choice) {
-    var cf = S.confirm, view = v.view, key = P.cardKey(v.project, v.card.id);
-    if (cf && cf.key === key && cf.choice === choice && cf.rev === view.rev && cf.turn === view.turn) {
-      return el("div", "confirm", [el("strong", "", "「" + choice + "」 로 확정한다"),
-        el("span", "hint", "고른 뒤 바꾸려면 조정자가 다시 물어야 한다"),
-        wbtn("확정", function () { act(v, "choose", { choice: choice }, "「" + choice + "」 로 골랐다 - 조정자 차례로 돌아갔다."); }, "primary"),
-        wbtn("취소", function () { S.confirm = null; renderDetail(v); })]);
-    }
-    return el("div", "wbar", [wbtn("이것으로 고르기", function () {
-      S.confirm = { key: key, choice: choice, rev: view.rev, turn: view.turn }; // 그때 본 표지 - 본문이 바뀌면 확정 줄이 사라진다
-      renderDetail(v);
-    })]);
+    if (confirming(v, choice)) return confirmEl(v, choice);
+    return el("div", "wbar", [wbtn("이것으로 고르기", function () { startConfirm(v, choice); })]);
+  }
+  // startConfirm 은 상세 v 의 보기 choice 에 확정 줄을 띄우고 보이는 확정 단추(넓은 화면은 보기 안, 폰은 아래 띠)에 초점을 둔다 - Enter 가 곧 확정이다.
+  function startConfirm(v, choice) {
+    S.confirm = { key: P.cardKey(v.project, v.card.id), choice: choice, rev: v.view.rev, turn: v.view.turn }; // 그때 본 표지 - 본문이 바뀌면 확정 줄이 사라진다
+    renderDetail(v);
+    var ok = Array.prototype.filter.call($("detail").querySelectorAll(".confirm button.primary"), function (b) { return b.getClientRects().length > 0; })[0];
+    if (ok) ok.focus();
+  }
+  // confirming 은 S.confirm 이 상세 v 의 보기 choice 를 그때와 같은 표지(rev · turn)로 확정하려는 중인가다.
+  function confirming(v, choice) {
+    var cf = S.confirm, view = v.view;
+    return !!cf && cf.key === P.cardKey(v.project, v.card.id) && cf.choice === choice && cf.rev === view.rev && cf.turn === view.turn;
+  }
+  function confirmEl(v, choice) {
+    return el("div", "confirm", [el("strong", "", "「" + choice + "」 로 확정한다"),
+      el("span", "hint", "고른 뒤 바꾸려면 조정자가 다시 물어야 한다"),
+      wbtn("확정", function () { act(v, "choose", { choice: choice }, "「" + choice + "」 로 골랐다 - 조정자 차례로 돌아갔다."); }, "primary"),
+      wbtn("취소", function () { S.confirm = null; renderDetail(v); })]);
   }
   // commentEl 은 댓글 칸이다. 다시 그려도(SSE 다시 읽기) 쓰던 글 · 커서가 남게 카드(P.cardKey)마다 칸 하나를 붙들어 두고 다시 붙인다.
   function commentEl(v) {
@@ -5851,9 +6022,8 @@ var FDPure = (function () {
         reloadDecisions();
       });
     });
-    $("detail-close").addEventListener("click", closeItem);
     wireMenus();
-    document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !$("detail").hidden) closeItem(); });
+    wireDetail();
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState !== "visible") return;
       R.visible();

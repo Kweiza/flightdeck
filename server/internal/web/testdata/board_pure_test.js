@@ -787,6 +787,46 @@ test("고르기 단추: 결정 묶음은 선택: 짝이 있는 보기만, 묶음
   assert.deepEqual(J(P.choicesOf({ decision: { options: [{ name: "x" }] }, choices: ["x"] })), []);
 });
 
+test("숫자 키: 1~9 가 고를 값의 그 번째, 범위 밖 · 조합 중 · 바꿈 키 · 입력칸은 null", () => {
+  const picks = ["A", "B", "C"];
+  const k = (key, more) => P.keyChoice({ key, target: { tagName: "BUTTON" }, ...more }, picks);
+  assert.equal(k("1"), "A");
+  assert.equal(k("3"), "C");
+  for (const key of ["4", "9", "0", "a", "Enter", "", "12"]) assert.equal(k(key), null, key);
+  assert.equal(k("2", { isComposing: true }), null, "한글 조합 중");
+  for (const m of ["metaKey", "ctrlKey", "altKey"]) assert.equal(k("2", { [m]: true }), null, m);
+  for (const tag of ["INPUT", "TEXTAREA", "SELECT"]) assert.equal(k("2", { target: { tagName: tag } }), null, tag);
+  assert.equal(k("2", { target: { tagName: "DIV", isContentEditable: true } }), null, "편집 영역");
+  assert.equal(k("2", { target: null }), "B");
+  assert.equal(P.keyChoice({ key: "1" }, []), null, "고를 것이 없다");
+  assert.equal(P.keyChoice(null, picks), null);
+});
+
+test("판정자 말: 고른 보기 이름으로 시작하면 이름 · 붙임표를 뗀다", () => {
+  assert.equal(P.judgeSay({ pick: "2,500원", text: "2,500원 - 객단가 유지" }), "객단가 유지");
+  assert.equal(P.judgeSay({ pick: "2,500원", text: "2,500원: 객단가 유지" }), "객단가 유지");
+  assert.equal(P.judgeSay({ pick: "2,500원", text: "2,500원" }), "");
+  assert.equal(P.judgeSay({ pick: "", text: "아직 모르겠다" }), "아직 모르겠다");
+  assert.equal(P.judgeSay({ pick: "B", text: "A 보다 B 가 낫다" }), "A 보다 B 가 낫다", "이름으로 시작하지 않으면 그대로");
+  assert.equal(P.judgeSay({ pick: "A" }), "");
+});
+
+test("폰 띠 보기: 사람이 고른 것 → 추천 → 첫 보기, 짝 없는 보기는 오르지 않는다", () => {
+  const d = { options: [{ name: "가", choice: "A" }, { name: "나", choice: "B", recommended: true }, { name: "다", choice: "" }] };
+  const picks = ["A", "B"];
+  assert.deepEqual(J(P.barChoice(d, picks, "")), { choice: "B", name: "나", rec: true, picked: false });
+  assert.deepEqual(J(P.barChoice(d, picks, "A")), { choice: "A", name: "가", rec: false, picked: true });
+  assert.deepEqual(J(P.barChoice(d, picks, "Z")), { choice: "B", name: "나", rec: true, picked: false }, "지금 보기에 없는 고른 값은 버린다");
+  // 추천 보기가 선택: 짝이 없으면 띠에 못 오른다 - 첫 짝 있는 보기다.
+  const unmatchedRec = { options: [{ name: "가", choice: "" , recommended: true }, { name: "나", choice: "B" }] };
+  assert.deepEqual(J(P.barChoice(unmatchedRec, ["B"], "")), { choice: "B", name: "나", rec: false, picked: false });
+  assert.deepEqual(J(P.barChoice({ options: [{ name: "가", choice: "" }] }, [], "")), null, "고를 것이 없으면 띠가 없다");
+  // 결정 묶음 없이 선택: 줄만 있는 카드 - 값이 곧 이름, 첫 값이 미리 골라진다.
+  assert.deepEqual(J(P.barChoice(null, ["예", "아니오"], "")), { choice: "예", name: "예", rec: false, picked: false });
+  assert.deepEqual(J(P.barChoice(null, ["예", "아니오"], "아니오")), { choice: "아니오", name: "아니오", rec: false, picked: true });
+  assert.equal(P.barChoice(null, [], ""), null);
+});
+
 test("프로젝트 전환: 끌기는 카드를 그린 프로젝트를 싣고, 다른 프로젝트에는 못 놓고, 화면 상태를 비운다", () => {
   const c = { project: "a", id: "x", mark: { rev: 2, column: "waiting" } };
   const drag = J(P.dragOf(c));

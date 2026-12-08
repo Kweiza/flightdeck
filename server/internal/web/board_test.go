@@ -212,7 +212,7 @@ var boardChecklist = []boardRow{
 		[]string{"title", "summary", "id", "labels", "status_labels", "created_at", "closed_at", "claimed", "state"}},
 	{"규약 줄 사람: · 선택:", []string{`"사람: "`, `"선택 "`}, []string{"owner", "choices"}},
 	{"결정 카드: 질문 첫 줄 · 추천 칩", []string{`"추천: "`}, []string{"decision", "recommended"}},
-	{"결정 묶음 보기", []string{"판정자 의견이 갈렸다", `"고름: "`, `"배경"`},
+	{"결정 묶음 보기", []string{`"의견 갈림"`, `"고름: "`, `"배경"`},
 		[]string{"question", "background", "options", "recommendation", "judges", "split", "chosen", "who", "pick", "choice"}},
 	{"끝남 30장씩 더 보기 · 끝남 전체 수", []string{`id="more-done"`, `"&done="`}, []string{"counts"}},
 	{"검색 · 꼬리표 · 담당자 · 주소 거르기(서버가 거른다) · 칩 · 거절 탈출", []string{`id="q"`, `id="label"`, `id="assignee"`, "P.boardSent(S)",
@@ -434,6 +434,11 @@ var boardChecklistRedesign = []boardRow{
 	{"접힌 메뉴의 요약 글(지금 보기 · 켜진 거르기 수 · 운영 화면 이름)", []string{"P.filterCount(S)", `<summary>운영<span id="ops-name"></span></summary>`, `id="view-name"`}, nil},
 	{"상태 글은 끊김 · 실패만", []string{"P.statusLine(s)", "#status:empty { display: none; }"}, nil},
 	{"내 차례의 전체 수 · 전체 보기(도구 줄)", []string{`<span id="mine-sum" class="kanban-view" hidden></span>`}, nil},
+	{"상세 서랍: 대화 상자 · 어둡게 깔기 · 머리 · 바닥 띠 고정", []string{`role="dialog" aria-modal="true" aria-labelledby="detail-title"`, `<div id="detail-dim"></div>`,
+		`id="detail-foot"`, "--drawer:620px;", `#detail[hidden] + #detail-dim { display: none; }`}, nil},
+	{"결정 숫자 키 · 폰 아래 띠", []string{`<div id="pick-bar" role="group" aria-label="고르기" hidden></div>`, "P.keyChoice(", "P.barChoice(",
+		"env(safe-area-inset-bottom)", `" · 숫자 키로 고른다"`}, nil},
+	{"짝 없는 보기: 고를 수 없음", []string{`"고를 수 없음 - 선택: 줄에 이 이름이 없다"`}, []string{"options", "choice"}},
 }
 
 func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardChecklistRedesign) }
@@ -613,6 +618,55 @@ func TestBoardDetailOrder(t *testing.T) {
 		if strings.Contains(doc, gone) {
 			t.Errorf("상세에서 지운 글 %q 가 남았다", gone)
 		}
+	}
+}
+
+// TestBoardDecisionDrawer 는 결정 서랍(board-rd-05)을 호출 자리 글로 잰다: 서랍은 대화 상자 규칙(열 때 초점 안 · Esc · 바깥 누름은 닫고 연 자리로 ·
+// Tab 가둠)이고, 숫자 키 · 폰 띠 · 보기 안 단추 셋 다 같은 확정 줄(startConfirm → confirming · confirmEl)로 오며 개정 대조(rev · turn)를 그대로 싣는다.
+// 띠는 고를 수 있는 카드(P.slotsOf 의 choose)에만, 짝 없는 보기는 번호 · 고르기 없이 「고를 수 없음」 한 줄이다. 추천 상자 · 갈림 띠 · 판정자 목록 ·
+// 「질문」 굵은 머리는 다시 들어오지 않는다.
+func TestBoardDecisionDrawer(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	script := scriptOf(t, doc)
+	sites := []struct{ fn, want, why string }{
+		{"init", "\n    wireDetail();\n", "init 이 서랍 배선을 부르지 않는다"},
+		{"wireDetail", `$("detail-dim").addEventListener("click", closeItem);`, "어둡게 깐 바깥을 눌러도 안 닫힌다"},
+		{"wireDetail", `if (e.key === "Escape") { closeItem(); return; }`, "Esc 로 안 닫힌다"},
+		{"wireDetail", `if (e.key === "Tab") { trapTab(e, box); return; }`, "Tab 이 서랍 밖으로 나간다"},
+		{"wireDetail", `!P.slotsOf(v).choose || !(choice = P.keyChoice(e, P.choicesOf(v.card)))`, "숫자 키가 고를 수 없는 카드에서도 돌거나 보기 번호와 다른 값을 고른다"},
+		{"wireDetail", "startConfirm(v, choice);", "숫자 키가 확정 줄이 아닌 길로 간다"},
+		{"trapTab", "if (e.shiftKey && (out || a === f[0])) { e.preventDefault(); f[f.length - 1].focus(); }", "Shift+Tab 이 처음에서 마지막으로 안 돈다"},
+		{"trapTab", "else if (!e.shiftKey && (out || a === f[f.length - 1])) { e.preventDefault(); f[0].focus(); }", "Tab 이 마지막에서 처음으로 안 돈다"},
+		{"openItem", `if ($("detail").hidden) S.opener = document.activeElement;`, "연 자리를 적어 두지 않는다"},
+		{"openItem", `$("detail").focus({ preventScroll: true });`, "열 때 초점이 서랍 안으로 안 간다"},
+		{"closeItem", "focusOpener(id);", "닫을 때 초점이 연 자리로 안 돌아간다"},
+		{"renderDetail", "keepFocusIn();", "다시 그려 떨어진 초점이 서랍 밖에 남는다"},
+		{"drawDetail", "bar = pickBar(v, picks)", "띠 보기를 상세에서 고르지 않는다"},
+		{"drawDetail", "decisionEl(c.decision, chosen, picks, bar)", "결정 보기에 띠 보기를 안 넘긴다"},
+		{"drawDetail", "drawPickBar(v, bar);", "폰 띠를 안 그린다"},
+		{"pickBar", "P.slotsOf(v).choose ? P.barChoice(v.card.decision, picks, pickOf(key).bar) : null", "고를 수 없는 카드에도 띠가 뜨거나 추천을 안 미리 고른다"},
+		{"drawPickBar", "if (cf && confirming(v, cf.choice)) { add(box, confirmEl(v, cf.choice)); return; }", "띠가 확정 줄로 안 바뀐다"},
+		{"drawPickBar", "startConfirm(v, b.choice); }, \"primary\")", "띠 단추가 확정 줄을 안 띄운다"},
+		{"chooseEl", "if (confirming(v, choice)) return confirmEl(v, choice);", "보기 안 고르기가 띠 · 숫자 키와 다른 확정 줄이다"},
+		{"confirming", "cf.rev === view.rev && cf.turn === view.turn", "확정 줄이 그때 본 개정 · 차례를 대조하지 않는다"},
+		{"confirmEl", `act(v, "choose", { choice: choice }`, "확정이 고르기를 보내지 않는다"},
+		{"optEl", `n ? null : el("div", "hint", "고를 수 없음`, "짝 없는 보기가 왜 단추가 없는지 말하지 않는다"},
+		{"optEl", `if (n) add(opt, slot("choose", { "data-choice": o.choice }));`, "짝 없는 보기에 고르기가 붙거나 짝 있는 보기에 안 붙는다"},
+		{"decisionEl", `o.recommended && d.recommendation ? el("div", "why", md(d.recommendation)) : null`, "추천 까닭이 추천 보기 안에 없다"},
+		{"decisionEl", `section("판정자" + (split ? " · " + split : ""), dl)`, "판정자 절 머리가 갈림을 말하지 않는다"},
+	}
+	for _, x := range sites {
+		if !strings.Contains(fnBody(t, script, x.fn), x.want) {
+			t.Errorf("%s: %s (%s 가 없다)", x.fn, x.why, x.want)
+		}
+	}
+	for _, gone := range []string{`"band rec"`, `"band split"`, "판정자 의견이 갈렸다", `el("strong", "", "질문")`, ".band.rec", ".band.split"} {
+		if strings.Contains(doc, gone) {
+			t.Errorf("결정 서랍에서 지운 것 %q 가 남았다", gone)
+		}
+	}
+	if strings.Count(script, "S.confirm = { key:") != 1 {
+		t.Error("확정 줄을 띄우는 자리가 하나(startConfirm)가 아니다 - 숫자 키 · 띠 · 보기 단추가 갈린다")
 	}
 }
 
@@ -920,13 +974,9 @@ const boardHairlineMaxPx = 3
 // boardTokensForLaterCards 는 토큰 덩이에 선언만 있고 아직 쓰는 규칙이 없는 토큰과, 그것을 쓸 카드다. 그 카드가 규칙에 이으면 여기서 뺀다
 // (시험이 둘 다 잰다 - 이어졌는데 남아 있으면 빨갛다).
 var boardTokensForLaterCards = map[string]string{
-	"--amber-dim": "board-rd-05 결정 서랍 - 추천 보기 번호 테두리",
-	"--amber-why": "board-rd-05 결정 서랍 - 추천 까닭 글",
-	"--fs-q":      "board-rd-05 결정 서랍 - 결정 질문",
-	"--fs-wait":   "board-rd-07 내 차례 행 - 기다림 수",
-	"--row":       "board-rd-07 내 차례 행 - 행 높이",
-	"--row-mini":  "board-rd-07 내 차례 행 - 아래 판 행 높이",
-	"--r-slot":    "board-rd-07 내 차례 행 - 상태 칸 모서리",
+	"--fs-wait":  "board-rd-07 내 차례 행 - 기다림 수",
+	"--row":      "board-rd-07 내 차례 행 - 행 높이",
+	"--row-mini": "board-rd-07 내 차례 행 - 아래 판 행 높이",
 }
 
 // boardJSONKeys 는 칸반 · 카드 상세 · 화면 쓰기 · 결정 화면 · 갈래 관리 · 타임라인 응답이 실을 수 있는 JSON 키 전부다(빈 칸 없이 채운 표본을 직렬화한다).

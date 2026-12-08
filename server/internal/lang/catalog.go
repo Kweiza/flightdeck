@@ -706,4 +706,9 @@ var jsCatalog = [][2]string{
 	{"이 카드를 버린다", "Drops this card"},
 	{"댓글 쓰기", "Write a comment"},
 	{"자세히", "Details"},
+	// 결정 서랍의 보기 · 폰 아래 띠(board-rd-05).
+	{"고를 수 없음 - 선택: 줄에 이 이름이 없다", "Cannot choose - the choices line has no such name"},
+	{"추천이 골라져 있다", "Recommended is preselected"},
+	{"첫 보기가 골라져 있다", "First option preselected"},
+	{"고른 보기", "Your pick"},
 }
