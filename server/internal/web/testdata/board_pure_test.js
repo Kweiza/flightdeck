@@ -2047,8 +2047,20 @@ test("줄 재료는 서버 줄을 이름으로 맞댈 뿐 - 열린 수 · 가려
   assert.deepEqual(J(P.looseDrift(v)).map((d) => d.text), ["새 최상위 docs", "확인 없음"]);
   assert.deepEqual(J(P.looseDrift({ health: { items: [{ kind: "x" }], texts: [] } })).map((d) => d.text), ["x"]); // 글이 모자라면 kind
   assert.deepEqual(J(P.subRows({ subprojects: [{ name: "a" }] }))[0].paths, []); // 갈래 축 · 낡음을 못 읽은 한 장
-  assert.equal(P.subsSummary({ rev: 3, subprojects: [{}, {}], members: [{}], root: "ws" }), "개정 3 · 서브 프로젝트 2 · 멤버 1 · 워크스페이스 루트 ws");
-  assert.equal(P.subsSummary({ rev: 0 }), "개정 0 · 서브 프로젝트 0 · 멤버 0");
+});
+
+test("갈래 머리 · 개정 이력 판: 수는 판 머리에만, 개정 0 이면 머리 조각도 이력 판도 없다(사슬이 어긋났으면 판이 선다)", () => {
+  // 서브 프로젝트 · 멤버 수는 판 머리(panelEl)의 수라 머리 줄에 되풀이하지 않는다
+  assert.deepEqual(J(P.subsHead({ rev: 3, subprojects: [{}, {}], members: [{}], root: "ws" })), ["개정 3", "워크스페이스 루트 ws"]);
+  assert.deepEqual(J(P.subsHead({ rev: 0, subprojects: [], members: [], root: "" })), []); // 고친 적 없는 프로젝트 - 머리 줄을 안 그린다
+  assert.deepEqual(J(P.subsHead({ rev: 1 })), ["개정 1"]);
+  assert.deepEqual(J(E.subsHead({ rev: 2, root: "ws" })), ["Revision 2", "Workspace root ws"]);
+  assert.equal(P.subHistoryShown({ history: [] }), false); // 개정 0 - 「개정이 없다」 판을 그리지 않는다
+  assert.equal(P.subHistoryShown({ history: [{ rev: 1 }] }), true);
+  assert.equal(P.subHistoryShown({ history: [], history_open: "rev 3 앞이 없다" }), true); // 어긋난 사슬은 비어도 말한다
+  assert.equal(P.subHistoryShown({ history: [], history_more: true }), true);
+  assert.equal(P.subHistoryCount({ history: [{}, {}] }), "2");
+  assert.equal(P.subHistoryCount({ history: [{}, {}], history_more: true }), "2+");
 });
 
 test("개정 이력 글: 앞 → 뒤 · 어디서, 없던 이름 · 빈 범위를 가르고, ack 는 범위를 안 바꿨다", () => {
@@ -2688,13 +2700,17 @@ test("줄 묶기: 카드 줄(서버 차례 · 일 없는 카드는 셈) · 세�
   assert.equal(P.timelineRows({ ...v, people: [] }, "person").rows[0].name, "acc1"); // 계정 칸을 못 읽었으면 id
   assert.deepEqual(J(P.timelineRows(null, "card")), { rows: [], idle: 0 });
   // 안 그린 것 줄: 읽은 장 밖 · 안 걸린 랜딩 · 일 없는 카드(표시 상한 생략이 없으면 그 줄은 없다)
+  // 다 그린 답의 일 없는 카드는 말하지 않는다(그리는 방식의 해명 - 줄이 없을 뿐이다)
   const notes = J(P.timelineNotes(v, card.idle));
-  assert.equal(notes.length, 3);
-  assert.match(notes[0], /읽은 장 밖 카드 2장/);
-  assert.match(notes[1], /랜딩 1건/);
-  assert.match(notes[2], /카드 1장/);
-  assert.match(J(P.timelineNotes({ omitted: { spans: 3, points: 0 } }, 0))[0], /막대 3개 · 점 0개/);
-  assert.match(J(P.timelineNotes({ omitted: { spans: 0, points: 2, point_cards: 7 } }, 0))[0], /점 2개\(점에 걸린 카드 7쌍\)/);
+  assert.deepEqual(notes, ["읽은 장 밖 카드 2장은 안 그렸다", "거른 카드에 안 걸린 랜딩 1건은 안 그렸다"]);
+  assert.deepEqual(J(P.timelineNotes({ omitted: { spans: 3, points: 0 } }, 0)), ["표시 상한으로 뺌: 막대 3개 - 기간을 좁혀라"]); // 0 인 것은 안 단다
+  assert.deepEqual(J(P.timelineNotes({ omitted: { spans: 1, points: 2, point_cards: 7 } }, 0)),
+    ["표시 상한으로 뺌: 막대 1개 · 점 2개 · 점에 걸린 카드 7쌍 - 기간을 좁혀라"]);
+  assert.deepEqual(J(P.timelineNotes({ omitted: { spans: 0, points: 2 } }, 0)), ["표시 상한으로 뺌: 점 2개 - 기간을 좁혀라"]); // 「막대 0개」를 안 단다
+  assert.deepEqual(J(P.timelineNotes({ omitted: {} }, 0)), []);
+  assert.deepEqual(J(E.timelineNotes({ omitted: { spans: 1, points: 2, outside_read: 1, landings_unmatched: 3 } }, 0)),
+    ["Left out over the display cap: 1 bar · 2 points - narrow the period", "1 card outside the read page is not drawn",
+      "3 landings not tied to a filtered card are not drawn"]);
   assert.deepEqual([P.pointLabel(v.points[0]), P.pointLabel(v.points[1]), P.pointLabel(v.points[2]), P.pointLabel({ kind: "judgment", judgment_kind: "새종류" })],
     ["결정", "랜딩", "댓글", "새종류"]);
   assert.equal(P.endKindText("claim.leave"), "놓음");
@@ -2706,15 +2722,16 @@ test("줄 묶기: 카드 줄(서버 차례 · 일 없는 카드는 셈) · 세�
 test("안 보임 ≠ 없음: 표시 상한 · 쌍 상한으로 뺐거나 막대 · 점 축을 못 읽었으면 줄 없는 카드를 「표시된 활동이 없는 카드」로, 빈 화면은 단정하지 않는다", () => {
   const whole = { cards: [{ id: "c1" }], omitted: { spans: 0, points: 0, point_cards: 0 }, failures: [{ axis: "timeline_sessions" }] };
   assert.equal(P.timelinePartial(whole), false); // 세션 이름 축은 막대 · 점을 가리지 않는다
-  assert.match(J(P.timelineNotes(whole, 1))[0], /^기간 안에 선점 · 판단 · 랜딩이 없는 카드 1장/);
+  assert.deepEqual(J(P.timelineNotes(whole, 1)), []); // 다 그렸으면 일 없는 카드는 줄이 없을 뿐이다 - 해명 줄을 안 단다
   assert.equal(P.timelineEmptyText(whole), "이 기간에 거른 카드의 선점 · 판단 · 랜딩이 없다.");
   for (const part of [{ omitted: { spans: 1 } }, { omitted: { points: 1 } }, { omitted: { point_cards: 1 } },
     { failures: [{ axis: "timeline_spans" }] }, { failures: [{ axis: "timeline_judgments" }] }]) {
     const v = { ...whole, ...part };
     assert.equal(P.timelinePartial(v), true, JSON.stringify(part));
     const notes = J(P.timelineNotes(v, 1));
-    assert.match(notes[notes.length - 1], /^표시된 활동이 없는 카드 1장/, JSON.stringify(part));
-    assert.doesNotMatch(notes.join("\n"), /선점 · 판단 · 랜딩이 없는/);
+    assert.equal(notes[notes.length - 1], "줄 없는 카드 1장 - 활동 미확인", JSON.stringify(part)); // 빼거나 못 읽었으면 없음이 아니라 모름
+    assert.equal(J(P.timelineNotes(v, 2)).pop(), "줄 없는 카드 2장 - 활동 미확인");
+    assert.equal(J(E.timelineNotes(v, 2)).pop(), "2 cards without a row - activity unknown");
     assert.match(P.timelineEmptyText(v), /활동이 없다는 뜻이 아니다/);
   }
   assert.equal(P.timelineEmptyText({ ...whole, cards: [] }), "거르기에 맞는 카드가 없다.");
@@ -2770,6 +2787,23 @@ test("눈금: 토막마다 첫 시각 - 하루 이하는 시:분(날이 바뀌�
   assert.equal(week.reduce((n, k) => n + k.w, 0), 48);
   assert.equal(week[0].text.startsWith(local(start)[0]), true);
   assert.deepEqual(J(P.timeTicks(start, "2026-12-08T00:00:00Z", 50, 4)).map((k) => k.w), [12, 12, 12, 14]);
+  // 7일 이상은 날짜만(자정이 아니어도 시:분을 안 단다), 앞 토막과 같은 날이면 빈 글
+  const odd = "2026-12-01T00:30:00Z", oddEnd = "2026-12-08T00:30:00Z", wide = J(P.timeTicks(odd, oddEnd, 96, 8));
+  const at = (i) => new Date(Date.parse(odd) + 7 * 864e5 * (i * 12) / 96).toISOString();
+  let prev = "";
+  wide.forEach((k, i) => {
+    const day = local(at(i))[0];
+    assert.equal(k.text, day === prev ? "" : day, "토막 " + i);
+    prev = day;
+  });
+  assert.equal(wide.some((k) => k.text.includes(":")), false);
+  assert.equal(new Set(wide.map((k) => k.text).filter(Boolean)).size, wide.filter((k) => k.text).length); // 같은 날짜를 되풀이하지 않는다
+  // 같은 날 두 토막(21시간 간격 - 30일 기간 32 토막이면 약 22.5시간)도 빈 글로 접힌다
+  const month = J(P.timeTicks("2026-12-01T00:00:00Z", "2026-12-31T00:00:00Z", 96, 32));
+  assert.equal(month.some((k) => k.text === ""), true);
+  // 하루 넘고 7일 아래(3일)는 자정이 아니면 월/일 시:분 그대로
+  const three = J(P.timeTicks(odd, "2026-12-04T00:30:00Z", 96, 8));
+  assert.equal(three[0].text, local(odd).join(" "));
 });
 
 // ---- 대시보드(?page=dashboard) ----

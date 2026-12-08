@@ -293,7 +293,7 @@ var boardChecklistFourth = []boardRow{
 // 그린다. 쓰기는 본 개정(rev)을 expected_rev 로 싣는다. 관리자 화면의 잇기는 그 화면 시험(TestAdminProjectsLinkToSubprojects)이 잰다.
 var boardChecklistFifth = []boardRow{
 	{"갈래 목록: 범위 · 열린 수 · 고정 · 가려짐 · 조정 세션", []string{`data-page="subprojects"`, `id="subs"`, `"ui/subprojects.json?project="`, "subRows",
-		"memberRows", "subRowEl", `"서브 프로젝트 ("`, `"멤버 · 프로젝트 몫"`, "coordBox(P.coordAt(v.branches, r.branch.coordinator), 2, r.name"},
+		"memberRows", "subRowEl", `panelEl("서브 프로젝트", rows.length`, `"멤버 · 프로젝트 몫"`, "coordBox(P.coordAt(v.branches, r.branch.coordinator), 2, r.name"},
 		[]string{"project", "rev", "subprojects", "members", "root", "shadowed", "branches", "open", "pinned", "coordinator", "project_share_open",
 			"project_coordinator", "paths", "path", "id", "name"}},
 	{"낡음: 서버 글 · 제안 채우기(보내기는 사람)", []string{"looseDrift", "driftEl", "subFill", `fillBtn(it.fix, "제안")`, `fillBtn(it.alt, "다른 제안")`},
@@ -305,7 +305,7 @@ var boardChecklistFifth = []boardRow{
 	// 내 초안을 보인 채 고르기 전에는 기준 개정(409)으로, 결과 확인의 옛 성공은 초안 판이 그대로일 때만 닫는다.
 	{"더하기 이름 · 범위 초안 기준 · 초안 판", []string{"P.subAddRefusal(t, name)", "P.subDraftOpen(", "{ t: P.subBound(t, d)", "f.t = P.subBound(f.t, d)", "P.subStale(f.t, f.d, v)",
 		"P.subRebase(", `"지금 범위로 다시 채우기"`, "P.subDraftStill(S.subForm.d, ver)", "P.subDraftStill(S.drafts[t.key], ver)", "f.d.ver = ++S.subVer"}, nil},
-	{"개정 이력 · 되돌리기", []string{`"개정 이력 ("`, "historyEl", "historyText", "viaText", "P.revertPlan(v, r)", "P.revertLines(plan)",
+	{"개정 이력 · 되돌리기", []string{`panelEl("개정 이력", P.subHistoryCount(v)`, "P.subHistoryShown(v)", "historyEl", "historyText", "viaText", "P.revertPlan(v, r)", "P.revertLines(plan)",
 		`"이 개정 앞으로 되돌리기"`, "fd project sub ls --history", "P.subDoneText(r.body, t)"},
 		[]string{"history", "history_more", "history_open", "op", "author_login", "author", "via", "session_id", "machine", "reason", "at"}},
 	{"폰 너비(갈래 단추 줄)", []string{"main.subs .wbar > button { flex: 1 1 auto; }"}, nil},
@@ -363,7 +363,7 @@ var boardChecklistSeventh = []boardRow{
 		[]string{"cards", "spans", "points", "sessions", "people", "omitted", "outside_read", "landings_unmatched", "item", "session", "end_kind",
 			"items", "judgment_kind", "act", "line", "author", "found", "label", "machine", "account", "title", "failures"}},
 	{"점 → 카드 상세의 판단 전문(강조 · 내려가기) · 「+n」 목록 · 저장된 타임라인 보기", []string{"openPoint(project, p, row.item)",
-		`openItem(project, id, p.kind === "landing" ? "" : p.key)`, `je.setAttribute("data-jid", j.ID)`, "focusJudgment()", `"이 자리의 점 "`,
+		`openItem(project, id, p.kind === "landing" ? "" : p.key)`, `je.setAttribute("data-jid", j.ID)`, "focusJudgment()", `panelEl("이 자리의 점", pick.points.length`,
 		"S.tlPick = P.repickPoints(S.tlPick, r.body, sent.query)", "S.boardFrom = sent.query", "from: S.boardFrom",
 		"S.tlPick.from === S.boardFrom", "S.recover = null; S.tlPick = null;",
 		`P.screenFailures(v.failures, "timeline")`, `t.kind === "kanban" || t.kind === "timeline" ? t.kind : "table"`},
@@ -1550,6 +1550,45 @@ func TestBoardOpsPlain(t *testing.T) {
 	enScript := scriptOf(t, getBoard(t, WithLang(lang.English)).Body.String())
 	lit := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
 	for _, fn := range []string{"judgmentSlot", "judgmentView", "healthParts", "outsideSessionsLine"} {
+		for _, l := range lit.FindAllString(fnBody(t, enScript, fn), -1) {
+			if lang.HasHangul(l) {
+				t.Errorf("영어 화면의 %s 가 한국어 글 %s 를 짓는다 - 언어 표(jsCatalog)에 리터럴 통째로 더한다", fn, l)
+			}
+		}
+	}
+}
+
+// TestBoardOpsTimelineSubsPlain 은 운영 화면 타임라인 · 갈래(board-rd-12)를 잰다: 그리는 방식의 해명 · 수 줄 · 빈 절 글이 없고, 둘 다 진행 화면과
+// 같은 판(panelEl) 하나를 쓰며, 개정 0 이면 이력 판을 안 그리고(P.subHistoryShown), 새 순수 글은 영어 화면에서 한글이 없다.
+func TestBoardOpsTimelineSubsPlain(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	script := scriptOf(t, doc)
+	for _, gone := range []string{"줄을 짓지 않았다", `" 줄 " + g.rows.length`, "구성원 누구나 고친다", "정의가 없다 - 이 프로젝트의 카드는",
+		`emptyLine("개정이 없다.")`, "ack 는 범위를 안 바꿔 되돌릴 앞 값이 없다.\")", "명부(커밋한 파일)가 정본이다", `h2("갈래 - "`, `h2("서브 프로젝트 ("`,
+		"function subsSummary", `el("strong", "", "이 자리의 점 "`} {
+		if strings.Contains(doc, gone) {
+			t.Errorf("타임라인 · 갈래의 옛 글 · 꼴 %q 이 남았다", gone)
+		}
+	}
+	for fn, want := range map[string][]string{
+		"renderTimeline": {"panelEl(P.TL_ROW_NAMES[S.trows], g.rows.length", "P.timelineNotes(v, g.idle)", "emptyLine(P.timelineEmptyText(v))"},
+		"tlPickEl":       {`panelEl("이 자리의 점", pick.points.length`},
+		"drawSubs": {"P.subsHead(v)", `panelEl("서브 프로젝트", rows.length`, `emptyLine("서브 프로젝트가 없다")`, `panelEl("멤버 · 프로젝트 몫", null`,
+			"if (P.subHistoryShown(v))", `panelEl("개정 이력", P.subHistoryCount(v)`},
+	} {
+		body := fnBody(t, script, fn)
+		for _, w := range want {
+			if !strings.Contains(body, w) {
+				t.Errorf("%s 에 %s 가 없다", fn, w)
+			}
+		}
+	}
+	if strings.Contains(fnBody(t, script, "drawSubs"), "h2(") {
+		t.Error("갈래 화면이 아직 h2 절 머리를 쓴다 - 판(panelEl) 머리로 옮긴다")
+	}
+	enScript := scriptOf(t, getBoard(t, WithLang(lang.English)).Body.String())
+	lit := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+	for _, fn := range []string{"timelineNotes", "subsHead"} {
 		for _, l := range lit.FindAllString(fnBody(t, enScript, fn), -1) {
 			if lang.HasHangul(l) {
 				t.Errorf("영어 화면의 %s 가 한국어 글 %s 를 짓는다 - 언어 표(jsCatalog)에 리터럴 통째로 더한다", fn, l)

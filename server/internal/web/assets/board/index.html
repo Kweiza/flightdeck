@@ -353,7 +353,7 @@ table.cardtable { border-collapse: separate; border-spacing: 0; width: 100%; fon
 .cardtable td.c-column { width: 1%; }
 .cardtable td .chips { margin-top: 0; }
 progress { vertical-align: middle; width: 80px; }
-/* 타임라인(?page=timeline): 기간을 같은 너비 칸(col)으로 나눈 표 - 막대 · 점은 colspan 자리의 글 단추다(테두리만 - 그림 · 인라인 스타일 없음,
+/* 타임라인(?page=timeline): 운영 판(.gpanel) 하나 안의, 기간을 같은 너비 칸(col)으로 나눈 표 - 막대 · 점은 colspan 자리의 글 단추다(테두리만 - 그림 · 인라인 스타일 없음,
    P.timelineLayout). 열린 막대는 오른쪽 · 기간 앞에서 시작한 막대는 왼쪽 테두리가 점선, 결정은 강조 테두리 + 굵게, 사람 동작 · 랜딩은 경고 · 좋음
    테두리. 폰(≤ 640px)은 칸을 반으로 줄이고 줄 이름이 막대 위 한 줄로 접힌다 */
 main.tlv { padding: var(--sp-2) var(--edge-x) var(--sp-10); }
@@ -363,11 +363,12 @@ table.tl col.tl-name { width: 180px; }
 .tl th, .tl td { padding: 1px 0; overflow: hidden; }
 /* 칸이 넘침을 자르므로(overflow: hidden) 초점 고리를 바깥(2px)이 아니라 안쪽에 그려 잘리지 않게 한다 */
 .tl :focus-visible { outline-offset: -2px; }
-.tl thead th { text-align: left; font-weight: 400; color: var(--ink-2); white-space: nowrap; border-left: 1px solid var(--line); padding: 0 0 2px 3px; }
+.tl thead th { text-align: left; font-size: var(--fs-th); font-weight: 600; color: var(--ink-3); white-space: nowrap; border-left: 1px solid var(--line);
+               padding: var(--sp-2) 0 var(--sp-1) var(--sp-1); }
 .tl thead th.tl-name { border-left: 0; }
-.tl th.tl-name { text-align: left; vertical-align: top; padding: 3px var(--sp-2) 3px 0; font-size: var(--fs-th); white-space: normal; overflow-wrap: anywhere;
-                 border-bottom: 1px solid var(--line); }
-.tl th.tl-name .sub { font-weight: 400; }
+.tl th.tl-name { text-align: left; vertical-align: top; padding: var(--sp-2) var(--sp-3) var(--sp-2) 0; font-size: var(--fs-sub); font-weight: 700; color: var(--ink);
+                 white-space: normal; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.tl th.tl-name .sub { font-family: var(--mono); font-size: var(--fs-th); font-weight: 400; color: var(--ink-3); }
 .tl tr.tl-last > td { border-bottom: 1px solid var(--line); padding-bottom: 3px; }
 .tl td.tl-bar, .tl td.tl-pt { padding: 1px; }
 .tl .tlb, .tl .tlp { font-weight: 500; display: block; width: 100%; font-size: var(--fs-dense); line-height: 16px; padding: 0 3px; border-radius: 4px; white-space: nowrap;
@@ -379,21 +380,23 @@ table.tl col.tl-name { width: 180px; }
 .tl .tlp.dec { border-color: var(--amber); color: var(--amber); font-weight: 700; }
 .tl .tlp.human { border-color: var(--amber); color: var(--amber); }
 .tl .tlp.land { border-color: var(--run); color: var(--run); }
-main.tlv .panel .cardline { display: block; width: 100%; }
+main.tlv .gpanel .cardline { display: block; width: 100%; }
+.gpanel > .tlwrap { padding: 0 var(--sp-5) var(--sp-3); }
 .j.focus { border: 1px solid var(--amber); border-radius: 6px; padding: var(--sp-2) var(--sp-2); }
 .group-title.lvl1 { margin-left: var(--sp-3); }
 main.progress { padding: var(--sp-1) var(--edge-x) var(--sp-10); max-width: 1100px; }
 main.progress[hidden] { display: none; }
 main.progress input[type="search"] { width: 100%; max-width: 420px; box-sizing: border-box; }
-/* 운영 화면(진행 · 결정 기록)의 판: 내 차례 아래 판(.gpanel)과 같은 머리(이름 · 수), 줄은 판 안의 평평한 행(선 하나로 가른다) */
-main.progress > .gpanel, main.decisions > .gpanel { margin-top: var(--sp-4); }
+/* 운영 화면(진행 · 결정 기록 · 타임라인 · 갈래)의 판: 내 차례 아래 판(.gpanel)과 같은 머리(이름 · 수), 줄은 판 안의 평평한 행(선 하나로 가른다) */
+main.progress > .gpanel, main.decisions > .gpanel, main.tlv > .gpanel, main.subs > .gpanel { margin-top: var(--sp-4); }
+.gpanel > .confirm { margin: var(--sp-2) var(--sp-5) var(--sp-3); }
 .gpanel .prow { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; margin: 0; padding: var(--sp-3) var(--sp-5); }
 .gpanel .prow:last-child { border-bottom: 0; }
 .gpanel > .empty, .gpanel > .note, .gpanel > .pbar, #dlist > .empty { padding: var(--sp-3) var(--sp-5); margin: 0; }
 .gpanel > .group-title { padding: var(--sp-3) var(--sp-5) 0; margin: 0; }
 .gpanel .prow .slot { height: 26px; min-width: 64px; font-size: var(--fs-th); }
 .gpanel .prow details > summary { cursor: pointer; color: var(--ink-2); font-size: var(--fs-sub); margin-top: var(--sp-1); }
-main.progress .note { font-size: var(--fs-sub); color: var(--ink-2); overflow-wrap: anywhere; }
+main.progress .note, main.subs .note, main.tlv .note { font-size: var(--fs-sub); color: var(--ink-2); overflow-wrap: anywhere; }
 .ophealth { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); padding: var(--sp-3) 0 0; font-size: var(--fs-sub); color: var(--ink-2); }
 .prow { border: 1px solid var(--line); border-radius: 8px; background: var(--raise); padding: var(--sp-2) var(--sp-3); margin: var(--sp-2) 0; }
 .prow .line { display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); align-items: baseline; font-size: var(--fs-sub); }
@@ -425,10 +428,9 @@ main.decisions[hidden] { display: none; }
                  min-width: 320px; font-size: var(--fs-sub); color: var(--ink-2); }
 #dfilter-panel > label { display: contents; }
 #dfilter-panel > button { grid-column: 1 / -1; }
-/* 갈래 관리 화면(?page=subprojects) - 줄은 진행 화면의 .prow, 편집 칸은 .confirm. 범위 · 경로는 줄바꿈한다 */
+/* 갈래 관리 화면(?page=subprojects) - 판은 진행 화면과 같은 .gpanel(줄은 판 안의 .prow), 편집 칸은 .confirm. 범위 · 경로는 줄바꿈한다 */
 main.subs { padding: var(--sp-1) var(--edge-x) var(--sp-10); max-width: 1100px; }
 main.subs[hidden] { display: none; }
-main.subs h2 { font-size: var(--fs-th); margin: var(--sp-5) 0 var(--sp-2); border-bottom: 1px solid var(--line); padding-bottom: 3px; }
 main.subs .scope { font-size: var(--fs-sub); overflow-wrap: anywhere; }
 main.subs .confirm input[type="text"] { flex: 1 1 200px; min-width: 0; }
 main.subs .confirm textarea { flex: 1 1 100%; }
@@ -539,7 +541,9 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   .tile { padding: var(--sp-2); gap: var(--sp-2); }
   .chart details { overflow-x: auto; }
   table.tl { min-width: 0; }
-  .tl tr.tl-label > th.tl-name { border-bottom: 0; padding-top: var(--sp-2); }
+  /* 폰의 표는 판 옆 여백 없이 판 폭을 다 쓴다(점 칩 한 칸이 글 둘을 담게) - 줄 이름만 판 글 자리에서 들여 쓴다 */
+  .gpanel > .tlwrap { padding: 0 0 var(--sp-2); }
+  .tl tr.tl-label > th.tl-name { border-bottom: 0; padding: var(--sp-2) var(--sp-3) 0 var(--sp-5); }
 }
 </style>
 </head>
@@ -2333,11 +2337,16 @@ var FDPure = (function () {
     return (v.members || []).map(function (m) { return { id: m.id, path: m.path, branch: branchOf(v, "member", m.id) }; });
   }
   function looseDrift(v) { return driftOf(v, function (it) { return !it.subproject; }); }
-  // subsSummary 는 머리 한 줄이다(개정 · 정의 · 멤버 수).
-  function subsSummary(v) {
-    return "개정 " + v.rev + " · 서브 프로젝트 " + (v.subprojects || []).length + " · 멤버 " + (v.members || []).length +
-      (v.root ? " · 워크스페이스 루트 " + v.root : "");
+  // subsHead 는 갈래 화면 머리 한 줄의 조각이다: 개정(0 이면 - 고친 적이 없으면 - 안 단다) · 워크스페이스 루트(있을 때). 서브 프로젝트 · 멤버 수는
+  // 판 머리의 수라 여기서 되풀이하지 않는다. 비면 머리 줄을 안 그린다.
+  function subsHead(v) {
+    return [v.rev ? nOf("개정 N", v.rev) : "", v.root ? nOf("워크스페이스 루트 N", v.root) : ""].filter(Boolean);
   }
+  // subHistoryShown 은 개정 이력 판을 그릴지다: 개정이 있거나(더 있음 포함) 이력 사슬이 어긋났을 때만 - 개정 0 이면 판째 안 그린다. 이력은
+  // 서버가 늘 목록으로 싣는다(빈 목록 = 개정 없음, 못 읽으면 한 장째 실패).
+  function subHistoryShown(v) { return !!((v.history || []).length || v.history_more || v.history_open); }
+  // subHistoryCount 는 개정 이력 판 머리의 수다(더 오래된 개정이 잘렸으면 「50+」).
+  function subHistoryCount(v) { return (v.history || []).length + (v.history_more ? "+" : ""); }
   // scopeText 는 범위 하나의 글이다: null 이면 그 이름이 없었다 · 없어졌다(지운 정의), 빈 목록은 빈 범위다.
   function scopeText(p) { return p === null || p === undefined ? "(없음)" : p.length ? p.join(", ") : "(빈 범위)"; }
   // viaText 는 개정을 어디서 썼나다: 웹 화면 · CLI · 세션(id) · 그 기기.
@@ -3100,7 +3109,9 @@ var FDPure = (function () {
     });
   }
   // timeTicks 는 기간의 눈금이다: n 토막(칸 slots/n 개씩 - 끝 토막이 나머지를 갖는다)마다 그 토막 첫 시각의 글. 하루 이하 기간은 「시:분」(첫 토막과
-  // 날이 바뀐 토막은 「월/일 시:분」), 더 긴 기간은 「월/일」(자정이 아니면 「월/일 시:분」). 브라우저 시간대다(화면의 다른 시각 글과 같다).
+  // 날이 바뀐 토막은 「월/일 시:분」), TL_DATE_ONLY(7일) 이상은 날짜만 - 「월/일」, 앞 토막과 같은 날이면 빈 글(같은 날짜를 되풀이하지 않는다),
+  // 그 사이는 「월/일」(자정이 아니면 「월/일 시:분」). 브라우저 시간대다(화면의 다른 시각 글과 같다).
+  var TL_DATE_ONLY = 7 * 24 * HOUR_MS;
   function timeTicks(start, end, slots, n) {
     var s = Date.parse(start), len = Date.parse(end) - s, w = Math.floor(slots / n), out = [], prev = "", i, at, day, hm;
     var p2 = function (x) { return (x < 10 ? "0" : "") + x; };
@@ -3109,7 +3120,8 @@ var FDPure = (function () {
       day = (at.getMonth() + 1) + "/" + at.getDate();
       hm = p2(at.getHours()) + ":" + p2(at.getMinutes());
       out.push({ s: i * w, w: i === n - 1 ? slots - i * w : w,
-        text: len <= 24 * HOUR_MS ? (day !== prev ? day + " " + hm : hm) : (at.getHours() || at.getMinutes() ? day + " " + hm : day) });
+        text: len <= 24 * HOUR_MS ? (day !== prev ? day + " " + hm : hm) : len >= TL_DATE_ONLY ? (day !== prev ? day : "") :
+          (at.getHours() || at.getMinutes() ? day + " " + hm : day) });
       prev = day;
     }
     return out;
@@ -3121,16 +3133,20 @@ var FDPure = (function () {
     var o = (v && v.omitted) || {};
     return !!(o.spans || o.points || o.point_cards) || ((v && v.failures) || []).some(function (f) { return TL_AXES.indexOf(f.axis) >= 0; });
   }
-  // timelineNotes 는 타임라인 응답 v 의 「안 그린 것」 줄이다(안 보임 ≠ 없음): 표시 상한 · 쌍 상한으로 뺀 앞쪽 막대 · 점(빠진 카드 쌍), 읽은 장 밖
-  // 카드, 거른 카드에 안 걸린 랜딩, 줄을 짓지 않은 카드(idle - 카드 줄만, 다 그렸을 때만 「활동 없음」이라 말한다).
+  // timelineNotes 는 타임라인 응답 v 의 「안 그린 것」 줄이다(안 보임 ≠ 없음): 표시 상한으로 뺀 앞쪽 막대 · 점(빠진 카드 쌍), 읽은 장 밖 카드, 거른
+  // 카드에 안 걸린 랜딩, 그리고 다 못 그렸을 때만(timelinePartial) 줄 없는 카드 - 활동 미확인. 다 그렸으면 줄 없는 카드는 기간 안에 일이 없던
+  // 카드라 말하지 않는다(그리는 방식의 해명). 수가 든 글은 틀 리터럴(N - 하나 · 여럿이 따로다)의 N 을 바꿔 짓는다(nOf - 영어 화면이 통째로 옮긴다).
   function timelineNotes(v, idle) {
-    var o = (v && v.omitted) || {}, out = [];
-    if (o.spans || o.points) out.push("앞쪽 막대 " + (o.spans || 0) + "개 · 점 " + (o.points || 0) + "개" + (o.point_cards ? "(점에 걸린 카드 " +
-      o.point_cards + "쌍)" : "") + "는 표시 상한으로 뺐다 - 기간을 좁혀라.");
-    if (o.outside_read) out.push("읽은 장 밖 카드 " + o.outside_read + "장(끝남 500장 밖 · 옮김 · 읽은 뒤 생김)의 구간은 그리지 않았다.");
-    if (o.landings_unmatched) out.push("그 시각 그 세션이 거른 카드를 쥐지 않은 랜딩 " + o.landings_unmatched + "건은 그리지 않았다.");
-    if (idle) out.push(timelinePartial(v) ? "표시된 활동이 없는 카드 " + idle + "장은 줄을 짓지 않았다(빼거나 못 읽은 일이 있다 - 활동이 없다는 뜻이 아니다)." :
-      "기간 안에 선점 · 판단 · 랜딩이 없는 카드 " + idle + "장은 줄을 짓지 않았다.");
+    var o = (v && v.omitted) || {}, out = [], cut = [];
+    if (o.spans) cut.push(nOf(o.spans === 1 ? "막대 1개" : "막대 N개", o.spans));
+    if (o.points) cut.push(nOf(o.points === 1 ? "점 1개" : "점 N개", o.points));
+    if (o.point_cards) cut.push(nOf(o.point_cards === 1 ? "점에 걸린 카드 1쌍" : "점에 걸린 카드 N쌍", o.point_cards));
+    if (cut.length) out.push(nOf("표시 상한으로 뺌: N - 기간을 좁혀라", cut.join(" · ")));
+    if (o.outside_read) out.push(nOf(o.outside_read === 1 ? "읽은 장 밖 카드 1장은 안 그렸다" : "읽은 장 밖 카드 N장은 안 그렸다", o.outside_read));
+    if (o.landings_unmatched) {
+      out.push(nOf(o.landings_unmatched === 1 ? "거른 카드에 안 걸린 랜딩 1건은 안 그렸다" : "거른 카드에 안 걸린 랜딩 N건은 안 그렸다", o.landings_unmatched));
+    }
+    if (idle && timelinePartial(v)) out.push(nOf(idle === 1 ? "줄 없는 카드 1장 - 활동 미확인" : "줄 없는 카드 N장 - 활동 미확인", idle));
     return out;
   }
   // timelineEmptyText 는 그릴 줄이 없는 타임라인 응답 v 의 빈 줄 글이다: 거른 카드가 없다 · 다 그렸는데 없다 · 빼거나 못 읽어서 안 보인다(단정 안 함).
@@ -3448,7 +3464,8 @@ var FDPure = (function () {
            opsShown: opsShown, healthParts: healthParts, outsideSessionsLine: outsideSessionsLine, decisionURL: decisionURL,
            decisionPager: decisionPager, DECISION_CAPPED: DECISION_CAPPED, decisionPageText: decisionPageText, authorChoices: authorChoices,
            decisionCount: decisionCount, scopeLines: scopeLines, subTarget: subTarget, subBody: subBody, subFormStale: subFormStale,
-           subFill: subFill, subRows: subRows, memberRows: memberRows, looseDrift: looseDrift, subsSummary: subsSummary, scopeText: scopeText,
+           subFill: subFill, subRows: subRows, memberRows: memberRows, looseDrift: looseDrift, subsHead: subsHead, subHistoryShown: subHistoryShown,
+           subHistoryCount: subHistoryCount, scopeText: scopeText,
            viaText: viaText, historyText: historyText, revertPlan: revertPlan, revertLines: revertLines, subDoneText: subDoneText,
            subAddRefusal: subAddRefusal, subScopeNow: subScopeNow, subDraftOpen: subDraftOpen, subBound: subBound, subRebase: subRebase,
            subStale: subStale, subDraftStill: subDraftStill, cardsPage: cardsPage, boardPath: boardPath,
@@ -4252,12 +4269,10 @@ var FDPure = (function () {
     if (!v) return;
     var g = P.timelineRows(v, S.trows), slots = P.TL_SLOTS[tlNarrow()];
     paintCardsHead(v, box, P.screenFailures(v.failures, "timeline"));
-    add(box, el("div", "sub", "카드 " + v.cards.length + "장 · 막대 " + v.spans.length + " · 점 " + v.points.length + " · " + P.TL_ROW_NAMES[S.trows] +
-      " 줄 " + g.rows.length));
-    P.timelineNotes(v, g.idle).forEach(function (t) { add(box, el("div", "hint", t)); });
     if (S.tlPick && S.tlPick.from === S.boardFrom) add(box, tlPickEl(S.tlPick)); // 지금 그린 답에서 편 목록만(새 답은 P.repickPoints 가 맞춘다)
-    if (!g.rows.length) { add(box, emptyLine(P.timelineEmptyText(v))); return; }
-    add(box, el("div", "tlwrap", tlTableEl(P.timelineLayout(g.rows, v.start, v.end, slots), v, slots)));
+    // 판 하나(panelEl - 머리는 줄 묶기 이름 · 줄 수): 안 그린 것 줄(P.timelineNotes) 다음 표, 줄이 없으면 빈 줄 글
+    add(box, panelEl(P.TL_ROW_NAMES[S.trows], g.rows.length, P.timelineNotes(v, g.idle).map(function (t) { return el("div", "note", t); }).concat(
+      g.rows.length ? el("div", "tlwrap", tlTableEl(P.timelineLayout(g.rows, v.start, v.end, slots), v, slots)) : emptyLine(P.timelineEmptyText(v)))));
   }
   // tlTableEl 은 칸 자리(P.timelineLayout)를 표로 짓는다: 머리 줄은 눈금(P.timeTicks), 줄마다 막대 줄들 · 점 줄들(칸은 colspan). 넓은 화면은 줄
   // 이름이 왼쪽 칸(rowspan), 폰은 막대 위 한 줄이다. 누름은 그린 때의 프로젝트에 묶는다(프로젝트를 바꾼 뒤 남은 칸은 열지 않는다 - P.openFor).
@@ -4323,9 +4338,9 @@ var FDPure = (function () {
   }
   // tlPickEl 은 「+n」으로 묶인 점 목록이다(한 줄 = 점 하나 - 누르면 openPoint).
   function tlPickEl(pick) {
-    return el("div", "panel", [el("strong", "", "이 자리의 점 " + pick.points.length + "개"),
-      el("div", "", pick.points.map(function (p) { return btn("cardline", tlPointText(p), function () { openPoint(pick.project, p, pick.item); }); })),
-      el("div", "wbar", btn("", "닫기", function () { S.tlPick = null; renderTimeline(); }))]);
+    return panelEl("이 자리의 점", pick.points.length, pick.points.map(function (p) {
+      return el("div", "prow", btn("cardline", tlPointText(p), function () { openPoint(pick.project, p, pick.item); }));
+    }).concat(el("div", "pbar", btn("", "닫기", function () { S.tlPick = null; renderTimeline(); }))));
   }
   // paintTimeBar 는 타임라인 칸(줄 · 기간 · 확대 · 축소 · 이전 · 다음 · 지금)을 상태에 맞추고 그린 답 v 의 기간 글을 쓴다(v 가 없으면 비운다).
   function paintTimeBar(v) {
@@ -4564,7 +4579,6 @@ var FDPure = (function () {
   }
 
   // ---- 진행 화면(ui/progress.json · ui/judgments.json) - 묶음 · 판정은 서버가 정해 싣고 여기서는 그린다 ----
-  function h2(text) { return el("h2", "", text); }
   function ageOf(at, now, none) { return at ? P.ago(at, now) : none; }
   function sessName(f) { return f.label ? f.label + " · " + f.id : f.id; }
   function stateChip(f) {
@@ -4931,43 +4945,36 @@ var FDPure = (function () {
     drawSubs();
     focusBack(mark);
   }
+  // drawSubs 는 갈래 화면이다 - 진행 화면과 같은 출발표 판(panelEl). 머리 한 줄(P.subsHead - 개정 · 루트)과 낡음 한 줄 · 서버 알림, 그 아래 판
+  // 「서브 프로젝트」(더하기 · 확인 단추와 그 칸, 이름 없는 낡음, 줄 - 없으면 한 줄), 「멤버 · 프로젝트 몫」(있을 때), 「개정 이력」(P.subHistoryShown).
   function drawSubs() {
     var v = S.subs, box = clear($("subs"));
     if (!S.project) { add(box, S.missing ? el("div", "empty bad-text", missingText(S.missing)) : emptyLine("읽는 중...")); return; }
     if (!v) { add(box, emptyLine("읽는 중...")); return; }
-    var now = v.at, b = v.branches, rows = P.subRows(v), h = v.health, members = P.memberRows(v), loose = P.looseDrift(v);
-    add(box, [h2("갈래 - " + v.project), el("div", "sub", P.subsSummary(v))]);
+    var now = v.at, b = v.branches, rows = P.subRows(v), h = v.health, members = P.memberRows(v), loose = P.looseDrift(v), head = P.subsHead(v);
+    if (head.length) add(box, el("div", "ophealth", head.map(function (t) { return el("span", "", t); })));
     if (h) add(box, el("div", h.warn > 0 || h.unknown > 0 ? "bad-text" : "note", h.line));
     ((b && b.notes) || []).forEach(function (n) { add(box, el("div", "bad-text", n)); });
     var addT = P.subTarget("add", v), ackT = P.subTarget("ack", v);
-    add(box, el("div", "wbar", [wbtn("서브 프로젝트 더하기", function () { openSub(addT); }),
-      rows.length ? wbtn("확인(ack)", function () { openSub(ackT); }) : null,
-      el("span", "hint", "구성원 누구나 고친다 - 개정마다 누가 · 어디서 · 사유가 남고 되돌릴 수 있다.")]));
-    add(box, [subFormAt(addT), subFormAt(ackT)]);
-    if (loose.length) add(box, el("div", "prow", loose.map(function (d) { return driftEl(v, d); })));
-
-    add(box, h2("서브 프로젝트 (" + rows.length + ")"));
-    if (!rows.length) add(box, emptyLine("정의가 없다 - 이 프로젝트의 카드는 모두 프로젝트 몫이다."));
-    rows.forEach(function (r) { add(box, subRowEl(v, r, now)); });
+    add(box, panelEl("서브 프로젝트", rows.length, [el("div", "pbar wbar", [wbtn("서브 프로젝트 더하기", function () { openSub(addT); }),
+      rows.length ? wbtn("확인(ack)", function () { openSub(ackT); }) : null]), subFormAt(addT), subFormAt(ackT),
+      loose.length ? el("div", "prow", loose.map(function (d) { return driftEl(v, d); })) : null,
+      rows.length ? null : emptyLine("서브 프로젝트가 없다")].concat(rows.map(function (r) { return subRowEl(v, r, now); }))));
 
     if (members.length || (b && b.branches.length)) {
-      add(box, h2("멤버 · 프로젝트 몫"));
-      members.forEach(function (m) {
-        add(box, el("div", "prow", [el("div", "line", [el("span", "who mono", "멤버 " + m.id), el("span", "scope mono", m.path),
-          m.branch ? chip("열린 " + m.branch.open) : null]), el("div", "note", "명부(커밋한 파일)가 정본이다 - 여기서 못 고친다."),
-          m.branch ? coordBox(P.coordAt(b, m.branch.coordinator), 3, "", v.project, now, "멤버 " + m.id + " 조정 세션 줄", true) : null]));
-      });
-      if (b && b.branches.length) {
-        add(box, el("div", "prow", [el("div", "line", [el("span", "who", "프로젝트 몫"), chip("열린 " + b.project_share_open)]),
-          coordBox(P.coordAt(b, b.project_coordinator), 3, "", v.project, now, "프로젝트 몫 조정 세션 줄", true)]));
-      }
+      add(box, panelEl("멤버 · 프로젝트 몫", null, members.map(function (m) {
+        return el("div", "prow", [el("div", "line", [el("span", "who mono", "멤버 " + m.id), el("span", "scope mono", m.path),
+          m.branch ? chip("열린 " + m.branch.open) : null, el("span", "note", "명부에서 고친다")]),
+          m.branch ? coordBox(P.coordAt(b, m.branch.coordinator), 3, "", v.project, now, "멤버 " + m.id + " 조정 세션 줄", true) : null]);
+      }).concat(b && b.branches.length ? [el("div", "prow", [el("div", "line", [el("span", "who", "프로젝트 몫"), chip("열린 " + b.project_share_open)]),
+        coordBox(P.coordAt(b, b.project_coordinator), 3, "", v.project, now, "프로젝트 몫 조정 세션 줄", true)])] : [])));
     }
 
-    add(box, h2("개정 이력 (" + v.history.length + (v.history_more ? "+" : "") + ")"));
-    if (v.history_open) add(box, el("div", "bad-text", "이력 사슬이 지금 정의와 안 맞는다: " + v.history_open));
-    if (!v.history.length) add(box, emptyLine("개정이 없다."));
-    v.history.forEach(function (r) { add(box, historyEl(v, r)); });
-    if (v.history_more) add(box, el("div", "hint", "더 오래된 개정은 fd project sub ls --history 로 본다."));
+    if (P.subHistoryShown(v)) {
+      add(box, panelEl("개정 이력", P.subHistoryCount(v), [v.history_open ? el("div", "note bad-text", "이력 사슬이 지금 정의와 안 맞는다: " + v.history_open) : null]
+        .concat(v.history.map(function (r) { return historyEl(v, r); }),
+          v.history_more ? [el("div", "note", "더 오래된 개정은 fd project sub ls --history 로 본다.")] : [])));
+    }
     renderFailures(v.failures, box);
   }
   // subRowEl 은 서브 프로젝트 한 줄이다: 이름 · 열린 · 고정 칩 · 가려짐 · 범위 · 조정 세션 줄(칸반 갈래 머리와 같은 coordBox) · 그 이름의 낡음 ·
@@ -5003,7 +5010,7 @@ var FDPure = (function () {
       el("div", "line", [el("span", "", "누가 " + (r.author_login || r.author || P.UNKNOWN)), el("span", "note", "어디서 " + P.viaText(r))]),
       el("div", "note", "사유: " + r.reason)]);
     var plan = P.revertPlan(v, r), tgt = P.subTarget("revert", v, r.name, r.rev);
-    if (plan === null) return add(row, el("div", "hint", "ack 는 범위를 안 바꿔 되돌릴 앞 값이 없다."));
+    if (plan === null) return row; // ack 는 범위를 안 바꿔 되돌릴 앞 값이 없다 - 단추가 없다
     return add(row, [el("div", "wbar", wbtn("이 개정 앞으로 되돌리기", function () { openSub(tgt, { label: P.revertLines(plan) }); })),
       subFormAt(tgt)]);
   }
