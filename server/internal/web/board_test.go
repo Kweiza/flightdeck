@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -206,12 +207,12 @@ type boardRow struct {
 
 // boardChecklist 는 점검표의 1차(읽기) 몫이다.
 var boardChecklist = []boardRow{
-	{"열 넷 · 열 수 · 사람 차례 안 묶음", []string{`data-col="waiting"`, `data-col="owner"`, `data-col="running"`, `data-col="done"`,
-		"할 일 (담당자 차례)", "돌아간 것 (조정자 차례)"}, []string{"cards", "counts", "column", "owner_state"}},
-	{"카드: 제목 · 요약 · id · 꼬리표 칩 · 때 · 선점됨 · 버림", []string{`chip("선점됨")`, `chip("버림"`},
-		[]string{"title", "summary", "id", "labels", "status_labels", "created_at", "closed_at", "claimed", "state"}},
-	{"규약 줄 사람: · 선택:", []string{`"사람: "`, `"선택 "`}, []string{"owner", "choices"}},
-	{"결정 카드: 질문 첫 줄 · 추천 칩", []string{`"추천: "`}, []string{"decision", "recommended"}},
+	{"열 넷 · 열 수 · 사람 차례 안 묶음(할 일 · 접힌 받아 감)", []string{`data-col="waiting"`, `data-col="owner"`, `data-col="running"`, `data-col="done"`,
+		`el("div", "group-title", "할 일")`, `"Claude 가 받아 감 "`}, []string{"cards", "counts", "column", "owner_state"}},
+	{"카드: 상태 칸 · 때 · 제목 · 다음 행동 · 작업 줄 · 다시 볼 날 칩 · 버림", []string{"P.cardView(", "P.workLine(", `chip("버림"`, "labelChip(l)"},
+		[]string{"title", "summary", "id", "labels", "status_labels", "created_at", "closed_at", "back_at", "turn_at", "state"}},
+	{"규약 줄 사람: · 선택:(다음 행동)", []string{"ownerFirst(c.owner)", `nOf("N개 보기 중 하나", c.choices.length)`, "nextAction(c)"}, []string{"owner", "choices"}},
+	{"결정 카드: 추천(다음 행동)", []string{`"추천 "`}, []string{"decision", "recommended"}},
 	{"결정 묶음 보기", []string{`"의견 갈림"`, `"고름: "`, `"배경"`},
 		[]string{"question", "background", "options", "recommendation", "judges", "split", "chosen", "who", "pick", "choice"}},
 	{"끝남 30장씩 더 보기 · 끝남 전체 수", []string{`id="more-done"`, `"&done="`}, []string{"counts"}},
@@ -319,7 +320,7 @@ var boardChecklistSixth = []boardRow{
 	{"부모 진행 막대 · 선행 칩 · 마지막 판단 한 줄(모름 ≠ 없음)", []string{`el("progress")`, "P.progressOf(c.state, c.family.children)", "P.afterChips(c, x)",
 		"P.familyChips(c)", `"마지막 판단"`, `"막히는 것 "`, "P.tableCtx(v)"},
 		[]string{"family", "children", "after", "blocks", "items", "total", "hidden", "out_of_scope", "missing", "last_judgment", "line", "kind", "at", "failures"}},
-	{"행 → 카드 상세 · 폰 너비 카드 목록", []string{"openItem(c.project, c.id)", `"(max-width: 640px)"`, "narrowEl(rows, v.at)", "cardEl(r.card, now)",
+	{"행 → 카드 상세 · 폰 너비 카드 목록", []string{"openItem(c.project, c.id)", `"(max-width: 640px)"`, "narrowEl(rows, cardCtx(v))", "cardEl(r.card, cx)",
 		`S.page === "kanban" && !S.mine`}, []string{"project", "id"}},
 	{"보기 탭 줄: 첫 탭 내 차례 · 바뀜 · 되돌리기 · 저장(공용 · 나만) · 이름 · 지우기", []string{`id="tabs"`, `id="mine"`, `id="tab-panel"`,
 		`"ui/views.json?project="`, `"ui/views"`, "P.currentTab(S, vs)", "P.tabAddress(t, S.project)", "P.viewSpecOf(S, S.filterSingle)", `"바뀜"`,
@@ -509,7 +510,10 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 		"renderTabs":      {"\n    paintViewName(cur);\n"},
 		"renderFilterBar": {`$("filter-n").textContent = n ? " " + n : "";`},
 		"renderBoard": {"\n    if (S.mine) paintMine(v);\n", "\n    paintStrip(v);\n", "\n    stripGo();", "var mark = focusMark();", "\n    focusBack(mark);\n    stripGo();",
-			`if (S.mine) $("mine-view").appendChild(sentEl); else $("branchbar").parentNode.insertBefore(sentEl, $("branchbar"));`},
+			`if (S.mine) $("mine-view").appendChild(sentEl); else $("branchbar").parentNode.insertBefore(sentEl, $("branchbar"));`,
+			// 폰 열 탭(.on - P.colOn) · 데스크톱 띠로 고른 열(.picked) · 사람 차례 열의 받아 감 접힘(board-rd-08)
+			"on = P.colOn(S)", `sec.classList.toggle("on", col === on);`, `sec.classList.toggle("picked", col === S.stripCol);`,
+			"if (g.back.length) add(box, backFold(g.back, cx, names));", "cx = cardCtx(v)"},
 		"clearBoard": {"\n    paintStrip(null);\n", `$("mine-view").hidden = true;`},
 		"init":       {"\n    wireMenus();\n", `stripPick(b.getAttribute("data-strip"));`, "setInterval(tickWaits, 60000);"},
 		// 띠 누름 한 규칙(P.stripTarget): 고정 탭을 연 뒤(adoptAddress 가 옛 열을 비운다) 눌린 열 · 갈 자리를 둔다 - 순서는 아래 따로 잰다.
@@ -520,13 +524,17 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 		"paintStrip":   {"var view = P.stripView(v, S);", `b.querySelector("b").textContent = x.b;`, `b.classList.toggle("zero", x.zero);`, `if (x.pressed !== null) b.setAttribute("aria-pressed", String(x.pressed));`},
 		"paintMine":    {"rowEl(c, now, turnUnk)", "\n    paintGlance(v);", `failed(v, "turn_at")`, "P.liveNow(v.at, S.boardRecv, Date.now())", `note.hidden = !!(v.viewer && v.viewer.account);`, `$("mine-table").hidden = !rows.length;`},
 		"tickWaits":    {"P.liveNow(v.at, S.boardRecv, Date.now())", `fillWait(w, P.waitCell(w.getAttribute("data-at"), now, unk));`},
-		"rowEl": {"P.rowView(c, now, turnUnk, location.href)", "fillWait(wait, r.wait);", "slotEl(r.slot)", `a.em ? el("em", "", a.em) : null`, "r.links.map(qaEl).concat([open])",
+		"rowEl": {"P.rowView(c, now, turnUnk, location.href)", "fillWait(wait, r.wait);", "slotEl(r.slot)", "actEls(a, true)", "r.links.map(qaEl).concat([open])",
 			`open.setAttribute("aria-label", r.open);`, `row.addEventListener("click", function (e) { if (!e.target.closest("a")) openItem(project, c.id); });`},
 		"paintGlance": {"var p = P.glancePanels(v), project = v.project;", `paintPanel($("glance-run"), p.run, project);`, `paintPanel($("glance-stop"), p.stop, project);`},
 		"paintPanel":  {`sec.querySelector("h3 .n").textContent = panel.head;`, "panel.rows.map(function (r) { return miniEl(r, project); })", "sec.hidden = !panel.rows.length;"},
 		"miniEl":      {"function () { openItem(project, r.id); }", `b.setAttribute("data-id", r.id);`, "if (project !== S.project) return;", "openAddress(P.blockedAddress(project));", "stripPick(r.go);"},
-		"cardEl":      {`"사람: " + P.ownerFirst(c.owner)`},
-		"drawDetail":  {`add(head, el("div", "dslot", slotEl(P.slotOf(c))));`},
+		"actEls":      {`a.em ? el("em", "", a.em) : null`, "rich ? inlineEls(P.mdInline(a.t)) : [a.t]"},
+		// 전체 칸반 카드(board-rd-08): 그림은 P.cardView 하나, 다음 행동은 행과 같은 actEls(카드는 단추라 링크 없이), 끝남은 버림만, 끌기는 데스크톱만.
+		"cardEl": {"var v = P.cardView(c, cx.now, cx.unk, cx.viewer, cx.sent);", "slotEl(v.slot), whenEl(v.when)", "actEls(v.act, false)", `chip("버림", "bad")`,
+			"structChips(c)", "v.chips.map(function (x) { return chip(x.t, x.cls); })", "!phoneWide()", "P.quickLinks(c, location.href)"},
+		"backFold":   {"fold.open = S.backOpen;", `fold.addEventListener("toggle", function () { S.backOpen = fold.open; });`},
+		"drawDetail": {`add(head, el("div", "dslot", slotEl(P.slotOf(c))));`},
 	}
 	for fn, marks := range want {
 		body := fnBody(t, script, fn)
@@ -1321,6 +1329,80 @@ func TestBoardMineViewEnglish(t *testing.T) {
 		`nOf("+N more", owner.length - 1)`, `nOf("+N more", more)`, `blocked: "Blocked: unknown - could not read (see the failure line above)"`} {
 		if !strings.Contains(script, want) {
 			t.Errorf("영어 화면 스크립트에 %s 가 없다", want)
+		}
+	}
+}
+
+// TestBoardAllColumnsCards 는 전체 칸반 카드 · 폰 열 탭이다(board-rd-08): 카드에서 지운 것(작성 · 담당 줄, 작업자 넷 칸 줄, 차례 · 선택 수 · 첨부 수 ·
+// 선점됨 칩, 원시 꼬리표, id · 시각)이 돌아오지 않고, 사람 차례 열의 옛 소제목이 없으며, 폰(≤ 900px)은 열을 가로로 흘리지 않고 띠로 고른 한 열만
+// 보인다(사람 차례 띠는 폰에서만). 영어 화면에서 새 순수 함수 · 카드 그리기의 리터럴에 한글이 없다.
+func TestBoardAllColumnsCards(t *testing.T) {
+	doc := getBoard(t).Body.String()
+	script := scriptOf(t, doc)
+	for _, gone := range []string{"function peopleRow", "function workerRow", "function turnText", "할 일 (담당자 차례)", "돌아간 것 (조정자 차례)",
+		"작업자를 띄운 세션:", "owner-line"} {
+		if strings.Contains(doc, gone) {
+			t.Errorf("전체 칸반의 옛 꼴 %q 이 남았다", gone)
+		}
+	}
+	card := fnBody(t, script, "cardEl")
+	for _, gone := range []string{`"선점됨"`, `"선택 "`, `"추천: "`, `"그림 "`, `"영상 "`, `"파일 "`, "c.labels", `"meta"`, "fmtAt(", "c.summary", "P.turnText("} {
+		if strings.Contains(card, gone) {
+			t.Errorf("칸반 카드가 %s 를 다시 그린다 - 그림은 P.cardView 하나다", gone)
+		}
+	}
+	if !strings.Contains(doc, `.strip button[data-strip="owner"] { display: none; }`) {
+		t.Error("사람 차례 띠가 데스크톱에서도 보인다 - 데스크톱은 열 넷이 다 보인다")
+	}
+	i := strings.Index(doc, "@media (max-width: 900px) {\n")
+	if i < 0 {
+		t.Fatal("폰 칸반 규칙(900px)이 없다")
+	}
+	phone := doc[i : i+strings.Index(doc[i:], "\n}\n")]
+	for _, want := range []string{"main.board > section.col:not(.on) { display: none; }", `.strip button[data-strip="owner"] { display: flex; }`} {
+		if !strings.Contains(phone, want) {
+			t.Errorf("폰 칸반 규칙에 %s 가 없다 - 띠가 열 탭이어야 한다(한 번에 한 열)", want)
+		}
+	}
+	if strings.Contains(phone, "scroll-snap") {
+		t.Error("폰 칸반이 열을 가로로 흘린다(scroll-snap) - 띠가 곧 열 탭이다")
+	}
+	for _, want := range []string{".tile img { width: 32px; height: 32px; flex: none; }", ".dempty img { width: 320px; max-width: 80%; height: auto; }"} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("그림 표시 크기 %s 가 없다 - 2배 그림(타일 64px · 빈 그림 640×480)을 반으로 그린다", want)
+		}
+	}
+
+	en := getBoard(t, WithLang(lang.English)).Body.String()
+	if !strings.Contains(en, `data-strip="owner" aria-pressed="false">Human turn <b></b>`) {
+		t.Error("영어 화면의 사람 차례 띠가 Human turn 이 아니다")
+	}
+	enScript := scriptOf(t, en)
+	lit := regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+	for _, fn := range []string{"cardView", "cardWhen", "otherAssignee", "cardChips", "labelChip", "childText", "colOn", "cardEl", "whenEl", "actEls", "backFold"} {
+		for _, l := range lit.FindAllString(fnBody(t, enScript, fn), -1) {
+			if lang.HasHangul(l) {
+				t.Errorf("영어 화면의 %s 가 한국어 글 %s 를 짓는다 - 언어 표(jsCatalog)에 리터럴 통째로 더한다", fn, l)
+			}
+		}
+	}
+}
+
+// TestBoardImagesAreDoubleDensity 는 실린 대시보드 그림이 2배 밀도인지다: 타일 넷은 64×64(css 32px), 빈 그림은 640×480(css 320×240).
+func TestBoardImagesAreDoubleDensity(t *testing.T) {
+	want := map[string][2]int{"tile-open": {64, 64}, "tile-running": {64, 64}, "tile-human": {64, 64}, "tile-blocked": {64, 64}, "empty": {640, 480}}
+	for name, wh := range want {
+		f, err := files.Open("assets/board/img/" + name + ".png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := png.DecodeConfig(f)
+		f.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if cfg.Width != wh[0] || cfg.Height != wh[1] {
+			t.Errorf("%s.png = %d×%d, 바라는 것 %d×%d", name, cfg.Width, cfg.Height, wh[0], wh[1])
 		}
 	}
 }

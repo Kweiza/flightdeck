@@ -687,6 +687,7 @@ var catalog = [][2]string{
 	{"지금 내 차례가 없다", "Nothing is your turn now"},
 	{"Claude 가 하는 중", "Claude is working on"},
 	{"내 차례", "My turn"},
+	{"사람 차례", "Human turn"}, // 폰의 열 탭 · 열 머리(board-rd-08)
 	{"막힘", "Blocked"},
 	{"진행 중", "Running"},
 	{"대기", "Queued"},
@@ -751,4 +752,13 @@ var jsCatalog = [][2]string{
 	{`"하는 중 미확인 - 못 읽었다(위 실패 줄)"`, `"Working: unknown - could not read (see the failure line above)"`},
 	{`"막힘 미확인 - 못 읽었다(위 실패 줄)"`, `"Blocked: unknown - could not read (see the failure line above)"`},
 	{`"방금 한 것 미확인 - 못 읽었다(위 실패 줄)"`, `"Just done: unknown - could not read (see the failure line above)"`},
+	// 전체 칸반 카드 · 사람 차례 열 접힘 · 가족 칩(board-rd-08) - 리터럴 통째.
+	{`"Claude 가 받아 감 "`, `"Taken by Claude "`},
+	{`"N 다시 봄"`, `"Revisit N"`},
+	{`"하위 N개 남음"`, `"N subtasks left"`},
+	{`"하위 모두 닫힘"`, `"All subtasks closed"`},
+	{`"후속 N개 열림"`, `"N follow-ups open"`},
+	{`"후속 모두 닫힘"`, `"All follow-ups closed"`},
+	{`"담당 "`, `"Assignee "`},
+	{`"종료 선언 N"`, `"Close declared N"`},
 }

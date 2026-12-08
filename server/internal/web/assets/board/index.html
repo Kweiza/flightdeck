@@ -108,6 +108,7 @@ details.menu > summary.on { text-decoration: underline; text-decoration-color: v
 .strip button[aria-pressed="true"] b { color: var(--amber); }
 .strip button[data-strip="blocked"] b { color: var(--stop); }
 .strip button.zero b { color: var(--ink-3); }
+.strip button[data-strip="owner"] { display: none; } /* 열 탭 - 폰에서만(데스크톱은 열 넷이 다 보인다) */
 .strip button:hover { color: var(--ink); }
 .notice { margin: var(--sp-2) var(--sp-3); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-sub); color: var(--ink-2); }
 .notice.bad { color: var(--stop); border-color: var(--stop); }
@@ -167,18 +168,33 @@ section.col { min-width: 0; }
 section.col[hidden] { display: none; }
 section.col h2 { font-size: var(--fs-th); margin: 0 0 var(--sp-2); display: flex; gap: var(--sp-2); align-items: baseline; color: var(--ink-2); }
 section.col h2 .n { font-weight: 400; }
+section.col.picked h2 { color: var(--amber); } /* 띠로 고른 열(데스크톱) */
 .group-title { font-size: var(--fs-th); color: var(--ink-2); margin: var(--sp-2) 0 var(--sp-1); }
 .cards { display: flex; flex-direction: column; gap: var(--sp-2); }
-.card { background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--sp-2) var(--sp-3); cursor: pointer;
+/* 출발표 카드(P.cardView): 위 줄 상태 칸 · 때, 제목, 다음 행동(결정의 추천만 호박), 작업 줄, 담당, 칩 둘. 끝남 카드는 제목 · 때 · 버림 한 줄 */
+.card { background: var(--raise); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--sp-3) var(--sp-4); cursor: pointer;
         text-align: left; width: 100%; display: block; font-weight: 500; }
 .card:hover { border-color: var(--edge); }
 .card.todo { border-left: 3px solid var(--amber); }
 .card.back { border-left: 3px solid var(--ink-3); }
-.card .title { font-weight: 600; overflow-wrap: anywhere; }
-.card .sum { color: var(--ink-2); font-size: var(--fs-act); margin-top: 2px; overflow-wrap: anywhere; }
-.card .people, .card .meta { font-size: var(--fs-sub); color: var(--ink-2); margin-top: var(--sp-1); display: flex; flex-wrap: wrap; gap: 2px var(--sp-2); }
-.card .owner-line { font-size: var(--fs-act); margin-top: var(--sp-1); color: var(--amber); overflow-wrap: anywhere; }
-.chips { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-top: var(--sp-1); }
+.card .ctop { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.card .ctop .slot { height: 26px; min-width: 72px; font-size: var(--fs-th); }
+.card .when { margin-left: auto; color: var(--ink-3); font-size: var(--fs-sub); white-space: nowrap; }
+.card .when.unk { color: var(--stop); }
+.card .title { font-weight: 700; font-size: var(--fs-title); overflow-wrap: anywhere; }
+.card .act { color: var(--ink-2); font-size: var(--fs-act); line-height: 1.45; margin-top: var(--sp-1); overflow-wrap: anywhere; }
+.card .act em { font-style: normal; color: var(--amber); font-weight: 700; }
+.card .work { color: var(--run); font-size: var(--fs-act); margin-top: var(--sp-1); }
+.card .work.bad-text, .card .work.unk { color: var(--stop); } /* 신호 끊김 · 신호 미확인은 정상(달리는) 색이 아니다 */
+.card .who { color: var(--ink-3); font-size: var(--fs-sub); margin-top: var(--sp-1); }
+.card.done { padding: var(--sp-2) var(--sp-4); }
+.card.done .ctop { margin-bottom: 0; align-items: baseline; }
+.card.done .title { font-size: var(--fs-body); font-weight: 600; color: var(--ink-2); }
+/* 사람 차례 열 아래 흐린 접힘(Claude 가 받아 감 N) */
+.backfold { margin-top: var(--sp-3); }
+.backfold > summary { cursor: pointer; color: var(--ink-3); font-size: var(--fs-th); font-weight: 600; padding: var(--sp-2) 0; }
+.backfold > .cards { margin-top: var(--sp-1); }
+.chips { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-top: var(--sp-2); }
 .chip { font-size: var(--fs-th); border: 1px solid var(--line); border-radius: 999px; padding: 0 var(--sp-2); color: var(--ink-2); white-space: nowrap; }
 .chip.rec { border-color: var(--amber); color: var(--amber); }
 .chip.turn { border-color: var(--amber); color: var(--amber); }
@@ -401,7 +417,7 @@ main.dash.stale { opacity: .5; }
 button.tile { cursor: pointer; }
 button.tile:hover { border-color: var(--edge); }
 button.tile:disabled { cursor: progress; border-color: var(--line); }
-.tile img { width: 40px; height: 40px; flex: none; }
+.tile img { width: 32px; height: 32px; flex: none; } /* 그림은 64px(2배) - 32px 로 그린다 */
 .tile .tn { font-size: var(--fs-strip); font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .tile .tname { color: var(--ink-2); font-size: var(--fs-sub); }
 .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
@@ -428,11 +444,12 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 .chart details th:first-child, .chart details td:first-child { text-align: left; }
 .chart .bline { display: flex; flex-wrap: wrap; gap: 2px var(--sp-2); align-items: baseline; padding: 3px 0; border-top: 1px solid var(--line); font-size: var(--fs-sub); }
 .dempty { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); padding: var(--sp-6) var(--sp-3); color: var(--ink-2); text-align: center; }
-.dempty img { width: 240px; max-width: 80%; height: auto; }
+.dempty img { width: 320px; max-width: 80%; height: auto; } /* 그림은 640×480(2배) - 320×240 으로 그린다 */
 @media (max-width: 900px) {
-  main.board { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 0 var(--edge-x); }
-  main.board > section.col { flex: 0 0 86vw; scroll-snap-align: start; }
-  main.board.mine { display: block; }
+  /* 폰 칸반: 띠가 곧 열 탭 - 한 번에 한 열(.on - P.colOn, 첫 열은 사람 차례). 끌어 옮기기는 없다(서랍의 「옮기기」) */
+  main.board { display: block; }
+  main.board > section.col:not(.on) { display: none; }
+  .strip button[data-strip="owner"] { display: flex; }
   .lower { grid-template-columns: minmax(0, 1fr); }
   #detail { width: 100%; border-left: 0; }
   .chip { white-space: normal; overflow-wrap: anywhere; }
@@ -488,7 +505,6 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .charts { grid-template-columns: minmax(0, 1fr); }
   .tile { padding: var(--sp-2); gap: var(--sp-2); }
-  .tile img { width: 32px; height: 32px; }
   .chart details { overflow-x: auto; }
   table.tl { min-width: 0; }
   .tl tr.tl-label > th.tl-name { border-bottom: 0; padding-top: var(--sp-2); }
@@ -532,6 +548,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 <div id="tools" class="tools kanban-only">
   <nav id="strip" class="strip kanban-view" aria-label="상태 띠">
     <button type="button" data-strip="mine" aria-pressed="false">내 차례 <b></b></button>
+    <button type="button" data-strip="owner" aria-pressed="false">사람 차례 <b></b></button>
     <button type="button" data-strip="blocked">막힘 <b></b></button>
     <button type="button" data-strip="running" aria-pressed="false">진행 중 <b></b></button>
     <button type="button" data-strip="waiting" aria-pressed="false">대기 <b></b></button>
@@ -916,11 +933,7 @@ var FDPure = (function () {
     if (s > STALE_SIGNAL) return { t: "신호 끊김 · " + since(w.signal_at, now), stale: true, unk: false };
     return { t: head + " · 신호 " + ago(w.signal_at, now), stale: false, unk: false };
   }
-  // turnText 는 보는 사람의 차례 칩 글이다(전체 보기 칸반 카드 - 서랍 머리는 상태 칸 P.slotOf 다): 「내 할 일」(담당자가 나인 사람 차례) ·
-  // 「나에게 돌아옴」(내가 만든 카드가 조정자 차례로 돌아왔다) · 빈 글. 판정은 서버(board.MyTurn)다.
-  function turnText(t) { return t === "todo" ? "내 할 일" : t === "back" ? "나에게 돌아옴" : ""; }
-
-  // slotOf 는 카드 c 의 상태 칸 {t, cls} 다(내 차례 행 · 서랍 머리가 같이 쓴다 - 칸 글이 늘 뜻을 말하고 색은 거들 뿐이다). 끝남 · 버림이 먼저고,
+  // slotOf 는 카드 c 의 상태 칸 {t, cls} 다(내 차례 행 · 전체 칸반 카드 · 서랍 머리가 같이 쓴다 - 칸 글이 늘 뜻을 말하고 색은 거들 뿐이다). 끝남 · 버림이 먼저고,
   // 그다음 사람 차례 상태(owner_state - 열보다 먼저: 선점돼 진행 중 열에 있는 내 할 일도 할 것의 꼴이다)는 할 것의 꼴로(돌아간 것 → 반영됨, 결정
   // 묶음이나 선택: 줄 → 고를 것, 사람: 줄 → 할 일, 그 밖 읽을 것), 그 밖은 막힘(서버 blocked - 모르면 null 이라 막힘이 아니다) · 작업 중 · 대기.
   // cls: "" 호박 · read 보조 글 · run 작업 중 · stop 막힘 · dim 흐림.
@@ -937,7 +950,7 @@ var FDPure = (function () {
     if (c.column === "running") return { t: "작업 중", cls: "run" };
     return { t: "대기", cls: "dim" };
   }
-  // ownerFirst 는 사람: 줄 목록의 첫 줄과 나머지 줄 수다(「키 갱신 외 2줄」 - 칸반 카드의 사람 줄 · 내 차례 행의 다음 행동이 같이 쓴다). 없으면 빈 글.
+  // ownerFirst 는 사람: 줄 목록의 첫 줄과 나머지 줄 수다(「키 갱신 외 2줄」 - 다음 행동(nextAction)이 쓴다 - 칸반 카드 · 내 차례 행). 없으면 빈 글.
   // 수가 든 글은 틀 한 리터럴(「외 N줄」)의 N 을 바꿔 짓는다 - 영어 화면은 리터럴을 통째로 옮기므로(언어 표 jsCatalog) 조각이 다른 글과 안 엉킨다.
   function nOf(tpl, n) { return tpl.replace("N", String(n)); }
   function ownerFirst(owner) {
@@ -958,7 +971,7 @@ var FDPure = (function () {
     var t = Date.parse(at);
     return isFinite(t) && isFinite(recv) ? new Date(t + Math.max(0, nowMs - recv)).toISOString() : at;
   }
-  // nextAction 은 내 차례 행의 다음 행동 {em, t} 다: em 은 호박 강조 조각(결정의 추천 · 고를 보기 수), t 는 그 뒤 보조 글. 결정이면 「추천 X」(추천이
+  // nextAction 은 내 차례 행 · 칸반 카드의 다음 행동 {em, t} 다: em 은 호박 강조 조각(결정의 추천 · 고를 보기 수), t 는 그 뒤 보조 글. 결정이면 「추천 X」(추천이
   // 없으면 「N개 보기 중 하나」) · 「의견 갈림」(갈렸을 때) 또는 「추천 없음」, 선택: 줄만 있으면 「N개 보기 중 하나」, 사람: 줄이면 첫 줄(외 N줄), 그 밖은 요약.
   function nextAction(c) {
     var d = c.decision;
@@ -982,18 +995,69 @@ var FDPure = (function () {
   function rowView(c, now, unk, page) {
     return { wait: waitCell(c.turn_at, now, unk), slot: slotOf(c), title: c.title, act: nextAction(c), links: quickLinks(c, page), open: "열기: " + c.title };
   }
+  // cardView 는 전체 칸반 카드 한 장의 그림이다(출발표 카드 - 행 rowView 와 같은 재료): 위 줄은 상태 칸(slotOf)과 오른쪽 때(cardWhen), 그 아래
+  // 제목 · 다음 행동(nextAction - 사람: 줄이 제목 바로 아래, 돌아간 것은 마지막 판단 줄) · 작업 줄(workLine - 작업자가 있을 때) · 남이 맡았을 때만
+  // 「담당 OO」(otherAssignee) · 칩 둘까지(cardChips). 끝남 카드는 제목 · 때 · 버림만이다(done - 행동이 끝난 카드에 다음 행동은 없다).
+  // unk 는 사람 차례 축(turn_at)을 못 읽었는가, viewer 는 보는 사람(v.viewer), sent 는 보낸 알림 집계(칸반만 - 아니면 null)다.
+  function cardView(c, now, unk, viewer, sent) {
+    var when = cardWhen(c, now, unk);
+    if (c.column === "done") return { done: true, title: c.title, when: when, dropped: c.state === "dropped" };
+    return { done: false, title: c.title, when: when, slot: slotOf(c),
+             act: c.owner_state === "back" ? { em: "", t: c.last_judgment ? c.last_judgment.line || "" : "" } : nextAction(c),
+             work: workLine(c.people && c.people.worker, now), who: otherAssignee(c, viewer), chips: cardChips(c, sent) };
+  }
+  // cardWhen 은 칸반 카드 위 줄 오른쪽의 때 {t, wait, cls} 다(열 차례 - slotOf 와 같은 차례): 끝남은 닫힌 때부터(「3일 전」), 돌아간 것은 돌아간
+  // 때부터, 사람 차례 할 일은 기다림(waitCell - 「2시간」 · 방금 · 축을 못 읽었으면 미확인, wait 참이면 화면 읽기에 「기다림」을 붙인다), 대기는
+  // 만든 때부터. 진행 중은 빈 글이다 - 작업 줄(workLine)이 신호 때를 말한다.
+  function cardWhen(c, now, unk) {
+    var w;
+    if (c.column === "done") return { t: ago(c.closed_at, now), wait: false, cls: "" };
+    if (c.owner_state === "back") return { t: ago(c.back_at, now), wait: false, cls: "" };
+    if (c.owner_state === "todo" || c.column === "owner") {
+      w = waitCell(c.turn_at, now, unk);
+      return { t: w.n + w.unit, wait: !!w.n, cls: w.cls };
+    }
+    if (c.column === "waiting") return { t: ago(c.created_at, now), wait: false, cls: "" };
+    return { t: "", wait: false, cls: "" };
+  }
+  // otherAssignee 는 카드의 담당자가 보는 사람이 아닐 때만 「담당 OO」다(나면 · 담당이 없으면 빈 글 - 내 카드에 내 이름은 일을 안 한다). 계정 없는
+  // 로그인은 누가 나인지 모르므로 담당자가 있으면 늘 말한다.
+  function otherAssignee(c, viewer) {
+    var a = c.people && c.people.assignee, me = viewer && viewer.account;
+    return a && !(me && me.id === a.id) ? "담당 " + personLabel(a) : "";
+  }
+  // CARD_CHIPS 는 칸반 카드 칩의 상한이다. cardChips 는 그 칩 {t, cls} 의 앞 CARD_CHIPS 개다 - 차례: 막힘(상태 칸이 이미 막힘이면 빼고 - 사람 차례
+  // 카드가 막혔을 때만 칩이 말한다) · 종료 선언 N · 다시 볼 날(labelChip) · 보낸 알림(sentChip). 버림은 끝남 카드가 따로 그린다(cardView 의 dropped).
+  var CARD_CHIPS = 2;
+  function cardChips(c, sent) {
+    var out = [], n = closeDeclCount(c.close_declared), s = sentChip(sent, c.id);
+    if (c.blocked === true && slotOf(c).cls !== "stop") out.push({ t: "막힘", cls: "bad" });
+    if (n) out.push({ t: nOf("종료 선언 N", n), cls: "bad" });
+    (c.labels || []).forEach(function (l) { var x = labelChip(l); if (x) out.push(x); });
+    if (s) out.push(s);
+    return out.slice(0, CARD_CHIPS);
+  }
+  // labelChip 은 꼬리표 l 의 카드 칩이다: fires:YYYY-MM-DD(티클러의 다음 개봉 날)는 「M/D 다시 봄」(dayTick), 그 밖 꼬리표는 카드에 안 보인다(null -
+  // tickler 는 fires 와 짝이라 따로 말하지 않고, 꼬리표 원문은 서랍 「자세히」에 있다).
+  function labelChip(l) {
+    var m = /^fires:(\d{4}-\d{2}-\d{2})$/.exec(l || "");
+    return m ? { t: nOf("N 다시 봄", dayTick(m[1])), cls: "" } : null;
+  }
+  // colOn 은 전체 보기 칸반에서 띠가 고른 열이다(s.stripCol - 고른 것이 없으면 사람 차례). 폰은 이 열 하나만 보인다(띠가 곧 열 탭 - 첫 열은 사람
+  // 차례). 내 차례 화면이면 빈 글(열이 없다).
+  function colOn(s) { return s.mine ? "" : s.stripCol || "owner"; }
   // STRIP_KEYS 는 상태 띠의 차례다. stripView 는 띠 하나하나의 그림 {b 수 글, zero, pressed} 다. 수는 모두 거르기 전 수다(서버 counts - 내 차례
   // mine · 막힘 blocked · 진행 중 · 대기 · 끝남): 띠는 지금 거르기와 무관하게 프로젝트의 지금을 말하고, 누르면 거르기 없는 고정 탭으로 간다
   // (stripTarget - 그래서 누른 뒤 보이는 수가 띠의 수다). 키가 없으면(그 축을 못 읽음) 「미확인」이고 0 으로 바꾸지 않는다. v 가 없으면(프로젝트를
-  // 바꾼 즉시) 빈 글. pressed: 내 차례는 s.mine(보기 메뉴의 「내 차례」와 같은 하나), 열 띠는 전체 보기에서 띠로 고른 열(s.stripCol), 막힘은 null
-  // (보기가 아니라 판으로 가는 길 - aria-pressed 가 없다).
-  var STRIP_KEYS = ["mine", "blocked", "running", "waiting", "done"];
+  // 바꾼 즉시) 빈 글. pressed: 내 차례는 s.mine(보기 메뉴의 「내 차례」와 같은 하나), 열 띠는 전체 보기에서 보이는 열(colOn - 띠로 고른 열, 없으면
+  // 사람 차례), 막힘은 null(보기가 아니라 판으로 가는 길 - aria-pressed 가 없다). 사람 차례 띠(owner)는 폰에서만 보인다(데스크톱은 열 넷이 다 보인다).
+  var STRIP_KEYS = ["mine", "owner", "blocked", "running", "waiting", "done"];
   function stripView(v, s) {
     var n = v ? stripCounts(v) : null, out = {};
     STRIP_KEYS.forEach(function (key) {
       var x = n ? n[key] : null;
       out[key] = { b: !n ? "" : x === null ? UNKNOWN : String(x), zero: x === 0,
-        pressed: key === "blocked" ? null : key === "mine" ? !!s.mine : !s.mine && s.stripCol === key };
+        pressed: key === "blocked" ? null : key === "mine" ? !!s.mine : colOn(s) === key };
     });
     return out;
   }
@@ -1050,10 +1114,10 @@ var FDPure = (function () {
     };
     return { run: { head: head([run]), rows: run.rows }, stop: { head: head([blocked, answered]), rows: blocked.rows.concat(answered.rows) } };
   }
-  // stripCounts 는 상태 띠의 수다(stripView 의 재료 - 거르기 전 counts 의 다섯 키, 키가 없으면 null).
+  // stripCounts 는 상태 띠의 수다(stripView 의 재료 - 거르기 전 counts 의 여섯 키, 키가 없으면 null).
   function stripCounts(v) {
     var k = v.counts || {}, num = function (x) { return typeof x === "number" ? x : null; };
-    return { mine: num(k.mine), blocked: num(k.blocked), running: num(k.running), waiting: num(k.waiting), done: num(k.done) };
+    return { mine: num(k.mine), owner: num(k.owner), blocked: num(k.blocked), running: num(k.running), waiting: num(k.waiting), done: num(k.done) };
   }
 
   // groupCards 는 카드를 열 · 사람 차례 묶음으로 가른다(거르기는 서버가 했다 - boardQuery 의 질의로 board.Filter 가 고른 카드다). mine 이면 열을
@@ -1760,11 +1824,13 @@ var FDPure = (function () {
     if (a.pin_lost_text) out.push({ t: a.pin_lost_text, cls: "bad" });
     return out;
   }
-  // childText 는 자식 셈 n 의 글이다: 열린 부모는 「자식 닫힘/전부 닫힘」, 닫힌 부모는 「후속 열림/전부 열림」. 자식이 없으면 "".
+  // childText 는 자식 셈 n 의 글이다 - 남은 일을 말한다: 열린 부모는 「하위 N개 남음」(다 닫혔으면 「하위 모두 닫힘」), 닫힌 부모는 「후속 N개 열림」
+  // (다 닫혔으면 「후속 모두 닫힘」). 자식이 없으면 "".
   function closedState(st) { return st === "done" || st === "dropped"; }
   function childText(state, n) {
     if (!n || !n.total) return "";
-    return closedState(state) ? "후속 " + n.open + "/" + n.total + " 열림" : "자식 " + (n.total - n.open) + "/" + n.total + " 닫힘";
+    if (closedState(state)) return n.open ? nOf("후속 N개 열림", n.open) : "후속 모두 닫힘";
+    return n.open ? nOf("하위 N개 남음", n.open) : "하위 모두 닫힘";
   }
   // parentText 는 부모 요약 f 의 글이다(범위 밖 · 원장에 없음은 글로 - 좌표를 지어 내지 않는다). 부모가 없으면 "".
   function parentText(f) {
@@ -2393,8 +2459,8 @@ var FDPure = (function () {
   // colName 은 키 key 의 머리 글이다(모르는 키는 키 그대로). groupText 는 묶음 머리 글이다(「담당자: 이름」 · 「담당자: 없음」 · 「담당자: 미확인」).
   function colName(key) { return VALS[key] ? VALS[key].name : key; }
   function groupText(key, v) { return colName(key) + ": " + (v.r === 0 ? v.g || v.t : v.r === 1 ? "없음" : UNKNOWN); }
-  // progressOf 는 상태 state 인 부모의 자식 셈 n 으로 짓는 진행 막대 재료다: {value, max: 자식 전부, text: childText 그대로}. 막대는 글의 분자와
-  // 같은 수다 - 열린 부모는 닫힌 자식, 닫힌 부모는 열린 후속. 자식이 없으면 null. 표의 묶음 머리 · 가족 칸 · 상세 가족 절이 같이 쓴다.
+  // progressOf 는 상태 state 인 부모의 자식 셈 n 으로 짓는 진행 막대 재료다: {value, max: 자식 전부, text: childText 그대로}. 막대는 열린 부모는
+  // 닫힌 자식(한 몫), 닫힌 부모는 열린 후속이고, 글(childText)은 남은 몫을 말한다. 자식이 없으면 null. 표의 묶음 머리 · 가족 칸 · 상세 가족 절이 같이 쓴다.
   function progressOf(state, n) {
     if (!n || !n.total) return null;
     return { value: closedState(state) ? n.open : n.total - n.open, max: n.total, text: childText(state, n) };
@@ -3199,7 +3265,8 @@ var FDPure = (function () {
   }
 
   return { UNKNOWN: UNKNOWN, DONE_STEP: DONE_STEP, safeHref: safeHref, mdInline: mdInline, mdTree: mdTree, personLabel: personLabel,
-           ago: ago, since: since, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, turnText: turnText, slotOf: slotOf, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
+           ago: ago, since: since, STALE_SIGNAL: STALE_SIGNAL, workLine: workLine, slotOf: slotOf, cardView: cardView, cardWhen: cardWhen,
+           cardChips: cardChips, CARD_CHIPS: CARD_CHIPS, labelChip: labelChip, colOn: colOn, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
            mineRows: mineRows, rowView: rowView, STRIP_KEYS: STRIP_KEYS, stripView: stripView, stripTarget: stripTarget, blockedAddress: blockedAddress,
            GLANCE_UNK: GLANCE_UNK, glancePanels: glancePanels, stripCounts: stripCounts, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
            queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, filterCount: filterCount, statusLine: statusLine,
@@ -3299,7 +3366,7 @@ var FDPure = (function () {
             detail: null, folds: {}, accounts: [], busy: false, confirm: null, drafts: {}, picks: {}, commentBox: null, drag: null, boardStale: false,
             // 상태 띠: stripCol = 전체 보기에서 띠로 고른 열(눌림), stripGo = 다음 그리기 뒤 한 번 스크롤할 자리(막힘 판 · 열). boardRecv = 칸반 답을
             // 받은 때(브라우저 시계 - P.liveNow).
-            stripCol: "", stripGo: "", boardRecv: NaN,
+            stripCol: "", stripGo: "", boardRecv: NaN, backOpen: false,
             // 진행 화면: page = 칸반 | 진행(주소 page), progress · judgments = 마지막으로 그린 진행 · 판단 목록, jq = 판단 검색어, seqP = 진행 읽기
             // 순번, recover = 펼친 회수 칸(그 대상 · 사유 칸 - 대상은 편 때 묶은 본 상태 그대로 보낸다).
             page: A0.page, progress: null, judgments: null, jq: "", seqP: 0, seqJ: 0, recover: null,
@@ -3534,57 +3601,35 @@ var FDPure = (function () {
       ["나이", age || unknown()]
     ];
   }
-  function peopleRow(c) {
-    var u = c.people.unfilled || [];
-    return el("div", "people", [
-      el("span", "", ["작성 ", who(c.people.author, u, "author", unknown())]),
-      el("span", "", ["담당 ", who(c.people.assignee, u, "assignee", "없음")])
-    ]);
-  }
-  function workerRow(c, now) {
-    var w = c.people.worker;
-    var row = el("div", "people", el("span", "", w.dispatched ? "작업자를 띄운 세션:" : "작업 중:"));
-    workerParts(w, c.people.unfilled || [], now).forEach(function (p) { add(row, el("span", "", [p[0] + " ", p[1]])); });
-    return row;
-  }
 
   // ---- 칸반 ----
-  function cardEl(c, now) {
-    var b = el("button", "card" + (c.my_turn ? " " + c.my_turn : ""));
+  // cardCtx 는 카드를 그리는 한 장(칸반 · 표의 응답 v)의 공통 재료다: 서버 시각 · 사람 차례 축 실패 · 보는 사람 · 보낸 알림 집계(칸반만).
+  function cardCtx(v) {
+    return { now: v.at, unk: failed(v, "turn_at"), viewer: v.viewer || null, sent: S.page === "kanban" ? v.sent || null : null };
+  }
+  // cardEl 은 전체 칸반(· 폰 표 목록) 카드 한 장이다(그림은 P.cardView): 위 줄 상태 칸 · 때, 제목, 다음 행동, 작업 줄, 「담당 OO」, 썸네일, 갈래 ·
+  // 가족 칩, 칩 둘. 끝남 카드는 제목 · 때 · 버림만. 바로 가기 링크는 카드 단추 밖 붙은 줄(.qa)이다 - 단추 안에 링크를 못 넣는다.
+  function cardEl(c, cx) {
+    var v = P.cardView(c, cx.now, cx.unk, cx.viewer, cx.sent);
+    var b = el("button", "card" + (c.my_turn ? " " + c.my_turn : "") + (v.done ? " done" : ""));
     b.type = "button";
     b.setAttribute("data-id", c.id);
-    add(b, el("div", "title", c.title));
-    var head = structChips(c);
-    if (head) add(b, head);
-    if (c.summary) add(b, el("div", "sum", c.summary));
+    b.addEventListener("click", function () { openItem(c.project, c.id); });
+    if (v.done) return add(b, [el("div", "ctop", [el("span", "title", v.title), whenEl(v.when)]), v.dropped ? el("div", "chips", chip("버림", "bad")) : null]);
+    add(b, [el("div", "ctop", [slotEl(v.slot), whenEl(v.when)]), el("div", "title", v.title)]);
+    if (v.act.em || v.act.t) add(b, el("div", "act", actEls(v.act, false)));
+    if (v.work) add(b, el("div", "work" + (v.work.stale ? " bad-text" : v.work.unk ? " unk" : ""), v.work.t));
+    if (v.who) add(b, el("div", "who", v.who));
     // 서버가 이 카드의 참조를 확인한 그림만 앞 3장(service.kanbanThumbs) - 보이는 카드만 받는다(lazy). 상세와 같은 판정(P.mediaPlan)이 그림이라고
     // 한 것만 그린다(문서 꼴 이름은 내려받기라 썸네일 없음).
     var pics = (c.thumbs || []).filter(function (m) { return P.mediaPlan(m).view === "image"; });
     if (pics.length) add(b, el("div", "thumbs", pics.map(function (m) { return picEl(P.attHref(m.sha), P.mediaLabel(m), false); })));
-    add(b, peopleRow(c));
-    if (c.people.worker) add(b, workerRow(c, now));
-    if (c.owner_state === "todo" && c.owner && c.owner.length) {
-      add(b, el("div", "owner-line", "사람: " + P.ownerFirst(c.owner)));
-    }
-    var chips = el("div", "chips");
-    if (P.turnText(c.my_turn)) add(chips, chip(P.turnText(c.my_turn), "turn"));
-    if (c.decision && c.decision.recommended) add(chips, chip("추천: " + c.decision.recommended, "rec"));
-    if (c.choices && c.choices.length) add(chips, chip("선택 " + c.choices.length));
-    if (c.images && c.images.length) add(chips, chip("그림 " + c.images.length));
-    if (c.videos && c.videos.length) add(chips, chip("영상 " + c.videos.length));
-    if (c.files && c.files.length) add(chips, chip("파일 " + c.files.length));
-    if (c.claimed) add(chips, chip("선점됨"));
-    if (P.closeDeclCount(c.close_declared)) add(chips, chip("종료 선언 " + P.closeDeclCount(c.close_declared), "bad"));
-    if (c.state === "dropped") add(chips, chip("버림", "bad"));
-    var sent = S.page === "kanban" && S.board ? P.sentChip(S.board.sent, c.id) : null;
-    if (sent) add(chips, chip(sent.t, sent.cls));
-    (c.labels || []).forEach(function (l) { add(chips, chip(l)); });
-    if (chips.firstChild) add(b, chips);
-    add(b, el("div", "meta", [el("span", "mono", c.id), el("span", "", fmtAt(c.closed_at || c.created_at))]));
-    b.addEventListener("click", function () { openItem(c.project, c.id); });
-    if (S.page === "kanban" && !S.mine && c.column !== "done" && c.mark) {
-      // 끌어 옮기기(칸반만 - 표의 폰 카드 목록에는 놓을 열이 없다): 데이터는 끌기 시작 때 묶는다 - 이 카드를 그린 칸반의 프로젝트와 그때 본 표지(P.dragOf). 놓는 사이 칸반이 다시
-      // 그려지거나 프로젝트를 바꿔도 사람이 끈 카드의 것을 싣는다(지금 고른 프로젝트 S.project 를 싣지 않는다).
+    add(b, structChips(c));
+    if (v.chips.length) add(b, el("div", "chips", v.chips.map(function (x) { return chip(x.t, x.cls); })));
+    if (S.page === "kanban" && !S.mine && c.mark && !phoneWide()) {
+      // 끌어 옮기기(데스크톱 칸반만 - 폰은 한 열만 보여 놓을 열이 없고 서랍의 「옮기기」를 쓴다, 표의 폰 카드 목록에도 놓을 열이 없다): 데이터는 끌기
+      // 시작 때 묶는다 - 이 카드를 그린 칸반의 프로젝트와 그때 본 표지(P.dragOf). 놓는 사이 칸반이 다시 그려지거나 프로젝트를 바꿔도 사람이 끈 카드의
+      // 것을 싣는다(지금 고른 프로젝트 S.project 를 싣지 않는다).
       b.draggable = true;
       b.addEventListener("dragstart", function (e) {
         S.drag = P.dragOf(c);
@@ -3599,6 +3644,15 @@ var FDPure = (function () {
     var qa = P.quickLinks(c, location.href);
     return qa.length ? el("div", "cardbox", [b, el("div", "qa", qa.map(qaEl))]) : b;
   }
+  // phoneWide 는 폰 칸반 너비(열 탭 - CSS 의 max-width: 900px 와 같은 문턱)인가다.
+  function phoneWide() { return !!(window.matchMedia && window.matchMedia("(max-width: 900px)").matches); }
+  // whenEl 은 카드 위 줄 오른쪽의 때(P.cardWhen 그림)다 - 기다림이면 화면 읽기에 「기다림」을 붙인다.
+  function whenEl(w) { return el("span", "when" + (w.cls ? " " + w.cls : ""), w.wait ? [el("span", "vh", "기다림 "), w.t] : w.t); }
+  // actEls 는 다음 행동 a({em, t} - P.nextAction)의 조각이다: 호박 강조 · 「 · 」 · 보조 글. rich 면 보조 글의 마크다운 링크를 건다(행 - 카드는 단추라
+  // 안에 링크를 못 넣어 글 그대로).
+  function actEls(a, rich) {
+    return [a.em ? el("em", "", a.em) : null, a.em && a.t ? " · " : null].concat(a.t ? (rich ? inlineEls(P.mdInline(a.t)) : [a.t]) : []);
+  }
   // structChips 는 카드 머리의 갈래 · 가족 칩 줄이다(P.branchChips · familyChips - 글은 서버 판정 그대로). 칩이 없으면 null.
   function structChips(c) {
     var xs = P.branchChips(c).concat(P.familyChips(c));
@@ -3606,14 +3660,14 @@ var FDPure = (function () {
     return el("div", "chips", xs.map(function (x) { var e = chip(x.t, x.cls); e.title = x.t; return e; }));
   }
   // fillCards 는 열(또는 사람 차례 안 묶음) 하나의 카드를 그린다 - 열 안 묶기(S.group)면 P.groupInColumn 의 묶음대로(머리 글 · 머리 카드 ·
-  // 들여 쓴 자식). names 는 갈래 이름(P.branchNames - 갈래 없는 프로젝트 · 못 읽은 축이면 null 이라 갈래로 안 묶는다).
-  function fillCards(box, list, now, emptyText, names) {
+  // 들여 쓴 자식). cx 는 카드 공통 재료(cardCtx), names 는 갈래 이름(P.branchNames - 갈래 없는 프로젝트 · 못 읽은 축이면 null 이라 갈래로 안 묶는다).
+  function fillCards(box, list, cx, emptyText, names) {
     clear(box);
     if (!list.length) { add(box, el("div", "empty", emptyText)); return; }
     P.groupInColumn(list, S.group, names).forEach(function (g) {
       if (g.head !== null) add(box, el("div", "group-title", g.head));
-      if (g.lead) add(box, cardEl(g.lead, now));
-      var cards = g.cards.map(function (c) { return cardEl(c, now); });
+      if (g.lead) add(box, cardEl(g.lead, cx));
+      var cards = g.cards.map(function (c) { return cardEl(c, cx); });
       add(box, S.group === "parent" && (g.lead || g.head !== null) ? el("div", "kidcards", cards) : cards);
     });
   }
@@ -3657,7 +3711,7 @@ var FDPure = (function () {
     if (S.drag) { S.boardStale = true; return; }
     var mark = focusMark(); // 다시 지어지는 카드 · 행 · 아래 판 줄의 초점(같은 카드 id 의 같은 단추로 돌려준다)
     var byBranch = branchesOn(v), names = byBranch ? P.branchNames(v.branches) : null;
-    var g = P.groupCards(v.cards, false), now = v.at; // 카드는 서버가 거른 것이다(P.boardQuery)
+    var g = P.groupCards(v.cards, false), cx = cardCtx(v), on = P.colOn(S); // 카드는 서버가 거른 것이다(P.boardQuery)
     var board = $("board");
     board.classList.toggle("mine", S.mine);
     $("mine-view").hidden = !S.mine;
@@ -3665,22 +3719,22 @@ var FDPure = (function () {
     Array.prototype.forEach.call(board.querySelectorAll("section.col"), function (sec) {
       var col = sec.getAttribute("data-col"), box = sec.querySelector(".cards");
       sec.hidden = S.mine;
+      // 폰은 띠가 고른 열(P.colOn - 없으면 사람 차례) 하나만 보인다(.on), 데스크톱은 띠로 고른 열 머리만 강조한다(.picked).
+      sec.classList.toggle("on", col === on);
+      sec.classList.toggle("picked", col === S.stripCol);
       if (S.mine) { clear(box); return; } // 내 차례는 열 대신 행 표(paintMine)다
       if (col === "owner") {
         sec.querySelector(".n").textContent = String(v.counts.owner);
         clear(box);
-        add(box, el("div", "group-title", "할 일 (담당자 차례)"));
+        add(box, el("div", "group-title", "할 일"));
         var todo = el("div", "cards");
-        fillCards(todo, g.todo, now, "없다.", names);
+        fillCards(todo, g.todo, cx, "없다.", names);
         add(box, todo);
-        add(box, el("div", "group-title", "돌아간 것 (조정자 차례)"));
-        var back = el("div", "cards");
-        fillCards(back, g.back, now, "없다.", names);
-        add(box, back);
+        if (g.back.length) add(box, backFold(g.back, cx, names));
         return;
       }
       sec.querySelector(".n").textContent = String(v.counts[col]);
-      fillCards(box, g[col], now, "없다.", names);
+      fillCards(box, g[col], cx, "없다.", names);
     });
     paintMore($("more-done"), v);
     paintStrip(v);
@@ -3695,6 +3749,16 @@ var FDPure = (function () {
     renderFailures(P.screenFailures(v.failures, "kanban"), $("notice"));
     focusBack(mark);
     stripGo(); // 띠가 보기를 바꿨으면 새 답을 그린 지금 그 자리로
+  }
+
+  // backFold 는 사람 차례 열 아래의 흐린 접힘 「Claude 가 받아 감 N」이다 - 돌아간 것(조정자 차례)은 소유자 몫이 아니다. 편 상태(S.backOpen)는 다시
+  // 그려도 남는다.
+  function backFold(list, cx, names) {
+    var cards = el("div", "cards"), fold = el("details", "backfold", [el("summary", "", "Claude 가 받아 감 " + list.length), cards]);
+    fillCards(cards, list, cx, "", names);
+    fold.open = S.backOpen;
+    fold.addEventListener("toggle", function () { S.backOpen = fold.open; });
+    return fold;
   }
 
   // ---- 내 차례: 상태 띠 · 출발표 행 · 아래 판 둘 ----
@@ -3753,7 +3817,7 @@ var FDPure = (function () {
       wait,
       el("span", "sc", slotEl(r.slot)),
       el("span", "tt", r.title),
-      el("span", "act", [a.em ? el("em", "", a.em) : null, a.em && a.t ? " · " : null].concat(a.t ? inlineEls(P.mdInline(a.t)) : [])),
+      el("span", "act", actEls(a, true)),
       el("span", "go", r.links.map(qaEl).concat([open]))
     ]);
     row.setAttribute("data-id", c.id);
@@ -3950,9 +4014,9 @@ var FDPure = (function () {
     return add(t, body);
   }
   // narrowEl 은 폰 너비의 표다: 같은 줄(묶음 머리 · 카드)을 칸반 카드(cardEl - 끌기 없음)의 목록으로 접는다.
-  function narrowEl(rows, now) {
+  function narrowEl(rows, cx) {
     return el("div", "cards", rows.map(function (r) {
-      return r.kind === "group" ? el("div", "group-title lvl" + r.level, groupHeadEls(r)) : cardEl(r.card, now);
+      return r.kind === "group" ? el("div", "group-title lvl" + r.level, groupHeadEls(r)) : cardEl(r.card, cx);
     }));
   }
   // paintCardsHead 는 표 · 타임라인의 머리 하나다: 갈래 고르기 · 주소 거르기 줄 · 꼬리표 보기 · 실패 줄(failures - 그 화면이 고른 줄), 화면 box 맨
@@ -3975,7 +4039,7 @@ var FDPure = (function () {
     add(box, el("div", "sub", "카드 " + v.cards.length + "장 · 대기 " + v.counts.waiting + " · 사람 차례 " + v.counts.owner + " · 진행 중 " +
       v.counts.running + " · 끝남 " + v.counts.done + (S.tgroup.length ? " · 묶기 " + S.tgroup.map(P.colName).join(" > ") : "")));
     if (!v.cards.length) add(box, emptyLine("거르기에 맞는 카드가 없다."));
-    else add(box, S.narrow ? narrowEl(rows, v.at) : tableEl(rows, cols, x));
+    else add(box, S.narrow ? narrowEl(rows, cardCtx(v)) : tableEl(rows, cols, x));
     add(box, paintMore(btn("more", "", moreDone), v));
   }
   // paintTableBar 는 표 칸(묶기 둘 · 정렬 · 방향 · 열 고르기)을 상태에 맞춘다. 보기는 서버 키 표(view_groups · view_columns)로 채운다.

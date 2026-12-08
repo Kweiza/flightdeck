@@ -500,9 +500,13 @@ convention lines in the body (`미리보기:` · `그림:` · `커밋:` · `사�
 of the MCP instructions. Install, configuration and the full convention: [board/README.md](board/README.md).
 
 **Server board.** The server serves the same kanban at its root (`/`) - nothing to install; open the server address in a
-browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card carries its author and
-assignee, and a running card also carries the working account · device · branch · signal age. A field the ledger does not have is
-shown as 「미확인」 (unknown). The first screen is "my turn": the human-turn cards assigned to you (claimed running ones too), longest
+browser and it appears after you sign in. Four columns (waiting · human turn · running · done); each card shows a status slot and the wait (human turn) or age
+on its top line, then the title, the next action (the first `사람:` line · a decision's recommendation), a work line ("작업 중 · 신호 3분 전" -
+red once the signal stops), 「담당 OO」 only when someone else owns it, and at most two chips (blocked · close declaration · 「12/14 다시 봄」
+(revisit) for a `fires:` date · sent notices). Author · id · times · other labels sit in the card detail's 「자세히」 (details). A done card is
+its title · "3일 전" · a dropped mark only, and the returned cards of the human-turn column fold below as 「Claude 가 받아 감 N」 (taken by
+Claude). On a phone-width screen the status strip is a column tab bar - one column at a time, human turn first - and cards move with the
+drawer's 「옮기기」 (move). The first screen is "my turn": the human-turn cards assigned to you (claimed running ones too), longest
 waiting first, one row each (wait · status slot 「고를 것 · 할 일 · 읽을 것」 (to pick · to do · to read) · title · next action · 「열기」
 (open)), and two panels below show the whole project before filters - 「Claude 가 하는 중」 (Claude is working on) and 「막힘 · 방금 한 것」
 (blocked · just done; every card you created that came back appears there as 「반영됨」 (answered)). A clipped list shows
@@ -564,8 +568,8 @@ For a project with subprojects (`fd project sub`) the 「거르기」 (filter) m
 each member, with open card counts) and a branch row: the one-line subproject staleness (the same words as `fd doctor`), shadowed
 definitions · cards pinned to a deleted name, and each branch's coordinator session (the session that receives that branch's notices - and
 where they escalate when there is none; branches that reach the same session share one group). Card heads carry branch chips (pinned · spanning · pinned to a deleted name) and family chips
-(`↑ parent`, `자식 2/3 닫힘` - children closed, `후속 1/2 열림` - follow-ups open on a closed parent, `닫을 차례` - ready to close, on an open
-parent whose children are all closed). 「열 안 묶기」 (group within columns) groups each column by branch or puts children under their parent
+(`↑ parent`, `하위 1개 남음` - children left open, `후속 1개 열림` - follow-ups open on a closed parent, `하위 모두 닫힘` · `닫을 차례` -
+ready to close, on an open parent whose children are all closed). 「열 안 묶기」 (group within columns) groups each column by branch or puts children under their parent
 card (address `branch` · `group`). The card detail shows the branch · the family (with the child list - a card of another project opens
 in that project) · where this card's notices go, and 「부모로 묶기」 (bind under a parent) puts this card under another card of the same
 project or detaches it (the same rules as `fd parent` - one level; a parent that is itself a child flattens to its root; the server says why
@@ -588,7 +592,7 @@ refusal codes are in DESIGN "서버 보드", "거르기 · 질의 · 저장된 �
 last judgment · updated at), clicking a column head sorts ascending → descending → off, and two group selects group up to two levels
 (column · subproject branch · assignee · author · working user · device · parent · label). 「없음」 (none) and 「미확인」 (unknown) are drawn
 apart and always sort and group last. The parent cell, a parent group's head and the card detail carry a child progress bar
-(`자식 n/m 닫힘` - children closed); the predecessor cell shows what blocks this card (`← title · state`) and what this card blocks
+(the closed share - its text says what is left, `하위 N개 남음`); the predecessor cell shows what blocks this card (`← title · state`) and what this card blocks
 (`→ title`); the last-judgment cell shows one line of the latest judgment. Cards of a project outside your read scope show only a coordinate
 or a count, never a title. Clicking a row opens the card detail. On a phone-width screen the table folds into a card list. Columns, sort and
 grouping stay in the address (`col` · `sort` · `group`).
@@ -2802,3 +2806,6 @@ MIT — see [LICENSE](LICENSE).
 
 The Wanted Sans font bundled with the server board is under the SIL Open Font License 1.1 — see
 [OFL.txt](server/internal/web/assets/board/font/OFL.txt).
+
+The server board images (the four dashboard tiles and the empty "My turn" picture in `server/internal/web/assets/board/img/`) were
+made with FLUX.2 [klein] 4B (Apache-2.0).
