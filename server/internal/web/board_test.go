@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"image/png"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -224,8 +225,9 @@ var boardChecklist = []boardRow{
 		"refused: true }", `id="filterbar"`, "renderFilterBar", "R.requery()", "filter_keys", "P.unfiltered(S.board)", "var qLater = later(function () { refilter(); }, SEARCH_WAIT);", "var SEARCH_WAIT = 300;"},
 		[]string{"commits", "sha", "filter", "labels", "done_read"}},
 	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil},
-	{"폰 너비 · 판(정적 기본은 어두운 판, 스크립트가 고른 판 · 시스템 설정으로 갈아 단다)", []string{"@media (max-width: 900px)",
-		`<html lang="ko" data-board data-theme="dark">`, `document.documentElement.setAttribute("data-theme", P.themeOf(`}, nil},
+	{"폰 너비 · 판(정적 기본은 어두운 판, 스크립트가 고른 판 · 시스템 설정으로 갈아 단다 · 밝기 단추는 폰에서 누름 높이 44px)", []string{"@media (max-width: 900px)",
+		`<html lang="ko" data-board data-theme="dark">`, `document.documentElement.setAttribute("data-theme", P.themeOf(`,
+		"details.fold > summary, .mpanel .themes button { min-height: 44px; }"}, nil},
 	{"상세: 본문 마크다운 · 닫은 까닭 · 경로 · 판단 전문 · 개정 이력", []string{"mdTree", `"본문"`, `"닫은 까닭"`, `"경로"`, `"판단 ("`, `"개정 이력 ("`},
 		[]string{"item", "Body", "CloseReason", "Paths", "judgments", "revisions", "Title", "Kind", "At", "Rev", "Reason", "Changed", "via", "act"}},
 	{"사람 축 · 내 차례", []string{`"미확인"`, `id="mine"`, `"view", "all"`, "계정 없는 로그인이라 담당자로 거르지 않는다"},
@@ -387,7 +389,7 @@ var boardChecklistEighth = []boardRow{
 		[]string{"period", "days", "tz", "start", "day_starts", "viewer", "labels", "branches", "failures"}},
 	{"타일 넷(그림 · 수 · 이름) → 그 거르기의 표 · 모름 ≠ 0 · 빈 상태 그림 · 막힌 카드 목록", []string{"P.tileAddress(t)", "openAddress(addr)",
 		"if (P.tileLive(drawn, S)) openAddress(addr)", "P.tileCount(t)", `imgEl("tile-" + t.key)`, `imgEl("empty")`, "P.statsEmpty(v)", "P.emptyClears(v)",
-		`el("span", "dimg " + name)`, "openerEl({ project: project, id: c.id }, c.title)", "paintCardsHead(v, box, v.failures)"},
+		`el("span", "dimg dimg-" + name)`, "openerEl({ project: project, id: c.id }, c.title)", "paintCardsHead(v, box, v.failures)"},
 		[]string{"tiles", "key", "count", "query", "cards", "blocked", "more", "title", "line", "at"}},
 	{"차트 넷: 사람 차례 응답(p50 · p90 선) · 날마다 랜딩(막대) · 날마다 판단(종류별 쌓기) · 낡은 기기 · 서브 프로젝트(가로 막대) · 툴팁 · 표로 보기 · 모름",
 		[]string{"P.turnSeries(v.turns)", "P.linePath(pts)", "P.barPath(b.cx - b.bw / 2, y, b.bw, f.h - f.b - y, P.CHART.round)",
@@ -1128,8 +1130,8 @@ var themeValue = regexp.MustCompile(`^(?:#[0-9A-Fa-f]{6}|rgba\([^)]*\)|url\("[^"
 
 // TestBoardThemeBlocks 는 밝은 판 덩이가 어두운 판 덩이의 색 토큰을 **같은 이름 집합으로** 다시 정하는지다(밝은 판 구현 메모 「토큰」): 어두운 덩이에서
 // 값이 색 · rgba · 그림 주소인 토큰 = 밝은 덩이의 토큰(빠진 것도 더한 것도 없다 - 빠지면 밝은 판에 어두운 값이 새고, 글자 · 여백 토큰은 한 벌이다).
-// 그리고 대시보드 그림(DASH_IMAGES)마다 두 덩이에 판 그림 주소(--img-<이름>)가 있고 규칙 .dimg.<이름> 이 그 토큰을 쓴다(그림은 CSS 가 판을 따라
-// 바꾼다 - 스크립트가 판을 모른다).
+// 그리고 대시보드 그림(DASH_IMAGES)마다 두 덩이에 판 그림 주소(--img-<이름>)가 있고 규칙 .dimg-<이름> 이 그 토큰을 쓴다(그림은 CSS 가 판을 따라
+// 바꾼다 - 스크립트가 판을 모른다). 그림 이름은 .dimg- 접두로 묶는다 - 맨 이름(.empty)이면 같은 이름의 글 규칙이 그림 자리에 걸린다.
 func TestBoardThemeBlocks(t *testing.T) {
 	dark, light, style := boardThemeTokens(t)
 	want := map[string]bool{}
@@ -1174,8 +1176,8 @@ func TestBoardThemeBlocks(t *testing.T) {
 		if dark[k] != `url("ui/img/`+n+`.png")` || light[k] != `url("ui/img/`+n+`.light.png")` {
 			t.Errorf("%s = 어두운 판 %q · 밝은 판 %q - url(\"ui/img/%s.png\") · url(\"ui/img/%s.light.png\") 여야 한다", k, dark[k], light[k], n, n)
 		}
-		if !strings.Contains(style, ".dimg."+n+" { --img: var("+k+"); }") {
-			t.Errorf("규칙 .dimg.%s 가 %s 를 쓰지 않는다", n, k)
+		if !strings.Contains(style, ".dimg-"+n+" { --img: var("+k+"); }") {
+			t.Errorf("규칙 .dimg-%s 가 %s 를 쓰지 않는다", n, k)
 		}
 	}
 	if !strings.Contains(style, ".dimg { display: inline-block; background: var(--img) center / contain no-repeat; }") {
@@ -1195,70 +1197,245 @@ func TestBoardThemeBlocks(t *testing.T) {
 	}
 }
 
-// relLum 은 #RRGGBB 의 WCAG 2.x 상대 휘도다.
-func relLum(t *testing.T, hex string) float64 {
+// linRGB 는 #RRGGBB 의 선형 sRGB 다(감마를 푼 0~1).
+func linRGB(t *testing.T, hex string) [3]float64 {
 	t.Helper()
 	if !regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`).MatchString(hex) {
 		t.Fatalf("색 %q 가 #RRGGBB 가 아니다 - 대비를 못 잰다", hex)
 	}
-	var lum float64
-	for i, w := range []float64{0.2126, 0.7152, 0.0722} {
+	var out [3]float64
+	for i := range out {
 		v, _ := strconv.ParseUint(hex[1+2*i:3+2*i], 16, 8)
 		c := float64(v) / 255
 		if c <= 0.04045 {
-			c /= 12.92
+			out[i] = c / 12.92
 		} else {
-			c = math.Pow((c+0.055)/1.055, 2.4)
+			out[i] = math.Pow((c+0.055)/1.055, 2.4)
 		}
-		lum += w * c
 	}
-	return lum
+	return out
 }
 
-// boardGrounds 는 글이 올라가는 바탕 넷이다(쪽 바탕 · 판 · 올림 · 홈).
-var boardGrounds = []string{"--ground", "--panel", "--raise", "--slot"}
-
-// boardContrastPairs 는 두 판에서 재는 글 · 바탕 짝이다(밝은 판 구현 메모 「대비 표」와 같은 열): 글은 4.5:1, 경계(초점 · 내 차례 왼쪽 선 · 강조
-// 단추 테두리 · 입력 경계 - WCAG 1.4.11)는 3:1. 강조 단추 면(--amber-fill)과 바탕의 대비는 기준 밖이다 - 경계는 테두리 --amber 가 진다.
-var boardContrastPairs = []struct {
-	fg   string
-	bgs  []string
-	need float64
-}{
-	{"--ink", append(slices.Clone(boardGrounds), "--amber-bg"), 4.5},
-	{"--ink-2", append(slices.Clone(boardGrounds), "--amber-bg"), 4.5},
-	{"--ink-3", append(slices.Clone(boardGrounds), "--amber-bg"), 4.5},
-	{"--amber", append(slices.Clone(boardGrounds), "--amber-bg"), 4.5},
-	{"--amber-why", []string{"--amber-bg"}, 4.5},
-	{"--run", boardGrounds, 4.5},
-	{"--stop", boardGrounds, 4.5},
-	{"--amber-ink", []string{"--amber-fill"}, 4.5},
-	{"--amber", boardGrounds, 3},
-	{"--edge", boardGrounds, 3},
+// relLum 은 #RRGGBB 의 WCAG 2.x 상대 휘도다.
+func relLum(t *testing.T, hex string) float64 {
+	t.Helper()
+	c := linRGB(t, hex)
+	return 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2]
 }
 
-// TestBoardThemeContrast 는 두 판 덩이의 값으로 글 · 경계 대비를 잰다(WCAG 2.x): 짝(boardContrastPairs)마다 두 판 모두 기준 이상. 값을 바꾸는 날도
-// 시험이 대비로 지킨다(값 자체를 박지 않는다).
+// contrastOf 는 두 색의 WCAG 2.x 대비다.
+func contrastOf(t *testing.T, a, b string) float64 {
+	t.Helper()
+	x, y := relLum(t, a), relLum(t, b)
+	return (math.Max(x, y) + 0.05) / (math.Min(x, y) + 0.05)
+}
+
+// boardRuleColors 는 토큰 덩이 밖 규칙이 칠하는 색 토큰과 그 토큰을 쓰는 규칙 머리다: grounds = 바탕으로 까는 토큰(background · background-color,
+// 그리고 글이 아닌 SVG 도형의 fill), texts = 글 색 토큰(color, 그리고 SVG 글의 fill). SVG 글은 스크립트가 svgEl("text", …, "<이름>") 으로 짓는
+// 이름이다 - 규칙 머리의 마지막 이름이 그것이면 그 fill 은 글 색이다. blocks 는 선언 덩이마다 속성 → 쓴 토큰이다(한 규칙이 바탕과 글을 함께
+// 정하는지 잴 때 쓴다).
+func boardRuleColors(t *testing.T, style, script string) (grounds, texts map[string][]string, blocks []map[string][]string) {
+	t.Helper()
+	textCls := map[string]bool{}
+	for _, m := range regexp.MustCompile(`svgEl\("text", \{[^}]*\}, "([a-z]+)"`).FindAllStringSubmatch(script, -1) {
+		textCls[m[1]] = true
+	}
+	if len(textCls) < 3 {
+		t.Fatalf("스크립트가 짓는 SVG 글 이름 %d개 - svgEl(\"text\", …) 을 못 읽었다", len(textCls))
+	}
+	rest := regexp.MustCompile(`:root\[data-board\](?:\[data-theme="light"\])? \{[^}]*\}`).ReplaceAllString(style, "")
+	grounds, texts = map[string][]string{}, map[string][]string{}
+	last := regexp.MustCompile(`\.([a-z][a-z0-9-]*)\s*$`)
+	use := regexp.MustCompile(`var\((--[a-z0-9-]+)`)
+	for _, m := range regexp.MustCompile(`([^{}]*)\{([^{}]*)\}`).FindAllStringSubmatch(rest, -1) {
+		sel := strings.TrimSpace(m[1])
+		block := map[string][]string{}
+		for _, d := range strings.Split(m[2], ";") {
+			prop, val, ok := strings.Cut(d, ":")
+			if !ok {
+				continue
+			}
+			prop = strings.TrimSpace(prop)
+			for _, u := range use.FindAllStringSubmatch(val, -1) {
+				tok := u[1]
+				block[prop] = append(block[prop], tok)
+				switch prop {
+				case "background", "background-color":
+					grounds[tok] = append(grounds[tok], sel)
+				case "color":
+					texts[tok] = append(texts[tok], sel)
+				case "fill":
+					for _, part := range strings.Split(sel, ",") {
+						if c := last.FindStringSubmatch(part); c != nil && textCls[c[1]] {
+							texts[tok] = append(texts[tok], strings.TrimSpace(part))
+						} else {
+							grounds[tok] = append(grounds[tok], strings.TrimSpace(part))
+						}
+					}
+				}
+			}
+		}
+		blocks = append(blocks, block)
+	}
+	return grounds, texts, blocks
+}
+
+// boardNotGrounds 는 규칙이 바탕으로 까는데 글이 올라가지 않는 토큰과 그 까닭이다 - 대비 곱에서 뺀다.
+var boardNotGrounds = map[string]string{
+	"--scrim": "서랍 뒤 깔개(#detail-dim)는 빈 층이다 - 글은 그 위 서랍에 있다",
+	"--c":     "차트 계열 색(palette 의 --s0~ · --so)은 막대 · 점 · 견본 면이다 - 글이 안 올라가고 바탕과의 대비는 palette 쪽이 잰다",
+	"--img":   "그림 자리(.dimg)는 배경 그림이다 - 글이 없다",
+}
+
+// boardOnlyOn 은 짝을 좁히는 예외와 그 까닭이다: 글 토큰 → 그 글이 올라가는 바탕 하나(그 바탕 위에도 이 글만 온다). 한 규칙이 바탕과 글을 함께
+// 정해야 예외가 참이다 - 시험이 잰다(그 바탕을 까는 덩이는 모두 이 글 색을, 이 글 색을 쓰는 덩이는 모두 그 바탕을 함께 둔다).
+var boardOnlyOn = map[string]struct{ ground, why string }{
+	"--amber-ink": {"--amber-fill", "호박 면 위 글이다(강조 단추 · 글 고름) - 호박 면은 글 호박(--amber)과 갈라 둔 면 색이고 그 위 글은 늘 이것이다"},
+}
+
+// boardBoundaries 는 3:1(WCAG 1.4.11)로 재는 경계 토큰과 그 까닭이다(선 --line · --line-2 는 장식이라 뺀다). 바탕은 글과 같이 규칙에서 뽑은 바탕
+// 모두다(boardOnlyOn 의 면은 빼는데, 그 면의 경계는 면 밖 바탕과 갈리는 테두리라서다) - 단추 · 입력칸 · 카드가 그 위에 앉는다.
+var boardBoundaries = map[string]string{
+	"--amber": "초점 테두리 · 눌린 단추 · 강조 단추 테두리 · 내 차례 왼쪽 선",
+	"--edge":  "입력칸 · 보조 단추 테두리",
+}
+
+// TestBoardThemeContrast 는 두 판 덩이의 값으로 대비를 잰다(WCAG 2.x). 글: 규칙이 바탕으로 까는 토큰 모두 × 글 색 토큰 모두가 4.5:1 이다(짝은
+// 규칙에서 뽑는다 - 손으로 적은 표가 아니다. 짝을 좁히는 것은 까닭을 단 예외 boardNotGrounds · boardOnlyOn 뿐이고, 예외도 규칙과 맞댄다). 새 바탕
+// (예: 표 행 올림)이 생기면 모든 글 색과 저절로 잰다. 경계: boardBoundaries × 같은 바탕(boardOnlyOn 의 면 빼고)이 3:1. 값을 바꾸는 날도 시험이
+// 대비로 지킨다.
 func TestBoardThemeContrast(t *testing.T) {
-	dark, light, _ := boardThemeTokens(t)
+	dark, light, style := boardThemeTokens(t)
+	grounds, texts, blocks := boardRuleColors(t, style, scriptOf(t, getBoard(t).Body.String()))
+	themeTok := func(k string) bool { return themeValue.MatchString(dark[k]) && !strings.HasPrefix(k, "--img-") }
+	for k, sels := range grounds {
+		_, skip := boardNotGrounds[k]
+		if !skip && !themeTok(k) {
+			t.Errorf("바탕 토큰 %s(%s)가 판 덩이의 색이 아니다 - 덩이에 두거나, 글이 안 올라가면 까닭과 함께 boardNotGrounds 에 적는다", k, sels[0])
+		}
+	}
+	for k, sels := range texts {
+		if !themeTok(k) {
+			t.Errorf("글 색 토큰 %s(%s)가 판 덩이의 색이 아니다 - 두 판에서 대비를 못 잰다", k, sels[0])
+		}
+	}
+	for k := range boardNotGrounds {
+		if len(grounds[k]) == 0 {
+			t.Errorf("예외 boardNotGrounds 의 %s 를 바탕으로 까는 규칙이 없다 - 낡은 예외를 지운다", k)
+		}
+	}
+	for k, o := range boardOnlyOn {
+		if len(texts[k]) == 0 || len(grounds[o.ground]) == 0 {
+			t.Errorf("예외 boardOnlyOn 의 %s · %s 를 쓰는 규칙이 없다 - 낡은 예외를 지운다", k, o.ground)
+		}
+		for _, b := range blocks {
+			bg := slices.Contains(b["background"], o.ground) || slices.Contains(b["background-color"], o.ground)
+			if fg := slices.Contains(b["color"], k); bg != fg {
+				t.Errorf("한 규칙이 바탕 %s 와 글 %s 를 함께 정하지 않는다(바탕 %v · 글 %v: %v) - 예외 boardOnlyOn 이 거짓이 된다", o.ground, k, bg, fg, b)
+			}
+		}
+	}
+	var gs, ts []string
+	for k := range grounds {
+		if _, skip := boardNotGrounds[k]; !skip {
+			gs = append(gs, k)
+		}
+	}
+	for k := range texts {
+		ts = append(ts, k)
+	}
+	slices.Sort(gs)
+	slices.Sort(ts)
+	if len(gs) < 5 || len(ts) < 6 {
+		t.Fatalf("바탕 %d개 · 글 색 %d개 - 규칙을 못 읽었다", len(gs), len(ts))
+	}
+	only := func(fg, bg string) bool {
+		if o, ok := boardOnlyOn[fg]; ok {
+			return o.ground == bg
+		}
+		for _, o := range boardOnlyOn {
+			if o.ground == bg {
+				return false
+			}
+		}
+		return true
+	}
 	n := 0
 	for _, th := range []struct {
 		name string
 		tok  map[string]string
 	}{{"어두운 판", dark}, {"밝은 판", light}} {
-		for _, p := range boardContrastPairs {
-			for _, bg := range p.bgs {
-				a, b := relLum(t, th.tok[p.fg]), relLum(t, th.tok[bg])
-				r := (math.Max(a, b) + 0.05) / (math.Min(a, b) + 0.05)
+		for _, fg := range ts {
+			for _, bg := range gs {
+				if !only(fg, bg) {
+					continue
+				}
 				n++
-				if r < p.need {
-					t.Errorf("%s: %s(%s) / %s(%s) 대비 %.2f < %v", th.name, p.fg, th.tok[p.fg], bg, th.tok[bg], r, p.need)
+				if r := contrastOf(t, th.tok[fg], th.tok[bg]); r < 4.5 {
+					t.Errorf("%s: 글 %s(%s · %s) / 바탕 %s(%s · %s) 대비 %.2f < 4.5", th.name, fg, th.tok[fg], texts[fg][0], bg, th.tok[bg], grounds[bg][0], r)
+				}
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(boardBoundaries)) {
+			for _, bg := range gs {
+				if !only("", bg) {
+					continue
+				}
+				n++
+				if r := contrastOf(t, th.tok[k], th.tok[bg]); r < 3 {
+					t.Errorf("%s: 경계 %s(%s - %s) / %s(%s) 대비 %.2f < 3", th.name, k, th.tok[k], boardBoundaries[k], bg, th.tok[bg], r)
 				}
 			}
 		}
 	}
-	if n != 76 {
-		t.Fatalf("잰 짝 %d개 - 두 판 × 38 짝이어야 한다", n)
+	t.Logf("바탕 %v · 글 색 %v - 잰 짝 %d개(두 판)", gs, ts, n)
+}
+
+// boardStatusColors 는 상태 셋이다: 사람 · 내 차례(--amber), 진행(--run), 막힘(--stop).
+var boardStatusColors = []string{"--amber", "--run", "--stop"}
+
+// deutLab 은 #RRGGBB 를 적록 색각(제2색맹, Machado 2009 심도 1 - 선형 sRGB 에 거는 행렬)으로 흉내 낸 색의 CIELAB(D65)다.
+func deutLab(t *testing.T, hex string) [3]float64 {
+	t.Helper()
+	m := [3][3]float64{{0.367322, 0.860646, -0.227968}, {0.280085, 0.672501, 0.047413}, {-0.011820, 0.042940, 0.968881}}
+	c := linRGB(t, hex)
+	var s [3]float64
+	for i := range s {
+		s[i] = math.Min(1, math.Max(0, m[i][0]*c[0]+m[i][1]*c[1]+m[i][2]*c[2]))
+	}
+	xyz := [3]float64{
+		(0.4124564*s[0] + 0.3575761*s[1] + 0.1804375*s[2]) / 0.95047,
+		0.2126729*s[0] + 0.7151522*s[1] + 0.0721750*s[2],
+		(0.0193339*s[0] + 0.1191920*s[1] + 0.9503041*s[2]) / 1.08883,
+	}
+	f := func(v float64) float64 {
+		if v > 216.0/24389 {
+			return math.Cbrt(v)
+		}
+		return (24389.0/27*v + 16) / 116
+	}
+	return [3]float64{116*f(xyz[1]) - 16, 500 * (f(xyz[0]) - f(xyz[1])), 200 * (f(xyz[1]) - f(xyz[2]))}
+}
+
+// boardStatusDeltaMin 은 상태 셋 짝의 적록 색각 흉내 거리(ΔE76) 아래끝이다 - 두 판 모두.
+const boardStatusDeltaMin = 15.0
+
+// TestBoardStatusColorsApartForDeuteranopia 는 상태 셋(boardStatusColors)이 적록 색각에서도 서로 갈리는지 잰다: 두 판 모두 짝마다 흉내 낸 색의
+// 거리가 boardStatusDeltaMin 이상. 상태는 글 · 자리로도 갈리지만 한눈에 가르는 것은 색이다 - 밝은 판에서 주홍 막힘은 짙은 호박과 같아진다.
+func TestBoardStatusColorsApartForDeuteranopia(t *testing.T) {
+	dark, light, _ := boardThemeTokens(t)
+	for _, th := range []struct {
+		name string
+		tok  map[string]string
+	}{{"어두운 판", dark}, {"밝은 판", light}} {
+		for i, a := range boardStatusColors {
+			for _, b := range boardStatusColors[i+1:] {
+				la, lb := deutLab(t, th.tok[a]), deutLab(t, th.tok[b])
+				if d := math.Sqrt((la[0]-lb[0])*(la[0]-lb[0]) + (la[1]-lb[1])*(la[1]-lb[1]) + (la[2]-lb[2])*(la[2]-lb[2])); d < boardStatusDeltaMin {
+					t.Errorf("%s: %s(%s) · %s(%s) 가 적록 색각에서 ΔE %.1f < %v - 상태가 색으로 안 갈린다", th.name, a, th.tok[a], b, th.tok[b], d, boardStatusDeltaMin)
+				}
+			}
+		}
 	}
 }
 
@@ -1296,15 +1473,20 @@ func TestBoardThemePick(t *testing.T) {
 	if !regexp.MustCompile(`\n  document\.addEventListener\("DOMContentLoaded", init\);[^\n]*\n\}\)\(\);\s*$`).MatchString(script) {
 		t.Error("init 을 문서를 다 읽은 뒤(DOMContentLoaded)에 부르지 않는다 - 머리의 스크립트가 아직 없는 몸을 짓는다")
 	}
-	for fn, want := range map[string]string{
-		"applyTheme": `document.documentElement.setAttribute("data-theme", P.themeOf(themePick, !!(themeSys && themeSys.matches)));`,
-		"setTheme":   `if (themePick) localStorage.setItem(THEME_KEY, themePick); else localStorage.removeItem(THEME_KEY);`,
-		"init":       `onMedia(themeSys, applyTheme);`,
+	// 다른 탭에서 고른 판(storage - 같은 키, 저장소를 통째 지우면 key 가 null)도 이 탭이 따른다. 단추 값은 P.themeChoice 하나가 가른다.
+	for _, c := range [][2]string{
+		{"applyTheme", `document.documentElement.setAttribute("data-theme", P.themeOf(themePick, !!(themeSys && themeSys.matches)));`},
+		{"setTheme", "var c = P.themeChoice(pick);\n    themePick = c === \"system\" ? null : c;"},
+		{"setTheme", `if (themePick) localStorage.setItem(THEME_KEY, themePick); else localStorage.removeItem(THEME_KEY);`},
+		{"storedTheme", `try { return localStorage.getItem(THEME_KEY); } catch (e) { return null; }`},
+		{"init", "onMedia(themeSys, applyTheme);\n    window.addEventListener(\"storage\", function (e) {\n" +
+			"      if (e.key === THEME_KEY || e.key === null) { themePick = storedTheme(); applyTheme(); }"},
 	} {
-		if !strings.Contains(fnBody(t, script, fn), want) {
-			t.Errorf("%s 에 %s 가 없다", fn, want)
+		if !strings.Contains(fnBody(t, script, c[0]), c[1]) {
+			t.Errorf("%s 에 %s 가 없다", c[0], c[1])
 		}
 	}
+	mustContain(t, script, "\n  var themePick = storedTheme();\n  applyTheme();\n", "판을 맨 앞에서 저장 값(storedTheme)으로 달지 않는다")
 	mustContain(t, script, `var themeSys = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;`, "시스템 설정(밝음)을 읽지 않는다")
 	mustContain(t, doc, `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {`, "palette 의 시스템 설정 덩이가 보드의 밝은 판을 덮는다")
 	acct := body(t, adminFixture())

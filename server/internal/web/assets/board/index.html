@@ -11,12 +11,14 @@
    어두운 판이고, 아래 밝은 판 덩이([data-theme="light"])가 같은 색 토큰 이름 집합만 다시 정한다(글자 · 여백은 한 벌). html 의 data-theme 은 정적으로
    "dark" 이고 스크립트가 맨 먼저 실제 판으로 갈아 단다(P.themeOf - 고른 판 fd-board-theme, 없으면 시스템 설정). 계정 화면은 data-board 가 없어
    palette 그대로고, 차트 계열 슬롯(--s0~--s4 · --so)은 palette 가 data-theme 을 따라 낸다. 호박은 둘이다: --amber 는 글 · 선(초점 · 눌림 · 내 차례 글),
-   --amber-fill 은 면(강조 단추 · 글 고름 - 경계는 테두리 --amber 가 진다). 대비(두 판 모두 - TestBoardThemeContrast): 글은 모든 바탕에서 4.5:1,
-   --amber · --edge 경계는 3:1(WCAG 1.4.11), 선(--line · --line-2)은 장식이다. 그림 주소(--img-*)도 판마다 이 덩이에 있다(.dimg) */
+   --amber-fill 은 면(강조 단추 · 글 고름 - 경계는 테두리 --amber 가 진다). 대비(두 판 모두 - TestBoardThemeContrast): 규칙이 바탕으로 까는 토큰
+   모두 × 글 색 토큰 모두가 4.5:1(시험이 규칙에서 뽑는다 - 짝을 좁히는 것은 까닭을 단 예외뿐), --amber · --edge 경계는 3:1(WCAG 1.4.11), 선(--line ·
+   --line-2)은 장식이라 바탕으로 깔지 않는다(표 행 올림은 --hover). 상태 셋(--amber · --run · --stop)은 적록 색각에서도 갈린다. 그림 주소(--img-*)도
+   판마다 이 덩이에 있다(.dimg) */
 :root[data-board] {
   color-scheme: dark;
-  --ground:#0E1216; --panel:#151A20; --raise:#1B2129; --slot:#090C0F;
-  --line:#232A33; --line-2:#2E3640; --edge:#606C7A;
+  --ground:#0E1216; --panel:#151A20; --raise:#1B2129; --slot:#090C0F; --hover:#232A33;
+  --line:#232A33; --line-2:#2E3640; --edge:#687482;
   --ink:#ECEFF3; --ink-2:#A4AFBB; --ink-3:#8592A0;
   --amber:#FFB81C; --amber-fill:#FFB81C; --amber-ink:#1A1300; --amber-dim:#3A2C08; --amber-bg:#1E1C14; --amber-why:#E8D3A0;
   --run:#4FD1A5; --stop:#FF5F52;
@@ -34,14 +36,16 @@
   --r-slot:4px; --r-btn:6px; --r-card:8px;
 }
 /* 밝은 판(낮 화면): 바탕 < 판 < 올림 순서로 위로 올수록 밝다(어두운 판과 같은 층). 홈(--slot)은 바탕보다 한 단 짙은 눌린 칸이다. 글 호박은 흰 바탕에서도
-   4.5:1 인 짙은 호박(#975A00), 면 호박은 한 단 깊은 밝은 호박(#F5AC12)이다. 서랍 뒤 깔개 · 그림자는 바탕을 섞으면 밝게 깔려서 따로 정한다 */
+   4.5:1 인 짙은 호박(#975A00), 면 호박은 한 단 깊은 밝은 호박(#F5AC12)이다. 막힘(--stop)은 호박 쪽 주홍이 아니라 자줏빛 빨강이다 - 적록 색각에서
+   주홍은 짙은 호박과 같아진다. 표 행 올림(--hover)은 홈과 같은 값이다 - 선(--line) 위에서는 흐린 글이 4.5:1 이 안 된다. 서랍 뒤 깔개 · 그림자는
+   바탕을 섞으면 밝게 깔려서 따로 정한다 */
 :root[data-board][data-theme="light"] {
   color-scheme: light;
-  --ground:#F2F4F6; --panel:#F9FAFB; --raise:#FFFFFF; --slot:#E7EBEF;
+  --ground:#F2F4F6; --panel:#F9FAFB; --raise:#FFFFFF; --slot:#E7EBEF; --hover:#E7EBEF;
   --line:#DCE1E6; --line-2:#C9D0D7; --edge:#76818D;
   --ink:#12171D; --ink-2:#47525E; --ink-3:#5B6774;
   --amber:#975A00; --amber-fill:#F5AC12; --amber-ink:#1A1300; --amber-dim:#E3BC6A; --amber-bg:#FFF5DE; --amber-why:#6B4800;
-  --run:#08734F; --stop:#B8241A;
+  --run:#08734F; --stop:#B3123A;
   --scrim:rgba(18,23,29,.38); --shadow:rgba(18,23,29,.16);
   --img-tile-open:url("ui/img/tile-open.light.png"); --img-tile-running:url("ui/img/tile-running.light.png");
   --img-tile-human:url("ui/img/tile-human.light.png"); --img-tile-blocked:url("ui/img/tile-blocked.light.png"); --img-empty:url("ui/img/empty.light.png");
@@ -363,7 +367,7 @@ table.cardtable { border-collapse: separate; border-spacing: 0; width: 100%; fon
 .cardtable th[aria-sort="ascending"], .cardtable th[aria-sort="descending"] { color: var(--ink); }
 .cardtable .num { text-align: right; white-space: nowrap; }
 .cardtable tr.crow { cursor: pointer; }
-.cardtable tr.crow:hover td { background: var(--line); } /* 묶음 머리(--panel)와 다른 바탕 - 올린 행이 머리 줄처럼 안 보이게 */
+.cardtable tr.crow:hover td { background: var(--hover); } /* 묶음 머리(--panel)와 다른 바탕 - 올린 행이 머리 줄처럼 안 보이게 */
 .cardtable tr.grow th { height: 36px; background: var(--panel); color: var(--ink-2); font-size: var(--fs-th); font-weight: 600; }
 .cardtable tr.grow th.lvl1 { padding-left: var(--sp-6); font-weight: 500; }
 .cardtable tr.crow.lvl1 > td:first-child { padding-left: var(--sp-5); }
@@ -498,11 +502,11 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 .dempty .dimg { width: 320px; max-width: 80%; aspect-ratio: 4 / 3; } /* 그림은 640×480(2배) - 320×240 으로 그린다 */
 /* 대시보드 그림(imgEl)은 배경 그림 자리다: 주소는 판마다 토큰 덩이의 --img-<이름>이라 판이 바뀌면 그림도 따라 바뀐다. 크기는 자리(.tile · .dempty)가 정한다 */
 .dimg { display: inline-block; background: var(--img) center / contain no-repeat; }
-.dimg.tile-open { --img: var(--img-tile-open); }
-.dimg.tile-running { --img: var(--img-tile-running); }
-.dimg.tile-human { --img: var(--img-tile-human); }
-.dimg.tile-blocked { --img: var(--img-tile-blocked); }
-.dimg.empty { --img: var(--img-empty); }
+.dimg-tile-open { --img: var(--img-tile-open); }
+.dimg-tile-running { --img: var(--img-tile-running); }
+.dimg-tile-human { --img: var(--img-tile-human); }
+.dimg-tile-blocked { --img: var(--img-tile-blocked); }
+.dimg-empty { --img: var(--img-empty); }
 @media (max-width: 900px) {
   /* 폰 칸반: 띠가 곧 열 탭 - 한 번에 한 열(.on - P.colOn, 첫 열은 사람 차례). 끌어 옮기기는 없다(서랍의 「옮기기」). 문턱은 P.PHONE_MAX 와 같다.
      띠는 줄을 바꿔 탭 여섯이 다 보인다(가로로 밀어야 보이는 탭이 없다) */
@@ -525,7 +529,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
   header.top .grow { flex: 1 1 100%; }
   header.top .pages { height: 42px; min-height: 0; }
   header.top #q { flex: 1 1 0; min-width: 0; width: auto; }
-  header.top [data-write="add"] button, details.menu > summary, details.fold > summary { min-height: 44px; }
+  header.top [data-write="add"] button, details.menu > summary, details.fold > summary, .mpanel .themes button { min-height: 44px; }
   .hint.kbd { display: none; }
   /* 폰 서랍: 바닥 띠 대신 아래 띠(#pick-bar - 고를 수 있는 결정 · 선택 카드만, 추천이 미리 골라짐). 보기 안 고르기 단추는 숨기고 보기 카드를 누르면
      띠의 보기가 바뀐다 */
@@ -3487,8 +3491,7 @@ var FDPure = (function () {
   // 짓기(init)는 몸을 다 읽은 뒤다. themePick = 고른 판의 저장 값(fd-board-theme - 0.90 전 「밝기」 토글과 같은 키 · 값), themeSys = 시스템 설정(밝음).
   var THEME_KEY = "fd-board-theme";
   var themeSys = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
-  var themePick = null;
-  try { themePick = localStorage.getItem(THEME_KEY); } catch (e) { /* 못 읽으면 시스템 설정을 따른다 */ }
+  var themePick = storedTheme();
   applyTheme();
   var COLS = P.COLUMN_NAMES, STATES = P.STATE_NAMES;
   var $ = function (id) { return document.getElementById(id); };
@@ -5744,11 +5747,12 @@ var FDPure = (function () {
     if (kids !== undefined) add(e, kids);
     return e;
   }
-  // imgEl 은 대시보드 그림 하나다(P.DASH_IMAGES 의 이름만): 배경 그림 자리(.dimg <이름>)이고 주소는 판마다 토큰 덩이의 --img-<이름>이다(같은 출처의
-  // ui/img 파일 - 하루 캐시 · ETag). 판을 바꾸면 CSS 가 그림을 갈아 끼운다(여기는 판을 모른다). 그림은 꾸밈이라 읽지 않는다(수 · 이름은 글로 있다).
+  // imgEl 은 대시보드 그림 하나다(P.DASH_IMAGES 의 이름만): 배경 그림 자리(.dimg .dimg-<이름> - 이름을 접두로 묶어 .empty 같은 글 규칙과 안 겹친다)이고
+  // 주소는 판마다 토큰 덩이의 --img-<이름>이다(같은 출처의 ui/img 파일 - 하루 캐시 · ETag). 판을 바꾸면 CSS 가 그림을 갈아 끼운다(여기는 판을
+  // 모른다). 그림은 꾸밈이라 읽지 않는다(수 · 이름은 글로 있다).
   function imgEl(name) {
     if (P.DASH_IMAGES.indexOf(name) < 0) return null;
-    var i = el("span", "dimg " + name);
+    var i = el("span", "dimg dimg-" + name);
     i.setAttribute("aria-hidden", "true");
     return i;
   }
@@ -6619,9 +6623,14 @@ var FDPure = (function () {
       b.setAttribute("aria-pressed", String(b.getAttribute("data-theme-pick") === on));
     });
   }
+  // storedTheme 은 고른 판의 저장 값이다(없거나 저장소를 못 읽으면 null - 시스템 설정을 따른다). 모르는 값도 그대로 돌려준다 - 가르는 것은 P.themeChoice.
+  function storedTheme() {
+    try { return localStorage.getItem(THEME_KEY); } catch (e) { return null; }
+  }
   // setTheme 은 밝기 단추 하나다: 시스템이면 저장 값을 지우고(시스템 설정을 따라간다), 밝게 · 어둡게면 그 값을 적는다. 저장을 못 해도 이 창은 고른 판이다.
   function setTheme(pick) {
-    themePick = pick === "light" || pick === "dark" ? pick : null;
+    var c = P.themeChoice(pick);
+    themePick = c === "system" ? null : c;
     try {
       if (themePick) localStorage.setItem(THEME_KEY, themePick); else localStorage.removeItem(THEME_KEY);
     } catch (e) { /* 이 창에서만 고른 판이 선다 */ }
@@ -6708,12 +6717,15 @@ var FDPure = (function () {
     };
     onMedia(narrow, onNarrow);
     // 밝기: 계정 메뉴의 단추 셋(P.themeChoice 의 셋 - 판은 스크립트 맨 앞에서 달았고 여기서 단추 눌림을 그린다)과 시스템 설정의 바뀜(고른 판이
-    // 없을 때만 판이 바뀐다 - P.themeOf)
+    // 없을 때만 판이 바뀐다 - P.themeOf), 다른 탭에서 고른 판(같은 키 - 저장소를 통째 지우면 key 가 null. 이 탭이 쓴 것은 이 탭에 안 온다)
     Array.prototype.forEach.call(document.querySelectorAll("button[data-theme-pick]"), function (b) {
       b.addEventListener("click", function () { setTheme(b.getAttribute("data-theme-pick")); });
     });
     applyTheme();
     onMedia(themeSys, applyTheme);
+    window.addEventListener("storage", function (e) {
+      if (e.key === THEME_KEY || e.key === null) { themePick = storedTheme(); applyTheme(); }
+    });
     $("project").addEventListener("change", function () { enterProject($("project").value, false); renderProjectView(); });
     wireDrops();
     $("more-done").addEventListener("click", moreDone);

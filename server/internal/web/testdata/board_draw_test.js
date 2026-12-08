@@ -21,7 +21,7 @@ const HOOK = "\n  globalThis.__fdIn = function (src) { return eval(src); };";
 let LANG = "ko";
 // browserOf 는 판 시험의 브라우저다: 저장소(Map - stored 가 있으면 fd-board-theme 에 넣고, broken 이면 읽기 · 쓰기가 던진다)와 매체 질의
 // (prefers-color-scheme: light 는 light, 그 밖은 늘 아님 - flip(v) 이 시스템 밝음을 바꾸고 change 를 보낸다). env 가 없으면(다른 시험) 매체 질의가
-// 없는 브라우저 · 늘 빈 저장소다.
+// 없는 브라우저 · 늘 빈 저장소다. 창(window)의 사건은 boot 가 받아 두고 fire(종류, 사건)가 보낸다(다른 탭의 저장 - storage).
 function browserOf(env) {
   if (!env) return { localStorage: { getItem: () => null, setItem() {} } };
   const store = new Map(env.stored === undefined || env.stored === null ? [] : [["fd-board-theme", env.stored]]);
@@ -52,8 +52,9 @@ function boot(lang, env) {
   assert.ok(at > 0 && /^[^\n]*\n\}\)\(\);\s*$/.test(page.script.slice(at + TAIL.length)),
     "스크립트 끝이 「document.addEventListener(\"DOMContentLoaded\", init); })();」 가 아니다 - 시험 문을 넣을 자리가 없다");
   const src = page.script.slice(0, at) + HOOK + page.script.slice(at);
-  const timers = [], br = browserOf(env);
+  const timers = [], br = browserOf(env), wins = {};
   const ctx = {
+    addEventListener: (type, f) => { (wins[type] = wins[type] || []).push(f); },
     document: doc, URL, URLSearchParams, TextDecoder, console,
     location: { search: "", href: "http://board.test/", hostname: "board.test" },
     history: { replaceState() {} },
@@ -72,7 +73,8 @@ function boot(lang, env) {
   parseBody(doc, body[1]);
   doc.dispatchEvent(new Ev("DOMContentLoaded", { bubbles: false }));
   const D = (s) => ctx.__fdIn(s);
-  return { doc, D, S: D("S"), P: D("P"), $: (id) => doc.getElementById(id), timers, store: br.store, flip: br.flip, early };
+  const fire = (type, e) => (wins[type] || []).forEach((f) => f(e));
+  return { doc, D, S: D("S"), P: D("P"), $: (id) => doc.getElementById(id), timers, store: br.store, flip: br.flip, fire, early };
 }
 
 // ---- 나무 읽기 도우미 ----
@@ -116,7 +118,7 @@ test("판: 저장 값(fd-board-theme)이 먼저, 없거나 모르는 값이면 �
   }
 });
 
-test("판: 시스템 설정이 바뀌면 고른 판이 없을 때만 따라가고, 단추는 저장 값을 쓰고(밝게 · 어둡게) 지운다(시스템)", () => {
+test("판: 시스템 설정이 바뀌면 고른 판이 없을 때만 따라가고, 단추는 저장 값을 쓰고(밝게 · 어둡게) 지우며(시스템), 다른 탭의 고름(storage)을 따른다", () => {
   const b = boot("ko", { stored: null, light: false });
   b.flip(true);
   assert.equal(themeOn(b), "light", "시스템이 밝아지면 따라간다");
@@ -141,6 +143,17 @@ test("판: 시스템 설정이 바뀌면 고른 판이 없을 때만 따라가�
   assert.deepEqual(themePressed(b), ["system"]);
   b.flip(false);
   assert.equal(themeOn(b), "dark");
+  // 다른 탭이 고른 판(storage 사건 - 같은 키, 저장소를 통째 지우면 key 가 null)을 따른다. 다른 키는 판을 건드리지 않는다
+  b.store.set("fd-board-theme", "light");
+  b.fire("storage", { key: "other" });
+  assert.equal(themeOn(b), "dark", "다른 키의 저장은 판과 상관없다");
+  b.fire("storage", { key: "fd-board-theme" });
+  assert.equal(themeOn(b), "light", "다른 탭에서 밝게를 고르면 이 탭도 밝다");
+  assert.deepEqual(themePressed(b), ["light"]);
+  b.store.clear();
+  b.fire("storage", { key: null });
+  assert.equal(themeOn(b), "dark", "다른 탭이 저장소를 지우면 시스템 설정(어두움)으로 돌아온다");
+  assert.deepEqual(themePressed(b), ["system"]);
   // 저장소를 못 쓰는 브라우저: 시스템 설정으로 열고, 고른 판은 이 창에서 선다
   const n = boot("ko", { stored: "dark", light: true, broken: true });
   assert.equal(themeOn(n), "light");
@@ -289,7 +302,7 @@ test("아래 판: 목록이 잘리면 「외 N장」이 그 열로 · 막힘 표
   assert.equal(b.$("mine-table").hidden, true);
   assert.equal(b.$("mine-empty").hidden, false);
   const em = b.$("mine-empty").firstChild;
-  assert.equal(cls(em), "dimg empty", "빈 내 차례는 빈 그림(판을 따르는 배경 그림 자리)");
+  assert.equal(cls(em), "dimg dimg-empty", "빈 내 차례는 빈 그림(판을 따르는 배경 그림 자리)");
   assert.equal(em.getAttribute("aria-hidden"), "true");
   b.D("renderBoard")();
   assert.equal(all(b.$("mine-empty"), ".dimg").length, 1, "다시 그려도 빈 그림은 하나다");
@@ -901,9 +914,9 @@ test("대시보드 타일: 수 · 이름 · 갈 표가 있으면 단추(title ·
   assert.equal(one(tiles[0], ".tname").textContent, "열림");
   assert.equal(tiles[0].title, "끝나지 않은 카드 - 표 보기로 연다");
   assert.equal(tiles[0].getAttribute("data-dk"), "tile:open");
-  assert.equal(cls(tiles[0].firstChild), "dimg tile-open");
+  assert.equal(cls(tiles[0].firstChild), "dimg dimg-tile-open");
   assert.equal(tiles[0].firstChild.getAttribute("aria-hidden"), "true", "그림은 꾸밈이다 - 수 · 이름이 글로 있다");
-  assert.equal(cls(tiles[1].firstChild), "dimg tile-" + b.S.board.tiles[1].key);
+  assert.equal(cls(tiles[1].firstChild), "dimg dimg-tile-" + b.S.board.tiles[1].key);
   assert.equal(tiles[1].tagName, "DIV");
   assert.equal(one(tiles[1], ".tn").textContent, "미확인");
   b.S.boardFrom = "다른 질의";
@@ -967,7 +980,7 @@ test("응답 시간 차트: 범례 · 끝 이름표는 화면 이름(보통 · �
 test("대시보드: 빈 거르기는 빈 그림 · 거르기 지우기(거른 것이 있을 때만), 날 경계 칩은 브라우저와 다를 때만, 저장 단추 · 해명이 없다", () => {
   const e = dash(dashV({ cards: [], filter: { project: "p", label: "x" } }));
   const em = one(e.$("dashboard"), ".dempty");
-  assert.equal(cls(em.firstChild), "dimg empty");
+  assert.equal(cls(em.firstChild), "dimg dimg-empty");
   assert.equal(kids(em, "div")[0].textContent, "이 거르기에 카드가 없다 - 셀 것이 없다.");
   assert.deepEqual(texts(em, "button"), ["거르기 지우기"]);
   assert.equal(e.$("dashboard").querySelector(".tiles"), null);
