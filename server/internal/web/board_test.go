@@ -1116,7 +1116,7 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 		service.HumanActResult{View: board.View{}}, service.AssignResult{}, service.ProjectViewResult{}, []board.Person{*p},
 		service.ItemParentResult{After: &brief.ItemRef, FlattenedFrom: &brief.ItemRef},
 		service.DecisionsView{Results: []service.DecisionRow{{JudgmentRow: service.JudgmentRow{Author: p, SupersededBy: "x",
-			LinkedJudgment: service.LinkedJudgment{Cards: []service.DecisionCard{{}}}}}}, Authors: []service.DecisionAuthor{{Person: p}}, Derived: failures},
+			LinkedJudgment: service.LinkedJudgment{Cards: []service.LinkedCard{{}}}}}}, Authors: []service.DecisionAuthor{{Person: p}}, Derived: failures},
 		service.SubprojectsBoardView{Subprojects: []service.SubprojectView{{}}, Members: []service.SubprojectMember{{}},
 			Branches: &service.KanbanBranches{Branches: []service.KanbanBranch{{Coordinator: &zero}}}, Shadowed: []judge.SubprojectShadow{{}},
 			Health: &service.SubprojectsBoardHealth{Texts: []string{"t"}, KanbanHealth: service.KanbanHealth{SubprojectHealth: service.SubprojectHealth{

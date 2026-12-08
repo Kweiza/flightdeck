@@ -159,19 +159,19 @@ func TestJudgmentsCarryAuthor(t *testing.T) {
 	}
 }
 
-// TestDecisionCardsAndAuthorsArePure 는 순수 함수 둘의 표다.
-func TestDecisionCardsAndAuthorsArePure(t *testing.T) {
+// TestLinkedCardsAndDecisionAuthorsArePure 는 순수 함수 둘의 표다.
+func TestLinkedCardsAndDecisionAuthorsArePure(t *testing.T) {
 	links := []model.JudgmentLink{
 		{TargetKind: "item", TargetID: "a"}, {TargetKind: "commit", TargetID: "abc1234"},
 		{TargetKind: "item", TargetID: "b", TargetProject: "p"}, {TargetKind: "item", TargetID: "a", TargetProject: "q"},
 		{TargetKind: "item", TargetID: "gone"},
 	}
-	got := DecisionCards("p", links, map[string]string{"a": "에이", "b": "비"})
-	want := []DecisionCard{{"p", "a", "에이", true}, {"p", "b", "비", true}, {"q", "a", "", false}, {"p", "gone", "", true}}
+	got := LinkedCards("p", links, map[string]string{"a": "에이", "b": "비"})
+	want := []LinkedCard{{"p", "a", "에이", true}, {"p", "b", "비", true}, {"q", "a", "", false}, {"p", "gone", "", true}}
 	if !slices.Equal(got, want) {
-		t.Errorf("DecisionCards = %+v, 기대 %+v", got, want)
+		t.Errorf("LinkedCards = %+v, 기대 %+v", got, want)
 	}
-	if got := DecisionCards("p", nil, nil); got == nil || len(got) != 0 {
+	if got := LinkedCards("p", nil, nil); got == nil || len(got) != 0 {
 		t.Errorf("링크 없음 = %#v - 빈 배열([])이어야 한다", got)
 	}
 	people := map[string]board.Person{"b": {ID: "b", Login: "b"}}

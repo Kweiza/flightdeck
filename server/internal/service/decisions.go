@@ -38,15 +38,6 @@ type DecisionQuery struct {
 	Offset   int
 }
 
-// DecisionCard 는 결정 하나가 거는 카드다. Here 면 이 프로젝트의 카드이고 화면이 그 상세를 연다. Title 은 이 프로젝트 카드의 제목이다(지워진
-// 카드 · 남의 프로젝트 카드는 빈 글 - 남의 프로젝트 행은 읽지 않는다).
-type DecisionCard struct {
-	Project string `json:"project"`
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Here    bool   `json:"here"`
-}
-
 // DecisionRow 는 결정 목록 한 줄이다(건 카드는 JudgmentRow 의 cards). Clipped 면 제목이나 본문이 잘렸다.
 type DecisionRow struct {
 	JudgmentRow
@@ -105,24 +96,6 @@ func (s *Service) Decisions(ctx context.Context, in DecisionQuery) (DecisionsVie
 	}
 	view.Derived = d.result(now)
 	return view, nil
-}
-
-// DecisionCards 는 판단 링크 가운데 카드(item) 링크를 결정 줄의 카드로 옮긴다. 순수 함수다. 링크의 빈 프로젝트는 판단 자신의 프로젝트다
-// (model.JudgmentLink.TargetProject). titles 는 부르는 쪽이 이미 읽은 이 프로젝트 항목 id → 제목이다(판단 목록은 store.JudgmentPage.Items,
-// 진행 화면은 칸반 스냅숏 - snapshotTitles). 남의 프로젝트 카드는 titles 를 보지 않는다(같은 id 의 이 프로젝트 제목이 붙지 않게).
-func DecisionCards(project string, links []model.JudgmentLink, titles map[string]string) []DecisionCard {
-	out := []DecisionCard{}
-	for _, l := range links {
-		if l.TargetKind != "item" {
-			continue
-		}
-		c := DecisionCard{Project: cmp.Or(l.TargetProject, project), ID: l.TargetID}
-		if c.Here = c.Project == project; c.Here {
-			c.Title = titles[l.TargetID]
-		}
-		out = append(out, c)
-	}
-	return out
 }
 
 // DecisionAuthors 는 쓴 사람 수(계정 id → 수, 빈 글 = 계정 없음)를 거르기 보기 목록으로 옮긴다. 순수 함수다. 많이 쓴 사람 먼저, 같으면 id 순이고

@@ -148,7 +148,7 @@ func (s *Service) Progress(ctx context.Context, project string) (ProgressView, e
 		Health:      ProgressHealth{APIVersion: hz.APIVersion, DBOK: hz.DBOK, DBError: hz.DBError, Disk: JudgeDisk(hz.DiskKnown, hz.DiskFreePct)},
 		OutOfWindow: bv.OutOfWindow, Lane: bv.Lane, Held: orEmpty(bv.Held), Footless: []string{}}
 	// 막힘 · 물음이 건 카드의 제목은 이미 읽은 스냅숏(이 프로젝트의 열린 · 선점 · 최근 닫힌 카드)에서만 찾는다 - 카드마다 묻지 않는다. 스냅숏 밖
-	// 카드(오래전에 닫힌 것 · 지워진 것)는 빈 제목(화면 「미확인」)이고, 남의 프로젝트 카드는 제목을 찾지 않는다(DecisionCards).
+	// 카드(오래전에 닫힌 것 · 지워진 것)는 빈 제목(화면 「미확인」)이고, 남의 프로젝트 카드는 제목을 찾지 않는다(LinkedCards).
 	titles := snapshotTitles(snap)
 	view.Blocked, view.Asks = linkJudgments(project, bv.Blocked, titles), linkJudgments(project, bv.Asks, titles)
 	if !bv.OldestOutside.IsZero() {
@@ -477,34 +477,6 @@ func (s *Service) progressRecords(ctx context.Context, project string, view *Pro
 			ComputedAt: x.ComputedAt, Verdict: JudgeSnapshot(x.InputDigest, sn.Current)})
 	}
 	view.Snapshots = sn
-}
-
-// LinkedJudgment 는 판단 하나와 그것이 거는 카드 줄이다(DecisionCards). 결정 기록 · 판단 목록(JudgmentRow) · 진행 화면의 막힘 · 물음이 이
-// 꼴 하나로 카드를 낸다 - 화면은 cards 만 그린다(건 카드가 없으면 [], 제목을 못 찾은 이 프로젝트 카드는 빈 제목).
-type LinkedJudgment struct {
-	model.Judgment
-	Cards []DecisionCard `json:"cards"`
-}
-
-// linkJudgments 는 판단들에 건 카드를 붙인다. 순수 함수다(질의 없음 - titles 는 부르는 쪽이 이미 읽은 이 프로젝트 항목 id → 제목). 비어도
-// [] 다(null 은 「못 읽음」 자리다).
-func linkJudgments(project string, js []model.Judgment, titles map[string]string) []LinkedJudgment {
-	out := make([]LinkedJudgment, 0, len(js))
-	for _, j := range js {
-		out = append(out, LinkedJudgment{Judgment: j, Cards: DecisionCards(project, j.Links, titles)})
-	}
-	return out
-}
-
-// snapshotTitles 는 스냅숏이 읽은 카드(열린 · 선점 · 닫힌 최근)의 id → 제목이다. 순수 함수다. 스냅숏은 한 프로젝트의 행만 읽는다.
-func snapshotTitles(snap store.BoardSnapshot) map[string]string {
-	out := make(map[string]string, len(snap.Items)+len(snap.Closed))
-	for _, list := range [][]model.Item{snap.Items, snap.Closed} {
-		for _, it := range list {
-			out[it.ID] = it.Title
-		}
-	}
-	return out
 }
 
 // JudgmentRow 는 판단 목록 한 줄이다. SupersededBy 는 이 판단을 정정한 새 판단 id 다(없으면 빈 글 - 역참조를 못 읽었으면 Failures 한 줄).

@@ -299,7 +299,7 @@ func TestCloseDeclarationStaysOnTheCardAfterReclaim(t *testing.T) {
 	}
 }
 
-// TestProgressNotesCarryTheirCards - 막힘 · 물음 판단은 건 카드 줄(cards - 결정 기록과 같은 DecisionCard 꼴)을 싣는다. 제목은 이미 읽은
+// TestProgressNotesCarryTheirCards - 막힘 · 물음 판단은 건 카드 줄(cards - 결정 기록과 같은 LinkedCard 꼴)을 싣는다. 제목은 이미 읽은
 // 스냅숏(열린 · 선점 · 최근 닫힌 카드 한 장)에서만 오고, 카드마다 더 묻지 않는다 - 원장에 있지만 스냅숏 밖인 닫힌 카드는 빈 제목(화면
 // 「미확인」)이다(질의를 하나라도 더하면 제목이 차서 빨개진다). 남의 프로젝트 카드는 같은 id 의 이 프로젝트 제목을 받지 않고 Here 거짓, 건
 // 카드가 없는 판단은 [](null 이 아니다 - 없음 ≠ 모름).
@@ -312,9 +312,10 @@ func TestProgressNotesCarryTheirCards(t *testing.T) {
 	for _, id := range []string{"k1", "c-old", "c-new"} {
 		addItem(t, s, "p", id, nil, nil)
 	}
-	addItem(t, s, "q", "k1", nil, nil)
+	// q/k1 은 아래에서 판단을 쓴 뒤에 만든다(있을 때와 없을 때를 맞댄다).
 	addItem(t, s, "q", "q-only", nil, nil)
-	rawExec(t, st, // 닫힌 카드 둘 - 스냅숏은 가장 최근 한 장(c-new)만 읽는다
+	// 닫힌 카드 둘 - 스냅숏은 가장 최근 한 장(c-new)만 읽는다.
+	rawExec(t, st,
 		`UPDATE item SET state = 'done', closed_at = '2026-01-01T00:00:00.000000Z' WHERE project = 'p' AND id = 'c-old'`,
 		`UPDATE item SET state = 'done', closed_at = '2026-01-02T00:00:00.000000Z' WHERE project = 'p' AND id = 'c-new'`)
 	at := time.Now().UTC()
@@ -331,6 +332,35 @@ func TestProgressNotesCarryTheirCards(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// 남의 프로젝트 카드의 존재 여부가 새지 않는다: q/k1 이 없을 때와 생긴 뒤의 진행 응답(jq 의 cards)이 바이트로 같다.
+	foreignCards := func() string {
+		t.Helper()
+		v, err := s.Progress(ctx(), "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range v.Asks {
+			if a.ID == "jq" {
+				raw, err := json.Marshal(a.Cards)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(raw)
+			}
+		}
+		t.Fatalf("물음에 jq 가 없다: %+v", v.Asks)
+		return ""
+	}
+	before := foreignCards()
+	addItem(t, s, "q", "k1", nil, nil)
+	after := foreignCards()
+	if before != after {
+		t.Errorf("남의 프로젝트 카드가 생기자 cards 가 바뀌었다(존재 여부가 샌다):\n없을 때 %s\n있을 때 %s", before, after)
+	}
+	// 남의 프로젝트 카드는 빈 제목 · here 거짓을 칸으로 밝혀 싣는다(생략 아님 - 화면이 「미확인」 · 누르지 않음을 가른다).
+	if want := `[{"project":"q","id":"k1","title":"","here":false}]`; after != want {
+		t.Errorf("남의 프로젝트 카드 JSON %s, 기대 %s", after, want)
+	}
 	v, err := s.Progress(ctx(), "p")
 	if err != nil {
 		t.Fatal(err)
@@ -338,10 +368,10 @@ func TestProgressNotesCarryTheirCards(t *testing.T) {
 	if len(v.Blocked) != 1 || v.Blocked[0].ID != "jb" || len(v.Asks) != 2 || v.Asks[0].ID != "ja" || v.Asks[1].ID != "jq" {
 		t.Fatalf("막힘 %+v 물음 %+v - jb 하나 · ja jq 둘", v.Blocked, v.Asks)
 	}
-	if got := v.Asks[1].Cards; !slices.Equal(got, []DecisionCard{{Project: "q", ID: "k1"}}) {
+	if got := v.Asks[1].Cards; !slices.Equal(got, []LinkedCard{{Project: "q", ID: "k1"}}) {
 		t.Errorf("남의 프로젝트 같은 id 카드 %+v - 제목 없이 Here 거짓", got)
 	}
-	want := []DecisionCard{{Project: "p", ID: "c-new", Title: "c-new 제목", Here: true}, {Project: "p", ID: "c-old", Here: true},
+	want := []LinkedCard{{Project: "p", ID: "c-new", Title: "c-new 제목", Here: true}, {Project: "p", ID: "c-old", Here: true},
 		{Project: "p", ID: "k1", Title: "k1 제목", Here: true}, {Project: "q", ID: "q-only", Here: false}} // 링크 순서(store 정렬) 그대로
 	if got := v.Blocked[0].Cards; !slices.Equal(got, want) {
 		t.Errorf("막힘의 카드 %+v\n기대 %+v", got, want)
@@ -377,9 +407,6 @@ func TestProgressNotesCarryTheirCards(t *testing.T) {
 			t.Errorf("막힘 응답에 판단 칸 %q 이 없다", k)
 		}
 	}
-	if strings.Contains(string(shape.Blocked[0]["cards"]), "q-only 제목") {
-		t.Error("남의 프로젝트 카드 제목이 진행 응답에 샜다")
-	}
 	// 막힘 · 물음이 없는 프로젝트는 [] 다 - null 은 화면에서 「못 읽었다」 줄이다.
 	vq, err := s.Progress(ctx(), "q")
 	if err != nil {
@@ -399,14 +426,14 @@ func TestJudgmentsCarryTheirCards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string][]DecisionCard{}
+	got := map[string][]LinkedCard{}
 	for _, r := range v.Results {
 		got[r.ID] = r.Cards
 	}
-	if c := got["d-old"]; !slices.Equal(c, []DecisionCard{{Project: "p", ID: "c1", Title: "c1 제목", Here: true}}) {
+	if c := got["d-old"]; !slices.Equal(c, []LinkedCard{{Project: "p", ID: "c1", Title: "c1 제목", Here: true}}) {
 		t.Errorf("d-old 의 카드 %+v - 닫힌 이 프로젝트 카드도 제목을 싣는다", c)
 	}
-	if c := got["d-new"]; !slices.Equal(c, []DecisionCard{{Project: "q", ID: "c1"}}) {
+	if c := got["d-new"]; !slices.Equal(c, []LinkedCard{{Project: "q", ID: "c1"}}) {
 		t.Errorf("d-new 의 카드 %+v - 남의 프로젝트 c1 은 제목 없이 Here 거짓", c)
 	}
 	if c, ok := got["h-p"]; !ok || c == nil || len(c) != 0 {

@@ -232,12 +232,10 @@ func (s *Service) Timeline(ctx context.Context, in TimelineInput) (TimelineView,
 // boardReadSet 은 스냅숏이 읽은 장(거르기 전 열린 카드 + 끝남 KanbanDoneMax 장)의 카드 id 집합이다. 타임라인 · 대시보드가 「읽은 장 밖」을
 // 이것으로 가른다.
 func boardReadSet(snap store.BoardSnapshot) map[string]bool {
-	out := make(map[string]bool, len(snap.Items)+len(snap.Closed))
-	for _, it := range snap.Items {
-		out[it.ID] = true
-	}
-	for _, it := range snap.Closed {
-		out[it.ID] = true
+	titles := snapshotTitles(snap) // 읽은 장의 정의는 한 자리(snapshotTitles)다
+	out := make(map[string]bool, len(titles))
+	for id := range titles {
+		out[id] = true
 	}
 	return out
 }
