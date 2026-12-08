@@ -1,6 +1,7 @@
 package board
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -57,19 +58,21 @@ type MediaDirective struct {
 	Key, ValStart, ValEnd int
 }
 
-// MediaDirectives 는 본문의 그림 · 영상 · 파일 규약 줄을 DirectivesOf 와 **같은 매치**(directiveRE)로 찾아 적힌 순서대로 낸다. 순수 함수다.
-// 기기 쪽 첨부 바꾸기가 이것으로 후보를 찾는다 - 보드가 그림으로 그리는 줄과 바꾸는 줄이 한 정규식에서 나와야 바꾸지 않은 로컬 경로가
-// 보드에 안 남는다.
+// MediaDirectives 는 본문의 그림 · 영상 · 파일 규약 줄을 DirectivesOf 와 **같은 해석**(scanLines - 같은 줄 경계 · 코드 덩이 문맥)으로 찾아
+// 적힌 순서대로 낸다. 순수 함수다. 기기 쪽 첨부 바꾸기가 이것으로 후보를 찾는다 - 보드가 그림으로 그리는 줄과 바꾸는 줄이 한 해석에서 나와야
+// 바꾸지 않은 로컬 경로가 보드에 안 남는다.
 func MediaDirectives(body string) []MediaDirective {
 	var out []MediaDirective
-	for _, m := range directiveRE.FindAllStringSubmatchIndex(body, -1) {
-		switch k := body[m[2]:m[3]]; k {
-		case "그림", "영상", "파일":
-			out = append(out, MediaDirective{Kind: k, Key: m[2], ValStart: m[4], ValEnd: m[5]})
+	for _, d := range scanLines(body).dirs {
+		if isMediaKey(d.key) {
+			out = append(out, MediaDirective{Kind: d.key, Key: d.keyAt, ValStart: d.valStart, ValEnd: d.valEnd})
 		}
 	}
 	return out
 }
+
+// isMediaKey 는 규약 줄 머리가 첨부 줄(그림 · 영상 · 파일)인가다.
+func isMediaKey(k string) bool { return k == "그림" || k == "영상" || k == "파일" }
 
 // attachmentValueRE 는 규약 줄 값 하나가 첨부 참조 꼴인가다(attachmentRE 의 값 몫).
 var attachmentValueRE = regexp.MustCompile(`^att:sha256:([0-9a-f]{64})(?:` + spaceClass + `+(.*?))?$`)
@@ -88,7 +91,7 @@ const (
 	MediaAtt    = "att"    // 첨부 참조(sha · 이름) - 서버가 대상의 참조 행을 대조해 unreferenced 로 바꿀 수 있다
 	MediaFailed = "failed" // 기기 쪽이 못 올린 줄 `(못 올림: 이름, 사유)` - 표시 글만
 	MediaURL    = "url"    // 값 전체가 http(s) 주소
-	MediaLegacy = "legacy" // 이관 전 로컬 경로(isLocalPath - `/` · `~` · `\` · 드라이브 · file: 로 시작) - 바이트가 서버에 없다
+	MediaLegacy = "legacy" // 어느 기기의 로컬 경로 꼴(isLocalPath - 표시 문법) - 바이트가 서버에 없다. backfill 대상은 그 가운데 isMigratable 뿐이다
 	MediaText   = "text"   // 그 밖의 글
 )
 
@@ -96,7 +99,8 @@ const (
 const FailedPrefix = "(못 올림:"
 
 // Media 는 본문의 그림 · 영상 · 파일 규약 줄 하나를 보드가 그릴 꼴로 가른 것이다. Text 는 갈래마다 보일 글이다(failed · legacy 는 소유자 말
-// 한 줄 - FailedText · LegacyText, url 은 주소, text 는 값 그대로). Name 은 밑이름뿐이다(baseName - 홈 경로 같은 이 기기 경로를 화면에 안 낸다).
+// 한 줄 - FailedText · LegacyText, url 은 주소, text 는 값 그대로). Name 은 밑이름뿐이다(displayName - 카드 상세의 첨부 표시에
+// 홈 경로 같은 기기 경로를 안 낸다. 화면 정리이지 보안 경계가 아니다 - 원문 칸 · 개정 이력은 원문을 보인다).
 type Media struct {
 	Kind  string `json:"kind"`
 	State string `json:"state"`
@@ -120,15 +124,10 @@ func MediaOf(body string) []Media {
 func MediaValue(kind, v string) Media {
 	m := Media{Kind: kind, State: MediaText, Text: v}
 	if sha, name, ok := AttachmentValue(v); ok {
-		return Media{Kind: kind, State: MediaAtt, SHA: sha, Name: baseName(name)}
+		return Media{Kind: kind, State: MediaAtt, SHA: sha, Name: displayName(name)}
 	}
 	if inner, ok := strings.CutPrefix(v, FailedPrefix); ok {
-		// 사유(`, 등록 전 저장소` 같은 기기 쪽 판정 글)는 소유자가 못 알아듣는 말이라 화면에 안 싣는다 - 본문 원문에는 그대로 있다.
-		name := strings.TrimSuffix(strip(inner), ")")
-		if i := strings.LastIndex(name, ", "); i >= 0 {
-			name = name[:i]
-		}
-		name = baseName(name)
+		name := displayName(failedName(inner))
 		return Media{Kind: kind, State: MediaFailed, Name: name, Text: FailedText(kind, name)}
 	}
 	if isHTTP(v) && !strings.ContainsFunc(v, isSpace) {
@@ -136,7 +135,7 @@ func MediaValue(kind, v string) Media {
 		return m
 	}
 	if p := Unquote(strip(v)); isLocalPath(p) {
-		name := baseName(p)
+		name := displayName(p)
 		m.State, m.Name, m.Text = MediaLegacy, name, LegacyText(kind, name)
 	}
 	return m
@@ -162,8 +161,38 @@ func sayWith(say, name string) string {
 	return say + saySep + name
 }
 
+// failedName 은 못 올림 줄 안(`(못 올림:` 뒤)의 이름 칸이다. 기기 쪽이 짓는 꼴은 「이름, 사유)」다(attach.FailLine). 사유(`등록 전 저장소` 같은
+// 기기 쪽 판정 글)는 소유자가 못 알아듣는 말이라 화면에 안 싣는다 - 본문 원문에는 그대로 있다. 이름 경계가 불확실하면(「, 」 없이 쉼표만 -
+// `a.png,사유`) 이름을 비운다: 사유 조각을 이름으로 보이지 않는다.
+func failedName(inner string) string {
+	inner = strings.TrimSuffix(strip(inner), ")")
+	if i := strings.LastIndex(inner, ", "); i >= 0 {
+		return inner[:i]
+	}
+	if strings.Contains(inner, ",") {
+		return ""
+	}
+	return inner
+}
+
+// displayName 은 화면에 낼 이름이다: 값이 `file:` 주소면 그 URI 의 경로(쿼리 · 조각은 이름이 아니다 - `?token=값` 이 새지 않는다)의, 아니면
+// 값의 밑이름(baseName). 순수 함수다. 주소를 못 읽으면 이름을 비운다.
+func displayName(v string) string {
+	v = Unquote(strip(v))
+	if hasFileScheme(v) {
+		u, err := url.Parse(v)
+		if err != nil {
+			return ""
+		}
+		v = u.Path
+	}
+	return baseName(v)
+}
+
+func hasFileScheme(p string) bool { return len(p) >= 5 && strings.EqualFold(p[:5], "file:") }
+
 // baseName 은 경로의 마지막 마디다(`/` · `\` 어느 쪽으로 갈라도 - 앞뒤 공백 · 짝 따옴표 · 끝 구분자는 걷는다). 순수 함수다. 보드는 이름만
-// 그린다 - 손으로 적은 줄의 홈 경로 · 계정 이름이 화면에 새지 않는다.
+// 그린다 - 손으로 적은 줄의 홈 경로 · 계정 이름이 카드 상세의 첨부 표시에 새지 않는다.
 func baseName(p string) string {
 	p = strings.TrimRight(Unquote(strip(p)), `/\`)
 	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
@@ -172,24 +201,29 @@ func baseName(p string) string {
 	return strip(p)
 }
 
-// isLocalPath 는 값이 어느 기기의 로컬 경로 꼴인가다: `/` · `\`(UNC) · `~`(`~/` · `~someone/`) · 드라이브(`C:\` · `C:/`) · `file:` 주소.
-// 이 꼴은 text 갈래로 통째 그리지 않고 밑이름만 낸다 - 손으로 적은 다른 기기의 홈 경로 · 계정 이름도 화면에 안 샌다.
+// tildePathRE 는 `~/…` · `~이름/…`(이름은 계정 이름 글자 - ASCII 낱말 · `.` · `-`) 꼴이다. `~` 뒤 아무 `/` 가 아니다 - `~약 3초 / 장` 은 글이다.
+var tildePathRE = regexp.MustCompile(`^~[A-Za-z0-9._-]*[/\\]`)
+
+// isLocalPath 는 값(첨부 줄 값 전체)이 어느 기기의 로컬 경로 꼴인가다 - **표시 문법**이다: `/` · `\`(UNC) · `~/` · `~이름/` · 드라이브
+// (`C:\` · `C:/`) · `file:` 주소. 이 꼴은 text 갈래로 통째 그리지 않고 밑이름만 낸다. 이관 가능 판정(isMigratable)과 따로다.
 func isLocalPath(p string) bool {
 	switch {
-	case strings.HasPrefix(p, "/"), strings.HasPrefix(p, `\`):
+	case strings.HasPrefix(p, "/"), strings.HasPrefix(p, `\`), tildePathRE.MatchString(p):
 		return true
-	case strings.HasPrefix(p, "~"):
-		return strings.ContainsAny(p, `/\`)
 	case len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') && (p[0]|0x20 >= 'a' && p[0]|0x20 <= 'z'):
 		return true
 	}
-	return len(p) >= 5 && strings.EqualFold(p[:5], "file:")
+	return hasFileScheme(p)
 }
 
-// HasLegacyMedia 는 본문에 이관 전 로컬 경로 줄이 하나라도 있는가다(fd attach --backfill 의 대상). 순수 함수다.
+// isMigratable 은 값이 fd attach --backfill 이 고칠 수 있는 이관 전 경로인가다: 이 꼴(`/` · `~/` 머리)만 기기 쪽 바꾸기가 파일로 읽는다.
+// Windows · `file:` · `~이름/` 은 보드에서 밑이름으로 보이지만(isLocalPath) backfill 대상이 아니다 - 그 카드가 backfill 목록에 매번 잡히지 않는다.
+func isMigratable(p string) bool { return strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~/") }
+
+// HasLegacyMedia 는 본문에 backfill 이 고칠 이관 전 경로 줄(isMigratable)이 하나라도 있는가다(fd attach --backfill 의 대상). 순수 함수다.
 func HasLegacyMedia(body string) bool {
-	for _, m := range MediaOf(body) {
-		if m.State == MediaLegacy {
+	for _, d := range MediaDirectives(body) {
+		if v := body[d.ValStart:d.ValEnd]; MediaValue(d.Kind, v).State == MediaLegacy && isMigratable(Unquote(strip(v))) {
 			return true
 		}
 	}

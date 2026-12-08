@@ -52,7 +52,7 @@ var (
 		`*$`) // 줄 맨 앞만(목록 · 들여쓰기 안은 내용)
 	optionItemRE = regexp.MustCompile(`^[-*]` + spaceClass + `+(.+?)` + spaceClass + `*[:：]` + spaceClass + `+(.+?)` +
 		spaceClass + `*$`) // 「보기:」 아래 「- 이름: 설명」
-	judgeRE = regexp.MustCompile(`(?i)^` + spaceClass + `*[-*]?` + spaceClass + `*(Claude|Codex|Fable|Opus|astra)[^:：]{0,30}[:：]` +
+	judgeRE = regexp.MustCompile(`(?i)^` + spaceClass + `*[-*]?` + spaceClass + `*((?:Claude|Codex|Fable|Opus|astra)[^:：]{0,30}?)` + spaceClass + `*[:：]` +
 		spaceClass + `*(.+?)` + spaceClass + `*$`)
 )
 
@@ -69,7 +69,8 @@ func BareChoice(name string) string {
 }
 
 // section 은 결정 꼴 머리 하나와 그 절 글이다. name 은 보기 절만 쓴다. at 은 이 절이 가져간 줄(splitLines(body) 의 번호 - 머리 · 절 글,
-// 「보기:」 목록의 첫 보기는 그 「보기:」 줄까지)이다. 절 안의 규약 줄은 절 글도 아니고 at 에도 없다(규약 줄은 제 판정 - BodyRest).
+// 「보기:」 목록의 첫 보기는 그 「보기:」 줄까지)이다. 절 안의 규약 줄(값이 다음 줄인 꼴은 그 값 줄까지)은 절 글도 아니고 at 에도 없다(규약
+// 줄은 제 판정 - directivesOf).
 type section struct {
 	kind, name string
 	lines      []string
@@ -78,12 +79,24 @@ type section struct {
 
 func (s *section) text() string { return strip(strings.Join(s.lines, "\n")) }
 
-// sectionsOf 는 본문을 결정 꼴 머리로 나눈다. 규약 줄은 절 글에서 뺀다. 각 절은 다음 `##` · `###` 머리까지다.
-func sectionsOf(body string) []*section {
+// sectionsOf 는 본문을 결정 꼴 머리로 나눈다. 각 절은 다음 `##` · `###` 머리까지다. 줄 해석은 bl(scanLines) 하나를 쓴다: 규약 줄이 차지한
+// 줄(owned)은 건너뛰고 - 한 줄씩 다시 재지 않는다 - , 코드 덩이 안의 줄(fenced)은 머리 · 보기 목록 · 꼴 밖 머리로 안 읽고 그 절의 글이다.
+func sectionsOf(bl *bodyLines) []*section {
 	var out []*section
 	var cur *section
 	optionList, listHead := false, -1 // 「보기:」 줄 아래 「- 이름: 설명」 목록 안 · 그 「보기:」 줄(아직 보기에 안 붙었으면)
-	for li, line := range splitLines(body) {
+	for li := range bl.spans {
+		if bl.owned[li] {
+			continue
+		}
+		line := bl.text(li)
+		if bl.fenced[li] {
+			if cur != nil {
+				cur.lines = append(cur.lines, line)
+				cur.at = append(cur.at, li)
+			}
+			continue
+		}
 		m, c := decisionHeadRE.FindStringSubmatch(strip(line)), colonHeadRE.FindStringSubmatch(line)
 		var item []string
 		if optionList {
@@ -124,7 +137,7 @@ func sectionsOf(body string) []*section {
 			out = append(out, cur)
 		case strings.HasPrefix(strip(line), "## ") || strings.HasPrefix(strip(line), "### "):
 			cur, optionList, listHead = nil, false, -1 // 꼴 밖의 머리가 나오면 그 절은 끝난다
-		case cur != nil && !isDirectiveLine(line):
+		case cur != nil:
 			cur.lines = append(cur.lines, line)
 			cur.at = append(cur.at, li)
 		}
@@ -147,14 +160,14 @@ func firstOf(secs []*section, kind string) *section {
 // 보기 이름은 선택: 줄의 보기(choices)와 「(추천)」을 뗀 채로 맞대고, 버튼이 보낼 값(Choice)은 선택: 줄의 원문이다. 같은
 // 이름의 선택: 보기가 둘이면 뒤의 것이다.
 func DecisionOf(body string, choices []string) *Decision {
-	d, _ := decisionOf(body, choices)
+	d, _ := decisionOf(scanLines(body), choices)
 	return d
 }
 
 // decisionOf 는 DecisionOf 에 더해 그 묶음이 **실제로 그린** 절(질문 · 배경 · 추천은 종류마다 첫 절, 보기는 모두)이 가져간 줄 번호를 낸다 -
-// BodyRest 가 그 줄만 본문 나머지에서 뺀다. 그린 것과 뺄 것이 한 판정에서 나온다(둘째 질문 · 배경 · 추천 절은 안 그려지니 본문에 남는다).
-func decisionOf(body string, choices []string) (*Decision, []int) {
-	secs := sectionsOf(body)
+// 본문 나머지(parse.rest)가 그 줄만 뺀다. 그린 것과 뺄 것이 한 판정에서 나온다(둘째 질문 · 배경 · 추천 절은 안 그려지니 본문에 남는다).
+func decisionOf(bl *bodyLines, choices []string) (*Decision, []int) {
+	secs := sectionsOf(bl)
 	q := firstOf(secs, sectionQuestion)
 	var opts []*section
 	for _, s := range secs {
@@ -199,7 +212,8 @@ func decisionOf(body string, choices []string) (*Decision, []int) {
 	return d, at
 }
 
-// judgesOf 는 추천 절의 판정자 줄(Claude: … / Codex: …)과 그 줄이 처음 이름 댄 보기, 갈림, 판정자 줄을 뺀 나머지 글이다.
+// judgesOf 는 추천 절의 판정자 줄(Claude: … / Codex: …)과 그 줄이 처음 이름 댄 보기, 갈림, 판정자 줄을 뺀 나머지 글이다. 판정자(Who)는
+// 콜론 앞 전체다(「Claude 1차」 · 「Claude 최종」이 표에서 한 이름으로 접히지 않는다) - Who 와 Text 가 그 줄(목록 머리 · 앞뒤 공백 밖)을 다 싣는다.
 // 같은 자리에서 시작하는 이름이 둘이면(한 이름이 다른 이름의 앞머리) 글자 순서로 앞선 것이다.
 func judgesOf(text string, names []string) ([]Judge, bool, string) {
 	judges := []Judge{}

@@ -363,7 +363,7 @@
    }
   },
   {
-   "name": "줄 구분자 U+2028 뒤의 규약 줄은 줄 머리가 아니다",
+   "name": "줄 구분자 U+2028 도 줄 끝이다 - 그 뒤의 규약 줄도 줄 머리다(결정 꼴과 같은 줄 경계)",
    "body": [
     "본문\u2028그림: /안보임.png",
     "그림: /보임.png"
@@ -376,6 +376,7 @@
     "previews": [],
     "preview_missing": [],
     "images": [
+     "/안보임.png",
      "/보임.png"
     ],
     "videos": [],
@@ -439,7 +440,103 @@
      "B"
     ]
    }
+  },
+ {
+  "name": "단독 CR · U+2029 도 줄 끝이다 - 값이 다음 규약 줄을 삼키지 않는다",
+  "body": [
+   "그림: /a.png\r링크: 문서 | https://d.example/",
+   "영상: /v.mp4\u2029사람: 확인"
+  ],
+  "bases": {
+   "repo": "",
+   "preview": ""
+  },
+  "want": {
+   "previews": [],
+   "preview_missing": [],
+   "images": [
+    "/a.png"
+   ],
+   "videos": [
+    "/v.mp4"
+   ],
+   "files": [],
+   "links": [
+    {
+     "name": "문서",
+     "url": "https://d.example/"
+    }
+   ],
+   "commits": [],
+   "owner": [
+    "확인"
+   ],
+   "choices": []
   }
+ },
+ {
+  "name": "코드 덩이 안의 규약 꼴 줄은 규약 줄이 아니다(들여 쓴 울타리도)",
+  "body": [
+   "```",
+   "그림: /예시.png",
+   "```",
+   "그림: /진짜.png",
+   "  ~~~",
+   "링크: x | https://e.example/",
+   "  ~~~",
+   "그림:",
+   "```",
+   "/울타리.png",
+   "```"
+  ],
+  "bases": {
+   "repo": "",
+   "preview": ""
+  },
+  "want": {
+   "previews": [],
+   "preview_missing": [],
+   "images": [
+    "/진짜.png"
+   ],
+   "videos": [],
+   "files": [],
+   "links": [],
+   "commits": [],
+   "owner": [],
+   "choices": []
+  }
+ },
+ {
+  "name": "링크: 호스트 없는 주소 · 사용자 정보 · 공백 든 주소는 링크가 아니다",
+  "body": [
+   "링크: 배포 문서 | https://",
+   "링크: 속임 | https://good.example@evil.example/",
+   "링크: 포트만 | https://:80/",
+   "링크: 공백 | https://a.example/x y",
+   "링크: 됨 | https://ok.example/"
+  ],
+  "bases": {
+   "repo": "",
+   "preview": ""
+  },
+  "want": {
+   "previews": [],
+   "preview_missing": [],
+   "images": [],
+   "videos": [],
+   "files": [],
+   "links": [
+    {
+     "name": "됨",
+     "url": "https://ok.example/"
+    }
+   ],
+   "commits": [],
+   "owner": [],
+   "choices": []
+  }
+ }
  ],
  "decision": [
   {
@@ -697,12 +794,12 @@
     "recommendation": "둘 다 괜찮다.\nGemini: A안",
     "judges": [
      {
-      "who": "ASTRA",
+      "who": "ASTRA (둘째 의견)",
       "text": "A안 확장이 낫다",
       "pick": "A안"
      },
      {
-      "who": "opus",
+      "who": "opus 재검토",
       "text": "A안 확장",
       "pick": "A안"
      },
@@ -1204,7 +1301,7 @@
     "recommendation": "Codex말말말말말말말말말말말말말말말말말말말말말말말말말말말말말말말: 나",
     "judges": [
      {
-      "who": "Claude",
+      "who": "Claude말말말말말말말말말말말말말말말말말말말말말말말말말말말말말말",
       "text": "가",
       "pick": "가"
      }
@@ -1251,7 +1348,7 @@
     "recommendation": "Sonnet: 나\nGPT: 나\nGemini: 나\n검토자: 나",
     "judges": [
      {
-      "who": "Claude",
+      "who": "Claude 둘째 의견",
       "text": "가",
       "pick": "가"
      }
@@ -1396,7 +1493,132 @@
     "recommended": "가",
     "chosen": ""
    }
+  },
+ {
+  "name": "결정 절 안의 값이 다음 줄인 첨부 줄은 절 글이 아니다",
+  "body": [
+   "### 질문",
+   "q",
+   "### 보기: 가",
+   "설명",
+   "그림:",
+   "/절안/경로.png",
+   "### 보기: 나",
+   "둘",
+   "선택: 가 | 나"
+  ],
+  "want": {
+   "question": "q",
+   "background": "",
+   "options": [
+    {
+     "name": "가",
+     "body": "설명",
+     "choice": "가",
+     "recommended": false
+    },
+    {
+     "name": "나",
+     "body": "둘",
+     "choice": "나",
+     "recommended": false
+    }
+   ],
+   "recommendation": "",
+   "judges": [],
+   "split": false,
+   "recommended": "",
+   "chosen": ""
   }
+ },
+ {
+  "name": "코드 덩이 안의 결정 꼴은 머리가 아니다 - 그 절의 글이다",
+  "body": [
+   "### 질문",
+   "q",
+   "```",
+   "질문: 예시",
+   "보기: A",
+   "```",
+   "### 보기: 가",
+   "x",
+   "### 보기: 나",
+   "y",
+   "선택: 가 | 나"
+  ],
+  "want": {
+   "question": "q\n```\n질문: 예시\n보기: A\n```",
+   "background": "",
+   "options": [
+    {
+     "name": "가",
+     "body": "x",
+     "choice": "가",
+     "recommended": false
+    },
+    {
+     "name": "나",
+     "body": "y",
+     "choice": "나",
+     "recommended": false
+    }
+   ],
+   "recommendation": "",
+   "judges": [],
+   "split": false,
+   "recommended": "",
+   "chosen": ""
+  }
+ },
+ {
+  "name": "판정자 수식어는 판정자 이름에 남는다",
+  "body": [
+   "### 질문",
+   "q",
+   "### 보기: A",
+   "x",
+   "### 보기: B",
+   "y",
+   "### 추천",
+   "Claude 1차: A",
+   "Claude 최종: B",
+   "선택: A | B"
+  ],
+  "want": {
+   "question": "q",
+   "background": "",
+   "options": [
+    {
+     "name": "A",
+     "body": "x",
+     "choice": "A",
+     "recommended": false
+    },
+    {
+     "name": "B",
+     "body": "y",
+     "choice": "B",
+     "recommended": false
+    }
+   ],
+   "recommendation": "",
+   "judges": [
+    {
+     "who": "Claude 1차",
+     "text": "A",
+     "pick": "A"
+    },
+    {
+     "who": "Claude 최종",
+     "text": "B",
+     "pick": "B"
+    }
+   ],
+   "split": true,
+   "recommended": "",
+   "chosen": ""
+  }
+ }
  ],
  "chosen": [
   {

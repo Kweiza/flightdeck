@@ -57,40 +57,38 @@ type Directives struct {
 	Choices        []string `json:"choices"`         // 선택: 의 보기(| 로 가른다)
 }
 
-// directiveRE 는 규약 줄이다. 본문 어디서든 줄 머리로 알아본다. 줄 머리 `소유자:` 는 `사람:` 의 옛 이름이다.
-//
-// ★ Python 과 같게 콜론 뒤 공백 묶음이 줄 끝을 넘는다: 값이 빈 규약 줄은 다음 줄을 값으로 읽는다(표의 「값이 다음 줄」 사례).
+// directiveRE 는 줄 하나가 규약 줄인가의 옛 꼴이다 - 요약(Summary)이 줄마다 잰다. 본문의 규약 줄 해석은 scanLines(줄 경계 · 코드 덩이 ·
+// 값이 다음 줄인 꼴을 한 번에 가른다) 하나다.
 var directiveRE = regexp.MustCompile(`(?m)^` + spaceClass + `*(미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택)` + spaceClass +
 	`*:` + spaceClass + `*(.+?)` + spaceClass + `*$`)
 
-// isDirectiveLine 은 줄 하나가 규약 줄인가다(절 글 · 요약에서 뺀다).
+// isDirectiveLine 은 줄 하나가 규약 줄인가다(요약에서 뺀다).
 func isDirectiveLine(line string) bool { return directiveRE.MatchString(line) }
 
-// DirectivesOf 는 본문의 규약 줄을 모은다. 모르는 줄 머리는 본문 그대로다. 순수 함수다.
+// DirectivesOf 는 본문의 규약 줄을 모은다. 모르는 줄 머리는 본문 그대로다. 순수 함수다. 코드 덩이 안의 규약 꼴 줄은 예시 글이라 안 모은다.
 func DirectivesOf(body string, b Bases) Directives {
-	d, _ := directivesScan(body, b)
+	d, _ := directivesOf(scanLines(body), b)
 	return d
 }
 
-// directiveHit 는 규약 줄 매치 하나의 바이트 자리 [start, end) 와 그 줄이 보드의 제 자리에 **다 그려지는가**다. 선택: 줄은 그 값(choices)이
-// 결정 묶음의 보기와 짝지어질 때만 그려지므로 BodyRest 가 결정과 맞대 정한다(drawn 은 결정 없는 판의 답이다).
+// directiveHit 는 규약 줄 하나가 차지한 줄 [first, last](키 줄부터 값 줄까지 - 앞 빈 줄은 안 든다)와 그 줄이 보드의 제 자리에 **다 그려지는가**다.
+// 선택: 줄은 그 값(choices)이 결정 묶음의 보기와 짝지어질 때만 그려지므로 본문 해석(parse)이 결정과 맞대 정한다(drawn 은 결정 없는 판의 답이다).
 type directiveHit struct {
-	key        string
-	start, end int
-	drawn      bool
-	choices    []string
+	key         string
+	first, last int
+	drawn       bool
+	choices     []string
 }
 
-// directivesScan 은 DirectivesOf 에 더해 매치마다 자리와 그려지는가를 낸다(적힌 순서 - 자리가 오름차순이다). 모은 값과 뺄 자리가 한 해석에서
-// 나온다: 그려지지 않는 값(http 아닌 링크, sha 아닌 커밋 · sha 뒤 덧말)의 줄은 본문 나머지에 남는다.
-func directivesScan(body string, b Bases) (Directives, []directiveHit) {
+// directivesOf 는 DirectivesOf 에 더해 규약 줄마다 차지한 줄과 그려지는가를 낸다(적힌 순서). 모은 값과 뺄 자리가 한 해석에서 나온다: 그려지지
+// 않는 값(안전한 http(s) 주소가 아닌 링크, sha 아닌 커밋 · sha 뒤 덧말)의 줄은 본문 나머지에 남는다.
+func directivesOf(bl *bodyLines, b Bases) (Directives, []directiveHit) {
 	d := Directives{Previews: []string{}, PreviewMissing: []string{}, Images: []string{}, Videos: []string{}, Files: []string{},
 		Links: []Link{}, Commits: []Commit{}, Owner: []string{}, Choices: []string{}}
-	ms := directiveRE.FindAllStringSubmatchIndex(body, -1)
-	hits := make([]directiveHit, 0, len(ms))
-	for _, m := range ms {
-		key, val := body[m[2]:m[3]], body[m[4]:m[5]]
-		h := directiveHit{key: key, start: m[0], end: m[1], drawn: true}
+	hits := make([]directiveHit, 0, len(bl.dirs))
+	for _, dl := range bl.dirs {
+		key, val := dl.key, dl.val(bl.body)
+		h := directiveHit{key: key, first: dl.first, last: dl.last, drawn: true}
 		switch key {
 		case "미리보기": // 전체 주소를 못 지은 값도 미리보기 자리에 까닭과 함께 그려진다
 			if u := PreviewURL(val, b.Preview); u != "" {
@@ -110,7 +108,7 @@ func directivesScan(body string, b Bases) (Directives, []directiveHit) {
 				name, u = val[:i], val[i+1:]
 			}
 			h.drawn = false
-			if u = strip(u); isHTTP(u) {
+			if u = strip(u); SafeLink(u) {
 				if name = strip(name); name == "" {
 					name = u
 				}
@@ -137,6 +135,17 @@ func directivesScan(body string, b Bases) (Directives, []directiveHit) {
 		hits = append(hits, h)
 	}
 	return d, hits
+}
+
+// SafeLink 는 링크: 줄 주소가 보드가 걸 수 있는 주소인가다(화면 hrefOf 와 같은 규칙): 절대 http · https 이고 호스트가 있으며 사용자 정보
+// (아이디 · 암호 - `@`)가 없다. 순수 함수다. 이 판정을 지난 주소만 Links 에 싣는다 - 화면이 버려 이름까지 사라지는 링크가 없고, 거절된 줄은
+// 본문 나머지에 남는다.
+func SafeLink(u string) bool {
+	if !isHTTP(u) || strings.ContainsFunc(u, isSpace) {
+		return false
+	}
+	pu, err := url.Parse(u)
+	return err == nil && pu.Hostname() != "" && pu.User == nil
 }
 
 // onlyShas 는 커밋 줄 값이 sha(n 개)와 그 사이 공백 · 쉼표뿐인가다 - 덧말(「(리버트됨)」 · 「아직 없음」)이 있으면 그 줄은 다 그려지지 않는다.

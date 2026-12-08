@@ -1442,10 +1442,14 @@ Everyone looking at the same card sees the same list - the bytes are always judg
   so they never open as a document on the board's origin. The downloaded file name is `att-<first 12 of the sha>` plus the extension of the
   judged format (`.txt` · `.pdf` · `.zip` · `.gz`) - the written name is not used.
 - **Line display.** An `att:` line without a reference or without bytes shows as "참조할 수 없는 첨부" (attachment that cannot be referenced),
-  a `(못 올림: …)` line as "그림을 못 가져왔다 · a.png" (could not fetch the image), and a pre-migration local path line (starting with `/` · `~` · `C:\` · `\\` · `file:`) as
-  "그림이 서버에 없다 · a.png" (the image is not on the server) - only the base name is shown (the path and the device-side reason stay off
-  the screen, and the path is never requested). Attachment lines appear once, in the attachments list, and are left out of the card
-  body section and of judgment bodies. When attachment references cannot be read, the board says so instead of "no attachments".
+  a `(못 올림: …)` line as "그림을 못 가져왔다 · a.png" (could not fetch the image), and a pre-migration local path line (starting with
+  `/` · `~/` · `~name/` · `C:\` · `\\` · `file:`) as "그림이 서버에 없다 · a.png" (the image is not on the server - the path is never requested).
+  In the card detail's body and attachments sections only the base name shows and the path and the device-side reason stay out - this tidies
+  the screen and is not a security boundary: the raw fields of the detail JSON, the decision log view, judgment search and the revision
+  history show the original text. Attachment lines appear once, in the attachments list, and are left out of the card body section and of
+  judgment bodies. Directive-shaped lines inside a code block (``` · ~~~) are examples, so they are neither drawn nor rewritten as
+  attachments. When attachment references cannot be read, those lines show as "확인 못 한 첨부" (unchecked attachment) and the board says
+  the read failed instead of "no attachments". `fd attach --backfill` only rewrites lines starting with `/` · `~/`.
 
 ### Fixing old bodies
 

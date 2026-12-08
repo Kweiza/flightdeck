@@ -208,7 +208,7 @@ func TestGrammarFollowsBoardParser(t *testing.T) {
 		"그림: " + p + "\r\n뒤\r\n",         // CRLF
 		"\u3000그림\u3000:\u3000" + p,      // 전각 공백
 		"\u00a0그림:\u00a0" + p + "\u00a0", // NBSP
-		"```\n그림: " + p + "\n```",        // 펜스 안도 보드가 그린다
+		"그림: " + p + "\u2028뒤",           // 줄 구분자 U+2028 도 줄 끝이다(값이 다음 글로 안 샌다)
 		"그림: ~/" + "nothere.png",         // ~ 는 HOME 으로 편다(없는 곳 - 못 올림)
 	}
 	for _, body := range cases {
@@ -216,6 +216,11 @@ func TestGrammarFollowsBoardParser(t *testing.T) {
 		if strings.Contains(out, p) || strings.Contains(out, "nothere.png\n") && strings.Contains(out, "~/") {
 			t.Fatalf("경로가 남았다 %q → %q", body, out)
 		}
+	}
+	// 코드 덩이 안의 규약 꼴 줄은 예시 글이다 - 보드가 첨부로 안 그리니 바꾸지도 않는다(올리지 않는다)
+	fenced := "```\n그림: " + p + "\n```"
+	if out, ents := r.run(fenced); out != fenced || len(ents) != 0 {
+		t.Fatalf("코드 덩이 안 줄을 바꿨다 %q → %q · %+v", fenced, out, ents)
 	}
 }
 

@@ -224,7 +224,8 @@ type KanbanJudgment struct {
 	Author *board.Person `json:"author"`
 	Via    string        `json:"via"`
 	Act    string        `json:"act"`
-	// Media 는 이 판단 본문의 첨부 줄이다(MediaFor - 이 판단의 참조와 맞댄 꼴). 참조 대조를 못 읽었으면 null 이고 실패 한 줄(attachments)이다.
+	// Media 는 이 판단 본문의 첨부 줄이다(MediaFor - 이 판단의 참조와 맞댄 꼴). 참조 대조를 못 읽었으면 att 줄만 「확인 못 함」(unchecked)이고
+	// 실패 한 줄(attachments)이다 - 나머지 줄은 그대로다.
 	Media []KanbanMedia `json:"media"`
 	// BodyRest 는 이 판단 본문에서 첨부 줄을 뺀 나머지다(board.MediaRest) - 첨부 줄은 Media 로 한 번만 그린다(경로 · 못 올림 원문이 본문에 또
 	// 안 나온다). 빈 글이면 본문이 없다.
@@ -256,8 +257,8 @@ type KanbanItemView struct {
 	Family *model.ItemFamily `json:"family"`
 	// Route 는 이 카드의 「알림이 갈 칸」이다(받는 세션 사다리 첫 칸 - 다른 스냅숏 · 표시 전용). 못 읽었으면 null 이고 실패 한 줄(route)이다.
 	Route *ProgressCoordinator `json:"route"`
-	// Media 는 카드 본문의 첨부 줄이다(MediaFor - 이 카드의 참조와 맞댄 꼴, 적힌 순서). 참조 대조를 못 읽었으면 null 이고 실패 한 줄
-	// (attachments)이다 - 「첨부 없음」으로 지어 내지 않는다.
+	// Media 는 카드 본문의 첨부 줄이다(MediaFor - 이 카드의 참조와 맞댄 꼴, 적힌 순서). 참조 대조를 못 읽었으면 att 줄만 「확인 못 함」
+	// (unchecked)이고 실패 한 줄(attachments)이다 - 첨부 줄은 BodyRest 에서 빠지므로 목록째 비우지 않는다.
 	Media []KanbanMedia `json:"media"`
 	// BodyRest 는 본문에서 규약 줄과 결정 묶음을 뺀 나머지다(board.BodyRest) - 상세의 「본문」 절이 이것만 그린다(규약 줄 · 결정 묶음은 제
 	// 자리에 따로 그려진다). 빈 글이면 본문 절이 없다.
@@ -288,7 +289,7 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 	if perr != nil {
 		d.fail("project", perr)
 	}
-	c := board.CardOf(it, claimed, board.Bases{Repo: proj.RemoteURL})
+	c, rest := board.CardWithRest(it, claimed, board.Bases{Repo: proj.RemoteURL})
 	var mark *board.Mark
 	if res.View != nil {
 		m := res.View.Mark
@@ -307,7 +308,7 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 		Card: KanbanCard{Card: c, Project: project, Mark: mark, People: board.PeopleOf(facts), MyTurn: board.MyTurn(facts, viewerID),
 			Family: kanbanFamilyFrom(it.State, res.Family), After: kanbanAfters(project, it.After, nil)},
 		Judgments: make([]KanbanJudgment, 0, len(res.Judgments)), Revisions: make([]KanbanRevision, 0, len(res.Revisions)),
-		BodyRest: board.BodyRest(it.Body)}
+		BodyRest: rest}
 	if res.Subproject != nil {
 		out.Card.Subproject = kanbanAttach(*res.Subproject)
 	}
@@ -331,16 +332,12 @@ func (s *Service) KanbanItem(ctx context.Context, project, itemID string) (Kanba
 		out.Card.CloseDeclared = closeDeclaredOf(decls, it.ID, err == nil)
 	}
 	refs, mediaOK := s.itemMedia(ctx, project, it, res.Judgments, d)
-	if mediaOK {
-		out.Media = MediaFor(it.Body, refs.items[it.ID])
-	}
+	out.Media = MediaFor(it.Body, refs.item(it.ID, mediaOK))
 	for _, j := range res.Judgments {
 		a := ppl.JudgmentAuthors[j.ID]
 		kj := KanbanJudgment{Judgment: j, Author: board.PersonOf(accounts, a.Author), Via: a.Via, Act: board.HumanNoteAct(j),
 			BodyRest: board.MediaRest(j.Body)}
-		if mediaOK {
-			kj.Media = MediaFor(j.Body, refs.judgments[j.ID])
-		}
+		kj.Media = MediaFor(j.Body, refs.judgment(j.ID, mediaOK))
 		out.Judgments = append(out.Judgments, kj)
 	}
 	for _, r := range res.Revisions {

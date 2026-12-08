@@ -2692,6 +2692,8 @@ test("mediaPlan 은 서버가 참조를 확인한 att 줄만 바이트를 부르
   assert.deepEqual(att({ kind: "그림", class: "image", mime: "image/png", name: "a.svgx.png" }), { view: "image", href: "att/" + sha });
   // 참조 없음 · 깨진 sha · 모르는 갈래는 바이트를 안 부른다.
   assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "unreferenced", sha, name: "x.png" })), { view: "note", text: "참조할 수 없는 첨부: x.png", bad: true });
+  // 참조 대조를 못 읽은 att 줄은 「확인 못 함」 - 바이트를 부르지 않고, 「참조할 수 없음」으로 단정하지도 않는다
+  assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "unchecked", sha, name: "x.png" })), { view: "note", text: "확인 못 한 첨부: x.png", bad: true });
   assert.deepEqual(J(P.mediaPlan({ kind: "그림", state: "att", sha: "../x", class: "image" })), { view: "note", text: "참조할 수 없는 첨부", bad: true });
   // 못 올림 · 이관 전 줄은 서버가 지은 소유자 말 한 줄을 그대로 그린다(종류 머리를 또 안 붙인다 - whole).
   assert.deepEqual(J(P.mediaPlan({ kind: "영상", state: "failed", name: "녹화.mov", text: "영상을 못 가져왔다 · 녹화.mov" })),

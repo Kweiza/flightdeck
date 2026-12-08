@@ -737,6 +737,8 @@ var FDPure = (function () {
         return { view: "note", text: m.text || "", bad: true, whole: true };
       case "legacy":
         return { view: "note", text: m.text || "", whole: true };
+      case "unchecked": // 참조 대조를 못 읽었다(서버 service.MediaUnchecked) - 부를 수 있는지 모른다. 실패 한 줄(attachments)이 함께 온다
+        return { view: "note", text: "확인 못 한 첨부" + (m.name ? ": " + m.name : ""), bad: true };
       case "url":
         var u = safeHref(m.text);
         if (u) return { view: "link", href: u, text: m.text };
@@ -4581,7 +4583,7 @@ var FDPure = (function () {
     drawPreview(v);
 
     if (v.media && v.media.length) add(body, section("첨부 (" + v.media.length + ")", mediaList(v.media)));
-    else if (!v.media && failed(v, "attachments")) add(body, section("첨부", el("div", "bad-text", "첨부 참조를 못 읽어 보기를 못 그린다 - 아래 못 읽은 축을 보라.")));
+    else if (failed(v, "attachments")) add(body, section("첨부", el("div", "bad-text", "첨부 참조를 못 읽어 보기를 못 그린다 - 아래 못 읽은 축을 보라.")));
     if (v.body_rest) add(body, section("본문", md(v.body_rest))); // 규약 줄 · 결정 묶음을 뺀 나머지(서버 board.BodyRest) - 제 자리에 그려진 것을 또 안 그린다
     if (v.judgments.length) add(body, section("판단 (" + v.judgments.length + ")", cardJudgmentsEl(v, now)));
     add(body, slot("comment"));

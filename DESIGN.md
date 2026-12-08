@@ -3609,13 +3609,21 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 
 ### 보드 첨부 보기 · backfill (2026-12-07)
 
-- **줄 갈래 하나.** `board.MediaOf` 가 본문의 그림 · 영상 · 파일 줄을 `att` · `failed` · `url` · `legacy`(값이 `/` · `~/` 로 시작) · `text` 로
-  가른다. 기기 쪽(`attach.FailPrefix` · `unquote`)도 같은 상수 · 함수를 쓴다. 서버(`service.MediaFor`)는 `att` 줄을 **그 대상**(카드 본문 ·
+- **줄 갈래 하나.** `board.MediaOf` 가 본문의 그림 · 영상 · 파일 줄을 `att` · `failed` · `url` · `legacy`(값이 어느 기기의 로컬 경로 꼴 -
+  `/` · `\` · `~/` · `~이름/` · `C:\` · `C:/` · `file:` 머리, 표시 문법 `isLocalPath`) · `text` 로 가른다. 줄은 규약 줄 · 결정 꼴 · 본문
+  나머지와 같은 줄 해석(`board.scanLines` - splitlines 줄 경계 하나, 코드 덩이 안은 규약 줄이 아니다)에서 나온다. 화면에 내는 이름은 밑이름
+  (`file:` 이면 URI 경로의)이고, 못 올림 줄의 이름 경계가 불확실하면 비운다. 기기 쪽(`attach.FailPrefix` · `unquote`)도 같은 상수 · 함수를 쓴다. 서버(`service.MediaFor`)는 `att` 줄을 **그 대상**(카드 본문 ·
   판단)의 참조 행(`Store.AttachmentsOf` - `attachment_ref` LEFT JOIN 첫 `attachment` 행)과 맞대, 참조와 바이트가 있으면 class · mime · size 를
-  싣고 아니면 `unreferenced` 다. 뷰어 축이 없다 - 같은 카드는 누구에게나 같은 목록이고, 바이트 권한은 늘 `/att` 가 다시 잰다.
+  싣고 아니면 `unreferenced` 다. 참조 질의를 못 읽었으면 `att` 줄만 `unchecked`(「확인 못 한 첨부」)이고 나머지 줄은 그대로다. 뷰어 축이 없다 - 같은 카드는 누구에게나 같은 목록이고, 바이트 권한은 늘 `/att` 가 다시 잰다.
 - **실리는 자리.** `ui/item.json` 의 `media`(카드)와 판단마다 `media`, `ui/board.json` 카드의 `thumbs`(참조 · 바이트가 있고 class 가 image 인
-  그림 줄 앞 3개). 참조 질의가 실패하면 그 칸은 null 과 파생 축 `attachments` 실패 한 줄이다(「첨부 없음」과 갈린다). att 줄이 없으면
+  그림 줄 앞 3개). 참조 질의가 실패하면 상세의 `media` 는 null 이 아니라 위 `unchecked` 꼴과 파생 축 `attachments` 실패 한 줄이다(첨부 줄은
+  본문 나머지 `body_rest` 에서 빠지므로 목록째 비우면 그 줄이 화면 어디에도 없다), 칸반 `thumbs` 는 null 과 실패 한 줄이다. att 줄이 없으면
   질의하지 않는다.
+- **카드 상세 본문 나머지.** `ui/item.json` 의 `body_rest`(`board.BodyRest` - 카드 해석과 한 번에 `CardWithRest`)는 제 자리에 다 그려지는
+  규약 줄과 결정 묶음이 그린 절만 뺀 글이고, 판단의 `body_rest`(`board.MediaRest`)는 첨부 줄만 뺀 글이다. 경로 · 기기 쪽 사유를 안 보이는
+  것은 **카드 상세의 본문 · 첨부 절 표시**뿐이다 - 보안 경계가 아니다: 같은 JSON 의 원문 칸(`item.Body` · 판단 `Body` · 개정 `Body` · 카드의
+  `images` 같은 규약 값)과 결정 기록 화면 · 판단 검색 · 개정 이력은 원문을 그대로 보인다(그 카드를 읽을 수 있는 사람이 쓴 글이고, 편집 ·
+  이력에 원문이 필요하다). backfill 대상(`board.HasLegacyMedia`)은 표시 문법과 따로 `/` · `~/` 머리만이다 - 기기 쪽 바꾸기가 파일로 읽는 꼴만.
 - **그리기(보드 JS).** 순수 덩이 `mediaPlan` 이 줄 하나를 image · video · md · text(tail) · download · link · note 로 정하고(node 시험),
   DOM 쪽은 `el` 로만 짓는다(innerHTML 없음). 그림은 `<img loading=lazy>` 를 브라우저가 줄인다 - 서버 썸네일은 디코드 메모리 · 형식 · 저장 ·
   쓸기가 따라와 만들지 않는다. 영상은 `<video preload=metadata>`(브라우저의 Range → 206), 못 열면(`error`) 글과 내려받기 링크. 글은

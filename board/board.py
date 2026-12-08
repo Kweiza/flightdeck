@@ -118,7 +118,69 @@ COMMENT_TITLE = "소유자 댓글"  # 댓글 노트의 제목(머리 뒤)
 COLUMN_NAMES = {"waiting": "대기", "owner": "사람 차례", "running": "진행 중"}  # 옮기기 노트가 적는 열 이름
 
 DIRECTIVE_RE = re.compile(r"^\s*(미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택)\s*:\s*(.+?)\s*$", re.M)  # 소유자: 는 사람: 의 옛 이름
+DIRECTIVE_LINE_RE = re.compile(r"^\s*(미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택)\s*:\s*(.*?)\s*$")  # 줄 하나에만 건다
 SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def fenced_lines(lines):
+    """줄마다 코드 덩이 울타리(``` · ~~~ 로 시작하는 줄 - 앞 공백은 걷고 잰다 - 과 그 사이)인가. 닫히지 않은 울타리는 끝까지."""
+    out, fence = [], ""
+    for line in lines:
+        t = line.strip()
+        if not fence:
+            if t.startswith("```") or t.startswith("~~~"):
+                fence = t[:3]
+                out.append(True)
+            else:
+                out.append(False)
+            continue
+        out.append(True)
+        if t.startswith(fence):
+            fence = ""
+    return out
+
+
+def scan_lines(body):
+    """본문 한 번의 줄 해석 -> (줄, 코드 덩이 표, 규약 줄이 차지한 줄 표, [(키, 값, 첫 줄, 끝 줄)]).
+
+    줄 경계는 str.splitlines 하나다(단독 CR · U+2028 도 줄 끝). 코드 덩이 안의 줄은 규약 줄이 아니다. 값이 빈 규약 줄은 다음 빈칸 아닌 줄
+    (코드 덩이 밖) 통째가 값이다. 규약 줄 · 결정 꼴이 이 하나를 쓴다(Go 판 scanLines 와 같다).
+    """
+    lines = (body or "").splitlines()
+    fenced = fenced_lines(lines)
+    owned = [False] * len(lines)
+    hits = []
+    i = 0
+    while i < len(lines):
+        m = None if fenced[i] else DIRECTIVE_LINE_RE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        key, val, last = m.group(1), m.group(2), i
+        if val == "":
+            j = i + 1
+            while j < len(lines) and not fenced[j] and not lines[j].strip():
+                j += 1
+            if j >= len(lines) or fenced[j]:
+                i += 1
+                continue
+            val, last = lines[j].strip(), j
+        for k in range(i, last + 1):
+            owned[k] = True
+        hits.append((key, val, i, last))
+        i = last + 1
+    return lines, fenced, owned, hits
+
+
+def safe_link(url):
+    """링크: 줄 주소가 걸 수 있는 주소인가(화면 hrefOf 와 같은 규칙): 절대 http · https, 호스트가 있고, 사용자 정보(@)가 없다."""
+    if not url.startswith(("https://", "http://")) or any(c.isspace() for c in url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return "@" not in parts.netloc and bool(parts.hostname)
+    except ValueError:
+        return False
 
 
 # ---- 순수 규칙 -------------------------------------------------------------
@@ -187,7 +249,7 @@ def directives_of(body, bases=None):
     repo_url = bases.get("repo") or ""
     d = {"previews": [], "preview_missing": [], "images": [], "videos": [], "files": [], "links": [], "commits": [],
          "owner": [], "choices": []}
-    for key, val in DIRECTIVE_RE.findall(body or ""):
+    for key, val, _, _ in scan_lines(body)[3]:
         if key == "미리보기":
             url = preview_url_of(val, bases.get("preview") or "")
             d["previews" if url else "preview_missing"].append(url or val)
@@ -200,7 +262,7 @@ def directives_of(body, bases=None):
         elif key == "링크":
             name, _, url = val.rpartition("|")
             url = url.strip()
-            if url.startswith(("https://", "http://")):
+            if safe_link(url):
                 d["links"].append({"name": name.strip() or url, "url": url})
         elif key == "커밋":
             for sha in SHA_RE.findall(val):
@@ -217,7 +279,7 @@ DECISION_HEAD_RE = re.compile(r"^###\s+(질문|배경|추천|보기\s*[:：]\s*(
 COLON_HEAD_RE = re.compile(r"^(질문|배경|추천|보기)\s*[:：]\s*(.*?)\s*$")  # 줄 맨 앞만(목록 · 들여쓰기 안은 내용)
 OPTION_ITEM_RE = re.compile(r"^[-*]\s+(.+?)\s*[:：]\s+(.+?)\s*$")  # 「보기:」 아래 「- 이름: 설명」
 RECOMMEND_MARK = "(추천)"
-JUDGE_RE = re.compile(r"^\s*[-*]?\s*(Claude|Codex|Fable|Opus|astra)[^:：]{0,30}[:：]\s*(.+?)\s*$", re.I)
+JUDGE_RE = re.compile(r"^\s*[-*]?\s*((?:Claude|Codex|Fable|Opus|astra)[^:：]{0,30}?)\s*[:：]\s*(.+?)\s*$", re.I)  # 판정자는 콜론 앞 전체
 SPLIT_WORDS = ("의견 갈림", "의견이 갈", "갈렸")
 
 
@@ -236,7 +298,14 @@ def decision_sections(body):
     「보기:」(아래 「- 이름: 설명」 목록이 보기 하나씩, 들여 쓴 이음 줄은 그 보기 본문) 줄.
     """
     out, cur, option_list = [], None, False
-    for line in (body or "").splitlines():
+    lines, fenced, owned, _ = scan_lines(body)
+    for li, line in enumerate(lines):
+        if owned[li]:
+            continue  # 규약 줄(값이 다음 줄이면 그 줄까지)은 절 글이 아니다 - 한 줄씩 다시 재지 않는다
+        if fenced[li]:
+            if cur is not None:
+                cur[2].append(line)  # 코드 덩이 안은 머리가 아니라 그 절의 글이다
+            continue
         m, c = DECISION_HEAD_RE.match(line.strip()), COLON_HEAD_RE.match(line)
         item = OPTION_ITEM_RE.match(line) if option_list else None
         if m or c:
@@ -253,7 +322,7 @@ def decision_sections(body):
             out.append(cur)
         elif line.strip().startswith("## ") or line.strip().startswith("### "):
             cur, option_list = None, False  # 꼴 밖의 머리가 나오면 그 절은 끝난다
-        elif cur is not None and not DIRECTIVE_RE.match(line):
+        elif cur is not None:
             cur[2].append(line)
     return [(k, n, "\n".join(ls).strip()) for k, n, ls in out]
 

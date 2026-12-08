@@ -37,3 +37,31 @@ func TestMediaForMatchesRefs(t *testing.T) {
 		t.Errorf("줄 없음 = %#v", m)
 	}
 }
+
+// TestMediaForUncheckedKeepsLines 는 참조 대조를 못 읽었을 때(refs nil)의 꼴이다: att 줄만 「확인 못 함」(unchecked)이고 못 올림 · 경로 · 주소
+// 줄은 그대로 남는다 - 첨부 줄은 본문 나머지에서 빠지므로 목록째 비우면 그 줄이 화면 어디에도 없다. 대조를 읽은 대상의 빈 표(참조 없음)는
+// 「참조할 수 없음」이지 「확인 못 함」이 아니다.
+func TestMediaForUncheckedKeepsLines(t *testing.T) {
+	a := strings.Repeat("a", 64)
+	body := "그림: att:sha256:" + a + " x.png\n파일: (못 올림: y.txt, 빈 파일)\n그림: /old/z.png\n링크 아님\n영상: https://v.example/a.mp4"
+	got := MediaFor(body, nil)
+	want := []string{MediaUnchecked, "failed", "legacy", "url"}
+	if len(got) != len(want) {
+		t.Fatalf("줄 수 %d: %+v", len(got), got)
+	}
+	for i, w := range want {
+		if got[i].State != w {
+			t.Errorf("%d: %+v, want %s", i, got[i], w)
+		}
+	}
+	if got[0].Name != "x.png" || got[1].Name != "y.txt" {
+		t.Errorf("이름이 사라졌다: %+v", got)
+	}
+	var m mediaRefs = indexMediaRefs(nil)
+	if r := m.item("없는 카드", true); r == nil || MediaFor(body, r)[0].State != MediaUnreferenced {
+		t.Errorf("읽은 빈 대조가 「확인 못 함」이 됐다")
+	}
+	if m.item("x", false) != nil || m.judgment("x", false) != nil {
+		t.Errorf("못 읽은 대조가 nil 이 아니다")
+	}
+}

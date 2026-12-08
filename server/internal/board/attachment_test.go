@@ -73,13 +73,19 @@ func TestMediaFailedSaysOwnerWordsOnce(t *testing.T) {
 		{"영상", "FILE:///home/someone/b.mp4", "b.mp4", "영상이 서버에 없다 · b.mp4", MediaLegacy},
 		{"그림", "~someone/a.png", "a.png", "그림이 서버에 없다 · a.png", MediaLegacy},
 		{"그림", "캡처 예정", "", "캡처 예정", MediaText},
+		{"그림", "file:///dir/a.png?token=값#x", "a.png", "그림이 서버에 없다 · a.png", MediaLegacy}, // 이름은 URI 경로에서만
+		{"그림", "file:///dir/%zz?token=값", "", "그림이 서버에 없다", MediaLegacy},                  // 못 읽는 URI 는 이름을 비운다
+		{"그림", "(못 올림: a.png,사유)", "", "그림을 못 가져왔다", MediaFailed},                         // 이름 경계가 불확실하면 이름을 비운다
+		{"그림", "(못 올림: a.png)", "a.png", "그림을 못 가져왔다 · a.png", MediaFailed},
+		{"영상", "~약 3초 / 장", "", "~약 3초 / 장", MediaText}, // `~` 뒤 아무 `/` 는 경로가 아니다
+		{"그림", "~someone\\a.png", "a.png", "그림이 서버에 없다 · a.png", MediaLegacy},
 	}
 	for _, c := range cases {
 		m := MediaValue(c.kind, c.value)
 		if m.State != c.state || m.Name != c.name || m.Text != c.text {
 			t.Errorf("MediaValue(%q, %q) = %+v, want state %s name %q text %q", c.kind, c.value, m, c.state, c.name, c.text)
 		}
-		for _, leak := range []string{"등록 전 저장소", "허용 폴더 밖", "someone", "Users", "home", "file:", "못 올림"} {
+		for _, leak := range []string{"등록 전 저장소", "허용 폴더 밖", "someone", "Users", "home", "file:", "못 올림", "token", "사유"} {
 			if strings.Contains(m.Name+m.Text, leak) {
 				t.Errorf("MediaValue(%q) 보일 글에 %q 가 샌다: %+v", c.value, leak, m)
 			}
@@ -88,5 +94,22 @@ func TestMediaFailedSaysOwnerWordsOnce(t *testing.T) {
 	sha := shaN(9)
 	if m := MediaValue("그림", "att:sha256:"+sha+" /home/someone/a.png"); m.Name != "a.png" {
 		t.Errorf("att 줄 이름이 밑이름이 아니다: %+v", m)
+	}
+}
+
+// TestHasLegacyMediaIsMigratable 은 backfill 대상 판정이 표시 문법(isLocalPath)과 따로인가다: `/` · `~/` 머리만 대상이고, 보드가 밑이름으로
+// 보이는 Windows · UNC · file: · ~이름/ 줄만 든 카드는 대상이 아니다(backfill 목록에 매번 잡히지 않는다).
+func TestHasLegacyMediaIsMigratable(t *testing.T) {
+	for v, want := range map[string]bool{
+		"/home/someone/a.png": true, "~/a.png": true, `"/q/a.png"`: true,
+		`C:\x\a.png`: false, "c:/x/a.png": false, `\\host\a.png`: false, "file:///x/a.png": false, "~someone/a.png": false,
+		"~약 3초 / 장": false, "https://e.example/a.png": false,
+	} {
+		if MediaValue("그림", v).State == MediaText && want {
+			t.Errorf("%q 가 경로로 안 보인다", v)
+		}
+		if got := HasLegacyMedia("글\n그림: " + v); got != want {
+			t.Errorf("HasLegacyMedia(%q) = %v, want %v", v, got, want)
+		}
 	}
 }

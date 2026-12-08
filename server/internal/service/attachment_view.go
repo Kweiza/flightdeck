@@ -15,7 +15,10 @@ import (
 // MediaUnreferenced 는 att 줄인데 그 대상(카드 본문 · 판단)의 참조 행이 없거나 첨부 행이 없는 것이다(「참조할 수 없는 첨부」).
 const MediaUnreferenced = "unreferenced"
 
-// axisAttachments 는 첨부 참조 대조의 파생 축이다(못 읽으면 첨부 칸이 null - 「첨부 없음」이 아니다).
+// MediaUnchecked 는 att 줄인데 참조 대조를 못 읽어 부를 수 있는지 모르는 것이다(「확인 못 한 첨부」 - 실패 한 줄 attachments 와 함께).
+const MediaUnchecked = "unchecked"
+
+// axisAttachments 는 첨부 참조 대조의 파생 축이다(못 읽으면 att 줄이 「확인 못 함」 - 「첨부 없음」 · 「참조할 수 없음」이 아니다).
 const axisAttachments = "attachments"
 
 // KanbanThumbsMax 는 칸반 카드 하나에 싣는 그림 썸네일의 최대 수다(옛 Python 보드와 같다).
@@ -35,6 +38,25 @@ type mediaRefs struct {
 	judgments map[string]map[string]store.AttachmentRefRow
 }
 
+// item · judgment 는 그 대상의 참조 표다(MediaFor 의 refs). 대조를 읽었으면(ok) 참조가 없어도 빈 표이고, 못 읽었으면 nil(「확인 못 함」)이다.
+func (m mediaRefs) item(id string, ok bool) map[string]store.AttachmentRefRow {
+	return refsOf(m.items, id, ok)
+}
+
+func (m mediaRefs) judgment(id string, ok bool) map[string]store.AttachmentRefRow {
+	return refsOf(m.judgments, id, ok)
+}
+
+func refsOf(at map[string]map[string]store.AttachmentRefRow, id string, ok bool) map[string]store.AttachmentRefRow {
+	if !ok {
+		return nil
+	}
+	if r := at[id]; r != nil {
+		return r
+	}
+	return map[string]store.AttachmentRefRow{}
+}
+
 func indexMediaRefs(rows []store.AttachmentRefRow) mediaRefs {
 	m := mediaRefs{items: map[string]map[string]store.AttachmentRefRow{}, judgments: map[string]map[string]store.AttachmentRefRow{}}
 	for _, r := range rows {
@@ -51,16 +73,20 @@ func indexMediaRefs(rows []store.AttachmentRefRow) mediaRefs {
 }
 
 // MediaFor 는 본문 body 의 첨부 줄을 그 대상의 참조(refs - 그 대상이 참조한 sha → 행)와 맞댄 꼴이다. 순수 함수다. 늘 빈 목록이지 null 이
-// 아니다.
+// 아니다. refs 가 nil 이면 참조 대조를 못 읽은 것이다 - att 줄만 MediaUnchecked(「확인 못 함」)이고 나머지 줄(못 올림 · 경로 · 주소 · 글)은
+// 그대로 그린다: 첨부 줄은 본문 나머지에서 이미 빠지므로 목록째 비우면 그 줄이 화면 어디에도 없다.
 func MediaFor(body string, refs map[string]store.AttachmentRefRow) []KanbanMedia {
 	ms := board.MediaOf(body)
 	out := make([]KanbanMedia, 0, len(ms))
 	for _, m := range ms {
 		km := KanbanMedia{Media: m}
 		if m.State == board.MediaAtt {
-			if r, ok := refs[m.SHA]; ok && r.Stored {
+			switch r, ok := refs[m.SHA]; {
+			case refs == nil:
+				km.State = MediaUnchecked
+			case ok && r.Stored:
 				km.Class, km.Mime, km.Size = blob.ClassOf(r.Mime), r.Mime, r.Size
-			} else {
+			default:
 				km.State = MediaUnreferenced
 			}
 		}

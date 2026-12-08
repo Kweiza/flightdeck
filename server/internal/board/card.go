@@ -146,11 +146,16 @@ type Card struct {
 
 // CardOf 는 항목 하나를 칸반 카드로 읽는다. 순수 함수다. 결정 꼴이면 요약은 질문 첫 줄이고, 커밋: 줄이 없으면 랜딩 sha 가 커밋이다.
 func CardOf(it model.Item, claimed bool, b Bases) Card {
-	d := DirectivesOf(it.Body, b)
+	return cardFrom(it, claimed, parse(it.Body, b))
+}
+
+// cardFrom 은 본문 해석(parse) 하나로 카드를 짓는다(CardOf · CardWithRest).
+func cardFrom(it model.Item, claimed bool, p *parsed) Card {
+	d := p.dirs
 	if len(d.Commits) == 0 && it.LandedRef != "" {
-		d.Commits = []Commit{commitOf(it.LandedRef, b.Repo)}
+		d.Commits = []Commit{commitOf(it.LandedRef, p.repo)}
 	}
-	c := Card{ID: it.ID, Title: it.Title, Decision: DecisionOf(it.Body, d.Choices), Labels: []string{}, StatusLabels: []string{},
+	c := Card{ID: it.ID, Title: it.Title, Decision: p.dec, Labels: []string{}, StatusLabels: []string{},
 		HumanState: HumanState(it.Labels), State: it.State, CloseReason: it.CloseReason, Column: Column(it, claimed),
 		Claimed: claimed, CreatedAt: it.CreatedAt, ClosedAt: it.ClosedAt, UpdatedAt: it.CreatedAt, Directives: d}
 	if c.Title == "" {
