@@ -561,7 +561,9 @@ screen says it cannot be found. The old address `/dashboard` forwards to this pa
 
 「결정 기록」 (decision log, `?page=decisions`) in the ops menu lists the chosen project's decisions (`kind=decision` judgments), newest first, 30 at a
 time. Filter by search text (fragments of title · body, all of them - closest first when present) · card id · author (an account, or
-「계정 없음」 - no account) · period (two dates, end date included); the filters stay in the address. Each row carries the kind · title · author · 「정정됨」 (corrected) for a
+「계정 없음」 - no account) · period (two dates, end date included); the search reads by itself 0.3 s after typing stops, and the filters stay in
+the address. 「거르기 지우기」 (clear filters) in the 「거르기」 menu clears only the four folded in the menu (card · author · from · to) - the
+search text outside stays. Each row carries the kind · title · author · 「정정됨」 (corrected) for a
 superseded decision · the linked cards (click to open the detail); the surface · judgment id · id of the superseding judgment sit under the
 row's 「자세히」 (details), and the body unfolds (the same row as the progress page's judgments). 「이 카드의 결정 보기」 (this card's decisions) in the card detail opens the decisions screen filtered to that card. Filtering by a
 card or account that does not exist says so instead of showing zero rows. Paging reaches the first 100,000 rows - past that, 「다음」 (next)
@@ -596,7 +598,9 @@ refusal codes are in DESIGN "서버 보드", "거르기 · 질의 · 저장된 �
 (title · column · assignee · author · working user · device · branch · signal age · subproject branch · parent and children · predecessors ·
 last judgment · updated at), clicking a column head sorts ascending → descending → off, and two group selects group up to two levels
 (column · subproject branch · assignee · author · working user · device · parent · label). The subproject-branch column is a default only when the
-project defines branches. 「없음」 (none) and 「미확인」 (unknown) are drawn apart (none is a blank cell for parent, predecessors and last judgment)
+project has branches (if the branch data could not be read the column stays, each cell 「미확인」 - unknown). Hovering a status cell shows the
+card's actual column, and sorting by column keeps the same status text together within a column. The 「표 칸」 (table) menu summary carries
+the count of active groupings and sort. 「없음」 (none) and 「미확인」 (unknown) are drawn apart (none is a blank cell for parent, predecessors and last judgment)
 and always sort and group last. The parent cell, a parent group's head and the card detail carry a child progress bar
 (the closed share - its text says what is left, `하위 N개 남음`); the predecessor cell shows what blocks this card (`← title · state`) and what this card blocks
 (`→ title`); the last-judgment cell shows one line of the latest judgment. Cards of a project outside your read scope show only a coordinate
@@ -615,8 +619,8 @@ the default period). A past period with an explicit end is refreshed by polling 
 the claim, finish, reclaim, leave and drop records. One page carries up to 2,000 bars and 2,000 points (20,000 point-card pairs); past
 that the open bars and the latest are kept and the rest left out. The line above the timeline says only what was **not drawn** (how many
 the caps left out · cards outside the read page · landings not tied to a filtered card), not how much was drawn - and when something was
-left out or could not be read, a card without a row is "activity unknown", not idle. Periods of 7 days or more label the ticks with dates
-only. The same read as JSON is
+left out or could not be read, a card without a row is "activity unknown", not idle. Periods of 7 days or more put the ticks on local midnights and label them with dates
+only (a day's work sits under that date). The same read as JSON is
 `GET /ui/timeline.json?project=<project>&span=7d` (the kanban's filter keys, period `span` and end `end`).
 
 「대시보드」 (dashboard, `?page=dashboard`) in the header counts the same filtered cards as four tiles and charts. It never filters by
@@ -626,9 +630,10 @@ a number and a name for open · running · human turn · blocked (open cards who
 while a read is in flight (the previous picture is dimmed). The charts are the human-turn response time (from entering the human turn to
 the first choose, done, comment or move to another column on that card by a person before the next entry; typical (p50) and slow (p90)
 per entry day; turns still waiting in the human column and turns that ended without an answer are counted separately; with no answer in
-the period a single line 「아직 답한 것이 없다」 (no answers yet) replaces the empty chart) · work finished per day (landings that finished
-ok) · judgments per day by kind. The panel of machines with a stale signal and subproject drift counts right now appears only when
-there is something to look at (stale, no signal, warnings, unknown). The period is 7 · 14
+the period the line 「아직 답한 것이 없다」 (no answers yet) and the entry · waiting counts replace the empty chart) · work finished per day (landings that finished
+ok) · judgments per day by kind. The panel of machines with a stale signal and subproject drift counts right now appears only for stale,
+warnings or unknown (not for "no signal" or "not yet" alone). On the dashboard the view menu's 「내 차례」 (my turn) button and the address's
+turn chip are hidden. When days were counted in a time zone other than the browser's (UTC and so on) a chip by the period select says so. The period is 7 · 14
 (default) · 30 · 90 days and days begin at the first instant of the day in the browser's time zone (after the jump on days without a
 midnight). The numbers are counted on read. A chart that could not be read shows 「미확인」 (unknown) and a failure line, not zero. When done
 cards exceed the read page (500), a line gives the count of cards outside it and says their activity was not counted. Hovering a chart
@@ -689,12 +694,14 @@ same-origin requests, frame or no frame.
 Commit links are built by the server from the project registration's remote address (`remote_url` - github.com · gitlab.com); a token · user
 name in that address never reaches the screen. Without a remote address, for an unknown host, a path with percent-encoding, or a web page
 address (`…/-/tree/main`), only the sha text shows. Nothing overflows sideways at phone width (390px). With `FD_LANG=en` on the server, the board's
-header · menus · strip · drawer and ops pages are all English - what stays Korean is user text (card titles, judgments) and a few words the
-server writes into the data (an attachment's 「그림이 서버에 없다」 - image not on the server, the 「소유자 선택」 - owner choice - note of a decision
-chosen on the screen).
+header · menus · strip · drawer and ops pages are all English - what stays Korean is user text (card titles, judgments) and the text the
+server writes into the data: the health line in the kanban branch header (「서브 프로젝트 낡음 N건 …」 - stale subprojects), the branch text in the
+card drawer's branch section (「프로젝트 몫 - 경로 0」 · 「(사람이 고정)」), API error messages, an attachment's 「그림이 서버에 없다」 - image not
+on the server, the 「소유자 선택」 - owner choice - note of a decision chosen on the screen, and the like. The board's short words (「표」 table,
+「줄」 rows, 「시작」 from, 「갈래」 branch …) are translated only in the board page - the account screens, CLI, hooks and MCP never pick them up.
 
 The board works from the keyboard alone: document order is Tab order (header → status strip → rows); the card drawer is a dialog, so focus
-cycles inside it and Esc closes it and returns focus to where it was opened. In a decision card's drawer the number keys (1-9) bring up that
+cycles inside it and Esc closes it (when a confirm line is up, the first Esc folds only that line) and returns focus to where it was opened. In a decision card's drawer the number keys (1-9) bring up that
 option's confirm line (they do not write - ignored inside inputs and while composing Hangul). Menus are `<details>`, opened with Enter ·
 Space and folded with Esc. There is no motion (no transitions or animations).
 

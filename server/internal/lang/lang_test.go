@@ -168,3 +168,45 @@ func TestLineWriterTranslatesCompleteLinesAndFlushesTheRest(t *testing.T) {
 		t.Fatalf("한국어 writer 는 그대로 흘려야 한다: %q", kb.String())
 	}
 }
+
+// TestBoardWordsStayOnBoard 는 보드 문서 전용 표(boardCatalog)가 보드 밖 출력에 닿지 않는지다(board-rd-13 리뷰). 보드 밖 출력 - 계정 화면의 표
+// 머리 · 링크, 레인 회수 판단 본문(service 의 laneReleaseBody), MCP show 의 갈래 줄, CLI 의 낱말 줄 - 의 영어는 이 표가 생기기 전(그 커밋의
+// 부모 판)의 출력과 같아야 한다: 아래 want 는 그 판에서 잰 값이다. 같은 낱말이 보드 문서(BoardHTML)에서는 옮겨진다.
+func TestBoardWordsStayOnBoard(t *testing.T) {
+	for in, want := range map[string]string{
+		"줄 행: 7 · 세션 s-1 (대기 시작 2026-01-02T03:04:05Z · 경과 1m0s)": "줄 행: 7 · 세션 s-1 (대기 시작 2026-01-02T03:04:05Z · 경과 1m0s)", // laneReleaseBody
+		"갈래: web": "갈래: web", // mcpsrv 의 갈래 줄
+		"프로젝트":    "프로젝트", "표": "표", "갈래": "갈래", "시작": "시작", "끝": "끝", "다음": "다음", "지금": "지금", "닫기": "닫기", "결정": "결정", "진행": "진행",
+		"보관": "Archive", // 부모 판부터 일반 표에 있던 낱말은 그대로 옮겨진다
+	} {
+		if got := English.Text(in); got != want {
+			t.Errorf("보드 밖 글 %q 의 영어가 %q 다 - 보드 문서 표가 생기기 전과 같아야 한다(%q)", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{
+		`<tr><th>프로젝트</th><th>표시</th><th>갈래</th><th>보관</th><th>지우기</th></tr>`: `<tr><th>프로젝트</th><th>표시</th><th>갈래</th><th>Archive</th><th>지우기</th></tr>`, // admin.gohtml
+		`<td><a href="x">갈래 관리</a></td>`:                                      `<td><a href="x">갈래 관리</a></td>`,
+		`<tr><th>표</th><th>행</th></tr>`:                                       `<tr><th>표</th><th>행</th></tr>`, // remove_project.gohtml
+	} {
+		if got := string(English.HTML([]byte(in))); got != want {
+			t.Errorf("계정 화면 조각 %q 의 영어가 %q 다 - 보드 문서 표가 생기기 전과 같아야 한다(%q)", in, got, want)
+		}
+	}
+	board := string(English.BoardHTML([]byte(`<h2>결정 <span></span></h2><label>시작 <input></label><label>끝 <input></label><button>닫기</button><span aria-label="갈래">표</span>`)))
+	if want := `<h2>Decisions <span></span></h2><label>From <input></label><label>To <input></label><button>Close</button><span aria-label="Branches">Table</span>`; board != want {
+		t.Errorf("보드 문서의 낱말이 안 옮겨졌다:\n got %s\nwant %s", board, want)
+	}
+}
+
+// TestScriptLiteralsOfEveryQuote 는 스크립트의 홑따옴표 · 백틱 리터럴도 큰따옴표 리터럴과 같은 표(jsCatalog)로 옮겨지는지다 - 따옴표 꼴만 다른
+// 같은 글이 영어 화면에 한글로 남지 않는다. 안쪽에 큰따옴표가 있거나 자리표시(${)가 든 백틱은 맞댈 수 없어 그대로다.
+func TestScriptLiteralsOfEveryQuote(t *testing.T) {
+	doc := "<script>var a = \"자세히\", b = '자세히', c = `자세히`, d = `자세히 ${x}`, e = '자세히 \"x\"';</script>"
+	got := string(English.HTML([]byte(doc)))
+	if want := "<script>var a = \"Details\", b = 'Details', c = `Details`, d = `자세히 ${x}`, e = '자세히 \"x\"';</script>"; got != want {
+		t.Errorf("리터럴 번역:\n got %s\nwant %s", got, want)
+	}
+	if got := jsLiteral(`'고른 보기'`); got != `'Your pick'` {
+		t.Errorf("홑따옴표 리터럴 = %s", got)
+	}
+}

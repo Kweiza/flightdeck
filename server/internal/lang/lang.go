@@ -67,7 +67,10 @@ func (l Lang) IsEnglish() bool { return l == English }
 // ★ **번역은 출력을 막지 못한다.** 훅은 어떤 실패에도 세션을 막지 않는다(fail-open)는
 // 계약이 있고, 번역은 그 계약보다 아래다. 규칙 하나가 잘못돼 패닉이 나면 원문 한국어를
 // 그대로 낸다 — 영어가 안 나오는 것은 불편이고, 훅이 죽는 것은 조율이 끊기는 것이다.
-func (l Lang) Text(s string) (out string) {
+func (l Lang) Text(s string) string { return l.textWith(rules, s) }
+
+// textWith 는 Text 를 표 rs 로 한다(일반 표 · 보드 문서 표).
+func (l Lang) textWith(rs func() []rule, s string) (out string) {
 	if !l.IsEnglish() || !HasHangul(s) {
 		return s
 	}
@@ -76,7 +79,7 @@ func (l Lang) Text(s string) (out string) {
 			out = s
 		}
 	}()
-	return translate(s)
+	return translate(rs(), s)
 }
 
 // HasHangul 은 한글 음절·자모가 하나라도 있는가다. 시험이 "번역이 덮었다"를 재는 잣대다.
@@ -99,9 +102,10 @@ type rule struct {
 }
 
 var (
-	compileOnce sync.Once
-	compiled    []rule
-	compiledJS  []rule
+	compileOnce   sync.Once
+	compiled      []rule
+	compiledJS    []rule
+	compiledBoard []rule
 )
 
 // 패턴 문법(catalog.go 의 원문 쪽):
@@ -161,12 +165,23 @@ func compileAll() {
 		for _, p := range jsCatalog {
 			compiledJS = append(compiledJS, compileRule(p[0], p[1]))
 		}
+		for _, p := range boardCatalog {
+			compiledBoard = append(compiledBoard, compileRule(p[0], p[1]))
+		}
+		compiledBoard = append(compiledBoard, compiled...)
+		for _, p := range boardWords {
+			compiledBoard = append(compiledBoard, compileRule(p[0], p[1]))
+		}
 	})
 }
 
 func rules() []rule { compileAll(); return compiled }
 
 func jsRules() []rule { compileAll(); return compiledJS }
+
+// boardRules 는 보드 문서의 글 · 보이는 속성 표다: 보드 고정 글(boardCatalog) → 일반 표 → 보드 낱말(boardWords). 고정 글은 일반 표의 낱말 규칙보다
+// 먼저 통째로 맞고, 보드 낱말은 일반 표의 긴 이름보다 늦게 맞는다.
+func boardRules() []rule { compileAll(); return compiledBoard }
 
 // translate 는 **줄마다 전부 아니면 원문**이다. 규칙을 다 돌고도 한글이 남은 줄은
 // 원래 한국어 줄로 되돌린다.
@@ -177,13 +192,13 @@ func jsRules() []rule { compileAll(); return compiledJS }
 // 규칙(표 머리·버튼)은 줄 전체가 영어가 될 때만 효력이 있다.
 //
 // 대가: 사용자가 한국어로 쓴 제목·판단이 든 줄은 틀(chrome)까지 한국어로 남는다.
-func translate(s string) string {
+func translate(rs []rule, s string) string {
 	lines := strings.Split(s, "\n")
 	for i, ln := range lines {
 		if !HasHangul(ln) {
 			continue
 		}
-		if t := apply(rules(), ln); !HasHangul(t) {
+		if t := apply(rs, ln); !HasHangul(t) {
 			lines[i] = t
 		}
 	}
@@ -244,16 +259,52 @@ func (lw *LineWriter) Flush() error {
 	return err
 }
 
-// jsStringRe 는 스크립트 안의 큰따옴표 문자열 리터럴이다. 주석과 코드는 안 건드린다 —
-// 화면에 뜨는 글은 리터럴뿐이다.
-var jsStringRe = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+// jsStringRe 는 스크립트 안의 문자열 리터럴이다(큰따옴표 · 홑따옴표 · 백틱). 주석과 코드는 안 건드린다 —
+// 화면에 뜨는 글은 리터럴뿐이다. 표(jsCatalog)는 큰따옴표 꼴로 적는다 - 홑따옴표 · 백틱 리터럴은 큰따옴표 꼴로 맞대 옮긴다(jsLiteral).
+var jsStringRe = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|` + "`[^`]*`")
+
+// jsLiteral 은 스크립트 리터럴 하나(따옴표까지)를 옮긴다. 홑따옴표 · 백틱이면 안쪽을 큰따옴표로 감싸 같은 표로 맞대고, 옮긴 안쪽을 원래 따옴표로
+// 되감는다(그 따옴표는 이스케이프한다). 안쪽에 큰따옴표가 있거나 자리표시(${)가 든 백틱은 그대로다 - 표의 꼴로 맞댈 수 없다(시험이 한글로 잡는다).
+func jsLiteral(lit string) string {
+	if !HasHangul(lit) {
+		return lit
+	}
+	q := lit[:1]
+	if q == `"` {
+		return apply(jsRules(), lit)
+	}
+	inner := lit[1 : len(lit)-1]
+	if strings.Contains(inner, `"`) || (q == "`" && strings.Contains(inner, "${")) {
+		return lit
+	}
+	t := apply(jsRules(), `"`+inner+`"`)
+	if !strings.HasPrefix(t, `"`) || !strings.HasSuffix(t, `"`) || len(t) < 2 || t == `"`+inner+`"` {
+		return lit
+	}
+	out := t[1 : len(t)-1]
+	if q == "'" {
+		out = strings.ReplaceAll(out, "'", `\'`)
+	} else {
+		out = strings.ReplaceAll(strings.ReplaceAll(out, "`", "\\`"), "${", "\\${")
+	}
+	return q + out + q
+}
 
 // 번역하는 속성. 화면에 보이는 것만 — 값(value)·data-* 는 폼과 스크립트가 읽는 것이라 안 건드린다.
 var visibleAttrRe = regexp.MustCompile(`(\s(?:placeholder|title|aria-label|alt)=")([^"]*)(")`)
 
 // HTML 은 렌더된 문서의 텍스트 노드와 보이는 속성을 옮긴다. <script>·<style> 안은 건드리지 않는다.
 // 한국어면 그대로다.
-func (l Lang) HTML(doc []byte) (out []byte) {
+func (l Lang) HTML(doc []byte) []byte { return l.html(doc, rules) }
+
+// BoardHTML 은 보드 문서(web 의 assets/board)의 HTML 이다 - 글 · 보이는 속성을 보드 문서 표(boardRules - 보드 고정 글 · 일반 표 · 보드 낱말)로 옮긴다.
+//
+// ★ 보드의 짧은 낱말(「표」 · 「줄」 · 「시작」 · 「갈래」 …)은 보드 문서에서만 그 뜻이다. 일반 표에 두면 계정 화면의 표 머리 · CLI · 판단 본문처럼
+// 낱말 하나로 된 칸 · 줄이 그 낱말만으로 영어가 되어 뜻이 틀리거나 한 화면이 반쪽 영어가 된다(board-rd-13 리뷰 - 관리 화면 「Branches」,
+// 레인 회수 본문 「row: N · session S (Queued From …)」). 그래서 그 낱말은 이 길만 탄다.
+func (l Lang) BoardHTML(doc []byte) []byte { return l.html(doc, boardRules) }
+
+func (l Lang) html(doc []byte, rs func() []rule) (out []byte) {
 	if !l.IsEnglish() {
 		return doc
 	}
@@ -269,10 +320,10 @@ func (l Lang) HTML(doc []byte) (out []byte) {
 	for i < len(s) {
 		lt := strings.IndexByte(s[i:], '<')
 		if lt < 0 {
-			b.WriteString(l.htmlText(s[i:]))
+			b.WriteString(l.htmlText(rs, s[i:]))
 			break
 		}
-		b.WriteString(l.htmlText(s[i : i+lt]))
+		b.WriteString(l.htmlText(rs, s[i:i+lt]))
 		i += lt
 		end := tagEnd(s, i)
 		tag := s[i:end]
@@ -282,7 +333,7 @@ func (l Lang) HTML(doc []byte) (out []byte) {
 		}
 		b.WriteString(visibleAttrRe.ReplaceAllStringFunc(tag, func(m string) string {
 			p := visibleAttrRe.FindStringSubmatch(m)
-			return p[1] + html.EscapeString(l.Text(html.UnescapeString(p[2]))) + p[3]
+			return p[1] + html.EscapeString(l.textWith(rs, html.UnescapeString(p[2]))) + p[3]
 		}))
 		i = end
 		if name == "script" || name == "style" {
@@ -294,12 +345,7 @@ func (l Lang) HTML(doc []byte) (out []byte) {
 			}
 			body := s[i : i+j]
 			if name == "script" {
-				body = jsStringRe.ReplaceAllStringFunc(body, func(lit string) string {
-					if !HasHangul(lit) {
-						return lit
-					}
-					return apply(jsRules(), lit)
-				})
+				body = jsStringRe.ReplaceAllStringFunc(body, jsLiteral)
 			}
 			b.WriteString(body)
 			i += j
@@ -308,11 +354,11 @@ func (l Lang) HTML(doc []byte) (out []byte) {
 	return []byte(b.String())
 }
 
-func (l Lang) htmlText(t string) string {
+func (l Lang) htmlText(rs func() []rule, t string) string {
 	if !HasHangul(t) {
 		return t
 	}
-	return html.EscapeString(l.Text(html.UnescapeString(t)))
+	return html.EscapeString(l.textWith(rs, html.UnescapeString(t)))
 }
 
 // tagEnd 는 s[i]=='<' 인 태그의 끝(> 다음) 위치다. 따옴표 안의 > 는 건너뛴다.

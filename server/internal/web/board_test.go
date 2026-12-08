@@ -218,7 +218,7 @@ var boardChecklist = []boardRow{
 	{"끝남 30장씩 더 보기 · 끝남 전체 수", []string{`id="more-done"`, `"&done="`}, []string{"counts"}},
 	{"검색 · 꼬리표 · 담당자 · 주소 거르기(서버가 거른다) · 칩 · 거절 탈출", []string{`id="q"`, `id="label"`, `id="assignee"`, "P.boardSent(S)",
 		"P.boardFresh(sent, S)", "renderLabels(v.labels)", "assigneeOptions", "P.readAddress(", "P.extraChips(", "P.filterRefused(r)",
-		"refused: true }", `id="filterbar"`, "renderFilterBar", "R.requery()", "filter_keys", "P.unfiltered(S.board)", "setTimeout(refilter, 300)"},
+		"refused: true }", `id="filterbar"`, "renderFilterBar", "R.requery()", "filter_keys", "P.unfiltered(S.board)", "var qLater = later(function () { refilter(); }, SEARCH_WAIT);", "var SEARCH_WAIT = 300;"},
 		[]string{"commits", "sha", "filter", "labels", "done_read"}},
 	{"프로젝트 고르기 · 핀 먼저 · 보관 접음", []string{`id="project"`, `"보관"`, `" (핀)"`}, nil},
 	{"폰 너비 · 어두운 판 고정", []string{"@media (max-width: 900px)", `<html lang="ko" data-board data-theme="dark">`}, nil},
@@ -319,7 +319,7 @@ var boardChecklistSixth = []boardRow{
 		"P.toggleCol(S.cols, o.value, S.viewCols, tableBranched())", `"aria-sort"`, "view_columns", "view_groups", "query: boardPath(s)", `"ui/query.json?"`},
 		[]string{"cards", "column", "updated_at", "labels", "counts", "done_read"}},
 	{"표 출발표 꼴: 표 칸 메뉴 하나 · 상태 칸 열 · 없음 빈칸 · 숫자 오른쪽 · 기본 갈래 열은 정의가 있을 때만", []string{`<details id="table-menu" class="menu table-view">`,
-		`if (k === "column") return slotEl(P.slotOf(c));`, "P.noneText(k)", `P.VALS[k].num ? "num" : ""`, "!!P.tableCtx(S.board).names",
+		`if (k === "column") return "slot";`, "P.slotCell(c)", "P.cellKind(c, k, x)", "P.noneText(k)", `P.VALS[k].num ? "num" : ""`, "P.tableCtx(S.board).branched",
 		".cardtable td { height: var(--row-mini); }", ".cardtable .num { text-align: right;",
 		`"sort:" + k`, "boxUiPut(box, ui);"},
 		[]string{"cards", "branches"}},
@@ -405,7 +405,7 @@ var boardChecklistEighthFix = []boardRow{
 		`box.querySelectorAll("button.tile"), function (b) { b.disabled = true; }`, `P.dashUiCarry(box.getAttribute("data-from"), S.boardFrom, boxUiNow(box))`,
 		"boxUiPut(box, carry);", `dk(b, "tile:" + t.key)`, `"table:" + kind`, `"sum:" + kind`}, nil},
 	{"읽은 장 밖 줄 · 넷째 차트 표 · 못 읽은 차트의 까닭 · 지금 기다림", []string{"P.outsideLine(v)", `P.chartTable("stale", v)`, "P.chartWhy(kind, v)",
-		"P.turnLine(v.turns)"}, []string{"outside_read", "waiting"}},
+		"P.turnLines(v.turns)"}, []string{"outside_read", "waiting"}},
 	{"대시보드 사건 읽기 30 초 간격(폴링 그대로)", []string{`eventGap: function () { return S.page === "dashboard" ? P.DASH_EVENT_GAP : 0; }`,
 		"now: function () { return Date.now(); }"}, nil},
 }
@@ -455,6 +455,8 @@ var boardChecklistRedesign = []boardRow{
 		"P.shortSha(x.sha)"}, []string{"body_rest", "commits"}},
 	{"판단 본문도 첨부 줄을 뺀 나머지만(서버 board.MediaRest) - 첨부 줄은 첨부 목록에 한 번", []string{"j.body_rest ? md(j.body_rest) : null"},
 		[]string{"body_rest", "media"}},
+	{"판 · 차트 머리는 h2 - 마크업(panelEl · chartBox · 문서의 판)과 CSS 가 같은 꼴", []string{".gpanel h2 {", `<section id="glance-run" class="gpanel" hidden><h2>`,
+		`<section class="gpanel"><h2>결정 <span id="dsummary"`, ".chart h2 {"}, nil},
 }
 
 func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardChecklistRedesign) }
@@ -737,7 +739,8 @@ func TestBoardDecisionDrawer(t *testing.T) {
 		{"optEl", `name.setAttribute("aria-pressed", String(mine));`, "이름 단추가 띠 보기인지 말하지 않는다"},
 		{"optEl", "if (!hit || hit === name) bar.pick(o.choice);", "이름 단추 · 카드 빈 자리 누름이 띠 보기를 안 바꾸거나 다른 단추 누름도 바꾼다"},
 		{"chooseEl", "if (confirming(v, choice)) return confirmEl(v, choice);", "보기 안 고르기가 띠 · 숫자 키와 다른 확정 줄이다"},
-		{"confirming", "cf.rev === view.rev && cf.turn === view.turn", "확정 줄이 그때 본 개정 · 차례를 대조하지 않는다"},
+		{"confirmShown", "cf.rev === v.view.rev && cf.turn === v.view.turn", "확정 줄이 그때 본 개정 · 차례를 대조하지 않는다"},
+		{"confirming", "P.confirmShown(S.confirm, v)", "확정 줄 판정이 Esc 의 판정(P.confirmShown)과 갈린다"},
 		{"confirmEl", `act(v, "choose", { choice: choice }`, "확정이 고르기를 보내지 않는다"},
 		{"optEl", `n ? null : el("div", "hint", "고를 수 없음`, "짝 없는 보기가 왜 단추가 없는지 말하지 않는다"},
 		{"optEl", `if (n) add(opt, slot("choose", { "data-choice": o.choice }));`, "짝 없는 보기에 고르기가 붙거나 짝 있는 보기에 안 붙는다"},
@@ -1513,11 +1516,14 @@ func TestBoardOpsPlain(t *testing.T) {
 		}
 	}
 	for fn, want := range map[string]string{
-		"drawProgress":    `panelEl("막힘 · 물음", st.rows.length`,
+		"drawProgress":    `panelEl("막힘 · 물음", st.n,`,
 		"judgmentsEl":     "judgmentRowEl(project, r, { slot: P.judgmentSlot(r.Kind)",
 		"renderDecisions": "judgmentRowEl(d.project, r, {})",
 		"judgmentRowEl":   "P.judgmentView(r)",
 		"sessLine":        "P.kindText(f.note.kind)",
+		// 판 · 차트 머리는 h2 다(board-rd-13 - 문서 구조의 절 머리). CSS(.gpanel h2)와 짝은 점검표가 잰다.
+		"panelEl":  `el("section", "gpanel", el("h2", "", [name`,
+		"chartBox": `var kids = [el("h2", "", title)];`,
 	} {
 		if !strings.Contains(fnBody(t, script, fn), want) {
 			t.Errorf("%s 에 %s 가 없다", fn, want)
@@ -1575,7 +1581,7 @@ func TestBoardOpsTimelineSubsPlain(t *testing.T) {
 	for fn, want := range map[string][]string{
 		"renderTimeline": {"panelEl(P.TL_ROW_NAMES[S.trows], g.rows.length", "P.timelineNotes(v, g.idle)", "emptyLine(P.timelineEmptyText(v))"},
 		"tlPickEl":       {`panelEl("이 자리의 점", pick.points.length`},
-		"drawSubs": {"P.subsHead(v)", `panelEl("서브 프로젝트", rows.length`, `emptyLine("서브 프로젝트가 없다")`, `panelEl("멤버 · 프로젝트 몫", null`,
+		"drawSubs": {"P.subsHead(v)", `panelEl("서브 프로젝트", rows.length`, `emptyLine("서브 프로젝트가 없다")`, `panelEl("멤버 · 프로젝트 몫", members.length`,
 			"if (P.subHistoryShown(v))", `panelEl("개정 이력", P.subHistoryCount(v)`},
 	} {
 		body := fnBody(t, script, fn)
@@ -1599,8 +1605,9 @@ func TestBoardOpsTimelineSubsPlain(t *testing.T) {
 	}
 }
 
-// codeLiterals 는 스크립트의 큰따옴표 문자열 리터럴 중 주석(//) 밖의 것이다 - 화면에 글을 올리는 길은 이 리터럴과 서버 값뿐이다.
-// 줄마다 따옴표 안팎을 따라가며, 따옴표 밖의 // 를 만나면 그 줄의 나머지를 주석으로 본다.
+// codeLiterals 는 스크립트의 문자열 리터럴(큰따옴표 · 홑따옴표 · 백틱) 중 주석(//) 밖의 것이다 - 화면에 글을 올리는 길은 이 리터럴과 서버
+// 값뿐이다. 줄마다 따옴표 안팎을 따라가며, 따옴표 밖의 // 를 만나면 그 줄의 나머지를 주석으로 본다. 언어 표(jsCatalog)는 큰따옴표 꼴로 적지만
+// 번역(lang.jsLiteral)은 세 꼴을 다 옮기므로, 어느 꼴이든 한글이 남으면 영어 화면에 한글이 뜬다.
 func codeLiterals(script string) []string {
 	var out []string
 	for _, ln := range strings.Split(script, "\n") {
@@ -1613,9 +1620,7 @@ func codeLiterals(script string) []string {
 			case q != 0 && c == '\\':
 				i++
 			case q != 0 && c == q:
-				if q == '"' {
-					out = append(out, ln[start:i+1])
-				}
+				out = append(out, ln[start:i+1])
 				q = 0
 			case q != 0:
 			case c == '"' || c == '\'' || c == '`':
@@ -1686,7 +1691,7 @@ func TestBoardHeadIsEnglish(t *testing.T) {
 		`var UNIT = { s: "s", m: "m", h: "h", d: "d", ago: " ago" };`, `nOf("Read failed Nx", s.fails) + " - " + nOf("retrying in N", sec + UNIT.s)`,
 		`"Live updates lost - " + nOf("polling every N", sec + UNIT.s)`, `nOf("Work machines (by signal, stale after N)", (m.threshold_s || 0) + UNIT.s)`,
 		`nOf("Default period (N · now)", P.spanText(P.TL_SPAN))`, `nOf("Default period (N)", P.DASH_DAYS_DEFAULT + P.UNIT.d)`,
-		`var PAGE_NAMES = { kanban: "Board", table: "Table", timeline: "Timeline", dashboard: "Dashboard", progress: "Progress", decisions: "Decisions", subprojects: "Branches" };`,
+		`var PAGE_NAMES = { kanban: "Board", table: "Table", timeline: "Timeline", dashboard: "Dashboard", progress: "Progress", decisions: "Decision log", subprojects: "Branch definitions" };`,
 	} {
 		if !strings.Contains(en, want) {
 			t.Errorf("영어 화면에 %s 가 없다", want)
@@ -1694,5 +1699,26 @@ func TestBoardHeadIsEnglish(t *testing.T) {
 	}
 	if strings.Contains(en, "Then by none") {
 		t.Error("「둘째 묶기 없음」이 「Then by none」으로 반쪽 옮겨졌다 - 「없음」 규칙보다 앞에 둔다")
+	}
+}
+
+// TestAccountScreensKeepBoardWordsOff 는 계정 화면 원본(관리 · 프로젝트 지우기)의 영어가 보드 낱말 표(lang 의 boardCatalog)를 타지 않는지다
+// (board-rd-13 리뷰): 낱말 하나로 된 표 머리가 보드의 뜻(「Branches」 · 「Table」)으로 옮겨져 한 줄이 반쪽 영어가 되지 않는다. want 는 그 표가
+// 생기기 전의 출력이다(계정 화면은 아직 한국어가 기본이고 일반 표의 낱말만 옮겨진다).
+func TestAccountScreensKeepBoardWordsOff(t *testing.T) {
+	for file, want := range map[string][]string{
+		"admin.gohtml":          {`<tr><th>프로젝트</th><th>표시</th><th>갈래</th><th>Archive</th><th>지우기</th></tr>`, `">갈래 관리</a></td>`},
+		"remove_project.gohtml": {`<tr><th>표</th><th>행</th></tr>`},
+	} {
+		raw, err := files.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		en := string(lang.English.HTML(raw))
+		for _, w := range want {
+			if !strings.Contains(en, w) {
+				t.Errorf("영어 %s 에 %s 가 없다 - 보드 낱말이 계정 화면에 샜다", file, w)
+			}
+		}
 	}
 }

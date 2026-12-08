@@ -38,7 +38,7 @@ type boardDoc struct {
 	csp  string
 }
 
-// newBoardDoc 은 언어 경계(lang.HTML)까지 지난 문서와 그 CSP 를 짓는다. 영어 화면은 스크립트 안 글자도 옮겨지므로(lang.HTML 의 jsCatalog)
+// newBoardDoc 은 언어 경계(lang.BoardHTML - 보드 문서 전용 표가 먼저)까지 지난 문서와 그 CSP 를 짓는다. 영어 화면은 스크립트 안 글자도 옮겨지므로(jsCatalog)
 // 해시는 옮긴 뒤의 문서로 잰다. 평문 표지(plaintext)는 기동 때 벌마다 문서에 들어가고 CSP 도 벌마다 잰다. 지금은 두 벌의 해시가 같다
 // (표지는 인라인 스크립트 · 스타일 덩이 밖이고, 그 색 규칙은 덩이 안에 늘 있다) - 표지나 색을 덩이 안에 조건으로 넣는 날에도 해시가
 // 문서와 갈리지 않게 벌마다 잰다.
@@ -47,7 +47,7 @@ func newBoardDoc(l lang.Lang, plaintext bool) boardDoc {
 	if err := boardTpls[plaintext].Execute(&buf, nil); err != nil {
 		panic("보드 페이지를 렌더하지 못했다: " + err.Error())
 	}
-	body := l.HTML(buf.Bytes())
+	body := l.BoardHTML(buf.Bytes())
 	return boardDoc{body: body, csp: BoardCSP(body)}
 }
 

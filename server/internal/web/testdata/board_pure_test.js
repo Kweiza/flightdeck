@@ -2345,7 +2345,7 @@ test("주소 왕복: readAddress(addressPairs(상태)) 가 같은 상태다(칸�
     [["rows", "session"], ["span", "1d"], ["end", "2026-11-01T00:00:00Z"]]);
   assert.deepEqual(J(P.viewParams({ trows: "card", tperiod: [["span", "1w"], ["span", ""]] }, "timeline")), [["span", "1w"], ["span", ""]]);
   assert.ok(P.cardsPage("timeline") && P.pageOf("timeline") === "timeline" && P.pageOf("bogus") === "kanban" && P.pageOf("constructor") === "kanban");
-  assert.deepEqual(["kanban", "table", "timeline", "progress", "decisions", "subprojects", "x"].map(P.pageName), ["칸반", "표", "타임라인", "진행", "결정", "갈래", "칸반"]);
+  assert.deepEqual(["kanban", "table", "timeline", "progress", "decisions", "subprojects", "x"].map(P.pageName), ["칸반", "표", "타임라인", "진행", "결정 기록", "갈래 정의", "칸반"]);
   assert.equal(P.viewState([["group", "parent"]], "kanban", [], []).group, "parent");
   // 칸반의 열 안 묶기는 첫 group 값 하나다(주소의 둘째 값이 첫 값을 덮지 않는다 - 칸반 주소는 group 을 하나만 적는다)
   assert.equal(P.viewState([["group", "branch"], ["group", "parent"]], "kanban", [], []).group, "branch");
@@ -2778,7 +2778,7 @@ test("칸 자리: 막대는 기간으로 잘린 칸(열림 · 앞에서 시작 �
   assert.deepEqual(J(P.laneCells([{ s: 2, e: 4 }, { s: 4, e: 5 }], 8)).map((c) => (c.gap ? "_" : "x") + c.w), ["_2", "x2", "x1", "_3"]);
 });
 
-test("눈금: 토막마다 첫 시각 - 하루 이하는 시:분(날이 바뀌면 월/일), 긴 기간은 월/일, 끝 토막이 남은 칸을 갖는다", () => {
+test("눈금: 하루 이하는 시:분(날이 바뀌면 월/일), 7일 아래는 월/일(같은 간격 - 끝 토막이 남은 칸), 7일 이상은 지역 자정 경계의 월/일", () => {
   const start = "2026-12-01T00:00:00Z";
   const ticks = J(P.timeTicks(start, "2026-12-01T06:00:00Z", 96, 8));
   assert.equal(ticks.length, 8);
@@ -2786,24 +2786,35 @@ test("눈금: 토막마다 첫 시각 - 하루 이하는 시:분(날이 바뀌�
   const local = (iso) => { const d = new Date(iso); return [d.getMonth() + 1 + "/" + d.getDate(), String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0")]; };
   assert.equal(ticks[0].text, local(start).join(" "));
   assert.equal(ticks[1].text.endsWith(local("2026-12-01T00:45:00Z")[1]), true);
-  const week = J(P.timeTicks(start, "2026-12-08T00:00:00Z", 48, 4));
-  assert.equal(week.reduce((n, k) => n + k.w, 0), 48);
-  assert.equal(week[0].text.startsWith(local(start)[0]), true);
-  assert.deepEqual(J(P.timeTicks(start, "2026-12-08T00:00:00Z", 50, 4)).map((k) => k.w), [12, 12, 12, 14]);
-  // 7일 이상은 날짜만(자정이 아니어도 시:분을 안 단다), 앞 토막과 같은 날이면 빈 글
-  const odd = "2026-12-01T00:30:00Z", oddEnd = "2026-12-08T00:30:00Z", wide = J(P.timeTicks(odd, oddEnd, 96, 8));
-  const at = (i) => new Date(Date.parse(odd) + 7 * 864e5 * (i * 12) / 96).toISOString();
-  let prev = "";
-  wide.forEach((k, i) => {
-    const day = local(at(i))[0];
-    assert.equal(k.text, day === prev ? "" : day, "토막 " + i);
-    prev = day;
+  const days3 = J(P.timeTicks(start, "2026-12-04T00:00:00Z", 48, 4));
+  assert.equal(days3.reduce((n, k) => n + k.w, 0), 48);
+  assert.equal(days3[0].text.startsWith(local(start)[0]), true);
+  assert.deepEqual(J(P.timeTicks(start, "2026-12-04T00:00:00Z", 50, 4)).map((k) => k.w), [12, 12, 12, 14]);
+  // 7일 이상은 날짜만 - 눈금 자리가 지역 자정이다(같은 간격 자리에 날짜만 달면 아무 시각에 선 「12/7」 아래에 12/8 의 일이 놓인다)
+  const lt = (y, mo, d, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).toISOString();
+  const ws = lt(2026, 12, 1, 17, 15), we = lt(2026, 12, 8, 17, 15), wspan = Date.parse(we) - Date.parse(ws);
+  const covers = (ks, slots) => { let at = 0; ks.forEach((k) => { assert.equal(k.s, at, "토막이 이어지지 않는다"); assert.ok(k.w > 0, "빈 토막"); at += k.w; }); assert.equal(at, slots); };
+  const wide = J(P.timeTicks(ws, we, 96, 8));
+  covers(wide, 96);
+  assert.deepEqual(wide.map((k) => k.text), ["12/1", "12/2", "12/3", "12/4", "12/5", "12/6", "12/7", "12/8"]); // 첫 조각은 그 날 · 빈 글 없음
+  wide.slice(1).forEach((k, i) => { // 경계가 그 날 지역 자정의 칸 자리다(반올림 반 칸 안)
+    const m = new Date(2026, 11, 2 + i).getTime();
+    assert.ok(Math.abs((m - Date.parse(ws)) / wspan * 96 - k.s) <= 0.5, k.text + " 눈금이 자정 자리가 아니다");
   });
-  assert.equal(wide.some((k) => k.text.includes(":")), false);
-  assert.equal(new Set(wide.map((k) => k.text).filter(Boolean)).size, wide.filter((k) => k.text).length); // 같은 날짜를 되풀이하지 않는다
-  // 같은 날 두 토막(21시간 간격 - 30일 기간 32 토막이면 약 22.5시간)도 빈 글로 접힌다
-  const month = J(P.timeTicks("2026-12-01T00:00:00Z", "2026-12-31T00:00:00Z", 96, 32));
-  assert.equal(month.some((k) => k.text === ""), true);
+  const today = (Date.parse(lt(2026, 12, 8, 10, 0)) - Date.parse(ws)) / wspan * 96; // 오늘(12/8 10:00)의 일은 「12/8」 아래다
+  assert.equal(wide.find((k) => k.s <= today && today < k.s + k.w).text, "12/8");
+  const phone = J(P.timeTicks(ws, we, 48, 4)); // 폰: 토막 상한 4 - 날을 건너뛰어도 경계는 자정, 글은 그 날
+  covers(phone, 48);
+  assert.ok(phone.length <= 4 && phone.every((k) => k.text && !k.text.includes(":")));
+  assert.equal(new Set(phone.map((k) => k.text)).size, phone.length);
+  const fromMid = J(P.timeTicks(lt(2026, 12, 1), lt(2026, 12, 8), 96, 8)); // 자정에 시작하면 앞 조각이 없다
+  assert.deepEqual(fromMid.map((k) => k.text), ["12/1", "12/2", "12/3", "12/4", "12/5", "12/6", "12/7"]);
+  covers(fromMid, 96);
+  const month = J(P.timeTicks(lt(2026, 12, 1), lt(2026, 12, 31), 96, 32)); // 30일 - 날마다, 같은 날짜를 되풀이하지 않는다
+  covers(month, 96);
+  assert.equal(month.some((k) => k.text === ""), false);
+  assert.equal(new Set(month.map((k) => k.text)).size, month.length);
+  const odd = "2026-12-01T00:30:00Z";
   // 하루 넘고 7일 아래(3일)는 자정이 아니면 월/일 시:분 그대로
   const three = J(P.timeTicks(odd, "2026-12-04T00:30:00Z", 96, 8));
   assert.equal(three[0].text, local(odd).join(" "));
@@ -3074,26 +3085,39 @@ test("B4 · B5 응답 시간이 빈 차트 대신 한 줄인 때 · 끝낸 일 �
   assert.equal(P.turnNone({ entries: 0, answered: 0, unanswered: 0 }), true);
   assert.equal(P.turnNone(null), true);
   assert.equal(P.TURN_NONE, "아직 답한 것이 없다");
+  // 그림만 빠지고 수는 남는다(turnLines): 다 기다리는 중인 차례 5건이 「아직 없음」 한 줄로 덮이지 않는다. 진입이 0 이면 수 줄이 없다.
+  assert.deepEqual(J(P.turnLines({ entries: 5, answered: 0, waiting: 5, unanswered: 0, p50: null, p90: null })),
+    ["아직 답한 것이 없다", "진입 5 · 답 0 · 지금 기다림 5 · 답 없이 끝남 0"]);
+  assert.deepEqual(J(P.turnLines({ entries: 2, answered: 0, unanswered: 2 })), ["아직 답한 것이 없다", "진입 2 · 답 0 · 답 없음 2"]);
+  assert.deepEqual(J(P.turnLines({ entries: 0, answered: 0, unanswered: 0 })), ["아직 답한 것이 없다"]);
+  const answered = { entries: 3, answered: 2, waiting: 1, unanswered: 0, p50: 600, p90: 3000 };
+  assert.deepEqual(J(P.turnLines(answered)), [P.turnLine(answered)]);
+  assert.deepEqual(J(E.turnLines({ entries: 5, answered: 0, waiting: 5, unanswered: 0 })), ["No answers yet", "5 entered · 0 answered · 5 waiting now · 0 ended unanswered"]);
+  // 길이 둘은 한 함수(turnPair) - 요약 줄과 툴팁이 같은 조각이다
+  assert.deepEqual(J(P.turnPair(600, null)), ["보통 10분", "늦을 때 답 없음"]);
+  assert.ok(P.turnLine(answered).endsWith(J(P.turnPair(600, 3000)).join(" · ")));
   // 끝낸 일 줄: 합 · 거른 카드에 안 걸린 수(0 이면 안 쓴다)
   assert.equal(P.landingLine(3, 1), "끝낸 일 3 · 거르기 밖 1");
   assert.equal(P.landingLine(0, 0), "끝낸 일 0");
   assert.equal(P.landingLine(2, undefined), "끝낸 일 2");
 });
 
-test("B6 넷째 판(낡은 기기 · 서브 프로젝트)은 볼 것이 있을 때만 - 다 신선 · 정의 없음이면 판째 안 그린다, 모름은 볼 것이다", () => {
+test("B6 넷째 판(낡은 기기 · 서브 프로젝트)은 낡음 · 경고 · 모름일 때만 - 다 신선 · 정의 없음 · 신호 없음 · 아직 없음이면 판째 안 그린다", () => {
   const fresh = { threshold_s: 120, stale: 0, fresh: 2, unknown: 0, cards_unknown: 0, list: [], more: 4 };
   const none = { defined: false, warn: 0, pending: 0, unknown: 0 }, clean = { defined: true, warn: 0, pending: 0, unknown: 0 };
   assert.equal(P.staleShown(dashView({ machines: fresh, subprojects: none })), false);
   assert.equal(P.staleShown(dashView({ machines: fresh, subprojects: clean })), false);
   assert.equal(P.staleShown(dashView({ machines: { ...fresh, fresh: 0 }, subprojects: none })), false); // 기기가 하나도 없다 - 볼 것이 없다
-  // 기기 덩이: 낡음 · 신호 없음 · 기기 모를 카드 · 칸 없음(모름) 하나만으로도 그린다
-  for (const m of [{ ...fresh, stale: 1 }, { ...fresh, unknown: 1 }, { ...fresh, cards_unknown: 1 }, undefined]) {
+  // 기기 덩이: 낡음 · 기기 모를 카드 · 칸 없음(모름) 하나만으로도 그린다 - 신호 없음(아직 신호를 안 낸 기기)으로는 안 띄운다
+  for (const m of [{ ...fresh, stale: 1 }, { ...fresh, cards_unknown: 1 }, undefined]) {
     assert.equal(P.staleShown(dashView({ machines: m, subprojects: none })), true, JSON.stringify(m));
   }
-  // 서브 프로젝트 덩이: 경고 · 아직 없음 · 미확인 · 못 읽음(null) 하나만으로도 그린다
-  for (const sp of [{ ...clean, warn: 1 }, { ...clean, pending: 1 }, { ...clean, unknown: 1 }, null]) {
+  assert.equal(P.staleShown(dashView({ machines: { ...fresh, unknown: 3 }, subprojects: none })), false, "신호 없음만으로 넷째 판을 띄웠다");
+  // 서브 프로젝트 덩이: 경고 · 미확인 · 못 읽음(null) 하나만으로도 그린다 - 아직 없음(처음 잴 판)으로는 안 띄운다
+  for (const sp of [{ ...clean, warn: 1 }, { ...clean, unknown: 1 }, null]) {
     assert.equal(P.staleShown(dashView({ machines: fresh, subprojects: sp })), true, JSON.stringify(sp));
   }
+  assert.equal(P.staleShown(dashView({ machines: fresh, subprojects: { ...clean, pending: 2 } })), false, "아직 없음만으로 넷째 판을 띄웠다");
   assert.equal(P.staleShown(dashView()), true);
 });
 
@@ -3243,13 +3267,15 @@ test("readCapped 는 상한까지 모아 돌려주고, 넘는 조각이 오면 �
 });
 
 // ---- 운영 화면: 진행 · 결정 기록(board-rd-11) ----
-test("judgmentSlot 은 판단 종류의 상태 칸이다 - 막힘 · 기각은 빨강, 물음은 호박, 그 밖은 보조 글", () => {
+test("judgmentSlot 은 판단 종류의 상태 칸이다 - 막힘 · 기각은 빨강, 그 밖(물음 포함)은 보조 글 - 호박(소유자 차례)은 판단 줄에 없다", () => {
   assert.deepEqual(J(P.judgmentSlot("blocked")), { t: "막힘", cls: "stop" });
   assert.deepEqual(J(P.judgmentSlot("rejected")), { t: "기각", cls: "stop" });
-  assert.deepEqual(J(P.judgmentSlot("ask")), { t: "물음", cls: "" });
+  assert.deepEqual(J(P.judgmentSlot("ask")), { t: "물음", cls: "read" }); // ask 는 「남이 건드리면 곤란한 것」 - 사람이 답할 물음이 아니다
+  for (const k of ["decision", "handoff", "ask", "now", "draft", "모름"]) assert.notEqual(P.judgmentSlot(k).cls, "", k + " 가 호박(소유자 차례)이다");
   assert.deepEqual(J(P.judgmentSlot("handoff")), { t: "넘김", cls: "read" });
   assert.deepEqual(J(P.judgmentSlot("decision")), { t: "결정", cls: "read" });
   assert.deepEqual(J(E.judgmentSlot("blocked")), { t: "Blocked", cls: "stop" });
+  assert.deepEqual(J(E.judgmentSlot("decision")), { t: "Decision", cls: "read" }); // 판단 한 줄의 종류 칩 - 단수(Handoff · Ask 와 같은 꼴)
 });
 
 test("judgmentView 는 줄에 제목 · 쓴 사람 · 정정됨만, 표면 · 세션 · id 는 「자세히」 안 - 쓴 사람 칸이 없으면 빈 글, null 이면 계정 없음", () => {
@@ -3298,7 +3324,7 @@ test("stopRows 는 막힘 먼저 물음 뒤, 못 읽은 축(null)은 줄 0 이 �
   assert.deepEqual(s.rows.map((r) => r.kind + r.j.ID), ["blocked1", "ask2", "ask3"]);
   assert.deepEqual(s.unread, []);
   const u = J(P.stopRows({ blocked: null, asks: [] }));
-  assert.deepEqual(u, { rows: [], unread: ["막힘"] });
+  assert.deepEqual(u, { rows: [], unread: ["막힘"], n: null });
   assert.deepEqual(J(P.stopRows({ blocked: [], asks: null })).unread, ["물음"]);
 });
 
@@ -3332,6 +3358,155 @@ test("decisionFolded 는 메뉴에 접힌 켜진 거르기 수다 - 검색은 �
   assert.equal(P.decisionFolded({ q: "x", card: "", author: "", from: "", to: "", offset: 0 }), 0);
   assert.equal(P.decisionFolded({ q: "", card: "c", author: "n", from: "2026-01-01", to: "", offset: 3 }), 3);
   assert.equal(P.decisionFolded({ q: "x", card: "c", author: "a:kim", from: "2026-01-01", to: "2026-01-02", offset: 0 }), 4);
+});
+
+// ---- 09~13 리뷰 고침(board-rd-09~13 fix A) ----
+test("branchState 는 갈래 판정 하나다 - 못 읽음(unk)과 없음(none)을 가르고, 표 기본 열 · 거르기 꺼짐 글 · tableCtx 가 같은 판정을 읽는다", () => {
+  const def = { branches: [{ kind: "subproject", name: "web", text: "web", open: 1 }], project_share_open: 0 };
+  const unread = { at: NOW, failures: [{ axis: "subproject" }], branches: null };
+  const plain = { at: NOW, failures: [], branches: null };
+  assert.equal(P.branchState({ at: NOW, failures: [], branches: def }), "on");
+  assert.equal(P.branchState(unread), "unk");
+  assert.equal(P.branchState({ ...unread, branches: { branches: [] } }), "unk");
+  assert.equal(P.branchState(plain), "none");
+  assert.equal(P.branchState(null), "none"); // 답 전
+  // 못 읽었으면 갈래 열이 기본 열에 남는다(칸마다 미확인) - 정의가 없을 때만 빠진다
+  const C = LISTS.cols;
+  assert.equal(P.tableCtx(unread).branched, true);
+  assert.equal(P.tableCtx(unread).names, null);
+  assert.ok(J(P.tableCols([], C, P.tableCtx(unread).branched)).includes("branch"), "갈래를 못 읽었다고 갈래 열이 사라졌다");
+  assert.equal(P.tableCtx(plain).branched, false);
+  assert.ok(!J(P.tableCols([], C, P.tableCtx(plain).branched)).includes("branch"));
+  assert.equal(P.tableCtx({ at: NOW, failures: [], branches: def }).branched, true);
+  // 그 칸은 미확인이다(없음이 아니다)
+  assert.equal(P.cellKind(tc("a", { subproject: null }), "branch", J(P.tableCtx(unread))), "unk");
+  // 거르기 꺼짐 글도 같은 판정
+  assert.ok(P.branchFilterOff(unread, "share").includes("갈래 미확인"));
+  assert.ok(P.branchFilterOff(plain, "share").includes("이 프로젝트에 갈래가 없다"));
+  assert.equal(P.branchFilterOff({ at: NOW, failures: [], branches: def }, "share"), "");
+});
+
+test("cellKind 는 표 칸의 꼴이다 - 가족 · 선행 · 마지막 판단의 미확인은 빈칸(none)이 아니다, 없음만 빈칸", () => {
+  const x = X(), xf = (axis) => X([axis]);
+  // 가족: 축을 못 읽음(family null) → 미확인, 부모 · 자식 없음 → 없음(빈칸), 부모 있음 → 칩
+  assert.equal(P.cellKind(tc("a", { family: null }), "parent", x), "unk");
+  assert.equal(P.cellKind(tc("a"), "parent", x), "none");
+  assert.equal(P.cellKind(tc("a", { family: { parent: { project: "p", item: "b" } } }), "parent", x), "family");
+  // 선행: 좌표를 못 읽음(after null) → 좌표 칩(「선행 미확인」 - 값도 미확인이다), 축 실패 + 칩 없음 → 미확인, 둘 다 없음 → 없음
+  assert.equal(P.cellKind(tc("a", { after: null }), "after", x), "after");
+  assert.equal(P.valuesOf(tc("a", { after: null }), "after", x)[0].r, 2); // 정렬 · 묶기에서도 없음이 아니라 미확인
+  assert.ok(J(P.afterChips(tc("a", { after: null }), x)).some((c) => c.t.includes("미확인")));
+  assert.equal(P.cellKind(tc("a", { blocks: null }), "after", x), "after"); // 막히는 수 모름 - 「막히는 것 미확인」 칩이 말한다
+  assert.ok(J(P.afterChips(tc("a", { blocks: null }), x)).some((c) => c.t.includes("미확인")));
+  assert.equal(P.cellKind(tc("a"), "after", xf("after")), "unk"); // 축 실패 줄 + 좌표 없음 - 빈칸이 아니다
+  assert.equal(P.cellKind(tc("a"), "after", x), "none");
+  assert.equal(P.cellKind(tc("a", { after: [{ project: "p", item: "b", state: "open", title: "b" }] }), "after", x), "after");
+  // 마지막 판단: 축 실패 · 칸 없음(undefined) → 미확인, null → 없음
+  assert.equal(P.cellKind(tc("a"), "last_judgment", xf("last_judgment")), "unk");
+  assert.equal(P.cellKind(tc("a", { last_judgment: undefined }), "last_judgment", x), "unk");
+  assert.equal(P.cellKind(tc("a"), "last_judgment", x), "none");
+  assert.equal(P.cellKind(tc("a", { last_judgment: { at: NOW, kind: "handoff", line: "넘김" } }), "last_judgment", x), "judgment");
+  // 그 밖
+  assert.equal(P.cellKind(tc("a"), "title", x), "title");
+  assert.equal(P.cellKind(tc("a"), "column", x), "slot");
+  assert.equal(P.cellKind(tc("a"), "updated_at", x), "ago");
+  assert.equal(P.cellKind(tc("a", { updated_at: "x" }), "updated_at", x), "unk");
+  assert.equal(P.cellKind(tc("a"), "assignee", x), "none");
+  assert.equal(P.cellKind(tc("a", { people: { ...tc("a").people, unfilled: ["assignee"] } }), "assignee", x), "unk");
+  // 빈칸은 없음일 때만: noneText 가 빈 글인 열(가족 · 선행 · 마지막 판단)에서도 미확인은 「미확인」이다
+  for (const k of P.NONE_BLANK) assert.equal(P.noneText(k), "");
+});
+
+test("표 상태 칸: title 은 실제 열 이름, 막힌 할 일은 막힘 칩, 열 정렬의 다음 기준은 상태 칸 차례(같은 글이 한데 모인다)", () => {
+  assert.deepEqual(J(P.slotCell(tc("a", { column: "running", blocked: true }))), { slot: { t: "막힘", cls: "stop" }, title: "진행 중", chip: null });
+  assert.deepEqual(J(P.slotCell(tc("a", { column: "owner", owner_state: "todo", owner: ["키"], blocked: true }))),
+    { slot: { t: "할 일", cls: "" }, title: "사람 차례", chip: { t: "막힘", cls: "bad" } });
+  assert.equal(P.slotCell(tc("a", { column: "running", owner_state: "back" })).title, "진행 중"); // 반영됨이어도 어느 열인지 말한다
+  assert.deepEqual(J(P.blockedChip(tc("a", { column: "owner", owner_state: "todo", owner: ["x"], blocked: true }))), { t: "막힘", cls: "bad" });
+  assert.equal(P.blockedChip(tc("a", { blocked: null })), null); // 모름은 막힘이 아니다
+  // 상태 칸 글은 모두 차례 표에 있다
+  for (const c of [{ state: "dropped" }, { column: "done" }, { owner_state: "back" }, { owner_state: "todo", choices: ["A"] }, { owner_state: "todo", owner: ["x"] },
+    { column: "owner" }, { blocked: true }, { column: "running" }, {}]) assert.ok(P.slotRank(tc("a", c)) >= 0, JSON.stringify(c));
+  const run = (id, o) => tc(id, { column: "running", ...o });
+  const cards = [run("w1"), run("b1", { blocked: true }), run("w2"), run("r1", { owner_state: "back" }), run("b2", { blocked: true })];
+  assert.deepEqual(idsOf(P.sortCards(cards, { key: "column", desc: false }, X())), ["r1", "b1", "b2", "w1", "w2"]); // 반영됨 → 막힘 → 작업 중
+  assert.deepEqual(J(P.groupRows(cards, "column", X())).map((g) => g.id), ["=running"]); // 묶기 열쇠는 열 그대로
+});
+
+test("표 칸 메뉴: 정렬 방향 단추의 접근 이름은 보이는 글을 품고, 접힌 요약은 켜진 묶기 · 정렬 수를 말한다", () => {
+  assert.deepEqual(J(P.tdirView(null)), { text: "오름", label: "정렬 방향: 오름", disabled: true });
+  assert.deepEqual(J(P.tdirView({ key: "title", desc: true })), { text: "내림", label: "정렬 방향: 내림", disabled: false });
+  const e = J(E.tdirView({ key: "title", desc: false }));
+  assert.ok(e.label.includes(e.text) && e.label === "Sort direction: Asc", e.label);
+  assert.equal(P.tableSet({ tgroup: [], sort: null }), 0);
+  assert.equal(P.tableSet({ tgroup: ["assignee", "label"], sort: { key: "title" } }), 3);
+  assert.equal(P.tableSet({ sort: { key: "title" } }), 1);
+});
+
+test("stopRows 의 판 머리 수는 한 축이라도 못 읽었으면 null - 「막힘 · 물음 0」 아래 「못 읽었다」가 서지 않는다", () => {
+  const j = { ID: "J", Title: "t" };
+  assert.equal(P.stopRows({ blocked: [j, j], asks: [j] }).n, 3);
+  assert.equal(P.stopRows({ blocked: [], asks: [] }).n, 0);
+  const half = J(P.stopRows({ blocked: null, asks: [j] }));
+  assert.equal(half.n, null);
+  assert.deepEqual(half.unread, ["막힘"]);
+  assert.equal(half.rows.length, 1);
+});
+
+test("결정 기록 [거르기 지우기]는 접힌 넷만 비운다 - 메뉴 밖 검색어는 남는다(접힌 수와 지우는 것이 같다)", () => {
+  const f = { q: "키 갱신", card: "c", author: "a:kim", from: "2026-01-01", to: "2026-01-02", offset: 30 };
+  const after = J(P.decisionUnfolded(f));
+  assert.deepEqual(after, { q: "키 갱신", card: "", author: "", from: "", to: "", offset: 0 });
+  assert.equal(P.decisionFolded(after), 0);
+  assert.deepEqual(J(P.decisionParams(after)), [["dq", "키 갱신"]]);
+});
+
+test("서랍 Esc 는 두 단계다 - 확정 줄이 서 있으면 줄만 접고(unconfirm), 다음 Esc(줄 없음)가 서랍을 닫는다", () => {
+  const v = { project: "p", card: { id: "a", state: "open", choices: ["예", "아니오"] }, view: { human_state: "todo", acted: false, rev: 3, turn: "t1" } };
+  const esc = { key: "Escape", target: { tagName: "BUTTON" } };
+  const cf = { key: P.cardKey("p", "a"), choice: "예", rev: 3, turn: "t1" };
+  assert.equal(P.detailKey(esc, true, false, v, { project: "p", item: "a", confirm: cf }), "unconfirm");
+  assert.equal(P.detailKey(esc, true, false, v, { project: "p", item: "a", confirm: null }), "close");
+  // 표지가 바뀐 확정 줄은 이미 사라졌다 - Esc 는 닫는다
+  assert.equal(P.detailKey(esc, true, false, v, { project: "p", item: "a", confirm: { ...cf, rev: 2 } }), "close");
+  assert.equal(P.detailKey(esc, true, false, v, { project: "p", item: "a", confirm: { ...cf, key: P.cardKey("p", "b") } }), "close");
+  assert.equal(P.confirmShown(cf, v), true);
+  assert.equal(P.confirmShown(cf, null), false);
+});
+
+test("대시보드: 날 경계 칩은 브라우저 시간대와 다를 때만, 내 차례 단추 · turn 칩은 대시보드에서 숨긴다", () => {
+  assert.equal(P.dayZoneText("Asia/Seoul", "Asia/Seoul"), "");
+  assert.equal(P.dayZoneText("UTC", "Asia/Seoul"), "날 경계 UTC");
+  assert.equal(P.dayZoneText("", "Asia/Seoul"), "날 경계 UTC"); // 빈 tz 는 UTC 로 센 것이다
+  assert.equal(P.dayZoneText("UTC", "UTC"), "");
+  assert.equal(P.dayZoneText("UTC", ""), "날 경계 UTC"); // 브라우저 시간대를 모르면 같은지 모른다 - 단다
+  assert.equal(E.dayZoneText("UTC", "Asia/Seoul"), "Day boundary UTC");
+  const extra = [["turn", "theirs"], ["label", "a"], ["turn", "x"]];
+  assert.deepEqual(J(P.extraShown(extra, "dashboard")), [1]);
+  assert.deepEqual(J(P.extraShown(extra, "table")), [0, 1, 2]);
+  assert.deepEqual(J(P.extraShown(null, "dashboard")), []);
+  assert.equal(P.mineTabShown("dashboard"), false);
+  for (const p of ["kanban", "table", "timeline", "progress"]) assert.equal(P.mineTabShown(p), true, p);
+});
+
+test("nCount 는 하나 · 여럿 틀 고르기 하나다 - 안 그린 것 줄 · 창 밖 세션 · 가족 칩이 같이 쓴다", () => {
+  assert.equal(P.nCount(1, "막대 1개", "막대 N개"), "막대 1개");
+  assert.equal(P.nCount(3, "막대 1개", "막대 N개"), "막대 3개");
+  assert.equal(P.nCount(0, "막대 1개", "막대 N개"), "막대 0개");
+  assert.equal(P.childText("open", { total: 2, open: 1 }), "하위 1개 남음");
+  assert.equal(P.childText("open", { total: 3, open: 2 }), "하위 2개 남음");
+  assert.equal(E.childText("done", { total: 3, open: 1 }), "1 follow-up open");
+  assert.equal(E.outsideSessionsLine(1, 7200, null, NOW), "1 session outside the 120m window");
+});
+
+test("같은 한국어 낱말의 자리별 영어: 판단 종류 · 서랍 절은 단수(Decision · Branch), 화면 이름은 메뉴 단추 글, git 브랜치는 Git branch", () => {
+  assert.equal(E.kindText("decision"), "Decision");
+  assert.equal(E.seriesName("decision"), "Decision");
+  assert.equal(E.colName("branch"), "Branch");
+  assert.equal(E.colName("git_branch"), "Git branch");
+  assert.equal(E.pageName("decisions"), "Decision log");
+  assert.equal(E.pageName("subprojects"), "Branch definitions");
+  assert.equal(P.pageName("decisions"), "결정 기록");
 });
 
 (async () => {

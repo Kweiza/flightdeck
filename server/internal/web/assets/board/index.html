@@ -341,7 +341,7 @@ table.cardtable { border-collapse: separate; border-spacing: 0; width: 100%; fon
 .cardtable th[aria-sort="ascending"], .cardtable th[aria-sort="descending"] { color: var(--ink); }
 .cardtable .num { text-align: right; white-space: nowrap; }
 .cardtable tr.crow { cursor: pointer; }
-.cardtable tr.crow:hover td { background: var(--panel); }
+.cardtable tr.crow:hover td { background: var(--line); } /* 묶음 머리(--panel)와 다른 바탕 - 올린 행이 머리 줄처럼 안 보이게 */
 .cardtable tr.grow th { height: 36px; background: var(--panel); color: var(--ink-2); font-size: var(--fs-th); font-weight: 600; }
 .cardtable tr.grow th.lvl1 { padding-left: var(--sp-6); font-weight: 500; }
 .cardtable tr.crow.lvl1 > td:first-child { padding-left: var(--sp-5); }
@@ -392,7 +392,7 @@ main.progress > .gpanel, main.decisions > .gpanel, main.tlv > .gpanel, main.subs
 .gpanel > .confirm { margin: var(--sp-2) var(--sp-5) var(--sp-3); }
 .gpanel .prow { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; margin: 0; padding: var(--sp-3) var(--sp-5); }
 .gpanel .prow:last-child { border-bottom: 0; }
-.gpanel > .empty, .gpanel > .note, .gpanel > .pbar, #dlist > .empty { padding: var(--sp-3) var(--sp-5); margin: 0; }
+.gpanel > .empty, .gpanel > .note, .gpanel > .bad-text, .gpanel > .pbar, #dlist > .empty { padding: var(--sp-3) var(--sp-5); margin: 0; }
 .gpanel > .group-title { padding: var(--sp-3) var(--sp-5) 0; margin: 0; }
 .gpanel .prow .slot { height: 26px; min-width: 64px; font-size: var(--fs-th); }
 .gpanel .prow details > summary { cursor: pointer; color: var(--ink-2); font-size: var(--fs-sub); margin-top: var(--sp-1); }
@@ -608,11 +608,11 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
     </div>
   </details>
   <details id="table-menu" class="menu table-view">
-    <summary>표 칸</summary>
+    <summary>표 칸<span id="table-n"></span></summary>
     <div id="tablebar" class="mpanel" aria-label="표 칸">
       <label>묶기 <select id="tg1" aria-label="첫째 묶기"><option value="">묶지 않음</option></select></label>
       <label>둘째 묶기 <select id="tg2" aria-label="둘째 묶기"><option value="">둘째 묶기 없음</option></select></label>
-      <div class="tsort"><label>정렬 <select id="tsort" aria-label="정렬 열"><option value="">서버 순서</option></select></label><button id="tdir" type="button" aria-label="정렬 방향">오름</button></div>
+      <div class="tsort"><label>정렬 <select id="tsort" aria-label="정렬 열"><option value="">서버 순서</option></select></label><button id="tdir" type="button" aria-label="정렬 방향: 오름">오름</button></div>
       <fieldset id="tcols"><legend>열 고르기</legend><div id="tcol-list" class="colpick"></div></fieldset>
     </div>
   </details>
@@ -630,6 +630,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
 <main id="timeline" class="tlv timeline-view" aria-label="타임라인"></main>
 <div id="dashbar" class="fbar dashboard-view" aria-label="대시보드 칸">
   <label>기간 <select id="ddays" aria-label="기간 날 수"></select></label>
+  <span id="dzone" class="chip" hidden></span>
 </div>
 <main id="dashboard" class="dash dashboard-view" aria-label="대시보드"></main>
 <main id="board" class="board kanban-only kanban-view">
@@ -657,7 +658,7 @@ button.tile:disabled { cursor: progress; border-color: var(--line); }
     <input id="dq" type="search" placeholder="결정 찾기 - 제목 · 본문(낱말을 모두 품는 것)" aria-label="결정 찾기">
     <details id="dfilter-menu" class="menu">
       <summary>거르기<span id="dfilter-n"></span></summary>
-      <div id="dfilter-panel" class="mpanel" aria-label="결정 거르기">
+      <div id="dfilter-panel" class="mpanel" role="group" aria-label="결정 거르기">
         <label>카드 <input id="dcard" type="text" placeholder="카드 id" aria-label="걸린 카드 id 로 거르기"></label>
         <label>쓴 사람 <select id="dauthor" aria-label="쓴 사람으로 거르기"><option value="">쓴 사람 전부</option></select></label>
         <label>시작 <input id="dfrom" type="date"></label>
@@ -996,9 +997,16 @@ var FDPure = (function () {
     if (c.column === "running") return { t: "작업 중", cls: "run" };
     return { t: "대기", cls: "dim" };
   }
+  // SLOT_ORDER 는 상태 칸 글의 차례다(slotOf 가 가르는 차례 그대로 - 표의 열 정렬이 같은 열 안에서 이 차례로 같은 글을 한데 모은다). slotRank 는
+  // 카드 c 의 그 자리다. blockedChip 은 상태 칸이 막힘이 아닌데 막힌 카드(사람 차례 할 일 · 고를 것)의 막힘 칩이다(칸반 카드 칩 · 표 상태 칸이 같이 쓴다).
+  var SLOT_ORDER = ["고를 것", "할 일", "읽을 것", "반영됨", "막힘", "작업 중", "대기", "끝남", "버림"];
+  function slotRank(c) { return SLOT_ORDER.indexOf(slotOf(c).t); }
+  function blockedChip(c) { return c.blocked === true && slotOf(c).cls !== "stop" ? { t: "막힘", cls: "bad" } : null; }
   // ownerFirst 는 사람: 줄 목록의 첫 줄과 나머지 줄 수다(「키 갱신 외 2줄」 - 다음 행동(nextAction)이 쓴다 - 칸반 카드 · 내 차례 행). 없으면 빈 글.
   // 수가 든 글은 틀 한 리터럴(「외 N줄」)의 N 을 바꿔 짓는다 - 영어 화면은 리터럴을 통째로 옮기므로(언어 표 jsCatalog) 조각이 다른 글과 안 엉킨다.
   function nOf(tpl, n) { return tpl.replace("N", String(n)); }
+  // nCount 는 수 n 의 틀 글이다 - 하나(one)와 여럿(many)의 틀 리터럴을 따로 받는다(영어는 단수 · 복수 꼴이 달라 리터럴 통째로 옮긴다).
+  function nCount(n, one, many) { return nOf(n === 1 ? one : many, n); }
   function ownerFirst(owner) {
     return owner && owner.length ? owner[0] + (owner.length > 1 ? " " + nOf("외 N줄", owner.length - 1) : "") : "";
   }
@@ -1093,8 +1101,8 @@ var FDPure = (function () {
   // 카드가 막혔을 때만 칩이 말한다) · 종료 선언 N · 다시 볼 날(labelChip) · 보낸 알림(sentChip). 버림은 끝남 카드가 따로 그린다(cardView 의 dropped).
   var CARD_CHIPS = 2;
   function cardChips(c, sent) {
-    var out = [], n = closeDeclCount(c.close_declared), s = sentChip(sent, c.id);
-    if (c.blocked === true && slotOf(c).cls !== "stop") out.push({ t: "막힘", cls: "bad" });
+    var out = [], n = closeDeclCount(c.close_declared), s = sentChip(sent, c.id), b = blockedChip(c);
+    if (b) out.push(b);
     if (n) out.push({ t: nOf("종료 선언 N", n), cls: "bad" });
     (c.labels || []).forEach(function (l) { var x = labelChip(l); if (x) out.push(x); });
     if (s) out.push(s);
@@ -1317,6 +1325,13 @@ var FDPure = (function () {
   // extraChips 는 주소 거르기 칩의 글이다(키=값, 순서 그대로 - [끄기]가 i 번째를 뗀다). withoutExtra 는 i 번째를 뗀 새 목록, dropKey 는 키 k 의
   // 쌍을 모두 뗀 새 목록이다(머리 칸으로 그 키를 다시 고르면 그 칸이 키를 맡는다).
   function extraChips(extra) { return (extra || []).map(function (kv) { return kv[0] + "=" + kv[1]; }); }
+  // extraShown 은 주소 거르기 칩 가운데 화면 page 가 그리는 것의 자리(extra 의 i)다: 대시보드는 turn 칩을 안 그린다 - 대시보드 수는 늘 프로젝트
+  // 전체라(statsQuery 가 turn 을 뺀다) 칩이 남으면 거른 수로 읽힌다. mineTabShown 은 보기 메뉴의 「내 차례」 단추를 그리는가다(같은 까닭으로
+  // 대시보드에서는 숨긴다).
+  function extraShown(extra, page) {
+    return (extra || []).map(function (kv, i) { return page === "dashboard" && kv[0] === "turn" ? -1 : i; }).filter(function (i) { return i >= 0; });
+  }
+  function mineTabShown(page) { return page !== "dashboard"; }
   function withoutExtra(extra, i) { return (extra || []).filter(function (_, j) { return j !== i; }); }
   function dropKey(extra, k) { return (extra || []).filter(function (kv) { return kv[0] !== k; }); }
   // clearedFilters 는 [거르기 지우기] 뒤의 거르기 칸이다(머리 칸 · 주소 거르기 모두 - 내 차례 · 묶기 · 프로젝트는 둔다).
@@ -1558,12 +1573,16 @@ var FDPure = (function () {
     return !!v && !!v.card && !!s && !!s.item && cardKey(v.project, v.card.id) === cardKey(s.project, s.item);
   }
 
-  // detailKey 는 상세 서랍이 받은 문서 keydown e 가 할 일이다: "close"(Esc) · "tab"(Tab 가둠) · { choice }(숫자 키 → 확정 줄) · null(서랍 몫이
-  // 아니다). 서랍이 닫혔거나(open 거짓) 그 위에 다른 대화 상자(첨부 그림 상자 - modal)가 떠 있으면 그 상자의 키다. 숫자 키는 상세 v 가 연 카드의
-  // 것이고(isOpenCard) 고를 수 있을 때(slotsOf 의 choose)만 keyChoice 로 간다.
+  // confirmShown 은 확정 줄 cf(S.confirm - 띄운 때의 카드 · 표지 rev · turn)가 상세 v 에 지금 서 있는가다 - 표지가 바뀌었으면 줄은 사라졌다.
+  function confirmShown(cf, v) {
+    return !!cf && !!v && !!v.card && !!v.view && cf.key === cardKey(v.project, v.card.id) && cf.rev === v.view.rev && cf.turn === v.view.turn;
+  }
+  // detailKey 는 상세 서랍이 받은 문서 keydown e 가 할 일이다: "unconfirm"(확정 줄이 서 있을 때의 Esc - 줄만 접는다) · "close"(Esc - 다음 Esc 가
+  // 서랍을 닫는다) · "tab"(Tab 가둠) · { choice }(숫자 키 → 확정 줄) · null(서랍 몫이 아니다). 서랍이 닫혔거나(open 거짓) 그 위에 다른 대화 상자(첨부
+  // 그림 상자 - modal)가 떠 있으면 그 상자의 키다. 숫자 키는 상세 v 가 연 카드의 것이고(isOpenCard) 고를 수 있을 때(slotsOf 의 choose)만 keyChoice 로 간다.
   function detailKey(e, open, modal, v, s) {
     if (!e || !open || modal) return null;
-    if (e.key === "Escape") return "close";
+    if (e.key === "Escape") return confirmShown(s && s.confirm, v) ? "unconfirm" : "close";
     if (e.key === "Tab") return "tab";
     var choice = isOpenCard(v, s) && slotsOf(v).choose ? keyChoice(e, choicesOf(v.card)) : null;
     return choice ? { choice: choice } : null;
@@ -1746,8 +1765,8 @@ var FDPure = (function () {
   function isSubmitKey(e) { return e.key === "Enter" && !!(e.metaKey || e.ctrlKey) && !e.isComposing; }
 
   // ---- 진행 · 결정 화면(?page=progress · decisions) ----
-  // pageOf 는 주소의 page 값을 화면 이름으로 접는다(칸반 · 표 · 타임라인 · 진행 · 결정 · 갈래) - 모르는 값은 칸반이다. pageName 은 화면의 글이다.
-  var PAGE_NAMES = { kanban: "칸반", table: "표", timeline: "타임라인", dashboard: "대시보드", progress: "진행", decisions: "결정", subprojects: "갈래" };
+  // pageOf 는 주소의 page 값을 화면 이름으로 접는다(칸반 · 표 · 타임라인 · 진행 · 결정 기록 · 갈래 정의) - 모르는 값은 칸반이다. pageName 은 화면의 글이다.
+  var PAGE_NAMES = { kanban: "칸반", table: "표", timeline: "타임라인", dashboard: "대시보드", progress: "진행", decisions: "결정 기록", subprojects: "갈래 정의" }; // 화면 이름 - 메뉴 단추(「결정 기록」)와 같은 글, 갈래 화면은 갈래 낱말(카드 한 장의 갈래 칸)과 가른다
   function pageOf(v) { return v !== "kanban" && Object.prototype.hasOwnProperty.call(PAGE_NAMES, v) ? v : "kanban"; }
   function pageName(page) { return PAGE_NAMES[pageOf(page)]; }
 
@@ -1854,13 +1873,20 @@ var FDPure = (function () {
     if (cur && !out.some(function (o) { return o.value === cur; })) out.push({ value: cur, label: cur.replace(/^[^:]*:/, "") + " (지금 없음)" });
     return out;
   }
-  // branchFilterOff 는 주소의 갈래 거르기 want 가 이번 칸반 v 에서 꺼진 까닭 한 줄이다(꺼지지 않았으면 ""): 갈래 축을 못 읽었거나(실패 줄
-  // subproject - 갈래 미확인) 이 프로젝트에 갈래가 없다. 그때 칸반은 모든 카드를 보인다 - 사람이 거른 결과로 읽지 않게 말한다.
+  // branchState 는 응답 v(칸반 · 표 · 타임라인 · 대시보드)의 갈래 축이다 - 「갈래가 있는가」 판정은 이 하나다: "on"(갈래 정의 · 멤버가 있고 그 재료를
+  // 읽었다), "unk"(갈래 재료를 못 읽었다 - 실패 줄 subproject: 갈래가 없다는 뜻이 아니다), "none"(이 프로젝트에 갈래가 없다). 갈래 거르기 · 머리는
+  // on 일 때만, 표 기본 열의 갈래는 none 이 아닐 때(unk 면 칸마다 「미확인」으로 남는다 - 열이 사라졌다 돌아오며 표가 흔들리지 않게) 그린다.
+  function branchState(v) {
+    if (v && v.branches && v.branches.branches && v.branches.branches.length) return "on";
+    return ((v && v.failures) || []).some(function (f) { return f.axis === "subproject"; }) ? "unk" : "none";
+  }
+  // branchFilterOff 는 주소의 갈래 거르기 want 가 이번 칸반 v 에서 꺼진 까닭 한 줄이다(꺼지지 않았으면 ""): 갈래 축을 못 읽었거나(branchState unk -
+  // 갈래 미확인) 이 프로젝트에 갈래가 없다. 그때 칸반은 모든 카드를 보인다 - 사람이 거른 결과로 읽지 않게 말한다.
   function branchFilterOff(v, want) {
-    if (!want || (v.branches && v.branches.branches && v.branches.branches.length)) return "";
-    var unread = (v.failures || []).some(function (f) { return f.axis === "subproject"; });
+    var st = branchState(v);
+    if (!want || st === "on") return "";
     var name = want === "share" ? "프로젝트 몫" : want.replace(/^[^:]*:/, "");
-    return "갈래 거르기 꺼짐(" + (unread ? "갈래 미확인 - 갈래 재료를 못 읽었다" : "이 프로젝트에 갈래가 없다") + ") - 주소의 갈래 「" + name +
+    return "갈래 거르기 꺼짐(" + (st === "unk" ? "갈래 미확인 - 갈래 재료를 못 읽었다" : "이 프로젝트에 갈래가 없다") + ") - 주소의 갈래 「" + name +
       "」 로 거르지 않고 모든 카드를 보인다.";
   }
   // coordGroups 는 갈래 머리 「전부」의 조정 세션 묶음이다: 서버 표(b.coordinators - 같은 결과는 한 번)의 자리마다 그 줄을 가리키는 갈래 ·
@@ -1904,8 +1930,8 @@ var FDPure = (function () {
   // 하나는 리터럴을 따로 둔다(「하위 1개 남음」) - 영어 화면이 단수 꼴(1 subtask left)로 옮긴다.
   function childText(state, n) {
     if (!n || !n.total) return "";
-    if (closedState(state)) return n.open === 1 ? "후속 1개 열림" : n.open ? nOf("후속 N개 열림", n.open) : "후속 모두 닫힘";
-    return n.open === 1 ? "하위 1개 남음" : n.open ? nOf("하위 N개 남음", n.open) : "하위 모두 닫힘";
+    if (closedState(state)) return n.open ? nCount(n.open, "후속 1개 열림", "후속 N개 열림") : "후속 모두 닫힘";
+    return n.open ? nCount(n.open, "하위 1개 남음", "하위 N개 남음") : "하위 모두 닫힘";
   }
   // parentText 는 부모 요약 f 의 글이다(범위 밖 · 원장에 없음은 글로 - 좌표를 지어 내지 않는다). 부모가 없으면 "".
   function parentText(f) {
@@ -2163,8 +2189,10 @@ var FDPure = (function () {
     if (f.to) out.push(["dto", f.to]);
     return out;
   }
-  // decisionFolded 는 결정 기록 「거르기」 메뉴에 접힌 켜진 거르기 수다(카드 · 쓴 사람 · 시작 · 끝 - 검색 칸은 밖에 보인다).
+  // decisionFolded 는 결정 기록 「거르기」 메뉴에 접힌 켜진 거르기 수다(카드 · 쓴 사람 · 시작 · 끝 - 검색 칸은 밖에 보인다). decisionUnfolded 는 메뉴
+  // 안 [거르기 지우기] 뒤의 거르기다: 접힌 넷만 비우고 메뉴 밖 검색어(q)는 둔다(접힌 수가 세는 것과 지우는 것이 같다). 쪽은 첫 쪽이다.
   function decisionFolded(f) { return decisionParams(f).filter(function (p) { return p[0] !== "dq"; }).length; }
+  function decisionUnfolded(f) { return { q: f.q, card: "", author: "", from: "", to: "", offset: 0 }; }
   // decisionCheck 는 보내기 전에 사람에게 먼저 말할 거르기 오류다(없으면 빈 글). 판정은 서버가 다시 한다(400 bad_period).
   function decisionCheck(f) {
     if (f.from && !dayAt(f.from)) return "시작 날짜를 읽을 수 없다.";
@@ -2412,8 +2440,9 @@ var FDPure = (function () {
     return !w ? NONE : t ? known(t, t) : UNK;
   }
   function timeVal(at, t) { var x = Date.parse(at || ""); return isFinite(x) ? known(x, t === undefined ? at : t, at) : UNK; }
-  // columnVal 은 열 값이다(정렬 · 묶기 - 칸 글은 상태 칸 slotOf 가 그린다).
-  function columnVal(c) { return known(COLUMN_ORDER.indexOf(c.column), COLUMN_NAMES[c.column] || c.column, c.column); }
+  // columnVal 은 열 값이다(정렬 · 묶기 - 칸 글은 상태 칸 slotOf 가 그리고 열 이름은 그 칸의 title 이다). 정렬 값은 [열 차례, 상태 칸 차례(slotRank)] -
+  // 같은 열 안에서 같은 상태 글이 한데 모인다. 묶기 열쇠는 열 그대로다(「열: 대기」).
+  function columnVal(c) { return known([COLUMN_ORDER.indexOf(c.column), slotRank(c)], COLUMN_NAMES[c.column] || c.column, c.column); }
   // ageVal 은 관측 나이다(작업 중 세션의 마지막 신호 - 칸반 카드의 「신호 N분 전」). 정렬 값은 신호 시각의 음수라 오름이 최근 신호 먼저다.
   function ageVal(c, x) {
     var w = c.people && c.people.worker, at = w && w.signal_at, t = Date.parse(at || "");
@@ -2446,11 +2475,11 @@ var FDPure = (function () {
     });
     return { open: open, unknown: unknown, all: as.length, blocks: c.blocks ? c.blocks.total : null };
   }
-  // afterVal 은 선행 칸 값이다: 선행 축을 못 읽었거나(실패 한 줄 after) 막히는 수를 모르면(blocks null) 미확인(정렬 · 묶기에서 늘 뒤 - 칸에는
-  // 좌표 칩이 남는다), 선행 · 막히는 것 둘 다 없으면 없음, 그 밖은 [열린 선행 수, 막는 수].
+  // afterVal 은 선행 칸 값이다: 선행 축을 못 읽었거나(실패 한 줄 after) 이 카드의 선행 좌표를 못 읽었거나(after null - 빈 목록이 아니다) 막히는 수를
+  // 모르면(blocks null) 미확인(정렬 · 묶기에서 늘 뒤 - 칸에는 좌표 칩이 남는다), 선행 · 막히는 것 둘 다 없으면 없음, 그 밖은 [열린 선행 수, 막는 수].
   function afterVal(c, x) {
     var k = afterCounts(c);
-    if ((x && x.failed.after) || k.blocks === null) return UNK;
+    if ((x && x.failed.after) || !c.after || k.blocks === null) return UNK;
     if (!k.all && !k.blocks) return NONE;
     return known([k.open, k.blocks], "막는 것 " + k.open + "/" + k.all + (k.unknown ? " (상태 " + UNKNOWN + " " + k.unknown + ")" : "") +
       " · 막히는 것 " + k.blocks);
@@ -2483,7 +2512,8 @@ var FDPure = (function () {
     updated_at: { name: "바뀐 시각", of: function (c) { return timeVal(c.updated_at); }, num: true },
     label: { name: "꼬리표", many: labelVals }
   };
-  // tableCtx 는 칸 값을 읽는 데 필요한 응답 v 의 사실이다: 서버 시각(나이), 갈래 이름(branchNames - 갈래 없는 프로젝트면 null), 실패 축.
+  // tableCtx 는 칸 값을 읽는 데 필요한 응답 v 의 사실이다: 서버 시각(나이), 갈래 이름(branchNames - 갈래를 읽지 못했거나 없으면 null), 기본 열에
+  // 갈래를 넣는가(branched - branchState 가 none 이 아니다: 못 읽었으면 열을 남겨 「미확인」으로 그린다), 실패 축.
   // TABLE_AXES 는 표에만 있는 칸의 축(그 열 · 정렬 키와 같은 이름)이다. screenFailures 는 화면 page 에 그릴 실패 줄이다: 칸반 · 타임라인은 표
   // 전용 축을 안 그린다(서버도 안 읽는다), 표는 보이는 열이나 정렬 키의 것만(안 그린 칸의 실패를 「그 칸은 미확인」이라 말하지 않는다).
   var TABLE_AXES = ["after", "last_judgment"];
@@ -2496,7 +2526,8 @@ var FDPure = (function () {
   function tableCtx(v) {
     var failed = {};
     ((v && v.failures) || []).forEach(function (f) { failed[f.axis] = true; });
-    return { now: v && v.at, names: v && v.branches && v.branches.branches && v.branches.branches.length ? branchNames(v.branches) : null, failed: failed };
+    var st = branchState(v);
+    return { now: v && v.at, names: st === "on" ? branchNames(v.branches) : null, branched: st !== "none", failed: failed };
   }
   // valuesOf 는 카드 c 의 키 key 값들이다(꼬리표만 여럿). 모르는 키는 미확인 하나다.
   function valuesOf(c, key, x) { var d = VALS[key]; return !d ? [UNK] : d.many ? d.many(c, x) : [d.of(c, x)]; }
@@ -2562,8 +2593,9 @@ var FDPure = (function () {
     walk(cards || [], 0);
     return rows;
   }
-  // tableCols 는 그릴 열이다: 고른 열 cols 중 서버 목록 server 에 있는 것, 하나도 없으면 기본 열(DEFAULT_COLS). 기본 열의 갈래는 갈래 정의가
-  // 있는 프로젝트(branched - tableCtx 의 names)만이다: 정의가 없으면 모든 줄이 「프로젝트 몫」인 열이다. 고른 열의 갈래는 그대로 그린다.
+  // tableCols 는 그릴 열이다: 고른 열 cols 중 서버 목록 server 에 있는 것, 하나도 없으면 기본 열(DEFAULT_COLS). 기본 열의 갈래는 갈래가 없는 것이
+  // 아닌 프로젝트(branched - tableCtx 의 branched: 갈래를 못 읽었으면 남는다)만이다: 정의가 없으면 모든 줄이 「프로젝트 몫」인 열이다. 고른 열의
+  // 갈래는 그대로 그린다.
   function tableCols(cols, server, branched) {
     var ok = function (k) { return (server || []).indexOf(k) >= 0 && !!VALS[k] && !VALS[k].many; };
     var out = (cols || []).filter(ok);
@@ -2579,6 +2611,32 @@ var FDPure = (function () {
   // noneText 는 칸 key 의 없음 글이다(그 밖 칸은 「없음」 - 담당자 없음은 할 일이 비었다는 뜻이다). 미확인은 늘 「미확인」이다(모름 ≠ 없음).
   var NONE_BLANK = ["parent", "after", "last_judgment"];
   function noneText(key) { return NONE_BLANK.indexOf(key) >= 0 ? "" : "없음"; }
+  // cellKind 는 표 칸 하나(카드 c 의 열 k)의 꼴이다 - 그리는 쪽(cellEls)은 이 꼴대로 짓기만 한다: "title"(여는 단추) · "slot"(상태 칸 - slotCell) ·
+  // "none"(없음 - noneText 가 빈 글이면 빈칸) · "unk"(미확인) · "after"(선행 칩 - 선행 축을 못 읽었어도 좌표 칩이 있으면 그 칩이 미확인을 말한다) ·
+  // "family"(가족 칩 · 진행 막대) · "ago"(상대 시각 - 절대 시각은 title) · "judgment"(마지막 판단 줄 · 나이) · "text"(값 글). 값 판정(앎 · 없음 ·
+  // 미확인)은 정렬 · 묶기와 같은 valuesOf 하나다 - 미확인을 빈칸(none)으로 접지 않는다(모름 ≠ 없음).
+  function cellKind(c, k, x) {
+    if (k === "title") return "title";
+    if (k === "column") return "slot";
+    var v = valuesOf(c, k, x)[0];
+    if (k === "after") return v.r === 1 ? "none" : v.r === 2 && !afterChips(c, x).length ? "unk" : "after";
+    if (v.r === 2) return "unk";
+    if (k === "parent") return v.r === 1 && !progressOf(c.state, c.family.children) ? "none" : "family";
+    if (v.r === 1) return "none";
+    if (k === "updated_at") return "ago";
+    if (k === "last_judgment") return "judgment";
+    return "text";
+  }
+  // slotCell 은 표 상태 칸의 그림이다: 상태 칸(slotOf), 실제 열 이름(title - 막힘 · 반영됨은 열과 무관한 글이라 어느 열인지 따로 말한다), 상태 칸이
+  // 막힘이 아닌 막힌 카드의 막힘 칩(blockedChip - 칸반 카드와 같다).
+  function slotCell(c) { return { slot: slotOf(c), title: COLUMN_NAMES[c.column] || c.column, chip: blockedChip(c) }; }
+  // tdirView 는 표 칸 메뉴 정렬 방향 단추다: 글(오름 · 내림)과 그 글을 품은 접근 이름(보이는 글 ⊂ 이름 - WCAG 2.5.3), 정렬이 없으면 닫힘.
+  function tdirView(sort) {
+    var t = sort && sort.desc ? "내림" : "오름";
+    return { text: t, label: "정렬 방향: " + t, disabled: !sort };
+  }
+  // tableSet 은 표 칸 메뉴의 켜진 칸 수다(묶기 · 정렬 - 접힌 메뉴 요약이 말한다, 거르기 메뉴의 수와 같은 꼴). 열 고르기는 표 머리에 보여 안 센다.
+  function tableSet(s) { return (s.tgroup || []).length + (s.sort ? 1 : 0); }
   // nextSort 는 열 머리 key 를 누른 뒤의 정렬이다: 다른 키 → 오름, 오름 → 내림, 내림 → 끔(서버 순서).
   function nextSort(sort, key) {
     if (!sort || sort.key !== key) return { key: key, desc: false };
@@ -2919,10 +2977,11 @@ var FDPure = (function () {
   }
   // kindText 는 판단 종류의 한국어 이름이다(점 칩 · 상세의 판단 머리). 모르는 종류는 그 이름 그대로, 비면 「판단」.
   function kindText(k) { return JUDGMENT_SHORT[k] || k || "판단"; }
-  // judgmentSlot 은 운영 화면 판단 줄의 상태 칸 {t, cls} 다(글은 kindText): 막힘 · 기각은 빨강(stop), 물음은 호박(사람이 답할 것), 그 밖(넘김 ·
-  // 결정 …)은 보조 글(read).
+  // judgmentSlot 은 운영 화면 판단 줄의 상태 칸 {t, cls} 다(글은 kindText): 막힘 · 기각은 빨강(stop), 그 밖(물음 · 넘김 · 결정 …)은 보조 글(read).
+  // 호박은 보드에서 소유자 차례(고를 것 · 할 일)의 색이다 - 물음(ask)은 「남이 건드리면 곤란한 것」(커밋 전 의도 - model.JudgmentAsk)을 알리는
+  // 판단이지 사람이 답할 물음이 아니라 호박을 쓰지 않는다.
   function judgmentSlot(k) {
-    return { t: kindText(k), cls: k === "blocked" || k === "rejected" ? "stop" : k === "ask" ? "" : "read" };
+    return { t: kindText(k), cls: k === "blocked" || k === "rejected" ? "stop" : "read" };
   }
   // judgmentView 는 판단 한 줄의 그릴 값이다(결정 기록 · 진행 화면의 판단 목록 · 막힘 · 물음이 같이 쓴다). 줄에는 제목 · 쓴 사람 · 정정됨만 둔다 -
   // 쓴 사람은 응답에 그 칸이 있을 때만(막힘 · 물음은 판단 원형이라 칸이 없다 - 빈 글), 칸이 null 이면 「계정 없음」. 표면 · 세션 · 판단 id · 정정한
@@ -2958,13 +3017,15 @@ var FDPure = (function () {
     });
     return t;
   }
-  // stopRows 는 진행 화면 맨 위 「막힘 · 물음」 판이다: rows(막힘 먼저 - {kind, j}) · unread(못 읽은 축의 이름 - 0 으로 접지 않는다).
+  // stopRows 는 진행 화면 맨 위 「막힘 · 물음」 판이다: rows(막힘 먼저 - {kind, j}) · unread(못 읽은 축의 이름 - 0 으로 접지 않는다) · n(판 머리
+  // 수 - 한 축이라도 못 읽었으면 null: 「막힘 · 물음 0」 아래 「못 읽었다」 줄이 서지 않게, 수를 모르면 수를 안 단다).
   function stopRows(v) {
-    var out = { rows: [], unread: [] };
+    var out = { rows: [], unread: [], n: null };
     [["blocked", v.blocked], ["ask", v.asks]].forEach(function (k) {
       if (k[1] == null) { out.unread.push(kindText(k[0])); return; }
       k[1].forEach(function (j) { out.rows.push({ kind: k[0], j: j }); });
     });
+    if (!out.unread.length) out.n = out.rows.length;
     return out;
   }
   // opsShown 은 운영 화면 곁 절(발자국 · 쥐어진 자원 · 탈락 사유 · 잡 · 스냅숏)을 어떻게 그릴지다: 못 읽었으면(null) "unread"(못 읽었다 한 줄),
@@ -2984,7 +3045,7 @@ var FDPure = (function () {
   // 신호). 0 이면 빈 글 - 안 그린다. 틀은 리터럴 통째(N · W)다.
   function outsideSessionsLine(n, sec, oldest, now) {
     if (!n) return "";
-    return nOf(n === 1 ? "창 W 밖 세션 1개" : "창 W 밖 세션 N개", n).replace("W", Math.round(sec / 60) + UNIT.m) +
+    return nCount(n, "창 W 밖 세션 1개", "창 W 밖 세션 N개").replace("W", Math.round(sec / 60) + UNIT.m) +
       (oldest ? nOf(" · 가장 오래된 신호 N", ago(oldest, now)) : "");
   }
   function endKindText(k) { return END_KINDS[k] || k || ""; }
@@ -3108,23 +3169,45 @@ var FDPure = (function () {
         .concat(stackPoints(r.points, start, end, slots).map(function (l) { return { kind: "point", cells: laneCells(l, slots) }; })) };
     });
   }
-  // timeTicks 는 기간의 눈금이다: n 토막(칸 slots/n 개씩 - 끝 토막이 나머지를 갖는다)마다 그 토막 첫 시각의 글. 하루 이하 기간은 「시:분」(첫 토막과
-  // 날이 바뀐 토막은 「월/일 시:분」), TL_DATE_ONLY(7일) 이상은 날짜만 - 「월/일」, 앞 토막과 같은 날이면 빈 글(같은 날짜를 되풀이하지 않는다),
-  // 그 사이는 「월/일」(자정이 아니면 「월/일 시:분」). 브라우저 시간대다(화면의 다른 시각 글과 같다).
+  // timeTicks 는 기간의 눈금이다({s: 첫 칸, w: 칸 수, text} - 토막이 칸 slots 개를 빈틈없이 덮는다). 하루 이하 기간은 n 토막(칸 slots/n 개씩 - 끝
+  // 토막이 나머지를 갖는다)마다 그 토막 첫 시각의 「시:분」(첫 토막과 날이 바뀐 토막은 「월/일 시:분」), 하루 넘고 7일(TL_DATE_ONLY) 아래는 「월/일」
+  // (자정이 아니면 「월/일 시:분」)이다. 7일 이상은 날짜만 쓰므로 눈금 자리를 지역 자정에 맞춘다(dayTicks): 같은 간격 자리에 날짜만 달면 아무
+  // 시각에나 선 「12/7」 아래에 12/8 의 일이 놓인다. 브라우저 시간대다(화면의 다른 시각 글과 같다).
   var TL_DATE_ONLY = 7 * 24 * HOUR_MS;
   function timeTicks(start, end, slots, n) {
     var s = Date.parse(start), len = Date.parse(end) - s, w = Math.floor(slots / n), out = [], prev = "", i, at, day, hm;
+    if (len >= TL_DATE_ONLY) return dayTicks(s, s + len, slots, n);
     var p2 = function (x) { return (x < 10 ? "0" : "") + x; };
     for (i = 0; i < n; i++) {
       at = new Date(s + len * (i * w) / slots);
       day = (at.getMonth() + 1) + "/" + at.getDate();
       hm = p2(at.getHours()) + ":" + p2(at.getMinutes());
       out.push({ s: i * w, w: i === n - 1 ? slots - i * w : w,
-        text: len <= 24 * HOUR_MS ? (day !== prev ? day + " " + hm : hm) : len >= TL_DATE_ONLY ? (day !== prev ? day : "") :
-          (at.getHours() || at.getMinutes() ? day + " " + hm : day) });
+        text: len <= 24 * HOUR_MS ? (day !== prev ? day + " " + hm : hm) : (at.getHours() || at.getMinutes() ? day + " " + hm : day) });
       prev = day;
     }
     return out;
+  }
+  // dayTicks 는 7일 이상 기간 [s, e)(ms)의 눈금이다: 토막 경계가 지역 자정이고 글은 토막 첫 날의 「월/일」이다. 경계는 step 일마다 두고, 토막이 상한 n
+  // 개를 넘으면 step 을 늘린다. 기간이 자정에 시작하지 않으면 첫 자정 앞의 조각이 그 날의 토막이다. 경계가 반올림으로 앞 경계와 같은 칸이 되면
+  // 건너뛴다 - 빈 토막 · 빈 글 · 같은 날짜의 되풀이가 없다. 칸 자리는 시각 비례(칸 하나 = (e - s) / slots)다.
+  function dayTicks(s, e, slots, n) {
+    var d0 = new Date(s), atMidnight = d0.getHours() === 0 && d0.getMinutes() === 0 && d0.getSeconds() === 0 && d0.getMilliseconds() === 0;
+    var cutsAt = function (step) {
+      var cuts = [{ at: s, slot: 0 }], k, m, slot;
+      for (k = atMidnight ? step : 1; ; k += step) {
+        m = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + k).getTime();
+        if (m >= e) return cuts;
+        slot = Math.round((m - s) / (e - s) * slots);
+        if (slot > cuts[cuts.length - 1].slot && slot < slots) cuts.push({ at: m, slot: slot });
+      }
+    };
+    var step = Math.max(1, Math.ceil((e - s) / (24 * HOUR_MS) / n)), cuts = cutsAt(step);
+    while (cuts.length > n) cuts = cutsAt(++step);
+    return cuts.map(function (c, i) {
+      var at = new Date(c.at), next = i + 1 < cuts.length ? cuts[i + 1].slot : slots;
+      return { s: c.slot, w: next - c.slot, text: (at.getMonth() + 1) + "/" + at.getDate() };
+    });
   }
   // TL_AXES 는 타임라인의 막대 · 점 축이다(실패 줄 axis - 구간 · 랜딩, 판단 · 사람 동작). timelinePartial 은 응답 v 가 기간 안 일을 다 그리지 못했는가다:
   // 표시 상한 · 쌍 상한으로 뺐거나(omitted) 그 축을 못 읽었다. 그러면 줄이 없는 카드를 「활동 없음」으로 단정하지 않는다(안 보임 ≠ 없음).
@@ -3138,15 +3221,13 @@ var FDPure = (function () {
   // 카드라 말하지 않는다(그리는 방식의 해명). 수가 든 글은 틀 리터럴(N - 하나 · 여럿이 따로다)의 N 을 바꿔 짓는다(nOf - 영어 화면이 통째로 옮긴다).
   function timelineNotes(v, idle) {
     var o = (v && v.omitted) || {}, out = [], cut = [];
-    if (o.spans) cut.push(nOf(o.spans === 1 ? "막대 1개" : "막대 N개", o.spans));
-    if (o.points) cut.push(nOf(o.points === 1 ? "점 1개" : "점 N개", o.points));
-    if (o.point_cards) cut.push(nOf(o.point_cards === 1 ? "점에 걸린 카드 1쌍" : "점에 걸린 카드 N쌍", o.point_cards));
+    if (o.spans) cut.push(nCount(o.spans, "막대 1개", "막대 N개"));
+    if (o.points) cut.push(nCount(o.points, "점 1개", "점 N개"));
+    if (o.point_cards) cut.push(nCount(o.point_cards, "점에 걸린 카드 1쌍", "점에 걸린 카드 N쌍"));
     if (cut.length) out.push(nOf("표시 상한으로 뺌: N - 기간을 좁혀라", cut.join(" · ")));
-    if (o.outside_read) out.push(nOf(o.outside_read === 1 ? "읽은 장 밖 카드 1장은 안 그렸다" : "읽은 장 밖 카드 N장은 안 그렸다", o.outside_read));
-    if (o.landings_unmatched) {
-      out.push(nOf(o.landings_unmatched === 1 ? "거른 카드에 안 걸린 랜딩 1건은 안 그렸다" : "거른 카드에 안 걸린 랜딩 N건은 안 그렸다", o.landings_unmatched));
-    }
-    if (idle && timelinePartial(v)) out.push(nOf(idle === 1 ? "줄 없는 카드 1장 - 활동 미확인" : "줄 없는 카드 N장 - 활동 미확인", idle));
+    if (o.outside_read) out.push(nCount(o.outside_read, "읽은 장 밖 카드 1장은 안 그렸다", "읽은 장 밖 카드 N장은 안 그렸다"));
+    if (o.landings_unmatched) out.push(nCount(o.landings_unmatched, "거른 카드에 안 걸린 랜딩 1건은 안 그렸다", "거른 카드에 안 걸린 랜딩 N건은 안 그렸다"));
+    if (idle && timelinePartial(v)) out.push(nCount(idle, "줄 없는 카드 1장 - 활동 미확인", "줄 없는 카드 N장 - 활동 미확인"));
     return out;
   }
   // timelineEmptyText 는 그릴 줄이 없는 타임라인 응답 v 의 빈 줄 글이다: 거른 카드가 없다 · 다 그렸는데 없다 · 빼거나 못 읽어서 안 보인다(단정 안 함).
@@ -3331,17 +3412,34 @@ var FDPure = (function () {
     return [{ key: "p50", name: TURN_NAMES.p50, c: 0, vals: days.map(function (d) { return num(d.p50); }) },
       { key: "p90", name: TURN_NAMES.p90, c: 1, vals: days.map(function (d) { return num(d.p90); }) }];
   }
-  // turnNone 은 V1 축 t 에 기간 안 답한 차례가 하나도 없는가다 - 그러면 빈 차트 · 요약 줄 대신 TURN_NONE 한 줄이다.
+  // turnNone 은 V1 축 t 에 기간 안 답한 차례가 하나도 없는가다 - 그러면 그릴 선이 없어 차트(그림)를 빼고 TURN_NONE 한 줄을 둔다. 수는 남는다(turnLines).
   var TURN_NONE = "아직 답한 것이 없다";
   function turnNone(t) { return !t || !(t.answered > 0); }
-  // turnLine 은 V1 차트의 요약 줄이다(기간 전체). 답 없는 차례는 「지금 기다림」(그 카드가 지금 사람 차례 열이고 마지막 진입 - 백분위에 안 든다)과
-  // 「답 없이 끝남」으로 가른다(기다림 칸이 없는 옛 답이면 「답 없음」 하나). 길이는 보통(p50) · 늦을 때(p90)다. 조각마다 틀 리터럴(「진입 N」)의 N 을
-  // 바꿔 짓는다(nOf - 영어 화면은 틀을 통째로 옮긴다).
-  function turnLine(t) {
+  // turnPair 는 응답 시간 길이 둘(보통 p50 · 늦을 때 p90)의 조각이다 - 요약 줄 · 툴팁이 같이 쓴다. 답이 없으면 「답 없음」(durText).
+  function turnPair(p50, p90) { return [TURN_NAMES.p50 + " " + durText(num(p50)), TURN_NAMES.p90 + " " + durText(num(p90))]; }
+  // turnCounts 는 V1 축 t 의 수 조각이다(기간 전체): 진입 · 답, 그리고 답 없는 차례를 「지금 기다림」(그 카드가 지금 사람 차례 열이고 마지막 진입 -
+  // 백분위에 안 든다)과 「답 없이 끝남」으로 가른다(기다림 칸이 없는 옛 답이면 「답 없음」 하나). 조각마다 틀 리터럴(「진입 N」)의 N 을 바꿔 짓는다(nOf -
+  // 영어 화면은 틀을 통째로 옮긴다).
+  function turnCounts(t) {
     var w = num(t.waiting), out = [nOf("진입 N", t.entries), nOf("답 N", t.answered)];
     if (w === null) out.push(nOf("답 없음 N", t.unanswered));
     else out.push(nOf("지금 기다림 N", w), nOf("답 없이 끝남 N", t.unanswered));
-    return out.concat([TURN_NAMES.p50 + " " + durText(num(t.p50)), TURN_NAMES.p90 + " " + durText(num(t.p90))]).join(" · ");
+    return out;
+  }
+  // turnLine 은 V1 차트의 요약 줄이다(수 조각 · 길이 둘).
+  function turnLine(t) { return turnCounts(t).concat(turnPair(t.p50, t.p90)).join(" · "); }
+  // turnLines 는 V1 칸의 요약 줄들이다(못 읽은 축은 부르는 쪽이 「미확인」으로 그린다): 답한 차례가 있으면 요약 줄 하나, 없으면 TURN_NONE 과 - 진입이
+  // 있으면 - 수 줄(길이 없이 - 「진입 5 · 답 0 · 지금 기다림 5 …」). 답을 기다리는 차례가 쌓인 것은 가장 급한 수라 「아직 없음」 글로 덮지 않는다.
+  function turnLines(t) {
+    if (!turnNone(t)) return [turnLine(t)];
+    return [TURN_NONE].concat(t && t.entries > 0 ? [turnCounts(t).join(" · ")] : []);
+  }
+  // dayZoneText 는 대시보드 날 경계 칩의 글이다 - 그 답을 센 시간대 tz(period.tz - 빈 값은 UTC)가 브라우저 시간대 browser 와 다를 때만(같으면 빈 글:
+  // 늘 보이는 글이 아니다). 브라우저 시간대를 서버가 거절해 [UTC 날 경계로]를 누른 뒤 날 막대가 브라우저 시각과 몇 시간 밀린 까닭을 말한다.
+  // 브라우저 시간대를 못 읽었으면(빈 값) 같은지 모르므로 단다.
+  function dayZoneText(tz, browser) {
+    var z = tz || "UTC";
+    return browser && z === browser ? "" : nOf("날 경계 N", z);
   }
   // landingLine 은 날마다 끝낸 일 차트의 요약 줄이다: 기간 합 n 과 거른 카드에 안 걸린 랜딩 수 out(0 이면 안 쓴다).
   function landingLine(n, out) { return nOf("끝낸 일 N", n) + (out ? " · " + nOf("거르기 밖 N", out) : ""); }
@@ -3362,7 +3460,7 @@ var FDPure = (function () {
     var day = dayTick(v.period.day_starts[i]), d;
     if (kind === "turns") {
       d = v.turns.days[i];
-      return d.n ? [day, nOf("답 N", d.n), TURN_NAMES.p50 + " " + durText(num(d.p50)), TURN_NAMES.p90 + " " + durText(num(d.p90))] : [day, "답한 차례 없음"];
+      return d.n ? [day, nOf("답 N", d.n)].concat(turnPair(d.p50, d.p90)) : [day, "답한 차례 없음"];
     }
     if (kind === "landings") return [day, nOf("끝낸 일 N", v.landings.days[i])];
     var c = v.judgments.days[i], out = [day], total = 0;
@@ -3400,8 +3498,9 @@ var FDPure = (function () {
   }
   // staleGroups 는 넷째 차트의 두 덩이다(단위가 달라 축을 나누지 않는다): 기기(신호 기준 - 기기 관측 전의 대리) · 서브 프로젝트 낡음. 덩이마다
   // {name(짧은 이름 - 표), title, rows: [{name, n}] | null, text(rows 가 없을 때 글), notes}. 기기 칸이 답에 없으면(꼴 밖 · 다른 판 서버) 그 덩이만
-  // 모름이다(0 대로 그리지 않는다). 서브 프로젝트 칸이 null 이면 모름(실패 줄), 정의가 없으면 그 글이다. bad 는 그 덩이에 볼 것이 있는가다(모름 ·
-  // 낡음 · 신호 없음 · 기기 모를 카드 · 서브 프로젝트 경고 · 아직 없음 · 미확인 - 정의 없음과 다 신선은 볼 것이 없다).
+  // 모름이다(0 대로 그리지 않는다). 서브 프로젝트 칸이 null 이면 모름(실패 줄), 정의가 없으면 그 글이다. bad 는 그 덩이에 볼 것이 있는가다 - 낡음 ·
+  // 경고 · 모름(축을 못 읽음 · 기기 이름을 모르는 카드 · 서브 프로젝트 미확인)일 때만. 「신호 없음」(아직 신호를 안 낸 기기) · 「아직 없음」(처음 잴
+  // 판)은 판을 띄우지 않는다 - 판 안에서는 수로 남는다.
   function staleGroups(v) {
     var m = v.machines, sp = v.subprojects, notes = [], machines;
     if (!m || typeof m !== "object") {
@@ -3412,14 +3511,14 @@ var FDPure = (function () {
       if (m.cards_unknown) notes.push(nOf("기기 이름을 모르는 진행 중 카드 N장", m.cards_unknown));
       if (m.more) notes.push(nOf("목록 밖 기기 N대", m.more));
       machines = { name: "작업 기기", title: nOf("작업 기기(신호 기준, N 넘으면 낡음)", (m.threshold_s || 0) + UNIT.s), notes: notes,
-        bad: (m.stale || 0) + (m.unknown || 0) + (m.cards_unknown || 0) > 0, rows: [{ name: "낡음", n: m.stale || 0 }, { name: "신호 없음", n: m.unknown || 0 }, { name: "신선", n: m.fresh || 0 }] };
+        bad: (m.stale || 0) + (m.cards_unknown || 0) > 0, rows: [{ name: "낡음", n: m.stale || 0 }, { name: "신호 없음", n: m.unknown || 0 }, { name: "신선", n: m.fresh || 0 }] };
     }
     var subs = { name: "서브 프로젝트", title: "서브 프로젝트 낡음", notes: [], rows: null, text: "", bad: false };
     if (sp === null || sp === undefined) { subs.text = UNKNOWN + " - 낡음을 못 읽었다(위 실패 줄)."; subs.bad = true; }
     else if (!sp.defined) subs.text = "서브 프로젝트 정의가 없다 - 잴 것이 없다.";
     else {
       subs.rows = [{ name: "경고", n: sp.warn }, { name: "아직 없음", n: sp.pending }, { name: "미확인", n: sp.unknown }];
-      subs.bad = (sp.warn || 0) + (sp.pending || 0) + (sp.unknown || 0) > 0;
+      subs.bad = (sp.warn || 0) + (sp.unknown || 0) > 0;
     }
     return [machines, subs];
   }
@@ -3440,10 +3539,10 @@ var FDPure = (function () {
            cardChips: cardChips, CARD_CHIPS: CARD_CHIPS, labelChip: labelChip, colOn: colOn, PHONE_MAX: PHONE_MAX, assigneeNote: assigneeNote, ownerFirst: ownerFirst, waitCell: waitCell, liveNow: liveNow, nextAction: nextAction,
            mineRows: mineRows, rowView: rowView, STRIP_KEYS: STRIP_KEYS, stripView: stripView, stripTarget: stripTarget, stripPress: stripPress, stripReset: stripReset, blockedAddress: blockedAddress,
            GLANCE_UNK: GLANCE_UNK, glancePanels: glancePanels, stripCounts: stripCounts, groupCards: groupCards, HEAD_KEYS: HEAD_KEYS, filterState: filterState, filterParams: filterParams, boardQuery: boardQuery,
-           queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, filterCount: filterCount, statusLine: statusLine,
+           queryPairs: queryPairs, viewAddress: viewAddress, boardSent: boardSent, boardFresh: boardFresh, extraChips: extraChips, extraShown: extraShown, mineTabShown: mineTabShown, dayZoneText: dayZoneText, filterCount: filterCount, statusLine: statusLine,
            withoutExtra: withoutExtra, dropKey: dropKey, clearedFilters: clearedFilters, filterRefused: filterRefused, unfiltered: unfiltered,
            assigneeOptions: assigneeOptions, labelOptions: labelOptions, optionsSig: optionsSig, backoff: backoff, makeRefresher: makeRefresher,
-           requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, keyChoice: keyChoice, barChoice: barChoice, judgeSay: judgeSay, cardKey: cardKey, isOpenCard: isOpenCard, detailKey: detailKey,
+           requestJSON: requestJSON, moveTargets: moveTargets, canAct: canAct, slotsOf: slotsOf, choicesOf: choicesOf, keyChoice: keyChoice, barChoice: barChoice, judgeSay: judgeSay, cardKey: cardKey, isOpenCard: isOpenCard, detailKey: detailKey, confirmShown: confirmShown,
            repeatPress: repeatPress, pickBarView: pickBarView,
            dragOf: dragOf, canDrop: canDrop, resetForProject: resetForProject, pickValue: pickValue, draftAfterSend: draftAfterSend,
            newKey: newKey, makeKeyBook: makeKeyBook, outcome: outcome, adoptCurrent: adoptCurrent, nextView: nextView,
@@ -3453,13 +3552,13 @@ var FDPure = (function () {
            coordText: coordText, ladderText: ladderText, launchText: launchText, branchKey: branchKey,
            branchOptions: branchOptions, branchNames: branchNames, branchChips: branchChips, childText: childText, parentText: parentText,
            familyChips: familyChips, groupOf: groupOf, groupInColumn: groupInColumn, parentChoices: parentChoices, parentBody: parentBody,
-           parentDoneText: parentDoneText, familyOpen: familyOpen, branchFilterOff: branchFilterOff, coordGroups: coordGroups, coordAt: coordAt,
+           parentDoneText: parentDoneText, familyOpen: familyOpen, branchFilterOff: branchFilterOff, branchState: branchState, coordGroups: coordGroups, coordAt: coordAt,
            keyFor: keyFor, settleSent: settleSent, tileLive: tileLive, dashUiCarry: dashUiCarry, outsideLine: outsideLine, chartWhy: chartWhy,
            DASH_EVENT_GAP: DASH_EVENT_GAP,
            observeText: observeText, signalText: signalText, closeDeclText: closeDeclText,
            PREVIEW_WHY: PREVIEW_WHY, previewPlan: previewPlan, previewNotes: previewNotes, previewHint: previewHint,
            previewMissingText: previewMissingText, quickLinks: quickLinks, dayAt: dayAt,
-           decisionFilter: decisionFilter, decisionParams: decisionParams, decisionFolded: decisionFolded, decisionCheck: decisionCheck,
+           decisionFilter: decisionFilter, decisionParams: decisionParams, decisionFolded: decisionFolded, decisionUnfolded: decisionUnfolded, decisionCheck: decisionCheck,
            judgmentSlot: judgmentSlot, judgmentView: judgmentView, linkedCards: linkedCards, progressTitles: progressTitles, stopRows: stopRows,
            opsShown: opsShown, healthParts: healthParts, outsideSessionsLine: outsideSessionsLine, decisionURL: decisionURL,
            decisionPager: decisionPager, DECISION_CAPPED: DECISION_CAPPED, decisionPageText: decisionPageText, authorChoices: authorChoices,
@@ -3471,7 +3570,7 @@ var FDPure = (function () {
            subStale: subStale, subDraftStill: subDraftStill, cardsPage: cardsPage, boardPath: boardPath,
            COLUMN_NAMES: COLUMN_NAMES, STATE_NAMES: STATE_NAMES, DEFAULT_COLS: DEFAULT_COLS, VALS: VALS, tableCtx: tableCtx,
            valuesOf: valuesOf, cmpVal: cmpVal, sortCards: sortCards, groupRows: groupRows, colName: colName, groupText: groupText, progressOf: progressOf,
-           tableRows: tableRows, tableCols: tableCols, toggleCol: toggleCol, noneText: noneText, nextSort: nextSort, afterCounts: afterCounts,
+           tableRows: tableRows, tableCols: tableCols, toggleCol: toggleCol, noneText: noneText, NONE_BLANK: NONE_BLANK, cellKind: cellKind, slotCell: slotCell, tdirView: tdirView, tableSet: tableSet, slotRank: slotRank, SLOT_ORDER: SLOT_ORDER, blockedChip: blockedChip, nextSort: nextSort, afterCounts: afterCounts,
            afterChips: afterChips, TAB_MINE: TAB_MINE, TAB_ALL: TAB_ALL, FIXED_TABS: FIXED_TABS, viewState: viewState,
            viewParams: viewParams, addressPairs: addressPairs, ADDRESS_FIELDS: ADDRESS_FIELDS, readAddress: readAddress, sameAddress: sameAddress, tabPage: tabPage, tabAddress: tabAddress,
            tabsOf: tabsOf, currentTab: currentTab, specFilter: specFilter, viewSpecOf: viewSpecOf, prefsDraft: prefsDraft,
@@ -3483,13 +3582,13 @@ var FDPure = (function () {
            shiftEnd: shiftEnd, periodOf: periodOf, periodPairs: periodPairs, pastWindow: pastWindow, timelineQuery: timelineQuery,
            periodRefused: periodRefused, pointLabel: pointLabel, kindText: kindText, endKindText: endKindText, openBarText: openBarText,
            sessionName: sessionName, timelineRows: timelineRows, placeOf: placeOf, barPlace: barPlace, packLanes: packLanes,
-           stackPoints: stackPoints, laneCells: laneCells, timelineLayout: timelineLayout, timeTicks: timeTicks, timelinePartial: timelinePartial,
+           stackPoints: stackPoints, laneCells: laneCells, timelineLayout: timelineLayout, timeTicks: timeTicks, dayTicks: dayTicks, nCount: nCount, timelinePartial: timelinePartial,
            timelineNotes: timelineNotes, timelineEmptyText: timelineEmptyText, repickPoints: repickPoints,
            DASH_DAYS: DASH_DAYS, DASH_DAYS_DEFAULT: DASH_DAYS_DEFAULT, DASH_IMAGES: DASH_IMAGES, TILE_NAMES: TILE_NAMES,
            TILE_HINTS: TILE_HINTS, statsQuery: statsQuery, dashDaysOf: dashDaysOf, dashDayOptions: dashDayOptions, dashPeriodPairs: dashPeriodPairs,
            tileAddress: tileAddress, tileCount: tileCount, statsEmpty: statsEmpty, emptyClears: emptyClears, CHART: CHART, niceMax: niceMax, axisTicks: axisTicks,
            dayBands: dayBands, yOf: yOf, r1: r1, barPath: barPath, hbarPath: hbarPath, stackSegs: stackSegs, linePath: linePath, dayTick: dayTick, dayLabeled: dayLabeled,
-           durUnit: durUnit, durText: durText, turnSeries: turnSeries, turnLine: turnLine, TURN_NAMES: TURN_NAMES, TURN_NONE: TURN_NONE, turnNone: turnNone, landingLine: landingLine, seriesClass: seriesClass, seriesName: seriesName,
+           durUnit: durUnit, durText: durText, turnSeries: turnSeries, turnLine: turnLine, turnLines: turnLines, turnPair: turnPair, turnCounts: turnCounts, TURN_NAMES: TURN_NAMES, TURN_NONE: TURN_NONE, turnNone: turnNone, landingLine: landingLine, seriesClass: seriesClass, seriesName: seriesName,
            chartTip: chartTip, chartTable: chartTable, staleGroups: staleGroups, staleShown: staleShown, tipWidth: tipWidth,
            ATT_TAIL_LINES: ATT_TAIL_LINES, ATT_TAIL_BYTES: ATT_TAIL_BYTES, ATT_WHOLE_MAX: ATT_WHOLE_MAX, attHref: attHref, sizeText: sizeText,
            mediaLabel: mediaLabel, mediaPlan: mediaPlan, shortSha: shortSha, tailLines: tailLines, rangeOf: rangeOf, charsetOf: charsetOf, readCapped: readCapped,
@@ -4062,8 +4161,8 @@ var FDPure = (function () {
     fillOptions($("label"), P.labelOptions(labels, S.label), S.label);
   }
 
-  // branchesOn 은 칸반 v 에 갈래 축이 있는가다(정의 · 멤버가 있고 갈래 재료를 읽었다). 아니면 갈래 거르기 · 머리를 안 그리고 거르지 않는다.
-  function branchesOn(v) { return !!(v.branches && v.branches.branches && v.branches.branches.length); }
+  // branchesOn 은 칸반 v 에 갈래 축이 있는가다(P.branchState on - 정의 · 멤버가 있고 갈래 재료를 읽었다). 아니면 갈래 거르기 · 머리를 안 그리고 거르지 않는다.
+  function branchesOn(v) { return P.branchState(v) === "on"; }
   // renderBranches 는 갈래 거르기 보기와 갈래 머리(#branchbar)다: 주소 갈래 거르기가 꺼진 까닭(P.branchFilterOff) · 낡음 건강 줄(서버 한 줄 그대로 -
   // 경고 · 미확인이면 붉게, 못 읽었으면 미확인 한 줄) · 가려진 정의 · 잃은 고정 줄(갈래가 하나도 없어도 - 정의를 다 지워도 고정은 남는다) · 고른
   // 갈래의 조정 세션 줄(전부면 접힌 묶음 - 펼칠 때 그린다). 조정 세션 줄은 표시 전용이다(그 사다리는 다른 읽기의 스냅숏).
@@ -4140,27 +4239,35 @@ var FDPure = (function () {
     return p;
   }
   function chipEls(xs) { return xs.map(function (x) { var e = chip(x.t, x.cls); e.title = x.t; return e; }); }
-  // cellEls 는 카드 c 의 열 k 칸이다. 값 판정(앎 · 없음 · 미확인)은 정렬 · 묶기와 같은 P.valuesOf 하나다. 열 칸은 상태 칸(P.slotOf - 칸반 · 내 차례와
-  // 같은 글), 없음은 P.noneText(가족 · 선행 · 마지막 판단은 빈칸), 바뀐 시각은 상대 시각(절대 시각은 title).
+  // cellEls 는 카드 c 의 열 k 칸이다. 꼴(빈칸 · 없음 · 미확인 · 값)은 P.cellKind 하나가 정하고 여기는 그 꼴대로 짓는다. 상태 칸은 P.slotCell(실제 열
+  // 이름은 title, 막힌 할 일은 막힘 칩), 바뀐 시각은 상대 시각(절대 시각은 title).
   function cellEls(c, k, x) {
-    if (k === "title") return dk(openerEl(c, c.title), "card:" + c.id);
-    if (k === "column") return slotEl(P.slotOf(c));
-    var v = P.valuesOf(c, k, x)[0], g;
-    var none = function () { var t = P.noneText(k); return t ? el("span", "hint", t) : ""; };
-    if (k === "after") return v.r === 1 ? none() : el("div", "chips", chipEls(P.afterChips(c, x))); // 미확인이어도 좌표 칩은 그린다
-    if (v.r === 2) return unknown();
-    if (k === "parent") {
-      g = P.progressOf(c.state, c.family.children);
-      return v.r === 1 && !g ? none() : el("div", "chips", chipEls(P.familyChips(c)).concat(g ? [progressEl(g)] : []));
+    var kind = P.cellKind(c, k, x), g;
+    if (kind === "title") return dk(openerEl(c, c.title), "card:" + c.id);
+    if (kind === "slot") {
+      var sc = P.slotCell(c);
+      g = slotEl(sc.slot);
+      g.title = sc.title;
+      return sc.chip ? [g, " ", chipEls([sc.chip])[0]] : g;
     }
-    if (v.r === 1) return none();
-    if (k === "updated_at") { g = el("span", "", P.ago(c.updated_at, x.now)); g.title = fmtAt(c.updated_at); return g; }
-    if (k === "last_judgment") return [v.t, el("span", "hint", " · " + P.ago(c.last_judgment.at, x.now))];
-    return v.t;
+    if (kind === "none") { g = P.noneText(k); return g ? el("span", "hint", g) : ""; }
+    if (kind === "unk") return unknown();
+    if (kind === "after") return el("div", "chips", chipEls(P.afterChips(c, x)));
+    if (kind === "family") {
+      g = P.progressOf(c.state, c.family.children);
+      return el("div", "chips", chipEls(P.familyChips(c)).concat(g ? [progressEl(g)] : []));
+    }
+    if (kind === "ago") { g = el("span", "", P.ago(c.updated_at, x.now)); g.title = fmtAt(c.updated_at); return g; }
+    if (kind === "judgment") return [P.valuesOf(c, k, x)[0].t, el("span", "hint", " · " + P.ago(c.last_judgment.at, x.now))];
+    return P.valuesOf(c, k, x)[0].t;
   }
-  // openerEl 은 줄의 여는 단추다(제목 - id 는 서랍 「자세히」에 있다. 제목이 없는 열 고르기의 첫 칸은 id 만). 그린 때의 (project, id) 를 연다.
+  // openerEl 은 줄의 여는 단추다(제목 - id 는 서랍 「자세히」에 있다. 제목이 없는 열 고르기의 첫 칸은 id 만). 그린 때의 (project, id) 를 연다. 접근
+  // 이름은 「열기: 제목」(보이는 글을 품는다 - 내 차례 행과 같은 꼴), title 은 id 다(같은 제목의 카드를 가른다).
   function openerEl(c, title) {
-    return btn(title ? "opener" : "opener mono", title || c.id, function (e) { e.stopPropagation(); openItem(c.project, c.id); });
+    var b = btn(title ? "opener" : "opener mono", title || c.id, function (e) { e.stopPropagation(); openItem(c.project, c.id); });
+    b.setAttribute("aria-label", "열기: " + (title || c.id));
+    b.title = c.id;
+    return b;
   }
   function groupHeadEls(r) { return [r.text + " · " + r.n + "장"].concat(r.prog ? [" ", progressEl(r.prog)] : []); } // add 는 평평한 목록만 받는다
   function tableEl(rows, cols, x) {
@@ -4223,8 +4330,8 @@ var FDPure = (function () {
     add(box, paintMore(btn("more", "", moreDone), v));
     boxUiPut(box, ui);
   }
-  // tableBranched 는 표의 기본 열에 갈래를 넣는가다(마지막 답의 갈래 정의 - P.tableCtx 의 names, 답이 없으면 아니다).
-  function tableBranched() { return !!P.tableCtx(S.board).names; }
+  // tableBranched 는 표의 기본 열에 갈래를 넣는가다(마지막 답의 P.tableCtx branched - 답이 없으면 아니다).
+  function tableBranched() { return !!S.board && P.tableCtx(S.board).branched; }
   // paintTableBar 는 표 칸 메뉴(묶기 둘 · 정렬 · 방향 · 열 고르기)를 상태에 맞춘다. 보기는 서버 키 표(view_groups · view_columns)로 채운다.
   function paintTableBar() {
     var opt = function (k) { return { value: k, label: P.colName(k) }; }, gs = S.viewGroups.map(opt), cs = S.viewCols.map(opt);
@@ -4233,8 +4340,12 @@ var FDPure = (function () {
     fillOptions($("tg2"), gs.filter(function (o) { return o.value !== S.tgroup[0]; }), S.tgroup[1] || "");
     $("tg2").disabled = !S.tgroup[0];
     fillOptions($("tsort"), cs, S.sort ? S.sort.key : "");
-    $("tdir").disabled = !S.sort;
-    $("tdir").textContent = S.sort && S.sort.desc ? "내림" : "오름";
+    var dir = P.tdirView(S.sort), set = P.tableSet(S);
+    $("tdir").disabled = dir.disabled;
+    $("tdir").textContent = dir.text;
+    $("tdir").setAttribute("aria-label", dir.label);
+    $("table-n").textContent = set ? " " + set : "";
+    $("table-menu").querySelector("summary").classList.toggle("on", !!set);
     if (box.getAttribute("data-sig") !== sig) {
       clear(box);
       cs.forEach(function (o) {
@@ -4705,7 +4816,7 @@ var FDPure = (function () {
     var jrow = function (j, kind, body) { return judgmentRowEl(project, j, { slot: P.judgmentSlot(kind), now: now, titles: titles, body: body }); };
 
     add(box, el("div", "ophealth", P.healthParts(v.health).map(function (p) { return el("span", p.cls, p.t); })));
-    add(box, panelEl("막힘 · 물음", st.rows.length, st.unread.map(unread).concat(
+    add(box, panelEl("막힘 · 물음", st.n, st.unread.map(unread).concat(
       st.rows.length || st.unread.length ? [] : [emptyLine("막힘 · 물음 판단이 없다.")],
       st.rows.map(function (x) { return jrow(x.j, x.kind, true); }))));
 
@@ -4818,7 +4929,8 @@ var FDPure = (function () {
     }
     if (o.body && r.Body) add(row, md(r.Body));
     var det = el("details", "", [el("summary", "", "자세히"), !o.body && r.Body ? md(r.Body) : null,
-      x.clipped ? chip("일부만 - 제목 300 · 본문 4000자까지") : null, el("div", "note mono", x.more.join(" · "))]);
+      x.clipped ? chip("일부만 - 제목 300 · 본문 4000자까지") : null,
+      el("div", "note mono", (o.now ? [fmtAt(r.At)] : []).concat(x.more).join(" · "))]); // 나이로 그린 줄은 절대 시각도 「자세히」에 - 폰에는 title 이 안 보인다
     det.open = !!S.openBodies[r.ID];
     det.addEventListener("toggle", function () { if (det.open) S.openBodies[r.ID] = true; else delete S.openBodies[r.ID]; });
     return add(row, det);
@@ -4960,16 +5072,16 @@ var FDPure = (function () {
       rows.length ? null : emptyLine("서브 프로젝트가 없다")].concat(rows.map(function (r) { return subRowEl(v, r, now); }))));
 
     if (members.length || (b && b.branches.length)) {
-      add(box, panelEl("멤버 · 프로젝트 몫", null, members.map(function (m) {
+      add(box, panelEl("멤버 · 프로젝트 몫", members.length, members.map(function (m) {
         return el("div", "prow", [el("div", "line", [el("span", "who mono", "멤버 " + m.id), el("span", "scope mono", m.path),
-          m.branch ? chip("열린 " + m.branch.open) : null, el("span", "note", "명부에서 고친다")]),
+          m.branch ? chip("열린 " + m.branch.open) : null, el("span", "note", "명부 파일에서만 고친다")]),
           m.branch ? coordBox(P.coordAt(b, m.branch.coordinator), 3, "", v.project, now, "멤버 " + m.id + " 조정 세션 줄", true) : null]);
       }).concat(b && b.branches.length ? [el("div", "prow", [el("div", "line", [el("span", "who", "프로젝트 몫"), chip("열린 " + b.project_share_open)]),
         coordBox(P.coordAt(b, b.project_coordinator), 3, "", v.project, now, "프로젝트 몫 조정 세션 줄", true)])] : [])));
     }
 
     if (P.subHistoryShown(v)) {
-      add(box, panelEl("개정 이력", P.subHistoryCount(v), [v.history_open ? el("div", "note bad-text", "이력 사슬이 지금 정의와 안 맞는다: " + v.history_open) : null]
+      add(box, panelEl("개정 이력", P.subHistoryCount(v), [v.history_open ? el("div", "bad-text", "이력 사슬이 지금 정의와 안 맞는다: " + v.history_open) : null]
         .concat(v.history.map(function (r) { return historyEl(v, r); }),
           v.history_more ? [el("div", "note", "더 오래된 개정은 fd project sub ls --history 로 본다.")] : [])));
     }
@@ -5555,8 +5667,20 @@ var FDPure = (function () {
     $("dto").value = S.dec.to;
     renderAuthorChoices(S.decisions && S.decisions.authors);
   }
-  // applyDecisionFilter 는 거르기 칸을 읽어 바뀌었으면 첫 쪽부터 다시 읽는다(Enter 와 change 가 함께 와도 한 번).
+  // later 는 f 를 ms 뒤 한 번 부르는 미룸이다 - 그 사이 다시 부르면 앞 것을 지운다. 검색 칸(칸반 「카드 찾기」 · 결정 찾기)이 같이 쓴다: 글자마다
+  // 읽지 않고 SEARCH_WAIT 동안 모아 한 번 읽는다. cancel 은 기다리는 것을 지운다(바로 읽는 길 - 다른 거르기 · Enter - 이 앞질렀다).
+  var SEARCH_WAIT = 300;
+  function later(f, ms) {
+    var t = null;
+    var run = function () { clearTimeout(t); t = setTimeout(f, ms); };
+    run.cancel = function () { clearTimeout(t); };
+    return run;
+  }
+  // applyDecisionFilter 는 거르기 칸을 읽어 바뀌었으면 첫 쪽부터 다시 읽는다(Enter 와 change 가 함께 와도 한 번). 결정 찾기 칸은 치는 동안에도
+  // 칸반 「카드 찾기」와 같은 미룸(later · SEARCH_WAIT) 뒤 저절로 읽는다(dqLater) - 바로 읽는 길(Enter · change · 다른 칸)이 오면 기다리던 것은 지운다.
+  var dqLater = later(function () { applyDecisionFilter(); }, SEARCH_WAIT);
   function applyDecisionFilter() {
+    dqLater.cancel();
     var f = decisionInputs();
     if (JSON.stringify(P.decisionParams(f)) === JSON.stringify(P.decisionParams(S.dec))) return;
     S.dec = f;
@@ -5692,6 +5816,7 @@ var FDPure = (function () {
     document.addEventListener("keydown", function (e) {
       var box = $("detail"), k = P.detailKey(e, !box.hidden, !!document.querySelector("dialog[open]"), S.detail, S); // 첨부 그림 상자가 떠 있으면 그 상자의 키다
       if (k === "close") { closeItem(); return; }
+      if (k === "unconfirm") { e.preventDefault(); S.confirm = null; renderDetail(S.detail); box.focus(); return; } // 확정 줄만 접는다 - 서랍은 다음 Esc
       if (k === "tab") { trapTab(e, box); return; }
       if (!k) return;
       e.preventDefault();
@@ -5741,10 +5866,13 @@ var FDPure = (function () {
     return dashImgs[name];
   }
   function dashFrame() { return P.CHART[S.narrow ? "narrow" : "wide"]; }
-  // paintDashBar 는 기간 칸(날 수)을 상태에 맞춘다(기간 글은 없다 - 칸이 곧 기간이다).
-  function paintDashBar() {
-    var d = P.dashDaysOf(S.dperiod);
+  // paintDashBar 는 기간 칸(날 수)을 상태에 맞춘다(기간 글은 없다 - 칸이 곧 기간이다). 그린 답 v 의 날 경계가 브라우저 시간대와 다를 때만 그 칩을
+  // 단다(P.dayZoneText).
+  function paintDashBar(v) {
+    var d = P.dashDaysOf(S.dperiod), z = v && v.period ? P.dayZoneText(v.period.tz, browserZone()) : "";
     fillOptions($("ddays"), P.dashDayOptions(d), d ? String(d) : "", 0);
+    $("dzone").textContent = z;
+    $("dzone").hidden = !z;
   }
   // setDashDays 는 기간 칸이 고른 날 수다: 날 수 쌍을 정규형(P.dashPeriodPairs)으로 다시 쓰고 새로 읽는다(늦게 온 옛 기간의 답은 P.boardFresh 가 버린다).
   function setDashDays(days) {
@@ -5786,7 +5914,7 @@ var FDPure = (function () {
     var carry = P.dashUiCarry(box.getAttribute("data-from"), S.boardFrom, boxUiNow(box));
     clear(box).classList.remove("stale");
     box.setAttribute("data-from", v ? S.boardFrom || "" : "");
-    paintDashBar();
+    paintDashBar(v);
     if (!v) return;
     paintCardsHead(v, box, v.failures); // 대시보드는 그리는 축만 읽는다 - 실패 줄을 거르지 않는다
     if (P.statsEmpty(v)) {
@@ -5822,7 +5950,7 @@ var FDPure = (function () {
   function chartBox(kind, title, legend, body, lines, table) {
     var kids = [el("h2", "", title)];
     if (legend && legend.length) kids.push(el("div", "legend", legend.map(function (l) { return el("span", "", [el("span", "sw " + l.c), l.name]); })));
-    kids.push(body);
+    if (body) kids.push(body);
     (lines || []).forEach(function (t) { kids.push(el("div", "hint", t)); });
     if (table) {
       var tb = el("table", "", [el("thead", "", el("tr", "", table.head.map(function (h) { return el("th", "", h); }))),
@@ -5880,7 +6008,7 @@ var FDPure = (function () {
   function turnChart(v) {
     var title = "사람 차례 응답 시간";
     if (!v.turns) return unknownChart("turns", title, v);
-    if (P.turnNone(v.turns)) return chartBox("turns", title, null, el("div", "hint", P.TURN_NONE), null, null);
+    if (P.turnNone(v.turns)) return chartBox("turns", title, null, null, P.turnLines(v.turns), null); // 그림만 뺀다 - 수 줄은 남는다
     var f = dashFrame(), days = v.period.day_starts, bands = P.dayBands(days.length, f), ss = P.turnSeries(v.turns);
     var top = 0;
     ss.forEach(function (sr) { sr.vals.forEach(function (x) { if (x !== null && x > top) top = x; }); });
@@ -5898,7 +6026,7 @@ var FDPure = (function () {
       ends.forEach(function (p, i) { add(svg, svgEl("text", { x: P.r1(p.x + 7), y: P.r1(p.y + 4) }, "lbl", ss[i].name)); });
     }
     tipLayer(svg, f, bands, function (i) { return P.chartTip("turns", v, i); }, true);
-    return chartBox("turns", title, ss.map(function (sr) { return { c: "c" + sr.c, name: sr.name }; }), svg, [P.turnLine(v.turns)], P.chartTable("turns", v));
+    return chartBox("turns", title, ss.map(function (sr) { return { c: "c" + sr.c, name: sr.name }; }), svg, P.turnLines(v.turns), P.chartTable("turns", v));
   }
   // landingChart 는 날마다 끝낸 일(ok 로 닫힌 랜딩) 수 막대다(계열 하나 - 범례 없이 제목이 이름).
   function landingChart(v) {
@@ -5990,6 +6118,7 @@ var FDPure = (function () {
     $("progress").hidden = S.page !== "progress";
     $("decisions").hidden = S.page !== "decisions";
     $("subs").hidden = S.page !== "subprojects";
+    $("mine").hidden = !P.mineTabShown(S.page);
     var opsName = "";
     Array.prototype.forEach.call(document.querySelectorAll("button[data-page]"), function (b) {
       var on = b.getAttribute("data-page") === S.page;
@@ -6052,9 +6181,9 @@ var FDPure = (function () {
   }
   // refilter 는 거르기 칸이 바뀐 뒤다: 주소 · 칩 줄을 맞추고 칸반을 새 질의로 바로 읽는다(R.requery - 옛 질의의 답 · 실패 · 물러남과 무관하다,
   // 늦게 온 옛 질의의 답은 loadBoard 가 질의 열쇠로 버린다).
-  var qTimer = null;
+  var qLater = later(function () { refilter(); }, SEARCH_WAIT);
   function refilter() {
-    clearTimeout(qTimer);
+    qLater.cancel();
     resetStripCols(); // 거르기를 바꾸면 띠로 고른 열(거르기 없는 전체 보기)이 아니다 - 폰의 고른 열은 남는다
     syncURL();
     renderFilterBar();
@@ -6077,19 +6206,19 @@ var FDPure = (function () {
   // renderFilterBar 는 주소 거르기 칩 줄이다(#filterbar): 「주소 거르기: 키=값 [끄기] …」과 [거르기 지우기]. 칸반 읽기가 거르기 거절(400)이면 칸반을
   // 숨기고 그 거절 글을 보인다 - 꼴 밖 값에 갇히지 않고 [끄기] · [거르기 지우기]로 빠져나온다.
   function renderFilterBar() {
-    var bar = clear($("filterbar")), chips = P.extraChips(S.extra);
+    var bar = clear($("filterbar")), chips = P.extraChips(S.extra), shown = P.extraShown(S.extra, S.page);
     $("board").hidden = !!S.refused;
     $("table").hidden = !!S.refused;
     $("timeline").hidden = !!S.refused;
     $("dashboard").hidden = !!S.refused;
-    bar.hidden = !S.refused && !chips.length;
+    bar.hidden = !S.refused && !shown.length;
     var n = P.filterCount(S); // 거르기 상태가 바뀌는 길(refilter · paintFilters · 프로젝트 바꾸기 · 거절)은 모두 여기를 지난다
     $("filter-n").textContent = n ? " " + n : "";
     if (bar.hidden) return;
     if (S.refused) add(bar, el("span", "bad-text", "거르기를 못 풀었다: " + S.refused + " - 카드를 그리지 않았다."));
-    if (chips.length) add(bar, el("span", "", "주소 거르기:"));
-    chips.forEach(function (text, i) {
-      add(bar, [el("span", "chip", text), btn("", "끄기", function () { S.extra = P.withoutExtra(S.extra, i); refilter(); })]);
+    if (shown.length) add(bar, el("span", "", "주소 거르기:"));
+    shown.forEach(function (i) {
+      add(bar, [el("span", "chip", chips[i]), btn("", "끄기", function () { S.extra = P.withoutExtra(S.extra, i); refilter(); })]);
     });
     add(bar, btn("", "거르기 지우기", clearFilters));
   }
@@ -6422,10 +6551,7 @@ var FDPure = (function () {
     if (ok) ok.focus();
   }
   // confirming 은 S.confirm 이 상세 v 의 보기 choice 를 그때와 같은 표지(rev · turn)로 확정하려는 중인가다.
-  function confirming(v, choice) {
-    var cf = S.confirm, view = v.view;
-    return !!cf && cf.key === P.cardKey(v.project, v.card.id) && cf.choice === choice && cf.rev === view.rev && cf.turn === view.turn;
-  }
+  function confirming(v, choice) { return P.confirmShown(S.confirm, v) && S.confirm.choice === choice; }
   function confirmEl(v, choice) {
     return el("div", "confirm", [el("strong", "", "「" + choice + "」 로 확정한다"),
       el("span", "hint", "고른 뒤 바꾸려면 조정자가 다시 물어야 한다"),
@@ -6625,13 +6751,12 @@ var FDPure = (function () {
     });
     setInterval(tickWaits, 60000); // 내 차례 행의 기다림 칸만 1분마다(받은 뒤 흐른 시간 - 다음 갱신까지 멈추지 않게)
     $("q").value = S.q;
-    // 검색은 0.3 초 모아 한 번 읽는다(글자마다 읽지 않는다). 꼬리표 · 갈래 · 담당자는 고르는 즉시 다시 읽는다.
+    // 검색은 SEARCH_WAIT(0.3 초) 모아 한 번 읽는다(later - 글자마다 읽지 않는다). 꼬리표 · 갈래 · 담당자는 고르는 즉시 다시 읽는다.
     // 머리 칸을 고르면 그 칸이 키를 맡는다(headPick - 같은 키의 주소 거르기 칩을 걷는다).
     $("q").addEventListener("input", function () {
       headPick("q", $("q").value);
       syncURL();
-      clearTimeout(qTimer);
-      qTimer = setTimeout(refilter, 300);
+      qLater();
     });
     ["label", "branch", "assignee"].forEach(function (k) {
       $(k).addEventListener("change", function () { headPick(k, $(k).value); refilter(); });
@@ -6680,13 +6805,14 @@ var FDPure = (function () {
     wireDrops();
     $("more-done").addEventListener("click", moreDone);
     fillDecisionInputs();
+    $("dq").addEventListener("input", function () { dqLater(); });
     ["dq", "dcard"].forEach(function (id) {
       $(id).addEventListener("change", applyDecisionFilter);
       $(id).addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.isComposing) applyDecisionFilter(); });
     });
     ["dauthor", "dfrom", "dto"].forEach(function (id) { $(id).addEventListener("change", applyDecisionFilter); });
     $("dclear").addEventListener("click", function () {
-      S.dec = { q: "", card: "", author: "", from: "", to: "", offset: 0 };
+      S.dec = P.decisionUnfolded(S.dec);
       fillDecisionInputs();
       reloadDecisions();
     });

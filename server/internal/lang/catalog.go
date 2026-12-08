@@ -585,38 +585,6 @@ var catalog = [][2]string{
 	{"루트 {} 에 함께 등재돼 있다 — 자원 스코프는 그중 하나만 쓴다", "listed under roots {1} together — the resource scope uses only one of them"},
 	{"프로젝트 조회 실패: ", "project lookup failed: "},
 
-	// 보드 문서의 고정 글 · 보이는 속성(board-rd-13) - 낱말 규칙(「보기」 · 「거르기」 · 「제목」 · 「쓴 사람」 · 「없음」)보다 앞이어야 줄이 통째 옮겨진다.
-	{"flightdeck 보드", "flightdeck board"},
-	{"제목 · id · 요약 · 커밋 · 꼬리표 · 할 일에서 찾는다", "Searches title · id · summary · commits · labels · to-dos"},
-	{"결정 찾기 - 제목 · 본문(낱말을 모두 품는 것)", "Find decisions - title · body (all words)"},
-	{"결정 찾기", "Find decisions"},
-	{"걸린 카드 id 로 거르기", "Filter by card id"},
-	{"쓴 사람으로 거르기", "Filter by author"},
-	{"꼬리표 거르기", "Filter by label"},
-	{"갈래 거르기", "Filter by branch"},
-	{"담당자 거르기", "Filter by assignee"},
-	{"주소 거르기", "Address filters"},
-	{"꼬리표 전부", "All labels"},
-	{"갈래 전부", "All branches"},
-	{"담당자 전부", "All assignees"},
-	{"갈래로 묶기", "Group by branch"},
-	{"부모로 묶기", "Group by parent"},
-	{"열 안 묶기", "Group within columns"},
-	{"둘째 묶기 없음", "No second grouping"},
-	{"더 보기 {n}장", "Show {1} more"},
-	{"보낸 알림", "Sent notifications"},
-	{"보기 탭", "View tabs"},
-	{"보기 칸", "View panel"},
-	{"타임라인 칸", "Timeline controls"},
-	{"대시보드 칸", "Dashboard controls"},
-	{"기간 길이", "Period length"},
-	{"기간 날 수", "Period in days"},
-	{"줄 묶기", "Rows by"},
-	{"카드 상세", "Card details"},
-	{"새 카드", "New card"},
-	{"다음 쪽", "Next page"},
-	{"앞 쪽", "Previous page"},
-
 	{"획득 경과", "Held for"},
 	{"판정 시각", "Checked at"},
 	{"쥐어진 자원", "Held resources"},
@@ -735,7 +703,7 @@ var catalog = [][2]string{
 	{"다음 행동", "Next"},
 	{"카드", "Card"},
 	// 표 칸 메뉴(board-rd-09) - 낱말이라 맨 끝이다. 긴 이름(「정렬 방향」)이 그 조각(「묶기」 · 「정렬」)보다 앞이다. 「둘째 묶기 없음」은 「없음」 규칙보다
-	// 앞이어야 해서(아니면 「Then by none」) 위 보드 문서 고정 글 덩이에 있다.
+	// 앞이어야 해서(아니면 「Then by none」) 보드 문서 표(boardCatalog)에 있다 - 그 표는 이 표보다 먼저 돈다.
 	{"첫째 묶기", "Group by"},
 	{"둘째 묶기", "Then by"},
 	{"묶지 않음", "No grouping"},
@@ -747,7 +715,51 @@ var catalog = [][2]string{
 	{"묶기", "Group"},
 	{"정렬", "Sort"},
 	{"오름", "Asc"},
-	// 보드 문서의 낱말(board-rd-13 - 화면 단추 · 타임라인 도구 · 결정 기록 머리 · 쪽 단추) - 낱말이라 맨 끝이다.
+	// 로그인 화면의 낱말 둘 — 맨 끝이어야 한다(위 머리말).
+	{"토큰", "Token"},
+	{"들어간다", "Sign in"},
+}
+
+// boardCatalog 은 보드 문서(web 의 assets/board)의 글 · 보이는 속성에만 쓰는 고정 글 표다(Lang.BoardHTML - 일반 표보다 먼저 돈다). 보드의 짧은 낱말
+// (「표」 · 「줄」 · 「시작」 · 「끝」 · 「갈래」 …)도 보드에서만 그 뜻이라 일반 표에 두지 않는다(boardWords) - 일반 표에 두면 계정 화면 · CLI ·
+// 훅 · MCP 의 같은 낱말 칸이 보드의 뜻으로 옮겨진다(board-rd-13 리뷰). 시험(TestBoardWordsStayOnBoard)이 보드 밖 출력을 이 표가 생기기 전 출력과 맞댄다.
+var boardCatalog = [][2]string{
+	// 고정 글 · 보이는 속성 - 일반 표의 낱말 규칙(「보기」 · 「거르기」 · 「제목」 · 「쓴 사람」 · 「없음」)보다 먼저 돌아 줄이 통째 옮겨진다.
+	{"flightdeck 보드", "flightdeck board"},
+	{"제목 · id · 요약 · 커밋 · 꼬리표 · 할 일에서 찾는다", "Searches title · id · summary · commits · labels · to-dos"},
+	{"결정 찾기 - 제목 · 본문(낱말을 모두 품는 것)", "Find decisions - title · body (all words)"},
+	{"결정 찾기", "Find decisions"},
+	{"걸린 카드 id 로 거르기", "Filter by card id"},
+	{"쓴 사람으로 거르기", "Filter by author"},
+	{"꼬리표 거르기", "Filter by label"},
+	{"갈래 거르기", "Filter by branch"},
+	{"담당자 거르기", "Filter by assignee"},
+	{"주소 거르기", "Address filters"},
+	{"꼬리표 전부", "All labels"},
+	{"갈래 전부", "All branches"},
+	{"담당자 전부", "All assignees"},
+	{"갈래로 묶기", "Group by branch"},
+	{"부모로 묶기", "Group by parent"},
+	{"열 안 묶기", "Group within columns"},
+	{"둘째 묶기 없음", "No second grouping"},
+	{"더 보기 {n}장", "Show {1} more"},
+	{"보낸 알림", "Sent notifications"},
+	{"보기 탭", "View tabs"},
+	{"보기 칸", "View panel"},
+	{"타임라인 칸", "Timeline controls"},
+	{"대시보드 칸", "Dashboard controls"},
+	{"기간 길이", "Period length"},
+	{"기간 날 수", "Period in days"},
+	{"줄 묶기", "Rows by"},
+	{"카드 상세", "Card details"},
+	{"새 카드", "New card"},
+	{"다음 쪽", "Next page"},
+	{"앞 쪽", "Previous page"},
+}
+
+// boardWords 는 보드 문서의 낱말(화면 단추 · 타임라인 도구 · 결정 기록 머리 · 쪽 단추)이다 - 일반 표 **뒤**에 돈다(Lang.BoardHTML): 낱말 규칙은
+// 그 낱말이 든 긴 이름(일반 표의 「진행 중」 · 「표 칸」 · 「끝남」 · 「사람 차례」 · 「결정 기록」)보다 늦어야 그 이름을 반쪽으로 깨뜨리지 않는다.
+var boardWords = [][2]string{
 	{"타임라인", "Timeline"},
 	{"대시보드", "Dashboard"},
 	{"프로젝트", "Project"},
@@ -768,9 +780,6 @@ var catalog = [][2]string{
 	{"표", "Table"},
 	{"줄", "Rows"},
 	{"끝", "To"},
-	// 로그인 화면의 낱말 둘 — 맨 끝이어야 한다(위 머리말).
-	{"토큰", "Token"},
-	{"들어간다", "Sign in"},
 }
 
 // jsCatalog 은 화면(보드) <script> 안의 **문자열 리터럴**에만 쓰는 표다. 숫자를 사이에 둔
@@ -842,7 +851,6 @@ var jsCatalog = [][2]string{
 	{`" 에 보내기"`, `""`},
 	{`" 에서 다시 만들어졌다 - 지금 범위는 그때 새로 만든 판이다."`, `" - the current scope is the one created then."`},
 	{`" 올림"`, `" (escalated)"`},
-	{`" 외 "`, `" +"`},
 	{`" 을 만들었다: "`, `" created: "`},
 	{`" 을 보고 썼는데 지금은 개정 "`, `", but it is now revision "`},
 	{`" 을 지웠다"`, `" deleted"`},
@@ -864,7 +872,7 @@ var jsCatalog = [][2]string{
 	{`"(공용 - 모두의 탭에서 빠진다)"`, `"(shared - removed from everyone's tabs)"`},
 	{`"(못 읽음)"`, `"(unreadable)"`},
 	{`"(바꿀 사람 고르기)"`, `"(pick a person)"`},
-	{`"(브랜치 없음)"`, `"(no branch)"`},
+	{`"(브랜치 없음)"`, `"(no git branch)"`},
 	{`"(빈 범위)"`, `"(empty scope)"`},
 	{`"(없음 - 이름을 지운다)"`, `"(none - deletes the name)"`},
 	{`"(없음 - 지워졌다)"`, `"(none - deleted)"`},
@@ -910,7 +918,7 @@ var jsCatalog = [][2]string{
 	{`"가려짐 - 갈래로 안 읽는다"`, `"Shadowed - not read as a branch"`},
 	{`"가리지 않는다). 믿는 서버일 때만 연다."`, `"ignore the port). Open only trusted servers."`},
 	{`"가족"`, `"Family"`},
-	{`"갈래"`, `"Branches"`},
+	{`"갈래"`, `"Branch"`},
 	{`"갈래 거르기 꺼짐("`, `"Branch filter off ("`},
 	{`"갈래 미확인"`, `"Branch unknown"`},
 	{`"갈래 미확인 - 갈래 재료를 못 읽었다"`, `"branch unknown - could not read branch data"`},
@@ -930,7 +938,8 @@ var jsCatalog = [][2]string{
 	{`"결과 모름: "`, `"Result unknown: "`},
 	{`"결과 확인"`, `"Check result"`},
 	{`"결과를 모른다(답을 못 받았다) - 다시 읽었다. 머리 줄의 [결과 확인]이 같은 키로 다시 보낸다(두 번 쓰지 않는다)."`, `"Result unknown (no answer) - reloaded. [Check result] in the header resends with the same key (it will not write twice)."`},
-	{`"결정"`, `"Decisions"`},
+	{`"결정"`, `"Decision"`},
+	{`"결정 기록"`, `"Decision log"`},
 	{`"결정을 못 읽었다: "`, `"Could not read decisions: "`},
 	{`"경고"`, `"Warning"`},
 	{`"경로"`, `"Paths"`},
@@ -1113,8 +1122,8 @@ var jsCatalog = [][2]string{
 	{`"부모를 못 바꿨다: "`, `"Could not change the parent: "`},
 	{`"부모에서 떼기"`, `"Detach from parent"`},
 	{`"부모에서 뗐다."`, `"Detached from the parent."`},
-	{`"브랜치"`, `"Branch"`},
-	{`"브랜치 "`, `"Branch "`},
+	{`"브랜치"`, `"Git branch"`},
+	{`"브랜치 "`, `"Git branch "`},
 	{`"사람"`, `"Person"`},
 	{`"사람 동작"`, `"Human action"`},
 	{`"사람 차례"`, `"Human turn"`},
@@ -1366,21 +1375,18 @@ var jsCatalog = [][2]string{
 	{"더보기 ", "More "},
 	{"건 (남은 ", " ("},
 	{"건)", " left)"},
-	{"자동 갱신 실패 — 표시된 데이터가 낡았을 수 있다. 연결·로그인을 확인하라. ", "Auto-refresh failed — the data shown may be stale. Check the connection and login. Retrying in "},
-	{"초 뒤 다시 시도한다.", " s."},
-	{"이 브라우저는 제자리 데이터 갱신을 지원하지 않는다 — 정적 화면을 그대로 둔다.", "This browser cannot refresh data in place — keeping the static page."},
-	// 카드 상세의 접힌 덩이 · 행동 묶음 단추(board-rd-04) - 글 하나가 곧 단추 · 요약이다.
-	{"옮기기 · 담당 · 부모 · 폐기", "Move · assign · parent · drop"},
-	{" - 살아 있는 선점도 함께 닫는다", " - also closes the live claim"},
-	{"고르지 않고 돌려보내기", "Send back without choosing"},
-	{"이 카드를 버린다", "Drops this card"},
-	{"댓글 쓰기", "Write a comment"},
-	{"자세히", "Details"},
-	// 결정 서랍의 보기 · 폰 아래 띠(board-rd-05).
-	{"고를 수 없음 - 선택: 줄에 이 이름이 없다", "Cannot choose - the choices line has no such name"},
-	{"추천이 골라져 있다", "Recommended is preselected"},
-	{"첫 보기가 골라져 있다", "First option preselected"},
-	{"고른 보기", "Your pick"},
+	// 카드 상세의 접힌 덩이 · 행동 묶음 단추(board-rd-04) - 글 하나가 곧 단추 · 요약이다. 리터럴 통째.
+	{`"옮기기 · 담당 · 부모 · 폐기"`, `"Move · assign · parent · drop"`},
+	{`" - 살아 있는 선점도 함께 닫는다"`, `" - also closes the live claim"`},
+	{`"고르지 않고 돌려보내기"`, `"Send back without choosing"`},
+	{`"이 카드를 버린다"`, `"Drops this card"`},
+	{`"댓글 쓰기"`, `"Write a comment"`},
+	{`"자세히"`, `"Details"`},
+	// 결정 서랍의 보기 · 폰 아래 띠(board-rd-05) - 리터럴 통째.
+	{`"고를 수 없음 - 선택: 줄에 이 이름이 없다"`, `"Cannot choose - the choices line has no such name"`},
+	{`"추천이 골라져 있다"`, `"Recommended is preselected"`},
+	{`"첫 보기가 골라져 있다"`, `"First option preselected"`},
+	{`"고른 보기"`, `"Your pick"`},
 	// 내 차례 행 · 상태 칸 · 아래 판(board-rd-07) - 리터럴 **통째**(따옴표까지)만 맞는다: 같은 낱말이 든 다른 글을 반쪽으로 깨뜨리지 않는다.
 	{`"버림"`, `"Dropped"`},
 	{`"끝남"`, `"Done"`},
@@ -1396,6 +1402,8 @@ var jsCatalog = [][2]string{
 	{`"기다림 "`, `"Waiting "`},
 	{`"열기"`, `"Open"`},
 	{`"열기: "`, `"Open: "`},
+	{`"정렬 방향: "`, `"Sort direction: "`},
+	{`"날 경계 N"`, `"Day boundary N"`},
 	{`"추천 "`, `"Recommended: "`},
 	{`"N개 보기 중 하나"`, `"N options, pick one"`},
 	{`"의견 갈림"`, `"Opinions split"`},
@@ -1495,6 +1503,6 @@ var jsCatalog = [][2]string{
 	{`"서브 프로젝트"`, `"Subprojects"`},
 	{`"서브 프로젝트가 없다"`, `"No subprojects"`},
 	{`"멤버 · 프로젝트 몫"`, `"Members · project share"`},
-	{`"명부에서 고친다"`, `"Edit in the roster"`},
+	{`"명부 파일에서만 고친다"`, `"Edit only in the roster file"`},
 	{`"개정 이력"`, `"Revision history"`},
 }
