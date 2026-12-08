@@ -802,6 +802,58 @@ test("숫자 키: 1~9 가 고를 값의 그 번째, 범위 밖 · 조합 중 · 
   assert.equal(P.keyChoice(null, picks), null);
 });
 
+test("열린 카드 대조: 상세는 주소의 (프로젝트, 카드)와 같을 때만 키 · 쓰기를 받는다", () => {
+  const v = { project: "p", card: { id: "shop-price-ab" } };
+  assert.equal(P.isOpenCard(v, { project: "p", item: "shop-price-ab" }), true);
+  assert.equal(P.isOpenCard(v, { project: "p", item: "tutorial-skip" }), false, "다른 카드를 읽는 중 · 읽기 404 뒤 남은 옛 상세");
+  assert.equal(P.isOpenCard(v, { project: "q", item: "shop-price-ab" }), false, "다른 프로젝트의 같은 id");
+  assert.equal(P.isOpenCard(v, { project: "p", item: "" }), false, "닫았다");
+  assert.equal(P.isOpenCard(null, { project: "p", item: "shop-price-ab" }), false, "그린 상세가 없다");
+  assert.equal(P.isOpenCard(v, null), false);
+});
+
+test("서랍 키 대상: Esc · Tab · 숫자 키는 서랍이 떠 있고 그림 상자가 없을 때, 숫자 키는 열린 카드에서 고를 수 있을 때만", () => {
+  const v = { project: "p", card: { id: "a", state: "open", decision: null, choices: ["예", "아니오"] }, view: { human_state: "todo", acted: false } };
+  const s = { project: "p", item: "a" };
+  const key = (k, more) => ({ key: k, target: { tagName: "BUTTON" }, ...more });
+  assert.equal(P.detailKey(key("Escape"), true, false, v, s), "close");
+  assert.equal(P.detailKey(key("Tab"), true, false, v, s), "tab");
+  assert.deepEqual(J(P.detailKey(key("2"), true, false, v, s)), { choice: "아니오" });
+  for (const k of ["Escape", "Tab", "1"]) {
+    assert.equal(P.detailKey(key(k), false, false, v, s), null, k + " - 서랍이 닫혔다");
+    assert.equal(P.detailKey(key(k), true, true, v, s), null, k + " - 첨부 그림 상자(dialog[open])의 키다");
+  }
+  assert.equal(P.detailKey(key("1"), true, false, v, { project: "p", item: "b" }), null, "다른 카드를 읽는 중이면 옛 상세에 고르지 않는다");
+  assert.equal(P.detailKey(key("1"), true, false, null, s), null, "읽기 404 뒤 - 그린 상세가 없다");
+  assert.equal(P.detailKey(key("Escape"), true, false, null, s), "close", "그린 상세가 없어도 Esc 는 닫는다");
+  assert.equal(P.detailKey(key("1"), true, false, { ...v, view: { human_state: "done", acted: false } }, s), null, "고를 수 없는 카드");
+  assert.equal(P.detailKey(key("1"), true, false, { ...v, stale: true }, s), null, "다시 읽는 중");
+  assert.equal(P.detailKey(key("3"), true, false, v, s), null, "범위 밖");
+  assert.equal(P.detailKey(key("1", { target: { tagName: "TEXTAREA" } }), true, false, v, s), null, "댓글 칸의 글자");
+  assert.equal(P.detailKey(null, true, false, v, s), null);
+});
+
+test("되풀이 누름: 누른 채 되풀이된 Enter · Space 만 막는다", () => {
+  assert.equal(P.repeatPress({ key: "Enter", repeat: true }), true);
+  assert.equal(P.repeatPress({ key: " ", repeat: true }), true);
+  assert.equal(P.repeatPress({ key: "Enter", repeat: false }), false, "새로 누른 Enter 는 확정이다");
+  assert.equal(P.repeatPress({ key: "Enter" }), false);
+  assert.equal(P.repeatPress({ key: "Tab", repeat: true }), false);
+  assert.equal(P.repeatPress(null), false);
+});
+
+test("폰 띠 꼴: 띠 보기가 없으면 숨고, 확정 줄이 서 있으면 확정 줄, 아니면 왜 골라졌나 · 단추 글", () => {
+  assert.equal(P.pickBarView(null, false), null, "고를 수 없는 카드 - 띠가 숨는다");
+  assert.equal(P.pickBarView(null, true), null);
+  assert.deepEqual(J(P.pickBarView({ choice: "B", name: "나", rec: true, picked: false }, true)), { confirm: true });
+  assert.deepEqual(J(P.pickBarView({ choice: "B", name: "나", rec: true, picked: false }, false)),
+    { sel: "추천이 골라져 있다", label: "「나」 로 고르기", choice: "B" });
+  assert.deepEqual(J(P.pickBarView({ choice: "A", name: "가", rec: false, picked: true }, false)),
+    { sel: "고른 보기", label: "「가」 로 고르기", choice: "A" });
+  assert.deepEqual(J(P.pickBarView({ choice: "예", name: "예", rec: false, picked: false }, false)),
+    { sel: "첫 보기가 골라져 있다", label: "「예」 로 고르기", choice: "예" });
+});
+
 test("판정자 말: 고른 보기 이름으로 시작하면 이름 · 붙임표를 뗀다", () => {
   assert.equal(P.judgeSay({ pick: "2,500원", text: "2,500원 - 객단가 유지" }), "객단가 유지");
   assert.equal(P.judgeSay({ pick: "2,500원", text: "2,500원: 객단가 유지" }), "객단가 유지");

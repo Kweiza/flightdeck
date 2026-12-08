@@ -436,7 +436,7 @@ var boardChecklistRedesign = []boardRow{
 	{"내 차례의 전체 수 · 전체 보기(도구 줄)", []string{`<span id="mine-sum" class="kanban-view" hidden></span>`}, nil},
 	{"상세 서랍: 대화 상자 · 어둡게 깔기 · 머리 · 바닥 띠 고정", []string{`role="dialog" aria-modal="true" aria-labelledby="detail-title"`, `<div id="detail-dim"></div>`,
 		`id="detail-foot"`, "--drawer:620px;", `#detail[hidden] + #detail-dim { display: none; }`}, nil},
-	{"결정 숫자 키 · 폰 아래 띠", []string{`<div id="pick-bar" role="group" aria-label="고르기" hidden></div>`, "P.keyChoice(", "P.barChoice(",
+	{"결정 숫자 키 · 폰 아래 띠", []string{`<div id="pick-bar" role="group" aria-label="고르기" hidden></div>`, "P.detailKey(", "P.barChoice(", "P.pickBarView(",
 		"env(safe-area-inset-bottom)", `" · 숫자 키로 고른다"`}, nil},
 	{"짝 없는 보기: 고를 수 없음", []string{`"고를 수 없음 - 선택: 줄에 이 이름이 없다"`}, []string{"options", "choice"}},
 }
@@ -631,10 +631,24 @@ func TestBoardDecisionDrawer(t *testing.T) {
 	sites := []struct{ fn, want, why string }{
 		{"init", "\n    wireDetail();\n", "init 이 서랍 배선을 부르지 않는다"},
 		{"wireDetail", `$("detail-dim").addEventListener("click", closeItem);`, "어둡게 깐 바깥을 눌러도 안 닫힌다"},
-		{"wireDetail", `if (e.key === "Escape") { closeItem(); return; }`, "Esc 로 안 닫힌다"},
-		{"wireDetail", `if (e.key === "Tab") { trapTab(e, box); return; }`, "Tab 이 서랍 밖으로 나간다"},
-		{"wireDetail", `!P.slotsOf(v).choose || !(choice = P.keyChoice(e, P.choicesOf(v.card)))`, "숫자 키가 고를 수 없는 카드에서도 돌거나 보기 번호와 다른 값을 고른다"},
-		{"wireDetail", "startConfirm(v, choice);", "숫자 키가 확정 줄이 아닌 길로 간다"},
+		{"wireDetail", `k = P.detailKey(e, !box.hidden, !!document.querySelector("dialog[open]"), S.detail, S);`,
+			"키 대상이 서랍 열림 · 그림 상자 · 그린 상세 · 연 카드(P.detailKey)로 갈리지 않는다 - 그림 상자 위 Esc 가 서랍을 닫거나 옛 카드에 고른다"},
+		{"wireDetail", `if (k === "close") { closeItem(); return; }`, "Esc 로 안 닫힌다"},
+		{"wireDetail", `if (k === "tab") { trapTab(e, box); return; }`, "Tab 이 서랍 밖으로 나간다"},
+		{"wireDetail", "startConfirm(S.detail, k.choice);", "숫자 키가 확정 줄이 아닌 길로 간다"},
+		{"act", `if (!P.isOpenCard(v, S)) { say(`, "쓰기 직전에 그린 상세가 지금 연 카드인지 대조하지 않는다 - 다른 카드를 읽는 중 옛 카드에 쓴다"},
+		{"openItem", `if (S.item !== id) { S.detail = null; S.confirm = null;`, "다른 카드를 열 때 옛 상세를 쥔 채다 - 읽는 동안 숫자 키 · 다시 그리기가 옛 카드로 간다"},
+		{"loadItem", "S.detail = null;", "읽기 실패(404) 뒤 옛 상세가 남아 키를 받는다"},
+		{"openItem", "showDetail();", "서랍을 띄울 때 뒤를 inert 로 안 막는다"},
+		{"loadItem", "showDetail();", "다시 읽어 띄울 때 뒤를 inert 로 안 막는다"},
+		{"showDetail", "backdrop(true);", "서랍이 떠도 뒤(머리 · main)가 inert 가 아니다"},
+		{"hideDetail", "backdrop(false);", "서랍을 닫아도 뒤가 inert 로 남는다"},
+		{"backdrop", `if (x.id !== "detail" && x.id !== "detail-dim" && !/^(DIALOG|SCRIPT)$/.test(x.tagName)) x.inert = on;`, "inert 가 서랍 · 바깥 어둠 · 그림 상자까지 막거나 뒤를 안 막는다"},
+		{"confirmEl", `noRepeat(wbtn("확정"`, "확정 단추가 누른 채 되풀이된 Enter 를 받는다 - 「이것으로 고르기」 Enter 가 확정까지 누른다"},
+		{"noRepeat", "if (P.repeatPress(e)) e.preventDefault();", "되풀이 키를 안 막는다"},
+		{"focusMark", "/^(BUTTON|SELECT|SUMMARY)$/.test(a.tagName)", "다시 그리기 전 서랍 안 단추 · select · summary 초점을 적지 않는다"},
+		{"focusBack", "m.home ? focusFind(m) : null", "다시 그린 뒤 단추 · select · summary 초점을 되찾지 않는다(제목으로 간다)"},
+		{"renderDetail", "focusBack(mark);", "다시 그린 뒤 초점을 되돌리지 않는다"},
 		{"trapTab", "if (e.shiftKey && (out || a === f[0])) { e.preventDefault(); f[f.length - 1].focus(); }", "Shift+Tab 이 처음에서 마지막으로 안 돈다"},
 		{"trapTab", "else if (!e.shiftKey && (out || a === f[f.length - 1])) { e.preventDefault(); f[0].focus(); }", "Tab 이 마지막에서 처음으로 안 돈다"},
 		{"openItem", `if ($("detail").hidden) S.opener = document.activeElement;`, "연 자리를 적어 두지 않는다"},
@@ -645,8 +659,15 @@ func TestBoardDecisionDrawer(t *testing.T) {
 		{"drawDetail", "decisionEl(c.decision, chosen, picks, bar)", "결정 보기에 띠 보기를 안 넘긴다"},
 		{"drawDetail", "drawPickBar(v, bar);", "폰 띠를 안 그린다"},
 		{"pickBar", "P.slotsOf(v).choose ? P.barChoice(v.card.decision, picks, pickOf(key).bar) : null", "고를 수 없는 카드에도 띠가 뜨거나 추천을 안 미리 고른다"},
-		{"drawPickBar", "if (cf && confirming(v, cf.choice)) { add(box, confirmEl(v, cf.choice)); return; }", "띠가 확정 줄로 안 바뀐다"},
-		{"drawPickBar", "startConfirm(v, b.choice); }, \"primary\")", "띠 단추가 확정 줄을 안 띄운다"},
+		{"pickBar", "if (S.narrow) b.pick = function (choice) {", "띠가 안 보이는 넓은 화면에서도 보기 카드 누름 · 이름 단추가 띠 보기를 바꾼다"},
+		{"pickBar", "S.confirm = null;", "띠 보기를 바꿔도 앞 보기의 확정 줄이 남는다"},
+		{"drawPickBar", "bv = P.pickBarView(b, !!cf && confirming(v, cf.choice))", "띠 꼴을 P.pickBarView 로 정하지 않는다"},
+		{"drawPickBar", "box.hidden = !bv;", "폰 띠가 안 뜬다(clearDetail 이 숨긴 채다)"},
+		{"drawPickBar", "if (bv.confirm) { add(box, confirmEl(v, cf.choice)); return; }", "띠가 확정 줄로 안 바뀐다"},
+		{"drawPickBar", "startConfirm(v, bv.choice); }, \"primary\")", "띠 단추가 확정 줄을 안 띄운다"},
+		{"optEl", `var name = el(on ? "button" : "div", "oname"`, "폰 보기 이름 줄이 단추가 아니다 - 키보드로 띠 보기를 못 바꾼다"},
+		{"optEl", `name.setAttribute("aria-pressed", String(mine));`, "이름 단추가 띠 보기인지 말하지 않는다"},
+		{"optEl", "if (!hit || hit === name) bar.pick(o.choice);", "이름 단추 · 카드 빈 자리 누름이 띠 보기를 안 바꾸거나 다른 단추 누름도 바꾼다"},
 		{"chooseEl", "if (confirming(v, choice)) return confirmEl(v, choice);", "보기 안 고르기가 띠 · 숫자 키와 다른 확정 줄이다"},
 		{"confirming", "cf.rev === view.rev && cf.turn === view.turn", "확정 줄이 그때 본 개정 · 차례를 대조하지 않는다"},
 		{"confirmEl", `act(v, "choose", { choice: choice }`, "확정이 고르기를 보내지 않는다"},
@@ -659,6 +680,12 @@ func TestBoardDecisionDrawer(t *testing.T) {
 		if !strings.Contains(fnBody(t, script, x.fn), x.want) {
 			t.Errorf("%s: %s (%s 가 없다)", x.fn, x.why, x.want)
 		}
+	}
+	if _, nar, _ := strings.Cut(script, "var onNarrow = function"); !strings.Contains(strings.SplitN(nar, "\n      };", 2)[0], "if (S.detail) renderDetail(S.detail);") {
+		t.Error("폰 너비가 바뀌어도 상세를 다시 그리지 않는다 - 띠 · 이름 단추가 옛 너비를 따른다")
+	}
+	if !strings.Contains(doc, `<div id="detail" hidden role="dialog"`) || strings.Contains(doc, "<aside") {
+		t.Error("서랍은 role=dialog 를 단 div 다(aside 랜드마크에 dialog 역할을 덮지 않는다)")
 	}
 	for _, gone := range []string{`"band rec"`, `"band split"`, "판정자 의견이 갈렸다", `el("strong", "", "질문")`, ".band.rec", ".band.split"} {
 		if strings.Contains(doc, gone) {
