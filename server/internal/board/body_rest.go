@@ -9,19 +9,20 @@ import (
 // parsed 는 카드 본문 한 번의 해석이다: 줄 · 코드 덩이 · 규약 줄(scanLines) 위에 모은 규약 값, 결정 묶음과 그 묶음이 그린 줄. 카드(CardOf)와
 // 본문 나머지(rest)가 이 하나를 같이 쓴다 - 결정 해석을 두 번 하지 않는다.
 type parsed struct {
-	lines *bodyLines
-	dirs  Directives
-	hits  []directiveHit
-	dec   *Decision
-	decAt []int
-	repo  string // 커밋 링크의 원격(Bases.Repo) - 랜딩 sha 를 커밋으로 채울 때
+	lines      *bodyLines
+	dirs       Directives
+	hits       []directiveHit
+	dec        *Decision
+	decAt      []int
+	decSummary string // 결정 카드의 요약 한 줄(질문 절의 코드 덩이 밖 첫 줄)
+	repo       string // 커밋 링크의 원격(Bases.Repo) - 랜딩 sha 를 커밋으로 채울 때
 }
 
 func parse(body string, b Bases) *parsed {
 	bl := scanLines(body)
 	p := &parsed{lines: bl, repo: b.Repo}
 	p.dirs, p.hits = directivesOf(bl, b)
-	p.dec, p.decAt = decisionOf(bl, p.dirs.Choices)
+	p.dec, p.decAt, p.decSummary = decisionOf(bl, p.dirs.Choices)
 	if p.dec != nil { // 결정 묶음이 있으면 선택: 값은 보기와 짝지어진 것만 그려진다(choicesOf)
 		paired := map[string]bool{}
 		for _, o := range p.dec.Options {

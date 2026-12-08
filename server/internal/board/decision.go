@@ -70,20 +70,39 @@ func BareChoice(name string) string {
 
 // section 은 결정 꼴 머리 하나와 그 절 글이다. name 은 보기 절만 쓴다. at 은 이 절이 가져간 줄(splitLines(body) 의 번호 - 머리 · 절 글,
 // 「보기:」 목록의 첫 보기는 그 「보기:」 줄까지)이다. 절 안의 규약 줄(값이 다음 줄인 꼴은 그 값 줄까지)은 절 글도 아니고 at 에도 없다(규약
-// 줄은 제 판정 - directivesOf). fenced 는 lines 와 짝으로, 그 줄이 코드 덩이 안인가다(scanLines 의 판정 - 판정자 줄은 코드 덩이 밖만).
+// 줄은 제 판정 - directivesOf). lines 는 절 글의 줄마다 코드 덩이 안인가(scanLines 의 판정)를 함께 든다 - 판정자 줄 · 갈림 낱말 · 요약은
+// 코드 덩이 밖 줄만 본다.
 type section struct {
 	kind, name string
-	lines      []string
-	fenced     []bool
+	lines      []secLine
 	at         []int
 }
 
-func (s *section) add(line string, fenced bool) {
-	s.lines = append(s.lines, line)
-	s.fenced = append(s.fenced, fenced)
+// secLine 은 절 글의 한 줄과 그 줄이 코드 덩이 안인가다.
+type secLine struct {
+	text   string
+	fenced bool
 }
 
-func (s *section) text() string { return strip(strings.Join(s.lines, "\n")) }
+func (s *section) add(line string, fenced bool) { s.lines = append(s.lines, secLine{line, fenced}) }
+
+func (s *section) text() string {
+	parts := make([]string, len(s.lines))
+	for i, l := range s.lines {
+		parts[i] = l.text
+	}
+	return strip(strings.Join(parts, "\n"))
+}
+
+// firstLine 은 절 글에서 코드 덩이 밖의 첫 비지 않은 줄(앞뒤 공백 걷음)이다 - 결정 카드의 요약 한 줄. 없으면 빈 글이다.
+func (s *section) firstLine() string {
+	for _, l := range s.lines {
+		if t := strip(l.text); !l.fenced && t != "" {
+			return t
+		}
+	}
+	return ""
+}
 
 // sectionsOf 는 본문을 결정 꼴 머리로 나눈다. 각 절은 다음 `##` · `###` 머리까지다. 줄 해석은 bl(scanLines) 하나를 쓴다: 규약 줄이 차지한
 // 줄(owned)은 건너뛰고 - 한 줄씩 다시 재지 않는다 - , 코드 덩이 안의 줄(fenced)은 머리 · 보기 목록 · 꼴 밖 머리로 안 읽고 그 절의 글이다.
@@ -167,13 +186,14 @@ func firstOf(secs []*section, kind string) *section {
 // 보기 이름은 선택: 줄의 보기(choices)와 「(추천)」을 뗀 채로 맞대고, 버튼이 보낼 값(Choice)은 선택: 줄의 원문이다. 같은
 // 이름의 선택: 보기가 둘이면 뒤의 것이다.
 func DecisionOf(body string, choices []string) *Decision {
-	d, _ := decisionOf(scanLines(body), choices)
+	d, _, _ := decisionOf(scanLines(body), choices)
 	return d
 }
 
 // decisionOf 는 DecisionOf 에 더해 그 묶음이 **실제로 그린** 절(질문 · 배경 · 추천은 종류마다 첫 절, 보기는 모두)이 가져간 줄 번호를 낸다 -
 // 본문 나머지(parse.rest)가 그 줄만 뺀다. 그린 것과 뺄 것이 한 판정에서 나온다(둘째 질문 · 배경 · 추천 절은 안 그려지니 본문에 남는다).
-func decisionOf(bl *bodyLines, choices []string) (*Decision, []int) {
+// 셋째 값은 카드 요약 한 줄이다(질문 절의 firstLine - 코드 덩이 밖).
+func decisionOf(bl *bodyLines, choices []string) (*Decision, []int, string) {
 	secs := sectionsOf(bl)
 	q := firstOf(secs, sectionQuestion)
 	var opts []*section
@@ -183,7 +203,7 @@ func decisionOf(bl *bodyLines, choices []string) (*Decision, []int) {
 		}
 	}
 	if q == nil || len(opts) == 0 {
-		return nil, nil
+		return nil, nil, ""
 	}
 	drawn := append([]*section{q}, opts...)
 	byBare := make(map[string]string, len(choices))
@@ -215,13 +235,13 @@ func decisionOf(bl *bodyLines, choices []string) (*Decision, []int) {
 	for _, s := range drawn {
 		at = append(at, s.at...)
 	}
-	return d, at
+	return d, at, q.firstLine()
 }
 
 // judgesOf 는 추천 절의 판정자 줄(Claude: … / Codex: …)과 그 줄이 처음 이름 댄 보기, 갈림, 판정자 줄을 뺀 나머지 글이다. 판정자(Who)는
 // 콜론 앞 전체다(「Claude 1차」 · 「Claude 최종」이 표에서 한 이름으로 접히지 않는다) - Who 와 Text 가 그 줄(목록 머리 · 앞뒤 공백 밖)을 다 싣는다.
 // 같은 자리에서 시작하는 이름이 둘이면(한 이름이 다른 이름의 앞머리) 글자 순서로 앞선 것이다. 코드 덩이 안의 줄(rec.fenced)은 판정자 꼴이어도
-// 예시 글이라 나머지 글에 남는다. 추천 절이 없으면(rec 가 nil) 판정자도 나머지 글도 없다.
+// 예시 글이라 나머지 글에 남고, 갈림 낱말도 코드 덩이 밖 줄에서만 센다. 추천 절이 없으면(rec 가 nil) 판정자도 나머지 글도 없다.
 func judgesOf(rec *section, names []string) ([]Judge, bool, string) {
 	judges := []Judge{}
 	if rec == nil {
@@ -229,19 +249,23 @@ func judgesOf(rec *section, names []string) ([]Judge, bool, string) {
 	}
 	var rest []string
 	picks := map[string]bool{}
-	for i, line := range rec.lines {
+	split := false
+	for _, l := range rec.lines {
 		var m []string
-		if !rec.fenced[i] {
-			m = judgeRE.FindStringSubmatch(line)
+		if !l.fenced {
+			m = judgeRE.FindStringSubmatch(l.text)
+			for _, w := range splitWords {
+				split = split || strings.Contains(l.text, w)
+			}
 		}
 		if m == nil {
-			rest = append(rest, line)
+			rest = append(rest, l.text)
 			continue
 		}
 		said, pick, at := m[2], "", -1
 		for _, n := range names {
-			if i := strings.Index(said, n); n != "" && i >= 0 && (at < 0 || i < at || i == at && n < pick) {
-				pick, at = n, i
+			if pos := strings.Index(said, n); n != "" && pos >= 0 && (at < 0 || pos < at || pos == at && n < pick) {
+				pick, at = n, pos
 			}
 		}
 		judges = append(judges, Judge{Who: m[1], Text: said, Pick: pick})
@@ -249,10 +273,6 @@ func judgesOf(rec *section, names []string) ([]Judge, bool, string) {
 			picks[pick] = true
 		}
 	}
-	split := len(picks) > 1
-	text := rec.text()
-	for _, w := range splitWords {
-		split = split || strings.Contains(text, w)
-	}
+	split = split || len(picks) > 1
 	return judges, split, strip(strings.Join(rest, "\n"))
 }

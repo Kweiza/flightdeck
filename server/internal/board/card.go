@@ -176,11 +176,7 @@ func cardFrom(it model.Item, claimed bool, p *parsed) Card {
 		c.Title = it.ID
 	}
 	if c.Decision != nil {
-		first := ""
-		if lines := splitLines(c.Decision.Question); len(lines) > 0 {
-			first = lines[0]
-		}
-		c.Summary = ClipRunes(first, summaryRunes)
+		c.Summary = ClipRunes(p.decSummary, summaryRunes)
 	} else {
 		c.Summary = summaryOf(p.lines)
 	}

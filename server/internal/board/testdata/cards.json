@@ -1665,6 +1665,92 @@
     "recommended": "",
     "chosen": ""
    }
+  },
+  {
+   "name": "추천 절 코드 덩이 안의 갈림 낱말은 갈림이 아니다",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 보기: 나",
+    "y",
+    "### 추천",
+    "가.",
+    "```",
+    "의견 갈림 예시",
+    "```",
+    "Claude: 가",
+    "선택: 가 | 나"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     },
+     {
+      "name": "나",
+      "body": "y",
+      "choice": "나",
+      "recommended": false
+     }
+    ],
+    "recommendation": "가.\n```\n의견 갈림 예시\n```",
+    "judges": [
+     {
+      "who": "Claude",
+      "text": "가",
+      "pick": "가"
+     }
+    ],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
+  },
+  {
+   "name": "추천 절의 닫히지 않은 울타리 뒤 판정자 꼴 줄은 판정자가 아니다",
+   "body": [
+    "### 질문",
+    "q",
+    "### 보기: 가",
+    "x",
+    "### 보기: 나",
+    "y",
+    "선택: 가 | 나",
+    "### 추천",
+    "가.",
+    "```",
+    "Claude: 나"
+   ],
+   "want": {
+    "question": "q",
+    "background": "",
+    "options": [
+     {
+      "name": "가",
+      "body": "x",
+      "choice": "가",
+      "recommended": false
+     },
+     {
+      "name": "나",
+      "body": "y",
+      "choice": "나",
+      "recommended": false
+     }
+    ],
+    "recommendation": "가.\n```\nClaude: 나",
+    "judges": [],
+    "split": false,
+    "recommended": "",
+    "chosen": ""
+   }
   }
  ],
  "chosen": [
@@ -2231,6 +2317,41 @@
     "뒷줄"
    ],
    "want": "그림:"
+  },
+  {
+   "name": "``` 여는 줄의 info 에 백틱이 있으면 울타리가 아니다 - 인라인 코드 줄이 요약이다",
+   "body": [
+    "```inline``` 설명",
+    "다음"
+   ],
+   "want": "```inline``` 설명"
+  },
+  {
+   "name": "```` 울타리는 ``` 로 닫히지 않는다(여는 길이 이상만 닫는다)",
+   "body": [
+    "````",
+    "foo",
+    "```",
+    "bar"
+   ],
+   "want": ""
+  },
+  {
+   "name": "「~~~ 글」 줄은 닫는 줄이 아니다(닫는 줄 뒤에는 공백만)",
+   "body": [
+    "~~~",
+    "~~~ 글",
+    "z"
+   ],
+   "want": ""
+  },
+  {
+   "name": "닫히지 않은 울타리는 본문 끝까지 요약이 아니다",
+   "body": [
+    "```",
+    "열린 채"
+   ],
+   "want": ""
   }
  ],
  "github_url": [
@@ -2604,6 +2725,72 @@
     "commits": [],
     "owner": [],
     "choices": []
+   }
+  },
+  {
+   "name": "결정 카드의 요약은 질문 절의 코드 덩이 밖 첫 줄",
+   "item": {
+    "ID": "x",
+    "Title": "결정",
+    "Body": "### 질문\n```\n예시 코드\n```\n\n진짜 질문\n### 보기: 가\nx\n### 보기: 나\ny\n선택: 가 | 나",
+    "Labels": [],
+    "State": "open",
+    "CreatedAt": "2026-11-23T01:00:00Z"
+   },
+   "claimed": false,
+   "bases": {
+    "repo": "",
+    "preview": ""
+   },
+   "want": {
+    "id": "x",
+    "title": "결정",
+    "summary": "진짜 질문",
+    "decision": {
+     "question": "```\n예시 코드\n```\n\n진짜 질문",
+     "background": "",
+     "options": [
+      {
+       "name": "가",
+       "body": "x",
+       "choice": "가",
+       "recommended": false
+      },
+      {
+       "name": "나",
+       "body": "y",
+       "choice": "나",
+       "recommended": false
+      }
+     ],
+     "recommendation": "",
+     "judges": [],
+     "split": false,
+     "recommended": "",
+     "chosen": ""
+    },
+    "labels": [],
+    "status_labels": [],
+    "owner_state": "",
+    "state": "open",
+    "close_reason": "",
+    "column": "waiting",
+    "claimed": false,
+    "created_at": "2026-11-23T01:00:00Z",
+    "closed_at": null,
+    "updated_at": "2026-11-23T01:00:00Z",
+    "previews": [],
+    "preview_missing": [],
+    "images": [],
+    "videos": [],
+    "files": [],
+    "links": [],
+    "commits": [],
+    "owner": [],
+    "choices": [
+     "가",
+     "나"
+    ]
    }
   }
  ],

@@ -64,8 +64,8 @@ list card the first line of the question and a "추천: name" chip.
   convention lines inside it are taken out of the section text (they show in their own place). Section text is Markdown.
 - Names after `### 보기:` and in the `선택:` line are matched with a trailing 「(추천)」 removed. An option with no match has no button.
   The recommendation mark may sit on either side.
-- Judge lines are one per person inside `### 추천` (`Claude:` · `Codex:` · `Fable:` · `Opus:` · `astra:`, optional `- `).
-  If they name different options first, or the section says 「의견 갈림」 · 「갈렸」, it is marked as a split.
+- Judge lines are one per person inside `### 추천`, outside code blocks (`Claude:` · `Codex:` · `Fable:` · `Opus:` · `astra:`, optional `- `).
+  If they name different options first, or the section says 「의견 갈림」 · 「갈렸」 outside code blocks, it is marked as a split.
 - Choosing: the option's button → an in-card confirm row → `/api/choose`. Afterwards (the latest `소유자 선택:` note,
   unless the coordinator is asking again with `status:human`) the option shows 「고름」 and the buttons lock.
   Read by `decision_of()` · `chosen_of()` in `board.py` and the Go `DecisionOf` · `Chosen` (checked by the same table).

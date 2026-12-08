@@ -73,23 +73,39 @@ func scanLines(body string) *bodyLines {
 
 func (bl *bodyLines) text(i int) string { return bl.body[bl.spans[i][0]:bl.spans[i][1]] }
 
-// fencedLines 는 줄마다 코드 덩이 울타리(``` · ~~~ 로 시작하는 줄 - 앞 공백은 걷고 잰다 - 과 그 사이)인가다. 닫히지 않은 울타리는 본문 끝까지다.
+// fencedLines 는 줄마다 코드 덩이 울타리(여는 줄 · 닫는 줄과 그 사이)인가다. 줄 앞뒤 공백은 걷고 잰다. 닫히지 않은 울타리는 본문 끝까지다.
+// 울타리 꼴은 CommonMark 를 따른다(들여쓰기는 따지지 않는다):
+//   - 여는 줄은 ``` 또는 ~~~ 3개 이상으로 시작한다. ``` 로 여는 줄의 나머지(info)에 백틱이 있으면 울타리가 아니다(「```inline``` 설명」).
+//   - 닫는 줄은 여는 글자와 같은 글자만 여는 길이 이상이다(뒤에 공백만). 「~~~ 글」 · 더 짧은 줄은 덩이 안의 글이다.
 func fencedLines(body string, spans [][2]int) []bool {
 	out := make([]bool, len(spans))
-	fence := ""
+	var ch byte
+	n := 0 // 열린 울타리의 길이(0 이면 덩이 밖)
 	for i, sp := range spans {
 		t := strip(body[sp[0]:sp[1]])
-		if fence == "" {
-			if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-				fence = t[:3]
+		if n == 0 {
+			if c, k := fenceRun(t); k >= 3 && (c == '~' || !strings.Contains(t[k:], "`")) {
+				ch, n = c, k
 				out[i] = true
 			}
 			continue
 		}
 		out[i] = true
-		if strings.HasPrefix(t, fence) {
-			fence = ""
+		if c, k := fenceRun(t); c == ch && k >= n && k == len(t) {
+			n = 0
 		}
 	}
 	return out
+}
+
+// fenceRun 은 t 머리의 ` 또는 ~ 연속(글자와 길이)이다. 머리가 둘 다 아니면 길이 0 이다.
+func fenceRun(t string) (byte, int) {
+	if t == "" || (t[0] != '`' && t[0] != '~') {
+		return 0, 0
+	}
+	k := 1
+	for k < len(t) && t[k] == t[0] {
+		k++
+	}
+	return t[0], k
 }

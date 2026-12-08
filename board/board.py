@@ -123,21 +123,33 @@ SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 
 
 def fenced_lines(lines):
-    """줄마다 코드 덩이 울타리(``` · ~~~ 로 시작하는 줄 - 앞 공백은 걷고 잰다 - 과 그 사이)인가. 닫히지 않은 울타리는 끝까지."""
-    out, fence = [], ""
+    """줄마다 코드 덩이 울타리(여는 줄 · 닫는 줄과 그 사이)인가. 줄 앞뒤 공백은 걷고 잰다. 닫히지 않은 울타리는 끝까지.
+    울타리 꼴은 CommonMark 를 따른다(들여쓰기는 따지지 않는다 - Go 판 fencedLines 와 같다): 여는 줄은 ``` 또는 ~~~ 3개 이상, ``` 로 여는
+    줄의 나머지에 백틱이 있으면 울타리가 아니다. 닫는 줄은 여는 글자와 같은 글자만 여는 길이 이상이다(뒤에 공백만)."""
+    out, ch, n = [], "", 0
     for line in lines:
         t = line.strip()
-        if not fence:
-            if t.startswith("```") or t.startswith("~~~"):
-                fence = t[:3]
-                out.append(True)
-            else:
-                out.append(False)
+        c, k = fence_run(t)
+        if not n:
+            opens = k >= 3 and (c == "~" or "`" not in t[k:])
+            if opens:
+                ch, n = c, k
+            out.append(opens)
             continue
         out.append(True)
-        if t.startswith(fence):
-            fence = ""
+        if c == ch and k >= n and k == len(t):
+            n = 0
     return out
+
+
+def fence_run(t):
+    """t 머리의 ` 또는 ~ 연속 -> (글자, 길이). 머리가 둘 다 아니면 ("", 0)."""
+    if not t or t[0] not in "`~":
+        return "", 0
+    k = 1
+    while k < len(t) and t[k] == t[0]:
+        k += 1
+    return t[0], k
 
 
 def scan_lines(body):
@@ -334,8 +346,9 @@ def section_text(rows):
 
 def judges_of(rows, names):
     """추천 절의 판정자 줄(Claude: … / Codex: …)과 그 줄이 처음 이름 댄 보기. 갈림 여부를 함께 낸다.
-    rows 는 절의 내용 줄 [(줄, 코드 덩이 안인가)]다 - 코드 덩이 안의 판정자 꼴 줄은 예시 글이라 나머지 글에 남는다(Go 판 judgesOf 와 같다)."""
-    judges, rest, text = [], [], section_text(rows)
+    rows 는 절의 내용 줄 [(줄, 코드 덩이 안인가)]다 - 코드 덩이 안의 판정자 꼴 줄은 예시 글이라 나머지 글에 남고, 갈림 낱말도 코드 덩이
+    밖 줄에서만 센다(Go 판 judgesOf 와 같다)."""
+    judges, rest = [], []
     for line, fenced in rows:
         m = None if fenced else JUDGE_RE.match(line)
         if not m:
@@ -345,20 +358,31 @@ def judges_of(rows, names):
         hits = [(said.find(n), n) for n in names if n and n in said]
         judges.append({"who": m.group(1), "text": said, "pick": min(hits)[1] if hits else ""})
     picks = {j["pick"] for j in judges if j["pick"]}
-    split = len(picks) > 1 or any(w in text for w in SPLIT_WORDS)
+    split = len(picks) > 1 or any(w in l for l, f in rows if not f for w in SPLIT_WORDS)
     return judges, split, "\n".join(rest).strip()
 
 
 def decision_of(body, choices):
-    """결정 꼴이 있으면 {question, background, options, recommendation, judges, split, recommended}, 없으면 None.
+    return decision_parts(body, choices)[0]
+
+
+def first_line(rows):
+    """절의 내용 줄 [(줄, 코드 덩이 안인가)]에서 코드 덩이 밖의 첫 비지 않은 줄(앞뒤 공백 걷음). 없으면 ''."""
+    return next((l.strip() for l, f in rows if not f and l.strip()), "")
+
+
+def decision_parts(body, choices):
+    """-> (결정 묶음, 카드 요약 한 줄). 결정 꼴이 있으면 {question, background, options, recommendation, judges, split, recommended},
+    없으면 (None, ''). 요약은 질문 절의 코드 덩이 밖 첫 줄이다(Go 판 decisionOf 의 셋째 값과 같다).
 
     보기 이름은 선택: 줄의 보기와 「(추천)」을 뗀 채로 맞대고, 버튼이 보낼 값(choice)은 선택: 줄의 원문이다.
     """
     secs = decision_sections(body)
-    question = next((t for k, _, t, _ in secs if k == "질문"), None)
+    q = next(((t, rows) for k, _, t, rows in secs if k == "질문"), None)
     opts = [(n, t) for k, n, t, _ in secs if k == "보기"]
-    if question is None or not opts:
-        return None
+    if q is None or not opts:
+        return None, ""
+    question, q_rows = q
     by_bare = {bare_choice(c): c for c in choices}
     options = []
     for name, text in opts:
@@ -370,7 +394,7 @@ def decision_of(body, choices):
     rec = next((o["name"] for o in options if o["recommended"]), "")
     return {"question": question, "background": next((t for k, _, t, _ in secs if k == "배경"), ""),
             "options": options, "recommendation": rec_rest, "judges": judges, "split": split,
-            "recommended": rec, "chosen": ""}
+            "recommended": rec, "chosen": ""}, first_line(q_rows)
 
 
 def note_title(rest):
@@ -425,7 +449,7 @@ def card_of(item, claimed, bases=None):
     body = item.get("Body") or ""
     d = directives_of(body, bases)
     repo_url = (bases or {}).get("repo") or ""
-    decision = decision_of(body, d["choices"])
+    decision, decision_summary = decision_parts(body, d["choices"])
     labels = item.get("Labels") or []
     if not d["commits"] and item.get("LandedRef"):
         d["commits"] = [{"sha": item["LandedRef"],
@@ -433,7 +457,7 @@ def card_of(item, claimed, bases=None):
     return {
         "id": item["ID"],
         "title": item.get("Title") or item["ID"],
-        "summary": (decision["question"].splitlines() or [""])[0][:200] if decision else summary_of(body),
+        "summary": decision_summary[:200] if decision else summary_of(body),
         "decision": decision,
         "labels": [l for l in labels if canon_label(l) not in STATUS_LABELS],
         "status_labels": [l for l in STATUS_LABELS if l in canon_labels(labels)],  # 새 이름으로(화면은 이것만 본다)
