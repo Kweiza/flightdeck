@@ -784,7 +784,7 @@ def ascii_lower(s):
 
 
 def strip_invisible(s):
-    """INVISIBLE_RANGES 의 글자를 지운다(fd 첨부 stripInvisible 과 한 벌). 판정에만 쓴다(사유 글은 원래 조각)."""
+    """INVISIBLE_RANGES 의 글자를 지운다(서버 attachname stripInvisible 과 한 벌). 판정에만 쓴다(사유 글은 원래 조각)."""
     return s.translate(_INVISIBLE)
 
 
@@ -803,7 +803,7 @@ def fold(s):
 
 
 def name_forms(part):
-    """경로 조각 하나를 재는 꼴들(fd 첨부 nameForms 와 한 벌). ASCII 조각은 ASCII 소문자 꼴 하나다(fold 해도 같다). 비ASCII 조각은 ASCII
+    """경로 조각 하나를 재는 꼴들(서버 attachname nameForms 와 한 벌). ASCII 조각은 ASCII 소문자 꼴 하나다(fold 해도 같다). 비ASCII 조각은 ASCII
     소문자 꼴과 fold 꼴을, 각각 원래 꼴과 보이지 않는 글자를 지운 꼴로 잰다 - 지운 꼴은 낱말 사이에 숨긴 글자(s<U+200B>ecret)를, 원래 꼴은
     그 글자가 ssh 키 이름의 앞 경계 노릇을 하던 것(x<U+200B>id_rsa)을, fold 꼴은 켈빈 · 전각 · ß · 합성 글자를 잡고, ASCII 꼴은 fold 가 앞
     경계를 지우는 것(² 는 fold 에서 2 라 ²id_rsa 의 id 앞이 a-z0-9 가 된다)을 잡는다."""
