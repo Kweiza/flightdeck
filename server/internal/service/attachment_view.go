@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 
-	attachname "github.com/kweiza/flightdeck/internal/attach"
+	"github.com/kweiza/flightdeck/internal/attachname"
 	"github.com/kweiza/flightdeck/internal/blob"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -14,7 +14,7 @@ import (
 // 맞대 바이트를 부를 수 있는 줄(att)과 못 부르는 줄(unreferenced)을 가른다. 권한은 아니다 - 바이트는 늘 GET /att 가 다시 판정한다.
 
 // MediaUnreferenced 는 att 줄인데 그 대상(카드 본문 · 판단)의 참조 행이 없거나 첨부 행이 없는 것이다(「참조할 수 없는 첨부」). 이름이
-// 숨김 · 비밀 꼴이라 서버가 참조로 안 잇는 줄(attach.DeniedName - store.RefDeniedName)도 이것이고, 그때 Text 가 그 고정 사유다.
+// 숨김 · 비밀 꼴이라 서버가 참조로 안 잇는 줄(attachname.DeniedName - store.RefDeniedName)도 이것이고, 그때 Text 가 그 고정 사유다.
 const MediaUnreferenced = "unreferenced"
 
 // MediaUnchecked 는 att 줄인데 참조 대조를 못 읽어 부를 수 있는지 모르는 것이다(「확인 못 한 첨부」 - 실패 한 줄 attachments 와 함께).

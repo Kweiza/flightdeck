@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,19 +36,29 @@ var wantNext = map[string]int{
 }
 
 // reasonConsts 는 이 패키지 소스의 `Reason…` 문자열 상수 값 전부다(시험 파일 제외) - 표 밖에서 새 사유가 생기면 잡으려고 소스에서 직접 센다.
+// 이름 판정 사유(ReasonHidden · ReasonSecret)는 attachname 이 정본이라 여기서는 `attachname.같은이름` 으로 잇는다 - 그 값은 그 꾸러미
+// 소스의 글자에서 센다.
 func reasonConsts(t *testing.T) map[string]string {
 	t.Helper()
+	out := map[string]string{}
+	for _, dir := range []string{".", filepath.Join("..", "attachname")} {
+		reasonConstsIn(t, dir, out)
+	}
+	return out
+}
+
+func reasonConstsIn(t *testing.T, dir string, out map[string]string) {
+	t.Helper()
 	fset := token.NewFileSet()
-	ents, err := os.ReadDir(".")
+	ents, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[string]string{}
 	for _, e := range ents {
 		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
 			continue
 		}
-		f, err := parser.ParseFile(fset, e.Name(), nil, 0)
+		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,6 +77,11 @@ func reasonConsts(t *testing.T) map[string]string {
 						t.Errorf("%s 에 값이 없다(iota 꼴) - 소스에서 셀 수 없다", n.Name)
 						continue
 					}
+					if sel, ok := vs.Values[i].(*ast.SelectorExpr); ok && sel.Sel.Name == n.Name {
+						if x, ok := sel.X.(*ast.Ident); ok && x.Name == "attachname" {
+							continue // 정본(attachname 소스)에서 센다
+						}
+					}
 					lit, ok := vs.Values[i].(*ast.BasicLit)
 					if !ok || lit.Kind != token.STRING {
 						t.Errorf("%s 의 값이 문자열 글자가 아니다 - 소스에서 셀 수 없다(표 시험이 그 사유를 놓친다)", n.Name)
@@ -77,7 +93,6 @@ func reasonConsts(t *testing.T) map[string]string {
 			}
 		}
 	}
-	return out
 }
 
 // TestNextTableCoversEveryReason 은 사유 상수 집합 = 다음 할 일 표(nextOf)의 키 집합 = 시험의 결정 표(고정 꼴)인지 잰다. 새 사유가 표 없이

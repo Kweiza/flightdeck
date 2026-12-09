@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/kweiza/flightdeck/internal/attachname"
 	"github.com/kweiza/flightdeck/internal/board"
 )
 
@@ -29,8 +30,8 @@ const (
 	ReasonMissing         = "파일이 없음"
 	ReasonUnreadable      = "읽을 수 없음"
 	ReasonNoRealPath      = "실제 경로를 못 읽음"
-	ReasonHidden          = "숨김 경로"
-	ReasonSecret          = "비밀 꼴 이름"
+	ReasonHidden          = attachname.ReasonHidden
+	ReasonSecret          = attachname.ReasonSecret
 	ReasonSecretContent   = "비밀 꼴 내용"
 	ReasonExtension       = "보여 줄 수 없는 확장자"
 	ReasonIgnored         = "git 이 무시하는 파일"

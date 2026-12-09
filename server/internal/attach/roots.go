@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/kweiza/flightdeck/internal/attachname"
 )
 
 // Scope 는 쓰기 하나의 허용 뿌리 재료다 - **그 쓰기를 하는 세션 몫만**(스펙 4.6.1). 지어내지 않는다: 모르는 칸은 비워 둔다(그 뿌리 없음).
@@ -118,13 +120,13 @@ func BroadRoot(real, homeReal string) bool {
 
 // HiddenHomeRoot 는 뿌리가 HOME 바로 밑 숨김 폴더(`~/.config` · `~/.ssh` · `~/.aws` 등 - 설정 · 열쇠 자리)이거나 그 아래인가다. 순수 함수다.
 // 거절 규칙(deny.go)은 뿌리 **아래** 조각만 보므로 뿌리 자체가 그런 폴더면 그 안의 토큰 파일(`gh/hosts.yml` 등)이 숨김 조각 없이 통과한다 -
-// 그래서 뿌리로 받지 않는다. 작업자 워크트리 · 스크린숏 자리(dotAllowed - `.claude` 등)는 거절 규칙과 같이 뺀다.
+// 그래서 뿌리로 받지 않는다. 작업자 워크트리 · 스크린숏 자리(attachname.DotAllowed - `.claude` 등)는 거절 규칙과 같이 뺀다.
 func HiddenHomeRoot(real, homeReal string) bool {
 	if homeReal == "" || !within(real, homeReal) {
 		return false
 	}
 	segs := segsUnder(real, homeReal)
-	return len(segs) > 0 && strings.HasPrefix(segs[0], ".") && !dotAllowed[segs[0]]
+	return len(segs) > 0 && strings.HasPrefix(segs[0], ".") && !attachname.DotAllowed(segs[0])
 }
 
 // refusedRoot 는 사람이 고른 뿌리를 받지 않는 까닭이다: why 는 허가 때(IdentifyRoot)의 거절 글, note 는 쓸 때(prepare) 뺀 뿌리의 진단 줄이다.

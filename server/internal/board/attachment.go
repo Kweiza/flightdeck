@@ -182,7 +182,7 @@ func failedName(inner string) string {
 
 // DisplayName 은 화면에 낼 이름이다: 값이 `file:` 주소면 그 URI 의 경로(쿼리 · 조각은 이름이 아니다 - `?token=값` 이 새지 않는다)의, 아니면
 // 값의 밑이름(baseName). 순수 함수다. 주소를 못 읽으면 이름을 비운다. ★ 원문 밑이름을 뽑는 규칙은 이 하나다: 보드 표시, 기기가 줄에
-// 싣는 이름(attach.BaseName), 서버의 이름 판정(attach.DeniedName)이 모두 이것을 지난다 - 판정한 이름과 보이는 이름이 갈리지 않게.
+// 싣는 이름(attach.BaseName), 서버의 이름 판정(attachname.DeniedName)이 모두 이것을 지난다 - 판정한 이름과 보이는 이름이 갈리지 않게.
 func DisplayName(v string) string {
 	v = Unquote(strip(v))
 	if hasFileScheme(v) {
