@@ -448,6 +448,11 @@ func TestServerOutcomes(t *testing.T) {
 	if _, ents := r.run("그림: " + q); ents[0].Reason != ReasonQuota {
 		t.Fatalf("507: %+v", ents)
 	}
+	// 서버의 내용 머리 다시 재기(로컬 판정을 안 거친 바이트) - 로컬 거절과 같은 사유이고, 다시 하면 될 실패가 아니다.
+	r.srv.putErr = &ServerError{Status: 422, Code: "attachment_secret_content"}
+	if _, ents := r.run("그림: " + q); ents[0].Reason != ReasonSecretContent || Retryable(ents[0].Reason) {
+		t.Fatalf("422 비밀 꼴 내용: %+v", ents)
+	}
 }
 
 func TestOverCountPerBody(t *testing.T) {

@@ -723,6 +723,10 @@ func reasonOf(err error) string {
 		if se.Code == "attachment_hash_mismatch" || se.Code == "attachment_size_mismatch" {
 			return ReasonChanged
 		}
+	case http.StatusUnprocessableEntity:
+		if se.Code == "attachment_secret_content" { // 서버의 다시 재기 - 로컬 판정(SecretHead)과 같은 사유
+			return ReasonSecretContent
+		}
 	}
 	return fmt.Sprintf("서버 오류 %d", se.Status)
 }

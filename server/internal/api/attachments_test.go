@@ -719,7 +719,7 @@ func TestAttachmentRefsHeaderIsBounded(t *testing.T) {
 func TestUploadAroundSniffBoundaryRoundTrips(t *testing.T) {
 	e := newAttEnv(t, blob.DefaultLimits)
 	e.seedProject(t)
-	for _, n := range []int{blob.SniffLen - 1, blob.SniffLen, blob.SniffLen + 1} {
+	for _, n := range []int{blob.SniffLen - 1, blob.SniffLen, blob.SniffLen + 1, blob.HeadScanLen - 1, blob.HeadScanLen, blob.HeadScanLen + 1} {
 		body := pngBody(n, byte(n))
 		sha := hexSHA(body)
 		if resp, out := e.put(t, e.tokA, body); resp.StatusCode != http.StatusCreated {
@@ -730,6 +730,23 @@ func TestUploadAroundSniffBoundaryRoundTrips(t *testing.T) {
 		if resp.StatusCode != http.StatusOK || got != string(body) {
 			t.Fatalf("%d 바이트 GET %d (%d 바이트 · 같음 %v)", n, resp.StatusCode, len(got), got == string(body))
 		}
+	}
+}
+
+// TestUploadSecretHeadRefusedOnTheWire 는 옛 클라이언트가 이름을 바꾼 키 파일을 올린 경우를 실제 연결로 잰다: 422 와 코드 머리
+// attachment_secret_content(기기는 코드 허용 목록으로만 문구를 짓는다), 능력 머리, 머리 뒤 본문이 남아 있어도 답이 오고, 자리에 아무것도 안
+// 남는다.
+func TestUploadSecretHeadRefusedOnTheWire(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	body := bytes.Repeat([]byte("a"), 1<<20)
+	copy(body, "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl")
+	resp, out := e.put(t, e.tokA, body)
+	if resp.StatusCode != http.StatusUnprocessableEntity || resp.Header.Get(HeaderAttachmentError) != service.CodeSecretContent ||
+		resp.Header.Get(HeaderAttachments) != "1" || !strings.Contains(out, service.CodeSecretContent) {
+		t.Fatalf("비밀 꼴 머리 %d %q %s", resp.StatusCode, resp.Header.Get(HeaderAttachmentError), out)
+	}
+	if e.files(t, "sha256") != 0 || e.files(t, "tmp") != 0 {
+		t.Fatalf("거절한 본문이 자리에 남았다(sha256 %d · tmp %d)", e.files(t, "sha256"), e.files(t, "tmp"))
 	}
 }
 

@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -217,6 +219,82 @@ func TestUploadStartOrderAndClassLimits(t *testing.T) {
 	if _, err := f.upload(attA, pngOf(1000, 3)); err != nil {
 		t.Fatalf("경계의 그림: %v", err)
 	}
+}
+
+// secretBody 는 머리 head 를 앞에 둔 n 바이트 본문이다(나머지는 글자 'a'). 진짜 키가 아니라 표지 꼴만 쓴다.
+func secretBody(head string, n int) []byte {
+	b := bytes.Repeat([]byte("a"), max(n, len(head)))
+	copy(b, head)
+	return b
+}
+
+// TestUploadRefusesSecretHead 는 이름을 바꾼 키 파일(이름은 서버에 안 온다 - 내용만)을 옛 클라이언트가 올린 경우다: 머리가 개인 키 · 비밀
+// 값 꼴이면 422 attachment_secret_content 이고, 본문은 머리(blob.HeadScanLen)까지만 읽혀 tmp · 바이트 · 행 · 예약이 하나도 안 남는다.
+// 본문이 한 바이트씩 와도(머리가 여러 읽기에 걸침) 같다. 머리 밖에서 시작하는 표지 · 보통 파일은 받는다.
+func TestUploadRefusesSecretHead(t *testing.T) {
+	f := newAttFix(t, blob.DefaultLimits)
+	const aws = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" // 40자 base64 꼴(문서 예시 값)
+	pad := strings.Repeat("a", blob.HeadLen-1)
+	for name, c := range map[string]struct {
+		head string
+		size int
+	}{
+		"PEM RSA":        {"-----BEGIN RSA PRIVATE KEY-----\nMIIE", 4000},
+		"OpenSSH":        {"-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl", 2 * blob.HeadScanLen},
+		"PKCS8 작은 파일":    {"-----BEGIN PRIVATE KEY-----\n", 40},
+		"PGP":            {"-----BEGIN PGP PRIVATE KEY BLOCK-----\n", 3000},
+		"SSH2":           {"---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\n", 3000},
+		"PuTTY":          {"PuTTY-User-Key-File-3: ssh-ed25519\n", 3000},
+		"age":            {"# created: x\nAGE-SECRET-KEY-1" + strings.Repeat("Q", 58) + "\n", 3000},
+		"aws":            {"[default]\naws_secret_access_key = " + aws + "\n", 3000},
+		"512 경계에 걸친 표지":  {pad + "-----BEGIN OPENSSH PRIVATE KEY-----", 3000},
+		"512 경계에 걸친 aws": {pad + "aws_secret_access_key = " + aws, 3000},
+		"머리 폭과 같은 크기":    {pad + "-----BEGIN PRIVATE KEY-----", blob.HeadScanLen},
+	} {
+		body := secretBody(c.head, c.size)
+		sha := shaHex(body)
+		for _, oneByte := range []bool{false, true} {
+			var r io.Reader = bytes.NewReader(body)
+			if oneByte {
+				r = iotest.OneByteReader(r)
+			}
+			cr := &countReader{r: r}
+			_, err := f.att.Upload(as(attA), sha, int64(len(body)), cr)
+			if st, code := codeOf(err); st != http.StatusUnprocessableEntity || code != CodeSecretContent {
+				t.Errorf("%s(한 바이트씩 %v): %v", name, oneByte, err)
+			}
+			if cr.n > int64(blob.HeadScanLen) {
+				t.Errorf("%s: 거절 전에 머리 밖 본문을 읽었다(%d 바이트)", name, cr.n)
+			}
+			if f.onDisk(sha) || f.rows(t, sha) != 0 || f.tmpCount(t) != 0 || f.att.reserved != 0 {
+				t.Errorf("%s: 거절 뒤 자리 %v · 행 %d · tmp %d · 예약 %d", name, f.onDisk(sha), f.rows(t, sha), f.tmpCount(t), f.att.reserved)
+			}
+		}
+	}
+	if used, _ := f.st.AttachmentUsed(context.Background()); used != 0 {
+		t.Fatalf("거절 뒤 쓴 양 %d", used)
+	}
+	for name, body := range map[string][]byte{
+		"512 에서 시작하는 표지": secretBody(strings.Repeat("a", blob.HeadLen)+"-----BEGIN PRIVATE KEY-----", 3000),
+		"공개 키":           secretBody("-----BEGIN PUBLIC KEY-----\n", 3000),
+		"그림":             pngOf(3000, 9),
+	} {
+		if res, err := f.upload(attA, body); err != nil || !res.Stored {
+			t.Errorf("%s 를 받아야 한다: %+v %v", name, res, err)
+		}
+	}
+}
+
+// countReader 는 읽힌 바이트를 센다(한 고루틴).
+type countReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func TestUploadQuotaBeforeAndAfterBody(t *testing.T) {

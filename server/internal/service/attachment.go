@@ -69,6 +69,9 @@ const (
 	CodeBadRefTarget     = "bad_attachment_target"
 	CodeDraining         = "attachment_draining"
 	CodeTimeout          = "attachment_timeout"
+	// CodeSecretContent 는 본문 머리가 개인 키 · 비밀 값 꼴이라 받지 않은 올리기다(422). 기기 쪽이 같은 함수(blob.SecretHead)로 먼저
+	// 거르므로 이것을 받는 것은 그 판정이 없는 옛 클라이언트다.
+	CodeSecretContent = "attachment_secret_content"
 )
 
 // AttachmentError 는 첨부 표면의 확정 거절이다. api 가 상태 · 코드 그대로 옮긴다(RetryAfter 가 있으면 머리로).
@@ -401,12 +404,17 @@ func (a *Attachments) Upload(ctx context.Context, sha string, size int64, body i
 	}
 	defer res.release()
 
-	head := make([]byte, min(int64(blob.SniffLen), size))
+	// 머리는 비밀 꼴 판정이 읽는 폭(blob.HeadScanLen - 종류 판정의 SniffLen 을 덮는다)만큼 다 읽는다. 두 판정이 모두 Put 앞이라 거절이면
+	// tmp · 바이트 · 행이 하나도 안 생긴다.
+	head := make([]byte, min(int64(blob.HeadScanLen), size))
 	if _, err := io.ReadFull(body, head); err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
 			return UploadResult{}, attErr(http.StatusBadRequest, CodeSizeMismatch, "본문이 Content-Length 보다 짧다")
 		}
 		return UploadResult{}, putErr(fmt.Errorf("첨부 본문 읽기 실패: %w", err))
+	}
+	if blob.SecretHead(head) { // 이름을 바꾼 키 파일 - 기기 쪽 판정(attach)과 같은 함수다
+		return UploadResult{}, attErr(http.StatusUnprocessableEntity, CodeSecretContent, "본문 앞이 개인 키 · 비밀 값 꼴이라 받지 않는다")
 	}
 	class, mime := blob.Sniff(head)
 	if lim := a.lim.For(class); size > lim {
