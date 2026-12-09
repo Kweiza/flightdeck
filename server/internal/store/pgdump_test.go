@@ -467,6 +467,12 @@ func TestSnapshotTxLimitsRestartTheClock(t *testing.T) {
 // ★ 돌려주기 전에 한 번 띄워 둔다(fakeWarmEnv - 아무것도 안 하고 끝난다). 갓 쓴 실행 파일의 첫 실행은 OS 의 검사를 받아 부하에서
 // 수 초가 걸렸다 - 덤프 기한(시험은 2초)이 가짜가 뜨기도 전에 지나 「멈춘 덤프」 · 「선 실행기」를 재지 못했다. 그 첫 실행 몫은 덤프가
 // 아니므로 기한 창 밖으로 뺀다.
+//
+// 한계: 미리 띄우기는 첫 실행 몫만 지운다. 데워진 sh 의 기동(fork · exec)은 여전히 기한 창 안이라, 그것이 기한(2초 · 300ms)을 넘는
+// 부하에서는 가짜가 뜨기 전에 기한이 지난다. 300ms 시험(기한에 자식을 죽인다)은 가짜가 안 떴어도 같은 갈래(자식을 죽이고 기한을
+// 말한다)를 지나 상관없다. 2초 시험(TestPGDumpDeadlineStopsAHungDump · TestPGServerFreesTheLocksOfAStuckRunner ·
+// TestPGDeadlineCoversAStalledPublish)은 기한이 서버 상한(snapshotTxLimits)과 한 값이라 기한을 가짜가 뜬 뒤부터 재는 이음매가 없고,
+// 노브를 키우면 시험마다 그만큼 기다린다 - 데워진 기동이 2초를 넘는 부하는 받아들인 한계로 둔다.
 func fakePGDump(t *testing.T, rec, body string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {

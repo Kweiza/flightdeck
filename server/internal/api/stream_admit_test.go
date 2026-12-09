@@ -324,6 +324,8 @@ func (f *streamFixture) fillStreamSlots() func() {
 func TestStreamAdmissionInsideTheDBBudget(t *testing.T) {
 	f, g := steppedFixture(t, nil)
 	f.e.srv.streamBudget = time.Hour // 스트림을 열기 전이다
+	var waits atomic.Int32
+	f.e.srv.slotWait = func() { waits.Add(1) }
 	calls := &authCount{}
 	g.set(calls.see, nil)
 
@@ -352,11 +354,12 @@ func TestStreamAdmissionInsideTheDBBudget(t *testing.T) {
 	}
 
 	free = f.fillStreamSlots()
+	base := waits.Load()
 	waiting := f.dialAsync(t, "/api/v1/stream", f.kim2)
 	waitingScr := f.dialAsync(t, "/events?project="+testProject, f.lee)
 	leeBefore := calls.of(f.lee)
-	waitFor(t, "kim2 · lee 미들웨어 판정", 2*time.Second, func() bool { return calls.of(f.kim2) >= 1 && calls.of(f.lee) > leeBefore })
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, "kim2 · lee 미들웨어 판정", streamWait, func() bool { return calls.of(f.kim2) >= 1 && calls.of(f.lee) > leeBefore })
+	waitFor(t, "kim2 · lee 입장 재판정이 자리 대기에 든다", streamWait, func() bool { return waits.Load() >= base+2 })
 	f.e.srv.Drain()
 	w := recv(t, "드레인이 깨운 입장", waiting, streamWait)
 	if w.code != http.StatusServiceUnavailable || !strings.Contains(w.body, "server_draining") {
@@ -522,9 +525,9 @@ func TestDeviceStreamRoleGeneration(t *testing.T) {
 	d2, _ := f2.open(t, f2.kim)
 	tap2.set(func(sig store.CommitSignal) bool { return len(sig.Ends) > 0 })
 	setRole(f2, auth.RoleAdmin)
-	// 끊기 신호를 잃었으니 스트림을 닫을 것은 박자 재인가뿐이다 - 박자 열 번 천장 안에 닫힌 것 자체가 재인가가 찾았다는 것이다(걸린 시간의
+	// 끊기 신호를 잃었으니 스트림을 닫을 것은 박자 재인가뿐이다 - 천장(streamWait) 안에 닫힌 것 자체가 재인가가 찾았다는 것이다(걸린 시간의
 	// 위 문턱은 부하에서 늦음만으로 졌다).
-	rest, _ := d2.end(t, "신호 잃은 역할 바꾸기", 10*beat)
+	rest, _ := d2.end(t, "신호 잃은 역할 바꾸기", streamWait)
 	if byeOf(rest) != store.EndReauth {
 		t.Fatalf("신호 잃은 역할 바꾸기: 작별 %q", byeOf(rest))
 	}

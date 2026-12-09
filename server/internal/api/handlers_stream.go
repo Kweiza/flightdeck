@@ -206,6 +206,9 @@ func (s *server) refuseStream(w http.ResponseWriter, r *http.Request, why string
 func (s *server) withStreamSlot(ctx context.Context, fn func(ctx context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, s.streamBudget)
 	defer cancel()
+	if s.slotWait != nil {
+		s.slotWait()
+	}
 	select {
 	case s.streamSem <- struct{}{}:
 	case <-ctx.Done():
