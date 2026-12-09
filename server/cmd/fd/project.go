@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
@@ -141,6 +143,21 @@ func (a *App) runProjectLs(ctx context.Context, args []string, out io.Writer) in
 	return 0
 }
 
+// projectRmBrowserOnly 는 서버가 이 기기 토큰의 지우기를 admin_browser_only 로 거절했을 때의 안내다. 서버 글을 싣지 않고 이 글을
+// 낸다(코드는 auth.JudgeProjectAdmin 이 정한다).
+const projectRmBrowserOnly = "프로젝트 지우기는 브라우저의 관리자 로그인에서만 한다(세기도) - 서버 보드의 관리 화면(/admin)에서 " +
+	"「프로젝트 지우기」로 해라. 이 기기의 토큰(fd login)으로는 관리자 계정이어도 못 한다."
+
+// projectRmRefusal 은 fd project rm 의 실패 상세다(FailureLine 의 detail). 순수 함수다. admin_browser_only 거절이면 관리 화면으로
+// 보내는 고정 안내, 그 밖은 오류 글 그대로다.
+func projectRmRefusal(err error) string {
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == 403 && ae.Code == auth.CodeAdminBrowserOnly {
+		return projectRmBrowserOnly
+	}
+	return err.Error()
+}
+
 // runProjectRm 은 `fd project rm --project <id> --reason "..." [--yes]` 다.
 //
 // ★ --yes 없이 부르면 **세기만 한다.** 무엇이 함께 지워질지를 먼저 보여주는 것이
@@ -177,7 +194,7 @@ func (a *App) runProjectRm(ctx context.Context, args []string, out io.Writer) in
 			Actor: user, Reason: *reason, Confirm: *yes,
 		})
 	if err != nil {
-		fmt.Fprintln(out, FailureLine("지우지 못했다", err, nil))
+		fmt.Fprintln(out, FailureLine("지우지 못했다", err, projectRmRefusal))
 		return 1
 	}
 	if !res.Sent {

@@ -812,9 +812,9 @@ func (s *server) handleAdminProjectRemove(w http.ResponseWriter, r *http.Request
 		return
 	}
 	id, reason := r.PostFormValue("id"), strings.TrimSpace(r.PostFormValue("reason"))
-	// ★ 쓰기 Tx 안의 재판정도 이 화면의 앞 판정(adminForm 의 requireScreen(NeedAdmin))과 같은 함수다 - 관리자 계정의 기기 토큰은 Tx 에서도
-	//   못 지난다.
-	res, err := s.svc.RemoveProject(r.Context(), id, "", reason, r.PostFormValue("confirm") == "1", auth.RequireScreen(auth.NeedAdmin))
+	// ★ 쓰기 Tx 안의 재판정은 프로젝트 지우기 · 보관의 한 판정(auth.RequireProjectAdmin)이다 - 관리자 계정의 기기 토큰은 Tx 에서도 못
+	//   지난다. 이 화면의 앞 판정(adminForm 의 requireScreen(NeedAdmin) - 관리자의 화면 세션)은 그보다 좁다.
+	res, err := s.svc.RemoveProject(r.Context(), id, "", reason, r.PostFormValue("confirm") == "1")
 	if err != nil {
 		s.screenFail(w, r, err, AdminPath, "관리")
 		return

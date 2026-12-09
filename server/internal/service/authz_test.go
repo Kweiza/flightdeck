@@ -347,29 +347,50 @@ func TestSessionWritesAuthorizeFirst(t *testing.T) {
 	}
 }
 
-// TestRemoveProjectRechecksWithTheCallersPermit 는 프로젝트 삭제 Tx 의 재판정이 부른 표면이 넘긴 판정으로 서는지 본다: 관리자 화면은
-// auth.RequireScreen(NeedAdmin)(화면 세션만), REST 는 auth.RequireAdmin 이다. 서비스가 판정 하나를 박아 두면 화면 삭제의 Tx 재판정이
-// 화면 쓰기의 판정과 어긋난다 - 같은 주체가 화면 판정에는 거절, REST 판정에는 통과여야 하고, 거절된 삭제는 프로젝트를 안 지운다.
-func TestRemoveProjectRechecksWithTheCallersPermit(t *testing.T) {
+// TestProjectWritesRecheckTheProjectAdminJudgmentInTx 는 프로젝트 지우기 · 보관의 쓰기 Tx 재판정이 부르는 표면과 상관없이
+// auth.RequireProjectAdmin 하나로 서는지 본다: 관리자 계정의 기기 토큰(표면 앞 판정을 건너뛴 길이라도)은 Tx 에서 거절되고 원장이 안
+// 바뀌며, 관리자의 화면 세션과 전환 단계의 공용 토큰(머리로 와도)은 선다.
+func TestProjectWritesRecheckTheProjectAdminJudgmentInTx(t *testing.T) {
 	svc, st := newSvc(t)
-	// 계정이 없는 관리자 주체(전환 단계의 FD_TOKEN)다 - REST 관리자이지만 계정 화면 주체는 아니다.
-	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin})
-	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
+	ctx := context.Background()
+	g, err := st.BootstrapAdmin(ctx, "adm", "", "", time.Now())
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := svc.RemoveProject(ctx, "p", "", "정리", true, auth.RequireScreen(auth.NeedAdmin))
+	login, err := st.ExchangeLoginCode(ctx, g.Code, "", time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	if _, err := st.DB().Exec(`INSERT INTO machine (id, hostname, first_seen, last_seen, account_id, token_hash) VALUES ('m-adm', 'h', $1, $2, $3, $4)`,
+		stamp, stamp, g.AccountID, auth.Hash("fdd_project-admin-device")); err != nil {
+		t.Fatal(err)
+	}
+	device := auth.WithPrincipal(ctx, auth.Principal{Kind: auth.KindDevice, AccountID: g.AccountID, Role: auth.RoleAdmin, MachineID: "m-adm", Bearer: true})
+	for _, id := range []string{"p", "q"} {
+		if err := st.UpsertProject(ctx, model.Project{ID: id, Path: "/repo/" + id}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var sr *auth.ScreenRefusedError
-	if !errors.As(err, &sr) {
-		t.Fatalf("화면 판정을 넘긴 삭제가 %v 다 - Tx 재판정이 넘긴 판정을 안 썼다", err)
+	if _, err := svc.RemoveProject(device, "p", "", "정리", true); !errors.As(err, &sr) || sr.Verdict.Code != auth.CodeAdminBrowserOnly {
+		t.Fatalf("관리자 기기 토큰의 지우기가 %v 다 - Tx 재판정이 admin_browser_only 로 거절해야 한다", err)
 	}
-	if _, err := st.GetProject(ctx, "p"); err != nil {
-		t.Fatalf("거절된 삭제 뒤 프로젝트가 없다: %v", err)
+	if _, err := svc.SetProjectView(device, "p", ProjectArchive); !errors.As(err, &sr) || sr.Verdict.Code != auth.CodeAdminBrowserOnly {
+		t.Fatalf("관리자 기기 토큰의 보관이 %v 다 - Tx 재판정이 admin_browser_only 로 거절해야 한다", err)
 	}
-	res, err := svc.RemoveProject(ctx, "p", "", "정리", true, auth.RequireAdmin)
-	if err != nil || res.Refusal != "" {
-		t.Fatalf("REST 판정을 넘긴 삭제: %v · %q", err, res.Refusal)
+	if got, err := st.GetProject(ctx, "p"); err != nil || !got.ArchivedAt.IsZero() {
+		t.Fatalf("거절된 지우기 · 보관 뒤 프로젝트 %+v · %v - 그대로여야 한다", got, err)
 	}
-	if _, err := st.GetProject(ctx, "p"); err == nil {
-		t.Fatal("REST 판정을 넘긴 삭제 뒤에도 프로젝트가 있다")
+	shared := auth.WithPrincipal(ctx, auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin, Bearer: true})
+	if res, err := svc.SetProjectView(shared, "p", ProjectArchive); err != nil || !res.Archived {
+		t.Fatalf("공용 토큰의 보관: %+v · %v", res, err)
+	}
+	if res, err := svc.RemoveProject(shared, "p", "", "정리", true); err != nil || res.Refusal != "" || !res.Removed {
+		t.Fatalf("공용 토큰의 지우기: %+v · %v", res, err)
+	}
+	web := auth.WithPrincipal(ctx, auth.Principal{Kind: auth.KindWeb, AccountID: login.AccountID, Role: auth.RoleAdmin, WebSession: login.IDHash})
+	if res, err := svc.RemoveProject(web, "q", "", "정리", true); err != nil || !res.Removed {
+		t.Fatalf("관리자 화면 세션의 지우기: %+v · %v", res, err)
 	}
 }

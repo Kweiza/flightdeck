@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -299,5 +300,19 @@ func TestProjectRmSurfacesBlockedRemovalReasonNotRawFK(t *testing.T) {
 	// junk 프로젝트는 실패 뒤에도 그대로 있어야 한다(트랜잭션 롤백).
 	if _, gerr := h.st.GetProject(ctx, "junk"); gerr != nil {
 		t.Fatalf("실패했는데 프로젝트가 지워졌다: %v", gerr)
+	}
+}
+
+// TestProjectRmRefusalPointsBrowserOnlyAtTheAdminScreen 은 관리자 기기 토큰의 지우기 거절(403 admin_browser_only)이 서버 글이 아니라 관리
+// 화면으로 보내는 고정 안내로 나오는지, 그 밖의 거절은 오류 글 그대로인지 잰다.
+func TestProjectRmRefusalPointsBrowserOnlyAtTheAdminScreen(t *testing.T) {
+	browser := &APIError{Status: 403, Code: auth.CodeAdminBrowserOnly, Message: "서버 글"}
+	line := FailureLine("지우지 못했다", browser, projectRmRefusal)
+	if line != "지우지 못했다: "+projectRmBrowserOnly || !strings.Contains(line, "/admin") || strings.Contains(line, "서버 글") {
+		t.Fatalf("admin_browser_only 안내 = %q", line)
+	}
+	other := &APIError{Status: 403, Code: auth.CodeAdminOnly, Message: "관리자만 한다"}
+	if got := FailureLine("지우지 못했다", other, projectRmRefusal); got != "지우지 못했다: "+other.Error() {
+		t.Fatalf("admin_only 는 오류 글 그대로여야 한다: %q", got)
 	}
 }

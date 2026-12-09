@@ -160,8 +160,20 @@ func LoadStoreReaching(root, target string, except ...string) (*Store, error) {
 	return loadStore(root, map[string]bool{target: true}, block)
 }
 
+// LoadStoreMatching 은 store 꾸러미에서 match 가 참인 SQL 글자(따옴표 포함)를 품은 함수에 (같은 꾸러미 호출을 따라) 닿는 공개 메서드를
+// Writes 로 담은 Store 다. 특정 표의 특정 쓰기(프로젝트 행 지우기 · 표시 축)에 닿는 처리기를 이름이 아니라 SQL 로 찾을 때 Load 에 넘긴다 -
+// 같은 SQL 을 품은 새 메서드가 생겨도 감사가 그것을 안다.
+func LoadStoreMatching(root string, match func(lit string) bool) (*Store, error) {
+	return loadStoreBy(root, match, nil, nil)
+}
+
 // loadStore 는 두 Load 의 한 몸이다. seed 가 nil 이면 쓰는 SQL 을 품은 함수가 씨앗이다. block 의 함수는 씨앗에서 번지지 않는다.
 func loadStore(root string, seed, block map[string]bool) (*Store, error) {
+	return loadStoreBy(root, writesSQL, seed, block)
+}
+
+// loadStoreBy 는 셋의 한 몸이다. seed 가 nil 이면 lit 이 참인 SQL 글자를 품은 함수가 씨앗이다.
+func loadStoreBy(root string, lit func(string) bool, seed, block map[string]bool) (*Store, error) {
 	fset := token.NewFileSet()
 	files, err := parseDir(fset, filepath.Join(root, "internal", "store"))
 	if err != nil {
@@ -215,7 +227,7 @@ func loadStore(root string, seed, block map[string]bool) (*Store, error) {
 				return true
 			})
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if bl, ok := n.(*ast.BasicLit); ok && bl.Kind == token.STRING && writesSQL(bl.Value) {
+				if bl, ok := n.(*ast.BasicLit); ok && bl.Kind == token.STRING && lit(bl.Value) {
 					direct[name] = true
 				}
 				call, ok := n.(*ast.CallExpr)

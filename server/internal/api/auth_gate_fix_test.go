@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -148,9 +149,10 @@ func TestEventsCloseAtWebSessionExpiry(t *testing.T) {
 }
 
 // TestProjectRemoveIsAdminOnlyAndActorComesFromThePrincipal 은 막음 2 다: 회원의 기기 토큰으로는 프로젝트를 못 지우고(세기도
-// 못 한다), 관리자가 지운 기록의 행위자는 본문이 아니라 인증 주체다.
+// 못 한다 - admin_only), 관리자 계정의 기기 토큰도 못 지운다(세기도 - admin_browser_only, 브라우저의 관리자 로그인에서만). 관리자가 관리
+// 화면에서 지운 기록의 행위자는 그 계정이다.
 func TestProjectRemoveIsAdminOnlyAndActorComesFromThePrincipal(t *testing.T) {
-	e := newEnv(t, func(o *Options) { o.Token = sharedToken })
+	e := newEnv(t, func(o *Options) { o.Token = sharedToken; o.Screens = viewScreens() })
 	g := e.bootstrapOn("admin")
 	adminTok := e.device("m-admin", g.AccountID)
 	e.member("kim")
@@ -162,28 +164,40 @@ func TestProjectRemoveIsAdminOnlyAndActorComesFromThePrincipal(t *testing.T) {
 	if w.Code != http.StatusCreated && w.Code != http.StatusOK {
 		t.Fatalf("세션 열기 %d %s", w.Code, w.Body.String())
 	}
+	events := e.rawCell("SELECT count(*) FROM event")
 	body := map[string]any{"actor": "누군가-다른-사람", "reason": "시험 정리", "confirm": true}
-	for _, confirm := range []bool{false, true} {
-		body["confirm"] = confirm
-		if w := e.write(http.MethodPost, "/api/v1/projects/gone/remove", body, bearer(kimTok)); w.Code != http.StatusForbidden ||
-			errorOf(t, w)["code"] != "admin_only" {
-			t.Fatalf("회원의 프로젝트 지우기(confirm=%v)가 %d 다: %s", confirm, w.Code, w.Body.String())
+	for _, who := range []struct {
+		name, tok, code string
+	}{{"회원", kimTok, auth.CodeAdminOnly}, {"관리자 기기", adminTok, auth.CodeAdminBrowserOnly}} {
+		for _, confirm := range []bool{false, true} {
+			body["confirm"] = confirm
+			if w := e.write(http.MethodPost, "/api/v1/projects/gone/remove", body, bearer(who.tok)); w.Code != http.StatusForbidden ||
+				errorOf(t, w)["code"] != who.code {
+				t.Fatalf("%s 토큰의 프로젝트 지우기(confirm=%v)가 %d 다: %s", who.name, confirm, w.Code, w.Body.String())
+			}
 		}
 	}
 	if _, err := e.st.GetProject(context.Background(), "gone"); err != nil {
 		t.Fatalf("거절했는데 프로젝트가 없어졌다: %v", err)
 	}
-	gone := e.okBody(t, e.write(http.MethodPost, "/api/v1/projects/gone/remove", body, bearer(adminTok)), "관리자의 지우기")
-	if gone["removed"] != true {
-		t.Fatalf("관리자가 못 지웠다: %v", gone)
+	if got := e.rawCell("SELECT count(*) FROM event"); got != events {
+		t.Fatalf("거절된 지우기가 이벤트를 남겼다: %s → %s", events, got)
+	}
+	cookie := e.exchange(g.LoginCode)
+	w = e.screenForm(adminProjectRemovePath, url.Values{"id": {"gone"}, "reason": {"시험 정리"}, "confirm": {"1"}},
+		withHeader("Accept", "text/html"), withCookie(SessionCookieName, cookie))
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("관리자의 관리 화면 지우기 %d %s", w.Code, w.Body.String())
+	}
+	if _, err := e.st.GetProject(context.Background(), "gone"); err == nil {
+		t.Fatal("관리자가 관리 화면에서 못 지웠다")
 	}
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(e.rawCell("SELECT payload FROM event WHERE kind = 'project.removed'")), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if want := "account:" + g.AccountID + " machine:m-admin"; doc["actor"] != want || doc["claimed_actor"] != "누군가-다른-사람" {
-		t.Fatalf("project.removed 의 행위자가 %v · 자기 신고가 %v 다 - 행위자는 주체 %q, 본문은 claimed_actor 로 따로여야 한다",
-			doc["actor"], doc["claimed_actor"], want)
+	if want := "account:" + g.AccountID; doc["actor"] != want {
+		t.Fatalf("project.removed 의 행위자가 %v 다 - 주체 %q 여야 한다", doc["actor"], want)
 	}
 }
 

@@ -26,13 +26,15 @@ func (s *server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 // 없으면 세기만 한다 — 그 두 안전판은 service.RemoveProject 가 지킨다(여기서 다시 판정하지
 // 않는다. 두 벌이 되면 반드시 표류한다).
 //
-// ★ 관리자만 한다. 프로젝트는 모든 계정이 함께 보는 원장 행이라 한 회원의 기기 토큰이 남의 판단 · 항목째 지우게 두지 않는다.
+// ★ 관리자의 브라우저 로그인만 한다(세기도) - auth.JudgeProjectAdmin. 프로젝트는 모든 계정이 함께 보는 원장 행이라 회원이 남의 판단 ·
+// 항목째 지우게 두지 않고, 관리자 계정의 기기 토큰(훅 · MCP 가 쥔다)도 거절한다(403 admin_browser_only). 이 REST 경로는 머리 전용이라
+// 계정 단계에서는 사실상 닫히고(화면 세션 쿠키는 여기 안 온다), 관리자의 지우기는 관리 화면(/actions/admin/project-remove)이다. 전환
+// 단계의 공용 토큰 · 무인증은 옛 동작 그대로 여기서 지운다(fd project rm).
 // 행위자는 본문이 아니라 인증 주체에서 고른다(서비스가 ctx 에서). 본문의 actor 는 자기 신고로 따로 남는다(claimed_actor) - 공유 토큰 ·
 // 무인증이 적은 이름도 행위자 칸에 안 섞인다.
 func (s *server) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
-	p := principal(r)
-	if !p.Admin() {
-		s.writeError(w, r, forbidden("admin_only", "프로젝트 지우기는 관리자만 한다", "관리자 계정으로 다시 해라."))
+	if v := auth.JudgeProjectAdmin(principal(r)); !v.OK {
+		s.fail(w, r, &auth.ScreenRefusedError{Verdict: v})
 		return
 	}
 	var req struct {
@@ -43,7 +45,7 @@ func (s *server) handleRemoveProject(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	res, err := s.svc.RemoveProject(r.Context(), r.PathValue("id"), req.Actor, req.Reason, req.Confirm, auth.RequireAdmin)
+	res, err := s.svc.RemoveProject(r.Context(), r.PathValue("id"), req.Actor, req.Reason, req.Confirm)
 	if err != nil {
 		s.fail(w, r, err)
 		return

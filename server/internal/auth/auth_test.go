@@ -526,3 +526,36 @@ func TestJudgeScreenWriterTakesBrowserPrincipalsOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestJudgeProjectAdminTakesBrowserAdminsAndTransitionPrincipals 는 프로젝트 지우기 · 보관의 주체 판정을 잠근다: 관리자의 화면 세션과
+// 계정이 없는 전환 단계 주체(공용 토큰 - 머리로 와도 · 무인증)만 받고, 관리자 계정의 기기 토큰은 admin_browser_only, 관리자가 아닌
+// 주체는 admin_only 로 거절한다.
+func TestJudgeProjectAdminTakesBrowserAdminsAndTransitionPrincipals(t *testing.T) {
+	cases := []struct {
+		p    Principal
+		code string // 빈 글이면 받는다
+	}{
+		{Principal{Kind: KindWeb, AccountID: "a", Role: RoleAdmin, WebSession: "s"}, ""},
+		{Principal{Kind: KindShared, Role: RoleAdmin}, ""},
+		{Principal{Kind: KindShared, Role: RoleAdmin, Bearer: true}, ""},
+		{Principal{Kind: KindAnonymous, Role: RoleAdmin}, ""},
+		{Principal{Kind: KindDevice, AccountID: "a", Role: RoleAdmin, MachineID: "m", Bearer: true}, CodeAdminBrowserOnly},
+		{Principal{Kind: KindWeb, AccountID: "a", Role: RoleAdmin, WebSession: "s", Bearer: true}, CodeAdminBrowserOnly},
+		{Principal{Kind: "someday", AccountID: "a", Role: RoleAdmin}, CodeAdminBrowserOnly},
+		{Principal{Kind: KindWeb, AccountID: "a", Role: RoleMember, WebSession: "s"}, CodeAdminOnly},
+		{Principal{Kind: KindDevice, AccountID: "a", Role: RoleMember, MachineID: "m", Bearer: true}, CodeAdminOnly},
+		{Principal{Kind: KindBootstrap}, CodeAdminOnly},
+		{Principal{}, CodeAdminOnly},
+	}
+	for _, c := range cases {
+		v := JudgeProjectAdmin(c.p)
+		if v.OK != (c.code == "") || v.Code != c.code || v.Reason == "" || v.Login {
+			t.Errorf("%+v: %+v - 기대 코드 %q(빈 글이면 받기, 사유는 늘 채우고 로그인 거절은 아니다)", c.p, v, c.code)
+		}
+		err := RequireProjectAdmin(c.p)
+		var sr *ScreenRefusedError
+		if (err == nil) != (c.code == "") || (err != nil && (!errors.As(err, &sr) || sr.Verdict.Code != c.code)) {
+			t.Errorf("%+v: RequireProjectAdmin %v - 판정과 다르다", c.p, err)
+		}
+	}
+}

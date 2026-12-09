@@ -21,8 +21,12 @@ type replayRule int
 const (
 	// replayAsIs 는 따로 잴 것이 없다(자격증명 · 화면 판정 · 세션 쓰기 재인가는 이 앞뒤에서 늘 잰다).
 	replayAsIs replayRule = iota
-	// replayNeedsAdmin 은 처음 처리가 관리자를 요구한 쓰기다.
+	// replayNeedsAdmin 은 처음 처리가 관리자를 요구한 쓰기다(auth.RequireAdmin).
 	replayNeedsAdmin
+	// replayNeedsProjectAdmin 은 프로젝트 지우기 · 보관이다 - 처음 처리의 쓰기 Tx 와 같은 판정(auth.RequireProjectAdmin: 관리자의 브라우저
+	// 로그인 · 전환 단계의 전권 주체)을 지금 주체로 다시 잰다. 프로젝트 행을 지우거나 그 표시 축을 바꾸는 라우트는 전부 이 갈래다
+	// (TestProjectWritesAllPassTheProjectAdminJudgment 가 호출 그래프로 잰다).
+	replayNeedsProjectAdmin
 	// replayNeedsDeviceOwner 는 기기 철회다 - 관리자는 누구의 기기든, 계정은 자기 기기만(JudgeRevokeDevice).
 	replayNeedsDeviceOwner
 	// replayNeedsAssign 은 담당자 바꾸기다 - 소유자 · 관리자 · 지금 담당자만(service.CanAssign). 사람 동작과 같은 업무 트랜잭션 멱등이다
@@ -66,8 +70,10 @@ const (
 // 재생 앞에서 다시 잴 라우트의 패턴이다. 등록 글자(routes)와 같아야 한다 - TestReplayRuleNamesRegisteredRoutes 가 mux 로 잰다.
 const (
 	projectRemovePattern = "POST /api/v1/projects/{id}/remove"
-	accountPatchPattern  = "PATCH /api/v1/admin/accounts/{id}"
-	deviceRevokePattern  = "POST /api/v1/devices/{id}/revoke"
+	// adminProjectRemovePattern 은 관리 화면의 프로젝트 지우기다(replayNeedsProjectAdmin - 화면 판정 AccountScreenWrite 도 따로 잰다).
+	adminProjectRemovePattern = "POST " + adminProjectRemovePath
+	accountPatchPattern       = "PATCH /api/v1/admin/accounts/{id}"
+	deviceRevokePattern       = "POST /api/v1/devices/{id}/revoke"
 	// subprojectWritePattern 은 서브 프로젝트 쓰기 라우트다(replaySubprojectWrite).
 	subprojectWritePattern = "POST /api/v1/projects/{id}/subprojects"
 	// subprojectPinPattern 은 카드 고정 라우트다(replaySubprojectPin).
@@ -83,7 +89,9 @@ const (
 // web 의 라우트는 api mux 의 Fallback("/") 뒤라 패턴이 "/" 이므로 그 갈래만 경로로 가른다(web 의 mux 도 그 경로를 그대로 맞춘다).
 func ReplayRule(method, pattern, urlPath string) replayRule {
 	switch pattern {
-	case projectRemovePattern, accountPatchPattern:
+	case projectRemovePattern, adminProjectRemovePattern, uiProjectViewPattern:
+		return replayNeedsProjectAdmin
+	case accountPatchPattern:
 		return replayNeedsAdmin
 	case deviceRevokePattern:
 		return replayNeedsDeviceOwner
@@ -101,8 +109,6 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayUIParent
 	case uiViewsPattern, uiViewPrefsPattern:
 		return replayUIView
-	case uiProjectViewPattern:
-		return replayNeedsAdmin // 옛 대시보드의 같은 쓰기(screen.ProjectViewPath)와 같은 판정 - service.SetProjectView 의 RequireAdmin
 	case subprojectWritePattern, uiSubprojectsPattern:
 		return replaySubprojectWrite
 	case subprojectPinPattern:
@@ -113,14 +119,14 @@ func ReplayRule(method, pattern, urlPath string) replayRule {
 		return replayDeviceAPI
 	case "/":
 		if method == http.MethodPost && urlPath == screen.ProjectViewPath {
-			return replayNeedsAdmin
+			return replayNeedsProjectAdmin // 서버 보드의 /ui/project-view 와 같은 쓰기 - service.SetProjectView
 		}
 	}
 	return replayAsIs
 }
 
 // replayAuthorized 는 재생 앞에서 그 쓰기의 인가를 지금 주체로 다시 잰다 - 처음 처리의 쓰기 Tx 가 쓰는 것과 같은 판정이다
-// (auth.RequireAdmin · JudgeRevokeDevice). 강등 · 끄기 뒤의 같은 키가 옛 성공을 받지 못하게. 거절이면 그 응답을 쓰고 거짓이다.
+// (auth.RequireAdmin · RequireProjectAdmin · JudgeRevokeDevice). 강등 · 끄기 뒤의 같은 키가 옛 성공을 받지 못하게. 거절이면 그 응답을 쓰고 거짓이다.
 //
 // status 는 저장된 응답의 상태다. 업무 트랜잭션 멱등 라우트(assign · 사람 동작 · 고정 …)는 여기 닿지 않고, 닿으면 닫히는 쪽이다
 // (assign 은 성공 재생을 거절한다 - 재생 판정은 서비스의 업무 트랜잭션 한 벌이다).
@@ -130,6 +136,11 @@ func (s *server) replayAuthorized(w http.ResponseWriter, r *http.Request, rule r
 	switch rule {
 	case replayNeedsAdmin:
 		if err := auth.RequireAdmin(p); err != nil {
+			s.fail(w, r, err)
+			return false
+		}
+	case replayNeedsProjectAdmin:
+		if err := auth.RequireProjectAdmin(p); err != nil {
 			s.fail(w, r, err)
 			return false
 		}

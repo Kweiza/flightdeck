@@ -819,6 +819,12 @@ run `fd login <server>`.
   account's role, disable it or issue a password reset link; revoke devices; remove a project (count first, then confirm). Server
   settings are read-only (the attachment limits, whether attachments are running and attachment usage show here too).
 
+**Removing and archiving projects happens only from an admin's web sign-in.** With an admin account's device token (the value
+`fd login` issues and hooks, MCP and `fd` commands use), `fd project rm` (counting too) is refused with 403 `admin_browser_only`, and
+`fd` points at "remove project" on the admin screen (`/admin`). Pinning and archiving from the board header also take an admin's web
+sign-in. A transition-mode (`FD_AUTH=transition`) server with the shared token (`FD_TOKEN`) or no auth still removes with
+`fd project rm` as before - that server has no account sign-in.
+
 An issued invite or reset link is shown **once** on the result page. Copy it and hand it to the recipient yourself (the server does
 not send mail yet). If the admin opens that link and submits it, the link is used up, so only copy it. Demoting or disabling an admin
 also ends the unused invite and reset links that admin issued. Sign-in, sign-up, setting a password and entering a device code are

@@ -96,10 +96,10 @@ type ProjectRemoval struct {
 // 모양(ProjectRemoval.Refusal)으로 보여야 CLI 가 문구를 새로 안 만든다.
 //
 // 행위자는 ctx 의 주체다(principalOf). claimed 는 요청 본문이 적은 이름이고 claimed_actor 로만 남는다(ActorPayload).
-// permit 은 쓰기 Tx 안에서 그 주체를 다시 재는 판정이다(store.Actor.Permit) - 부르는 표면의 앞 판정과 같은 함수다: REST 는
-// auth.RequireAdmin, 관리 화면은 auth.RequireScreen(auth.NeedAdmin).
-func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason string,
-	confirm bool, permit func(auth.Principal) error) (ProjectRemoval, error) {
+// 쓰기 Tx 안의 주체 재판정은 부르는 표면과 상관없이 auth.RequireProjectAdmin 하나다(store.Actor.Permit) - 판정을 인자로 받으면 새 표면이
+// 더 넓은 판정(RequireAdmin)을 넘겨 관리자 기기 토큰이 지나는 길이 된다. 표면 앞 판정(REST 의 JudgeProjectAdmin, 관리 화면의
+// JudgeAccountScreen(NeedAdmin))은 이것보다 넓지 않다.
+func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason string, confirm bool) (ProjectRemoval, error) {
 
 	if strings.TrimSpace(reason) == "" {
 		return ProjectRemoval{}, &RefusedError{What: "project remove",
@@ -128,7 +128,7 @@ func (s *Service) RemoveProject(ctx context.Context, id string, claimed, reason 
 	}
 	// ★ 성공 응답 · project.removed 의 셈은 지우기 Tx 가 낸 수다(그 Tx 안에서 다시 센 수 · 실제로 뗀 부모 칸 수). 위 counts 는 Tx 앞의
 	//   수라 그 사이 다른 쓰기가 끼면 이번 지우기가 한 일과 다르다.
-	removed, err := s.st.RemoveProject(ctx, id, store.Actor{Principal: principalOf(ctx), Permit: permit}, s.now)
+	removed, err := s.st.RemoveProject(ctx, id, store.Actor{Principal: principalOf(ctx), Permit: auth.RequireProjectAdmin}, s.now)
 	if err != nil {
 		var raced *store.RemovalRefusedError
 		if errors.As(err, &raced) {

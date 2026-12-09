@@ -102,7 +102,7 @@ func TestRemoveProjectReportsWhatItsTxCleared(t *testing.T) {
 	var res ProjectRemoval
 	go func() {
 		var err error
-		res, err = svc.RemoveProject(ctx, "q", "", "정리", true, auth.RequireAdmin)
+		res, err = svc.RemoveProject(ctx, "q", "", "정리", true)
 		done <- err
 	}()
 	// 지우기 Tx 가 잠금을 기다리기 시작하면(서비스의 앞 셈은 이미 2 건을 봤다) 떼기를 커밋한다.

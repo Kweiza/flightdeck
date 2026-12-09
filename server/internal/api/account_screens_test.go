@@ -866,12 +866,13 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		method, target string
 		want           replayRule
 	}{
-		{http.MethodPost, "/api/v1/projects/p1/remove", replayNeedsAdmin},
-		{http.MethodPost, "/api/v1/projects/a%2Fb/remove", replayNeedsAdmin},
+		{http.MethodPost, "/api/v1/projects/p1/remove", replayNeedsProjectAdmin},
+		{http.MethodPost, "/api/v1/projects/a%2Fb/remove", replayNeedsProjectAdmin},
 		{http.MethodPatch, "/api/v1/admin/accounts/a1", replayNeedsAdmin},
 		{http.MethodPost, "/api/v1/devices/m1/revoke", replayNeedsDeviceOwner},
 		{http.MethodPost, "/api/v1/devices/m%2F1/revoke", replayNeedsDeviceOwner},
-		{http.MethodPost, screen.ProjectViewPath, replayNeedsAdmin},
+		{http.MethodPost, screen.ProjectViewPath, replayNeedsProjectAdmin},
+		{http.MethodPost, adminProjectRemovePath, replayNeedsProjectAdmin},
 		{http.MethodGet, screen.ProjectViewPath, replayAsIs},
 		{http.MethodPost, "/api/v1/projects/p1", replayAsIs},
 		{http.MethodPost, "/api/v1/sessions", replayAsIs},
@@ -890,7 +891,7 @@ func TestReplayRuleNamesRegisteredRoutes(t *testing.T) {
 		// 서버 보드의 화면 쓰기 - 카드 id 는 본문에 있어 경로에 없다(재인가가 본문 id 로 짓는다, replayActInput).
 		{http.MethodPost, uiActPath, replayNeedsHumanAct},
 		{http.MethodPost, uiAssignPath, replayNeedsAssign},
-		{http.MethodPost, uiProjectViewPath, replayNeedsAdmin},
+		{http.MethodPost, uiProjectViewPath, replayNeedsProjectAdmin},
 		{http.MethodPost, uiAddPath, replayUIAdd},
 		// 회수 셋은 업무 트랜잭션 멱등이다(txLedgerRule - 미들웨어가 재생하지 않고, 기록은 rc 이름 공간 아래).
 		{http.MethodPost, uiReclaimPath, replayUIRecover},
