@@ -8,6 +8,7 @@ import io
 import json
 import importlib
 import shutil
+import stat
 import os
 import subprocess
 import sys
@@ -394,17 +395,37 @@ class FileOpenRace(unittest.TestCase):
         self.assertEqual(self.racing("opened", swap), (None, None, "연 핸들 경로가 판정한 경로와 다름"))
 
     def test_hard_link_window_left_open(self):
-        """남은 창(file_open 설명 「하드 링크」)을 고정한다: 연 뒤 · 링크 수를 재기 전에 밖의 이름을 지우면 핸들의 이름은 뿌리 안 하나뿐이라
-        통과한다(Linux). macOS 는 이 순서에서 F_GETPATH 가 지운 밖의 이름에 묶여 실패해 거절되지만, vnode 이름 캐시에 기댄 우연이라
-        닫힌 창으로 치지 않는다. 이 시험이 빨개지면 창이 바뀐 것이니 설명과 기대를 함께 고친다."""
+        """남은 창(file_open 설명 「하드 링크」)을 고정한다: 연 뒤 · 링크 수를 재기 전에 밖의 이름을 지우면 링크 수는 1 이다. 그 뒤 판정은
+        핸들의 지금 실경로(fd_path)에 달렸고, 그 값은 플랫폼 · vnode 이름 캐시에 따라 셋 중 하나다 - 뿌리 안 이름이면 창이 열려 뿌리 밖
+        내용이 나가고(문서화된 한계, 이 순서에서만), 지운 밖의 이름이면 「연 핸들 경로가 판정한 경로와 다름」, 못 재면 「실경로를 못 잼」이다.
+        셋을 fd_path 를 바꿔 끼워 하나씩 결정적으로 재고, 실제 플랫폼의 결과는 그 셋 가운데 하나인지만 잰다(Linux 는 /proc 이 늘 뿌리 안
+        이름이라 창이 열린다). 창이 닫히거나 결과가 셋 밖이면 빨갛다 - 설명과 기대를 함께 고친다."""
         outside = os.path.join(self.out, "sub", "shot.txt")
         hl = os.path.join(self.root, "hl.txt")
-        os.link(outside, hl)
+        leaked, gone, lost = (hl, b"LEAK", ""), (None, None, "연 핸들 경로가 판정한 경로와 다름"), (None, None, "실경로를 못 잼")
+        real_fd_path = B.fd_path
 
-        def swap(_):
-            os.remove(outside)
-        want = (None, None, "실경로를 못 잼") if sys.platform == "darwin" else (hl, b"LEAK", "")
-        self.assertEqual(self.racing("opened", swap, hl, hl), want)
+        def run(held=None, fake=False):
+            os.link(outside, hl)
+
+            def swap(_):
+                os.remove(outside)
+
+            def fd_path(fd):  # 뿌리 디렉토리 fd 는 그대로, 연 파일의 실경로만 바꿔 끼운다
+                return held if fake and stat.S_ISREG(os.fstat(fd).st_mode) else real_fd_path(fd)
+            try:
+                with unittest.mock.patch.object(B, "fd_path", fd_path):
+                    return self.racing("opened", swap, hl, hl)
+            finally:
+                os.link(hl, outside)
+                os.remove(hl)
+        self.assertEqual(run(hl, True), leaked)
+        self.assertEqual(run(outside, True), gone)
+        self.assertEqual(run(None, True), lost)
+        got = run()
+        self.assertIn(got, (leaked, gone, lost))
+        if sys.platform.startswith("linux"):
+            self.assertEqual(got, leaked)
 
     def test_directory_with_allowed_extension_does_not_leak_fd(self):
         shots = os.path.join(self.root, "shots.png")
