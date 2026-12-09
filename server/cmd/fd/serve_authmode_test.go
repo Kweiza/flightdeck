@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/store/storetest"
@@ -131,18 +133,22 @@ func serveTestEnv(ledger, fdAuth string, set bool) func(string) (string, bool) {
 	}
 }
 
-// heldLogHandler 는 원장 백업 회차의 로그 줄(「판단 원장 백업…」)에서 release 가 닫힐 때까지 그 작업을 붙든다. 처음 붙든 때 entered 를 닫는다.
+// heldLogHandler 는 원장 백업 회차의 로그 줄(「판단 원장 백업…」)에서 release 가 닫힐 때까지 그 작업을 붙든다. 처음 붙든 때 entered 를
+// 닫는다. 「남은 뒤 작업」 예산 경고 줄이 오면 그 줄을 slow 로 한 번 넘긴다.
 type heldLogHandler struct {
 	slog.Handler
-	entered chan struct{}
-	once    *sync.Once
-	release chan struct{}
+	entered, release chan struct{}
+	slow             chan slog.Record
+	once, slowOnce   *sync.Once
 }
 
 func (h heldLogHandler) Handle(ctx context.Context, r slog.Record) error {
-	if strings.HasPrefix(r.Message, "판단 원장 백업") {
+	switch {
+	case strings.HasPrefix(r.Message, "판단 원장 백업"):
 		h.once.Do(func() { close(h.entered) })
 		<-h.release
+	case strings.HasPrefix(r.Message, "종료 예산을 넘겼다 - 남은 뒤 작업"):
+		h.slowOnce.Do(func() { h.slow <- r.Clone() })
 	}
 	return h.Handler.Handle(ctx, r)
 }
@@ -155,51 +161,97 @@ func (h heldLogHandler) WithGroup(name string) slog.Handler {
 	return h
 }
 
-// TestServeReapsItsBackgroundJobsBeforeReturning 은 runServe 가 자기가 띄운 뒤 작업(원장 백업 · 계획기)이 끝나기 전에는 돌아오지
-// 않는다는 것이다(serveJobs). 듣기가 스스로 끝나는 갈래(받지 않는 리스너 - 바깥 ctx 는 살아 있다)다. 원장 백업 작업을 첫 회차의 로그
-// 줄에서 붙들어 두므로 그 작업은 놓기 전에는 끝날 수 없다: 놓기 전에 runServe 가 돌아오면 작업을 남긴 채 돌아온 것이다. 놓은 뒤
-// 돌아온 순간에는 두 작업이 다 끝나 있어야 한다. 기다림(jobs.stop)을 빼면 빨갛다 - 돌아온 뒤 작업이 닫힌 원장 · 호출자의 로거를 쓴다.
+// dieListener 는 루프백에 묶인 척하고 die 가 닫히면 스스로 죽는 리스너다(받는 연결은 없다).
+type dieListener struct {
+	addr net.Addr
+	die  chan struct{}
+	once sync.Once
+}
+
+func (l *dieListener) Accept() (net.Conn, error) {
+	<-l.die
+	return nil, errors.New("시험 리스너가 스스로 죽었다")
+}
+func (l *dieListener) Close() error   { l.once.Do(func() { close(l.die) }); return nil }
+func (l *dieListener) Addr() net.Addr { return l.addr }
+
+// eventLog 는 사건의 순서다.
+type eventLog struct {
+	mu sync.Mutex
+	ev []string
+}
+
+func (e *eventLog) add(s string) { e.mu.Lock(); e.ev = append(e.ev, s); e.mu.Unlock() }
+func (e *eventLog) index(s string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Index(e.ev, s)
+}
+
+// TestServeReapsItsBackgroundJobsBeforeReturning 은 runServe 가 자기가 띄운 뒤 작업(원장 백업 · 계획기)을 거두고, 그 뒤에야 서버
+// 잠금을 놓고 돌아온다는 것이다. 바깥 ctx 는 끝나지 않는다 - 리스너가 스스로 죽는 갈래다(그때 작업을 따로 끊지 않으면 영영 돈다).
+// 모든 판정은 사건으로 한다: 원장 백업이 첫 회차 로그에 붙들림 → 리스너가 죽음 → runServe 가 예산을 넘겨 남은 작업을 알림(놓기 전에
+// 돌아오면 작업을 남긴 채 돌아온 것이다) → 놓음 → 「작업 둘 종료 → 잠금 놓음 → 반환」 순서. 시간 상한은 시험이 멈췄을 때만 쓴다.
 func TestServeReapsItsBackgroundJobsBeforeReturning(t *testing.T) {
 	dbPath := freshstore.NewPostgres(t)
+	ln := &dieListener{addr: tcpAddr("127.0.0.1:7420"), die: make(chan struct{})}
 	prev := serveListen
-	serveListen = func(context.Context, string, *slog.Logger) (net.Listener, error) {
-		return &boundListener{addr: tcpAddr("127.0.0.1:7420")}, nil
-	}
+	serveListen = func(context.Context, string, *slog.Logger) (net.Listener, error) { return ln, nil }
 	t.Cleanup(func() { serveListen = prev })
-	var exited atomic.Int32
-	prevExited := serveJobExited
-	serveJobExited = func() { exited.Add(1) }
-	t.Cleanup(func() { serveJobExited = prevExited })
+	ev := &eventLog{}
+	prevExited, prevReleased, prevBudget := serveJobExited, serveLockReleased, serveReapBudget
+	serveJobExited = func(name string) { ev.add("exit:" + name) }
+	serveLockReleased = func() { ev.add("lock-released") }
+	serveReapBudget = 0
+	t.Cleanup(func() { serveJobExited, serveLockReleased, serveReapBudget = prevExited, prevReleased, prevBudget })
 
-	h := heldLogHandler{Handler: slog.NewJSONHandler(&lockedBuf{}, nil), entered: make(chan struct{}), once: &sync.Once{},
-		release: make(chan struct{})}
+	h := heldLogHandler{Handler: slog.NewJSONHandler(&lockedBuf{}, nil), entered: make(chan struct{}), release: make(chan struct{}),
+		slow: make(chan slog.Record, 1), once: &sync.Once{}, slowOnce: &sync.Once{}}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(h.release) }) }
 	t.Cleanup(release) // 빨간 갈래에서 붙든 작업을 풀어 준다
 	ended := make(chan int, 1)
 	go func() {
-		ended <- runServe(serveCtx(t, serveDeadline), []string{"--addr", "127.0.0.1:7420", "--db", dbPath},
+		code := runServe(serveCtx(t, serveDeadline), []string{"--addr", "127.0.0.1:7420", "--db", dbPath},
 			serveTestEnv(t.TempDir(), "transition", true), slog.New(h))
+		ev.add("returned")
+		ended <- code
 	}()
-	// 리스너가 받지 않아 서버는 곧 스스로 끝난다. 붙든 작업이 남아 있으니 runServe 는 그 뒤에도 돌아오면 안 된다.
-	select {
-	case code := <-ended:
-		t.Fatalf("원장 백업 작업이 붙들린 채(끝난 작업 %d개) runServe 가 %d 로 돌아왔다 - 띄운 작업을 거두지 않는다", exited.Load(), code)
-	case <-time.After(3 * time.Second):
-	}
+	const stuck = 30 * time.Second
 	select {
 	case <-h.entered:
-	default:
-		t.Fatal("원장 백업 작업이 첫 회차 로그에 닿지 않았다 - 이 시험이 아무것도 붙들지 않았다")
+	case code := <-ended:
+		t.Fatalf("원장 백업이 첫 회차에 닿기 전에 runServe 가 %d 로 끝났다", code)
+	case <-time.After(stuck):
+		t.Fatal("원장 백업 작업이 첫 회차 로그에 닿지 않았다")
+	}
+	ln.Close() // 리스너가 스스로 죽는다 - 바깥 ctx 는 살아 있다
+	select {
+	case code := <-ended:
+		t.Fatalf("원장 백업 작업이 붙들린 채 runServe 가 %d 로 돌아왔다 - 띄운 작업을 거두지 않는다. 사건: %v", code, ev.ev)
+	case r := <-h.slow:
+		var running string
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "running" {
+				running = a.Value.String()
+			}
+			return true
+		})
+		if !strings.Contains(running, "ledger-backup") {
+			t.Fatalf("예산을 넘긴 때 남은 작업 = %s (ledger-backup 이 있어야 한다)", running)
+		}
+	case <-time.After(stuck):
+		t.Fatal("runServe 가 예산을 넘겼다고 남은 작업을 알리지 않았다")
 	}
 	release()
 	select {
 	case <-ended:
-		if n := exited.Load(); n != 2 {
-			t.Fatalf("runServe 가 돌아온 순간 끝난 뒤 작업 %d개 (2 - 원장 백업 · 계획기)", n)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("붙든 작업을 놓았는데 runServe 가 돌아오지 않았다 - 기다림이 서 있다")
+	case <-time.After(stuck):
+		t.Fatal("붙든 작업을 놓았는데 runServe 가 돌아오지 않았다")
+	}
+	backup, planner, released, returned := ev.index("exit:ledger-backup"), ev.index("exit:planner"), ev.index("lock-released"), ev.index("returned")
+	if backup < 0 || planner < 0 || released < 0 || backup > released || planner > released || released > returned {
+		t.Fatalf("사건 순서가 「작업 둘 종료 → 잠금 놓음 → 반환」이 아니다: %v", ev.ev)
 	}
 }
 
@@ -309,6 +361,114 @@ func TestServeStopsWhenTheServerLockIsLost(t *testing.T) {
 	kept := &fakeHeldLock{lost: make(chan struct{})}
 	if code := serveUnderLock(context.Background(), kept, log, func(context.Context) int { return 0 }); code != 0 {
 		t.Fatalf("잠금을 쥔 채 정상 종료한 서버의 코드 = %d (0)", code)
+	}
+}
+
+// lostLogHandler 는 「서버 잠금을 잃어」 줄에서 release 가 닫힐 때까지 쓰는 쪽을 붙든다. 처음 붙든 때 entered 를 닫고, 그 줄의 수를 센다.
+type lostLogHandler struct {
+	slog.Handler
+	entered, release chan struct{}
+	once             *sync.Once
+	n                *atomic.Int32
+}
+
+func (h lostLogHandler) Handle(ctx context.Context, r slog.Record) error {
+	if strings.Contains(r.Message, "서버 잠금을 잃어") {
+		h.n.Add(1)
+		h.once.Do(func() { close(h.entered) })
+		<-h.release
+	}
+	return h.Handler.Handle(ctx, r)
+}
+func (h lostLogHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	h.Handler = h.Handler.WithAttrs(as)
+	return h
+}
+func (h lostLogHandler) WithGroup(name string) slog.Handler {
+	h.Handler = h.Handler.WithGroup(name)
+	return h
+}
+
+// TestServeUnderLockLogsTheLossOnceBeforeReturning 은 잠금 상실의 기록이 serveUnderLock 이 돌아오기 전에 끝나고(지킴이를 거둔 뒤
+// 이 함수가 쓴다 - 돌아온 뒤 로거에 쓰는 고루틴이 없다), 종료와 잃음이 함께 준비돼도 사유가 정확히 한 번 남으며, 요청 받기의 문맥이
+// api.ErrCutInflight 사유로 끊긴다는 것이다(받은 요청도 유예 없이 끊는다). 순서는 사건으로 정한다: 바깥 ctx 가 먼저 끝나고(지킴이는
+// 종료를 고른다), 그 뒤 run 이 돌아오기 전에 잠금을 잃는다 - 지킴이가 로그를 쓰던 앞 판은 이때 사유를 빠뜨렸다.
+func TestServeUnderLockLogsTheLossOnceBeforeReturning(t *testing.T) {
+	var buf bytes.Buffer // 잠그지 않는다 - 돌아온 뒤 누가 쓰면 -race 가 잡는다
+	h := lostLogHandler{Handler: slog.NewTextHandler(&buf, nil), entered: make(chan struct{}), release: make(chan struct{}),
+		once: &sync.Once{}, n: &atomic.Int32{}}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(h.release) }) }
+	t.Cleanup(release)
+
+	// 잃음이 지킴이에 닿는 갈래: run 이 끊긴 사유를 잰다.
+	lock := &fakeHeldLock{lost: make(chan struct{})}
+	cause := make(chan error, 1)
+	ended := make(chan int, 1)
+	go func() {
+		ended <- serveUnderLock(context.Background(), lock, slog.New(h), func(ctx context.Context) int {
+			<-ctx.Done()
+			cause <- context.Cause(ctx)
+			return 0
+		})
+	}()
+	lock.lose(errors.New("연결이 끊겼다"))
+	const stuck = 30 * time.Second
+	select {
+	case err := <-cause:
+		if !errors.Is(err, api.ErrCutInflight) {
+			t.Fatalf("잠금을 잃은 요청 받기의 문맥 사유 = %v (api.ErrCutInflight 를 싣는다)", err)
+		}
+	case <-time.After(stuck):
+		t.Fatal("잠금을 잃었는데 요청 받기의 문맥이 안 끊겼다 - 끊기 전에 로그에 붙들렸다(취소가 로그보다 먼저여야 한다)")
+	}
+	select {
+	case <-h.entered:
+	case <-time.After(stuck):
+		t.Fatal("잠금 상실이 기록되지 않았다")
+	}
+	select {
+	case code := <-ended:
+		t.Fatalf("잠금 상실 기록이 끝나기 전에 serveUnderLock 이 %d 로 돌아왔다", code)
+	default:
+	}
+	release()
+	var code int
+	select {
+	case code = <-ended:
+	case <-time.After(stuck):
+		t.Fatal("serveUnderLock 이 돌아오지 않았다")
+	}
+	if code != 1 || h.n.Load() != 1 || !strings.Contains(buf.String(), "연결이 끊겼다") {
+		t.Fatalf("잠금을 잃은 서버: 종료 %d (1) · 상실 줄 %d (1) · 로그 %s", code, h.n.Load(), buf.String())
+	}
+
+	// 종료가 먼저 준비되고 그 뒤에 잃는 갈래: 사유가 빠지지 않는다.
+	buf.Reset()
+	h.n.Store(0)
+	lock2 := &fakeHeldLock{lost: make(chan struct{})}
+	parent, cancel := context.WithCancel(context.Background())
+	sawDone := make(chan struct{})
+	lostNow := make(chan struct{})
+	go func() {
+		ended <- serveUnderLock(parent, lock2, slog.New(h), func(ctx context.Context) int {
+			<-ctx.Done()
+			close(sawDone)
+			<-lostNow
+			return 0
+		})
+	}()
+	cancel()
+	<-sawDone
+	lock2.lose(errors.New("종료 중에 잃었다"))
+	close(lostNow)
+	select {
+	case code = <-ended:
+	case <-time.After(stuck):
+		t.Fatal("serveUnderLock 이 돌아오지 않았다")
+	}
+	if code != 1 || h.n.Load() != 1 || !strings.Contains(buf.String(), "종료 중에 잃었다") {
+		t.Fatalf("종료와 함께 잃은 서버: 종료 %d (1) · 상실 줄 %d (1) · 로그 %s", code, h.n.Load(), buf.String())
 	}
 }
 

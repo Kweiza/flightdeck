@@ -10,6 +10,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/gitreader"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/lifetime"
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
@@ -150,8 +151,8 @@ type deriveCache struct {
 	trees   *immutableMemo[model.TreeFacts]
 	renames *immutableMemo[model.Renames]
 
-	// bg 는 뒤에서 도는 읽기의 수다. 시험이 그것이 끝나기를 기다릴 때만 쓴다.
-	bg sync.WaitGroup
+	// bg 는 뒤에서 도는 읽기의 무리다. 서비스의 수명이고(Service.Close 가 끊고 거둔다), 시험이 뒤 읽기의 끝을 맞출 때도 쓴다.
+	bg *lifetime.Group
 
 	// slotWait 는 시험의 끼움 자리다: git 실행 자리가 다 차서 기다리기 **시작할 때** 그 자리의 mode 로 부른다(운영은 nil). 「자리를
 	// 기다렸는가」를 잠 대신 이것으로 잰다.
@@ -160,6 +161,7 @@ type deriveCache struct {
 
 func newDeriveCache() *deriveCache {
 	return &deriveCache{
+		bg:         lifetime.New(context.Background()),
 		screenSem:  make(chan struct{}, deriveParallel),
 		judgeSem:   make(chan struct{}, judgeParallel),
 		sessionSem: make(chan struct{}, sessionParallel),
@@ -265,21 +267,17 @@ func (s *Service) readCardFacts(ctx context.Context, g GitReader, proj model.Pro
 	total := len(bks) + len(wts)
 	ch := make(chan got, total) // 넉넉히, 늦게 끝난 읽기가 아무도 안 받는 채널에 막히지 않게
 	for i, bk := range bks {
-		s.dc.bg.Add(1)
-		go func() {
-			defer s.dc.bg.Done()
+		s.dc.behind(readCtx, "branch-facts", func(readCtx context.Context) {
 			// 변경집합 보관은 읽은 그 자리에서 한다. 화면이 기다림을 넘겨도 뒤에서 끝난 쌍이
 			// change_set 에 들어가야 한다(조립 단계에서 하면 늦게 끝난 쌍은 영영 빠진다).
 			remember := func(f branchFacts) error { return s.rememberChangeSet(readCtx, proj.ID, f.fork, bk.sha, f.paths) }
 			ch <- got{i: i, f: s.dc.branchFactsOf(readCtx, g, mode, proj.Path, proj.DefaultBranch, mainSHA, bk.name, bk.sha, s.now(), remember)}
-		}()
+		})
 	}
 	for i, wt := range wts {
-		s.dc.bg.Add(1)
-		go func() {
-			defer s.dc.bg.Done()
+		s.dc.behind(readCtx, "worktree-state", func(readCtx context.Context) {
 			ch <- got{i: i, wt: true, snap: s.dc.worktreeState(readCtx, g, wt, mode, s.now)}
-		}()
+		})
 	}
 	facts := make(map[branchKey]branchFacts, len(bks))
 	states := make(map[string]wtSnap, len(wts))
@@ -531,17 +529,17 @@ func observe[T snapshot](c *deriveCache, m cells[T], key string, ctx context.Con
 		e := m.at(key, t)
 		if e.have && t.Sub(e.val.observedAt()) <= c.maxAge {
 			v := e.val
-			if t.Sub(v.observedAt()) >= c.refreshAfter && e.inflight == nil {
+			refresh := t.Sub(v.observedAt()) >= c.refreshAfter && e.inflight == nil
+			if refresh {
 				e.inflight = make(chan struct{})
-				c.bg.Add(1)
-				go func() {
-					defer c.bg.Done()
-					// 요청의 ctx 를 안 쓴다. 응답이 나가면 그 ctx 는 끝나고, 그러면 읽기가 매번
-					// 취소돼 보관본이 영영 안 새로워진다. 상한은 git 한 번의 시간 상한(gitreader)이 건다.
-					readInto(c, e, context.Background(), read, true)
-				}()
 			}
 			c.mu.Unlock()
+			if refresh {
+				// 요청의 ctx 를 안 쓴다. 응답이 나가면 그 ctx 는 끝나고, 그러면 읽기가 매번
+				// 취소돼 보관본이 영영 안 새로워진다. 상한은 git 한 번의 시간 상한(gitreader)과 서비스의 수명이 건다.
+				// 잠금(mu) 밖에서 띄운다 - 서비스가 닫혔으면 behind 가 이 자리에서 readInto 를 부르고, 그것이 mu 를 잡는다.
+				c.behind(context.Background(), "screen-refresh", func(ctx context.Context) { readInto(c, e, ctx, read, true) })
+			}
 			return v
 		}
 		if ch := e.inflight; ch != nil {
@@ -568,6 +566,25 @@ func readInto[T snapshot](c *deriveCache, e *cell[T], ctx context.Context, read 
 	e.inflight = nil
 	c.mu.Unlock()
 	return v
+}
+
+// errServiceClosed 는 서비스가 닫힌 뒤 뒤 읽기를 띄우지 않은 문맥의 사유다.
+var errServiceClosed = errors.New("서비스가 닫혀 뒤 읽기를 띄우지 않았다")
+
+// closedCtx 는 이미 끝난 문맥이다(사유 errServiceClosed).
+var closedCtx = func() context.Context {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(errServiceClosed)
+	return ctx
+}()
+
+// behind 는 run 을 서비스 수명 아래 뒤 읽기로 띄운다(ctx 의 값을 싣고, ctx 나 서비스 수명이 끝나면 끝나는 문맥). 서비스가
+// 닫혔으면 띄우지 않고 이미 끝난 문맥으로 **이 자리에서** 부른다 - 읽기는 곧바로 실패하고, 결과를 기다리는 쪽(채널 · inflight)이
+// 매달리지 않는다. 끊긴 문맥의 실패는 보관본에 안 들어간다(cell.store).
+func (c *deriveCache) behind(ctx context.Context, name string, run func(context.Context)) {
+	if !c.bg.Go(ctx, name, run) {
+		run(closedCtx)
+	}
 }
 
 // withSlot 은 mode 의 git 실행 자리를 잡고 fn 을 부른다. 못 잡으면(ctx 끝남) failed 를 낸다.

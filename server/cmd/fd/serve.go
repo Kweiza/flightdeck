@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/blob"
 	"github.com/kweiza/flightdeck/internal/lang"
+	"github.com/kweiza/flightdeck/internal/lifetime"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 	"github.com/kweiza/flightdeck/internal/web"
@@ -372,23 +372,26 @@ type heldLock interface {
 // 재기동이 처음부터 잠금 · 판정을 다시 지난다.
 // ★ runServe 밖으로 뺀 것은 gateLedgerMode 와 같은 까닭이다(시험).
 func serveUnderLock(ctx context.Context, lock heldLock, log *slog.Logger, run func(context.Context) int) int {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	// 잠금 지킴이도 이 함수가 거둔다(serveJobs 와 같은 까닭) - 돌아온 뒤에 로거에 쓰지 않는다.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	// 잠금 지킴이는 끊기만 한다. 로그는 지킴이를 거둔 뒤 이 함수가 한 번 쓴다 - 지킴이가 쓰면 잃음과 종료가 함께 준비된 때 select 가
+	// 종료를 골라 사유가 빠지고, 돌아온 뒤에 지킴이가 로거에 쓸 수 있다.
+	// ★ 끊는 사유가 api.ErrCutInflight 다: 잠금을 잃은 서버는 이미 받은 요청에도 유예를 주지 않는다(다른 서버가 같은 원장을 쥐었을 수
+	// 있다 - api.Serve 가 요청 문맥을 곧바로 끊고 핸들러가 돌아오기를 기다린다).
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
 		select {
 		case <-lock.Lost():
-			log.Error("원장의 서버 잠금을 잃어 요청을 더 받지 않고 내려간다", "error", lock.Err().Error())
-			cancel()
+			cancel(fmt.Errorf("%w: 원장의 서버 잠금을 잃었다", api.ErrCutInflight))
 		case <-ctx.Done():
 		}
 	}()
 	code := run(ctx)
-	cancel()
+	cancel(nil)
 	<-watched
-	if lock.Err() != nil {
+	if err := lock.Err(); err != nil {
+		log.Error("원장의 서버 잠금을 잃어 요청을 더 받지 않고 내려간다", "error", err.Error())
 		return 1
 	}
 	return code
@@ -539,7 +542,10 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	if !ok {
 		return 1
 	}
-	defer lock.Release()
+	defer func() {
+		lock.Release()
+		serveLockReleased()
+	}()
 	// ★ 원장을 연 뒤 · 포트를 열기 전이다. 한 번 accounts 로 좁힌 원장은 FD_AUTH 가 빠진 기동 길로 뜨지 않는다(gateLedgerMode).
 	modeRecord, modeOK := gateLedgerMode(context.Background(), st, ac, log)
 	if !modeOK {
@@ -589,11 +595,15 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// ★ 이 함수가 띄우는 뒤 작업(원장 백업 · 계획기)의 주인이다. 돌아오기 전에 세우고 끝나기를 기다린다(serveJobs) - 아래 defer 는
-	//   att.Close · lock.Release · st.Close 보다 먼저 돈다. 반환 뒤에 작업이 로거 · 원장을 쓰면 닫힌 원장을 만지고, 호출자의 로그
-	//   대상과 겹친다(시험의 -race 가 그것을 잡았다).
-	jobs := newServeJobs(ctx)
-	defer jobs.stop()
+	// ★ 이 함수가 띄우는 뒤 작업(원장 백업 · 계획기)과 서비스의 뒤 읽기의 주인이다. 돌아오기 전에 세우고 끝나기를 기다린다 - 이
+	//   defer 들은 att.Close · lock.Release · st.Close 보다 먼저 돈다(defer 는 거꾸로 돈다: 작업 → 서비스 → 첨부 → 잠금 → 원장).
+	//   반환 뒤에 작업이 원장을 쓰면 닫힌 원장을 만지거나 잠금 없이 쓰고, 호출자의 로그 대상과 겹친다.
+	//   예산을 넘기면 남은 이름을 남기고 계속 기다린다 - 시간이 넘었다고 잠금부터 풀지 않는다(풀면 다음 서버의 작업과 겹친다).
+	defer svc.Close(serveReapBudget)
+	jobs := lifetime.New(ctx)
+	defer jobs.Close(serveReapBudget, func(running []string) {
+		log.Warn("종료 예산을 넘겼다 - 남은 뒤 작업이 끝나기를 기다린다", "budget", serveReapBudget.String(), "running", running)
+	})
 
 	// ★ 리스너를 조립 **뒤에** 연다. 열린 순간부터 backlog 가 쌓이므로 받을 준비가
 	// 끝난 뒤 여는 것이 맞다.
@@ -627,19 +637,19 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	// SIGTERM 이 방금 왔다고 배포 관측이 잘려서는 안 된다.
 	noteBuild(context.Background(), st, log)
 
-	// ★ 판단 원장 주기 백업(설계 §7). serve 가 소유하는 티커다 — selfwatch 와 같은 모양이고,
-	//   이 프로세스가 이미 그 DB 를 쥐고 있어 여는 쪽을 한 벌 더 만들 이유가 없다.
-	//   jobs 에 묶여 있어 종료·자동 갱신 드레인에서 함께 서고, runServe 가 돌아오기 전에 끝난다.
-	jobs.Go(ctx, ledgerJob.Run)
-
 	log.Info("기동", "route", clip(ln.Addr().String(), 120), "db_path", shown,
 		"api_version", service.APIVersion, "auth_mode", string(ac.Mode), "tls", string(ac.TLS.Mode), "token_set", token != "",
 		"ledger_out", clip(ledgerJob.route, 200))
 
 	// ★ 쥔 서버 잠금을 잃으면(Postgres 연결이 끊겼다) 요청을 더 받지 않고 내려간다(serveUnderLock).
-	return serveUnderLock(ctx, lock, log, func(ctx context.Context) int {
-		// 계획기는 잠금의 문맥으로 돈다 - 잠금을 잃거나 내려가면 함께 선다(서버 둘이 한 원장을 계획하지 않는다).
-		jobs.Go(ctx, planner.Run)
+	code := serveUnderLock(ctx, lock, log, func(ctx context.Context) int {
+		// ★ 원장에 쓰는 뒤 작업은 잠금의 문맥으로 돈다 - 잠금을 잃거나 내려가면 함께 선다(서버 둘이 한 원장을 계획하거나 같은
+		//   FD_LEDGER 자리에 백업하지 않는다). 둘 다 jobs 가 거둔다: 사람이 끈 종료 · 잠금 상실 · 리스너 죽음에서는 runServe 가
+		//   돌아오기 전에 끝난다. 자동 갱신은 다르다 - exec 가 스택째 버리므로(위 st.Close defer 의 ★) 도는 회차도 함께 사라진다.
+		// 판단 원장 주기 백업(설계 §7)은 serve 가 소유하는 티커다 — 이 프로세스가 이미 그 DB 를 쥐고 있어 여는 쪽을 한 벌 더 만들
+		// 이유가 없다.
+		goServeJob(jobs, ctx, "ledger-backup", ledgerJob.Run)
+		goServeJob(jobs, ctx, "planner", planner.Run)
 		// 첨부 쓸기도 잠금 아래에서만 돈다(잠김으로 뜬 볼륨을 다시 잡는 것도 이 고루틴이다). 듣기가 끝나면 쓸기를 세우고 끝나기를 기다린다 -
 		// 그 뒤 att.Close 가 진행 중인 올리기의 커밋 · 파일 정리까지 기다린 뒤에야 볼륨 잠금을 푼다(상한을 넘으면 풀지 않고 프로세스 종료에 맡긴다).
 		sweepCtx, stopSweep := context.WithCancel(ctx)
@@ -651,49 +661,29 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 		<-sweepDone
 		return code
 	})
+	// ★ 드레인이 끝났다. 신호의 기본 동작을 되돌린다 - 아래 defer 들이 뒤 작업을 기다리는 동안 두 번째 SIGINT · SIGTERM 은 곧바로
+	//   프로세스를 끝낸다(사람이 다시 끈 것이다). 첫 신호는 여기까지 오는 길(드레인)을 이미 탔다.
+	stop()
+	return code
 }
 
-// serveJobs 는 runServe 가 띄우는 뒤 작업의 무리다. 띄운 쪽(runServe)이 거둔다: stop 은 모든 작업의 문맥을 끊고 끝나기를 기다린다.
-//
-// ★ 왜 기다리는가. 기다리지 않으면 runServe 가 돌아온 뒤에도 작업이 로거에 쓰고 원장을 만진다 - 그때는 원장이 이미 닫혔고(st.Close),
-// 서버 잠금도 놓였다(다음 기동이 같은 원장을 잡은 뒤에 앞 서버의 계획기 · 백업이 돈다). 듣기가 스스로 끝난 갈래(잠금을 잃었다 · 리스너가
-// 죽었다 · 자동 갱신 exec 실패)에서는 바깥 ctx 가 안 끝나 작업이 영영 돈다 - 그래서 작업의 문맥은 바깥 ctx 만이 아니라 stop 으로도 끝난다.
-//
-// ★ 기다림이 유계인 근거: 작업마다 Run 이 ctx 끝남에 돌아온다(ledgerBackupJob.Run · service.Planner.Run). 도중의 회차도 그 ctx 로 git ·
-// 원장 질의를 끊는다. 작업 하나가 패닉하면 프로세스가 통째로 죽는다(recover 를 안 둔다 - 반쯤 선 서버를 살려 둘 까닭이 없다).
-type serveJobs struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+// serveReapBudget 은 runServe 가 돌아오기 전 뒤 작업 · 뒤 읽기를 기다리는 예산이다. 넘기면 남은 이름을 경고하고 **계속 기다린다**
+// (lifetime.Group.Close). 작업은 끊긴 문맥에서 git · 원장 질의가 곧 서므로 보통은 바로 끝난다. 시험이 줄인다.
+var serveReapBudget = 5 * time.Second
+
+// goServeJob 은 runServe 의 뒤 작업 하나를 jobs 아래 띄운다. 끝나면 시험의 관측 자리(serveJobExited)에 이름을 넘긴다.
+func goServeJob(jobs *lifetime.Group, ctx context.Context, name string, run func(context.Context)) {
+	jobs.Go(ctx, name, func(ctx context.Context) {
+		run(ctx)
+		serveJobExited(name)
+	})
 }
 
-func newServeJobs(ctx context.Context) *serveJobs {
-	ctx, cancel := context.WithCancel(ctx)
-	return &serveJobs{ctx: ctx, cancel: cancel}
-}
+// serveJobExited 는 뒤 작업 하나가 끝날 때 그 이름으로 부르는 시험의 관측 자리다(운영은 아무것도 안 한다).
+var serveJobExited = func(string) {}
 
-// Go 는 run 을 띄운다. run 의 문맥은 ctx 가 끝나거나 stop 이 불리면 끝난다(ctx 가 더 좁은 수명 - 서버 잠금 - 이면 그것을 준다).
-func (j *serveJobs) Go(ctx context.Context, run func(context.Context)) {
-	runCtx, cancel := context.WithCancel(ctx)
-	unhook := context.AfterFunc(j.ctx, cancel)
-	j.wg.Add(1)
-	go func() {
-		defer j.wg.Done()
-		defer unhook()
-		defer cancel()
-		run(runCtx)
-		serveJobExited()
-	}()
-}
-
-// stop 은 모든 작업의 문맥을 끊고 끝나기를 기다린다. 두 번 불러도 된다.
-func (j *serveJobs) stop() {
-	j.cancel()
-	j.wg.Wait()
-}
-
-// serveJobExited 는 뒤 작업 하나가 끝날 때 부르는 시험의 관측 자리다(운영은 아무것도 안 한다).
-var serveJobExited = func() {}
+// serveLockReleased 는 runServe 가 서버 잠금을 놓은 직후 부르는 시험의 관측 자리다(운영은 아무것도 안 한다).
+var serveLockReleased = func() {}
 
 // attachDir 는 첨부 바이트 자리다(FD_ATTACH_DIR). 비면 첨부가 꺼진 서버다 - 컨테이너 밖에는 기본 자리가 없다(compose.yaml 만 정한다:
 // 같은 맥의 손 기동이 운영 자리 ~/.flightdeck/attachments 에 다른 원장의 표지를 먼저 적지 않게).

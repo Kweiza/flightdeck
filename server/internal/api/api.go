@@ -671,6 +671,10 @@ func Listen(ctx context.Context, addr string, log *slog.Logger) (net.Listener, e
 	return ln, nil
 }
 
+// ErrCutInflight 는 Serve 의 ctx 를 끊는 사유(context.WithCancelCause)로 주면 정상 드레인(유예를 주고 마무리) 대신 진행 중인
+// 요청의 문맥을 곧바로 끊고 핸들러가 돌아오기를 기다린다는 표지다. 사유는 이것을 감싸도 된다(errors.Is).
+var ErrCutInflight = errors.New("진행 중인 요청을 유예 없이 끊는다")
+
 // Serve 는 핸들러를 **이미 열린 리스너**에 붙이고 ctx 가 끝날 때까지 돌린다.
 //
 // ★ 리스너 소유권을 가져간다 — srv.Serve 가 반환할 때 net/http 가 ln 을 닫으므로
@@ -693,10 +697,9 @@ func Serve(ctx context.Context, ln net.Listener, h Handler, log *slog.Logger) er
 	// 대상이 없었다. 즉 Shutdown 을 부르면서 그것이 할 일을 먼저 없앤 배선이었다.
 	//
 	// ★ 인플라이트를 **유예를 주고** 끊는 자리는 아래 2단 하나이고 그때는 ERROR 로 말한다.
-	// 다만 `defer cutInflight()` 는 모든 반환 경로에 걸려 있어서, 리스너가 스스로 죽는 갈래
-	// (`case err := <-done`)에서는 유예 없이 끊긴다 — 그 갈래는 이 함수가 곧 반환하고
-	// 살릴 리스너가 없다. 조용하지는 않다("서버가 멈췄다"가 원인을 낸다). 그 갈래를 유예로
-	// 감싸지 않는 이유는 기다릴 이유가 없어서이지, 절단이 안 일어나서가 아니다.
+	// 유예 없이 끊는 갈래는 둘이다: 리스너가 스스로 죽었을 때(살릴 리스너가 없다 - "서버가 멈췄다"가
+	// 원인을 낸다)와 호출자가 ErrCutInflight 로 끊었을 때다. 둘 다 끊은 뒤 핸들러가 돌아오기를
+	// 기다린다(joinInflight) - 돌아온 뒤에야 호출자가 원장을 닫는다.
 	baseCtx, cutInflight := context.WithCancel(context.WithoutCancel(ctx))
 	defer cutInflight()
 
@@ -725,18 +728,43 @@ func Serve(ctx context.Context, ln net.Listener, h Handler, log *slog.Logger) er
 		done <- err
 	}()
 
+	// joinInflight 는 인플라이트를 끊은 뒤 핸들러가 돌아오기를 유예까지 기다린다. srv.Serve 가 이미 돌아왔어도 Shutdown 은 남은
+	// 연결이 유휴가 될 때(= 핸들러 반환)까지 기다린다 - net/http 가 핸들러를 join 하는 유일한 수단이다. 끊긴 요청 문맥을 안 보는
+	// 핸들러는 유예를 넘기고, 그때는 강제로 닫되 join 하지 못한다(아래 2단과 같은 한계).
+	joinInflight := func(why string) {
+		cutInflight()
+		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ShutdownGrace)
+		defer cancel()
+		if err := srv.Shutdown(shutCtx); err != nil {
+			log.ErrorContext(ctx, "끊은 인플라이트가 유예 안에 안 돌아왔다 — 강제로 닫는다", "why", why,
+				"grace", ShutdownGrace.String(), "error", err.Error())
+			_ = srv.Close()
+		}
+	}
+
 	select {
 	case err := <-done:
-		// 리스너가 스스로 죽었다(포트 회수·fd 고갈). 매달린 스트림을 남길 이유가 없다 —
-		// 여기서 기다리지는 않는다(기다릴 리스너가 이미 없다). 이 통지가 없으면 호출자가
-		// 곧바로 store 를 닫는데 SSE 핸들러는 아직 살아서 닫힌 DB 를 만난다.
+		// 리스너가 스스로 죽었다(포트 회수·fd 고갈). 매달린 스트림을 남길 이유가 없다 - 알리고(Drain) 인플라이트를 끊은 뒤 핸들러가
+		// 돌아오기를 기다린다(joinInflight). 기다리지 않으면 호출자가 곧바로 원장을 닫고 서버 잠금을 놓는데 핸들러는 아직 살아서
+		// 닫힌 DB 를 만나거나 잠금 없이 쓴다.
 		h.Drain()
 		if err != nil {
 			log.ErrorContext(ctx, "서버가 멈췄다", "error", err.Error())
 		}
+		joinInflight("listener")
 		return err
 	case <-ctx.Done():
 		t0 := time.Now()
+		if cause := context.Cause(ctx); errors.Is(cause, ErrCutInflight) {
+			// ★ 유예를 주지 않는다. 호출자가 「지금 받은 요청도 더 쓰면 안 된다」고 했다(서버 잠금을 잃었다 - 다른 서버가 같은 원장을
+			// 쥐었을 수 있다). 정상 드레인처럼 10초를 주면 그동안 잠금 없이 원장에 쓴다. 끊고, 핸들러가 돌아오기를 기다린다.
+			h.Drain()
+			log.WarnContext(ctx, "인플라이트를 유예 없이 끊는다", "reason", cause.Error())
+			joinInflight("cut")
+			<-done
+			log.InfoContext(ctx, "서버 종료", "drain_ms", time.Since(t0).Milliseconds())
+			return nil
+		}
 
 		// 1단 — 수명이 정해지지 않은 응답에 종료를 알린다.
 		//

@@ -74,11 +74,9 @@ func (s *Service) driftTail(ctx context.Context, begin time.Time, site driftSite
 	// defs 는 정의가 있음을 알았다는 표지다(스냅숏이 정의를 읽은 순간) - 그 전에 끊기면 침묵한다.
 	var defs atomic.Bool
 	done := make(chan *BranchDrift, 1)
-	s.dc.bg.Add(1)
-	go func() {
-		defer s.dc.bg.Done()
+	s.dc.behind(tctx, "branch-drift", func(tctx context.Context) {
 		done <- s.branchDrift(tctx, site, project, sessionID, &defs)
-	}()
+	})
 	select {
 	case d := <-done:
 		return d
