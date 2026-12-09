@@ -84,7 +84,7 @@ func TestAttachTailShowsPathsOnlyLocally(t *testing.T) {
 	local, remote := r.Tail(true), r.Tail(false)
 	// 일시 실패만 「다시:」 - 원래 대상 · 프로젝트 · 종류를 싣는다(P14 · minor). 정책 거절은 「고칠 길」이고 다시 명령이 없다.
 	if !strings.Contains(local, "다시: fd attach '/secret/dir/b c.png' --kind 그림 --item it-1 --project pj") || !strings.Contains(local, "참조 거절 1") ||
-		strings.Contains(local, "fd attach /secret/dir/d.txt") || !strings.Contains(local, "고칠 길:") || !strings.Contains(local, "a.png: 새로 올림") {
+		strings.Contains(local, "fd attach /secret/dir/d.txt") || !strings.Contains(local, "고칠 길("+attach.ReasonOutside+"): ") || !strings.Contains(local, "a.png: 새로 올림") {
 		t.Fatalf("이 기기 꼬리:\n%s", local)
 	}
 	if strings.Contains(remote, "/secret") || !strings.Contains(remote, "b c.png: 못 올림 - "+attach.ReasonUnreachable) {
@@ -222,15 +222,53 @@ func TestBodyWireTypesAreAttachBodied(t *testing.T) {
 	}
 }
 
-// TestRefusalReasonsHaveNoRetry 는 거절 규칙의 사유(이름 · 내용 머리 · 숨김)가 「다시:」 명령을 안 내는지 잰다 - 다시 해도 같은 답이다.
-func TestRefusalReasonsHaveNoRetry(t *testing.T) {
-	for _, r := range []string{attach.ReasonSecret, attach.ReasonSecretContent, attach.ReasonHidden, attach.ReasonExtension} {
-		if retryable(r) {
-			t.Errorf("%q 가 다시 할 실패로 읽힌다", r)
+// TestTailFollowsAttachNextTable 은 꼬리가 사유마다 attach.NextOf 한 표를 그대로 따르는지 표 전부(숫자 꼴 포함)를 돌며 잰다: 다시 할
+// 사유만 「다시:」 명령(이 기기) · 「다시 올리기」(MCP · 훅)를 내고, 고칠 길 · 다시 하기 전 글은 그 표의 글이다 - cmd/fd 에 따로 사유 집합이 없다.
+func TestTailFollowsAttachNextTable(t *testing.T) {
+	rs := append(attach.Reasons(), "서버 오류 503", "서버 오류 413", "상한 초과(그림 20 MiB)")
+	if len(rs) < 35 {
+		t.Fatalf("사유 표가 %d 개뿐이다 - 표를 잃었다", len(rs))
+	}
+	for _, reason := range rs {
+		n, ok := attach.NextOf(reason)
+		if !ok {
+			t.Fatalf("%q 가 표에 없다", reason)
+		}
+		r := &AttachReport{Target: "it-1", Entries: []attach.Entry{
+			{Kind: "파일", Name: "n.txt", Local: "/s/n.txt", Outcome: attach.Failed, Reason: reason}}}
+		local, remote := r.Tail(true), r.Tail(false)
+		if got := strings.Contains(local, "다시: fd attach /s/n.txt"); got != n.Retry {
+			t.Errorf("%q: 「다시:」 명령 %v, 표는 Retry=%v\n%s", reason, got, n.Retry, local)
+		}
+		if got := strings.Contains(remote, "다시 올리기: fd attach <경로>"); got != n.Retry {
+			t.Errorf("%q: MCP 꼬리 「다시 올리기」 %v, 표는 Retry=%v\n%s", reason, got, n.Retry, remote)
+		}
+		label := "고칠 길("
+		if n.Retry {
+			label = "다시 하기 전("
+		}
+		want := label + reason + "): " + n.Fix
+		for _, l := range []string{local, remote} {
+			if got := strings.Contains(l, want); got != (n.Fix != "") {
+				t.Errorf("%q: 「%s」 줄 %v, 표의 글 %q\n%s", reason, label, got, n.Fix, l)
+			}
+		}
+		if !n.Retry && n.Fix == "" {
+			t.Errorf("%q: 다시 하지 않는 사유인데 고칠 길이 없다", reason)
 		}
 	}
-	if !retryable(attach.ReasonUnreachable) {
-		t.Fatal("받침: 닿지 않음은 다시 할 실패다")
+}
+
+// TestTailGroupsSameFix 는 같은 고칠 길을 가진 사유들이 한 줄로 모이고, 다른 글은 따로 서는지 잰다.
+func TestTailGroupsSameFix(t *testing.T) {
+	r := &AttachReport{Entries: []attach.Entry{
+		{Kind: "파일", Name: "a", Local: "/s/a", Outcome: attach.Failed, Reason: attach.ReasonSymlink},
+		{Kind: "파일", Name: "b", Local: "/s/b", Outcome: attach.Failed, Reason: attach.ReasonHardLink},
+		{Kind: "파일", Name: "c", Local: "/s/c", Outcome: attach.Failed, Reason: attach.ReasonSymlink},
+		{Kind: "파일", Name: "d", Local: "/s/d", Outcome: attach.Failed, Reason: attach.ReasonMissing}}}
+	l := r.Tail(true)
+	if strings.Count(l, "고칠 길(") != 2 || !strings.Contains(l, "고칠 길("+attach.ReasonSymlink+" · "+attach.ReasonHardLink+"): ") {
+		t.Fatalf("고칠 길 묶음:\n%s", l)
 	}
 }
 
@@ -241,12 +279,12 @@ func TestSecretContentTailHasItsOwnLine(t *testing.T) {
 		{Kind: "파일", Name: "notes.txt", Local: "/s/notes.txt", Outcome: attach.Failed, Reason: attach.ReasonSecretContent}}}
 	for _, local := range []bool{true, false} {
 		l := r.Tail(local)
-		if !strings.Contains(l, "어디로 옮겨도 못 올린다") || strings.Contains(l, "고칠 길") || strings.Contains(l, "다시") {
+		if !strings.Contains(l, "어디로 옮겨도 못 올린다") || strings.Contains(l, "옮긴 뒤") || strings.Contains(l, "다시") {
 			t.Fatalf("비밀 꼴 내용 꼬리(local=%v):\n%s", local, l)
 		}
 	}
 	r.Entries[0].Reason = attach.ReasonSecret
-	if l := r.Tail(true); !strings.Contains(l, "고칠 길") || strings.Contains(l, "어디로 옮겨도") {
+	if l := r.Tail(true); !strings.Contains(l, "옮긴 뒤") || strings.Contains(l, "어디로 옮겨도") {
 		t.Fatalf("비밀 꼴 이름 꼬리:\n%s", l)
 	}
 }

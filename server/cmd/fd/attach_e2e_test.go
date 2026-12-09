@@ -231,7 +231,7 @@ func TestAttachE2ECLI(t *testing.T) {
 		t.Fatalf("add 실패 %d:\n%s", code, o)
 	}
 	mustContain(t, "꼬리", o, "첨부: 새로 올림 2 · 이미 있음 0 · 못 올림 1")
-	mustContain(t, "고칠 길 안내", o, "고칠 길: 허용 폴더 밖이면")
+	mustContain(t, "고칠 길 안내", o, "고칠 길("+attach.ReasonOutside+"): 그 폴더를 fd attach --allow")
 	it := r.h.item("att-1")
 	assertBoardV4(t, it.Body)
 	if !strings.Contains(it.Body, "그림: att:sha256:"+shaOf(img)+" a.png") || !strings.Contains(it.Body, "(못 올림: hosts, ") {

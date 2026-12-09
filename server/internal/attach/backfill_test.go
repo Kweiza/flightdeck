@@ -36,19 +36,3 @@ func TestBackfillTouchesOnlyUploadedPathLines(t *testing.T) {
 		t.Fatalf("전제: Body 가 느슨한 받은 줄을 그대로 뒀다: %s", b)
 	}
 }
-
-// Retryable 은 전송 · 서버 · 일시 사유만 참이다(backfill 의 비영 종료 갈래) - 허용 밖 · 파일 없음 · 거절 규칙 · 상한은 예상한 건너뜀이다.
-func TestRetryableReasons(t *testing.T) {
-	for _, r := range []string{ReasonAuth, ReasonQuota, ReasonUnreachable, ReasonOldServer, ReasonServerOff, ReasonBusy, ReasonTimeout,
-		ReasonRateLimited, ReasonAccountOnly, ReasonRefused, ReasonChanged, ReasonNoCopy, ReasonCopyBudget, "서버 오류 500"} {
-		if !KnownReason(r) || !Retryable(r) {
-			t.Errorf("%q 는 다시 할 사유다", r)
-		}
-	}
-	for _, r := range []string{ReasonOutside, ReasonMissing, ReasonHidden, ReasonSecret, ReasonSecretContent, ReasonExtension, ReasonSymlink, ReasonEmpty,
-		ReasonUnreadable, ReasonOS, "상한 초과(그림 20 MiB)"} {
-		if !KnownReason(r) || Retryable(r) {
-			t.Errorf("%q 는 예상한 건너뜀이다", r)
-		}
-	}
-}

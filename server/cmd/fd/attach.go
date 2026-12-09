@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -699,8 +700,8 @@ func refusedOf(v string) int {
 // 원경로로 다시 올리는 명령을 싣고, 아니면(MCP 결과 · 훅 결과 · 로그) 밑이름 · 사유만 싣는다. 바꾼 줄이 없으면 빈 글이다.
 //
 // ★ 참조 결과는 **이번 응답 머리**(Fd-Attachment-Refs)가 있으면 그것이 먼저다 - 짝을 다시 썼어도 이번 POST 가 처음 닿은 것일 수 있다.
-// ★ 「다시:」는 다시 하면 될 수 있는 사유(일시 실패)에만 낸다. 정책 거절은 고칠 길을, 판단(note · finish)은 amend 로 못 고치므로 「새
-// note 로 참조 줄」을 낸다(minor).
+// ★ 다시 할지 · 고칠 길은 attach.NextOf 한 표를 읽는다(backfill 종료 코드와 같은 판정): 「다시:」는 Retry 인 사유에만, 그 밖은 고칠 길을,
+// 판단(note · finish)은 amend 로 못 고치므로 「새 note 로 참조 줄」을 낸다(minor).
 func (r *AttachReport) Tail(local bool) string {
 	if r == nil || len(r.Entries) == 0 {
 		return ""
@@ -733,7 +734,8 @@ func (r *AttachReport) Tail(local bool) string {
 		head += " (같은 요청의 첫 결과를 그대로 보냈다 - 다시 올리지 않았다)"
 	}
 	lines := []string{head}
-	retry, fix, secretBody := false, false, false
+	retry := false
+	var fixes nextLines // 사유마다의 고칠 길 · 다시 하기 전 할 일(attach.NextOf 한 표 - 같은 글은 한 줄로 모은다)
 	for _, e := range r.Entries {
 		switch e.Outcome {
 		case attach.Uploaded, attach.Present:
@@ -741,15 +743,9 @@ func (r *AttachReport) Tail(local bool) string {
 			continue
 		}
 		lines = append(lines, "  "+e.Name+": 못 올림 - "+e.Reason)
-		if e.Local == "" {
-			continue
-		}
-		if e.Reason == attach.ReasonSecretContent {
-			secretBody = true // 옮겨도 같은 내용이라 「옮겨 올려라」가 길이 아니다
-			continue
-		}
-		if !retryable(e.Reason) {
-			fix = true
+		n, _ := attach.NextOf(e.Reason)
+		fixes.add(n, e.Reason)
+		if !n.Retry || e.Local == "" {
 			continue
 		}
 		retry = true
@@ -763,13 +759,7 @@ func (r *AttachReport) Tail(local bool) string {
 	if retry && r.Judgment {
 		lines = append(lines, "  (판단은 고쳐 쓸 수 없다 - 다시 올린 뒤 나온 참조 줄을 새 note 로 남겨라)")
 	}
-	if fix {
-		lines = append(lines, "  고칠 길: 허용 폴더 밖이면 그 폴더를 fd attach --allow <폴더> 로 허가하고, 숨김 · 비밀 꼴 이름 · 확장자 · 링크 · "+
-			"다른 세션 파일이면 이 세션 스크래치나 허가한 폴더에 일반 파일로 옮긴 뒤 fd attach 로 올려라")
-	}
-	if secretBody {
-		lines = append(lines, "  비밀 꼴 내용: 파일 앞부분이 개인 키 · 비밀 값 꼴이라 어디로 옮겨도 못 올린다 - 그 값을 뺀 사본만 올려라")
-	}
+	lines = append(lines, fixes.lines()...)
 	if failed > 0 && r.ScopeWhy != "" {
 		lines = append(lines, "  (세션 스크래치 허용 없음: "+clip(r.ScopeWhy, 160)+")")
 	}
@@ -788,17 +778,39 @@ func (r *AttachReport) retryCmd(kind, path string) string {
 	return cmd
 }
 
-// policyReasons 는 다시 해도 같은 답인 거절이다(고칠 길을 낸다 - 「다시:」가 아니다).
-var policyReasons = map[string]bool{
-	attach.ReasonNotAbsolute: true, attach.ReasonOutside: true, attach.ReasonRepo: true, attach.ReasonNoSession: true,
-	attach.ReasonOtherSession: true, attach.ReasonScratchUnproven: true, attach.ReasonSymlink: true, attach.ReasonNotRegular: true,
-	attach.ReasonHardLink: true, attach.ReasonHidden: true, attach.ReasonSecret: true, attach.ReasonSecretContent: true,
-	attach.ReasonExtension: true, attach.ReasonIgnored: true, attach.ReasonEmpty: true, attach.ReasonOS: true, attach.ReasonOldServer: true,
+// nextLines 는 꼬리의 고칠 길 줄들이다: 같은 (다시 할지, 글) 이면 사유를 모아 한 줄 - 처음 나온 차례대로.
+type nextLines struct {
+	keys    []attach.Next
+	reasons map[attach.Next][]string
 }
 
-// retryable 은 그 사유가 다시 하면 될 수 있는 실패인가다. 순수 함수다.
-func retryable(reason string) bool {
-	return !policyReasons[reason] && !strings.HasPrefix(reason, "상한 초과")
+func (f *nextLines) add(n attach.Next, reason string) {
+	if n.Fix == "" {
+		return
+	}
+	if f.reasons == nil {
+		f.reasons = map[attach.Next][]string{}
+	}
+	rs, seen := f.reasons[n]
+	if !seen {
+		f.keys = append(f.keys, n)
+	}
+	if !slices.Contains(rs, reason) {
+		f.reasons[n] = append(rs, reason)
+	}
+}
+
+// lines 는 「고칠 길(사유 · …): 글」(다시 해도 같은 답) · 「다시 하기 전(사유 · …): 글」(다시 할 실패의 앞일)이다.
+func (f *nextLines) lines() []string {
+	var out []string
+	for _, n := range f.keys {
+		label := "고칠 길"
+		if n.Retry {
+			label = "다시 하기 전"
+		}
+		out = append(out, "  "+label+"("+strings.Join(f.reasons[n], " · ")+"): "+n.Fix)
+	}
+	return out
 }
 
 // attachTailOf 는 결과들의 꼬리를 잇는다.

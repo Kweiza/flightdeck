@@ -142,34 +142,14 @@ func Normalize(v string) (string, bool) {
 	return FailPrefix + " " + BaseName(strings.TrimSpace(name)) + ", " + reason + ")", true
 }
 
-// reasonSet 은 고정 사유 표다(본문에 실리는 사유는 이것과 아래 두 꼴뿐이다).
-var reasonSet = func() map[string]bool {
-	m := map[string]bool{}
-	for _, r := range []string{ReasonNotAbsolute, ReasonOutside, ReasonRepo, ReasonNoSession, ReasonOtherSession, ReasonScratchUnproven,
-		ReasonSymlink, ReasonNotRegular, ReasonHardLink, ReasonMissing, ReasonUnreadable, ReasonNoRealPath, ReasonHidden, ReasonSecret,
-		ReasonSecretContent, ReasonExtension, ReasonIgnored, ReasonIgnoreUnsure, ReasonEmpty, ReasonChanged, ReasonTimeout, ReasonOS, ReasonOverCount, ReasonNoCopy,
-		ReasonOldServer, ReasonUnreachable, ReasonAuth, ReasonAccountOnly, ReasonQuota, ReasonServerOff, ReasonBusy, ReasonRefused,
-		ReasonRateLimited, ReasonCopyBudget, ReasonHandWritten} {
-		m[r] = true
-	}
-	return m
-}()
-
 // dynReasonRE 는 숫자가 붙는 사유 꼴이다(상한 초과 · 서버 오류).
 var dynReasonRE = regexp.MustCompile(`^(?:상한 초과\((?:그림|영상|파일|가장 큰 종류) [0-9]+ (?:MiB|바이트)\)|서버 오류 [0-9]{3})$`)
 
-// KnownReason 은 r 이 고정 사유 표의 글인가다. 순수 함수다.
-func KnownReason(r string) bool { return reasonSet[r] || dynReasonRE.MatchString(r) }
-
-// retryReasons 는 다시 하면 될 수 있는 사유다: 전송 · 서버(인증 · 용량 · 닿지 않음 · 서버 오류)와 그 쓰기의 일시 사정(시간 · 사본 · 올리는
-// 사이 바뀜). 나머지(허용 밖 · 파일 없음 · 거절 규칙 · 상한 · 이 OS)는 그 파일 · 이 기기의 성질이라 다시 해도 같다.
-var retryReasons = map[string]bool{ReasonChanged: true, ReasonTimeout: true, ReasonNoCopy: true, ReasonCopyBudget: true, ReasonOldServer: true,
-	ReasonUnreachable: true, ReasonAuth: true, ReasonAccountOnly: true, ReasonQuota: true, ReasonServerOff: true, ReasonBusy: true,
-	ReasonRefused: true, ReasonRateLimited: true}
-
-// Retryable 은 못 올린 사유 r 이 전송 · 서버 · 일시 쪽(다시 하면 될 수 있다)인가다. 순수 함수다. fd attach --backfill 이 이것으로 예상한 건너뜀과
-// 전송 실패(비영 종료)를 가른다.
-func Retryable(r string) bool { return retryReasons[r] || strings.HasPrefix(r, "서버 오류 ") }
+// KnownReason 은 r 이 고정 사유 표(nextOf)의 글이거나 숫자가 붙는 꼴인가다. 순수 함수다.
+func KnownReason(r string) bool {
+	_, ok := nextOf[r]
+	return ok || dynReasonRE.MatchString(r)
+}
 
 func isRef(v string) bool { _, _, ok := board.AttachmentValue(v); return ok }
 
