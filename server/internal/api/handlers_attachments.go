@@ -69,7 +69,7 @@ func (s *server) withCapabilityMarks(next http.Handler) http.Handler {
 		if AttachmentSurface(r.URL.EscapedPath()) {
 			w.Header().Set(HeaderAttachments, "1")
 		}
-		if r.URL.EscapedPath() == model.ObservationsPath {
+		if r.URL.EscapedPath() == model.ObservationsPath || s.ownBody(r).Pattern == obsPattern {
 			w.Header().Set(model.HeaderObservations, "1")
 		}
 		next.ServeHTTP(w, r)
@@ -80,7 +80,7 @@ func (s *server) withCapabilityMarks(next http.Handler) http.Handler {
 // 결과는 모이지 않는다(store 가 커밋 뒤에만 옮긴다).
 func (s *server) withAttachmentRefs(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isWrite(r.Method) || JudgeOwnBodyWrite(r.Method, r.URL.EscapedPath()) {
+		if !isWrite(r.Method) || s.ownBody(r).Own {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -189,19 +189,19 @@ func (s *server) handlePutAttachment(w http.ResponseWriter, r *http.Request) {
 	sha := r.PathValue("sha")
 	rc := http.NewResponseController(w)
 	if e := service.JudgeUploadStart(principal(r), sha, r.ContentLength, att.Limits()); e != nil {
-		endUnread(w, rc, nil)
+		endUnread(w, rc, false)
 		s.attachFail(w, r, e)
 		return
 	}
 	if ce := strings.TrimSpace(r.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
-		endUnread(w, rc, nil)
+		endUnread(w, rc, false)
 		s.attachFail(w, r, &service.AttachmentError{Status: http.StatusUnsupportedMediaType, Code: service.CodeEncoding,
 			Message: "첨부 본문은 원시 바이트다 - Content-Encoding 없이 보내라"})
 		return
 	}
 	if err := rc.SetReadDeadline(time.Now().Add(uploadIdle)); err != nil {
 		// 기한을 못 거는 연결로는 본문을 읽지 않는다(멈춘 송신이 자리를 영영 쥔다) - 닫힌 쪽이다.
-		endUnread(w, rc, nil)
+		endUnread(w, rc, false)
 		s.fail(w, r, fmt.Errorf("올리기 본문 읽기 기한을 못 걸었다: %w", err))
 		return
 	}
@@ -217,7 +217,7 @@ func (s *server) handlePutAttachment(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	res, err := att.Upload(r.Context(), sha, r.ContentLength, body)
-	endUnread(w, rc, body)
+	endUnread(w, rc, body.finished())
 	if err != nil {
 		if body.drained.Load() {
 			s.attachFail(w, r, &service.AttachmentError{Status: http.StatusServiceUnavailable, Code: service.CodeDraining, RetryAfter: 2,
@@ -236,10 +236,10 @@ func (s *server) handlePutAttachment(w http.ResponseWriter, r *http.Request) {
 
 // endUnread 는 본문을 끝까지(EOF) 안 읽고 답하는 올리기의 연결을 닫는 쪽으로 둔다: 읽기 기한을 지금으로 두고 Connection: close 를 단다.
 // HTTP/1.1 서버는 처리기 뒤 응답 머리 앞에서 남은 본문(256 KiB 아래)을 버리려 읽는데, 그대로 두면 멈춘 · 느린 송신이 답을 무진척 기한(또는
-// 기한을 걸기 전 거절이면 끝없이)만큼 늦춘다. 머리 판정 거절(422 · 413)도 머리 뒤 본문을 안 읽으므로 여기를 지난다. body 가 nil 이면 본문을
-// 한 바이트도 안 읽었다. 깨끗이 끝난 본문(EOF)은 연결을 그대로 쓴다.
-func endUnread(w http.ResponseWriter, rc *http.ResponseController, body *uploadBody) {
-	if body != nil && errors.Is(body.done, io.EOF) {
+// 기한을 걸기 전 거절이면 끝없이)만큼 늦춘다. 머리 판정 거절(422 · 413)도 머리 뒤 본문을 안 읽으므로 여기를 지난다. readToEOF 는 본문을
+// 끝까지(EOF) 읽었는가다 - 그러면 연결을 그대로 쓴다. 관측 올리기의 본문 전 · 읽기 실패 거절도 이것을 지난다(obsRefuse).
+func endUnread(w http.ResponseWriter, rc *http.ResponseController, readToEOF bool) {
+	if readToEOF {
 		return
 	}
 	w.Header().Set("Connection", "close")
@@ -258,6 +258,9 @@ type uploadBody struct {
 	done    error // 본문을 끝낸 EOF · 오류(그 뒤로는 읽지 않고 같은 것을 낸다)
 	drained atomic.Bool
 }
+
+// finished 는 본문을 끝까지(EOF) 읽었는가다(endUnread 의 판정).
+func (b *uploadBody) finished() bool { return errors.Is(b.done, io.EOF) }
 
 func (b *uploadBody) Read(p []byte) (int, error) {
 	if b.drained.Load() {

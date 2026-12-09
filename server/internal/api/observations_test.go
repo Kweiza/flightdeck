@@ -77,9 +77,16 @@ func (e *env) putObsRaw(body io.Reader, opts ...reqOpt) *httptest.ResponseRecord
 		o(r)
 	}
 	w := httptest.NewRecorder()
-	e.h.ServeHTTP(w, r)
+	e.h.ServeHTTP(deadlineRecorder{w}, r)
 	return w
 }
+
+// deadlineRecorder 는 연결 기한을 받는 기록기다 - 관측 처리기는 읽기 기한을 못 거는 연결의 본문을 안 읽는다(실제 연결은
+// TestObservationConnectionIsReleased 가 잰다).
+type deadlineRecorder struct{ *httptest.ResponseRecorder }
+
+func (deadlineRecorder) SetReadDeadline(time.Time) error  { return nil }
+func (deadlineRecorder) SetWriteDeadline(time.Time) error { return nil }
 
 func jsonOf(t *testing.T, v any) string {
 	t.Helper()

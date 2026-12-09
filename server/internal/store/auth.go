@@ -220,8 +220,18 @@ func (s *Store) RecoverAdmin(ctx context.Context, login string, now time.Time) (
 	err := s.Tx(ctx, func(t *Tx) error {
 		var id, role string
 		var disabled sql.NullString
-		err := t.tx.QueryRowContext(t.ctx, `SELECT id, role, disabled_at FROM account WHERE login = ?`, login).
-			Scan(&id, &role, &disabled)
+		err := t.tx.QueryRowContext(t.ctx, `SELECT id FROM account WHERE login = ?`, login).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return notFound(NFAccount, "", login)
+		}
+		if err != nil {
+			return fmt.Errorf("계정 조회 실패(login=%q): %w", clip(login, 64), err)
+		}
+		// 다시 켜기는 자격 변경이다 - 행을 잡은 뒤 판정할 값(역할 · 꺼짐)을 읽는다(lockCredRow).
+		if err := lockCredRow(t, credAccount, id); err != nil {
+			return err
+		}
+		err = t.tx.QueryRowContext(t.ctx, `SELECT role, disabled_at FROM account WHERE id = ?`, id).Scan(&role, &disabled)
 		if errors.Is(err, sql.ErrNoRows) {
 			return notFound(NFAccount, "", login)
 		}
@@ -386,6 +396,9 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Pri
 		if err != nil {
 			return err
 		}
+		if err := lockCredRow(t, credMachine, machineID); err != nil {
+			return err
+		}
 		var account, token, revoked sql.NullString
 		err = t.tx.QueryRowContext(t.ctx, `SELECT account_id, token_hash, revoked_at FROM machine WHERE id = ?`, machineID).
 			Scan(&account, &token, &revoked)
@@ -439,6 +452,9 @@ func (s *Store) SetAccountDisabled(ctx context.Context, accountID string, disabl
 		now := atStamp(clock())
 		who, err := t.RequireActor(by, now)
 		if err != nil {
+			return err
+		}
+		if err := lockCredRow(t, credAccount, accountID); err != nil {
 			return err
 		}
 		var role string

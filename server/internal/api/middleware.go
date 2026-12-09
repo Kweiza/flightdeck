@@ -380,8 +380,16 @@ func (s *server) withIdempotency(next http.Handler) http.Handler {
 		// ★ 본문을 처리기가 스스로 읽는 쓰기(JudgeOwnBodyWrite - 첨부 올리기 · 관측 올리기)는 본문을 여기서 안 읽는다. 첨부는 내용
 		//   주소라 같은 sha 를 두 번 올려도 같은 결과이고, 관측은 seq · 본문 지문이 재전송을 접는다(키가 필요 없다). 그 밖의 모든 쓰기는
 		//   아래 1 MiB 상한 그대로다.
-		if JudgeOwnBodyWrite(r.Method, r.URL.EscapedPath()) {
+		//   라우트는 mux 가 고른 패턴으로 가르고(s.ownBody), 그 라우트의 비정규 철자(`%73` 등)는 본문을 한 바이트도 안 읽고 여기서
+		//   거절한다 - 멱등 기록 0 · 쓰기 0.
+		switch ob := s.ownBody(r); {
+		case ob.Exempt():
 			next.ServeHTTP(w, r)
+			return
+		case ob.Refuse():
+			endUnread(w, http.NewResponseController(w), false)
+			s.writeError(w, r, badRequest("path_not_canonical", "이 경로는 정규 철자로만 받는다(이스케이프 · 빈 마디 없이)",
+				"경로를 이스케이프하지 말고 보낸다: "+model.ObservationsPath+" · /api/v1/attachments/<sha256>."))
 			return
 		}
 		raw := strings.TrimSpace(r.Header.Get("Idempotency-Key"))

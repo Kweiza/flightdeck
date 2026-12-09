@@ -123,3 +123,26 @@ func ActorPayload(p auth.Principal, claimed string, payload map[string]any) map[
 	}
 	return payload
 }
+
+// credRow 는 자격 행의 표다 - 계정(켜짐 · 꺼짐)과 기기(토큰 · 철회).
+type credRow string
+
+const (
+	credAccount credRow = "account"
+	credMachine credRow = "machine"
+)
+
+// lockCredRow 는 자격을 바꾸는 업무 쓰기(토큰 교체 · 철회 · 계정 끄기/켜기)가 그 행을 바꾸기 **전에**, 판정할 값을 읽기 전에 부르는 한
+// 자리다: 그 자격 행 하나를 FOR UPDATE 로 잡는다. 관측 트랜잭션(ObsTx.actorNow)은 같은 행을 FOR KEY SHARE 로 잡은 뒤 주체를 다시 재므로,
+// 둘은 그 행에서 한 줄로 선다 - 변경이 먼저면 관측은 바뀐 자격을 보고(401 · 쓰기 0 · 발급 0), 관측이 먼저면 변경이 그 커밋을 기다린다.
+// FOR KEY SHARE 와 부딪히는 세기는 FOR UPDATE 뿐이라 beat 의 last_seen 갱신(FOR NO KEY UPDATE)은 관측을 안 막는다. 잠금 순서와 교착이 없는
+// 근거는 설계 「자격 잠금」이다 - 업무 쓰기는 이 세기로 자격 행을 **하나만** 잡는다. 행이 없으면 아무것도 안 잡고 nil 이다(뒤 조회가 없음을
+// 낸다).
+func lockCredRow(t *Tx, tbl credRow, id string) error {
+	var got string
+	err := t.tx.QueryRowContext(t.ctx, `SELECT id FROM `+string(tbl)+` WHERE id = ? FOR UPDATE`, id).Scan(&got)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("자격 행 잠금(%s) 실패: %w", tbl, err)
+	}
+	return nil
+}

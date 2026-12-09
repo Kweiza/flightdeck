@@ -581,28 +581,30 @@ func (s *Store) openMigrateSession(ctx context.Context) (*migrateSession, error)
 		m.release()
 		return nil, errors.New("다른 이전 실행기(fd migrate)가 이 원장을 올리고 있다 - 그것이 끝난 뒤 다시 돌려라")
 	}
+	// 스키마 키(배타)를 전역 키 **앞에** 잡는다. 기다리는 것은 진행 중인 관측 트랜잭션(공유 - 적재 · want 발급)이고 상한은 같은
+	// lock_timeout 이다. 이 대기 동안 쥔 것은 자기 키뿐이라 업무 쓰기는 서지 않는다(전역 키를 먼저 잡으면 관측 적재 길이만큼 업무 쓰기가
+	// 선다). 받은 순간 살아 있는 관측 트랜잭션은 없고, 쥔 동안 새 관측 트랜잭션은 첫 문장에서 선다 - 덤프 스냅숏 뒤 · 증분 사이에 관측
+	// 표가 바뀌지 않고, 기다리던 관측 트랜잭션은 놓인 뒤 판을 다시 재어 판이 바뀌었으면 아무것도 안 쓴다(Store.ObsTx). 그 뒤 기다리는
+	// 전역 키의 주인(업무 쓰기)은 스키마 키를 안 잡으므로 고리가 없다(설계 「자격 잠금」의 교착 근거).
 	start := time.Now()
-	_, err = m.ExecContext(ctx, `SELECT pg_advisory_lock(?)`, globalLockKey)
-	s.locks.observe(LockGlobal, time.Since(start), err)
-	if err != nil {
-		m.release()
-		return nil, fmt.Errorf("업무 쓰기 잠금을 잡지 못했다(진행 중인 업무 쓰기가 끝나기를 기다린다): %w", asFault(err))
-	}
-	// 스키마 키는 전역 키 **뒤에** 배타로 잡는다(관측 적재는 전역 키를 안 잡으므로 두 키 사이에 고리가 없다). 기다리는 것은 진행 중인
-	// 관측 적재 트랜잭션(공유)이고 상한은 같은 lock_timeout 이다. 쥔 동안 새 관측 적재는 첫 문장에서 선다 - 덤프 스냅숏 뒤 · 증분
-	// 사이에 관측 표가 바뀌지 않고, 기다리던 관측 적재는 놓인 뒤 판을 다시 재어 판이 바뀌었으면 아무것도 안 쓴다(Store.ObsTx).
-	start = time.Now()
 	_, err = m.ExecContext(ctx, `SELECT pg_advisory_lock(?)`, schemaLockKey)
 	s.locks.observe(LockSchema, time.Since(start), err)
 	if err != nil {
 		m.release()
 		return nil, fmt.Errorf("스키마 잠금을 잡지 못했다(진행 중인 관측 적재가 끝나기를 기다린다): %w", asFault(err))
 	}
+	start = time.Now()
+	_, err = m.ExecContext(ctx, `SELECT pg_advisory_lock(?)`, globalLockKey)
+	s.locks.observe(LockGlobal, time.Since(start), err)
+	if err != nil {
+		m.release()
+		return nil, fmt.Errorf("업무 쓰기 잠금을 잡지 못했다(진행 중인 업무 쓰기가 끝나기를 기다린다): %w", asFault(err))
+	}
 	return m, nil
 }
 
 // migrateLockKeys 는 이전 실행기 세션이 쥐는 세 키다(잡는 순서대로 - openMigrateSession). held 가 다시 재는 목록이다.
-var migrateLockKeys = [...]int64{migrateLockKey, globalLockKey, schemaLockKey}
+var migrateLockKeys = [...]int64{migrateLockKey, schemaLockKey, globalLockKey}
 
 // held 는 이 세션이 세 잠금을 아직 **배타로** 쥐고 있는가를 잰다. 연결이 끊겼으면 질의가 실패하고, 살아 있어도 잠금이 없거나
 // 공유로만 쥐었으면 거절한다 - 공유로 쥔 스키마 키는 관측 적재를 막지 못한다.
@@ -1182,8 +1184,8 @@ type lockStep struct {
 // lockStmts 는 트랜잭션이 첫 문장들로 잡는 잠금이다. 적힌 순서대로 잡는다 - 그 순서가 교착을 막는 약속이다. 비면 따로 잡지 않는다.
 // 트랜잭션 잠금(xact)이라 커밋 · 롤백 · 연결 끊김 어느 쪽으로 끝나도 풀린다.
 //
-// ★ 관측 적재는 스키마 키(공유) → (기기, 저장소) 키 순이다. 실행기는 자기 키 → 전역 키 → 스키마 키(배타) 순이고(openMigrateSession),
-// 업무 쓰기는 전역 키 하나다. 관측 적재는 전역 키를, 업무 쓰기는 스키마 · 관측 키를 안 잡으므로 셋 사이에 고리가 없다.
+// ★ 관측 트랜잭션은 스키마 키(공유) → (기기, 저장소) 키 순이다. 실행기는 자기 키 → 스키마 키(배타) → 전역 키 순이고(openMigrateSession),
+// 업무 쓰기는 전역 키 하나다. 관측 트랜잭션은 전역 키를, 업무 쓰기는 스키마 · 관측 키를 안 잡으므로 셋 사이에 고리가 없다.
 func (e engine) lockStmts(sp txSpec) []lockStep {
 	switch sp.kind {
 	case txWrite:

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // 기기 관측의 저장 계층(증분 033 의 observation_repo · observation_worktree · observation_want · observation_answer).
@@ -18,7 +20,8 @@ import (
 //
 //  1. 주체 꼴: 계정 · 기기 · 토큰 지문이 다 찬 기기 주체이고 그 기기가 이 트랜잭션이 잠근 기기일 때만(아니면 ErrObsPrincipal).
 //  2. 순수 검사: 답 묶음(judge.ObsAnswerSet - 같은 물음의 다른 답은 거절).
-//  3. 주체 재기: 이 트랜잭션 안에서 그 토큰이 그 기기의 **지금** 토큰인지(auth.JudgeActorNow). 옛 토큰 · 철회 · 계정 끄기면 auth.ErrActorGone.
+//  3. 주체 재기(actorNow): 계정 · 기기 행을 FOR KEY SHARE 로 잡은 뒤 이 트랜잭션 안에서 그 토큰이 그 기기의 **지금** 토큰인지
+//     (auth.JudgeActorNow). 옛 토큰 · 철회 · 계정 끄기면 auth.ErrActorGone. 자격 변경(lockCredRow)과 그 행에서 한 줄로 선다.
 //  4. 판정 재료 읽기: 지금 행의 (cred, seq, body_sha) → judge.ObsSeq. same · stale · conflict 는 여기서 끝(쓰기 0). 같은 세대면 지금
 //     워크트리 · 유효 물음을 읽는다(새 세대면 둘 다 없는 것으로 본다 - 옛 세대의 것이다).
 //  5. 순수 계획: judge.ObsWorktreePlan(경로 중복 · 지문 충돌 거절) · judge.ObsAnswersIssued(발급 안 된 · 만료된 물음의 답은 버림).
@@ -29,7 +32,8 @@ import (
 // ★ 모든 열쇠가 기기 id 로 시작한다 - 서로 다른 기기의 적재는 같은 행을 쓰지 않아 서로를 기다리지 않는다. 같은 (기기, 프로젝트)는 관측
 //   키(ObsTx 의 잠금)로 한 줄로 선다.
 //
-// 읽는 자리는 ObservationsOf 하나다 - 자격 세대 대조(obsLiveJoin)를 늘 지난다.
+// 읽는 자리는 둘이다 - 전체 보기 ObservationsOf 와 발급 전용 투영 obsWantRead(Want 가 발급과 같은 ObsTx 안에서 부른다). 둘 다 자격 세대
+// 대조(obsLiveJoin)를 늘 지난다.
 
 // ErrObsPrincipal 은 관측 적재를 계정 기기 토큰 주체가 아닌 것(또는 다른 기기)이 부른 것이다. 끝점의 인가 판정이 앞에서 막아야 하는
 // 결함이다 - 아무것도 안 쓴다.
@@ -70,19 +74,15 @@ type ObsLoaded struct {
 // 유효기간 · 답의 at). 순서는 파일 머리의 주석이다.
 func (o *ObsTx) Load(p auth.Principal, in Observation, clock Clock) (ObsLoaded, error) {
 	var out ObsLoaded
-	if p.AccountID == "" || p.MachineID == "" || p.DeviceToken == "" || p.MachineID != o.device {
-		return out, ErrObsPrincipal
+	if err := o.principalShape(p); err != nil {
+		return out, err
 	}
 	answers, err := judge.ObsAnswerSet(in.Answers)
 	if err != nil {
 		return out, err
 	}
 	at := atStamp(clock())
-	f, err := readActorFact(o.ctx, o.tx, p)
-	if err != nil {
-		return out, err
-	}
-	if _, err := auth.JudgeActorNow(p, f, at); err != nil {
+	if err := o.actorNow(p, at); err != nil {
 		return out, err
 	}
 	prev, err := o.obsPrev()
@@ -148,6 +148,37 @@ func (o *ObsTx) Load(p auth.Principal, in Observation, clock Clock) (ObsLoaded, 
 		out.Answers++
 	}
 	return out, nil
+}
+
+// principalShape 는 이 트랜잭션에 쓰려는 주체의 꼴이다: 계정 · 기기 · 토큰 지문이 다 찬 기기 주체이고 그 기기가 이 트랜잭션이 잠근 기기다.
+func (o *ObsTx) principalShape(p auth.Principal) error {
+	if p.AccountID == "" || p.MachineID == "" || p.DeviceToken == "" || p.MachineID != o.device {
+		return ErrObsPrincipal
+	}
+	return nil
+}
+
+// actorNow 는 관측 쓰기(적재 · 발급) 앞의 주체 재기다. 순서가 약속이다(설계 「자격 잠금」): 계정 행 → 기기 행을 FOR KEY SHARE 로 잡은
+// **뒤에** 그 토큰이 그 기기의 지금 토큰인지 잰다(auth.JudgeActorNow). 자격 변경(lockCredRow - FOR UPDATE)이 먼저 쥐었으면 여기서 그 커밋을
+// 기다리고, 다음 문장(READ COMMITTED 의 새 스냅숏)이 바뀐 자격을 본다 - 옛 토큰 · 철회 · 계정 끄기면 auth.ErrActorGone, 쓰기 0 이다. 이
+// 트랜잭션이 먼저 잡았으면 변경이 이 커밋을 기다린다. beat 의 last_seen 갱신(FOR NO KEY UPDATE)과는 안 부딪힌다.
+func (o *ObsTx) actorNow(p auth.Principal, at time.Time) error {
+	for _, r := range []struct {
+		tbl credRow
+		id  string
+	}{{credAccount, p.AccountID}, {credMachine, p.MachineID}} {
+		var got string
+		err := o.tx.QueryRowContext(o.ctx, `SELECT id FROM `+string(r.tbl)+` WHERE id = ? FOR KEY SHARE`, r.id).Scan(&got)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("관측 주체의 자격 행(%s) 잠금 실패: %w", r.tbl, err)
+		}
+	}
+	f, err := readActorFact(o.ctx, o.tx, p)
+	if err != nil {
+		return err
+	}
+	_, err = auth.JudgeActorNow(p, f, at)
+	return err
 }
 
 // obsPrev 는 이 좌표의 지금 관측 행의 세대 · 번호 · 지문이다(없으면 nil).
@@ -377,18 +408,38 @@ func nullable[T any](p *T) any {
 // want - 발급 기록과 재료 읽기
 // ─────────────────────────────────────────────────────────────────────────────
 
-// IssueWants 는 이 좌표에 물음 keys 를 now 에 발급하고 유효기간 끝을 expires 로 둔다(이미 있으면 늘린다). 지난 물음은 먼저 지운다. 쓰기
-// 앞에 주체를 다시 재고(Load 와 같은 auth.JudgeActorNow) 관측 행의 세대가 그 토큰일 때만 쓴다 - 아니면 아무것도 안 쓰고 false 다(그 사이
-// 토큰이 갈렸다. 새 세대의 적재는 옛 물음을 읽지 않는다).
+// IssueWants 는 이 좌표에 물음 keys 를 now 에 발급하고 유효기간 끝을 expires 로 둔다(Want 의 발급 단계만 - 재료를 부른 쪽이 댄다).
 func (o *ObsTx) IssueWants(p auth.Principal, keys []judge.ObsKey, now, expires time.Time) (bool, error) {
-	if p.AccountID == "" || p.MachineID == "" || p.DeviceToken == "" || p.MachineID != o.device {
-		return false, ErrObsPrincipal
-	}
-	f, err := readActorFact(o.ctx, o.tx, p)
-	if err != nil {
+	return o.issue(p, now, expires, func() ([]judge.ObsKey, error) { return keys, nil })
+}
+
+// ObsWantResult 는 이 기기에 낸 want 와 다음 관측 간격의 재료다.
+type ObsWantResult struct {
+	Plan        judge.ObsWantPlan
+	LiveSession bool
+}
+
+// Want 는 이 좌표의 want 를 이 트랜잭션 안에서 읽고(obsWantRead) 지어(judge.PickDefaultTip · judge.ObsWants) 발급한다. 적재와 같은
+// ObsTx 라 첫 문장이 스키마 키(공유)다 - 내림이 관측 표에 배타 잠금을 잡은 뒤 이 읽기가 표를 기다리는 고리가 없고, 기다렸다가 판이
+// 바뀌었으면 관문(obsGate)이 닫힌다. unstored 는 이번 관측에서 bad-ref · orphan 이라 답한 물음이다(뒤로 민다). 발급하지 않았으면(세대가
+// 이 토큰이 아니다) 거짓이다.
+func (o *ObsTx) Want(p auth.Principal, unstored map[judge.ObsKey]bool, now, expires time.Time) (ObsWantResult, bool, error) {
+	var res ObsWantResult
+	ok, err := o.issue(p, now, expires, func() ([]judge.ObsKey, error) {
+		var err error
+		res, err = obsWantRead(o.ctx, o.tx, o.project, o.device, unstored)
+		return res.Plan.Keys, err
+	})
+	return res, ok, err
+}
+
+// issue 는 발급의 본체다. 쓰기 앞에 주체를 다시 재고(Load 와 같은 actorNow - 자격 행 잠금 뒤) 관측 행의 세대가 그 토큰일 때만 keys 를
+// 지어 쓴다 - 아니면 아무것도 안 쓰고 거짓이다(그 사이 토큰이 갈렸다. 새 세대의 적재는 옛 물음을 읽지 않는다).
+func (o *ObsTx) issue(p auth.Principal, now, expires time.Time, keys func() ([]judge.ObsKey, error)) (bool, error) {
+	if err := o.principalShape(p); err != nil {
 		return false, err
 	}
-	if _, err := auth.JudgeActorNow(p, f, atStamp(now)); err != nil {
+	if err := o.actorNow(p, atStamp(now)); err != nil {
 		return false, err
 	}
 	prev, err := o.obsPrev()
@@ -397,6 +448,10 @@ func (o *ObsTx) IssueWants(p auth.Principal, keys []judge.ObsKey, now, expires t
 	}
 	if prev == nil || prev.Cred != p.DeviceToken {
 		return false, nil
+	}
+	ks, err := keys()
+	if err != nil {
+		return false, err
 	}
 	stamp, until := fmtTime(now), fmtTime(expires)
 	// 보존 기한: 지난 물음(세대를 가리지 않는다)과 obsAnswerKeep 보다 오래된 답을 먼저 지운다 - 같은 세대가 오래 이어져도 두 표가
@@ -409,7 +464,7 @@ func (o *ObsTx) IssueWants(p auth.Principal, keys []judge.ObsKey, now, expires t
 		o.device, o.project, fmtTime(now.Add(-obsAnswerKeep))); err != nil {
 		return false, fmt.Errorf("오래된 관측 답 지우기 실패: %w", err)
 	}
-	sorted := slices.Clone(keys)
+	sorted := slices.Clone(ks)
 	slices.SortFunc(sorted, judge.CompareObsKey)
 	for _, k := range sorted {
 		if _, err := o.tx.ExecContext(o.ctx, `INSERT INTO observation_want(machine_id, project, kind, a, b, cred, issued_at, expires_at)
@@ -426,25 +481,82 @@ func (o *ObsTx) IssueWants(p auth.Principal, keys []judge.ObsKey, now, expires t
 // obsAnswerKeep 은 관측 답의 보존 기한이다(발급 때 이보다 오래된 답을 지운다).
 const obsAnswerKeep = 30 * 24 * time.Hour
 
-// ObsWantSource 는 want 를 짓는 재료다(한 스냅숏). View 는 지금 자격의 관측 전부(ObservationsOf), Deps 는 열린 항목(open · claimed)의 같은
-// 프로젝트 선행 dep_sha(정렬, 상한 obsDepsMax), Scopes 는 서브 프로젝트 정의 전부의 범위, LiveSession 은 이 기기에 이 프로젝트의 닫히지
-// 않은 세션이 있는가다.
-type ObsWantSource struct {
-	View        ObsView
-	Deps        []string
-	Scopes      [][]string
-	LiveSession bool
-}
-
 // obsDepsMax 는 want 재료로 읽는 선행 sha 의 상한이다(want.ancestry 상한의 네 배 - 이미 답한 것을 걸러도 자리가 찬다).
 const obsDepsMax = 256
 
-// ObsWantSourceOf 는 기기 machine · 프로젝트 project 의 want 재료를 읽는다. ReadTx 안에서 부른다.
-func ObsWantSourceOf(ctx context.Context, q Reader, project, machine string) (ObsWantSource, error) {
-	var src ObsWantSource
-	var err error
-	if src.View, err = ObservationsOf(ctx, q, project); err != nil {
-		return src, err
+// obsWantRead 는 기기 machine · 프로젝트 project 의 want 를 짓는 데 **필요한 칸만** 읽어 짓는다 - 발급 전용 투영이다. 파일 본문(content_b64) ·
+// 축(changed · uncommitted · tree)은 안 읽고, 읽는 행 수가 답 이력이 아니라 지금 상태(기기 수 · 이 기기 워크트리 · 열린 선행)로 묶인다:
+//
+//  1. 끝 후보: 지금 자격 관측 행마다 기본 브랜치 칸(기기 하나에 한 행).
+//  2. 끝 비교 답: 후보 SHA 끼리의 조상 답(결과만).
+//  3. 이 기기 주 아닌 워크트리 head, 열린 항목 선행(상한 obsDepsMax).
+//  4. 이 기기가 이미 답한 물음: 이번에 물을 수 있는 열쇠(끝 후보 · head · 선행 × 끝 후보, 끝 커밋의 명부 파일)로 좁혀 열쇠만.
+//
+// 관측 표를 읽는 질의는 모두 자격 세대 대조(obsLiveJoin)를 지난다(observation_test.go 가 소스로 잰다).
+func obsWantRead(ctx context.Context, q Reader, project, machine string, unstored map[judge.ObsKey]bool) (ObsWantResult, error) {
+	var res ObsWantResult
+	var cands []judge.TipCand
+	var shas []string
+	err := eachRow(ctx, q, `SELECT r.machine_id, r.default_name, r.default_local_sha, r.default_remote, r.default_remote_sha,
+			r.default_fetched_at, r.received_at
+		FROM observation_repo r`+obsLiveJoin+`WHERE r.project = ? ORDER BY r.machine_id`, []any{project}, "관측 끝 후보", func(rs *rowSet) error {
+		var c judge.TipCand
+		var ls, rm, rsha, fa sql.NullString
+		var recv string
+		if err := rs.Scan(&c.Machine, &c.Name, &ls, &rm, &rsha, &fa, &recv); err != nil {
+			return err
+		}
+		c.LocalSHA, c.Remote, c.RemoteSHA, c.FetchedAt = ptrOf(ls), ptrOf(rm), ptrOf(rsha), ptrOf(fa)
+		var err error
+		if c.Received, err = parseTime(recv); err != nil {
+			return err
+		}
+		for _, v := range []*string{c.LocalSHA, c.RemoteSHA} {
+			if v != nil && judge.ObsIsSHA(*v) && !slices.Contains(shas, *v) {
+				shas = append(shas, *v)
+			}
+		}
+		cands = append(cands, c)
+		return nil
+	})
+	if err != nil {
+		return res, err
+	}
+	slices.Sort(shas)
+	var answers []judge.TipAnswer
+	if len(shas) >= 2 {
+		marks := strings.TrimSuffix(strings.Repeat("?, ", len(shas)), ", ")
+		args := append(append([]any{project, judge.ObsKindAncestry}, anys(shas)...), anys(shas)...)
+		err = eachRow(ctx, q, `SELECT x.machine_id, x.a, x.b, x.result
+			FROM observation_repo r`+obsLiveJoin+`JOIN observation_answer x ON x.machine_id = r.machine_id AND x.project = r.project
+				AND x.cred = r.cred
+			WHERE r.project = ? AND x.kind = ? AND x.result IS NOT NULL AND x.a IN (`+marks+`) AND x.b IN (`+marks+`)
+			ORDER BY x.machine_id, x.a, x.b`, args, "관측 끝 비교 답", func(rs *rowSet) error {
+			a := judge.TipAnswer{Key: judge.ObsKey{Kind: judge.ObsKindAncestry}}
+			if err := rs.Scan(&a.Machine, &a.Key.A, &a.Key.B, &a.Result); err != nil {
+				return err
+			}
+			answers = append(answers, a)
+			return nil
+		})
+		if err != nil {
+			return res, err
+		}
+	}
+	in := judge.ObsWantInput{Machine: machine, Answered: map[judge.ObsKey]bool{}, Unstored: unstored}
+	err = eachRow(ctx, q, `SELECT w.head_sha
+		FROM observation_repo r`+obsLiveJoin+`JOIN observation_worktree w ON w.machine_id = r.machine_id AND w.project = r.project
+		WHERE r.project = ? AND r.machine_id = ? AND NOT w.is_main AND w.head_sha IS NOT NULL ORDER BY w.path_sha`,
+		[]any{project, machine}, "관측 워크트리 head", func(rs *rowSet) error {
+			var h string
+			if err := rs.Scan(&h); err != nil {
+				return err
+			}
+			in.Heads = append(in.Heads, h)
+			return nil
+		})
+	if err != nil {
+		return res, err
 	}
 	err = eachRow(ctx, q, `SELECT DISTINCT a.dep_sha FROM item_after a JOIN item i ON i.project = a.project AND i.id = a.item_id
 		WHERE a.project = ? AND a.dep_sha IS NOT NULL AND (a.dep_project IS NULL OR a.dep_project = a.project) AND i.state IN ('open', 'claimed')
@@ -453,24 +565,59 @@ func ObsWantSourceOf(ctx context.Context, q Reader, project, machine string) (Ob
 		if err := r.Scan(&sha); err != nil {
 			return err
 		}
-		src.Deps = append(src.Deps, sha)
+		in.Deps = append(in.Deps, sha)
 		return nil
 	})
 	if err != nil {
-		return src, err
+		return res, err
+	}
+	in.Tip = judge.PickDefaultTip(cands, answers)
+	if len(shas) > 0 {
+		// 물을 수 있는 열쇠: ancestry (a, b) 의 b 는 늘 끝 후보 SHA(끝 · 끝 비교 쌍), a 는 끝 후보 · head · 선행. file 은 끝 커밋의 명부.
+		as := slices.Concat(shas, in.Heads, in.Deps)
+		bMarks := strings.TrimSuffix(strings.Repeat("?, ", len(shas)), ", ")
+		aMarks := strings.TrimSuffix(strings.Repeat("?, ", len(as)), ", ")
+		args := slices.Concat([]any{project, machine, judge.ObsKindAncestry}, anys(shas), anys(as),
+			[]any{judge.ObsKindFile, in.Tip.SHA, model.ObsWorkspaceDoc})
+		err = eachRow(ctx, q, `SELECT x.kind, x.a, x.b
+			FROM observation_repo r`+obsLiveJoin+`JOIN observation_answer x ON x.machine_id = r.machine_id AND x.project = r.project
+				AND x.cred = r.cred
+			WHERE r.project = ? AND r.machine_id = ?
+				AND ((x.kind = ? AND x.b IN (`+bMarks+`) AND x.a IN (`+aMarks+`)) OR (x.kind = ? AND x.a = ? AND x.b = ?))`,
+			args, "이 기기가 답한 관측 물음", func(rs *rowSet) error {
+				var k judge.ObsKey
+				if err := rs.Scan(&k.Kind, &k.A, &k.B); err != nil {
+					return err
+				}
+				in.Answered[k] = true
+				return nil
+			})
+		if err != nil {
+			return res, err
+		}
 	}
 	defs, err := subprojectDefs(ctx, q, project)
 	if err != nil {
-		return src, err
+		return res, err
 	}
 	for _, d := range defs {
-		src.Scopes = append(src.Scopes, d.Paths)
+		in.Scopes = append(in.Scopes, d.Paths)
 	}
 	var n int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM session WHERE project = ? AND machine_id = ? AND state <> 'done'`,
 		project, machine).Scan(&n); err != nil {
-		return src, fmt.Errorf("관측 기기의 살아 있는 세션 셈 실패: %w", err)
+		return res, fmt.Errorf("관측 기기의 살아 있는 세션 셈 실패: %w", err)
 	}
-	src.LiveSession = n > 0
-	return src, nil
+	res.LiveSession = n > 0
+	res.Plan = judge.ObsWants(in)
+	return res, nil
+}
+
+// anys 는 글 목록을 질의 인자 목록으로 옮긴다.
+func anys(vs []string) []any {
+	out := make([]any, len(vs))
+	for i, v := range vs {
+		out[i] = v
+	}
+	return out
 }

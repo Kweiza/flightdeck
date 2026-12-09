@@ -477,6 +477,9 @@ func issueDeviceCodeRow(t *Tx, codeHash, machineID string) error {
 func attachDeviceToken(t *Tx, machineID, account, name, token, origin, stamp string) error {
 	// 덮어쓸 옛 지문을 같은 Tx(전역 쓰기 잠금 안)에서 읽는다 - 커밋 뒤 그 지문의 스트림만 끊는다(EndDeviceToken). 행이 없거나 철회됐으면
 	// 아래 UPDATE 가 0 행이라 되감기고, 토큰이 없던 행은 끊을 것이 없다.
+	if err := lockCredRow(t, credMachine, machineID); err != nil {
+		return err
+	}
 	var old sql.NullString
 	if err := t.tx.QueryRowContext(t.ctx, `SELECT token_hash FROM machine WHERE id = ? AND revoked_at IS NULL`, machineID).Scan(&old); err != nil &&
 		!errors.Is(err, sql.ErrNoRows) {

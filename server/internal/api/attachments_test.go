@@ -436,10 +436,10 @@ func TestNonUploadBodiesKeepTheCap(t *testing.T) {
 	if resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("1 MiB + 1 판단 %d %s", resp.StatusCode, out)
 	}
-	// 올리기 처리기에 안 닿는 경로(깊은 마디 · 꼬리 / · 빈 마디)는 유효 멱등 키를 달아도 정확히 413 이다 - 404 · 405 로 지나가지 않는다.
+	// 올리기 처리기에 안 닿는 경로(깊은 마디 · 꼬리 /)는 유효 멱등 키를 달아도 정확히 413 이다 - 404 · 405 로 지나가지 않는다. mux 가 올리기
+	// 라우트로 고르는 비정규 철자(빈 마디 · 이스케이프)는 본문 전 400 이다(TestOwnBodyNonCanonicalSpellingsAreRefusedBeforeTheBody).
 	sha64 := strings.Repeat("a", 64)
-	for _, p := range []string{"/api/v1/attachments/" + sha64 + "/x", "/api/v1/attachments/refs/", "/api/v1/attachments/" + sha64 + "/",
-		"/api/v1/attachments//" + sha64} {
+	for _, p := range []string{"/api/v1/attachments/" + sha64 + "/x", "/api/v1/attachments/refs/", "/api/v1/attachments/" + sha64 + "/"} {
 		resp, out := e.req(t, http.MethodPut, p, e.tokA, strings.NewReader(pad), int64(len(pad)), "Idempotency-Key", "k-"+p)
 		if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(out, "body_too_large") {
 			t.Errorf("%s: 상한 넘는 본문 = %d %s (want 413 body_too_large)", p, resp.StatusCode, out)

@@ -78,8 +78,8 @@ func CheckObservation(in model.ObservationPut) (ObsChecked, error) {
 		return out, obsBad(ObsBadField, "seq", "1 이상이어야 한다")
 	}
 	out.Seq = in.Seq
-	if out.DeviceAt, err = time.Parse(time.RFC3339Nano, in.ObservedAt); err != nil {
-		return out, obsBad(ObsBadField, "observed_at", "RFC 3339 시각이어야 한다")
+	if out.DeviceAt, err = obsStamp("observed_at", in.ObservedAt); err != nil {
+		return out, err
 	}
 	switch {
 	case !in.AgeMS.Set:
@@ -131,6 +131,23 @@ func CheckObservation(in model.ObservationPut) (ObsChecked, error) {
 	return out, nil
 }
 
+// obsStamp 는 기기가 보낸 시각 하나를 읽는다: RFC 3339 이고, UTC 로 옮겨 원장 표기(model.StampLayout - 마이크로초 · 네 자리 해)로 적은 글을
+// 다시 읽어 같은 순간일 때만 받는다. 현지 시각의 해는 네 자리여도 UTC 로 옮기면 0000 앞 · 9999 뒤로 넘을 수 있다 - 그 글은 적을 수는
+// 있어도 다시 읽지 못해, 그 프로젝트 관측을 읽는 모든 자리(다른 기기의 want 포함)를 깨뜨린다. 그래서 쓰기 전에 거절한다. 마이크로초 아래는
+// 버린다(기록만 하는 시각이다).
+func obsStamp(field, raw string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return t, obsBad(ObsBadField, field, "RFC 3339 시각이어야 한다")
+	}
+	u := t.UTC().Truncate(time.Microsecond)
+	back, err := time.Parse(time.RFC3339, u.Format(model.StampLayout))
+	if err != nil || !back.Equal(u) {
+		return t, obsBad(ObsBadField, field, "UTC 로 옮긴 시각이 원장 표기(0000~9999년)를 벗어난다")
+	}
+	return t, nil
+}
+
 func obsFingerprint(fps []string) (string, error) {
 	if len(fps) < 1 || len(fps) > model.ObsFingerprintsMax {
 		return "", obsBad(ObsBadField, "repo_fingerprint", fmt.Sprintf("1~%d 개여야 한다", model.ObsFingerprintsMax))
@@ -176,8 +193,8 @@ func (o *ObsChecked) checkBranch(f model.Field[model.ObsBranch]) error {
 		return obsBad(ObsBadField, "default_branch.remote_sha", "remote · fetched_at 과 함께 싣는다")
 	}
 	if b.FetchedAt != nil {
-		if _, err := time.Parse(time.RFC3339Nano, *b.FetchedAt); err != nil {
-			return obsBad(ObsBadField, "default_branch.fetched_at", "RFC 3339 시각이어야 한다")
+		if _, err := obsStamp("default_branch.fetched_at", *b.FetchedAt); err != nil {
+			return err
 		}
 	}
 	tree, err := checkObsTree("default_branch.tree", b.Tree)

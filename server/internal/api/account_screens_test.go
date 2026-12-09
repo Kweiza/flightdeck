@@ -683,13 +683,23 @@ func TestAccountScreenRoutesUseTheirConstants(t *testing.T) {
 // 재설정 링크의 토큰(Token), 기기 코드(DeviceCode).
 var secretFields = map[string]bool{"LoginCode": true, "UserCode": true, "Token": true, "DeviceCode": true}
 
-// secretSinks 는 함수 몸에서 그 칸을 읽거나(x.UserCode) 채우는(UserCode: …) 자리다.
+// secretSinks 는 함수 몸에서 그 칸을 읽거나(x.UserCode) 채우는(UserCode: …) 자리다. 부르는 자리의 선택자(dec.Token() 같은 메서드)는
+// 칸이 아니라 세지 않는다.
 func secretSinks(f *authzaudit.Func) []token.Pos {
 	var out []token.Pos
+	called := map[*ast.SelectorExpr]bool{}
+	ast.Inspect(f.Decl.Body, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+				called[sel] = true
+			}
+		}
+		return true
+	})
 	ast.Inspect(f.Decl.Body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
-			if secretFields[x.Sel.Name] {
+			if secretFields[x.Sel.Name] && !called[x] {
 				out = append(out, x.Pos())
 			}
 		case *ast.KeyValueExpr:

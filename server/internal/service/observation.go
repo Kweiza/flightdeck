@@ -16,8 +16,8 @@ import (
 //  1. 인가: CanPutObservation 하나(끝점이 본문을 읽기 전에 같은 함수로 이미 거른다 - 여기는 다른 입구가 생겨도 지나는 자리다).
 //  2. 꼴: judge.CheckObservation(잠금 밖, 순수).
 //  3. 적재: Store.ObsTx(스키마 키 공유 → (기기, 프로젝트) 키 → 판 확인 → 프로젝트 행) 안 ObsTx.Load - 주체 재기 · 번호 판정 · 쓰기.
-//  4. want: 커밋 뒤 ReadTx 로 재료를 읽고(judge.ObsWants) 짧은 ObsTx 로 발급을 적는다. 여기 실패는 적재를 되돌리지 않는다 - 200 에
-//     want:null · want_unknown:true 다.
+//  4. want: 커밋 뒤 짧은 ObsTx 하나에서 재료를 읽고(발급 전용 투영) 짓고(judge.ObsWants) 발급을 적는다(ObsTx.Want). 여기 실패는
+//     적재를 되돌리지 않는다 - 200 에 want:null · want_unknown:true 다.
 //
 // 기기 · 세대는 토큰에서만 온다(본문에 기기 칸이 없다). 공유 정본(change_set 등)에는 아무것도 안 쓴다.
 
@@ -105,45 +105,16 @@ func (s *Service) PutObservation(ctx context.Context, req model.ObservationPut, 
 	return out, tr, nil
 }
 
-// obsWant 는 커밋 뒤 want 를 짓고 발급을 적는다. 읽기 · 발급 어느 쪽이 실패해도(표가 없는 판 · 기한 · 토큰 갈림) 오류다 - 부르는 쪽이
-// want_unknown 으로 접는다. 기한은 부르는 쪽 ctx 의 남은 몫이다.
+// obsWant 는 커밋 뒤 want 를 짓고 발급을 적는다 - 읽기 · 짓기 · 발급이 짧은 ObsTx 하나다(첫 문장이 스키마 키 공유라 판올림 · 내림과
+// 한 줄로 서고, 자격 행 잠금 뒤 주체를 다시 잰다). 어느 단계가 실패해도(판 다름 · 기한 · 토큰 갈림) 오류다 - 부르는 쪽이 want_unknown
+// 으로 접는다. 기한은 부르는 쪽 ctx 의 남은 몫이다.
 func (s *Service) obsWant(ctx context.Context, p auth.Principal, chk judge.ObsChecked) (*model.ObsWantOut, int, error) {
-	var src store.ObsWantSource
-	if err := s.st.ReadTx(ctx, func(q store.Reader) error {
-		var err error
-		src, err = store.ObsWantSourceOf(ctx, q, chk.Project, p.MachineID)
-		return err
-	}); err != nil {
-		return nil, 0, err
-	}
-	in := judge.ObsWantInput{Machine: p.MachineID, Answered: map[judge.ObsKey]bool{}, Unstored: chk.Unstored, Deps: src.Deps,
-		Scopes: src.Scopes}
-	var cands []judge.TipCand
-	for _, r := range src.View.Repos {
-		cands = append(cands, judge.TipCand{Machine: r.Machine, Name: r.DefaultName, LocalSHA: r.DefaultLocalSHA, Remote: r.DefaultRemote,
-			RemoteSHA: r.DefaultRemoteSHA, FetchedAt: r.DefaultFetchedAt, Received: r.ReceivedAt})
-	}
-	var answers []judge.TipAnswer
-	for _, a := range src.View.Answers {
-		if a.Result != nil {
-			answers = append(answers, judge.TipAnswer{Machine: a.Machine, Key: a.ObsKey, Result: *a.Result})
-		}
-		if a.Machine == p.MachineID {
-			in.Answered[a.ObsKey] = true
-		}
-	}
-	for _, w := range src.View.Worktrees {
-		if w.Machine == p.MachineID && !w.IsMain && w.HeadSHA != nil {
-			in.Heads = append(in.Heads, *w.HeadSHA)
-		}
-	}
-	in.Tip = judge.PickDefaultTip(cands, answers)
-	plan := judge.ObsWants(in)
 	now := s.now()
+	var res store.ObsWantResult
 	var issued bool
 	if err := s.st.ObsTx(ctx, p.MachineID, chk.Project, func(o *store.ObsTx) error {
 		var err error
-		issued, err = o.IssueWants(p, plan.Keys, now, now.Add(model.ObsWantTTL))
+		res, issued, err = o.Want(p, chk.Unstored, now, now.Add(model.ObsWantTTL))
 		return err
 	}); err != nil {
 		return nil, 0, err
@@ -151,7 +122,7 @@ func (s *Service) obsWant(ctx context.Context, p auth.Principal, chk judge.ObsCh
 	if !issued {
 		return nil, 0, fmt.Errorf("관측 행의 세대가 이 토큰이 아니라 물음을 발급하지 않았다")
 	}
-	return &plan.Out, judge.ObsNextAfter(src.LiveSession), nil
+	return &res.Plan.Out, judge.ObsNextAfter(res.LiveSession), nil
 }
 
 // Now 는 서비스 시계의 지금이다 - 관측의 받은 시각(received_at)을 처리기 진입에서, 적재 · 발급과 같은 시계로 재는 자리다.
