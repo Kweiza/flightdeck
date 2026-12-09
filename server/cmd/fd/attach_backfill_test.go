@@ -458,6 +458,25 @@ func TestBackfillLinesStripControls(t *testing.T) {
 	}
 }
 
+// TestBackfillLinesFollowAttachNextTable 은 backfill 결과 줄이 꼬리와 같은 attach.NextOf 한 표를 따르는지 표 전부를 돌며 잰다: 다시 할 사유는
+// 「못 올림(다시 할 것)」으로 세고(비영 종료) 그 앞일을 「다시 하기 전」으로, 나머지는 「그대로」와 고칠 길을 싣는다.
+func TestBackfillLinesFollowAttachNextTable(t *testing.T) {
+	for _, reason := range append(attach.Reasons(), "서버 오류 503", "서버 오류 413", "상한 초과(그림 20 MiB)") {
+		n, _ := attach.NextOf(reason)
+		out, retry := backfillItemLines("h", []attach.Entry{{Kind: "파일", Local: "/r/x.txt", Outcome: attach.Failed, Reason: reason}}, false)
+		if (retry == 1) != n.Retry || strings.Contains(out, "못 올림(다시 할 것)") != n.Retry || strings.Contains(out, "그대로: ") == n.Retry {
+			t.Errorf("%q: 다시 할 수 %d, 표 %+v\n%s", reason, retry, n, out)
+		}
+		label := "고칠 길("
+		if n.Retry {
+			label = "다시 하기 전("
+		}
+		if got := strings.Contains(out, "  "+label+reason+"): "+n.Fix+"\n"); got != (n.Fix != "") {
+			t.Errorf("%q: 「%s」 줄 %v, 표의 글 %q\n%s", reason, label, got, n.Fix, out)
+		}
+	}
+}
+
 // 조건부 개정 실패는 상태와 코드를 함께 본다 - 같은 코드의 500 은 덮지 않음이 아니라 일반 서버 오류다.
 func TestBackfillWriteFailureNeedsStatusAndCode(t *testing.T) {
 	for _, c := range []struct {

@@ -28,5 +28,6 @@ func statFile(*os.File) (fileInfo, error)    { return fileInfo{}, errUnsupported
 func lstatPath(string) (fileInfo, error)     { return fileInfo{}, errUnsupported }
 func realPath(*os.File) (string, error)      { return "", errUnsupported }
 func openErrReason(error) string             { return ReasonOS }
+func statErrReason(error) string             { return ReasonOS }
 func euid() uint32                           { return 0 }
 func notExist(err error) bool                { return errors.Is(err, os.ErrNotExist) }

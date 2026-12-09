@@ -1426,15 +1426,19 @@ on only after the board has moved to the server board and repository files can b
 - **What is refused.** Symbolic links (last segment), hard links, non-regular files (FIFOs, devices), empty files, hidden paths,
   secret-looking names (the board's rules - with overlapping allowed folders the upper folder's view counts too, and for the scratch the
   segment that comes from the working folder's name is not checked - variants such as `id_rsa.txt` · `prod.env.json` are caught too),
-  files whose copy has a private key or secret value header starting within the first 512 bytes (`비밀 꼴 내용`, UTF-16 too, the board's rule - the server refuses the same in the upload body again - new uploads only, and old clients see it as `서버 오류 422`, a retryable failure), extensions that cannot be shown, files ignored by a git repository
+  files whose copy has a private key or secret value header starting within the first 512 bytes (`비밀 꼴 내용`, UTF-16 too, the board's rule - the server refuses the same in the upload body again - new uploads only, and old clients see it as `서버 오류 422`, a retryable failure - new clients treat other server 4xx errors as needing a fix too), extensions that cannot be shown, files ignored by a git repository
   inside the scratch (refused when that cannot be decided), files over the kind's limit, and files past the 1 GiB copy total of one
   write. The decision uses the real path of the opened file handle, and the uploaded bytes are a copy taken from that same handle
   (swapping the path after the decision cannot send another file). Attachment requests do not follow redirects.
 - **Result.** A line that could not be uploaded becomes `그림: (못 올림: a.png, 허용 폴더 밖)` - the local path never goes to the server.
   Lines already in the `att:` · `(못 올림:` forms are rebuilt too: the name keeps only its base name and the reason only a fixed text.
   The write itself always goes. The tail is `첨부: 새로 올림 n · 이미 있음 n · 못 올림 n` plus one line per file. Failures that may pass on
-  a retry (unreachable, time limit, busy and so on) get a command to upload again (in the CLI with the original path, target, project
-  and kind); policy refusals get the way to fix them. Judgments (note · finish) cannot be rewritten, so leave the new reference line in a
+  a retry of the same file (unreachable, time limit, busy, server error 5xx and so on) get a `다시:` command to upload again (in the CLI
+  with the original path, target, project and kind). Conditions on this device or the server (auth, quota, a server that does not know
+  attachments and so on) are retried too, with `다시 하기 전(reason): …` saying what to do first. Failures that give the same answer again
+  (policy refusals, missing file, permissions, over 64, server error 4xx, size limits and so on) get `고칠 길(reason): …`, plus a `고친 뒤:`
+  command when the same path can be uploaded after the fix (missing file, permissions, outside the allowed folders and so on). The decision
+  is one table (`attach.NextOf`), the same one behind the result lines and exit code of `fd attach --backfill`. Judgments (note · finish) cannot be rewritten, so leave the new reference line in a
   new note. Uploading the same bytes a second time ends with one HEAD (0 body bytes).
 - **Retrying.** Repeating the same write (same server, principal and original text) within 24 hours after its response was lost sends
   the first rewrite as it was (same idempotency key, same bytes) - no second judgment is made. When two arrive at once, the one recorded
@@ -1526,8 +1530,9 @@ fd attach --backfill --root <folder> --item <id> --body-sha <prefix> --apply   #
   read the fix fails (nothing is overwritten - the uploaded bytes have no reference and the server deletes them after 7 days). The body sent
   for the fix does not go through automatic attachments again (files outside `--root` do not leave through the usual allowances). The revision
   reason is recorded as `첨부 backfill: …`.
-- **Exit codes**: 0 = everything fixed or only expected skips (outside the folders · missing files · someone else's body), 1 = transfer
-  failures (auth · quota · network · server - "못 올림(다시 할 것)" per line) · not overwritten · the chosen item could not be done, 2 = arguments.
+- **Exit codes**: 0 = everything fixed or only expected skips (outside the folders · missing files · permissions · server error 4xx ·
+  someone else's body - "그대로" and the way to fix it per line), 1 = retryable failures (auth · quota · network · time · server error 5xx -
+  "못 올림(다시 할 것)" per line) · not overwritten · the chosen item could not be done, 2 = arguments.
 
 ### When attachments stop
 

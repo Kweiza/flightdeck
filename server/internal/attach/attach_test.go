@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -371,6 +373,22 @@ func TestCheckIgnoreInsideScratchRepo(t *testing.T) {
 	run2.Body(context.Background(), "그림: "+ok, "")
 	if run2.Entries()[0].Reason != ReasonIgnoreUnsure {
 		t.Fatalf("판정 못 함: %+v", run2.Entries())
+	}
+	// 판정의 기한 초과(git 이 감싼 오류 체인 포함)는 「판정 못 함」이 아니라 시간 초과 - 다시 할 사유다. 그 밖의 오류는 판정 못 함 그대로.
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("git check-ignore: %w", errors.Join(errors.New("signal: killed"), context.DeadlineExceeded)), ReasonTimeout},
+		{errors.New("git 이 없다"), ReasonIgnoreUnsure},
+	} {
+		env.Ignore = func(context.Context, string, string) (bool, error) { return false, c.err }
+		run3 := NewRun(env)
+		run3.Body(context.Background(), "그림: "+ok, "")
+		if got := run3.Entries()[0].Reason; got != c.want {
+			t.Errorf("Ignore 오류 %v: 사유 %q, 바란 것 %q", c.err, got, c.want)
+		}
+		run3.Close()
 	}
 }
 

@@ -358,11 +358,13 @@ func backfillRoots(out io.Writer, given []string, home string) ([]attach.Root, i
 	return roots, 0
 }
 
-// backfillItemLines 는 항목 하나의 결과 줄과 다시 할 실패(attach.Retryable - 전송 · 서버 · 일시) 수다. 이 기기 화면이라 원경로를 싣되, 남이 쓴
+// backfillItemLines 는 항목 하나의 결과 줄과 다시 할 실패(attach.NextOf 의 Retry - 일시 · 이 기기 · 서버 쪽 사정) 수다. 못 올린 줄 뒤에는
+// fd 의 첨부 꼬리와 같은 attach.FixLines 로 고칠 길 · 다시 하기 전 줄을 싣는다. 이 기기 화면이라 원경로를 싣되, 남이 쓴
 // 본문일 수 있는 경로 · 이름 · 사유는 clip 으로 제어 문자(C0 · DEL · C1)를 걷는다 - 줄 지우기 순서로 앞 줄을 가리지 못하게. 순수 함수다.
 func backfillItemLines(head string, es []attach.Entry, apply bool) (string, int) {
 	var b strings.Builder
 	n, retry := 0, 0
+	var fixes attach.FixLines
 	for _, e := range es {
 		if e.Outcome != attach.Failed {
 			n++
@@ -371,17 +373,24 @@ func backfillItemLines(head string, es []attach.Entry, apply bool) (string, int)
 	fmt.Fprintf(&b, "%s: 바꿀 줄 %d · 그대로 %d\n", head, n, len(es)-n)
 	for _, e := range es {
 		kind, name, local, why := clip(e.Kind, 8), clip(e.Name, 120), clip(e.Local, 300), clip(e.Reason, 120)
+		if e.Outcome == attach.Failed {
+			if fixes.Add(e.Reason).Retry {
+				retry++
+				fmt.Fprintf(&b, "  못 올림(다시 할 것): %s %s - %s\n", kind, local, why)
+			} else {
+				fmt.Fprintf(&b, "  그대로: %s %s - %s\n", kind, local, why)
+			}
+			continue
+		}
 		switch {
-		case e.Outcome == attach.Failed && attach.Retryable(e.Reason):
-			retry++
-			fmt.Fprintf(&b, "  못 올림(다시 할 것): %s %s - %s\n", kind, local, why)
-		case e.Outcome == attach.Failed:
-			fmt.Fprintf(&b, "  그대로: %s %s - %s\n", kind, local, why)
 		case !apply:
 			fmt.Fprintf(&b, "  올릴 것: %s %s (%s) ← %s\n", kind, name, shortSHA(e.SHA), local)
 		default:
 			fmt.Fprintf(&b, "  %s: %s %s (%s) ← %s\n", e.Outcome, kind, name, shortSHA(e.SHA), local)
 		}
+	}
+	for _, l := range fixes.Lines("  ") {
+		b.WriteString(l + "\n")
 	}
 	return b.String(), retry
 }

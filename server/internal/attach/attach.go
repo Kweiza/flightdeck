@@ -341,7 +341,7 @@ func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 	st, err := statFile(f)
 	switch {
 	case err != nil:
-		return &localResult{reason: ReasonUnreadable}
+		return &localResult{reason: statErrReason(err)}
 	case !st.regular:
 		return &localResult{reason: ReasonNotRegular}
 	case st.nlink != 1:
@@ -369,6 +369,8 @@ func (r *Run) judgeLocal(ctx context.Context, path string) *localResult {
 			}
 			ign, err := r.env.Ignore(ctx, wt, strings.TrimPrefix(real, wt+"/"))
 			switch {
+			case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+				return &localResult{reason: ReasonTimeout} // 판정 못 함이 아니라 시간이 모자랐다 - 다시 할 사유
 			case err != nil:
 				return &localResult{reason: ReasonIgnoreUnsure}
 			case ign:

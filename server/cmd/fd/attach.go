@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -700,8 +699,9 @@ func refusedOf(v string) int {
 // 원경로로 다시 올리는 명령을 싣고, 아니면(MCP 결과 · 훅 결과 · 로그) 밑이름 · 사유만 싣는다. 바꾼 줄이 없으면 빈 글이다.
 //
 // ★ 참조 결과는 **이번 응답 머리**(Fd-Attachment-Refs)가 있으면 그것이 먼저다 - 짝을 다시 썼어도 이번 POST 가 처음 닿은 것일 수 있다.
-// ★ 다시 할지 · 고칠 길은 attach.NextOf 한 표를 읽는다(backfill 종료 코드와 같은 판정): 「다시:」는 Retry 인 사유에만, 그 밖은 고칠 길을,
-// 판단(note · finish)은 amend 로 못 고치므로 「새 note 로 참조 줄」을 낸다(minor).
+// ★ 다시 할지 · 고칠 길은 attach.NextOf 한 표를 읽는다(backfill 과 같은 판정 · 같은 attach.FixLines): 「다시:」는 Retry 인 사유에,
+// 「고친 뒤:」는 고친 뒤 같은 경로로 올리는 사유(ThenCmd)에 낸다 - 자동 첨부 줄은 원경로를 잃으니 꼬리가 유일한 복구 단서다. 판단(note ·
+// finish)은 amend 로 못 고치므로 「새 note 로 참조 줄」을 낸다(minor).
 func (r *AttachReport) Tail(local bool) string {
 	if r == nil || len(r.Entries) == 0 {
 		return ""
@@ -734,8 +734,8 @@ func (r *AttachReport) Tail(local bool) string {
 		head += " (같은 요청의 첫 결과를 그대로 보냈다 - 다시 올리지 않았다)"
 	}
 	lines := []string{head}
-	retry := false
-	var fixes nextLines // 사유마다의 고칠 길 · 다시 하기 전 할 일(attach.NextOf 한 표 - 같은 글은 한 줄로 모은다)
+	retry, then := false, false // 다시 할 실패 · 고친 뒤 같은 경로로 올릴 실패가 있나(이 기기 밖 화면의 명령 틀)
+	var fixes attach.FixLines   // 사유마다의 고칠 길 · 다시 하기 전 할 일(attach.NextOf 한 표 - 같은 글은 한 줄로 모은다)
 	for _, e := range r.Entries {
 		switch e.Outcome {
 		case attach.Uploaded, attach.Present:
@@ -743,23 +743,30 @@ func (r *AttachReport) Tail(local bool) string {
 			continue
 		}
 		lines = append(lines, "  "+e.Name+": 못 올림 - "+e.Reason)
-		n, _ := attach.NextOf(e.Reason)
-		fixes.add(n, e.Reason)
-		if !n.Retry || e.Local == "" {
+		n := fixes.Add(e.Reason)
+		if !n.Cmd() || e.Local == "" {
 			continue
 		}
-		retry = true
+		label := "다시"
+		if n.Retry {
+			retry = true
+		} else {
+			then, label = true, "고친 뒤"
+		}
 		if local {
-			lines = append(lines, "    다시: "+r.retryCmd(e.Kind, shellq.Word(e.Local)))
+			lines = append(lines, "    "+label+": "+r.retryCmd(e.Kind, shellq.Word(e.Local)))
 		}
 	}
 	if retry && !local {
 		lines = append(lines, "  다시 올리기: "+r.retryCmd("<종류>", "<경로>"))
 	}
-	if retry && r.Judgment {
-		lines = append(lines, "  (판단은 고쳐 쓸 수 없다 - 다시 올린 뒤 나온 참조 줄을 새 note 로 남겨라)")
+	if then && !local {
+		lines = append(lines, "  고친 뒤 올리기: "+r.retryCmd("<종류>", "<경로>"))
 	}
-	lines = append(lines, fixes.lines()...)
+	if (retry || then) && r.Judgment {
+		lines = append(lines, "  (판단은 고쳐 쓸 수 없다 - 올린 뒤 나온 참조 줄을 새 note 로 남겨라)")
+	}
+	lines = append(lines, fixes.Lines("  ")...)
 	if failed > 0 && r.ScopeWhy != "" {
 		lines = append(lines, "  (세션 스크래치 허용 없음: "+clip(r.ScopeWhy, 160)+")")
 	}
@@ -776,41 +783,6 @@ func (r *AttachReport) retryCmd(kind, path string) string {
 		cmd += " --project " + shellq.Word(r.Project)
 	}
 	return cmd
-}
-
-// nextLines 는 꼬리의 고칠 길 줄들이다: 같은 (다시 할지, 글) 이면 사유를 모아 한 줄 - 처음 나온 차례대로.
-type nextLines struct {
-	keys    []attach.Next
-	reasons map[attach.Next][]string
-}
-
-func (f *nextLines) add(n attach.Next, reason string) {
-	if n.Fix == "" {
-		return
-	}
-	if f.reasons == nil {
-		f.reasons = map[attach.Next][]string{}
-	}
-	rs, seen := f.reasons[n]
-	if !seen {
-		f.keys = append(f.keys, n)
-	}
-	if !slices.Contains(rs, reason) {
-		f.reasons[n] = append(rs, reason)
-	}
-}
-
-// lines 는 「고칠 길(사유 · …): 글」(다시 해도 같은 답) · 「다시 하기 전(사유 · …): 글」(다시 할 실패의 앞일)이다.
-func (f *nextLines) lines() []string {
-	var out []string
-	for _, n := range f.keys {
-		label := "고칠 길"
-		if n.Retry {
-			label = "다시 하기 전"
-		}
-		out = append(out, "  "+label+"("+strings.Join(f.reasons[n], " · ")+"): "+n.Fix)
-	}
-	return out
 }
 
 // attachTailOf 는 결과들의 꼬리를 잇는다.

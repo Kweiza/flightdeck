@@ -81,7 +81,16 @@ func openErrReason(err error) string {
 	case errors.Is(err, unix.ENXIO), errors.Is(err, unix.ENODEV):
 		return ReasonNotRegular
 	}
-	return ReasonUnreadable
+	return statErrReason(err)
+}
+
+// statErrReason 은 연 뒤 읽기 · fstat 오류의 고정 사유다: 권한(EACCES · EPERM)만 「읽을 수 없음」(고칠 길)이고, 그 밖(EMFILE · ENFILE ·
+// EIO · EINTR …)은 이 쓰기의 일시 사정이라 「사본을 못 뜸」(다시 할 사유)이다.
+func statErrReason(err error) string {
+	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
+		return ReasonUnreadable
+	}
+	return ReasonNoCopy
 }
 
 func euid() uint32 { return uint32(os.Geteuid()) }
