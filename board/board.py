@@ -748,12 +748,15 @@ def check_bind(addr):
 
 SECRET_WORDS = ("key", "secret", "token", "credential", "password", "passwd", "private", "auth",  # 조각 안 어디든(serviceAccountKey 도), 오탐은 감수
                 "netrc", "pgpass", "npmrc", "pypirc")  # 자격 파일류
-# 보이지 않는 글자 · 서식 글자(유니코드 15 의 Cf 전부)의 명시 목록(fd 첨부 invisibleRanges 와 한 벌 - 대조 시험이 맞댄다). unicodedata 를 안 쓰는
-# 까닭: 보드가 도는 3.9 는 유니코드 13 이라 U+0890 · U+0891 · U+13439..1343F 를 Cf 로 모른다. 이 목록을 지운 꼴에서도 이름 규칙을 잰다(s<U+200B>ecret).
-INVISIBLE_RANGES = ((0x00AD, 0x00AD), (0x0600, 0x0605), (0x061C, 0x061C), (0x06DD, 0x06DD), (0x070F, 0x070F), (0x0890, 0x0891),
-                    (0x08E2, 0x08E2), (0x180E, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064), (0x2066, 0x206F),
-                    (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0x110BD, 0x110BD), (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3),
-                    (0x1D173, 0x1D17A), (0xE0001, 0xE0001), (0xE0020, 0xE007F))
+# 보이지 않는 글자의 명시 목록(fd 첨부 invisibleRanges 와 한 벌 - 대조 시험이 맞댄다): 서식 글자(유니코드 15 의 Cf 전부)와 기본 무시 글자 가운데
+# Mn(U+034F · U+17B4..17B5 · U+180B..180F · 이체 선택자 U+FE00..FE0F · U+E0100..E01EF). unicodedata 를 안 쓰는 까닭: 보드가 도는 3.9 는
+# 유니코드 13 이라 U+0890 · U+0891 · U+13439..1343F · U+180F 를 모른다. 이 목록을 지운 꼴에서도 이름 규칙을 잰다(s<U+200B>ecret).
+# 결합 등급이 0 아닌 글자는 없다(정규화의 결합 문자 재정렬이 이 글자를 ASCII 글자 너머로 옮기지 않는다).
+INVISIBLE_RANGES = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x0600, 0x0605), (0x061C, 0x061C), (0x06DD, 0x06DD), (0x070F, 0x070F),
+                    (0x0890, 0x0891), (0x08E2, 0x08E2), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E),
+                    (0x2060, 0x2064), (0x2066, 0x206F), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0x110BD, 0x110BD),
+                    (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0001, 0xE0001), (0xE0020, 0xE007F),
+                    (0xE0100, 0xE01EF))
 _INVISIBLE = dict.fromkeys(c for lo, hi in INVISIBLE_RANGES for c in range(lo, hi + 1))  # str.translate 가 지우는 표
 # 여러 조각 낱말은 조각 사이 a-z0-9 아닌 글자를 건너뛴다(id_rsa.txt · ID-RSA.md). ssh 키 이름은 앞이 처음이거나 a-z0-9 아닌 글자일 때만(android-rsa.md 통과).
 SECRET_JOINED = re.compile(r"(?:^|[^a-z0-9])id[^a-z0-9]*(?:rsa|dsa|ecdsa|ed25519)|service[^a-z0-9]*account|admin[^a-z0-9]*sdk"
@@ -774,8 +777,8 @@ _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrst
 
 
 def ascii_lower(s):
-    """A-Z 만 소문자로(İ 같은 비ASCII 는 그대로 - fd 첨부의 Go 판과 같은 결과를 내려고). 숨김 · 확장자 판정은 이 꼴로만 잰다(비밀 꼴
-    이름은 fold 꼴로도 - secret_name)."""
+    """A-Z 만 소문자로(İ 같은 비ASCII 는 그대로 - fd 첨부의 Go 판과 같은 결과를 내려고). 확장자 판정은 이 꼴로만 잰다(숨김 · 비밀 꼴
+    이름은 fold 꼴로도 - name_forms)."""
     return s.translate(_ASCII_LOWER)
 
 
@@ -784,23 +787,42 @@ def strip_invisible(s):
     return s.translate(_INVISIBLE)
 
 
-# 유니코드 14 · 15 가 더한, fold 하면 ASCII 가 되는 글자(fd 첨부의 x/text 는 유니코드 15 라 접는다). 보드가 도는 3.9(유니코드 13)는 이
-# 글자들을 몰라 그대로 두므로 명시 표로 먼저 바꾼다(INVISIBLE_RANGES 와 같은 까닭). 대조 시험이 글자 하나씩 두 판의 fold 를 맞댄다.
-_FOLD_EXTRA = {0xA7F2: "c", 0xA7F3: "f", 0xA7F4: "q", 0x107A5: "q"}
+# 보드가 도는 3.9(유니코드 13)와 fd 첨부의 x/text(유니코드 15)의 fold 가 판정에 닿게 다른 글자(fd 첨부 foldDrift 와 한 벌): 유니코드 14 가 더한,
+# ASCII 로 접히는 위 첨자 글자들. 이 글자가 든 조각은 접는 법을 맞추지 않고 비밀 꼴로 거절한다(닫힌 쪽, 일반 이름에 안 쓰인다). 대조 시험이
+# 모든 코드 포인트에서 두 판의 fold 를 맞대어 남는 차이가 이 표뿐인지 잰다.
+FOLD_DRIFT = frozenset((0xA7F2, 0xA7F3, 0xA7F4, 0x107A5))
 
 
 def fold(s):
-    """유니코드 호환 정규화(NFKC) 뒤 대소문자 접기(fd 첨부 fold 와 한 벌). APFS 는 정규화 · 대소문자를 무시해 이름을 찾고(U+212A 켈빈 기호로
-    적은 Key.txt 가 key.txt 를 연다), 전각 · 수학 글자 · ß 같은 꼴은 눈에는 같은 낱말이다. 판정에만 쓴다(사유 글은 원래 조각)."""
-    return unicodedata.normalize("NFKC", s.translate(_FOLD_EXTRA)).casefold()
+    """호환 분해(NFKD) → 대소문자 접기 → 정준 분해(NFD) → U+034F 지우기(fd 첨부 fold 와 한 벌). APFS 는 정규화 · 대소문자를 무시해 이름을
+    찾고(U+212A 켈빈 기호로 적은 Key.txt 가 key.txt 를 연다), 전각 · 수학 글자 · ß 같은 꼴은 눈에는 같은 낱말이다. 분해 꼴이라 합성
+    여부(keý 와 key<U+0301>)가 판정을 가르지 않는다. U+034F 는 x/text 가 결합 문자 31개째부터 끼우고 파이썬은 안 끼우므로 두 판이 같아지게
+    지운다. 판정에만 쓴다(사유 글은 원래 조각)."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFKD", s).casefold()).replace("\u034f", "")
 
 
-def secret_name(part):
-    """경로 조각 하나가 비밀 꼴 이름인가(fd 첨부 secretName 과 한 벌). ASCII 소문자 꼴과 fold 꼴을, 각각 원래 꼴과 보이지 않는 글자를
-    지운 꼴로 재고 하나라도 걸리면 비밀 꼴이다(닫힌 쪽) - 지운 꼴은 낱말 사이에 숨긴 글자(s<U+200B>ecret)를, 원래 꼴은 그 글자가 ssh 키
-    이름의 앞 경계 노릇을 하던 것(x<U+200B>id_rsa)을 잡는다. fold 꼴은 켈빈 · 전각 · ß 를 낱말로 접고, ASCII 꼴은 fold 의 합성이 낱말을
-    깨는 것(key<U+0301> 는 NFKC 에서 keý)을 잡는다."""
-    return any(_secret_form(p) or _secret_form(strip_invisible(p)) for p in (ascii_lower(part), fold(part)))
+def name_forms(part):
+    """경로 조각 하나를 재는 꼴들(fd 첨부 nameForms 와 한 벌). ASCII 조각은 ASCII 소문자 꼴 하나다(fold 해도 같다). 비ASCII 조각은 ASCII
+    소문자 꼴과 fold 꼴을, 각각 원래 꼴과 보이지 않는 글자를 지운 꼴로 잰다 - 지운 꼴은 낱말 사이에 숨긴 글자(s<U+200B>ecret)를, 원래 꼴은
+    그 글자가 ssh 키 이름의 앞 경계 노릇을 하던 것(x<U+200B>id_rsa)을, fold 꼴은 켈빈 · 전각 · ß · 합성 글자를 잡고, ASCII 꼴은 fold 가 앞
+    경계를 지우는 것(² 는 fold 에서 2 라 ²id_rsa 의 id 앞이 a-z0-9 가 된다)을 잡는다."""
+    low = ascii_lower(part)
+    if part.isascii():
+        return (low,)
+    f = fold(part)
+    return (low, strip_invisible(low), f, strip_invisible(f))
+
+
+def hidden_name(forms):
+    """조각의 어느 꼴(forms = name_forms(조각))이든 점으로 시작하고 허용 숨김 조각이 아니면 숨김이다(fd 첨부 hiddenName, ．gnupg · ․env 처럼
+    접으면 점인 꼴도)."""
+    return any(p.startswith(".") and p not in DOT_ALLOWED for p in forms)
+
+
+def secret_name(part, forms):
+    """경로 조각 하나가 비밀 꼴 이름인가(fd 첨부 secretName 과 한 벌). 어느 꼴(forms = name_forms(part))이든 걸리면 비밀 꼴이다(닫힌 쪽),
+    FOLD_DRIFT 글자가 들어 있어도 그렇다."""
+    return any(ord(c) in FOLD_DRIFT for c in part) or any(_secret_form(p) for p in forms)
 
 
 def _secret_form(p):
@@ -822,12 +844,12 @@ def secret_head(head):
 
 def denied_parts(rest):
     for part in rest.split(os.sep):
-        p = ascii_lower(part)
-        if not p:
+        if not part:
             continue
-        if p.startswith(".") and p not in DOT_ALLOWED:
+        forms = name_forms(part)  # fold 는 조각마다 한 번
+        if hidden_name(forms):
             return "숨김 경로 조각: %s" % part
-        if secret_name(part):
+        if secret_name(part, forms):
             return "비밀 꼴 이름: %s" % part
     return ""
 
@@ -911,13 +933,13 @@ def warm_roots():
 def file_open(raw):
     """(실제 경로, 연 파일, '') 또는 (None, None, 까닭). 허용 뿌리 판정은 realpath 로(기호 링크 탈출 금지). 파일은 한 번만 열되
     경로째 열지 않고 맞은 뿌리의 고정 fd 에서 한 조각씩 O_NOFOLLOW 로 내려가 연다(open_under). 연 핸들로 일반 파일 · 링크 수 1 · 뿌리와
-    같은 장치인지, 핸들의 지금 실경로(fd_path)가 판정한 실제 경로와 같고(fold 꼴) 뿌리 아래이며 그 아래 조각(디스크에 적힌 이름)이 이름
-    규칙을 통과하는지, 내용 머리를 잰다
+    같은 장치인지, 판정한 실제 경로가 지금도 연 핸들과 같은 파일이고((st_dev, st_ino)) 핸들의 지금 실경로(fd_path)가 뿌리 아래이며 그 아래
+    조각(디스크에 적힌 이름)이 이름 규칙을 통과하는지, 내용 머리를 잰다
     (judge_handle). 부르는 쪽은 같은 핸들로 본문을 낸다(머리를 잰 뒤 경로를 바꿔치기해도 다른 파일이 안 나간다).
     남은 창 둘:
     - 하드 링크: 뿌리 밖 파일을 뿌리 안 이름으로 링크 → 우리가 연다 → 밖의 이름을 지운다(링크 수 1) → 링크 수를 잰다 → 밖의 이름을 다시
-      링크한다. 그 순간 핸들의 유일한 이름은 뿌리 안이라 Linux 에서는 실경로 대조도 통과한다(macOS 는 이 순서에서 F_GETPATH 가 지운 이름에
-      묶여 실패해 거절되지만 이름 캐시에 기댄 우연이다). 열기와 「이름이 하나뿐」을 한 번에 묻는 수단이 파이썬에 없다(그 공격자는 같은 사용자로
+      링크한다. 그 순간 핸들의 유일한 이름은 뿌리 안이라 같은 파일 대조도 통과한다(macOS 는 이 순서에서 F_GETPATH 가 지운 이름에 묶여
+      뿌리 밖 경로라 거절되기도 하지만 이름 캐시에 기댄 우연이다). 열기와 「이름이 하나뿐」을 한 번에 묻는 수단이 파이썬에 없다(그 공격자는 같은 사용자로
       뿌리에 쓸 수 있고 그 파일을 읽을 수 있어 복사로도 같은 일을 한다).
     - 같은 inode 에 덮어쓰기: 머리를 잰 뒤 같은 파일에 키를 써 넣으면 본문에 실린다. 불변 사본(fd 첨부의 비공개 사본)은 두지 않는다 -
       보드는 큰 영상을 Range 로 흘려 내므로."""
@@ -954,6 +976,15 @@ def file_open(raw):
     return real, f, ""
 
 
+def same_file(path, st):
+    """path 가 지금 st(연 핸들의 fstat)와 같은 파일인가. 기호 링크는 따라가지 않는다. 못 재면 다른 파일이다."""
+    try:
+        now = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return False
+    return (now.st_dev, now.st_ino) == (st.st_dev, st.st_ino)
+
+
 def judge_handle(fd, real, root, dev):
     """연 핸들 판정: '' 또는 까닭. fd 의 소유는 부르는 쪽에 남는다(원시 fd 로 재고, 파일 객체는 통과한 뒤에 만든다 - 디렉토리를 fdopen 하면
     예외라 fd 가 샌다)."""
@@ -969,7 +1000,9 @@ def judge_handle(fd, real, root, dev):
         held = fd_path(fd)
         if held is None:
             return "실경로를 못 잼"
-        if not held.startswith(root + os.sep) or fold(held) != fold(real):
+        # 파일 동일성은 이름 규칙(fold)과 따로 잰다: 판정한 실제 경로가 지금 가리키는 것이 연 핸들과 같은 파일인가((st_dev, st_ino)).
+        # 대소문자 · 정규화 별칭으로 열었어도 같은 파일이면 같고, 연 뒤 이름을 바꿔치기했으면 다르다(링크 수 1 이라 그 파일의 이름은 하나다).
+        if not held.startswith(root + os.sep) or not same_file(real, st):
             return "연 핸들 경로가 판정한 경로와 다름"
         # 뿌리 아래 조각을 디스크에 적힌 이름으로 다시 잰다(APFS 는 요청 꼴과 다르다: 부른 이름의 대소문자 · 정규화 별칭이 연 파일)
         why = denied_parts(held[len(root):])

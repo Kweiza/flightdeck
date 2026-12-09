@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // TestDeniedMatchesBoardPy 는 거절 규칙이 board/board.py 의 file_denied 와 **한 벌**인지 같은 말뭉치로 맞댄다(파이썬이 없으면 실패 -
@@ -56,7 +58,9 @@ func TestDeniedMatchesBoardPy(t *testing.T) {
 		"/tmp/claude-1000/x/android\u200b-rsa.md", "/tmp/claude-1000/x/env\u200b.ts",
 	}
 	for _, c := range foldCases {
-		corpus = append(corpus, "/tmp/claude-1000/x/"+c.name)
+		for _, v := range foldVariants(c.name) {
+			corpus = append(corpus, "/tmp/claude-1000/x/"+v)
+		}
 	}
 	in, _ := json.Marshal(map[string]any{"prefixes": prefixes, "paths": corpus})
 	script := `
@@ -203,11 +207,9 @@ func TestDeniedTable(t *testing.T) {
 		{"/tmp/claude-1000/x/env\u200b.ts", ""}, // 토큰 자리 규칙(첫 조각 아님)은 그대로
 	}
 	for _, c := range foldCases {
-		want := ""
-		if c.deny {
-			want = "비밀 꼴 이름: " + c.name
+		for _, v := range foldVariants(c.name) {
+			cases = append(cases, struct{ path, want string }{"/tmp/claude-1000/x/" + v, foldWant(c.want, v)})
 		}
-		cases = append(cases, struct{ path, want string }{"/tmp/claude-1000/x/" + c.name, want})
 	}
 	for _, c := range cases {
 		if got := Denied(c.path, prefixes); got != c.want {
@@ -227,95 +229,199 @@ func TestDeniedTable(t *testing.T) {
 	}
 }
 
-// foldCases 는 fold 꼴(NFKC + 대소문자 접기) 판정의 사전 부검 표다: 눈에 같은 낱말로 접히는 꼴은 거절, 접어도 낱말이 안 되거나 디스크에서
-// 다른 이름인 꼴(한글 NFC · NFD, 합자, 터키어 İ · ı, 낱말 안 결합 문자)은 통과다. test_board.py test_secret_name_fold 와 같은 표다.
-var foldCases = []struct {
-	name string
-	deny bool
-}{
-	{"\u212Aey.png", true},                                                      // 켈빈 기호 K
-	{"\uFF4B\uFF45\uFF59.png", true},                                            // 전각 key
-	{"\uFF33\uFF25\uFF23\uFF32\uFF25\uFF34.txt", true},                          // 전각 대문자 SECRET
-	{"cert.\uFF50\uFF45\uFF4D.txt", true},                                       // 전각 토큰 pem
-	{"\uFF49\uFF44\uFF3F\uFF52\uFF53\uFF41.txt", true},                          // 전각 id＿rsa(여러 조각 낱말)
-	{"pa\u00DFwd.txt", true},                                                    // ß -> ss
-	{"PA\u1E9EWORD.md", true},                                                   // 대문자 ẞ -> ss
-	{"\u017Fecret.txt", true},                                                   // 긴 s
-	{"\U0001D424\U0001D41E\U0001D432.png", true},                                // 수학 굵은 key
-	{"\u24DA\u24D4\u24E8.png", true},                                            // 동그라미 key
-	{"se\uA7F2ret.txt", true},                                                   // 유니코드 14 위 첨자 C(파이썬 3.9 는 모른다)
-	{"\uFF53\u200B\uFF45\uFF43\uFF52\uFF45\uFF54.txt", true},                    // 전각 + 폭 없는 공백(fold 뒤 지운 꼴)
-	{"x\u200B\uFF49\uFF44_rsa.txt", true},                                       // 폭 없는 공백이 앞 경계(fold 원래 꼴)
-	{"key\u0301.png", true},                                                     // 낱말 뒤 결합 문자: fold 는 keý 지만 ASCII 꼴이 잡는다
-	{"\u0130.env.json", true},                                                   // 터키어 İ 뒤 토큰
-	{"\uC2A4\uD06C\uB9B0\uC0F7.png", false},                                     // 한글 NFC
-	{"\u1109\u1173\u110F\u1173\u1105\u1175\u11AB\u1109\u1163\u11BA.png", false}, // 한글 NFD
-	{"pro\uFB01le.png", false},                                                  // 합자 ﬁ -> fi(낱말이 안 된다)
-	{"stra\u00DFe.md", false},                                                   // ß -> ss(낱말이 안 된다)
-	{"\u0130D_RSA.txt", false},                                                  // 터키어 İ -> i + U+0307(id 가 아니다)
-	{"pr\u0131vate.png", false},                                                 // 점 없는 ı 는 접히지 않는다
-	{"ke\u0301y.png", false},                                                    // 낱말 안 결합 문자(kéy)
-	{"cafe\u0301.md", false},                                                    // 결합 문자 NFD
-	{"\u216B-notes.md", false},                                                  // 로마 숫자 Ⅻ -> xii
-	{"\u2122-logo.png", false},                                                  // ™ -> tm
+// foldCases 는 fold 꼴(호환 분해 + 대소문자 접기 + 정준 분해) 판정의 사전 부검 표다: 눈에 같은 낱말로 접히는 꼴은 비밀 꼴, 접으면 점으로
+// 시작하는 꼴은 숨김, 접어도 낱말이 안 되거나 디스크에서 다른 이름인 꼴(한글, 합자, 터키어 İ · ı, 낱말 안 결합 문자)은 통과다. 이름마다
+// NFC · NFD 꼴도 같은 판정이어야 한다(foldVariants). test_board.py FOLD_CASES 와 같은 표다.
+var foldCases = []struct{ name, want string }{
+	{"\u212Aey.png", "비밀"},                                   // 켈빈 기호 K
+	{"\uFF4B\uFF45\uFF59.png", "비밀"},                         // 전각 key
+	{"\uFF33\uFF25\uFF23\uFF32\uFF25\uFF34.txt", "비밀"},       // 전각 대문자 SECRET
+	{"cert.\uFF50\uFF45\uFF4D.txt", "비밀"},                    // 전각 토큰 pem
+	{"\uFF49\uFF44\uFF3F\uFF52\uFF53\uFF41.txt", "비밀"},       // 전각 id＿rsa(여러 조각 낱말)
+	{"pa\u00DFwd.txt", "비밀"},                                 // ß -> ss
+	{"PA\u1E9EWORD.md", "비밀"},                                // 대문자 ẞ -> ss
+	{"\u017Fecret.txt", "비밀"},                                // 긴 s
+	{"\U0001D424\U0001D41E\U0001D432.png", "비밀"},             // 수학 굵은 key
+	{"\u24DA\u24D4\u24E8.png", "비밀"},                         // 동그라미 key
+	{"se\uA7F2ret.txt", "비밀"},                                // 유니코드 14 위 첨자 C(foldDrift)
+	{"notes\U000107A5.md", "비밀"},                             // foldDrift 글자는 낱말이 안 돼도 거절
+	{"\uFF53\u200B\uFF45\uFF43\uFF52\uFF45\uFF54.txt", "비밀"}, // 전각 + 폭 없는 공백(fold 뒤 지운 꼴)
+	{"x\u200B\uFF49\uFF44_rsa.txt", "비밀"},                    // 폭 없는 공백이 앞 경계(fold 원래 꼴)
+	{"key\u0301.png", "비밀"},                                  // keý 분해 꼴
+	{"ke\u00FD.png", "비밀"},                                   // keý 합성 꼴(APFS 에서 같은 파일)
+	{"\u212Ae\u00FD.png", "비밀"},                              // 켈빈 + 합성 ý
+	{"KE\u00DD.png", "비밀"},                                   // 대문자 합성 Ý
+	{"\u0130.env.json", "비밀"},                                // 터키어 İ 뒤 토큰
+	{"\u00B2id_rsa.txt", "비밀"},                               // ² 앞 경계(fold 는 2 라 ASCII 꼴이 잡는다)
+	{"\uFF4B\u034F\uFF45\uFF59.png", "비밀"},                   // 결합 문자소 이음 U+034F
+	{"k\uFE0Fey.png", "비밀"},                                  // 이체 선택자
+	{"k\U000E0100ey.png", "비밀"},                              // 보충 이체 선택자
+	{"\uFF53\uFF45\uFF43\uFF52\uFF45\uFF54" + strings.Repeat("\u0301", 31) + ".txt", "비밀"}, // 결합 문자 31개(x/text 가 U+034F 를 끼운다)
+	{"\uFF4B\uFF45\uFF59\u0316\u0301.png", "비밀"},                                           // 결합 순서 아래 · 위
+	{"\uFF4B\uFF45\uFF59\u0301\u0316.png", "비밀"},                                           // 결합 순서 위 · 아래
+	{"\uFF0Egnupg.png", "숨김"},                                                              // 전각 점
+	{"\u2024env.png", "숨김"},                                                                // 한 점 이끌기표
+	{"\u200B.git.png", "숨김"},                                                               // 보이지 않는 글자 뒤 점
+	{"\uFF0Eclaude/a.png", ""},                                                             // 접으면 허용 숨김 조각
+	{"\uC2A4\uD06C\uB9B0\uC0F7.png", ""},                                                   // 한글
+	{"pro\uFB01le.png", ""},                                                                // 합자 ﬁ -> fi(낱말이 안 된다)
+	{"stra\u00DFe.md", ""},                                                                 // ß -> ss(낱말이 안 된다)
+	{"\u0130D_RSA.txt", ""},                                                                // 터키어 İ -> i + U+0307(id 가 아니다)
+	{"pr\u0131vate.png", ""},                                                               // 점 없는 ı 는 접히지 않는다
+	{"ke\u0301y.png", ""},                                                                  // 낱말 안 결합 문자(kéy)
+	{"caf\u00E9.md", ""},                                                                   // 합성 é
+	{"\u216B-notes.md", ""},                                                                // 로마 숫자 Ⅻ -> xii
+	{"\u2122-logo.png", ""},                                                                // ™ -> tm
+	{"\u2764\uFE0F.png", ""},                                                               // 이모지 + 이체 선택자
+	{"\uFF53" + strings.Repeat("\u0301", 30) + "ecret.txt", ""},                            // 결합 문자 30개가 낱말을 끊는다
+	{"\uFF53" + strings.Repeat("\u0301", 31) + "ecret.txt", ""},                            // 결합 문자 31개가 낱말을 끊는다
+	{"a\u0301\u0316uth.md", ""},                                                            // 결합 순서 위 · 아래가 낱말을 끊는다
+	{"a\u0316\u0301uth.md", ""},                                                            // 결합 순서 아래 · 위가 낱말을 끊는다
 }
 
-// TestFoldMatchesBoardPy 는 fold 가 board.py fold 와 한 벌인지 글자 하나씩 맞댄다: 모든 코드 포인트 가운데 fold 꼴에 ASCII 가 들어가는
-// 것(비밀 꼴 규칙은 ASCII 로만 잰다)의 fold 꼴이 같아야 한다. x/text 와 파이썬 unicodedata 의 유니코드 판이 다르면 빨갛다(board.py
-// _FOLD_EXTRA 를 늘린다). 보드가 도는 /usr/bin/python3 가 있으면 그것으로도 잰다(3.9 는 유니코드 13).
+// foldVariants 는 이름과 그 NFC · NFD 꼴이다(APFS 에서는 같은 파일).
+func foldVariants(name string) []string {
+	return []string{name, norm.NFC.String(name), norm.NFD.String(name)}
+}
+
+// foldWant 는 foldCases 의 기대 판정 낱말을 Denied 의 글로 바꾼다.
+func foldWant(want, name string) string {
+	switch want {
+	case "비밀":
+		return "비밀 꼴 이름: " + name
+	case "숨김":
+		return "숨김 경로 조각: " + name
+	}
+	return ""
+}
+
+// foldProbes 는 글자 하나로는 안 보이는 여러 글자 fold 꼴이다: 결합 문자 30 · 31개(x/text 는 31개째부터 U+034F 를 끼운다)와 결합 순서.
+var foldProbes = []string{
+	"a" + strings.Repeat("\u0301", 30) + "b", "a" + strings.Repeat("\u0301", 31) + "b", "a" + strings.Repeat("\u0301", 70) + "b",
+	"\uFF4B\uFF45\uFF59\u0316\u0301", "\uFF4B\uFF45\uFF59\u0301\u0316", "\u212Ae\u00FD", "K\u034Fe",
+}
+
+// foldProjection 은 fold 꼴을 이름 규칙이 보는 만큼만 남긴다: ASCII 는 그대로, 보이지 않는 글자는 ~, 그 밖의 글자 묶음은 NUL 하나.
+func foldProjection(s string) string {
+	var b strings.Builder
+	last := rune(-1)
+	for _, r := range s {
+		switch {
+		case r < 0x80:
+			b.WriteRune(r)
+		case stripInvisible(string(r)) == "":
+			b.WriteByte('~')
+		case last == 0:
+			continue
+		default:
+			b.WriteByte(0)
+			r = 0
+		}
+		last = r
+	}
+	return b.String()
+}
+
+// TestFoldMatchesBoardPy 는 fold 가 board.py fold 와 한 벌인지 잰다. 모든 코드 포인트에서 fold 꼴의 투영(foldProjection - 비밀 꼴 ·
+// 숨김 규칙은 ASCII 와 보이지 않는 글자로만 잰다)이 같아야 하고, 다른 글자는 foldDrift 뿐이어야 한다(그 글자는 판정이 접는 법과 무관하게
+// 거절이다). 분해 꼴이라 합성이 없고 보이지 않는 글자의 결합 등급이 모두 0 이라, 글자마다 투영이 같으면 문자열의 판정도 같다 - 결합 문자
+// 재정렬은 비ASCII 끼리만 자리를 바꾼다. 여러 글자 꼴(foldProbes)은 fold 꼴 자체를 맞댄다. x/text 와 파이썬 unicodedata 의 유니코드 판이
+// 다르면 빨갛다. 보드가 도는 /usr/bin/python3(3.9 는 유니코드 13)가 있으면 그것으로도 잰다.
 func TestFoldMatchesBoardPy(t *testing.T) {
 	want := map[string]string{}
 	for c := rune(0x80); c <= unicode.MaxRune; c++ {
 		if 0xD800 <= c && c <= 0xDFFF {
 			continue
 		}
-		if f := fold(string(c)); f != string(c) && strings.IndexFunc(f, func(r rune) bool { return r < 0x80 }) >= 0 {
-			want[strconv.Itoa(int(c))] = f
+		if p := foldProjection(fold(string(c))); p != "\x00" {
+			want[strconv.Itoa(int(c))] = p
 		}
 	}
 	if len(want) == 0 {
-		t.Fatal("ASCII 로 접히는 글자를 하나도 못 셌다")
+		t.Fatal("투영이 남는 글자를 하나도 못 셌다")
 	}
-	pys := []string{}
-	if py, err := exec.LookPath("python3"); err == nil {
-		pys = append(pys, py)
-	} else {
+	probes := make([]string, len(foldProbes))
+	for i, p := range foldProbes {
+		probes[i] = fold(p)
+	}
+	py, err := exec.LookPath("python3")
+	if err != nil {
 		t.Fatal("python3 가 없다 - fold 대조를 못 한다")
 	}
+	pys := []string{py}
 	if _, err := os.Stat("/usr/bin/python3"); err == nil {
 		pys = append(pys, "/usr/bin/python3")
+	} else {
+		t.Log("/usr/bin/python3 가 없다 - 3.9 대조 건너뜀")
 	}
+	in, _ := json.Marshal(foldProbes)
 	for _, py := range pys {
-		out, err := exec.Command(py, "-I", "-B", "-c", `
+		cmd := exec.Command(py, "-I", "-B", "-c", `
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import board
-out = {}
+def proj(s):
+    out = []
+    for ch in s:
+        if ch < "\x80":
+            out.append(ch)
+        elif not board.strip_invisible(ch):
+            out.append("~")
+        elif not out or out[-1] != "\0":
+            out.append("\0")
+    return "".join(out)
+chars = {}
 for c in range(0x80, 0x110000):
     if 0xD800 <= c <= 0xDFFF:
         continue
-    f = board.fold(chr(c))
-    if f != chr(c) and any(x < "\x80" for x in f):
-        out[str(c)] = f
-print(json.dumps(out))
-`, filepath.Join("..", "..", "..", "board")).Output()
+    p = proj(board.fold(chr(c)))
+    if p != "\0":
+        chars[str(c)] = p
+probes = [board.fold(p) for p in json.load(sys.stdin)]
+print(json.dumps({"chars": chars, "probes": probes, "drift": sorted(board.FOLD_DRIFT)}))
+`, filepath.Join("..", "..", "..", "board"))
+		cmd.Stdin = strings.NewReader(string(in))
+		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%s 로 board.py 를 못 돌렸다: %v", py, err)
 		}
-		var got map[string]string
+		var got struct {
+			Chars  map[string]string
+			Probes []string
+			Drift  []rune
+		}
 		if err := json.Unmarshal(out, &got); err != nil {
 			t.Fatalf("%s 의 답을 못 읽었다: %v", py, err)
 		}
-		for k, f := range want {
-			if got[k] != f {
-				n, _ := strconv.Atoi(k)
-				t.Errorf("%s: U+%04X 의 fold Go %q · board.py %q", py, n, f, got[k])
+		if len(got.Drift) != len(foldDrift) {
+			t.Fatalf("%s: foldDrift 표가 다르다: Go %v · board.py %X", py, foldDrift, got.Drift)
+		}
+		for _, r := range got.Drift {
+			if !foldDrift[r] {
+				t.Fatalf("%s: board.py FOLD_DRIFT 의 U+%04X 가 Go 표에 없다", py, r)
 			}
 		}
-		for k, f := range got {
-			if _, ok := want[k]; !ok {
-				n, _ := strconv.Atoi(k)
-				t.Errorf("%s: U+%04X 의 fold Go 없음 · board.py %q", py, n, f)
+		keys := map[string]bool{}
+		for k := range want {
+			keys[k] = true
+		}
+		for k := range got.Chars {
+			keys[k] = true
+		}
+		for k := range keys {
+			n, _ := strconv.Atoi(k)
+			if foldDrift[rune(n)] {
+				continue
+			}
+			if got.Chars[k] != want[k] {
+				t.Errorf("%s: U+%04X 의 fold 투영 Go %q · board.py %q", py, n, want[k], got.Chars[k])
+			}
+		}
+		if !slices.Equal(got.Probes, probes) {
+			for i := range probes {
+				if i >= len(got.Probes) || got.Probes[i] != probes[i] {
+					t.Errorf("%s: %q 의 fold Go %+q · board.py %+q", py, foldProbes[i], probes[i], got.Probes[i])
+				}
 			}
 		}
 	}

@@ -114,39 +114,62 @@ class Files(unittest.TestCase):
                      "make-your-first-card.md", "5sec-retry.log", "android-rsa.md", "internet-rc.md", "dotenv.txt"):  # 오탐이던 이름
             self.assertEqual(B.file_denied("/r/" + name), "", name)
 
-    # fold 꼴(NFKC + 대소문자 접기) 사전 부검 표(fd 첨부 deny_py_test.go foldCases 와 같은 표): 눈에 같은 낱말로 접히는 꼴은 거절, 접어도
-    # 낱말이 안 되거나 디스크에서 다른 이름인 꼴(한글 NFC · NFD, 합자, 터키어 İ · ı, 낱말 안 결합 문자)은 통과다.
+    # fold 꼴(호환 분해 + 대소문자 접기 + 정준 분해) 사전 부검 표(fd 첨부 deny_py_test.go foldCases 와 같은 표): 눈에 같은 낱말로 접히는 꼴은
+    # 비밀 꼴, 접으면 점으로 시작하는 꼴은 숨김, 접어도 낱말이 안 되거나 디스크에서 다른 이름인 꼴(한글, 합자, 터키어 İ · ı, 낱말 안 결합
+    # 문자)은 통과다. 이름마다 NFC · NFD 꼴도 같은 판정이어야 한다(APFS 에서는 같은 파일).
     FOLD_CASES = (
-        ("Key.png", True),  # 켈빈 기호 K
-        ("ｋｅｙ.png", True),  # 전각 key
-        ("ＳＥＣＲＥＴ.txt", True),  # 전각 대문자 SECRET
-        ("cert.ｐｅｍ.txt", True),  # 전각 토큰 pem
-        ("ｉｄ＿ｒｓａ.txt", True),  # 전각 id＿rsa(여러 조각 낱말)
-        ("paßwd.txt", True),  # ß -> ss
-        ("PAẞWORD.md", True),  # 대문자 ẞ -> ss
-        ("ſecret.txt", True),  # 긴 s
-        ("\U0001d424\U0001d41e\U0001d432.png", True),  # 수학 굵은 key
-        ("ⓚⓔⓨ.png", True),  # 동그라미 key
-        ("seꟲret.txt", True),  # 유니코드 14 위 첨자 C(3.9 는 모른다 - _FOLD_EXTRA)
-        ("ｓ​ｅｃｒｅｔ.txt", True),  # 전각 + 폭 없는 공백(fold 뒤 지운 꼴)
-        ("x​ｉｄ_rsa.txt", True),  # 폭 없는 공백이 앞 경계(fold 원래 꼴)
-        ("keý.png", True),  # 낱말 뒤 결합 문자: fold 는 keý 지만 ASCII 꼴이 잡는다
-        ("İ.env.json", True),  # 터키어 İ 뒤 토큰
-        ("스크린샷.png", False),  # 한글 NFC
-        ("스크린샷.png", False),  # 한글 NFD
-        ("proﬁle.png", False),  # 합자 ﬁ -> fi(낱말이 안 된다)
-        ("straße.md", False),  # ß -> ss(낱말이 안 된다)
-        ("İD_RSA.txt", False),  # 터키어 İ -> i + U+0307(id 가 아니다)
-        ("prıvate.png", False),  # 점 없는 ı 는 접히지 않는다
-        ("kéy.png", False),  # 낱말 안 결합 문자(kéy)
-        ("café.md", False),  # 결합 문자 NFD
-        ("Ⅻ-notes.md", False),  # 로마 숫자 Ⅻ -> xii
-        ("™-logo.png", False),  # ™ -> tm
+        ("\u212aey.png", "비밀"),  # 켈빈 기호 K
+        ("\uff4b\uff45\uff59.png", "비밀"),  # 전각 key
+        ("\uff33\uff25\uff23\uff32\uff25\uff34.txt", "비밀"),  # 전각 대문자 SECRET
+        ("cert.\uff50\uff45\uff4d.txt", "비밀"),  # 전각 토큰 pem
+        ("\uff49\uff44\uff3f\uff52\uff53\uff41.txt", "비밀"),  # 전각 id＿rsa(여러 조각 낱말)
+        ("pa\u00dfwd.txt", "비밀"),  # ß -> ss
+        ("PA\u1e9eWORD.md", "비밀"),  # 대문자 ẞ -> ss
+        ("\u017fecret.txt", "비밀"),  # 긴 s
+        ("\U0001d424\U0001d41e\U0001d432.png", "비밀"),  # 수학 굵은 key
+        ("\u24da\u24d4\u24e8.png", "비밀"),  # 동그라미 key
+        ("se\ua7f2ret.txt", "비밀"),  # 유니코드 14 위 첨자 C(foldDrift)
+        ("notes\U000107a5.md", "비밀"),  # foldDrift 글자는 낱말이 안 돼도 거절
+        ("\uff53\u200b\uff45\uff43\uff52\uff45\uff54.txt", "비밀"),  # 전각 + 폭 없는 공백(fold 뒤 지운 꼴)
+        ("x\u200b\uff49\uff44_rsa.txt", "비밀"),  # 폭 없는 공백이 앞 경계(fold 원래 꼴)
+        ("key\u0301.png", "비밀"),  # keý 분해 꼴
+        ("ke\u00fd.png", "비밀"),  # keý 합성 꼴(APFS 에서 같은 파일)
+        ("\u212ae\u00fd.png", "비밀"),  # 켈빈 + 합성 ý
+        ("KE\u00dd.png", "비밀"),  # 대문자 합성 Ý
+        ("\u0130.env.json", "비밀"),  # 터키어 İ 뒤 토큰
+        ("\u00b2id_rsa.txt", "비밀"),  # ² 앞 경계(fold 는 2 라 ASCII 꼴이 잡는다)
+        ("\uff4b\u034f\uff45\uff59.png", "비밀"),  # 결합 문자소 이음 U+034F
+        ("k\ufe0fey.png", "비밀"),  # 이체 선택자
+        ("k\U000e0100ey.png", "비밀"),  # 보충 이체 선택자
+        ("\uff53\uff45\uff43\uff52\uff45\uff54" + "\u0301" * 31 + ".txt", "비밀"),  # 결합 문자 31개(x/text 가 U+034F 를 끼운다)
+        ("\uff4b\uff45\uff59\u0316\u0301.png", "비밀"),  # 결합 순서 아래 · 위
+        ("\uff4b\uff45\uff59\u0301\u0316.png", "비밀"),  # 결합 순서 위 · 아래
+        ("\uff0egnupg.png", "숨김"),  # 전각 점
+        ("\u2024env.png", "숨김"),  # 한 점 이끌기표
+        ("\u200b.git.png", "숨김"),  # 보이지 않는 글자 뒤 점
+        ("\uff0eclaude/a.png", ""),  # 접으면 허용 숨김 조각
+        ("\uc2a4\ud06c\ub9b0\uc0f7.png", ""),  # 한글
+        ("pro\ufb01le.png", ""),  # 합자 ﬁ -> fi(낱말이 안 된다)
+        ("stra\u00dfe.md", ""),  # ß -> ss(낱말이 안 된다)
+        ("\u0130D_RSA.txt", ""),  # 터키어 İ -> i + U+0307(id 가 아니다)
+        ("pr\u0131vate.png", ""),  # 점 없는 ı 는 접히지 않는다
+        ("ke\u0301y.png", ""),  # 낱말 안 결합 문자(kéy)
+        ("caf\u00e9.md", ""),  # 합성 é
+        ("\u216b-notes.md", ""),  # 로마 숫자 Ⅻ -> xii
+        ("\u2122-logo.png", ""),  # ™ -> tm
+        ("\u2764\ufe0f.png", ""),  # 이모지 + 이체 선택자
+        ("\uff53" + "\u0301" * 30 + "ecret.txt", ""),  # 결합 문자 30개가 낱말을 끊는다
+        ("\uff53" + "\u0301" * 31 + "ecret.txt", ""),  # 결합 문자 31개가 낱말을 끊는다
+        ("a\u0301\u0316uth.md", ""),  # 결합 순서 위 · 아래가 낱말을 끊는다
+        ("a\u0316\u0301uth.md", ""),  # 결합 순서 아래 · 위가 낱말을 끊는다
     )
 
     def test_secret_name_fold(self):
-        for name, deny in self.FOLD_CASES:
-            self.assertEqual(B.file_denied("/r/" + name), "비밀 꼴 이름: " + name if deny else "", name)
+        import unicodedata
+        reason = {"비밀": "비밀 꼴 이름: ", "숨김": "숨김 경로 조각: "}
+        for name, want in self.FOLD_CASES:
+            for v in {name, unicodedata.normalize("NFC", name), unicodedata.normalize("NFD", name)}:
+                self.assertEqual(B.file_denied("/r/" + v), reason[want] + v if want else "", ascii(v))
 
     def test_secret_name_invisible(self):
         # 보이지 않는 글자(Cf)를 지운 꼴에서 낱말 · 토큰 · 여러 조각 낱말을 잰다(U+0890 · U+1343F 는 3.9 의 unicodedata 가 Cf 로 모른다),
@@ -362,6 +385,14 @@ class FileOpenRace(unittest.TestCase):
         os.link(self.shot, os.path.join(self.root, "twin.txt"))
         self.assertEqual(self.opened(self.shot), (None, None, "하드 링크"))
 
+    def test_moved_after_open_is_judged_by_file_identity(self):
+        """연 뒤 연 파일을 뿌리 안 다른 이름으로 옮기고 판정한 이름 자리에 다른 파일을 놓으면(링크 수 1 그대로, 핸들 경로도 뿌리 안 통과 이름)
+        판정한 경로는 이제 다른 파일이다 - 파일 동일성은 이름 규칙과 따로 (st_dev, st_ino) 로 잰다."""
+        def swap(_):
+            os.rename(self.shot, os.path.join(self.root, "sub", "moved.txt"))
+            self.write(self.shot, b"other")
+        self.assertEqual(self.racing("opened", swap), (None, None, "연 핸들 경로가 판정한 경로와 다름"))
+
     def test_hard_link_window_left_open(self):
         """남은 창(file_open 설명 「하드 링크」)을 고정한다: 연 뒤 · 링크 수를 재기 전에 밖의 이름을 지우면 핸들의 이름은 뿌리 안 하나뿐이라
         통과한다(Linux). macOS 는 이 순서에서 F_GETPATH 가 지운 밖의 이름에 묶여 실패해 거절되지만, vnode 이름 캐시에 기댄 우연이라
@@ -408,8 +439,8 @@ class FileOpenRace(unittest.TestCase):
         그 규칙을 빠져나간 별칭이 있어도 연 핸들의 디스크 이름으로 다시 잰다(여기서는 앞 판정을 통과로 바꿔 뒤 판정만 잰다). 대소문자를
         가리는 파일 시스템(Linux)에서는 그런 파일이 없다."""
         self.write(os.path.join(self.root, "a", "key.txt"), b"plain")
-        alias = os.path.join(self.root, "a", "Key.txt")
-        self.assertEqual(self.opened(alias), (None, None, "비밀 꼴 이름: Key.txt"))
+        alias = os.path.join(self.root, "a", "\u212aey.txt")
+        self.assertEqual(self.opened(alias), (None, None, "비밀 꼴 이름: \u212aey.txt"))
         with unittest.mock.patch.object(B, "file_denied", lambda path: ""):
             real, body, why = self.opened(alias)
         self.assertEqual((real, body), (None, None))
