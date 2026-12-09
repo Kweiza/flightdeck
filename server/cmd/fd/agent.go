@@ -160,7 +160,7 @@ func agentLock(root string, create bool) (release func(), held bool, err error) 
 	if err != nil {
 		return nil, false, err
 	}
-	ok, err := filelock.TryLock(f)
+	ok, err := filelock.Acquire(f, 0, 0) // 한 번만 잰다 - 기다림은 agentLockWait 가 문맥 안에서 한다
 	if err != nil || !ok {
 		f.Close()
 		return nil, false, err

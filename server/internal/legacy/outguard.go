@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/kweiza/flightdeck/internal/ledger"
 )
 
 // OutTargetVerdict 는 되쓰기 대상 디렉토리에 써도 되는지의 판정이다.
@@ -70,7 +72,14 @@ func InspectOutTarget(dir string) (exists, isGitWorktree, hasLegacy bool, entrie
 		if rerr != nil {
 			return true, false, false, 0, fmt.Errorf("되쓸 자리를 훑지 못했다(%q): %w", clip(dir, 200), rerr)
 		}
-		entries = len(ents)
+		// ★ 판단 원장 자리의 쓰기 잠금 파일(ledger.LockName)은 항목으로 세지 않는다 - 서버 백업이나 fd export --judgments 가
+		//   잠금을 잡느라 만든 숨김 파일이고 사람의 산출물이 아니다. 그것 하나로 빈 자리가 「비어 있지 않은 자리」가 되면 잠금
+		//   안에서 자리를 다시 재는 쪽이 늘 거절한다. 어느 형식으로 되쓰든 같은 판정을 받는다.
+		for _, e := range ents {
+			if e.Name() != ledger.LockName {
+				entries++
+			}
+		}
 		for _, sub := range []string{"sessions", "queue", "handoffs"} {
 			if _, e := os.Stat(filepath.Join(dir, ".claude", sub)); e == nil {
 				hasLegacy = true

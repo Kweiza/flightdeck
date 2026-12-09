@@ -317,17 +317,11 @@ func (a *App) runExport(ctx context.Context, args []string, out io.Writer) int {
 // ★ 원장은 같은 자리에 계속 쓰는 것이 정상 사용이다. 자기 산출물이면 갱신으로 본다 — 안 그러면 두 번째 실행부터 매번 --force 를
 // 요구받는다. git 작업 트리는 여기서도 안 뚫린다(ForceAllows 가 그것을 허용하지 않는다).
 //
-// ★ 판단 원장 자리의 잠금 파일(ledger.LockName)은 항목으로 세지 않는다 - 잠금을 잡느라 이 명령이 방금 만들었거나 서버 백업이
-// 남긴 것이고, 그것 하나로 빈 자리가 「비어 있지 않은 자리」가 되면 잠금 안의 재판정이 늘 거절한다.
+// ★ 판단 원장 자리의 잠금 파일(ledger.LockName)은 항목으로 안 센다 - 그 판정은 legacy.InspectOutTarget 에 있다.
 func (a *App) judgeExportTarget(outDir string, judgments, force bool) (string, int) {
 	outExists, inGit, hasLegacy, outEntries, ierr := legacy.InspectOutTarget(outDir)
 	if ierr != nil {
 		return ierr.Error(), 2
-	}
-	if judgments && outEntries > 0 {
-		if _, err := os.Lstat(filepath.Join(outDir, ledger.LockName)); err == nil {
-			outEntries--
-		}
 	}
 	v := legacy.JudgeOutTarget(outExists, inGit, hasLegacy, outEntries)
 	if v.OK {

@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/kweiza/flightdeck/internal/ledger"
 )
 
 // 되쓰기 대상 판정. 이 도구 전체가 "이관 원본은 읽기 전용"이라는 규율 위에 서 있는데,
@@ -85,5 +87,26 @@ func TestInspectOutTargetCountsAndFindsLegacy(t *testing.T) {
 	}
 	if !exists || !hasLegacy || n != 1 {
 		t.Errorf("exists=%v hasLegacy=%v entries=%d — 기대 true/true/1", exists, hasLegacy, n)
+	}
+}
+
+// 판단 원장 자리의 쓰기 잠금 파일은 항목으로 안 센다 - 잠금 파일만 있는 자리는 빈 자리다.
+func TestInspectOutTargetIgnoresLedgerLockFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ledger.LockName), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exists, _, _, n, err := InspectOutTarget(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists || n != 0 {
+		t.Errorf("exists=%v entries=%d — 기대 true/0", exists, n)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "other"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, n, _ := InspectOutTarget(dir); n != 1 {
+		t.Errorf("잠금 파일 옆 항목 하나를 %d 개로 셌다", n)
 	}
 }
