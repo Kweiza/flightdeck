@@ -36,7 +36,7 @@ import (
 
 // SchemaVersion 은 **이 바이너리가 아는** 스키마 버전이다. Postgres 기준선 위 pgMigrations 로 닿는다.
 // DB 가 이보다 높으면 연다는 것 자체가 조용히 망가지는 경로이므로 거절한다.
-const SchemaVersion = 32
+const SchemaVersion = 33
 
 // Migration 은 증분 하나다.
 type Migration struct {
@@ -634,6 +634,8 @@ func (s *Store) txRun(ctx context.Context, fn func(*Tx) error) (*Tx, error) {
 type ObsTx struct {
 	tx  *txConn
 	ctx context.Context
+	// device · project 는 이 트랜잭션이 잠근 좌표다(관측 키 · 프로젝트 행). 관측 쓰기는 이 좌표에만 한다(observation.go).
+	device, project string
 }
 
 // Ctx 는 이 트랜잭션이 물고 있는 컨텍스트다.
@@ -649,7 +651,7 @@ func (s *Store) ObsTx(ctx context.Context, device, project string, fn func(*ObsT
 		if err := s.obsGate(ctx, tx, project); err != nil {
 			return err
 		}
-		return fn(&ObsTx{tx: tx, ctx: ctx})
+		return fn(&ObsTx{tx: tx, ctx: ctx, device: device, project: project})
 	}, nil, nil)
 }
 
@@ -1419,7 +1421,15 @@ const launchVolatile = "24시간 창의 띄움 기록 - 다음 세션 열기가 
 var downVolatileTables = map[string]string{
 	"device_report":  presenceVolatile,
 	"device_session": presenceVolatile,
+	// 기기 관측(증분 033)은 기기마다의 그림자다 - 공유 정본이 아니고, 수집기의 다음 관측(주기 30초 · 훅 찌르기)이 다시 채운다. 물음 · 답도
+	// 다음 관측 응답이 다시 발급 · 다시 받는다.
+	"observation_repo":     observationVolatile,
+	"observation_worktree": observationVolatile,
+	"observation_want":     observationVolatile,
+	"observation_answer":   observationVolatile,
 }
+
+const observationVolatile = "기기마다의 관측 그림자 - 수집기의 다음 관측이 다시 채운다"
 
 const presenceVolatile = "120초 생존 창의 관측 - fd agent 의 다음 목록 PUT 이 다시 채운다"
 

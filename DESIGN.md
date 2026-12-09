@@ -309,7 +309,7 @@ GHE push 도 이 구현 어디에도 없고, 그 셋을 어떻게 쪼갤지는 �
 
 ---
 
-## 3. 데이터 모델 — 원장 하나, 테이블 42개, 계층 셋
+## 3. 데이터 모델 — 원장 하나, 테이블 46개, 계층 셋
 
 계층이 곧 쓰기 권한이다.
 
@@ -338,20 +338,21 @@ GHE push 도 이 구현 어디에도 없고, 그 셋을 어떻게 쪼갤지는 �
 (`account.password_hash` · `machine.token_hash`)은 싣지 않는다. 백업은 지워지지 않는 기록 저장소에 매시간 쌓인다.
 
 정본은 Postgres 기준선 `server/internal/store/pg/001_baseline.sql`(빈 DB 의 준비는 `pg/bootstrap.sql`)과 그 위 증분
-(`pg.Steps`, 019 부터 - 지금 판은 32, `store.SchemaVersion`)이다. 기준선은 SQLite 판 18 을 접어 넣고 그 판에서 얼었다. 옮기는 동안 SQLite 에 오른 증분(019 ~ 022)은
+(`pg.Steps`, 019 부터 - 지금 판은 33, `store.SchemaVersion`)이다. 기준선은 SQLite 판 18 을 접어 넣고 그 판에서 얼었다. 옮기는 동안 SQLite 에 오른 증분(019 ~ 022)은
 같은 뜻 · 같은 판 번호의 PG 증분을 함께 두었다. SQLite 판(`schema.sql` + 증분)은 판 22 에서 얼었고 SQLite 판올림과 함께
 걷어 냈다 - 이관 원본의 모양은 판 22 고정본(`store/storetest/testdata/sqlite-v22`)이 지킨다. 아래는 그 요지와 **각 제약이
 막는 사고**다.
 
-**★ 42 는 세는 축을 밝혀 둔다 — 안 밝히면 다음 사람이 다른 축을 세고 어긋났다고 판단한다.**
+**★ 46 은 세는 축을 밝혀 둔다 — 안 밝히면 다음 사람이 다른 축을 세고 어긋났다고 판단한다.**
 PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 의 4(`account` · `invite` · `web_session` ·
 `device_code`) + 증분 021 의 1(`password_reset`) + 증분 024 의 2(`project_subproject` · `project_subproject_revision`) + 증분 028 의 2
 (`board_view` · `board_view_pref`) + 증분 029 의 2(`notification` · `notification_target`) + 증분 031 의 3(`device_report` · `device_session` ·
-`notification_attempt`) + 증분 032 의 2(`attachment` · `attachment_ref`) = 42. 증분 024 · 028 · 029 · 031 · 032 의 열하나는 SQLite
+`notification_attempt`) + 증분 032 의 2(`attachment` · `attachment_ref`) + 증분 033 의 4(`observation_repo` · `observation_worktree` ·
+`observation_want` · `observation_answer`) = 46. 증분 024 · 028 · 029 · 031 · 032 · 033 의 열다섯은 SQLite
 판에 없는 Postgres 전용 표다(이관 밖 - 아래 「서브 프로젝트」 · 「저장된 보기」 · 「알림 원장」 · §6 「첨부」). 옛 SQLite 판(판 22 까지)은 31 에 둘을 더 선언해 33 이었다: FTS5 가상 표 `judgment_fts`
 (PG 에서는 `judgment` 의 pg_trgm GIN 식 인덱스가 그 자리라 표가 아니다)와, 증분 011 이 DROP 한 죽은 표 `item_dependents` 의
 선언(기준선은 옮기지 않았다). 산식의 검산은 `store/schema_table_count_test.go` 가 **이름 목록으로** 잠근다: 기준선 · 증분의
-선언 = 살아 있는 원장의 표 = `wantTables`(42). 수만 맞추는 시험이 아니다 — 하나를 지우고 하나를 더하면 거기서 빨개진다.
+선언 = 살아 있는 원장의 표 = `wantTables`(46). 수만 맞추는 시험이 아니다 — 하나를 지우고 하나를 더하면 거기서 빨개진다.
 
 **실측(2026-09-16, 운영 원장 `mode=ro` 사본):** 판 15 에서 `sqlite_master` 30개
 (선언 25 + 그림자 4 + `sqlite_sequence` 1), 증분 016 을 얹어 **31개**. 실제로 다른 세션이 `sqlite_master` 값(28, 그때 `landing_queue` 전)을 "테이블 수"로
@@ -1502,6 +1503,11 @@ PG 가 선언한 것 = `pg/001_baseline.sql` 의 `CREATE TABLE` 26 + 증분 020 
 - `attachment` · `attachment_ref`(증분 032) - 첨부 원장. `attachment` 는 (바이트 sha256, 올린 계정) 하나이고 바이트 자체는 디스크의
   첨부 볼륨에 내용 주소로 있다. `attachment_ref` 는 카드 또는 판단 하나가 그 바이트를 참조한다는 것이다(카드 참조는 `fd move` 가 함께
   옮긴다). 참조 → 첨부 FK 는 없다 - 「참조가 있으면 첨부 행이 있다」는 전역 쓰기 잠금 규율이 진다. 아래 §6 「첨부」.
+- `observation_repo` · `observation_worktree` · `observation_want` · `observation_answer`(증분 033) - 기기 관측. 기기 하나가 저장소(지금은
+  프로젝트 키 하나) 하나를 채집해 올린 **그 기기의 그림자**이고 공유 정본(`change_set` 등)에는 쓰지 않는다. 모든 열쇠가 기기 id 로 시작해
+  서로 다른 기기의 적재가 서로를 기다리지 않는다. 세대는 그 관측을 올린 기기 토큰의 지문(`cred`)이고 번호(`seq`)는 같은 세대 안에서만
+  맞댄다. 읽는 쪽은 `cred` 가 그 기기의 지금 토큰 · 철회 없음 · 계정 켜짐일 때만 행을 쓴다. 워크트리 열쇠는 경로 지문(`path_sha`)이고
+  원문은 따로 둔다. 답은 서버가 그 기기에 발급한 유효 물음에 있는 것만 받는다. 넷 다 생존 표라 내림은 비우고 내린다.
 - `counter` — **원자적 발번기.** 락이 원리적으로 못 지키는 논리 카운터(개정 차수·스키마 버전)를 여기서 닫는다.
 - `resource_hold` — `CREATE UNIQUE INDEX … WHERE released_at IS NULL`.
   **배타를 애플리케이션 판정이 아니라 DB 제약으로 만든다.** 판정을 앱에서 빼면 우회할 코드도 없다.

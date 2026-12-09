@@ -278,7 +278,7 @@ func TestAdditionOfPicksOneBranch(t *testing.T) {
 		}
 		got = append(got, fmt.Sprintf("%d %s %d", st.To, branch, len(add.Indexes)))
 	}
-	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1", "28 표 0", "29 표 0", "30 칸 1", "31 표 0", "32 표 0"}; !slices.Equal(got, want) {
+	if want := []string{"19 인덱스 1", "23 인덱스 1", "24 표 0", "25 칸 1", "26 칸 0", "27 칸 1", "28 표 0", "29 표 0", "30 칸 1", "31 표 0", "32 표 0", "33 표 0"}; !slices.Equal(got, want) {
 		t.Fatalf("더하기만 한 증분 %v(기대 %v)", got, want)
 	}
 	low := pg.Step{To: 21, SQL: "CREATE TABLE n21 (x text);"}
@@ -1134,8 +1134,8 @@ func TestIndexOnly(t *testing.T) {
 // 표만(기기 점유 · 기기 세션 관측 · 알림 시도) 더했으므로 대상의 꼭대기는 31 이다. 아래쪽은 새 표 증분을 건너지 않는다.
 func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 	top := pg.Steps[len(pg.Steps)-1].To
-	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 32 || pg.BaselineVersion != 18 {
-		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 32 이어야 한다",
+	if got := pg.ImportFloor(); got != pg.ImportVersion || pg.ImportCeiling() != top || top != 33 || pg.BaselineVersion != 18 {
+		t.Fatalf("ImportFloor = %d · ImportCeiling = %d(기준선 %d, 이관 판 %d, 꼭대기 증분 %d) - 바닥은 이관 판, 꼭대기는 33 이어야 한다",
 			got, pg.ImportCeiling(), pg.BaselineVersion, pg.ImportVersion, top)
 	}
 	for _, c := range []struct {
@@ -1161,7 +1161,7 @@ func TestImportFloorFollowsTheIndexOnlySteps(t *testing.T) {
 			t.Errorf("증분 %d(%s)의 「인덱스만」 판정이 %v 다(기대 %v)", s.To, s.Name, ok, want)
 		}
 		_, fresh := pg.NewTablesOnly(s.SQL)
-		if want := s.To == 21 || s.To == 24 || s.To == 28 || s.To == 29 || s.To == 31 || s.To == 32; fresh != want { // 021 은 이관 판 아래라 옮기는 표다(바닥은 그것을 안 건넌다)
+		if want := s.To == 21 || s.To == 24 || s.To == 28 || s.To == 29 || s.To == 31 || s.To == 32 || s.To == 33; fresh != want { // 021 은 이관 판 아래라 옮기는 표다(바닥은 그것을 안 건넌다)
 			t.Errorf("증분 %d(%s)의 「새 표만」 판정이 %v 다(기대 %v)", s.To, s.Name, fresh, want)
 		}
 		_, _, cols := pg.NewColumnsOnly(s.SQL, s.To)

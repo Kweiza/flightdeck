@@ -84,6 +84,10 @@ var wantTables = []string{
 	"notification",         // 증분 029 - 알림(사람 동작 하나 · 쓴 때 받는 계정을 정한 줄)
 	"notification_attempt", // 증분 031 - (알림, 받는 계정)을 세션 하나에 울리려는 시도
 	"notification_target",  // 증분 029 - 알림의 받는 계정마다 확인 · 처리됨
+	"observation_answer",   // 증분 033 - 기기가 발급받은 물음에 한 답(기기마다의 그림자)
+	"observation_repo",     // 증분 033 - (기기, 프로젝트)의 마지막 관측
+	"observation_want",     // 증분 033 - 서버가 그 기기 · 프로젝트에 발급한 물음
+	"observation_worktree", // 증분 033 - 관측의 워크트리 하나(경로 지문 열쇠)
 	"password_reset",       // 증분 021 - 암호 재설정 링크
 	"pick_eval",
 	"project",
@@ -110,7 +114,7 @@ var wantTables = []string{
 // 이름 목록을 통째로 못박는다(수만 세지 않는다). 표 하나를 지우고 하나를 더하면
 // 수는 그대로인데 데이터 모델은 달라지고, 그 변경이 리뷰에서 안 보이면 안 된다.
 //
-// PG 사다리의 선언 = wantTables(42). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
+// PG 사다리의 선언 = wantTables(46). DESIGN 「데이터 모델」 절의 「테이블 N개」가 이 수다.
 func TestDeclaredTablesMatchDesign(t *testing.T) {
 	if got := pgDeclaredTables(t); !slices.Equal(got, wantTables) {
 		t.Errorf("선언한 표가 %d개다 — 이 시험은 %d개를 안다.\n"+

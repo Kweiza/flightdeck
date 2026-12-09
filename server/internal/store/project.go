@@ -238,6 +238,8 @@ func (s *Store) SetProjectView(ctx context.Context, id string, pinned, archived 
 // 없고 보기 FK 의 ON DELETE CASCADE 로 함께 지워진다.
 // ★ notification · notification_target(증분 029 - 알림 원장)은 항목 FK 의 ON DELETE CASCADE 로도 지워지지만 목록에 둔다 - 지우기 전
 // 셈(ProjectRefCounts)이 사람에게 함께 갈 알림 수를 보여 준다. 대상이 알림을 가리키므로 대상이 먼저다(자식부터 부모 순).
+// ★ 기기 관측 네 표(증분 033)도 프로젝트 FK 의 ON DELETE CASCADE 로 지워지지만 셈에 보이게 둔다 - 막지는 않는다(기기마다의 그림자라 다음
+// 관측이 다시 채운다). 답 · 물음 · 워크트리가 관측 행을 가리키므로 그 셋이 먼저다.
 var projectRefTables = []string{
 	"session_workspace",
 	"landing_queue",
@@ -250,6 +252,10 @@ var projectRefTables = []string{
 	"notification_target",
 	"notification",
 	"attachment_ref",
+	"observation_answer",
+	"observation_want",
+	"observation_worktree",
+	"observation_repo",
 	"item",
 	"judgment",
 	"project_subproject_revision",

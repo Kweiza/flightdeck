@@ -275,12 +275,18 @@ const (
 
 // SessionsSeq 는 지금 점유 row 에 대해 번호 seq · 본문 지문 sha 가 무엇인가다(Hold · Replay 뒤에만 부른다). 순수 함수다.
 func SessionsSeq(row DeviceReportRow, seq int64, sha string) SeqKind {
+	return SeqOrder(row.Seq, row.BodySHA, seq, sha)
+}
+
+// SeqOrder 는 한 세대 안의 마지막 번호 prev · 그 본문 지문 prevSHA 에 대해 새 번호 seq · 지문 sha 가 무엇인가다. 순수 함수다. 세대를
+// 가르는 것(점유 세대 · 관측 자격 세대)은 부르는 쪽이 먼저 한다 - 번호는 같은 세대 안에서만 맞댄다(세션 목록 PUT · 관측 적재가 함께 쓴다).
+func SeqOrder(prev int64, prevSHA string, seq int64, sha string) SeqKind {
 	switch {
-	case seq < row.Seq:
+	case seq < prev:
 		return SeqStale
-	case seq > row.Seq:
+	case seq > prev:
 		return SeqApply
-	case sha == row.BodySHA:
+	case sha == prevSHA:
 		return SeqUnchanged
 	}
 	return SeqConflict

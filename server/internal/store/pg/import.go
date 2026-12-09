@@ -438,7 +438,7 @@ func PGOnlyAt(v int) []Table {
 }
 
 // pgOnly 는 이관 밖 표의 칸이다. 칸 뜻은 증분 SQL(024_project_subproject.sql · 028_board_view.sql · 029_notification.sql ·
-// 031_doorbell_attempt.sql · 032_attachment.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
+// 031_doorbell_attempt.sql · 032_attachment.sql · 033_observation.sql)이 정본이다. 031 의 agent_id · run_id · reg 는 점유 · 등록을 가리키는 열쇠라 식별자다(NUL 을 바꿔 넣지 않고
 // 거절한다), 시도의 session_id · machine_id 는 FK 없는 기록 칸이지만 세션 · 기기를 이름으로 가리킨다.
 var pgOnly = []Table{
 	{Name: "project_subproject", Since: 24, Cols: []Column{key(txt("project")), key(txt("name")), doc(nn(txt("paths"))),
@@ -467,6 +467,21 @@ var pgOnly = []Table{
 		nn(txt("mime")), nn(txt("created_at")), txt("unref_at")}},
 	{Name: "attachment_ref", Since: 32, Cols: []Column{ref(nn(txt("sha256"))), ref(txt("project")), ref(txt("item_id")),
 		ref(txt("judgment_id")), nn(txt("name")), nn(txt("created_at"))}},
+	// 033 의 cred 는 기기 토큰 지문(machine.token_hash 와 같은 값)이라 비밀 칸이다 - 행 좌표에 원값을 안 싣는다. 워크트리 path 는 path_sha 가
+	// 그 바이트의 지문이라 식별자다(NUL 을 바꿔 넣으면 지문과 어긋난다 - 거절한다).
+	{Name: "observation_repo", Since: 33, Cols: []Column{key(txt("machine_id")), key(txt("project")), ref(nn(secret(txt("cred")))),
+		nn(num("seq")), nn(txt("body_sha")), nn(txt("received_at")), nn(txt("observed_at")), nn(num("age_ms")), nn(txt("device_at")),
+		nn(txt("trigger")), doc(nn(txt("fingerprint"))), nn(txt("default_name")), txt("default_local_sha"), txt("default_remote"),
+		txt("default_remote_sha"), txt("default_fetched_at"), doc(txt("default_tree")), doc(txt("unasked"))}},
+	{Name: "observation_worktree", Since: 33, Cols: []Column{key(txt("machine_id")), key(txt("project")), key(txt("path_sha")),
+		ref(nn(txt("path"))), nn(Column{Name: "is_main", Kind: Bool}), nn(Column{Name: "detached", Kind: Bool}),
+		nn(Column{Name: "locked", Kind: Bool}), nn(Column{Name: "prunable", Kind: Bool}), txt("head_sha"), txt("branch"),
+		txt("fork_sha"), num("ahead"), doc(txt("changed")), doc(txt("uncommitted")), doc(txt("tree")), doc(nn(txt("errors"))),
+		nn(txt("content_sha")), nn(txt("since"))}},
+	{Name: "observation_want", Since: 33, Cols: []Column{key(txt("machine_id")), key(txt("project")), key(txt("kind")), key(txt("a")),
+		key(txt("b")), nn(txt("issued_at")), nn(txt("expires_at"))}},
+	{Name: "observation_answer", Since: 33, Cols: []Column{key(txt("machine_id")), key(txt("project")), key(txt("kind")), key(txt("a")),
+		key(txt("b")), txt("result"), txt("content_b64"), txt("error"), ref(nn(secret(txt("cred")))), nn(txt("at"))}},
 }
 
 // Tables 는 옮기는 표 전부다. FK 순서(부모가 먼저)다 - 기준선 18 의 표는 그 선언 순서 그대로이고, 증분 020 · 021 의 계정 표는
