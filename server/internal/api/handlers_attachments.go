@@ -175,17 +175,27 @@ func (s *server) attachments() *service.Attachments {
 var errUploadDraining = errors.New("서버가 내려가는 중이라 올리기를 끊었다")
 
 // handlePutAttachment 는 PUT /api/v1/attachments/{sha256} 이다. 본문은 256 KiB 버퍼 하나로 흐르고(어디에도 모이지 않는다), 읽기마다
-// 60초 무진척 · 전체 30분 기한이 걸리며, 드레인 통지면 곧바로 끊는다.
+// 60초 무진척 · 전체 30분 기한이 걸리며, 드레인 통지면 곧바로 끊는다. 본문은 원시 바이트다 - identity 아닌 Content-Encoding 은 415 다
+// (sha · 크기 · 머리 판정이 모두 받은 바이트 그대로를 잰다). 본문을 끝까지 안 읽고 답하는 모든 갈래(거절 · 본문 안 읽는 200)는 endUnread 를
+// 거친다.
 func (s *server) handlePutAttachment(w http.ResponseWriter, r *http.Request) {
 	att := s.attachments()
 	sha := r.PathValue("sha")
+	rc := http.NewResponseController(w)
 	if e := service.JudgeUploadStart(principal(r), sha, r.ContentLength, att.Limits()); e != nil {
+		endUnread(w, rc, nil)
 		s.attachFail(w, r, e)
 		return
 	}
-	rc := http.NewResponseController(w)
+	if ce := strings.TrimSpace(r.Header.Get("Content-Encoding")); ce != "" && !strings.EqualFold(ce, "identity") {
+		endUnread(w, rc, nil)
+		s.attachFail(w, r, &service.AttachmentError{Status: http.StatusUnsupportedMediaType, Code: service.CodeEncoding,
+			Message: "첨부 본문은 원시 바이트다 - Content-Encoding 없이 보내라"})
+		return
+	}
 	if err := rc.SetReadDeadline(time.Now().Add(uploadIdle)); err != nil {
 		// 기한을 못 거는 연결로는 본문을 읽지 않는다(멈춘 송신이 자리를 영영 쥔다) - 닫힌 쪽이다.
+		endUnread(w, rc, nil)
 		s.fail(w, r, fmt.Errorf("올리기 본문 읽기 기한을 못 걸었다: %w", err))
 		return
 	}
@@ -201,6 +211,7 @@ func (s *server) handlePutAttachment(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	res, err := att.Upload(r.Context(), sha, r.ContentLength, body)
+	endUnread(w, rc, body)
 	if err != nil {
 		if body.drained.Load() {
 			s.attachFail(w, r, &service.AttachmentError{Status: http.StatusServiceUnavailable, Code: service.CodeDraining, RetryAfter: 2,
@@ -215,6 +226,18 @@ func (s *server) handlePutAttachment(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	s.writeJSON(w, r, status, res)
+}
+
+// endUnread 는 본문을 끝까지(EOF) 안 읽고 답하는 올리기의 연결을 닫는 쪽으로 둔다: 읽기 기한을 지금으로 두고 Connection: close 를 단다.
+// HTTP/1.1 서버는 처리기 뒤 응답 머리 앞에서 남은 본문(256 KiB 아래)을 버리려 읽는데, 그대로 두면 멈춘 · 느린 송신이 답을 무진척 기한(또는
+// 기한을 걸기 전 거절이면 끝없이)만큼 늦춘다. 머리 판정 거절(422 · 413)도 머리 뒤 본문을 안 읽으므로 여기를 지난다. body 가 nil 이면 본문을
+// 한 바이트도 안 읽었다. 깨끗이 끝난 본문(EOF)은 연결을 그대로 쓴다.
+func endUnread(w http.ResponseWriter, rc *http.ResponseController, body *uploadBody) {
+	if body != nil && errors.Is(body.done, io.EOF) {
+		return
+	}
+	w.Header().Set("Connection", "close")
+	_ = rc.SetReadDeadline(time.Now())
 }
 
 // uploadBody 는 올리기 본문이다: 읽기마다 기한을 다시 걸고(멈춘 송신 끊기), 본문이 실제로 끝나면(EOF) 기한을 푼다(본문 뒤 연결 배경 읽기가

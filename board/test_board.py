@@ -206,6 +206,11 @@ class Files(unittest.TestCase):
         self.assertFalse(B.secret_head(b"a" * 512 + b"-----BEGIN PRIVATE KEY-----"))  # 512 뒤 시작
         self.assertFalse(B.secret_head(b"-----BEGIN CERTIFICATE-----\n"))
         self.assertFalse(B.secret_head(b"AWS_SECRET_ACCESS_KEY=$X\n"))  # 이름만
+        aws_longest = 'aws_secret_access_key"' + " " * 32 + "=" + " " * 32 + '"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
+        for enc in ("utf-16", "utf-16-le", "utf-16-be"):  # 원본 510 근처에서 시작한 UTF-16 가장 긴 표지(256 바이트)도 끝까지 읽는다
+            self.assertTrue(B.secret_head(("a" * 254 + aws_longest).encode(enc)), enc)
+            self.assertTrue(B.secret_head(("a" * 254 + "-----BEGIN OPENSSH PRIVATE KEY-----").encode(enc)), enc)
+            self.assertFalse(B.secret_head(("a" * 600 + "-----BEGIN PRIVATE KEY-----").encode(enc)), enc)
         v = b"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"  # 40자 값 꼴(문서 예시 값)
         for head in (b'{"AWS_SECRET_ACCESS_KEY": "' + v + b'"}',  # JSON: 이름 뒤 닫는 따옴표
                      b'{\n  "aws_secret_access_key" : "' + v + b'"\n}',

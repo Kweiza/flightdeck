@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/blob"
@@ -233,23 +235,27 @@ func secretBody(head string, n int) []byte {
 // 본문이 한 바이트씩 와도(머리가 여러 읽기에 걸침) 같다. 머리 밖에서 시작하는 표지 · 보통 파일은 받는다.
 func TestUploadRefusesSecretHead(t *testing.T) {
 	f := newAttFix(t, blob.DefaultLimits)
+	var logBuf bytes.Buffer
+	f.att.log = slog.New(slog.NewTextHandler(&logBuf, nil))
 	const aws = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" // 40자 base64 꼴(문서 예시 값)
 	pad := strings.Repeat("a", blob.HeadLen-1)
 	for name, c := range map[string]struct {
 		head string
 		size int
 	}{
-		"PEM RSA":        {"-----BEGIN RSA PRIVATE KEY-----\nMIIE", 4000},
-		"OpenSSH":        {"-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl", 2 * blob.HeadScanLen},
-		"PKCS8 작은 파일":    {"-----BEGIN PRIVATE KEY-----\n", 40},
-		"PGP":            {"-----BEGIN PGP PRIVATE KEY BLOCK-----\n", 3000},
-		"SSH2":           {"---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\n", 3000},
-		"PuTTY":          {"PuTTY-User-Key-File-3: ssh-ed25519\n", 3000},
-		"age":            {"# created: x\nAGE-SECRET-KEY-1" + strings.Repeat("Q", 58) + "\n", 3000},
-		"aws":            {"[default]\naws_secret_access_key = " + aws + "\n", 3000},
-		"512 경계에 걸친 표지":  {pad + "-----BEGIN OPENSSH PRIVATE KEY-----", 3000},
-		"512 경계에 걸친 aws": {pad + "aws_secret_access_key = " + aws, 3000},
-		"머리 폭과 같은 크기":    {pad + "-----BEGIN PRIVATE KEY-----", blob.HeadScanLen},
+		"PEM RSA":               {"-----BEGIN RSA PRIVATE KEY-----\nMIIE", 4000},
+		"OpenSSH":               {"-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl", 2 * blob.HeadScanLen},
+		"PKCS8 작은 파일":           {"-----BEGIN PRIVATE KEY-----\n", 40},
+		"PGP":                   {"-----BEGIN PGP PRIVATE KEY BLOCK-----\n", 3000},
+		"SSH2":                  {"---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\n", 3000},
+		"PuTTY":                 {"PuTTY-User-Key-File-3: ssh-ed25519\n", 3000},
+		"age":                   {"# created: x\nAGE-SECRET-KEY-1" + strings.Repeat("Q", 58) + "\n", 3000},
+		"aws":                   {"[default]\naws_secret_access_key = " + aws + "\n", 3000},
+		"512 경계에 걸친 표지":         {pad + "-----BEGIN OPENSSH PRIVATE KEY-----", 3000},
+		"512 경계에 걸친 aws":        {pad + "aws_secret_access_key = " + aws, 3000},
+		"머리 폭과 같은 크기":           {pad + "-----BEGIN PRIVATE KEY-----", blob.HeadScanLen},
+		"UTF-16 OpenSSH 512 경계": {utf16le(strings.Repeat("a", 254) + "-----BEGIN OPENSSH PRIVATE KEY-----"), 3000},
+		"UTF-16 aws 512 경계":     {utf16le(strings.Repeat("a", 254) + "aws_secret_access_key\"" + strings.Repeat(" ", 32) + "=" + strings.Repeat(" ", 32) + "\"" + aws), 3000},
 	} {
 		body := secretBody(c.head, c.size)
 		sha := shaHex(body)
@@ -269,6 +275,13 @@ func TestUploadRefusesSecretHead(t *testing.T) {
 			if f.onDisk(sha) || f.rows(t, sha) != 0 || f.tmpCount(t) != 0 || f.att.reserved != 0 {
 				t.Errorf("%s: 거절 뒤 자리 %v · 행 %d · tmp %d · 예약 %d", name, f.onDisk(sha), f.rows(t, sha), f.tmpCount(t), f.att.reserved)
 			}
+			// 거절마다 Warn 한 줄: 계정 id 와 sha 앞 12자뿐(sha 전체 · 내용은 안 남긴다)
+			line := logBuf.String()
+			logBuf.Reset()
+			if strings.Count(line, "\n") != 1 || !strings.Contains(line, "level=WARN") || !strings.Contains(line, "account=a ") ||
+				!strings.Contains(line, "sha="+sha[:12]) || strings.Contains(line, sha) || strings.Contains(line, "PRIVATE") || strings.Contains(line, "aws_") {
+				t.Errorf("%s: 거절 기록 %q", name, line)
+			}
 		}
 	}
 	if used, _ := f.st.AttachmentUsed(context.Background()); used != 0 {
@@ -283,6 +296,15 @@ func TestUploadRefusesSecretHead(t *testing.T) {
 			t.Errorf("%s 를 받아야 한다: %+v %v", name, res, err)
 		}
 	}
+}
+
+// utf16le 는 s 를 UTF-16 LE 바이트로 바꾼다(BOM 포함).
+func utf16le(s string) string {
+	out := []byte{0xff, 0xfe}
+	for _, u := range utf16.Encode([]rune(s)) {
+		out = append(out, byte(u), byte(u>>8))
+	}
+	return string(out)
 }
 
 // countReader 는 읽힌 바이트를 센다(한 고루틴).

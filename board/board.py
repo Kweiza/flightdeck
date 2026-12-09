@@ -772,7 +772,8 @@ SECRET_HEAD = re.compile(rb"-----BEGIN (?:[A-Z0-9]{1,10} ){0,4}PRIVATE KEY(?: BL
                          rb"|[Aa][Ww][Ss]_[Ss][Ee][Cc][Rr][Ee][Tt]_[Aa][Cc][Cc][Ee][Ss][Ss]_[Kk][Ee][Yy][\"'\x60]?[ \t\r\n]{0,32}[=:][ \t\r\n]{0,32}[\"'\x60]?"
                          rb"[A-Za-z0-9/+]{40}")  # aws: JSON · YAML · export · 마크다운 백틱 꼴, 공백은 \s 말고 묶음(\v 차이)으로 32 까지(읽는 폭)
 HEAD_LEN = 512
-HEAD_SCAN_LEN = HEAD_LEN + 128
+HEAD_MARKER_MAX = 128  # 가장 긴 표지(aws 갈래)의 바이트 수
+HEAD_SCAN_LEN = HEAD_LEN + 2 * HEAD_MARKER_MAX  # 두 배는 UTF-16 꼴(글자마다 2 바이트) 몫
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
@@ -833,7 +834,8 @@ def _secret_form(p):
 
 def secret_head(head):
     """내용 앞 바이트가 개인 키 · 비밀 값 꼴인가(fd 첨부 blob.SecretHead 와 한 벌). 앞 HEAD_SCAN_LEN 만 보고 표지는 HEAD_LEN 안에서
-    시작해야 한다. UTF-16 꼴(글자마다 NUL)은 NUL 을 뺀 머리로 한 번 더 잰다."""
+    시작해야 한다. UTF-16 꼴(글자마다 NUL - LE · BE 같다)은 NUL 을 뺀 머리로 한 번 더 잰다(그 꼴의 시작 자리는 NUL 을 뺀 머리에서 잰다 -
+    원본 HEAD_LEN 안에서 시작한 표지는 반드시 잡는다)."""
     head = head[:HEAD_SCAN_LEN]
     for b in (head, head.replace(b"\0", b"")):
         m = SECRET_HEAD.search(b)

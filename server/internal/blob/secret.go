@@ -15,8 +15,9 @@ const HeadLen = SniffLen
 // 따옴표 1 · 공백 32 · 구분 1 · 공백 32 · 따옴표 1 · 값 40, 다음이 BEGIN 갈래 77).
 const HeadMarkerMax = 128
 
-// HeadScanLen 은 SecretHead 가 읽는 폭이다: HeadLen 안에서 시작한 표지를 끝까지 보도록 HeadLen + HeadMarkerMax.
-const HeadScanLen = HeadLen + HeadMarkerMax
+// HeadScanLen 은 SecretHead 가 읽는 폭이다: 원본 HeadLen 안에서 시작한 표지를 끝까지 보도록 HeadLen + 2 × HeadMarkerMax. 두 배는
+// UTF-16 꼴(글자마다 2 바이트) 몫이다 - 한 배만 읽으면 512 근처에서 시작한 UTF-16 긴 표지(aws 128 글자 = 256 바이트)의 끝이 잘린다.
+const HeadScanLen = HeadLen + 2*HeadMarkerMax
 
 // secretHeadRE 는 개인 키 · 비밀 값 표지다. 대소문자 무시는 ASCII 글자 묶음으로 적는다(정규식 엔진의 유니코드 접기 차이를 없앤다).
 // aws 갈래는 이름 뒤 닫는 따옴표와 줄바꿈을 낀 공백을 받는다(JSON "AWS_SECRET_ACCESS_KEY": "…" · YAML · export 꼴, 따옴표에는 마크다운
@@ -30,7 +31,9 @@ var secretHeadRE = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]{1,10} ){0,4}PRIVAT
 	`[A-Za-z0-9/+]{40}`)
 
 // SecretHead 는 내용 앞 바이트가 개인 키 · 비밀 값 꼴인가다. 순수 함수다. 앞 HeadScanLen 바이트만 보고, 표지가 HeadLen 안에서 시작해야
-// 한다. UTF-16 꼴(글자마다 NUL)을 잡으려고 NUL 을 뺀 머리로 한 번 더 잰다. 부르는 쪽은 min(크기, HeadScanLen) 을 다 읽어 넘긴다.
+// 한다. UTF-16 꼴(글자마다 NUL - LE · BE 같다)을 잡으려고 NUL 을 뺀 머리로 한 번 더 잰다: 그 꼴에서는 시작 자리를 NUL 을 뺀 머리에서
+// 재므로, 원본 HeadLen 안에서 시작한 표지는 반드시 잡고 NUL 이 앞에 있으면 원본 HeadLen 뒤에서 시작한 것도 잡는다(닫힌 쪽).
+// 부르는 쪽은 min(크기, HeadScanLen) 을 다 읽어 넘긴다.
 func SecretHead(head []byte) bool {
 	if len(head) > HeadScanLen {
 		head = head[:HeadScanLen]

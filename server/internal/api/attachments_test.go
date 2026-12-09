@@ -734,19 +734,80 @@ func TestUploadAroundSniffBoundaryRoundTrips(t *testing.T) {
 }
 
 // TestUploadSecretHeadRefusedOnTheWire 는 옛 클라이언트가 이름을 바꾼 키 파일을 올린 경우를 실제 연결로 잰다: 422 와 코드 머리
-// attachment_secret_content(기기는 코드 허용 목록으로만 문구를 짓는다), 능력 머리, 머리 뒤 본문이 남아 있어도 답이 오고, 자리에 아무것도 안
-// 남는다.
+// attachment_secret_content(기기는 코드 허용 목록으로만 문구를 짓는다), 능력 머리, 머리 뒤 본문이 남아 있어도 답이 오고(연결 닫음), 자리에
+// 아무것도 안 남는다. 본문 머리 안에 박은 고유 글자는 답의 본문 · 머리 어디에도 안 실린다(내용을 되돌려 보내지 않는다).
 func TestUploadSecretHeadRefusedOnTheWire(t *testing.T) {
 	e := newAttEnv(t, blob.DefaultLimits)
+	const canary = "fdcanary7f3e91c2b8d4"
 	body := bytes.Repeat([]byte("a"), 1<<20)
-	copy(body, "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl")
+	copy(body, "-----BEGIN OPENSSH PRIVATE KEY-----\n"+canary+"\n")
 	resp, out := e.put(t, e.tokA, body)
 	if resp.StatusCode != http.StatusUnprocessableEntity || resp.Header.Get(HeaderAttachmentError) != service.CodeSecretContent ||
-		resp.Header.Get(HeaderAttachments) != "1" || !strings.Contains(out, service.CodeSecretContent) {
-		t.Fatalf("비밀 꼴 머리 %d %q %s", resp.StatusCode, resp.Header.Get(HeaderAttachmentError), out)
+		resp.Header.Get(HeaderAttachments) != "1" || !strings.Contains(out, service.CodeSecretContent) || !resp.Close {
+		t.Fatalf("비밀 꼴 머리 %d %q close=%v %s", resp.StatusCode, resp.Header.Get(HeaderAttachmentError), resp.Close, out)
+	}
+	if strings.Contains(out, canary) || strings.Contains(fmt.Sprint(resp.Header), canary) {
+		t.Fatalf("답이 본문 내용을 되돌려 보냈다: %v %s", resp.Header, out)
 	}
 	if e.files(t, "sha256") != 0 || e.files(t, "tmp") != 0 {
 		t.Fatalf("거절한 본문이 자리에 남았다(sha256 %d · tmp %d)", e.files(t, "sha256"), e.files(t, "tmp"))
+	}
+}
+
+// TestUnreadBodyRejectionAnswersStalledSender 는 본문을 끝까지 안 읽고 거절하는 갈래(머리 판정 422 · 본문 전 판정 400 · 415)가 송신이 멈춘
+// 연결에도 곧바로 답하고 연결을 닫는지 잰다. 남은 본문이 256 KiB 아래면 HTTP/1.1 서버가 응답 머리 앞에서 그것을 버리려 읽는데, 읽기 기한을
+// 지금으로 두지 않으면 답이 무진척 기한만큼(본문 전 거절이면 끝없이) 늦는다.
+func TestUnreadBodyRejectionAnswersStalledSender(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	secret := bytes.Repeat([]byte("a"), 100000)
+	copy(secret, "-----BEGIN OPENSSH PRIVATE KEY-----\n")
+	for _, c := range []struct {
+		name   string
+		path   string
+		extra  string
+		sent   []byte
+		size   int
+		status int
+		code   string
+	}{
+		{"머리 판정 422", "/api/v1/attachments/" + hexSHA(secret), "", secret[:2000], len(secret), http.StatusUnprocessableEntity, service.CodeSecretContent},
+		{"본문 전 400", "/api/v1/attachments/ABC", "", nil, 1000, http.StatusBadRequest, service.CodeBadSHA},
+		{"인코딩 415", "/api/v1/attachments/" + hexSHA(secret), "Content-Encoding: gzip\r\n", secret[:10], len(secret), http.StatusUnsupportedMediaType, service.CodeEncoding},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			conn, err := net.Dial("tcp", e.ts.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			fmt.Fprintf(conn, "PUT %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n%sContent-Length: %d\r\n\r\n", c.path, e.tokA, c.extra, c.size)
+			if _, err := conn.Write(c.sent); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatalf("멈춘 송신이 거절 답을 못 받았다(서버가 남은 본문을 기다린다): %v", err)
+			}
+			out, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != c.status || resp.Header.Get(HeaderAttachmentError) != c.code || !resp.Close {
+				t.Fatalf("%d %q close=%v %s", resp.StatusCode, resp.Header.Get(HeaderAttachmentError), resp.Close, out)
+			}
+		})
+	}
+	if e.files(t, "sha256") != 0 || e.files(t, "tmp") != 0 {
+		t.Fatalf("거절한 본문이 자리에 남았다(sha256 %d · tmp %d)", e.files(t, "sha256"), e.files(t, "tmp"))
+	}
+}
+
+// identity Content-Encoding 은 원시 바이트 그대로라 받는다.
+func TestIdentityEncodingUploads(t *testing.T) {
+	e := newAttEnv(t, blob.DefaultLimits)
+	body := pngBody(3000, 4)
+	resp, out := e.req(t, http.MethodPut, "/api/v1/attachments/"+hexSHA(body), e.tokA, bytes.NewReader(body), int64(len(body)),
+		"Content-Encoding", "identity")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("identity 올리기 %d %s", resp.StatusCode, out)
 	}
 }
 

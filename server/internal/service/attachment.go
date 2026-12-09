@@ -72,6 +72,8 @@ const (
 	// CodeSecretContent 는 본문 머리가 개인 키 · 비밀 값 꼴이라 받지 않은 올리기다(422). 기기 쪽이 같은 함수(blob.SecretHead)로 먼저
 	// 거르므로 이것을 받는 것은 그 판정이 없는 옛 클라이언트다.
 	CodeSecretContent = "attachment_secret_content"
+	// CodeEncoding 은 identity 아닌 Content-Encoding 올리기다(415) - 본문은 원시 바이트다.
+	CodeEncoding = "attachment_encoding"
 )
 
 // AttachmentError 는 첨부 표면의 확정 거절이다. api 가 상태 · 코드 그대로 옮긴다(RetryAfter 가 있으면 머리로).
@@ -414,6 +416,8 @@ func (a *Attachments) Upload(ctx context.Context, sha string, size int64, body i
 		return UploadResult{}, putErr(fmt.Errorf("첨부 본문 읽기 실패: %w", err))
 	}
 	if blob.SecretHead(head) { // 이름을 바꾼 키 파일 - 기기 쪽 판정(attach)과 같은 함수다
+		// 운영자가 옛 클라이언트를 짚도록 누가 · 무엇을만 남긴다(내용 · 이름은 남기지 않는다).
+		a.log.WarnContext(ctx, "첨부 본문 머리가 비밀 꼴이라 거절했다", "account", p.AccountID, "sha", sha[:12])
 		return UploadResult{}, attErr(http.StatusUnprocessableEntity, CodeSecretContent, "본문 앞이 개인 키 · 비밀 값 꼴이라 받지 않는다")
 	}
 	class, mime := blob.Sniff(head)

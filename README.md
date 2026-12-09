@@ -1426,7 +1426,7 @@ on only after the board has moved to the server board and repository files can b
 - **What is refused.** Symbolic links (last segment), hard links, non-regular files (FIFOs, devices), empty files, hidden paths,
   secret-looking names (the board's rules - with overlapping allowed folders the upper folder's view counts too, and for the scratch the
   segment that comes from the working folder's name is not checked - variants such as `id_rsa.txt` · `prod.env.json` are caught too),
-  files whose copy has a private key or secret value header starting within the first 512 bytes (`비밀 꼴 내용`, UTF-16 too, the board's rule - the server refuses the same in the upload body again), extensions that cannot be shown, files ignored by a git repository
+  files whose copy has a private key or secret value header starting within the first 512 bytes (`비밀 꼴 내용`, UTF-16 too, the board's rule - the server refuses the same in the upload body again - new uploads only, and old clients see it as `서버 오류 422`, a retryable failure), extensions that cannot be shown, files ignored by a git repository
   inside the scratch (refused when that cannot be decided), files over the kind's limit, and files past the 1 GiB copy total of one
   write. The decision uses the real path of the opened file handle, and the uploaded bytes are a copy taken from that same handle
   (swapping the path after the decision cannot send another file). Attachment requests do not follow redirects.

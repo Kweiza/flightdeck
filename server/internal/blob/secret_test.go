@@ -18,6 +18,15 @@ func utf16le(s string) string {
 	return string(out)
 }
 
+// utf16be 는 s 를 UTF-16 BE 바이트로 바꾼다(BOM 포함).
+func utf16be(s string) string {
+	out := []byte{0xfe, 0xff}
+	for _, u := range utf16.Encode([]rune(s)) {
+		out = append(out, byte(u>>8), byte(u))
+	}
+	return string(out)
+}
+
 const awsValue = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" // 40자 base64 꼴(문서 예시 값)
 
 // awsLongest 는 aws 갈래가 받는 가장 긴 꼴이다(이름 · 닫는 따옴표 · 공백 32 · 구분 · 공백 32 · 여는 따옴표 · 값 = 128 바이트).
@@ -89,6 +98,14 @@ var secretHeads = []struct {
 	{strings.Repeat("a", 511) + awsLongest, true},
 	{strings.Repeat("a", 511) + beginLongest, true},
 	{utf16le("{\"AWS_SECRET_ACCESS_KEY\": \"" + awsValue + "\"}"), true},
+	// UTF-16 경계: BOM 2 + 글자 254 × 2 = 원본 510 에서 시작하는 가장 긴 표지(aws 256 바이트 · BEGIN 154 바이트)의 끝까지 읽힌다(LE · BE)
+	{utf16le(strings.Repeat("a", 254) + awsLongest), true},
+	{utf16be(strings.Repeat("a", 254) + awsLongest), true},
+	{utf16le(strings.Repeat("a", 254) + beginLongest), true},
+	{utf16be(strings.Repeat("a", 254) + "-----BEGIN OPENSSH PRIVATE KEY-----"), true},
+	// UTF-16 시작 자리는 NUL 을 뺀 머리에서 잰다 - 원본 514 시작이어도 잡는다(닫힌 쪽), NUL 을 빼도 512 뒤면 아니다
+	{utf16le(strings.Repeat("a", 256) + "-----BEGIN PRIVATE KEY-----"), true},
+	{utf16le(strings.Repeat("a", 600) + "-----BEGIN PRIVATE KEY-----"), false},
 }
 
 // TestSecretHeadTable 은 손으로 박은 판정을 잰다.
@@ -99,7 +116,7 @@ func TestSecretHeadTable(t *testing.T) {
 		}
 	}
 	for _, m := range []string{awsLongest, beginLongest} { // 가장 긴 갈래가 HeadLen-1 에서 시작해도 끝까지 읽힌다
-		if len(m) > HeadMarkerMax || HeadScanLen < HeadLen-1+len(m) {
+		if len(m) > HeadMarkerMax || HeadScanLen < HeadLen-1+2*len(m) { // UTF-16 은 글자마다 2 바이트
 			t.Fatalf("읽는 폭 %d(표지 상한 %d) 이 가장 긴 표지(%d 바이트)를 못 덮는다", HeadScanLen, HeadMarkerMax, len(m))
 		}
 	}
