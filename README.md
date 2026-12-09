@@ -812,7 +812,7 @@ run `fd login <server>`.
 - `/reset/<token>` - set a new password (the link lasts 24 hours and works once). Every other web sign-in of that account ends, and
   **so do all of its device tokens** - fd on those devices gets a 401 saying the token was revoked. Run `fd login <server address>` again
   on each device you keep using (a device request that was approved but has not received its token yet is dropped too, so redo that
-  `fd login` as well).
+  `fd login` as well). The page says this, with the number of live device tokens, before you submit.
 - `/device` - approve a device by typing the code `fd login` showed in the terminal. Before approving it shows the requesting device
   name, address and time, and which device the token will attach to (a new device, or replacing an existing one).
 - `/admin` - opens only for an admin's web sign-in (not with an admin's device token). Issue and revoke invite links; change an

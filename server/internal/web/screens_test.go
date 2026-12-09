@@ -270,7 +270,7 @@ func TestSignupEscapes(t *testing.T) {
 // ── 암호 정하기 ────────────────────────────────────────────────────────────
 
 func TestResetForm(t *testing.T) {
-	doc := body(t, screen.Reset{Login: "kim", ExpiresAt: at0, Error: "두 암호가 다르다"})
+	doc := body(t, screen.Reset{Login: "kim", ExpiresAt: at0, Error: "두 암호가 다르다", LiveDevices: 3})
 	f := formsOf(doc)
 	if len(f) != 1 {
 		t.Fatalf("폼이 %d개다", len(f))
@@ -286,10 +286,15 @@ func TestResetForm(t *testing.T) {
 	if strings.Contains(f[0], "value=") {
 		t.Error("암호 정하기 폼에 되비춘 값이 있다")
 	}
-	for _, want := range []string{"kim", "2026-11-29 03:04 UTC", `<p class="err">두 암호가 다르다</p>`} {
+	for _, want := range []string{"kim", "2026-11-29 03:04 UTC", `<p class="err">두 암호가 다르다</p>`, "살아 있는 기기 토큰: 3 개"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("화면에 %q 가 없다", want)
 		}
+	}
+	// 무엇이 끝나는지는 제출 단추 **앞**에 있다 - 누른 뒤에야 알면 안 된다.
+	if notice, button := strings.Index(f[0], `<p class="warn">`+screen.ResetEnds+`</p>`), strings.Index(f[0], `<button type="submit">`); notice < 0 ||
+		button < 0 || notice > button {
+		t.Errorf("제출 단추 앞에 끊기는 것의 안내가 없다(안내 %d · 단추 %d)", notice, button)
 	}
 	if a, ok := actionOf(formsOf(body(t, screen.Reset{Action: "../reset/x"}))[0]); !ok || a != "../reset/x" {
 		t.Errorf("Action 을 줬는데 action 이 %q(%v) 다", a, ok)

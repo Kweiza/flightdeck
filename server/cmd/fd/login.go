@@ -493,7 +493,7 @@ func (a *App) pollDeviceToken(ctx context.Context, bare *Client, code deviceCode
 
 // deviceTokenRefusals 는 교환 거절 코드마다 이 CLI 가 내는 문구다(deviceTokenFailure). 서버의 문장은 안 싣는다.
 var deviceTokenRefusals = map[string]string{
-	"device_code_unknown":      "서버가 이 기기 코드를 모른다(만료돼 치워졌거나 다른 서버의 것) - fd login 을 다시 해라",
+	"device_code_unknown":      "서버가 이 기기 코드를 모른다(만료돼 치워졌거나, 승인한 계정의 암호 재설정으로 지워졌거나, 다른 서버의 것) - fd login 을 다시 해라",
 	"device_code_expired":      "기기 코드가 승인되지 않은 채 만료됐다 - fd login 을 다시 해라",
 	"device_code_already_used": "이 기기 코드는 이미 토큰으로 바뀌었다(한 번만 쓴다) - fd login 을 다시 해라",
 	"device_revoked":           "이어 받을 기기 행이 그사이 철회됐다 - fd login 을 다시 해라",

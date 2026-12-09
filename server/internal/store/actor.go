@@ -138,11 +138,26 @@ const (
 // FOR KEY SHARE 와 부딪히는 세기는 FOR UPDATE 뿐이라 beat 의 last_seen 갱신(FOR NO KEY UPDATE)은 관측을 안 막는다. 잠금 순서와 교착이 없는
 // 근거는 설계 「자격 잠금」이다 - 업무 쓰기는 이 세기로 자격 행을 **하나만** 잡는다. 행이 없으면 아무것도 안 잡고 nil 이다(뒤 조회가 없음을
 // 낸다).
-func lockCredRow(t *Tx, tbl credRow, id string) error {
+//
+// 잡은 행을 credLock 으로 돌려준다 - 잠금 없이 자격 칸을 바꾸는 도우미(revokeMachineRow)가 그것을 받아 자기가 바꿀 행이 그 잠금 아래인지
+// 잰다(credLock.covers).
+func lockCredRow(t *Tx, tbl credRow, id string) (credLock, error) {
 	var got string
 	err := t.tx.QueryRowContext(t.ctx, `SELECT id FROM `+string(tbl)+` WHERE id = ? FOR UPDATE`, id).Scan(&got)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("자격 행 잠금(%s) 실패: %w", tbl, err)
+		return credLock{}, fmt.Errorf("자격 행 잠금(%s) 실패: %w", tbl, err)
 	}
-	return nil
+	return credLock{tbl: tbl, id: id}, nil
+}
+
+// credLock 은 lockCredRow 가 이 Tx 에서 잡은 자격 행 하나다(표 · id). 만드는 자리는 lockCredRow 하나다 - 다른 자리에서 값을 지어 넘기면
+// 잡지 않은 행을 잡았다고 내미는 것이라 소스 감사(TestCredentialWritesTakeTheCredRowLockFirst)가 거절한다. 영값은 아무 행도 덮지 않는다.
+type credLock struct {
+	tbl credRow
+	id  string
+}
+
+// covers 는 이 잠금이 표 tbl 의 행 id 를 잡은 것인가다. 순수 함수다.
+func (l credLock) covers(tbl credRow, id string) bool {
+	return l.id != "" && l.tbl == tbl && l.id == id
 }

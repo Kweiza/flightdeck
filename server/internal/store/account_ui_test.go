@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -822,6 +824,23 @@ func TestResetRevokesTheAccountsDeviceTokens(t *testing.T) {
 		lee := addDevice(t, s, "m-lee", "lee", true)
 		addApprovedCode(t, s, "h-kim", "KKKK-KKKK", "kim")
 		addApprovedCode(t, s, "h-lee", "LLLL-LLLL", "lee")
+		// 실제 코드 둘: 승인만 된 것(재설정 뒤 교환이 거절돼야 한다)과 이미 토큰으로 바꾼 것(재설정 뒤에도 「이미 썼다」여야 한다).
+		code := func(name string) DeviceCodeGrant {
+			g, err := s.CreateDeviceCode(ctx, DeviceCodeRequest{Name: name, IP: "192.0.2.9"}, At(authT0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.ApproveDeviceCode(ctx, g.UserCode, AccountActor("kim"), At(authT0)); err != nil {
+				t.Fatal(err)
+			}
+			return g
+		}
+		pending, used := code("pending"), code("used")
+		usedLogin, err := s.ExchangeDeviceCode(ctx, used.DeviceCode, "", "", At(authT0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		usedHash := auth.Hash(used.DeviceCode)
 
 		r, err := s.IssueResetLink(ctx, "kim", AccountActor("boss"), At(authT0))
 		if err != nil {
@@ -831,10 +850,10 @@ func TestResetRevokesTheAccountsDeviceTokens(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.RevokedDevices != 2 {
-			t.Fatalf("재설정이 철회한 기기 %d 대 - 2 여야 한다", got.RevokedDevices)
+		if got.RevokedDevices != 3 || got.DroppedCodes != 2 {
+			t.Fatalf("재설정이 철회한 기기 %d 대 · 지운 코드 %d 개 - 3 · 2 여야 한다", got.RevokedDevices, got.DroppedCodes)
 		}
-		for _, tok := range []string{k1, k2} {
+		for _, tok := range []string{k1, k2, usedLogin.Token} {
 			if f, err := s.DeviceCredential(ctx, auth.Hash(tok)); err != nil || !f.Revoked {
 				t.Fatalf("재설정 뒤 kim 의 기기 토큰이 살아 있다 %+v, %v", f, err)
 			}
@@ -842,8 +861,8 @@ func TestResetRevokesTheAccountsDeviceTokens(t *testing.T) {
 		if f, err := s.DeviceCredential(ctx, auth.Hash(lee)); err != nil || f.Revoked || f.Disabled {
 			t.Fatalf("kim 의 재설정이 lee 의 기기를 건드렸다 %+v, %v", f, err)
 		}
-		if n := countRows(t, s, `SELECT count(*) FROM machine WHERE id IN ('m-kim1', 'm-kim2') AND revoked_at = ? AND revoked_by = 'kim'`,
-			fmtTime(authT0)); n != 2 {
+		if n := countRows(t, s, `SELECT count(*) FROM machine WHERE id IN ('m-kim1', 'm-kim2', ?) AND revoked_at = ? AND revoked_by = 'kim'`,
+			usedLogin.MachineID, fmtTime(authT0)); n != 3 {
 			t.Fatalf("철회 표지(시각 · 누가)가 기기 철회와 다르다(%d 행)", n)
 		}
 		if n := countRows(t, s, `SELECT count(*) FROM machine WHERE id = 'm-kim-gone' AND revoked_at = 'earlier' AND revoked_by = 'boss'`); n != 1 {
@@ -852,27 +871,51 @@ func TestResetRevokesTheAccountsDeviceTokens(t *testing.T) {
 		if n := countRows(t, s, `SELECT count(*) FROM machine WHERE id = 'm-kim-old' AND revoked_at IS NULL AND token_hash IS NULL`); n != 1 {
 			t.Fatal("토큰 없는 옛 머신을 건드렸다")
 		}
-		// 이벤트는 기기 철회와 같은 꼴(machine.revoke 기기마다 하나)이다.
-		if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'machine.revoke'`); n != 2 {
+		// 이벤트는 기기 철회와 같은 꼴(machine.revoke 기기마다 하나)이고 via 로 재설정임을 가른다.
+		if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'machine.revoke'`); n != 3 {
 			t.Fatalf("machine.revoke %d 건 - 철회한 기기마다 하나여야 한다", n)
 		}
-		for _, m := range []string{"m-kim1", "m-kim2"} {
+		machines := []string{"m-kim1", "m-kim2", usedLogin.MachineID}
+		slices.Sort(machines)
+		for _, m := range machines {
 			if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'machine.revoke' AND payload::jsonb @> jsonb_build_object(
-				'machine_id', ?::text, 'account_id', 'kim', 'by', 'kim')`, m); n != 1 {
+				'machine_id', ?::text, 'account_id', 'kim', 'by', 'kim', 'via', 'reset_link')`, m); n != 1 {
 				t.Fatalf("%s 의 machine.revoke 꼴이 다르다", m)
 			}
 		}
-		if n := countRows(t, s, `SELECT count(*) FROM device_code WHERE code_hash = 'h-kim'`); n != 0 {
+		if n := countRows(t, s, `SELECT count(*) FROM device_code WHERE code_hash IN ('h-kim', ?)`, auth.Hash(pending.DeviceCode)); n != 0 {
 			t.Fatal("kim 으로 승인된 기기 코드가 재설정 뒤에도 남아 교환할 수 있다")
 		}
 		if n := countRows(t, s, `SELECT count(*) FROM device_code WHERE code_hash = 'h-lee'`); n != 1 {
 			t.Fatal("kim 의 재설정이 lee 의 기기 코드를 지웠다")
 		}
-		if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'account.password_set' AND payload::jsonb @> '{"devices_revoked": 2,
-			"device_codes_dropped": 1}'`); n != 1 {
-			t.Fatal("password_set 이벤트에 철회 수가 없다")
+		// 이미 바꾼 코드는 남는다 - 그 재폴링은 「모르는 코드」가 아니라 계속 「이미 썼다」다.
+		if n := countRows(t, s, `SELECT count(*) FROM device_code WHERE code_hash = ? AND issued_machine = ?`, usedHash,
+			usedLogin.MachineID); n != 1 {
+			t.Fatal("재설정이 이미 토큰으로 바꾼 기기 코드까지 지웠다")
 		}
-		assertNoRawSecret(t, s, k1, k2, gone, lee, r.Token)
+		if _, err := s.ExchangeDeviceCode(ctx, used.DeviceCode, "", "", At(authT0)); refusalCode(err) != RefuseDeviceCodeIssued {
+			t.Fatalf("재설정 뒤 이미 쓴 코드의 재폴링: %v - %s 여야 한다", err, RefuseDeviceCodeIssued)
+		}
+		// 승인만 된 코드를 재설정 뒤에 실제로 교환하면 거절이고 기기 행이 하나도 안 생긴다.
+		before := countRows(t, s, `SELECT count(*) FROM machine`)
+		if _, err := s.ExchangeDeviceCode(ctx, pending.DeviceCode, "", "", At(authT0)); refusalCode(err) != RefuseDeviceCodeUnknown {
+			t.Fatalf("재설정 뒤 승인만 된 코드의 교환: %v - %s 여야 한다", err, RefuseDeviceCodeUnknown)
+		}
+		if n := countRows(t, s, `SELECT count(*) FROM machine`); n != before {
+			t.Fatalf("거절된 교환이 기기 행을 %d → %d 로 바꿨다", before, n)
+		}
+		if n := countRows(t, s, `SELECT count(*) FROM machine WHERE account_id = 'kim' AND `+liveDevice); n != 0 {
+			t.Fatalf("재설정 뒤 kim 의 살아 있는 기기 토큰 %d 개", n)
+		}
+		// 재설정 기록은 업무와 같은 Tx 에 들어가(커밋 표시) 철회한 기기 id 를 모두 싣는다.
+		ids, _ := json.Marshal(machines)
+		if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'account.password_set' AND payload::jsonb @> jsonb_build_object(
+			'devices_revoked', 3, 'device_codes_dropped', 2, 'via', 'reset_link', 'tx', 'committed', 'machine_ids', ?::jsonb)`,
+			string(ids)); n != 1 {
+			t.Fatal("password_set 이벤트에 철회 수 · 기기 id · 커밋 표시가 없다")
+		}
+		assertNoRawSecret(t, s, k1, k2, gone, lee, r.Token, pending.DeviceCode, used.DeviceCode, usedLogin.Token)
 	})
 }
 
@@ -914,11 +957,68 @@ func TestResetAndDeviceRevokeRaceStandOnce(t *testing.T) {
 			default:
 				t.Fatalf("재설정 대 철회의 몫이 겹치거나 빠졌다: revoke.Changed=%v reset=%d", rev.Changed, res.RevokedDevices)
 			}
+			via := revokeViaReset
+			if rev.Changed {
+				via = revokeViaDevice
+			}
 			if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'machine.revoke' AND payload::jsonb ->> 'machine_id' = ?`, m); n != 1 {
 				t.Fatalf("%s 의 machine.revoke %d 건 - 한 번이어야 한다", m, n)
 			}
+			if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'machine.revoke' AND payload::jsonb ->> 'machine_id' = ?
+				AND payload::jsonb ->> 'via' = ?`, m, via); n != 1 {
+				t.Fatalf("%s 의 machine.revoke 가 철회한 길(%s)을 안 싣는다", m, via)
+			}
 			if n := countRows(t, s, `SELECT count(*) FROM machine WHERE account_id = 'kim' AND token_hash IS NOT NULL AND revoked_at IS NULL`); n != 0 {
 				t.Fatalf("재설정 대 철회 뒤 kim 의 기기 토큰 %d 개가 살아 있다", n)
+			}
+		}
+	})
+}
+
+// TestRevokeMachineRowRefusesALockOnAnotherRow 는 철회의 한 자리가 받은 잠금이 그 기기 행도 그 계정 행도 아니면(다른 기기 · 다른 계정 ·
+// 다른 표의 같은 id · 영값) 아무것도 안 쓰고 거절하는지, 그 기기 행이나 그 계정 행의 잠금이면 서는지 본다 - 소스 감사
+// (TestCredentialWritesTakeTheCredRowLockFirst)가 못 보는 실행 길의 같은 약속이다.
+func TestRevokeMachineRowRefusesALockOnAnotherRow(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		addAccount(t, s, "kim", auth.RoleMember)
+		addAccount(t, s, "lee", auth.RoleMember)
+		addDevice(t, s, "m-kim", "kim", true)
+		addDevice(t, s, "m-lee", "lee", true)
+		revokeUnder := func(tbl credRow, id string) error {
+			return s.Tx(ctx, func(tx *Tx) error {
+				lk := credLock{}
+				if tbl != "" {
+					var err error
+					if lk, err = lockCredRow(tx, tbl, id); err != nil {
+						return err
+					}
+				}
+				return revokeMachineRow(tx, lk, "m-kim", "kim", "kim", revokeViaReset, authT0)
+			})
+		}
+		for _, c := range []struct {
+			name string
+			tbl  credRow
+			id   string
+		}{{"잠금 없음", "", ""}, {"다른 기기", credMachine, "m-lee"}, {"다른 계정", credAccount, "lee"},
+			{"계정 표에 기기 id", credAccount, "m-kim"}, {"기기 표에 계정 id", credMachine, "kim"}} {
+			if err := revokeUnder(c.tbl, c.id); err == nil {
+				t.Fatalf("%s: 잠금 밖의 철회가 섰다", c.name)
+			}
+			if n := countRows(t, s, `SELECT count(*) FROM machine WHERE revoked_at IS NOT NULL`); n != 0 {
+				t.Fatalf("%s: 거절된 철회가 %d 행을 바꿨다", c.name, n)
+			}
+		}
+		for _, c := range []struct {
+			tbl credRow
+			id  string
+		}{{credMachine, "m-kim"}, {credAccount, "kim"}} {
+			if err := revokeUnder(c.tbl, c.id); err != nil {
+				t.Fatalf("%s %s 잠금 아래 철회: %v", c.tbl, c.id, err)
+			}
+			if _, err := s.db.Exec(`UPDATE machine SET revoked_at = NULL, revoked_by = NULL WHERE id = 'm-kim'`); err != nil {
+				t.Fatal(err)
 			}
 		}
 	})

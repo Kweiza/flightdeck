@@ -113,13 +113,21 @@ type Signup struct {
 	Devices []PendingDevice
 }
 
-// Reset 은 암호 정하기 폼이다.
+// Reset 은 암호 정하기 폼이다. LiveDevices 는 지금 살아 있는 그 계정의 기기 토큰 수다(정하면 끊긴다).
 type Reset struct {
-	Error     string
-	Action    string
-	Login     string
-	ExpiresAt time.Time
+	Error       string
+	Action      string
+	Login       string
+	ExpiresAt   time.Time
+	LiveDevices int
 }
+
+// ResetEnds 는 재설정 링크로 암호를 정하면 무엇이 끝나는가다 - 암호 정하기 화면(제출 전)과 관리 화면의 링크 결과가 같은 글을 싣는다.
+const ResetEnds = "암호를 정하면 이 계정의 다른 화면 로그인, 기기 토큰, 승인해 두고 아직 토큰을 안 받은 기기 요청(fd login)이 모두 끝난다. " +
+	"계속 쓸 기기마다 fd login 을 다시 한다."
+
+// EndsNotice 는 ResetEnds 다(화면 틀이 부른다).
+func (Reset) EndsNotice() string { return ResetEnds }
 
 // DevicePreview 는 승인 전에 보이는 기기 요청이다.
 type DevicePreview struct {

@@ -157,10 +157,12 @@ func (s *Store) IssueResetLink(ctx context.Context, accountID string, by Actor, 
 	return g, nil
 }
 
-// ResetFact 는 암호 정하기 화면이 보이는 재설정 링크의 사실이다.
+// ResetFact 는 암호 정하기 화면이 보이는 재설정 링크의 사실이다. LiveDevices 는 지금 살아 있는 그 계정의 기기 토큰 수다(ResetView 만
+// 채운다 - 정하면 끊긴다는 안내에 싣는다).
 type ResetFact struct {
 	AccountID, Login string
 	ExpiresAt        time.Time
+	LiveDevices      int
 }
 
 // liveReset 은 토큰이 가리키는 살아 있는 재설정 링크다(켜진 계정). 못 쓰면 ErrResetRefused 하나다. q 가 원장(읽기 먼저)이든 쓰기
@@ -187,25 +189,52 @@ func liveReset(ctx context.Context, q Reader, token string, now time.Time) (Rese
 	return f, nil
 }
 
-// ResetView 는 토큰이 가리키는 살아 있는 재설정 링크를 읽는다(암호 정하기 화면). 읽기만 한다.
+// ResetView 는 토큰이 가리키는 살아 있는 재설정 링크와 그 계정의 살아 있는 기기 토큰 수를 읽는다(암호 정하기 화면). 읽기만 한다 - 수는
+// 안내용이라 링크와 한 시점일 필요가 없다(철회는 ConsumeReset 이 잠금 안에서 다시 고른다).
 func (s *Store) ResetView(ctx context.Context, token string, now time.Time) (ResetFact, error) {
-	return liveReset(ctx, s.db, token, atStamp(now))
+	f, err := liveReset(ctx, s.db, token, atStamp(now))
+	if err != nil {
+		return f, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) `+liveAccountDevices, f.AccountID).Scan(&f.LiveDevices); err != nil {
+		return ResetFact{}, fmt.Errorf("계정 기기 수 조회 실패: %w", err)
+	}
+	return f, nil
 }
 
+// liveDevice 는 machine 행이 살아 있는 기기 토큰인가다 - 토큰 없는 옛 머신 · 이미 철회된 기기는 빠진다. 재설정이 철회할 것, 암호 정하기
+// 화면이 미리 세는 것, 관리 화면의 계정별 기기 수가 같은 술어다.
+const liveDevice = `token_hash IS NOT NULL AND revoked_at IS NULL`
+
+// liveAccountDevices 는 계정 하나(자리표 하나)의 살아 있는 기기 토큰이다.
+const liveAccountDevices = `FROM machine WHERE account_id = ? AND ` + liveDevice
+
 // ResetResult 는 재설정 결과다. 세션은 그 계정의 새 것이고, EndedSessions 는 지운 앞선 세션들의 id 해시다(표면이 그 스트림을 끊는다).
-// RevokedDevices 는 이 재설정이 철회한 기기 토큰 수다(그 기기들은 fd login 으로 다시 묶어야 한다).
+// RevokedDevices 는 이 재설정이 철회한 기기 토큰 수, DroppedCodes 는 지운 승인 대기 기기 코드 수다(둘 다 fd login 을 다시 해야 한다).
 type ResetResult struct {
 	WebLogin
 	Login          string
 	EndedSessions  []string
 	RevokedDevices int
+	DroppedCodes   int64
 }
 
-// ConsumeReset 은 재설정 링크를 한 번 써서 암호를 바꾸고, 그 계정의 앞선 화면 세션 · 로그인 코드와 기기 토큰을 모두 끝내고, 새 세션을
-// 연다. passwordHash 는 표면이 잠금 밖에서 해시한 글이다.
+// EventAccountPasswordSet 은 재설정 링크로 암호를 정한 기록이다 - 끝낸 세션 수 · 철회한 기기(수 · id) · 지운 기기 코드 수를 싣는다.
+const EventAccountPasswordSet = "account.password_set"
+
+// ConsumeReset 은 재설정 링크를 한 번 써서 암호를 바꾸고, 그 계정의 앞선 화면 세션 · 로그인 코드와 기기 토큰 · 승인 대기 기기 코드를 모두
+// 끝내고, 새 세션을 연다. passwordHash 는 표면이 잠금 밖에서 해시한 글이다.
 //
 // ★ 재설정은 계정을 되찾는 길이라 그 계정의 자격증명을 전부 끊는다(설계 「관리자 화면」). 화면 세션만 끝내고 기기 토큰을 남기면, 탈취한
 // 쪽이 그사이 묶은 기기가 재설정 뒤에도 그 계정으로 계속 쓴다.
+//
+// ★ 링크를 쓴(useResetRow) 바로 뒤, 무엇이든 바꾸기 **전에** 그 계정 행을 잡는다(lockCredRow). 관측 트랜잭션은 계정 행 → 기기 행 순으로
+// FOR KEY SHARE 를 잡고 기기 철회 UPDATE 는 그와 안 부딪히므로, 계정 행 하나로 그 계정의 모든 기기 관측과 한 줄로 선다(잡는 자격 행은
+// 하나뿐이다). 다른 업무 쓰기와는 이미 전역 쓰기 잠금으로 줄 섰다.
+//
+// ★ 재설정 기록(account.password_set)은 커밋 뒤 예약(LogEvent)이 아니라 **이 Tx 안에** 넣는다(insertCommittedEvent) - 커밋 뒤 흘리기는
+// 예산 하나를 나눠 쓰므로 기기가 많으면 계정 복구의 감사 근거가 빠질 수 있다. 철회한 기기 id 를 함께 실어, 기기마다의 machine.revoke(기기
+// 철회와 같은 한 자리 - 예약)가 빠져도 무엇을 끊었는지가 원장에 남는다. 행은 커밋될 때만 있다.
 func (s *Store) ConsumeReset(ctx context.Context, token, passwordHash, userAgent string, clock Clock) (ResetResult, error) {
 	if passwordHash == "" {
 		return ResetResult{}, errors.New("재설정에 암호 해시가 없다")
@@ -223,6 +252,10 @@ func (s *Store) ConsumeReset(ctx context.Context, token, passwordHash, userAgent
 		if err := useResetRow(t, token, now); err != nil {
 			return err
 		}
+		lk, err := lockCredRow(t, credAccount, f.AccountID)
+		if err != nil {
+			return err
+		}
 		if _, err := t.tx.ExecContext(t.ctx, `UPDATE account SET password_hash = ? WHERE id = ?`, passwordHash, f.AccountID); err != nil {
 			return fmt.Errorf("암호 기록 실패: %w", err)
 		}
@@ -230,7 +263,7 @@ func (s *Store) ConsumeReset(ctx context.Context, token, passwordHash, userAgent
 		if err != nil {
 			return err
 		}
-		dev, err := revokeAccountDevices(t, f.AccountID, now)
+		dev, err := revokeAccountDevices(t, lk, f.AccountID, now)
 		if err != nil {
 			return err
 		}
@@ -238,10 +271,10 @@ func (s *Store) ConsumeReset(ctx context.Context, token, passwordHash, userAgent
 		if err != nil {
 			return err
 		}
-		out = ResetResult{WebLogin: login, Login: f.Login, EndedSessions: ended, RevokedDevices: dev.devices}
-		t.LogEvent("account.password_set", "", "", map[string]any{"account_id": f.AccountID, "via": "reset_link",
-			"sessions_ended": len(ended), "devices_revoked": dev.devices, "device_codes_dropped": dev.codes})
-		return nil
+		out = ResetResult{WebLogin: login, Login: f.Login, EndedSessions: ended, RevokedDevices: len(dev.machines), DroppedCodes: dev.codes}
+		return t.insertCommittedEvent(EventAccountPasswordSet, map[string]any{"account_id": f.AccountID, "via": revokeViaReset,
+			"sessions_ended": len(ended), "devices_revoked": len(dev.machines), "machine_ids": dev.machines,
+			"device_codes_dropped": dev.codes})
 	})
 	if err != nil {
 		return ResetResult{}, err
@@ -293,42 +326,35 @@ func endAccountSessions(t *Tx, accountID string) ([]string, error) {
 	return ended, nil
 }
 
-// revokedDevices 는 revokeAccountDevices 가 끝낸 수다.
+// revokedDevices 는 revokeAccountDevices 가 끝낸 것이다: 철회한 기기 id(순서대로)와 지운 기기 코드 수.
 type revokedDevices struct {
-	devices int
-	codes   int64
+	machines []string
+	codes    int64
 }
 
 // revokeAccountDevices 는 계정의 살아 있는 기기 토큰을 모두 철회하고(기기마다 revokeMachineRow - 기기 철회와 같은 원장 · 끊기 · 기록),
-// 그 계정으로 승인됐지만 아직 토큰으로 안 바꾼 기기 코드를 지운다(승인한 기기가 재설정 뒤에 교환해 새 토큰을 받지 않게). 부르는 쪽이
-// 토큰 없는 옛 머신 · 이미 철회된 기기는 건드리지 않는다. 철회의 「누가」는 그 계정 자신이다(재설정 링크를 쓴 사람).
+// 그 계정으로 승인됐지만 아직 토큰으로 안 바꾼 기기 코드를 지운다(승인한 기기가 재설정 뒤에 교환해 새 토큰을 받지 않게 - 이미 바꾼 코드는
+// 남겨 그 재폴링이 「이미 썼다」를 계속 받는다). 토큰 없는 옛 머신 · 이미 철회된 기기는 건드리지 않는다. 철회의 「누가」는 그 계정
+// 자신이다(재설정 링크를 쓴 사람).
 //
-// ★ 기기 목록을 읽기 **전에** 그 계정 행을 잡는다(lockCredRow). 관측 트랜잭션은 계정 행 → 기기 행 순으로 FOR KEY SHARE 를 잡고 기기
-// 철회 UPDATE 는 그와 안 부딪히므로, 계정 행 하나로 그 계정의 모든 기기 관측과 한 줄로 선다(잡는 자격 행은 하나뿐이다). 다른 업무 쓰기와는
-// 이미 전역 쓰기 잠금으로 줄 섰다.
-func revokeAccountDevices(t *Tx, accountID string, now time.Time) (revokedDevices, error) {
+// lk 는 부르는 쪽이 이 Tx 에서 잡은 그 계정 행이다 - 기기 목록을 그 잠금 아래에서 읽고, 기기마다 revokeMachineRow 가 그것을 다시 잰다.
+func revokeAccountDevices(t *Tx, lk credLock, accountID string, now time.Time) (revokedDevices, error) {
 	var d revokedDevices
-	if err := lockCredRow(t, credAccount, accountID); err != nil {
+	if err := eachRow(t.ctx, t.tx, `SELECT id `+liveAccountDevices+` ORDER BY id`, []any{accountID}, "계정 기기", func(r *rowSet) error {
+		var id string
+		if err := r.Scan(&id); err != nil {
+			return err
+		}
+		d.machines = append(d.machines, id)
+		return nil
+	}); err != nil {
 		return d, err
 	}
-	var ids []string
-	if err := eachRow(t.ctx, t.tx, `SELECT id FROM machine WHERE account_id = ? AND token_hash IS NOT NULL AND revoked_at IS NULL ORDER BY id`,
-		[]any{accountID}, "계정 기기", func(r *rowSet) error {
-			var id string
-			if err := r.Scan(&id); err != nil {
-				return err
-			}
-			ids = append(ids, id)
-			return nil
-		}); err != nil {
-		return d, err
-	}
-	for _, id := range ids {
-		if err := revokeMachineRow(t, id, accountID, accountID, now); err != nil {
+	for _, id := range d.machines {
+		if err := revokeMachineRow(t, lk, id, accountID, accountID, revokeViaReset, now); err != nil {
 			return d, err
 		}
 	}
-	d.devices = len(ids)
 	res, err := t.tx.ExecContext(t.ctx, `DELETE FROM device_code WHERE approved_by = ? AND issued_machine IS NULL`, accountID)
 	if err != nil {
 		return d, fmt.Errorf("승인된 기기 코드 지우기 실패: %w", err)
@@ -457,7 +483,7 @@ func (s *Store) ListAccounts(ctx context.Context) ([]Account, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT a.id, a.login, a.display_name, coalesce(a.email, ''), a.role, a.created_at, coalesce(a.disabled_at, ''),
 			a.password_hash IS NOT NULL,
-			(SELECT count(*) FROM machine m WHERE m.account_id = a.id AND m.token_hash IS NOT NULL AND m.revoked_at IS NULL)
+			(SELECT count(*) FROM machine m WHERE m.account_id = a.id AND `+liveDevice+`)
 		FROM account a ORDER BY a.login`)
 	if err != nil {
 		return nil, fmt.Errorf("계정 목록 조회 실패: %w", err)

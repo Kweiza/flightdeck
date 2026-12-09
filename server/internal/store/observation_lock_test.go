@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -109,21 +110,21 @@ func TestObsWaitsForAPendingCredentialChange(t *testing.T) {
 		change func(tx *Tx) error
 	}{
 		{"토큰 교체", func(tx *Tx) error {
-			if err := lockCredRow(tx, credMachine, "m-a"); err != nil {
+			if _, err := lockCredRow(tx, credMachine, "m-a"); err != nil {
 				return err
 			}
 			_, err := tx.tx.ExecContext(tx.ctx, `UPDATE machine SET token_hash = 'new-hash' WHERE id = 'm-a'`)
 			return err
 		}},
 		{"철회", func(tx *Tx) error {
-			if err := lockCredRow(tx, credMachine, "m-a"); err != nil {
+			if _, err := lockCredRow(tx, credMachine, "m-a"); err != nil {
 				return err
 			}
 			_, err := tx.tx.ExecContext(tx.ctx, `UPDATE machine SET revoked_at = 't' WHERE id = 'm-a'`)
 			return err
 		}},
 		{"계정 끄기", func(tx *Tx) error {
-			if err := lockCredRow(tx, credAccount, "a"); err != nil {
+			if _, err := lockCredRow(tx, credAccount, "a"); err != nil {
 				return err
 			}
 			_, err := tx.tx.ExecContext(tx.ctx, `UPDATE account SET disabled_at = 't' WHERE id = 'a'`)
@@ -158,7 +159,7 @@ func TestObsWaitsForAPendingCredentialChange(t *testing.T) {
 		s, pa, _ := obsLedger(t)
 		mustObsLoad(t, s, pa, obsIn(1, "", wt("/w/a")))
 		ch := holdTx(t, s, func(tx *Tx) error {
-			if err := lockCredRow(tx, credMachine, "m-a"); err != nil {
+			if _, err := lockCredRow(tx, credMachine, "m-a"); err != nil {
 				return err
 			}
 			_, err := tx.tx.ExecContext(tx.ctx, `UPDATE machine SET revoked_at = 't' WHERE id = 'm-a'`)
@@ -260,35 +261,64 @@ func TestCredentialChangesWaitForAnOpenObsTx(t *testing.T) {
 	}
 }
 
-// 적재가 먼저 선 경우: 적재가 커밋한 뒤에 변경이 서고, 그 뒤의 읽기는 자격 대조로 그 관측을 안 본다.
+// 적재가 먼저 선 경우: 적재가 커밋한 뒤에 변경이 서고, 그 뒤의 읽기는 자격 대조로 그 관측을 안 본다. 변경은 기기 철회(기기 행을 잡는다)와
+// 암호 재설정(계정 행 하나를 잡고 그 계정의 기기를 모두 철회한다) 둘이다 - 재설정은 관측이 쥔 계정 행에서 기다린다.
 func TestObsLoadFirstThenCredentialChange(t *testing.T) {
 	ctx := context.Background()
-	s, pa, _ := obsLedger(t)
-	addAccount(t, s, "adm", auth.RoleAdmin)
-	ho := holdObsTx(t, s, "m-a", func(o *ObsTx) error {
-		_, err := o.Load(pa, obsIn(1, "", wt("/w/a")), At(obsT0))
-		return err
-	})
-	done := make(chan error, 1)
-	go func() {
-		_, err := s.RevokeMachine(ctx, "m-a", auth.Principal{AccountID: "adm"}, func(auth.Principal, string) error { return nil }, At(obsT0))
-		done <- err
-	}()
-	if finished, err := finishedOr(t, "철회가 적재 뒤에 선다", done, lockWaiter(t, s)); finished {
-		t.Fatalf("적재가 쥔 동안 철회가 끝났다: %v", err)
-	}
-	ho.release()
-	if err := recvErr(t, "적재", ho.done); err != nil {
-		t.Fatalf("적재: %v", err)
-	}
-	if err := recvErr(t, "철회", done); err != nil {
-		t.Fatalf("철회: %v", err)
-	}
-	if got := obsRows(t, s); got[0] != 1 || got[1] != 1 {
-		t.Fatalf("먼저 선 적재가 안 남았다 %v", got)
-	}
-	if v := obsView(t, s); len(v.Repos) != 0 {
-		t.Fatalf("철회 뒤 읽기가 그 관측을 본다 %+v", v.Repos)
+	for _, c := range []struct {
+		name    string
+		prepare func(t *testing.T, s *Store) func() error
+	}{
+		{"기기 철회", func(t *testing.T, s *Store) func() error {
+			return func() error {
+				_, err := s.RevokeMachine(ctx, "m-a", auth.Principal{AccountID: "adm"}, func(auth.Principal, string) error { return nil }, At(obsT0))
+				return err
+			}
+		}},
+		{"암호 재설정", func(t *testing.T, s *Store) func() error {
+			g, err := s.IssueResetLink(ctx, "a", AccountActor("adm"), At(obsT0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func() error {
+				r, err := s.ConsumeReset(ctx, g.Token, "new-hash", "", At(obsT0))
+				if err == nil && r.RevokedDevices != 2 {
+					err = fmt.Errorf("재설정이 기기 %d 대를 철회했다 - 2(m-a · m-b) 여야 한다", r.RevokedDevices)
+				}
+				return err
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, pa, _ := obsLedger(t)
+			addAccount(t, s, "adm", auth.RoleAdmin)
+			change := c.prepare(t, s)
+			ho := holdObsTx(t, s, "m-a", func(o *ObsTx) error {
+				_, err := o.Load(pa, obsIn(1, "", wt("/w/a")), At(obsT0))
+				return err
+			})
+			done := make(chan error, 1)
+			go func() { done <- change() }()
+			if finished, err := finishedOr(t, "변경이 적재 뒤에 선다", done, lockWaiter(t, s)); finished {
+				t.Fatalf("적재가 쥔 동안 변경이 끝났다: %v", err)
+			}
+			ho.release()
+			if err := recvErr(t, "적재", ho.done); err != nil {
+				t.Fatalf("적재: %v", err)
+			}
+			if err := recvErr(t, "변경", done); err != nil {
+				t.Fatalf("변경: %v", err)
+			}
+			if got := obsRows(t, s); got[0] != 1 || got[1] != 1 {
+				t.Fatalf("먼저 선 적재가 안 남았다 %v", got)
+			}
+			if n := pgCount(t, s, `SELECT count(*) FROM machine WHERE id = 'm-a' AND revoked_at IS NOT NULL`); n != 1 {
+				t.Fatalf("변경 뒤 m-a 철회 표지 %d", n)
+			}
+			if v := obsView(t, s); len(v.Repos) != 0 {
+				t.Fatalf("변경 뒤 읽기가 그 관측을 본다 %+v", v.Repos)
+			}
+		})
 	}
 }
 
@@ -488,39 +518,178 @@ func TestMigratorWaitsForObsWithoutHoldingBusinessWrites(t *testing.T) {
 	}
 }
 
-// 자격 칸(machine.token_hash · revoked_at, account.disabled_at)을 바꾸는 저장 계층 함수는 모두 그 갱신 문장 **앞에서** lockCredRow 를
-// 부른다 - 관측과 자격 행에서 한 줄로 서는 약속이 새 길에서 빠지지 않게. 토큰 교체는 token_hash 유일 색인 때문에 잠금 없이도 갱신이
-// FOR UPDATE 세기를 받지만, 판정할 옛 값을 잠금 뒤에 읽는 순서까지 같은 규칙으로 잰다. 수는 소스에서 찾는다.
+// 자격 칸(machine.token_hash · revoked_at, account.disabled_at · password_hash)을 바꾸는 저장 계층의 갱신 문장은 모두 **그 행을 잡은** lockCredRow 의 성공
+// 뒤에만 닿는다 - 관측과 자격 행에서 한 줄로 서는 약속이 새 길 · 새 분기에서 빠지지 않게. 토큰 교체는 token_hash 유일 색인 때문에 잠금
+// 없이도 갱신이 FOR UPDATE 세기를 받지만, 판정할 옛 값을 잠금 뒤에 읽는 순서까지 같은 규칙으로 잰다. 수는 소스에서 찾는다.
 //
-// 갱신 문장이 잠금 없는 도우미(revokeMachineRow 처럼 여러 길이 같이 쓰는 한 자리)에 있으면, 그 도우미를 부르는 **모든** 자리가 그 호출
-// 앞에서 lockCredRow 를 불러야 한다(한 겹만 따라간다 - 도우미를 부르는 도우미는 그 자체가 거절이다). 부르는 자리가 없는 도우미도 거절이다.
+// 감사의 계약(credLockViolations):
+//   - 「성공 뒤에만」은 문법적 지배로 잰다: 갱신 · 도우미 호출을 감싼 문장 목록 어느 겹에서든 그보다 **앞 형제**가 잠금 관문이어야 한다
+//     (`if _, err := lockCredRow(…); err != nil { return … }` 또는 `lk, err := lockCredRow(…)` 바로 다음 `if err != nil { return … }`).
+//     한 분기 안에서만 잡은 잠금은 그 분기 밖의 갱신을 지배하지 않는다.
+//   - 「그 행」은 잠금의 표 · id 식이 갱신 문장의 표 · 마지막 인자(WHERE id = ?)와 글자로 같은 것이다.
+//   - 잠금 없이 자격 칸을 바꾸는 도우미(revokeMachineRow)는 credLock 을 받고 갱신 앞에 `!lk.covers(표, 매개) && …` 관문을 둔다 - 그 관문이
+//     도우미가 받아들이는 잠금(표, 매개)의 목록이다. 도우미를 부르는 자리는 그 목록을 실인자로 바꿔, 지배하는 잠금 관문의 (표, id) 가 그 중
+//     하나와 같아야 한다. 받은 credLock 을 그대로 다른 도우미에 넘기는 함수(revokeAccountDevices)는 그 자체가 도우미다 - 목록을 자기 매개로
+//     바꿔 위로 올린다(매개가 아닌 실인자의 갈래는 버리고, 다 버려지면 거절). 부르는 자리가 없는 도우미도 거절이다.
+//   - credLock 값은 lockCredRow 만 짓는다(다른 자리의 합성 리터럴은 잡지 않은 행을 잡았다고 내미는 것이다).
 func TestCredentialWritesTakeTheCredRowLockFirst(t *testing.T) {
-	credWrite := regexp.MustCompile(`(?s)UPDATE\s+(machine\s+SET\b.*\b(token_hash|revoked_at)\s*=|account\s+SET\b.*\bdisabled_at\s*=)`)
-	files, err := filepath.Glob("*.go")
+	// 탐지가 살아 있는지 일부러 어긴 조각으로 먼저 잰다 - 갈래마다 하나씩 빨개야 하고, 맞는 조각은 조용해야 한다.
+	const helper = `
+func revokeMachineRow(t *Tx, lk credLock, machineID, account string) error {
+	if !lk.covers(credMachine, machineID) && !lk.covers(credAccount, account) {
+		return nil
+	}
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE machine SET revoked_at = ? WHERE id = ?", "x", machineID)
+	return err
+}
+func (s *Store) keep(t *Tx, m, a string) error {
+	lk, err := lockCredRow(t, credMachine, m)
+	if err != nil {
+		return err
+	}
+	return revokeMachineRow(t, lk, m, a)
+}
+`
+	for _, c := range []struct {
+		name string
+		src  string
+		bad  int
+	}{
+		{"맞는 조각", `
+func (s *Store) direct(t *Tx, id string) error {
+	if _, err := lockCredRow(t, credAccount, id); err != nil {
+		return err
+	}
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE account SET disabled_at = ? WHERE id = ?", nil, id)
+	return err
+}
+func (s *Store) viaMachine(t *Tx, m, a string) error {
+	lk, err := lockCredRow(t, credMachine, m)
+	if err != nil {
+		return err
+	}
+	return revokeMachineRow(t, lk, m, a)
+}
+func (s *Store) viaAccount(t *Tx, a string) error {
+	lk, err := lockCredRow(t, credAccount, a)
+	if err != nil {
+		return err
+	}
+	return all(t, lk, a)
+}
+func all(t *Tx, lk credLock, a string) error {
+	for _, m := range []string{"m"} {
+		if err := revokeMachineRow(t, lk, m, a); err != nil {
+			return err
+		}
+	}
+	return nil
+}`, 0},
+		{"한 분기에서만 잡는다", `
+func (s *Store) direct(t *Tx, id string, c bool) error {
+	if c {
+		if _, err := lockCredRow(t, credAccount, id); err != nil {
+			return err
+		}
+	}
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE account SET disabled_at = ? WHERE id = ?", nil, id)
+	return err
+}`, 1},
+		{"실패해도 이어 간다", `
+func (s *Store) direct(t *Tx, id string) error {
+	_, _ = lockCredRow(t, credAccount, id)
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE account SET disabled_at = ? WHERE id = ?", nil, id)
+	return err
+}`, 1},
+		{"다른 행을 잡는다", `
+func (s *Store) direct(t *Tx, id, other string) error {
+	if _, err := lockCredRow(t, credAccount, other); err != nil {
+		return err
+	}
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE account SET disabled_at = ? WHERE id = ?", nil, id)
+	return err
+}`, 1},
+		{"다른 표를 잡는다", `
+func (s *Store) direct(t *Tx, id string) error {
+	if _, err := lockCredRow(t, credMachine, id); err != nil {
+		return err
+	}
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE account SET disabled_at = ? WHERE id = ?", nil, id)
+	return err
+}`, 1},
+		{"도우미에 다른 행의 잠금", `
+func (s *Store) viaMachine(t *Tx, m, other, a string) error {
+	lk, err := lockCredRow(t, credMachine, other)
+	if err != nil {
+		return err
+	}
+	return revokeMachineRow(t, lk, m, a)
+}`, 1},
+		{"도우미에 한 분기의 잠금", `
+func (s *Store) viaMachine(t *Tx, m, a string, c bool) error {
+	var lk credLock
+	if c {
+		var err error
+		lk, err = lockCredRow(t, credMachine, m)
+		if err != nil {
+			return err
+		}
+	}
+	return revokeMachineRow(t, lk, m, a)
+}`, 1},
+		{"넘긴 잠금의 계정이 다르다", `
+func (s *Store) viaAccount(t *Tx, a, other string) error {
+	lk, err := lockCredRow(t, credAccount, other)
+	if err != nil {
+		return err
+	}
+	return all(t, lk, a)
+}
+func all(t *Tx, lk credLock, a string) error {
+	return revokeMachineRow(t, lk, "m", a)
+}`, 1},
+		{"잠금을 지어 낸다", `
+func (s *Store) viaMachine(t *Tx, m, a string) error {
+	return revokeMachineRow(t, credLock{tbl: credMachine, id: m}, m, a)
+}`, 2},
+		{"관문 없는 도우미", `
+func bare(t *Tx, lk credLock, m string) error {
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE machine SET token_hash = ? WHERE id = ?", "h", m)
+	return err
+}
+func (s *Store) viaBare(t *Tx, m string) error {
+	lk, err := lockCredRow(t, credMachine, m)
+	if err != nil {
+		return err
+	}
+	return bare(t, lk, m)
+}`, 1},
+		{"부르는 자리 없는 도우미", `
+func orphan(t *Tx, lk credLock, m string) error {
+	if !lk.covers(credMachine, m) {
+		return nil
+	}
+	_, err := t.tx.ExecContext(t.ctx, "UPDATE machine SET token_hash = ? WHERE id = ?", "h", m)
+	return err
+}`, 1},
+	} {
+		probe := token.NewFileSet()
+		f, err := parser.ParseFile(probe, "probe.go", "package store\n"+helper+c.src, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if _, bad := credLockViolations(probe, []*ast.File{f}); len(bad) != c.bad {
+			t.Errorf("탐지가 죽었다(%s): 거절 %d 개 - %d 개여야 한다 %v", c.name, len(bad), c.bad, bad)
+		}
+	}
+
+	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	firstCall := func(body ast.Node, name string, after token.Pos) []token.Pos {
-		var out []token.Pos
-		ast.Inspect(body, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok {
-				if id, ok := c.Fun.(*ast.Ident); ok && id.Name == name && c.Pos() > after {
-					out = append(out, c.Pos())
-				}
-			}
-			return true
-		})
-		return out
-	}
-	type fnInfo struct {
-		decl *ast.FuncDecl
-		lock token.Pos
-	}
-	var fns []fnInfo
-	writes := 0
-	helpers := map[string]string{} // 잠금 없이 자격 칸을 바꾸는 도우미 → 그 갱신 자리
-	for _, name := range files {
+	var files []*ast.File
+	for _, name := range names {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
@@ -528,54 +697,357 @@ func TestCredentialWritesTakeTheCredRowLockFirst(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		files = append(files, f)
+	}
+	writes, bad := credLockViolations(fset, files)
+	for _, b := range bad {
+		t.Error(b)
+	}
+	if writes < 5 {
+		t.Fatalf("자격 칸 갱신 문장을 %d 개만 찾았다(토큰 교체 · 철회 · 계정 끄기/켜기 · 복구 · 재설정의 암호 - 5 이상)", writes)
+	}
+}
+
+// credWrite 는 자격 칸을 바꾸는 갱신 문장이다(기기 표는 1 번, 계정 표는 2 번 묶음). 암호(password_hash)도 자격 칸이다 - 재설정이 암호를
+// 바꾸기 전에 그 계정 행을 잡는지도 같은 규칙으로 잰다.
+var credWrite = regexp.MustCompile(`(?s)UPDATE\s+(?:(machine)\s+SET\b.*\b(?:token_hash|revoked_at)\s*=|(account)\s+SET\b.*\b(?:disabled_at|password_hash)\s*=)`)
+
+// credLockAlt 는 잠금 하나의 꼴이다: 표 상수 이름(credMachine · credAccount)과 id 식의 글.
+type credLockAlt struct{ kind, id string }
+
+// credLockGuard 는 지배하는 잠금 관문 하나다. v 는 잠금 값을 받은 이름이다(if 머리에서 받았으면 빈 글 - 밖으로 못 넘긴다).
+type credLockGuard struct {
+	credLockAlt
+	v string
+}
+
+// credLockViolations 는 files 에서 자격 칸 갱신 문장 수와, 그 계약(TestCredentialWritesTakeTheCredRowLockFirst)을 어긴 자리를 낸다.
+func credLockViolations(fset *token.FileSet, files []*ast.File) (int, []string) {
+	var bad []string
+	fail := func(at token.Pos, f string, a ...any) {
+		bad = append(bad, fset.Position(at).String()+": "+fmt.Sprintf(f, a...))
+	}
+	decls := map[string]*ast.FuncDecl{}
+	var order []*ast.FuncDecl
+	for _, f := range files {
 		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil {
+				order = append(order, fn)
+				if fn.Recv == nil {
+					decls[fn.Name.Name] = fn
+				}
 			}
-			lock := token.NoPos
-			if locks := firstCall(fn.Body, "lockCredRow", token.NoPos); len(locks) > 0 {
-				lock = locks[0]
+		}
+	}
+	// 도우미의 매개: 이름 순서와 credLock 매개의 자리.
+	params := func(fn *ast.FuncDecl) (names []string, lock int) {
+		lock = -1
+		for _, fl := range fn.Type.Params.List {
+			for _, n := range fl.Names {
+				if id, ok := fl.Type.(*ast.Ident); ok && id.Name == "credLock" {
+					lock = len(names)
+				}
+				names = append(names, n.Name)
 			}
-			fns = append(fns, fnInfo{fn, lock})
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				lit, ok := n.(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
+		}
+		return names, lock
+	}
+	// reqs 는 도우미가 부르는 쪽에 거는 조건이다: 갈래 목록마다(모두 서야 한다) 그 안의 (표, 매개 자리) 하나가 잠금과 같아야 한다.
+	type alt struct {
+		kind string
+		arg  int
+	}
+	reqs := map[string][][]alt{}
+	var reqOf func(name string, seen map[string]bool) [][]alt
+	reqOf = func(name string, seen map[string]bool) [][]alt {
+		if r, ok := reqs[name]; ok || seen[name] {
+			return r
+		}
+		seen[name] = true
+		fn := decls[name]
+		names, lock := params(fn)
+		idx := func(e ast.Expr) int {
+			if id, ok := e.(*ast.Ident); ok {
+				return slices.Index(names, id.Name)
+			}
+			return -1
+		}
+		var out [][]alt
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.IfStmt:
+				if v, alts := coversGuard(x); v == names[lock] {
+					var set []alt
+					for _, a := range alts {
+						if i := idx(a.idExpr); i >= 0 {
+							set = append(set, alt{a.kind, i})
+						}
+					}
+					out = append(out, set)
+				}
+			case *ast.CallExpr:
+				callee, ok := x.Fun.(*ast.Ident)
+				if !ok || decls[callee.Name] == nil || callee.Name == name {
 					return true
 				}
-				v, err := strconv.Unquote(lit.Value)
-				if err != nil || !credWrite.MatchString(v) {
+				if _, l := params(decls[callee.Name]); l < 0 || l >= len(x.Args) || idx(x.Args[l]) != lock {
 					return true
 				}
-				writes++
-				switch {
-				case lock == token.NoPos && fn.Recv == nil:
-					helpers[fn.Name.Name] = fset.Position(lit.Pos()).String()
-				case lock == token.NoPos || lock > lit.Pos():
-					t.Errorf("%s %s: 자격 칸 갱신 앞에 lockCredRow 가 없다", fset.Position(lit.Pos()), fn.Name.Name)
+				for _, set := range reqOf(callee.Name, seen) {
+					var up []alt
+					for _, a := range set {
+						if a.arg < len(x.Args) {
+							if i := idx(x.Args[a.arg]); i >= 0 {
+								up = append(up, alt{a.kind, i})
+							}
+						}
+					}
+					out = append(out, up)
 				}
-				return true
-			})
+			}
+			return true
+		})
+		reqs[name] = out
+		return out
+	}
+	writes := 0
+	callers := map[string]int{}
+	for _, fn := range order {
+		names, lock := params(fn)
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CompositeLit:
+				if id, ok := x.Type.(*ast.Ident); ok && id.Name == "credLock" && fn.Name.Name != "lockCredRow" {
+					fail(x.Pos(), "%s: credLock 을 lockCredRow 밖에서 지어 낸다", fn.Name.Name)
+				}
+			case *ast.CallExpr:
+				for i, a := range x.Args {
+					lit, ok := a.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+					v, err := strconv.Unquote(lit.Value)
+					m := credWrite.FindStringSubmatch(v)
+					if err != nil || m == nil {
+						continue
+					}
+					writes++
+					want := credLockAlt{kind: "credMachine", id: types.ExprString(x.Args[len(x.Args)-1])}
+					if m[2] != "" {
+						want.kind = "credAccount"
+					}
+					if i == len(x.Args)-1 {
+						want.id = ""
+					}
+					ok = false
+					for _, g := range dominatingGuards(fn.Body, lit.Pos()) {
+						ok = ok || g.credLockAlt == want
+					}
+					for _, s := range slices.Concat(dominatingStmts(fn.Body, lit.Pos())...) {
+						if ifs, isIf := s.(*ast.IfStmt); isIf && lock >= 0 {
+							if v, alts := coversGuard(ifs); v == names[lock] {
+								for _, a := range alts {
+									ok = ok || (credLockAlt{a.kind, types.ExprString(a.idExpr)} == want)
+								}
+							}
+						}
+					}
+					if !ok {
+						fail(lit.Pos(), "%s: 자격 칸 갱신(%s %s) 앞에 그 행을 잡은 lockCredRow 관문이 없다", fn.Name.Name, want.kind, want.id)
+					}
+				}
+				callee, ok := x.Fun.(*ast.Ident)
+				if !ok || decls[callee.Name] == nil {
+					return true
+				}
+				_, l := params(decls[callee.Name])
+				if l < 0 || l >= len(x.Args) {
+					return true
+				}
+				callers[callee.Name]++
+				arg, _ := x.Args[l].(*ast.Ident)
+				if arg != nil && lock >= 0 && arg.Name == names[lock] {
+					return true // 받은 잠금을 그대로 넘긴다 - 이 함수가 도우미로 위에서 잰다(reqOf)
+				}
+				var held []credLockAlt
+				for _, g := range dominatingGuards(fn.Body, x.Pos()) {
+					if arg != nil && g.v == arg.Name {
+						held = append(held, g.credLockAlt)
+					}
+				}
+				if len(held) == 0 {
+					fail(x.Pos(), "%s: %s 에 넘긴 잠금이 이 호출을 지배하는 lockCredRow 관문에서 오지 않았다", fn.Name.Name, callee.Name)
+					return true
+				}
+				for _, set := range reqOf(callee.Name, map[string]bool{}) {
+					ok := false
+					for _, a := range set {
+						if a.arg < len(x.Args) {
+							ok = ok || slices.Contains(held, credLockAlt{a.kind, types.ExprString(x.Args[a.arg])})
+						}
+					}
+					if !ok {
+						fail(x.Pos(), "%s: %s 에 넘긴 잠금 %v 가 그 도우미가 바꿀 행(%v)을 덮지 않는다", fn.Name.Name, callee.Name, held, set)
+					}
+				}
+			}
+			return true
+		})
+	}
+	for _, fn := range order {
+		if _, l := params(fn); l >= 0 && fn.Recv == nil && callers[fn.Name.Name] == 0 {
+			fail(fn.Pos(), "%s: credLock 을 받는 도우미를 부르는 자리가 없다", fn.Name.Name)
 		}
 	}
-	for helper, at := range helpers {
-		callers := 0
-		for _, f := range fns {
-			for _, call := range firstCall(f.decl.Body, helper, token.NoPos) {
-				callers++
-				if _, isHelper := helpers[f.decl.Name.Name]; isHelper || f.lock == token.NoPos || f.lock > call {
-					t.Errorf("%s %s: 잠금 없이 자격 칸을 바꾸는 %s(%s)를 lockCredRow 앞에서 부른다", fset.Position(call), f.decl.Name.Name,
-						helper, at)
+	return writes, bad
+}
+
+// coversAlt 는 covers 관문의 갈래 하나다.
+type coversAlt struct {
+	kind   string
+	idExpr ast.Expr
+}
+
+// coversGuard 는 `if !v.covers(표, 식) && … { … return … }` 꼴이면 잠금 이름 v 와 갈래들을 낸다(아니면 빈 글).
+func coversGuard(s *ast.IfStmt) (string, []coversAlt) {
+	if s.Init != nil || !endsInReturn(s.Body) {
+		return "", nil
+	}
+	var v string
+	var alts []coversAlt
+	var walk func(e ast.Expr) bool
+	walk = func(e ast.Expr) bool {
+		if b, ok := e.(*ast.BinaryExpr); ok && b.Op == token.LAND {
+			return walk(b.X) && walk(b.Y)
+		}
+		u, ok := e.(*ast.UnaryExpr)
+		if !ok || u.Op != token.NOT {
+			return false
+		}
+		c, ok := u.X.(*ast.CallExpr)
+		if !ok || len(c.Args) != 2 {
+			return false
+		}
+		sel, ok := c.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "covers" {
+			return false
+		}
+		recv, ok := sel.X.(*ast.Ident)
+		kind, ok2 := c.Args[0].(*ast.Ident)
+		if !ok || !ok2 || (v != "" && v != recv.Name) {
+			return false
+		}
+		v = recv.Name
+		alts = append(alts, coversAlt{kind.Name, c.Args[1]})
+		return true
+	}
+	if !walk(s.Cond) {
+		return "", nil
+	}
+	return v, alts
+}
+
+// endsInReturn 은 블록의 마지막 문장이 return 인가다.
+func endsInReturn(b *ast.BlockStmt) bool {
+	if b == nil || len(b.List) == 0 {
+		return false
+	}
+	_, ok := b.List[len(b.List)-1].(*ast.ReturnStmt)
+	return ok
+}
+
+// dominatingStmts 는 body 안에서 at 을 감싼 문장 목록마다(바깥 겹부터) at 보다 앞선 형제 문장들이다 - 그 문장들은 at 에 닿는 모든 길이
+// 지난다(goto 는 이 꾸러미에 없다).
+func dominatingStmts(body ast.Node, at token.Pos) [][]ast.Stmt {
+	var out [][]ast.Stmt
+	ast.Inspect(body, func(n ast.Node) bool {
+		if n == nil || at < n.Pos() || at >= n.End() {
+			return false
+		}
+		var list []ast.Stmt
+		switch x := n.(type) {
+		case *ast.BlockStmt:
+			list = x.List
+		case *ast.CaseClause:
+			list = x.Body
+		case *ast.CommClause:
+			list = x.Body
+		}
+		var before []ast.Stmt
+		for _, s := range list {
+			if s.End() <= at {
+				before = append(before, s)
+			}
+		}
+		if len(before) > 0 {
+			out = append(out, before)
+		}
+		return true
+	})
+	return out
+}
+
+// dominatingGuards 는 at 을 지배하는 lockCredRow 관문들이다: `if _, err := lockCredRow(…); err != nil { return … }` 이거나, 같은 목록에서
+// `v, err := lockCredRow(…)` 바로 다음 형제가 `if err != nil { return … }` 인 것.
+func dominatingGuards(body ast.Node, at token.Pos) []credLockGuard {
+	var out []credLockGuard
+	for _, stmts := range dominatingStmts(body, at) {
+		for i, s := range stmts {
+			switch x := s.(type) {
+			case *ast.IfStmt:
+				if a, ok := x.Init.(*ast.AssignStmt); ok && errReturns(x) {
+					if g, ok := lockCall(a); ok {
+						g.v = ""
+						out = append(out, g)
+					}
+				}
+			case *ast.AssignStmt:
+				if i+1 < len(stmts) {
+					if next, ok := stmts[i+1].(*ast.IfStmt); ok && next.Init == nil && errReturns(next) {
+						if g, ok := lockCall(x); ok {
+							out = append(out, g)
+						}
+					}
 				}
 			}
 		}
-		if callers == 0 {
-			t.Errorf("%s %s: 자격 칸 갱신 앞에 lockCredRow 가 없고 부르는 자리도 없다", at, helper)
-		}
 	}
-	if writes < 4 {
-		t.Fatalf("자격 칸 갱신 문장을 %d 개만 찾았다(토큰 교체 · 철회 · 계정 끄기/켜기 · 복구 - 4 이상)", writes)
+	return out
+}
+
+// lockCall 은 `v, err := lockCredRow(t, 표, id)`(또는 `=`) 꼴이면 그 관문을 낸다. 오류를 `_` 로 버리면 관문이 아니다.
+func lockCall(a *ast.AssignStmt) (credLockGuard, bool) {
+	if len(a.Lhs) != 2 || len(a.Rhs) != 1 {
+		return credLockGuard{}, false
 	}
+	c, ok := a.Rhs[0].(*ast.CallExpr)
+	if !ok || len(c.Args) != 3 {
+		return credLockGuard{}, false
+	}
+	if fn, ok := c.Fun.(*ast.Ident); !ok || fn.Name != "lockCredRow" {
+		return credLockGuard{}, false
+	}
+	errID, ok := a.Lhs[1].(*ast.Ident)
+	kind, ok2 := c.Args[1].(*ast.Ident)
+	if !ok || !ok2 || errID.Name != "err" {
+		return credLockGuard{}, false
+	}
+	g := credLockGuard{credLockAlt: credLockAlt{kind.Name, types.ExprString(c.Args[2])}}
+	if v, ok := a.Lhs[0].(*ast.Ident); ok && v.Name != "_" {
+		g.v = v.Name
+	}
+	return g, true
+}
+
+// errReturns 는 `if err != nil { … return … }` 꼴인가다.
+func errReturns(s *ast.IfStmt) bool {
+	b, ok := s.Cond.(*ast.BinaryExpr)
+	if !ok || b.Op != token.NEQ || !endsInReturn(s.Body) {
+		return false
+	}
+	x, ok := b.X.(*ast.Ident)
+	y, ok2 := b.Y.(*ast.Ident)
+	return ok && ok2 && x.Name == "err" && y.Name == "nil"
 }
 
 // obsTxForbidden 는 관측 트랜잭션 안에서 부르면 안 되는 이름이다 - 다른 트랜잭션을 여는 것(Tx · ReadTx · ObsTx · txRun · runTx · begin)과

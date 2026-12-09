@@ -308,6 +308,19 @@ func (s *server) newPassword(r *http.Request, again func(int, string)) (string, 
 	return pw, true
 }
 
+// resetDoneMessage 는 재설정 결과 화면의 글이다. 순수 함수다. 끊은 기기 토큰과 지운 승인 대기 기기 요청을 따로 알린다 - 승인만 해 두고
+// 아직 토큰을 안 받은 fd login 은 기기 토큰이 없어도 다시 해야 한다.
+func resetDoneMessage(got store.ResetResult) string {
+	msg := fmt.Sprintf("%s 계정의 암호를 바꾸고 로그인했다. 다른 브라우저의 로그인은 모두 끝났다.", got.Login)
+	if got.RevokedDevices > 0 {
+		msg += fmt.Sprintf(" 이 계정의 기기 %d 대도 끊었다 - 계속 쓸 기기에서 fd login 을 다시 해라.", got.RevokedDevices)
+	}
+	if got.DroppedCodes > 0 {
+		msg += fmt.Sprintf(" 승인해 두고 아직 토큰을 안 받은 기기 요청 %d 개도 지웠다 - 그 기기에서 fd login 을 처음부터 다시 해라.", got.DroppedCodes)
+	}
+	return msg
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 암호 정하기 - GET · POST /reset/{token} (자격증명 이전)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -330,7 +343,7 @@ func (s *server) renderReset(w http.ResponseWriter, r *http.Request, status int,
 		s.screenFail(w, r, err, "/", "처음으로")
 		return
 	}
-	s.render(w, r, status, screen.Reset{Error: why, Login: f.Login, ExpiresAt: f.ExpiresAt})
+	s.render(w, r, status, screen.Reset{Error: why, Login: f.Login, ExpiresAt: f.ExpiresAt, LiveDevices: f.LiveDevices})
 }
 
 // handleResetConsume 은 재설정 링크로 암호를 정하고, 그 계정의 앞선 화면 세션과 기기 토큰을 모두 끝내고(열린 스트림도 끊는다), 새
@@ -370,11 +383,7 @@ func (s *server) handleResetConsume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie, int(auth.SessionTTL/time.Second))
-	msg := fmt.Sprintf("%s 계정의 암호를 바꾸고 로그인했다. 다른 브라우저의 로그인은 모두 끝났다.", got.Login)
-	if got.RevokedDevices > 0 {
-		msg += fmt.Sprintf(" 이 계정의 기기 %d 대도 끊었다 - 계속 쓸 기기에서 fd login 을 다시 해라.", got.RevokedDevices)
-	}
-	s.renderResult(w, r, http.StatusOK, "암호를 정했다", msg, "/", "보드")
+	s.renderResult(w, r, http.StatusOK, "암호를 정했다", resetDoneMessage(got), "/", "보드")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -707,8 +716,8 @@ func (s *server) handleAdminResetLink(w http.ResponseWriter, r *http.Request) {
 	}
 	s.deliverLink(w, r, mail.Message{Kind: mail.KindPasswordReset, To: g.Email, Login: g.Login, Path: ResetPathPrefix + g.Token,
 		ExpiresAt: g.ExpiresAt},
-		"재설정 링크를 냈다", fmt.Sprintf("%s 계정의 암호를 정하는 링크다. %s 까지 한 번 쓴다. 앞서 낸 링크는 이제 안 통한다.",
-			g.Login, g.ExpiresAt.Format(time.RFC3339)))
+		"재설정 링크를 냈다", fmt.Sprintf("%s 계정의 암호를 정하는 링크다. %s 까지 한 번 쓴다. 앞서 낸 링크는 이제 안 통한다. %s",
+			g.Login, g.ExpiresAt.Format(time.RFC3339), screen.ResetEnds))
 }
 
 // deliverLink 는 초대 · 재설정 링크를 Mailer 로 전하고 결과 한 장을 그린다. Mailer 가 실패하면 링크를 화면에 보인다(잃지 않는다).

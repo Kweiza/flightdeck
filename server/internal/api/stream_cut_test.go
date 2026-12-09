@@ -982,3 +982,92 @@ func TestDeviceStreamPingReauth(t *testing.T) {
 		t.Fatalf("재인가 두 번 실패: 작별 %q ping %d - db · ping 둘이어야 한다", byeOf(rest), pingsOf(rest))
 	}
 }
+
+// TestResetCutsOnlyThatAccountsOpenStreams 는 암호 재설정이 그 계정의 열린 스트림(화면 세션의 /events · 기기의 /api/v1/stream)만 끊고
+// 다른 계정의 것은 두는지, 그리고 Tx 가 마지막 걸음(새 화면 세션 넣기)에서 실패하면 아무것도 끊기지 않고 원장도 그대로인지 본다 - 기기
+// 토큰 · 화면 세션 · 승인 대기 기기 코드 · 재설정 링크가 모두 살아 있어 같은 링크로 다시 하면 선다.
+func TestResetCutsOnlyThatAccountsOpenStreams(t *testing.T) {
+	f := newStreamFixture(t, nil, nil)
+	ctx := context.Background()
+	cookieOf := func(account string) string {
+		req := httptest.NewRequest(http.MethodGet, "/events", nil)
+		f.e.webSession(account)(req)
+		return req.Header.Get("Cookie")
+	}
+	screenOf := func(cookie string) *devStream {
+		d, code, body := f.dial(t, f.ts.URL, "/events", "Cookie", cookie)
+		if code != http.StatusOK {
+			t.Fatalf("/events %d %s", code, body)
+		}
+		d.next(t, "성립 줄", 2*time.Second)
+		return d
+	}
+	kimScr, leeScr := screenOf(cookieOf("kim")), screenOf(cookieOf("lee"))
+	kim, _ := f.open(t, f.kim)
+	kim2, _ := f.open(t, f.kim2)
+	lee, _ := f.open(t, f.lee)
+	at := time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")
+	exp := time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05.000000Z")
+	f.e.rawExec(`INSERT INTO device_code(code_hash, user_code, requested_name, requested_ip, requested_at, expires_at, approved_by, approved_at)
+		VALUES (` + sqlLit("h-kim", "KKKK-KKKK", "x", "192.0.2.1", at, exp, "kim", at) + `)`)
+	g, err := f.e.st.IssueResetLink(ctx, "kim", store.AccountActor(f.adminID), store.At(time.Now().UTC()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := func() string {
+		return f.e.rawCell(`SELECT concat_ws(' ', (SELECT count(*) FROM web_session WHERE account_id = 'kim'),
+			(SELECT count(*) FROM machine WHERE revoked_at IS NOT NULL), (SELECT count(*) FROM device_code),
+			(SELECT count(*) FROM password_reset), (SELECT coalesce(password_hash, '-') FROM account WHERE id = 'kim'),
+			(SELECT count(*) FROM event WHERE kind = 'account.password_set'))`)
+	}
+	before := ledger()
+
+	// 마지막 걸음이 실패하면 전부 되돌아간다.
+	f.e.rawExec(`CREATE FUNCTION fd_test_refuse_session() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		RAISE EXCEPTION 'fd_test: 새 화면 세션 거절'; END $$`)
+	f.e.rawExec(`CREATE TRIGGER fd_test_refuse_session BEFORE INSERT ON web_session FOR EACH ROW EXECUTE FUNCTION fd_test_refuse_session()`)
+	if _, err := f.e.st.ConsumeReset(ctx, g.Token, "new-hash", "", store.At(time.Now().UTC())); err == nil {
+		t.Fatal("새 화면 세션을 못 넣었는데 재설정이 섰다")
+	}
+	if got := ledger(); got != before {
+		t.Fatalf("실패한 재설정이 원장을 바꿨다: %s → %s", before, got)
+	}
+	if n := f.e.rawCell(`SELECT count(*) FROM event WHERE kind = 'machine.revoke' AND payload::jsonb ->> 'tx' <> 'rolled_back'`); n != "0" {
+		t.Fatalf("실패한 재설정의 machine.revoke 가 커밋으로 남았다(%s)", n)
+	}
+	for what, d := range map[string]*devStream{"kim 화면": kimScr, "kim 기기": kim, "kim 다른 기기": kim2} {
+		d.quiet(t, "실패한 재설정 뒤 "+what, 100*time.Millisecond)
+	}
+	if w := f.e.do(http.MethodGet, dash, nil, bearer(f.kim)); w.Code != http.StatusOK {
+		t.Fatalf("실패한 재설정 뒤 kim 기기 토큰 %d", w.Code)
+	}
+	if _, err := f.e.st.ResetView(ctx, g.Token, time.Now().UTC()); err != nil {
+		t.Fatalf("실패한 재설정 뒤 링크: %v", err)
+	}
+
+	// 같은 링크로 다시 하면 서고, kim 의 스트림만 끊긴다.
+	f.e.rawExec(`DROP TRIGGER fd_test_refuse_session ON web_session`)
+	got, err := f.e.st.ConsumeReset(ctx, g.Token, "new-hash", "", store.At(time.Now().UTC()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RevokedDevices != 2 || got.DroppedCodes != 1 {
+		t.Fatalf("재설정이 기기 %d 대 · 코드 %d 개를 끝냈다 - 2 · 1 이어야 한다", got.RevokedDevices, got.DroppedCodes)
+	}
+	for what, d := range map[string]*devStream{"kim 기기": kim, "kim 다른 기기": kim2} {
+		if rest, fin := d.end(t, what, streamWait); byeOf(rest) != store.EndRevoked || fin.err != io.EOF {
+			t.Fatalf("%s: 작별 = %q 끝 = %v (철회 · 정상 EOF 여야 한다)", what, byeOf(rest), fin.err)
+		}
+	}
+	if _, fin := kimScr.end(t, "kim 화면", streamWait); fin.err != io.EOF {
+		t.Fatalf("kim 화면 스트림 끝 = %v (정상 EOF 여야 한다)", fin.err)
+	}
+	lee.quiet(t, "다른 계정의 기기", 100*time.Millisecond)
+	leeScr.quiet(t, "다른 계정의 화면", 10*time.Millisecond)
+	if w := f.e.do(http.MethodGet, dash, nil, bearer(f.kim)); w.Code != http.StatusUnauthorized {
+		t.Fatalf("재설정 뒤 kim 기기 토큰 %d", w.Code)
+	}
+	if w := f.e.do(http.MethodGet, dash, nil, bearer(f.lee)); w.Code != http.StatusOK {
+		t.Fatalf("kim 의 재설정 뒤 lee 기기 토큰 %d", w.Code)
+	}
+}

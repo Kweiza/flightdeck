@@ -1,12 +1,13 @@
 {{/* 암호 정하기 화면(screen.Reset). 틀은 screen_base.gohtml 이다.
-     ★ action 규칙은 가입과 같다(formAction - 비면 문서 URL /reset/<토큰> 으로 제출된다). 암호는 다시 채우지 않는다. */}}
+     ★ action 규칙은 가입과 같다(formAction - 비면 문서 URL /reset/<토큰> 으로 제출된다). 암호는 다시 채우지 않는다.
+     ★ 단추 바로 위에 무엇이 끝나는지(screen.ResetEnds)를 싣는다 - 기기 토큰까지 끊긴다는 것을 제출 뒤에야 알면 안 된다. */}}
 {{define "title"}}flightdeck - 암호 정하기{{end}}
 
 {{define "body"}}
 <main>
   <h1>암호 정하기</h1>
   {{template "plaintextBand"}}
-  <p class="sub">로그인 이름: <span class="mono">{{.Login}}</span> · 링크 만료: {{at .ExpiresAt}}</p>
+  <p class="sub">로그인 이름: <span class="mono">{{.Login}}</span> · 링크 만료: {{at .ExpiresAt}} · 지금 살아 있는 기기 토큰: {{.LiveDevices}} 개</p>
   {{template "error" .Error}}
   <form method="post"{{template "formAction" .Action}} class="stack">
     <label>새 암호
@@ -16,6 +17,7 @@
       <input type="password" name="password2" autocomplete="new-password" required>
     </label>
     {{template "plaintextPassword"}}
+    <p class="warn">{{.EndsNotice}}</p>
     <button type="submit">암호를 정한다</button>
   </form>
 </main>

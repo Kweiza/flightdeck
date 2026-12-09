@@ -75,6 +75,25 @@ func (t *Tx) insertEvent(at time.Time, project, sessionID, kind, body string) er
 	return err
 }
 
+// insertCommittedEvent 는 업무 쓰기와 **같은 Tx 안에** 이벤트 한 줄을 넣는다 - 업무와 원자적이어야 하는 기록(부트스트랩의 소유자 확정 ·
+// 재설정의 계정 복구)의 자리다. 커밋 뒤 예약(LogEvent)은 롤백된 시도도 남기지만 흘리기 예산 · 프로세스 끝에 빠질 수 있고, 이것은 커밋될
+// 때만 있으나 빠지지 않는다. 행은 커밋될 때만 있으므로 결말은 늘 committed 다(TxOutcomeKey - 부른 쪽 맵은 고치지 않는다).
+func (t *Tx) insertCommittedEvent(kind string, payload map[string]any) error {
+	body := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		body[k] = v
+	}
+	body[TxOutcomeKey] = TxCommitted
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("이벤트 payload 직렬화 실패(kind=%q): %w", clip(kind, 64), err)
+	}
+	if err := t.insertEvent(time.Now(), "", "", kind, string(buf)); err != nil {
+		return fmt.Errorf("이벤트 기록 실패(kind=%q - 업무도 남기지 않는다): %w", clip(kind, 64), err)
+	}
+	return nil
+}
+
 // 트랜잭션 결말 표시 — 예약 이벤트가 "그래서 그 트랜잭션이 어떻게 끝났나"를 스스로 말한다.
 //
 // ★ 왜 필요한가. Tx.LogEvent 로 예약된 이벤트는 롤백 갈래에서도 흘러간다(store.go 의

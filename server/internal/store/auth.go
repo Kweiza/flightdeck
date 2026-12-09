@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -196,14 +195,7 @@ func (s *Store) BootstrapAdmin(ctx context.Context, login, displayName, email st
 		// ★ 소유자 확정 기록은 계정과 **같은 트랜잭션**에 직접 넣는다(예약 LogEvent 가 아니다). 예약 이벤트는 커밋 뒤 따로 흐르므로 그
 		//   사이에 프로세스가 끝나면 관리자는 있는데 소유자를 확정한 기록이 없는 원장이 된다 - 이 행은 OwnerAccount 가 읽는 가드라 계정과
 		//   원자적이어야 한다(CloseSessionWhoseWorktreeIsGone 과 같은 근거). 행은 커밋될 때만 있으므로 결말은 늘 committed 다.
-		body, err := json.Marshal(map[string]any{"account_id": id, "login": login, TxOutcomeKey: TxCommitted})
-		if err != nil {
-			return fmt.Errorf("부트스트랩 기록 직렬화 실패: %w", err)
-		}
-		if err := t.insertEvent(time.Now(), "", "", EventAccountBootstrap, string(body)); err != nil {
-			return fmt.Errorf("부트스트랩 기록 실패(계정도 남기지 않는다): %w", err)
-		}
-		return nil
+		return t.insertCommittedEvent(EventAccountBootstrap, map[string]any{"account_id": id, "login": login})
 	})
 	return g, err
 }
@@ -228,7 +220,7 @@ func (s *Store) RecoverAdmin(ctx context.Context, login string, now time.Time) (
 			return fmt.Errorf("계정 조회 실패(login=%q): %w", clip(login, 64), err)
 		}
 		// 다시 켜기는 자격 변경이다 - 행을 잡은 뒤 판정할 값(역할 · 꺼짐)을 읽는다(lockCredRow).
-		if err := lockCredRow(t, credAccount, id); err != nil {
+		if _, err := lockCredRow(t, credAccount, id); err != nil {
 			return err
 		}
 		err = t.tx.QueryRowContext(t.ctx, `SELECT role, disabled_at FROM account WHERE id = ?`, id).Scan(&role, &disabled)
@@ -396,7 +388,8 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Pri
 		if err != nil {
 			return err
 		}
-		if err := lockCredRow(t, credMachine, machineID); err != nil {
+		lk, err := lockCredRow(t, credMachine, machineID)
+		if err != nil {
 			return err
 		}
 		var account, token, revoked sql.NullString
@@ -425,7 +418,7 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Pri
 			t.EndCredential(CredentialEnd{Kind: EndMachine, ID: machineID, Reason: EndRevoked})
 			return nil
 		}
-		if err := revokeMachineRow(t, machineID, account.String, who.AccountID, now); err != nil {
+		if err := revokeMachineRow(t, lk, machineID, account.String, who.AccountID, "device_revoke", now); err != nil {
 			return err
 		}
 		r.Changed = true
@@ -435,11 +428,22 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Pri
 	return r, err
 }
 
+// machine.revoke · account.password_set 의 via 값이다 - 어느 길이 철회했나(기기 철회 화면 · API · fd logout 은 하나, 재설정 링크는 하나).
+const (
+	revokeViaDevice = "device_revoke"
+	revokeViaReset  = "reset_link"
+)
+
 // revokeMachineRow 는 살아 있는 기기 토큰 하나를 철회하는 한 자리다(기기 철회 RevokeMachine · 암호 재설정 revokeAccountDevices). 부르는
-// 쪽이 같은 Tx 에서 자격 행을 잡고(lockCredRow - 기기 철회는 그 기기 행, 재설정은 그 계정 행) 그 기기가 아직 철회 전임을 읽은 뒤에
-// 부른다. 커밋 뒤 그 기기의 스트림을 끊고, planned 가 걸린 계정의 계획을 다시 재며, machine.revoke 를 남긴다 - 길이 둘이어도 원장 ·
-// 끊기 · 기록의 꼴이 같다. by 는 원장에 남는 「누가」다(빈 글이면 NULL - FD_TOKEN 전환 단계).
-func revokeMachineRow(t *Tx, machineID, account, by string, now time.Time) error {
+// 쪽이 같은 Tx 에서 자격 행을 잡고(lockCredRow - 기기 철회는 그 기기 행, 재설정은 그 기기의 계정 행) 그 기기가 아직 철회 전임을 읽은
+// 뒤에 부른다. lk 는 그 잠금이다 - 그 기기 행도 그 계정 행도 덮지 않으면 아무것도 안 쓰고 거절한다(잠그지 않은 길 · 다른 행을 잠근 길).
+// 커밋 뒤 그 기기의 스트림을 끊고, planned 가 걸린 계정의 계획을 다시 재며, machine.revoke(via - 어느 길인가)를 남긴다 - 길이 둘이어도
+// 원장 · 끊기 · 기록의 꼴이 같다. by 는 원장에 남는 「누가」다(빈 글이면 NULL - FD_TOKEN 전환 단계).
+func revokeMachineRow(t *Tx, lk credLock, machineID, account, by, via string, now time.Time) error {
+	if !lk.covers(credMachine, machineID) && !lk.covers(credAccount, account) {
+		return fmt.Errorf("기기 철회(%s)가 그 기기 · 계정 행의 잠금 밖이다(잡은 것: %s %q)", clip(machineID, 64), lk.tbl, clip(lk.id, 64))
+	}
+	// 끊기 표시는 UPDATE 앞이어도 된다 - 커밋 뒤에야 신호가 나가고, 아래 쓰기가 실패하면 Tx 가 롤백돼 표시째 버려진다(EndCredential).
 	t.EndCredential(CredentialEnd{Kind: EndMachine, ID: machineID, Reason: EndRevoked})
 	if _, err := t.tx.ExecContext(t.ctx, `UPDATE machine SET revoked_at = ?, revoked_by = ? WHERE id = ?`,
 		fmtTime(now), nullStr(by), machineID); err != nil {
@@ -452,7 +456,7 @@ func revokeMachineRow(t *Tx, machineID, account, by string, now time.Time) error
 		return err
 	}
 	t.planAccounts(accts)
-	t.LogEvent("machine.revoke", "", "", map[string]any{"machine_id": machineID, "account_id": account, "by": by})
+	t.LogEvent("machine.revoke", "", "", map[string]any{"machine_id": machineID, "account_id": account, "by": by, "via": via})
 	return nil
 }
 
@@ -466,7 +470,7 @@ func (s *Store) SetAccountDisabled(ctx context.Context, accountID string, disabl
 		if err != nil {
 			return err
 		}
-		if err := lockCredRow(t, credAccount, accountID); err != nil {
+		if _, err := lockCredRow(t, credAccount, accountID); err != nil {
 			return err
 		}
 		var role string

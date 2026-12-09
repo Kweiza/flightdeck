@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/token"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/authzaudit"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/screen"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 계정 화면(초대 가입 · 암호 정하기 · 기기 승인 · 관리)의 HTTP 시험. 화면은 viewScreens 로 값을 JSON 으로 받아 잰다 - 템플릿은 web 의
@@ -335,8 +337,11 @@ func TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode(t *testing.T) {
 		t.Fatal("/login 이 재설정 링크를 썼다")
 	}
 
-	if f := view[screen.Reset](t, e.page(ResetPathPrefix+reset, "")); f.Login != "kim" {
-		t.Fatalf("암호 정하기 화면 %+v", f)
+	if res := view[screen.Result](t, w); !strings.Contains(res.Message, screen.ResetEnds) {
+		t.Fatalf("재설정 링크 결과가 정하면 끊기는 것을 안 알린다: %q", res.Message)
+	}
+	if f := view[screen.Reset](t, e.page(ResetPathPrefix+reset, "")); f.Login != "kim" || f.LiveDevices != 1 {
+		t.Fatalf("암호 정하기 화면(살아 있는 기기 1 대여야 한다) %+v", f)
 	}
 	if w := e.form(ResetPathPrefix+reset, url.Values{"password": {"new horse battery"}, "password2": {"other"}}, ""); w.Code != http.StatusBadRequest {
 		t.Fatalf("두 칸이 다른 암호 %d", w.Code)
@@ -1114,6 +1119,27 @@ func TestSubprojectsLinkLandsOnBoardThroughTheGate(t *testing.T) {
 		}
 		if ch := businessChange(before, e.ledgerPrint()); len(ch) != 0 {
 			t.Errorf("%s 의 POST 가 바꾼 표 %v", id, ch)
+		}
+	}
+}
+
+// TestResetDoneMessage 는 재설정 결과의 글이 끊은 기기 토큰과 지운 승인 대기 기기 요청을 따로 알리는지 본다 - 기기 토큰 없이 승인 대기만
+// 있던 계정도 진행 중이던 fd login 을 다시 해야 한다는 것을 듣는다.
+func TestResetDoneMessage(t *testing.T) {
+	for _, c := range []struct {
+		devices      int
+		codes        int64
+		devNote, cde bool
+	}{{0, 0, false, false}, {2, 0, true, false}, {0, 1, false, true}, {1, 3, true, true}} {
+		msg := resetDoneMessage(store.ResetResult{Login: "kim", RevokedDevices: c.devices, DroppedCodes: c.codes})
+		if got := strings.Contains(msg, fmt.Sprintf("기기 %d 대도 끊었다", c.devices)); got != c.devNote {
+			t.Errorf("기기 %d · 코드 %d: 기기 안내 %v - %v 여야 한다 %q", c.devices, c.codes, got, c.devNote, msg)
+		}
+		if got := strings.Contains(msg, fmt.Sprintf("기기 요청 %d 개도 지웠다", c.codes)); got != c.cde {
+			t.Errorf("기기 %d · 코드 %d: 요청 안내 %v - %v 여야 한다 %q", c.devices, c.codes, got, c.cde, msg)
+		}
+		if (c.devNote || c.cde) != strings.Contains(msg, "fd login") {
+			t.Errorf("기기 %d · 코드 %d: fd login 안내가 맞지 않다 %q", c.devices, c.codes, msg)
 		}
 	}
 }

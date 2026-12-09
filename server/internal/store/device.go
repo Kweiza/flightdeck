@@ -477,7 +477,7 @@ func issueDeviceCodeRow(t *Tx, codeHash, machineID string) error {
 func attachDeviceToken(t *Tx, machineID, account, name, token, origin, stamp string) error {
 	// 덮어쓸 옛 지문을 같은 Tx(전역 쓰기 잠금 안)에서 읽는다 - 커밋 뒤 그 지문의 스트림만 끊는다(EndDeviceToken). 행이 없거나 철회됐으면
 	// 아래 UPDATE 가 0 행이라 되감기고, 토큰이 없던 행은 끊을 것이 없다.
-	if err := lockCredRow(t, credMachine, machineID); err != nil {
+	if _, err := lockCredRow(t, credMachine, machineID); err != nil {
 		return err
 	}
 	var old sql.NullString
@@ -738,7 +738,7 @@ func judgeExchangeRow(ctx context.Context, q Reader, h string, now time.Time) (e
 		SELECT machine_hint, requested_name, expires_at, approved_by, issued_machine FROM device_code WHERE code_hash = ?`, h).
 		Scan(&r.hint, &r.name, &exp, &approvedBy, &issued)
 	if errors.Is(err, sql.ErrNoRows) {
-		return r, refused(RefuseDeviceCodeUnknown, "그 기기 코드를 서버가 모른다(만료돼 치워졌거나 밀려났거나 다른 서버의 것) - fd login 을 다시 해라")
+		return r, refused(RefuseDeviceCodeUnknown, "그 기기 코드를 서버가 모른다(만료돼 치워졌거나 밀려났거나, 승인한 계정의 암호 재설정으로 지워졌거나, 다른 서버의 것) - fd login 을 다시 해라")
 	}
 	if err != nil {
 		return r, fmt.Errorf("기기 코드 조회 실패: %w", err)
