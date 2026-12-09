@@ -94,7 +94,7 @@ func OpenVolume(root, ledgerID string, hasRows func() (bool, error)) (*Volume, e
 	}
 	// 「남이 쥐었다」(ok 거짓)와 잠금 호출의 실제 오류(ENOLCK · ENOTSUP · EIO)를 가른다 - 앞은 서버가 둘이라는 뜻이고(기다리면 풀린다),
 	// 뒤는 자리 · 파일 시스템을 고칠 일이다.
-	ok, err := tryLock(lf)
+	ok, err := filelock.AcquireWith(tryLock, lf, 0, 0) // 기한 0 - 한 번만 잰다(서버 둘이면 기다리지 않고 CodeLocked)
 	switch {
 	case err != nil:
 		_ = lf.Close()
