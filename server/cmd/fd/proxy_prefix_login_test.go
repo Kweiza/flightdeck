@@ -117,12 +117,15 @@ func TestLoginRoundTripBehindPathPrefix(t *testing.T) {
 		t.Fatalf("첫 방문이 %d 다 — 401 이어야 한다(토큰을 켠 서버다)", resp.StatusCode)
 	}
 	action := formAction(t, string(body))
+	// 화면은 포트에 묶인 탑재 경로(/fd-<포트>/) 아래에 뜬다 - 접두 뒤 뿌리는 303 으로 접두 안의 탑재로 간다. 브라우저의 문서 URL 은
+	// 그 리다이렉트를 따라간 자리다.
+	base := resp.Request.URL
+	mount := strings.TrimPrefix(base.Path, prefix)
+	if !strings.HasPrefix(mount, "/fd-") || !strings.HasSuffix(mount, "/") || strings.Count(mount, "/") != 2 {
+		t.Fatalf("첫 방문이 %q 에 착지했다 — %s/fd-<포트>/ 여야 한다", base.Path, prefix)
+	}
 
 	// ② 폼 action 을 문서 URL 기준으로 푼다. 브라우저가 하는 계산이다.
-	base, err := url.Parse(docURL)
-	if err != nil {
-		t.Fatalf("문서 URL 파싱 실패: %v", err)
-	}
 	ref, err := url.Parse(action)
 	if err != nil {
 		t.Fatalf("action %q 파싱 실패: %v", action, err)
@@ -155,9 +158,9 @@ func TestLoginRoundTripBehindPathPrefix(t *testing.T) {
 		t.Fatalf("최종 상태가 %d 다 — 200 이어야 한다\n%s", resp2.StatusCode, clipForTest(string(body2)))
 	}
 	final := resp2.Request.URL
-	if final.Path != prefix+"/" {
+	if final.Path != prefix+mount {
 		t.Fatalf("최종 착지가 %q 다 — %q 여야 한다. 접두 밖이면 로그인은 됐는데 화면을 못 본다",
-			final.Path, prefix+"/")
+			final.Path, prefix+mount)
 	}
 	if !strings.Contains(string(body2), "<form") {
 		t.Fatalf("착지한 화면에 폼이 하나도 없다 — 대시보드가 아니다\n%s", clipForTest(string(body2)))
@@ -166,15 +169,22 @@ func TestLoginRoundTripBehindPathPrefix(t *testing.T) {
 		t.Fatalf("착지한 화면이 로그인 폼이다 — 쿠키가 안 실렸거나 되돌아왔다\n%s", clipForTest(string(body2)))
 	}
 
-	// ⑤ 쿠키가 프록시 오리진에 남았는가.
-	proxyURL, _ := url.Parse(proxy.URL)
-	var found bool
-	for _, c := range jar.Cookies(proxyURL) {
-		if c.Name == api.LoginCookieName {
-			found = true
+	// ⑤ 쿠키가 프록시 오리진의 접두 안 탑재 경로에만 남았는가 - 그 밖(뿌리 · 접두 뿌리)은 같은 호스트 다른 포트 서버가 받는 경로다.
+	has := func(p string) bool {
+		u, _ := url.Parse(proxy.URL + p)
+		for _, c := range jar.Cookies(u) {
+			if c.Name == api.LoginCookieName {
+				return true
+			}
 		}
+		return false
 	}
-	if !found {
-		t.Fatal("로그인 쿠키가 자에 없다 — 다음 요청이 다시 401 이 된다")
+	if !has(prefix + mount) {
+		t.Fatal("로그인 쿠키가 탑재 경로의 자에 없다 — 다음 요청이 다시 401 이 된다")
+	}
+	for _, p := range []string{"/", prefix + "/", mount} {
+		if has(p) {
+			t.Fatalf("로그인 쿠키가 탑재 밖 %q 에도 실린다 — 같은 호스트 다른 포트 서버가 받는다", p)
+		}
 	}
 }

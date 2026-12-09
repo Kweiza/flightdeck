@@ -46,13 +46,13 @@ func (e *env) bootstrapOn(login string, opts ...reqOpt) BootstrapGrant {
 func (e *env) exchange(code string) string {
 	e.t.Helper()
 	rec := httptest.NewRecorder()
-	e.h.ServeHTTP(rec, loginPost(e.t, "/login", url.Values{"token": {code}, "next": {"/"}}))
+	e.h.ServeHTTP(rec, loginPost(e.t, testMount+"/login", url.Values{"token": {code}, "next": {"/"}}))
 	if rec.Code != http.StatusSeeOther {
 		e.t.Fatalf("로그인 코드 교환 %d %s", rec.Code, rec.Body.String())
 	}
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == SessionCookieName && c.Value != "" {
-			if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.MaxAge != int(auth.SessionTTL/time.Second) {
+			if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.MaxAge != int(auth.SessionTTL/time.Second) || c.Path != "" {
 				e.t.Fatalf("세션 쿠키 속성 %+v", c)
 			}
 			return c.Value
@@ -123,7 +123,7 @@ func TestTransitionDefaultKeepsTheSharedTokenDeployment(t *testing.T) {
 	if w.Code != http.StatusCreated && w.Code != http.StatusOK {
 		t.Fatalf("기본 단계에서 FD_TOKEN 쓰기(세션 열기)가 %d 다: %s", w.Code, w.Body.String())
 	}
-	if w := e.do(http.MethodGet, "/", nil, withCookie(LoginCookieName, sharedToken)); w.Code == http.StatusUnauthorized {
+	if w := e.do(http.MethodGet, testMount+"/", nil, withCookie(LoginCookieName, sharedToken)); w.Code == http.StatusUnauthorized {
 		t.Fatalf("기본 단계에서 옛 화면 쿠키가 401 이다: %s", w.Body.String())
 	}
 	if w := e.do(http.MethodGet, "/healthz", nil); !strings.Contains(w.Body.String(), `"auth_mode":"transition"`) {
@@ -145,7 +145,7 @@ func TestAccountsModeConfinesSharedTokenToBootstrap(t *testing.T) {
 			t.Fatalf("accounts 단계에서 FD_TOKEN 이 %s 에 %d 다", p, w.Code)
 		}
 	}
-	if w := e.do(http.MethodGet, "/", nil, withCookie(LoginCookieName, sharedToken)); w.Code != http.StatusUnauthorized {
+	if w := e.do(http.MethodGet, testMount+"/", nil, withCookie(LoginCookieName, sharedToken)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("accounts 단계에서 옛 쿠키가 %d 다", w.Code)
 	}
 	g := e.bootstrapOn("admin")
@@ -161,19 +161,19 @@ func TestAccountsModeConfinesSharedTokenToBootstrap(t *testing.T) {
 	}
 	// 로그인 코드로 바꾼 화면 세션은 화면에서만 통한다.
 	cookie := e.exchange(g.LoginCode)
-	if w := e.do(http.MethodGet, "/", nil, withCookie(SessionCookieName, cookie)); w.Code == http.StatusUnauthorized {
+	if w := e.do(http.MethodGet, testMount+"/", nil, withCookie(SessionCookieName, cookie)); w.Code == http.StatusUnauthorized {
 		t.Fatalf("화면 세션이 화면에서 401 이다: %s", w.Body.String())
 	}
 	if w := e.do(http.MethodGet, dash, nil, withCookie(SessionCookieName, cookie)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("화면 세션 쿠키가 REST 에서 %d 다", w.Code)
 	}
 	rec := httptest.NewRecorder()
-	e.h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {g.LoginCode}}))
+	e.h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {g.LoginCode}}))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("쓴 로그인 코드가 또 통했다: %d", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	e.h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {sharedToken}}))
+	e.h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {sharedToken}}))
 	if rec.Code != http.StatusUnauthorized || len(rec.Result().Cookies()) != 0 {
 		t.Fatalf("accounts 단계에서 FD_TOKEN 으로 화면 로그인이 됐다: %d %+v", rec.Code, rec.Result().Cookies())
 	}
@@ -385,7 +385,7 @@ func TestRevokeDisableLogoutCutOpenStreams(t *testing.T) {
 	kim2.cutWithin(t, "계정 끄기", time.Second)
 	admin.stillOpen(t, "계정 끄기")
 
-	req := loginPost(t, "/logout", url.Values{})
+	req := loginPost(t, testMount+"/logout", url.Values{})
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: cookie})
 	rec := httptest.NewRecorder()
 	e.h.ServeHTTP(rec, req)
@@ -394,7 +394,7 @@ func TestRevokeDisableLogoutCutOpenStreams(t *testing.T) {
 	}
 	screen.cutWithin(t, "로그아웃", time.Second)
 	admin.stillOpen(t, "로그아웃")
-	if w := e.do(http.MethodGet, "/", nil, withCookie(SessionCookieName, cookie)); w.Code != http.StatusUnauthorized {
+	if w := e.do(http.MethodGet, testMount+"/", nil, withCookie(SessionCookieName, cookie)); w.Code != http.StatusUnauthorized {
 		t.Fatalf("로그아웃한 세션 쿠키가 %d 다", w.Code)
 	}
 }
@@ -430,7 +430,7 @@ func TestProxyTransportRefusesDirectConnections(t *testing.T) {
 	// proxy 뒤의 세션 쿠키는 언제나 Secure 다.
 	g := e.bootstrapOn("admin", withRemote("10.9.8.7:1"), https)
 	rec := httptest.NewRecorder()
-	req := loginPost(t, "/login", url.Values{"token": {g.LoginCode}})
+	req := loginPost(t, "/"+MountName("example.com", "https")+"/login", url.Values{"token": {g.LoginCode}}) // https 바깥이라 탑재는 fd-443
 	req.RemoteAddr = "10.9.8.7:1"
 	req.Header.Set("X-Forwarded-Proto", "https")
 	e.h.ServeHTTP(rec, req)
@@ -464,8 +464,8 @@ func TestSecretsNeverReachLogsErrorsOrMetrics(t *testing.T) {
 		e.do(http.MethodGet, dash, nil, bearer(sharedToken)),
 		e.do(http.MethodGet, dash, nil, bearer(cookie)),
 		e.do(http.MethodGet, dash, nil, withCookie(SessionCookieName, cookie)),
-		e.do(http.MethodGet, "/", nil, withCookie(SessionCookieName, bad)),
-		e.do(http.MethodGet, "/", nil, withCookie(SessionCookieName, cookie)),
+		e.do(http.MethodGet, testMount+"/", nil, withCookie(SessionCookieName, bad)),
+		e.do(http.MethodGet, testMount+"/", nil, withCookie(SessionCookieName, cookie)),
 		e.do(http.MethodPost, BootstrapPath, map[string]any{"login": "x"}, bearer(sharedToken)),
 		e.do(http.MethodGet, "/metrics", nil),
 		e.do(http.MethodGet, "/healthz", nil),
@@ -473,7 +473,7 @@ func TestSecretsNeverReachLogsErrorsOrMetrics(t *testing.T) {
 		bodies = append(bodies, w.Body.String())
 	}
 	rec := httptest.NewRecorder()
-	e.h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {badCode}}))
+	e.h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {badCode}}))
 	bodies = append(bodies, rec.Body.String())
 
 	haystacks := map[string]string{"로그": e.logs.String()}

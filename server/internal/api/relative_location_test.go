@@ -104,7 +104,7 @@ func TestMuxRedirectLocationIsRelative(t *testing.T) {
 func TestOwnHandlerRelativeLocationIsUnchanged(t *testing.T) {
 	h := NewServer(nil, Options{Token: "s3cret"})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{
+	h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{
 		"token": {"s3cret"}, "next": {"/?project=Kweiza"},
 	}))
 

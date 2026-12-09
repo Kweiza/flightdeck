@@ -266,11 +266,11 @@ func TestUIReadScope(t *testing.T) {
 		}
 	}
 	// 화면 문서(GET /)는 무인증이면 보드가 아니라 로그인 폼이다(401 그대로).
-	w := u.do(http.MethodGet, "/", nil, withHeader("Accept", "text/html"))
+	w := u.do(http.MethodGet, testMount+"/", nil, withHeader("Accept", "text/html"))
 	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), `"fd:pure:start";`) {
 		t.Errorf("무인증 GET / = %d - 로그인 폼이어야 한다", w.Code)
 	}
-	w = u.do(http.MethodGet, "/", nil, u.aliceWeb)
+	w = u.do(http.MethodGet, testMount+"/", nil, u.aliceWeb)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"fd:pure:start";`) {
 		t.Errorf("웹 세션 GET / = %d - 보드여야 한다", w.Code)
 	}

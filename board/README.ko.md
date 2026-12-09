@@ -146,9 +146,12 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 
 | 포트 | 누가 | 요구 |
 | --- | --- | --- |
-| `BOARD_PORT`(7430) | `tailscale serve` 가 가리키는 곳, 소유자 브라우저 | **모든 요청**에 serve 가 붙이는 `Tailscale-User-Login` 이 `owner_logins` 에 있어야 함(헤더 없음 · 태그 기기 · Host 위조 = 403). 그 검사를 지난 `/` 만 쿠키(`fdboard`, HttpOnly · SameSite=Strict, 값은 설치 비밀)를 내려 주고, `/api/*` · `/file` 은 그 쿠키도 요구 |
-| `BOARD_LOCAL_PORT`(7431) | 에이전트 · 이 맥의 확인, serve 가 안 가리킴 | 읽기는 신원 없이, 쓰기(POST)는 `X-Board-Secret: <설치 비밀>` 헤더. 쿠키는 내주지 않음 |
+| `BOARD_PORT`(7430) | `tailscale serve` 가 가리키는 곳, 소유자 브라우저 | **모든 요청**에 serve 가 붙이는 `Tailscale-User-Login` 이 `owner_logins` 에 있어야 함(헤더 없음 · 태그 기기 · Host 위조 = 403). `/api/*` · `/file` 은 이 보드의 페이지에서 온 요청이어야 함(브라우저가 붙이는 `Sec-Fetch-Site: same-origin`, 주소 줄에 친 `none` 은 읽기만 - 같은 호스트 다른 포트의 `same-site` · 다른 사이트 · 머리 없음 = 403). 쿠키는 쓰지 않는다 |
+| `BOARD_LOCAL_PORT`(7431) | 에이전트 · 이 맥의 확인, serve 가 안 가리킴 | 읽기는 신원 없이, 쓰기(POST)는 `X-Board-Secret: <설치 비밀>` 헤더 |
 
+- **쿠키를 쓰지 않는 까닭**: 쿠키는 포트를 가리지 않는다(같은 호스트의 다른 포트에서 도는 미리보기 서버가 그 값을 받는다). 옛 판은
+  설치 비밀을 쿠키(`fdboard`, `Path=/`)로 내려 줬다 - 이 판의 `/` 는 그 쿠키를 지운다(`Max-Age=0`). `Sec-Fetch-Site` 를 안 붙이는
+  옛 브라우저(대략 Safari 16.4 · Firefox 90 · Chrome 76 이전)에서는 보드 화면만 뜨고 데이터 · 파일이 403 이다.
 - 두 포트 모두 루프백에만 묶는다. `BOARD_ADDR` 가 루프백이 아니면 보드가 뜨지 않고(`check_bind`), `install.sh` 는 두 포트가
   127.0.0.1 에서만 듣는지 `lsof` 로 단언한다. `Tailscale-User-Login` 을 바깥에서 위조할 수 없는 것은 그때뿐이다.
 - 접근 설정 파일 `BOARD_AUTH`(기본 `~/.config/flightdeck-board/auth.json`, 0600): `{"secret": …, "owner_logins": […]}`.
@@ -295,7 +298,7 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 | --- | --- | --- |
 | `human_act_forbidden` | fd `/act` | 계정 주체(기기 토큰 · 화면 세션)가 그 카드의 지금 담당자 · 서버 소유자 계정 · 관리자가 아닌데 고르기 · 했어 · 옮기기를 보냈다(`fd assign` 과 같은 축). 댓글은 누구나 |
 | `human_act_forbidden` | fd `/judgments` | 같은 주체가 옛 길로 사람 동작 꼴 노트(`[fdboard] 소유자 선택: …` · `[fdboard] 소유자: 했어`)를 항목에 링크해 남겼다. 공용 토큰 · 무인증(전환 단계)은 누구인지 몰라 옛 동작 그대로다 |
-| `cross_origin` · `access` | 보드 | 이 보드의 페이지가 아닌 곳에서 온 쓰기 / 보드 접근 관문(신원 · 쿠키 · 비밀)을 못 지났다 |
+| `cross_origin` · `access` | 보드 | 이 보드의 페이지가 아닌 곳에서 온 쓰기 / 보드 접근 관문(신원 · 이 보드 페이지(`Sec-Fetch-Site`) · 비밀)을 못 지났다 |
 
 선점된 `status:human` 카드에도 고를 수 있다(선점은 열을 진행 중으로 보일 뿐 사람 차례를 막지 않는다 - 화면이 본 열 그대로 보내면 된다).
 

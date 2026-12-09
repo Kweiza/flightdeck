@@ -647,7 +647,7 @@ func TestUnauthorizedBrowserGetsForm(t *testing.T) {
 		})
 	})
 
-	rec := e.do(http.MethodGet, "/?project=Kweiza", nil,
+	rec := e.do(http.MethodGet, testMount+"/?project=Kweiza", nil,
 		withRemote("203.0.113.9:1"), withHeader("Accept", "text/html"))
 
 	if rec.Code != http.StatusUnauthorized {
@@ -672,7 +672,7 @@ func TestUnauthorizedCLIStaysJSON(t *testing.T) {
 			t.Fatal("CLI 요청에 폼을 냈다 — Accept 를 안 본 것이다")
 		})
 	})
-	for _, path := range []string{"/", "/api/v1/items/next"} {
+	for _, path := range []string{testMount + "/", "/api/v1/items/next"} {
 		rec := e.do(http.MethodGet, path, nil,
 			withRemote("203.0.113.9:1"), withHeader("Accept", "application/json"))
 
@@ -697,7 +697,7 @@ func TestScreenCookiePassesScreenOnly(t *testing.T) {
 
 	// 화면 경로 — 통과해야 한다. 이 태스크는 인증 갈래만 재고 대시보드 렌더는 안 잰다 —
 	// 뒤에서 무엇을 내든(200·404 등) **401 이면 안 된다**는 것만 본다.
-	rec := e.do(http.MethodGet, "/", nil, withRemote("203.0.113.9:1"), withCookie)
+	rec := e.do(http.MethodGet, testMount+"/", nil, withRemote("203.0.113.9:1"), withCookie)
 	if rec.Code == http.StatusUnauthorized {
 		t.Fatal("화면 경로에서 쿠키가 안 통했다")
 	}

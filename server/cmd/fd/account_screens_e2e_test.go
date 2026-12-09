@@ -449,14 +449,16 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 	}
 	secretHeaders(resp, "가입 화면")
 	rig.expectPlain("가입 화면", signup, plainPassword)
-	// 가입 폼은 action 이 없다 - 문서 URL(경로의 토큰)로 제출된다. api 가 토큰을 화면에 다시 박지 않는다.
-	if !strings.Contains(signup, `<form method="post" class="stack">`) {
-		t.Fatalf("가입 폼이 문서 URL 로 제출되지 않는다:\n%s", signup)
+	// 가입 폼은 화면 탑재 안의 한 마디 경로(POST <탑재>/invite)로 제출되고 토큰은 숨은 칸 하나에만 실린다 - 그 자리에서 구운 로그인
+	// 쿠키만 탑재 경로에 앉는다(api 의 mount.go).
+	signupAt := formTo(park, signup, `[^"]*invite`)
+	if u, _ := url.Parse(signupAt); !regexp.MustCompile(`^` + regexp.QuoteMeta(rig.prefix) + `/fd-\d+/invite$`).MatchString(u.Path) {
+		t.Fatalf("가입 폼이 %s 로 제출된다 - %s/fd-<포트>/invite 여야 한다", u.Path, rig.prefix)
 	}
-	if strings.Contains(signup, inviteToken[4:]) {
-		t.Error("가입 화면 본문에 초대 토큰이 실렸다")
+	if hidden(signup, "token") != inviteToken || strings.Count(signup, inviteToken[4:]) != 1 {
+		t.Error("가입 화면 본문의 초대 토큰이 숨은 칸 하나가 아니다")
 	}
-	resp, done := park.submit(park.doc.String(), url.Values{"login": {"park"}, "password": {"correct horse battery"},
+	resp, done := park.submit(signupAt, url.Values{"token": {inviteToken}, "login": {"park"}, "password": {"correct horse battery"},
 		"password2": {"correct horse battery"}, "device": {""}})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(done, "park") {
 		t.Fatalf("가입 %d %s", resp.StatusCode, done)
@@ -507,7 +509,8 @@ func runAccountScreensE2E(t *testing.T, rig *e2eRig) {
 		t.Fatalf("암호 정하기 화면 %d %s", resp.StatusCode, page)
 	}
 	rig.expectPlain("암호 정하기 화면", page, plainPassword)
-	resp, page = fresh.submit(fresh.doc.String(), url.Values{"password": {"another horse battery"}, "password2": {"another horse battery"}})
+	resp, page = fresh.submit(formTo(fresh, page, `[^"]*reset`), url.Values{"token": {hidden(page, "token")},
+		"password": {"another horse battery"}, "password2": {"another horse battery"}})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("암호 정하기 %d %s", resp.StatusCode, page)
 	}

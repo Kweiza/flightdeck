@@ -391,7 +391,7 @@ func TestUIRoutesAreNoStore(t *testing.T) {
 		t.Fatalf("같은 키 재시도가 재생이 아니다: %d %s", again.Code, again.Body.String())
 	}
 	check("POST /ui/act 재생", again, false)
-	check("GET / 무인증(로그인 폼)", u.do(http.MethodGet, "/", nil), true)
+	check("GET / 무인증(로그인 폼)", u.do(http.MethodGet, testMount+"/", nil), true)
 	if pv := ScreenHeaders("/dashboard"); pv != nil {
 		t.Errorf("옛 대시보드에 보드 머리를 단다: %v", pv)
 	}

@@ -957,7 +957,8 @@ test("화면 이름은 아는 이름(표 · 타임라인 · 대시보드 · 진�
 
 // ---- 카드 상세의 미리보기 · 바로 가기 ----
 test("previewPlan: 스킴 · 빈 값 · 상대 경로 · userinfo 는 열지 않고, 혼합 콘텐츠 · 같은 출처는 링크만, 그 밖은 틀(누르면)과 링크다", () => {
-  const https = "https://board.example/?page=kanban", http = "http://10.0.0.5:37430/";
+  // 보드 문서는 서버의 화면 탑재 경로(/fd-<포트>/) 아래에 뜬다 - 로그인 쿠키의 범위가 그 경로다.
+  const https = "https://board.example/fd-443/?page=kanban", http = "http://10.0.0.5:37430/fd-37430/";
   const plan = (raw, page) => J(P.previewPlan(raw, page));
   const none = (why) => ({ url: "", host: "", frame: false, link: false, sameHost: false, why });
   for (const raw of ["", "   ", null, undefined, "/game/", "?level=2", "#x", "//cdn.example/g", "game/index.html",
@@ -982,27 +983,57 @@ test("previewPlan: 스킴 · 빈 값 · 상대 경로 · userinfo 는 열지 않
   // 같은 출처는 링크만(같은 호스트 경고는 그 갈래의 까닭 글이 대신한다).
   assert.deepEqual(plan("https://board.example/other", https),
     { url: "https://board.example/other", host: "board.example", frame: false, link: true, sameHost: false, why: "same-origin" });
-  // 같은 호스트의 다른 포트 · 다른 스킴은 다른 출처라 틀로 열 수 있지만, 쿠키는 포트를 가리지 않는다 - sameHost.
+  // 같은 호스트의 다른 포트 · 다른 스킴은 다른 출처라 틀로 열 수 있다 - 로그인 쿠키는 탑재 경로 밖이라 안 실리고, 그 서버가 쿠키를 심을
+  // 수 있다는 안내만 단다(sameHost).
   assert.deepEqual(plan("https://board.example:8443/", https),
     { url: "https://board.example:8443/", host: "board.example:8443", frame: true, link: true, sameHost: true, why: "" });
   assert.deepEqual(plan("http://board.example:5173/", https), // 혼합이라 링크만이어도 새 탭에 쿠키가 갈 수 있다
     { url: "http://board.example:5173/", host: "board.example:5173", frame: false, link: true, sameHost: true, why: "mixed" });
   assert.equal(plan("http://10.0.0.5:5173/", http).sameHost, true);
-  assert.equal(plan("http://localhost:5173/", "https://localhost:37430/").sameHost, true); // 루프백도 같은 호스트면 같다
-  assert.equal(plan("http://127.0.0.1:5173/", "https://localhost:37430/").sameHost, false); // 쿠키는 호스트 글자로 갈린다
+  assert.equal(plan("http://localhost:5173/", "https://localhost:37430/fd-37430/").sameHost, true); // 루프백도 같은 호스트면 같다
+  assert.equal(plan("http://127.0.0.1:5173/", "https://localhost:37430/fd-37430/").sameHost, false); // 쿠키는 호스트 글자로 갈린다
   assert.equal(plan("https://sub.board.example/", https).sameHost, false); // 하위 이름은 다른 호스트(호스트 전용 쿠키)
   assert.equal(plan("https://BOARD.example:9/", https).sameHost, true); // 호스트 이름은 소문자로 맞댄다
-  for (const why of ["bad", "userinfo", "mixed", "same-origin"]) assert.ok(P.PREVIEW_WHY[why], why);
+  // 같은 호스트에서 쿠키 범위(탑재 경로) 아래를 가리키면 열면 쿠키가 실린다 - 틀도 링크도 없다. 포트 · 스킴이 달라도 같다(쿠키는 포트를
+  // 가리지 않는다). 마디 경계까지 맞대므로 /fd-4430 은 /fd-443 아래가 아니다.
+  const cookiePath = { url: "", host: "", frame: false, link: false, sameHost: true, why: "cookie-path" };
+  for (const raw of ["https://board.example:8443/fd-443", "https://board.example:8443/fd-443/", "https://board.example:8443/fd-443/ui/x?a=1",
+    "http://board.example:5173/fd-443/x", "https://BOARD.example:9/fd-443/"]) {
+    assert.deepEqual(plan(raw, https), cookiePath, raw);
+  }
+  assert.equal(plan("https://board.example:8443/fd-4430/", https).why, "");
+  assert.equal(plan("https://board.example:8443/x/fd-443/", https).why, "");
+  assert.equal(plan("https://other.example:8443/fd-443/", https).why, ""); // 다른 호스트에는 이 쿠키가 없다
+  assert.equal(plan("https://board.example/fd-443/x", https).why, "same-origin"); // 보드 자신은 같은 출처 갈래
+  // 보드 문서가 탑재 밖(뿌리)이면 쿠키 범위가 / 다 - 같은 호스트 미리보기는 모두 막는다(닫힌 쪽).
+  assert.equal(plan("https://board.example:8443/", "https://board.example/").why, "cookie-path");
+  for (const why of ["bad", "userinfo", "mixed", "same-origin", "cookie-path"]) assert.ok(P.PREVIEW_WHY[why], why);
+});
+
+test("cookieScopeOf · cookiePathMatch: 브라우저의 default-path · path-match 그대로다", () => {
+  assert.equal(P.cookieScopeOf("https://h:37430/fd-37430/"), "/fd-37430");
+  assert.equal(P.cookieScopeOf("https://h:37430/fd-37430/?card=1#x"), "/fd-37430");
+  assert.equal(P.cookieScopeOf("https://h/pre/fd-443/"), "/pre/fd-443"); // 경로 접두 프록시 뒤
+  assert.equal(P.cookieScopeOf("https://h/fd-443/admin"), "/fd-443");
+  assert.equal(P.cookieScopeOf("https://h/"), "/");
+  assert.equal(P.cookieScopeOf("https://h/x"), "/");
+  assert.equal(P.cookieScopeOf("not a url"), "/");
+  assert.equal(P.cookiePathMatch("/fd-443", "/fd-443"), true);
+  assert.equal(P.cookiePathMatch("/fd-443/x", "/fd-443"), true);
+  assert.equal(P.cookiePathMatch("/fd-4430", "/fd-443"), false);
+  assert.equal(P.cookiePathMatch("/fd-44", "/fd-443"), false);
+  assert.equal(P.cookiePathMatch("/anything", "/"), true);
+  assert.equal(P.cookiePathMatch("/", "/fd-443"), false);
 });
 
 test("previewNotes · previewHint · previewMissingText: 바깥 내용 표지 · 같은 호스트 경고 · 실패 안내 · 못 지은 주소의 까닭", () => {
-  const https = "https://board.example/";
+  const https = "https://board.example/fd-443/";
   const far = P.previewNotes(P.previewPlan("https://game.example:8443/x", https));
   assert.equal(far.label, "바깥 내용 · game.example:8443");
   assert.match(far.banner, /^바깥 내용 · game\.example:8443 - 보드 화면이 아니다\. 여기에 보드 암호를 넣지 마라\.$/);
   assert.equal(far.sameHost, "");
   const near = P.previewNotes(P.previewPlan("https://board.example:8443/", https));
-  assert.match(near.sameHost, /^보드와 같은 호스트다 - 이 브라우저의 보드 로그인 쿠키가 그 서버에도 실린다\(새 탭도 같다/);
+  assert.match(near.sameHost, /^보드와 같은 호스트다 - 보드 로그인 쿠키는 보드 경로에 묶여 그 서버로 가지 않지만, 그 서버는 이 브라우저에 쿠키를 심어/);
   // 실패 안내: 새 탭이 기본, 원인은 「가능한 원인」. COEP · CORP 누락은 격리 문서일 때만 원인이다.
   const iso = P.previewHint(true), plain = P.previewHint(false);
   for (const h of [iso, plain]) {
@@ -1023,7 +1054,7 @@ test("previewNotes · previewHint · previewMissingText: 바깥 내용 표지 ·
 });
 
 test("quickLinks: 열 수 있는 미리보기 · 링크: · 주소가 지어진 커밋만, 칸반과 상세가 같은 목록을 쓴다", () => {
-  const page = "https://board.example/";
+  const page = "https://board.example/fd-443/"; // 보드 문서는 화면 탑재 경로 아래에 뜬다
   const c = {
     previews: ["https://g.example/a", "javascript:alert(1)", "http://g.example/b", "https://u:p@g.example/c"],
     links: [{ name: "문서", url: "https://docs.example/x" }, { name: "나쁜", url: "javascript:alert(1)" }, { name: "", url: "https://y.example/" }],
@@ -1040,6 +1071,8 @@ test("quickLinks: 열 수 있는 미리보기 · 링크: · 주소가 지어진 
   assert.deepEqual(J(P.quickLinks({ previews: ["https://g.example/"] }, page)), [{ kind: "preview", label: "미리보기", href: "https://g.example/", warn: "" }]);
   // 같은 호스트 다른 포트의 미리보기는 바로 가기에도 경고 글이 실린다(링크의 title).
   assert.match(P.quickLinks({ previews: ["https://board.example:9000/"] }, page)[0].warn, /^보드와 같은 호스트다/);
+  // 쿠키 범위 아래를 가리키는 같은 호스트 미리보기는 바로 가기에도 안 실린다(열면 쿠키가 간다).
+  assert.deepEqual(J(P.quickLinks({ previews: ["https://board.example:9000/fd-443/x"] }, page)), []);
   assert.deepEqual(J(P.quickLinks({}, page)), []);
 });
 

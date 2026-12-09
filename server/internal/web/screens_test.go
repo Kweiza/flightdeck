@@ -195,7 +195,7 @@ func TestScreensLogRouteWithoutPath(t *testing.T) {
 func TestSignupForm(t *testing.T) {
 	v := screen.Signup{
 		Role: "admin", ExpiresAt: at0,
-		Login: "kim", DisplayName: "김",
+		Login: "kim", DisplayName: "김", Token: "fdi_tok",
 		Devices: []screen.PendingDevice{
 			{UserCode: "ABCD-EFGH", Name: "laptop", IP: "192.0.2.7", RequestedAt: at0},
 			{UserCode: "WXYZ-1234", Name: "desk", IP: "192.0.2.8", RequestedAt: at0.Add(time.Minute)},
@@ -210,7 +210,11 @@ func TestSignupForm(t *testing.T) {
 	if !strings.Contains(openTag(f), `method="post"`) {
 		t.Error("POST 가 아니다")
 	}
-	// Action 이 비면 action 속성이 아예 없다 - 문서 URL(/invite/<토큰>)로 제출된다.
+	// 링크 토큰은 숨은 칸으로 실린다 - 폼은 탑재 안의 한 마디 경로(POST /invite)로 제출된다(api 가 Action 을 준다).
+	if !strings.Contains(f, `<input type="hidden" name="token" value="fdi_tok">`) {
+		t.Error("가입 폼에 링크 토큰의 숨은 칸이 없다")
+	}
+	// Action 이 비면 action 속성이 아예 없다.
 	if a, ok := actionOf(f); ok {
 		t.Errorf("Action 이 빈데 action=%q 가 있다", a)
 	}
@@ -262,7 +266,7 @@ func TestSignupWithoutDevicesHasNoRadio(t *testing.T) {
 
 func TestSignupEscapes(t *testing.T) {
 	mustNotLeak(t, body(t, screen.Signup{
-		Error: evil, Role: evil, Login: evil, DisplayName: evil, Action: evil,
+		Error: evil, Role: evil, Login: evil, DisplayName: evil, Action: evil, Token: evil,
 		Devices: []screen.PendingDevice{{UserCode: evil, Name: evil, IP: evil}},
 	}))
 }
@@ -270,7 +274,7 @@ func TestSignupEscapes(t *testing.T) {
 // ── 암호 정하기 ────────────────────────────────────────────────────────────
 
 func TestResetForm(t *testing.T) {
-	doc := body(t, screen.Reset{Login: "kim", ExpiresAt: at0, Error: "두 암호가 다르다", LiveDevices: 3})
+	doc := body(t, screen.Reset{Login: "kim", ExpiresAt: at0, Error: "두 암호가 다르다", LiveDevices: 3, Token: "fdr_tok"})
 	f := formsOf(doc)
 	if len(f) != 1 {
 		t.Fatalf("폼이 %d개다", len(f))
@@ -283,7 +287,11 @@ func TestResetForm(t *testing.T) {
 			t.Errorf("폼에 %q 가 없다", want)
 		}
 	}
-	if strings.Contains(f[0], "value=") {
+	// 값을 싣는 칸은 링크 토큰의 숨은 칸 하나다(POST /reset - 탑재 안의 한 마디 경로로 제출된다). 암호는 되비추지 않는다.
+	if !strings.Contains(f[0], `<input type="hidden" name="token" value="fdr_tok">`) {
+		t.Error("암호 정하기 폼에 링크 토큰의 숨은 칸이 없다")
+	}
+	if strings.Count(f[0], "value=") != 1 {
 		t.Error("암호 정하기 폼에 되비춘 값이 있다")
 	}
 	for _, want := range []string{"kim", "2026-11-29 03:04 UTC", `<p class="err">두 암호가 다르다</p>`, "살아 있는 기기 토큰: 3 개"} {
@@ -299,7 +307,7 @@ func TestResetForm(t *testing.T) {
 	if a, ok := actionOf(formsOf(body(t, screen.Reset{Action: "../reset/x"}))[0]); !ok || a != "../reset/x" {
 		t.Errorf("Action 을 줬는데 action 이 %q(%v) 다", a, ok)
 	}
-	mustNotLeak(t, body(t, screen.Reset{Error: evil, Login: evil, Action: evil}))
+	mustNotLeak(t, body(t, screen.Reset{Error: evil, Login: evil, Action: evil, Token: evil}))
 }
 
 // ── 기기 승인 ──────────────────────────────────────────────────────────────

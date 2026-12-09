@@ -691,10 +691,24 @@ not an isolated document: frames render without those headers, but a preview tha
 frame - open it in a new tab. An http preview inside an https board (other than loopback addresses) and a preview on the board's own origin
 get only the new-tab link. Addresses that contain a user name · password are linked neither as a preview nor as a link.
 
-**Put preview servers on a different host name than the board.** Another port on the same host (say the board on `https://box:37430` and a
-preview on `https://box:5173`) is a different origin, but cookies do not separate ports - that server receives this browser's board login
-cookie and can overwrite it (in a frame or a new tab alike). The screen only warns on such a preview row and does not block it, so serve an
-untrusted preview server under a different host name (another machine name · another tailnet name). **Do not serve other apps under the
+**The screens live under a port-bound path `/fd-<port>/`, and the sign-in cookie is sent only there.** Cookies do not separate ports -
+neither `Domain` nor `SameSite` nor `__Host-` knows the port, and the browser splits cookies only by host and path. So that a server on
+another port of the same host (say the board on `https://box:37430` and a preview on `https://box:5173`) does not receive the board sign-in
+cookie, the server puts its screens under `https://box:37430/fd-37430/` (the root, `/admin`, `/device` and other screen addresses 303 there)
+and binds the cookie to that path (baked without `Path` by that path's sign-in form - behind a path-stripping proxy it is
+`/<prefix>/fd-<port>/`). The name carries this server's port, so it does not collide with an fd development server on another port of the
+same host. Three things remain:
+- If a preview address's path is under the board's path (`https://box:5173/fd-37430/…`), opening it sends the cookie - the screen offers
+  that preview neither in a frame nor as a new-tab link and says why (change the preview server's path).
+- A server on the same host cannot receive the cookie but can still **plant** a cookie of the same name in this browser (sign-in may drop
+  or show another account). The screen adds that note to same-host preview rows. Serve an untrusted preview server under a different host
+  name (another machine name · another tailnet name).
+- Cookies baked before this version (`Path=/`) are re-baked onto that path and the `Path=/` one deleted the first time the board is opened
+  after the update (no new sign-in). Until then, and in browsers that never open the board, the old cookie still goes to other ports.
+  Rolling back to an older version has no such path, so you sign in once more at the root.
+
+A board tab opened before the update keeps running outside the mount with the old cookie. Submitting that tab's sign-in · invite · reset
+form uses no credential and returns you to the same screen inside the mount (the login code · link stay usable). **Do not serve other apps under the
 board's origin (scheme · host · port) by path** (one reverse proxy serving both `/fd/` and `/game/`) - such an app can send board writes as
 same-origin requests, frame or no frame.
 
@@ -1289,9 +1303,10 @@ router's port forwards and the firewall.
   to another network (a cafe or hotel Wi-Fi, say) where that name resolves to a public IP, and the browser sends the sign-in cookie to that
   public address first - whether the server there answers 403 or is not this server at all, the cookie has already crossed. Devices that
   leave the network connect by a private IP literal or a tailnet address.
-- **Cookies do not separate ports - not even over `https`.** A web app running on another port of the same host (a NAS admin screen, say)
-  receives the sign-in cookie `fd_session` and can overwrite it. Keep untrusted web apps on another host (put this server on another
-  device or IP) - moving to `https` does not lift this.
+- **Cookies do not separate ports - not even over `https`.** The sign-in cookie `fd_session` is bound to the screen path `/fd-<port>/`
+  and is not sent to a web app on another port of the same host (a NAS admin screen, say - see the preview notes above), but that app can
+  plant a cookie of the same name in this browser. Keep untrusted web apps on another host (put this server on another device or IP) -
+  moving to `https` does not lift this.
 - On a plaintext origin the browser ignores cross-origin isolation (the COOP and COEP headers). A browser that used `https` under the same
   name can loop on sign-in because of a leftover Secure cookie, or be lifted to `https` by HSTS - connect by IP or clear that site's data.
 - The server board (`http://192.168.0.10:7420/`) works as is. The kanban board `board/` (board.py) connects to fd only over loopback or

@@ -1,6 +1,7 @@
 {{/* 초대 가입 화면(screen.Signup). 틀은 screen_base.gohtml 이다.
 
-     ★ action 이 비면 속성을 안 쓴다(formAction) - 문서 URL(/invite/<토큰>)로 제출된다. 경로에 토큰이 있어 api 가 값을 안 박는다.
+     ★ action 은 탑재 안의 한 마디 경로(POST /invite)이고 토큰은 숨은 칸이다 - 그 자리에서 구운 로그인 쿠키만 화면 탑재 경로에 앉는다
+       (api 의 mount.go · linkForm). 문서 URL(/invite/<토큰>)로 제출하면 쿠키가 /invite 디렉터리에 앉는다.
      ★ 암호는 다시 채우지 않는다. 다시 채우는 것은 로그인 이름 · 표시 이름뿐이다.
      ★ 기기 승인 라디오는 「승인하지 않는다」가 기본이고, 기기는 하나도 미리 골라 두지 않는다 - 사람이 터미널에 뜬 코드와 같은 것을
        골라야 그 한 건만 승인된다. 미리 골라 두면 코드를 맞춰 보지 않은 클릭 한 번이 남의 기기를 승인한다. */}}
@@ -13,6 +14,7 @@
   <p class="sub">역할: {{template "role" .Role}} · 초대 만료: {{at .ExpiresAt}}</p>
   {{template "error" .Error}}
   <form method="post"{{template "formAction" .Action}} class="stack">
+    <input type="hidden" name="token" value="{{.Token}}">
     <label>로그인 이름
       <input type="text" name="login" value="{{.Login}}" autocomplete="username" autocapitalize="none"
              autofocus required spellcheck="false">

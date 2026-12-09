@@ -61,7 +61,7 @@ func (e *accountEnv) form(path string, form url.Values, cookie string, opts ...r
 	if cookie != "" {
 		opts = append(opts, withCookie(SessionCookieName, cookie))
 	}
-	return e.screenForm(path, form, opts...)
+	return e.screenForm(testMount+path, form, opts...)
 }
 
 // page 는 화면 GET 하나다.
@@ -71,7 +71,17 @@ func (e *accountEnv) page(path, cookie string, opts ...reqOpt) *httptest.Respons
 	if cookie != "" {
 		opts = append(opts, withCookie(SessionCookieName, cookie))
 	}
-	return e.do(http.MethodGet, path, nil, opts...)
+	return e.do(http.MethodGet, testMount+path, nil, opts...)
+}
+
+// linkForm 은 초대 · 재설정 폼 제출이다: 탑재 안의 한 마디 경로(invitePostPath · resetPostPath)에 토큰을 숨은 칸으로 싣는다(화면 폼과 같은 꼴).
+func (e *accountEnv) linkForm(path, token string, form url.Values) *httptest.ResponseRecorder {
+	e.t.Helper()
+	f := url.Values{"token": {token}}
+	for k, v := range form {
+		f[k] = v
+	}
+	return e.form(path, f, "")
 }
 
 // view 는 viewScreens 가 쓴 화면 값을 읽는다. 화면 꼴이 want 가 아니면 시험을 세운다.
@@ -129,8 +139,8 @@ func (e *accountEnv) invite(role string) string {
 // signup 은 초대로 가입하고 새 계정의 화면 쿠키를 돌려준다.
 func (e *accountEnv) signup(token, login, device string) (string, screen.Result) {
 	e.t.Helper()
-	w := e.form(InvitePathPrefix+token, url.Values{"login": {login}, "password": {"correct horse battery"},
-		"password2": {"correct horse battery"}, "device": {device}}, "")
+	w := e.linkForm(invitePostPath, token, url.Values{"login": {login}, "password": {"correct horse battery"},
+		"password2": {"correct horse battery"}, "device": {device}})
 	if w.Code != http.StatusOK {
 		e.t.Fatalf("가입 %d %s", w.Code, w.Body.String())
 	}
@@ -193,8 +203,8 @@ func TestInviteSignupApproveWhoamiRehearsal(t *testing.T) {
 		t.Fatalf("멤버의 관리 화면 %d", w.Code)
 	}
 	// 같은 초대로 두 번째 가입은 404 한 문장이다.
-	again := e.form(InvitePathPrefix+token, url.Values{"login": {"park2"}, "password": {"correct horse battery"},
-		"password2": {"correct horse battery"}}, "")
+	again := e.linkForm(invitePostPath, token, url.Values{"login": {"park2"}, "password": {"correct horse battery"},
+		"password2": {"correct horse battery"}})
 	if again.Code != http.StatusNotFound {
 		t.Fatalf("쓴 초대로 두 번째 가입 %d %s", again.Code, again.Body.String())
 	}
@@ -329,7 +339,7 @@ func TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode(t *testing.T) {
 
 	// 재설정 토큰은 로그인 코드가 아니다.
 	rec := httptest.NewRecorder()
-	e.h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {reset}, "next": {"/"}}))
+	e.h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {reset}, "next": {"/"}}))
 	if rec.Code != http.StatusUnauthorized || grantedSession(rec) != "" {
 		t.Fatalf("재설정 토큰으로 /login %d", rec.Code)
 	}
@@ -343,10 +353,10 @@ func TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode(t *testing.T) {
 	if f := view[screen.Reset](t, e.page(ResetPathPrefix+reset, "")); f.Login != "kim" || f.LiveDevices != 1 {
 		t.Fatalf("암호 정하기 화면(살아 있는 기기 1 대여야 한다) %+v", f)
 	}
-	if w := e.form(ResetPathPrefix+reset, url.Values{"password": {"new horse battery"}, "password2": {"other"}}, ""); w.Code != http.StatusBadRequest {
+	if w := e.linkForm(resetPostPath, reset, url.Values{"password": {"new horse battery"}, "password2": {"other"}}); w.Code != http.StatusBadRequest {
 		t.Fatalf("두 칸이 다른 암호 %d", w.Code)
 	}
-	w = e.form(ResetPathPrefix+reset, url.Values{"password": {"new horse battery"}, "password2": {"new horse battery"}}, "")
+	w = e.linkForm(resetPostPath, reset, url.Values{"password": {"new horse battery"}, "password2": {"new horse battery"}})
 	if w.Code != http.StatusOK {
 		t.Fatalf("암호 정하기 %d %s", w.Code, w.Body.String())
 	}
@@ -367,13 +377,13 @@ func TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode(t *testing.T) {
 	if w := e.page(DeviceVerifyPath, fresh); w.Code != http.StatusOK {
 		t.Fatalf("재설정 뒤 새 세션 %d", w.Code)
 	}
-	if w := e.form(ResetPathPrefix+reset, url.Values{"password": {"x horse battery"}, "password2": {"x horse battery"}}, ""); w.Code != http.StatusNotFound {
+	if w := e.linkForm(resetPostPath, reset, url.Values{"password": {"x horse battery"}, "password2": {"x horse battery"}}); w.Code != http.StatusNotFound {
 		t.Fatalf("쓴 재설정 링크 %d", w.Code)
 	}
 	// 새 암호로 로그인한다(옛 암호는 아니다).
 	for pw, want := range map[string]int{"correct horse battery": http.StatusUnauthorized, "new horse battery": http.StatusSeeOther} {
 		rec := httptest.NewRecorder()
-		e.h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"login": {"kim"}, "password": {pw}, "next": {"/"}}))
+		e.h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"login": {"kim"}, "password": {pw}, "next": {"/"}}))
 		if rec.Code != want {
 			t.Errorf("암호 %q 로그인 %d - %d 여야 한다", pw, rec.Code, want)
 		}
@@ -469,7 +479,7 @@ func TestAdminRevokeInviteIsNotFoundOrIdempotent(t *testing.T) {
 func TestPasswordAttemptLimitsPerRequesterAndTarget(t *testing.T) {
 	e := newAccountEnv(t, stoppedClock)
 	try := func(remote, login string) int {
-		r := loginPost(t, "/login", url.Values{"login": {login}, "password": {"wrong password!"}, "next": {"/"}})
+		r := loginPost(t, testMount+"/login", url.Values{"login": {login}, "password": {"wrong password!"}, "next": {"/"}})
 		r.RemoteAddr = remote
 		rec := httptest.NewRecorder()
 		e.h.ServeHTTP(rec, r)
@@ -652,7 +662,7 @@ func TestAttemptTargetShareKeepsTheOwnerIn(t *testing.T) {
 func TestLoginCountsMalformedBodiesBeforeParsing(t *testing.T) {
 	e := newAccountEnv(t, stoppedClock)
 	post := func(body string) int {
-		r := loginPost(t, "/login", nil)
+		r := loginPost(t, testMount+"/login", nil)
 		r.Body = io.NopCloser(strings.NewReader(body))
 		r.ContentLength = int64(len(body))
 		r.RemoteAddr = "203.0.113.70:1"
@@ -679,7 +689,7 @@ func TestAccountScreenRoutesUseTheirConstants(t *testing.T) {
 	routes := registeredRoutes(t)
 	for _, want := range []string{
 		"GET " + InvitePathPrefix + "{token}", "POST " + InvitePathPrefix + "{token}",
-		"GET " + ResetPathPrefix + "{token}", "POST " + ResetPathPrefix + "{token}",
+		"GET " + ResetPathPrefix + "{token}", "POST " + ResetPathPrefix + "{token}", "POST " + invitePostPath, "POST " + resetPostPath,
 		"GET " + DeviceVerifyPath, "POST " + devicePreviewPath, "POST " + deviceApprovePath,
 		"GET " + AdminPath, "POST " + adminInvitePath, "POST " + adminResetLinkPath, "POST " + adminProjectRemovePath,
 	} {
@@ -1079,22 +1089,30 @@ func TestSubprojectsLinkLandsOnBoardThroughTheGate(t *testing.T) {
 			t.Fatalf("%s 의 갈래 관리 링크 = %q - %q 여야 한다(점 마디가 아닌 `..` 를 뿌리로 접지 않는다)", id, links[id], want)
 		}
 		for _, prefix := range []string{"", "/dcp-dev-board"} {
-			admin, _ := url.Parse("http://example.com" + prefix + AdminPath)
-			at, target := follow(prefix, admin, links[id])
+			admin, _ := url.Parse("http://example.com" + prefix + testMount + AdminPath)
+			at, target := follow(prefix+testMount, admin, links[id])
 			w := e.page(target, e.adminCookie)
 			if w.Code != http.StatusSeeOther {
 				t.Fatalf("%s[%s] 링크 %s = %d %s - 쿠키로 303 이어야 한다(인증 관문이 라우터와 같은 마디로 화면 주소를 알아야 한다)", id, prefix, target, w.Code,
 					clip(w.Body.String(), 200))
 			}
-			board, target := follow(prefix, at, w.Header().Get("Location"))
-			if q := board.Query(); board.EscapedPath() != prefix+"/" || q.Get("page") != "subprojects" || q.Get("project") != id {
+			board, target := follow(prefix+testMount, at, w.Header().Get("Location"))
+			if q := board.Query(); board.EscapedPath() != prefix+testMount+"/" || q.Get("page") != "subprojects" || q.Get("project") != id {
 				t.Errorf("%s[%s] 303 = %s - 보드 뿌리의 갈래 화면(project=%s)이어야 한다", id, prefix, board, id)
 			}
 			if w := e.page(target, e.adminCookie); w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), "text/html") {
 				t.Errorf("%s[%s] 보드 %s = %d %s - 보드 문서가 와야 한다", id, prefix, target, w.Code, w.Header().Get("Content-Type"))
 			}
 		}
-		if w := e.do(http.MethodGet, screen.SubprojectsPath(id), nil); w.Code != http.StatusUnauthorized {
+		// 탑재 밖의 그 주소는 로그인 전에도 탑재 안으로 보낸다(JudgeMountRedirect) - 탑재 안에서 쿠키 없이는 401 이다.
+		if w := e.do(http.MethodGet, screen.SubprojectsPath(id), nil); w.Code != http.StatusSeeOther {
+			t.Errorf("%s 탑재 밖 = %d - 탑재 안으로 303 이어야 한다", id, w.Code)
+		} else if out, _ := url.Parse("http://example.com" + screen.SubprojectsPath(id)); true {
+			if at, _ := follow("", out, w.Header().Get("Location")); at.EscapedPath() != testMount+screen.SubprojectsPath(id) {
+				t.Errorf("%s 탑재 밖 303 이 %s 로 간다 - %s 여야 한다", id, at, testMount+screen.SubprojectsPath(id))
+			}
+		}
+		if w := e.do(http.MethodGet, testMount+screen.SubprojectsPath(id), nil); w.Code != http.StatusUnauthorized {
 			t.Errorf("%s 쿠키 없이 = %d - 401 이어야 한다", id, w.Code)
 		}
 		// 쿠키 없이 연 브라우저는 그 자리에서 로그인 폼을 본다 - 폼 action 도 접두 안의 /login 에 닿아야 한다(기준은 이스케이프된 경로).
@@ -1103,9 +1121,9 @@ func TestSubprojectsLinkLandsOnBoardThroughTheGate(t *testing.T) {
 			if w.Code != http.StatusUnauthorized {
 				t.Fatalf("%s[%s] 쿠키 없이 화면 = %d - 401 로그인 폼이어야 한다", id, prefix, w.Code)
 			}
-			doc, _ := url.Parse("http://example.com" + prefix + screen.SubprojectsPath(id))
-			if at, _ := follow(prefix, doc, view[screen.Login](t, w).Action); at.EscapedPath() != prefix+"/login" {
-				t.Errorf("%s[%s] 로그인 폼 action 이 %s 로 풀린다 - %s/login 이어야 한다", id, prefix, at, prefix)
+			doc, _ := url.Parse("http://example.com" + prefix + testMount + screen.SubprojectsPath(id))
+			if at, _ := follow(prefix+testMount, doc, view[screen.Login](t, w).Action); at.EscapedPath() != prefix+testMount+"/login" {
+				t.Errorf("%s[%s] 로그인 폼 action 이 %s 로 풀린다 - %s%s/login 이어야 한다", id, prefix, at, prefix, testMount)
 			}
 		}
 		// 쿠키를 받는 주소의 쓰기는 출처 대조를 탄다 - 지금 그 주소에 쓰기 라우트는 없지만 다른 출처는 라우트에 닿기 전에 403 이다.

@@ -1,5 +1,5 @@
 {{/* 암호 정하기 화면(screen.Reset). 틀은 screen_base.gohtml 이다.
-     ★ action 규칙은 가입과 같다(formAction - 비면 문서 URL /reset/<토큰> 으로 제출된다). 암호는 다시 채우지 않는다.
+     ★ action · 숨은 토큰 칸 규칙은 가입과 같다(POST /reset - 탑재 안의 한 마디 경로). 암호는 다시 채우지 않는다.
      ★ 단추 바로 위에 무엇이 끝나는지(screen.ResetEnds)를 싣는다 - 기기 토큰까지 끊긴다는 것을 제출 뒤에야 알면 안 된다. */}}
 {{define "title"}}flightdeck - 암호 정하기{{end}}
 
@@ -10,6 +10,7 @@
   <p class="sub">로그인 이름: <span class="mono">{{.Login}}</span> · 링크 만료: {{at .ExpiresAt}} · 지금 살아 있는 기기 토큰: {{.LiveDevices}} 개</p>
   {{template "error" .Error}}
   <form method="post"{{template "formAction" .Action}} class="stack">
+    <input type="hidden" name="token" value="{{.Token}}">
     <label>새 암호
       <input type="password" name="password" autocomplete="new-password" autofocus required>
     </label>

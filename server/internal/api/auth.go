@@ -169,7 +169,7 @@ const SessionCookieName = "fd_session"
 // 경로의 토큰이 곧 자격증명이고, 판정은 핸들러가 원장에서 한다(account_screens.go). 응답이 새 세션 쿠키를 구우므로 멱등 밖이다.
 func JudgePreSessionPath(path string) bool {
 	switch path {
-	case "/login", "/logout", DeviceCodePath, DeviceTokenPath:
+	case "/login", "/logout", DeviceCodePath, DeviceTokenPath, invitePostPath, resetPostPath:
 		return true
 	}
 	// 토큰 한 마디(`/invite/{token}` · `/reset/{token}`)만 세션 이전이다 - 그 아래 깊이까지 접두로 열면 등록되지 않은 경로가 URL 관문 ·

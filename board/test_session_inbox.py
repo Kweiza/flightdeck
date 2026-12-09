@@ -981,8 +981,7 @@ class BoardWiring(unittest.TestCase):
 
         def call(srv, path, method="GET", body=None):
             h = {"Host": "127.0.0.1:7431", "X-Board-Secret": SECRET} if srv is loc else {
-                "Host": "127.0.0.1:7430", "Tailscale-User-Login": OWNER, "Cookie": "fdboard=" + SECRET,
-                "Sec-Fetch-Site": "same-origin"}
+                "Host": "127.0.0.1:7430", "Tailscale-User-Login": OWNER, "Sec-Fetch-Site": "same-origin"}
             if body is not None:
                 h["Content-Type"] = "application/json"
             c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)

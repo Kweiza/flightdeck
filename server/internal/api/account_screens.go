@@ -47,6 +47,9 @@ func secretPageHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", "frame-ancestors 'none'")
 }
 
+// ★ 탑재 이름 마디(`/fd-<포트>/…`)를 앞에 둔 꼴도 비밀이다(dropMountSegment): 정규화하면 탑재 아래 비밀 경로가 되는 꼴(`/x/../fd-80/invite/…`)은
+// 탑재 층(withMount)이 정규 꼴만 벗기므로 여기 탑재 이름을 단 채로 오고, 그대로 두면 mux 의 301 이 Location 에 토큰을 다시 싣는다.
+//
 // JudgeSecretPath 는 이 경로가 토큰을 싣는 계정 화면 경로인가(secret)와, 그렇다면 정규화된 꼴인가(canonical)다. 순수 함수다.
 // decoded 는 푼 경로(r.URL.Path), escaped 는 이스케이프된 경로(r.URL.EscapedPath)다. 뿌리의 `/invite/` · `/reset/` 이거나, 정규화하면
 // 그리 되는 꼴이 비밀이다. 정규화는 두 눈으로 잰다: 푼 경로를 정리한 것(`//invite/…` · `/x/../reset/…`)과, mux 처럼 이스케이프된
@@ -55,6 +58,7 @@ func secretPageHeaders(h http.Header) {
 // (`/api/v1/counters/reset/…`)는 어느 눈으로도 뿌리가 안 되므로 그 라우트를 건드리지 않는다.
 func JudgeSecretPath(decoded, escaped string) (secret, canonical bool) {
 	return judgePathUnder(decoded, escaped, func(q string) bool {
+		q = dropMountSegment(q)
 		return strings.HasPrefix(q, InvitePathPrefix) || strings.HasPrefix(q, ResetPathPrefix)
 	})
 }
@@ -118,6 +122,15 @@ func AccountScreenWrite(method, path string) (auth.ScreenNeed, bool) {
 	}
 	return 0, false
 }
+
+// invitePostPath · resetPostPath 는 초대 · 재설정 폼이 제출되는 탑재 안의 한 마디 경로다(linkForm - 토큰은 숨은 칸).
+const (
+	invitePostPath = "/invite"
+	resetPostPath  = "/reset"
+)
+
+// linkResubmit 은 쿠키를 굽지 못하는 자리(갱신 전에 그린 폼)로 온 초대 · 재설정 제출의 사유다. 링크를 쓰지 않고 폼을 탑재 안으로 다시 그린다.
+const linkResubmit = "이 폼은 갱신 전에 그려져 로그인을 이어 줄 수 없다 - 링크는 아직 쓰지 않았다. 다시 제출해라"
 
 // adminActionPrefix 는 관리 화면 쓰기의 뿌리다.
 const adminActionPrefix = "/actions/admin/"
@@ -197,7 +210,7 @@ func (s *server) readForm(w http.ResponseWriter, r *http.Request, back, backLabe
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 초대 가입 - GET · POST /invite/{token} (자격증명 이전)
+// 초대 가입 - GET /invite/{token} · POST /invite (자격증명 이전)
 // ─────────────────────────────────────────────────────────────────────────────
 
 func (s *server) handleInviteForm(w http.ResponseWriter, r *http.Request) {
@@ -209,7 +222,36 @@ func (s *server) handleInviteForm(w http.ResponseWriter, r *http.Request) {
 	if !s.attemptAllowed(w, r, LinkTarget(r.PathValue("token")), s.attemptResult(w, r)) {
 		return
 	}
-	s.renderSignup(w, r, http.StatusOK, "", "", "")
+	s.renderSignup(w, r, r.PathValue("token"), http.StatusOK, "", "", "")
+}
+
+// linkForm 은 초대 · 재설정 폼 제출의 앞단이다: 시도 한도 · 폼 읽기 · 링크 토큰. 거절이면 응답까지 내고 거짓이다.
+//
+// ★ 폼은 탑재 안의 한 마디 경로(POST /invite · /reset)로 오고 토큰은 숨은 칸(token)에 있다 - 그 경로에서 구운 쿠키만 탑재 범위에
+// 앉는다(cookieScoped). 경로에 토큰을 실은 옛 꼴(POST /invite/{token} - 갱신 전에 그린 폼)도 받지만, 그 자리는 쿠키를 굽지 못하므로
+// 부르는 쪽이 링크를 쓰기 전에 폼을 탑재 안으로 다시 그린다(scoped 거짓).
+//
+// ★ 시도 한도: 토큰이 경로에 있으면 본문 읽기 앞에서 세 겹을 다 잰다. 숨은 칸이면 요청자 겹을 본문 앞에서, 대상 · 서버 전체 겹을 파싱
+// 뒤에 잰다(로그인과 같은 꼴) - 어느 쪽이든 잘못된 본문도 시도로 센다.
+func (s *server) linkForm(w http.ResponseWriter, r *http.Request) (token string, scoped, ok bool) {
+	token = r.PathValue("token")
+	if token != "" {
+		if !s.attemptAllowed(w, r, LinkTarget(token), s.attemptResult(w, r)) {
+			return "", false, false
+		}
+	} else if !s.requesterAllowed(w, r, s.attemptResult(w, r)) {
+		return "", false, false
+	}
+	if !s.readForm(w, r, "/", "처음으로") {
+		return "", false, false
+	}
+	if r.PathValue("token") == "" {
+		token = r.PostFormValue("token")
+		if !s.targetAllowed(w, r, LinkTarget(token), s.attemptResult(w, r)) {
+			return "", false, false
+		}
+	}
+	return token, cookieScopedRequest(r), true
 }
 
 // attemptResult 는 시도 한도 거절을 결과 한 장으로 그린다.
@@ -218,13 +260,13 @@ func (s *server) attemptResult(w http.ResponseWriter, r *http.Request) func(int,
 }
 
 // renderSignup 은 가입 폼을 그린다. 초대를 못 쓰면 그 사유 한 장(404)이다 - 못 쓰는 까닭을 가르지 않는다(store.ErrInviteRefused).
-func (s *server) renderSignup(w http.ResponseWriter, r *http.Request, status int, why, login, display string) {
-	f, err := s.st.InviteView(r.Context(), r.PathValue("token"), s.now())
+func (s *server) renderSignup(w http.ResponseWriter, r *http.Request, token string, status int, why, login, display string) {
+	f, err := s.st.InviteView(r.Context(), token, s.now())
 	if err != nil {
 		s.screenFail(w, r, err, "/", "처음으로")
 		return
 	}
-	v := screen.Signup{Error: why, Role: f.Role, ExpiresAt: f.ExpiresAt, Login: login, DisplayName: display}
+	v := screen.Signup{Error: why, Action: s.screenAt(r, invitePostPath), Token: token, Role: f.Role, ExpiresAt: f.ExpiresAt, Login: login, DisplayName: display}
 	for _, d := range f.Devices {
 		v.Devices = append(v.Devices, screen.PendingDevice{UserCode: d.UserCode, Name: d.Name, IP: d.IP, RequestedAt: d.RequestedAt})
 	}
@@ -242,16 +284,17 @@ func (s *server) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, noLedger)
 		return
 	}
-	// ★ 시도 한도가 본문 읽기 앞이다 - 대상(링크)이 경로에서 정해지므로 세 겹을 다 잰다. 잘못된 본문도 시도로 센다.
-	if !s.attemptAllowed(w, r, LinkTarget(r.PathValue("token")), s.attemptResult(w, r)) {
-		return
-	}
-	if !s.readForm(w, r, "/", "처음으로") {
+	token, scoped, ok := s.linkForm(w, r)
+	if !ok {
 		return
 	}
 	login := strings.TrimSpace(r.PostFormValue("login"))
 	display := strings.TrimSpace(r.PostFormValue("display_name"))
-	again := func(status int, why string) { s.renderSignup(w, r, status, why, login, display) }
+	again := func(status int, why string) { s.renderSignup(w, r, token, status, why, login, display) }
+	if !scoped {
+		again(http.StatusConflict, linkResubmit)
+		return
+	}
 	pw, ok := s.newPassword(r, again)
 	if !ok {
 		return
@@ -261,7 +304,7 @@ func (s *server) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// ★ 못 쓰는 초대는 해시(argon2) 앞에서 읽기로 거른다 - 틀린 토큰이 해시 자리 · 쓰기 잠금을 쓰지 못하게.
-	if _, err := s.st.InviteView(r.Context(), r.PathValue("token"), s.now()); err != nil {
+	if _, err := s.st.InviteView(r.Context(), token, s.now()); err != nil {
 		s.screenFail(w, r, err, "/", "처음으로")
 		return
 	}
@@ -271,7 +314,7 @@ func (s *server) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	got, err := s.st.AcceptInvite(r.Context(), store.SignupRequest{
-		Token: r.PathValue("token"), Login: login, DisplayName: display, PasswordHash: hash,
+		Token: token, Login: login, DisplayName: display, PasswordHash: hash,
 		UserCode: r.PostFormValue("device"), UserAgent: r.UserAgent(),
 	}, s.now)
 	var refused *store.AccountRefusedError
@@ -283,7 +326,7 @@ func (s *server) handleInviteAccept(w http.ResponseWriter, r *http.Request) {
 		s.screenFail(w, r, err, "/", "처음으로")
 		return
 	}
-	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie, int(auth.SessionTTL/time.Second))
+	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie)
 	msg := fmt.Sprintf("%s 계정(%s)을 만들고 로그인했다.", got.Login, got.Role)
 	switch {
 	case got.Device.Approved:
@@ -322,7 +365,7 @@ func resetDoneMessage(got store.ResetResult) string {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 암호 정하기 - GET · POST /reset/{token} (자격증명 이전)
+// 암호 정하기 - GET /reset/{token} · POST /reset (자격증명 이전)
 // ─────────────────────────────────────────────────────────────────────────────
 
 func (s *server) handleResetForm(w http.ResponseWriter, r *http.Request) {
@@ -334,16 +377,16 @@ func (s *server) handleResetForm(w http.ResponseWriter, r *http.Request) {
 	if !s.attemptAllowed(w, r, LinkTarget(r.PathValue("token")), s.attemptResult(w, r)) {
 		return
 	}
-	s.renderReset(w, r, http.StatusOK, "")
+	s.renderReset(w, r, r.PathValue("token"), http.StatusOK, "")
 }
 
-func (s *server) renderReset(w http.ResponseWriter, r *http.Request, status int, why string) {
-	f, err := s.st.ResetView(r.Context(), r.PathValue("token"), s.now())
+func (s *server) renderReset(w http.ResponseWriter, r *http.Request, token string, status int, why string) {
+	f, err := s.st.ResetView(r.Context(), token, s.now())
 	if err != nil {
 		s.screenFail(w, r, err, "/", "처음으로")
 		return
 	}
-	s.render(w, r, status, screen.Reset{Error: why, Login: f.Login, ExpiresAt: f.ExpiresAt, LiveDevices: f.LiveDevices})
+	s.render(w, r, status, screen.Reset{Error: why, Action: s.screenAt(r, resetPostPath), Token: token, Login: f.Login, ExpiresAt: f.ExpiresAt, LiveDevices: f.LiveDevices})
 }
 
 // handleResetConsume 은 재설정 링크로 암호를 정하고, 그 계정의 앞선 화면 세션과 기기 토큰을 모두 끝내고(열린 스트림도 끊는다), 새
@@ -357,18 +400,20 @@ func (s *server) handleResetConsume(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, noLedger)
 		return
 	}
-	// ★ 시도 한도가 본문 읽기 앞이다 - 대상(링크)이 경로에서 정해지므로 세 겹을 다 잰다. 잘못된 본문도 시도로 센다.
-	if !s.attemptAllowed(w, r, LinkTarget(r.PathValue("token")), s.attemptResult(w, r)) {
-		return
-	}
-	if !s.readForm(w, r, "/", "처음으로") {
-		return
-	}
-	pw, ok := s.newPassword(r, func(status int, why string) { s.renderReset(w, r, status, why) })
+	token, scoped, ok := s.linkForm(w, r)
 	if !ok {
 		return
 	}
-	if _, err := s.st.ResetView(r.Context(), r.PathValue("token"), s.now()); err != nil {
+	again := func(status int, why string) { s.renderReset(w, r, token, status, why) }
+	if !scoped {
+		again(http.StatusConflict, linkResubmit)
+		return
+	}
+	pw, ok := s.newPassword(r, again)
+	if !ok {
+		return
+	}
+	if _, err := s.st.ResetView(r.Context(), token, s.now()); err != nil {
 		s.screenFail(w, r, err, "/", "처음으로")
 		return
 	}
@@ -377,12 +422,12 @@ func (s *server) handleResetConsume(w http.ResponseWriter, r *http.Request) {
 		s.screenFail(w, r, err, "/", "처음으로")
 		return
 	}
-	got, err := s.st.ConsumeReset(r.Context(), r.PathValue("token"), hash, r.UserAgent(), s.now)
+	got, err := s.st.ConsumeReset(r.Context(), token, hash, r.UserAgent(), s.now)
 	if err != nil {
 		s.screenFail(w, r, err, "/", "처음으로")
 		return
 	}
-	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie, int(auth.SessionTTL/time.Second))
+	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie)
 	s.renderResult(w, r, http.StatusOK, "암호를 정했다", resetDoneMessage(got), "/", "보드")
 }
 

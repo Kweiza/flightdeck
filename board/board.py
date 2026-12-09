@@ -83,7 +83,10 @@ AUTH_FILE = os.path.expanduser(env("BOARD_AUTH", "~/.config/flightdeck-board/aut
 WATCH_FILE = os.path.expanduser(env("BOARD_WATCH", "~/.config/flightdeck-board/inbox-watch.json"))
 UNREAD_MINUTES = max(1, int(env("BOARD_UNREAD_MINUTES", "15") or 15))
 WATCH = inbox_watch.Watch(WATCH_FILE, UNREAD_MINUTES)
-COOKIE = "fdboard"
+# 옛 판이 / 에서 구운 쿠키(값 = 설치 비밀, Path=/). 이제 굽지 않는다 - 쿠키는 포트를 가리지 않아 같은 호스트의 다른 포트 서버(미리보기)가
+# 그 비밀을 받는다. / 응답이 보이는 대로 지운다(LEGACY_COOKIE_DROP).
+LEGACY_COOKIE = "fdboard"
+LEGACY_COOKIE_DROP = "%s=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict" % LEGACY_COOKIE
 
 
 def read_auth(path):
@@ -693,8 +696,9 @@ def access_denied(headers, path, method="GET", local=False, auth=None):
     """'' 이면 통과, 아니면 거절 까닭. host_ok 를 지난 요청에만 부른다. Host 이름은 보지 않는다(위조할 수 있다).
 
     - 바깥 포트(PORT, tailscale serve 가 가리킴): 모든 요청이 serve 가 붙이는 Tailscale-User-Login 을 지니고 그것이
-      소유자 로그인 목록에 있어야 한다. 헤더 없음(태그 기기 · Host 위조 포함)은 거절. / 밖(/api/* · /file)은 / 가
-      신원 검사 뒤에만 내려 주는 쿠키(설치 때 만든 비밀)를 더 요구한다(다른 사이트가 소유자 브라우저로 부르는 길).
+      소유자 로그인 목록에 있어야 한다. 헤더 없음(태그 기기 · Host 위조 포함)은 거절. / 밖(/api/* · /file)은 이 보드의
+      페이지에서 온 요청이어야 한다(fetch_site_denied - 다른 사이트 · 같은 호스트 다른 포트가 소유자 브라우저로 부르는 길).
+      쿠키는 쓰지 않는다: 쿠키는 포트를 가리지 않아 같은 호스트의 다른 포트 서버가 그 값을 받는다.
     - 로컬 포트(LOCAL_PORT, 127.0.0.1 고정, serve 가 안 가리킴): 신원 헤더 없이 읽기를 받고, 쓰기는 설치 비밀
       (X-Board-Secret)을 요구한다.
     바깥에서 이 헤더를 위조할 수 없는 것은 두 포트가 루프백에만 묶였을 때다(check_bind).
@@ -715,15 +719,20 @@ def access_denied(headers, path, method="GET", local=False, auth=None):
         return "소유자 로그인이 아님"
     if path in ("/", "/index.html", "/healthz"):
         return ""
-    return "" if cookie_ok(headers.get("Cookie"), auth["secret"]) else "보드 쿠키가 없음: / 를 먼저 연다"
+    return fetch_site_denied(headers, method)
 
 
-def cookie_ok(header, secret):
-    for part in (header or "").split(";"):
-        name, _, val = part.strip().partition("=")
-        if name == COOKIE and hmac.compare_digest(val.encode(), secret.encode()):
-            return True
-    return False
+def fetch_site_denied(headers, method):
+    """'' 이면 이 보드의 페이지에서 온 요청이다. 브라우저가 붙이는 Sec-Fetch-Site 로 가른다(페이지가 못 고친다):
+    same-origin 만 받고, 사람이 주소 줄에 친 것(none)은 읽기(GET · HEAD)만. same-site(같은 호스트 다른 포트 · 하위 이름)와
+    cross-site 는 거절. 머리가 없으면(이 머리를 안 붙이는 옛 브라우저 · 브라우저 밖 도구) 거절이다 - 닫힌 쪽. 로컬 포트의 도구는
+    이 판정을 안 탄다(access_denied 의 local 갈래)."""
+    sfs = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sfs == "same-origin" or (sfs == "none" and method in ("GET", "HEAD")):
+        return ""
+    if not sfs:
+        return "Sec-Fetch-Site 가 없음: 이 보드의 페이지에서 연다(이 머리를 붙이는 브라우저 - README 「접근」)"
+    return "이 보드의 페이지에서 온 요청이 아님(Sec-Fetch-Site=%s)" % sfs[:32]
 
 
 def loopback_host(host):
@@ -1785,8 +1794,7 @@ class Handler(BaseHTTPRequestHandler):
                 page = f.read()
             if self.local:  # 로컬 포트는 비밀을 내주지 않는다(쓰기는 X-Board-Secret 으로)
                 return self.send(200, page, "text/html; charset=utf-8")
-            cookie = "%s=%s; HttpOnly; SameSite=Strict; Path=/" % (COOKIE, AUTH["secret"])  # 신원 검사(gate) 뒤에만
-            return self.send(200, page, "text/html; charset=utf-8", extra={"Set-Cookie": cookie})
+            return self.send(200, page, "text/html; charset=utf-8", extra={"Set-Cookie": LEGACY_COOKIE_DROP})
         if path == "/healthz":
             return self.send(*health_of())
         if path == "/api/config":

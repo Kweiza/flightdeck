@@ -28,23 +28,36 @@ import (
 // 바꾸면 죽고, 계정 단계에서는 인정되지 않는다.
 const loginCookieMaxAge = 10 * 365 * 24 * 60 * 60
 
-// LoginCookie 는 쿠키 한 벌을 만든다. 순수 함수다.
+// cookieMaxAge 는 로그인 쿠키 이름의 수명(초)이다: 세션 쿠키는 세션 수명(auth.SessionTTL), 옛 쿠키는 loginCookieMaxAge. 굽는 자리
+// (로그인 갈래 · 탑재 옮기기)가 이 한 표를 본다.
+func cookieMaxAge(name string) int {
+	if name == SessionCookieName {
+		return int(auth.SessionTTL / time.Second)
+	}
+	return loginCookieMaxAge
+}
+
+// LoginCookie 는 쿠키 한 벌을 만든다. 순수 함수다. path 가 비면 Path 속성을 안 쓴다 - 브라우저가 요청 경로의 디렉터리(default-path)를
+// 쓰고, 탑재의 한 마디 경로에서 구우면 그것이 탑재 경로다(mount.go, cookieScoped). 옛 쿠키(Path=/)를 지울 때만 path 를 적는다.
 //
-// ★ 속성이 넷 다 필요하다. Path=/ 가 아니면 /events 와 /actions 중 한쪽이 안 닿고,
-// HttpOnly 가 없으면 XSS 하나로 토큰이 새고, SameSite=Strict 가 없으면 크로스사이트
-// 요청에 쿠키가 실린다. 시험이 넷을 개별로 단정하는 이유가 이것이다 — 하나가 빠져도
-// 로그인은 멀쩡히 되므로 왕복 시험만으로는 안 잡힌다.
-func LoginCookie(name, value string, maxAge int, secure bool) *http.Cookie {
+// ★ 속성이 넷 다 필요하다. 범위가 탑재 경로가 아니면 같은 호스트의 다른 포트 서버가 이 쿠키를 받거나(Path=/) /events 와 /actions
+// 중 한쪽이 안 닿고, HttpOnly 가 없으면 XSS 하나로 토큰이 새고, SameSite=Strict 가 없으면 크로스사이트 요청에 쿠키가 실린다. 시험이
+// 넷을 개별로 단정하는 이유가 이것이다 — 하나가 빠져도 로그인은 멀쩡히 되므로 왕복 시험만으로는 안 잡힌다.
+func LoginCookie(name, value string, maxAge int, secure bool, path string) *http.Cookie {
 	return &http.Cookie{
 		Name:     name,
 		Value:    value,
-		Path:     "/",
+		Path:     path,
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   maxAge,
 		Secure:   secure,
 	}
 }
+
+// legacyCookiePath 는 탑재 전 판이 구운 쿠키의 Path 다. 이 범위의 쿠키는 같은 호스트의 모든 포트 · 경로로 실리므로 굽지 않고
+// 보이는 대로 지운다(grantCookie · dropCookie).
+const legacyCookiePath = "/"
 
 // seeOther 는 303 과 함께 **상대 참조**를 Location 에 싣는다.
 //
@@ -74,6 +87,12 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.refusedCrossSite(w, r, "로그인", "로그인 화면의 폼에서 제출해라.") {
+		return
+	}
+	// ★ 탑재 밖에서 온 제출(갱신 전에 연 탭의 폼)은 자격증명을 보기 전에 탑재 안의 보드로 되돌린다 - 거기서 다시 로그인하면 쿠키가 탑재
+	//   경로로 묶인다. 여기서 로그인 코드를 바꾸면 그 한 번짜리 코드가 쿠키 없이 사라진다(grantLoginCookie).
+	if !cookieScopedRequest(r) {
+		s.toMount(w, r, "/")
 		return
 	}
 	// ★ 시도 한도의 요청자 겹이 본문 읽기 앞이다 - 잘못된 본문(파싱 실패 · 상한 초과)을 쏟는 쪽도 한도에 걸린다. 대상(로그인 이름)은
@@ -108,7 +127,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// 옛 FD_TOKEN 을 꼴로 먼저 보면 로그인 코드 교환으로 빠져 401 이다 - 헤더로는 통하는 같은 값이 폼에서만 막힌다.
 	switch k := auth.SecretOf(s.opt.Token, got); {
 	case k == auth.SharedSecret && s.opt.AuthMode != auth.ModeAccounts:
-		s.grantLoginCookie(w, r, LoginCookieName, s.opt.Token, loginCookieMaxAge)
+		s.grantLoginCookie(w, r, LoginCookieName, s.opt.Token)
 		s.seeOther(w, r, next)
 		return
 	case k == auth.LoginCode:
@@ -136,19 +155,21 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.loginRefused(w, r, "토큰이 일치하지 않는다", next)
 }
 
-// grantLoginCookie 는 로그인 성공이 굽는 쿠키 한 벌이다: 고른 쿠키를 굽고 다른 하나를 지운다. 두 로그인 갈래(FD_TOKEN · 로그인
-// 코드)가 이 한 자리를 쓴다.
+// grantLoginCookie 는 로그인 성공이 굽는 쿠키 한 벌이다: 고른 쿠키를 굽고 다른 하나를 지운다. 로그인 갈래(FD_TOKEN · 로그인 코드 ·
+// 암호 · 초대 · 재설정)가 이 한 자리를 쓴다. 탑재의 한 마디 경로가 아니면 굽지 않는다(grantCookie) - 그래서 자격증명을 쓰는 처리기는
+// 쓰기 **앞에서** 그 자리인지 먼저 잰다(cookieScopedRequest, 아니면 탑재 안의 폼으로 되돌린다). 로그인 코드 · 초대 · 재설정 링크를
+// 써 버린 뒤 쿠키를 못 구우면 그 한 번짜리 값이 헛되이 사라진다.
 //
 // ★ 둘 다 남기지 않는다. auth.pick 은 세션 쿠키를 옛 쿠키보다 먼저 집으므로, 낡은(철회 · 만료된) 세션 쿠키가 남은 브라우저는
 // FD_TOKEN 으로 로그인해도 그 세션 쿠키에 가려 303 뒤 다시 401 이다. 반대로 세션 로그인 뒤 남은 옛 쿠키는 FD_TOKEN 원값을
 // 브라우저에 둔 채다.
-func (s *server) grantLoginCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
+func (s *server) grantLoginCookie(w http.ResponseWriter, r *http.Request, name, value string) {
 	other := SessionCookieName
 	if name == SessionCookieName {
 		other = LoginCookieName
 	}
-	s.putCookie(w, r, name, value, maxAge)
-	s.putCookie(w, r, other, "", -1)
+	s.grantCookie(w, r, name, value, cookieMaxAge(name))
+	s.dropCookie(w, r, other)
 }
 
 // exchangeLoginCode 는 로그인 코드를 화면 세션으로 바꾼다. 옛 쿠키는 지운다(grantLoginCookie).
@@ -166,7 +187,7 @@ func (s *server) exchangeLoginCode(w http.ResponseWriter, r *http.Request, code,
 		s.fail(w, r, err)
 		return
 	}
-	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie, int(auth.SessionTTL/time.Second))
+	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie)
 	s.seeOther(w, r, next)
 }
 
@@ -204,7 +225,7 @@ func (s *server) passwordLogin(w http.ResponseWriter, r *http.Request, login, pa
 		s.fail(w, r, err)
 		return
 	}
-	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie, int(auth.SessionTTL/time.Second))
+	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie)
 	s.seeOther(w, r, next)
 }
 
@@ -229,16 +250,37 @@ func (s *server) refusedCrossSite(w http.ResponseWriter, r *http.Request, what, 
 	return true
 }
 
-// putCookie 는 이 요청의 전송에 맞는 쿠키를 굽는다. 지우는 것도 같은 자리다
-// (값 없음 · MaxAge<0). Secure 판정이 두 자리에 살면 한쪽만 고쳐지고, 그러면
-// 로그아웃이 로그인과 **다른 속성**의 쿠키를 내 브라우저가 원본을 안 지운다.
+// grantCookie 는 쿠키 하나를 탑재 범위로 굽고 같은 이름의 옛(Path=/) 쿠키를 지운다. 이 요청이 탑재의 한 마디 경로가 아니면
+// 아무것도 안 한다(cookieScoped) - Path 없이 구운 쿠키가 다른 범위(Path=/ 이거나 /invite 같은 엉뚱한 디렉터리)에 앉으면
+// 같은 호스트의 다른 포트로 실린다. 닫힌 쪽이다: 못 구우면 다시 로그인한다.
+//
+// ★ Secure 판정과 쿠키 꼴은 굽기 · 지우기가 한 함수(writeCookie)를 쓴다 - 두 자리에 살면 한쪽만 고쳐지고, 그러면 로그아웃이 로그인과
+// **다른 속성**의 쿠키를 내 브라우저가 원본을 안 지운다.
+func (s *server) grantCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
+	if !cookieScopedRequest(r) {
+		return
+	}
+	s.writeCookie(w, r, name, value, maxAge, "")
+	s.writeCookie(w, r, name, "", -1, legacyCookiePath)
+}
+
+// dropCookie 는 이 이름의 쿠키를 지운다: 옛(Path=/) 것은 늘, 탑재 범위의 것은 이 요청이 그 범위를 가리킬 때(cookieScoped). MaxAge<0
+// 이 삭제다. 값도 비운다 — 둘 중 하나만 하면 브라우저에 따라 남는다.
+func (s *server) dropCookie(w http.ResponseWriter, r *http.Request, name string) {
+	s.writeCookie(w, r, name, "", -1, legacyCookiePath)
+	if cookieScopedRequest(r) {
+		s.writeCookie(w, r, name, "", -1, "")
+	}
+}
+
+// writeCookie 는 이 요청의 전송에 맞는 쿠키 한 줄을 싣는다.
 //
 // ★ 쿠키를 싣는 응답은 캐시에 남기지 않는다(Cache-Control: no-store). 공유 캐시 · 프록시가 Set-Cookie 를 실은 303 을 담아 두면
 // 다른 사람이 같은 응답(자격증명)을 받거나, 지우는 응답 대신 옛 응답이 재생된다. 부트스트랩 응답과 같은 규율이다.
-func (s *server) putCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
+func (s *server) writeCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int, path string) {
 	w.Header().Set("Cache-Control", "no-store")
 	http.SetCookie(w, LoginCookie(name, value, maxAge,
-		auth.CookieSecure(s.opt.TLS, r.TLS != nil, r.Header.Get("X-Forwarded-Proto"))))
+		auth.CookieSecure(s.opt.TLS, r.TLS != nil, r.Header.Get("X-Forwarded-Proto")), path))
 }
 
 // handleLogout 은 화면 세션을 끝내고 쿠키를 지운다.
@@ -259,9 +301,8 @@ func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// MaxAge<0 이 삭제다. 값도 비운다 — 둘 중 하나만 하면 브라우저에 따라 남는다.
-	s.putCookie(w, r, SessionCookieName, "", -1)
-	s.putCookie(w, r, LoginCookieName, "", -1)
+	s.dropCookie(w, r, SessionCookieName)
+	s.dropCookie(w, r, LoginCookieName)
 	s.seeOther(w, r, "/")
 }
 

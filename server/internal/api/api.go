@@ -563,8 +563,10 @@ func (s *server) routes() *http.ServeMux {
 	// 기기 승인 · 관리는 화면 세션(쿠키)으로 연다(JudgeScreenPath) - 관리자 계정의 기기 토큰으로는 못 연다(auth.JudgeAccountScreen).
 	mux.HandleFunc("GET /invite/{token}", s.handleInviteForm)
 	mux.HandleFunc("POST /invite/{token}", s.handleInviteAccept)
+	mux.HandleFunc("POST /invite", s.handleInviteAccept) // 토큰은 숨은 칸 - 탑재 안의 한 마디 경로라 쿠키가 탑재 범위에 앉는다(linkForm)
 	mux.HandleFunc("GET /reset/{token}", s.handleResetForm)
 	mux.HandleFunc("POST /reset/{token}", s.handleResetConsume)
+	mux.HandleFunc("POST /reset", s.handleResetConsume)
 	mux.HandleFunc("GET /device", s.handleDeviceScreen)
 	mux.HandleFunc("POST /actions/device/preview", s.handleDevicePreview)
 	mux.HandleFunc("POST /actions/device/approve", s.handleDeviceApprove)
@@ -593,6 +595,7 @@ func (s *server) routes() *http.ServeMux {
 
 // chain 은 게이트를 순서대로 감싼다. **순서가 계약이다.**
 //
+//	mount — 화면 탑재(/fd-<포트>/ - mount.go)를 벗기고 문맥에 적는다. 응답은 안 낸다. 그 아래 모든 층은 탑재 없는 경로를 본다
 //	secretPaths — 토큰을 싣는 경로(/invite/<토큰> · /reset/<토큰>)면 어느 층의 응답이든 no-store · strict-origin 을 단다.
 //	              그래서 맨 바깥이다(꼴 판정은 아래 secretShape)
 //	screenHeaders — 서버 보드(/ui/* · 보드 페이지 "/")면 어느 층의 응답이든 no-store · nosniff(보드 페이지는 COOP · COEP 도)를
@@ -605,8 +608,10 @@ func (s *server) routes() *http.ServeMux {
 //	             OPTIONS * 는 plaintext-private 에서 처리기로 보낸다(Serve 의 DisableGeneralOptionsHandler)
 //	  secretShape - 토큰을 싣는 경로의 정규화 안 된 꼴 · 토큰 한 마디가 아닌 깊이는 404 다(mux 의 정규화 리다이렉트 · 401 폼의
 //	              next 가 토큰을 되싣는다). 전송 관문 안이라 범위 밖 요청은 404 가 아니라 403 이다
+//	  mountRedirect - 탑재 밖의 화면 페이지 GET · HEAD 를 303 상대 주소로 탑재 안으로(JudgeMountRedirect). 로그인 전이라도 보낸다
 //	  rateLimit — 429. 로그 줄 없음(초과 트래픽이 그대로 로그 증폭이 된다)
 //	    auth    — 401(원장 장애는 503). 로그 줄 없음. 통과한 주체를 ctx 에 싣는다
+//	     cookieRescope - 탑재 보드 뿌리 GET 이 쿠키로 인증되면 그 쿠키를 탑재 범위로 다시 굽고 Path=/ 것을 지운다(JudgeCookieRescope)
 //	      accessLog — 여기서부터 "게이트를 통과한 요청"이다. 1건당 1줄
 //	       notifyGate — 403. 알림 원장의 새 표면(NotifySurface)은 계정 기기 토큰만 - 멱등 키 · 본문 · URL · 질의 검사보다 먼저다
 //	        screenWrite — 403. 화면 폼의 출처와 주체(브라우저 주체만 - auth.JudgeScreenWriter)를 대조하고 쿼리 키를 헤더로 올린다
@@ -620,7 +625,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withSecretPaths(s.withScreenHeaders(s.withCapabilityMarks(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenPathShape(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withAttachmentRefs(s.withRecover(s.withRelativeLocation(h))))))))))))))))))
+	return s.withMount(s.withSecretPaths(s.withScreenHeaders(s.withCapabilityMarks(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withMountRedirect(s.withRateLimit(s.withAuth(s.withCookieRescope(s.withAccessLog(s.withScreenPathShape(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withAttachmentRefs(s.withRecover(s.withRelativeLocation(h)))))))))))))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.

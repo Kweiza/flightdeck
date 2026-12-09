@@ -366,10 +366,11 @@ func TestEveryWriteRouteSitsBehindTheGate(t *testing.T) {
 		}
 	}
 	t.Logf("감사한 쓰기 %d개: REST %d · 원장에 쓰는 GET %d · 화면 %d · 세션 이전 면제 %d", len(targets), rest, sideGETs, screen, exempt)
-	// 면제 여섯: 화면 로그인 · 로그아웃, 기기 코드 흐름의 둘(코드 내기 · 교환 - 아직 토큰이 없는 기기가 부른다), 초대 가입 · 암호
-	// 정하기(경로의 토큰이 자격증명이다 - 아직 세션이 없는 사람이 부른다, JudgePreSessionPath).
+	// 면제 여덟: 화면 로그인 · 로그아웃, 기기 코드 흐름의 둘(코드 내기 · 교환 - 아직 토큰이 없는 기기가 부른다), 초대 가입 · 암호
+	// 정하기의 두 꼴씩(경로에 토큰 - 갱신 전에 그린 폼, 숨은 칸에 토큰 - 탑재 안의 한 마디 경로. 링크의 토큰이 자격증명이다 - 아직
+	// 세션이 없는 사람이 부른다, JudgePreSessionPath).
 	// 화면(web 라우터)의 쓰기는 관리 화면의 표시 축 폼 하나다 - 서버 보드의 쓰기(/ui/*)는 api 라우트라 REST 쪽에 센다.
-	if rest < 26 || sideGETs != 1 || screen != 1 || exempt != 6 {
+	if rest < 26 || sideGETs != 1 || screen != 1 || exempt != 8 {
 		t.Fatalf("REST %d · GET %d · 화면 %d · 면제 %d - 등록 훑기가 무너졌거나 면제가 늘었다", rest, sideGETs, screen, exempt)
 	}
 

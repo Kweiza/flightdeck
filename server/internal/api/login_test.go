@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -11,12 +12,12 @@ import (
 )
 
 func TestLoginCookieAttributes(t *testing.T) {
-	c := LoginCookie(LoginCookieName, "s3cret", loginCookieMaxAge, false)
+	c := LoginCookie(LoginCookieName, "s3cret", loginCookieMaxAge, false, "")
 	if c.Name != LoginCookieName || c.Value != "s3cret" {
 		t.Fatalf("이름/값이 다르다: %q=%q", c.Name, c.Value)
 	}
-	if c.Path != "/" {
-		t.Fatalf("Path 가 %q 다 — /events 와 /actions 둘 다 닿으려면 / 여야 한다", c.Path)
+	if c.Path != "" || strings.Contains(c.String(), "Path=") {
+		t.Fatalf("Path 가 %q 다 — 비어야 브라우저가 탑재 경로(default-path)로 묶는다. Path=/ 면 같은 호스트의 다른 포트로 실린다", c.Path)
 	}
 	if !c.HttpOnly {
 		t.Fatal("HttpOnly 가 꺼졌다 — JS 가 토큰을 읽을 수 있게 된다")
@@ -32,6 +33,10 @@ func TestLoginCookieAttributes(t *testing.T) {
 	}
 }
 
+// testMount 는 httptest 요청(Host example.com, 평문)의 화면 탑재 경로다(MountName). 화면 시험은 이 아래로 부른다 - 탑재 밖의 페이지는
+// 303 으로 이리 보내지고, 로그인 쿠키는 탑재의 한 마디 경로에서만 굽는다.
+const testMount = "/fd-80"
+
 // loginPost 는 폼 POST 하나를 만든다. 출처 헤더를 채워 JudgeScreenOrigin 을 통과시킨다.
 func loginPost(t *testing.T, path string, form url.Values) *http.Request {
 	t.Helper()
@@ -46,7 +51,7 @@ func loginPost(t *testing.T, path string, form url.Values) *http.Request {
 func TestLoginSetsCookieAndRedirects(t *testing.T) {
 	h := NewServer(nil, Options{Token: "s3cret"})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{
+	h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{
 		"token": {"s3cret"}, "next": {"/?project=Kweiza"},
 	}))
 
@@ -96,26 +101,27 @@ func TestSharedTokenLoginReplacesAStaleSessionCookie(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jar := map[string]string{SessionCookieName: stale}
-	req := loginPost(t, "/login", url.Values{"token": {"s3cret"}})
+	// 브라우저 쿠키 단지(경로까지 가르는 net/http/cookiejar). 낡은 세션 쿠키는 앞 로그인이 탑재 범위로 구운 것이다.
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginURL, _ := url.Parse("http://example.com" + testMount + "/login")
+	boardURL, _ := url.Parse("http://example.com" + testMount + "/")
+	jar.SetCookies(loginURL, []*http.Cookie{{Name: SessionCookieName, Value: stale}})
+	req := loginPost(t, testMount+"/login", url.Values{"token": {"s3cret"}})
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: stale})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("로그인이 %d 다", rec.Code)
 	}
-	for _, c := range rec.Result().Cookies() {
-		if c.MaxAge < 0 {
-			delete(jar, c.Name)
-		} else {
-			jar[c.Name] = c.Value
-		}
-	}
-	next := httptest.NewRequest("GET", "/", nil)
+	jar.SetCookies(loginURL, rec.Result().Cookies())
+	next := httptest.NewRequest("GET", testMount+"/", nil)
 	next.RemoteAddr = "203.0.113.9:1"
 	next.Header.Set("Accept", "text/html")
-	for k, v := range jar {
-		next.AddCookie(&http.Cookie{Name: k, Value: v})
+	for _, c := range jar.Cookies(boardURL) {
+		next.AddCookie(c)
 	}
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, next)
@@ -134,7 +140,7 @@ func TestLoginRejectsWrongTokenWithoutEcho(t *testing.T) {
 		}),
 	})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {"wrong-guess"}}))
+	h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {"wrong-guess"}}))
 
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("상태가 %d 다 — 401 이어야 한다", rec.Code)
@@ -180,7 +186,7 @@ func TestLoginRefusesCrossSite(t *testing.T) {
 func TestLoginWithoutServerTokenBakesNothing(t *testing.T) {
 	h := NewServer(nil, Options{Token: ""})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {"whatever"}}))
+	h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {"whatever"}}))
 
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("상태가 %d 다 — 303 이어야 한다", rec.Code)
@@ -193,22 +199,28 @@ func TestLoginWithoutServerTokenBakesNothing(t *testing.T) {
 func TestLogoutClearsCookie(t *testing.T) {
 	h := NewServer(nil, Options{Token: "s3cret"})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/logout", nil))
+	h.ServeHTTP(rec, loginPost(t, testMount+"/logout", nil))
 
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("상태가 %d 다", rec.Code)
 	}
-	// 두 쿠키(세션 · 옛 FD_TOKEN)를 다 지운다 - 어느 쪽으로 로그인했는지 서버는 폼 제출에서 모른다.
+	// 두 쿠키(세션 · 옛 FD_TOKEN)를 다 지운다 - 어느 쪽으로 로그인했는지 서버는 폼 제출에서 모른다. 이름마다 두 범위다: 탑재
+	// 범위(Path 없음 - 이 한 마디 경로의 디렉터리)와 탑재 전 판이 구운 Path=/.
 	cookies := rec.Result().Cookies()
 	cleared := map[string]bool{}
 	for _, c := range cookies {
 		if c.MaxAge >= 0 || c.Value != "" {
 			t.Fatalf("쿠키 %s 가 안 지워졌다: MaxAge=%d Value=%q", c.Name, c.MaxAge, c.Value)
 		}
-		cleared[c.Name] = true
+		cleared[c.Name+"|"+c.Path] = true
 	}
-	if len(cookies) != 2 || !cleared[LoginCookieName] || !cleared[SessionCookieName] {
-		t.Fatalf("두 쿠키를 다 지워야 한다: %+v", cookies)
+	for _, n := range []string{LoginCookieName, SessionCookieName} {
+		if !cleared[n+"|"] || !cleared[n+"|/"] {
+			t.Fatalf("%s 를 두 범위에서 다 지워야 한다: %+v", n, cookies)
+		}
+	}
+	if len(cookies) != 4 {
+		t.Fatalf("지우는 쿠키가 %d 줄이다 - 넷이어야 한다: %+v", len(cookies), cookies)
 	}
 	assertNoStore(t, rec)
 }
@@ -258,14 +270,14 @@ func TestLoginRetryAfterWrongTokenIsNotConflated(t *testing.T) {
 
 	// ① 틀린 토큰 — 401
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {"wrong"}}))
+	h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {"wrong"}}))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("첫 시도가 %d 다 — 401 이어야 한다", rec.Code)
 	}
 
 	// ② 같은 서버에 맞는 토큰 — 303 이어야 한다. 409 면 멱등 표가 둘을 접은 것이다.
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {"s3cret"}}))
+	h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {"s3cret"}}))
 	if rec.Code == http.StatusConflict {
 		t.Fatal("맞는 토큰이 409 로 거절됐다 — 빈 키가 멱등 표의 한 슬롯을 공유한다")
 	}
@@ -282,13 +294,13 @@ func TestLogoutAfterLoginIsNotConflated(t *testing.T) {
 	h := NewServer(nil, Options{Token: "s3cret"})
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {"s3cret"}}))
+	h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {"s3cret"}}))
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("로그인이 %d 다", rec.Code)
 	}
 
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/logout", nil))
+	h.ServeHTTP(rec, loginPost(t, testMount+"/logout", nil))
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("로그아웃이 %d 다 — 로그인과 같은 슬롯에서 충돌했을 수 있다", rec.Code)
 	}
@@ -306,7 +318,7 @@ func TestLogoutAfterLoginIsNotConflated(t *testing.T) {
 func TestLoginBodyIsCapped(t *testing.T) {
 	h := NewServer(nil, Options{Token: "s3cret", MaxBodyBytes: 1024})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{
+	h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{
 		"token": {"s3cret"},
 		"pad":   {strings.Repeat("x", 4096)},
 	}))
@@ -351,7 +363,8 @@ func TestLoginFormActionReachesLoginRoute(t *testing.T) {
 					w.WriteHeader(http.StatusUnauthorized)
 				}),
 			})
-			req := httptest.NewRequest(c.method, c.doc, nil)
+			// 화면은 탑재(testMount) 아래에서 뜬다 - 탑재 밖의 페이지는 303 으로 이리 온다(JudgeMountRedirect).
+			req := httptest.NewRequest(c.method, testMount+c.doc, nil)
 			req.RemoteAddr = "203.0.113.9:1"
 			req.Header.Set("Accept", "text/html")
 			rec := httptest.NewRecorder()
@@ -363,7 +376,7 @@ func TestLoginFormActionReachesLoginRoute(t *testing.T) {
 				t.Fatal("폼의 action 이 비었다")
 			}
 
-			base, err := url.Parse("http://fd.example" + c.doc)
+			base, err := url.Parse("http://fd.example" + testMount + c.doc)
 			if err != nil {
 				t.Fatalf("문서 URL 파싱 실패: %v", err)
 			}
@@ -372,8 +385,8 @@ func TestLoginFormActionReachesLoginRoute(t *testing.T) {
 				t.Fatalf("action 파싱 실패: %v", err)
 			}
 			target := base.ResolveReference(ref)
-			if target.Path != "/login" {
-				t.Fatalf("폼 action %q 가 %q 로 풀린다 — /login 이어야 한다", action, target.Path)
+			if target.Path != testMount+"/login" {
+				t.Fatalf("폼 action %q 가 %q 로 풀린다 — %s/login 이어야 한다(탑재의 한 마디 경로라야 쿠키가 탑재로 묶인다)", action, target.Path, testMount)
 			}
 
 			// 그리고 그 자리에 실제로 제출한다. 여기서 401 이 나면 무한 폼이다.
@@ -431,18 +444,18 @@ func TestLoginRedirectsLandInsideProxyPrefix(t *testing.T) {
 		{
 			name: "로그인 성공은 next 로 간다",
 			req: func(t *testing.T) *http.Request {
-				return loginPost(t, "/login", url.Values{
+				return loginPost(t, testMount+"/login", url.Values{
 					"token": {"s3cret"}, "next": {"/?project=Kweiza"},
 				})
 			},
-			docPath: "/login", wantPath: prefix + "/", wantQuery: "project=Kweiza",
+			docPath: testMount + "/login", wantPath: prefix + testMount + "/", wantQuery: "project=Kweiza",
 		},
 		{
 			name: "next 가 없으면 뿌리로 간다",
 			req: func(t *testing.T) *http.Request {
-				return loginPost(t, "/login", url.Values{"token": {"s3cret"}})
+				return loginPost(t, testMount+"/login", url.Values{"token": {"s3cret"}})
 			},
-			docPath: "/login", wantPath: prefix + "/",
+			docPath: testMount + "/login", wantPath: prefix + testMount + "/",
 		},
 		{
 			name: "GET /login 은 뿌리로 보낸다",
@@ -456,9 +469,9 @@ func TestLoginRedirectsLandInsideProxyPrefix(t *testing.T) {
 		{
 			name: "로그아웃은 뿌리로 간다",
 			req: func(t *testing.T) *http.Request {
-				return loginPost(t, "/logout", url.Values{})
+				return loginPost(t, testMount+"/logout", url.Values{})
 			},
-			docPath: "/logout", wantPath: prefix + "/",
+			docPath: testMount + "/logout", wantPath: prefix + testMount + "/",
 		},
 	}
 	for _, c := range cases {
@@ -506,7 +519,7 @@ func TestLoginTakesAReservedShapeSharedTokenBeforeTheCodeShape(t *testing.T) {
 		t.Fatalf("전제가 깨졌다 - FD_TOKEN 이 로그인 코드 꼴이 아니다(%s)", k)
 	}
 	rec := httptest.NewRecorder()
-	NewServer(nil, Options{Token: tok}).ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {tok}}))
+	NewServer(nil, Options{Token: tok}).ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {tok}}))
 	if set, _ := grantedCookies(rec); rec.Code != http.StatusSeeOther || set[LoginCookieName] == nil || set[LoginCookieName].Value != tok {
 		t.Fatalf("로그인 코드 꼴의 FD_TOKEN 으로 전환 단계 로그인이 %d 다(쿠키 %v): %s", rec.Code, rec.Result().Cookies(), rec.Body.String())
 	}
@@ -517,7 +530,7 @@ func TestLoginTakesAReservedShapeSharedTokenBeforeTheCodeShape(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	})})
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, loginPost(t, "/login", url.Values{"token": {tok}}))
+	h.ServeHTTP(rec, loginPost(t, testMount+"/login", url.Values{"token": {tok}}))
 	if rec.Code != http.StatusUnauthorized || len(rec.Result().Cookies()) != 0 || !strings.Contains(view.Error, "FD_TOKEN 은 화면 로그인에 못 쓴다") {
 		t.Fatalf("계정 단계에서 FD_TOKEN 이 %d · 사유 %q 다 - 코드 교환이 아니라 FD_TOKEN 거절이어야 한다", rec.Code, view.Error)
 	}

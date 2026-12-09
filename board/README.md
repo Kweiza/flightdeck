@@ -158,9 +158,12 @@ can be forged and is not used for the decision (one place, `access_denied` in `b
 
 | Port | Who | Requires |
 | --- | --- | --- |
-| `BOARD_PORT` (7430) | what `tailscale serve` points at, the owner's browser | **every request** carries the `Tailscale-User-Login` header serve adds, and it is in `owner_logins` (no header · tagged device · forged Host = 403). Only `/` after that check sets the cookie (`fdboard`, HttpOnly · SameSite=Strict, the install secret); `/api/*` · `/file` also require the cookie |
-| `BOARD_LOCAL_PORT` (7431) | agents and checks on this Mac; serve does not point here | reads without identity; writes (POST) need the `X-Board-Secret: <install secret>` header. No cookie is handed out |
+| `BOARD_PORT` (7430) | what `tailscale serve` points at, the owner's browser | **every request** carries the `Tailscale-User-Login` header serve adds, and it is in `owner_logins` (no header · tagged device · forged Host = 403). `/api/*` · `/file` must come from this board's page (the browser's `Sec-Fetch-Site: same-origin`; `none` from the address bar only for reads - `same-site` from another port of the same host, other sites and a missing header = 403). No cookie is used |
+| `BOARD_LOCAL_PORT` (7431) | agents and checks on this Mac; serve does not point here | reads without identity; writes (POST) need the `X-Board-Secret: <install secret>` header |
 
+- **Why no cookie**: cookies do not separate ports (a preview server on another port of the same host receives them). Older versions
+  handed out the install secret as a cookie (`fdboard`, `Path=/`) - `/` now deletes that cookie (`Max-Age=0`). Old browsers that do not
+  send `Sec-Fetch-Site` (roughly before Safari 16.4 · Firefox 90 · Chrome 76) load the board screen but get 403 for data and files.
 - Both ports bind to loopback only. The board refuses to start when `BOARD_ADDR` is not loopback (`check_bind`), and `install.sh`
   asserts with `lsof` that both listen on 127.0.0.1 only. Only then can `Tailscale-User-Login` not be forged from outside.
 - Access file `BOARD_AUTH` (default `~/.config/flightdeck-board/auth.json`, 0600): `{"secret": …, "owner_logins": […]}`. `install.sh`
@@ -313,7 +316,7 @@ There are three 403s. All of them come before any write.
 | --- | --- | --- |
 | `human_act_forbidden` | fd `/act` | an account principal (device token · web session) that is not the card's current assignee, the server owner account or an admin sent choose · done · move (the `fd assign` rule). Anyone may comment |
 | `human_act_forbidden` | fd `/judgments` | the same principal left a human-action note on the old path (`[fdboard] 소유자 선택: …` · `[fdboard] 소유자: 했어`) linked to an item. The shared token and no-auth (transition phase) cannot be told apart and keep the old behaviour |
-| `cross_origin` · `access` | board | a write that did not come from this board's page / the board's access gate (identity · cookie · secret) was not passed |
+| `cross_origin` · `access` | board | a write that did not come from this board's page / the board's access gate (identity · this board's page (`Sec-Fetch-Site`) · secret) was not passed |
 
 A claimed `status:human` card can still be chosen on (the claim only shows it as Running; it does not end the human turn - send the column
 the screen saw).

@@ -196,7 +196,7 @@ func TestPlaintextPrivateLoginRoundTrip(t *testing.T) {
 	g := e.bootstrapOn("admin")
 
 	login := func(extra func(*http.Request)) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(url.Values{"token": {g.LoginCode}, "next": {"/"}}.Encode()))
+		req := httptest.NewRequest(http.MethodPost, testMount+"/login", strings.NewReader(url.Values{"token": {g.LoginCode}, "next": {"/"}}.Encode()))
 		req.RemoteAddr = "192.168.1.20:4000"
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Accept", "text/html")
@@ -222,8 +222,8 @@ func TestPlaintextPrivateLoginRoundTrip(t *testing.T) {
 	var cookie string
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == SessionCookieName && c.Value != "" {
-			if c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
-				t.Fatalf("평문 사설망 세션 쿠키 속성 %+v - Secure 없이 HttpOnly · SameSite=Strict · Path=/ 여야 한다", c)
+			if c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "" {
+				t.Fatalf("평문 사설망 세션 쿠키 속성 %+v - Secure 없이 HttpOnly · SameSite=Strict · Path 없음(탑재 경로로 묶인다)이어야 한다", c)
 			}
 			cookie = c.Value
 		}

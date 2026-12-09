@@ -1114,12 +1114,21 @@ class Access(unittest.TestCase):
     def test_public_port_always_needs_owner(self):
         self.assertIn("신원", self.deny("/", Host=TS))
         self.assertIn("신원", self.deny("/", Host="127.0.0.1:7430"))  # Host 를 루프백으로 위조해도
-        self.assertIn("신원", self.deny("/api/board", Host="127.0.0.1:7430", Cookie="fdboard=" + SECRET))
+        self.assertIn("신원", self.deny("/api/board", Host="127.0.0.1:7430", Sec_Fetch_Site="same-origin"))
         self.assertIn("소유자", self.deny("/", Host=TS, Tailscale_User_Login="other@example.com"))
         self.assertEqual(self.deny("/", Host=TS, Tailscale_User_Login="Owner@Example.com"), "")
-        self.assertIn("쿠키", self.deny("/api/board", Host=TS, Tailscale_User_Login=OWNER))
-        self.assertIn("쿠키", self.deny("/file", Host=TS, Tailscale_User_Login=OWNER, Cookie="fdboard=wrong"))
-        self.assertEqual(self.deny("/api/board", Host=TS, Tailscale_User_Login=OWNER, Cookie="a=b; fdboard=" + SECRET), "")
+        # / 밖은 이 보드의 페이지에서 온 요청만(Sec-Fetch-Site). 쿠키는 더 쓰지 않는다 - 옛 쿠키를 들고 와도 머리가 없으면 거절.
+        self.assertIn("Sec-Fetch-Site", self.deny("/api/board", Host=TS, Tailscale_User_Login=OWNER))
+        self.assertIn("Sec-Fetch-Site", self.deny("/api/board", Host=TS, Tailscale_User_Login=OWNER, Cookie="fdboard=" + SECRET))
+        for site in ("same-site", "cross-site", "Same-Site"):  # 같은 호스트 다른 포트(미리보기)는 same-site 다
+            self.assertIn("페이지에서 온 요청이 아님", self.deny("/file", Host=TS, Tailscale_User_Login=OWNER, Sec_Fetch_Site=site))
+            self.assertIn("페이지에서 온 요청이 아님", self.deny("/api/note", "POST", Host=TS, Tailscale_User_Login=OWNER, Sec_Fetch_Site=site))
+        self.assertEqual(self.deny("/api/board", Host=TS, Tailscale_User_Login=OWNER, Sec_Fetch_Site="same-origin"), "")
+        self.assertEqual(self.deny("/api/note", "POST", Host=TS, Tailscale_User_Login=OWNER, Sec_Fetch_Site="same-origin"), "")
+        # 주소 줄에 친 것(none)은 읽기만.
+        self.assertEqual(self.deny("/file", Host=TS, Tailscale_User_Login=OWNER, Sec_Fetch_Site="none"), "")
+        self.assertEqual(self.deny("/file", "HEAD", Host=TS, Tailscale_User_Login=OWNER, Sec_Fetch_Site="none"), "")
+        self.assertIn("페이지에서 온 요청이 아님", self.deny("/api/note", "POST", Host=TS, Tailscale_User_Login=OWNER, Sec_Fetch_Site="none"))
 
     def test_local_port_reads_free_writes_need_secret(self):
         self.assertEqual(self.deny("/api/inbox", local=True), "")
@@ -1193,7 +1202,7 @@ class Http(unittest.TestCase):
                 os.replace(key, shot)  # 판정 뒤 같은 경로를 키 파일로
                 return got
 
-            owner = {"Tailscale_User_Login": OWNER, "Cookie": "fdboard=" + SECRET}
+            owner = {"Tailscale_User_Login": OWNER, "Sec_Fetch_Site": "same-origin"}
             try:
                 for q, extra, want in (("", {}, b"line1\nline2\n"), ("", {"Range": "bytes=0-4"}, b"line1"), ("&tail=1", {}, b"line2\n")):
                     with open(shot, "wb") as f:
@@ -1212,21 +1221,27 @@ class Http(unittest.TestCase):
         self.assertEqual(r.status, 403)
         self.assertIsNone(r.getheader("Set-Cookie"))
 
-    def test_public_owner_gets_strict_cookie(self):
-        r = self.call(self.pub, "/", Tailscale_User_Login=OWNER)
+    def test_public_owner_gets_no_secret_cookie_and_the_old_one_is_dropped(self):
+        """/ 는 쿠키를 굽지 않는다 - 쿠키는 포트를 가리지 않아 같은 호스트의 다른 포트 서버가 받는다. 옛 판이 구운 fdboard(Path=/)는
+        보이는 대로 지운다(Max-Age=0, 같은 Path)."""
+        r = self.call(self.pub, "/", Tailscale_User_Login=OWNER, Cookie="fdboard=" + SECRET)
         self.assertEqual(r.status, 200)
-        self.assertEqual(r.getheader("Set-Cookie"), "fdboard=%s; HttpOnly; SameSite=Strict; Path=/" % SECRET)
+        self.assertEqual(r.getheaders().count(("Set-Cookie", B.LEGACY_COOKIE_DROP)), 1)
+        self.assertEqual(B.LEGACY_COOKIE_DROP, "fdboard=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict")
+        self.assertNotIn(SECRET, " ".join(v for _, v in r.getheaders()))
 
-    def test_public_file_and_api_need_cookie(self):
+    def test_public_file_and_api_need_the_boards_own_page(self):
         me = {"Tailscale_User_Login": OWNER}
         self.assertEqual(self.call(self.pub, "/file?path=/x.png", **me).status, 403)
         self.assertEqual(self.call(self.pub, "/api/config", **me).status, 403)
-        self.assertEqual(self.call(self.pub, "/api/config", Cookie="fdboard=" + SECRET, **me).status, 200)
+        self.assertEqual(self.call(self.pub, "/api/config", Cookie="fdboard=" + SECRET, **me).status, 403)  # 옛 쿠키는 더 안 통한다
+        self.assertEqual(self.call(self.pub, "/api/config", Sec_Fetch_Site="same-site", **me).status, 403)
+        self.assertEqual(self.call(self.pub, "/api/config", Sec_Fetch_Site="same-origin", **me).status, 200)
         self.assertEqual(self.call(self.pub, "/", Host="evil.example:7430", **me).status, 421)
 
     def test_second_login_is_refused_even_with_a_valid_cookie(self):
-        """운영 절차 「둘째 사람 확인」 의 시험판. 같은 허용 파일(owner_logins)로 소유자 + 쿠키는 통하고, 둘째 로그인은 **유효한 쿠키를
-        들고도** 모든 경로에서 403 이다 - 쿠키가 없어서 난 403(소유자 + 쿠키 없음)과 까닭으로 가른다."""
+        """운영 절차 「둘째 사람 확인」 의 시험판. 같은 허용 파일(owner_logins)로 소유자 + 이 보드 페이지(Sec-Fetch-Site)는 통하고,
+        둘째 로그인은 **이 보드 페이지에서 와도** 모든 경로에서 403 이다 - 페이지 밖이라 난 403(소유자 + 머리 없음)과 까닭으로 가른다."""
         with tempfile.TemporaryDirectory() as root:
             shot = os.path.join(root, "shot.png")
             with open(shot, "wb") as f:
@@ -1235,20 +1250,20 @@ class Http(unittest.TestCase):
             B.FILE_ROOTS, B.ROOT_PREFIXES = B.roots_of(root)
             try:
                 file_path = "/file?path=" + urllib.parse.quote(shot)
-                owner = {"Tailscale_User_Login": OWNER, "Cookie": "fdboard=" + SECRET}
+                owner = {"Tailscale_User_Login": OWNER, "Sec_Fetch_Site": "same-origin"}
                 self.assertEqual(self.call(self.pub, "/", **owner).status, 200)
                 r = self.call(self.pub, file_path, **owner)
                 self.assertEqual((r.status, r.data), (200, b"png"))
                 no_cookie = self.call(self.pub, file_path, Tailscale_User_Login=OWNER)
                 self.assertEqual(no_cookie.status, 403)
-                self.assertIn("쿠키", self.refusal(no_cookie))  # 쿠키가 없어서 난 403 의 까닭
-                second = {"Tailscale_User_Login": SECOND, "Cookie": "fdboard=" + SECRET}
+                self.assertIn("Sec-Fetch-Site", self.refusal(no_cookie))  # 페이지 밖이라 난 403 의 까닭
+                second = {"Tailscale_User_Login": SECOND, "Sec_Fetch_Site": "same-origin"}
                 for path in ("/", "/healthz", file_path, "/api/config"):
-                    for h in (second, {"Tailscale_User_Login": SECOND}):  # 유효한 쿠키를 들고도 · 쿠키 없이도
+                    for h in (second, {"Tailscale_User_Login": SECOND}):  # 이 보드 페이지에서 와도 · 머리 없이도
                         r = self.call(self.pub, path, **h)
                         self.assertEqual(r.status, 403, (path, h))
                         self.assertIn("소유자", self.refusal(r), (path, h))
-                        self.assertNotIn("쿠키", self.refusal(r), (path, h))
+                        self.assertNotIn("Sec-Fetch-Site", self.refusal(r), (path, h))
                         self.assertIsNone(r.getheader("Set-Cookie"))
                         self.assertNotIn(b"png", r.data)
             finally:
@@ -1304,7 +1319,7 @@ class Http(unittest.TestCase):
             fd.server_close()
 
     def test_public_embed_same_origin(self):
-        me = {"Tailscale_User_Login": OWNER, "Cookie": "fdboard=" + SECRET}
+        me = {"Tailscale_User_Login": OWNER}
         self.assertEqual(self.call(self.pub, "/api/embed?url=https://x/", **me).status, 403)
         self.assertEqual(self.call(self.pub, "/api/embed?url=https://x/", Sec_Fetch_Site="cross-site", **me).status, 403)
         self.assertEqual(self.call(self.pub, "/api/embed?url=https://x/", Sec_Fetch_Site="same-origin", **me).status, 200)

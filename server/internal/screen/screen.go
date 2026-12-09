@@ -103,6 +103,8 @@ type PendingDevice struct {
 type Signup struct {
 	Error  string
 	Action string
+	// Token 은 그 초대 링크의 토큰이다. 폼이 숨은 칸으로 싣는다(탑재 안의 한 마디 경로 POST /invite 로 제출된다).
+	Token string
 	// Role · ExpiresAt 은 그 초대의 사실이다.
 	Role      string
 	ExpiresAt time.Time
@@ -117,6 +119,7 @@ type Signup struct {
 type Reset struct {
 	Error       string
 	Action      string
+	Token       string // 그 재설정 링크의 토큰 - 숨은 칸(POST /reset)
 	Login       string
 	ExpiresAt   time.Time
 	LiveDevices int
