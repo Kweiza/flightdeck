@@ -658,11 +658,11 @@ func (s *Store) backupPG(ctx context.Context, t Target, sess *migrateSession, fr
 	return dst, nil
 }
 
-// sealDump 는 덤프에 최종 이름을 붙여도 되는가를 잰다: 실행기 세션이 두 잠금을 아직 쥐고 있다(held). 덤프 스냅숏 트랜잭션을
+// sealDump 는 덤프에 최종 이름을 붙여도 되는가를 잰다: 실행기 세션이 세 잠금을 아직 배타로 쥐고 있다(held). 덤프 스냅숏 트랜잭션을
 // 연 채로 부른다(backupPG) - 같은 연결이라 이 질의도 그 트랜잭션 안에서 돈다.
 //
 // ★ 판은 다시 읽지 않는다. 이 질의가 지나면 연결은 스냅숏을 내보낸 그 백엔드이고, 세션 잠금은 연결과 함께만 사라지므로 판을
-// 읽기 전(openMigrateSession)부터 지금까지 놓인 적이 없다 - 그동안 남의 판올림(자기 잠금)도 업무 쓰기(전역 잠금)도 커밋하지
+// 읽기 전(openMigrateSession)부터 지금까지 놓인 적이 없다 - 그동안 남의 판올림(자기 잠금)도 업무 쓰기(전역 잠금)도 관측 적재(스키마 잠금)도 커밋하지
 // 못했으니 판은 스냅숏에서 잰 그대로다(backupPG 가 from 과 맞춘다). 이 트랜잭션(REPEATABLE READ) 안에서 판을 읽어도 스냅숏의
 // 판이 나올 뿐이다. 증분은 저마다 잠금 안에서 판을 다시 잰다(stepReady).
 func sealDump(ctx context.Context, sess *migrateSession) error {

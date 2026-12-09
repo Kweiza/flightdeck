@@ -319,7 +319,7 @@ func TestConnFaultPassesOnlyServerErrors(t *testing.T) {
 	}
 }
 
-// TestLockSpaceFollowsTheLock 은 대기 계측의 잠금 공간 라벨이 실제로 잡는 잠금(lockStmt)을 따르는지 잰다.
+// TestLockSpaceFollowsTheLock 은 대기 계측의 잠금 공간 라벨이 실제로 잡는 잠금(lockStmts)을 따르는지 잰다.
 func TestLockSpaceFollowsTheLock(t *testing.T) {
 	for _, c := range []struct {
 		kind txKind

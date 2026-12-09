@@ -529,10 +529,10 @@ type sessHandle interface {
 // migrateSession 은 이전 실행기 한 번이 쥐는 실행 자리다. 판 재기 · 로케일 · 덤프 식별 · 판 재확인 · 증분 트랜잭션이 다
 // 이것을 지난다(dbtx 를 만족하고, 증분 트랜잭션은 txSpec.on 으로 이 위에서 연다).
 //
-//   - Postgres: 풀에서 떼어 낸 연결 하나(pin)가 두 세션 잠금을 쥔다. 자기 잠금(migrateLockKey)은 실행기끼리를, 전역 업무
-//     잠금(globalLockKey)은 실행기와 업무 쓰기를 가른다. 판을 읽기 **전에** 둘 다 잡고, 덤프 · 판 재확인 · 모든 증분 · 판
-//     행 갱신이 끝날 때까지 놓지 않는다. 그래서 판을 읽은 뒤 다른 실행기가 판을 올리지 못하고, 덤프를 시작한 뒤 첫 증분
-//     전에 업무 쓰기가 커밋하지 못한다(그 쓰기는 기다리다 판올림 뒤에 커밋하거나 lock_timeout 으로 실패한다 - 덤프 뒤에
+//   - Postgres: 풀에서 떼어 낸 연결 하나(pin)가 세 세션 잠금을 쥔다. 자기 잠금(migrateLockKey)은 실행기끼리를, 전역 업무
+//     잠금(globalLockKey)은 실행기와 업무 쓰기를, 스키마 잠금(schemaLockKey, 배타)은 실행기와 관측 적재를 가른다. 판을 읽기
+//     **전에** 셋 다 잡고, 덤프 · 판 재확인 · 모든 증분 · 판 행 갱신이 끝날 때까지 놓지 않는다. 그래서 판을 읽은 뒤 다른
+//     실행기가 판을 올리지 못하고, 덤프를 시작한 뒤 첫 증분 전에 업무 쓰기도 관측 적재도 커밋하지 못한다(그 쓰기는 기다리다 판올림 뒤에 커밋하거나 lock_timeout 으로 실패한다 - 덤프 뒤에
 //     끼어 복원하면 사라지는 쓰기가 없다).
 //
 // ★ 증분 트랜잭션은 이 연결 위에서 연다. 업무 쓰기와 같은 문장(pg_advisory_xact_lock(globalLockKey))을 첫 문장으로 잡지만
@@ -588,24 +588,35 @@ func (s *Store) openMigrateSession(ctx context.Context) (*migrateSession, error)
 		m.release()
 		return nil, fmt.Errorf("업무 쓰기 잠금을 잡지 못했다(진행 중인 업무 쓰기가 끝나기를 기다린다): %w", asFault(err))
 	}
+	// 스키마 키는 전역 키 **뒤에** 배타로 잡는다(관측 적재는 전역 키를 안 잡으므로 두 키 사이에 고리가 없다). 기다리는 것은 진행 중인
+	// 관측 적재 트랜잭션(공유)이고 상한은 같은 lock_timeout 이다. 쥔 동안 새 관측 적재는 첫 문장에서 선다 - 덤프 스냅숏 뒤 · 증분
+	// 사이에 관측 표가 바뀌지 않고, 기다리던 관측 적재는 놓인 뒤 판을 다시 재어 판이 바뀌었으면 아무것도 안 쓴다(Store.ObsTx).
+	if _, err := m.ExecContext(ctx, `SELECT pg_advisory_lock(?)`, schemaLockKey); err != nil {
+		m.release()
+		return nil, fmt.Errorf("스키마 잠금을 잡지 못했다(진행 중인 관측 적재가 끝나기를 기다린다): %w", asFault(err))
+	}
 	return m, nil
 }
 
-// held 는 이 세션이 두 잠금을 아직 쥐고 있는가를 잰다. 연결이 끊겼으면 질의가 실패하고, 살아 있어도 잠금이 없으면
-// 거절한다.
+// migrateLockKeys 는 이전 실행기 세션이 쥐는 세 키다(잡는 순서대로 - openMigrateSession). held 가 다시 재는 목록이다.
+var migrateLockKeys = [...]int64{migrateLockKey, globalLockKey, schemaLockKey}
+
+// held 는 이 세션이 세 잠금을 아직 **배타로** 쥐고 있는가를 잰다. 연결이 끊겼으면 질의가 실패하고, 살아 있어도 잠금이 없거나
+// 공유로만 쥐었으면 거절한다 - 공유로 쥔 스키마 키는 관측 적재를 막지 못한다.
 func (m *migrateSession) held(ctx context.Context) error {
-	n, err := m.advisoryHeld(ctx, migrateLockKey, globalLockKey)
+	n, err := m.advisoryHeld(ctx, migrateLockKeys[:]...)
 	if err != nil {
 		return fmt.Errorf("이전 실행기 잠금을 다시 재지 못했다(연결이 끊겼으면 잠금도 사라졌다): %w", err)
 	}
-	if n != 2 {
-		return fmt.Errorf("이전 실행기가 잠금을 잃었다(쥔 잠금 %d개, 기대 2)", n)
+	if n != len(migrateLockKeys) {
+		return fmt.Errorf("이전 실행기가 잠금을 잃었다(배타로 쥔 잠금 %d개, 기대 %d)", n, len(migrateLockKeys))
 	}
 	return nil
 }
 
-// advisoryHeld 는 이 세션의 연결이 지금 쥔 세션 advisory 잠금 가운데 keys 에 든 것의 수다 - 쥔 잠금을 다시 재는 한 자리다
-// (이전 실행기 held · 서버 잠금의 다시 재기). 연결이 끊겼으면 질의가 실패한다.
+// advisoryHeld 는 이 세션의 연결이 지금 **배타로** 쥔 세션 advisory 잠금 가운데 keys 에 든 것의 수다 - 쥔 잠금을 다시 재는 한
+// 자리다(이전 실행기 held · 서버 잠금의 다시 재기). 공유 모드(ShareLock)는 세지 않는다 - 같은 키를 공유로 쥔 남과 함께 서므로
+// 「쥐었다」가 막는다는 뜻이 아니다. 연결이 끊겼으면 질의가 실패한다.
 func (m *migrateSession) advisoryHeld(ctx context.Context, keys ...int64) (int, error) {
 	args := make([]any, len(keys))
 	for i, k := range keys {
@@ -614,7 +625,7 @@ func (m *migrateSession) advisoryHeld(ctx context.Context, keys ...int64) (int, 
 	in := strings.TrimSuffix(strings.Repeat("?, ", len(keys)), ", ")
 	var n int
 	err := m.QueryRowContext(ctx, `SELECT count(DISTINCT (classid, objid)) FROM pg_catalog.pg_locks
-		WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted AND objsubid = 1
+		WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted AND objsubid = 1 AND mode = 'ExclusiveLock'
 		  AND ((classid::bigint << 32) | objid::bigint) IN (`+in+`)`, args...).Scan(&n)
 	return n, err
 }
@@ -1121,10 +1132,14 @@ type txSpec struct {
 	on *migrateSession
 }
 
-// 잠금 키. 전역 키는 bigint 한 개 공간, 관측 키는 int4 두 개 공간이다 - PG 는 두 공간을 겹치지 않게 둔다.
+// 잠금 키. 전역 · 스키마 키는 bigint 한 개 공간, 관측 키는 int4 두 개 공간이다 - PG 는 두 공간을 겹치지 않게 둔다.
 const (
 	// globalLockKey 는 업무 쓰기 전부가 트랜잭션 첫 문장으로 잡는 advisory 잠금 키다("fd:txlck").
 	globalLockKey int64 = 0x6664_3a74_786c_636b
+	// schemaLockKey 는 스키마 판을 가르는 키다("fd:schem"). 관측 적재가 트랜잭션 첫 문장으로 **공유**로, 이전 실행기가 세션으로
+	// **배타**로 잡는다. 업무 쓰기는 안 잡는다 - 그것은 실행기와 전역 키로 이미 한 줄이다. 관측 적재는 전역 키를 안 잡으므로 이 키가
+	// 없으면 덤프 스냅숏과 증분 사이에 관측 쓰기가 끼어 되돌리기에서 사라지고, 내림 뒤에도 옛 판 표를 쓴다.
+	schemaLockKey int64 = 0x6664_3a73_6368_656d
 	// obsLockSpace 는 관측 적재 잠금의 첫 키다("fdob"). 둘째 키가 (기기, 저장소) 의 해시다.
 	obsLockSpace int32 = 0x6664_6f62
 )
@@ -1155,18 +1170,29 @@ func (e engine) txOptions(k txKind) *sql.TxOptions {
 // IMMEDIATE 로 둔다 - 평소에는 문장마다 검사하고, 이 문장 뒤로만 커밋까지 미룬다.
 const deferForeignKeys = "SET CONSTRAINTS ALL DEFERRED"
 
-// lockStmt 는 트랜잭션이 첫 문장으로 잡는 잠금이다. 빈 문자열이면 따로 잡지 않는다.
+// lockStep 은 트랜잭션 머리에서 잡는 잠금 문장 하나다.
+type lockStep struct {
+	q    string
+	args []any
+}
+
+// lockStmts 는 트랜잭션이 첫 문장들로 잡는 잠금이다. 적힌 순서대로 잡는다 - 그 순서가 교착을 막는 약속이다. 비면 따로 잡지 않는다.
 // 트랜잭션 잠금(xact)이라 커밋 · 롤백 · 연결 끊김 어느 쪽으로 끝나도 풀린다.
-func (e engine) lockStmt(sp txSpec) (string, []any) {
+//
+// ★ 관측 적재는 스키마 키(공유) → (기기, 저장소) 키 순이다. 실행기는 자기 키 → 전역 키 → 스키마 키(배타) 순이고(openMigrateSession),
+// 업무 쓰기는 전역 키 하나다. 관측 적재는 전역 키를, 업무 쓰기는 스키마 · 관측 키를 안 잡으므로 셋 사이에 고리가 없다.
+func (e engine) lockStmts(sp txSpec) []lockStep {
 	switch sp.kind {
 	case txWrite:
-		return `SELECT pg_advisory_xact_lock(?)`, []any{globalLockKey}
+		return []lockStep{{`SELECT pg_advisory_xact_lock(?)`, []any{globalLockKey}}}
 	case txObs:
-		// 해시가 겹치면 서로 다른 (기기, 저장소) 가 한 줄로 설 뿐이다 - 틀리지 않고 느려질 뿐이다.
-		return `SELECT pg_advisory_xact_lock(?, hashtext(?::text || '|' || ?::text))`,
-			[]any{obsLockSpace, sp.device, sp.repo}
+		return []lockStep{
+			{`SELECT pg_advisory_xact_lock_shared(?)`, []any{schemaLockKey}},
+			// 해시가 겹치면 서로 다른 (기기, 저장소) 가 한 줄로 설 뿐이다 - 틀리지 않고 느려질 뿐이다.
+			{`SELECT pg_advisory_xact_lock(?, hashtext(?::text || '|' || ?::text))`, []any{obsLockSpace, sp.device, sp.repo}},
+		}
 	}
-	return "", nil
+	return nil
 }
 
 // begin 은 store 의 트랜잭션이 열리는 단 한 자리다. 종류가 격리 수준과 잠금을 정한다.
@@ -1188,10 +1214,11 @@ func (s *Store) begin(ctx context.Context, sp txSpec) (*txConn, error) {
 	var tx *txConn
 	if err == nil {
 		tx = &txConn{raw: raw, eng: eng}
-		if q, args := eng.lockStmt(sp); q != "" {
-			start = time.Now()
-			if _, err = tx.ExecContext(ctx, q, args...); err != nil {
+		start = time.Now()
+		for _, l := range eng.lockStmts(sp) {
+			if _, err = tx.ExecContext(ctx, l.q, l.args...); err != nil {
 				_ = tx.Rollback()
+				break
 			}
 		}
 	}
@@ -1219,7 +1246,7 @@ const (
 // LockSpaces 는 잠금 공간 전부다. 표면이 둘 다 늘 내도록(0 과 「안 잰다」를 안 섞게) 목록으로 둔다.
 func LockSpaces() []LockSpace { return []LockSpace{LockGlobal, LockObs} }
 
-// lockSpace 는 쓰기 종류가 실제로 잡는 잠금 공간이다(lockStmt 와 짝). 순수 함수다.
+// lockSpace 는 쓰기 종류가 실제로 잡는 잠금 공간이다(lockStmts 와 짝). 순수 함수다.
 func lockSpace(k txKind) LockSpace {
 	if k == txObs {
 		return LockObs

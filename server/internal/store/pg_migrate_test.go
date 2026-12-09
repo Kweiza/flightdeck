@@ -98,6 +98,15 @@ func advisoryHolders(t *testing.T, s *Store, key int64) int64 {
 		  AND l.classid::bigint = (?::bigint >> 32) AND l.objid::bigint = (?::bigint & 4294967295)`, key, key)
 }
 
+// runnerLockHolders 는 이전 실행기의 세 키(migrateLockKeys) 각각을 쥔 연결 수의 합이다 - 실행기가 잠금을 다 놓았는가를 잰다.
+func runnerLockHolders(t *testing.T, s *Store) int64 {
+	var n int64
+	for _, k := range migrateLockKeys {
+		n += advisoryHolders(t, s, k)
+	}
+	return n
+}
+
 // oddLedger 는 이름에 공백 · 홑따옴표 · 줄바꿈 · 겹따옴표가 든 빈 시험 DB 의 URL 과 그 이름이다. 시험이 끝나면 그 이름과
 // 되돌리기가 남기는 <이름>_broken 을 지운다.
 func oddLedger(t *testing.T) (dsn, name string) {
@@ -294,7 +303,7 @@ func TestPGMigrateSelfLockTurnsAwaySecondRunner(t *testing.T) {
 	if err := m.migrateTo(ctx, run); err != nil {
 		t.Fatalf("잠금을 놓은 뒤: %v", err)
 	}
-	for _, k := range []int64{migrateLockKey, globalLockKey} {
+	for _, k := range migrateLockKeys {
 		if n := advisoryHolders(t, s, k); n != 0 {
 			t.Fatalf("실행이 끝났는데 잠금 %x 를 쥔 연결이 %d개", k, n)
 		}
@@ -355,7 +364,7 @@ func TestPGStepPanicClosesTheTransaction(t *testing.T) {
 	if pgTableExists(t, s, "t_panic") || pgVersion(t, s) != SchemaVersion {
 		t.Fatal("패닉한 증분이 되감기지 않았다")
 	}
-	for _, k := range []int64{migrateLockKey, globalLockKey} {
+	for _, k := range migrateLockKeys {
 		if n := advisoryHolders(t, s, k); n != 0 {
 			t.Errorf("패닉 뒤에 잠금 %x 를 쥔 연결 %d개", k, n)
 		}
@@ -552,7 +561,7 @@ func TestPGWriteWaitsForTheDump(t *testing.T) {
 	aDone := make(chan error, 1)
 	go func() { aDone <- m.migrateTo(ctx, run) }()
 	waitUntil(t, "덤프가 뜬다", func() bool { return started() == 1 })
-	for _, k := range []int64{migrateLockKey, globalLockKey} {
+	for _, k := range migrateLockKeys {
 		if n := advisoryHolders(t, s, k); n != 1 {
 			t.Errorf("덤프 도중 잠금 %x 를 쥔 연결 %d개(기대 1 - 실행기 세션)", k, n)
 		}
@@ -618,7 +627,7 @@ func TestPGLostRunnerFailsClosed(t *testing.T) {
 		t.Fatalf("실행기 세션(pid %d)을 끊지 못했다", pid)
 	}
 	waitUntil(t, "A 의 잠금이 세션과 함께 사라진다", func() bool {
-		return advisoryHolders(t, s, migrateLockKey) == 0 && advisoryHolders(t, s, globalLockKey) == 0
+		return runnerLockHolders(t, s) == 0
 	})
 
 	bDone := runner()
@@ -1224,7 +1233,7 @@ func TestPGServerAloneFreesTheRunnersLocks(t *testing.T) {
 	}
 	defer func() { _ = snap.end() }()
 	waitUntil(t, "기한이 지나 서버가 실행기 연결을 끊고 두 잠금을 푼다", func() bool {
-		return advisoryHolders(t, s, migrateLockKey) == 0 && advisoryHolders(t, s, globalLockKey) == 0
+		return runnerLockHolders(t, s) == 0
 	})
 	if took := time.Since(start); took < limit {
 		t.Fatalf("잠금이 기한(%s) 전인 %s 에 풀렸다 - 기한 말고 다른 것이 풀었다", limit, took)
@@ -1289,7 +1298,7 @@ func TestPGServerFreesTheLocksOfAStuckRunner(t *testing.T) {
 	})
 
 	waitUntil(t, "기한이 지나 실행기 연결이 끊기고 두 잠금이 풀린다", func() bool {
-		return advisoryHolders(t, s, migrateLockKey) == 0 && advisoryHolders(t, s, globalLockKey) == 0
+		return runnerLockHolders(t, s) == 0
 	})
 	if took := time.Since(start); took < limit {
 		t.Fatalf("잠금이 기한(%s) 전인 %s 에 풀렸다 - 기한 말고 다른 것이 풀었다", limit, took)
@@ -1365,7 +1374,7 @@ func TestPGDeadlineCoversAStalledPublish(t *testing.T) {
 		t.Fatal("실행기가 10초 안에 게시 자리에 오지 않는다")
 	}
 	waitUntil(t, "게시가 선 채로 기한이 지나 실행기 연결이 끊기고 두 잠금이 풀린다", func() bool {
-		return advisoryHolders(t, s, migrateLockKey) == 0 && advisoryHolders(t, s, globalLockKey) == 0
+		return runnerLockHolders(t, s) == 0
 	})
 	if took := time.Since(start); took < limit {
 		t.Fatalf("잠금이 기한(%s) 전인 %s 에 풀렸다 - 기한 말고 다른 것이 풀었다", limit, took)

@@ -677,6 +677,9 @@ func TestPGObsTxLocksPerDeviceRepo(t *testing.T) {
 	const wait = 300 * time.Millisecond
 	s := newPGStore(t, wait)
 	ctx := context.Background()
+	for _, p := range []string{"r1", "r2"} {
+		pgExec(t, s, `INSERT INTO project(id, path, created_at) VALUES (?, ?, 't')`, p, "/"+p)
+	}
 	obs := func(device, repo string) func(context.Context, func(*ObsTx) error) error {
 		return func(ctx context.Context, fn func(*ObsTx) error) error { return s.ObsTx(ctx, device, repo, fn) }
 	}

@@ -621,6 +621,13 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 		if err != nil {
 			return err
 		}
+		// ★ 프로젝트 행을 셈보다 먼저 배타로 잡는다. 관측 적재(Store.ObsTx)는 전역 키를 안 잡고 이 행을 FOR KEY SHARE 로 잡은 뒤 그
+		//   자식을 쓴다 - 먼저 선 관측 적재가 커밋하기를 여기서 기다려야 아래 셈 · 지우기가 그 자식을 본다(READ COMMITTED 라 다음
+		//   문장부터 새 스냅숏). 뒤에 온 관측 적재는 이 행에서 기다렸다가 행이 없어 쓰기 0 으로 끝난다. 행이 없으면 아래 DELETE 가
+		//   없음을 낸다(지우려 한 사실은 예약 이벤트로 남는다).
+		if _, err := lockProjectRow(t.ctx, t.tx, id, projectRowRemove); err != nil {
+			return err
+		}
 		// 지운다는 사실을 **먼저** 예약한다. 예약 이벤트는 롤백 뒤에도 흘러서
 		// 아래가 통째로 죽어도(재-판정 거절 포함) "무엇을 지우려 했나"가 원장에 남는다.
 		t.LogEvent("project.remove", id, "", map[string]any{"project": clip(id, 64)})
@@ -844,4 +851,29 @@ func (s *Store) GetMachine(ctx context.Context, id string) (model.Machine, error
 		return m, err
 	}
 	return m, nil
+}
+
+// projectRowLock 은 프로젝트 행 잠금의 세기다. 지우기와 관측 적재가 그 행 하나에서 한 줄로 선다 - 두 쪽은 잡는 advisory 키가 다르다
+// (전역 키 · 스키마 공유 키).
+type projectRowLock string
+
+const (
+	// projectRowRemove 는 지우기가 잡는다. FOR KEY SHARE 와 부딪힌다.
+	projectRowRemove projectRowLock = "FOR UPDATE"
+	// projectRowRefer 는 그 프로젝트를 참조하는 행을 쓰는 관측 적재가 잡는다. 서로는 안 막고(FOR KEY SHARE 끼리), 이름 바꾸기 같은
+	// 키 아닌 칸 갱신(FOR NO KEY UPDATE)도 안 막는다.
+	projectRowRefer projectRowLock = "FOR KEY SHARE"
+)
+
+// lockProjectRow 는 프로젝트 행 id 를 mode 로 잠그고 그 행이 있었는가를 낸다. 잠금을 기다린 뒤 행이 지워졌으면 없음이다.
+func lockProjectRow(ctx context.Context, tx *txConn, id string, mode projectRowLock) (bool, error) {
+	var got string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM project WHERE id = ? `+string(mode), id).Scan(&got)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("프로젝트 행 잠금(%s) 실패(project=%q): %w", mode, clip(id, 64), err)
+	}
+	return true, nil
 }

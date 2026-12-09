@@ -639,13 +639,54 @@ type ObsTx struct {
 // Ctx 는 이 트랜잭션이 물고 있는 컨텍스트다.
 func (o *ObsTx) Ctx() context.Context { return o.ctx }
 
-// ObsTx 는 관측 적재 트랜잭션이다. 전역 잠금이 아니라 (기기, 저장소) 잠금을 잡는다 - 관측은 기기 × 저장소마다
+// ObsTx 는 관측 적재 트랜잭션이다. 전역 잠금이 아니라 스키마 키(공유)와 (기기, 저장소) 잠금을 잡는다 - 관측은 기기 × 저장소마다
 // 잦게 오고, 관측 표 사이에는 선점 · 레인 같은 배타 불변식이 없어 업무 쓰기와 한 줄로 설 까닭이 없다.
-// 같은 (기기, 저장소) 끼리만 한 줄로 선다.
-func (s *Store) ObsTx(ctx context.Context, device, repo string, fn func(*ObsTx) error) error {
-	return s.runTx(ctx, txSpec{kind: txObs, device: device, repo: repo}, func(tx *txConn) error {
+// 같은 (기기, 저장소) 끼리만 한 줄로 선다. 저장소 정체가 따로 서기 전이라 저장소 = 프로젝트 키다.
+//
+// 클로저 앞에서 obsGate 를 지난다 - 판이 다르면 *ObsSchemaError, 프로젝트가 없으면 NotFound 로 아무것도 안 쓰고 끝난다.
+func (s *Store) ObsTx(ctx context.Context, device, project string, fn func(*ObsTx) error) error {
+	return s.runTx(ctx, txSpec{kind: txObs, device: device, repo: project}, func(tx *txConn) error {
+		if err := s.obsGate(ctx, tx, project); err != nil {
+			return err
+		}
 		return fn(&ObsTx{tx: tx, ctx: ctx})
 	}, nil, nil)
+}
+
+// ObsSchemaError 는 관측 적재가 스키마 키를 받은 뒤 잰 원장 판이 이 바이너리의 판과 달라 아무것도 안 쓰고 끝난 것이다(닫힌 실패).
+// 실행기가 판을 올리거나 내리는 동안 기다리던 관측 적재가 여기로 온다 - 옛 판 서버가 새 판 표를, 새 판 서버가 내림으로 사라진 표를
+// 쓰지 않는다. 다시 보내면 판이 맞는 서버가 받는다(끝점은 503).
+type ObsSchemaError struct {
+	Ledger int // 원장의 판(판 행이 없으면 0)
+	Binary int // 이 바이너리의 판(SchemaVersion)
+}
+
+func (e *ObsSchemaError) Error() string {
+	return fmt.Sprintf("원장 판(%d)이 이 서버의 판(%d)과 달라 관측을 적재하지 않는다", e.Ledger, e.Binary)
+}
+
+// obsGate 는 관측 적재가 잠금 문장 뒤 · 클로저 앞에서 지나는 관문이다. 순서가 약속이다:
+//
+//  1. 원장 판을 스키마 키(공유)를 쥔 **뒤에** 읽는다. 쥔 동안은 실행기가 판을 못 바꾸므로 이 트랜잭션이 끝날 때까지 판이 그대로다.
+//     잠금 앞에서 읽으면 기다리는 사이 바뀐 판을 못 본다.
+//  2. 프로젝트 행을 FOR KEY SHARE 로 잡는다. 지우기(RemoveProject)는 셈 앞에 그 행을 FOR UPDATE 로 잡는다 - 지우기가 먼저면 여기서
+//     기다렸다가 행이 없어 NotFound(쓰기 0), 관측이 먼저면 지우기가 이 커밋을 기다렸다가 그 자식까지 센다.
+func (s *Store) obsGate(ctx context.Context, tx *txConn, project string) error {
+	var v sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(version) FROM `+s.db.eng.versionTable()).Scan(&v); err != nil {
+		return fmt.Errorf("관측 적재의 원장 판 읽기 실패: %w", err)
+	}
+	if !v.Valid || v.Int64 != SchemaVersion {
+		return &ObsSchemaError{Ledger: int(v.Int64), Binary: SchemaVersion}
+	}
+	found, err := lockProjectRow(ctx, tx, project, projectRowRefer)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return notFound(NFProject, "", project)
+	}
+	return nil
 }
 
 // runTx 는 쓰기 트랜잭션 하나를 끝까지 돌린다(Tx · ObsTx 의 본체). body 가 트랜잭션 핸들을 받고, prepare 는 본문이 성공한 뒤 COMMIT 을
