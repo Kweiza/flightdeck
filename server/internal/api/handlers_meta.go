@@ -80,6 +80,10 @@ type HealthzBody struct {
 	// API - 세션 목록 · 시도 목록 · 시도 결과 보고). agent 는 옛 서버를 이 칸이 **없는** 정상 healthz 와 제품 고유 404 가 함께일 때만
 	// 「스트림 없음」으로 가른다(일반 프록시 404 · 판별 불가는 백오프).
 	DeviceStreamV int `json:"device_stream_v"`
+	// Observations 는 이 서버가 기기 관측 올리기(PUT /api/v1/observations)를 받는가다 - 능력 표지라 늘 참이다. 수집기는 이 칸으로 길을
+	// 고른다: 옛 서버는 키 없는 PUT 에 404 보다 400 idempotency_key_required 를 먼저 내므로 404 로 가를 수 없다. 401 · 429 · 503 은
+	// 미지원이 아니다(기억하지 않는다).
+	Observations bool `json:"observations"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -215,6 +219,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		ItemParent:       true,
 		PickOpenChildren: true,
 		DeviceStreamV:    streamVersion,
+		Observations:     true,
 	}
 	// ★ Postgres 면 서버 로그에도 원인 전문이 없다 - store 가 드라이버 문구(접속 문자열의 조각 · 원격 주소를 품는다)를
 	//   걷고 종류 · SQLSTATE 만 남긴다. 「전문은 로그에」라고 하면 없는 것을 찾으러 간다.

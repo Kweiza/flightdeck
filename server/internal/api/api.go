@@ -185,6 +185,8 @@ type server struct {
 	devicePoll        *devicePollGate
 	// attempts 는 자격증명 이전 화면(로그인 · 가입 · 재설정 · 기기 승인 코드)의 시도 한도와 암호 해시 자리다(attempt_limit.go).
 	attempts *attemptGate
+	// obs 는 관측 올리기의 기기당 한도 · 동시 자리다(handlers_observations.go - 본문을 읽기 전에 잡는다).
+	obs *obsGuard
 	// transportAlarm 은 전송 거절 로그의 인계철선이다(withTransport - 이유마다 처음 한 번 + 한 시간에 많아야 한 번).
 	transportAlarm *alarmGate
 
@@ -347,6 +349,7 @@ func newServer(svc *service.Service, opt Options) *server {
 		devicePoll:        newDevicePollGate(),
 		attempts:          newAttemptGate(opt.Clock),
 		transportAlarm:    newAlarmGate(transportAlarmEvery),
+		obs:               newObsGuard(opt.Clock),
 	}
 	s.idem.log = opt.Log
 	s.hub.lim.devices = opt.DeviceStreamMax
@@ -497,7 +500,9 @@ func (s *server) routes() *http.ServeMux {
 	// 카드의 부모를 바꾸거나 뗀다(사람 전용 - MCP 도구 없음). 계정 주체만(service.CanSetItemParent), 멱등은 업무 트랜잭션.
 	mux.HandleFunc("POST /api/v1/items/{id}/parent", s.handleItemParent)
 
-	// 첨부(handlers_attachments.go). PUT 은 스트리밍이라 멱등 본문 읽기 밖이다(JudgeStreamUpload). /att/ 는 화면 경로라 쿠키로도 읽는다.
+	// 첨부(handlers_attachments.go). PUT 은 스트리밍이라 멱등 본문 읽기 밖이다(JudgeOwnBodyWrite). /att/ 는 화면 경로라 쿠키로도 읽는다.
+	// 기기 관측(handlers_observations.go). 처리기가 본문을 스스로 읽는다 - 멱등 밖(JudgeOwnBodyWrite), Idempotency-Key 를 안 받는다.
+	mux.HandleFunc("PUT /api/v1/observations", s.handlePutObservation)
 	mux.HandleFunc("PUT /api/v1/attachments/{sha}", s.handlePutAttachment)
 	mux.HandleFunc("HEAD /api/v1/attachments/{sha}", s.handleHeadAttachment)
 	mux.HandleFunc("POST /api/v1/attachments/refs", s.handleRefillAttachments)
@@ -615,7 +620,7 @@ func (s *server) routes() *http.ServeMux {
 // screenWrite 가 idempotency **바깥**인 이유: 안쪽에 두면 키가 헤더로 올라가기 전에
 // 이미 400 이 나간 뒤다. accessLog 안쪽인 이유: 여기서 내는 403 도 로그에 남아야 한다.
 func (s *server) chain(h http.Handler) http.Handler {
-	return s.withSecretPaths(s.withScreenHeaders(s.withAttachmentMark(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenPathShape(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withAttachmentRefs(s.withRecover(s.withRelativeLocation(h))))))))))))))))))
+	return s.withSecretPaths(s.withScreenHeaders(s.withCapabilityMarks(s.withRequestID(s.withTransport(s.withSecretPathShape(s.withRateLimit(s.withAuth(s.withAccessLog(s.withScreenPathShape(s.withNotifyGate(s.withScreenWrite(s.withURLGate(s.withRing(s.withIdempotency(s.withAttachmentRefs(s.withRecover(s.withRelativeLocation(h))))))))))))))))))
 }
 
 // ShutdownGrace 는 드레인이 인플라이트에 주는 시간이다.

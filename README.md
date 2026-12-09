@@ -480,6 +480,9 @@ fd agent run             # run it in the foreground without a service (ends on C
 - Device API (used by fd agent, account device tokens only): `PUT /api/v1/devices/self/sessions` (the live session list) ·
   `GET /api/v1/devices/self/attempts` (the tries this device should ring now) · `POST /api/v1/notifications/{id}/delivered` (the
   result of a try - not a read receipt). Fields and error codes are in DESIGN "알림 원장" (notification ledger), "기기 API".
+- Device observations (account device tokens only): `PUT /api/v1/observations` takes a full snapshot of one repository as one device
+  sees it. No fd sends it yet (the collector comes in a later release) - whether a server takes it is `observations` in `/healthz`.
+  Fields, limits and error codes are in DESIGN "기기 관측" (device observations).
 
 ### 4 skills
 
@@ -2333,7 +2336,7 @@ switched the selection file on), go back to the old version with "Stopped before
   `COMPOSE_FILE=compose.yaml:compose.postgres.yaml` line layers the old version's override and picks the Postgres layout, so do
   not remove that line (setup step 4 of "Running on Postgres"). The old version only opens ledger versions it knows - if this
   version has raised the ledger past that, the old version's `migrate` stops with "the database version is higher than this
-  version knows". The ten versions above the import version change no existing records - version 23 is one index, version
+  version knows". The eleven versions above the import version change no existing records - version 23 is one index, version
   24 is the two new tables for subproject definitions and their revision history, version 25 is three NULL columns on
   existing tables (an item's subproject pin, and the two pin counts on a definition-removal revision) and their partial
   index, version 26 is two NULL columns on sessions (the launch place, and whether a person opened the session), version 27
@@ -2342,15 +2345,18 @@ switched the selection file on), go back to the old version with "Stopped before
   (notifications and their receiving accounts), version 30 is three NULL columns on sessions (the launch record - when, where,
   and whether a person opened it) and their partial index, version 31 is the three new tables of the session doorbell (device
   occupancy, device session observations, notification delivery tries), version 32 is the two new tables of attachments
-  (attachments and attachment references). Lower in
+  (attachments and attachment references), version 33 is the four new tables of device observations (observation, worktrees,
+  issued questions, answers). Lower in
   this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
   tables being lowered can hold off the lowering's exclusive lock (ACCESS EXCLUSIVE) until the lowering also stops at the
   timeout, and after the lowering that server fails looking for the dropped tables and columns. (2) With a runner that knows
-  version 32 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 31 for an old version that
-  knows 31, 30 for one that knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
-  version stops it, nothing changes. (3) Start the old version's server that matches. Version 32 is lowered only while both attachment tables are
+  version 33 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 32 for an old version that
+  knows 32, 31 for one that knows 31, 30 for one that knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
+  version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 33 first clears the four
+  observation tables in the same transaction - they are each device's shadow, and after raising again the next observations fill
+  them back. A version 32 binary does not open a version 33 ledger. Version 32 is lowered only while both attachment tables are
   empty - once any attachment was uploaded it stops without changing anything and the refusal names the dump way back (there is
   no path that deletes only the attachment rows). Lowering leaves the attachment bytes on disk alone. A version 31 binary does
   not open a version 32 ledger. Lowering version 31 first clears the two

@@ -631,7 +631,7 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 		//   자식을 쓴다 - 먼저 선 관측 적재가 커밋하기를 여기서 기다려야 아래 셈 · 지우기가 그 자식을 본다(READ COMMITTED 라 다음
 		//   문장부터 새 스냅숏). 뒤에 온 관측 적재는 이 행에서 기다렸다가 행이 없어 쓰기 0 으로 끝난다. 행이 없으면 아래 DELETE 가
 		//   없음을 낸다(지우려 한 사실은 예약 이벤트로 남는다).
-		if _, err := lockProjectRow(t.ctx, t.tx, id, projectRowRemove); err != nil {
+		if _, err := s.lockProjectRow(t.ctx, t.tx, id, projectRowRemove); err != nil {
 			return err
 		}
 		// 지운다는 사실을 **먼저** 예약한다. 예약 이벤트는 롤백 뒤에도 흘러서
@@ -871,10 +871,17 @@ const (
 	projectRowRefer projectRowLock = "FOR KEY SHARE"
 )
 
-// lockProjectRow 는 프로젝트 행 id 를 mode 로 잠그고 그 행이 있었는가를 낸다. 잠금을 기다린 뒤 행이 지워졌으면 없음이다.
-func lockProjectRow(ctx context.Context, tx *txConn, id string, mode projectRowLock) (bool, error) {
+// lockProjectRow 는 프로젝트 행 id 를 mode 로 잠그고 그 행이 있었는가를 낸다. 잠금을 기다린 뒤 행이 지워졌으면 없음이다. 기다린 시간은
+// 잠금 대기 계측(LockProjectRow)에 든다.
+func (s *Store) lockProjectRow(ctx context.Context, tx *txConn, id string, mode projectRowLock) (bool, error) {
 	var got string
+	start := time.Now()
 	err := tx.QueryRowContext(ctx, `SELECT id FROM project WHERE id = ? `+string(mode), id).Scan(&got)
+	waited := err
+	if errors.Is(err, sql.ErrNoRows) {
+		waited = nil // 잠금을 받은 뒤 행이 없었다 - 대기는 끝났다
+	}
+	s.locks.observe(LockProjectRow, time.Since(start), waited)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return false, nil

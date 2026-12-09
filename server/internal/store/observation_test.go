@@ -105,8 +105,9 @@ func obsRows(t *testing.T, s *Store) []int64 {
 
 func issueWant(t *testing.T, s *Store, machine string, k judge.ObsKey, expires time.Time) {
 	t.Helper()
-	pgExec(t, s, `INSERT INTO observation_want(machine_id, project, kind, a, b, issued_at, expires_at) VALUES (?, 'p', ?, ?, ?, ?, ?)`,
-		machine, k.Kind, k.A, k.B, fmtTime(obsT0.Add(-time.Minute)), fmtTime(expires))
+	pgExec(t, s, `INSERT INTO observation_want(machine_id, project, kind, a, b, cred, issued_at, expires_at)
+		SELECT ?, 'p', ?, ?, ?, token_hash, ?, ? FROM machine WHERE id = ?`,
+		machine, k.Kind, k.A, k.B, fmtTime(obsT0.Add(-time.Minute)), fmtTime(expires), machine)
 }
 
 func hex40(n int) string { return fmt.Sprintf("%040x", n) }

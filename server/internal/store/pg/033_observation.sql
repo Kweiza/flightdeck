@@ -17,7 +17,8 @@
 --     B-tree 한 항목의 상한(약 2.7 KB)을 넘는다. 원문은 path 에 있고, 지문이 원문의 것이라는 것은 CHECK 가 맨다.
 --   ▸ changed · uncommitted · tree 는 축 JSON 이고 NULL 은 그 축이 없다는 것이다(오류 축 - errors 에 그 축이 있다). since 는 이 내용이 처음
 --     온 서버 시각이다.
--- ★ observation_want 는 서버가 그 기기 · 프로젝트에 발급한 물음(유효기간 안), observation_answer 는 그 기기가 발급받은 물음에 한 답이다.
+-- ★ observation_want 는 서버가 그 기기 · 프로젝트에 발급한 물음(유효기간 안)이고 cred 는 그 발급을 받은 세대(기기 토큰 지문)다 - 적재는
+--   지금 세대에 발급한 물음의 답만 받는다. observation_answer 는 그 기기가 발급받은 물음에 한 답이다.
 --   kind 는 ancestry(a = sha, b = tip_sha) 또는 file(a = commit, b = 경로)이다. 답은 발급한 유효 물음에 있는 것만 받는다(store 가 거른다).
 --   ▸ 답 하나는 셋 가운데 하나다: ancestry 면 result, file 이면 content_b64 또는 error. cred · at 은 그 답을 쓴 세대 · 서버 시각이다.
 -- ★ 네 표는 생존 표다 - 기기 · 프로젝트가 지워지면 함께 지워지고(ON DELETE CASCADE), 내림은 행이 있어도 비우고 내린다(다음 관측이 다시
@@ -80,6 +81,7 @@ CREATE TABLE observation_want (
   kind       text NOT NULL CHECK (kind IN ('ancestry', 'file')),
   a          text NOT NULL CHECK (a ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'),
   b          text NOT NULL CHECK (octet_length(b) BETWEEN 1 AND 1024),
+  cred       text NOT NULL CHECK (cred <> ''),
   issued_at  text NOT NULL,
   expires_at text NOT NULL,
   PRIMARY KEY (machine_id, project, kind, a, b),

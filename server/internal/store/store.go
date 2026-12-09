@@ -681,7 +681,7 @@ func (s *Store) obsGate(ctx context.Context, tx *txConn, project string) error {
 	if !v.Valid || v.Int64 != SchemaVersion {
 		return &ObsSchemaError{Ledger: int(v.Int64), Binary: SchemaVersion}
 	}
-	found, err := lockProjectRow(ctx, tx, project, projectRowRefer)
+	found, err := s.lockProjectRow(ctx, tx, project, projectRowRefer)
 	if err != nil {
 		return err
 	}

@@ -74,6 +74,9 @@ type MetricsSnapshot struct {
 
 	// Stream 은 기기 스트림(GET /api/v1/stream)의 계측이다.
 	Stream StreamMetrics
+
+	// Obs 는 관측 올리기(PUT /api/v1/observations)의 계측이다.
+	Obs ObsMetrics
 }
 
 // StreamMetrics 는 기기 스트림의 계측이다. 히스토그램은 잠금 대기와 같은 칸(store.LockWaitBuckets)이다.
@@ -179,6 +182,7 @@ func RenderMetrics(s MetricsSnapshot) string {
 
 	renderDBStats(&b, s.DB)
 	renderStream(&b, s.Stream)
+	renderObs(&b, s.Obs)
 
 	b.WriteString("# HELP flightdeck_sse_subscribers 지금 붙어 있는 SSE 구독자 수\n")
 	b.WriteString("# TYPE flightdeck_sse_subscribers gauge\n")
@@ -414,6 +418,8 @@ func (m *metrics) snapshot(sseSubs int, sseDropped uint64) MetricsSnapshot {
 		Stream: StreamMetrics{Closes: maps.Clone(m.snap.Stream.Closes), Evictions: m.snap.Stream.Evictions,
 			Refused: maps.Clone(m.snap.Stream.Refused), Events: maps.Clone(m.snap.Stream.Events),
 			SignalFlush: m.snap.Stream.SignalFlush, DBAcquire: m.snap.Stream.DBAcquire},
+		Obs: ObsMetrics{Put: maps.Clone(m.snap.Obs.Put), Dropped: maps.Clone(m.snap.Obs.Dropped), WantUnknown: m.snap.Obs.WantUnknown,
+			SendDelay: m.snap.Obs.SendDelay, AgeAtLoad: m.snap.Obs.AgeAtLoad},
 	}
 	for k, v := range m.snap.Requests {
 		out.Requests[k] = v

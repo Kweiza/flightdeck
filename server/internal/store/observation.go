@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -98,7 +99,7 @@ func (o *ObsTx) Load(p auth.Principal, in Observation, clock Clock) (ObsLoaded, 
 		if have, err = o.worktreesHave(); err != nil {
 			return out, err
 		}
-		if wants, err = o.wants(); err != nil {
+		if wants, err = o.wants(p.DeviceToken); err != nil {
 			return out, err
 		}
 	}
@@ -178,11 +179,12 @@ func (o *ObsTx) worktreesHave() ([]judge.ObsWorktreeHave, error) {
 	return out, err
 }
 
-// wants 는 이 좌표에 발급한 물음 전부와 그 유효기간 끝이다(만료 판정은 judge.ObsAnswersIssued).
-func (o *ObsTx) wants() ([]judge.ObsWant, error) {
+// wants 는 이 좌표에 세대 cred 로 발급한 물음 전부와 그 유효기간 끝이다(만료 판정은 judge.ObsAnswersIssued). 다른 세대에 발급한 물음은
+// 안 읽는다 - 그 답은 그 세대의 것이다.
+func (o *ObsTx) wants(cred string) ([]judge.ObsWant, error) {
 	var out []judge.ObsWant
-	err := eachRow(o.ctx, o.tx, `SELECT kind, a, b, expires_at FROM observation_want WHERE machine_id = ? AND project = ?`,
-		[]any{o.device, o.project}, "관측 물음", func(r *rowSet) error {
+	err := eachRow(o.ctx, o.tx, `SELECT kind, a, b, expires_at FROM observation_want WHERE machine_id = ? AND project = ? AND cred = ?`,
+		[]any{o.device, o.project, cred}, "관측 물음", func(r *rowSet) error {
 			var w judge.ObsWant
 			var exp string
 			if err := r.Scan(&w.Kind, &w.A, &w.B, &exp); err != nil {
@@ -369,4 +371,106 @@ func nullable[T any](p *T) any {
 		return nil
 	}
 	return *p
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// want - 발급 기록과 재료 읽기
+// ─────────────────────────────────────────────────────────────────────────────
+
+// IssueWants 는 이 좌표에 물음 keys 를 now 에 발급하고 유효기간 끝을 expires 로 둔다(이미 있으면 늘린다). 지난 물음은 먼저 지운다. 쓰기
+// 앞에 주체를 다시 재고(Load 와 같은 auth.JudgeActorNow) 관측 행의 세대가 그 토큰일 때만 쓴다 - 아니면 아무것도 안 쓰고 false 다(그 사이
+// 토큰이 갈렸다. 새 세대의 적재는 옛 물음을 읽지 않는다).
+func (o *ObsTx) IssueWants(p auth.Principal, keys []judge.ObsKey, now, expires time.Time) (bool, error) {
+	if p.AccountID == "" || p.MachineID == "" || p.DeviceToken == "" || p.MachineID != o.device {
+		return false, ErrObsPrincipal
+	}
+	f, err := readActorFact(o.ctx, o.tx, p)
+	if err != nil {
+		return false, err
+	}
+	if _, err := auth.JudgeActorNow(p, f, atStamp(now)); err != nil {
+		return false, err
+	}
+	prev, err := o.obsPrev()
+	if err != nil {
+		return false, err
+	}
+	if prev == nil || prev.Cred != p.DeviceToken {
+		return false, nil
+	}
+	stamp, until := fmtTime(now), fmtTime(expires)
+	// 보존 기한: 지난 물음(세대를 가리지 않는다)과 obsAnswerKeep 보다 오래된 답을 먼저 지운다 - 같은 세대가 오래 이어져도 두 표가
+	// 자라기만 하지 않는다. 지운 답은 다음 want 에 다시 나온다.
+	if _, err := o.tx.ExecContext(o.ctx, `DELETE FROM observation_want WHERE machine_id = ? AND project = ? AND expires_at <= ?`,
+		o.device, o.project, stamp); err != nil {
+		return false, fmt.Errorf("지난 관측 물음 지우기 실패: %w", err)
+	}
+	if _, err := o.tx.ExecContext(o.ctx, `DELETE FROM observation_answer WHERE machine_id = ? AND project = ? AND at <= ?`,
+		o.device, o.project, fmtTime(now.Add(-obsAnswerKeep))); err != nil {
+		return false, fmt.Errorf("오래된 관측 답 지우기 실패: %w", err)
+	}
+	sorted := slices.Clone(keys)
+	slices.SortFunc(sorted, judge.CompareObsKey)
+	for _, k := range sorted {
+		if _, err := o.tx.ExecContext(o.ctx, `INSERT INTO observation_want(machine_id, project, kind, a, b, cred, issued_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (machine_id, project, kind, a, b) DO UPDATE SET cred = excluded.cred, issued_at = excluded.issued_at,
+				expires_at = excluded.expires_at`,
+			o.device, o.project, k.Kind, k.A, k.B, p.DeviceToken, stamp, until); err != nil {
+			return false, fmt.Errorf("관측 물음 발급 실패(%s): %w", k.Kind, err)
+		}
+	}
+	return true, nil
+}
+
+// obsAnswerKeep 은 관측 답의 보존 기한이다(발급 때 이보다 오래된 답을 지운다).
+const obsAnswerKeep = 30 * 24 * time.Hour
+
+// ObsWantSource 는 want 를 짓는 재료다(한 스냅숏). View 는 지금 자격의 관측 전부(ObservationsOf), Deps 는 열린 항목(open · claimed)의 같은
+// 프로젝트 선행 dep_sha(정렬, 상한 obsDepsMax), Scopes 는 서브 프로젝트 정의 전부의 범위, LiveSession 은 이 기기에 이 프로젝트의 닫히지
+// 않은 세션이 있는가다.
+type ObsWantSource struct {
+	View        ObsView
+	Deps        []string
+	Scopes      [][]string
+	LiveSession bool
+}
+
+// obsDepsMax 는 want 재료로 읽는 선행 sha 의 상한이다(want.ancestry 상한의 네 배 - 이미 답한 것을 걸러도 자리가 찬다).
+const obsDepsMax = 256
+
+// ObsWantSourceOf 는 기기 machine · 프로젝트 project 의 want 재료를 읽는다. ReadTx 안에서 부른다.
+func ObsWantSourceOf(ctx context.Context, q Reader, project, machine string) (ObsWantSource, error) {
+	var src ObsWantSource
+	var err error
+	if src.View, err = ObservationsOf(ctx, q, project); err != nil {
+		return src, err
+	}
+	err = eachRow(ctx, q, `SELECT DISTINCT a.dep_sha FROM item_after a JOIN item i ON i.project = a.project AND i.id = a.item_id
+		WHERE a.project = ? AND a.dep_sha IS NOT NULL AND (a.dep_project IS NULL OR a.dep_project = a.project) AND i.state IN ('open', 'claimed')
+		ORDER BY a.dep_sha LIMIT ?`, []any{project, obsDepsMax}, "열린 항목 선행", func(r *rowSet) error {
+		var sha string
+		if err := r.Scan(&sha); err != nil {
+			return err
+		}
+		src.Deps = append(src.Deps, sha)
+		return nil
+	})
+	if err != nil {
+		return src, err
+	}
+	defs, err := subprojectDefs(ctx, q, project)
+	if err != nil {
+		return src, err
+	}
+	for _, d := range defs {
+		src.Scopes = append(src.Scopes, d.Paths)
+	}
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM session WHERE project = ? AND machine_id = ? AND state <> 'done'`,
+		project, machine).Scan(&n); err != nil {
+		return src, fmt.Errorf("관측 기기의 살아 있는 세션 셈 실패: %w", err)
+	}
+	src.LiveSession = n > 0
+	return src, nil
 }

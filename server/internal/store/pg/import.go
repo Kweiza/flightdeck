@@ -479,7 +479,7 @@ var pgOnly = []Table{
 		txt("fork_sha"), num("ahead"), doc(txt("changed")), doc(txt("uncommitted")), doc(txt("tree")), doc(nn(txt("errors"))),
 		nn(txt("content_sha")), nn(txt("since"))}},
 	{Name: "observation_want", Since: 33, Cols: []Column{key(txt("machine_id")), key(txt("project")), key(txt("kind")), key(txt("a")),
-		key(txt("b")), nn(txt("issued_at")), nn(txt("expires_at"))}},
+		key(txt("b")), ref(nn(secret(txt("cred")))), nn(txt("issued_at")), nn(txt("expires_at"))}},
 	{Name: "observation_answer", Since: 33, Cols: []Column{key(txt("machine_id")), key(txt("project")), key(txt("kind")), key(txt("a")),
 		key(txt("b")), txt("result"), txt("content_b64"), txt("error"), ref(nn(secret(txt("cred")))), nn(txt("at"))}},
 }

@@ -591,7 +591,10 @@ func (s *Store) openMigrateSession(ctx context.Context) (*migrateSession, error)
 	// 스키마 키는 전역 키 **뒤에** 배타로 잡는다(관측 적재는 전역 키를 안 잡으므로 두 키 사이에 고리가 없다). 기다리는 것은 진행 중인
 	// 관측 적재 트랜잭션(공유)이고 상한은 같은 lock_timeout 이다. 쥔 동안 새 관측 적재는 첫 문장에서 선다 - 덤프 스냅숏 뒤 · 증분
 	// 사이에 관측 표가 바뀌지 않고, 기다리던 관측 적재는 놓인 뒤 판을 다시 재어 판이 바뀌었으면 아무것도 안 쓴다(Store.ObsTx).
-	if _, err := m.ExecContext(ctx, `SELECT pg_advisory_lock(?)`, schemaLockKey); err != nil {
+	start = time.Now()
+	_, err = m.ExecContext(ctx, `SELECT pg_advisory_lock(?)`, schemaLockKey)
+	s.locks.observe(LockSchema, time.Since(start), err)
+	if err != nil {
 		m.release()
 		return nil, fmt.Errorf("스키마 잠금을 잡지 못했다(진행 중인 관측 적재가 끝나기를 기다린다): %w", asFault(err))
 	}
@@ -1240,11 +1243,15 @@ type LockSpace string
 
 const (
 	LockGlobal LockSpace = "global" // 업무 쓰기 · 이벤트 추가 · 증분 적용
-	LockObs    LockSpace = "obs"    // 관측 적재((기기, 저장소) 잠금)
+	LockObs    LockSpace = "obs"    // 관측 적재(스키마 키 공유 + (기기, 저장소) 잠금)
+	// LockSchema 는 이전 실행기가 스키마 키를 배타로 받기까지(진행 중인 관측 적재가 끝나기를) 기다린 시간이다.
+	LockSchema LockSpace = "schema"
+	// LockProjectRow 는 관측 적재(FOR KEY SHARE)와 프로젝트 지우기(FOR UPDATE)가 프로젝트 행을 받기까지 기다린 시간이다(lockProjectRow).
+	LockProjectRow LockSpace = "project_row"
 )
 
 // LockSpaces 는 잠금 공간 전부다. 표면이 둘 다 늘 내도록(0 과 「안 잰다」를 안 섞게) 목록으로 둔다.
-func LockSpaces() []LockSpace { return []LockSpace{LockGlobal, LockObs} }
+func LockSpaces() []LockSpace { return []LockSpace{LockGlobal, LockObs, LockSchema, LockProjectRow} }
 
 // lockSpace 는 쓰기 종류가 실제로 잡는 잠금 공간이다(lockStmts 와 짝). 순수 함수다.
 func lockSpace(k txKind) LockSpace {

@@ -2123,7 +2123,8 @@ GET    /ui/decisions.json?project&q&item&author&no_author&from&to&offset  (접�
 POST   /ui/reclaim                  POST   /ui/lane-release   POST /ui/drop  (접두 밖: 진행 화면의 회수 셋 - 선점 회수 · 줄 행 회수 · 항목 폐기. 화면 쓰기와 같은 문에 사유 · 본 상태 대조 · 업무 Tx 멱등. 아래 「진행 화면」)
 POST   /ui/parent                   (접두 밖: 카드 상세의 부모 묶기 · 떼기 - REST /items/{id}/parent 와 같은 SetItemParent. 화면 쓰기와 같은 문에 본 부모 · 본 개정 번호 대조(409) · 업무 Tx 멱등(보드 이름 공간). 아래 「서버 보드」의 「갈래 · 가족」)
 GET    /ui/subprojects.json?project POST   /ui/subprojects  (접두 밖: 갈래 관리 화면의 데이터 · 정의 쓰기 - 읽기는 GET /projects/{id}/subprojects 와 같은 한 스냅숏(Subprojects)을 칸반 머리 꼴로, 쓰기는 REST 와 같은 ReviseSubprojects(set · rm · ack · revert)에 본 개정 번호 필수(409) · 개정 행 멱등. 아래 「서버 보드」의 「갈래 관리 화면」)
-PUT    /attachments/{sha}           (계정 기기 토큰만: 첨부 바이트 올리기 - 스트리밍이라 1 MiB 본문 상한 밖은 이 경로 하나(`JudgeStreamUpload`), 경로 sha256 과 본문이 맞을 때만 저장. 201 저장 · 200 이 주체가 이미 올렸다(본문을 안 읽는다). 아래 「첨부」)
+PUT    /observations                 (계정 기기 토큰만, 그 밖은 403 observation_forbidden: 기기 관측 올리기 - 처리기가 본문을 스스로 읽는 쓰기(멱등 밖, 키 없음). 꼴 400 · 없는 프로젝트 404 · 같은 seq 다른 본문 409 obs_seq_reused · 한도 · 자리 429 · 판 다름 503. → {accepted, stale_seq, unchanged, observed_at?, want, want_unknown, next_after_s}. 아래 「기기 관측」)
+PUT    /attachments/{sha}           (계정 기기 토큰만: 첨부 바이트 올리기 - 스트리밍이라 1 MiB 본문 상한 밖이다(`JudgeOwnBodyWrite` - 관측 올리기와 둘), 경로 sha256 과 본문이 맞을 때만 저장. 201 저장 · 200 이 주체가 이미 올렸다(본문을 안 읽는다). 아래 「첨부」)
 HEAD   /attachments/{sha}           (계정 기기 토큰만: 다시 올릴 필요가 없으면 200, 아니면 404 - 없음 · 남의 것 · 바이트 없음이 한 답. 아래 「첨부」)
 GET    /attachments                 (종류 상한을 sha 없이 알린다 - 머리 `Fd-Attachment-Limits` · JSON 같은 값. 기기 쪽 첨부가 상한 초과 파일을 HEAD · PUT 없이 거른다. 아래 「첨부」)
 POST   /attachments/refs            (계정 기기 토큰만: 저장된 카드 · 판단 본문으로 참조 채우기만 다시 돌린다 - 거절된 첨부를 올린 뒤의 복구 길. 아래 「첨부」)
@@ -3804,6 +3805,76 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   `attachBodied` 나 `attachSettled` 를 요구한다. 같이 못 쓰는 플래그는 목록 전에 2, 결과 줄의 경로 · 이름 · 사유는 `clip`(C0 · DEL · C1)을
   지난다. 끝 코드는 예상한 건너뜀(폴더 밖 · 파일 없음 · 남의 본문)이면 0, 다시 할 실패(`attach.Retryable` - 판정은 `attach.NextOf` 한 표: 시간 · 사본 ·
   바뀜 · 복사 예산 · 닿지 않음 · 바쁨 · 줄이라 함 · 첨부를 못 씀 · 서버 오류 5xx · 서버가 첨부를 모름 · 인증 · 계정 토큰 · 용량 · 전송 거절)나 409(상태와 코드가 함께 맞을 때만 「덮지 않음」) · 고른 항목을 못 함이면 1 이다.
+
+### 기기 관측 - 올리기 · want · 기본 브랜치 끝 (2026-12-09)
+
+기기 하나가 저장소(지금은 프로젝트 키 하나) 하나를 채집한 **전체 스냅숏**을 `PUT /api/v1/observations` 로 올린다. 적재는 그 기기의 그림자
+표 넷(위 「설정·자원」)에만 쓰고 공유 정본(`change_set` 등)에는 아무것도 안 쓴다 - 기기 토큰은 누가 보냈는지만 증명하고 답이 참인지는
+증명하지 않는다. 승격은 뒤 카드 몫이다.
+
+**순서(처리기)** - 비싼 것은 값싼 거르기를 다 지난 뒤다:
+
+1. 게이트 - 계정 단계에서 자격증명이 없으면 여기서 401.
+2. `service.CanPutObservation`(순수 함수 하나 - 처리기와 서비스가 같은 것을 부른다): 계정에 묶인 기기 토큰이 `Authorization` 머리로
+   왔을 때만. 전환 단계에서 게이트를 지난 무인증 · 공용 토큰 · 화면 세션은 403 `observation_forbidden`.
+3. 기기당 분당 30(순간 10) - 넘으면 429 `obs_rate_limited`. 주기 30초 × 저장소 다섯과 훅 찌르기(저장소마다 2초에 한 번으로 묶음)를
+   기기 하나가 실제로 넘기 어려운 값이다. 넘은 관측은 버리고 다음 계기에 새로 채집한다(아웃박스가 없다).
+4. 동시 자리 - 기기당 1 · 서버 전체 2, 못 잡으면 429 `obs_busy`(Retry-After 2). 이 자리가 본문 바이트의 예산이다(2 × 8 MiB). DB 풀
+   8 에서 업무 · 흘리기 몫 6 을 남긴다.
+5. 본문: 8 MiB(요청 하나의 상한, 413) · 읽기 기한 15초(408, 8 MiB 를 4.5 Mbit/s 에서 읽는 시간). 다 읽으면 기한을 풀어 둔다 - 남기면 적재
+   중 연결의 배경 읽기가 기한에 걸려 요청 문맥을 끊는다. 엄격 해석: JSON 객체 하나 · 모르는 칸 거절(중첩 포함) · 객체 뒤에는 공백만.
+6. 꼴(`judge.CheckObservation`) - 아래. 거절은 칸 이름과 사유만 싣는 400 이고 아무것도 안 쓴다.
+7. 적재(`Store.ObsTx` → `ObsTx.Load`, 기한 10초 = lock_timeout 두 번) - 스키마 키 공유 → (기기, 프로젝트) 키 → 판 확인(다르면 503
+   `obs_schema_mismatch`) → 프로젝트 행 `FOR KEY SHARE`(없으면 404) → 주체 재기(옛 토큰이면 401) → 번호 판정. 지우기가 먼저 프로젝트
+   행을 잡았으면 404 · 쓰기 0, 관측이 먼저면 지우기가 그 커밋을 기다렸다가 자식까지 센다(고아 0).
+8. want - 커밋 **뒤** 같은 기한의 남은 몫으로 읽고 짧은 `ObsTx` 로 발급을 적는다. 어느 쪽이 실패해도 적재는 그대로이고 200 에
+   `want: null` · `want_unknown: true` 다.
+
+**멱등 밖이다.** 「모든 쓰기는 Idempotency-Key」의 두 번째 예외(첫째는 첨부 올리기)다 - 판정은 `JudgeOwnBodyWrite` 하나이고 정확히
+`PUT /api/v1/observations`(이스케이프 · 꼬리 `/` 없이 글자 그대로)와 첨부 PUT 만 참이다. 재전송은 같은 세대 · 같은 `seq` · 같은 지문이면
+`unchanged`(아무 칸도, 특히 나이를 갱신하지 않는다), 같은 `seq` 다른 지문은 409, 옛 `seq` 는 `stale_seq` 다.
+
+**능력 표지.** `/healthz` 의 `observations: true` 가 정본이다. 이 경로의 모든 응답(게이트 401 · 한도 429 포함)에 `Fd-Observations: 1` 이
+실린다. 옛 서버는 키 없는 PUT 에 404 보다 400 `idempotency_key_required` 를 먼저 내므로 404 로 가르지 않는다. 401 · 429 · 503 은 미지원이
+아니다.
+
+**꼴(누락 · null · 빈 배열 · 축 오류를 가른다).** `worktrees` 는 필수다 - 빈 배열은 「워크트리 없음」(있던 행을 지운다), 누락은
+`obs_field_missing`, `null` 은 `obs_field_null` 이다(누락을 빈 배열로 읽으면 있던 워크트리를 다 지운다). 경로 축(`changed` ·
+`uncommitted`)은 객체이거나, 빠졌으면 `errors` 에 그 축의 사유가 있어야 한다 - 둘 다 없으면 `obs_axis_unknown`(「빈 성공」으로 읽지 않는다),
+`null` 축은 `obs_field_null`, 객체의 `paths` 누락 · `null` 도 400 이다. `answers` 누락은 「답 없음」, `null` 은 400. 상한(넘으면 자르지
+않고 거절): 지문 1~16 · `age_ms` 0~5000 · 워크트리 256(경로 유일 · `is_main` 하나까지 · 4096 바이트 · 제어 문자 없음 · 기기 경로 꼴 -
+`/` 또는 `X:\` · `\\` 로 시작, 서버 OS 로 재지 않는다) · 축 경로 5,000(상대 · 빈/`.`/`..` 마디 없음 · 유일 · `delta` 키는 `paths` 안) ·
+`top` 200 · `present` 3,200 · `errors` 는 닫힌 축 목록 · 문구 200 자 · 조상 답 64 · 파일 답 8(풀어 256 KiB).
+
+**지문 계약(`body_sha`).** 넣는다: 프로젝트 · 정렬한 저장소 지문 · `seq` · `trigger` · 기기 채집 시각 · 기본 브랜치 전부 · 경로 순
+워크트리(축 `paths` 는 정렬 집합, `top` 은 받은 순서) · 열쇠 순 답(저장하지 않는 bad-ref · orphan 포함). 뺀다: `age_ms` 와 서버 시각 전부 -
+그래서 재전송은 `age_ms` 가 달라도 같은 지문이다.
+
+**나이.** `received_at` 은 처리기에 들어온 순간(본문을 읽기 **전**)의 서비스 시계, `observed_at = received_at − age_ms` 다. 기기 시계는
+`device_at` 에 기록만 한다(± 몇 분 틀려도 나이에 안 든다). 본문 읽기 · 잠금 대기는 `observed_at` 을 늦추지 않고 나이에 든다. 계측은 두
+나이를 이름으로 가른다: `flightdeck_obs_send_delay_seconds`(기기가 보고한 송신 전 대기 = `age_ms`)와
+`flightdeck_obs_age_at_load_seconds`(잠금을 받아 적재를 시작한 서버 시각 − `observed_at` = 송신 전 대기 + 본문 읽기 + 잠금 대기). 결과는
+`flightdeck_obs_put_total{result}`, 버린 답은 `flightdeck_obs_answers_dropped_total{why}`, want 를 못 지은 수는
+`flightdeck_obs_want_unknown_total`. 잠금 대기(`flightdeck_tx_lock_wait_seconds`)의 공간은 넷이다: `global` · `obs` · `schema`(실행기가
+스키마 키를 배타로 받기까지 - 진행 중인 관측 적재를 기다린다) · `project_row`(관측 적재와 프로젝트 지우기가 프로젝트 행을 받기까지).
+
+**기본 브랜치 끝(`judge.PickDefaultTip`, 순수).** 후보는 지금 자격 기기들의 관측 행이다. 원격 후보(`remote` · `remote_sha` ·
+`fetched_at` 이 다 차고 시각을 읽을 수 있다)가 **하나도 없을 때만** 로컬 끝(받은 시각)으로 내린다 - 오늘의 로컬 끝과 어제 받은 원격 끝을
+한 순위에 섞지 않는다. 미래 `fetched_at` 은 그 관측의 받은 시각으로 묶는다. 순서는 시각 늦은 순, 동률은 sha · 기기 사전순이고, 맨 앞
+후보와 같은 (이름, 원격)끼리만 비교한다. 값이 갈리면 그 무리 기기들의 답으로: 한 값이 나머지 모두의 자손이면 그것(`ok`), 어느 두 값이 두
+방향 모두 not-ancestor 면 `diverged`, 아니면 `unknown` 이고 답이 없는 방향을 묻는다(정렬한 sha 쌍 순서, 8 개까지). 한 방향에 기기들의
+답이 엇갈리면 그 방향은 모름이고 다시 묻지 않는다.
+
+**want(`judge.ObsWants`, 순수).** 유효기간 10분, 발급은 `observation_want` 에 적고(지난 것은 그때 지운다) 다음 관측의 답은 그 표에 있는
+것만 받는다. `ancestry` 는 64 개까지이고 자리 순서가 약속이다: ① 끝 비교 쌍(이 기기가 비교 무리에 들 때만, 8 자리 - **먼저 넣는다**,
+그래서 선행 sha 가 아무리 많아도 끝 비교가 굶지 않는다) ② 이 기기의 주 아닌 워크트리 `head_sha` × 끝 ③ 열린 항목(open · claimed)의 같은
+프로젝트 선행 `dep_sha` × 끝. 이 기기가 이미 답해 저장된 물음은 다시 묻지 않고, 이번에 bad-ref · orphan 이라 답한 것은 뒤로 민다(저장하지
+않으니 다음에 다시 나온다). `files` 는 끝 커밋의 `.flightdeck.yaml` 을 이 기기가 아직 답하지 않았으면 하나. `tree_paths` 는 서브 프로젝트
+정의 전부(가려진 것 포함)의 범위 합집합이고, 정의가 없으면 칸이 없다. `next_after_s` 는 이 기기에 이 프로젝트의 닫히지 않은 세션이
+있으면 30, 없으면 300.
+
+**fork 나무는 「미확인」이다.** 이 판은 워크트리 fork 커밋의 나무를 받지 않는다 - 브랜치 몫 서브 프로젝트 판정이 관측을 읽게 되면 fork
+쪽은 미확인으로 다룬다(그림자 비교 카드 몫).
 
 ### CLI `bin/fd`
 

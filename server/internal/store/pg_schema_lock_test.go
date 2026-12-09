@@ -265,7 +265,7 @@ func TestPGObsTxAfterRemovalWritesNothing(t *testing.T) {
 	seed(t, s, "p")
 	seed(t, s, "q")
 	rm := hold(t, s.Tx, func(x *Tx) error {
-		if _, err := lockProjectRow(x.ctx, x.tx, "p", projectRowRemove); err != nil {
+		if _, err := s.lockProjectRow(x.ctx, x.tx, "p", projectRowRemove); err != nil {
 			return err
 		}
 		_, err := x.tx.ExecContext(x.ctx, `DELETE FROM project WHERE id = ?`, "p")

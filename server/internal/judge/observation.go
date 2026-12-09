@@ -165,7 +165,8 @@ func ObsWorktreePlan(have []ObsWorktreeHave, want []ObsWorktree) (steps []ObsWor
 // ObsKey 는 물음 하나의 열쇠다: ancestry 면 (sha, tip_sha), file 이면 (commit, path).
 type ObsKey struct{ Kind, A, B string }
 
-func compareObsKey(x, y ObsKey) int {
+// CompareObsKey 는 물음 열쇠의 순서(종류 · a · b)다 - 쓰기 순서 · 정렬의 한 자리다.
+func CompareObsKey(x, y ObsKey) int {
 	return cmp.Or(cmp.Compare(x.Kind, y.Kind), cmp.Compare(x.A, y.A), cmp.Compare(x.B, y.B))
 }
 
@@ -196,7 +197,7 @@ func ObsAnswerSet(in []ObsAnswer) ([]ObsAnswer, error) {
 			return nil, &ObsRefusal{Code: ObsAnswerShape, Detail: "답은 " + a.Kind + " 물음에 맞는 결과 · 내용 · 오류 가운데 정확히 하나여야 한다"}
 		}
 	}
-	slices.SortStableFunc(out, func(x, y ObsAnswer) int { return compareObsKey(x.ObsKey, y.ObsKey) })
+	slices.SortStableFunc(out, func(x, y ObsAnswer) int { return CompareObsKey(x.ObsKey, y.ObsKey) })
 	merged := out[:0]
 	for _, a := range out {
 		if n := len(merged); n > 0 && merged[n-1].ObsKey == a.ObsKey {

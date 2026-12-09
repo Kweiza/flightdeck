@@ -86,6 +86,32 @@ func ClassifyError(err error) Classified {
 		return Classified{Status: att.Status, Code: att.Code, Message: att.Message, Current: att.Current}
 	}
 
+	// 관측 올리기(PUT /api/v1/observations)의 거절. 꼴 · 답 묶음 거절은 코드와 칸 이름 · 사유만 싣는다(경로 원문 · 자격 지문을 안 싣는다).
+	var obsForbidden *service.ObsForbiddenError
+	if errors.As(err, &obsForbidden) || errors.Is(err, store.ErrObsPrincipal) {
+		reason := "관측은 계정 기기 토큰 주체가 자기 기기 좌표로만 한다"
+		if obsForbidden != nil {
+			reason = obsForbidden.Reason
+		}
+		return Classified{Status: http.StatusForbidden, Code: "observation_forbidden", Message: reason,
+			Guidance: "관측은 계정에 묶인 기기 토큰(Authorization: Bearer)으로 올린다: fd login."}
+	}
+	var obsRefused *judge.ObsRefusal
+	if errors.As(err, &obsRefused) {
+		return Classified{Status: http.StatusBadRequest, Code: obsRefused.Code, Message: obsRefused.Detail,
+			Guidance: "아무것도 안 적었다. 그 칸을 고쳐 새 seq 로 다시 채집해 보낸다."}
+	}
+	var obsSeq *service.ObsSeqReusedError
+	if errors.As(err, &obsSeq) {
+		return Classified{Status: http.StatusConflict, Code: "obs_seq_reused", Message: obsSeq.Error(),
+			Guidance: "seq 카운터를 되감았다. 카운터를 잃었으면 fd login 으로 토큰을 다시 받는다(새 세대)."}
+	}
+	var obsSchema *store.ObsSchemaError
+	if errors.As(err, &obsSchema) {
+		return Classified{Status: http.StatusServiceUnavailable, Code: "obs_schema_mismatch",
+			Message: "원장 판이 이 서버의 판과 달라 관측을 적재하지 않았다(판올림 · 내림 중)", Guidance: "다음 계기에 새로 채집해 보낸다."}
+	}
+
 	// 검색어가 상한보다 길다. 질의를 돌리기 전에 거절한 입력 오류라 400 이다.
 	var longSearch *store.SearchQueryTooLongError
 	if errors.As(err, &longSearch) {

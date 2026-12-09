@@ -461,9 +461,18 @@ func TestNonUploadBodiesKeepTheCap(t *testing.T) {
 		{http.MethodPut, "/api/v1/attachments/..", false},
 		{http.MethodPut, "/api/v1/items/a", false},
 		{http.MethodPut, "/api/v1/attachments%2Fa", false},
+		// 관측 올리기는 정확히 한 경로 · 한 메서드다.
+		{http.MethodPut, "/api/v1/observations", true},
+		{http.MethodPost, "/api/v1/observations", false},
+		{http.MethodPatch, "/api/v1/observations", false},
+		{http.MethodPut, "/api/v1/observations/", false},
+		{http.MethodPut, "/api/v1/observations/x", false},
+		{http.MethodPut, "//api/v1/observations", false},
+		{http.MethodPut, "/api/v1/%6Fbservations", false},
+		{http.MethodPut, "/api/v1/observations%2F", false},
 	} {
-		if got := JudgeStreamUpload(c.method, c.path); got != c.want {
-			t.Errorf("JudgeStreamUpload(%s %s) = %v", c.method, c.path, got)
+		if got := JudgeOwnBodyWrite(c.method, c.path); got != c.want {
+			t.Errorf("JudgeOwnBodyWrite(%s %s) = %v", c.method, c.path, got)
 		}
 	}
 }

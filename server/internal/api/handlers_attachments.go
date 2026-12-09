@@ -12,16 +12,17 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 첨부 표면(설계 「첨부」): PUT · HEAD /api/v1/attachments/{sha256} · POST /api/v1/attachments/refs · GET /att/{sha256}.
 //
-// ★ PUT 은 스트리밍이다 - 멱등 미들웨어의 본문 읽기(1 MiB 상한)를 건너뛰는 경로는 JudgeStreamUpload 하나가 고른다. 다른 모든 경로 · 메서드의
+// ★ PUT 은 스트리밍이다 - 멱등 미들웨어의 본문 읽기(1 MiB 상한)를 건너뛰는 경로는 JudgeOwnBodyWrite 하나가 고른다. 다른 모든 경로 · 메서드의
 // 1 MiB 상한은 그대로다.
 
-// HeaderAttachments 는 첨부 표면의 능력 머리다. 사슬 맨 앞(withAttachmentMark)이 첨부 경로 묶음의 모든 응답(게이트 401 · 한도 429 포함)에
+// HeaderAttachments 는 첨부 표면의 능력 머리다. 사슬 맨 앞(withCapabilityMarks)이 첨부 경로 묶음의 모든 응답(게이트 401 · 한도 429 포함)에
 // 단다. 클라이언트는 401 · 403 · 429 · 5xx 를 먼저 해석하고, 이 머리가 없는 404 만 「첨부를 모르는 옛 서버」로 읽는다.
 const HeaderAttachments = "Fd-Attachments"
 
@@ -42,11 +43,12 @@ var (
 // uploadPrefix 는 올리기 경로의 앞이다(mux 의 `PUT /api/v1/attachments/{sha}` 와 같은 글).
 const uploadPrefix = "/api/v1/attachments/"
 
-// JudgeStreamUpload 는 이 요청이 스트리밍 올리기(멱등 본문 읽기 밖)인가다. 순수 함수다. mux 가 실제로 올리기 처리기로 보내는 꼴 - 이스케이프된
-// 경로가 정확히 `/api/v1/attachments/<한 마디>` - 만 참이다: 빈 마디(`//`) · 꼬리 `/` · 깊은 마디 · `.` · `..`(mux 가 정리해 다른 곳으로
-// 돌린다) · 다른 메서드는 거짓이다(1 MiB 상한 그대로). 마디 꼴(64 소문자 hex)은 처리기가 본문을 읽기 전에 잰다(400 bad_sha256).
+// judgeAttachmentUpload 는 이 요청이 스트리밍 올리기인가다. 순수 함수다. mux 가 실제로 올리기 처리기로 보내는 꼴 - 이스케이프된 경로가
+// 정확히 `/api/v1/attachments/<한 마디>` - 만 참이다: 빈 마디(`//`) · 꼬리 `/` · 깊은 마디 · `.` · `..`(mux 가 정리해 다른 곳으로 돌린다) ·
+// 다른 메서드는 거짓이다(1 MiB 상한 그대로). 마디 꼴(64 소문자 hex)은 처리기가 본문을 읽기 전에 잰다(400 bad_sha256).
 // ★ 빈 조각을 버리는 pathSegments 로 재지 않는다 - 그러면 꼬리 `/` · `//` 가 붙은, 처리기에 안 닿는 경로까지 면제된다.
-func JudgeStreamUpload(method, escapedPath string) bool {
+// 부르는 자리는 JudgeOwnBodyWrite 하나다.
+func judgeAttachmentUpload(method, escapedPath string) bool {
 	if method != http.MethodPut || !strings.HasPrefix(escapedPath, uploadPrefix) {
 		return false
 	}
@@ -60,11 +62,15 @@ func AttachmentSurface(escapedPath string) bool {
 	return (len(seg) >= 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "attachments") || (len(seg) >= 1 && seg[0] == "att")
 }
 
-// withAttachmentMark 는 첨부 경로 묶음의 모든 응답에 능력 머리를 단다 - 처리기 앞 층의 응답(401 · 403 · 429 · 503)에도 실리게 사슬 맨 앞이다.
-func (s *server) withAttachmentMark(next http.Handler) http.Handler {
+// withCapabilityMarks 는 능력 머리가 있는 표면(첨부 경로 묶음 · 관측 경로)의 모든 응답에 그 머리를 단다 - 처리기 앞 층의 응답(401 · 403 ·
+// 429 · 503)에도 실리게 사슬 맨 앞이다.
+func (s *server) withCapabilityMarks(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if AttachmentSurface(r.URL.EscapedPath()) {
 			w.Header().Set(HeaderAttachments, "1")
+		}
+		if r.URL.EscapedPath() == model.ObservationsPath {
+			w.Header().Set(model.HeaderObservations, "1")
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -74,7 +80,7 @@ func (s *server) withAttachmentMark(next http.Handler) http.Handler {
 // 결과는 모이지 않는다(store 가 커밋 뒤에만 옮긴다).
 func (s *server) withAttachmentRefs(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isWrite(r.Method) || JudgeStreamUpload(r.Method, r.URL.EscapedPath()) {
+		if !isWrite(r.Method) || JudgeOwnBodyWrite(r.Method, r.URL.EscapedPath()) {
 			next.ServeHTTP(w, r)
 			return
 		}
