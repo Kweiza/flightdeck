@@ -26,7 +26,8 @@ func TestMain(m *testing.M) {
 		os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr))
 	}
 	code := m.Run()
-	removeSharedTools() // 절차 시험의 공용 대역 실행 파일(sharedTool)
+	// 절차 시험의 공용 대역 실행 파일(sharedTool)을 지운다. 패닉 · -timeout 으로 끝나면 여기 안 와 $TMPDIR/fd-fake-tools-* 가 남는다.
+	removeSharedTools()
 	os.Exit(code)
 }
 

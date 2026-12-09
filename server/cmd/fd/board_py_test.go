@@ -235,7 +235,6 @@ type pyAct struct {
 // 이 기계의 부하에 달려 있어(부하 걸린 macOS 에서 board 가져오기가 수 초) 그것까지 창 안에 두면 첫 요청이 잠금에 닿기 전에 대기
 // 상한이 먼저 끝난다. 창 안에는 이 시험이 재는 길(board.perform → /healthz → POST /act)만 둔다.
 func TestBoardHumanActRaceThroughPython(t *testing.T) {
-	t.Parallel()
 	pys := boardPythons(t)
 	if len(pys) == 0 {
 		t.Skip("python3 가 없다, 보드 경합 시험을 못 돌린다")

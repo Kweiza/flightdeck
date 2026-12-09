@@ -405,7 +405,7 @@ func newProcRig(t *testing.T, shell procShell, procs readmeProcs) *procRig {
 }
 
 // tool 은 이 판의 대역 bin 에 name 이라는 대역 실행 파일(본문 body)을 둔다 - 이미 있으면 바꾼다. 파일은 sharedTool 의 공용 자리를
-// 가리키는 링크다: 링크 자리에 바로 쓰면 공용 파일이 바뀌므로, 판의 대역을 바꿀 때는 언제나 이것으로 한다.
+// 가리키는 링크다. 링크 자리에 바로 쓰면 공용 파일이 바뀌므로 write 는 대역 bin 아래를 거절한다 - 판의 대역은 이것으로만 바꾼다.
 func (r *procRig) tool(name, body string) {
 	r.t.Helper()
 	linkTool(r.t, filepath.Join(r.bin, name), body)
@@ -499,6 +499,9 @@ func (r *procRig) off() string             { return r.on() + ".off" }
 
 func (r *procRig) write(path, body string) {
 	r.t.Helper()
+	if rel, err := filepath.Rel(r.bin, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		r.t.Fatalf("%s 는 대역 bin 아래다 - 그 자리는 공용 대역을 가리키는 링크라 바로 쓰면 공용 파일이 바뀐다. tool 로 바꿔라", path)
+	}
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		r.t.Fatal(err)
 	}

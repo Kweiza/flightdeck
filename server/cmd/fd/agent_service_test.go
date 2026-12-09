@@ -46,9 +46,7 @@ func fakePluginRoot(t *testing.T, parent, v, script string) string {
 	if script == "" {
 		script = "#!/bin/sh\nexit 0\n"
 	}
-	if err := os.WriteFile(filepath.Join(root, "bin", "fd"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	linkTool(t, filepath.Join(root, "bin", "fd"), script) // 본문이 같은 판끼리 공용 대역을 가리킨다 - $0 은 이 판의 자리다
 	r, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
