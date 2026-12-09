@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -115,11 +116,23 @@ func ledgerBackupOnce(ctx context.Context, st *store.Store, spot ledger.Spot, at
 	if ledgerDataUnchanged(files, spot.Dir) {
 		return files, false, nil
 	}
+	// ★ 쓰기 직전에 문맥을 한 번 더 본다. 서버 잠금을 잃으면 문맥이 끊기는데 ledger.Write 는 문맥을 안 본다 - 여기서 서면
+	//   잃은 서버가 자리를 덮지 않는다. 이미 시작한 Write 는 끝까지 가지만 파일마다 tmp → rename 이라 반쯤 쓴 파일은 없다.
+	if beforeLedgerWrite != nil {
+		beforeLedgerWrite()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	if _, err := ledger.Write(files, spot.Dir); err != nil {
 		return nil, false, err
 	}
 	return files, true, nil
 }
+
+// beforeLedgerWrite 는 시험의 관측 자리다: 회차가 원장을 읽고 인코딩한 뒤, 쓰기 직전의 문맥 확인 바로 앞에서 불린다(운영은 nil).
+// 시험이 거기서 문맥을 끊어 「읽은 뒤 잠금을 잃은 회차」가 자리를 안 덮는지를 시간 없이 잰다.
+var beforeLedgerWrite func()
 
 // ledgerBackupState 는 마지막 회차의 관측이다 — cmd/fd 안의 표현이다.
 type ledgerBackupState struct {
@@ -186,8 +199,38 @@ func ledgerBackupStatusOf(s ledgerBackupState) api.LedgerBackupStatus {
 	return out
 }
 
-// tick 은 한 회차를 돌고 그 결과를 기억한다.
+// tick 은 자리의 쓰기 잠금(ledger.LockSpot)을 잡고 한 회차를 돈 뒤 그 결과를 기억한다.
+//
+// ★ 잠금이 회차 전체(원장 읽기 · 주인 판정 · 데이터 파일 · 저널)를 덮는다. 서버 잠금을 잃은 앞 서버가 상실을 알아채기 전에 새
+// 서버가 같은 자리를 쓰면, 낡은 읽기가 새 파일을 덮거나 두 회차가 저널의 같은 부모에 커밋해 한 세대를 잃는다.
+//
+// ★ 남이 쥐고 있으면 기다리지 않고 이 회차를 건너뛴다(경고 한 줄, 다음 회차에 다시). 기억한 상태는 그대로 둔다 - 마지막으로
+// 끝난 회차가 여전히 그 상태의 정답이다.
 func (j *ledgerBackupJob) tick(ctx context.Context, at time.Time) {
+	release, err := ledger.LockSpot(j.spot.Dir)
+	if errors.Is(err, ledger.ErrSpotBusy) {
+		j.log.Warn("판단 원장 백업 자리를 다른 쓰기가 쥐고 있어 이 회차를 건너뛴다 — 다음 회차에 다시 시도한다",
+			"route", clip(j.route, 200))
+		return
+	}
+	if err != nil {
+		j.log.Error("판단 원장 백업 실패 — 다음 회차에 다시 시도한다", "route", clip(j.route, 200), "error", err.Error())
+		j.remember(ledgerBackupState{lastAt: at, route: j.route, outcome: "failed", detail: err.Error()})
+		return
+	}
+	defer release()
+	j.remember(j.round(ctx, at))
+}
+
+// remember 는 회차의 관측을 기억한다.
+func (j *ledgerBackupJob) remember(s ledgerBackupState) {
+	j.mu.Lock()
+	j.state = s
+	j.mu.Unlock()
+}
+
+// round 는 잠금 안의 한 회차다 - 파일과 저널을 쓰고 그 관측을 낸다.
+func (j *ledgerBackupJob) round(ctx context.Context, at time.Time) ledgerBackupState {
 	files, wrote, err := ledgerBackupOnce(ctx, j.st, j.spot, at.UTC().Truncate(time.Microsecond).Format(stampLayout))
 	next := ledgerBackupState{lastAt: at, route: j.route}
 	switch {
@@ -228,10 +271,7 @@ func (j *ledgerBackupJob) tick(ctx context.Context, at time.Time) {
 			next.journal = "unchanged"
 		}
 	}
-
-	j.mu.Lock()
-	j.state = next
-	j.mu.Unlock()
+	return next
 }
 
 // Run 은 주기 잡이다. ctx 가 끝나면 돌아온다.

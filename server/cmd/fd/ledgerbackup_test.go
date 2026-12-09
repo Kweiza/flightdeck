@@ -621,3 +621,94 @@ func TestLedgerBackupRefusesAnotherLedgersHomeDir(t *testing.T) {
 		t.Fatalf("운영 회차가 막혔다: %+v", s)
 	}
 }
+
+// spotEntries 는 자리의 항목 이름이다(잠금 파일 밖).
+func spotEntries(t *testing.T, dir string) []string {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range ents {
+		if e.Name() != ledger.LockName {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
+// 다른 쓰기(다른 서버의 회차)가 자리의 잠금을 쥔 동안 이 서버의 회차는 기다리지 않고 건너뛴다 - 자리에 한 바이트도 안 쓰고 저널도
+// 안 밀며, 기억한 상태도 안 바꾼다. 잠금이 풀리면 다음 회차가 쓴다.
+//
+// ★ 잠금을 쥔 쪽을 시험이 쥔다 - 시간에 기대지 않는다.
+func TestLedgerBackupSkipsWhileSpotLocked(t *testing.T) {
+	ctx := context.Background()
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog())
+	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddJudgment(ctx, model.Judgment{Project: "p", Kind: model.JudgmentDecision, Body: "판단"}); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "ledger")
+	j := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: out}, time.Hour)
+	at := time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC)
+
+	release, err := ledger.LockSpot(out)
+	if err != nil {
+		t.Fatalf("시험이 자리 잠금을 못 잡았다: %v", err)
+	}
+	j.tick(ctx, at)
+	if s := j.State(); !s.lastAt.IsZero() || s.outcome != "" || s.journal != "" {
+		t.Errorf("잠금을 남이 쥐었는데 회차가 돌았다: %+v", s)
+	}
+	if got := spotEntries(t, out); len(got) != 0 {
+		t.Errorf("잠금을 남이 쥐었는데 자리에 썼다: %v", got)
+	}
+	release()
+
+	j.tick(ctx, at.Add(time.Hour))
+	if s := j.State(); s.outcome != "wrote" || s.journal != "committed" {
+		t.Errorf("잠금이 풀린 뒤 회차가 안 썼다: %+v", s)
+	}
+	if journalCommits(t, out) != 1 {
+		t.Errorf("저널 커밋이 %d 다 - 1 이어야 한다", journalCommits(t, out))
+	}
+	// 회차가 끝나면 잠금을 놓는다 - 다음 쓰기(다른 서버)가 잡을 수 있다.
+	again, err := ledger.LockSpot(out)
+	if err != nil {
+		t.Fatalf("회차가 끝났는데 잠금이 안 풀렸다: %v", err)
+	}
+	again()
+}
+
+// 원장을 읽은 뒤 쓰기 전에 문맥이 끊기면(서버 잠금을 잃었다) 회차는 자리를 안 덮고 실패로 남으며, 반쯤 쓴 파일 · 임시 파일 · 저널
+// 커밋을 남기지 않는다. 이미 시작한 ledger.Write 는 끝까지 가지만 파일마다 tmp → rename 이다(write_test.go 가 단마다 잰다).
+func TestLedgerBackupStopsBeforeWriteWhenContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog())
+	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "ledger")
+	j := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: out}, time.Hour)
+
+	beforeLedgerWrite = cancel
+	t.Cleanup(func() { beforeLedgerWrite = nil })
+	j.tick(ctx, time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC))
+
+	s := j.State()
+	if s.outcome != "failed" || !strings.Contains(s.detail, context.Canceled.Error()) {
+		t.Errorf("문맥이 끊긴 회차가 %q(%q) 다 - 문맥 끊김 실패여야 한다", s.outcome, s.detail)
+	}
+	if s.journal != "" {
+		t.Errorf("쓰지 않은 회차가 저널을 밀었다(%q)", s.journal)
+	}
+	for _, n := range spotEntries(t, out) {
+		if n != ledgermark.File {
+			t.Errorf("문맥이 끊긴 회차가 자리에 %q 를 남겼다", n)
+		}
+	}
+}
