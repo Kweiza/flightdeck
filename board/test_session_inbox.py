@@ -839,13 +839,18 @@ class RealHttp(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp)
         with open(os.path.join(tmp, "machine-id"), "w") as f:
             f.write("m-1")
-        start = time.monotonic()
-        out = S.notify("p", "c1", "note", B.fd_get, B.drop_inbox, registry=os.path.join(tmp, "none"), log=lambda l: None,
-                       environ={"FD_STATE_DIR": tmp}, budget=S.Budget(seconds=0.3))
-        took = time.monotonic() - start
+        # 「예산에서 끊었다」는 걸린 시간으로 재지 않는다(부하에서 늦음만으로 진다). GET 에 넘긴 기한을 기록해 남은 예산과 맞댄다 - 멈춘
+        # 시계라 남은 몫은 정확히 0.3초다. 기한을 안 넘기면(보드 기본 기한까지 기다리면) None 이 기록된다.
+        timeouts = []
+
+        def fetch(path, timeout=None, **query):
+            timeouts.append(timeout)
+            return B.fd_get(path, timeout=timeout, **query)
+        out = S.notify("p", "c1", "note", fetch, B.drop_inbox, registry=os.path.join(tmp, "none"), log=lambda l: None,
+                       environ={"FD_STATE_DIR": tmp}, budget=S.Budget(seconds=0.3, clock=lambda: 0))
         self.assertEqual([s[:1] for s in self.seen], [("GET",)])
         self.assertIn("item=c1", self.seen[0][1])
-        self.assertLess(took, 3, "느린 GET 을 예산(0.3초)이 아니라 보드 기본 기한(10초)까지 기다렸다")
+        self.assertEqual(timeouts, [0.3], "느린 GET 의 기한이 남은 예산(0.3초)이 아니다")
         self.assertEqual(out["result"], "unread")
 
     def test_drop_carries_the_generation_read(self):

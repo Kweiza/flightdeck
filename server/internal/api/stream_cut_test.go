@@ -79,9 +79,12 @@ func recv[T any](t *testing.T, what string, ch <-chan T, wait time.Duration) T {
 	panic("닿지 않는다")
 }
 
-// 철회 → 열린 스트림 끊기는 1초 안이다. 시계는 **COMMIT 직전 표지**(끝 보류를 건 때)에서 시작하고, 예약 이벤트 흘리기를 지연 트리거로 2초
-// 막아 둔다 - 끊기가 흘리기 뒤에 있으면 이 시험이 빨갛다. ① 대상 처리기 반환 ② 읽는 쪽 끝(정상 EOF - 전송 절단이 아니다) ③ 같은 토큰 새
-// 요청 401 을 철회 응답이 오기 전에 따로 잰다. 같은 계정의 다른 기기 · 다른 계정 스트림은 산다.
+// 철회 → 열린 스트림 끊기는 예약 이벤트 흘리기를 안 기다린다. 흘리기를 지연 트리거로 2초 막아 두고 ① 대상 처리기 반환 ② 읽는 쪽 끝(정상
+// EOF - 전송 절단이 아니다) ③ 같은 토큰 새 요청 401 이 모두 **COMMIT 직전 표지 뒤 · 철회 응답 앞**인지 잰다 - 끊기가 흘리기 뒤에 있으면
+// 철회 응답이 먼저라 이 시험이 빨갛다. 같은 계정의 다른 기기 · 다른 계정 스트림은 산다.
+//
+// ★ 「1초 안」을 걸린 시간의 위 문턱으로 재지 않는다(부하에서 늦음만으로 졌다). 흘리기가 끊기와 응답 사이에 2초를 끼우므로, 순서가
+// 같은 계약을 시간 없이 잰다.
 func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	f := newStreamFixture(t, nil, nil)
 	for _, q := range []string{
@@ -98,15 +101,17 @@ func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	f.drainExits()
 
 	var answered atomic.Bool
+	var answeredAt atomic.Int64
 	cut := make(chan string, 1)
 	go func() {
 		w := f.e.write(http.MethodPost, "/api/v1/devices/m-kim/revoke", map[string]any{}, bearer(f.admin))
+		answeredAt.Store(time.Now().UnixNano())
 		answered.Store(true)
 		n, ok := decodeBody(t, w)["streams_cut"].(float64)
 		cut <- fmt.Sprintf("%d %v %v", w.Code, ok, n)
 	}()
 	t0 := recv(t, "COMMIT 직전 표지", marks, 3*time.Second)
-	tEnd := f.exitOf(t, "/api/v1/stream", 3*time.Second)
+	tEnd := f.exitOf(t, "/api/v1/stream", streamWait)
 	_, code, body := f.dial(t, f.ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim)
 	t401, early := time.Now(), !answered.Load()
 	if code != http.StatusUnauthorized || !strings.Contains(body, auth.CodeCredentialRevoked) {
@@ -115,19 +120,20 @@ func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	if !early {
 		t.Fatal("철회 응답이 401 보다 먼저 왔다 - 흘리기 지연 트리거가 안 걸렸다(시험 장치)")
 	}
-	rest, fin := kim.end(t, "철회된 스트림", 3*time.Second)
+	rest, fin := kim.end(t, "철회된 스트림", streamWait)
 	if byeOf(rest) != store.EndRevoked || fin.err != io.EOF {
 		t.Fatalf("작별 = %q 끝 = %v (정상 EOF 여야 한다)", byeOf(rest), fin.err)
-	}
-	for what, at := range map[string]time.Time{"처리기 반환": tEnd, "읽는 쪽 끝": fin.at, "새 요청 401": t401} {
-		if d := at.Sub(t0); d > time.Second || d < 0 {
-			t.Errorf("%s 가 COMMIT 직전 표지 뒤 %v", what, d)
-		}
 	}
 	kim2.quiet(t, "같은 계정 다른 기기", 200*time.Millisecond)
 	lee.quiet(t, "다른 계정", 10*time.Millisecond)
 	if got := recv(t, "철회 응답", cut, 5*time.Second); got != "200 true 1" {
 		t.Fatalf("철회 응답(상태 · streams_cut 있음 · 값) = %s", got)
+	}
+	answer := time.Unix(0, answeredAt.Load())
+	for what, at := range map[string]time.Time{"처리기 반환": tEnd, "읽는 쪽 끝": fin.at, "새 요청 401": t401} {
+		if at.Before(t0) || !at.Before(answer) {
+			t.Errorf("%s 가 COMMIT 직전 표지 뒤 %v · 철회 응답 앞 %v - 표지 뒤 · 응답 앞이어야 한다(흘리기를 기다렸다)", what, at.Sub(t0), answer.Sub(at))
+		}
 	}
 	if l := metricLine(f.metrics(t), `flightdeck_device_stream_closes_total{reason="revoked"}`); !strings.HasSuffix(l, " 1") {
 		t.Fatalf("철회 닫힘 지표 = %q", l)
@@ -337,9 +343,12 @@ func TestDeviceStreamCandidateGap(t *testing.T) {
 	}
 }
 
-// 세마포어 자리를 기다리는 스트림도 철회 1초 안에 끝난다 - 끝 표시가 스트림 문맥을 취소해 자리 대기 · 질의를 깬다.
+// 세마포어 자리를 기다리는 스트림도 철회에 곧 끝난다 - 끝 표시가 스트림 문맥을 취소해 자리 대기 · 질의를 깬다.
+//
+// ★ 「곧」은 걸린 시간의 위 문턱으로 재지 않는다(부하에서 늦음만으로 졌다). 자리 대기의 기한(streamBudget)을 한 시간으로 두면 대기를 끝낼
+// 것은 철회의 취소뿐이라, 천장 안에 반환한 것 자체가 그 취소가 깨웠다는 것이다.
 func TestDeviceStreamRevokeWhileWaitingForDBSlot(t *testing.T) {
-	f := newStreamFixture(t, nil, nil)
+	f := newStreamFixture(t, nil, func(e *env) { e.srv.streamBudget = time.Hour })
 	kim, _ := f.open(t, f.kim)
 	f.drainExits()
 	for range cap(f.e.srv.streamSem) {
@@ -352,12 +361,9 @@ func TestDeviceStreamRevokeWhileWaitingForDBSlot(t *testing.T) {
 	}()
 	f.ring(t, f.kim2, "wait")
 	time.Sleep(100 * time.Millisecond) // 깨운 스트림이 자리 대기에 앉는다
-	t0 := time.Now()
 	f.revoke(t, "m-kim")
-	if d := f.exitOf(t, "/api/v1/stream", 3*time.Second).Sub(t0); d > time.Second {
-		t.Fatalf("자리를 기다리던 스트림이 철회 뒤 %v 에 끝났다", d)
-	}
-	if rest, _ := kim.end(t, "자리 대기 중 철회", time.Second); byeOf(rest) != store.EndRevoked {
+	f.exitOf(t, "/api/v1/stream", streamWait)
+	if rest, _ := kim.end(t, "자리 대기 중 철회", streamWait); byeOf(rest) != store.EndRevoked {
 		t.Fatalf("작별 = %q", byeOf(rest))
 	}
 	// 못 얻은 자리 대기도 자리 얻기 분포에 든다(초기 읽기 하나 + 끊긴 대기 하나).
@@ -366,8 +372,10 @@ func TestDeviceStreamRevokeWhileWaitingForDBSlot(t *testing.T) {
 	}
 }
 
-// 프레임 관문: 「끝 검사를 지난 직후 철회」(관문 통과 직후 끼움)에서도 두 SSE 경로 모두 처리기가 1초 안에 반환하고, 끝 뒤에 새 프레임을
+// 프레임 관문: 「끝 검사를 지난 직후 철회」(관문 통과 직후 끼움)에서도 두 SSE 경로 모두 처리기가 곧 반환하고, 끝 뒤에 새 프레임을
 // 시작하지 않는다(이미 시작한 하나만 나갈 수 있다).
+//
+// ★ 「곧」은 천장(streamWait)으로 잰다 - 박자(Heartbeat)가 한 시간이라 끝 표시를 놓친 처리기를 다음에 깨울 것이 없다.
 func TestFrameGateRevokeRightAfterTheEndCheck(t *testing.T) {
 	var armed atomic.Pointer[func()]
 	f := newStreamFixture(t, nil, func(e *env) {
@@ -391,21 +399,14 @@ func TestFrameGateRevokeRightAfterTheEndCheck(t *testing.T) {
 			d, _ = f.open(t, c.tok)
 		}
 		f.drainExits()
-		var t0 time.Time
-		fire := func() {
-			t0 = time.Now()
-			f.revoke(t, c.machine)
-		}
+		fire := func() { f.revoke(t, c.machine) }
 		armed.Store(&fire)
 		c.write()
-		end := f.exitOf(t, c.path, 3*time.Second)
+		f.exitOf(t, c.path, streamWait)
 		if armed.Load() != nil {
 			t.Fatalf("%s: 끼움이 안 불렸다", c.path)
 		}
-		if dt := end.Sub(t0); dt > time.Second {
-			t.Fatalf("%s: 끝 검사 직후 철회 뒤 처리기가 %v 에 반환했다", c.path, dt)
-		}
-		rest, _ := d.end(t, c.path, time.Second)
+		rest, _ := d.end(t, c.path, streamWait)
 		data := 0
 		for _, fr := range rest {
 			if fr.comment == "" {
@@ -546,10 +547,13 @@ func (f *streamFixture) blocked(t *testing.T, kind subKind, machine string) {
 	}
 }
 
-// 「이미 막힌 Flush」: 읽지 않는 피어(쓰기가 막힌 연결)에서 철회 → 두 경로 모두 처리기 반환 ≤ 1초(작별 없음 허용). 철회가 없으면 기기
-// 스트림은 쓰기 기한 뒤 write 사유로 반환한다(고루틴이 돌아온다).
+// 「이미 막힌 Flush」: 읽지 않는 피어(쓰기가 막힌 연결)에서 철회 → 두 경로 모두 처리기가 곧 반환한다(작별 없음 허용). 철회가 없으면 기기
+// 스트림은 쓰기 기한 뒤 write 사유로 반환한다(TestDeviceStreamWriteDeadlineFreesTheHandler).
+//
+// ★ 「곧」은 걸린 시간의 위 문턱으로 재지 않는다(부하에서 늦음만으로 졌다). 쓰기 기한을 한 시간으로 두면 막힌 Flush 를 풀 것은 철회의
+// 끊기뿐이라, 천장(streamWait) 안에 반환한 것 자체가 그 끊기가 풀었다는 것이다.
 func TestFrameGateBlockedFlush(t *testing.T) {
-	f := newStreamFixture(t, nil, nil)
+	f := newStreamFixture(t, func(o *Options) { o.StreamWriteTimeout = time.Hour }, nil)
 	ts, stuck := f.stuckServer(t)
 	kim, code, body := f.dial(t, ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim)
 	if code != http.StatusOK {
@@ -566,25 +570,22 @@ func TestFrameGateBlockedFlush(t *testing.T) {
 	f.ring(t, f.kim2, "wake")
 	f.blocked(t, subDevice, "m-kim")
 	f.drainExits()
-	t0 := time.Now()
 	f.revoke(t, "m-kim")
-	if d := f.exitOf(t, "/api/v1/stream", 3*time.Second).Sub(t0); d > time.Second {
-		t.Fatalf("막힌 기기 스트림이 철회 뒤 %v 에 반환했다", d)
-	}
+	f.exitOf(t, "/api/v1/stream", streamWait)
 
 	testFrame(t, f.e.srv.hub)
 	f.blocked(t, subScreen, "m-lee")
-	t0 = time.Now()
 	f.revoke(t, "m-lee")
-	if d := f.exitOf(t, "/events", 3*time.Second).Sub(t0); d > time.Second {
-		t.Fatalf("막힌 화면 구독이 철회 뒤 %v 에 반환했다", d)
-	}
+	f.exitOf(t, "/events", streamWait)
 }
 
 // 막힌 쓰기는 DB 자리 · 풀 연결을 쥐지 않는다(쪽을 메모리로 다 읽고 놓은 뒤에 쓴다) - 막힌 피어가 자리 수(2)만큼 있어도 다른 스트림의
 // 새 알림은 곧 닿는다.
+//
+// ★ 「곧」은 걸린 시간의 위 문턱으로 재지 않는다(부하에서 늦음만으로 졌다). 쓰기 기한 · 자리 대기 기한을 한 시간으로 두면 막힌 쓰기가 자리를
+// 쥐었을 때 그 자리를 풀 것이 없어 옆 스트림의 알림은 천장(streamWait) 안에 못 온다.
 func TestBlockedWritersHoldNoDBSlot(t *testing.T) {
-	f := newStreamFixture(t, nil, nil)
+	f := newStreamFixture(t, func(o *Options) { o.StreamWriteTimeout = time.Hour }, func(e *env) { e.srv.streamBudget = time.Hour })
 	ts, stuck := f.stuckServer(t)
 	for _, tok := range []string{f.kim, f.kim} {
 		d, code, body := f.dial(t, ts.URL, "/api/v1/stream", "Authorization", "Bearer "+tok)
@@ -610,10 +611,9 @@ func TestBlockedWritersHoldNoDBSlot(t *testing.T) {
 		}
 		return n == 2
 	})
-	start := time.Now()
 	n := f.ring(t, f.lee, "free")
-	if fr := lee.next(t, "막힌 피어 옆 스트림", 2*time.Second); fr.id != fmt.Sprint(n) || fr.at.Sub(start) > time.Second {
-		t.Fatalf("막힌 피어 둘 옆의 새 알림 %q 이 %v 걸렸다", fr.raw, fr.at.Sub(start))
+	if fr := lee.next(t, "막힌 피어 옆 스트림", streamWait); fr.id != fmt.Sprint(n) {
+		t.Fatalf("막힌 피어 둘 옆의 새 알림 %q - %d 여야 한다", fr.raw, n)
 	}
 	f.revoke(t, "m-kim") // 막힌 처리기를 풀어 서버 닫기가 쓰기 기한을 안 기다리게
 }
@@ -628,11 +628,9 @@ func TestDeviceStreamWriteDeadlineFreesTheHandler(t *testing.T) {
 	kim.next(t, "ready", 2*time.Second)
 	stuck.Store(true)
 	f.drainExits()
-	t0 := time.Now()
 	f.ring(t, f.kim2, "wake")
-	if d := f.exitOf(t, "/api/v1/stream", 5*time.Second).Sub(t0); d > 2*time.Second {
-		t.Fatalf("읽지 않는 피어의 처리기가 %v 에 반환했다(쓰기 기한 300ms)", d)
-	}
+	// 천장을 기본 쓰기 기한(10초)의 절반으로 둔다 - 옵션의 300ms 대신 기본값을 쓰면 천장 안에 못 돌아온다(걸린 시간의 위 문턱은 두지 않는다).
+	f.exitOf(t, "/api/v1/stream", StreamWriteTimeoutDefault/2)
 	if l := metricLine(f.metrics(t), `flightdeck_device_stream_closes_total{reason="write"}`); !strings.HasSuffix(l, " 1") {
 		t.Fatalf("쓰기 닫힘 지표 = %q", l)
 	}
@@ -837,14 +835,12 @@ func TestDeviceStreamPingReauth(t *testing.T) {
 	})
 	kim, _ := f.open(t, f.kim)
 	tap.set(func(sig store.CommitSignal) bool { return len(sig.Ends) > 0 })
-	t0 := time.Now()
 	f.revoke(t, "m-kim")
-	rest, fin := kim.end(t, "신호 잃은 철회", 3*time.Second)
+	// 끊기 신호를 잃었으니 스트림을 닫을 것은 ping 재인가뿐이다 - 박자 열 번(3초) 천장 안에 닫힌 것 자체가 재인가가 찾았다는 것이다(걸린
+	// 시간의 위 문턱은 부하에서 늦음만으로 졌다).
+	rest, _ := kim.end(t, "신호 잃은 철회", 10*beat)
 	if byeOf(rest) != store.EndRevoked {
 		t.Fatalf("작별 = %q", byeOf(rest))
-	}
-	if d := fin.at.Sub(t0); d > beat+500*time.Millisecond {
-		t.Fatalf("ping 재인가가 철회를 %v 에 찾았다", d)
 	}
 	tap.set(nil)
 

@@ -202,6 +202,14 @@ func readOpened(f *os.File, path string, max int64) ([]byte, error) {
 // withDirLock 은 dir 의 .lock 을 budget 안에 잡고 fn 을 부른다. 못 잡으면 errDirLockBusy 다(잠금 없이 덮지 않는다).
 var errDirLockBusy = errors.New("폴더 잠금을 기한 안에 못 잡았다")
 
+// dirLockPoll 은 withDirLock 이 남이 쥔 폴더 잠금을 다시 재는 간격이다. 기한 budget 의 기다림은 잠금 재기 budget/dirLockPoll + 2 번을
+// 넘지 않는다(첫 재기 · 기한을 넘은 것을 안 마지막 재기 - 그 사이는 dirLockPoll 이상씩 떨어진다).
+const dirLockPoll = 10 * time.Millisecond
+
+// dirTryLock 은 withDirLock 의 잠금 재기 한 번이다(운영은 filelock.TryLock). 시험이 재기 횟수로 기다림의 기한을 잰다 - 걸린 시간의 위
+// 문턱은 부하에서 늦음만으로 진다.
+var dirTryLock = filelock.TryLock
+
 func withDirLock(d *privDir, budget time.Duration, fn func() error) error {
 	if !filelock.Supported {
 		return errDirLockBusy
@@ -213,7 +221,7 @@ func withDirLock(d *privDir, budget time.Duration, fn func() error) error {
 	defer f.Close()
 	end := time.Now().Add(budget)
 	for {
-		ok, err := filelock.TryLock(f)
+		ok, err := dirTryLock(f)
 		if err != nil {
 			return fmt.Errorf("폴더 잠금 실패: %w", err)
 		}
@@ -223,7 +231,7 @@ func withDirLock(d *privDir, budget time.Duration, fn func() error) error {
 		if time.Now().After(end) {
 			return errDirLockBusy
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(dirLockPoll)
 	}
 	defer filelock.Unlock(f)
 	return fn()

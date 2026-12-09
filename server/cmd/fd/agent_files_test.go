@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,8 +133,21 @@ func TestHookRegLockSkip(t *testing.T) {
 	if ok, err := filelock.TryLock(f); !ok || err != nil {
 		t.Fatalf("다른 훅의 잠금을 못 흉내 냈다: %v %v", ok, err)
 	}
-	// 기다림의 위 문턱은 시간으로 재지 않는다(부하에서 잠자기가 늘어진 것만으로 졌다) - 기한이 없으면 안 돌아오므로 천장(agentWait)에서
-	// 지고, 기한 전에 그만두면 아래 문턱에서 진다. 훅 예산에 드는지는 TestHookLocalWaitsFitTheUserPromptBudget 가 상수로 잰다.
+	// 기다림의 위 문턱은 걸린 시간으로 재지 않는다(부하에서 잠자기가 늘어진 것만으로 졌다). 기한이 regLockBudget 인지는 잠금 재기 횟수로
+	// 잰다 - 재기 사이는 dirLockPoll 이상 떨어지므로 그 기한의 기다림은 regLockBudget/dirLockPoll + 2 번을 넘지 않고, 부하는 횟수를 줄이기만
+	// 한다. 기한이 없으면 안 돌아오므로 천장(agentWait)에서 지고, 기한 전에 그만두면 아래 문턱에서 진다. 그 기다림이 훅 예산에 드는지는
+	// TestUserPromptBudgetFitsTheHookTimeout 가 상수로 잰다.
+	var tries atomic.Int64
+	lockPath := g.dir.join(".lock")
+	try := dirTryLock
+	dirTryLock = func(f *os.File) (bool, error) {
+		if f.Name() == lockPath {
+			tries.Add(1)
+		}
+		return try(f)
+	}
+	t.Cleanup(func() { dirTryLock = try })
+	most := int64(regLockBudget/dirLockPoll) + 2
 	t0 := time.Now()
 	took := make(chan error, 1)
 	go func() { _, err := regTakeTick(g.dir); took <- err }()
@@ -143,9 +157,15 @@ func TestHookRegLockSkip(t *testing.T) {
 	if d := time.Since(t0); d < regLockBudget-20*time.Millisecond {
 		t.Fatalf("잠금 기다림 %s, 기한(%s) 전에 그만뒀다", d, regLockBudget)
 	}
+	if n := tries.Swap(0); n > most {
+		t.Fatalf("차례 잡기가 잠금을 %d 번 쟀다 - 기한 %s 이면 %d 번을 못 넘는다(기한이 regLockBudget 이 아니다)", n, regLockBudget, most)
+	}
 	id, _ := sockIDAt(s.path)
 	if _, err := regApply(g.dir, regEventStart, 1, sessionReg{CC: "cc-a", FdSession: "sess-a", Socket: s.path, SockID: &id}, time.Now()); !errors.Is(err, errDirLockBusy) {
 		t.Fatalf("잠금이 잡혀 있는데 적용 = %v, errDirLockBusy 여야 한다", err)
+	}
+	if n := tries.Load(); n > most {
+		t.Fatalf("받는 곳 적용이 잠금을 %d 번 쟀다 - 기한 %s 이면 %d 번을 못 넘는다(기한이 regLockBudget 이 아니다)", n, regLockBudget, most)
 	}
 	if _, err := os.Lstat(g.dir.join("cc-a.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("잠금 없이 받는 곳을 썼다")

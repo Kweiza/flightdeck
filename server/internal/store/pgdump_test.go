@@ -463,6 +463,10 @@ func TestSnapshotTxLimitsRestartTheClock(t *testing.T) {
 }
 
 // fakePGDump 는 pg_dump 자리에 둘 셸 스크립트다. 받은 argv 와 PG 환경을 rec 에 적고, body 를 돈다.
+//
+// ★ 돌려주기 전에 한 번 띄워 둔다(fakeWarmEnv - 아무것도 안 하고 끝난다). 갓 쓴 실행 파일의 첫 실행은 OS 의 검사를 받아 부하에서
+// 수 초가 걸렸다 - 덤프 기한(시험은 2초)이 가짜가 뜨기도 전에 지나 「멈춘 덤프」 · 「선 실행기」를 재지 못했다. 그 첫 실행 몫은 덤프가
+// 아니므로 기한 창 밖으로 뺀다.
 func fakePGDump(t *testing.T, rec, body string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -470,6 +474,7 @@ func fakePGDump(t *testing.T, rec, body string) string {
 	}
 	p := filepath.Join(t.TempDir(), "pg_dump")
 	script := "#!/bin/sh\n" +
+		`[ -n "$` + fakeWarmEnv + `" ] && exit 0` + "\n" +
 		`printf '%s\n' "$@" > "` + rec + `/args"` + "\n" +
 		`env | grep '^PG' | sort > "` + rec + `/env"` + "\n" +
 		`for a in "$@"; do case "$a" in --file=*) out="${a#--file=}";; esac; done` + "\n" +
@@ -477,8 +482,16 @@ func fakePGDump(t *testing.T, rec, body string) string {
 	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	warm := exec.Command(p)
+	warm.Env = append(os.Environ(), fakeWarmEnv+"=1")
+	if out, err := warm.CombinedOutput(); err != nil {
+		t.Fatalf("가짜 pg_dump 를 미리 띄우지 못했다: %v %s", err, out)
+	}
 	return p
 }
+
+// fakeWarmEnv 가 있으면 가짜 pg_dump 는 아무것도 안 하고 끝난다(fakePGDump 의 미리 띄우기).
+const fakeWarmEnv = "FD_TEST_FAKE_PGDUMP_WARM"
 
 func dirNames(t *testing.T, dir string) []string {
 	t.Helper()
@@ -631,24 +644,25 @@ func TestDumpPGRunsTheToolWithoutSecretsInArgv(t *testing.T) {
 
 	// 다 뜬 뒤 봉인이 기한을 넘겨 실패하면(서버가 기한에 실행기 연결을 끊었다) 이름을 안 붙이고 기한을 말한다. 부른 쪽의
 	// 취소(기한이 아닌 끝)는 기한이라 말하지 않는다.
+	//
+	// ★ 기한은 봉인 안에서 덤프 창의 문맥을 그 원인(dumpDeadline)으로 끝내 건다 - 시계로 걸면 가짜가 떠서 끝나기 전에 기한이 지나는
+	// 부하에서 봉인까지 못 갔다. 시계가 그 원인으로 문맥을 끝내는 길은 backupPG 의 몫이다(TestPGDumpDeadlineStopsAHungDump).
 	for _, c := range []struct {
 		name, want string
-		end        func(context.Context, context.CancelFunc)
+		cause      error // 봉인 안에서 덤프 창의 문맥을 끝낸 원인(nil 이면 부른 쪽의 취소)
 	}{
-		{"기한을 넘긴 봉인", "덤프에 최종 이름을 붙이지 않는다 - 덤프 기한(2s, FD_DUMP_TIMEOUT)을 넘었다",
-			func(ctx context.Context, _ context.CancelFunc) { <-ctx.Done() }},
-		{"취소된 봉인", "덤프에 최종 이름을 붙이지 않는다 - 이전 실행기 잠금을 다시 재지 못했다",
-			func(_ context.Context, cancel context.CancelFunc) { cancel() }},
+		{"기한을 넘긴 봉인", "덤프에 최종 이름을 붙이지 않는다 - 덤프 기한(2s, FD_DUMP_TIMEOUT)을 넘었다", dumpDeadline{2 * time.Second}},
+		{"취소된 봉인", "덤프에 최종 이름을 붙이지 않는다 - 이전 실행기 잠금을 다시 재지 못했다", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rec, dir := t.TempDir(), t.TempDir()
 			bin := fakePGDump(t, rec, dumpHead(t, "ledger"))
-			const limit = 2 * time.Second // 가짜가 떠서 끝나기까지보다 넉넉하다 - 기한은 봉인하는 사이에 지나야 한다
-			dctx, cancel := context.WithTimeoutCause(ctx, limit, dumpDeadline{limit})
-			defer cancel()
+			dctx, cancel := context.WithCancelCause(ctx)
+			defer cancel(nil)
 			j := testJob(dir, bin)
 			j.seal = func(ctx context.Context) error {
-				c.end(ctx, cancel)
+				cancel(c.cause)
+				<-ctx.Done()
 				return errors.New("이전 실행기 잠금을 다시 재지 못했다")
 			}
 			_, err := dumpPG(dctx, tg, j, quietLog())

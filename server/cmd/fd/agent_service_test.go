@@ -1393,12 +1393,14 @@ func TestAgentInstallHandAgentHoldsLock(t *testing.T) {
 	t.Run("주인 pid 를 잰다", func(t *testing.T) {
 		r := newInstallRig(t, root)
 		hold(r)
-		r.holder = func() int { return 777 }
-		start := time.Now()
+		// 「기한을 안 기다린다」는 걸린 시간이 아니라 주인을 잰 횟수로 잰다(부하에서 늦음만으로 졌다): 같은 pid 를 두 번 잇달아 보면 그때
+		// 돌아온다 - 기한까지 돌면 재기 간격마다 한 번씩 더 잰다.
+		var asked atomic.Int32
+		r.holder = func() int { asked.Add(1); return 777 }
 		code, out := r.install(agentInstallReq{})
 		want := "AGENT_READY label=" + r.label() + " root=0.86.1 pid=4001 - " + agentHandHolds(777) + "\n"
-		if code != 0 || out != want || time.Since(start) > time.Second {
-			t.Fatalf("손 agent 가 쥔 첫 install = %d %q(%v), %q 여야 한다", code, out, time.Since(start), want)
+		if code != 0 || out != want || asked.Load() != 2 {
+			t.Fatalf("손 agent 가 쥔 첫 install = %d %q(주인 재기 %d 번), %q · 두 번이어야 한다", code, out, asked.Load(), want)
 		}
 		f := observeAgentHealth(context.Background(), mapGet(r.env), true)
 		f.Holder = 777 // doctor 가 OS 에서 잴 값

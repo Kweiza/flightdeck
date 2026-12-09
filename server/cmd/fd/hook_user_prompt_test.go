@@ -55,8 +55,17 @@ func TestHookUserPromptStaysSilentWithoutNotices(t *testing.T) {
 }
 
 // 훅 안의 예산은 하네스 제한보다 짧아야 한다 — 같으면 하네스가 먼저 죽이고 묶음째 취소된다.
+//
+// ★ 그 예산(userPromptBudget)은 훅 ctx 다. ctx 에 묶인 기다림(서버 요청 · 띄운 자리 git 의 기한 launchGitBudget · 권한 모드의 ps)은
+// 몇 개를 더해도 ctx 가 끝나면 함께 끝나므로 합을 잴 까닭이 없다. 하네스 제한을 넘길 수 있는 것은 **ctx 가 끝난 뒤에도 도는
+// 기다림**뿐이다: 미룬 받는 곳 적용(registerReceiver → regApply)의 폴더 잠금(regLockBudget, 기한을 안 뒤 마지막 재기까지 dirLockPoll
+// 하나 더)과, ctx 에 죽은 띄운 자리 git 의 파이프 대기(launchGitWaitDelay). 둘은 한 훅에서 잇달아 돌 수 있으니 더한다. 첫 차례 잡기
+// (receiverTurn → regTakeTick)의 폴더 잠금은 ctx 를 연 직후 · 네트워크 전에 끝나므로 예산 창 안이다. 그 꼬리는 기동 · 런처의 소스 훑기
+// 몫과 같은 여유(하네스 제한 − 예산)를 나눠 쓴다. 그 기다림을 재는 시험(TestHookRegLockSkip · TestLaunchRelGitDoesNotWaitForAPipeHolder)은
+// 부하에서 늦음을 실패로 읽지 않게 걸린 시간을 천장으로만 재므로, 상한이 여유를 넘게 바뀌는 것은 여기서 막는다.
 func TestUserPromptBudgetFitsTheHookTimeout(t *testing.T) {
 	root := repoRootFromCmdFd(t)
+	tail := regLockBudget + dirLockPoll + launchGitWaitDelay
 	seen := 0
 	for _, h := range hookRefs(t, root) {
 		for _, g := range readHooksFile(t, h).Hooks["UserPromptSubmit"] {
@@ -67,22 +76,15 @@ func TestUserPromptBudgetFitsTheHookTimeout(t *testing.T) {
 					t.Errorf("user-prompt 예산 %s 이 하네스 제한 %s 에 1초 여유를 못 남긴다 — "+
 						"기동·소스 훑기 몫을 빼면 하네스가 먼저 죽인다", userPromptBudget, limit)
 				}
+				if userPromptBudget+tail >= limit {
+					t.Errorf("user-prompt 예산 %s 뒤에 ctx 밖 기다림 %s(폴더 잠금 %s + 재기 간격 %s · git 파이프 %s)가 더 돌면 하네스 제한 %s 을 넘는다",
+						userPromptBudget, tail, regLockBudget, dirLockPoll, launchGitWaitDelay, limit)
+				}
 			}
 		}
 	}
 	if seen == 0 {
 		t.Fatal("UserPromptSubmit 훅을 하나도 못 봤다 — 훑기가 눈이 먼 것이지 통과가 아니다")
-	}
-}
-
-// TestHookLocalWaitsFitTheUserPromptBudget 는 user-prompt 훅이 네트워크 밖에서 기다리는 상한들(받는 곳 폴더 잠금 regLockBudget, 띄운
-// 자리 git 의 기한 launchGitBudget 과 그 뒤 파이프 대기 launchGitWaitDelay)의 합이 훅의 네트워크 예산(userPromptBudget)보다 짧은지
-// 상수로 잰다. 그 기다림들을 재는 시험은 부하에서 늦음을 실패로 읽지 않게 시간의 위 문턱을 안 두므로, 상한이 훅 예산을 넘게 바뀌는 것은
-// 여기서 막는다.
-func TestHookLocalWaitsFitTheUserPromptBudget(t *testing.T) {
-	if local := regLockBudget + launchGitBudget + launchGitWaitDelay; local >= userPromptBudget {
-		t.Fatalf("훅의 로컬 기다림 상한 합 %v(폴더 잠금 %v · git %v · 파이프 %v)이 user-prompt 예산 %v 을 다 먹는다",
-			local, regLockBudget, launchGitBudget, launchGitWaitDelay, userPromptBudget)
 	}
 }
 

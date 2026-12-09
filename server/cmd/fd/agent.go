@@ -69,6 +69,9 @@ type agentKnobs struct {
 	Wall          func() time.Time // 벽시계(단조 값 없음)
 	Mono          func() time.Time // 단조 시계
 	Dial          ringDialer
+	// Rearm 은 시도 루프가 다음 깨움(미룬 세션의 회수 · 미룬 보고)을 d 뒤로 걸 때 그 d 를 받는다(nil 이면 안 부른다) - 시험이 건 대기를
+	// 노브 값과 맞대어 「곧」을 걸린 시간 없이 잰다.
+	Rearm func(d time.Duration)
 	// Verify 는 서비스 모드의 새 판 후보 검증이다(nil 이면 그 판의 `bin/fd agent selfcheck` 자식 - runRootSelfcheck).
 	Verify func(ctx context.Context, root string) (string, error)
 }
@@ -1312,6 +1315,9 @@ func (s *serverAgent) attemptsLoop(ctx context.Context) {
 			next = d
 		}
 		if next > 0 {
+			if s.k.Rearm != nil {
+				s.k.Rearm(next)
+			}
 			gap.Reset(next)
 		}
 	}
@@ -1546,13 +1552,19 @@ func (s *serverAgent) ringDue(session string) time.Time {
 	if at, ok := s.ringAt[session]; ok {
 		return at
 	}
-	now := time.Now()
-	at := now.Add(s.k.Collect)
-	if end, ok := s.batchEnd[session]; ok && end.Add(s.k.BatchGap).After(now) {
-		at = end.Add(s.k.BatchGap)
-	}
+	end, ok := s.batchEnd[session]
+	at := ringDueAt(time.Now(), end, ok, s.k.BatchGap, s.k.Collect)
 	s.ringAt[session] = at
 	return at
+}
+
+// ringDueAt 은 ringDue 의 규칙이다. 순수 함수다. end 는 그 세션의 앞 묶음 끝(hasEnd 가 거짓이면 없음)이다: end + gap 이 now 보다 뒤면
+// (한가하지 않음) 그때 - 모음 창을 더하지 않는다. 아니면(한가함) now + collect 다.
+func ringDueAt(now, end time.Time, hasEnd bool, gap, collect time.Duration) time.Time {
+	if hasEnd && end.Add(gap).After(now) {
+		return end.Add(gap)
+	}
+	return now.Add(collect)
 }
 
 // pruneBatchEnd 는 BatchGap 이 지난 세션 기록을 지운다(사라진 세션의 기록이 쌓이지 않게).

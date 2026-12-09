@@ -393,9 +393,13 @@ func TestAgentBatchGapAcrossFetches(t *testing.T) {
 }
 
 // 접기가 요약 예산을 넘겨 다음 묶음으로 넘긴 몫은 버리지 않고 BatchGap 뒤 다시 회수해 울린다 - 묶음마다 앞 묶음 끝에서 BatchGap 뒤.
+//
+// ★ 「간격이 끝나면 곧」은 걸린 시간의 위 문턱으로 재지 않는다(부하에서 늦음만으로 졌다). 훑기를 한 시간으로 미뤄 두면 남은 몫을 다시
+// 회수할 깨움은 간격 끝의 다시 깨움 하나뿐이라, 모든 시도가 천장(agentWait) 안에 보고된 것 자체가 그 깨움이 돌았다는 것이다.
 func TestAgentFoldCarryNextBatch(t *testing.T) {
 	r := newAgentRig(t)
 	r.k.BatchGap = 600 * time.Millisecond
+	r.k.Rescan = time.Hour
 	s := r.sock("a.sock")
 	r.register("cc-a", "sess-a", s)
 	const n = 80
@@ -421,12 +425,8 @@ func TestAgentFoldCarryNextBatch(t *testing.T) {
 		t.Fatalf("받은 줄 %d 개 - 예산을 넘긴 요약은 다음 묶음 줄로 이어져야 한다: %q", len(at), s.lines())
 	}
 	for i := 1; i < len(at); i++ {
-		gap := at[i].Sub(at[i-1])
-		if gap < r.k.BatchGap-50*time.Millisecond {
+		if gap := at[i].Sub(at[i-1]); gap < r.k.BatchGap-50*time.Millisecond {
 			t.Fatalf("요약 묶음 %d 이 앞 묶음 %v 뒤에 왔다 - %v 뒤여야 한다", i+1, gap, r.k.BatchGap)
-		}
-		if gap > r.k.BatchGap+2*time.Second { // 남은 몫은 간격이 끝나는 때 다시 회수한다 - 다른 깨움을 기다리지 않는다
-			t.Fatalf("요약 묶음 %d 이 앞 묶음 %v 뒤에야 왔다 - 간격 %v 이 끝나면 곧 이어야 한다", i+1, gap, r.k.BatchGap)
 		}
 	}
 	joined := strings.Join(s.heads(t), "\n")
@@ -437,33 +437,54 @@ func TestAgentFoldCarryNextBatch(t *testing.T) {
 	}
 }
 
-// 한 세션의 묶음 간격은 그 세션만 늦춘다: 같은 회수분에 든 다른 세션 시도는 곧 울리고, 미룬 세션은 그 회수분에서 안 울린다(간격이
-// 지나면 다시 회수해 울리는 것은 TestAgentBatchGapAcrossFetches 가 잰다).
+// 한 세션의 묶음 간격은 그 세션만 늦춘다: 같은 회수분에 든 다른 세션 시도는 곧 울리고, 미룬 세션은 그 회수분에서 안 울리다가 간격 끝의
+// 다시 깨움에 다시 회수해 울린다.
 //
-// ★ 간격을 천장(agentWait)으로 둔다 - 「b 가 간격의 절반 안에 울렸다」를 시간으로 재면 부하에서 b 의 울림이 늦은 것만으로 졌다. 간격이
-// 천장이면 a 의 둘째 묶음은 시험 안에 못 오므로 b 가 울린 것 자체가 「a 의 간격을 안 기다렸다」이고, 기다리게 바꾼 변이는 b 의 울림을
-// 천장까지 못 본다.
+// ★ 걸린 시간의 위 문턱(「b 가 간격의 절반 안」)은 부하에서 b 의 울림이 늦은 것만으로 졌다. 그래서 두 갈래로 나눠 천장과 아래 문턱만 둔다:
+//   - 간격을 천장(agentWait)으로 두면 a 의 둘째 묶음은 시험 안에 못 오므로 b 가 울린 것 자체가 「a 의 간격을 안 기다렸다」이다.
+//   - 간격을 짧게 · 훑기를 한 시간으로 두면 미룬 a 를 다시 회수할 깨움은 간격 끝의 다시 깨움 하나뿐이라, a 의 둘째가 천장 안에 온 것이
+//     그 깨움이 돌았다는 것이다(훑기가 잦으면 훑기의 회수가 그 깨움을 가린다). 간격 전에 안 왔는지는 아래 문턱으로.
 func TestAgentBatchGapOtherSession(t *testing.T) {
-	r := newAgentRig(t)
-	r.k.BatchGap = agentWait
-	sa, sb := r.sock("a.sock"), r.sock("b.sock")
-	r.register("cc-a", "sess-a", sa)
-	r.register("cc-b", "sess-b", sb)
-	a1, a2 := testAttempt(1, 100, "sess-a", "cc-a", "card-1"), testAttempt(2, 101, "sess-a", "cc-a", "card-2")
-	b1 := testAttempt(3, 102, "sess-b", "cc-b", "card-3")
-	r.f.setAttempts(a1)
-	r.start()
-	c := r.f.nextConn(t)
-	waitFor(t, "a 의 첫 묶음 보고", func() bool { return r.f.reported()[1].Outcome == model.OutcomeDelivered })
-	r.f.set(func() { r.f.attempts = append(r.f.attempts, a2, b1) })
-	c.write(planText)
-	waitFor(t, "b 의 울림 · 보고", func() bool { return len(sb.times()) == 1 && r.f.reported()[3].Outcome == model.OutcomeDelivered })
-	if n := len(sa.times()); n != 1 {
-		t.Fatalf("a 가 묶음 간격(%v) 안에 줄 %d 개를 받았다 - 첫 묶음 하나여야 한다: %q", r.k.BatchGap, n, sa.lines())
+	// mixed 는 a 의 첫 묶음을 울린 뒤 a 의 둘째와 b 의 첫 시도를 한 회수분에 싣고, b 가 울려 보고될 때까지 기다린다.
+	mixed := func(t *testing.T, gap time.Duration) (*agentRig, *fakeSock, *fakeSock) {
+		t.Helper()
+		r := newAgentRig(t)
+		r.k.BatchGap = gap
+		r.k.Rescan = time.Hour
+		sa, sb := r.sock("a.sock"), r.sock("b.sock")
+		r.register("cc-a", "sess-a", sa)
+		r.register("cc-b", "sess-b", sb)
+		a1, a2 := testAttempt(1, 100, "sess-a", "cc-a", "card-1"), testAttempt(2, 101, "sess-a", "cc-a", "card-2")
+		b1 := testAttempt(3, 102, "sess-b", "cc-b", "card-3")
+		r.f.setAttempts(a1)
+		r.start()
+		c := r.f.nextConn(t)
+		waitFor(t, "a 의 첫 묶음 보고", func() bool { return r.f.reported()[1].Outcome == model.OutcomeDelivered })
+		r.f.set(func() { r.f.attempts = append(r.f.attempts, a2, b1) })
+		c.write(planText)
+		waitFor(t, "b 의 울림 · 보고", func() bool { return len(sb.times()) == 1 && r.f.reported()[3].Outcome == model.OutcomeDelivered })
+		return r, sa, sb
 	}
-	if _, ok := r.f.reported()[2]; ok {
-		t.Fatalf("a 의 간격 안에 a 의 둘째 시도를 보고했다: %+v", r.f.reported()[2])
-	}
+	t.Run("다른 세션은 그 간격을 안 기다린다", func(t *testing.T) {
+		r, sa, _ := mixed(t, agentWait)
+		if n := len(sa.times()); n != 1 {
+			t.Fatalf("a 가 묶음 간격(%v) 안에 줄 %d 개를 받았다 - 첫 묶음 하나여야 한다: %q", r.k.BatchGap, n, sa.lines())
+		}
+		if _, ok := r.f.reported()[2]; ok {
+			t.Fatalf("a 의 간격 안에 a 의 둘째 시도를 보고했다: %+v", r.f.reported()[2])
+		}
+	})
+	t.Run("미룬 세션은 간격 끝에 다시 회수한다", func(t *testing.T) {
+		r, sa, _ := mixed(t, 600*time.Millisecond)
+		waitFor(t, "a 의 둘째 묶음 보고", func() bool { return r.f.reported()[2].Outcome == model.OutcomeDelivered })
+		at := sa.times()
+		if len(at) != 2 {
+			t.Fatalf("a 가 받은 줄 %d 개, 둘이어야 한다: %q", len(at), sa.lines())
+		}
+		if gap := at[1].Sub(at[0]); gap < r.k.BatchGap-50*time.Millisecond {
+			t.Fatalf("a 의 둘째 묶음이 첫 묶음 %v 뒤에 왔다 - %v 뒤여야 한다", gap, r.k.BatchGap)
+		}
+	})
 }
 
 // 같은 시도 id 라도 논리 키(created_at · round · session)가 다르면 울린다(덤프 복원 - 중복 허용, 유실 없음). 같으면 안 운다.

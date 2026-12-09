@@ -61,6 +61,10 @@ func (s *statusTap) Write(b []byte) (int, error) {
 
 func (s *statusTap) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+// streamWait 는 스트림 시험의 「곧 된다」 천장이다. 「얼마 안에」를 걸린 시간의 위 문턱으로 재면 부하에서 늦음만으로 지므로, 다른 깨움
+// (박자 · 쓰기 기한 · 자리 대기 기한)을 노브로 이보다 멀리 미뤄 두고 천장 안에 된 것으로 잰다.
+const streamWait = 10 * time.Second
+
 func newStreamFixture(t *testing.T, tune func(*Options), prep func(*env)) *streamFixture {
 	t.Helper()
 	e := newEnv(t, func(o *Options) {

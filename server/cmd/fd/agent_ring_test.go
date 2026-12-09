@@ -119,9 +119,10 @@ func (l *reportLog) before(note, other int64) int {
 // 보고가 일시 실패(5xx · 끊김 · 429)하면 다음 깨움(plan · 5분)을 기다리지 않고 백오프 타이머로 시도 루프를 깨워 다시 보고한다. 429 의
 // Retry-After 는 지킨다(그보다 이르게 다시 보내지 않는다).
 //
-// ★ 「곧」은 시간의 위 문턱으로 재지 않는다 - 받침의 다른 깨움(훑기 · 맞추기)을 한 시간으로 미뤄 두었으므로 다시 보고가 천장(agentWait)
-// 안에 온 것 자체가 백오프 타이머가 깨웠다는 것이다. 위 문턱을 두면 부하에서 타이머 깨움이 늦은 것만으로 졌다. 아래 문턱(백오프 ·
-// 기한 · Retry-After 전에 안 보냈다)은 부하가 키우기만 하므로 남긴다.
+// ★ 「곧」은 걸린 시간의 위 문턱으로 재지 않는다(부하에서 타이머 깨움이 늦은 것만으로 졌다). 받침의 다른 깨움(훑기 · 맞추기)을 한 시간으로
+// 미뤄 두었으므로 다시 보고가 천장(agentWait) 안에 온 것 자체가 시도 루프의 다시 깨움이 깨웠다는 것이고, 그 깨움을 얼마 뒤로 걸었는지는
+// 이음매(Rearm)로 받아 백오프 노브가 낸 값과 맞댄다 - 건 대기가 노브 값을 넘으면 「곧」이 아니다. 아래 문턱(백오프 · 기한 ·
+// Retry-After 전에 안 보냈다)은 부하가 키우기만 하므로 남긴다.
 func TestAgentReportRetrySoon(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -138,7 +139,20 @@ func TestAgentReportRetrySoon(t *testing.T) {
 			r.k.APITimeout = time.Second
 			// 다시 보고를 깨우는 것은 보고 타이머 하나여야 한다 - 훑기(유효한 PUT 마다 회수를 깨운다)가 잦으면 그 깨움이 타이머를 가린다.
 			r.k.Rescan = time.Hour
-			r.k.Backoff = func(in judge.BackoffIn) time.Duration { return judge.Backoff(in, 0) }
+			var mu sync.Mutex
+			var backoffs, rearms []time.Duration
+			r.k.Backoff = func(in judge.BackoffIn) time.Duration {
+				d := judge.Backoff(in, 0)
+				mu.Lock()
+				backoffs = append(backoffs, d)
+				mu.Unlock()
+				return d
+			}
+			r.k.Rearm = func(d time.Duration) {
+				mu.Lock()
+				rearms = append(rearms, d)
+				mu.Unlock()
+			}
 			s := r.sock("a.sock")
 			r.register("cc-a", "sess-a", s)
 			r.f.setAttempts(testAttempt(1, 100, "sess-a", "cc-a", "card-1"))
@@ -156,6 +170,20 @@ func TestAgentReportRetrySoon(t *testing.T) {
 			at := log.times()
 			if d := at[1].Sub(at[0]); d < tc.min {
 				t.Fatalf("일시 실패(%s) 뒤 %v 만에 다시 보고했다 - %v 뒤여야 한다", tc.name, d, tc.min)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			most := time.Duration(0)
+			for _, b := range backoffs {
+				most = max(most, b)
+			}
+			if len(rearms) == 0 {
+				t.Fatalf("일시 실패(%s) 뒤 시도 루프가 다시 깨움을 안 걸었다(백오프 %v)", tc.name, backoffs)
+			}
+			for _, d := range rearms {
+				if d <= 0 || d > most {
+					t.Fatalf("일시 실패(%s) 뒤 다시 깨움을 %v 뒤로 걸었다 - 백오프 노브가 낸 %v 안이어야 한다(건 것 %v)", tc.name, d, most, rearms)
+				}
 			}
 		})
 	}
@@ -453,46 +481,105 @@ func TestAgentRegSwapMidBatch(t *testing.T) {
 }
 
 // 같은 세션의 근접 동작은 한 묶음으로 모은다: 한가한 세션(앞 묶음 끝 + BatchGap 이 지남)이 첫 울릴 시도를 손에 들면 모음 창(Collect) 동안
-// 더 회수한 뒤 그때 든 것을 한 묶음으로 울린다 - 200 ms 차로 온 둘은 한 묶음(둘째 줄은 첫 줄 + LineGap 안팎, BatchGap 이 아니다). 묶음이
-// 나간 뒤 온 셋째는 다음 묶음이라 앞 묶음 끝 + BatchGap 뒤, 한가하지 않으니 모음 창 없이 그 간격 끝에 곧 간다.
+// 더 회수한 뒤 그때 든 것을 한 묶음으로 울린다(둘째 줄은 첫 줄 + LineGap 뒤, BatchGap 이 아니다). 묶음이 나간 뒤 온 것은 다음 묶음이라 앞
+// 묶음 끝 + BatchGap 뒤, 한가하지 않으니 모음 창 없이 그 간격 끝의 다시 깨움에 간다.
+//
+// ★ 걸린 시간의 위 문턱(「둘째 줄은 LineGap 안팎」 · 「간격 끝에 곧」)은 부하에서 늦음만으로 졌다. 묶음의 때를 정하는 규칙(한가하면 창 끝,
+// 아니면 앞 묶음 끝 + 간격 - 창을 더하지 않는다)은 순수 함수 ringDueAt 를 TestRingDueAt 가 상수로 재고, 여기는 아래 문턱과 천장만 둔다.
+// 「한 묶음」은 묶음 간격을 천장(agentWait)으로 두어 잰다 - 둘째가 다음 묶음으로 갔으면 천장 안에 못 온다. 둘째는 첫째를 처음 낸 회수
+// **다음** 회수부터 보이게 해(가짜 서버) 창 안에 온 것이 순서로 정해진다(잠자기 간격에 기대지 않는다).
 func TestAgentCollectWindow(t *testing.T) {
-	r := newAgentRig(t)
-	r.k.Collect = 600 * time.Millisecond
-	r.k.LineGap = 250 * time.Millisecond
-	r.k.BatchGap = 2 * time.Second
-	s := r.sock("a.sock")
-	r.register("cc-a", "sess-a", s)
-	a1, a2, a3 := testAttempt(1, 100, "sess-a", "cc-a", "card-1"), testAttempt(2, 101, "sess-a", "cc-a", "card-2"),
-		testAttempt(3, 102, "sess-a", "cc-a", "card-3")
-	r.start()
-	c := r.f.nextConn(t)
-	waitFor(t, "첫 회수", func() bool { return r.f.fetchCount() >= 1 })
-	r.f.setAttempts(a1)
-	t0 := time.Now()
-	c.write(planText)
-	time.Sleep(200 * time.Millisecond) // 둘째 동작은 200 ms 뒤(단정이 아니라 동작 간격이다)
-	r.f.set(func() { r.f.attempts = append(r.f.attempts, a2) })
-	c.write(planText)
-	waitFor(t, "둘의 보고", func() bool {
-		rep := r.f.reported()
-		return rep[1].Outcome == model.OutcomeDelivered && rep[2].Outcome == model.OutcomeDelivered
+	t.Run("창 안에 온 것은 한 묶음", func(t *testing.T) {
+		r := newAgentRig(t)
+		r.k.Collect = 600 * time.Millisecond
+		r.k.LineGap = 250 * time.Millisecond
+		r.k.BatchGap = agentWait
+		s := r.sock("a.sock")
+		r.register("cc-a", "sess-a", s)
+		a1, a2 := testAttempt(1, 100, "sess-a", "cc-a", "card-1"), testAttempt(2, 101, "sess-a", "cc-a", "card-2")
+		r.start()
+		c := r.f.nextConn(t)
+		waitFor(t, "첫 회수", func() bool { return r.f.fetchCount() >= 1 })
+		shown := false // a1 을 낸 회수가 있었다 - 그 다음 회수부터 a2 를 싣는다
+		t0 := time.Now()
+		r.f.set(func() {
+			r.f.attempts = []model.DeviceAttempt{a1}
+			r.f.attemptsFn = func(url.Values) *fakeReply {
+				r.f.mu.Lock()
+				defer r.f.mu.Unlock()
+				if shown && len(r.f.attempts) == 1 {
+					r.f.attempts = append(r.f.attempts, a2)
+				}
+				shown = true
+				return nil
+			}
+		})
+		c.write(planText)
+		waitFor(t, "둘의 보고", func() bool {
+			rep := r.f.reported()
+			return rep[1].Outcome == model.OutcomeDelivered && rep[2].Outcome == model.OutcomeDelivered
+		})
+		at := s.times()
+		if len(at) != 2 {
+			t.Fatalf("받은 줄 %d, 둘이어야 한다: %q", len(at), s.heads(t))
+		}
+		if d := at[0].Sub(t0); d < r.k.Collect-50*time.Millisecond {
+			t.Fatalf("한가한 세션의 첫 줄이 첫째를 둔 %v 뒤에 왔다 - 모음 창 %v 을 지나야 한다", d, r.k.Collect)
+		}
+		if d := at[1].Sub(at[0]); d < r.k.LineGap-50*time.Millisecond {
+			t.Fatalf("창 안에 온 둘째의 줄이 첫 줄 %v 뒤에 왔다 - 한 묶음의 줄 사이 %v 뒤여야 한다", d, r.k.LineGap)
+		}
 	})
-	at := s.times()
-	if len(at) != 2 {
-		t.Fatalf("받은 줄 %d, 둘이어야 한다: %q", len(at), s.heads(t))
+	t.Run("묶음 뒤에 온 것은 간격 끝", func(t *testing.T) {
+		r := newAgentRig(t)
+		r.k.Collect = 100 * time.Millisecond
+		r.k.BatchGap = time.Second
+		r.k.Rescan = time.Hour // 다음 묶음은 간격 끝의 다시 깨움이 회수한다 - 잦은 훑기의 회수가 그것을 가리지 않게
+		s := r.sock("a.sock")
+		r.register("cc-a", "sess-a", s)
+		a1, a3 := testAttempt(1, 100, "sess-a", "cc-a", "card-1"), testAttempt(3, 102, "sess-a", "cc-a", "card-3")
+		r.f.setAttempts(a1)
+		r.start()
+		c := r.f.nextConn(t)
+		waitFor(t, "첫 묶음의 보고", func() bool { return r.f.reported()[1].Outcome == model.OutcomeDelivered })
+		r.f.set(func() { r.f.attempts = append(r.f.attempts, a3) })
+		c.write(planText)
+		waitFor(t, "다음 묶음의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
+		at := s.times()
+		if len(at) != 2 {
+			t.Fatalf("받은 줄 %d, 둘이어야 한다: %q", len(at), s.heads(t))
+		}
+		if d := at[1].Sub(at[0]); d < r.k.BatchGap-50*time.Millisecond {
+			t.Fatalf("묶음 뒤에 온 셋째가 앞 줄 %v 뒤에 왔다 - 간격 %v 뒤여야 한다", d, r.k.BatchGap)
+		}
+	})
+}
+
+// TestRingDueAt 은 다음 묶음의 때(ringDueAt)를 상수로 잰다: 한가하면(앞 묶음 없음 · 앞 묶음 끝 + 간격이 지났거나 바로 지금) 지금 + 모음 창,
+// 아니면 앞 묶음 끝 + 간격 - 모음 창을 더하지도 · 창 끝과 견주지도 않는다.
+func TestRingDueAt(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	const gap, collect = 2 * time.Second, 600 * time.Millisecond
+	for _, c := range []struct {
+		name   string
+		end    time.Time
+		hasEnd bool
+		want   time.Time
+	}{
+		{"앞 묶음 없음", time.Time{}, false, now.Add(collect)},
+		{"앞 묶음 표지가 없다(끝 값은 안 본다)", now, false, now.Add(collect)},
+		{"간격이 지났다", now.Add(-gap - time.Millisecond), true, now.Add(collect)},
+		{"간격이 바로 지금 끝난다", now.Add(-gap), true, now.Add(collect)},
+		{"간격이 창보다 먼저 끝난다", now.Add(-gap + 100*time.Millisecond), true, now.Add(100 * time.Millisecond)},
+		{"간격이 창보다 늦게 끝난다", now.Add(-100 * time.Millisecond), true, now.Add(gap - 100*time.Millisecond)},
+		{"방금 울렸다", now, true, now.Add(gap)},
+	} {
+		if got := ringDueAt(now, c.end, c.hasEnd, gap, collect); !got.Equal(c.want) {
+			t.Errorf("%s: 다음 묶음의 때 = 지금%+v, 지금%+v 여야 한다", c.name, got.Sub(now), c.want.Sub(now))
+		}
 	}
-	if d := at[0].Sub(t0); d < r.k.Collect-50*time.Millisecond {
-		t.Fatalf("한가한 세션의 첫 줄이 첫 동작 %v 뒤에 왔다 - 모음 창 %v 을 지나야 한다", d, r.k.Collect)
-	}
-	if d := at[1].Sub(at[0]); d < r.k.LineGap-50*time.Millisecond || d > r.k.LineGap+400*time.Millisecond {
-		t.Fatalf("200 ms 차로 온 둘째의 줄이 첫 줄 %v 뒤에 왔다 - 한 묶음(줄 사이 %v 안팎)이어야 한다", d, r.k.LineGap)
-	}
-	r.f.set(func() { r.f.attempts = append(r.f.attempts, a3) })
-	c.write(planText)
-	waitFor(t, "셋째의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
-	at = s.times()
-	if d := at[2].Sub(at[1]); d < r.k.BatchGap-50*time.Millisecond || d > r.k.BatchGap+300*time.Millisecond {
-		t.Fatalf("묶음 뒤에 온 셋째가 앞 줄 %v 뒤에 왔다 - 간격 %v 끝에 곧(모음 창 없이)이어야 한다", d, r.k.BatchGap)
+	if got := ringDueAt(now, time.Time{}, false, gap, 0); !got.Equal(now) {
+		t.Errorf("모음 창 0 의 한가한 세션 = 지금%+v, 지금이어야 한다", got.Sub(now))
 	}
 }
 

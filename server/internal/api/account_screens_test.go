@@ -559,24 +559,36 @@ func TestAttemptGateGlobalBudgetAndBuckets(t *testing.T) {
 	}
 
 	// 해시 자리: 자리가 다 차고 기다리는 수가 상한이면 곧장 바쁘다.
+	//
+	// ★ 「곧장」은 걸린 시간으로 재지 않는다(부하에서 늦음만으로 졌다). 이미 끝난 ctx 로 부르면 자리를 기다리는 순간 ctx 의 끝이 먼저
+	// 잡히므로(자리는 다 찼고 기한 타이머는 아직이다) 기다렸다면 errHashBusy 가 아니라 ctx 의 오류가 돌아온다. 자리가 다 찬 것은 fn 안에
+	// 든 수로 세어 확인한다 - 덜 찬 채로 넘어가면 기다림 없이 자리를 얻어 단정이 아무것도 안 잰다.
 	h := newAttemptGate(func() time.Time { return now })
-	release := make(chan struct{})
+	release, entered := make(chan struct{}), make(chan struct{}, attemptHashSlots)
 	var wg sync.WaitGroup
 	for i := 0; i < attemptHashSlots; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); _ = h.hash(context.Background(), func() { <-release }) }()
+		go func() {
+			defer wg.Done()
+			_ = h.hash(context.Background(), func() { entered <- struct{}{}; <-release })
+		}()
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for len(h.slots) < attemptHashSlots && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	ceiling := time.After(10 * time.Second)
+	for i := 0; i < attemptHashSlots; i++ {
+		select {
+		case <-entered:
+		case <-ceiling:
+			t.Fatalf("해시 자리 %d 개 중 %d 개만 찼다", attemptHashSlots, i)
+		}
 	}
 	h.waiters.Store(attemptHashWaiters)
-	start := time.Now()
-	if err := h.hash(context.Background(), func() {}); !errors.Is(err, errHashBusy) {
-		t.Fatalf("기다리는 수가 상한인 해시 %v", err)
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := h.hash(done, func() {}); !errors.Is(err, errHashBusy) {
+		t.Fatalf("기다리는 수가 상한인 해시 %v - 곧장 errHashBusy 여야 한다(ctx 오류면 자리를 기다렸다)", err)
 	}
-	if time.Since(start) > time.Second {
-		t.Fatal("기다리는 수가 상한인데 기다렸다")
+	if n := h.waiters.Load(); n != attemptHashWaiters {
+		t.Fatalf("곧장 바쁘다고 돌아선 해시가 기다리는 수를 %d 로 남겼다 - %d 그대로여야 한다", n, attemptHashWaiters)
 	}
 	h.waiters.Store(0)
 	close(release)
