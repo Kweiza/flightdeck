@@ -948,7 +948,7 @@ var FDPure = (function () {
     return { em: "", t: c.summary || "" };
   }
   // mineRows 는 내 차례 행 표의 카드다: 내 할 일(my_turn todo - 열과 무관, 선점돼 진행 중인 것도)만, 오래 기다린 것(turn_at 이른 것)부터 - 진입
-  // 시각이 없는 카드는 뒤에, 같으면 서버 순서. 내 돌아간 것(my_turn back)은 행이 아니라 아래 판 「방금 한 것」(glancePanels)이 말한다.
+  // 시각이 없는 카드(진입 없음 · 진입 시각을 못 읽은 at_unknown 둘 다 turn_at 이 null 이다)는 뒤에, 같으면 서버 순서. 내 돌아간 것(my_turn back)은 행이 아니라 아래 판 「방금 한 것」(glancePanels)이 말한다.
   function mineRows(cards) {
     var at = function (c) { var t = c.turn_at ? Date.parse(c.turn_at) : NaN; return isFinite(t) ? t : Infinity; };
     return groupCards(cards, true).todo.map(function (c, i) { return { c: c, i: i, at: at(c) }; })

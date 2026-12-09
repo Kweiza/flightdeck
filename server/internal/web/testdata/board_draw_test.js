@@ -241,7 +241,9 @@ test("at_unknown: 진입 시각을 못 읽은 할 일은 기다림이 「미확�
     assert.equal(wait(id).textContent, "", id + " 은 진입 없음");
     assert.equal(wait(id).hasAttribute("data-at-unknown"), false, id);
   }
-  m.D("tickWaits")(); // 1분마다 기다림 칸만 다시 그려도 모름이 빈 칸으로 접히지 않는다
+  // 1분마다 기다림 칸만 다시 그려도 모름이 빈 칸으로 접히지 않는다 - 첫 그림과 가르려고 칸 글을 먼저 가짜로 덮는다(다시 그렸다는 증거).
+  for (const id of ["u1", "u2", "u3"]) wait(id).textContent = "옛 글";
+  m.D("tickWaits")();
   assert.deepEqual(["u1", "u2", "u3"].map((id) => wait(id).textContent), ["미확인", "", ""]);
   const k = draw(false), when = (id) => one(one(k.$("board"), 'button.card[data-id="' + id + '"]'), ".ctop .when");
   assert.equal(when("u1").textContent, "미확인");
