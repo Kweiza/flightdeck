@@ -10,7 +10,8 @@ import (
 type AttachmentRef struct {
 	Kind string // 그림 · 영상 · 파일
 	SHA  string // 64 자 소문자 hex
-	Name string // 원래 이름(많아야 AttachmentNameMax 룬, 없으면 빈 글)
+	Name string // 저장할 표시명(이름 칸을 많아야 AttachmentNameMax 룬으로 자른 것, 없으면 빈 글)
+	Raw  string // 이름 칸 원문(자르지 않는다 - 이름 판정은 이것의 밑이름(DisplayName)을 잰다)
 }
 
 // AttachmentRefsMax 는 본문 하나가 참조로 만드는 첨부 수의 상한이다. 넘는 sha 는 참조가 안 되고 결과(over)로 알린다.
@@ -25,28 +26,32 @@ const AttachmentNameMax = 200
 var attachmentRE = regexp.MustCompile(`^` + spaceClass + `*(그림|영상|파일)` + spaceClass + `*:` + spaceClass +
 	`*att:sha256:([0-9a-f]{64})(?:` + spaceClass + `+(.*?))?` + spaceClass + `*$`)
 
-// AttachmentRefsOf 는 본문의 첨부 참조를 적힌 순서대로 sha 중복 없이 모은다. 순수 함수다. 앞 AttachmentRefsMax 개가 refs 이고, 그 뒤의
-// 서로 다른 sha 는 over 다(참조가 안 된다 - 쓰기는 그대로 간다).
+// AttachmentRefsOf 는 본문의 첨부 참조 줄을 적힌 순서대로 **줄마다** 모은다(같은 sha 의 줄도 각각 - 이름은 줄마다 다르고 줄마다 판정한다).
+// 순수 함수다. 서로 다른 sha 가 앞에서 AttachmentRefsMax 개 안인 줄이 refs 이고, 그 뒤의 서로 다른 sha 는 over 다(참조가 안 된다 - 쓰기는
+// 그대로 간다). sha 로 합치는 것은 부르는 쪽이 줄 판정 뒤에 한다.
 func AttachmentRefsOf(body string) (refs []AttachmentRef, over []string) {
 	if !strings.Contains(body, "att:sha256:") {
 		return nil, nil
 	}
-	seen := map[string]bool{}
+	in, out := map[string]bool{}, map[string]bool{}
 	for _, line := range strings.Split(body, "\n") {
 		m := attachmentRE.FindStringSubmatch(strings.TrimSuffix(line, "\r"))
-		if m == nil || seen[m[2]] {
+		if m == nil || out[m[2]] {
 			continue
 		}
-		seen[m[2]] = true
-		if len(refs) >= AttachmentRefsMax {
-			over = append(over, m[2])
-			continue
+		if !in[m[2]] {
+			if len(in) >= AttachmentRefsMax {
+				out[m[2]] = true
+				over = append(over, m[2])
+				continue
+			}
+			in[m[2]] = true
 		}
 		name := m[3]
 		if r := []rune(name); len(r) > AttachmentNameMax {
 			name = string(r[:AttachmentNameMax])
 		}
-		refs = append(refs, AttachmentRef{Kind: m[1], SHA: m[2], Name: name})
+		refs = append(refs, AttachmentRef{Kind: m[1], SHA: m[2], Name: name, Raw: m[3]})
 	}
 	return refs, over
 }
@@ -99,7 +104,7 @@ const (
 const FailedPrefix = "(못 올림:"
 
 // Media 는 본문의 그림 · 영상 · 파일 규약 줄 하나를 보드가 그릴 꼴로 가른 것이다. Text 는 갈래마다 보일 글이다(failed · legacy 는 소유자 말
-// 한 줄 - FailedText · LegacyText, url 은 주소, text 는 값 그대로). Name 은 밑이름뿐이다(displayName - 카드 상세의 첨부 표시에
+// 한 줄 - FailedText · LegacyText, url 은 주소, text 는 값 그대로). Name 은 밑이름뿐이다(DisplayName - 카드 상세의 첨부 표시에
 // 홈 경로 같은 기기 경로를 안 낸다. 화면 정리이지 보안 경계가 아니다 - 원문 칸 · 개정 이력은 원문을 보인다).
 type Media struct {
 	Kind  string `json:"kind"`
@@ -124,10 +129,10 @@ func MediaOf(body string) []Media {
 func MediaValue(kind, v string) Media {
 	m := Media{Kind: kind, State: MediaText, Text: v}
 	if sha, name, ok := AttachmentValue(v); ok {
-		return Media{Kind: kind, State: MediaAtt, SHA: sha, Name: displayName(name)}
+		return Media{Kind: kind, State: MediaAtt, SHA: sha, Name: DisplayName(name)}
 	}
 	if inner, ok := strings.CutPrefix(v, FailedPrefix); ok {
-		name := displayName(failedName(inner))
+		name := DisplayName(failedName(inner))
 		return Media{Kind: kind, State: MediaFailed, Name: name, Text: FailedText(kind, name)}
 	}
 	if isHTTP(v) && !strings.ContainsFunc(v, isSpace) {
@@ -135,7 +140,7 @@ func MediaValue(kind, v string) Media {
 		return m
 	}
 	if p := Unquote(strip(v)); isLocalPath(p) {
-		name := displayName(p)
+		name := DisplayName(p)
 		m.State, m.Name, m.Text = MediaLegacy, name, LegacyText(kind, name)
 	}
 	return m
@@ -175,9 +180,10 @@ func failedName(inner string) string {
 	return inner
 }
 
-// displayName 은 화면에 낼 이름이다: 값이 `file:` 주소면 그 URI 의 경로(쿼리 · 조각은 이름이 아니다 - `?token=값` 이 새지 않는다)의, 아니면
-// 값의 밑이름(baseName). 순수 함수다. 주소를 못 읽으면 이름을 비운다.
-func displayName(v string) string {
+// DisplayName 은 화면에 낼 이름이다: 값이 `file:` 주소면 그 URI 의 경로(쿼리 · 조각은 이름이 아니다 - `?token=값` 이 새지 않는다)의, 아니면
+// 값의 밑이름(baseName). 순수 함수다. 주소를 못 읽으면 이름을 비운다. ★ 원문 밑이름을 뽑는 규칙은 이 하나다: 보드 표시, 기기가 줄에
+// 싣는 이름(attach.BaseName), 서버의 이름 판정(attach.DeniedName)이 모두 이것을 지난다 - 판정한 이름과 보이는 이름이 갈리지 않게.
+func DisplayName(v string) string {
 	v = Unquote(strip(v))
 	if hasFileScheme(v) {
 		u, err := url.Parse(v)

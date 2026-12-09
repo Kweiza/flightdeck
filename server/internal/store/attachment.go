@@ -99,7 +99,8 @@ type attachTarget struct {
 //   - 본문에 att: 줄이 없으면 질의 0 이다.
 //   - 계정 주체면 **지금** 자격을 다시 읽는다(ActorNow) - 요청을 받은 뒤 기기 철회 · 계정 끄기 · 로그아웃이 먼저 커밋됐으면 그 쓰기 전체를
 //     거절한다(auth.ErrActorGone → 401, 롤백). 살아 있는 주체의 sha 별 부족은 본문을 지키고 그 줄만 참조가 안 된다(결과로 알린다).
-//   - 이름 칸이 숨김 · 비밀 꼴(attach.DeniedName)이면 그 줄만 참조가 안 된다(RefDeniedName).
+//   - 이름 칸 원문의 밑이름이 숨김 · 비밀 꼴(attach.DeniedName)이면 그 줄만 참조가 안 된다(RefDeniedName, sha 마다 한 번 알린다).
+//     줄마다 재고 통과한 줄만 sha 로 합친다 - 같은 sha 를 거절명 · 정상명 두 줄이 적으면 정상 줄이 참조가 되고 거절도 알린다.
 //   - 판정은 judge.AttachmentAccess(UseRef) 하나다. 참조를 만들면 그 sha 의 지우기 표시를 같은 잠금 아래 지운다(되살아남).
 //   - 고친 본문에서 줄이 빠져도 옛 참조는 남긴다 - 개정 이력이 옛 본문을 보이므로 그 첨부도 보여야 한다.
 func (t *Tx) fillAttachmentRefs(tg attachTarget, body string) error {
@@ -117,11 +118,21 @@ func (t *Tx) fillAttachmentRefs(tg attachTarget, body string) error {
 		rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: sha, Code: RefOverLimit})
 	}
 	stop := t.s.attachmentStop()
+	denied, done := map[string]bool{}, map[string]bool{}
 	for _, r := range refs {
-		if attach.DeniedName(r.Name) != "" { // 이름은 줄의 성질이다 - 자리 · 주체와 무관하게 먼저 잰다(다시 채우기로 풀리지 않는다)
-			rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: r.SHA, Code: RefDeniedName})
+		// 이름은 줄의 성질이다 - 줄마다, 자리 · 계정 종류 · 첨부 조회보다 먼저 원문 이름을 잰다(다시 채우기로 풀리지 않고, 걸린 줄의 답이
+		// 첨부 존재 · 소유를 안 알린다). sha 로 합치기는 통과한 줄만 한다 - 같은 sha 의 다른 줄은 제 이름으로 따로 판정된다.
+		if attach.DeniedName(r.Raw) != "" {
+			if !denied[r.SHA] {
+				denied[r.SHA] = true
+				rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: r.SHA, Code: RefDeniedName})
+			}
 			continue
 		}
+		if done[r.SHA] {
+			continue
+		}
+		done[r.SHA] = true
 		if stop != "" {
 			rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: r.SHA, Code: RefStoreUnavailable})
 			continue

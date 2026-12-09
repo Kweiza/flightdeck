@@ -13,7 +13,7 @@ func TestAttachmentRefsOfLineShape(t *testing.T) {
 	body := strings.Join([]string{
 		"그림: att:sha256:" + a + " 화면 녹화.png",
 		"  영상 :  att:sha256:" + b + "  ",
-		"파일: att:sha256:" + a + " 같은 sha 는 한 번",
+		"파일: att:sha256:" + a + " 같은 sha 도 줄마다",
 		"그림:",
 		"att:sha256:" + shaN(3), // 빈 그림: 줄의 다음 줄은 값이 아니다
 		"사진: att:sha256:" + shaN(4),
@@ -23,7 +23,8 @@ func TestAttachmentRefsOfLineShape(t *testing.T) {
 		"파일: att:sha256:" + shaN(8) + "\r",
 	}, "\n")
 	refs, over := AttachmentRefsOf(body)
-	want := []AttachmentRef{{"그림", a, "화면 녹화.png"}, {"영상", b, ""}, {"파일", shaN(8), ""}}
+	want := []AttachmentRef{{"그림", a, "화면 녹화.png", "화면 녹화.png"}, {"영상", b, "", ""}, {"파일", a, "같은 sha 도 줄마다", "같은 sha 도 줄마다"},
+		{"파일", shaN(8), "", ""}}
 	if len(refs) != len(want) || len(over) != 0 {
 		t.Fatalf("refs = %+v, over = %v; want %+v", refs, over, want)
 	}
@@ -39,15 +40,16 @@ func TestAttachmentRefsOfCapAndName(t *testing.T) {
 	for i := 0; i < AttachmentRefsMax+3; i++ {
 		lines = append(lines, "파일: att:sha256:"+shaN(i))
 	}
-	lines = append(lines, "파일: att:sha256:"+shaN(0)) // 앞의 것과 같은 sha 는 넘침으로 안 센다
+	lines = append(lines, "파일: att:sha256:"+shaN(0))                 // 한도 안 sha 의 뒤 줄은 넘침이 아니라 줄 하나 더다
+	lines = append(lines, "파일: att:sha256:"+shaN(AttachmentRefsMax)) // 넘친 sha 의 뒤 줄은 다시 안 센다
 	refs, over := AttachmentRefsOf(strings.Join(lines, "\n"))
-	if len(refs) != AttachmentRefsMax || len(over) != 3 || over[0] != shaN(AttachmentRefsMax) {
+	if len(refs) != AttachmentRefsMax+1 || refs[AttachmentRefsMax].SHA != shaN(0) || len(over) != 3 || over[0] != shaN(AttachmentRefsMax) {
 		t.Fatalf("refs %d개 · over %v", len(refs), over)
 	}
-	long := strings.Repeat("가", AttachmentNameMax+10)
+	long := strings.Repeat("가", AttachmentNameMax+10) + "id_rsa.png"
 	refs, _ = AttachmentRefsOf("그림: att:sha256:" + shaN(1) + " " + long)
-	if len([]rune(refs[0].Name)) != AttachmentNameMax {
-		t.Fatalf("이름 %d 룬, want %d", len([]rune(refs[0].Name)), AttachmentNameMax)
+	if len([]rune(refs[0].Name)) != AttachmentNameMax || refs[0].Raw != long {
+		t.Fatalf("이름 %d 룬, want %d - 원문 %q", len([]rune(refs[0].Name)), AttachmentNameMax, refs[0].Raw)
 	}
 	if refs, over := AttachmentRefsOf("att: 글자 없음"); refs != nil || over != nil {
 		t.Fatalf("참조 없는 본문 = %v %v", refs, over)

@@ -3622,17 +3622,24 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
 - **참조 채우기.** 본문을 쓰는 store 의 세 작성자(`Tx.AddItem` · `Tx.AmendItem`(본문이 바뀐 때) · `Tx.AddJudgment`)가 같은 Tx 끝에서
   `fillAttachmentRefs` 하나를 부른다 - MCP · REST · CLI · 훅 · 화면이 따로 할 일이 없다(파라미터가 아니다, 원칙 ①). 줄 꼴은
   `그림|영상|파일: att:sha256:<64 소문자 hex>[ 이름]` **한 줄**이다(`board.AttachmentRefsOf` - 규약 줄과 달리 다음 줄을 값으로 읽지 않는다,
-  sha 중복 없이 본문당 64개, 이름 200 룬). 계정 주체면 지금 자격을 다시 읽고(받은 뒤 철회 · 끄기면 그 쓰기 전체가 401), sha 마다
-  이름 칸의 밑이름이 숨김 · 비밀 꼴(`attach.DeniedName` - 기기의 `attach.Denied` 와 같은 조각 판정, 확장자 · 디렉토리 조각은 안 잰다:
-  이름은 표시용이라 손글 · 빈 이름이 오고, 뿌리를 모르는 서버가 홈 · 저장소 이름에 걸리면 안 된다)이면 그 줄은 자리 · 주체보다 먼저
-  `denied_name` 으로 빠진다 - 올리기(PUT)는 이름을 안 받으므로 이름 판정을 거치지 않은 옛 기기의 줄이 여기서만 걸린다. 본문은 그대로다
-  (서버는 본문을 고쳐 쓰지 않는다). 그다음 `judge.AttachmentAccess(UseRef)` = 행 있음 ∧ (내가 올림 ∨ 보이는 참조 있음)일 때만 참조 행을 만들고 그 sha 의 지우기 표시를 푼다.
+  줄마다 내고, 서로 다른 sha 는 본문당 64개 - 넘는 sha 는 `over_limit`, 저장할 표시명은 200 룬으로 자르고 판정은 원문 이름 칸을 잰다).
+  순서: 계정 주체면 먼저 지금 자격을 다시 읽는다(받은 뒤 철회 · 끄기면 그 쓰기 전체가 401). 그다음 한도 안 줄마다 **이름**을 잰다: 이름
+  칸 원문의 밑이름(`board.DisplayName` - 보드 표시 · 기기가 줄에 싣는 이름과 한 규칙: 끝 구분자 · 짝 따옴표 · `file:` 주소, 자르기 ·
+  제어 문자 지우기 전)을 기기의 `attach.Denied` 와 같은 조각 판정(숨김 · 비밀 꼴)에 돌린다(`attach.DeniedName`). 확장자 · 디렉토리
+  조각은 안 잰다 - 이름은 표시용이라 손글 · 빈 이름이 오고, 뿌리를 모르는 서버가 홈 · 저장소 이름에 걸리면 안 된다. 기기와 같은 보수
+  정책이라 부분 일치 오탐(keyboard · monkey 의 key)은 감수한다. 걸린 줄은 `denied_name`(sha 마다 한 번)으로 빠지고, 이 판정이 볼륨 ·
+  계정 종류 · 첨부 조회보다 앞서 그 답이 첨부 존재 · 소유를 알리지 않는다. 올리기(PUT)는 이름을 안 받으므로 이름 판정을 거치지 않은 옛
+  기기의 줄이 여기서만 걸린다. 이름 판정은 내용 경계가 아니다(내용은 PUT 의 `blob.SecretHead`). 본문은 그대로다(서버는 본문을 고쳐
+  쓰지 않는다). 보드도 같은 줄 판정으로 그 줄을 「참조할 수 없는 첨부」와 고정 사유로 그린다(`service.MediaFor` - 같은 sha 의 다른 줄이
+  참조여도). 판정 이전 행은 재지 않는다. 통과한 줄만 sha 로 합쳐(같은 sha 를 거절명 · 정상명 두 줄이 적으면 정상 줄이 참조가 되고
+  거절도 알린다) `judge.AttachmentAccess(UseRef)` = 행 있음 ∧ (내가 올림 ∨ 보이는 참조 있음)일 때만 참조 행을 만들고 그 sha 의 지우기 표시를 푼다.
   거짓이면 그 줄만 참조가 안 되고 쓰기는 그대로 간다(판단을 잃지 않는다) - 남이 올린 참조 없는 sha 를 인용해 열람 권한을 얻는 길이 없다.
   본문이 그대로인 개정도 같은 Tx 안 쓰기 전에 자격을 다시 읽는다(본문 바뀜과 자격 재검사는 따로다). 첨부 볼륨이 멈췄으면(불일치 ·
-  잠김 · 드레인 - 서비스가 store 에 꽂은 문, `Store.SetAttachmentGate`) 모든 줄이 `store_unavailable` 로 거절되고 본문은 그대로 저장된다.
+  잠김 · 드레인 - 서비스가 store 에 꽂은 문, `Store.SetAttachmentGate`) 이름이 통과한 줄이 `store_unavailable` 로 거절되고(자격 재확인 ·
+  이름 판정은 그 앞이다) 본문은 그대로 저장된다.
   결과는 쓰기 응답 머리 `Fd-Attachment-Refs: added=<n>[; refused=<k>; first=<sha>:<code>,…]`(first 는 앞 4개 표본 - 머리 크기가 유계다,
   code `unavailable` · `account_required` · `over_limit` · `store_unavailable` · `denied_name`)다. 커밋된 쓰기의 결과만 모이고 멱등 재생에는 없다. 복구
-  길은 `POST /api/v1/attachments/refs`(저장된 본문으로 채우기만 다시, 거절 전부를 JSON `{added, refused[]}` 로 낸다 - 볼륨이 멈췄으면
+  길은 `POST /api/v1/attachments/refs`(저장된 본문으로 채우기만 다시 - `denied_name` 은 같은 판정이라 안 풀린다, 거절 전부를 JSON `{added, refused[]}` 로 낸다 - 볼륨이 멈췄으면
   채우지 않고 503). 고친 본문에서 줄이 빠져도 옛 참조는 남는다(개정 이력이 옛 본문을 보인다). 감사 `store.TestBodyWritersFillAttachmentRefs`:
   카드 · 판단 본문을 쓰는 함수는 모두 부른다(판단 원장 되쓰기만 명시 예외, 이관 import 는 첨부 이전 판이다).
 - **열람 판정은 하나다.** `auth.CanView(주체, 프로젝트)`(지금은 계정 주체면 참 - 서버 하나 = 팀 하나, 위 「서버 보드」의 열람 범위)를

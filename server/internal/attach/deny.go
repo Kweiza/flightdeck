@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
@@ -211,13 +212,18 @@ func Denied(path string, prefixes []string) string {
 	return deniedParts(path)
 }
 
-// DeniedName 은 첨부 참조 이름(본문 `att:` 줄의 이름 칸)의 숨김 · 비밀 꼴 판정이다: 밑이름(BaseName - 기기가 줄을 지을 때 싣는 꼴) 한
-// 조각을 Denied 와 같은 조각 판정(deniedParts)에 돌려 고정 사유(ReasonHidden · ReasonSecret), 통과면 빈 글을 낸다. 순수 함수다. 서버의
-// 참조 채우기가 부른다 - 올리기(PUT)는 이름을 안 받으므로 이름 판정을 거치지 않은 옛 기기의 줄도 여기서 걸린다. 확장자는 안 잰다(이름은
-// 표시용이라 손으로 적은 이름 · 빈 이름 · 잘린 이름이 확장자 없이 온다). 디렉토리 조각도 안 잰다(뿌리를 모르는 서버가 홈 · 저장소 이름에
-// 걸리지 않게).
-func DeniedName(name string) string {
-	if why := deniedParts(BaseName(name)); why != "" {
+// DeniedName 은 첨부 참조 이름(본문 `att:` 줄의 이름 칸 원문)의 숨김 · 비밀 꼴 판정이다: 보드가 보이는 그 밑이름(board.DisplayName - 자르기 ·
+// 제어 문자 지우기 전)을 Denied 의 조각 판정(deniedParts)에 돌려 고정 사유(ReasonHidden · ReasonSecret), 통과면 빈 글을 낸다. 순수 함수다.
+// 서버의 참조 채우기와 보드 첨부 보기가 줄마다 부른다 - 올리기(PUT)는 이름을 안 받으므로 이름 판정을 거치지 않은 옛 기기의 줄도 여기서
+// 걸린다. 이름은 내용 경계가 아니다(내용은 PUT 의 blob.SecretHead). 확장자는 안 잰다(이름은 표시용이라 손으로 적은 이름 · 빈 이름이
+// 확장자 없이 온다). 디렉토리 조각도 안 잰다(뿌리를 모르는 서버가 홈 · 저장소 이름에 걸리지 않게). 기기와 같은 보수 정책이라 부분 일치
+// 오탐(keyboard · monkey 의 key)은 감수한다.
+func DeniedName(name string) string { return DeniedBase(board.DisplayName(name)) }
+
+// DeniedBase 는 이미 뽑은 밑이름(board.DisplayName 의 값 - board.Media.Name)의 DeniedName 이다. 순수 함수다. 보드 첨부 보기가 줄의
+// 표시명으로 서버 참조 채우기와 같은 답을 낸다.
+func DeniedBase(base string) string {
+	if why := deniedParts(base); why != "" {
 		return deniedReason(why)
 	}
 	return ""

@@ -15,6 +15,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/attach"
 	"github.com/kweiza/flightdeck/internal/blob"
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 func attachTestClient(t *testing.T, h http.Handler) *Client {
@@ -282,5 +283,26 @@ func TestSecretContentTailHasItsOwnLine(t *testing.T) {
 	r.Entries[0].Reason = attach.ReasonSecret
 	if l := r.Tail(true); !strings.Contains(l, "옮긴 뒤") || strings.Contains(l, "어디로 옮겨도") {
 		t.Fatalf("비밀 꼴 이름 꼬리:\n%s", l)
+	}
+}
+
+// TestAttachTailSaysDeniedNameIsNotRefillable 는 참조 거절 표본에 이름 거절(denied_name)이 있으면 꼬리가 「다시 채우기로 안 풀린다」를 따로
+// 내는지 잰다 - 그것만 있으면 다시 채우기 길을 안 내고(헛걸음), 다른 거절이 섞이면 둘 다 낸다.
+func TestAttachTailSaysDeniedNameIsNotRefillable(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	entries := []attach.Entry{{Kind: "그림", Name: "a.png", SHA: sha, Outcome: attach.Uploaded}}
+	for _, c := range []struct {
+		refs           string
+		denied, refill bool
+	}{
+		{"added=0; refused=1; first=" + sha + ":" + store.RefDeniedName, true, false},
+		{"added=0; refused=2; first=" + sha + ":" + store.RefDeniedName + "," + sha + ":unavailable", true, true},
+		{"added=0; refused=1; first=" + sha + ":unavailable", false, true},
+		{"added=0; refused=9", false, true}, // 표본 없음 - 모르는 채로 다시 채우기 길
+	} {
+		head := strings.SplitN((&AttachReport{Sent: true, Refs: c.refs, Entries: entries}).Tail(false), "\n", 2)[0]
+		if strings.Contains(head, "다시 채우기로 안 풀린다") != c.denied || strings.Contains(head, "/api/v1/attachments/refs") != c.refill {
+			t.Errorf("%s:\n%s", c.refs, head)
+		}
 	}
 }

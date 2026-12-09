@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 
+	attachname "github.com/kweiza/flightdeck/internal/attach"
 	"github.com/kweiza/flightdeck/internal/blob"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/model"
@@ -12,7 +13,8 @@ import (
 // 보드의 첨부 보기 재료(스펙 4.7 카드 상세 「첨부」 · 4.6.2). 줄 갈래는 board.MediaOf 하나이고, 여기서는 att 줄을 **그 대상의 참조 행**과
 // 맞대 바이트를 부를 수 있는 줄(att)과 못 부르는 줄(unreferenced)을 가른다. 권한은 아니다 - 바이트는 늘 GET /att 가 다시 판정한다.
 
-// MediaUnreferenced 는 att 줄인데 그 대상(카드 본문 · 판단)의 참조 행이 없거나 첨부 행이 없는 것이다(「참조할 수 없는 첨부」).
+// MediaUnreferenced 는 att 줄인데 그 대상(카드 본문 · 판단)의 참조 행이 없거나 첨부 행이 없는 것이다(「참조할 수 없는 첨부」). 이름이
+// 숨김 · 비밀 꼴이라 서버가 참조로 안 잇는 줄(attach.DeniedName - store.RefDeniedName)도 이것이고, 그때 Text 가 그 고정 사유다.
 const MediaUnreferenced = "unreferenced"
 
 // MediaUnchecked 는 att 줄인데 참조 대조를 못 읽어 부를 수 있는지 모르는 것이다(「확인 못 한 첨부」 - 실패 한 줄 attachments 와 함께).
@@ -82,6 +84,8 @@ func MediaFor(body string, refs map[string]store.AttachmentRefRow) []KanbanMedia
 		km := KanbanMedia{Media: m}
 		if m.State == board.MediaAtt {
 			switch r, ok := refs[m.SHA]; {
+			case attachname.DeniedBase(m.Name) != "": // 서버 참조 채우기와 같은 줄 판정 - 같은 sha 의 다른 줄이 참조여도 이 줄은 아니다
+				km.State, km.Text = MediaUnreferenced, attachname.DeniedBase(m.Name)
 			case refs == nil:
 				km.State = MediaUnchecked
 			case ok && r.Stored:

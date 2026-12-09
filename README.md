@@ -1373,9 +1373,11 @@ on the board" below) and fixing pre-migration bodies ("Fixing old bodies" below)
   `; refused=<k>; first=<sha>:<code>,…` (the first 4 only - the refill below returns every refusal as JSON). The reason codes are
   `unavailable` (no bytes, or you cannot see them) · `account_required` · `over_limit` (64 per body) · `store_unavailable`
   (attachments are stopped - the body is still saved) · `denied_name` (the base name is hidden or secret-shaped - the upload does
-  not carry a name, so it is checked here; a refill does not lift it). For lines that did not take, upload the bytes (or wait for attachments to run
-  again) and then refill with `POST /api/v1/attachments/refs` (`{"project", "item_id"}` or `{"judgment_id"}`) - the body is not
-  sent again. While attachments are stopped this request is 503.
+  not carry a name, so it is checked here. It uses the same substring rule as the device, so a name like `keyboard.png` is caught
+  too). For lines that did not take, upload the bytes (or wait for attachments to run again) and then refill with
+  `POST /api/v1/attachments/refs` (`{"project", "item_id"}` or `{"judgment_id"}`) - the body is not sent again. While attachments
+  are stopped this request is 503. A refill does not lift `denied_name` - fix the name on that line and write the body again
+  (the `fd` tail and the board show that reason separately).
 - **Who sees them.** Only active accounts (web sign-in, device token). The shared token and no authentication can neither upload
   nor view. The download address is `<server>/att/<sha256>`, and it opens only while you can see a card or judgment that
   references those bytes (even the uploader gets 404 when nothing references them).

@@ -781,6 +781,8 @@ var FDPure = (function () {
         return { view: "note", text: m.text || "", bad: true, whole: true };
       case "legacy":
         return { view: "note", text: m.text || "", whole: true };
+      case "unreferenced": // 참조가 없다. text 가 있으면 그 까닭이다(서버 고정 사유 - 이름이 숨김 · 비밀 꼴이라 다시 채우기로 안 풀린다)
+        return { view: "note", text: "참조할 수 없는 첨부" + (m.name ? ": " + m.name : "") + (m.text ? " (" + m.text + ")" : ""), bad: true };
       case "unchecked": // 참조 대조를 못 읽었다(서버 service.MediaUnchecked) - 부를 수 있는지 모른다. 실패 한 줄(attachments)이 함께 온다
         return { view: "note", text: "확인 못 한 첨부" + (m.name ? ": " + m.name : ""), bad: true };
       case "url":

@@ -65,3 +65,23 @@ func TestMediaForUncheckedKeepsLines(t *testing.T) {
 		t.Errorf("못 읽은 대조가 nil 이 아니다")
 	}
 }
+
+// TestMediaForJudgesNamePerLine 는 보드도 서버 참조 채우기와 같은 줄 판정을 따르는지 잠근다: 같은 sha 의 정상명 줄은 바이트를 부르고,
+// 거절명 줄은 그 sha 가 참조여도 「참조할 수 없는 첨부」이며 Text 가 고정 사유다(참조 대조를 못 읽었어도 이름으로 가른다).
+func TestMediaForJudgesNamePerLine(t *testing.T) {
+	a := strings.Repeat("a", 64)
+	body := "그림: att:sha256:" + a + " 화면.png\n그림: att:sha256:" + a + " id_rsa.png\n그림: att:sha256:" + a + " a/.env.png/"
+	got := MediaFor(body, map[string]store.AttachmentRefRow{a: {SHA: a, Stored: true, Mime: "image/png", Size: 7}})
+	if len(got) != 3 || got[0].State != "att" || got[0].Text != "" {
+		t.Fatalf("정상명 줄 = %+v", got)
+	}
+	if got[1].State != MediaUnreferenced || got[1].Text != "비밀 꼴 이름" || got[1].Size != 0 {
+		t.Errorf("거절명 줄 = %+v", got[1])
+	}
+	if got[2].State != MediaUnreferenced || got[2].Text != "숨김 경로" || got[2].Name != ".env.png" {
+		t.Errorf("숨김 끝 구분자 줄 = %+v", got[2])
+	}
+	if m := MediaFor(body, nil); m[0].State != MediaUnchecked || m[1].State != MediaUnreferenced {
+		t.Errorf("대조 못 읽음 = %+v", m)
+	}
+}

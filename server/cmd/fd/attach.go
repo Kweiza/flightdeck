@@ -25,6 +25,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/gitreader"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/shellq"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 기기 쪽 첨부(스펙 4.6.1 · 설계 mu-att-client). 쓰기 감싸개(Client.Write)가 본문 칸의 그림 · 영상 · 파일 줄을 바꾸는 배선이다 - 판정 ·
@@ -695,6 +696,25 @@ func refusedOf(v string) int {
 	return 0
 }
 
+// refusedSample 은 참조 결과 머리의 거절 표본(first=<sha>:<code>,…)에 이름 거절(store.RefDeniedName)과 그 밖의 거절이 있나다. 순수 함수다.
+// 표본은 앞 몇 개뿐이라 「없음」은 단정이 아니다 - 이름 거절이 보이면 다시 채우기가 헛걸음인 줄이 있다는 것만 알린다.
+func refusedSample(v string) (denied, other bool) {
+	for _, part := range strings.Split(v, ";") {
+		k, val, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok || strings.TrimSpace(k) != "first" {
+			continue
+		}
+		for _, x := range strings.Split(val, ",") {
+			if _, code, ok := strings.Cut(strings.TrimSpace(x), ":"); ok && code == store.RefDeniedName {
+				denied = true
+			} else {
+				other = true
+			}
+		}
+	}
+	return denied, other
+}
+
 // Tail 은 첨부 꼬리 줄이다: 머리(셈 · 참조 결과) + 파일마다 결과 한 줄 + 못 올린 파일의 다음 할 일. local 이면 이 기기 화면(사람 셸)이라
 // 원경로로 다시 올리는 명령을 싣고, 아니면(MCP 결과 · 훅 결과 · 로그) 밑이름 · 사유만 싣는다. 바꾼 줄이 없으면 빈 글이다.
 //
@@ -723,7 +743,15 @@ func (r *AttachReport) Tail(local bool) string {
 	case !r.Sent:
 		head += " · 쓰기가 아직 서버에 없다(참조는 쓰기가 닿을 때 채워진다)"
 	case r.Refs != "" && k > 0:
-		head += fmt.Sprintf(" · 참조 거절 %d(fd show 로 확인 - 저장된 본문으로 다시 채우는 길은 POST /api/v1/attachments/refs)", k)
+		head += fmt.Sprintf(" · 참조 거절 %d(fd show 로 확인", k)
+		denied, other := refusedSample(r.Refs)
+		if denied {
+			head += " - 이름이 숨김 · 비밀 꼴이라 참조가 안 된 줄이 있다: 다시 채우기로 안 풀린다, 이름을 고쳐 다시 적는다"
+		}
+		if other || !denied {
+			head += " - 저장된 본문으로 다시 채우는 길은 POST /api/v1/attachments/refs"
+		}
+		head += ")"
 	case r.Refs != "" && k == 0:
 	case r.Replayed || r.Reused:
 		head += " · 참조는 첫 요청 때 결과"

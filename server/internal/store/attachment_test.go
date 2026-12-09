@@ -556,12 +556,12 @@ func TestFillAttachmentRefsRefusesDeniedNames(t *testing.T) {
 		}{
 			{"화면.png", false},
 			{"id_rsa.png", true},
-			{"Key.png", true},       // 켈빈 기호 K
-			{"ｓｅｃｒｅｔ.png", true},    // 전각
-			{"keÿ.png", true},      // 분해 꼴
-			{".env.png", true},      // 숨김
-			{"같은 sha 는 한 번", false}, // 손으로 적은 이름(확장자 없음)
-			{"", false},             // 이름 없는 줄
+			{"Key.png", true},            // 켈빈 기호 K
+			{"ｓｅｃｒｅｔ.png", true},         // 전각
+			{"\uff4bey\u0308.png", true}, // 분해 꼴(비ASCII k - fold 꼴로만 걸린다)
+			{".env.png", true},           // 숨김
+			{"같은 sha 는 한 번", false},      // 손으로 적은 이름(확장자 없음)
+			{"", false},                  // 이름 없는 줄
 		}
 		var body []string
 		var want []AttachmentRefusal
@@ -605,6 +605,54 @@ func TestFillAttachmentRefsRefusesDeniedNames(t *testing.T) {
 			if l.denied && refCount(t, s, attSHA(300+i)) != 0 {
 				t.Errorf("%q: 다시 채우기가 참조를 만들었다", l.name)
 			}
+		}
+	})
+}
+
+// TestDeniedNameIsPerLineBeforeMerge 는 이름 판정이 줄마다, sha 합치기 · 볼륨 · 계정 종류보다 먼저인지 잠근다: 같은 sha 를 거절명 · 정상명
+// 두 줄이 적으면 어느 순서든 정상 줄은 참조가 되고 거절도 알린다. 표시명 200 룬 뒤에 숨은 낱말 · 끝 구분자도 원문 밑이름으로 걸린다.
+// 볼륨이 멈춘 서버 · 계정 없는 주체에서도 거절명 줄은 denied_name 이다(그 답이 첨부 존재 · 소유를 안 알린다).
+func TestDeniedNameIsPerLineBeforeMerge(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		attLedger(t, s)
+		ref := func(sha, name string) string { return "그림: att:sha256:" + sha + " " + name }
+		for i, order := range [][2]string{{"id_rsa.png", "화면.png"}, {"화면.png", "id_rsa.png"}} {
+			sha := attSHA(400 + i)
+			putAtt(t, s, devA, sha, 10)
+			rep, err := addItemAs(t, s, devA, "p", fmt.Sprintf("dup%d", i), ref(sha, order[0])+"\n"+ref(sha, order[1]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, added, refused := rep.Snapshot()
+			if added != 1 || !slices.Equal(refused, []AttachmentRefusal{{sha, RefDeniedName}}) || refCount(t, s, sha) != 1 {
+				t.Fatalf("%v: 결과 %d %+v (행 %d)", order, added, refused, refCount(t, s, sha))
+			}
+			name := ""
+			if err := s.db.QueryRow(`SELECT name FROM attachment_ref WHERE sha256 = $1`, sha).Scan(&name); err != nil || name != "화면.png" {
+				t.Fatalf("%v: 참조 이름 %q %v", order, name, err)
+			}
+		}
+		long, trail := attSHA(410), attSHA(411)
+		putAtt(t, s, devA, long, 10)
+		putAtt(t, s, devA, trail, 10)
+		rep, _ := addItemAs(t, s, devA, "p", "edge", ref(long, strings.Repeat("가", board.AttachmentNameMax)+"id_rsa.png")+"\n"+ref(trail, "a/key.png/"))
+		if _, added, refused := rep.Snapshot(); added != 0 || !slices.Equal(refused, []AttachmentRefusal{{long, RefDeniedName}, {trail, RefDeniedName}}) {
+			t.Fatalf("경계 이름 결과 %d %+v", added, refused)
+		}
+
+		ok, bad := attSHA(420), attSHA(421)
+		putAtt(t, s, devA, ok, 10)
+		putAtt(t, s, devA, bad, 10)
+		body := ref(ok, "화면.png") + "\n" + ref(bad, "id_rsa.png")
+		shared := auth.Principal{Kind: auth.KindShared, Role: auth.RoleAdmin}
+		rep, _ = addItemAs(t, s, shared, "p", "shared-names", body)
+		if _, _, refused := rep.Snapshot(); !slices.Equal(refused, []AttachmentRefusal{{ok, RefAccountRequired}, {bad, RefDeniedName}}) {
+			t.Fatalf("계정 없는 쓰기 결과 %+v", refused)
+		}
+		s.SetAttachmentGate(func() string { return "attachment_store_mismatch" })
+		rep, _ = addItemAs(t, s, devA, "p", "gated-names", body)
+		if _, _, refused := rep.Snapshot(); !slices.Equal(refused, []AttachmentRefusal{{ok, RefStoreUnavailable}, {bad, RefDeniedName}}) {
+			t.Fatalf("멈춘 볼륨 결과 %+v", refused)
 		}
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/kweiza/flightdeck/internal/board"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -435,10 +436,17 @@ func TestDeniedNameJudgesRefNames(t *testing.T) {
 		{"id_rsa.png", ReasonSecret},
 		{"id_rsa", ReasonSecret}, // 확장자 없어도 이름 조각으로 걸린다
 		{"API_Key.png", ReasonSecret},
-		{"\u212aey.png", ReasonSecret},                    // 켈빈 기호 K
-		{"ｓｅｃｒｅｔ.png", ReasonSecret},                      // 전각
-		{"ke\u00ff.png", ReasonSecret},                    // 합성 꼴 keÿ(분해하면 key + 결합 분음)
-		{"key\u0308.png", ReasonSecret},                   // 분해 꼴로 적은 같은 이름
+		{"\u212aey.png", ReasonSecret},                          // 켈빈 기호 K
+		{"ｓｅｃｒｅｔ.png", ReasonSecret},                            // 전각
+		{"\uff4be\u00ff.png", ReasonSecret},                     // 합성 꼴 ｋeÿ - ASCII key 가 없어 fold 꼴로만 걸린다
+		{"\uff4bey\u0308.png", ReasonSecret},                    // 분해 꼴로 적은 같은 이름
+		{strings.Repeat("가", 200) + "id_rsa.png", ReasonSecret}, // 표시명 200 룬 경계 뒤에 숨은 낱말 - 원문을 잰다
+		{"a/key.png/", ReasonSecret},                            // 끝 구분자 - 보드가 보이는 앞 조각을 잰다
+		{`"id_rsa.png"`, ReasonSecret},                          // 짝 따옴표
+		{"file:///x/id_rsa.png?v=1", ReasonSecret},              // file: 주소는 경로의 밑이름
+		{"x\x01id_rsa.png", ReasonSecret},                       // 제어 문자를 지우기 전 꼴(지우면 id 앞 경계가 사라진다)
+		{"keyboard.png", ReasonSecret},                          // 의도한 오탐 - 기기와 같은 부분 일치 정책
+		{"monkey.png", ReasonSecret},
 		{"s\u200becret.png", ReasonSecret},                // 낱말 사이 보이지 않는 글자
 		{"prod.env.json", ReasonSecret},                   // 점 조각 토큰
 		{"/Users/x/screens/id_ed25519.png", ReasonSecret}, // 경로 꼴이면 밑이름을 잰다
@@ -459,7 +467,10 @@ func TestDeniedNameJudgesRefNames(t *testing.T) {
 		if got := DeniedName(c.name); got != c.want {
 			t.Errorf("DeniedName(%q) = %q, 바람 %q", c.name, got, c.want)
 		}
-		base := BaseName(c.name)
+		base := board.DisplayName(c.name)
+		if got := DeniedBase(base); got != c.want {
+			t.Errorf("DeniedBase(%q) = %q, 바람 %q - 보드 표시명으로 낸 답이 갈린다", base, got, c.want)
+		}
 		if knownExt[asciiLower(pyExt(base))] {
 			if d := Denied("/r/"+base, []string{"/r"}); (d == "") != (c.want == "") || (d != "" && deniedReason(d) != c.want) {
 				t.Errorf("%q: Denied 조각 판정 %q 와 DeniedName %q 가 갈린다", c.name, d, c.want)

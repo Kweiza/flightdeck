@@ -57,18 +57,16 @@ const (
 // nameMax 는 이름의 룬 상한이다(board.AttachmentNameMax 와 같다).
 const nameMax = board.AttachmentNameMax
 
-// BaseName 은 적힌 값의 밑이름이다: `/` · `\` 둘 다 구분자로 마지막 조각, 제어 문자 없음, 앞뒤 공백 뺌, nameMax 룬. 순수 함수다. 비면
-// 「이름 없음」.
+// BaseName 은 적힌 값의 밑이름을 줄에 실을 꼴로 다듬은 것이다: 밑이름은 보드 표시와 같은 board.DisplayName(`/` · `\` 구분자, 끝 구분자 ·
+// 짝 따옴표 · `file:` 주소)으로 뽑고, 제어 문자 없음, 앞뒤 공백 뺌, nameMax 룬. 순수 함수다. 비면 「이름 없음」. 다듬기(자르기 · 제어 문자
+// 지우기)는 표시명 몫이다 - 이름 판정(DeniedName)은 다듬기 전 밑이름을 잰다.
 func BaseName(v string) string {
-	if i := strings.LastIndexAny(v, `/\`); i >= 0 {
-		v = v[i+1:]
-	}
 	v = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == ' ' || r == ' ' {
 			return -1
 		}
 		return r
-	}, v)
+	}, board.DisplayName(v))
 	v = strings.TrimSpace(v)
 	if r := []rune(v); len(r) > nameMax {
 		v = string(r[:nameMax])
