@@ -194,6 +194,99 @@ class Files(unittest.TestCase):
                 B.FILE_ROOTS, B.ROOT_PREFIXES = keep
 
 
+class FileOpenRace(unittest.TestCase):
+    """판정(realpath · 뿌리 · 이름)과 열기 사이 경합. 시험 훅 seam_before_open 이 그 창에서 경로를 바꿔치기한다(잠들기 없이 결정적).
+    뿌리 안 sub/shot.txt 는 'inside', 뿌리 밖 같은 꼴 경로는 'LEAK'(비밀 꼴 머리가 아니라 내용 검사로는 못 막는다)."""
+
+    def setUp(self):
+        self.base = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.base)
+        self.root, self.out = os.path.join(self.base, "root"), os.path.join(self.base, "out")
+        for d, body in ((self.root, b"inside"), (self.out, b"LEAK")):
+            os.makedirs(os.path.join(d, "sub"))
+            with open(os.path.join(d, "sub", "shot.txt"), "wb") as f:
+                f.write(body)
+        self.shot = os.path.join(self.root, "sub", "shot.txt")
+        keep = B.FILE_ROOTS, B.ROOT_PREFIXES, B.seam_before_open
+        self.addCleanup(lambda: setattr(B, "seam_before_open", keep[2]))
+        self.addCleanup(lambda: (setattr(B, "FILE_ROOTS", keep[0]), setattr(B, "ROOT_PREFIXES", keep[1])))
+        B.FILE_ROOTS, B.ROOT_PREFIXES = B.roots_of(self.root)
+
+    def opened(self, path):
+        real, f, why = B.file_open(path)
+        if f:
+            with f:
+                return real, f.read(), why
+        return real, None, why
+
+    def racing(self, swap):
+        """판정 뒤 · 열기 전에 swap 을 한 번 부르고 file_open 결과를 낸다. 훅이 닿았는지(불린 횟수)도 잰다."""
+        seen = []
+
+        def seam(real):
+            seen.append(real)
+            swap()
+        B.seam_before_open = seam
+        got = self.opened(self.shot)
+        B.seam_before_open = None
+        self.assertEqual(seen, [self.shot])  # 훅이 판정을 마친 그 실제 경로로 불렸다
+        return got
+
+    def test_baseline_serves_inside(self):
+        self.assertEqual(self.opened(self.shot), (self.shot, b"inside", ""))
+
+    def test_middle_dir_swapped_to_symlink(self):
+        """O_NOFOLLOW 는 끝 마디만 본다: 중간 디렉토리를 뿌리 밖으로 가는 기호 링크로 바꾸면 경로째 열기는 따라간다."""
+        def swap():
+            os.rename(os.path.join(self.root, "sub"), os.path.join(self.root, "sub.old"))
+            os.symlink(os.path.join(self.out, "sub"), os.path.join(self.root, "sub"))
+        self.assertEqual(self.racing(swap), (None, None, "기호 링크"))
+
+    def test_root_swapped_to_symlink(self):
+        def swap():
+            os.rename(self.root, self.root + ".old")
+            os.symlink(self.out, self.root)
+        self.assertEqual(self.racing(swap), (None, None, "기호 링크"))
+
+    def test_last_part_swapped_to_symlink(self):
+        def swap():
+            os.rename(self.shot, self.shot + ".old")
+            os.symlink(os.path.join(self.out, "sub", "shot.txt"), self.shot)
+        self.assertEqual(self.racing(swap), (None, None, "기호 링크"))
+
+    def test_middle_dir_swapped_to_file(self):
+        def swap():
+            os.rename(os.path.join(self.root, "sub"), os.path.join(self.root, "sub.old"))
+            with open(os.path.join(self.root, "sub"), "wb") as f:
+                f.write(b"x")
+        self.assertEqual(self.racing(swap), (None, None, "파일이 없음"))
+
+    def test_static_middle_symlink_out_of_root(self):
+        os.symlink(os.path.join(self.out, "sub"), os.path.join(self.root, "away"))
+        real, body, why = self.opened(os.path.join(self.root, "away", "shot.txt"))
+        self.assertEqual((real, body), (None, None))
+        self.assertTrue(why, why)  # 뿌리 밖(macOS 는 실제 경로의 /private 조각이 이름 규칙에 먼저 걸린다)
+
+    def test_symlinks_inside_root_still_serve_the_real_path(self):
+        """뿌리 안에서 뿌리 안을 가리키는 기호 링크(끝 마디 · 중간)와 링크로 적은 뿌리(macOS 의 /tmp → /private/tmp 꼴)는 그대로 된다 -
+        realpath 로 푼 실제 경로를 내려가므로."""
+        os.symlink("sub/shot.txt", os.path.join(self.root, "alias.txt"))
+        os.symlink("sub", os.path.join(self.root, "sublink"))
+        for path in (os.path.join(self.root, "alias.txt"), os.path.join(self.root, "sublink", "shot.txt")):
+            self.assertEqual(self.opened(path), (self.shot, b"inside", ""), path)
+        alias_root = os.path.join(self.base, "rootlink")
+        os.symlink(self.root, alias_root)
+        B.FILE_ROOTS, B.ROOT_PREFIXES = B.roots_of(alias_root)
+        self.assertEqual(self.opened(os.path.join(alias_root, "sub", "shot.txt")), (self.shot, b"inside", ""))
+
+    def test_hard_link_is_refused(self):
+        """뿌리 밖 파일을 뿌리 안 이름으로 하드 링크하면 realpath 는 뿌리 안이다 - 링크 수(2)로 막는다(뿌리 안끼리의 하드 링크도)."""
+        os.link(os.path.join(self.out, "sub", "shot.txt"), os.path.join(self.root, "hl.txt"))
+        self.assertEqual(self.opened(os.path.join(self.root, "hl.txt")), (None, None, "하드 링크"))
+        os.link(self.shot, os.path.join(self.root, "twin.txt"))
+        self.assertEqual(self.opened(self.shot), (None, None, "하드 링크"))
+
+
 class Config(unittest.TestCase):
     def test_hosts(self):
         self.assertTrue(B.host_ok({"Host": "127.0.0.1:7430"}))

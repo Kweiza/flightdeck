@@ -16,6 +16,7 @@
 결정 카드 꼴(### 질문 · 배경 · 보기: · 추천)은 decision_of(), 소유자가 고른 보기는 chosen_of() 에서 읽는다.
 """
 import datetime
+import errno
 import hmac
 import http.client
 import ipaddress
@@ -833,10 +834,15 @@ def file_denied(path):
     return "" if matched else denied_parts(path)
 
 
+seam_before_open = None  # 시험 훅: 판정을 마친 뒤 · 열기 전에 실제 경로로 부른다(경합 창을 결정적으로 재현)
+
+
 def file_open(raw):
-    """(실제 경로, 연 파일, '') 또는 (None, None, 까닭). 허용 뿌리 판정은 realpath 로(기호 링크 탈출 금지). 파일은 한 번만 열고
-    (끝 마디 기호 링크 · FIFO 에 안 막히게 O_NOFOLLOW · O_NONBLOCK) 그 핸들로 일반 파일인지 · 내용 머리를 잰다 - 부르는 쪽은 같은
-    핸들로 본문을 낸다(머리를 잰 뒤 경로를 바꿔치기해도 다른 파일이 안 나간다)."""
+    """(실제 경로, 연 파일, '') 또는 (None, None, 까닭). 허용 뿌리 판정은 realpath 로(기호 링크 탈출 금지). 파일은 한 번만 열되
+    경로째 열지 않고 맞은 뿌리에서 한 조각씩 O_NOFOLLOW 로 내려가 연다(open_under) - 판정과 열기 사이에 뿌리 · 중간 디렉토리 · 끝 마디가
+    기호 링크로 바뀌어도 판정한 실제 경로 밖으로 못 나간다(O_NOFOLLOW 만으로는 끝 마디만 본다). 그 핸들로 일반 파일인지 · 링크 수가 1 인지
+    (하드 링크로 뿌리 밖 파일을 들이지 못하게, fd 첨부 ReasonHardLink 와 같게) · 내용 머리를 잰다 - 부르는 쪽은 같은 핸들로 본문을 낸다
+    (머리를 잰 뒤 경로를 바꿔치기해도 다른 파일이 안 나간다)."""
     if not raw:
         return None, None, "path 가 없음"
     p = os.path.expanduser(raw)
@@ -848,20 +854,27 @@ def file_open(raw):
         why = file_denied(candidate)
         if why:
             return None, None, why
-    if not any(real == r or real.startswith(r + os.sep) for r in FILE_ROOTS):
+    root = next((r for r in FILE_ROOTS if real.startswith(r + os.sep)), None)
+    if root is None:
         return None, None, "허용 뿌리(%s) 밖" % ", ".join(FILE_ROOTS)
+    if seam_before_open:
+        seam_before_open(real)
     try:
-        fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    except FileNotFoundError:
+        fd = open_under(root, real[len(root) + 1:].split(os.sep))
+    except (FileNotFoundError, NotADirectoryError):
         return None, None, "파일이 없음"
-    except OSError:
-        return None, None, "읽을 수 없음"
+    except OSError as e:
+        return None, None, "기호 링크" if e.errno == errno.ELOOP else "읽을 수 없음"
     f = os.fdopen(fd, "rb")
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             f.close()
             return None, None, "파일이 없음"
-        want = min(os.fstat(fd).st_size, HEAD_SCAN_LEN)
+        if st.st_nlink != 1:
+            f.close()
+            return None, None, "하드 링크"
+        want = min(st.st_size, HEAD_SCAN_LEN)
         head = os.pread(fd, want, 0)
         if len(head) != want:
             f.close()
@@ -873,6 +886,23 @@ def file_open(raw):
         f.close()
         return None, None, "비밀 꼴 내용"
     return real, f, ""
+
+
+def open_under(root, parts):
+    """뿌리 root 에서 parts 를 한 조각씩 openat(dir_fd=…, O_NOFOLLOW)로 내려가 끝 조각을 읽기로 연 fd. 뿌리 자신을 포함해 어느 조각이든
+    기호 링크면 ELOOP 다(뿌리의 위 조각은 시작 때 realpath 로 정한 값이라 믿는다). 뿌리 · 중간 조각도 O_DIRECTORY 없이 연다 - macOS 는
+    O_DIRECTORY | O_NOFOLLOW 에서 기호 링크를 ENOTDIR 로 돌려 「없음」과 갈리지 않는다. 디렉토리가 아닌 조각은 다음 openat 이 ENOTDIR 로
+    막는다. O_NONBLOCK 은 FIFO 에서 멈추지 않게."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    dfd = os.open(root, flags)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, flags, dir_fd=dfd)
+            os.close(dfd)
+            dfd = nxt
+        return os.open(parts[-1], flags, dir_fd=dfd)
+    finally:
+        os.close(dfd)
 
 
 def file_policy(raw):
