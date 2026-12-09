@@ -3623,12 +3623,15 @@ Location 상대화 미들웨어)는 모두 `judge.RelativeFrom` 을 지나 기�
   `fillAttachmentRefs` 하나를 부른다 - MCP · REST · CLI · 훅 · 화면이 따로 할 일이 없다(파라미터가 아니다, 원칙 ①). 줄 꼴은
   `그림|영상|파일: att:sha256:<64 소문자 hex>[ 이름]` **한 줄**이다(`board.AttachmentRefsOf` - 규약 줄과 달리 다음 줄을 값으로 읽지 않는다,
   sha 중복 없이 본문당 64개, 이름 200 룬). 계정 주체면 지금 자격을 다시 읽고(받은 뒤 철회 · 끄기면 그 쓰기 전체가 401), sha 마다
-  `judge.AttachmentAccess(UseRef)` = 행 있음 ∧ (내가 올림 ∨ 보이는 참조 있음)일 때만 참조 행을 만들고 그 sha 의 지우기 표시를 푼다.
+  이름 칸의 밑이름이 숨김 · 비밀 꼴(`attach.DeniedName` - 기기의 `attach.Denied` 와 같은 조각 판정, 확장자 · 디렉토리 조각은 안 잰다:
+  이름은 표시용이라 손글 · 빈 이름이 오고, 뿌리를 모르는 서버가 홈 · 저장소 이름에 걸리면 안 된다)이면 그 줄은 자리 · 주체보다 먼저
+  `denied_name` 으로 빠진다 - 올리기(PUT)는 이름을 안 받으므로 이름 판정을 거치지 않은 옛 기기의 줄이 여기서만 걸린다. 본문은 그대로다
+  (서버는 본문을 고쳐 쓰지 않는다). 그다음 `judge.AttachmentAccess(UseRef)` = 행 있음 ∧ (내가 올림 ∨ 보이는 참조 있음)일 때만 참조 행을 만들고 그 sha 의 지우기 표시를 푼다.
   거짓이면 그 줄만 참조가 안 되고 쓰기는 그대로 간다(판단을 잃지 않는다) - 남이 올린 참조 없는 sha 를 인용해 열람 권한을 얻는 길이 없다.
   본문이 그대로인 개정도 같은 Tx 안 쓰기 전에 자격을 다시 읽는다(본문 바뀜과 자격 재검사는 따로다). 첨부 볼륨이 멈췄으면(불일치 ·
   잠김 · 드레인 - 서비스가 store 에 꽂은 문, `Store.SetAttachmentGate`) 모든 줄이 `store_unavailable` 로 거절되고 본문은 그대로 저장된다.
   결과는 쓰기 응답 머리 `Fd-Attachment-Refs: added=<n>[; refused=<k>; first=<sha>:<code>,…]`(first 는 앞 4개 표본 - 머리 크기가 유계다,
-  code `unavailable` · `account_required` · `over_limit` · `store_unavailable`)다. 커밋된 쓰기의 결과만 모이고 멱등 재생에는 없다. 복구
+  code `unavailable` · `account_required` · `over_limit` · `store_unavailable` · `denied_name`)다. 커밋된 쓰기의 결과만 모이고 멱등 재생에는 없다. 복구
   길은 `POST /api/v1/attachments/refs`(저장된 본문으로 채우기만 다시, 거절 전부를 JSON `{added, refused[]}` 로 낸다 - 볼륨이 멈췄으면
   채우지 않고 503). 고친 본문에서 줄이 빠져도 옛 참조는 남는다(개정 이력이 옛 본문을 보인다). 감사 `store.TestBodyWritersFillAttachmentRefs`:
   카드 · 판단 본문을 쓰는 함수는 모두 부른다(판단 원장 되쓰기만 명시 예외, 이관 import 는 첨부 이전 판이다).

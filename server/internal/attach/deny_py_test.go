@@ -426,3 +426,44 @@ print(json.dumps({"chars": chars, "probes": probes, "drift": sorted(board.FOLD_D
 		}
 	}
 }
+
+// TestDeniedNameJudgesRefNames 는 서버 참조 채우기의 이름 판정(DeniedName)을 잠근다: 비밀 꼴(ASCII · 켈빈 · 전각 · 합성 · 분해 꼴) · 숨김
+// 이름은 고정 사유로 걸리고, 확장자 없는 손글 이름 · 빈 이름 · 디렉토리 조각만 걸리는 경로 꼴 이름은 통과한다. 확장자가 아는 꼴인 이름은
+// Denied 의 조각 판정(같은 이름을 뿌리 아래 파일로 잰 것)과 같은 답이다 - 판정이 한 벌인지 맞댄다.
+func TestDeniedNameJudgesRefNames(t *testing.T) {
+	cases := []struct{ name, want string }{
+		{"id_rsa.png", ReasonSecret},
+		{"id_rsa", ReasonSecret}, // 확장자 없어도 이름 조각으로 걸린다
+		{"API_Key.png", ReasonSecret},
+		{"\u212aey.png", ReasonSecret},                    // 켈빈 기호 K
+		{"ｓｅｃｒｅｔ.png", ReasonSecret},                      // 전각
+		{"ke\u00ff.png", ReasonSecret},                    // 합성 꼴 keÿ(분해하면 key + 결합 분음)
+		{"key\u0308.png", ReasonSecret},                   // 분해 꼴로 적은 같은 이름
+		{"s\u200becret.png", ReasonSecret},                // 낱말 사이 보이지 않는 글자
+		{"prod.env.json", ReasonSecret},                   // 점 조각 토큰
+		{"/Users/x/screens/id_ed25519.png", ReasonSecret}, // 경로 꼴이면 밑이름을 잰다
+		{`C:\work\token.png`, ReasonSecret},               // 역슬래시도 구분자
+		{".env.png", ReasonHidden},
+		{"\uff0egnupg.png", ReasonHidden}, // 접으면 점
+		{"화면.png", ""},
+		{"화면 녹화.png", ""},
+		{"같은 sha 는 한 번", ""}, // 손으로 적은 이름 - 확장자를 안 잰다
+		{"글자", ""},
+		{"", ""},
+		{"android-rsa.md", ""},
+		{".claude", ""},                      // 허용 숨김 조각
+		{"/Users/x/secret/a.png", ""},        // 디렉토리 조각은 안 잰다(서버는 뿌리를 모른다)
+		{"/home/mikey/tokens-app/a.png", ""}, // 홈 · 저장소 이름에 걸리지 않는다
+	}
+	for _, c := range cases {
+		if got := DeniedName(c.name); got != c.want {
+			t.Errorf("DeniedName(%q) = %q, 바람 %q", c.name, got, c.want)
+		}
+		base := BaseName(c.name)
+		if knownExt[asciiLower(pyExt(base))] {
+			if d := Denied("/r/"+base, []string{"/r"}); (d == "") != (c.want == "") || (d != "" && deniedReason(d) != c.want) {
+				t.Errorf("%q: Denied 조각 판정 %q 와 DeniedName %q 가 갈린다", c.name, d, c.want)
+			}
+		}
+	}
+}

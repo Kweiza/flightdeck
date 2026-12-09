@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/attach"
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -31,6 +32,9 @@ const (
 	RefAccountRequired = "account_required"
 	// RefOverLimit 은 본문 하나의 참조 상한(board.AttachmentRefsMax)을 넘은 sha 다.
 	RefOverLimit = "over_limit"
+	// RefDeniedName 은 이름 칸이 숨김 · 비밀 꼴(attach.DeniedName)인 줄이다 - 올리기는 이름을 안 받으므로 그 판정을 거치지 않은 옛 기기의
+	// 줄을 여기서 막는다. 본문은 그대로 가고 그 줄만 참조가 안 된다(참조 없는 바이트는 지우기 대상이 된다).
+	RefDeniedName = "denied_name"
 	// RefStoreUnavailable 은 첨부 자리가 멈춘 서버의 쓰기다(Store.SetAttachmentGate) - 본문은 그대로 가고 참조는 안 만든다. 자리가 돌아온
 	// 뒤 POST /api/v1/attachments/refs 로 다시 채운다.
 	RefStoreUnavailable = "store_unavailable"
@@ -95,6 +99,7 @@ type attachTarget struct {
 //   - 본문에 att: 줄이 없으면 질의 0 이다.
 //   - 계정 주체면 **지금** 자격을 다시 읽는다(ActorNow) - 요청을 받은 뒤 기기 철회 · 계정 끄기 · 로그아웃이 먼저 커밋됐으면 그 쓰기 전체를
 //     거절한다(auth.ErrActorGone → 401, 롤백). 살아 있는 주체의 sha 별 부족은 본문을 지키고 그 줄만 참조가 안 된다(결과로 알린다).
+//   - 이름 칸이 숨김 · 비밀 꼴(attach.DeniedName)이면 그 줄만 참조가 안 된다(RefDeniedName).
 //   - 판정은 judge.AttachmentAccess(UseRef) 하나다. 참조를 만들면 그 sha 의 지우기 표시를 같은 잠금 아래 지운다(되살아남).
 //   - 고친 본문에서 줄이 빠져도 옛 참조는 남긴다 - 개정 이력이 옛 본문을 보이므로 그 첨부도 보여야 한다.
 func (t *Tx) fillAttachmentRefs(tg attachTarget, body string) error {
@@ -113,6 +118,10 @@ func (t *Tx) fillAttachmentRefs(tg attachTarget, body string) error {
 	}
 	stop := t.s.attachmentStop()
 	for _, r := range refs {
+		if attach.DeniedName(r.Name) != "" { // 이름은 줄의 성질이다 - 자리 · 주체와 무관하게 먼저 잰다(다시 채우기로 풀리지 않는다)
+			rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: r.SHA, Code: RefDeniedName})
+			continue
+		}
 		if stop != "" {
 			rep.Refused = append(rep.Refused, AttachmentRefusal{SHA: r.SHA, Code: RefStoreUnavailable})
 			continue

@@ -543,3 +543,68 @@ func TestAttachmentAppRole(t *testing.T) {
 		}
 	}
 }
+
+// TestFillAttachmentRefsRefusesDeniedNames 는 참조 채우기가 이름 칸을 다시 재는지 잠근다: 올리기(PUT)는 이름을 안 받으므로 옛 기기가 숨김 ·
+// 비밀 꼴 이름(ASCII · 켈빈 · 전각 · 분해 꼴)으로 지은 줄은 여기서만 걸린다. 한 쓰기에 섞인 정상 · 손글 이름 줄은 참조가 되고, 걸린 줄만
+// denied_name 으로 빠지며 본문은 그대로 선다. 저장된 본문으로 다시 채워도 풀리지 않는다.
+func TestFillAttachmentRefsRefusesDeniedNames(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		attLedger(t, s)
+		lines := []struct {
+			name   string
+			denied bool
+		}{
+			{"화면.png", false},
+			{"id_rsa.png", true},
+			{"Key.png", true},       // 켈빈 기호 K
+			{"ｓｅｃｒｅｔ.png", true},    // 전각
+			{"keÿ.png", true},      // 분해 꼴
+			{".env.png", true},      // 숨김
+			{"같은 sha 는 한 번", false}, // 손으로 적은 이름(확장자 없음)
+			{"", false},             // 이름 없는 줄
+		}
+		var body []string
+		var want []AttachmentRefusal
+		for i, l := range lines {
+			sha := attSHA(300 + i)
+			putAtt(t, s, devA, sha, 10)
+			line := "그림: att:sha256:" + sha
+			if l.name != "" {
+				line += " " + l.name
+			}
+			body = append(body, line)
+			if l.denied {
+				want = append(want, AttachmentRefusal{SHA: sha, Code: RefDeniedName})
+			}
+		}
+		text := strings.Join(body, "\n")
+		rep, err := addItemAs(t, s, devA, "p", "names", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen, added, refused := rep.Snapshot()
+		if !seen || added != len(lines)-len(want) || !slices.Equal(refused, want) {
+			t.Fatalf("결과 = %v %d %+v, 바람 거절 %+v", seen, added, refused, want)
+		}
+		for i, l := range lines {
+			if n := refCount(t, s, attSHA(300+i)); (n == 0) != l.denied {
+				t.Errorf("%q: 참조 %d 행", l.name, n)
+			}
+		}
+		if it, err := s.GetItem(context.Background(), "p", "names"); err != nil || it.Body != text {
+			t.Fatalf("본문이 그대로 서지 않았다: %v", err)
+		}
+		ctx, rep := WithAttachmentReport(as(devA))
+		if err := s.Tx(ctx, func(x *Tx) error { return x.RefillAttachmentRefs("p", "names", "") }); err != nil {
+			t.Fatal(err)
+		}
+		if _, added, refused := rep.Snapshot(); added != len(lines)-len(want) || !slices.Equal(refused, want) {
+			t.Fatalf("다시 채우기 = %d %+v", added, refused)
+		}
+		for i, l := range lines {
+			if l.denied && refCount(t, s, attSHA(300+i)) != 0 {
+				t.Errorf("%q: 다시 채우기가 참조를 만들었다", l.name)
+			}
+		}
+	})
+}

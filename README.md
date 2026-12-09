@@ -1372,7 +1372,8 @@ on the board" below) and fixing pre-migration bodies ("Fixing old bodies" below)
   response header `Fd-Attachment-Refs` reports the result: `added=<n>`, and when lines did not take
   `; refused=<k>; first=<sha>:<code>,…` (the first 4 only - the refill below returns every refusal as JSON). The reason codes are
   `unavailable` (no bytes, or you cannot see them) · `account_required` · `over_limit` (64 per body) · `store_unavailable`
-  (attachments are stopped - the body is still saved). For lines that did not take, upload the bytes (or wait for attachments to run
+  (attachments are stopped - the body is still saved) · `denied_name` (the base name is hidden or secret-shaped - the upload does
+  not carry a name, so it is checked here; a refill does not lift it). For lines that did not take, upload the bytes (or wait for attachments to run
   again) and then refill with `POST /api/v1/attachments/refs` (`{"project", "item_id"}` or `{"judgment_id"}`) - the body is not
   sent again. While attachments are stopped this request is 503.
 - **Who sees them.** Only active accounts (web sign-in, device token). The shared token and no authentication can neither upload
