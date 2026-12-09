@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/kweiza/flightdeck/internal/attach"
+	"github.com/kweiza/flightdeck/internal/durable"
 	"io"
 	"net/url"
 	"os"
@@ -483,32 +484,15 @@ func (c *Config) HasStoredToken(configPath, server string) bool {
 	return len(cands) > 0
 }
 
-// writeFileAtomic 은 0600 파일 하나를 원자적으로 쓴다(디렉토리 0700). 임시 파일 이름은 호출마다 다르다 - 여러 채널이 같은 순간
-// 같은 파일을 쓸 수 있고, 고정 임시 이름이면 두 쓰기가 한 임시 파일에서 섞인다.
+// writeFileAtomic 은 0600 파일 하나를 원자적으로 쓴다(디렉토리 0700 - 임시 파일 · fsync · rename 은 durable.ReplaceFile 한 벌). 임시
+// 파일 이름은 호출마다 다르다 - 여러 채널이 같은 순간 같은 파일을 쓸 수 있고, 고정 임시 이름이면 두 쓰기가 한 임시 파일에서 섞인다.
 func writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("디렉토리를 못 만들었다(%s): %w", clip(dir, 200), err)
 	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("임시 파일을 못 만들었다(%s): %w", clip(dir, 200), err)
-	}
-	tmp := f.Name()
-	_, werr := f.Write(data)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Chmod(tmp, 0o600)
-	}
-	if werr != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("못 썼다(%s): %w", clip(tmp, 200), werr)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("제자리에 못 놨다(%s): %w", clip(path, 200), err)
+	if err := durable.ReplaceFile(path, data); err != nil {
+		return fmt.Errorf("못 썼다(%s): %w", clip(path, 200), err)
 	}
 	return nil
 }

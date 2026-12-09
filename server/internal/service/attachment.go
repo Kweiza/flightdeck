@@ -127,6 +127,9 @@ type Attachments struct {
 
 	lastOrphan time.Time
 
+	// scan 은 저장된 비밀 꼴 훑기다(운영은 blob.Volume.ScanSecrets - 시험이 디렉토리 실패 · 표지 실패를 넣는다).
+	scan func(*blob.Volume, context.Context, func(string, blob.FailKind)) (blob.SecretScan, error)
+
 	// seam 은 시험의 끼움 자리다(운영은 nil): 정해진 틈(seamPoint)마다 불린다 - rename 직후 중단 · 그 틈의 철회 · 경합을 재는 길이다.
 	seam func(at seamPoint, sha string)
 }
@@ -138,6 +141,7 @@ const (
 	seamAfterPut          seamPoint = iota // 바이트가 제자리에 선 뒤 · 행 Tx 앞(sha 잠금 안)
 	seamAfterSettle                        // 행 Tx 가 끝난 뒤 · 응답 앞(sha 잠금 안)
 	seamBeforeSweepDelete                  // 쓸기가 sha 잠금을 잡고 짚음을 다시 본 뒤 · 행 지우기 앞
+	seamBeforePublish                      // 연 볼륨의 비밀 꼴 훑기가 끝난 뒤 · 내놓기 앞(sha 는 빈 글)
 )
 
 func (a *Attachments) at(p seamPoint, sha string) {
@@ -171,11 +175,17 @@ func (s *Service) OpenAttachments(ctx context.Context, dir string, lim blob.Limi
 
 // open 은 볼륨을 연다(처음 · 잠김 뒤 다시). 못 열면 까닭 코드만 남긴다 - 바뀐 까닭만 로그에 싣는다(다시 잡기가 같은 줄을 되풀이하지 않게).
 // 내려가는 중이면 연 볼륨을 곧바로 닫는다. 연 볼륨은 저장된 비밀 꼴을 뺀(holdSecrets) **뒤에만** 내놓는다 - 그 전에는 HEAD · 내려받기 ·
-// 올리기가 볼륨을 못 보므로(503) 빼기 전의 키 파일이 한 번도 안 나간다. 빼기가 ctx 끝으로 멈추면(내려감) 상태를 안 바꾸고 볼륨만 닫는다.
+// 올리기가 볼륨을 못 보므로(첫 기동은 아직 안 듣고, 잠김 뒤 다시 잡기는 첨부만 503) 빼기 전의 키 파일이 한 번도 안 나간다. 빼기가 ctx 끝으로
+// 멈추면(내려감) 상태를 안 바꾸고 볼륨만 닫는다.
 func (a *Attachments) open(ctx context.Context) {
 	vol, err := blob.OpenVolume(a.dir, a.ledgerID, func() (bool, error) { return a.st.HasAttachments(ctx) })
 	if err == nil {
-		if err = a.holdSecrets(ctx, vol); err != nil {
+		err = a.holdSecrets(ctx, vol)
+		a.at(seamBeforePublish, "")
+		if err == nil {
+			err = ctx.Err() // 내놓기 직전에 한 번 더 - 훑기 뒤 내려가기 시작했으면 내놓지 않는다
+		}
+		if err != nil {
 			vol.Close()
 			vol = nil
 			if ctx.Err() != nil {
@@ -208,25 +218,38 @@ func (a *Attachments) open(ctx context.Context) {
 }
 
 // holdSecrets 는 막 연 볼륨(아직 아무도 못 본다 - sha 잠금이 필요 없다)에서 머리가 비밀 꼴인 저장된 바이트를 열람에서 뺀다
-// (blob.Volume.ScanSecrets - 올리기 판정과 같은 blob.SecretHead, 바이트마다 머리만 읽는다, 판마다 한 번). 0.95.5 전 옛 클라이언트가 올린
-// 키 파일이다: 빠진 바이트는 HEAD · 내려받기가 404, 같은 주체의 다시 올리기는 본문을 읽어 422 attachment_secret_content 다. 운영자에게는
-// 수만 남긴다(sha · 이름 · 내용은 안 남긴다). 디렉토리를 못 읽으면 오류다 - 부른 쪽이 첨부를 멈춘다(훑지 못한 볼륨을 내놓지 않는다).
+// (blob.Volume.ScanSecrets - 올리기 판정과 같은 blob.SecretHead, 파일마다 머리만 읽는다, 판마다 한 번). 0.95.5 전 옛 클라이언트가 올린
+// 키 파일이다: 빠진 바이트는 HEAD · 내려받기가 404, 같은 주체의 다시 올리기는 본문을 읽어 422 attachment_secret_content 다.
+//
+// 운영자 기록: 뺀 수(도중에 멈춰도 그때까지 - 키를 바꿀지 알아야 한다), 파일마다 실패(sha 앞 12자 · 종류), 표지 실패. 내용 · 이름 · 원문
+// 경로는 안 남긴다. 디렉토리를 못 읽으면 오류다 - 부른 쪽이 첨부를 멈춘다(훑지 못한 볼륨을 내놓지 않는다). 표지만 못 적었으면 내놓는다.
 func (a *Attachments) holdSecrets(ctx context.Context, vol *blob.Volume) error {
-	r, err := vol.ScanSecrets(ctx)
-	if err != nil {
-		return fmt.Errorf("저장된 첨부의 비밀 꼴 훑기 실패: %w", err)
-	}
+	r, err := a.scan(vol, ctx, func(sha string, kind blob.FailKind) {
+		if sha == "" {
+			a.log.Warn("첨부 비밀 꼴 훑기: 디렉토리를 못 굳혔다 - 다음 기동에 다시 훑는다", "kind", string(kind))
+			return
+		}
+		a.log.Warn("첨부 비밀 꼴 훑기: 파일 하나를 못 재거나 못 옮겼다 - 이번 기동 동안 열람에서 빼고 다음 기동에 다시 훑는다",
+			"sha", sha[:12], "kind", string(kind))
+	})
 	if r.Skipped {
 		return nil
 	}
 	if r.Held > 0 {
-		a.log.Warn("저장돼 있던 첨부 가운데 머리가 개인 키 · 비밀 값 꼴인 것을 열람에서 뺐다(첨부 자리의 held/ - 지우지 않았다)",
+		a.log.Warn("저장돼 있던 첨부 가운데 머리가 개인 키 · 비밀 값 꼴인 것을 열람에서 뺐다(첨부 자리의 held/ - 지우지 않았다, 키를 바꿔라)",
 			"held", r.Held, "scanned", r.Scanned)
-	} else {
+	}
+	if err != nil {
+		return fmt.Errorf("저장된 첨부의 비밀 꼴 훑기 실패: %w", err)
+	}
+	if r.Held == 0 {
 		a.log.Info("저장된 첨부의 비밀 꼴 훑기를 마쳤다", "scanned", r.Scanned)
 	}
 	if r.Failed > 0 {
-		a.log.Warn("머리를 못 읽었거나 못 옮긴 첨부가 있다 - 다음 기동에 다시 훑는다", "failed", r.Failed)
+		a.log.Warn("훑기에 실패가 있어 표지를 안 적었다 - 다음 기동에 다시 훑는다", "failed", r.Failed)
+	}
+	if r.MarkErr != nil {
+		a.log.Warn("훑기 표지를 못 적었다 - 첨부는 켜고 다음 기동에 다시 훑는다", "error", r.MarkErr.Error())
 	}
 	return nil
 }
@@ -245,7 +268,7 @@ func OffAttachments(log *slog.Logger) *Attachments {
 func newAttachments(s *Service, lim blob.Limits) *Attachments {
 	return &Attachments{st: s.st, lim: lim, now: s.now, log: s.log, code: CodeAttachmentsOff, slots: make(chan struct{}, AttachSlots),
 		perAcct: map[string]int{}, touched: map[string]time.Time{}, lockWait: AttachLockWait, lockRetry: attachLockRetry,
-		closeWait: attachCloseWait}
+		closeWait: attachCloseWait, scan: (*blob.Volume).ScanSecrets}
 }
 
 // Drain 은 새 올리기 · 쓸기를 닫는다(올리기는 본문을 안 읽고 503 attachment_draining). 진행 중인 것은 그대로 끝난다. 여러 번 불러도 된다 -
@@ -691,7 +714,7 @@ func (a *Attachments) Open(ctx context.Context, sha string) (Opened, error) {
 	file, info, err := vol.Open(sha)
 	if err != nil {
 		if vol.Held(sha) {
-			a.log.InfoContext(ctx, "비밀 꼴이라 열람에서 뺀 첨부는 내주지 않는다", "sha", sha[:12])
+			a.log.InfoContext(ctx, "비밀 꼴 훑기가 열람에서 뺀 첨부는 내주지 않는다", "sha", sha[:12])
 		} else {
 			a.log.WarnContext(ctx, "참조된 첨부의 바이트가 자리에 없다", "sha", sha[:12], "error", err.Error())
 		}

@@ -585,16 +585,18 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	// ★ 잡을 핸들러보다 먼저 만든다 — api.Options.LedgerBackup 콜백이 이 잡의 State() 를
 	//   물으므로 조립 시점에 이미 있어야 한다(감시기와 같은 이유).
 	ledgerJob := newLedgerBackupJob(log, st, LedgerOutDir(env, home, inContainer), ledgerBackupInterval)
+	// ★ 종료 신호는 첨부 자리를 열기 **전에** 잡는다 - 열기가 저장된 첨부의 비밀 꼴을 훑는 동안(blob.Volume.ScanSecrets) 온 신호는 훑기를
+	//   멈추고(볼륨을 내놓지 않는다, 표지도 안 적는다) 아래 드레인 길로 내려간다.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	// ★ 첨부 자리는 서버 잠금 뒤에 연다(볼륨 잠금은 그 아래 - 서버 잠금 → 볼륨 잠금 순). 못 열면 서버는 뜨고 첨부만 멈춘다(/healthz 의
 	//   attachments.code). 볼륨 잠금은 쓸기가 선 뒤에 푼다(아래 defer 는 lock.Release 보다 먼저 돈다).
-	att := svc.OpenAttachments(context.Background(), attachDir(env), ac.Attach)
+	att := svc.OpenAttachments(ctx, attachDir(env), ac.Attach)
 	defer att.Close()
 	apiOpt := serveAPIOptions(token, opts.rate, log, ac, watcher, ledgerJob, screenOpts)
 	apiOpt.Attachments = att
 	handler := buildHandler(svc, webH, apiOpt)
 
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	// ★ 이 함수가 띄우는 뒤 작업(원장 백업 · 계획기)과 서비스의 뒤 읽기의 주인이다. 돌아오기 전에 세우고 끝나기를 기다린다 - 이
 	//   defer 들은 att.Close · lock.Release · st.Close 보다 먼저 돈다(defer 는 거꾸로 돈다: 작업 → 서비스 → 첨부 → 잠금 → 원장).
 	//   반환 뒤에 작업이 원장을 쓰면 닫힌 원장을 만지거나 잠금 없이 쓰고, 호출자의 로그 대상과 겹친다.

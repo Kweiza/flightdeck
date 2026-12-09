@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/buildinfo"
+	"github.com/kweiza/flightdeck/internal/durable"
 	"github.com/kweiza/flightdeck/internal/filelock"
 	"github.com/kweiza/flightdeck/internal/gitreader"
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -591,31 +592,15 @@ func unitOwnedOrAbsent(goos, unit, launch string) error {
 	return fmt.Errorf("정의 자리(%s)에 이 서비스가 쓰지 않은 파일이 있다 - 덮거나 지우지 않는다(다른 --label 을 쓰거나, 손으로 건 서비스면 내리고 그 파일을 치운 뒤 다시)", clip(unit, 200))
 }
 
-// writeFileIfChanged 는 path 를 바이트가 다를 때만 같은 폴더의 임시 파일(0600) → rename 으로 바꾼다.
+// writeFileIfChanged 는 path 를 바이트가 다를 때만 durable.ReplaceFile(같은 폴더의 임시 파일 0600 → rename)로 바꾼다.
 func writeFileIfChanged(path string, data []byte) (bool, error) {
 	if old, err := os.ReadFile(path); err == nil && string(old) == string(data) {
 		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
 			return false, nil
 		}
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
+	if err := durable.ReplaceFile(path, data); err != nil {
 		return false, err
-	}
-	tmp := f.Name()
-	_, werr := f.Write(data)
-	if werr == nil {
-		werr = f.Chmod(0o600)
-	}
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Rename(tmp, path)
-	}
-	if werr != nil {
-		_ = os.Remove(tmp)
-		return false, werr
 	}
 	return true, nil
 }

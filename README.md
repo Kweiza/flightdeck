@@ -1559,10 +1559,24 @@ The server refuses an upload whose body starts with a private key or secret valu
 check existed are scanned once when the attachment place opens: only the head of each file is read, and files that match the same
 check are moved to `held/` in the attachment place. A held attachment answers 404 to download and HEAD, and uploading the same file
 again is refused with `attachment_secret_content`. Nothing is deleted - the key already reached the server, so rotate it, then check
-the files in `held/` and delete them by hand. The server log carries counts only (WARN "… removed from viewing" with `held` and
-`scanned` - no content, names or sha). The scan runs once per version of the check - after a full pass it writes `SECRETSCAN` in the
-place and later starts skip it. If a file could not be read it logs one WARN line (`failed`) and writes no marker, so the next start
-scans again. The server does not listen while it scans (no held key file is ever served).
+the files in `held/` and delete them by hand. The ledger row of a held attachment stays and still counts toward the used quota - freeing
+it needs its references gone (the sweep deletes unreferenced rows after 7 days). For now, removing the line from a body keeps the old
+reference (the revision history still shows the old body), so there is no way to drop references - only attachments that were never
+cited are freed after 7 days.
+
+- **Server log.** WARN "… removed from viewing" carries the number held (`held` - the count so far even if the scan stops midway) and
+  the number scanned (`scanned`). When a file cannot be read or moved, a WARN carries its first 12 sha characters and the kind (`kind` -
+  권한 (permission), 입출력 (I/O), 이동 (move), fsync), and that sha stays out of viewing for this run. A download attempt on a held
+  attachment logs its first 12 sha characters at INFO. No content, names or raw paths are logged.
+- **Scanned once.** Once per version of the check - after a full pass it writes `SECRETSCAN` in the place and later starts skip the scan.
+  Any failure leaves no marker, so the next start scans again. If only the marker cannot be written (a full disk, for example),
+  attachments stay on and one WARN line is logged. If a directory cannot be read, attachments stop with `attachment_store_io`.
+- **While scanning.** On the first start the server listens only after the scan. When it takes the place again after
+  `attachment_store_locked`, it is already listening, so only attachments answer 503 during the scan. Either way no key file is served
+  before it is moved.
+- **When not to trust the marker.** `SECRETSCAN` means "every byte in this place has been scanned", so delete it whenever the bytes
+  changed outside the scan: after restoring the place (or only `sha256/`) from a backup copy, or after downgrading below 0.95.5 and
+  upgrading again. The backup below leaves the marker out from the start.
 
 ### Attachment backup and restore
 
@@ -1571,11 +1585,16 @@ place. **Take the dump first, then copy the place** - referenced bytes are never
 the dump has its bytes in the copy.
 
 ```bash
-rsync -a ~/.flightdeck/attachments/ /var/backups/flightdeck/attachments/   # after the daily dump. The same sha is the same content
+rsync -a --exclude=/SECRETSCAN ~/.flightdeck/attachments/ /var/backups/flightdeck/attachments/   # after the daily dump. The same sha is the same content
 ```
 
-To restore, restore the ledger from the dump (the restore in "Daily dumps of a Postgres ledger") and put the attachment place back
-from that copy. Restoring to the same cluster and the same database name keeps `LEDGER` matching. Another cluster or another name
+`SECRETSCAN` stays out of the backup - a copy taken before the move still has the old key files in `sha256/`, and restoring the marker
+with it would make the server serve those keys without scanning again. If existing backups already have `SECRETSCAN`, delete it
+(`rm -f /var/backups/flightdeck/attachments/SECRETSCAN`).
+
+To restore, restore the ledger from the dump (the restore in "Daily dumps of a Postgres ledger"), put the attachment place back
+from that copy, and delete `SECRETSCAN` in the place before starting (`rm -f ~/.flightdeck/attachments/SECRETSCAN` - the first start
+scans the restored bytes again). Restoring to the same cluster and the same database name keeps `LEDGER` matching. Another cluster or another name
 stops with `attachment_store_mismatch`; fix it per the table above.
 
 What restoring only one side loses:

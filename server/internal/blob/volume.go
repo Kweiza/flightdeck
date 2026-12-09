@@ -40,6 +40,8 @@ type Volume struct {
 	// dirs 는 이름이 부모에 굳은 것(부모 fsync 성공)을 이 볼륨에서 확인한 디렉토리다 - 이미 보이는 디렉토리도 여기 없으면 부모를 다시
 	// 굳힌 뒤에 쓴다(남의 올리기가 막 만들고 아직 못 굳힌 디렉토리 · 부모 fsync 가 실패한 디렉토리에 바이트를 놓고 201 을 내지 않게).
 	dirs sync.Map
+	// denied 는 이번 기동 동안의 거부 집합이다(place.go 머리말) - sha 마다 빈 값.
+	denied sync.Map
 }
 
 // 시험의 끼움 자리다(운영은 그대로 - 같은 꾸러미 시험만 바꾼다): 디렉토리 굳히기 · 디렉토리 읽기 · 볼륨 잠금.
@@ -195,7 +197,8 @@ func (v *Volume) Put(ctx context.Context, sha string, r io.Reader, size int64) e
 		}
 	}()
 	h := sha256.New()
-	n, err := io.CopyBuffer(io.MultiWriter(f, h), io.LimitReader(r, size+1), make([]byte, copyBuf))
+	head := &headWriter{max: HeadScanLen}
+	n, err := io.CopyBuffer(io.MultiWriter(f, h, head), io.LimitReader(r, size+1), make([]byte, copyBuf))
 	if err != nil {
 		return spaceErr(err)
 	}
@@ -222,7 +225,25 @@ func (v *Volume) Put(ctx context.Context, sha string, r io.Reader, size int64) e
 		return spaceErr(err)
 	}
 	placed = true
+	// 검증된 바이트가 섰고 그 머리가 비밀 꼴이 아니면 이번 기동의 거부를 푼다(머리를 못 읽었던 sha 를 다시 올린 경우). 비밀 꼴이면 그대로
+	// 둔다 - 부른 쪽의 판정을 믿지 않고 여기서 다시 잰다.
+	if !SecretHead(head.b) {
+		v.undeny(sha)
+	}
 	return syncDir(filepath.Dir(dst))
+}
+
+// headWriter 는 흘러가는 본문의 앞 max 바이트를 모은다(Put 의 거부 풀기 판정).
+type headWriter struct {
+	b   []byte
+	max int
+}
+
+func (w *headWriter) Write(p []byte) (int, error) {
+	if n := w.max - len(w.b); n > 0 {
+		w.b = append(w.b, p[:min(n, len(p))]...)
+	}
+	return len(p), nil
 }
 
 // spaceErr 는 디스크 참을 ErrNoSpace 로 옮긴다.
@@ -250,8 +271,14 @@ func (v *Volume) ensureDir(base, dir string) error {
 	if err := v.ensureDir(base, parent); err != nil {
 		return err
 	}
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		// 이미 있는 이름은 링크 아닌 디렉토리여야 한다 - 링크를 따라 볼륨 밖에 쓰거나 읽지 않는다(place.go).
+		if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+			return fmt.Errorf("%s 는 링크이거나 디렉토리가 아니다", filepath.Base(dir))
+		}
 	}
 	if err := syncDir(parent); err != nil {
 		return err
@@ -260,35 +287,22 @@ func (v *Volume) ensureDir(base, dir string) error {
 	return nil
 }
 
-// Open 은 Store.Open 이다. 일반 파일만 연다.
+// Open 은 Store.Open 이다. 일반 파일만 연다 - 링크 · 거부 집합의 sha 는 ErrNotFound(place.go).
 func (v *Volume) Open(sha string) (*os.File, os.FileInfo, error) {
-	if !ValidSHA(sha) {
-		return nil, nil, ErrBadSHA
-	}
-	f, err := os.Open(v.path(sha))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, ErrNotFound
-	}
+	p, err := v.primary(sha)
 	if err != nil {
 		return nil, nil, err
 	}
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		_ = f.Close()
-		if err == nil {
-			err = ErrNotFound
-		}
-		return nil, nil, err
-	}
-	return f, fi, nil
+	return openRegular(p)
 }
 
-// Stat 은 Store.Stat 이다.
+// Stat 은 Store.Stat 이다. Open 과 같은 규칙이다(링크 · 거부 집합은 ErrNotFound).
 func (v *Volume) Stat(sha string) (int64, error) {
-	if !ValidSHA(sha) {
-		return 0, ErrBadSHA
+	p, err := v.primary(sha)
+	if err != nil {
+		return 0, err
 	}
-	fi, err := os.Stat(v.path(sha))
+	fi, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, ErrNotFound
 	}
@@ -410,22 +424,10 @@ func (v *Volume) Quarantine(sha string, at time.Time) error {
 		return ErrBadSHA
 	}
 	err := moveSynced(v.path(sha), filepath.Join(v.root, "orphan", sha+"-"+strconv.FormatInt(at.Unix(), 10)))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	if err != nil && stageOf(err) == moveRename && errors.Is(err, fs.ErrNotExist) {
+		return nil // 이미 없다 - fsync 의 없음은 삼키지 않는다
 	}
 	return err
-}
-
-// moveSynced 는 볼륨 안에서 src 를 dst 로 옮기고(rename - 반쯤 옮긴 꼴이 없다) 두 디렉토리를 굳힌다. 격리(Quarantine)와 비밀 꼴
-// 빼기(hold)가 함께 쓴다.
-func moveSynced(src, dst string) error {
-	if err := os.Rename(src, dst); err != nil {
-		return err
-	}
-	if err := syncDir(filepath.Dir(dst)); err != nil {
-		return err
-	}
-	return syncDir(filepath.Dir(src))
 }
 
 // Orphans 는 격리본 목록이다(꼴이 아닌 이름은 건너뛴다).
@@ -459,6 +461,9 @@ func (v *Volume) DropOrphan(o Orphan) error {
 // 올리기가 메운다). 제자리에 이미 파일이 있으면 그 해시가 맞을 때만 격리본을 버리고, 틀리면(부분 복원 · 손상) 검증된 격리본으로 바꾼다 -
 // 정상본을 버리고 손상본을 남기지 않는다. 되돌렸는가(제자리를 격리본으로 채웠는가)를 낸다.
 func (v *Volume) RestoreOrphan(o Orphan) (bool, error) {
+	if v.isDenied(o.SHA) {
+		return false, nil // 훑기가 못 재거나 못 뺀 sha 는 제자리로 안 되돌린다(격리본은 둔다)
+	}
 	src := filepath.Join(v.root, "orphan", o.name)
 	dst := v.path(o.SHA)
 	if _, err := v.Stat(o.SHA); err == nil {
@@ -480,13 +485,10 @@ func (v *Volume) RestoreOrphan(o Orphan) (bool, error) {
 	if err := v.ensureDir(filepath.Join(v.root, "sha256"), filepath.Dir(dst)); err != nil {
 		return false, err
 	}
-	if err := os.Rename(src, dst); err != nil {
-		return false, err
+	if err := moveSynced(src, dst); err != nil {
+		return stageOf(err) == moveSync, err
 	}
-	if err := syncDir(filepath.Dir(dst)); err != nil {
-		return true, err
-	}
-	return true, syncDir(filepath.Dir(src))
+	return true, nil
 }
 
 // DropOrphans 는 sha 의 격리본을 모두 지운다. 그 sha 의 행 커밋이 확정되고 검증된 바이트가 제자리에 선 뒤에만 부른다(Put 은 안 지운다 -
@@ -508,7 +510,7 @@ func (v *Volume) DropOrphans(sha string) error {
 }
 
 func fileHashIs(p, sha string) (bool, error) {
-	f, err := os.Open(p)
+	f, _, err := openRegular(p)
 	if err != nil {
 		return false, err
 	}
