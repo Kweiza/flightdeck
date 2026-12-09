@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,19 +36,9 @@ func TestServeKeepsTheAccountsStageAcrossRestarts(t *testing.T) {
 
 	serve := func(fdAuth string, set bool) (int, string) {
 		t.Helper()
-		env := func(k string) (string, bool) {
-			switch k {
-			case "FD_LEDGER":
-				return filepath.Join(dir, "ledger"), true
-			case "FD_TOKEN":
-				return "shared-for-bootstrap", true
-			case "FD_AUTH":
-				return fdAuth, set
-			}
-			return "", false
-		}
 		var logs bytes.Buffer
-		code := runServe(serveCtx(t, serveDeadline), []string{"--addr", "127.0.0.1:7420", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&logs, nil)))
+		code := runServe(serveCtx(t, serveDeadline), []string{"--addr", "127.0.0.1:7420", "--db", dbPath},
+			serveTestEnv(filepath.Join(dir, "ledger"), fdAuth, set), slog.New(slog.NewJSONHandler(&logs, nil)))
 		return code, logs.String()
 	}
 	last := func() string {
@@ -119,21 +110,97 @@ func serveOnce(t *testing.T, dbPath, fdAuth string, listen func(context.Context,
 	prev := serveListen
 	serveListen = listen
 	t.Cleanup(func() { serveListen = prev })
-	ledger := t.TempDir()
-	env := func(k string) (string, bool) {
+	var logs bytes.Buffer
+	code := runServe(serveCtx(t, serveDeadline), []string{"--addr", "127.0.0.1:7420", "--db", dbPath},
+		serveTestEnv(t.TempDir(), fdAuth, true), slog.New(slog.NewJSONHandler(&logs, nil)))
+	return code, logs.String()
+}
+
+// serveTestEnv 는 runServe 시험의 환경이다: 원장 백업 자리 ledger, 공유 토큰, FD_AUTH=fdAuth(set 이 거짓이면 없는 칸).
+func serveTestEnv(ledger, fdAuth string, set bool) func(string) (string, bool) {
+	return func(k string) (string, bool) {
 		switch k {
 		case "FD_LEDGER":
 			return ledger, true
 		case "FD_TOKEN":
 			return "shared-for-bootstrap", true
 		case "FD_AUTH":
-			return fdAuth, true
+			return fdAuth, set
 		}
 		return "", false
 	}
-	var logs bytes.Buffer
-	code := runServe(serveCtx(t, serveDeadline), []string{"--addr", "127.0.0.1:7420", "--db", dbPath}, env, slog.New(slog.NewJSONHandler(&logs, nil)))
-	return code, logs.String()
+}
+
+// heldLogHandler 는 원장 백업 회차의 로그 줄(「판단 원장 백업…」)에서 release 가 닫힐 때까지 그 작업을 붙든다. 처음 붙든 때 entered 를 닫는다.
+type heldLogHandler struct {
+	slog.Handler
+	entered chan struct{}
+	once    *sync.Once
+	release chan struct{}
+}
+
+func (h heldLogHandler) Handle(ctx context.Context, r slog.Record) error {
+	if strings.HasPrefix(r.Message, "판단 원장 백업") {
+		h.once.Do(func() { close(h.entered) })
+		<-h.release
+	}
+	return h.Handler.Handle(ctx, r)
+}
+func (h heldLogHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	h.Handler = h.Handler.WithAttrs(as)
+	return h
+}
+func (h heldLogHandler) WithGroup(name string) slog.Handler {
+	h.Handler = h.Handler.WithGroup(name)
+	return h
+}
+
+// TestServeReapsItsBackgroundJobsBeforeReturning 은 runServe 가 자기가 띄운 뒤 작업(원장 백업 · 계획기)이 끝나기 전에는 돌아오지
+// 않는다는 것이다(serveJobs). 듣기가 스스로 끝나는 갈래(받지 않는 리스너 - 바깥 ctx 는 살아 있다)다. 원장 백업 작업을 첫 회차의 로그
+// 줄에서 붙들어 두므로 그 작업은 놓기 전에는 끝날 수 없다: 놓기 전에 runServe 가 돌아오면 작업을 남긴 채 돌아온 것이다. 놓은 뒤
+// 돌아온 순간에는 두 작업이 다 끝나 있어야 한다. 기다림(jobs.stop)을 빼면 빨갛다 - 돌아온 뒤 작업이 닫힌 원장 · 호출자의 로거를 쓴다.
+func TestServeReapsItsBackgroundJobsBeforeReturning(t *testing.T) {
+	dbPath := freshstore.NewPostgres(t)
+	prev := serveListen
+	serveListen = func(context.Context, string, *slog.Logger) (net.Listener, error) {
+		return &boundListener{addr: tcpAddr("127.0.0.1:7420")}, nil
+	}
+	t.Cleanup(func() { serveListen = prev })
+	var exited atomic.Int32
+	prevExited := serveJobExited
+	serveJobExited = func() { exited.Add(1) }
+	t.Cleanup(func() { serveJobExited = prevExited })
+
+	h := heldLogHandler{Handler: slog.NewJSONHandler(&lockedBuf{}, nil), entered: make(chan struct{}), once: &sync.Once{},
+		release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(h.release) }) }
+	t.Cleanup(release) // 빨간 갈래에서 붙든 작업을 풀어 준다
+	ended := make(chan int, 1)
+	go func() {
+		ended <- runServe(serveCtx(t, serveDeadline), []string{"--addr", "127.0.0.1:7420", "--db", dbPath},
+			serveTestEnv(t.TempDir(), "transition", true), slog.New(h))
+	}()
+	// 리스너가 받지 않아 서버는 곧 스스로 끝난다. 붙든 작업이 남아 있으니 runServe 는 그 뒤에도 돌아오면 안 된다.
+	select {
+	case code := <-ended:
+		t.Fatalf("원장 백업 작업이 붙들린 채(끝난 작업 %d개) runServe 가 %d 로 돌아왔다 - 띄운 작업을 거두지 않는다", exited.Load(), code)
+	case <-time.After(3 * time.Second):
+	}
+	select {
+	case <-h.entered:
+	default:
+		t.Fatal("원장 백업 작업이 첫 회차 로그에 닿지 않았다 - 이 시험이 아무것도 붙들지 않았다")
+	}
+	release()
+	select {
+	case <-ended:
+		if n := exited.Load(); n != 2 {
+			t.Fatalf("runServe 가 돌아온 순간 끝난 뒤 작업 %d개 (2 - 원장 백업 · 계획기)", n)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("붙든 작업을 놓았는데 runServe 가 돌아오지 않았다 - 기다림이 서 있다")
+	}
 }
 
 func lastAuthModeOf(t *testing.T, dbPath string) string {
