@@ -28,6 +28,8 @@ import (
 //	<root>/sha256/ab/cd/<sha>     바이트(0600)
 //	<root>/tmp/up-*               올리는 중인 바이트(0600, O_EXCL)
 //	<root>/orphan/<sha>-<unix초>  원장에 행이 없는 바이트의 격리본 - 이름의 시각부터 보존 기간을 잰다
+//	<root>/held/<sha>             머리가 비밀 꼴이라 열람에서 뺀 바이트(ScanSecrets - 지우지 않는다, 운영자가 정한다)
+//	<root>/SECRETSCAN             마지막으로 다 훑은 비밀 꼴 판정의 판(SecretScanRev)
 //
 // ★ 배타는 볼륨 잠금이 진다. 원장의 서버 잠금은 연결이 끊기면 다음 서버가 잡을 수 있는데 옛 서버는 몇 초 동안 그것을 모른다 - 그 틈에 두
 // 서버가 같은 자리에서 쓸고 올리면 서로의 파일을 지운다. 그래서 표지를 보기 **전에** 이 잠금을 잡고, 마지막 올리기 · 쓸기가 끝난 뒤
@@ -104,7 +106,7 @@ func OpenVolume(root, ledgerID string, hasRows func() (bool, error)) (*Volume, e
 		v.Close()
 		return nil, err
 	}
-	for _, d := range []string{"sha256", "tmp", "orphan"} {
+	for _, d := range []string{"sha256", "tmp", "orphan", heldDir} {
 		if err := v.ensureDir(real, filepath.Join(real, d)); err != nil {
 			v.Close()
 			return nil, &OpenError{Code: CodeIO, Err: err}
@@ -407,12 +409,17 @@ func (v *Volume) Quarantine(sha string, at time.Time) error {
 	if !ValidSHA(sha) {
 		return ErrBadSHA
 	}
-	src := v.path(sha)
-	dst := filepath.Join(v.root, "orphan", sha+"-"+strconv.FormatInt(at.Unix(), 10))
+	err := moveSynced(v.path(sha), filepath.Join(v.root, "orphan", sha+"-"+strconv.FormatInt(at.Unix(), 10)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// moveSynced 는 볼륨 안에서 src 를 dst 로 옮기고(rename - 반쯤 옮긴 꼴이 없다) 두 디렉토리를 굳힌다. 격리(Quarantine)와 비밀 꼴
+// 빼기(hold)가 함께 쓴다.
+func moveSynced(src, dst string) error {
 	if err := os.Rename(src, dst); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
 		return err
 	}
 	if err := syncDir(filepath.Dir(dst)); err != nil {

@@ -170,9 +170,19 @@ func (s *Service) OpenAttachments(ctx context.Context, dir string, lim blob.Limi
 }
 
 // open 은 볼륨을 연다(처음 · 잠김 뒤 다시). 못 열면 까닭 코드만 남긴다 - 바뀐 까닭만 로그에 싣는다(다시 잡기가 같은 줄을 되풀이하지 않게).
-// 내려가는 중이면 연 볼륨을 곧바로 닫는다.
+// 내려가는 중이면 연 볼륨을 곧바로 닫는다. 연 볼륨은 저장된 비밀 꼴을 뺀(holdSecrets) **뒤에만** 내놓는다 - 그 전에는 HEAD · 내려받기 ·
+// 올리기가 볼륨을 못 보므로(503) 빼기 전의 키 파일이 한 번도 안 나간다. 빼기가 ctx 끝으로 멈추면(내려감) 상태를 안 바꾸고 볼륨만 닫는다.
 func (a *Attachments) open(ctx context.Context) {
 	vol, err := blob.OpenVolume(a.dir, a.ledgerID, func() (bool, error) { return a.st.HasAttachments(ctx) })
+	if err == nil {
+		if err = a.holdSecrets(ctx, vol); err != nil {
+			vol.Close()
+			vol = nil
+			if ctx.Err() != nil {
+				return
+			}
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.draining {
@@ -195,6 +205,30 @@ func (a *Attachments) open(ctx context.Context) {
 		a.log.Info("첨부 자리를 다시 잡아 첨부가 켜졌다", "was", a.code)
 	}
 	a.vol, a.code = vol, ""
+}
+
+// holdSecrets 는 막 연 볼륨(아직 아무도 못 본다 - sha 잠금이 필요 없다)에서 머리가 비밀 꼴인 저장된 바이트를 열람에서 뺀다
+// (blob.Volume.ScanSecrets - 올리기 판정과 같은 blob.SecretHead, 바이트마다 머리만 읽는다, 판마다 한 번). 0.95.5 전 옛 클라이언트가 올린
+// 키 파일이다: 빠진 바이트는 HEAD · 내려받기가 404, 같은 주체의 다시 올리기는 본문을 읽어 422 attachment_secret_content 다. 운영자에게는
+// 수만 남긴다(sha · 이름 · 내용은 안 남긴다). 디렉토리를 못 읽으면 오류다 - 부른 쪽이 첨부를 멈춘다(훑지 못한 볼륨을 내놓지 않는다).
+func (a *Attachments) holdSecrets(ctx context.Context, vol *blob.Volume) error {
+	r, err := vol.ScanSecrets(ctx)
+	if err != nil {
+		return fmt.Errorf("저장된 첨부의 비밀 꼴 훑기 실패: %w", err)
+	}
+	if r.Skipped {
+		return nil
+	}
+	if r.Held > 0 {
+		a.log.Warn("저장돼 있던 첨부 가운데 머리가 개인 키 · 비밀 값 꼴인 것을 열람에서 뺐다(첨부 자리의 held/ - 지우지 않았다)",
+			"held", r.Held, "scanned", r.Scanned)
+	} else {
+		a.log.Info("저장된 첨부의 비밀 꼴 훑기를 마쳤다", "scanned", r.Scanned)
+	}
+	if r.Failed > 0 {
+		a.log.Warn("머리를 못 읽었거나 못 옮긴 첨부가 있다 - 다음 기동에 다시 훑는다", "failed", r.Failed)
+	}
+	return nil
 }
 
 // OffAttachments 는 첨부 자리가 없는 서비스다(attachments_off) - 바이트 길은 모두 503 이고, 참조 채우기 복구는 원장으로 돈다.
@@ -656,7 +690,11 @@ func (a *Attachments) Open(ctx context.Context, sha string) (Opened, error) {
 	}
 	file, info, err := vol.Open(sha)
 	if err != nil {
-		a.log.WarnContext(ctx, "참조된 첨부의 바이트가 자리에 없다", "sha", sha[:12], "error", err.Error())
+		if vol.Held(sha) {
+			a.log.InfoContext(ctx, "비밀 꼴이라 열람에서 뺀 첨부는 내주지 않는다", "sha", sha[:12])
+		} else {
+			a.log.WarnContext(ctx, "참조된 첨부의 바이트가 자리에 없다", "sha", sha[:12], "error", err.Error())
+		}
 		return Opened{}, attErr(http.StatusNotFound, CodeNotFound, "그런 첨부가 없다")
 	}
 	return Opened{File: file, Info: info, Mime: mime}, nil

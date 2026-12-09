@@ -19,6 +19,10 @@ const HeadMarkerMax = 128
 // UTF-16 꼴(글자마다 2 바이트) 몫이다 - 한 배만 읽으면 512 근처에서 시작한 UTF-16 긴 표지(aws 128 글자 = 256 바이트)의 끝이 잘린다.
 const HeadScanLen = HeadLen + 2*HeadMarkerMax
 
+// SecretScanRev 는 아래 판정(secretHeadRE · SecretHead)의 판이다. 판정을 바꾸면 올린다 - 볼륨이 기억한 판(Volume.ScanSecrets 의 표지)과
+// 다르면 다음 기동이 저장된 바이트를 새 판정으로 다시 훑는다.
+const SecretScanRev = "1"
+
 // secretHeadRE 는 개인 키 · 비밀 값 표지다. 대소문자 무시는 ASCII 글자 묶음으로 적는다(정규식 엔진의 유니코드 접기 차이를 없앤다).
 // aws 갈래는 이름 뒤 닫는 따옴표와 줄바꿈을 낀 공백을 받는다(JSON "AWS_SECRET_ACCESS_KEY": "…" · YAML · export 꼴, 따옴표에는 마크다운
 // 백틱 \x60 도 든다 - 보드가 보이는 글은 대개 마크다운이다). 공백은 \s 가 아니라 글자 묶음으로 적고(\v 를 Go 는 \s 에 안 넣고 파이썬은

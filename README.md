@@ -1551,7 +1551,18 @@ fixing, restart the server (only `attachment_store_locked` clears by itself - th
 | `attachment_store_empty` | The ledger has attachment rows but the place is empty | The volume is not mounted - check the mount and `FD_ATTACH_DIR`. If you accept the bytes are lost, write the "this ledger is …" value from the ERROR line into `LEDGER` in the empty place and start (lost attachments are 404, and uploading the same file again fills them back) |
 | `attachment_store_locked` | Another process holds the same place | Two servers use the same place. Stop one - the other takes the place again within 5 seconds (no restart needed) |
 | `attachment_store_unsupported` | This platform has no file locks | Run on Linux or macOS |
-| `attachment_store_io` | Could not create or read the place, could not read the ledger identity, or the file lock call failed | Check the place's permissions (`FD_UID`), the disk and the file system (does it support locks) |
+| `attachment_store_io` | Could not create or read the place, could not read the ledger identity, the file lock call failed, or the secret scan of stored attachments could not read a directory | Check the place's permissions (`FD_UID`), the disk and the file system (does it support locks) |
+
+### Stored attachments that look like secrets
+
+The server refuses an upload whose body starts with a private key or secret value header. Bytes that old clients uploaded before that
+check existed are scanned once when the attachment place opens: only the head of each file is read, and files that match the same
+check are moved to `held/` in the attachment place. A held attachment answers 404 to download and HEAD, and uploading the same file
+again is refused with `attachment_secret_content`. Nothing is deleted - the key already reached the server, so rotate it, then check
+the files in `held/` and delete them by hand. The server log carries counts only (WARN "… removed from viewing" with `held` and
+`scanned` - no content, names or sha). The scan runs once per version of the check - after a full pass it writes `SECRETSCAN` in the
+place and later starts skip it. If a file could not be read it logs one WARN line (`failed`) and writes no marker, so the next start
+scans again. The server does not listen while it scans (no held key file is ever served).
 
 ### Attachment backup and restore
 
