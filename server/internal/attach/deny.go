@@ -4,12 +4,15 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // 거절 규칙은 board/board.py 의 file_denied 를 옮긴 **한 벌**이다(표와 판정 순서가 같다). 대조 시험(deny_py_test.go)이 그 파이썬 함수를
 // 같은 말뭉치에 돌려 판정 글을 맞댄다 - 한쪽을 고치면 다른 쪽도 고친다. 내용 머리 판정은 blob.SecretHead 다.
 
-// secretWords 는 board.py SECRET_WORDS 다: ASCII 소문자로 바꾼 조각 안 어디든 부분 문자열(serviceAccountKey 도 - 오탐은 감수).
+// secretWords 는 board.py SECRET_WORDS 다: 소문자로 바꾼(ASCII · fold) 조각 안 어디든 부분 문자열(serviceAccountKey 도 - 오탐은 감수).
 // 보이지 않는 글자를 지운 꼴에서도 잰다(s<U+200B>ecret.txt). 보이는 구분자(_ · - · 점)는 지우지 않는다(오탐을 늘린다).
 var secretWords = []string{"key", "secret", "token", "credential", "password", "passwd", "private", "auth",
 	"netrc", "pgpass", "npmrc", "pypirc"}
@@ -28,6 +31,7 @@ var secretTokens = map[string]bool{"env": true, "dotenv": true, "pem": true, "p8
 var dotAllowed = map[string]bool{".claude": true, ".playwright-mcp": true}
 
 // asciiLower 는 board.py ascii_lower 다: A-Z 만 소문자로(İ · K(켈빈) 같은 비ASCII 는 그대로 - 두 언어의 유니코드 소문자 규칙 차이를 없앤다).
+// 숨김 · 확장자 판정은 이 꼴로만 잰다. 비밀 꼴 이름은 fold 꼴로도 잰다(secretName).
 func asciiLower(s string) string {
 	b := []byte(s)
 	for i, c := range b {
@@ -59,15 +63,27 @@ func stripInvisible(s string) string {
 	}, s)
 }
 
-// secretName 은 board.py secret_name(part) 다: 경로 조각 하나가 비밀 꼴 이름인가. 순수 함수다. 원래 꼴과 보이지 않는 글자를 지운 꼴을
-// 둘 다 재고 하나라도 걸리면 비밀 꼴이다 - 지운 꼴은 낱말 사이에 숨긴 글자(s<U+200B>ecret)를, 원래 꼴은 그 글자가 ssh 키 이름의 앞
-// 경계 노릇을 하던 것(x<U+200B>id_rsa)을 잡는다(닫힌 쪽).
-func secretName(part string) bool {
-	p := asciiLower(part)
-	return secretForm(p) || secretForm(stripInvisible(p))
+// fold 는 board.py fold 다: 유니코드 호환 정규화(NFKC) 뒤 대소문자 접기(full case folding, 터키어 규칙 없이). APFS 는 정규화 · 대소문자를
+// 무시해 이름을 찾고(켈빈 기호 U+212A 로 적은 Key.txt 가 key.txt 다), 전각 · 수학 글자 · ß 같은 꼴은 눈에는 같은 낱말이다. 순수 함수다.
+// 판정에만 쓴다(사유 글은 원래 조각). 두 판의 유니코드 판이 달라 생기는 차이는 대조 시험(TestFoldMatchesBoardPy)이 글자 하나씩 맞댄다.
+func fold(s string) string {
+	return cases.Fold().String(norm.NFKC.String(s))
 }
 
-// secretForm 은 ASCII 소문자로 바꾼 조각 하나에 세 규칙(낱말 · 여러 조각 낱말 · 점 조각 토큰)을 잰다.
+// secretName 은 board.py secret_name(part) 다: 경로 조각 하나가 비밀 꼴 이름인가. 순수 함수다. ASCII 소문자 꼴과 fold 꼴을, 각각 원래
+// 꼴과 보이지 않는 글자를 지운 꼴로 재고 하나라도 걸리면 비밀 꼴이다(닫힌 쪽) - 지운 꼴은 낱말 사이에 숨긴 글자(s<U+200B>ecret)를, 원래
+// 꼴은 그 글자가 ssh 키 이름의 앞 경계 노릇을 하던 것(x<U+200B>id_rsa)을 잡는다. fold 꼴은 켈빈 · 전각 · ß 를 낱말로 접고, ASCII 꼴은
+// fold 의 합성이 낱말을 깨는 것(key<U+0301> 는 NFKC 에서 keý)을 잡는다.
+func secretName(part string) bool {
+	for _, p := range [2]string{asciiLower(part), fold(part)} {
+		if secretForm(p) || secretForm(stripInvisible(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// secretForm 은 소문자로 바꾼(ASCII 또는 fold) 조각 하나에 세 규칙(낱말 · 여러 조각 낱말 · 점 조각 토큰)을 잰다.
 func secretForm(p string) bool {
 	for _, w := range secretWords {
 		if strings.Contains(p, w) {

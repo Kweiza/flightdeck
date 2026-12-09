@@ -774,7 +774,8 @@ _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrst
 
 
 def ascii_lower(s):
-    """A-Z 만 소문자로(İ 같은 비ASCII 는 그대로 - fd 첨부의 Go 판과 같은 결과를 내려고)."""
+    """A-Z 만 소문자로(İ 같은 비ASCII 는 그대로 - fd 첨부의 Go 판과 같은 결과를 내려고). 숨김 · 확장자 판정은 이 꼴로만 잰다(비밀 꼴
+    이름은 fold 꼴로도 - secret_name)."""
     return s.translate(_ASCII_LOWER)
 
 
@@ -783,16 +784,27 @@ def strip_invisible(s):
     return s.translate(_INVISIBLE)
 
 
+# 유니코드 14 · 15 가 더한, fold 하면 ASCII 가 되는 글자(fd 첨부의 x/text 는 유니코드 15 라 접는다). 보드가 도는 3.9(유니코드 13)는 이
+# 글자들을 몰라 그대로 두므로 명시 표로 먼저 바꾼다(INVISIBLE_RANGES 와 같은 까닭). 대조 시험이 글자 하나씩 두 판의 fold 를 맞댄다.
+_FOLD_EXTRA = {0xA7F2: "c", 0xA7F3: "f", 0xA7F4: "q", 0x107A5: "q"}
+
+
+def fold(s):
+    """유니코드 호환 정규화(NFKC) 뒤 대소문자 접기(fd 첨부 fold 와 한 벌). APFS 는 정규화 · 대소문자를 무시해 이름을 찾고(U+212A 켈빈 기호로
+    적은 Key.txt 가 key.txt 를 연다), 전각 · 수학 글자 · ß 같은 꼴은 눈에는 같은 낱말이다. 판정에만 쓴다(사유 글은 원래 조각)."""
+    return unicodedata.normalize("NFKC", s.translate(_FOLD_EXTRA)).casefold()
+
+
 def secret_name(part):
-    """경로 조각 하나가 비밀 꼴 이름인가(fd 첨부 secretName 과 한 벌). 원래 꼴과 보이지 않는 글자를 지운 꼴을 둘 다 재고 하나라도
-    걸리면 비밀 꼴이다 - 지운 꼴은 낱말 사이에 숨긴 글자(s<U+200B>ecret)를, 원래 꼴은 그 글자가 ssh 키 이름의 앞 경계 노릇을 하던 것
-    (x<U+200B>id_rsa)을 잡는다(닫힌 쪽)."""
-    p = ascii_lower(part)
-    return _secret_form(p) or _secret_form(strip_invisible(p))
+    """경로 조각 하나가 비밀 꼴 이름인가(fd 첨부 secretName 과 한 벌). ASCII 소문자 꼴과 fold 꼴을, 각각 원래 꼴과 보이지 않는 글자를
+    지운 꼴로 재고 하나라도 걸리면 비밀 꼴이다(닫힌 쪽) - 지운 꼴은 낱말 사이에 숨긴 글자(s<U+200B>ecret)를, 원래 꼴은 그 글자가 ssh 키
+    이름의 앞 경계 노릇을 하던 것(x<U+200B>id_rsa)을 잡는다. fold 꼴은 켈빈 · 전각 · ß 를 낱말로 접고, ASCII 꼴은 fold 의 합성이 낱말을
+    깨는 것(key<U+0301> 는 NFKC 에서 keý)을 잡는다."""
+    return any(_secret_form(p) or _secret_form(strip_invisible(p)) for p in (ascii_lower(part), fold(part)))
 
 
 def _secret_form(p):
-    """ASCII 소문자로 바꾼 조각 하나에 세 규칙(낱말 · 여러 조각 낱말 · 점 조각 토큰)을 잰다(fd 첨부 secretForm)."""
+    """소문자로 바꾼(ASCII 또는 fold) 조각 하나에 세 규칙(낱말 · 여러 조각 낱말 · 점 조각 토큰)을 잰다(fd 첨부 secretForm)."""
     return (any(w in p for w in SECRET_WORDS) or SECRET_JOINED.search(p) is not None
             or any(t in SECRET_TOKENS for t in p.split(".")[1:]))
 
@@ -849,13 +861,6 @@ def _seam(at, value):
         seam(at, value)
 
 
-def fold(s):
-    """유니코드 호환 정규화 + 대소문자 접기. APFS 는 정규화 · 대소문자를 무시해 이름을 찾는다(U+212A 켈빈 기호로 적은 Key.txt 가 key.txt 를
-    연다). 공유 이름 규칙(file_denied · secret_name)은 fd 첨부와 한 벌(ASCII 만 소문자)이라 그대로 두고, 연 핸들 판정(judge_handle)에서만
-    「연 핸들 경로 = 판정한 경로」 대조와 뿌리 아래 조각의 이름 규칙을 이 꼴로 한 번 더 잰다."""
-    return unicodedata.normalize("NFKC", s).casefold()
-
-
 def fd_path(fd):
     """연 핸들의 지금 실경로(macOS fcntl F_GETPATH, Linux /proc/self/fd 의 readlink). 못 재면 None. macOS 는 지워진 파일 · 디렉토리에도
     마지막 경로를 그대로 돌려주고, Linux 는 끝에 ' (deleted)' 를 붙인다."""
@@ -906,8 +911,8 @@ def warm_roots():
 def file_open(raw):
     """(실제 경로, 연 파일, '') 또는 (None, None, 까닭). 허용 뿌리 판정은 realpath 로(기호 링크 탈출 금지). 파일은 한 번만 열되
     경로째 열지 않고 맞은 뿌리의 고정 fd 에서 한 조각씩 O_NOFOLLOW 로 내려가 연다(open_under). 연 핸들로 일반 파일 · 링크 수 1 · 뿌리와
-    같은 장치인지, 핸들의 지금 실경로(fd_path)가 판정한 실제 경로와 같고(fold 꼴) 뿌리 아래이며 그 아래 조각이 fold 꼴로 이름 규칙을
-    통과하는지, 내용 머리를 잰다
+    같은 장치인지, 핸들의 지금 실경로(fd_path)가 판정한 실제 경로와 같고(fold 꼴) 뿌리 아래이며 그 아래 조각(디스크에 적힌 이름)이 이름
+    규칙을 통과하는지, 내용 머리를 잰다
     (judge_handle). 부르는 쪽은 같은 핸들로 본문을 낸다(머리를 잰 뒤 경로를 바꿔치기해도 다른 파일이 안 나간다).
     남은 창 둘:
     - 하드 링크: 뿌리 밖 파일을 뿌리 안 이름으로 링크 → 우리가 연다 → 밖의 이름을 지운다(링크 수 1) → 링크 수를 잰다 → 밖의 이름을 다시
@@ -966,8 +971,8 @@ def judge_handle(fd, real, root, dev):
             return "실경로를 못 잼"
         if not held.startswith(root + os.sep) or fold(held) != fold(real):
             return "연 핸들 경로가 판정한 경로와 다름"
-        # 뿌리 아래 조각을 디스크에 적힌 이름(APFS 는 요청 꼴과 다르다: 켈빈 Key.txt 를 부르면 key.txt)의 fold 꼴로 다시 잰다
-        why = denied_parts(fold(held[len(root):]))
+        # 뿌리 아래 조각을 디스크에 적힌 이름으로 다시 잰다(APFS 는 요청 꼴과 다르다: 부른 이름의 대소문자 · 정규화 별칭이 연 파일)
+        why = denied_parts(held[len(root):])
         if why:
             return why
         want = min(st.st_size, HEAD_SCAN_LEN)

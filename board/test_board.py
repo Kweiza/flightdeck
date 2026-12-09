@@ -111,9 +111,42 @@ class Files(unittest.TestCase):
             self.assertIn("비밀", B.file_denied("/r/" + name), name)
         self.assertIn("숨김", B.file_denied("/r/.env.local.json"))
         for name in ("environment.md", "pemmican.png", "idea.md", "rsa-notes.md", "env.ts", "vite-env.d.ts", "P12-싱크.md", "live-p8.sh",
-                     "make-your-first-card.md", "5sec-retry.log", "android-rsa.md", "internet-rc.md", "dotenv.txt",
-                     "\u212aey.png", "\u0130D_RSA.txt"):  # 오탐이던 이름 · 비ASCII 대문자는 낱말이 되지 않는다(ASCII 만 소문자)
+                     "make-your-first-card.md", "5sec-retry.log", "android-rsa.md", "internet-rc.md", "dotenv.txt"):  # 오탐이던 이름
             self.assertEqual(B.file_denied("/r/" + name), "", name)
+
+    # fold 꼴(NFKC + 대소문자 접기) 사전 부검 표(fd 첨부 deny_py_test.go foldCases 와 같은 표): 눈에 같은 낱말로 접히는 꼴은 거절, 접어도
+    # 낱말이 안 되거나 디스크에서 다른 이름인 꼴(한글 NFC · NFD, 합자, 터키어 İ · ı, 낱말 안 결합 문자)은 통과다.
+    FOLD_CASES = (
+        ("Key.png", True),  # 켈빈 기호 K
+        ("ｋｅｙ.png", True),  # 전각 key
+        ("ＳＥＣＲＥＴ.txt", True),  # 전각 대문자 SECRET
+        ("cert.ｐｅｍ.txt", True),  # 전각 토큰 pem
+        ("ｉｄ＿ｒｓａ.txt", True),  # 전각 id＿rsa(여러 조각 낱말)
+        ("paßwd.txt", True),  # ß -> ss
+        ("PAẞWORD.md", True),  # 대문자 ẞ -> ss
+        ("ſecret.txt", True),  # 긴 s
+        ("\U0001d424\U0001d41e\U0001d432.png", True),  # 수학 굵은 key
+        ("ⓚⓔⓨ.png", True),  # 동그라미 key
+        ("seꟲret.txt", True),  # 유니코드 14 위 첨자 C(3.9 는 모른다 - _FOLD_EXTRA)
+        ("ｓ​ｅｃｒｅｔ.txt", True),  # 전각 + 폭 없는 공백(fold 뒤 지운 꼴)
+        ("x​ｉｄ_rsa.txt", True),  # 폭 없는 공백이 앞 경계(fold 원래 꼴)
+        ("keý.png", True),  # 낱말 뒤 결합 문자: fold 는 keý 지만 ASCII 꼴이 잡는다
+        ("İ.env.json", True),  # 터키어 İ 뒤 토큰
+        ("스크린샷.png", False),  # 한글 NFC
+        ("스크린샷.png", False),  # 한글 NFD
+        ("proﬁle.png", False),  # 합자 ﬁ -> fi(낱말이 안 된다)
+        ("straße.md", False),  # ß -> ss(낱말이 안 된다)
+        ("İD_RSA.txt", False),  # 터키어 İ -> i + U+0307(id 가 아니다)
+        ("prıvate.png", False),  # 점 없는 ı 는 접히지 않는다
+        ("kéy.png", False),  # 낱말 안 결합 문자(kéy)
+        ("café.md", False),  # 결합 문자 NFD
+        ("Ⅻ-notes.md", False),  # 로마 숫자 Ⅻ -> xii
+        ("™-logo.png", False),  # ™ -> tm
+    )
+
+    def test_secret_name_fold(self):
+        for name, deny in self.FOLD_CASES:
+            self.assertEqual(B.file_denied("/r/" + name), "비밀 꼴 이름: " + name if deny else "", name)
 
     def test_secret_name_invisible(self):
         # 보이지 않는 글자(Cf)를 지운 꼴에서 낱말 · 토큰 · 여러 조각 낱말을 잰다(U+0890 · U+1343F 는 3.9 의 unicodedata 가 Cf 로 모른다),
@@ -371,21 +404,25 @@ class FileOpenRace(unittest.TestCase):
                 self.assertEqual(self.opened(self.shot), (None, None, "하위 마운트"), name)
 
     def test_case_and_compat_alias_is_judged_by_the_name_on_disk(self):
-        """APFS 는 대소문자 · 정규화를 무시해 U+212A(켈빈)로 적은 Key.txt 가 key.txt 를 연다 - 적힌 꼴은 ASCII 이름 규칙을 피하지만 연 핸들의
-        디스크 이름으로 잰다. 대소문자를 가리는 파일 시스템(Linux)에서는 그런 파일이 없다."""
+        """APFS 는 대소문자 · 정규화를 무시해 U+212A(켈빈)로 적은 Key.txt 가 key.txt 를 연다. 공유 이름 규칙이 fold 꼴로 열기 전에 막고,
+        그 규칙을 빠져나간 별칭이 있어도 연 핸들의 디스크 이름으로 다시 잰다(여기서는 앞 판정을 통과로 바꿔 뒤 판정만 잰다). 대소문자를
+        가리는 파일 시스템(Linux)에서는 그런 파일이 없다."""
         self.write(os.path.join(self.root, "a", "key.txt"), b"plain")
-        real, body, why = self.opened(os.path.join(self.root, "a", "Key.txt"))
+        alias = os.path.join(self.root, "a", "Key.txt")
+        self.assertEqual(self.opened(alias), (None, None, "비밀 꼴 이름: Key.txt"))
+        with unittest.mock.patch.object(B, "file_denied", lambda path: ""):
+            real, body, why = self.opened(alias)
         self.assertEqual((real, body), (None, None))
         self.assertIn(why, ("비밀 꼴 이름: key.txt", "파일이 없음"))
         if sys.platform == "darwin":
             self.assertEqual(why, "비밀 꼴 이름: key.txt")
 
     def test_compat_named_file_is_judged_folded(self):
-        """디스크 이름 자체가 켈빈 꼴(Key.txt)이어도 연 핸들 판정은 fold 꼴로 잰다(공유 이름 규칙은 fd 첨부와 한 벌이라 ASCII 만)."""
-        named = os.path.join(self.root, "b", "Key.txt")
+        """디스크 이름 자체가 켈빈 꼴(\u212aey.txt)이면 공유 이름 규칙(fd 첨부와 한 벌)이 fold 꼴로 열기 전에 막는다."""
+        named = os.path.join(self.root, "b", "\u212aey.txt")
         self.write(named, b"plain")
-        self.assertEqual(B.file_denied(named), "")
-        self.assertEqual(self.opened(named), (None, None, "비밀 꼴 이름: key.txt"))
+        self.assertEqual(B.file_denied(named), "비밀 꼴 이름: \u212aey.txt")
+        self.assertEqual(self.opened(named), (None, None, "비밀 꼴 이름: \u212aey.txt"))
 
     @unittest.skipIf(os.geteuid() == 0, "root 는 디렉토리 권한을 안 탄다")
     def test_search_only_directory(self):

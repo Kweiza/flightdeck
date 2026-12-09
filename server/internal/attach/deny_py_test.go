@@ -2,9 +2,11 @@ package attach
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -52,6 +54,9 @@ func TestDeniedMatchesBoardPy(t *testing.T) {
 		"/tmp/claude-1000/x/id_r\u200bsa.txt", "/tmp/claude-1000/x/x\u200bid_rsa.txt", "/tmp/claude-1000/s\u200becret/a.png",
 		"/tmp/claude-1000/x/\u200bnotes.md", "/tmp/claude-1000/x/emoji\u200d.png", "/tmp/claude-1000/x/make-your\u00ad-first-card.md",
 		"/tmp/claude-1000/x/android\u200b-rsa.md", "/tmp/claude-1000/x/env\u200b.ts",
+	}
+	for _, c := range foldCases {
+		corpus = append(corpus, "/tmp/claude-1000/x/"+c.name)
 	}
 	in, _ := json.Marshal(map[string]any{"prefixes": prefixes, "paths": corpus})
 	script := `
@@ -174,8 +179,8 @@ func TestDeniedTable(t *testing.T) {
 		{"/tmp/claude-1000/x/android-rsa.md", ""},
 		{"/tmp/claude-1000/x/internet-rc.md", ""},
 		{"/tmp/claude-1000/x/idea.md", ""},
-		// ASCII 만 소문자: 비ASCII 대문자는 낱말 · 확장자가 되지 않는다(두 판이 같은 결과)
-		{"/tmp/claude-1000/x/\u212Aey.png", ""},
+		// 확장자는 ASCII 만 소문자(비ASCII 대문자는 확장자가 되지 않는다), 비밀 꼴 이름은 fold 꼴로도 잰다(foldCases)
+		{"/tmp/claude-1000/x/\u212Aey.png", "비밀 꼴 이름: \u212Aey.png"},
 		{"/tmp/claude-1000/x/\u0130D_RSA.txt", ""},
 		{"/tmp/claude-1000/x/a.G\u0130F", "보여 줄 수 있는 확장자가 아님: .g\u0130f"},
 		// 보이지 않는 글자(Cf): 지운 꼴에서 낱말 · 토큰 · 여러 조각 낱말을 잰다, 사유 글은 원래 조각
@@ -197,6 +202,13 @@ func TestDeniedTable(t *testing.T) {
 		{"/tmp/claude-1000/x/android\u200b-rsa.md", ""},
 		{"/tmp/claude-1000/x/env\u200b.ts", ""}, // 토큰 자리 규칙(첫 조각 아님)은 그대로
 	}
+	for _, c := range foldCases {
+		want := ""
+		if c.deny {
+			want = "비밀 꼴 이름: " + c.name
+		}
+		cases = append(cases, struct{ path, want string }{"/tmp/claude-1000/x/" + c.name, want})
+	}
 	for _, c := range cases {
 		if got := Denied(c.path, prefixes); got != c.want {
 			t.Errorf("%q: %q, 기대 %q", c.path, got, c.want)
@@ -212,5 +224,99 @@ func TestDeniedTable(t *testing.T) {
 	}
 	if got := Denied("/elsewhere/key/b.png", over); got != "비밀 꼴 이름: key" { // 맞은 뿌리가 없으면 전체 경로
 		t.Errorf("뿌리 밖: %q", got)
+	}
+}
+
+// foldCases 는 fold 꼴(NFKC + 대소문자 접기) 판정의 사전 부검 표다: 눈에 같은 낱말로 접히는 꼴은 거절, 접어도 낱말이 안 되거나 디스크에서
+// 다른 이름인 꼴(한글 NFC · NFD, 합자, 터키어 İ · ı, 낱말 안 결합 문자)은 통과다. test_board.py test_secret_name_fold 와 같은 표다.
+var foldCases = []struct {
+	name string
+	deny bool
+}{
+	{"\u212Aey.png", true},                                                      // 켈빈 기호 K
+	{"\uFF4B\uFF45\uFF59.png", true},                                            // 전각 key
+	{"\uFF33\uFF25\uFF23\uFF32\uFF25\uFF34.txt", true},                          // 전각 대문자 SECRET
+	{"cert.\uFF50\uFF45\uFF4D.txt", true},                                       // 전각 토큰 pem
+	{"\uFF49\uFF44\uFF3F\uFF52\uFF53\uFF41.txt", true},                          // 전각 id＿rsa(여러 조각 낱말)
+	{"pa\u00DFwd.txt", true},                                                    // ß -> ss
+	{"PA\u1E9EWORD.md", true},                                                   // 대문자 ẞ -> ss
+	{"\u017Fecret.txt", true},                                                   // 긴 s
+	{"\U0001D424\U0001D41E\U0001D432.png", true},                                // 수학 굵은 key
+	{"\u24DA\u24D4\u24E8.png", true},                                            // 동그라미 key
+	{"se\uA7F2ret.txt", true},                                                   // 유니코드 14 위 첨자 C(파이썬 3.9 는 모른다)
+	{"\uFF53\u200B\uFF45\uFF43\uFF52\uFF45\uFF54.txt", true},                    // 전각 + 폭 없는 공백(fold 뒤 지운 꼴)
+	{"x\u200B\uFF49\uFF44_rsa.txt", true},                                       // 폭 없는 공백이 앞 경계(fold 원래 꼴)
+	{"key\u0301.png", true},                                                     // 낱말 뒤 결합 문자: fold 는 keý 지만 ASCII 꼴이 잡는다
+	{"\u0130.env.json", true},                                                   // 터키어 İ 뒤 토큰
+	{"\uC2A4\uD06C\uB9B0\uC0F7.png", false},                                     // 한글 NFC
+	{"\u1109\u1173\u110F\u1173\u1105\u1175\u11AB\u1109\u1163\u11BA.png", false}, // 한글 NFD
+	{"pro\uFB01le.png", false},                                                  // 합자 ﬁ -> fi(낱말이 안 된다)
+	{"stra\u00DFe.md", false},                                                   // ß -> ss(낱말이 안 된다)
+	{"\u0130D_RSA.txt", false},                                                  // 터키어 İ -> i + U+0307(id 가 아니다)
+	{"pr\u0131vate.png", false},                                                 // 점 없는 ı 는 접히지 않는다
+	{"ke\u0301y.png", false},                                                    // 낱말 안 결합 문자(kéy)
+	{"cafe\u0301.md", false},                                                    // 결합 문자 NFD
+	{"\u216B-notes.md", false},                                                  // 로마 숫자 Ⅻ -> xii
+	{"\u2122-logo.png", false},                                                  // ™ -> tm
+}
+
+// TestFoldMatchesBoardPy 는 fold 가 board.py fold 와 한 벌인지 글자 하나씩 맞댄다: 모든 코드 포인트 가운데 fold 꼴에 ASCII 가 들어가는
+// 것(비밀 꼴 규칙은 ASCII 로만 잰다)의 fold 꼴이 같아야 한다. x/text 와 파이썬 unicodedata 의 유니코드 판이 다르면 빨갛다(board.py
+// _FOLD_EXTRA 를 늘린다). 보드가 도는 /usr/bin/python3 가 있으면 그것으로도 잰다(3.9 는 유니코드 13).
+func TestFoldMatchesBoardPy(t *testing.T) {
+	want := map[string]string{}
+	for c := rune(0x80); c <= unicode.MaxRune; c++ {
+		if 0xD800 <= c && c <= 0xDFFF {
+			continue
+		}
+		if f := fold(string(c)); f != string(c) && strings.IndexFunc(f, func(r rune) bool { return r < 0x80 }) >= 0 {
+			want[strconv.Itoa(int(c))] = f
+		}
+	}
+	if len(want) == 0 {
+		t.Fatal("ASCII 로 접히는 글자를 하나도 못 셌다")
+	}
+	pys := []string{}
+	if py, err := exec.LookPath("python3"); err == nil {
+		pys = append(pys, py)
+	} else {
+		t.Fatal("python3 가 없다 - fold 대조를 못 한다")
+	}
+	if _, err := os.Stat("/usr/bin/python3"); err == nil {
+		pys = append(pys, "/usr/bin/python3")
+	}
+	for _, py := range pys {
+		out, err := exec.Command(py, "-I", "-B", "-c", `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import board
+out = {}
+for c in range(0x80, 0x110000):
+    if 0xD800 <= c <= 0xDFFF:
+        continue
+    f = board.fold(chr(c))
+    if f != chr(c) and any(x < "\x80" for x in f):
+        out[str(c)] = f
+print(json.dumps(out))
+`, filepath.Join("..", "..", "..", "board")).Output()
+		if err != nil {
+			t.Fatalf("%s 로 board.py 를 못 돌렸다: %v", py, err)
+		}
+		var got map[string]string
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("%s 의 답을 못 읽었다: %v", py, err)
+		}
+		for k, f := range want {
+			if got[k] != f {
+				n, _ := strconv.Atoi(k)
+				t.Errorf("%s: U+%04X 의 fold Go %q · board.py %q", py, n, f, got[k])
+			}
+		}
+		for k, f := range got {
+			if _, ok := want[k]; !ok {
+				n, _ := strconv.Atoi(k)
+				t.Errorf("%s: U+%04X 의 fold Go 없음 · board.py %q", py, n, f)
+			}
+		}
 	}
 }
