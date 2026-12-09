@@ -2355,8 +2355,8 @@ switched the selection file on), go back to the old version with "Stopped before
   version 33 (this version's directory) run `fdc run --rm --no-deps migrate migrate --to N` - N is 32 for an old version that
   knows 32, 31 for one that knows 31, 30 for one that knows 30, 29 for one that knows 29, 28 for one that knows 28, 27 for one that knows 27, 26 for one that knows 26, 25 for one that knows 25, 24 for one that knows 24, 23 for one that knows 23, 22 for one that only knows 22. Lowering several versions is one transaction - whichever
   version stops it, nothing changes. (3) Start the old version's server that matches. Lowering version 33 first clears the four
-  observation tables in the same transaction - they are each device's shadow, and after raising again the next observations fill
-  them back. A version 32 binary does not open a version 33 ledger. Version 32 is lowered only while both attachment tables are
+  observation tables in the same transaction - they are a shadow each device collects and uploads, and after raising the version again the next
+  observations fill them. A version 32 binary does not open a version 33 ledger. Version 32 is lowered only while both attachment tables are
   empty - once any attachment was uploaded it stops without changing anything and the refusal names the dump way back (there is
   no path that deletes only the attachment rows). Lowering leaves the attachment bytes on disk alone. A version 31 binary does
   not open a version 32 ledger. Lowering version 31 first clears the two

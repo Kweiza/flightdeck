@@ -265,6 +265,11 @@ var projectRefTables = []string{
 	"pick_eval",
 }
 
+// projectRefListSkip 은 전 프로젝트 셈(ProjectRefCountsAll - 목록)이 안 세는 표다. 기기 관측의 자식 표(워크트리 · 물음 · 답)는 기기 ·
+// 워크트리 · 물음 수에 비례해 크고 목록은 그 수를 쓰지 않는다 - 관측이 있는지는 관측 행(observation_repo) 수로 보인다. 한 프로젝트 셈(지우기
+// 전 셈 · 지우기의 재-셈)은 다 센다. 그래서 RefCountsOf 의 결과에는 이 열쇠가 없다(0 과 「안 셌다」를 섞지 않는다).
+var projectRefListSkip = map[string]bool{"observation_answer": true, "observation_want": true, "observation_worktree": true}
+
 // ProjectRefCounts 는 이 프로젝트에 묶인 행 수를 표별로 센다.
 // 지우기 전에 무엇이 함께 갈지 보여주는 자리다.
 //
@@ -304,9 +309,14 @@ func (s *Store) ProjectRefCountsAll(ctx context.Context) (map[string]map[string]
 	return projectRefCountsBy(ctx, s.db, "")
 }
 
-// RefCountsOf 는 ProjectRefCountsAll 의 결과에서 프로젝트 하나의 수를 꺼낸다. 없는 표는 0 이다.
+// RefCountsOf 는 ProjectRefCountsAll 의 결과에서 프로젝트 하나의 수를 꺼낸다. 없는 표는 0 이고, 목록이 안 세는 표(projectRefListSkip)는
+// 열쇠가 없다.
 func RefCountsOf(all map[string]map[string]int, id string) map[string]int {
-	return refCountsOf(all, id)
+	out := refCountsOf(all, id)
+	for tbl := range projectRefListSkip {
+		delete(out, tbl)
+	}
+	return out
 }
 
 func refCountsOf(all map[string]map[string]int, id string) map[string]int {
@@ -394,6 +404,9 @@ func projectRefCountsBy(ctx context.Context, q dbtx, only string) (map[string]ma
 	// ★ 표 이름은 projectRefTables 상수와 "event" 에서만 온다(외부 입력이 아니다), 그래서
 	// 문자열 결합으로 SQL 을 짓는 것이 안전하다.
 	for _, tbl := range append(append([]string{}, projectRefTables...), "event") {
+		if only == "" && projectRefListSkip[tbl] {
+			continue
+		}
 		if err := add(tbl, `SELECT project, count(*) FROM `+tbl+where+` GROUP BY project`, args); err != nil {
 			return nil, fmt.Errorf("행 수 조회 실패(table=%s, project=%q): %w", tbl, clip(only, 64), err)
 		}
@@ -628,9 +641,10 @@ func (s *Store) RemoveProject(ctx context.Context, id string, by Actor, clock Cl
 			return err
 		}
 		// ★ 프로젝트 행을 셈보다 먼저 배타로 잡는다. 관측 적재(Store.ObsTx)는 전역 키를 안 잡고 이 행을 FOR KEY SHARE 로 잡은 뒤 그
-		//   자식을 쓴다 - 먼저 선 관측 적재가 커밋하기를 여기서 기다려야 아래 셈 · 지우기가 그 자식을 본다(READ COMMITTED 라 다음
-		//   문장부터 새 스냅숏). 뒤에 온 관측 적재는 이 행에서 기다렸다가 행이 없어 쓰기 0 으로 끝난다. 행이 없으면 아래 DELETE 가
-		//   없음을 낸다(지우려 한 사실은 예약 이벤트로 남는다).
+		//   자식을 쓴다 - 그 행을 쥔 관측 적재가 커밋하기를 여기서 기다려야 아래 셈 · 지우기가 그 자식을 본다(READ COMMITTED 라 다음
+		//   문장부터 새 스냅숏). 이 FOR UPDATE 를 **받은 뒤에** 온 관측 적재는 이 행에서 기다렸다가 행이 없어 쓰기 0 으로 끝난다. 받기
+		//   전(앞선 관측의 FOR KEY SHARE 를 기다리는 동안)에 온 관측 적재는 그 공유 잠금과 어울려 줄을 건너뛰고 먼저 쓴다 - 그 커밋도
+		//   여기서 기다리므로 셈이 본다. 행이 없으면 아래 DELETE 가 없음을 낸다(지우려 한 사실은 예약 이벤트로 남는다).
 		if _, err := s.lockProjectRow(t.ctx, t.tx, id, projectRowRemove); err != nil {
 			return err
 		}

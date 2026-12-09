@@ -139,9 +139,9 @@ func noop(*Tx) error { return nil }
 
 func obsNoop(*ObsTx) error { return nil }
 
-// finishedOrWaiting 은 done 이 먼저 오면 그 결과를, 아니면 이 DB 에서 권고 잠금을 기다리는 백엔드가 생길 때까지
-// 기다린다. 「잠금을 쥔 동안 끝나지 않는다」를 재는 자리가 쓴다 - 끝났으면 (true, 결과) 다.
-func finishedOrWaiting(t *testing.T, what string, s *Store, done <-chan error) (bool, error) {
+// finishedOr 는 done 이 먼저 오면 그 결과를, 아니면 waiting 이 참이 될 때까지(누군가 잠금을 기다린다) 기다린다. 「잠금을 쥔 동안 끝나지
+// 않는다」를 재는 자리가 쓴다 - 끝났으면 (true, 결과) 다. 무엇을 「기다림」으로 볼지는 술어가 정한다(advisoryWaiter · lockWaiter).
+func finishedOr(t *testing.T, what string, done <-chan error, waiting func() bool) (bool, error) {
 	t.Helper()
 	var finished bool
 	var got error
@@ -152,9 +152,19 @@ func finishedOrWaiting(t *testing.T, what string, s *Store, done <-chan error) (
 			return true
 		default:
 		}
-		return lockWaiters(t, s) >= 1
+		return waiting()
 	})
 	return finished, got
+}
+
+// advisoryWaiter 는 이 DB 에서 권고 잠금을 기다리는 백엔드가 있는가다.
+func advisoryWaiter(t *testing.T, s *Store) func() bool {
+	return func() bool { return lockWaiters(t, s) >= 1 }
+}
+
+// lockWaiter 는 이 DB 에서 잠금(행 · 권고 어느 쪽이든)을 기다리는 다른 백엔드가 있는가다.
+func lockWaiter(t *testing.T, s *Store) func() bool {
+	return func() bool { return len(lockWaitQueries(t, s)) >= 1 }
 }
 
 func insertMachine(x *Tx, id string) error {
@@ -401,7 +411,7 @@ func TestPGEventInsertWaitsForBusinessTx(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() { done <- s.TryLogEvent(ctx, "probe.after", "", "", nil) }()
-	if finished, err := finishedOrWaiting(t, "이벤트 추가가 끝나거나 잠금을 기다린다", s, done); finished {
+	if finished, err := finishedOr(t, "이벤트 추가가 끝나거나 잠금을 기다린다", done, advisoryWaiter(t, s)); finished {
 		t.Fatalf("업무 Tx 가 event id %d 를 받은 채 커밋을 미루는 동안 이벤트 추가가 끝났다(%v) - 같은 잠금에 서지 않는다",
 			heldID, err)
 	}
@@ -429,7 +439,7 @@ func TestPGDropInboxWaitsForTheGlobalLock(t *testing.T) {
 		_, err := s.DropInbox(ctx, "s1", "/s/1", nil)
 		done <- err
 	}()
-	if finished, err := finishedOrWaiting(t, "지우기가 끝나거나 잠금을 기다린다", s, done); finished {
+	if finished, err := finishedOr(t, "지우기가 끝나거나 잠금을 기다린다", done, advisoryWaiter(t, s)); finished {
 		t.Fatalf("전역 잠금을 쥔 쓰기가 도는 동안 DropInbox 가 끝났다(%v) - 쓰기 줄을 비켜 간다", err)
 	}
 	a.finish(t)
@@ -470,7 +480,7 @@ func TestPGPanicInTxReleasesTheLock(t *testing.T) {
 // 증분 적용 - 업무 쓰기와 같은 잠금
 // ─────────────────────────────────────────────────────────────────────────────
 
-// TestPGWriteWaitsForSchemaStep 은 이전 실행기가 증분(DDL)을 얹는 동안 두 잠금을 함께 쥐고, 그동안 들어온 업무 쓰기가
+// TestPGWriteWaitsForSchemaStep 은 이전 실행기가 증분(DDL)을 얹는 동안 세 잠금을 함께 쥐고, 그동안 들어온 업무 쓰기가
 // 증분이 커밋될 때까지 기다리는지 잰다.
 //
 // ★ 실행기의 길(migrateTo) 그대로 돌린다. 실행기 세션이 판을 읽기 전부터 끝까지 자기 잠금(migrateLockKey, 실행기끼리)과

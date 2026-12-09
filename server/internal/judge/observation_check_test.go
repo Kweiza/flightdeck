@@ -152,7 +152,7 @@ func TestCheckObservationLimits(t *testing.T) {
 	}
 }
 
-// 지문 계약: age_ms · 워크트리 순서 · 축 paths 순서가 달라도 같은 지문, top 순서 · 답 · 기기 시각이 다르면 다른 지문이다.
+// 지문 계약: age_ms · 기기 채집 시각 · 워크트리 순서 · 축 paths 순서가 달라도 같은 지문, top 순서 · 답이 다르면 다른 지문이다.
 func TestObservationBodySHAContract(t *testing.T) {
 	sha := func(over map[string]any) string {
 		t.Helper()
@@ -173,9 +173,11 @@ func TestObservationBodySHAContract(t *testing.T) {
 	if got := sha(map[string]any{"worktrees": two("/b", "/a", []string{"s", "t"}), "age_ms": 4999}); got != base {
 		t.Error("age_ms · 워크트리 순서가 지문을 바꿨다")
 	}
+	if got := sha(map[string]any{"worktrees": two("/a", "/b", []string{"s", "t"}), "observed_at": "2026-12-01T09:00:01Z"}); got != base {
+		t.Error("기기 채집 시각이 지문을 바꿨다(같은 seq 재전송이 409 가 된다)")
+	}
 	for name, over := range map[string]map[string]any{
 		"top 순서":    {"worktrees": two("/a", "/b", []string{"t", "s"})},
-		"기기 시각":     {"worktrees": two("/a", "/b", []string{"s", "t"}), "observed_at": "2026-12-01T09:00:01Z"},
 		"저장 안 하는 답": {"worktrees": two("/a", "/b", []string{"s", "t"}), "answers": map[string]any{"ancestry": []any{map[string]string{"sha": shaA, "tip_sha": shaB, "result": "bad-ref"}}}},
 	} {
 		if sha(over) == base {

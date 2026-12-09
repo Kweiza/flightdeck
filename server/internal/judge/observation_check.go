@@ -333,7 +333,8 @@ func checkObsAxis(at, name string, f model.Field[model.ObsAxis], errs map[string
 	return &s, nil
 }
 
-// checkObsTree 는 나무 축을 잰다. 누락은 「안 실음」(nil), null 은 거절이다. top 은 받은 순서 그대로다.
+// checkObsTree 는 나무 축을 잰다. 누락은 「안 실음」(nil), null 은 거절이다. top 은 필수(누락 · null 거절, 받은 순서 그대로), present 의 값은
+// 명시적 참거짓만이다(model.ObsTree). 적는 꼴은 obsTreeStored 하나다.
 func checkObsTree(at string, f model.Field[model.ObsTree]) (*string, error) {
 	switch {
 	case !f.Set:
@@ -345,10 +346,15 @@ func checkObsTree(at string, f model.Field[model.ObsTree]) (*string, error) {
 	if !ObsIsSHA(t.Commit) {
 		return nil, obsBad(ObsBadField, at+".commit", "소문자 hex 40 · 64 자여야 한다")
 	}
-	if len(t.Top) > model.ObsTopMax {
+	switch {
+	case !t.Top.Set:
+		return nil, obsBad(ObsFieldMissing, at+".top", "칸이 없다(최상위가 비었으면 빈 배열을 싣는다)")
+	case t.Top.Null:
+		return nil, obsBad(ObsFieldNull, at+".top", "null 을 받지 않는다(최상위가 비었으면 빈 배열을 싣는다)")
+	case len(t.Top.V) > model.ObsTopMax:
 		return nil, obsBad(ObsBadField, at+".top", fmt.Sprintf("%d 개까지다(넘으면 잘라 top_truncated 를 단다)", model.ObsTopMax))
 	}
-	for _, n := range t.Top {
+	for _, n := range t.Top.V {
 		if !obsRelPath(n, model.ObsPathBytesMax) || strings.Contains(n, "/") {
 			return nil, obsBad(ObsBadField, at+".top", "최상위 항목 이름(마디 하나)이어야 한다")
 		}
@@ -356,19 +362,29 @@ func checkObsTree(at string, f model.Field[model.ObsTree]) (*string, error) {
 	if len(t.Present) > model.ObsPresentMax {
 		return nil, obsBad(ObsBadField, at+".present", fmt.Sprintf("%d 개까지다", model.ObsPresentMax))
 	}
-	for k := range t.Present {
+	out := obsTreeStored{Commit: t.Commit, Top: slices.Clone(t.Top.V), TopTruncated: t.TopTruncated, Present: map[string]bool{}}
+	if out.Top == nil {
+		out.Top = []string{}
+	}
+	for k, v := range t.Present {
 		if !obsRelPath(k, model.ObsPathBytesMax) {
 			return nil, obsBad(ObsBadField, at+".present", "저장소 상대 경로여야 한다")
 		}
+		if v == nil {
+			return nil, obsBad(ObsFieldNull, at+".present", "값은 true · false 만이다(모르면 그 경로를 뺀다)")
+		}
+		out.Present[k] = *v
 	}
-	if t.Top == nil {
-		t.Top = []string{}
-	}
-	if t.Present == nil {
-		t.Present = map[string]bool{}
-	}
-	s := obsJSON(t)
+	s := obsJSON(out)
 	return &s, nil
+}
+
+// obsTreeStored 는 원장에 적는 나무 축의 꼴이다(observation_worktree.tree · observation_repo.default_tree).
+type obsTreeStored struct {
+	Commit       string          `json:"commit"`
+	Top          []string        `json:"top"`
+	TopTruncated bool            `json:"top_truncated"`
+	Present      map[string]bool `json:"present"`
 }
 
 // obsUnasked 는 저장하지 않는 답(bad-ref · orphan)의 요약이다(observation_repo.unasked).
@@ -468,19 +484,21 @@ func (o *ObsChecked) checkAnswers(f model.Field[model.ObsAnswersPut]) error {
 	return nil
 }
 
-// bodySHA 는 관측의 지문이다(같은 cred · 같은 seq 의 재전송 판정). 계약:
-//   - 넣는다: 프로젝트 · 정렬한 지문 · seq · trigger · 기기 채집 시각 · 기본 브랜치 전부 · 경로 순 워크트리(축 paths 는 정렬 집합, top 은
-//     받은 순서) · 열쇠 순 답(저장하지 않는 답 포함).
-//   - 뺀다: age_ms(재전송마다 다르다)와 서버 시각 전부.
+// bodySHA 는 관측의 지문이다(같은 cred · 같은 seq 의 재전송 판정). 계약(수집기와 같이 지킨다 - DESIGN 「관측 지문」):
+//   - 넣는다: 프로젝트 · 정렬한 지문 · seq · trigger · 기본 브랜치 전부 · 경로 순 워크트리(축 paths 는 정렬 집합, top 은 받은 순서) · 열쇠
+//     순 답(저장하지 않는 답 포함).
+//   - 뺀다: age_ms 와 기기 채집 시각 observed_at(재전송마다 다를 수 있다 - 같은 seq 를 다시 보내며 시각을 새로 찍는 수집기가 409 를 받지
+//     않게), 그리고 서버 시각 전부. 그래서 같은 seq 에서 시각만 달라진 재전송은 unchanged(쓰기 0, 처음 적힌 device_at 그대로)다. 채집을
+//     새로 했으면 seq 를 올린다.
 func (o *ObsChecked) bodySHA() string {
 	h := sha256.Sum256([]byte(obsJSON(struct {
-		Project, Fingerprint, Trigger, DeviceAt                      string
+		Project, Fingerprint, Trigger                                string
 		Seq                                                          int64
 		Name                                                         string
 		LocalSHA, Remote, RemoteSHA, FetchedAt, DefaultTree, Unasked *string
 		Worktrees                                                    []ObsWorktree
 		Answers                                                      []ObsAnswer
-	}{o.Project, o.Fingerprint, o.Trigger, o.DeviceAt.UTC().Format(time.RFC3339Nano), o.Seq, o.DefaultName,
+	}{o.Project, o.Fingerprint, o.Trigger, o.Seq, o.DefaultName,
 		o.DefaultLocalSHA, o.DefaultRemote, o.DefaultRemoteSHA, o.FetchedAt, o.DefaultTree, o.Unasked, o.Worktrees, o.Answers})))
 	return hex.EncodeToString(h[:])
 }

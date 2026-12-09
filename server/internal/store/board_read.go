@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/board"
@@ -321,7 +320,7 @@ func readBoardBriefs(ctx context.Context, q dbtx, refs []model.ItemRef, scope Fa
 				args = append(args, id)
 			}
 			if err := eachRow(ctx, q, `SELECT id, `+familyTitleCol+`, state FROM item WHERE project = ? AND id IN (`+
-				strings.TrimSuffix(strings.Repeat("?, ", n), ", ")+`)`, args, "카드 요약", func(r *rowSet) error {
+				qmarks(n)+`)`, args, "카드 요약", func(r *rowSet) error {
 				var id, title, state string
 				if err := r.Scan(&id, &title, &state); err != nil {
 					return err
@@ -461,7 +460,7 @@ func readBoardSessions(ctx context.Context, q Reader, ids map[string]bool) (map[
 			`SELECT s.id, s.machine_id, COALESCE(m.name, ''), COALESCE(m.hostname, ''), COALESCE(`+sessionAccountSQL+`, ''),
 			        (SELECT MAX(g.at) FROM signal g WHERE g.session_id = s.id), s.state, COALESCE(s.label, '')
 			   FROM session s LEFT JOIN machine m ON m.id = s.machine_id
-			  WHERE s.id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(batch)), ", ")+`)`,
+			  WHERE s.id IN (`+qmarks(len(batch))+`)`,
 			args, "보드의 세션 칸", func(r *rowSet) error {
 				var bs BoardSession
 				var last sql.NullString
@@ -481,7 +480,7 @@ func readBoardSessions(ctx context.Context, q Reader, ids map[string]bool) (map[
 		// 종류마다의 신호. q 가 읽기 Tx(칸반 스냅숏)면 위 MAX 와 같은 시점이고, 아니면(BoardSessions) 그사이 온 신호 하나만큼 어긋날 수
 		// 있다 - LastSignal 은 정렬에만 쓰고 화면이 그리는 나이는 이 종류별 값이다.
 		if err := eachRow(ctx, q,
-			`SELECT session_id, kind, at FROM signal WHERE session_id IN (`+strings.TrimSuffix(strings.Repeat("?, ", len(batch)), ", ")+`)`,
+			`SELECT session_id, kind, at FROM signal WHERE session_id IN (`+qmarks(len(batch))+`)`,
 			args, "보드의 세션 신호", func(r *rowSet) error {
 				var id, kind, ts string
 				if err := r.Scan(&id, &kind, &ts); err != nil {
@@ -556,7 +555,7 @@ func readBoardAfter(ctx context.Context, q Reader, project string, cards []model
 		}
 		ids = ids[n:]
 		if err := eachRow(ctx, q, `SELECT item_id, dep_item, dep_job, dep_sha, dep_project FROM item_after WHERE project = ? AND item_id IN (`+
-			strings.TrimSuffix(strings.Repeat("?, ", n), ", ")+`) ORDER BY item_id, seq`, args, "보드의 선행 조건", func(r *rowSet) error {
+			qmarks(n)+`) ORDER BY item_id, seq`, args, "보드의 선행 조건", func(r *rowSet) error {
 			var id string
 			var di, dj, ds, dp sql.NullString
 			if err := r.Scan(&id, &di, &dj, &ds, &dp); err != nil {

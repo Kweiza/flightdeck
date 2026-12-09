@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 func obsIssue(s *Store, p auth.Principal, keys []judge.ObsKey, now time.Time) (bool, error) {
@@ -91,5 +94,136 @@ func TestObsLockWaitSpaces(t *testing.T) {
 	if after[LockSchema].Count != before[LockSchema].Count+1 || after[LockProjectRow].Count != before[LockProjectRow].Count+1 {
 		t.Fatalf("schema %d→%d · project_row %d→%d", before[LockSchema].Count, after[LockSchema].Count,
 			before[LockProjectRow].Count, after[LockProjectRow].Count)
+	}
+}
+
+// obsWantOf 는 기기 p 의 want 를 이 원장에서 짓고 발급한다(서비스의 커밋 뒤 단계와 같은 ObsTx.Want).
+func obsWantOf(t *testing.T, s *Store, p auth.Principal) ObsWantResult {
+	t.Helper()
+	var res ObsWantResult
+	err := s.ObsTx(context.Background(), p.MachineID, "p", func(o *ObsTx) error {
+		var ok bool
+		var err error
+		res, ok, err = o.Want(p, nil, obsT0, obsT0.Add(model.ObsWantTTL))
+		if err == nil && !ok {
+			t.Fatal("발급하지 않았다")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatalf("want: %v", err)
+	}
+	return res
+}
+
+// obsAt 은 기본 브랜치 로컬 끝이 tip 인 관측이다.
+func obsAt(seq int64, tip string, wts ...judge.ObsWorktree) Observation {
+	in := obsIn(seq, "", wts...)
+	in.Repo.DefaultLocalSHA = &tip
+	return in
+}
+
+// addDep 는 프로젝트 p 에 state 인 항목 id 와 그 선행 sha(depProject 가 비면 같은 프로젝트)를 심는다.
+func addDep(t *testing.T, s *Store, id, state, sha, depProject string) {
+	t.Helper()
+	pgExec(t, s, `INSERT INTO item(project, id, title, body, state, close_reason, created_at) VALUES ('p', ?, 't', 'b', ?, ?, 't')`,
+		id, state, map[bool]any{true: "x", false: nil}[state == "dropped"])
+	pgExec(t, s, `INSERT INTO item_after(project, item_id, dep_sha, dep_project) VALUES ('p', ?, ?, ?)`, id, sha, nullStr(depProject))
+}
+
+func ancestryOf(res ObsWantResult) []string {
+	var out []string
+	for _, a := range res.Plan.Out.Ancestry {
+		out = append(out, a.SHA+">"+a.TipSHA)
+	}
+	return out
+}
+
+// 열린 선행의 상한(obsDepsMax)은 이 기기가 이미 답한 선행을 거른 **뒤에** 건다 - 앞 256 개를 다 답해도 뒤 선행이 다음 회차에 실제로
+// 발급된다. 회차마다 발급된 물음에 답하면 모든 선행이 한 번씩 물어진다.
+func TestObsWantDepsCapAppliesAfterAnswered(t *testing.T) {
+	s, pa, _ := obsLedger(t)
+	tip := hex40(1)
+	const n = obsDepsMax + 44
+	all := map[string]bool{}
+	for i := range n {
+		sha := hex40(10_000 + i)
+		addDep(t, s, fmt.Sprintf("i%03d", i), "open", sha, "")
+		all[sha] = true
+	}
+	seq := int64(1)
+	mustObsLoad(t, s, pa, obsAt(seq, tip))
+	asked := map[string]bool{}
+	for round := 0; round < 10; round++ {
+		res := obsWantOf(t, s, pa)
+		var ans []judge.ObsAnswer
+		for _, a := range res.Plan.Out.Ancestry {
+			if asked[a.SHA] {
+				t.Fatalf("회차 %d: 이미 답한 선행 %s 를 다시 물었다", round, a.SHA)
+			}
+			asked[a.SHA] = true
+			ans = append(ans, answer(judge.ObsKey{Kind: judge.ObsKindAncestry, A: a.SHA, B: a.TipSHA}, model.ObsAncestor))
+		}
+		if len(ans) == 0 {
+			break
+		}
+		seq++
+		in := obsAt(seq, tip)
+		in.Answers = ans
+		if out := mustObsLoad(t, s, pa, in); out.Answers != len(ans) {
+			t.Fatalf("회차 %d: 답 %d/%d 만 적었다 %+v", round, out.Answers, len(ans), out)
+		}
+	}
+	if len(asked) != n {
+		t.Fatalf("선행 %d 개 가운데 %d 개만 물었다(상한을 거르기 앞에서 걸었다)", n, len(asked))
+	}
+	for sha := range asked {
+		if !all[sha] {
+			t.Fatalf("선행이 아닌 %s 를 물었다", sha)
+		}
+	}
+}
+
+// 선행 거름: 열린(open · claimed) 항목의 같은 프로젝트 선행만 묻는다 - 닫힌 항목 · 다른 프로젝트 선행은 안 묻는다. 자리 순서는 끝 비교 →
+// 이 기기 주 아닌 워크트리 head → 선행이다. 다음 관측 간격은 이 기기에 이 프로젝트의 끝나지 않은 세션이 있을 때만 짧다.
+func TestObsWantSourcesAndOrder(t *testing.T) {
+	s, pa, pb := obsLedger(t)
+	tipA, tipB := hex40(1), hex40(2)
+	addDep(t, s, "open", "open", hex40(101), "")
+	addDep(t, s, "claimed", "claimed", hex40(102), "p")
+	addDep(t, s, "done", "done", hex40(103), "")
+	addDep(t, s, "dropped", "dropped", hex40(104), "")
+	addDep(t, s, "foreign", "open", hex40(105), "q")
+	head := wt("/w/feat")
+	h := hex40(50)
+	head.HeadSHA = &h
+	main := wt("/w/main")
+	main.IsMain = true
+	mh := hex40(51)
+	main.HeadSHA = &mh
+	mustObsLoad(t, s, pa, obsAt(1, tipA, main, head))
+	mustObsLoad(t, s, pb, obsAt(1, tipB))
+
+	res := obsWantOf(t, s, pa)
+	tip := tipA // 받은 시각이 같은 로컬 후보 둘 - sha 사전순 앞이 잠정 끝이다
+	want := []string{tipA + ">" + tipB, tipB + ">" + tipA, h + ">" + tip, hex40(101) + ">" + tip, hex40(102) + ">" + tip}
+	if got := ancestryOf(res); !slices.Equal(got, want) {
+		t.Fatalf("물음 %v\n기대 %v", got, want)
+	}
+	if res.LiveSession {
+		t.Fatal("세션이 없는데 살아 있다고 한다")
+	}
+	open := func(id, machine, state string) {
+		pgExec(t, s, `INSERT INTO session(id, project, machine_id, worktree, cc_session_id, state, opened_at) VALUES (?, 'p', ?, ?, ?, ?, 't')`,
+			id, machine, "/w/"+id, "cc-"+id, state)
+	}
+	open("s-done", "m-a", "done")
+	open("s-other", "m-b", "active")
+	if obsWantOf(t, s, pa).LiveSession {
+		t.Fatal("끝난 세션 · 다른 기기 세션을 살아 있는 세션으로 셌다")
+	}
+	open("s-live", "m-a", "active")
+	if !obsWantOf(t, s, pa).LiveSession {
+		t.Fatal("이 기기의 열린 세션을 못 셌다")
 	}
 }

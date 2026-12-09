@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/kweiza/flightdeck/internal/model"
@@ -79,7 +78,7 @@ func judgeScope(ctx context.Context, q dbtx, scope FamilyScope, project string) 
 }
 
 // familyClosedIn 은 자식 셈의 닫힘 거름이다(model.ClosedItemStates 의 자리표시 - 상태 집합을 문장에 따로 적지 않는다).
-var familyClosedIn = "(" + strings.TrimSuffix(strings.Repeat("?, ", len(model.ClosedItemStates)), ", ") + ")"
+var familyClosedIn = "(" + qmarks(len(model.ClosedItemStates)) + ")"
 
 // familyCountSQL 은 자식 셈을 프로젝트마다 낸다: 전체와 닫히지 않은 수. 상한이 없다(목록 상한과 별개 - 분모는 늘 전부다). 프로젝트로
 // 묶는 것은 읽기 범위를 프로젝트마다 재기 위해서다(범위 밖 수를 좌표 없이 셈에 남긴다).
@@ -93,7 +92,7 @@ var familyTitleCol = `substr(title, 1, ` + strconv.Itoa(model.FamilyTitleLimit+1
 // 같은 id 까지 가른다), 상한은 model.FamilyChildLimit.
 func familyChildrenSQL(projects int) string {
 	return `SELECT project, id, ` + familyTitleCol + `, state FROM item WHERE ` + itemChildrenWhere + ` AND project IN (` +
-		strings.TrimSuffix(strings.Repeat("?, ", projects), ", ") + `) ORDER BY created_at, project, id LIMIT ?`
+		qmarks(projects) + `) ORDER BY created_at, project, id LIMIT ?`
 }
 
 // familyTitle 은 읽은 제목(상한 + 1 룬까지)을 상한에서 자르고 잘렸는지를 낸다.
@@ -233,7 +232,7 @@ func openChildCountSQL(where string) string {
 func openChildListSQL(where string, projects int) string {
 	return `SELECT parent_id, project, id FROM (SELECT parent_id, project, id, row_number() OVER (PARTITION BY parent_id ` +
 		`ORDER BY created_at, project, id) AS rn FROM item WHERE ` + where + ` AND state NOT IN ` + familyClosedIn + ` AND project IN (` +
-		strings.TrimSuffix(strings.Repeat("?, ", projects), ", ") + `)) c WHERE rn <= ? ORDER BY parent_id, rn`
+		qmarks(projects) + `)) c WHERE rn <= ? ORDER BY parent_id, rn`
 }
 
 // readOpenChildren 은 거름 where(자리표시 값 whereArgs)에 걸린 부모들의 열린 자식을 q 에서 읽는다(부모 id → 셈 · 범위 안 앞 limit 개).
@@ -313,7 +312,7 @@ const openChildrenBatch = 500
 // 부분 색인 item_by_parent 의 조건(parent_id IS NOT NULL)을 함의해 그 색인의 parent_id 범위로 읽는다(쓰기 잠금 안의 부모 하나 거름
 // itemChildrenWhere 와 같은 꼴).
 func parentsChildrenWhere(n int) string {
-	return `parent_id IN (` + strings.TrimSuffix(strings.Repeat("?, ", n), ", ") + `) AND COALESCE(parent_project, project) = ?`
+	return `parent_id IN (` + qmarks(n) + `) AND COALESCE(parent_project, project) = ?`
 }
 
 // OpenChildrenOfParents 는 프로젝트 project 의 부모 카드 parents(추천 후보 id)마다(부모 id → 값) 열린 자식을 한 읽기 스냅숏에서 읽는다

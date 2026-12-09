@@ -279,7 +279,7 @@ func TestPGLocaleGateRefusesEverywhere(t *testing.T) {
 }
 
 // TestPGMigrateSelfLockTurnsAwaySecondRunner 는 실행기끼리 자기 잠금으로 갈리는지 잰다: 쥔 동안 온 실행기는 기다리지 않고
-// 곧장 거절되고, 놓은 뒤에는 돈다. 실행이 끝나면 두 잠금을 다 놓는다.
+// 곧장 거절되고, 놓은 뒤에는 돈다. 실행이 끝나면 세 잠금을 다 놓는다.
 func TestPGMigrateSelfLockTurnsAwaySecondRunner(t *testing.T) {
 	ctx := context.Background()
 	dsn, s := pgMigrated(t)
@@ -756,6 +756,9 @@ func TestPGDumpAndRestoreRehearsal(t *testing.T) {
 		t.Fatalf("전제가 깨졌다 - 부모가 찬 항목이 %d 개다(기대 2)", n)
 	}
 	parentsBefore := parentCells(t, s)
+	// 관측 표 넷과 change_set 의 표식도 덤프 그대로 돌아온다 - 판올림 뒤에 지워도(아래) 되살린 원장에는 덤프 앞 칸 그대로 있다.
+	plantObsMarkers(t, s, "m1", "p")
+	obsBefore := obsMarkers(t, s)
 	undecodableDB(t)
 	// 덤프 자리를 상대 경로로 준다. 스크립트는 다른 디렉토리에서 돈다(runScript) - 절대 경로가 실려야 덤프를 찾는다.
 	base := t.TempDir()
@@ -771,6 +774,9 @@ func TestPGDumpAndRestoreRehearsal(t *testing.T) {
 	led, err := readLedgerFacts(ctx, s.db)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, tb := range []string{"observation_answer", "observation_want", "observation_worktree", "observation_repo", "change_set"} {
+		pgExec(t, s, `DELETE FROM `+tb)
 	}
 	out, err := Rollback(ctx, dsn, dir)
 	if err != nil {
@@ -817,6 +823,9 @@ func TestPGDumpAndRestoreRehearsal(t *testing.T) {
 	}
 	if got := parentCells(t, r); !slices.Equal(got, parentsBefore) {
 		t.Fatalf("되살린 부모 칸이 %q 다(기대 %q)", got, parentsBefore)
+	}
+	if got := obsMarkers(t, r); !slices.Equal(got, obsBefore) {
+		t.Fatalf("되살린 관측 · change_set 이 덤프 앞과 다르다\n%v\n기대 %v", got, obsBefore)
 	}
 	var ixDef string
 	wantIx, _ := pg.AddedIndexOf("item_by_parent")
@@ -1119,7 +1128,7 @@ func realJob(dir string, led ledgerFacts, snapshot string) dumpJob {
 
 // TestPGLongDumpWithinTheDeadline 은 덤프 기한 안의 긴 덤프가 판을 올리는지 잰다: 연결의 유휴 트랜잭션 상한
 // (idle_in_transaction_session_timeout)과 서버 설정의 transaction_timeout 보다 오래 걸려도 기한 안이면 된다. 스냅숏을 내보낸
-// 트랜잭션은 pg_dump 를 기다리는 동안 문장 없이 열려 있다 - 두 상한이 그대로면 Postgres 가 실행기 연결을 끊어 두 잠금이
+// 트랜잭션은 pg_dump 를 기다리는 동안 문장 없이 열려 있다 - 두 상한이 그대로면 Postgres 가 실행기 연결을 끊어 세 잠금이
 // 사라지고 봉인에서 실패한다. 두 상한을 1초로 줄이고 pg_dump 자리의 가짜가 그보다 오래, 기한(10초)보다는 짧게 걸린다.
 // transaction_timeout 은 DB 설정이라 BEGIN 에서 이미 시계가 돈다 - 그 시계를 기한으로 다시 세우지 못하면 여기서 끊긴다.
 // 기한은 그 트랜잭션 안에서만 걸려야 한다 - 풀로 돌아간 연결은 다시 원래 상한을 쥔다.
@@ -1214,7 +1223,7 @@ exit 3`))
 }
 
 // TestPGServerAloneFreesTheRunnersLocks 는 실행기 쪽이 아무것도 닫지 않아도 덤프 기한이 지나면 **서버가 스스로** 실행기
-// 연결을 끊어 두 잠금을 푸는지 잰다. 실행기 프로세스가 통째로 서거나 서버와의 사이가 끊긴 자리다 - 그때 실행기 쪽 문맥은 아무
+// 연결을 끊어 세 잠금을 푸는지 잰다. 실행기 프로세스가 통째로 서거나 서버와의 사이가 끊긴 자리다 - 그때 실행기 쪽 문맥은 아무
 // 일도 못 한다. 그래서 스냅숏 트랜잭션을 기한 없는 문맥으로 열고 붙든다(문맥이 끝나면 database/sql 이 그 트랜잭션을 되감다
 // 연결을 닫아 버려, 누가 풀었는지 가를 수 없다). 서버 상한이 덤프 기한이 아니면(0 이면) 잠금이 끝없이 남는다.
 func TestPGServerAloneFreesTheRunnersLocks(t *testing.T) {
@@ -1232,7 +1241,7 @@ func TestPGServerAloneFreesTheRunnersLocks(t *testing.T) {
 		t.Fatalf("스냅숏: %v", err)
 	}
 	defer func() { _ = snap.end() }()
-	waitUntil(t, "기한이 지나 서버가 실행기 연결을 끊고 두 잠금을 푼다", func() bool {
+	waitUntil(t, "기한이 지나 서버가 실행기 연결을 끊고 세 잠금을 푼다", func() bool {
 		return runnerLockHolders(t, s) == 0
 	})
 	if took := time.Since(start); took < limit {
@@ -1249,7 +1258,7 @@ func TestPGServerAloneFreesTheRunnersLocks(t *testing.T) {
 	}
 }
 
-// TestPGServerFreesTheLocksOfAStuckRunner 는 실행기가 파일 입출력에 서 있어도 덤프 기한에 두 잠금이 풀리고, 풀어 준 실행기가
+// TestPGServerFreesTheLocksOfAStuckRunner 는 실행기가 파일 입출력에 서 있어도 덤프 기한에 세 잠금이 풀리고, 풀어 준 실행기가
 // 닫힌 실패로 끝나는지 잰다. 가짜 pg_dump 는 출력 자리를 FIFO 로 바꾸고 0 으로 끝난다. 실행기는 덤프 머리를 읽으려다
 // (checkDumpDatabase) 쓰는 쪽이 올 때까지 선다 - 응답을 멈춘 백업 볼륨에서 파일을 읽는 실행기와 같다. 서 있는 동안 잠금이
 // 풀리고 다른 연결의 업무 쓰기가 커밋해야 한다. 이 자리에서는 서버 상한과 실행기 쪽 문맥(끝나면 database/sql 이 스냅숏
@@ -1297,7 +1306,7 @@ func TestPGServerFreesTheLocksOfAStuckRunner(t *testing.T) {
 		}
 	})
 
-	waitUntil(t, "기한이 지나 실행기 연결이 끊기고 두 잠금이 풀린다", func() bool {
+	waitUntil(t, "기한이 지나 실행기 연결이 끊기고 세 잠금이 풀린다", func() bool {
 		return runnerLockHolders(t, s) == 0
 	})
 	if took := time.Since(start); took < limit {
@@ -1331,7 +1340,7 @@ func TestPGServerFreesTheLocksOfAStuckRunner(t *testing.T) {
 	}
 }
 
-// TestPGDeadlineCoversAStalledPublish 는 봉인을 지난 뒤 게시(link)가 응답을 멈춘 볼륨에 서도 덤프 기한에 두 잠금이 풀리는지
+// TestPGDeadlineCoversAStalledPublish 는 봉인을 지난 뒤 게시(link)가 응답을 멈춘 볼륨에 서도 덤프 기한에 세 잠금이 풀리는지
 // 잰다. 게시 전에 스냅숏 트랜잭션을 닫으면 두 서버 상한도, 문맥이 끝날 때 database/sql 이 연결을 버리는 길도 함께 사라지고
 // 세션 잠금만 남는다 - 그 자리에서 게시가 서면 기한이 지나도 업무 쓰기가 끝없이 막힌다. 게시 자리(linkDump)를 풀어 줄 때까지
 // 세운다. 서 있는 동안 잠금이 풀리고 다른 연결의 업무 쓰기가 커밋해야 한다. 풀어 주면 실행기는 덤프를 게시하지만 트랜잭션을
@@ -1373,7 +1382,7 @@ func TestPGDeadlineCoversAStalledPublish(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("실행기가 10초 안에 게시 자리에 오지 않는다")
 	}
-	waitUntil(t, "게시가 선 채로 기한이 지나 실행기 연결이 끊기고 두 잠금이 풀린다", func() bool {
+	waitUntil(t, "게시가 선 채로 기한이 지나 실행기 연결이 끊기고 세 잠금이 풀린다", func() bool {
 		return runnerLockHolders(t, s) == 0
 	})
 	if took := time.Since(start); took < limit {
@@ -1491,7 +1500,7 @@ func TestPGRollbackScriptChecksTheDumpFirst(t *testing.T) {
 }
 
 // TestPGDumpGivesUpOnATableLock 은 원장 표에 긴 잠금을 쥔 연결이 있으면 덤프가 끝없이 서지 않고, 서버 연결의 lock_timeout 과
-// 같은 상한(pg_dump --lock-wait-timeout)에서 실패해 판을 안 올리는지 잰다. 서 있는 동안 실행기는 두 잠금을 쥐고 업무 쓰기를
+// 같은 상한(pg_dump --lock-wait-timeout)에서 실패해 판을 안 올리는지 잰다. 서 있는 동안 실행기는 세 잠금을 쥐고 업무 쓰기를
 // 모두 돌려보낸다. 상한이 안 걸리면 잠금을 쥔 쪽이 놓을 때까지 선다 - 시험은 10초 뒤에 놓아 준다.
 func TestPGDumpGivesUpOnATableLock(t *testing.T) {
 	needPGTools(t)

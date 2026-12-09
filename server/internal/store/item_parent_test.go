@@ -292,7 +292,7 @@ func TestSetParentRaceRereadsUnderLock(t *testing.T) {
 		_, err := setParent(s, ParentWrite{Child: *iref("a", "B"), Parent: iref("a", "A")})
 		done <- err
 	}()
-	if finished, err := finishedOrWaiting(t, "둘째 부모 쓰기가 잠금을 기다림", s, done); finished {
+	if finished, err := finishedOr(t, "둘째 부모 쓰기가 잠금을 기다림", done, advisoryWaiter(t, s)); finished {
 		t.Fatalf("첫째가 잠금을 쥔 동안 끝났다: %v", err)
 	}
 	h.finish(t)
@@ -549,7 +549,7 @@ func TestMoveItemRechecksWriterGateInTx(t *testing.T) {
 		gone.Actor = AccountActor("kim")
 		done <- moveAs(s, gone)
 	}()
-	if finished, err := finishedOrWaiting(t, "이동이 잠금을 기다림", s, done); finished {
+	if finished, err := finishedOr(t, "이동이 잠금을 기다림", done, advisoryWaiter(t, s)); finished {
 		t.Fatalf("끄기가 잠금을 쥔 동안 끝났다: %v", err)
 	}
 	h.finish(t)

@@ -631,6 +631,10 @@ func (s *Store) txRun(ctx context.Context, fn func(*Tx) error) (*Tx, error) {
 // 표의 직렬성과 event.id 순서(= 커밋 순서)가 조용히 깨진다. ReadTx 가 Reader 를 받아 쓰기를 타입에서 빼는 것과
 // 같은 방식이다. 관측 표에 쓰는 메서드는 관측 적재가 들어올 때 이 타입에만 붙인다 - 업무 메서드 · 이벤트 기록을
 // 여기 붙이지 마라.
+//
+// ★ 클로저 안(과 거기서 부르는 ObsTx 메서드 · store 함수)에서 Store.Tx · ReadTx · ObsTx · LogEvent 를 부르지 마라. 이 트랜잭션이 연결
+// 하나와 잠금(스키마 키 공유 · 관측 키 · 행)을 쥔 채 다른 연결을 기다리면 Go 안에서 두 연결이 서로를 기다리는 고리가 서고, DB 는 그 고리를
+// 모르므로 lock_timeout 으로만 풀린다(풀 고갈까지 겹치면 더 길다). TestObsTxClosuresOpenNoOtherTransaction 이 소스로 잰다.
 type ObsTx struct {
 	tx  *txConn
 	ctx context.Context
@@ -1127,8 +1131,8 @@ type migrateRun struct {
 // N-1 까지만 올려 두고 옛 바이너리로 계속 돌 수 있다 — 그 선택지가 없으면 판올림은
 // 전부 아니면 전무이고, 그것이 설계 §7 이 크래시루프라 부른 상태의 절반이다.
 //
-// ★ 판 재기부터 마지막 증분까지가 한 세션(openMigrateSession)이다. Postgres 는 그 세션이 판을 읽기 전에 자기 잠금과 전역
-// 업무 잠금을 함께 잡고 끝까지 쥔다 - 실행기끼리는 자기 잠금이, 실행기와 업무 쓰기는 업무 잠금이 가른다. 그래서 읽은 판 ·
+// ★ 판 재기부터 마지막 증분까지가 한 세션(openMigrateSession)이다. Postgres 는 그 세션이 판을 읽기 전에 자기 잠금 → 스키마 키(배타) →
+// 전역 업무 잠금을 잡고 끝까지 쥔다 - 실행기끼리는 자기 잠금이, 실행기와 관측 적재는 스키마 키가, 실행기와 업무 쓰기는 업무 잠금이 가른다. 그래서 읽은 판 ·
 // 덤프 · 증분이 한 상태를 본다: 판을 읽은 뒤 남이 판을 올리지 못하고, 덤프 뒤 첫 증분 전에 업무 쓰기가 끼지 못한다.
 func (s *Store) migrateTo(ctx context.Context, run migrateRun) error {
 	sess, err := s.openMigrateSession(ctx)
@@ -1773,7 +1777,7 @@ func (s *Store) stepTx(ctx context.Context, sess *migrateSession, m Migration, b
 }
 
 // sessionTx 는 실행기 세션(sess) 위 쓰기 트랜잭션 하나의 수명이다: 열고 → body → 커밋, 실패하면 되감는다. 증분 적용
-// (stepTx)과 원장 옮기기(transferInto - 이관)가 쓴다 - 둘 다 실행기가 쥔 두 세션 잠금과 같은 연결에서 돌아야 한다(txSpec.on).
+// (stepTx)과 원장 옮기기(transferInto - 이관)가 쓴다 - 둘 다 실행기가 쥔 세 세션 잠금과 같은 연결에서 돌아야 한다(txSpec.on).
 // what 은 오류 문구의 머리다. 끝에서 오류를 한 번 옮긴다(asFault) - 잠금 대기 초과(55P03)도 Tx 와 같은 *TxFault 로 나간다.
 //
 // ★ 열자마자 되감기를 미뤄 둔다(defer). body 가 패닉이면 명시 롤백을 건너뛰는데, 그러면 트랜잭션이 열린 채로 세션 해제
@@ -1850,7 +1854,7 @@ func stepBody(ctx context.Context, tx *txConn, m Migration) error {
 // stepReady 는 증분을 얹기 직전, 잠금 안에서 판을 다시 잰다.
 //
 // ★ 판정은 트랜잭션 밖에서 읽은 판으로 했다. 그 사이에 다른 실행기가 같은 단을 얹었으면(자기 잠금이 없는 SQLite 판을 두
-// 프로세스가 돌렸다) 여기서 멈춘다. Postgres 는 실행기 세션이 두 잠금을 쥔 채 판을 읽으므로 그런 일이 없지만, 같은 판정을
+// 프로세스가 돌렸다) 여기서 멈춘다. Postgres 는 실행기 세션이 세 잠금을 쥔 채 판을 읽으므로 그런 일이 없지만, 같은 판정을
 // 한 벌로 두려고 두 엔진이 함께 탄다. 이것이 없으면 같은 증분이 두 번 얹혀 DDL 이 「이미 있다」로 죽거나, 멱등인 증분이면
 // 판 행이 두 번 적힌다.
 func stepReady(ctx context.Context, tx *txConn, m Migration) error {
@@ -1948,6 +1952,15 @@ func withLimit(q string, args []any, limit int) (string, []any) {
 		return q, args
 	}
 	return q + ` LIMIT ?`, append(slices.Clip(args), limit)
+}
+
+// qmarks 는 IN (…) · VALUES (…) 의 자리표시 n 개(`?, ?, ?`)다. n 이 0 이면 빈 글이다 - 빈 IN 은 SQL 오류라 부르는 쪽이 0 개를 먼저
+// 가른다. 자리표시를 짓는 자리는 이것 하나다(TestPlaceholdersComeFromOneHelper 가 소스로 잰다).
+func qmarks(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?, ", n-1) + "?"
 }
 
 // nullStr 은 빈 문자열을 NULL 로 바꾼다.

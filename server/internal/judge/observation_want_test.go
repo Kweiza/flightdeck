@@ -56,6 +56,19 @@ func TestPickDefaultTip(t *testing.T) {
 			[]TipAnswer{anc("m1", shaA, shaC, model.ObsAncestor), anc("m2", shaB, shaC, model.ObsAncestor)}, shaC, TipOK, TipFromRemote, 0},
 		{"셋: 모자라면 빈 방향을 다 묻는다", []TipCand{remoteCand("m1", shaA, 0), remoteCand("m2", shaB, time.Minute), remoteCand("m3", shaC, 2*time.Minute)},
 			nil, shaA, TipUnknown, TipFromRemote, 6},
+		{"셋: A · B 가 서로 조상이 아니어도 C 가 둘을 합쳤을 수 있으면 unknown - C 쪽만 묻는다",
+			[]TipCand{remoteCand("m1", shaA, 0), remoteCand("m2", shaB, time.Minute), remoteCand("m3", shaC, 2*time.Minute)},
+			[]TipAnswer{anc("m1", shaA, shaB, model.ObsNotAncestor), anc("m2", shaB, shaA, model.ObsNotAncestor)}, shaA, TipUnknown, TipFromRemote, 2},
+		{"셋: 어느 값도 공통 자손일 수 없으면 diverged",
+			[]TipCand{remoteCand("m1", shaA, 0), remoteCand("m2", shaB, time.Minute), remoteCand("m3", shaC, 2*time.Minute)},
+			[]TipAnswer{anc("m1", shaA, shaB, model.ObsNotAncestor), anc("m2", shaB, shaA, model.ObsNotAncestor),
+				anc("m3", shaA, shaC, model.ObsNotAncestor)}, shaA, TipDiverged, TipFromRemote, 0},
+		{"빠른 시계의 fetched_at 은 서버 시계로 옮겨 잰다(안 옮기면 받은 시각으로 묶여 a 가 앞선다)",
+			[]TipCand{skewed(remoteCand("m1", shaA, -90*time.Minute), 2*time.Hour), remoteCand("m2", shaB, 10*time.Minute)},
+			nil, shaB, TipUnknown, TipFromRemote, 2},
+		{"느린 시계의 fetched_at 도 서버 시계로 옮겨 잰다(안 옮기면 b 가 앞선다)",
+			[]TipCand{skewed(remoteCand("m1", shaA, 2*time.Hour+5*time.Minute), -2*time.Hour), remoteCand("m2", shaB, 10*time.Minute)},
+			nil, shaA, TipUnknown, TipFromRemote, 2},
 	}
 	for _, c := range cases {
 		got := PickDefaultTip(c.cands, c.answers)
@@ -70,13 +83,66 @@ func TestPickDefaultTip(t *testing.T) {
 	if b := PickDefaultTip(in, nil); fmt.Sprint(a) != fmt.Sprint(b) {
 		t.Errorf("입력 순서가 결과를 바꿨다: %+v / %+v", a, b)
 	}
-	// 물을 자리는 상한이 있다.
+	// 고른 값의 시각은 그 값을 보고한 가장 늦은 시각이다(맨 앞 후보의 시각이 아니다).
+	if got := PickDefaultTip([]TipCand{remoteCand("m1", shaA, 0), remoteCand("m2", shaB, time.Minute), remoteCand("m3", shaB, 3*time.Minute)},
+		[]TipAnswer{anc("m1", shaA, shaB, model.ObsAncestor)}); got.SHA != shaB || !got.At.Equal(tipT0.Add(-time.Minute)) {
+		t.Errorf("자손을 고른 시각 %+v", got)
+	}
+	if got := PickDefaultTip([]TipCand{remoteCand("m1", shaA, 0)}, nil); !got.At.Equal(tipT0) {
+		t.Errorf("값 하나의 시각 %+v", got)
+	}
+}
+
+// skewed 는 기기 시계가 서버보다 ahead 만큼 빠른 기기의 보고로 바꾼다 - fetched_at · 기기 채집 시각이 둘 다 그만큼 빠르다.
+func skewed(c TipCand, ahead time.Duration) TipCand {
+	c.Observed = tipT0
+	c.DeviceAt = tipT0.Add(ahead)
+	return c
+}
+
+// 셋 이상 연속: A · B 가 서로 조상이 아니라고 답한 뒤에도 C 를 묻고, C 쪽 답이 오면 ok(C) 다.
+func TestPickDefaultTipAsksTheMergeCandidateThenSettles(t *testing.T) {
+	cands := []TipCand{remoteCand("m1", shaA, 0), remoteCand("m2", shaB, time.Minute), remoteCand("m3", shaC, 2*time.Minute)}
+	answers := []TipAnswer{anc("m1", shaA, shaB, model.ObsNotAncestor), anc("m2", shaB, shaA, model.ObsNotAncestor)}
+	first := PickDefaultTip(cands, answers)
+	want := []ObsKey{{ObsKindAncestry, shaA, shaC}, {ObsKindAncestry, shaB, shaC}}
+	if first.Status != TipUnknown || !slices.Equal(first.Ask, want) {
+		t.Fatalf("첫 회차 %+v(물을 것 %v)", first, want)
+	}
+	plan := ObsWants(ObsWantInput{Machine: "m3", Tip: first})
+	if len(plan.Out.Ancestry) != 2 || plan.Out.Ancestry[0].SHA != shaA || plan.Out.Ancestry[0].TipSHA != shaC {
+		t.Fatalf("C 를 묻는 want %+v", plan.Out.Ancestry)
+	}
+	answers = append(answers, anc("m3", shaA, shaC, model.ObsAncestor), anc("m3", shaB, shaC, model.ObsAncestor))
+	if got := PickDefaultTip(cands, answers); got.Status != TipOK || got.SHA != shaC || len(got.Ask) != 0 ||
+		!got.At.Equal(tipT0.Add(-2*time.Minute)) {
+		t.Fatalf("C 답 뒤 %+v", got)
+	}
+}
+
+// 끝 비교 물음은 고르는 자리에서 자르지 않는다 - 이 기기가 이번에 bad-ref 라 답한 쌍을 뒤로 민 **뒤에** 예약 자리 상한(8)을 건다. 앞 열쇠
+// 여덟이 다 뒤로 밀려도 나머지 쌍이 그 자리에 들고, 뒤로 민 것은 다음 회차에 다시 나온다.
+func TestTipAsksAreCappedAfterFiltering(t *testing.T) {
 	var many []TipCand
 	for i := range 6 {
 		many = append(many, remoteCand(fmt.Sprintf("m%d", i), fmt.Sprintf("%040x", i+1), 0))
 	}
-	if got := PickDefaultTip(many, nil); len(got.Ask) != model.ObsWantTipSlots {
-		t.Errorf("여섯 후보의 물음 %d 개", len(got.Ask))
+	tip := PickDefaultTip(many, nil)
+	if len(tip.Ask) != 30 || !slices.IsSortedFunc(tip.Ask, CompareObsKey) {
+		t.Fatalf("여섯 후보의 물음 %d 개(기대 30, 열쇠 순)", len(tip.Ask))
+	}
+	back := map[ObsKey]bool{}
+	for _, k := range tip.Ask[:model.ObsWantTipSlots] {
+		back[k] = true
+	}
+	plan := ObsWants(ObsWantInput{Machine: "m0", Tip: tip, Unstored: back})
+	if len(plan.Out.Ancestry) != model.ObsWantTipSlots {
+		t.Fatalf("끝 비교 자리 %d 개", len(plan.Out.Ancestry))
+	}
+	for _, w := range plan.Out.Ancestry {
+		if back[ObsKey{ObsKindAncestry, w.SHA, w.TipSHA}] {
+			t.Errorf("뒤로 민 쌍이 자리를 차지했다(거르기 앞에서 잘랐다): %+v", w)
+		}
 	}
 }
 
@@ -135,5 +201,9 @@ func TestObsWantsTreePathsAndNoTip(t *testing.T) {
 		Scopes: [][]string{{"server", "docs"}, {"docs", "board"}}})
 	if fmt.Sprint(plan.Out.TreePaths) != "[board docs server]" || len(plan.Out.Ancestry) != 0 || len(plan.Out.Files) != 0 || len(plan.Keys) != 0 {
 		t.Errorf("%+v", plan)
+	}
+	// 다음 관측 간격은 두 갈래다(살아 있는 세션 여부는 store 의 TestObsWantSourcesAndOrder 가 원장으로 잰다).
+	if ObsNextAfter(true) != model.ObsNextActiveS || ObsNextAfter(false) != model.ObsNextIdleS || model.ObsNextActiveS == model.ObsNextIdleS {
+		t.Errorf("next_after_s %d / %d", ObsNextAfter(true), ObsNextAfter(false))
 	}
 }

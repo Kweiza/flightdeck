@@ -8,7 +8,8 @@ import (
 	"github.com/kweiza/flightdeck/internal/model"
 )
 
-// 관측 응답의 want(서버가 그 기기에 묻는 것)와 기본 브랜치 끝 고르기. 둘 다 순수 함수다 - 재료는 service 가 한 스냅숏(ReadTx)에서 읽는다.
+// 관측 응답의 want(서버가 그 기기에 묻는 것)와 기본 브랜치 끝 고르기. 둘 다 순수 함수다 - 재료는 store 의 obsWantRead 가 발급과 같은 ObsTx
+// 안에서 읽는다.
 
 // 끝 고르기의 결과 상태.
 const (
@@ -24,11 +25,20 @@ const (
 	TipFromLocal  = "local"
 )
 
-// TipCand 는 기기 하나의 기본 브랜치 보고다(지금 자격의 관측 행).
+// TipCand 는 기기 하나의 기본 브랜치 보고다(지금 자격의 관측 행). FetchedAt 은 기기 시계의 글이다 - Observed(서버 기준 채집 시각 = 받은 시각 −
+// age_ms)와 DeviceAt(같은 채집의 기기 시계 시각)의 차로 서버 시계에 옮겨 순위를 잰다. DeviceAt 이 영값이면 옮기지 않는다.
 type TipCand struct {
 	Machine, Name                          string
 	LocalSHA, Remote, RemoteSHA, FetchedAt *string
-	Received                               time.Time
+	Received, Observed, DeviceAt           time.Time
+}
+
+// serverClock 은 기기 시계의 시각 t 를 이 관측의 시계 차(서버 기준 채집 시각 − 기기 채집 시각)만큼 옮긴다.
+func (c TipCand) serverClock(t time.Time) time.Time {
+	if c.DeviceAt.IsZero() || c.Observed.IsZero() {
+		return t
+	}
+	return t.Add(c.Observed.Sub(c.DeviceAt))
 }
 
 // TipAnswer 는 기기 하나의 조상 답이다(Key.Kind 는 ancestry).
@@ -38,8 +48,9 @@ type TipAnswer struct {
 	Result  string
 }
 
-// TipPick 은 끝 고르기의 결과다. SHA 는 status 가 none 이 아니면 늘 찬다(갈렸으면 가장 늦은 후보의 값 - 잠정이다). Machines 는 비교한
-// 무리의 기기, Ask 는 그 무리에 물을 조상 쌍(unknown 일 때만, 상한 model.ObsWantTipSlots)이다.
+// TipPick 은 끝 고르기의 결과다. SHA 는 status 가 none 이 아니면 늘 찬다(갈렸거나 모르면 가장 늦은 후보의 값 - 잠정이다). At 은 고른 SHA 를
+// 보고한 가장 늦은 시각(서버 시계)이다. Machines 는 비교한 무리의 기기, Ask 는 그 무리에 물을 조상 쌍(unknown 일 때만, 상한 없음 - 이 기기가
+// 이미 답한 것을 거른 **뒤에** ObsWants 가 자리 상한을 건다)이다.
 type TipPick struct {
 	SHA, Name, Remote, From, Status string
 	At                              time.Time
@@ -63,16 +74,20 @@ type tipPoint struct {
 // PickDefaultTip 은 기본 브랜치 끝을 고른다. 순수 함수다. 규칙(결정적):
 //  1. 원격 후보 = remote · remote_sha · fetched_at 이 다 차고 fetched_at 을 읽을 수 있는 보고. 원격 후보가 **하나도 없을 때만** 로컬
 //     후보(local_sha, 시각은 받은 시각)로 내린다 - 오늘의 로컬 끝과 어제 받은 원격 끝을 한 순위에 섞지 않는다.
-//  2. 미래 fetched_at(그 관측의 받은 시각보다 늦다)은 받은 시각으로 묶는다 - 시계가 빠른 기기가 순위를 쥐지 못한다.
+//  2. fetched_at 은 그 관측의 시계 차로 서버 시계에 옮긴 뒤(TipCand.serverClock) 미래(받은 시각보다 늦다)면 받은 시각으로 묶는다 - 시계가
+//     빠르거나 느린 기기가 순위를 쥐거나 잃지 않는다.
 //  3. 후보 순서 = 시각 늦은 순, 동률은 sha · 기기 사전순. 맨 앞 후보의 (이름, 원격)과 같은 것끼리만 비교한다(같은 저장소의 기본 ref).
-//  4. 값이 하나면 ok. 여럿이면 그 무리 기기들의 답으로: 한 값이 나머지 모두의 자손이면 ok(그 값), 아니면 어느 두 값이 두 방향 모두
-//     not-ancestor 면 diverged, 아니면 unknown 이고 답이 없는 방향을 묻는다(정렬한 sha 쌍 순서, 상한 ObsWantTipSlots). 한 방향에 기기들의
-//     답이 엇갈리면 그 방향은 모름이다(다시 묻지 않는다).
+//  4. 값이 하나면 ok. 여럿이면 그 무리 기기들의 답으로: 한 값이 나머지 모두의 자손이면 ok(그 값, 순위 순서로 처음 것). 아니면 후보마다
+//     「공통 자손일 수 있나」를 잰다 - 다른 후보 하나라도 그 값의 조상이 아니라고(not-ancestor) 답했으면 그 값은 아니다. 어느 값도 될 수
+//     없으면 diverged, 하나라도 남으면 unknown 이고 남은 값마다 답이 없는 방향(다른 후보 → 그 값)을 묻는다(열쇠 순). 셋 이상에서 A · B 가
+//     서로 조상이 아니어도 C 가 둘을 합친 커밋일 수 있다 - 그래서 두 값의 양방향 부정만으로 diverged 를 확정하지 않는다. 한 방향에
+//     기기들의 답이 엇갈리면 그 방향은 모름이다(다시 묻지 않는다).
 func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 	var remote, local []tipPoint
 	for _, c := range cands {
 		if c.Remote != nil && c.RemoteSHA != nil && c.FetchedAt != nil && ObsIsSHA(*c.RemoteSHA) {
 			if t, err := time.Parse(time.RFC3339Nano, *c.FetchedAt); err == nil {
+				t = c.serverClock(t)
 				if t.After(c.Received) {
 					t = c.Received
 				}
@@ -96,6 +111,7 @@ func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 	lead := pts[0]
 	out := TipPick{SHA: lead.sha, Name: lead.name, Remote: lead.remote, From: from, At: lead.at, Status: TipOK}
 	var shas []string
+	latest := map[string]time.Time{} // sha 마다 가장 늦은 보고 시각(순위 순서라 처음 본 것)
 	for _, p := range pts {
 		if p.name != lead.name || p.remote != lead.remote {
 			continue
@@ -105,6 +121,7 @@ func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 		}
 		if !slices.Contains(shas, p.sha) {
 			shas = append(shas, p.sha)
+			latest[p.sha] = p.at
 		}
 	}
 	slices.Sort(out.Machines)
@@ -121,30 +138,34 @@ func PickDefaultTip(cands []TipCand, answers []TipAnswer) TipPick {
 			}
 		}
 		if all {
-			out.SHA = d
+			out.SHA, out.At = d, latest[d]
 			return out
 		}
 	}
 	sorted := slices.Clone(shas)
 	slices.Sort(sorted)
-	for i, a := range sorted {
-		for _, b := range sorted[i+1:] {
-			if rel[ObsKey{ObsKindAncestry, a, b}] == model.ObsNotAncestor && rel[ObsKey{ObsKindAncestry, b, a}] == model.ObsNotAncestor {
-				out.Status = TipDiverged
-				return out
-			}
+	var open []string // 아직 공통 자손일 수 있는 값
+	for _, d := range sorted {
+		if !slices.ContainsFunc(sorted, func(s string) bool {
+			return s != d && rel[ObsKey{ObsKindAncestry, s, d}] == model.ObsNotAncestor
+		}) {
+			open = append(open, d)
 		}
+	}
+	if len(open) == 0 {
+		out.Status = TipDiverged
+		return out
 	}
 	out.Status = TipUnknown
-	for i, a := range sorted {
-		for _, b := range sorted[i+1:] {
-			for _, k := range []ObsKey{{ObsKindAncestry, a, b}, {ObsKindAncestry, b, a}} {
-				if _, known := rel[k]; !known && len(out.Ask) < model.ObsWantTipSlots {
-					out.Ask = append(out.Ask, k)
-				}
+	for _, d := range open {
+		for _, s := range sorted {
+			k := ObsKey{ObsKindAncestry, s, d}
+			if _, known := rel[k]; !known && s != d {
+				out.Ask = append(out.Ask, k)
 			}
 		}
 	}
+	slices.SortFunc(out.Ask, CompareObsKey)
 	return out
 }
 

@@ -38,7 +38,7 @@ import (
 // DB 를 덮지 않는다 - 그 덤프를 **새 DB** 로 복원하는 스크립트를 낸다(pgRollbackScript). 증분은 트랜잭션째 되감기므로
 // 실패한 단이 반쯤 남는 일은 없고, 덤프가 필요한 것은 끝까지 커밋된 판올림을 통째로 물리는 날이다.
 //
-// ★ 덤프는 이전 실행기 세션이 두 잠금(자기 잠금 · 전역 업무 잠금)을 쥔 동안 뜬다(migrateSession). 판을 읽은 뒤부터 마지막
+// ★ 덤프는 이전 실행기 세션이 세 잠금(자기 잠금 · 스키마 키 배타 · 전역 업무 잠금)을 쥔 동안 뜬다(migrateSession). 판을 읽은 뒤부터 마지막
 // 증분까지 남의 판올림도 업무 쓰기도 끼지 못하므로, 덤프는 읽은 판의 상태 그대로다. pg_dump 는 다른 프로세스라 세션이
 // 끊긴 것을 모른다 - 그래서 최종 이름을 붙이기 전에 스냅숏 트랜잭션을 연 채로 세션의 잠금을 다시 잰다(sealDump). 끊겼으면
 // 이름을 안 붙이고 실패한다.
@@ -461,7 +461,7 @@ func libpqEnv(t Target, environ []string) ([]string, error) {
 // --snapshot 은 실행기 세션이 내보낸 스냅숏이다(dumpSnapshot) - 다른 서버 · DB 에 붙으면 그것을 못 찾아 실패한다.
 // 스냅숏 식별은 비밀이 아니다(트랜잭션 번호와 차례다).
 // --lock-wait-timeout 은 pg_dump 가 덤프 첫머리에 표마다 잡는 잠금을 기다리는 상한이다. 없으면 원장 표에 긴 잠금을 쥔
-// 연결 하나에 덤프가 덤프 기한(DumpTimeout)까지 서고, 실행기는 그동안 두 잠금을 쥔 채 업무 쓰기를 모두 lock_timeout 으로
+// 연결 하나에 덤프가 덤프 기한(DumpTimeout)까지 서고, 실행기는 그동안 세 잠금을 쥔 채 업무 쓰기를 모두 lock_timeout 으로
 // 돌려보낸다. 값은 서버 연결의 lock_timeout 과 같은 원천(pgLimits.lock)이다 - 업무 쓰기 하나가 잠금을 기다리는 상한과 같다.
 func pgDumpArgs(bin, file, snapshot string, lockWait time.Duration) []string {
 	return []string{bin, "--format=custom", "--no-password", "--snapshot=" + snapshot,
@@ -553,8 +553,8 @@ func (d *dumpSnapshot) end() error {
 //
 // ★ pg_dump 를 기다리는 동안 이 트랜잭션은 문장 없이 열려 있다(idle in transaction). 연결 시작 인자의
 // idle_in_transaction_session_timeout(idleInTxTimeout)이 그대로면 그 시간을 넘는 정상 덤프 도중에 Postgres 가 이 연결을
-// 끊고, 세션 잠금 둘도 함께 사라진다 - 덤프를 다 떠도 봉인(sealDump)에서 실패해 판을 못 올린다. 서버 설정의
-// transaction_timeout 도 같은 자리에서 끊는다. 그렇다고 둘을 풀면(0) 덤프가 멈춘 날 세션 잠금 둘이 끝없이 남고 업무 쓰기가
+// 끊고, 세션 잠금 셋도 함께 사라진다 - 덤프를 다 떠도 봉인(sealDump)에서 실패해 판을 못 올린다. 서버 설정의
+// transaction_timeout 도 같은 자리에서 끊는다. 그렇다고 둘을 풀면(0) 덤프가 멈춘 날 세션 잠금 셋이 끝없이 남고 업무 쓰기가
 // 모두 lock_timeout 으로 돌아간다. 그래서 둘 다 덤프 기한으로 바꾼다: 실행기 프로세스나 그 파일 입출력이 서 있어도 기한이
 // 지나면 **서버가 스스로** 이 연결을 끊고, 세션 잠금은 연결과 함께 풀린다. 이 상한은 트랜잭션이 열린 동안만 산다 - 그래서
 // 트랜잭션은 덤프의 게시 · 정리가 끝난 뒤에야 닫는다(backupPG 의 ★).
@@ -581,7 +581,7 @@ func snapshotTxLimits(limit time.Duration) []string {
 // exportSnapshot 은 실행기 세션 연결에서 스냅숏을 내보낸다(pg_export_snapshot). 첫 문장이 내보내기라 내보낸 스냅숏이 곧
 // 이 트랜잭션의 스냅숏이고, 뒤의 원장 식별 · 판 읽기도 그것을 본다 - 덤프 내용과 덤프 이름(식별 · 판)이 한 시점이다.
 //
-// ★ 세션이 쥔 두 잠금(세션 단위 권고 잠금)은 이 트랜잭션과 따로 산다 - 닫아도(ROLLBACK) 안 풀린다. 다만 같은 연결이라
+// ★ 세션이 쥔 세 잠금(세션 단위 권고 잠금)은 이 트랜잭션과 따로 산다 - 닫아도(ROLLBACK) 안 풀린다. 다만 같은 연결이라
 // 이 트랜잭션이 열린 동안 세션의 다른 질의 · 증분 트랜잭션은 그 안으로 섞인다. 봉인의 잠금 재기(sealDump)는 일부러 그 안에서
 // 돌고, 증분이 열리기 전에(판올림 전 덤프를 나가기 전에) 반드시 닫는다(backupPG).
 //
@@ -619,18 +619,18 @@ func (s *Store) exportSnapshot(ctx context.Context, sess *migrateSession, limit 
 // 트랜잭션은 게시와 정리가 끝난 뒤에 닫는다.
 //
 // 잠금 · 스냅숏 · 증분의 차례(한 연결):
-//  1. 세션 잠금 둘(자기 · 전역 업무)을 잡고 판을 읽는다(migrateTo).
+//  1. 세션 잠금 셋(자기 · 스키마 배타 · 전역 업무)을 잡고 판을 읽는다(migrateTo).
 //  2. 덤프 창을 연다: 3~6 이 덤프 기한(limit)을 넘으면 문맥이 dumpDeadline 으로 끝난다.
 //  3. RR 읽기 전용 트랜잭션을 열어 서버 상한을 덤프 기한으로 바꾸고(snapshotTxLimits) 스냅숏을 내보내고, 그 안에서 원장
 //     식별과 판을 잰다. 판이 1의 것과 달라야 할 까닭이 없다(잠금 안이다) - 다르면 멈춘다.
 //  4. pg_dump --snapshot 이 그 스냅숏을 가져와 뜬다. 내보낸 트랜잭션이 열려 있어야 가져온다. 기한이 지나면 자식을 죽인다.
-//  5. 다 뜨면 머리의 DB 이름을 원장의 실제 이름과 맞추고(checkDumpDatabase), 트랜잭션을 연 채로 세션 잠금 둘을 다시 잰다
+//  5. 다 뜨면 머리의 DB 이름을 원장의 실제 이름과 맞추고(checkDumpDatabase), 트랜잭션을 연 채로 세션 잠금 셋을 다시 잰다
 //     (봉인). 그 사이 기한이 지나 연결이 끊겼으면 여기서 실패한다(닫힌 실패). 그 뒤 덮지 않고 게시하고 임시 이름을 지운다.
 //  6. 게시와 정리가 끝난 뒤에야 트랜잭션을 닫는다. 닫지 못하면(그 사이 연결을 잃었다) 판을 올리지 않는다.
 //  7. 증분 트랜잭션은 이 함수가 돌아온 뒤 같은 연결에서 부른 쪽의 문맥으로 연다 - 3의 트랜잭션은 어느 길로 나가도 닫혀 있다.
 //
 // ★ 트랜잭션을 게시 · 정리 뒤에 닫는 까닭. 닫는 순간 두 서버 상한(SET LOCAL)이 사라지고, 문맥이 끝날 때 database/sql 이
-// 트랜잭션을 되감으며 연결을 버리는 길도 사라진다. 세션 잠금 둘만 남는다. 그때 게시(link)나 정리(remove)가 응답을 멈춘 볼륨에
+// 트랜잭션을 되감으며 연결을 버리는 길도 사라진다. 세션 잠금 셋만 남는다. 그때 게시(link)나 정리(remove)가 응답을 멈춘 볼륨에
 // 서면 기한이 지나도 아무도 연결을 끊지 않아 업무 쓰기가 끝없이 막힌다. 열어 두면 덤프의 파일 입출력 전부가 같은 기한 안이다.
 // 세션 단위 상한(idle_session_timeout)으로 메우지 않는다 - 그 값은 연결과 함께 업무 풀로 돌아가므로 모든 길에서 되돌려야 한다.
 func (s *Store) backupPG(ctx context.Context, t Target, sess *migrateSession, from int, dir string, limit time.Duration) (string, error) {

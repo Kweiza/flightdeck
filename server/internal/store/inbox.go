@@ -248,7 +248,7 @@ func liveSessionsOf(ctx context.Context, q Reader, project, machineID string, as
 	for c := range dirs {
 		args = append(args, c)
 	}
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(dirs)), ",")
+	marks := qmarks(len(dirs))
 	rows, err := q.QueryContext(ctx, `
 		SELECT DISTINCT cc_session_id, worktree FROM session
 		 WHERE project = ? AND machine_id = ? AND state <> ? AND cc_session_id IN (`+marks+`)`, args...)
@@ -353,7 +353,7 @@ func CardSessionKeysIn(ctx context.Context, q Reader, ids []string) ([]judge.Car
 	if len(args) == 0 {
 		return out, nil
 	}
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
+	marks := qmarks(len(args))
 	err := eachRow(ctx, q, `SELECT id, machine_id, cc_session_id FROM session WHERE id IN (`+marks+`) ORDER BY id`, args, "카드 세션 열쇠",
 		func(r *rowSet) error {
 			var k judge.CardSession
@@ -418,7 +418,7 @@ func inboxCandidates(ctx context.Context, q Reader, machineID *string, project s
 	args = append(args, project, project)
 	scope := sessionProjectScope
 	if len(ccs) > 0 {
-		scope += ` OR s.cc_session_id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(ccs)), ",") + `)`
+		scope += ` OR s.cc_session_id IN (` + qmarks(len(ccs)) + `)`
 		for _, c := range ccs {
 			args = append(args, c)
 		}

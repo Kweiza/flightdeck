@@ -175,6 +175,16 @@ func TestObservationRefusalsBeforeTheBody(t *testing.T) {
 		t.Fatalf("첫 관측 %d %s", w.Code, w.Body.String())
 	}
 	check(try{"분당 한도", e, []reqOpt{adm}, http.StatusTooManyRequests, "obs_rate_limited"})
+	// 순서: 한도가 자리보다 앞이다 - 한도를 넘은 기기는 자리가 다 찼어도 obs_rate_limited 이고, 자리를 잡지 않는다(같은 기기의 다음
+	// 정상 요청이 그 자리를 쓴다).
+	r1, _ = e.srv.obs.take("m-x")
+	r2, _ = e.srv.obs.take("m-y")
+	check(try{"한도와 자리 둘 다 넘음", e, []reqOpt{adm}, http.StatusTooManyRequests, "obs_rate_limited"})
+	r1()
+	r2()
+	if e.srv.obs.n != 0 {
+		t.Fatalf("한도 거절이 자리 %d 개를 쥐고 남겼다", e.srv.obs.n)
+	}
 }
 
 type fixedAuth struct{ p auth.Principal }
@@ -457,5 +467,95 @@ func TestObservationRouteUsesItsConstant(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("본문을 스스로 읽는 고정 경로 라우트 %d 개(관측 하나여야 한다)", n)
+	}
+}
+
+// 나무 축의 세 상태를 저장까지 가른다: top 누락 · null 은 400(원장 불변 - 「모름」을 빈 나무로 적지 않는다), 빈 top 은 빈 나무로 적는다.
+// present 의 null 값은 400(참거짓으로 풀면 조용히 false), 명시한 false 는 false 로, present 를 빼면 모든 경로가 미확인(빈 맵)으로 적힌다.
+func TestObservationTreeStatesAreKeptApart(t *testing.T) {
+	e, adm := obsEnv(t)
+	tree := func(over map[string]any) map[string]any {
+		tr := map[string]any{"commit": obsSHA(1), "top": []string{"docs", "server"}, "present": map[string]any{"docs": true}}
+		for k, v := range over {
+			if v == nil {
+				delete(tr, k)
+			} else {
+				tr[k] = v
+			}
+		}
+		return obsDoc(1, map[string]any{"default_branch": map[string]any{"name": "main", "local_sha": obsSHA(1), "tree": tr}})
+	}
+	before := e.obsState()
+	for _, c := range []struct {
+		name string
+		over map[string]any
+		code string
+	}{
+		{"top 누락", map[string]any{"top": nil}, "obs_field_missing"},
+		{"top null", map[string]any{"top": json.RawMessage("null")}, "obs_field_null"},
+		{"present 값 null", map[string]any{"present": map[string]any{"docs": nil}}, "obs_field_null"},
+	} {
+		if w := e.putObsRaw(strings.NewReader(jsonOf(t, tree(c.over))), adm); w.Code != http.StatusBadRequest || errCode(t, w) != c.code {
+			t.Errorf("%s: %d %s", c.name, w.Code, w.Body.String())
+		}
+		if got := e.obsState(); got != before {
+			t.Fatalf("%s: 거절한 관측이 원장을 바꿨다 %s → %s", c.name, before, got)
+		}
+	}
+	stored := func(seq int, over map[string]any) string {
+		t.Helper()
+		doc := tree(over)
+		doc["seq"] = seq
+		if w := e.putObsRaw(strings.NewReader(jsonOf(t, doc)), adm); w.Code != http.StatusOK {
+			t.Fatalf("seq %d: %d %s", seq, w.Code, w.Body.String())
+		}
+		return e.rawCell(`SELECT default_tree FROM observation_repo`)
+	}
+	sha := obsSHA(1)
+	for _, c := range []struct {
+		name string
+		seq  int
+		over map[string]any
+		want string
+	}{
+		{"빈 나무", 1, map[string]any{"top": []string{}, "present": map[string]any{"docs": false}},
+			`{"commit":"` + sha + `","top":[],"top_truncated":false,"present":{"docs":false}}`},
+		{"present 없음 = 모두 미확인", 2, map[string]any{"present": nil},
+			`{"commit":"` + sha + `","top":["docs","server"],"top_truncated":false,"present":{}}`},
+		{"명시한 참", 3, nil, `{"commit":"` + sha + `","top":["docs","server"],"top_truncated":false,"present":{"docs":true}}`},
+	} {
+		if got := stored(c.seq, c.over); got != c.want {
+			t.Errorf("%s: 적힌 나무 %s(기대 %s)", c.name, got, c.want)
+		}
+	}
+}
+
+// 지문 계약: 같은 seq 를 다시 보내며 기기 채집 시각(observed_at)만 새로 찍어도 unchanged 다 - 409 가 아니고, 쓰기 0(처음 적힌 기기 시각
+// 그대로)이다. 내용이 다르면 그대로 409 다.
+func TestObservationResendWithANewDeviceTimeIsUnchanged(t *testing.T) {
+	e, adm := obsEnv(t)
+	put := func(doc map[string]any) (int, model.ObservationResult) {
+		t.Helper()
+		w := e.putObsRaw(strings.NewReader(jsonOf(t, doc)), adm)
+		var out model.ObservationResult
+		if w.Code == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return w.Code, out
+	}
+	if code, _ := put(obsDoc(1, nil)); code != http.StatusOK {
+		t.Fatalf("첫 관측 %d", code)
+	}
+	before, dev := e.obsState(), e.rawCell(`SELECT device_at FROM observation_repo`)
+	if code, out := put(obsDoc(1, map[string]any{"observed_at": "2026-12-01T09:00:07Z"})); code != http.StatusOK || !out.Unchanged {
+		t.Fatalf("시각만 다른 재전송 %d %+v", code, out)
+	}
+	if e.obsState() != before || e.rawCell(`SELECT device_at FROM observation_repo`) != dev {
+		t.Fatalf("시각만 다른 재전송이 썼다")
+	}
+	if code, _ := put(obsDoc(1, map[string]any{"trigger": "agent:other"})); code != http.StatusConflict {
+		t.Fatalf("내용이 다른 같은 seq %d", code)
 	}
 }

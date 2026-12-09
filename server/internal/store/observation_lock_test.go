@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -138,7 +139,7 @@ func TestObsWaitsForAPendingCredentialChange(t *testing.T) {
 			ch := holdTx(t, s, c.change)
 			done := make(chan error, 1)
 			go func() { _, err := obsLoad(s, pa, obsIn(2, "", wt("/w/a"), wt("/w/b")), obsT0); done <- err }()
-			if finished, err := finishedOrBlocked(t, "적재가 자격 행에서 선다", s, done); finished {
+			if finished, err := finishedOr(t, "적재가 자격 행에서 선다", done, lockWaiter(t, s)); finished {
 				t.Fatalf("자격 변경이 쥔 동안 적재가 끝났다: %v", err)
 			}
 			ch.release()
@@ -165,7 +166,7 @@ func TestObsWaitsForAPendingCredentialChange(t *testing.T) {
 		})
 		done := make(chan error, 1)
 		go func() { _, err := obsIssue(s, pa, []judge.ObsKey{ancestry(1)}, obsT0); done <- err }()
-		if finished, err := finishedOrBlocked(t, "발급이 자격 행에서 선다", s, done); finished {
+		if finished, err := finishedOr(t, "발급이 자격 행에서 선다", done, lockWaiter(t, s)); finished {
 			t.Fatalf("자격 변경이 쥔 동안 발급이 끝났다: %v", err)
 		}
 		ch.release()
@@ -229,7 +230,7 @@ func TestCredentialChangesWaitForAnOpenObsTx(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- c.change(s) }()
-			if finished, err := finishedOrBlocked(t, "자격 변경이 관측 뒤에 선다", s, done); finished {
+			if finished, err := finishedOr(t, "자격 변경이 관측 뒤에 선다", done, lockWaiter(t, s)); finished {
 				t.Fatalf("관측 트랜잭션이 쥔 동안 자격 변경이 끝났다: %v", err)
 			}
 			ho.release()
@@ -260,7 +261,7 @@ func TestObsLoadFirstThenCredentialChange(t *testing.T) {
 		_, err := s.RevokeMachine(ctx, "m-a", auth.Principal{AccountID: "adm"}, func(auth.Principal, string) error { return nil }, At(obsT0))
 		done <- err
 	}()
-	if finished, err := finishedOrBlocked(t, "철회가 적재 뒤에 선다", s, done); finished {
+	if finished, err := finishedOr(t, "철회가 적재 뒤에 선다", done, lockWaiter(t, s)); finished {
 		t.Fatalf("적재가 쥔 동안 철회가 끝났다: %v", err)
 	}
 	ho.release()
@@ -526,5 +527,304 @@ func TestCredentialWritesTakeTheCredRowLockFirst(t *testing.T) {
 	}
 	if writes < 4 {
 		t.Fatalf("자격 칸 갱신 문장을 %d 개만 찾았다(토큰 교체 · 철회 · 계정 끄기/켜기 · 복구 - 4 이상)", writes)
+	}
+}
+
+// obsTxForbidden 는 관측 트랜잭션 안에서 부르면 안 되는 이름이다 - 다른 트랜잭션을 여는 것(Tx · ReadTx · ObsTx · txRun · runTx · begin)과
+// 이벤트를 따로 넣는 LogEvent. 관측 트랜잭션이 연결 하나를 쥔 채 그것을 부르면 Go 안에서 두 연결이 서로를 기다리는 고리가 생기고(DB 는
+// 그 고리를 모른다), lock_timeout 으로만 풀린다.
+var obsTxForbidden = map[string]bool{"Tx": true, "ReadTx": true, "ObsTx": true, "txRun": true, "runTx": true, "begin": true, "LogEvent": true}
+
+// obsTxClosureViolations 는 files 에서 ObsTx(…, func(o *ObsTx) error {…}) 클로저마다, 그 몸과 거기서 닿는 ObsTx 메서드 · store 의
+// 패키지 함수(이름으로 따라간다)에서 obsTxForbidden 을 부르는 자리를 찾는다. 찾은 클로저 수도 낸다.
+func obsTxClosureViolations(fset *token.FileSet, files map[string]*ast.File) (int, []string) {
+	methods, funcs := map[string]*ast.FuncDecl{}, map[string]*ast.FuncDecl{}
+	for name, f := range files {
+		if !strings.HasPrefix(name, "internal/store/") || strings.Contains(strings.TrimPrefix(name, "internal/store/"), "/") {
+			continue
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			if fn.Recv == nil {
+				funcs[fn.Name.Name] = fn
+				continue
+			}
+			if st, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
+				if id, ok := st.X.(*ast.Ident); ok && id.Name == "ObsTx" {
+					methods[fn.Name.Name] = fn
+				}
+			}
+		}
+	}
+	var bad []string
+	closures := 0
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "ObsTx" {
+				return true
+			}
+			lit, ok := call.Args[len(call.Args)-1].(*ast.FuncLit)
+			if !ok {
+				return true
+			}
+			closures++
+			seen := map[ast.Node]bool{}
+			var walk func(body ast.Node, where string)
+			walk = func(body ast.Node, where string) {
+				if seen[body] {
+					return
+				}
+				seen[body] = true
+				ast.Inspect(body, func(n ast.Node) bool {
+					c, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					switch fn := c.Fun.(type) {
+					case *ast.SelectorExpr:
+						if obsTxForbidden[fn.Sel.Name] {
+							bad = append(bad, fmt.Sprintf("%s: %s 안에서 %s", fset.Position(c.Pos()), where, fn.Sel.Name))
+						}
+						if m, ok := methods[fn.Sel.Name]; ok {
+							walk(m.Body, "ObsTx."+fn.Sel.Name)
+						}
+					case *ast.Ident:
+						if obsTxForbidden[fn.Name] {
+							bad = append(bad, fmt.Sprintf("%s: %s 안에서 %s", fset.Position(c.Pos()), where, fn.Name))
+						}
+						if d, ok := funcs[fn.Name]; ok {
+							walk(d.Body, fn.Name)
+						}
+					}
+					return true
+				})
+			}
+			walk(lit.Body, "관측 트랜잭션 클로저")
+			return true
+		})
+	}
+	return closures, bad
+}
+
+// 관측 트랜잭션(ObsTx)의 클로저와 거기서 닿는 ObsTx 메서드 · store 함수는 다른 트랜잭션을 열거나 LogEvent 를 부르지 않는다. 시험 아닌
+// 소스 전부에서 클로저를 찾고(수는 소스에서), 탐지가 살아 있는지 일부러 어긴 조각으로 먼저 잰다.
+func TestObsTxClosuresOpenNoOtherTransaction(t *testing.T) {
+	probe := token.NewFileSet()
+	pf, err := parser.ParseFile(probe, "probe.go", `package store
+func (s *Store) probe() { _ = s.ObsTx(nil, "d", "p", func(o *ObsTx) error { o.helper(); return nil }) }
+func (o *ObsTx) helper() { record(o) }
+func record(o *ObsTx) { o.s.LogEvent("x", "", "", nil) }`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, bad := obsTxClosureViolations(probe, map[string]*ast.File{"internal/store/probe.go": pf}); n != 1 || len(bad) != 1 {
+		t.Fatalf("탐지가 죽었다: 클로저 %d · 걸림 %v", n, bad)
+	}
+	fset, files := parseServerSource(t)
+	n, bad := obsTxClosureViolations(fset, files)
+	if n < 2 {
+		t.Fatalf("관측 트랜잭션 클로저를 %d 개만 찾았다(적재 · want - 2 이상)", n)
+	}
+	for _, b := range bad {
+		t.Error(b)
+	}
+}
+
+// credKeys 는 FK 가 쓸 수 있는 유일 색인 칸이다 - 이 칸을 바꾸는 갱신은 그 행을 FOR UPDATE 세기로 잡는다(아니면 FOR NO KEY UPDATE).
+var credKeys = map[string]*regexp.Regexp{
+	"project": regexp.MustCompile(`(?i)\bid\s*=`),
+	"account": regexp.MustCompile(`(?i)\b(id|login)\s*=`),
+	"machine": regexp.MustCompile(`(?i)\b(id|token_hash)\s*=`),
+}
+
+var (
+	credForUpdate = regexp.MustCompile(`(?is)\bFROM\s+(project|account|machine)\b[^;]*\bFOR\s+UPDATE\b`)
+	credDelete    = regexp.MustCompile(`(?i)\bDELETE\s+FROM\s+(project|account|machine)\b`)
+	credUpdate    = regexp.MustCompile(`(?is)\bUPDATE\s+(project|account|machine)\s+SET\b(.*)`)
+	credUpsert    = regexp.MustCompile(`(?is)\bINSERT\s+INTO\s+(project|account|machine)\b.*\bDO\s+UPDATE\s+SET\b(.*)`)
+	sqlWhere      = regexp.MustCompile(`(?i)\bWHERE\b`)
+)
+
+// credLockOf 는 문장 글 하나가 프로젝트 · 계정 · 기기 행을 FOR KEY SHARE 와 부딪히는 세기로 잡는 표다(없으면 빈 글): 명시적 FOR UPDATE,
+// 지우기, SET 절(WHERE 앞)이 키 칸을 바꾸는 갱신 · 덮어쓰기.
+func credLockOf(q string) string {
+	if m := credForUpdate.FindStringSubmatch(q); m != nil {
+		return strings.ToLower(m[1])
+	}
+	if m := credDelete.FindStringSubmatch(q); m != nil {
+		return strings.ToLower(m[1])
+	}
+	for _, re := range []*regexp.Regexp{credUpdate, credUpsert} {
+		if m := re.FindStringSubmatch(q); m != nil {
+			tb := strings.ToLower(m[1])
+			set := sqlWhere.Split(m[2], 2)[0]
+			if credKeys[tb].MatchString(set) {
+				return tb
+			}
+		}
+	}
+	return ""
+}
+
+// txHandleTypes 는 트랜잭션 핸들의 타입 이름이다 - 이것을 받는(받는 쪽 · 매개) store 함수만 트랜잭션 안의 일로 따라간다.
+var txHandleTypes = map[string]bool{"Tx": true, "txConn": true, "dbtx": true, "Reader": true}
+
+func takesTxHandle(fn *ast.FuncDecl) bool {
+	var fields []*ast.Field
+	if fn.Recv != nil {
+		fields = append(fields, fn.Recv.List...)
+	}
+	fields = append(fields, fn.Type.Params.List...)
+	for _, f := range fields {
+		t := f.Type
+		if st, ok := t.(*ast.StarExpr); ok {
+			t = st.X
+		}
+		if sel, ok := t.(*ast.SelectorExpr); ok {
+			t = sel.Sel
+		}
+		if id, ok := t.(*ast.Ident); ok && txHandleTypes[id.Name] {
+			return true
+		}
+	}
+	return false
+}
+
+// txOpeners 는 새 트랜잭션을 여는 이름이다 - 그 인자 클로저는 따로 센다(다른 트랜잭션).
+var txOpeners = map[string]bool{"Tx": true, "txRun": true, "ReadTx": true, "ObsTx": true, "runTx": true}
+
+// credRowLocks 는 files 의 업무 쓰기 트랜잭션(Tx · txRun 에 넘긴 클로저)마다, 그 몸과 거기서 이름으로 닿는 store 의 트랜잭션 핸들 함수
+// (다른 트랜잭션을 여는 호출의 인자는 빼고)가 프로젝트 · 계정 · 기기 행 가운데 어느 것을 FOR UPDATE 세기로 잡는지 모은다. 결과는 클로저 자리
+// → 표 → 그 잠금에 닿은 길이다.
+func credRowLocks(fset *token.FileSet, files map[string]*ast.File) map[string]map[string]string {
+	decls := map[string][]*ast.FuncDecl{}
+	for name, f := range files {
+		if !strings.HasPrefix(name, "internal/store/") || strings.Contains(strings.TrimPrefix(name, "internal/store/"), "/") {
+			continue
+		}
+		for _, d := range f.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil && takesTxHandle(fn) {
+				decls[fn.Name.Name] = append(decls[fn.Name.Name], fn)
+			}
+		}
+	}
+	out := map[string]map[string]string{}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || (sel.Sel.Name != "Tx" && sel.Sel.Name != "txRun") || len(call.Args) == 0 {
+				return true
+			}
+			lit, ok := call.Args[len(call.Args)-1].(*ast.FuncLit)
+			if !ok {
+				return true
+			}
+			tables := map[string]string{}
+			seen := map[*ast.FuncDecl]bool{}
+			var walk func(body ast.Node, via string)
+			walk = func(body ast.Node, via string) {
+				mark := func(tb string) {
+					if _, ok := tables[tb]; !ok && tb != "" {
+						tables[tb] = via
+					}
+				}
+				ast.Inspect(body, func(n ast.Node) bool {
+					switch x := n.(type) {
+					case *ast.BasicLit:
+						if x.Kind == token.STRING {
+							if v, err := strconv.Unquote(x.Value); err == nil {
+								mark(credLockOf(v))
+							}
+						}
+					case *ast.CallExpr:
+						var name string
+						switch fn := x.Fun.(type) {
+						case *ast.SelectorExpr:
+							name = fn.Sel.Name
+						case *ast.Ident:
+							name = fn.Name
+						}
+						if txOpeners[name] {
+							return false // 다른 트랜잭션이다
+						}
+						for _, a := range x.Args {
+							if id, ok := a.(*ast.Ident); ok {
+								switch {
+								case name == "lockCredRow" && id.Name == "credAccount":
+									mark("account")
+								case name == "lockCredRow" && id.Name == "credMachine":
+									mark("machine")
+								case name == "lockProjectRow" && id.Name == "projectRowRemove":
+									mark("project")
+								}
+							}
+						}
+						for _, d := range decls[name] {
+							if !seen[d] {
+								seen[d] = true
+								walk(d.Body, via+" → "+name)
+							}
+						}
+					}
+					return true
+				})
+			}
+			walk(lit.Body, "클로저")
+			if len(tables) > 0 {
+				out[fset.Position(lit.Pos()).String()] = tables
+			}
+			return true
+		})
+	}
+	return out
+}
+
+// 교착이 없는 근거(설계 「자격 잠금」)의 전제를 소스로 잰다: 업무 쓰기 트랜잭션은 프로젝트 · 계정 · 기기 행 가운데 **하나만** FOR UPDATE
+// 세기로 잡는다. 관측 트랜잭션은 그 셋을 이 순서로 FOR KEY SHARE 로 잡으므로, 업무 쓰기가 둘을 잡으면 고리가 설 수 있다. 업무 쓰기 클로저를
+// 소스에서 찾고(이름으로 닿는 함수까지), 탐지가 살아 있는지 일부러 어긴 조각으로 먼저 잰다.
+func TestBusinessWritesLockOneCredentialRow(t *testing.T) {
+	probe := token.NewFileSet()
+	pf, err := parser.ParseFile(probe, "probe.go", `package store
+func (s *Store) probe() error { return s.Tx(nil, func(t *Tx) error { _ = lockCredRow(t, credMachine, "m"); return both(t) }) }
+func both(t *Tx) error { _, err := t.tx.ExecContext(t.ctx, "UPDATE account SET login = ? WHERE id = ?", "l", "a"); return err }`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := credRowLocks(probe, map[string]*ast.File{"internal/store/probe.go": pf}); len(got) != 1 {
+		t.Fatalf("탐지가 죽었다: %v", got)
+	} else {
+		for _, tb := range got {
+			if tb["account"] == "" || tb["machine"] == "" {
+				t.Fatalf("탐지가 죽었다: %v", got)
+			}
+		}
+	}
+	fset, files := parseServerSource(t)
+	got := credRowLocks(fset, files)
+	kinds := map[string]bool{}
+	for at, tb := range got {
+		for k := range tb {
+			kinds[k] = true
+		}
+		if len(tb) > 1 {
+			t.Errorf("%s: 업무 쓰기가 자격 · 프로젝트 행 %v 를 FOR UPDATE 세기로 함께 잡는다 - 관측 트랜잭션과 고리가 설 수 있다", at, tb)
+		}
+	}
+	for at, tb := range got {
+		t.Logf("%s: %v", at, tb)
+	}
+	if len(got) < 5 || len(kinds) != 3 {
+		t.Fatalf("그 행을 잡는 업무 쓰기를 %d 곳(표 %v)만 찾았다 - 토큰 교체 · 철회 · 계정 끄기/켜기 · 복구 · 지우기, 세 표 모두여야 한다", len(got), kinds)
 	}
 }

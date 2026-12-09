@@ -46,8 +46,9 @@ type ObsTrace struct {
 	Result    string        // accepted · stale · unchanged
 	SendDelay time.Duration // 기기가 보고한 송신 전 대기(age_ms)
 	// AgeAtLoad 는 잠금을 받아 적재를 시작한 서버 시각 − 서버 기준 채집 시각(받은 시각 − age_ms)이다. 송신 전 대기 · 본문 읽기 · 잠금
-	// 대기가 모두 든다. 적재를 시작하지 않았으면 0.
+	// 대기가 모두 든다. Loaded 가 그 값을 잰 적이 있는가다 - 나이 0 은 정상 표본이라 「적재를 시작하지 않았다」를 값으로 가르지 않는다.
 	AgeAtLoad   time.Duration
+	Loaded      bool
 	Dropped     map[string]int
 	WantUnknown bool
 }
@@ -76,7 +77,7 @@ func (s *Service) PutObservation(ctx context.Context, req model.ObservationPut, 
 	var loaded store.ObsLoaded
 	err = s.st.ObsTx(ctx, p.MachineID, chk.Project, func(o *store.ObsTx) error {
 		at := s.now() // 잠금을 받은 뒤의 지금이다
-		tr.AgeAtLoad = at.Sub(observed)
+		tr.AgeAtLoad, tr.Loaded = at.Sub(observed), true
 		var err error
 		loaded, err = o.Load(p, in, func() time.Time { return at })
 		return err

@@ -627,7 +627,7 @@ func (m *migrateSession) advisoryHeld(ctx context.Context, keys ...int64) (int, 
 	for i, k := range keys {
 		args[i] = k
 	}
-	in := strings.TrimSuffix(strings.Repeat("?, ", len(keys)), ", ")
+	in := qmarks(len(keys))
 	var n int
 	err := m.QueryRowContext(ctx, `SELECT count(DISTINCT (classid, objid)) FROM pg_catalog.pg_locks
 		WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted AND objsubid = 1 AND mode = 'ExclusiveLock'
@@ -1122,7 +1122,7 @@ type txKind int
 const (
 	// txWrite 는 업무 쓰기(Tx) · 이벤트 추가 · 증분 적용이다. 전역 잠금 하나에서 한 줄로 선다.
 	txWrite txKind = iota
-	// txObs 는 관측 적재(ObsTx)다. (기기, 저장소) 잠금만 잡는다 - 전역 잠금과 서로 안 막는다.
+	// txObs 는 관측 적재(ObsTx)다. 스키마 키(공유) → (기기, 저장소) 잠금을 잡는다 - 전역 잠금은 안 잡아 업무 쓰기와 서로 안 막는다.
 	txObs
 	// txRead 는 여러 질의 읽기(ReadTx)다. 잠그지 않고 한 스냅숏을 본다.
 	txRead
@@ -1132,7 +1132,7 @@ const (
 type txSpec struct {
 	kind         txKind
 	device, repo string // txObs 의 잠금 좌표
-	// on 은 트랜잭션을 열 이전 실행기 세션이다(증분 적용). nil 이면 풀에서 연다. 증분은 실행기가 쥔 두 세션 잠금과 같은
+	// on 은 트랜잭션을 열 이전 실행기 세션이다(증분 적용). nil 이면 풀에서 연다. 증분은 실행기가 쥔 세 세션 잠금과 같은
 	// 연결에서 돌아야 전역 잠금을 다시 잡다가 스스로 막히지 않는다(migrateSession 의 ★).
 	on *migrateSession
 }
@@ -1181,7 +1181,9 @@ type lockStep struct {
 	args []any
 }
 
-// lockStmts 는 트랜잭션이 첫 문장들로 잡는 잠금이다. 적힌 순서대로 잡는다 - 그 순서가 교착을 막는 약속이다. 비면 따로 잡지 않는다.
+// lockStmts 는 트랜잭션이 첫 문장들로 잡는 잠금이다. 적힌 순서대로 잡는다. 비면 따로 잡지 않는다. 관측 트랜잭션이 스키마 키를 관측 키보다
+// 먼저 잡으므로, 실행기 뒤에 서서 스키마 키를 기다리는 관측 적재는 관측 키를 쥐지 않는다(같은 좌표의 다른 관측 적재를 그 대기에 묶지
+// 않는다) - 이 순서가 하는 일은 그 정도다. 교착이 없는 근거는 순서 하나가 아니라 아래 ★ 의 잠금 집합과 설계 「자격 잠금」이다.
 // 트랜잭션 잠금(xact)이라 커밋 · 롤백 · 연결 끊김 어느 쪽으로 끝나도 풀린다.
 //
 // ★ 관측 트랜잭션은 스키마 키(공유) → (기기, 저장소) 키 순이다. 실행기는 자기 키 → 스키마 키(배타) → 전역 키 순이고(openMigrateSession),

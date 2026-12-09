@@ -126,13 +126,15 @@ type ObsDelta struct {
 	Del int64 `json:"del"`
 }
 
-// ObsTree 는 커밋 하나의 나무 축이다: 최상위 항목(받은 순서, 200 개에서 잘림 표지)과 서버가 준 범위 경로마다 있는가. present 에 없는
-// 경로는 「미확인」이고 false 와 다르다.
+// ObsTree 는 커밋 하나의 나무 축이다: 최상위 항목(받은 순서, 200 개에서 잘림 표지)과 서버가 준 범위 경로마다 있는가. 세 상태를 가른다:
+//   - top 은 필수다 - 누락 · null 은 400(「모름」을 빈 나무로 읽지 않는다), 빈 배열은 「최상위가 비었다」.
+//   - present 의 값은 명시적 true · false 만 - null 값은 400(Go 의 bool 로 풀면 null 이 조용히 false 가 된다). present 에 없는 경로는
+//     「미확인」이고 false 와 다르다(present 칸을 빼면 모든 경로가 미확인이다).
 type ObsTree struct {
-	Commit       string          `json:"commit"`
-	Top          []string        `json:"top"`
-	TopTruncated bool            `json:"top_truncated"`
-	Present      map[string]bool `json:"present"`
+	Commit       string           `json:"commit"`
+	Top          Field[[]string]  `json:"top"`
+	TopTruncated bool             `json:"top_truncated"`
+	Present      map[string]*bool `json:"present"`
 }
 
 // ObsAnswersPut 은 서버가 앞서 발급한 물음(want)의 답이다.

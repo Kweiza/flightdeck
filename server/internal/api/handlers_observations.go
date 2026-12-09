@@ -16,6 +16,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
+	"github.com/kweiza/flightdeck/internal/nulesc"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -150,9 +151,9 @@ func (s *server) handlePutObservation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	req, ok := s.readObservation(w, r, rc)
-	if !ok {
-		s.met.obsPut(obsRefused)
+	req, refused := s.readObservation(w, r, rc)
+	if refused != 0 {
+		s.met.obsPut(obsResultOf(refused))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.obs.loadBudget)
@@ -226,47 +227,59 @@ func (s *server) obsRefuse(w http.ResponseWriter, r *http.Request, rc *http.Resp
 	s.writeError(w, r, c.Classified)
 }
 
-// readObservation 은 본문을 기한 · 상한 안에서 읽고 엄격히 푼다. 실패하면 응답까지 내고 거짓이다. 순서가 약속이다:
+// readObservation 은 본문을 기한 · 상한 안에서 읽고 엄격히 푼다. 실패하면 응답까지 내고 그 상태 숫자를 낸다(성공은 0 - 계측 라벨은
+// obsResultOf 가 상태로 고른다: 기한을 못 건 연결은 서버 쪽 실패다). 순서가 약속이다:
 //
 //  1. 길이 머리가 상한을 넘으면 한 바이트도 안 읽고 413.
 //  2. 읽기 기한을 못 걸면(그 연결이 기한을 모른다) 본문 전에 거절 - 멈춘 송신이 자리를 영영 쥔다.
 //  3. 읽기. 끝까지(EOF) 읽은 성공에서만 기한을 푼다(남겨 두면 적재 중 연결의 배경 읽기가 기한에 걸려 요청 문맥을 끊는다). 넘침(413) ·
 //     기한(408) · 읽기 오류는 endUnread 로 연결을 닫는다.
-func (s *server) readObservation(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) (model.ObservationPut, bool) {
+func (s *server) readObservation(w http.ResponseWriter, r *http.Request, rc *http.ResponseController) (model.ObservationPut, int) {
 	var req model.ObservationPut
 	tooBig := obsReply{Classified: Classified{Status: http.StatusRequestEntityTooLarge, Code: "body_too_large",
 		Message: "관측 본문이 상한(8 MiB)을 넘었다", Guidance: "경로 축을 잘라 truncated 를 달고 보낸다."}}
 	if r.ContentLength > model.ObsBodyMax {
 		s.obsRefuse(w, r, rc, tooBig, false)
-		return req, false
+		return req, tooBig.Status
 	}
 	if err := rc.SetReadDeadline(time.Now().Add(s.obs.readBudget)); err != nil {
-		s.obsRefuse(w, r, rc, obsReply{Classified: ClassifyError(fmt.Errorf("관측 본문 읽기 기한을 못 걸었다: %w", err))}, false)
+		c := ClassifyError(fmt.Errorf("관측 본문 읽기 기한을 못 걸었다: %w", err))
+		s.obsRefuse(w, r, rc, obsReply{Classified: c}, false)
 		s.logInternal(r, "관측 본문 읽기 기한을 못 걸었다", err)
-		return req, false
+		return req, c.Status
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, model.ObsBodyMax))
 	var over *http.MaxBytesError
+	var c obsReply
 	switch {
 	case errors.As(err, &over):
-		s.obsRefuse(w, r, rc, tooBig, false)
-		return req, false
+		c = tooBig
 	case errors.Is(err, os.ErrDeadlineExceeded):
-		s.obsRefuse(w, r, rc, obsReply{Classified: Classified{Status: http.StatusRequestTimeout, Code: "body_timeout",
-			Message: "관측 본문을 기한 안에 다 받지 못했다"}}, false)
-		return req, false
+		c = obsReply{Classified: Classified{Status: http.StatusRequestTimeout, Code: "body_timeout", Message: "관측 본문을 기한 안에 다 받지 못했다"}}
 	case err != nil:
-		s.obsRefuse(w, r, rc, obsReply{Classified: badRequest("body_read", "관측 본문을 끝까지 읽지 못했다", "다음 계기에 새로 채집해 보낸다.")}, false)
-		return req, false
+		c = obsReply{Classified: badRequest("body_read", "관측 본문을 끝까지 읽지 못했다", "다음 계기에 새로 채집해 보낸다.")}
+	}
+	if err != nil {
+		s.obsRefuse(w, r, rc, c, false)
+		return req, c.Status
 	}
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		s.log.WarnContext(r.Context(), "관측 본문 읽기 기한을 풀지 못했다", "error", err.Error())
 	}
 	if c, ok := DecodeObservation(body, &req); !ok {
 		s.obsRefuse(w, r, rc, obsReply{Classified: c}, true)
-		return req, false
+		return req, c.Status
 	}
-	return req, s.checkInput(w, r, body, &req)
+	// 입력 글 규칙(nulesc - 다른 쓰기의 checkInput 과 같은 함수)도 거절을 관측의 응답 길(쓰기 기한)로 낸다.
+	if err := nulesc.Input(body, &req); err != nil {
+		c := ClassifyError(err)
+		if c.Internal {
+			s.logInternal(r, "관측 본문 입력 검사 실패", err)
+		}
+		s.obsRefuse(w, r, rc, obsReply{Classified: c}, true)
+		return req, c.Status
+	}
+	return req, 0
 }
 
 // DecodeObservation 은 관측 본문을 엄격히 푼다. 순수 함수다: JSON 객체 하나(첫 글자가 `{`), 모든 배열 · 객체의 원소 수가 상한 안
@@ -409,6 +422,18 @@ const (
 
 var obsResults = []string{obsAccepted, obsStale, obsUnchanged, obsRefused, obsForbidden, obsRateLimited, obsBusy, obsFailed}
 
+// obsResultOf 는 거절 응답의 상태 숫자를 결과 라벨로 옮긴다 - 본문 읽기(readObservation)와 서비스(obsTrace)가 같은 규칙을 쓴다. 한도 ·
+// 자리(429)는 처리기가 따로 이름 붙인다.
+func obsResultOf(status int) string {
+	switch {
+	case status == http.StatusForbidden:
+		return obsForbidden
+	case status >= 500:
+		return obsFailed
+	}
+	return obsRefused
+}
+
 // ObsMetrics 는 관측 표면의 계측이다. 두 나이를 이름으로 가른다: SendDelay 는 기기가 보고한 송신 전 대기(age_ms), AgeAtLoad 는 서버가 적재를
 // 시작할 때의 관측 나이(송신 전 대기 + 본문 읽기 + 잠금 대기)다.
 type ObsMetrics struct {
@@ -432,12 +457,7 @@ func (m *metrics) obsPut(result string) {
 func (m *metrics) obsTrace(tr service.ObsTrace, err error, budgetOut bool) {
 	result := tr.Result
 	if err != nil {
-		result = obsRefused
-		if c := ClassifyObsError(err, budgetOut); c.Status == http.StatusForbidden {
-			result = obsForbidden
-		} else if c.Status >= 500 {
-			result = obsFailed
-		}
+		result = obsResultOf(ClassifyObsError(err, budgetOut).Status)
 	}
 	m.obsPut(result)
 	m.mu.Lock()
@@ -445,7 +465,7 @@ func (m *metrics) obsTrace(tr service.ObsTrace, err error, budgetOut bool) {
 	if err == nil {
 		m.snap.Obs.SendDelay.Observe(tr.SendDelay.Seconds())
 	}
-	if tr.AgeAtLoad > 0 {
+	if tr.Loaded {
 		m.snap.Obs.AgeAtLoad.Observe(tr.AgeAtLoad.Seconds())
 	}
 	if tr.WantUnknown {

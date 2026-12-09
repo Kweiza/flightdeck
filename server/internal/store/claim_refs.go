@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"strings"
 
 	"github.com/kweiza/flightdeck/internal/model"
 )
@@ -37,7 +36,7 @@ func (s *Store) LiveClaimRefs(ctx context.Context, sessionIDs []string) (map[str
 		}
 		q := `SELECT c.session_id, i.project, i.id, i.parent_project, i.parent_id
 			FROM claim c JOIN item i ON i.project = c.project AND i.id = c.item_id
-			WHERE c.released_at IS NULL AND c.session_id IN (` + strings.TrimSuffix(strings.Repeat("?, ", len(batch)), ", ") + `)
+			WHERE c.released_at IS NULL AND c.session_id IN (` + qmarks(len(batch)) + `)
 			ORDER BY c.session_id, i.project, i.id`
 		if err := eachRow(ctx, s.db, q, args, "선점 좌표", func(r *rowSet) error {
 			var sid, project, id string

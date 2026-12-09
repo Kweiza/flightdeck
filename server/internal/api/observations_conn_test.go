@@ -145,6 +145,10 @@ func TestObservationDeadlines(t *testing.T) {
 	if tap.Code != http.StatusInternalServerError || cr.n.Load() != 0 || e.obsState() != before {
 		t.Fatalf("기한 없는 연결 %d · 읽음 %d · %s → %s", tap.Code, cr.n.Load(), before, e.obsState())
 	}
+	// 기한을 못 건 연결은 서버 쪽 실패(failed)다 - 요청의 잘못(refused)으로 세지 않는다.
+	if put := e.srv.met.snapshot(0, 0).Obs.Put; put[obsFailed] != 1 || put[obsRefused] != 0 {
+		t.Errorf("기한 없는 연결의 계측 %v", put)
+	}
 
 	for _, c := range []struct {
 		name   string
@@ -350,5 +354,15 @@ func TestObservationScanStopsAtTheCap(t *testing.T) {
 	}
 	if _, _, ok := ScanObservation([]byte(strings.Repeat(`{"a":`, 20) + "1" + strings.Repeat("}", 20))); ok {
 		t.Fatal("깊이 상한을 넘었는데 지났다")
+	}
+}
+
+// 적재 시점 나이가 정확히 0 인 표본도 센다(값 0 을 「적재 안 함」으로 읽지 않는다). 적재 전 거절은 안 센다.
+func TestObsAgeAtLoadCountsAZeroSample(t *testing.T) {
+	m := newMetrics()
+	m.obsTrace(service.ObsTrace{Result: obsAccepted, Loaded: true}, nil, false)
+	m.obsTrace(service.ObsTrace{}, &service.ObsForbiddenError{}, false)
+	if got := m.snapshot(0, 0).Obs.AgeAtLoad; got.Count != 1 || got.Buckets[0] != 1 {
+		t.Fatalf("나이 0 표본 %+v", got)
 	}
 }

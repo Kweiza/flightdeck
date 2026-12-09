@@ -9,6 +9,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/model"
 )
 
 // 기기 관측 저장 계층(증분 033 · observation.go)의 시험. 적재는 ObsTx 안 Load 하나, 읽기는 ObservationsOf 하나다.
@@ -62,8 +65,12 @@ func obsIn(seq int64, sha string, wts ...judge.ObsWorktree) Observation {
 }
 
 func obsLoad(s *Store, p auth.Principal, in Observation, at time.Time) (ObsLoaded, error) {
+	return obsLoadIn(s, p, "p", in, at)
+}
+
+func obsLoadIn(s *Store, p auth.Principal, project string, in Observation, at time.Time) (ObsLoaded, error) {
 	var out ObsLoaded
-	err := s.ObsTx(context.Background(), p.MachineID, "p", func(o *ObsTx) error {
+	err := s.ObsTx(context.Background(), p.MachineID, project, func(o *ObsTx) error {
 		var err error
 		out, err = o.Load(p, in, At(at))
 		return err
@@ -138,6 +145,19 @@ func TestObsFirstLoadWithWorktreesOnEmptyLedger(t *testing.T) {
 	counts, err := s.ProjectRefCounts(context.Background(), "p")
 	if err != nil || counts["observation_repo"] != 1 || counts["observation_worktree"] != 2 {
 		t.Fatalf("셈 %v %v", counts, err)
+	}
+	// 전 프로젝트 셈(목록)은 관측 행만 세고 자식 표는 열쇠째 없다.
+	all, err := s.ProjectRefCountsAll(context.Background())
+	if err != nil || all["p"]["observation_repo"] != 1 {
+		t.Fatalf("전 프로젝트 셈 %v %v", all["p"], err)
+	}
+	for _, tbl := range []string{"observation_worktree", "observation_want", "observation_answer"} {
+		if _, ok := all["p"][tbl]; ok {
+			t.Fatalf("전 프로젝트 셈이 %s 를 셌다", tbl)
+		}
+		if _, ok := RefCountsOf(all, "p")[tbl]; ok {
+			t.Fatalf("목록 셈에 %s 열쇠가 있다(0 과 안 셈을 섞는다)", tbl)
+		}
 	}
 	if _, err := s.RemoveProject(context.Background(), "p", Actor{}, At(obsT0)); err != nil {
 		t.Fatalf("지우기: %v", err)
@@ -264,6 +284,8 @@ func TestObsLateWriteOfAnOldTokenIsRefused(t *testing.T) {
 	s, pa, _ := obsLedger(t)
 	mustObsLoad(t, s, pa, obsIn(90, "", wt("/w/a"), wt("/w/b")))
 	issueWant(t, s, "m-a", ancestry(1), obsT0.Add(time.Minute))
+	pgExec(t, s, `INSERT INTO observation_answer(machine_id, project, kind, a, b, result, cred, at) VALUES ('m-a', 'p', ?, ?, ?, 'ancestor', ?, ?)`,
+		ancestry(1).Kind, ancestry(1).A, ancestry(1).B, pa.DeviceToken, fmtTime(obsT0))
 	pa2 := rotateToken(t, s, "m-a")
 
 	if _, err := obsLoad(s, pa, obsIn(91, "", wt("/w/late")), obsT0); !errors.Is(err, auth.ErrActorGone) {
@@ -281,7 +303,7 @@ func TestObsLateWriteOfAnOldTokenIsRefused(t *testing.T) {
 		t.Fatalf("새 세대 %+v", out)
 	}
 	if got := obsRows(t, s); !slices.Equal(got, []int64{1, 1, 0, 0}) {
-		t.Fatalf("갈아 끼운 뒤 행 %v(옛 워크트리 · 물음이 남았다)", got)
+		t.Fatalf("갈아 끼운 뒤 행 %v(옛 워크트리 · 물음 · 답이 남았다)", got)
 	}
 	if v := obsView(t, s); len(v.Repos) != 1 || len(v.Worktrees) != 1 {
 		t.Fatalf("지금 자격의 행 %+v", v)
@@ -458,36 +480,260 @@ func TestMigrate033WithData(t *testing.T) {
 	}
 }
 
-// 관측을 읽는 질의는 모두 자격 세대 대조(obsLiveJoin)를 지난다 - ObsTx 밖 함수의 관측 표 FROM 마다 그 조인이 붙는다. 수는 소스에서 센다.
+// plantObsMarkers 는 기기 machine · 프로젝트 project 의 관측 표 넷과 change_set 에 서로 다른 표식 행을 하나씩 바로 심는다(복원 · 되감기
+// 시험의 재료 - 서버 길을 안 지나 옛 판 · 덤프 경계를 그대로 잰다).
+func plantObsMarkers(t *testing.T, s *Store, machine, project string) {
+	t.Helper()
+	sha := strings.Repeat("e", 64)
+	pgExec(t, s, `INSERT INTO observation_repo(machine_id, project, cred, seq, body_sha, received_at, observed_at, age_ms, device_at,
+			trigger, fingerprint, default_name, default_local_sha)
+		VALUES (?, ?, 'mark-cred', 7, ?, 'r-mark', 'o-mark', 9, 'd-mark', 'agent:mark', '["mark"]', 'mark-main', ?)`,
+		machine, project, sha, hex40(77))
+	pgExec(t, s, `INSERT INTO observation_worktree(machine_id, project, path_sha, path, is_main, detached, locked, prunable, errors,
+			content_sha, since)
+		VALUES (?, ?, ?, '/mark/wt', true, false, true, false, '{"mark":1}', ?, 'since-mark')`,
+		machine, project, judge.ObsPathSHA("/mark/wt"), strings.Repeat("c", 64))
+	pgExec(t, s, `INSERT INTO observation_want(machine_id, project, kind, a, b, cred, issued_at, expires_at)
+		VALUES (?, ?, 'ancestry', ?, ?, 'mark-cred', 'i-mark', 'e-mark')`, machine, project, hex40(78), hex40(79))
+	pgExec(t, s, `INSERT INTO observation_answer(machine_id, project, kind, a, b, result, cred, at)
+		VALUES (?, ?, 'ancestry', ?, ?, 'not-ancestor', 'mark-cred', 'a-mark')`, machine, project, hex40(78), hex40(79))
+	pgExec(t, s, `INSERT INTO change_set(project, base_sha, head_sha, paths, computed_at) VALUES (?, ?, ?, '["mark"]', 'c-mark')`,
+		project, hex40(80), hex40(81))
+}
+
+// obsMarkers 는 관측 표 넷과 change_set 의 모든 행을 칸 그대로 적은 글이다(표마다 정렬).
+func obsMarkers(t *testing.T, s *Store) []string {
+	t.Helper()
+	var out []string
+	for _, tb := range []string{"observation_repo", "observation_worktree", "observation_want", "observation_answer", "change_set"} {
+		out = append(out, tb+": "+strings.Join(scanStrings(t, s, `SELECT x::text FROM `+tb+` x ORDER BY x::text`), " | "))
+	}
+	return out
+}
+
+// 여러 판을 한 트랜잭션에 내리다 아래 단에서 서면(판 32 → 31 은 첨부가 있으면 거절) 위 단(33 → 32)이 먼저 비운 관측 표 넷도 되감긴다 -
+// 표식 행이 칸 그대로 남고 판도 33 이다. change_set 은 어느 단도 건드리지 않는다.
+func TestMigrate033FailedMultiStepDowngradeRestores(t *testing.T) {
+	path, s := ledgerAtVersion(t, 33)
+	addProjectRow(t, s, "p")
+	addAccount(t, s, "a", auth.RoleMember)
+	addDevice(t, s, "m-a", "a", true)
+	plantObsMarkers(t, s, "m-a", "p")
+	pgExec(t, s, `INSERT INTO attachment(sha256, uploaded_by, size, mime, created_at) VALUES (?, 'a', 1, 'text/plain', 't')`,
+		strings.Repeat("f", 64))
+	before := obsMarkers(t, s)
+	for _, b := range before {
+		if strings.HasSuffix(b, ": ") {
+			t.Fatalf("전제: 빈 표 %s", b)
+		}
+	}
+	if err := MigrateTo(context.Background(), path, 31, quietLog()); err == nil {
+		t.Fatal("첨부가 있는데 32 → 31 이 섰다")
+	}
+	if v := pgVersion(t, s); v != 33 {
+		t.Fatalf("실패한 내림 뒤 판 %d", v)
+	}
+	if got := obsMarkers(t, s); !slices.Equal(got, before) {
+		t.Fatalf("실패한 내림이 관측 표를 비운 채 남겼다\n%v\n기대 %v", got, before)
+	}
+}
+
+// 관측을 읽는 질의는 모두 자격 세대 대조(obsLiveJoin)를 지난다 - store 패키지의 시험 아닌 소스 **전부**에서, ObsTx 메서드 밖의 문장 글이
+// 관측 표를 FROM · JOIN 으로 읽으면 그 글이 든 이어 붙이기에 obsLiveJoin 이 있어야 한다. ObsTx 의 메서드는 자기 좌표의 적재 재료를 읽는다
+// (자격은 주체 재기로 잰다). 수는 소스에서 센다.
 func TestObservationReadsAllPassTheLiveJoin(t *testing.T) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "observation.go", nil, 0)
+	reads, bad := obsReadsWithoutLiveJoin(t, token.NewFileSet(), nil)
+	if reads < 6 {
+		t.Fatalf("관측 표를 읽는 문장을 %d 개만 찾았다 - 탐지가 죽었다", reads)
+	}
+	for _, b := range bad {
+		t.Error(b)
+	}
+	// 탐지가 살아 있는지: 조인 없는 읽기 하나를 일부러 둔 조각.
+	probe, err := parser.ParseFile(token.NewFileSet(), "probe.go", `package store
+func leak() string { return "SELECT 1 FROM x JOIN observation_answer y ON true" }
+func ok() string { return "SELECT 1 FROM observation_repo r" + obsLiveJoin }`, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var reads, joined int
-	for _, d := range f.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil {
-			continue // ObsTx 의 메서드는 자기 좌표의 적재 재료를 읽는다(자격은 Load 가 주체 재기로 잰다)
+	if n, bad := obsReadsWithoutLiveJoin(t, token.NewFileSet(), probe); n != 2 || len(bad) != 1 {
+		t.Fatalf("탐지가 죽었다: 읽기 %d · 걸림 %v", n, bad)
+	}
+}
+
+// obsReadsWithoutLiveJoin 은 관측 표를 FROM · JOIN 으로 읽는 문장 글의 수와, 그 가운데 obsLiveJoin 을 잇지 않은 자리를 낸다. only 가
+// 있으면 그 파일 하나만, 없으면 이 패키지의 시험 아닌 .go 전부를 잰다.
+func obsReadsWithoutLiveJoin(t *testing.T, fset *token.FileSet, only *ast.File) (int, []string) {
+	t.Helper()
+	files := []*ast.File{only}
+	if only == nil {
+		names, err := filepath.Glob("*.go")
+		if err != nil {
+			t.Fatal(err)
 		}
-		ast.Inspect(fn, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.BasicLit:
-				if x.Kind == token.STRING {
-					if v, err := strconv.Unquote(x.Value); err == nil && strings.Contains(v, "FROM observation_") {
-						reads++
+		files = nil
+		for _, n := range names {
+			if strings.HasSuffix(n, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, n, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, f)
+		}
+	}
+	readRE := regexp.MustCompile(`(?i)\b(FROM|JOIN)\s+observation_`)
+	var reads int
+	var bad []string
+	for _, f := range files {
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			if fn.Recv != nil {
+				if st, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
+					if id, ok := st.X.(*ast.Ident); ok && id.Name == "ObsTx" {
+						continue
 					}
 				}
-			case *ast.BinaryExpr:
-				if id, ok := x.Y.(*ast.Ident); ok && id.Name == "obsLiveJoin" {
-					joined++
-				}
 			}
-			return true
-		})
+			// 이어 붙이기 덩이마다(바깥 + 식) 잎을 모은다. 덩이 밖 글 하나도 덩이 하나다.
+			var visit func(n ast.Node) bool
+			visit = func(n ast.Node) bool {
+				var leaves []ast.Expr
+				var flat func(e ast.Expr)
+				flat = func(e ast.Expr) {
+					if b, ok := e.(*ast.BinaryExpr); ok && b.Op == token.ADD {
+						flat(b.X)
+						flat(b.Y)
+						return
+					}
+					if p, ok := e.(*ast.ParenExpr); ok {
+						flat(p.X)
+						return
+					}
+					leaves = append(leaves, e)
+				}
+				switch x := n.(type) {
+				case *ast.BinaryExpr:
+					if x.Op != token.ADD {
+						return true
+					}
+					flat(x)
+				case *ast.BasicLit:
+					leaves = []ast.Expr{x}
+				default:
+					return true
+				}
+				joined, hit := false, token.NoPos
+				for _, l := range leaves {
+					if id, ok := l.(*ast.Ident); ok && id.Name == "obsLiveJoin" {
+						joined = true
+					}
+					if lit, ok := l.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if v, err := strconv.Unquote(lit.Value); err == nil && readRE.MatchString(v) {
+							reads += len(readRE.FindAllString(v, -1))
+							hit = lit.Pos()
+						}
+					}
+				}
+				if hit != token.NoPos && !joined {
+					bad = append(bad, fmt.Sprintf("%s %s: 관측 표를 읽는 글에 obsLiveJoin 이 없다", fset.Position(hit), fn.Name.Name))
+				}
+				// 잎 안쪽(호출 인자 등)은 따로 본다 - 덩이째 다시 세지 않게 잎의 자식만 내려간다.
+				for _, l := range leaves {
+					if _, ok := l.(*ast.BasicLit); ok {
+						continue
+					}
+					if _, ok := l.(*ast.Ident); ok {
+						continue
+					}
+					ast.Inspect(l, visit)
+				}
+				return false
+			}
+			ast.Inspect(fn.Body, visit)
+		}
 	}
-	if reads == 0 || reads != joined {
-		t.Fatalf("관측 읽기 %d 개 가운데 자격 조인을 지난 것 %d 개", reads, joined)
+	return reads, bad
+}
+
+// 받은 시각이 영값인 적재는 머리에서 거절한다(쓰기 0) - 0001 년에 받은 관측으로 적지 않는다.
+func TestObsLoadRefusesAZeroReceivedAt(t *testing.T) {
+	s, pa, _ := obsLedger(t)
+	in := obsIn(1, "", wt("/w/a"))
+	in.ReceivedAt = time.Time{}
+	if _, err := obsLoad(s, pa, in, obsT0); !errors.Is(err, ErrObsNoReceivedAt) {
+		t.Fatalf("받은 시각 없는 적재: %v", err)
+	}
+	if got := obsRows(t, s); !slices.Equal(got, []int64{0, 0, 0, 0}) {
+		t.Fatalf("행 %v", got)
+	}
+}
+
+// 프로젝트가 둘이면 서로의 행을 안 본다: 읽기 · 번호 판정 · 워크트리 계획 · 유효 물음 · 새 세대 지우기가 모두 이 프로젝트 것만이다.
+func TestObsProjectsStayApart(t *testing.T) {
+	s, pa, _ := obsLedger(t)
+	addProjectRow(t, s, "q")
+	load := func(p auth.Principal, project string, in Observation) ObsLoaded {
+		t.Helper()
+		out, err := obsLoadIn(s, p, project, in, obsT0)
+		if err != nil {
+			t.Fatalf("%s 적재: %v", project, err)
+		}
+		return out
+	}
+	load(pa, "q", obsIn(50, "", wt("/w/q1"), wt("/w/q2")))
+	kq := ancestry(7)
+	pgExec(t, s, `INSERT INTO observation_want(machine_id, project, kind, a, b, cred, issued_at, expires_at) VALUES ('m-a', 'q', ?, ?, ?, ?, ?, ?)`,
+		kq.Kind, kq.A, kq.B, pa.DeviceToken, fmtTime(obsT0), fmtTime(obsT0.Add(time.Minute)))
+	pgExec(t, s, `INSERT INTO observation_answer(machine_id, project, kind, a, b, result, cred, at) VALUES ('m-a', 'q', ?, ?, ?, 'ancestor', ?, ?)`,
+		kq.Kind, kq.A, kq.B, pa.DeviceToken, fmtTime(obsT0))
+	qRows := func() string {
+		return strings.Join(scanStrings(t, s, `SELECT (SELECT count(*) FROM observation_repo WHERE project = 'q') || '/' ||
+			COALESCE((SELECT string_agg(path || ':' || xmin::text, ',' ORDER BY path) FROM observation_worktree WHERE project = 'q'), '-') || '/' ||
+			(SELECT count(*) FROM observation_want WHERE project = 'q') || '/' || (SELECT count(*) FROM observation_answer WHERE project = 'q') || '/' ||
+			COALESCE((SELECT seq FROM observation_repo WHERE project = 'q')::text, '-')`), "")
+	}
+	before := qRows()
+
+	if out := load(pa, "p", obsIn(1, "", wt("/w/p"))); out.Verdict != (judge.ObsSeqVerdict{Kind: judge.SeqApply, NewGen: true}) || out.Inserted != 1 {
+		t.Fatalf("p 첫 관측(q 의 번호 50 을 안 본다) %+v", out)
+	}
+	in := obsIn(2, "", wt("/w/p2"))
+	in.Answers = []judge.ObsAnswer{answer(kq, "ancestor")}
+	out := load(pa, "p", in)
+	if out.Inserted != 1 || out.Deleted != 1 || out.Kept != 0 || out.Answers != 0 || out.Dropped[judge.ObsDropNotIssued] != 1 {
+		t.Fatalf("p 둘째 관측(q 의 워크트리 · 물음을 안 본다) %+v", out)
+	}
+	if v := obsView(t, s); len(v.Repos) != 1 || len(v.Worktrees) != 1 || v.Worktrees[0].Path != "/w/p2" || len(v.Answers) != 0 {
+		t.Fatalf("p 읽기에 q 가 섞였다 %+v", v)
+	}
+	pa2 := rotateToken(t, s, "m-a")
+	if out := load(pa2, "p", obsIn(1, "", wt("/w/p"))); !out.Verdict.NewGen {
+		t.Fatalf("p 새 세대 %+v", out)
+	}
+	if got := qRows(); got != before {
+		t.Fatalf("p 의 적재 · 새 세대 갈아 끼우기가 q 의 행을 바꿨다 %s → %s", before, got)
+	}
+}
+
+// 같은 세대 안 같은 물음에 다시 답하면 새 답으로 덮는다(처음 답에 묶이지 않는다).
+func TestObsSameGenerationReanswerOverwrites(t *testing.T) {
+	s, pa, _ := obsLedger(t)
+	mustObsLoad(t, s, pa, obsIn(1, ""))
+	k := ancestry(1)
+	issueWant(t, s, "m-a", k, obsT0.Add(time.Minute))
+	for i, r := range []string{model.ObsAncestor, model.ObsNotAncestor} {
+		in := obsIn(int64(2+i), "")
+		in.Answers = []judge.ObsAnswer{answer(k, r)}
+		if out := mustObsLoad(t, s, pa, in); out.Answers != 1 {
+			t.Fatalf("%s 답 %+v", r, out)
+		}
+		if got := scanStrings(t, s, `SELECT result FROM observation_answer`); !slices.Equal(got, []string{r}) {
+			t.Fatalf("다시 답한 뒤 %v(기대 %s)", got, r)
+		}
 	}
 }

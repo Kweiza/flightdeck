@@ -262,7 +262,7 @@ func ledgerColNames(cols string) []string {
 func ledgerInsert(name, cols string) string {
 	n := len(ledgerColNames(cols))
 	return `INSERT INTO ` + name + `(` + cols + `) VALUES (` +
-		strings.TrimSuffix(strings.Repeat("?, ", n), ", ") + `)`
+		qmarks(n) + `)`
 }
 
 // ReadLedger 는 일곱 표(FK 폐포 전량)를 **한 트랜잭션 안에서** 읽는다.

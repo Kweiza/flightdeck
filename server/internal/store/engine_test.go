@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -868,4 +870,36 @@ func questionOperatorAt(q string, p int) string {
 		return "? 다음에 값이 곧장 온다(키 존재 연산자)"
 	}
 	return ""
+}
+
+// 자리표시 n 개는 qmarks 하나로 짓는다 - store 의 시험 아닌 소스에서 `?` 를 되풀이해 잇는 자리는 qmarks 자신뿐이다(한쪽만 쉼표 꼴이
+// 달라지는 일을 막는다). 빈 개수는 빈 글이다.
+func TestPlaceholdersComeFromOneHelper(t *testing.T) {
+	if qmarks(0) != "" || qmarks(1) != "?" || qmarks(3) != "?, ?, ?" {
+		t.Fatalf("qmarks %q %q %q", qmarks(0), qmarks(1), qmarks(3))
+	}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`strings\.Repeat\("\?`)
+	hits := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range re.FindAllIndex(raw, -1) {
+			hits++
+			if f != "store.go" {
+				t.Errorf("%s:%d: 자리표시를 qmarks 밖에서 짓는다", f, bytes.Count(raw[:m[0]], []byte("\n"))+1)
+			}
+		}
+	}
+	if hits != 1 {
+		t.Fatalf("자리표시 짓기 %d 곳(qmarks 하나여야 한다)", hits)
+	}
 }

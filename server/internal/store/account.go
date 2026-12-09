@@ -85,7 +85,7 @@ func ownerAccount(ctx context.Context, q Reader) (string, error) {
 		}
 	}
 	live := map[string]bool{}
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(args)), ",")
+	marks := qmarks(len(args))
 	if err := eachRow(ctx, q, `SELECT id FROM account WHERE id IN (`+marks+`)`, args, "소유자 계정", func(r *rowSet) error {
 		var id string
 		if err := r.Scan(&id); err != nil {

@@ -139,6 +139,9 @@ func TestProjectRefCountsAllMatchesPerProject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for tbl := range projectRefListSkip {
+			delete(one, tbl) // 목록은 그 표를 안 센다(아래 관측 시험이 잰다)
+		}
 		if got := RefCountsOf(all, id); !reflect.DeepEqual(got, one) {
 			t.Errorf("%s: 한 번에 %v · 하나씩 %v", id, got, one)
 		}

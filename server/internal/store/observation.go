@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
@@ -18,7 +17,8 @@ import (
 //
 // 쓰는 자리는 ObsTx.Load 하나다. 순서가 약속이다:
 //
-//  1. 주체 꼴: 계정 · 기기 · 토큰 지문이 다 찬 기기 주체이고 그 기기가 이 트랜잭션이 잠근 기기일 때만(아니면 ErrObsPrincipal).
+//  1. 주체 꼴: 계정 · 기기 · 토큰 지문이 다 찬 기기 주체이고 그 기기가 이 트랜잭션이 잠근 기기일 때만(아니면 ErrObsPrincipal). 받은
+//     시각이 영값이면 ErrObsNoReceivedAt.
 //  2. 순수 검사: 답 묶음(judge.ObsAnswerSet - 같은 물음의 다른 답은 거절).
 //  3. 주체 재기(actorNow): 계정 · 기기 행을 FOR KEY SHARE 로 잡은 뒤 이 트랜잭션 안에서 그 토큰이 그 기기의 **지금** 토큰인지
 //     (auth.JudgeActorNow). 옛 토큰 · 철회 · 계정 끄기면 auth.ErrActorGone. 자격 변경(lockCredRow)과 그 행에서 한 줄로 선다.
@@ -38,6 +38,10 @@ import (
 // ErrObsPrincipal 은 관측 적재를 계정 기기 토큰 주체가 아닌 것(또는 다른 기기)이 부른 것이다. 끝점의 인가 판정이 앞에서 막아야 하는
 // 결함이다 - 아무것도 안 쓴다.
 var ErrObsPrincipal = errors.New("관측 적재는 계정 기기 토큰 주체가 자기 기기 좌표로만 한다")
+
+// ErrObsNoReceivedAt 은 받은 시각(서버 시계) 없이 적재를 부른 것이다. 받은 시각은 나이 · 끝 순위의 기준이라 영값을 적으면 그 관측이
+// 0001 년에 받은 것으로 읽힌다 - 부르는 쪽의 결함이고 아무것도 안 쓴다.
+var ErrObsNoReceivedAt = errors.New("관측 적재에 받은 시각이 없다")
 
 // ObsRepo 는 관측 한 건의 머리(observation_repo 행의 받은 값)다. 포인터 칸의 nil 은 NULL 이다. Fingerprint · DefaultTree · Unasked 는
 // JSON 글이다(꼴 검사는 끝점 몫).
@@ -76,6 +80,9 @@ func (o *ObsTx) Load(p auth.Principal, in Observation, clock Clock) (ObsLoaded, 
 	var out ObsLoaded
 	if err := o.principalShape(p); err != nil {
 		return out, err
+	}
+	if in.ReceivedAt.IsZero() {
+		return out, ErrObsNoReceivedAt
 	}
 	answers, err := judge.ObsAnswerSet(in.Answers)
 	if err != nil {
@@ -481,15 +488,17 @@ func (o *ObsTx) issue(p auth.Principal, now, expires time.Time, keys func() ([]j
 // obsAnswerKeep 은 관측 답의 보존 기한이다(발급 때 이보다 오래된 답을 지운다).
 const obsAnswerKeep = 30 * 24 * time.Hour
 
-// obsDepsMax 는 want 재료로 읽는 선행 sha 의 상한이다(want.ancestry 상한의 네 배 - 이미 답한 것을 걸러도 자리가 찬다).
+// obsDepsMax 는 want 재료로 읽는 열린 선행 sha 의 상한이다. 이 기기가 지금 끝에 대해 **이미 답한** 선행을 거른 **뒤에** 건다 - 거르기 앞에서
+// 자르면 앞 obsDepsMax 개를 다 답한 뒤로는 뒤 선행이 영영 안 나온다. 읽은 것 가운데 이번 요청에서 bad-ref 라 뒤로 밀리는 것은 많아야
+// model.ObsAncestryMax 개(답 묶음 상한)라 남은 자리가 want.ancestry 상한보다 늘 많다.
 const obsDepsMax = 256
 
 // obsWantRead 는 기기 machine · 프로젝트 project 의 want 를 짓는 데 **필요한 칸만** 읽어 짓는다 - 발급 전용 투영이다. 파일 본문(content_b64) ·
 // 축(changed · uncommitted · tree)은 안 읽고, 읽는 행 수가 답 이력이 아니라 지금 상태(기기 수 · 이 기기 워크트리 · 열린 선행)로 묶인다:
 //
-//  1. 끝 후보: 지금 자격 관측 행마다 기본 브랜치 칸(기기 하나에 한 행).
-//  2. 끝 비교 답: 후보 SHA 끼리의 조상 답(결과만).
-//  3. 이 기기 주 아닌 워크트리 head, 열린 항목 선행(상한 obsDepsMax).
+//  1. 끝 후보: 지금 자격 관측 행마다 기본 브랜치 칸과 시계 차 재료(기기 하나에 한 행).
+//  2. 끝 비교 답: 후보 SHA 끼리의 조상 답(결과만). 그 둘로 끝을 고른다(judge.PickDefaultTip).
+//  3. 이 기기 주 아닌 워크트리 head, 열린 항목 선행(이 기기가 고른 끝에 대해 이미 답한 것을 뺀 뒤 상한 obsDepsMax).
 //  4. 이 기기가 이미 답한 물음: 이번에 물을 수 있는 열쇠(끝 후보 · head · 선행 × 끝 후보, 끝 커밋의 명부 파일)로 좁혀 열쇠만.
 //
 // 관측 표를 읽는 질의는 모두 자격 세대 대조(obsLiveJoin)를 지난다(observation_test.go 가 소스로 잰다).
@@ -498,17 +507,23 @@ func obsWantRead(ctx context.Context, q Reader, project, machine string, unstore
 	var cands []judge.TipCand
 	var shas []string
 	err := eachRow(ctx, q, `SELECT r.machine_id, r.default_name, r.default_local_sha, r.default_remote, r.default_remote_sha,
-			r.default_fetched_at, r.received_at
+			r.default_fetched_at, r.received_at, r.observed_at, r.device_at
 		FROM observation_repo r`+obsLiveJoin+`WHERE r.project = ? ORDER BY r.machine_id`, []any{project}, "관측 끝 후보", func(rs *rowSet) error {
 		var c judge.TipCand
 		var ls, rm, rsha, fa sql.NullString
-		var recv string
-		if err := rs.Scan(&c.Machine, &c.Name, &ls, &rm, &rsha, &fa, &recv); err != nil {
+		var recv, obs, dev string
+		if err := rs.Scan(&c.Machine, &c.Name, &ls, &rm, &rsha, &fa, &recv, &obs, &dev); err != nil {
 			return err
 		}
 		c.LocalSHA, c.Remote, c.RemoteSHA, c.FetchedAt = ptrOf(ls), ptrOf(rm), ptrOf(rsha), ptrOf(fa)
 		var err error
 		if c.Received, err = parseTime(recv); err != nil {
+			return err
+		}
+		if c.Observed, err = parseTime(obs); err != nil {
+			return err
+		}
+		if c.DeviceAt, err = parseTime(dev); err != nil {
 			return err
 		}
 		for _, v := range []*string{c.LocalSHA, c.RemoteSHA} {
@@ -525,12 +540,11 @@ func obsWantRead(ctx context.Context, q Reader, project, machine string, unstore
 	slices.Sort(shas)
 	var answers []judge.TipAnswer
 	if len(shas) >= 2 {
-		marks := strings.TrimSuffix(strings.Repeat("?, ", len(shas)), ", ")
-		args := append(append([]any{project, judge.ObsKindAncestry}, anys(shas)...), anys(shas)...)
+		args := slices.Concat([]any{project, judge.ObsKindAncestry}, anys(shas), anys(shas))
 		err = eachRow(ctx, q, `SELECT x.machine_id, x.a, x.b, x.result
 			FROM observation_repo r`+obsLiveJoin+`JOIN observation_answer x ON x.machine_id = r.machine_id AND x.project = r.project
 				AND x.cred = r.cred
-			WHERE r.project = ? AND x.kind = ? AND x.result IS NOT NULL AND x.a IN (`+marks+`) AND x.b IN (`+marks+`)
+			WHERE r.project = ? AND x.kind = ? AND x.result IS NOT NULL AND x.a IN (`+qmarks(len(shas))+`) AND x.b IN (`+qmarks(len(shas))+`)
 			ORDER BY x.machine_id, x.a, x.b`, args, "관측 끝 비교 답", func(rs *rowSet) error {
 			a := judge.TipAnswer{Key: judge.ObsKey{Kind: judge.ObsKindAncestry}}
 			if err := rs.Scan(&a.Machine, &a.Key.A, &a.Key.B, &a.Result); err != nil {
@@ -543,7 +557,8 @@ func obsWantRead(ctx context.Context, q Reader, project, machine string, unstore
 			return res, err
 		}
 	}
-	in := judge.ObsWantInput{Machine: machine, Answered: map[judge.ObsKey]bool{}, Unstored: unstored}
+	in := judge.ObsWantInput{Machine: machine, Answered: map[judge.ObsKey]bool{}, Unstored: unstored,
+		Tip: judge.PickDefaultTip(cands, answers)}
 	err = eachRow(ctx, q, `SELECT w.head_sha
 		FROM observation_repo r`+obsLiveJoin+`JOIN observation_worktree w ON w.machine_id = r.machine_id AND w.project = r.project
 		WHERE r.project = ? AND r.machine_id = ? AND NOT w.is_main AND w.head_sha IS NOT NULL ORDER BY w.path_sha`,
@@ -558,32 +573,39 @@ func obsWantRead(ctx context.Context, q Reader, project, machine string, unstore
 	if err != nil {
 		return res, err
 	}
-	err = eachRow(ctx, q, `SELECT DISTINCT a.dep_sha FROM item_after a JOIN item i ON i.project = a.project AND i.id = a.item_id
-		WHERE a.project = ? AND a.dep_sha IS NOT NULL AND (a.dep_project IS NULL OR a.dep_project = a.project) AND i.state IN ('open', 'claimed')
-		ORDER BY a.dep_sha LIMIT ?`, []any{project, obsDepsMax}, "열린 항목 선행", func(r *rowSet) error {
-		var sha string
-		if err := r.Scan(&sha); err != nil {
-			return err
+	if in.Tip.Status != judge.TipNone {
+		// 선행은 끝에 대해서만 묻는다(ObsWants) - 끝이 없으면 읽을 까닭이 없다. 이 기기가 지금 자격으로 그 끝에 대해 이미 답한 선행은
+		// 상한 **앞에서** 뺀다.
+		// (obsLiveJoin 이 계정 별칭 a 를 쓰므로 선행 표는 af 다.)
+		err = eachRow(ctx, q, `SELECT DISTINCT af.dep_sha FROM item_after af JOIN item i ON i.project = af.project AND i.id = af.item_id
+			WHERE af.project = ? AND af.dep_sha IS NOT NULL AND (af.dep_project IS NULL OR af.dep_project = af.project)
+				AND i.state IN ('open', 'claimed')
+				AND NOT EXISTS (SELECT 1 FROM observation_repo r`+obsLiveJoin+`JOIN observation_answer x ON x.machine_id = r.machine_id
+					AND x.project = r.project AND x.cred = r.cred
+					WHERE r.project = af.project AND r.machine_id = ? AND x.kind = ? AND x.a = af.dep_sha AND x.b = ?)
+			ORDER BY af.dep_sha LIMIT ?`, []any{project, machine, judge.ObsKindAncestry, in.Tip.SHA, obsDepsMax}, "열린 항목 선행",
+			func(r *rowSet) error {
+				var sha string
+				if err := r.Scan(&sha); err != nil {
+					return err
+				}
+				in.Deps = append(in.Deps, sha)
+				return nil
+			})
+		if err != nil {
+			return res, err
 		}
-		in.Deps = append(in.Deps, sha)
-		return nil
-	})
-	if err != nil {
-		return res, err
 	}
-	in.Tip = judge.PickDefaultTip(cands, answers)
 	if len(shas) > 0 {
 		// 물을 수 있는 열쇠: ancestry (a, b) 의 b 는 늘 끝 후보 SHA(끝 · 끝 비교 쌍), a 는 끝 후보 · head · 선행. file 은 끝 커밋의 명부.
 		as := slices.Concat(shas, in.Heads, in.Deps)
-		bMarks := strings.TrimSuffix(strings.Repeat("?, ", len(shas)), ", ")
-		aMarks := strings.TrimSuffix(strings.Repeat("?, ", len(as)), ", ")
 		args := slices.Concat([]any{project, machine, judge.ObsKindAncestry}, anys(shas), anys(as),
 			[]any{judge.ObsKindFile, in.Tip.SHA, model.ObsWorkspaceDoc})
 		err = eachRow(ctx, q, `SELECT x.kind, x.a, x.b
 			FROM observation_repo r`+obsLiveJoin+`JOIN observation_answer x ON x.machine_id = r.machine_id AND x.project = r.project
 				AND x.cred = r.cred
 			WHERE r.project = ? AND r.machine_id = ?
-				AND ((x.kind = ? AND x.b IN (`+bMarks+`) AND x.a IN (`+aMarks+`)) OR (x.kind = ? AND x.a = ? AND x.b = ?))`,
+				AND ((x.kind = ? AND x.b IN (`+qmarks(len(shas))+`) AND x.a IN (`+qmarks(len(as))+`)) OR (x.kind = ? AND x.a = ? AND x.b = ?))`,
 			args, "이 기기가 답한 관측 물음", func(rs *rowSet) error {
 				var k judge.ObsKey
 				if err := rs.Scan(&k.Kind, &k.A, &k.B); err != nil {
@@ -604,7 +626,7 @@ func obsWantRead(ctx context.Context, q Reader, project, machine string, unstore
 		in.Scopes = append(in.Scopes, d.Paths)
 	}
 	var n int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM session WHERE project = ? AND machine_id = ? AND state <> 'done'`,
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM session s WHERE `+openSessionCond+` AND s.machine_id = ?`,
 		project, machine).Scan(&n); err != nil {
 		return res, fmt.Errorf("관측 기기의 살아 있는 세션 셈 실패: %w", err)
 	}

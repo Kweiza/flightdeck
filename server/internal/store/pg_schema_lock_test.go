@@ -55,24 +55,6 @@ func lockWaitQueries(t *testing.T, s *Store) []string {
 		WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid() ORDER BY pid`)
 }
 
-// finishedOrBlocked 는 done 이 먼저 오면 그 결과를, 아니면 이 DB 에서 잠금을 기다리는 백엔드가 생길 때까지 기다린다.
-// 「잠금을 쥔 동안 끝나지 않는다」를 재는 자리가 쓴다 - 끝났으면 (true, 결과) 다.
-func finishedOrBlocked(t *testing.T, what string, s *Store, done <-chan error) (bool, error) {
-	t.Helper()
-	var finished bool
-	var got error
-	waitUntil(t, what, func() bool {
-		select {
-		case got = <-done:
-			finished = true
-			return true
-		default:
-		}
-		return len(lockWaitQueries(t, s)) >= 1
-	})
-	return finished, got
-}
-
 // countingObs 는 부른 횟수를 세는 관측 적재 클로저다 - 관문(obsGate)을 지났는가를 잰다.
 func countingObs(n *atomic.Int64) func(*ObsTx) error {
 	return func(*ObsTx) error { n.Add(1); return nil }
@@ -116,7 +98,7 @@ func TestPGObsTxWaitsOnTheRunnersSchemaLock(t *testing.T) {
 	var calls atomic.Int64
 	done := make(chan error, 1)
 	go func() { done <- s.ObsTx(ctx, "d1", "p1", countingObs(&calls)) }()
-	if finished, err := finishedOrBlocked(t, "관측 적재가 잠금에서 선다", s, done); finished {
+	if finished, err := finishedOr(t, "관측 적재가 잠금에서 선다", done, lockWaiter(t, s)); finished {
 		t.Fatalf("실행기가 세 키를 쥔 동안 관측 적재가 끝났다: %v", err)
 	}
 	w := advisoryLocks(t, s, false)
@@ -153,7 +135,7 @@ func TestPGObsTxRechecksTheVersionAfterTheLock(t *testing.T) {
 	var calls atomic.Int64
 	done := make(chan error, 1)
 	go func() { done <- s.ObsTx(ctx, "d1", "p1", countingObs(&calls)) }()
-	if finished, err := finishedOrBlocked(t, "관측 적재가 잠금에서 선다", s, done); finished {
+	if finished, err := finishedOr(t, "관측 적재가 잠금에서 선다", done, lockWaiter(t, s)); finished {
 		t.Fatalf("실행기가 쥔 동안 관측 적재가 끝났다: %v", err)
 	}
 	if _, err := sess.ExecContext(ctx, `INSERT INTO schema_version(version, applied_at) VALUES (?, ?)`,
@@ -230,18 +212,27 @@ func TestPGRunnerHeldNeedsTheSchemaKeyExclusive(t *testing.T) {
 }
 
 // TestPGRemoveProjectWaitsForAnEarlierObsTx 는 관측 적재가 먼저 프로젝트 행을 잡았으면 지우기가 **셈 앞의 FOR UPDATE** 에서
-// 기다렸다가, 관측이 커밋한 뒤 지우는지 잰다(관측 선행 → 관측 성공 · 지우기 성공).
+// 기다렸다가, 관측이 커밋한 뒤 지우는지 잰다(관측 선행 → 관측 성공 · 지우기 성공). 문장 자리만이 아니라 효과로도 잰다: 쥐고 있던
+// 관측 트랜잭션이 쓴 자식 행(observation_repo)이 지우기의 셈에 1 로 잡히고 그 행이 사라진다 - 행 잠금을 셈 뒤로 옮기면 셈이 그 행을 못
+// 본다(커밋 전 스냅숏).
 func TestPGRemoveProjectWaitsForAnEarlierObsTx(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	seed(t, s, "p")
-	obs := hold(t, func(ctx context.Context, fn func(*ObsTx) error) error { return s.ObsTx(ctx, "d1", "p", fn) }, nil)
+	obs := hold(t, func(ctx context.Context, fn func(*ObsTx) error) error { return s.ObsTx(ctx, "m1", "p", fn) }, func(o *ObsTx) error {
+		_, err := o.tx.ExecContext(o.ctx, `INSERT INTO observation_repo(machine_id, project, cred, seq, body_sha, received_at, observed_at,
+				age_ms, device_at, trigger, fingerprint, default_name)
+			VALUES ('m1', 'p', 'c', 1, ?, 't', 't', 0, 't', 'agent:tick', '[]', 'main')`, strings.Repeat("a", 64))
+		return err
+	})
+	var removed map[string]int
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.RemoveProject(ctx, "p", Actor{}, At(time.Now()))
+		var err error
+		removed, err = s.RemoveProject(ctx, "p", Actor{}, At(time.Now()))
 		done <- err
 	}()
-	if finished, err := finishedOrBlocked(t, "지우기가 프로젝트 행에서 선다", s, done); finished {
+	if finished, err := finishedOr(t, "지우기가 프로젝트 행에서 선다", done, lockWaiter(t, s)); finished {
 		t.Fatalf("관측 적재가 프로젝트 행을 쥔 동안 지우기가 끝났다: %v", err)
 	}
 	if q := lockWaitQueries(t, s); len(q) != 1 || !strings.Contains(q[0], "FROM project WHERE id") ||
@@ -254,6 +245,9 @@ func TestPGRemoveProjectWaitsForAnEarlierObsTx(t *testing.T) {
 	}
 	if n := pgCount(t, s, `SELECT count(*) FROM project WHERE id = 'p'`); n != 0 {
 		t.Fatalf("지운 프로젝트 행이 %d개 남았다", n)
+	}
+	if removed["observation_repo"] != 1 || pgCount(t, s, `SELECT count(*) FROM observation_repo`) != 0 {
+		t.Fatalf("지우기의 셈이 먼저 선 관측의 행을 못 봤다(셈 %d)", removed["observation_repo"])
 	}
 }
 
@@ -274,7 +268,7 @@ func TestPGObsTxAfterRemovalWritesNothing(t *testing.T) {
 	var calls atomic.Int64
 	done := make(chan error, 1)
 	go func() { done <- s.ObsTx(ctx, "d1", "p", countingObs(&calls)) }()
-	if finished, err := finishedOrBlocked(t, "관측 적재가 프로젝트 행에서 선다", s, done); finished {
+	if finished, err := finishedOr(t, "관측 적재가 프로젝트 행에서 선다", done, lockWaiter(t, s)); finished {
 		t.Fatalf("지우기가 프로젝트 행을 쥔 동안 관측 적재가 끝났다: %v", err)
 	}
 	if q := lockWaitQueries(t, s); len(q) != 1 || !strings.Contains(q[0], "FOR KEY SHARE") {
