@@ -25,7 +25,9 @@ func TestMain(m *testing.M) {
 		procNetRoute, procNetIPv6Route = os.Getenv("FDT_PROC_NET_ROUTE"), os.Getenv("FDT_PROC_NET_IPV6_ROUTE")
 		os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr))
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	removeSharedTools() // 절차 시험의 공용 대역 실행 파일(sharedTool)
+	os.Exit(code)
 }
 
 // testBinary 는 이 시험 바이너리의 자리다(대역 docker 가 fd 로 부른다).

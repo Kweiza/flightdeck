@@ -892,11 +892,8 @@ func TestPGPrepGuardNamesOnlyWhatIsMissing(t *testing.T) {
 			}
 			// 대역 docker: 볼륨 조회는 vols, 망 조회는 net 일 때만 성공한다(그 밖의 부름은 실패한다).
 			rc := map[bool]string{true: "0", false: "1"}
-			mustWrite(t, filepath.Join(bin, "docker"), "#!/bin/sh\ncase \"$1 $2\" in\n'volume inspect') exit "+rc[tc.st.vols]+" ;;\n"+
+			linkTool(t, filepath.Join(bin, "docker"), "#!/bin/sh\ncase \"$1 $2\" in\n'volume inspect') exit "+rc[tc.st.vols]+" ;;\n"+
 				"'network inspect') exit "+rc[tc.st.net]+" ;;\nesac\nexit 9\n")
-			if err := os.Chmod(filepath.Join(bin, "docker"), 0o755); err != nil {
-				t.Fatal(err)
-			}
 			cmd := exec.Command("sh", "-c", strings.ReplaceAll(pgPrepGuard, composeEnvPath, on)+" && echo 지났다")
 			cmd.Env = []string{"HOME=" + dir, "PATH=" + bin + ":/usr/bin:/bin"}
 			out, err := cmd.CombinedOutput()
@@ -1105,9 +1102,7 @@ func newDBRolesRig(t *testing.T) *dbRolesRig {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "psql"), []byte(fakePsql), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	linkTool(t, filepath.Join(bin, "psql"), fakePsql)
 	r.srvFile = writePgpass(t, "db:5432:flightdeck:fd_server:"+r.srvPass+"\n", 0o600)
 	r.bakFile = writePgpass(t, "db:5432:flightdeck:fd_backup:"+r.bakPass+"\n", 0o600)
 	r.base = map[string]string{

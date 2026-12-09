@@ -33,6 +33,7 @@ import (
 // ★ 파이썬 둘로 돈다(boardPythons): PATH 의 python3 와 보드가 실제로 도는 판. 새 판으로만 재면 옛 판에 없는 동작
 // (3.9 의 fromisoformat 은 소수 3 · 6 자리만 읽는다)에 기대는 코드가 초록으로 지나간다.
 func TestBoardPythonSuite(t *testing.T) {
+	t.Parallel()
 	pys := boardPythons(t)
 	if len(pys) == 0 {
 		t.Skip("python3 가 없다, 보드 시험을 못 돌린다(보드는 python3 로만 돈다)")
@@ -234,6 +235,7 @@ type pyAct struct {
 // 이 기계의 부하에 달려 있어(부하 걸린 macOS 에서 board 가져오기가 수 초) 그것까지 창 안에 두면 첫 요청이 잠금에 닿기 전에 대기
 // 상한이 먼저 끝난다. 창 안에는 이 시험이 재는 길(board.perform → /healthz → POST /act)만 둔다.
 func TestBoardHumanActRaceThroughPython(t *testing.T) {
+	t.Parallel()
 	pys := boardPythons(t)
 	if len(pys) == 0 {
 		t.Skip("python3 가 없다, 보드 경합 시험을 못 돌린다")

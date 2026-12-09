@@ -114,9 +114,7 @@ func newDBBackupRig(t *testing.T) *dbBackupRig {
 		tools[name] = shim
 	}
 	for name, body := range tools {
-		if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		linkTool(t, filepath.Join(r.bin, name), body)
 	}
 	if err := os.MkdirAll(r.dirOf(r.db), 0o700); err != nil {
 		t.Fatal(err)

@@ -24,6 +24,7 @@ import (
 //
 // 새 입구가 바꾸기 밖으로 본문을 보내면 빨강이다. 자리 수도 소스에서 센다(손으로 쓴 표가 아니다).
 func TestWriteEntriesPassTheAttachWrapper(t *testing.T) {
+	t.Parallel() // 소스를 읽어 타입만 잰다 - 프로세스 상태를 안 바꾼다. 소스 타입 검사가 무거워 직렬 사슬에서 뺀다
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, ".", func(fi fs.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
 	if err != nil {

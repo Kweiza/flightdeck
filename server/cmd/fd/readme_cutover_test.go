@@ -185,6 +185,7 @@ const fakeWhoami = "#!/bin/sh\n[ \"$1\" = whoami ] || exit 2\nif [ \"${FD_URL-}\
 // ★ 한때 7 은 바꾸기 줄과 띄우기 줄이 따로라 새 값을 못 만들어도 옛 값으로 띄웠고(바뀐 줄 알았다), 다시 붙여 넣으면 token.old 를
 // 덮어 옛 값을 잃었다. 8 은 네 줄의 결과와 상관없이 token.old 를 지웠다.
 func TestAccountsTokenSwapBlocks(t *testing.T) {
+	t.Parallel()
 	realSSL, err := exec.LookPath("openssl")
 	if err != nil {
 		t.Fatalf("openssl 이 없다 - 7 의 덩이가 쓰는 명령이다: %v", err)
@@ -195,22 +196,19 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 		swap := accountsBlock(t, c.readme, c.head, `openssl rand -hex 32 > "$d/token.new"`)
 		check := accountsBlock(t, c.readme, c.head, `rm "$d/token.old"`)
 		for _, shell := range pasteShells(t) {
-			t.Run(c.readme+"/"+shell.name, func(t *testing.T) {
-				t.Parallel()
+			procRun(t, c.readme+"/"+shell.name, func(t *testing.T) {
 				rig := func(t *testing.T) *procRig {
 					r := newProcRig(t, shell, procs)
 					r.write(r.data("token"), "T1")
 					r.serverUp("p1", r.work)
 					r.env["FDT_FD_AUTH"], r.env["FDT_TRACK_TOKEN"] = "accounts", "1"
 					for name, body := range map[string]string{"openssl": fmt.Sprintf(fakeOpenSSL, realSSL), "curl": fakeTokenCurl, "fd": fakeWhoami} {
-						if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil {
-							t.Fatal(err)
-						}
+						r.tool(name, body)
 					}
 					return r
 				}
 				hex64 := regexp.MustCompile(`^[0-9a-f]{64}$`)
-				t.Run("7: 바꾸고 띄운 서버의 지문을 맞댄다", func(t *testing.T) {
+				procRun(t, "7: 바꾸고 띄운 서버의 지문을 맞댄다", func(t *testing.T) {
 					r := rig(t)
 					rc, calls, out := r.run(r.work, "", swap)
 					tok := r.read(r.data("token"))
@@ -224,7 +222,7 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 						t.Fatalf("7 이 새 토큰을 화면에 냈다:\n%s", out)
 					}
 				})
-				t.Run("7: 앞 교체를 이으면 새 값을 또 만들지 않는다", func(t *testing.T) {
+				procRun(t, "7: 앞 교체를 이으면 새 값을 또 만들지 않는다", func(t *testing.T) {
 					r := rig(t)
 					r.write(r.data("token.old"), "T1")
 					r.write(r.data("token"), "T2")
@@ -233,7 +231,7 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 						t.Fatalf("앞 교체를 이은 7 이 값을 또 바꿨거나 그 값으로 안 띄웠다(rc=%s · %q):\n%s", rc, r.authOf("-p p1 up -d --build"), out)
 					}
 				})
-				t.Run("7: 새 값을 못 만들면 띄우지 않고, 다시 붙여 넣으면 바꾼다", func(t *testing.T) {
+				procRun(t, "7: 새 값을 못 만들면 띄우지 않고, 다시 붙여 넣으면 바꾼다", func(t *testing.T) {
 					r := rig(t)
 					r.env["FDT_RAND_FAIL"] = "1"
 					rc, calls, out := r.run(r.work, "", swap)
@@ -248,7 +246,7 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 				})
 				// ★ 난수가 성공한 척 빈 값(공백뿐) · 옛값을 내면 7 이 띄우기 전에 선다 - 옛값으로 띄우고 바뀐 줄 알지 않는다.
 				for _, out := range []string{" ", "T1"} {
-					t.Run(fmt.Sprintf("7: 새 값이 %q 면 띄우지 않는다", out), func(t *testing.T) {
+					procRun(t, fmt.Sprintf("7: 새 값이 %q 면 띄우지 않는다", out), func(t *testing.T) {
 						r := rig(t)
 						r.env["FDT_RAND_OUT"] = out
 						rc, calls, log := r.run(r.work, "", swap)
@@ -257,7 +255,7 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 						}
 					})
 				}
-				t.Run("7: 도는 서버가 새 값으로 안 떴으면 8 로 가지 않는다", func(t *testing.T) {
+				procRun(t, "7: 도는 서버가 새 값으로 안 떴으면 8 로 가지 않는다", func(t *testing.T) {
 					r := rig(t)
 					delete(r.env, "FDT_TRACK_TOKEN")
 					rc, _, out := r.run(r.work, "", swap)
@@ -270,9 +268,7 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 					r.write(r.data("token.old"), "OLDSHARED")
 					r.write(r.data("token"), "NEWSHARED")
 					for name, body := range map[string]string{"curl": fakeTokenCurl, "fd": fakeWhoami} {
-						if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil {
-							t.Fatal(err)
-						}
+						r.tool(name, body)
 					}
 					r.env["FDT_OLD"], r.env["FDT_NEW"], r.env["FDT_URL"] = "OLDSHARED", "NEWSHARED", url
 					r.serverUp("p1", r.work)
@@ -286,7 +282,7 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 					rc, _, out := r.run(r.work, prelude, check)
 					return r, rc, out
 				}
-				t.Run("8: 셋이 401 이고 같은 주소에서 device 면 token.old 를 지운다", func(t *testing.T) {
+				procRun(t, "8: 셋이 401 이고 같은 주소에서 device 면 token.old 를 지운다", func(t *testing.T) {
 					r, rc, out := check8(t, "u="+url+" o=owner", nil)
 					if rc != "0" || r.exists(r.data("token.old")) || !strings.Contains(out, "old-shared 401 · new-shared 401 · no-token 401") {
 						t.Fatalf("8 이 끝나지 않았거나 token.old 를 안 지웠다(rc=%s):\n%s", rc, out)
@@ -313,7 +309,7 @@ func TestAccountsTokenSwapBlocks(t *testing.T) {
 					{"도는 서버가 새 값을 안 받는다", "u=" + url + " o=owner", map[string]string{"FDT_FD_TOKEN": "OLDSHARED"}},
 					{"도는 서버를 못 잰다", "u=" + url + " o=owner", map[string]string{"FDT_FAIL": "^inspect flightdeck"}},
 				} {
-					t.Run("8: 지우지 않는다: "+tc.name, func(t *testing.T) {
+					procRun(t, "8: 지우지 않는다: "+tc.name, func(t *testing.T) {
 						r, rc, out := check8(t, tc.prelude, tc.env)
 						if rc == "0" || !r.exists(r.data("token.old")) {
 							t.Fatalf("%s 인데 8 이 0 으로 끝났거나 token.old 를 지웠다(rc=%s):\n%s", tc.name, rc, out)
@@ -386,12 +382,12 @@ const fakeDirectCurl = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FDT_LOG.curl\"\np
 // ★ FD_TLS=proxy 는 직행 길이 열려 있으면 X-Forwarded-Proto: https 한 줄로 평문 관문을 지난다(판정자 둘). 이 줄이 그 길이 닫혔는지
 // 재는 유일한 자리다.
 func TestAccountsStep1DirectPathCheck(t *testing.T) {
+	t.Parallel()
 	for _, c := range accountsStep1 {
 		procs := loadReadmeProcs(t, c.readme)
 		block := accountsBlock(t, c.readme, c.head, "X-Forwarded-Proto: https")
 		for _, shell := range pasteShells(t) {
-			t.Run(c.readme+"/"+shell.name, func(t *testing.T) {
-				t.Parallel()
+			procRun(t, c.readme+"/"+shell.name, func(t *testing.T) {
 				for _, tc := range []struct {
 					name, code, exit string
 					closed           bool
@@ -404,11 +400,9 @@ func TestAccountsStep1DirectPathCheck(t *testing.T) {
 					{"이름을 못 찾았다", "000", "6", false, ""},
 					{"시간이 다 됐다", "000", "28", false, c.timeout},
 				} {
-					t.Run(tc.name, func(t *testing.T) {
+					procRun(t, tc.name, func(t *testing.T) {
 						r := newProcRig(t, shell, procs)
-						if err := os.WriteFile(filepath.Join(r.bin, "curl"), []byte(fakeDirectCurl), 0o755); err != nil {
-							t.Fatal(err)
-						}
+						r.tool("curl", fakeDirectCurl)
 						r.env["FDT_CODE"], r.env["FDT_EXIT"] = tc.code, tc.exit
 						rc, _, out := r.run(r.work, "h=fd-host.example.internal", block)
 						if (rc == "0") != tc.closed || strings.Contains(out, c.closed) != tc.closed {
@@ -431,11 +425,9 @@ func TestAccountsStep1DirectPathCheck(t *testing.T) {
 						}
 					})
 				}
-				t.Run("h 가 없으면 재지 않는다", func(t *testing.T) {
+				procRun(t, "h 가 없으면 재지 않는다", func(t *testing.T) {
 					r := newProcRig(t, shell, procs)
-					if err := os.WriteFile(filepath.Join(r.bin, "curl"), []byte(fakeDirectCurl), 0o755); err != nil {
-						t.Fatal(err)
-					}
+					r.tool("curl", fakeDirectCurl)
 					r.env["FDT_CODE"], r.env["FDT_EXIT"] = "000", "7"
 					rc, _, out := r.run(r.work, "", block)
 					if rc == "0" || r.exists(r.log+".curl") {
@@ -457,12 +449,12 @@ const fakePortDocker = "#!/bin/sh\n[ \"$1 $2 $3\" = 'port flightdeck 7420/tcp' ]
 // ★ 선택 파일 관문(composeEnvGuard)은 fdc · fd setup · fd-update 의 길만 덮는다. 손 compose 나 옛 판 사슬로 띄운 게시까지 실제 값으로
 // 재는 자리가 이 줄이다.
 func TestAccountsStep1PublishCheck(t *testing.T) {
+	t.Parallel()
 	for _, c := range accountsStep1 {
 		procs := loadReadmeProcs(t, c.readme)
 		block := accountsBlock(t, c.readme, c.head, "docker port flightdeck 7420/tcp")
 		for _, shell := range pasteShells(t) {
-			t.Run(c.readme+"/"+shell.name, func(t *testing.T) {
-				t.Parallel()
+			procRun(t, c.readme+"/"+shell.name, func(t *testing.T) {
 				for _, tc := range []struct {
 					name, port, rc string
 					ok             bool
@@ -474,11 +466,9 @@ func TestAccountsStep1PublishCheck(t *testing.T) {
 					{"게시가 없다", ``, "0", false},
 					{"docker 가 섰다", ``, "1", false},
 				} {
-					t.Run(tc.name, func(t *testing.T) {
+					procRun(t, tc.name, func(t *testing.T) {
 						r := newProcRig(t, shell, procs)
-						if err := os.WriteFile(filepath.Join(r.bin, "docker"), []byte(fakePortDocker), 0o755); err != nil {
-							t.Fatal(err)
-						}
+						r.tool("docker", fakePortDocker)
 						r.env["FDT_PORT"], r.env["FDT_PORT_RC"] = tc.port, tc.rc
 						rc, _, out := r.run(r.work, "", block)
 						if (rc == "0") != tc.ok || strings.Contains(out, c.loopOnly) != tc.ok {
@@ -553,6 +543,7 @@ const fakeRenderDocker = "#!/bin/sh\nb=\"$(dirname \"$0\")/docker-base\"\ncase \
 // 게시 주소(host_ip)가 루프백(127.0.0.1 · ::1) 하나일 때만 up 을 부르고, 없음(모든 인터페이스) · 다른 주소 · 루프백과 섞인 둘 ·
 // 렌더 실패면 up 없이 선다. 렌더에 실린 공용 토큰은 화면에 안 나온다(host_ip 줄만 거른다).
 func TestAccountsStep1StartChecksTheRender(t *testing.T) {
+	t.Parallel()
 	const tok = "token-of-the-running-server"
 	port := func(ip string) string {
 		s := `      - mode: ingress\n`
@@ -565,8 +556,7 @@ func TestAccountsStep1StartChecksTheRender(t *testing.T) {
 		procs := loadReadmeProcs(t, c.readme)
 		block := accountsBlock(t, c.readme, c.head, "host_ip")
 		for _, shell := range pasteShells(t) {
-			t.Run(c.readme+"/"+shell.name, func(t *testing.T) {
-				t.Parallel()
+			procRun(t, c.readme+"/"+shell.name, func(t *testing.T) {
 				for _, tc := range []struct {
 					name, render, fail string
 					up                 bool
@@ -578,14 +568,12 @@ func TestAccountsStep1StartChecksTheRender(t *testing.T) {
 					{"루프백과 다른 주소가 섞였다", port("127.0.0.1") + port("192.0.2.10"), "", false},
 					{"렌더가 섰다", port("127.0.0.1"), "config$", false},
 				} {
-					t.Run(tc.name, func(t *testing.T) {
+					procRun(t, tc.name, func(t *testing.T) {
 						r := newProcRig(t, shell, procs)
 						if err := os.Rename(filepath.Join(r.bin, "docker"), filepath.Join(r.bin, "docker-base")); err != nil {
 							t.Fatal(err)
 						}
-						if err := os.WriteFile(filepath.Join(r.bin, "docker"), []byte(fakeRenderDocker), 0o755); err != nil {
-							t.Fatal(err)
-						}
+						r.tool("docker", fakeRenderDocker)
 						r.serverUp("p1", r.work)
 						r.env["FDT_RENDER"], r.env["FDT_FAIL"] = tc.render, tc.fail
 						rc, calls, out := r.run(r.work, "", block)

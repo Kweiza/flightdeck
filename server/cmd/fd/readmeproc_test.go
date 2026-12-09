@@ -359,6 +359,19 @@ func pasteShells(t *testing.T) []procShell {
 	return out
 }
 
+// procRun 은 절차 시험의 갈래 하나를 다른 갈래와 함께(병렬로) 돌린다. 갈래는 저마다 제 판(newProcRig - 임시 홈 · 선택 파일 자리 ·
+// 대역 docker · 기록)을 세우고 셸을 명시한 env 로 띄우므로, 프로세스 환경 · 작업 디렉터리 · 패키지 변수를 나누지 않는다. 갈래 안의
+// 차례(다시 붙여 넣기 같은)는 한 갈래 안에 둔다 - 갈래 사이에 이어지는 상태를 두지 마라.
+// ★ 갈래가 많은 절차 시험(셸 · 대역 프로세스를 수십 번 띄운다)을 직렬로 돌리면 이 패키지 시험 시간의 큰 몫이 그 사슬 하나에 몰려,
+// 부하가 걸린 기계에서 `go test ./...` 의 기본 제한을 넘겼다.
+func procRun(t *testing.T, name string, f func(t *testing.T)) bool {
+	t.Helper()
+	return t.Run(name, func(t *testing.T) {
+		t.Parallel()
+		f(t)
+	})
+}
+
 // procRig 는 시험 한 판의 자리다: 홈(~/.flightdeck 가 /data 다) · 선택 파일 자리 · 대역 docker · 상태 · 기록.
 type procRig struct {
 	t                          *testing.T
@@ -383,17 +396,19 @@ func newProcRig(t *testing.T, shell procShell, procs readmeProcs) *procRig {
 	if err := os.MkdirAll(filepath.Join(r.home, ".flightdeck"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(r.bin, "docker"), []byte(fakeDocker), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for name, body := range map[string]string{"sqlite3": fakeSQLite, "git": fakeGit, "go": fakeGo, "sudo": fakeSudo, "curl": fakeCurl} {
-		if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	for name, body := range map[string]string{"docker": fakeDocker, "sqlite3": fakeSQLite, "git": fakeGit, "go": fakeGo, "sudo": fakeSudo, "curl": fakeCurl} {
+		r.tool(name, body)
 	}
 	// 옛 판의 자리는 원장(대역 sqlite3 로 판 22)과 같은 판을 안다 - 마지막 SQLite 증분이 022 다.
 	r.knows(r.old, 22)
 	return r
+}
+
+// tool 은 이 판의 대역 bin 에 name 이라는 대역 실행 파일(본문 body)을 둔다 - 이미 있으면 바꾼다. 파일은 sharedTool 의 공용 자리를
+// 가리키는 링크다: 링크 자리에 바로 쓰면 공용 파일이 바뀌므로, 판의 대역을 바꿀 때는 언제나 이것으로 한다.
+func (r *procRig) tool(name, body string) {
+	r.t.Helper()
+	linkTool(r.t, filepath.Join(r.bin, name), body)
 }
 
 // knows 는 자리 dir 를 SQLite 판 v 를 아는 설치본으로 둔다(server/internal/store/migrations 의 마지막 증분이 v 다).
@@ -657,14 +672,14 @@ func cpDest(calls []string) string {
 // TestREADMEProceduresStopWhole 은 README(정본 · 번역본)의 두 절차(업그레이드 · 켜기 전에 섰을 때)가 첫 실패에서 통째로 서고, 선 자리에 맞는 것만 남기며, 다시
 // 붙여 넣으면 된 단계를 건너뛰는지 잰다 - 사람이 붙여 넣는 대화형 셸로.
 func TestREADMEProceduresStopWhole(t *testing.T) {
+	t.Parallel()
 	for _, readme := range []string{"README.ko.md", "README.md"} {
 		procs := loadReadmeProcs(t, readme)
 		for _, shell := range pasteShells(t) {
-			t.Run(readme+"/"+shell.name, func(t *testing.T) {
-				t.Parallel()
-				t.Run("업그레이드", func(t *testing.T) { checkUpgrade(t, shell, procs) })
-				t.Run("켜기 전에 섰을 때", func(t *testing.T) { checkBeforeSwitchOn(t, shell, procs) })
-				t.Run("옛 서버 복구", func(t *testing.T) { checkRecover(t, shell, procs) })
+			procRun(t, readme+"/"+shell.name, func(t *testing.T) {
+				procRun(t, "업그레이드", func(t *testing.T) { checkUpgrade(t, shell, procs) })
+				procRun(t, "켜기 전에 섰을 때", func(t *testing.T) { checkBeforeSwitchOn(t, shell, procs) })
+				procRun(t, "옛 서버 복구", func(t *testing.T) { checkRecover(t, shell, procs) })
 			})
 		}
 	}
@@ -820,7 +835,7 @@ const newShellAuth = "export FD_TOKEN='token-of-the-running-server'"
 const newShellRepos = "export FD_REPOS='/repos/one' FD_REPOS2='/repos/two' FD_REPOS3='' FD_REPOS4=''; " + newShellAuth
 
 func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
-	t.Run("끝까지 돈다", func(t *testing.T) {
+	procRun(t, "끝까지 돈다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
 		if rc != "0" {
@@ -893,7 +908,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// 중요: 건강 확인은 띄운 서비스의 실제 엔드포인트로 묻는다 - 게시 주소 · 포트는 compose port, 전송은 렌더의 FD_TLS 다. 한때
 	//   localhost:7420 의 http 로만 물어, 다른 주소 · 포트에 게시했거나 FD_TLS=files 인 서버를 「닿지 못했다」로 냈다.
-	t.Run("건강 확인은 띄운 서버의 게시 주소 · 포트로 묻는다", func(t *testing.T) {
+	procRun(t, "건강 확인은 띄운 서버의 게시 주소 · 포트로 묻는다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.off(), updatePGSel+"FD_PUBLISH_ADDR=127.0.0.1:17420\n")
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -901,7 +916,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("건강 확인이 게시 주소 · 포트(127.0.0.1:17420)로 묻지 않았다(rc=%s): %v\n%s", rc, c, out)
 		}
 	})
-	t.Run("FD_TLS=files 면 서버 인증서를 믿을 CA 로 주고 https 로 묻는다", func(t *testing.T) {
+	procRun(t, "FD_TLS=files 면 서버 인증서를 믿을 CA 로 주고 https 로 묻는다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.off(), updatePGSel+"FD_TLS=files\nFD_TLS_CERT=/certs/fd.crt\nFD_TLS_KEY=/certs/fd.key\n")
 		r.env["FDT_TLS_CERT_SRC"], _ = writeTLSPair(t, t.TempDir(), "fd.example.test")
@@ -923,7 +938,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("https 건강 확인이 끝 줄을 내지 않았다:\n%s", out)
 		}
 	})
-	t.Run("FD_TLS=files 인데 서버 인증서를 못 꺼내면 TLS 확인 건너뜀 한 줄로 끝난다", func(t *testing.T) {
+	procRun(t, "FD_TLS=files 인데 서버 인증서를 못 꺼내면 TLS 확인 건너뜀 한 줄로 끝난다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.off(), updatePGSel+"FD_TLS=files\nFD_TLS_CERT=/certs/fd.crt\nFD_TLS_KEY=/certs/fd.key\n")
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -942,7 +957,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		{"게시 주소를 못 읽는다", "FDT_FAIL", "port flightdeck 7420$", `건강 확인: 띄운 서버의 게시 주소\(compose port\)|health check: could not read the published address`},
 		{"db_ok 가 false", "FDT_DB_OK", "false", `건강 확인: /healthz 의 db_ok · db_locale_ok 가 true 가 아니다|health check: db_ok and db_locale_ok of /healthz are not true`},
 	} {
-		t.Run("건강 확인이 서면 「8 끝」 뒤에 0 아닌 코드로 끝난다: "+tc.name, func(t *testing.T) {
+		procRun(t, "건강 확인이 서면 「8 끝」 뒤에 0 아닌 코드로 끝난다: "+tc.name, func(t *testing.T) {
 			r := upgradeRig(t, shell, procs)
 			r.env[tc.env] = tc.val
 			rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -955,7 +970,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			}
 		})
 	}
-	t.Run("올리기는 도는 서버의 토큰 · 인증 단계로 뜬다", func(t *testing.T) {
+	procRun(t, "올리기는 도는 서버의 토큰 · 인증 단계로 뜬다", func(t *testing.T) {
 		// 중요: 서버를 내린 뒤 클라이언트 쪽 사본(~/.flightdeck/token · config.json)에서 FD_TOKEN 을 찾아 빈 값 · 옛 값으로 띄웠다.
 		// 1 의 fdwhere 가 내리기 전에 도는 서버의 값을 이 셸에 읽어 둔다.
 		r := upgradeRig(t, shell, procs)
@@ -979,7 +994,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// ★ 인증 단계는 값이 있고 선택 파일에 FD_AUTH= 줄이 없을 때만 셸로 싣는다(composeAuthCarry) - 줄이 있으면 그 줄이 정한다.
 	//   셸 값은 빈 값도 선택 파일보다 먼저라, 실으면 파일에 고쳐 적은 단계를 도는 서버의 옛 값이 이긴다.
-	t.Run("fdwhere 는 선택 파일에 FD_AUTH 줄이 없을 때만 도는 서버의 인증 단계를 싣는다", func(t *testing.T) {
+	procRun(t, "fdwhere 는 선택 파일에 FD_AUTH 줄이 없을 때만 도는 서버의 인증 단계를 싣는다", func(t *testing.T) {
 		for _, tc := range []struct{ name, file, auth, say string }{
 			{"줄이 없다", "", "AUTH=accounts", "export FD_AUTH=accounts"},
 			{"줄이 있다", "FD_AUTH=transition\n", "AUTH=<unset>", "선택 파일이 정한다|the selection file decides"},
@@ -1002,7 +1017,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	// ★ SQLite 원장도 선택 파일을 쓴다 - 「계정 단계로 옮기기」 6 의 FD_AUTH=accounts 줄(덮개 줄 없이). Postgres 인지는 덮개 줄
 	//   (composeEnvPG)로 재므로 그 파일이 있어도 업그레이드는 「켜져 있다」로 서지 않는다. 준비 4 가 그 줄을 꺼 둔 파일에 잇고,
 	//   7 이 켤 때 꺼 둔 파일로 바꿔 끼운다 - 계정 단계 줄을 잃지 않는다.
-	t.Run("SQLite 원장의 선택 파일은 준비 4 가 잇고 7 이 바꿔 끼운다", func(t *testing.T) {
+	procRun(t, "SQLite 원장의 선택 파일은 준비 4 가 잇고 7 이 바꿔 끼운다", func(t *testing.T) {
 		r := newProcRig(t, shell, procs)
 		r.write(r.on(), "FD_AUTH=accounts\nFD_TLS=proxy\nFD_TRUSTED_PROXY=192.0.2.1/32\n")
 		r.write(r.data("fd.db"), "old")
@@ -1030,7 +1045,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// ★ 켤 파일(꺼 둔 파일)이 켠 파일의 줄을 다 담는지는 2 가 옛 서버를 내리기 **전에** 먼저 잰다(7 과 같은 offkeeps) - 7 에서야 서면
 	//   옛 서버를 내리고 옮긴 뒤라, 2 앞의 신뢰 주소 재기(꺼 둔 파일로 잰다)가 켤 파일과 다른 파일을 잰 셈이 된다.
-	t.Run("켠 선택 파일에 꺼 둔 파일에 없는 줄이 있으면 2 가 내리기 전에 선다", func(t *testing.T) {
+	procRun(t, "켠 선택 파일에 꺼 둔 파일에 없는 줄이 있으면 2 가 내리기 전에 선다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.on(), "FD_AUTH=accounts\nFD_EXTRA_SECRET=value-not-to-print\n")
 		r.env["FDT_FD_AUTH"] = "accounts"
@@ -1055,7 +1070,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		}
 	})
 	// 5 까지 된 자리(사본 표지)에서 다시 붙여 넣으면 2 를 건너뛰므로 7 이 같은 판정(offkeeps)으로 켜기 전에 다시 잰다.
-	t.Run("5 뒤에 켠 선택 파일에 꺼 둔 파일에 없는 줄이 생기면 7 이 켜지 않는다", func(t *testing.T) {
+	procRun(t, "5 뒤에 켠 선택 파일에 꺼 둔 파일에 없는 줄이 생기면 7 이 켜지 않는다", func(t *testing.T) {
 		r := newProcRig(t, shell, procs)
 		r.write(r.off(), updatePGSel)
 		r.write(r.data("fd.db"), "old")
@@ -1078,7 +1093,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	//   일회 컨테이너의 경로 표)를 꺼 둔 파일의 신뢰 주소와 맞대고, 밖이면 아무것도 안 바꾸고 고칠 값을 대며 선다. 망이 없으면 같은
 	//   자리에서 compose 가 서고 아무것도 안 바뀐다. 켠 파일 · 꺼 둔 파일을 똑같이 고쳐야 이어 가고(한쪽만 고치면 offkeeps 가 선다),
 	//   7 이 켠 파일이 그 값을 지닌다. 한때 2 는 망도 신뢰 주소도 재지 않고 내려, 8 이 띄운 서버가 프록시의 모든 요청을 403 으로 냈다.
-	t.Run("2 는 내리기 전에 이 판의 망과 신뢰 주소를 잰다", func(t *testing.T) {
+	procRun(t, "2 는 내리기 전에 이 판의 망과 신뢰 주소를 잰다", func(t *testing.T) {
 		const was, next, other = "192.0.2.1", "198.51.100.1", "203.0.113.7"
 		r := upgradeRig(t, shell, procs)
 		route := filepath.Join(t.TempDir(), "route")
@@ -1126,7 +1141,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("2 의 맞대기(%d)가 내리기(%d) 전에 돌지 않았다:\n%s", dd, d, strings.Join(calls, "\n"))
 		}
 	})
-	t.Run("옛 서버를 못 내리면 아무것도 안 옮긴다", func(t *testing.T) {
+	procRun(t, "옛 서버를 못 내리면 아무것도 안 옮긴다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_FAIL"] = "-p oldp down$"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1141,7 +1156,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	//   덮으면 5 의 예행이 다시 「판이 낮다」로 선다. 다만 원본(fd.db · fd.db-wal)이 사본을 뜬 때의 지문(크기 · sha256, 사본 옆
 	//   fd-move.db.source)과 다르면(사본을 뜬 뒤 옛 서버가 원본에 썼다) 그 쓰기를 잃지 않게 짓기 전에 선다. 수정 시각으로 재던 때는
 	//   같은 초 안의 쓰기 · 시각을 되돌린 복원을 놓치고, 내용이 같은 touch 에 섰다.
-	t.Run("사본이 이미 있으면 3 이 다시 뜨지 않는다", func(t *testing.T) {
+	procRun(t, "사본이 이미 있으면 3 이 다시 뜨지 않는다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.copied("raised")
 		r.setMtime(r.data("fd.db"), time.Hour) // 시각만 바뀐 원본(내용 같음)은 쓰기가 아니다
@@ -1155,7 +1170,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		{"원본의 WAL 에 한 건 썼다", "fd.db-wal", "written"},
 		{"크기가 같은 쓰기", "fd.db", "new"},
 	} {
-		t.Run("사본을 뜬 뒤 "+tc.name+" - 3 이 짓기 전에 선다", func(t *testing.T) {
+		procRun(t, "사본을 뜬 뒤 "+tc.name+" - 3 이 짓기 전에 선다", func(t *testing.T) {
 			r := upgradeRig(t, shell, procs)
 			r.copied("stale")
 			r.write(r.data(tc.file), tc.body)
@@ -1169,7 +1184,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			}
 		})
 	}
-	t.Run("사본 옆에 지문이 없으면 3 이 짓기 전에 선다", func(t *testing.T) {
+	procRun(t, "사본 옆에 지문이 없으면 3 이 짓기 전에 선다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.data("fd-move.db"), "unknown-age")
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1179,7 +1194,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// 원장이 WAL 을 쓰면 읽고 쓰는 sqlite3 는 닫으며 체크포인트해 원본 파일을 바꾼다 - 3 은 읽기 전용으로 열어 원본(fd.db · fd.db-wal)을
 	// 바꾸지 않는다. 바꾸면 3 의 앞뒤 지문이 달라 3 이 선다(-readonly 를 빼면 이 시험이 빨갛다).
-	t.Run("WAL 원장: 3 이 뜬 사본은 WAL 의 쓰기를 담고 원본은 그대로며 6 이 원장 자리에 표지를 남긴다", func(t *testing.T) {
+	procRun(t, "WAL 원장: 3 이 뜬 사본은 WAL 의 쓰기를 담고 원본은 그대로며 6 이 원장 자리에 표지를 남긴다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.data("fd.db-wal"), "+wal")
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1192,7 +1207,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// 중요: 지문이 사본보다 늦었다 - 사본을 뜬 **뒤에** 한 번만 재서, 뜨는 동안의 쓰기가 사본에는 없고 지문에는 있었다(6 이 같다고
 	//   보고 표지를 남겼다). 3 은 뜨기 앞뒤로 지문을 재 다르면 사본을 버리고 선다.
-	t.Run("3 이 뜨는 동안 원본이 바뀌면 사본을 버리고 짓기 전에 선다", func(t *testing.T) {
+	procRun(t, "3 이 뜨는 동안 원본이 바뀌면 사본을 버리고 짓기 전에 선다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_SQLITE_RACE"] = "1"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1215,7 +1230,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// 3 의 첫 줄은 서버 컨테이너가 없는지 다시 본다 - 2 와 같은 함수(srvgone)다. 2 가 본 뒤 다른 프로젝트의 서버 컨테이너가 생겼으면
 	// 3 이 지문을 재고 사본을 뜨기 전에 선다.
-	t.Run("3 의 첫 줄이 서버 컨테이너가 없는지 다시 본다", func(t *testing.T) {
+	procRun(t, "3 의 첫 줄이 서버 컨테이너가 없는지 다시 본다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_NAMES_LATER"] = "flightdeck"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1226,7 +1241,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("2 를 지나 3 의 첫 줄에서 서지 않았다:\n%s", out)
 		}
 	})
-	t.Run("원장이 없으면 3 이 짓기 전에 선다", func(t *testing.T) {
+	procRun(t, "원장이 없으면 3 이 짓기 전에 선다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		_ = os.Remove(r.data("fd.db"))
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1234,7 +1249,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("원장이 없는데 3 이 이어 갔다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
 		}
 	})
-	t.Run("3 의 sqlite3 가 서면 반쯤 쓴 사본을 남기지 않고, 다시 붙여 넣으면 새로 뜬다", func(t *testing.T) {
+	procRun(t, "3 의 sqlite3 가 서면 반쯤 쓴 사본을 남기지 않고, 다시 붙여 넣으면 새로 뜬다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_SQLITE_FAIL"] = "1"
 		r.write(r.data("fd-move.db.part"), "half")
@@ -1253,7 +1268,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		version string
 		ok      bool
 	}{{"3.27.2", false}, {"3.9.0", false}, {"2.8.17", false}, {"3.28.0", true}, {"3.100.1", true}} {
-		t.Run("sqlite3 "+v.version, func(t *testing.T) {
+		procRun(t, "sqlite3 "+v.version, func(t *testing.T) {
 			r := upgradeRig(t, shell, procs)
 			r.env["FDT_SQLITE_VERSION"] = v.version
 			rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1273,7 +1288,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	}
 	// 지문은 없는 fd.db-wal 과 0 바이트 fd.db-wal 을 같은 상태로 본다 - 쓸 수 있는 디렉토리의 읽기 전용 연결은 빈 WAL 을 남긴다(쓴 것이
 	// 없다). 커밋이 든 WAL(크기 · 해시가 다르다)은 여전히 다르다.
-	t.Run("3 의 읽기 전용 연결이 빈 WAL 을 남겨도 사본을 확정한다", func(t *testing.T) {
+	procRun(t, "3 의 읽기 전용 연결이 빈 WAL 을 남겨도 사본을 확정한다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_SQLITE_WAL_LEFT"] = "empty"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1284,7 +1299,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("대역이 빈 WAL 을 남기지 않았다(%q, %v) - 시험이 그 경우를 재지 않았다", raw, err)
 		}
 	})
-	t.Run("3 이 뜨는 동안 WAL 에 커밋이 들면 사본을 버리고 선다", func(t *testing.T) {
+	procRun(t, "3 이 뜨는 동안 WAL 에 커밋이 들면 사본을 버리고 선다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_SQLITE_WAL_LEFT"] = "commit"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1292,7 +1307,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("뜨는 동안 WAL 에 커밋이 들었는데 3 이 이어 갔다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
 		}
 	})
-	t.Run("sqlite3 가 없으면 2 전에 서고, 사본이 있으면 sqlite3 없이 간다", func(t *testing.T) {
+	procRun(t, "sqlite3 가 없으면 2 전에 서고, 사본이 있으면 sqlite3 없이 간다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.withoutSQLite()
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1309,7 +1324,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// 옛 판의 덩이는 사본 없이 원본을 옮기고 원본 옆(원장 자리)에 표지를 남긴다. 그 자리(원장 자리 표지는 있고 사본 표지는 없다)를
 	// 이 판의 덩이가 이으면 원본이 없는 사본을 뜨거나 원본을 다시 옮기려 든다 - 2 전에 서서 처방을 댄다.
-	t.Run("옛 판의 덩이로 옮기다 섰으면 이 판의 덩이로 잇지 않는다", func(t *testing.T) {
+	procRun(t, "옛 판의 덩이로 옮기다 섰으면 이 판의 덩이로 잇지 않는다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.data("fd.db.moved-to-postgres"), "")
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1320,7 +1335,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("덩이가 처방(「옛 판의 덩이로 옮기다 섰으면」)을 대지 않았다:\n%s", out)
 		}
 	})
-	t.Run("계정 검사가 서면 선택 파일을 켜지 않고, 다시 돌면 6 부터 잇는다", func(t *testing.T) {
+	procRun(t, "계정 검사가 서면 선택 파일을 켜지 않고, 다시 돌면 6 부터 잇는다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_WAIT"] = "1"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1348,7 +1363,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	// 바꾸기 전에 두 원장을 맞대고 처방을 대며 선다 - 원장 자리에 표지도 남기지 않는다(대조가 맞기 전에 표지를 남기면 db-roles 앞의
 	// migrate 가 원장 관문을 지나 Postgres 원장을 올리고, 원본은 옛 판이 못 연다). 그 맞대기가 판이 섞인 두 원장을 실제로 거절하는지는
 	// TestUpgradeStep6RefusesMixedVersions 가 6 의 그 명령을 진짜 원장에 돌려 잰다 - 여기서는 대역 docker 로 그 거절 뒤 덩이의 갈래만 본다.
-	t.Run("사본 표지가 있고 두 원장이 이관 판에서 맞지 않으면 6 이 계정 · 원장 자리 표지를 바꾸기 전에 선다", func(t *testing.T) {
+	procRun(t, "사본 표지가 있고 두 원장이 이관 판에서 맞지 않으면 6 이 계정 · 원장 자리 표지를 바꾸기 전에 선다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.copied("old")
 		r.write(r.data("fd-move.db.moved-to-postgres"), "")
@@ -1368,7 +1383,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	// ★ 막음: 사본을 뜬 뒤 옛 서버가 원본에 한 건 썼으면(수정 시각은 사본보다 옛것이어도) 6 이 원장 자리에 표지를 남기지 않는다 -
 	//   표지를 남기면 db-roles 앞의 migrate 가 원장 관문을 지나고, Postgres 원장은 그 한 건을 모른 채 서버가 뜬다.
 	for _, file := range []string{"fd.db", "fd.db-wal"} {
-		t.Run("6 에서 원본("+file+")이 사본을 뜬 때의 지문과 다르면 원장 자리에 표지를 남기지 않고 선다", func(t *testing.T) {
+		procRun(t, "6 에서 원본("+file+")이 사본을 뜬 때의 지문과 다르면 원장 자리에 표지를 남기지 않고 선다", func(t *testing.T) {
 			r := upgradeRig(t, shell, procs)
 			r.copied("old")
 			r.write(r.data("fd-move.db.moved-to-postgres"), "")
@@ -1383,7 +1398,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			}
 		})
 	}
-	t.Run("옛 자리의 선택 파일이 남았으면 compose 를 안 부른다", func(t *testing.T) {
+	procRun(t, "옛 자리의 선택 파일이 남았으면 compose 를 안 부른다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.write(r.data("compose.env"), "COMPOSE_FILE=compose.yaml:compose.postgres.yaml\n")
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1393,7 +1408,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// 어느 원장(볼륨 · DB)인지는 선택 파일에만 있다 - 셸이 주면(빈 값도) 새 셸에서 빠져 다른 볼륨을 고를 수 있어 관문이 선다.
 	for _, kv := range [][2]string{{"FD_PG_INSTANCE", "other"}, {"FD_PG_DATABASE", ""}} {
-		t.Run("셸이 "+kv[0]+" 를 주면 compose 를 안 부른다", func(t *testing.T) {
+		procRun(t, "셸이 "+kv[0]+" 를 주면 compose 를 안 부른다", func(t *testing.T) {
 			r := upgradeRig(t, shell, procs)
 			r.env[kv[0]] = kv[1]
 			rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1405,7 +1420,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			}
 		})
 	}
-	t.Run("표지 없이 선택 파일이 켜져 있으면 시작하지 않는다", func(t *testing.T) {
+	procRun(t, "표지 없이 선택 파일이 켜져 있으면 시작하지 않는다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		if err := os.Rename(r.off(), r.on()); err != nil {
 			t.Fatal(err)
@@ -1415,7 +1430,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("켜진 선택 파일 · 표지 없음에서 덩이가 compose 를 불렀다(rc=%s):\n%s", rc, strings.Join(calls, "\n"))
 		}
 	})
-	t.Run("켠 뒤 새 셸에서 이으면 띄우기 전에 선택 파일의 원장을 다시 맞댄다", func(t *testing.T) {
+	procRun(t, "켠 뒤 새 셸에서 이으면 띄우기 전에 선택 파일의 원장을 다시 맞댄다", func(t *testing.T) {
 		r := switchedOnRig(t, shell, procs)
 		rc, calls, out := r.run(r.work, newShellRepos, procs.upgrade)
 		if rc != "0" {
@@ -1430,7 +1445,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("켠 뒤 이은 덩이가 2-6 을 다시 돌았다:\n%s", joined)
 		}
 	})
-	t.Run("켠 뒤 맞대기가 서면 띄우지 않는다", func(t *testing.T) {
+	procRun(t, "켠 뒤 맞대기가 서면 띄우지 않는다", func(t *testing.T) {
 		r := switchedOnRig(t, shell, procs)
 		r.env["FDT_FAIL"] = "verify --from /data/fd-move.db$"
 		rc, calls, _ := r.run(r.work, newShellRepos, procs.upgrade)
@@ -1440,7 +1455,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// ★ 서버 컨테이너가 **있다**는 것만으로 7 의 맞대기를 건너뛰지 않는다. `ps -aq` 는 만들기만 하고 못 돈 컨테이너도 낸다 - 8 의 up
 	//   이 db · migrate 에서 서면 서버 컨테이너는 created 로 남고, 원장에 쓴 적이 없다.
-	t.Run("8 의 up 이 만들기만 하고 섰으면 다시 돌 때 맞댄 뒤에 띄운다", func(t *testing.T) {
+	procRun(t, "8 의 up 이 만들기만 하고 섰으면 다시 돌 때 맞댄 뒤에 띄운다", func(t *testing.T) {
 		r := switchedOnRig(t, shell, procs)
 		r.env["FDT_UP_CREATE_ONLY"] = "1"
 		if rc, calls, out := r.run(r.work, newShellRepos, procs.upgrade); rc == "0" || called(calls, upgradeVerify) == "" {
@@ -1462,7 +1477,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		}
 		r.write(filepath.Join(r.state, "hash"), hash+"\n")
 	}
-	t.Run("새 셸에서 서버 토큰 없이 이으면 fdc 가 렌더 · 기동 전에 선다", func(t *testing.T) {
+	procRun(t, "새 셸에서 서버 토큰 없이 이으면 fdc 가 렌더 · 기동 전에 선다", func(t *testing.T) {
 		// 막음: 서버를 내린 뒤 새 셸에서 FD_TOKEN · FD_AUTH 없이 8 의 fdc up 을 하면 서버가 공용 토큰 없이(무인증으로) 떴다.
 		for _, tok := range []string{"", "export FD_TOKEN='  '"} {
 			r := switchedOnRig(t, shell, procs)
@@ -1489,7 +1504,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("선택 파일의 FD_AUTH=accounts 줄로 fdc 가 공용 토큰 없이 띄우지 않았다(rc=%s · %q):\n%s\n%s", rc, r.authOf("up -d --build"), strings.Join(calls, "\n"), out)
 		}
 	})
-	t.Run("이 자리의 서버가 이미 돌았고 설정이 같으면 맞대지 않고 8 만 돈다", func(t *testing.T) {
+	procRun(t, "이 자리의 서버가 이미 돌았고 설정이 같으면 맞대지 않고 8 만 돈다", func(t *testing.T) {
 		r := switchedOnRig(t, shell, procs)
 		served(r, "h1")
 		rc, calls, out := r.run(r.work, newShellRepos, procs.upgrade)
@@ -1502,7 +1517,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			}
 		}
 	})
-	t.Run("이 자리에서 돈 서버의 설정이 지금과 다르면 띄우지 않는다", func(t *testing.T) {
+	procRun(t, "이 자리에서 돈 서버의 설정이 지금과 다르면 띄우지 않는다", func(t *testing.T) {
 		r := switchedOnRig(t, shell, procs)
 		served(r, "h1")
 		r.env["FDT_HASH"] = "h2"
@@ -1514,7 +1529,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("설정이 다르다는 사유를 대지 않았다:\n%s", out)
 		}
 	})
-	t.Run("서버 컨테이너의 상태를 못 읽으면 띄우지 않는다", func(t *testing.T) {
+	procRun(t, "서버 컨테이너의 상태를 못 읽으면 띄우지 않는다", func(t *testing.T) {
 		r := switchedOnRig(t, shell, procs)
 		served(r, "h1")
 		r.env["FDT_FAIL"] = "State.Status"
@@ -1523,7 +1538,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("상태 조회가 섰는데 덩이가 띄웠다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
 		}
 	})
-	t.Run("5 의 옮기기가 서면 이 기계의 사본 표지 자리를 댄다", func(t *testing.T) {
+	procRun(t, "5 의 옮기기가 서면 이 기계의 사본 표지 자리를 댄다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_FAIL"] = "import-sqlite --from /data/fd-move.db$"
 		rc, _, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1536,7 +1551,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// ★ 커밋은 됐는데 표지만 못 남겼다: 덩이가 댄 대로 이 기계에서 사본 옆에 표지를 남기고 다시 붙여 넣으면 다시 옮기지 않고(사본도
 	//   다시 뜨지 않고) 6 의 대조부터 잇는다.
-	t.Run("커밋 뒤 표지를 못 남겼으면 표지를 남기고 다시 붙여 넣을 때 다시 옮기지 않는다", func(t *testing.T) {
+	procRun(t, "커밋 뒤 표지를 못 남겼으면 표지를 남기고 다시 붙여 넣을 때 다시 옮기지 않는다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_IMPORT_NOMARK"] = "1"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1556,7 +1571,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	})
 	// 2 의 남은 컨테이너 조회가 실패해도 「안 남았다」로 읽지 않는다(빈 출력은 docker 가 섰다는 뜻일 수 있다).
 	for _, fail := range []string{"^ps -aq --filter label=com.docker.compose.project=oldp$", "^ps -a --format"} {
-		t.Run("2 의 조회가 실패하면 짓지도 옮기지도 않는다: "+fail, func(t *testing.T) {
+		procRun(t, "2 의 조회가 실패하면 짓지도 옮기지도 않는다: "+fail, func(t *testing.T) {
 			r := upgradeRig(t, shell, procs)
 			r.env["FDT_FAIL"] = fail
 			rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1565,7 +1580,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			}
 		})
 	}
-	t.Run("다른 프로젝트에 서버 컨테이너가 남았으면 짓지 않는다", func(t *testing.T) {
+	procRun(t, "다른 프로젝트에 서버 컨테이너가 남았으면 짓지 않는다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_NAMES"] = "flightdeck"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1579,7 +1594,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 		}
 	})
 	// 공백이 든 저장소 경로는 한 경로다 - 1 이 읽은 그대로 8 의 up 에 넘어간다.
-	t.Run("공백이 든 저장소 마운트가 8 에 그대로 넘어간다", func(t *testing.T) {
+	procRun(t, "공백이 든 저장소 마운트가 8 에 그대로 넘어간다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_MOUNTS"] = "/repos/team one\n/repos/two"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1587,7 +1602,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("공백 경로가 8 의 up 에 한 경로로 안 넘어갔다(rc=%s): %q\n%s", rc, c, out)
 		}
 	})
-	t.Run("저장소 마운트가 넷을 넘으면 1 이 서고 아무것도 안 부른다", func(t *testing.T) {
+	procRun(t, "저장소 마운트가 넷을 넘으면 1 이 서고 아무것도 안 부른다", func(t *testing.T) {
 		r := upgradeRig(t, shell, procs)
 		r.env["FDT_MOUNTS"] = "/r/1\n/r/2\n/r/3\n/r/4\n/r/5"
 		rc, calls, out := r.run(r.work, "fdwhere", procs.upgrade)
@@ -1595,7 +1610,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("마운트 다섯에 1 이 서지 않았다(rc=%s):\n%s\n%s", rc, strings.Join(calls, "\n"), out)
 		}
 	})
-	t.Run("결과를 모르는 5 를 다시 붙여 넣어도 두 번 옮기지 않고 가 를 댄다", func(t *testing.T) {
+	procRun(t, "결과를 모르는 5 를 다시 붙여 넣어도 두 번 옮기지 않고 가 를 댄다", func(t *testing.T) {
 		// 앞 실행의 5 가 커밋한 직후 끊겼다: Postgres 원장에 행이 있고 표지는 없다. 서버는 앞 실행이 내렸다 - 새 셸에서 1 의 끝 두
 		// 줄을 다시 준다.
 		r := newProcRig(t, shell, procs)
@@ -1620,7 +1635,7 @@ func checkUpgrade(t *testing.T, shell procShell, procs readmeProcs) {
 	// ★ fdwhere 는 조회(라벨 · 마운트)가 **모두** 성공한 뒤에야 p · w · FD_REPOS … 를 둔다 - 하나만 서도 셋 다 빈 채다. 서버가 없을
 	//   때만이 아니라 서버가 도는데 조회 하나가 실패할 때도 잰다(마운트를 먼저 읽고 라벨에서 서면 FD_REPOS 가 남았다).
 	for _, tc := range []struct{ name, fail string }{{"서버가 없다", ""}, {"라벨 조회가 실패한다", "Labels"}, {"마운트 조회가 실패한다", "Mounts"}} {
-		t.Run("fdwhere 가 못 읽으면 앞서 읽은 값을 비우고 덩이가 선다: "+tc.name, func(t *testing.T) {
+		procRun(t, "fdwhere 가 못 읽으면 앞서 읽은 값을 비우고 덩이가 선다: "+tc.name, func(t *testing.T) {
 			r := upgradeRig(t, shell, procs)
 			if tc.fail == "" {
 				_ = os.Remove(filepath.Join(r.state, "created"))
@@ -1691,7 +1706,7 @@ func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
 		{"사본과 맞지 않는다", func(r *procRig) { r.env["FDT_FAIL"] = "migrate verify" },
 			`가 끝: 사본과 맞지 않거나 못 쟀다|A done: no match with the copy, or not measured`, true},
 	} {
-		t.Run("재기: "+tc.name, func(t *testing.T) {
+		procRun(t, "재기: "+tc.name, func(t *testing.T) {
 			r := stopped(t)
 			tc.setup(r)
 			rc, calls, out := r.run(r.work, "", procs.measure)
@@ -1721,7 +1736,7 @@ func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
 		{"선택 파일이 켜져 있다", func(r *procRig) { _ = os.Rename(r.off(), r.on()) }},
 		{"서버가 돈다", func(r *procRig) { r.serverUp("newp", r.work) }},
 	} {
-		t.Run("재기가 선다: "+tc.name, func(t *testing.T) {
+		procRun(t, "재기가 선다: "+tc.name, func(t *testing.T) {
 			r := stopped(t)
 			tc.setup(r)
 			rc, calls, out := r.run(r.work, "", procs.measure)
@@ -1730,7 +1745,7 @@ func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
 			}
 		})
 	}
-	t.Run("돌아가기: 겹을 내리고 두 표지를 지우고 옛 판의 자리에서 띄운다", func(t *testing.T) {
+	procRun(t, "돌아가기: 겹을 내리고 두 표지를 지우고 옛 판의 자리에서 띄운다", func(t *testing.T) {
 		r := stopped(t)
 		rc, calls, out := r.run(r.work, backPrelude(r), procs.back)
 		if rc != "0" {
@@ -1759,7 +1774,7 @@ func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
 		}
 	})
 	// SQLite 원장의 선택 파일(덮개 줄 없이 계정 단계 줄)은 켜진 것이 아니다 - 재기 · 돌아가기가 서지 않고, 돌아간 서버는 그 줄로 뜬다.
-	t.Run("덮개 줄 없는 선택 파일은 켜진 것이 아니다", func(t *testing.T) {
+	procRun(t, "덮개 줄 없는 선택 파일은 켜진 것이 아니다", func(t *testing.T) {
 		r := stopped(t)
 		r.write(r.on(), "FD_AUTH=accounts\n")
 		if rc, calls, out := r.run(r.work, "", procs.measure); rc != "0" || !ran(called(calls, measureVerify), r.work, r.off()) {
@@ -1781,7 +1796,7 @@ func checkBeforeSwitchOn(t *testing.T, shell procShell, procs readmeProcs) {
 		// ★ 옛 판의 자리가 원장과 다른 판이면 그 compose 의 migrate 가 원본을 그 판으로 올린다 - 아무것도 바꾸기 전에 선다.
 		{"옛 판의 자리가 원장과 다른 판이다", backPrelude, func(r *procRig) { r.write(r.data("fd.db"), "v21") }},
 	} {
-		t.Run("돌아가기가 선다: "+tc.name, func(t *testing.T) {
+		procRun(t, "돌아가기가 선다: "+tc.name, func(t *testing.T) {
 			r := stopped(t)
 			tc.setup(r)
 			rc, calls, out := r.run(r.work, tc.prelude(r), procs.back)
@@ -1802,7 +1817,7 @@ func checkRecover(t *testing.T, shell procShell, procs readmeProcs) {
 		r.write(r.data("token"), "token-of-the-old-server")
 		return r
 	}
-	t.Run("원장과 같은 판의 자리에서 띄운다", func(t *testing.T) {
+	procRun(t, "원장과 같은 판의 자리에서 띄운다", func(t *testing.T) {
 		r := down(t)
 		rc, calls, out := r.run(r.work, "o='"+r.old+"'", procs.recover)
 		if up, ps := called(calls, "up -d --build"), called(calls, "ps -a"); rc != "0" || !ran(up, r.old, "") || !ran(ps, r.old, "") || len(composeCalls(calls)) != 2 {
@@ -1824,7 +1839,7 @@ func checkRecover(t *testing.T, shell procShell, procs readmeProcs) {
 		{"o 가 원장보다 높은 판이다", func(r *procRig) string { return "o='" + r.old + "'" }, func(r *procRig) { r.write(r.data("fd.db"), "v21") }},
 		{"o 가 판을 모르는 자리다", func(r *procRig) string { return "o='" + r.work + "'" }, func(*procRig) {}},
 	} {
-		t.Run("선다: "+tc.name, func(t *testing.T) {
+		procRun(t, "선다: "+tc.name, func(t *testing.T) {
 			r := down(t)
 			tc.setup(r)
 			before := r.read(r.data("fd.db"))
@@ -1837,7 +1852,7 @@ func checkRecover(t *testing.T, shell procShell, procs readmeProcs) {
 	// 원본을 22 로 올려도 된다는 동의는 새 원장을 만들어도 된다는 동의가 아니다 - 원본이 없거나 비었으면 raise_original=yes 도 fdlast ·
 	// compose 전에 선다(옛 판의 migrate 가 그 자리에 새 원장을 만들고 서버가 빈 원장으로 뜬다).
 	for _, empty := range []bool{false, true} {
-		t.Run(fmt.Sprintf("선다: raise_original=yes 인데 원본이 없다(0 바이트 %v)", empty), func(t *testing.T) {
+		procRun(t, fmt.Sprintf("선다: raise_original=yes 인데 원본이 없다(0 바이트 %v)", empty), func(t *testing.T) {
 			r := down(t)
 			if empty {
 				r.write(r.data("fd.db"), "")
@@ -1855,7 +1870,7 @@ func checkRecover(t *testing.T, shell procShell, procs readmeProcs) {
 	}
 	// fdlast 가 재사용하는 체크아웃은 태그의 커밋이 맞아도 고친 · 추적 안 된 파일(compose · 증분)이 빌드에 실린다 - 깨끗하지 않으면
 	// 아무것도 지우지 않고(checkout · clean · reset 을 안 부른다) 띄우기 전에 선다.
-	t.Run("선다: sqlite-last 체크아웃이 깨끗하지 않다", func(t *testing.T) {
+	procRun(t, "선다: sqlite-last 체크아웃이 깨끗하지 않다", func(t *testing.T) {
 		r := down(t)
 		if err := os.MkdirAll(filepath.Join(r.home, "flightdeck-sqlite-last", "server"), 0o755); err != nil {
 			t.Fatal(err)
@@ -1870,7 +1885,7 @@ func checkRecover(t *testing.T, shell procShell, procs readmeProcs) {
 			t.Fatalf("깨끗하지 않다는 사유를 대지 않았다:\n%s", out)
 		}
 	})
-	t.Run("원본을 올려도 된다고 고르면 sqlite-last 의 체크아웃에서 띄운다", func(t *testing.T) {
+	procRun(t, "원본을 올려도 된다고 고르면 sqlite-last 의 체크아웃에서 띄운다", func(t *testing.T) {
 		r := down(t)
 		rc, calls, out := r.run(r.work, "raise_original=yes", procs.recover)
 		last := filepath.Join(r.home, "flightdeck-sqlite-last")
@@ -2152,14 +2167,14 @@ const (
 // ★ compose 프로젝트 이름이 판 디렉토리라 판올림마다 망이 새로 생기던 때, 갱신 직후 모든 요청이 403 이었다 - 사슬의 맞대기는 렌더 ·
 // 마운트 · 기동 판정만 재 그것을 못 봤다.
 func TestUpdateSkillChainStopsBeforeTheProxyPeerBreaks(t *testing.T) {
+	t.Parallel()
 	const was, next = "192.0.2.1", "198.51.100.1"
 	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
 		chain := updateChain(t, f)
 		shell := skillShells(t)[0]
 		// 두 프록시 목록: 고칠 줄은 옛 게이트웨이 항목만 바꾸라고 한다 - 줄 통째 바꾸기(FD_TRUSTED_PROXY=<값>)는 다른 프록시 항목을 지운다.
 		for _, tc := range []struct{ name, rest string }{{"한 항목", ""}, {"두 프록시", ",203.0.113.7/32"}} {
-			t.Run(f+"/"+shell.name+"/"+tc.name, func(t *testing.T) {
-				t.Parallel()
+			procRun(t, f+"/"+shell.name+"/"+tc.name, func(t *testing.T) {
 				r := newProcRig(t, shell, readmeProcs{})
 				dst := filepath.Join(r.home, ".claude", "plugins", "cache", "M", "flightdeck", "V")
 				if err := os.MkdirAll(dst, 0o700); err != nil {
@@ -2269,11 +2284,11 @@ func TestRollbackFixesTheTrustBeforeStarting(t *testing.T) {
 //
 //	한다), 시험은 사슬을 글자로만 봐 초록이었다. 그래서 실제로 돌린다.
 func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
+	t.Parallel()
 	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
 		chain := updateChain(t, f)
 		for _, shell := range skillShells(t) {
-			t.Run(f+"/"+shell.name, func(t *testing.T) {
-				t.Parallel()
+			procRun(t, f+"/"+shell.name, func(t *testing.T) {
 				r := newProcRig(t, shell, readmeProcs{})
 				// 클라이언트 쪽 사본 - 사슬이 읽으면 안 되는 값이다.
 				for name, body := range map[string]string{"token": "client-copy", "config.json": `{"url": "http://127.0.0.1:7420", "token": "client-copy"}`} {
@@ -2508,6 +2523,7 @@ func TestUpdateSkillChainRunsInEveryShell(t *testing.T) {
 // ★ 한때 관문은 도는 서버의 FD_AUTH 로 쟀다 - 빈 토큰 accounts 서버에서 선택 파일을 transition 으로 고친(또는 빈 FD_AUTH= 줄) 채
 // 갱신하면 관문을 지나 내린 뒤, 공용 토큰 없이 transition 으로 뜨려 들었다.
 func TestTokenGateReadsTheNextStartMode(t *testing.T) {
+	t.Parallel()
 	gate := composeTokenGate
 	for _, f := range []string{"README.ko.md", "README.md"} {
 		text, _ := pasteSection(t, f, map[string]string{"README.ko.md": "\n## Postgres 원장\n", "README.md": "\n## Postgres ledger\n"}[f], 12)
@@ -2529,8 +2545,7 @@ func TestTokenGateReadsTheNextStartMode(t *testing.T) {
 	for _, readme := range []string{"README.ko.md", "README.md"} {
 		procs := loadReadmeProcs(t, readme)
 		for _, shell := range pasteShells(t) {
-			t.Run(readme+"/"+shell.name, func(t *testing.T) {
-				t.Parallel()
+			procRun(t, readme+"/"+shell.name, func(t *testing.T) {
 				for _, tc := range []struct {
 					name, file string
 					pass       bool
@@ -2568,21 +2583,19 @@ var boardReinstallHead = regexp.MustCompile(`^\[ ! -d ~/\.config/flightdeck-boar
 //	다시 설치하면, 그 사이 옛 보드가 사람 차례 카드를 「대기」에 두고 수신함에서 놓친다. 새 보드는 옛 이름도 읽어 옛 서버 곁에서 돌아도
 //	된다.
 func TestUpdateSkillReinstallsTheBoardFirst(t *testing.T) {
+	t.Parallel()
 	for _, f := range []string{"SKILL.ko.md", "SKILL.md"} {
 		chain := updateChain(t, f)
 		shell := skillShells(t)[len(pasteShells(t))] // 비대화형 bash
-		t.Run(f, func(t *testing.T) {
+		procRun(t, f, func(t *testing.T) {
 			r := newProcRig(t, shell, readmeProcs{})
 			dst := filepath.Join(r.home, ".claude", "plugins", "cache", "M", "flightdeck", "V")
 			if err := os.MkdirAll(filepath.Join(dst, "board"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			// 대역 install.sh - 부른 인자를 docker 기록과 같은 파일에 남긴다(차례를 한 줄로 잰다).
-			r.write(filepath.Join(dst, "board", "install.sh"),
+			linkTool(t, filepath.Join(dst, "board", "install.sh"),
 				"#!/bin/sh\necho \"BOARD $*\" >> \"$FDT_LOG\"\n[ -z \"${FDT_BOARD_FAIL-}\" ] || { echo BOARD_INSTALL_FAILED >&2; exit 1; }\necho BOARD_READY\n")
-			if err := os.Chmod(filepath.Join(dst, "board", "install.sh"), 0o755); err != nil {
-				t.Fatal(err)
-			}
 			script := r.sub(chain) + "\necho \"BLOCK_RC=$?\""
 			at := func(calls []string, pred func(string) bool) int {
 				for i, c := range calls {
@@ -2674,11 +2687,11 @@ func TestReadmeSQLiteLastSentenceNamesTheRaiseException(t *testing.T) {
 // ★ 한때 시험은 관리 명령 절의 srvsql 을 미리 넣고 덩이마다 새 셸로 재서, 문서 순서로 붙여 넣으면 6 이 정의 없는 srvsql 에서
 // 서는 것, sqlite-last 한 줄이 셸의 자리를 체크아웃 안으로 옮겨 다시 붙여 넣은 덩이가 다른 자리에서 짓는 것을 가렸다.
 func TestREADMEChunksRunInDocumentOrder(t *testing.T) {
+	t.Parallel()
 	for _, readme := range []string{"README.ko.md", "README.md"} {
 		procs := loadReadmeProcs(t, readme)
 		for _, shell := range pasteShells(t) {
-			t.Run(readme+"/"+shell.name, func(t *testing.T) {
-				t.Parallel()
+			procRun(t, readme+"/"+shell.name, func(t *testing.T) {
 				r := newProcRig(t, shell, procs)
 				r.write(r.data("fd.db"), "v21")
 				r.serverUp("oldp", r.old)
