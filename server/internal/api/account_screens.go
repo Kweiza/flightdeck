@@ -333,8 +333,8 @@ func (s *server) renderReset(w http.ResponseWriter, r *http.Request, status int,
 	s.render(w, r, status, screen.Reset{Error: why, Login: f.Login, ExpiresAt: f.ExpiresAt})
 }
 
-// handleResetConsume 은 재설정 링크로 암호를 정하고, 그 계정의 앞선 화면 세션을 모두 끝내고(열린 스트림도 끊는다), 새 세션으로
-// 로그인한다.
+// handleResetConsume 은 재설정 링크로 암호를 정하고, 그 계정의 앞선 화면 세션과 기기 토큰을 모두 끝내고(열린 스트림도 끊는다), 새
+// 세션으로 로그인한다.
 func (s *server) handleResetConsume(w http.ResponseWriter, r *http.Request) {
 	secretPageHeaders(w.Header())
 	if s.refusedCrossSite(w, r, "암호 정하기", "받은 재설정 링크의 화면에서 제출해라.") {
@@ -370,8 +370,11 @@ func (s *server) handleResetConsume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.grantLoginCookie(w, r, SessionCookieName, got.Cookie, int(auth.SessionTTL/time.Second))
-	s.renderResult(w, r, http.StatusOK, "암호를 정했다",
-		fmt.Sprintf("%s 계정의 암호를 바꾸고 로그인했다. 다른 브라우저의 로그인은 모두 끝났다.", got.Login), "/", "보드")
+	msg := fmt.Sprintf("%s 계정의 암호를 바꾸고 로그인했다. 다른 브라우저의 로그인은 모두 끝났다.", got.Login)
+	if got.RevokedDevices > 0 {
+		msg += fmt.Sprintf(" 이 계정의 기기 %d 대도 끊었다 - 계속 쓸 기기에서 fd login 을 다시 해라.", got.RevokedDevices)
+	}
+	s.renderResult(w, r, http.StatusOK, "암호를 정했다", msg, "/", "보드")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

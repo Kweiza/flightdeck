@@ -794,3 +794,132 @@ func TestDeviceActorLosesItsWritesWhenTheTokenRotates(t *testing.T) {
 		}
 	})
 }
+
+// addApprovedCode 는 계정 account 로 승인됐지만 아직 토큰으로 안 바꾼 기기 코드 하나를 넣는다.
+func addApprovedCode(t *testing.T, s *Store, hash, userCode, account string) {
+	t.Helper()
+	at, exp := fmtTime(authT0), fmtTime(authT0.Add(DeviceCodeTTL))
+	if _, err := s.db.Exec(`INSERT INTO device_code(code_hash, user_code, requested_name, requested_ip, requested_at, expires_at, approved_by,
+		approved_at) VALUES (?, ?, 'x', '192.0.2.1', ?, ?, ?, ?)`, hash, userCode, at, exp, account, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestResetRevokesTheAccountsDeviceTokens 는 재설정이 그 계정의 살아 있는 기기 토큰을 모두 기기 철회와 같은 꼴(원장 표지 · 이벤트)로
+// 끊고, 승인만 된 기기 코드를 지우며, 다른 계정의 기기 · 코드와 토큰 없는 옛 머신 · 이미 철회된 기기는 그대로 두는지 본다.
+func TestResetRevokesTheAccountsDeviceTokens(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		addAccount(t, s, "boss", auth.RoleAdmin)
+		addAccount(t, s, "kim", auth.RoleMember)
+		addAccount(t, s, "lee", auth.RoleMember)
+		k1, k2 := addDevice(t, s, "m-kim1", "kim", true), addDevice(t, s, "m-kim2", "kim", true)
+		addDevice(t, s, "m-kim-old", "kim", false)
+		gone := addDevice(t, s, "m-kim-gone", "kim", true)
+		if _, err := s.db.Exec(`UPDATE machine SET revoked_at = 'earlier', revoked_by = 'boss' WHERE id = 'm-kim-gone'`); err != nil {
+			t.Fatal(err)
+		}
+		lee := addDevice(t, s, "m-lee", "lee", true)
+		addApprovedCode(t, s, "h-kim", "KKKK-KKKK", "kim")
+		addApprovedCode(t, s, "h-lee", "LLLL-LLLL", "lee")
+
+		r, err := s.IssueResetLink(ctx, "kim", AccountActor("boss"), At(authT0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ConsumeReset(ctx, r.Token, fakeHash, "", At(authT0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RevokedDevices != 2 {
+			t.Fatalf("재설정이 철회한 기기 %d 대 - 2 여야 한다", got.RevokedDevices)
+		}
+		for _, tok := range []string{k1, k2} {
+			if f, err := s.DeviceCredential(ctx, auth.Hash(tok)); err != nil || !f.Revoked {
+				t.Fatalf("재설정 뒤 kim 의 기기 토큰이 살아 있다 %+v, %v", f, err)
+			}
+		}
+		if f, err := s.DeviceCredential(ctx, auth.Hash(lee)); err != nil || f.Revoked || f.Disabled {
+			t.Fatalf("kim 의 재설정이 lee 의 기기를 건드렸다 %+v, %v", f, err)
+		}
+		if n := countRows(t, s, `SELECT count(*) FROM machine WHERE id IN ('m-kim1', 'm-kim2') AND revoked_at = ? AND revoked_by = 'kim'`,
+			fmtTime(authT0)); n != 2 {
+			t.Fatalf("철회 표지(시각 · 누가)가 기기 철회와 다르다(%d 행)", n)
+		}
+		if n := countRows(t, s, `SELECT count(*) FROM machine WHERE id = 'm-kim-gone' AND revoked_at = 'earlier' AND revoked_by = 'boss'`); n != 1 {
+			t.Fatal("이미 철회된 기기의 표지를 다시 썼다")
+		}
+		if n := countRows(t, s, `SELECT count(*) FROM machine WHERE id = 'm-kim-old' AND revoked_at IS NULL AND token_hash IS NULL`); n != 1 {
+			t.Fatal("토큰 없는 옛 머신을 건드렸다")
+		}
+		// 이벤트는 기기 철회와 같은 꼴(machine.revoke 기기마다 하나)이다.
+		if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'machine.revoke'`); n != 2 {
+			t.Fatalf("machine.revoke %d 건 - 철회한 기기마다 하나여야 한다", n)
+		}
+		for _, m := range []string{"m-kim1", "m-kim2"} {
+			if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'machine.revoke' AND payload::jsonb @> jsonb_build_object(
+				'machine_id', ?::text, 'account_id', 'kim', 'by', 'kim')`, m); n != 1 {
+				t.Fatalf("%s 의 machine.revoke 꼴이 다르다", m)
+			}
+		}
+		if n := countRows(t, s, `SELECT count(*) FROM device_code WHERE code_hash = 'h-kim'`); n != 0 {
+			t.Fatal("kim 으로 승인된 기기 코드가 재설정 뒤에도 남아 교환할 수 있다")
+		}
+		if n := countRows(t, s, `SELECT count(*) FROM device_code WHERE code_hash = 'h-lee'`); n != 1 {
+			t.Fatal("kim 의 재설정이 lee 의 기기 코드를 지웠다")
+		}
+		if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'account.password_set' AND payload::jsonb @> '{"devices_revoked": 2,
+			"device_codes_dropped": 1}'`); n != 1 {
+			t.Fatal("password_set 이벤트에 철회 수가 없다")
+		}
+		assertNoRawSecret(t, s, k1, k2, gone, lee, r.Token)
+	})
+}
+
+// TestResetAndDeviceRevokeRaceStandOnce 는 같은 기기를 철회하는 관리자와 그 계정의 재설정이 동시에 돌아도 둘 다 서고, 기기는 한 번만
+// 철회되며(표지 하나 · machine.revoke 하나), 어느 쪽이 먼저든 끝에 그 계정의 기기 토큰이 하나도 안 남는지 본다.
+func TestResetAndDeviceRevokeRaceStandOnce(t *testing.T) {
+	onLedger(t, func(t *testing.T, s *Store) {
+		ctx := context.Background()
+		addAccount(t, s, "boss", auth.RoleAdmin)
+		addAccount(t, s, "kim", auth.RoleMember)
+		allow := func(auth.Principal, string) error { return nil }
+		for round := 0; round < 6; round++ {
+			m := "m-race" + string(rune('a'+round))
+			other := m + "-2"
+			addDevice(t, s, m, "kim", true)
+			addDevice(t, s, other, "kim", true)
+			r, err := s.IssueResetLink(ctx, "kim", AccountActor("boss"), At(authT0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wg sync.WaitGroup
+			var resetErr, revokeErr error
+			var res ResetResult
+			var rev Revocation
+			wg.Add(2)
+			go func() { defer wg.Done(); res, resetErr = s.ConsumeReset(ctx, r.Token, fakeHash, "", At(authT0)) }()
+			go func() {
+				defer wg.Done()
+				rev, revokeErr = s.RevokeMachine(ctx, m, auth.Principal{AccountID: "boss"}, allow, At(authT0))
+			}()
+			wg.Wait()
+			if resetErr != nil || revokeErr != nil {
+				t.Fatalf("재설정 대 철회: reset=%v revoke=%v", resetErr, revokeErr)
+			}
+			// 철회가 먼저면 재설정은 남은 하나만, 재설정이 먼저면 철회는 쓰기 0 이다.
+			switch {
+			case rev.Changed && res.RevokedDevices == 1:
+			case !rev.Changed && res.RevokedDevices == 2:
+			default:
+				t.Fatalf("재설정 대 철회의 몫이 겹치거나 빠졌다: revoke.Changed=%v reset=%d", rev.Changed, res.RevokedDevices)
+			}
+			if n := countRows(t, s, `SELECT count(*) FROM event WHERE kind = 'machine.revoke' AND payload::jsonb ->> 'machine_id' = ?`, m); n != 1 {
+				t.Fatalf("%s 의 machine.revoke %d 건 - 한 번이어야 한다", m, n)
+			}
+			if n := countRows(t, s, `SELECT count(*) FROM machine WHERE account_id = 'kim' AND token_hash IS NOT NULL AND revoked_at IS NULL`); n != 0 {
+				t.Fatalf("재설정 대 철회 뒤 kim 의 기기 토큰 %d 개가 살아 있다", n)
+			}
+		}
+	})
+}

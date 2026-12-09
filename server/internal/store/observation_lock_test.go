@@ -182,10 +182,11 @@ func TestObsWaitsForAPendingCredentialChange(t *testing.T) {
 	})
 }
 
-// 관측 트랜잭션이 먼저 자격 행을 잡았으면 실제 자격 변경 넷(토큰 교체 · 철회 · 계정 끄기 · 관리자 복구의 다시 켜기)은 그 커밋을 기다린다 -
-// 적재는 그대로 서고 변경은 그 뒤에 선다. beat 의 last_seen 갱신(TouchMachine)은 기다리지 않는다.
+// 관측 트랜잭션이 먼저 자격 행을 잡았으면 실제 자격 변경 다섯(토큰 교체 · 철회 · 계정 끄기 · 관리자 복구의 다시 켜기 · 암호 재설정의 기기
+// 철회)은 그 커밋을 기다린다 - 적재는 그대로 서고 변경은 그 뒤에 선다. beat 의 last_seen 갱신(TouchMachine)은 기다리지 않는다.
 func TestCredentialChangesWaitForAnOpenObsTx(t *testing.T) {
 	ctx := context.Background()
+	var resetToken string
 	for _, c := range []struct {
 		name    string
 		prepare func(t *testing.T, s *Store)
@@ -211,6 +212,18 @@ func TestCredentialChangesWaitForAnOpenObsTx(t *testing.T) {
 			_, err := s.RecoverAdmin(ctx, "a", obsT0)
 			return err
 		}, `SELECT count(*) FROM account WHERE id = 'a' AND disabled_at IS NULL`},
+		// 재설정은 기기 행을 잡지 않고 계정 행 하나를 잡는다(관측이 계정 행 → 기기 행 순이라 그것으로 한 줄로 선다). 기기 행의 철회 UPDATE 는
+		// FOR KEY SHARE 와 안 부딪히므로, 계정 행 잠금을 빼면 관측이 쥔 동안 끝난다.
+		{"암호 재설정", func(t *testing.T, s *Store) {
+			g, err := s.IssueResetLink(ctx, "a", AccountActor("adm"), At(obsT0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resetToken = g.Token
+		}, func(s *Store) error {
+			_, err := s.ConsumeReset(ctx, resetToken, "new-hash", "", At(obsT0))
+			return err
+		}, `SELECT count(*) FROM machine WHERE id = 'm-a' AND revoked_at IS NOT NULL`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, pa, _ := obsLedger(t)
@@ -478,6 +491,9 @@ func TestMigratorWaitsForObsWithoutHoldingBusinessWrites(t *testing.T) {
 // 자격 칸(machine.token_hash · revoked_at, account.disabled_at)을 바꾸는 저장 계층 함수는 모두 그 갱신 문장 **앞에서** lockCredRow 를
 // 부른다 - 관측과 자격 행에서 한 줄로 서는 약속이 새 길에서 빠지지 않게. 토큰 교체는 token_hash 유일 색인 때문에 잠금 없이도 갱신이
 // FOR UPDATE 세기를 받지만, 판정할 옛 값을 잠금 뒤에 읽는 순서까지 같은 규칙으로 잰다. 수는 소스에서 찾는다.
+//
+// 갱신 문장이 잠금 없는 도우미(revokeMachineRow 처럼 여러 길이 같이 쓰는 한 자리)에 있으면, 그 도우미를 부르는 **모든** 자리가 그 호출
+// 앞에서 lockCredRow 를 불러야 한다(한 겹만 따라간다 - 도우미를 부르는 도우미는 그 자체가 거절이다). 부르는 자리가 없는 도우미도 거절이다.
 func TestCredentialWritesTakeTheCredRowLockFirst(t *testing.T) {
 	credWrite := regexp.MustCompile(`(?s)UPDATE\s+(machine\s+SET\b.*\b(token_hash|revoked_at)\s*=|account\s+SET\b.*\bdisabled_at\s*=)`)
 	files, err := filepath.Glob("*.go")
@@ -485,7 +501,25 @@ func TestCredentialWritesTakeTheCredRowLockFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
+	firstCall := func(body ast.Node, name string, after token.Pos) []token.Pos {
+		var out []token.Pos
+		ast.Inspect(body, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if id, ok := c.Fun.(*ast.Ident); ok && id.Name == name && c.Pos() > after {
+					out = append(out, c.Pos())
+				}
+			}
+			return true
+		})
+		return out
+	}
+	type fnInfo struct {
+		decl *ast.FuncDecl
+		lock token.Pos
+	}
+	var fns []fnInfo
 	writes := 0
+	helpers := map[string]string{} // 잠금 없이 자격 칸을 바꾸는 도우미 → 그 갱신 자리
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -500,14 +534,10 @@ func TestCredentialWritesTakeTheCredRowLockFirst(t *testing.T) {
 				continue
 			}
 			lock := token.NoPos
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				if c, ok := n.(*ast.CallExpr); ok {
-					if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "lockCredRow" && lock == token.NoPos {
-						lock = c.Pos()
-					}
-				}
-				return true
-			})
+			if locks := firstCall(fn.Body, "lockCredRow", token.NoPos); len(locks) > 0 {
+				lock = locks[0]
+			}
+			fns = append(fns, fnInfo{fn, lock})
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				lit, ok := n.(*ast.BasicLit)
 				if !ok || lit.Kind != token.STRING {
@@ -518,11 +548,29 @@ func TestCredentialWritesTakeTheCredRowLockFirst(t *testing.T) {
 					return true
 				}
 				writes++
-				if lock == token.NoPos || lock > lit.Pos() {
+				switch {
+				case lock == token.NoPos && fn.Recv == nil:
+					helpers[fn.Name.Name] = fset.Position(lit.Pos()).String()
+				case lock == token.NoPos || lock > lit.Pos():
 					t.Errorf("%s %s: 자격 칸 갱신 앞에 lockCredRow 가 없다", fset.Position(lit.Pos()), fn.Name.Name)
 				}
 				return true
 			})
+		}
+	}
+	for helper, at := range helpers {
+		callers := 0
+		for _, f := range fns {
+			for _, call := range firstCall(f.decl.Body, helper, token.NoPos) {
+				callers++
+				if _, isHelper := helpers[f.decl.Name.Name]; isHelper || f.lock == token.NoPos || f.lock > call {
+					t.Errorf("%s %s: 잠금 없이 자격 칸을 바꾸는 %s(%s)를 lockCredRow 앞에서 부른다", fset.Position(call), f.decl.Name.Name,
+						helper, at)
+				}
+			}
+		}
+		if callers == 0 {
+			t.Errorf("%s %s: 자격 칸 갱신 앞에 lockCredRow 가 없고 부르는 자리도 없다", at, helper)
 		}
 	}
 	if writes < 4 {

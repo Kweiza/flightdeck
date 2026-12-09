@@ -809,7 +809,10 @@ run `fd login <server>`.
 - `/login` - sign in with a login name and password, or with a login code (issued by bootstrap or `fd admin recover`).
 - `/invite/<token>` - the invited person picks a login name, display name and password, signs up and is signed in on the spot (the
   link lasts 7 days and works once).
-- `/reset/<token>` - set a new password (the link lasts 24 hours and works once). Every other web sign-in of that account ends.
+- `/reset/<token>` - set a new password (the link lasts 24 hours and works once). Every other web sign-in of that account ends, and
+  **so do all of its device tokens** - fd on those devices gets a 401 saying the token was revoked. Run `fd login <server address>` again
+  on each device you keep using (a device request that was approved but has not received its token yet is dropped too, so redo that
+  `fd login` as well).
 - `/device` - approve a device by typing the code `fd login` showed in the terminal. Before approving it shows the requesting device
   name, address and time, and which device the token will attach to (a new device, or replacing an existing one).
 - `/admin` - opens only for an admin's web sign-in (not with an admin's device token). Issue and revoke invite links; change an
@@ -1350,17 +1353,18 @@ only a start-up warning). Before deleting the line, bind the publish to loopback
 **Moving up to a certificate over `https`.** Credentials that crossed the network in the clear keep working after TLS is on. Turn on
 `files` or `proxy` as in step 1 of "Moving to the accounts stage" (delete the `FD_ALLOWED_HOSTS` line), then:
 
+- First, each person changes their password (a password reset link issued on `/admin`). Every other screen sign-in of that account (the
+  session cookies from the plaintext days) and every device token of that account ends - so do this **before** the device sign-ins
+  below. Done afterwards, it also ends the device tokens just received and `fd login` has to be run once more.
 - On each device change the server entry's address first: `fd setup --url https://<server>:7420` changes the first server entry's address
   and removes its plaintext consent. `fd login https://…` alone sees another scheme as another server and creates a new entry - the
   repositories stay bound to the old `http` entry. A repository bound to an entry other than the first is bound again, after signing in to
   the new entry, with `fd project register --server <new entry>` in that repository.
 - Then get a new device token with `fd login https://<server>:7420`. With the address changed, fd does not offer the old token as proof,
-  so a new device row is created - revoke every device row from the plaintext days in the device list on `/admin` (until revoked, the old
-  tokens work).
+  so a new device row is created. The plaintext-era device rows of accounts whose password was changed are already revoked - revoke the
+  rest in the device list on `/admin` (until revoked, the old tokens work).
 - Check without `FD_URL` that it points to `https`: the server address in `env -u FD_URL fd whoami` and the "plaintext consent not needed"
   line in `env -u FD_URL fd doctor`. Run them inside the repository (the repository binding picks the server).
-- Each person changes their password (a password reset link issued on `/admin`). Every other screen sign-in of that account (the session
-  cookies from the plaintext days) ends.
 - If the shared token ever crossed the network in the clear, rotate it (steps 7 and 8 of "Moving to the accounts stage").
 
 ## Attachments

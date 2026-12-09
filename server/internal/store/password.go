@@ -193,14 +193,19 @@ func (s *Store) ResetView(ctx context.Context, token string, now time.Time) (Res
 }
 
 // ResetResult 는 재설정 결과다. 세션은 그 계정의 새 것이고, EndedSessions 는 지운 앞선 세션들의 id 해시다(표면이 그 스트림을 끊는다).
+// RevokedDevices 는 이 재설정이 철회한 기기 토큰 수다(그 기기들은 fd login 으로 다시 묶어야 한다).
 type ResetResult struct {
 	WebLogin
-	Login         string
-	EndedSessions []string
+	Login          string
+	EndedSessions  []string
+	RevokedDevices int
 }
 
-// ConsumeReset 은 재설정 링크를 한 번 써서 암호를 바꾸고, 그 계정의 앞선 화면 세션 · 로그인 코드를 모두 지우고, 새 세션을 연다.
-// passwordHash 는 표면이 잠금 밖에서 해시한 글이다.
+// ConsumeReset 은 재설정 링크를 한 번 써서 암호를 바꾸고, 그 계정의 앞선 화면 세션 · 로그인 코드와 기기 토큰을 모두 끝내고, 새 세션을
+// 연다. passwordHash 는 표면이 잠금 밖에서 해시한 글이다.
+//
+// ★ 재설정은 계정을 되찾는 길이라 그 계정의 자격증명을 전부 끊는다(설계 「관리자 화면」). 화면 세션만 끝내고 기기 토큰을 남기면, 탈취한
+// 쪽이 그사이 묶은 기기가 재설정 뒤에도 그 계정으로 계속 쓴다.
 func (s *Store) ConsumeReset(ctx context.Context, token, passwordHash, userAgent string, clock Clock) (ResetResult, error) {
 	if passwordHash == "" {
 		return ResetResult{}, errors.New("재설정에 암호 해시가 없다")
@@ -225,13 +230,17 @@ func (s *Store) ConsumeReset(ctx context.Context, token, passwordHash, userAgent
 		if err != nil {
 			return err
 		}
+		dev, err := revokeAccountDevices(t, f.AccountID, now)
+		if err != nil {
+			return err
+		}
 		login, err := t.openWebSession(f.AccountID, userAgent, now)
 		if err != nil {
 			return err
 		}
-		out = ResetResult{WebLogin: login, Login: f.Login, EndedSessions: ended}
+		out = ResetResult{WebLogin: login, Login: f.Login, EndedSessions: ended, RevokedDevices: dev.devices}
 		t.LogEvent("account.password_set", "", "", map[string]any{"account_id": f.AccountID, "via": "reset_link",
-			"sessions_ended": len(ended)})
+			"sessions_ended": len(ended), "devices_revoked": dev.devices, "device_codes_dropped": dev.codes})
 		return nil
 	})
 	if err != nil {
@@ -282,6 +291,52 @@ func endAccountSessions(t *Tx, accountID string) ([]string, error) {
 		t.EndCredential(CredentialEnd{Kind: EndWebSession, ID: h, Reason: EndRevoked})
 	}
 	return ended, nil
+}
+
+// revokedDevices 는 revokeAccountDevices 가 끝낸 수다.
+type revokedDevices struct {
+	devices int
+	codes   int64
+}
+
+// revokeAccountDevices 는 계정의 살아 있는 기기 토큰을 모두 철회하고(기기마다 revokeMachineRow - 기기 철회와 같은 원장 · 끊기 · 기록),
+// 그 계정으로 승인됐지만 아직 토큰으로 안 바꾼 기기 코드를 지운다(승인한 기기가 재설정 뒤에 교환해 새 토큰을 받지 않게). 부르는 쪽이
+// 토큰 없는 옛 머신 · 이미 철회된 기기는 건드리지 않는다. 철회의 「누가」는 그 계정 자신이다(재설정 링크를 쓴 사람).
+//
+// ★ 기기 목록을 읽기 **전에** 그 계정 행을 잡는다(lockCredRow). 관측 트랜잭션은 계정 행 → 기기 행 순으로 FOR KEY SHARE 를 잡고 기기
+// 철회 UPDATE 는 그와 안 부딪히므로, 계정 행 하나로 그 계정의 모든 기기 관측과 한 줄로 선다(잡는 자격 행은 하나뿐이다). 다른 업무 쓰기와는
+// 이미 전역 쓰기 잠금으로 줄 섰다.
+func revokeAccountDevices(t *Tx, accountID string, now time.Time) (revokedDevices, error) {
+	var d revokedDevices
+	if err := lockCredRow(t, credAccount, accountID); err != nil {
+		return d, err
+	}
+	var ids []string
+	if err := eachRow(t.ctx, t.tx, `SELECT id FROM machine WHERE account_id = ? AND token_hash IS NOT NULL AND revoked_at IS NULL ORDER BY id`,
+		[]any{accountID}, "계정 기기", func(r *rowSet) error {
+			var id string
+			if err := r.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+			return nil
+		}); err != nil {
+		return d, err
+	}
+	for _, id := range ids {
+		if err := revokeMachineRow(t, id, accountID, accountID, now); err != nil {
+			return d, err
+		}
+	}
+	d.devices = len(ids)
+	res, err := t.tx.ExecContext(t.ctx, `DELETE FROM device_code WHERE approved_by = ? AND issued_machine IS NULL`, accountID)
+	if err != nil {
+		return d, fmt.Errorf("승인된 기기 코드 지우기 실패: %w", err)
+	}
+	if d.codes, err = res.RowsAffected(); err != nil {
+		return d, err
+	}
+	return d, nil
 }
 
 // SetAccountRole 은 계정의 역할을 바꾼다. 마지막으로 켜진 관리자를 내리는 것은 거절한다(RefuseLastAdmin). 같은 역할이면 아무것도 안

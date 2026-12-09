@@ -420,28 +420,40 @@ func (s *Store) RevokeMachine(ctx context.Context, machineID string, by auth.Pri
 		if !token.Valid {
 			return refused(RefuseNoDeviceToken, "이 기기에는 기기 토큰이 없다 - 철회할 것이 없다(FD_TOKEN 으로 붙는 기기는 FD_TOKEN 을 바꿔 끊는다)")
 		}
-		// 이미 철회된 기기도 끊는다 - 그 기기의 열린 스트림은 어느 쪽이든 자격이 없다(끊는 것은 안전하다).
-		t.EndCredential(CredentialEnd{Kind: EndMachine, ID: machineID, Reason: EndRevoked})
 		if revoked.Valid {
+			// 이미 철회된 기기도 끊는다 - 그 기기의 열린 스트림은 어느 쪽이든 자격이 없다(끊는 것은 안전하다).
+			t.EndCredential(CredentialEnd{Kind: EndMachine, ID: machineID, Reason: EndRevoked})
 			return nil
 		}
-		if _, err := t.tx.ExecContext(t.ctx, `UPDATE machine SET revoked_at = ?, revoked_by = ? WHERE id = ?`,
-			fmtTime(now), nullStr(who.AccountID), machineID); err != nil {
-			return fmt.Errorf("기기 철회 실패: %w", err)
-		}
-		// 그 기기에 planned 가 걸린 계정은 커밋 뒤 계획을 다시 잰다 - 철회한 기기는 후보 경계 밖이라 그 planned 를 곧바로 끝내고 다음 칸으로
-		// 간다(임대 기한까지 기다리지 않는다).
-		accts, err := t.plannedAccountsOn(machineID)
-		if err != nil {
+		if err := revokeMachineRow(t, machineID, account.String, who.AccountID, now); err != nil {
 			return err
 		}
-		t.planAccounts(accts)
 		r.Changed = true
-		t.LogEvent("machine.revoke", "", "", map[string]any{"machine_id": machineID, "account_id": account.String, "by": who.AccountID})
 		return nil
 	})
 	r.StreamsCut = t.streamsCut
 	return r, err
+}
+
+// revokeMachineRow 는 살아 있는 기기 토큰 하나를 철회하는 한 자리다(기기 철회 RevokeMachine · 암호 재설정 revokeAccountDevices). 부르는
+// 쪽이 같은 Tx 에서 자격 행을 잡고(lockCredRow - 기기 철회는 그 기기 행, 재설정은 그 계정 행) 그 기기가 아직 철회 전임을 읽은 뒤에
+// 부른다. 커밋 뒤 그 기기의 스트림을 끊고, planned 가 걸린 계정의 계획을 다시 재며, machine.revoke 를 남긴다 - 길이 둘이어도 원장 ·
+// 끊기 · 기록의 꼴이 같다. by 는 원장에 남는 「누가」다(빈 글이면 NULL - FD_TOKEN 전환 단계).
+func revokeMachineRow(t *Tx, machineID, account, by string, now time.Time) error {
+	t.EndCredential(CredentialEnd{Kind: EndMachine, ID: machineID, Reason: EndRevoked})
+	if _, err := t.tx.ExecContext(t.ctx, `UPDATE machine SET revoked_at = ?, revoked_by = ? WHERE id = ?`,
+		fmtTime(now), nullStr(by), machineID); err != nil {
+		return fmt.Errorf("기기 철회 실패: %w", err)
+	}
+	// 그 기기에 planned 가 걸린 계정은 커밋 뒤 계획을 다시 잰다 - 철회한 기기는 후보 경계 밖이라 그 planned 를 곧바로 끝내고 다음 칸으로
+	// 간다(임대 기한까지 기다리지 않는다).
+	accts, err := t.plannedAccountsOn(machineID)
+	if err != nil {
+		return err
+	}
+	t.planAccounts(accts)
+	t.LogEvent("machine.revoke", "", "", map[string]any{"machine_id": machineID, "account_id": account, "by": by})
+	return nil
 }
 
 // SetAccountDisabled 는 계정을 끄거나 켠다. 마지막으로 켜진 관리자를 끄는 것은 거절한다(RefuseLastAdmin) - 끄면 화면으로

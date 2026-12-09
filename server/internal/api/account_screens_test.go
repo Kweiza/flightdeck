@@ -306,12 +306,18 @@ func TestAdminReplayAfterDemotionIsRefused(t *testing.T) {
 	}
 }
 
-// TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode 는 재설정 링크가 한 번 쓰이고, 앞선 화면 세션을 끝내고, /login 의 토큰 칸에서는
-// 안 듣는지(옛 판의 /login 도 그 꼴을 모른다 - 표가 다르다) 본다.
+// TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode 는 재설정 링크가 한 번 쓰이고, 앞선 화면 세션과 그 계정의 기기 토큰을 끝내고(다른
+// 계정의 기기는 그대로), /login 의 토큰 칸에서는 안 듣는지(옛 판의 /login 도 그 꼴을 모른다 - 표가 다르다) 본다.
 func TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode(t *testing.T) {
 	e := newAccountEnv(t)
 	kimCookie, _ := e.signup(e.invite(auth.RoleMember), "kim", "")
 	kim := e.accountID("kim")
+	kimTok, adminTok := e.device("m-kim", kim), e.device("m-admin", e.admin.AccountID)
+	for _, tok := range []string{kimTok, adminTok} {
+		if w := e.do(http.MethodGet, dash, nil, bearer(tok)); w.Code != http.StatusOK {
+			t.Fatalf("재설정 전 기기 토큰 %d", w.Code)
+		}
+	}
 	w := e.form(adminResetLinkPath, url.Values{"id": {kim}}, e.adminCookie)
 	if w.Code != http.StatusOK {
 		t.Fatalf("재설정 링크 %d %s", w.Code, w.Body.String())
@@ -339,9 +345,19 @@ func TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("암호 정하기 %d %s", w.Code, w.Body.String())
 	}
+	if res := view[screen.Result](t, w); !strings.Contains(res.Message, "기기 1 대") || !strings.Contains(res.Message, "fd login") {
+		t.Fatalf("재설정 결과가 끊긴 기기와 다시 묶는 법을 안 알린다: %q", res.Message)
+	}
 	fresh := cookieOf(t, w)
 	if w := e.page(DeviceVerifyPath, kimCookie); w.Code != http.StatusUnauthorized {
 		t.Fatalf("재설정 뒤 옛 세션 %d", w.Code)
+	}
+	// 그 계정의 기기 토큰은 기기 철회와 같은 401 이고, 다른 계정의 기기는 그대로다.
+	if w := e.do(http.MethodGet, dash, nil, bearer(kimTok)); w.Code != http.StatusUnauthorized || errorOf(t, w)["code"] != auth.CodeCredentialRevoked {
+		t.Fatalf("재설정 뒤 그 계정의 기기 토큰 %d %s", w.Code, w.Body.String())
+	}
+	if w := e.do(http.MethodGet, dash, nil, bearer(adminTok)); w.Code != http.StatusOK {
+		t.Fatalf("kim 의 재설정 뒤 관리자 기기 토큰 %d", w.Code)
 	}
 	if w := e.page(DeviceVerifyPath, fresh); w.Code != http.StatusOK {
 		t.Fatalf("재설정 뒤 새 세션 %d", w.Code)
@@ -357,7 +373,7 @@ func TestResetLinkFlowEndsOtherSessionsAndIsNotALoginCode(t *testing.T) {
 			t.Errorf("암호 %q 로그인 %d - %d 여야 한다", pw, rec.Code, want)
 		}
 	}
-	e.assertNoSecretInLogs(reset, fresh, kimCookie)
+	e.assertNoSecretInLogs(reset, fresh, kimCookie, kimTok, adminTok)
 }
 
 // grantedSession 은 응답이 구운 세션 쿠키 값이다(없거나 지우기면 빈 글).
