@@ -383,7 +383,7 @@ func TestAgentBatchGapAcrossFetches(t *testing.T) {
 	r.f.set(func() { r.f.attempts = append(r.f.attempts, a2) })
 	c.write(planText)
 	waitFor(t, "둘째 회수분 보고", func() bool { return r.f.reported()[2].Outcome == model.OutcomeDelivered })
-	at := s.times()
+	at := r.sentLines(t, s)
 	if len(at) != 2 {
 		t.Fatalf("받은 줄 %d 개, 둘이어야 한다: %q", len(at), s.lines())
 	}
@@ -420,7 +420,7 @@ func TestAgentFoldCarryNextBatch(t *testing.T) {
 		}
 		return true
 	})
-	at := s.times()
+	at := r.sentLines(t, s)
 	if len(at) < 2 {
 		t.Fatalf("받은 줄 %d 개 - 예산을 넘긴 요약은 다음 묶음 줄로 이어져야 한다: %q", len(at), s.lines())
 	}
@@ -462,12 +462,12 @@ func TestAgentBatchGapOtherSession(t *testing.T) {
 		waitFor(t, "a 의 첫 묶음 보고", func() bool { return r.f.reported()[1].Outcome == model.OutcomeDelivered })
 		r.f.set(func() { r.f.attempts = append(r.f.attempts, a2, b1) })
 		c.write(planText)
-		waitFor(t, "b 의 울림 · 보고", func() bool { return len(sb.times()) == 1 && r.f.reported()[3].Outcome == model.OutcomeDelivered })
+		waitFor(t, "b 의 울림 · 보고", func() bool { return len(sb.lines()) == 1 && r.f.reported()[3].Outcome == model.OutcomeDelivered })
 		return r, sa, sb
 	}
 	t.Run("다른 세션은 그 간격을 안 기다린다", func(t *testing.T) {
 		r, sa, _ := mixed(t, agentWait)
-		if n := len(sa.times()); n != 1 {
+		if n := len(r.sentLines(t, sa)); n != 1 {
 			t.Fatalf("a 가 묶음 간격(%v) 안에 줄 %d 개를 받았다 - 첫 묶음 하나여야 한다: %q", r.k.BatchGap, n, sa.lines())
 		}
 		if _, ok := r.f.reported()[2]; ok {
@@ -477,7 +477,7 @@ func TestAgentBatchGapOtherSession(t *testing.T) {
 	t.Run("미룬 세션은 간격 끝에 다시 회수한다", func(t *testing.T) {
 		r, sa, _ := mixed(t, 600*time.Millisecond)
 		waitFor(t, "a 의 둘째 묶음 보고", func() bool { return r.f.reported()[2].Outcome == model.OutcomeDelivered })
-		at := sa.times()
+		at := r.sentLines(t, sa)
 		if len(at) != 2 {
 			t.Fatalf("a 가 받은 줄 %d 개, 둘이어야 한다: %q", len(at), sa.lines())
 		}

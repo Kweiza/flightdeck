@@ -69,9 +69,9 @@ type agentKnobs struct {
 	Wall          func() time.Time // 벽시계(단조 값 없음)
 	Mono          func() time.Time // 단조 시계
 	Dial          ringDialer
-	// Rearm 은 시도 루프가 다음 깨움(미룬 세션의 회수 · 미룬 보고)을 d 뒤로 걸 때 그 d 를 받는다(nil 이면 안 부른다) - 시험이 건 대기를
-	// 노브 값과 맞대어 「곧」을 걸린 시간 없이 잰다.
-	Rearm func(d time.Duration)
+	// Rearm 은 시도 루프가 다음 깨움(미룬 세션의 회수 · 미룬 보고)의 타이머를 d 뒤로 다시 거는 자리다(nil 이면 t.Reset(d)). 거는 것
+	// 자체가 이것이라, 시험이 감싸 건 대기를 노브 값과 맞대면 「곧」을 걸린 시간 없이 잰다.
+	Rearm func(t *time.Timer, d time.Duration)
 	// Verify 는 서비스 모드의 새 판 후보 검증이다(nil 이면 그 판의 `bin/fd agent selfcheck` 자식 - runRootSelfcheck).
 	Verify func(ctx context.Context, root string) (string, error)
 }
@@ -1298,6 +1298,10 @@ func (s *serverAgent) attemptsLoop(ctx context.Context) {
 	gap := time.NewTimer(time.Hour) // 미룬 세션의 다음 회수 · 미룬 보고의 다음 차례
 	gap.Stop()
 	defer gap.Stop()
+	rearm := s.k.Rearm
+	if rearm == nil {
+		rearm = func(t *time.Timer, d time.Duration) { t.Reset(d) }
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -1315,10 +1319,7 @@ func (s *serverAgent) attemptsLoop(ctx context.Context) {
 			next = d
 		}
 		if next > 0 {
-			if s.k.Rearm != nil {
-				s.k.Rearm(next)
-			}
-			gap.Reset(next)
+			rearm(gap, next)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -464,13 +465,13 @@ func TestSnapshotTxLimitsRestartTheClock(t *testing.T) {
 
 // fakePGDump 는 pg_dump 자리에 둘 셸 스크립트다. 받은 argv 와 PG 환경을 rec 에 적고, body 를 돈다.
 //
-// ★ 돌려주기 전에 한 번 띄워 둔다(fakeWarmEnv - 아무것도 안 하고 끝난다). 갓 쓴 실행 파일의 첫 실행은 OS 의 검사를 받아 부하에서
+// ★ 돌려주기 전에 한 번 띄워 둔다(전용 인자 fakeWarmArg - 아무것도 안 하고 끝난다). 갓 쓴 실행 파일의 첫 실행은 OS 의 검사를 받아 부하에서
 // 수 초가 걸렸다 - 덤프 기한(시험은 2초)이 가짜가 뜨기도 전에 지나 「멈춘 덤프」 · 「선 실행기」를 재지 못했다. 그 첫 실행 몫은 덤프가
 // 아니므로 기한 창 밖으로 뺀다.
 //
 // 한계: 미리 띄우기는 첫 실행 몫만 지운다. 데워진 sh 의 기동(fork · exec)은 여전히 기한 창 안이라, 그것이 기한(2초 · 300ms)을 넘는
-// 부하에서는 가짜가 뜨기 전에 기한이 지난다. 300ms 시험(기한에 자식을 죽인다)은 가짜가 안 떴어도 같은 갈래(자식을 죽이고 기한을
-// 말한다)를 지나 상관없다. 2초 시험(TestPGDumpDeadlineStopsAHungDump · TestPGServerFreesTheLocksOfAStuckRunner ·
+// 부하에서는 가짜가 뜨기 전에 기한이 지난다. 자식을 죽이는 시험(기한에 자식을 죽인다)은 가짜가 뜬 신호를 받은 뒤 기한으로 끝내므로
+// 이 한계가 없다. 2초 시험(TestPGDumpDeadlineStopsAHungDump · TestPGServerFreesTheLocksOfAStuckRunner ·
 // TestPGDeadlineCoversAStalledPublish)은 기한이 서버 상한(snapshotTxLimits)과 한 값이라 기한을 가짜가 뜬 뒤부터 재는 이음매가 없고,
 // 노브를 키우면 시험마다 그만큼 기다린다 - 데워진 기동이 2초를 넘는 부하는 받아들인 한계로 둔다.
 func fakePGDump(t *testing.T, rec, body string) string {
@@ -480,7 +481,7 @@ func fakePGDump(t *testing.T, rec, body string) string {
 	}
 	p := filepath.Join(t.TempDir(), "pg_dump")
 	script := "#!/bin/sh\n" +
-		`[ -n "$` + fakeWarmEnv + `" ] && exit 0` + "\n" +
+		`[ "$1" = ` + fakeWarmArg + ` ] && exit 0` + "\n" +
 		`printf '%s\n' "$@" > "` + rec + `/args"` + "\n" +
 		`env | grep '^PG' | sort > "` + rec + `/env"` + "\n" +
 		`for a in "$@"; do case "$a" in --file=*) out="${a#--file=}";; esac; done` + "\n" +
@@ -488,16 +489,14 @@ func fakePGDump(t *testing.T, rec, body string) string {
 	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	warm := exec.Command(p)
-	warm.Env = append(os.Environ(), fakeWarmEnv+"=1")
-	if out, err := warm.CombinedOutput(); err != nil {
+	if out, err := exec.Command(p, fakeWarmArg).CombinedOutput(); err != nil {
 		t.Fatalf("가짜 pg_dump 를 미리 띄우지 못했다: %v %s", err, out)
 	}
 	return p
 }
 
-// fakeWarmEnv 가 있으면 가짜 pg_dump 는 아무것도 안 하고 끝난다(fakePGDump 의 미리 띄우기).
-const fakeWarmEnv = "FD_TEST_FAKE_PGDUMP_WARM"
+// fakeWarmArg 가 첫 인자면 가짜 pg_dump 는 아무것도 안 하고 끝난다(fakePGDump 의 미리 띄우기 - dumpPG 는 이 인자를 안 넘긴다).
+const fakeWarmArg = "--fd-test-warm"
 
 func dirNames(t *testing.T, dir string) []string {
 	t.Helper()
@@ -629,19 +628,38 @@ func TestDumpPGRunsTheToolWithoutSecretsInArgv(t *testing.T) {
 	})
 
 	// 덤프 창의 문맥(backupPG)이 기한으로 끝나면 끝나지 않는 자식을 죽이고 기한을 말한다. 가짜는 30초 뒤 스스로 끝난다.
+	//
+	// ★ 기한은 가짜가 뜬 신호(pid 파일)를 받은 **뒤에** 덤프 창의 문맥을 그 원인으로 끝내 건다 - 시계로 걸면 자식이 뜨기도 전에 기한이 지나도
+	// 같은 오류가 나서 「뜬 자식을 죽인다」를 재지 못한다. 죽었는지는 그 pid 에 신호 0 을 보내 잰다.
 	t.Run("기한에 자식을 죽인다", func(t *testing.T) {
 		rec, dir := t.TempDir(), t.TempDir()
-		bin := fakePGDump(t, rec, `i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done; `+dumpHead(t, "ledger"))
-		const limit = 300 * time.Millisecond
-		dctx, cancel := context.WithTimeoutCause(ctx, limit, dumpDeadline{limit})
-		defer cancel()
-		start := time.Now()
-		_, err := dumpPG(dctx, tg, testJob(dir, bin), quietLog())
+		bin := fakePGDump(t, rec, `echo $$ > "`+rec+`/pid.tmp" && mv "`+rec+`/pid.tmp" "`+rec+`/pid"; `+
+			`i=0; while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i+1)); done; `+dumpHead(t, "ledger"))
+		dctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		done := make(chan error, 1)
+		go func() { _, err := dumpPG(dctx, tg, testJob(dir, bin), quietLog()); done <- err }()
+		var pid int
+		waitUntil(t, "가짜 pg_dump 가 뜬다", func() bool {
+			b, err := os.ReadFile(filepath.Join(rec, "pid"))
+			if err != nil {
+				return false
+			}
+			pid, err = strconv.Atoi(strings.TrimSpace(string(b)))
+			return err == nil
+		})
+		cancel(dumpDeadline{300 * time.Millisecond})
+		var err error
+		select {
+		case err = <-done:
+		case <-time.After(10 * time.Second): // 가짜는 스스로 30초 뒤에 끝난다
+			t.Fatal("기한에 끝난 덤프가 10초 안에 안 돌아온다 - 자식을 기한에 죽이지 않았다")
+		}
 		if err == nil || !strings.Contains(err.Error(), "pg_dump 를 멈췄다: 덤프 기한(300ms") {
 			t.Fatalf("기한을 넘긴 덤프: %v", err)
 		}
-		if took := time.Since(start); took > 10*time.Second {
-			t.Fatalf("기한 %s 의 덤프가 %s 걸렸다 - 자식을 기한에 죽이지 않았다", limit, took)
+		if p, ferr := os.FindProcess(pid); ferr == nil && p.Signal(syscall.Signal(0)) == nil {
+			t.Fatalf("기한에 끝난 덤프의 자식(pid %d)이 아직 산다", pid)
 		}
 		if names := dirNames(t, dir); len(names) != 0 {
 			t.Fatalf("기한을 넘긴 덤프가 남았다: %q", names)

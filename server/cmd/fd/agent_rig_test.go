@@ -452,7 +452,6 @@ type fakeSock struct {
 	ln   net.Listener
 	mu   sync.Mutex
 	got  []string
-	at   []time.Time // 줄마다 그 연결을 받은 때(agent 는 줄 하나에 연결 하나)
 }
 
 // shortDir 은 소켓을 둘 짧은 임시 폴더다(macOS 유닉스 소켓 경로 104바이트 한도 - t.TempDir 는 길다).
@@ -480,7 +479,6 @@ func newFakeSock(t *testing.T, path string) *fakeSock {
 			if err != nil {
 				return
 			}
-			accepted := time.Now()
 			go func() {
 				defer c.Close()
 				_ = c.SetReadDeadline(time.Now().Add(agentWait))
@@ -488,19 +486,12 @@ func newFakeSock(t *testing.T, path string) *fakeSock {
 				if len(b) > 0 {
 					s.mu.Lock()
 					s.got = append(s.got, string(b))
-					s.at = append(s.at, accepted)
 					s.mu.Unlock()
 				}
 			}()
 		}
 	}()
 	return s
-}
-
-func (s *fakeSock) times() []time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]time.Time(nil), s.at...)
 }
 
 func (s *fakeSock) lines() []string {
@@ -565,6 +556,7 @@ type agentRig struct {
 	backoffWait time.Duration
 	noByteWait  time.Duration
 	dialFn      func(ctx context.Context, path string) (net.Conn, error)
+	sent        map[string][]time.Time // 소켓 자리마다 agent 가 줄 하나를 쓰기 시작한 때(보내는 쪽 시각 - 쓰지 않은 연결은 안 든다)
 
 	logs   *lockedBuffer
 	out    *lockedBuffer
@@ -607,10 +599,22 @@ func newAgentRig(t *testing.T) *agentRig {
 		r.mu.Lock()
 		fn := r.dialFn
 		r.mu.Unlock()
-		if fn != nil {
-			return fn(ctx, path)
+		if fn == nil {
+			fn = dialUnix
 		}
-		return dialUnix(ctx, path)
+		c, err := fn(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		return &sentConn{Conn: c, first: func() {
+			at := time.Now()
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.sent == nil {
+				r.sent = map[string][]time.Time{}
+			}
+			r.sent[path] = append(r.sent[path], at)
+		}}, nil
 	}
 	r.k = k
 	t.Cleanup(func() {
@@ -671,6 +675,31 @@ func (r *agentRig) setDial(fn func(ctx context.Context, path string) (net.Conn, 
 	r.mu.Lock()
 	r.dialFn = fn
 	r.mu.Unlock()
+}
+
+// sentConn 은 첫 쓰기 때 first 를 한 번 부르는 연결이다(rig 가 보낸 줄의 시각을 보내는 쪽에서 적는다).
+type sentConn struct {
+	net.Conn
+	once  sync.Once
+	first func()
+}
+
+func (c *sentConn) Write(b []byte) (int, error) {
+	c.once.Do(c.first)
+	return c.Conn.Write(b)
+}
+
+// sentLines 는 s 로 보낸 줄이 모두 s 에 닿을 때까지 기다린 뒤(받는 쪽의 기록은 보고보다 늦을 수 있다) 줄마다 보낸 때를 낸다. 줄 사이
+// 간격은 보낸 쪽 시각으로 잰다 - 받는 쪽 시각은 부하에서 받기가 밀리면 간격이 줄어 아래 문턱이 늦음만으로 진다.
+func (r *agentRig) sentLines(t *testing.T, s *fakeSock) []time.Time {
+	t.Helper()
+	sent := func() []time.Time {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return append([]time.Time(nil), r.sent[s.path]...)
+	}
+	waitFor(t, s.path+" 로 보낸 줄이 다 닿는다", func() bool { return len(s.lines()) == len(sent()) })
+	return sent()
 }
 
 func (r *agentRig) backoffsCopy() []judge.BackoffIn {

@@ -210,6 +210,10 @@ const dirLockPoll = 10 * time.Millisecond
 // 문턱은 부하에서 늦음만으로 진다.
 var dirTryLock = filelock.TryLock
 
+// dirLockWait 는 시험의 관측 자리다: withDirLock 이 잠금 파일(path)을 연 뒤 받은 기한(budget)으로 불린다(운영은 nil). 부른 쪽이 기한으로
+// 무엇을 넘겼는지를 시간 없이 잰다.
+var dirLockWait func(path string, budget time.Duration)
+
 func withDirLock(d *privDir, budget time.Duration, fn func() error) error {
 	if !filelock.Supported {
 		return errDirLockBusy
@@ -219,6 +223,9 @@ func withDirLock(d *privDir, budget time.Duration, fn func() error) error {
 		return fmt.Errorf("폴더 잠금 파일을 못 열었다: %w", err)
 	}
 	defer f.Close()
+	if dirLockWait != nil {
+		dirLockWait(f.Name(), budget)
+	}
 	end := time.Now().Add(budget)
 	for {
 		ok, err := dirTryLock(f)

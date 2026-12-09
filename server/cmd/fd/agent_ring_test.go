@@ -148,10 +148,11 @@ func TestAgentReportRetrySoon(t *testing.T) {
 				mu.Unlock()
 				return d
 			}
-			r.k.Rearm = func(d time.Duration) {
+			r.k.Rearm = func(tm *time.Timer, d time.Duration) {
 				mu.Lock()
 				rearms = append(rearms, d)
 				mu.Unlock()
+				tm.Reset(d)
 			}
 			s := r.sock("a.sock")
 			r.register("cc-a", "sess-a", s)
@@ -471,6 +472,7 @@ func TestAgentRegSwapMidBatch(t *testing.T) {
 	}
 	c.write(planText)
 	waitFor(t, "B 시도의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
+	r.sentLines(t, s) // 보고가 받는 쪽의 기록보다 먼저일 수 있다
 	per := map[string][]string{}
 	for _, l := range s.lines() {
 		per[lineSession(t, l)] = append(per[lineSession(t, l)], doorbellHeadOf(t, l))
@@ -519,7 +521,7 @@ func TestAgentCollectWindow(t *testing.T) {
 			rep := r.f.reported()
 			return rep[1].Outcome == model.OutcomeDelivered && rep[2].Outcome == model.OutcomeDelivered
 		})
-		at := s.times()
+		at := r.sentLines(t, s)
 		if len(at) != 2 {
 			t.Fatalf("받은 줄 %d, 둘이어야 한다: %q", len(at), s.heads(t))
 		}
@@ -545,7 +547,7 @@ func TestAgentCollectWindow(t *testing.T) {
 		r.f.set(func() { r.f.attempts = append(r.f.attempts, a3) })
 		c.write(planText)
 		waitFor(t, "다음 묶음의 보고", func() bool { return r.f.reported()[3].Outcome == model.OutcomeDelivered })
-		at := s.times()
+		at := r.sentLines(t, s)
 		if len(at) != 2 {
 			t.Fatalf("받은 줄 %d, 둘이어야 한다: %q", len(at), s.heads(t))
 		}

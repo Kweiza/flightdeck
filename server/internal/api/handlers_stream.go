@@ -543,8 +543,12 @@ func (ds *deviceStream) close(reason string) {
 // loop 는 열린 스트림의 본체다. 반환이 곧 스트림의 끝이다(구독 해제는 처리기의 defer).
 func (ds *deviceStream) loop(ctx context.Context) {
 	s := ds.s
-	beat := time.NewTicker(s.opt.Heartbeat)
-	defer beat.Stop()
+	var beats <-chan time.Time = s.beats
+	if s.beats == nil {
+		beat := time.NewTicker(s.opt.Heartbeat)
+		defer beat.Stop()
+		beats = beat.C
+	}
 	for {
 		select {
 		case <-s.draining:
@@ -560,7 +564,7 @@ func (ds *deviceStream) loop(ctx context.Context) {
 				ds.why = reasonClient
 			}
 			return
-		case <-beat.C:
+		case <-beats:
 			// ping 은 DB 없이 먼저 쓴다 - 자리 다툼이 다른 기기의 ping 을 굶기지 않게. 재인가는 그 뒤다.
 			if !ds.frame(heartbeatPing) || !ds.reauth(ctx) {
 				return

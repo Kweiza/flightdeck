@@ -354,10 +354,10 @@ func TestStreamAdmissionInsideTheDBBudget(t *testing.T) {
 	}
 
 	free = f.fillStreamSlots()
-	base := waits.Load()
+	t.Cleanup(free)                                  // 중간에 져도 자리를 돌려준다(한 번만 - free 는 몇 번 불러도 같다)
+	base, leeBefore := waits.Load(), calls.of(f.lee) // 두 입장을 띄우기 전에 읽는다
 	waiting := f.dialAsync(t, "/api/v1/stream", f.kim2)
 	waitingScr := f.dialAsync(t, "/events?project="+testProject, f.lee)
-	leeBefore := calls.of(f.lee)
 	waitFor(t, "kim2 · lee 미들웨어 판정", streamWait, func() bool { return calls.of(f.kim2) >= 1 && calls.of(f.lee) > leeBefore })
 	waitFor(t, "kim2 · lee 입장 재판정이 자리 대기에 든다", streamWait, func() bool { return waits.Load() >= base+2 })
 	f.e.srv.Drain()

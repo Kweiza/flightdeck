@@ -228,6 +228,9 @@ type server struct {
 	// slotWait 는 시험의 관측 자리다: 스트림 DB 일이 자리(streamSem)를 얻으려 들기 직전에 불린다(운영은 nil). 자리가 다 찬 시험이
 	// 「대기에 앉았다」를 잠자기 대신 이것으로 기다린다.
 	slotWait func()
+	// beats 는 시험의 끼움 자리다: nil 이 아니면 기기 스트림이 박자(Heartbeat 티커) 대신 이 채널에서 박자를 받는다(운영은 nil). 시험이 박자
+	// 하나를 직접 일으켜 그 박자의 재인가를 잰다.
+	beats chan time.Time
 }
 
 // resolveRoute 는 이 요청의 라우트 라벨을 낸다.

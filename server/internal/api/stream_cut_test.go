@@ -100,8 +100,9 @@ func recv[T any](t *testing.T, what string, ch <-chan T, wait time.Duration) T {
 // 같은 계정의 다른 기기 · 다른 계정 스트림은 산다.
 //
 // ★ 「1초 안」을 걸린 시간의 위 문턱으로도, 지연 트리거의 벽시계 창(pg_sleep)으로도 재지 않는다(부하에서 늦음만으로 졌다). 흘리기는
-// 시험이 풀어야 끝나므로 「세 관측이 철회 응답 앞」은 인과 순서다. 남는 시간은 흘리기 예산 하나다 - 세 관측이 그보다 늦으면 흘리기가
-// 끊겨 응답이 먼저 오고, 그것도 이 시험에서는 빨강이다.
+// 시험이 풀어야 끝나므로 「세 관측이 철회 응답 앞」은 인과 순서다 - 흘리기가 잠금에 섰는지는 pg_locks 로, 그 INSERT 가 철회 이벤트였는지는
+// 푼 뒤의 행으로 잰다. 이 시험은 흘리기와의 순서만 잰다 - 끊기가 커밋 신호 안에서 동기로 서는지(1초 계약)는
+// TestDeviceStreamRevokeEndsInTheCommitSignal 이 잰다.
 func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	f := newStreamFixture(t, nil, nil)
 	const gateKey = 0x66647465737431 // 시험 잠금 - 운영 잠금 키와 겹치지 않는다
@@ -129,6 +130,15 @@ func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 		})
 	}
 	t.Cleanup(open)
+	// gated 는 흘리기의 이벤트 INSERT 가 시험 잠금을 기다리는 중인가다(pg_locks 의 못 받은 advisory 잠금).
+	gated := func() bool {
+		var n int
+		if err := f.e.st.DB().QueryRow(fmt.Sprintf(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND ((classid::bigint << 32) | objid::bigint) = %d`, gateKey)).Scan(&n); err != nil {
+			t.Fatalf("잠금 대기 읽기: %v", err)
+		}
+		return n == 1
+	}
 	kim, _ := f.open(t, f.kim)
 	kim2, _ := f.open(t, f.kim2)
 	lee, _ := f.open(t, f.lee)
@@ -144,6 +154,7 @@ func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 		cut <- fmt.Sprintf("%d %v %v", w.Code, ok, n)
 	}()
 	t0 := recv(t, "COMMIT 직전 표지", marks, streamWait)
+	waitFor(t, "흘리기가 시험 잠금에 선다", streamWait, gated)
 	tEnd := f.exitOf(t, "/api/v1/stream", streamWait)
 	_, code, body := f.dial(t, f.ts.URL, "/api/v1/stream", "Authorization", "Bearer "+f.kim)
 	t401 := time.Now()
@@ -154,8 +165,8 @@ func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	if byeOf(rest) != store.EndRevoked || fin.err != io.EOF {
 		t.Fatalf("작별 = %q 끝 = %v (정상 EOF 여야 한다)", byeOf(rest), fin.err)
 	}
-	if answered.Load() {
-		t.Fatal("흘리기를 풀기 전에 철회 응답이 왔다 - 끊기가 흘리기를 기다렸거나(예산에 끊긴 흘리기) 흘리기가 잠금에 안 섰다")
+	if !gated() || answered.Load() {
+		t.Fatalf("세 관측 뒤 흘리기가 잠금에 서 있지 않다(응답 %v) - 끊기가 흘리기를 기다려 흘리기가 예산에 끊긴 뒤에야 끊겼다", answered.Load())
 	}
 	for what, at := range map[string]time.Time{"처리기 반환": tEnd, "읽는 쪽 끝": fin.at, "새 요청 401": t401} {
 		if at.Before(t0) {
@@ -168,8 +179,61 @@ func TestDeviceStreamRevokeCutsWithinASecond(t *testing.T) {
 	if got := recv(t, "철회 응답", cut, streamWait); got != "200 true 1" {
 		t.Fatalf("철회 응답(상태 · streams_cut 있음 · 값) = %s", got)
 	}
+	var events int
+	if err := f.e.st.DB().QueryRow(`SELECT count(*) FROM event WHERE kind = 'machine.revoke'`).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("풀어 준 흘리기의 철회 이벤트 %d 행(%v) - 하나여야 한다(잠금에 선 것이 그 INSERT 였다)", events, err)
+	}
 	if l := metricLine(f.metrics(t), `flightdeck_device_stream_closes_total{reason="revoked"}`); !strings.HasSuffix(l, " 1") {
 		t.Fatalf("철회 닫힘 지표 = %q", l)
+	}
+}
+
+// 철회의 1초 계약(DESIGN - 철회 커밋 → 처리기 끝 · 읽는 쪽 EOF 는 1초 안)은 그 길에 기다림이 하나도 없다는 것으로 잰다: 끝 표시(사유 ·
+// done 닫힘 · 스트림 문맥 취소)는 커밋 신호를 받는 그 자리에서 동기로 서고(허브는 잠금 안에서 표시한다 - 지킴이 고루틴 · 타이머 없음),
+// 처리기는 done 을 select 하다 곧 돈다. 서버 뒤에 단 듣는 이가 같은 신호를 받는 순간 그 구독이 이미 끝나 있어야 한다 - 끝 표시를 미루거나
+// 박자 · 흘리기 뒤로 보내면 여기서 빨갛다. 걸린 시간은 재지 않는다(처리기 반환은 천장 streamWait).
+func TestDeviceStreamRevokeEndsInTheCommitSignal(t *testing.T) {
+	f := newStreamFixture(t, nil, nil)
+	kim, _ := f.open(t, f.kim)
+	var sub *Sub
+	func() {
+		h := f.e.srv.hub
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for s := range h.subs {
+			if s.kind == subDevice && s.owner.Machine == "m-kim" {
+				sub = s
+			}
+		}
+	}()
+	if sub == nil {
+		t.Fatal("m-kim 의 기기 구독이 없다")
+	}
+	seen := make(chan string, 1)
+	f.e.st.OnCommit(func(sig store.CommitSignal) int { // 서버의 듣는 이 뒤에 단다 - 같은 신호를 그다음에 받는다
+		if len(sig.Ends) == 0 {
+			return 0
+		}
+		state := sub.gate.ended()
+		select {
+		case <-sub.gate.done:
+		default:
+			state += " (done 이 안 닫혔다)"
+		}
+		select {
+		case seen <- state:
+		default:
+		}
+		return 0
+	})
+	f.drainExits()
+	f.revoke(t, "m-kim")
+	if got := recv(t, "철회의 커밋 신호", seen, streamWait); got != store.EndRevoked {
+		t.Fatalf("커밋 신호를 받은 순간 철회된 구독의 끝 = %q - %q 여야 한다(끝 표시가 신호 안에서 동기로 서지 않았다)", got, store.EndRevoked)
+	}
+	f.exitOf(t, "/api/v1/stream", streamWait)
+	if rest, fin := kim.end(t, "철회된 스트림", streamWait); byeOf(rest) != store.EndRevoked || fin.err != io.EOF {
+		t.Fatalf("작별 = %q 끝 = %v (정상 EOF 여야 한다)", byeOf(rest), fin.err)
 	}
 }
 
@@ -863,23 +927,43 @@ func TestStreamsLiveThroughIdlePings(t *testing.T) {
 func TestDeviceStreamPingReauth(t *testing.T) {
 	tap := &signalTap{}
 	g := &stepGate{}
-	beat := 300 * time.Millisecond
+	beats := make(chan time.Time)
 	f := newStreamFixture(t, func(o *Options) {
-		o.Heartbeat = beat
+		o.Heartbeat = time.Hour // 박자는 시험이 beats 로 하나씩 일으킨다 - 데이터 프레임의 「인가가 낡았다」도 안 선다
 		o.StreamWriteTimeout = 200 * time.Millisecond
 		o.Authenticator = g
 	}, func(e *env) {
 		g.inner = auth.NewGate(auth.ModeTransition, sharedToken, e.st, nil)
 		e.srv.dropSignal = tap.intercept
+		e.srv.beats = beats
 	})
+	// beat 는 열린 스트림 하나에 박자 하나를 건넨다(받을 때까지 기다린다 - 받는 스트림이 하나뿐이라 그 스트림이 받았다).
+	beat := func(what string) {
+		t.Helper()
+		select {
+		case beats <- time.Now():
+		case <-time.After(streamWait):
+			t.Fatalf("%s: 박자를 받는 스트림이 없다", what)
+		}
+	}
+	pingsOf := func(rest []devFrame) int {
+		n := 0
+		for _, fr := range rest {
+			if fr.comment == "ping" {
+				n++
+			}
+		}
+		return n
+	}
 	kim, _ := f.open(t, f.kim)
 	tap.set(func(sig store.CommitSignal) bool { return len(sig.Ends) > 0 })
 	f.revoke(t, "m-kim")
-	// 끊기 신호를 잃었으니 스트림을 닫을 것은 ping 재인가뿐이다 - 천장(streamWait) 안에 닫힌 것 자체가 재인가가 찾았다는 것이다(걸린
-	// 시간의 위 문턱은 부하에서 늦음만으로 졌다).
+	// 끊기 신호를 잃었으니 스트림을 닫을 것은 ping 재인가뿐이다. 철회 뒤 박자 하나만 일으키고 둘째는 안 준다 - 그 박자의 재인가가 철회를
+	// 찾아야 닫힌다(걸린 시간을 재지 않는다).
+	beat("철회 뒤 첫 박자")
 	rest, _ := kim.end(t, "신호 잃은 철회", streamWait)
-	if byeOf(rest) != store.EndRevoked {
-		t.Fatalf("작별 = %q", byeOf(rest))
+	if byeOf(rest) != store.EndRevoked || pingsOf(rest) != 1 {
+		t.Fatalf("철회 뒤 박자 하나: 작별 %q ping %d - revoked · ping 하나여야 한다", byeOf(rest), pingsOf(rest))
 	}
 	tap.set(nil)
 
@@ -890,15 +974,11 @@ func TestDeviceStreamPingReauth(t *testing.T) {
 		}
 		return d
 	})
-	rest, _ = lee.end(t, "재인가 두 번 실패", 3*time.Second)
+	beat("원장 장애 첫 박자")
+	beat("원장 장애 둘째 박자")
+	rest, _ = lee.end(t, "재인가 두 번 실패", streamWait)
 	g.set(nil, nil)
-	pings := 0
-	for _, fr := range rest {
-		if fr.comment == "ping" {
-			pings++
-		}
-	}
-	if byeOf(rest) != reasonDB || pings < 2 {
-		t.Fatalf("재인가 두 번 실패: 작별 %q ping %d", byeOf(rest), pings)
+	if byeOf(rest) != reasonDB || pingsOf(rest) != 2 {
+		t.Fatalf("재인가 두 번 실패: 작별 %q ping %d - db · ping 둘이어야 한다", byeOf(rest), pingsOf(rest))
 	}
 }

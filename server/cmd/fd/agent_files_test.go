@@ -146,8 +146,31 @@ func TestHookRegLockSkip(t *testing.T) {
 		}
 		return try(f)
 	}
-	t.Cleanup(func() { dirTryLock = try })
 	most := int64(regLockBudget/dirLockPoll) + 2
+	var bmu sync.Mutex
+	var budgets []time.Duration
+	dirLockWait = func(path string, budget time.Duration) {
+		if path == lockPath {
+			bmu.Lock()
+			budgets = append(budgets, budget)
+			bmu.Unlock()
+		}
+	}
+	t.Cleanup(func() { dirTryLock = try; dirLockWait = nil })
+	// waited 는 방금 한 기다림이 기한 regLockBudget 하나로 잠금을 한 번 이상 쟀는지 단정하고 기록을 비운다.
+	waited := func(what string) {
+		t.Helper()
+		bmu.Lock()
+		got := budgets
+		budgets = nil
+		bmu.Unlock()
+		if len(got) != 1 || got[0] != regLockBudget {
+			t.Fatalf("%s 가 넘긴 잠금 기한 %v - [%s] 여야 한다", what, got, regLockBudget)
+		}
+		if n := tries.Swap(0); n < 1 || n > most {
+			t.Fatalf("%s 가 잠금을 %d 번 쟀다 - 1..%d 번이어야 한다(기한 %s)", what, n, most, regLockBudget)
+		}
+	}
 	t0 := time.Now()
 	took := make(chan error, 1)
 	go func() { _, err := regTakeTick(g.dir); took <- err }()
@@ -157,16 +180,12 @@ func TestHookRegLockSkip(t *testing.T) {
 	if d := time.Since(t0); d < regLockBudget-20*time.Millisecond {
 		t.Fatalf("잠금 기다림 %s, 기한(%s) 전에 그만뒀다", d, regLockBudget)
 	}
-	if n := tries.Swap(0); n > most {
-		t.Fatalf("차례 잡기가 잠금을 %d 번 쟀다 - 기한 %s 이면 %d 번을 못 넘는다(기한이 regLockBudget 이 아니다)", n, regLockBudget, most)
-	}
+	waited("차례 잡기")
 	id, _ := sockIDAt(s.path)
 	if _, err := regApply(g.dir, regEventStart, 1, sessionReg{CC: "cc-a", FdSession: "sess-a", Socket: s.path, SockID: &id}, time.Now()); !errors.Is(err, errDirLockBusy) {
 		t.Fatalf("잠금이 잡혀 있는데 적용 = %v, errDirLockBusy 여야 한다", err)
 	}
-	if n := tries.Load(); n > most {
-		t.Fatalf("받는 곳 적용이 잠금을 %d 번 쟀다 - 기한 %s 이면 %d 번을 못 넘는다(기한이 regLockBudget 이 아니다)", n, regLockBudget, most)
-	}
+	waited("받는 곳 적용")
 	if _, err := os.Lstat(g.dir.join("cc-a.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("잠금 없이 받는 곳을 썼다")
 	}
