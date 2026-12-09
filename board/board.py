@@ -17,6 +17,7 @@
 """
 import datetime
 import errno
+import fcntl
 import hmac
 import http.client
 import ipaddress
@@ -29,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -834,15 +836,86 @@ def file_denied(path):
     return "" if matched else denied_parts(path)
 
 
-seam_before_open = None  # 시험 훅: 판정을 마친 뒤 · 열기 전에 실제 경로로 부른다(경합 창을 결정적으로 재현)
+seam = None  # 시험 훅 seam(자리, 값): "open"(판정 뒤 · 열기 전, 실제 경로) · "walk"(중간 조각 하나를 연 뒤, 그 조각) · "opened"(끝 조각을 연 뒤, 실제 경로)
+# 뿌리 · 중간 조각은 디렉토리로만(O_DIRECTORY), Linux 는 O_PATH 로 연다(실행 권한만 있는 디렉토리도 내려간다 - macOS 는 O_PATH 가 없어 읽기 권한이 든다).
+DIR_FLAGS = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK  # O_NONBLOCK: FIFO 에서 멈추지 않게
+_ROOT_FDS = {}  # 뿌리 실제 경로 -> 처음 연 디렉토리 fd(요청마다 dup 해서 쓴다 - 요청 사이 뿌리 위 조각 바꿔치기에 안 흔들린다)
+_ROOT_LOCK = threading.Lock()
+
+
+def _seam(at, value):
+    if seam:
+        seam(at, value)
+
+
+def fold(s):
+    """유니코드 호환 정규화 + 대소문자 접기. APFS 는 정규화 · 대소문자를 무시해 이름을 찾는다(U+212A 켈빈 기호로 적은 Key.txt 가 key.txt 를
+    연다). 공유 이름 규칙(file_denied · secret_name)은 fd 첨부와 한 벌(ASCII 만 소문자)이라 그대로 두고, 연 핸들 판정(judge_handle)에서만
+    「연 핸들 경로 = 판정한 경로」 대조와 뿌리 아래 조각의 이름 규칙을 이 꼴로 한 번 더 잰다."""
+    return unicodedata.normalize("NFKC", s).casefold()
+
+
+def fd_path(fd):
+    """연 핸들의 지금 실경로(macOS fcntl F_GETPATH, Linux /proc/self/fd 의 readlink). 못 재면 None. macOS 는 지워진 파일 · 디렉토리에도
+    마지막 경로를 그대로 돌려주고, Linux 는 끝에 ' (deleted)' 를 붙인다."""
+    try:
+        if hasattr(fcntl, "F_GETPATH"):
+            return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+        return os.readlink("/proc/self/fd/%d" % fd)
+    except OSError:
+        return None
+
+
+def root_fd(root):
+    """뿌리 root 의 디렉토리 fd 사본(부르는 쪽이 닫는다). 처음 쓸 때(또는 시작 때 warm_roots) 한 번 경로로 열고 그 뒤로는 같은 fd 를 dup 한다 -
+    요청 사이 뿌리의 위 조각을 이름 바꾸기로 갈아 끼워도 처음 연 디렉토리 밖으로 안 나간다(갈아 끼운 뒤 그 디렉토리는 뿌리 경로에 없으니 연 핸들
+    경로 대조가 거절한다). 다시 잡는 것은 처음 연 디렉토리가 지워졌을 때뿐이다: Linux 는 링크 수 0, macOS 는 링크 수가 그대로라 「뿌리 경로가
+    다른 디렉토리인데 처음 연 fd 의 경로는 아직 뿌리 경로」(지워진 디렉토리의 F_GETPATH 는 옛 경로, 이름을 바꿨으면 새 경로)로 가른다."""
+    with _ROOT_LOCK:
+        fd = _ROOT_FDS.get(root)
+        if fd is not None and _root_gone(fd, root):
+            os.close(fd)  # 다른 요청은 dup 한 사본을 쥐므로 닫아도 그쪽 fd 가 바뀌지 않는다
+            fd = None
+        if fd is None:
+            fd = _open_at(root, DIR_FLAGS, None)
+            _ROOT_FDS[root] = fd
+        return os.dup(fd)
+
+
+def _root_gone(fd, root):
+    st = os.fstat(fd)
+    if st.st_nlink == 0:
+        return True
+    try:
+        now = os.stat(root)
+    except OSError:
+        return False
+    return (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) and fd_path(fd) == root
+
+
+def warm_roots():
+    """시작할 때 있는 뿌리를 미리 연다(없는 뿌리는 처음 쓸 때)."""
+    for r in FILE_ROOTS:
+        try:
+            os.close(root_fd(r))
+        except OSError:
+            pass
 
 
 def file_open(raw):
     """(실제 경로, 연 파일, '') 또는 (None, None, 까닭). 허용 뿌리 판정은 realpath 로(기호 링크 탈출 금지). 파일은 한 번만 열되
-    경로째 열지 않고 맞은 뿌리에서 한 조각씩 O_NOFOLLOW 로 내려가 연다(open_under) - 판정과 열기 사이에 뿌리 · 중간 디렉토리 · 끝 마디가
-    기호 링크로 바뀌어도 판정한 실제 경로 밖으로 못 나간다(O_NOFOLLOW 만으로는 끝 마디만 본다). 그 핸들로 일반 파일인지 · 링크 수가 1 인지
-    (하드 링크로 뿌리 밖 파일을 들이지 못하게, fd 첨부 ReasonHardLink 와 같게) · 내용 머리를 잰다 - 부르는 쪽은 같은 핸들로 본문을 낸다
-    (머리를 잰 뒤 경로를 바꿔치기해도 다른 파일이 안 나간다)."""
+    경로째 열지 않고 맞은 뿌리의 고정 fd 에서 한 조각씩 O_NOFOLLOW 로 내려가 연다(open_under). 연 핸들로 일반 파일 · 링크 수 1 · 뿌리와
+    같은 장치인지, 핸들의 지금 실경로(fd_path)가 판정한 실제 경로와 같고(fold 꼴) 뿌리 아래이며 그 아래 조각이 fold 꼴로 이름 규칙을
+    통과하는지, 내용 머리를 잰다
+    (judge_handle). 부르는 쪽은 같은 핸들로 본문을 낸다(머리를 잰 뒤 경로를 바꿔치기해도 다른 파일이 안 나간다).
+    남은 창 둘:
+    - 하드 링크: 뿌리 밖 파일을 뿌리 안 이름으로 링크 → 우리가 연다 → 밖의 이름을 지운다(링크 수 1) → 링크 수를 잰다 → 밖의 이름을 다시
+      링크한다. 그 순간 핸들의 유일한 이름은 뿌리 안이라 Linux 에서는 실경로 대조도 통과한다(macOS 는 이 순서에서 F_GETPATH 가 지운 이름에
+      묶여 실패해 거절되지만 이름 캐시에 기댄 우연이다). 열기와 「이름이 하나뿐」을 한 번에 묻는 수단이 파이썬에 없다(그 공격자는 같은 사용자로
+      뿌리에 쓸 수 있고 그 파일을 읽을 수 있어 복사로도 같은 일을 한다).
+    - 같은 inode 에 덮어쓰기: 머리를 잰 뒤 같은 파일에 키를 써 넣으면 본문에 실린다. 불변 사본(fd 첨부의 비공개 사본)은 두지 않는다 -
+      보드는 큰 영상을 Range 로 흘려 내므로."""
     if not raw:
         return None, None, "path 가 없음"
     p = os.path.expanduser(raw)
@@ -857,52 +930,86 @@ def file_open(raw):
     root = next((r for r in FILE_ROOTS if real.startswith(r + os.sep)), None)
     if root is None:
         return None, None, "허용 뿌리(%s) 밖" % ", ".join(FILE_ROOTS)
-    if seam_before_open:
-        seam_before_open(real)
+    _seam("open", real)
     try:
-        fd = open_under(root, real[len(root) + 1:].split(os.sep))
+        fd, dev = open_under(root, real[len(root) + 1:].split(os.sep))
     except (FileNotFoundError, NotADirectoryError):
         return None, None, "파일이 없음"
     except OSError as e:
-        return None, None, "기호 링크" if e.errno == errno.ELOOP else "읽을 수 없음"
-    f = os.fdopen(fd, "rb")
+        return None, None, {errno.ELOOP: "기호 링크", errno.EXDEV: "하위 마운트"}.get(e.errno, "읽을 수 없음")
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            f.close()
-            return None, None, "파일이 없음"
-        if st.st_nlink != 1:
-            f.close()
-            return None, None, "하드 링크"
-        want = min(st.st_size, HEAD_SCAN_LEN)
-        head = os.pread(fd, want, 0)
-        if len(head) != want:
-            f.close()
-            return None, None, "읽을 수 없음"
-    except OSError:
-        f.close()
-        return None, None, "읽을 수 없음"
-    if secret_head(head):
-        f.close()
-        return None, None, "비밀 꼴 내용"
+        why = judge_handle(fd, real, root, dev)
+        f = None if why else os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    if why:
+        os.close(fd)
+        return None, None, why
     return real, f, ""
 
 
-def open_under(root, parts):
-    """뿌리 root 에서 parts 를 한 조각씩 openat(dir_fd=…, O_NOFOLLOW)로 내려가 끝 조각을 읽기로 연 fd. 뿌리 자신을 포함해 어느 조각이든
-    기호 링크면 ELOOP 다(뿌리의 위 조각은 시작 때 realpath 로 정한 값이라 믿는다). 뿌리 · 중간 조각도 O_DIRECTORY 없이 연다 - macOS 는
-    O_DIRECTORY | O_NOFOLLOW 에서 기호 링크를 ENOTDIR 로 돌려 「없음」과 갈리지 않는다. 디렉토리가 아닌 조각은 다음 openat 이 ENOTDIR 로
-    막는다. O_NONBLOCK 은 FIFO 에서 멈추지 않게."""
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    dfd = os.open(root, flags)
+def judge_handle(fd, real, root, dev):
+    """연 핸들 판정: '' 또는 까닭. fd 의 소유는 부르는 쪽에 남는다(원시 fd 로 재고, 파일 객체는 통과한 뒤에 만든다 - 디렉토리를 fdopen 하면
+    예외라 fd 가 샌다)."""
+    _seam("opened", real)
     try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return "파일이 없음"
+        if st.st_nlink != 1:
+            return "하드 링크"
+        if st.st_dev != dev:
+            return "하위 마운트"
+        held = fd_path(fd)
+        if held is None:
+            return "실경로를 못 잼"
+        if not held.startswith(root + os.sep) or fold(held) != fold(real):
+            return "연 핸들 경로가 판정한 경로와 다름"
+        # 뿌리 아래 조각을 디스크에 적힌 이름(APFS 는 요청 꼴과 다르다: 켈빈 Key.txt 를 부르면 key.txt)의 fold 꼴로 다시 잰다
+        why = denied_parts(fold(held[len(root):]))
+        if why:
+            return why
+        want = min(st.st_size, HEAD_SCAN_LEN)
+        head = os.pread(fd, want, 0)
+        if len(head) != want:
+            return "읽을 수 없음"
+    except OSError:
+        return "읽을 수 없음"
+    return "비밀 꼴 내용" if secret_head(head) else ""
+
+
+def open_under(root, parts):
+    """뿌리 root 의 고정 fd 에서 parts 를 한 조각씩 openat(dir_fd=…, O_NOFOLLOW)로 내려가 끝 조각을 읽기로 연다 -> (fd, 뿌리 장치).
+    어느 조각이든 기호 링크면 ELOOP, 중간 조각이 뿌리와 다른 장치(하위 마운트)면 EXDEV 다."""
+    dfd = root_fd(root)
+    try:
+        dev = os.fstat(dfd).st_dev
         for part in parts[:-1]:
-            nxt = os.open(part, flags, dir_fd=dfd)
+            nxt = _open_at(part, DIR_FLAGS, dfd)
             os.close(dfd)
             dfd = nxt
-        return os.open(parts[-1], flags, dir_fd=dfd)
+            if os.fstat(dfd).st_dev != dev:
+                raise OSError(errno.EXDEV, "하위 마운트", part)
+            _seam("walk", part)
+        return _open_at(parts[-1], FILE_FLAGS, dfd), dev
     finally:
         os.close(dfd)
+
+
+def _open_at(part, flags, dfd):
+    """os.open(part, flags, dir_fd=dfd). O_DIRECTORY | O_NOFOLLOW 는 기호 링크를 ENOTDIR 로 돌려(macOS · Linux O_PATH) 「없음」과
+    갈리지 않으니, 거절된 뒤 lstat 으로 사유만 ELOOP 로 다듬는다(열기 제한은 그대로)."""
+    try:
+        return os.open(part, flags, dir_fd=dfd)
+    except NotADirectoryError:
+        try:
+            link = stat.S_ISLNK(os.stat(part, dir_fd=dfd, follow_symlinks=False).st_mode)
+        except OSError:
+            link = False
+        if link:
+            raise OSError(errno.ELOOP, "기호 링크", part) from None
+        raise
 
 
 def file_policy(raw):
@@ -1775,6 +1882,7 @@ def main():
         raise SystemExit("BOARD_AUTH_MISSING: %s 이 없거나 깨짐(secret 32자 이상). board/install.sh 가 만든다" % AUTH_FILE)
     if LOCAL_PORT == PORT:
         raise SystemExit("BOARD_PORT_CLASH: BOARD_LOCAL_PORT 와 BOARD_PORT 가 같음(%d)" % PORT)
+    warm_roots()
     srv = ThreadingHTTPServer((ADDR, PORT), Handler)
     local = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), LocalHandler)
     threading.Thread(target=local.serve_forever, daemon=True).start()

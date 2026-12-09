@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -195,22 +196,28 @@ class Files(unittest.TestCase):
 
 
 class FileOpenRace(unittest.TestCase):
-    """판정(realpath · 뿌리 · 이름)과 열기 사이 경합. 시험 훅 seam_before_open 이 그 창에서 경로를 바꿔치기한다(잠들기 없이 결정적).
-    뿌리 안 sub/shot.txt 는 'inside', 뿌리 밖 같은 꼴 경로는 'LEAK'(비밀 꼴 머리가 아니라 내용 검사로는 못 막는다)."""
+    """판정(realpath · 뿌리 · 이름)과 열기 사이 · 탐색 도중 · 연 뒤의 경합. 시험 훅 B.seam(자리, 값)이 그 창에서 경로를 바꿔치기한다(잠들기 없이
+    결정적). 뿌리 base/p/root 안 sub/shot.txt 는 'inside', 뿌리 밖 base/out 의 같은 꼴 경로는 'LEAK'(비밀 꼴 머리가 아니라 내용 검사로는
+    못 막는다)."""
 
     def setUp(self):
         self.base = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.base)
-        self.root, self.out = os.path.join(self.base, "root"), os.path.join(self.base, "out")
+        self.root, self.out = os.path.join(self.base, "p", "root"), os.path.join(self.base, "out")
         for d, body in ((self.root, b"inside"), (self.out, b"LEAK")):
             os.makedirs(os.path.join(d, "sub"))
             with open(os.path.join(d, "sub", "shot.txt"), "wb") as f:
                 f.write(body)
         self.shot = os.path.join(self.root, "sub", "shot.txt")
-        keep = B.FILE_ROOTS, B.ROOT_PREFIXES, B.seam_before_open
-        self.addCleanup(lambda: setattr(B, "seam_before_open", keep[2]))
-        self.addCleanup(lambda: (setattr(B, "FILE_ROOTS", keep[0]), setattr(B, "ROOT_PREFIXES", keep[1])))
+        keep = B.FILE_ROOTS, B.ROOT_PREFIXES, B.seam
+        self.addCleanup(self.restore, keep)
         B.FILE_ROOTS, B.ROOT_PREFIXES = B.roots_of(self.root)
+
+    def restore(self, keep):
+        B.FILE_ROOTS, B.ROOT_PREFIXES, B.seam = keep
+        fd = B._ROOT_FDS.pop(self.root, None)
+        if fd is not None:
+            os.close(fd)
 
     def opened(self, path):
         real, f, why = B.file_open(path)
@@ -219,53 +226,183 @@ class FileOpenRace(unittest.TestCase):
                 return real, f.read(), why
         return real, None, why
 
-    def racing(self, swap):
-        """판정 뒤 · 열기 전에 swap 을 한 번 부르고 file_open 결과를 낸다. 훅이 닿았는지(불린 횟수)도 잰다."""
+    def racing(self, at, swap, path=None, want=None):
+        """자리 at 에서 swap(값)을 한 번 부르고 file_open 결과를 낸다. 훅이 그 자리에서 정말 불렸는지(값)도 잰다."""
         seen = []
 
-        def seam(real):
-            seen.append(real)
-            swap()
-        B.seam_before_open = seam
-        got = self.opened(self.shot)
-        B.seam_before_open = None
-        self.assertEqual(seen, [self.shot])  # 훅이 판정을 마친 그 실제 경로로 불렸다
+        def seam(where, value):
+            if where == at and not seen:
+                seen.append(value)
+                swap(value)
+        B.seam = seam
+        try:
+            got = self.opened(path or self.shot)
+        finally:
+            B.seam = None
+        self.assertEqual(seen, [want or self.shot])
         return got
+
+    def write(self, path, body):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(body)
 
     def test_baseline_serves_inside(self):
         self.assertEqual(self.opened(self.shot), (self.shot, b"inside", ""))
 
     def test_middle_dir_swapped_to_symlink(self):
         """O_NOFOLLOW 는 끝 마디만 본다: 중간 디렉토리를 뿌리 밖으로 가는 기호 링크로 바꾸면 경로째 열기는 따라간다."""
-        def swap():
+        def swap(_):
             os.rename(os.path.join(self.root, "sub"), os.path.join(self.root, "sub.old"))
             os.symlink(os.path.join(self.out, "sub"), os.path.join(self.root, "sub"))
-        self.assertEqual(self.racing(swap), (None, None, "기호 링크"))
+        self.assertEqual(self.racing("open", swap), (None, None, "기호 링크"))
 
-    def test_root_swapped_to_symlink(self):
-        def swap():
+    def test_root_swapped_to_symlink_before_first_use(self):
+        def swap(_):
             os.rename(self.root, self.root + ".old")
             os.symlink(self.out, self.root)
-        self.assertEqual(self.racing(swap), (None, None, "기호 링크"))
+        self.assertEqual(self.racing("open", swap), (None, None, "기호 링크"))
+
+    def test_root_swapped_to_symlink_after_first_use(self):
+        """뿌리 fd 를 쥔 뒤에는 처음 연 디렉토리로 내려간다 - 그 디렉토리는 이제 뿌리 경로에 없으니 연 핸들 경로 대조가 거절한다."""
+        self.assertEqual(self.opened(self.shot)[2], "")
+
+        def swap(_):
+            os.rename(self.root, self.root + ".old")
+            os.symlink(self.out, self.root)
+        self.assertEqual(self.racing("open", swap), (None, None, "연 핸들 경로가 판정한 경로와 다름"))
+
+    def test_root_ancestor_renamed_between_requests(self):
+        """뿌리 위 조각을 이름 바꾸기로 갈아 끼우면(기호 링크가 아니라 진짜 디렉토리) 경로로 다시 연 뿌리는 바깥 디렉토리다 - 고정 뿌리 fd 로 막는다."""
+        self.write(os.path.join(self.base, "q", "root", "sub", "shot.txt"), b"LEAK")
+        self.assertEqual(self.opened(self.shot)[2], "")
+
+        def swap(_):
+            os.rename(os.path.join(self.base, "p"), os.path.join(self.base, "p.old"))
+            os.rename(os.path.join(self.base, "q"), os.path.join(self.base, "p"))
+        self.assertEqual(self.racing("open", swap), (None, None, "연 핸들 경로가 판정한 경로와 다름"))
+
+    def test_root_deleted_and_recreated_is_taken_again(self):
+        self.assertEqual(self.opened(self.shot)[2], "")
+        shutil.rmtree(self.root)
+        self.write(self.shot, b"again")
+        self.assertEqual(self.opened(self.shot), (self.shot, b"again", ""))
 
     def test_last_part_swapped_to_symlink(self):
-        def swap():
+        def swap(_):
             os.rename(self.shot, self.shot + ".old")
             os.symlink(os.path.join(self.out, "sub", "shot.txt"), self.shot)
-        self.assertEqual(self.racing(swap), (None, None, "기호 링크"))
+        self.assertEqual(self.racing("open", swap), (None, None, "기호 링크"))
 
     def test_middle_dir_swapped_to_file(self):
-        def swap():
+        def swap(_):
             os.rename(os.path.join(self.root, "sub"), os.path.join(self.root, "sub.old"))
-            with open(os.path.join(self.root, "sub"), "wb") as f:
-                f.write(b"x")
-        self.assertEqual(self.racing(swap), (None, None, "파일이 없음"))
+            self.write(os.path.join(self.root, "sub"), b"x")
+        self.assertEqual(self.racing("open", swap), (None, None, "파일이 없음"))
+
+    def test_middle_part_must_be_a_directory(self):
+        """중간 조각은 O_DIRECTORY 로만 연다 - 일반 파일을 중간 조각으로 열어 다음 조각까지 가지 않는다(탐색 훅이 안 불린다)."""
+        self.write(os.path.join(self.root, "plain.txt"), b"x")
+        walked = []
+        B.seam = lambda at, v: walked.append(v) if at == "walk" else None
+        self.assertEqual(self.opened(os.path.join(self.root, "plain.txt", "shot.txt")), (None, None, "파일이 없음"))
+        self.assertEqual(walked, [])
+
+    def test_middle_dir_moved_out_during_walk(self):
+        """중간 디렉토리를 연 뒤 그것을 뿌리 밖으로 옮겨도 다음 openat 은 그 fd 로 이어진다 - 연 핸들의 실경로가 뿌리 밖이라 거절한다."""
+        deep = os.path.join(self.root, "sub", "deep", "shot.txt")
+        self.write(deep, b"inside")
+
+        def swap(_):
+            os.rename(os.path.join(self.root, "sub"), os.path.join(self.out, "moved"))
+        self.assertEqual(self.racing("walk", swap, deep, "sub"), (None, None, "연 핸들 경로가 판정한 경로와 다름"))
+
+    def test_link_count_is_read_after_open(self):
+        def swap(_):
+            os.link(self.shot, os.path.join(self.root, "twin.txt"))
+        self.assertEqual(self.racing("opened", swap), (None, None, "하드 링크"))
+
+    def test_hard_link_is_refused(self):
+        """뿌리 밖 파일을 뿌리 안 이름으로 하드 링크하면 realpath 는 뿌리 안이다 - 링크 수(2)로 막는다(뿌리 안끼리의 하드 링크도)."""
+        os.link(os.path.join(self.out, "sub", "shot.txt"), os.path.join(self.root, "hl.txt"))
+        self.assertEqual(self.opened(os.path.join(self.root, "hl.txt")), (None, None, "하드 링크"))
+        os.link(self.shot, os.path.join(self.root, "twin.txt"))
+        self.assertEqual(self.opened(self.shot), (None, None, "하드 링크"))
+
+    def test_hard_link_window_left_open(self):
+        """남은 창(file_open 설명 「하드 링크」)을 고정한다: 연 뒤 · 링크 수를 재기 전에 밖의 이름을 지우면 핸들의 이름은 뿌리 안 하나뿐이라
+        통과한다(Linux). macOS 는 이 순서에서 F_GETPATH 가 지운 밖의 이름에 묶여 실패해 거절되지만, vnode 이름 캐시에 기댄 우연이라
+        닫힌 창으로 치지 않는다. 이 시험이 빨개지면 창이 바뀐 것이니 설명과 기대를 함께 고친다."""
+        outside = os.path.join(self.out, "sub", "shot.txt")
+        hl = os.path.join(self.root, "hl.txt")
+        os.link(outside, hl)
+
+        def swap(_):
+            os.remove(outside)
+        want = (None, None, "실경로를 못 잼") if sys.platform == "darwin" else (hl, b"LEAK", "")
+        self.assertEqual(self.racing("opened", swap, hl, hl), want)
+
+    def test_directory_with_allowed_extension_does_not_leak_fd(self):
+        shots = os.path.join(self.root, "shots.png")
+        os.mkdir(shots)
+        self.assertEqual(self.opened(self.shot)[2], "")  # 뿌리 fd 를 먼저 쥔다
+        before, got = len(os.listdir("/dev/fd")), []
+        for _ in range(20):
+            try:
+                got.append(self.opened(shots))
+            except OSError as e:  # 예전 꼴: fdopen 이 디렉토리에서 터지고 fd 가 샌다 - 새는지를 먼저 잰다
+                got.append(e)
+        self.assertEqual(len(os.listdir("/dev/fd")) - before, 0)
+        self.assertEqual(got, [(None, None, "파일이 없음")] * 20)
+
+    def test_other_device_is_refused(self):
+        """하위 마운트(뿌리와 다른 장치)로 내려가지 않는다 - 중간 디렉토리 · 끝 파일 둘 다. 마운트는 권한이 들어 fstat 의 장치만 바꿔 흉내 낸다."""
+        real_fstat = os.fstat
+
+        def faking(name):
+            def fstat(fd):
+                st = real_fstat(fd)
+                if (B.fd_path(fd) or "").endswith(os.sep + name):
+                    return os.stat_result((st[0], st[1], st[2] + 1) + tuple(st[3:]))
+                return st
+            return fstat
+        for name in ("sub", "shot.txt"):
+            with unittest.mock.patch.object(B.os, "fstat", faking(name)):
+                self.assertEqual(self.opened(self.shot), (None, None, "하위 마운트"), name)
+
+    def test_case_and_compat_alias_is_judged_by_the_name_on_disk(self):
+        """APFS 는 대소문자 · 정규화를 무시해 U+212A(켈빈)로 적은 Key.txt 가 key.txt 를 연다 - 적힌 꼴은 ASCII 이름 규칙을 피하지만 연 핸들의
+        디스크 이름으로 잰다. 대소문자를 가리는 파일 시스템(Linux)에서는 그런 파일이 없다."""
+        self.write(os.path.join(self.root, "a", "key.txt"), b"plain")
+        real, body, why = self.opened(os.path.join(self.root, "a", "Key.txt"))
+        self.assertEqual((real, body), (None, None))
+        self.assertIn(why, ("비밀 꼴 이름: key.txt", "파일이 없음"))
+        if sys.platform == "darwin":
+            self.assertEqual(why, "비밀 꼴 이름: key.txt")
+
+    def test_compat_named_file_is_judged_folded(self):
+        """디스크 이름 자체가 켈빈 꼴(Key.txt)이어도 연 핸들 판정은 fold 꼴로 잰다(공유 이름 규칙은 fd 첨부와 한 벌이라 ASCII 만)."""
+        named = os.path.join(self.root, "b", "Key.txt")
+        self.write(named, b"plain")
+        self.assertEqual(B.file_denied(named), "")
+        self.assertEqual(self.opened(named), (None, None, "비밀 꼴 이름: key.txt"))
+
+    @unittest.skipIf(os.geteuid() == 0, "root 는 디렉토리 권한을 안 탄다")
+    def test_search_only_directory(self):
+        """실행 권한만 있는 중간 디렉토리: Linux 는 O_PATH 로 내려가고, macOS 는 O_PATH 가 없어 「읽을 수 없음」이다."""
+        xonly = os.path.join(self.root, "xonly")
+        self.write(os.path.join(xonly, "shot.txt"), b"x-only")
+        os.chmod(xonly, 0o100)
+        self.addCleanup(os.chmod, xonly, 0o700)
+        want = (os.path.join(xonly, "shot.txt"), b"x-only", "") if hasattr(os, "O_PATH") else (None, None, "읽을 수 없음")
+        self.assertEqual(self.opened(os.path.join(xonly, "shot.txt")), want)
 
     def test_static_middle_symlink_out_of_root(self):
+        """뿌리 밖으로 가는 중간 링크는 realpath 판정이 막는다. 이름 규칙이 먼저 걸리지 않게(macOS 실경로의 /private) 이름 판정의 뿌리
+        접두에 base 를 더해, 사유가 정확히 「허용 뿌리 밖」인지 잰다."""
+        B.ROOT_PREFIXES = sorted(set(B.ROOT_PREFIXES) | {self.base}, key=len, reverse=True)
         os.symlink(os.path.join(self.out, "sub"), os.path.join(self.root, "away"))
-        real, body, why = self.opened(os.path.join(self.root, "away", "shot.txt"))
-        self.assertEqual((real, body), (None, None))
-        self.assertTrue(why, why)  # 뿌리 밖(macOS 는 실제 경로의 /private 조각이 이름 규칙에 먼저 걸린다)
+        self.assertEqual(self.opened(os.path.join(self.root, "away", "shot.txt")), (None, None, "허용 뿌리(%s) 밖" % self.root))
 
     def test_symlinks_inside_root_still_serve_the_real_path(self):
         """뿌리 안에서 뿌리 안을 가리키는 기호 링크(끝 마디 · 중간)와 링크로 적은 뿌리(macOS 의 /tmp → /private/tmp 꼴)는 그대로 된다 -
@@ -278,13 +415,6 @@ class FileOpenRace(unittest.TestCase):
         os.symlink(self.root, alias_root)
         B.FILE_ROOTS, B.ROOT_PREFIXES = B.roots_of(alias_root)
         self.assertEqual(self.opened(os.path.join(alias_root, "sub", "shot.txt")), (self.shot, b"inside", ""))
-
-    def test_hard_link_is_refused(self):
-        """뿌리 밖 파일을 뿌리 안 이름으로 하드 링크하면 realpath 는 뿌리 안이다 - 링크 수(2)로 막는다(뿌리 안끼리의 하드 링크도)."""
-        os.link(os.path.join(self.out, "sub", "shot.txt"), os.path.join(self.root, "hl.txt"))
-        self.assertEqual(self.opened(os.path.join(self.root, "hl.txt")), (None, None, "하드 링크"))
-        os.link(self.shot, os.path.join(self.root, "twin.txt"))
-        self.assertEqual(self.opened(self.shot), (None, None, "하드 링크"))
 
 
 class Config(unittest.TestCase):
