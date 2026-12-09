@@ -23,11 +23,17 @@ var ErrSpotBusy = errors.New("백업 자리를 다른 쓰기가 쥐고 있다")
 //
 // ★ 왜. 서버 잠금(store.HoldServerLock)은 확인 주기 사이에 새 서버가 잡을 수 있고, 앞 서버는 상실을 알아채기까지 회차를 계속
 // 돈다. 그 사이 두 회차가 같은 자리의 JSONL 을 번갈아 덮거나 저널의 부모를 같이 읽고 커밋해 세대를 잃는다. 서버 잠금이 아니라
-// **자리** 를 잠가야 그 창이 닫힌다 - 같은 자리를 쓰는 다른 원장(ClaimDir 이 거절할 쪽)도 같은 잠금을 거친다.
+// **자리** 를 잠가야 그 창이 닫힌다 - 같은 자리를 쓰는 다른 원장의 백업 회차(ClaimDir 이 거절할 쪽)와 손으로 치는
+// `fd export --judgments` 도 같은 잠금을 거친다.
 //
 // ★ flock(Windows 는 LockFileEx)이라 쥔 프로세스가 죽으면 커널이 푼다 - 낡은 잠금 파일이 다음 서버를 막지 않는다. 같은
 // 프로세스 안에서도 따로 연 파일끼리는 서로 막는다(잠금이 열린 파일에 붙는다). NFS 처럼 잠금이 조용히 안 걸리는 자리는 잡았다고
-// 나온다 - 그 자리는 이 잠금 전과 같다(filelock_unix.go).
+// 나온다 - 그 자리는 이 잠금 전과 같다(filelock_unix.go). 커널이 다른 쪽끼리(Docker Desktop 의 호스트 프로세스와 bind mount 너머
+// 컨테이너)도 서로 못 막는다.
+//
+// ★ 파일은 0644 로 만들고 **읽기 전용**으로 열어 잠근다(flock · LockFileEx 둘 다 읽기 핸들로 된다). 다른 UID 의 서버(주인 판정에서
+// 거절될 쪽)가 먼저 만들어도 원래 서버가 열 수 있어야 한다 - 0600 이면 원래 서버가 매 회차 EACCES 로 선다. 유닉스는 링크를 안
+// 따라간다 - 자리 안에 심은 링크로 남의 파일을 만들거나 잠그지 않는다.
 //
 // ★ 잠금 파일은 주인 판정(ClaimDir)보다 먼저 만든다. 판정 · 읽기를 잠금 안에 둬야 낡은 판이 새 판을 덮는 순서가 안 생긴다.
 // 그래서 다른 원장의 자리로 거절될 자리에도 이 숨김 파일 하나는 남는다(빈 디렉토리 만들기와 같은 급이다).
@@ -40,11 +46,11 @@ func LockSpot(dir string) (release func(), err error) {
 		return nil, fmt.Errorf("원장 디렉토리 생성 실패(%q): %w", clip(dir, 200), err)
 	}
 	path := filepath.Join(dir, LockName)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE|lockNoFollow, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("백업 자리 잠금 파일을 못 열었다(%q): %w", clip(path, 200), err)
 	}
-	ok, err := filelock.TryLock(f)
+	ok, err := filelock.Acquire(f, 0, 0)
 	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("백업 자리 잠금 실패(%q): %w", clip(path, 200), err)

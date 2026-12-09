@@ -795,6 +795,9 @@ type healthzResponse struct {
 		Detail  string `json:"detail"`
 		Route   string `json:"route"`
 		Journal string `json:"journal"`
+		// ContendedAt · Skipped 는 백업 자리 경합 축이다(마지막 경합 시각 · 연속 건너뜀). 옛 서버는 칸이 없어 비어 온다.
+		ContendedAt string `json:"contended_at"`
+		Skipped     int    `json:"skipped"`
 	} `json:"ledger_backup"`
 	// Attachments 는 첨부 축이다(internal/service.AttachmentHealth 와 같은 모양). 옛 서버는 칸이 없어 OK=false · Code="" 로 온다.
 	Attachments struct {

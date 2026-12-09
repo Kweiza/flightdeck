@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -638,11 +640,9 @@ func spotEntries(t *testing.T, dir string) []string {
 	return names
 }
 
-// 다른 쓰기(다른 서버의 회차)가 자리의 잠금을 쥔 동안 이 서버의 회차는 기다리지 않고 건너뛴다 - 자리에 한 바이트도 안 쓰고 저널도
-// 안 밀며, 기억한 상태도 안 바꾼다. 잠금이 풀리면 다음 회차가 쓴다.
-//
-// ★ 잠금을 쥔 쪽을 시험이 쥔다 - 시간에 기대지 않는다.
-func TestLedgerBackupSkipsWhileSpotLocked(t *testing.T) {
+// ledgerFixture 는 판단 하나가 든 원장과 빈 백업 자리다.
+func ledgerFixture(t *testing.T) (*store.Store, string) {
+	t.Helper()
 	ctx := context.Background()
 	st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog())
 	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
@@ -651,26 +651,62 @@ func TestLedgerBackupSkipsWhileSpotLocked(t *testing.T) {
 	if _, err := st.AddJudgment(ctx, model.Judgment{Project: "p", Kind: model.JudgmentDecision, Body: "판단"}); err != nil {
 		t.Fatal(err)
 	}
-	out := filepath.Join(t.TempDir(), "ledger")
+	return st, filepath.Join(t.TempDir(), "ledger")
+}
+
+// pauseWith 는 바쁜 자리 앞의 물러나기를 시험의 것으로 바꾼다 - 시간에 기대지 않는다.
+func pauseWith(t *testing.T, fn func(context.Context) bool) {
+	t.Helper()
+	old := ledgerBusyPause
+	ledgerBusyPause = fn
+	t.Cleanup(func() { ledgerBusyPause = old })
+}
+
+// 다른 쓰기(다른 서버의 회차)가 자리의 잠금을 끝내 쥐고 있으면 이 서버의 회차는 정해진 횟수만 물러났다 다시 잰 뒤 건너뛴다 - 자리에
+// 한 바이트도 안 쓰고 저널도 안 밀며, 마지막 완료 결과는 그대로 두고 경합 시각 · 연속 건너뜀만 올린다. 잠금이 풀리면 다음 회차가
+// 쓰고 연속 건너뜀이 0 으로 돌아간다(마지막 경합 시각은 남는다).
+//
+// ★ 잠금을 쥔 쪽을 시험이 쥔다 - 시간에 기대지 않는다.
+func TestLedgerBackupSkipsWhileSpotLocked(t *testing.T) {
+	ctx := context.Background()
+	st, out := ledgerFixture(t)
 	j := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: out}, time.Hour)
 	at := time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC)
+	pauses := 0
+	pauseWith(t, func(context.Context) bool { pauses++; return true })
 
 	release, err := ledger.LockSpot(out)
 	if err != nil {
 		t.Fatalf("시험이 자리 잠금을 못 잡았다: %v", err)
 	}
 	j.tick(ctx, at)
-	if s := j.State(); !s.lastAt.IsZero() || s.outcome != "" || s.journal != "" {
+	j.tick(ctx, at.Add(time.Hour))
+	s := j.State()
+	if !s.lastAt.IsZero() || s.outcome != "" || s.journal != "" {
 		t.Errorf("잠금을 남이 쥐었는데 회차가 돌았다: %+v", s)
+	}
+	if !s.contendedAt.Equal(at.Add(time.Hour)) || s.skipped != 2 {
+		t.Errorf("경합이 안 남았다(마지막 %v · 연속 %d) - %v · 2 여야 한다", s.contendedAt, s.skipped, at.Add(time.Hour))
+	}
+	if pauses != 2*ledgerBusyRetries {
+		t.Errorf("물러난 수가 %d 다 - 회차마다 %d 번이어야 한다(영원히 기다리지도, 바로 포기하지도 않는다)", pauses, ledgerBusyRetries)
 	}
 	if got := spotEntries(t, out); len(got) != 0 {
 		t.Errorf("잠금을 남이 쥐었는데 자리에 썼다: %v", got)
 	}
+	api := ledgerBackupStatusOf(s)
+	if api.ContendedAt == nil || !api.ContendedAt.Equal(at.Add(time.Hour)) || api.Skipped != 2 || api.LastAt != nil {
+		t.Errorf("경합이 API 모양까지 안 왔다: %+v", api)
+	}
 	release()
 
-	j.tick(ctx, at.Add(time.Hour))
-	if s := j.State(); s.outcome != "wrote" || s.journal != "committed" {
+	j.tick(ctx, at.Add(2*time.Hour))
+	s = j.State()
+	if s.outcome != "wrote" || s.journal != "committed" {
 		t.Errorf("잠금이 풀린 뒤 회차가 안 썼다: %+v", s)
+	}
+	if s.skipped != 0 || !s.contendedAt.Equal(at.Add(time.Hour)) {
+		t.Errorf("잠금을 잡은 회차 뒤 경합 칸이 %v · %d 다 - 마지막 경합은 남고 연속 건너뜀은 0 이어야 한다", s.contendedAt, s.skipped)
 	}
 	if journalCommits(t, out) != 1 {
 		t.Errorf("저널 커밋이 %d 다 - 1 이어야 한다", journalCommits(t, out))
@@ -683,11 +719,175 @@ func TestLedgerBackupSkipsWhileSpotLocked(t *testing.T) {
 	again()
 }
 
+// 남의 회차가 짧게 겹친 것이면 물러난 사이에 풀리고, 이 회차가 그 안에서 잠금을 잡아 쓴다 - 건너뜀으로 안 센다.
+func TestLedgerBackupRetriesBusySpotWithinTheRound(t *testing.T) {
+	ctx := context.Background()
+	st, out := ledgerFixture(t)
+	j := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: out}, time.Hour)
+	release, err := ledger.LockSpot(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pauseWith(t, func(context.Context) bool { release(); return true }) // 물러난 사이에 남의 회차가 끝난다
+	j.tick(ctx, time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC))
+	if s := j.State(); s.outcome != "wrote" || s.skipped != 0 || !s.contendedAt.IsZero() {
+		t.Errorf("물러난 뒤 다시 잰 잠금으로 안 썼다: %+v", s)
+	}
+}
+
+// 경합 칸은 완료 결과와 따로 화면에 온다 - 연속 건너뜀이 있으면 「지금 자리를 못 잡고 있다」를, 없으면 마지막 경합 시각만 낸다.
+func TestLedgerBackupLinesShowContentionApart(t *testing.T) {
+	var h healthzResponse
+	h.LedgerBackup.Running = true
+	h.LedgerBackup.LastAt = "2026-08-10T04:00:00Z"
+	h.LedgerBackup.Outcome = "wrote"
+	if got := strings.Join(ledgerBackupLines(h), "\n"); strings.Contains(got, "자리 경합") {
+		t.Errorf("경합이 없는데 경합 줄이 났다: %s", got)
+	}
+	h.LedgerBackup.ContendedAt = "2026-08-10T06:00:00Z"
+	h.LedgerBackup.Skipped = 2
+	got := strings.Join(ledgerBackupLines(h), "\n")
+	for _, want := range []string{"떴다", "2026-08-10T04:00:00Z", "자리 경합", "연속 2회 건너뜀", "2026-08-10T06:00:00Z"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q 가 없다: %s", want, got)
+		}
+	}
+	h.LedgerBackup.Skipped = 0
+	if got := strings.Join(ledgerBackupLines(h), "\n"); !strings.Contains(got, "자리 경합: 마지막 2026-08-10T06:00:00Z") || strings.Contains(got, "건너뜀") {
+		t.Errorf("지난 경합 줄이 틀렸다: %s", got)
+	}
+	// 첫 회차가 끝나기 전에 건너뛰었어도 보인다.
+	h.LedgerBackup.LastAt, h.LedgerBackup.Outcome, h.LedgerBackup.Skipped = "", "", 1
+	if got := strings.Join(ledgerBackupLines(h), "\n"); !strings.Contains(got, "첫 회차가 안 끝났다") || !strings.Contains(got, "연속 1회 건너뜀") {
+		t.Errorf("첫 회차 전 경합이 안 보인다: %s", got)
+	}
+}
+
+// 첫 서버의 회차를 쓰기 직전과 저널 ref 갱신 직전에 각각 멈춰 둔 동안, 같은 자리를 쓰는 두 번째 서버의 회차는 건너뛴다. 멈춘 회차를
+// 놓으면 그것은 끝까지 쓴다.
+func TestLedgerBackupSecondRoundSkipsWhileFirstIsMidRound(t *testing.T) {
+	for _, stop := range []struct {
+		name string
+		hook *func()
+	}{
+		{"쓰기 직전", &beforeLedgerWrite},
+		{"저널 ref 갱신 직전", &beforeJournalRef},
+	} {
+		t.Run(stop.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, out := ledgerFixture(t)
+			one := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: out}, time.Hour)
+			second := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: out}, time.Hour)
+			pauseWith(t, func(context.Context) bool { return true })
+
+			// 첫 호출(첫 회차)만 멈춘다. 뒤 호출은 그냥 지난다 - 잠금이 빠진 판에서 두 번째 회차가 갈고리에 같이 막혀 시험이
+			// 빨개지지 않고 멈추는 일이 없다.
+			reached, resume := make(chan struct{}), make(chan struct{})
+			var first atomic.Bool
+			*stop.hook = func() {
+				if first.CompareAndSwap(false, true) {
+					close(reached)
+					<-resume
+				}
+			}
+			t.Cleanup(func() { *stop.hook = nil })
+
+			done := make(chan struct{})
+			at := time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC)
+			go func() { defer close(done); one.tick(ctx, at) }()
+			<-reached
+
+			second.tick(ctx, at)
+			if s := second.State(); s.skipped != 1 || !s.lastAt.IsZero() {
+				t.Errorf("첫 회차가 자리를 쥔 동안 두 번째 회차가 건너뛰지 않았다: %+v", s)
+			}
+			close(resume)
+			<-done
+			if s := one.State(); s.outcome != "wrote" || s.journal != "committed" {
+				t.Errorf("멈췄던 첫 회차가 끝까지 못 썼다: %+v", s)
+			}
+			if n := journalCommits(t, out); n != 1 {
+				t.Errorf("저널 커밋이 %d 다 - 1 이어야 한다", n)
+			}
+		})
+	}
+}
+
+// 저널 ref 는 읽었던 부모를 옛 값으로 맞대고 옮긴다 - 늦게 착지한 옛 서버의 갱신이 그 사이 쌓인 세대를 되돌리지 않는다. 첫 커밋은
+// ref 가 없을 때만 된다.
+func TestCommitLedgerGenerationRefusesStaleRef(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC)
+	names := []string{"judgments.jsonl", ledger.ManifestName}
+	put := func(t *testing.T, src, body string) {
+		t.Helper()
+		for _, n := range names {
+			if err := os.WriteFile(filepath.Join(src, n), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	head := func(t *testing.T, repo string) string {
+		t.Helper()
+		b, err := exec.Command("git", "--git-dir="+repo, "rev-parse", "refs/heads/main").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	// race 는 ref 를 옮기기 직전에 「다른 서버」가 다른 커밋을 쌓게 한다 - 이 회차가 읽은 부모는 이미 낡았다.
+	race := func(t *testing.T, repo, src string) string {
+		t.Helper()
+		var theirs string
+		beforeJournalRef = func() {
+			beforeJournalRef = nil
+			other := t.TempDir()
+			put(t, other, "남의 세대")
+			if _, err := commitLedgerGeneration(ctx, repo, other, names, at.Add(time.Minute)); err != nil {
+				t.Fatalf("다른 서버의 커밋 실패: %v", err)
+			}
+			theirs = head(t, repo)
+		}
+		t.Cleanup(func() { beforeJournalRef = nil })
+		if committed, err := commitLedgerGeneration(ctx, repo, src, names, at); err == nil || committed {
+			t.Fatalf("낡은 부모로 ref 를 옮겼다(committed=%v, err=%v)", committed, err)
+		}
+		return theirs
+	}
+
+	t.Run("첫 커밋 - ref 가 생긴 뒤면 거절", func(t *testing.T) {
+		repo, src := filepath.Join(t.TempDir(), journalRepoName), t.TempDir()
+		put(t, src, "내 세대")
+		theirs := race(t, repo, src)
+		if got := head(t, repo); got != theirs {
+			t.Errorf("ref 가 %s 다 - 다른 서버의 세대 %s 가 남아야 한다", got, theirs)
+		}
+	})
+	t.Run("다음 커밋 - 부모가 바뀌었으면 거절", func(t *testing.T) {
+		repo, src := filepath.Join(t.TempDir(), journalRepoName), t.TempDir()
+		put(t, src, "첫 세대")
+		if _, err := commitLedgerGeneration(ctx, repo, src, names, at); err != nil {
+			t.Fatal(err)
+		}
+		put(t, src, "내 둘째 세대")
+		theirs := race(t, repo, src)
+		if got := head(t, repo); got != theirs {
+			t.Errorf("ref 가 %s 다 - 다른 서버의 세대 %s 가 남아야 한다", got, theirs)
+		}
+		if n := len(gitLog(t, repo)); n != 2 {
+			t.Errorf("저널 커밋이 %d 다 - 첫 세대 위에 다른 서버의 세대 하나여야 한다", n)
+		}
+	})
+}
+
+// errLockLostForTest 는 문맥을 끊은 사유다 - 회차가 context.Canceled 가 아니라 이 사유를 남겨야 한다.
+var errLockLostForTest = errors.New("시험: 서버 잠금을 잃었다")
+
 // 원장을 읽은 뒤 쓰기 전에 문맥이 끊기면(서버 잠금을 잃었다) 회차는 자리를 안 덮고 실패로 남으며, 반쯤 쓴 파일 · 임시 파일 · 저널
 // 커밋을 남기지 않는다. 이미 시작한 ledger.Write 는 끝까지 가지만 파일마다 tmp → rename 이다(write_test.go 가 단마다 잰다).
 func TestLedgerBackupStopsBeforeWriteWhenContextEnds(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	st, _ := freshstore.OpenOn(t, freshstore.Postgres, quietLog())
 	if err := st.UpsertProject(ctx, model.Project{ID: "p", Path: "/repo/p"}); err != nil {
 		t.Fatal(err)
@@ -695,12 +895,12 @@ func TestLedgerBackupStopsBeforeWriteWhenContextEnds(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "ledger")
 	j := newLedgerBackupJob(quietLog(), st, ledger.Spot{Dir: out}, time.Hour)
 
-	beforeLedgerWrite = cancel
+	beforeLedgerWrite = func() { cancel(errLockLostForTest) }
 	t.Cleanup(func() { beforeLedgerWrite = nil })
 	j.tick(ctx, time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC))
 
 	s := j.State()
-	if s.outcome != "failed" || !strings.Contains(s.detail, context.Canceled.Error()) {
+	if s.outcome != "failed" || !strings.Contains(s.detail, errLockLostForTest.Error()) {
 		t.Errorf("문맥이 끊긴 회차가 %q(%q) 다 - 문맥 끊김 실패여야 한다", s.outcome, s.detail)
 	}
 	if s.journal != "" {
@@ -710,5 +910,60 @@ func TestLedgerBackupStopsBeforeWriteWhenContextEnds(t *testing.T) {
 		if n != ledgermark.File {
 			t.Errorf("문맥이 끊긴 회차가 자리에 %q 를 남겼다", n)
 		}
+	}
+}
+
+// `fd export --judgments` 도 서버 백업과 같은 자리 잠금을 거친다 - 잠금을 남이 쥔 동안은 한 줄로 거절하고 자리에 안 쓰며, 풀리면 쓴다.
+func TestExportJudgmentsRefusesWhileSpotLocked(t *testing.T) {
+	h := newHarness(t)
+	h.closeStore()
+	defer h.openStore()
+
+	outDir := filepath.Join(t.TempDir(), "ledger-out")
+	release, err := ledger.LockSpot(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, out := h.run("", "export", "--judgments", "--out", outDir, "--db", h.db)
+	if rc == 0 {
+		t.Fatalf("잠금을 남이 쥐었는데 내보냈다: %s", out)
+	}
+	mustContain(t, "바쁜 자리 거절", out, "[busy]")
+	if got := spotEntries(t, outDir); len(got) != 0 {
+		t.Errorf("잠금을 남이 쥐었는데 자리에 썼다: %v", got)
+	}
+	release()
+
+	if rc, out := h.run("", "export", "--judgments", "--out", outDir, "--db", h.db); rc != 0 {
+		t.Fatalf("잠금이 풀린 뒤 내보내기 실패(rc=%d): %s", rc, out)
+	}
+	if !ledger.IsOurOutput(outDir) {
+		t.Error("잠금이 풀린 뒤 내보낸 자리가 원장 산출물이 아니다")
+	}
+}
+
+// 자리 표지가 다른 원장의 것이면 --force 로도 안 쓴다 - 그 자리는 다른 원장의 백업이다.
+func TestExportJudgmentsRefusesForeignMarkerEvenWithForce(t *testing.T) {
+	h := newHarness(t)
+	h.closeStore()
+	defer h.openStore()
+
+	outDir := filepath.Join(t.TempDir(), "ledger-out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledgermark.Create(outDir, "OTHER-LEDGER"); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotDir(t, outDir)
+	rc, out := h.run("", "export", "--judgments", "--force", "--out", outDir, "--db", h.db)
+	if rc == 0 {
+		t.Fatalf("다른 원장의 표지가 선 자리에 --force 로 내보냈다: %s", out)
+	}
+	mustContain(t, "다른 원장 거절", out, "[foreign]", ledgermark.File)
+	after := snapshotDir(t, outDir)
+	delete(after, ledger.LockName)
+	if !maps.EqualFunc(before, after, bytes.Equal) {
+		t.Errorf("거절했는데 자리 파일이 바뀌었다: 앞 %v · 뒤 %v", slices.Sorted(maps.Keys(before)), slices.Sorted(maps.Keys(after)))
 	}
 }

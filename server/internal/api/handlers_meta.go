@@ -114,6 +114,13 @@ type LedgerBackupStatus struct {
 	// ★ **백업 결과와 따로 낸다.** 저널이 실패해도 JSONL 은 착지했고 그것이 복원의 정본이다 —
 	// 한 축으로 접으면 "역사는 못 쌓았지만 원장은 성했다"가 "백업이 실패했다"로 읽힌다.
 	Journal string `json:"journal,omitempty"`
+	// ContendedAt 은 백업 자리의 쓰기 잠금을 다른 쓰기(다른 서버의 회차 · fd export --judgments)가 쥐고 있어 회차를 건너뛴 마지막
+	// 시각이다(nil = 경합이 없었다). Skipped 는 그렇게 **연속으로** 건너뛴 회차 수다(회차가 잠금을 잡으면 0).
+	//
+	// ★ 위 완료 결과(LastAt · Outcome)와 따로 낸다. 건너뛴 회차는 끝난 회차가 아니라 그 칸을 안 바꾼다 - 접으면 「마지막 백업이
+	// 무엇을 했나」와 「지금 자리를 못 잡고 있다」가 한 칸에서 서로를 지운다.
+	ContendedAt *time.Time `json:"contended_at,omitempty"`
+	Skipped     int        `json:"skipped,omitempty"`
 }
 
 // SelfUpdateStatus 는 서버의 자동 갱신 축이다.

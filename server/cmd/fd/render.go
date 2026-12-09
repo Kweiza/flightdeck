@@ -301,8 +301,8 @@ func ledgerBackupLines(h healthzResponse) []string {
 		return []string{"원장 백업  **안 돈다** — " + clip(reason, 300)}
 	}
 	if strings.TrimSpace(lb.LastAt) == "" {
-		// 돌고는 있는데 아직 한 회차도 안 끝났다 — 기동 직후의 짧은 창이다.
-		return []string{"원장 백업  켜져 있다 — 아직 첫 회차가 안 끝났다"}
+		// 돌고는 있는데 아직 한 회차도 안 끝났다 — 기동 직후의 짧은 창이다(자리 경합으로 첫 회차를 건너뛰었으면 그것도 붙인다).
+		return []string{"원장 백업  켜져 있다 — 아직 첫 회차가 안 끝났다" + ledgerContentionLine(h)}
 	}
 	label := map[string]string{
 		"wrote":     "떴다",
@@ -328,7 +328,21 @@ func ledgerBackupLines(h healthzResponse) []string {
 		}
 		line += "\n           저널: " + label
 	}
-	return []string{line}
+	return []string{line + ledgerContentionLine(h)}
+}
+
+// ledgerContentionLine 은 백업 자리 경합 줄이다(없으면 빈 값). 완료 결과 줄과 **따로** 붙인다 - 건너뛴 회차는 끝난 회차가 아니라
+// 위 결과를 안 바꾸고, 연속 건너뜀이 0 이 아니면 지금도 자리를 못 잡고 있다는 뜻이다.
+func ledgerContentionLine(h healthzResponse) string {
+	lb := h.LedgerBackup
+	at := strings.TrimSpace(lb.ContendedAt)
+	if at == "" {
+		return ""
+	}
+	if lb.Skipped > 0 {
+		return fmt.Sprintf("\n           자리 경합: **연속 %d회 건너뜀** — 마지막 %s · 다른 쓰기가 자리 잠금을 쥐고 있다", lb.Skipped, clip(at, 40))
+	}
+	return "\n           자리 경합: 마지막 " + clip(at, 40) + " — 그 뒤 회차는 잠금을 잡았다"
 }
 
 // orUnknown 은 옛 서버가 안 낸 칸을 「?」로 보인다.

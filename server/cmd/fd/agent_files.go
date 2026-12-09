@@ -226,19 +226,12 @@ func withDirLock(d *privDir, budget time.Duration, fn func() error) error {
 	if dirLockWait != nil {
 		dirLockWait(f.Name(), budget)
 	}
-	end := time.Now().Add(budget)
-	for {
-		ok, err := dirTryLock(f)
-		if err != nil {
-			return fmt.Errorf("폴더 잠금 실패: %w", err)
-		}
-		if ok {
-			break
-		}
-		if time.Now().After(end) {
-			return errDirLockBusy
-		}
-		time.Sleep(dirLockPoll)
+	ok, err := filelock.AcquireWith(dirTryLock, f, budget, dirLockPoll)
+	if err != nil {
+		return fmt.Errorf("폴더 잠금 실패: %w", err)
+	}
+	if !ok {
+		return errDirLockBusy
 	}
 	defer filelock.Unlock(f)
 	return fn()

@@ -12,9 +12,6 @@ import (
 // (store.HoldServerLock)도 같은 것을 쓴다.
 const queueLockSupported = filelock.Supported
 
-func tryQueueLock(f *os.File) (bool, error) { return filelock.TryLock(f) }
-func unlockQueue(f *os.File)                { filelock.Unlock(f) }
-
 // 큐 하나에 대한 **프로세스 간** 배타 잠금이다.
 //
 // ★ 왜 프로세스 간이어야 하나. 아웃박스 자리는 채널 환경과 무관하게 머신당 하나로
@@ -115,21 +112,12 @@ func withLockFile(lockPath string, budget time.Duration, fn func() error) (bool,
 	}
 	defer f.Close()
 
-	deadline := time.Now().Add(budget)
-	for {
-		got, err := tryQueueLock(f)
-		if err != nil {
-			return false, err
-		}
-		if got {
-			// ★ 해제는 defer 가 아니라 여기서 명시적으로 한다 — f.Close() 도 잠금을
-			// 풀지만, 그것에 기대면 "왜 풀렸는지"가 코드에서 안 보인다.
-			defer unlockQueue(f)
-			return true, fn()
-		}
-		if !time.Now().Before(deadline) {
-			return false, nil
-		}
-		time.Sleep(queueLockRetry)
+	got, err := filelock.Acquire(f, budget, queueLockRetry)
+	if err != nil || !got {
+		return false, err
 	}
+	// ★ 해제를 Unlock 으로 명시한다 — f.Close() 도 잠금을 풀지만, 그것에 기대면
+	// "왜 풀렸는지"가 코드에서 안 보인다.
+	defer filelock.Unlock(f)
+	return true, fn()
 }

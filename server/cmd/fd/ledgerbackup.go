@@ -121,8 +121,8 @@ func ledgerBackupOnce(ctx context.Context, st *store.Store, spot ledger.Spot, at
 	if beforeLedgerWrite != nil {
 		beforeLedgerWrite()
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
+	if ctx.Err() != nil {
+		return nil, false, context.Cause(ctx)
 	}
 	if _, err := ledger.Write(files, spot.Dir); err != nil {
 		return nil, false, err
@@ -141,6 +141,10 @@ type ledgerBackupState struct {
 	detail  string
 	route   string
 	journal string // committed | unchanged | failed: <사유> · 빈 값 = 시도 안 함
+
+	// 자리 경합은 위 완료 결과와 **따로** 기억한다 - 잠금을 못 잡아 건너뛴 회차는 끝난 회차가 아니라서 위 칸을 안 바꾼다.
+	contendedAt time.Time // 마지막으로 자리 잠금을 못 잡은 시각(제로값 = 경합이 없었다)
+	skipped     int       // 연속으로 건너뛴 회차 수(회차가 잠금을 잡으면 0 으로 돌아간다)
 }
 
 // ledgerBackupJob 은 주기 잡이고 **자기 마지막 회차를 기억한다.**
@@ -196,7 +200,33 @@ func ledgerBackupStatusOf(s ledgerBackupState) api.LedgerBackupStatus {
 		at := s.lastAt
 		out.LastAt = &at
 	}
+	if !s.contendedAt.IsZero() {
+		at := s.contendedAt
+		out.ContendedAt = &at
+	}
+	out.Skipped = s.skipped
 	return out
+}
+
+// ledgerBusyRetries 는 자리 잠금이 바쁠 때 첫 재기 뒤에 더 재 보는 횟수이고, ledgerBusyBackoff 는 그 사이에 물러나는 시간이다.
+// 남의 회차는 원장 읽기 · 파일 쓰기 · git 몇 번이라 대개 초 단위에 끝난다 - 그 짧은 겹침은 이 회차 안에서 넘기고, 그래도 쥐고
+// 있으면 다음 회차(한 시간 뒤)로 넘긴다. 영원히 기다리지 않는다.
+const (
+	ledgerBusyRetries = 2
+	ledgerBusyBackoff = 3 * time.Second
+)
+
+// ledgerBusyPause 는 바쁜 자리 앞에서 한 번 물러난다. 문맥이 끝나면 거짓이다. 시험이 바꿔 끼워 물러난 사이에 잠금을 놓는다 -
+// 시간에 기대지 않는다.
+var ledgerBusyPause = func(ctx context.Context) bool {
+	t := time.NewTimer(ledgerBusyBackoff)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // tick 은 자리의 쓰기 잠금(ledger.LockSpot)을 잡고 한 회차를 돈 뒤 그 결과를 기억한다.
@@ -204,13 +234,18 @@ func ledgerBackupStatusOf(s ledgerBackupState) api.LedgerBackupStatus {
 // ★ 잠금이 회차 전체(원장 읽기 · 주인 판정 · 데이터 파일 · 저널)를 덮는다. 서버 잠금을 잃은 앞 서버가 상실을 알아채기 전에 새
 // 서버가 같은 자리를 쓰면, 낡은 읽기가 새 파일을 덮거나 두 회차가 저널의 같은 부모에 커밋해 한 세대를 잃는다.
 //
-// ★ 남이 쥐고 있으면 기다리지 않고 이 회차를 건너뛴다(경고 한 줄, 다음 회차에 다시). 기억한 상태는 그대로 둔다 - 마지막으로
-// 끝난 회차가 여전히 그 상태의 정답이다.
+// ★ 남이 쥐고 있으면 문맥 안에서 짧게 물러났다가 다시 잰다. 끝내 못 잡으면 경고 한 줄을 남기고 이 회차를 건너뛴다. 마지막 완료
+// 결과는 그대로 두고 경합 시각과 연속 건너뜀 수만 따로 올린다 - /healthz 가 「끝난 회차의 결과」와 「지금 자리를 못 잡고 있다」를
+// 가른다.
 func (j *ledgerBackupJob) tick(ctx context.Context, at time.Time) {
 	release, err := ledger.LockSpot(j.spot.Dir)
+	for try := 0; errors.Is(err, ledger.ErrSpotBusy) && try < ledgerBusyRetries && ledgerBusyPause(ctx); try++ {
+		release, err = ledger.LockSpot(j.spot.Dir)
+	}
 	if errors.Is(err, ledger.ErrSpotBusy) {
 		j.log.Warn("판단 원장 백업 자리를 다른 쓰기가 쥐고 있어 이 회차를 건너뛴다 — 다음 회차에 다시 시도한다",
 			"route", clip(j.route, 200))
+		j.contended(at)
 		return
 	}
 	if err != nil {
@@ -222,10 +257,19 @@ func (j *ledgerBackupJob) tick(ctx context.Context, at time.Time) {
 	j.remember(j.round(ctx, at))
 }
 
-// remember 는 회차의 관측을 기억한다.
+// remember 는 잠금을 잡은 회차의 관측을 기억한다. 마지막 경합 시각은 이어 가고 연속 건너뜀은 0 으로 돌린다.
 func (j *ledgerBackupJob) remember(s ledgerBackupState) {
 	j.mu.Lock()
+	s.contendedAt, s.skipped = j.state.contendedAt, 0
 	j.state = s
+	j.mu.Unlock()
+}
+
+// contended 는 자리 잠금을 못 잡고 건너뛴 회차를 기억한다 - 완료 결과 칸은 안 건드린다.
+func (j *ledgerBackupJob) contended(at time.Time) {
+	j.mu.Lock()
+	j.state.contendedAt = at
+	j.state.skipped++
 	j.mu.Unlock()
 }
 
@@ -341,6 +385,9 @@ func runGit(ctx context.Context, repoDir string, stdin []byte, env []string, arg
 	return strings.TrimSpace(string(out)), nil
 }
 
+// beforeJournalRef 는 시험의 관측 자리다: 저널 커밋을 만든 뒤 ref 를 옮기기 직전에 불린다(운영은 nil).
+var beforeJournalRef func()
+
 // commitLedgerGeneration 은 이 회차의 파일들을 bare 레포에 한 커밋으로 쌓는다.
 // 실제로 커밋을 만들었으면 true 를 낸다.
 //
@@ -408,7 +455,16 @@ func commitLedgerGeneration(ctx context.Context, repoDir, srcDir string, names [
 	if err != nil {
 		return false, err
 	}
-	if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", "refs/heads/main", commit); err != nil {
+	// ★ 읽었던 부모를 옛 값으로 맞대고 옮긴다. 첫 커밋은 ref 가 없을 때만 된다(옛 값 = 영 oid). 맞대지 않으면 죽은 서버나 exec
+	//   된 옛 서버가 띄워 둔 update-ref 가 늦게 착지해 새 서버가 쌓은 세대를 되돌린다 - git 이 ref 잠금 안에서 옛 값을 재서 거절한다.
+	old := parent
+	if old == "" {
+		old = strings.Repeat("0", len(commit))
+	}
+	if beforeJournalRef != nil {
+		beforeJournalRef()
+	}
+	if _, err := runGit(ctx, repoDir, nil, nil, "update-ref", "refs/heads/main", commit, old); err != nil {
 		return false, err
 	}
 	return true, nil

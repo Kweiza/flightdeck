@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/ledger"
+	"github.com/kweiza/flightdeck/internal/ledgermark"
 	"github.com/kweiza/flightdeck/internal/legacy"
 	"github.com/kweiza/flightdeck/internal/nulesc"
 	"github.com/kweiza/flightdeck/internal/store"
@@ -245,25 +246,10 @@ func (a *App) runExport(ctx context.Context, args []string, out io.Writer) int {
 	// ★ 되쓸 자리를 판정한다. --out 을 필수로 만든 위 가드는 "기본값이 원본이 되는 것"만 막고
 	//   **인자로 원본을 주는 것**은 하나도 안 막았다. 오타 한 번이면 살아 있는 세션들의
 	//   .claude/ 위에 수백 개 파일이 덮이고, 그 디렉토리는 gitignore 라 되돌릴 수도 없다.
-	outExists, inGit, hasLegacy, outEntries, ierr := legacy.InspectOutTarget(*outDir)
-	if ierr != nil {
-		fmt.Fprintf(out, "%s\n", ierr)
-		return 2
-	}
-	if v := legacy.JudgeOutTarget(outExists, inGit, hasLegacy, outEntries); !v.OK {
-		// ★ 원장은 같은 자리에 계속 쓰는 것이 정상 사용이다. 자기 산출물이면 갱신으로 본다 —
-		//   안 그러면 두 번째 실행부터 매번 --force 를 요구받는다.
-		//   git 작업 트리는 여기서도 안 뚫린다(ForceAllows 가 그것을 허용하지 않는다).
-		ours := *toJudgments && v.Code == "not-empty" && ledger.IsOurOutput(*outDir)
-		if !ours && (!*force || !legacy.ForceAllows(v.Code)) {
-			fmt.Fprintf(out, "되쓰기 거절 [%s]: %s\n", v.Code, v.Reason)
-			return 2
-		}
-		if !ours {
-			// --force 로 뒤집었다는 사실을 **로그에 남긴다.** 조용히 덮으면 나중에 무엇이 사라졌는지 못 찾는다.
-			a.log.Warn("되쓰기 자리가 비어 있지 않은데 --force 로 진행한다",
-				"route", clip(*outDir, 200), "reason", v.Code)
-		}
+	//   판단 원장은 자리 잠금을 잡은 뒤 한 번 더 판정한다(exportJudgments) - 여기는 잠금 없이 일찍 거절하는 자리다.
+	if refusal, rc := a.judgeExportTarget(*outDir, *toJudgments, *force); refusal != "" {
+		fmt.Fprintln(out, refusal)
+		return rc
 	}
 
 	proj := strings.TrimSpace(*project)
@@ -292,7 +278,7 @@ func (a *App) runExport(ctx context.Context, args []string, out io.Writer) int {
 	}
 
 	if *toJudgments {
-		return a.exportJudgments(ctx, *dbPath, *outDir, out)
+		return a.exportJudgments(ctx, *dbPath, *outDir, *force, out)
 	}
 
 	st, path, err := openDB(a.env, a.log, *dbPath, false)
@@ -325,11 +311,47 @@ func (a *App) runExport(ctx context.Context, args []string, out io.Writer) int {
 	return 0
 }
 
+// judgeExportTarget 은 되쓸 자리를 판정한다. 거절이면 사람이 읽을 한 줄과 종료 코드를 낸다(빈 값 = 쓴다). --force 로 뒤집으면 그
+// 사실을 로그에 남긴다 - 조용히 덮으면 나중에 무엇이 사라졌는지 못 찾는다.
+//
+// ★ 원장은 같은 자리에 계속 쓰는 것이 정상 사용이다. 자기 산출물이면 갱신으로 본다 — 안 그러면 두 번째 실행부터 매번 --force 를
+// 요구받는다. git 작업 트리는 여기서도 안 뚫린다(ForceAllows 가 그것을 허용하지 않는다).
+//
+// ★ 판단 원장 자리의 잠금 파일(ledger.LockName)은 항목으로 세지 않는다 - 잠금을 잡느라 이 명령이 방금 만들었거나 서버 백업이
+// 남긴 것이고, 그것 하나로 빈 자리가 「비어 있지 않은 자리」가 되면 잠금 안의 재판정이 늘 거절한다.
+func (a *App) judgeExportTarget(outDir string, judgments, force bool) (string, int) {
+	outExists, inGit, hasLegacy, outEntries, ierr := legacy.InspectOutTarget(outDir)
+	if ierr != nil {
+		return ierr.Error(), 2
+	}
+	if judgments && outEntries > 0 {
+		if _, err := os.Lstat(filepath.Join(outDir, ledger.LockName)); err == nil {
+			outEntries--
+		}
+	}
+	v := legacy.JudgeOutTarget(outExists, inGit, hasLegacy, outEntries)
+	if v.OK {
+		return "", 0
+	}
+	ours := judgments && v.Code == "not-empty" && ledger.IsOurOutput(outDir)
+	if !ours && (!force || !legacy.ForceAllows(v.Code)) {
+		return fmt.Sprintf("되쓰기 거절 [%s]: %s", v.Code, v.Reason), 2
+	}
+	if !ours {
+		a.log.Warn("되쓰기 자리가 비어 있지 않은데 --force 로 진행한다", "route", clip(outDir, 200), "reason", v.Code)
+	}
+	return "", 0
+}
+
 // exportJudgments 는 `fd export --judgments` 다.
+//
+// ★ 원장을 읽기 전에 자리 쓰기 잠금(ledger.LockSpot)을 잡고 쓰기가 끝날 때까지 쥔다 - 같은 자리를 쓰는 서버의 백업 회차와 번갈아
+// 덮지 않는다. 바쁘면 기다리지 않고 한 줄로 거절한다. 잠금 안에서 자리를 다시 판정하고(잠금 밖 판정과 쓰기 사이에 자리가 바뀔 수
+// 있다), 자리 표지(ledgermark)가 다른 원장의 것이면 --force 로도 쓰지 않는다 - 그 자리는 다른 원장의 백업이다.
 //
 // ★ 읽는 명령이라 판올림하지 않는다(openDB 의 migrate=false). 판이 다른 원장은 store.OpenWithLogger 가 스키마를 안 바꾸고
 // 거절한다 - 원장을 뜨기 전에 스키마를 바꾸지 않는다.
-func (a *App) exportJudgments(ctx context.Context, dbFlag, outDir string, out io.Writer) int {
+func (a *App) exportJudgments(ctx context.Context, dbFlag, outDir string, force bool, out io.Writer) int {
 	st, path, err := openDB(a.env, a.log, dbFlag, false) // path 는 표시값이다 - 로그 · 출력에는 이것만 싣는다
 	if err != nil {
 		a.log.Error("원장용 DB 를 열지 못했다", "db_path", path, "error", err.Error())
@@ -341,6 +363,35 @@ func (a *App) exportJudgments(ctx context.Context, dbFlag, outDir string, out io
 			a.log.Error("DB 닫기 실패", "error", cerr.Error())
 		}
 	}()
+
+	release, err := ledger.LockSpot(outDir)
+	if errors.Is(err, ledger.ErrSpotBusy) {
+		fmt.Fprintf(out, "되쓰기 거절 [busy]: %s — 서버의 판단 원장 백업 회차가 이 자리를 쓰는 중일 수 있다. 잠시 뒤 다시 해라\n", err)
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintf(out, "%s\n", err)
+		return 1
+	}
+	defer release()
+	if refusal, rc := a.judgeExportTarget(outDir, true, force); refusal != "" {
+		fmt.Fprintln(out, refusal)
+		return rc
+	}
+	id, err := st.LedgerID(ctx)
+	if err != nil {
+		fmt.Fprintf(out, "원장 식별을 못 읽었다: %s\n", err)
+		return 1
+	}
+	if _, err := ledgermark.Check(outDir, id); err != nil {
+		if mis := (*ledgermark.MismatchError)(nil); errors.As(err, &mis) {
+			fmt.Fprintf(out, "되쓰기 거절 [foreign]: 자리 표지(%s)가 다른 원장의 것이다 — 그 자리는 다른 원장의 백업이라 --force 로도 쓰지 않는다\n",
+				ledgermark.File)
+			return 2
+		}
+		fmt.Fprintf(out, "자리 표지를 못 읽었다: %s\n", err)
+		return 1
+	}
 
 	dump, err := st.ReadLedger(ctx)
 	if err != nil {
