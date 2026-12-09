@@ -222,6 +222,33 @@ test("전체 칸반: 열마다 카드 · 수, 사람 차례 열은 할 일 묶�
   assert.deepEqual(all(col(b, "done"), "button.card").map((e) => e.getAttribute("data-id")), ["d1"]);
 });
 
+test("at_unknown: 진입 시각을 못 읽은 할 일은 기다림이 「미확인」, 표지가 false · 없으면 진입 없음(빈 칸) - 행 · 칸반 카드 · 1분 다시 그리기 모두", () => {
+  const todo = (id, o) => card(Object.assign({ id, title: id, column: "owner", owner_state: "todo", my_turn: "todo", turn_at: null }, o));
+  const cards = [todo("u1", { at_unknown: true }), todo("u2", { at_unknown: false }), todo("u3", {})];
+  const draw = (mine) => {
+    const b = boot(LANG);
+    b.S.project = "p";
+    b.S.mine = mine;
+    b.S.board = boardV(cards);
+    b.D("renderBoard")();
+    return b;
+  };
+  const m = draw(true), wait = (id) => one(one(m.$("mine-rows"), 'li.trow[data-id="' + id + '"]'), ".wait");
+  assert.equal(wait("u1").textContent, "미확인");
+  assert.equal(cls(one(wait("u1"), "small")), "unk");
+  assert.equal(wait("u1").hasAttribute("data-at-unknown"), true);
+  for (const id of ["u2", "u3"]) {
+    assert.equal(wait(id).textContent, "", id + " 은 진입 없음");
+    assert.equal(wait(id).hasAttribute("data-at-unknown"), false, id);
+  }
+  m.D("tickWaits")(); // 1분마다 기다림 칸만 다시 그려도 모름이 빈 칸으로 접히지 않는다
+  assert.deepEqual(["u1", "u2", "u3"].map((id) => wait(id).textContent), ["미확인", "", ""]);
+  const k = draw(false), when = (id) => one(one(k.$("board"), 'button.card[data-id="' + id + '"]'), ".ctop .when");
+  assert.equal(when("u1").textContent, "미확인");
+  assert.ok(cls(when("u1")).split(" ").indexOf("unk") >= 0, cls(when("u1")));
+  assert.deepEqual(["u2", "u3"].map((id) => when(id).textContent), ["", ""]);
+});
+
 test("cardEl: 상태 칸 · 때 · 제목 · 다음 행동 · 작업 줄 · 담당 · 칩, 끝남 카드는 제목 · 때만, 누르면 그 카드 서랍", () => {
   const b = kanban();
   const h1 = one(b.$("board"), 'button.card[data-id="h1"]');

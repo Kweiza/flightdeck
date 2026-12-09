@@ -1101,7 +1101,7 @@ test("ownerFirst 는 사람 줄의 첫 줄과 외 N줄이다 - 칸반 카드 · 
 
 test("waitCell 은 기다림 칸이다 - 1분 미만 방금, 분 · 시간 · 일 경계, 없으면 빈 칸, 축 실패면 미확인(0 이 아니다)", () => {
   const now = "2026-01-02T00:00:00Z", at = (s) => new Date(Date.parse(now) - s * 1000).toISOString();
-  const W = (a, unk) => J(P.waitCell(a, now, unk));
+  const W = (a, unk) => J(P.waitCell({ turn_at: a }, now, unk));
   assert.deepEqual(W(at(0)), { n: "", unit: "방금", cls: "" });
   assert.deepEqual(W(at(59)), { n: "", unit: "방금", cls: "" });
   assert.deepEqual(W(at(60)), { n: "1", unit: "분", cls: "" });
@@ -1117,6 +1117,24 @@ test("waitCell 은 기다림 칸이다 - 1분 미만 방금, 분 · 시간 · �
   assert.deepEqual(W(at(120), true), { n: "2", unit: "분", cls: "" }); // 잰 것은 잰 대로(축 실패는 못 잰 칸만 말한다)
 });
 
+test("waitCell 은 카드의 at_unknown 을 읽는다 - 진입 시각을 못 읽은 카드는 축이 성해도 미확인, 표지가 없거나 false 면 진입 없음(빈 칸)", () => {
+  const now = "2026-01-02T00:00:00Z", W = (c, unk) => J(P.waitCell(c, now, unk));
+  const none = { n: "", unit: "", cls: "" }, unk = { n: "", unit: P.UNKNOWN, cls: "unk" };
+  assert.deepEqual(W({ turn_at: null, at_unknown: true }, false), unk); // 기록은 있는데 시각이 망가졌다 - 「진입 없음」이 아니다
+  assert.deepEqual(W({ turn_at: null, at_unknown: false }, false), none);
+  assert.deepEqual(W({ turn_at: null }, false), none); // 서버는 false 를 빼고 싣는다(omitempty)
+  assert.deepEqual(W({ turn_at: null, at_unknown: "true" }, false), none); // 불리언 true 만 표지다
+  assert.deepEqual(W({ turn_at: null, at_unknown: false }, true), unk); // 축 실패는 표지와 무관하게 미확인
+  assert.deepEqual(W({ turn_at: "2026-01-01T22:00:00Z", at_unknown: true }, false), { n: "2", unit: "시간", cls: "" }); // 잰 것은 잰 대로
+  // 같은 규칙이 행(rowView)과 칸반 카드(cardWhen)에 그대로 선다.
+  const c = { id: "a", title: "t", column: "owner", owner_state: "todo", turn_at: null };
+  assert.deepEqual(J(P.rowView({ ...c, at_unknown: true }, now, false, "https://b.example/")).wait, unk);
+  assert.deepEqual(J(P.rowView(c, now, false, "https://b.example/")).wait, none);
+  assert.deepEqual(J(P.cardWhen({ ...c, at_unknown: true }, now, false)), { t: P.UNKNOWN, sr: "", cls: "unk" });
+  assert.deepEqual(J(P.cardWhen({ ...c, at_unknown: false }, now, false)), { t: "", sr: "", cls: "" });
+  assert.deepEqual(J(P.cardWhen(c, now, false)), { t: "", sr: "", cls: "" });
+});
+
 test("liveNow 는 받은 서버 시각에 받은 뒤 흐른 시간을 더한다 - 그래서 기다림이 다음 갱신까지 받은 때에 멈추지 않는다", () => {
   const at = "2026-01-02T00:00:00.000Z", recv = 1000000;
   assert.equal(P.liveNow(at, recv, recv), at);
@@ -1126,8 +1144,8 @@ test("liveNow 는 받은 서버 시각에 받은 뒤 흐른 시간을 더한다 
   assert.equal(P.liveNow("x", recv, recv + 1), "x");
   // 받은 때 3초였던 행이 4분 뒤에는 4분이다(응답 시각 그대로면 3초에 멈춘다).
   const turn = "2026-01-01T23:59:57.000Z";
-  assert.deepEqual(J(P.waitCell(turn, P.liveNow(at, recv, recv), false)), { n: "", unit: "방금", cls: "" });
-  assert.deepEqual(J(P.waitCell(turn, P.liveNow(at, recv, recv + 4 * 60000), false)), { n: "4", unit: "분", cls: "" });
+  assert.deepEqual(J(P.waitCell({ turn_at: turn }, P.liveNow(at, recv, recv), false)), { n: "", unit: "방금", cls: "" });
+  assert.deepEqual(J(P.waitCell({ turn_at: turn }, P.liveNow(at, recv, recv + 4 * 60000), false)), { n: "4", unit: "분", cls: "" });
 });
 
 test("nextAction 은 행의 다음 행동이다 - 결정(추천 · 갈림 · 추천 없음) · 선택 · 사람 첫 줄(외 N줄) · 요약 · 빈 것", () => {
@@ -1408,8 +1426,9 @@ test("영어 화면의 최종 표시값 - 시간 글(since · ago · 기다림 �
   assert.equal(E.ago("2026-01-01T21:00:00Z", now), "3h ago");
   assert.equal(E.ago("2025-12-30T00:00:00Z", now), "3d ago");
   assert.equal(E.since("2026-01-01T23:59:30Z", now), "30s");
-  assert.deepEqual(J(E.waitCell(m2, now, false)), { n: "2", unit: "m", cls: "" });
-  assert.deepEqual(J(E.waitCell("2026-01-01T23:59:30Z", now, false)), { n: "", unit: "just now", cls: "" });
+  assert.deepEqual(J(E.waitCell({ turn_at: m2 }, now, false)), { n: "2", unit: "m", cls: "" });
+  assert.deepEqual(J(E.waitCell({ turn_at: "2026-01-01T23:59:30Z" }, now, false)), { n: "", unit: "just now", cls: "" });
+  assert.deepEqual(J(E.waitCell({ turn_at: null, at_unknown: true }, now, false)), { n: "", unit: "unknown", cls: "unk" });
   assert.deepEqual(J(E.cardWhen({ column: "owner", owner_state: "todo", turn_at: m2 }, now, false)), { t: "2m", sr: "Waiting ", cls: "" });
   assert.equal(E.cardWhen({ column: "owner", owner_state: "back", back_at: m2 }, now, false).t, "2m ago");
   const g = J(E.glancePanels({ at: now, counts: { running: 1, blocked: 1, answered: 1 },

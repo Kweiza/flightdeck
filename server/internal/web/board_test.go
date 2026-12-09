@@ -451,7 +451,7 @@ var boardChecklistRedesign = []boardRow{
 		`data-strip="mine"`, `data-strip="blocked"`, `data-strip="running"`, `data-strip="waiting"`, `data-strip="done"`, "P.stripView(v, S, S.phone)"}, []string{"counts"}},
 	{"내 차례 출발표 행 · 상태 칸 · 빈 내 차례", []string{`<ol id="mine-rows" aria-label="내 차례"></ol>`, "P.mineRows(v.cards)", "P.slotOf(c)", "P.rowView(c, now, turnUnk, location.href)",
 		`<div id="mine-empty" class="dempty" hidden><span>지금 내 차례가 없다</span></div>`, `imgEl("empty")`, ".slot.stop { color: var(--stop); }"},
-		[]string{"turn_at", "my_turn"}},
+		[]string{"turn_at", "at_unknown", "my_turn"}},
 	{"상세 서랍: 대화 상자 · 어둡게 깔기 · 머리 · 바닥 띠 고정", []string{`role="dialog" aria-modal="true" aria-labelledby="detail-title"`, `<div id="detail-dim"></div>`,
 		`id="detail-foot"`, "--drawer:620px;", `#detail[hidden] + #detail-dim { display: none; }`}, nil},
 	{"결정 숫자 키 · 폰 아래 띠", []string{`<div id="pick-bar" role="group" aria-label="고르기" hidden></div>`, "P.detailKey(", "P.barChoice(", "P.pickBarView(",
@@ -472,7 +472,7 @@ func TestBoardChecklistRedesignPass(t *testing.T) { checkBoardRows(t, boardCheck
 // 상태 띠 · 행의 기다림 · 아래 판 둘이다. back_at 은 화면이 직접 안 읽고(돌아간 것은 행이 아니라 아래 판 answered 의 시각이 말한다) 서버 칸만
 // 재므로 checkBoardRows(스크립트가 칸을 읽는가) 대신 이 시험이 문서 표지와 응답 칸을 따로 잰다.
 var boardChecklistGlance = []boardRow{
-	{"한눈: 기다림 · 막힘 · 하는 중 · 방금 반영", []string{`id="strip"`, "rowEl(c, now, turnUnk)", `P.waitCell(w.getAttribute("data-at"), now, unk)`,
+	{"한눈: 기다림 · 막힘 · 하는 중 · 방금 반영", []string{`id="strip"`, "rowEl(c, now, turnUnk)", `P.waitCell({ turn_at: w.getAttribute("data-at"), at_unknown: w.hasAttribute("data-at-unknown") }, now, unk)`,
 		"P.glancePanels(v)", `<section id="glance-run" class="gpanel" hidden><h2>Claude 가 하는 중 <span class="n"></span></h2>`,
 		`<section id="glance-stop" class="gpanel" hidden><h2>막힘 · 방금 한 것 <span class="n"></span></h2>`}, []string{"turn_at", "back_at", "blocked", "glance", "running", "answered"}},
 }
@@ -537,7 +537,7 @@ func TestBoardMenuWiringCallSites(t *testing.T) {
 		"refilter":     {"resetStripCols();"},
 		"paintStrip":   {"var view = P.stripView(v, S, S.phone);", `b.querySelector("b").textContent = x.b;`, `b.classList.toggle("zero", x.zero);`, `if (x.pressed !== null) b.setAttribute("aria-pressed", String(x.pressed));`},
 		"paintMine":    {"rowEl(c, now, turnUnk)", "\n    paintGlance(v);", `failed(v, "turn_at")`, "P.liveNow(v.at, S.boardRecv, Date.now())", `note.hidden = !!(v.viewer && v.viewer.account);`, `$("mine-table").hidden = !rows.length;`},
-		"tickWaits":    {"P.liveNow(v.at, S.boardRecv, Date.now())", `fillWait(w, P.waitCell(w.getAttribute("data-at"), now, unk));`},
+		"tickWaits":    {"P.liveNow(v.at, S.boardRecv, Date.now())", `fillWait(w, P.waitCell({ turn_at: w.getAttribute("data-at"), at_unknown: w.hasAttribute("data-at-unknown") }, now, unk));`},
 		"rowEl": {"P.rowView(c, now, turnUnk, location.href)", "fillWait(wait, r.wait);", "slotEl(r.slot)", "actEls(a, true)", "r.links.map(qaEl).concat([open])",
 			`open.setAttribute("aria-label", r.open);`, `row.addEventListener("click", function (e) { if (!e.target.closest("a")) openItem(project, c.id); });`},
 		"paintGlance": {"var p = P.glancePanels(v), project = v.project;", `paintPanel($("glance-run"), p.run, project);`, `paintPanel($("glance-stop"), p.stop, project);`},
@@ -1573,7 +1573,7 @@ func boardJSONKeys(t *testing.T) map[string]bool {
 			OutOfScope: true}, {Job: "j"}, {SHA: "abc"}},
 		Blocks:       &service.KanbanBlocks{Items: []model.ItemBrief{*brief}, Total: 2, Hidden: 1},
 		LastJudgment: &service.KanbanJudgmentLine{ID: "j", Kind: model.JudgmentHandoff, Line: "l", At: at},
-		Blocked:      &yes, TurnAt: &at, BackAt: &at,
+		Blocked:      &yes, TurnAt: &at, BackAt: &at, AtUnknown: true,
 	}
 	line := []service.BoardCardLine{{ID: "x", Title: "t", Column: board.ColumnRunning, At: at, Line: "l"}}
 	media := []service.KanbanMedia{{Media: board.Media{Kind: "그림", State: board.MediaAtt, SHA: "s", Name: "n", Text: "t"}, Class: "image", Mime: "m", Size: 1}}

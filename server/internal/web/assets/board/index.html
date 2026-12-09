@@ -905,11 +905,13 @@ var FDPure = (function () {
   function ownerFirst(owner) {
     return owner && owner.length ? owner[0] + (owner.length > 1 ? " " + nOf("외 N줄", owner.length - 1) : "") : "";
   }
-  // waitCell 은 내 차례 행의 기다림 칸 {n, unit, cls} 다: at(turn_at)부터 서버 시각 now 까지 - 1분 미만은 「방금」(n 빈 글), 그 위는 수 · 단위
-  // (「2」 · 「시간」 - since 와 같은 경계). at 이 없거나 못 재면 빈 칸이고, 사람 차례 축을 못 읽었으면(unk) 「미확인」(cls unk)이다 - 0 으로 바꾸지 않는다.
-  function waitCell(at, now, unk) {
-    var s = at ? (Date.parse(now) - Date.parse(at)) / 1000 : NaN, m;
-    if (!isFinite(s)) return unk ? { n: "", unit: UNKNOWN, cls: "unk" } : { n: "", unit: "", cls: "" };
+  // waitCell 은 내 차례 행 · 칸반 카드의 기다림 칸 {n, unit, cls} 다: 카드 c 의 turn_at 부터 서버 시각 now 까지 - 1분 미만은 「방금」(n 빈 글), 그 위는
+  // 수 · 단위(「2」 · 「시간」 - since 와 같은 경계). turn_at 이 없거나 못 재면 빈 칸(진입 없음)이고, 모르면 「미확인」(cls unk)이다 - 0 · 빈 칸으로 바꾸지
+  // 않는다. 모름은 둘이다: 사람 차례 축 전체를 못 읽었거나(unk - 실패 한 줄 turn_at), 그 카드의 진입 기록은 있는데 시각을 못 읽었다(c.at_unknown -
+  // 서버 store.HumanTurnStamps 사슬이 카드마다 싣는다). c 는 turn_at · at_unknown 만 읽는다(tickWaits 는 행의 data-at · data-at-unknown 으로 짓는다).
+  function waitCell(c, now, unk) {
+    var at = c.turn_at, s = at ? (Date.parse(now) - Date.parse(at)) / 1000 : NaN, m;
+    if (!isFinite(s)) return unk || c.at_unknown === true ? { n: "", unit: UNKNOWN, cls: "unk" } : { n: "", unit: "", cls: "" };
     if (s < 60) return { n: "", unit: "방금", cls: "" };
     m = /^([0-9]+)(.+)$/.exec(since(at, now));
     return { n: m[1], unit: m[2], cls: "" };
@@ -955,7 +957,7 @@ var FDPure = (function () {
   // rowView 는 내 차례 출발표 행 하나의 그림이다: 기다림 칸(waitCell) · 상태 칸(slotOf) · 제목 · 다음 행동(nextAction) · 바로 가기(quickLinks -
   // 쪽 주소 page) · 「열기」 단추의 접근 이름(「열기: 제목」 - 행마다 단추 이름이 달라야 화면 읽기에서 가린다).
   function rowView(c, now, unk, page) {
-    return { wait: waitCell(c.turn_at, now, unk), slot: slotOf(c), title: c.title, act: nextAction(c), links: quickLinks(c, page), open: "열기: " + c.title };
+    return { wait: waitCell(c, now, unk), slot: slotOf(c), title: c.title, act: nextAction(c), links: quickLinks(c, page), open: "열기: " + c.title };
   }
   // cardView 는 전체 칸반 카드 한 장의 그림이다(출발표 카드 - 행 rowView 와 같은 재료): 위 줄은 상태 칸(slotOf)과 오른쪽 때(cardWhen), 그 아래
   // 제목 · 다음 행동(nextAction - 사람: 줄이 제목 바로 아래, 돌아간 것은 마지막 판단 줄) · 작업 줄(workLine - 작업자가 있을 때) · 담당 한 마디
@@ -970,14 +972,14 @@ var FDPure = (function () {
              work: workLine(c.people && c.people.worker, now), who: assigneeNote(c, viewer), chips: cardChips(c, sent) };
   }
   // cardWhen 은 칸반 카드 위 줄 오른쪽의 때 {t, sr, cls} 다(열 차례 - slotOf 와 같은 차례): 끝남은 닫힌 때부터(「3일 전」), 돌아간 것은 돌아간
-  // 때부터, 사람 차례 할 일은 기다림(waitCell - 「2시간」 · 방금 · 축을 못 읽었으면 미확인 - 수가 있으면 sr 「기다림 」을 화면 읽기에 앞세운다:
+  // 때부터, 사람 차례 할 일은 기다림(waitCell - 「2시간」 · 방금 · 축이나 그 카드의 진입 시각을 못 읽었으면 미확인 - 수가 있으면 sr 「기다림 」을 화면 읽기에 앞세운다:
   // 「2시간」만으로는 무엇의 길이인지 모른다), 대기는 만든 때부터. 진행 중은 빈 글이다 - 작업 줄(workLine)이 신호 때를 말한다.
   function cardWhen(c, now, unk) {
     var w;
     if (c.column === "done") return { t: ago(c.closed_at, now), sr: "", cls: "" };
     if (c.owner_state === "back") return { t: ago(c.back_at, now), sr: "", cls: "" };
     if (c.owner_state === "todo" || c.column === "owner") {
-      w = waitCell(c.turn_at, now, unk);
+      w = waitCell(c, now, unk);
       return { t: w.n + w.unit, sr: w.n ? "기다림 " : "", cls: w.cls };
     }
     if (c.column === "waiting") return { t: ago(c.created_at, now), sr: "", cls: "" };
@@ -3978,11 +3980,12 @@ var FDPure = (function () {
   }
   // rowEl 은 내 차례 출발표 행 하나다(그림은 P.rowView): 기다림 · 상태 칸 · 제목 · 다음 행동 · 바로 가기 링크 · 「열기」(행에서 바로 쓰지 않는다 -
   // 고르기 · 했어는 서랍에서). 여는 길은 행의 누름 하나다 - 「열기」 단추는 제 동작이 없고 누름이 행으로 올라온다(키보드 Enter · Space 도), 링크만
-  // 빼고. 기다림 칸은 진입 시각(data-at)을 품어 tickWaits 가 그 칸만 다시 그린다.
+  // 빼고. 기다림 칸은 진입 시각(data-at)과 그 시각을 모르는가(data-at-unknown)를 품어 tickWaits 가 그 칸만 다시 그린다.
   function rowEl(c, now, turnUnk) {
     var r = P.rowView(c, now, turnUnk, location.href), project = c.project, a = r.act;
     var wait = el("span", "wait"), open = el("button", "primary", "열기");
     wait.setAttribute("data-at", c.turn_at || "");
+    if (c.at_unknown === true) wait.setAttribute("data-at-unknown", "");
     fillWait(wait, r.wait);
     open.type = "button";
     open.setAttribute("aria-label", r.open);
@@ -4007,7 +4010,7 @@ var FDPure = (function () {
     if (!v || !S.mine || $("mine-view").hidden) return;
     var now = P.liveNow(v.at, S.boardRecv, Date.now()), unk = failed(v, "turn_at");
     Array.prototype.forEach.call($("mine-rows").querySelectorAll(".trow .wait"), function (w) {
-      fillWait(w, P.waitCell(w.getAttribute("data-at"), now, unk));
+      fillWait(w, P.waitCell({ turn_at: w.getAttribute("data-at"), at_unknown: w.hasAttribute("data-at-unknown") }, now, unk));
     });
   }
   function slotEl(s) { return el("span", "slot" + (s.cls ? " " + s.cls : ""), s.t); }
