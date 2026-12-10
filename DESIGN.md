@@ -4203,6 +4203,54 @@ writer 하나가 돈다. 보내는 길은 여전히 `observe.Observer.Once` 하�
   맥박의 실효 상태(serving · pending · stuck · elsewhere · off)를 말하고, 그것이 셸의 스위치와 다르면(예: 셸 `FD_OBSERVE=0` · agent 는 켜기
   파일로 켜짐) 한 줄을 더한다.
 
+### 관측 그림자 - 마운트 리더와 기기 관측을 요청 경로 밖에서 견준다 (2026-12-10)
+
+기기 관측을 판정에 쓰기 전에, 같은 저장소를 마운트로도 보는 기기 하나(`FD_OBS_SHADOW` = 그 기기의 id)에 대해 **마운트 git 이 낸 사실과
+기기가 올린 사실을 배경에서 견주고 센다**. 판정 · 응답 · 원장의 정본은 하나도 안 바뀐다 - 그림자는 계수와 불일치 이벤트만 남긴다.
+`FD_OBS_SHADOW` 가 비면 꺼짐이다(넣기 · 붙잡기 · 일꾼 · git 0). 꼴이 틀리면 서버는 뜨고 그림자만 꺼진다(경고 사유 `bad_machine_id`).
+
+**두 쌍.**
+
+- (가) 관측 쌍 - `PutObservation` 이 accepted 를 커밋으로 확인한 뒤 그 관측을 고리(기기 · 프로젝트 열쇠마다 최근 4건)에 적는다. 그림자
+  기기면 열쇠마다 추출 칸(`FD_OBS_SHADOW_EVERY`, 기본 120초 · 1~10분)의 첫 커밋 하나를 예정으로 뽑아 대기열(전체 32 · 열쇠당 1)에 넣는다.
+  일꾼 하나가 좁은 읽기 하나(`store.ObsShadowView` - 필요한 칸 · 대상 기기만, 폐기 기기 · 갈린 토큰의 행은 안 보인다)로 행을 읽고 **연결을
+  놓은 뒤에** 마운트에 묻는다. 행의 버전(세대 · seq)이 예정 때와 다르면 견주지 않는다(superseded).
+- (나) pick 쌍 - pick 이 진입에서 그림자 자리(1)를 잡으면(못 잡으면 busy 만 센다) 카드 조립과 겹침 판정의 재료를 **참조로** 붙잡는다.
+  선점이 성공하고 겹침 판정을 실제로 불렀을 때만 배경 작업으로 넘긴다(추천 갈래는 안 붙잡는다). 배경은 카드마다 git 몫(브랜치 경로 ·
+  미커밋)만 그 기기의 관측으로 바꿔 같은 인자로 겹침 판정을 다시 부르고(`judge.ShadowPickRejudge`), 마운트 결과와 견준다. 요청 세션 자신과
+  같은 대화의 카드는 기기 몫 상태에도 안 든다.
+
+**축.** 상태 축(워크트리 집합 · 기본 로컬 끝 · head · 브랜치 · 미커밋)은 시각이 다른 두 읽기라 다르면 바로 틀렸다고 하지 않는다: 다음 관측이
+그때의 마운트 값이면 moved, 다른 값이거나 11분 안에 안 풀리면 unresolved 다(대기 상한 64, 넘치면 unresolved). 순수 축(fork · 바뀐 경로 ·
+줄 수 · ahead · 나무)은 관측이 쓴 sha 를 그대로 마운트에 넣어 같은 질문을 묻는다 - 마운트의 지금 main 은 안 본다. 답은 (저장소, 축, 입력
+sha, 물은 경로 지문)으로 기억한다(마운트 원답만, 512). 미커밋은 두 층이다: 마운트 해상도(관측 경로를 마운트의 `d/` 로 접어 견줌)와 작업당
+하나의 정밀 표본(그 `d/` 아래 미추적 파일 전부 - 형제 파일 누락을 잡는다, 5000 상한). 마운트가 관측보다 30초 넘게 늦게 읽었으면 미커밋은
+late 로 미실행에 둔다.
+
+**분모 보존.** 축마다 예정 = equal + differ + fail_obs + fail_mount + 미실행(queue_full · superseded · no_row · unpaired · late ·
+deadline) + 유실이다. 작업 하나의 기한은 20초 · git 호출당 5초 · stdout 16 MiB 이고, 기한이 지나면 남은 질문은 부르지 않고 deadline 으로
+센다. 일꾼의 패닉은 그 작업만 버린다(예정 > 결말이 유실로 남는다).
+
+**자원 격리.** 그림자 git 은 판정 · 화면 · 세션과 따로 선 `readShadow` 자리(서버 전체 2)에서만 돈다. 공유 상태는 뮤텍스 하나이고 그 안에서
+I/O 를 안 한다. 그림자 리더는 판정 리더와 같은 git 을 부르되 시간 · 출력 상한을 걸고 로그를 사유 코드로 줄인다.
+
+**pick 쌍의 기기 몫.** 붙잡은 시각 T_cap 에 그 기기의 관측 버전은 고리에서 T_cap - 1초 이하로 커밋된 마지막 것이다((T_cap - 1초, T_cap]
+에 커밋이 있으면 ambiguous, 없으면 no_version). 버전은 (세대 = 기기 토큰 지문의 앞 8바이트, seq)이고 같음만 본다 - 토큰을 다시 받으면
+seq 가 1 로 돌아가도 다른 버전이다. 지금 행이 그 버전이 아니면 superseded 다. 쓸 수 있는 몫은 나이 120초 이하면 fresh, 활동이 없고 허브가
+그 뒤 스트림을 못 봤으면 quiet, 그 밖은 unknown(사유 none · unseen · stale · slow_cadence · truncated · axis_error)이다. 마운트는 겹치는데
+관측은 아니라고 한 놓침은 마운트 `d/` 요약 탓이면 resolution_artifact, 아니면 관측 나이 5초 이하 wrong · 넘으면 aged 다.
+
+**기록.** 불일치는 `obs.disagree` 이벤트(지문 sha256(프로젝트 ‖ 0 ‖ 원문) 앞 12자 · 개수 · 사유 코드만, 2 KiB 상한)이고 (프로젝트, 축)마다
+순간 3 · 10분 회복 · 시간당 30 예산이다. 예산은 기동 때 원장의 지난 1시간 수로 시작한다. 계수는 `obs.shadow.tally` 배치(기동 id · 배치 번호,
+10분마다, 프로젝트 줄 + 서버 줄을 한 Tx)로 쓴다. 덮음은 30초 맥박으로 재고, 맥박 사이가 90초를 넘거나 벽시계가 뒤로 가면 그 구간은 덮음에
+안 넣고 배치를 끊는다. 쓰기 실패는 같은 (기동 id, 배치 번호)로 다시 쓴다(못 쓴 배치 12개까지). 경로 · 브랜치 · 워크트리 · 오류 문구 원문은
+이벤트 · 로그 · 지표에 안 나간다.
+
+**지표.** `/metrics` 에 `flightdeck_obs_shadow_enabled` · `_pairs_total{axis,result}` · `_not_run_total{why}` · `_git_total` ·
+`_events_total{result}` · `_batches_total{result}`, `flightdeck_obs_pick_device_total{role,scope,state,why}` · `_age_seconds` ·
+`_overlap_total{mount,obs}` · `_missed_total{class}` · `_jobs_total{result}`, `flightdeck_obs_age_at_load_by_role_seconds{role}` 를 둔다.
+라벨은 닫힌 목록이다(scope 는 ops · lab - 실험실 프로젝트 `fd-shadow-lab` 만 lab, role 은 그림자 기기 mount · 그 밖 other).
+
 ### CLI `bin/fd`
 
 `status open beat note next pick add finish close move label assign inbox parent amend attach show after land lane claim project alloc observe setup login logout whoami doctor agent admin migrate import export`

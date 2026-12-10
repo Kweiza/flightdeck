@@ -345,12 +345,18 @@ func (s *Service) Pick(ctx context.Context, in PickInput) (PickResult, error) {
 	if err != nil {
 		return PickResult{}, err
 	}
+	// 관측 그림자의 자리(켜져 있을 때만 - 못 잡으면 busy 만 세고 아무것도 안 붙잡는다). 붙잡는 것은 참조뿐이고 응답은 안 바뀐다. 성공한
+	// pick 이 끝난 뒤 배경 작업으로 넘기고, 실패면 자리만 돌려준다.
+	d.shadow = s.shadow.tryPick(proj.ID)
+	picked := false
+	defer func() { s.shadow.endPick(d.shadow, picked) }()
 	// 살아 있는 세션 목록과 내 대화 id — board.go 의 liveOverlapSessions 가 이 조합을
 	// AmendItem 과 공유한다(형제 프로젝트 겹침 포함, board.go 의 그 머리말).
 	live, selfCC, err := s.liveOverlapSessions(ctx, proj, in.SessionID, now, d)
 	if err != nil {
 		return PickResult{}, err
 	}
+	d.shadow.setLive(live, in.SessionID, selfCC)
 
 	var res PickResult
 	switch {
@@ -379,6 +385,7 @@ func (s *Service) Pick(ctx context.Context, in PickInput) (PickResult, error) {
 	if err := s.sealPartialClaim(ctx, in.Idem, res); err != nil {
 		return PickResult{}, err
 	}
+	picked = true
 	return res, nil
 }
 
@@ -628,6 +635,10 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 	// 선언)은 잠금 밖이고(git · 원장 읽기), 실패는 d 에 이름을 남길 뿐 선점을 실패시키지 않는다.
 	item := locked
 	res := PickResult{Item: &item, Branch: item.ID, Scope: "지정된 항목 1건", Overlaps: overlaps}
+	if inCall == nil {
+		// 관측 그림자: 단독 선점의 겹침 판정이 실제로 받은 인자와 결과(참조)를 붙잡는다. 묶음 구성원은 아래 묶음 합집합 자리가 붙잡는다.
+		d.shadow.setCall(locked.Paths, []model.Item{locked}, overlaps)
+	}
 	// ★ 묶음 축을 **이 경로에서도 낸다.** 이것이 이 브랜치가 세운 포인터 계약이다:
 	//
 	//	nil        = 이 응답은 그 축을 **안 읽었다** (구서버 · 이 필드 이전에 굳은 캐시)
@@ -866,6 +877,7 @@ func (s *Service) pickBundle(ctx context.Context, proj model.Project, in PickInp
 	// 단위가 아니라 묶음 단위 질문이다(이 세션이 그 경로들을 한 브랜치에서 함께
 	// 건드리기 때문이다). 선두만 보고 넘기면 뒤늦게 집은 구성원의 겹침이 안 보인다.
 	res.Overlaps = judge.OverlapsWithLive(allPaths, live, in.SessionID, selfCC, heldItems)
+	d.shadow.setCall(allPaths, heldItems, res.Overlaps) // 관측 그림자: 묶음 성공 구성원 합집합의 판정 인자 · 결과
 
 	// ★ 파생 신선도도 묶음 전체를 반영해 다시 낸다. 선두 단독 호출 시점의 스냅샷을
 	// 그대로 두면 구성원 처리 중에 d 에 쌓인 실패(예: 안전하지 않은 id 라 워크트리

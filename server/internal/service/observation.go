@@ -82,12 +82,14 @@ func (s *Service) PutObservation(ctx context.Context, req model.ObservationPut, 
 		loaded, err = o.Load(p, in, func() time.Time { return at })
 		return err
 	})
+	defer func() { s.shadow.noteLoad(p.MachineID, tr) }()
 	if err != nil {
 		return out, tr, err
 	}
 	tr.Dropped = loaded.Dropped
 	switch loaded.Verdict.Kind {
 	case judge.SeqConflict:
+		tr.Result = "conflict"
 		return out, tr, &ObsSeqReusedError{}
 	case judge.SeqStale:
 		out.StaleSeq, tr.Result = true, "stale"
@@ -95,6 +97,8 @@ func (s *Service) PutObservation(ctx context.Context, req model.ObservationPut, 
 		out.Accepted, out.Unchanged, tr.Result = true, true, "unchanged"
 	default:
 		out.Accepted, out.ObservedAt, tr.Result = true, &observed, "accepted"
+		// 커밋을 확인한 뒤(ObsTx 반환 뒤)에만 그림자에 적는다 - 커밋 확인 시각이 pick 이 본 관측을 가르는 기준이다(그림자 설계 B3).
+		s.shadowCommit(p.MachineID, chk.Project, p.DeviceToken, chk.Seq, observed, len(chk.Worktrees))
 	}
 	want, next, err := s.obsWant(ctx, p, chk)
 	if err != nil {

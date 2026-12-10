@@ -54,6 +54,10 @@ type Reader struct {
 	gitBin   string
 	// device 면 모든 실행에 기기 관측용 제한 정책을 건다(policy.go, WithDevicePolicy).
 	device bool
+	// redact 면 로그 · 오류 문구가 사유 코드만 싣는다(WithRedactedLog - 정책 밖 옵션). stdoutCap 은 상한 없는 실행(run)의 stdout 상한이다
+	// (WithStdoutCap - 0 이면 다 읽는다). 둘 다 서버의 관측 그림자 리더가 쓴다(service/shadow.go).
+	redact    bool
+	stdoutCap int64
 	// execs 는 이 Reader 가 실제로 띄운 git 프로세스 수다(Execs). 경계 검사 · 판 읽기처럼 메서드 안에서 더 띄운 것까지 센다.
 	execs atomic.Int64
 }
@@ -107,7 +111,7 @@ func New(repoPath string, opts ...Option) *Reader {
 	if r.log == nil {
 		r.log = slog.Default()
 	}
-	if r.device {
+	if r.device || r.redact {
 		// 정책 Reader 의 로그는 사유 코드만 남긴다(policy.go) - 저장소 경로도 싣지 않는다.
 		r.log = slog.New(redactHandler{inner: r.log.Handler()})
 	}
@@ -215,6 +219,9 @@ func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...strin
 	default:
 		env = gitEnv(os.Environ())
 	}
+	if lim.stdout == 0 && r.stdoutCap > 0 {
+		lim.stdout = r.stdoutCap
+	}
 	cmd := exec.CommandContext(killCtx, r.gitBin, full...)
 	cmd.Env = env
 	// 문맥이 끝나면(시간 상한 · 넘침) 손자까지 그룹으로 죽이고, 직접 자식이 스스로 끝나도 거두기 전에 그룹을 한 번 죽인다(유닉스,
@@ -238,7 +245,7 @@ func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...strin
 		ExitCode: -1,
 		Stderr:   sanitizeExcerpt(errw.buf.Bytes(), stderrExcerptRunes),
 		Duration: elapsed,
-		redacted: r.device,
+		redacted: r.device || r.redact,
 	}
 	if r.device {
 		defer r.logDeviceFailure(ctx, ce)

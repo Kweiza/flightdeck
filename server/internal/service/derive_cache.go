@@ -126,13 +126,20 @@ const (
 	readScreen
 	// readSession 은 세션 열기 · 진단이다(카드 파생 밖, 판정 밖). 언제나 지금 읽는다.
 	readSession
+	// readShadow 는 관측 그림자(shadow.go)의 마운트 읽기다. 판정 · 화면 · 세션 자리와 따로 서고 자리가 shadowParallel 뿐이다 - 그림자
+	// 리더가 멈추거나 느려도 다른 자리의 대기는 0 이다.
+	readShadow
 )
+
+// shadowParallel 은 관측 그림자의 git 자리다. 그림자는 일꾼 하나라 동시에 하나 넘게 부르지 않지만 pick 작업의 정밀 표본 하나가 겹칠 수 있다.
+const shadowParallel = 2
 
 // deriveCache 는 Service 하나가 쥐는 파생 보관소다. 0값으로는 못 쓴다, newDeriveCache.
 type deriveCache struct {
 	screenSem  chan struct{} // 화면 git 동시 실행 상한(서버 전체, deriveParallel)
 	judgeSem   chan struct{} // 판정 자리 git 동시 실행 상한(서버 전체, judgeParallel)
 	sessionSem chan struct{} // 세션 열기 · 진단 git 동시 실행 상한(서버 전체, sessionParallel)
+	shadowSem  chan struct{} // 관측 그림자 git 동시 실행 상한(서버 전체, shadowParallel)
 
 	refreshAfter time.Duration
 	maxAge       time.Duration // 0 이면 화면 보관본을 안 쓴다
@@ -165,6 +172,7 @@ func newDeriveCache() *deriveCache {
 		screenSem:  make(chan struct{}, deriveParallel),
 		judgeSem:   make(chan struct{}, judgeParallel),
 		sessionSem: make(chan struct{}, sessionParallel),
+		shadowSem:  make(chan struct{}, shadowParallel),
 		pure:       map[pureKey]*pureEntry{},
 		wt:         cells[wtSnap]{},
 		lists:      cells[listSnap]{},
@@ -184,6 +192,8 @@ func (c *deriveCache) slots(mode readMode) chan struct{} {
 		return c.judgeSem
 	case readSession:
 		return c.sessionSem
+	case readShadow:
+		return c.shadowSem
 	default:
 		return c.screenSem
 	}

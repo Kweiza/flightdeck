@@ -358,6 +358,9 @@ type Hub struct {
 	roleGen map[string]int64
 	// holds 는 COMMIT 왕복 중인 자격증명 끝(끝 보류)이다 - 그사이 등록되는 맞는 구독도 보류한다.
 	holds map[*endHold]struct{}
+	// born 은 허브가 만들어진 시각, attached 는 기기마다 스트림이 마지막으로 붙거나 떨어진 시각이다(관측 그림자의 「조용함」 확인 - StreamSeen).
+	born     time.Time
+	attached map[string]time.Time
 }
 
 // endHold 는 자격증명 쓰기 하나의 끝 보류다: 고르는 열쇠와 보류를 건 구독들.
@@ -372,6 +375,7 @@ func NewHub(buf int) *Hub {
 		buf = 32
 	}
 	return &Hub{subs: map[*Sub]struct{}{}, buf: buf, roleGen: map[string]int64{}, holds: map[*endHold]struct{}{},
+		born: time.Now(), attached: map[string]time.Time{},
 		lim: hubLimits{devices: DeviceStreamMaxDefault, candidates: deviceStreamCandidates, perDevice: deviceStreamsPerDevice}}
 }
 
@@ -454,7 +458,25 @@ func (h *Hub) Promote(c *Sub) (int, error) {
 	c.kind, c.cand, c.slot = subDevice, false, true
 	h.cands--
 	h.slots++
+	h.attached[c.owner.Machine] = time.Now()
 	return evicted, nil
+}
+
+// StreamSeen 은 기기 machine 의 스트림이 since 뒤에 붙었거나 떨어졌거나 지금 붙어 있는가(seen)와, 허브가 since 뒤를 아는가(known - 허브가
+// since 뒤에 만들어졌으면 그 사이를 모른다)다. 관측 그림자의 기기 몫 「조용함」은 known · !seen 일 때만이다.
+func (h *Hub) StreamSeen(machine string, since time.Time) (seen, known bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	known = !since.Before(h.born)
+	if at, ok := h.attached[machine]; ok && at.After(since) {
+		return true, known
+	}
+	for s := range h.subs {
+		if s.kind == subDevice && s.owner.Machine == machine {
+			return true, known
+		}
+	}
+	return false, known
 }
 
 // endLocked 는 구독 하나를 집합에서 빼고 끝을 표시한다(잠금 안). 지운 구독은 발행 · 깨움을 더 안 받는다.
@@ -571,6 +593,9 @@ func (h *Hub) Unsubscribe(s *Sub) {
 	if s.slot {
 		s.slot = false
 		h.slots--
+		if s.owner.Machine != "" {
+			h.attached[s.owner.Machine] = time.Now()
+		}
 	}
 	if _, ok := h.subs[s]; !ok {
 		return

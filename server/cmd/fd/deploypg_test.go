@@ -299,7 +299,8 @@ func TestComposeRenderMatchesTheFrozenOldLayers(t *testing.T) {
 // envAddedSinceOldLayers 는 옛 판 뒤에 서버(flightdeck) 환경에 새로 붙은 칸이다. 옛 판에서 오는 선택 파일에는 그 줄이 없으니 빈 값으로
 // 렌더돼야 하고, 서버는 빈 값을 없는 칸과 같게 읽는다(envOr) - 그러면 옛 판과 같은 배치다. 빈 값이 아니면(기본값이 붙으면) 옛 판에서
 // 오는 사용자의 동작이 바뀌므로 맞대기 전에 선다.
-var envAddedSinceOldLayers = []string{"FD_ALLOWED_HOSTS", "FD_ATTACH_QUOTA", "FD_ATTACH_IMAGE_MAX", "FD_ATTACH_VIDEO_MAX", "FD_ATTACH_FILE_MAX"}
+var envAddedSinceOldLayers = []string{"FD_ALLOWED_HOSTS", "FD_ATTACH_QUOTA", "FD_ATTACH_IMAGE_MAX", "FD_ATTACH_VIDEO_MAX", "FD_ATTACH_FILE_MAX",
+	"FD_OBS_SHADOW", "FD_OBS_SHADOW_EVERY"}
 
 // envSetSinceOldLayers 는 옛 판 뒤에 서버 환경에 값과 함께 붙은 칸과 그 값이다. 옛 판에 없던 기능을 켜는 칸만 둔다 - 옛 동작을 바꾸지
 // 않는다: FD_ATTACH_DIR 은 첨부 자리(이미 묶인 /data 아래 새 디렉토리)이고, 옛 판에는 첨부 표면이 없었다. 값이 다르면 선다.

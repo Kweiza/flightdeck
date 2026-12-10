@@ -359,6 +359,9 @@ func newServer(svc *service.Service, opt Options) *server {
 		transportAlarm:    newAlarmGate(transportAlarmEvery),
 		obs:               newObsGuard(opt.Clock),
 	}
+	if svc != nil {
+		svc.AttachObsShadowStream(s.hub.StreamSeen) // 관측 그림자의 「조용함」 확인(꺼져 있으면 아무것도 안 한다)
+	}
 	s.idem.log = opt.Log
 	s.hub.lim.devices = opt.DeviceStreamMax
 	s.streamSem = make(chan struct{}, opt.StreamDBSlots)

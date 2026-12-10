@@ -19,6 +19,8 @@ import (
 	"github.com/kweiza/flightdeck/internal/api"
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/blob"
+	"github.com/kweiza/flightdeck/internal/gitreader"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/lang"
 	"github.com/kweiza/flightdeck/internal/lifetime"
 	"github.com/kweiza/flightdeck/internal/service"
@@ -574,8 +576,9 @@ func runServe(ctx context.Context, args []string, env func(string) (string, bool
 	//   판정 자리(pick · amend · finish)는 이 설정과 무관하게 언제나 지금 읽는다.
 	// 실기동 끼움(시계 · 계획 신호 유실)은 시험 빌드에만 있다 - 운영 빌드의 LiveTestSeams 는 아무것도 안 낸다.
 	liveSvc, livePlan := service.LiveTestSeams(env)
-	svc := service.New(st, log, append([]service.Option{service.WithScreenSnapshots(service.ScreenRefreshAfter, service.ScreenMaxAge,
-		service.ScreenWait)}, liveSvc...)...)
+	svcOpts := append([]service.Option{service.WithScreenSnapshots(service.ScreenRefreshAfter, service.ScreenMaxAge,
+		service.ScreenWait)}, liveSvc...)
+	svc := service.New(st, log, append(svcOpts, obsShadowOptions(env, log)...)...)
 	// ★ 원장 초인종 계획기 - 커밋 뒤 계정 계획 신호를 받아 (알림, 계정) 쌍마다 다음 시도를 고른다. 신호는 리스너를 열기 전부터 받고(쌓인
 	// 계정은 Run 이 처음 돌 때 비운다), 도는 것은 서버 잠금 아래뿐이다(아래 serveUnderLock).
 	planner := service.NewPlanner(svc, livePlan...)
@@ -847,4 +850,33 @@ func envOr(env func(string) (string, bool), key, def string) string {
 		return strings.TrimSpace(v)
 	}
 	return def
+}
+
+// obsShadowOptions 는 관측 그림자 설정(FD_OBS_SHADOW = 마운트와 같은 저장소를 보는 기기의 id, 인증된 fd whoami 값)을 읽는다. 비면 꺼짐이다.
+// 꼴이 틀리면 기동은 하고 꺼짐 + 경고다(/metrics 의 flightdeck_obs_shadow_enabled 0). FD_OBS_SHADOW_EVERY(기본 120s, 60s~10m)는 추출 칸이다.
+// 그림자 리더는 판정 리더와 같은 git 이되 호출당 5초 · stdout 16 MiB · 사유 코드만 남기는 로그다.
+func obsShadowOptions(env func(string) (string, bool), log *slog.Logger) []service.Option {
+	id, _ := env("FD_OBS_SHADOW")
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	if !service.ObsShadowMachineOK(id) {
+		log.Warn("FD_OBS_SHADOW 가 기기 id 꼴이 아니라 관측 그림자를 끈다", "reason", "bad_machine_id")
+		return nil
+	}
+	every := judge.ShadowSlot
+	if v, ok := env("FD_OBS_SHADOW_EVERY"); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
+		if err != nil || d < time.Minute || d > 10*time.Minute {
+			log.Warn("FD_OBS_SHADOW_EVERY 를 못 읽어 기본 추출 칸을 쓴다", "reason", "bad_duration")
+		} else {
+			every = d
+		}
+	}
+	reader := func(repo string) service.ShadowReader {
+		return gitreader.New(repo, gitreader.WithTimeout(judge.ShadowCallTimeout), gitreader.WithStdoutCap(judge.ShadowStdoutMax),
+			gitreader.WithRedactedLog(), gitreader.WithLogger(log))
+	}
+	return []service.Option{service.WithObsShadow(id, reader, nil), service.WithObsShadowEvery(every)}
 }

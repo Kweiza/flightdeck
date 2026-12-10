@@ -264,16 +264,7 @@ func ObsWants(in ObsWantInput) ObsWantPlan {
 			plan.Keys = append(plan.Keys, k)
 		}
 	}
-	var paths []string
-	for _, sc := range in.Scopes {
-		for _, p := range sc {
-			if !slices.Contains(paths, p) {
-				paths = append(paths, p)
-			}
-		}
-	}
-	slices.Sort(paths)
-	plan.Out.TreePaths = paths
+	plan.Out.TreePaths = ObsTreePaths(in.Scopes)
 	slices.SortFunc(plan.Keys, CompareObsKey)
 	return plan
 }
@@ -294,4 +285,18 @@ func ObsNextAfter(liveSession bool) int {
 		return model.ObsNextActiveS
 	}
 	return model.ObsNextIdleS
+}
+
+// ObsTreePaths 는 발급하는 나무 경로(tree_paths)다: 서브 프로젝트 정의 경로들의 합(정렬 · 중복 없음). want 발급과 관측 그림자가 이 한 규칙을 쓴다.
+func ObsTreePaths(scopes [][]string) []string {
+	var paths []string
+	for _, sc := range scopes {
+		for _, p := range sc {
+			if !slices.Contains(paths, p) {
+				paths = append(paths, p)
+			}
+		}
+	}
+	slices.Sort(paths)
+	return paths
 }

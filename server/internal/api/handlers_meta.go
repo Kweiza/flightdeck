@@ -295,6 +295,7 @@ func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		d := s.svc.DeriveStats()
 		snap.DeriveRuns, snap.DeriveCards, snap.DeriveSeconds = d.Runs, d.Cards, d.Seconds
 		snap.BoardUnfilled = s.svc.BoardUnfilled()
+		snap.ObsShadow = s.svc.ObsShadowMetrics()
 		if st := s.svc.Store(); st != nil {
 			snap.DB = st.DBStats()
 		}

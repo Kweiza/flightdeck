@@ -249,6 +249,9 @@ type Service struct {
 
 	// launchBudget 은 세션 열기 응답의 배너 갈래 읽기 상한이다(launchPlaceBudget, subproject_branch.go). 시험만 바꾼다(WithLaunchBudget).
 	launchBudget time.Duration
+
+	// shadow 는 관측 그림자다(shadow.go - WithObsShadow). nil 이면 꺼짐: 넣기 · 붙잡기 · 일꾼 · git 0.
+	shadow *obsShadow
 }
 
 // DeriveStats 는 세션 카드 파생의 누적 비용이다.
@@ -374,6 +377,9 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Service {
 	for _, o := range opts {
 		o(s)
 	}
+	if s.shadow != nil {
+		s.shadow.start(s)
+	}
 	return s
 }
 
@@ -381,6 +387,9 @@ func New(st *store.Store, log *slog.Logger, opts ...Option) *Service {
 // 끊은 뒤 끝나기를 기다린다. 뒤 읽기는 변경집합 · ref 관측을 원장에 쓴다 - 원장을 닫거나 서버 잠금을 놓기 **전에** 부른다.
 // budget 을 넘기면 아직 도는 읽기의 이름을 한 번 경고하고 계속 기다린다. Close 뒤의 요청은 뒤 읽기 없이 곧바로 실패한 관측을 낸다.
 func (s *Service) Close(budget time.Duration) {
+	if s.shadow != nil {
+		s.shadow.close() // 남은 계수 배치를 원장에 쓴다 - 원장을 닫기 전이다
+	}
 	s.dc.bg.Close(budget, func(running []string) {
 		s.log.Warn("종료 예산을 넘겼다 - 남은 뒤 읽기가 끝나기를 기다린다", "budget", budget.String(), "running", running)
 	})
@@ -419,6 +428,9 @@ type derive struct {
 	// oldest 는 이 파생이 쓴 **보관본** 중 가장 오래된 관측 시각이다(없으면 0값).
 	// 화면이 보관본을 쓰면 신선도의 관측 시각이 지금이 아니라 그 시각이 된다, 지금 읽은 척하지 않는다.
 	oldest time.Time
+	// shadow 는 관측 그림자가 이 pick 의 판정 재료를 붙잡는 자리다(shadow.go - 자리를 잡은 pick 만, 그 밖은 nil). sessionCardsAndRoots(readNow)
+	// 가 카드 git 몫의 참조를 남긴다.
+	shadow *pickCapture
 }
 
 // observed 는 보관본 하나의 관측 시각을 센다.

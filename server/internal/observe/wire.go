@@ -297,18 +297,9 @@ func encodeTree(r TreeRead) *wireTree {
 	if !judge.ObsIsSHA(r.Facts.Commit) {
 		return nil
 	}
-	t := &wireTree{Commit: r.Facts.Commit, Top: []string{}, TopTruncated: r.Facts.TopTruncated}
-	for _, n := range r.Facts.Top {
-		switch {
-		case n.Gitlink:
-		case n.Lossy || !utf8.ValidString(n.Name) || !judge.ObsTopName(n.Name):
-			t.TopTruncated = true
-		case len(t.Top) >= model.ObsTopMax:
-			t.TopTruncated = true
-		default:
-			t.Top = append(t.Top, n.Name)
-		}
-	}
+	// 거르기는 judge.ObsTreeTop 한 벌이다 - 서버의 관측 그림자가 마운트 나무를 같은 함수로 걸러 견준다.
+	top, trunc := judge.ObsTreeTop(r.Facts.Top, utf8.ValidString)
+	t := &wireTree{Commit: r.Facts.Commit, Top: top, TopTruncated: r.Facts.TopTruncated || trunc}
 	for _, p := range r.Asked {
 		v, ok := r.Facts.Present[p]
 		if !ok || !utf8.ValidString(p) || !judge.ObsRelPath(p) || len(t.Present) >= model.ObsPresentMax {

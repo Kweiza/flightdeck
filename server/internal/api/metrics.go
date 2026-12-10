@@ -12,6 +12,8 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/auth"
 	"github.com/kweiza/flightdeck/internal/board"
+	"github.com/kweiza/flightdeck/internal/judge"
+	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
@@ -77,6 +79,9 @@ type MetricsSnapshot struct {
 
 	// Obs 는 관측 올리기(PUT /api/v1/observations)의 계측이다.
 	Obs ObsMetrics
+
+	// ObsShadow 는 관측 그림자의 기동 뒤 누계다(service.ObsShadowMetrics - 꺼져 있으면 영값). 라벨은 닫힌 목록뿐이다(프로젝트 · 기기 · 경로 없음).
+	ObsShadow service.ObsShadowMetrics
 }
 
 // StreamMetrics 는 기기 스트림의 계측이다. 히스토그램은 잠금 대기와 같은 칸(store.LockWaitBuckets)이다.
@@ -183,6 +188,7 @@ func RenderMetrics(s MetricsSnapshot) string {
 	renderDBStats(&b, s.DB)
 	renderStream(&b, s.Stream)
 	renderObs(&b, s.Obs)
+	renderObsShadow(&b, s.ObsShadow)
 
 	b.WriteString("# HELP flightdeck_sse_subscribers 지금 붙어 있는 SSE 구독자 수\n")
 	b.WriteString("# TYPE flightdeck_sse_subscribers gauge\n")
@@ -437,4 +443,159 @@ func (m *metrics) snapshot(sseSubs int, sseDropped uint64) MetricsSnapshot {
 		out.TransportRefused[k] = v
 	}
 	return out
+}
+
+// renderObsShadow 는 관측 그림자 누계를 쓴다. 라벨은 닫힌 목록을 늘 전부 낸다(0 과 「안 잼」을 섞지 않는다) - 프로젝트 · 기기 · 경로는 라벨에
+// 없다(무인증 표면). scope 는 ops · lab 두 값이다.
+func renderObsShadow(b *strings.Builder, m service.ObsShadowMetrics) {
+	enabled := 0
+	if m.Enabled {
+		enabled = 1
+	}
+	b.WriteString("# HELP flightdeck_obs_shadow_enabled 관측 그림자가 켜졌는가(FD_OBS_SHADOW)\n# TYPE flightdeck_obs_shadow_enabled gauge\n")
+	fmt.Fprintf(b, "flightdeck_obs_shadow_enabled %d\n", enabled)
+	all := judge.NewShadowTally()
+	for _, sc := range shadowScopes {
+		if t := m.ByScope[sc]; t != nil {
+			all.Merge(t)
+		}
+	}
+	b.WriteString("# HELP flightdeck_obs_shadow_pairs_total 관측 쌍 축 결과 수(축 · 결과별 - moved · unresolved 는 differ 의 하위 분류)\n" +
+		"# TYPE flightdeck_obs_shadow_pairs_total counter\n")
+	for _, axis := range append(slices.Clone(judge.ShadowAxes), "precise") {
+		c := all.Precise
+		if axis != "precise" {
+			c = *all.Axis(axis)
+		}
+		var notRun int64
+		for _, v := range c.NotRun {
+			notRun += v
+		}
+		for _, r := range []struct {
+			name string
+			v    int64
+		}{{"planned", c.Planned}, {"equal", c.Equal}, {"differ", c.Differ}, {"moved", c.Moved}, {"unresolved", c.Unresolved},
+			{"fail_obs", c.FailObs}, {"fail_mount", c.FailMount}, {"not_run", notRun}} {
+			fmt.Fprintf(b, "flightdeck_obs_shadow_pairs_total{axis=%q,result=%q} %d\n", axis, r.name, r.v)
+		}
+	}
+	b.WriteString("# HELP flightdeck_obs_shadow_not_run_total 관측 쌍 미실행 수(사유별, 모든 축 합)\n# TYPE flightdeck_obs_shadow_not_run_total counter\n")
+	for _, why := range judge.ShadowNotRunReasons {
+		var n int64
+		for _, c := range all.Pairs {
+			n += c.NotRun[why]
+		}
+		fmt.Fprintf(b, "flightdeck_obs_shadow_not_run_total{why=%q} %d\n", why, n+all.Precise.NotRun[why])
+	}
+	b.WriteString("# HELP flightdeck_obs_pick_device_total pick 쌍 기기 몫 수(역할 · 범위 · 상태 · 사유별)\n# TYPE flightdeck_obs_pick_device_total counter\n")
+	states := []struct{ state, why string }{{"fresh", ""}, {"quiet", ""}, {"ambiguous", ""}, {"superseded", ""}, {"no_version", ""}}
+	for _, w := range judge.ShadowUnknownWhys {
+		states = append(states, struct{ state, why string }{"unknown", w})
+	}
+	for _, role := range shadowRoles {
+		for _, sc := range shadowScopes {
+			pc := shadowPickSum(m.ByScope[sc], role)
+			for _, st := range states {
+				var v int64
+				switch st.state {
+				case "fresh":
+					v = pc.Fresh
+				case "quiet":
+					v = pc.Quiet
+				case "ambiguous":
+					v = pc.Ambiguous
+				case "superseded":
+					v = pc.Superseded
+				case "no_version":
+					v = pc.NoVersion
+				default:
+					v = pc.Unknown[st.why]
+				}
+				fmt.Fprintf(b, "flightdeck_obs_pick_device_total{role=%q,scope=%q,state=%q,why=%q} %d\n", role, sc, st.state, st.why, v)
+			}
+		}
+	}
+	b.WriteString("# HELP flightdeck_obs_pick_age_seconds pick 때 기기 몫 관측 나이(역할 · 범위 · 시간대별)\n# TYPE flightdeck_obs_pick_age_seconds histogram\n")
+	for _, role := range shadowRoles {
+		for _, sc := range shadowScopes {
+			for _, phase := range []string{"active", "idle"} {
+				var h judge.ShadowHist
+				if t := m.ByScope[sc]; t != nil {
+					if pc, ok := t.Pick[role+"/"+phase]; ok {
+						h = pc.Age
+					}
+				}
+				writeShadowHist(b, "flightdeck_obs_pick_age_seconds", fmt.Sprintf("role=%q,scope=%q,phase=%q", role, sc, phase), h)
+			}
+		}
+	}
+	b.WriteString("# HELP flightdeck_obs_pick_overlap_total pick 쌍 세션 수(마운트 판정 · 관측 판정별)\n# TYPE flightdeck_obs_pick_overlap_total counter\n")
+	for _, mo := range []string{"overlap", "none", "mount_partial", "obs_only"} {
+		for _, ob := range []string{judge.ObsOverlap, judge.ObsNone, judge.ObsNoneQuiet, judge.ObsUnknown} {
+			fmt.Fprintf(b, "flightdeck_obs_pick_overlap_total{mount=%q,obs=%q} %d\n", mo, ob, all.Overlap[mo+"/"+ob])
+		}
+	}
+	b.WriteString("# HELP flightdeck_obs_pick_missed_total pick 놓침(마운트 겹침 · 관측 없음) 수(분류별)\n# TYPE flightdeck_obs_pick_missed_total counter\n")
+	for _, c := range judge.ShadowMissClasses {
+		fmt.Fprintf(b, "flightdeck_obs_pick_missed_total{class=%q} %d\n", c, all.Missed[c])
+	}
+	b.WriteString("# HELP flightdeck_obs_pick_jobs_total pick 그림자 작업 수(결과별)\n# TYPE flightdeck_obs_pick_jobs_total counter\n")
+	var amb, sup, nov int64
+	for _, pc := range all.Pick {
+		amb, sup, nov = amb+pc.Ambiguous, sup+pc.Superseded, nov+pc.NoVersion
+	}
+	for _, r := range []struct {
+		name string
+		v    int64
+	}{{"done", all.PickJobs["done"]}, {"busy", all.PickJobs["busy"]}, {"read_failed", all.PickJobs["read_failed"]}, {"ambiguous", amb}, {"superseded", sup}, {"no_version", nov}} {
+		fmt.Fprintf(b, "flightdeck_obs_pick_jobs_total{result=%q} %d\n", r.name, r.v)
+	}
+	b.WriteString("# HELP flightdeck_obs_age_at_load_by_role_seconds 적재를 시작할 때의 관측 나이(그림자 기기 mount · 그 밖 other)\n" +
+		"# TYPE flightdeck_obs_age_at_load_by_role_seconds histogram\n")
+	for _, role := range shadowRoles {
+		writeShadowHist(b, "flightdeck_obs_age_at_load_by_role_seconds", fmt.Sprintf("role=%q", role), m.AgeByRole[role])
+	}
+	b.WriteString("# HELP flightdeck_obs_shadow_git_total 그림자가 마운트에 띄운 git 질문 수\n# TYPE flightdeck_obs_shadow_git_total counter\n")
+	fmt.Fprintf(b, "flightdeck_obs_shadow_git_total %d\n", all.ShadowGit)
+	b.WriteString("# HELP flightdeck_obs_shadow_events_total 불일치 이벤트 수(결과별)\n# TYPE flightdeck_obs_shadow_events_total counter\n")
+	for _, r := range []string{"sent", "suppressed", "failed"} {
+		fmt.Fprintf(b, "flightdeck_obs_shadow_events_total{result=%q} %d\n", r, m.Events[r])
+	}
+	b.WriteString("# HELP flightdeck_obs_shadow_batches_total 계수 배치 쓰기 수(결과별)\n# TYPE flightdeck_obs_shadow_batches_total counter\n")
+	for _, r := range []string{"written", "failed", "dropped"} {
+		fmt.Fprintf(b, "flightdeck_obs_shadow_batches_total{result=%q} %d\n", r, m.Batches[r])
+	}
+}
+
+var (
+	shadowScopes = []string{"ops", "lab"}
+	shadowRoles  = []string{"mount", "other"}
+)
+
+// shadowPickSum 은 범위 하나 · 역할 하나의 기기 몫 계수를 시간대에 걸쳐 합친다.
+func shadowPickSum(t *judge.ShadowTally, role string) judge.ShadowPickCount {
+	var out judge.ShadowPickCount
+	if t == nil {
+		return out
+	}
+	for _, phase := range []string{"active", "idle"} {
+		if pc, ok := t.Pick[role+"/"+phase]; ok {
+			out.Merge(*pc)
+		}
+	}
+	return out
+}
+
+// writeShadowHist 는 그림자 나이 히스토그램(칸 judge.ShadowAgeBuckets - 누적 아님)을 프로메테우스 누적 꼴로 쓴다.
+func writeShadowHist(b *strings.Builder, name, labels string, h judge.ShadowHist) {
+	var cum int64
+	for i, le := range judge.ShadowAgeBuckets {
+		if i < len(h.Buckets) {
+			cum += h.Buckets[i]
+		}
+		fmt.Fprintf(b, "%s_bucket{%s,le=\"%s\"} %d\n", name, labels, strconv.FormatFloat(le, 'g', -1, 64), cum)
+	}
+	fmt.Fprintf(b, "%s_bucket{%s,le=\"+Inf\"} %d\n", name, labels, h.Count)
+	fmt.Fprintf(b, "%s_sum{%s} %s\n", name, labels, strconv.FormatFloat(h.Sum, 'f', 6, 64))
+	fmt.Fprintf(b, "%s_count{%s} %d\n", name, labels, h.Count)
 }

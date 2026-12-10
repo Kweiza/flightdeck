@@ -605,6 +605,12 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 		s.deriveMicros.Add(uint64(time.Since(start).Microseconds()))
 	}()
 
+	// 관측 그림자(shadow.go): 자리를 잡은 pick 의 판정 자리만 카드 git 몫의 참조를 남긴다. T_cap 은 카드를 붙잡는 이 순간이다.
+	var sc *pickCapture
+	if d.shadow != nil && mode == readNow && d.shadow.project == proj.ID {
+		sc = d.shadow
+		sc.tcap = s.now()
+	}
 	live, err := s.st.ListLive(ctx, proj.ID, cut)
 	if err != nil {
 		return nil, nil, err
@@ -647,6 +653,15 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 	cards := make([]SessionCard, 0, len(live))
 	for _, v := range live {
 		card := SessionCard{View: v, IsSelf: v.Session.ID == self}
+		if sc != nil {
+			pc := sc.card(v.Session.ID)
+			pc.machine, pc.worktree, pc.footprint = v.Session.MachineID, filepath.Clean(v.Session.Worktree), v.Paths
+			for _, at := range v.Signals {
+				if at.After(pc.lastSignal) {
+					pc.lastSignal = at
+				}
+			}
+		}
 		if g != nil {
 			if why, gone := worktreeGoneOnServer(v, wl); gone {
 				card.WorktreeGoneOnServer = why
@@ -711,6 +726,11 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 				//   갈래 지점을 못 구하면 이 축을 **비운 채** 못 읽었다고 말한다. 두 점으로
 				//   되돌아가지 않는다 — 그것이 없애려는 바로 그 오탐이다. 발자국·미커밋이 덮는다.
 				f := facts[branchKey{card.View.Branch, card.View.BranchSHA}]
+				if sc != nil {
+					pc := sc.card(card.View.Session.ID)
+					pc.branchAdded = f.forkErr == nil && f.pathsErr == nil
+					pc.mountPartial = pc.mountPartial || !pc.branchAdded
+				}
 				if f.forkErr != nil {
 					failed("merge-base:"+clip(card.View.Branch, 120), f.forkErr, "갈래 지점을 못 읽었다")
 				} else if f.pathsErr != nil {
@@ -728,6 +748,11 @@ func (s *Service) sessionCardsAndRoots(ctx context.Context, proj model.Project, 
 					d.ok()
 					card.View.AheadMain, card.AheadKnown = f.ahead, true
 				}
+			}
+			if sc != nil {
+				pc := sc.card(card.View.Session.ID)
+				pc.gone = card.WorktreeGoneOnServer != ""
+				pc.mountPartial = pc.mountPartial || (!pc.gone && states[filepath.Clean(card.View.Session.Worktree)].pathsErr != nil)
 			}
 			if card.WorktreeGoneOnServer != "" {
 				// 서버에서 사라진 워크트리의 미커밋 축은 안 읽었다(위 목록에서 뺐다 - status 는 반드시 실패한다). 그래도 **못 읽은 파생
