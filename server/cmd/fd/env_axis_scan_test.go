@@ -26,6 +26,7 @@ var bareEnvKeys = map[string]bool{"HOME": true, "PATH": true, "USER": true, "TMP
 
 // notEnvAxes 는 환경 키 모양이지만 **이 코드가 환경에서 읽지 않는** 문자열이다. 사유가 값이다.
 var notEnvAxes = map[string]string{
+	"TMPDIR":                           "gitreader 기기 정책이 자식 git 에 넘기는 환경 허용 목록의 이름이다(deviceEnvAllow) — 이 코드가 읽지 않는다",
 	"GIT_DIR":                          "gitreader 가 자식 git 의 환경에서 **걷어 내는** 키다(strippedGitEnv) — 읽지 않는다",
 	"GIT_WORK_TREE":                    "gitreader 가 자식 git 의 환경에서 **걷어 내는** 키다(strippedGitEnv) — 읽지 않는다",
 	"GIT_INDEX_FILE":                   "gitreader 가 자식 git 의 환경에서 **걷어 내는** 키다(strippedGitEnv) — 읽지 않는다",

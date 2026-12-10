@@ -516,34 +516,40 @@ func (w *altWalk) follow(ctx context.Context, objects string, alts []string, dep
 	return nil
 }
 
-// readAlternates 는 alternates 파일을 alternatesMaxBytes 까지 읽는다. 없으면 (nil, nil) 이다. 일반 파일만 받는다 - FIFO · 장치 ·
-// 심볼릭 링크는 열기 전에(Lstat) 거절하고, 열기는 막히지 않게(openNonBlocking) 한 뒤 연 것이 잰 그 파일인지 다시 잰다. 취소 경로가 없는
-// 열기 · 읽기가 FIFO 에서 서면 그 읽기를 부른 요청의 자리가 영영 안 풀린다.
+// readAlternates 는 alternates 파일을 alternatesMaxBytes 까지 읽는다(readRegularFile). 없으면 (nil, nil) 이다.
 func readAlternates(p string) ([]byte, error) {
+	return readRegularFile(p, alternatesMaxBytes, "alternates")
+}
+
+// readRegularFile 은 git 이 읽는 작은 파일(alternates · gitfile · commondir) 하나를 max 바이트까지 읽는다. 없으면 (nil, nil) 이고, 비었으면
+// 빈 조각이다. 일반 파일만 받는다 - FIFO · 장치 · 심볼릭 링크는 열기 전에(Lstat) 거절하고, 열기는 막히지 않게(openNonBlocking) 한 뒤 연
+// 것이 잰 그 파일인지 다시 잰다. 취소 경로가 없는 열기 · 읽기가 FIFO 에서 서면 그 읽기를 부른 요청의 자리가 영영 안 풀린다. what 은 오류
+// 문구의 이름이다.
+func readRegularFile(p string, max int, what string) ([]byte, error) {
 	fi, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("alternates 를 못 읽는다: %w", err)
+		return nil, fmt.Errorf("%s 를 못 읽는다: %w", what, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("alternates 가 일반 파일이 아니다(%s)", fi.Mode().Type())
+		return nil, fmt.Errorf("%s 가 일반 파일이 아니다(%s)", what, fi.Mode().Type())
 	}
 	f, err := openNonBlocking(p)
 	if err != nil {
-		return nil, fmt.Errorf("alternates 를 못 읽는다: %w", err)
+		return nil, fmt.Errorf("%s 를 못 읽는다: %w", what, err)
 	}
 	defer f.Close()
 	if got, err := f.Stat(); err != nil || !got.Mode().IsRegular() || !os.SameFile(fi, got) {
-		return nil, fmt.Errorf("alternates 가 잰 뒤에 바뀌었다")
+		return nil, fmt.Errorf("%s 가 잰 뒤에 바뀌었다", what)
 	}
-	b, err := io.ReadAll(io.LimitReader(f, alternatesMaxBytes+1))
+	b, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
 	if err != nil {
-		return nil, fmt.Errorf("alternates 를 못 읽는다: %w", err)
+		return nil, fmt.Errorf("%s 를 못 읽는다: %w", what, err)
 	}
-	if len(b) > alternatesMaxBytes {
-		return nil, fmt.Errorf("alternates 가 %d 바이트를 넘는다", alternatesMaxBytes)
+	if len(b) > max {
+		return nil, fmt.Errorf("%s 가 %d 바이트를 넘는다", what, max)
 	}
 	if b == nil {
 		b = []byte{}

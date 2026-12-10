@@ -153,9 +153,6 @@ func TestRepoBindingSelectsTheServer(t *testing.T) {
 	if !ok || len(cfg.Repos) != 0 {
 		t.Fatalf("풀기 실패: %+v", cfg.Repos)
 	}
-	if got := RootCommits("b\n\na\n"); strings.Join(got, ",") != "a,b" {
-		t.Fatalf("지문이 정렬되지 않았다: %v", got)
-	}
 }
 
 func TestJudgeLoginServerName(t *testing.T) {

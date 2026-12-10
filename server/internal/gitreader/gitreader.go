@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
@@ -51,6 +52,10 @@ type Reader struct {
 	timeout  time.Duration
 	log      *slog.Logger
 	gitBin   string
+	// device 면 모든 실행에 기기 관측용 제한 정책을 건다(policy.go, WithDevicePolicy).
+	device bool
+	// execs 는 이 Reader 가 실제로 띄운 git 프로세스 수다(Execs). 경계 검사 · 판 읽기처럼 메서드 안에서 더 띄운 것까지 센다.
+	execs atomic.Int64
 }
 
 // Option 은 Reader 의 선택 설정이다.
@@ -102,12 +107,20 @@ func New(repoPath string, opts ...Option) *Reader {
 	if r.log == nil {
 		r.log = slog.Default()
 	}
+	if r.device {
+		// 정책 Reader 의 로그는 사유 코드만 남긴다(policy.go) - 저장소 경로도 싣지 않는다.
+		r.log = slog.New(redactHandler{inner: r.log.Handler()})
+	}
 	r.log = r.log.With("component", "gitreader", "repo", repoPath)
 	return r
 }
 
 // RepoPath 는 이 Reader 가 읽는 저장소 경로다.
 func (r *Reader) RepoPath() string { return r.repoPath }
+
+// Execs 는 이 Reader 가 지금까지 실제로 띄운 git 프로세스 수다(정책과 무관하게 센다). 띄우지 못한 실행(인자 검사에서 막힘)은 안 센다.
+// 관측 한 번의 비용은 앞뒤 값의 차이로 잰다.
+func (r *Reader) Execs() int64 { return r.execs.Load() }
 
 // CommandError 는 git 명령 1회의 실패다.
 //
@@ -119,9 +132,15 @@ type CommandError struct {
 	Stderr   string   // 절단·제어문자 제거된 앞부분
 	Duration time.Duration
 	Err      error // 실행 실패·타임아웃의 원인. 종료코드로 끝난 실패에는 없다
+	// redacted 면 Error() 가 인자 · stderr 를 싣지 않는다(정책 Reader - policy.go). Stderr 칸은 그대로 남아 이 패키지의 판정(경로
+	// 없음 · 커밋 없음 가르기)이 쓴다.
+	redacted bool
 }
 
 func (e *CommandError) Error() string {
+	if e.redacted {
+		return fmt.Sprintf("git %s: status %d: %s", subcommandOf(e.Args), e.ExitCode, ReasonCode(e))
+	}
 	msg := fmt.Sprintf("git %s: status %d", sanitizeExcerpt([]byte(strings.Join(e.Args, " ")), 200), e.ExitCode)
 	if e.Stderr != "" {
 		msg += ": " + e.Stderr
@@ -156,8 +175,8 @@ func pathUnseen(stderr string) bool {
 
 func (e *CommandError) Unwrap() error { return e.Err }
 
-// run 은 git 을 한 번 부른다. dir 이 비면 Reader 의 저장소 경로를 쓴다. 출력 상한이 없다(stdout · stderr 를 다 읽는다) - 상한을
-// 거는 새 읽기는 runCapped 다(capped.go).
+// run 은 git 을 한 번 부른다. dir 이 비면 Reader 의 저장소 경로를 쓴다. 출력 상한이 없다(stdout · stderr 를 다 읽는다 - 정책
+// Reader 는 exec 가 정책 상한을 건다) - 상한을 거는 새 읽기는 runCapped 다(capped.go).
 //
 // 종료코드가 0이 아니면 stdout 을 그대로 돌려주면서 *CommandError 를 함께 낸다 —
 // 실패한 명령의 부분 출력이 진단에 필요한 경우가 있고, 무엇보다 stderr 를 버리지 않기 위해서다.
@@ -183,11 +202,19 @@ func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...strin
 	defer kill()
 
 	full := append([]string{"-C", dir}, args...)
-	cmd := exec.CommandContext(killCtx, r.gitBin, full...)
-	cmd.Env = gitEnv(os.Environ())
-	if lim.bareEnv {
-		cmd.Env = gitEnv(withoutGitVars(os.Environ()))
+	var env []string
+	switch {
+	case r.device: // 기기 관측용 제한 정책(policy.go) - 환경 허용 목록 · 도우미 끄기 · 흐름마다 상한
+		full = append([]string{"-C", dir}, devicePolicyArgs(args)...)
+		env = deviceEnv(os.Environ())
+		lim = lim.withDeviceDefaults()
+	case lim.bareEnv:
+		env = gitEnv(withoutGitVars(os.Environ()))
+	default:
+		env = gitEnv(os.Environ())
 	}
+	cmd := exec.CommandContext(killCtx, r.gitBin, full...)
+	cmd.Env = env
 	// 문맥이 끝나면(시간 상한 · 넘침) 손자까지 그룹으로 죽이고, 직접 자식이 스스로 끝나도 거두기 전에 그룹을 한 번 죽인다(유닉스,
 	// proc_unix.go). 그래도 파이프를 쥔 것이 남으면 Wait 가 이만큼만 기다리고 돌아온다.
 	grp := ownGroup(cmd)
@@ -197,6 +224,7 @@ func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...strin
 	cmd.Stdout, cmd.Stderr = out, errw
 
 	start := time.Now()
+	r.execs.Add(1)
 	runErr := grp.run()
 	elapsed := time.Since(start)
 	if runErr == nil && !out.over && !errw.over {
@@ -208,6 +236,10 @@ func (r *Reader) exec(ctx context.Context, dir string, lim limits, args ...strin
 		ExitCode: -1,
 		Stderr:   sanitizeExcerpt(errw.buf.Bytes(), stderrExcerptRunes),
 		Duration: elapsed,
+		redacted: r.device,
+	}
+	if r.device {
+		defer r.logDeviceFailure(ctx, ce)
 	}
 	switch {
 	case out.over:

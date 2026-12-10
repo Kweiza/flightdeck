@@ -78,17 +78,16 @@ func (r *Reader) FileAt(ctx context.Context, ref, path string) ([]byte, error) {
 		return nil, fmt.Errorf("경로에 제어문자가 있다")
 	}
 
-	out, err := r.run(ctx, "", "show", "--no-textconv", ref+":"+p)
-	if err != nil {
-		if pathUnseenInRef(stderrOf(err)) {
-			return nil, fmt.Errorf("%s:%s: %w", ref, p, ErrFileNotInRef)
-		}
+	// ★ 상한은 **읽는 도중** 건다(runCapped) - 다 받은 뒤 크기를 재면 거대한 파일이 그 크기만큼 메모리에 먼저 올라온다.
+	out, _, err := r.runCapped(ctx, maxFileBytes, "show", "--no-textconv", ref+":"+p)
+	switch {
+	case errors.Is(err, ErrStdoutOverflow):
+		return nil, fmt.Errorf("%s:%s 가 %d바이트를 넘는다 — %w(자르면 뒤쪽 선언이 조용히 사라진다)", ref, p, maxFileBytes, ErrFileTooLarge)
+	case err != nil && pathUnseenInRef(stderrOf(err)):
+		return nil, fmt.Errorf("%s:%s: %w", ref, p, ErrFileNotInRef)
+	case err != nil:
 		r.log.WarnContext(ctx, "커밋된 파일 읽기 실패", "ref", ref, "path", p, "error", err.Error())
 		return nil, fmt.Errorf("%s:%s 읽기 실패: %w", ref, p, err)
-	}
-	if len(out) > maxFileBytes {
-		return nil, fmt.Errorf("%s:%s 가 %d바이트다 — %w(상한 %d바이트, "+
-			"자르면 뒤쪽 선언이 조용히 사라진다)", ref, p, len(out), ErrFileTooLarge, maxFileBytes)
 	}
 	return out, nil
 }

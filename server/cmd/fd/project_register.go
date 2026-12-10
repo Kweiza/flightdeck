@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
+	"time"
+
+	"github.com/kweiza/flightdeck/internal/gitreader"
 )
 
 // `fd project register` · `fd project unregister` - 저장소 하나(git 공통 디렉토리)를 설정의 서버 항목에 묶는 클라이언트 반쪽이다.
@@ -35,17 +38,8 @@ func UnbindRepo(cfg Config, commonDir string) (Config, bool) {
 	return cfg, true
 }
 
-// RootCommits 는 `git rev-list --max-parents=0 HEAD` 출력을 저장소 지문으로 접는다. 순수 함수다(정렬 · 빈 줄 버림).
-func RootCommits(out string) []string {
-	var shas []string
-	for _, l := range strings.Split(out, "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			shas = append(shas, l)
-		}
-	}
-	sort.Strings(shas)
-	return shas
-}
+// registerGitTimeout 은 묶기가 뿌리 커밋을 읽는 git 한 번의 상한이다.
+const registerGitTimeout = 10 * time.Second
 
 func (a *App) runProjectRegister(args []string, out io.Writer) int {
 	fs := newFlagSet("project register")
@@ -64,17 +58,18 @@ func (a *App) runProjectRegister(args []string, out io.Writer) int {
 	if project == "" {
 		project = ProjectIDFromPath(a.proj.Path)
 	}
-	var fp []string
-	if o, err := gitOut(a.proj.Path, "rev-list", "--max-parents=0", "HEAD"); err == nil {
-		fp = RootCommits(o)
-	} else {
-		fmt.Fprintf(out, "★ 뿌리 커밋을 못 읽어 지문 없이 묶는다(커밋이 없는 저장소일 수 있다): %s\n", clip(err.Error(), 200))
-	}
-	if fp == nil {
+	// 지문은 기기 관측과 같은 읽기(gitreader.RootCommits, 기기 정책)로 짓는다 - 두 자리가 다른 지문을 내지 않게.
+	fp, err := gitreader.New(a.proj.Path, gitreader.WithDevicePolicy(), gitreader.WithTimeout(registerGitTimeout)).
+		RootCommits(context.Background(), "HEAD")
+	switch {
+	case err != nil:
 		fp = []string{}
+		fmt.Fprintf(out, "★ 뿌리 커밋을 못 읽어 지문 없이 묶는다(%s)\n", gitreader.ReasonCode(err))
+	case len(fp) == 0:
+		fmt.Fprintln(out, "★ 커밋이 없는 저장소라 지문 없이 묶는다")
 	}
 	// 잠금 안에서 다시 읽은 설정에 묶기를 얹는다(UpdateConfig) - 서버 항목이 있는지도 그 설정으로 본다.
-	_, err := UpdateConfig(path, func(cfg *Config) error {
+	_, err = UpdateConfig(path, func(cfg *Config) error {
 		if name == "" && len(cfg.Servers) > 0 {
 			name = cfg.Servers[0].Name
 		}
