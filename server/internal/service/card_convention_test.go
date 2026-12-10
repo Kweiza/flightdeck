@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -32,7 +33,8 @@ const ccDecisionBody = "### 질문\n어느 쪽?\n### 배경\n둘이 있다.\n###
 	"Opus: 나 - 싸다\n선택: 가 | 나 (추천)"
 
 // legacyDecisionBody 는 사건 꼴(옛 비정본 결정)이다 - 원장에 직접 둔다(새 쓰기는 이 꼴을 거절한다).
-const legacyDecisionBody = "### 질문\n무엇?\n### 보기\n- 가: 하나\n- 나: 둘\n선택: 가 / 나"
+// legacyDecisionBody 는 보드가 결정으로 읽지만 정본 꼴이 아닌 옛 손 결정이다(콜론 꼴 · `/` 로 가른 선택 줄).
+const legacyDecisionBody = "질문: 무엇?\n보기:\n- 가: 하나\n- 나: 둘\n선택: 가 / 나"
 
 func asCardErr(t *testing.T, err error) *CardConventionError {
 	t.Helper()
@@ -293,10 +295,108 @@ func TestAmendCardConvention(t *testing.T) {
 		if _, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "old", Reason: "r", Title: ptr("새 제목")}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "old", Reason: "r", Body: ptr(legacyDecisionBody + "\n덧붙임")}); err != nil {
-			t.Fatalf("저장된 덩이 그대로 재제출: %v", err)
+		if _, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "old", Reason: "r", Body: ptr("앞에 더함\n\n" + legacyDecisionBody + "\n\n## 메모\n덧붙임")}); err != nil {
+			t.Fatalf("저장된 덩이 그대로 재제출(앞 · `## ` 머리 아래 덧붙임): %v", err)
 		}
 	})
+	t.Run("옛 비정본 - 덩이 바로 뒤 덧붙임은 보기 글이 된다 - 거절", func(t *testing.T) {
+		cur := amendBody(t, st, "old")
+		_, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "old", Reason: "r", Body: ptr(strings.Replace(cur, "선택: 가 / 나", "선택: 가 / 나\n덧붙임", 1))})
+		if !slices.Contains(cardCodes(asCardErr(t, err)), board.CodeDecisionHandwritten) {
+			t.Fatal("보기 글을 바꾼 덧붙임이 지나갔다")
+		}
+	})
+}
+
+// TestAmendResubmitTailChangesDecision 은 정본 덩이 뒤에 붙여 보드의 결정 묶음을 바꾸는 꼬리(판정자 줄 · 빈 줄 뒤 메모 · 옛 콜론 꼴 꼬리 목록)
+// 를 옛 경로 개정이 거절하는지 잰다 - 덩이 바이트만 같아 지나가던 길이다. 거절이면 저장 본문 그대로다.
+func TestAmendResubmitTailChangesDecision(t *testing.T) {
+	s, st := ccSvc(t)
+	if _, err := s.AddItem(ctx(), AddItemInput{Project: "p", ID: "c", Title: "t", Card: &board.CardFields{Decision: ccDecision()}}); err != nil {
+		t.Fatal(err)
+	}
+	seedLegacy(t, st, "colon", "질문: q\n보기:\n- A: x\n- B: y")
+	for _, c := range []struct{ name, id, tail string }{
+		{"꼬리 판정자 줄", "c", "\nCodex: 가 - 사실 이쪽"},
+		{"빈 줄 뒤 메모", "c", "\n\n메모 한 줄"},
+		{"옛 콜론 꼴 꼬리 목록", "colon", "\n- C: 새 보기"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cur := amendBody(t, st, c.id)
+			body := cur + c.tail
+			_, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: c.id, Reason: "r", Body: &body})
+			if !slices.Contains(cardCodes(asCardErr(t, err)), board.CodeDecisionHandwritten) {
+				t.Fatalf("꼬리가 지나갔다: %v", err)
+			}
+			if got := amendBody(t, st, c.id); got != cur {
+				t.Fatalf("거절인데 바뀌었다: %q", got)
+			}
+		})
+	}
+	t.Run("## 머리 아래 메모는 통과", func(t *testing.T) {
+		body := amendBody(t, st, "c") + "\n\n## 메모\n결정과 무관"
+		if _, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "c", Reason: "r", Body: &body}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestPlainHeadingsAreNotHandDecisions 는 보드가 결정으로 안 읽는 보통 본문(「## 배경」 · 「질문: 왜 느린가?」 …)이 add · finish 후속 ·
+// amend 어디서도 막히지 않는지 잰다.
+func TestPlainHeadingsAreNotHandDecisions(t *testing.T) {
+	bodies := []string{"## 배경\n지금 느리다.\n## 할 일\n고친다", "### 배경\n지금 느리다.", "## 질문들", "### 보기 좋게 다듬기", "# 추천 순서",
+		"#추천도서", "배경: 회색", "질문: 왜 느린가?", "- 파일: server/x.go\n- 링크: 자료 폴더"}
+	s, st, sess := finishFixture(t)
+	for i, b := range bodies {
+		if _, err := s.AddItem(ctx(), AddItemInput{Project: "p", ID: fmt.Sprintf("plain-%d", i), Title: "t", Body: b}); err != nil {
+			t.Fatalf("add %q: %v", b, err)
+		}
+	}
+	fus := []FollowupInput{{ID: "spawned"}}
+	for i, b := range bodies {
+		fus = append(fus, FollowupInput{ID: fmt.Sprintf("fu-%d", i), Title: "t", Body: b})
+	}
+	if _, err := s.Finish(ctx(), FinishInput{Project: "p", SessionID: sess, ItemID: "work", Outcome: model.ItemDone, Body: "판단", Followups: fus}); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	body := bodies[0] + "\n한 줄 더"
+	if _, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "plain-0", Reason: "r", Body: &body}); err != nil {
+		t.Fatalf("amend: %v", err)
+	}
+	if n := countRows(t, st, `SELECT count(*) FROM item WHERE id LIKE 'fu-%'`); n != len(bodies) {
+		t.Fatalf("후속 %d", n)
+	}
+}
+
+// TestAmendLinesRetry 는 lines 칸 개정을 두 번 보내도 자유 글이 안 줄어드는지(`[]` 재시도), 다시 가르면 자유 글이 드러나는 개정은 쓰기 전에
+// 거절되는지 잰다. 바이트는 표로 고정한다.
+func TestAmendLinesRetry(t *testing.T) {
+	s, st := ccSvc(t)
+	empty := []string{}
+	req := AmendInput{Project: "p", ItemID: "free", Reason: "r", Card: &board.CardFields{Lines: &board.LinesInput{Human: &empty}}}
+	seedLegacy(t, st, "free", "소개\n사람: 본문 메모\n\n사람: 지울 일")
+	for i := 0; i < 2; i++ {
+		if _, err := s.AmendItem(ctx(), req); err != nil {
+			t.Fatalf("%d 번째: %v", i+1, err)
+		}
+		if got := amendBody(t, st, "free"); got != "소개\n사람: 본문 메모" {
+			t.Fatalf("%d 번째 뒤 %q", i+1, got)
+		}
+	}
+	seedLegacy(t, st, "exposed", "A\n\n사람: x\n\n사람: y")
+	req.ItemID = "exposed"
+	_, err := s.AmendItem(ctx(), req)
+	if !slices.Contains(cardCodes(asCardErr(t, err)), CodeLinesBoundary) {
+		t.Fatalf("드러나는 개정이 지나갔다: %v", err)
+	}
+	if got := amendBody(t, st, "exposed"); got != "A\n\n사람: x\n\n사람: y" {
+		t.Fatalf("거절인데 바뀌었다: %q", got)
+	}
+	seedLegacy(t, st, "commas", "할 일\n\n커밋: abc1234, def5678")
+	h := []string{"본다"}
+	if _, err := s.AmendItem(ctx(), AmendInput{Project: "p", ItemID: "commas", Reason: "r", Card: &board.CardFields{Lines: &board.LinesInput{Human: &h}}}); err != nil {
+		t.Fatalf("옛 쉼표 커밋 줄이 무관한 개정을 막았다: %v", err)
+	}
 }
 
 func TestConditionalAmendOrder(t *testing.T) {
@@ -471,15 +571,44 @@ func TestCardGateCallGraph(t *testing.T) {
 	}
 }
 
-// TestJudgeCardWriteB1 는 자유 본문이 결정을 삼키는 두 꼴(안 닫힌 울타리 · 끝의 빈 규약 머리)을 판정 자리가 막는지 잰다: 입력 판정 겹(CheckFree)이
+// TestJudgeCardWriteFreeBodySwallows 는 자유 본문이 결정을 삼키는 두 꼴(안 닫힌 울타리 · 끝의 빈 규약 머리)을 판정 자리가 막는지 잰다: 입력 판정 겹(CheckFree)이
 // 400 으로 막고, 그 겹이 빠져도 다시 읽기(Verify)가 500 으로 막는다(오류가 있으면 부르는 쪽은 Bodies 를 쓰지 않는다).
-func TestJudgeCardWriteB1(t *testing.T) {
+func TestJudgeCardWriteFreeBodySwallows(t *testing.T) {
 	for _, free := range []string{"예시:\n```\n코드", "할 일\n사람:"} {
 		v := judgeCardWrite("add", []cardPart{{Body: free, Fields: &board.CardFields{Decision: ccDecision()}}})
 		var ce *CardConventionError
 		var ie *CardComposeError
 		if v.Err == nil || !(errors.As(v.Err, &ce) || errors.As(v.Err, &ie)) {
 			t.Fatalf("%q 가 지나갔다: %v %q", free, v.Err, v.Bodies)
+		}
+	}
+}
+
+// 머리 레벨이 틀려 보드가 결정으로 못 읽는 본문의 `선택:` 줄은 choice_without_decision 이고, 거절에 서버가 느슨히 읽은 결정(suggest)을 싣는다.
+func TestJudgeCardWriteChoiceWithoutSuggests(t *testing.T) {
+	body := "## 질문: 무엇?\n## 보기: 가\n하나\n## 보기: 나\n둘\n선택: 가 / 나"
+	v := judgeCardWrite("add", []cardPart{{Body: body}})
+	var ce *CardConventionError
+	if !errors.As(v.Err, &ce) || len(ce.Problems) != 1 || ce.Problems[0].Code != board.CodeChoiceWithout {
+		t.Fatalf("판정: %v", v.Err)
+	}
+	if ce.Suggest == nil || len(ce.Suggest.Options) != 2 || ce.Suggest.Options[0].Name != "가" {
+		t.Fatalf("suggest: %+v", ce.Suggest)
+	}
+}
+
+// decision 칸과 함께 온 자유 본문의 결정 절 머리(질문: · ### 보기: · 선택:)는 decision_twice 다 - 지은 결정 앞에서 결정의 절을 가로챈다.
+// lines 칸만이면 같은 본문이 보통 글로 지난다(결정을 짓지 않는다).
+func TestJudgeCardWriteFreeSectionHeadWithDecision(t *testing.T) {
+	for _, free := range []string{"배경 설명\n질문: 왜 느린가?", "### 보기: 가\n설명"} {
+		v := judgeCardWrite("add", []cardPart{{Body: free, Fields: &board.CardFields{Decision: ccDecision()}}})
+		var ce *CardConventionError
+		if !errors.As(v.Err, &ce) || len(ce.Problems) == 0 || ce.Problems[0].Code != board.CodeDecisionTwice {
+			t.Fatalf("%q: %v", free, v.Err)
+		}
+		lines := &board.LinesInput{Human: &[]string{"확인"}}
+		if v := judgeCardWrite("add", []cardPart{{Body: free, Fields: &board.CardFields{Lines: lines}}}); v.Err != nil {
+			t.Fatalf("lines 칸만인데 %q 가 거절됐다: %v", free, v.Err)
 		}
 	}
 }

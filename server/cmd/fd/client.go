@@ -264,6 +264,8 @@ type Client struct {
 	// 결과(뗀 꼬리표 · 확정 거절인가)를 출력 글이 아니라 값으로 읽는 자리다(fdCallW). 다른 소비자는 없다. Session 과 같이 순차 사용 전제다
 	// (Client 는 값으로 복사되므로 잠금 · 원자 값을 두지 않는다).
 	lastWrite *writeRecord
+	// lastSent 는 이 쓰기가 전송에 실은 바이트다(첨부 바꾸기 뒤 - 서버에 간 그대로). 보내기 전에 멈췄으면 nil 이다.
+	lastSent []byte
 }
 
 // newClient 는 클라이언트를 조립한다.
@@ -546,6 +548,7 @@ func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteRe
 	if c.observe != nil {
 		c.observe(ctx, cmd, path, body)
 	}
+	c.lastSent = nil
 	body, pw, err := c.attachPrepare(ctx, cmd, path, body)
 	if err != nil {
 		c.lastWrite = &writeRecord{Cmd: cmd, Err: err}
@@ -561,7 +564,7 @@ func (c *Client) Write(ctx context.Context, cmd, path string, body any) (WriteRe
 		pw.finish(res, err)
 		res.Attach = pw.report
 	}
-	c.lastWrite = &writeRecord{Cmd: cmd, Body: res.Body, Sent: res.Sent, Err: err}
+	c.lastWrite = &writeRecord{Cmd: cmd, Body: res.Body, Sent: res.Sent, Err: err, Req: c.lastSent}
 	return res, err
 }
 
@@ -582,6 +585,7 @@ func (c *Client) post(ctx context.Context, cmd, path string, body any, pw *prepa
 		}
 	}
 
+	c.lastSent = buf
 	raw, replayed, hdr, err := c.doH(ctx, http.MethodPost, path, json.RawMessage(buf), key)
 	if pw != nil && err == nil {
 		pw.refs = hdr.Get(api.HeaderAttachmentRefs)

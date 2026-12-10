@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -1595,6 +1596,11 @@ func (a *App) runDoctor(ctx context.Context, args []string, out io.Writer) int {
 			fmt.Fprintln(out, "  "+line)
 		}
 	}
+	// 작업자 닫기 훅이 거절된 finish 의 원보고를 남긴 벌 수다(30일 뒤 걷힌다) - 남은 것은 아직 안 옮긴 작업자 보고일 수 있다.
+	if n := workerRecoveryCount(a.env); n > 0 {
+		fmt.Fprintf(out, "  작업자 닫기 복구 파일 %d벌 (%s · 30일 지나면 걷는다, 다시 보내기: fd hook worker-replay <…replay.json>)\n",
+			n, workerRecoveryDirPath(a.env))
+	}
 	// 격리된 판단은 **버려진 것이 아니라 옮겨진 것**이다. 안 찍으면 조용히 사라진 것과 같다.
 	//
 	// ★ **줄 수와 판단 수를 갈라 낸다.** 앞선 판은 `len(rej)` 하나를 "격리된 판단 N건"으로
@@ -1928,12 +1934,41 @@ func parseFollowups(raw string) ([]followupReq, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []followupReq
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+	// 엄격히 읽는다: 모르는 키(최상위 · decision · lines 칸 안 - `decisions` · `humans` 같은 오타)는 거절이다. 버리면 사람이 고를 보기 · 사람
+	// 줄이 빠진 카드가 「완료」로 닫힌다. 옛 손잡이가 붙이던 키(followupLegacyKeys)만 받아 버린다.
+	var objs []map[string]json.RawMessage
+	if err := decodeStrict(raw, &objs); err != nil {
 		return nil, err
+	}
+	out := make([]followupReq, 0, len(objs))
+	for i, o := range objs {
+		for _, k := range followupLegacyKeys {
+			delete(o, k)
+		}
+		// 최상위 키는 글자 그대로 맞댄다(encoding/json 은 `Decision` 을 decision 으로 받아 준다 - 철자가 다른 키는 오타로 본다).
+		for k := range o {
+			if !slices.Contains(followupKnownKeys, k) {
+				return nil, fmt.Errorf("%d번째 후속: 모르는 키 %q (받는 키: %s)", i+1, clip(k, 40), strings.Join(followupKnownKeys, " · "))
+			}
+		}
+		b, err := json.Marshal(o)
+		if err != nil {
+			return nil, err
+		}
+		var f followupReq
+		if err := decodeStrict(string(b), &f); err != nil {
+			return nil, fmt.Errorf("%d번째 후속: %w", i+1, err)
+		}
+		out = append(out, f)
 	}
 	return out, nil
 }
+
+// followupKnownKeys 는 후속 객체의 키다(followupReq 의 JSON 이름 - 시험이 맞댄다).
+var followupKnownKeys = []string{"id", "title", "body", "paths", "labels", "after", "project", "decision", "lines"}
+
+// followupLegacyKeys 는 후속 객체에서 받아 버리는 옛 키다(작업자 꼬리말의 카드 까닭 blocks - 사람이 fd finish --followups 에 그대로 옮겨 붙인다).
+var followupLegacyKeys = []string{"blocks"}
 
 // leaveClaim 은 `fd pick --leave` 다 — **이 세션이 자기 선점을 놓는다.**
 //

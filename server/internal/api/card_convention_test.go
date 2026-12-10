@@ -91,7 +91,8 @@ func TestCardRoutes(t *testing.T) {
 	})
 	t.Run("400 card_convention - problems · suggest · 토큰 가림 · 줄 끝 걷기", func(t *testing.T) {
 		tok, _ := auth.NewToken(auth.DeviceToken)
-		body := "### 질문\n" + tok + " 어느 쪽?\n### 보기\n- 가: 하나\n- 나: 둘\n선택: 가 / 나"
+		// 결정 덩이는 첫 줄 한 곳으로 알리므로, 글을 되비치는 줄(전각 콜론 사람 줄 - near_miss)에 토큰을 둔다.
+		body := "사람： " + tok + " 확인\n\n### 질문\n" + tok + " 어느 쪽?\n### 보기: 가\n하나\n### 보기: 나\n둘\n선택: 가 / 나"
 		w := e.write(http.MethodPost, "/api/v1/items", map[string]any{"project": testProject, "session_id": sess, "id": "hand",
 			"title": "t", "body": body})
 		raw := w.Body.String()
@@ -107,6 +108,9 @@ func TestCardRoutes(t *testing.T) {
 		}
 		if strings.Contains(raw, strings.TrimPrefix(tok, string(auth.DeviceToken))) {
 			t.Fatalf("토큰 본문이 응답에 되비쳤다")
+		}
+		if len(b.Error.Problems) != 2 || b.Error.Problems[1].Code != "line_near_miss" || !strings.Contains(b.Error.Problems[1].Text, "확인") {
+			t.Fatalf("토큰 줄의 문제가 없다: %+v", b.Error.Problems)
 		}
 		for _, p := range b.Error.Problems {
 			if strings.ContainsAny(p.Where+p.Text, "\n\r") {
@@ -156,5 +160,70 @@ func TestCardComposeFailedIsFixed500(t *testing.T) {
 	// 감싼 오류도 같은 분류다.
 	if c := ClassifyError(errors.Join(errors.New("x"), &service.CardComposeError{What: "amend"})); c.Code != "card_compose_failed" {
 		t.Fatalf("%+v", c)
+	}
+}
+
+// 전용 경로는 칸이 하나 이상인 쓰기만 받는다 - 칸 키 오타(서버 decode 는 모르는 키를 버린다)나 `lines: {}` 가 결정 없는 카드로 성공하지 않는다.
+// 부모는 열린 채 · 후속 0 · 항목 0.
+func TestCardRouteRefusesZeroFields(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-1")
+	e.addItemIn(t, testProject, sess, "w", nil)
+	if w := e.write(http.MethodPost, "/api/v1/items/w/claim", map[string]any{"project": testProject, "session_id": sess}); w.Code/100 != 2 {
+		t.Fatalf("선점 %d %s", w.Code, w.Body.String())
+	}
+	for _, c := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/v1/items/card", map[string]any{"id": "zero", "title": "t", "body": "b", "decisions": cardDecision()}},
+		{"/api/v1/items/card", map[string]any{"id": "zero", "title": "t", "body": "b", "lines": map[string]any{}}},
+		{"/api/v1/items/w/amend/card", map[string]any{"reason": "r", "lines": map[string]any{}}},
+		{"/api/v1/items/w/finish/card", map[string]any{"outcome": "done", "body": "판단",
+			"followups": []map[string]any{{"id": "w-fu", "title": "t", "body": "b", "decisions": cardDecision()}}}},
+	} {
+		c.body["project"], c.body["session_id"] = testProject, sess
+		w := e.write(http.MethodPost, c.path, c.body)
+		if w.Code != http.StatusBadRequest || decodeCardErr(t, w.Body.String()).Error.Code != "card_fields_missing" {
+			t.Fatalf("%s → %d %s", c.path, w.Code, w.Body.String())
+		}
+	}
+	if n := countRowsAPI(t, e, `SELECT count(*) FROM item WHERE id IN ('zero', 'w-fu')`); n != 0 {
+		t.Fatalf("항목 %d", n)
+	}
+	if it, _ := e.st.GetItem(context.Background(), testProject, "w"); it.State != "claimed" {
+		t.Fatalf("부모가 닫혔다: %s", it.State)
+	}
+	if n := countRowsAPI(t, e, `SELECT count(*) FROM item_revision WHERE item_id = 'w'`); n != 0 {
+		t.Fatalf("부모 개정 %d", n)
+	}
+}
+
+// 카드 칸 마무리의 성공 응답은 재기동을 넘는다(옛 /finish 와 같은 영속 정책): 응답을 잃고 재기동한 뒤 같은 키로 다시 보내면 첫 200 과
+// 같은 본문이 재생되고 판단 · 후속은 한 벌이다.
+func TestCardFinishReplaysAcrossRestart(t *testing.T) {
+	e := newEnv(t, nil)
+	sess := e.openSession("cc-1")
+	e.addItemIn(t, testProject, sess, "w", nil)
+	if w := e.write(http.MethodPost, "/api/v1/items/w/claim", map[string]any{"project": testProject, "session_id": sess}); w.Code/100 != 2 {
+		t.Fatalf("선점 %d %s", w.Code, w.Body.String())
+	}
+	body := map[string]any{"project": testProject, "session_id": sess, "outcome": "done", "body": "판단 본문",
+		"followups": []map[string]any{{"id": "w-ask", "title": "고르기", "decision": cardDecision()}}}
+	first := e.do(http.MethodPost, "/api/v1/items/w/finish/card", body, withKey("cc-1:fin"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("첫 마무리 %d %s", first.Code, first.Body.String())
+	}
+	e.restart()
+	second := e.do(http.MethodPost, "/api/v1/items/w/finish/card", body, withKey("cc-1:fin"))
+	if second.Code != http.StatusOK || second.Header().Get("Idempotency-Replayed") != "true" || second.Body.String() != first.Body.String() {
+		t.Fatalf("재기동 뒤 재시도 %d replayed=%q\n%s", second.Code, second.Header().Get("Idempotency-Replayed"), second.Body.String())
+	}
+	if n := countRowsAPI(t, e, `SELECT count(*) FROM item WHERE id = 'w-ask'`); n != 1 {
+		t.Fatalf("후속 %d", n)
+	}
+	if n := countRowsAPI(t, e, `SELECT count(*) FROM judgment j JOIN judgment_link l ON l.judgment_id = j.id
+		WHERE l.target_kind = 'item' AND l.target_id = 'w' AND j.kind = 'handoff'`); n != 1 {
+		t.Fatalf("판단 %d", n)
 	}
 }

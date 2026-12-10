@@ -71,7 +71,7 @@ func (c *Client) cardRouteFailure(ctx context.Context, err error) error {
 	}
 	return &APIError{
 		Status: ae.Status, Path: ae.Path, Code: cardFieldsUnsupported, RequestID: ae.RequestID,
-		Message:  why + " - 아무것도 쓰지 않았다(쓰기 0, " + cardFieldsUnsupported + ")",
+		Message:  why + " - 카드를 등록 · 개정 · 마무리하지 않았다(" + cardFieldsUnsupported + ")",
 		Guidance: "서버를 올려라(/fd-update). 칸 없이 보내면 결정 · 규약 줄이 빠진 카드가 생기므로 이 클라이언트는 옛 경로로 바꿔 보내지 않는다.",
 	}
 }
@@ -177,6 +177,8 @@ type writeRecord struct {
 	Body []byte
 	Sent bool
 	Err  error
+	// Req 는 전송에 실은 요청 바이트다(첨부 바꾸기 뒤). 보내기 전에 멈췄으면 nil 이다.
+	Req []byte
 }
 
 // definitelyRefused 는 그 쓰기가 서버의 확정 거절(4xx - 아무것도 안 바뀜)로 끝났나다. 미도달 · 결과 모름 · 5xx 는 거짓이다(서버가 이미

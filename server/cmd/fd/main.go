@@ -30,6 +30,9 @@ const usage = `fd — flightdeck 클라이언트/서버
   fd mcp                                  stdio MCP 서버(플러그인이 부른다)
   fd hook <event>                         훅. stdin 으로 페이로드를 받는다
                                           (session-start|user-prompt|post-tool|pre-compact|stop)
+  fd hook worker-replay <…/fd-worker-close.rejected/<이름>.replay.json>
+                                          작업자 닫기 훅이 거절된 finish 를 남긴 요청으로 다시
+                                          보낸다(사람이 부른다 - 종료 코드가 결과다)
   fd selfcheck [--db <경로>] [--migrate-first]
                                           이 바이너리로 재기동해도 되는가에만 답한다.
                                           fd serve 의 자동 갱신이 자식으로 부르고(원장은
@@ -138,6 +141,11 @@ const usage = `fd — flightdeck 클라이언트/서버
 
 func main() { os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdin, os.Stdout, os.Stderr)) }
 
+// isWorkerReplay 는 `fd hook worker-replay …` 인가다(SplitHarnessFlag 앞뒤 어디서 불러도 같다 - 그 플래그는 hook 뒤 이름을 안 바꾼다).
+func isWorkerReplay(args []string) bool {
+	return len(args) >= 2 && args[0] == "hook" && args[1] == "worker-replay"
+}
+
 // run 은 시험이 부르는 진입점이다. os.Exit 를 여기 두지 않는 이유가 그것이다.
 func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout, stderr io.Writer) int {
 	log := newLogger(env, stderr)
@@ -148,7 +156,9 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 	// ★ 언어는 **출력 경계**에서 입힌다(internal/lang). 클라이언트 명령의 stdout 을 줄 단위로
 	// 번역한다. mcp·hook 의 stdout 은 JSON 계약이라 여기서 감싸지 않는다 — 그 둘은 JSON 을
 	// 만들기 전의 글에 따로 입힌다(mcpsrv.Server·App.lang). stderr 는 로그라 안 건드린다.
-	if a0 := args[0]; a0 != "mcp" && a0 != "hook" && a0 != "serve" {
+	// worker-replay 는 hook 아래 있지만 사람이 부르는 명령이다 - 언어 · 첨부 꼬리를 사람 명령과 같이 입힌다.
+	human := args[0] != "mcp" && args[0] != "hook" || isWorkerReplay(args)
+	if human && args[0] != "serve" {
 		lw := lang.FromEnv(env).Writer(stdout)
 		defer lw.Flush()
 		stdout = lw
@@ -189,6 +199,7 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 	// ★ --harness 는 **전역**이다. hook 도 mcp 도 같은 선언을 받아야 하고, 서브명령마다
 	// 따로 파싱하면 한 곳만 고칠 때 조용히 어긋난다(DESIGN 「14. 하네스 축」 ②).
 	harness, args := SplitHarnessFlag(args)
+	human = args[0] != "mcp" && args[0] != "hook" || isWorkerReplay(args)
 
 	cwd, cwdErr := os.Getwd()
 	if cwdErr != nil {
@@ -203,7 +214,7 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 
 	// ★ 사람 셸 명령의 첨부 꼬리는 여기 한 자리에서 찍는다(쓰기 명령마다 찍으면 아웃박스 · 거절 갈래에서 빠진다). mcp · hook 은 stdout 이
 	// JSON 계약이라 각자 자기 결과에 싣는다(mcpsrv 꼬리 · 닫기 훅 결과 줄).
-	if args[0] != "mcp" && args[0] != "hook" {
+	if human {
 		defer app.printAttachTail(stdout)
 		app.obsHuman = stderr // 요청 전 관측의 건너뜀 · 실패 한 줄은 사람 CLI 에만(observe_seam.go)
 	}
@@ -219,7 +230,7 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 			return 0 // ★ fail-open. 인자가 틀려도 세션을 막지 않는다
 		}
 		// worker-replay 는 훅이 아니라 사람이 부르는 복구 명령이다(종료 코드가 결과 - 훅의 fail-open 이 아니다, hook_worker_replay.go).
-		if args[1] == "worker-replay" {
+		if isWorkerReplay(args) {
 			return app.runWorkerReplay(ctx, args[2:], stdout)
 		}
 		return app.runHook(ctx, args[1], stdin, stdout)

@@ -172,7 +172,7 @@ fd attach ./shot.png --item <id>  # upload one file as an attachment and print i
 fd observe                        # upload this repository's device observation once (--status for state, --on · --off to turn automatic observation on and off - off by default)
 fd add --id pick-x --title "choose" --decision @decision.json   # a card for a person to choose (the server builds question · options · 선택: line)
 fd amend pick-x --lines '{"human":["choose on the board"]}' --reason "person line"   # replace only the convention lines ([] removes)
-fd hook worker-replay <…/fd-worker-close.rejected/<name>.replay.json>   # resend a worker finish the server refused, after fixing it
+fd hook worker-replay <…/fd-worker-close.rejected/<name>.replay.json>   # resend a failed worker finish (fix it first if refused) - same server · project · session only
 ```
 
 ### Parent cards (subtasks)

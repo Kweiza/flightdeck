@@ -106,6 +106,14 @@ type PersistVerdict struct {
 	Reason  string
 }
 
+// finishRoute 는 마무리 경로(POST /api/v1/items/{id}/finish · …/finish/card)인가다.
+func finishRoute(seg []string) bool {
+	if len(seg) < 5 || seg[0] != "api" || seg[1] != "v1" || seg[2] != "items" || seg[4] != "finish" {
+		return false
+	}
+	return len(seg) == 5 || len(seg) == 6 && seg[5] == "card"
+}
+
 // JudgePersistIdempotency 는 라우트 하나를 판정한다. 순수 함수다.
 //
 // ★ 축은 하나다: **재생을 놓치면 중복이 영구히 남는가.**
@@ -130,12 +138,14 @@ func JudgePersistIdempotency(method, path string) PersistVerdict {
 
 	switch {
 	// REST 등록도 미들웨어는 **안 남긴다** - 업무 트랜잭션이 멱등 정본이다(service.AddAsk 의 TxIdem, 보드의 새 카드와 같은 길).
-	case post && len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items":
+	case post && len(seg) == 3 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items",
+		post && len(seg) == 4 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[3] == "card":
 		return PersistVerdict{
 			Reason: "카드 · 알림과 멱등 기록을 한 트랜잭션에 쓴다 - 커밋 뒤의 미들웨어 기록으로는 재기동 틈의 같은 키 재시도가 첫 201 대신 " +
 				"(project,id) 중복 거절을 받고, 그사이 카드를 옮겼으면 옛 좌표에 카드와 알림이 다시 선다"}
 
-	case post && len(seg) == 5 && seg[0] == "api" && seg[1] == "v1" && seg[2] == "items" && seg[4] == "finish":
+	// 카드 칸 마무리(…/finish/card)는 같은 쓰기의 다른 입구다 - 같은 영속 정책(finishRoute 한 자리).
+	case post && finishRoute(seg):
 		return PersistVerdict{Persist: true,
 			Reason: "종료는 판단 저장과 후속 항목 등록을 함께 한다 — 판단은 추가 전용이라 중복이 안 지워진다"}
 

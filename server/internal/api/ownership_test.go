@@ -80,7 +80,8 @@ func sessionWriteCases() []sessionWriteCase {
 		{"POST /api/v1/items/{id}/amend/card", http.MethodPost, fixed(item + "/amend/card"), withSess(map[string]any{
 			"lines": map[string]any{"human": []string{"남이 고쳤다"}}, "reason": "남"})},
 		{"POST /api/v1/items/{id}/finish/card", http.MethodPost, fixed(item + "/finish/card"), withSess(map[string]any{
-			"outcome": "dropped", "title": "남의 마무리", "body": "b", "close_reason": "남이 닫았다"})},
+			"outcome": "dropped", "title": "남의 마무리", "body": "b", "close_reason": "남이 닫았다",
+			"followups": []map[string]any{{"id": "own-fu", "title": "남의 후속", "lines": map[string]any{"human": []string{"남"}}}}})},
 		{"POST /api/v1/judgments", http.MethodPost, fixed("/api/v1/judgments"), withSess(map[string]any{"kind": "decision", "title": "남의 판단", "body": "b"})},
 		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "acquire"})},
 		{"POST /api/v1/landing", http.MethodPost, fixed("/api/v1/landing"), withSess(map[string]any{"mode": "report", "kind": "ok"})},

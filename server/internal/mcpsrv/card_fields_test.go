@@ -19,7 +19,7 @@ func TestAddDecisionFieldThroughTool(t *testing.T) {
 	frames := serve(t, srv,
 		call("add", map[string]any{"id": "dec", "title": "고를 일", "decision": decision,
 			"lines": map[string]any{"human": []string{"본다"}}}),
-		call("add", map[string]any{"id": "hand", "title": "t", "body": "### 질문\n무엇?\n### 보기\n- 가\n- 나\n선택: 가 / 나"}),
+		call("add", map[string]any{"id": "hand", "title": "t", "body": "### 질문\n무엇?\n### 보기: 가\n하나\n### 보기: 나\n둘\n선택: 가 / 나"}),
 	)
 	if len(frames) != 2 {
 		t.Fatalf("응답 %d개", len(frames))

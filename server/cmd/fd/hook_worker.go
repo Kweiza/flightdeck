@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -550,7 +551,9 @@ func SplitWorkerFollowups(item, raw string, attachOn bool) (cards string, deferr
 		blocks, _ := o["blocks"].(string)
 		delete(o, "blocks")
 		// 고를 일(decision)이 있는 후속은 blocks 와 무관하게 카드다 - 사람에게 고르게 하는 것 자체가 카드의 일이다(소유자 결정).
-		if _, dec := o["decision"]; dec || followupBlocks(blocks) {
+		// 모르는 키(`decisions` · `Decision` · `line` 같은 오타)가 있는 후속도 카드 쪽으로 보낸다 - 미룬 한 줄로 접으면 그 칸이 조용히 사라지고,
+		// 카드 쪽에서는 finish 의 엄격 읽기(parseFollowups)가 거절해 원보고가 복구 파일로 남는다.
+		if _, dec := o["decision"]; dec || followupBlocks(blocks) || hasUnknownFollowupKey(o) {
 			if id, _ := o["id"].(string); strings.TrimSpace(id) == "" {
 				o["id"] = item + "-fu" + strconv.Itoa(len(keep)+1)
 			}
@@ -581,6 +584,15 @@ func SplitWorkerFollowups(item, raw string, attachOn bool) (cards string, deferr
 		return raw, deferred
 	}
 	return strings.TrimSpace(b.String()), deferred
+}
+
+func hasUnknownFollowupKey(o map[string]any) bool {
+	for k := range o {
+		if !slices.Contains(followupKnownKeys, k) {
+			return true
+		}
+	}
+	return false
 }
 
 // deferredLines 는 미룬 후속의 lines 칸을 규약 줄로 짓는다(board.Compose - 카드 본문과 같은 꼴). 칸 꼴이 아니면 원문 JSON 한 줄이다.
@@ -805,20 +817,30 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 		if !allowed(item) {
 			continue
 		}
-		w := workerFinish{Root: root, Project: a.TargetProject(""), CCSession: strings.TrimSpace(p.SessionID), Item: item,
-			Outcome: outcome, Body: body, Followups: follow, CardRoute: followupsCarryCard(follow)}
+		w := workerFinish{Outcome: outcome, Body: body}
+		if follow != "" {
+			// JSON 이 아니면 글 그대로 문자열로 싣는다(복구 파일이 깨지지 않게 - 다시 태우기는 배열이 아니라 거절하고 고치게 한다).
+			w.Followups = json.RawMessage(follow)
+			if !json.Valid(w.Followups) {
+				w.Followups, _ = json.Marshal(follow)
+			}
+		}
 		if outcome == "dropped" {
 			w.CloseReason = "작업자 보고"
 		}
-		r := a.runWorkerFinish(ctx, w, sess)
+		project := a.TargetProject("")
+		sink, _ := a.env("FD_FOLLOWUP_SINK")
+		r := a.runWorkerFinish(ctx, item, project, w, sess)
 		if r.OK {
-			a.forgetWorkerCard(p.SessionID, launch.ToolUseID, item)
 			add(item+": finish "+outcome+" 완료"+r.LabelNote, true)
-			if len(deferred) > 0 {
-				add(a.sinkDeferred(call, item, deferred))
+			if line, ok := a.workerCloseDone(call, p.SessionID, launch.ToolUseID, item, deferred, sink); line != "" {
+				add(line, ok)
 			}
 		} else {
-			shown, logged := a.workerFinishFailure(m[0], w, r)
+			server, principal := OutboxBinding(a.cli.URL, a.cli.Token)
+			b := workerBind{Root: root, Server: server, Principal: principal, Project: project, CCSession: strings.TrimSpace(p.SessionID),
+				FDSession: a.cli.Session, Item: item, LaunchToolUse: launch.ToolUseID, Deferred: deferred, Sink: strings.TrimSpace(sink)}
+			shown, logged := a.workerFinishFailure(m[0], w, b, r)
 			addLogged(shown, logged, false)
 		}
 		// 첨부 결과(밑이름 · 사유만 - 결과 줄은 로그 · systemMessage 로 간다)
@@ -869,11 +891,10 @@ func (a *App) hookWorkerClose(ctx context.Context, raw []byte, out io.Writer) {
 	}
 }
 
-// sinkDeferred 는 미룬 후속을 FD_FOLLOWUP_SINK 항목에 not-done 판단 하나로 모은다. 결과 줄과 성공 여부를 낸다.
+// sinkDeferred 는 미룬 후속을 수집 카드(sink - 훅은 FD_FOLLOWUP_SINK, 다시 태우기는 그때 묶은 값) 항목에 not-done 판단 하나로 모은다. 결과 줄과 성공 여부를 낸다.
 // 자리가 없으면 finish 본문에만 남았다고 알린다(실패가 아니다).
-func (a *App) sinkDeferred(call func(func(*App, context.Context, []string, io.Writer) int, string, ...string) (int, string), item string, lines []string) (string, bool) {
+func (a *App) sinkDeferred(call workerCall, item string, lines []string, sink string) (string, bool) {
 	n := fmt.Sprintf("후속 %d건은 카드 대신 미룬 목록으로", len(lines))
-	sink, _ := a.env("FD_FOLLOWUP_SINK")
 	sink = strings.TrimSpace(sink)
 	if sink == "" || !ValidWorkerCardID(sink) {
 		return n + "(finish 본문에만, FD_FOLLOWUP_SINK 없음)", true

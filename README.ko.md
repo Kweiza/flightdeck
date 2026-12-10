@@ -159,7 +159,7 @@ fd attach ./shot.png --item <id>  # 파일 하나를 첨부로 올리고 att: �
 fd observe                        # 이 저장소의 기기 관측을 한 번 올린다(--status 로 상태, --on · --off 로 자동 관측 켜고 끄기 - 기본 꺼짐)
 fd add --id pick-x --title "고르기" --decision @decision.json   # 사람에게 고르게 할 카드(서버가 질문 · 보기 · 선택: 줄을 짓는다)
 fd amend pick-x --lines '{"human":["보드에서 고른다"]}' --reason "사람 줄"   # 규약 줄만 갈아 끼움([] 면 지움)
-fd hook worker-replay <…/fd-worker-close.rejected/<이름>.replay.json>   # 서버가 거절한 작업자 finish 를 고쳐 다시 보낸다
+fd hook worker-replay <…/fd-worker-close.rejected/<이름>.replay.json>   # 실패한 작업자 finish 를 (거절이면 고쳐서) 다시 보낸다 - 같은 서버 · 프로젝트 · 세션에서만
 ```
 
 ### 부모 카드(서브태스크)

@@ -74,7 +74,8 @@ type CardFields struct {
 }
 
 // Empty 는 칸이 하나도 없는 것이다.
-func (c CardFields) Empty() bool { return c.Decision == nil && c.Lines == nil }
+// lines 칸이 있어도 키가 하나도 없으면(`lines: {}`) 칸이 없는 것이다 - 바꿀 것이 없는 개정이 본문을 다시 짓지 않는다.
+func (c CardFields) Empty() bool { return c.Decision == nil && (c.Lines == nil || c.Lines.Empty()) }
 
 // Problem 은 규약 어긋남 하나다. Where 는 자리(「본문」 · 「decision.options[2].name」 …), Line 은 그 자리 안 줄 번호(1부터, 없으면 0), Text 는
 // 어긋난 줄 글(ProblemTextRunes 룬까지 - 메아리 가림은 응답을 짓는 쪽이 한다), Why · Fix 는 까닭과 고친 꼴이다.
@@ -168,21 +169,46 @@ func problem(code, where string, line int, text string) Problem {
 const directiveKeys = `미리보기|그림|영상|파일|링크|커밋|사람|소유자|선택`
 
 var (
-	// decisionMarkRE 는 결정 표지다(콜론 · 레벨 무관 머리, 줄 맨 앞 선택 콜론 - 전각 포함). colonHeadRE(줄 맨 앞 `질문:` …)와 함께 잰다.
+	// decisionMarkRE 는 결정 표지 꼴이다(콜론 · 레벨 무관 머리, 줄 맨 앞 선택 콜론 - 전각 포함). 글 칸(구조화 입력) 판정만 쓴다 - 손으로 쓴
+	// 본문의 「결정인가」는 표지가 아니라 보드 파서의 판정(decisionSpan)이다.
 	decisionMarkRE = regexp.MustCompile(`^` + spaceClass + `*(#{1,6}` + spaceClass + `*(질문|배경|보기|추천)|선택` + spaceClass + `*[:：])`)
-	// nearMissRE 는 규약 줄과 비슷한 꼴이다: 머리 뒤 전각 콜론, 목록 머리(`- ` · `* ` · `1. `), 굵게(`**키:**` · `**키**:`).
-	nearMissRE = regexp.MustCompile(`^` + spaceClass + `*(?:(?:` + directiveKeys + `)` + spaceClass + `*：|(?:[-*]|[0-9]+\.)` + spaceClass +
-		`+(?:` + directiveKeys + `)` + spaceClass + `*[:：]|\*\*` + spaceClass + `*(?:` + directiveKeys + `)` + spaceClass + `*(?:[:：]` +
-		spaceClass + `*\*\*|\*\*` + spaceClass + `*[:：]))`)
+	// nearMissRE 는 규약 줄과 비슷한 꼴이다: 머리 뒤 전각 콜론, 목록 머리(`- ` · `* ` · `1. `), 굵게(`**키:**` · `**키**:`). 묶음 1 은 머리
+	// 낱말, 묶음 2 는 콜론 뒤 값이다(nearMiss 가 값으로 한 번 더 가린다).
+	nearMissRE = regexp.MustCompile(`^` + spaceClass + `*(?:(?:[-*]|[0-9]+\.)` + spaceClass + `+|\*\*` + spaceClass + `*)?(` + directiveKeys + `)` +
+		spaceClass + `*(?:\*\*` + spaceClass + `*[:：]|[:：]` + spaceClass + `*\*\*|[:：])` + spaceClass + `*(.*?)` + spaceClass + `*$`)
 	// headLineRE 는 결정 꼴 밖 머리(`## ` · `### `)다 - 그 줄에서 결정 절이 끝난다(sectionsOf).
 	headLineRE = regexp.MustCompile(`^` + spaceClass + `*###?` + spaceClass)
 	// whoRE 는 판정자 이름 한 줄이다(judgeRE 의 who 몫).
 	whoRE = regexp.MustCompile(`(?i)^(?:Claude|Codex|Fable|Opus|astra)[^:：]{0,30}$`)
 )
 
-// isMarkLine 은 코드 덩이 밖 한 줄이 결정 표지인가다.
+// isMarkLine 은 코드 덩이 밖 한 줄이 결정 표지 꼴인가다(글 칸 판정 몫).
 func isMarkLine(line string) bool {
 	return decisionMarkRE.MatchString(line) || colonHeadRE.MatchString(line)
+}
+
+// isSectionHead 는 한 줄을 보드 파서(sectionsOf)가 결정 절 머리로 읽는가다 - `### 질문` · `### 보기: 이름` 꼴과 줄 맨 앞 `질문:` 꼴.
+// decision 칸과 함께 보낸 자유 본문은 이 줄이 있으면 지은 결정의 절을 가로챈다(자유 본문이 결정 앞에 놓인다).
+func isSectionHead(line string) bool {
+	return decisionHeadRE.MatchString(strip(line)) || colonHeadRE.MatchString(line)
+}
+
+// nearMiss 는 한 줄이 규약 줄과 비슷하지만 규약 줄이 아닌 꼴(전각 콜론 · 목록 머리 · 굵게)이고, 바로 쓴 규약 줄이었다면 받았을 값인가다 -
+// 보드가 안 그리는 줄을 작성자가 규약 줄로 믿는 자리만 잡는다. 「- 파일: server/x.go」 같은 보통 목록(값이 그 줄 꼴이 아님)은 아니다.
+// 사람 · 소유자 · 선택은 값과 무관하게 잡는다(값 꼴이 따로 없다).
+func nearMiss(line string) bool {
+	if directiveLineRE.MatchString(line) {
+		return false // 반각 콜론 · 줄 맨 앞 - 진짜 규약 줄이다
+	}
+	m := nearMissRE.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+	switch m[1] {
+	case "사람", "소유자", "선택":
+		return true
+	}
+	return lineCode(m[1], m[2]) == ""
 }
 
 // isChoiceLine 은 한 줄이 선택 줄(콜론 · 전각 콜론)인가다.
@@ -219,6 +245,10 @@ func CheckDecision(d DecisionInput) []Problem {
 	content("decision.background", d.Background, false)
 	if n := len(d.Options); n < OptionsMin || n > OptionsMax {
 		out = append(out, problem(CodeDecisionOptionsCount, "decision.options", 0, fmt.Sprint(n)))
+		if n > OptionsMax {
+			// 상한을 넘으면 보기마다 · 쌍마다 재지 않고 여기서 끝낸다 - 거절할 입력 하나가 제곱 일과 그만큼의 문제 목록을 만들지 않는다.
+			return capProblems(out)
+		}
 	}
 	names := make([]string, 0, len(d.Options))
 	for i, o := range d.Options {
@@ -253,7 +283,7 @@ func CheckDecision(d DecisionInput) []Problem {
 			out = append(out, problem(CodeDecisionJudge, where, 0, j.Who))
 		}
 	}
-	return out
+	return capProblems(out)
 }
 
 // validName 은 보기 이름 꼴이다. 이름이 렌더되는 자리(보기 머리 · 선택: 줄 · 추천 첫 줄 · 판정자 줄)마다 줄 머리 앞에 고정 글이 서므로
@@ -264,8 +294,12 @@ func validName(n string) bool {
 
 // checkContent 는 글 칸(질문 · 배경 · 보기 설명 · 추천 까닭)의 줄을 판정한다: 코드 덩이 밖 줄이 결정 머리 · `## ` · `### ` · 규약 줄 · 비슷한
 // 꼴이면 안 되고, 울타리는 그 칸 안에서 닫혀야 한다. judgeLines 면(추천 까닭) 판정자 꼴 줄도 안 된다.
+//
+// ★ 판정은 지을 바이트(normText - 첫 줄 앞 공백 · 줄 끝 공백을 걷은 것)로 한다. 원문으로 재면 「  질문: x」 가 0열이 아니라 지나가고, 지은
+// 본문에서는 0열 머리가 돼 다시 읽기가 어긋난다(입력 잘못이 서버 결함 500 으로 보인다).
 func checkContent(where, text string, judgeLines bool) []Problem {
 	var out []Problem
+	text = normText(text)
 	spans := lineSpans(text)
 	fenced := fencedLines(text, spans)
 	for i, sp := range spans {
@@ -274,7 +308,7 @@ func checkContent(where, text string, judgeLines bool) []Problem {
 		}
 		line := text[sp[0]:sp[1]]
 		switch {
-		case isMarkLine(line) || headLineRE.MatchString(line) || directiveLineRE.MatchString(line) || nearMissRE.MatchString(line):
+		case isMarkLine(line) || headLineRE.MatchString(line) || directiveLineRE.MatchString(line) || nearMiss(line):
 			out = append(out, problem(CodeDecisionContentLine, where, i+1, line))
 		case judgeLines && judgeRE.MatchString(line):
 			out = append(out, problem(CodeDecisionContentJudge, where, i+1, line))
@@ -358,7 +392,7 @@ func CheckLines(l LinesInput) []Problem {
 			}
 		}
 	}
-	return out
+	return capProblems(out)
 }
 
 // previewValue 는 미리보기 값 꼴이다: 공백 없는 절대 http(s)(SafeLink) 또는 `?` · `/` · `#` 로 시작(공백 없음).
@@ -376,50 +410,70 @@ var mediaExts = map[string][]string{
 	"파일": {".md", ".markdown", ".log", ".txt", ".json", ".jsonl", ".csv", ".gd", ".py", ".sh", ".toml", ".yaml", ".yml", ".ts", ".tscn"},
 }
 
-// CheckBody 는 손으로 쓴 본문(칸 없는 쓰기의 본문 · 칸 쓰기의 자유 본문)을 판정한다. 순수 함수다. 결정 표지는 모두 문제다(손 꼴 결정 -
-// decision_handwritten). 지금 저장된 결정 덩이를 그대로 다시 보내는 개정은 부르는 쪽이 그 덩이를 빼고 잰다(CheckBodyOutside).
-func CheckBody(body string) []Problem { return checkBody(body, -1, -1, CodeDecisionHandwritten) }
+// CheckBody 는 손으로 쓴 본문(칸 없는 쓰기의 본문)을 판정한다. 순수 함수다.
+//
+// ★ 「결정 카드인가」는 표지 꼴이 아니라 **보드가 실제로 쓰는 판정**(decisionSpan - 질문 절 + 보기 절 하나 이상, decisionOf)이다. 보드가
+// 결정으로 읽는 본문만 손 꼴 결정(decision_handwritten)이고, 보드가 안 읽는 「## 배경」 · 「질문: 왜 느린가?」 · 「### 보기 좋게 다듬기」는
+// 보통 글이라 지난다. 결정 없는 `선택:` 줄은 choice_without_decision 이다(보드가 고를 보기가 없다). 지금 저장된 결정 덩이를 그대로 다시
+// 보내는 개정은 부르는 쪽이 그 덩이를 빼고 잰다(CheckBodyOutside).
+func CheckBody(body string) []Problem { return checkBody(body, -1, -1, false) }
 
-// CheckBodyOutside 는 바이트 범위 [start, end) 의 줄(결정 덩이)을 빼고 판정한다 - 그 밖의 결정 표지는 choice_twice · decision_handwritten 이다.
+// CheckBodyOutside 는 바이트 범위 [start, end)(결정 덩이 - DecisionSpan)의 줄을 빼고 판정한다. 덩이 밖 `선택:` 줄은 choice_twice 다. 덩이
+// 밖에서는 보드의 결정 묶음이 바뀌지 않는다(질문은 첫 절만, 보기 절은 모두 덩이 안이다 - decisionSpan).
 func CheckBodyOutside(body string, start, end int) []Problem {
-	return checkBody(body, start, end, CodeDecisionHandwritten)
+	return checkBody(body, start, end, false)
 }
 
-// CheckFree 는 칸 쓰기의 자유 본문 판정이다 - 결정 표지는 decision_twice(칸과 손 꼴을 섞지 않는다).
-func CheckFree(body string) []Problem { return checkBody(body, -1, -1, CodeDecisionTwice) }
+// CheckFree 는 칸 쓰기의 자유 본문 판정이다. withDecision 이면(decision 칸과 함께) 보드가 결정 절 머리로 읽는 줄(isSectionHead)과 `선택:`
+// 줄이 decision_twice 다 - 자유 본문은 지은 결정 앞에 놓여 그 줄이 결정의 절을 가로챈다. 아니면(lines 칸만) CheckBody 와 같다.
+func CheckFree(body string, withDecision bool) []Problem {
+	return checkBody(body, -1, -1, withDecision)
+}
 
-func checkBody(body string, skipStart, skipEnd int, markCode string) []Problem {
+// ProblemsMax 는 한 판정이 내는 문제 수의 상한이다(넘는 입력도 목록이 입력 크기만큼 자라지 않는다).
+const ProblemsMax = 20
+
+func capProblems(ps []Problem) []Problem {
+	if len(ps) > ProblemsMax {
+		return ps[:ProblemsMax]
+	}
+	return ps
+}
+
+func checkBody(body string, skipStart, skipEnd int, withDecision bool) []Problem {
 	bl := scanLines(body)
 	dirAt := make(map[int]dirLine, len(bl.dirs))
 	for _, d := range bl.dirs {
 		dirAt[d.first] = d
 	}
 	skip := func(i int) bool { return skipStart >= 0 && bl.spans[i][0] >= skipStart && bl.spans[i][1] <= skipEnd }
-	marks := 0
-	for i := range bl.spans {
-		if !bl.fenced[i] && !skip(i) && isMarkLine(bl.text(i)) && !isChoiceLine(bl.text(i)) {
-			marks++
+	var out []Problem
+	// 손 꼴 결정: 보드가 결정으로 읽는 덩이 하나를 그 첫 줄에 한 번 알린다(덩이 안 줄은 따로 안 센다).
+	hand, handEnd := -1, -1
+	if skipStart < 0 && !withDecision {
+		if first, last, ok := decisionLines(bl); ok {
+			hand, handEnd = first, last
+			out = append(out, problem(CodeDecisionHandwritten, "본문", first+1, bl.text(first)))
 		}
 	}
-	var out []Problem
 	for i := range bl.spans {
-		if bl.fenced[i] || skip(i) {
+		if bl.fenced[i] || skip(i) || (hand >= 0 && i >= hand && i <= handEnd) {
 			continue
 		}
 		line := bl.text(i)
 		if isChoiceLine(line) {
 			code := CodeChoiceWithout
 			switch {
-			case skipStart >= 0:
+			case withDecision:
+				code = CodeDecisionTwice
+			case skipStart >= 0 || hand >= 0:
 				code = CodeChoiceTwice
-			case marks > 0:
-				code = markCode
 			}
 			out = append(out, problem(code, "본문", i+1, line))
 			continue
 		}
-		if isMarkLine(line) {
-			out = append(out, problem(markCode, "본문", i+1, line))
+		if withDecision && isSectionHead(line) {
+			out = append(out, problem(CodeDecisionTwice, "본문", i+1, line))
 			continue
 		}
 		if m := directiveLineRE.FindStringSubmatchIndex(line); m != nil && m[4] == m[5] {
@@ -432,14 +486,14 @@ func checkBody(body string, skipStart, skipEnd int, markCode string) []Problem {
 			}
 			continue
 		}
-		if nearMissRE.MatchString(line) {
+		if nearMiss(line) {
 			out = append(out, problem(CodeLineNearMiss, "본문", i+1, line))
 		}
 	}
 	if at := openFence(body, bl.spans, bl.fenced); at >= 0 && !skip(at) {
 		out = append(out, problem(CodeFreeFenceOpen, "본문", at+1, bl.text(at)))
 	}
-	return out
+	return capProblems(out)
 }
 
 // lineCode 는 규약 줄 하나(같은 줄 값)의 하위 코드다(맞으면 빈 글).
@@ -583,32 +637,37 @@ func composeLines(l LinesInput) string {
 // 다시 읽기 · 가르기
 // ─────────────────────────────────────────────────────────────────────────────
 
-// DecisionSpan 은 결정 덩이의 바이트 범위다: 첫 결정 표지 줄(코드 덩이 밖)의 시작부터 그 뒤 첫 `선택:` 규약 줄의 끝까지(없으면 마지막
-// 빈칸 아닌 줄의 끝까지). 결정 표지가 없으면 ok=false 다. 개정의 재제출 비교 · Parts 가 쓴다.
+// DecisionSpan 은 결정 덩이의 바이트 범위다: 보드 파서가 결정으로 **그린** 절(질문 · 배경 · 추천은 첫 절, 보기는 모두 - decisionOf 의 at)과
+// 그 뒤의 `선택:` 규약 줄을 모두 덮는 첫 줄부터 마지막 비지 않은 줄까지. 보드가 결정으로 안 읽으면 ok=false 다. 개정의 재제출 비교 · Parts ·
+// Verify 가 쓴다.
+//
+// ★ 덩이 끝은 표지가 아니라 파서가 실제로 삼킨 줄이다: 정본 덩이 뒤에 붙인 판정자 줄 · 메모는 추천 절에, `- 이름: 설명` 은 보기 목록에
+// 흡수돼 보드의 결정 묶음을 바꾼다 - 그 줄까지 덩이라야 「덩이 바이트가 같다 = 보드가 읽는 결정이 같다」가 선다.
 func DecisionSpan(body string) (start, end int, ok bool) {
 	bl := scanLines(body)
-	first := -1
-	for i := range bl.spans {
-		if !bl.fenced[i] && isMarkLine(bl.text(i)) {
-			first = i
-			break
-		}
-	}
-	if first < 0 {
+	first, last, ok := decisionLines(bl)
+	if !ok {
 		return 0, 0, false
 	}
-	start = bl.spans[first][0]
-	for _, d := range bl.dirs {
-		if d.key == "선택" && d.first >= first {
-			return start, bl.spans[d.last][1], true
+	return bl.spans[first][0], bl.spans[last][1], true
+}
+
+// decisionLines 는 DecisionSpan 의 줄 번호 판이다(첫 줄 · 마지막 줄, 둘 다 포함).
+func decisionLines(bl *bodyLines) (first, last int, ok bool) {
+	d, at, _ := decisionOf(bl, nil)
+	if d == nil || len(at) == 0 {
+		return 0, 0, false
+	}
+	first, last = slices.Min(at), slices.Max(at)
+	for _, dl := range bl.dirs {
+		if dl.key == "선택" && dl.first >= first && dl.last > last {
+			last = dl.last
 		}
 	}
-	for i := len(bl.spans) - 1; i >= first; i-- {
-		if strip(bl.text(i)) != "" {
-			return start, bl.spans[i][1], true
-		}
+	for last > first && strip(bl.text(last)) == "" {
+		last--
 	}
-	return start, bl.spans[first][1], true
+	return first, last, true
 }
 
 // linesKeys 는 lines 칸이 소유하는 규약 줄 머리다(Compose 가 짓는 순서).
@@ -652,6 +711,11 @@ func Parts(body string) (free string, dec *DecisionInput, lines LinesInput, ok b
 		}
 		begin--
 	}
+	// 경계: lines 덩이는 Compose 가 짓는 꼴처럼 본문 첫머리 · 결정 덩이 바로 뒤에서 시작하거나 빈 줄 뒤에 온다. 자유 글 문단에 붙은 규약 줄
+	// (「소개\n사람: 메모」)은 자유 본문의 것이다 - 그 줄을 lines 로 잡으면 lines 를 지운 개정의 재시도가 드러난 자유 글 줄까지 지운다.
+	if begin < end && begin > floor && strip(bl.text(begin-1)) != "" {
+		begin = end
+	}
 	for i := begin; i < end; i++ {
 		d := dirAt[i]
 		v := d.val(body)
@@ -666,7 +730,11 @@ func Parts(body string) (free string, dec *DecisionInput, lines LinesInput, ok b
 			}
 			*lines.Link = append(*lines.Link, l)
 		case "커밋":
-			lines.Commit = appendPtr(lines.Commit, v)
+			// 옛 꼴 「커밋: a, b」 · 「커밋: a b」 는 sha 원소로 나눈다 - 한 원소로 옮기면 CheckLines(원소마다 sha 하나)가 보내지도 않은 줄로
+			// 무관한 개정을 막는다. 다시 지으면 한 줄에 하나다(보드가 읽는 커밋 목록은 같다).
+			for _, sha := range shasOf(v) {
+				lines.Commit = appendPtr(lines.Commit, sha)
+			}
 		case "사람":
 			lines.Human = appendPtr(lines.Human, v)
 		}
@@ -761,6 +829,32 @@ func Merge(cur string, c CardFields) (free string, final CardFields, ok bool) {
 		}
 	}
 	return free, CardFields{Decision: dec, Lines: &lines}, true
+}
+
+// MergeStable 은 Merge 결과로 지을 본문이 다시 갈라도 같은 재료인가다(free · lines 가 그대로). 순수 함수다. 아니면 그 개정은 같은 요청을
+// 두 번 보냈을 때 같은 바이트가 아니다 - 자유 본문 끝의 규약 줄이 lines 덩이로 드러나 다음 개정이 그 줄을 지운다. 부르는 쪽은 쓰기 전에
+// 거절한다(lines_boundary).
+func MergeStable(free string, final CardFields) bool {
+	body := Compose(free, final)
+	f2, _, l2, ok := Parts(body)
+	var want LinesInput
+	if final.Lines != nil {
+		want = *final.Lines
+	}
+	return ok && f2 == strings.TrimRightFunc(free, isSpace) && sameLines(l2, want)
+}
+
+// sameLines 는 두 lines 가 지으면 같은 줄인가다(nil 과 빈 배열은 같다 - 둘 다 줄이 없다).
+func sameLines(a, b LinesInput) bool {
+	return slices.Equal(deref(a.Preview), deref(b.Preview)) && slices.Equal(deref(a.Link), deref(b.Link)) &&
+		slices.Equal(deref(a.Commit), deref(b.Commit)) && slices.Equal(deref(a.Human), deref(b.Human))
+}
+
+func deref[T any](p *[]T) []T {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // Verify 는 지은 본문을 보드 파서로 다시 읽어 요청한 결정 · 보기 · 규약 줄이 입력과 일치하는지 잰다. 순수 함수다. 쓰기 성공 조건이

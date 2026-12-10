@@ -136,8 +136,8 @@ func TestComposeRoundTrip(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
-// TestFreeBodyB1 은 자유 본문이 결정을 삼키는 두 꼴을 겹마다 따로 잰다: 입력 판정(자유 본문) 겹과 다시 읽기(Verify) 겹.
-func TestFreeBodyB1(t *testing.T) {
+// TestFreeBodySwallowsDecision 은 자유 본문이 결정을 삼키는 두 꼴을 겹마다 따로 잰다: 입력 판정(자유 본문) 겹과 다시 읽기(Verify) 겹.
+func TestFreeBodySwallowsDecision(t *testing.T) {
 	d := sampleDecision()
 	c := CardFields{Decision: &d}
 	for _, tc := range []struct{ name, free, code string }{
@@ -145,7 +145,7 @@ func TestFreeBodyB1(t *testing.T) {
 		{"끝의 빈 사람:", "할 일\n사람:", CodeLineValueNextLine},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := codesOf(CheckFree(tc.free)); !slices.Contains(got, tc.code) {
+			if got := codesOf(CheckFree(tc.free, true)); !slices.Contains(got, tc.code) {
 				t.Fatalf("자유 본문 판정 %v 에 %s 가 없다", got, tc.code)
 			}
 			// 입력 판정 겹을 지나쳤다 쳐도 다시 읽기가 결정 없음을 잡는다.
@@ -158,6 +158,34 @@ func TestFreeBodyB1(t *testing.T) {
 				t.Fatalf("Verify 가 결정 사라짐을 못 잡았다: %v", got)
 			}
 		})
+	}
+}
+
+// decision 칸과 함께 보낸 자유 본문에서 보드가 결정 절 머리로 읽는 줄은 decision_twice 다(withDecision 일 때만).
+func TestFreeBodySectionHeadsWithDecision(t *testing.T) {
+	for _, tc := range []struct {
+		free       string
+		with, bare string // 기대 첫 코드(빈 글 = 문제 없음)
+	}{
+		{"배경 설명\n질문: 왜 느린가?", CodeDecisionTwice, ""},
+		{"### 보기: 가\n설명", CodeDecisionTwice, ""},
+		{"### 질문\n무엇?", CodeDecisionTwice, ""},
+		{"메모\n선택: 가 / 나", CodeDecisionTwice, CodeChoiceWithout},
+		{"## 배경\n그냥 글", "", ""},
+		{"질문이 하나 있다", "", ""},
+	} {
+		first := func(ps []Problem) string {
+			if len(ps) == 0 {
+				return ""
+			}
+			return ps[0].Code
+		}
+		if got := first(CheckFree(tc.free, true)); got != tc.with {
+			t.Errorf("%q withDecision: %q, 기대 %q", tc.free, got, tc.with)
+		}
+		if got := first(CheckFree(tc.free, false)); got != tc.bare {
+			t.Errorf("%q lines 만: %q, 기대 %q", tc.free, got, tc.bare)
+		}
 	}
 }
 
@@ -314,9 +342,26 @@ func TestCheckBodyTable(t *testing.T) {
 		{"굵게 안 콜론", "**선택:** a", CodeLineNearMiss},
 		{"굵게 밖 콜론", "**사람**: 본다", CodeLineNearMiss},
 		{"선택 결정 없이", "선택: a | b", CodeChoiceWithout},
-		{"결정 머리", "### 질문\n무엇", CodeDecisionHandwritten},
-		{"콜론 없는 보기", "#### 보기\n- a: b", CodeDecisionHandwritten},
-		{"줄 맨 앞 배경:", "배경: 이렇다", CodeDecisionHandwritten},
+		// 결정인가는 보드 파서의 판정(질문 절 + 보기 절)이다 - 보드가 결정으로 안 읽는 머리 · 콜론 줄은 보통 글이다.
+		{"결정 머리만", "### 질문\n무엇", ""},
+		{"콜론 없는 보기", "#### 보기\n- a: b", ""},
+		{"줄 맨 앞 배경:", "배경: 이렇다", ""},
+		{"## 배경 머리", "## 배경\n지금 느리다.\n## 할 일\n고친다", ""},
+		{"### 배경 머리", "### 배경\n지금 느리다.", ""},
+		{"## 질문들", "## 질문들", ""},
+		{"### 보기 좋게 다듬기", "### 보기 좋게 다듬기", ""},
+		{"# 추천 순서", "# 추천 순서", ""},
+		{"#추천도서", "#추천도서", ""},
+		{"배경: 회색", "배경: 회색", ""},
+		{"질문: 왜 느린가?", "질문: 왜 느린가?", ""},
+		{"보드가 읽는 손 결정(### 꼴)", "### 질문\nq\n### 보기: A\nx\n### 보기: B\ny", CodeDecisionHandwritten},
+		{"보드가 읽는 손 결정(콜론 꼴)", "질문: q\n보기:\n- A: x\n- B: y", CodeDecisionHandwritten},
+		{"손 결정 앞 선택 줄", "선택: A | B\n질문: q\n보기:\n- A: x\n- B: y", CodeChoiceTwice},
+		// 비슷한 꼴은 바로 쓴 규약 줄이었다면 받았을 값일 때만이다 - 보통 목록은 아니다.
+		{"목록 파일 보통 글", "- 파일: server/x.go", ""},
+		{"목록 링크 보통 글", "- 링크: 자료 폴더", ""},
+		{"목록 링크 규약 값", "- 링크: 설계 | https://a.example/d", CodeLineNearMiss},
+		{"목록 커밋 sha", "* 커밋: abc1234", CodeLineNearMiss},
 		{"전각 선택", "선택： a | b", CodeChoiceWithout},
 		{"울타리 열림", "```\n코드", CodeFreeFenceOpen},
 		{"코드 덩이 안은 됨", "```\n### 질문\n선택: a\n사람:\n- 사람: x\n```", ""},
@@ -342,9 +387,10 @@ func TestCheckBodyTable(t *testing.T) {
 const incidentBody = "### 질문\n띠를 어떻게 할까?\n### 배경\n지금 띠가 겹친다.\n### 보기\n- 위로 올림: 겹침이 없다\n- 그대로: 일이 없다\n" +
 	"### 추천\n위로 올림\n선택: 위로 올림 / 그대로"
 
+// 사건 꼴은 보드가 결정으로 읽지 않는다(콜론 없는 ### 보기) - 고를 보기 없는 선택 줄로 거절되고, 거절 안내는 그 본문에서 결정을 주워 담는다.
 func TestIncidentFormRefusedWithSuggestion(t *testing.T) {
-	if got := codesOf(CheckBody(incidentBody)); !slices.Contains(got, CodeDecisionHandwritten) {
-		t.Fatalf("사건 꼴이 decision_handwritten 이 아니다: %v", got)
+	if got := codesOf(CheckBody(incidentBody)); !slices.Equal(got, []string{CodeChoiceWithout}) {
+		t.Fatalf("사건 꼴이 choice_without_decision 하나가 아니다: %v", got)
 	}
 	s := SuggestDecision(incidentBody)
 	if s == nil || len(s.Options) != 2 || s.Options[0].Name != "위로 올림" || s.Options[1].Name != "그대로" || s.Question != "띠를 어떻게 할까?" {
@@ -385,7 +431,7 @@ func TestMerge(t *testing.T) {
 		}
 	})
 	t.Run("비정본 결정은 ok=false", func(t *testing.T) {
-		if _, _, ok := Merge(incidentBody, CardFields{Lines: &LinesInput{Human: strs("x")}}); ok {
+		if _, _, ok := Merge(colonDecisionBody, CardFields{Lines: &LinesInput{Human: strs("x")}}); ok {
 			t.Fatal("사건 꼴 위에 칸만 개정이 지나갔다")
 		}
 	})
@@ -396,6 +442,9 @@ func TestMerge(t *testing.T) {
 		}
 	})
 }
+
+// colonDecisionBody 는 보드가 결정으로 읽지만 정본 꼴이 아닌 손 결정이다(콜론 꼴).
+const colonDecisionBody = "질문: q\n보기:\n- A: x\n- B: y\n선택: A | B"
 
 func mergeBody(cur string, c CardFields) (string, bool) {
 	free, final, ok := Merge(cur, c)
@@ -443,10 +492,33 @@ func TestDecisionSpanAndResubmit(t *testing.T) {
 	if ps := CheckBodyOutside(body, s, e); len(ps) > 0 {
 		t.Fatalf("덩이 밖 판정: %v", codesOf(ps))
 	}
-	extra := body + "\n선택: a | b"
-	s, e, _ = DecisionSpan(extra)
-	if got := codesOf(CheckBodyOutside(extra, s, e)); !slices.Contains(got, CodeChoiceTwice) {
-		t.Fatalf("덩이 밖 둘째 선택 줄: %v", got)
+	before := "선택: a | b\n" + body
+	s, e, _ = DecisionSpan(before)
+	if got := codesOf(CheckBodyOutside(before, s, e)); !slices.Contains(got, CodeChoiceTwice) {
+		t.Fatalf("덩이 밖(앞) 둘째 선택 줄: %v", got)
+	}
+}
+
+// TestDecisionSpanCoversParsedTail 은 덩이 끝이 파서가 실제로 삼킨 줄까지임을 잰다(재제출 비교의 단위). 정본 덩이 뒤에 붙인 꼬리 가운데
+// 보드의 결정 묶음을 바꾸는 것은 덩이 안이라 바이트가 달라지고, 결정을 안 바꾸는 꼬리(빈 줄 뒤 lines)는 덩이 밖이다. 기대 끝은 표로 고정한다.
+func TestDecisionSpanCoversParsedTail(t *testing.T) {
+	d := sampleDecision()
+	canon := Compose("", CardFields{Decision: &d})
+	colonTail := "질문: q\n보기:\n- A: x\n- B: y"
+	for _, c := range []struct{ name, body, wantTail string }{
+		{"정본 그대로", canon, "선택: 붉은 테두리 (추천) | 회색 그대로"},
+		{"꼬리 판정자 줄", canon + "\nCodex: 회색 그대로 - 사실 이쪽", "Codex: 회색 그대로 - 사실 이쪽"},
+		{"빈 줄 뒤 메모", canon + "\n\n메모 한 줄", "메모 한 줄"},
+		{"옛 콜론 꼴 꼬리 목록", colonTail + "\n- C: 새 보기", "- C: 새 보기"},
+		{"빈 줄 뒤 lines 는 밖", canon + "\n\n사람: 본다", "선택: 붉은 테두리 (추천) | 회색 그대로"},
+		{"선택 줄 뒤 추천 절(옛 꼴)", "### 질문\nq\n### 보기: A\nx\n### 보기: B\ny\n선택: A | B\n### 추천\nA 가 낫다", "A 가 낫다"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, e, ok := DecisionSpan(c.body)
+			if !ok || !strings.HasSuffix(c.body[:e], c.wantTail) {
+				t.Fatalf("ok=%v 덩이 끝 %q (기대 끝 %q)", ok, c.body[:e], c.wantTail)
+			}
+		})
 	}
 }
 
@@ -483,5 +555,160 @@ func TestCardAudit(t *testing.T) {
 	t.Logf("열린 카드 %d", len(cards))
 	for _, k := range keys {
 		t.Logf("%s %d %v", k, len(by[k]), by[k])
+	}
+}
+
+// TestHandDecisionFollowsBoardTable 는 「손 꼴 결정인가」가 보드의 결정 판정과 같은지 공유 표(cards.json 의 decision - Python 판도 같은 표를
+// board.py 로 읽는다)로 잰다: 표의 기대가 결정이면(want 가 null 아님) 손 본문 판정에 decision_handwritten 이 있고, 아니면 없다.
+func TestHandDecisionFollowsBoardTable(t *testing.T) {
+	tb := loadTable(t)
+	nulls := 0
+	for _, c := range tb.Decision {
+		isDec := string(c.Want) != "null"
+		if !isDec {
+			nulls++
+		}
+		got := slices.Contains(codesOf(CheckBody(c.Body.text())), CodeDecisionHandwritten)
+		if got != isDec {
+			t.Errorf("%s: 보드 결정=%v 인데 손 결정 판정=%v", c.Name, isDec, got)
+		}
+	}
+	if nulls < 5 {
+		t.Fatalf("결정 아님 사례가 %d 건뿐이다 - 오탐 회귀 사례가 표에 있어야 한다", nulls)
+	}
+}
+
+// TestCheckDecisionUsesComposedBytes 는 글 칸 판정이 지을 바이트(첫 줄 앞 공백을 걷은 것)로 재는지 본다 - 들여 쓴 머리가 판정을 지나
+// 지은 본문에서 0열 머리가 되면 500 이 된다.
+func TestCheckDecisionUsesComposedBytes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mod  func(*DecisionInput)
+	}{
+		{"질문 두 칸 들여", func(d *DecisionInput) { d.Question = "  질문: 무엇" }},
+		{"질문 한 칸 들여", func(d *DecisionInput) { d.Question = " 질문: x" }},
+		{"질문 U+001F", func(d *DecisionInput) { d.Question = "\x1f질문: x" }},
+		{"배경 빈 줄 뒤 들여", func(d *DecisionInput) { d.Background = "\n 배경: x" }},
+		{"보기 설명 들여 보기:", func(d *DecisionInput) { d.Options[0].Body = "  보기: Z" }},
+		{"보기 설명 들여 보기 목록", func(d *DecisionInput) { d.Options[0].Body = " 보기:\n- X: y" }},
+		{"추천 까닭 들여", func(d *DecisionInput) { d.Recommend.Why = " 추천: x" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := sampleDecision()
+			c.mod(&d)
+			if got := codesOf(CheckDecision(d)); !slices.Contains(got, CodeDecisionContentLine) {
+				t.Fatalf("%v 에 %s 가 없다", got, CodeDecisionContentLine)
+			}
+		})
+	}
+}
+
+// TestInputCheckImpliesVerify 는 성질이다: 입력 판정(CheckDecision · CheckLines · CheckFree)이 비면 지은 본문의 다시 읽기(Verify)도 빈다.
+// 까다로운 글을 글 칸마다 넣어 본다.
+func TestInputCheckImpliesVerify(t *testing.T) {
+	tricky := []string{"  질문: 무엇", "\x1f배경: x", " 보기:\n- X: y", "a\n  추천: b", "Claude: x", "### 메모", "## 메모", "선택: a | b",
+		"사람:", "- 사람: x", "```\n### 질문\n```", "　질문: x", "줄\r질문: x", "줄 보기: y", "→ 다른 보기", "그림: /a.png",
+		"  ", "끝 공백   \n\n\n", "\t\t탭", "**선택:** a"}
+	frees := []string{"", "맨 윗줄", "## 배경\n지금", "질문: 왜?", "```\n코드\n```", "사람: 자유"}
+	n := 0
+	for _, tx := range tricky {
+		for field := 0; field < 4; field++ {
+			for _, free := range frees {
+				d := sampleDecision()
+				switch field {
+				case 0:
+					d.Question = "앞 " + tx
+				case 1:
+					d.Background = tx
+				case 2:
+					d.Options[1].Body = tx
+				case 3:
+					d.Recommend.Why = tx
+				}
+				c := CardFields{Decision: &d, Lines: &LinesInput{Human: strs("본다")}}
+				if len(CheckDecision(d)) > 0 || len(CheckLines(*c.Lines)) > 0 || len(CheckFree(free, true)) > 0 {
+					continue
+				}
+				n++
+				if ps := Verify(Compose(free, c), c); len(ps) > 0 {
+					t.Errorf("글 %q 칸 %d 자유 %q: 입력 판정은 지났는데 다시 읽기가 어긋났다: %v", tx, field, free, ps)
+				}
+			}
+		}
+	}
+	if n < 50 {
+		t.Fatalf("판정을 지난 조합이 %d 건뿐이다 - 성질을 잰 것이 아니다", n)
+	}
+}
+
+// TestMergeLinesRetryIdempotent 는 lines 의 `[]` 를 두 번 보내도 자유 본문이 안 줄어드는지 잰다(결정 없는 카드). 바이트 기대값은 표로 고정한다.
+func TestMergeLinesRetryIdempotent(t *testing.T) {
+	t.Run("자유 문단에 붙은 사람 줄은 lines 가 아니다", func(t *testing.T) {
+		cur := "소개\n사람: 본문 메모\n\n사람: 지울 일"
+		req := CardFields{Lines: &LinesInput{Human: &[]string{}}}
+		free, final, ok := Merge(cur, req)
+		if !ok || !MergeStable(free, final) {
+			t.Fatalf("첫 개정이 막혔다: ok=%v", ok)
+		}
+		once := Compose(free, final)
+		free2, final2, ok2 := Merge(once, req)
+		twice := Compose(free2, final2)
+		if !ok2 || once != "소개\n사람: 본문 메모" || twice != once {
+			t.Fatalf("once=%q twice=%q", once, twice)
+		}
+	})
+	t.Run("다시 가르면 자유 글이 lines 로 드러나는 개정은 불안정", func(t *testing.T) {
+		cur := "A\n\n사람: x\n\n사람: y"
+		free, final, ok := Merge(cur, CardFields{Lines: &LinesInput{Human: &[]string{}}})
+		if !ok || MergeStable(free, final) {
+			t.Fatalf("ok=%v - 드러난 「사람: x」 를 다음 재시도가 지운다", ok)
+		}
+		free, final, _ = Merge(cur, CardFields{Lines: &LinesInput{Human: strs("z")}})
+		if !MergeStable(free, final) || Compose(free, final) != "A\n\n사람: x\n\n사람: z" {
+			t.Fatalf("값 교체는 안정이어야 한다: %q", Compose(free, final))
+		}
+	})
+}
+
+// TestPartsSplitsLegacyCommitLine 은 옛 쉼표 · 공백 묶음 커밋 줄이 무관한 개정을 막지 않는지 잰다.
+func TestPartsSplitsLegacyCommitLine(t *testing.T) {
+	for _, cur := range []string{"할 일\n\n커밋: abc1234, def5678", "할 일\n\n커밋: abc1234 def5678"} {
+		free, final, ok := Merge(cur, CardFields{Lines: &LinesInput{Human: strs("본다")}})
+		if !ok || !slices.Equal(*final.Lines.Commit, []string{"abc1234", "def5678"}) {
+			t.Fatalf("%q: ok=%v commit=%v", cur, ok, final.Lines.Commit)
+		}
+		if ps := CheckLines(*final.Lines); len(ps) > 0 {
+			t.Fatalf("%q: 보내지 않은 커밋 줄로 막혔다: %v", cur, codesOf(ps))
+		}
+		if got := Compose(free, final); got != "할 일\n\n커밋: abc1234\n커밋: def5678\n사람: 본다" || len(Verify(got, final)) > 0 {
+			t.Fatalf("%q → %q", cur, got)
+		}
+	}
+}
+
+// TestCheckDecisionBounded 는 상한을 넘는 입력이 쌍 비교 · 문제 목록을 입력 크기만큼 키우지 않는지 잰다.
+func TestCheckDecisionBounded(t *testing.T) {
+	d := sampleDecision()
+	d.Options = nil
+	for i := 0; i < 3000; i++ {
+		d.Options = append(d.Options, OptionInput{Name: "같은 이름", Body: "설명"})
+	}
+	got := codesOf(CheckDecision(d))
+	if !slices.Contains(got, CodeDecisionOptionsCount) || slices.Contains(got, CodeDecisionOptionDup) || len(got) > ProblemsMax {
+		t.Fatalf("보기 상한 초과: %d 개 %v", len(got), got[:min(len(got), 5)])
+	}
+	j := sampleDecision()
+	for len(j.Judges) < 40 {
+		j.Judges = append(j.Judges, JudgeInput{Who: "Gemini", Pick: "x", Why: "y"})
+	}
+	if n := len(CheckDecision(j)); n != ProblemsMax {
+		t.Fatalf("문제 목록 %d 개 - 상한 %d 이어야 한다", n, ProblemsMax)
+	}
+	var body strings.Builder
+	for i := 0; i < 40; i++ {
+		body.WriteString("소유자: x\n")
+	}
+	if n := len(CheckBody(body.String())); n != ProblemsMax {
+		t.Fatalf("본문 문제 목록 %d 개", n)
 	}
 }

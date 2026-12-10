@@ -116,7 +116,7 @@ func followupSchema() map[string]any {
 		"type":        "array",
 		"description": "이번에 나온 후속. 같은 호출에 넣으면 판단에 이어진다",
 		"items": obj(map[string]any{
-			"id":       str("항목 id — 브랜치 이름이 된다. **이미 있는 id 면 만들지 않고 잇는다**(이 세션이 이 선점 뒤 만든 열린 항목만 — 없는 id 면 새로 만드니 제목·본문이 필요하다)"),
+			"id":       str("항목 id — 브랜치 이름이 된다. **이미 있는 id 면 만들지 않고 잇는다**(이 세션이 이 선점 뒤 만든 열린 항목만 — 없는 id 면 새로 만드니 제목과 본문 · decision · lines 가운데 하나가 필요하다)"),
 			"title":    str("한 줄 제목. 새로 만들 때만 쓴다 — 이미 있는 id 면 안 읽는다"),
 			"body":     str("무엇을 해야 하는가. 새로 만들 때만 쓴다 — 이미 있는 id 면 안 읽는다"),
 			"paths":    strArr("이 항목이 건드릴 경로"),
@@ -189,7 +189,7 @@ var tools = []Tool{
 		InputSchema: obj(map[string]any{
 			"id":       str("항목 id — [A-Za-z0-9._/-] 만. 브랜치·워크트리 이름으로 그대로 나간다"),
 			"title":    str("한 줄 제목"),
-			"body":     str("무엇을 해야 하는가. body 또는 decision 이 있어야 한다"),
+			"body":     str("무엇을 해야 하는가. body · decision · lines 가운데 하나는 있어야 한다(지은 본문이 비면 거절)"),
 			"paths":    strArr("이 항목이 건드릴 경로(겹침 판정의 축)"),
 			"labels":   strArr("표시 전용 꼬리표. 배제 판정에 안 쓴다 — 'tickler' 하나만 굶김 축(집계·기아 가중)에서 빠진다"),
 			"after":    afterSchema(),

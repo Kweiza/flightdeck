@@ -217,7 +217,7 @@ func (s *server) handleAddItemCard(w http.ResponseWriter, r *http.Request) {
 func (s *server) addItemOn(w http.ResponseWriter, r *http.Request, req addItemRequest, card bool) {
 	infoFrom(r.Context()).setSession(req.SessionID)
 	cf := cardFieldsOf(req.Decision, req.Lines)
-	if s.refuseCardFieldsRoute(w, r, card, cf != nil, "POST /api/v1/items/card") {
+	if s.refuseCardFieldsRoute(w, r, card, hasCardFields(req.Decision, req.Lines), "POST /api/v1/items/card") {
 		return
 	}
 	s.serveAddItem(w, r, service.AddItemInput{
@@ -452,7 +452,7 @@ func (s *server) finishItemOn(w http.ResponseWriter, r *http.Request, req finish
 	infoFrom(r.Context()).setSession(req.SessionID)
 	has := false
 	for _, f := range req.Followups {
-		has = has || cardFieldsOf(f.Decision, f.Lines) != nil
+		has = has || hasCardFields(f.Decision, f.Lines)
 	}
 	if s.refuseCardFieldsRoute(w, r, card, has, "POST /api/v1/items/{id}/finish/card") {
 		return
@@ -748,7 +748,7 @@ func (s *server) handleAmendItemCard(w http.ResponseWriter, r *http.Request) {
 func (s *server) amendItemOn(w http.ResponseWriter, r *http.Request, req amendRequest, card bool) {
 	infoFrom(r.Context()).setSession(req.SessionID)
 	cf := cardFieldsOf(req.Decision, req.Lines)
-	if s.refuseCardFieldsRoute(w, r, card, cf != nil, "POST /api/v1/items/{id}/amend/card") {
+	if s.refuseCardFieldsRoute(w, r, card, hasCardFields(req.Decision, req.Lines), "POST /api/v1/items/{id}/amend/card") {
 		return
 	}
 	res, err := s.svc.AmendItem(r.Context(), service.AmendInput{

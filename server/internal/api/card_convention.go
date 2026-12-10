@@ -20,14 +20,29 @@ func cardFieldsOf(d *board.DecisionInput, l *board.LinesInput) *board.CardFields
 	return &board.CardFields{Decision: d, Lines: l}
 }
 
-// refuseCardFieldsRoute 는 옛 경로에 칸이 실린 요청을 거절한다(응답까지 낸다). 거절했으면 true 다.
+// hasCardFields 는 칸이 실제로 하나라도 있나다(키 없는 `lines: {}` 는 없음 - board.CardFields.Empty).
+func hasCardFields(d *board.DecisionInput, l *board.LinesInput) bool {
+	cf := cardFieldsOf(d, l)
+	return cf != nil && !cf.Empty()
+}
+
+// refuseCardFieldsRoute 는 경로와 칸이 안 맞는 요청을 거절한다(응답까지 낸다). 거절했으면 true 다.
+//
+//   - 옛 경로에 칸: 400 card_fields_route(버리지 않는다).
+//   - 전용 경로에 칸 0개: 400 card_fields_missing - 전용 경로는 「칸을 아는 서버만 쓴다」는 약속의 표면이라, 칸이 빠진(오타로 버려진)
+//     요청이 결정 없는 카드로 성공하면 그 약속이 깨진다.
 func (s *server) refuseCardFieldsRoute(w http.ResponseWriter, r *http.Request, card bool, has bool, route string) bool {
-	if card || !has {
-		return false
+	switch {
+	case card && !has:
+		s.writeError(w, r, badRequest("card_fields_missing", "이 경로는 decision · lines 칸이 하나 이상 있는 쓰기만 받는다 - 아무것도 쓰지 않았다",
+			"칸이 없으면 옛 경로(전용 경로에서 /card 를 뺀 것)로 보내라. 칸을 보냈다면 키 이름을 확인하라(decision · lines, 그 안의 키)."))
+		return true
+	case !card && has:
+		s.writeError(w, r, badRequest("card_fields_route", "decision · lines 칸은 이 경로에서 받지 않는다 - 버리지 않고 거절한다",
+			"칸 있는 쓰기는 "+route+" 로 보내라(fd 플러그인을 올리면 클라이언트가 고른다: /fd-update)."))
+		return true
 	}
-	s.writeError(w, r, badRequest("card_fields_route", "decision · lines 칸은 이 경로에서 받지 않는다 - 버리지 않고 거절한다",
-		"칸 있는 쓰기는 "+route+" 로 보내라(fd 플러그인을 올리면 클라이언트가 고른다: /fd-update)."))
-	return true
+	return false
 }
 
 // classifyCardConvention 은 카드 규약 거절을 400 card_convention 으로 옮긴다. 문구 · 처방 · problems 는 service 가 짓는다(같은 프로세스 MCP 와

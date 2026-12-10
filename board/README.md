@@ -25,8 +25,10 @@ judgments, so a decision belongs in the card body (the decision field).
 
 ### How to write
 
-- **Decision = the `decision` field.** A newly hand-written `### 질문` · `### 보기:` · `선택:` is refused even when exact
-  (`decision_handwritten`, with what the server read returned as JSON). 2-9 options, up to 6 judges.
+- **Decision = the `decision` field.** A newly hand-written body the board reads as a decision (a question section plus at least one
+  option section - `### 질문` · `### 보기: name` · line-initial `질문:` · a `보기:` list) is refused even when exact (`decision_handwritten`,
+  with what the server read returned as JSON). Plain text the board does not read as a decision, such as 「## 배경」 or 「질문: 왜 느린가?」,
+  passes. 2-9 options, up to 6 judges.
 
       {"question": "what has to be decided, and why now",
        "background": "current state · numbers · comparison · what is blocked",
@@ -40,18 +42,26 @@ judgments, so a decision belongs in the card body (the decision field).
 - **Image · video · file = body lines** as they are (`그림: /absolute/path.png`) - the device-side attachment rewrites body lines into server references.
 - Where: CLI `fd add|amend --decision <JSON|@file> --lines <JSON|@file>`, the MCP `add` · `amend` `decision` · `lines` arguments,
   the `decision` · `lines` keys of a `finish` follow-up object, and the `FD_FOLLOWUPS` objects of a worker's closing lines (below).
-  `add` may carry `decision` without `body`. `amend` with `body` treats body as the free text; fields alone replace only the current
-  decision · lines (if the current decision is hand-written: `amend_needs_body`). Writes with fields go only to the dedicated routes
-  (`POST /api/v1/items/card` · `…/{id}/amend/card` · `…/{id}/finish/card`) - an older server that does not know them writes nothing and
-  the client says `card_fields_unsupported` (upgrade the server). The client never re-sends the fields on the old route.
+  `add` needs any one of `body` · `decision` · `lines` (an empty built body is refused). `amend` with `body` treats body as the free
+  text and rebuilds the whole body (send the decision · lines you keep as fields again); fields alone replace only the current
+  decision · lines (if the current decision is hand-written: `amend_needs_body`). The `lines` block is the run of convention lines at
+  the end of the body after a blank line (or right after the decision) - a `사람:` line glued to a free-text paragraph belongs to the
+  free body. If a fields-only amend would expose free text as `lines` when the result is split again (so the same request sent twice
+  would delete that line too), it is refused with `lines_boundary`. An old one-line `커밋: a, b` is split into one sha per line.
+  Writes with fields go only to the dedicated routes (`POST /api/v1/items/card` · `…/{id}/amend/card` · `…/{id}/finish/card`) - an
+  older server that does not know them registers, amends or finishes no card and the client says `card_fields_unsupported` (upgrade
+  the server). The client never re-sends the fields on the old route. Follow-up objects · `--decision` · `--lines` are read strictly:
+  unknown keys (typos such as `decisions` · `humans`) are refused (only the old follow-up key `blocks` is accepted and dropped).
 - To remove a decision, send the whole body without the decision block as the `amend` body. An amend that re-sends the currently
-  stored decision block byte for byte is accepted (old clients fixing only the title or free text).
+  stored decision block byte for byte is accepted (old clients fixing only the title or free text). The decision block is every line
+  the board parser swallows into the decision - a judge line · note · `- name: text` glued right after it becomes recommendation text
+  or an option, so it counts as a changed block and is refused. Put notes before the decision (free body) or under a `## ` heading.
 
 Error codes (`problems[].code` of 400 `card_convention`):
 
 | Code | Meaning |
 |---|---|
-| `decision_handwritten` | hand-written decision form (new or changed) - use the decision field |
+| `decision_handwritten` | hand-written body the board reads as a decision (new or changed) - use the decision field |
 | `decision_twice` | the decision field together with a decision form in the free body |
 | `decision_missing` · `decision_options_count` | empty text field · option count (2-9) |
 | `decision_option_name` · `decision_option_dup` · `decision_option_prefix` | option name (one line · no outer spaces · no `\|` · no trailing 「(추천)」 · 80 chars) · duplicate · prefix of another |
@@ -61,13 +71,14 @@ Error codes (`problems[].code` of 400 `card_convention`):
 | `line_preview` · `line_link` · `line_commit` · `line_human_empty` | line value form |
 | `line_media_value` · `line_media_ext` | image · video · file line value · extension |
 | `line_legacy_owner` | old `소유자:` - use `사람:` |
-| `line_value_next_line` · `line_near_miss` | head without a value (swallows the next line) · look-alike (full-width colon · list marker · bold) |
+| `line_value_next_line` · `line_near_miss` | head without a value (swallows the next line) · look-alike (full-width colon · list marker · bold - only when the value would have been accepted) |
 | `lines_value` · `lines_count` | lines field value · 32 per key |
 | `free_fence_open` | unclosed code fence in the free body (swallows the decision after it) |
 | `label_status` · `label_status_case` | non-canonical `status:` label · differs only in case |
 | `amend_needs_body` · `followup_link_fields` | fields alone over a hand-written decision · fields or body on a linking follow-up |
+| `lines_boundary` | a fields-only amend would expose free text as `lines` - send body and lines together |
 
-Others: 400 `card_fields_route` (fields on an old route), 400 `backfill_not_media_only` (a conditional amend that is not an
+Others: 400 `card_fields_route` (fields on an old route), 400 `card_fields_missing` (no field on a dedicated route - key typos included), 400 `backfill_not_media_only` (a conditional amend that is not an
 attachment value swap), 500 `card_compose_failed` (the server's built body did not read back - a server defect).
 
 ### Line table
@@ -294,15 +305,25 @@ When a coordinating session launches and collects a worker (sub-agent), two plug
   A worker launched by a worker passes with no label and no footer (still refused without a card marker), and its words close no card.
   Cards handed over later with SendMessage are not recorded for that launch and are not closed on stop (the coordinator closes them by hand).
 - On stop (`SubagentStop`, `fd hook worker-close`): reads the worker's last message.
-  `FD_FINISH <id> [done|dropped]` then lines up to `FD_END` are the finish body (an `FD_FOLLOWUPS [...]` line inside adds followups). Only followup objects whose `"blocks"` field is one of `money|data|privacy|security|loss|deploy|owner` become items. String followups and objects without blocks create no item: they go into the finish body as "deferred followups" lines and, when `FD_FOLLOWUP_SINK` names an item id, into one not-done judgment on that item (this keeps per-worker polish items from swelling the queue far beyond the real work),
-  A follow-up a person has to choose carries `"decision": {…}` (the form under "How to write") - it becomes a card even without `blocks`.
+  `FD_FINISH <id> [done|dropped]` then lines up to `FD_END` are the finish body (an `FD_FOLLOWUPS [...]` line inside adds followups). Followup objects become items when their `"blocks"` field is one of `money|data|privacy|security|loss|deploy|owner`, when they carry `"decision"`, or when they carry an unknown key (a typo - the finish refuses it and it takes the recovery path). String followups and other objects create no item: they go into the finish body as "deferred followups" lines and, when `FD_FOLLOWUP_SINK` names an item id, into one not-done judgment on that item (this keeps per-worker polish items from swelling the queue far beyond the real work),
+  A follow-up a person has to choose carries `"decision": {…}` (the form under "How to write").
   A non-card follow-up with only `lines` gets those lines (`사람:` etc.) built under its deferred line.
-  If the server refuses the finish (for example a hand-written decision in a follow-up), the item stays open, and the `status:running`
-  set at launch is put back only if this hook **actually removed** it and the refusal is definite (4xx); when the outcome is unknown
-  (response lost) it is left alone and the line says so. The worker's original report (`.report.txt`) and the request actually sent
-  (`.replay.json` - body with deferred follow-ups, follow-ups after the split, drop reason) are kept with mode 0600 in the settings
-  folder's `hooks/fd-worker-close.rejected/` (named by the first 12 hex of the item id's sha256 plus UTC time). After fixing
-  `.replay.json`, `fd hook worker-replay <that file>` sends the same request again. The log file gets only codes, counts and file base names.
+  If the finish fails (for example a hand-written decision in a follow-up), the item stays open, and the `status:running` set at launch
+  is put back only when all three hold: this hook **actually removed** it, the failure is definite (4xx, or the finish was never sent),
+  and this session holds the card and a fresh read just before shows no running label (if another session re-dispatched it meanwhile,
+  that session is not overwritten). When the outcome is unknown (response lost) it is left alone and the line says so. One set is kept
+  with mode 0600 in the settings folder's `hooks/fd-worker-close.rejected/` (named by the first 12 hex of the item id's sha256, UTC time
+  and a random suffix; the path is announced only once all three are written): the worker's original report (`.report.txt`), the
+  request actually sent (`.replay.json` - body after attachment rewriting, follow-ups after the split as a JSON array, outcome, drop
+  reason; the only file a person edits), and the binding (`.bind.json` - server · credential fingerprint, project, session, item,
+  launch record, deferred follow-ups, sink card, first result). `fd hook worker-replay <….replay.json>` sends only when the binding
+  matches the current server · credential · project · fd session and both files are 0600 regular files inside that folder (otherwise it
+  sends nothing and exits 2). Calling it on a definitely refused request without fixing it sends nothing, shows the first result and
+  exits 1 - the server would only replay the first refusal for the same request; an edited request is a new one (for a gate that blocks
+  only once, add a line of reason to the body). A request whose outcome was unknown is sent again as is (if the server already closed
+  it, the first response is replayed). On success it does what the hook does on success: drops the card from the launch record and
+  collects deferred follow-ups on the sink card of that time. Sets older than 30 days are swept when a new one is written and
+  `fd doctor` shows how many remain. The log file gets only codes, counts and file base names.
   `FD_OWNER <id>` removes `status:running` and sends `status:owner` (the server stores `status:human` and picks the assignee), `FD_BLOCKED <id> <reason>` removes `status:running` and records a blocked judgment.
   It closes only cards **this session's launch hook labelled for the call that launched this worker (`toolUseId` in the `.meta.json` next to the worker transcript)**
   (records in `hooks/fd-worker-cards/` under the config folder, one 0600 file per launch; closed cards drop out). If the meta cannot be read or has `parentAgentId` (a worker launched by a worker), nothing is closed. Ids must match `^[A-Za-z0-9][A-Za-z0-9._/-]*$`. Anything else is refused and reported.

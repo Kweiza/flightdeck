@@ -15,6 +15,7 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/board"
 	"github.com/kweiza/flightdeck/internal/service"
+	"github.com/kweiza/flightdeck/internal/store"
 )
 
 // 카드 칸(decision · lines)의 클라이언트 몫(cardwire.go)을 잠근다. 단정의 좌표계는 서버가 실제로 받은 경로와 원장에 저장된 바이트다.
@@ -174,7 +175,7 @@ func TestCardWriteOnOldServerWritesNothing(t *testing.T) {
 		reset()
 		before := count()
 		code, out := h.run("", "add", "--id", "k-"+c.mode, "--title", "t", "--decision", dec)
-		if code != 1 || !strings.Contains(out, cardFieldsUnsupported) || !strings.Contains(out, c.want) || !strings.Contains(out, "쓰기 0") {
+		if code != 1 || !strings.Contains(out, cardFieldsUnsupported) || !strings.Contains(out, c.want) || !strings.Contains(out, "카드를 등록 · 개정 · 마무리하지 않았다") {
 			t.Fatalf("%s rc=%d:\n%s", c.mode, code, out)
 		}
 		if hitsOf("POST /api/v1/items/card") != 1 || hitsOf("POST /api/v1/items") != 0 || count() != before {
@@ -189,6 +190,11 @@ func TestCardWriteOnOldServerWritesNothing(t *testing.T) {
 		Card: &board.CardFields{Decision: sampleDecision()}})
 	if err == nil || !strings.Contains(err.Error(), cardFieldsUnsupported) || hitsOf("POST /api/v1/items") != 0 {
 		t.Fatalf("MCP 옛 서버: %v old=%d", err, hitsOf("POST /api/v1/items"))
+	}
+	// 도구 글은 거절이다 - 「찾는 것이 없다」(404 옮김)가 아니다.
+	var refused *service.RefusedError
+	if !errors.As(err, &refused) || errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("MCP 옛 서버 오류가 거절이 아니다: %T %v", err, err)
 	}
 	// 대조: 칸 없는 쓰기는 옛 서버에서도 옛 경로로 선다.
 	reset()
@@ -225,7 +231,7 @@ func TestCardFieldsStoredBytes(t *testing.T) {
 		t.Fatalf("[] 로 지운 뒤:\n%q\n기대\n%q", got, want)
 	}
 	// 손으로 쓴 결정은 CLI 에서 하위 코드와 함께 거절된다(400 card_convention).
-	hand := "### 질문\nq\n### 배경\nb\n### 보기\n- A: x\n- B: y\n선택: A / B\n"
+	hand := "### 질문\nq\n### 배경\nb\n### 보기: A\nx\n### 보기: B\ny\n선택: A / B\n"
 	if code, out := h.run(hand, "add", "--id", "c-hand", "--title", "t", "--body", "-"); code != 1 ||
 		!strings.Contains(out, "card_convention") || !strings.Contains(out, "decision_handwritten") {
 		t.Fatalf("손 꼴 add rc=%d:\n%s", code, out)
@@ -243,6 +249,20 @@ func TestCardFieldsStoredBytes(t *testing.T) {
 	fr = mcpServe(t, rig, mcpCall("amend", map[string]any{"item_id": "c-mcp", "reason": "r", "lines": map[string]any{"human": []string{"보드에서 고른다"}}}))
 	if len(fr) != 1 || strings.Contains(string(fr[0].Result), `"isError":true`) || h.item("c-mcp").Body != withHuman {
 		t.Fatalf("MCP amend lines: %s\n%q", fr[0].Result, h.item("c-mcp").Body)
+	}
+	// MCP finish: 후속에 body 와 decision 을 함께 - 후속 카드 저장 바이트가 Compose(body, decision) 이다(칸 싣기를 빠뜨리면 결정 없는 카드다).
+	fr = mcpServe(t, rig,
+		mcpCall("add", map[string]any{"id": "c-mcp-lead", "title": "t", "body": "b"}),
+		mcpCall("pick", map[string]any{"item_id": "c-mcp-lead"}),
+		mcpCall("finish", map[string]any{"item_id": "c-mcp-lead", "outcome": "done", "body": "판단",
+			"followups": []any{map[string]any{"id": "c-mcp-fu", "title": "고르기", "body": "앞 글", "decision": d}}}))
+	for i := range fr {
+		if txt, isErr := mcpText(t, fr[i]); isErr {
+			t.Fatalf("MCP %d: %s", i, txt)
+		}
+	}
+	if got, want := h.item("c-mcp-fu").Body, board.Compose("앞 글", board.CardFields{Decision: d}); got != want {
+		t.Fatalf("MCP finish 후속 저장 바이트:\n%q\n기대\n%q", got, want)
 	}
 }
 

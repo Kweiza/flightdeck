@@ -171,6 +171,9 @@ func (b *mcpBackend) apiError(what string, err error) error {
 		return &judge.ParentRefusal{Code: ae.Code, Reason: ae.Message, Guidance: ae.Guidance}
 	}
 	switch {
+	// 클라이언트가 지은 「서버가 카드 칸을 모른다」(전용 경로 404)는 찾는 것이 없다는 뜻이 아니다 - 거절로 옮긴다(404 갈래보다 먼저).
+	case ae.Code == cardFieldsUnsupported:
+		return &service.RefusedError{What: what, Reason: ae.Message, Guidance: ae.Guidance}
 	case ae.Status == http.StatusNotFound:
 		return &notFoundRelay{msg: ae.Message, guidance: ae.Guidance}
 	case ae.Status >= 400 && ae.Status < 500:

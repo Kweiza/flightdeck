@@ -221,7 +221,11 @@ func TestRingEntryHandlers(t *testing.T) {
 			fire: func(t *testing.T, n int, ring []reqOpt) (string, string) {
 				par, kid := fmt.Sprintf("ring-cpar-%d", n), fmt.Sprintf("ring-ckid-%d", n)
 				u.okBody(t, u.write(http.MethodPost, "/api/v1/items/"+kid+"/finish/card", map[string]any{"project": testProject, "session_id": u.admSess,
-					"outcome": "done", "title": "닫음", "body": "닫는다. 기각한 것 없음, 안 한 것 없음"}, append([]reqOpt{u.adm}, ring...)...), "마무리(칸)")
+					"outcome": "done", "title": "닫음", "body": "닫는다. 기각한 것 없음, 안 한 것 없음",
+					// 칸 경로는 칸이 하나 이상이라야 한다(card_fields_missing). 후속이 부모(par)를 기다리게 해(after) 부모 판정이 건너뛰므로 par 의 열린
+					// 자식이 늘지 않는다 - 이 마무리가 마지막 자식을 닫는다.
+					"followups": []map[string]any{{"id": kid + "-fu", "title": "후속", "after": []map[string]any{{"item": par}},
+						"lines": map[string]any{"human": []string{"확인"}}}}}, append([]reqOpt{u.adm}, ring...)...), "마무리(칸)")
 				return par, judge.NotifyChildrenClosed
 			},
 		},

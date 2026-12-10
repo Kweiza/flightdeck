@@ -327,6 +327,12 @@ func TestJudgePersistIdempotency(t *testing.T) {
 		// REST 등록: 카드 · 알림과 같은 트랜잭션에서 서비스가 공통 표에 남긴다(service.AddAsk) - 미들웨어는 안 남긴다.
 		{http.MethodPost, "/api/v1/items", false, "한 트랜잭션에 쓴다"},
 		{http.MethodPost, "/api/v1/items/t9-a/finish", true, "추가 전용"},
+		// 카드 칸 입구 둘: 마무리는 옛 경로와 같은 영속, 등록은 옛 등록과 같이 업무 트랜잭션이 정본이다.
+		{http.MethodPost, "/api/v1/items/t9-a/finish/card", true, "추가 전용"},
+		{http.MethodPost, "/api/v1/items/a%2Fb/finish/card", true, "추가 전용"},
+		{http.MethodPost, "/api/v1/items/card", false, "한 트랜잭션에 쓴다"},
+		{http.MethodPost, "/api/v1/items/t9-a/finish/cards", false, "메모리 표로 충분"},
+		{http.MethodPost, "/api/v1/items/t9-a/finish/card/x", false, "메모리 표로 충분"},
 		{http.MethodPost, "/api/v1/judgments", true, "추가 전용"},
 		{http.MethodPost, "/api/v1/counters/contract_revision/next", true, "되돌릴 수 없다"},
 

@@ -49,7 +49,7 @@ func prepareCard(p cardPart) (body string, input, internal []board.Problem) {
 	if p.Fields.Lines != nil {
 		input = append(input, board.CheckLines(*p.Fields.Lines)...)
 	}
-	input = append(input, board.CheckFree(p.Body)...)
+	input = append(input, board.CheckFree(p.Body, p.Fields.Decision != nil)...)
 	if len(input) > 0 {
 		return "", input, nil
 	}
@@ -106,7 +106,7 @@ func judgeCardWrite(what string, parts []cardPart) cardVerdict {
 				q.Where = p.Where + " " + q.Where
 			}
 			input = append(input, q)
-			if q.Code == board.CodeDecisionHandwritten && suggest == nil {
+			if (q.Code == board.CodeDecisionHandwritten || q.Code == board.CodeChoiceWithout) && suggest == nil {
 				suggest = board.SuggestDecision(p.Body)
 			}
 		}
@@ -216,6 +216,7 @@ const (
 	CodeAmendNeedsBody       = "amend_needs_body"        // 지금 결정이 정본이 아니라 칸만 개정을 못 한다 - 본문째 보내라
 	CodeFollowupLinkFields   = "followup_link_fields"    // 잇기로 분류된 후속에 decision · lines 칸이 실렸다
 	CodeBackfillNotMediaOnly = "backfill_not_media_only" // 조건부 개정이 첨부 값 치환 밖 바이트를 바꿨다
+	CodeLinesBoundary        = "lines_boundary"          // 칸만 개정의 결과가 다시 갈라 같은 재료가 아니다(같은 요청 두 번이 같은 바이트가 아니다)
 )
 
 // BackfillNotMediaOnlyError 는 조건부 개정(fd attach --backfill 전용)이 첨부 줄 값 치환 밖을 바꾼 거절이다(400). 아무것도 안 썼다.
@@ -253,6 +254,12 @@ func amendCheck(in AmendInput) func(old string) (*string, error) {
 			v := judgeCardWrite("amend", []cardPart{{Body: free, Fields: &final}})
 			if v.Err != nil {
 				return nil, v.Err
+			}
+			if !board.MergeStable(free, final) {
+				return nil, &CardConventionError{What: "amend", Problems: []board.Problem{{
+					Code: CodeLinesBoundary, Where: "본문",
+					Why: "이 개정 뒤 자유 본문 끝의 규약 줄이 lines 덩이로 읽힌다 - 같은 요청을 다시 보내면 그 자유 글 줄까지 지운다",
+					Fix: "body(자유 본문 - 남길 규약 줄을 다른 글 뒤로 옮기거나 lines 칸으로)와 lines 칸을 함께 보내라"}}}
 			}
 			return &v.Bodies[0], nil
 		}

@@ -21,8 +21,9 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 
 ### 쓰는 법
 
-- **결정 = `decision` 칸.** 손으로 `### 질문` · `### 보기:` · `선택:` 을 새로 쓰면 정확해도 거절된다(`decision_handwritten`, 서버가 읽은 내용을
-  JSON 으로 돌려준다). 보기는 2~9, 판정자(`judges`)는 6까지다.
+- **결정 = `decision` 칸.** 보드가 결정으로 읽는 본문(질문 절과 보기 절이 하나 이상 - `### 질문` · `### 보기: 이름` · 줄 맨 앞 `질문:` · `보기:` 목록)을
+  손으로 새로 쓰면 정확해도 거절된다(`decision_handwritten`, 서버가 읽은 내용을 JSON 으로 돌려준다). 보드가 결정으로 안 읽는 「## 배경」 ·
+  「질문: 왜 느린가?」 같은 보통 글은 지난다. 보기는 2~9, 판정자(`judges`)는 6까지다.
 
       {"question": "무엇을 정해야 하나, 지금 정해야 하는 까닭",
        "background": "지금 상태 · 잰 숫자 · 비교 대상 · 안 정하면 막히는 것",
@@ -36,16 +37,23 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 - **그림 · 영상 · 파일 = 본문 줄** 그대로(`그림: /절대/경로.png`) - 기기 쪽 첨부가 본문 줄을 서버 참조로 바꾼다.
 - 보내는 곳: CLI `fd add|amend --decision <JSON|@파일> --lines <JSON|@파일>`, MCP `add` · `amend` 의 `decision` · `lines` 인자,
   `finish` 후속 객체의 `decision` · `lines` 키, 작업자 닫는 줄의 `FD_FOLLOWUPS` 객체(아래 「작업자 카드 훅」). `add` 는 `body` 없이 `decision` 만도 된다.
-  `amend` 는 `body` 와 함께면 body 가 자유 본문이고, 칸만 오면 지금 본문의 결정 · 줄만 갈아 끼운다(지금 결정이 손 꼴이면 `amend_needs_body`).
+  `add` 는 `body` · `decision` · `lines` 가운데 하나만 있어도 된다(지은 본문이 비면 거절).
+  `amend` 는 `body` 와 함께면 body 가 자유 본문이고(본문 전체를 새로 짓는다 - 남길 결정 · 줄도 칸으로 다시 준다), 칸만 오면 지금 본문의 결정 · 줄만 갈아
+  끼운다(지금 결정이 손 꼴이면 `amend_needs_body`). `lines` 덩이는 본문 끝의 빈 줄 뒤(또는 결정 바로 뒤)에 이어진 규약 줄이다 - 자유 글 문단에 붙은
+  `사람:` 줄은 자유 본문의 것이다. 칸만 개정의 결과를 다시 갈랐을 때 자유 글이 `lines` 로 드러나면(같은 요청을 다시 보내면 그 줄까지 지운다)
+  `lines_boundary` 로 거절된다. 옛 `커밋: a, b` 한 줄은 sha 하나씩으로 나눠 다시 짓는다.
   칸 있는 쓰기는 전용 경로(`POST /api/v1/items/card` · `…/{id}/amend/card` · `…/{id}/finish/card`)로만 간다 - 그 경로를 모르는 옛 서버에서는
-  아무것도 쓰지 않고 `card_fields_unsupported`(서버를 올려라)다. 칸을 옛 경로로 바꿔 보내지 않는다.
+  카드를 등록 · 개정 · 마무리하지 않고 `card_fields_unsupported`(서버를 올려라)다. 칸을 옛 경로로 바꿔 보내지 않는다.
+  후속 객체 · `--decision` · `--lines` 는 엄격히 읽는다: 모르는 키(`decisions` · `humans` 같은 오타)는 거절이다(후속 객체의 옛 키 `blocks` 만 받아 버린다).
 - 결정을 지우려면 결정 덩이 없는 본문 전체를 `amend` body 로 보낸다. 지금 저장된 결정 덩이를 바이트 그대로 다시 보내는 amend 는 받는다(제목 · 자유 본문만 고치는 옛 클라이언트).
+  결정 덩이는 보드 파서가 결정으로 삼킨 줄 전부다 - 덩이 바로 뒤에 붙인 판정자 줄 · 메모 · `- 이름: 설명` 은 추천 글 · 보기가 되므로 덩이를 바꾼 것으로
+  거절된다. 메모는 결정 앞(자유 본문)이나 `## ` 머리 아래에 둔다.
 
 오류 코드(400 `card_convention` 의 `problems[].code`):
 
 | 코드 | 뜻 |
 |---|---|
-| `decision_handwritten` | 손으로 쓴 결정 꼴(새로 쓰거나 바꿈) - decision 칸으로 |
+| `decision_handwritten` | 보드가 결정으로 읽는 손 꼴 본문(새로 쓰거나 바꿈) - decision 칸으로 |
 | `decision_twice` | decision 칸과 자유 본문의 결정 꼴을 함께 보냄 |
 | `decision_missing` · `decision_options_count` | 빈 글 칸 · 보기 수(2~9) |
 | `decision_option_name` · `decision_option_dup` · `decision_option_prefix` | 보기 이름(한 줄 · 앞뒤 공백 · `\|` · 끝 「(추천)」 없음 · 80자) · 겹침 · 앞머리 |
@@ -55,13 +63,14 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
 | `line_preview` · `line_link` · `line_commit` · `line_human_empty` | 줄 값 꼴 |
 | `line_media_value` · `line_media_ext` | 그림 · 영상 · 파일 줄 값 · 확장자 |
 | `line_legacy_owner` | 옛 `소유자:` - `사람:` 으로 |
-| `line_value_next_line` · `line_near_miss` | 값 없는 머리(다음 줄을 삼킨다) · 비슷한 꼴(전각 콜론 · 목록 머리 · 굵게) |
+| `line_value_next_line` · `line_near_miss` | 값 없는 머리(다음 줄을 삼킨다) · 비슷한 꼴(전각 콜론 · 목록 머리 · 굵게 - 바로 썼다면 받았을 값일 때만) |
 | `lines_value` · `lines_count` | lines 칸 값 · 키마다 32개 |
 | `free_fence_open` | 자유 본문의 코드 울타리가 안 닫힘(뒤의 결정을 삼킨다) |
 | `label_status` · `label_status_case` | 정본 밖 `status:` 꼬리표 · 대소문자만 다름 |
 | `amend_needs_body` · `followup_link_fields` | 손 꼴 결정 위에 칸만 · 잇는 후속에 칸 · 본문 |
+| `lines_boundary` | 칸만 개정 뒤 자유 글이 `lines` 로 드러남 - body 와 lines 를 함께 |
 
-그 밖: 400 `card_fields_route`(옛 경로에 칸), 400 `backfill_not_media_only`(조건부 개정이 첨부 값 치환이 아님),
+그 밖: 400 `card_fields_route`(옛 경로에 칸), 400 `card_fields_missing`(전용 경로에 칸 0개 - 키 오타 포함), 400 `backfill_not_media_only`(조건부 개정이 첨부 값 치환이 아님),
 500 `card_compose_failed`(서버가 지은 본문이 다시 읽기와 어긋남 - 서버 결함).
 
 ### 줄 표
@@ -277,13 +286,19 @@ MCP 안내문 한 줄(`server/internal/mcpsrv/protocol.go` 의 `Instructions`)�
   작업자가 띄운 작업자는 꼬리표도 꼬리글도 없이 지나가고(카드 표시가 없으면 여전히 거절), 그 말로는 아무 카드도 닫지 않는다.
   SendMessage 로 새로 맡긴 카드는 그 띄우기에 기록되지 않아 끝날 때 닫히지 않는다(조정 세션이 손으로 닫는다).
 - 끝날 때(`SubagentStop`, `fd hook worker-close`): 작업자의 마지막 말에서 줄을 읽는다.
-  `FD_FINISH <id> [done|dropped]` 다음 줄부터 `FD_END` 까지가 finish 본문(안에 `FD_FOLLOWUPS [...]` 한 줄을 두면 후속). 후속이 카드가 되는 것은 `"blocks"` 칸이 `money|data|privacy|security|loss|deploy|owner` 중 하나인 객체뿐이다. 문자열 후속과 blocks 가 없는 객체는 카드를 만들지 않고 finish 본문에 「미룬 후속」 줄로, 환경 변수 `FD_FOLLOWUP_SINK` 에 항목 id 가 있으면 그 항목에 not-done 판단 하나로 모인다(작업자마다 잔손질 카드가 쌓여 큐가 실제 일보다 불어나는 것을 막는다),
-  사람에게 고르게 할 후속은 객체에 `"decision": {…}`(위 「쓰는 법」 꼴)를 싣는다 - `blocks` 가 없어도 카드가 된다. `lines` 만 있고 카드가 아닌 후속은
+  `FD_FINISH <id> [done|dropped]` 다음 줄부터 `FD_END` 까지가 finish 본문(안에 `FD_FOLLOWUPS [...]` 한 줄을 두면 후속). 후속이 카드가 되는 것은 `"blocks"` 칸이 `money|data|privacy|security|loss|deploy|owner` 중 하나인 객체, `"decision"` 이 있는 객체, 모르는 키가 있는 객체(오타 - finish 가 거절해 복구 길로 간다)다. 문자열 후속과 그 밖의 객체는 카드를 만들지 않고 finish 본문에 「미룬 후속」 줄로, 환경 변수 `FD_FOLLOWUP_SINK` 에 항목 id 가 있으면 그 항목에 not-done 판단 하나로 모인다(작업자마다 잔손질 카드가 쌓여 큐가 실제 일보다 불어나는 것을 막는다),
+  사람에게 고르게 할 후속은 객체에 `"decision": {…}`(위 「쓰는 법」 꼴)를 싣는다. `lines` 만 있고 카드가 아닌 후속은
   미룬 줄 아래에 그 줄(`사람:` 등)을 지어 붙인다.
-  finish 가 서버에서 거절되면(예: 후속에 손으로 쓴 결정) 항목은 열린 채이고, 띄울 때 단 `status:running` 은 이 훅이 **실제로 뗐고** 거절이 확정(4xx)일 때만
-  되단다(응답을 잃은 결과 모름이면 건드리지 않고 그렇게 알린다). 작업자 보고 원문(`.report.txt`)과 실제로 보낸 요청(`.replay.json` - 미룬 후속을 붙인 본문 ·
-  나눈 뒤 후속 · 폐기 사유)이 설정 폴더 `hooks/fd-worker-close.rejected/` 에 0600 으로 남는다(이름은 항목 id 의 sha256 앞 12자 + UTC 시각).
-  `.replay.json` 을 고친 뒤 `fd hook worker-replay <그 파일>` 이 같은 요청을 그대로 다시 보낸다. 로그 파일에는 코드 · 개수 · 파일 밑이름만 남는다.
+  finish 가 실패하면(예: 후속에 손으로 쓴 결정) 항목은 열린 채이고, 띄울 때 단 `status:running` 은 셋이 모두 설 때만 되단다: 이 훅이 **실제로 뗐고**,
+  실패가 확정(4xx 거나 finish 를 보내지 않음)이고, 이 세션이 그 카드를 쥐었으며 되달기 직전 다시 읽은 꼬리표에 running 이 없다(그 사이 다른 세션이 다시
+  띄웠으면 그 세션을 덮지 않는다). 응답을 잃은 결과 모름이면 건드리지 않고 그렇게 알린다. 설정 폴더 `hooks/fd-worker-close.rejected/` 에 한 벌이 0600 으로
+  남는다(이름은 항목 id 의 sha256 앞 12자 + UTC 시각 + 난수, 셋이 다 써졌을 때만 경로를 알린다): 작업자 보고 원문(`.report.txt`), 실제로 보낸 요청
+  (`.replay.json` - 첨부를 바꾼 뒤 본문 · 나눈 뒤 후속 배열 · 결말 · 폐기 사유, 사람이 고치는 것은 이 파일뿐), 묶음(`.bind.json` - 서버 · 자격 지문 ·
+  프로젝트 · 세션 · 항목 · 띄우기 기록 · 미룬 후속 · 수집 카드 · 첫 결과). `fd hook worker-replay <….replay.json>` 은 묶음과 지금 서버 · 자격 · 프로젝트 ·
+  fd 세션이 같고 두 파일이 그 폴더 안의 0600 정규 파일일 때만 보낸다(아니면 아무것도 안 보내고 2). 확정 거절된 요청을 고치지 않고 부르면 서버가 같은
+  요청에 첫 거절을 되돌려 줄 뿐이라 보내지 않고 첫 결과를 보인 채 1 이다 - 고치면 새 요청이다(한 번만 막는 관문이면 본문에 까닭 한 줄을 더한다).
+  결과 모름이었던 요청은 그대로 다시 보낸다(서버가 이미 닫았으면 첫 응답이 재생된다). 성공하면 정상 훅과 같이 띄우기 기록에서 빼고 미룬 후속을
+  그때의 수집 카드에 모은다. 30일 지난 벌은 새 벌을 남길 때 걷히고 `fd doctor` 가 남은 벌 수를 낸다. 로그 파일에는 코드 · 개수 · 파일 밑이름만 남는다.
   `FD_OWNER <id>` 는 `status:running` 을 떼고 `status:owner` 를 보낸다(서버가 `status:human` 으로 적고 담당자를 정한다), `FD_BLOCKED <id> <사유>` 는 `status:running` 을 떼고 blocked 판단.
   닫는 것은 **그 작업자를 띄운 호출(작업자 기록 옆 `.meta.json` 의 `toolUseId`)에 이 세션의 띄울 때 훅이 꼬리표를 단 카드**뿐이다
   (설정 폴더의 `hooks/fd-worker-cards/` 기록, 띄우기마다 0600 파일, 닫은 카드는 빠진다). meta 를 못 읽거나 `parentAgentId` 가 있으면(작업자가 띄운 작업자) 아무것도 닫지 않는다. id 는 `^[A-Za-z0-9][A-Za-z0-9._/-]*$` 꼴만 받는다. 그 밖은 거절하고 결과 줄로 알린다.
