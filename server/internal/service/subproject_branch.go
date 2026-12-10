@@ -72,8 +72,12 @@ func (s *Service) launchPlace(ctx context.Context, project string, rel *string, 
 	return &LaunchPlace{Subproject: name}
 }
 
-// doorbellBranches 는 받는 세션 사다리(doorbell.go)의 갈래 이음매다 - 갈래 재료(카드 paths · P · P 가 멤버면 루트)를 스냅숏의 맨 끝에서
-// 읽어 in 에 채운다. 못 읽었으면 known 이 거짓이고 오류는 없다(로그만) - 단 요청 기한이 끝났으면 그것은 스냅숏 전체의 오류다.
+// doorbellBranches 는 받는 세션 사다리(doorbell.go)의 갈래 이음매다 - 갈래 재료(카드 paths · P · P 가 멤버면 루트)를 읽는 면 r 의
+// 저장점 안(store.ContainRead)에서 읽어 in 에 채운다. 못 읽었으면 known 이 거짓이고 오류는 없다(로그만) - 단 요청 기한이 끝났거나
+// 저장점이 깨졌으면(트랜잭션이 망가졌다) 그것은 스냅숏 전체의 오류다.
+//
+// ★ 저장점이어야 한다: r 은 화면의 읽기 스냅숏(ReadTx)이기도 하고 계획기의 쓰기 트랜잭션(Tx.Reader)이기도 하다. 계획기는 이 뒤에 시도를
+// 쓴다(PlanAttempts) - 갈래 질의 하나가 실패한 채 트랜잭션이 버려지면(PG 25P02) 화면에 보인 ① 의 시도까지 커밋되지 않는다.
 //
 // ★ in 의 갈래 칸(Attach · ScopeP · Root · ScopeR · BranchesKnown)은 재료를 **다** 읽은 뒤에 한 번에 채운다. P 는 읽고 루트에서 실패한
 // 반쯤 찬 재료가 in 에 남으면, 판정이 BranchesKnown 아닌 다른 칸으로 ②③ 을 가르게 바뀌는 순간 반쪽 재료로 칸이 선다.
@@ -88,18 +92,26 @@ func (s *Service) doorbellBranches(ctx context.Context, r store.Reader, card sto
 	if card.PathsErr != nil { // 카드 경로도 갈래 재료다
 		return unread(card.PathsErr)
 	}
-	src, err := store.BranchSourceIn(ctx, r, in.Project)
-	if err != nil {
-		return unread(err)
-	}
-	scopeP := branchScope(in.Project, src)
-	root, scopeR := "", judge.SubprojectScope{}
-	if src.Root != "" && src.Root != in.Project {
-		rsrc, err := store.BranchSourceIn(ctx, r, src.Root)
-		if err != nil {
-			return unread(err)
+	var src, rsrc store.BranchSource
+	root := "" // P 가 멤버면 그 루트(루트 재료 rsrc 도 읽는다)
+	axisErr, err := store.ContainRead(ctx, r, "갈래 재료", func(q store.Reader) error {
+		var err error
+		if src, err = store.BranchSourceIn(ctx, q, in.Project); err != nil || src.Root == "" || src.Root == in.Project {
+			return err
 		}
-		root, scopeR = src.Root, branchScope(src.Root, rsrc)
+		root = src.Root
+		rsrc, err = store.BranchSourceIn(ctx, q, root)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	if axisErr != nil {
+		return unread(axisErr)
+	}
+	scopeP, scopeR := branchScope(in.Project, src), judge.SubprojectScope{}
+	if root != "" {
+		scopeR = branchScope(root, rsrc)
 	}
 	in.ScopeP, in.Attach, in.Root, in.ScopeR = scopeP, judge.AttachOf(card.Paths, card.Pin, scopeP), root, scopeR
 	in.BranchesKnown = true

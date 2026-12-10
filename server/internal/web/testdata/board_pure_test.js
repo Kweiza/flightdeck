@@ -1988,6 +1988,13 @@ test("갈래 거르기 꺼짐 한 줄 · 조정 세션 표의 자리 · 묶음",
   assert.equal(g.length, 2); // 같은 줄은 한 묶음 - 세션 목록을 한 번만 그린다
   assert.deepEqual(g[0].members.map((m) => [m.text, m.from, m.sub]), [["서브 프로젝트 web", 2, "web"], ["멤버 m", 3, ""], ["프로젝트 몫", 3, ""]]);
   assert.deepEqual(g[1].members.map((m) => m.text), ["서브 프로젝트 api"]);
+  // 묶음 자세히(세션 목록)는 구성원 하나의 관점(from · sub)을 쓰지 않는다 - 첫 칸 글은 구성원마다의 요약 줄 몫이고, 자세히는 계정 · 세션만.
+  const shared = J(P.coordShared(g[0].line));
+  assert.deepEqual(shared.accounts.map((a) => [a.who, a.text, a.sessions.length]), [["a1", "", 0]]);
+  assert.deepEqual(g[0].members.map((m) => P.coordSummary(g[0].line, m.from, m.sub)),
+    ["a1: 서브 프로젝트 web 조정 세션 없음 → 프로젝트 조정 세션으로 올림", "a1: 프로젝트 조정 세션", "a1: 프로젝트 조정 세션"]);
+  assert.equal(P.coordShared(null), null);
+  assert.deepEqual(J(P.coordShared({ rule: "", accounts: [] })).accounts, []);
   const lost = J(P.coordGroups({ ...b, coordinators: null, project_coordinator: null, branches: b.branches.map((x) => ({ ...x, coordinator: null })) }));
   assert.deepEqual(lost.map((x) => [x.line, x.members.length]), [[null, 4]]); // 못 읽은 줄은 미확인 묶음 하나
 });

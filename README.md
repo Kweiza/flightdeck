@@ -2553,7 +2553,7 @@ switched the selection file on), go back to the old version with "Stopped before
   given in, the conversation an attempt chose), version 36 is one new table of conversation sightings (the input for whether the asking
   conversation is alive), version 37 is one index on sessions (finding sessions by conversation). Version 38 drops the retired local
   board's session receiver table (`session_inbox`) - only its rows (a receiver observation that changes every time a session comes up
-  again) are deliberately dropped, and no other record changes. Lower in
+  again) are deliberately dropped, and no other record changes. Before dropping it locks that table and checks it has the shape the baseline\n  made (columns, constraints, indexes, owner); a different table under the same name is kept with its rows and the version is not raised. Lower in
   this order: (1) stop this version's server
   and make sure it stopped (`fdc stop flightdeck`), so no subproject write crosses the lowering. With a live server, its
   writes wait behind the global write lock the runner holds and fail at the lock timeout (`lock_timeout`), its reads of the
@@ -2635,7 +2635,9 @@ switched the selection file on), go back to the old version with "Stopped before
   dropped only when all of them are empty, new columns only when they are all NULL and nothing the step did not create hangs
   on them (it locks the tables and measures again first) - if anything is in the way it gives the reason for each step,
   refuses and changes nothing. Lowering several versions is one transaction, so a drop that fails leaves the starting version
-  as it was. Below a step that changed tables or columns it also refuses and changes nothing.
+  as it was. Below a step that changed tables or columns it also refuses and changes nothing. The one exception is version 38
+  (the step that dropped the retired receiver table `session_inbox`): lowering it brings that table back only as an empty table
+  with the same definition and grants - the dropped rows do not come back.
   `--rollback`, which overwrites with the pre-upgrade dump, loses the writes after that dump - do not use it just to lower
   the version.
 
@@ -2764,8 +2766,9 @@ fd migrate verify --from fd-copy.db --db <URL>
   refused. The compare does the same.
 - When the target is at version 38 or later (the version that dropped the retired local board's session receiver table
   `session_inbox`), that source table is neither moved nor compared - the comparison table records it as "의도적 누락" (intentionally
-  left out) with the source table's row count (one log line too), and it does not count toward the verdict. A target at versions
-  22 - 37 moves and compares that table as before.
+  left out) with the source table's row count (one log line too), and it does not count toward the verdict. If such a target
+  has a relation under that name again (a ledger someone recreated it in), the dry run, the real import and the compare all
+  refuse and leave that relation and its rows alone. A target at versions 22 - 37 moves and compares that table as before.
 - If any connection other than this run is attached to the target database (a server, psql, ...), the dry run and the real
   import both refuse and list each remaining connection's pid · role · application_name. Some writes of an attached server
   (observation records) do not take the migration lock and would interleave with the moving transaction.

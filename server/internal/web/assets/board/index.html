@@ -1773,6 +1773,14 @@ var FDPure = (function () {
       return { who: personLabel(a.account) || a.account_id || UNKNOWN, text: ladderText(a, from, sub, c.degraded), sessions: a.sessions || [] };
     }) };
   }
+  // coordShared 는 갈래 머리 「전부」의 묶음 자세히가 쓰는 coordLines 꼴이다: 한 묶음의 구성원(갈래 · 프로젝트 몫)은 사다리를 읽기 시작한
+  // 칸(from · sub)이 서로 달라 첫 칸의 글이 구성원마다 다르다(그 글은 구성원마다의 요약 줄 coordSummary 가 말한다). 그래서 계정과 세션만
+  // 싣고 글은 비운다 - 한 구성원의 관점을 묶음 전체에 붙이지 않는다. 못 읽었으면 null.
+  function coordShared(c) {
+    var l = coordLines(c, 3, "");
+    if (l === null) return null;
+    return { head: l.head, accounts: l.accounts.map(function (a) { return { who: a.who, text: "", sessions: a.sessions }; }) };
+  }
   // coordSummary 는 조정 세션 줄의 한 줄 요약이다(갈래 머리 「전부」의 갈래마다): 계정마다 「계정: 첫 칸」, 받는 계정이 없으면 그 까닭.
   function coordSummary(c, from, sub) {
     var l = coordLines(c, from, sub);
@@ -3495,7 +3503,7 @@ var FDPure = (function () {
            isSubmitKey: isSubmitKey, pageOf: pageOf, pickProject: pickProject, openFor: openFor, pendingOf: pendingOf, pendingPut: pendingPut,
            pendingDrop: pendingDrop, pendingLabel: pendingLabel, writeSig: writeSig, forgetSent: forgetSent, placeOnce: placeOnce, closeDeclCount: closeDeclCount, sentChip: sentChip, sentHead: sentHead, REASON_MIN: REASON_MIN, REASON_MAX: REASON_MAX, reasonCheck: reasonCheck,
            claimTarget: claimTarget, laneTarget: laneTarget, dropTarget: dropTarget, recoverBody: recoverBody, laneRows: laneRows,
-           coordLines: coordLines, coordSummary: coordSummary, ladderText: ladderText, launchText: launchText, branchKey: branchKey,
+           coordLines: coordLines, coordShared: coordShared, coordSummary: coordSummary, ladderText: ladderText, launchText: launchText, branchKey: branchKey,
            branchOptions: branchOptions, branchNames: branchNames, branchChips: branchChips, childText: childText, parentText: parentText,
            familyChips: familyChips, groupOf: groupOf, groupInColumn: groupInColumn, parentChoices: parentChoices, parentBody: parentBody,
            parentDoneText: parentDoneText, familyOpen: familyOpen, branchFilterOff: branchFilterOff, branchState: branchState, coordGroups: coordGroups, coordAt: coordAt,
@@ -4159,7 +4167,7 @@ var FDPure = (function () {
           var t = P.coordSummary(g.line, m.from, m.sub);
           return el("div", "sub", m.text + " · 열린 " + m.open + (t === null ? "" : " - " + t));
         }));
-        add(det, g.line ? el("div", "prow", coordSessions(P.coordLines(g.line, g.members[0].from, g.members[0].sub), v.project, now)) :
+        add(det, g.line ? el("div", "prow", coordSessions(P.coordShared(g.line), v.project, now)) :
           unread(g.members[0].text + " 조정 세션 줄"));
       });
     };
@@ -4673,11 +4681,12 @@ var FDPure = (function () {
     if (l === null) return unread(what);
     return add(el("div", "prow", el("div", "line", el("span", "who", l.head))), coordSessions(l, project, now));
   }
-  // coordSessions 는 coordLines 의 계정마다 첫 칸 한 줄과 그 칸의 세션들(세션 줄 · 띄운 자리), 그리고 후보 범위 안내 한 줄이다.
+  // coordSessions 는 coordLines 의 계정마다 첫 칸 한 줄과 그 칸의 세션들(세션 줄 · 띄운 자리), 그리고 후보 범위 안내 한 줄이다. 첫 칸 글이
+  // 빈 줄(coordShared - 묶음 자세히)은 계정 이름만 낸다.
   function coordSessions(l, project, now) {
     var out = [];
     l.accounts.forEach(function (a) {
-      out.push(el("div", "line", el("span", "who", "계정 " + a.who + ": " + a.text)));
+      out.push(el("div", "line", el("span", "who", "계정 " + a.who + (a.text ? ": " + a.text : ""))));
       a.sessions.forEach(function (f) {
         out.push(el("div", "kids", sessLine(f, now).concat(el("div", "note", P.launchText(f, project)))));
       });

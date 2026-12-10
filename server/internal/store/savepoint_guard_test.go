@@ -18,7 +18,7 @@ import (
 //
 // Postgres 는 문장 하나가 실패하면 그 트랜잭션의 뒤 문장을 다 거절하고(25P02) 커밋도 롤백으로 끝난다. 그래서 store 의
 // 트랜잭션 핸들(*Tx · *ObsTx · Reader · dbtx · *txConn - store 밖에서는 store.X 로 쓴 것만)을 쥔 함수에서 그 핸들로 낸
-// 호출의 오류를 받고 이어 가는 꼴은 Postgres 에서 틀린다 - 오류를 Tx.Savepoint 안에서 받거나, ON CONFLICT DO NOTHING
+// 호출의 오류를 받고 이어 가는 꼴은 Postgres 에서 틀린다 - 오류를 Tx.Savepoint · ContainRead 안에서 받거나, ON CONFLICT DO NOTHING
 // 으로 오류를 안 만들어야 한다(Tx 주석). 이 시험은 그 꼴 셋을 구문으로 찾는다(e = 트랜잭션 호출에서 받은 오류 변수,
 // 저장점 호출에서 받은 것은 뺀다):
 //
@@ -63,7 +63,7 @@ func TestTxErrorsAreAbsorbedOnlyInsideSavepoints(t *testing.T) {
 	}
 
 	allowed := map[site]string{
-		{"internal/store/store.go", "Savepoint"}: "저장점 자신 - 실패한 fn 뒤의 ROLLBACK TO 가 이 꼴의 정답이다",
+		{"internal/store/store.go", "savepoint"}: "저장점 자신 - 실패한 fn 뒤의 ROLLBACK TO 가 이 꼴의 정답이다",
 		{"internal/store/subproject_pin.go", "readBranch"}: "읽기 스냅숏(ReadTx - 늘 되감는다)의 마지막 질의다 - 실패는 그 축" +
 			"(BranchRead.Err)에만 싣고 같은 트랜잭션에 뒤 질의가 없다(TestOpenSnapshotBranchCardsAndAxisFailure 가 나머지 축이 사는지 잰다)",
 		{"internal/store/subproject_health.go", "readHealth"}: "읽기 스냅숏(ReadTx - 늘 되감는다)의 마지막 질의들이다 - 처음 실패한" +
@@ -586,9 +586,12 @@ func (f *fnScan) assign(a *ast.AssignStmt) {
 func isSavepointCall(call *ast.CallExpr) bool {
 	switch fn := call.Fun.(type) {
 	case *ast.Ident:
-		return fn.Name == "SavepointValue"
+		return fn.Name == "SavepointValue" || fn.Name == "ContainRead"
 	case *ast.SelectorExpr:
-		return fn.Sel.Name == "Savepoint" || fn.Sel.Name == "SavepointValue"
+		switch fn.Sel.Name {
+		case "Savepoint", "SavepointValue", "ContainRead", "savepoint":
+			return true
+		}
 	}
 	return false
 }

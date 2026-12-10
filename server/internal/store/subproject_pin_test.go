@@ -32,21 +32,7 @@ func rmRevision(name string, before []string) model.SubprojectRevision {
 }
 
 // catalogDiff 는 두 카탈로그 한 줄 목록의 차이다(b 에만 있는 줄, a 에만 있는 줄 - 둘 다 정렬).
-func catalogDiff(a, b []string) (added, removed []string) {
-	for _, l := range b {
-		if !slices.Contains(a, l) {
-			added = append(added, l)
-		}
-	}
-	for _, l := range a {
-		if !slices.Contains(b, l) {
-			removed = append(removed, l)
-		}
-	}
-	slices.Sort(added)
-	slices.Sort(removed)
-	return added, removed
-}
+func catalogDiff(a, b []string) (added, removed []string) { return lineDiff(a, b) }
 
 // 판 24 → 25 의 카탈로그 차이는 증분 025 가 더한 것뿐이다: 칸 셋(NULL · 기본값 없음) · 그 CHECK 셋(카탈로그의 이름 · 꼴 그대로) ·
 // 부분 색인 하나. 다른 칸 · 제약 · 색인 · 트리거 · 권한은 그대로다 - 증분이 옛 것을 안 고친다.

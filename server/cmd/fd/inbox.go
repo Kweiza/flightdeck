@@ -18,7 +18,7 @@ import (
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// 세션이 받는 곳: 보드 알림의 배달 주소(board/README 「조정자가 읽는 곳」).
+// 세션이 받는 곳: 보드 알림의 배달 주소(board/README 「세션에 알림」).
 //
 // SessionStart · UserPromptSubmit 훅이 세션을 연 김에 그 세션의 cross-session messaging 소켓과 권한 모드를 **이 기기의 상태 폴더**에
 // 적는다(아래 「로컬 받는 곳」). 서버 원장이 알림을 짓고 그 계정의 fd agent 가 시도를 받아 이 기록으로 세션 소켓에 잇는다. 0.103 까지는

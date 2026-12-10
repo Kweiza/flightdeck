@@ -1485,3 +1485,27 @@ func TestComposeCommandsDoNotRepeatTheEntrypoint(t *testing.T) {
 		}
 	}
 }
+
+// TestRetiredLocalBoardStaysGone 은 걷은 옛 로컬 보드가 되살아나지 않게 잠근다: board/ 에는 줄 규약 README 만 남고(옛 Python 서버 ·
+// 받는 곳 표 감시 · 그 화면 · 설치 스크립트가 없다), 서버의 옛 대시보드 틀(internal/web/dashboard.gohtml)도 없다 - 서버 보드는
+// internal/web/assets/board/index.html 하나다. 되살리는 커밋은 이 단정에서 선다.
+func TestRetiredLocalBoardStaysGone(t *testing.T) {
+	root := pluginRoot(t)
+	for _, pat := range []string{"*.py", "*.html", "*.sh", "*.json"} {
+		got, err := filepath.Glob(filepath.Join(root, "board", pat))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) > 0 {
+			t.Errorf("board/%s = %v - 옛 로컬 보드는 걷혔다, board/ 에는 줄 규약 README 만 남는다", pat, got)
+		}
+	}
+	for _, must := range []string{"README.ko.md", "README.md"} {
+		if _, err := os.Stat(filepath.Join(root, "board", must)); err != nil {
+			t.Errorf("board/%s 가 없다(%v) - 좌표가 틀렸으면 위 부재 단정도 아무것도 안 본다", must, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "server", "internal", "web", "dashboard.gohtml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("옛 대시보드 틀 dashboard.gohtml: %v - 없어야 한다", err)
+	}
+}

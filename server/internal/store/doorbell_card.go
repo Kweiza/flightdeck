@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/kweiza/flightdeck/internal/judge"
 )
@@ -17,15 +16,6 @@ import (
 //
 // ★ 옛 Python 보드용 받는 곳 표(session_inbox)와 그 적기 · 지우기 · 조회 길은 걷혔다(증분 038). 소켓은 그 기기의 로컬 등록에만 있고 원장에
 //   오지 않는다 - fd agent 가 그 기기의 세션 관측만 맡긴다(device_session).
-
-// ParseStamp 는 원장이 낸 시각 표기(model.StampLayout - 마이크로초 6자리 고정)를 정확히 그 꼴일 때만 읽는다. 고정 자리 레이아웃이라
-// time.Parse 가 소수부가 정확히 6자리가 아니거나(더 길면 남은 글, 짧으면 자리 부족) 시간대가 Z 가 아니면 거절한다 - RFC3339Nano 로
-// 읽으면 7자리 넘는 소수부를 받아 나노초로 들고, 저장 표기로 찍을 때 잘려 다른 세대를 지운다. 세대를 맞대는 지우기가 받은 값을 바꾸지
-// 않고 쓰게 한다.
-func ParseStamp(s string) (time.Time, bool) {
-	t, err := time.Parse(timeLayout, s)
-	return t, err == nil
-}
 
 // CardSessions 는 카드 하나에 직접 묶인 세션 id 다(받는 세션 사다리 ① 의 재료): 띄운 세션(item.dispatched_by) · 만든 세션
 // (item.created_session) · 지금 선점한 세션. 없으면 빈 글이다.

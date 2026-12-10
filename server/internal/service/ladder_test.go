@@ -452,6 +452,40 @@ func TestScreenLaddersAreThePlannersAttempts(t *testing.T) {
 	}
 }
 
+// 갈래 재료 질의가 진짜로 실패해도(PG - 표가 없다, 42P01) 계획기의 쓰기 트랜잭션은 산다: 그 실패는 저장점(store.ContainRead) 안에 갇혀
+// 사다리가 ① · ⑤ 만 내고(degraded), 같은 트랜잭션의 시도 쓰기(PlanAttempts)가 커밋된다 - 카드 상세가 degraded 로 보인 ① 의 세션에 시도가
+// 간다. 저장점이 없으면 갈래 질의의 실패가 트랜잭션을 버려(25P02) 화면에 보인 칸의 시도가 0 이다.
+func TestPlannerAttemptSurvivesBranchReadFailure(t *testing.T) {
+	f := newLadderFixture(t)
+	if err := f.st.AddItem(ctx(), model.Item{Project: "p", ID: "ca", Title: "웹", Body: "b", Paths: []string{"web/a.go"},
+		CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Pick(aliceDevice(), PickInput{Project: "p", SessionID: f.aw, ItemID: "ca"}); err != nil {
+		t.Fatal(err)
+	}
+	rawExec(t, f.st, `ALTER TABLE project_subproject RENAME TO project_subproject_gone`)
+	t.Cleanup(func() { rawExec(t, f.st, `ALTER TABLE project_subproject_gone RENAME TO project_subproject`) })
+
+	v, err := f.s.KanbanItem(ctx(), "p", "ca")
+	if err != nil || v.Route == nil {
+		t.Fatalf("ca 상세 = %+v, %v · 실패 %v", v.Route, err, v.Failures)
+	}
+	want := map[string]string{"alice": "1 card  [aw]"}
+	if got := lineRungs(f.names, v.Route); !v.Route.Degraded || v.Route.Rule != judge.RuleClaimer || !maps.Equal(got, want) {
+		t.Fatalf("갈래 재료를 못 읽은 상세 = %s(degraded %v) %v, want claimer(degraded) %v", v.Route.Rule, v.Route.Degraded, got, want)
+	}
+	before := f.notifyMark(t)
+	if _, err := actResult(f.s.HumanAct(ledger(asAccount("bob", auth.RoleMember)), commentAct("ca", "봐 줘", f.seen(t, "ca")))); err != nil {
+		t.Fatal(err)
+	}
+	n := f.lastNotificationOf(t, before, "ca 댓글")
+	f.settle()
+	if got, want := f.tried(t, n), lineTried(f.names, v.Route); !maps.Equal(got, want) {
+		t.Errorf("갈래 재료 실패 뒤 시도 %v ≠ 상세가 보인 칸 %v - 갈래 질의의 실패가 계획기 트랜잭션을 버렸다", got, want)
+	}
+}
+
 // 세 화면은 셋을 가른다: 받는 계정 없음(줄은 있고 rule 빈 글 · accounts 빈 배열 - 띄움 기록 없는 프로젝트), 계정은 있으나 후보 없음(그 계정
 // rung 0 · sessions 빈 배열 - 띄웠지만 기기 관측이 없다), 조회 실패(줄 null + 실패 한 줄 - 받는 계정 후보가 상한 store.DoorbellCandidateMax 를
 // 넘었다). 진행 화면의 프로젝트 몫 · 칸반 갈래 머리(표 · 자리 모두) · 카드 상세 셋 다다. 받는 계정 없는 프로젝트의 새 ask 는 만든 사람에게

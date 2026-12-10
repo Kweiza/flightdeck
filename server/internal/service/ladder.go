@@ -18,8 +18,9 @@ import (
 //   탄다(4.8.1). 받는 계정은 쓸 때와 같은 규칙(judge.NotifyRecipients)과 같은 재료 읽기(store.CardRecipientsIn · LaunchedCoordinatorsIn)로 정한다.
 // ★ 후보는 받는 계정 기기의 살아 있는 세션 관측뿐이다(store.DeviceCandidatesIn - fd agent 가 맡긴 목록, 120초 생존). 띄운 자리 · attended 도 그
 //   관측의 값이다 - 세션 행의 옛 값(옛 받는 곳 적기가 쓰던 칸)으로 메우지 않는다.
-// ★ 한 스냅숏: (부르는 쪽의 카드 재료 · 받는 계정) → 계정마다 기기 세션 후보 → 갈래 재료(맨 뒤 - PG 는 실패한 질의 뒤의 질의가 모두 실패하므로,
-//   갈래 재료의 실패를 사다리 안(① · ⑤ 만, degraded)에 가두려면 맨 뒤다).
+// ★ 한 스냅숏: (부르는 쪽의 카드 재료 · 받는 계정) → 계정마다 기기 세션 후보 → 갈래 재료(저장점 안 - doorbellBranches). PG 는 실패한 질의
+//   뒤의 문장을 모두 거절하므로, 갈래 재료의 실패를 사다리 안(① · ⑤ 만, degraded)에 가두려면 저장점이어야 한다 - 계획기는 이 뒤에 같은
+//   트랜잭션으로 시도를 쓴다.
 
 // accountLadder 는 받는 계정 하나의 사다리 재료다: 갈래 재료까지 채운 입력(In - 후보는 그 계정의 것)과 그 후보(Cands - 기기 세션 관측).
 type accountLadder struct {

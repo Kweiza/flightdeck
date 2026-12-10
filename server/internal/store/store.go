@@ -184,7 +184,8 @@ func (s *Store) attachmentStop() string {
 // DB 오류를 받고 이어 가면 그 트랜잭션은 커밋되지 않는다 - runTx 가 그것을 TxFault(FaultAborted)로 낸다.
 // 오류를 받고 이어 가야 하는 자리는 둘 중 하나로 쓴다(savepoint_guard_test.go 가 소스로 잠근다):
 //   - 오류 자체를 안 만든다: 흡수할 것이 그 문장의 유니크 충돌 하나뿐이면 `INSERT … ON CONFLICT DO NOTHING RETURNING`(insertUnlessTaken).
-//   - 오류를 저장점 안에 가둔다: 흡수할 오류가 남의 메서드 안에서 나거나 종류를 가려 받아야 하면 Savepoint.
+//   - 오류를 저장점 안에 가둔다: 흡수할 오류가 남의 메서드 안에서 나거나 종류를 가려 받아야 하면 Savepoint. 읽는 면(Reader)만
+//     받은 함수의 곁 읽기는 ContainRead(같은 저장점)다.
 //
 // 읽기 전용 작업은 Tx 를 안 거친다 - 거치면 전역 잠금을 잡아 서로 직렬화된다. Store 의 조회 메서드가 s.db 로 바로 질의하고,
 // 여러 질의가 한 시점을 봐야 하는 읽기는 ReadTx 다.
@@ -194,9 +195,6 @@ type Tx struct {
 	tx  *txConn
 	ctx context.Context
 	s   *Store
-
-	// savepoints 는 이 트랜잭션이 연 저장점 수다. 저장점 이름의 번호가 된다(Savepoint).
-	savepoints int
 
 	// deferred 는 이 트랜잭션 안에서 남기려 한 계측 이벤트다.
 	//
@@ -271,28 +269,34 @@ func (t *Tx) DiscardReserved() { t.deferred = nil }
 //
 // fn 은 같은 *Tx 를 받는다. 저장점은 중첩해도 된다(이름에 번호가 붙고, 되돌리기 · 풀기는 늘 가장 안쪽부터다).
 func (t *Tx) Savepoint(fn func(*Tx) error) error {
-	t.savepoints++
-	name := "fd_sp_" + strconv.Itoa(t.savepoints)
-	if _, err := t.tx.ExecContext(t.ctx, "SAVEPOINT "+name); err != nil {
-		return t.savepointBroke(name, "만들기", nil, err)
+	return t.tx.savepoint(t.ctx, func(*txConn) error { return fn(t) })
+}
+
+// savepoint 는 저장점의 몸이다 - Tx.Savepoint 와 곁 읽기 가두기(ContainRead)가 이 하나를 지난다(규칙은 Tx.Savepoint 주석).
+// 읽기 트랜잭션(ReadTx)과 쓰기 트랜잭션의 읽는 면(Tx.Reader)도 같은 *txConn 이라, 읽는 면만 받은 함수도 저장점을 연다.
+func (c *txConn) savepoint(ctx context.Context, fn func(*txConn) error) error {
+	c.savepoints++
+	name := "fd_sp_" + strconv.Itoa(c.savepoints)
+	if _, err := c.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
+		return c.savepointBroke(name, "만들기", nil, err)
 	}
-	mark := t.tx.cells.mark()
+	mark := c.cells.mark()
 	returned := false
 	defer func() {
 		if !returned {
-			_ = t.undoSavepoint(name, mark, errors.New("패닉"))
+			_ = c.undoSavepoint(ctx, name, mark, errors.New("패닉"))
 		}
 	}()
-	err := fn(t)
+	err := fn(c)
 	returned = true
 	if err != nil {
-		if uerr := t.undoSavepoint(name, mark, err); uerr != nil {
+		if uerr := c.undoSavepoint(ctx, name, mark, err); uerr != nil {
 			return uerr
 		}
 		return err
 	}
-	if _, rerr := t.tx.ExecContext(t.ctx, "RELEASE SAVEPOINT "+name); rerr != nil {
-		return t.savepointBroke(name, "풀기", nil, rerr)
+	if _, rerr := c.ExecContext(ctx, "RELEASE SAVEPOINT "+name); rerr != nil {
+		return c.savepointBroke(name, "풀기", nil, rerr)
 	}
 	return nil
 }
@@ -315,25 +319,53 @@ func SavepointValue[T any](t *Tx, fn func(*Tx) (T, error)) (T, error) {
 
 // undoSavepoint 는 저장점까지 되돌리고 푼다. ROLLBACK TO 는 저장점을 남기므로, 안 풀면 같은 트랜잭션 안에 쌓인다. 저장점 안의
 // 문장이 남긴 원장 칸 관문의 바꿔 넣기(mark 뒤의 것)도 버린다 - 원장에서 사라진 쓰기다.
-func (t *Tx) undoSavepoint(name string, mark int, cause error) error {
-	if _, err := t.tx.ExecContext(t.ctx, "ROLLBACK TO SAVEPOINT "+name); err != nil {
-		return t.savepointBroke(name, "되돌리기", cause, err)
+func (c *txConn) undoSavepoint(ctx context.Context, name string, mark int, cause error) error {
+	if _, err := c.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+name); err != nil {
+		return c.savepointBroke(name, "되돌리기", cause, err)
 	}
-	t.tx.cells.undo(mark)
-	if _, err := t.tx.ExecContext(t.ctx, "RELEASE SAVEPOINT "+name); err != nil {
-		return t.savepointBroke(name, "풀기", cause, err)
+	c.cells.undo(mark)
+	if _, err := c.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+		return c.savepointBroke(name, "풀기", cause, err)
 	}
 	return nil
 }
 
 // savepointBroke 는 저장점 정리 실패를 *SavepointError 로 내고 트랜잭션을 망가진 것으로 표시한다.
-func (t *Tx) savepointBroke(name, step string, cause, err error) error {
+func (c *txConn) savepointBroke(name, step string, cause, err error) error {
 	e := &SavepointError{Name: name, Step: step, Err: err}
 	if cause != nil {
 		e.Cause = cause.Error()
 	}
-	t.tx.poison(e)
+	c.poison(e)
 	return e
+}
+
+// ContainRead 는 읽는 면 r 의 곁 읽기 fn 을 저장점(txConn.savepoint - 저장점 규칙은 그 하나다)에 가둬 돌린다 - 곁 읽기의 실패가
+// r 의 트랜잭션을 버리지 않게(PG 는 문장 하나가 실패하면 뒤 문장과 커밋을 다 거절한다, 25P02). 쓰기 트랜잭션의 읽는 면(Tx.Reader)에서
+// 곁 읽기 뒤에 쓰기가 이어지는 자리(초인종 계획기의 갈래 재료)가 받는다. 결말은 axis 이름으로 readAside 와 같은 규칙(asideOutcome)으로
+// 가른다. r 이 트랜잭션이 아니면(단발 조회) 버려질 트랜잭션이 없어 fn 을 그대로 돌리고 같은 규칙으로 가른다.
+func ContainRead(ctx context.Context, r Reader, axis string, fn func(Reader) error) (axisErr, err error) {
+	c, ok := r.(*txConn)
+	if !ok {
+		return asideOutcome(ctx, axis, fn(r))
+	}
+	return asideOutcome(ctx, axis, c.savepoint(ctx, func(c *txConn) error { return fn(c) }))
+}
+
+// asideOutcome 은 저장점에 가둔 곁 읽기의 결말 ferr 를 가른다: 그 읽기만의 실패면 axisErr 다(트랜잭션은 산다). 저장점을 만들거나
+// 되돌리거나 풀지 못했으면(*SavepointError - 트랜잭션은 망가진 것으로 표시된다) 또는 ctx 가 끝났으면 트랜잭션 전체의 오류(err)다 -
+// 흡수하면 뒤 문장이 다른 까닭으로 실패한다.
+func asideOutcome(ctx context.Context, axis string, ferr error) (axisErr, err error) {
+	if ferr == nil {
+		return nil, nil
+	}
+	if spe := (*SavepointError)(nil); errors.As(ferr, &spe) {
+		return nil, fmt.Errorf("보조 조회(%s): %w", axis, ferr)
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, cerr
+	}
+	return ferr, nil
 }
 
 // SavepointError 는 저장점을 만들거나 되돌리거나 풀지 못한 것이다. 그 뒤로는 트랜잭션이 어디까지 살아 있는지 모른다 -
@@ -1761,14 +1793,11 @@ func retiredRefusal(ctx context.Context, tx *txConn, d downStep) (string, error)
 	}
 	var taken []string
 	for _, n := range names {
-		var kind string
-		err := tx.QueryRowContext(ctx, `SELECT c.relkind::text FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
-			WHERE s.nspname = ? AND c.relname = ?`, ledgerSchema, n).Scan(&kind)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
+		kind, ok, err := ledgerRelKind(ctx, tx, n)
+		if err != nil {
 			return "", fmt.Errorf("이름 %s 가 원장에 있는지 재지 못했다: %w", n, err)
-		default:
+		}
+		if ok {
 			taken = append(taken, fmt.Sprintf("%s(relkind %s)", n, kind))
 		}
 	}
@@ -1819,6 +1848,18 @@ const ledgerSchema = "public"
 
 // inLedger 는 원장 스키마로 한정한 객체 이름이다. name 은 증분 SQL 에서 읽은 식별자(pg.AdditionOf - `[a-z_][a-z0-9_]*`)다.
 func inLedger(name string) string { return ledgerSchema + "." + name }
+
+// ledgerRelKind 는 원장 스키마(ledgerSchema)에 이름 name 인 관계(표 · 뷰 · 색인 · 시퀀스 · 복합 형 무엇이든)가 있으면 그 relkind 다(없으면
+// ok 가 거짓). 이름만 풀지 않고(to_regclass) 카탈로그를 스키마로 못 박아 읽는다 - search_path 앞 스키마의 동명 객체를 원장 것으로 읽지
+// 않는다. 이관 · 대조의 모양 재기(pgOnlyPristine · retiredAbsent)와 내림의 이름 재기(retiredRefusal)가 이 하나를 지난다.
+func ledgerRelKind(ctx context.Context, q Reader, name string) (kind string, ok bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = ? AND c.relname = ?`, ledgerSchema, name).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return kind, err == nil, err
+}
 
 // addedColumnDependents 는 더한 칸 c 에 걸린 것(pg_depend 가 그 칸을 가리키는 객체) 가운데 증분이 만들지 않은 것의 설명이다. 증분이
 // 만든 것은 그 칸의 CHECK 제약(c.Check 이름 · 카탈로그의 CheckDef 꼴)과 그 증분의 부분 색인(indexes - 꼴은 addedIndexRefusal 이
@@ -1957,7 +1998,8 @@ func (s *Store) sessionTx(ctx context.Context, sess *migrateSession, what string
 	return nil
 }
 
-// stepBody 는 증분 트랜잭션 안의 일이다: 판을 다시 재고 → (소유 역할로) SQL 을 돌리고 → 판을 적는다.
+// stepBody 는 증분 트랜잭션 안의 일이다: 판을 다시 재고 → (소유 역할로) 폐기 증분이면 지울 표를 잠가 기준선 모양인지 재고(retireGate) →
+// SQL 을 돌리고 → 판을 적는다.
 //
 // ★ 기준선 단(m.base)은 역할을 SQL 이 스스로 바꿔 탄다 - 준비(pg/bootstrap.sql)는 역할을 만들고 스키마 권한을 주므로
 // 접속한 초사용자로 돌아야 한다. 판 행은 두 갈래 모두 소유 역할로 적는다(앱 역할은 그 표를 읽기만 한다).
@@ -1981,6 +2023,9 @@ func stepBody(ctx context.Context, tx *txConn, m Migration) error {
 		if _, err := tx.ExecContext(ctx, role); err != nil {
 			return fmt.Errorf("소유 역할로 바꾸지 못했다: %w", err)
 		}
+	}
+	if err := retireGate(ctx, tx, m); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, m.SQL); err != nil {
 		return fmt.Errorf("적용 실패: %w", err)

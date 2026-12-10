@@ -581,10 +581,19 @@ func (t judgmentTail) Scan(dest ...any) error { return t.sc.Scan(append(dest, t.
 //
 // ★ 기간 경계는 저장 표기 글끼리 사전순으로 맞댄다(timeLayout 의 ★). 마이크로초보다 잘게 온 경계를 표기로 찍으면 잘려서(.1234565 → .123456)
 // 그 마이크로초의 행이 반대편으로 넘어가고, UTC 로 0000~9999 해 밖이면 표기의 폭이 바뀌어(10000-… · -0001-…) 사전순 비교가 시간순이 아니다.
-// 둘 다 「표기로 찍어 다시 읽으면 같은 순간」이 아니다 - 그 왕복 하나로 가른다(inbox 의 ParseStamp 와 같은 꼴 검사).
+// 둘 다 「표기로 찍어 다시 읽으면 같은 순간」이 아니다 - 그 왕복 하나로 가른다(parseStamp).
 func ExactStamp(t time.Time) bool {
-	back, ok := ParseStamp(fmtTime(t))
+	back, ok := parseStamp(fmtTime(t))
 	return ok && back.Equal(t)
+}
+
+// parseStamp 는 원장 표기(timeLayout - model.StampLayout, 마이크로초 6자리 고정)를 정확히 그 꼴일 때만 읽는다 - ExactStamp 의 왕복의
+// 돌아오는 쪽이다. 고정 자리 레이아웃이라 time.Parse 가 소수부가 정확히 6자리가 아니거나(더 길면 남은 글, 짧으면 자리 부족) 시간대가 Z 가
+// 아니면 거절한다. RFC3339Nano 로 읽으면 7자리 넘는 소수부 · 다른 시간대를 받아 들여, 찍고 다시 읽은 값이 같은 순간이라는 판정이
+// 표기 폭 · 절삭을 못 본다.
+func parseStamp(s string) (time.Time, bool) {
+	t, err := time.Parse(timeLayout, s)
+	return t, err == nil
 }
 
 // PeriodBoundError 는 기간의 한 끝이 원장 표기로 손실 없이 옮겨지지 않는다는 입력 오류다(ExactStamp - 질의를 돌리기 전에 거절한다).

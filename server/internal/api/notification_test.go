@@ -164,6 +164,9 @@ func TestNotificationGateComesFirst(t *testing.T) {
 		{"표지 없는 수신함", http.MethodGet, "/api/v1/inbox?project=" + testProject, nil, nil},
 		{"옛 받는 곳 조회", http.MethodGet, "/api/v1/inbox?project=" + testProject + "&machine=m1", nil, nil},
 		{"깨진 수신함 질의", http.MethodGet, "/api/v1/inbox?project=%zz&item=x", nil, nil},
+		// 처리기 앞 URL 관문(withURLGate)이 400 을 낼 질의 - 알림 관문이 그보다 먼저여야 못 쓰는 주체가 400 · 403 차이로 질의 모양을 못 가늠한다.
+		{"NUL 든 수신함 질의", http.MethodGet, "/api/v1/inbox?project=%00", nil, nil},
+		{"UTF-8 아닌 수신함 질의", http.MethodGet, "/api/v1/inbox?project=%ff", nil, nil},
 		{"깨진 질의", http.MethodGet, "/api/v1/notifications?project=%zz", nil, nil},
 		{"겹친 질의", http.MethodGet, "/api/v1/notifications?before=1&before=2", nil, nil},
 		{"이스케이프한 경로", http.MethodGet, "/api/v1/%6Eotifications", nil, nil},

@@ -513,17 +513,19 @@ func targetVersion(ctx context.Context, q catalogReader) (int, error) {
 //
 // ★ 「있다」는 public 스키마의 **일반 표**(relkind 'r')다. 이름만 풀면(to_regclass) 같은 이름의 빈 뷰 · 다른 스키마의 표도 「있고
 // 비었다」가 되어, 증분이 만든 표가 없는 원장을 받는다. 세기도 public 으로 못 박는다.
+// ★ 그 판까지의 증분이 일부러 지운 옮기는 표(pg.RetiredAt)는 반대로 **없어야** 한다(retiredAbsent) - 같은 한 자리에서 잰다.
 func pgOnlyPristine(ctx context.Context, q Reader, v int) error {
+	if err := retiredAbsent(ctx, q, v); err != nil {
+		return err
+	}
 	for _, t := range pg.PGOnlyAt(v) {
-		var kind string
-		err := q.QueryRowContext(ctx, `SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = 'public' AND c.relname = ?`, t.Name).Scan(&kind)
+		kind, ok, err := ledgerRelKind(ctx, q, t.Name)
 		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("대상(판 %d)에 이관 밖 표 %s 가 없다 - 판 %d 의 증분이 만든 표를 누가 지운 원장이다. 이관 · 대조는 그 판의 "+
-				"모양이 온전한 원장만 받는다", v, t.Name, t.Since)
 		case err != nil:
 			return fmt.Errorf("대상의 %s 가 있는지 재지 못했다: %w", t.Name, err)
+		case !ok:
+			return fmt.Errorf("대상(판 %d)에 이관 밖 표 %s 가 없다 - 판 %d 의 증분이 만든 표를 누가 지운 원장이다. 이관 · 대조는 그 판의 "+
+				"모양이 온전한 원장만 받는다", v, t.Name, t.Since)
 		case kind != "r":
 			return fmt.Errorf("대상(판 %d)의 이관 밖 %s 가 일반 표가 아니다(relkind %q - 뷰 · 외부 표 · 분할 표 따위) - 판 %d 의 증분이 "+
 				"만든 표를 누가 바꾼 원장이다. 이관 · 대조는 그 판의 모양이 온전한 원장만 받는다", v, t.Name, kind, t.Since)
@@ -540,6 +542,27 @@ func pgOnlyPristine(ctx context.Context, q Reader, v int) error {
 	for _, c := range pg.PGOnlyColumnsAt(v) {
 		if err := addedColumnPristine(ctx, q, v, c); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// retiredAbsent 는 판 v 의 대상 원장 스키마에 그 판까지의 증분이 일부러 지운 옮기는 표(pg.RetiredAt - 판 38 의 session_inbox)의 이름이
+// 없는가다. 그 이름의 관계(표 · 뷰 · 색인 · 시퀀스 무엇이든)가 있으면 그 이름을 대고 거절한다 - 그 관계와 행은 건드리지 않는다.
+// pgOnlyPristine 이 부른다(이관의 빈 대상 검사와 대조의 한 자리).
+//
+// ★ 왜 재나: 「의도적 누락」(TransferReport.Omitted)은 그 판의 원장에 그 표가 **실제로 없을 때만** 참이다. 판 기록만 믿으면 누가 같은
+// 이름의 표를 다시 만들고 행을 넣은 원장에서 이관은 그 표를 건너뛰고(pg.TablesAt) 대조는 「맞다」를 낸다 - 행이 있는 원장을 빈 원장 ·
+// 같은 원장으로 받는다.
+func retiredAbsent(ctx context.Context, q Reader, v int) error {
+	for _, gone := range pg.RetiredAt(v) {
+		kind, ok, err := ledgerRelKind(ctx, q, gone.Table)
+		switch {
+		case err != nil:
+			return fmt.Errorf("대상에 %s 가 없는지 재지 못했다: %w", gone.Table, err)
+		case ok:
+			return fmt.Errorf("대상(판 %d)에 판 %d 의 증분이 지운 표 %s 가 있다(relkind %q) - 누가 다시 만든 원장이다. 이관 · 대조는 그 판의 "+
+				"모양이 온전한 원장만 받고, 그 이름의 관계와 행은 건드리지 않는다", v, gone.To, gone.Table, kind)
 		}
 	}
 	return nil

@@ -821,7 +821,7 @@ type txConn struct {
 	raw *sql.Tx
 	eng engine
 
-	// broken 은 이 트랜잭션을 더 쓸 수 없게 된 까닭이다(저장점 정리 실패, Tx.Savepoint). 차면 문장과 커밋을 다
+	// broken 은 이 트랜잭션을 더 쓸 수 없게 된 까닭이다(저장점 정리 실패, txConn.savepoint). 차면 문장과 커밋을 다
 	// 거절한다 - 바깥 트랜잭션이 사라진 SQLite 연결은 뒤 문장을 자동 커밋으로 돌리므로, 부른 쪽이 그 오류를
 	// 흡수하고 이어 가도 아무것도 쓰이지 않게 여기서 막는다. 롤백은 막지 않는다.
 	broken error
@@ -830,6 +830,9 @@ type txConn struct {
 	// 규칙(칸 값이면 이관과 같은 칸 규칙, 그 밖의 글이면 이름 규칙)을 걸고, 거절이면 문장을 보내지 않고 트랜잭션을 망가진
 	// 것으로 표시한다. 바꿔 넣기는 그 문장이 원장에 닿았을 때만 남긴다(영향 행 · 돌려받은 행).
 	cells *cellGate
+
+	// savepoints 는 이 트랜잭션이 연 저장점 수다. 저장점 이름의 번호가 된다(savepoint).
+	savepoints int
 }
 
 // poison 은 이 트랜잭션을 망가진 것으로 표시한다. 처음 까닭만 남긴다.

@@ -194,10 +194,10 @@ func readFamily(ctx context.Context, q dbtx, it model.Item, scope FamilyScope) (
 
 // readAside 는 읽기 스냅숏 t 안에서 보조 축 하나(가족 · 갈래)를 저장점(Tx.Savepoint - 저장점 규칙은 그 하나다)에 가둬 읽는다. fn 이
 // 실패하면 저장점까지 되돌리고 그 오류를 axisErr 로 낸다 - 트랜잭션은 살아 있어 뒤 축이 그대로 읽힌다(PG 는 문장 하나가 실패하면
-// 트랜잭션의 뒤 문장을 다 거절한다). 저장점을 만들거나 되돌리거나 풀지 못했으면(*SavepointError - 트랜잭션은 망가진 것으로 표시된다)
-// 또는 ctx 가 끝났으면 그것은 스냅숏 전체의 오류(err)다.
+// 트랜잭션의 뒤 문장을 다 거절한다). 결말은 ContainRead 와 같은 규칙(asideOutcome)으로 가른다 - 저장점이 깨졌거나 ctx 가 끝났으면
+// 스냅숏 전체의 오류(err)다.
 func (s *Store) readAside(t *Tx, axis string, fn func() error) (axisErr, err error) {
-	ferr := t.Savepoint(func(sp *Tx) error {
+	return asideOutcome(t.ctx, axis, t.Savepoint(func(sp *Tx) error {
 		if err := fn(); err != nil {
 			return err
 		}
@@ -206,17 +206,7 @@ func (s *Store) readAside(t *Tx, axis string, fn func() error) (axisErr, err err
 			return err
 		}
 		return nil
-	})
-	if ferr == nil {
-		return nil, nil
-	}
-	if spe := (*SavepointError)(nil); errors.As(ferr, &spe) {
-		return nil, fmt.Errorf("보조 조회(%s): %w", axis, ferr)
-	}
-	if cerr := t.ctx.Err(); cerr != nil {
-		return nil, cerr
-	}
-	return ferr, nil
+	}))
 }
 
 // openChildCountSQL 은 거름 where 에 걸린 부모마다 · 자식 프로젝트마다의 열린 자식 수다. 상한이 없다 - 판정은 범위와 무관하게 전부

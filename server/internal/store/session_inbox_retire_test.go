@@ -97,6 +97,56 @@ func TestImportSessionInboxFollowsTheTargetVersion(t *testing.T) {
 	}
 }
 
+// 판 38 대상에 걷은 표의 이름이 다시 있으면(누가 그 이름으로 표를 만들고 행을 넣었다) 이관(예행 · 본 실행)도 대조도 그 이름을 대고
+// 거절하고, 그 표와 행은 그대로다 - 「의도적 누락」은 그 표가 실제로 없을 때만이다. 이관은 다른 표도 옮기지 않는다(빈 대상 그대로).
+func TestRetiredTableMustBeAbsentForImportAndVerify(t *testing.T) {
+	ctx := context.Background()
+	table := retiredInbox(t)
+	// 원본은 하위 시험마다 새로 뜬다 - 한 하위 시험이 이관에 성공하면(거절이 빠진 판) 원본에 이관 표지가 붙어, 공유하면 뒤 하위 시험이
+	// 제 단정에 닿기 전에 「이미 옮겼다」로 선다.
+	revive := func(t *testing.T, dst *Store) {
+		t.Helper()
+		pgExec(t, dst, `CREATE TABLE public.`+table+` (x text)`)
+		pgExec(t, dst, `INSERT INTO public.`+table+` VALUES ('kept')`)
+	}
+	refused := func(t *testing.T, what string, err error, dst *Store) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "판 38 의 증분이 지운 표 "+table+" 가 있다") {
+			t.Fatalf("%s: 걷은 표가 다시 있는 판 38 대상을 받았거나 사유가 다르다: %v", what, err)
+		}
+		if n := pgCount(t, dst, `SELECT count(*) FROM public.`+table+` WHERE x = 'kept'`); n != 1 {
+			t.Fatalf("%s: 다시 만든 %s 의 행이 %d 개다(1 이어야 한다 - 건드리지 않는다)", what, table, n)
+		}
+	}
+	for _, dry := range []bool{true, false} {
+		t.Run(fmt.Sprint("이관 예행 ", dry), func(t *testing.T) {
+			src := storetest.SQLiteV22(t)
+			dsn, dst := importTargetAt(t, 38)
+			revive(t, dst)
+			_, err := importLedger(t, ctx, src, dsn, TransferOptions{DryRun: dry})
+			refused(t, "이관", err, dst)
+			if n := pgCount(t, dst, `SELECT count(*) FROM item`); n != 0 {
+				t.Fatalf("거절한 이관이 카드 %d 개를 옮겼다", n)
+			}
+		})
+	}
+	t.Run("대조", func(t *testing.T) {
+		src := storetest.SQLiteV22(t)
+		dsn, dst := importTargetAt(t, 38)
+		if _, err := importLedger(t, ctx, src, dsn, TransferOptions{}); err != nil {
+			t.Fatalf("판 38 대상에 이관: %v", err)
+		}
+		settleLedger(t, dsn)
+		if _, err := VerifySQLite(ctx, src, dsn, quietLog()); err != nil {
+			t.Fatalf("걷은 표가 없는 판 38 대상의 대조: %v", err)
+		}
+		revive(t, dst)
+		settleLedger(t, dsn)
+		_, err := VerifySQLite(ctx, src, dsn, quietLog())
+		refused(t, "대조", err, dst)
+	})
+}
+
 // 0.103 바이너리가 세션 받는 곳에 쓰던 SQL 이다(그 판 store/inbox.go 의 PutInbox · DropInbox · ListInbox 문자열 그대로). 38→37 로
 // 내린 원장에서 옛 바이너리가 다시 도는지를 지금 Go 함수가 아니라 이 글로 잰다 - 지금 판은 그 함수를 갖지 않는다.
 const (
@@ -330,6 +380,122 @@ func TestMigrateDownRefusesWhenTheRetiredNameIsTaken(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 038(올림)은 지울 표가 기준선이 만든 그 표의 모양(칸 · 제약 · 색인 · 주인)일 때만 지운다. 판 37 에서 원래 표를 다른 이름으로 옮기고 같은
+// 이름에 다른 표(같은 주인 · 행 있음)를 두었거나, 기준선 표에 칸 · 색인을 더했거나, 주인이 다르면 37→38 은 거절하고 판 37 · 그 표 · 행 ·
+// 카탈로그가 그대로다. 기준선 그대로의 표는 행과 함께 지우고, 기준 모양을 잰 사본(retireProbe)은 어느 쪽이든 남지 않는다.
+func TestRetireUpDropsOnlyTheBaselineTable(t *testing.T) {
+	table := retiredInbox(t)
+	probes := func(t *testing.T, s *Store) int64 {
+		t.Helper()
+		return pgCount(t, s, `SELECT count(*) FROM pg_class WHERE relname LIKE ?`, retireProbe+"%")
+	}
+	baselineRow := func(t *testing.T, s *Store) {
+		t.Helper()
+		seed(t, s, "p")
+		a := mustSessionAtOldSchema(t, s, "p", "cc-a")
+		pgExec(t, s, `INSERT INTO public.`+table+`(session_id, machine_id, socket, mode, seen_at) VALUES (?, 'm1', '/run/a.sock', '', ?)`,
+			a, fmtTime(time.Now().UTC()))
+	}
+	for _, c := range []struct {
+		name string
+		make []string
+		want string
+	}{
+		{"원래 표를 옮기고 같은 이름에 다른 표", []string{
+			`ALTER TABLE public.` + table + ` RENAME TO ` + table + `_moved`,
+			`CREATE TABLE public.` + table + ` (session_id text PRIMARY KEY, note text NOT NULL)`,
+			`ALTER TABLE public.` + table + ` OWNER TO ` + pg.OwnerRole,
+			`INSERT INTO public.` + table + ` VALUES ('s', 'keep')`,
+		}, "기준선이 만든 그 표의 모양이 아니다"},
+		{"기준선 표에 칸을 더함", []string{`ALTER TABLE public.` + table + ` ADD COLUMN note text`}, "기준선에 없는 것"},
+		{"기준선 표에 색인을 더함", []string{`CREATE INDEX ` + table + `_mode ON public.` + table + ` (mode)`}, table + "_mode"},
+		{"기준선 표의 제약을 뺌", []string{`ALTER TABLE public.` + table + ` DROP CONSTRAINT ` + table + `_socket_check`}, "빠진 것"},
+		{"주인이 다름", []string{`ALTER TABLE public.` + table + ` OWNER TO postgres`}, "증분 38"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path, s := ledgerAtVersion(t, 37)
+			baselineRow(t, s)
+			for _, q := range c.make {
+				pgExec(t, s, q)
+			}
+			before := catalogSnapshot(t, s)
+			rows := pgCount(t, s, `SELECT count(*) FROM public.`+table)
+			err := raiseLedger(t, path, 38, nil)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("다른 모양의 %s 를 지웠거나 사유가 다르다(기대 %q): %v", table, c.want, err)
+			}
+			t.Logf("거절: %v", err)
+			if v := pgCount(t, s, `SELECT max(version) FROM public.schema_version`); v != 37 {
+				t.Fatalf("거절했는데 판이 %d 다", v)
+			}
+			if got := catalogSnapshot(t, s); !slices.Equal(got, before) {
+				added, removed := catalogDiff(before, got)
+				t.Fatalf("거절했는데 카탈로그가 바뀌었다: 더함 %q 지움 %q", added, removed)
+			}
+			if n := pgCount(t, s, `SELECT count(*) FROM public.`+table); n != rows || n == 0 {
+				t.Fatalf("거절했는데 %s 의 행이 %d → %d 다", table, rows, n)
+			}
+			if n := probes(t, s); n != 0 {
+				t.Fatalf("기준 모양 사본이 %d 개 남았다", n)
+			}
+		})
+	}
+	// 잠금이 먼저다: 다른 연결이 그 표를 고치는 중(커밋 전)이면 올림은 잠금을 기다렸다가 고친 것이 커밋된 뒤의 모양을 재고 거절한다 - 잠그기
+	// 전에 잰 옛 모양으로 통과한 뒤 그사이 바뀐 표를 행째 지우지 않는다. 고치는 쪽은 그 표만 쥐는 맨 연결 트랜잭션이다(업무 Tx 는 전역 업무
+	// 잠금을 쥐어 올림을 관문 앞에서 막는다).
+	t.Run("잠금을 기다린 사이 칸을 더함", func(t *testing.T) {
+		ctx := context.Background()
+		path, s := ledgerAtVersion(t, 37)
+		baselineRow(t, s)
+		alter, err := s.db.raw.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = alter.Rollback() })
+		if _, err := alter.ExecContext(ctx, `ALTER TABLE public.`+table+` ADD COLUMN note text`); err != nil {
+			t.Fatal(err)
+		}
+		m, run := pgMigrator(t, path, MigrateOptions{Target: 38, BackupDir: t.TempDir()})
+		run.backup = func(context.Context, *migrateSession, int) (string, error) { return "시험 덤프", nil }
+		done := make(chan error, 1)
+		go func() { done <- m.migrateTo(ctx, run) }()
+		waitUntil(t, "올림이 그 표의 잠금을 기다린다", func() bool {
+			return pgCount(t, s, `SELECT count(*) FROM pg_locks WHERE relation = to_regclass(?) AND NOT granted`, "public."+table) == 1
+		})
+		if err := alter.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err = <-done:
+		case <-time.After(20 * time.Second):
+			t.Fatal("잠금을 놓은 뒤 20초 안에 올림이 끝나지 않았다")
+		}
+		if err == nil || !strings.Contains(err.Error(), "기준선에 없는 것") {
+			t.Fatalf("잠금을 기다린 사이 칸이 더해진 %s 를 지웠거나 사유가 다르다: %v", table, err)
+		}
+		if v := pgCount(t, s, `SELECT max(version) FROM public.schema_version`); v != 37 {
+			t.Fatalf("거절했는데 판이 %d 다", v)
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM public.`+table+` WHERE note IS NULL`); n != 1 {
+			t.Fatalf("거절했는데 %s 의 행이 %d 개다(1 이어야 한다)", table, n)
+		}
+	})
+	t.Run("기준선 그대로", func(t *testing.T) {
+		path, s := ledgerAtVersion(t, 37)
+		baselineRow(t, s)
+		if err := raiseLedger(t, path, 38, nil); err != nil {
+			t.Fatalf("기준선 그대로의 %s 를 걷는 37→38: %v", table, err)
+		}
+		if n := pgCount(t, s, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'public' AND c.relname = ?`, table); n != 0 {
+			t.Fatalf("올림 뒤 public 에 %s 가 %d 개 남았다", table, n)
+		}
+		if n := probes(t, s); n != 0 {
+			t.Fatalf("기준 모양 사본이 %d 개 남았다", n)
+		}
+	})
 }
 
 // 37→38→37→38 을 돌면 판마다 갓 깐 그 판과 카탈로그가 같다(올림이 행을 버리고, 내림이 빈 표를 되살리며, 다시 올림이 그 표를 걷는다).
