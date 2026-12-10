@@ -177,11 +177,22 @@ func (s *server) handleInboxView(w http.ResponseWriter, r *http.Request, query u
 	for _, k := range []string{"machine", "item", "legacy"} {
 		if query.Has(k) {
 			s.writeError(w, r, badRequest("bad_view", "view=notifications 에 옛 수신함 인자 "+k+" 를 섞었다",
-				"새 수신함은 project 만 받는다(받는 계정은 토큰의 계정이다). 옛 읽기는 view 를 빼고 보내라."))
+				"새 수신함은 project 와 for_cc(부른 대화)만 받는다(받는 계정은 토큰의 계정이다). 옛 읽기는 view 를 빼고 보내라."))
 			return
 		}
 	}
-	out, err := s.svc.InboxNotify(r.Context(), query.Get("project"))
+	in := service.InboxQuery{Project: query.Get("project")}
+	if query.Has("for_cc") {
+		// ★ 부른 대화(for_cc)는 원값 그대로다 - 두 번 · 빈 값 · 앞뒤 공백은 400(다듬으면 다른 대화의 몫을 읽는다). 기계는 토큰의 기계다.
+		cc := query["for_cc"]
+		if len(cc) != 1 || cc[0] == "" || strings.TrimSpace(cc[0]) != cc[0] {
+			s.writeError(w, r, badRequest("bad_query", "질의 인자 for_cc 는 앞뒤 공백 없는 값 하나여야 한다",
+				"부른 대화의 cc(세션 환경의 대화 id)를 그대로 한 번 적어라. 가르지 않고 읽으려면 for_cc 를 빼라."))
+			return
+		}
+		in.ForCC = cc[0]
+	}
+	out, err := s.svc.InboxNotify(r.Context(), in)
 	if err != nil {
 		s.fail(w, r, err)
 		return

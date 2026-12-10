@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -50,11 +51,20 @@ func (t *Tx) seeConversation(sessionID string, col seenCol, at time.Time) error 
 	return nil
 }
 
-// sessionConversation 은 세션 행 id 의 지금 대화 열쇠(id, 기계, 지금 cc)다. 원장에 없으면 ok 가 거짓이다(오류가 아니다). 사람 차례 진입의
-// 쓴 세션(turnSession) · 관문의 쓴 세션 · 대화 관측의 열쇠가 이 하나로 읽는다.
+// sessionConversation 은 세션 행 id 의 지금 대화 열쇠(id, 기계, 지금 cc)다(sessionConversationIn).
 func (t *Tx) sessionConversation(id string) (judge.CardSession, bool, error) {
+	return sessionConversationIn(t.ctx, t.tx, id)
+}
+
+// SessionConversationIn 은 읽는 면 q 에서 세션 행 id 의 지금 대화 열쇠(id, 기계, 지금 cc)다. 원장에 없으면 ok 가 거짓이다(오류가 아니다).
+// 사람 차례 진입의 쓴 세션(turnSession) · 관문의 쓴 세션 · 대화 관측의 열쇠 · 추천의 관문 미리 보기가 이 하나로 읽는다.
+func SessionConversationIn(ctx context.Context, q Reader, id string) (judge.CardSession, bool, error) {
+	return sessionConversationIn(ctx, q, id)
+}
+
+func sessionConversationIn(ctx context.Context, q Reader, id string) (judge.CardSession, bool, error) {
 	out := judge.CardSession{ID: id}
-	switch err := t.tx.QueryRowContext(t.ctx, `SELECT machine_id, cc_session_id FROM session WHERE id = ?`, id).Scan(&out.Machine, &out.CC); {
+	switch err := q.QueryRowContext(ctx, `SELECT machine_id, cc_session_id FROM session WHERE id = ?`, id).Scan(&out.Machine, &out.CC); {
 	case errors.Is(err, sql.ErrNoRows):
 		return judge.CardSession{}, false, nil
 	case err != nil:
@@ -63,10 +73,26 @@ func (t *Tx) sessionConversation(id string) (judge.CardSession, bool, error) {
 	return out, true, nil
 }
 
-// conversationSeen 은 대화 (machine, cc)의 관측 행이다(없으면 nil). 열쇠(PK) 한 번이다 - 전역 쓰기 잠금 안에서 부른다.
-func (t *Tx) conversationSeen(machine, cc string) (*judge.ConversationSeen, error) {
+// conversationKnownQuery 는 기계의 대화 하나에 원장 세션 행이 있나다(색인 session_by_conversation - 증분 037).
+const conversationKnownQuery = `SELECT 1 FROM session WHERE machine_id = ? AND cc_session_id = ? LIMIT 1`
+
+// ConversationKnownIn 은 기계 machine 에 대화 cc 의 원장 세션 행이 하나라도 있나다(상태 무관 - 닫힌 행도 그 대화의 것이다). 수신함의
+// 「명시했지만 없음」(for_cc - 404)을 가른다.
+func ConversationKnownIn(ctx context.Context, q Reader, machine, cc string) (bool, error) {
+	var one int
+	switch err := q.QueryRowContext(ctx, conversationKnownQuery, machine, cc).Scan(&one); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("대화의 세션 행 조회 실패: %w", err)
+	}
+	return true, nil
+}
+
+// conversationSeenIn 은 대화 (machine, cc)의 관측 행이다(없으면 nil). 열쇠(PK) 한 번이다 - 전역 쓰기 잠금 안에서도 부른다.
+func conversationSeenIn(ctx context.Context, q Reader, machine, cc string) (*judge.ConversationSeen, error) {
 	var sig, dev sql.NullString
-	switch err := t.tx.QueryRowContext(t.ctx, `SELECT signal_at, device_at FROM conversation_seen WHERE machine_id = ? AND cc_session_id = ?`,
+	switch err := q.QueryRowContext(ctx, `SELECT signal_at, device_at FROM conversation_seen WHERE machine_id = ? AND cc_session_id = ?`,
 		machine, cc).Scan(&sig, &dev); {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, nil
@@ -101,11 +127,17 @@ func (t *Tx) AskedTurn(project, item string) (judge.AskedOpen, error) {
 	case err != nil:
 		return judge.AskedOpen{}, fmt.Errorf("물은 차례 카드 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
 	}
+	return askedOpenOf(t.ctx, t.tx, project, item, labels, state, born)
+}
+
+// askedOpenOf 는 카드 행 칸(꼬리표 원문 · 상태 · 생성 시각 원문)에서 그 카드의 지금 물은 차례를 읽는다(cardAsked). 쓰기 Tx 의 한 카드
+// 읽기(AskedTurn)와 읽기 스냅숏의 여러 카드 읽기(AskerGatesIn)가 이 하나를 지난다.
+func askedOpenOf(ctx context.Context, q Reader, project, item, labels, state, born string) (judge.AskedOpen, error) {
 	bornAt, err := parseTime(born)
 	if err != nil {
 		return judge.AskedOpen{}, fmt.Errorf("물은 차례 카드 생성 시각 해석 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
 	}
-	lim, turn, err := cardAsked(t.ctx, t.tx, project, item, labels, state, bornAt)
+	lim, turn, err := cardAsked(ctx, q, project, item, labels, state, bornAt)
 	if err != nil {
 		return judge.AskedOpen{}, err
 	}
@@ -118,10 +150,7 @@ func (t *Tx) AskedTurn(project, item string) (judge.AskedOpen, error) {
 //
 // ★ 이 Tx(전역 쓰기 잠금) 안에서 다시 읽은 값만 쓴다. 읽기 오류는 「없음」이 아니라 오류다 - 부른 쓰기 전체가 되감긴다(닫힌 쪽 실패).
 func (t *Tx) AskerGateInput(op judge.GateOp, project, item, writerSession string, p auth.Principal, now time.Time) (judge.GateInput, error) {
-	in := judge.GateInput{Op: op, Now: now}
-	if p.Kind == auth.KindDevice {
-		in.AuthMachine = p.MachineID
-	}
+	in := judge.GateInput{Op: op, Now: now, AuthMachine: AuthMachineOf(p)}
 	open, err := t.AskedTurn(project, item)
 	if err != nil {
 		return in, err
@@ -139,26 +168,129 @@ func (t *Tx) AskerGateInput(op judge.GateOp, project, item, writerSession string
 			in.Writer = &w
 		}
 	}
+	return fillGate(t.ctx, t.tx, project, item, in, func(machine, cc string) (*judge.ConversationSeen, error) {
+		return conversationSeenIn(t.ctx, t.tx, machine, cc)
+	})
+}
+
+// AuthMachineOf 는 관문의 토큰 기계다: 기기 토큰이면 그 기계, 그 밖 주체는 빈 글.
+func AuthMachineOf(p auth.Principal) string {
+	if p.Kind == auth.KindDevice {
+		return p.MachineID
+	}
+	return ""
+}
+
+// fillGate 는 관문 입력 in 에 판정(judge.AskerGateStep)이 내는 다음 재료만 차례로 읽어 채운다: 카드의 살아 있는 선점 행, 물은 대화의
+// 관측 행(seenOf). 판정이 나면 멈춘다 - 앞 층에서 판정이 나는 쓰기(물은 대화 자신)는 관측 질의를 안 탄다. 읽기 오류는 오류다.
+func fillGate(ctx context.Context, q Reader, project, item string, in judge.GateInput,
+	seenOf func(machine, cc string) (*judge.ConversationSeen, error)) (judge.GateInput, error) {
 	for {
 		_, need := judge.AskerGateStep(in)
 		switch need {
 		case judge.NeedHolder:
 			var holder sql.NullString
-			if err := t.tx.QueryRowContext(t.ctx, `SELECT session_id FROM claim WHERE project = ? AND item_id = ? AND released_at IS NULL`,
+			if err := q.QueryRowContext(ctx, `SELECT session_id FROM claim WHERE project = ? AND item_id = ? AND released_at IS NULL`,
 				project, item).Scan(&holder); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return in, fmt.Errorf("관문의 선점 행 조회 실패(project=%q item=%q): %w", clip(project, 64), clip(item, 64), err)
 			}
 			in.HolderSession, in.HolderRead = str(holder), true
 		case judge.NeedSeen:
 			a := in.Asked.Asker
-			if in.Seen, err = t.conversationSeen(a.Machine, a.CC); err != nil {
+			seen, err := seenOf(a.Machine, a.CC)
+			if err != nil {
 				return in, err
 			}
-			in.SeenRead = true
+			in.Seen, in.SeenRead = seen, true
 		default:
 			return in, nil
 		}
 	}
+}
+
+// CardGate 는 카드 하나의 관문 미리 보기다(AskerGatesIn): 그 카드의 지금 물은 차례와, 부른 대화가 op 를 한다면의 판정이다.
+type CardGate struct {
+	Open    judge.AskedOpen
+	Verdict judge.GateVerdict
+}
+
+// askerGatesChunk 는 AskerGatesIn 이 카드 행을 한 질의로 읽는 id 수다.
+const askerGatesChunk = 200
+
+// AskerGatesIn 은 읽는 면 q(한 읽기 스냅숏)에서 카드 keys 마다 관문 미리 보기를 낸다: 부른 대화 writer(nil 이면 세션 없는 부름)가 op 를
+// 한다면 judge.AskerGate 가 무엇을 낼까. 수신함 가르기(judge.InboxShare)와 추천의 asker-only 가 쓴다 - 판정은 쓰기 관문과 같은 함수 ·
+// 같은 재료 규칙(cardAsked · fillGate)이고, 쓰기 Tx 밖의 미리 보기라 실제 쓰기는 그 Tx 안에서 다시 잰다.
+//
+// ★ 카드 동일성은 (project, item) 이다 - 같은 id 의 두 프로젝트 카드는 따로 판정하고, 물은 차례의 경계는 카드마다 cardAsked(이동 경계 ·
+// 생성 시각)로 읽는다. 카드 행은 프로젝트마다 묶어 읽고, 물은 대화의 관측은 대화마다 한 번 읽는다. 없는 카드는 차례 밖이다. 읽기 오류는
+// 오류다(못 읽은 것을 「차례 밖」으로 접어 보이지 않는다).
+func AskerGatesIn(ctx context.Context, q Reader, op judge.GateOp, keys []model.ItemRef, writer *judge.CardSession, authMachine string,
+	now time.Time) (map[model.ItemRef]CardGate, error) {
+	out := make(map[model.ItemRef]CardGate, len(keys))
+	byProject := map[string][]string{}
+	var projects []string
+	for _, k := range keys {
+		if _, dup := out[k]; dup {
+			continue
+		}
+		out[k] = CardGate{Verdict: judge.GateVerdict{Kind: judge.OpenNoTurn}}
+		if _, ok := byProject[k.Project]; !ok {
+			projects = append(projects, k.Project)
+		}
+		byProject[k.Project] = append(byProject[k.Project], k.Item)
+	}
+	type row struct{ labels, state, born string }
+	rows := map[model.ItemRef]row{}
+	for _, p := range projects {
+		ids := byProject[p]
+		for len(ids) > 0 {
+			n := min(len(ids), askerGatesChunk)
+			args := []any{p}
+			for _, id := range ids[:n] {
+				args = append(args, id)
+			}
+			err := eachRow(ctx, q, `SELECT id, labels, state, created_at FROM item WHERE project = ? AND id IN (`+qmarks(n)+`)`, args,
+				"관문 미리 보기 카드", func(rs *rowSet) error {
+					var id string
+					var r row
+					if err := rs.Scan(&id, &r.labels, &r.state, &r.born); err != nil {
+						return err
+					}
+					rows[model.ItemRef{Project: p, Item: id}] = r
+					return nil
+				})
+			if err != nil {
+				return nil, err
+			}
+			ids = ids[n:]
+		}
+	}
+	seen := map[[2]string]*judge.ConversationSeen{}
+	seenOf := func(machine, cc string) (*judge.ConversationSeen, error) {
+		k := [2]string{machine, cc}
+		if v, ok := seen[k]; ok {
+			return v, nil
+		}
+		v, err := conversationSeenIn(ctx, q, machine, cc)
+		if err != nil {
+			return nil, err
+		}
+		seen[k] = v
+		return v, nil
+	}
+	for k, r := range rows {
+		open, err := askedOpenOf(ctx, q, k.Project, k.Item, r.labels, r.state, r.born)
+		if err != nil {
+			return nil, err
+		}
+		in := judge.GateInput{Op: op, Asked: open.Asked, Turn: open.Turn, Writer: writer, AuthMachine: authMachine, Now: now}
+		if in, err = fillGate(ctx, q, k.Project, k.Item, in, seenOf); err != nil {
+			return nil, err
+		}
+		v, _ := judge.AskerGateStep(in)
+		out[k] = CardGate{Open: open, Verdict: v}
+	}
+	return out, nil
 }
 
 // signalSeesConversation 은 신호 종류 k 가 대화의 생존 관측인가다: prompt · tool · mcp. commit · push 는 워크트리의 일이라 아니다.

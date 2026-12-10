@@ -203,7 +203,8 @@ func TestWorkerCloseBundleTakesTheFinishRefusal(t *testing.T) {
 	}
 }
 
-// replaySpy 는 다시 태우기가 부르는 서버를 꾸민다: 관문 표지(/healthz 의 asker_gate)를 붙이고, finish 요청의 expect_turn 을 받아 두고,
+// replaySpy 는 다시 태우기가 부르는 서버를 꾸민다: 관문 표지(/healthz 의 asker_gate)를 marker 대로 싣거나 지우고(지우면 표지 없는 옛 판),
+// finish 요청의 expect_turn 을 받아 두고,
 // 원하면 finish 에 409 turn_changed 를 내고, 고른 항목 경로(「<항목>/claim · label · finish」)에 409 asker_only(current.turn)를 낸다.
 type replaySpy struct {
 	marker, turnChanged atomic.Bool
@@ -232,7 +233,7 @@ func (s *replaySpy) posts() int {
 func (s *replaySpy) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == healthzPath && s.marker.Load():
+		case r.Method == http.MethodGet && r.URL.Path == healthzPath:
 			rec := httptest.NewRecorder()
 			next.ServeHTTP(rec, r)
 			var body map[string]any
@@ -240,7 +241,11 @@ func (s *replaySpy) wrap(next http.Handler) http.Handler {
 				http.Error(w, "healthz", http.StatusInternalServerError)
 				return
 			}
-			body["asker_gate"] = true
+			if s.marker.Load() {
+				body["asker_gate"] = true
+			} else {
+				delete(body, "asker_gate")
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(rec.Code)
 			_ = json.NewEncoder(w).Encode(body)
@@ -330,7 +335,7 @@ func TestWorkerReplayResendsANotReadyRefusalUnderTheTurn(t *testing.T) {
 }
 
 // fd finish --expect-turn 은 그 조건을 아는 서버(관문 표지)에만 보낸다 - 표지가 없으면 옛 서버가 칸을 버리고 조건 없이 닫으므로 보내지 않고
-// rc 1(쓰기 0), 음수는 인자 거절 rc 2, 표지가 있으면 실어 보낸다.
+// rc 1(쓰기 0), 음수는 인자 거절 rc 2, 표지가 있으면 실어 보내고 서버가 그 조건으로 판정한다(물은 차례 없는 카드에 차례 5 - turn_changed).
 func TestFinishExpectTurnNeedsTheGateMarker(t *testing.T) {
 	h := newHarness(t)
 	spy := &replaySpy{}
@@ -347,7 +352,7 @@ func TestFinishExpectTurnNeedsTheGateMarker(t *testing.T) {
 		t.Fatalf("관문 표지 없는 서버 rc=%d 쓰기 %d:\n%s", code, spy.posts(), o)
 	}
 	spy.marker.Store(true)
-	if code, o := h.run("", "finish", "wg-et", "--body", "끝", "--expect-turn", "5"); code != 0 {
+	if code, o := h.run("", "finish", "wg-et", "--body", "끝", "--expect-turn", "5"); code != 1 || !strings.Contains(o, "물은 차례가 바뀌었다") {
 		t.Fatalf("관문 표지 있는 서버 rc=%d:\n%s", code, o)
 	}
 	if got := spy.take(); len(got) != 1 || got[0] != 5 {

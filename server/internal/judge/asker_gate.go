@@ -220,6 +220,11 @@ type AskedOpen struct {
 	Asked AskedLimit
 }
 
+// TurnGone 은 차례 조건 expect(처음 진입 id, 0 이면 조건 없음)가 카드의 지금 물은 차례 turn 과 어긋났나다 - 그 차례가 끝났거나(turn 0)
+// 다시 물어 새 차례다. 참이면 그 조건을 실은 finish 는 409 turn_changed(확정 거절)다: 물은 차례 관문에 막혔던 옛 보고로 새 차례를 닫지
+// 않는다. 순수 함수다.
+func TurnGone(expect, turn int64) bool { return expect > 0 && turn != expect }
+
 // TurnBoundAck 는 알림(그 알림이 난 순간의 차례 묶음 notifTurn - nil 은 이 판 앞, 0 은 차례 밖, 양수는 처음 진입 id)이 지금 열린 물은
 // 차례에 묶였나다. 참이면 일반 활동(판단 · 개정 · 놓기)이 그 알림을 확인하지 않는다 - 그 답은 물은 대화가 pick · finish · 손 확인으로
 // 처리한다. 순수 함수다.
@@ -235,7 +240,7 @@ func TurnBoundAck(notifTurn *int64, open AskedOpen) bool {
 // 답의 수신권은 물은 대화에만 있다: 물은 대화 자신(PassAsker)과 관문이 열린 갈래(차례 밖 · 물은 세션 「없음」 · 유예 지남 - 그 답을 맡을
 // 세션이 없어 닫는 쪽이 처리자다)는 지금처럼 확인한다. 선점 행의 마무리(PassHolder) · 세션 없는 쓰기(OpenSessionless)는 닫을 권리만 있고
 // 답을 받은 것이 아니라, 그 차례에 묶인 알림(TurnBoundAck)은 어느 계정 몫이든 처리됨(close)만 적는다. 거절(Refuse)은 관문이 켜지면 닫기에
-// 닿지 않는다 - 그림자 판에서 닿으면 같은 쪽(처리됨만)이다.
+// 닿지 않는다(쓰기 전 409) - 닿더라도 같은 쪽(처리됨만)이다.
 func CloseHeldTurn(in GateInput, v GateVerdict) int64 {
 	switch v.Kind {
 	case PassAsker, OpenNoTurn, OpenNoAsker, OpenAskerGone:

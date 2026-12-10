@@ -533,9 +533,13 @@ func (s *Service) pickExplicit(ctx context.Context, proj model.Project, in PickI
 			if s.pickGap != nil {
 				s.pickGap(pickGapInTx) // 시험의 끼움 자리 - 쓰기 잠금을 쥔 채, 열린 자식을 다시 읽기 직전
 			}
-			// ★ 물은 차례 관문 - 열린 물은 차례 카드의 새 선점(재개 아님)만 잰다. 시도 이벤트 예약 · 선점 쓰기 앞이다(asker_gate.go).
+			// ★ 물은 차례 관문 - 열린 물은 차례 카드의 새 선점(재개 아님)만 잰다. 시도 이벤트 예약 · 선점 쓰기 앞이고, 이 잠금 안에서 주체 ·
+			//   세션을 다시 잰 **뒤**다(requireWriterAs - 철회된 주체는 물은 대화의 current 대신 401 · 403 을 받는다, asker_gate.go).
 			if !fresh.State.Closed() && judge.AskedTurnOpen(fresh.Labels) {
-				if _, _, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID); err != nil {
+				if _, err := s.requireWriterAs(ctx, t, writeProbe{sessionID: in.SessionID}, "pick"); err != nil {
+					return err
+				}
+				if _, _, err := s.askerGate(ctx, t, judge.GatePick, proj.ID, fresh.ID, in.SessionID, 0); err != nil {
 					return err
 				}
 			}
@@ -1055,7 +1059,12 @@ func rejectionOf(id string, err error) *model.Rejection {
 	var refused *store.ClaimRefusedError
 	var children *OpenChildrenError
 	var unread *OpenChildrenUnreadError
+	var askerOnly *AskerOnlyError
 	switch {
+	case errors.As(err, &askerOnly):
+		// 물은 차례 관문 거절은 추천 경로의 탈락 코드(asker-only)와 같은 코드다 - 상세는 서버 문구(살아 있는 끝)다. 유예 뒤 그 카드는 새
+		// 요청으로 집는다(이 200 은 저장 · 재생된다).
+		return &model.Rejection{Item: id, Reason: judge.RejectAskerOnly, Detail: clip(askerOnly.Message(), 200)}
 	case errors.As(err, &children):
 		// 열린 자식 거절은 판정이 낸 줄 그대로다(코드 · 상세 · 명령) - 추천 경로의 탈락 줄과 같은 꼴이다.
 		r := children.Rejection
@@ -1071,6 +1080,43 @@ func rejectionOf(id string, err error) *model.Rejection {
 		code = judge.RejectClosed // 항목이 이미 끝났거나 폐기됐다
 	}
 	return &model.Rejection{Item: id, Reason: code, Detail: clip(err.Error(), 200)}
+}
+
+// askerPreview 는 열린 물은 차례 후보(judge.AskedTurnOpen)마다 「이 세션이 지금 집으면」의 물은 차례 관문 판정을 Candidate.Asker 에
+// 싣는다(거절이면 탈락 사유 asker-only - judge 의 ④c). 쓰기 관문과 같은 판정 · 재료 규칙(store.AskerGatesIn)이고 한 읽기 스냅숏이다 - 실제
+// 선점은 pickExplicit 이 잠금 안에서 다시 잰다. 순위 · 기아 가중에는 안 쓴다. 못 읽으면 pick 실패다(안 보임은 없음이 아니다).
+func (s *Service) askerPreview(ctx context.Context, sessionID string, cands []judge.Candidate) error {
+	var keys []model.ItemRef
+	for _, c := range cands {
+		if !c.Item.State.Closed() && judge.AskedTurnOpen(c.Item.Labels) {
+			keys = append(keys, model.ItemRef{Project: c.Item.Project, Item: c.Item.ID})
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return s.st.ReadTx(ctx, func(r store.Reader) error {
+		var writer *judge.CardSession
+		if sessionID != "" {
+			w, ok, err := store.SessionConversationIn(ctx, r, sessionID)
+			if err != nil {
+				return err
+			}
+			if ok {
+				writer = &w
+			}
+		}
+		gates, err := store.AskerGatesIn(ctx, r, judge.GatePick, keys, writer, store.AuthMachineOf(principalOf(ctx)), s.now())
+		if err != nil {
+			return err
+		}
+		for i := range cands {
+			if g, ok := gates[model.ItemRef{Project: cands[i].Item.Project, Item: cands[i].Item.ID}]; ok {
+				cands[i].Asker = g.Verdict
+			}
+		}
+		return nil
+	})
 }
 
 // siblingIndex 는 후보들에 걸린 판단 링크를 모아 judge 가 쓸 색인으로 만든다.
@@ -1454,6 +1500,9 @@ func (s *Service) candidates(ctx context.Context, proj model.Project, sessionID 
 		// Needs 는 .flightdeck.yaml 의 resources 에서 온다. Tier A 에는 그 파일을 읽는
 		// 코드가 없으므로 **비어 있다** — 지어내지 않는다. 자원 축은 그때 살아난다.
 		cands = append(cands, c)
+	}
+	if err := s.askerPreview(ctx, sessionID, cands); err != nil {
+		return nil, "", 0, err
 	}
 	scope := fmt.Sprintf("후보 = 열린 항목 %d건 + 살아 있는 세션이 쥔 항목 %d건. "+
 		"살아 있지 않은 세션이 쥔 항목은 후보에 없다", len(open), claimedCount)

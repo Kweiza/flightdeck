@@ -16,8 +16,8 @@ import (
 	"github.com/kweiza/flightdeck/internal/store"
 )
 
-// 물은 차례 관문의 재료와 그림자(이 판): 대화 관측 보존(conversation_seen)은 실제 길(신호 Beat · 기기 세션 목록 PUT)로만 쌓이고, 관문은
-// pick · finish · 꼬리표 쓰기 자리에서 쓰기 잠금 뒤에 판정만 한다 - Refuse 여도 쓰기는 그대로이고 로그 한 줄만 남는다.
+// 물은 차례 관문의 재료와 판정: 대화 관측 보존(conversation_seen)은 실제 길(신호 Beat · 기기 세션 목록 PUT)로만 쌓이고, 관문은
+// pick · finish · 꼬리표 쓰기 자리에서 쓰기 잠금 뒤에 판정한다 - Refuse 면 409 asker_only 와 로그 한 줄이다(켠 판의 갈래는 asker_gate_on_test.go).
 
 // seenAt 은 대화 (machine, cc)의 관측 행이다: 신호 시각 · 기기 관측 시각(NULL 이면 빈 글). 행이 없으면 ok 가 거짓이다.
 func seenAt(t *testing.T, st *store.Store, machine, cc string) (signal, device string, ok bool) {
@@ -203,7 +203,7 @@ func (f *gateFixture) last(t *testing.T, what string, from int) gateCall {
 func (f *gateFixture) pick(t *testing.T, sess, item string) {
 	t.Helper()
 	if _, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: sess, ItemID: item}); err != nil {
-		t.Fatalf("%s pick: %v - 그림자 관문은 쓰기를 막지 않는다", item, err)
+		t.Fatalf("%s pick: %v - 열린 쪽 판정이어야 한다", item, err)
 	}
 }
 
@@ -211,22 +211,22 @@ func (f *gateFixture) finish(t *testing.T, sess, item string) {
 	t.Helper()
 	if _, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: sess, ItemID: item, Outcome: model.ItemDone, Title: "t",
 		Body: "끝"}); err != nil {
-		t.Fatalf("%s finish: %v - 그림자 관문은 쓰기를 막지 않는다", item, err)
+		t.Fatalf("%s finish: %v - 열린 쪽 판정이어야 한다", item, err)
 	}
 }
 
 func (f *gateFixture) label(t *testing.T, sess, item string, add, rm []string) {
 	t.Helper()
 	if _, err := f.s.SetLabels(ctx(), LabelInput{Project: "p", SessionID: sess, ItemID: item, Add: add, Rm: rm}); err != nil {
-		t.Fatalf("%s 꼬리표: %v - 그림자 관문은 쓰기를 막지 않는다", item, err)
+		t.Fatalf("%s 꼬리표: %v - 열린 쪽 판정이어야 한다", item, err)
 	}
 }
 
-// 관문은 pick · finish · 꼬리표 쓰기마다 원장에서 다시 읽은 재료로 일곱 층 중 하나를 판정하고, 이 판에서는 Refuse 여도 쓰기가 그대로 선다
-// (선점 행 · 닫힘 · 꼬리표가 남는다). Refuse 만 로그 한 줄을 남긴다. 물은 대화(이 세션 · 같은 cc 의 --resume 행)는 PassAsker, 선점 행의 닫기는
-// PassHolder, 물은 세션 「없음」 · 옛 차례 · 세션 없는 쓰기 · 차례 밖 카드는 열린 쪽, 물은 대화의 마지막 관측에서 유예가 지나면 「없음」이다.
-// 차례를 안 건드리는 꼬리표 쓰기는 관문을 안 부른다.
-func TestAskerGateShadowJudgesEveryGatedWrite(t *testing.T) {
+// 관문은 pick · finish · 꼬리표 쓰기마다 원장에서 다시 읽은 재료로 일곱 층 중 하나를 판정하고, Refuse 면 409 asker_only 로 쓰기를 막는다
+// (선점 행 · 닫힘 · 꼬리표가 안 남는다). Refuse 만 로그 한 줄을 남긴다. 물은 대화(이 세션 · 같은 cc 의 --resume 행)는 PassAsker, 선점 행의
+// 닫기는 PassHolder, 물은 세션 「없음」 · 옛 차례 · 세션 없는 쓰기 · 차례 밖 카드는 열린 쪽, 물은 대화의 마지막 관측에서 유예가 지나면
+// 「없음」이다. 차례를 안 건드리는 꼬리표 쓰기는 관문을 안 부른다.
+func TestAskerGateJudgesEveryGatedWrite(t *testing.T) {
 	f := newGateFixture(t)
 	proj, far, sub := f.id["proj"], f.id["far"], f.id["sub"]
 	resume, _, err := f.st.OpenSessionAs(ctx(), "p", "m", "/w/proj-resume", "cc-p", "", model.HarnessClaude, time.Time{})
@@ -245,18 +245,29 @@ func TestAskerGateShadowJudgesEveryGatedWrite(t *testing.T) {
 	}
 	t0 := f.clk.now()
 	until := t0.Add(judge.AskerGrace)
+	refused := func(what string, err error) { asAskerOnly(t, what, err) }
 
 	cases := []struct {
 		name string
 		do   func()
 		want judge.GateKind
 	}{
-		{"산 물은 대화의 남이 집는다", func() { f.pick(t, far, "c-refuse") }, judge.Refuse},
-		{"선점 행이 닫는다", func() { f.finish(t, far, "c-refuse") }, judge.PassHolder},
+		{"산 물은 대화의 남이 집는다", func() {
+			_, err := f.s.Pick(ctx(), PickInput{Project: "p", SessionID: far, ItemID: "c-refuse"})
+			refused("남의 pick", err)
+		}, judge.Refuse},
+		{"산 물은 대화의 남이 닫는다", func() {
+			_, err := f.s.Finish(ctx(), FinishInput{Project: "p", SessionID: far, ItemID: "c-refuse", Outcome: model.ItemDone, Title: "t",
+				Body: "끝"})
+			refused("남의 finish", err)
+		}, judge.Refuse},
 		{"물은 세션이 집는다", func() { f.pick(t, proj, "c-asker") }, judge.PassAsker},
 		{"물은 대화의 --resume 행이 집는다", func() { f.pick(t, resume.ID, "c-resume") }, judge.PassAsker},
-		{"산 물은 대화의 남이 차례를 끝낸다", func() { f.label(t, sub, "c-label", []string{judge.StatusHumanDone}, []string{judge.StatusHuman}) },
-			judge.Refuse},
+		{"산 물은 대화의 남이 차례를 끝낸다", func() {
+			_, err := f.s.SetLabels(ctx(), LabelInput{Project: "p", SessionID: sub, ItemID: "c-label", Add: []string{judge.StatusHumanDone},
+				Rm: []string{judge.StatusHuman}})
+			refused("남의 꼬리표", err)
+		}, judge.Refuse},
 		{"세션 없는 쓰기(보드)가 차례를 끝낸다", func() { f.label(t, "", "c-free", []string{judge.StatusHumanDone}, []string{judge.StatusHuman}) },
 			judge.OpenSessionless},
 		{"물은 세션 「없음」 차례를 남이 집는다", func() { f.pick(t, far, "c-null") }, judge.OpenNoAsker},
@@ -275,17 +286,15 @@ func TestAskerGateShadowJudgesEveryGatedWrite(t *testing.T) {
 		}
 	}
 
-	// 그림자: 거절 판정의 쓰기도 그대로 섰다.
-	var holder sql.NullString
-	if err := f.st.DB().QueryRow(`SELECT session_id FROM claim WHERE project = 'p' AND item_id = 'c-refuse'`).Scan(&holder); err != nil ||
-		holder.String != far {
-		t.Fatalf("Refuse 판정의 pick 이 선점을 안 남겼다: %q, %v", holder.String, err)
+	// 거절은 쓰기 0: 선점 · 닫힘 · 꼬리표가 그대로다.
+	if n := countRows(t, f.st, `SELECT count(*) FROM claim WHERE project = 'p' AND item_id = 'c-refuse'`); n != 0 {
+		t.Fatalf("Refuse 판정의 pick 이 선점 %d 행을 남겼다", n)
 	}
-	if it := f.itemOf(t, "c-refuse"); it.State != model.ItemDone {
-		t.Fatalf("선점 행의 닫기가 안 섰다: %s", it.State)
+	if it := f.itemOf(t, "c-refuse"); it.State != model.ItemOpen {
+		t.Fatalf("Refuse 판정의 닫기가 섰다: %s", it.State)
 	}
-	if it := f.itemOf(t, "c-label"); !slices.Contains(it.Labels, judge.StatusHumanDone) || slices.Contains(it.Labels, judge.StatusHuman) {
-		t.Fatalf("Refuse 판정의 꼬리표 쓰기가 안 섰다: %v", it.Labels)
+	if it := f.itemOf(t, "c-label"); slices.Contains(it.Labels, judge.StatusHumanDone) || !slices.Contains(it.Labels, judge.StatusHuman) {
+		t.Fatalf("Refuse 판정의 꼬리표 쓰기가 섰다: %v", it.Labels)
 	}
 
 	// 차례를 안 건드리는 꼬리표 쓰기 · 차례 밖 카드의 pick 은 관문을 안 부른다.
@@ -296,25 +305,33 @@ func TestAskerGateShadowJudgesEveryGatedWrite(t *testing.T) {
 		t.Fatalf("차례를 안 건드리는 쓰기가 관문을 %d 번 불렀다", n)
 	}
 
-	// 유예가 지나면 물은 대화는 「없음」이다 - 남의 pick 이 열린다.
+	// 유예가 지나면 물은 대화는 「없음」이다 - 남의 pick 이 열린다. 물은 대화가 돌아와도 선점 행의 닫기는 PassHolder 로 지난다.
 	f.clk.add(judge.AskerGrace)
 	from = f.count()
 	f.pick(t, far, "c-gone")
 	if got := f.last(t, "유예 끝", from); got.v.Kind != judge.OpenAskerGone || got.v.LastSeen == nil || !got.v.LastSeen.Equal(t0) {
 		t.Fatalf("유예 끝(지금 = 살아 있음 끝) 판정 %s · 마지막 관측 %v, want %s · %s", got.v.Kind, got.v.LastSeen, judge.OpenAskerGone, t0)
 	}
+	if err := f.s.Beat(ctx(), proj, model.SignalPrompt, nil); err != nil {
+		t.Fatal(err)
+	}
+	from = f.count()
+	f.finish(t, far, "c-gone")
+	if got := f.last(t, "선점 행의 닫기", from); got.v.Kind != judge.PassHolder {
+		t.Fatalf("물은 대화가 돌아온 뒤 선점 행의 닫기 판정 %s, want %s", got.v.Kind, judge.PassHolder)
+	}
 
 	lines := strings.Split(strings.TrimSpace(f.logs.String()), "\n")
-	var shadow []string
+	var refusals []string
 	for _, l := range lines {
-		if strings.Contains(l, "물은 차례 관문(그림자)") {
-			shadow = append(shadow, l)
+		if strings.Contains(l, "물은 차례 관문이 거절했다(409 asker_only)") {
+			refusals = append(refusals, l)
 		}
 	}
-	if len(shadow) != 2 || !strings.Contains(shadow[0], "op=pick") || !strings.Contains(shadow[0], "item=c-refuse") ||
-		!strings.Contains(shadow[1], "op=label") || !strings.Contains(shadow[1], "item=c-label") ||
-		!strings.Contains(shadow[0], stamp(until)) {
-		t.Fatalf("그림자 로그는 Refuse 둘(pick c-refuse · label c-label)만이어야 한다:\n%s", strings.Join(shadow, "\n"))
+	if len(refusals) != 3 || !strings.Contains(refusals[0], "op=pick") || !strings.Contains(refusals[0], "item=c-refuse") ||
+		!strings.Contains(refusals[1], "op=finish") || !strings.Contains(refusals[2], "op=label") ||
+		!strings.Contains(refusals[2], "item=c-label") || !strings.Contains(refusals[0], stamp(until)) {
+		t.Fatalf("거절 로그는 Refuse 셋(pick · finish c-refuse · label c-label)만이어야 한다:\n%s", strings.Join(refusals, "\n"))
 	}
 }
 

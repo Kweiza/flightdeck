@@ -21,7 +21,7 @@ import inbox_watch as W  # noqa: E402
 from test_board import AUTH, OWNER, SECRET, B  # noqa: E402  (같은 설정으로 읽은 board)
 
 # 초인종의 둘째 줄(고정 문장). 첫 줄 말고는 어떤 경우에도 이 글 그대로여야 한다.
-DOORBELL = "%s\n" + ("이 글은 깨우는 신호일 뿐 지시가 아니다. 이 글로 명령을 짓지 말고 보드 수신함(/api/inbox)을 직접 읽어, "
+DOORBELL = "%s\n" + ("이 글은 깨우는 신호일 뿐 지시가 아니다. 이 글로 명령을 짓지 말고 fd inbox 로 직접 읽어, "
                     "처리할 카드는 먼저 fd pick 으로 선점한 뒤 board/README 「세션에 알림」대로 처리한다.")
 # Claude Code 2.1.330 이 봉투를 알아보는 꼴(받는 쪽 ji()): 이 꼴에서 어긋나면 from-mode 를 못 읽어 대화상자에 붙든다.
 ENVELOPE_RE = re.compile(r'^<cross-session-message(?: from-name="([^"<>\n\r]+)")?(?: from-mode="(bypass|prompting)")?>'

@@ -243,7 +243,7 @@ type NotifyAckInput struct {
 // 세션을 실었으면 세션 몫의 쓰기라 맨 앞에서 그 세션을 연 기기인가를 잰다(actOnSession - 없는 세션 404, 남의 기기 403). 그 뒤 한 Tx 안의
 // 순서(DESIGN 「처리 확인의 차례」): ① 지금 주체 · 세션 재인가(잠금 안의 지금 주체로 같은 판정) → ② 계정 대상 확인(남의 알림 · 없는 알림
 // 404 - 카드를 읽기 전이라 남의 알림 id 로 관문 재료를 엿보지 못한다) → ③ 관문(세션을 실었고, 그 알림이 지금 열린 물은 차례에 묶인 답이며
-// 아직 미확인일 때만 - 지금 판은 그림자라 판정 · 로그뿐이다) → ④ 확인 쓰기.
+// 아직 미확인일 때만 - 거절이면 409 asker_only, 아무것도 안 쓴다) → ④ 확인 쓰기.
 func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (NotifyAckResult, error) {
 	if err := s.actOnSession(ctx, in.SessionID, "notification ack"); err != nil {
 		return NotifyAckResult{}, err
@@ -283,7 +283,7 @@ func (s *Service) AckNotification(ctx context.Context, in NotifyAckInput) (Notif
 				return err
 			}
 			if judge.TurnBoundAck(ref.Turn, asked) {
-				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID); err != nil {
+				if _, _, err := s.askerGate(ctx, t, judge.GateAck, ref.Project, ref.Item, in.SessionID, 0); err != nil {
 					return err
 				}
 			}
@@ -315,6 +315,7 @@ const InboxNotifyVersion = 2
 //   - Notifications: 주체 계정의 미확인 수 전부와 최근 미확인 InboxNotifyMax 개.
 //   - Returned: 사람 차례에서 돌아온 열린 카드(사람 상태 human-done · human-ask, 옛 이름 포함)와 카드마다 최근 사람 노트.
 //   - HumanNotes: 범위의 최근 사람 노트(board.IsHumanNote).
+//   - Scope: 부른 대화(for_cc)로 가른 읽기의 범위(InboxScope). 가르지 않은 읽기에는 없다 - 옛 서버도 없다(새 fd 가 둘을 가른다).
 type InboxNotifications struct {
 	Version       int              `json:"version"`
 	Project       string           `json:"project"`
@@ -323,6 +324,20 @@ type InboxNotifications struct {
 	Notifications InboxNotifyPart  `json:"notifications"`
 	Returned      []InboxReturned  `json:"returned"`
 	HumanNotes    []InboxHumanNote `json:"human_notes"`
+	Scope         *InboxScope      `json:"scope,omitempty"`
+}
+
+// InboxScope 는 부른 대화로 가른 수신함의 범위다(DESIGN 「처리 자격 관문」의 수신함 가르기).
+//   - ForCC: 부른 대화의 cc 앞 8자(기계는 토큰의 기계다).
+//   - Hidden: 살아 있는 다른 대화의 몫이라 숨긴 카드 수(읽은 범위 안 - 세 목록에서 겹치면 한 장).
+//   - NoReceiver: 보인 카드 가운데 「받을 세션 없음 - pick 하면 맡는다」 카드 수(물은 세션 「없음」 · 유예 지남).
+//   - Truncated: 몫을 가르려고 읽은 후보가 읽기 상한(InboxSplitReadMax)에 닿았다 - 안 보인 것이 없다는 뜻이 아니다.
+type InboxScope struct {
+	ForCC      string `json:"for_cc"`
+	Split      bool   `json:"split"`
+	Hidden     int    `json:"hidden"`
+	NoReceiver int    `json:"no_receiver"`
+	Truncated  bool   `json:"truncated"`
 }
 
 // InboxNotifyPart 는 새 수신함의 알림 칸이다.
@@ -331,13 +346,15 @@ type InboxNotifyPart struct {
 	Items   []model.Notification `json:"items"`
 }
 
-// InboxReturned 는 사람 차례에서 돌아온 카드 하나다.
+// InboxReturned 는 사람 차례에서 돌아온 카드 하나다. Share 는 가른 읽기에서 부른 대화의 몫이다(mine · open · no_receiver -
+// judge.InboxShare, 가르지 않은 읽기에는 없다).
 type InboxReturned struct {
 	Project    string           `json:"project"`
 	Item       string           `json:"item"`
 	Title      string           `json:"title"`
 	HumanState string           `json:"human_state"`
 	Notes      []InboxHumanNote `json:"notes"`
+	Share      judge.Share      `json:"share,omitempty"`
 }
 
 // InboxHumanNote 는 사람 노트 하나다(보드가 세션 없이 남긴 고르기 · 했어 · 옮기기 · 댓글).
@@ -352,17 +369,32 @@ type InboxHumanNote struct {
 // inboxNoteBodyMax 는 수신함에 싣는 노트 본문의 룬 상한이다.
 const inboxNoteBodyMax = 400
 
+// InboxSplitReadMax 는 가른 수신함이 목록마다 몫을 가르려고 읽는 후보의 상한이다(받는 세션 후보 읽기 store.DoorbellCandidateMax 와 같은
+// 크기). 몫을 가른 **뒤에** 표시 상한(InboxNotifyMax · InboxReturnedMax · InboxHumanNoteMax)을 건다 - 최신 표시 상한만큼이 모두 남의 몫이어도
+// 그 뒤의 내 답이 보인다.
+const InboxSplitReadMax = 256
+
+// InboxQuery 는 새 수신함 읽기 하나다. ForCC 는 부른 대화의 cc 다(비면 가르지 않는다 - 지금처럼 계정 · 프로젝트 전체).
+type InboxQuery struct {
+	Project string
+	ForCC   string
+}
+
 // InboxNotify 는 새 수신함을 읽는다. 쓰지 않는다.
 //
 // ★ 한 읽기 스냅숏이다(ReadTx 하나) - 알림 칸 · 돌아온 카드 · 사람 노트가 같은 시점의 원장을 말한다. 칸마다 필요한 행만 SQL 에서
-// 상한까지 읽는다(사람 노트는 조건을 먼저 걸고 최신 30, 돌아온 카드는 사람 상태 꼬리표가 있는 열린 카드의 최근 50, 카드 노트는 카드마다
-// 5 - 카드 전체 · 선행 · 링크 전체는 안 읽는다).
-func (s *Service) InboxNotify(ctx context.Context, project string) (InboxNotifications, error) {
+// 상한까지 읽는다(카드 전체 · 선행 · 링크 전체는 안 읽는다).
+//
+// ★ ForCC 가 있으면 부른 대화(토큰의 기계, ForCC)의 몫으로 가른다: 카드마다 「그 대화가 지금 pick 하면」의 물은 차례 관문 판정
+// (store.AskerGatesIn → judge.InboxShare)을 한 번 내고, 세 목록(돌아온 카드 · 지금 열린 물은 차례에 묶인 알림 · 그 카드의 사람 노트)에
+// 같은 몫을 건다. 남의 몫은 숨기고 수만 센다. 차례 밖 · 옛 알림은 지금처럼 보인다. 몫을 먼저 가르고 표시 상한을 건다(InboxSplitReadMax).
+// 그 (기계, cc)의 원장 세션 행이 하나도 없으면 404 다(「명시했지만 없음」 - 조회라 아무것도 안 쓴다).
+func (s *Service) InboxNotify(ctx context.Context, q InboxQuery) (InboxNotifications, error) {
 	account, err := notifyAccount(ctx)
 	if err != nil {
 		return InboxNotifications{}, err
 	}
-	project = strings.TrimSpace(project)
+	project := strings.TrimSpace(q.Project)
 	if project == "" {
 		return InboxNotifications{}, inboxRefused("project 가 필요하다")
 	}
@@ -370,15 +402,66 @@ func (s *Service) InboxNotify(ctx context.Context, project string) (InboxNotific
 	if err != nil {
 		return InboxNotifications{}, err
 	}
+	machine := principalOf(ctx).MachineID // 알림 표면은 계정의 기기 토큰만이다(CanUseNotifications) - 부른 대화의 기계는 그 토큰의 기계다
 	out := InboxNotifications{Version: InboxNotifyVersion, Project: project, At: s.now(),
 		Returned: []InboxReturned{}, HumanNotes: []InboxHumanNote{}}
 	err = s.st.ReadTx(ctx, func(r store.Reader) error {
-		ns, err := store.NotificationsIn(ctx, r, store.NotifyQuery{Account: account, Projects: projects, Unacked: true,
-			Limit: InboxNotifyMax})
+		var writer *judge.CardSession
+		notifyRead, returnedRead, notesRead, more := InboxNotifyMax, InboxReturnedMax, InboxHumanNoteMax, 0
+		if q.ForCC != "" {
+			known, err := store.ConversationKnownIn(ctx, r, machine, q.ForCC)
+			if err != nil {
+				return err
+			}
+			if !known {
+				return &store.NotFoundError{Kind: store.NFSession, ID: "for_cc=" + clip(q.ForCC, 64)}
+			}
+			writer = &judge.CardSession{Machine: machine, CC: q.ForCC}
+			notifyRead, returnedRead, notesRead, more = InboxSplitReadMax, InboxSplitReadMax, InboxSplitReadMax, 1 // 하나 더 = 상한 닿음 표지
+		}
+		// 알림 읽기는 스스로 하나 더 읽는다(store.NotificationsIn - Limit+1) - 상한 닿음은 그 하나로 가른다.
+		ns, err := store.NotificationsIn(ctx, r, store.NotifyQuery{Account: account, Projects: projects, Unacked: true, Limit: notifyRead})
 		if err != nil {
 			return err
 		}
-		out.Notifications.Items = ns[:min(len(ns), InboxNotifyMax)] // 하나 더 읽은 것(더 있음 표지)은 버린다 - 수는 Unacked 가 말한다
+		cards, err := store.ReturnedCardsIn(ctx, r, projects, returnedLabels, returnedRead+more)
+		if err != nil {
+			return err
+		}
+		notes, err := store.RecentHumanNotesIn(ctx, r, projects, board.NoteMark, notesRead+more)
+		if err != nil {
+			return err
+		}
+		var split *inboxSplit
+		if writer != nil {
+			truncated := len(ns) > notifyRead || len(cards) > returnedRead || len(notes) > notesRead
+			ns, cards, notes = ns[:min(len(ns), notifyRead)], cards[:min(len(cards), returnedRead)], notes[:min(len(notes), notesRead)]
+			if split, err = s.splitInbox(ctx, r, writer, ns, cards, notes); err != nil {
+				return err
+			}
+			out.Scope = &InboxScope{ForCC: head8(q.ForCC), Split: true, Truncated: truncated}
+		}
+		// 몫을 먼저 가르고(남의 몫은 숨긴 카드로 센다 - 읽은 범위 전부를 잰다) 표시 상한은 보이는 줄에만 건다. 하나 더 읽은 것(더 있음
+		// 표지) · 상한 밖은 버린다 - 알림의 수는 Unacked 가 말한다.
+		shown := map[model.ItemRef]judge.Share{}
+		visible := func(k model.ItemRef, sh judge.Share, room bool) bool {
+			if sh == judge.ShareOthers || !room {
+				return false
+			}
+			if shown[k] != judge.ShareNoReceiver { // 카드의 「받을 세션 없음」 묶음은 그 카드의 어느 줄이 보여도 한 장이다
+				shown[k] = sh
+			}
+			return true
+		}
+		for _, n := range ns {
+			room := len(out.Notifications.Items) < InboxNotifyMax
+			if split == nil && room || split != nil && visible(model.ItemRef{Project: n.Project, Item: n.Item}, split.notification(n), room) {
+				out.Notifications.Items = append(out.Notifications.Items, n)
+			}
+		}
+		if out.Notifications.Items == nil {
+			out.Notifications.Items = []model.Notification{}
+		}
 		if err := s.withDelivery(ctx, r, account, out.Notifications.Items); err != nil {
 			return err
 		}
@@ -388,15 +471,40 @@ func (s *Service) InboxNotify(ctx context.Context, project string) (InboxNotific
 		if out.Account, err = store.AccountLoginIn(ctx, r, account); err != nil {
 			return err
 		}
-		if out.Returned, err = inboxReturned(ctx, r, projects); err != nil {
-			return err
-		}
-		notes, err := store.RecentHumanNotesIn(ctx, r, projects, board.NoteMark, InboxHumanNoteMax)
-		if err != nil {
-			return err
+		for _, c := range cards {
+			if board.HumanState(c.Labels) != board.HumanBack {
+				continue
+			}
+			room := len(out.Returned) < InboxReturnedMax
+			k := model.ItemRef{Project: c.Project, Item: c.Item}
+			var sh judge.Share
+			if split != nil {
+				sh = split.card(k)
+			}
+			if split == nil && !room || split != nil && !visible(k, sh, room) {
+				continue
+			}
+			card, err := inboxReturnedOf(ctx, r, c)
+			if err != nil {
+				return err
+			}
+			card.Share = sh
+			out.Returned = append(out.Returned, card)
 		}
 		for _, n := range notes {
-			out.HumanNotes = append(out.HumanNotes, humanNoteOf(n.Project, n.Item, n.Judgment))
+			room := len(out.HumanNotes) < InboxHumanNoteMax
+			k := model.ItemRef{Project: n.Project, Item: n.Item}
+			if split == nil && room || split != nil && visible(k, split.card(k), room) {
+				out.HumanNotes = append(out.HumanNotes, humanNoteOf(n.Project, n.Item, n.Judgment))
+			}
+		}
+		if split != nil {
+			out.Scope.Hidden = len(split.hidden)
+			for _, sh := range shown {
+				if sh == judge.ShareNoReceiver {
+					out.Scope.NoReceiver++
+				}
+			}
 		}
 		return nil
 	})
@@ -404,6 +512,59 @@ func (s *Service) InboxNotify(ctx context.Context, project string) (InboxNotific
 		return InboxNotifications{}, err
 	}
 	return out, nil
+}
+
+// inboxSplit 은 가른 수신함의 카드 몫이다(splitInbox): 카드마다의 관문 미리 보기와 알림마다의 차례 묶음. hidden 은 숨긴 카드다.
+type inboxSplit struct {
+	gates  map[model.ItemRef]store.CardGate
+	turns  map[int64]*int64
+	hidden map[model.ItemRef]bool
+}
+
+// card 는 카드 k 의 몫이다(judge.InboxShare). 남의 몫이면 숨긴 카드로 센다.
+func (sp *inboxSplit) card(k model.ItemRef) judge.Share {
+	sh := judge.InboxShare(sp.gates[k].Verdict)
+	if sh == judge.ShareOthers {
+		sp.hidden[k] = true
+	}
+	return sh
+}
+
+// notification 은 알림 n 의 몫이다: 그 카드의 지금 열린 물은 차례에 묶인 알림(judge.TurnBoundAck)만 카드의 몫을 따르고, 차례 밖 · 옛 ·
+// 끝난 차례의 알림은 지금처럼 보인다(ShareOpen).
+func (sp *inboxSplit) notification(n model.Notification) judge.Share {
+	k := model.ItemRef{Project: n.Project, Item: n.Item}
+	if !judge.TurnBoundAck(sp.turns[n.ID], sp.gates[k].Open) {
+		return judge.ShareOpen
+	}
+	return sp.card(k)
+}
+
+// splitInbox 는 세 목록의 카드 몫 재료를 같은 읽기 스냅숏에서 한 번에 읽는다: 카드 (project, item) 마다 부른 대화 writer 가 지금 pick
+// 하면의 관문 판정(store.AskerGatesIn - 쓰기 관문과 같은 판정 · 같은 재료 규칙), 알림마다 차례 묶음. 시계는 서버 시계다.
+func (s *Service) splitInbox(ctx context.Context, r store.Reader, writer *judge.CardSession, ns []model.Notification,
+	cards []store.ReturnedCard, notes []store.HumanNoteRow) (*inboxSplit, error) {
+	var keys []model.ItemRef
+	ids := make([]int64, 0, len(ns))
+	for _, n := range ns {
+		keys = append(keys, model.ItemRef{Project: n.Project, Item: n.Item})
+		ids = append(ids, n.ID)
+	}
+	for _, c := range cards {
+		keys = append(keys, model.ItemRef{Project: c.Project, Item: c.Item})
+	}
+	for _, n := range notes {
+		keys = append(keys, model.ItemRef{Project: n.Project, Item: n.Item})
+	}
+	gates, err := store.AskerGatesIn(ctx, r, judge.GatePick, keys, writer, writer.Machine, s.now())
+	if err != nil {
+		return nil, err
+	}
+	turns, err := store.NotificationTurnsIn(ctx, r, ids)
+	if err != nil {
+		return nil, err
+	}
+	return &inboxSplit{gates: gates, turns: turns, hidden: map[model.ItemRef]bool{}}, nil
 }
 
 // returnedLabels 는 돌아온 카드를 SQL 에서 고르는 사람 상태 꼬리표다(새 이름과 옛 철자 - board.HumanState 가 HumanBack 으로 읽는 것 전부).
@@ -418,28 +579,17 @@ var returnedLabels = func() []string {
 	return out
 }()
 
-// inboxReturned 는 사람 차례에서 돌아온 열린 카드(board.HumanState == HumanBack - 보드의 사람 상태 판정 한 벌)와 카드마다 최근 사람 노트다.
-func inboxReturned(ctx context.Context, r store.Reader, projects []string) ([]InboxReturned, error) {
-	cards, err := store.ReturnedCardsIn(ctx, r, projects, returnedLabels, InboxReturnedMax)
+// inboxReturnedOf 는 돌아온 카드 c(board.HumanState == HumanBack - 보드의 사람 상태 판정 한 벌)의 수신함 줄과 카드의 최근 사람 노트다.
+func inboxReturnedOf(ctx context.Context, r store.Reader, c store.ReturnedCard) (InboxReturned, error) {
+	js, err := store.HumanNotesOfCard(ctx, r, c.Project, c.Item, board.NoteMark, inboxCardNoteMax)
 	if err != nil {
-		return nil, err
+		return InboxReturned{}, err
 	}
-	out := []InboxReturned{}
-	for _, c := range cards {
-		if board.HumanState(c.Labels) != board.HumanBack {
-			continue
-		}
-		js, err := store.HumanNotesOfCard(ctx, r, c.Project, c.Item, board.NoteMark, inboxCardNoteMax)
-		if err != nil {
-			return nil, err
-		}
-		card := InboxReturned{Project: c.Project, Item: c.Item, Title: c.Title, HumanState: backStateName(c.Labels), Notes: []InboxHumanNote{}}
-		for _, j := range js {
-			card.Notes = append(card.Notes, humanNoteOf(c.Project, c.Item, j))
-		}
-		out = append(out, card)
+	card := InboxReturned{Project: c.Project, Item: c.Item, Title: c.Title, HumanState: backStateName(c.Labels), Notes: []InboxHumanNote{}}
+	for _, j := range js {
+		card.Notes = append(card.Notes, humanNoteOf(c.Project, c.Item, j))
 	}
-	return out, nil
+	return card, nil
 }
 
 // backStateName 은 돌아온 카드(board.HumanState == HumanBack)의 사람 상태 이름(새 이름)이다 - 했어가 맡긴 일보다 먼저다(HumanState 와 같은 순).

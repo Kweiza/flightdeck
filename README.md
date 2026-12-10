@@ -338,7 +338,7 @@ every account that launched a coordinator session within 24 hours in that card's
 person's own account is not dropped - whoever pressed the button may own a coordinator session on another machine.
 
 ```bash
-fd inbox                 # your account's unacknowledged notifications · cards back from the human's turn · recent human notes
+fd inbox                 # your account's unacknowledged notifications · cards back from the human's turn · recent human notes (inside a session: that conversation's share only)
 fd inbox --json          # the same, as the server's reply
 fd inbox ack 41          # acknowledge notification #41 by hand
 ```
@@ -350,11 +350,38 @@ the unacknowledged count. A claim not bound to an account (a shared token, say) 
 cannot tell who took the card. One exception: while the card has an open asked turn, the answers made in that turn belong to the
 asking conversation - a judgment (`note`), a revision or a release of one's own claim does not acknowledge them; `pick`, `finish` or
 the manual ack (`fd inbox ack` - typed inside a session it is sent as that session's ack) clears them. Even `finish` acknowledges them
-only when the asking conversation closes the card or that conversation has already ended; otherwise (a session holding someone
-else's claim, a close without a session, another session while the asking conversation is alive) they are "handled". While anything is unacknowledged, MCP and CLI reply tails carry one line, "보드 알림 미확인 n건,
-`fd inbox`" ("보드 알림: 못 읽었다" when the count could not be read). That line only goes to a coordinator session a person launched
-(Claude Code opened in a terminal - the launch record the SessionStart hook writes); unattended sessions such as `claude -p` or SDK
-workers never get it, and neither does a reply served from the cache while the server is unreachable.
+only when the asking conversation closes the card or that conversation has already ended; otherwise (the session holding the card's
+claim, a close without a session) they are "handled". While anything is unacknowledged, MCP and CLI reply tails carry one line,
+"보드 알림 미확인 n건, `fd inbox`" ("보드 알림: 못 읽었다" when the count could not be read). That line only goes to a coordinator session a
+person launched (Claude Code opened in a terminal - the launch record the SessionStart hook writes); unattended sessions such as
+`claude -p` or SDK workers never get it, and neither does a reply served from the cache while the server is unreachable.
+
+**The asked-turn gate.** While the card has an open asked turn and the asking conversation is alive (last observation + 15 minutes - a
+device observation gets 120 more seconds), only the asking conversation handles the card: a new claim (not a resume), `finish`, a label
+write that changes the human state, ends the turn or asks again, and the manual ack of that turn's answer. Another session's write is
+refused with 409 `asker_only` and writes nothing - the reply says whose share it is, until when that conversation is taken as alive,
+and what to do. The receiving session skips the card. The refusal releases nothing, so drop a claim you hold with `fd pick --leave` and a
+landing lane you hold with `fd land --leave`. Once the asking conversation goes quiet, the same request goes through after the grace
+period (the refusal is not kept in the idempotency record). A person can end the turn by moving the card on the board. What passes: the
+asking conversation (`--resume` with the same cc and that conversation's subagents too), `finish` by the session holding the card's
+claim, writes without a session (a person's shell, board actions), a turn with no asking session and a turn past its grace period. An
+unattended worker with its own cc is not the asking conversation and is refused - the coordinator conversation that launched it wraps
+the card up. A bundle claim is a 409 as a whole when its lead is refused; a later member is left out of a partial success
+(`asker-only`), and the `fd pick` recommendation drops such cards with the rejection reason `asker-only` as well. The worker close hook's
+replay sends the blocked turn as `expect_turn`, so if the turn ended or was asked again in the meantime it gets 409 `turn_changed` and
+does not close the card (it only sends that to a server with the gate marker - `asker_gate` in `/healthz`). Codes and fields are in the
+[Tool reference](docs/reference.md), "The asked-turn gate - refusal codes and the split inbox".
+
+**Inbox per conversation.** `fd inbox` called inside a session shows only that conversation's share - it decides the calling
+conversation from the same session clues as writes (`FD_SESSION`, the harness session variable) and sends it. With a clue but no
+session it could decide, it does not read and ends with 1; a person's shell with no clue is not split. Cards another live conversation
+asked (returned cards, that turn's answers, that card's human notes) are hidden and counted in one line, "이 대화의 몫만 보인다 - 살아 있는
+다른 대화가 물은 카드 N장은 숨겼다" (only this conversation's share is shown - N cards asked by another live conversation were hidden). Cards
+with no asking session, or whose asking conversation went quiet, gather under "받을 세션 없음 - pick 하면 맡는다" (no session to receive -
+pick to take it). Notifications outside a turn and older ones all show, and the unacknowledged count stays account-wide. When the
+candidates to split reach the read cap, one line says so. Against an old server that does not split, one line is added: "이 서버는 수신함을
+대화별로 가르지 않는다(/fd-update) - 다른 대화가 물은 카드의 답도 보인다" (this server does not split the inbox per conversation - answers to
+cards other conversations asked show too); with `--json` it goes to stderr and stdout stays the server's reply.
 
 - Notifications belong to an account, so only an account device token (`fd login`) reads them. On a shared-token or no-auth
   ledger the server answers 403 `notification_forbidden` (before looking at the idempotency key, body or query), `fd inbox` ends
@@ -373,8 +400,8 @@ workers never get it, and neither does a reply served from the cache while the s
   card and ends with 1, so it is never announced as a person's sessionless new card.
 - REST: `GET /api/v1/notifications?project&state=unacked|all&limit&before` · `GET /api/v1/notifications/{id}` ·
   `POST /api/v1/notifications/{id}/ack` (the body `{"session_id"}` is optional - when sent, only the device that opened that
-  session may use it), and the new inbox `GET /api/v1/inbox?project=P&view=notifications`. `/api/v1/inbox` without the marker
-  keeps its old reply (the board reads it).
+  session may use it), and the new inbox `GET /api/v1/inbox?project=P&view=notifications` (with `&for_cc=<cc>` it is split to that
+  conversation's share and carries `scope`). `/api/v1/inbox` without the marker keeps its old reply (the board reads it).
 - Each notification in the list (and the single read) carries who rings it (`ring_by` - `ledger` is the ledger's doorbell,
   `outside` means the ledger does not ring it) and the delivery fields for your share: `delivered_at` (first delivery),
   `delivered_rung` (the rung it went to) and `delivery: {state, minutes, rounds}`. `state` is `ringing` · `delivered` · `unread`

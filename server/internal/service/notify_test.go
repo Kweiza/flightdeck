@@ -286,7 +286,7 @@ func TestNotificationSurfaces(t *testing.T) {
 		if _, err := f.s.AckNotification(c, NotifyAckInput{ID: mine[0]}); !errors.As(err, &forbidden) {
 			t.Fatalf("손 확인: %v", err)
 		}
-		if _, err := f.s.InboxNotify(c, "p"); !errors.As(err, &forbidden) {
+		if _, err := f.s.InboxNotify(c, InboxQuery{Project: "p"}); !errors.As(err, &forbidden) {
 			t.Fatalf("수신함: %v", err)
 		}
 		if f.s.NotifyTailOf(c, "p", f.sess) != nil {
@@ -368,7 +368,7 @@ func TestInboxNotifyShape(t *testing.T) {
 	if _, err := actResult(f.s.HumanAct(asAccount("alice", auth.RoleMember), choose("d", "A", f.seen(t, "d")))); err != nil {
 		t.Fatal(err)
 	}
-	in, err := f.s.InboxNotify(aliceDevice(), "p")
+	in, err := f.s.InboxNotify(aliceDevice(), InboxQuery{Project: "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestInboxNotifyShape(t *testing.T) {
 	if len(in.HumanNotes) != 1 || in.HumanNotes[0].Item != "d" {
 		t.Fatalf("사람 노트: %+v", in.HumanNotes)
 	}
-	if _, err := f.s.InboxNotify(aliceDevice(), " "); err == nil {
+	if _, err := f.s.InboxNotify(aliceDevice(), InboxQuery{Project: " "}); err == nil {
 		t.Fatal("프로젝트 없는 수신함을 받았다")
 	}
 }
@@ -516,7 +516,7 @@ func TestInboxNotifyFindsHumanNotesByCondition(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	in, err := f.s.InboxNotify(aliceDevice(), "p")
+	in, err := f.s.InboxNotify(aliceDevice(), InboxQuery{Project: "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,11 +538,11 @@ func TestInboxNotifyFindsHumanNotesByCondition(t *testing.T) {
 	if _, err := f.s.MoveItem(aliceDevice(), MoveInput{Project: "p", SessionID: f.sess, ItemID: "mv", To: "q"}); err != nil {
 		t.Fatal(err)
 	}
-	if in, err = f.s.InboxNotify(aliceDevice(), "q"); err != nil || len(in.HumanNotes) != 1 || in.HumanNotes[0].Project != "q" ||
+	if in, err = f.s.InboxNotify(aliceDevice(), InboxQuery{Project: "q"}); err != nil || len(in.HumanNotes) != 1 || in.HumanNotes[0].Project != "q" ||
 		in.HumanNotes[0].Item != "mv" {
 		t.Fatalf("옮긴 프로젝트의 사람 노트 = %+v %v", in.HumanNotes, err)
 	}
-	if in, err = f.s.InboxNotify(aliceDevice(), "p"); err != nil || len(in.HumanNotes) != 1 || in.HumanNotes[0].Item != "d" {
+	if in, err = f.s.InboxNotify(aliceDevice(), InboxQuery{Project: "p"}); err != nil || len(in.HumanNotes) != 1 || in.HumanNotes[0].Item != "d" {
 		t.Fatalf("옛 프로젝트의 사람 노트 = %+v %v", in.HumanNotes, err)
 	}
 
@@ -560,7 +560,7 @@ func TestInboxNotifyFindsHumanNotesByCondition(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if in, err = f.s.InboxNotify(aliceDevice(), "p"); err != nil {
+	if in, err = f.s.InboxNotify(aliceDevice(), InboxQuery{Project: "p"}); err != nil {
 		t.Fatal(err)
 	}
 	var order []string

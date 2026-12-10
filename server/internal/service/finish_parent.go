@@ -185,11 +185,15 @@ func finishWriterRefused(err error) bool {
 		(errors.As(err, &nf) && nf.Kind == store.NFSession)
 }
 
-// finishLeavesNoTrace 는 마무리 트랜잭션의 실패 err 가 원장에 아무 자국도 안 남길 거절인가다: 쓰기 전의 거절(finishWriterRefused)과 이미
-// 닫힌 항목의 다시 닫기(store.ItemClosedError.Reclose - 앞 관문 뒤 · 잠금 전에 닫힌 경합)다. 예약 이벤트를 버리고 실패 계측도 안 남긴다.
+// finishLeavesNoTrace 는 마무리 트랜잭션의 실패 err 가 원장에 아무 자국도 안 남길 거절인가다: 쓰기 전의 거절(finishWriterRefused), 이미
+// 닫힌 항목의 다시 닫기(store.ItemClosedError.Reclose - 앞 관문 뒤 · 잠금 전에 닫힌 경합), 물은 차례 관문의 거절(asker_only ·
+// turn_changed - 판단 · 후속 · 닫힘 · 자원 반납 앞이다)이다. 예약 이벤트를 버리고 실패 계측도 안 남긴다.
 func finishLeavesNoTrace(err error) bool {
 	var closed *store.ItemClosedError
-	return finishWriterRefused(err) || (errors.As(err, &closed) && closed.Reclose())
+	var askerOnly *AskerOnlyError
+	var turnChanged *TurnChangedError
+	return finishWriterRefused(err) || (errors.As(err, &closed) && closed.Reclose()) || errors.As(err, &askerOnly) ||
+		errors.As(err, &turnChanged)
 }
 
 // refuseClosedFinish 는 이미 닫힌 항목 in.ItemID 의 마무리를 트랜잭션 앞에서 끊는다(409 item_closed - 쓰기 · 이벤트 0). 상태 칸 하나만

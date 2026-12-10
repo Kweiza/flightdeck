@@ -164,7 +164,7 @@ func TestMigrate036And037StayInTheLedgerSchema(t *testing.T) {
 	}
 }
 
-// 전역 쓰기 잠금 안에서 대화(기계, cc)로 세션을 찾는 질의는 색인 session_by_conversation 을 탄다 - 한 기계에 세션 수천 행(오래 쓴 기계에
+// 대화(기계, cc)로 세션을 찾는 질의(전역 쓰기 잠금 안의 turnSession · 수신함 for_cc 의 대화 확인)는 색인 session_by_conversation 을 탄다 - 한 기계에 세션 수천 행(오래 쓴 기계에
 // 쌓이는 규모)을 심고 일반 계획(매개변수 값을 모르는 계획 - Tx 안 질의가 받는 계획)을 잰다. 3중키 UNIQUE(machine_id, worktree,
 // cc_session_id)는 worktree 를 건너뛰지 못해(PG 17 에 skip scan 이 없다) 기계의 행을 다 훑는다.
 func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
@@ -191,6 +191,7 @@ func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
 	}
 	for i, st := range []struct{ name, sql, args string }{
 		{"turnSession 의 띄움 관측", turnLaunchedQuery, "'m-a', 'cc-12'"},
+		{"수신함 for_cc 의 대화 확인", conversationKnownQuery, "'m-a', 'cc-12'"},
 	} {
 		t.Run(st.name, func(t *testing.T) {
 			bound, err := enginePG.bind(st.sql)
@@ -217,7 +218,10 @@ func TestConversationQueriesUseTheConversationIndex(t *testing.T) {
 					used = append(used, n.Type+" "+n.Index)
 				}
 			})
-			if !slices.Contains(used, "Index Scan session_by_conversation") && !slices.Contains(used, "Bitmap Index Scan session_by_conversation") {
+			if !slices.ContainsFunc(used, func(u string) bool {
+				return slices.Contains([]string{"Index Scan", "Index Only Scan", "Bitmap Index Scan"}, strings.TrimSuffix(u, " session_by_conversation")) &&
+					strings.HasSuffix(u, " session_by_conversation")
+			}) {
 				t.Fatalf("session 을 대화 색인으로 안 읽는다(%q):\n%s", used, raw)
 			}
 			for _, u := range used {

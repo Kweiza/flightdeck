@@ -426,6 +426,31 @@ func NotificationsIn(ctx context.Context, r Reader, q NotifyQuery) ([]model.Noti
 	return out, err
 }
 
+// NotificationTurnsIn 은 알림 id 마다 난 순간의 차례 묶음(notification.turn - nil 은 이 판 앞, 0 은 차례 밖, 양수는 처음 진입 id)이다.
+// 없는 id 는 결과에 없다(그 알림은 부른 쪽이 이미 읽은 것이다). 열쇠(PK)로 읽는다.
+func NotificationTurnsIn(ctx context.Context, r Reader, ids []int64) (map[int64]*int64, error) {
+	out := make(map[int64]*int64, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	in, args := inList(ids)
+	err := eachRow(ctx, r, `SELECT id, turn FROM notification WHERE id IN `+in, args, "알림의 차례 묶음", func(rs *rowSet) error {
+		var id int64
+		var turn sql.NullInt64
+		if err := rs.Scan(&id, &turn); err != nil {
+			return err
+		}
+		if turn.Valid {
+			v := turn.Int64
+			out[id] = &v
+		} else {
+			out[id] = nil
+		}
+		return nil
+	})
+	return out, err
+}
+
 // UnackedCountIn 은 받는 계정 하나의 미확인 알림 수다(열린 대상 부분 색인).
 func UnackedCountIn(ctx context.Context, r Reader, account string, projects []string) (int, error) {
 	where, args := notifyScope(account, projects, true)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/mcpsrv"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
@@ -28,6 +29,10 @@ const inboxHelp = "fd inbox [--project P] [--json] · fd inbox ack <id>"
 
 // oldServerInbox 는 옛 서버를 만났을 때의 줄이다(종료 2).
 const oldServerInbox = "이 서버는 fd inbox 를 모른다(옛 판) - 보드 수신함(/api/inbox)을 읽어라"
+
+// unsplitInbox 는 부른 대화(for_cc)를 실었는데 응답에 가른 범위(scope)가 없을 때의 한 줄이다 - 그 서버는 수신함을 대화별로 가르지 않는
+// 옛 판이라 다른 대화의 몫도 보인다(쓰기는 서버 관문이 따로 막는다).
+const unsplitInbox = "이 서버는 수신함을 대화별로 가르지 않는다(/fd-update) - 다른 대화가 물은 카드의 답도 보인다"
 
 // accountlessInbox 는 계정 없는 원장(공용 토큰 · 무인증 - 알림 표면 403 notification_forbidden)의 줄이다(종료 2). 알림 원장은 계정의
 // 것이라 그 원장의 세션이 읽을 자리는 보드 수신함이다 - 막다른 403 한 줄로 끝내지 않는다.
@@ -53,7 +58,20 @@ func (a *App) runInbox(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintln(out, "프로젝트를 모른다 - git 저장소 안에서 부르거나 --project 를 줘라")
 		return 2
 	}
-	raw, err := a.cli.ReadFresh(ctx, "/api/v1/inbox?project="+urlValue(p)+"&view=notifications")
+	// ★ 부른 대화(for_cc)는 쓰기와 같은 세션 단서 규칙으로 정한다(clueSession - 찾기만 한다, 읽기가 세션을 열지 않는다). 단서가 없으면
+	//   가르지 않고(사람 셸), 단서가 있는데 못 정하면(부딪힘 · 없는 FD_SESSION · 미도달) 읽지 않는다 - 가르지 않은 수신함을 그 대화의
+	//   몫인 양 내면 남의 답을 집으러 간다. cc 는 그 세션 행의 지금 cc 다(/clear 뒤의 새 대화).
+	sess, err := a.clueSession(ctx, "", "fd inbox", false, nil)
+	if err != nil {
+		fmt.Fprintf(out, "수신함을 읽지 않았다(부른 대화를 못 정했다): %v\n", err)
+		return 1
+	}
+	path := "/api/v1/inbox?project=" + urlValue(p) + "&view=notifications"
+	forCC := strings.TrimSpace(sess.CCSessionID)
+	if forCC != "" {
+		path += "&for_cc=" + urlValue(forCC)
+	}
+	raw, err := a.cli.ReadFresh(ctx, path)
 	if err != nil {
 		return inboxFailure(out, "수신함을 못 읽었다", err)
 	}
@@ -66,9 +84,16 @@ func (a *App) runInbox(ctx context.Context, args []string, out io.Writer) int {
 		fmt.Fprintln(out, "수신함 응답 형식 오류다 - 서버 판(fd doctor)을 보고, 같으면 서버 로그를 봐라")
 		return 1
 	}
+	unsplit := forCC != "" && inbox.Scope == nil // 실었는데 가른 범위가 없다 = 옛 서버(모르는 질의 인자를 버린다)
 	if *asJSON {
 		fmt.Fprintln(out, strings.TrimSpace(string(raw)))
+		if unsplit && a.errOut != nil {
+			fmt.Fprintln(a.errOut, unsplitInbox) // stdout 의 JSON 바이트는 서버 응답 그대로다
+		}
 		return 0
+	}
+	if unsplit {
+		fmt.Fprintln(out, unsplitInbox)
 	}
 	fmt.Fprint(out, RenderInbox(inbox, a.now()))
 	return 0
@@ -258,9 +283,20 @@ func RenderInbox(in service.InboxNotifications, now time.Time) string {
 			fmt.Fprintf(&b, "  … %d건 더 - fd inbox --json 이 아니라 GET /api/v1/notifications 로 끝까지 읽는다\n", more)
 		}
 	}
-	if len(in.Returned) > 0 {
-		fmt.Fprintf(&b, "사람 차례에서 돌아온 카드 %d장\n", len(in.Returned))
-		for _, c := range in.Returned {
+	var back, orphan []service.InboxReturned
+	for _, c := range in.Returned {
+		if c.Share == judge.ShareNoReceiver {
+			orphan = append(orphan, c)
+		} else {
+			back = append(back, c)
+		}
+	}
+	returned := func(head string, cs []service.InboxReturned) {
+		if len(cs) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, head+"\n", len(cs))
+		for _, c := range cs {
 			line := fmt.Sprintf("  %s [%s] 「%s」", card(c.Project, c.Item), humanStateName(c.HumanState), safeLine(c.Title, 80))
 			if len(c.Notes) > 0 {
 				line += " · 사람 노트: 「" + safeLine(c.Notes[0].Body, 120) + "」"
@@ -268,10 +304,20 @@ func RenderInbox(in service.InboxNotifications, now time.Time) string {
 			b.WriteString(line + "\n")
 		}
 	}
+	returned("사람 차례에서 돌아온 카드 %d장", back)
+	returned("받을 세션 없음 - pick 하면 맡는다 %d장(물은 세션이 없거나 조용해졌다)", orphan)
 	if len(in.HumanNotes) > 0 {
 		fmt.Fprintf(&b, "최근 사람 노트 %d건\n", len(in.HumanNotes))
 		for _, h := range in.HumanNotes {
 			fmt.Fprintf(&b, "  %s · %s 전 · %s\n", card(h.Project, h.Item), ageOf(now, h.At), safeLine(h.Body, 120))
+		}
+	}
+	if sc := in.Scope; sc != nil {
+		if sc.Hidden > 0 {
+			fmt.Fprintf(&b, "이 대화의 몫만 보인다 - 살아 있는 다른 대화가 물은 카드 %d장은 숨겼다(그 대화가 처리한다)\n", sc.Hidden)
+		}
+		if sc.Truncated {
+			b.WriteString("몫을 가를 후보가 읽기 상한에 닿았다 - 더 오래된 카드는 안 보였을 수 있다(보인 것을 처리하면 다음 읽기에 보인다)\n")
 		}
 	}
 	return b.String()

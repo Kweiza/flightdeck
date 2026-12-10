@@ -20,6 +20,9 @@ const (
 	RejectClosed        = "closed"          // open 이 아니다
 	// RejectOpenChildren 은 열린 자식이 있는 부모다 - 자식이 다 닫혀야 부모(마무리 일)를 새로 집는다(OpenChildrenRejection).
 	RejectOpenChildren = "open-children"
+	// RejectAskerOnly 는 살아 있는 다른 대화가 물은 차례의 카드다 - 이 세션이 지금 집으면 물은 차례 관문이 409 asker_only 로 막는다
+	// (AskerGate 의 미리 보기 - Candidate.Asker). 물은 대화가 조용해지면(유예 뒤) 풀린다.
+	RejectAskerOnly = "asker-only"
 
 	// RejectNotTop 은 **거르는 축이 아니다.** 적격이었으나 추천 1건에 못 든 항목이다.
 	// 원장을 완결시키기 위해 둔다 — 이것이 없으면 적격 후보가 여럿일 때
@@ -40,12 +43,21 @@ type Candidate struct {
 	// Needs 는 이 항목을 하려면 잡아야 하는 자원이다(.flightdeck.yaml 의 resources).
 	// model.Item 에 이 축이 없어 여기에 둔다 — labels 로 대신할 수 없다.
 	// labels 는 표시 전용이고 **어떤 배제 판정에도 안 쓴다**(설계 §5).
-	// 유일한 예외는 굶김 축의 티클러(tickler.go)다 — 그것도 배제가 아니라 승격의 부재다.
+	// 예외는 둘이다. 굶김 축의 티클러(tickler.go)는 배제가 아니라 승격의 부재이고, 물은 차례 관문(아래 Asker)은 꼬리표로
+	// 「차례가 열렸나」만 잰다 — 누구 몫인지는 진입 기록이 정한다.
 	Needs []string
 
 	// OpenChildren 은 이 항목의 열린 자식이다(store.OpenChildren - 범위 밖은 수로만). 0값은 「열린 자식 없음」이다 - 못 읽었으면
 	// 후보를 세우지 않는다(읽기 실패는 pick 실패다, service.candidates).
 	OpenChildren model.OpenChildren
+
+	// Asker 는 이 세션이 지금 이 카드를 집는다면의 물은 차례 관문 판정이다(store.AskerGatesIn - 쓰기 관문과 같은 판정의 미리 보기).
+	// 0값(빈 Kind)은 「재지 않았다 · 관문 밖」이다. 거절(Refuse)이면 탈락 사유 asker-only 다. 살아 있음은 이 판정 안에서만 쓰이고 추천
+	// 순위 · 기아 가중 · 회수에는 안 쓴다(DESIGN §4 「생존」의 예외 범위).
+	//
+	// ★ 꼬리표로 차례를 재는 유일한 배제다(위 Needs 의 「labels 는 어떤 배제 판정에도 안 쓴다」의 예외): 꼬리표는 「차례가 열렸나」만
+	// 말하고, 누구 몫인지는 진입 기록(물은 세션)이 정한다.
+	Asker GateVerdict
 
 	// Overlaps 는 **탈락 사유가 아니다.** 이 항목의 경로가 살아 있는 다른 세션과 겹친다는
 	// 사실을 알리기만 한다(설계 §5: "거르지 않고 알린다").
@@ -208,6 +220,12 @@ func rejectionsFor(c Candidate, in EligibleInput) []model.Rejection {
 	// ④b 열린 자식. 명시 선점(service.pickExplicit)도 잠금 안에서 같은 함수를 부른다 - 판정 사본이 없다.
 	if r, ok := OpenChildrenRejection(c); ok {
 		out = append(out, r)
+	}
+
+	// ④c 물은 차례. 명시 선점(service.pickExplicit)은 잠금 안에서 같은 판정(AskerGate)을 다시 잰다 - 이것은 그 미리 보기다.
+	if c.Asker.Refused() {
+		out = append(out, model.Rejection{Item: id, Reason: RejectAskerOnly,
+			Detail: fmt.Sprintf("살아 있는 다른 대화가 물은 차례다 - %s 뒤 풀린다", c.Asker.AliveUntil.UTC().Format(time.RFC3339))})
 	}
 
 	// ⑤ 자원. Needs 순서대로 본다 — 맵을 순회하면 같은 입력에 사유 순서가 흔들린다.

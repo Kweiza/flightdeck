@@ -160,20 +160,20 @@ func fmtTurn(p *int64) string {
 	return fmt.Sprint(*p)
 }
 
-// 닫기는 finish 의 관문 판정이 정한다: 물은 대화의 닫기 · 물은 대화가 끝난 뒤의 닫기는 지금 차례의 답을 확인하고, 선점 행의 닫기 · 그림자
-// 거절의 닫기 · 세션 없는 닫기는 그 답을 어느 계정 몫이든 처리됨으로만 적는다(handled_session 은 닫은 세션). 그 밖의 답(NULL)은 지금처럼
-// 판단(finish 의 판단이 먼저다)으로 확인 · 다른 계정은 처리됨이다. 그림자 거절의 finish 는 로그 한 줄을 남긴다.
+// 닫기는 finish 의 관문 판정이 정한다: 물은 대화의 닫기 · 물은 대화가 끝난 뒤의 닫기는 지금 차례의 답을 확인하고, 선점 행의 닫기 ·
+// 세션 없는 닫기는 그 답을 어느 계정 몫이든 처리됨으로만 적는다(handled_session 은 닫은 세션). 그 밖의 답(NULL)은 지금처럼 판단(finish 의
+// 판단이 먼저다)으로 확인 · 다른 계정은 처리됨이다. 살아 있는 남의 닫기는 409 asker_only 라 어느 답도 건드리지 않고 로그 한 줄만 남긴다.
 func TestCloseAcksTheOpenTurnOnlyForTheAskingConversation(t *testing.T) {
 	f := newAckFixture(t)
 	proj, far, sub := f.id["proj"], f.id["far"], f.id["sub"]
 	for _, id := range []string{"k-holder", "k-asker", "k-refuse", "k-nosess", "k-gone"} {
 		f.card(t, id, proj, true)
 	}
-	if err := f.s.Beat(ctx(), proj, model.SignalPrompt, nil); err != nil {
+	// 선점은 알림을 심기 전에, 물은 대화가 신호를 내기 전에 쥔다 - 선점 자체가 확인 · 처리됨을 쓰고, 산 물은 대화 앞의 남의 선점은 409 다.
+	if _, err := f.s.Pick(farDevice(), PickInput{Project: "p", SessionID: far, ItemID: "k-holder"}); err != nil {
 		t.Fatal(err)
 	}
-	// 선점은 알림을 심기 전에 쥔다 - 선점 자체가 확인 · 처리됨을 쓴다.
-	if _, err := f.s.Pick(farDevice(), PickInput{Project: "p", SessionID: far, ItemID: "k-holder"}); err != nil {
+	if err := f.s.Beat(ctx(), proj, model.SignalPrompt, nil); err != nil {
 		t.Fatal(err)
 	}
 	type planted struct{ turn, null int64 }
@@ -221,10 +221,12 @@ func TestCloseAcksTheOpenTurnOnlyForTheAskingConversation(t *testing.T) {
 	check("k-asker", from, want{judge.PassAsker, "acked close", "handled close", "acked judgment", "handled close", ""})
 
 	from = f.count()
-	finish(ownerDevice(), sub, "k-refuse")
-	check("k-refuse", from, want{judge.Refuse, "handled close", "handled close", "acked judgment", "handled close", sub})
+	_, err := f.s.Finish(ownerDevice(), FinishInput{Project: "p", SessionID: sub, ItemID: "k-refuse", Outcome: model.ItemDone, Title: "t",
+		Body: "끝"})
+	asAskerOnly(t, "산 남의 finish", err)
+	check("k-refuse", from, want{judge.Refuse, "open", "open", "open", "open", ""})
 	if !strings.Contains(f.logs.String(), "op=finish") || !strings.Contains(f.logs.String(), "item=k-refuse") {
-		t.Errorf("그림자 거절의 finish 가 로그를 안 남겼다:\n%s", f.logs.String())
+		t.Errorf("거절된 finish 가 로그를 안 남겼다:\n%s", f.logs.String())
 	}
 
 	from = f.count()
@@ -237,8 +239,8 @@ func TestCloseAcksTheOpenTurnOnlyForTheAskingConversation(t *testing.T) {
 	check("k-gone", from, want{judge.OpenAskerGone, "acked close", "handled close", "acked judgment", "handled close", ""})
 }
 
-// 손 확인의 순서(한 Tx): ① 지금 주체 · 세션 재인가 → ② 계정 대상 확인 → ③ 관문(세션을 실었고 지금 차례의 미확인 답일 때만, 이 판은
-// 그림자) → ④ 확인 쓰기(acked_session = 그 세션). 앞 단계의 거절은 관문을 부르지 않고 아무것도 안 쓴다.
+// 손 확인의 순서(한 Tx): ① 지금 주체 · 세션 재인가 → ② 계정 대상 확인 → ③ 관문(세션을 실었고 지금 차례의 미확인 답일 때만 - 거절은
+// 409 asker_only) → ④ 확인 쓰기(acked_session = 그 세션). 앞 단계의 거절은 관문을 부르지 않고, 어느 거절도 아무것도 안 쓴다.
 func TestManualAckChecksInOrderAndRecordsTheSession(t *testing.T) {
 	f := newAckFixture(t)
 	proj, far, sub := f.id["proj"], f.id["far"], f.id["sub"]
@@ -299,16 +301,15 @@ func TestManualAckChecksInOrderAndRecordsTheSession(t *testing.T) {
 		t.Fatalf("앞 단계에서 선 손 확인이 관문을 %d 번 불렀다", n)
 	}
 
-	// ③④ 산 남의 확인은 그림자 거절(로그)이지만 선다 - acked_session 은 그 세션이다.
+	// ③ 산 남의 확인은 409 asker_only 이고 확인을 안 쓴다(로그 한 줄).
 	from = f.count()
-	if r, err := ack(ownerDevice(), nSub, sub); err != nil || r.Unchanged || r.Notification.AckVia != store.AckManual {
-		t.Fatalf("산 남의 확인: %+v %v", r, err)
-	}
+	refused("산 남의 확인", func() error { _, err := ack(ownerDevice(), nSub, sub); return err }(),
+		func(err error) bool { var ao *AskerOnlyError; return errors.As(err, &ao) }, nSub)
 	if got := f.last(t, "산 남의 확인", from); got.v.Kind != judge.Refuse || got.in.Op != judge.GateAck {
 		t.Errorf("산 남의 확인: 판정 %s · %s, want Refuse · ack", got.v.Kind, got.in.Op)
 	}
 	if !strings.Contains(f.logs.String(), "op=ack") {
-		t.Errorf("그림자 거절의 손 확인이 로그를 안 남겼다:\n%s", f.logs.String())
+		t.Errorf("거절된 손 확인이 로그를 안 남겼다:\n%s", f.logs.String())
 	}
 	// 물은 대화의 확인은 PassAsker.
 	from = f.count()
@@ -335,7 +336,7 @@ func TestManualAckChecksInOrderAndRecordsTheSession(t *testing.T) {
 	for _, c := range []struct {
 		id   int64
 		sess string
-	}{{nSub, sub}, {nAsker, proj}, {nBare, ""}, {nNull, sub}} {
+	}{{nAsker, proj}, {nBare, ""}, {nNull, sub}} {
 		if got := markOf(t, f.st, c.id, "owner"); got != "acked manual" {
 			t.Errorf("#%d: %s", c.id, got)
 		}
@@ -345,9 +346,9 @@ func TestManualAckChecksInOrderAndRecordsTheSession(t *testing.T) {
 	}
 }
 
-// 그림자 관문의 서비스 층 빈칸: 같은 cc 의 다른 기계 행은 다른 대화라 Refuse 이고(그 뒤 선점 거절은 그대로), 다른 기계 토큰의 쓰기는 관문
-// 전에 403 이며, 관문 재료 읽기의 실패는 그 쓰기 전체를 되감는다(닫힌 쪽 실패 - 카드는 열린 채 · 판단 0).
-func TestAskerGateShadowEdgesAtTheService(t *testing.T) {
+// 관문의 서비스 층 빈칸: 같은 cc 의 다른 기계 행은 다른 대화라 Refuse(409 - 선점 거절보다 먼저)이고, 다른 기계 토큰의 쓰기는 관문 전에
+// 403 이며, 관문 재료 읽기의 실패는 그 쓰기 전체를 되감는다(닫힌 쪽 실패 - 카드는 열린 채 · 판단 0).
+func TestAskerGateEdgesAtTheService(t *testing.T) {
 	f := newAckFixture(t)
 	proj, far, sub := f.id["proj"], f.id["far"], f.id["sub"]
 	twin, _, err := f.st.OpenSessionAs(ctx(), "p", "m2", "/w/twin", "cc-p", "", model.HarnessClaude, time.Time{})
@@ -366,9 +367,9 @@ func TestAskerGateShadowEdgesAtTheService(t *testing.T) {
 	from := f.count()
 	_, err = f.s.Finish(farDevice(), FinishInput{Project: "p", SessionID: twin.ID, ItemID: "e-twin", Outcome: model.ItemDone, Title: "t",
 		Body: "끝"})
-	var held *store.ClaimHeldError
-	if !errors.As(err, &held) {
-		t.Fatalf("남이 쥔 카드의 finish: %v", err)
+	asAskerOnly(t, "같은 cc 다른 기계 행의 finish", err)
+	if it := f.itemOf(t, "e-twin"); it.State != model.ItemClaimed {
+		t.Fatalf("거절된 finish 뒤 카드 %s", it.State)
 	}
 	if got := f.last(t, "같은 cc 다른 기계", from); got.v.Kind != judge.Refuse {
 		t.Errorf("같은 cc 다른 기계 행: 판정 %s, want Refuse", got.v.Kind)

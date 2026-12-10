@@ -479,6 +479,18 @@ func ClassifyError(err error) Classified {
 		}
 	}
 
+	// 차례 조건(expect_turn)을 실은 finish 가 끝났거나 새로 물은 차례를 만났다(service.askerGate). 아무것도 안 쓴 확정 거절이다 - 같은
+	// 요청은 다시 서지 않으므로 멱등 표에 남아도 된다(옛 보고로 새 차례를 닫지 않는다).
+	var turnChanged *service.TurnChangedError
+	if errors.As(err, &turnChanged) {
+		return Classified{
+			Status:   http.StatusConflict,
+			Code:     service.CodeTurnChanged,
+			Message:  turnChanged.Message(),
+			Guidance: turnChanged.Guidance(),
+		}
+	}
+
 	var claimRefused *store.ClaimRefusedError
 	if errors.As(err, &claimRefused) {
 		return Classified{

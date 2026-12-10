@@ -218,6 +218,7 @@ func run(args []string, env func(string) (string, bool), stdin io.Reader, stdout
 	if human {
 		defer app.printAttachTail(stdout)
 		app.obsHuman = stderr // 요청 전 관측의 건너뜀 · 실패 한 줄은 사람 CLI 에만(observe_seam.go)
+		app.errOut = stderr   // --json 의 stdout 바이트를 안 바꾸는 부가 한 줄(fd inbox 의 옛 서버 안내)
 	}
 	switch args[0] {
 	case "mcp":

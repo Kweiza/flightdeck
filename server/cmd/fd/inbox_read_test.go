@@ -7,20 +7,21 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kweiza/flightdeck/internal/auth"
+	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
 	"github.com/kweiza/flightdeck/internal/service"
 )
 
-// TestInboxSeam 은 `fd inbox` · `fd inbox ack` 가 실제 서버 조립(새 수신함 view · 손 확인 라우트 · 인가)을 끝까지 지나는지 잰다: 계정 기기
-// 토큰이면 미확인 알림 줄이 나오고 손 확인 · 두 번째 손 확인이 갈리며, 공용 토큰은 403 한 줄(종료 1)이다 - 옛 서버로 오인하지 않는다.
-func TestInboxSeam(t *testing.T) {
-	const shared = "harness-shared-token"
-	h := newHarnessAuth(t, shared)
-	h.env["FD_TOKEN"] = shared
+// ownerInbox 는 하네스 원장에 계정 owner · 그 기기 m-o(기기 토큰) · 카드 card 의 owner 몫 미확인 알림 하나를 심고, 그 기기 토큰의 환경과
+// 알림 id 를 낸다(하네스 서버는 공용 토큰 shared 로 세운다).
+func ownerInbox(t *testing.T, h *harness) (map[string]string, int64) {
+	t.Helper()
 	dev, err := auth.NewToken(auth.DeviceToken)
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +48,22 @@ func TestInboxSeam(t *testing.T) {
 	}
 	asOwner := maps.Clone(h.env)
 	asOwner["FD_TOKEN"] = dev
+	return asOwner, id
+}
+
+// TestInboxSeam 은 `fd inbox` · `fd inbox ack` 가 실제 서버 조립(새 수신함 view · 손 확인 라우트 · 인가)을 끝까지 지나는지 잰다: 계정 기기
+// 토큰이면 미확인 알림 줄이 나오고 손 확인 · 두 번째 손 확인이 갈리며, 공용 토큰은 403 한 줄(종료 1)이다 - 옛 서버로 오인하지 않는다.
+// 하네스의 세션 변수가 단서라 두 토큰 모두 세션을 연 뒤 읽는다(fd inbox 는 그 대화를 for_cc 로 싣는다).
+func TestInboxSeam(t *testing.T) {
+	const shared = "harness-shared-token"
+	h := newHarnessAuth(t, shared)
+	h.env["FD_TOKEN"] = shared
+	asOwner, id := ownerInbox(t, h)
+	for _, env := range []map[string]string{asOwner, h.env} {
+		if code, out := h.runEnv(env, "", "open"); code != 0 {
+			t.Fatalf("fd open rc=%d:\n%s", code, out)
+		}
+	}
 
 	code, out := h.runEnv(asOwner, "", "inbox")
 	mustContain(t, "fd inbox", out, "수신함 · 프로젝트 "+h.project+" · 계정 owner", "미확인 알림 1건", fmt.Sprintf("#%d 댓글 · card 「제목」", id))
@@ -241,5 +258,124 @@ func TestRenderInboxAndAckLine(t *testing.T) {
 		if got := AckLine(c.r, now); got != c.want {
 			t.Errorf("%q (기대 %q)", got, c.want)
 		}
+	}
+}
+
+// inboxSpy 는 수신함 읽기(GET /api/v1/inbox)의 질의를 받아 두고 응답 바이트를 남긴다. old 면 옛 서버처럼 for_cc 를 버린 질의로 실제 서버를
+// 부른다(그 응답에는 scope 가 없다 - 옛 서버의 실제 꼴).
+type inboxSpy struct {
+	mu      sync.Mutex
+	old     atomic.Bool
+	queries []string
+	last    []byte
+}
+
+func (s *inboxSpy) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/inbox" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		s.mu.Lock()
+		s.queries = append(s.queries, r.URL.RawQuery)
+		s.mu.Unlock()
+		if s.old.Load() {
+			q := r.URL.Query()
+			q.Del("for_cc")
+			r.URL.RawQuery = q.Encode()
+		}
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		s.mu.Lock()
+		s.last = slices.Clone(rec.Body.Bytes())
+		s.mu.Unlock()
+		maps.Copy(w.Header(), rec.Header())
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	})
+}
+
+func (s *inboxSpy) take() ([]string, []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q, b := s.queries, s.last
+	s.queries, s.last = nil, nil
+	return q, b
+}
+
+// fd inbox 는 세션 단서로 부른 대화를 정해 for_cc 로 싣는다: 단서가 없으면 안 싣고 아무 말도 안 하며, 단서가 있는데 세션을 못 찾으면 읽지
+// 않는다(요청 0, rc 1). 실었는데 응답에 scope 가 없으면(옛 서버) 「가르지 않는다」 한 줄이고, --json 은 stdout 이 서버 응답 바이트 그대로 ·
+// 그 줄은 stderr 다.
+func TestInboxCarriesTheCallingConversation(t *testing.T) {
+	const shared = "harness-shared-token"
+	h := newHarnessAuth(t, shared)
+	h.env["FD_TOKEN"] = shared
+	spy := &inboxSpy{}
+	h.down()
+	h.wrap = spy.wrap
+	h.up()
+	asOwner, _ := ownerInbox(t, h)
+	noCue := maps.Clone(asOwner)
+	delete(noCue, "CLAUDE_CODE_SESSION_ID")
+
+	code, out := h.runEnv(noCue, "", "inbox")
+	if qs, _ := spy.take(); code != 0 || len(qs) != 1 || strings.Contains(qs[0], "for_cc") || strings.Contains(out, unsplitInbox) {
+		t.Fatalf("단서 없음 rc=%d 질의 %q:\n%s", code, qs, out)
+	}
+
+	code, out = h.runEnv(asOwner, "", "inbox")
+	if qs, _ := spy.take(); code != 1 || len(qs) != 0 || !strings.Contains(out, "수신함을 읽지 않았다(부른 대화를 못 정했다)") {
+		t.Fatalf("세션을 못 찾은 단서 rc=%d 질의 %q:\n%s", code, qs, out)
+	}
+
+	if code, out := h.runEnv(asOwner, "", "open"); code != 0 {
+		t.Fatalf("fd open rc=%d:\n%s", code, out)
+	}
+	code, out = h.runEnv(asOwner, "", "inbox")
+	if qs, _ := spy.take(); code != 0 || len(qs) != 1 || !strings.Contains(qs[0], "for_cc=cc-session-uuid-1") || strings.Contains(out, unsplitInbox) {
+		t.Fatalf("부른 대화 rc=%d 질의 %q:\n%s", code, qs, out)
+	}
+
+	spy.old.Store(true)
+	code, out = h.runEnv(asOwner, "", "inbox")
+	if code != 0 || !strings.HasPrefix(out, unsplitInbox+"\n") || !strings.Contains(out, "미확인 알림 1건") {
+		t.Fatalf("옛 서버 rc=%d:\n%s", code, out)
+	}
+	spy.take()
+	var stdout, stderr strings.Builder
+	code = run([]string{"inbox", "--json"}, envOf(asOwner), strings.NewReader(""), &stdout, &stderr)
+	_, body := spy.take()
+	if code != 0 || stdout.String() != strings.TrimSpace(string(body))+"\n" || strings.Contains(stdout.String(), unsplitInbox) ||
+		!strings.Contains(stderr.String(), unsplitInbox) {
+		t.Fatalf("옛 서버 --json rc=%d\nstdout %q\nbody %q\nstderr %q", code, stdout.String(), body, stderr.String())
+	}
+}
+
+// 가른 수신함의 글: 받을 세션 없음 카드는 따로 묶고(pick 하면 맡는다), 숨긴 남의 몫은 수 한 줄, 읽기 상한에 닿으면 그 한 줄을 낸다. scope 가
+// 없으면(가르지 않은 수신함) 그 줄들이 없다.
+func TestRenderInboxSplitScope(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	in := service.InboxNotifications{Version: 2, Project: "p", Account: "kim",
+		Returned: []service.InboxReturned{
+			{Project: "p", Item: "mine", Title: "내 답", HumanState: "status:human-done", Share: judge.ShareMine},
+			{Project: "p", Item: "orphan", Title: "주인 없음", HumanState: "status:human-done", Share: judge.ShareNoReceiver},
+		},
+		Scope: &service.InboxScope{ForCC: "cc-1", Split: true, Hidden: 3, NoReceiver: 1, Truncated: true}}
+	got := RenderInbox(in, now)
+	for _, want := range []string{
+		"사람 차례에서 돌아온 카드 1장\n  mine [했어] 「내 답」\n",
+		"받을 세션 없음 - pick 하면 맡는다 1장(물은 세션이 없거나 조용해졌다)\n  orphan [했어] 「주인 없음」\n",
+		"이 대화의 몫만 보인다 - 살아 있는 다른 대화가 물은 카드 3장은 숨겼다(그 대화가 처리한다)\n",
+		"몫을 가를 후보가 읽기 상한에 닿았다",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("가른 수신함 글에 %q 가 없다:\n%s", want, got)
+		}
+	}
+	in.Scope = nil
+	in.Returned[1].Share = ""
+	if got := RenderInbox(in, now); strings.Contains(got, "받을 세션 없음") || strings.Contains(got, "숨겼다") || strings.Contains(got, "읽기 상한") ||
+		!strings.Contains(got, "사람 차례에서 돌아온 카드 2장") {
+		t.Errorf("가르지 않은 수신함 글:\n%s", got)
 	}
 }

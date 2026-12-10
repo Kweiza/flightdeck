@@ -1,6 +1,7 @@
 package mcpsrv
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -31,5 +32,24 @@ func TestRenderPickKeepsOpenChildrenCommandsWhole(t *testing.T) {
 	out := RenderPick(service.PickResult{Mode: service.PickClaimed, Item: &model.Item{ID: "X"}, ServerCaveat: "경고 한 줄"}, time.Now())
 	if !strings.HasPrefix(out, "★ 경고 한 줄\n") {
 		t.Fatalf("경고가 맨 앞이 아니다:\n%s", out)
+	}
+}
+
+// 물은 차례 관문의 거절(같은 프로세스 백엔드)은 거절 꼴로 서버의 message · guidance 를 그대로 싣는다 - 아무것도 안 썼다는 처방(자원 놓기)이
+// 빠지지 않는다.
+func TestErrTextRendersAskerOnly(t *testing.T) {
+	seen := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	e := &service.AskerOnlyError{Project: "p", Item: "card", Op: judge.GateFinish, Turn: 7,
+		Asker: judge.CardSession{ID: "s-asker", Machine: "m", CC: "cc-asker"}, LastSeen: &seen, AliveUntil: seen.Add(judge.AskerGrace)}
+	out := func() (out string) {
+		defer func() { // 빈 Server 라 이 갈래를 놓치면 뒤 갈래가 패닉할 수 있다 - 단정으로 받는다
+			if r := recover(); r != nil {
+				out = fmt.Sprint("패닉: ", r)
+			}
+		}()
+		return (&Server{}).errText("finish", e)
+	}()
+	if !strings.Contains(out, e.Message()) || !strings.Contains(out, "fd land --leave") {
+		t.Fatalf("asker_only 렌더:\n%s", out)
 	}
 }

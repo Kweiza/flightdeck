@@ -67,6 +67,9 @@ type FinishInput struct {
 	CloseReason string // dropped 면 필수
 	Followups   []FollowupInput
 	Links       []model.JudgmentLink // 커밋 등 추가 링크
+	// ExpectTurn 은 그 카드의 물은 차례(처음 진입 id)가 이것일 때만 닫으라는 조건이다(0 이면 없음). 작업자 닫기의 다시 태우기만 싣는다 -
+	// 어긋나면 409 turn_changed(TurnChangedError, 쓰기 0).
+	ExpectTurn int64
 }
 
 // FinishResult 는 마무리 결과다.
@@ -381,18 +384,19 @@ func (s *Service) Finish(ctx context.Context, in FinishInput) (FinishResult, err
 				t.DiscardReserved()
 			}
 		}()
-		// ★ 주체 · 세션 재인가는 **요청에** 후속(만들 것이든 이을 것이든)이 하나라도 있으면 한다 - 아래 재조회 · 거르기 **전에**, 예약
-		//   이벤트보다도 먼저. 거른 뒤 남은 것으로 정하면 이을 후속이 분류 뒤 닫히고 같은 사이 기기가 철회됐을 때 재인가를 건너뛰어,
-		//   철회된 주체의 판단 · 종료가 커밋된다. 후속의 꼬리표 · 담당자 · 띄운 세션과 기본 부모 쓰기가 이 쓰는 쪽(fw)을 쓴다.
-		var fw writer
-		if len(plan.Create) > 0 || len(plan.Link) > 0 {
-			if fw, err = s.requireWriterAs(ctx, t, pr, "finish"); err != nil {
-				return err
-			}
+		// ★ 주체 · 세션 재인가는 **늘** 한다 - 아래 관문 · 재조회 · 거르기 **전에**, 예약 이벤트보다도 먼저. 후속이 있을 때만 하면 두 길이
+		//   샌다: 철회된 주체의 판단 · 종료가 커밋되고(이을 후속이 분류 뒤 닫혀 재인가를 건너뛴 경합과 같은 꼴), 물은 차례 관문이 철회된
+		//   주체에게 403 · 401 대신 409 asker_only 와 물은 대화의 current 를 낸다(DESIGN 「처리 자격 관문」의 순서). 카드가 물은 차례인지는
+		//   관문이 이 뒤에 읽으므로 재인가를 그것으로 가르지 않는다. 후속의 꼬리표 · 담당자 · 띄운 세션과 기본 부모 쓰기가 이 쓰는 쪽(fw)을
+		//   쓴다.
+		fw, err := s.requireWriterAs(ctx, t, pr, "finish")
+		if err != nil {
+			return err
 		}
-		// ★ 물은 차례 관문 - 재인가 뒤 · 예약 이벤트 앞이다(asker_gate.go). 열린 물은 차례가 아닌 카드는 카드 한 줄 읽고 지난다. 그
-		//   판정이 닫기 흔적이 확인하지 않을 차례(heldTurn)를 정한다 - 닫은 뒤에는 카드의 열린 차례를 다시 읽을 수 없다.
-		gateIn, gateV, err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID)
+		// ★ 물은 차례 관문 - 재인가 뒤 · 예약 이벤트 앞이다(asker_gate.go). 열린 물은 차례가 아닌 카드는 카드 한 줄 읽고 지난다. 차례
+		//   조건(ExpectTurn - 다시 태우기만 싣는다)도 여기서 잰다. 그 판정이 닫기 흔적이 확인하지 않을 차례(heldTurn)를 정한다 - 닫은 뒤에는
+		//   카드의 열린 차례를 다시 읽을 수 없다.
+		gateIn, gateV, err := s.askerGate(ctx, t, judge.GateFinish, in.Project, in.ItemID, in.SessionID, in.ExpectTurn)
 		if err != nil {
 			return err
 		}

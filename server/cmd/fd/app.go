@@ -77,7 +77,10 @@ type App struct {
 	// 관측(observe_seam.go): obsHuman 은 사람 CLI 의 stderr(mcp · hook 이면 nil - 침묵), obsSpawn 은 훅 자식 띄우기(nil 이면
 	// spawnObserveChild), obsLoadPlan 은 요청 전 관측의 재료 읽기(nil 이면 loadObsPlan) - 둘 다 시험이 바꾼다. 「최근에 관측했나」는
 	// 프로세스 메모가 아니라 관측 상태 파일 하나(observe.Gate)가 잰다.
-	obsHuman    io.Writer
+	obsHuman io.Writer
+	// errOut 은 사람 CLI 의 stderr 다(mcp · hook 이면 nil). stdout 이 계약(--json)인 명령의 부가 한 줄(옛 서버 안내 등)이 여기로 간다 -
+	// nil 이면 그 줄을 안 낸다.
+	errOut      io.Writer
 	obsSpawn    func(args []string) error
 	obsLoadPlan func(get func(string) (string, bool), home, commonDir string, now time.Time, kind observe.Kind) obsPlan
 }
@@ -515,6 +518,13 @@ func (a *App) readSession(ctx context.Context, q url.Values) (model.Session, boo
 // ★ 단서가 있는데 빈 세션으로 떨어지면 그 세션의 쓰기가 사람의 쓰기로 남는다 - 서버의 물은 차례 관문은 세션 없는 쓰기를 사람의 쓰기로
 // 보고 연다(DESIGN 「처리 자격 관문」). 그래서 탐지 실패는 빈 세션이 아니라 쓰지 않음이다.
 func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fail func(error) string) (string, error) {
+	sess, err := a.clueSession(ctx, flag, cmd, open, fail)
+	return sess.ID, err
+}
+
+// clueSession 은 writeSession 의 몸이다 - 세션 단서가 가리키는 원장 세션 행(지금 cc 포함)을 낸다(단서가 없으면 0값). 수신함 읽기(fd
+// inbox)는 그 행의 지금 cc 로 부른 대화를 싣는다 - 쓰기와 같은 규칙이라 단서가 있는데 못 정하면 읽지 않는다.
+func (a *App) clueSession(ctx context.Context, flag, cmd string, open bool, fail func(error) string) (model.Session, error) {
 	if fail == nil {
 		fail = func(err error) string { return err.Error() }
 	}
@@ -527,28 +537,28 @@ func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fai
 	}
 	cc, why := a.sessionAxis(flag, cmd)
 	if why != "" {
-		return "", errors.New(why)
+		return model.Session{}, errors.New(why)
 	}
 	if fdSess == "" && cc == "" {
-		return "", nil
+		return model.Session{}, nil
 	}
-	find := func(q url.Values, what string) (string, error) {
+	find := func(q url.Values, what string) (model.Session, error) {
 		sess, fresh, err := a.readSession(ctx, q)
 		switch {
 		case err != nil:
-			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 못 찾았다: %s", what, fail(err))
+			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션을 서버에서 못 찾았다: %s", what, fail(err))
 		case !fresh:
-			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", what)
+			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", what)
 		case sess.ID == "":
-			return "", fmt.Errorf("세션 환경(%s)의 세션이 서버에 없다", what)
+			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션이 서버에 없다", what)
 		}
-		return sess.ID, nil
+		return sess, nil
 	}
-	byID, byCC := "", ""
+	var byID, byCC model.Session
 	var err error
 	if fdSess != "" {
 		if byID, err = find(url.Values{"id": {fdSess}}, "FD_SESSION"); err != nil {
-			return "", err
+			return model.Session{}, err
 		}
 	}
 	switch {
@@ -557,21 +567,21 @@ func (a *App) writeSession(ctx context.Context, flag, cmd string, open bool, fai
 		res, stale, oerr := a.OpenSession(ctx, cc, "")
 		switch {
 		case oerr != nil:
-			return "", fmt.Errorf("세션 환경(%s)의 세션을 열지 못했다: %s", a.sessionEnvName(), fail(oerr))
+			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션을 열지 못했다: %s", a.sessionEnvName(), fail(oerr))
 		case stale:
-			return "", fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", a.sessionEnvName())
+			return model.Session{}, fmt.Errorf("세션 환경(%s)의 세션을 서버에서 확인하지 못했다(미도달 - 캐시 값은 안 쓴다)", a.sessionEnvName())
 		}
-		byCC = res.Session.ID
+		byCC = res.Session
 	default:
 		if byCC, err = find(a.sessionCoord(cc), a.sessionEnvName()); err != nil {
-			return "", err
+			return model.Session{}, err
 		}
 	}
-	if byID != "" && byCC != "" && byID != byCC {
-		return "", fmt.Errorf("세션 환경 둘이 다른 세션을 가리킨다(FD_SESSION %s · %s %s) - 어느 세션의 쓰기인지 모른다",
-			clip(byID, 40), a.sessionEnvName(), clip(byCC, 40))
+	if byID.ID != "" && byCC.ID != "" && byID.ID != byCC.ID {
+		return model.Session{}, fmt.Errorf("세션 환경 둘이 다른 세션을 가리킨다(FD_SESSION %s · %s %s) - 어느 세션의 쓰기인지 모른다",
+			clip(byID.ID, 40), a.sessionEnvName(), clip(byCC.ID, 40))
 	}
-	if byID != "" {
+	if byID.ID != "" {
 		return byID, nil
 	}
 	return byCC, nil

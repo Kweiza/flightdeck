@@ -87,6 +87,10 @@ type HealthzBody struct {
 	// 고른다: 옛 서버는 키 없는 PUT 에 404 보다 400 idempotency_key_required 를 먼저 내므로 404 로 가를 수 없다. 401 · 429 · 503 은
 	// 미지원이 아니다(기억하지 않는다).
 	Observations bool `json:"observations"`
+	// AskerGate 는 이 서버가 물은 차례 관문을 켰는가다(409 asker_only · finish 의 expect_turn 조건 · 409 turn_changed · 수신함의 for_cc
+	// 가르기) - 능력 표지라 늘 참이다. 작업자 닫기의 다시 태우기 · fd finish --expect-turn 은 이 칸을 읽은 뒤에만 차례 조건을 싣는다 -
+	// 옛 서버는 모르는 칸을 버리고 조건 없이 닫는다.
+	AskerGate bool `json:"asker_gate"`
 }
 
 // LedgerBackupStatus 는 판단 원장 주기 백업의 상태다.
@@ -221,6 +225,7 @@ func HealthzOf(h service.Health, tokenSet bool, mode auth.Mode, tls auth.TLSMode
 		HumanAct:         true,
 		ItemParent:       true,
 		PickOpenChildren: true,
+		AskerGate:        true,
 		DeviceStreamV:    streamVersion,
 		Observations:     true,
 	}

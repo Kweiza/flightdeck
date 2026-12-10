@@ -253,8 +253,8 @@ type Service struct {
 	// shadow 는 관측 그림자다(shadow.go - WithObsShadow). nil 이면 꺼짐: 넣기 · 붙잡기 · 일꾼 · git 0.
 	shadow *obsShadow
 
-	// gateSeen 은 시험 전용 후크다: 물은 차례 관문(askerGate)이 판정할 때마다 그 입력과 판정을 받는다(쓰기 잠금 안). 지금 판의 관문은
-	// 그림자라(쓰기를 안 바꾼다) 판정을 응답 · 원장에서 볼 수 없다. nil 이면 아무것도 안 한다.
+	// gateSeen 은 시험 전용 후크다: 물은 차례 관문(askerGate)이 판정할 때마다 그 입력과 판정을 받는다(쓰기 잠금 안). 통과 갈래(대변 ·
+	// 선점 행 · 열린 쪽 넷)는 응답 · 원장에서 서로 가를 수 없어 시험이 이것으로 잰다. nil 이면 아무것도 안 한다.
 	gateSeen func(judge.GateInput, judge.GateVerdict)
 }
 

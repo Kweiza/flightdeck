@@ -83,6 +83,9 @@ const (
 	// CauseItemClosed 는 이미 닫힌 항목을 다시 닫거나 되돌리려다 끊긴 것이다(store.ItemClosedError). 고칠 자리는 없다 - 첫 종료가 정본이다.
 	// finish 의 다시 닫기는 자국 0 이라(finishLeavesNoTrace) 이 갈래로 안 남는다. 다른 닫는 길이 「분류 안 됨」으로 접지 않게 둔다.
 	CauseItemClosed FailCause = "item-closed"
+	// CauseAskerOnly 는 살아 있는 다른 대화가 물은 차례의 카드를 집으려다 물은 차례 관문에 끊긴 것이다(AskerOnlyError). 고칠 자리는 없다 -
+	// 물은 대화가 처리하거나 조용해지면(유예 뒤) 선다. finish · 꼬리표 · 손 확인의 같은 거절은 자국 0 이라 이 갈래로 안 남는다.
+	CauseAskerOnly FailCause = "asker-only"
 )
 
 // followupWriteError 는 **후속 등록 단계에서** 난 실패다. 나르는 것은 오류가 아니라 단계다.
@@ -126,11 +129,14 @@ func failCause(err error) FailCause {
 	var missing *store.NotFoundError
 	var children *OpenChildrenError
 	var closed *store.ItemClosedError
+	var askerOnly *AskerOnlyError
 	switch {
 	case err == nil:
 		return ""
 	case errors.As(err, &children):
 		return CauseOpenChildren
+	case errors.As(err, &askerOnly):
+		return CauseAskerOnly
 	case errors.As(err, &closed):
 		return CauseItemClosed
 	case errors.As(err, &write):

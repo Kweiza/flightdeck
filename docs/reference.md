@@ -47,9 +47,48 @@ fd land                   # join the landing queue (--ok|--fail <reason>|--leave
 fd lane wait              # wait for your turn within the turn
 fd lane release --row <id> --reason "why it was cut"   # a human reclaims a stuck queue row
 fd claim release --item <id> --reason "why it was cut" # a human reclaims a silent session's claim
-fd inbox                  # your account's board notifications (fd inbox ack <number> to ack by hand)
+fd inbox                  # your account's board notifications, inside a session that conversation's share only (fd inbox ack <number> to ack by hand)
 fd doctor                 # actually measure this machine's platform axes and the server
 ```
+
+## The asked-turn gate - refusal codes and the split inbox
+
+While a card has an open asked turn (`status:human`, or `status:human-done` after the human answered) and the asking conversation is
+alive (last observation + 15 minutes; a device observation gets 120 more seconds), only the asking conversation handles the card. The
+gated writes are a new claim (`pick` - not a resume), `finish` (done · dropped), a `label` write that touches the asked turn (changes the
+human state, ends the turn or asks again) and a manual ack that carries a session. What passes: the asking conversation (`--resume`
+with the same cc and subagents included), `finish` by the session holding the card's claim, writes without a session (a person's
+shell, board actions), and a turn with no asking session or past its grace period.
+
+| Code | HTTP | When | What to do |
+|---|---|---|---|
+| `asker_only` | 409 | Another live conversation asked this card's turn. Nothing is written (`pick` alone leaves one failure metric, `item.claim.fail`). A "not ready yet" code, so it is not kept in the idempotency record | Skip it. Drop a claim you hold with `fd pick --leave` and a landing lane with `fd land --leave` (the refusal releases nothing). The same request goes through after the grace period. A person can end the turn by moving the card on the board |
+| `turn_changed` | 409 | `finish`'s `expect_turn` differs from the card's open asked turn, or the turn ended. Checked before the gate. A definite refusal - nothing written, no `current` | Hand the report to the asking session |
+| `bad_expect_turn` | 400 | `expect_turn` is negative | Drop the field or send the first entry id (positive) |
+| `bad_query` | 400 | The inbox `for_cc` appears twice, is empty or has surrounding spaces | Send one raw value; drop it to read unsplit |
+| `not_found` | 404 | The `for_cc` conversation is not in the ledger for this machine (the token's machine) | Check the calling conversation's cc |
+
+- `asker_only` body: `message` (whose share it is, until when that conversation is taken as alive) · `guidance` ·
+  `current{op, turn, asker{session, machine, cc} (first 8 characters), last_seen, alive_until}`. MCP gives the same message and guidance.
+  A bundle claim is a 409 as a whole when its lead is refused; a later member gets a 200 partial success (that member's
+  `reason_code: asker-only`) and the same key replays the first reply even after a restart. The recommendation (`pick` with no item)
+  shows the same verdict ahead of time as the rejection reason `asker-only`.
+- `POST /api/v1/items/{id}/finish` body `expect_turn` (optional, 0 or more): close only while the card's open asked turn (its first entry
+  id) is this one. The worker close hook's replay sends it (`fd finish --expect-turn N` - not sent to a server without the gate marker,
+  nothing written).
+- `POST /api/v1/notifications/{id}/ack` body `session_id` (optional): when sent, the ack is that session's, and an unacknowledged answer
+  bound to the open turn goes through the gate.
+- `GET /api/v1/inbox?project=P&view=notifications&for_cc=<cc>`: only the calling conversation's share (the token's machine, cc). Without
+  it the inbox is not split. The reply adds the optional field `scope{for_cc (first 8 characters), split, hidden, no_receiver, truncated}`
+  and `share` on each returned card (`mine` the asking conversation · `open` not an open asked turn · `no_receiver` no session to receive -
+  pick to take it). The share is, per (project, card), the gate's verdict for "if this conversation picked it now", applied alike to the
+  returned card, the notifications bound to that card's open turn and that card's human notes. Another live conversation's share is
+  hidden and counted in `hidden`. Notifications outside a turn and older ones all show. The share is split first, then the display caps
+  apply (20 notifications · 50 returned cards · 30 human notes). Each list that reaches the read cap of 256 sets `truncated`. The
+  unacknowledged count (`unacked`) stays account-wide, and the read writes nothing. `fd inbox` sends `for_cc` from the session clues
+  (`FD_SESSION`, the harness session variable) - no clue, no `for_cc`; a clue it cannot resolve to a session means no read and exit 1.
+- `asker_gate: true` in `GET /healthz`: the marker of a server with the gate on. A new CLI sends no turn condition and no automatic replay
+  to a server without it.
 
 ## 4 skills — they exist so you do not memorize the order
 
