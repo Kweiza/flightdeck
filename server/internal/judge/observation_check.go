@@ -355,7 +355,7 @@ func checkObsTree(at string, f model.Field[model.ObsTree]) (*string, error) {
 		return nil, obsBad(ObsBadField, at+".top", fmt.Sprintf("%d 개까지다(넘으면 잘라 top_truncated 를 단다)", model.ObsTopMax))
 	}
 	for _, n := range t.Top.V {
-		if !obsRelPath(n, model.ObsPathBytesMax) || strings.Contains(n, "/") {
+		if !ObsTopName(n) {
 			return nil, obsBad(ObsBadField, at+".top", "최상위 항목 이름(마디 하나)이어야 한다")
 		}
 	}

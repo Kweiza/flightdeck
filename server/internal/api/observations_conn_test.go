@@ -335,9 +335,10 @@ func TestObservationScanStopsAtTheCap(t *testing.T) {
 			model.ObsPresentMax, 9},
 		{"answers.files", `{"answers":{"files":` + elems("", `{}`, n) + `}}`, model.ObsFilesMax, 3},
 	} {
-		off, cl, ok := ScanObservation([]byte(c.body))
-		if ok || cl.Code != judge.ObsBadField {
-			t.Errorf("%s: 상한을 넘었는데 %v %+v", c.name, ok, cl)
+		off, err := judge.ScanObservation([]byte(c.body))
+		var de *judge.ObsDecodeError
+		if !errors.As(err, &de) || de.Code != judge.ObsBadField {
+			t.Errorf("%s: 상한을 넘었는데 %v", c.name, err)
 			continue
 		}
 		if limit := int64(120 + (c.cap+2)*c.elemLen); off > limit {
@@ -349,10 +350,10 @@ func TestObservationScanStopsAtTheCap(t *testing.T) {
 		}
 	}
 	// 상한 그대로는 지난다.
-	if _, cl, ok := ScanObservation([]byte(`{"worktrees":` + elems("", `{}`, model.ObsWorktreesMax) + `}`)); !ok {
-		t.Fatalf("상한 그대로 %+v", cl)
+	if _, err := judge.ScanObservation([]byte(`{"worktrees":` + elems("", `{}`, model.ObsWorktreesMax) + `}`)); err != nil {
+		t.Fatalf("상한 그대로 %v", err)
 	}
-	if _, _, ok := ScanObservation([]byte(strings.Repeat(`{"a":`, 20) + "1" + strings.Repeat("}", 20))); ok {
+	if _, err := judge.ScanObservation([]byte(strings.Repeat(`{"a":`, 20) + "1" + strings.Repeat("}", 20))); err == nil {
 		t.Fatal("깊이 상한을 넘었는데 지났다")
 	}
 }

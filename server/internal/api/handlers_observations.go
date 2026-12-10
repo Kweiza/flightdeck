@@ -1,9 +1,7 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +14,6 @@ import (
 
 	"github.com/kweiza/flightdeck/internal/judge"
 	"github.com/kweiza/flightdeck/internal/model"
-	"github.com/kweiza/flightdeck/internal/nulesc"
 	"github.com/kweiza/flightdeck/internal/service"
 	"github.com/kweiza/flightdeck/internal/store"
 )
@@ -266,13 +263,10 @@ func (s *server) readObservation(w http.ResponseWriter, r *http.Request, rc *htt
 	if err := rc.SetReadDeadline(time.Time{}); err != nil {
 		s.log.WarnContext(r.Context(), "관측 본문 읽기 기한을 풀지 못했다", "error", err.Error())
 	}
-	if c, ok := DecodeObservation(body, &req); !ok {
-		s.obsRefuse(w, r, rc, obsReply{Classified: c}, true)
-		return req, c.Status
-	}
-	// 입력 글 규칙(nulesc - 다른 쓰기의 checkInput 과 같은 함수)도 거절을 관측의 응답 길(쓰기 기한)로 낸다.
-	if err := nulesc.Input(body, &req); err != nil {
-		c := ClassifyError(err)
+	// 해석 · 입력 글 규칙(nulesc - 다른 쓰기의 checkInput 과 같은 함수)의 거절도 관측의 응답 길(쓰기 기한)로 낸다.
+	req, err = judge.DecodeObservation(body)
+	if err != nil {
+		c := classifyObsDecode(err)
 		if c.Internal {
 			s.logInternal(r, "관측 본문 입력 검사 실패", err)
 		}
@@ -282,130 +276,24 @@ func (s *server) readObservation(w http.ResponseWriter, r *http.Request, rc *htt
 	return req, 0
 }
 
-// DecodeObservation 은 관측 본문을 엄격히 푼다. 순수 함수다: JSON 객체 하나(첫 글자가 `{`), 모든 배열 · 객체의 원소 수가 상한 안
-// (ScanObservation - 풀기 **전에** 토큰 단위로 재어 원소를 담지 않는다), 모르는 칸 거절(중첩 포함 - model.Field 가 같은 규칙으로 푼다),
-// 객체 뒤에는 공백만. 거절이면 응답 분류와 거짓이다.
+// DecodeObservation 은 관측 본문을 엄격히 푼다 - judge.DecodeObservation(기기의 송신 인코더와 같은 함수)을 부르고 거절을 응답 분류로
+// 옮긴다(classifyObsDecode).
 func DecodeObservation(body []byte, dst *model.ObservationPut) (Classified, bool) {
-	trimmed := bytes.TrimLeft(body, " \t\r\n")
-	if len(trimmed) == 0 {
-		return badRequest("empty_body", "요청 본문이 비었다", "JSON 객체 하나를 실어라."), false
+	put, err := judge.DecodeObservation(body)
+	if err != nil {
+		return classifyObsDecode(err), false
 	}
-	if trimmed[0] != '{' {
-		return badRequest("bad_json", "관측 본문은 JSON 객체 하나여야 한다", ""), false
-	}
-	if _, c, ok := ScanObservation(body); !ok {
-		return c, false
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return badRequest("bad_json", "관측 본문을 읽을 수 없다(모르는 칸 · 타입 틀림 포함)", "칸 이름과 타입을 확인해라."), false
-	}
-	if len(bytes.TrimLeft(body[dec.InputOffset():], " \t\r\n")) > 0 {
-		return badRequest("trailing_data", "관측 객체 뒤에 다른 글이 붙었다", "JSON 객체 하나만 싣는다."), false
-	}
+	*dst = put
 	return Classified{}, true
 }
 
-// 관측 본문의 배열 · 객체 원소 상한(ScanObservation). 열쇠는 칸 경로이고 배열 원소 · 맵 값은 `*` 다. 표에 없는 경로(모르는 칸 - 풀기가
-// 어차피 거절한다)는 obsScanDefault 다. 상한은 꼴 검사(judge.CheckObservation)의 상한과 같은 상수다 - 여기는 그 값을 넘는 원소를 담기 전에
-// 멈추는 자리이고, 정확한 꼴 · 사유는 꼴 검사가 낸다.
-const (
-	obsScanDefault = 16 // 구조체 객체의 칸 수(가장 큰 워크트리가 13 칸)
-	obsScanDepth   = 8  // 가장 깊은 경로는 worktrees.*.changed.delta.* (뿌리 포함 여섯 겹)
-)
-
-var obsScanMax = func() map[string]int {
-	m := map[string]int{
-		"repo_fingerprint":   model.ObsFingerprintsMax,
-		"worktrees":          model.ObsWorktreesMax,
-		"answers.ancestry":   model.ObsAncestryMax,
-		"answers.files":      model.ObsFilesMax,
-		"worktrees.*.errors": len(judge.ObsAxisNames),
+// classifyObsDecode 는 해석 거절을 응답으로 옮긴다: 해석 거절(*judge.ObsDecodeError)은 400 그 코드, 입력 글 규칙(nulesc) 거절은 공통 분류다.
+func classifyObsDecode(err error) Classified {
+	var de *judge.ObsDecodeError
+	if errors.As(err, &de) {
+		return badRequest(de.Code, de.Message, de.Guidance)
 	}
-	for _, tree := range []string{"default_branch.tree", "worktrees.*.tree"} {
-		m[tree+".top"], m[tree+".present"] = model.ObsTopMax, model.ObsPresentMax
-	}
-	for _, axis := range []string{"changed", "uncommitted"} {
-		m["worktrees.*."+axis+".paths"], m["worktrees.*."+axis+".delta"] = model.ObsAxisPathsMax, model.ObsAxisPathsMax
-	}
-	return m
-}()
-
-// obsScanMaps 는 열쇠가 칸 이름이 아니라 값인 객체(맵)의 경로다 - 그 원소의 경로는 `*` 로 접는다.
-var obsScanMaps = map[string]bool{
-	"default_branch.tree.present": true, "worktrees.*.tree.present": true, "worktrees.*.errors": true,
-	"worktrees.*.changed.delta": true, "worktrees.*.uncommitted.delta": true,
-}
-
-// ScanObservation 은 관측 본문을 토큰 단위로 훑어, 어느 배열 · 객체든 원소가 상한(obsScanMax)을 넘거나 깊이가 obsScanDepth 를 넘는
-// **그 원소에서** 멈춘다. 순수 함수다. 원소를 담지 않는다(풀기 전에 큰 슬라이스 · 맵을 만들지 않는다 - 8 MiB 안의 잘못된 배열 하나가
-// 거절 전에 큰 할당을 일으키지 않게). 돌려주는 수는 멈춘(또는 다 읽은) 자리의 입력 오프셋이다. 뿌리 객체가 닫히면 끝난다(뒤 바이트는
-// DecodeObservation 이 잰다).
-func ScanObservation(body []byte) (int64, Classified, bool) {
-	type frame struct {
-		path        string
-		arr, wanted bool // 배열인가 · (객체면) 다음 토큰이 칸 이름인가
-		n, max      int
-		key         string
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	var st []frame
-	over := func(path string, max int) (int64, Classified, bool) {
-		if path == "" {
-			path = "(뿌리)"
-		}
-		return dec.InputOffset(), badRequest(judge.ObsBadField, fmt.Sprintf("%s: 원소가 상한(%d)을 넘었다", path, max),
-			"상한 안으로 잘라(truncated) 보낸다."), false
-	}
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return dec.InputOffset(), badRequest("bad_json", "관측 본문을 읽을 수 없다", "칸 이름과 타입을 확인해라."), false
-		}
-		if d, ok := tok.(json.Delim); ok && (d == '}' || d == ']') {
-			st = st[:len(st)-1]
-			if len(st) == 0 {
-				return dec.InputOffset(), Classified{}, true
-			}
-			if top := &st[len(st)-1]; !top.arr {
-				top.wanted = true
-			}
-			continue
-		}
-		path := ""
-		if len(st) > 0 {
-			f := &st[len(st)-1]
-			if !f.arr && f.wanted {
-				if f.n++; f.n > f.max {
-					return over(f.path, f.max)
-				}
-				f.key, f.wanted = tok.(string), false
-				continue
-			}
-			switch {
-			case f.arr:
-				if f.n++; f.n > f.max {
-					return over(f.path, f.max)
-				}
-				path = f.path + ".*"
-			case obsScanMaps[f.path]:
-				path, f.wanted = f.path+".*", true
-			default:
-				path, f.wanted = strings.TrimPrefix(f.path+"."+f.key, "."), true
-			}
-		}
-		if d, ok := tok.(json.Delim); ok {
-			if len(st) >= obsScanDepth {
-				return over(path, obsScanDepth)
-			}
-			max, ok := obsScanMax[path]
-			if !ok {
-				max = obsScanDefault
-			}
-			st = append(st, frame{path: path, arr: d == '[', wanted: d == '{', max: max})
-		}
-	}
+	return ClassifyError(err)
 }
 
 // 관측 결과 라벨(flightdeck_obs_put_total{result}). 늘 전부 낸다(0 과 「안 잰다」를 안 섞는다).
